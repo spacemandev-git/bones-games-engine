@@ -4,6 +4,9 @@ namespace fluid_demo
 /// A visible thing, and what matter feels of it.
 struct Prop { model: u32, scale: math.Vec3 = math.Vec3 { x: 1.0, y: 1.0, z: 1.0 }, body: fluid.Collider, solid: bool = true, mass: f32 = 0.0 }
 
+/// A piece of a body: a model that moves with bone `part`.
+struct Limb { model: u32, part: u32, local: math.Mat4 }
+
 pub struct Game {
     app: app.App
     frame: gfx.Frame
@@ -12,6 +15,12 @@ pub struct Game {
     scene: str
     liquids: Vec<fluid.Liquid> = []
     gases: Vec<fluid.Gas> = []
+    strands: Vec<fluid.Strands> = []
+    /// Bones of the creature and what hangs on them.
+    limbs: Vec<Limb> = []
+    bones: Vec<math.Mat4> = []
+    /// Solids matter feels but nobody sees.
+    hidden: Vec<fluid.Collider> = []
     props: Vec<Prop> = []
     env: gfx.Environment = gfx.Environment {}
     cam: gfx.Camera = gfx.Camera {}
@@ -69,6 +78,8 @@ fn Game.build(mut g: Game) needs { rhi.Host, rhi.Plat } {
         "fire" => g.campfire()
         "crate" => g.crate()
         "smoke" => g.smoke()
+        "creature" => g.creature()
+        "hair" => g.hair()
         _ => g.dam()
     }
 }
@@ -195,6 +206,117 @@ fn Game.smoke(mut g: Game) needs { rhi.Host, rhi.Plat } {
     ] })
     g.cam = gfx.Camera { eye: v3(1.2, 2.0, 5.0), target: v3(0.0, 1.05, 0.0), fov: 0.75 }
 }
+/// Adds an ellipsoid bound to bone `part`.
+fn blob(mut m: geo.Mesh, at: math.Vec3, r: math.Vec3, part: u32, tint: math.Vec3) {
+    let s = geo.sphere(1.0, 48)
+    let base = m.vertex_count().to_u32()
+    for i in 0..s.vertex_count() {
+        let n = s.at(i)
+        let _ = m.add(at.add(n.mul(r)), n.div(r).normalize_or_zero(), 0.0, 0.0)
+        for f in [tint.x, tint.y, tint.z, 1.0] { m.color.push(f) }
+        for j in [part, 0, 0, 0] { m.joints.push(j) }
+        for w in [1.0f32, 0.0, 0.0, 0.0] { m.weights.push(w) }
+    }
+    for i in s.idx { m.idx.push(base + i) }
+}
+/// One blob seen: part of a creature's skin, eyes or nose.
+fn Game.limb(mut g: Game, at: math.Vec3, r: math.Vec3, part: u32, k: geo.Material) needs { rhi.Host } {
+    let model = g.batch.add_mesh(geo.sphere(1.0, 48), k)
+    g.limbs.push(Limb { model, part, local: math.Mat4.from_translation(at).mul(math.Mat4.from_scale(r)) })
+}
+const TAIL: u32 = 7
+fn Game.creature(mut g: Game) needs { rhi.Host, rhi.Plat } {
+    g.floor(paint(0.20, 0.22, 0.17, 0.85))
+    g.env.sun_dir = v3(-0.55, 0.6, 0.6)
+    let skin = paint(0.09, 0.045, 0.02, 0.9)
+    let m = geo.Mesh { name: "creature" }
+    let cream = v3(1.9, 1.9, 1.8)
+    let plain = v3(1.0, 1.0, 1.0)
+    // Bone 0 is the body, 1 the head, 2 to 8 the tail, 9 to 12 the feet.
+    let shapes: Vec<(math.Vec3, math.Vec3, u32, math.Vec3)> = [
+        (v3(0.0, 0.0, 0.0), v3(0.25, 0.24, 0.36), 0, plain), (v3(0.0, -0.05, 0.16), v3(0.20, 0.20, 0.23), 0, cream)
+        (v3(0.0, 0.0, 0.0), v3(0.205, 0.19, 0.20), 1, plain), (v3(0.0, -0.055, 0.13), v3(0.10, 0.075, 0.10), 1, cream)
+        (v3(0.13, 0.19, -0.02), v3(0.055, 0.105, 0.03), 1, plain), (v3(-0.13, 0.19, -0.02), v3(0.055, 0.105, 0.03), 1, plain)
+    ]
+    for i in 0..TAIL {
+        let k = i.to_f32() / (TAIL - 1).to_f32()
+        let r = 0.05 + 0.055 * (k * 2.6).sin()
+        shapes.push((v3(0.0, 0.0, 0.0), v3(r, r, 0.085), 2 + i, if i >= 5 { cream } else { plain }))
+    }
+    for i in 0..4u32 { shapes.push((v3(0.0, 0.0, 0.02), v3(0.075, 0.10, 0.095), 9 + i, v3(0.35, 0.3, 0.28))) }
+    for q in shapes {
+        blob(mut m, q.0, q.1, q.2, q.3)
+        g.limb(q.0, q.1.scale(0.985), q.2, skin)
+    }
+    let black = geo.Material { albedo: v3(0.012, 0.010, 0.010), rough: 0.08, clearcoat: 1.0 }
+    for s in [-1.0f32, 1.0f32] { g.limb(v3(s * 0.083, 0.035, 0.187), v3(0.033, 0.036, 0.026), 1, black) }
+    g.limb(v3(0.0, -0.03, 0.232), v3(0.030, 0.022, 0.018), 1, black)
+    let d = fluid.StrandDesc { count: 80000, points: 7, length: 0.085, lay: 0.62, comb: v3(0.0, -0.45, -1.0), color: v3(0.20, 0.075, 0.022), color_tip: v3(0.60, 0.28, 0.095), timer: 9 }
+    g.strands.push(fluid.Strands.new(g.frame, g.solids, d, m) { p, n => bare(p) })
+    g.pose(0.0)
+    g.cam = gfx.Camera { eye: v3(1.05, 0.95, 1.75), target: v3(0.0, 0.43, -0.12), fov: 0.60 }
+}
+/// Shorter fur on the face, none on eyes and nose. The head's blobs lie around the origin like all others, so the test
+/// is on shape: only the head has skin this far forward and this narrow.
+fn bare(p: math.Vec3) -> f32 {
+    let eye = v3(p.x.abs() - 0.083, p.y - 0.035, p.z - 0.187).length()
+    let nose = v3(p.x, p.y + 0.03, p.z - 0.232).length()
+    let face = std.f32.smoothstep(0.05, 0.19, p.z) * (if p.y > -0.13 { 1.0 } else { 0.0 })
+    if eye < 0.036 || nose < 0.032 { 0.0 } else { 1.0 - 0.72 * face }
+}
+fn Game.pose(mut g: Game, t: f32) {
+    let hop = std.f32.max((t * 3.2).sin(), 0.0)
+    let body = math.Mat4.from_translation(v3(0.0, 0.36 + hop * 0.10, 0.0)).mul(math.Quat.from_rotation_x(-0.10 * hop).to_mat4())
+    let look = math.Quat.from_rotation_y(0.55 * (t * 0.9).sin()).mul(math.Quat.from_rotation_z(0.22 * (t * 1.3).sin())).mul(math.Quat.from_rotation_x(0.12 * (t * 2.1).sin()))
+    g.bone(0, body)
+    g.bone(1, body.mul(math.Mat4.from_translation(v3(0.0, 0.25, 0.34))).mul(look.to_mat4()))
+    let at = body.mul(math.Mat4.from_translation(v3(0.0, 0.08, -0.34)))
+    for i in 0..TAIL {
+        let bend = math.Quat.from_rotation_y(0.26 * (t * 4.2 - i.to_f32() * 0.55).sin()).mul(math.Quat.from_rotation_x(if i < 3 { 0.30 } else { -0.10 }))
+        at = at.mul(bend.to_mat4()).mul(math.Mat4.from_translation(v3(0.0, 0.0, -0.045)))
+        g.bone(2 + i, at)
+        at = at.mul(math.Mat4.from_translation(v3(0.0, 0.0, -0.045)))
+    }
+    for i in 0..4u32 {
+        let (x, z): (f32, f32) = (if i % 2 == 0 { -0.14 } else { 0.14 }, if i < 2 { 0.20 } else { -0.20 })
+        g.bone(9 + i, math.Mat4.from_translation(v3(x, 0.09 + hop * 0.10, z)))
+    }
+}
+fn Game.bone(mut g: Game, part: u32, m: math.Mat4) {
+    g.strands[0].place(part, m)
+    while g.bones.len() <= part.to_u64() { g.bones.push(math.Mat4.IDENTITY) }
+    g.bones[part.to_u64()] = m
+}
+fn Game.hair(mut g: Game) needs { rhi.Host, rhi.Plat } {
+    g.floor(paint(0.23, 0.22, 0.21, 0.8))
+    g.env.sun_dir = v3(0.6, 0.55, 0.45)
+    let clay = paint(0.50, 0.33, 0.25, 0.5)
+    let m = geo.Mesh { name: "head" }
+    blob(mut m, v3(0.0, 0.0, 0.0), v3(0.098, 0.128, 0.112), 0, v3(1.0, 1.0, 1.0))
+    g.limb(v3(0.0, 0.0, 0.0), v3(0.0965, 0.1265, 0.1105), 0, clay)
+    g.limb(v3(0.0, -0.045, 0.030), v3(0.068, 0.088, 0.078), 0, clay)
+    g.limb(v3(0.0, -0.012, 0.112), v3(0.014, 0.026, 0.020), 0, clay)
+    g.limb(v3(0.0, -0.16, -0.015), v3(0.048, 0.11, 0.050), 0, clay)
+    g.limb(v3(0.0, -0.315, -0.02), v3(0.185, 0.085, 0.090), 1, clay)
+    let d = fluid.StrandDesc { comb: v3(0.0, -1.0, -0.25), timer: 9, ..fluid.StrandDesc.long_hair() }
+    // Hair grows above a line that runs from the forehead down behind the ears.
+    g.strands.push(fluid.Strands.new(g.frame, g.solids, d, m) { p, n => if p.y > 0.055 + p.z * 0.35 - std.f32.max(-p.z, 0.0) * 1.0 && p.z < 0.088 { 1.0 } else { 0.0 } })
+    g.shake(0.0)
+    g.cam = gfx.Camera { eye: v3(0.62, 1.12, 1.15), target: v3(0.0, 0.93, 0.0), fov: 0.60 }
+}
+fn Game.shake(mut g: Game, t: f32) {
+    let on = std.f32.smoothstep(1.2, 1.8, t % 6.0) - std.f32.smoothstep(3.0, 3.8, t % 6.0)
+    let turn = math.Quat.from_rotation_y(0.95 * (t * 5.5).sin() * on).mul(math.Quat.from_rotation_x(0.10 * (t * 1.1).sin()))
+    let m = math.Mat4.from_translation(v3(0.0, 1.05, 0.0)).mul(turn.to_mat4())
+    g.bone(0, m)
+    g.bone(1, math.Mat4.from_translation(v3(0.0, 1.05, 0.0)))
+    g.hidden = [
+        fluid.Collider { shape: .Sphere, pos: m.transform_point3(v3(0.0, 0.022, 0.0)), size: v3(0.103, 0.0, 0.0) }
+        fluid.Collider { shape: .Sphere, pos: m.transform_point3(v3(0.0, -0.045, 0.02)), size: v3(0.086, 0.0, 0.0) }
+        fluid.Collider { shape: .Capsule, pos: v3(0.0, 0.88, -0.015), size: v3(0.052, 0.09, 0.0) }
+        fluid.Collider { shape: .Capsule, pos: v3(0.0, 0.735, -0.02), rot: math.Quat.from_rotation_z(1.5708), size: v3(0.086, 0.10, 0.0) }
+    ]
+}
 fn Game.vent(mut g: Game, d: fluid.GasDesc) needs { rhi.Host, rhi.Plat } {
     let p = d.problem()
     if !p.is_empty() { app.log("gas: ${p}") }
@@ -211,10 +333,13 @@ fn Game.step(mut g: Game) {
         g.props[1].body.vel = at.sub(last).scale(60.0)
         g.props[1].body.pos = at
     }
-    let bodies: Vec<fluid.Collider> = []
+    if g.scene == "creature" { g.pose(t) }
+    if g.scene == "hair" { g.shake(t) }
+    let bodies = g.hidden.clone()
     for p in g.props { if p.solid { bodies.push(p.body) } }
     for i in 0..g.liquids.len() { let _ = g.liquids[i].tick(g.solids, bodies) }
     for i in 0..g.gases.len() { let _ = g.gases[i].tick(g.solids, bodies) }
+    for i in 0..g.strands.len() { let _ = g.strands[i].tick(g.solids, bodies) }
     g.tick += 1
 }
 
@@ -236,6 +361,7 @@ pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat } {
     for p in g.props {
         g.batch.push(p.model, math.Mat4.from_translation(p.body.pos).mul(p.body.rot.to_mat4()).mul(math.Mat4.from_scale(p.scale)))
     }
+    for l in g.limbs { g.batch.push(l.model, g.bones[l.part.to_u64()].mul(l.local)) }
     g.batch.upload()
     let cam = g.cam
     let arm = cam.eye.sub(cam.target)
@@ -252,15 +378,21 @@ pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat } {
         g.gases[i].upload(g.frame)
         g.gases[i].compute(g.frame, mut c)
     }
+    for i in 0..g.strands.len() {
+        g.strands[i].upload(g.frame)
+        g.strands[i].compute(mut c)
+    }
     for k in 0..gfx.CASCADES {
         g.frame.begin_shadow(mut c, k)
         g.batch.cast(mut c)
         for l in g.liquids { l.cast(mut c) }
+        for x in g.strands { x.cast(mut c) }
         c.end()
     }
     g.frame.begin_opaque(mut c)
     g.batch.draw(mut c)
     for l in g.liquids { l.draw(mut c) }
+    for x in g.strands { x.draw(mut c) }
     c.end()
     g.frame.begin_late(mut c)
     g.batch.draw_late(mut c)
@@ -277,7 +409,7 @@ pub fn main() -> u8 {
     provide { rhi.Host, rhi.Plat } {
         let g = init()
         while !g.app.quit { frame(mut g) }
-        app.log("gpu ms: opaque ${rhi.timing(1)} late ${rhi.timing(2)} post ${rhi.timing(3)} sim ${rhi.timing(4)} front ${rhi.timing(5)} smooth ${rhi.timing(6)} gas ${rhi.timing(7)} light ${rhi.timing(8)}, cpu ${g.cpu_ms / g.app.frame.to_f64()}")
+        app.log("gpu ms: opaque ${rhi.timing(1)} late ${rhi.timing(2)} post ${rhi.timing(3)} sim ${rhi.timing(4)} front ${rhi.timing(5)} smooth ${rhi.timing(6)} gas ${rhi.timing(7)} light ${rhi.timing(8)} strands ${rhi.timing(9)}, cpu ${g.cpu_ms / g.app.frame.to_f64()}")
         0
     }
 }

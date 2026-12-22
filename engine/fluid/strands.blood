@@ -1,0 +1,280 @@
+namespace fluid
+
+/// Hair, fur, grass-like bristles: thousands of thin strands grown from a mesh. `StrandDesc {}` is short brown fur.
+@derive(Copy) pub struct StrandDesc {
+    /// Strands, up to 120000. A furry ball looks full from 30000 on.
+    pub count: u32 = 40000
+    /// Simulated points per strand, 3..32. Fur 6, long hair 16.
+    pub points: u32 = 6
+    /// Metres, and how much single strands differ, 0..1.
+    pub length: f32 = 0.09
+    pub uneven: f32 = 0.35
+    /// Metres at the root, and the tip's share of it.
+    pub width: f32 = 0.0011
+    pub taper: f32 = 0.25
+    /// 0 stands straight out of the skin, 1 lies along `comb`.
+    pub lay: f32 = 0.45
+    /// Direction strands are combed towards, in the mesh's space.
+    pub comb: math.Vec3 = math.Vec3 { x: 0.0, y: -1.0, z: 0.0 }
+    /// Radius of curls in metres, and turns from root to tip.
+    pub curl: f32 = 0.004
+    pub turns: f32 = 0.8
+    /// 0..1. Neighbours curl alike.
+    pub clump: f32 = 0.3
+    /// 0..1 per tick. How firmly strands keep their groomed place at the root and at the tip.
+    pub hold_root: f32 = 0.5
+    pub hold_tip: f32 = 0.06
+    /// 0..1 per tick. How firmly they keep their shape, wherever they hang.
+    pub bend: f32 = 0.12
+    /// Air drag, 1/s.
+    pub damp: f32 = 3.0
+    pub gravity: math.Vec3 = math.Vec3 { x: 0.0, y: -9.81, z: 0.0 }
+    /// 0..1. Strands push each other apart: 0 for fur, 0.5 for long hair.
+    pub volume: f32 = 0.0
+    /// Linear colours near the skin and at the tip. Multiplied by the mesh's vertex colours.
+    pub color: math.Vec3 = math.Vec3 { x: 0.16, y: 0.075, z: 0.03 }
+    pub color_tip: math.Vec3 = math.Vec3 { x: 0.45, y: 0.26, z: 0.12 }
+    /// 0..1. Difference in brightness between strands.
+    pub vary: f32 = 0.5
+    /// 0.15 is wet and glossy, 0.6 is dull.
+    pub rough: f32 = 0.42
+    /// How dark the inside gets. 1 is natural.
+    pub dense: f32 = 1.0
+    pub quality: Quality = Quality.High
+    pub seed: u32 = 1
+    /// GPU timer slot of the simulation. 0 is off.
+    pub timer: u32 = 0
+}
+pub fn StrandDesc.fur() -> StrandDesc { StrandDesc {} }
+/// Long straight to wavy hair for a head of about 0.12 m radius.
+pub fn StrandDesc.long_hair() -> StrandDesc {
+    StrandDesc { count: 24000, points: 18, length: 0.42, uneven: 0.2, width: 0.0009, taper: 0.5, lay: 0.75, curl: 0.006, turns: 3.0, clump: 0.7, hold_root: 0.25, hold_tip: 0.0, bend: 0.03, damp: 2.0, volume: 0.5, color: rgb(0.20, 0.06, 0.018), color_tip: rgb(0.34, 0.12, 0.035), rough: 0.30, vary: 0.35, dense: 1.6 }
+}
+/// Empty when the description can be built; otherwise what to change.
+pub fn StrandDesc.problem(d: StrandDesc) -> str {
+    if d.count < 1 || d.count > 120000 { return "count must be 1..120000" }
+    if d.points < 3 || d.points > 32 { return "points must be 3..32" }
+    if d.length <= 0.0 || d.width <= 0.0 { return "length and width must be above 0" }
+    ""
+}
+
+/// Each frame: `place` the parts, `tick` 0..4 times, `frame.begin`, `upload`, `compute`, then `cast` and `draw`.
+pub struct Strands {
+    pub desc: StrandDesc
+    pub ticks: u32 = 0
+    pub count: u32
+    /// Metres per second.
+    pub wind: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    parts: Vec<math.Mat4>
+    mid: math.Vec3
+    radius: f32
+    queue: Vec<Vec<f32>> = []
+    placed: Vec<Vec<f32>> = []
+    solids_layout: rhi.Layout
+    solids_group: rhi.Group
+    tick_uni: rhi.Buffer
+    part_uni: rhi.Buffer
+    uni: rhi.Buffer
+    sim: rhi.Pipeline
+    sim_group: rhi.Group
+    wipe: rhi.Pipeline
+    resolve: rhi.Pipeline
+    sunlit: rhi.Pipeline
+    to_dens: rhi.Group
+    to_lit: rhi.Group
+    paint: rhi.Pipeline
+    cast_pipe: rhi.Pipeline
+    draw_group: rhi.Group
+    cast_group: rhi.Group
+    fresh: bool = true
+    drawn: u32 = 0
+}
+const PARTS: u64 = 32
+
+/// Grows strands on `skin`. `grow(position, normal)` gives the length factor there: 1 full, 0 bare. A skinned mesh
+/// binds each strand to its strongest joint: `place(joint, matrix)`; otherwise everything is part 0.
+pub fn Strands.new(f: gfx.Frame, s: Solids, desc: StrandDesc, skin: geo.Mesh, grow: |math.Vec3, math.Vec3| -> f32 from {}) -> Strands needs { rhi.Host } {
+    let d = desc
+    d.count = std.num.clamp((desc.count.to_f32() * match desc.quality { .Low => 0.35, .Medium => 0.6, .High => 1.0, .Ultra => 1.5 }).to_u32(), 1, 120000)
+    d.points = std.num.clamp(desc.points, 3, 32)
+    let roots = d.roots(skin, grow)
+    let n = (roots.len() / 16).to_u32()
+    let k = rhi.COMPUTE
+    let v = rhi.VERTEX
+    let box = skin.bounds()
+    let uni = rhi.buffer(144, rhi.BUF_UNIFORM | rhi.BUF_COPY_DST)
+    let part_uni = rhi.buffer(PARTS * 64 * TICKS, rhi.BUF_UNIFORM | rhi.BUF_COPY_DST)
+    let tick_uni = rhi.buffer(TICK_WORDS * 4 * TICKS, rhi.BUF_UNIFORM | rhi.BUF_COPY_DST)
+    let root_buf = rhi.buffer_f32(roots, rhi.BUF_STORAGE)
+    let total = std.num.max(n, 1).to_u64() * d.points.to_u64() * 16
+    let pos = rhi.buffer(total, rhi.BUF_STORAGE)
+    let vel = rhi.buffer(total, rhi.BUF_STORAGE)
+    let grid = rhi.buffer(48 * 48 * 48 * 4, rhi.BUF_STORAGE)
+    let vol = rhi.TextureDesc { w: 48, h: 48, layers: 48, d3: true, format: gfx.HDR, usage: rhi.TEX_BIND | rhi.TEX_STORAGE }
+    let dens = rhi.texture(vol)
+    let lit = rhi.texture(vol)
+    let smp = rhi.sampler(rhi.SamplerDesc {})
+    let solids_layout = tick_layout()
+    let ls = rhi.layout([rhi.Slot.uniform(0, k), rhi.Slot.uniform_dynamic(1, k), rhi.Slot.read(2, k), rhi.Slot.storage(3, k), rhi.Slot.storage(4, k), rhi.Slot.storage(5, k), rhi.Slot.texture(6, k, .D3), rhi.Slot.sampler(7, k)])
+    let lg = rhi.layout([rhi.Slot.uniform(0, k), rhi.Slot.storage(1, k), rhi.Slot.texture(2, k, .D3), rhi.Slot.image_write(3, k, .D3, gfx.HDR), rhi.Slot.sampler(4, k)])
+    let ld = rhi.layout([rhi.Slot.uniform(0, v | rhi.FRAGMENT), rhi.Slot.read(1, v), rhi.Slot.read(2, v), rhi.Slot.texture(3, rhi.FRAGMENT, .D3)])
+    let lc = rhi.layout([rhi.Slot.uniform(0, v), rhi.Slot.read(1, v), rhi.Slot.read(2, v)])
+    let sg = rhi.shader("${STRAND_KIND}${STRAND_GRID}")
+    let smooth = d.smoothness()
+    let sd = rhi.shader("${gfx.PRELUDE}${STRAND_KIND}const SMOOTH = ${smooth}u;\n${STRAND_CURVE}${STRAND_DRAW}")
+    let sc = rhi.shader("${gfx.SHADOW_PRELUDE}${STRAND_KIND}const SMOOTH = ${smooth}u;\n${STRAND_CURVE}${STRAND_CAST}")
+    Strands {
+        desc: d
+        count: n
+        parts: Vec.filled(PARTS, math.Mat4.IDENTITY)
+        mid: box.min.add(box.max).scale(0.5)
+        radius: box.max.sub(box.min).length() * 0.5
+        solids_group: tick_group(solids_layout, tick_uni, s)
+        solids_layout
+        tick_uni
+        part_uni
+        uni
+        sim: rhi.compute(rhi.shader("${WORLD}${STRAND_KIND}${STRAND_SIM}"), "move_", [solids_layout, ls])
+        sim_group: rhi.group(ls, [rhi.Bind.buffer(0, uni), rhi.Bind.range(1, part_uni, 0, PARTS * 64), rhi.Bind.buffer(2, root_buf), rhi.Bind.buffer(3, pos), rhi.Bind.buffer(4, vel), rhi.Bind.buffer(5, grid), rhi.Bind.texture(6, dens), rhi.Bind.sampler(7, smp)])
+        wipe: rhi.compute(sg, "wipe", [lg])
+        resolve: rhi.compute(sg, "resolve", [lg])
+        sunlit: rhi.compute(sg, "sunlit", [lg])
+        to_dens: rhi.group(lg, [rhi.Bind.buffer(0, uni), rhi.Bind.buffer(1, grid), rhi.Bind.texture(2, lit), rhi.Bind.texture(3, dens), rhi.Bind.sampler(4, smp)])
+        to_lit: rhi.group(lg, [rhi.Bind.buffer(0, uni), rhi.Bind.buffer(1, grid), rhi.Bind.texture(2, dens), rhi.Bind.texture(3, lit), rhi.Bind.sampler(4, smp)])
+        paint: rhi.pipeline(rhi.PipelineDesc { vs: sd, fs: sd, layouts: [f.layout, ld], cull: .None, depth_format: gfx.DEPTH, samples: gfx.SAMPLES, alpha_to_coverage: true, targets: [rhi.Target { format: gfx.HDR }] })
+        cast_pipe: rhi.pipeline(rhi.PipelineDesc { vs: sc, layouts: [f.cast_layout, lc], cull: .None, depth_format: gfx.DEPTH, depth_cmp: .Less, depth_bias: 2, depth_slope: 2.0 })
+        draw_group: rhi.group(ld, [rhi.Bind.buffer(0, uni), rhi.Bind.buffer(1, pos), rhi.Bind.buffer(2, root_buf), rhi.Bind.texture(3, lit)])
+        cast_group: rhi.group(lc, [rhi.Bind.buffer(0, uni), rhi.Bind.buffer(1, pos), rhi.Bind.buffer(2, root_buf)])
+    }
+}
+fn StrandDesc.smoothness(d: StrandDesc) -> u32 { if d.points < 9 { 2 } else { 1 } }
+
+/// 16 floats per strand, the `Root` of the shaders. Triangles are picked in proportion to their area.
+fn StrandDesc.roots(d: StrandDesc, m: geo.Mesh, grow: |math.Vec3, math.Vec3| -> f32 from {}) -> Vec<f32> {
+    let out: Vec<f32> = []
+    let n = m.triangle_count()
+    let sum: Vec<f32> = Vec.with_capacity(n)
+    let total: f32 = 0.0
+    for t in 0..n {
+        let (a, b, c) = (m.at(m.idx[t * 3].to_u64()), m.at(m.idx[t * 3 + 1].to_u64()), m.at(m.idx[t * 3 + 2].to_u64()))
+        total += b.sub(a).cross(c.sub(a)).length()
+        sum.push(total)
+    }
+    if n == 0 || total <= 0.0 { return out }
+    let seed = mix(d.seed)
+    for i in 0..d.count {
+        // Evenly spaced picks along the summed area leave no bald spots.
+        let r: Vec<f32> = []
+        for _k in 0..5 {
+            seed = mix(seed)
+            r.push((seed / 65536).to_f32() / 65536.0)
+        }
+        let want = (i.to_f32() + r[0]) / d.count.to_f32() * total
+        let lo: u64 = 0
+        let hi = n - 1
+        while lo < hi {
+            let mid = (lo + hi) / 2
+            if sum[mid] < want { lo = mid + 1 } else { hi = mid }
+        }
+        let v = [m.idx[lo * 3].to_u64(), m.idx[lo * 3 + 1].to_u64(), m.idx[lo * 3 + 2].to_u64()]
+        let q = r[1].sqrt()
+        let w = [1.0 - q, q * (1.0 - r[2]), q * r[2]]
+        let p = m.at(v[0]).scale(w[0]).add(m.at(v[1]).scale(w[1])).add(m.at(v[2]).scale(w[2]))
+        let nrm = m.normal_at(v[0]).scale(w[0]).add(m.normal_at(v[1]).scale(w[1])).add(m.normal_at(v[2]).scale(w[2])).normalize_or_zero()
+        let len = d.length * grow(p, nrm) * (1.0 - d.uneven * r[3])
+        if len <= 0.0001 { continue }
+        let flat = d.comb.sub(nrm.scale(d.comb.dot(nrm)))
+        let along = if flat.length() > 0.05 { flat.normalize_or_zero() } else { nrm.cross(math.Vec3.new(0.37, 0.61, 0.70)).normalize_or_zero() }
+        let part: f32 = 0.0
+        if m.joints.len() > 0 {
+            let best: f32 = -1.0
+            for k in 0..4u64 { if m.weights[v[0] * 4 + k] > best {
+                best = m.weights[v[0] * 4 + k]
+                part = std.num.min(m.joints[v[0] * 4 + k], 31).to_f32()
+            } }
+        }
+        push3(mut out, p, len)
+        push3(mut out, nrm, part)
+        push3(mut out, along, r[4])
+        for k in 0..4u64 { out.push(if m.color.len() > 0 { m.color[v[0] * 4 + k] * w[0] + m.color[v[1] * 4 + k] * w[1] + m.color[v[2] * 4 + k] * w[2] } else { 1.0 }) }
+    }
+    out
+}
+
+/// Moves a part (0..32) of the skin. Applies from the next `tick`.
+pub fn Strands.place(mut s: Strands, part: u32, m: math.Mat4) { if part.to_u64() < PARTS { s.parts[part.to_u64()] = m } }
+/// Puts every strand back to its groomed place, after a teleport.
+pub fn Strands.reset(mut s: Strands) { s.fresh = true }
+/// Advances one 60 Hz tick. False when four ticks already wait for this frame: then nothing happens.
+pub fn Strands.tick(mut s: Strands, solids: Solids, colliders: [Collider]) -> bool {
+    if s.queue.len() >= TICKS { return false }
+    s.ticks += 1
+    let g = Grid { nx: 4, ny: 4, nz: 4, cell: 1.0, origin: math.Vec3.ZERO }
+    s.queue.push(tick_words(g, TickIn { dt: 1.0 / 60.0, time: s.ticks.to_f32() / 60.0, tick: s.ticks, seed: s.desc.seed, gravity: s.desc.gravity, wind: s.wind, lo: math.Vec3.ZERO, hi: math.Vec3.ONE, walls: 0 }, solids, [], [], colliders))
+    let m: Vec<f32> = []
+    for p in s.parts { gfx.push_mat(mut m, p) }
+    s.placed.push(m)
+    true
+}
+/// Sends the waiting ticks. Call after `Frame.begin`.
+pub fn Strands.upload(mut s: Strands, f: gfx.Frame) needs { rhi.Host } {
+    for i in 0..s.queue.len() {
+        rhi.write_f32(s.tick_uni, i * TICK_WORDS * 4, s.queue[i])
+        rhi.write_f32(s.part_uni, i * PARTS * 64, s.placed[i])
+    }
+    let d = s.desc
+    let mid = s.parts[0].transform_point3(s.mid)
+    let half = (s.radius + d.length) * 1.08
+    // Far away fewer, wider strands cover the same area.
+    let px = f.h.to_f32() * 0.5 / (f.camera.fov * 0.5).tan() * d.width / std.f32.max(mid.sub(f.camera.eye).length() - half, 0.05)
+    let share = std.f32.clamp(px * 3.0, 0.15, 1.0)
+    s.drawn = (s.count.to_f32() * share).to_u32()
+    let u: Vec<f32> = [
+        d.points.to_f32(), s.count.to_f32(), d.damp, d.bend
+        d.hold_root, d.hold_tip, d.curl, d.turns
+        d.width, d.taper, d.lay, d.clump
+    ]
+    push3(mut u, mid.sub(math.Vec3.splat(half)), half * 2.0)
+    push3(mut u, f.env.sun_dir.normalize_or_zero(), if s.fresh { 1.0 } else { 0.0 })
+    push3(mut u, d.color, d.rough)
+    push3(mut u, d.color_tip, 0.05)
+    for v in [d.vary, d.dense * d.width * 1.6, d.volume * 0.35, 6.0, 0.0, 0.0, std.f32.min(d.length, 0.12), 1.0 / share.sqrt()] { u.push(v) }
+    rhi.write_f32(s.uni, 0, u)
+}
+/// Runs the waiting ticks. Outside any pass.
+pub fn Strands.compute(mut s: Strands, mut c: rhi.Cmd) {
+    if s.queue.len() == 0 || s.count == 0 { return }
+    c.compute(s.desc.timer)
+    for i in 0..s.queue.len() {
+        c.group(0, s.to_dens)
+        c.pipeline(s.wipe)
+        c.dispatch(48 * 48 * 48 / 64, 1, 1)
+        c.group_at(0, s.solids_group, i.to_u32() * (TICK_WORDS * 4).to_u32())
+        c.group_at(1, s.sim_group, i.to_u32() * (PARTS * 64).to_u32())
+        c.pipeline(s.sim)
+        c.dispatch((s.count + 63) / 64, 1, 1)
+        c.group(0, s.to_dens)
+        c.pipeline(s.resolve)
+        c.dispatch(12, 12, 12)
+    }
+    c.group(0, s.to_lit)
+    c.pipeline(s.sunlit)
+    c.dispatch(12, 12, 12)
+    c.end()
+    s.queue.clear()
+    s.placed.clear()
+    s.fresh = false
+}
+fn Strands.vertices(s: Strands) -> u32 { (s.desc.points - 1) * s.desc.smoothness() * 6 }
+/// Inside `Frame.begin_shadow`; the first two cascades are enough.
+pub fn Strands.cast(s: Strands, mut c: rhi.Cmd) {
+    c.pipeline(s.cast_pipe)
+    c.group(1, s.cast_group)
+    c.draw(s.vertices(), s.count / 2)
+}
+/// Inside `Frame.begin_opaque`.
+pub fn Strands.draw(s: Strands, mut c: rhi.Cmd) {
+    c.pipeline(s.paint)
+    c.group(1, s.draw_group)
+    c.draw(s.vertices(), s.drawn)
+}

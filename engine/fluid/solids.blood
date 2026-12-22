@@ -235,9 +235,8 @@ struct Bake {
 }
 /// What a volume tells its shaders about one tick, apart from grid and solids.
 struct TickIn { dt: f32, time: f32, tick: u32, seed: u32, gravity: math.Vec3, wind: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }, lo: math.Vec3, hi: math.Vec3, walls: u32, live: u32 = 0, first: u32 = 0, fresh: u32 = 0, cap: u32 = 0, born: u32 = 0 }
-/// The `Tick` block of the shaders, and whether the solids moved since the last call.
-fn Bake.words(mut b: Bake, t: TickIn, s: Solids, sources: [f32], drains: [f32], colliders: [Collider]) -> (Vec<f32>, bool) {
-    let g = b.grid
+/// The `Tick` block of the shaders.
+fn tick_words(g: Grid, t: TickIn, s: Solids, sources: [f32], drains: [f32], colliders: [Collider]) -> Vec<f32> {
     let v: Vec<f32> = Vec.with_capacity(TICK_WORDS)
     push3(mut v, g.origin, g.cell)
     for f in [g.nx.to_f32(), g.ny.to_f32(), g.nz.to_f32(), t.dt] { v.push(f) }
@@ -250,19 +249,27 @@ fn Bake.words(mut b: Bake, t: TickIn, s: Solids, sources: [f32], drains: [f32], 
     push3(mut v, t.wind, t.born.to_f32())
     for i in 0..160u64 { v.push(if i < sources.len() { sources[i] } else { 0.0 }) }
     for i in 0..80u64 { v.push(if i < drains.len() { drains[i] } else { 0.0 }) }
-    let now: Vec<f32> = []
-    for i in 0..nc { s.pack(mut now, colliders[i]) }
-    for f in now { v.push(f) }
+    for i in 0..nc { s.pack(mut v, colliders[i]) }
     while v.len() < TICK_WORDS { v.push(0.0) }
-    now.push(s.version.to_f32())
+    v
+}
+/// Whether the solids changed since the last call.
+fn Bake.moved(mut b: Bake, s: Solids, colliders: [Collider]) -> bool {
+    let now: Vec<f32> = [s.version.to_f32()]
+    for i in 0..std.num.min(colliders.len(), MAX_COLLIDERS) { s.pack(mut now, colliders[i]) }
     let moved = now.len() != b.last.len()
     if !moved { for i in 0..now.len() { if now[i] != b.last[i] { moved = true } } }
-    // A thing that stops leaves its velocity behind, so equality includes it.
     b.last = now
-    (v, moved)
+    moved
+}
+fn tick_layout() -> rhi.Layout needs { rhi.Host } {
+    rhi.layout([rhi.Slot.uniform_dynamic(0, rhi.COMPUTE), rhi.Slot.texture_raw(1, rhi.COMPUTE, .D2), rhi.Slot.texture_raw(2, rhi.COMPUTE, .D3)])
+}
+fn tick_group(l: rhi.Layout, uni: rhi.Buffer, s: Solids) -> rhi.Group needs { rhi.Host } {
+    rhi.group(l, [rhi.Bind.range(0, uni, 0, TICK_WORDS * 4), rhi.Bind.texture(1, s.ground), rhi.Bind.texture(2, s.atlas)])
 }
 fn Bake.new(g: Grid, s: Solids) -> Bake needs { rhi.Host } {
-    let tick_layout = rhi.layout([rhi.Slot.uniform_dynamic(0, rhi.COMPUTE), rhi.Slot.texture_raw(1, rhi.COMPUTE, .D2), rhi.Slot.texture_raw(2, rhi.COMPUTE, .D3)])
+    let layout = tick_layout()
     let uni = rhi.buffer(TICK_WORDS * 4 * TICKS, rhi.BUF_UNIFORM | rhi.BUF_COPY_DST)
     let tex = rhi.TextureDesc { w: g.nx, h: g.ny, layers: g.nz, d3: true, format: rhi.Format.RGBA16F, usage: rhi.TEX_BIND | rhi.TEX_STORAGE }
     let solid = rhi.texture(tex)
@@ -271,15 +278,15 @@ fn Bake.new(g: Grid, s: Solids) -> Bake needs { rhi.Host } {
     let l = rhi.layout([rhi.Slot.storage(0, rhi.COMPUTE), rhi.Slot.image_write(1, rhi.COMPUTE, .D3, rhi.Format.RGBA16F), rhi.Slot.image_write(2, rhi.COMPUTE, .D3, rhi.Format.RGBA16F), rhi.Slot.image_write(3, rhi.COMPUTE, .D3, rhi.Format.R32F)])
     let sh = rhi.shader("${WORLD}${BAKE}")
     Bake {
-        tick_layout
-        tick_group: rhi.group(tick_layout, [rhi.Bind.range(0, uni, 0, TICK_WORDS * 4), rhi.Bind.texture(1, s.ground), rhi.Bind.texture(2, s.atlas)])
+        tick_layout: layout
+        tick_group: tick_group(layout, uni, s)
         uni
         solid
         solid_vel
         open
         own: rhi.group(l, [rhi.Bind.buffer(0, rhi.buffer(g.total() * 4, rhi.BUF_STORAGE)), rhi.Bind.texture(1, solid), rhi.Bind.texture(2, solid_vel), rhi.Bind.texture(3, open)])
-        distances: rhi.compute(sh, "distances", [tick_layout, l])
-        normals: rhi.compute(sh, "normals", [tick_layout, l])
+        distances: rhi.compute(sh, "distances", [layout, l])
+        normals: rhi.compute(sh, "normals", [layout, l])
         grid: g
     }
 }
