@@ -53,8 +53,8 @@ pub struct View {
     road_base: u32
     models_vb: rhi.Buffer
     models_ib: rhi.Buffer
-    full: Vec<Range>
-    plain: Vec<Range>
+    // Every model in three details: up close, further off, and as a few faces.
+    shapes: Vec<Range>
     crowd: rhi.Buffer = rhi.Buffer {}
     crowd_cap: u64 = 0
     crowd_runs: Vec<Run> = []
@@ -123,18 +123,17 @@ pub fn View.new(f: gfx.Frame, c: City, d: ViewDesc) -> View needs { rhi.Host } {
     let beams = rhi.buffer(BEAM_WORDS * 4, rhi.BUF_STORAGE | rhi.BUF_COPY_DST)
     let group = rhi.group(own, [rhi.Bind.buffer(0, uni), rhi.Bind.buffer(1, rhi.buffer_f32(c.records(), rhi.BUF_STORAGE)), rhi.Bind.buffer(2, rhi.buffer_u32(words, rhi.BUF_STORAGE)), rhi.Bind.buffer(3, beams)])
     let (mv, mi): (Vec<u32>, Vec<u32>) = ([], [])
-    let (full, plain): (Vec<Range>, Vec<Range>) = ([], [])
-    for near in [true, false] { for m in 0..MODELS {
-        let s = shape_of(m, near)
-        let r = Range { first: mi.len().to_u32(), count: s.i.len().to_u32(), base: (mv.len() / 5).to_i32() }
-        if near { full.push(r) } else { plain.push(r) }
+    let shapes: Vec<Range> = []
+    for detail in 0..3u32 { for m in 0..MODELS {
+        let s = if detail == 2 && m >= TREE_A && m <= TREE_C { tree_far(m - TREE_A) } else { shape_of(m, detail == 0) }
+        shapes.push(Range { first: mi.len().to_u32(), count: s.i.len().to_u32(), base: (mv.len() / 5).to_i32() })
         for w in s.v { mv.push(w) }
         for i in s.i { mi.push(i) }
     } }
-    let site = rhi.shader("${gfx.PRELUDE}${COMMON}${STATIC_IO}${SITE}")
+    let site = rhi.shader("${gfx.PRELUDE}${COMMON}${STATIC_IO}${TEXT}${SITE}")
     let road = rhi.shader("${gfx.PRELUDE}${COMMON}${STATIC_IO}${ROAD}")
     let land = rhi.shader("${gfx.PRELUDE}${COMMON}${STATIC_IO}${LAND}")
-    let prop = rhi.shader("${gfx.PRELUDE}${COMMON}${PROP_IO}${PROP_DRAW}${PROP_FAR}")
+    let prop = rhi.shader("${gfx.PRELUDE}${COMMON}${TEXT}${PROP_IO}${PROP_DRAW}${PROP_FAR}")
     let cast = rhi.shader("${gfx.SHADOW_PRELUDE}${STATIC_CAST}")
     let pcast = rhi.shader("${gfx.SHADOW_PRELUDE}${PROP_IO}${PROP_CAST}")
     let halo = rhi.shader("${gfx.PRELUDE}${COMMON}${HALO}")
@@ -149,8 +148,7 @@ pub fn View.new(f: gfx.Frame, c: City, d: ViewDesc) -> View needs { rhi.Host } {
         road_base: (c.sites.len() * 5).to_u32()
         models_vb: rhi.buffer_u32(mv, rhi.BUF_VERTEX)
         models_ib: rhi.buffer_u32(mi, rhi.BUF_INDEX)
-        full
-        plain
+        shapes
         site_pipe: scene_pipe(both, site, "vs", static_buffers(), .None)
         road_pipe: scene_pipe(both, road, "vs", static_buffers(), .Back)
         land_pipe: scene_pipe(both, land, "vs", static_buffers(), .Back)
@@ -494,11 +492,11 @@ fn View.statics(v: View, mut c: rhi.Cmd, t: Tile, first: u32, count: u32) {
     c.indices(t.ib)
     c.draw_indexed(count, 1, first, 0, 0)
 }
-fn View.models(v: View, mut c: rhi.Cmd, inst: rhi.Buffer, runs: [Run], plain: bool) {
+fn View.models(v: View, mut c: rhi.Cmd, inst: rhi.Buffer, runs: [Run], detail: u32) {
     if runs.len() == 0 { return }
     c.vertices(1, inst, 0)
     for r in runs {
-        let m = if r.near && !plain { v.full[r.model.to_u64()] } else { v.plain[r.model.to_u64()] }
+        let m = v.shapes[((if r.near { 0 } else { detail }) * MODELS + r.model).to_u64()]
         c.draw_indexed(m.count, r.count, m.first, m.base, r.first)
     }
 }
@@ -515,10 +513,10 @@ pub fn View.cast(v: View, mut c: rhi.Cmd, k: u32) {
     c.indices(v.models_ib)
     for i in v.order {
         let t = v.tiles[i.to_u64()]
-        if t.level < 2 && v.casts_into(t, k.to_u64()) { v.models(mut c, t.inst, t.runs, true) }
+        if t.level < 2 && v.casts_into(t, k.to_u64()) { v.models(mut c, t.inst, t.runs, if k > 1 { 2 } else { 1 }) }
     }
     c.pipeline(v.prop_cast)
-    v.models(mut c, v.crowd, v.crowd_runs, k > 1)
+    v.models(mut c, v.crowd, v.crowd_runs, 1)
 }
 /// Inside `Frame.begin_opaque`.
 pub fn View.draw(v: View, mut c: rhi.Cmd) {
@@ -526,7 +524,7 @@ pub fn View.draw(v: View, mut c: rhi.Cmd) {
     c.pipeline(v.prop_pipe)
     c.vertices(0, v.models_vb, 0)
     c.indices(v.models_ib)
-    v.models(mut c, v.crowd, v.crowd_runs, false)
+    v.models(mut c, v.crowd, v.crowd_runs, 1)
     for part in 0..3u32 {
         c.pipeline(if part == 0 { v.site_pipe } else if part == 1 { v.road_pipe } else { v.land_pipe })
         for i in v.order {
@@ -541,7 +539,7 @@ pub fn View.draw(v: View, mut c: rhi.Cmd) {
     c.indices(v.models_ib)
     for i in v.order {
         let t = v.tiles[i.to_u64()]
-        if t.seen { v.models(mut c, t.inst, t.runs, true) }
+        if t.seen { v.models(mut c, t.inst, t.runs, if t.level == 2 || t.dist > 500.0 { 2 } else { 1 }) }
     }
 }
 /// Inside `Frame.begin_late`: the glow around lamps and headlights.

@@ -26,6 +26,8 @@ namespace city
     pub centre: f32 = 0.33
     /// Share of blocks that become parks, 0..0.5.
     pub parks: f32 = 0.08
+    /// Share of the open country that is woods, 0..1.
+    pub woods: f32 = 0.35
     /// A raised highway through the city, with ramps.
     pub highway: bool = false
     pub left_hand: bool = false
@@ -106,6 +108,10 @@ fn Weave.clear(w: Weave, p: math.Vec2, d: f32, minor: bool, own: [math.Vec2]) ->
 fn Weave.allowed(w: Weave, p: math.Vec2, avenue: bool) -> bool {
     if !w.inside(p) { return false }
     if !avenue && w.r.reach(p) > 1.0 { return false }
+    // Banks do not count: a road that reaches the water crosses it on a bridge.
+    let (y, dry) = (w.ground.height(p.x, p.y), w.r.water + 6.0)
+    let rise = most(most(w.ground.height(p.x + 12.0, p.y), dry) - most(y, dry), most(w.ground.height(p.x - 12.0, p.y), dry) - most(y, dry)).abs()
+    if avenue && y < dry && rise < 3.0 { return true }
     w.slope(p, 12.0).length() < w.r.steepest * (if avenue { 1.6 } else { 1.0 })
 }
 fn Weave.trace(w: Weave, from: math.Vec2, sign: f32, minor: bool, avenue: bool, apart: f32) -> Vec<math.Vec2> {
@@ -338,8 +344,38 @@ pub fn generate(r: Recipe, ground: geo.Heights) -> City {
     let c = City.network(p, ground)
     c.settle()
     c.build_up(r)
+    c.plant_woods(r)
+    c.trees = [t for t in c.trees if t.pos.y > r.water + 0.3]
     c.finish()
     c
+}
+/// Woods outside the town, thick on slopes, thin by the river.
+fn City.plant_woods(mut c: City, r: Recipe) {
+    if r.woods <= 0.0 { return }
+    let g = c.ground.clone()
+    let size = (g.n - 1).to_f32() * g.cell
+    let gap: f32 = 12.0
+    let n = (size / gap).to_u32()
+    for j in 1..n { for i in 1..n {
+        let k = mix(r.seed + 500, j * 8192 + i)
+        let p = v2(g.origin_x + (i.to_f32() + roll(k, 1) - 0.5) * gap, g.origin_z + (j.to_f32() + roll(k, 2) - 0.5) * gap)
+        if r.reach(p) < 1.04 { continue }
+        let s = v2(g.height(p.x + 8.0, p.y) - g.height(p.x - 8.0, p.y), g.height(p.x, p.y + 8.0) - g.height(p.x, p.y - 8.0)).length() / 16.0
+        let y = g.height(p.x, p.y)
+        if y < r.water + 1.5 || s > 0.9 { continue }
+        let thick = patches(p.scale(0.0045), r.seed) * 0.65 + patches(p.scale(0.017), r.seed + 1) * 0.35 + least(s, 0.4) * 0.45
+        if thick < 0.90 - r.woods * 0.9 + (roll(k, 3) - 0.5) * 0.10 || c.road_at(p.x, p.y).is_some() { continue }
+        c.trees.push(Tree { pos: up(p, y - 0.2), size: span(k, 4, 9.0, 16.0), seed: k })
+    } }
+}
+/// Smooth noise in 0..1.
+fn patches(p: math.Vec2, seed: u32) -> f32 {
+    let (i, j) = (p.x.floor(), p.y.floor())
+    let (a, b) = (step01(0.0, 1.0, p.x - i), step01(0.0, 1.0, p.y - j))
+    let (u, v) = ((i.to_i32() + 4096).to_u32(), (j.to_i32() + 4096).to_u32())
+    let (n00, n10) = (roll(mix(seed, u * 8192 + v), 1), roll(mix(seed, (u + 1) * 8192 + v), 1))
+    let (n01, n11) = (roll(mix(seed, u * 8192 + v + 1), 1), roll(mix(seed, (u + 1) * 8192 + v + 1), 1))
+    (n00 + (n10 - n00) * a) * (1.0 - b) + (n01 + (n11 - n01) * a) * b
 }
 /// The ways that can be reached from most others.
 fn main_part(ways: [Way]) -> Vec<Way> {
@@ -520,10 +556,19 @@ fn front_of(lot: [math.Vec2], block: [math.Vec2]) -> (u64, f32) {
 }
 fn City.build_lot(mut c: City, r: Recipe, lot: [math.Vec2], block: [math.Vec2], core: f32, homes: bool, seed: u32) {
     let (side, front) = front_of(lot, block)
-    if front < 7.0 { return }
+    if front < 7.0 {
+        // Inside the block: a workshop or a back house, or a shared garden.
+        if roll(seed, 40) < 0.35 + core * 0.4 && !homes {
+            c.place(r.water, Building { ring: inset(lot, span(seed, 41, 2.5, 5.0)), role: if roll(seed, 42) < 0.4 { .Industry } else { .Homes }, levels: 1 + mix(seed, 43) % 3, height: span(seed, 44, 4.5, 11.0), seed })
+        } else {
+            c.plant(inset(lot, 2.0), 8.0, seed)
+        }
+        return
+    }
     let (a, b) = (lot[side], lot[(side + 1) % lot.len()])
     let d = b.sub(a).normalize_or_zero()
     let q = right(d)
+    if !homes { c.pave(a, b) }
     let tall = r.tallest > 0.0 && core > 0.55 && roll(seed, 1) < 0.30 + core * 0.45
     if homes {
         // A house in its garden, facing the street.
@@ -532,7 +577,7 @@ fn City.build_lot(mut c: City, r: Recipe, lot: [math.Vec2], block: [math.Vec2], 
         let o = a.lerp(b, 0.5).add(q.scale(span(seed, 4, 4.0, 7.0))).sub(d.scale(wide * 0.5))
         let ring: Vec<math.Vec2> = [o, o.add(d.scale(wide)), o.add(d.scale(wide)).add(q.scale(deep)), o.add(q.scale(deep))]
         for p in ring { if !in_ring(lot, p) { return } }
-        c.place(Building { ring, role: .House, levels: 1 + mix(seed, 5) % 2, height: 6.0, seed })
+        c.place(r.water, Building { ring, role: .House, levels: 1 + mix(seed, 5) % 2, height: 6.0, seed })
         for k in 0..2u32 {
             let p = o.add(d.scale(span(seed, 10 + k, -3.0, wide + 3.0))).add(q.scale(deep + span(seed, 20 + k, 3.0, 9.0)))
             if in_ring(lot, p) { c.trees.push(Tree { pos: up(p, c.ground.height(p.x, p.y)), size: span(seed, 30 + k, 4.5, 8.0), seed: mix(seed, k) }) }
@@ -546,10 +591,10 @@ fn City.build_lot(mut c: City, r: Recipe, lot: [math.Vec2], block: [math.Vec2], 
         let role: Use = if roll(seed, 8) < 0.65 { .Tower } else { .Office }
         let tower = inset(lot, least(front * 0.16, 6.0))
         if ring_area2(tower) > 500.0 {
-            c.place(Building { ring: base, role: .Shops, height: podium, roof: .Flat, seed })
+            c.place(r.water, Building { ring: base, role: .Shops, height: podium, roof: .Flat, seed })
             let crown = inset(tower, 3.0)
-            c.place(Building { ring: tower, role, height: high, base: podium - 1.0, roof: .Flat, seed: mix(seed, 9) })
-            if high > 70.0 && roll(seed, 10) < 0.6 { c.place(Building { ring: crown, role, height: high + span(seed, 11, 6.0, 22.0), base: high - 0.5, roof: .Flat, seed: mix(seed, 9) }) }
+            c.place(r.water, Building { ring: tower, role, height: high, base: podium - 1.0, roof: .Flat, seed: mix(seed, 9) })
+            if high > 70.0 && roll(seed, 10) < 0.6 { c.place(r.water, Building { ring: crown, role, height: high + span(seed, 11, 6.0, 22.0), base: high - 0.5, roof: .Flat, seed: mix(seed, 9) }) }
             return
         }
     }
@@ -559,17 +604,45 @@ fn City.build_lot(mut c: City, r: Recipe, lot: [math.Vec2], block: [math.Vec2], 
     let floors = 2.0 + span(seed, 13, 0.6, 2.4) + core * span(seed, 14, 1.0, 5.0) + step01(0.0, 0.3, core) * 1.5
     let shops = roll(seed, 15) < 0.25 + core * 0.7
     let role: Use = if core > 0.35 && roll(seed, 16) < 0.18 { .Office } else if shops { .Shops } else { .Homes }
-    c.place(Building { ring, role, levels: floors.to_u32(), height: floors * 3.3, seed })
+    c.place(r.water, Building { ring, role, levels: floors.to_u32(), height: floors * 3.3, seed })
+    // Behind it: a wing, a shed at the far end, a tree or two.
+    let far: f32 = 0.0
+    for p in lot { far = most(far, p.sub(a).dot(q)) }
+    if far > deep + 7.0 {
+        let (wide, long) = (least(front * 0.45, 7.0), least(far - deep - 3.0, 13.0))
+        let o = a.add(q.scale(deep - 0.05)).add(d.scale(if roll(seed, 30) < 0.5 { 0.0 } else { front - wide }))
+        let wing: Vec<math.Vec2> = [o, o.add(d.scale(wide)), o.add(d.scale(wide)).add(q.scale(long)), o.add(q.scale(long))]
+        let fits = roll(seed, 31) < 0.6
+        for p in inset(wing, 0.3) { if !in_ring(lot, p) { fits = false } }
+        if fits { c.place(r.water, Building { ring: wing.clone(), role: .Homes, height: most(floors - span(seed, 32, 1.0, 2.5), 1.0) * 3.3, seed }) }
+        for k in 0..3u32 {
+            let p = a.add(d.scale(front * roll(seed, 33 + k))).add(q.scale(span(seed, 36 + k, deep + 3.0, far)))
+            if in_ring(lot, p) && !in_ring(wing, p) { c.trees.push(Tree { pos: up(p, c.ground.height(p.x, p.y)), size: span(seed, 50 + k, 5.0, 9.0), seed: mix(seed, 60 + k) }) }
+        }
+    }
+}
+/// Hard ground under a shop front, where the pavement ends.
+fn City.pave(mut c: City, a: math.Vec2, b: math.Vec2) {
+    let (x0, z0, cell, size) = (c.ground.origin_x, c.ground.origin_z, c.ground.cell, c.ground.n)
+    let n = (a.distance(b) / 2.0).ceil().to_u32()
+    for k in 0..=n {
+        let p = a.lerp(b, k.to_f32() / n.to_f32())
+        let (i, j) = (((p.x - x0) / cell).floor().to_i32(), ((p.y - z0) / cell).floor().to_i32())
+        for dj in 0..2i32 { for di in 0..2i32 {
+            let (x, z) = (i + di, j + dj)
+            if x >= 0 && z >= 0 && x < size.to_i32() && z < size.to_i32() { c.ground.ground[(z.to_u32() * size + x.to_u32()).to_u64()] = geo.ROCK.to_u8() }
+        } }
+    }
 }
 /// Adds a building unless it stands on a road or in water.
-fn City.place(mut c: City, b: Building) {
+fn City.place(mut c: City, water: f32, b: Building) {
     let r = tidy_ring(b.ring)
     if r.len() < 3 || ring_area(r) < 30.0 { return }
     let t = inset(r, 0.25)
     for i in 0..t.len() {
         for k in 0..4u32 {
             let p = t[i].lerp(t[(i + 1) % t.len()], k.to_f32() * 0.25)
-            if c.road_at(p.x, p.y).is_some() || c.ground.kind(p.x, p.y) == geo.WATER { return }
+            if c.road_at(p.x, p.y).is_some() || c.ground.kind(p.x, p.y) == geo.WATER || c.ground.height(p.x, p.y) < water + 0.8 { return }
         }
     }
     c.add_building(b)

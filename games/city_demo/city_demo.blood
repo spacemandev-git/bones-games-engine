@@ -51,14 +51,16 @@ fn valley(sea: bool) -> geo.Heights {
 fn least(a: f32, b: f32) -> f32 { if a < b { a } else { b } }
 
 /// The street to stand in: an avenue near the middle, straight and with something tall beside it.
-fn best_street(c: city.City, center: f32) -> (math.Vec2, math.Vec2) {
+fn best_street(c: city.City, t: city.Traffic, center: f32) -> (math.Vec2, math.Vec2) {
     let (best, at, dir) = (-1.0e9f32, math.Vec2.new(0.0, 0.0), math.Vec2.new(0.0, 1.0))
     for r in c.roads {
         if r.way.kind is .Avenue && r.way.level == 0 && r.length() > 70.0 {
             let (a, m, b) = (r.at(6.0), r.at(r.length() * 0.5), r.at(r.length() - 6.0))
             let tall: f32 = 0.0
             for s in c.sites { if s.centre.distance(m.p) < 60.0 { tall += least(s.height, 60.0) } }
-            let score = tall * 0.6 - m.p.length() * center + a.dir.dot(b.dir) * 200.0
+            let busy: f32 = 0.0
+            for i in 0..t.cars.len() { if t.pose(i).0.distance(math.Vec3.new(m.p.x, m.y, m.p.y)) < 60.0 { busy += 1.0 } }
+            let score = busy * 6.0 + tall * 0.6 - m.p.length() * center + a.dir.dot(b.dir) * 200.0
             if score > best {
                 best = score
                 at = a.p.add(math.Vec2.new(-a.dir.y, a.dir.x).scale(r.half - 1.4))
@@ -79,7 +81,7 @@ pub fn init() -> Game needs { rhi.Host, rhi.Plat } {
     let view = app.env("VIEW") ?? "day"
     let pattern: city.Pattern = match app.env("PATTERN") ?? "valley" { "grid" => .Grid, "radial" => .Radial, "coastal" => .Coastal, "organic" => .Organic, _ => .Valley }
     let style: city.Region = match app.env("STYLE") ?? "european" { "american" => .American, "asian" => .Asian, "mediterranean" => .Mediterranean, _ => .European }
-    let town = city.generate(city.Recipe { pattern, style, radius: 1300.0, water: WATER, seed: number("SEED", 4.0).to_u32(), highway: app.env("HIGHWAY").is_some() }, valley(pattern is .Coastal))
+    let town = city.generate(city.Recipe { pattern, style, radius: 1500.0, water: WATER, seed: number("SEED", 4.0).to_u32(), highway: app.env("HIGHWAY").is_some() }, valley(pattern is .Coastal))
     let t1 = std.perf.now_ns()
     let traffic = city.Traffic.new(town, city.TrafficDesc { cars: number("CARS", 3000.0).to_u32(), people: number("PEOPLE", 4000.0).to_u32() })
     // Let queues form before the first picture.
@@ -89,14 +91,14 @@ pub fn init() -> Game needs { rhi.Host, rhi.Plat } {
     let night: f32 = if view == "night" { 1.0 } else if view == "dusk" { 0.7 } else { 0.0 }
     let frame = gfx.Frame.new()
     let screen = city.View.new(frame, town, city.ViewDesc { water: WATER, near: if aerial { 180.0 } else { 230.0 } })
-    let (at, dir) = best_street(town, 0.35)
+    let (at, dir) = best_street(town, traffic, 0.2)
     let eye = math.Vec3.new(at.x, 1.7, at.y)
     let yaw = std.f32.atan2(dir.x, -dir.y)
     let pitch: f32 = 0.06
     if aerial {
-        eye = math.Vec3.new(-420.0, 330.0, 1250.0)
-        yaw = 0.42
-        pitch = -0.33
+        eye = math.Vec3.new(-560.0, 300.0, 980.0)
+        yaw = 0.52
+        pitch = -0.34
     }
     if place("EYE") is .Some(p) { eye = p }
     eye.y += if aerial { 0.0 } else { ground_y(town, eye) }
@@ -109,18 +111,18 @@ pub fn init() -> Game needs { rhi.Host, rhi.Plat } {
     app.log("city ${(t1 - t0) / 1000000} ms, traffic ${(t2 - t1) / 1000000} ms for 1200 ticks, meshes ${(std.perf.now_ns() - t2) / 1000000} ms")
     app.log("${town.roads.len()} roads, ${town.nodes.len()} nodes, ${town.sites.len()} buildings, ${town.lamps.len()} lamps, ${town.trees.len()} trees, ${traffic.cars.len()} cars, ${traffic.walkers.len()} people")
     app.log("eye ${eye.x} ${eye.y} ${eye.z} yaw $yaw")
-    Game { app: a, frame, town, view: screen, traffic, desc: air(night, aerial), night, wet: number("WET", if night == 1.0 { 0.6 } else { 0.0 }), eye, yaw, pitch, drive: view == "drive" }
+    Game { app: a, frame, town, view: screen, traffic, desc: air(night, aerial, yaw - 0.55), night, wet: number("WET", if night == 1.0 { 0.6 } else { 0.0 }), eye, yaw, pitch, drive: view == "drive" }
 }
 fn v(x: f32, y: f32, z: f32) -> math.Vec3 { math.Vec3.new(x, y, z) }
-/// Sun, sky and haze for an hour: 0 is day, 1 is night.
-fn air(night: f32, aerial: bool) -> gfx.Environment {
+/// Sun, sky and haze for an hour: 0 is day, 1 is night. `from` is where the day's sun stands, as a yaw.
+fn air(night: f32, aerial: bool, from: f32) -> gfx.Environment {
     if night == 1.0 {
-        return gfx.Environment { sun_dir: v(-0.35, 0.55, -0.4), sun_color: v(0.018, 0.024, 0.040), zenith: v(0.0025, 0.0045, 0.012), horizon: v(0.030, 0.026, 0.030), ground: v(0.006, 0.005, 0.005), fog_density: 0.0011, fog_falloff: 0.02, exposure: 1.5, shadow_distance: 200.0 }
+        return gfx.Environment { sun_dir: v(-0.35, 0.55, -0.4), sun_color: v(0.018, 0.024, 0.040), zenith: v(0.006, 0.009, 0.020), horizon: v(0.060, 0.046, 0.044), ground: v(0.016, 0.012, 0.010), fog_density: 0.0011, fog_falloff: 0.02, exposure: 1.5, shadow_distance: 200.0 }
     }
     if night > 0.0 {
         return gfx.Environment { sun_dir: v(-0.75, 0.09, -0.5), sun_color: v(1.5, 0.62, 0.25), zenith: v(0.035, 0.06, 0.15), horizon: v(0.42, 0.22, 0.17), ground: v(0.04, 0.03, 0.03), fog_density: 0.0009, fog_falloff: 0.02, exposure: 1.3, shadow_distance: 260.0 }
     }
-    gfx.Environment { sun_dir: v(0.55, 0.62, 0.40), sun_color: v(6.2, 5.5, 4.5), zenith: v(0.16, 0.32, 0.72), horizon: v(0.60, 0.71, 0.86), ground: v(0.15, 0.14, 0.13), fog_density: if aerial { 0.00022 } else { 0.0005 }, fog_falloff: 0.008, shadow_distance: if aerial { 1500.0 } else { 260.0 } }
+    gfx.Environment { sun_dir: v(from.sin() * 0.72, 0.70, -from.cos() * 0.72), sun_color: v(6.2, 5.5, 4.5), zenith: v(0.16, 0.32, 0.72), horizon: v(0.60, 0.71, 0.86), ground: v(0.15, 0.14, 0.13), fog_density: if aerial { 0.00022 } else { 0.0005 }, fog_falloff: 0.008, shadow_distance: if aerial { 1500.0 } else { 260.0 } }
 }
 pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat } {
     if !g.app.begin() { return }
