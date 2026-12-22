@@ -1,0 +1,296 @@
+namespace nav
+
+/// Names a polygon: tile and index. Stays valid until its tile is rebuilt.
+pub const NOWHERE: u32 = 0xffffffff
+const SHIFT: u32 = 11
+fn make_ref(tile: u64, poly: u64) -> u32 { (tile.to_u32() << SHIFT) | poly.to_u32() }
+fn tile_of(r: u32) -> u64 { (r >> SHIFT).to_u64() }
+fn poly_of(r: u32) -> u64 { (r & 2047).to_u64() }
+
+/// A point on the mesh.
+@derive(Copy) pub struct Spot { pub poly: u32 = NOWHERE, pub pos: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 } }
+pub fn Spot.found(s: Spot) -> bool { s.poly != NOWHERE }
+
+/// A way out of a polygon. Walking out, `a` is on the right and `b` on the left. A link that leaves the ground
+/// lands on `c..d`, `a` meeting `c`.
+@derive(Copy) struct Link {
+    to: u32
+    kind: u8
+    a: math.Vec3
+    b: math.Vec3
+    c: math.Vec3
+    d: math.Vec3
+    /// Extra metres it is worth walking to avoid this link.
+    cost: f32 = 0.0
+    /// How far a jump rises above its higher end.
+    hop: f32 = 0.0
+}
+/// A connection between two clusters, for searching big worlds.
+@derive(Copy) struct Gate { from: u16, to_tile: u32, to: u16, off: bool, at: math.Vec3, land: math.Vec3, cost: f32 }
+struct Joins {
+    first: Vec<u32> = []
+    link: Vec<Link> = []
+    gate_first: Vec<u32> = []
+    gate: Vec<Gate> = []
+}
+/// A link that leaves the ground, listed by where it lands.
+@derive(Copy) struct Arrival { to: u32, from: u32, link: u32 }
+
+/// Where one size of walker can go. Bake it from a `World`, `update` it after the world changed, ask it for paths.
+pub struct Mesh {
+    pub bake: Bake
+    ox: f32
+    oz: f32
+    side: f32
+    nx: i32
+    nz: i32
+    tiles: Vec<Tile>
+    joins: Vec<Joins>
+    /// The epoch each tile last changed in. A path is stale when one of its tiles is younger than it.
+    stamp: Vec<u32>
+    pub epoch: u32 = 1
+    /// Number of the first polygon of each tile, when all are counted through.
+    base: Vec<u32>
+    /// The same for clusters.
+    cluster_base: Vec<u32>
+    arrivals: Vec<Arrival> = []
+    shut: Vec<bool>
+    seen: u64
+}
+
+/// Builds the whole mesh. An empty string from `Mesh.problem` means it can be used.
+pub fn Mesh.bake(w: World, d: Bake) -> Mesh needs { std.tasks.Tasks } {
+    let (lo, hi) = w.bounds()
+    let side = d.tile.to_f32() * d.cell
+    let sound = problem_of(w, d).is_empty()
+    let (ox, oz) = if sound { (lo.x, lo.z) } else { (0.0f32, 0.0f32) }
+    let nx = if sound { std.num.max(((hi.x - lo.x) / side).ceil().to_i32(), 1) } else { 0 }
+    let nz = if sound { std.num.max(((hi.z - lo.z) / side).ceil().to_i32(), 1) } else { 0 }
+    let n = (nx * nz).to_u64()
+    let m = Mesh {
+        bake: d
+        ox
+        oz
+        side
+        nx
+        nz
+        tiles: [Tile {} for _i in 0..n]
+        joins: [Joins {} for _i in 0..n]
+        stamp: Vec.filled(n, 1u32)
+        base: Vec.filled(n + 1, 0u32)
+        cluster_base: Vec.filled(n + 1, 0u32)
+        shut: Vec.filled(w.doors.to_u64() + 1, false)
+        seen: w.forgotten + w.changes.len()
+    }
+    if n > 0 { m.rebuild(w, Span2 { x0: 0, z0: 0, x1: nx, z1: nz }) }
+    m
+}
+/// Empty when a world can be baked this way; otherwise what to change.
+pub fn problem_of(w: World, d: Bake) -> str {
+    if w.shapes.len() + w.grounds.len() == 0 { return "the world is empty: place a mesh or a ground first" }
+    if d.cell <= 0.0 || d.walker.radius <= 0.0 || d.walker.height <= 0.0 { return "cell, radius and height must be above 0" }
+    if d.tile < 16 || d.tile > 128 { return "tile must be 16 to 128 voxels" }
+    if d.walker.radius / d.cell > 16.0 { return "cell is too small for this radius: use at least radius / 16" }
+    let (lo, hi) = w.bounds()
+    let e = hi.sub(lo)
+    let side = d.tile.to_f32() * d.cell
+    if !e.x.is_finite() || !e.z.is_finite() { return "a shape has no vertices, or one that is not finite" }
+    if (e.x / side) * (e.z / side) > 1000000.0 { return "the world is too big for this cell: use a larger cell or tile" }
+    ""
+}
+/// Rebuilds the tiles the world changed in since the last bake or update. Returns how many.
+/// Ground added outside the first bake's bounds is not seen.
+pub fn Mesh.update(mut m: Mesh, w: World) -> u32 needs { std.tasks.Tasks } {
+    while m.shut.len() <= w.doors.to_u64() { m.shut.push(false) }
+    let end = w.forgotten + w.changes.len()
+    if m.seen == end || m.tiles.len() == 0 { return 0 }
+    let all = Span2 { x0: 0, z0: 0, x1: m.nx, z1: m.nz }
+    let g = m.grid()
+    let dirty: Vec<Span2> = []
+    if m.seen < w.forgotten { dirty.push(all) } else {
+        for k in m.seen - w.forgotten..w.changes.len() {
+            let c = w.changes[k]
+            let r = g.cover(c.lo.x, c.lo.z, c.hi.x, c.hi.z, all)
+            if r.x0 >= r.x1 || r.z0 >= r.z1 { continue }
+            // Overlapping changes become one box, so that no tile is built twice.
+            let i: u64 = 0
+            while i < dirty.len() {
+                let o = dirty[i]
+                if o.x0 < r.x1 && r.x0 < o.x1 && o.z0 < r.z1 && r.z0 < o.z1 {
+                    r = Span2 { x0: std.num.min(o.x0, r.x0), z0: std.num.min(o.z0, r.z0), x1: std.num.max(o.x1, r.x1), z1: std.num.max(o.z1, r.z1) }
+                    let _ = try dirty.swap_remove(i)
+                    i = 0
+                } else { i += 1 }
+            }
+            dirty.push(r)
+        }
+    }
+    m.seen = end
+    let n: u32 = 0
+    for r in dirty {
+        m.rebuild(w, r)
+        n += ((r.x1 - r.x0) * (r.z1 - r.z0)).to_u32()
+    }
+    n
+}
+fn Mesh.grid(m: Mesh) -> Grid { Grid { ox: m.ox, oz: m.oz, side: m.side, pad: padding(m.bake).to_f32() * m.bake.cell } }
+
+struct Job { at: u64, tile: Tile = Tile {}, join: Joins = Joins {} }
+fn Mesh.rebuild(mut m: Mesh, w: World, r: Span2) needs { std.tasks.Tasks } {
+    m.epoch += 1
+    let soup = Soup.gather(w, m.grid(), r)
+    let (nx, d, ox, oz, side) = (m.nx, m.bake, m.ox, m.oz, m.side)
+    let jobs: Vec<Job> = [Job { at: k } for k in 0..((r.x1 - r.x0) * (r.z1 - r.z0)).to_u64()]
+    let across = (r.x1 - r.x0).to_u64()
+    par.chunks(mut jobs, 1) { k, mut c => c[0].tile = build_tile(w, soup, k, ox + (r.x0.to_u64() + k % across).to_f32() * side, oz + (r.z0.to_u64() + k / across).to_f32() * side, d) }
+    for j in mut jobs {
+        let at = (r.z0.to_u64() + j.at / across) * nx.to_u64() + r.x0.to_u64() + j.at % across
+        std.mem.swap(mut m.tiles[at], mut j.tile)
+        m.stamp[at] = m.epoch
+    }
+    // Everything whose links may lead into a rebuilt tile is joined again.
+    let far = ((d.walker.jump_far + d.walker.radius * 2.0) / side).ceil().to_i32()
+    let q = Span2 { x0: std.num.max(r.x0 - far, 0), z0: std.num.max(r.z0 - far, 0), x1: std.num.min(r.x1 + far, m.nx), z1: std.num.min(r.z1 + far, m.nz) }
+    let links: Vec<Job> = []
+    for z in q.z0..q.z1 { for x in q.x0..q.x1 { links.push(Job { at: (z * nx + x).to_u64() }) } }
+    for a in w.authors {
+        for (p, o) in [(a.from, a.to), (a.to, a.from)] {
+            let (tp, to) = (m.tile_at(p.x, p.z), m.tile_at(o.x, o.z))
+            if tp < 0 || to < 0 || !in_span(to, r, nx) || in_span(tp, q, nx) { continue }
+            for z in -1i32..2 { for x in -1i32..2 {
+                let (tx, tz) = (tp % nx + x, tp / nx + z)
+                if tx < 0 || tz < 0 || tx >= m.nx || tz >= m.nz { continue }
+                let t = (tz * nx + tx).to_u64()
+                let known = false
+                for l in links { if l.at == t { known = true } }
+                if !known { links.push(Job { at: t }) }
+            } }
+        }
+    }
+    par.chunks(mut links, 1) { _, mut c => c[0].join = join_tile(m, w, c[0].at) }
+    for j in mut links {
+        std.mem.swap(mut m.joins[j.at], mut j.join)
+        m.stamp[j.at] = m.epoch
+    }
+    m.count()
+}
+fn in_span(t: i32, r: Span2, nx: i32) -> bool { t % nx >= r.x0 && t % nx < r.x1 && t / nx >= r.z0 && t / nx < r.z1 }
+fn Mesh.count(mut m: Mesh) {
+    m.arrivals.clear()
+    for t in 0..m.tiles.len() {
+        m.base[t + 1] = m.base[t] + m.tiles[t].poly.len().to_u32()
+        m.cluster_base[t + 1] = m.cluster_base[t] + m.tiles[t].clusters.to_u32()
+        let j = m.joins[t]
+        for p in 0..m.tiles[t].poly.len() {
+            for l in j.first[p]..j.first[p + 1] { if j.link[l.to_u64()].kind != WALK_LINK { m.arrivals.push(Arrival { to: j.link[l.to_u64()].to, from: make_ref(t, p), link: l }) } }
+        }
+    }
+    m.arrivals.sort_by { a, b => if a.to != b.to { a.to.cmp(b.to) } else if a.from != b.from { a.from.cmp(b.from) } else { a.link.cmp(b.link) } }
+}
+
+/// Shuts or opens a door from `World.door`. Takes effect at once; paths through it go stale by `Mesh.fresh`.
+pub fn Mesh.set_door(mut m: Mesh, door: u16, open: bool) { if door.to_u64() < m.shut.len() { m.shut[door.to_u64()] = !open } }
+pub fn Mesh.door_open(m: Mesh, door: u16) -> bool { door.to_u64() >= m.shut.len() || !m.shut[door.to_u64()] }
+pub fn Mesh.polygons(m: Mesh) -> u32 { m.base[m.tiles.len()] }
+
+fn Mesh.tile_at(m: Mesh, x: f32, z: f32) -> i32 {
+    let (i, j) = (((x - m.ox) / m.side).floor(), ((z - m.oz) / m.side).floor())
+    if i < 0.0 || j < 0.0 || i >= m.nx.to_f32() || j >= m.nz.to_f32() { -1 } else { j.to_i32() * m.nx + i.to_i32() }
+}
+fn Mesh.node(m: Mesh, r: u32) -> u64 { m.base[tile_of(r)].to_u64() + poly_of(r) }
+
+/// Calls for the solid intervals of the column at a point: (first, end) into the tile's `lo` and `hi`.
+fn Mesh.column(m: Mesh, x: f32, z: f32) -> (u64, u64, u64) {
+    let t = m.tile_at(x, z)
+    if t < 0 || m.tiles[t.to_u64()].col.len() == 0 { return (0, 0, 0) }
+    let k = t.to_u64()
+    let last = m.bake.tile.to_i32() - 1
+    let u = std.num.min(((x - m.ox - (t % m.nx).to_f32() * m.side) / m.bake.cell).to_i32(), last)
+    let v = std.num.min(((z - m.oz - (t / m.nx).to_f32() * m.side) / m.bake.cell).to_i32(), last)
+    let c = (std.num.max(v, 0) * (last + 1) + std.num.max(u, 0)).to_u64()
+    (k, m.tiles[k].col[c].to_u64(), m.tiles[k].col[c + 1].to_u64())
+}
+/// Top of the solid nearest to `y` in the column at a point; `y` itself where there is nothing.
+fn Mesh.top(m: Mesh, x: f32, z: f32, y: f32) -> f32 {
+    let (t, from, to) = m.column(x, z)
+    let best = std.f32.INFINITY
+    let at = y
+    for i in from..to {
+        let h = m.tiles[t].base + m.tiles[t].hi[i].to_f32() / FINE
+        if (h - y).abs() < best {
+            best = (h - y).abs()
+            at = h
+        }
+    }
+    at
+}
+/// Height of the ground under a point near `y`, smoothed across stairs.
+pub fn Mesh.height(m: Mesh, x: f32, z: f32, y: f32) -> f32 {
+    let c = m.bake.cell
+    let (u, v) = ((x - m.ox) / c - 0.5, (z - m.oz) / c - 0.5)
+    let (i, j) = (u.floor(), v.floor())
+    let (fu, fv) = (u - i, v - j)
+    let mid = m.top(x, z, y)
+    let h: f32 = 0.0
+    for (du, dv, k) in [(0.5f32, 0.5f32, (1.0 - fu) * (1.0 - fv)), (1.5f32, 0.5f32, fu * (1.0 - fv)), (0.5f32, 1.5f32, (1.0 - fu) * fv), (1.5f32, 1.5f32, fu * fv)] {
+        let q = m.top(m.ox + (i + du) * c, m.oz + (j + dv) * c, mid)
+        h += (if (q - mid).abs() <= m.bake.walker.step { q } else { mid }) * k
+    }
+    h
+}
+/// Is there nothing solid between two heights at a point?
+fn Mesh.open_between(m: Mesh, x: f32, z: f32, lo: f32, hi: f32) -> bool {
+    let (t, from, to) = m.column(x, z)
+    for i in from..to {
+        if m.tiles[t].base + m.tiles[t].lo[i].to_f32() / FINE < hi && m.tiles[t].base + m.tiles[t].hi[i].to_f32() / FINE > lo { return false }
+    }
+    true
+}
+
+/// How far outside a polygon a point is, on the map; 0 inside. And the nearest point in it.
+fn Tile.closest(t: Tile, p: Poly, x: f32, z: f32) -> (f32, f32, f32) {
+    let inside = true
+    let best = (std.f32.INFINITY, x, z)
+    let n = p.n.to_u64()
+    for k in 0..n {
+        let (a, b) = (t.vert[p.v[k].to_u64()], t.vert[p.v[(k + 1) % n].to_u64()])
+        let (dx, dz) = (b.x - a.x, b.z - a.z)
+        if dz * (x - a.x) - dx * (z - a.z) >= 0.0 { continue }
+        inside = false
+        let s = ((((x - a.x) * dx + (z - a.z) * dz) / (dx * dx + dz * dz))).max(0.0).min(1.0)
+        let (qx, qz) = (a.x + dx * s, a.z + dz * s)
+        let e = (qx - x) * (qx - x) + (qz - z) * (qz - z)
+        if e < best.0 { best = (e, qx, qz) }
+    }
+    if inside { (0.0, x, z) } else { best }
+}
+/// The walkable point nearest to `p`, looking `reach` metres around on the map and `reach` up and down.
+/// Height counts double, so the floor of the right storey wins.
+pub fn Mesh.nearest(m: Mesh, p: math.Vec3, reach: f32) -> Spot { m.nearest_where(p, reach, 0xffff) }
+/// The same, among the area kinds in `allow` (bit per kind).
+pub fn Mesh.nearest_where(m: Mesh, p: math.Vec3, reach: f32, allow: u32) -> Spot {
+    let best = Spot {}
+    let best_d = reach * reach * 5.0001
+    let r = Grid { ox: m.ox, oz: m.oz, side: m.side, pad: 0.0 }.cover(p.x - reach, p.z - reach, p.x + reach, p.z + reach, Span2 { x0: 0, z0: 0, x1: m.nx, z1: m.nz })
+    for z in r.z0..r.z1 { for x in r.x0..r.x1 {
+        let k = (z * m.nx + x).to_u64()
+        let t = m.tiles[k]
+        for i in 0..t.poly.len() {
+            let q = t.poly[i]
+            if (allow >> q.area.to_u32()) & 1 == 0 { continue }
+            let (ex, ez) = ((q.lo.x - p.x).max(p.x - q.hi.x).max(0.0), (q.lo.z - p.z).max(p.z - q.hi.z).max(0.0))
+            let ey = (q.lo.y - 1.0 - p.y).max(p.y - q.hi.y - 1.0).max(0.0)
+            if ex * ex + ez * ez + ey * ey * 4.0 >= best_d || ex > reach || ez > reach { continue }
+            let (d, qx, qz) = t.closest(q, p.x, p.z)
+            if d >= best_d || d > reach * reach { continue }
+            let y = m.top(qx, qz, t.flat_height(q, qx, qz))
+            let e = d + (y - p.y) * (y - p.y) * 4.0
+            if e < best_d && (y - p.y).abs() <= reach {
+                best_d = e
+                best = Spot { poly: make_ref(k, i), pos: math.Vec3.new(qx, y, qz) }
+            }
+        }
+    } }
+    if best.found() { best.pos.y = m.height(best.pos.x, best.pos.z, best.pos.y) }
+    best
+}

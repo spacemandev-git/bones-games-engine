@@ -1,0 +1,415 @@
+namespace nav
+
+const NONE16: u16 = 0xffff
+
+/// Splits the floors of a tile into regions without holes or overlaps: rows are swept into simple strips, then
+/// strips that share the longest border are joined while the result keeps no hole (its Euler number stays 1).
+/// Returns a region per floor, `NONE16` where nobody walks.
+fn regions(f: Floors, pad: u64, tile: u64, min_cells: u32) -> Vec<u16> {
+    let n = f.n
+    let of: Vec<u16> = Vec.filled(f.y.len(), NONE16)
+    let count: u64 = 0
+    let above_uses: Vec<u32> = []
+    // Runs of a row as (region above or NONE16, first floor), numbered from 0 each row.
+    let run_of: Vec<u32> = Vec.filled(f.y.len(), 0u32)
+    for z in pad..pad + tile {
+        let up: Vec<u16> = []
+        above_uses.clear()
+        for _i in 0..count { above_uses.push(0) }
+        let row_from = f.first[z * n + pad].to_u64()
+        let row_to = f.first[z * n + pad + tile].to_u64()
+        for x in pad..pad + tile {
+            for i in f.first[z * n + x].to_u64()..f.first[z * n + x + 1].to_u64() {
+                if f.area[i] == 0 { continue }
+                let w = f.link[i * 4 + 2]
+                let run: u64 = 0
+                if x > pad && w >= 0 && f.area[w.to_u64()] == f.area[i] {
+                    run = run_of[w.to_u64()].to_u64()
+                } else {
+                    run = up.len()
+                    up.push(NONE16)
+                }
+                run_of[i] = run.to_u32()
+                let b = f.link[i * 4 + 1]
+                if z > pad && b >= 0 && f.area[b.to_u64()] == f.area[i] {
+                    let r = of[b.to_u64()]
+                    if up[run] == NONE16 { up[run] = r } else if up[run] != r { up[run] = NONE16 - 1 }
+                }
+            }
+        }
+        for u in up { if u < NONE16 - 1 { above_uses[u.to_u64()] += 1 } }
+        let name: Vec<u16> = []
+        for u in up {
+            if u < NONE16 - 1 && above_uses[u.to_u64()] == 1 { name.push(u) } else {
+                name.push(count.to_u16())
+                count += 1
+            }
+        }
+        for i in row_from..row_to { if f.area[i] != 0 { of[i] = name[run_of[i].to_u64()] } }
+    }
+    join(f, mut of, count, pad, tile)
+    drop_islands(f, mut of, count, pad, tile, min_cells)
+    of
+}
+
+@derive(Copy) struct Contact { a: u32, b: u32, len: u32 }
+fn join(f: Floors, mut of: Vec<u16>, count: u64, pad: u64, tile: u64) {
+    let n = f.n
+    let words = (tile * tile + 63) / 64
+    let cover: Vec<u64> = Vec.filled(words * count, 0u64)
+    let row0: Vec<u32> = Vec.filled(count, 0xffffu32)
+    let row1: Vec<u32> = Vec.filled(count, 0u32)
+    let pairs: Vec<u64> = []
+    for z in pad..pad + tile { for x in pad..pad + tile {
+        for i in f.first[z * n + x].to_u64()..f.first[z * n + x + 1].to_u64() {
+            if of[i] == NONE16 { continue }
+            let r = of[i].to_u64()
+            let bit = (z - pad) * tile + x - pad
+            cover[r * words + bit / 64] |= 1u64 << (bit % 64)
+            row0[r] = std.num.min(row0[r], z.to_u32())
+            row1[r] = std.num.max(row1[r], z.to_u32())
+            for q in 0..2u64 {
+                let j = f.link[i * 4 + q]
+                if j < 0 || (q == 0 && x + 1 == pad + tile) || (q == 1 && z == pad) { continue }
+                let s = of[j.to_u64()]
+                if s != NONE16 && s != of[i] && f.area[j.to_u64()] == f.area[i] {
+                    let (lo, hi) = (std.num.min(s, of[i]).to_u64(), std.num.max(s, of[i]).to_u64())
+                    pairs.push(lo << 32 | hi)
+                }
+            }
+        }
+    } }
+    pairs.sort()
+    let contacts: Vec<Contact> = []
+    for k in 0..pairs.len() {
+        if k > 0 && pairs[k] == pairs[k - 1] { contacts[contacts.len() - 1].len += 1 } else { contacts.push(Contact { a: (pairs[k] >> 32).to_u32(), b: (pairs[k] & 0xffffffffu64).to_u32(), len: 1 }) }
+    }
+    let tries: u32 = 0
+    while contacts.len() > 0 && tries < 400 {
+        tries += 1
+        let best: u64 = 0
+        for k in 1..contacts.len() { if contacts[k].len > contacts[best].len { best = k } }
+        let (a, b) = (contacts[best].a.to_u64(), contacts[best].b.to_u64())
+        let clash = false
+        for w in 0..words { if (cover[a * words + w] & cover[b * words + w]) != 0 { clash = true } }
+        let (z0, z1) = (std.num.min(row0[a], row0[b]), std.num.max(row1[a], row1[b]))
+        if clash || euler(f, of, a.to_u16(), b.to_u16(), z0.to_u64(), z1.to_u64(), pad, tile) != 1 {
+            let _ = try contacts.swap_remove(best)
+            continue
+        }
+        for z in row0[b].to_u64()..row1[b].to_u64() + 1 {
+            for i in f.first[z * n + pad].to_u64()..f.first[z * n + pad + tile].to_u64() { if of[i] == b.to_u16() { of[i] = a.to_u16() } }
+        }
+        for w in 0..words { cover[a * words + w] |= cover[b * words + w] }
+        row0[a] = z0
+        row1[a] = z1
+        let next: Vec<Contact> = []
+        for c in contacts {
+            let (p, q) = (if c.a == b { a.to_u32() } else { c.a }, if c.b == b { a.to_u32() } else { c.b })
+            if p == q { continue }
+            let e = Contact { a: std.num.min(p, q), b: std.num.max(p, q), len: c.len }
+            let found = false
+            for k in 0..next.len() {
+                if next[k].a == e.a && next[k].b == e.b {
+                    next[k].len += e.len
+                    found = true
+                    break
+                }
+            }
+            if !found { next.push(e) }
+        }
+        contacts = next
+    }
+}
+/// Cells minus joints plus full 2 by 2 blocks of two regions together: 1 for a disc, less by one for each hole.
+fn euler(f: Floors, of: [u16], a: u16, b: u16, z0: u64, z1: u64, pad: u64, tile: u64) -> i32 {
+    let n = f.n
+    let e: i32 = 0
+    for z in z0..z1 + 1 { for x in pad..pad + tile {
+        for i in f.first[z * n + x].to_u64()..f.first[z * n + x + 1].to_u64() {
+            if of[i] != a && of[i] != b { continue }
+            e += 1
+            let r = if x + 1 < pad + tile { f.link[i * 4] } else { -1 }
+            let d = if z + 1 < pad + tile { f.link[i * 4 + 3] } else { -1 }
+            let right = r >= 0 && (of[r.to_u64()] == a || of[r.to_u64()] == b)
+            let down = d >= 0 && (of[d.to_u64()] == a || of[d.to_u64()] == b)
+            if right { e -= 1 }
+            if down { e -= 1 }
+            if right && down {
+                let p = f.link[r.to_u64() * 4 + 3]
+                if p >= 0 && p == f.link[d.to_u64() * 4] && (of[p.to_u64()] == a || of[p.to_u64()] == b) { e += 1 }
+            }
+        }
+    } }
+    e
+}
+/// Removes groups of connected regions that are small and touch no tile border.
+fn drop_islands(f: Floors, mut of: Vec<u16>, count: u64, pad: u64, tile: u64, min_cells: u32) {
+    let n = f.n
+    let group: Vec<u16> = Vec.from_fn(count) { i => i.to_u16() }
+    let size: Vec<u32> = Vec.filled(count, 0u32)
+    for z in pad..pad + tile { for x in pad..pad + tile {
+        for i in f.first[z * n + x].to_u64()..f.first[z * n + x + 1].to_u64() {
+            if of[i] == NONE16 { continue }
+            let edge = false
+            for q in 0..4u64 {
+                let j = f.link[i * 4 + q]
+                if j < 0 || f.area[j.to_u64()] == 0 { continue }
+                let s = of[j.to_u64()]
+                if s == NONE16 {
+                    edge = true
+                } else {
+                    let (a, b) = (root(group, of[i]), root(group, s))
+                    if a != b { group[std.num.max(a, b).to_u64()] = std.num.min(a, b) }
+                }
+            }
+            size[of[i].to_u64()] += if edge { min_cells } else { 1 }
+        }
+    } }
+    let total: Vec<u32> = Vec.filled(count, 0u32)
+    for r in 0..count { total[root(group, r.to_u16()).to_u64()] += size[r] }
+    for i in 0..of.len() { if of[i] != NONE16 && total[root(group, of[i]).to_u64()] < min_cells { of[i] = NONE16 } }
+}
+fn root(group: [u16], i: u16) -> u16 {
+    let r = i
+    while group[r.to_u64()] != r { r = group[r.to_u64()] }
+    r
+}
+
+/// A corner of a region outline, in voxels from the tile's corner. `beyond` says what lies across the side that
+/// starts here: a region, `NONE16` for a wall, or `OUT + side` for the next tile.
+@derive(Copy) struct Corner { x: i32, z: i32, y: f32, beyond: u16 }
+const OUT: u16 = 0xfff0
+
+/// Walks once round region `r` with the inside on the left.
+fn outline(f: Floors, of: [u16], start: u64, start_x: u64, start_z: u64, pad: u64, tile: u64) -> Vec<Corner> {
+    let out: Vec<Corner> = []
+    let r = of[start]
+    let i = start
+    let (x, z) = ((start_x - pad).to_i32(), (start_z - pad).to_i32())
+    let t = tile.to_i32()
+    // The start is the first floor of its region in reading order, so nothing of it lies on side 1.
+    let side: u64 = 1
+    loop {
+        let j = f.link[i * 4 + side]
+        let (ax, az) = (x + side_x(side), z + side_z(side))
+        let out_of_tile = ax < 0 || az < 0 || ax >= t || az >= t
+        let there = if j < 0 || f.area[j.to_u64()] == 0 { NONE16 } else if out_of_tile { OUT + side.to_u16() } else { of[j.to_u64()] }
+        if there == r {
+            i = j.to_u64()
+            x = ax
+            z = az
+            side = (side + 3) % 4
+        } else {
+            let (cx, cz) = if side == 0 { (x + 1, z + 1) } else if side == 1 { (x + 1, z) } else if side == 2 { (x, z) } else { (x, z + 1) }
+            // The corner's height is the mean of the floors that meet there.
+            let y = f.y[i]
+            let m: f32 = 1.0
+            let back = (side + 3) % 4
+            for (p, q) in [(side, back), (back, side)] {
+                let u = f.link[i * 4 + p]
+                if u < 0 { continue }
+                y += f.y[u.to_u64()]
+                m += 1.0
+                if p == side {
+                    let w = f.link[u.to_u64() * 4 + q]
+                    if w >= 0 {
+                        y += f.y[w.to_u64()]
+                        m += 1.0
+                    }
+                }
+            }
+            out.push(Corner { x: cx, z: cz, y: y / m, beyond: there })
+            side = (side + 1) % 4
+        }
+        if (i == start && side == 1) || out.len() > 60000 { break }
+    }
+    out
+}
+
+/// Metres a long side may float above or sink under the ground.
+const MAX_LIFT: f32 = 0.5
+/// Straightens an outline within `error` voxels. Corners where the far side changes stay, so neighbours agree.
+fn straighten(c: [Corner], error: f32) -> Vec<Corner> {
+    let n = c.len()
+    let keep: Vec<bool> = Vec.filled(n, false)
+    let anchors: u64 = 0
+    for i in 0..n {
+        if c[i].beyond != c[(i + n - 1) % n].beyond {
+            keep[i] = true
+            anchors += 1
+        }
+    }
+    if anchors < 2 {
+        let (a, b): (u64, u64) = (0, 0)
+        for i in 1..n {
+            if c[i].x < c[a].x || (c[i].x == c[a].x && c[i].z < c[a].z) { a = i }
+            if c[i].x > c[b].x || (c[i].x == c[b].x && c[i].z > c[b].z) { b = i }
+        }
+        keep[a] = true
+        keep[b] = true
+    }
+    let i: u64 = 0
+    while i < n {
+        if !keep[i] {
+            i += 1
+            continue
+        }
+        // From this corner to the next kept one, split at the farthest point until all are near.
+        loop {
+            let j = i + 1
+            while !keep[j % n] { j += 1 }
+            let (p, q) = (c[i], c[j % n])
+            // Measured from the smaller end, so the region across picks the same corner.
+            let flip = q.x < p.x || (q.x == p.x && q.z < p.z)
+            let (a, b) = if flip { (q, p) } else { (p, q) }
+            let (far, at) = (error * error, 0u64)
+            for s in 1..j - i {
+                let k = if flip { j - s } else { i + s }
+                let g = c[k % n]
+                let e = seg_dist2(g.x.to_f32(), g.z.to_f32(), a.x.to_f32(), a.z.to_f32(), b.x.to_f32(), b.z.to_f32())
+                if c[i].beyond >= OUT {
+                    // Walls and tile borders also follow the ground, so long sides know their height.
+                    let (ax, az, bx, bz) = ((g.x - a.x).to_f32(), (g.z - a.z).to_f32(), (b.x - a.x).to_f32(), (b.z - a.z).to_f32())
+                    let lift = (g.y - a.y - (b.y - a.y) * (ax * bx + az * bz) / (bx * bx + bz * bz).max(1.0)) * error / MAX_LIFT
+                    e = e.max(lift * lift)
+                }
+                if e > far {
+                    far = e
+                    at = k % n
+                }
+            }
+            if far <= error * error { break }
+            keep[at] = true
+        }
+        i += 1
+    }
+    let out: Vec<Corner> = []
+    for k in 0..n { if keep[k] { out.push(c[k]) } }
+    if out.len() == 2 {
+        // A sliver: keep its widest point so it still holds together.
+        let (far, at) = (-1.0f32, 0u64)
+        for k in 0..n {
+            let e = seg_dist2(c[k].x.to_f32(), c[k].z.to_f32(), out[0].x.to_f32(), out[0].z.to_f32(), out[1].x.to_f32(), out[1].z.to_f32())
+            if e > far {
+                far = e
+                at = k
+            }
+        }
+        keep[at] = true
+        out.clear()
+        for k in 0..n { if keep[k] { out.push(c[k]) } }
+    }
+    out
+}
+fn seg_dist2(px: f32, pz: f32, ax: f32, az: f32, bx: f32, bz: f32) -> f32 {
+    let (dx, dz) = (bx - ax, bz - az)
+    let l = dx * dx + dz * dz
+    let t = if l > 0.0 { (((px - ax) * dx + (pz - az) * dz) / l).max(0.0).min(1.0) } else { 0.0 }
+    let (ex, ez) = (ax + dx * t - px, az + dz * t - pz)
+    ex * ex + ez * ez
+}
+
+/// Twice the area of a triangle, positive when it faces up.
+fn turn(a: Corner, b: Corner, c: Corner) -> i32 { (b.z - a.z) * (c.x - a.x) - (b.x - a.x) * (c.z - a.z) }
+fn same(a: Corner, b: Corner) -> bool { a.x == b.x && a.z == b.z }
+fn between(a: Corner, b: Corner, p: Corner) -> bool {
+    turn(a, b, p) == 0 && p.x >= std.num.min(a.x, b.x) && p.x <= std.num.max(a.x, b.x) && p.z >= std.num.min(a.z, b.z) && p.z <= std.num.max(a.z, b.z)
+}
+fn crosses(a: Corner, b: Corner, c: Corner, d: Corner) -> bool {
+    let (p, q, r, s) = (turn(a, b, c), turn(a, b, d), turn(c, d, a), turn(c, d, b))
+    if ((p > 0 && q < 0) || (p < 0 && q > 0)) && ((r > 0 && s < 0) || (r < 0 && s > 0)) { return true }
+    between(a, b, c) || between(a, b, d) || between(c, d, a) || between(c, d, b)
+}
+/// Whether the diagonal from corner i to corner i+2 of the remaining outline stays inside.
+fn is_ear(c: [Corner], left: [u32], i: u64) -> bool {
+    let n = left.len()
+    let (h, a, m, b, e) = (c[left[(i + n - 1) % n].to_u64()], c[left[i].to_u64()], c[left[(i + 1) % n].to_u64()], c[left[(i + 2) % n].to_u64()], c[left[(i + 3) % n].to_u64()])
+    if turn(a, m, b) <= 0 { return false }
+    // The diagonal must leave corner a inside its angle, and arrive at b inside its own.
+    if n > 3 && (!in_cone(h, a, m, b) || !in_cone(m, b, e, a)) { return false }
+    for k in 0..n {
+        let (p, q) = (c[left[k].to_u64()], c[left[(k + 1) % n].to_u64()])
+        if k == i || k == (i + 1) % n || same(p, a) || same(q, a) || same(p, b) || same(q, b) { continue }
+        if crosses(a, b, p, q) { return false }
+    }
+    true
+}
+/// Is `to` within the inner angle at `at`, between the sides from `before` and to `after`?
+fn in_cone(before: Corner, at: Corner, after: Corner, to: Corner) -> bool {
+    if turn(before, at, after) >= 0 { turn(at, to, before) > 0 && turn(to, at, after) > 0 } else { !(turn(at, to, after) >= 0 && turn(to, at, before) >= 0) }
+}
+/// Cuts ears, shortest diagonal first. Triangles index into `c`.
+fn triangulate(c: [Corner]) -> Vec<u32> {
+    let out: Vec<u32> = []
+    let left: Vec<u32> = Vec.from_fn(c.len()) { i => i.to_u32() }
+    while left.len() > 3 {
+        let n = left.len()
+        let (best, at): (i32, u64) = (std.i32.MAX, n)
+        for i in 0..n {
+            let (a, b) = (c[left[i].to_u64()], c[left[(i + 2) % n].to_u64()])
+            let l = (a.x - b.x) * (a.x - b.x) + (a.z - b.z) * (a.z - b.z)
+            if l < best && is_ear(c, left, i) {
+                best = l
+                at = i
+            }
+        }
+        if at == n {
+            // Straightening made the outline touch itself: take the shortest ear that at least faces up, or drop a flat corner.
+            for i in 0..n {
+                let (a, m, b) = (c[left[i].to_u64()], c[left[(i + 1) % n].to_u64()], c[left[(i + 2) % n].to_u64()])
+                let l = (a.x - b.x) * (a.x - b.x) + (a.z - b.z) * (a.z - b.z)
+                if l < best && turn(a, m, b) >= 0 {
+                    best = l
+                    at = i
+                }
+            }
+            if at == n { return out }
+        }
+        let (a, m, b) = (left[at], left[(at + 1) % n], left[(at + 2) % n])
+        if turn(c[a.to_u64()], c[m.to_u64()], c[b.to_u64()]) > 0 { for k in [a, m, b] { out.push(k) } }
+        let _ = try left.remove((at + 1) % n)
+    }
+    if left.len() == 3 && turn(c[left[0].to_u64()], c[left[1].to_u64()], c[left[2].to_u64()]) > 0 { for k in left { out.push(k) } }
+    out
+}
+
+const SIDES: u64 = 6
+/// Joins triangles into convex polygons of up to six corners, longest shared side first (Hertel and Mehlhorn 1983).
+fn convex(c: [Corner], tris: [u32]) -> Vec<Vec<u32>> {
+    let polys: Vec<Vec<u32>> = []
+    for t in 0..tris.len() / 3 { polys.push([tris[t * 3], tris[t * 3 + 1], tris[t * 3 + 2]]) }
+    loop {
+        let (best, ba, bb, bi, bj): (i32, u64, u64, u64, u64) = (0, 0, 0, 0, 0)
+        for a in 0..polys.len() { for b in a + 1..polys.len() {
+            let (pa, pb) = (polys[a].len(), polys[b].len())
+            if pa + pb - 2 > SIDES { continue }
+            for i in 0..pa {
+                let (u, v) = (polys[a][i], polys[a][(i + 1) % pa])
+                for j in 0..pb {
+                    if polys[b][j] != v || polys[b][(j + 1) % pb] != u { continue }
+                    let (p, q) = (c[u.to_u64()], c[v.to_u64()])
+                    let l = (p.x - q.x) * (p.x - q.x) + (p.z - q.z) * (p.z - q.z)
+                    // Both ends of the side must stay convex once it is gone.
+                    let k0 = turn(c[polys[a][(i + pa - 1) % pa].to_u64()], p, c[polys[b][(j + 2) % pb].to_u64()])
+                    let k1 = turn(c[polys[b][(j + pb - 1) % pb].to_u64()], q, c[polys[a][(i + 2) % pa].to_u64()])
+                    if l > best && k0 > 0 && k1 > 0 {
+                        best = l
+                        ba = a
+                        bb = b
+                        bi = i
+                        bj = j
+                    }
+                }
+            }
+        } }
+        if best == 0 { break }
+        let (pa, pb) = (polys[ba].len(), polys[bb].len())
+        let joined: Vec<u32> = []
+        for k in 0..pa - 1 { joined.push(polys[ba][(bi + 1 + k) % pa]) }
+        for k in 0..pb - 1 { joined.push(polys[bb][(bj + 1 + k) % pb]) }
+        polys[ba] = joined
+        let _ = try polys.swap_remove(bb)
+    }
+    polys
+}

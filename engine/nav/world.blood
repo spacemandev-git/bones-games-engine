@@ -1,0 +1,198 @@
+namespace nav
+
+/// Area kinds: 0 cannot be walked, 1 to 15 can, each with its own cost in a `Filter`. 6 to 15 are yours to name.
+pub const BLOCKED: u8 = 0
+pub const WALK: u8 = 1
+pub const ROAD: u8 = 2
+/// Mud, sand and snow of a `geo.Heights` arrive as ROUGH, water as SHALLOWS, asphalt as ROAD.
+pub const ROUGH: u8 = 3
+pub const SHALLOWS: u8 = 4
+pub const DANGER: u8 = 5
+
+/// Link kinds. WALK_LINK joins touching polygons; all others leave the ground.
+pub const WALK_LINK: u8 = 0
+pub const JUMP: u8 = 1
+pub const DROP: u8 = 2
+pub const LADDER: u8 = 3
+/// An authored link that is none of the above: a teleporter, a lift, a vault.
+pub const CUSTOM: u8 = 4
+
+/// Who walks. Bake one mesh per size of walker.
+@derive(Copy) pub struct Walker {
+    /// Metres from the centre line to the shoulder. 0.1 to 5.
+    pub radius: f32 = 0.35
+    /// Headroom needed, metres.
+    pub height: f32 = 1.8
+    /// Highest stair or kerb taken without jumping, metres.
+    pub step: f32 = 0.4
+    /// Steepest ground walked, radians.
+    pub slope: f32 = 0.8
+    /// Highest ledge reached by jumping, metres. 0 turns upward jumps off.
+    pub jump_up: f32 = 1.0
+    /// Widest gap jumped, metres between the edges the centre can stand on. 0 turns jumps off.
+    pub jump_far: f32 = 3.2
+    /// Deepest fall taken on purpose, metres. 0 turns drops off.
+    pub drop: f32 = 4.0
+}
+@derive(Copy) pub struct Bake {
+    pub walker: Walker = Walker {}
+    /// Metres per voxel: about half the radius. Smaller is sharper and slower.
+    pub cell: f32 = 0.2
+    /// Voxels per tile side, 16 to 128. Small tiles rebuild faster, large ones search faster.
+    pub tile: u32 = 48
+    /// How far a wall may be straightened, in voxels. 0.5 to 2.
+    pub error: f32 = 1.1
+    /// Islands smaller than this many square metres are dropped.
+    pub min_island: f32 = 1.0
+}
+
+/// One mesh placed in the world.
+struct Shape { mesh: u32, at: math.Mat4, area: u8, solid: bool, on: bool, lo: math.Vec3, hi: math.Vec3 }
+/// An upright box, turned by `yaw`, that recolours the ground inside it.
+@derive(Copy) struct Zone { center: math.Vec3, half: math.Vec3, yaw: f32, area: u8, door: u16 }
+/// A link given by the author.
+@derive(Copy) pub struct Author {
+    pub from: math.Vec3
+    pub to: math.Vec3
+    pub kind: u8 = LADDER
+    pub both_ways: bool = true
+    /// Extra metres of walking this link is worth avoiding.
+    pub cost: f32 = 0.0
+}
+@derive(Copy) struct Change { lo: math.Vec3, hi: math.Vec3 }
+const KEEP_CHANGES: u64 = 4096
+
+/// The geometry agents walk on. Change it, then call `Mesh.update` on every mesh baked from it.
+pub struct World {
+    meshes: Vec<geo.Mesh> = []
+    shapes: Vec<Shape> = []
+    grounds: Vec<geo.Heights> = []
+    zones: Vec<Zone> = []
+    authors: Vec<Author> = []
+    changes: Vec<Change> = []
+    forgotten: u64 = 0
+    doors: u16 = 0
+}
+pub fn World.new() -> World { World {} }
+/// Stores a mesh once so it can be placed many times.
+pub fn World.mesh(mut w: World, m: geo.Mesh) -> u32 {
+    w.meshes.push(m.clone())
+    (w.meshes.len() - 1).to_u32()
+}
+/// Places a stored mesh and returns the shape's id. The inside of closed meshes is filled, so nobody walks in
+/// a wall or under a crate; pass `solid: false` for open or badly wound meshes.
+pub fn World.place(mut w: World, mesh: u32, at: math.Mat4, area: u8, solid: bool) -> u32 {
+    let (lo, hi) = placed_box(w.meshes[mesh.to_u64()], at)
+    w.shapes.push(Shape { mesh, at, area, solid, on: true, lo, hi })
+    w.touch(lo, hi)
+    (w.shapes.len() - 1).to_u32()
+}
+/// Adds a mesh once, as walkable solid ground.
+pub fn World.add(mut w: World, m: geo.Mesh, at: math.Mat4) -> u32 {
+    let i = w.mesh(m)
+    w.place(i, at, WALK, true)
+}
+/// Every mesh of a model, through its nodes; skinned meshes are left out.
+pub fn World.add_model(mut w: World, m: geo.Model, at: math.Mat4) {
+    if m.nodes.len() == 0 { for g in m.meshes { let _ = w.add(g, at) } }
+    let world: Vec<math.Mat4> = []
+    for n in m.nodes {
+        let l = n.local.to_mat4()
+        world.push(if n.parent < 0 { at.mul(l) } else { world[n.parent.to_u64()].mul(l) })
+        if n.mesh >= 0 && m.meshes[n.mesh.to_u64()].joints.len() == 0 { let _ = w.add(m.meshes[n.mesh.to_u64()], world[world.len() - 1]) }
+    }
+}
+pub fn World.ground(mut w: World, g: geo.Heights) {
+    let (lo, hi) = ground_box(g)
+    w.touch(lo, hi)
+    w.grounds.push(g.clone())
+}
+/// Replaces ground `i` after digging or raising; only `lo..hi` is rebuilt.
+pub fn World.reground(mut w: World, i: u32, g: geo.Heights, lo: math.Vec3, hi: math.Vec3) {
+    w.grounds[i.to_u64()] = g.clone()
+    w.touch(lo, hi)
+}
+pub fn World.move_shape(mut w: World, id: u32, at: math.Mat4) {
+    let i = id.to_u64()
+    w.touch(w.shapes[i].lo, w.shapes[i].hi)
+    let (lo, hi) = placed_box(w.meshes[w.shapes[i].mesh.to_u64()], at)
+    w.shapes[i].at = at
+    w.shapes[i].lo = lo
+    w.shapes[i].hi = hi
+    w.touch(lo, hi)
+}
+/// Takes a shape out of the world, or puts it back.
+pub fn World.show_shape(mut w: World, id: u32, on: bool) {
+    let i = id.to_u64()
+    if w.shapes[i].on == on { return }
+    w.shapes[i].on = on
+    w.touch(w.shapes[i].lo, w.shapes[i].hi)
+}
+/// Gives the ground inside an upright box another area kind. `BLOCKED` keeps agents out.
+pub fn World.zone(mut w: World, center: math.Vec3, half: math.Vec3, yaw: f32, area: u8) {
+    w.zones.push(Zone { center, half, yaw, area, door: 0 })
+    w.touch_zone(center, half)
+}
+/// A doorway: the ground inside the box can be shut and opened with `Mesh.set_door`, at no cost. Returns its id, from 1.
+/// The door leaf itself must not be placed as a shape.
+pub fn World.door(mut w: World, center: math.Vec3, half: math.Vec3, yaw: f32) -> u16 {
+    w.doors += 1
+    w.zones.push(Zone { center, half, yaw, area: WALK, door: w.doors })
+    w.touch_zone(center, half)
+    w.doors
+}
+/// Ladders, lifts, teleporters: both ends snap to the nearest walkable point within 2 m.
+pub fn World.link(mut w: World, l: Author) {
+    w.authors.push(l)
+    w.touch(l.from.min(l.to), l.from.max(l.to))
+}
+/// Marks a box as changed, so meshes rebuild it on their next `update`.
+pub fn World.touch(mut w: World, lo: math.Vec3, hi: math.Vec3) {
+    if w.changes.len() >= KEEP_CHANGES {
+        w.forgotten += w.changes.len()
+        w.changes.clear()
+    }
+    w.changes.push(Change { lo, hi })
+}
+fn World.touch_zone(mut w: World, c: math.Vec3, half: math.Vec3) {
+    let r = (half.x * half.x + half.z * half.z).sqrt()
+    let e = math.Vec3.new(r, half.y, r)
+    w.touch(c.sub(e), c.add(e))
+}
+fn World.bounds(w: World) -> (math.Vec3, math.Vec3) {
+    let lo = math.Vec3.splat(std.f32.INFINITY)
+    let hi = lo.neg()
+    for s in w.shapes {
+        lo = lo.min(s.lo)
+        hi = hi.max(s.hi)
+    }
+    for g in w.grounds {
+        let (a, b) = ground_box(g)
+        lo = lo.min(a)
+        hi = hi.max(b)
+    }
+    (lo, hi)
+}
+fn ground_box(g: geo.Heights) -> (math.Vec3, math.Vec3) {
+    let (lo, hi) = (std.f32.INFINITY, std.f32.NEG_INFINITY)
+    for h in g.h {
+        lo = lo.min(h)
+        hi = hi.max(h)
+    }
+    let side = (g.n - 1).to_f32() * g.cell
+    (math.Vec3.new(g.origin_x, lo, g.origin_z), math.Vec3.new(g.origin_x + side, hi, g.origin_z + side))
+}
+fn placed_box(m: geo.Mesh, at: math.Mat4) -> (math.Vec3, math.Vec3) {
+    let lo = math.Vec3.splat(std.f32.INFINITY)
+    let hi = lo.neg()
+    for i in 0..m.vertex_count() {
+        let p = at.transform_point3(m.at(i))
+        lo = lo.min(p)
+        hi = hi.max(p)
+    }
+    (lo, hi)
+}
+fn ground_area(kind: u32) -> u8 {
+    if kind == geo.WATER { SHALLOWS } else if kind == geo.ASPHALT { ROAD } else if kind == geo.SAND || kind == geo.SNOW || kind == geo.MUD { ROUGH } else { WALK }
+}
+fn near(p: f32, q: f32, eps: f32) -> bool { (p - q).abs() <= eps }

@@ -1,0 +1,129 @@
+namespace nav
+
+@derive(Copy) priv struct Rect { x0: f32, z0: f32, x1: f32, z1: f32 }
+priv struct Maze { half: f32, rects: Vec<Rect>, r: f32 = 0.35 }
+priv fn maze(seed: u64, half: f32, n: u64) -> Maze {
+    let m = Maze { half, rects: [] }
+    for i in 0..n {
+        let (x, z) = ((noise(seed, i * 4) - 0.5) * 2.0 * half, (noise(seed, i * 4 + 1) - 0.5) * 2.0 * half)
+        let (w, d) = (0.5 + noise(seed, i * 4 + 2) * 6.0, 0.5 + noise(seed, i * 4 + 3) * 6.0)
+        m.rects.push(if i % 2 == 0 { Rect { x0: x, z0: z, x1: x + w, z1: z + 0.5 } } else { Rect { x0: x, z0: z, x1: x + 0.5, z1: z + d } })
+    }
+    m
+}
+/// Exact, from the shapes themselves: no voxels.
+priv fn is_free(m: Maze, x: f32, z: f32) -> bool {
+    if x.abs() > m.half - m.r || z.abs() > m.half - m.r { return false }
+    for q in m.rects {
+        let (dx, dz) = ((q.x0 - x).max(x - q.x1).max(0.0), (q.z0 - z).max(z - q.z1).max(0.0))
+        if dx * dx + dz * dz < m.r * m.r { return false }
+    }
+    true
+}
+priv fn world_of(m: Maze) -> World {
+    let w = World.new()
+    put(mut w, -m.half, -1.0, -m.half, m.half, 0.0, m.half)
+    for q in m.rects { put(mut w, q.x0, -0.5, q.z0, q.x1, 3.0, q.z1) }
+    w
+}
+priv fn sees(m: Maze, a: math.Vec2, b: math.Vec2) -> bool {
+    let n = (a.distance(b) / 0.04).ceil().to_u32() + 1
+    for i in 0..n + 1 {
+        let q = a.lerp(b, i.to_f32() / n.to_f32())
+        if !is_free(m, q.x, q.y) { return false }
+    }
+    true
+}
+const REF: f32 = 0.1
+/// The shortest ways from `a` over a 10 cm grid with 32 directions, each then pulled straight by line of sight.
+priv fn grid_lengths(m: Maze, a: math.Vec3, goals: [math.Vec3]) -> Vec<f32> {
+    let n = (m.half * 2.0 / REF).to_i32() + 1
+    let cells = (n * n).to_u64()
+    let open: Vec<bool> = Vec.filled(cells, false)
+    for j in 0..n { for i in 0..n { open[(j * n + i).to_u64()] = is_free(m, i.to_f32() * REF - m.half, j.to_f32() * REF - m.half) } }
+    let s = Search.new()
+    s.begin(cells)
+    let moves: Vec<(i32, i32, f32)> = []
+    for y in -3i32..4 { for x in -3i32..4 {
+        let (u, v) = (std.num.max(x, -x), std.num.max(y, -y))
+        let coprime = (u == 1 && v == 0) || (u == 0 && v == 1) || (u == 1 && v > 0) || (v == 1 && u > 0) || (u == 2 && v == 3) || (u == 3 && v == 2)
+        if coprime { moves.push((x, y, (x * x + y * y).to_f32().sqrt() * REF)) }
+    } }
+    let first = (((a.z + m.half) / REF).round().to_i32() * n + ((a.x + m.half) / REF).round().to_i32()).to_u32()
+    s.seen[first.to_u64()] = Visit { mark: s.mark, from: NOWHERE }
+    s.push(Entry { f: 0.0, r: first })
+    while s.size > 0 {
+        let r = s.pop().r
+        if s.seen[r.to_u64()].shut { continue }
+        s.seen[r.to_u64()].shut = true
+        let (x, y, g) = (r.to_i32() % n, r.to_i32() / n, s.seen[r.to_u64()].g)
+        for d in moves {
+            let (u, v) = (x + d.0, y + d.1)
+            if u < 0 || v < 0 || u >= n || v >= n { continue }
+            let k = (v * n + u).to_u64()
+            // Long strides also need the cell half way.
+            if !open[k] || !open[((y + d.1 / 2) * n + x + d.0 / 2).to_u64()] || s.seen[k].shut { continue }
+            if s.seen[k].mark == s.mark && s.seen[k].g <= g + d.2 { continue }
+            s.seen[k] = Visit { mark: s.mark, g: g + d.2, from: r }
+            s.push(Entry { f: g + d.2, r: k.to_u32() })
+        }
+    }
+    let out: Vec<f32> = []
+    for b in goals {
+        let k = (((b.z + m.half) / REF).round().to_i32() * n + ((b.x + m.half) / REF).round().to_i32()).to_u32()
+        if s.seen[k.to_u64()].mark != s.mark {
+            out.push(std.f32.INFINITY)
+            continue
+        }
+        let way: Vec<math.Vec2> = [math.Vec2.new(b.x, b.z)]
+        while k != NOWHERE {
+            way.push(math.Vec2.new((k.to_i32() % n).to_f32() * REF - m.half, (k.to_i32() / n).to_f32() * REF - m.half))
+            k = s.seen[k.to_u64()].from
+        }
+        way.push(math.Vec2.new(a.x, a.z))
+        let (i, total): (u64, f32) = (0, 0.0)
+        while i + 1 < way.len() {
+            let j = way.len() - 1
+            while j > i + 1 && !sees(m, way[i], way[j]) { j -= 1 }
+            total += way[i].distance(way[j])
+            i = j
+        }
+        out.push(total)
+    }
+    out
+}
+
+test "paths are as short as over a fine grid" {
+    provide { std.tasks.PoolTasks } {
+        let s = Search.new()
+        let (sum, worst, field_sum, n): (f32, f32, f32, u32) = (0.0, 0.0, 0.0, 0)
+        for seed in 1..5u64 {
+            let z = maze(seed, 20.0, 45)
+            let m = Mesh.bake(world_of(z), Bake { walker: Walker { jump_far: 0.0, jump_up: 0.0, drop: 0.0 } })
+            let pts: Vec<math.Vec3> = []
+            let k: u64 = 0
+            while pts.len() < 25 {
+                let p = math.Vec3.new((noise(seed + 50, k) - 0.5) * 39.0, 0.0, (noise(seed + 90, k) - 0.5) * 39.0)
+                k += 1
+                if is_free(z, p.x, p.z) && m.nearest(p, 0.01).found() { pts.push(p) }
+            }
+            let best = grid_lengths(z, pts[0], pts)
+            let field = m.field(mut s, [m.nearest(pts[0], 1.0)], Filter {}, [])
+            for i in 1..pts.len() {
+                let p = m.path(mut s, pts[0], pts[i], Filter {})
+                // Now and then a gap is open to one and not to the other: it is within a voxel of the walker's width.
+                if !p.found() || best[i] > 1000.0 || best[i] < 3.0 { continue }
+                let r = p.length / best[i]
+                sum += r
+                worst = worst.max(r)
+                field_sum += field.distance(m, m.nearest(pts[i], 1.0)) / best[i]
+                n += 1
+            }
+        }
+        let (mean, field_mean) = (sum / n.to_f32(), field_sum / n.to_f32())
+        assert n > 60
+        assert mean < 1.01
+        assert field_mean < 1.3
+        assert worst < 1.0
+    }
+}

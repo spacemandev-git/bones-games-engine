@@ -1,0 +1,174 @@
+namespace nav
+
+/// A convex piece of floor, counter-clockwise from above.
+@derive(Copy) struct Poly {
+    v: [u16; 6] = [0; 6]
+    /// Polygon across each side within the tile, or `NONE16`.
+    beside: [u16; 6] = [0; 6]
+    n: u8 = 0
+    area: u8 = 0
+    door: u16 = 0
+    /// Connected group within the tile; doors are groups of their own.
+    cluster: u16 = 0
+    mid: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    lo: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    hi: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+}
+struct Tile {
+    vert: Vec<math.Vec3> = []
+    poly: Vec<Poly> = []
+    clusters: u16 = 0
+    /// The door each cluster is, or 0.
+    doorway: Vec<u16> = []
+    /// Solid intervals per column in 1/128 m above `base`: true ground height, and what jumps must clear.
+    base: f32 = 0.0
+    col: Vec<u16> = []
+    lo: Vec<u16> = []
+    hi: Vec<u16> = []
+}
+const FINE: f32 = 128.0
+const MAX_POLYS: u64 = 2047
+
+fn padding(d: Bake) -> u64 { (d.walker.radius / d.cell).ceil().to_u64() + 2 }
+
+fn build_tile(w: World, soup: Soup, slot: u64, ox: f32, oz: f32, d: Bake) -> Tile {
+    let t = Tile {}
+    let pad = padding(d)
+    let tile = d.tile.to_u64()
+    let n = tile + pad * 2
+    let (px, pz) = (ox - pad.to_f32() * d.cell, oz - pad.to_f32() * d.cell)
+    let s = solidify(w, soup, slot, n, px, pz, d)
+    if s.lo.len() == 0 { return t }
+    keep_columns(mut t, s, pad, tile)
+    let f = Floors.new(s, d)
+    // Voxels a wall touches count as full, half a voxel too much on average.
+    f.erode(d.walker.radius / d.cell - 0.5)
+    for z in w.zones { stamp(mut f, z, px, pz, d.cell) }
+    let of = regions(f, pad, tile, (d.min_island / (d.cell * d.cell)).to_u32())
+    let done: Vec<bool> = []
+    let chain: Vec<i32> = Vec.filled((tile + 1) * (tile + 1), -1i32)
+    let next: Vec<i32> = []
+    for z in pad..pad + tile { for x in pad..pad + tile {
+        for i in f.first[z * n + x].to_u64()..f.first[z * n + x + 1].to_u64() {
+            if of[i] == NONE16 { continue }
+            let r = of[i].to_u64()
+            while done.len() <= r { done.push(false) }
+            if done[r] { continue }
+            done[r] = true
+            let c = straighten(outline(f, of, i, x, z, pad, tile), d.error)
+            let tris = triangulate(c)
+            for p in convex(c, tris) {
+                if t.poly.len() >= MAX_POLYS { break }
+                let q = Poly { n: p.len().to_u8(), area: (f.area[i] & 15).to_u8(), door: f.area[i] >> 4 }
+                let mid = math.Vec3.ZERO
+                let lo = math.Vec3.splat(std.f32.INFINITY)
+                let hi = lo.neg()
+                for k in 0..p.len() {
+                    let e = c[p[k].to_u64()]
+                    let at = (e.z * (tile.to_i32() + 1) + e.x).to_u64()
+                    let v = chain[at]
+                    while v >= 0 && (t.vert[v.to_u64()].y - e.y).abs() > d.walker.step { v = next[v.to_u64()] }
+                    if v < 0 {
+                        v = t.vert.len().to_i32()
+                        t.vert.push(math.Vec3.new(ox + e.x.to_f32() * d.cell, e.y, oz + e.z.to_f32() * d.cell))
+                        next.push(chain[at])
+                        chain[at] = v
+                    }
+                    q.v[k] = v.to_u16()
+                    q.beside[k] = NONE16
+                    let g = t.vert[v.to_u64()]
+                    mid = mid.add(g)
+                    lo = lo.min(g)
+                    hi = hi.max(g)
+                }
+                q.mid = mid.scale(1.0 / p.len().to_f32())
+                q.lo = lo
+                q.hi = hi
+                t.poly.push(q)
+            }
+        }
+    } }
+    t.pair_sides()
+    t
+}
+fn keep_columns(mut t: Tile, s: Solid, pad: u64, tile: u64) {
+    let base = std.f32.INFINITY
+    for h in s.hi { base = base.min(h) }
+    t.base = base - 1.0
+    for z in pad..pad + tile { for x in pad..pad + tile {
+        t.col.push(t.lo.len().to_u16())
+        let i = s.head[z * s.n + x]
+        while i >= 0 && t.lo.len() < 0xffff {
+            t.lo.push(((s.lo[i.to_u64()] - t.base) * FINE).to_u16())
+            t.hi.push(((s.hi[i.to_u64()] - t.base) * FINE + 0.5).to_u16())
+            i = s.next[i.to_u64()]
+        }
+    } }
+    t.col.push(t.lo.len().to_u16())
+}
+fn stamp(mut f: Floors, z: Zone, ox: f32, oz: f32, cell: f32) {
+    let (c, s) = (z.yaw.cos(), z.yaw.sin())
+    let r = (z.half.x * z.half.x + z.half.z * z.half.z).sqrt()
+    let side = f.n.to_f32() * cell
+    if z.center.x + r < ox || z.center.z + r < oz || z.center.x - r > ox + side || z.center.z - r > oz + side { return }
+    for v in 0..f.n { for u in 0..f.n {
+        let (dx, dz) = (ox + (u.to_f32() + 0.5) * cell - z.center.x, oz + (v.to_f32() + 0.5) * cell - z.center.z)
+        if (dx * c - dz * s).abs() > z.half.x || (dx * s + dz * c).abs() > z.half.z { continue }
+        for i in f.first[v * f.n + u].to_u64()..f.first[v * f.n + u + 1].to_u64() {
+            if f.area[i] != 0 && (f.y[i] - z.center.y).abs() <= z.half.y {
+                f.area[i] = if z.area == BLOCKED { 0 } else if z.door != 0 { (f.area[i] & 15) | z.door << 4 } else { z.area.to_u16() }
+            }
+        }
+    } }
+}
+/// Finds the polygon across every inner side, and the connected groups.
+fn Tile.pair_sides(mut t: Tile) {
+    let keys: Vec<u64> = []
+    for p in 0..t.poly.len() {
+        let q = t.poly[p]
+        for k in 0..q.n.to_u64() {
+            let (a, b) = (q.v[k], q.v[(k + 1) % q.n.to_u64()])
+            keys.push(std.num.min(a, b).to_u64() << 48 | std.num.max(a, b).to_u64() << 32 | p << 8 | k)
+        }
+    }
+    keys.sort()
+    let group: Vec<u16> = Vec.from_fn(t.poly.len()) { i => i.to_u16() }
+    for i in 1..keys.len() {
+        let (a, b) = (keys[i - 1], keys[i])
+        if a >> 32 != b >> 32 { continue }
+        let (p, q) = ((a >> 8) & 0xffffff, (b >> 8) & 0xffffff)
+        t.poly[p].beside[a & 255] = q.to_u16()
+        t.poly[q].beside[b & 255] = p.to_u16()
+        if t.poly[p].door == t.poly[q].door {
+            let (g, h) = (root(group, p.to_u16()), root(group, q.to_u16()))
+            group[std.num.max(g, h).to_u64()] = std.num.min(g, h)
+        }
+    }
+    let name: Vec<u16> = Vec.filled(t.poly.len(), NONE16)
+    t.clusters = 0
+    for p in 0..t.poly.len() {
+        let g = root(group, p.to_u16()).to_u64()
+        if name[g] == NONE16 {
+            name[g] = t.clusters
+            t.clusters += 1
+            t.doorway.push(t.poly[p].door)
+        }
+        t.poly[p].cluster = name[g]
+    }
+}
+/// Height of the polygon's own flat shape at a point, good enough to tell storeys apart.
+fn Tile.flat_height(t: Tile, p: Poly, x: f32, z: f32) -> f32 {
+    let a = t.vert[p.v[0].to_u64()]
+    let best = (std.f32.INFINITY, a.y)
+    for k in 1..p.n.to_u64() - 1 {
+        let (b, c) = (t.vert[p.v[k].to_u64()], t.vert[p.v[k + 1].to_u64()])
+        let area = (b.z - a.z) * (c.x - a.x) - (b.x - a.x) * (c.z - a.z)
+        if area <= 0.000001 { continue }
+        let u = ((z - a.z) * (c.x - a.x) - (x - a.x) * (c.z - a.z)) / area
+        let v = ((b.z - a.z) * (x - a.x) - (b.x - a.x) * (z - a.z)) / area
+        let miss = (-u).max(-v).max(u + v - 1.0).max(0.0)
+        if miss < best.0 { best = (miss, a.y + (b.y - a.y) * u + (c.y - a.y) * v) }
+        if miss == 0.0 { break }
+    }
+    best.1
+}

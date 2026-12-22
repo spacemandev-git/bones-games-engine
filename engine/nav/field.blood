@@ -1,0 +1,203 @@
+namespace nav
+
+/// Walking distance from the nearest of some spots to every polygon.
+pub struct Distances { cost: Vec<f32> }
+/// Metres of walking to the polygon of a spot; infinite when it cannot be reached.
+pub fn Distances.to(d: Distances, m: Mesh, at: Spot) -> f32 { if at.found() { d.cost[m.node(at.poly)] } else { std.f32.INFINITY } }
+/// Walking distances outwards from `from`, up to `limit` metres.
+pub fn Mesh.distances(m: Mesh, mut s: Search, from: [Spot], f: Filter, limit: f32) -> Distances {
+    let d = Distances { cost: Vec.filled(m.polygons().to_u64(), std.f32.INFINITY) }
+    s.begin(d.cost.len())
+    let mark = s.mark
+    for a in from {
+        if !a.found() { continue }
+        s.seen[m.node(a.poly)] = Visit { mark, pos: a.pos, from: NOWHERE }
+        s.push(Entry { f: 0.0, r: a.poly })
+    }
+    while s.size > 0 {
+        let r = s.pop().r
+        let i = m.node(r)
+        if s.seen[i].shut { continue }
+        s.seen[i].shut = true
+        s.opened += 1
+        let (g, pos) = (s.seen[i].g, s.seen[i].pos)
+        d.cost[i] = g
+        let t = tile_of(r)
+        let per = f.cost[m.tiles[t].poly[poly_of(r)].area.to_u64()]
+        let j = m.joins[t]
+        for k in j.first[poly_of(r)]..j.first[poly_of(r) + 1] {
+            let l = j.link[k.to_u64()]
+            if l.kind != WALK_LINK && !f.links { continue }
+            let toll = m.toll(m.tiles[tile_of(l.to)].poly[poly_of(l.to)], f)
+            if toll < 0.0 { continue }
+            let (at, u) = nearest_on(pos, l.a, l.b)
+            let e = g + pos.distance(at) * per + toll
+            if l.kind != WALK_LINK {
+                let land = l.c.lerp(l.d, u)
+                e += at.distance(land) + l.cost + f.link_cost
+                at = land
+            }
+            let n = m.node(l.to)
+            if e > limit || (s.seen[n].mark == mark && (s.seen[n].shut || s.seen[n].g <= e)) { continue }
+            s.seen[n] = Visit { mark, g: e, from: r, link: k, pos: at }
+            s.push(Entry { f: e, r: l.to })
+        }
+    }
+    d
+}
+fn nearest_on(p: math.Vec3, a: math.Vec3, b: math.Vec3) -> (math.Vec3, f32) {
+    let e = b.sub(a)
+    let l = e.length_sq()
+    let t = if l > 0.000001 { (p.sub(a).dot(e) / l).max(0.0).min(1.0) } else { 0.0 }
+    (a.lerp(b, t), t)
+}
+
+/// The way to one goal (or the nearest of several) from everywhere at once: one search serves any number of agents.
+pub struct Field {
+    pub goals: Vec<Spot>
+    /// Metres to go from the point each polygon is left by, and the link to leave it by.
+    cost: Vec<f32>
+    next: Vec<u32>
+    epoch: u32
+    shut: Vec<bool>
+}
+/// `crowding` adds metres to each polygon by its number, or is empty: see `Crowd.crowding`.
+pub fn Mesh.field(m: Mesh, mut s: Search, goals: [Spot], f: Filter, crowding: [f32]) -> Field {
+    let n = m.polygons().to_u64()
+    let d = Field { goals: [g for g in goals], cost: Vec.filled(n, std.f32.INFINITY), next: Vec.filled(n, NOWHERE), epoch: m.epoch, shut: m.shut.clone() }
+    s.begin(n)
+    let mark = s.mark
+    for a in goals {
+        if !a.found() { continue }
+        s.seen[m.node(a.poly)] = Visit { mark, pos: a.pos, from: NOWHERE, link: NOWHERE }
+        s.push(Entry { f: 0.0, r: a.poly })
+    }
+    while s.size > 0 {
+        let r = s.pop().r
+        let i = m.node(r)
+        if s.seen[i].shut { continue }
+        s.seen[i].shut = true
+        s.opened += 1
+        let (g, pos) = (s.seen[i].g, s.seen[i].pos)
+        d.cost[i] = g
+        d.next[i] = s.seen[i].link
+        let t = tile_of(r)
+        let here = m.tiles[t].poly[poly_of(r)]
+        let toll = m.toll(here, f)
+        if toll < 0.0 { continue }
+        let per = f.cost[here.area.to_u64()]
+        let into = toll + (if i < crowding.len() { crowding[i] } else { 0.0 })
+        // Ground links lead both ways; the others are looked up by where they land.
+        let j = m.joins[t]
+        for k in j.first[poly_of(r)]..j.first[poly_of(r) + 1] {
+            let l = j.link[k.to_u64()]
+            if l.kind != WALK_LINK { continue }
+            let (at, _) = nearest_on(pos, l.a, l.b)
+            m.relax(mut s, l.to, r, m.way_back(l, r, at), at, g + pos.distance(at) * per + into)
+        }
+        if !f.links { continue }
+        let (lo, hi) = (0u64, m.arrivals.len())
+        while lo < hi {
+            let mid = (lo + hi) / 2
+            if m.arrivals[mid].to < r { lo = mid + 1 } else { hi = mid }
+        }
+        while lo < m.arrivals.len() && m.arrivals[lo].to == r {
+            let a = m.arrivals[lo]
+            lo += 1
+            let l = m.joins[tile_of(a.from)].link[a.link.to_u64()]
+            let (land, u) = nearest_on(pos, l.c, l.d)
+            let at = l.a.lerp(l.b, u)
+            m.relax(mut s, a.from, r, a.link, at, g + pos.distance(land) * per + at.distance(land) + l.cost + f.link_cost + into)
+        }
+    }
+    d
+}
+fn Mesh.relax(m: Mesh, mut s: Search, r: u32, from: u32, link: u32, at: math.Vec3, g: f32) {
+    let n = m.node(r)
+    if link == NOWHERE || (s.seen[n].mark == s.mark && (s.seen[n].shut || s.seen[n].g <= g)) { return }
+    s.seen[n] = Visit { mark: s.mark, g, from, link, pos: at }
+    s.push(Entry { f: g, r })
+}
+/// The link that leads back through the same portal.
+fn Mesh.way_back(m: Mesh, l: Link, r: u32, at: math.Vec3) -> u32 {
+    let j = m.joins[tile_of(l.to)]
+    let (best, d) = (NOWHERE, 0.05f32)
+    for k in j.first[poly_of(l.to)]..j.first[poly_of(l.to) + 1] {
+        let o = j.link[k.to_u64()]
+        if o.to != r || o.kind != WALK_LINK { continue }
+        let e = seg_dist2(at.x, at.z, o.a.x, o.a.z, o.b.x, o.b.z)
+        if e < d {
+            d = e
+            best = k
+        }
+    }
+    best
+}
+/// Metres of walking to the goal from a spot; infinite where there is no way.
+pub fn Field.distance(d: Field, m: Mesh, at: Spot) -> f32 {
+    if !at.found() || m.node(at.poly) >= d.cost.len() { return std.f32.INFINITY }
+    let i = m.node(at.poly)
+    if d.next[i] == NOWHERE {
+        let best = std.f32.INFINITY
+        for g in d.goals { if g.poly == at.poly { best = best.min(g.pos.distance(at.pos)) } }
+        return best
+    }
+    let l = m.joins[tile_of(at.poly)].link[d.next[i].to_u64()]
+    let (q, _) = nearest_on(at.pos, l.a, l.b)
+    d.cost[i] + q.distance(at.pos)
+}
+/// Must the field be made again, because the mesh or a door changed?
+pub fn Field.stale(d: Field, m: Mesh) -> bool { d.epoch != m.epoch || d.shut != m.shut }
+
+/// Finds the groups of polygons a way passes through and holds the next search to their tiles and the ones around.
+/// False when there is no way at all.
+fn Mesh.hold_corridor(m: Mesh, mut s: Search, from: Spot, goal: Spot, f: Filter) -> bool {
+    let n = m.cluster_base[m.tiles.len()].to_u64()
+    if s.wide.len() < n { s.wide = Vec.filled(n, Visit {}) }
+    // `begin` moves the mark on for both tables.
+    s.begin(m.polygons().to_u64())
+    let mark = s.mark
+    let first = m.cluster_of(from.poly)
+    let last = m.cluster_of(goal.poly)
+    s.wide[m.cluster_node(first)] = Visit { mark, pos: from.pos, from: NOWHERE }
+    s.push(Entry { f: 0.0, r: first })
+    let arrived = false
+    while s.size > 0 {
+        let r = s.pop().r
+        let i = m.cluster_node(r)
+        if s.wide[i].shut { continue }
+        s.wide[i].shut = true
+        if r == last {
+            arrived = true
+            break
+        }
+        let (g, pos) = (s.wide[i].g, s.wide[i].pos)
+        let j = m.joins[tile_of(r)]
+        for k in j.gate_first[poly_of(r)]..j.gate_first[poly_of(r) + 1] {
+            let e = j.gate[k.to_u64()]
+            if e.off && !f.links { continue }
+            let to = make_ref(e.to_tile.to_u64(), e.to.to_u64())
+            let c = m.cluster_node(to)
+            if s.wide[c].mark == mark && s.wide[c].shut { continue }
+            let door = m.tiles[e.to_tile.to_u64()].doorway[e.to.to_u64()]
+            let toll = if door != 0 && m.shut[door.to_u64()] { f.door_wait } else { 0.0 }
+            if toll < 0.0 { continue }
+            let h = g + pos.distance(e.at) + e.at.distance(e.land) + toll + (if e.off { e.cost + f.link_cost } else { 0.0 })
+            if s.wide[c].mark == mark && s.wide[c].g <= h { continue }
+            s.wide[c] = Visit { mark, g: h, from: r, link: k, pos: e.land }
+            s.push(Entry { f: h + e.land.distance(goal.pos), r: to })
+        }
+    }
+    if !arrived { return false }
+    if s.held.len() < m.tiles.len() { s.held = Vec.filled(m.tiles.len(), 0u32) }
+    s.hold = mark
+    let r = last
+    while r != NOWHERE {
+        let (x, z) = (tile_of(r).to_i32() % m.nx, tile_of(r).to_i32() / m.nx)
+        for v in std.num.max(z - 1, 0)..std.num.min(z + 2, m.nz) { for u in std.num.max(x - 1, 0)..std.num.min(x + 2, m.nx) { s.held[(v * m.nx + u).to_u64()] = mark } }
+        r = s.wide[m.cluster_node(r)].from
+    }
+    true
+}
+fn Mesh.cluster_of(m: Mesh, r: u32) -> u32 { make_ref(tile_of(r), m.tiles[tile_of(r)].poly[poly_of(r)].cluster.to_u64()) }
+fn Mesh.cluster_node(m: Mesh, c: u32) -> u64 { m.cluster_base[tile_of(c)].to_u64() + poly_of(c) }

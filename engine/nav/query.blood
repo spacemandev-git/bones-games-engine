@@ -1,0 +1,465 @@
+namespace nav
+
+/// What an agent may cross, and what it would rather not.
+@derive(Copy) pub struct Filter {
+    /// Cost of a metre by area kind, 1 or more. Kind 0 is never walked.
+    pub cost: [f32; 16] = [1.0; 16]
+    /// Area kinds allowed, one bit each.
+    pub allow: u32 = 0xffff
+    /// Off keeps agents on the ground: no jumps, drops, ladders or custom links.
+    pub links: bool = true
+    /// Extra metres every link that leaves the ground costs.
+    pub link_cost: f32 = 1.0
+    /// Metres of detour a shut door is worth; the agent then waits before it. Below 0, shut doors are walls.
+    pub door_wait: f32 = -1.0
+}
+/// A turn in a path. `kind` is not `WALK_LINK` where the path leaves the ground to land on the next corner.
+@derive(Copy) pub struct Turn { pub pos: math.Vec3, pub poly: u32, pub kind: u8 = WALK_LINK, pub hop: f32 = 0.0 }
+pub struct Path {
+    /// The goal, or where the path gives up; empty when the start is off the mesh.
+    pub turns: Vec<Turn> = []
+    /// The goal cannot be reached: the path ends at the closest point that can.
+    pub partial: bool = false
+    pub length: f32 = 0.0
+    /// The polygons crossed, and the link taken out of each but the last.
+    polys: Vec<u32> = []
+    via: Vec<u32> = []
+    epoch: u32 = 0
+}
+pub fn Path.found(p: Path) -> bool { p.turns.len() > 0 && !p.partial }
+
+@derive(Copy) struct Visit { mark: u32 = 0, shut: bool = false, g: f32 = 0.0, from: u32 = 0, link: u32 = 0, pos: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 } }
+@derive(Copy) struct Entry { f: f32, r: u32 }
+/// Working memory for searches. Keep one per thread and use it again; the answers never depend on it.
+pub struct Search {
+    seen: Vec<Visit> = []
+    mark: u32 = 0
+    heap: Vec<Entry> = []
+    size: u64 = 0
+    wide: Vec<Visit> = []
+    /// Tiles a big search is held to.
+    held: Vec<u32> = []
+    hold: u32 = 0
+    /// Polygons opened by the last search.
+    pub opened: u32 = 0
+}
+pub fn Search.new() -> Search { Search {} }
+
+fn Search.push(mut s: Search, e: Entry) {
+    if s.size == s.heap.len() { for _i in 0..std.num.max(s.heap.len(), 256) { s.heap.push(e) } }
+    let i = s.size
+    s.size += 1
+    while i > 0 {
+        let up = (i - 1) / 2
+        if s.heap[up].f <= e.f { break }
+        s.heap[i] = s.heap[up]
+        i = up
+    }
+    s.heap[i] = e
+}
+fn Search.pop(mut s: Search) -> Entry {
+    let top = s.heap[0]
+    s.size -= 1
+    let e = s.heap[s.size]
+    let i: u64 = 0
+    loop {
+        let c = i * 2 + 1
+        if c >= s.size { break }
+        if c + 1 < s.size && s.heap[c + 1].f < s.heap[c].f { c += 1 }
+        if s.heap[c].f >= e.f { break }
+        s.heap[i] = s.heap[c]
+        i = c
+    }
+    s.heap[i] = e
+    top
+}
+fn Search.begin(mut s: Search, nodes: u64) {
+    if s.seen.len() < nodes { s.seen = Vec.filled(nodes, Visit {}) }
+    if s.mark == std.u32.MAX {
+        for v in mut s.seen { v.mark = 0 }
+        s.mark = 0
+    }
+    s.mark += 1
+    s.size = 0
+    s.opened = 0
+}
+
+/// Extra cost in metres of entering a polygon, or below 0 when it is barred.
+fn Mesh.toll(m: Mesh, p: Poly, f: Filter) -> f32 {
+    if (f.allow >> p.area.to_u32()) & 1 == 0 { return -1.0 }
+    if p.door != 0 && m.shut[p.door.to_u64()] { return f.door_wait }
+    0.0
+}
+/// The point of a portal on the shortest way from `p` to `goal` over it. When both are on the same side the goal is
+/// mirrored, as light would do.
+fn through(p: math.Vec3, goal: math.Vec3, a: math.Vec3, b: math.Vec3) -> math.Vec3 {
+    let (ex, ez) = (b.x - a.x, b.z - a.z)
+    let l = ex * ex + ez * ez
+    if l < 0.000001 { return a }
+    let (px, pz, gx, gz) = (p.x - a.x, p.z - a.z, goal.x - a.x, goal.z - a.z)
+    let (tp, tg) = ((px * ex + pz * ez) / l, (gx * ex + gz * ez) / l)
+    let (dp, dg) = ((px * ez - pz * ex).abs(), (gx * ez - gz * ex).abs())
+    let t = if dp + dg > 0.000001 { (tp * dg + tg * dp) / (dp + dg) } else { tp }
+    a.lerp(b, t.max(0.0).min(1.0))
+}
+
+/// The way from one point to another; both snap to the mesh within 2 m. Long ways are first searched tile by tile
+/// (hierarchically) and then filled in, which is far quicker and rarely longer. The same question always gets the same answer.
+pub fn Mesh.path(m: Mesh, mut s: Search, from: math.Vec3, to: math.Vec3, f: Filter) -> Path {
+    m.path_between(mut s, m.nearest_where(from, 2.0, f.allow), m.nearest_where(to, 2.0, f.allow), f)
+}
+pub fn Mesh.path_between(m: Mesh, mut s: Search, from: Spot, to: Spot, f: Filter) -> Path {
+    if !from.found() { return Path {} }
+    let goal = if to.found() { to } else { from }
+    s.hold = 0
+    if from.pos.distance(goal.pos) > m.side * 5.0 && m.hold_corridor(mut s, from, goal, f) {
+        let p = m.search(mut s, from, goal, f)
+        if !p.partial { return p }
+        s.hold = 0
+    }
+    let p = m.search(mut s, from, goal, f)
+    if !to.found() { p.partial = true }
+    p
+}
+/// Can somebody walk, jump or climb from one point to the other? Exact and quick: it looks at groups of polygons only.
+pub fn Mesh.reachable(m: Mesh, mut s: Search, from: math.Vec3, to: math.Vec3, f: Filter) -> bool {
+    let (a, b) = (m.nearest_where(from, 2.0, f.allow), m.nearest_where(to, 2.0, f.allow))
+    if !a.found() || !b.found() { return false }
+    if f.allow & 0xfffe == 0xfffe { m.hold_corridor(mut s, a, b, f) } else {
+        s.hold = 0
+        !m.search(mut s, a, b, f).partial
+    }
+}
+
+fn Mesh.search(m: Mesh, mut s: Search, from: Spot, goal: Spot, f: Filter) -> Path {
+    s.begin(m.polygons().to_u64())
+    let cheapest: f32 = 1.0
+    for i in 1..16u64 { if (f.allow >> i.to_u32()) & 1 == 1 { cheapest = cheapest.min(f.cost[i]) } }
+    let mark = s.mark
+    s.seen[m.node(from.poly)] = Visit { mark, pos: from.pos, from: NOWHERE }
+    s.push(Entry { f: from.pos.distance(goal.pos) * cheapest, r: from.poly })
+    let (best, best_h) = (from.poly, from.pos.distance(goal.pos))
+    let arrived = false
+    while s.size > 0 {
+        let r = s.pop().r
+        let i = m.node(r)
+        if s.seen[i].shut { continue }
+        s.seen[i].shut = true
+        s.opened += 1
+        let (g, pos) = (s.seen[i].g, s.seen[i].pos)
+        let h = pos.distance(goal.pos)
+        if r == goal.poly {
+            arrived = true
+            best = r
+            break
+        }
+        if h < best_h {
+            best_h = h
+            best = r
+        }
+        let t = tile_of(r)
+        let here = m.tiles[t].poly[poly_of(r)]
+        let per = f.cost[here.area.to_u64()]
+        let j = m.joins[t]
+        for k in j.first[poly_of(r)]..j.first[poly_of(r) + 1] {
+            let l = j.link[k.to_u64()]
+            if l.kind != WALK_LINK && !f.links { continue }
+            let u = tile_of(l.to)
+            if s.hold != 0 && s.held[u] != s.hold { continue }
+            let n = m.base[u].to_u64() + poly_of(l.to)
+            if s.seen[n].mark == mark && s.seen[n].shut { continue }
+            let toll = m.toll(m.tiles[u].poly[poly_of(l.to)], f)
+            if toll < 0.0 { continue }
+            let at = through(pos, goal.pos, l.a, l.b)
+            let e = g + pos.distance(at) * per + toll
+            if l.kind != WALK_LINK {
+                let land = l.c.lerp(l.d, if l.a.distance_sq(l.b) > 0.0001 { at.distance(l.a) / l.b.distance(l.a) } else { 0.0 })
+                e += at.distance(land) + l.cost + f.link_cost
+                at = land
+            }
+            if s.seen[n].mark == mark && s.seen[n].g <= e { continue }
+            s.seen[n] = Visit { mark, shut: false, g: e, from: r, link: k, pos: at }
+            s.push(Entry { f: e + at.distance(goal.pos) * cheapest, r: l.to })
+        }
+    }
+    let p = Path { partial: !arrived, epoch: m.epoch }
+    let r = best
+    while r != NOWHERE {
+        p.polys.push(r)
+        let v = s.seen[m.node(r)]
+        if v.from != NOWHERE { p.via.push(v.link) }
+        r = v.from
+    }
+    p.polys.reverse()
+    p.via.reverse()
+    let end = goal.pos
+    if !arrived {
+        let t = tile_of(best)
+        let (_, x, z) = m.tiles[t].closest(m.tiles[t].poly[poly_of(best)], goal.pos.x, goal.pos.z)
+        let y = m.tiles[t].flat_height(m.tiles[t].poly[poly_of(best)], x, z)
+        end = math.Vec3.new(x, m.height(x, z, y), z)
+    }
+    m.pull(mut p, from.pos, end)
+    p
+}
+/// Is every polygon of a path still there, and every door on it as passable as the filter wants?
+pub fn Mesh.fresh(m: Mesh, p: Path, f: Filter) -> bool {
+    for r in p.polys { if m.stamp[tile_of(r)] > p.epoch || m.toll(m.tiles[tile_of(r)].poly[poly_of(r)], f) < 0.0 { return false } }
+    p.polys.len() > 0
+}
+
+/// A string through a row of portals, pulled tight (Lee and Preparata 1984).
+@derive(Copy) struct Funnel { apex: math.Vec3, left: math.Vec3, right: math.Vec3, left_at: u64, right_at: u64 }
+fn side_of(a: math.Vec3, b: math.Vec3, c: math.Vec3) -> f32 { (b.z - a.z) * (c.x - a.x) - (b.x - a.x) * (c.z - a.z) }
+
+/// Turns the row of polygons into corners.
+fn Mesh.pull(m: Mesh, mut p: Path, from: math.Vec3, to: math.Vec3) {
+    let start = from
+    let i: u64 = 0
+    p.turns.push(Turn { pos: from, poly: p.polys[0] })
+    while i < p.polys.len() {
+        // A stretch on the ground: from here to the next link that leaves it, or the end.
+        let j = i
+        while j < p.via.len() && m.link_of(p, j).kind == WALK_LINK { j += 1 }
+        if j == p.via.len() {
+            m.pull_stretch(mut p, start, to, i, j)
+            break
+        }
+        let l = m.link_of(p, j)
+        // Take off where the straight way to the end crosses the ledge.
+        let take = through(start, to, l.a, l.b)
+        let s = if l.a.distance_sq(l.b) > 0.0001 { take.distance(l.a) / l.a.distance(l.b) } else { 0.0 }
+        m.pull_stretch(mut p, start, take, i, j)
+        let k = p.turns.len() - 1
+        p.turns[k].kind = l.kind
+        p.turns[k].hop = l.hop
+        start = l.c.lerp(l.d, s)
+        p.turns.push(Turn { pos: start, poly: l.to })
+        i = j + 1
+    }
+    for k in 1..p.turns.len() { p.length += p.turns[k].pos.distance(p.turns[k - 1].pos) }
+}
+fn Mesh.link_of(m: Mesh, p: Path, i: u64) -> Link { m.joins[tile_of(p.polys[i])].link[p.via[i].to_u64()] }
+fn Mesh.pull_stretch(m: Mesh, mut p: Path, from: math.Vec3, to: math.Vec3, i: u64, j: u64) {
+    let f = Funnel.at(from, i)
+    let k = i
+    while k <= j {
+        let (l, r) = if k == j { (to, to) } else {
+            let e = m.link_of(p, k)
+            (e.b, e.a)
+        }
+        if side_of(f.apex, f.right, r) >= 0.0 {
+            if flat_same(f.apex, f.right) || side_of(f.apex, f.left, r) < 0.0 {
+                f.right = r
+                f.right_at = k
+            } else {
+                k = m.corner(mut p, f.left, f.left_at) + 1
+                f = Funnel.at(f.left, f.left_at)
+                continue
+            }
+        }
+        if side_of(f.apex, f.left, l) <= 0.0 {
+            if flat_same(f.apex, f.left) || side_of(f.apex, f.right, l) > 0.0 {
+                f.left = l
+                f.left_at = k
+            } else {
+                k = m.corner(mut p, f.right, f.right_at) + 1
+                f = Funnel.at(f.right, f.right_at)
+                continue
+            }
+        }
+        k += 1
+    }
+    add_turn(mut p, to, p.polys[j])
+}
+fn flat_same(a: math.Vec3, b: math.Vec3) -> bool { (a.x - b.x) * (a.x - b.x) + (a.z - b.z) * (a.z - b.z) < 0.000001 }
+fn Funnel.at(p: math.Vec3, k: u64) -> Funnel { Funnel { apex: p, left: p, right: p, left_at: k, right_at: k } }
+/// Fixes a corner of the string on portal `k`.
+fn Mesh.corner(m: Mesh, mut p: Path, at: math.Vec3, k: u64) -> u64 {
+    let q = at
+    q.y = m.height(at.x, at.z, at.y)
+    add_turn(mut p, q, p.polys[std.num.min(k + 1, p.polys.len() - 1)])
+    k
+}
+fn add_turn(mut p: Path, at: math.Vec3, poly: u32) {
+    let k = p.turns.len() - 1
+    if flat_same(p.turns[k].pos, at) && k > 0 {
+        p.turns[k].poly = poly
+        return
+    }
+    p.turns.push(Turn { pos: at, poly })
+}
+
+/// What a walk along the mesh ran into.
+@derive(Copy) pub struct Slide {
+    pub at: Spot
+    /// 0 to 1 of the way covered; 1 when nothing was in the way.
+    pub t: f32 = 1.0
+    /// Out of the wall, on the map. Zero when nothing was in the way.
+    pub wall: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+}
+/// A straight line along the ground from a spot to a point on the map: stops at walls, ledges and shut doors.
+pub fn Mesh.raycast(m: Mesh, from: Spot, to: math.Vec3, f: Filter) -> Slide {
+    let (x0, z0) = (from.pos.x, from.pos.z)
+    let r = from.poly
+    let start: f32 = 0.0
+    for _i in 0..4096u32 {
+        let (out, side) = m.exit(r, x0, z0, to.x, to.z)
+        if side == 6 { return Slide { at: Spot { poly: r, pos: m.grounded(r, to.x, to.z) } } }
+        start = start.max(out)
+        let (x, z) = (x0 + (to.x - x0) * start, z0 + (to.z - z0) * start)
+        let n = m.step_over(r, side, x, z, f)
+        if n == NOWHERE {
+            let (a, b) = m.side_ends(r, side)
+            return Slide { at: Spot { poly: r, pos: m.grounded(r, x, z) }, t: start, wall: math.Vec3.new(b.z - a.z, 0.0, a.x - b.x).normalize_or_zero() }
+        }
+        r = n
+    }
+    Slide { at: from, t: 0.0 }
+}
+/// Moves a spot towards a point on the map and slides along what is in the way. Height is left as it was.
+pub fn Mesh.slide(m: Mesh, from: Spot, to_x: f32, to_z: f32, f: Filter) -> Spot {
+    let r = from.poly
+    let (x, z, gx, gz) = (from.pos.x, from.pos.z, to_x, to_z)
+    for _i in 0..24u32 {
+        let (out, side) = m.exit(r, x, z, gx, gz)
+        if side == 6 { return Spot { poly: r, pos: math.Vec3.new(gx, from.pos.y, gz) } }
+        x += (gx - x) * out
+        z += (gz - z) * out
+        let n = m.step_over(r, side, x, z, f)
+        if n != NOWHERE {
+            r = n
+            continue
+        }
+        // Keep only the part of the way that runs along the wall.
+        let (a, b) = m.side_ends(r, side)
+        let (dx, dz) = (b.x - a.x, b.z - a.z)
+        let l = (dx * dx + dz * dz).sqrt().max(0.000001)
+        let s = ((gx - x) * dx + (gz - z) * dz) / l
+        // A hair inwards, so rounding never leaves the polygon.
+        x += dz / l * 0.0005
+        z -= dx / l * 0.0005
+        gx = x + dx / l * s
+        gz = z + dz / l * s
+        if s.abs() < 0.0002 { break }
+    }
+    Spot { poly: r, pos: math.Vec3.new(x, from.pos.y, z) }
+}
+fn Mesh.side_ends(m: Mesh, r: u32, side: u64) -> (math.Vec3, math.Vec3) {
+    let t = m.tiles[tile_of(r)]
+    let p = t.poly[poly_of(r)]
+    (t.vert[p.v[side].to_u64()], t.vert[p.v[(side + 1) % p.n.to_u64()].to_u64()])
+}
+/// How much of the way lies inside a polygon, and the side it leaves by; 6 when it ends inside.
+fn Mesh.exit(m: Mesh, r: u32, x0: f32, z0: f32, x1: f32, z1: f32) -> (f32, u64) {
+    let t = m.tiles[tile_of(r)]
+    let p = t.poly[poly_of(r)]
+    let n = p.n.to_u64()
+    let best: f32 = 2.0
+    let side: u64 = 6
+    let a = t.vert[p.v[0].to_u64()]
+    for k in 0..n {
+        let b = t.vert[p.v[if k + 1 == n { 0 } else { k + 1 }].to_u64()]
+        let (dx, dz) = (b.x - a.x, b.z - a.z)
+        let d1 = dz * (x1 - a.x) - dx * (z1 - a.z)
+        if d1 < 0.0 {
+            let d0 = dz * (x0 - a.x) - dx * (z0 - a.z)
+            if d0 > d1 {
+                let s = (d0 / (d0 - d1)).max(0.0)
+                if s < best {
+                    best = s
+                    side = k
+                }
+            }
+        }
+        a = b
+    }
+    (best.min(1.0), side)
+}
+/// The polygon across a side at a point on it, if one may walk there.
+fn Mesh.step_over(m: Mesh, r: u32, side: u64, x: f32, z: f32, f: Filter) -> u32 {
+    let k = tile_of(r)
+    let t = m.tiles[k]
+    let p = t.poly[poly_of(r)]
+    if p.beside[side] != NONE16 {
+        let q = t.poly[p.beside[side].to_u64()]
+        if (f.allow >> q.area.to_u32()) & 1 == 0 || (q.door != 0 && m.shut[q.door.to_u64()] && q.door != p.door) { return NOWHERE }
+        return make_ref(k, p.beside[side].to_u64())
+    }
+    let j = m.joins[k]
+    let (a, b) = (t.vert[p.v[side].to_u64()], t.vert[p.v[(side + 1) % p.n.to_u64()].to_u64()])
+    let eps: f32 = 0.002
+    for i in j.first[poly_of(r)].to_u64()..j.first[poly_of(r) + 1].to_u64() {
+        let l = j.link[i]
+        if l.kind != WALK_LINK || tile_of(l.to) == k { continue }
+        if x < l.a.x.min(l.b.x) - eps || x > l.a.x.max(l.b.x) + eps || z < l.a.z.min(l.b.z) - eps || z > l.a.z.max(l.b.z) + eps { continue }
+        // The link must lie on this very side, not on another one round the corner.
+        if side_of(a, b, l.a).abs() > 0.01 || side_of(a, b, l.b).abs() > 0.01 { continue }
+        let q = m.tiles[tile_of(l.to)].poly[poly_of(l.to)]
+        if (f.allow >> q.area.to_u32()) & 1 == 0 || (q.door != 0 && m.shut[q.door.to_u64()] && q.door != p.door) { return NOWHERE }
+        return l.to
+    }
+    NOWHERE
+}
+fn Mesh.grounded(m: Mesh, r: u32, x: f32, z: f32) -> math.Vec3 {
+    let t = m.tiles[tile_of(r)]
+    math.Vec3.new(x, m.height(x, z, t.flat_height(t.poly[poly_of(r)], x, z)), z)
+}
+
+@overflow(wrap) fn mix(x: u64) -> u64 {
+    let z = x + 0x9e3779b97f4a7c15
+    z = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9
+    z = (z ^ (z >> 27)) * 0x94d049bb133111eb
+    z ^ (z >> 31)
+}
+/// The same number from 0 to 1 for the same seed and index.
+pub fn noise(seed: u64, i: u64) -> f32 { (mix(mix(seed) ^ i) >> 40).to_f32() / 16777216.0 }
+
+/// A random walkable point, every square metre as likely as any other. Pass `from` to get only points one can reach
+/// from there within `radius` metres of walking. The same seed gives the same point.
+pub fn Mesh.random(m: Mesh, seed: u64) -> Spot {
+    let total: f32 = 0.0
+    for t in m.tiles { for p in t.poly { total += t.area_of(p) } }
+    let want = noise(seed, 0) * total
+    let last = Spot {}
+    for k in 0..m.tiles.len() { for i in 0..m.tiles[k].poly.len() {
+        let a = m.tiles[k].area_of(m.tiles[k].poly[i])
+        last.poly = make_ref(k, i)
+        if want < a { return m.random_in(last.poly, seed) }
+        want -= a
+    } }
+    if last.found() { m.random_in(last.poly, seed) } else { last }
+}
+pub fn Mesh.random_near(m: Mesh, mut s: Search, from: Spot, radius: f32, f: Filter, seed: u64) -> Spot {
+    if !from.found() { return from }
+    let d = m.distances(mut s, [from], f, radius)
+    let total: f32 = 0.0
+    let pick = from.poly
+    for k in 0..m.tiles.len() {
+        let base = m.base[k].to_u64()
+        for i in 0..m.tiles[k].poly.len() {
+            if d.cost[base + i] > radius { continue }
+            // One polygon survives, each with a chance by its size.
+            let a = m.tiles[k].area_of(m.tiles[k].poly[i])
+            total += a
+            if noise(seed, base + i + 7) * total < a { pick = make_ref(k, i) }
+        }
+    }
+    m.random_in(pick, seed)
+}
+fn Mesh.random_in(m: Mesh, r: u32, seed: u64) -> Spot {
+    let t = m.tiles[tile_of(r)]
+    let p = t.poly[poly_of(r)]
+    let want = noise(seed, 1) * t.area_of(p)
+    let a = t.vert[p.v[0].to_u64()]
+    for k in 1..p.n.to_u64() - 1 {
+        let (b, c) = (t.vert[p.v[k].to_u64()], t.vert[p.v[k + 1].to_u64()])
+        want -= side_of(a, b, c) * 0.5
+        if want > 0.0 && k + 2 < p.n.to_u64() { continue }
+        let u = noise(seed, 2).sqrt()
+        let v = noise(seed, 3)
+        let q = a.scale(1.0 - u).add(b.scale(u * (1.0 - v))).add(c.scale(u * v))
+        return Spot { poly: r, pos: m.grounded(r, q.x, q.z) }
+    }
+    Spot { poly: r, pos: p.mid }
+}
