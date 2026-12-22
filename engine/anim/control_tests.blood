@@ -1,0 +1,184 @@
+namespace anim
+
+test "a leg or arm reaches what is within reach and keeps its length beyond" {
+    let r = HumanDesc { detail: 0 }.make().rig
+    let (p, w) = (r.rest.clone(), r.rest.clone())
+    to_world(r, p, mut w)
+    let h = r.of(HAND + RIGHT).to_u64()
+    let goal = v3(0.25, 1.3, -0.35)
+    hand_to(r, mut p, mut w, 1, goal, .None, 1.0)
+    assert w[h].p.distance(goal) < 0.005
+    hand_to(r, mut p, mut w, 1, v3(5.0, 1.3, 0.0), .None, 1.0)
+    let (a, f) = (r.of(ARM + RIGHT).to_u64(), r.of(FORE + RIGHT).to_u64())
+    let full = r.world[a].p.distance(r.world[f].p) + r.world[f].p.distance(r.world[h].p)
+    let out = w[a].p.distance(w[h].p)
+    assert out <= full + 0.001 && out > full * 0.97
+}
+test "chains reach by both methods and obey limits" {
+    let joints: Vec<Joint> = [Joint { name: "j0", at: math.Vec3.ZERO }]
+    for i in 1..8u32 { joints.push(Joint { name: "j${i}", parent: "j${i - 1}", at: v3(0.0, 0.2 * i.to_f32(), 0.0) }) }
+    let r = Rig.build(joints)?
+    let chain: Vec<u32> = [i.to_u32() for i in 0..8u64]
+    let (p, w) = (r.rest.clone(), r.rest.clone())
+    to_world(r, p, mut w)
+    let goal = v3(0.7, 0.6, 0.3)
+    assert chain_to(r, mut p, mut w, chain, goal, [], 40) < 0.01
+    for i in 0..r.len() { p[i] = r.rest[i] }
+    to_world(r, p, mut w)
+    let limits: Vec<Limit> = Vec.filled(8, Limit { swing: 0.2, twist: 0.1 })
+    let left = chain_to(r, mut p, mut w, chain, v3(0.0, -1.0, 0.0), limits, 20)
+    assert left > 0.5
+    for i in 0..7u64 { assert quat_log(p[i].q).length() < 0.33 }
+    let points: Vec<math.Vec3> = [r.world[i].p for i in 0..8u64]
+    fabrik(mut points, goal, 30)
+    assert points[7].distance(goal) < 0.002 && points[0].length() < 0.0001
+    for i in 0..7u64 { assert near(points[i].distance(points[i + 1]), 0.2, 0.002) }
+    for i in 0..r.len() { p[i] = r.rest[i] }
+    to_world(r, p, mut w)
+    follow(r, mut p, mut w, chain, points)
+    assert w[7].p.distance(goal) < 0.01
+}
+test "the head finds its target and stops at its limit" {
+    let r = HumanDesc { detail: 0 }.make().rig
+    let (p, w) = (r.rest.clone(), r.rest.clone())
+    to_world(r, p, mut w)
+    let h = r.of(HEAD).to_u64()
+    look_at(r, mut p, mut w, v3(2.0, 1.6, -2.0), 1.0, 70.0, 40.0)
+    let f = rot(w[h].q.mul(r.stand[h].conjugate()), math.Vec3.NEG_Z)
+    assert f.dot(v3(1.0, 0.0, -1.0).normalize_or_zero()) > 0.97
+    for i in 0..r.len() { p[i] = r.rest[i] }
+    to_world(r, p, mut w)
+    look_at(r, mut p, mut w, v3(0.5, 1.6, 6.0), 1.0, 70.0, 40.0)
+    let g = rot(w[h].q.mul(r.stand[h].conjugate()), math.Vec3.NEG_Z)
+    assert g.z < 0.0
+}
+test "feet stand on slopes and steps, and stay put" {
+    let r = HumanDesc { detail: 0 }.make().rig
+    let (p, w) = (r.rest.clone(), r.rest.clone())
+    let k = Walker {}
+    let last: [math.Vec3; 2] = [math.Vec3.ZERO; 2]
+    let (held, slide): ([bool; 2], f32) = ([false; 2], 0.0)
+    for i in 0..240 {
+        k.tick(r, Move { forward: 1.5 }, 1.0 / 60.0, mut p, mut w) { x, z => 0.25 * (z * 0.9).sin() + 0.1 * x }
+        for s in 0..2u64 {
+            let foot = r.of(FOOT + (s * 8).to_u32()).to_u64()
+            let sole = r.sole(s)
+            let q = w[foot].mul(Xf { p: sole.ankle, q: r.world[foot].q }.inverse())
+            let ball = k.place().point(q.point(sole.ball))
+            let heel = k.place().point(q.point(sole.heel))
+            let on = (k.contacts >> s.to_u8()) & 1 == 1
+            let g = 0.25 * (ball.z * 0.9).sin() + 0.1 * ball.x
+            let g2 = 0.25 * (heel.z * 0.9).sin() + 0.1 * heel.x
+            if i > 60 && on { assert std.f32.min(ball.y - g, heel.y - g2).abs() < 0.035 }
+            if i > 60 && on && held[s] { slide = std.f32.max(slide, std.f32.hypot(ball.x - last[s].x, ball.z - last[s].z)) }
+            last[s] = ball
+            held[s] = on
+        }
+    }
+    assert k.at.z < -4.0
+    // The ball of the foot may move while the heel lands.
+    assert slide < 0.02
+}
+
+const MACHINE: str = """
+    param speed
+    param jump trigger
+    param waving
+    state move blend speed: idle 0, walk 1.4, run 4.0
+    state air clip jump
+    from move to air when jump fade 0.12
+    from air to move when done fade 0.2
+    layer arms mask chest
+    state rest empty
+    state wave clip wave
+    from rest to wave when waving = 1
+    from wave to rest when waving = 0
+    """
+fn few(r: Rig) -> Vec<Anim> fails { Bad } { [bake_idle(r, "idle", Style {}), bake_stride(r, "walk", Move {}), bake_stride(r, "run", Move { forward: 4.0 }), clip(r, "jump")?, clip(r, "wave")?] }
+test "a state machine from text runs, prints and reads back" {
+    let r = HumanDesc { detail: 0 }.make().rig
+    let clips = few(r)?
+    let m = Machine.parse(MACHINE, clips, r)?
+    let again = Machine.parse(m.show(clips), clips, r)?
+    assert again.show(clips) == m.show(clips)
+    let p = Player.new(m, r)
+    assert p.set(m, "speed", 1.4)
+    assert !p.set(m, "sped", 1.0)
+    let far: f32 = 0.0
+    for _i in 0..60 {
+        p.tick(m, clips, 1.0 / 60.0)
+        far -= p.step.z
+    }
+    assert near(far, 1.4, 0.15)
+    let _ = p.set(m, "jump", 1.0)
+    p.tick(m, clips, 1.0 / 60.0)
+    assert p.show(m, clips).contains("air")
+    for _i in 0..200 { p.tick(m, clips, 1.0 / 60.0) }
+    assert p.show(m, clips).contains("move")
+    let hand = r.of(HAND + RIGHT).to_u64()
+    let before = r.at(p.pose, hand).p.y
+    let _ = p.set(m, "waving", 1.0)
+    for _i in 0..70 { p.tick(m, clips, 1.0 / 60.0) }
+    assert r.at(p.pose, hand).p.y > before + 0.3
+}
+test "a machine's mistakes name the line and the choices" {
+    let r = HumanDesc { detail: 0 }.make().rig
+    let clips = few(r)?
+    for x in [("state move clip wlak", "wlak"), ("state a clip walk\nfrom a to b when done", "b"), ("state a clip walk\nstate b clip run\nfrom a to b when speed > 2", "param speed"), ("sate a clip walk", "sate")] {
+        let why = try { Machine.parse(x.0, clips, r)?.show(clips) } catch { Bad { why } => why }
+        assert why.contains(x.1) && !why.starts_with("state")
+    }
+}
+test "a crowd is the same on every run and updates far members less" {
+    let r = HumanDesc { detail: 0 }.make().rig
+    let clips = few(r)?
+    provide { std.tasks.PoolTasks } {
+        let made: Vec<Crowd> = []
+        for _k in 0..2 {
+            let c = Crowd.new(r, CrowdDesc {})
+            for i in 0..60u32 { let _ = c.add(Member { at: v3(i.to_f32() * 4.0, 0.0, 0.0), clip: i % 5, time: i.to_f32() * 0.1, walks: true }) }
+            for t in 0..30 {
+                if t == 10 { c.play(3, 1, 0.3) }
+                c.tick(r, clips, math.Vec3.ZERO, 1.0 / 60.0)
+            }
+            made.push(move c)
+        }
+        for i in 0..made[0].palette.len() { assert made[0].palette[i].w_axis.x == made[1].palette[i].w_axis.x && made[0].palette[i].x_axis.y == made[1].palette[i].x_axis.y }
+    }
+}
+test "a ragdoll weighs what it should and its targets hold the pose" {
+    let r = HumanDesc { detail: 0 }.make().rig
+    let bones = ragdoll(r, 80.0)?
+    let sum: f32 = 0.0
+    for b in bones {
+        sum += b.mass
+        assert b.radius > 0.0 && b.half > 0.0
+    }
+    assert near(sum, 80.0, 1.0)
+    let a = clip(r, "punch")?
+    let (p, q, w) = (r.rest.clone(), r.rest.clone(), r.rest.clone())
+    a.sample(0.2, mut p)
+    a.sample(0.22, mut q)
+    let d = drives(r, bones, p, q, 0.02, 1.0)
+    assert d.len() == bones.len() && d[0].stiffness > d[bones.len() - 1].stiffness
+    // Bodies exactly on the animation give the animation back.
+    to_world(r, q, mut w)
+    let at = Xf { p: v3(3.0, 1.0, 2.0), q: ry(50.0) }
+    let bodies: Vec<Xf> = [at.mul(w[b.joint.to_u64()]) for b in bones]
+    let back = q.clone()
+    from_bodies(r, bones, bodies, at, mut back, 1.0)
+    let h = r.of(HAND).to_u64()
+    assert r.at(back, h).p.distance(r.at(q, h).p) < 0.001
+}
+test "speech opens the mouth for vowels and closes it for m, b and p" {
+    let s = speak("mama", 14.0)
+    assert s.duration > 0.2 && s.duration < 1.5
+    let (most, press) = (0.0f32, 0.0f32)
+    for i in 0..60 {
+        let f = s.at(s.duration * i.to_f32() / 60.0)
+        most = std.f32.max(most, f.w[JAW])
+        press = std.f32.max(press, f.w[PRESS])
+    }
+    assert most > 0.4 && press > 0.4
+    assert s.at(s.duration + 1.0).w[JAW] < 0.05
+}

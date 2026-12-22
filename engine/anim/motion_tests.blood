@@ -1,0 +1,202 @@
+namespace anim
+
+fn near(a: f32, b: f32, e: f32) -> bool { (a - b).abs() <= e }
+fn flat_ground(x: f32, z: f32) -> f32 { x * 0.0 + z * 0.0 }
+
+/// Farthest a point of a standing foot moves over the ground, metres per frame of a sixtieth, over a whole clip. The foot may
+/// roll over heel or ball, so the slower of the two counts.
+fn worst_slide(r: Rig, a: Anim) -> f32 {
+    let worst: f32 = 0.0
+    let n = (a.duration * 60.0).to_u64()
+    let (p, w) = (r.rest.clone(), r.rest.clone())
+    for side in 0..2u64 {
+        let foot = r.of(FOOT + (side * 8).to_u32()).to_u64()
+        let sole = r.sole(side)
+        let bind = Xf { p: sole.ankle, q: r.world[foot].q }.inverse()
+        let (heel, ball) = (bind.point(sole.heel), bind.point(sole.ball))
+        let last = [math.Vec3.ZERO, math.Vec3.ZERO]
+        let held = false
+        for i in 0..n {
+            let t = i.to_f32() / 60.0
+            a.sample(t, mut p)
+            to_world(r, p, mut w)
+            let at = a.travel(t).to_xf()
+            let now = [at.point(w[foot].point(heel)), at.point(w[foot].point(ball))]
+            let on = (a.contacts(t) >> side.to_u8()) & 1 == 1
+            if on && held { worst = std.f32.max(worst, std.f32.min(now[0].distance(last[0]), now[1].distance(last[1]))) }
+            last = now
+            held = on
+        }
+    }
+    worst
+}
+
+test "standing feet do not slide at any speed, direction or mood" {
+    let r = HumanDesc { detail: 0 }.make().rig
+    for go in [Move { forward: 0.7 }, Move {}, Move { forward: 3.5 }, Move { forward: 7.5 }, Move { forward: -1.2 }, Move { forward: 0.3, right: 1.1 }, Move { forward: 1.4, turn: 1.2 }, Move { forward: 1.1, style: Style.of(.Sneaky) }] {
+        let slide = worst_slide(r, bake_stride(r, "s", go))
+        assert slide < 0.004
+    }
+}
+test "clips keep their promises: loop, travel, size" {
+    let r = HumanDesc { detail: 0 }.make().rig
+    let a = bake_stride(r, "walk", Move {})
+    assert near(a.speed(), 1.4, 0.01)
+    let (p, q) = (r.rest.clone(), r.rest.clone())
+    a.sample(0.2, mut p)
+    a.sample(0.2 + a.duration, mut q)
+    for i in 0..r.len() { assert (p[i].q.x * q[i].q.x + p[i].q.y * q[i].q.y + p[i].q.z * q[i].q.z + p[i].q.w * q[i].q.w).abs() > 0.99999 }
+    let (one, three) = (a.root_step(0.0, a.duration), a.root_step(0.1, 0.1 + 3.0 * a.duration))
+    assert near(one.z * 3.0, three.z, 0.001)
+    assert a.bytes() < 14000
+    // Both steps fire once in every loop, across the seam too.
+    assert a.fired(-0.01, a.duration - 0.01).len() == 2
+    assert a.fired(a.duration - 0.02, a.duration + 0.02).len() == 1
+}
+test "packing stays within its tolerance" {
+    let r = HumanDesc { detail: 0 }.make().rig
+    let w = r.rest.clone()
+    let s = Stride.plan(r, Move { forward: 5.0 })
+    let raw = record("run", r, s.period, true) { t, mut p =>
+        solve(r, s.pose(t / s.period), mut p, mut w)
+        Motion {}
+    }
+    let a = raw.pack(r, 0.006)
+    let (p, x, y) = (r.rest.clone(), r.rest.clone(), r.rest.clone())
+    for i in 0..50 {
+        let t = i.to_f32() * s.period / 50.0
+        solve(r, s.pose(t / s.period), mut p, mut x)
+        a.sample(t, mut p)
+        to_world(r, p, mut y)
+        for j in 0..r.len() { assert x[j].p.distance(y[j].p) < 0.008 }
+    }
+}
+test "mirroring swaps feet and turning" {
+    let r = HumanDesc { detail: 0 }.make().rig
+    let a = bake_stride(r, "arc", Move { turn: 0.8 })
+    let b = a.mirrored(r)
+    assert near(a.travel(0.5).yaw, -b.travel(0.5).yaw, 0.001)
+    assert near(a.travel(0.5).x, -b.travel(0.5).x, 0.001)
+    let (p, x, y) = (r.rest.clone(), r.rest.clone(), r.rest.clone())
+    a.sample(0.3, mut p)
+    to_world(r, p, mut x)
+    b.sample(0.3, mut p)
+    to_world(r, p, mut y)
+    let (l, q) = (x[r.of(HAND).to_u64()].p, y[r.of(HAND + RIGHT).to_u64()].p)
+    assert near(l.x, -q.x, 0.004) && near(l.y, q.y, 0.004) && near(l.z, q.z, 0.004)
+}
+test "a clip moves to a body of another size without sliding" {
+    let big = HumanDesc { height: 2.0, detail: 0 }.make().rig
+    let small = HumanDesc { height: 1.2, legs: 0.9, head: 1.3, detail: 0 }.make().rig
+    let a = bake_stride(big, "walk", Move {}).retargeted(big, small)?
+    assert near(a.speed(), 1.4 * small.hip_height / big.hip_height, 0.03)
+    assert worst_slide(small, a) < 0.006
+}
+test "every move of the library builds and stands on the ground" {
+    let r = HumanDesc { detail: 0 }.make().rig
+    let (p, w) = (r.rest.clone(), r.rest.clone())
+    for name in move_names() {
+        let a = clip(r, name)?
+        for i in 0..20 {
+            a.sample(a.duration * i.to_f32() / 20.0, mut p)
+            to_world(r, p, mut w)
+            for x in w { assert x.p.y > -0.06 && x.p.y < 3.6 }
+        }
+    }
+}
+test "recipes explain their mistakes" {
+    let r = HumanDesc { detail: 0 }.make().rig
+    for x in [("0 idle; 0.4 arm_q up 80", "arm_q"), ("0 idle; 0.4 arm_r upp 80", "upp"), ("0 idle; 0.4 arm_r 80", "80"), ("0.5 idle; 0.2 idle", "0.2")] {
+        let why = try { describe(r, x.0)?.name.clone() } catch { Bad { why } => why }
+        assert why.contains(x.1) && why.len() > x.1.len() + 10
+    }
+    let a = describe(r, "0.0 idle; 0.2 arm_r up 80; 0.6 idle")?
+    assert near(a.duration, 0.6, 0.01)
+}
+test "mixing and blending" {
+    let s = Space { at: [math.Vec2 { x: 0.0, y: 0.0 }, math.Vec2 { x: 1.4, y: 0.0 }, math.Vec2 { x: 4.0, y: 0.0 }], clip: [0, 1, 2] }
+    let m = s.weigh(math.Vec2 { x: 0.7, y: 0.0 })
+    let sum: f32 = 0.0
+    for k in 0..4u64 {
+        sum += m.w[k]
+        if m.w[k] > 0.0 { assert m.id[k] < 2 && near(m.w[k], 0.5, 0.001) }
+    }
+    assert near(sum, 1.0, 0.0001)
+    let end = s.weigh(math.Vec2 { x: 9.0, y: 0.0 })
+    for k in 0..4u64 { if end.w[k] > 0.0 { assert end.id[k] == 2 } }
+    let r = HumanDesc { detail: 0 }.make().rig
+    let clips: Vec<Anim> = [bake_stride(r, "walk", Move {}), bake_stride(r, "run", Move { forward: 4.0 })]
+    let two = Space { at: [math.Vec2 { x: 1.4, y: 0.0 }, math.Vec2 { x: 4.0, y: 0.0 }], clip: [0, 1] }.weigh(math.Vec2 { x: 2.7, y: 0.0 })
+    assert two.period(clips) > clips[1].duration && two.period(clips) < clips[0].duration
+    // Layers: an additive pose over itself changes nothing at weight 0 and doubles the difference at 1.
+    let (a, b) = (r.rest.clone(), r.rest.clone())
+    b[3].q = b[3].q.mul(rx(20.0))
+    make_additive(mut b, r.rest)
+    let mask = r.mask(["hips"], 1.0)?
+    add(mut a, b, mask, 1.0)
+    assert near(quat_log(r.rest[3].q.conjugate().mul(a[3].q)).length(), deg(20.0), 0.001)
+}
+test "an inertial change starts where the body was and ends on the new motion" {
+    let r = HumanDesc { detail: 0 }.make().rig
+    let (a, b) = (clip(r, "wave")?, bake_stride(r, "run", Move { forward: 4.0 }))
+    let (p0, p1, q) = (r.rest.clone(), r.rest.clone(), r.rest.clone())
+    a.sample(0.48, mut p0)
+    a.sample(0.5, mut p1)
+    b.sample(0.0, mut q)
+    let n = Inertia.new(r.len())
+    n.start(p0, p1, q, 0.02, 0.3)
+    let e = r.of(HAND + RIGHT).to_u64()
+    let now = q.clone()
+    n.apply(mut now, 0.0)
+    assert r.at(now, e).p.distance(r.at(p1, e).p) < 0.02
+    n.apply(mut now, 0.4)
+    now = q.clone()
+    n.apply(mut now, 0.01)
+    assert !n.active() && r.at(now, e).p.distance(r.at(q, e).p) < 0.0001
+}
+test "springs settle where they hang and never stretch" {
+    let c = BeastDesc.dog().make()
+    let r = c.body.rig
+    let s = Spring.new(r, "tail1", 0.1, SpringDesc { gravity: 0.0 })?
+    let (p, w) = (r.rest.clone(), r.rest.clone())
+    let tip = r.id("tail4").to_u64()
+    let moved: f32 = 0.0
+    for i in 0..240 {
+        for j in 0..r.len() { p[j] = r.rest[j] }
+        to_world(r, p, mut w)
+        let at = Xf { p: v3(if i < 30 { i.to_f32() * 0.05 } else { 1.5 }, 0.0, 0.0) }
+        s.tick(r, mut p, mut w, at, 1.0 / 60.0, [])
+        moved = std.f32.max(moved, w[tip].p.distance(r.world[tip].p))
+        assert near(w[tip].p.distance(w[tip - 1].p), r.world[tip].p.distance(r.world[tip - 1].p), 0.001)
+    }
+    assert moved > 0.03 && w[tip].p.distance(r.world[tip].p) < 0.002
+}
+test "animals and insects keep their feet planted" {
+    let dog = BeastDesc.dog().make()
+    let r = dog.body.rig
+    let (p, w) = (r.rest.clone(), r.rest.clone())
+    for go in [Move { forward: 1.0 }, Move { forward: 2.6 }, Move { forward: 8.0 }, Move { forward: 1.0, turn: 1.0 }] {
+        let s = dog.plan(go)
+        for i in 0..4u64 {
+            let last = math.Vec3.ZERO
+            // The middle of the stance, where the paw lies flat.
+            for k in 0..8 {
+                let ph = s.lands[i] + s.duty * (0.32 + 0.02 * k.to_f32())
+                dog.pose(s, wrap01(ph), mut p, mut w)
+                let b = body_path(go, ph * s.period)
+                let at = Xf { p: v3(b.x, 0.0, -b.y), q: math.Quat.from_rotation_y(go.turn * ph * s.period) }.point(w[dog.legs[i].foot.to_u64()].p)
+                if k > 0 { assert at.distance(last) < 0.003 }
+                last = at
+            }
+        }
+    }
+    let bug = BugDesc {}.make()
+    let go = Move { forward: 0.6 }
+    let (q, x) = (bug.body.rig.rest.clone(), bug.body.rig.rest.clone())
+    for i in 0..20 {
+        bug.pose(go, i.to_f32() / 20.0, mut q, mut x)
+        let down: u32 = 0
+        for l in bug.legs { if x[l.hip.to_u64() + 2].p.y < 0.004 { down += 1 } }
+        assert down >= 3
+    }
+}
