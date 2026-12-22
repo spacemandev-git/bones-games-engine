@@ -37,7 +37,9 @@ pub struct Game {
     eye: math.Vec3
     yaw: f32
     pitch: f32
-    walking: bool = false
+    fov: f32
+    /// Shortest time one frame took to record, nanoseconds.
+    record_ns: u64 = std.u64.MAX
 }
 
 fn v3(x: f32, y: f32, z: f32) -> math.Vec3 { math.Vec3.new(x, y, z) }
@@ -59,7 +61,7 @@ fn land() -> geo.Heights {
     }
 }
 /// Grass with worn earth by the streets and pebbles by the water.
-fn paint(g: geo.Heights, t: town.Town) -> geo.Mesh {
+fn paint(g: geo.Heights, t: town.Town, desert: bool) -> geo.Mesh {
     let m = g.mesh()
     let worn: Vec<f32> = Vec.filled(g.h.len(), 9.0f32)
     let wet: Vec<f32> = Vec.filled(g.h.len(), 9.0f32)
@@ -80,6 +82,8 @@ fn paint(g: geo.Heights, t: town.Town) -> geo.Mesh {
         }
     }
     let (grass, dry, earth, rock) = (town.rgb(0x5f7d38), town.rgb(0x8a8c48), town.rgb(0x86694a), town.rgb(0x8b8578))
+    if desert { grass = town.rgb(0xc09a64) }
+    if desert { dry = town.rgb(0xb08850) }
     m.color = Vec.filled(m.vertex_count() * 4, 1.0f32)
     for i in 0..m.vertex_count() {
         let p = m.at(i)
@@ -116,12 +120,13 @@ fn load(mut b: gfx.Batch, r: town.Recipe, move g: geo.Heights) -> World needs { 
     t.terrace(mut g)
     let t1 = std.perf.now_ns()
     app.log(t.summary())
+    for s in t.check(if r.islands > 0 { .None } else { .Some(geo.Heights { n: g.n, cell: g.cell, origin_x: g.origin_x, origin_z: g.origin_z, h: g.h.clone() }) }) { app.log(s) }
     t.pack(48.0)
     app.log("built in ${(t1 - t0) / 1000000} ms, packed in ${(std.perf.now_ns() - t1) / 1000000} ms")
     let ids: Vec<u32> = []
     for m in t.models { ids.push(b.add(m)) }
     let w = World { ids, open: Vec.filled(t.doors.len(), 0.0f32), town: t, ground: g }
-    if r.islands == 0 { for m in [paint(w.ground, w.town), beyond()] { w.hills.push(b.add_mesh(m, geo.Material { albedo: math.Vec3.ONE, rough: 0.95 })) } }
+    if r.islands == 0 { for m in [paint(w.ground, w.town, r.style == "adobe"), beyond()] { w.hills.push(b.add_mesh(m, geo.Material { albedo: math.Vec3.ONE, rough: 0.95 })) } }
     if r.islands > 0 { w.hills.push(b.add_mesh(clouds(), geo.Material { albedo: v3(0.93, 0.94, 0.97), rough: 1.0 })) }
     for q in w.town.waters { w.water.push(b.add_mesh(ribbon(q), geo.Material { albedo: town.rgb(0x3f7480), rough: 0.05, alpha: .Blend, opacity: 0.72 })) }
     w
@@ -136,7 +141,7 @@ pub fn init() -> Game needs { rhi.Host, rhi.Plat } {
     let worlds: Vec<World> = [load(mut b, r, land())]
     let view = number("VIEW", 1.0).to_u32()
     if app.env("RECIPE").is_none() { worlds.push(load(mut b, town.Town.describe("floating islands with a palace"), geo.Heights.flat(2, 1.0))) }
-    let g = Game { app: a, frame: f, batch: b, worlds, eye: math.Vec3.ZERO, yaw: 0.0, pitch: 0.0 }
+    let g = Game { app: a, frame: f, batch: b, worlds, eye: math.Vec3.ZERO, yaw: 0.0, pitch: 0.0, fov: number("FOV", 0.95) }
     g.look(view)
     let at = point("EYE", g.eye)
     if app.env("EYE").is_some() { g.aim(at, point("AIM", math.Vec3.ZERO)) }
@@ -155,22 +160,23 @@ fn Game.look(mut g: Game, view: u32) {
     let up = v3(0.0, 1.7, 0.0)
     let mid = math.Vec3.ZERO
     for p in t.places { if p.kind == "settlement" { mid = p.pos } }
-    let eye = mid.add(if view == 3 { v3(62.0, 24.0, 98.0) } else { v3(48.0, 34.0, 62.0) })
+    let eye = mid.add(if view == 3 { v3(44.0, 19.0, 78.0) } else { v3(-50.0, 28.0, 40.0) })
     let at = mid
     if view == 1 {
         // Down the first street that stays dry, towards the square.
         for r in t.roads {
-            if r.kind != town.Way.Street || r.points.len() < 14 || flat_distance(r.points[0], mid) > 5.0 { continue }
-            eye = r.points[r.points.len() * 7 / 10].add(up)
+            if r.kind != town.Way.Street || r.points.len() < 14 || flat_distance(r.points[0], mid) > 17.0 { continue }
+            eye = r.points[r.points.len() * 62 / 100].add(up)
             at = r.points[r.points.len() / 4].add(v3(0.0, 2.6, 0.0))
         }
     } else if view == 4 {
         for r in t.rooms {
             if r.kind != "tavern" { continue }
             let (c, s) = (r.yaw.cos(), r.yaw.sin())
-            let q = v3(-r.half.x + 0.7, 0.45, r.half.z - 0.7)
+            // By the west wall, past the reach of the front door, looking at the hearth and the stairs.
+            let q = v3(0.5 - r.half.x, 0.45, r.half.z - 2.3)
             eye = r.centre.add(v3(q.x * c + q.z * s, q.y, q.z * c - q.x * s))
-            at = r.centre.add(v3(0.0, -0.3, 0.0))
+            at = r.centre.add(v3(r.half.x * 0.5 * c, -0.4, -r.half.x * 0.5 * s))
         }
     }
     g.aim(eye, at)
@@ -180,6 +186,7 @@ fn Game.forward(g: Game) -> math.Vec3 { v3(-(g.yaw.sin()) * g.pitch.cos(), g.pit
 
 pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat } {
     if !g.app.begin() { return }
+    let start = std.perf.now_ns()
     for k in 0..4u32 { if g.app.input.hit(app.KEY_1 + k) { g.look(k + 1) } }
     let i = g.app.input
     if i.button[1] {
@@ -196,7 +203,7 @@ pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat } {
     for w in g.worlds[at].water { g.batch.push(w, math.Mat4.IDENTITY) }
     for p in g.worlds[at].town.placed { g.batch.push_tinted(g.worlds[at].ids[p.model.to_u64()], p.at, p.tint.extend(1.0)) }
     for k in 0..g.worlds[at].town.doors.len() {
-        let d = g.worlds[at].town.doors[k].clone()
+        let d = g.worlds[at].town.doors[k]
         let want: f32 = if d.hinge.distance(g.eye) < 3.2 { 1.0 } else { 0.0 }
         g.worlds[at].open[k] += (want - g.worlds[at].open[k]) * (g.app.dt * 5.0).min(1.0)
         g.batch.push_tinted(g.worlds[at].ids[d.model.to_u64()], d.at(g.worlds[at].open[k]), d.tint.extend(1.0))
@@ -229,7 +236,7 @@ pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat } {
         env.horizon = env.horizon.scale(0.22)
         env.exposure = 1.5
     }
-    g.frame.begin(g.app.w, g.app.h, g.app.time, gfx.Camera { eye: g.eye, target: g.eye.add(g.forward()), fov: number("FOV", 0.95) }, env, lights)
+    g.frame.begin(g.app.w, g.app.h, g.app.time, gfx.Camera { eye: g.eye, target: g.eye.add(g.forward()), fov: g.fov }, env, lights)
     let c = rhi.Cmd.new()
     for k in 0..gfx.CASCADES {
         g.frame.begin_shadow(mut c, k)
@@ -244,13 +251,14 @@ pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat } {
     c.end()
     g.frame.finish(mut c)
     let _ = c.submit()
+    g.record_ns = std.num.min(g.record_ns, std.perf.now_ns() - start)
     g.app.end()
 }
 pub fn main() -> u8 {
     provide { rhi.Host, rhi.Plat } {
         let g = init()
         while !g.app.quit { frame(mut g) }
-        app.log("gpu ms: opaque ${rhi.timing(1)} late ${rhi.timing(2)} post ${rhi.timing(3)}")
+        app.log("gpu ms: opaque ${rhi.timing(1)} late ${rhi.timing(2)} post ${rhi.timing(3)}; cpu ${g.record_ns / 1000} us a frame")
         0
     }
 }

@@ -39,9 +39,11 @@ pub fn Recipe.build(r: Recipe, land: geo.Heights) -> Town {
     let edits: Vec<Edit> = []
     if s.river.pts.len() > 1 {
         let bed: Vec<math.Vec3> = [p.sub(v3(0.0, 1.3, 0.0)) for p in s.river.pts]
-        let e = Edit.Bed { points: bed, half: s.river.half - 1.0, blend: 4.5 }
-        e.apply(mut s.land)
-        edits.push(e)
+        // A gentle valley where the river cuts through high ground, then the bed itself.
+        for e in [Edit.Bed { points: [p.add(v3(0.0, 1.6, 0.0)) for p in s.river.pts], half: s.river.half + 3.0, blend: 34.0 }, Edit.Bed { points: bed, half: s.river.half - 1.0, blend: 4.5 }] {
+            e.apply(mut s.land)
+            edits.push(e.clone())
+        }
         s.t.waters.push(Water { points: s.river.pts.clone(), width: s.river.half * 2.0 + 5.0 })
     }
     s.lay_streets(mid, reach)
@@ -243,6 +245,20 @@ fn Site.road(mut s: Site, path: Vec<math.Vec3>, half: f32, kind: Way) {
     let n = p.len()
     let wet: Vec<bool> = [s.river.pts.len() > 1 && s.river.near(q.x, q.z).0 < s.river.half + 2.6 for q in p]
     let y: Vec<f32> = [s.land.height(q.x, q.z) for q in p]
+    // Where it joins or runs beside an older road it takes that road's height.
+    let fixed: Vec<Option<f32>> = []
+    for q in 0..n {
+        let to: Option<f32> = .None
+        for l in s.lines {
+            let (d, h) = l.near(p[q].x, p[q].z)
+            if d < l.half + half + 0.8 && !wet[q] { to = .Some(h) }
+        }
+        fixed.push(to)
+        match to {
+            .Some(h) => y[q] = h
+            .None => {}
+        }
+    }
     let i: u64 = 0
     while i < n {
         if !wet[i] {
@@ -278,13 +294,28 @@ fn Site.road(mut s: Site, path: Vec<math.Vec3>, half: f32, kind: Way) {
         soft[q] = sum / w
     }
     if kind is .Lane && n > 0 { soft[0] = path[0].y }
+    for q in 0..n {
+        match fixed[q] {
+            .Some(h) => soft[q] = h
+            .None => {}
+        }
+    }
     for q in 0..n { p[q] = v3(p[q].x, soft[q], p[q].z) }
     let a: u64 = 0
     while a + 1 < n {
         let over = wet[a] && wet[a + 1]
         let b = a + 1
         while b + 1 < n && (wet[b] && wet[b + 1]) == over { b += 1 }
-        s.t.roads.push(Road { kind: if over { Way.Bridge } else { kind }, width: half * 2.0, points: [p[k] for k in a..b + 1] })
+        // A street begins where the square ends.
+        let line: Vec<math.Vec3> = []
+        for k in a..b + 1 {
+            match s.square {
+                .Some(q) => if q.holds(p[k].x, p[k].z) { continue }
+                .None => {}
+            }
+            line.push(p[k])
+        }
+        if line.len() > 1 { s.t.roads.push(Road { kind: if over { Way.Bridge } else { kind }, width: half * 2.0, points: line }) }
         a = b
     }
     s.lines.push(Line { pts: p, half })
@@ -349,7 +380,7 @@ fn Site.choose_plots(mut s: Site) -> Vec<(House, Spot)> {
             let (lo, hi) = s.relief(plot)
             if hi - lo > 3.4 { continue }
             let street = if e.1 { s.level } else { e.0.near(c.x, c.z).1 }
-            let floor = street + 0.22 + ((lo + hi) * 0.5 - street).clamp(-0.5, 1.25)
+            let floor = street + 0.22 + ((lo + hi) * 0.5 - street).clamp(-0.08, 1.25)
             h.deep = (floor - lo + 0.6).max(1.2)
             s.taken.push(plot)
             s.pads.push(Edit.Pad { x: c.x, z: c.z, half_x: h.width * 0.5 + 0.9, half_z: h.depth * 0.5 + 0.9, yaw, y: floor - 0.2, blend: 2.4 })
@@ -369,7 +400,7 @@ fn Site.measure(mut s: Site, mut h: House) {
         "smithy" | "barn" => (s.dice.between(7.6, 9.0), s.dice.between(6.0, 7.0))
         "chapel" => (7.0f32, 11.6f32)
         "temple" => (10.5f32, 7.6f32)
-        "pagoda" => (6.4f32, 6.4f32)
+        "pagoda" => (7.0f32, 7.0f32)
         "tower" => (5.4f32, 5.4f32)
         "palace" => (33.0f32, 28.0f32)
         _ => (s.dice.between(6.2, 9.6), s.dice.between(5.7, 7.0))
@@ -584,6 +615,8 @@ fn Site.bridges(mut s: Site) {
     }
 }
 
+/// Where a road or the river (`dir` zero) passes the walls, along one stretch of them.
+@derive(Copy) struct Breach { at: f32, half: f32, dir: math.Vec3, y: f32 }
 /// Walls round everything built, with towers, and gates where streets pass.
 fn Site.ramparts(mut s: Site, mid: math.Vec3) {
     let n: u64 = 20
@@ -613,27 +646,38 @@ fn Site.ramparts(mut s: Site, mid: math.Vec3) {
         let (a, b) = (ring[i], ring[(i + 1) % n])
         let d = flat(b.sub(a)).normalize_or_zero()
         let l = flat(b.sub(a)).length()
-        let holes: Vec<(f32, f32, bool, f32)> = []
+        let holes: Vec<Breach> = []
         for j in 0..s.lines.len() {
             let q = s.lines[j].pts.clone()
-            for k in 0..q.len() - 1 { match crossing(a, b, q[k], q[k + 1]) { .Some(t) => holes.push((t * l, s.lines[j].half, true, q[k].y)), .None => {} } }
+            for k in 0..q.len() - 1 { match crossing(a, b, q[k], q[k + 1]) { .Some(t) => holes.push(Breach { at: t * l, half: s.lines[j].half, dir: flat(q[k + 1].sub(q[k])).normalize_or_zero(), y: q[k].y }), .None => {} } }
         }
-        for k in 0..std.num.max(s.river.pts.len(), 1) - 1 { match crossing(a, b, s.river.pts[k], s.river.pts[k + 1]) { .Some(t) => holes.push((t * l, s.river.half + 1.5, false, 0.0)), .None => {} } }
-        holes.sort_by { p, q => if p.0 < q.0 { .Less } else if p.0 > q.0 { .Greater } else { .Equal } }
+        for k in 0..std.num.max(s.river.pts.len(), 1) - 1 { match crossing(a, b, s.river.pts[k], s.river.pts[k + 1]) { .Some(t) => holes.push(Breach { at: t * l, half: s.river.half + 1.5, dir: math.Vec3.ZERO, y: 0.0 }), .None => {} } }
+        holes.sort_by { p, q => if p.at < q.at { .Less } else if p.at > q.at { .Greater } else { .Equal } }
         let at: f32 = 0.0
-        for h in holes {
-            if h.0 - h.1 < at - 1.0 { continue }
-            s.rampart(a.add(d.scale(at)), a.add(d.scale(h.0 - h.1 - 0.6)), coat)
-            for m in [-1.0f32, 1.0f32] { s.bastion(a.add(d.scale(h.0 + m * (h.1 + 1.5))), 1.6, 8.0, coat, true) }
-            if h.2 {
-                gates += 1
-                let c = a.add(d.scale(h.0))
-                s.gate(v3(c.x, h.3, c.z), d, h.1, coat, gates)
+        let k: u64 = 0
+        while k < holes.len() {
+            // Ways through that lie close together share one gap without an arch.
+            let h = holes[k]
+            let (lo, hi) = (h.at - h.half, h.at + h.half)
+            let last = k + 1
+            while last < holes.len() && holes[last].at - holes[last].half < hi + 3.5 {
+                hi = hi.max(holes[last].at + holes[last].half)
+                last += 1
             }
-            at = h.0 + h.1 + 0.6
+            s.rampart(a.add(d.scale(at)), a.add(d.scale(lo - 0.6)), coat)
+            for u in [lo - 1.5, hi + 1.5] { s.bastion(a.add(d.scale(u)), 1.6, 8.0, coat, true) }
+            if last == k + 1 && h.dir.length_sq() > 0.5 {
+                gates += 1
+                let c = a.add(d.scale(h.at))
+                // The arch stands square to the road, not to the wall.
+                let across = v3(h.dir.z, 0.0, -h.dir.x)
+                s.gate(v3(c.x, h.y, c.z), if across.dot(d) < 0.0 { across.neg() } else { across }, h.half, coat, gates)
+            }
+            at = hi + 0.6
+            k = last
         }
         s.rampart(a.add(d.scale(at)), b, coat)
-        if i % 2 == 0 && (holes.len() == 0 || holes[0].0 > 6.0) { s.bastion(a, 2.1, 7.2, coat, i % 4 == 0) }
+        if i % 2 == 0 && (holes.len() == 0 || holes[0].at > 6.0) { s.bastion(a, 2.1, 7.2, coat, i % 4 == 0) }
     }
 }
 /// Where segment ab meets pq on the ground, as a fraction of ab.
@@ -644,7 +688,26 @@ priv fn crossing(a: math.Vec3, b: math.Vec3, p: math.Vec3, q: math.Vec3) -> Opti
     let (t, u) = (((p.x - a.x) * sz - (p.z - a.z) * sx) / det, ((p.x - a.x) * rz - (p.z - a.z) * rx) / det)
     if t >= 0.0 && t < 1.0 && u >= 0.0 && u < 1.0 { .Some(t) } else { .None }
 }
+/// Wall from `a` to `b`, left open wherever a street passes.
 fn Site.rampart(mut s: Site, a: math.Vec3, b: math.Vec3, coat: Coat) {
+    let l = flat(b.sub(a)).length()
+    let n = (l / 0.4).ceil().max(1.0).to_u32()
+    let from: f32 = 0.0
+    for i in 0..=n {
+        let t = i.to_f32() / n.to_f32()
+        let q = a.lerp(b, t)
+        if s.on_a_street(q, 0.75) {
+            s.rampart_piece(a.lerp(b, from), q, coat)
+            from = (i + 1).to_f32() / n.to_f32()
+        }
+    }
+    if from < 1.0 { s.rampart_piece(a.lerp(b, from), b, coat) }
+}
+fn Site.on_a_street(s: Site, p: math.Vec3, by: f32) -> bool {
+    for l in s.lines { if l.near(p.x, p.z).0 < l.half + by { return true } }
+    false
+}
+fn Site.rampart_piece(mut s: Site, a: math.Vec3, b: math.Vec3, coat: Coat) {
     let l = flat(b.sub(a)).length()
     if l < 1.2 { return }
     let n = (l / 7.0).ceil().to_u32()
@@ -669,6 +732,7 @@ fn Site.rampart(mut s: Site, a: math.Vec3, b: math.Vec3, coat: Coat) {
     }
 }
 fn Site.bastion(mut s: Site, at: math.Vec3, r: f32, high: f32, coat: Coat, roofed: bool) {
+    if s.on_a_street(at, r - 0.4) { return }
     let y = s.land.height(at.x, at.z) - 1.5
     let o = v3(at.x, y, at.z)
     s.pen.turret(mut s.t, o, r, high + 1.5, coat, coat.color.scale(1.12))
@@ -843,7 +907,7 @@ fn Site.plant(mut s: Site, mid: math.Vec3, reach: f32) {
     let left = s.r.trees
     let woods: Vec<(f32, f32, f32)> = []
     for _i in 0..4 + s.r.trees / 14 {
-        let (a, d) = (s.dice.unit() * std.f32.TAU, reach * s.dice.between(1.1, 2.0))
+        let (a, d) = (s.dice.unit() * std.f32.TAU, reach * s.dice.between(1.0, 1.75))
         woods.push((mid.x + a.cos() * d, mid.z + a.sin() * d, s.dice.between(6.0, 15.0)))
     }
     for i in 0..s.r.trees * 12 {
