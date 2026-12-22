@@ -22,6 +22,7 @@ pub struct Player {
     cursor: u64 = 0
     bar: i64 = -1
     on: [bool; 7] = [false; 7]
+    hall: Fx
 }
 fn zone_key(key: u32) -> u32 { key / 3 * 3 + 1 }
 /// The instruments still have to be rendered: call `prepare` until it returns 0, or let `Mixer.play_music` do it all.
@@ -33,7 +34,8 @@ pub fn Player.new(move song: Song) -> Player {
         for k in 0..130u32 { if used[k.to_u64()] { zones.push(Zone { inst: i.to_u32(), key: k }) } }
     }
     let left = zones.len()
-    Player { song: move song, zones, left }
+    let hall = Fx.new(.Reverb { seconds: song.hall, high_seconds: song.hall * 0.6, size: 9.0, mix: 0.2 })
+    Player { song: move song, zones, left, hall }
 }
 /// Renders one more instrument note and returns how many are left, so a loading screen can keep moving.
 pub fn Player.prepare(mut p: Player) -> u64 {
@@ -67,7 +69,7 @@ pub fn Player.place(p: Player) -> (str, u32) { (p.song.sections[p.section].name.
 /// Whether a layer sounds in this bar.
 pub fn Player.sounding(p: Player, part: Part) -> bool { p.on[part_index(part)] }
 fn part_index(p: Part) -> u64 { match p { .Pad => 0, .Arp => 1, .Bass => 2, .Lead => 3, .Perc => 4, .Drums => 5, .Counter => 6 } }
-/// Adds the next block of music to `l` and `r`.
+/// Plays the next block of music into `l` and `r`, which must be silent.
 fn Player.run(mut p: Player, mut l: [f32], mut r: [f32]) {
     if p.left > 0 { return }
     let n = l.len()
@@ -96,10 +98,17 @@ fn Player.run(mut p: Player, mut l: [f32], mut r: [f32]) {
         let want = if drum { q.key } else { zone_key(q.key) }
         for z in 0..p.zones.len() { if p.zones[z].inst == q.inst && p.zones[z].key == want {
             let step = (std.f64.exp2((q.key.to_f64() - want.to_f64()) / 12.0) * 4294967296.0).to_i64()
-            let a = ((p.song.instruments[i].pan + (q.key.to_f32() - 64.0) * (if drum || q.part == .Bass { 0.0 } else { 0.012 })).clamp(-0.8, 0.8) + 1.0) * 0.7853982
-            let g = q.vel * q.vel * p.song.instruments[i].gain * 0.8
+            let g = q.vel * q.vel * p.song.instruments[i].gain * 1.1
             let off = if drum { std.i64.MAX.to_u64() } else { (q.len.to_f64() * beat).to_u64() }
-            p.live.push(Live { zone: z, step, gl: g * a.cos(), gr: g * a.sin(), wait: when - std.num.min(when, p.at), left: off, fall: decay60(p.song.instruments[i].release * 1.6) })
+            let pan = p.song.instruments[i].pan + (q.key.to_f32() - 64.0) * (if drum || q.part == .Bass { 0.0 } else { 0.012 })
+            let v = Live { zone: z, step, gl: 0.0, gr: 0.0, wait: when - std.num.min(when, p.at), left: off, fall: decay60(p.song.instruments[i].release * 1.6) }
+            if p.song.instruments[i].wide {
+                // Four cents and a dozen milliseconds between the sides.
+                p.live.push(panned(v, pan - 0.75, g * 0.72))
+                v.step += step / 430
+                v.pos = 580i64 << 32
+                p.live.push(panned(v, pan + 0.75, g * 0.72))
+            } else { p.live.push(panned(v, pan, g)) }
             break
         } }
     }
@@ -112,6 +121,14 @@ fn Player.run(mut p: Player, mut l: [f32], mut r: [f32]) {
             i += 1
         } else { let _ = try p.live.swap_remove(i) }
     }
+    p.hall.run(mut l, mut r)
+}
+fn panned(v: Live, pan: f32, gain: f32) -> Live {
+    let q = v
+    let a = (pan.clamp(-0.85, 0.85) + 1.0) * 0.7853982
+    q.gl = gain * a.cos()
+    q.gr = gain * a.sin()
+    q
 }
 /// Adds one note; false once it is over.
 fn mix_note(d: [f32], mut v: Live, mut l: [f32], mut r: [f32]) -> bool {

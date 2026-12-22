@@ -57,6 +57,7 @@ pub fn Fx.new(desc: FxDesc) -> Fx {
             f.y = Vec.filled(LOOKAHEAD, 0.0f32)
             f.z = Vec.filled(LOOKAHEAD * 2, 1.0f32)
             f.env = 1.0
+            f.glide_mix = 1.0
         }
         .Reverb { seconds, high_seconds, size, mix } => {
             f.verb = Verb.new(seconds, high_seconds, size)
@@ -181,9 +182,23 @@ fn Fx.limit(mut f: Fx, mut l: [f32], mut r: [f32], ceiling: f32, release: f32) {
         let need: f32 = if p > ceiling { ceiling / p } else { 1.0 }
         let at = f.at
         f.z[at] = need
-        let m: f32 = need
-        if f.env < 0.99999 || need < 1.0 || f.glide > 0.0 { for k in 0..LOOKAHEAD { m = std.f32.min(m, f.z[k]) } }
-        if need < 1.0 { f.glide = LOOKAHEAD.to_f32() } else { f.glide -= 1.0 }
+        // `glide_mix` holds the smallest need of the window and `glide` its age: only when it leaves is the window searched.
+        f.glide += 1.0
+        if need <= f.glide_mix {
+            f.glide_mix = need
+            f.glide = 0.0
+        } else if f.glide >= LOOKAHEAD.to_f32() {
+            f.glide_mix = 1.0
+            for k in 0..LOOKAHEAD {
+                let j = if at >= k { at - k } else { at + LOOKAHEAD - k }
+                if f.z[j] < f.glide_mix {
+                    f.glide_mix = f.z[j]
+                    f.glide = k.to_f32()
+                }
+            }
+            if f.glide_mix == 1.0 { f.glide = 0.0 }
+        }
+        let m = f.glide_mix
         f.env = if m < f.env { m } else { f.env + (m - f.env) * kr }
         if f.env > 0.99999 { f.env = 1.0 }
         f.z[LOOKAHEAD + at] = f.env
@@ -206,12 +221,8 @@ fn Fx.limit(mut f: Fx, mut l: [f32], mut r: [f32], ceiling: f32, release: f32) {
 fn Fx.reverb(mut f: Fx, mut l: [f32], mut r: [f32], mix: f32) {
     let step = (mix - f.glide_mix) * 0.25 / l.len().to_f32()
     f.verb.settle()
-    for i in 0..l.len() {
-        f.glide_mix += step
-        let (a, b) = f.verb.run(l[i], r[i])
-        l[i] += (a - l[i]) * f.glide_mix
-        r[i] += (b - r[i]) * f.glide_mix
-    }
+    f.verb.run(mut l, mut r, f.glide_mix, step)
+    f.glide_mix += step * l.len().to_f32()
 }
 @inline fn tap(x: [f32], at: u64, back: f32, len: u64) -> f32 {
     let k = back.to_u64()
@@ -329,49 +340,69 @@ fn Verb.settle(mut v: Verb) {
         v.p[i] += (v.p_goal[i] - v.p[i]) * 0.08
     }
 }
-@inline fn Verb.run(mut v: Verb, l: f32, r: f32) -> (f32, f32) {
-    let at = v.at
-    let m = (l + r) * 0.5
-    v.pre[at & MASK] = m
-    let (el, er) = (0.0f32, 0.0f32)
-    for i in 0..6u64 {
-        let k = (v.len[3] * EARLY[i]).to_u64()
-        let e = v.pre[(at + LINE - k) & MASK]
-        if i % 2 == 0 { el += e } else { er += e }
-    }
-    let x = v.pre[(at + LINE - (v.len[0] * 0.5).to_u64()) & MASK]
-    for i in 0..4u64 {
-        let j = i * 512 + (at & 511)
-        let d = v.diff[i * 512 + ((at + 512 - DIFFUSE[i]) & 511)]
-        let y = x - 0.62 * d
-        v.diff[j] = y
-        x = d + 0.62 * y
-    }
-    v.lfo += 0.7 / SR
-    if v.lfo >= 1.0 { v.lfo -= 1.0 }
-    let sway = fast_sin(v.lfo) * 6.0
-    let s: [f32; 8] = [0.0; 8]
+/// Forgets everything it is ringing with.
+fn Verb.silence(mut v: Verb) {
+    for i in 0..v.line.len() { v.line[i] = 0.0 }
+    for i in 0..v.pre.len() { v.pre[i] = 0.0 }
+    for i in 0..v.diff.len() { v.diff[i] = 0.0 }
+    v.z = [0.0; 8]
+}
+@overflow(wrap) fn Verb.run(mut v: Verb, mut l: [f32], mut r: [f32], mix0: f32, step: f32) {
+    let (g, p, z, lfo, level, mix) = (v.g, v.p, v.z, v.lfo, v.level, mix0)
+    let early: [u64; 6] = [0; 6]
+    for i in 0..6u64 { early[i] = (v.len[3] * EARLY[i]).to_u64() }
+    let first = (v.len[0] * 0.5).to_u64()
+    // Whole and fractional part of each delay; two lines sway a little, so long tails shimmer instead of ringing.
+    let whole: [u64; 8] = [0; 8]
+    let part: [f32; 8] = [0.0; 8]
     for i in 0..8u64 {
-        let d = v.len[i] + (if i == 2 { sway + 6.0 } else if i == 5 { 6.0 - sway } else { 0.0 })
-        let k = d.to_u64()
-        let t = d - k.to_f32()
-        let a = v.line[i * LINE + ((at + LINE - k) & MASK)]
-        let b = v.line[i * LINE + ((at + LINE - k - 1) & MASK)]
-        let y = (a + (b - a) * t) * v.g[i]
-        v.z[i] = y + (v.z[i] - y) * v.p[i] + TINY
-        s[i] = v.z[i]
+        whole[i] = v.len[i].to_u64()
+        part[i] = v.len[i] - whole[i].to_f32()
     }
-    let (ol, or) = ((s[0] - s[2] + s[4] - s[6]) * v.level, (s[1] - s[3] + s[5] - s[7]) * v.level)
-    // Hadamard: three rounds of sums and differences, scaled by 1/sqrt 8.
-    for h in [1u64, 2u64, 4u64] { for i in 0..8u64 { if i & h == 0 {
-        let (a, b) = (s[i], s[i + h])
-        s[i] = a + b
-        s[i + h] = a - b
-    } } }
-    let side = (l - r) * 0.35
-    for i in 0..8u64 { v.line[i * LINE + (at & MASK)] = s[i] * 0.35355338 + x * 0.7 + (if i % 2 == 0 { side } else { -side }) }
-    v.at = at + 1
-    (ol + el * 0.16, or + er * 0.16)
+    for n in 0..l.len() {
+        let at = v.at
+        v.at = at + 1
+        let m = (l[n] + r[n]) * 0.5
+        v.pre[at & MASK] = m
+        let el = v.pre[(at + LINE - early[0]) & MASK] + v.pre[(at + LINE - early[2]) & MASK] + v.pre[(at + LINE - early[4]) & MASK]
+        let er = v.pre[(at + LINE - early[1]) & MASK] + v.pre[(at + LINE - early[3]) & MASK] + v.pre[(at + LINE - early[5]) & MASK]
+        let x = v.pre[(at + LINE - first) & MASK]
+        for i in 0..4u64 {
+            let d = v.diff[i * 512 + ((at + 512 - DIFFUSE[i]) & 511)]
+            let y = x - 0.62 * d
+            v.diff[i * 512 + (at & 511)] = y
+            x = d + 0.62 * y
+        }
+        lfo += 0.7 / SR
+        if lfo >= 1.0 { lfo -= 1.0 }
+        let sway = fast_sin(lfo) * 6.0
+        let s: [f32; 8] = [0.0; 8]
+        for i in 0..8u64 {
+            let (k, t) = (whole[i], part[i])
+            if i == 2 || i == 5 {
+                let d = v.len[i] + 6.0 + (if i == 2 { sway } else { -sway })
+                k = d.to_u64()
+                t = d - k.to_f32()
+            }
+            let a = v.line[i * LINE + ((at + LINE - k) & MASK)]
+            let b = v.line[i * LINE + ((at + LINE - k - 1) & MASK)]
+            let y = (a + (b - a) * t) * g[i]
+            z[i] = y + (z[i] - y) * p[i] + TINY
+            s[i] = z[i]
+        }
+        let (ol, or) = ((s[0] - s[2] + s[4] - s[6]) * level, (s[1] - s[3] + s[5] - s[7]) * level)
+        // Hadamard: three rounds of sums and differences, scaled by 1/sqrt 8.
+        let q = [s[0] + s[1], s[0] - s[1], s[2] + s[3], s[2] - s[3], s[4] + s[5], s[4] - s[5], s[6] + s[7], s[6] - s[7]]
+        let u = [q[0] + q[2], q[1] + q[3], q[0] - q[2], q[1] - q[3], q[4] + q[6], q[5] + q[7], q[4] - q[6], q[5] - q[7]]
+        let h = [u[0] + u[4], u[1] + u[5], u[2] + u[6], u[3] + u[7], u[0] - u[4], u[1] - u[5], u[2] - u[6], u[3] - u[7]]
+        let side = (l[n] - r[n]) * 0.35
+        for i in 0..8u64 { v.line[i * LINE + (at & MASK)] = h[i] * 0.35355338 + x * 0.7 + (if i % 2 == 0 { side } else { -side }) }
+        mix += step
+        l[n] += (ol + el * 0.16 - l[n]) * mix
+        r[n] += (or + er * 0.16 - r[n]) * mix
+    }
+    v.z = z
+    v.lfo = lfo
 }
 
 fn impulse_through(d: FxDesc, n: u64) -> Vec<f32> {
