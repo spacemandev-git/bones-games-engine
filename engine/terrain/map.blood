@@ -21,6 +21,8 @@ pub struct Map {
     /// Snow, mud, gravel, asphalt.
     pub splat_b: Vec<u8>
     pub water: Water
+    /// How much of each sample was painted by hand, 0..255; rules leave that share alone. Empty until something is.
+    pub painted: Vec<u8> = []
     /// Samples changed since the last upload.
     pub dirty: Option<Rect> = Option.None
 }
@@ -107,16 +109,31 @@ pub fn default_ground(sea: f32) -> Vec<Rule> {
     if sea > -9998.0 { g.push(Rule { ground: geo.SAND, height: Range { lo: -99999.0, hi: sea + 3.5, soft: 2.0 }, slope: Range { lo: -1.0, hi: 24.0, soft: 8.0 } }) }
     g
 }
+/// The eight weights the rules give one spot. They always add up to one.
+fn weigh(rules: [Rule], seed: u32, x: f32, z: f32, h: f32, slope: f32, wet: f32, flow: f32, curve: f32) -> [f32; 8] {
+    let w: [f32; 8] = [0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+    for g in 0..rules.len() {
+        let t = rules[g]
+        let s = t.strength * t.height.at(h) * t.slope.at(slope) * t.wet.at(wet) * t.flow.at(flow) * t.curve.at(curve)
+        if s <= 0.0 { continue }
+        if t.cover < 1.0 {
+            let v = fbm(x / t.patch, z / t.patch, seed + 2000 + g.to_u32() * 17, 4, 0.55) * 0.7 + 0.5
+            s *= smooth(1.0 - t.cover - 0.14, 1.0 - t.cover + 0.14, v)
+        }
+        for k in 0..8u64 { w[k] *= 1.0 - s }
+        w[t.ground.to_u64()] += s
+    }
+    w
+}
 /// Applies the ground rules to a rectangle of samples.
 pub fn Map.cover(mut m: Map, area: Rect) needs { std.tasks.Tasks } {
-    let rules = if m.recipe.ground.len() == 0 { default_ground(m.recipe.sea) } else { m.recipe.ground.clone() }
+    let rules = m.rules()
     let (n, ni) = (m.heights.n.to_u64(), m.heights.n.to_i32())
     let (cell, half, seed) = (m.heights.cell, -m.heights.origin_x, m.recipe.seed)
     let mixed: Vec<u8> = Vec.filled(n * 8 * (area.z1 - area.z0).to_u64(), 0u8)
     let z0 = area.z0.to_u64()
     let (h, wet, flow) = (m.heights.h.view_of(), m.wet.view_of(), m.flow.view_of())
     par.chunks(mut mixed, n * 8 * 4) { c, mut rows =>
-        let w: [f32; 8] = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
         for q in 0..rows.len() / 8 {
             let (x, z) = ((q % n).to_i32(), (z0 + c * 4 + q / n).to_i32())
             if x < area.x0.to_i32() || x >= area.x1.to_i32() { continue }
@@ -129,20 +146,7 @@ pub fn Map.cover(mut m: Map, area: Rect) needs { std.tasks.Tasks } {
             let (l3, r3) = (h[(z * ni + std.num.max(x - 3, 0)).to_u64()], h[(z * ni + std.num.min(x + 3, ni - 1)).to_u64()])
             let (u3, d3) = (h[(std.num.max(z - 3, 0) * ni + x).to_u64()], h[(std.num.min(z + 3, ni - 1) * ni + x).to_u64()])
             let curve = h[i] - (l3 + r3 + u3 + d3) * 0.25
-            for k in 0..8u64 { w[k] = 0.0 }
-            w[2] = 1.0
-            let (px, pz) = (x.to_f32() * cell - half, z.to_f32() * cell - half)
-            for g in 0..rules.len() {
-                let t = rules[g]
-                let s = t.strength * t.height.at(h[i]) * t.slope.at(slope) * t.wet.at(wet[i]) * t.flow.at(flow[i]) * t.curve.at(curve)
-                if s <= 0.0 { continue }
-                if t.cover < 1.0 {
-                    let v = fbm(px / t.patch, pz / t.patch, seed + 2000 + g.to_u32() * 17, 4, 0.55) * 0.7 + 0.5
-                    s *= smooth(1.0 - t.cover - 0.14, 1.0 - t.cover + 0.14, v)
-                }
-                for k in 0..8u64 { w[k] *= 1.0 - s }
-                w[t.ground.to_u64()] += s
-            }
+            let w = weigh(rules, seed, x.to_f32() * cell - half, z.to_f32() * cell - half, h[i], slope, wet[i], flow[i], curve)
             for k in 0..8u64 { rows[q * 8 + k] = (w[k] * 255.0 + 0.5).to_u8() }
         }
     }
@@ -150,9 +154,10 @@ pub fn Map.cover(mut m: Map, area: Rect) needs { std.tasks.Tasks } {
         for x in area.x0..area.x1 {
             let q = ((z - area.z0).to_u64() * n + x.to_u64()) * 8
             let i = z.to_u64() * n + x.to_u64()
+            let keep: u32 = if m.painted.len() > 0 { m.painted[i].to_u32() } else { 0 }
             for k in 0..4u64 {
-                m.splat_a[i * 4 + k] = mixed[q + k]
-                m.splat_b[i * 4 + k] = mixed[q + 4 + k]
+                m.splat_a[i * 4 + k] = ((mixed[q + k].to_u32() * (255 - keep) + m.splat_a[i * 4 + k].to_u32() * keep + 127) / 255).to_u8()
+                m.splat_b[i * 4 + k] = ((mixed[q + 4 + k].to_u32() * (255 - keep) + m.splat_b[i * 4 + k].to_u32() * keep + 127) / 255).to_u8()
             }
             m.settle(i)
         }
@@ -175,6 +180,40 @@ fn Map.settle(mut m: Map, i: u64) {
         }
     }
     m.heights.ground[i] = kind
+}
+fn Map.rules(m: Map) -> Vec<Rule> { if m.recipe.ground.len() == 0 { default_ground(m.recipe.sea) } else { m.recipe.ground.clone() } }
+/// Metres of small bumps the renderer adds at full strength near the camera.
+fn Map.bump(m: Map, x: f32, z: f32) -> f32 {
+    let g = m.heights
+    let top = (g.n - 1).to_f32()
+    let (u, v) = (std.f32.clamp((x - g.origin_x) / g.cell, 0.0, top), std.f32.clamp((z - g.origin_z) / g.cell, 0.0, top))
+    let (i, j) = (u.floor().to_u64(), v.floor().to_u64())
+    let (i1, j1) = (std.num.min(i + 1, g.n.to_u64() - 1), std.num.min(j + 1, g.n.to_u64() - 1))
+    let (fu, fv) = (u - i.to_f32(), v - j.to_f32())
+    let size: f32 = 0.0
+    for (a, b, w) in [(i, j, (1.0 - fu) * (1.0 - fv)), (i1, j, fu * (1.0 - fv)), (i, j1, (1.0 - fu) * fv), (i1, j1, fu * fv)] {
+        let q = (b * g.n.to_u64() + a) * 4
+        for k in 0..4u64 { size += w * (m.splat_a[q + k].to_f32() * BUMP[k] + m.splat_b[q + k].to_f32() * BUMP[4 + k]) / 255.0 }
+    }
+    if size == 0.0 { return 0.0 }
+    size * (noise(x / 6.1, z / 6.1, 901) * 0.5 + noise(x / 2.7, z / 2.7, 902) * 0.32 + noise(x / 1.3, z / 1.3, 903) * 0.18)
+}
+/// The ground exactly as it is drawn close to the camera: smooth between samples, small bumps included.
+pub fn Map.surface(m: Map, x: f32, z: f32) -> f32 {
+    let g = m.heights
+    let top = (g.n - 1).to_f32()
+    cubic(g.h, g.n.to_i32(), std.f32.clamp((x - g.origin_x) / g.cell, 0.0, top), std.f32.clamp((z - g.origin_z) / g.cell, 0.0, top)) + m.bump(x, z)
+}
+/// A square of `surface` around a point as its own height map, for physics that should feel every bump.
+pub fn Map.patch(m: Map, x: f32, z: f32, n: u32, cell: f32) -> geo.Heights {
+    let p = geo.Heights { ground: Vec.filled(n.to_u64() * n.to_u64(), 0u8), origin_x: x - (n - 1).to_f32() * cell * 0.5, origin_z: z - (n - 1).to_f32() * cell * 0.5, ..geo.Heights.flat(n, cell) }
+    for j in 0..n { for i in 0..n {
+        let (px, pz) = (p.origin_x + i.to_f32() * cell, p.origin_z + j.to_f32() * cell)
+        let k = (j * n + i).to_u64()
+        p.h[k] = m.surface(px, pz)
+        p.ground[k] = m.heights.kind(px, pz).to_u8()
+    } }
+    p
 }
 /// Marks samples as changed, so the renderer sends them again.
 pub fn Map.touch(mut m: Map, r: Rect) { m.dirty = if m.dirty is .Some(d) { .Some(d.join(r)) } else { .Some(r) } }
