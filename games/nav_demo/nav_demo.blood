@@ -1,41 +1,268 @@
 namespace nav_demo
 
+/// One flyer on its way through the air.
+pub struct Bird { pos: math.Vec3, vel: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }, way: Vec<math.Vec3> = [], turn: u32 = 1, beat: f32 }
+/// What moves, 60 ticks a second. Depends on nothing but the number of ticks.
+pub struct Sim {
+    scene: Scene
+    big: bool
+    mesh: nav.Mesh
+    crowd: nav.Crowd
+    search: nav.Search
+    sky: nav.Volume
+    birds: Vec<Bird> = []
+    looks: Vec<Look> = []
+    /// Ticks each townsman still rests, and how often one has set out.
+    rest: Vec<u32> = []
+    trips: u64 = 0
+    guards: Vec<u32> = []
+    squad: u32 = nav.NOWHERE
+    ticks: u32 = 0
+    freeze: bool
+    jumps: u32 = 0
+    arrived: u32 = 0
+}
 pub struct Game {
     app: app.App
     frame: gfx.Frame
     batch: gfx.Batch
-    mesh: nav.Mesh
-    parts: Vec<u32>
-    overlay: u32
+    sim: Sim
+    dress: Wardrobe
+    place: u32
+    water: u32
+    overlay: Option<u32>
+    gate: u32
+    riser: u32
+    yaw: f32
+    pitch: f32
+    away: f32
+    look_at: math.Vec3
+    owed: f32 = 0.0
+    spent: f64 = 0.0
+    worst: f64 = 0.0
+    steps: u32 = 0
 }
+const GUARDS: u32 = 9
+const BIRDS: u32 = 14
+const GATE_UP: f32 = 2.75
+
+fn number(key: str, or: u32) -> u32 needs { rhi.Plat } {
+    let .Some(s) = app.env(key) else { return or }
+    let v = std.num.parse_u64(s) catch {
+        Malformed { .. } => or.to_u64()
+        std.Overflow { .. } => or.to_u64()
+    }
+    v.to_u32()
+}
+
+fn Sim.town(count: u32, freeze: bool) -> Sim needs { std.tasks.Tasks } {
+    let t = town_site()
+    let m = nav.Mesh.bake(t.site.world, nav.Bake {})
+    let sky = nav.Volume.bake(t.site.world, nav.Flyer { radius: 0.9, cell: 0.75, sky: 9.0 }) { _, y, _ => y > 1.5 }
+    let s = Sim { scene: t, big: false, mesh: m, crowd: nav.Crowd.new(), search: nav.Search.new(), sky, freeze }
+    let n = s.scene.places.len()
+    for i in 0..count.to_u64() {
+        let home = s.mesh.nearest(s.scene.places[i % n], 2.0)
+        let at = s.mesh.random_near(mut s.search, home, 7.0, nav.Filter {}, i)
+        let id = s.crowd.add(s.mesh, at.pos, nav.Body { speed: 1.3 + nav.noise(21, i) * 0.7 })
+        if id == nav.NOWHERE { continue }
+        s.looks.push(Look.new(i))
+        s.rest.push((nav.noise(22, i) * 90.0).to_u32())
+    }
+    for i in 0..GUARDS {
+        let p = nav.Formation.Block.place(i, GUARDS, 1.1)
+        let id = s.crowd.add(s.mesh, v3(-14.0 + p.x, 0.0, 13.0 + p.z), nav.Body { speed: 1.9 })
+        if id == nav.NOWHERE { continue }
+        s.looks.push(Look { shirt: tint(rgb(0xb01e1e)), legs: tint(rgb(0x22252c)), size: 1.05, cape: true })
+        s.rest.push(0)
+        s.guards.push(id)
+    }
+    for i in 0..BIRDS.to_u64() { s.birds.push(Bird { pos: v3(nav.noise(31, i) * 70.0 - 35.0, 13.0, nav.noise(32, i) * 50.0 - 28.0), beat: nav.noise(33, i) * 6.0 }) }
+    s
+}
+fn Sim.arena(count: u32) -> Sim needs { std.tasks.Tasks } {
+    let t = arena_site()
+    let m = nav.Mesh.bake(t.site.world, nav.Bake {})
+    let sky = nav.Volume.bake(nav.World.new(), nav.Flyer {}) { _, _, _ => false }
+    let s = Sim { scene: t, big: true, mesh: m, crowd: nav.Crowd.new(), search: nav.Search.new(), sky, freeze: true }
+    // One route to each side, with a goal every few metres along it.
+    for k in 0..4u32 {
+        let goals: Vec<math.Vec3> = [side_point(k, i.to_f32() * 7.0 - 77.0) for i in 0..23u32]
+        let _ = s.crowd.route(s.mesh, goals, 0, 0.0)
+    }
+    let i: u64 = 0
+    while s.crowd.len() < count && i < count.to_u64() * 4 {
+        i += 1
+        let p = v3((nav.noise(5, i) * 2.0 - 1.0) * (ARENA - 2.0), 0.0, (nav.noise(6, i) * 2.0 - 1.0) * (ARENA - 2.0))
+        if !s.mesh.nearest(p, 0.05).found() { continue }
+        let id = s.crowd.add(s.mesh, p, nav.Body { speed: 1.4 + nav.noise(7, i) * 0.6 })
+        let k = (id % 4).to_u64()
+        let hues: [u32; 4] = [0xd2452c, 0x2a7f94, 0xe5b03c, 0xe8e0d0]
+        s.crowd.send(id, k.to_u32())
+        s.looks.push(Look { shirt: tint(rgb(hues[k])), legs: math.Vec4.splat(k.to_f32()), size: 0.95 + nav.noise(8, i) * 0.12, stride: nav.noise(9, i) * 6.0 })
+    }
+    s
+}
+/// A point on side `k` of the arena: east, west, south, north.
+fn side_point(k: u32, along: f32) -> math.Vec3 {
+    let e = ARENA - 2.0
+    if k == 0 { v3(e, 0.0, along) } else if k == 1 { v3(-e, 0.0, along) } else if k == 2 { v3(along, 0.0, e) } else { v3(along, 0.0, -e) }
+}
+
+fn Sim.tick(mut s: Sim) needs { std.tasks.Tasks } {
+    s.ticks += 1
+    if s.big { s.turn_back() } else {
+        s.move_gates()
+        if !s.freeze { s.move_risers() }
+        s.errands()
+        s.patrol()
+        for i in 0..s.birds.len() { s.fly(i) }
+    }
+    let was = [s.crowd.leap(i).0 == nav.JUMP for i in 0..s.crowd.len()]
+    s.crowd.tick(s.mesh)
+    for i in 0..s.crowd.len() {
+        let k = i.to_u64()
+        if !was[k] && s.crowd.leap(i).0 == nav.JUMP { s.jumps += 1 }
+        s.looks[k].stride += s.crowd.velocity(i).length() * nav.TICK * 4.4
+    }
+}
+/// Whoever reaches a side of the arena sets out for the opposite one.
+fn Sim.turn_back(mut s: Sim) {
+    for i in 0..s.crowd.len() {
+        if (i + s.ticks) % 16 != 0 { continue }
+        let (p, k) = (s.crowd.pos(i), s.looks[i.to_u64()].legs.x)
+        let far = if k == 0.0 { p.x } else if k == 1.0 { -p.x } else if k == 2.0 { p.z } else { -p.z }
+        if far < ARENA - 5.0 { continue }
+        let back = if k == 0.0 { 1.0 } else if k == 1.0 { 0.0 } else if k == 2.0 { 3.0 } else { 2.0f32 }
+        s.looks[i.to_u64()].legs = math.Vec4.splat(back)
+        s.crowd.send(i, back.to_u32())
+        s.arrived += 1
+    }
+}
+fn Sim.move_gates(mut s: Sim) {
+    for g in mut s.scene.gates {
+        let t = s.ticks.to_f32() * nav.TICK + g.phase
+        let open = t % 20.0 < 13.0
+        // Shut to the planners a second before it comes down, and open again once a head fits under.
+        let falling = t % 20.0 > 14.0
+        g.lift = if open { (g.lift + 1.6 * nav.TICK).min(GATE_UP) } else if falling { (g.lift - 1.6 * nav.TICK).max(0.0) } else { g.lift }
+        let pass = open && g.lift > 2.0
+        if s.mesh.door_open(g.door) != pass { s.mesh.set_door(g.door, pass) }
+    }
+}
+fn Sim.move_risers(mut s: Sim) needs { std.tasks.Tasks } {
+    if s.ticks % 200 == 0 {
+        let k = ((s.ticks / 200) % s.scene.risers.len().to_u32()).to_u64()
+        let r = s.scene.risers[k].at
+        let clear = true
+        for i in 0..s.crowd.len() { if (s.crowd.pos(i).x - r.x).abs() < 1.7 && (s.crowd.pos(i).z - r.z).abs() < 1.7 { clear = false } }
+        if s.scene.risers[k].up { s.scene.risers[k].up = false } else if clear {
+            s.scene.risers[k].up = true
+            s.scene.site.world.show_shape(s.scene.risers[k].shape, true)
+            let _ = s.mesh.update(s.scene.site.world)
+        }
+    }
+    for k in 0..s.scene.risers.len() {
+        let r = s.scene.risers[k]
+        let lift = if r.up { (r.lift + 2.5 * nav.TICK).min(RISE) } else { (r.lift - 1.5 * nav.TICK).max(0.0) }
+        if !r.up && lift == 0.0 && r.lift > 0.0 {
+            s.scene.site.world.show_shape(r.shape, false)
+            let _ = s.mesh.update(s.scene.site.world)
+        }
+        s.scene.risers[k].lift = lift
+    }
+}
+/// Townsfolk rest a little where they arrive, then pick another place.
+fn Sim.errands(mut s: Sim) {
+    let n = s.scene.places.len()
+    for i in 0..s.crowd.len() {
+        let k = i.to_u64()
+        let d = s.crowd.doing(i)
+        if s.looks[k].cape || (d != .Idle && d != .Stuck) { continue }
+        if s.rest[k] > 0 {
+            s.rest[k] -= 1
+            continue
+        }
+        s.trips += 1
+        if d == .Idle { s.arrived += 1 }
+        let to = s.mesh.nearest(s.scene.places[(nav.noise(51, s.trips) * n.to_f32()).to_u64() % n], 2.0)
+        s.crowd.go(i, s.mesh.random_near(mut s.search, to, 6.0, nav.Filter {}, s.trips).pos)
+        s.rest[k] = 40 + (nav.noise(52, s.trips) * 200.0).to_u32()
+    }
+}
+fn Sim.patrol(mut s: Sim) {
+    if s.ticks % 120 != 1 || (s.squad != nav.NOWHERE && !s.crowd.marched(s.squad)) { return }
+    let round = [v3(-14.0, 0.0, -8.0), v3(0.0, 3.0, -14.5), v3(16.0, 3.0, -14.5), v3(0.0, 3.0, -14.5), v3(16.0, 0.0, -7.0), v3(16.0, 0.0, 10.0), v3(-14.0, 0.0, 15.0)]
+    s.trips += 1
+    s.squad = s.crowd.march(s.mesh, s.guards, round[(s.ticks / 120).to_u64() % round.len()], .Block, 1.1)
+}
+fn Sim.fly(mut s: Sim, i: u64) {
+    if s.birds[i].turn.to_u64() >= s.birds[i].way.len() || s.birds[i].way[s.birds[i].way.len() - 1].distance(s.birds[i].pos) < 2.0 {
+        s.trips += 1
+        let to = v3(nav.noise(61, s.trips) * 80.0 - 40.0, 2.0 + nav.noise(62, s.trips) * 13.0, nav.noise(63, s.trips) * 62.0 - 34.0)
+        s.birds[i].way = s.sky.path(mut s.search, s.birds[i].pos, to)
+        s.birds[i].turn = 1
+    }
+    let turn = s.birds[i].turn
+    let vel = s.sky.steer(s.birds[i].way, mut turn, s.birds[i].pos, s.birds[i].vel, 7.0, 9.0)
+    s.birds[i].turn = turn
+    s.birds[i].vel = vel
+    s.birds[i].pos = s.birds[i].pos.add(vel.scale(nav.TICK))
+}
+
+/// `NAV_MODE=arena` for the ten thousand, `NAV_COUNT` for another number, `NAV_OVERLAY=1` for the mesh (the rising
+/// stones then stay down), `NAV_SKIP` ticks run before the first picture, `NAV_VIEW` 0 to 3 for where to stand.
 pub fn init() -> Game needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
     let a = app.App.open("Bones navigation", 1280, 720)
     let f = gfx.Frame.new()
     let b = gfx.Batch.new(f)
-    let s = yard()
-    let m = nav.Mesh.bake(world_of(s), nav.Bake {})
-    app.log(m.report())
-    let parts: Vec<u32> = []
-    for k in s.blocks {
-        let g = geo.box(k.hi.sub(k.lo))
-        for i in 0..g.vertex_count() {
-            g.pos[i * 3] += (k.lo.x + k.hi.x) * 0.5
-            g.pos[i * 3 + 1] += (k.lo.y + k.hi.y) * 0.5
-            g.pos[i * 3 + 2] += (k.lo.z + k.hi.z) * 0.5
-        }
-        parts.push(b.add_mesh(g, geo.Material { albedo: math.Vec3.new(0.5, 0.48, 0.45), rough: 0.9 }))
-    }
-    let overlay = b.add_mesh(m.overlay(), geo.Material { albedo: math.Vec3.ONE, alpha: .Blend, opacity: 1.0, rough: 1.0 })
-    Game { app: a, frame: f, batch: b, mesh: m, parts, overlay }
+    let big = if app.env("NAV_MODE") is .Some(s) { s == "arena" } else { false }
+    let show = number("NAV_OVERLAY", 0) == 1
+    let t0 = rhi.Plat.now_ms()
+    let s = if big { Sim.arena(number("NAV_COUNT", 10000)) } else { Sim.town(number("NAV_COUNT", 420), show) }
+    app.log("${s.mesh.report()}, ready in ${(rhi.Plat.now_ms() - t0).round()} ms")
+    if !big { app.log(s.sky.report()) }
+    let place = b.add_mesh(s.scene.site.look, geo.Material { albedo: math.Vec3.ONE, rough: 0.88 })
+    let glass = geo.Material { albedo: rgb(0x1d6f78), rough: 0.08, alpha: .Blend, opacity: 0.82 }
+    let water = b.add_mesh(geo.box(v3(400.0, 0.1, 9.0)), glass)
+    let overlay: Option<u32> = if show { .Some(b.add_mesh(s.mesh.overlay(), geo.Material { albedo: math.Vec3.ONE, alpha: .Blend, opacity: 1.0, rough: 1.0 })) } else { .None }
+    let gate = geo.Mesh {}
+    let iron = rgb(0x4a3a2c)
+    for i in 0..7u32 { block(mut gate, math.Mat4.from_translation(v3(-1.44 + i.to_f32() * 0.48, 1.5, 0.0)), v3(0.13, 3.0, 0.13), 0.03, iron) }
+    for i in 0..5u32 { block(mut gate, math.Mat4.from_translation(v3(0.0, 0.4 + i.to_f32() * 0.6, 0.0)), v3(3.1, 0.1, 0.17), 0.03, iron) }
+    let stone = geo.Mesh {}
+    block(mut stone, math.Mat4.from_translation(v3(0.0, RISE * 0.5, 0.0)), v3(1.8, RISE, 1.8), 0.08, rgb(0x5f7d86))
+    let views = if big { [(0.5f32, 0.5f32, 120.0f32, v3(0.0, 0.0, 0.0)), (0.3, 0.28, 34.0, v3(0.0, 1.0, 26.0)), (0.0, 1.35, 150.0, v3(0.0, 0.0, 0.0)), (0.9, 0.15, 16.0, v3(12.0, 1.5, 40.0))] } else { [(0.45f32, 0.62f32, 58.0f32, v3(1.0, 0.0, -1.0)), (-0.5, 0.3, 24.0, v3(-3.0, 1.0, -2.0)), (0.0, 1.35, 72.0, v3(0.0, 0.0, -1.0)), (0.55, 0.22, 15.0, v3(3.0, 1.0, 14.0))] }
+    let v = views[(number("NAV_VIEW", 0) % 4).to_u64()]
+    let g = Game { app: a, frame: f, dress: Wardrobe.new(mut b), place, water, overlay, gate: b.add_mesh(gate, geo.Material { albedo: math.Vec3.ONE, rough: 0.7 }), riser: b.add_mesh(stone, geo.Material { albedo: math.Vec3.ONE, rough: 0.8 }), batch: b, sim: s, yaw: v.0, pitch: v.1, away: v.2, look_at: v.3 }
+    for _i in 0..number("NAV_SKIP", 0) { g.sim.tick() }
+    g
 }
 pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
     if !g.app.begin() { return }
-    g.batch.clear()
-    for p in g.parts { g.batch.push(p, math.Mat4.IDENTITY) }
-    g.batch.push(g.overlay, math.Mat4.IDENTITY)
-    g.batch.upload()
-    let cam = gfx.Camera { eye: math.Vec3.new(0.0, 34.0, 24.0), target: math.Vec3.new(0.0, 0.0, 0.0) }
-    g.frame.begin(g.app.w, g.app.h, g.app.time, cam, gfx.Environment {}, [])
+    g.owed = (g.owed + g.app.dt * 60.0).min(3.0)
+    while g.owed >= 0.99 {
+        g.owed -= 1.0
+        let t = rhi.Plat.now_ms()
+        g.sim.tick()
+        let took = rhi.Plat.now_ms() - t
+        g.spent += took
+        g.worst = g.worst.max(took)
+        g.steps += 1
+    }
+    if g.steps >= 300 { g.say() }
+    if g.app.input.button[1] {
+        g.yaw -= g.app.input.mouse_dx * 0.005
+        g.pitch = (g.pitch + g.app.input.mouse_dy * 0.005).clamp(0.05, 1.5)
+    }
+    g.away = (g.away * (1.0 - g.app.input.wheel * 0.08)).clamp(6.0, 200.0)
+    let (fx, fz) = (g.yaw.sin(), g.yaw.cos())
+    let (x, z) = (g.app.input.axis(app.KEY_A, app.KEY_D), g.app.input.axis(app.KEY_W, app.KEY_S))
+    g.look_at = g.look_at.add(v3(fz * x + fx * z, 0.0, fz * z - fx * x).scale(g.away * 0.7 * g.app.dt))
+    g.show()
+    let eye = g.look_at.add(v3(fx * g.pitch.cos(), g.pitch.sin(), fz * g.pitch.cos()).scale(g.away))
+    let env = gfx.Environment { sun_dir: v3(-0.55, 0.62, 0.42), sun_color: v3(6.6, 5.5, 4.2), fog_density: 0.0012, shadow_distance: if g.sim.big { 220.0 } else { 130.0 } }
+    g.frame.begin(g.app.w, g.app.h, g.app.time, gfx.Camera { eye, target: g.look_at, fov: 0.8, near: 0.2 }, env, [])
     let c = rhi.Cmd.new()
     for k in 0..gfx.CASCADES {
         g.frame.begin_shadow(mut c, k)
@@ -52,11 +279,41 @@ pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
     let _ = c.submit()
     g.app.end()
 }
+/// Files everything that is seen this frame.
+fn Game.show(mut g: Game) needs { rhi.Host } {
+    g.batch.clear()
+    g.batch.push(g.place, math.Mat4.IDENTITY)
+    if g.overlay is .Some(o) { g.batch.push(o, math.Mat4.IDENTITY) }
+    if g.sim.big {
+        for i in 0..g.sim.crowd.len() {
+            let l = g.sim.looks[i.to_u64()]
+            let f = g.sim.crowd.facing(i)
+            let p = g.sim.crowd.pos(i)
+            // A quarter turn, a lean and a hop with every step, written out: there are ten thousand of these.
+            let (hop, tilt, s) = (l.stride.sin().abs() * 0.05, l.stride.cos() * 0.05, l.size)
+            g.batch.push_tinted(g.dress.pawn, math.Mat4.from_cols(math.Vec4.new(-f.z * s, tilt * s, f.x * s, 0.0), math.Vec4.new(f.z * tilt * s + f.x * 0.06, s, -f.x * tilt * s + f.z * 0.06, 0.0), math.Vec4.new(-f.x * s, 0.0, -f.z * s, 0.0), math.Vec4.new(p.x, p.y + hop, p.z, 1.0)), l.shirt)
+        }
+    } else {
+        g.batch.push(g.water, math.Mat4.from_translation(v3(0.0, -1.7, 1.5)))
+        for t in g.sim.scene.gates { g.batch.push(g.gate, math.Mat4.from_translation(t.at.add(v3(0.0, t.lift, 0.0)))) }
+        for r in g.sim.scene.risers { g.batch.push(g.riser, math.Mat4.from_translation(r.at.add(v3(0.0, r.lift - RISE + 0.02, 0.0)))) }
+        for i in 0..g.sim.crowd.len() { g.dress.person(mut g.batch, g.sim.crowd, i, g.sim.looks[i.to_u64()]) }
+        for y in g.sim.birds { g.dress.bird(mut g.batch, y, g.sim.ticks.to_f32() * nav.TICK) }
+    }
+    g.batch.upload()
+}
+fn Game.say(mut g: Game) needs { rhi.Host, rhi.Plat } {
+    let n = g.steps.to_f64()
+    app.log("tick ${g.sim.ticks}: ${g.sim.crowd.len()} agents, ${(g.spent / n * 100.0).round() / 100.0} ms a tick, worst ${(g.worst * 100.0).round() / 100.0}; ${g.sim.arrived} arrived, ${g.sim.jumps} jumps; gpu ms opaque ${rhi.timing(1)} late ${rhi.timing(2)} post ${rhi.timing(3)}")
+    g.spent = 0.0
+    g.worst = 0.0
+    g.steps = 0
+}
 pub fn main() -> u8 {
     provide { rhi.Host, rhi.Plat, std.tasks.PoolTasks } {
         let g = init()
         while !g.app.quit { frame(mut g) }
-        app.log("gpu ms: opaque ${rhi.timing(1)} late ${rhi.timing(2)} post ${rhi.timing(3)}")
+        g.say()
         0
     }
 }

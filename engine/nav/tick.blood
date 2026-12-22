@@ -8,6 +8,7 @@ struct Hands { lines: Vec<Line>, tmp: Vec<Line>, near: Vec<u64>, far: Vec<f32>, 
 /// Moves everybody one 60th of a second.
 pub fn Crowd.tick(mut c: Crowd, m: Mesh) needs { std.tasks.Tasks } {
     c.ticks += 1
+    c.look_again(m)
     c.refresh_routes(m)
     c.plan(m)
     c.lead(m)
@@ -21,6 +22,17 @@ pub fn Crowd.tick(mut c: Crowd, m: Mesh) needs { std.tasks.Tasks } {
     }
     c.agents = agents
     c.grid = g
+}
+/// After the mesh or a door changed: does everybody still have ground under their feet, and a path that holds?
+fn Crowd.look_again(mut c: Crowd, m: Mesh) needs { std.tasks.Tasks } {
+    let any = false
+    for a in c.agents { if a.changes != m.changes { any = true } }
+    if !any { return }
+    let agents = std.mem.take(mut c.agents)
+    par.chunks(mut agents, 128) { k, mut some =>
+        for i in 0..some.len() { if some[i].changes != m.changes && some[i].doing != .Gone { some[i].look_again(m, c.paths[k * 128 + i], c.filters[some[i].body.filter.to_u64()]) } }
+    }
+    c.agents = agents
 }
 /// Makes at most one shared route anew per tick: when the mesh changed, or every two seconds to follow the crowding.
 fn Crowd.refresh_routes(mut c: Crowd, m: Mesh) {
@@ -71,6 +83,7 @@ fn Crowd.plan(mut c: Crowd, m: Mesh) needs { std.tasks.Tasks } {
             c.agents[i].plan = false
             c.agents[i].planned = c.agents[i].goal
             c.agents[i].turn = 1
+            c.agents[i].round_for = 0
             c.agents[i].slow = 0.0
             c.agents[i].hidden = 0
             if c.agents[i].doing != .Gone { c.agents[i].doing = .Walking }
@@ -97,7 +110,6 @@ fn step(c: Crowd, m: Mesh, g: Near, was: Agent, id: u64, mut h: Hands) -> Agent 
     if a.doing == .Gone { return a }
     let f = c.filters[a.body.filter.to_u64()]
     let look = (c.ticks + id) % LOOK_EVERY == 0
-    if a.changes != m.changes { a.look_again(m, c.paths[id], f) }
     if a.doing == .Leaping { return a.fly(m) }
     if !a.on.found() {
         if look { a.on = Spot { poly: m.nearest(a.on.pos, 3.0).poly, pos: a.on.pos } }
@@ -124,8 +136,9 @@ fn step(c: Crowd, m: Mesh, g: Near, was: Agent, id: u64, mut h: Hands) -> Agent 
         wx = dx / d * speed
         wz = dz / d * speed
         if a.slow > 0.7 {
-            // In a jam: try round the side it likes.
-            let (s, k) = ((a.lane.signum() * 0.9).sin(), (0.9f32).cos())
+            // In a jam: step to the right, as everybody does.
+            let turn = 0.8 + a.lane * 0.5
+            let (s, k) = (turn.sin(), turn.cos())
             let x = wx * k - wz * s
             wz = wx * s + wz * k
             wx = x
@@ -159,14 +172,13 @@ fn step(c: Crowd, m: Mesh, g: Near, was: Agent, id: u64, mut h: Hands) -> Agent 
             a.face_z = tz / l
         } else { a.face_x = -a.face_x }
     }
-    if a.doing == .Walking && wx * wx + wz * wz > 0.1 && speed < a.body.speed * 0.2 { a.slow += TICK } else { a.slow = (a.slow - TICK * 2.0).max(0.0) }
-    if a.slow > 2.5 {
-        a.slow = 0.0
+    if a.doing == .Walking && wx * wx + wz * wz > 0.1 && speed < a.body.speed * 0.3 { a.slow += TICK } else { a.slow = (a.slow - TICK * 2.0).max(0.0) }
+    if a.slow > 3.0 {
+        a.slow = 1.0
         if a.aim != .Field { a.plan = true }
     }
     a
 }
-/// After the mesh or a door changed: is the ground still there, and the path?
 fn Agent.look_again(mut a: Agent, m: Mesh, p: Path, f: Filter) {
     a.changes = m.changes
     if a.on.found() && a.doing != .Leaping {
@@ -244,7 +256,7 @@ fn Agent.wish(mut a: Agent, c: Crowd, m: Mesh, g: Near, id: u64, look: bool, f: 
     let t = way.turns[a.turn.to_u64()]
     let last = a.turn.to_u64() + 1 == n
     if t.kind == WALK_LINK {
-        let near = !last && flat_near(t.pos, p, 0.3)
+        let near = !last && (flat_near(t.pos, p, 0.3) || (a.round_for == a.turn && flat_near(a.round, p, 0.3)))
         if near || (look && !last && m.raycast(a.on, way.turns[a.turn.to_u64() + 1].pos, f).t >= 1.0) {
             a.turn += 1
             a.hidden = 0
@@ -268,10 +280,19 @@ fn Agent.wish(mut a: Agent, c: Crowd, m: Mesh, g: Near, id: u64, look: bool, f: 
     if last {
         return Wish { to: t.pos, left: p.distance(t.pos), short: way.partial }
     }
-    // Pass the corner on the side away from its wall, each a little further out than the next.
-    let (b, e) = (way.turns[a.turn.to_u64() - 1].pos, way.turns[a.turn.to_u64() + 1].pos)
-    let away = t.pos.sub(b).normalize_or_zero().add(t.pos.sub(e).normalize_or_zero())
-    Wish { to: t.pos.add(away.scale(a.lane.abs() * 0.8)) }
+    // The ground at the corner was rebuilt and a new path is on its way.
+    if m.stamp[tile_of(t.poly)] > way.epoch { return Wish { to: t.pos } }
+    if a.round_for != a.turn {
+        // Keep right: a corner on the right is passed close by, one on the left with room for those who come the other way.
+        let (b, e) = (way.turns[a.turn.to_u64() - 1].pos, way.turns[a.turn.to_u64() + 1].pos)
+        let away = t.pos.sub(b).normalize_or_zero().add(t.pos.sub(e).normalize_or_zero()).normalize_or_zero()
+        let left = (t.pos.x - b.x) * (e.z - t.pos.z) - (t.pos.z - b.z) * (e.x - t.pos.x) < 0.0
+        let room = m.raycast(Spot { poly: t.poly, pos: t.pos }, t.pos.add(away.scale(3.0)), f).at.pos.distance(t.pos)
+        let out = if left { (0.5 + a.lane.abs() * 0.4) * room } else { a.lane.abs() * 0.4 * room.min(2.0) }
+        a.round = t.pos.add(away.scale(out))
+        a.round_for = a.turn
+    }
+    Wish { to: a.round }
 }
 fn Agent.follow_field(mut a: Agent, r: Route, m: Mesh, look: bool) -> Wish {
     let p = a.on.pos
@@ -299,7 +320,7 @@ fn Agent.follow_field(mut a: Agent, r: Route, m: Mesh, look: bool) -> Wish {
     let far = (dx * dx + dz * dz).sqrt()
     if side != 0.0 && far > 0.01 {
         // The wall is on the other hand for somebody walking to the goal than for the search that came from it.
-        let k = side * a.lane.abs() * (far * 0.25).min(1.2) / far
+        let k = side * (if side > 0.0 { a.lane.abs() * 0.5 } else { 0.8 + a.lane.abs() }) * (far * 0.25).min(1.2) / far
         q.x -= dz * k
         q.z += dx * k
     }
@@ -352,6 +373,8 @@ fn Near.is_free(g: Near, p: math.Vec3, r: f32, id: u64) -> bool {
     } }
     true
 }
+/// Stuck in a crowd people turn their shoulders: after half a second the radius shrinks, by a quarter at most.
+fn Agent.width(a: Agent) -> f32 { a.body.radius * (1.0 - (a.slow - 0.5).max(0.0).min(0.5) * 0.5) }
 /// The velocity nearest to the wish that hits nobody, and a nudge out of whoever it already touches.
 fn Agent.avoid(a: Agent, m: Mesh, g: Near, horizon: f32, wx: f32, wz: f32, mut h: Hands) -> (f32, f32, f32, f32) {
     let p = a.on.pos
@@ -377,7 +400,7 @@ fn Agent.avoid(a: Agent, m: Mesh, g: Near, horizon: f32, wx: f32, wz: f32, mut h
     for i in 0..h.count {
         let k = h.near[i]
         let (dx, dz) = (g.x[k] - p.x, g.z[k] - p.z)
-        let reach = a.body.radius + g.r[k]
+        let reach = a.width() + g.r[k]
         if h.far[i] < reach * reach {
             let d = h.far[i].sqrt()
             let over = (reach - d) * 0.2
