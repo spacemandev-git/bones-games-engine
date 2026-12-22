@@ -1,0 +1,143 @@
+namespace gltf
+
+/// One triangle strip of four vertices in normalised bytes with a sparse fix, a second part without indices, no normals,
+/// a matrix node, a texture transform and a cubic rotation: what exporters write and `write` does not.
+priv fn awkward() -> str {
+    let b = std.bytes.Bytes.new()
+    // 0: POSITION of the strip, floats, 4 vertices with a stride of 16.
+    for p in [(0.0f32, 0.0f32), (1.0f32, 0.0f32), (0.0f32, 1.0f32), (5.0f32, 5.0f32)] { for f in [p.0, p.1, 0.0, 9.0] { b.push_u32_le(f.to_bits()) } }
+    // 64: TEXCOORD_0 as normalised u8, padded to 4 bytes.
+    for t in [0u8, 0, 0, 0, 255, 0, 0, 0, 0, 255, 0, 0, 255, 255, 0, 0] { b.push_byte(t) }
+    // 80: sparse index 3, then its value (1, 1, 0) at 84.
+    b.push_u32_le(3)
+    for f in [1.0f32, 1.0, 0.0] { b.push_u32_le(f.to_bits()) }
+    // 96: two key times, then in-tangent, value, out-tangent twice at 104.
+    for f in [0.0f32, 1.0] { b.push_u32_le(f.to_bits()) }
+    let half = std.f32.sin(std.f32.PI * 0.25)
+    for q in [(0.0f32, 0.0f32), (0.0f32, 1.0f32), (0.0f32, 0.0f32), (0.0f32, 0.0f32), (half, half), (0.0f32, 0.0f32)] { for f in [0.0f32, q.0, 0.0, q.1] { b.push_u32_le(f.to_bits()) } }
+    let coded: Vec<u8> = Vec.filled(std.enc.base64_encoded_len(b.len(), .Standard), 0u8)
+    let _ = std.enc.base64_encode_into(b, .Standard, mut coded)
+    let data = std.text.from_utf8(coded) ?? ""
+    r##"{"asset":{"version":"2.0"},"scene":0,"scenes":[{"nodes":[1]}],"extensionsUsed":["KHR_texture_transform"],
+"nodes":[{"name":"child","mesh":0},{"name":"top","children":[0,2],"matrix":[2,0,0,0,0,2,0,0,0,0,2,0,5,6,7,1]},{"name":"spin"}],
+"materials":[{"pbrMetallicRoughness":{"baseColorTexture":{"index":0,"extensions":{"KHR_texture_transform":{"offset":[0.5,0],"scale":[2,1]}}}}}],
+"textures":[{"source":0}],"images":[{"uri":"missing.png"}],
+"meshes":[{"name":"m","primitives":[{"mode":5,"material":0,"attributes":{"POSITION":0,"TEXCOORD_0":1}},{"attributes":{"POSITION":4}}]}],
+"animations":[{"name":"turn","samplers":[{"input":2,"output":3,"interpolation":"CUBICSPLINE"}],"channels":[{"sampler":0,"target":{"node":2,"path":"rotation"}}]}],
+"accessors":[{"bufferView":0,"componentType":5126,"count":4,"type":"VEC3","min":[0,0,0],"max":[1,1,0],"sparse":{"count":1,"indices":{"bufferView":2,"componentType":5125},"values":{"bufferView":2,"byteOffset":4}}},
+{"bufferView":1,"componentType":5121,"normalized":true,"count":4,"type":"VEC2"},{"bufferView":3,"componentType":5126,"count":2,"type":"SCALAR","min":[0],"max":[1]},{"bufferView":3,"byteOffset":8,"componentType":5126,"count":6,"type":"VEC4"},
+{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3","min":[0,0,0],"max":[1,1,0]}],
+"bufferViews":[{"buffer":0,"byteLength":64,"byteStride":16,"target":34962},{"buffer":0,"byteOffset":64,"byteLength":16,"byteStride":4,"target":34962},{"buffer":0,"byteOffset":80,"byteLength":16},{"buffer":0,"byteOffset":96,"byteLength":104}],
+"buffers":[{"byteLength":200,"uri":"data:application/octet-stream;base64,DATA"}]}"##.replace("DATA", data)
+}
+test "strips, sparse data, normalised bytes, texture transforms, matrices and cubic curves are resolved" {
+    let src = awkward()
+    let found = check(src, [])
+    for i in found { assert !i.error }
+    assert depends(src)? == ["missing.png"]
+    let r = read(src, Options {})?
+    let m = r.model
+    assert r.warnings.len() == 1 && r.warnings[0].contains("missing.png")
+    assert m.meshes.len() == 2
+    // The strip became two triangles with their own flat normals, and the sparse value replaced the last vertex.
+    let g = m.meshes[0]
+    assert g.idx.len() == 6 && g.vertex_count() == 6
+    assert g.bounds().max == math.Vec3.new(1.0, 1.0, 0.0)
+    for i in 0..6u64 { assert g.normal_at(i) == math.Vec3.Z }
+    assert g.uv[2] == 2.5 && g.uv[3] == 0.0
+    assert m.meshes[1].idx.len() == 3
+    // Parents first; the second part hangs from the first part's node.
+    assert m.nodes[0].name == "top" && m.nodes[0].local.translation == math.Vec3.new(5.0, 6.0, 7.0) && m.nodes[0].local.x_axis.x == 2.0
+    assert m.nodes[1].name == "child" && m.nodes[1].parent == 0 && m.nodes[3].parent == 1 && m.nodes[3].mesh == 1
+    let t = m.clips[0].tracks[0]
+    assert t.times.len() == 31 && t.node == 2 && t.times[30] == 1.0
+    assert (t.values[121] - 0.70710677).abs() < 0.0001
+    for k in 0..31u64 {
+        let l = t.values[k * 4 + 1] * t.values[k * 4 + 1] + t.values[k * 4 + 3] * t.values[k * 4 + 3]
+        assert (l - 1.0).abs() < 0.0001
+    }
+}
+priv fn message(src: [u8]) -> str {
+    let _ = read(src, Options { max_bytes: 1_000_000 }) catch { e => return e.message.clone() }
+    ""
+}
+test "errors say what to change" {
+    let ok = awkward()
+    assert message("") != "" && message("glTF") != ""
+    assert message(ok.replace("\"version\":\"2.0\"", "\"version\":\"1.0\"")).contains("export it again as glTF 2.0")
+    assert message(ok.replace("\"count\":4,\"type\":\"VEC3\"", "\"count\":4000000000,\"type\":\"VEC3\"")).contains("reaches past the end of bufferView 0")
+    assert message(ok.replace("\"children\":[0,2]", "\"children\":[0,1]")).contains("tree")
+    assert message(ok.replace("\"children\":[0,2]", "\"children\":[0,9]")).contains("does not exist")
+    assert message(ok.replace("\"scene\":0", "\"extensionsRequired\":[\"KHR_draco_mesh_compression\"]")).contains("compression off")
+    // An accessor without data costs nothing in the file; it must not cost memory either.
+    assert message(ok.replace("{\"bufferView\":0,\"componentType\":5126,\"count\":3,", "{\"componentType\":5126,\"count\":3000000000,")).contains("more memory than allowed")
+}
+test "the checker names each broken rule" {
+    let ok = awkward()
+    for (from, to, want) in [
+        ("\"byteStride\":4", "\"byteStride\":3", "multiple of 4"),
+        ("\"max\":[1,1,0],\"sparse\"", "\"max\":[1,2,0],\"sparse\"", "the data gives 1"),
+        ("\"extensionsUsed\":[\"KHR_texture_transform\"],", "", "add \"KHR_texture_transform\""),
+        ("\"path\":\"rotation\"", "\"path\":\"scale\"", "output of type VEC3"),
+        ("\"node\":2", "\"node\":1", "has a matrix"),
+        ("\"count\":6", "\"count\":5", "needs 6 output values"),
+        ("\"nodes\":[1]", "\"nodes\":[0]", "lists only roots"),
+        ("\"mode\":5", "\"mode\":9", "0 to 6"),
+        ("\"TEXCOORD_0\":1", "\"TEXCOORD_1\":1", "reads TEXCOORD_0"),
+        ("\"source\":0", "\"source\":3", "there are only 1 images"),
+    ] {
+        let found = report(check(ok.replace(from, to), []))
+        assert found.contains(want)
+    }
+    let glb = write(walker())?
+    glb.push(0)
+    assert report(check(glb, [])).contains("write the true length")
+}
+
+/// A small, fast generator for the mutations.
+@overflow(wrap) priv fn next(mut s: u64) -> u64 {
+    s ^= s << 13
+    s ^= s >> 7
+    s ^= s << 17
+    s
+}
+/// Changes a few bytes: random values, digits swapped inside the JSON, or a cut.
+priv fn damage(src: [u8], mut s: u64) -> Vec<u8> {
+    let b = src.to_vec()
+    let n = next(mut s) % 6 + 1
+    for _i in 0..n {
+        let at = next(mut s) % b.len()
+        let kind = next(mut s) % 8
+        if kind < 4 {
+            // Aim at a digit: that is where lengths, counts and references live.
+            let k = at
+            while k < b.len() && !(b[k] >= '0' && b[k] <= '9') { k += 1 }
+            if k < b.len() { b[k] = '0' + (next(mut s) % 10).to_u8() }
+        } else if kind < 6 { b[at] = next(mut s).to_u8() } else if kind == 6 { b[at] = b[at] ^ (1u8 << (next(mut s) % 8).to_u8()) } else if next(mut s) % 4 == 0 { b.truncate(at + 1) }
+    }
+    b
+}
+priv fn glb_of(json: [u8], bin: [u8]) -> Vec<u8> {
+    let j = std.bytes.Bytes.new()
+    j.push_bytes(json)
+    glb(move j, bin)
+}
+test "damaged files never trap" (seed: u64) {
+    let s = seed * 7919 + 12345
+    let small = geo.Model { meshes: [geo.box(math.Vec3.ONE)], materials: [geo.Material {}], nodes: [geo.Node { name: "a", local: math.Transform.IDENTITY, mesh: 0 }] }
+    small.textures = [geo.Image { w: 4, h: 4, pixels: Vec.filled(64, 200u8) }]
+    small.materials[0].albedo_tex = 0
+    let (glb, text) = (write(small)?, awkward())
+    let rig = walker()
+    rig.textures = []
+    let skinned = write(rig)?
+    let parts = split(skinned)?
+    let good: u64 = 0
+    for i in 0..400u64 {
+        let b = if i % 40 == 7 { glb_of(damage(skinned.view_of()[parts.json.0..parts.json.1], mut s), skinned.view_of()[parts.bin.0..parts.bin.1]) } else if i % 2 == 0 { damage(glb, mut s) } else { damage(text, mut s) }
+        if message(b).is_empty() { good += 1 }
+        let _ = check(b, [])
+        let _ = depends(b) ?? []
+    }
+    assert good < 400
+}

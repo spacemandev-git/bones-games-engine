@@ -1,0 +1,138 @@
+namespace gltf
+
+/// Why a file was refused, in a sentence that says what to change.
+@derive(Eq) pub struct Error { pub message: str }
+/// A file next to the one being read: a `.bin`, a texture, an `.mtl`. `name` is the path as the main file writes it.
+pub struct File { pub name: str, pub bytes: Vec<u8> }
+
+const NUMBER_LIMIT: f64 = 4294967295.0
+
+/// The whole number at `key`, or `fallback` when it is absent.
+priv fn uint(v: std.json.Value, key: str, fallback: u64) -> u64 fails { Error } {
+    let .Some(x) = v.get_view(key) else { return fallback }
+    let f = x.as_f64() ?? -1.0
+    if !(f >= 0.0 && f <= NUMBER_LIMIT) || f.floor() != f { fail Error { message: "\"$key\" must be a whole number from 0 to 4294967295" } }
+    f.to_u64()
+}
+/// An index into another array, or `.None` when absent.
+priv fn index(v: std.json.Value, key: str) -> Option<u64> fails { Error } {
+    if v.get_view(key) is .None { return .None }
+    .Some(uint(v, key, 0)?)
+}
+priv fn number(v: std.json.Value, key: str, fallback: f32) -> f32 {
+    let .Some(x) = v.get_view(key) else { return fallback }
+    let f = (x.as_f64() ?? fallback.to_f64()).to_f32()
+    if f.is_finite() { f } else { fallback }
+}
+/// `fallback.len()` numbers at `key`; the fallback fills whatever is missing.
+priv fn numbers(v: std.json.Value, key: str, fallback: [f32]) -> Vec<f32> {
+    let out: Vec<f32> = [f for f in fallback]
+    if v.get_view(key) is .Some(l) {
+        for i in 0..std.num.min(l.len(), out.len()) {
+            if l.at_view(i) is .Some(x) {
+                let f = (x.as_f64() ?? 0.0).to_f32()
+                if f.is_finite() { out[i] = f }
+            }
+        }
+    }
+    out
+}
+priv fn text(v: std.json.Value, key: str) -> str {
+    if v.get_view(key) is .Some(x) { x.as_str() ?? "" } else { "" }
+}
+priv fn count(v: std.json.Value, key: str) -> u64 {
+    if v.get_view(key) is .Some(x) && x.is_array() { x.len() } else { 0 }
+}
+priv fn flag(v: std.json.Value, key: str) -> bool {
+    if v.get_view(key) is .Some(x) { x.as_bool() ?? false } else { false }
+}
+/// Item `i` of the array at `key`.
+priv fn item(v: std.json.Value, key: str, i: u64) -> Option<view std.json.Value> {
+    v.get_view(key)?.at_view(i)
+}
+priv fn extension(v: std.json.Value, name: str) -> Option<view std.json.Value> {
+    v.get_view("extensions")?.get_view(name)
+}
+
+/// The two parts of a GLB, or a whole `.gltf` as `json` with an empty `bin`.
+priv struct Parts { json: (u64, u64), bin: (u64, u64) }
+priv fn split(b: [u8]) -> Parts fails { Error } {
+    if b.len() < 4 || std.bytes.load_u32_le(b, 0) != 0x46546C67u32 { return Parts { json: (0, b.len()), bin: (0, 0) } }
+    if b.len() < 20 { fail Error { message: "the GLB ends inside its header; the file is cut short" } }
+    let version = std.bytes.load_u32_le(b, 4)
+    if version != 2 { fail Error { message: "this is GLB version $version; export it again as glTF 2.0" } }
+    let end = std.num.min(std.bytes.load_u32_le(b, 8).to_u64(), b.len())
+    let at: u64 = 12
+    let p = Parts { json: (0, 0), bin: (0, 0) }
+    let first = true
+    while at + 8 <= end {
+        let n = std.bytes.load_u32_le(b, at).to_u64()
+        let kind = std.bytes.load_u32_le(b, at + 4)
+        if n > end - at - 8 { fail Error { message: "a GLB chunk says it holds $n bytes, more than the file has; the file is cut short" } }
+        if first && kind != 0x4E4F534Au32 { fail Error { message: "the first GLB chunk must be JSON" } }
+        if kind == 0x4E4F534Au32 && first { p.json = (at + 8, at + 8 + n) }
+        if kind == 0x004E4942u32 && p.bin.1 == 0 { p.bin = (at + 8, at + 8 + n) }
+        first = false
+        at += 8 + n
+    }
+    if first { fail Error { message: "the GLB holds no chunks" } }
+    p
+}
+priv fn parse(b: [u8]) -> std.json.Value fails { Error } {
+    let v = std.json.Value.parse_bytes(b) catch { e => fail Error { message: "the JSON part cannot be read: ${e.format_in(b)}" } }
+    if !v.is_object() { fail Error { message: "this is not glTF: the JSON part must be an object" } }
+    v
+}
+/// `%20` and friends in a URI, decoded.
+priv fn unescape(uri: str) -> str {
+    let b = std.bytes.Bytes.new()
+    let s = std.bytes.of_str(uri)
+    let i: u64 = 0
+    while i < s.len() {
+        if s[i] == '%' && i + 2 < s.len() {
+            let (h, l) = (hex(s[i + 1]), hex(s[i + 2]))
+            if h < 16 && l < 16 {
+                b.push_byte(h * 16 + l)
+                i += 3
+                continue
+            }
+        }
+        b.push_byte(s[i])
+        i += 1
+    }
+    b.to_str() ?? uri.clone()
+}
+priv fn hex(c: u8) -> u8 {
+    if c >= '0' && c <= '9' { c - '0' } else if c >= 'a' && c <= 'f' { c - 'a' + 10 } else if c >= 'A' && c <= 'F' { c - 'A' + 10 } else { 255 }
+}
+/// The bytes of a `data:` URI, or `.None` when `uri` is an ordinary path.
+priv fn data_uri(uri: str) -> Option<Vec<u8>> fails { Error } {
+    if !uri.starts_with("data:") { return .None }
+    let at = uri.find(";base64,") catch { _ => fail Error { message: "a data: URI is not base64; embed it as base64 or as a file" } }
+    let b = std.bytes.of_str(uri)
+    let v = std.enc.base64_decode_vec(b[at + 8..], .Standard) catch { _ => fail Error { message: "a data: URI holds broken base64" } }
+    .Some(v)
+}
+
+/// The files a `.gltf` (or GLB) refers to by name: read them, then pass them to `read` as `Options.files`.
+pub fn depends(bytes: [u8]) -> Vec<str> fails { Error } {
+    let p = split(bytes)?
+    let root = parse(bytes[p.json.0..p.json.1])?
+    let out: Vec<str> = []
+    for key in ["buffers", "images"] {
+        for i in 0..count(root, key) {
+            if item(root, key, i) is .Some(b) {
+                let u = text(b, "uri")
+                if u.is_empty() || u.starts_with("data:") { continue }
+                let name = unescape(u)
+                if !out.contains(name) { out.push(name) }
+            }
+        }
+    }
+    out
+}
+/// Which of `files` is called `name`.
+priv fn find_file(files: [File], name: str) -> Option<u64> {
+    for i in 0..files.len() { if files[i].name == name { return .Some(i) } }
+    .None
+}

@@ -1,0 +1,130 @@
+namespace gltf
+
+/// Decodes accessors. Every allocation is charged against `budget` first, so a small hostile file cannot ask for much memory.
+struct Reader {
+    root: std.json.Value
+    buffers: Vec<Vec<u8>> = []
+    warnings: Vec<str> = []
+    /// Bytes this import may still allocate.
+    budget: u64
+}
+/// An accessor whose bytes are known to lie inside their buffer. `buffer` is `.None` for one that is all zeros.
+@derive(Copy) priv struct Accessor { count: u64, width: u64, comp: u64, norm: bool, buffer: Option<u64>, at: u64, stride: u64 }
+
+fn Reader.charge(mut r: Reader, bytes: u64) fails { Error } {
+    if bytes > r.budget { fail Error { message: "the model needs more memory than allowed; raise Options.max_bytes or simplify it" } }
+    r.budget -= bytes
+}
+fn Reader.warn(mut r: Reader, w: str) { if r.warnings.len() < 64 && !r.warnings.contains(w) { r.warnings.push(w.clone()) } }
+
+priv fn component_size(comp: u64) -> u64 { match comp { 5120 => 1, 5121 => 1, 5122 => 2, 5123 => 2, 5125 => 4, 5126 => 4, _ => 0 } }
+priv fn type_width(t: str) -> u64 {
+    if t == "SCALAR" { 1 } else if t == "VEC2" { 2 } else if t == "VEC3" { 3 } else if t == "VEC4" || t == "MAT2" { 4 } else if t == "MAT3" { 9 } else if t == "MAT4" { 16 } else { 0 }
+}
+/// Where `len` bytes at `offset` in a buffer view start: (buffer, offset in it, stride).
+fn Reader.span(r: Reader, buffer_view: u64, offset: u64, tight: u64, count: u64) -> (u64, u64, u64) fails { Error } {
+    let .Some(v) = item(r.root, "bufferViews", buffer_view) else { fail Error { message: "bufferView $buffer_view does not exist" } }
+    let buffer = uint(v, "buffer", NUMBER_LIMIT.to_u64())?
+    let (start, len, stride) = (uint(v, "byteOffset", 0)?, uint(v, "byteLength", 0)?, uint(v, "byteStride", 0)?)
+    if stride > 252 { fail Error { message: "bufferView $buffer_view has a byteStride above 252" } }
+    let .Some(b) = r.buffers.get_view(buffer) else { fail Error { message: "bufferView $buffer_view points at a buffer that does not exist" } }
+    if start + len > b.len() { fail Error { message: "bufferView $buffer_view reaches past the end of its buffer" } }
+    let s = if stride == 0 { tight } else { stride }
+    if count > 0 && offset + s * (count - 1) + tight > len { fail Error { message: "an accessor reaches past the end of bufferView $buffer_view" } }
+    (buffer, start + offset, s)
+}
+fn Reader.accessor(r: Reader, i: u64) -> Accessor fails { Error } {
+    let .Some(a) = item(r.root, "accessors", i) else { fail Error { message: "accessor $i does not exist" } }
+    let comp = uint(a, "componentType", 0)?
+    let width = type_width(text(a, "type"))
+    let size = component_size(comp)
+    if size == 0 || width == 0 { fail Error { message: "accessor $i has an unknown componentType or type" } }
+    if (width == 9 || width == 16) && size != 4 { fail Error { message: "accessor $i is a matrix that is not made of floats" } }
+    let n = uint(a, "count", 0)?
+    let out = Accessor { count: n, width, comp, norm: flag(a, "normalized"), buffer: .None, at: 0, stride: 0 }
+    let .Some(v) = index(a, "bufferView")? else { return out }
+    let s = r.span(v, uint(a, "byteOffset", 0)?, size * width, n)?
+    Accessor { buffer: .Some(s.0), at: s.1, stride: s.2, ..out }
+}
+/// One number at `at`, integers unscaled.
+priv fn component(b: [u8], at: u64, comp: u64) -> f32 {
+    match comp {
+        5126 => std.f32.from_bits(std.bytes.load_u32_le(b, at))
+        5120 => b[at].to_i8().to_f32()
+        5121 => b[at].to_f32()
+        5122 => std.bytes.load_u16_le(b, at).to_i16().to_f32()
+        5123 => std.bytes.load_u16_le(b, at).to_f32()
+        _ => std.bytes.load_u32_le(b, at).to_f32()
+    }
+}
+priv fn normalised(v: f32, comp: u64) -> f32 {
+    match comp {
+        5120 => std.f32.max(v / 127.0, -1.0)
+        5121 => v / 255.0
+        5122 => std.f32.max(v / 32767.0, -1.0)
+        5123 => v / 65535.0
+        _ => v
+    }
+}
+/// The accessor as floats, `width` numbers per element. Sparse replacements and normalised integers are resolved.
+fn Reader.floats(mut r: Reader, i: u64, width: u64) -> Vec<f32> fails { Error } {
+    let a = r.accessor(i)?
+    if a.width != width { fail Error { message: "accessor $i holds ${a.width} numbers per element where $width are needed" } }
+    r.charge(a.count * a.width * 4)?
+    let out: Vec<f32> = Vec.filled(a.count * a.width, 0.0f32)
+    if a.buffer is .Some(k) { fill(r.buffers[k], a, 0, a.count, mut out) }
+    if r.sparse(i)? is .Some(s) {
+        for j in 0..s.count {
+            let to = whole(r.buffers[s.index_buffer], s.index_at + j * component_size(s.index_comp), s.index_comp).to_u64()
+            if to >= a.count { fail Error { message: "a sparse index of accessor $i is past its count" } }
+            let from = Accessor { at: s.value_at + j * component_size(a.comp) * a.width, stride: component_size(a.comp) * a.width, ..a }
+            fill(r.buffers[s.value_buffer], from, to, 1, mut out)
+        }
+    }
+    out
+}
+priv fn fill(b: [u8], a: Accessor, first: u64, n: u64, mut out: Vec<f32>) {
+    let size = component_size(a.comp)
+    for e in 0..n {
+        for c in 0..a.width {
+            let v = component(b, a.at + e * a.stride + c * size, a.comp)
+            out[(first + e) * a.width + c] = if a.norm { normalised(v, a.comp) } else { v }
+        }
+    }
+}
+priv fn whole(b: [u8], at: u64, comp: u64) -> u32 {
+    match comp { 5121 => b[at].to_u32(), 5123 => std.bytes.load_u16_le(b, at).to_u32(), _ => std.bytes.load_u32_le(b, at) }
+}
+/// The accessor as unsigned integers: indices and joints.
+fn Reader.uints(mut r: Reader, i: u64, width: u64) -> Vec<u32> fails { Error } {
+    let a = r.accessor(i)?
+    if a.width != width || !(a.comp is 5121 | 5123 | 5125) { fail Error { message: "accessor $i must hold $width unsigned integers per element" } }
+    r.charge(a.count * a.width * 4)?
+    let out: Vec<u32> = Vec.filled(a.count * a.width, 0u32)
+    let size = component_size(a.comp)
+    if a.buffer is .Some(k) {
+        for e in 0..a.count { for c in 0..a.width { out[e * a.width + c] = whole(r.buffers[k], a.at + e * a.stride + c * size, a.comp) } }
+    }
+    if r.sparse(i)? is .Some(s) {
+        for j in 0..s.count {
+            let to = whole(r.buffers[s.index_buffer], s.index_at + j * component_size(s.index_comp), s.index_comp).to_u64()
+            if to >= a.count { fail Error { message: "a sparse index of accessor $i is past its count" } }
+            for c in 0..a.width { out[to * a.width + c] = whole(r.buffers[s.value_buffer], s.value_at + (j * a.width + c) * size, a.comp) }
+        }
+    }
+    out
+}
+@derive(Copy) priv struct Sparse { count: u64, index_buffer: u64, index_at: u64, index_comp: u64, value_buffer: u64, value_at: u64 }
+fn Reader.sparse(r: Reader, i: u64) -> Option<Sparse> fails { Error } {
+    let .Some(a) = item(r.root, "accessors", i) else { return .None }
+    let .Some(s) = a.get_view("sparse") else { return .None }
+    let .Some(ix) = s.get_view("indices") else { fail Error { message: "accessor $i is sparse but has no indices" } }
+    let .Some(vals) = s.get_view("values") else { fail Error { message: "accessor $i is sparse but has no values" } }
+    let n = uint(s, "count", 0)?
+    let comp = uint(ix, "componentType", 0)?
+    if !(comp is 5121 | 5123 | 5125) { fail Error { message: "sparse indices of accessor $i must be unsigned integers" } }
+    let size = component_size(uint(a, "componentType", 0)?) * type_width(text(a, "type"))
+    let p = r.span(uint(ix, "bufferView", NUMBER_LIMIT.to_u64())?, uint(ix, "byteOffset", 0)?, component_size(comp), n)?
+    let q = r.span(uint(vals, "bufferView", NUMBER_LIMIT.to_u64())?, uint(vals, "byteOffset", 0)?, size, n)?
+    .Some(Sparse { count: n, index_buffer: p.0, index_at: p.1, index_comp: comp, value_buffer: q.0, value_at: q.1 })
+}

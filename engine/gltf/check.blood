@@ -1,0 +1,581 @@
+namespace gltf
+
+/// One finding of `check`: where (a JSON pointer, or a byte offset for the container) and what to change.
+pub struct Issue { pub at: str, pub message: str, pub error: bool }
+
+struct Checker {
+    r: Reader
+    issues: Vec<Issue> = []
+    /// Numbers that may still be scanned, so a small hostile file cannot keep the checker busy.
+    work: u64
+    /// What each bufferView is used for: 0 nothing yet, 1 vertices, 2 indices, 3 other, 4 an image.
+    roles: Vec<u8> = []
+}
+const MAX_ISSUES: u64 = 200
+fn Checker.err(mut c: Checker, at: str, message: str) { if c.issues.len() < MAX_ISSUES { c.issues.push(Issue { at: at.clone(), message: message.clone(), error: true }) } }
+fn Checker.note(mut c: Checker, at: str, message: str) { if c.issues.len() < MAX_ISSUES { c.issues.push(Issue { at: at.clone(), message: message.clone(), error: false }) } }
+
+/// Checks a GLB or `.gltf` against the rules of the glTF 2.0 specification: container, references, alignment, bounds,
+/// value ranges, hierarchy, skins and animations. An empty list means every rule tested holds.
+/// `files` are the side files of a `.gltf`. Safe on any input.
+pub fn check(bytes: [u8], files: [File]) -> Vec<Issue> {
+    let empty = std.json.Value.Null
+    let c = Checker { r: Reader { root: empty, budget: 1_073_741_824 }, work: bytes.len() * 32 + 1_000_000 }
+    c.container(bytes)
+    let p = split(bytes) catch { e => {
+        c.err("", e.message)
+        return move c.issues
+    } }
+    c.r.root = parse(bytes[p.json.0..p.json.1]) catch { e => {
+        c.err("", e.message)
+        return move c.issues
+    } }
+    c.header()
+    let bin_len = p.bin.1 - p.bin.0
+    if count(c.r.root, "buffers") > 0 && bin_len > 0 {
+        let want = if item(c.r.root, "buffers", 0) is .Some(b) && b.get_view("uri") is .None { whole_or(b, "byteLength", 0) } else { bin_len }
+        if want > bin_len || bin_len - want > 3 { c.err("/buffers/0/byteLength", "is $want but the BIN chunk holds $bin_len bytes; they may differ by at most 3 bytes of padding") }
+    }
+    c.r.load_buffers(files, bytes[p.bin.0..p.bin.1]) catch { e => {
+        c.err("/buffers", e.message)
+        return move c.issues
+    } }
+    c.views()
+    let sound: Vec<bool> = []
+    for i in 0..count(c.r.root, "accessors") { sound.push(c.accessor(i)) }
+    c.pictures()
+    for i in 0..count(c.r.root, "materials") { c.surface(i) }
+    for i in 0..count(c.r.root, "meshes") { c.mesh(i, sound) }
+    c.tree()
+    for i in 0..count(c.r.root, "skins") { c.skin(i, sound) }
+    for i in 0..count(c.r.root, "animations") { c.animation(i, sound) }
+    c.targets()
+    move c.issues
+}
+/// `check` as text, one finding per line. Empty when there are none.
+pub fn report(issues: [Issue]) -> str {
+    let s = ""
+    for i in issues { s.push("${if i.error { "error" } else { "warning" }} ${i.at}: ${i.message}\n") }
+    s
+}
+
+priv fn whole_or(v: std.json.Value, key: str, fallback: u64) -> u64 { uint(v, key, fallback) ?? fallback }
+
+fn Checker.container(mut c: Checker, b: [u8]) {
+    if b.len() < 12 || std.bytes.load_u32_le(b, 0) != 0x46546C67u32 { return }
+    let total = std.bytes.load_u32_le(b, 8).to_u64()
+    if total != b.len() { c.err("byte 8", "the header says $total bytes but the file has ${b.len()}; write the true length") }
+    let at: u64 = 12
+    let k: u64 = 0
+    while at + 8 <= b.len() {
+        let n = std.bytes.load_u32_le(b, at).to_u64()
+        let kind = std.bytes.load_u32_le(b, at + 4)
+        if n % 4 != 0 { c.err("byte $at", "chunk $k is $n bytes long; pad every chunk to a multiple of 4") }
+        if n > b.len() - at - 8 { break }
+        if k > 0 && kind == 0x4E4F534Au32 { c.err("byte $at", "there may be only one JSON chunk") }
+        if kind == 0x004E4942u32 && k != 1 { c.err("byte $at", "the BIN chunk must be the second chunk") }
+        if k == 0 && n > 0 && b[at + 8 + n - 1] == 0 { c.err("byte $at", "pad the JSON chunk with spaces, not zeros") }
+        at += 8 + n
+        k += 1
+    }
+}
+fn Checker.header(mut c: Checker) {
+    let version = if c.r.root.get_view("asset") is .Some(a) { text(a, "version") } else { "" }
+    if version != "2.0" { c.err("/asset/version", "is \"$version\"; it must be \"2.0\"") }
+    let seen: Set<str> = Set.new()
+    gather(c.r.root, mut seen)
+    let used = strings(c.r.root, "extensionsUsed")
+    for e in seen.items_view() { if !used.contains(e) { c.err("/extensionsUsed", "add \"$e\", which the file uses") } }
+    for e in used { if !seen.contains(e) && e != "KHR_mesh_quantization" { c.note("/extensionsUsed", "\"$e\" is listed but not used; remove it") } }
+    for e in strings(c.r.root, "extensionsRequired") { if !used.contains(e) { c.err("/extensionsRequired", "\"$e\" must also be in extensionsUsed") } }
+    for key in ["extensionsUsed", "extensionsRequired", "buffers", "bufferViews", "accessors", "images", "samplers", "textures", "materials", "meshes", "nodes", "scenes", "skins", "animations", "cameras"] {
+        if c.r.root.get_view(key) is .Some(l) && (!l.is_array() || l.len() == 0) { c.err("/$key", "must be an array with at least one item; leave it out when empty") }
+    }
+}
+priv fn strings(v: std.json.Value, key: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for i in 0..count(v, key) { if item(v, key, i) is .Some(x) { out.push(x.as_str() ?? "") } }
+    out
+}
+/// Every extension name used anywhere below `v`.
+priv fn gather(v: std.json.Value, mut seen: Set<str>) {
+    match v {
+        .List { items } => for i in 0..items.len() { gather(items[i], mut seen) }
+        .Object { keys, values } => for i in 0..keys.len() {
+            if keys[i] == "extras" { continue }
+            if keys[i] == "extensions" && values[i] is std.json.Value.Object { keys: names, .. } { for k in 0..names.len() { let _ = seen.insert(names[k].clone()) } }
+            gather(values[i], mut seen)
+        }
+        _ => {}
+    }
+}
+/// The index at `key`, checked against the length of the array `into`.
+fn Checker.points(mut c: Checker, v: std.json.Value, key: str, into: str, at: str, required: bool) -> Option<u64> {
+    let i = index(v, key) catch { e => {
+        c.err(at, e.message)
+        return .None
+    } }
+    let .Some(k) = i else {
+        if required { c.err(at, "\"$key\" is missing") }
+        return .None
+    }
+    if k >= count(c.r.root, into) {
+        c.err("$at/$key", "is $k but there are only ${count(c.r.root, into)} $into")
+        return .None
+    }
+    .Some(k)
+}
+fn Checker.within(mut c: Checker, v: std.json.Value, key: str, fallback: f32, lo: f32, hi: f32, at: str) {
+    let f = number(v, key, fallback)
+    if f < lo || f > hi { c.err("$at/$key", "is $f; it must be from $lo to $hi") }
+}
+
+fn Checker.views(mut c: Checker) {
+    let root = c.r.root.clone()
+    for i in 0..count(root, "bufferViews") {
+        c.roles.push(0)
+        let at = "/bufferViews/$i"
+        let .Some(v) = item(root, "bufferViews", i) else { continue }
+        let b = c.points(v, "buffer", "buffers", at, true)
+        let (start, len, stride) = (whole_or(v, "byteOffset", 0), whole_or(v, "byteLength", 0), whole_or(v, "byteStride", 0))
+        if len == 0 { c.err("$at/byteLength", "must be at least 1") }
+        if b is .Some(k) && start + len > c.r.buffers[k].len() { c.err(at, "ends at byte ${start + len} but buffer $k has ${c.r.buffers[k].len()}") }
+        if stride != 0 && (stride < 4 || stride > 252 || stride % 4 != 0) { c.err("$at/byteStride", "is $stride; it must be a multiple of 4 from 4 to 252") }
+        if v.get_view("target") is .Some(_) && !(whole_or(v, "target", 0) is 34962 | 34963) { c.err("$at/target", "must be 34962 for vertices or 34963 for indices") }
+    }
+}
+/// True when the data can be read safely.
+fn Checker.accessor(mut c: Checker, i: u64) -> bool {
+    let at = "/accessors/$i"
+    let root = owned(c.r.root, "accessors", i)
+    let (comp, width) = (whole_or(root, "componentType", 0), type_width(text(root, "type")))
+    let size = component_size(comp)
+    if size == 0 { c.err("$at/componentType", "must be 5120, 5121, 5122, 5123, 5125 or 5126") }
+    if width == 0 { c.err("$at/type", "must be SCALAR, VEC2, VEC3, VEC4, MAT2, MAT3 or MAT4") }
+    if whole_or(root, "count", 0) == 0 { c.err("$at/count", "must be at least 1") }
+    if size == 0 || width == 0 { return false }
+    if flag(root, "normalized") && comp is 5125 | 5126 { c.err("$at/normalized", "only 8 and 16-bit integers can be normalised") }
+    let offset = whole_or(root, "byteOffset", 0)
+    if (index(root, "bufferView") ?? .None) is .Some(v) {
+        let base = if item(c.r.root, "bufferViews", v) is .Some(b) { whole_or(b, "byteOffset", 0) } else { 0 }
+        if offset % size != 0 || (base + offset) % size != 0 { c.err("$at/byteOffset", "data must start at a multiple of $size bytes") }
+    } else if offset != 0 { c.err("$at/byteOffset", "has no meaning without a bufferView; remove it") }
+    let a = c.r.accessor(i) catch { e => {
+        c.err(at, e.message)
+        return false
+    } }
+    let sparse = c.r.sparse(i) catch { e => {
+        c.err("$at/sparse", e.message)
+        return false
+    } }
+    if sparse is .Some(s) {
+        let last: i64 = -1
+        for k in 0..std.num.min(s.count, c.work) {
+            let v = whole(c.r.buffers[s.index_buffer], s.index_at + k * component_size(s.index_comp), s.index_comp).to_i64()
+            if v <= last || v.to_u64() >= a.count {
+                c.err("$at/sparse/indices", "must rise and stay below the accessor's count")
+                return false
+            }
+            last = v
+        }
+        c.work -= std.num.min(s.count, c.work)
+    }
+    for key in ["min", "max"] {
+        if root.get_view(key) is .Some(l) && l.len() != width { c.err("$at/$key", "must hold $width numbers") }
+    }
+    let total = a.count * a.width
+    if total > c.work {
+        c.note(at, "its data was not checked; the file is large for its size")
+        return a.count * a.width <= 100_000_000 && a.buffer is .Some(_)
+    }
+    c.work -= total
+    c.limits(root, a, sparse is .Some(_), i, at)
+    true
+}
+/// `min`, `max` and finiteness against the data itself.
+fn Checker.limits(mut c: Checker, j: std.json.Value, a: Accessor, sparse: bool, i: u64, at: str) {
+    let raw = Accessor { norm: false, ..a }
+    let v: Vec<f32> = []
+    if sparse {
+        v = c.r.floats(i, a.width) catch { _ => return }
+        if a.norm { return }
+    } else {
+        v = Vec.filled(a.count * a.width, 0.0f32)
+        if a.buffer is .Some(k) { fill(c.r.buffers[k], raw, 0, a.count, mut v) }
+    }
+    let (lo, hi) = (Vec.filled(a.width, std.f32.INFINITY), Vec.filled(a.width, std.f32.NEG_INFINITY))
+    for k in 0..v.len() {
+        if !v[k].is_finite() {
+            c.err(at, "element ${k / a.width} is not a finite number")
+            return
+        }
+        lo[k % a.width] = std.f32.min(lo[k % a.width], v[k])
+        hi[k % a.width] = std.f32.max(hi[k % a.width], v[k])
+    }
+    for (key, real) in [("min", lo.view_of()), ("max", hi.view_of())] {
+        for k in 0..a.width {
+            if item(j, key, k) is .Some(x) && (x.as_f64() ?? 0.0).to_f32() != real[k] { c.err("$at/$key/$k", "is ${x.as_f64() ?? 0.0} but the data gives ${real[k]}") }
+        }
+    }
+}
+/// A copy of item `i` of `key`, so the reader stays free while it is examined.
+priv fn owned(v: std.json.Value, key: str, i: u64) -> std.json.Value { if item(v, key, i) is .Some(x) { x.to_owned() } else { .Null } }
+
+fn Checker.role(mut c: Checker, accessor: u64, role: u8, at: str) {
+    let v: Option<u64> = if item(c.r.root, "accessors", accessor) is .Some(a) { index(a, "bufferView") ?? .None } else { .None }
+    if v is .Some(k) && k < c.roles.len() {
+        if c.roles[k] != 0 && c.roles[k] != role { c.err(at, "shares bufferView $k with data of another kind; give vertices, indices and other data their own views") }
+        c.roles[k] = role
+    }
+}
+fn Checker.targets(mut c: Checker) {
+    for i in 0..c.roles.len() {
+        let (t, stride) = if item(c.r.root, "bufferViews", i) is .Some(v) { (whole_or(v, "target", 0), whole_or(v, "byteStride", 0)) } else { (0u64, 0u64) }
+        let role = c.roles[i]
+        if stride != 0 && role != 1 { c.err("/bufferViews/$i/byteStride", "only vertex data may have a stride; remove it") }
+        if (role == 1 && t == 34963) || (role == 2 && t == 34962) { c.err("/bufferViews/$i/target", "does not match how the view is used") }
+        if (role == 1 || role == 2) && t == 0 { c.note("/bufferViews/$i", "say what it holds: target ${if role == 1 { 34962u64 } else { 34963 }}") }
+        if role == 0 { c.note("/bufferViews/$i", "is never used; remove it") }
+    }
+}
+
+fn Checker.pictures(mut c: Checker) {
+    for i in 0..count(c.r.root, "images") {
+        let at = "/images/$i"
+        let j = owned(c.r.root, "images", i)
+        let (uri, view) = (text(j, "uri"), index(j, "bufferView") ?? .None)
+        if uri.is_empty() == (view is .None) { c.err(at, "needs either a uri or a bufferView, not both") }
+        let mime = text(j, "mimeType")
+        if view is .Some(v) {
+            if mime.is_empty() { c.err("$at/mimeType", "is required for an image in a bufferView") }
+            if c.points(j, "bufferView", "bufferViews", at, true) is .None { continue }
+            if v < c.roles.len() { c.roles[v] = 4 }
+            let len = if item(c.r.root, "bufferViews", v) is .Some(b) { whole_or(b, "byteLength", 0) } else { 0 }
+            let s = c.r.span(v, 0, len, 1) catch { _ => continue }
+            let b = c.r.buffers[s.0].view_of()[s.1..s.1 + len]
+            let real = if b.len() > 8 && b[0] == 0x89 && b[1] == 'P' { "image/png" } else if b.len() > 3 && b[0] == 0xFF && b[1] == 0xD8 { "image/jpeg" } else if b.len() > 12 && b[0] == 'R' && b[8] == 'W' { "image/webp" } else { "" }
+            if real.is_empty() { c.err(at, "holds no PNG or JPEG data") } else if real != mime { c.err("$at/mimeType", "says $mime but the data is $real") }
+        }
+    }
+    for i in 0..count(c.r.root, "textures") {
+        let j = owned(c.r.root, "textures", i)
+        let _ = c.points(j, "source", "images", "/textures/$i", extension(j, "EXT_texture_webp") is .None && extension(j, "KHR_texture_basisu") is .None)
+        let _ = c.points(j, "sampler", "samplers", "/textures/$i", false)
+    }
+    for i in 0..count(c.r.root, "samplers") {
+        let j = owned(c.r.root, "samplers", i)
+        if !(whole_or(j, "magFilter", 9728) is 9728 | 9729) { c.err("/samplers/$i/magFilter", "must be 9728 or 9729") }
+        if !(whole_or(j, "minFilter", 9728) is 9728 | 9729 | 9984 | 9985 | 9986 | 9987) { c.err("/samplers/$i/minFilter", "must be 9728, 9729 or 9984 to 9987") }
+        for key in ["wrapS", "wrapT"] { if !(whole_or(j, key, 10497) is 10497 | 33071 | 33648) { c.err("/samplers/$i/$key", "must be 10497, 33071 or 33648") } }
+    }
+}
+fn Checker.surface(mut c: Checker, i: u64) {
+    let at = "/materials/$i"
+    let j = owned(c.r.root, "materials", i)
+    if j.get_view("pbrMetallicRoughness") is .Some(p) {
+        for k in 0..count(p, "baseColorFactor") { if item(p, "baseColorFactor", k) is .Some(x) && !((x.as_f64() ?? -1.0) >= 0.0 && (x.as_f64() ?? -1.0) <= 1.0) { c.err("$at/pbrMetallicRoughness/baseColorFactor/$k", "must be from 0 to 1") } }
+        if p.get_view("baseColorFactor") is .Some(l) && l.len() != 4 { c.err("$at/pbrMetallicRoughness/baseColorFactor", "must hold 4 numbers") }
+        for key in ["metallicFactor", "roughnessFactor"] { c.within(p, key, 1.0, 0.0, 1.0, "$at/pbrMetallicRoughness") }
+        for key in ["baseColorTexture", "metallicRoughnessTexture"] { if p.get_view(key) is .Some(t) { let _ = c.points(t, "index", "textures", "$at/pbrMetallicRoughness/$key", true) } }
+    }
+    for key in ["normalTexture", "occlusionTexture", "emissiveTexture"] { if j.get_view(key) is .Some(t) { let _ = c.points(t, "index", "textures", "$at/$key", true) } }
+    if j.get_view("occlusionTexture") is .Some(t) { c.within(t, "strength", 1.0, 0.0, 1.0, "$at/occlusionTexture") }
+    if j.get_view("emissiveFactor") is .Some(l) {
+        if l.len() != 3 { c.err("$at/emissiveFactor", "must hold 3 numbers") }
+        for k in 0..l.len() { if l.at_view(k) is .Some(x) && !((x.as_f64() ?? -1.0) >= 0.0 && (x.as_f64() ?? -1.0) <= 1.0) { c.err("$at/emissiveFactor/$k", "must be from 0 to 1; use KHR_materials_emissive_strength for brighter light") } }
+    }
+    let mode = text(j, "alphaMode")
+    if !(mode.is_empty() || mode == "OPAQUE" || mode == "MASK" || mode == "BLEND") { c.err("$at/alphaMode", "must be OPAQUE, MASK or BLEND") }
+    if j.get_view("alphaCutoff") is .Some(_) {
+        if mode != "MASK" { c.err("$at/alphaCutoff", "is only allowed with alphaMode MASK") }
+        if number(j, "alphaCutoff", 0.5) < 0.0 { c.err("$at/alphaCutoff", "must not be negative") }
+    }
+    for (name, key, hi) in [("KHR_materials_clearcoat", "clearcoatFactor", 1.0f32), ("KHR_materials_transmission", "transmissionFactor", 1.0f32), ("KHR_materials_diffuse_transmission", "diffuseTransmissionFactor", 1.0f32), ("KHR_materials_emissive_strength", "emissiveStrength", 1000000000.0f32)] {
+        if extension(j, name) is .Some(x) { c.within(x, key, 0.0, 0.0, hi, "$at/extensions/$name") }
+    }
+    if extension(j, "KHR_materials_ior") is .Some(x) && number(x, "ior", 1.5) < 1.0 && number(x, "ior", 1.5) != 0.0 { c.err("$at/extensions/KHR_materials_ior/ior", "must be 0, or at least 1") }
+}
+
+priv fn starts(s: str, prefix: str) -> bool { s.starts_with(prefix) && s.len() > prefix.len() }
+/// Whether an attribute may have this shape. `loose` allows what KHR_mesh_quantization adds.
+priv fn shape_fits(name: str, width: u64, comp: u64, norm: bool, loose: bool) -> bool {
+    let small = (comp == 5121 || comp == 5123) && norm
+    if name == "POSITION" { width == 3 && (comp == 5126 || (loose && comp < 5125)) } else if name == "NORMAL" { width == 3 && (comp == 5126 || (loose && norm && (comp == 5120 || comp == 5122))) } else if name == "TANGENT" { width == 4 && (comp == 5126 || (loose && norm && (comp == 5120 || comp == 5122))) } else if starts(name, "TEXCOORD_") { width == 2 && (comp == 5126 || small || (loose && comp < 5125)) } else if starts(name, "COLOR_") { (width == 3 || width == 4) && (comp == 5126 || small) } else if starts(name, "JOINTS_") { width == 4 && !norm && (comp == 5121 || comp == 5123) } else if starts(name, "WEIGHTS_") { width == 4 && (comp == 5126 || small) } else { name.starts_with("_") }
+}
+fn Checker.mesh(mut c: Checker, i: u64, sound: [bool]) {
+    let j = owned(c.r.root, "meshes", i)
+    let loose = strings(c.r.root, "extensionsRequired").contains("KHR_mesh_quantization")
+    if count(j, "primitives") == 0 { c.err("/meshes/$i/primitives", "needs at least one primitive") }
+    let morphs: Option<u64> = .None
+    for k in 0..count(j, "primitives") {
+        let at = "/meshes/$i/primitives/$k"
+        let .Some(p) = item(j, "primitives", k) else { continue }
+        let mode = whole_or(p, "mode", 4)
+        if mode > 6 { c.err("$at/mode", "must be 0 to 6") }
+        let material = c.points(p, "material", "materials", at, false)
+        let n = c.attributes(p, "$at/attributes", sound, loose)
+        if material is .Some(m) { c.texcoords(p, m, at) }
+        if c.points(p, "indices", "accessors", at, false) is .Some(a) {
+            c.role(a, 2, "$at/indices")
+            let j2 = owned(c.r.root, "accessors", a)
+            let comp = whole_or(j2, "componentType", 0)
+            if text(j2, "type") != "SCALAR" || !(comp is 5121 | 5123 | 5125) || flag(j2, "normalized") { c.err("$at/indices", "must be SCALAR, unsigned and not normalised") } else if a < sound.len() && sound[a] { c.indices(a, comp, n, mode, "$at/indices") }
+        }
+        let t = count(p, "targets")
+        if morphs is .Some(m) && m != t { c.err("$at/targets", "every primitive of a mesh needs the same number of morph targets") }
+        morphs = .Some(t)
+        for q in 0..t {
+            let .Some(target) = item(p, "targets", q) else { continue }
+            for name in ["POSITION", "NORMAL", "TANGENT"] {
+                if c.points(target, name, "accessors", "$at/targets/$q", false) is .Some(a) {
+                    c.role(a, 1, "$at/targets/$q/$name")
+                    let x = owned(c.r.root, "accessors", a)
+                    if n > 0 {
+                        if whole_or(x, "count", 0) != n { c.err("$at/targets/$q/$name", "has ${whole_or(x, "count", 0)} entries but the mesh has $n vertices") }
+                        if name == "POSITION" && (x.get_view("min") is .None || x.get_view("max") is .None) { c.err("/accessors/$a", "holds positions, so it needs min and max") }
+                    }
+                }
+            }
+        }
+    }
+    if j.get_view("weights") is .Some(w) && w.len() != (morphs ?? 0) { c.err("/meshes/$i/weights", "needs one weight per morph target (${morphs ?? 0})") }
+}
+/// Checks the attributes of a primitive and returns its vertex count.
+fn Checker.attributes(mut c: Checker, p: std.json.Value, at: str, sound: [bool], loose: bool) -> u64 {
+    let .Some(list) = p.get_view("attributes") else {
+        c.err(at, "is missing")
+        return 0
+    }
+    let std.json.Value.Object { keys, .. } = list else { return 0 }
+    if list.get_view("POSITION") is .None { c.note(at, "has no POSITION; nothing will be drawn") }
+    let n: Option<u64> = .None
+    for q in 0..keys.len() {
+        let name = keys[q].clone()
+        let .Some(a) = c.points(list, name, "accessors", at, true) else { continue }
+        c.role(a, 1, "$at/$name")
+        let x = owned(c.r.root, "accessors", a)
+        let (width, comp, len) = (type_width(text(x, "type")), whole_or(x, "componentType", 0), whole_or(x, "count", 0))
+        if !shape_fits(name, width, comp, flag(x, "normalized"), loose) { c.err("$at/$name", "may not be ${text(x, "type")} of component type $comp") }
+        if name == "POSITION" && (x.get_view("min") is .None || x.get_view("max") is .None) { c.err("/accessors/$a", "holds positions, so it needs min and max") }
+        if n is .Some(m) && m != len { c.err("$at/$name", "has $len entries; the other attributes have $m") }
+        if n is .None { n = .Some(len) }
+        let stride = if x.get_view("bufferView") is .Some(_) && item(c.r.root, "bufferViews", whole_or(x, "bufferView", 0)) is .Some(v) { whole_or(v, "byteStride", 0) } else { 0 }
+        if stride == 0 && component_size(comp) * width % 4 != 0 { c.err("$at/$name", "each element must take a multiple of 4 bytes; set a byteStride") }
+        if a < sound.len() && sound[a] { c.vectors(a, name, "$at/$name") }
+    }
+    for set in 0..4u64 {
+        if (list.get_view("JOINTS_$set") is .None) != (list.get_view("WEIGHTS_$set") is .None) { c.err(at, "JOINTS_$set and WEIGHTS_$set must come together") }
+    }
+    n ?? 0
+}
+/// Unit normals, and weights that sum to one.
+fn Checker.vectors(mut c: Checker, a: u64, name: str, at: str) {
+    let width: u64 = if name == "NORMAL" { 3 } else if name == "WEIGHTS_0" { 4 } else { return }
+    let v = c.r.floats(a, width) catch { _ => return }
+    for i in 0..v.len() / width {
+        if width == 3 {
+            let l = v[i * 3] * v[i * 3] + v[i * 3 + 1] * v[i * 3 + 1] + v[i * 3 + 2] * v[i * 3 + 2]
+            if (l - 1.0).abs() > 0.02 {
+                c.err(at, "normal $i has length ${l.sqrt()}; normalise it")
+                return
+            }
+        } else {
+            let sum = v[i * 4] + v[i * 4 + 1] + v[i * 4 + 2] + v[i * 4 + 3]
+            if v[i * 4] < 0.0 || v[i * 4 + 1] < 0.0 || v[i * 4 + 2] < 0.0 || v[i * 4 + 3] < 0.0 || (sum - 1.0).abs() > 0.01 {
+                c.err(at, "the weights of vertex $i sum to $sum; they must be positive and sum to 1")
+                return
+            }
+        }
+    }
+}
+fn Checker.texcoords(mut c: Checker, p: std.json.Value, material: u64, at: str) {
+    let m = owned(c.r.root, "materials", material)
+    let sets: Vec<u64> = []
+    if m.get_view("pbrMetallicRoughness") is .Some(b) { for key in ["baseColorTexture", "metallicRoughnessTexture"] { if b.get_view(key) is .Some(t) { sets.push(whole_or(t, "texCoord", 0)) } } }
+    for key in ["normalTexture", "occlusionTexture", "emissiveTexture"] { if m.get_view(key) is .Some(t) { sets.push(whole_or(t, "texCoord", 0)) } }
+    for s in sets {
+        let there = if p.get_view("attributes") is .Some(a) { a.get_view("TEXCOORD_$s") is .Some(_) } else { false }
+        if !there {
+            c.err(at, "its material reads TEXCOORD_$s, which the primitive does not have")
+            return
+        }
+    }
+}
+fn Checker.indices(mut c: Checker, a: u64, comp: u64, n: u64, mode: u64, at: str) {
+    let v = c.r.uints(a, 1) catch { _ => return }
+    if mode == 4 && v.len() % 3 != 0 { c.err(at, "holds ${v.len()} indices; triangles need a multiple of 3") }
+    let stop: u32 = if comp == 5121 { 255 } else if comp == 5123 { 65535 } else { 0xFFFFFFFF }
+    for i in 0..v.len() {
+        if v[i] == stop {
+            c.err(at, "index $i is $stop, which is reserved; use a wider component type")
+            return
+        }
+        if v[i].to_u64() >= n {
+            c.err(at, "index $i is ${v[i]} but there are $n vertices")
+            return
+        }
+    }
+}
+
+fn Checker.tree(mut c: Checker) {
+    let n = count(c.r.root, "nodes")
+    let parent: Vec<i64> = Vec.filled(n, -1i64)
+    let whole_file = c.r.root.clone()
+    for i in 0..n {
+        let at = "/nodes/$i"
+        let .Some(j) = item(whole_file, "nodes", i) else { continue }
+        let mesh = c.points(j, "mesh", "meshes", at, false)
+        let skin = c.points(j, "skin", "skins", at, false)
+        if skin is .Some(_) && mesh is .None { c.err("$at/skin", "a node with a skin also needs a mesh") }
+        if mesh is .Some(m) && skin is .Some(s) { c.reach(m, s, at) }
+        if j.get_view("children") is .Some(l) && l.len() == 0 { c.err("$at/children", "must not be empty; leave it out") }
+        for k in 0..count(j, "children") {
+            let child = if item(j, "children", k) is .Some(x) { x.as_u64() ?? n } else { n }
+            if child >= n { c.err("$at/children/$k", "points at a node that does not exist") } else if parent[child] >= 0 { c.err("$at/children/$k", "node $child already has parent ${parent[child]}") } else { parent[child] = i.to_i64() }
+        }
+        if j.get_view("matrix") is .Some(m) {
+            if j.get_view("translation") is .Some(_) || j.get_view("rotation") is .Some(_) || j.get_view("scale") is .Some(_) { c.err(at, "use either matrix or translation, rotation and scale, not both") }
+            if m.len() != 16 { c.err("$at/matrix", "must hold 16 numbers") }
+            let f = numbers(j, "matrix", [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0])
+            if f[3] != 0.0 || f[7] != 0.0 || f[11] != 0.0 || f[15] != 1.0 { c.err("$at/matrix", "its last row must be 0 0 0 1; is it stored in rows instead of columns?") }
+        }
+        if j.get_view("rotation") is .Some(_) {
+            let q = numbers(j, "rotation", [0.0, 0.0, 0.0, 1.0])
+            let l = q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3]
+            if (l - 1.0).abs() > 0.001 { c.err("$at/rotation", "has length ${l.sqrt()}; normalise it") }
+        }
+    }
+    // A chain of parents longer than the node count is a loop.
+    let state: Vec<u8> = Vec.filled(n, 0u8)
+    for i in 0..n {
+        let at = i
+        let path: Vec<u64> = []
+        while state[at] == 0 {
+            state[at] = 1
+            path.push(at)
+            if parent[at] < 0 { break }
+            at = parent[at].to_u64()
+            if state[at] == 1 {
+                c.err("/nodes/$at", "is its own ancestor; nodes must form a tree")
+                break
+            }
+        }
+        for p in path { state[p] = 2 }
+    }
+    let _ = c.points(whole_file, "scene", "scenes", "", false)
+    for i in 0..count(whole_file, "scenes") {
+        let .Some(s) = item(whole_file, "scenes", i) else { continue }
+        for k in 0..count(s, "nodes") {
+            let r = if item(s, "nodes", k) is .Some(x) { x.as_u64() ?? n } else { n }
+            if r >= n { c.err("/scenes/$i/nodes/$k", "points at a node that does not exist") } else if parent[r] >= 0 { c.err("/scenes/$i/nodes/$k", "node $r has a parent; a scene lists only roots") }
+        }
+    }
+}
+/// Joints used by a mesh must exist in the skin it is shown with.
+fn Checker.reach(mut c: Checker, mesh: u64, skin: u64, at: str) {
+    let bones = count(owned(c.r.root, "skins", skin), "joints")
+    let j = owned(c.r.root, "meshes", mesh)
+    for k in 0..count(j, "primitives") {
+        let .Some(p) = item(j, "primitives", k) else { continue }
+        let a = attribute(p, "JOINTS_0") ?? .None
+        let .Some(acc) = a else {
+            c.err(at, "has a skin, but primitive $k of mesh $mesh has no JOINTS_0")
+            continue
+        }
+        let size = whole_or(owned(c.r.root, "accessors", acc), "count", 0) * 4
+        if size > c.work { continue }
+        c.work -= size
+        let v = c.r.uints(acc, 4) catch { _ => continue }
+        for x in v { if x.to_u64() >= bones {
+            c.err(at, "mesh $mesh uses joint $x but skin $skin has $bones joints")
+            break
+        } }
+    }
+}
+fn Checker.skin(mut c: Checker, i: u64, sound: [bool]) {
+    let at = "/skins/$i"
+    let j = owned(c.r.root, "skins", i)
+    let n = count(c.r.root, "nodes")
+    let seen: Set<u64> = Set.new()
+    if count(j, "joints") == 0 { c.err("$at/joints", "needs at least one joint") }
+    for k in 0..count(j, "joints") {
+        let x = if item(j, "joints", k) is .Some(v) { v.as_u64() ?? n } else { n }
+        if x >= n { c.err("$at/joints/$k", "points at a node that does not exist") } else if !seen.insert(x) { c.err("$at/joints/$k", "node $x is listed twice") }
+    }
+    let _ = c.points(j, "skeleton", "nodes", at, false)
+    if c.points(j, "inverseBindMatrices", "accessors", at, false) is .Some(a) {
+        c.role(a, 3, "$at/inverseBindMatrices")
+        let x = owned(c.r.root, "accessors", a)
+        if text(x, "type") != "MAT4" || whole_or(x, "componentType", 0) != 5126 { c.err("$at/inverseBindMatrices", "must be MAT4 of floats") } else if whole_or(x, "count", 0) < count(j, "joints") { c.err("$at/inverseBindMatrices", "needs one matrix per joint") } else if a < sound.len() && sound[a] {
+            let f = c.r.floats(a, 16) catch { _ => return }
+            for k in 0..f.len() / 16 {
+                if f[k * 16 + 3] != 0.0 || f[k * 16 + 7] != 0.0 || f[k * 16 + 11] != 0.0 || f[k * 16 + 15] != 1.0 {
+                    c.err("$at/inverseBindMatrices", "the last row of matrix $k must be 0 0 0 1")
+                    return
+                }
+            }
+        }
+    }
+}
+fn Checker.animation(mut c: Checker, i: u64, sound: [bool]) {
+    let j = owned(c.r.root, "animations", i)
+    if count(j, "channels") == 0 { c.err("/animations/$i/channels", "needs at least one channel") }
+    if count(j, "samplers") == 0 { c.err("/animations/$i/samplers", "needs at least one sampler") }
+    for k in 0..count(j, "samplers") {
+        let at = "/animations/$i/samplers/$k"
+        let .Some(s) = item(j, "samplers", k) else { continue }
+        let mode = text(s, "interpolation")
+        if !(mode.is_empty() || mode == "LINEAR" || mode == "STEP" || mode == "CUBICSPLINE") { c.err("$at/interpolation", "must be LINEAR, STEP or CUBICSPLINE") }
+        if c.points(s, "output", "accessors", at, true) is .Some(o) { c.role(o, 3, "$at/output") }
+        let .Some(a) = c.points(s, "input", "accessors", at, true) else { continue }
+        c.role(a, 3, "$at/input")
+        let x = owned(c.r.root, "accessors", a)
+        if text(x, "type") != "SCALAR" || whole_or(x, "componentType", 0) != 5126 {
+            c.err("$at/input", "key times must be SCALAR floats")
+            continue
+        }
+        if x.get_view("min") is .None || x.get_view("max") is .None { c.err("/accessors/$a", "holds key times, so it needs min and max") }
+        if a >= sound.len() || !sound[a] || whole_or(x, "count", 0) > c.work { continue }
+        c.work -= whole_or(x, "count", 0)
+        let t = c.r.floats(a, 1) catch { _ => continue }
+        for q in 0..t.len() { if t[q] < 0.0 || (q > 0 && t[q] <= t[q - 1]) {
+            c.err("$at/input", "key $q does not come after the one before; times must rise from zero")
+            break
+        } }
+        if mode == "CUBICSPLINE" && t.len() < 2 { c.err("$at/input", "a cubic curve needs at least 2 keys") }
+    }
+    let seen: Set<str> = Set.new()
+    for k in 0..count(j, "channels") {
+        let at = "/animations/$i/channels/$k"
+        let .Some(h) = item(j, "channels", k) else { continue }
+        let .Some(s) = (if h.get_view("sampler") is .Some(_) { item(j, "samplers", whole_or(h, "sampler", 0)) } else { Option<view std.json.Value>.None }) else {
+            c.err("$at/sampler", "points at a sampler that does not exist")
+            continue
+        }
+        let .Some(t) = h.get_view("target") else {
+            c.err("$at/target", "is missing")
+            continue
+        }
+        let path = text(t, "path")
+        let kind = if path == "translation" || path == "scale" { "VEC3" } else if path == "rotation" { "VEC4" } else if path == "weights" { "SCALAR" } else { "" }
+        if kind.is_empty() {
+            if path != "pointer" { c.err("$at/target/path", "must be translation, rotation, scale or weights") }
+            continue
+        }
+        let .Some(node) = c.points(t, "node", "nodes", "$at/target", false) else { continue }
+        if !seen.insert("$node $path") { c.err(at, "another channel already moves the $path of node $node") }
+        let target = owned(c.r.root, "nodes", node)
+        if target.get_view("matrix") is .Some(_) && path != "weights" { c.err("$at/target/node", "node $node has a matrix; animated nodes need translation, rotation and scale") }
+        let per: u64 = 1
+        if path == "weights" {
+            let m = owned(c.r.root, "meshes", whole_or(target, "mesh", NUMBER_LIMIT.to_u64()))
+            per = if item(m, "primitives", 0) is .Some(p) { count(p, "targets") } else { 0 }
+            if per == 0 { c.err("$at/target/node", "node $node has no morph targets to weigh") }
+        }
+        let keys = whole_or(owned(c.r.root, "accessors", whole_or(s, "input", NUMBER_LIMIT.to_u64())), "count", 0)
+        let o = owned(c.r.root, "accessors", whole_or(s, "output", NUMBER_LIMIT.to_u64()))
+        if text(o, "type") != kind { c.err(at, "$path needs output of type $kind") }
+        let want = keys * per * (if text(s, "interpolation") == "CUBICSPLINE" { 3 } else { 1 })
+        if whole_or(o, "count", 0) != want { c.err(at, "needs $want output values for its keys but has ${whole_or(o, "count", 0)}") }
+    }
+}

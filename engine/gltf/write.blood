@@ -1,0 +1,362 @@
+namespace gltf
+
+/// A JSON array under construction.
+priv struct List { b: std.bytes.Bytes, n: u64 = 0 }
+priv fn list() -> List { List { b: std.bytes.Bytes.new() } }
+fn List.add(mut l: List, s: str) -> u64 {
+    if l.n > 0 { l.b.push_byte(',') }
+    l.b.push_str(s)
+    l.n += 1
+    l.n - 1
+}
+struct Writer {
+    bin: std.bytes.Bytes
+    views: List
+    accessors: List
+    used: Vec<str> = []
+}
+fn Writer.view(mut w: Writer, start: u64, target: u32) -> u64 {
+    let n = w.bin.len() - start
+    let t = if target == 0 { "" } else { ",\"target\":$target" }
+    let v = w.views.add("{\"buffer\":0,\"byteOffset\":$start,\"byteLength\":$n$t}")
+    while w.bin.len() % 4 != 0 { w.bin.push_byte(0) }
+    v
+}
+/// Floats, `width` per element. `bounds` adds the min and max the specification wants for positions and key times.
+fn Writer.floats(mut w: Writer, v: [f32], width: u64, kind: str, target: u32, bounds: bool) -> u64 {
+    let start = w.bin.len()
+    for f in v { w.bin.push_u32_le(f.to_bits()) }
+    let view = w.view(start, target)
+    let extra = ""
+    if bounds {
+        let (lo, hi): (Vec<f32>, Vec<f32>) = (v[0..width].to_vec(), v[0..width].to_vec())
+        for i in 0..v.len() {
+            lo[i % width] = std.f32.min(lo[i % width], v[i])
+            hi[i % width] = std.f32.max(hi[i % width], v[i])
+        }
+        extra = ",\"min\":${exact(lo)},\"max\":${exact(hi)}"
+    }
+    w.accessors.add("{\"bufferView\":$view,\"componentType\":5126,\"count\":${v.len() / width},\"type\":\"$kind\"$extra}")
+}
+priv fn exact(v: [f32]) -> str {
+    let s = "["
+    for i in 0..v.len() {
+        if i > 0 { s.push(",") }
+        s.push("${v[i].to_f64()}")
+    }
+    s.push("]")
+    s
+}
+priv fn nums(v: [f32]) -> str {
+    let s = "["
+    for i in 0..v.len() {
+        if i > 0 { s.push(",") }
+        s.push("${v[i]}")
+    }
+    s.push("]")
+    s
+}
+fn Writer.uses(mut w: Writer, name: str) { if !w.used.contains(name) { w.used.push(name.clone()) } }
+priv fn quoted(s: str) -> str {
+    let b = std.bytes.Bytes.new()
+    std.json.push_str(mut b, s)
+    b.to_str() ?? "\"\""
+}
+/// `,"key":[...]`, or nothing for an empty array, which glTF forbids.
+priv fn section(mut out: std.bytes.Bytes, key: str, l: List) {
+    if l.n == 0 { return }
+    out.push_str(",\"$key\":[")
+    out.push_bytes(l.b)
+    out.push_str("]")
+}
+
+/// Writes a model as a binary glTF 2.0 file that `check` finds no error in. Textures are stored as PNG.
+/// Fails with what to fix when the model itself is broken.
+pub fn write(m: geo.Model) -> Vec<u8> fails { Error } {
+    let w = Writer { bin: std.bytes.Bytes.new(), views: list(), accessors: list() }
+    for g in m.meshes {
+        let why = g.problem()
+        if !why.is_empty() { fail Error { message: "mesh \"${g.name}\": $why" } }
+    }
+    let materials = list()
+    for k in m.materials { materials.add(w.material(m, k)) }
+    let (images, textures) = (list(), list())
+    for t in m.textures {
+        if t.w == 0 || t.h == 0 || t.pixels.len() != t.w.to_u64() * t.h.to_u64() * 4 { fail Error { message: "texture ${images.n} must hold w * h * 4 bytes" } }
+        let png = image.png_encode(image.Image { w: t.w, h: t.h, pixels: t.pixels.clone() }) catch { _ => fail Error { message: "texture ${images.n} is too large to write" } }
+        let start = w.bin.len()
+        w.bin.push_bytes(png)
+        let v = w.view(start, 0)
+        let i = images.add("{\"bufferView\":$v,\"mimeType\":\"image/png\"}")
+        textures.add("{\"sampler\":0,\"source\":$i}")
+    }
+    let meshes = list()
+    for g in m.meshes {
+        if g.idx.len() == 0 { fail Error { message: "mesh \"${g.name}\" has no triangles" } }
+        if m.materials.len() > 0 && g.material.to_u64() >= m.materials.len() { fail Error { message: "mesh \"${g.name}\" uses material ${g.material}, which does not exist" } }
+        meshes.add(w.mesh(g, m.materials.len() > 0, m.skeletons.len() > 0))
+    }
+    let moving: Vec<bool> = Vec.filled(m.nodes.len(), false)
+    for c in m.clips { for t in c.tracks {
+        if t.node.to_u64() >= m.nodes.len() { fail Error { message: "clip \"${c.name}\" moves node ${t.node}, which does not exist" } }
+        moving[t.node.to_u64()] = true
+    } }
+    let (nodes, roots) = (list(), list())
+    let children: Vec<List> = []
+    for _n in m.nodes { children.push(list()) }
+    for i in 0..m.nodes.len() {
+        let p = m.nodes[i].parent
+        if p >= i.to_i32() { fail Error { message: "node \"${m.nodes[i].name}\" comes before its parent; parents must come first" } }
+        if p < 0 { roots.add("$i") } else { children[p.to_u64()].add("$i") }
+    }
+    for i in 0..m.nodes.len() { nodes.add(node(m, i, children[i], moving[i])?) }
+    if m.nodes.len() == 0 {
+        for i in 0..m.meshes.len() { roots.add("${nodes.add("{\"mesh\":$i}")}") }
+    }
+    let skins = list()
+    for s in m.skeletons {
+        if s.joints.len() == 0 || s.inverse_bind.len() != s.joints.len() { fail Error { message: "skeleton ${skins.n} needs at least one joint and one inverse bind matrix per joint" } }
+        let (f, js): (Vec<f32>, List) = ([], list())
+        for j in s.joints {
+            if j.to_u64() >= m.nodes.len() { fail Error { message: "skeleton ${skins.n} names node $j, which does not exist" } }
+            js.add("$j")
+        }
+        for b in s.inverse_bind {
+            for c in [(b.x_axis, 0.0f32), (b.y_axis, 0.0f32), (b.z_axis, 0.0f32), (b.w_axis, 1.0f32)] { for x in [c.0.x, c.0.y, c.0.z, c.1] { f.push(x) } }
+        }
+        let a = w.floats(f, 16, "MAT4", 0, false)
+        skins.add("{\"inverseBindMatrices\":$a,\"joints\":[${js.b.to_str() ?? ""}]}")
+    }
+    let clips = list()
+    for c in m.clips { if c.tracks.len() + c.morphs.len() > 0 { clips.add(w.clip(m, c)?) } }
+
+    let j = std.bytes.Bytes.new()
+    j.push_str("{\"asset\":{\"version\":\"2.0\",\"generator\":\"Bones\"}")
+    if roots.n > 0 {
+        let name = if m.name.is_empty() { "" } else { "\"name\":${quoted(m.name)}," }
+        j.push_str(",\"scene\":0,\"scenes\":[{$name\"nodes\":[${roots.b.to_str() ?? ""}]}]")
+    }
+    section(mut j, "nodes", nodes)
+    section(mut j, "meshes", meshes)
+    section(mut j, "materials", materials)
+    section(mut j, "textures", textures)
+    section(mut j, "images", images)
+    if textures.n > 0 { j.push_str(",\"samplers\":[{\"magFilter\":9729,\"minFilter\":9987,\"wrapS\":10497,\"wrapT\":10497}]") }
+    section(mut j, "skins", skins)
+    section(mut j, "animations", clips)
+    section(mut j, "accessors", w.accessors)
+    section(mut j, "bufferViews", w.views)
+    if w.bin.len() > 0 { j.push_str(",\"buffers\":[{\"byteLength\":${w.bin.len()}}]") }
+    let used = list()
+    for u in w.used { used.add("\"$u\"") }
+    section(mut j, "extensionsUsed", used)
+    j.push_str("}")
+    glb(move j, w.bin)
+}
+/// Wraps JSON text and binary data as a GLB.
+priv fn glb(move j: std.bytes.Bytes, bin: [u8]) -> Vec<u8> {
+    while j.len() % 4 != 0 { j.push_byte(' ') }
+    let pad = (4 - bin.len() % 4) % 4
+    let data = if bin.len() > 0 { 8 + bin.len() + pad } else { 0 }
+    let out = std.bytes.Bytes.with_capacity(20 + j.len() + data)
+    for u in [0x46546C67u32, 2, (20 + j.len() + data).to_u32(), j.len().to_u32(), 0x4E4F534A] { out.push_u32_le(u) }
+    out.push_bytes(j)
+    if bin.len() > 0 {
+        out.push_u32_le((bin.len() + pad).to_u32())
+        out.push_u32_le(0x004E4942)
+        out.push_bytes(bin)
+        for _p in 0..pad { out.push_byte(0) }
+    }
+    out.into_vec()
+}
+priv fn unit(f: f32) -> f32 { if f.is_finite() { std.f32.clamp(f, 0.0, 1.0) } else { 0.0 } }
+priv fn has(textures: u64, t: i32) -> bool { t >= 0 && t.to_u64() < textures }
+fn Writer.material(mut w: Writer, m: geo.Model, k: geo.Material) -> str {
+    let n = m.textures.len()
+    let s = "{\"pbrMetallicRoughness\":{\"baseColorFactor\":${nums([unit(k.albedo.x), unit(k.albedo.y), unit(k.albedo.z), unit(k.opacity)])},\"metallicFactor\":${unit(k.metal)},\"roughnessFactor\":${unit(k.rough)}"
+    if has(n, k.albedo_tex) { s.push(",\"baseColorTexture\":{\"index\":${k.albedo_tex}}") }
+    if has(n, k.orm_tex) { s.push(",\"metallicRoughnessTexture\":{\"index\":${k.orm_tex}}},\"occlusionTexture\":{\"index\":${k.orm_tex}}") } else { s.push("}") }
+    if has(n, k.normal_tex) { s.push(",\"normalTexture\":{\"index\":${k.normal_tex}}") }
+    if has(n, k.emissive_tex) { s.push(",\"emissiveTexture\":{\"index\":${k.emissive_tex}}") }
+    let peak = std.f32.max(k.emissive.x, std.f32.max(k.emissive.y, k.emissive.z))
+    let e = if peak > 1.0 { k.emissive.scale(1.0 / peak) } else { k.emissive }
+    if peak > 0.0 { s.push(",\"emissiveFactor\":${nums([unit(e.x), unit(e.y), unit(e.z)])}") }
+    if k.alpha is .Mask { s.push(",\"alphaMode\":\"MASK\",\"alphaCutoff\":${std.f32.max(k.cutoff, 0.0)}") }
+    if k.alpha is .Blend { s.push(",\"alphaMode\":\"BLEND\"") }
+    if k.double_sided { s.push(",\"doubleSided\":true") }
+    let x = list()
+    if peak > 1.0 {
+        x.add("\"KHR_materials_emissive_strength\":{\"emissiveStrength\":$peak}")
+        w.uses("KHR_materials_emissive_strength")
+    }
+    if k.clearcoat > 0.0 {
+        x.add("\"KHR_materials_clearcoat\":{\"clearcoatFactor\":${unit(k.clearcoat)}}")
+        w.uses("KHR_materials_clearcoat")
+    }
+    if k.sheen > 0.0 {
+        let v = unit(k.sheen)
+        x.add("\"KHR_materials_sheen\":{\"sheenColorFactor\":[$v,$v,$v],\"sheenRoughnessFactor\":0.5}")
+        w.uses("KHR_materials_sheen")
+    }
+    if k.transmission > 0.0 {
+        x.add("\"KHR_materials_transmission\":{\"transmissionFactor\":${unit(k.transmission)}}")
+        w.uses("KHR_materials_transmission")
+    }
+    if k.translucency > 0.0 {
+        x.add("\"KHR_materials_diffuse_transmission\":{\"diffuseTransmissionFactor\":${unit(k.translucency)}}")
+        w.uses("KHR_materials_diffuse_transmission")
+    }
+    if k.ior != 1.5 && k.ior >= 1.0 {
+        x.add("\"KHR_materials_ior\":{\"ior\":${k.ior}}")
+        w.uses("KHR_materials_ior")
+    }
+    if x.n > 0 { s.push(",\"extensions\":{${x.b.to_str() ?? ""}}") }
+    s.push("}")
+    s
+}
+fn Writer.mesh(mut w: Writer, g: geo.Mesh, material: bool, skinned: bool) -> str {
+    let n = g.vertex_count()
+    let a = "\"POSITION\":${w.floats(g.pos, 3, "VEC3", 34962, true)}"
+    let nrm: Vec<f32> = Vec.filled(n * 3, 0.0f32)
+    for i in 0..n {
+        let v = g.normal_at(i).normalize_or_zero()
+        if v.length_sq() < 0.5 { v = math.Vec3.Y }
+        nrm[i * 3] = v.x
+        nrm[i * 3 + 1] = v.y
+        nrm[i * 3 + 2] = v.z
+    }
+    a.push(",\"NORMAL\":${w.floats(nrm, 3, "VEC3", 34962, false)}")
+    if g.uv.len() > 0 { a.push(",\"TEXCOORD_0\":${w.floats(g.uv, 2, "VEC2", 34962, false)}") }
+    if g.color.len() > 0 {
+        let c = [unit(f) for f in g.color]
+        a.push(",\"COLOR_0\":${w.floats(c, 4, "VEC4", 34962, false)}")
+    }
+    if g.joints.len() > 0 && skinned {
+        let (js, ws) = (g.joints.clone(), g.weights.clone())
+        tidy_weights(mut js, mut ws)
+        let top: u32 = 0
+        for j in js { top = std.num.max(top, j) }
+        let start = w.bin.len()
+        for j in js { if top < 256 { w.bin.push_byte(j.to_u8()) } else { w.bin.push_u16_le(j.to_u16()) } }
+        let v = w.view(start, 34962)
+        let comp: u32 = if top < 256 { 5121 } else { 5123 }
+        a.push(",\"JOINTS_0\":${w.accessors.add("{\"bufferView\":$v,\"componentType\":$comp,\"count\":$n,\"type\":\"VEC4\"}")}")
+        a.push(",\"WEIGHTS_0\":${w.floats(ws, 4, "VEC4", 34962, false)}")
+    }
+    let start = w.bin.len()
+    for i in g.idx { if n < 65535 { w.bin.push_u16_le(i.to_u16()) } else { w.bin.push_u32_le(i) } }
+    let v = w.view(start, 34963)
+    let comp: u32 = if n < 65535 { 5123 } else { 5125 }
+    let ix = w.accessors.add("{\"bufferView\":$v,\"componentType\":$comp,\"count\":${g.idx.len()},\"type\":\"SCALAR\"}")
+    let s = "{"
+    if !g.name.is_empty() { s.push("\"name\":${quoted(g.name)},") }
+    s.push("\"primitives\":[{\"attributes\":{$a},\"indices\":$ix")
+    if material { s.push(",\"material\":${g.material}") }
+    if g.morphs.len() > 0 {
+        let (targets, names) = (list(), list())
+        let weights: Vec<f32> = []
+        for k in g.morphs {
+            let t = "{\"POSITION\":${w.floats(k.pos, 3, "VEC3", 34962, true)}"
+            if k.nrm.len() > 0 { t.push(",\"NORMAL\":${w.floats(k.nrm, 3, "VEC3", 34962, false)}") }
+            t.push("}")
+            targets.add(t)
+            names.add(quoted(k.name))
+            weights.push(k.weight)
+        }
+        s.push(",\"targets\":[${targets.b.to_str() ?? ""}]}],\"weights\":${nums(weights)},\"extras\":{\"targetNames\":[${names.b.to_str() ?? ""}]}}")
+    } else { s.push("}]}") }
+    s
+}
+/// Weights that are positive and sum to one, with joint 0 wherever the weight is zero.
+priv fn tidy_weights(mut js: Vec<u32>, mut ws: Vec<f32>) {
+    for v in 0..ws.len() / 4 {
+        let sum: f32 = 0.0
+        for c in 0..4u64 {
+            let i = v * 4 + c
+            if !(ws[i] > 0.0) || !ws[i].is_finite() {
+                ws[i] = 0.0
+                js[i] = 0
+            }
+            sum += ws[i]
+        }
+        if sum > 0.0 { for c in 0..4u64 { ws[v * 4 + c] /= sum } } else { ws[v * 4] = 1.0 }
+    }
+}
+/// Scale, rotation and translation that make up `t`, and whether they do so without loss.
+pub fn decompose(t: math.Transform) -> (math.Vec3, math.Quat, math.Vec3, bool) {
+    let s = math.Vec3.new(t.x_axis.length(), t.y_axis.length(), t.z_axis.length())
+    if t.x_axis.cross(t.y_axis).dot(t.z_axis) < 0.0 { s.x = -s.x }
+    if s.x == 0.0 || s.y == 0.0 || s.z == 0.0 { return (s, math.Quat.IDENTITY, t.translation, false) }
+    let (x, y, z) = (t.x_axis.scale(1.0 / s.x), t.y_axis.scale(1.0 / s.y), t.z_axis.scale(1.0 / s.z))
+    // Shepperd's method: divide by the largest component.
+    let q = if x.x + y.y + z.z > 0.0 { math.Quat.from_xyzw(y.z - z.y, z.x - x.z, x.y - y.x, 1.0 + x.x + y.y + z.z) } else if x.x > y.y && x.x > z.z { math.Quat.from_xyzw(1.0 + x.x - y.y - z.z, x.y + y.x, z.x + x.z, y.z - z.y) } else if y.y > z.z { math.Quat.from_xyzw(x.y + y.x, 1.0 + y.y - x.x - z.z, y.z + z.y, z.x - x.z) } else { math.Quat.from_xyzw(z.x + x.z, y.z + z.y, 1.0 + z.z - x.x - y.y, x.y - y.x) }
+    let r = q.normalize_or_identity()
+    let back = math.Transform.from_scale_rotation_translation(s, r, t.translation)
+    let off = back.x_axis.sub(t.x_axis).length() + back.y_axis.sub(t.y_axis).length() + back.z_axis.sub(t.z_axis).length()
+    (s, r, t.translation, off <= 0.00001 * (s.x.abs() + s.y.abs() + s.z.abs()))
+}
+priv fn node(m: geo.Model, i: u64, children: List, moving: bool) -> str fails { Error } {
+    let n = m.nodes[i]
+    let l = list()
+    if !n.name.is_empty() { l.add("\"name\":${quoted(n.name)}") }
+    if children.n > 0 { l.add("\"children\":[${children.b.to_str() ?? ""}]") }
+    if !n.local.is_finite() { fail Error { message: "node \"${n.name}\" has a transform that is not finite" } }
+    let (s, q, t, whole) = decompose(n.local)
+    if whole || moving {
+        if t != math.Vec3.ZERO { l.add("\"translation\":${nums([t.x, t.y, t.z])}") }
+        if q != math.Quat.IDENTITY { l.add("\"rotation\":${nums([q.x, q.y, q.z, q.w])}") }
+        if s != math.Vec3.ONE { l.add("\"scale\":${nums([s.x, s.y, s.z])}") }
+    } else {
+        let a = n.local
+        l.add("\"matrix\":${nums([a.x_axis.x, a.x_axis.y, a.x_axis.z, 0.0, a.y_axis.x, a.y_axis.y, a.y_axis.z, 0.0, a.z_axis.x, a.z_axis.y, a.z_axis.z, 0.0, a.translation.x, a.translation.y, a.translation.z, 1.0])}")
+    }
+    if n.mesh >= 0 {
+        let .Some(g) = m.meshes.get_view(n.mesh.to_u64()) else { fail Error { message: "node \"${n.name}\" shows mesh ${n.mesh}, which does not exist" } }
+        l.add("\"mesh\":${n.mesh}")
+        if g.joints.len() > 0 && m.skeletons.len() > 0 {
+            let k = std.num.max(n.skin, 0)
+            let .Some(sk) = m.skeletons.get_view(k.to_u64()) else { fail Error { message: "node \"${n.name}\" uses skeleton $k, which does not exist" } }
+            for j in g.joints { if j.to_u64() >= sk.joints.len() { fail Error { message: "mesh \"${g.name}\" uses joint $j but its skeleton has ${sk.joints.len()}" } } }
+            l.add("\"skin\":$k")
+        }
+    }
+    "{${l.b.to_str() ?? ""}}"
+}
+fn Writer.clip(mut w: Writer, m: geo.Model, c: geo.Clip) -> str fails { Error } {
+    let (samplers, channels) = (list(), list())
+    let inputs: Vec<(u64, u64)> = []
+    for i in 0..c.tracks.len() {
+        let t = c.tracks[i]
+        for j in 0..i { if c.tracks[j].node == t.node && c.tracks[j].path == t.path { fail Error { message: "clip \"${c.name}\" has two tracks for the same part of node ${t.node}; merge them" } } }
+        let width: u64 = if t.path is .Rotation { 4 } else { 3 }
+        let (path, kind) = match t.path { .Translation => ("translation", "VEC3"), .Rotation => ("rotation", "VEC4"), .Scale => ("scale", "VEC3") }
+        let input = w.input(c, inputs, t.times)?
+        inputs.push((i, input))
+        if t.values.len() != t.times.len() * width { fail Error { message: "clip \"${c.name}\" needs $width values per key" } }
+        let v = t.values.clone()
+        tidy(mut v, width)
+        let out = w.floats(v, width, kind, 0, false)
+        let s = samplers.add("{\"input\":$input,\"output\":$out,\"interpolation\":\"${if t.step { "STEP" } else { "LINEAR" }}\"}")
+        channels.add("{\"sampler\":$s,\"target\":{\"node\":${t.node},\"path\":\"$path\"}}")
+    }
+    for i in 0..c.morphs.len() {
+        let t = c.morphs[i]
+        let at: Option<u64> = .None
+        for k in 0..m.nodes.len() { if m.nodes[k].mesh == t.mesh.to_i32() && at is .None { at = .Some(k) } }
+        let node: Option<u64> = if m.nodes.len() == 0 { .Some(t.mesh.to_u64()) } else { at }
+        let .Some(n) = node else { continue }
+        if t.mesh.to_u64() >= m.meshes.len() || t.times.len() == 0 || t.values.len() != t.times.len() * m.meshes[t.mesh.to_u64()].morphs.len() { fail Error { message: "clip \"${c.name}\" needs one weight per morph per key" } }
+        let input = w.input(c, [], t.times)?
+        let out = w.floats(t.values, 1, "SCALAR", 0, false)
+        let s = samplers.add("{\"input\":$input,\"output\":$out,\"interpolation\":\"${if t.step { "STEP" } else { "LINEAR" }}\"}")
+        channels.add("{\"sampler\":$s,\"target\":{\"node\":$n,\"path\":\"weights\"}}")
+    }
+    "{\"name\":${quoted(c.name)},\"samplers\":[${samplers.b.to_str() ?? ""}],\"channels\":[${channels.b.to_str() ?? ""}]}"
+}
+/// Key times, shared with an earlier track of the clip when they are the same.
+fn Writer.input(mut w: Writer, c: geo.Clip, earlier: [(u64, u64)], times: [f32]) -> u64 fails { Error } {
+    if times.len() == 0 { fail Error { message: "clip \"${c.name}\" has a track without keys" } }
+    for k in 0..times.len() { if !(times[k] >= 0.0) || !times[k].is_finite() || (k > 0 && times[k] <= times[k - 1]) { fail Error { message: "key times of clip \"${c.name}\" must rise from zero without repeating" } } }
+    for e in earlier { if c.tracks[e.0].times.view_of() == times { return e.1 } }
+    w.floats(times, 1, "SCALAR", 0, true)
+}

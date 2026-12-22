@@ -1,0 +1,229 @@
+namespace gltf
+
+priv fn local_of(j: std.json.Value) -> math.Transform {
+    if j.get_view("matrix") is .Some(_) {
+        let m = numbers(j, "matrix", [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0])
+        return math.Transform.from_cols(math.Vec3.new(m[0], m[1], m[2]), math.Vec3.new(m[4], m[5], m[6]), math.Vec3.new(m[8], m[9], m[10]), math.Vec3.new(m[12], m[13], m[14]))
+    }
+    let (t, q, s) = (numbers(j, "translation", [0.0, 0.0, 0.0]), numbers(j, "rotation", [0.0, 0.0, 0.0, 1.0]), numbers(j, "scale", [1.0, 1.0, 1.0]))
+    math.Transform.from_scale_rotation_translation(math.Vec3.new(s[0], s[1], s[2]), math.Quat.from_xyzw(q[0], q[1], q[2], q[3]).normalize_or_identity(), math.Vec3.new(t[0], t[1], t[2]))
+}
+priv fn prims_at(p: [Prims], i: u64) -> Option<Prims> { if i < p.len() { .Some(p[i]) } else { .None } }
+/// Nodes, parents first. Returns where each glTF node ended up.
+fn Reader.nodes(mut r: Reader, mut m: geo.Model, prims: [Prims]) -> Vec<u32> fails { Error } {
+    let n = count(r.root, "nodes")
+    let parent: Vec<i64> = Vec.filled(n, -1i64)
+    for i in 0..n {
+        let .Some(j) = item(r.root, "nodes", i) else { continue }
+        for k in 0..count(j, "children") {
+            let c = if item(j, "children", k) is .Some(x) { x.as_u64() ?? n } else { n }
+            if c >= n { fail Error { message: "node $i has a child that does not exist" } }
+            if parent[c] >= 0 { fail Error { message: "node $c has two parents; a node may be the child of only one" } }
+            parent[c] = i.to_i64()
+        }
+    }
+    let map: Vec<u32> = Vec.filled(n, 0xFFFFFFFFu32)
+    // Roots first, then whatever hangs from nodes already placed.
+    let queue: Vec<u64> = [i for i in 0..n if parent[i] < 0]
+    let extra: Vec<geo.Node> = []
+    let at: u64 = 0
+    while at < queue.len() {
+        let i = queue[at]
+        at += 1
+        let up = if parent[i] < 0 { -1 } else { map[parent[i].to_u64()].to_i32() }
+        map[i] = m.nodes.len().to_u32()
+        let node = geo.Node { name: "", parent: up, local: math.Transform.IDENTITY }
+        if item(r.root, "nodes", i) is .Some(j) {
+            node.name = text(j, "name")
+            node.local = local_of(j)
+            if index(j, "skin")? is .Some(s) { node.skin = s.to_i32() }
+            if index(j, "mesh")? is .Some(g) {
+                let .Some(p) = prims_at(prims, g) else { fail Error { message: "node $i shows mesh $g, which does not exist" } }
+                for k in 0..p.count {
+                    for w in 0..std.num.min(count(j, "weights"), m.meshes[p.first + k].morphs.len()) {
+                        if item(j, "weights", w) is .Some(x) { m.meshes[p.first + k].morphs[w].weight = (x.as_f64() ?? 0.0).to_f32() }
+                    }
+                    if k == 0 { node.mesh = p.first.to_i32() } else {
+                        extra.push(geo.Node { name: "${node.name} part ${k + 1}", parent: map[i].to_i32(), local: math.Transform.IDENTITY, mesh: (p.first + k).to_i32(), skin: node.skin })
+                    }
+                }
+                r.budget -= std.num.min(r.budget, p.count * 128)
+                if r.budget == 0 { fail Error { message: "the model needs more memory than allowed; raise Options.max_bytes or simplify it" } }
+            }
+            for k in 0..count(j, "children") { if item(j, "children", k) is .Some(x) { queue.push(x.as_u64() ?? 0) } }
+        }
+        if !node.local.is_finite() { fail Error { message: "node $i has a transform that is not finite" } }
+        m.nodes.push(node)
+    }
+    if queue.len() != n { fail Error { message: "some nodes are their own ancestors; the hierarchy must be a tree" } }
+    m.nodes.append_move(move extra)
+    r.hide_unused(mut m, map, parent)
+    map
+}
+/// Takes the meshes off nodes that are not in the scene being shown.
+fn Reader.hide_unused(mut r: Reader, mut m: geo.Model, map: [u32], parent: [i64]) {
+    if count(r.root, "scenes") == 0 { return }
+    let shown: Vec<bool> = Vec.filled(m.nodes.len(), false)
+    let which = if r.root.get_view("scene") is .Some(s) { s.as_u64() ?? 0 } else { 0 }
+    if item(r.root, "scenes", which) is .Some(s) {
+        for k in 0..count(s, "nodes") {
+            let i = if item(s, "nodes", k) is .Some(x) { x.as_u64() ?? map.len() } else { map.len() }
+            if i < map.len() { shown[map[i].to_u64()] = true }
+        }
+    }
+    let hidden = false
+    for i in 0..m.nodes.len() {
+        if m.nodes[i].parent >= 0 && shown[m.nodes[i].parent.to_u64()] { shown[i] = true }
+        if !shown[i] && m.nodes[i].mesh >= 0 {
+            m.nodes[i].mesh = -1
+            hidden = true
+        }
+    }
+    if hidden { r.warn("objects outside the default scene were left out") }
+}
+fn Reader.skins(mut r: Reader, mut m: geo.Model, map: [u32]) fails { Error } {
+    for i in 0..count(r.root, "skins") {
+        let s = geo.Skeleton {}
+        let binds: Option<u64> = .None
+        if item(r.root, "skins", i) is .Some(j) {
+            binds = index(j, "inverseBindMatrices")?
+            for k in 0..count(j, "joints") {
+                let n = if item(j, "joints", k) is .Some(x) { x.as_u64() ?? map.len() } else { map.len() }
+                if n >= map.len() { fail Error { message: "skin $i names a joint that does not exist" } }
+                s.joints.push(map[n])
+            }
+        }
+        r.charge(s.joints.len() * 64)?
+        if binds is .Some(a) {
+            let f = r.floats(a, 16)?
+            if f.len() < s.joints.len() * 16 { fail Error { message: "skin $i has fewer inverse bind matrices than joints" } }
+            for k in 0..s.joints.len() {
+                let c = k * 16
+                let v = math.Mat4.from_cols(math.Vec4.new(f[c], f[c + 1], f[c + 2], f[c + 3]), math.Vec4.new(f[c + 4], f[c + 5], f[c + 6], f[c + 7]), math.Vec4.new(f[c + 8], f[c + 9], f[c + 10], f[c + 11]), math.Vec4.new(f[c + 12], f[c + 13], f[c + 14], f[c + 15]))
+                if !v.is_finite() { fail Error { message: "skin $i has an inverse bind matrix that is not finite" } }
+                s.inverse_bind.push(v)
+            }
+        } else {
+            for _k in s.joints { s.inverse_bind.push(math.Mat4.IDENTITY) }
+        }
+        m.skeletons.push(s)
+    }
+    for n in m.nodes {
+        if n.skin < 0 { continue }
+        let .Some(s) = m.skeletons.get_view(n.skin.to_u64()) else { fail Error { message: "node \"${n.name}\" uses a skin that does not exist" } }
+        if n.mesh < 0 { continue }
+        for j in m.meshes[n.mesh.to_u64()].joints { if j.to_u64() >= s.joints.len() { fail Error { message: "mesh \"${m.meshes[n.mesh.to_u64()].name}\" uses joint $j but its skin has ${s.joints.len()}" } } }
+    }
+    let loose: Vec<u32> = []
+    for n in m.nodes { if n.mesh >= 0 && n.skin < 0 && m.meshes[n.mesh.to_u64()].joints.len() > 0 { loose.push(n.mesh.to_u32()) } }
+    for k in loose {
+        m.meshes[k.to_u64()].joints = []
+        m.meshes[k.to_u64()].weights = []
+        r.warn("mesh \"${m.meshes[k.to_u64()].name}\" has bone weights but no skin; it stays rigid")
+    }
+}
+
+/// One channel, read out of the JSON before decoding starts.
+priv struct Channel { node: Option<u64>, path: str, input: u64, output: u64, mode: str }
+priv fn channel(root: std.json.Value, clip: u64, k: u64) -> Channel fails { Error } {
+    let .Some(a) = item(root, "animations", clip) else { fail Error { message: "animation $clip does not exist" } }
+    let .Some(c) = item(a, "channels", k) else { fail Error { message: "animation $clip has no channel $k" } }
+    let s = uint(c, "sampler", NUMBER_LIMIT.to_u64())?
+    let .Some(q) = item(a, "samplers", s) else { fail Error { message: "channel $k of animation $clip uses a sampler that does not exist" } }
+    let out = Channel { node: .None, path: "", input: uint(q, "input", NUMBER_LIMIT.to_u64())?, output: uint(q, "output", NUMBER_LIMIT.to_u64())?, mode: text(q, "interpolation") }
+    if c.get_view("target") is .Some(t) {
+        out.node = index(t, "node")?
+        out.path = text(t, "path")
+    }
+    out
+}
+fn Reader.clips(mut r: Reader, mut m: geo.Model, map: [u32], prims: [Prims], rate: f32) fails { Error } {
+    for i in 0..count(r.root, "animations") {
+        let (name, n) = if item(r.root, "animations", i) is .Some(a) { (text(a, "name"), count(a, "channels")) } else { ("", 0u64) }
+        let clip = geo.Clip { name: if name.is_empty() { "clip $i" } else { name }, duration: 0.0, tracks: [] }
+        for k in 0..n {
+            r.charge(256)?
+            let c = channel(r.root, i, k)?
+            let .Some(target) = c.node else { continue }
+            if target >= map.len() { fail Error { message: "animation \"${clip.name}\" moves a node that does not exist" } }
+            let times = r.floats(c.input, 1)?
+            if times.len() == 0 { continue }
+            for t in 0..times.len() {
+                if !(times[t] >= 0.0) || !times[t].is_finite() || (t > 0 && times[t] < times[t - 1]) { fail Error { message: "the key times of animation \"${clip.name}\" must rise from zero" } }
+            }
+            let cubic = c.mode == "CUBICSPLINE"
+            let step = c.mode == "STEP"
+            if c.path == "weights" {
+                let g: Option<u64> = if item(r.root, "nodes", target) is .Some(j) { index(j, "mesh")? } else { .None }
+                let .Some(shown) = g else { continue }
+                let .Some(p) = prims_at(prims, shown) else { continue }
+                if p.count == 0 { continue }
+                let w = m.meshes[p.first].morphs.len()
+                let v = r.floats(c.output, 1)?
+                if w == 0 || v.len() != times.len() * w * (if cubic { 3 } else { 1 }) { fail Error { message: "animation \"${clip.name}\" needs one weight per morph target per key" } }
+                let keys = if cubic { r.resample(times, v, w, rate, false)? } else { (times.clone(), v) }
+                r.charge(p.count * (keys.0.len() + keys.1.len()) * 4)?
+                for q in 0..p.count { clip.morphs.push(geo.MorphTrack { mesh: (p.first + q).to_u32(), times: keys.0.clone(), values: keys.1.clone(), step }) }
+            } else {
+                let path: geo.Path = if c.path == "translation" { .Translation } else if c.path == "rotation" { .Rotation } else if c.path == "scale" { .Scale } else {
+                    r.warn("animations of \"${c.path}\" are not supported")
+                    continue
+                }
+                let w: u64 = if path is .Rotation { 4 } else { 3 }
+                let v = r.floats(c.output, w)?
+                if v.len() != times.len() * w * (if cubic { 3 } else { 1 }) { fail Error { message: "animation \"${clip.name}\" needs one value per key" } }
+                let keys = if cubic { r.resample(times, v, w, rate, path is .Rotation)? } else { (times.clone(), v) }
+                clip.tracks.push(geo.Track { node: map[target], path, times: move keys.0, values: move keys.1, step })
+            }
+            clip.duration = std.f32.max(clip.duration, times[times.len() - 1])
+        }
+        for t in mut clip.tracks { tidy(mut t.values, if t.path is .Rotation { 4 } else { 3 }) }
+        for t in mut clip.morphs { tidy(mut t.values, 1) }
+        m.clips.push(clip)
+    }
+}
+/// Finite values, and unit rotations.
+priv fn tidy(mut v: Vec<f32>, width: u64) {
+    for i in 0..v.len() { if !v[i].is_finite() { v[i] = 0.0 } }
+    if width != 4 { return }
+    for i in 0..v.len() / 4 {
+        let q = math.Quat.from_xyzw(v[i * 4], v[i * 4 + 1], v[i * 4 + 2], v[i * 4 + 3]).normalize_or_identity()
+        v[i * 4] = q.x
+        v[i * 4 + 1] = q.y
+        v[i * 4 + 2] = q.z
+        v[i * 4 + 3] = q.w
+    }
+}
+/// A cubic Hermite curve (in-tangent, value, out-tangent per key) as straight lines, `rate` keys per second.
+fn Reader.resample(mut r: Reader, times: [f32], v: [f32], width: u64, rate: f32, turn: bool) -> (Vec<f32>, Vec<f32>) fails { Error } {
+    let (ts, out): (Vec<f32>, Vec<f32>) = ([], [])
+    for k in 0..times.len() {
+        let next = k + 1 < times.len()
+        let dt = if next { times[k + 1] - times[k] } else { 0.0 }
+        let n: u64 = if next { std.f32.clamp((dt * rate).ceil(), 1.0, 100000.0).to_u64() } else { 1 }
+        r.charge(n * (width + 1) * 4)?
+        for s in 0..n {
+            let u = s.to_f32() / n.to_f32()
+            let (u2, u3) = (u * u, u * u * u)
+            ts.push(times[k] + dt * u)
+            let from = out.len()
+            for c in 0..width {
+                let p0 = v[(k * 3 + 1) * width + c]
+                if s == 0 {
+                    out.push(p0)
+                    continue
+                }
+                let m0 = v[(k * 3 + 2) * width + c] * dt
+                let (p1, m1) = (v[(k * 3 + 4) * width + c], v[(k * 3 + 3) * width + c] * dt)
+                out.push(p0 * (2.0 * u3 - 3.0 * u2 + 1.0) + m0 * (u3 - 2.0 * u2 + u) + p1 * (3.0 * u2 - 2.0 * u3) + m1 * (u3 - u2))
+            }
+            // Neighbouring keys must take the short way round, or a straight line between them would spin.
+            if turn && from >= 4 {
+                let d: f32 = 0.0
+                for c in 0..4u64 { d += out[from + c] * out[from + c - 4] }
+                if d < 0.0 { for c in 0..4u64 { out[from + c] = -out[from + c] } }
+            }
+        }
+    }
+    (ts, out)
+}

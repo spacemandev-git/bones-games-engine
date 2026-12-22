@@ -1,0 +1,502 @@
+namespace gltf
+
+/// How to read a file. The defaults suit models you made yourself; lower `max_bytes` for files from strangers.
+pub struct Options {
+    /// Side files, by the names `depends` lists.
+    pub files: Vec<File> = []
+    /// Decode textures. Off, materials keep only their factors.
+    pub textures: bool = true
+    /// Keys per second when a cubic curve is turned into straight lines.
+    pub sample_rate: f32 = 30.0
+    /// The most memory the model may take once decoded.
+    pub max_bytes: u64 = 1_073_741_824
+}
+/// A model, plus what was left out or changed on the way in.
+pub struct Import { pub model: geo.Model, pub warnings: Vec<str> }
+
+const KNOWN: [str; 14] = [
+    "KHR_materials_clearcoat", "KHR_materials_transmission", "KHR_materials_sheen", "KHR_materials_ior", "KHR_materials_emissive_strength", "KHR_materials_unlit",
+    "KHR_materials_diffuse_transmission", "KHR_materials_volume", "KHR_materials_specular", "KHR_texture_transform", "KHR_mesh_quantization", "KHR_lights_punctual", "EXT_texture_webp", "KHR_materials_variants",
+]
+
+/// Reads a `.glb` or `.gltf`. Any input is safe: broken files give an `Error`, never a trap.
+///
+/// Every glTF primitive becomes one `geo.Mesh`; a node with several primitives gets a child node per extra one.
+/// Texture transforms are baked into `uv`, occlusion, roughness and metalness into one texture, cubic curves into linear keys.
+pub fn read(bytes: [u8], o: Options) -> Import fails { Error } {
+    let p = split(bytes)?
+    let root = parse(bytes[p.json.0..p.json.1])?
+    let version = if root.get_view("asset") is .Some(a) { text(a, "version") } else { "" }
+    if !version.starts_with("2.") { fail Error { message: "this is glTF version \"$version\"; export it again as glTF 2.0" } }
+    for i in 0..count(root, "extensionsRequired") {
+        let name = if item(root, "extensionsRequired", i) is .Some(e) { e.as_str() ?? "" } else { "" }
+        if name.contains("draco") || name.contains("meshopt") { fail Error { message: "the file is compressed with $name; export it again with mesh compression off" } }
+        if !known(name) { fail Error { message: "the file requires the extension $name, which Bones cannot read; export it again without it" } }
+    }
+    let r = Reader { root: move root, budget: o.max_bytes }
+    r.load_buffers(o.files, bytes[p.bin.0..p.bin.1])?
+    let m = geo.Model { name: scene_name(r.root) }
+    let art = Art { files: o.files.clone(), rate: std.f32.clamp(o.sample_rate, 1.0, 240.0), textures: o.textures }
+    r.materials(mut m, mut art)?
+    let prims = r.meshes(mut m)?
+    let map = r.nodes(mut m, prims)?
+    r.skins(mut m, map)?
+    r.clips(mut m, map, prims, art.rate)?
+    for g in m.meshes {
+        let why = g.problem()
+        if !why.is_empty() { fail Error { message: "mesh \"${g.name}\": $why" } }
+    }
+    Import { model: move m, warnings: move r.warnings }
+}
+priv fn known(name: str) -> bool {
+    for k in KNOWN { if k == name { return true } }
+    false
+}
+priv fn scene_name(root: std.json.Value) -> str {
+    let i = if root.get_view("scene") is .Some(s) { s.as_u64() ?? 0 } else { 0 }
+    if item(root, "scenes", i) is .Some(s) { text(s, "name") } else { "" }
+}
+
+fn Reader.load_buffers(mut r: Reader, files: [File], bin: [u8]) fails { Error } {
+    let n = count(r.root, "buffers")
+    for i in 0..n {
+        let (uri, want) = if item(r.root, "buffers", i) is .Some(b) { (text(b, "uri"), uint(b, "byteLength", 0)?) } else { ("", 0u64) }
+        let data: Vec<u8> = []
+        if uri.is_empty() {
+            if i != 0 { fail Error { message: "buffer $i has no uri; only buffer 0 may use the GLB's own data" } }
+            r.charge(bin.len())?
+            data = bin.to_vec()
+        } else if data_uri(uri)? is .Some(d) {
+            data = d
+        } else {
+            let name = unescape(uri)
+            let .Some(f) = find_file(files, name) else { fail Error { message: "the file needs \"$name\" beside it; pass it in Options.files" } }
+            r.charge(files[f].bytes.len())?
+            data = files[f].bytes.clone()
+        }
+        if data.len() < want { fail Error { message: "buffer $i should hold $want bytes but has ${data.len()}" } }
+        r.buffers.push(move data)
+    }
+}
+
+/// Decoded pictures and the textures already made from them.
+priv struct Art {
+    files: Vec<File>
+    rate: f32
+    textures: bool
+    pictures: Vec<image.Image> = []
+    picture_of: Map<u64, i64> = Map.new()
+    made: Map<str, i32> = Map.new()
+}
+/// Decodes image `i`, once. `.None`, with a warning, when it cannot be read.
+fn Reader.picture(mut r: Reader, mut art: Art, i: u64) -> Option<u64> fails { Error } {
+    if art.picture_of.lookup(i) is .Some(k) { return if k < 0 { .None } else { .Some(k.to_u64()) } }
+    art.picture_of.insert(i, -1)
+    let .Some(im) = item(r.root, "images", i) else { fail Error { message: "image $i does not exist" } }
+    let uri = text(im, "uri")
+    let data: Vec<u8> = []
+    if index(im, "bufferView")? is .Some(v) {
+        let len = if item(r.root, "bufferViews", v) is .Some(b) { uint(b, "byteLength", 0)? } else { 0 }
+        let s = r.span(v, 0, len, 1)?
+        r.charge(len)?
+        data = r.buffers[s.0].view_of()[s.1..s.1 + len].to_vec()
+    } else if data_uri(uri)? is .Some(d) {
+        data = d
+    } else {
+        let name = unescape(uri)
+        let .Some(f) = find_file(art.files, name) else {
+            r.warn("texture \"$name\" was not supplied; pass it in Options.files")
+            return .None
+        }
+        r.charge(art.files[f].bytes.len())?
+        data = art.files[f].bytes.clone()
+    }
+    let head = image.inspect(data, image.Caps {}) catch { _ => {
+        r.warn("image $i is not a PNG, JPEG or WebP that can be read")
+        return .None
+    } }
+    r.charge(head.w.to_u64() * head.h.to_u64() * 4)?
+    let pic = image.decode(data, image.Caps {}) catch { _ => {
+        r.warn("image $i is damaged and was left out")
+        return .None
+    } }
+    art.pictures.push(pic)
+    let k = art.pictures.len() - 1
+    art.picture_of.insert(i, k.to_i64())
+    .Some(k)
+}
+/// The picture behind a `textureInfo`, or `.None`.
+fn Reader.texture(mut r: Reader, mut art: Art, info: Option<u64>) -> Option<u64> fails { Error } {
+    let .Some(t) = info else { return .None }
+    let .Some(tex) = item(r.root, "textures", t) else { fail Error { message: "texture $t does not exist" } }
+    let source = if extension(tex, "EXT_texture_webp") is .Some(w) { index(w, "source")? } else { index(tex, "source")? }
+    let .Some(s) = source else {
+        r.warn("texture $t has no image Bones can read")
+        return .None
+    }
+    r.picture(mut art, s)?
+}
+fn Reader.make(mut r: Reader, mut m: geo.Model, mut art: Art, key: str, move pic: image.Image, srgb: bool) -> i32 {
+    m.textures.push(geo.Image { w: pic.w, h: pic.h, srgb, pixels: move pic.pixels })
+    let t = (m.textures.len() - 1).to_i32()
+    art.made.insert(key.clone(), t)
+    t
+}
+fn Reader.color_texture(mut r: Reader, mut m: geo.Model, mut art: Art, info: Option<u64>) -> i32 fails { Error } {
+    let .Some(p) = r.texture(mut art, info)? else { return -1 }
+    let key = "colour $p"
+    if art.made.lookup(key) is .Some(t) { return t }
+    r.charge(art.pictures[p].pixels.len())?
+    r.make(mut m, mut art, key, art.pictures[p].clone(), true)
+}
+/// A normal map with its strength baked in.
+fn Reader.normal_texture(mut r: Reader, mut m: geo.Model, mut art: Art, info: Option<u64>, scale: f32) -> i32 fails { Error } {
+    let .Some(p) = r.texture(mut art, info)? else { return -1 }
+    let key = "normal $p $scale"
+    if art.made.lookup(key) is .Some(t) { return t }
+    r.charge(art.pictures[p].pixels.len())?
+    let pic = art.pictures[p].clone()
+    if scale != 1.0 {
+        for i in 0..pic.pixels.len() / 4 {
+            let n = math.Vec3.new((pic.pixels[i * 4].to_f32() / 127.5 - 1.0) * scale, (pic.pixels[i * 4 + 1].to_f32() / 127.5 - 1.0) * scale, pic.pixels[i * 4 + 2].to_f32() / 127.5 - 1.0).normalize_or_zero()
+            pic.pixels[i * 4] = byte(n.x * 0.5 + 0.5)
+            pic.pixels[i * 4 + 1] = byte(n.y * 0.5 + 0.5)
+            pic.pixels[i * 4 + 2] = byte(n.z * 0.5 + 0.5)
+        }
+    }
+    r.make(mut m, mut art, key, move pic, false)
+}
+/// 0..1 to 0..255, rounded.
+priv fn byte(f: f32) -> u8 { (std.f32.clamp(f, 0.0, 1.0) * 255.0 + 0.5).to_u8() }
+/// Occlusion in red, roughness in green, metalness in blue, from up to two pictures.
+fn Reader.orm_texture(mut r: Reader, mut m: geo.Model, mut art: Art, occlusion: Option<u64>, strength: f32, rough: Option<u64>) -> i32 fails { Error } {
+    let a = r.texture(mut art, occlusion)?
+    let b = r.texture(mut art, rough)?
+    let .Some(main) = (if b is .Some(_) { b } else { a }) else { return -1 }
+    let key = "orm ${a ?? 999999} $strength ${b ?? 999999}"
+    if art.made.lookup(key) is .Some(t) { return t }
+    r.charge(art.pictures[main].pixels.len())?
+    let pic = art.pictures[main].clone()
+    let (w, h) = (pic.w.to_u64(), pic.h.to_u64())
+    for y in 0..h {
+        for x in 0..w {
+            let o = (y * w + x) * 4
+            let ao: u8 = 255
+            if a is .Some(k) {
+                let (aw, ah) = (art.pictures[k].w.to_u64(), art.pictures[k].h.to_u64())
+                let v = art.pictures[k].pixels[(y * ah / h * aw + x * aw / w) * 4]
+                ao = byte(1.0 + strength * (v.to_f32() / 255.0 - 1.0))
+            }
+            pic.pixels[o] = ao
+            if b is .None {
+                pic.pixels[o + 1] = 255
+                pic.pixels[o + 2] = 255
+            }
+            pic.pixels[o + 3] = 255
+        }
+    }
+    r.make(mut m, mut art, key, move pic, false)
+}
+
+fn Reader.materials(mut r: Reader, mut m: geo.Model, mut art: Art) fails { Error } {
+    for i in 0..count(r.root, "materials") {
+        let k = geo.Material { rough: 1.0, metal: 1.0, albedo: math.Vec3.ONE }
+        // Pull everything out of the JSON first: decoding textures needs the reader to itself.
+        let (base, rough, normal, occlusion, glow): (Option<u64>, Option<u64>, Option<u64>, Option<u64>, Option<u64>) = (.None, .None, .None, .None, .None)
+        let (bump, strength): (f32, f32) = (1.0, 1.0)
+        let unlit = false
+        let odd: Vec<str> = []
+        if item(r.root, "materials", i) is .Some(j) {
+            if j.get_view("pbrMetallicRoughness") is .Some(p) {
+                let c = numbers(p, "baseColorFactor", [1.0, 1.0, 1.0, 1.0])
+                k.albedo = math.Vec3.new(c[0], c[1], c[2])
+                k.opacity = std.f32.clamp(c[3], 0.0, 1.0)
+                k.metal = std.f32.clamp(number(p, "metallicFactor", 1.0), 0.0, 1.0)
+                k.rough = std.f32.clamp(number(p, "roughnessFactor", 1.0), 0.0, 1.0)
+                base = info(p, "baseColorTexture")?
+                rough = info(p, "metallicRoughnessTexture")?
+            }
+            normal = info(j, "normalTexture")?
+            occlusion = info(j, "occlusionTexture")?
+            glow = info(j, "emissiveTexture")?
+            if j.get_view("normalTexture") is .Some(t) { bump = number(t, "scale", 1.0) }
+            if j.get_view("occlusionTexture") is .Some(t) { strength = std.f32.clamp(number(t, "strength", 1.0), 0.0, 1.0) }
+            let e = numbers(j, "emissiveFactor", [0.0, 0.0, 0.0])
+            let power = if extension(j, "KHR_materials_emissive_strength") is .Some(x) { std.f32.max(number(x, "emissiveStrength", 1.0), 0.0) } else { 1.0 }
+            k.emissive = math.Vec3.new(e[0], e[1], e[2]).scale(power)
+            let mode = text(j, "alphaMode")
+            k.alpha = if mode == "MASK" { .Mask } else if mode == "BLEND" { .Blend } else { .Opaque }
+            k.cutoff = number(j, "alphaCutoff", 0.5)
+            k.double_sided = flag(j, "doubleSided")
+            if extension(j, "KHR_materials_clearcoat") is .Some(x) { k.clearcoat = std.f32.clamp(number(x, "clearcoatFactor", 0.0), 0.0, 1.0) }
+            if extension(j, "KHR_materials_transmission") is .Some(x) { k.transmission = std.f32.clamp(number(x, "transmissionFactor", 0.0), 0.0, 1.0) }
+            if extension(j, "KHR_materials_diffuse_transmission") is .Some(x) { k.translucency = std.f32.clamp(number(x, "diffuseTransmissionFactor", 0.0), 0.0, 1.0) }
+            if extension(j, "KHR_materials_ior") is .Some(x) { k.ior = std.f32.clamp(number(x, "ior", 1.5), 1.0, 10.0) }
+            if extension(j, "KHR_materials_sheen") is .Some(x) {
+                let s = numbers(x, "sheenColorFactor", [0.0, 0.0, 0.0])
+                k.sheen = std.f32.clamp(std.f32.max(s[0], std.f32.max(s[1], s[2])), 0.0, 1.0)
+            }
+            unlit = extension(j, "KHR_materials_unlit") is .Some(_)
+            if j.get_view("extensions") is .Some(x) && x is std.json.Value.Object { keys, .. } {
+                for q in 0..keys.len() { if !known(keys[q]) { odd.push(keys[q].clone()) } }
+            }
+        }
+        for q in odd { r.warn("material extension $q is not supported and was ignored") }
+        if art.textures {
+            k.albedo_tex = r.color_texture(mut m, mut art, base)?
+            k.emissive_tex = r.color_texture(mut m, mut art, glow)?
+            k.normal_tex = r.normal_texture(mut m, mut art, normal, bump)?
+            k.orm_tex = r.orm_texture(mut m, mut art, occlusion, strength, rough)?
+        }
+        if unlit {
+            k.emissive = k.albedo
+            k.emissive_tex = k.albedo_tex
+            k.albedo = math.Vec3.ZERO
+            k.metal = 0.0
+            k.rough = 1.0
+        }
+        m.materials.push(k)
+    }
+}
+priv fn info(v: std.json.Value, key: str) -> Option<u64> fails { Error } {
+    let .Some(t) = v.get_view(key) else { return .None }
+    index(t, "index")?
+}
+
+/// Where a material's texture coordinates come from: which set, and `u' = a u + b v + e`, `v' = c u + d v + f`.
+@derive(Copy) priv struct Uv { set: u64 = 0, a: f32 = 1.0, b: f32 = 0.0, c: f32 = 0.0, d: f32 = 1.0, e: f32 = 0.0, f: f32 = 0.0 }
+priv fn uv_of(t: std.json.Value) -> Uv fails { Error } {
+    let u = Uv { set: uint(t, "texCoord", 0)? }
+    if extension(t, "KHR_texture_transform") is .Some(x) {
+        let (o, s) = (numbers(x, "offset", [0.0, 0.0]), numbers(x, "scale", [1.0, 1.0]))
+        let (sin, cos) = number(x, "rotation", 0.0).sin_cos()
+        u = Uv { set: uint(x, "texCoord", u.set)?, a: cos * s[0], b: sin * s[1], c: -sin * s[0], d: cos * s[1], e: o[0], f: o[1] }
+    }
+    u
+}
+fn Reader.uv_source(mut r: Reader, material: Option<u64>) -> Uv fails { Error } {
+    let found: Vec<Uv> = []
+    if material is .Some(i) {
+        let .Some(j) = item(r.root, "materials", i) else { fail Error { message: "material $i does not exist" } }
+        if j.get_view("pbrMetallicRoughness") is .Some(p) {
+            for key in ["baseColorTexture", "metallicRoughnessTexture"] { if p.get_view(key) is .Some(t) { found.push(uv_of(t)?) } }
+        }
+        for key in ["normalTexture", "emissiveTexture", "occlusionTexture"] { if j.get_view(key) is .Some(t) { found.push(uv_of(t)?) } }
+    }
+    if found.len() == 0 { return Uv {} }
+    let u = found[0]
+    for v in found {
+        if v.set != u.set || v.a != u.a || v.b != u.b || v.c != u.c || v.d != u.d || v.e != u.e || v.f != u.f {
+            r.warn("material ${material ?? 0} places its textures differently from each other; all now follow the first one")
+        }
+    }
+    u
+}
+
+/// The `geo.Mesh`es of one glTF mesh: `first`, then `count` in a row.
+@derive(Copy) priv struct Prims { first: u64, count: u64 }
+priv fn attribute(p: std.json.Value, name: str) -> Option<u64> fails { Error } {
+    let .Some(a) = p.get_view("attributes") else { return .None }
+    index(a, name)?
+}
+fn Reader.meshes(mut r: Reader, mut m: geo.Model) -> Vec<Prims> fails { Error } {
+    let out: Vec<Prims> = []
+    let plain: Option<u32> = .None
+    for i in 0..count(r.root, "meshes") {
+        let first = m.meshes.len()
+        let name = if item(r.root, "meshes", i) is .Some(j) { text(j, "name") } else { "" }
+        if name.is_empty() { name = "mesh $i" }
+        let n = if item(r.root, "meshes", i) is .Some(j) { count(j, "primitives") } else { 0 }
+        for k in 0..n {
+            r.charge(256)?
+            if r.primitive(i, k)? is .Some(g) {
+                g.name = name.clone()
+                if g.material == NO_MATERIAL {
+                    if plain is .None {
+                        m.materials.push(geo.Material { albedo: math.Vec3.ONE, rough: 1.0, metal: 1.0 })
+                        plain = .Some((m.materials.len() - 1).to_u32())
+                    }
+                    g.material = plain ?? 0
+                } else if g.material.to_u64() >= m.materials.len() { fail Error { message: "mesh \"$name\" uses material ${g.material}, which does not exist" } }
+                m.meshes.push(g)
+            }
+        }
+        out.push(Prims { first, count: m.meshes.len() - first })
+    }
+    out
+}
+const NO_MATERIAL: u32 = 0xFFFFFFFF
+/// The names and accessors of one primitive, read out of the JSON before decoding starts.
+priv struct Shape { mode: u64, material: Option<u64>, indices: Option<u64>, pos: Option<u64>, nrm: Option<u64>, color: Option<u64>, color_width: u64, joints: Vec<u64>, weights: Vec<u64>, targets: Vec<(Option<u64>, Option<u64>)>, names: Vec<str>, defaults: Vec<f32> }
+priv fn shape(root: std.json.Value, mesh: u64, prim: u64) -> Shape fails { Error } {
+    let .Some(j) = item(root, "meshes", mesh) else { fail Error { message: "mesh $mesh does not exist" } }
+    let .Some(p) = item(j, "primitives", prim) else { fail Error { message: "mesh $mesh has no primitive $prim" } }
+    let s = Shape { mode: uint(p, "mode", 4)?, material: index(p, "material")?, indices: index(p, "indices")?, pos: attribute(p, "POSITION")?, nrm: attribute(p, "NORMAL")?, color: attribute(p, "COLOR_0")?, color_width: 4, joints: [], weights: [], targets: [], names: [], defaults: [] }
+    if s.color is .Some(c) && item(root, "accessors", c) is .Some(a) { s.color_width = type_width(text(a, "type")) }
+    for set in 0..4u64 {
+        if attribute(p, "JOINTS_$set")? is .Some(a) && attribute(p, "WEIGHTS_$set")? is .Some(b) {
+            s.joints.push(a)
+            s.weights.push(b)
+        }
+    }
+    for t in 0..count(p, "targets") {
+        if item(p, "targets", t) is .Some(q) { s.targets.push((index(q, "POSITION")?, index(q, "NORMAL")?)) }
+        s.names.push(if j.get_view("extras") is .Some(x) && item(x, "targetNames", t) is .Some(q) { q.as_str() ?? "" } else { "" })
+        s.defaults.push(if item(j, "weights", t) is .Some(q) { (q.as_f64() ?? 0.0).to_f32() } else { 0.0 })
+    }
+    s
+}
+fn Reader.primitive(mut r: Reader, mesh: u64, prim: u64) -> Option<geo.Mesh> fails { Error } {
+    let s = shape(r.root, mesh, prim)?
+    let .Some(pos) = s.pos else {
+        r.warn("mesh $mesh has a part without positions; it was left out")
+        return .None
+    }
+    if s.mode < 4 {
+        r.warn("mesh $mesh has points or lines; only triangles are read")
+        return .None
+    }
+    if s.mode > 6 { fail Error { message: "mesh $mesh has mode ${s.mode}; it must be 0 to 6" } }
+    let g = geo.Mesh { material: if s.material is .Some(k) { k.to_u32() } else { NO_MATERIAL } }
+    g.pos = r.floats(pos, 3)?
+    let n = g.pos.len() / 3
+    if n > 0xFFFFFFFE { fail Error { message: "mesh $mesh has too many vertices" } }
+    if s.nrm is .Some(a) { g.nrm = r.floats(a, 3)? }
+    let uv = r.uv_source(s.material)?
+    let set: Option<u64> = if item(r.root, "meshes", mesh) is .Some(j) && item(j, "primitives", prim) is .Some(p) { attribute(p, "TEXCOORD_${uv.set}")? } else { .None }
+    if set is .Some(a) {
+        g.uv = r.floats(a, 2)?
+        for i in 0..g.uv.len() / 2 {
+            let (u, v) = (g.uv[i * 2], g.uv[i * 2 + 1])
+            g.uv[i * 2] = uv.a * u + uv.b * v + uv.e
+            g.uv[i * 2 + 1] = uv.c * u + uv.d * v + uv.f
+        }
+    }
+    if s.color is .Some(a) {
+        let c = r.floats(a, s.color_width)?
+        if s.color_width == 4 { g.color = c } else if s.color_width == 3 {
+            r.charge(c.len() / 3 * 16)?
+            g.color = Vec.filled(c.len() / 3 * 4, 1.0f32)
+            for i in 0..c.len() / 3 { for k in 0..3u64 { g.color[i * 4 + k] = c[i * 3 + k] } }
+        }
+    }
+    r.influences(mut g, s, n)?
+    for t in 0..s.targets.len() {
+        let q = geo.Morph { name: s.names[t].clone(), pos: [], weight: if s.defaults[t].is_finite() { s.defaults[t] } else { 0.0 } }
+        if s.targets[t].0 is .Some(a) { q.pos = r.floats(a, 3)? } else {
+            r.charge(n * 12)?
+            q.pos = Vec.filled(n * 3, 0.0f32)
+        }
+        if s.targets[t].1 is .Some(a) { q.nrm = r.floats(a, 3)? }
+        for f in mut q.pos { if !f.is_finite() { f = 0.0 } }
+        for f in mut q.nrm { if !f.is_finite() { f = 0.0 } }
+        if q.pos.len() != n * 3 || (q.nrm.len() != 0 && q.nrm.len() != n * 3) { fail Error { message: "morph target $t of mesh $mesh must have as many vertices as the mesh" } }
+        g.morphs.push(q)
+    }
+    if (g.nrm.len() != 0 && g.nrm.len() != n * 3) || (g.uv.len() != 0 && g.uv.len() != n * 2) || (g.color.len() != 0 && g.color.len() != n * 4) || (g.joints.len() != 0 && g.joints.len() != n * 4) {
+        fail Error { message: "the attributes of mesh $mesh differ in length; every attribute needs one entry per vertex" }
+    }
+    for f in mut g.uv { if !f.is_finite() { f = 0.0 } }
+    for f in mut g.color { if !f.is_finite() { f = 1.0 } }
+    let raw: Vec<u32> = []
+    if s.indices is .Some(a) { raw = r.uints(a, 1)? } else {
+        r.charge(n * 4)?
+        raw = Vec.filled(n, 0u32)
+        for i in 0..n { raw[i] = i.to_u32() }
+    }
+    for i in raw { if i.to_u64() >= n { fail Error { message: "mesh $mesh has an index past its $n vertices" } } }
+    r.charge(raw.len() * 12)?
+    g.idx = triangles(move raw, s.mode)
+    if g.idx.len() == 0 { return .None }
+    if g.nrm.len() == 0 {
+        r.charge(g.idx.len() * (64 + 12 * g.morphs.len()))?
+        g = faceted(g)
+    }
+    for f in mut g.nrm { if !f.is_finite() { f = 0.0 } }
+    .Some(g)
+}
+/// Keeps the four strongest bones of each vertex, their weights summing to one.
+fn Reader.influences(mut r: Reader, mut g: geo.Mesh, s: Shape, n: u64) fails { Error } {
+    if s.joints.len() == 0 { return }
+    let js: Vec<Vec<u32>> = []
+    let ws: Vec<Vec<f32>> = []
+    for k in 0..s.joints.len() {
+        js.push(r.uints(s.joints[k], 4)?)
+        ws.push(r.floats(s.weights[k], 4)?)
+        if js[k].len() != n * 4 || ws[k].len() != n * 4 { fail Error { message: "JOINTS_$k and WEIGHTS_$k need one entry per vertex" } }
+    }
+    if s.joints.len() == 1 {
+        g.joints = js[0].clone()
+        g.weights = ws[0].clone()
+        tidy_weights(mut g.joints, mut g.weights)
+        return
+    }
+    r.charge(n * 32)?
+    g.joints = Vec.filled(n * 4, 0u32)
+    g.weights = Vec.filled(n * 4, 0.0f32)
+    for v in 0..n {
+        let sum: f32 = 0.0
+        for slot in 0..4u64 {
+            // The next strongest that is not taken yet: at most 16 candidates, so a plain search is quickest.
+            let (best, bk, bc): (f32, u64, u64) = (0.0, 0, 0)
+            for k in 0..ws.len() { for c in 0..4u64 {
+                let w = ws[k][v * 4 + c]
+                if w > best && w.is_finite() {
+                    best = w
+                    bk = k
+                    bc = c
+                }
+            } }
+            if best <= 0.0 { break }
+            g.joints[v * 4 + slot] = js[bk][v * 4 + bc]
+            g.weights[v * 4 + slot] = best
+            ws[bk][v * 4 + bc] = 0.0
+            sum += best
+        }
+        if sum > 0.0 && sum.is_finite() { for c in 0..4u64 { g.weights[v * 4 + c] /= sum } } else { g.weights[v * 4] = 1.0 }
+    }
+}
+/// Triangles, strips and fans as plain triangles.
+priv fn triangles(move raw: Vec<u32>, mode: u64) -> Vec<u32> {
+    if mode == 4 {
+        raw.truncate(raw.len() / 3 * 3)
+        return raw
+    }
+    let out: Vec<u32> = []
+    if raw.len() < 3 { return out }
+    for i in 0..raw.len() - 2 {
+        let (a, b, c) = if mode == 6 { (raw[0], raw[i + 1], raw[i + 2]) } else if i % 2 == 0 { (raw[i], raw[i + 1], raw[i + 2]) } else { (raw[i + 1], raw[i], raw[i + 2]) }
+        if a == b || b == c || a == c { continue }
+        for k in [a, b, c] { out.push(k) }
+    }
+    out
+}
+/// Gives every triangle its own three vertices and a flat normal, as the specification asks when normals are missing.
+priv fn faceted(g: geo.Mesh) -> geo.Mesh {
+    let out = geo.Mesh { name: g.name.clone(), material: g.material }
+    out.pos = pick(g.pos, g.idx, 3)
+    out.uv = pick(g.uv, g.idx, 2)
+    out.color = pick(g.color, g.idx, 4)
+    out.weights = pick(g.weights, g.idx, 4)
+    if g.joints.len() > 0 { for i in g.idx { for c in 0..4u64 { out.joints.push(g.joints[i.to_u64() * 4 + c]) } } }
+    for m in g.morphs { out.morphs.push(geo.Morph { name: m.name.clone(), pos: pick(m.pos, g.idx, 3), nrm: pick(m.nrm, g.idx, 3), weight: m.weight }) }
+    out.nrm = Vec.filled(g.idx.len() * 3, 0.0f32)
+    out.idx = Vec.filled(g.idx.len(), 0u32)
+    for i in 0..g.idx.len() { out.idx[i] = i.to_u32() }
+    for t in 0..g.idx.len() / 3 {
+        let a = out.at(t * 3)
+        let n = out.at(t * 3 + 1).sub(a).cross(out.at(t * 3 + 2).sub(a)).normalize_or_zero()
+        for v in 0..3u64 {
+            out.nrm[(t * 3 + v) * 3] = n.x
+            out.nrm[(t * 3 + v) * 3 + 1] = n.y
+            out.nrm[(t * 3 + v) * 3 + 2] = n.z
+        }
+    }
+    out
+}
+priv fn pick(v: [f32], idx: [u32], width: u64) -> Vec<f32> {
+    if v.len() == 0 { return [] }
+    let out: Vec<f32> = Vec.filled(idx.len() * width, 0.0f32)
+    for i in 0..idx.len() { for c in 0..width { out[i * width + c] = v[idx[i].to_u64() * width + c] } }
+    out
+}
