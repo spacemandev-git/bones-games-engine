@@ -1,34 +1,52 @@
 namespace vfx_demo
 
-/// The live scene: one effect after another, or many at once.
+/// The live scene: a set piece of many effects first, then every preset by itself.
 pub struct Game {
     app: app.App
     studio: vfx.Studio
     names: Vec<str>
     at: u64 = 0
     left: f32 = 0.0
-    playing: vfx.Playing = vfx.Playing {}
     carry: f32 = 0.0
     env: gfx.Environment
-    effect: vfx.Effect
     camera: gfx.Camera = gfx.Camera {}
-    cpu: f64 = 0.0
+    /// Best times seen, in milliseconds: other programs share the GPU, so the fastest frame is the honest one.
+    best: Vec<f32> = []
+    seen: f32 = 0.0
 }
+const SLOTS: [(str, u32); 5] = [("sim", 8), ("light", 9), ("sort", 10), ("opaque", 1), ("late", 2)]
 fn open_game(a: app.App) -> Game needs { rhi.Host, rhi.Plat } {
-    let names: Vec<str> = if app.env("VFX") is .Some(v) { v.split(",") } else { vfx.preset_names() }
-    let g = Game { studio: vfx.Studio.new(a.w, a.h), names, env: vfx.stage_env("dusk"), effect: vfx.Effect {}, app: a.clone() }
-    g.start()
+    let names: Vec<str> = ["showcase"]
+    if app.env("VFX") is .Some(v) { names = v.split(",") } else { for n in vfx.preset_names() { names.push(n.clone()) } }
+    let many = (std.num.parse_f64(app.env("VFX_STRESS") ?? "0") catch { std.Malformed { .. } => 0.0 }).to_u32()
+    if many > 0 { names = ["stress"] }
+    let g = Game { studio: vfx.Studio.new(a.w, a.h, vfx.VfxDesc { particles: std.num.max(many + many / 8, 262144) }), names, env: vfx.stage_env("dusk"), app: a.clone(), best: [1000.0 for _i in 0..6u32] }
+    g.start(many)
     g
 }
-fn Game.start(mut g: Game) needs { rhi.Plat } {
-    g.effect = load(g.names[g.at])
+/// Plays the effect `names[at]`: several placed together for `showcase`, `many` particles at once for `stress`.
+fn Game.start(mut g: Game, many: u32) needs { rhi.Plat } {
     g.studio.fx.forget()
-    g.env = vfx.stage_env(g.effect.stage)
-    let k = g.studio.fx.define(g.effect)
-    g.playing = g.studio.fx.play(k, vfx.stage_place(g.effect))
-    g.left = if g.effect.show > 0.0 { g.effect.show } else { 4.0 }
-    let far = if g.effect.view > 0.0 { g.effect.view } else { 6.0 }
-    g.camera = vfx.aimed(far, if g.effect.view > 0.0 { g.effect.view_height } else { 1.3 })
+    let name = g.names[g.at].clone()
+    if name == "showcase" {
+        g.env = vfx.stage_env("night")
+        for q in [("smoke_column", -9.0f32, 0.0f32, -15.0f32), ("fireworks", 7.0, 0.0, -17.0), ("portal", 0.3, 1.5, -2.6), ("campfire", -2.5, 0.0, 0.4), ("healing_aura", 2.7, 0.0, 0.2), ("fireflies", 0.0, 0.0, 1.4)] {
+            let e = vfx.preset(q.0) ?? vfx.Effect {}
+            if q.0 == "fireworks" { for l in mut e.layers { if l.from.is_empty() { l.every = 3.2 } } }
+            e.looping = true
+            let k = g.studio.fx.define(e)
+            let _ = g.studio.fx.play(k, vfx.Place { dir: vfx.stage_place(e).dir, pos: math.Vec3.new(q.1, q.2, q.3), seed: 5 })
+        }
+        g.left = 12.0
+        g.camera = vfx.aimed(6.6, 1.35)
+        return
+    }
+    let e = if name == "stress" { vfx.parse("effect stress\nloop yes\nstage dusk\nview 11 2.6\nshow 60\nlayer swarm sprites\n rate ${many / 4}\n life 4\n shape sphere 3 1.4 3\n look spark\n facing motion\n offset 0 2.4 0\n noise 2.4 1.6\n vortex 0.6\n drag 0.6\n size 0.006\n stretch 0.03\n cover 0\n glow 0:#60c0ff*3 1:#ff40a0*2\n").effect } else { load(name) }
+    g.env = vfx.stage_env(e.stage)
+    let k = g.studio.fx.define(e)
+    let _ = g.studio.fx.play(k, vfx.stage_place(e))
+    g.left = if e.show > 0.0 { e.show } else { 4.0 }
+    g.camera = if e.view > 0.0 { vfx.aimed(e.view, e.view_height) } else { vfx.aimed(6.0, 1.3) }
 }
 fn step(mut g: Game) needs { rhi.Host, rhi.Plat } {
     if !g.app.begin() { return }
@@ -36,19 +54,26 @@ fn step(mut g: Game) needs { rhi.Host, rhi.Plat } {
     let n = g.names.len()
     if g.app.input.hit(app.KEY_RIGHT) || (g.left < 0.0 && !g.app.headless) {
         g.at = (g.at + 1) % n
-        g.start()
+        g.start(0)
     } else if g.app.input.hit(app.KEY_LEFT) {
         g.at = (g.at + n - 1) % n
-        g.start()
-    } else if g.app.input.hit(app.KEY_SPACE) { g.start() }
+        g.start(0)
+    } else if g.app.input.hit(app.KEY_SPACE) { g.start(0) }
     g.carry += g.app.dt * 60.0
+    // The stress swarm needs its first four seconds to fill up.
+    g.seen += g.app.dt
+    if g.names[g.at] == "stress" && g.seen < 4.2 { g.best = [1000.0 for _i in 0..6u32] }
     let start = std.perf.now_ns()
     while g.carry > 0.999 {
         let _ = g.studio.fx.tick()
         g.carry -= 1.0
     }
     g.studio.render(g.env, g.camera, g.app.w, g.app.h, true)
-    g.cpu = g.cpu * 0.9 + (std.perf.now_ns() - start).to_f64() * 0.0000001
+    g.best[5] = std.f32.min(g.best[5], ((std.perf.now_ns() - start).to_f64() / 1000000.0).to_f32())
+    for i in 0..SLOTS.len() {
+        let t = rhi.timing(SLOTS[i].1)
+        if t > 0.0 { g.best[i] = std.f32.min(g.best[i], t) }
+    }
     g.app.end()
 }
 pub fn main() -> u8 {
@@ -60,7 +85,7 @@ pub fn main() -> u8 {
         if !sheets {
             let g = open_game(a)
             while !g.app.quit { step(mut g) }
-            app.log("gpu ms: sim ${rhi.timing(8)} light ${rhi.timing(9)} sort ${rhi.timing(10)} opaque ${rhi.timing(1)} late ${rhi.timing(2)}, cpu ms ${g.cpu}, slots ${g.studio.fx.load()}")
+            app.log("best ms: ${std.text.join(["${SLOTS[i].0} ${g.best[i]}" for i in 0..SLOTS.len()], ", ")}, cpu ${g.best[5]}; ${g.studio.fx.load()} particle slots")
             return 0
         }
         run_tool(a, app.env("VFX_DO") ?? "help")
