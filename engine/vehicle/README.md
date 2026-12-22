@@ -42,7 +42,7 @@ Measured on asphalt; tests hold them inside bands of published figures for such 
 Speedboat 81 km/h planing; keelboat 5.8 knots across an 8 m/s wind and 5.0 at 45 degrees to it; trainer off the ground in 290 m, 223 km/h; tank 64 km/h.
 
 CPU per tick (M4, one core, over `geo.Heights`): car 5-9 us, kart 2, tank 19, hovercraft 3, boat 4-9, aeroplane 6-7, helicopter or drone under 1.
-The demo at 1920x1080 on an M4, quickest frames while two dozen other programs shared the machine: opaque pass 3.7 ms (550 trees and rocks, terrain, six cars),
+The demo at 1920x1080 on an M4, quickest frames while two dozen other programs shared the machine: opaque pass 3.7 ms (woods, terrain, six cars),
 late pass (lake, marks, dust, dial) between 0.1 and 2.8 ms, post 0.1 ms; the engine does not time shadows. CPU per frame: simulation of six cars with
 their collisions 0.17 ms, preparing the drawing 1.1 ms.
 
