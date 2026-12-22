@@ -1,0 +1,138 @@
+namespace phys_bench
+
+/// An obstacle course along +X, with everything a character can stand on, push, ride or bump into.
+pub struct Course {
+    /// Feet of the start, and where to put a character that fell.
+    pub start: math.Vec3
+    pub end: math.Vec3
+    ferry: u32
+    lift: u32
+    rotor: u32
+    /// Bodies by looks: stone, planks, crates, machines.
+    pub stone: Vec<u32> = []
+    pub wood: Vec<u32> = []
+    pub crates: Vec<u32> = []
+    pub machines: Vec<u32> = []
+    pub ice: u32 = 0
+}
+/// A block whose top is at `top`, from x0 to x1.
+fn slab(mut w: phys.World, x0: f32, x1: f32, top: f32, wide: f32) -> u32 {
+    let s = w.box(v(x1 - x0, top, wide))
+    w.add(phys.BodyDesc { shape: s, kind: .Static, pos: v((x0 + x1) * 0.5, top * 0.5, 0.0), ground: geo.ROCK })
+}
+pub fn course(mut w: phys.World) -> Course {
+    let c = Course { start: v(0.0, 1.0, 0.0), end: v(63.5, 6.0, 0.0), ferry: 0, lift: 0, rotor: 0 }
+    c.stone.push(slab(mut w, -4.0, 4.0, 1.0, 5.0))
+    for i in 0..8u32 { c.stone.push(slab(mut w, 4.0 + i.to_f32() * 0.4, 4.4 + i.to_f32() * 0.4, 1.25 + i.to_f32() * 0.25, 4.0)) }
+    c.stone.push(slab(mut w, 7.2, 12.0, 3.0, 5.0))
+    // Crates in the way.
+    let crate = w.box(v(0.7, 0.7, 0.7))
+    for i in 0..5u32 { c.crates.push(w.add(phys.BodyDesc { shape: crate, pos: v(9.6, 3.35, (i.to_f32() - 2.0) * 0.8), mass: 25.0, friction: 0.4, ground: geo.WOOD })) }
+    for i in 0..4u32 { c.crates.push(w.add(phys.BodyDesc { shape: crate, pos: v(9.6, 4.05, (i.to_f32() - 1.5) * 0.8), mass: 25.0, friction: 0.4, ground: geo.WOOD })) }
+    // A slippery ramp down.
+    let run: f32 = 4.0
+    let drop: f32 = 1.2
+    let tilt = -(drop / run).atan()
+    let ramp = w.box(v((run * run + drop * drop).sqrt(), 0.3, 4.0))
+    c.ice = w.add(phys.BodyDesc { shape: ramp, kind: .Static, pos: v(14.0 + 0.15 * tilt.sin(), 2.4 - 0.15 * tilt.cos(), 0.0), rot: math.Quat.from_rotation_z(tilt), friction: 0.04, ground: geo.ICE })
+    c.stone.push(slab(mut w, 16.0, 19.0, 1.8, 5.0))
+    // A ferry across a gap.
+    let deck = w.box(v(2.6, 0.3, 2.6))
+    c.ferry = w.add(phys.BodyDesc { shape: deck, kind: .Kinematic, pos: v(20.4, 1.65, 0.0), ground: geo.METAL })
+    c.stone.push(slab(mut w, 27.0, 34.0, 1.8, 5.0))
+    // A beam to crouch under.
+    let beam = w.box(v(2.0, 1.2, 5.0))
+    c.stone.push(w.add(phys.BodyDesc { shape: beam, kind: .Static, pos: v(30.0, 1.8 + 1.3 + 0.6, 0.0), ground: geo.ROCK }))
+    // Planks on hinges.
+    let plank = w.box(v(0.92, 0.1, 2.4))
+    let last = c.stone[c.stone.len() - 2]
+    c.stone.push(slab(mut w, 42.0, 52.0, 1.8, 6.0))
+    for i in 0..9u32 {
+        let x = 34.0 + i.to_f32()
+        let b = if i < 8 { w.add(phys.BodyDesc { shape: plank, pos: v(x + 0.5, 1.72, 0.0), density: 700.0, damping: 0.4, ground: geo.WOOD }) } else { c.stone[c.stone.len() - 1] }
+        if i < 8 { c.wood.push(b) }
+        let _ = w.hinge(last, b, v(x, 1.72, 0.0), v(0.0, 0.0, 1.0), 1.0, -1.0)
+        last = b
+    }
+    // A turning arm to jump over.
+    let hub = w.cylinder(0.4, 1.0)
+    let arm = w.box(v(2.4, 0.24, 0.24))
+    let rotor = w.compound([phys.Part { shape: hub, pos: v(0.0, 0.3, 0.0) }, phys.Part { shape: arm, pos: v(1.4, 0.0, 0.0) }, phys.Part { shape: arm, pos: v(-1.4, 0.0, 0.0) }])
+    c.rotor = w.add(phys.BodyDesc { shape: rotor, kind: .Kinematic, pos: v(47.0, 2.0, 0.0), ground: geo.METAL })
+    // A jump up, and a lift.
+    c.stone.push(slab(mut w, 53.6, 58.0, 2.3, 5.0))
+    c.lift = w.add(phys.BodyDesc { shape: deck, kind: .Kinematic, pos: v(59.4, 2.15, 0.0), ground: geo.METAL })
+    c.stone.push(slab(mut w, 60.8, 66.0, 6.0, 5.0))
+    c.machines = [c.ferry, c.lift, c.rotor]
+    c
+}
+/// 0 to 1 and back in `period` seconds, with a rest at both ends.
+fn shuttle(t: f32, period: f32) -> f32 {
+    let p = t / period - (t / period).floor()
+    let x = (if p < 0.5 { p * 4.0 - 0.5 } else { 3.5 - p * 4.0 }).clamp(0.0, 1.0)
+    x * x * (3.0 - 2.0 * x)
+}
+/// Moves the machines. Call before the character's step.
+pub fn Course.act(c: Course, mut w: phys.World) {
+    let t = (w.tick + 1).to_f32() / 60.0
+    w.move_to(c.ferry, v(20.4 + 5.2 * shuttle(t, 9.0), 1.65, 0.0), math.Quat.IDENTITY)
+    w.move_to(c.lift, v(59.4, 2.15 + 3.7 * shuttle(t, 8.0), 0.0), math.Quat.IDENTITY)
+    w.move_to(c.rotor, v(47.0, 2.0, 0.0), math.Quat.from_rotation_y(t * 1.1))
+}
+
+/// Walks the course by itself, for tests and for a demo nobody plays.
+@derive(Copy) pub struct Pilot { at: u32 = 0, idle: f32 = 0.0 }
+/// Where to go next, how to get there, and what to wait for.
+@derive(Copy) struct Leg { x: f32, z: f32 = 0.0, crouch: bool = false, jump: bool = false, ride: u32 = 0 }
+pub fn Pilot.think(mut p: Pilot, c: Course, w: phys.World, who: phys.Character) -> phys.Walk {
+    let legs = [
+        Leg { x: 8.4 }, Leg { x: 18.2 }, Leg { x: 20.4, ride: c.ferry }, Leg { x: 28.4 }, Leg { x: 32.0, crouch: true }, Leg { x: 43.0 }
+        Leg { x: 44.0, z: 2.4 }, Leg { x: 50.0, z: 2.4 }, Leg { x: 51.6 }, Leg { x: 55.0, jump: true }, Leg { x: 57.2 }, Leg { x: 59.4, ride: c.lift }, Leg { x: 63.5 }
+    ]
+    if p.at.to_u64() >= legs.len() { return phys.Walk {} }
+    let l = legs[p.at.to_u64()]
+    let to = v(l.x, 0.0, l.z)
+    if l.ride != 0 {
+        // Aboard while it is near; then stand until it has arrived at the far side.
+        let d = w.position(l.ride)
+        let aboard = who.grounded && who.ground == l.ride
+        let near = if l.ride == c.ferry { d.x < 20.45 } else { d.y < 2.2 }
+        let far = if l.ride == c.ferry { d.x > 25.5 } else { d.y > 5.8 }
+        if aboard && far { p.at += 1 }
+        if !aboard && !near { return phys.Walk {} }
+        to = v(d.x, 0.0, d.z)
+    }
+    let go = v(to.x - who.pos.x, 0.0, to.z - who.pos.z)
+    let far = go.length()
+    if far < 0.25 {
+        if l.ride == 0 { p.at += 1 }
+        return phys.Walk {}
+    }
+    p.idle = if who.vel.length_sq() < 0.04 { p.idle + phys.TICK } else { 0.0 }
+    let hop = (l.jump && who.pos.x > 51.65) || (p.idle > 0.4 && l.ride == 0)
+    if hop { p.idle = 0.0 }
+    phys.Walk { go: go.scale(fmin(4.2, far * 6.0) / far), crouch: l.crouch, jump: hop }
+}
+fn fmin(a: f32, b: f32) -> f32 { if a < b { a } else { b } }
+
+test "the pilot walks the whole course" {
+    let w = phys.World.new()
+    floor(mut w, 200.0)
+    let c = course(mut w)
+    let who = w.character(phys.CharacterDesc { pos: c.start })
+    let p = Pilot {}
+    let done: u32 = 0
+    provide { std.tasks.PoolTasks } {
+        for t in 0..4800u32 {
+            c.act(mut w)
+            let k = p.think(c, w, who)
+            who.step(mut w, k)
+            w.step()
+            if who.pos.sub(c.end).length() < 0.4 {
+                done = t
+                break
+            }
+        }
+    }
+    assert done > 0
+}
