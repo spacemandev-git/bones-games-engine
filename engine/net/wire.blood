@@ -1,0 +1,135 @@
+namespace net
+
+/// Rooms on the local network use the first free of these UDP ports, and look for others on all of them.
+pub const LAN_PORT: u32 = 47800
+const LAN_PORTS: u32 = 16
+
+/// Carries a `Room`'s packets: UDP on this machine or the local network, or a WebSocket to a relay.
+///
+///   wire.pump(mut room, now)                  // first in the frame
+///   room.step(mut game, dt, input)
+///   wire.flush(mut room, now)                 // last
+pub struct Wire {
+    handle: i32
+    /// Relay address; empty for UDP.
+    pub url: str = ""
+    hello: Vec<u8> = []
+    greeted: bool = false
+    retry_at: u64 = 0
+    port: u32 = 0
+    nearby: Vec<u32> = []
+    /// Accept UDP from outside this machine and private networks. Off unless you decide otherwise.
+    pub anywhere: bool = false
+    /// Acts out a worse connection: everything we send goes through it.
+    pub sea: SimNet
+    buffer: Vec<u8>
+    /// Bytes given to and taken from the network, as payload; UDP and IP add 28 per packet.
+    pub bytes_out: u64 = 0
+    pub bytes_in: u64 = 0
+    pub packets_out: u64 = 0
+}
+fn Wire.base(handle: i32) -> Wire needs { rhi.Net } { Wire { handle, sea: SimNet.new(Weather {}, entropy()), buffer: Vec.filled(65536, 0u8) } }
+/// Unpredictable, for room codes, seeds and `Room`s.
+pub fn entropy() -> u64 needs { rhi.Net } {
+    let b: Vec<u8> = Vec.filled(8, 0u8)
+    rhi.Net.random(mut b)
+    std.bytes.load_u64_le(b, 0)
+}
+/// This machine only: for trying a game against yourself. `None` in browsers.
+pub fn Wire.here() -> Option<Wire> needs { rhi.Net } { Wire.udp(0) }
+/// The local network. `None` in browsers, which must use a relay.
+pub fn Wire.lan() -> Option<Wire> needs { rhi.Net } { Wire.udp(1) }
+fn Wire.udp(lan: u32) -> Option<Wire> needs { rhi.Net } {
+    for i in 0..LAN_PORTS {
+        let h = rhi.Net.udp(LAN_PORT + i, lan)
+        if h < 1 { continue }
+        let w = Wire.base(h)
+        w.port = LAN_PORT + i
+        if lan == 1 {
+            let near: Vec<u32> = Vec.filled(16, 0u32)
+            let n = rhi.Net.nearby(mut near)
+            w.nearby = near.slice(0, n.to_u64())
+        }
+        return .Some(w)
+    }
+    .None
+}
+/// A relay, such as `ws://192.168.1.5:47790`. Opt in: it sees who talks to whom, and names and chat in the clear.
+pub fn Wire.relay(url: str, key: RoomKey) -> Wire needs { rhi.Net } {
+    let w = Wire.base(rhi.Net.ws(url))
+    w.url = url.clone()
+    let b = std.bytes.Bytes.new()
+    b.push_str("BNR1")
+    b.push_u64_le(key.tag)
+    w.hello = std.bytes.Bytes.into_vec(move b)
+    w
+}
+/// Whether packets can move: a relay takes a moment to answer, and is called again when it breaks off.
+pub fn Wire.ready(w: Wire) -> bool needs { rhi.Net } { w.handle > 0 && rhi.Net.state(w.handle) == 1 }
+
+fn private(ip: u32) -> bool {
+    let a = ip >> 24
+    a == 127 || a == 10 || ip >> 20 == 0xac1 || ip >> 16 == 0xc0a8 || ip >> 16 == 0xa9fe
+}
+/// Brings in what arrived and updates the room.
+pub fn Wire.pump(mut w: Wire, mut room: Room, now: u64) needs { rhi.Net } {
+    if !w.url.is_empty() { w.keep_open(now) }
+    let from: Vec<u32> = [0, 0]
+    // Bounded, so a flood cannot hold up the frame.
+    for _ in 0..512u32 {
+        let n = rhi.Net.recv(w.handle, mut from, mut w.buffer)
+        if n < 0 { break }
+        let size = n.to_u64()
+        w.bytes_in += size
+        if w.url.is_empty() {
+            if !w.anywhere && !private(from[0]) { continue }
+            room.receive(now, (from[0].to_u64() << 16) | from[1].to_u64(), w.buffer[0..size])
+        } else if size > 4 {
+            let id = std.bytes.load_u32_le(w.buffer, 0)
+            if id != 0 { room.receive(now, id.to_u64(), w.buffer[4..size]) }
+        }
+    }
+    room.update(now)
+}
+fn Wire.keep_open(mut w: Wire, now: u64) needs { rhi.Net } {
+    let s = if w.handle > 0 { rhi.Net.state(w.handle) } else { 2 }
+    if s == 1 && !w.greeted {
+        w.greeted = rhi.Net.send(w.handle, 0, 0, w.hello) == 0
+    } else if s == 2 && now >= w.retry_at {
+        if w.retry_at > 0 {
+            if w.handle > 0 { rhi.Net.close(w.handle) }
+            w.handle = rhi.Net.ws(w.url)
+            w.greeted = false
+        }
+        w.retry_at = now + 2000
+    }
+}
+/// Sends what the room has to say.
+pub fn Wire.flush(mut w: Wire, mut room: Room, now: u64) needs { rhi.Net } {
+    room.flush(now)
+    let calm = w.sea.weather.latency == 0 && w.sea.weather.jitter == 0 && w.sea.weather.loss == 0.0 && w.sea.weather.repeat == 0.0
+    for p in std.mem.take(mut room.out) { if calm { w.send(p.to, p.data) } else { w.sea.send(now, 0, p.to, p.data) } }
+    while w.sea.arrive(now) is .Some(p) { w.send(p.to, p.data) }
+}
+fn Wire.send(mut w: Wire, to: u64, data: [u8]) needs { rhi.Net } {
+    if w.url.is_empty() && to == 0 {
+        for i in 0..LAN_PORTS {
+            if LAN_PORT + i != w.port { w.raw(0x7f000001, LAN_PORT + i, data) }
+            for ip in w.nearby.clone() { w.raw(ip, LAN_PORT + i, data) }
+        }
+    } else if w.url.is_empty() {
+        w.raw((to >> 16).to_u32(), (to & 0xffff).to_u32(), data)
+    } else if w.greeted {
+        let b = std.bytes.Bytes.with_capacity(data.len() + 4)
+        b.push_u32_le((to & 0xffffffff).to_u32())
+        b.push_bytes(data)
+        w.raw(0, 0, b)
+    }
+}
+fn Wire.raw(mut w: Wire, ip: u32, port: u32, data: [u8]) needs { rhi.Net } {
+    if rhi.Net.send(w.handle, ip, port, data) == 0 {
+        w.bytes_out += data.len()
+        w.packets_out += 1
+    }
+}
+pub fn Wire.close(move w: Wire) needs { rhi.Net } { rhi.Net.close(w.handle) }

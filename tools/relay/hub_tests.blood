@@ -1,0 +1,53 @@
+namespace relay
+
+fn masked(op: u8, data: [u8]) -> Vec<u8> {
+    let v: Vec<u8> = [0x80 | op, 0x80 | data.len().to_u8(), 1, 2, 3, 4]
+    for k in 0..data.len() { v.push(data[k] ^ ((k & 3) + 1).to_u8()) }
+    v
+}
+fn Hub.join_for_test(mut h: Hub, tag: u8) -> u64 {
+    let i = h.enter(0) ?? 0
+    // The example of RFC 6455.
+    h.clients[i].rx.push_str("GET /x HTTP/1.1\r\nHost: a\r\nSec-WebSocket-KEY: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n")
+    h.feed(i, 1)
+    assert (h.clients[i].tx.to_str() ?? "") == "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\n\r\n"
+    h.clients[i].tx.clear()
+    let hello: Vec<u8> = [66, 78, 82, 49, tag, 0, 0, 0, 0, 0, 0, 0]
+    h.clients[i].rx.push_bytes(masked(2, hello))
+    h.feed(i, 2)
+    assert h.clients[i].stage == .In && h.clients[i].tx.byte(6).to_u32() == h.clients[i].id & 255
+    h.clients[i].tx.clear()
+    i
+}
+test "packets reach their room and nobody else" {
+    let h = Hub.new()
+    let a = h.join_for_test(1)
+    let b = h.join_for_test(1)
+    let c = h.join_for_test(1)
+    let d = h.join_for_test(2)
+    let all: Vec<u8> = [0, 0, 0, 0, 42]
+    h.clients[a].rx.push_bytes(masked(2, all))
+    let one: Vec<u8> = [2, 0, 0, 0, 43]
+    let two = masked(2, one)
+    h.clients[a].rx.push_bytes(two[0..5])
+    h.feed(a, 3)
+    h.clients[a].rx.push_bytes(two[5..])
+    h.feed(a, 3)
+    assert h.clients[b].tx.view_of() == [0x82u8, 5, 1, 0, 0, 0, 42, 0x82, 5, 1, 0, 0, 0, 43]
+    assert h.clients[c].tx.len() == 7 && h.clients[d].tx.is_empty() && h.clients[a].tx.is_empty()
+}
+test "garbage closes the connection and nothing else" (seed: u64) {
+    let h = Hub.new()
+    let x: u64 = seed + 1
+    for n in 0..60u64 {
+        let i = if n % 2 == 0 { h.join_for_test(1) } else { h.enter(0) ?? 0 }
+        for _ in 0..200u32 {
+            x = std.hash.mix64(x + 1)
+            h.clients[i].rx.push_byte((x & 255).to_u8())
+        }
+        h.feed(i, 5)
+        assert h.clients[i].tx.len() < 4000
+        h.remove(i)
+    }
+    assert h.enter(9) is .Some(0)
+}

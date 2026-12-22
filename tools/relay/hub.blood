@@ -1,0 +1,163 @@
+namespace relay
+
+const MAX_CLIENTS: u64 = 512
+const MAX_ROOM: u64 = 16
+/// Largest message passed on: a `net` packet and its address.
+const MAX_FRAME: u64 = 1300
+/// Unsent bytes a slow receiver may pile up; later packets to them are dropped, which `net` repairs.
+const MAX_QUEUE: u64 = 262144
+/// Bytes per second one client may send.
+const RATE: u64 = 1048576
+const IDLE_MS: u64 = 30000
+
+@derive(Copy, Eq) enum Stage { Free, Greeting, Hello, In, Closing }
+struct Client {
+    stage: Stage = .Free
+    rx: std.bytes.Bytes
+    tx: std.bytes.Bytes
+    room: u64 = 0
+    id: u32 = 0
+    heard: u64 = 0
+    budget: u64 = RATE
+    refilled: u64 = 0
+}
+/// Rooms and their members, without sockets: give it bytes that came in with `feed`, send what is in `tx`.
+///
+/// Inside WebSocket binary messages: a client first sends "BNR1" and the 8-byte room tag, and is answered 0 and its
+/// number. Then every message is a 4-byte number and a packet: the receiver's going in (0: everyone else in the room),
+/// the sender's coming out. The relay never learns the room code and cannot make packets that `net` accepts.
+struct Hub { clients: Vec<Client>, next: u32 = 1, passed: u64 = 0, dropped: u64 = 0 }
+fn Hub.new() -> Hub { Hub { clients: Vec.from_fn(MAX_CLIENTS) { _ => Client { rx: std.bytes.Bytes.new(), tx: std.bytes.Bytes.new() } } } }
+/// A place for a new connection, or none when full.
+fn Hub.enter(mut h: Hub, now: u64) -> Option<u64> {
+    for i in 0..MAX_CLIENTS { if h.clients[i].stage == .Free {
+        h.clients[i] = Client { stage: .Greeting, rx: std.bytes.Bytes.new(), tx: std.bytes.Bytes.new(), heard: now, refilled: now }
+        return .Some(i)
+    } }
+    .None
+}
+fn Hub.remove(mut h: Hub, i: u64) { h.clients[i] = Client { rx: std.bytes.Bytes.new(), tx: std.bytes.Bytes.new() } }
+fn Hub.idle(h: Hub, i: u64, now: u64) -> bool { h.clients[i].stage != .Free && now > h.clients[i].heard + IDLE_MS }
+
+/// Handles everything complete in the client's `rx`.
+fn Hub.feed(mut h: Hub, i: u64, now: u64) {
+    h.clients[i].heard = now
+    if h.clients[i].stage == .Greeting { h.greet(i) }
+    let at: u64 = 0
+    while h.clients[i].stage == .Hello || h.clients[i].stage == .In {
+        let n = h.clients[i].rx.len() - at
+        if n < 6 { break }
+        let b0 = h.clients[i].rx.byte(at)
+        let b1 = h.clients[i].rx.byte(at + 1)
+        let size = (b1 & 127).to_u64()
+        let head: u64 = 6
+        // Browsers and net.c send whole, masked, small messages; anything else is not one of ours.
+        if b0 & 0x80 == 0 || b0 & 0x70 != 0 || b1 & 0x80 == 0 || size == 127 {
+            h.hang_up(i)
+            break
+        }
+        if size == 126 {
+            head = 8
+            if n < 8 { break }
+            size = std.bytes.load_u16_be(h.clients[i].rx, at + 2).to_u64()
+        }
+        if size > MAX_FRAME {
+            h.hang_up(i)
+            break
+        }
+        if n < head + size { break }
+        let data: Vec<u8> = Vec.with_capacity(size)
+        for k in 0..size { data.push(h.clients[i].rx.byte(at + head + k) ^ h.clients[i].rx.byte(at + head - 4 + (k & 3))) }
+        at += head + size
+        let op = b0 & 15
+        if op == 8 { h.hang_up(i) } else if op == 9 { h.frame(i, 10, data) } else if op == 2 { h.message(i, data, now) } else if op != 10 { h.hang_up(i) }
+    }
+    if at > 0 { h.clients[i].rx.consume(at) }
+}
+/// The HTTP request that turns into a WebSocket.
+fn Hub.greet(mut h: Hub, i: u64) {
+    let rx = h.clients[i].rx.view_of()
+    let end: u64 = 0
+    for k in 3..rx.len() { if rx[k] == 10 && rx[k - 1] == 13 && rx[k - 2] == 10 && rx[k - 3] == 13 {
+        end = k + 1
+        break
+    } }
+    if end == 0 {
+        if rx.len() > 8192 { h.clients[i].stage = .Closing }
+        return
+    }
+    let text = std.text.from_utf8_slice(rx[0..end]) ?? ""
+    let key = ""
+    for line in text.lines() {
+        let colon = line.find(":") ?? continue
+        let name: view str = line[0..colon]
+        if std.text.ascii_lower_str(name.trim()) == "sec-websocket-key" { key = line[colon + 1..].trim().clone() }
+    }
+    h.clients[i].rx.consume(end)
+    if key.len() != 24 || !text.starts_with("GET ") {
+        h.clients[i].tx.push_str("HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 12\r\nConnection: close\r\n\r\nbones relay\n")
+        h.clients[i].stage = .Closing
+        return
+    }
+    let sum = std.crypto.sha1(std.bytes.of_str("${key}258EAFA5-E914-47DA-95CA-C5AB0DC85B11"))
+    h.clients[i].tx.push_str("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${std.enc.base64_str(sum, .Standard)}\r\n\r\n")
+    h.clients[i].stage = .Hello
+}
+fn Hub.hang_up(mut h: Hub, i: u64) {
+    h.frame(i, 8, [])
+    h.clients[i].stage = .Closing
+}
+/// Queues one unmasked message.
+fn Hub.frame(mut h: Hub, i: u64, op: u8, data: [u8]) {
+    if h.clients[i].tx.len() + data.len() + 4 > MAX_QUEUE {
+        h.dropped += 1
+        return
+    }
+    h.clients[i].tx.push_byte(0x80 | op)
+    if data.len() < 126 { h.clients[i].tx.push_byte(data.len().to_u8()) } else {
+        h.clients[i].tx.push_byte(126)
+        h.clients[i].tx.push_u16_be(data.len().to_u16())
+    }
+    h.clients[i].tx.push_bytes(data)
+}
+fn Hub.message(mut h: Hub, i: u64, data: [u8], now: u64) {
+    if h.clients[i].stage == .Hello {
+        if data.len() != 12 || !std.bytes.starts_with(data, b"BNR1") {
+            h.hang_up(i)
+            return
+        }
+        let room = std.bytes.load_u64_le(data, 4)
+        let there = h.clients.fold(0u64) { n, c => if c.stage == .In && c.room == room { n + 1 } else { n } }
+        if there >= MAX_ROOM {
+            h.hang_up(i)
+            return
+        }
+        h.clients[i].room = room
+        h.clients[i].id = h.next
+        h.next = if h.next == std.u32.MAX { 1 } else { h.next + 1 }
+        h.clients[i].stage = .In
+        let b = std.bytes.Bytes.new()
+        b.push_u32_le(0)
+        b.push_u32_le(h.clients[i].id)
+        h.frame(i, 2, b)
+        return
+    }
+    if data.len() < 5 { return }
+    let earned = (now - std.num.min(now, h.clients[i].refilled)) * RATE / 1000
+    h.clients[i].budget = std.num.min(h.clients[i].budget + earned, RATE)
+    h.clients[i].refilled = now
+    if h.clients[i].budget < data.len() {
+        h.dropped += 1
+        return
+    }
+    h.clients[i].budget -= data.len()
+    let to = std.bytes.load_u32_le(data, 0)
+    let b = std.bytes.Bytes.with_capacity(data.len())
+    b.push_u32_le(h.clients[i].id)
+    b.push_bytes(data[4..])
+    for k in 0..MAX_CLIENTS {
+        if k == i || h.clients[k].stage != .In || h.clients[k].room != h.clients[i].room || to != 0 && h.clients[k].id != to { continue }
+        h.frame(k, 2, b)
+        h.passed += 1
+    }
+}
