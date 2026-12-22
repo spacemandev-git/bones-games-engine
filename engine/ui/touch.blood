@@ -1,0 +1,79 @@
+namespace ui
+
+/// A thumb stick for touch screens. Draws nothing until a finger has been used, and answers (0, 0) then.
+/// `dx`, `dy` are the distance of its box from the bottom corner named by `anchor`. Values run -1 to 1, y down.
+pub fn Ui.stick(mut u: Ui, name: str, anchor: Anchor, dx: f32, dy: f32, size: f32) -> (f32, f32) {
+    if !u.touch { return (0.0, 0.0) }
+    let i = u.add(Node { id: 0, kind: .Stick, name: name.clone(), area: Area { anchor, dx, dy }, nw: size, nh: size }, 0)
+    let r = u.states[u.nodes[i].state].r
+    let out: (f32, f32) = (0.0, 0.0)
+    if u.was_modal > 0 { return out }
+    // A finger that lands anywhere near the stick keeps it until it lifts or strays far.
+    for t in u.touches {
+        let x = (t.x / u.scale - r.cx()) / (size * 0.36)
+        let y = (t.y / u.scale - r.cy()) / (size * 0.36)
+        let l = std.f32.hypot(x, y)
+        if r.w > 0.0 && l < 3.0 && l > 0.0 {
+            let k = std.f32.max((std.f32.min(l, 1.0) - 0.12) / 0.88, 0.0) / l
+            out = (x * k, y * k)
+            u.nodes[i].on = true
+            break
+        }
+    }
+    u.nodes[i].a = out.0
+    u.nodes[i].b = out.1
+    out
+}
+/// A round touch button with an icon: true while held. Any number of fingers work at once. Hidden without touch.
+pub fn Ui.touch_button(mut u: Ui, name: str, icon: Icon, anchor: Anchor, dx: f32, dy: f32, size: f32) -> bool {
+    if !u.touch { return false }
+    let i = u.add(Node { id: 0, kind: .Pad, name: name.clone(), icon, area: Area { anchor, dx, dy }, nw: size, nh: size }, 0)
+    let r = u.states[u.nodes[i].state].r
+    if u.was_modal > 0 { return false }
+    for t in u.touches { if r.w > 0.0 && std.f32.hypot(t.x / u.scale - r.cx(), t.y / u.scale - r.cy()) < size * 0.62 { u.nodes[i].on = true } }
+    u.nodes[i].on
+}
+fn Ui.paint_stick(mut u: Ui, i: u64) {
+    let r = u.nodes[i].r
+    let k = r.w * 0.5
+    let (x, y) = (r.cx() + u.nodes[i].a * k * 0.6, r.cy() + u.nodes[i].b * k * 0.6)
+    let c = u.theme.accent
+    let on: f32 = if u.nodes[i].on { 1.0 } else { 0.0 }
+    u.canvas.circle(r.cx(), r.cy(), k, Paint { fill: rgba(0x05070c, 0.28), border: 2.0, border_color: rgba(0xffffff, 0.35) })
+    for q in 0..4u32 {
+        let a = q.to_f32() * std.f32.HALF_PI
+        let (cx, cy) = (r.cx() + a.cos() * k * 0.82, r.cy() + a.sin() * k * 0.82)
+        let (nx, ny) = (-a.sin() * k * 0.07, a.cos() * k * 0.07)
+        u.canvas.path([cx + nx - a.cos() * k * 0.06, cy + ny - a.sin() * k * 0.06, cx, cy, cx - nx - a.cos() * k * 0.06, cy - ny - a.sin() * k * 0.06], 2.5, rgba(0xffffff, 0.5), false)
+    }
+    u.canvas.shadow(rect(x - k * 0.42, y - k * 0.38, k * 0.84, k * 0.84), k * 0.42, 12.0, rgba(0x000000, 0.4))
+    u.canvas.circle(x, y, k * 0.42, Paint { fill: rgba(0xffffff, 0.85).mix(c, on * 0.6), fill2: .Some(rgba(0xc9cfdc, 0.8).mix(c.darker(0.2), on * 0.6)), border: 2.0, border_color: WHITE.alpha(0.9) })
+}
+fn Ui.paint_touch_button(mut u: Ui, i: u64) {
+    let r = u.nodes[i].r
+    let k = r.w * 0.5
+    let on = u.states[u.nodes[i].state].on
+    let c = u.theme.accent
+    let icon = u.nodes[i].icon
+    u.canvas.circle(r.cx(), r.cy(), k * (1.0 - on * 0.06), Paint { fill: rgba(0x05070c, 0.35).mix(c.alpha(0.75), on), border: 2.5, border_color: rgba(0xffffff, 0.5 + on * 0.4) })
+    u.canvas.icon(icon, r.middle(r.w * 0.5), WHITE.alpha(0.95))
+}
+
+@derive(Copy, Eq) pub enum Swipe { None, Left, Right, Up, Down, Tap }
+/// Recognises swipes and taps. Feed it every frame's input; it answers once per gesture, when the finger lifts.
+@derive(Copy) pub struct Swiper { id: u32 = 0, x: f32 = 0.0, y: f32 = 0.0, t: f32 = 0.0, on: bool = false }
+/// `scale` is `Ui.scale`; a swipe is 40 units within half a second.
+pub fn Swiper.update(mut s: Swiper, i: app.Input, scale: f32, dt: f32) -> Swipe {
+    let out = Swipe.None
+    s.t += dt
+    for e in i.events {
+        if e.kind == app.EV_TOUCH_DOWN && !s.on { s = Swiper { id: e.code, x: e.x, y: e.y, on: true } }
+        if e.kind == app.EV_TOUCH_UP && s.on && e.code == s.id {
+            s.on = false
+            let (dx, dy) = ((e.x - s.x) / scale, (e.y - s.y) / scale)
+            let far = std.f32.max(dx.abs(), dy.abs())
+            if s.t < 0.5 && far >= 40.0 { out = if dx.abs() > dy.abs() { if dx < 0.0 { Swipe.Left } else { Swipe.Right } } else if dy < 0.0 { Swipe.Up } else { Swipe.Down } } else if s.t < 0.3 && far < 12.0 { out = .Tap }
+        }
+    }
+    out
+}

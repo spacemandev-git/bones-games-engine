@@ -1,0 +1,112 @@
+namespace ui
+
+/// Something wrong with a screen, in words: which widget, what, and by how much.
+pub struct Problem { pub kind: str, pub text: str }
+/// Sizes a game should be checked at: small window, 720p, 1080p, 4K, ultrawide, 4:3, tablet, and two upright phones.
+pub fn check_sizes() -> Vec<(u32, u32)> { [(960, 540), (1280, 720), (1920, 1080), (3840, 2160), (3440, 1440), (1024, 768), (1536, 2048), (1080, 2340), (750, 1334)] }
+
+fn node_title(n: Node) -> str {
+    let k = match n.kind { .Group => "group", .Text => "text", .Button => "button", .Toggle => "toggle", .Slider => "slider", .Field => "field", .Choice => "choice", .Tab => "tab", .Row => "option", .Bar => "bar", .Icon => "icon", .Keys => "prompt", .Slot => "slot", .Gauge => "gauge", .Speedo => "speedometer", .Minimap => "minimap", .Rule => "rule", .Space => "space", .Picture => "picture", .Stick => "stick", .Pad => "touch button", .Swatch => "swatch" }
+    let t = if n.text.is_empty() || n.text == n.name { n.name.clone() } else { n.text.clone() }
+    let cut = t.floor_char_boundary(std.num.min(t.len(), 40))
+    "$k \"${t[0..cut]}${if cut < t.len() { "…" } else { "" }}\""
+}
+/// The interface tree of the last finished frame, one widget per line: kind, text, rectangle in units, and state.
+pub fn Ui.dump(u: Ui) -> str {
+    let out = "ui ${number(u.w, 0)}x${number(u.h, 0)} units, scale ${number(u.scale, 2)}, theme ${u.theme.name}\n"
+    for i in 1..u.nodes.len() {
+        let n = u.nodes[i]
+        let k = n.parent
+        while k != 0 {
+            out.push("  ")
+            k = u.nodes[k.to_u64()].parent
+        }
+        out.push("${node_title(n)} ${number(n.r.x, 0)},${number(n.r.y, 0)} ${number(n.r.w, 0)}x${number(n.r.h, 0)}")
+        if n.acts { out.push(if u.focus == n.id { " focus" } else if u.hot == n.id { " hot" } else { "" }) }
+        if n.off { out.push(" off") }
+        if n.on { out.push(" on") }
+        if n.kind is .Slider | .Bar | .Gauge { out.push(" ${number(n.a, 2)}") }
+        if n.cut { out.push(" CUT") }
+        out.push("\n")
+    }
+    out
+}
+fn Ui.related(u: Ui, a: u64, b: u64) -> bool { u.inside(a, b) || u.inside(b, a) }
+/// Looks over the last finished frame for text that does not fit, widgets off the screen, hidden behind each other or
+/// too small for a finger, low contrast, missing translations and glyphs, and unbalanced containers.
+pub fn Ui.check(mut u: Ui) -> Vec<Problem> {
+    let out: Vec<Problem> = []
+    for f in u.faults { out.push(Problem { kind: "structure", text: f.clone() }) }
+    let screen = rect(0.0, 0.0, u.w, u.h)
+    let safe = Rect { x: u.safe.left, y: u.safe.top, w: u.w - u.safe.left - u.safe.right, h: u.h - u.safe.top - u.safe.bottom }
+    for i in 1..u.nodes.len() {
+        let n = u.nodes[i]
+        let r = n.r
+        if n.kind is .Space | .Rule { continue }
+        if n.kind is .Group && (n.area.look is .None) { continue }
+        let where_ = "${number(r.x, 0)},${number(r.y, 0)} ${number(r.w, 0)}x${number(r.h, 0)}"
+        if n.cut { out.push(Problem { kind: "clipped", text: "${node_title(n)} at $where_ does not fit its text" }) }
+        if r.w < 1.0 || r.h < 1.0 { out.push(Problem { kind: "clipped", text: "${node_title(n)} has no room (${where_})" }) }
+        if n.wrap && r.h + 1.0 < n.nh { out.push(Problem { kind: "clipped", text: "${node_title(n)} needs height ${number(n.nh, 0)}, has ${number(r.h, 0)}" }) }
+        let view = r.cut(n.clip)
+        let scrolled = u.in_scroll(i)
+        if !(n.area.anchor is .Fill) && !scrolled {
+            if r.x < screen.x - 0.5 || r.y < screen.y - 0.5 || r.right() > screen.right() + 0.5 || r.bottom() > screen.bottom() + 0.5 {
+                out.push(Problem { kind: "offscreen", text: "${node_title(n)} at $where_ leaves the ${number(u.w, 0)}x${number(u.h, 0)} screen" })
+            } else if r.x < safe.x - 0.5 || r.y < safe.y - 0.5 || r.right() > safe.right() + 0.5 || r.bottom() > safe.bottom() + 0.5 {
+                out.push(Problem { kind: "unsafe", text: "${node_title(n)} at $where_ is outside the safe area" })
+            }
+            let p = u.nodes[n.parent.to_u64()].r
+            if (n.area.anchor is .Flow) && n.parent != 0 && (r.right() > p.right() + 1.0 || r.bottom() > p.bottom() + 1.0) { out.push(Problem { kind: "overflow", text: "${node_title(n)} at $where_ sticks out of ${node_title(u.nodes[n.parent.to_u64()])}" }) }
+        }
+        if n.acts && u.touch && (std.f32.min(r.w, r.h) < 40.0) { out.push(Problem { kind: "small", text: "${node_title(n)} is ${number(r.w, 0)}x${number(r.h, 0)}; fingers need 40x40" }) }
+        if n.ink.a > 0.0 && view.w > 0.0 && view.h > 0.0 {
+            let c = std.f32.min(contrast(n.ink.over(n.paper0), n.paper0), contrast(n.ink.over(n.paper1), n.paper1))
+            let want: f32 = if n.style.size >= 24.0 || n.style.size >= 18.0 && n.style.font != SANS { 3.0 } else { 4.5 }
+            if c < want { out.push(Problem { kind: "contrast", text: "${node_title(n)}: ${n.ink.hex()} on ${n.paper0.hex()}..${n.paper1.hex()} is ${number(c, 1)}:1, needs ${number(want, 1)}" }) }
+        }
+        if !(n.kind is .Group) {
+            for j in i + 1..u.nodes.len() {
+                let m = u.nodes[j]
+                if m.layer != n.layer || m.kind is .Group | .Space | .Rule || u.related(i, j) { continue }
+                let o = view.cut(m.r.cut(m.clip))
+                if o.w > 2.0 && o.h > 2.0 { out.push(Problem { kind: "overlap", text: "${node_title(n)} and ${node_title(m)} overlap by ${number(o.w, 0)}x${number(o.h, 0)}" }) }
+            }
+        }
+    }
+    for k in u.strings.missing { out.push(Problem { kind: "missing text", text: "`$k` has no text in ${if u.strings.langs.len() > 0 { u.strings.langs[u.strings.current].clone() } else { "any language" }}" }) }
+    for c in u.canvas.fonts.missing {
+        let s: str = ""
+        push_char(mut s, c)
+        out.push(Problem { kind: "missing glyph", text: "no font has `$s` (code point ${c}); add one with Fonts.add" })
+    }
+    out
+}
+fn Ui.in_scroll(u: Ui, i: u64) -> bool {
+    let k = u.nodes[i].parent.to_u64()
+    while k != 0 {
+        if u.nodes[k].area.scroll { return true }
+        k = u.nodes[k].parent.to_u64()
+    }
+    false
+}
+/// Runs `screen` at every size and gathers what `check` finds, each line led by the size. An empty list is a pass.
+/// `screen` must only call widgets: this does `begin` and `finish`. Upright sizes are treated as touch phones with a notch.
+pub fn check_screen(mut u: Ui, sizes: [(u32, u32)], screen: |mut Ui| -> ()) -> Vec<Problem> {
+    let out: Vec<Problem> = []
+    let i = app.Input.new()
+    let p = Pad.new()
+    let safe = u.safe
+    for s in sizes {
+        u.touch = s.1 > s.0
+        u.safe = phone_insets(s.0.to_f32(), s.1.to_f32())
+        for _ in 0..30u32 {
+            u.begin(i, p, s.0, s.1, 1.0 / 30.0)
+            screen(mut u)
+            u.finish()
+        }
+        for q in u.check() { out.push(Problem { kind: q.kind.clone(), text: "${s.0}x${s.1}: ${q.text}" }) }
+    }
+    u.safe = safe
+    out
+}

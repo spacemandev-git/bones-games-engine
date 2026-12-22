@@ -1,0 +1,214 @@
+namespace ui
+
+fn Ui.pad_y(u: Ui, i: u64) -> f32 { u.nodes[i].area.pad_y ?? u.nodes[i].area.pad }
+fn Ui.flows(u: Ui, i: u64) -> bool { u.nodes[i].area.anchor is .Flow }
+/// Children of `i` that follow the flow.
+fn Ui.kids(u: Ui, i: u64, floating: bool) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let k = u.nodes[i].first
+    while k != NONE {
+        if u.flows(k.to_u64()) != floating { out.push(k.to_u64()) }
+        k = u.nodes[k.to_u64()].next
+    }
+    out
+}
+fn fixed(s: Size, inner: f32, fit: f32) -> f32 { match s { .Fit => fit, .Px(x) => x, .Percent(p) => inner * p / 100.0, .Grow(_) => 0.0 } }
+fn weight(s: Size) -> f32 { if s is .Grow(g) { g } else { 0.0 } }
+
+/// Solves every rectangle: widths up then down, then heights up then down, so wrapped text knows its width first.
+fn Ui.solve(mut u: Ui) {
+    let n = u.nodes.len()
+    for k in 0..n { u.fit_width(n - 1 - k) }
+    for i in 0..n { if u.nodes[i].kind is .Group { u.give_widths(i) } }
+    for k in 0..n { u.fit_height(n - 1 - k) }
+    for i in 0..n { if u.nodes[i].kind is .Group { u.give_heights(i) } }
+}
+fn Ui.fit_width(mut u: Ui, i: u64) {
+    if i == 0 { return }
+    let a = u.nodes[i].area
+    if u.nodes[i].kind is .Group {
+        let w: f32 = 0.0
+        let kids = u.kids(i, false)
+        for k in kids { if a.dir is .Row && a.columns == 0 { w += u.nodes[k].nw } else { w = std.f32.max(w, u.nodes[k].nw) } }
+        if a.dir is .Row && a.columns == 0 && kids.len() > 1 { w += a.gap * (kids.len() - 1).to_f32() }
+        if a.columns > 0 { w = w * a.columns.to_f32() + a.gap * (a.columns - 1).to_f32() }
+        u.nodes[i].nw = w + a.pad * 2.0
+    }
+    if a.w is .Px(x) { u.nodes[i].nw = x }
+    u.nodes[i].nw = std.f32.min(std.f32.max(u.nodes[i].nw, a.min_w), a.max_w)
+}
+fn Ui.shrinks(u: Ui, i: u64) -> bool { !((u.nodes[i].kind is .Button) && u.nodes[i].text.is_empty()) && (u.nodes[i].wrap || u.nodes[i].kind is .Group | .Button | .Text) && (u.nodes[i].area.w is .Fit) }
+fn Ui.give_widths(mut u: Ui, i: u64) {
+    let a = u.nodes[i].area
+    let inner = std.f32.max(u.nodes[i].r.w - a.pad * 2.0, 0.0)
+    let kids = u.kids(i, false)
+    if a.columns > 0 {
+        let c = a.columns.to_f32()
+        for k in kids { u.nodes[k].r.w = std.f32.min((inner - a.gap * (c - 1.0)) / c, u.nodes[k].area.max_w) }
+    } else if a.dir is .Row {
+        let used: f32 = if kids.len() > 1 { a.gap * (kids.len() - 1).to_f32() } else { 0.0 }
+        let grow: f32 = 0.0
+        let soft: f32 = 0.0
+        for k in kids {
+            let w = fixed(u.nodes[k].area.w, inner, u.nodes[k].nw)
+            u.nodes[k].r.w = w
+            used += w
+            grow += weight(u.nodes[k].area.w)
+            if u.shrinks(k) { soft += w }
+        }
+        let left = inner - used
+        for k in kids {
+            if left > 0.0 && grow > 0.0 { u.nodes[k].r.w += left * weight(u.nodes[k].area.w) / grow }
+            if left < 0.0 && soft > 0.0 && u.shrinks(k) { u.nodes[k].r.w = std.f32.max(u.nodes[k].r.w * (1.0 + left / soft), 0.0) }
+        }
+    } else {
+        let stretch = (a.align ?? .Stretch) is .Stretch
+        for k in kids {
+            let s = u.nodes[k].area.w
+            let w = if s is .Grow(_) || (s is .Fit) && stretch && !(a.dir is .Stack) { inner } else { std.f32.min(fixed(s, inner, u.nodes[k].nw), inner) }
+            u.nodes[k].r.w = std.f32.min(w, u.nodes[k].area.max_w)
+        }
+    }
+    for k in u.kids(i, true) {
+        let s = u.nodes[k].area.w
+        let room = u.nodes[i].r.w
+        let w = if u.nodes[k].area.anchor is .Fill { if i == 0 { u.w } else { room } } else if s is .Grow(_) { room } else { std.f32.min(fixed(s, room, u.nodes[k].nw), room - (if u.nodes[k].area.anchor is .Center { 0.0 } else { u.nodes[k].area.dx.abs() })) }
+        u.nodes[k].r.w = if u.nodes[k].area.anchor is .Fill { w } else { std.f32.min(w, u.nodes[k].area.max_w) }
+    }
+}
+fn Ui.fit_height(mut u: Ui, i: u64) {
+    if i == 0 { return }
+    let a = u.nodes[i].area
+    if u.nodes[i].kind is .Group {
+        let kids = u.kids(i, false)
+        let h: f32 = 0.0
+        if a.columns > 0 {
+            let c = a.columns.to_u64()
+            for r in 0..(kids.len() + c - 1) / c {
+                let row: f32 = 0.0
+                for q in 0..c { if r * c + q < kids.len() { row = std.f32.max(row, u.nodes[kids[r * c + q]].nh) } }
+                h += row + (if r > 0 { a.gap } else { 0.0 })
+            }
+        } else {
+            for k in kids { if a.dir is .Column { h += u.nodes[k].nh } else { h = std.f32.max(h, u.nodes[k].nh) } }
+            if a.dir is .Column && kids.len() > 1 { h += a.gap * (kids.len() - 1).to_f32() }
+        }
+        u.nodes[i].nh = h + u.pad_y(i) * 2.0
+        u.nodes[i].c = u.nodes[i].nh
+    } else if u.nodes[i].wrap {
+        let t = u.nodes[i].text.clone()
+        let s = u.nodes[i].style
+        let w = u.nodes[i].r.w
+        let m = u.canvas.measure(t, s, w)
+        u.nodes[i].nh = m.1
+    }
+    if a.h is .Px(x) { u.nodes[i].nh = x }
+    u.nodes[i].nh = std.f32.min(u.nodes[i].nh, a.max_h)
+}
+fn Ui.give_heights(mut u: Ui, i: u64) {
+    let a = u.nodes[i].area
+    let r = u.nodes[i].r
+    let py = u.pad_y(i)
+    let inner = std.f32.max(r.h - py * 2.0, 0.0)
+    let (x0, y0) = (r.x + a.pad, r.y + py)
+    let wide = r.w - a.pad * 2.0
+    let kids = u.kids(i, false)
+    let clip = u.nodes[i].clip
+    if a.scroll {
+        // A page that fills the screen scrolls out under the notch and the home bar.
+        clip = if a.anchor is .Fill { rect(0.0, 0.0, u.w, u.h) } else { clip.cut(Rect { x: r.x, y: r.y + py * 0.5, w: r.w, h: r.h - py }) }
+        let s = u.nodes[i].state
+        u.states[s].range = std.f32.max(u.nodes[i].c - r.h, 0.0)
+        u.states[s].goal = u.states[s].goal.clamp(0.0, u.states[s].range)
+        u.states[s].scroll = u.states[s].scroll.clamp(-40.0, u.states[s].range + 40.0)
+        y0 -= (u.states[s].scroll * u.scale).round() / u.scale
+    }
+    if a.columns > 0 {
+        let c = a.columns.to_u64()
+        let y = y0
+        for k in 0..(kids.len() + c - 1) / c {
+            let row: f32 = 0.0
+            for q in 0..c { if k * c + q < kids.len() { row = std.f32.max(row, u.nodes[kids[k * c + q]].nh) } }
+            for q in 0..c {
+                if k * c + q >= kids.len() { continue }
+                let e = kids[k * c + q]
+                let cell = (wide - a.gap * (c - 1).to_f32()) / c.to_f32()
+                u.nodes[e].r = Rect { x: x0 + (cell + a.gap) * q.to_f32() + (cell - u.nodes[e].r.w) * 0.5, y, w: u.nodes[e].r.w, h: if u.nodes[e].area.h is .Fit { row } else { u.nodes[e].nh } }
+                u.nodes[e].clip = clip
+            }
+            y += row + a.gap
+        }
+    } else if a.dir is .Column {
+        let used: f32 = if kids.len() > 1 { a.gap * (kids.len() - 1).to_f32() } else { 0.0 }
+        let grow: f32 = 0.0
+        let soft: f32 = 0.0
+        for k in kids {
+            let h = fixed(u.nodes[k].area.h, inner, u.nodes[k].nh)
+            u.nodes[k].r.h = h
+            used += h
+            grow += weight(u.nodes[k].area.h)
+            if u.nodes[k].area.scroll { soft += h }
+        }
+        let left = if a.scroll { std.f32.max(inner - used, 0.0) } else { inner - used }
+        for k in kids {
+            if left > 0.0 && grow > 0.0 { u.nodes[k].r.h += left * weight(u.nodes[k].area.h) / grow }
+            if left < 0.0 && soft > 0.0 && u.nodes[k].area.scroll { u.nodes[k].r.h = std.f32.max(u.nodes[k].r.h * (1.0 + left / soft), 0.0) }
+        }
+        let free: f32 = if grow > 0.0 { 0.0 } else { std.f32.max(left, 0.0) }
+        let y = y0 + (if a.justify is .Center { free * 0.5 } else if a.justify is .End { free } else { 0.0 })
+        let gap = a.gap + (if (a.justify is .Between) && kids.len() > 1 { free / (kids.len() - 1).to_f32() } else { 0.0 })
+        for k in kids {
+            let w = u.nodes[k].r.w
+            let side = a.align ?? .Stretch
+            u.nodes[k].r.x = x0 + (if side is .Center { (wide - w) * 0.5 } else if side is .End { wide - w } else { 0.0 })
+            u.nodes[k].r.y = y
+            u.nodes[k].clip = clip
+            y += u.nodes[k].r.h + gap
+        }
+    } else {
+        let row = a.dir is .Row
+        let used: f32 = if row && kids.len() > 1 { a.gap * (kids.len() - 1).to_f32() } else { 0.0 }
+        let grown = false
+        for k in kids {
+            if row { used += u.nodes[k].r.w }
+            if u.nodes[k].area.w is .Grow(_) { grown = true }
+        }
+        let free: f32 = if row && !grown { std.f32.max(wide - used, 0.0) } else { 0.0 }
+        let x = x0 + (if a.justify is .Center { free * 0.5 } else if a.justify is .End { free } else { 0.0 })
+        let gap = a.gap + (if (a.justify is .Between) && kids.len() > 1 { free / (kids.len() - 1).to_f32() } else { 0.0 })
+        let side = a.align ?? .Center
+        for k in kids {
+            let s = u.nodes[k].area.h
+            let h = if s is .Grow(_) || (s is .Fit) && (side is .Stretch) { inner } else { fixed(s, inner, u.nodes[k].nh) }
+            let w = u.nodes[k].r.w
+            u.nodes[k].r = Rect { x: if row { x } else if a.justify is .Center { x0 + (wide - w) * 0.5 } else { x0 }, y: y0 + (if side is .Center { (inner - h) * 0.5 } else if side is .End { inner - h } else { 0.0 }), w, h }
+            u.nodes[k].clip = clip
+            if row { x += w + gap }
+        }
+    }
+    for k in u.kids(i, true) { u.place(i, k, clip) }
+}
+fn Ui.place(mut u: Ui, i: u64, k: u64, clip: Rect) {
+    let b = u.nodes[k].area
+    let r = u.nodes[i].r
+    let w = u.nodes[k].r.w
+    let full = i == 0 && (b.anchor is .Fill)
+    let room = if full { u.h } else { r.h }
+    let h = if (b.anchor is .Fill) || (b.h is .Grow(_)) { room } else { std.f32.min(fixed(b.h, room, u.nodes[k].nh), room) }
+    let (mx, my) = (r.x + (r.w - w) * 0.5 + b.dx, r.y + (r.h - h) * 0.5 + b.dy)
+    let (lx, ty, rx, by) = (r.x + b.dx, r.y + b.dy, r.right() - w - b.dx, r.bottom() - h - b.dy)
+    let (x, y) = match b.anchor {
+        .Flow | .TopLeft => (lx, ty)
+        .Top => (mx, ty)
+        .TopRight => (rx, ty)
+        .Left => (lx, my)
+        .Center => (mx, my)
+        .Right => (rx, my)
+        .BottomLeft => (lx, by)
+        .Bottom => (mx, by)
+        .BottomRight => (rx, by)
+        .Fill => if full { (0.0f32, 0.0f32) } else { (r.x, r.y) }
+    }
+    u.nodes[k].r = Rect { x, y, w, h }
+    u.nodes[k].clip = clip
+}

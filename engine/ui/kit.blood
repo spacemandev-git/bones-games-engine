@@ -1,0 +1,460 @@
+namespace ui
+
+/// `Percent` is of the parent's inside, 0 to 100. `Grow` shares what is left over by weight.
+@derive(Copy, Eq) pub enum Size { Fit, Px(f32), Percent(f32), Grow(f32) }
+@derive(Copy, Eq) pub enum Dir { Column, Row, Stack }
+@derive(Copy, Eq) pub enum Side { Start, Center, End, Stretch, Between }
+/// `Flow` places a box after its siblings. Any other value floats it over the parent's inside instead.
+@derive(Copy, Eq) pub enum Anchor { Flow, TopLeft, Top, TopRight, Left, Center, Right, BottomLeft, Bottom, BottomRight, Fill }
+/// `Shade` washes the left half of a wide screen, or all of a tall one, so words read over the game picture.
+@derive(Copy, Eq) pub enum Look { None, Panel, Card, Well, Scrim, Shade, Backdrop }
+
+/// How a container lays out its children. Units are 1/720 of the screen height on a wide screen.
+@derive(Copy) pub struct Area {
+    pub dir: Dir = Dir.Column
+    pub w: Size = Size.Fit
+    pub h: Size = Size.Fit
+    pub max_w: f32 = 1.0e6
+    pub max_h: f32 = 1.0e6
+    pub min_w: f32 = 0.0
+    pub pad: f32 = 0.0
+    /// Space above and below when it differs from `pad`.
+    pub pad_y: Option<f32> = Option.None
+    pub gap: f32 = 0.0
+    /// Above 0 lays children out in this many equal columns.
+    pub columns: u32 = 0
+    /// Across the direction. Columns stretch their children and rows centre them unless told otherwise.
+    pub align: Option<Side> = Option.None
+    /// Along the direction.
+    pub justify: Side = Side.Start
+    pub anchor: Anchor = Anchor.Flow
+    /// Moves a floating box from its anchor, inwards from that edge.
+    pub dx: f32 = 0.0
+    pub dy: f32 = 0.0
+    pub look: Look = Look.None
+    /// Scrolls up and down when the content is taller. Give it a height or `Grow`.
+    pub scroll: bool = false
+    /// Fades and slides in when it first appears.
+    pub appear: bool = false
+}
+@derive(Copy, Eq) pub enum Tone { Normal, Accent, Danger, Quiet, Good, Warn }
+
+@derive(Copy, Eq) priv enum Kind { Group, Text, Button, Toggle, Slider, Field, Choice, Tab, Row, Bar, Icon, Keys, Slot, Gauge, Speedo, Minimap, Rule, Space, Picture, Stick, Pad, Swatch }
+const NONE: u32 = 0xffffffffu32
+
+priv struct Node {
+    id: u64
+    kind: Kind
+    name: str = ""
+    text: str = ""
+    more: str = ""
+    parent: u32 = 0
+    first: u32 = NONE
+    last: u32 = NONE
+    next: u32 = NONE
+    area: Area = Area {}
+    style: TextStyle = TextStyle {}
+    wrap: bool = false
+    state: u64 = 0
+    layer: u32 = 0
+    nw: f32 = 0.0
+    nh: f32 = 0.0
+    r: Rect = Rect {}
+    clip: Rect = Rect {}
+    /// Widget values: what they mean depends on the kind.
+    a: f32 = 0.0
+    b: f32 = 0.0
+    c: f32 = 0.0
+    on: bool = false
+    off: bool = false
+    acts: bool = false
+    icon: Icon = Icon.None
+    tone: Tone = Tone.Normal
+    color: Color = Color { r: 0.0, g: 0.0, b: 0.0, a: 0.0 }
+    image: Image = Image {}
+    fade: f32 = 1.0
+    slide: f32 = 0.0
+    /// For the contrast check: the letters, and what lies behind them over a black and over a white scene.
+    ink: Color = Color { r: 0.0, g: 0.0, b: 0.0, a: 0.0 }
+    paper0: Color = Color { r: 0.0, g: 0.0, b: 0.0, a: 1.0 }
+    paper1: Color = Color { r: 1.0, g: 1.0, b: 1.0, a: 1.0 }
+    cut: bool = false
+}
+/// What a widget remembers between frames.
+@derive(Copy) priv struct State {
+    id: u64 = 0
+    r: Rect = Rect {}
+    seen: u64 = 0
+    age: f32 = 0.0
+    hover: f32 = 0.0
+    press: f32 = 0.0
+    focus: f32 = 0.0
+    on: f32 = 0.0
+    lag: f32 = -1.0
+    rest: f32 = 0.0
+    scroll: f32 = 0.0
+    goal: f32 = 0.0
+    range: f32 = 0.0
+    caret: u64 = 0
+}
+@derive(Copy) priv struct Hit { id: u64, r: Rect, layer: u32, acts: bool, parent: u64 }
+priv struct Toast { text: str, icon: Icon, tone: Tone, age: f32, life: f32 }
+@derive(Copy) pub struct Insets { pub left: f32 = 0.0, pub top: f32 = 0.0, pub right: f32 = 0.0, pub bottom: f32 = 0.0 }
+
+/// The widget kit. Each frame: `begin`, then widgets in reading order between `open`-like calls and `close`, then
+/// `finish`, then `Painter.draw`. Widgets answer at once from where they were last frame. Nothing here needs a GPU.
+///
+/// A label starting with `@` is looked up in `strings`. Text after `##` is not shown and only tells equal labels apart.
+pub struct Ui {
+    pub canvas: Canvas
+    pub theme: Theme
+    base: Theme
+    pub access: Access = Access {}
+    pub strings: Strings = Strings {}
+    /// Unsafe screen edges (notch, home bar) in interface units. Menus and HUDs stay inside; backdrops do not.
+    pub safe: Insets = Insets {}
+    /// Interface size and scale of this frame: pixels = units * scale.
+    pub w: f32 = 1280.0
+    pub h: f32 = 720.0
+    pub scale: f32 = 1.0
+    /// The last input came from a finger, or from keys and gamepad.
+    pub touch: bool = false
+    pub nav: bool = false
+    /// Escape or gamepad B was pressed this frame.
+    pub back: bool = false
+    /// Keys and gamepad buttons that went down this frame.
+    pub keys: Vec<u32> = []
+    pub buttons: Vec<u32> = []
+    /// True while the pointer is on a widget: do not also give the click to the game.
+    pub busy: bool = false
+    pub time: f32 = 0.0
+    nodes: Vec<Node> = []
+    stack: Vec<u32> = []
+    states: Vec<State> = []
+    state_of: Map<u64, u64>
+    hits: Vec<Hit> = []
+    toasts: Vec<Toast> = []
+    tip: Option<(u64, str)> = Option.None
+    dt: f32 = 0.0
+    frame: u64 = 0
+    mx: f32 = 0.0
+    my: f32 = 0.0
+    px: f32 = 0.0
+    py: f32 = 0.0
+    held: bool = false
+    pressed: bool = false
+    released: bool = false
+    dragged: f32 = 0.0
+    wheel: f32 = 0.0
+    hot: u64 = 0
+    active: u64 = 0
+    focus: u64 = 0
+    accept: bool = false
+    nav_x: i32 = 0
+    nav_y: i32 = 0
+    tab: i32 = 0
+    typed: Vec<u32> = []
+    editing: bool = false
+    /// The focused widget uses left and right itself.
+    eats_x: bool = false
+    repeat_key: u32 = 0
+    repeat_t: f32 = 0.0
+    touches: Vec<app.Touch> = []
+    layer: u32 = 0
+    modal: u32 = 0
+    was_modal: u32 = 0
+    faults: Vec<str> = []
+}
+pub fn Ui.new() -> Ui { Ui { canvas: Canvas.new(), theme: Theme {}, base: Theme {}, state_of: Map.new() } }
+/// Changes theme and accessibility. Cheap; call it when a setting changes.
+pub fn Ui.set_look(mut u: Ui, t: Theme, a: Access) {
+    u.base = t.clone()
+    u.access = a
+    u.theme = t.adapt(a)
+    let k = u.theme
+    u.canvas.markup = Markup { bold: k.strong, accent: k.accent, good: k.good, bad: k.bad, warn: k.warn, dim: k.dim }
+}
+/// Pixels per interface unit: 720 units high on a wide screen, 430 wide on an upright phone, larger under a finger.
+pub fn scale_for(w: f32, h: f32, touch: bool) -> f32 {
+    if w < h { return std.f32.min(w / 430.0, h / 720.0) }
+    std.f32.min(w / 1100.0, h / (if touch { 480.0 } else { 720.0 }))
+}
+/// Usual insets of an upright phone with a notch and a home bar; none for wide screens.
+pub fn phone_insets(w: f32, h: f32) -> Insets { if h > w * 1.6 { Insets { top: 44.0, bottom: 24.0 } } else { Insets {} } }
+/// True on upright phones, where screens should use one column.
+pub fn Ui.narrow(u: Ui) -> bool { u.w < 700.0 }
+
+fn Ui.on_controls(u: Ui, x: f32, y: f32) -> bool {
+    if u.was_modal > 0 { return false }
+    for n in u.nodes { if (n.kind is .Stick | .Pad) && n.r.inset(-12.0).has(x / u.scale, y / u.scale) { return true } }
+    false
+}
+/// Starts a frame. `w`, `h` are pixels.
+pub fn Ui.begin(mut u: Ui, i: app.Input, p: Pad, w: u32, h: u32, dt: f32) {
+    u.dt = dt
+    u.time += dt
+    u.frame += 1
+    u.keys.clear()
+    u.buttons.clear()
+    u.typed.clear()
+    for e in i.events {
+        if e.kind == app.EV_KEY_DOWN { u.keys.push(e.code) }
+        if e.kind == app.EV_TEXT && e.code >= 32 && e.code != 127 { u.typed.push(e.code) }
+        if e.kind == app.EV_TOUCH_DOWN { u.touch = true }
+        if e.kind == app.EV_MOUSE_MOVE || e.kind == app.EV_BUTTON_DOWN {
+            u.touch = false
+            if e.kind == app.EV_BUTTON_DOWN || (e.x - u.px).abs() + (e.y - u.py).abs() > 2.0 { u.nav = false }
+        }
+    }
+    for k in 0..15u32 { if p.hit[k.to_u64()] { u.buttons.push(k) } }
+    u.scale = scale_for(w.to_f32(), h.to_f32(), u.touch) * u.access.ui_scale
+    u.w = w.to_f32() / u.scale
+    u.h = h.to_f32() / u.scale
+    let was = u.held
+    // The finger that points is the first one not on a stick or touch button.
+    let finger: Option<app.Touch> = .None
+    for t in i.touches { if finger.is_none() && !u.on_controls(t.x, t.y) { finger = .Some(t) } }
+    if finger is .Some(t) {
+        u.px = t.x
+        u.py = t.y
+    } else if !u.touch {
+        u.px = i.mouse_x
+        u.py = i.mouse_y
+    }
+    u.touches = i.touches.clone()
+    u.held = finger.is_some() || i.button[1]
+    let quick = i.button_pressed[1] && !u.held
+    u.pressed = u.held && !was || quick
+    u.released = was && !u.held || quick
+    let (ox, oy) = (u.mx, u.my)
+    u.mx = u.px / u.scale
+    u.my = u.py / u.scale
+    u.dragged = if u.pressed { 0.0 } else { u.my - oy }
+    let _ = ox
+    u.wheel = i.wheel
+    u.steer(i, p)
+    u.hot = 0
+    u.busy = false
+    if !u.touch || u.held || u.released {
+        let best: u32 = 0
+        for t in u.hits {
+            if t.layer >= best && t.layer >= u.was_modal && t.r.has(u.mx, u.my) {
+                best = t.layer
+                u.hot = if t.acts { t.id } else { 0 }
+                u.busy = true
+            }
+        }
+    }
+    if u.active != 0 || u.was_modal > 0 { u.busy = true }
+    u.canvas.begin(w.to_f32(), h.to_f32())
+    u.nodes.clear()
+    u.stack.clear()
+    u.faults.clear()
+    u.layer = 0
+    u.modal = 0
+    u.tip = .None
+    u.editing = false
+    u.eats_x = false
+    let root = Rect { x: u.safe.left, y: u.safe.top, w: u.w - u.safe.left - u.safe.right, h: u.h - u.safe.top - u.safe.bottom }
+    u.nodes.push(Node { id: 1, kind: .Group, name: "screen", area: Area { dir: .Stack, w: .Px(root.w), h: .Px(root.h) }, r: root, nw: root.w, nh: root.h, clip: rect(0.0, 0.0, u.w, u.h) })
+    u.stack.push(0)
+}
+/// Turns keys, stick and d-pad into one step of focus movement.
+fn Ui.steer(mut u: Ui, i: app.Input, p: Pad) {
+    let step: u32 = 0
+    for k in u.keys { if k == app.KEY_LEFT || k == app.KEY_RIGHT || k == app.KEY_UP || k == app.KEY_DOWN || k == app.KEY_TAB || k == app.KEY_BACKSPACE || k == 76 { step = k } }
+    for b in u.buttons { if b == PAD_UP { step = app.KEY_UP } else if b == PAD_DOWN { step = app.KEY_DOWN } else if b == PAD_LEFT { step = app.KEY_LEFT } else if b == PAD_RIGHT { step = app.KEY_RIGHT } }
+    let lean: u32 = if p.lx < -0.6 { app.KEY_LEFT } else if p.lx > 0.6 { app.KEY_RIGHT } else if p.ly < -0.6 { app.KEY_UP } else if p.ly > 0.6 { app.KEY_DOWN } else { 0 }
+    let pad_held = lean != 0 && lean == u.repeat_key || p.down[PAD_UP.to_u64()] || p.down[PAD_DOWN.to_u64()] || p.down[PAD_LEFT.to_u64()] || p.down[PAD_RIGHT.to_u64()]
+    if step == 0 && lean != 0 && lean != u.repeat_key { step = lean }
+    if step != 0 {
+        u.repeat_key = step
+        u.repeat_t = -0.35
+    } else if u.repeat_key != 0 && (i.held(u.repeat_key) || pad_held) {
+        u.repeat_t += u.dt
+        if u.repeat_t > 0.07 {
+            u.repeat_t = 0.0
+            step = u.repeat_key
+        }
+    } else { u.repeat_key = 0 }
+    if step == app.KEY_BACKSPACE || step == 76 { if !u.keys.contains(step) { u.keys.push(step) } }
+    u.nav_x = if step == app.KEY_LEFT { -1 } else if step == app.KEY_RIGHT { 1 } else { 0 }
+    u.nav_y = if step == app.KEY_UP { -1 } else if step == app.KEY_DOWN { 1 } else { 0 }
+    u.tab = if step == app.KEY_TAB { if i.held(app.KEY_LSHIFT) { -1 } else { 1 } } else { 0 }
+    let go = u.buttons.contains(PAD_A) || u.keys.contains(app.KEY_ENTER) || u.keys.contains(app.KEY_SPACE) && !u.editing
+    u.back = u.keys.contains(app.KEY_ESCAPE) || u.buttons.contains(PAD_B)
+    if u.editing { if u.nav_x != 0 && !p.on { u.nav_x = 0 } }
+    let moved = u.nav_x != 0 || u.nav_y != 0 || u.tab != 0
+    if moved { u.nav = true }
+    u.accept = go && u.nav && u.focus != 0
+    if go && !u.nav && u.buttons.len() > 0 { u.nav = true }
+    let known = false
+    for t in u.hits { if t.id == u.focus && t.layer >= u.was_modal { known = true } }
+    if !known { if u.focus != 0 && u.nav || moved {
+        // The focused widget is gone, or there was none: start from the first one.
+        u.focus = 0
+        for t in u.hits { if t.acts && t.layer >= u.was_modal && u.focus == 0 { u.focus = t.id } }
+        return
+    } }
+    if moved && !(u.eats_x && u.nav_x != 0) { u.focus = u.next_focus() }
+}
+fn Ui.next_focus(u: Ui) -> u64 {
+    let ids: Vec<u64> = [t.id for t in u.hits if t.acts && t.layer >= u.was_modal]
+    let at: u64 = 0
+    for k in 0..ids.len() { if ids[k] == u.focus { at = k } }
+    if u.tab != 0 { return ids[(at + ids.len() + (if u.tab > 0 { 1 } else { ids.len() - 1 })) % ids.len()] }
+    let from = Rect {}
+    let own: u64 = 0
+    for t in u.hits {
+        if t.id == u.focus {
+            from = t.r
+            own = t.parent
+        }
+    }
+    let best = u.focus
+    let score: f32 = 1.0e9
+    let far = u.focus
+    let far_score: f32 = -1.0
+    for t in u.hits {
+        if !t.acts || t.layer < u.was_modal || t.id == u.focus { continue }
+        let (dx, dy) = (t.r.cx() - from.cx(), t.r.cy() - from.cy())
+        // Distance between the facing edges, so wide rows are as near as narrow ones.
+        let gx = std.f32.max(std.f32.max(t.r.x - from.right(), from.x - t.r.right()), 0.0)
+        let gy = std.f32.max(std.f32.max(t.r.y - from.bottom(), from.y - t.r.bottom()), 0.0)
+        let ahead = if u.nav_x != 0 { dx * u.nav_x.to_f32() } else { dy * u.nav_y.to_f32() }
+        let clear = if u.nav_x != 0 { gx > 0.0 || dx.abs() > dy.abs() } else { gy > 0.0 || dy.abs() > dx.abs() }
+        let side = if u.nav_x != 0 { gy * 4.0 + dy.abs() * 0.2 } else { gx * 4.0 + dx.abs() * 0.1 }
+        if ahead > 1.0 && clear {
+            let s = (if u.nav_x != 0 { gx } else { gy }) + side + (if t.parent == own { 0.0 } else { 30.0 })
+            if s < score {
+                score = s
+                best = t.id
+            }
+        } else if ahead < -1.0 && side < 60.0 && u.nav_y != 0 && t.parent == own && -ahead > far_score {
+            far_score = -ahead
+            far = t.id
+        }
+    }
+    // Past the end of a menu, wrap to its other end.
+    if best == u.focus && u.repeat_t < 0.0 { far } else { best }
+}
+/// Gives keyboard and gamepad focus to the widget made last.
+pub fn Ui.focus_last(mut u: Ui) { u.focus = u.nodes[u.nodes.len() - 1].id }
+
+fn mix_id(a: u64, b: str) -> u64 { hash_text(b, a) | 1 }
+/// Splits "Buy##2" into what is shown and looks up `@keys`.
+fn Ui.shown(mut u: Ui, label: str) -> str {
+    let t: str = if (try label.find("##")).ok() is .Some(k) { label[0..k].clone() } else { label.clone() }
+    if t.starts_with("@") && t.len() > 1 {
+        let key = t[1..t.len()].clone()
+        return u.strings.get(key)
+    }
+    t
+}
+fn Ui.state(mut u: Ui, id: u64) -> u64 {
+    if u.state_of.lookup(id) is .Some(k) { return k }
+    u.states.push(State { id })
+    let k = u.states.len() - 1
+    u.state_of.insert(id, k)
+    k
+}
+/// Adds a node under the open container and returns its index.
+fn Ui.add(mut u: Ui, move n: Node, parent: u32) -> u64 {
+    let id = mix_id(u.nodes[parent.to_u64()].id, n.name)
+    let s = u.state(id)
+    while u.states[s].seen == u.frame {
+        id = mix_id(id, "+")
+        s = u.state(id)
+    }
+    if u.states[s].seen + 1 < u.frame { u.states[s] = State { id, scroll: u.states[s].scroll, goal: u.states[s].goal, caret: u.states[s].caret } }
+    u.states[s].seen = u.frame
+    u.states[s].age += u.dt
+    let i = u.nodes.len().to_u32()
+    let base = u.nodes[parent.to_u64()].layer
+    n.id = id
+    n.state = s
+    n.parent = parent
+    n.layer = std.num.max(base, u.layer)
+    let l = u.nodes[parent.to_u64()].last
+    if l == NONE { u.nodes[parent.to_u64()].first = i } else { u.nodes[l.to_u64()].next = i }
+    u.nodes[parent.to_u64()].last = i
+    u.nodes.push(n)
+    i.to_u64()
+}
+fn Ui.top(u: Ui) -> u32 { if u.stack.len() > 0 { u.stack[u.stack.len() - 1] } else { 0 } }
+/// Opens a container. Everything until the matching `close` goes inside.
+pub fn Ui.open(mut u: Ui, name: str, a: Area) {
+    let i = u.add(Node { id: 0, kind: .Group, name: name.clone(), area: a }, u.top())
+    u.stack.push(i.to_u32())
+}
+pub fn Ui.close(mut u: Ui) {
+    if u.stack.len() <= 1 {
+        u.faults.push("close without a matching open")
+        return
+    }
+    u.stack.truncate(u.stack.len() - 1)
+}
+pub fn Ui.row(mut u: Ui, gap: f32) { u.open("row", Area { dir: .Row, gap }) }
+pub fn Ui.column(mut u: Ui, gap: f32) { u.open("column", Area { gap }) }
+pub fn Ui.grid(mut u: Ui, columns: u32, gap: f32) { u.open("grid", Area { columns, gap }) }
+/// A framed panel with room around its content.
+pub fn Ui.panel(mut u: Ui, name: str, a: Area) { u.open(name, Area { pad: if a.pad > 0.0 { a.pad } else { 24.0 }, gap: if a.gap > 0.0 { a.gap } else { 12.0 }, look: if a.look is .None { Look.Panel } else { a.look }, ..a }) }
+/// A panel over everything else, centred, with the rest dimmed and out of reach until you stop calling it. End with `close`.
+pub fn Ui.dialog(mut u: Ui, name: str, a: Area) {
+    u.modal = std.num.max(u.modal, u.layer) + 10
+    let was = u.layer
+    u.layer = u.modal
+    let _ = u.add(Node { id: 0, kind: .Group, name: "${name} scrim", area: Area { anchor: .Fill, look: .Scrim, appear: true } }, 0)
+    let i = u.add(Node { id: 0, kind: .Group, name: name.clone(), area: Area { anchor: .Center, pad: if a.pad > 0.0 { a.pad } else { 28.0 }, gap: if a.gap > 0.0 { a.gap } else { 16.0 }, look: .Panel, appear: true, ..a } }, 0)
+    u.layer = was
+    u.stack.push(i.to_u32())
+}
+/// Where the named container or widget was drawn last frame, in interface units. Use it to draw your own things there.
+pub fn Ui.rect_of(u: Ui, name: str) -> Option<Rect> {
+    for n in u.nodes { if n.name == name { return .Some(u.states[n.state].r) } }
+    .None
+}
+/// Shows a short message for a few seconds at the top of the screen.
+pub fn Ui.toast(mut u: Ui, text: str, icon: Icon, tone: Tone) { u.toasts.push(Toast { text: u.shown(text), icon, tone, age: 0.0, life: 3.2 }) }
+/// Explains the widget made just before, when the pointer rests on it or it has focus.
+pub fn Ui.hint(mut u: Ui, text: str) {
+    let n = u.nodes.len() - 1
+    let (id, s) = (u.nodes[n].id, u.nodes[n].state)
+    let on = !u.touch && u.hot == id && !u.held || u.nav && u.focus == id
+    if on { u.states[s].rest += u.dt } else { u.states[s].rest = 0.0 }
+    if on && u.states[s].rest > 0.45 { u.tip = .Some((s, u.shown(text))) }
+}
+
+/// What the player did to a widget.
+@derive(Copy) priv struct Act { click: bool = false, hold: bool = false, focus: bool = false }
+fn Ui.act(mut u: Ui, i: u64) -> Act {
+    let id = u.nodes[i].id
+    u.nodes[i].acts = true
+    if u.nodes[i].off { return Act {} }
+    if u.nodes[i].layer < u.was_modal { return Act {} }
+    let hot = u.hot == id
+    if hot && u.pressed {
+        u.active = id
+        u.focus = id
+    }
+    let click = u.active == id && u.released && hot || u.focus == id && u.accept
+    Act { click, hold: u.active == id && (u.held || u.released), focus: u.focus == id }
+}
+fn glide(x: f32, to: f32, rate: f32, dt: f32) -> f32 { to + (x - to) * (-rate * dt).exp() }
+/// Moves every animation of a widget one frame on.
+fn Ui.animate(mut u: Ui, i: u64) {
+    let n = u.nodes[i].state
+    let id = u.nodes[i].id
+    let s = u.states[n]
+    let quick: f32 = if u.access.reduced_motion { 1000.0 } else { 1.0 }
+    let ok = !u.nodes[i].off
+    let hover: f32 = if ok && u.hot == id && !u.touch { 1.0 } else { 0.0 }
+    let press: f32 = if ok && (u.active == id && u.held && u.hot == id || u.focus == id && u.accept) { 1.0 } else { 0.0 }
+    let focus: f32 = if u.nav && u.focus == id { 1.0 } else { 0.0 }
+    s.hover = glide(s.hover, hover, 16.0 * quick, u.dt)
+    s.press = glide(s.press, press, 30.0 * quick, u.dt)
+    s.focus = glide(s.focus, focus, 22.0 * quick, u.dt)
+    s.on = if s.age <= u.dt { if u.nodes[i].on { 1.0 } else { 0.0 } } else { glide(s.on, if u.nodes[i].on { 1.0 } else { 0.0 }, 18.0 * quick, u.dt) }
+    s.r = u.nodes[i].r
+    u.states[n] = s
+}

@@ -1,30 +1,93 @@
-/// Every widget, screen and theme of `ui`.
+/// Every widget, screen and theme of `ui`, over a lit 3D scene.
+///
+/// Settings: BONES_PAGE=title|hud|pause|settings|widgets|inventory|talk|results|loading|canvas, BONES_THEME=0..4, BONES_TAB=0..3,
+/// BONES_LANG=en|de|uk|pseudo, BONES_TOUCH=1, BONES_DUMP=1 (print the tree and what `Ui.check` finds), BONES_MANY=n (n extra shapes).
 namespace ui_demo
 
-pub struct Game { app: app.App, canvas: ui.Canvas, paint: ui.Painter, tw: f64 = 0.0 }
+pub struct Game {
+    app: app.App
+    frame: gfx.Frame
+    batch: gfx.Batch
+    models: Vec<u32> = []
+    ui: ui.Ui
+    paint: ui.Painter
+    pad: ui.Pad
+    state: State
+    look: str = ""
+    dump: bool = false
+    many: u64 = 0
+    build_ns: u64 = 0
+}
+fn setting(key: str) -> str needs { rhi.Plat } { app.env(key) ?? "" }
 pub fn init() -> Game needs { rhi.Host, rhi.Plat } {
     let a = app.App.open("Bones UI", 1280, 720)
-    let c = ui.Canvas.new()
-    let px: Vec<u8> = Vec.filled(32 * 32 * 4, 255u8)
-    Game { app: a, canvas: c, paint: ui.Painter.new() }
+    let f = gfx.Frame.new()
+    let b = gfx.Batch.new(f)
+    let u = ui.Ui.new()
+    match ui.Strings.parse("${ui.WORDS_EN}\n${WORDS}") {
+        .Ok(s) => { u.strings = s }
+        .Err(e) => app.log(e)
+    }
+    let s = State.new()
+    s.settings.theme = std.num.parse_u64(setting("BONES_THEME")) ?? 0
+    let lang = setting("BONES_LANG")
+    s.settings.language = if lang == "de" { 1 } else if lang == "uk" { 2 } else if lang == "pseudo" { 3 } else { 0 }
+    s.settings.tab_to(std.num.parse_u64(setting("BONES_TAB")) ?? 0)
+    if app.env("BONES_TEXT") is .Some(t) { s.settings.access.text_scale = (std.num.parse_f64(t) ?? 1.0).to_f32() }
+    s.settings.access.high_contrast = setting("BONES_CONTRAST") == "1"
+    u.touch = setting("BONES_TOUCH") == "1"
+    let p = setting("BONES_PAGE")
+    s.page = if p == "hud" || p == "pause" { Page.Hud } else if p == "widgets" { Page.Widgets } else if p == "inventory" { Page.Inventory } else if p == "talk" { Page.Talk } else if p == "results" { Page.Results } else if p == "loading" { Page.Loading } else if p == "canvas" { Page.Canvas } else { Page.Title }
+    s.paused = p == "pause"
+    s.in_settings = p == "settings"
+    if u.canvas.add_image(128, 128, map_picture()) is .Some(i) { s.map = i }
+    let g = Game { app: a, frame: f, batch: b, ui: u, paint: ui.Painter.new(), pad: ui.Pad.new(), state: s, dump: setting("BONES_DUMP") == "1", many: std.num.parse_u64(setting("BONES_MANY")) ?? 0 }
+    g.models = scene(mut g.batch)
+    g
+}
+/// Applies theme, language and accessibility when they changed.
+pub fn apply(mut u: ui.Ui, s: State, mut seen: str) {
+    let k = s.settings
+    let now = "${k.theme} ${k.language} ${k.access.text_scale} ${k.access.ui_scale} ${k.access.high_contrast} ${k.access.reduced_motion} ${k.access.palette is .RedGreen} ${k.access.palette is .BlueYellow}"
+    if now == seen { return }
+    seen = now
+    u.set_look(s.themes[std.num.min(k.theme, s.themes.len() - 1)], k.access)
+    u.strings.pseudo = k.language == 3
+    let _ = u.strings.use_language(if k.language == 1 { "de" } else if k.language == 2 { "uk" } else { "en" })
 }
 pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat } {
     if !g.app.begin() { return }
-    let t = rhi.Plat.now_ms()
-    g.canvas.begin(g.app.w.to_f32(), g.app.h.to_f32())
-    shapes(mut g.canvas)
-    g.tw = rhi.Plat.now_ms() - t
-    if g.app.frame < 3 { app.log("cpu ${g.tw} ms items ${g.canvas.count()}") }
+    g.pad.read()
+    let t = g.app.time.to_f32()
+    let gas = if g.app.headless { 0.6 + 0.4 * (t * 0.5).sin() } else { g.app.input.axis(app.KEY_S, app.KEY_W) }
+    g.state.speed = (g.state.speed + gas * 60.0 * g.app.dt).clamp(0.0, 236.0)
+    g.state.revs = 0.2 + (g.state.speed / 55.0).fract() * 0.75
+    let start = std.perf.now_ns()
+    apply(mut g.ui, g.state, mut g.look)
+    let safe = ui.phone_insets(g.app.w.to_f32(), g.app.h.to_f32())
+    g.ui.safe = safe
+    g.ui.begin(g.app.input, g.pad, g.app.w, g.app.h, g.app.dt)
+    build(mut g.state, mut g.ui, g.app.dt)
+    g.ui.finish()
+    if g.state.page is .Canvas { shapes(mut g.ui.canvas, g.state.map) }
+    for i in 0..g.many { g.ui.canvas.rect(ui.rect((i % 160).to_f32() * 8.0, (i / 160).to_f32() * 8.0, 6.0, 6.0), ui.Paint { fill: ui.rgba((i * 7919 % 0xffffff).to_u32(), 0.8), radius: 2.0 }) }
+    g.build_ns = std.perf.now_ns() - start
     let c = rhi.Cmd.new()
-    g.paint.draw(mut g.canvas, mut c, .Some(ui.rgb(0x10141f)))
+    let flat = g.state.page is .Canvas
+    if !flat { world(mut g, mut c, t) }
+    g.paint.draw(mut g.ui.canvas, mut c, if flat { .Some(ui.rgb(0x10141f)) } else { .None })
     let _ = c.submit()
+    if g.dump && g.app.frame == 40 {
+        app.log(g.ui.dump())
+        for p in g.ui.check() { app.log("${p.kind}: ${p.text}") }
+    }
     g.app.end()
 }
 pub fn main() -> u8 {
     provide { rhi.Host, rhi.Plat } {
         let g = init()
         while !g.app.quit { frame(mut g) }
-        app.log("cpu ${g.tw} ms gpu ms: ui ${rhi.timing(31)}")
+        app.log("items ${g.ui.canvas.count()} cpu us ${g.build_ns / 1000} gpu ms: ui ${rhi.timing(31)} blur ${rhi.timing(30)}")
         0
     }
 }
