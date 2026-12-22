@@ -1,0 +1,197 @@
+namespace net
+
+struct Party { rooms: Vec<Room>, games: Vec<Toy>, sea: SimNet, now: u64 = 1000, off: Vec<bool>, log: Vec<str>, rng: Rng, walled: bool = false }
+const TICK: f32 = 0.0166667
+
+fn desc(name: str) -> RoomDesc { RoomDesc { game: "test", name: name.clone(), rollback: RollbackDesc { players: 4 } } }
+fn party(n: u64, w: Weather, seed: u64) -> Party {
+    let p = Party { rooms: [], games: [], sea: SimNet.new(w, seed), off: [], log: [], rng: Rng { state: seed } }
+    for i in 0..n { p.enter(desc("p${i}")) }
+    p
+}
+fn Party.enter(mut p: Party, move d: RoomDesc) {
+    let e = p.rng.next()
+    p.rooms.push(if p.rooms.is_empty() { Room.host(move d, "abc234", e, p.now) } else { Room.join(move d, "ABC-234", e, p.now) })
+    p.games.push(toy())
+    p.off.push(false)
+}
+fn Party.run(mut p: Party, frames: u64) {
+    let n = p.rooms.len()
+    for _ in 0..frames {
+        p.now += 16
+        while p.sea.arrive(p.now) is .Some(k) {
+            for i in 0..n {
+                if p.off[i] || k.from == i + 1 || k.to != 0 && k.to != i + 1 { continue }
+                // `walled`: the last two cannot reach each other, only the host.
+                if p.walled && k.from > 1 && i > 0 { continue }
+                p.rooms[i].receive(p.now, k.from, k.data)
+            }
+        }
+        for i in 0..n {
+            if p.off[i] { continue }
+            p.rooms[i].update(p.now)
+            for e in std.mem.take(mut p.rooms[i].events) { match e {
+                .Started(s) => { p.games[i] = toy()
+                    p.log.push("$i start $s") }
+                .CaughtUp(_) => p.log.push("$i caught up")
+                .Joined(name) => p.log.push("$i +$name")
+                .Left(name) => p.log.push("$i -$name")
+                .Hosting => p.log.push("$i hosts")
+                .Dropped => p.log.push("$i dropped")
+                .Closed(why) => p.log.push("$i closed $why")
+                .Chat { from, text } => p.log.push("$i <$from> $text")
+                .Desync { with, at } => p.log.push("$i differs from $with at ${at.tick}")
+            } }
+            let input = p.rng.below(32)
+            let _ = p.rooms[i].step(mut p.games[i], TICK, input)
+            p.rooms[i].flush(p.now)
+            for k in std.mem.take(mut p.rooms[i].out) { p.sea.send(p.now, i + 1, k.to, k.data) }
+        }
+    }
+}
+fn Party.said(p: Party, line: str) -> bool { p.log.contains(line) }
+/// All rooms that are on play the same match and agree on it.
+fn Party.check_same(p: Party, least: u32) {
+    let first = p.off.find_index { x => !x } ?? 0
+    for i in 0..p.rooms.len() {
+        if p.off[i] { continue }
+        let r = p.rooms[i].roll
+        assert p.rooms[i].state == .Playing
+        assert r.confirmed >= least
+        for m in p.rooms[i].members { assert m.peer.differs is .None }
+        for t in r.confirmed - std.num.min(400, r.confirmed)..=r.confirmed {
+            if p.rooms[first].roll.hash_at(t) is .Some(a) { if r.hash_at(t) is .Some(b) { assert a == b } }
+        }
+    }
+}
+
+test "a room fills, chats, gets ready, starts and stops" (seed: u64) {
+    let p = party(3, Weather { latency: 40, jitter: 20, loss: 10.0 }, seed)
+    p.run(200)
+    for r in p.rooms { assert r.state == .Lobby && r.present() == 3 }
+    assert p.rooms[0].is_host() && !p.rooms[1].is_host()
+    p.rooms[1].chat("hello")
+    p.rooms[1].set_ready(true)
+    p.run(100)
+    assert p.said("2 <p1> hello") && p.said("0 <p1> hello") && !p.rooms[0].all_ready()
+    p.rooms[2].set_ready(true)
+    assert p.rooms[2].tell(0, 7, [1u8, 2], true)
+    p.run(100)
+    assert p.rooms[0].all_ready() && p.rooms[1].mail[0].call == 7 && p.rooms[0].mail[0].data == [1u8, 2]
+    assert !p.rooms[1].start(5) && p.rooms[0].start(5)
+    p.run(400)
+    p.check_same(300)
+    assert p.said("2 start 5")
+    p.rooms[0].stop()
+    p.run(100)
+    for r in p.rooms { assert r.state == .Lobby }
+    assert p.rooms[0].start(6)
+    p.run(200)
+    p.check_same(100)
+}
+test "wrong code, wrong version and full rooms are told apart" {
+    let p = party(1, Weather { latency: 5 }, 1)
+    p.enter(RoomDesc { version: 2, ..desc("old") })
+    p.rooms.push(Room.join(desc("lost"), "zzzzzz", 77, 1000))
+    p.games.push(toy())
+    p.off.push(false)
+    p.run(100)
+    assert p.log.any { l => l.starts_with("1 closed The host plays version 1") }
+    assert p.rooms[2].state == .Joining
+    p.rooms[0].desc.members = 2
+    p.enter(desc("a"))
+    p.run(100)
+    p.enter(desc("b"))
+    p.run(100)
+    assert p.said("4 closed The room is full.")
+}
+test "someone late catches up, plays, and keeps the slot after a crash" (seed: u64) {
+    let p = party(2, Weather { latency: 40, jitter: 20, loss: 5.0 }, seed)
+    p.run(150)
+    assert p.rooms[0].start(1)
+    p.run(400)
+    p.enter(RoomDesc { token: 99, ..desc("late") })
+    p.run(400)
+    p.check_same(500)
+    assert p.said("2 caught up") && p.rooms[2].roll.me == 2 && p.rooms[1].roll.seated(2)
+    // The process dies and starts again with the same token.
+    p.off[2] = true
+    p.run(100)
+    p.enter(RoomDesc { token: 99, ..desc("late") })
+    p.run(700)
+    p.check_same(1200)
+    assert p.rooms[3].roll.me == 2 && p.rooms[1].present() == 3
+}
+test "the match outlives its host" (seed: u64) {
+    let p = party(4, Weather { latency: 30, jitter: 20, loss: 5.0 }, seed)
+    p.run(200)
+    assert p.rooms[0].start(1)
+    p.run(200)
+    p.off[0] = true
+    p.run(600)
+    p.check_same(400)
+    let hosts: u64 = 0
+    for r in p.rooms { if r.is_host() { hosts += 1 } }
+    // The old one is off and still believes.
+    assert hosts == 2 && p.rooms[1].host == p.rooms[2].host && p.rooms[2].host == p.rooms[3].host && !p.rooms[2].roll.seated(0)
+    // The old host wakes up, learns it was dropped, and comes back as a guest.
+    p.off[0] = false
+    p.run(600)
+    p.check_same(900)
+    assert p.said("0 dropped") && !p.rooms[0].is_host() && p.rooms[2].roll.seated(p.rooms[0].roll.me)
+}
+test "a player who leaves politely stops nobody" {
+    let p = party(3, Weather { latency: 20 }, 4)
+    p.run(100)
+    assert p.rooms[0].start(1)
+    p.run(200)
+    p.rooms[2].leave()
+    for k in std.mem.take(mut p.rooms[2].out) { p.sea.send(p.now, 3, k.to, k.data) }
+    p.off[2] = true
+    p.run(60)
+    p.check_same(230)
+}
+test "members who cannot reach each other go through the host" {
+    let p = party(3, Weather { latency: 20 }, 4)
+    p.walled = true
+    p.run(150)
+    assert p.rooms[0].start(1)
+    p.run(400)
+    p.check_same(350)
+}
+test "a difference reaches everyone as a report" {
+    let p = party(2, Weather { latency: 20 }, 4)
+    p.run(100)
+    assert p.rooms[0].start(1)
+    p.run(10)
+    p.games[1].cheat = 200
+    p.run(300)
+    assert p.said("0 differs from p1 at 200") && p.said("1 differs from p0 at 200")
+}
+test "junk thrown at a room changes nothing" (seed: u64) {
+    let p = party(2, Weather { latency: 10 }, seed)
+    p.run(100)
+    assert p.rooms[0].start(1)
+    let r = Rng { state: seed }
+    let a = p.rooms[0].me
+    let b = p.rooms[1].me
+    for i in 0..400u32 {
+        // Sealed with the right key: the worst a guest can do.
+        let h = header(if i % 2 == 0 { b } else { 9 }, if i % 5 == 0 { 0 } else { a }, if i % 3 == 0 { 0 } else { 5000 + i })
+        for _ in 0..r.below(300) { h.push_byte((r.next() & 255).to_u8()) }
+        p.rooms[0].receive(p.now, 2, seal(move h, p.rooms[0].key))
+        let l = p.rooms[1].member(a, "x", 0, true, 1)
+        let w = note(r.below(11))
+        for _ in 0..r.below(60) { w.put(r.next(), 64) }
+        let _ = l.link.send(w.finish(), i % 2 == 0)
+        let m = Message { reliable: i % 2 == 0, data: w_bytes(mut r) }
+        p.rooms[0].take_message(b, m)
+        if i % 20 == 0 { p.run(1) }
+    }
+    p.run(100)
+}
+fn w_bytes(mut r: Rng) -> Vec<u8> {
+    let w = note(r.below(11))
+    for _ in 0..r.below(60) { w.put(r.next() >> r.below(64), 64) }
+    w.finish()
+}
