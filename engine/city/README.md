@@ -1,0 +1,71 @@
+# city
+
+Modern cities: roads, buildings, street furniture and traffic, from a recipe, a map extract or a plan file.
+(Villages with houses to walk into are `town`.)
+
+```blood
+let ground = geo.Heights.from_fn(1025, 4.0) { x, z => … }
+let c = city.generate(city.Recipe { pattern: .Valley, style: .European, radius: 1500.0, water: -4.0 }, ground)
+// or: city.City.build(city.read_map(text)?, ground)     OpenStreetMap XML, or the compact format below
+let t = city.Traffic.new(c, city.TrafficDesc { cars: 5000, people: 9000 })
+let v = city.View.new(frame, c, city.ViewDesc { water: -4.0 })
+v.load_all(c, eye)                                      // once, then tiles stream
+
+t.blockers = [city.Blocker { pos: player, vel }]        // traffic brakes for the player
+t.tick(c)                                               // 60 times a second
+frame.begin(…); v.update(frame, c, t, night, wet, [my_car])
+v.cast(mut cmd, k)   v.draw(mut cmd)   v.draw_late(mut cmd)   // in the shadow, opaque and late passes
+```
+
+- **Use `c.ground`, not the heights you passed in**: roads, cuttings and water are cut into it, and it knows asphalt from grass.
+- Questions: `c.road_at(x, z)` (lane, kerb, pavement or junction, exact height and normal), `road_below(x, y, z)` under bridges,
+  `site_at`, `blocks`, `signal`, `c.route(a, b)` and `route.line(c)`. `c.collision(lo, hi)` is a mesh for physics.
+- For other systems: `c.trees` (turn off `ViewDesc.trees` when foliage draws them), `c.areas`, `c.lamps`,
+  `c.lights(eye, n)` for lighting other things at night.
+- Plan files (`parse_plan`, `Plan.write`), metres, +x east, +z south. Roads meet where they share a point:
+
+```
+region american
+road avenue lanes=2+2 name=High_Street : 0 0 120 4 260 0
+road street level=1 form=bridge : 60 -80 60 80
+building use=office height=40 : 10 20 30 20 30 45 10 45
+area park : 40 40 90 40 90 80 40 80
+```
+
+`games/city_demo` shows it: `VIEW=day|night|dusk|aerial|drive PATTERN=valley|grid|radial|organic|coastal|map STYLE=… HIGHWAY=1`.
+
+## Numbers
+
+M4, 1080p, 4x MSAA. The machine was shared with some twenty other builds (load average 20 to 37), so these are not averages: each is the
+fastest tenth of frames in the quietest run. Under that load typical frames read two to five times higher. Measure again on an idle machine.
+
+| Valley city: 733 roads, 4 125 buildings, 50 500 trees | |
+|---|---|
+| Generate | 260 to 400 ms |
+| Mesh all 256 tiles in full, 2.8 M triangles | under 0.5 s, so about 2 ms a tile |
+| Traffic tick, 5 000 cars and 9 000 people | 0.7 to 0.85 ms |
+| `View.update` | 0.8 ms by day, 1.1 ms at night |
+| Recording | 0.03 ms |
+| GPU opaque: street by day, by night | 5.9, 6.9 ms |
+| GPU opaque: aerial, never measured undisturbed | 6 to 9 ms |
+| GPU late (glows): street by night | 3.7 ms |
+
+Shadow passes have no timer slot and are not in the table.
+
+## How
+
+Streets follow a tensor field (Chen et al., *Interactive Procedural Street Modeling*, 2008), spaced as in Jobard and Lefer (1997).
+Cars follow the Intelligent Driver Model (Treiber, Hennecke and Helbing 2000). Routes are A* (Hart, Nilsson and Raphael 1968).
+Windows ray-trace a box room in the pixel shader (after van Dongen, *Interior Mapping*, 2008). Street lamps and headlights sit in two
+16 m grids, so thousands of them light the city. Signs draw their letters from strokes. There are no textures.
+
+## Missing
+
+- Trains, trams, cycle lanes, roundabout markings, painted turn lanes, traffic signs with meaning.
+- OpenStreetMap: turn restrictions, inner rings (courtyards are filled in), the driving side (set `Plan.left_hand`), sloped roofs on anything but four-cornered houses, height data.
+- An extract without buildings stays empty; only `generate` fills blocks.
+- Buildings are shells. Lamps cast no shadows. Headlights beyond 240 m, or past 600 cars, glow but light nothing.
+- Cars pick turns at random, not by route, and never crash or park; now and then two overlap by a bumper in a junction. People walk through each other.
+- Blocks on ground steeper than `Recipe.steepest` stay empty. River banks have no quays. The ground grid is 4 m,
+  so a corner of earth can show at a tunnel mouth.
+- Tiles are built on the main thread: a fast flight at street height costs about 2 ms a tile, at most `ViewDesc.budget` a frame.
