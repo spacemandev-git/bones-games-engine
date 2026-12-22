@@ -1,12 +1,12 @@
 namespace gfx
 
-// Clustered lights: the view is cut into 16 x 9 tiles and 24 depth slices. Each slice is one workgroup. It first
+// Clustered lights: the view is cut into 32 x 18 tiles and 24 depth slices, four workgroups to a slice. Each first
 // marks the lights that touch its depth range, then every cell keeps those that touch its box, in index order.
-// `bones_clusters` row = slice; a cell is 17 texels: the count and a gain, then 16 texels of eight 16-bit indices.
+// `bones_clusters` row = slice * 18 + tile row; a cell is 17 texels: the count and a gain, then 16 texels of eight 16-bit indices.
 // A cell that more than 128 lights touch keeps every shadowed one and an even share of the others, made brighter by
 // the gain to stand for those left out.
-const CLUSTER_W: u32 = 2448
-const CLUSTER_H: u32 = 24
+const CLUSTER_W: u32 = 544
+const CLUSTER_H: u32 = 432
 const CLUSTER_NEAR: f32 = 1.0
 const CLUSTER_FAR: f32 = 400.0
 
@@ -22,14 +22,17 @@ fn touches(i: u32, lo: vec3f, hi: vec3f, mid: vec3f, rad: f32) -> bool {
   let n = bones.counts.x; let near = slice_z(id.z); let far = select(slice_z(id.z + 1u), 1e6, id.z == 23u);
   for (var i = me; i < n; i += 144u) { let z = -(bones.view * vec4f(bones_lights[i].pos, 1)).z; let r = bones_lights[i].range; if (z + r > near && z - r < far) { atomicOr(&mask[i >> 5u], 1u << (i & 31u)); } }
   workgroupBarrier();
-  let t = vec2f(1.0 / bones.proj[0][0], 1.0 / bones.proj[1][1]); let a = (vec2f(id.xy) / vec2f(16, 9) * 2.0 - 1.0) * t; let b = (vec2f(id.xy + 1u) / vec2f(16, 9) * 2.0 - 1.0) * t;
+  let t = vec2f(1.0 / bones.proj[0][0], 1.0 / bones.proj[1][1]); let a = (vec2f(id.xy) / vec2f(32, 18) * 2.0 - 1.0) * t; let b = (vec2f(id.xy + 1u) / vec2f(32, 18) * 2.0 - 1.0) * t;
   let lo = vec3f(min(a * near, a * far), -far); let hi = vec3f(max(b * near, b * far), -near); let mid = (lo + hi) * 0.5; let rad = length(hi - lo) * 0.5;
-  let at = vec2i(i32(id.x + id.y * 16u) * 17, i32(id.z)); var count = 0u; var pack = vec4u(0); var found = 0u; var must = 0u;
+  let at = vec2i(i32(id.x) * 17, i32(id.z * 18u + id.y)); var count = 0u; var pack = vec4u(0); var found = 0u; var must = 0u;
   for (var w = 0u; w < (n + 31u) / 32u; w++) { var m = atomicLoad(&mask[w]); while (m != 0u) { let i = w * 32u + firstTrailingBit(m); m &= m - 1u; if (touches(i, lo, hi, mid, rad)) { found++; must += u32(i < bones.counts.z); } } }
-  let rest = found - must; let room = 128u - must; let thin = rest > room; var k = 0u;
+  let rest = found - must; let room = 128u - must; let thin = rest > room; var k = 0u; var best = 0u; var low = 0xffffffffu;
   for (var w = 0u; w < (n + 31u) / 32u; w++) { var m = atomicLoad(&mask[w]); while (m != 0u && count < 128u) {
-    let i = w * 32u + firstTrailingBit(m); m &= m - 1u; if (!touches(i, lo, hi, mid, rad)) { continue; }
-    if (thin && i >= bones.counts.z) { k++; if (k * room / rest == (k - 1u) * room / rest) { continue; } }
+    var i = w * 32u + firstTrailingBit(m); m &= m - 1u; if (!touches(i, lo, hi, mid, rad)) { continue; }
+    if (thin && i >= bones.counts.z) {
+      // One light of each share, by a hash of its index: a fixed step would fall in with lamps set out in rows.
+      let h = (i * 2654435761u) ^ ((i * 40503u) << 7u); if (h < low) { low = h; best = i; } k++; if (k * room / rest == (k - 1u) * room / rest) { continue; } i = best; low = 0xffffffffu;
+    }
     let e = count & 7u; pack[e >> 1u] |= i << ((e & 1u) * 16u); count++; if (e == 7u) { textureStore(cells, at + vec2i(i32(count >> 3u), 0), pack); pack = vec4u(0); }
   } }
   if ((count & 7u) != 0u) { textureStore(cells, at + vec2i(i32(count >> 3u) + 1, 0), pack); } textureStore(cells, at, vec4u(count, bitcast<u32>(select(1.0, f32(rest) / f32(max(room, 1u)), thin)), 0, 0));

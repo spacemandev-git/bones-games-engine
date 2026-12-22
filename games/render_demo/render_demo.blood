@@ -1,6 +1,6 @@
 /// A courtyard at dusk: six painted materials, glass, car paint, metals, wax and leaves, under hundreds of lamps.
-/// Settings: TIME hour 0..24, VIEW 0..5, LAMPS how many small lights, WET 0..1, CROWD extra instances, and
-/// SCALE, DOF, SPEED (hours per second). Keys: left and right turn the clock, 1 and up change the view, drag to look.
+/// Settings: TIME hour 0..24, VIEW 0..5, LAMPS how many small lights, WET 0..1, CROWD extra instances that lie
+/// still, MOVERS extra ones pushed every frame, WALKERS skinned ones with 32 joints, and SCALE, DOF, SPEED (hours per second). Keys: left and right turn the clock, 1 and up change the view, drag to look.
 namespace render_demo
 
 const VIEWS: u32 = 6
@@ -23,10 +23,14 @@ pub struct Game {
     best: Vec<f32>
     cpu_ns: u64 = 1000000000
     orbit: bool = false
+    pebble: u32
+    movers: Vec<math.Mat4> = []
+    walker: u32
+    walkers: u32 = 0
 }
 
 fn number(key: str, or: f32) -> f32 needs { rhi.Plat } {
-    if app.env(key) is .Some(s) { (std.num.parse_f64(s) catch { _ => or.to_f64() }).to_f32() } else { or }
+    if app.env(key) is .Some(s) { (std.num.parse_f64(s) catch { std.Malformed { .. } => or.to_f64() }).to_f32() } else { or }
 }
 fn at(x: f32, y: f32, z: f32) -> math.Mat4 { math.Mat4.from_translation(math.Vec3.new(x, y, z)) }
 fn turned(x: f32, y: f32, z: f32, a: f32) -> math.Mat4 { at(x, y, z).mul(math.Mat4.from_rotation_y(a)) }
@@ -56,8 +60,16 @@ pub fn init() -> Game needs { rhi.Host, rhi.Plat } {
     let wax = b.add_mesh(knot(0.42, 0.075), geo.Material { albedo: v3(0.86, 0.47, 0.30), rough: 0.38, translucency: 0.9, sheen: 0.15 })
     let lights: Vec<gfx.Light> = []
     string_lamps(mut b, mut lights, number("LAMPS", 420.0).to_u32_sat())
+    let pebble = b.add_mesh(geo.sphere(0.05, 10), geo.Material { albedo: v3(0.35, 0.33, 0.30), rough: 0.8 })
     let crowd = number("CROWD", 0.0).to_u32_sat()
-    if crowd > 0 { add_crowd(mut b, crowd) }
+    if crowd > 0 { let _ = b.place(pebble, strewn(crowd, 77), []) }
+    let reed = lathe([(0.05f32, 0.0f32), (0.05f32, 0.25f32), (0.045f32, 0.5f32), (0.04f32, 0.75f32), (0.03f32, 1.0f32), (0.0f32, 1.05f32)], 12, 1.0)
+    for i in 0..reed.vertex_count() {
+        let t = reed.at(i).y * 28.0
+        for j in [t.to_u32(), t.to_u32() + 1, 0u32, 0u32] { reed.joints.push(j) }
+        for w in [1.0 - t.fract(), t.fract(), 0.0f32, 0.0f32] { reed.weights.push(w) }
+    }
+    let walker = b.add_mesh(reed, geo.Material { albedo: v3(0.55, 0.35, 0.12), rough: 0.6 })
     let lit: Vec<math.Vec3> = [l.color for l in lights]
     f.post.scale = number("SCALE", 1.0)
     f.post.target_ms = number("TARGET_MS", 0.0)
@@ -66,7 +78,7 @@ pub fn init() -> Game needs { rhi.Host, rhi.Plat } {
     f.post.motion_blur = number("BLUR", 0.0)
     f.post.fxaa = number("FXAA", 1.0) > 0.0
     f.post.ao = number("AO", 0.85)
-    Game { app: a, frame: f, batch: b, lights, lit, wax, hour: number("TIME", 19.1), speed: number("SPEED", 0.0), wet: number("WET", 0.0), view: number("VIEW", 0.0).to_u32_sat() % VIEWS, best: Vec.filled(33, 999.0f32), orbit: number("ORBIT", 0.0) > 0.0 }
+    Game { app: a, frame: f, batch: b, lights, lit, wax, hour: number("TIME", 19.1), speed: number("SPEED", 0.0), wet: number("WET", 0.0), view: number("VIEW", 0.0).to_u32_sat() % VIEWS, best: Vec.filled(33, 999.0f32), orbit: number("ORBIT", 0.0) > 0.0, pebble, movers: strewn(number("MOVERS", 0.0).to_u32_sat(), 78), walker, walkers: number("WALKERS", 0.0).to_u32_sat() }
 }
 
 /// Walls, floor, pergola, roof, table and pots.
@@ -200,14 +212,17 @@ fn string_lamps(mut b: gfx.Batch, mut lights: Vec<gfx.Light>, count: u32) needs 
     for i in 0..6u32 { lights.push(gfx.Light { pos: v3(-5.0 + i.to_f32() * 2.0, 3.3, -0.8), range: 7.0, color: hue(i.to_f32() * 0.17).lerp(math.Vec3.ONE, 0.55).scale(16.0), spot: true, dir: v3(0.1, -1.0, -0.8), angle: 0.42 }) }
 }
 /// Small stones by the thousand, to measure placed instances.
-fn add_crowd(mut b: gfx.Batch, count: u32) needs { rhi.Host } {
-    let id = b.add_mesh(geo.sphere(0.05, 10), geo.Material { albedo: v3(0.35, 0.33, 0.30), rough: 0.8 })
-    let m: Vec<math.Mat4> = Vec.with_capacity(count.to_u64())
-    for i in 0..count {
-        let k = i.to_i32()
-        m.push(at(hash(k, 1, 77) * 200.0 - 100.0, 0.02, hash(k, 2, 78) * 200.0 - 100.0))
+fn strewn(count: u32, seed: u32) -> Vec<math.Mat4> {
+    [at(hash(k.to_i32(), 1, seed) * 200.0 - 100.0, 0.02, hash(k.to_i32(), 2, seed) * 200.0 - 100.0) for k in 0..count]
+}
+/// Reeds that bend in waves, each with its own pose.
+fn Game.push_walkers(mut g: Game) {
+    for k in 0..g.walkers {
+        let bend = (g.app.time.to_f32() * 2.0 + k.to_f32() * 0.37).sin() * 0.03
+        let pose: Vec<math.Mat4> = Vec.with_capacity(32)
+        for j in 0..32u32 { pose.push(at(bend * (j * j).to_f32() * 0.03, 0.0, 0.0)) }
+        g.batch.push_skinned(g.walker, at((k % 60).to_f32() * 0.25 - 7.4, 0.0, (k / 60).to_f32() * 0.25 - 6.0), pose)
     }
-    let _ = b.place(id, m, [])
 }
 
 /// Sun, sky and lamp brightness (0..1) at an hour.
@@ -265,6 +280,8 @@ pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat } {
     let none: Vec<gfx.Light> = []
     g.batch.clear()
     g.batch.push(g.wax, at(-3.0, 1.20, 0.1).mul(math.Mat4.from_rotation_y(g.app.time.to_f32() * 0.3)).mul(math.Mat4.from_rotation_x(0.9)))
+    g.batch.push_many(g.pebble, g.movers)
+    g.push_walkers()
     g.batch.upload()
     g.frame.begin(g.app.w, g.app.h, g.app.time, g.look(), env, if lamps > 0.0 { g.lights } else { none })
     let c = rhi.Cmd.new()
