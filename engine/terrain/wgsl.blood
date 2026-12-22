@@ -4,7 +4,7 @@ namespace terrain
 const GROUND_WGSL: str = """
 struct Land {
   base: vec4f,    // first sample x, z, metres per sample, samples per side
-  near: vec4f,    // metres per fine sample, 1 when fine tiles exist, tiles per side, samples per tile
+  near: vec4f,    // metres per fine sample, 1 when fine tiles exist, metres of crags on rock, unused
   look: vec4f,    // first range in metres, first spacing, reach of small bumps, mirror 1 or clamp 0
   sun: vec4f,     // towards the sun the far shadows were made for
   middle: vec4f,  // fine tiles: centre x, z, radius ready, sea level
@@ -46,14 +46,18 @@ fn noise(p: vec2f, seed: u32) -> f32 {
   return mix(mix(corner(i, seed, u), corner(i + vec2i(1, 0), seed, u - vec2f(1, 0)), s.x), mix(corner(i + vec2i(0, 1), seed, u - vec2f(0, 1)), corner(i + vec2i(1, 1), seed, u - vec2f(1, 1)), s.x), s.y) * 1.6;
 }
 fn bumps(p: vec2f) -> f32 { return noise(p / 6.1, 901u) * 0.5 + noise(p / 2.7, 902u) * 0.32 + noise(p / 1.3, 903u) * 0.18; }
+// Broken ribs of bare rock, too fine for the map and too coarse for a texture.
+fn crags(p: vec2f) -> f32 { let r = abs(noise(p / 29.0, 904u)); return (0.3 - r) * 1.1 + (0.25 - abs(noise(p / 12.3 + r, 905u))) * 0.5; }
 struct Spot { p: vec3f, slope: vec2f };
 // The ground at a place, with the small bumps that maps are too coarse to hold. `Map.surface` is the same on the CPU.
 fn ground(p: vec2f, away: f32) -> Spot {
   let k = nearness(p); var h = 0.0; if (k < 1.0) { h = base_height(p); } if (k > 0.0) { h = mix(h, near_height(p), k); }
-  let fade = 1.0 - smoothstep(land.look.z * 0.5, land.look.z, away); if (fade <= 0.0) { return Spot(vec3f(p.x, h, p.y), vec2f(0)); }
+  let wide = 1.0 - smoothstep(land.look.z * 1.5, land.look.z * 3.0, away); if (wide <= 0.0) { return Spot(vec3f(p.x, h, p.y), vec2f(0)); } let fade = 1.0 - smoothstep(land.look.z * 0.5, land.look.z, away);
   var a = textureSampleLevel(splat_a, around, base_uv(p), 0, 0.0); var b = textureSampleLevel(splat_b, around, base_uv(p), 0, 0.0);
-  let size = (dot(a, land.bump[0]) + dot(b, land.bump[1])) * fade; let e = 0.35; let v = bumps(p);
-  return Spot(vec3f(p.x, h + v * size, p.y), vec2f(bumps(p + vec2f(e, 0)) - v, bumps(p + vec2f(0, e)) - v) * size / e);
+  let size = (dot(a, land.bump[0]) + dot(b, land.bump[1])) * fade; let e = 0.35; var s = vec2f(0);
+  if (size > 0.0) { let v = bumps(p); h += v * size; s = vec2f(bumps(p + vec2f(e, 0)) - v, bumps(p + vec2f(0, e)) - v) * size / e; }
+  let tall = a.x * land.near.z * wide; if (tall > 0.01) { let v = crags(p); h += v * tall; s += vec2f(crags(p + vec2f(e, 0)) - v, crags(p + vec2f(0, e)) - v) * tall / e; }
+  return Spot(vec3f(p.x, h, p.y), s);
 }
 struct Tile { @location(0) g: vec2f, @location(1) at: vec4f };  // grid corner; x, z, metres per step, range where the next size takes over
 fn tile_point(t: Tile, eye: vec3f) -> Spot {
@@ -230,11 +234,11 @@ fn dirt(uv: vec2f) -> M { let f = fb(uv, 5, 8, 51u); let lump = fb(uv, 18, 5, 53
   return M(vec3f(tone) * mix(vec3f(1.04, 1.0, 0.95), vec3f(1.0, 1.05, 1.12), s.w * 0.7), h, 0.92 - 0.1 * s.w); }
 fn blade(uv: vec2f, n: i32, s: u32, long: f32) -> vec3f { // height, tone, along
   let p = uv * f32(n); let f = floor(p); let i = vec2i(f); var best = vec3f(0);
-  for (var y = -2; y <= 2; y++) { for (var x = -2; x <= 2; x++) { let q = wrap(i + vec2i(x, y), n); let h = mixbits(q.x, q.y, s); let g = mixbits(q.y, q.x, s + 9u); let a = r1(h) * 6.2831853; let root = f + vec2f(f32(x), f32(y)) + r2(g) - p; let dir = vec2f(cos(a), sin(a)); let len = long * (0.6 + 0.6 * r1(g)); let t = clamp(-dot(root, dir) / len, 0.0, 1.0); let bend = vec2f(-dir.y, dir.x) * (r1(g * 7u + 3u) - 0.5) * t * t * 1.1; let d = length(root + dir * t * len + bend); let wide = 0.15 * (1.0 - t * 0.85); let k = saturate(1.0 - d / wide); let up = k * (0.35 + 0.65 * t) * (0.7 + 0.3 * r1(h * 3u + 1u)); if (up > best.x) { best = vec3f(up, r1(h * 5u + 7u), t); } } } return best; }
+  for (var y = -2; y <= 2; y++) { for (var x = -2; x <= 2; x++) { let q = wrap(i + vec2i(x, y), n); let h = mixbits(q.x, q.y, s); let g = mixbits(q.y, q.x, s + 9u); let a = r1(h) * 6.2831853; let root = f + vec2f(f32(x), f32(y)) + r2(g) - p; let dir = vec2f(cos(a), sin(a)); let len = long * (0.6 + 0.6 * r1(g)); let t = clamp(-dot(root, dir) / len, 0.0, 1.0); let bend = vec2f(-dir.y, dir.x) * (r1(g * 7u + 3u) - 0.5) * t * t * 0.7; let d = length(root + dir * t * len + bend); let wide = 0.115 * (1.0 - t * 0.85); let k = saturate(1.0 - d / wide); let up = k * (0.35 + 0.65 * t) * (0.7 + 0.3 * r1(h * 3u + 1u)); if (up > best.x) { best = vec3f(up, r1(h * 5u + 7u), t); } } } return best; }
 fn grass(uv: vec2f) -> M {
   let q = uv + vec2f(fb(uv, 9, 3, 61u), fb(uv + 0.4, 9, 3, 62u)) * 0.02; let clump = fb(uv, 6, 6, 66u); let fine = fb(uv, 60, 3, 67u); var h = 0.10 + clump * 0.35 + fine * 0.12; var tone = 0.20 + fine * 0.10; var dry = 0.0;
-  let n = array<i32, 4>(128, 96, 72, 54); let tall = array<f32, 4>(0.30, 0.42, 0.55, 0.72); for (var i = 0; i < 4; i++) { let b = blade(q + f32(i) * 0.31, n[i], 63u + u32(i), 1.5); let up = tall[i] * (0.45 + 0.55 * b.x) + clump * 0.35; if (b.x > 0.04 && up > h) { h = up; tone = 0.25 + 0.055 * f32(i) + b.z * 0.17 + b.y * 0.10; dry = b.y; } }
-  return M(vec3f(tone + clump * 0.18) * mix(vec3f(0.95, 1.02, 0.88), vec3f(1.55, 1.12, 1.05), smoothstep(0.55, 0.95, dry + clump * 0.4)), saturate(h), 0.88); }
+  let n = array<i32, 4>(128, 96, 72, 54); let tall = array<f32, 4>(0.30, 0.42, 0.55, 0.72); for (var i = 0; i < 4; i++) { let b = blade(q + f32(i) * 0.31, n[i], 63u + u32(i), 1.9); let up = tall[i] * (0.45 + 0.55 * b.x) + clump * 0.35; if (b.x > 0.04 && up > h) { h = up; tone = 0.25 + 0.04 * f32(i) + b.z * 0.11 + b.y * 0.08; dry = b.y; } }
+  return M(vec3f(tone + clump * 0.18) * mix(vec3f(0.95, 1.02, 0.88), vec3f(1.30, 1.08, 0.95), smoothstep(0.60, 1.0, dry + clump * 0.4)), saturate(h), 0.88); }
 fn sand(uv: vec2f) -> M { let w = fb(uv, 3, 4, 71u); let t = uv.y * 17.0 + uv.x * 3.0 + w * 3.4 + gn(uv * 9.0, 9, 73u) * 0.35; let u = fract(t); let rip = select((1.0 - u) / 0.34, u / 0.66, u < 0.66); let soft = smoothstep(0.0, 1.0, rip) * smoothstep(-0.35, 0.3, fb(uv, 4, 3, 75u) + 0.12); let g = r1(mixbits(i32(uv.x * 1024.0), i32(uv.y * 1024.0), 79u)); let h = saturate(0.25 + soft * 0.45 + w * 0.3 + g * 0.05); return M(vec3f(0.47 + soft * 0.07 + w * 0.10 + (g - 0.5) * 0.09) * mix(vec3f(1), vec3f(1.05, 0.98, 0.9), g), h, 0.88); }
 fn snow(uv: vec2f) -> M { let w = fb(uv, 3, 6, 81u); let d = fb(uv * vec2f(1, 1), 9, 5, 83u); let g = r1(mixbits(i32(uv.x * 1024.0), i32(uv.y * 1024.0), 89u)); let h = saturate(0.5 + w * 0.5 + d * 0.22 + (g - 0.5) * 0.02); return M(vec3f(0.485 + w * 0.02) * mix(vec3f(0.95, 0.98, 1.03), vec3f(1.0), h), h, 0.62 - 0.12 * step(0.93, g)); }
 fn mud(uv: vec2f) -> M { let f = fb(uv, 4, 6, 91u); let c = cell(uv + vec2f(fb(uv, 8, 3, 92u), fb(uv + 0.3, 8, 3, 93u)) * 0.05, 9, 95u); let gap = smoothstep(0.0, 0.09, c.e - c.d); let h = saturate(0.45 + f * 0.4 - (1.0 - gap) * 0.3); return M(vec3f(0.42 + f * 0.25 - (1.0 - gap) * 0.14), h, mix(0.35, 0.8, smoothstep(0.35, 0.6, h))); }
@@ -245,7 +249,7 @@ fn page(k: u32, uv: vec2f) -> M { switch (k) { case 0u: { return rock(uv); } cas
   let size = vec2f(textureDimensions(paint)); let uv = (vec2f(id.xy) + 0.5) / size; let i = vec2i(id.xy); let l = i32(id.z);
   if (id.z == 8u) { textureStore(paint, i, l, saturate(vec4f(fb(uv, 3, 7, 1u), fb(uv + 0.25, 4, 7, 201u), fb(uv + 0.5, 5, 7, 401u), fb(uv, 16, 5, 601u)) * 0.85 + 0.5)); return; }
   // Metres of relief over metres per repeat.
-  let deep = array<f32, 8>(0.16, 0.034, 0.022, 0.018, 0.030, 0.022, 0.050, 0.008)[id.z]; let m = page(id.z, uv); let e = 1.0 / size.x; let gx = (page(id.z, uv + vec2f(e, 0)).h - page(id.z, uv - vec2f(e, 0)).h) * deep / (2.0 * e); let gy = (page(id.z, uv + vec2f(0, e)).h - page(id.z, uv - vec2f(0, e)).h) * deep / (2.0 * e);
+  let deep = array<f32, 8>(0.16, 0.034, 0.015, 0.018, 0.030, 0.022, 0.050, 0.008)[id.z]; let m = page(id.z, uv); let e = 1.0 / size.x; let gx = (page(id.z, uv + vec2f(e, 0)).h - page(id.z, uv - vec2f(e, 0)).h) * deep / (2.0 * e); let gy = (page(id.z, uv + vec2f(0, e)).h - page(id.z, uv - vec2f(0, e)).h) * deep / (2.0 * e);
   textureStore(paint, i, l, vec4f(sqrt(saturate(m.c)), m.h)); textureStore(grain, i, l, vec4f(clamp(vec2f(gx, gy) * 0.25 + 0.5, vec2f(0), vec2f(1)), saturate(m.rough), mix(0.45, 1.0, smoothstep(0.0, 0.55, m.h))));
 }
 """

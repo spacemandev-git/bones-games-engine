@@ -20,6 +20,8 @@ const STEPS: u32 = 64
 const LEVELS: u64 = 16
 /// Metres of small bumps for rock, dirt, grass, sand, snow, mud, gravel, asphalt.
 const BUMP: [f32; 8] = [0.85, 0.20, 0.09, 0.07, 0.12, 0.08, 0.16, 0.0]
+/// Metres of crags on bare rock, seen three times as far as the small bumps.
+const CRAG: f32 = 2.8
 /// Metres per repeat of each material page.
 const REPEAT: [f32; 8] = [5.0, 2.4, 1.6, 2.6, 4.0, 3.0, 2.2, 1.8]
 
@@ -98,7 +100,7 @@ fn fold(i: i32, m: i32, mirror: bool) -> i32 {
 /// pass and `draw` in the opaque pass.
 pub struct View {
     pub desc: ViewDesc
-    /// Triangles sent to the visible pass and to each shadow pass last frame.
+    /// Triangles sent to the visible pass and to all shadow passes together last frame.
     pub triangles: u64 = 0
     pub cast_triangles: u64 = 0
     n: u32
@@ -138,7 +140,8 @@ pub struct View {
     stale: Option<Rect> = Option.None
     dark: bool = true
     lit_for: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
-    counts: [u32; 4] = [0, 0, 0, 0]
+    /// Whole tiles and quarter tiles for the camera, then for each cascade.
+    counts: [u32; 10] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
     near: Near = Near {}
     rocks: Rocks
 }
@@ -229,6 +232,8 @@ fn View.build(f: gfx.Frame, m: Map, d: ViewDesc, fine: bool) -> View needs { rhi
 }
 fn pages_of(t: rhi.Texture) -> rhi.View needs { rhi.Host } { rhi.view(t, rhi.ViewDesc { dim: .D2Array }) }
 const MAX_TILES: u64 = 4096
+/// Metres in front of a cascade from which land still throws shadows into it, as in `gfx.Frame.begin`.
+const CASTER_REACH: f32 = 300.0
 /// A square of STEPS x STEPS cells whose first quarter of indices covers its first quarter of ground.
 fn grid_mesh() -> (Vec<f32>, Vec<u32>) {
     let v: Vec<f32> = []
@@ -281,15 +286,25 @@ fn View.send(mut v: View, m: Map, r: Rect) needs { rhi.Host } {
 }
 
 struct Pick { full: Vec<f32>, part: Vec<f32> }
-struct Eye { x: f32, y: f32, z: f32, planes: [math.Vec4; 4], shadow: bool, sun: math.Vec3, wide: f32 }
+/// A camera, or with `shadow` a cascade: a ball at `mid` that is lit from `sun`.
+@derive(Copy) struct Eye { x: f32, y: f32, z: f32, planes: [math.Vec4; 4], shadow: bool = false, sun: math.Vec3, mid: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }, wide: f32 = 0.0 }
+/// The same balls `gfx.Frame.begin` fits its cascades to.
+fn Eye.cascade(e: Eye, f: gfx.Frame, k: u32) -> Eye {
+    let far = math.Vec2.new(k.to_f32(), (k + 1).to_f32()).scale(1.0 / gfx.CASCADES.to_f32())
+    let (near, end) = (f.env.shadow_distance * (0.12 * far.x + 0.88 * far.x * far.x * far.x), f.env.shadow_distance * (0.12 * far.y + 0.88 * far.y * far.y * far.y))
+    let aspect = f.w.to_f32() / f.h.to_f32()
+    let half = end * (f.camera.fov * 0.5).tan() * (1.0 + aspect * aspect).sqrt()
+    let middle = (near + end) * 0.5
+    let fwd = f.camera.target.sub(f.camera.eye).normalize_or_zero()
+    Eye { shadow: true, mid: f.camera.eye.add(fwd.scale(middle)), wide: (half * half + (end - middle) * (end - middle)).sqrt() + 2.0, ..e }
+}
 /// True when a box may be seen, or may throw a shadow into view.
 fn Eye.sees(e: Eye, x: f32, z: f32, size: f32, lo: f32, hi: f32) -> bool {
     if e.shadow {
-        // Anything near the line from the eye towards the sun.
-        let c = math.Vec3.new(x + size * 0.5 - e.x, (lo + hi) * 0.5 - e.y, z + size * 0.5 - e.z)
-        let r = std.f32.sqrt(size * size * 0.5 + (hi - lo) * (hi - lo) * 0.25)
-        let along = std.f32.max(c.dot(e.sun), 0.0)
-        return along < 1200.0 && c.sub(e.sun.scale(along)).length() < r + e.wide
+        let c = math.Vec3.new(x + size * 0.5, (lo + hi) * 0.5, z + size * 0.5).sub(e.mid)
+        let r = std.f32.sqrt(size * size * 0.5 + (hi - lo) * (hi - lo) * 0.25) + e.wide
+        let along = c.dot(e.sun)
+        return along > -r && along < r + CASTER_REACH && c.sub(e.sun.scale(along)).length() < r
     }
     for p in e.planes {
         let (px, py, pz) = (if p.x > 0.0 { x + size } else { x }, if p.y > 0.0 { hi } else { lo }, if p.z > 0.0 { z + size } else { z })
@@ -300,7 +315,7 @@ fn Eye.sees(e: Eye, x: f32, z: f32, size: f32, lo: f32, hi: f32) -> bool {
 fn View.span(v: View, x: f32, z: f32, size: f32) -> (f32, f32) {
     let k = 1.0 / v.cell
     let (lo, hi) = v.bounds.span((x - v.origin) * k, (z - v.origin) * k, (x + size - v.origin) * k, (z + size - v.origin) * k, v.desc.mirror)
-    (lo - 1.5, hi + 1.5)
+    (lo - 3.0, hi + 3.0)
 }
 /// Chooses tiles after Strugar's continuous level of detail (2010). False when the tile is too far for its level.
 fn View.choose(v: View, e: Eye, x: f32, z: f32, level: u64, range: f32, step: f32, mut out: Pick) -> bool {
@@ -352,7 +367,7 @@ pub fn View.update(mut v: View, mut m: Map, f: gfx.Frame) needs { rhi.Host } {
         v.dark = true
     }
     let first = first_range(v.desc)
-    let u: Vec<f32> = [v.origin, v.origin, v.cell, v.n.to_f32(), v.near.cell, if v.near.on { 1.0 } else { 0.0 }, 0.0, 0.0, first, v.desc.spacing, v.desc.bumps, if v.desc.mirror { 1.0 } else { 0.0 }, sun.x, std.f32.max(sun.y, 0.001), sun.z, 0.0, v.near.x, v.near.z, v.near.ready, v.sea]
+    let u: Vec<f32> = [v.origin, v.origin, v.cell, v.n.to_f32(), v.near.cell, if v.near.on { 1.0 } else { 0.0 }, if v.desc.bumps > 0.0 { CRAG } else { 0.0 }, 0.0, first, v.desc.spacing, v.desc.bumps, if v.desc.mirror { 1.0 } else { 0.0 }, sun.x, std.f32.max(sun.y, 0.001), sun.z, 0.0, v.near.x, v.near.z, v.near.ready, v.sea]
     for k in 0..8u32 {
         let c = math.Vec3.splat(0.2)
         for t in v.tints { if t.ground == k { c = t.color } }
@@ -365,23 +380,27 @@ pub fn View.update(mut v: View, mut m: Map, f: gfx.Frame) needs { rhi.Host } {
     let r1 = math.Vec4.new(p.x_axis.y, p.y_axis.y, p.z_axis.y, p.w_axis.y)
     let r3 = math.Vec4.new(p.x_axis.w, p.y_axis.w, p.z_axis.w, p.w_axis.w)
     let planes = [r3.add(r0), r3.sub(r0), r3.add(r1), r3.sub(r1)]
-    let eye = Eye { x: f.camera.eye.x, y: f.camera.eye.y, z: f.camera.eye.z, planes, shadow: false, sun, wide: f.env.shadow_distance * 1.3 }
-    let a = v.select(eye, v.desc.reach)
-    let b = v.select(Eye { shadow: true, ..eye }, std.f32.min(v.desc.reach, f.env.shadow_distance * 1.3 + 1200.0))
-    let all: Vec<f32> = Vec.with_capacity(a.full.len() + a.part.len() + b.full.len() + b.part.len())
-    let part: u64 = 0
-    for list in [a.full, a.part, b.full, b.part] {
-        let room = MAX_TILES * 4 - all.len()
-        let take = std.num.min(list.len(), room)
-        for i in 0..take { all.push(list[i]) }
-        v.counts[part] = (take / 4).to_u32()
-        part += 1
+    let eye = Eye { x: f.camera.eye.x, y: f.camera.eye.y, z: f.camera.eye.z, planes, sun }
+    let eyes: Vec<Eye> = [eye]
+    for k in 0..gfx.CASCADES { eyes.push(eye.cascade(f, k)) }
+    let all: Vec<f32> = []
+    for i in 0..eyes.len() {
+        let e = eyes[i]
+        let p = v.select(e, if e.shadow { std.f32.min(v.desc.reach, e.mid.sub(f.camera.eye).length() + e.wide * 2.0 + CASTER_REACH) } else { v.desc.reach })
+        let part = i * 2
+        for list in [p.full, p.part] {
+            let take = std.num.min(list.len(), MAX_TILES * 4 - all.len())
+            for q in 0..take { all.push(list[q]) }
+            v.counts[part] = (take / 4).to_u32()
+            part += 1
+        }
     }
     if all.len() > 0 { rhi.write_f32(v.tiles, 0, all) }
-    v.rocks.choose(eye, v.desc.reach)
+    v.rocks.choose(eyes, v.desc.reach)
     let q = v.quarter.to_u64() / 3
     v.triangles = (v.counts[0].to_u64() * 4 + v.counts[1].to_u64()) * q
-    v.cast_triangles = (v.counts[2].to_u64() * 4 + v.counts[3].to_u64()) * q
+    v.cast_triangles = 0
+    for k in 1..5u64 { v.cast_triangles += (v.counts[k * 2].to_u64() * 4 + v.counts[k * 2 + 1].to_u64()) * q }
 }
 /// Records what must be worked out before drawing: materials once, slopes after edits, far shadows when the sun moves.
 /// `timer` is a GPU timer slot, 0 for none.
@@ -433,26 +452,30 @@ pub fn View.compute(mut v: View, mut c: rhi.Cmd, timer: u32) needs { rhi.Host } 
     v.dark = false
     v.near.stale = false
 }
-fn View.tiles_of(v: View, mut c: rhi.Cmd, first: u32, full: u32, part: u32) {
+/// Tiles of the camera (0) or of a cascade (1 and up).
+fn View.tiles_of(v: View, mut c: rhi.Cmd, who: u64) {
+    let first: u32 = 0
+    for i in 0..who * 2 { first += v.counts[i] }
+    let (full, part) = (v.counts[who * 2], v.counts[who * 2 + 1])
     c.vertices(0, v.grid, 0)
     c.vertices(1, v.tiles, 0)
     c.indices(v.index)
     if full > 0 { c.draw_indexed(v.quarter * 4, full, 0, 0, first) }
     if part > 0 { c.draw_indexed(v.quarter, part, 0, 0, first + full) }
 }
-/// Inside `Frame.begin_shadow`.
-pub fn View.cast(v: View, mut c: rhi.Cmd) {
+/// Inside `Frame.begin_shadow`, with the same cascade.
+pub fn View.cast(v: View, mut c: rhi.Cmd, cascade: u32) {
     c.pipeline(v.cast_pipe)
     c.group(1, v.cast_group)
-    v.tiles_of(mut c, v.counts[0] + v.counts[1], v.counts[2], v.counts[3])
-    v.rocks.draw(mut c, v.cast_group, true)
+    v.tiles_of(mut c, cascade.to_u64() + 1)
+    v.rocks.draw(mut c, v.cast_group, cascade.to_u64() + 1)
 }
 /// Inside `Frame.begin_opaque`.
 pub fn View.draw(v: View, mut c: rhi.Cmd) {
     c.pipeline(v.draw_pipe)
     c.group(1, v.group)
-    v.tiles_of(mut c, 0, v.counts[0], v.counts[1])
-    v.rocks.draw(mut c, v.group, false)
+    v.tiles_of(mut c, 0)
+    v.rocks.draw(mut c, v.group, 0)
 }
 
 test "tiles cover the ground around the eye once, without gaps" {

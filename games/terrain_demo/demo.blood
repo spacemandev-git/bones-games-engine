@@ -1,34 +1,64 @@
 /// Landscapes from recipes or a few words, seen with a fly camera.
-///   LAND=alpine|island|canyon|dunes|volcano|hills|coast|moon, or any words; RECIPE=file; CAM=x,z,height,yaw,pitch
-///   (metres above the ground, degrees); MAP=out.png draws a relief map and quits; PRINT=1 logs the recipe.
-/// WASD and QE fly, arrows or the mouse turn, Shift is fast.
+///   LAND=alpine|island|canyon|dunes|volcano|hills|coast|moon|arctic, or any words; RECIPE=file;
+///   CAM=x,z,height,yaw,pitch (metres above the ground, degrees); TILES=1 refines the land in tiles around the camera;
+///   MAP=out.png draws a relief map and quits; PRINT=1 logs the recipe; SAMPLES=n; EDIT=1 tries every brush at start.
+/// WASD and QE fly, arrows or the right mouse button turn, Shift is fast. 1 raise, 2 dig, 3 smooth, 4 flatten, 5 gravel,
+/// 6 erase paint; hold F or the left button to use it where you look.
 namespace terrain_demo
+
+/// Words, camera and sun for a named land.
+struct Scene { name: str, words: str, cam: str, sun: math.Vec3, light: math.Vec3 }
+fn scenes() -> Vec<Scene> {
+    let (high, low) = (math.Vec3.new(7.0, 6.2, 5.0), math.Vec3.new(7.6, 5.6, 3.6))
+    [
+        Scene { name: "alpine", words: "alpine valley with a lake and snowy peaks", cam: "-1500,200,120,78,-7", sun: math.Vec3.new(-0.55, 0.42, -0.35), light: high },
+        Scene { name: "island", words: "tropical island with beaches", cam: "-1130,1300,50,-4,-3", sun: math.Vec3.new(-0.55, 0.62, 0.35), light: high },
+        Scene { name: "canyon", words: "red desert canyon", cam: "-1300,120,90,80,-10", sun: math.Vec3.new(-0.45, 0.50, 0.40), light: low },
+        Scene { name: "dunes", words: "vast sand dunes", cam: "0,0,60,20,-9", sun: math.Vec3.new(-0.75, 0.26, -0.45), light: low },
+        Scene { name: "volcano", words: "volcanic island", cam: "0,2300,240,0,-6", sun: math.Vec3.new(-0.6, 0.40, 0.35), light: high },
+        Scene { name: "hills", words: "rolling green hills with a river", cam: "0,300,30,30,-6", sun: math.Vec3.new(-0.65, 0.36, -0.35), light: high },
+        Scene { name: "coast", words: "rugged coast with cliffs", cam: "200,1300,70,-60,-6", sun: math.Vec3.new(-0.6, 0.45, 0.30), light: high },
+        Scene { name: "moon", words: "the moon", cam: "300,1500,90,20,-12", sun: math.Vec3.new(-0.8, 0.22, -0.3), light: high },
+        Scene { name: "arctic", words: "frozen arctic fjord", cam: "0,300,90,80,-6", sun: math.Vec3.new(-0.7, 0.24, 0.35), light: low },
+    ]
+}
 
 pub struct Game {
     app: app.App
     frame: gfx.Frame
-    map: terrain.Map
+    world: terrain.World
+    tiled: bool
     view: terrain.View
     pools: Pools
     env: gfx.Environment
     eye: math.Vec3
     yaw: f32
     pitch: f32
+    tool: u32 = 0
+    level: f32 = 0.0
+    /// Nanoseconds of terrain work on the CPU, all frames but the first.
+    work: u64 = 0
 }
 
 fn numbers(s: str) -> Vec<f32> { [(std.num.parse_f64(p) ?? 0.0).to_f32() for p in s.split(",")] }
-
-fn land() -> terrain.Recipe needs { rhi.Plat } fails { terrain.Bad } {
+fn scene() -> Scene needs { rhi.Plat } {
+    let want = app.env("LAND") ?? "alpine"
+    let all = scenes()
+    for s in all { if s.name == want { return s.clone() } }
+    // Other words borrow the light and camera of the first scene.
+    Scene { name: "", words: want, ..all[0].clone() }
+}
+fn land(words: str) -> terrain.Recipe needs { rhi.Plat } fails { terrain.Bad } {
     if app.env("RECIPE") is .Some(path) {
         let b = app.load_now(path) ?? fail terrain.Bad { why: "cannot read the recipe '${path}'" }
         return terrain.Recipe.parse(std.text.from_utf8(b) ?? "")?
     }
-    terrain.Recipe.describe(app.env("LAND") ?? "alpine valley with a lake and snowy peaks")?
+    terrain.Recipe.describe(words)?
 }
 /// Builds the land asked for, or gentle hills after a line saying what was wrong with it.
-fn build() -> terrain.Map needs { rhi.Plat, std.tasks.Tasks } {
+fn build(words: str) -> terrain.World needs { rhi.Plat, std.tasks.Tasks } {
     let hills = terrain.Recipe { steps: [.Noise(terrain.Noise {})] }
-    let r = land() catch { terrain.Bad { why } => {
+    let r = land(words) catch { terrain.Bad { why } => {
         app.log("terrain: ${why}")
         hills.clone()
     } }
@@ -36,33 +66,68 @@ fn build() -> terrain.Map needs { rhi.Plat, std.tasks.Tasks } {
     if app.env("PRINT") is .Some(_) { app.log(r.print()) }
     loop {
         let t = rhi.Plat.now_ms()
-        let m = terrain.build(r) catch { terrain.Bad { why } => {
+        let w = try { terrain.World.new(terrain.build(r)?, terrain.WorldDesc { tile: std.num.min(r.samples / 4, 128) })? } catch { terrain.Bad { why } => {
             app.log("terrain: ${why}")
             r = hills.clone()
             continue
         } }
-        app.log("built ${r.name} in ${(rhi.Plat.now_ms() - t).round()} ms: ${m.water.rivers.len()} rivers, ${m.water.lakes.len()} lakes")
-        return m
+        app.log("built ${r.name} in ${(rhi.Plat.now_ms() - t).round()} ms: ${w.map.water.rivers.len()} rivers, ${w.map.water.lakes.len()} lakes")
+        return w
     }
 }
 
 pub fn init() -> Game needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
     let a = app.App.open("Bones terrain", 1280, 720)
     let f = gfx.Frame.new()
-    let m = build()
-    let v = terrain.View.new(f, m, terrain.ViewDesc {})
-    let cam = numbers(app.env("CAM") ?? "0,900,60,0,-4")
-    let e = gfx.Environment { sun_dir: math.Vec3.new(-0.55, 0.42, -0.35), sun_color: math.Vec3.new(7.0, 6.2, 5.0), fog_density: 0.00016, fog_falloff: 0.0012, shadow_distance: 260.0 }
-    let pools = Pools.new(f, m)
-    let g = Game { app: a, frame: f, view: v, pools, env: e, eye: math.Vec3.new(cam[0], m.heights.height(cam[0], cam[1]) + cam[2], cam[1]), yaw: cam[3] / 57.29578, pitch: cam[4] / 57.29578, map: m }
+    let s = scene()
+    let w = build(s.words)
+    let cam = numbers(app.env("CAM") ?? s.cam)
+    while cam.len() < 5 { cam.push(0.0) }
+    let e = gfx.Environment { sun_dir: s.sun, sun_color: s.light, fog_density: 0.00016, fog_falloff: 0.0012, shadow_distance: 260.0 }
+    if s.name == "moon" {
+        e.zenith = math.Vec3.splat(0.008)
+        e.horizon = math.Vec3.splat(0.010)
+        e.fog_density = 0.0
+    }
+    let tiled = app.env("TILES") is .Some(_)
+    let v = if tiled { terrain.View.of_world(f, w, terrain.ViewDesc {}) } else { terrain.View.new(f, w.map, terrain.ViewDesc {}) }
+    litter(mut v, w, s.name, tiled)
+    let eye = math.Vec3.new(cam[0], w.map.heights.height(cam[0], cam[1]) + cam[2], cam[1])
+    if tiled { for _i in 0..64 { w.follow(eye.x, eye.z) } }
+    let pools = Pools.new(f, w.map)
+    let g = Game { app: a, frame: f, world: w, tiled, view: v, pools, env: e, eye, yaw: cam[3] / 57.29578, pitch: cam[4] / 57.29578 }
+    if app.env("EDIT") is .Some(_) { g.rehearse() }
     g
 }
-fn Game.fly(mut g: Game) {
+/// One stroke of every tool in front of the camera.
+fn Game.rehearse(mut g: Game) needs { std.tasks.Tasks } {
+    let fwd = math.Vec3.new(g.yaw.sin(), 0.0, -g.yaw.cos())
+    for tool in 0..6u32 {
+        g.tool = tool
+        for i in 0..14u32 {
+            let p = g.eye.add(fwd.scale(70.0 + tool.to_f32() * 34.0)).add(math.Vec3.new(-fwd.z, 0.0, fwd.x).scale(i.to_f32() * 9.0 - 58.0))
+            if i == 0 { g.level = g.world.map.heights.height(p.x, p.z) }
+            g.dab(p, 1.0)
+        }
+    }
+}
+fn Game.dab(mut g: Game, p: math.Vec3, k: f32) needs { std.tasks.Tasks } {
+    let b = terrain.Brush { tool: .Raise, x: p.x, z: p.z, radius: 16.0, strength: 2.0 * k }
+    let _ = g.world.map.brush(match g.tool {
+        0 => b
+        1 => terrain.Brush { strength: -2.0 * k, ..b }
+        2 => terrain.Brush { tool: .Smooth, strength: k, ..b }
+        3 => terrain.Brush { tool: .Flatten, strength: k, level: g.level, ..b }
+        4 => terrain.Brush { tool: .Paint, strength: k, ground: geo.GRAVEL, ..b }
+        _ => terrain.Brush { tool: .Erase, strength: k, ..b }
+    })
+}
+fn Game.fly(mut g: Game) needs { std.tasks.Tasks } {
     let i = g.app.input
     let dt = g.app.dt
     g.yaw += i.axis(app.KEY_LEFT, app.KEY_RIGHT) * dt * 1.2
     g.pitch = std.f32.clamp(g.pitch + i.axis(app.KEY_DOWN, app.KEY_UP) * dt, -1.5, 1.5)
-    if i.button[1] {
+    if i.button[3] {
         g.yaw += i.mouse_dx * 0.004
         g.pitch = std.f32.clamp(g.pitch - i.mouse_dy * 0.004, -1.5, 1.5)
     }
@@ -70,7 +135,16 @@ fn Game.fly(mut g: Game) {
     let fwd = g.forward()
     let side = math.Vec3.new(-fwd.z, 0.0, fwd.x).normalize_or_zero()
     g.eye = g.eye.add(fwd.scale(i.axis(app.KEY_S, app.KEY_W) * speed * dt)).add(side.scale(i.axis(app.KEY_A, app.KEY_D) * speed * dt))
-    g.eye.y = std.f32.max(g.eye.y + i.axis(app.KEY_Q, app.KEY_E) * speed * dt, g.map.heights.height(g.eye.x, g.eye.z) + 1.7)
+    let floor = if g.tiled { g.world.surface(g.eye.x, g.eye.z) } else { g.world.map.surface(g.eye.x, g.eye.z) }
+    g.eye.y = std.f32.max(g.eye.y + i.axis(app.KEY_Q, app.KEY_E) * speed * dt, floor + 1.7)
+    for k in 0..6u32 { if i.hit(app.KEY_1 + k) { g.tool = k } }
+    // Tiles are cut from the map as it was when they loaded, so brushes work on the plain map.
+    if !g.tiled && (i.held(app.KEY_F) || i.button[1]) {
+        if g.world.map.heights.ray(g.eye, fwd, 2000.0) is .Some(hit) {
+            if i.hit(app.KEY_F) || i.button_pressed[1] { g.level = hit.pos.y }
+            g.dab(hit.pos, std.f32.min(dt * 6.0, 1.0))
+        }
+    }
 }
 fn Game.forward(g: Game) -> math.Vec3 { math.Vec3.new(g.yaw.sin() * g.pitch.cos(), g.pitch.sin(), -(g.yaw.cos() * g.pitch.cos())) }
 
@@ -79,12 +153,17 @@ pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
     g.fly()
     let cam = gfx.Camera { eye: g.eye, target: g.eye.add(g.forward()), near: 0.2, fov: 0.95 }
     g.frame.begin(g.app.w, g.app.h, g.app.time, cam, g.env, [])
-    g.view.update(mut g.map, g.frame)
+    let t = rhi.Plat.now_ms()
+    if g.tiled {
+        g.world.follow(g.eye.x, g.eye.z)
+        g.view.update_world(mut g.world, g.frame)
+    } else { g.view.update(mut g.world.map, g.frame) }
     let c = rhi.Cmd.new()
     g.view.compute(mut c, 4)
+    if g.app.frame > 1 { g.work += ((rhi.Plat.now_ms() - t) * 1000000.0).to_u64() }
     for k in 0..gfx.CASCADES {
         g.frame.begin_shadow(mut c, k)
-        g.view.cast(mut c)
+        g.view.cast(mut c, k)
         c.end()
     }
     g.frame.begin_opaque(mut c)
@@ -100,16 +179,20 @@ pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
 pub fn main() -> u8 {
     provide { rhi.Host, rhi.Plat, std.tasks.PoolTasks } {
         if app.env("MAP") is .Some(path) {
-            let m = build()
-            let p = m.picture(1000)
+            let p = build(scene().words).map.picture(1000)
             let png = image.png_encode(image.Image { w: p.w, h: p.h, pixels: p.pixels }) catch { _ => return 1 }
             return if rhi.Plat.file_write(path, png) == 0 { 0 } else { 1 }
         }
         let g = init()
-        let t = std.perf.now_ns()
-        while !g.app.quit { frame(mut g) }
-        app.log("cpu ms per frame ${(std.perf.now_ns() - t).to_f64() / 1000000.0 / g.app.frame.to_f64()}, triangles ${g.view.triangles} + ${g.view.cast_triangles} per cascade")
-        app.log("gpu ms: opaque ${rhi.timing(1)} late ${rhi.timing(2)} post ${rhi.timing(3)} terrain compute ${rhi.timing(4)}")
+        let (opaque, first): (f64, f64) = (1.0e9, 0.0)
+        while !g.app.quit {
+            frame(mut g)
+            let t = rhi.timing(1).to_f64()
+            if t > 0.0 { opaque = std.num.min(opaque, t) }
+            first = std.num.max(first, rhi.timing(4).to_f64())
+        }
+        app.log("cpu ${g.work.to_f64() / 1000000.0 / std.num.max(g.app.frame.to_f64() - 2.0, 1.0)} ms per frame; triangles ${g.view.triangles} seen, ${g.view.cast_triangles} casting")
+        app.log("gpu least opaque ${opaque} ms, preparation once ${first} ms")
         0
     }
 }
