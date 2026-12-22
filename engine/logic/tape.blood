@@ -17,7 +17,7 @@ namespace logic
     /// Changes: ticks to wait, how many, then (action, new value), in variable-length numbers.
     input: Vec<u8> = []
     hashes: Vec<u32> = []
-    /// One byte per field per tick, to tell which part went astray.
+    /// Per tick: which fields changed, as bits, then one byte of each one's hash. Tells which part went astray.
     parts: Vec<u8> = []
 }
 @derive(Copy, Eq) pub enum TapeMode { Off, Record, Play }
@@ -32,6 +32,9 @@ pub struct Recorder {
     path: str = ""
     file: u32 = 0
     values: Vec<i32> = []
+    /// One byte per field, as recorded, and where in `parts` the next ones are.
+    marks: Vec<u8> = []
+    marks_at: u64 = 0
     at: u64 = 0
     wait: u64 = 0
 }
@@ -44,12 +47,13 @@ fn put_var(mut v: Vec<u8>, x: u64) {
     }
     v.push(r.to_u8())
 }
-fn Recorder.var(mut r: Recorder) -> u64 {
+fn Recorder.var(mut r: Recorder) -> u64 { get_var(r.tape.input, mut r.at) }
+fn get_var(v: [u8], mut at: u64) -> u64 {
     let x: u64 = 0
     let s: u64 = 0
-    while r.at < r.tape.input.len() && s < 63 {
-        let b = r.tape.input[r.at].to_u64()
-        r.at += 1
+    while at < v.len() && s < 63 {
+        let b = v[at].to_u64()
+        at += 1
         x = x | ((b & 127) << s)
         if b < 128 { break }
         s += 7
@@ -95,6 +99,8 @@ pub fn Recorder.begin<T: State>(mut r: Recorder, mut x: T, mut a: Actions) {
         r.tape = Tape { names: [k.name.clone() for k in a.list], fields: part_hashes(x).0, start: to_bytes(x) }
     }
     r.values = Vec.filled(r.tape.names.len(), 0i32)
+    r.marks = Vec.filled(r.tape.fields.len(), 0u8)
+    r.marks_at = 0
     if r.mode == .Play {
         let _ = from_bytes(mut x, r.tape.start.clone())
         r.wait = r.var()
@@ -144,6 +150,8 @@ pub fn Recorder.step(mut r: Recorder, mut a: Actions) {
     }
     a.advance(now)
 }
+/// Fields beyond this many are only covered by the common hash.
+const MOST_FIELDS: u64 = 63
 /// Fingerprints the state after a tick. When playing, `diverged` then tells the first difference.
 pub fn Recorder.check<T: State>(mut r: Recorder, x: T) {
     if r.mode == .Off || r.done { return }
@@ -153,14 +161,28 @@ pub fn Recorder.check<T: State>(mut r: Recorder, x: T) {
     let h32 = (h & 0xffff_ffff).to_u32()
     if r.mode == .Record {
         r.tape.hashes.push(h32)
-        for p in parts { r.tape.parts.push((p & 255).to_u8()) }
+        let bits: u64 = 0
+        let changed: Vec<u8> = []
+        for k in 0..std.num.min(parts.len(), MOST_FIELDS) {
+            let b = (parts[k] & 255).to_u8()
+            if b == r.marks[k] { continue }
+            r.marks[k] = b
+            bits = bits | (1u64 << k)
+            changed.push(b)
+        }
+        put_var(mut r.tape.parts, bits)
+        r.tape.parts.append_move(move changed)
     } else {
-        if r.tape.hashes[r.tick] != h32 && r.diverged.is_empty() {
-            let w = r.tape.fields.len()
-            let bad: Vec<str> = []
-            for k in 0..w {
-                for j in 0..names.len() { if names[j] == r.tape.fields[k] && r.tape.parts[r.tick * w + k].to_u64() != parts[j] & 255 { bad.push(names[j].clone()) } }
+        let bits = get_var(r.tape.parts, mut r.marks_at)
+        for k in 0..r.marks.len() {
+            if k < MOST_FIELDS && bits & (1u64 << k) != 0 && r.marks_at < r.tape.parts.len() {
+                r.marks[k] = r.tape.parts[r.marks_at]
+                r.marks_at += 1
             }
+        }
+        if r.tape.hashes[r.tick] != h32 && r.diverged.is_empty() {
+            let bad: Vec<str> = []
+            for k in 0..std.num.min(r.marks.len(), MOST_FIELDS) { for j in 0..names.len() { if names[j] == r.tape.fields[k] && r.marks[k].to_u64() != parts[j] & 255 { bad.push(names[j].clone()) } } }
             r.diverged = "tick ${r.tick} is the first that differs from the recording, in: ${if bad.len() > 0 { std.text.join(bad, ", ") } else { "fields that were added or removed" }}"
         }
         if r.tick + 1 >= r.tape.hashes.len() { r.done = true }
