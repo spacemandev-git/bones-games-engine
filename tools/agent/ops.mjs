@@ -2,7 +2,7 @@
 // An operation gets checked arguments and a context { session, signal, progress } and returns { text, images?, ok? }.
 import { writeFileSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { ROOT, Refusal, game, games, pkg, packages, summary, hasAgent, settings, inside, output, rel, lock, busy } from './core.mjs'
+import { ROOT, Refusal, game, games, pkg, packages, summary, hasAgent, settings, inside, output, rel, lock, busy, gpuBusy } from './core.mjs'
 import { start, forget, Runs, Link, using, readLog, reason } from './link.mjs'
 import { compile, fromFile, isFile, toFile, keyName, HELP, LOOK } from './script.mjs'
 import * as blood from './build.mjs'
@@ -150,10 +150,10 @@ export const OPS = {
     about: 'Measures a game: CPU zones, GPU passes, percentiles, draws, allocations, memory; names the worst offender, compares with a saved baseline and writes a Chrome trace.',
     args: { game: GAME, seconds: { type: 'number', about: 'game time to measure, default 5' }, size: { ...SIZE, about: 'default 1920x1080' }, play: PLAY, script: SCRIPT, web: WEB, env: ENV, save: { type: 'boolean', about: 'keep this measurement as the new baseline' } },
     run: async (ctx, a) => {
-      game(a.game); if (!hasAgent(a.game)) throw new Refusal(`${a.game} cannot be measured: it has no engine/agent`, 'add it, with zone_start and zone_end around the parts of a frame: docs/AGENTS_GUIDE.md'); const size = sized(a.size, '1920x1080'), secs = range(a.seconds ?? 5, 0.5, 100, 'seconds'), env = settings(a.game, a.env), t = await target(ctx, a.game, a.web), i = await prepare(ctx, a.game, a, { ...t, env }), warm = 60
+      game(a.game); if (!hasAgent(a.game)) throw new Refusal(`${a.game} cannot be measured: it has no engine/agent`, 'add it, with zone_start and zone_end around the parts of a frame: docs/AGENTS_GUIDE.md'); const size = sized(a.size, '1920x1080'), secs = range(a.seconds ?? 5, 0.5, 100, 'seconds'), env = settings(a.game, a.env), t = await target(ctx, a.game, a.web), i = await prepare(ctx, a.game, a, { ...t, env }), warm = 60, crowded = gpuBusy()
       const raw = await session(ctx, a.game, { ...t, size, env }, async l => { await l.play([], warm, { draw: 'all' }); await l.ask('profile start'); await l.play((i?.events ?? []).map(e => ({ ...e, t: e.t + warm })), warm + Math.round(i && a.seconds === undefined ? Math.max(30, i.frames) : secs * 60), { from: warm, draw: 'all' }); return l.ask('profile stop', { timeout: 60000 }) })
-      const d = digest(raw), key = `${a.game}-${size}-${a.web ? 'web' : 'native'}`, reg = regressions(key, d), file = ctx.session.path('profile', key + '.json'); writeFileSync(file, trace(raw, a.game)); const saved = a.save ? `\nbaseline saved: ${saveBaseline(key, d)}` : ''
-      return { ok: !reg.bad || !!a.save, text: `${report(d, `${a.game} ${size}${a.web ? ' web' : ''}`, raw)}\n${reg.text}${saved}${busy() ? '\nnote: ' + busy() : ''}\ntrace: ${rel(file)} (open in ui.perfetto.dev)` }
+      const d = digest(raw), key = `${a.game}-${size}-${a.web ? 'web' : 'native'}`, reg = regressions(key, d, !crowded), file = ctx.session.path('profile', key + '.json'); writeFileSync(file, trace(raw, a.game)); const saved = a.save ? `\nbaseline saved: ${saveBaseline(key, d)}` : ''
+      return { ok: !reg.bad || !!a.save, text: `${report(d, `${a.game} ${size}${a.web ? ' web' : ''}`, raw)}\n${reg.text}${saved}${[busy(), crowded].filter(Boolean).map(n => '\nnote: ' + n).join('')}\ntrace: ${rel(file)} (open in ui.perfetto.dev)` }
     }
   },
   playtest: {

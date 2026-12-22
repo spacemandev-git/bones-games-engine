@@ -43,11 +43,11 @@ export function trace(raw, title) {
 const file = key => join(ROOT, 'build/agent/baselines', key + '.json')
 const flat = d => ({ 'CPU frame': d.frame.p50, 'GPU total': d.gpuTotal.p50, ...Object.fromEntries(Object.entries(d.own).map(([n, s]) => ['CPU ' + n, s.p50])), ...Object.fromEntries(Object.entries(d.gpu).map(([n, s]) => ['GPU ' + n, s.p50])) })
 export function saveBaseline(key, d) { mkdirSync(dirname(file(key)), { recursive: true }); writeFileSync(file(key), JSON.stringify({ at: new Date().toISOString(), times: flat(d), draws: d.draws, allocs: d.allocs })); return rel(file(key)) }
-/// Medians that grew by more than 20 % and 0.2 ms, or counts by more than 20 %. '' without a baseline.
-export function regressions(key, d) {
+/// Medians that grew by more than 20 % and 0.2 ms, or counts by more than 20 %. `gpu` false leaves the GPU out.
+export function regressions(key, d, gpu = true) {
   if (!existsSync(file(key))) return { text: `no baseline yet; keep this one with --save`, bad: 0 }
   const b = JSON.parse(readFileSync(file(key), 'utf8')), now = flat(d), out = []
-  for (const [n, t] of Object.entries(now)) { const was = b.times[n] ?? 0; if (t > was * 1.2 && t - was > 0.2) out.push(`${n} ${was.toFixed(2)} -> ${t.toFixed(2)} ms`) }
+  for (const [n, t] of Object.entries(now)) { const was = b.times[n] ?? 0; if ((gpu || !n.startsWith('GPU')) && t > was * 1.2 && t - was > 0.2) out.push(`${n} ${was.toFixed(2)} -> ${t.toFixed(2)} ms`) }
   for (const k of ['draws', 'allocs']) if (d[k] > b[k] * 1.2 && d[k] - b[k] > 10) out.push(`${k} ${b[k]} -> ${d[k]}`)
   return { text: out.length ? `REGRESSED since ${b.at.slice(0, 16)}: ${out.join(', ')}` : `no regression since the baseline of ${b.at.slice(0, 16)}`, bad: out.length }
 }

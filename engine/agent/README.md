@@ -30,6 +30,8 @@ A headless game that is paused sleeps on the socket and ends after 15 minutes wi
 | agent_demo without drawing | 60 000 to 150 000 ticks a second |
 | one request and answer with 6 ticks | 0.25 ms |
 | `bones screenshot` of an unchanged game | 0.3 s |
+| agent_demo at 1920x1080, median | CPU 0.16 ms, GPU 1.6 ms, 49 draws, 47 MB |
+| playtest of the healthy agent_demo, 118 s of play | 7 s alone, 36 to 60 s beside the other builds |
 
 ## The playtester (`tools/agent/playtest.mjs`)
 It learns what each key does (moves, turns, jumps, in the frame of the player or of the world), walks to markers with A* over a grid it fills by bumping into things, jumps what it can, and tries every
@@ -45,5 +47,5 @@ only if two runs that differ in that input end in the same state everywhere trie
 ## Limits
 - Steering is on the ground plane with keys (mouse look only in random input); no gamepad, no flying, no menus beyond one key that starts the game.
 - Playtests run natively; the web build is filmed, driven and profiled through the same link.
-- Frame time ends at the last zone, so waiting for the display is left out. Browsers round clocks to 0.1 ms and report no memory.
+- Frame time ends at the last zone, so waiting for the display is left out. The profiler says when other programs use the GPU or all cores. Browsers round clocks to 0.1 ms and report no memory.
 - The link needs Unix sockets: macOS and Linux, not Windows.
