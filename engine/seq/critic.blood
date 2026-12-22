@@ -1,0 +1,528 @@
+namespace seq
+
+/// A subject at one instant.
+@derive(Copy) pub struct Stand { pub pos: math.Vec3, pub yaw: f32, pub size: math.Vec3, pub vel: math.Vec3 }
+/// Who a shot must show, over which part of it (0..1).
+@derive(Copy) struct Need { who: u64, from: f32, to: f32 }
+struct Brief { text: str = "", needs: Vec<Need> = [], whip: bool = false, tight: bool = false, group: bool = false }
+
+/// A camera path sampled at a fixed rate, with everyone it might see. Fill it from a script with `Script.take`, or push the
+/// views of a gameplay camera while playing, then ask it questions.
+pub struct Take {
+    /// Samples per second.
+    pub rate: f32
+    pub aspect: f32 = 1.7778
+    pub names: Vec<str>
+    pub views: Vec<View> = []
+    /// Which shot each sample belongs to.
+    pub shots: Vec<i32> = []
+    /// `names.len()` per sample.
+    pub stands: Vec<Stand> = []
+    briefs: Vec<Brief> = []
+}
+pub fn Take.new(names: [str], rate: f32, aspect: f32) -> Take { Take { rate, aspect, names: names.to_vec() } }
+/// Adds one sample. `subjects` are matched to `names` by position.
+pub fn Take.push(mut t: Take, v: View, shot: i32, subjects: [Subject]) {
+    t.views.push(v)
+    t.shots.push(shot)
+    for i in 0..t.names.len() {
+        let s = subjects[std.num.min(i, subjects.len() - 1)].clone()
+        t.stands.push(Stand { pos: s.pos, yaw: s.yaw, size: s.size, vel: s.vel })
+    }
+}
+pub fn Take.seconds(t: Take) -> f32 { t.views.len().to_f32() / t.rate }
+fn Take.stand(t: Take, i: u64, who: u64) -> Stand { t.stands[i * t.names.len() + who] }
+
+/// Samples a sequence `rate` times a second of its own clock.
+pub fn Script.take(s: Script, index: u64, actors: [Subject], rate: f32, aspect: f32, ground: |f32, f32| -> f32 from {}) -> Take {
+    let names: Vec<str> = [a.name.clone() for a in actors]
+    let t = Take { rate, aspect, names }
+    if index >= s.sequences.len() { return t }
+    let q = s.sequences[index]
+    for i in 0..(q.seconds * rate + 0.5).to_u64() {
+        let m = s.at(index, i.to_f32() / rate, actors, ground)
+        t.push(m.view, m.shot, m.subjects)
+    }
+    for l in q.lines {
+        if l.kind != .Shot { continue }
+        t.briefs.clear()
+        for c in l.cues {
+            let b = Brief { text: c.text.clone() }
+            if c.shot >= 0 {
+                let x = q.shots[c.shot.to_u64()]
+                b.group = x.group
+                b.tight = x.size.index() >= 5
+                let gone: f32 = 1.0
+                for m in x.moves {
+                    if m.kind == .Whip { b.whip = true }
+                    if m.to < 0 || m.kind == .Rack { continue }
+                    let (a, z) = x.span(m.segment)
+                    let done = if m.kind == .Whip { a + 0.45 } else { z }
+                    gone = std.f32.min(gone, a / x.seconds)
+                    b.needs.push(Need { who: index_of(actors, x.who[m.to.to_u64()]), from: std.f32.min(done / x.seconds, 0.98), to: 1.0 })
+                }
+                // A pan or tilt without a target arrives on its subject, or leaves it.
+                let (from, to) = (0.0f32, gone)
+                for m in x.moves {
+                    if m.to >= 0 || (m.kind != .Pan && m.kind != .Tilt && m.kind != .Whip && m.kind != .Truck) { continue }
+                    let (a, z) = x.span(m.segment)
+                    if m.kind == .Truck {
+                        from = 0.3
+                        to = std.f32.min(to, 0.7)
+                    } else if m.segment == 0 { from = std.f32.max(from, z * 0.7 / x.seconds) } else { to = std.f32.min(to, a / x.seconds) }
+                }
+                for k in 0..x.who.len() {
+                    if k == 0 || x.group || k.to_i32() == x.behind { b.needs.push(Need { who: index_of(actors, x.who[k]), from, to }) }
+                }
+            } else {
+                for r in q.tracks { if r.kind == .Camera && r.name == c.text { if t.names.contains(r.watch) { b.needs.push(Need { who: index_of(actors, r.watch), from: 0.0, to: 1.0 }) } } }
+            }
+            t.briefs.push(b)
+        }
+        break
+    }
+    t
+}
+
+/// How a subject appears in one picture.
+@derive(Copy) pub struct Sight {
+    /// Share of it inside the frame, and share of that with nothing in front.
+    pub inside: f32 = 0.0
+    pub clear: f32 = 0.0
+    /// Its height over the height of the frame.
+    pub tall: f32 = 0.0
+    /// Where its middle and the top of its head are, -1..1.
+    pub x: f32 = 0.0
+    pub y: f32 = 0.0
+    pub top: f32 = 0.0
+    /// True when the eyes are inside the frame.
+    pub eyes: bool = false
+    pub ahead: bool = false
+    /// What is in the way: a subject's index, or -2 - id for something the cast hit; -1 for nothing.
+    pub by: i64 = -1
+}
+fn body(s: Stand) -> Subject { Subject { pos: s.pos, yaw: s.yaw, size: s.size } }
+/// Metres along a ray to the subject's upright box, or -1.
+fn enter_box(s: Stand, from: math.Vec3, dir: math.Vec3) -> f32 {
+    let q = math.Quat.from_rotation_y(-s.yaw)
+    let (o, d) = (q.mul_vec3(from.sub(s.pos)), q.mul_vec3(dir))
+    let h = math.Aabb.new(math.Vec3.new(-(s.size.x * 0.5), 0.0, -(s.size.z * 0.5)), math.Vec3.new(s.size.x * 0.5, s.size.y, s.size.z * 0.5))
+    if h.contains(o) { return -1.0 }
+    if cast_boxes([h], o, d, 100000.0) is .Some(x) { x.t } else { -1.0 }
+}
+/// Looks at subject `who` in sample `i`. `cast` is a ray against the world; the subjects' own boxes are added to it.
+pub fn Take.sight(t: Take, i: u64, who: u64, cast: |math.Vec3, math.Vec3, f32| -> Option<geo.Hit> from {}) -> Sight {
+    let v = t.views[i]
+    let s = t.stand(i, who)
+    let b = body(s)
+    let mid = v.project(b.at(0.5), t.aspect)
+    let (head, foot, eyes) = (v.project(b.at(1.0), t.aspect), v.project(b.pos, t.aspect), v.project(b.eyes(), t.aspect))
+    let o = Sight { x: mid.x, y: mid.y, ahead: mid.z > 0.0, top: head.y, tall: (head.y - foot.y).abs() * 0.5, eyes: eyes.z > 0.0 && eyes.x.abs() < 1.0 && eyes.y.abs() < 1.0 }
+    let (inside, seen) = (0u32, 0u32)
+    let all: u32 = 0
+    for up in [0.08f32, 0.38f32, 0.68f32, 0.95f32] {
+        for across in [-0.7f32, 0.0f32, 0.7f32] {
+            all += 1
+            let p = b.point(across, up, 0.0)
+            let q = v.project(p, t.aspect)
+            if q.z <= 0.0 || q.x.abs() > 1.0 || q.y.abs() > 1.0 { continue }
+            inside += 1
+            let to = p.sub(v.eye)
+            let far = to.length()
+            let dir = to.scale(1.0 / std.f32.max(far, 0.0001))
+            let own = enter_box(s, v.eye, dir)
+            let reach = if own >= 0.0 { own } else { far } - 0.05
+            let by: i64 = -1
+            if cast(v.eye, dir, std.f32.max(reach, 0.0)) is .Some(h) { if h.t < reach { by = -2 - h.id.to_i64() } }
+            for k in 0..t.names.len() {
+                if k == who { continue }
+                let e = enter_box(t.stand(i, k), v.eye, dir)
+                if e >= 0.0 && e < reach { by = k.to_i64() }
+            }
+            if by == -1 { seen += 1 } else { o.by = by }
+        }
+    }
+    o.inside = inside.to_f32() / all.to_f32()
+    o.clear = if inside > 0 { seen.to_f32() / inside.to_f32() } else { 0.0 }
+    o
+}
+fn Take.blocker(t: Take, by: i64) -> str { if by >= 0 { t.names[by.to_u64()].clone() } else { "object #${-2 - by}" } }
+/// In words: "in view", "partly in view", "too small to read", "hidden by the tower", "out of the frame to the left", "behind the camera".
+fn Take.state(t: Take, s: Sight) -> str {
+    if s.inside <= 0.0 || (s.inside < 0.1 && !s.eyes) {
+        if !s.ahead { return "behind the camera" }
+        if s.x.abs() > s.y.abs() || s.y.abs() < 1.0 { return if s.x < 0.0 { "out of the frame to the left" } else { "out of the frame to the right" } }
+        return if s.y > 0.0 { "above the frame" } else { "below the frame" }
+    }
+    if s.clear < 0.2 { return "hidden by ${t.blocker(s.by)}" }
+    if s.tall < 0.015 { return "too small to read" }
+    if s.clear < 0.6 { return "partly hidden by ${t.blocker(s.by)}" }
+    if s.inside < 0.4 && !s.eyes { return "partly in view" }
+    "in view"
+}
+@derive(Copy) struct Span { from: u64, to: u64 }
+/// Where one subject is over samples `from`..`to`, as "0.0-3.2 s in view (24% of the frame height); …".
+fn Take.story(t: Take, who: u64, from: u64, to: u64, cast: |math.Vec3, math.Vec3, f32| -> Option<geo.Hit> from {}) -> (str, f32) {
+    let out: str = ""
+    let last: str = ""
+    let at = from
+    let tall: f32 = 0.0
+    let good: u64 = 0
+    // Four looks a second at least; every sample for short takes.
+    let step = std.num.max((t.rate / 12.0).to_u64(), 1)
+    let i = from
+    while i <= to {
+        let done = i >= to
+        let s = if done { Sight {} } else { t.sight(i, who, cast) }
+        let state = if done { "" } else { t.state(s) }
+        if state != last {
+            if last != "" {
+                if out != "" { out.push("; ") }
+                out.push("${num(at.to_f32() / t.rate, 1)}-${num(i.to_f32() / t.rate, 1)} s ${last}")
+                if last == "in view" || last.starts_with("partly") { out.push(" (${num(tall * 100.0, 0)}% of the frame height)") }
+            }
+            last = state.clone()
+            at = i
+            tall = 0.0
+        }
+        if state == "in view" || state.starts_with("partly") { good += std.num.min(step, to - i) }
+        tall = std.f32.max(tall, s.tall)
+        if done { break }
+        i = std.num.min(i + step, to)
+    }
+    (out, good.to_f32() / std.num.max(to - from, 1).to_f32())
+}
+/// Where every named subject is over the whole take, one line each.
+pub fn Take.visibility(t: Take, cast: |math.Vec3, math.Vec3, f32| -> Option<geo.Hit> from {}) -> str {
+    let out: str = ""
+    for w in 0..t.names.len() {
+        let (s, k) = t.story(w, 0, t.views.len(), cast)
+        out.push("${t.names[w]}: seen ${num(k * 100.0, 0)}% of the time. ${s}\n")
+    }
+    out
+}
+
+fn runs(flags: [bool], least: u64) -> Vec<Span> {
+    let out: Vec<Span> = []
+    let i: u64 = 0
+    while i < flags.len() {
+        if !flags[i] {
+            i += 1
+            continue
+        }
+        let a = i
+        while i < flags.len() && flags[i] { i += 1 }
+        if i - a >= least { out.push(Span { from: a, to: i }) }
+    }
+    out
+}
+/// Turning speed in radians per second at a sample, of a subject or (who = names.len()) of the camera. Cuts do not count.
+fn Take.turning(t: Take, i: u64, who: u64) -> f32 {
+    if i == 0 { return 0.0 }
+    if who < t.names.len() { return wrap(t.stand(i, who).yaw - t.stand(i - 1, who).yaw) * t.rate }
+    if t.shots[i] != t.shots[i - 1] { return 0.0 }
+    std.f32.clamp(t.views[i].forward().dot(t.views[i - 1].forward()), -1.0, 1.0).acos() * t.rate
+}
+/// Answers "can you still see the palace when she turns?" from the path. It looks for a subject to find, and for when:
+/// someone (a name, or she/he/they) or the camera "turns", "walks" or "stops", "at 3 s", "from 2 to 5 s", "in shot 2".
+pub fn Take.ask(t: Take, question: str, cast: |math.Vec3, math.Vec3, f32| -> Option<geo.Hit> from {}) -> str {
+    let w = [x.replace("?", "") for x in film_words(question)]
+    let n = t.names.len()
+    let count = t.views.len()
+    if count == 0 { return "the take is empty" }
+    let names = [film_words(x) for x in t.names]
+    let (what, doer) = (n + 1, n + 1)
+    let action: str = ""
+    let (from, to) = (-1.0f32, -1.0f32)
+    let i: u64 = 0
+    while i < w.len() {
+        let here = n + 1
+        let k: u64 = 1
+        for j in 0..n {
+            if matches(w, i, names[j]) {
+                here = j
+                k = names[j].len()
+            }
+        }
+        if w[i] == "camera" { here = n }
+        let verb = if i + k < w.len() { w[i + k].clone() } else { "" }
+        let pronoun = w[i] == "she" || w[i] == "he" || w[i] == "they" || w[i] == "it"
+        if (here <= n || pronoun) && (verb.starts_with("turn") || verb.starts_with("walk") || verb.starts_with("run") || verb.starts_with("mov") || verb.starts_with("stop")) {
+            action = verb.clone()
+            doer = here
+        } else if here < n && what > n { what = here }
+        if measure(w[i]) is .Some(m) {
+            if i > 0 && w[i - 1] == "shot" {
+                for q in 0..count {
+                    if t.shots[q] != m.0.to_i32() - 1 { continue }
+                    if from < 0.0 { from = q.to_f32() / t.rate }
+                    to = (q + 1).to_f32() / t.rate
+                }
+            } else if from < 0.0 { from = m.0 } else { to = m.0 }
+        }
+        i += k
+    }
+    if what >= n { return "name what to look for; this take knows: ${std.text.join(t.names.clone(), ", ")}" }
+    let spans: Vec<Span> = []
+    let when: str = "over the whole take"
+    if action != "" {
+        let flags: Vec<bool> = Vec.filled(count, false)
+        let tried: Vec<u64> = if doer <= n { [doer] } else { [j for j in 0..n if j != what] }
+        for d in tried {
+            if spans.len() > 0 { break }
+            for q in 1..count {
+                let speed = if d < n { t.stand(q, d).vel.length() } else { t.views[q].eye.distance(t.views[q - 1].eye) * t.rate }
+                flags[q] = if action.starts_with("turn") { t.turning(q, d).abs() > 0.4 } else if action.starts_with("stop") { speed < 0.1 } else { speed > 0.3 }
+            }
+            spans = runs(flags, std.num.max((t.rate * 0.1).to_u64(), 1))
+            doer = d
+        }
+        let name = if doer < n { t.names[doer].clone() } else if doer == n { "the camera" } else { "anyone" }
+        if spans.len() == 0 {
+            let (s, k) = t.story(what, 0, count, cast)
+            return "${name} never ${action}. Over the whole take ${t.names[what]} is seen ${num(k * 100.0, 0)}% of the time: ${s}."
+        }
+        when = "while ${name} ${action}"
+    } else if from >= 0.0 {
+        let a = std.num.min((from * t.rate).to_u64(), count - 1)
+        let b = if to > from { std.num.min((to * t.rate).to_u64(), count) } else { a + 1 }
+        spans = [Span { from: a, to: std.num.max(b, a + 1) }]
+        when = "then"
+    } else { spans = [Span { from: 0, to: count }] }
+    let all: f32 = 0.0
+    let told: str = ""
+    for s in spans {
+        let (x, k) = t.story(what, s.from, s.to, cast)
+        all += k / spans.len().to_f32()
+        if told != "" { told.push("; ") }
+        told.push(x)
+    }
+    let head = if all > 0.98 { "Yes" } else if all < 0.02 { "No" } else { "Partly (${num(all * 100.0, 0)}%)" }
+    "${head}, ${when}: ${t.names[what]} ${told}."
+}
+
+/// Limits for `Take.critique`.
+@derive(Copy) pub struct Rules {
+    /// Fastest the camera may go, in metres per second or in subject distances per second, whichever is more.
+    pub speed: f32 = 4.0
+    pub speed_share: f32 = 1.0
+    /// The same for how hard it may start, stop or swerve, per second squared.
+    pub push: f32 = 12.0
+    pub push_share: f32 = 4.0
+    /// Fastest turn in radians per second, except for a whip pan.
+    pub turn: f32 = 1.3
+    /// Metres kept from walls and ground.
+    pub gap: f32 = 0.15
+    /// Smallest useful height of the subject on screen.
+    pub smallest: f32 = 0.03
+}
+/// Something to fix: `weight` 3 spoils the shot, 2 is a clear mistake, 1 is a matter of taste.
+pub struct Note { pub from: f32, pub to: f32, pub shot: i32, pub weight: u32, pub text: str }
+
+fn Take.note(t: Take, mut out: Vec<Note>, s: Span, weight: u32, text: str) { out.push(Note { from: s.from.to_f32() / t.rate, to: s.to.to_f32() / t.rate, shot: t.shots[s.from], weight, text: text.clone() }) }
+/// Watches the take as an editor would and lists what is wrong, in time order. `cast` is a ray against the world and
+/// `ground` the height of the ground.
+pub fn Take.critique(t: Take, r: Rules, cast: |math.Vec3, math.Vec3, f32| -> Option<geo.Hit> from {}, ground: |f32, f32| -> f32 from {}) -> Vec<Note> {
+    let out: Vec<Note> = []
+    let n = t.views.len()
+    let a: u64 = 0
+    while a < n {
+        let b = a
+        while b < n && t.shots[b] == t.shots[a] { b += 1 }
+        t.judge(a, b, r, mut out, cast, ground)
+        if b < n { t.judge_cut(b, mut out, cast) }
+        a = b
+    }
+    out.sort_by { x, y => if x.from < y.from { .Less } else if x.from > y.from { .Greater } else { .Equal } }
+    out
+}
+fn Take.judge(t: Take, a: u64, b: u64, r: Rules, mut out: Vec<Note>, cast: |math.Vec3, math.Vec3, f32| -> Option<geo.Hit> from {}, ground: |f32, f32| -> f32 from {}) {
+    let n = b - a
+    let brief = if t.shots[a] >= 0 && t.shots[a].to_u64() < t.briefs.len() { t.briefs[t.shots[a].to_u64()].clone() } else { Brief {} }
+    let some = std.num.max((t.rate * 0.25).to_u64(), 1)
+    let empty: Vec<bool> = Vec.filled(n, false)
+    // The subjects.
+    for d in brief.needs {
+        let name = t.names[d.who].clone()
+        let (gone, hidden, small, cut, air) = (empty.clone(), empty.clone(), empty.clone(), empty.clone(), empty.clone())
+        let by: i64 = -1
+        let side: str = ""
+        for i in 0..n {
+            let k = i.to_f32() / std.num.max(n - 1, 1).to_f32()
+            if k < d.from || k > d.to { continue }
+            let s = t.sight(a + i, d.who, cast)
+            let person = t.stand(a + i, d.who).size.y < 4.0
+            if s.inside < 0.1 || (person && !s.eyes && s.inside < 0.6) {
+                gone[i] = true
+                if side == "" { side = if s.inside <= 0.0 { t.state(s) } else { "head out of the frame" } }
+            } else if s.clear < 0.5 {
+                hidden[i] = true
+                by = s.by
+            } else if s.tall < r.smallest { small[i] = true } else if person && s.tall > 0.45 {
+                if s.top > (if s.tall > 2.2 { 1.35f32 } else { 0.99f32 }) { cut[i] = true }
+                if s.top < 0.25 { air[i] = true }
+            }
+        }
+        for s in runs(gone, some) { t.note(mut out, Span { from: a + s.from, to: a + s.to }, 3, "${name} is ${if side == "head out of the frame" { "cropped: ${side}" } else { side }}") }
+        for s in runs(hidden, some) { t.note(mut out, Span { from: a + s.from, to: a + s.to }, 3, "${name} is hidden by ${t.blocker(by)}") }
+        for s in runs(small, some) { t.note(mut out, Span { from: a + s.from, to: a + s.to }, 2, "${name} is under ${num(r.smallest * 100.0, 0)}% of the frame height; go closer or use a longer lens") }
+        for s in runs(cut, some) { t.note(mut out, Span { from: a + s.from, to: a + s.to }, 2, "no headroom: the top of ${name}'s head is cut") }
+        for s in runs(air, some) { t.note(mut out, Span { from: a + s.from, to: a + s.to }, 1, "too much air above ${name}; tilt down") }
+    }
+    // The camera.
+    let (deep, wall, fast, hard, spin) = (empty.clone(), empty.clone(), empty.clone(), empty.clone(), empty.clone())
+    let (thing, top_speed, top_push, top_turn, low) = (0u32, 0.0f32, 0.0f32, 0.0f32, 1.0e9f32)
+    for i in 0..n {
+        let v = t.views[a + i]
+        let h = v.eye.y - ground(v.eye.x, v.eye.z)
+        if h < r.gap {
+            deep[i] = true
+            low = std.f32.min(low, h)
+        }
+        for d in [math.Vec3.X, math.Vec3.NEG_X, math.Vec3.Y, math.Vec3.NEG_Y, math.Vec3.Z, math.Vec3.NEG_Z] {
+            if cast(v.eye, d, r.gap) is .Some(x) {
+                if !deep[i] {
+                    wall[i] = true
+                    thing = x.id
+                }
+            }
+        }
+        for k in 0..t.names.len() {
+            let s = t.stand(a + i, k)
+            let o = math.Quat.from_rotation_y(-s.yaw).mul_vec3(v.eye.sub(s.pos))
+            if o.x.abs() < s.size.x * 0.5 && o.z.abs() < s.size.z * 0.5 && o.y > 0.0 && o.y < s.size.y { t.note(mut out, Span { from: a + i, to: a + i + 1 }, 3, "the camera is inside ${t.names[k]}") }
+        }
+        if i == 0 { continue }
+        let step = v.eye.sub(t.views[a + i - 1].eye)
+        let far = step.length()
+        if far > 0.001 { if cast(t.views[a + i - 1].eye, step.scale(1.0 / far), far) is .Some(x) {
+            wall[i] = true
+            thing = x.id
+        } }
+        let speed = far * t.rate
+        top_speed = std.f32.max(top_speed, speed)
+        fast[i] = speed > std.f32.max(r.speed, r.speed_share * v.focus)
+        let w = t.turning(a + i, t.names.len())
+        top_turn = std.f32.max(top_turn, w)
+        spin[i] = w > r.turn && !brief.whip
+        if i > 1 {
+            // Over a tenth of a second, so that the shake of a hand does not count.
+            let g = std.num.max((t.rate * 0.1).to_u64(), 1)
+            if i >= g * 2 {
+                let p = v.eye.sub(t.views[a + i - g].eye.scale(2.0)).add(t.views[a + i - g * 2].eye).scale(t.rate * t.rate / (g * g).to_f32()).length()
+                top_push = std.f32.max(top_push, p)
+                hard[i] = p > std.f32.max(r.push, r.push_share * v.focus)
+            }
+        }
+    }
+    for s in runs(deep, 1) { t.note(mut out, Span { from: a + s.from, to: a + s.to }, 3, if low < 0.0 { "the camera is ${num(-low, 1)} m under the ground" } else { "the camera touches the ground" }) }
+    for s in runs(wall, 1) { t.note(mut out, Span { from: a + s.from, to: a + s.to }, 3, "the camera is in or against object #${thing}") }
+    for s in runs(fast, 2) { t.note(mut out, Span { from: a + s.from, to: a + s.to }, 2, "the camera flies at ${num(top_speed, 1)} m/s; give the move more time or less distance") }
+    for s in runs(hard, 2) { t.note(mut out, Span { from: a + s.from, to: a + s.to }, 2, "the camera jerks (${num(top_push, 0)} m/s2)") }
+    for s in runs(spin, 2) { t.note(mut out, Span { from: a + s.from, to: a + s.to }, 2, "the camera turns at ${num(deg(top_turn), 0)} deg/s; slow down, or call it a whip pan") }
+    if n.to_f32() / t.rate < 0.7 { t.note(mut out, Span { from: a, to: b }, 1, "the shot is over before anyone can read it") }
+}
+/// The cut before sample `b`.
+fn Take.judge_cut(t: Take, b: u64, mut out: Vec<Note>, cast: |math.Vec3, math.Vec3, f32| -> Option<geo.Hit> from {}) {
+    let (p, q) = (t.views[b - 1], t.views[b])
+    // A blend is not a cut.
+    if p.eye.distance(q.eye) < 0.05 * p.focus && p.forward().dot(q.forward()) > 0.99 { return }
+    let here = Span { from: b, to: b }
+    let seen = [t.stand(b, w).size.y < 4.0 && t.sight(b - 1, w, cast).inside > 0.2 && t.sight(b, w, cast).inside > 0.2 for w in 0..t.names.len()]
+    for i in 0..seen.len() {
+        if !seen[i] { continue }
+        let s = t.stand(b, i)
+        for j in i + 1..seen.len() {
+            if !seen[j] { continue }
+            let line = t.stand(b, j).pos.sub(s.pos)
+            let (x, y) = (across_line(line, p.eye.sub(s.pos)), across_line(line, q.eye.sub(s.pos)))
+            if x * y < 0.0 && std.f32.min(x.abs(), y.abs()) > 0.15 { t.note(mut out, here, 2, "the cut crosses the line between ${t.names[i]} and ${t.names[j]}: they swap sides of the screen; stay on one side (180-degree rule)") }
+        }
+        let go = math.Vec3.new(s.vel.x, 0.0, s.vel.z)
+        if go.length() > 0.5 {
+            let d = go.normalize_or_zero()
+            let (x, y) = (p.right().dot(d), q.right().dot(d))
+            if x * y < 0.0 && std.f32.min(x.abs(), y.abs()) > 0.4 { t.note(mut out, here, 2, "${t.names[i]} moves ${if x > 0.0 { "right" } else { "left" }} before the cut and ${if y > 0.0 { "right" } else { "left" }} after it; shoot from the same side of the path") }
+        }
+        let (u, v) = (p.eye.sub(s.pos).normalize_or_zero(), q.eye.sub(s.pos).normalize_or_zero())
+        let (h, k) = (t.sight(b - 1, i, cast).tall, t.sight(b, i, cast).tall)
+        if u.dot(v) > 0.9 && h / std.f32.max(k, 0.001) < 1.4 && k / std.f32.max(h, 0.001) < 1.4 && h > 0.15 { t.note(mut out, here, 1, "a jump cut: ${t.names[i]} has the same size from the same side; change the size or move round by 30 degrees") }
+    }
+}
+fn across_line(line: math.Vec3, e: math.Vec3) -> f32 { (line.x * e.z - line.z * e.x) / std.f32.max(line.length() * e.length(), 0.0001) }
+/// Notes as text, one per line: "2.4-3.1 s, shot 2: the hero is hidden by object #4".
+pub fn report(notes: [Note]) -> str {
+    if notes.len() == 0 { return "no problems\n" }
+    let out: str = ""
+    for n in notes {
+        out.push(if n.to > n.from { "${num(n.from, 1)}-${num(n.to, 1)} s" } else { "${num(n.from, 1)} s" })
+        out.push(", shot ${n.shot + 1}: ${n.text}\n")
+    }
+    out
+}
+fn badness(notes: [Note], shot: i32) -> u32 {
+    let sum: u32 = 0
+    for n in notes { if n.shot == shot { sum += n.weight * n.weight } }
+    sum
+}
+/// Tries other angles for every shot that has problems and says which words to add. One line per shot that can be better.
+pub fn Script.advise(s: Script, index: u64, actors: [Subject], aspect: f32, cast: |math.Vec3, math.Vec3, f32| -> Option<geo.Hit> from {}, ground: |f32, f32| -> f32 from {}) -> str {
+    let out: str = ""
+    let take = s.take(index, actors, 12.0, aspect, ground)
+    let base = take.critique(Rules {}, cast, ground)
+    for l in 0..s.sequences[index].lines.len() {
+        if s.sequences[index].lines[l].kind != .Shot { continue }
+        for i in 0..s.sequences[index].lines[l].cues.len() {
+            let c = s.sequences[index].lines[l].cues[i].clone()
+            let now = badness(base, i.to_i32())
+            if c.shot < 0 || now == 0 { continue }
+            let (best, words) = (now, "")
+            for add in ["from the front", "from the left", "from the right", "in profile", "from behind", "high angle", "low angle", "from the left, high angle", "from the right, high angle", "with a long lens", "with a wide lens"] {
+                let x = s.clone()
+                x.sequences[index].lines[l].cues[i].text = "${c.text}, ${add}"
+                if x.settle(actors) != "" { continue }
+                let score = badness(x.take(index, actors, 12.0, aspect, ground).critique(Rules {}, cast, ground), i.to_i32())
+                if score < best {
+                    best = score
+                    words = add.clone()
+                }
+            }
+            if words != "" { out.push("shot ${i + 1} at ${short(c.at)} s: add \"${words}\" (badness ${now} -> ${best})\n") }
+        }
+    }
+    out
+}
+/// Two takes in numbers, side by side: use it to choose between timings of a shot.
+pub fn compare(a: Take, b: Take, name_a: str, name_b: str) -> str {
+    let out = "${pad("", 26)}${pad(name_a, 12)}${name_b}\n"
+    let (x, y) = (a.numbers(), b.numbers())
+    for i in 0..x.len() { out.push("${pad(NUMBER_NAMES[i], 26)}${pad(num(x[i], 2), 12)}${num(y[i], 2)}\n") }
+    out
+}
+fn pad(s: str, n: u64) -> str {
+    let out = s.clone()
+    while out.len() < n { out.push(" ") }
+    out
+}
+const NUMBER_NAMES: [str; 8] = ["seconds", "path, metres", "top speed, m/s", "at, seconds", "mean speed, m/s", "top turn, deg/s", "seconds nearly still", "subject size, last/first"]
+fn Take.numbers(t: Take) -> [f32; 8] {
+    let n = t.views.len()
+    if n < 2 || t.names.len() == 0 { return [0.0f32; 8] }
+    let (path, top, at, spin, still) = (0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32)
+    for i in 1..n {
+        if t.shots[i] != t.shots[i - 1] { continue }
+        let d = t.views[i].eye.distance(t.views[i - 1].eye)
+        path += d
+        if d * t.rate > top {
+            top = d * t.rate
+            at = i.to_f32() / t.rate
+        }
+        spin = std.f32.max(spin, t.turning(i, t.names.len()))
+        if d * t.rate < 0.02 * t.views[i].focus && t.turning(i, t.names.len()) < 0.03 { still += 1.0 / t.rate }
+    }
+    let who = if t.briefs.len() > 0 { if t.briefs[0].needs.len() > 0 { t.briefs[0].needs[0].who } else { 0 } } else { 0 }
+    let (p, q) = (body(t.stand(0, who)), body(t.stand(n - 1, who)))
+    let first = t.views[0].project(p.at(1.0), t.aspect).y - t.views[0].project(p.pos, t.aspect).y
+    let last = t.views[n - 1].project(q.at(1.0), t.aspect).y - t.views[n - 1].project(q.pos, t.aspect).y
+    [t.seconds(), path, top, at, path / t.seconds(), deg(spin), still, last / std.f32.max(first, 0.0001)]
+}

@@ -1,0 +1,350 @@
+namespace seq
+
+/// How a value travels from one key to the next.
+@derive(Copy, Eq) pub enum Ease {
+    /// Holds, then jumps.
+    Step
+    Linear
+    /// Through the keys without overshoot, at rest at both ends of the track.
+    Smooth
+    /// At rest at both keys.
+    Flat
+    /// The slopes (units per second) and handle weights stored with the key.
+    Bezier
+}
+@derive(Copy, Eq) pub enum TrackKind { Float, Color, Move, Light, Camera, Speed, Fade, Bars }
+const TRACK_NAMES: [str; 8] = ["float", "color", "move", "light", "camera", "speed", "fade", "bars"]
+const TRACK_KINDS: [TrackKind; 8] = [.Float, .Color, .Move, .Light, .Camera, .Speed, .Fade, .Bars]
+const TRACK_WIDTH: [u64; 8] = [1, 3, 7, 7, 10, 1, 4, 1]
+const EASE_NAMES: [str; 5] = ["step", "linear", "smooth", "flat", "bezier"]
+const EASES: [Ease; 5] = [.Step, .Linear, .Smooth, .Flat, .Bezier]
+
+/// Keys over time for one named thing. `values` holds `width()` numbers per key:
+/// Float 1; Color r g b; Move x y z, yaw pitch roll in degrees, scale; Light x y z, r g b, range;
+/// Camera eye x y z, look x y z, roll and fov in degrees, focus (0: the look point), f-number; Speed 1;
+/// Fade amount r g b; Bars the share of the height each black bar covers.
+pub struct Track {
+    pub kind: TrackKind
+    pub name: str = ""
+    pub times: Vec<f32> = []
+    pub values: Vec<f32> = []
+    pub eases: Vec<Ease> = []
+    /// For Bezier, per key: the slope of each number leaving it, the slope of each arriving at the next, and two weights
+    /// (0..1 of the gap; a third is neutral). Empty when no key uses it.
+    pub handles: Vec<f32> = []
+    /// Move: turn along the path, and stand on the ground.
+    pub ahead: bool = false
+    pub grounded: bool = false
+    /// Camera: the subject to look at instead of the look point.
+    pub watch: str = ""
+}
+pub fn Track.width(t: Track) -> u64 { TRACK_WIDTH[TRACK_KINDS.to_vec().index_of(t.kind) ?? 0] }
+/// Adds a key. Keys must come in time order; `v` holds `width()` numbers.
+pub fn Track.key(mut t: Track, at: f32, v: [f32], ease: Ease) {
+    t.times.push(at)
+    for x in v { t.values.push(x) }
+    t.eases.push(ease)
+    if t.handles.len() > 0 { for _i in 0..t.width() * 2 + 2 { t.handles.push(0.0) } }
+}
+fn Track.slope(t: Track, i: u64, c: u64) -> f32 {
+    if i == 0 || i + 1 >= t.times.len() { return 0.0 }
+    let w = t.width()
+    let (a, b, d) = (t.values[(i - 1) * w + c], t.values[i * w + c], t.values[(i + 1) * w + c])
+    if (b - a) * (d - b) <= 0.0 { return 0.0 }
+    let (l, r) = ((b - a) / std.f32.max(t.times[i] - t.times[i - 1], 0.0001), (d - b) / std.f32.max(t.times[i + 1] - t.times[i], 0.0001))
+    let m = (d - a) / std.f32.max(t.times[i + 1] - t.times[i - 1], 0.0001)
+    m.signum() * std.f32.min(m.abs(), 3.0 * std.f32.min(l.abs(), r.abs()))
+}
+/// Number `c` of the value at a time. Holds the first and last keys outside them.
+pub fn Track.sample(t: Track, at: f32, c: u64) -> f32 {
+    let n = t.times.len()
+    let w = t.width()
+    if n == 0 { return 0.0 }
+    if at <= t.times[0] { return t.values[c] }
+    if at >= t.times[n - 1] { return t.values[(n - 1) * w + c] }
+    let (lo, hi) = (0u64, n - 1)
+    while hi - lo > 1 {
+        let mid = (lo + hi) / 2
+        if t.times[mid] <= at { lo = mid } else { hi = mid }
+    }
+    let (a, b) = (t.values[lo * w + c], t.values[hi * w + c])
+    let gap = t.times[hi] - t.times[lo]
+    let u = (at - t.times[lo]) / std.f32.max(gap, 0.000001)
+    let e = t.eases[lo]
+    if e == .Step { return a }
+    if e == .Linear { return std.f32.lerp(a, b, u) }
+    if e == .Flat { return std.f32.lerp(a, b, u * u * (3.0 - 2.0 * u)) }
+    let (m0, m1, w0, w1) = if e == .Bezier && t.handles.len() > 0 {
+        let h = lo * (w * 2 + 2)
+        (t.handles[h + c], t.handles[h + w + c], t.handles[h + w * 2], t.handles[h + w * 2 + 1])
+    } else { (t.slope(lo, c), t.slope(hi, c), 1.0f32 / 3.0, 1.0f32 / 3.0) }
+    // Find the curve's parameter at this time, then its value.
+    let s = u
+    if (w0 - 1.0 / 3.0).abs() + (w1 - 1.0 / 3.0).abs() > 0.0001 {
+        let (l, r) = (0.0f32, 1.0f32)
+        for _i in 0..22 {
+            s = (l + r) * 0.5
+            if cubic(0.0, w0, 1.0 - w1, 1.0, s) < u { l = s } else { r = s }
+        }
+    }
+    cubic(a, a + m0 * w0 * gap, b - m1 * w1 * gap, b, s)
+}
+fn cubic(a: f32, b: f32, c: f32, d: f32, s: f32) -> f32 {
+    let r = 1.0 - s
+    r * r * r * a + 3.0 * r * r * s * b + 3.0 * r * s * s * c + s * s * s * d
+}
+pub fn Track.vec3(t: Track, at: f32, c: u64) -> math.Vec3 { math.Vec3.new(t.sample(at, c), t.sample(at, c + 1), t.sample(at, c + 2)) }
+
+@derive(Copy, Eq) pub enum CueKind {
+    /// Text is an animation clip; the line's name is who plays it.
+    Anim
+    Sound
+    Effect
+    /// Anything the game listens for.
+    Event
+    /// A subtitle.
+    Say
+    /// Text is a camera track, or a shot in film words.
+    Shot
+    /// Text is another sequence.
+    Clip
+}
+const CUE_NAMES: [str; 7] = ["anim", "sound", "effect", "event", "say", "shot", "clip"]
+const CUE_KINDS: [CueKind; 7] = [.Anim, .Sound, .Effect, .Event, .Say, .Shot, .Clip]
+pub struct Cue {
+    pub at: f32
+    pub text: str
+    /// 0 lasts until the next cue on the line; events and sounds without a length only start.
+    pub seconds: f32 = 0.0
+    /// Seconds to fade or blend in.
+    pub blend: f32 = 0.0
+    pub rate: f32 = 1.0
+    /// Seconds into the clip to start from.
+    pub from: f32 = 0.0
+    pub gain: f32 = 1.0
+    /// Clip: starts again when it ends.
+    pub loops: bool = false
+    pub quoted: bool = false
+    /// Shot: index into `Sequence.shots`, or -1 for a camera track.
+    pub shot: i32 = -1
+}
+pub struct Line { pub kind: CueKind, pub name: str = "", pub cues: Vec<Cue> = [] }
+pub struct Sequence {
+    pub name: str
+    pub seconds: f32
+    pub tracks: Vec<Track> = []
+    pub lines: Vec<Line> = []
+    pub shots: Vec<Shot> = []
+}
+/// A set of sequences that may play each other as clips.
+pub struct Script { pub sequences: Vec<Sequence> = [] }
+
+pub struct Placed { pub name: str, pub pos: math.Vec3, pub yaw: f32, pub pitch: f32, pub roll: f32, pub scale: f32 }
+pub struct Lamp { pub name: str, pub light: gfx.Light }
+pub struct Value { pub name: str, pub v: math.Vec3 }
+/// A clip, sound or effect that is on now. `time` is seconds into it; `weight` rises over its blend.
+pub struct Playing { pub kind: CueKind, pub name: str, pub text: str, pub time: f32, pub weight: f32, pub gain: f32 }
+/// Everything a sequence says about one instant. It depends only on the time, so scrubbing and playing agree.
+pub struct Moment {
+    pub time: f32 = 0.0
+    pub view: View = View {}
+    /// False when no camera or shot is active.
+    pub seen: bool = false
+    /// Index of the active shot cue, and seconds into it.
+    pub shot: i32 = -1
+    pub shot_time: f32 = 0.0
+    /// The subjects given, where the move tracks put them.
+    pub subjects: Vec<Subject> = []
+    pub floats: Vec<Value> = []
+    pub colors: Vec<Value> = []
+    pub moves: Vec<Placed> = []
+    pub lights: Vec<Lamp> = []
+    pub playing: Vec<Playing> = []
+    pub say: str = ""
+    pub fade: math.Vec4 = math.Vec4 { x: 0.0, y: 0.0, z: 0.0, w: 0.0 }
+    pub bars: f32 = 0.0
+}
+/// A cue whose start was passed.
+pub struct Fired { pub at: f32, pub kind: CueKind, pub name: str, pub text: str, pub gain: f32 }
+
+pub fn Moment.float(m: Moment, name: str, or: f32) -> f32 {
+    for f in m.floats { if f.name == name { return f.v.x } }
+    or
+}
+pub fn Moment.color(m: Moment, name: str, or: math.Vec3) -> math.Vec3 {
+    for f in m.colors { if f.name == name { return f.v } }
+    or
+}
+/// The index of a sequence, or -1.
+pub fn Script.find(s: Script, name: str) -> i64 { if s.sequences.find_index({ q => q.name == name }) is .Some(i) { i.to_i64() } else { -1 } }
+
+/// When a cue ends.
+fn Line.end(l: Line, i: u64, total: f32) -> f32 {
+    let c = l.cues[i].at + l.cues[i].seconds
+    let next = if i + 1 < l.cues.len() { l.cues[i + 1].at } else { total }
+    if l.cues[i].seconds > 0.0 { c } else { next }
+}
+fn Track.place(t: Track, at: f32, ground: |f32, f32| -> f32 from {}) -> Placed {
+    let p = t.vec3(at, 0)
+    let yaw = rad(t.sample(at, 3))
+    if t.ahead && t.times.len() > 1 {
+        // Along the path; while it rests, the way it last went or will first go.
+        let end = t.times[t.times.len() - 1]
+        let q = std.f32.clamp(at, t.times[0], end)
+        for k in 0..400 {
+            let back = q - k.to_f32() * 0.05
+            let x = if back >= t.times[0] { back } else { t.times[0] + (t.times[0] - back) }
+            if x > end { break }
+            let d = t.vec3(x + 0.02, 0).sub(t.vec3(x - 0.02, 0))
+            if d.x * d.x + d.z * d.z > 0.000001 {
+                yaw = yaw_of(d)
+                break
+            }
+        }
+    }
+    Placed { name: t.name.clone(), pos: if t.grounded { math.Vec3.new(p.x, p.y + ground(p.x, p.z), p.z) } else { p }, yaw, pitch: rad(t.sample(at, 4)), roll: rad(t.sample(at, 5)), scale: t.sample(at, 6) }
+}
+/// The subjects at a time: those with a `move` track follow it.
+pub fn Sequence.subjects(q: Sequence, at: f32, actors: [Subject], ground: |f32, f32| -> f32 from {}) -> Vec<Subject> {
+    let out = actors.to_vec()
+    for t in q.tracks {
+        if t.kind != .Move { continue }
+        for i in 0..out.len() {
+            if out[i].name != t.name { continue }
+            let p = t.place(at, ground)
+            let (a, b) = (t.vec3(at - 0.02, 0), t.vec3(at + 0.02, 0))
+            out[i].pos = p.pos
+            out[i].yaw = p.yaw
+            out[i].vel = b.sub(a).scale(25.0)
+        }
+    }
+    out
+}
+fn Sequence.camera(q: Sequence, l: Line, i: u64, at: f32, actors: [Subject], now: [Subject], ground: |f32, f32| -> f32 from {}) -> View {
+    let c = l.cues[i].clone()
+    if c.shot >= 0 { return q.shots[c.shot.to_u64()].view((at - c.at) * c.rate + c.from, q.subjects(c.at, actors, ground), now, ground) }
+    for t in q.tracks {
+        if t.kind != .Camera || t.name != c.text { continue }
+        let eye = t.vec3(at, 0)
+        let look = t.vec3(at, 3)
+        for s in now { if s.name == t.watch { look = s.at(0.8) } }
+        let v = View.look(eye, look, rad(t.sample(at, 7)))
+        let f = t.sample(at, 8)
+        return View { rot: v.rot.mul(math.Quat.from_rotation_z(rad(t.sample(at, 6)))), focus: if f > 0.0 { f } else { v.focus }, stop: t.sample(at, 9), ..v }
+    }
+    View {}
+}
+/// Everything at time `at` of sequence `index`. `actors` are the subjects at rest; `ground` is the height of the ground.
+pub fn Script.at(s: Script, index: u64, at: f32, actors: [Subject], ground: |f32, f32| -> f32 from {}) -> Moment {
+    let m = Moment { time: at, subjects: actors.to_vec() }
+    if index < s.sequences.len() { s.into_moment(index, at, ground, mut m, 0) }
+    m
+}
+fn Script.into_moment(s: Script, index: u64, at: f32, ground: |f32, f32| -> f32 from {}, mut m: Moment, depth: u32) {
+    let q = s.sequences[index]
+    // Nested clips first: the sequence that plays them has the last word.
+    for l in q.lines {
+        if l.kind != .Clip { continue }
+        for i in 0..l.cues.len() {
+            let c = l.cues[i].clone()
+            let n = s.find(c.text)
+            if at < c.at || at >= l.end(i, q.seconds) || n < 0 || depth > 7 { continue }
+            let long = s.sequences[n.to_u64()].seconds
+            let x = (at - c.at) * c.rate + c.from
+            if c.loops { x = std.f32.rem_euclid(x, std.f32.max(long, 0.001)) } else if x > long { continue }
+            s.into_moment(n.to_u64(), x, ground, mut m, depth + 1)
+        }
+    }
+    let actors = m.subjects.clone()
+    m.subjects = q.subjects(at, actors, ground)
+    for t in q.tracks {
+        if t.times.len() == 0 { continue }
+        match t.kind {
+            .Float => m.floats.push(Value { name: t.name.clone(), v: math.Vec3.new(t.sample(at, 0), 0.0, 0.0) })
+            .Color => m.colors.push(Value { name: t.name.clone(), v: t.vec3(at, 0) })
+            .Move => m.moves.push(t.place(at, ground))
+            .Light => m.lights.push(Lamp { name: t.name.clone(), light: gfx.Light { pos: t.vec3(at, 0), color: t.vec3(at, 3), range: t.sample(at, 6) } })
+            .Fade => m.fade = math.Vec4.new(t.sample(at, 1), t.sample(at, 2), t.sample(at, 3), std.f32.clamp(t.sample(at, 0), 0.0, 1.0))
+            .Bars => m.bars = std.f32.clamp(t.sample(at, 0), 0.0, 0.5)
+            .Camera | .Speed => {}
+        }
+    }
+    for l in q.lines {
+        for i in 0..l.cues.len() {
+            let c = l.cues[i].clone()
+            if at < c.at || (at >= l.end(i, q.seconds) && !(l.kind == .Shot && i + 1 == l.cues.len())) { continue }
+            if l.kind == .Shot {
+                let v = q.camera(l, i, at, actors, m.subjects, ground)
+                if i > 0 && at < c.at + c.blend { v = q.camera(l, i - 1, at, actors, m.subjects, ground).blend(v, smooth((at - c.at) / c.blend)) }
+                m.view = v
+                m.seen = true
+                m.shot = i.to_i32()
+                m.shot_time = at - c.at
+            } else if l.kind == .Say { m.say = c.text.clone() } else if l.kind != .Clip && !(l.kind == .Event) {
+                if l.kind != .Anim && c.seconds == 0.0 { continue }
+                m.playing.push(Playing { kind: l.kind, name: l.name.clone(), text: c.text.clone(), time: (at - c.at) * c.rate + c.from, weight: if c.blend > 0.0 { std.f32.min((at - c.at) / c.blend, 1.0) } else { 1.0 }, gain: c.gain })
+            }
+        }
+    }
+}
+/// Cues that start after `from` and up to `to`, nested ones included, in time order. Use `from` = -1 for the very start.
+pub fn Script.fired(s: Script, index: u64, from: f32, to: f32) -> Vec<Fired> {
+    let out: Vec<Fired> = []
+    if index < s.sequences.len() { s.collect(index, from, to, 0.0, 1.0, mut out, 0) }
+    out.sort_by { a, b => if a.at < b.at { .Less } else if a.at > b.at { .Greater } else { .Equal } }
+    out
+}
+fn Script.collect(s: Script, index: u64, from: f32, to: f32, base: f32, rate: f32, mut out: Vec<Fired>, depth: u32) {
+    let q = s.sequences[index]
+    for l in q.lines {
+        for i in 0..l.cues.len() {
+            let c = l.cues[i].clone()
+            if c.at > from && c.at <= to { out.push(Fired { at: base + c.at / rate, kind: l.kind, name: l.name.clone(), text: c.text.clone(), gain: c.gain }) }
+            let n = s.find(c.text)
+            if l.kind != .Clip || n < 0 || depth > 7 { continue }
+            let long = s.sequences[n.to_u64()].seconds
+            let end = std.f32.min(l.end(i, q.seconds), if c.loops { q.seconds } else { c.at + (long - c.from) / c.rate })
+            // Each round of a loop is its own span of the inner clock.
+            let round: f32 = 0.0
+            while round < 1000.0 {
+                let zero = c.at + (round * long - c.from) / c.rate
+                if zero > std.f32.min(to, end) { break }
+                let (a, b) = ((std.f32.max(from, zero + (if round == 0.0 { c.from } else { 0.0 }) / c.rate - 0.0001) - zero) * c.rate, (std.f32.min(to, end) - zero) * c.rate)
+                if b > a { s.collect(n.to_u64(), a, std.f32.min(b, long), base + zero / rate, rate * c.rate, mut out, depth + 1) }
+                if !c.loops { break }
+                round += 1.0
+            }
+        }
+    }
+}
+/// The clock rate at a time, from the `speed` track.
+pub fn Sequence.speed(q: Sequence, at: f32) -> f32 {
+    for t in q.tracks { if t.kind == .Speed && t.times.len() > 0 { return std.f32.max(t.sample(at, 0), 0.0) } }
+    1.0
+}
+/// Sequence time after `dt` real seconds, in steps small enough that the frame rate does not matter.
+pub fn Sequence.advance(q: Sequence, at: f32, dt: f32) -> f32 {
+    let n = std.num.max((dt * 240.0).ceil().to_u32(), 1)
+    let h = dt / n.to_f32()
+    let t = at
+    for _i in 0..n { t += q.speed(t + q.speed(t) * h * 0.5) * h }
+    std.f32.min(t, q.seconds)
+}
+/// Plays one sequence of a script in real time.
+pub struct Player { pub index: u64 = 0, pub time: f32 = 0.0, pub playing: bool = true, pub loops: bool = false, begun: bool = false }
+/// Moves on by `dt` real seconds and returns the cues passed.
+pub fn Player.tick(mut p: Player, s: Script, dt: f32) -> Vec<Fired> {
+    if !p.playing || p.index >= s.sequences.len() { return [] }
+    let q = s.sequences[p.index]
+    let from = if p.begun { p.time } else { p.time - 0.0001 }
+    p.begun = true
+    p.time = q.advance(p.time, dt)
+    let out = s.fired(p.index, from, p.time)
+    if p.time >= q.seconds {
+        if p.loops {
+            p.time = 0.0
+            p.begun = false
+        } else { p.playing = false }
+    }
+    out
+}
