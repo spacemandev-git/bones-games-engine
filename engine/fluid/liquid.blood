@@ -124,6 +124,8 @@ pub struct Liquid {
     args: rhi.Buffer
     push_buf: rhi.Buffer
     pushes: Vec<Push> = []
+    /// Per collider: makes up for the half cell the grid cuts off its surface.
+    trim: Vec<f32>
     lamps: rhi.Buffer
     lamp_ticket: u32 = 0
     lit: Vec<gfx.Light> = []
@@ -257,6 +259,7 @@ pub fn Liquid.new(f: gfx.Frame, s: Solids, desc: LiquidDesc) -> Liquid needs { r
         push_buf
         lamps
         pushes: Vec.filled(MAX_COLLIDERS, Push {})
+        trim: Vec.filled(MAX_COLLIDERS, 1.0f32)
         front: rhi.pipeline(rhi.PipelineDesc { vs: shf, fs: shf, layouts: [f.layout, lf], cull: .None, depth_format: gfx.DEPTH, targets: [rhi.Target { format: rhi.Format.R32F }, rhi.Target { format: rhi.Format.RGBA16F }] })
         front_group: rhi.group(lf, [rhi.Bind.buffer(0, look_uni), rhi.Bind.buffer(1, pos), rhi.Bind.buffer(2, vel), rhi.Bind.buffer(3, look)])
         blur: rhi.compute(rhi.shader("${LOOK}${SMOOTH}"), "blur", [blur_layout])
@@ -347,6 +350,7 @@ pub fn Liquid.tick(mut l: Liquid, s: Solids, colliders: [Collider]) -> bool {
     let w = tick_words(l.bake.grid, TickIn { dt: 1.0 / (60.0 * l.steps.to_f32()), time: l.ticks.to_f32() / 60.0, tick: l.ticks, seed: l.seed, gravity: l.gravity, lo: l.lo, hi: l.hi, walls: l.walls, live: l.live, first, fresh, cap: l.capacity, born: l.born }, s, src, out, colliders)
     l.born = (l.born + fresh) % 1048576
     l.queue.push(w)
+    for i in 0..std.num.min(colliders.len(), MAX_COLLIDERS) { l.trim[i] = colliders[i].trim(l.cell) }
     l.bake_at.push(l.bake.moved(s, colliders) || l.ticks == 1)
     l.fresh.push(fresh)
     true
@@ -355,6 +359,17 @@ pub fn Liquid.tick(mut l: Liquid, s: Solids, colliders: [Collider]) -> bool {
 /// how old depends on the machine: good for floating crates, not for lockstep games.
 pub fn Liquid.push(l: Liquid, i: u32) -> Push { if i.to_u64() < MAX_COLLIDERS { l.pushes[i.to_u64()] } else { Push {} } }
 
+fn Collider.trim(c: Collider, cell: f32) -> f32 {
+    let k: f32 = 1.0
+    let sides: Vec<f32> = match c.shape {
+        .Sphere => [c.size.x, c.size.x, c.size.x]
+        .Capsule => [c.size.x, c.size.x + c.size.y, c.size.x]
+        .Box => [c.size.x, c.size.y, c.size.z]
+        .Mesh => []
+    }
+    for r in sides { k /= std.f32.max(1.0 - 0.45 * cell / std.f32.max(r, 0.0001), 0.5) }
+    k
+}
 fn Liquid.read_push(mut l: Liquid) needs { rhi.Host } {
     let size = MAX_COLLIDERS * 24
     if l.ticket != 0 {
@@ -364,7 +379,7 @@ fn Liquid.read_push(mut l: Liquid) needs { rhi.Host } {
             let n = l.ticket_ticks.to_f32()
             for i in 0..MAX_COLLIDERS {
                 let at = i * 24
-                let k = l.matter.density * h * 60.0 / n
+                let k = l.matter.density * h * 60.0 / n * l.trim[i]
                 l.pushes[i] = Push { force: vec_at(raw, at).scale(k / 4096.0), torque: vec_at(raw, at + 12).scale(k * l.cell / 1024.0), tick: l.ticket_at }
             }
             l.ticket = 0

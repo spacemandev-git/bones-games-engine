@@ -30,7 +30,9 @@ pub struct Game {
     every: u64 = 60
     tick: u32 = 0
     cpu_ms: f64 = 0.0
-    best: Vec<f32> = []
+    best: Vec<f32> = Vec.filled(10, 1000.0f32)
+    /// Without a window nothing holds the CPU back; reading this after each frame does.
+    pace: Option<rhi.Buffer> = .None
 }
 fn v3(x: f32, y: f32, z: f32) -> math.Vec3 { math.Vec3.new(x, y, z) }
 fn paint(r: f32, g: f32, b: f32, rough: f32) -> geo.Material { geo.Material { albedo: v3(r, g, b), rough } }
@@ -43,7 +45,7 @@ fn Game.box(mut g: Game, at: math.Vec3, half: math.Vec3, k: geo.Material, solid:
 fn Game.tank(mut g: Game, lo: math.Vec3, size: math.Vec3) needs { rhi.Host } {
     let mid = lo.add(size.scale(0.5))
     let k = paint(0.06, 0.065, 0.07, 0.35)
-    let t: f32 = 0.025
+    let t = 0.008 + size.y * 0.0065
     for s in [-1.0f32, 1.0f32] {
         g.box(v3(mid.x, lo.y + size.y, mid.z + s * (size.z * 0.5 + t)), v3(size.x * 0.5 + 2.0 * t, t, t), k, false)
         g.box(v3(mid.x + s * (size.x * 0.5 + t), lo.y + size.y, mid.z), v3(t, t, size.z * 0.5 + 2.0 * t), k, false)
@@ -62,6 +64,7 @@ pub fn init() -> Game needs { rhi.Host, rhi.Plat } {
     let f = gfx.Frame.new()
     let g = Game { app: a, batch: gfx.Batch.new(f), solids: fluid.Solids.none(), scene: app.env("SCENE") ?? "dam", frame: f }
     g.shots = app.env("SHOTS") ?? ""
+    if app.env("BONES_HEADLESS").is_some() { g.pace = .Some(rhi.buffer(4, rhi.BUF_COPY_SRC | rhi.BUF_COPY_DST)) }
     g.every = number(app.env("EVERY"), 60.0).to_u64()
     g.build()
     g
@@ -114,12 +117,15 @@ fn Game.float_crates(mut g: Game) {
         if m > 0.0 {
             let b = g.props[i].body
             let p = g.liquids[0].push(slot)
-            // The push is a few frames old; drag keeps that from turning into bouncing.
-            let f = p.force.scale(std.f32.min(1.0, 45.0 * m / std.f32.max(p.force.length(), 0.001)))
-            b.vel = b.vel.add(f.scale(dt / m)).add(v3(0.0, -9.81 * dt, 0.0)).scale(0.955)
-            b.spin = b.spin.add(p.torque.scale(dt / (m * b.size.x * b.size.x * 0.667))).scale(0.93)
+            // The push is a few frames old. Water moving along with the crate (half its volume), a limit and drag while
+            // it is wet keep that delay from turning into jumps.
+            let heavy = m + 32.0
+            let f = p.force.scale(std.f32.min(1.0, 800.0 / std.f32.max(p.force.length(), 0.001))).add(v3(0.0, -9.81 * m, 0.0))
+            let wet = std.f32.clamp(p.force.length() / 500.0, 0.0, 1.0)
+            b.vel = b.vel.add(f.scale(dt / heavy)).scale(0.995 - 0.10 * wet)
+            b.spin = b.spin.add(p.torque.scale(dt / (heavy * b.size.x * b.size.x * 0.667))).scale(0.93)
             let next = b.pos.add(b.vel.scale(dt))
-            let r = b.size.x
+            let r = b.size.x * 1.3
             for a in [(v3(1.0, 0.0, 0.0), 3.2 - r), (v3(-1.0, 0.0, 0.0), 3.2 - r), (v3(0.0, -1.0, 0.0), -r), (v3(0.0, 0.0, 1.0), 1.4 - r), (v3(0.0, 0.0, -1.0), 1.4 - r)] {
                 let over = next.dot(a.0) - a.1
                 if over > 0.0 {
@@ -328,7 +334,7 @@ fn Game.creature(mut g: Game) needs { rhi.Host, rhi.Plat } {
     for s in [-1.0f32, 1.0f32] { g.limb(v3(s * 0.083, 0.035, 0.187), v3(0.033, 0.036, 0.026), 1, black) }
     g.limb(v3(0.0, -0.03, 0.232), v3(0.030, 0.022, 0.018), 1, black)
     let d = fluid.StrandDesc { count: 80000, points: 7, length: 0.085, lay: 0.62, comb: v3(0.0, -0.45, -1.0), color: v3(0.20, 0.075, 0.022), color_tip: v3(0.60, 0.28, 0.095), timer: 9 }
-    g.strands.push(fluid.Strands.new(g.frame, g.solids, d, m) { p, n => bare(p) })
+    g.strands.push(fluid.Strands.new(g.frame, g.solids, d, m) { p, _n => bare(p) })
     g.pose(0.0)
     g.cam = gfx.Camera { eye: v3(1.05, 0.95, 1.75), target: v3(0.0, 0.43, -0.12), fov: 0.60 }
 }
@@ -376,7 +382,7 @@ fn Game.hair(mut g: Game) needs { rhi.Host, rhi.Plat } {
     g.limb(v3(0.0, -0.315, -0.02), v3(0.185, 0.085, 0.090), 1, clay)
     let d = fluid.StrandDesc { comb: v3(0.0, -0.5, -1.0), timer: 9, ..fluid.StrandDesc.long_hair() }
     // Hair grows above a line that runs from the forehead down behind the ears.
-    g.strands.push(fluid.Strands.new(g.frame, g.solids, d, m) { p, n => if p.y > 0.050 + p.z * 0.45 - std.f32.max(-p.z, 0.0) * 0.8 { 1.0 } else { 0.0 } })
+    g.strands.push(fluid.Strands.new(g.frame, g.solids, d, m) { p, _n => if p.y > 0.050 + p.z * 0.45 - std.f32.max(-p.z, 0.0) * 0.8 { 1.0 } else { 0.0 } })
     g.shake(0.0)
     g.cam = gfx.Camera { eye: v3(0.62, 1.12, 1.15), target: v3(0.0, 0.93, 0.0), fov: 0.60 }
 }
@@ -429,9 +435,9 @@ fn Game.step(mut g: Game) {
     if g.scene == "dam" { g.float_crates() }
     let bodies = g.hidden.clone()
     for p in g.props { if p.solid { bodies.push(p.body) } }
-    for i in 0..g.liquids.len() { let _ = g.liquids[i].tick(g.solids, bodies) }
-    for i in 0..g.gases.len() { let _ = g.gases[i].tick(g.solids, bodies) }
-    for i in 0..g.strands.len() { let _ = g.strands[i].tick(g.solids, bodies) }
+    for x in mut g.liquids { let _ = x.tick(g.solids, bodies) }
+    for x in mut g.gases { let _ = x.tick(g.solids, bodies) }
+    for x in mut g.strands { let _ = x.tick(g.solids, bodies) }
     g.tick += 1
 }
 
@@ -463,17 +469,17 @@ pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat } {
     for x in g.liquids { for l in x.lights() { lights.push(l) } }
     g.frame.begin(g.app.w, g.app.h, g.app.time, cam, g.env, lights)
     let c = rhi.Cmd.new()
-    for i in 0..g.liquids.len() {
-        g.liquids[i].upload(g.frame)
-        g.liquids[i].compute(g.frame, mut c)
+    for x in mut g.liquids {
+        x.upload(g.frame)
+        x.compute(g.frame, mut c)
     }
-    for i in 0..g.gases.len() {
-        g.gases[i].upload(g.frame)
-        g.gases[i].compute(g.frame, mut c)
+    for x in mut g.gases {
+        x.upload(g.frame)
+        x.compute(g.frame, mut c)
     }
-    for i in 0..g.strands.len() {
-        g.strands[i].upload(g.frame)
-        g.strands[i].compute(mut c)
+    for x in mut g.strands {
+        x.upload(g.frame)
+        x.compute(mut c)
     }
     for k in 0..gfx.CASCADES {
         g.frame.begin_shadow(mut c, k)
@@ -495,9 +501,9 @@ pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat } {
     g.frame.finish(mut c)
     g.cpu_ms += rhi.Plat.now_ms() - t0
     let _ = c.submit()
+    if g.pace is .Some(b) { let _ = rhi.read_now(b, 0, 4) }
     if !g.shots.is_empty() && (g.app.frame + 1) % g.every == 0 { app.screenshot("${g.shots}/${1000 + (g.app.frame + 1) / g.every}.png", g.app.w, g.app.h) }
     if g.app.frame > 20 {
-        while g.best.len() < 10 { g.best.push(1000.0) }
         for k in 1..10u32 { g.best[k.to_u64()] = std.f32.min(g.best[k.to_u64()], rhi.timing(k)) }
     }
     g.app.end()
