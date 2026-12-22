@@ -1,0 +1,93 @@
+namespace terrain
+
+/// Grey heights read from a file, 0..1.
+struct Grey { w: u32, h: u32, v: Vec<f32> }
+
+fn Work.load(mut w: Work, k: Import, files: [File]) needs { std.tasks.Tasks } fails { Bad } {
+    for f in files {
+        if f.name != k.file { continue }
+        let g = grey(f)?
+        let (n, size) = (w.n.to_u64(), w.half * 2.0)
+        let (gw, gh, low, rise, cell) = (g.w.to_f32() - 1.0, g.h.to_f32() - 1.0, k.low, k.high - k.low, w.cell)
+        par.chunks(mut w.h, n * 8) { c, mut rows =>
+            for q in 0..rows.len() { rows[q] = low + rise * g.at(sat((q % n).to_f32() * cell / size) * gw, sat((c * 8 + q / n).to_f32() * cell / size) * gh) }
+        }
+        return
+    }
+    fail Bad { why: "import: the file '${k.file}' was not given; pass it to terrain.build_with as File { name, bytes }" }
+}
+fn Grey.at(g: Grey, u: f32, v: f32) -> f32 {
+    let (i, j) = (u.floor().to_i32(), v.floor().to_i32())
+    let (a, b) = (weights(u - i.to_f32()), weights(v - j.to_f32()))
+    let (mw, mh) = (g.w.to_i32() - 1, g.h.to_i32() - 1)
+    let sum: f32 = 0.0
+    for dj in 0..4i32 {
+        for di in 0..4i32 {
+            let s = g.v[(std.num.clamp(j + dj - 1, 0, mh) * (mw + 1) + std.num.clamp(i + di - 1, 0, mw)).to_u64()]
+            sum += s * [a.0, a.1, a.2, a.3][di.to_u64()] * [b.0, b.1, b.2, b.3][dj.to_u64()]
+        }
+    }
+    sum
+}
+fn grey(f: File) -> Grey fails { Bad } {
+    let b = f.bytes.view_of()
+    if b.len() > 8 && b[0] == 0x89 && b[1] == 'P' && b[2] == 'N' && b[3] == 'G' { return png_grey(f)? }
+    let side = std.f64.sqrt((b.len() / 2).to_f64()).round().to_u64()
+    if side < 2 || side * side * 2 != b.len() { fail Bad { why: "import: '${f.name}' holds ${b.len()} bytes, which is not a square of 16-bit samples; export a square raw file or a grey PNG" } }
+    Grey { w: side.to_u32(), h: side.to_u32(), v: [(b[i * 2].to_u32() | (b[i * 2 + 1].to_u32() << 8u32)).to_f32() / 65535.0 for i in 0..side * side] }
+}
+fn be32(b: [u8], at: u64) -> u32 { (b[at].to_u32() << 24u32) | (b[at + 1].to_u32() << 16u32) | (b[at + 2].to_u32() << 8u32) | b[at + 3].to_u32() }
+/// The first channel of a PNG at its full depth. Photo decoders cut heights down to 8 bits, which shows as steps.
+fn png_grey(f: File) -> Grey fails { Bad } {
+    let b = f.bytes.view_of()
+    let (w, h, depth, color): (u32, u32, u32, u32) = (0, 0, 0, 0)
+    let packed: Vec<u8> = []
+    let at: u64 = 8
+    while at + 12 <= b.len() {
+        let n = be32(b, at).to_u64()
+        if at + 12 + n > b.len() { fail Bad { why: "import: '${f.name}' ends in the middle; export it again" } }
+        let kind = be32(b, at + 4)
+        if kind == 0x49484452u32 && n >= 13 {
+            w = be32(b, at + 8)
+            h = be32(b, at + 12)
+            depth = b[at + 16].to_u32()
+            color = b[at + 17].to_u32()
+            if b[at + 20] != 0 { fail Bad { why: "import: '${f.name}' is interlaced; export it without interlacing" } }
+        } else if kind == 0x49444154u32 {
+            for i in at + 8..at + 8 + n { packed.push(b[i]) }
+        }
+        at += 12 + n
+    }
+    let channels: u64 = match color { 0 => 1, 2 => 3, 4 => 2, 6 => 4, _ => 0 }
+    if channels == 0 || (depth != 8 && depth != 16) || w < 2 || h < 2 || w > 16384 || h > 16384 { fail Bad { why: "import: '${f.name}' must be a grey or colour PNG with 8 or 16 bits per channel, 2 to 16384 pixels a side" } }
+    let step = channels * (depth / 8).to_u64()
+    let row = w.to_u64() * step
+    let want = (row + 1) * h.to_u64()
+    let raw = std.compress.deflate.inflate_zlib(packed, std.compress.deflate.Options { max_out: want, size_hint: want }) catch { _ => fail Bad { why: "import: '${f.name}' has damaged pixels; export it again" } }
+    if raw.len() != want { fail Bad { why: "import: '${f.name}' has too few pixels; export it again" } }
+    let out: Vec<f32> = Vec.with_capacity(w.to_u64() * h.to_u64())
+    let last: Vec<u8> = Vec.filled(row, 0u8)
+    let line: Vec<u8> = Vec.filled(row, 0u8)
+    for y in 0..h.to_u64() {
+        let o = y * (row + 1)
+        let filter = raw[o]
+        for i in 0..row {
+            let left: i32 = if i >= step { line[i - step].to_i32() } else { 0 }
+            let up: i32 = last[i].to_i32()
+            let corner: i32 = if i >= step { last[i - step].to_i32() } else { 0 }
+            let guess: i32 = match filter { 0 => 0, 1 => left, 2 => up, 3 => (left + up) / 2, _ => paeth(left, up, corner) }
+            line[i] = (raw[o + 1 + i].to_i32() + guess).to_u8()
+        }
+        for x in 0..w.to_u64() {
+            let i = x * step
+            out.push(if depth == 16 { ((line[i].to_u32() << 8u32) | line[i + 1].to_u32()).to_f32() / 65535.0 } else { line[i].to_f32() / 255.0 })
+        }
+        std.mem.swap(mut last, mut line)
+    }
+    Grey { w, h, v: out }
+}
+fn paeth(a: i32, b: i32, c: i32) -> i32 {
+    let p = a + b - c
+    let (pa, pb, pc) = ((p - a).abs(), (p - b).abs(), (p - c).abs())
+    if pa <= pb && pa <= pc { a } else if pb <= pc { b } else { c }
+}

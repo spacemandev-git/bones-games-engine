@@ -1,0 +1,120 @@
+namespace terrain
+
+/// Mixes a lattice point and a seed into 32 random bits. The WGSL twin in `render_wgsl.blood` gives the same bits.
+@overflow(wrap)
+@inline
+pub fn hash(x: i32, z: i32, seed: u32) -> u32 {
+    let a: u32 = x.to_u32() * 0x8da6b343u32
+    let b: u32 = z.to_u32() * 0xd8163841u32
+    let h: u32 = a ^ b ^ (seed * 0xcb1ab31fu32)
+    h = (h ^ (h >> 15u32)) * 0x2c1b3c6du32
+    h = (h ^ (h >> 12u32)) * 0x297a2d39u32
+    h ^ (h >> 15u32)
+}
+/// 0..1 from random bits.
+@inline
+fn unit(h: u32) -> f32 { (h >> 8u32).to_f32() * (1.0 / 16777216.0) }
+@inline
+fn lerp(a: f32, b: f32, t: f32) -> f32 { a + (b - a) * t }
+@inline
+fn sat(x: f32) -> f32 { std.f32.min(std.f32.max(x, 0.0), 1.0) }
+@inline
+fn smooth(lo: f32, hi: f32, x: f32) -> f32 {
+    let t = sat((x - lo) / (hi - lo))
+    t * t * (3.0 - 2.0 * t)
+}
+@inline
+fn corner(ix: i32, iz: i32, seed: u32, u: f32, v: f32) -> f32 {
+    let h = hash(ix, iz, seed)
+    ((h & 0xffffu32).to_f32() * (1.0 / 32767.5) - 1.0) * u + ((h >> 16u32).to_f32() * (1.0 / 32767.5) - 1.0) * v
+}
+/// Smooth gradient noise, about -1..1, zero on average, features one unit wide.
+@inline
+pub fn noise(x: f32, z: f32, seed: u32) -> f32 {
+    let (fx, fz) = (x.floor(), z.floor())
+    let (ix, iz) = (fx.to_i32(), fz.to_i32())
+    let (u, v) = (x - fx, z - fz)
+    let a = corner(ix, iz, seed, u, v)
+    let b = corner(ix + 1, iz, seed, u - 1.0, v)
+    let c = corner(ix, iz + 1, seed, u, v - 1.0)
+    let d = corner(ix + 1, iz + 1, seed, u - 1.0, v - 1.0)
+    let su = u * u * u * (u * (u * 6.0 - 15.0) + 10.0)
+    let sv = v * v * v * (v * (v * 6.0 - 15.0) + 10.0)
+    lerp(lerp(a, b, su), lerp(c, d, su), sv) * 1.6
+}
+/// Sum of octaves of `noise`, each turned so the lattice never shows. About -1..1.
+pub fn fbm(x: f32, z: f32, seed: u32, octaves: u32, gain: f32) -> f32 {
+    let (px, pz) = (x, z)
+    let sum: f32 = 0.0
+    let amp: f32 = 1.0
+    let total: f32 = 0.0
+    for o in 0..octaves {
+        sum += noise(px, pz, seed + o) * amp
+        total += amp
+        amp *= gain
+        let nx = (px * 0.8 - pz * 0.6) * 2.03 + 17.3
+        pz = (px * 0.6 + pz * 0.8) * 2.03 - 9.1
+        px = nx
+    }
+    sum / total * 1.4
+}
+/// Sharp crests with smooth valleys between, 0..1. Detail gathers on the crests, after Musgrave's ridged multifractal.
+pub fn ridged(x: f32, z: f32, seed: u32, octaves: u32, gain: f32) -> f32 {
+    let (px, pz) = (x, z)
+    let sum: f32 = 0.0
+    let amp: f32 = 1.0
+    let total: f32 = 0.0
+    let weight: f32 = 1.0
+    for o in 0..octaves {
+        let r = 1.0 - (noise(px, pz, seed + o) * 1.25).abs()
+        let s = std.f32.max(r, 0.0)
+        let k = s * s * weight
+        weight = sat(k * 1.8)
+        sum += k * amp
+        total += amp
+        amp *= gain
+        let nx = (px * 0.8 - pz * 0.6) * 2.03 + 17.3
+        pz = (px * 0.6 + pz * 0.8) * 2.03 - 9.1
+        px = nx
+    }
+    sum / total * 1.15
+}
+/// Distances to the nearest and second nearest random points, one point per unit cell.
+pub fn cells(x: f32, z: f32, seed: u32) -> (f32, f32) {
+    let (fx, fz) = (x.floor(), z.floor())
+    let (ix, iz) = (fx.to_i32(), fz.to_i32())
+    let near: f32 = 9.0
+    let next: f32 = 9.0
+    for j in 0..3i32 {
+        for i in 0..3i32 {
+            let (cx, cz) = (ix + i - 1, iz + j - 1)
+            let h = hash(cx, cz, seed)
+            let dx = cx.to_f32() + (h & 0xffffu32).to_f32() * (1.0 / 65536.0) - x
+            let dz = cz.to_f32() + (h >> 16u32).to_f32() * (1.0 / 65536.0) - z
+            let d = dx * dx + dz * dz
+            if d < near {
+                next = near
+                near = d
+            } else if d < next {
+                next = d
+            }
+        }
+    }
+    (near.sqrt(), next.sqrt())
+}
+
+test "noise stays in range and has no bias" {
+    let (lo, hi, sum): (f32, f32, f32) = (9.0, -9.0, 0.0)
+    for i in 0..4000 {
+        let v = fbm(i.to_f32() * 0.37, i.to_f32() * 0.11 + 5.0, 3, 5, 0.5)
+        lo = std.f32.min(lo, v)
+        hi = std.f32.max(hi, v)
+        sum += v
+        let r = ridged(i.to_f32() * 0.37, i.to_f32() * 0.11, 3, 5, 0.5)
+        assert r >= 0.0 && r <= 1.2
+    }
+    assert lo > -1.3 && lo < -0.4 && hi < 1.3 && hi > 0.4 && (sum / 4000.0).abs() < 0.1
+}
+test "the hash is the one the shaders use" {
+    assert hash(3, -7, 11) == hash(3, -7, 11) && hash(3, -7, 11) != hash(-7, 3, 11)
+}

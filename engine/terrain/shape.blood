@@ -1,0 +1,313 @@
+namespace terrain
+
+/// A height map while its recipe runs.
+struct Work {
+    n: u32
+    cell: f32
+    half: f32
+    seed: u32
+    sea: f32
+    h: Vec<f32>
+    /// Beds cut by a `Rivers` step.
+    rivers: Vec<Stream> = []
+}
+/// A step that decides each height from its place, the height there and the seed.
+trait Shape { fn at(k: Self, x: f32, z: f32, h: f32, seed: u32) -> f32; }
+fn Work.each<S: Shape + std.Shareable>(mut w: Work, k: S, seed: u32) needs { std.tasks.Tasks } {
+    let (n, cell, half) = (w.n.to_u64(), w.cell, w.half)
+    par.chunks(mut w.h, n * 8) { c, mut rows =>
+        for q in 0..rows.len() { rows[q] = k.at((q % n).to_f32() * cell - half, (c * 8 + q / n).to_f32() * cell - half, rows[q], seed) }
+    }
+}
+@derive(Copy) struct SlopeAt { rise: f32, along: (f32, f32), size: f32 }
+impl Shape for SlopeAt { fn at(k: SlopeAt, x: f32, z: f32, h: f32, seed: u32) -> f32 { h + k.rise * (0.5 + (x * k.along.0 + z * k.along.1) / k.size) } }
+impl Shape for Level { fn at(k: Level, x: f32, z: f32, h: f32, seed: u32) -> f32 { k.height } }
+fn turn(angle: f32) -> (f32, f32) {
+    let a = angle * std.f32.PI / 180.0
+    (a.cos(), a.sin())
+}
+fn tone(k: Noise, x: f32, z: f32, seed: u32) -> f32 {
+    let (px, pz) = (x / k.scale, z / k.scale)
+    let (qx, qz) = (px, pz)
+    if k.warp > 0.0 {
+        qx += fbm(px * 0.9 + 3.1, pz * 0.9, seed + 71, 3, 0.5) * k.warp
+        qz += fbm(px * 0.9, pz * 0.9 - 7.7, seed + 72, 3, 0.5) * k.warp
+    }
+    match k.kind {
+        .Smooth => fbm(qx, qz, seed, k.octaves, k.gain)
+        .Billow => fbm(qx, qz, seed, k.octaves, k.gain).abs() * 2.0 - 0.5
+        .Ridged => ridged(qx, qz, seed, k.octaves, k.gain)
+        .Warped => {
+            let a = fbm(qx, qz, seed + 11, 4, k.gain)
+            let b = fbm(qx + 5.2, qz + 1.3, seed + 12, 4, k.gain)
+            fbm(qx + a * 1.2, qz + b * 1.2, seed, k.octaves, k.gain)
+        }
+        .Cells => {
+            let (a, b) = cells(qx, qz, seed)
+            sat(b - a)
+        }
+    }
+}
+impl Shape for Noise {
+    fn at(k: Noise, x: f32, z: f32, h: f32, base: u32) -> f32 {
+        let seed = base
+        let v = tone(k, x, z, seed)
+        match k.join { .Add => h + v * k.height, .Max => std.f32.max(h, v * k.height), .Min => std.f32.min(h, v * k.height), .Scale => h * (1.0 + v * k.height) }
+    }
+}
+impl Shape for Mountains {
+    fn at(k: Mountains, x: f32, z: f32, h: f32, base: u32) -> f32 {
+        let seed = base + 300
+        let (px, pz) = (x / k.scale, z / k.scale)
+        let bx = px + fbm(px * 1.3, pz * 1.3, seed + 1, 4, 0.5) * 0.35
+        let bz = pz + fbm(px * 1.3 + 9.0, pz * 1.3, seed + 2, 4, 0.5) * 0.35
+        let r = ridged(bx * 0.8, bz * 0.8, seed + 3, 8, 0.52)
+        let mass = fbm(px * 0.55, pz * 0.55, seed + 20, 3, 0.45) * 0.75 + 0.5
+        let mask = smooth(1.0 - k.cover - 0.25, 1.0 - k.cover + 0.35, mass)
+        let peak = lerp(std.f32.sqrt(r), r * r * 1.1, k.sharp)
+        h + k.height * mask * (0.22 * mass + 0.95 * peak * (0.55 + 0.45 * sat(mass)))
+    }
+}
+impl Shape for Valley {
+    fn at(k: Valley, x: f32, z: f32, h: f32, base: u32) -> f32 {
+        let seed = base + 410
+        let (c, s) = turn(k.angle)
+        let along = (x * c + z * s) / (k.width * 1.6)
+        let side = -x * s + z * c + fbm(along, 0.5, seed, 3, 0.45) * k.width * k.wander
+        let wide = k.width * 0.5 * (1.0 + 0.35 * noise(along * 1.4, 8.5, seed + 9))
+        let t = smooth(k.flat, 1.0, side.abs() / wide)
+        // Shoulders keep their height; the floor sinks and loses its roughness.
+        lerp(h * 0.05 - k.depth, h, t)
+    }
+}
+@derive(Copy) struct IslandAt { k: Island, sea: f32 }
+impl Shape for IslandAt {
+    fn at(i: IslandAt, x: f32, z: f32, h: f32, base: u32) -> f32 {
+        let (k, sea, seed) = (i.k, i.sea, base + 520)
+        let (px, pz) = ((x - k.x) / k.radius, (z - k.z) / k.radius)
+        let d = std.f32.sqrt(px * px + pz * pz) + fbm(px * 1.6, pz * 1.6, seed, 6, 0.5) * 0.55 * k.rough
+        let land = 1.0 - smooth(0.45, 1.0, d)
+        let rim = 1.0 - smooth(0.7, 1.35, d)
+        sea - k.depth + rim * (k.depth + 1.0) + land * (k.height + std.f32.max(h, 0.0))
+    }
+}
+/// 0 on the floor of a gorge `width` wide, 1 on the rim, with cliffs between.
+fn gorge(d: f32, width: f32) -> f32 {
+    let t = d / (width * 0.5)
+    0.62 * smooth(0.22, 0.62, t) + 0.38 * smooth(0.62, 1.0, t)
+}
+/// A canyon and the average height of the land it cuts, so its river runs downhill whatever the rim does.
+@derive(Copy) struct CanyonAt { k: Canyon, mean: f32 }
+impl Shape for CanyonAt {
+    fn at(i: CanyonAt, x: f32, z: f32, h: f32, base: u32) -> f32 {
+        let k = i.k
+        let seed = base + 630
+        let (c, s) = turn(k.angle)
+        let (along, side) = (x * c + z * s, -x * s + z * c)
+        let rough = fbm(x / 160.0, z / 160.0, seed + 5, 5, 0.55)
+        let bend = fbm(along / k.scale * 0.8, 0.3, seed, 3, 0.5) * k.scale * 0.55
+        let river = (side - bend).abs() * (1.0 + 0.3 * rough) + rough * k.width * 0.1
+        // Side canyons follow the zero lines of a slow noise and shallow out away from the river.
+        let (px, pz) = (x / k.scale * 1.3, z / k.scale * 1.3)
+        let line = fbm(px + rough * 0.05, pz, seed + 7, 4, 0.42).abs() / 1.3 * k.scale * 0.8
+        let reach = smooth(0.0, k.scale * 1.1, river)
+        let main = 1.0 - gorge(river, k.width)
+        let arm = (1.0 - gorge(line, k.width * 0.45 * (1.0 - 0.6 * reach))) * (1.0 - reach) * 0.92
+        let bed = i.mean - k.depth + along * 0.012 + rough * 2.0
+        lerp(lerp(h, bed + reach * k.depth * 0.7, arm), bed, main)
+    }
+}
+impl Shape for Dunes {
+    fn at(k: Dunes, x: f32, z: f32, h: f32, base: u32) -> f32 {
+        let seed = base + 740
+        let (c, s) = turn(k.angle)
+        let (a, b) = ((x * c + z * s) / k.spacing, (-x * s + z * c) / k.spacing)
+        let dune = crest(a + fbm(a * 0.35, b * 0.4, seed, 3, 0.5) * 1.3 * k.wander + 40.0) * (0.35 + 0.65 * smooth(-0.6, 0.5, fbm(a * 0.4, b * 0.22, seed + 4, 3, 0.5)))
+        let small = crest((a * 0.9 + b * 0.35) * 4.3 + fbm(a * 1.5, b * 1.2, seed + 8, 3, 0.5) * 1.4 * k.wander + 80.0) * (1.0 - dune) * 0.13
+        h + k.height * (dune + small + 0.25 * fbm(a * 0.25, b * 0.25, seed + 9, 2, 0.5))
+    }
+}
+/// One dune per unit: a long climb with the wind, then a slip face.
+fn crest(t: f32) -> f32 {
+    let u = t - t.floor()
+    if u < 0.74 {
+        let v = u / 0.74
+        v * v * (1.6 - 0.6 * v)
+    } else {
+        let v = (1.0 - u) / 0.26
+        v * (0.9 + 0.1 * v)
+    }
+}
+impl Shape for Terraces {
+    fn at(k: Terraces, x: f32, z: f32, h: f32, base: u32) -> f32 {
+        let seed = base + 850
+        let bend = fbm(x / 1100.0, z / 1100.0, seed, 4, 0.5) * k.wander * k.step
+        let t = (h + bend) / k.step
+        let layer = t.floor()
+        let u = t - layer
+        // Hard layers make tall risers, soft ones hardly show.
+        let hard = 0.35 + 0.65 * unit(hash(layer.to_i32(), 0, seed + 3))
+        let edge = 0.5 + 0.12 * fbm(x / 45.0, z / 45.0, seed + 5, 3, 0.5)
+        let stair = 0.25 * u + 0.75 * smooth(edge - 0.16, edge + 0.16, u)
+        lerp(h, (layer + stair) * k.step - bend, k.sharp * hard)
+    }
+}
+impl Shape for Crater {
+    fn at(k: Crater, x: f32, z: f32, h: f32, base: u32) -> f32 {
+        let seed = base + 960
+        let (px, pz) = ((x - k.x) / k.radius, (z - k.z) / k.radius)
+        let d = std.f32.sqrt(px * px + pz * pz) * (1.0 + 0.10 * fbm(px * 2.0, pz * 2.0, seed, 4, 0.5))
+        if d > 3.0 { return h }
+        let bowl = if d < 1.0 { d * d * (k.depth + k.rim) - k.depth } else { k.rim * std.f32.exp(-(d - 1.0) * 3.2) }
+        let blanket = 1.0 - smooth(0.9, 1.6, d)
+        lerp(h, h * 0.35, blanket) + bowl + fbm(px * 6.0, pz * 6.0, seed + 5, 4, 0.5) * k.rim * 0.15 * (1.0 - smooth(1.2, 3.0, d))
+    }
+}
+impl Shape for Volcano {
+    fn at(k: Volcano, x: f32, z: f32, h: f32, base: u32) -> f32 {
+        let seed = base + 1070
+        let (px, pz) = ((x - k.x) / k.radius, (z - k.z) / k.radius)
+        let far = std.f32.sqrt(px * px + pz * pz)
+        let d = far * (1.0 + 0.16 * fbm(px * 2.2, pz * 2.2, seed, 4, 0.5))
+        // Gullies fan out from the summit: noise read on a circle.
+        let (ux, uz) = (px / (far + 0.02), pz / (far + 0.02))
+        let gully = (fbm(ux * 3.4 + d * 0.4, uz * 3.4, seed + 5, 4, 0.55)).abs()
+        let r = sat(1.0 - d)
+        let cone = r * r * (0.55 + 0.45 * r)
+        let mouth = k.mouth / k.radius
+        let lip = (1.0 - mouth) * (1.0 - mouth) * (1.0 - 0.45 * mouth)
+        let inside = lip - (0.35 * lip + 0.02) * (1.0 - smooth(0.35 * mouth, mouth, d))
+        h + k.height * (std.f32.min(cone, if d < mouth { inside } else { cone }) - 0.06 * gully * smooth(mouth, mouth * 2.0 + 0.1, d) * r)
+    }
+}
+fn Work.flatten(mut w: Work, k: Flatten) needs { std.tasks.Tasks } {
+    let y = k.height
+    if y <= -9998.0 {
+        let (sum, count): (f32, f32) = (0.0, 0.0)
+        for i in 0..w.h.len() {
+            let (dx, dz) = ((i % w.n.to_u64()).to_f32() * w.cell - w.half - k.x, (i / w.n.to_u64()).to_f32() * w.cell - w.half - k.z)
+            if dx * dx + dz * dz <= (k.radius + w.cell) * (k.radius + w.cell) {
+                sum += w.h[i]
+                count += 1.0
+            }
+        }
+        if count == 0.0 { return }
+        y = sum / count
+    }
+    w.each(Flatten { height: y, ..k }, 0)
+}
+impl Shape for Flatten {
+    fn at(k: Flatten, x: f32, z: f32, h: f32, base: u32) -> f32 { lerp(k.height, h, smooth(k.radius, k.radius + k.blend, std.f32.sqrt((x - k.x) * (x - k.x) + (z - k.z) * (z - k.z)))) }
+}
+fn Work.lake(mut w: Work, k: Lake) needs { std.tasks.Tasks } {
+    let rim: f32 = std.f32.INFINITY
+    for i in 0..w.h.len() {
+        let (dx, dz) = ((i % w.n.to_u64()).to_f32() * w.cell - w.half - k.x, (i / w.n.to_u64()).to_f32() * w.cell - w.half - k.z)
+        let d = std.f32.sqrt(dx * dx + dz * dz)
+        if d > k.radius * 0.95 && d < k.radius * 1.15 { rim = std.f32.min(rim, w.h[i]) }
+    }
+    if rim != std.f32.INFINITY { w.each(LakeAt { k, rim }, w.seed) }
+}
+@derive(Copy) struct LakeAt { k: Lake, rim: f32 }
+impl Shape for LakeAt {
+    fn at(l: LakeAt, x: f32, z: f32, h: f32, base: u32) -> f32 {
+        let (k, rim, seed) = (l.k, l.rim, base + 1180)
+        let (px, pz) = ((x - k.x) / k.radius, (z - k.z) / k.radius)
+        let d = std.f32.sqrt(px * px + pz * pz) + fbm(px * 1.4, pz * 1.4, seed, 5, 0.5) * 0.3
+        if d > 1.4 { return h }
+        // Level the surroundings towards the rim, then dig.
+        let near = lerp(rim + std.f32.max(h - rim, 0.0) * smooth(0.7, 1.3, d), h, smooth(1.0, 1.4, d))
+        near - k.depth * (1.0 - smooth(0.25, 0.95, d))
+    }
+}
+@derive(Copy) struct ShoreAt { k: Shore, sea: f32 }
+impl Shape for ShoreAt {
+    fn at(s: ShoreAt, x: f32, z: f32, h: f32, base: u32) -> f32 {
+        let (k, sea, seed) = (s.k, s.sea, base + 1290)
+        // Bays get sand, headlands stay rocky.
+        let calm = k.amount * smooth(-0.35, 0.25, fbm(x / 420.0, z / 420.0, seed, 3, 0.5) + 0.12)
+        let y = h - sea
+        let flat = if y >= 0.0 { y * y / (y + 4.0) } else { y * 0.55 }
+        let reach = std.f32.max(k.width / 9.0, 1.0)
+        sea + lerp(y, flat, calm * (1.0 - smooth(reach * 0.6, reach * 1.6, y.abs())))
+    }
+}
+/// One place on a bed: position, height of its middle, half its width.
+@derive(Copy) struct Spot { x: f32, z: f32, y: f32, half: f32 }
+/// Presses a bed through the ground: level across `half`, bowl-shaped by `bowl` metres, eased out over `blend`.
+fn Work.press(mut w: Work, line: [Spot], blend: f32, bowl: f32) {
+    if line.len() < 2 { return }
+    let n = w.n.to_i32()
+    let far: Vec<f32> = Vec.filled(w.h.len(), std.f32.INFINITY)
+    let bed: Vec<f32> = Vec.filled(w.h.len(), 0.0f32)
+    for s in 0..line.len() - 1 {
+        let (a, b) = (line[s], line[s + 1])
+        let r = std.f32.max(a.half, b.half) + blend
+        let lo_x = std.num.max(((std.f32.min(a.x, b.x) - r + w.half) / w.cell).ceil().to_i32(), 0)
+        let hi_x = std.num.min(((std.f32.max(a.x, b.x) + r + w.half) / w.cell).floor().to_i32(), n - 1)
+        let lo_z = std.num.max(((std.f32.min(a.z, b.z) - r + w.half) / w.cell).ceil().to_i32(), 0)
+        let hi_z = std.num.min(((std.f32.max(a.z, b.z) + r + w.half) / w.cell).floor().to_i32(), n - 1)
+        let (ex, ez) = (b.x - a.x, b.z - a.z)
+        let len2 = std.f32.max(ex * ex + ez * ez, 0.000001)
+        for j in lo_z..hi_z + 1 {
+            for i in lo_x..hi_x + 1 {
+                let (px, pz) = (i.to_f32() * w.cell - w.half - a.x, j.to_f32() * w.cell - w.half - a.z)
+                let t = sat((px * ex + pz * ez) / len2)
+                let (qx, qz) = (px - ex * t, pz - ez * t)
+                let half = lerp(a.half, b.half, t)
+                // Distance in units where 1 is the edge of the bed and 2 the end of the blend.
+                let d = std.f32.sqrt(qx * qx + qz * qz)
+                let u = if d < half { d / half } else { 1.0 + (d - half) / blend }
+                let c = (j * n + i).to_u64()
+                if u < far[c] {
+                    far[c] = u
+                    bed[c] = lerp(a.y, b.y, t) + bowl * std.f32.min(u * u, 1.0)
+                }
+            }
+        }
+    }
+    for c in 0..far.len() { if far[c] < 2.0 { w.h[c] = lerp(bed[c], w.h[c], smooth(1.0, 2.0, far[c])) } }
+}
+fn Work.height(w: Work, x: f32, z: f32) -> f32 {
+    let m = (w.n - 1).to_f32()
+    cubic(w.h, w.n.to_i32(), std.f32.clamp((x + w.half) / w.cell, 0.0, m), std.f32.clamp((z + w.half) / w.cell, 0.0, m))
+}
+/// Points every `gap` metres along a rounded version of `path`.
+fn follow(path: [f32], gap: f32) -> Vec<(f32, f32)> {
+    let out: Vec<(f32, f32)> = []
+    let n = path.len() / 2
+    for s in 0..n - 1 {
+        let a = if s == 0 { 0 } else { s - 1 }
+        let d = std.num.min(s + 2, n - 1)
+        let (ex, ez) = (path[s * 2 + 2] - path[s * 2], path[s * 2 + 3] - path[s * 2 + 1])
+        let count = std.num.max((std.f32.sqrt(ex * ex + ez * ez) / gap).ceil().to_u32(), 1)
+        for i in 0..count {
+            let w = weights(i.to_f32() / count.to_f32())
+            out.push((path[a * 2] * w.0 + path[s * 2] * w.1 + path[s * 2 + 2] * w.2 + path[d * 2] * w.3, path[a * 2 + 1] * w.0 + path[s * 2 + 1] * w.1 + path[s * 2 + 3] * w.2 + path[d * 2 + 1] * w.3))
+        }
+    }
+    out.push((path[n * 2 - 2], path[n * 2 - 1]))
+    out
+}
+fn Work.road(mut w: Work, k: Road) {
+    let gap = std.f32.max(w.cell, 1.0)
+    let line: Vec<Spot> = [Spot { x: p.0, z: p.1, y: w.height(p.0, p.1), half: k.width * 0.5 } for p in follow(k.path, gap)]
+    let n = line.len()
+    // Average along the way, then never climb faster than the grade allows.
+    for _p in 0..30 { for i in 1..n - 1 { line[i].y = (line[i - 1].y + line[i].y * 2.0 + line[i + 1].y) * 0.25 } }
+    for _p in 0..3 {
+        for i in 1..n { line[i].y = std.f32.clamp(line[i].y, line[i - 1].y - k.grade * gap, line[i - 1].y + k.grade * gap) }
+        for i in 1..n { line[n - 1 - i].y = std.f32.clamp(line[n - 1 - i].y, line[n - i].y - k.grade * gap, line[n - i].y + k.grade * gap) }
+    }
+    w.press(line, k.blend, 0.0)
+}
+fn Work.river(mut w: Work, k: River) {
+    let line: Vec<Spot> = [Spot { x: p.0, z: p.1, y: w.height(p.0, p.1), half: k.width * 0.5 } for p in follow(k.path, std.f32.max(w.cell, 1.0))]
+    let up = line[0].y < line[line.len() - 1].y
+    if up { line.reverse() }
+    for i in 1..line.len() { line[i].y = std.f32.min(line[i].y, line[i - 1].y) }
+    let points: Vec<RiverPoint> = [RiverPoint { x: s.x, z: s.z, y: s.y - k.depth * 0.35, width: k.width, discharge: k.width * k.depth * 0.6 } for s in line]
+    for i in 0..line.len() { line[i].y -= k.depth }
+    w.press(line, k.blend, k.depth)
+    w.rivers.push(Stream { points })
+}

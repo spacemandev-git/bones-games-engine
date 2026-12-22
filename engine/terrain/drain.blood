@@ -1,0 +1,215 @@
+namespace terrain
+
+/// One point of a river's middle line.
+@derive(Copy) pub struct RiverPoint {
+    pub x: f32
+    pub z: f32
+    /// Height of the water surface.
+    pub y: f32
+    /// Metres from bank to bank.
+    pub width: f32
+    /// Cubic metres per second in an ordinary season.
+    pub discharge: f32
+}
+/// A river from its source to where it ends. The surface never rises along the way.
+pub struct Stream {
+    pub points: Vec<RiverPoint>
+    /// The river this one runs into, or -1 when it reaches the sea or the edge of the map.
+    pub joins: i32 = -1
+}
+/// Standing water in a hollow.
+pub struct Pond {
+    /// Height of the surface.
+    pub level: f32
+    /// Square metres.
+    pub area: f32
+    /// Metres at the deepest place.
+    pub depth: f32
+    /// The shore as x, z, x, z, …, closed.
+    pub outline: Vec<f32>
+    /// Shores of islands inside it.
+    pub islands: Vec<Vec<f32>> = []
+}
+/// Where water runs and stands, for whatever system draws or simulates it.
+pub struct Water {
+    /// Height of open water, or -9999.
+    pub sea: f32 = -9999.0
+    pub rivers: Vec<Stream> = []
+    pub lakes: Vec<Pond> = []
+}
+
+const SECONDS_PER_YEAR: f32 = 31557600.0
+
+/// Follows every channel that drains at least `catchment` square metres. The largest feeder keeps the river's name.
+fn trace(f: Flow, cell: f32, half: f32, sea: f32, catchment: f32, width: f32, rain: f32) -> Vec<Stream> {
+    let count = f.recv.len()
+    let least = catchment / (cell * cell)
+    let main: Vec<u32> = Vec.filled(count, NONE)
+    for i in 0..count {
+        let r = f.recv[i].to_u64()
+        if r != i && f.area[i] >= least && (main[r] == NONE || f.area[i] > f.area[main[r].to_u64()]) { main[r] = i.to_u32() }
+    }
+    let owner: Vec<i32> = Vec.filled(count, -1i32)
+    let out: Vec<Stream> = []
+    for k in 0..count {
+        let i = f.order[k].to_u64()
+        let r = f.recv[i].to_u64()
+        if f.area[i] < least || f.fill[i] <= sea { continue }
+        if r != i && main[r] == i.to_u32() && f.fill[r] > sea { continue }
+        // The mouth of a river: climb to its source.
+        let path: Vec<u32> = []
+        if r != i { path.push(r.to_u32()) }
+        let id = out.len().to_i32()
+        let at = i.to_u32()
+        while at != NONE {
+            path.push(at)
+            owner[at.to_u64()] = id
+            at = main[at.to_u64()]
+        }
+        if path.len() < 8 { continue }
+        path.reverse()
+        let p: Vec<RiverPoint> = []
+        for c in path {
+            let u = c.to_u64()
+            let km2 = f.area[u] * cell * cell / 1000000.0
+            p.push(RiverPoint { x: (u % f.n.to_u64()).to_f32() * cell - half, z: (u / f.n.to_u64()).to_f32() * cell - half, y: f.fill[u], width: width * std.f32.sqrt(km2), discharge: km2 * 1000000.0 * rain / SECONDS_PER_YEAR })
+        }
+        // Round off the grid's corners; both ends stay where they are.
+        for _s in 0..14 {
+            let q = p.clone()
+            for j in 1..p.len() - 1 {
+                p[j].x = (q[j - 1].x + q[j].x * 2.0 + q[j + 1].x) * 0.25
+                p[j].z = (q[j - 1].z + q[j].z * 2.0 + q[j + 1].z) * 0.25
+            }
+        }
+        for j in 1..p.len() { p[j].y = std.f32.min(p[j].y, p[j - 1].y) }
+        let joins = if r != i { owner[r] } else { -1 }
+        out.push(Stream { points: p, joins })
+    }
+    out
+}
+fn Work.carve_rivers(mut w: Work, k: Rivers, rain: f32) {
+    let f = Flow.new(w.n)
+    f.route(w.h, w.sea, 0.0, 1)
+    let rivers = trace(f, w.cell, w.half, w.sea, k.catchment * 1000000.0, k.width, rain)
+    // Small ones first, so the river they join has the last word.
+    for a in 0..rivers.len() {
+        let i = rivers.len() - 1 - a
+        let q = rivers[i].points.clone()
+        let wide = std.f32.max(q[q.len() - 1].width * 0.5, w.cell * 0.6)
+        let line: Vec<Spot> = []
+        for j in 0..q.len() {
+            let p = q[j]
+            let dig = k.depth * (0.4 + 0.6 * std.f32.min(p.width / (k.width * 2.0), 1.6))
+            // Lakes already have a floor; the bed starts again where the river leaves them.
+            if p.y - w.height(p.x, p.z) > dig {
+                w.press(line, wide * 1.5 + w.cell * 2.0, k.depth)
+                line.clear()
+            } else {
+                line.push(Spot { x: p.x, z: p.z, y: p.y - dig, half: std.f32.max(p.width * 0.5, w.cell * 0.6) })
+                rivers[i].points[j].y = p.y - dig + k.depth * 0.75
+            }
+        }
+        w.press(line, wide * 1.5 + w.cell * 2.0, k.depth)
+        for j in 1..q.len() { rivers[i].points[j].y = std.f32.min(rivers[i].points[j].y, rivers[i].points[j - 1].y) }
+    }
+    for r in move rivers { w.rivers.push(move r) }
+}
+/// Every hollow that holds at least `least` square metres of water deeper than 30 cm, or all of it when shallower.
+fn ponds(f: Flow, h: [f32], cell: f32, half: f32, sea: f32, least: f32) -> Vec<Pond> {
+    let n = f.n.to_i32()
+    let seen: Vec<bool> = Vec.filled(h.len(), false)
+    let out: Vec<Pond> = []
+    for s in 0..h.len() {
+        if seen[s] || f.fill[s] - h[s] < 0.3 || h[s] <= sea { continue }
+        let level = f.fill[s]
+        let list: Vec<u32> = [s.to_u32()]
+        seen[s] = true
+        let at: u64 = 0
+        let deep: f32 = 0.0
+        while at < list.len() {
+            let c = list[at].to_i32()
+            at += 1
+            deep = std.f32.max(deep, level - h[c.to_u64()])
+            for k in 0..4u32 {
+                let (dx, dz, _i) = dir(k)
+                let (x, z) = (c % n + dx, c / n + dz)
+                if x < 0 || z < 0 || x >= n || z >= n { continue }
+                let q = (z * n + x).to_u64()
+                if !seen[q] && level - h[q] > 0.02 && (f.fill[q] - level).abs() < 0.1 {
+                    seen[q] = true
+                    list.push(q.to_u32())
+                }
+            }
+        }
+        let area = list.len().to_f32() * cell * cell
+        if area < least || deep < 0.5 { continue }
+        let loops = shores(list, h, n, cell, half, level)
+        if loops.len() == 0 { continue }
+        let big: u64 = 0
+        for i in 1..loops.len() { if span(loops[i]) > span(loops[big]) { big = i } }
+        let pond = Pond { level, area, depth: deep, outline: loops[big].clone() }
+        for i in 0..loops.len() { if i != big { pond.islands.push(loops[i].clone()) } }
+        out.push(pond)
+    }
+    out
+}
+/// Twice the area inside a closed line.
+fn span(p: [f32]) -> f32 {
+    let sum: f32 = 0.0
+    let n = p.len() / 2
+    for i in 0..n {
+        let j = (i + 1) % n
+        sum += p[i * 2] * p[j * 2 + 1] - p[j * 2] * p[i * 2 + 1]
+    }
+    sum.abs()
+}
+/// Marching squares around one pond: lines where the ground crosses the surface.
+fn shores(list: [u32], h: [f32], n: i32, cell: f32, half: f32, level: f32) -> Vec<Vec<f32>> {
+    let wet: Set<u32> = Set.new()
+    for c in list { let _ = wet.insert(c) }
+    let next: std.Map<u32, u32> = std.Map.new()
+    let starts: Vec<u32> = []
+    let done: Set<u32> = Set.new()
+    for c in list {
+        for (ox, oz) in [(0i32, 0i32), (-1i32, 0i32), (0i32, -1i32), (-1i32, -1i32)] {
+            let (x, z) = (c.to_i32() % n + ox, c.to_i32() / n + oz)
+            if x < 0 || z < 0 || x >= n - 1 || z >= n - 1 { continue }
+            let a = (z * n + x).to_u32()
+            if !done.insert(a) { continue }
+            let (b, d, e) = (a + 1, a + n.to_u32(), a + n.to_u32() + 1)
+            // Corners in order around the square, with the edge that follows each: top, right, bottom, left.
+            let ring = [a, b, e, d]
+            let edge = [a * 2, b * 2 + 1, d * 2, a * 2 + 1]
+            let enter: Vec<u32> = []
+            let leave: Vec<u32> = []
+            for k in 0..4u64 {
+                let (p, q) = (wet.contains(ring[k]), wet.contains(ring[(k + 1) % 4]))
+                if p && !q { leave.push(edge[k]) }
+                if !p && q { enter.push(edge[k]) }
+            }
+            for k in 0..leave.len() {
+                next.insert(leave[k], enter[if leave.len() == 2 { 1 - k } else { k }])
+                starts.push(leave[k])
+            }
+        }
+    }
+    let loops: Vec<Vec<f32>> = []
+    let used: Set<u32> = Set.new()
+    for s in starts {
+        if used.contains(s) { continue }
+        let line: Vec<f32> = []
+        let at = s
+        while used.insert(at) {
+            let i = (at / 2).to_i32()
+            let j = if at % 2 == 0 { i + 1 } else { i + n }
+            let (p, q) = (h[i.to_u64()], h[j.to_u64()])
+            let t = if (q - p).abs() < 0.0001 { 0.5 } else { std.f32.clamp((level - p) / (q - p), 0.02, 0.98) }
+            line.push((lerp((i % n).to_f32(), (j % n).to_f32(), t)) * cell - half)
+            line.push((lerp((i / n).to_f32(), (j / n).to_f32(), t)) * cell - half)
+            if next.lookup(at) is .Some(k) { at = k } else { break }
+        }
+        if line.len() >= 6 { loops.push(line) }
+    }
+    loops
+}
