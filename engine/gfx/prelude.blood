@@ -25,17 +25,24 @@ struct BonesLight { pos: vec3f, range: f32, color: vec3f, kind: f32, dir: vec3f,
 @group(0) @binding(6) var bones_scene_depth: texture_2d<f32>;  // late pass only: reverse-Z depth, textureLoad
 @group(0) @binding(7) var bones_env: texture_cube<f32>;        // sky radiance; mips are rougher
 @group(0) @binding(8) var bones_gi: texture_3d<f32>;           // reserved for global illumination
+// Filled by a sky system through Frame.use_sky; without one `bones_sky_k.air.x` is 0 and the plain gradient sky and fog are used.
+struct BonesSky { air: vec4f, cloud: vec4f, slope: vec4f };    // air: on, far m, curve, mips of bones_env; cloud: map centre xz, 1 / width, mean light; slope: sun xz / y
+@group(0) @binding(9) var bones_air: texture_3d<f32>;          // light scattered towards the eye up to a distance, and what is left of the light behind
+@group(0) @binding(10) var bones_cloud_map: texture_2d<f32>;   // sunlight through the clouds, their top and bottom in metres
+@group(0) @binding(11) var<uniform> bones_sky_k: BonesSky;
 
 struct BonesSurface { albedo: vec3f, rough: f32, normal: vec3f, metal: f32, emissive: vec3f, ao: f32, clearcoat: f32, sheen: f32, translucency: f32, ior: f32 };
 fn bones_surface(albedo: vec3f, normal: vec3f, rough: f32, metal: f32) -> BonesSurface { return BonesSurface(albedo, rough, normal, metal, vec3f(0), 1.0, 0.0, 0.0, 0.0, 1.5); }
 
 fn bones_sky(d: vec3f) -> vec3f {
+  if (bones_sky_k.air.x > 0.0) { return textureSampleLevel(bones_env, bones_linear, d, 0.0).rgb; }
   let h = clamp(d.y, -1.0, 1.0); let up = mix(bones.sky_horizon.rgb, bones.sky_zenith.rgb, pow(max(h, 0.0), 0.45));
   let c = select(up, mix(bones.sky_horizon.rgb, bones.ground.rgb, min(-h * 6.0, 1.0)), h < 0.0);
   let k = max(dot(d, bones.sun_dir.xyz), 0.0); return c + bones.sun_color.rgb * (0.04 * pow(k, 12.0) + 3.0 * smoothstep(0.99985, 0.99995, k)) * bones.sun_dir.w;
 }
 fn bones_irradiance(n: vec3f, world: vec3f) -> vec3f { return mix(bones.ground.rgb, mix(bones.sky_horizon.rgb, bones.sky_zenith.rgb, 0.5), n.y * 0.5 + 0.5); }
 fn bones_reflection(r: vec3f, rough: f32, world: vec3f) -> vec3f {
+  if (bones_sky_k.air.x > 0.0) { return textureSampleLevel(bones_env, bones_linear, r, sqrt(rough) * bones_sky_k.air.w).rgb; }
   let h = clamp(r.y, -1.0, 1.0); let up = mix(bones.sky_horizon.rgb, bones.sky_zenith.rgb, pow(max(h, 0.0), 0.45)); let s = mix(0.02, 0.6, rough);
   return mix(bones.ground.rgb, up, smoothstep(-s, s, h));
 }
@@ -44,6 +51,12 @@ fn bones_shadow(world: vec3f, n: vec3f) -> f32 {
   for (var i = 0u; i < 4u; i++) { if (depth < bones.cascade_far[i]) { c = i; break; } } if (c == 4u) { return 1.0; }
   let p = bones.cascade_vp[c] * vec4f(world + n * (0.02 + 0.0015 * bones.cascade_far[c]), 1.0); let uv = p.xy * vec2f(0.5, -0.5) + 0.5; let t = 1.0 / f32(textureDimensions(bones_shadow_map).x); var s = 0.0;
   for (var y = -1; y <= 1; y++) { for (var x = -1; x <= 1; x++) { s += textureSampleCompareLevel(bones_shadow_map, bones_shadow_cmp, uv + vec2f(f32(x), f32(y)) * t, c, p.z); } } return s / 9.0;
+}
+/// Sunlight left by the clouds above a point, 1 without a sky system.
+fn bones_cloud_shadow(world: vec3f) -> f32 {
+  if (bones_sky_k.air.x < 1.0) { return 1.0; }
+  let q = (world.xz - bones_sky_k.slope.xz * world.y - bones_sky_k.cloud.xy) * bones_sky_k.cloud.z; let m = textureSampleLevel(bones_cloud_map, bones_linear, q + 0.5, 0.0);
+  let t = pow(max(m.r, 1e-4), saturate((m.g - world.y) / max(m.g - m.b, 1.0))); return mix(t, bones_sky_k.cloud.w, smoothstep(0.4, 0.5, max(abs(q.x), abs(q.y))));
 }
 fn bones_brdf(s: BonesSurface, v: vec3f, l: vec3f) -> vec3f {
   let h = normalize(v + l); let nl = max(dot(s.normal, l), 0.0); let nv = max(dot(s.normal, v), 1e-3); let nh = max(dot(s.normal, h), 0.0); let vh = max(dot(v, h), 0.0);
@@ -57,14 +70,19 @@ fn bones_brdf(s: BonesSurface, v: vec3f, l: vec3f) -> vec3f {
 /// All direct and ambient light reaching the eye from a surface, HDR, without fog.
 fn bones_light(s: BonesSurface, world: vec3f, pixel: vec2f) -> vec3f {
   let v = normalize(bones.eye.xyz - world); var c = s.emissive;
-  if (bones.sun_dir.w > 0.0) { c += bones_brdf(s, v, bones.sun_dir.xyz) * bones.sun_color.rgb * bones_shadow(world, s.normal); }
+  if (bones.sun_dir.w > 0.0) { c += bones_brdf(s, v, bones.sun_dir.xyz) * bones.sun_color.rgb * bones_shadow(world, s.normal) * bones_cloud_shadow(world); }
   for (var i = 0u; i < bones.counts.x; i++) { let g = bones_lights[i]; let d = g.pos - world; let r2 = dot(d, d); if (r2 > g.range * g.range) { continue; } let l = d / sqrt(max(r2, 1e-6)); let w = saturate(1.0 - pow(r2 / (g.range * g.range), 2.0));
     var k = w * w / max(r2, 0.01); if (g.kind > 0.5) { k *= smoothstep(g.cone, mix(g.cone, 1.0, 0.3), dot(-l, g.dir)); } c += bones_brdf(s, v, l) * g.color * k; }
   let nv = max(dot(s.normal, v), 0.0); let f = (s.ior - 1.0) / (s.ior + 1.0); let f0 = mix(vec3f(f * f), s.albedo, s.metal); let F = f0 + (max(vec3f(1.0 - s.rough), f0) - f0) * pow(1.0 - nv, 5.0);
   c += (s.albedo * (1.0 - s.metal) * (1.0 - F) * bones_irradiance(s.normal, world) + F * bones_reflection(reflect(-v, s.normal), s.rough, world)) * s.ao; return c;
 }
 fn bones_fog(c: vec3f, world: vec3f) -> vec3f {
-  let d = world - bones.eye.xyz; let len = length(d); let k = bones.fog.y; let y0 = (bones.eye.y - bones.fog.z) * k; let dy = d.y * k;
+  let d = world - bones.eye.xyz; let len = length(d);
+  if (bones_sky_k.air.x > 0.0) {
+    let q = bones.vp * vec4f(world, 1.0); let n = f32(textureDimensions(bones_air).z); let z = log(1.0 + min(len / bones_sky_k.air.y, 1.0) * (exp(bones_sky_k.air.z) - 1.0)) / bones_sky_k.air.z;
+    let a = mix(vec4f(0, 0, 0, 1), textureSampleLevel(bones_air, bones_linear, vec3f(q.xy / q.w * vec2f(0.5, -0.5) + 0.5, z - 0.5 / n), 0.0), min(z * n, 1.0)); return c * a.a + a.rgb;
+  }
+  let k = bones.fog.y; let y0 = (bones.eye.y - bones.fog.z) * k; let dy = d.y * k;
   let path = select(exp(-y0) * (1.0 - exp(-dy)) / dy, exp(-y0), abs(dy) < 1e-3); let a = min(1.0 - exp(-bones.fog.x * len * path), bones.fog.w);
   let e = d / max(len, 1e-4); return mix(c, bones_sky(normalize(vec3f(e.x, max(e.y, 0.02), e.z))), a);
 }

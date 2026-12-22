@@ -43,6 +43,17 @@ pub const MAX_LIGHTS: u64 = 1024
     pub angle: f32 = 0.6
 }
 
+/// What a sky system lends to the frame, so that every lit surface reads its light, air and clouds. See BonesSky in PRELUDE.
+@derive(Copy) pub struct SkyViews {
+    /// Sky radiance cube with rougher mips.
+    pub env: rhi.View
+    /// 3D volume of scattered light (rgb) and transmittance (a) along the view, exponential in distance.
+    pub air: rhi.View
+    /// Sunlight through the clouds, their top and bottom.
+    pub clouds: rhi.View
+    /// 48 bytes of uniforms: struct BonesSky.
+    pub data: rhi.Buffer
+}
 /// Owns the render targets and group 0. One frame, in this order:
 ///   begin -> for i in 0..CASCADES { begin_shadow(i), draw casters, end } -> begin_opaque, draw, end
 ///   -> begin_late, draw transparent things, end -> finish.
@@ -73,6 +84,9 @@ pub struct Frame {
     gi: rhi.Texture
     gi_view: rhi.View
     cast_group: rhi.Group
+    sky_views: SkyViews
+    no_sky: SkyViews
+    work: rhi.Group = rhi.Group {}
     early: rhi.Group = rhi.Group {}
     late: rhi.Group = rhi.Group {}
     ms_color: rhi.Texture = rhi.Texture {}
@@ -121,6 +135,9 @@ pub fn Frame.new() -> Frame needs { rhi.Host } {
         rhi.Slot.texture_raw(6, all, .D2),
         rhi.Slot.texture(7, all, .Cube),
         rhi.Slot.texture(8, all, .D3),
+        rhi.Slot.texture(9, all, .D3),
+        rhi.Slot.texture(10, all, .D2),
+        rhi.Slot.uniform(11, all),
     ])
     let cast_layout = rhi.layout([rhi.Slot.uniform_dynamic(0, rhi.VERTEX)])
     let depth_layout = rhi.layout([rhi.Slot.depth(0, rhi.FRAGMENT, .D2).multisampled()])
@@ -129,6 +146,10 @@ pub fn Frame.new() -> Frame needs { rhi.Host } {
     let cast = rhi.buffer(256 * CASCADES.to_u64(), rhi.BUF_UNIFORM | rhi.BUF_COPY_DST)
     let env_cube = rhi.texture(rhi.TextureDesc { w: 1, h: 1, layers: 6, format: HDR, usage: rhi.TEX_BIND | rhi.TEX_COPY_DST })
     let gi = rhi.texture(rhi.TextureDesc { w: 1, h: 1, d3: true, format: HDR, usage: rhi.TEX_BIND | rhi.TEX_COPY_DST })
+    let blank = rhi.texture(rhi.TextureDesc { w: 1, h: 1, format: HDR, usage: rhi.TEX_BIND | rhi.TEX_COPY_DST })
+    let env_view = rhi.view(env_cube, rhi.ViewDesc { dim: .Cube })
+    let gi_view = rhi.view(gi, rhi.ViewDesc { dim: .D3 })
+    let no_sky = SkyViews { env: env_view, air: gi_view, clouds: blank.view(), data: rhi.buffer(48, rhi.BUF_UNIFORM | rhi.BUF_COPY_DST) }
     let sky = rhi.shader("${PRELUDE}${SKY}")
     let post = rhi.shader(POST)
     Frame {
@@ -141,12 +162,14 @@ pub fn Frame.new() -> Frame needs { rhi.Host } {
         shadow_views: [rhi.view(shadow, rhi.ViewDesc { dim: .D2, layer: i, layers: 1 }) for i in 0..CASCADES]
         cmp: rhi.sampler(rhi.SamplerDesc { compare: .LessEqual })
         linear: rhi.sampler(rhi.SamplerDesc {})
-        blank: rhi.texture(rhi.TextureDesc { w: 1, h: 1, format: HDR, usage: rhi.TEX_BIND | rhi.TEX_COPY_DST })
+        blank
         blank_depth: rhi.texture(rhi.TextureDesc { w: 1, h: 1, format: rhi.Format.R32F, usage: rhi.TEX_BIND | rhi.TEX_COPY_DST })
         env_cube
-        env_view: rhi.view(env_cube, rhi.ViewDesc { dim: .Cube })
+        env_view
+        sky_views: no_sky
+        no_sky
         gi
-        gi_view: rhi.view(gi, rhi.ViewDesc { dim: .D3 })
+        gi_view
         cast_group: rhi.group(cast_layout, [rhi.Bind.range(0, cast, 0, 96)])
         sky: rhi.pipeline(rhi.PipelineDesc { vs: sky, fs: sky, layouts: [layout], depth_format: DEPTH, depth_write: false, depth_cmp: .Always, samples: SAMPLES, targets: [rhi.Target { format: HDR }] })
         depth_layout
@@ -156,7 +179,7 @@ pub fn Frame.new() -> Frame needs { rhi.Host } {
         tone_uni: rhi.buffer(16, rhi.BUF_UNIFORM | rhi.BUF_COPY_DST)
     }
 }
-fn Frame.group0(f: Frame, color: rhi.Texture, depth: rhi.Texture) -> rhi.Group needs { rhi.Host } {
+fn Frame.group0(f: Frame, color: rhi.Texture, depth: rhi.Texture, sky: SkyViews) -> rhi.Group needs { rhi.Host } {
     rhi.group(f.layout, [
         rhi.Bind.buffer(0, f.uni),
         rhi.Bind.view(1, f.shadow.view()),
@@ -165,14 +188,17 @@ fn Frame.group0(f: Frame, color: rhi.Texture, depth: rhi.Texture) -> rhi.Group n
         rhi.Bind.sampler(4, f.linear),
         rhi.Bind.texture(5, color),
         rhi.Bind.texture(6, depth),
-        rhi.Bind.view(7, f.env_view),
+        rhi.Bind.view(7, sky.env),
         rhi.Bind.view(8, f.gi_view),
+        rhi.Bind.view(9, sky.air),
+        rhi.Bind.view(10, sky.clouds),
+        rhi.Bind.buffer(11, sky.data),
     ])
 }
 fn Frame.resize(mut f: Frame, w: u32, h: u32) needs { rhi.Host } {
     if f.w != 0 {
         for t in [f.ms_color, f.ms_depth, f.scene_color, f.scene_depth] { rhi.destroy_texture(t) }
-        for g in [f.early, f.late, f.depth_group, f.tone_group] { rhi.destroy_group(g) }
+        for g in [f.work, f.early, f.late, f.depth_group, f.tone_group] { rhi.destroy_group(g) }
     }
     f.w = w
     f.h = h
@@ -180,8 +206,9 @@ fn Frame.resize(mut f: Frame, w: u32, h: u32) needs { rhi.Host } {
     f.ms_depth = rhi.texture(rhi.TextureDesc { w, h, samples: SAMPLES, format: DEPTH, usage: rhi.TEX_RENDER | rhi.TEX_BIND })
     f.scene_color = rhi.texture(rhi.TextureDesc { w, h, format: HDR, usage: rhi.TEX_RENDER | rhi.TEX_BIND | rhi.TEX_COPY_SRC | rhi.TEX_COPY_DST })
     f.scene_depth = rhi.texture(rhi.TextureDesc { w, h, format: rhi.Format.R32F, usage: rhi.TEX_RENDER | rhi.TEX_BIND | rhi.TEX_COPY_SRC })
-    f.early = f.group0(f.blank, f.blank_depth)
-    f.late = f.group0(f.scene_color, f.scene_depth)
+    f.work = f.group0(f.blank, f.blank_depth, f.no_sky)
+    f.early = f.group0(f.blank, f.blank_depth, f.sky_views)
+    f.late = f.group0(f.scene_color, f.scene_depth, f.sky_views)
     f.depth_group = rhi.group(f.depth_layout, [rhi.Bind.texture(0, f.ms_depth)])
     f.tone_group = rhi.group(f.tone_layout, [rhi.Bind.texture(1, f.scene_color), rhi.Bind.buffer(2, f.tone_uni)])
 }
@@ -289,3 +316,7 @@ pub fn Frame.finish(f: Frame, mut c: rhi.Cmd) {
 }
 /// Group 0 for compute work that wants the frame data. Set it yourself inside a compute pass.
 pub fn Frame.group(f: Frame, late: bool) -> rhi.Group { if late { f.late } else { f.early } }
+/// Lends the frame the textures of a sky system. Call once, before the first `begin`.
+pub fn Frame.use_sky(mut f: Frame, views: SkyViews) { f.sky_views = views }
+/// Group 0 without the sky's own textures: for the compute passes that write them.
+pub fn Frame.group_for_sky(f: Frame) -> rhi.Group { f.work }
