@@ -1,0 +1,242 @@
+namespace net
+
+/// Packs values bit by bit, lowest bit first.
+pub struct Writer {
+    bytes: Vec<u8> = []
+    acc: u64 = 0
+    used: u64 = 0
+}
+pub fn Writer.new() -> Writer { Writer {} }
+/// The low `bits` (0 to 64) of `v`.
+pub fn Writer.put(mut w: Writer, v: u64, bits: u64) {
+    if bits > 32 {
+        w.put(v & 0xffffffff, 32)
+        w.put(v >> 32, bits - 32)
+        return
+    }
+    w.acc |= (v & ((1u64 << bits) - 1)) << w.used
+    w.used += bits
+    while w.used >= 8 {
+        w.bytes.push((w.acc & 255).to_u8())
+        w.acc = w.acc >> 8
+        w.used -= 8
+    }
+}
+pub fn Writer.flag(mut w: Writer, on: bool) { w.put(if on { 1 } else { 0 }, 1) }
+/// Small numbers take few bits: groups of 4 with a continue bit.
+pub fn Writer.varint(mut w: Writer, v: u64) {
+    let x = v
+    while x > 15 {
+        w.put((x & 15) | 16, 5)
+        x = x >> 4
+    }
+    w.put(x, 5)
+}
+/// Like `varint`, for numbers near zero of either sign.
+pub fn Writer.signed(mut w: Writer, v: i64) { w.varint(zigzag(v)) }
+pub fn Writer.f32(mut w: Writer, x: f32) { w.put(x.to_bits().to_u64(), 32) }
+/// Fills up the current byte.
+pub fn Writer.align(mut w: Writer) { if w.used > 0 { w.put(0, 8 - w.used) } }
+/// A length, then whole bytes.
+pub fn Writer.blob(mut w: Writer, data: [u8]) {
+    w.varint(data.len())
+    w.align()
+    for b in data { w.bytes.push(b) }
+}
+pub fn Writer.text(mut w: Writer, s: str) { w.blob(std.bytes.of_str(s)) }
+/// Bytes written so far, counting a partly filled one.
+pub fn Writer.len(w: Writer) -> u64 { w.bytes.len() + (if w.used > 0 { 1 } else { 0 }) }
+pub fn Writer.finish(move w: Writer) -> Vec<u8> {
+    w.align()
+    w.bytes
+}
+
+/// Reads what `Writer` wrote. It never traps: past the end every read gives zero and `bad` turns true, so read
+/// everything first and check `bad` once before believing any of it.
+pub struct Reader {
+    data: [u8]
+    at: u64 = 0
+    pub bad: bool = false
+}
+pub fn Reader.new(data: [u8]) -> Reader { Reader { data } }
+pub fn Reader.put_back(mut r: Reader, bits: u64) { r.at -= std.num.min(bits, r.at) }
+pub fn Reader.get(mut r: Reader, bits: u64) -> u64 {
+    if r.bad || bits > 64 || r.at + bits > r.data.len() * 8 {
+        r.bad = true
+        return 0
+    }
+    let v: u64 = 0
+    let n: u64 = 0
+    while n < bits {
+        let shift = r.at & 7
+        let take = std.num.min(8 - shift, bits - n)
+        let b = (r.data[r.at >> 3].to_u64() >> shift) & ((1u64 << take) - 1)
+        v |= b << n
+        n += take
+        r.at += take
+    }
+    v
+}
+pub fn Reader.flag(mut r: Reader) -> bool { r.get(1) == 1 }
+pub fn Reader.varint(mut r: Reader) -> u64 {
+    let v: u64 = 0
+    let shift: u64 = 0
+    while shift < 64 {
+        let g = r.get(5)
+        v |= (g & 15) << shift
+        if g < 16 { return v }
+        shift += 4
+    }
+    r.bad = true
+    0
+}
+pub fn Reader.u32(mut r: Reader) -> u32 { r.get(32).to_u32() }
+/// A `varint` that must be at most `max`.
+pub fn Reader.upto(mut r: Reader, max: u64) -> u64 {
+    let v = r.varint()
+    if v > max {
+        r.bad = true
+        return 0
+    }
+    v
+}
+pub fn Reader.signed(mut r: Reader) -> i64 { unzigzag(r.varint()) }
+pub fn Reader.f32(mut r: Reader) -> f32 { std.f32.from_bits(r.u32()) }
+pub fn Reader.align(mut r: Reader) { r.at = (r.at + 7) & ~7u64 }
+pub fn Reader.blob(mut r: Reader, max: u64) -> Vec<u8> {
+    let n = r.upto(max)
+    r.align()
+    let from = r.at >> 3
+    if r.bad || from + n > r.data.len() {
+        r.bad = true
+        return []
+    }
+    r.at += n * 8
+    copy(r.data[from..from + n])
+}
+pub fn Reader.text(mut r: Reader, max: u64) -> str {
+    let b = r.blob(max)
+    std.text.from_utf8(b) catch { _ => {
+        r.bad = true
+        ""
+    } }
+}
+/// Bits left to read.
+pub fn Reader.left(r: Reader) -> u64 { r.data.len() * 8 - std.num.min(r.at, r.data.len() * 8) }
+
+priv fn copy(b: [u8]) -> Vec<u8> {
+    let v = std.bytes.Bytes.with_capacity(b.len())
+    v.push_bytes(b)
+    std.bytes.Bytes.into_vec(move v)
+}
+@overflow(wrap) fn zigzag(v: i64) -> u64 { if v < 0 { ((-(v + 1)).to_u64() << 1) | 1 } else { v.to_u64() << 1 } }
+@overflow(wrap) fn unzigzag(v: u64) -> i64 { if v & 1 == 1 { -((v >> 1).to_i64()) - 1 } else { (v >> 1).to_i64() } }
+
+/// The `i32` with these bits: undoes `rhi.i32_bits`.
+fn i32_of(v: u32) -> i32 { if v < 0x80000000 { v.to_i32() } else { -((std.u32.MAX - v).to_i32()) - 1 } }
+
+/// Turns metres (or any f32) into a whole number of `step`s for sending. Out-of-range values clamp.
+pub fn quant(x: f32, step: f32) -> i32 {
+    let q = x / step
+    if q != q { return 0 }
+    q.clamp(-1000000000.0, 1000000000.0).round().to_i32()
+}
+pub fn unquant(q: i32, step: f32) -> f32 { q.to_f32() * step }
+
+/// Receives a game's state, whole bytes in the order you write them. Read it back with `Loader` in the same order.
+pub struct Saver { pub out: std.bytes.Bytes }
+pub fn Saver.new() -> Saver { Saver { out: std.bytes.Bytes.new() } }
+pub fn Saver.u8(mut s: Saver, v: u8) { s.out.push_byte(v) }
+pub fn Saver.bool(mut s: Saver, v: bool) { s.out.push_byte(if v { 1 } else { 0 }) }
+pub fn Saver.u32(mut s: Saver, v: u32) { s.out.push_u32_le(v) }
+pub fn Saver.i32(mut s: Saver, v: i32) { s.out.push_u32_le(rhi.i32_bits(v)) }
+pub fn Saver.u64(mut s: Saver, v: u64) { s.out.push_u64_le(v) }
+pub fn Saver.f32(mut s: Saver, v: f32) { s.out.push_u32_le(v.to_bits()) }
+pub fn Saver.f32s(mut s: Saver, v: [f32]) { for x in v { s.out.push_u32_le(x.to_bits()) } }
+pub fn Saver.bytes(mut s: Saver, v: [u8]) { s.out.push_bytes(v) }
+
+/// Reads a saved state. Never traps: past the end it gives zeros and sets `bad`.
+pub struct Loader {
+    data: std.bytes.Bytes
+    at: u64 = 0
+    pub bad: bool = false
+}
+pub fn Loader.new(data: [u8]) -> Loader { Loader { data: std.bytes.Bytes.from_vec(copy(data)) } }
+fn Loader.room(mut l: Loader, n: u64) -> bool {
+    if l.at + n > l.data.len() { l.bad = true }
+    !l.bad
+}
+pub fn Loader.u8(mut l: Loader) -> u8 {
+    if !l.room(1) { return 0 }
+    l.at += 1
+    l.data.byte(l.at - 1)
+}
+pub fn Loader.bool(mut l: Loader) -> bool { l.u8() != 0 }
+pub fn Loader.u32(mut l: Loader) -> u32 {
+    if !l.room(4) { return 0 }
+    l.at += 4
+    std.bytes.load_u32_le(l.data, l.at - 4)
+}
+pub fn Loader.i32(mut l: Loader) -> i32 { i32_of(l.u32()) }
+pub fn Loader.u64(mut l: Loader) -> u64 {
+    if !l.room(8) { return 0 }
+    l.at += 8
+    std.bytes.load_u64_le(l.data, l.at - 8)
+}
+pub fn Loader.f32(mut l: Loader) -> f32 { std.f32.from_bits(l.u32()) }
+
+/// Seeded random numbers (SplitMix64). Keep one in your state for in-game randomness: `next` is part of the simulation.
+@derive(Copy) pub struct Rng { pub state: u64 }
+@overflow(wrap) pub fn Rng.next(mut r: Rng) -> u64 {
+    r.state = r.state + 0x9e3779b97f4a7c15
+    let z = r.state
+    z = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9
+    z = (z ^ (z >> 27)) * 0x94d049bb133111eb
+    z ^ (z >> 31)
+}
+/// 0 up to but not including `n`.
+pub fn Rng.below(mut r: Rng, n: u64) -> u64 { if n == 0 { 0 } else { (r.next() >> 1) % n } }
+/// 0 up to but not including 1.
+pub fn Rng.unit(mut r: Rng) -> f32 { (r.next() >> 40).to_f32() / 16777216.0 }
+
+test "bits come back as they went in" (seed: u64) {
+    let r = Rng { state: seed }
+    let kinds: Vec<u64> = []
+    let vals: Vec<u64> = []
+    let w = Writer.new()
+    for _ in 0..200u64 {
+        let k = r.below(5)
+        let v = r.next() >> r.below(64)
+        kinds.push(k)
+        vals.push(v)
+        if k == 0 { w.varint(v) } else if k == 1 { w.put(v, 64) } else if k == 2 { w.flag(v & 1 == 1) } else if k == 3 { w.signed((v >> 2).to_i64() - 1000) } else { w.text("héllo ${v}") }
+    }
+    let bytes = w.finish()
+    let d = Reader.new(bytes)
+    for i in 0..200u64 {
+        let v = vals[i]
+        let k = kinds[i]
+        if k == 0 { assert d.varint() == v } else if k == 1 { assert d.get(64) == v } else if k == 2 { assert d.flag() == (v & 1 == 1) } else if k == 3 { assert d.signed() == (v >> 2).to_i64() - 1000 } else { assert d.text(64) == "héllo ${v}" }
+    }
+    assert !d.bad
+}
+test "reading garbage never traps" (seed: u64) {
+    let r = Rng { state: seed + 77 }
+    for _ in 0..200u64 {
+        let junk: Vec<u8> = []
+        for _ in 0..r.below(40) { junk.push((r.next() & 255).to_u8()) }
+        let d = Reader.new(junk)
+        for _ in 0..30u64 {
+            let k = r.below(6)
+            if k == 0 { let _ = d.varint() } else if k == 1 { let _ = d.get(r.below(80)) } else if k == 2 { let _ = d.signed() } else if k == 3 { let _ = d.text(100) } else if k == 4 { let _ = d.blob(100) } else { d.align() }
+        }
+        let l = Loader.new(junk)
+        for _ in 0..12u64 { let _ = l.u64() }
+        assert l.bad
+    }
+}
+test "quantised numbers survive the trip" {
+    assert unquant(quant(1.234, 0.01), 0.01) > 1.229
+    assert quant(-3.0, 0.5) == -6
+    assert unzigzag(zigzag(-9000000000)) == -9000000000 && unzigzag(zigzag(std.i64.MIN)) == std.i64.MIN
+}

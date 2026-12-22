@@ -1,0 +1,531 @@
+namespace net
+
+/// What a game supplies to be played over a network. All three must be deterministic: no clock, no global state,
+/// no unordered maps, randomness only from an `Rng` that is itself saved.
+pub trait Game {
+    /// Writes everything `tick` reads or changes.
+    fn save(g: Self, mut to: Saver);
+    /// Puts back what `save` wrote, in the same order.
+    fn load(mut g: Self, mut from: Loader);
+    /// One fixed step. `inputs[slot]` for every slot of the match; `here` is false where nobody plays.
+    fn tick(mut g: Self, inputs: [Input]);
+}
+/// One player's input for one tick. Pack buttons, quantised sticks and aim into `bits` however you like.
+@derive(Copy, Eq) pub struct Input { pub bits: u64 = 0, pub here: bool = false }
+
+pub const MAX_PLAYERS: u64 = 8
+/// Ticks of inputs and hashes kept: 17 seconds.
+const HISTORY: u64 = 1024
+const OPEN: u32 = std.u32.MAX
+/// The slot of someone who only watches.
+pub const NO_SLOT: u64 = 255
+
+@derive(Copy) pub struct RollbackDesc {
+    /// Slots in the match, 1 to 8.
+    pub players: u64 = 2
+    /// Ticks between pressing and acting, 0 to 8. Each one hides 17 ms of latency and saves a tick of rollback.
+    pub delay: u32 = 2
+    /// Most ticks to run ahead of what is certain, 1 to 30. Beyond it the game waits.
+    pub max_prediction: u32 = 10
+    /// Bits of an input that are assumed to stay as they were while waiting for the real one. Clear the bits of
+    /// one-shot buttons (jump, fire) to predict fewer false presses.
+    pub hold: u64 = 0xffffffffffffffff
+    /// Every tick, roll back this many ticks and compare. Slow; finds nondeterminism on one machine. 0 is off.
+    pub sync_test: u32 = 0
+}
+/// From `join` up to but not including `cut` a slot is played.
+@derive(Copy, Eq) priv struct Life { join: u32 = OPEN, cut: u32 = OPEN }
+/// The current and previous stay in a slot. Whoever knows the higher generation, or the cut, knows more.
+@derive(Copy, Eq) priv struct Slot { past: Life = Life {}, now: Life = Life {}, generation: u32 = 0 }
+
+/// Where two simulations stopped being the same.
+@derive(Copy, Eq) pub struct Mismatch {
+    /// The first tick whose state differs, so the step before it is the one to look at.
+    pub tick: u32
+    pub mine: u32
+    pub theirs: u32
+    /// First differing byte of the saved state, when both states were at hand (sync test). Otherwise `u64` max.
+    pub byte: u64 = std.u64.MAX
+}
+@derive(Copy) pub struct Stats {
+    pub rollbacks: u64 = 0
+    /// Ticks simulated again.
+    pub resimulated: u64 = 0
+    /// Ticks simulated again in the latest rollback, and the most ever.
+    pub depth: u32 = 0
+    pub deepest: u32 = 0
+    /// Frames spent waiting for someone.
+    pub stalls: u64 = 0
+    pub state_bytes: u64 = 0
+}
+
+/// A match in lockstep with rollback: runs ahead on guessed inputs, and when a guess was wrong goes back and runs
+/// again. Knows nothing of rooms or transports: `write` and `read` make and take small payloads that may be lost,
+/// repeated or reordered.
+pub struct Rollback {
+    pub desc: RollbackDesc
+    /// The slot played here, or `NO_SLOT` to watch.
+    pub me: u64
+    /// Next tick to simulate.
+    pub tick: u32 = 0
+    /// Everything before this tick is final and the same on every machine.
+    pub confirmed: u32 = 0
+    since: u32 = 0
+    slots: Vec<Slot>
+    /// Inputs before this tick are known, per slot.
+    have: Vec<u32>
+    inputs: Vec<u64>
+    used: Vec<Input>
+    states: Vec<std.bytes.Bytes>
+    hashes: Vec<u32>
+    /// Slots whose player went silent and is being dropped, as bits.
+    pub frozen: u32 = 0
+    /// Decides who joins and leaves. Exactly one machine in the match.
+    pub authority: bool = false
+    horizon: u32 = 0
+    begun: bool = false
+    pub stats: Stats = Stats {}
+    /// Set by the sync test.
+    pub broken: Option<Mismatch> = .None
+}
+/// What is known about one other machine in the match.
+pub struct Peer {
+    pub slot: u64
+    pub authority: bool = false
+    heard: bool = false
+    seq: u32 = 0
+    pub tick: u32 = 0
+    acked: Vec<u32>
+    frozen: u32 = 0
+    plan: u32 = 0
+    /// Ticks we are ahead of them, by our clock and by theirs.
+    lead: f32 = 0.0
+    their_lead: f32 = 0.0
+    check: Option<(u32, u32)> = .None
+    wrote: u32 = 0
+    /// A state hash of theirs differed from ours at this tick.
+    pub differs: Option<u32> = .None
+}
+pub fn Peer.new(slot: u64) -> Peer { Peer { slot, acked: Vec.filled(MAX_PLAYERS, 0u32) } }
+
+pub fn Rollback.new(d: RollbackDesc, me: u64) -> Rollback {
+    let desc = RollbackDesc { players: std.num.clamp(d.players, 1, MAX_PLAYERS), delay: std.num.min(d.delay, 8), max_prediction: std.num.clamp(d.max_prediction, 1, 30), sync_test: std.num.min(d.sync_test, 30), ..d }
+    Rollback {
+        desc
+        me
+        slots: Vec.filled(MAX_PLAYERS, Slot {})
+        have: Vec.filled(MAX_PLAYERS, 0u32)
+        inputs: Vec.filled(HISTORY * MAX_PLAYERS, 0u64)
+        used: Vec.filled(32 * MAX_PLAYERS, Input {})
+        states: Vec.from_fn(32) { _ => std.bytes.Bytes.new() }
+        hashes: Vec.filled(HISTORY, 0u32)
+    }
+}
+/// Marks a slot as played from the first tick. Every machine must seat the same slots before the first `advance`.
+pub fn Rollback.seat(mut r: Rollback, slot: u64) { r.slots[slot] = Slot { now: Life { join: 0 }, generation: 1 } }
+/// Whether a slot is played at the current tick.
+pub fn Rollback.seated(r: Rollback, slot: u64) -> bool { slot < MAX_PLAYERS && r.slots[slot].at(r.tick) }
+/// Whether this machine's player was dropped by the others.
+pub fn Rollback.dropped(r: Rollback) -> bool { r.me < MAX_PLAYERS && r.slots[r.me].generation > 0 && r.slots[r.me].now.cut != OPEN }
+
+fn Life.at(l: Life, t: u32) -> bool { l.join <= t && t < l.cut }
+fn Slot.at(s: Slot, t: u32) -> bool { s.generation > 0 && (s.now.at(t) || s.past.at(t)) }
+/// The next tick whose input is needed, when all before `h` are known.
+fn Slot.need(s: Slot, h: u32) -> u32 {
+    if s.generation == 0 { return h }
+    if s.generation > 1 && h < s.past.cut { std.num.max(h, s.past.join) } else if h < s.now.join { s.now.join } else { std.num.min(h, s.now.cut) }
+}
+/// The end of the stay that tick `h` belongs to.
+fn Slot.end(s: Slot, h: u32) -> u32 { if s.generation > 1 && h < s.past.cut { s.past.cut } else { s.now.cut } }
+
+fn cell(slot: u64, t: u32) -> u64 { (t.to_u64() % HISTORY) * MAX_PLAYERS + slot }
+fn Rollback.known(r: Rollback, s: u64, t: u32) -> bool {
+    let k = r.slots[s]
+    if k.at(t) { return t < r.have[s] }
+    r.authority || t < r.horizon || k.generation > 0 && t < k.now.join
+}
+fn Rollback.all_known(r: Rollback, t: u32) -> bool {
+    for s in 0..r.desc.players { if !r.known(s, t) { return false } }
+    true
+}
+/// The real input, or the best guess.
+fn Rollback.input(r: Rollback, s: u64, t: u32) -> Input {
+    if !r.slots[s].at(t) { return Input {} }
+    let h = r.have[s]
+    if t < h { return Input { bits: r.inputs[cell(s, t)], here: true } }
+    if h > 0 && r.slots[s].at(h - 1) { return Input { bits: r.inputs[cell(s, h - 1)] & r.desc.hold, here: true } }
+    Input { here: true }
+}
+fn Rollback.save<G: Game>(mut r: Rollback, g: G) {
+    let k = (r.tick & 31).to_u64()
+    let s = Saver { out: std.mem.replace(mut r.states[k], std.bytes.Bytes.new()) }
+    s.out.clear()
+    G.save(g, mut s)
+    r.stats.state_bytes = s.out.len()
+    r.states[k] = s.out
+}
+/// Puts the game back to the start of `r.tick`.
+fn Rollback.back<G: Game>(mut r: Rollback, mut g: G) {
+    let k = (r.tick & 31).to_u64()
+    let l = Loader { data: std.mem.replace(mut r.states[k], std.bytes.Bytes.new()) }
+    G.load(mut g, mut l)
+    r.states[k] = l.data
+}
+fn Rollback.step<G: Game>(mut r: Rollback, mut g: G) {
+    let row = (r.tick & 31).to_u64() * MAX_PLAYERS
+    for s in 0..r.desc.players { r.used[row + s] = r.input(s, r.tick) }
+    G.tick(mut g, r.used[row..row + r.desc.players])
+    r.tick += 1
+    r.save(g)
+}
+fn state_hash(b: [u8]) -> u32 { (std.hash.wyhash(b, 1) & 0xffffffff).to_u32() }
+
+/// Applies what arrived: goes back to the first wrong guess, runs forward again, and confirms what is now certain.
+pub fn Rollback.settle<G: Game>(mut r: Rollback, mut g: G) {
+    if !r.begun {
+        r.begun = true
+        r.save(g)
+        r.hashes[r.tick.to_u64() % HISTORY] = state_hash(r.states[(r.tick & 31).to_u64()])
+    }
+    let bad = r.tick
+    for t in r.confirmed..r.tick {
+        let row = (t & 31).to_u64() * MAX_PLAYERS
+        for s in 0..r.desc.players { if r.used[row + s] != r.input(s, t) { bad = std.num.min(bad, t) } }
+        if bad <= t { break }
+    }
+    if bad < r.tick {
+        let end = r.tick
+        r.tick = bad
+        r.back(mut g)
+        while r.tick < end { r.step(mut g) }
+        r.stats.rollbacks += 1
+        r.stats.depth = end - bad
+        r.stats.deepest = std.num.max(r.stats.deepest, end - bad)
+        r.stats.resimulated += (end - bad).to_u64()
+    }
+    while r.confirmed < r.tick && r.all_known(r.confirmed) {
+        r.confirmed += 1
+        r.hashes[r.confirmed.to_u64() % HISTORY] = state_hash(r.states[(r.confirmed & 31).to_u64()])
+    }
+}
+/// Runs one tick with this machine's input. False when it had to wait instead: call again next frame.
+pub fn Rollback.advance<G: Game>(mut r: Rollback, mut g: G, input: u64) -> bool {
+    r.settle(mut g)
+    if r.dropped() { return false }
+    let watching = r.me >= MAX_PLAYERS || r.slots[r.me].generation == 0
+    if !watching {
+        let until = r.tick + r.desc.delay
+        let h = r.have[r.me]
+        while h <= until && r.slots[r.me].now.join <= until {
+            h = std.num.max(h, r.slots[r.me].now.join)
+            r.inputs[cell(r.me, h)] = input
+            h += 1
+        }
+        r.have[r.me] = h
+    }
+    if (if watching { !r.all_known(r.tick) } else { r.tick - r.confirmed >= r.desc.max_prediction }) {
+        r.stats.stalls += 1
+        return false
+    }
+    r.step(mut g)
+    if r.desc.sync_test > 0 && r.broken is .None { r.broken = r.replay(mut g, r.desc.sync_test) }
+    true
+}
+/// Runs the last `depth` ticks again with the same inputs and reports the first state that comes out different.
+fn Rollback.replay<G: Game>(mut r: Rollback, mut g: G, depth: u32) -> Option<Mismatch> {
+    let from = r.tick - std.num.min(depth, r.tick - r.since)
+    let end = r.tick
+    r.tick = from
+    r.back(mut g)
+    r.tick = end
+    let found: Option<Mismatch> = .None
+    for t in from..r.tick {
+        let row = (t & 31).to_u64() * MAX_PLAYERS
+        G.tick(mut g, r.used[row..row + r.desc.players])
+        let s = Saver.new()
+        G.save(g, mut s)
+        let was = r.states[((t + 1) & 31).to_u64()].view_of()
+        if !std.bytes.eq(was, s.out) {
+            let at: u64 = 0
+            while at < was.len() && at < s.out.len() && was[at] == s.out.byte(at) { at += 1 }
+            found = .Some(Mismatch { tick: t + 1, mine: state_hash(was), theirs: state_hash(s.out), byte: at })
+            break
+        }
+    }
+    r.back(mut g)
+    found
+}
+/// Hash of the state before a confirmed tick, if it is still remembered.
+pub fn Rollback.hash_at(r: Rollback, t: u32) -> Option<u32> {
+    if !r.begun || t > r.confirmed || t < r.since || r.confirmed - t >= HISTORY.to_u32() { return .None }
+    .Some(r.hashes[t.to_u64() % HISTORY])
+}
+
+/// Authority: a player went silent or left. The match goes on once everyone left agrees on their last input.
+pub fn Rollback.freeze(mut r: Rollback, slot: u64) {
+    if slot < MAX_PLAYERS && r.slots[slot].generation > 0 && r.slots[slot].now.cut == OPEN { r.frozen |= 1u32 << slot.to_u32() }
+}
+/// Authority: gives a free slot to a player from a tick shortly ahead. False while the slot is taken.
+pub fn Rollback.admit(mut r: Rollback, slot: u64, notice: u32) -> bool {
+    if slot >= r.desc.players { return false }
+    let s = r.slots[slot]
+    if s.generation > 0 && (s.now.cut == OPEN || s.now.cut > r.confirmed) { return false }
+    let join = std.num.max(r.tick + r.desc.delay, r.horizon) + 1 + notice
+    r.slots[slot] = Slot { past: s.now, now: Life { join }, generation: s.generation + 1 }
+    r.have[slot] = r.slots[slot].need(r.have[slot])
+    true
+}
+/// Authority: ends the stay of frozen players once every remaining player holds the same last input from them.
+pub fn Rollback.decide(mut r: Rollback, peers: [Peer]) {
+    if !r.authority || r.frozen == 0 { return }
+    for s in 0..r.desc.players {
+        let bit = 1u32 << s.to_u32()
+        if r.frozen & bit == 0 { continue }
+        let agreed = true
+        for p in peers {
+            if p.slot >= MAX_PLAYERS || r.frozen >> p.slot.to_u32() & 1 == 1 || !r.slots[p.slot].at(r.tick) { continue }
+            if p.frozen & bit == 0 || p.acked[s] != r.have[s] { agreed = false }
+        }
+        if agreed {
+            r.slots[s].now.cut = r.have[s]
+            r.frozen &= ~bit
+        }
+    }
+}
+
+fn Rollback.plan_hash(r: Rollback) -> u32 {
+    let w = Writer.new()
+    r.write_plan(mut w)
+    state_hash(w.finish()) & 0xffffff
+}
+fn Rollback.write_plan(r: Rollback, mut w: Writer) {
+    for s in 0..MAX_PLAYERS {
+        let k = r.slots[s]
+        w.varint(k.generation.to_u64())
+        if k.generation > 0 { for l in [k.past, k.now] { for t in [l.join, l.cut] {
+            w.flag(t == OPEN)
+            if t != OPEN { w.put(t.to_u64(), 32) }
+        } } }
+    }
+}
+fn read_plan(mut d: Reader) -> Vec<Slot> {
+    let v: Vec<Slot> = []
+    for _ in 0..MAX_PLAYERS {
+        let n = d.upto(1000000).to_u32()
+        if n == 0 {
+            v.push(Slot {})
+            continue
+        }
+        let t: Vec<u32> = []
+        for _ in 0..4u64 { t.push(if d.flag() { OPEN } else { d.u32() }) }
+        let k = Slot { past: Life { join: t[0], cut: t[1] }, now: Life { join: t[2], cut: t[3] }, generation: n }
+        if k.now.join > k.now.cut || k.now.join == OPEN || n > 1 && (k.past.join > k.past.cut || k.past.cut > k.now.join) { d.bad = true }
+        v.push(k)
+    }
+    v
+}
+fn Rollback.learn(mut r: Rollback, plan: [Slot]) {
+    for s in 0..MAX_PLAYERS {
+        let mine = r.slots[s]
+        let k = plan[s]
+        if k.generation > mine.generation || k.generation == mine.generation && k.now.cut < mine.now.cut {
+            r.slots[s] = k
+            r.have[s] = k.need(r.have[s])
+        }
+    }
+}
+
+/// What to tell one other machine this frame: our tick, what we have, and every input they may be missing.
+pub fn Rollback.write(r: Rollback, mut p: Peer, mut w: Writer) {
+    p.wrote += 1
+    w.put(r.tick.to_u64(), 32)
+    w.put(r.desc.delay.to_u64(), 4)
+    w.signed((p.lead * 4.0).clamp(-400.0, 400.0).round().to_i64())
+    let plan = r.plan_hash()
+    w.put(plan.to_u64(), 24)
+    w.flag(p.plan != plan)
+    if p.plan != plan { r.write_plan(mut w) }
+    w.flag(r.frozen != 0)
+    if r.frozen != 0 { w.put(r.frozen.to_u64(), 8) }
+    for s in 0..r.desc.players { w.signed(r.have[s].to_i64() - r.tick.to_i64()) }
+    let hash = p.wrote % 4 == 0 && r.begun
+    w.flag(hash)
+    if hash {
+        w.varint((r.tick - r.confirmed).to_u64())
+        w.put(r.hashes[r.confirmed.to_u64() % HISTORY].to_u64(), 32)
+    }
+    if p.heard {
+        for s in 0..r.desc.players {
+            if s != r.me && r.frozen >> s.to_u32() & 1 == 0 && !(r.authority && (p.slot >= MAX_PLAYERS || !r.slots[p.slot].at(r.tick))) { continue }
+            let from = r.slots[s].need(p.acked[s])
+            let to = std.num.min(r.have[s], r.slots[s].end(from))
+            if r.slots[s].generation == 0 || from >= to || to - from > HISTORY.to_u32() - 64 { continue }
+            let n = std.num.min(to - from, 64)
+            w.flag(true)
+            w.put(s, 3)
+            w.signed(from.to_i64() - r.tick.to_i64())
+            w.put((n - 1).to_u64(), 6)
+            let before: u64 = 0
+            for t in from..from + n {
+                let v = r.inputs[cell(s, t)]
+                write_input(mut w, v ^ before)
+                before = v
+            }
+        }
+    }
+    w.flag(false)
+}
+/// One bit when nothing changed, else a mask of the bytes that did and those bytes.
+fn write_input(mut w: Writer, x: u64) {
+    w.flag(x != 0)
+    if x == 0 { return }
+    let mask: u64 = 0
+    for i in 0..8u64 { if (x >> (i * 8)) & 255 != 0 { mask |= 1u64 << i } }
+    w.put(mask, 8)
+    for i in 0..8u64 { if (mask >> i) & 1 == 1 { w.put(x >> (i * 8), 8) } }
+}
+fn read_input(mut d: Reader) -> u64 {
+    if !d.flag() { return 0 }
+    let mask = d.get(8)
+    let x: u64 = 0
+    for i in 0..8u64 { if (mask >> i) & 1 == 1 { x |= d.get(8) << (i * 8) } }
+    x
+}
+fn offset(base: u32, by: i64) -> u32 { std.num.clamp(base.to_i64() + std.num.clamp(by, -4294967295, 4294967295), 0, 4294967294).to_u32() }
+
+priv struct Run { slot: u64, from: u32, bits: Vec<u64> }
+/// Takes what `write` made elsewhere. `rtt_ms` is the round trip to them. Malformed payloads change nothing.
+pub fn Rollback.read(mut r: Rollback, mut p: Peer, seq: u32, rtt_ms: f32, data: [u8]) -> bool {
+    let d = Reader.new(data)
+    let tick = d.u32()
+    let delay = d.get(4).to_u32()
+    let lead = d.signed().to_f32().clamp(-400.0, 400.0) / 4.0
+    let plan = d.get(24).to_u32()
+    let slots = if d.flag() { read_plan(mut d) } else { [] }
+    let frozen = if d.flag() { d.get(8).to_u32() } else { 0 }
+    let have: Vec<u32> = []
+    for _ in 0..r.desc.players { have.push(offset(tick, d.signed())) }
+    let check: Option<(u32, u32)> = .None
+    if d.flag() {
+        let back = d.upto(64).to_u32()
+        let h = d.u32()
+        check = .Some((tick - std.num.min(back, tick), h))
+    }
+    let runs: Vec<Run> = []
+    while d.flag() {
+        let slot = d.get(3)
+        let from = offset(tick, d.signed())
+        let bits: Vec<u64> = []
+        let before: u64 = 0
+        for _ in 0..d.get(6) + 1 {
+            before = before ^ read_input(mut d)
+            bits.push(before)
+        }
+        runs.push(Run { slot, from, bits })
+        if runs.len() > 8 { d.bad = true }
+    }
+    if d.bad || tick > 0xf0000000 { return false }
+    if slots.len() > 0 { r.learn(slots) }
+    if seq >= p.seq {
+        p.seq = seq
+        p.heard = true
+        p.tick = tick
+        p.frozen = frozen
+        p.plan = plan
+        p.their_lead = lead
+        for s in 0..r.desc.players { p.acked[s] = have[s] }
+        p.lead += (r.tick.to_f32() - tick.to_f32() - rtt_ms * 0.03 - p.lead) * 0.1
+        if p.authority && !r.authority {
+            r.frozen = frozen
+            r.horizon = std.num.max(r.horizon, tick + delay)
+        }
+        if check is .Some(c) { p.check = check }
+    }
+    for run in runs {
+        let s = run.slot
+        if s >= r.desc.players || s == r.me && r.slots[s].generation > 0 { continue }
+        let ice = r.frozen >> s.to_u32() & 1 == 1
+        // Once a player is frozen only copies held by others count, or we could never agree where they stopped.
+        if s == p.slot && ice || s != p.slot && !ice && !p.authority { continue }
+        for i in 0..run.bits.len() {
+            let t = run.from + i.to_u32()
+            if t != r.have[s] || !r.slots[s].at(t) || t >= r.confirmed + 512 { continue }
+            r.inputs[cell(s, t)] = run.bits[i]
+            r.have[s] = r.slots[s].need(t + 1)
+        }
+    }
+    true
+}
+/// Compares the latest state hash they sent with ours. Call after `settle`.
+pub fn Rollback.compare(r: Rollback, mut p: Peer) {
+    let .Some(c) = p.check else { return }
+    let .Some(h) = r.hash_at(c.0) else { return }
+    p.check = .None
+    if h != c.1 && p.differs is .None { p.differs = .Some(c.0) }
+}
+/// Remembered hashes from `from` on, to find the first difference with another machine.
+pub fn Rollback.write_hashes(r: Rollback) -> Vec<u8> {
+    let w = Writer.new()
+    let from = std.num.max(r.since, r.confirmed - std.num.min(r.confirmed, HISTORY.to_u32() - 1))
+    w.put(from.to_u64(), 32)
+    w.varint((r.confirmed - from + 1).to_u64())
+    for t in from..=r.confirmed { w.put(r.hashes[t.to_u64() % HISTORY].to_u64(), 32) }
+    w.finish()
+}
+pub fn Rollback.first_difference(r: Rollback, their_hashes: [u8]) -> Option<Mismatch> {
+    let d = Reader.new(their_hashes)
+    let from = d.u32()
+    for i in 0..d.upto(HISTORY) {
+        let theirs = d.u32()
+        if d.bad || from > 0xf0000000 { return .None }
+        let t = from + i.to_u32()
+        if r.hash_at(t) is .Some(mine) { if mine != theirs { return .Some(Mismatch { tick: t, mine, theirs }) } }
+    }
+    .None
+}
+
+/// Authority: the match so far, for someone joining late. `None` for a moment while a slot changes hands.
+pub fn Rollback.snapshot(r: Rollback) -> Option<Vec<u8>> {
+    if !r.begun { return .None }
+    for s in r.slots { if s.generation > 1 && s.past.cut > r.confirmed { return .None } }
+    let w = Writer.new()
+    w.put(r.confirmed.to_u64(), 32)
+    w.put((r.tick + r.desc.delay).to_u64(), 32)
+    r.write_plan(mut w)
+    w.blob(r.states[(r.confirmed & 31).to_u64()])
+    .Some(w.finish())
+}
+/// Starts from another machine's `snapshot`, as someone who watches until `admit`ted.
+pub fn Rollback.restore<G: Game>(mut r: Rollback, mut g: G, snapshot: [u8]) -> bool {
+    let d = Reader.new(snapshot)
+    let tick = d.u32()
+    let horizon = d.u32()
+    let slots = read_plan(mut d)
+    let state = d.blob(MAX_MESSAGE)
+    if d.bad || tick > 0xf0000000 { return false }
+    let l = Loader.new(state)
+    G.load(mut g, mut l)
+    r.tick = tick
+    r.confirmed = tick
+    r.since = tick
+    r.horizon = horizon
+    r.frozen = 0
+    r.begun = false
+    for s in 0..MAX_PLAYERS {
+        r.slots[s] = slots[s]
+        r.have[s] = slots[s].need(tick)
+    }
+    !l.bad
+}
+/// How much faster or slower to run so that everyone is equally far ahead: about 1.
+pub fn Rollback.pace(r: Rollback, peers: [Peer]) -> f32 {
+    let most: f32 = 0.0
+    let any = false
+    for p in peers {
+        if !p.heard || p.slot >= MAX_PLAYERS || !r.slots[p.slot].at(r.tick) { continue }
+        let off = (p.lead - p.their_lead) * 0.5
+        if !any || off > most { most = off }
+        any = true
+    }
+    if most.abs() < 0.5 { 1.0 } else { 1.0 - (most * 0.02).clamp(-0.5, 0.2) }
+}
