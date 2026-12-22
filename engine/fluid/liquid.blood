@@ -11,7 +11,7 @@ pub const WALL_ALL: u32 = 63
 
 /// A box of space that holds one liquid or granular material. `LiquidDesc {}` is a small pool of water.
 pub struct LiquidDesc {
-    pub matter: Matter = Matter {}
+    pub matter: Matter = Matter.water()
     /// Lowest corner and size in metres. Matter cannot exist outside.
     pub lo: math.Vec3 = math.Vec3 { x: -1.5, y: 0.0, z: -1.0 }
     pub size: math.Vec3 = math.Vec3 { x: 3.0, y: 1.6, z: 2.0 }
@@ -122,6 +122,9 @@ pub struct Liquid {
     args: rhi.Buffer
     push_buf: rhi.Buffer
     pushes: Vec<Push> = []
+    lamps: rhi.Buffer
+    lamp_ticket: u32 = 0
+    lit: Vec<gfx.Light> = []
     ticket: u32 = 0
     ticket_ticks: u32 = 0
     ticket_at: u32 = 0
@@ -189,6 +192,7 @@ pub fn Liquid.new(f: gfx.Frame, s: Solids, desc: LiquidDesc) -> Liquid needs { r
     let list = rhi.buffer(n / 16, rhi.BUF_STORAGE)
     let args = rhi.buffer(16, rhi.BUF_STORAGE | rhi.BUF_INDIRECT)
     let push_buf = rhi.buffer(MAX_COLLIDERS * 24, rhi.BUF_STORAGE | rhi.BUF_COPY_SRC | rhi.BUF_COPY_DST)
+    let lamps = rhi.buffer(192, rhi.BUF_STORAGE | rhi.BUF_COPY_SRC | rhi.BUF_COPY_DST)
     let spray_n = if m.foam > 0.0 { SPRAY_COUNT } else { 1 }
     let spray_buf = rhi.buffer(spray_n.to_u64() * 32, rhi.BUF_STORAGE)
     let matter_uni = rhi.buffer(80, rhi.BUF_UNIFORM | rhi.BUF_COPY_DST)
@@ -197,7 +201,7 @@ pub fn Liquid.new(f: gfx.Frame, s: Solids, desc: LiquidDesc) -> Liquid needs { r
     let smp = rhi.sampler(rhi.SamplerDesc {})
 
     let lp = rhi.layout([rhi.Slot.uniform(0, k), rhi.Slot.storage(1, k), rhi.Slot.storage(2, k), rhi.Slot.storage(3, k), rhi.Slot.storage(4, k), rhi.Slot.storage(5, k), rhi.Slot.storage(6, k), rhi.Slot.storage(7, k), rhi.Slot.texture(8, k, .D3), rhi.Slot.texture(9, k, .D3), rhi.Slot.sampler(10, k)])
-    let lb = rhi.layout([rhi.Slot.storage(0, k), rhi.Slot.storage(1, k), rhi.Slot.storage(2, k), rhi.Slot.storage(3, k), rhi.Slot.storage(4, k), rhi.Slot.image_write(5, k, .D3, rhi.Format.RGBA16F)])
+    let lb = rhi.layout([rhi.Slot.storage(0, k), rhi.Slot.storage(1, k), rhi.Slot.storage(2, k), rhi.Slot.storage(3, k), rhi.Slot.storage(4, k), rhi.Slot.image_write(5, k, .D3, rhi.Format.RGBA16F), rhi.Slot.storage(6, k)])
     let ls = rhi.layout([rhi.Slot.uniform(0, k), rhi.Slot.storage(1, k), rhi.Slot.storage(2, k), rhi.Slot.storage(3, k), rhi.Slot.storage(4, k), rhi.Slot.storage(5, k), rhi.Slot.storage(6, k), rhi.Slot.read(7, k), rhi.Slot.storage(8, k), rhi.Slot.texture(9, k, .D3), rhi.Slot.texture(10, k, .D3), rhi.Slot.texture_raw(11, k, .D3)])
     let lr = rhi.layout([rhi.Slot.uniform(0, k), rhi.Slot.read(1, k), rhi.Slot.read(2, k), rhi.Slot.read(3, k), rhi.Slot.storage(4, k), rhi.Slot.texture(5, k, .D3), rhi.Slot.sampler(6, k)])
     let sp = rhi.shader("${WORLD}${MATTER}${PARTICLES}")
@@ -243,11 +247,12 @@ pub fn Liquid.new(f: gfx.Frame, s: Solids, desc: LiquidDesc) -> Liquid needs { r
         solver: [rhi.compute(ss, e, [t, ls]) for e in ["node_init", "cell_init", "node", "cell", "finish"]]
         spray_step: rhi.compute(sr, "spray_step", [t, lr])
         particles: rhi.group(lp, [rhi.Bind.buffer(0, matter_uni), rhi.Bind.buffer(1, pos), rhi.Bind.buffer(2, vel), rhi.Bind.buffer(3, aff), rhi.Bind.buffer(4, ela), rhi.Bind.buffer(5, look), rhi.Bind.buffer(6, acc), rhi.Bind.buffer(7, gv), rhi.Bind.texture(8, bake.solid), rhi.Bind.texture(9, bake.solid_vel), rhi.Bind.sampler(10, smp)])
-        blocks: rhi.group(lb, [rhi.Bind.buffer(0, acc), rhi.Bind.buffer(1, rhi.buffer(n / 16, rhi.BUF_STORAGE)), rhi.Bind.buffer(2, list), rhi.Bind.buffer(3, args), rhi.Bind.buffer(4, press), rhi.Bind.texture(5, field_tex)])
+        blocks: rhi.group(lb, [rhi.Bind.buffer(0, acc), rhi.Bind.buffer(1, rhi.buffer(n / 16, rhi.BUF_STORAGE)), rhi.Bind.buffer(2, list), rhi.Bind.buffer(3, args), rhi.Bind.buffer(4, press), rhi.Bind.texture(5, field_tex), rhi.Bind.buffer(6, lamps)])
         solve: rhi.group(ls, [rhi.Bind.buffer(0, matter_uni), rhi.Bind.buffer(1, acc), rhi.Bind.buffer(2, rhi.buffer(n * 16, rhi.BUF_STORAGE)), rhi.Bind.buffer(3, gv), rhi.Bind.buffer(4, press), rhi.Bind.buffer(5, dev), rhi.Bind.buffer(6, rhi.buffer(n * 16, rhi.BUF_STORAGE)), rhi.Bind.buffer(7, list), rhi.Bind.buffer(8, push_buf), rhi.Bind.texture(9, bake.solid), rhi.Bind.texture(10, bake.solid_vel), rhi.Bind.texture(11, bake.open)])
         spray_sim: rhi.group(lr, [rhi.Bind.buffer(0, matter_uni), rhi.Bind.buffer(1, pos), rhi.Bind.buffer(2, vel), rhi.Bind.buffer(3, gv), rhi.Bind.buffer(4, spray_buf), rhi.Bind.texture(5, bake.solid), rhi.Bind.sampler(6, smp)])
         args
         push_buf
+        lamps
         pushes: Vec.filled(MAX_COLLIDERS, Push {})
         front: rhi.pipeline(rhi.PipelineDesc { vs: shf, fs: shf, layouts: [f.layout, lf], cull: .None, depth_format: gfx.DEPTH, targets: [rhi.Target { format: rhi.Format.R32F }, rhi.Target { format: rhi.Format.RGBA16F }] })
         front_group: rhi.group(lf, [rhi.Bind.buffer(0, look_uni), rhi.Bind.buffer(1, pos), rhi.Bind.buffer(2, vel), rhi.Bind.buffer(3, look)])
@@ -369,6 +374,28 @@ fn Liquid.read_push(mut l: Liquid) needs { rhi.Host } {
         l.ticket_at = l.ticks
     }
 }
+/// The glow of hot matter as up to eight lights for `Frame.begin`, a few frames old. Empty for cold matter.
+pub fn Liquid.lights(l: Liquid) -> Vec<gfx.Light> { l.lit.clone() }
+fn Liquid.read_lamps(mut l: Liquid) needs { rhi.Host } {
+    if l.matter.glow <= 0.0 { return }
+    if l.lamp_ticket != 0 {
+        let raw: Vec<u8> = Vec.filled(192, 0u8)
+        if !rhi.read_done(l.lamp_ticket, mut raw) { return }
+        l.lamp_ticket = 0
+        l.lit.clear()
+        let map = black_body()
+        for i in 0..8u64 {
+            let w = int_at(raw, i * 24)
+            if w < 256.0 { continue }
+            let t = int_at(raw, i * 24 + 4) / w * 16.0
+            let k = (std.f32.clamp((t - 500.0) / 100.0, 0.0, 31.0) + 0.5).floor().to_u64() * 4
+            let e = math.Vec3.new(map[k], map[k + 1], map[k + 2]).scale(l.matter.glow * w / 256.0 * l.cell * l.cell * 0.8)
+            let at = l.bake.grid.origin.add(vec_at(raw, i * 24 + 8).scale(4.0 * l.cell / w))
+            if e.x > 0.002 { l.lit.push(gfx.Light { pos: at.add(math.Vec3.new(0.0, l.cell * 5.0, 0.0)), color: e, range: std.f32.clamp((e.x * 60.0).sqrt() + 1.0, 1.0, 30.0) }) }
+        }
+    }
+    if l.ticks > 0 { l.lamp_ticket = rhi.read_start(l.lamps, 0, 192) }
+}
 fn vec_at(raw: [u8], at: u64) -> math.Vec3 { math.Vec3.new(int_at(raw, at), int_at(raw, at + 4), int_at(raw, at + 8)) }
 fn int_at(raw: [u8], at: u64) -> f32 {
     let u = raw[at].to_i64() + raw[at + 1].to_i64() * 256 + raw[at + 2].to_i64() * 65536 + raw[at + 3].to_i64() * 16777216
@@ -378,6 +405,7 @@ fn int_at(raw: [u8], at: u64) -> f32 {
 /// Sends the waiting ticks and the camera. Call after `Frame.begin`.
 pub fn Liquid.upload(mut l: Liquid, f: gfx.Frame) needs { rhi.Host } {
     l.read_push()
+    l.read_lamps()
     let m = l.matter
     let d = m.density
     rhi.write_f32(l.matter_uni, 0, [
@@ -385,7 +413,7 @@ pub fn Liquid.upload(mut l: Liquid, f: gfx.Frame) needs { rhi.Host } {
         m.tension / d, m.elastic / d, 1.0 / std.f32.max(m.relax, 0.01), m.stretch
         m.stick, if m.temperature > 0.0 { 1.0 } else { 0.0 }, 290.0, m.cooling
         m.thicken, m.temperature, if m.viscosity > 0.05 || m.yield_stress > 0.0 || m.friction > 0.0 { 0.24 } else { 0.36 }, 0.35
-        m.foam * 6.0, 0.45, 0.82, 0.0
+        m.foam * 2.2, 0.55, 0.82, 0.0
     ])
     for i in 0..l.queue.len() { rhi.write_f32(l.bake.uni, i * TICK_WORDS * 4, l.queue[i]) }
     let (w, h) = (std.num.max((f.w.to_f32() * l.scale).to_u32(), 1), std.num.max((f.h.to_f32() * l.scale).to_u32(), 1))
@@ -433,6 +461,7 @@ pub fn Liquid.compute(mut l: Liquid, f: gfx.Frame, mut c: rhi.Cmd) {
     let some = (l.live + 63) / 64
     if l.queue.len() > 0 {
         c.clear_buffer(l.push_buf)
+        c.clear_buffer(l.lamps)
         c.compute(l.timer)
         for i in 0..l.queue.len() {
             c.group_at(0, l.bake.tick_group, i.to_u32() * (TICK_WORDS * 4).to_u32())
