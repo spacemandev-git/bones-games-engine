@@ -28,6 +28,8 @@ pub fn Spot.found(s: Spot) -> bool { s.poly != NOWHERE }
 /// A connection between two clusters, for searching big worlds.
 @derive(Copy) struct Gate { from: u16, to_tile: u32, to: u16, off: bool, at: math.Vec3, land: math.Vec3, cost: f32 }
 struct Joins {
+    /// Sides of each polygon that nothing can walk through, one bit each.
+    wall: Vec<u8> = []
     first: Vec<u32> = []
     link: Vec<Link> = []
     gate_first: Vec<u32> = []
@@ -51,10 +53,13 @@ pub struct Mesh {
     pub epoch: u32 = 1
     /// Number of the first polygon of each tile, when all are counted through.
     base: Vec<u32>
-    /// The same for clusters.
+    /// The same for links, and for clusters.
+    link_base: Vec<u32>
     cluster_base: Vec<u32>
     arrivals: Vec<Arrival> = []
     shut: Vec<bool>
+    /// Goes up whenever a tile or a door changes.
+    pub changes: u32 = 1
     seen: u64
 }
 
@@ -78,6 +83,7 @@ pub fn Mesh.bake(w: World, d: Bake) -> Mesh needs { std.tasks.Tasks } {
         joins: [Joins {} for _i in 0..n]
         stamp: Vec.filled(n, 1u32)
         base: Vec.filled(n + 1, 0u32)
+        link_base: Vec.filled(n + 1, 0u32)
         cluster_base: Vec.filled(n + 1, 0u32)
         shut: Vec.filled(w.doors.to_u64() + 1, false)
         seen: w.forgotten + w.changes.len()
@@ -138,6 +144,7 @@ fn Mesh.grid(m: Mesh) -> Grid { Grid { ox: m.ox, oz: m.oz, side: m.side, pad: pa
 struct Job { at: u64, tile: Tile = Tile {}, join: Joins = Joins {} }
 fn Mesh.rebuild(mut m: Mesh, w: World, r: Span2) needs { std.tasks.Tasks } {
     m.epoch += 1
+    m.changes += 1
     let soup = Soup.gather(w, m.grid(), r)
     let (nx, d, ox, oz, side) = (m.nx, m.bake, m.ox, m.oz, m.side)
     let jobs: Vec<Job> = [Job { at: k } for k in 0..((r.x1 - r.x0) * (r.z1 - r.z0)).to_u64()]
@@ -180,6 +187,7 @@ fn Mesh.count(mut m: Mesh) {
     for t in 0..m.tiles.len() {
         m.base[t + 1] = m.base[t] + m.tiles[t].poly.len().to_u32()
         m.cluster_base[t + 1] = m.cluster_base[t] + m.tiles[t].clusters.to_u32()
+        m.link_base[t + 1] = m.link_base[t] + m.joins[t].link.len().to_u32()
         let j = m.joins[t]
         for p in 0..m.tiles[t].poly.len() {
             for l in j.first[p]..j.first[p + 1] { if j.link[l.to_u64()].kind != WALK_LINK { m.arrivals.push(Arrival { to: j.link[l.to_u64()].to, from: make_ref(t, p), link: l }) } }
@@ -189,9 +197,15 @@ fn Mesh.count(mut m: Mesh) {
 }
 
 /// Shuts or opens a door from `World.door`. Takes effect at once; paths through it go stale by `Mesh.fresh`.
-pub fn Mesh.set_door(mut m: Mesh, door: u16, open: bool) { if door.to_u64() < m.shut.len() { m.shut[door.to_u64()] = !open } }
+pub fn Mesh.set_door(mut m: Mesh, door: u16, open: bool) {
+    if door.to_u64() >= m.shut.len() || m.shut[door.to_u64()] == !open { return }
+    m.shut[door.to_u64()] = !open
+    m.changes += 1
+}
 pub fn Mesh.door_open(m: Mesh, door: u16) -> bool { door.to_u64() >= m.shut.len() || !m.shut[door.to_u64()] }
 pub fn Mesh.polygons(m: Mesh) -> u32 { m.base[m.tiles.len()] }
+
+fn Mesh.links(m: Mesh) -> u32 { m.link_base[m.tiles.len()] }
 
 fn Mesh.tile_at(m: Mesh, x: f32, z: f32) -> i32 {
     let (i, j) = (((x - m.ox) / m.side).floor(), ((z - m.oz) / m.side).floor())

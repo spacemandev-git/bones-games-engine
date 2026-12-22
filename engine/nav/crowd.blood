@@ -1,0 +1,217 @@
+namespace nav
+
+/// One simulation step, seconds.
+pub const TICK: f32 = 1.0 / 60.0
+
+/// What an agent is like.
+@derive(Copy) pub struct Body {
+    /// Metres. At most the radius the mesh was baked for, or shoulders scrape walls.
+    pub radius: f32 = 0.35
+    pub height: f32 = 1.8
+    /// Walking speed, metres per second.
+    pub speed: f32 = 1.6
+    /// Metres per second squared.
+    pub accel: f32 = 12.0
+    /// Which of `Crowd.filters` it plans with.
+    pub filter: u8 = 0
+}
+/// What an agent is doing.
+@derive(Copy, Eq) pub enum Doing {
+    /// Nothing to do, or arrived.
+    Idle
+    Walking
+    /// In the air or on a ladder: `Crowd.leap` says how far through.
+    Leaping
+    /// The goal cannot be reached; it stands as near as it could get.
+    Stuck
+    Gone
+}
+@derive(Copy, Eq) enum Aim { None, Path, Field, Follow, Slot }
+
+@derive(Copy) struct Agent {
+    body: Body
+    on: Spot
+    vel_x: f32 = 0.0
+    vel_z: f32 = 0.0
+    face_x: f32 = 0.0
+    face_z: f32 = 1.0
+    doing: Doing = .Idle
+    aim: Aim = .None
+    goal: math.Vec3
+    /// Field, agent or squad that `aim` refers to.
+    of: u32 = 0
+    slot: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    turn: u32 = 0
+    plan: bool = false
+    planned: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    /// Mesh changes this agent has looked at.
+    changes: u32
+    /// Seconds without getting anywhere, and the leap in progress.
+    slow: f32 = 0.0
+    air: f32 = 0.0
+    air_time: f32 = 0.0
+    from: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    to: Spot = Spot {}
+    hop: f32 = 0.0
+    kind: u8 = WALK_LINK
+    /// Which side of the way it likes, -1 to 1.
+    lane: f32
+    /// Looks in a row that found the next corner hidden, and whether the goal is in plain sight.
+    hidden: u32 = 0
+    clear: bool = false
+}
+/// A goal shared by many agents.
+struct Route { goals: Vec<math.Vec3>, filter: u8, field: Field, crowding: f32 }
+
+/// Any number of agents walking, jumping and keeping out of each other's way, 60 ticks a second.
+/// The outcome depends on the calls made and nothing else: not on threads, not on time.
+pub struct Crowd {
+    agents: Vec<Agent> = []
+    paths: Vec<Path> = []
+    /// What agents may cross; `Body.filter` picks one. The first is plain walking.
+    pub filters: Vec<Filter>
+    routes: Vec<Route> = []
+    squads: Vec<Squad> = []
+    /// How many new paths are found per tick; the others wait their turn.
+    pub plans_per_tick: u32 = 64
+    /// Seconds ahead agents look for collisions. 0.5 crowds together, 3 keeps its distance.
+    pub horizon: f32 = 1.2
+    pub ticks: u64 = 0
+    planners: Vec<Planner>
+    next_plan: u32 = 0
+    grid: Near = Near {}
+}
+struct Planner { search: Search, jobs: Vec<u32> = [], paths: Vec<Path> = [] }
+const PLANNERS: u64 = 8
+
+pub fn Crowd.new() -> Crowd { Crowd { filters: [Filter {}], planners: [Planner { search: Search.new() } for _i in 0..PLANNERS] } }
+
+/// Puts an agent on the walkable point nearest to `at`. `NOWHERE` when there is none within 2 m.
+pub fn Crowd.add(mut c: Crowd, m: Mesh, at: math.Vec3, body: Body) -> u32 {
+    let on = m.nearest(at, 2.0)
+    if !on.found() { return NOWHERE }
+    let id = c.agents.len().to_u32()
+    c.agents.push(Agent { body, on, goal: on.pos, changes: m.changes, lane: noise(77, id.to_u64()) * 2.0 - 1.0 })
+    c.paths.push(Path {})
+    id
+}
+/// Takes an agent out. Its number is not used again.
+pub fn Crowd.remove(mut c: Crowd, id: u32) { c.agents[id.to_u64()].doing = .Gone }
+pub fn Crowd.len(c: Crowd) -> u32 { c.agents.len().to_u32() }
+pub fn Crowd.pos(c: Crowd, id: u32) -> math.Vec3 { c.agents[id.to_u64()].on.pos }
+pub fn Crowd.spot(c: Crowd, id: u32) -> Spot { c.agents[id.to_u64()].on }
+pub fn Crowd.velocity(c: Crowd, id: u32) -> math.Vec3 { math.Vec3.new(c.agents[id.to_u64()].vel_x, 0.0, c.agents[id.to_u64()].vel_z) }
+/// Unit vector on the map; turns smoothly.
+pub fn Crowd.facing(c: Crowd, id: u32) -> math.Vec3 { math.Vec3.new(c.agents[id.to_u64()].face_x, 0.0, c.agents[id.to_u64()].face_z) }
+pub fn Crowd.doing(c: Crowd, id: u32) -> Doing { c.agents[id.to_u64()].doing }
+/// Link kind and progress from 0 to 1 while leaping, for animation.
+pub fn Crowd.leap(c: Crowd, id: u32) -> (u8, f32) {
+    let a = c.agents[id.to_u64()]
+    if a.doing == .Leaping { (a.kind, (a.air / a.air_time).min(1.0)) } else { (WALK_LINK, 0.0) }
+}
+/// What is left of an agent's own path, for drawing.
+pub fn Crowd.path(c: Crowd, id: u32) -> Vec<math.Vec3> {
+    let p = c.paths[id.to_u64()]
+    [p.turns[k].pos for k in c.agents[id.to_u64()].turn.to_u64()..p.turns.len()]
+}
+
+fn Crowd.set(mut c: Crowd, id: u32, aim: Aim, of: u32, goal: math.Vec3) {
+    let a = c.agents[id.to_u64()]
+    if a.doing == .Gone { return }
+    a.aim = aim
+    a.of = of
+    a.goal = goal
+    a.plan = aim != .Field && aim != .None
+    a.slow = 0.0
+    if a.doing != .Leaping { a.doing = if aim == .None { .Idle } else { .Walking } }
+    c.agents[id.to_u64()] = a
+}
+/// Sends an agent to a point along its own path.
+pub fn Crowd.go(mut c: Crowd, id: u32, to: math.Vec3) { c.set(id, .Path, 0, to) }
+pub fn Crowd.stop(mut c: Crowd, id: u32) { c.set(id, .None, 0, c.agents[id.to_u64()].on.pos) }
+/// Keeps an agent behind another one, `gap` metres away.
+pub fn Crowd.follow(mut c: Crowd, id: u32, target: u32, gap: f32) {
+    c.set(id, .Follow, target, c.agents[target.to_u64()].on.pos)
+    c.agents[id.to_u64()].slot.x = gap
+}
+/// Makes a goal many agents share: one search serves them all. `crowding` spreads them over several ways, in metres of
+/// detour per agent per square metre; 0 sends all the shortest way. Returns the route's number.
+pub fn Crowd.route(mut c: Crowd, m: Mesh, goals: [math.Vec3], filter: u8, crowding: f32) -> u32 {
+    let f = c.filters[filter.to_u64()]
+    let spots = [m.nearest_where(g, 2.0, f.allow) for g in goals]
+    c.routes.push(Route { goals: [g for g in goals], filter, field: m.field(mut c.planners[0].search, spots, f, []), crowding })
+    (c.routes.len() - 1).to_u32()
+}
+/// Sends an agent along a shared route.
+pub fn Crowd.send(mut c: Crowd, id: u32, route: u32) { c.set(id, .Field, route, c.routes[route.to_u64()].goals[0]) }
+/// Metres of walking an agent on a route has left.
+pub fn Crowd.route_left(c: Crowd, m: Mesh, id: u32) -> f32 { c.routes[c.agents[id.to_u64()].of.to_u64()].field.distance(m, c.agents[id.to_u64()].on) }
+/// Agents per square metre of each polygon times `weight`: what `Mesh.field` takes to lead crowds round a crush.
+pub fn Crowd.crowding(c: Crowd, m: Mesh, weight: f32) -> Vec<f32> {
+    let n: Vec<f32> = Vec.filled(m.polygons().to_u64(), 0.0f32)
+    for a in c.agents { if a.doing != .Gone && a.on.found() { n[m.node(a.on.poly)] += weight } }
+    for t in 0..m.tiles.len() { for p in 0..m.tiles[t].poly.len() {
+        let i = m.base[t].to_u64() + p
+        if n[i] > 0.0 { n[i] /= m.tiles[t].area_of(m.tiles[t].poly[p]).max(1.0) }
+    } }
+    n
+}
+
+/// Agents of the last tick sorted by map square, for finding neighbours. Everybody reads this and nobody the agents
+/// themselves, so their order of moving cannot matter.
+struct Near {
+    first: Vec<u32> = []
+    x: Vec<f32> = []
+    z: Vec<f32> = []
+    y: Vec<f32> = []
+    vx: Vec<f32> = []
+    vz: Vec<f32> = []
+    r: Vec<f32> = []
+    id: Vec<u32> = []
+    still: Vec<bool> = []
+    at: Vec<math.Vec3> = []
+}
+const SQUARE: f32 = 1.5
+const WRAP: i32 = 128
+fn square(x: f32, z: f32) -> u64 { ((((z / SQUARE).floor().to_i32() & (WRAP - 1)) * WRAP) + ((x / SQUARE).floor().to_i32() & (WRAP - 1))).to_u64() }
+fn Near.fill(mut g: Near, agents: [Agent]) {
+    let n = agents.len()
+    let cells = (WRAP * WRAP).to_u64()
+    if g.first.len() == 0 { g.first = Vec.filled(cells + 2, 0u32) }
+    if g.x.len() != n {
+        g.x = Vec.filled(n, 0.0f32)
+        g.z = Vec.filled(n, 0.0f32)
+        g.y = Vec.filled(n, 0.0f32)
+        g.vx = Vec.filled(n, 0.0f32)
+        g.vz = Vec.filled(n, 0.0f32)
+        g.r = Vec.filled(n, 0.0f32)
+        g.id = Vec.filled(n, 0u32)
+        g.still = Vec.filled(n, false)
+        g.at = Vec.filled(n, math.Vec3.ZERO)
+    }
+    for i in 0..cells + 1 { g.first[i] = 0 }
+    for i in 0..n {
+        g.at[i] = agents[i].on.pos
+        if agents[i].doing != .Gone { g.first[square(g.at[i].x, g.at[i].z) + 1] += 1 }
+    }
+    for i in 0..cells { g.first[i + 1] += g.first[i] }
+    g.first[cells + 1] = g.first[cells]
+    let i = n
+    while i > 0 {
+        i -= 1
+        let a = agents[i]
+        if a.doing == .Gone { continue }
+        let c = square(a.on.pos.x, a.on.pos.z)
+        // Filled from the back, after which square c is `first[c + 1]..first[c + 2]`.
+        g.first[c + 1] -= 1
+        let k = g.first[c + 1].to_u64()
+        g.x[k] = a.on.pos.x
+        g.z[k] = a.on.pos.z
+        g.y[k] = a.on.pos.y
+        g.vx[k] = a.vel_x
+        g.vz[k] = a.vel_z
+        g.r[k] = a.body.radius
+        g.id[k] = i.to_u32()
+        g.still[k] = a.doing == .Idle || a.doing == .Stuck
+    }
+}

@@ -14,13 +14,15 @@ namespace nav
     pub door_wait: f32 = -1.0
 }
 /// A turn in a path. `kind` is not `WALK_LINK` where the path leaves the ground to land on the next corner.
-@derive(Copy) pub struct Turn { pub pos: math.Vec3, pub poly: u32, pub kind: u8 = WALK_LINK, pub hop: f32 = 0.0 }
+@derive(Copy) pub struct Turn { pub pos: math.Vec3, pub poly: u32, pub kind: u8 = WALK_LINK, link: u32 = NOWHERE }
 pub struct Path {
     /// The goal, or where the path gives up; empty when the start is off the mesh.
     pub turns: Vec<Turn> = []
     /// The goal cannot be reached: the path ends at the closest point that can.
     pub partial: bool = false
     pub length: f32 = 0.0
+    /// What the filter makes of it: metres, plus what dear ground, doors and links add.
+    pub cost: f32 = 0.0
     /// The polygons crossed, and the link taken out of each but the last.
     polys: Vec<u32> = []
     via: Vec<u32> = []
@@ -28,19 +30,74 @@ pub struct Path {
 }
 pub fn Path.found(p: Path) -> bool { p.turns.len() > 0 && !p.partial }
 
-@derive(Copy) struct Visit { mark: u32 = 0, shut: bool = false, g: f32 = 0.0, from: u32 = 0, link: u32 = 0, pos: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 } }
+/// How far a search got: a string pulled from the start through the portals so far (Lee and Preparata 1984). `apex` is
+/// its last corner, `g` the cost up to there, and `left` and `right` the corners that bound what the apex sees, with
+/// the labels whose portals they belong to. `at` is where the search thinks it crossed the last portal.
+@derive(Copy) struct Reach {
+    g: f32
+    apex: math.Vec3
+    left: math.Vec3
+    right: math.Vec3
+    left_at: u32
+    right_at: u32
+    at: math.Vec3
+    /// Side the string bends to at `apex`: 1 left, -1 right, 0 where it starts.
+    turn: f32 = 0.0
+}
+fn Reach.start(p: math.Vec3, g: f32, at: u32) -> Reach { Reach { g, apex: p, left: p, right: p, left_at: at, right_at: at, at: p } }
+@derive(Copy) enum Bend { Straight, Left, Right }
+/// Narrows the view by the next portal, unless the string must bend round one of its corners first.
+fn Reach.narrow(v: Reach, right: math.Vec3, left: math.Vec3, id: u32) -> (Reach, Bend) {
+    let q = v
+    if side_of(v.apex, v.right, right) >= 0.0 {
+        if !flat_same(v.apex, v.right) && side_of(v.apex, v.left, right) > 0.0 && !flat_same(v.apex, v.left) { return (v, .Left) }
+        q.right = right
+        q.right_at = id
+    }
+    if side_of(v.apex, v.left, left) <= 0.0 {
+        if !flat_same(v.apex, v.left) && side_of(v.apex, q.right, left) < 0.0 && !flat_same(v.apex, q.right) { return (v, .Right) }
+        q.left = left
+        q.left_at = id
+    }
+    (q, .Straight)
+}
+fn Reach.bend(v: Reach, b: Bend) -> Reach {
+    let (p, k) = if b is .Left { (v.left, v.left_at) } else { (v.right, v.right_at) }
+    Reach { at: v.at, turn: if b is .Left { 1.0 } else { -1.0 }, ..Reach.start(p, v.g + v.apex.distance(p), k) }
+}
+/// Cost of the way to a point just beyond the portal `a..b`.
+fn Reach.onto(v: Reach, p: math.Vec3) -> f32 {
+    if !flat_same(v.apex, v.right) && !flat_same(v.apex, v.left) {
+        if side_of(v.apex, v.right, p) < 0.0 { return v.g + v.apex.distance(v.right) + v.right.distance(p) }
+        if side_of(v.apex, v.left, p) > 0.0 { return v.g + v.apex.distance(v.left) + v.left.distance(p) }
+    }
+    v.g + v.apex.distance(p)
+}
+/// Leaves the ground at `at` on `a..b`, lands on `c..d`.
+fn Reach.leap(v: Reach, a: math.Vec3, b: math.Vec3, c: math.Vec3, d: math.Vec3, cost: f32, id: u32) -> Reach {
+    let land = c.lerp(d, if a.distance_sq(b) > 0.0001 { (v.at.distance(a) / b.distance(a)).min(1.0) } else { 0.0 })
+    Reach.start(land, v.onto(v.at) + v.at.distance(land) + cost, id)
+}
+
+/// One way to have come through a link. Search nodes are links, numbered through the whole mesh.
+@derive(Copy) struct Label { shut: bool = false, least: f32, at_a: f32, at_b: f32, from: u32, link: u32, poly: u32, node: u32, next: u32, reach: Reach, a: math.Vec3, b: math.Vec3 }
+@derive(Copy) struct Portal { right: math.Vec3, left: math.Vec3, id: u32 }
 @derive(Copy) struct Entry { f: f32, r: u32 }
 /// Working memory for searches. Keep one per thread and use it again; the answers never depend on it.
 pub struct Search {
-    seen: Vec<Visit> = []
+    /// First label of each search node, good when `stamp` holds the current mark.
+    head: Vec<u32> = []
+    stamp: Vec<u32> = []
     mark: u32 = 0
+    pool: Vec<Label> = []
+    used: u64 = 0
+    row: Vec<Portal> = []
     heap: Vec<Entry> = []
     size: u64 = 0
-    wide: Vec<Visit> = []
     /// Tiles a big search is held to.
     held: Vec<u32> = []
     hold: u32 = 0
-    /// Polygons opened by the last search.
+    /// Labels opened by the last search.
     pub opened: u32 = 0
 }
 pub fn Search.new() -> Search { Search {} }
@@ -74,14 +131,73 @@ fn Search.pop(mut s: Search) -> Entry {
     top
 }
 fn Search.begin(mut s: Search, nodes: u64) {
-    if s.seen.len() < nodes { s.seen = Vec.filled(nodes, Visit {}) }
-    if s.mark == std.u32.MAX {
-        for v in mut s.seen { v.mark = 0 }
+    if s.stamp.len() < nodes || s.mark == std.u32.MAX {
+        s.stamp = Vec.filled(nodes, 0u32)
+        s.head = Vec.filled(nodes, NOWHERE)
         s.mark = 0
+        s.held.clear()
     }
     s.mark += 1
+    s.used = 0
     s.size = 0
     s.opened = 0
+}
+/// Labels kept on one node: a wide portal can be reached round several corners, each best for one end of it.
+const LABELS: u32 = 4
+/// Files a way to a node unless one already there is as good at both ends of the portal `a..b` and between.
+fn Search.reach(mut s: Search, node: u32, poly: u32, link: u32, from: u32, key: f32, v: Reach, a: math.Vec3, b: math.Vec3) {
+    let n = node.to_u64()
+    let least = v.onto(nearest_on(v.apex, a, b))
+    let (at_a, at_b) = (v.onto(a), v.onto(b))
+    let first = if s.stamp[n] == s.mark { s.head[n] } else { NOWHERE }
+    let count: u32 = 0
+    let i = first
+    while i != NOWHERE {
+        let k = i.to_u64()
+        let o = s.pool[k]
+        if o.least <= least + 0.001 && o.at_a <= at_a + 0.001 && o.at_b <= at_b + 0.001 { return }
+        if !o.shut && least <= o.least && at_a <= o.at_a && at_b <= o.at_b { s.pool[k].shut = true } else { count += 1 }
+        i = o.next
+    }
+    if count >= LABELS { return }
+    let l = Label { least, at_a, at_b, from, link, poly, node, next: first, reach: v, a, b }
+    if s.used == s.pool.len() { for _i in 0..std.num.max(s.pool.len(), 256) { s.pool.push(l) } }
+    s.pool[s.used] = l
+    s.stamp[n] = s.mark
+    s.head[n] = s.used.to_u32()
+    s.push(Entry { f: key, r: s.used.to_u32() })
+    s.used += 1
+}
+
+/// Pulls the string of label `i` on through the portal `right..left`.
+fn Search.onward(mut s: Search, i: u32, right: math.Vec3, left: math.Vec3) -> Reach {
+    let id = s.used.to_u32()
+    let v = s.pool[i.to_u64()].reach
+    let (q, bend) = v.narrow(right, left, id)
+    if bend is .Straight { return q }
+    // It bends: start again from the corner through the portals since.
+    let c = v.bend(bend)
+    s.row.clear()
+    s.row.push(Portal { right, left, id })
+    let k = i
+    while k != c.left_at {
+        let o = s.pool[k.to_u64()]
+        s.row.push(Portal { right: o.a, left: o.b, id: k })
+        k = o.from
+    }
+    let n = s.row.len()
+    while n > 0 {
+        let e = s.row[n - 1]
+        let (q, bend) = c.narrow(e.right, e.left, e.id)
+        if bend is .Straight {
+            c = q
+            n -= 1
+        } else {
+            c = c.bend(bend)
+            while n < s.row.len() && s.row[n].id != c.left_at { n += 1 }
+        }
+    }
+    c
 }
 
 /// Extra cost in metres of entering a polygon, or below 0 when it is barred.
@@ -132,72 +248,71 @@ pub fn Mesh.reachable(m: Mesh, mut s: Search, from: math.Vec3, to: math.Vec3, f:
 }
 
 fn Mesh.search(m: Mesh, mut s: Search, from: Spot, goal: Spot, f: Filter) -> Path {
-    s.begin(m.polygons().to_u64())
-    let cheapest: f32 = 1.0
-    for i in 1..16u64 { if (f.allow >> i.to_u32()) & 1 == 1 { cheapest = cheapest.min(f.cost[i]) } }
-    let mark = s.mark
-    s.seen[m.node(from.poly)] = Visit { mark, pos: from.pos, from: NOWHERE }
-    s.push(Entry { f: from.pos.distance(goal.pos) * cheapest, r: from.poly })
-    let (best, best_h) = (from.poly, from.pos.distance(goal.pos))
+    let origin = m.links()
+    s.begin(origin.to_u64() + 2)
+    let first = from.pos.distance(goal.pos)
+    s.reach(origin, from.poly, NOWHERE, NOWHERE, first, Reach.start(from.pos, 0.0, 0), from.pos, from.pos)
+    let (best, best_h) = (0u32, first)
     let arrived = false
+    let cost: f32 = 0.0
     while s.size > 0 {
-        let r = s.pop().r
-        let i = m.node(r)
-        if s.seen[i].shut { continue }
-        s.seen[i].shut = true
+        let i = s.pop().r
+        let e = s.pool[i.to_u64()]
+        if e.shut { continue }
+        s.pool[i.to_u64()].shut = true
         s.opened += 1
-        let (g, pos) = (s.seen[i].g, s.seen[i].pos)
-        let h = pos.distance(goal.pos)
-        if r == goal.poly {
+        let r = e.poly
+        if e.node == origin + 1 {
             arrived = true
-            best = r
+            best = e.from
+            cost = e.least
             break
         }
+        if r == goal.poly {
+            // Now that the way is known to the last polygon, its true length decides when it is taken.
+            let q = s.onward(i, goal.pos, goal.pos)
+            let whole = q.onto(goal.pos)
+            s.reach(origin + 1, r, NOWHERE, i, whole, Reach.start(goal.pos, whole, 0), goal.pos, goal.pos)
+        }
+        let v = e.reach
+        let back = if e.from == NOWHERE { NOWHERE } else { s.pool[e.from.to_u64()].poly }
+        let h = v.at.distance(goal.pos)
         if h < best_h {
             best_h = h
-            best = r
+            best = i
         }
         let t = tile_of(r)
-        let here = m.tiles[t].poly[poly_of(r)]
-        let per = f.cost[here.area.to_u64()]
+        let dear = f.cost[m.tiles[t].poly[poly_of(r)].area.to_u64()] - 1.0
         let j = m.joins[t]
         for k in j.first[poly_of(r)]..j.first[poly_of(r) + 1] {
             let l = j.link[k.to_u64()]
-            if l.kind != WALK_LINK && !f.links { continue }
+            if l.to == back || (l.kind != WALK_LINK && !f.links) { continue }
             let u = tile_of(l.to)
             if s.hold != 0 && s.held[u] != s.hold { continue }
-            let n = m.base[u].to_u64() + poly_of(l.to)
-            if s.seen[n].mark == mark && s.seen[n].shut { continue }
             let toll = m.toll(m.tiles[u].poly[poly_of(l.to)], f)
             if toll < 0.0 { continue }
-            let at = through(pos, goal.pos, l.a, l.b)
-            let e = g + pos.distance(at) * per + toll
-            if l.kind != WALK_LINK {
-                let land = l.c.lerp(l.d, if l.a.distance_sq(l.b) > 0.0001 { at.distance(l.a) / l.b.distance(l.a) } else { 0.0 })
-                e += at.distance(land) + l.cost + f.link_cost
-                at = land
-            }
-            if s.seen[n].mark == mark && s.seen[n].g <= e { continue }
-            s.seen[n] = Visit { mark, shut: false, g: e, from: r, link: k, pos: at }
-            s.push(Entry { f: e + at.distance(goal.pos) * cheapest, r: l.to })
+            let q = s.onward(i, l.a, l.b)
+            q.at = through(v.at, goal.pos, l.a, l.b)
+            q.g += toll + dear * v.at.distance(q.at)
+            if l.kind != WALK_LINK { q = q.leap(l.a, l.b, l.c, l.d, l.cost + f.link_cost, s.used.to_u32()) }
+            s.reach(m.link_base[t] + k, l.to, k, i, q.onto(goal.pos), q, l.c, l.d)
         }
     }
-    let p = Path { partial: !arrived, epoch: m.epoch }
-    let r = best
-    while r != NOWHERE {
-        p.polys.push(r)
-        let v = s.seen[m.node(r)]
+    let p = Path { partial: !arrived, epoch: m.epoch, cost: if arrived { cost } else { s.pool[best.to_u64()].least } }
+    let i = best
+    while i != NOWHERE {
+        let v = s.pool[i.to_u64()]
+        p.polys.push(v.poly)
         if v.from != NOWHERE { p.via.push(v.link) }
-        r = v.from
+        i = v.from
     }
     p.polys.reverse()
     p.via.reverse()
     let end = goal.pos
     if !arrived {
-        let t = tile_of(best)
-        let (_, x, z) = m.tiles[t].closest(m.tiles[t].poly[poly_of(best)], goal.pos.x, goal.pos.z)
-        let y = m.tiles[t].flat_height(m.tiles[t].poly[poly_of(best)], x, z)
-        end = math.Vec3.new(x, m.height(x, z, y), z)
+        let r = p.polys[p.polys.len() - 1]
+        let (_, x, z) = m.tiles[tile_of(r)].closest(m.tiles[tile_of(r)].poly[poly_of(r)], goal.pos.x, goal.pos.z)
+        end = m.grounded(r, x, z)
     }
     m.pull(mut p, from.pos, end)
     p
@@ -232,7 +347,8 @@ fn Mesh.pull(m: Mesh, mut p: Path, from: math.Vec3, to: math.Vec3) {
         m.pull_stretch(mut p, start, take, i, j)
         let k = p.turns.len() - 1
         p.turns[k].kind = l.kind
-        p.turns[k].hop = l.hop
+        p.turns[k].poly = p.polys[j]
+        p.turns[k].link = p.via[j]
         start = l.c.lerp(l.d, s)
         p.turns.push(Turn { pos: start, poly: l.to })
         i = j + 1

@@ -1,0 +1,394 @@
+namespace nav
+
+const NEIGHBOURS: u64 = 8
+const MAX_LINES: u64 = 16
+/// Memory one chunk of agents shares.
+struct Hands { lines: Vec<Line>, tmp: Vec<Line>, near: Vec<u64>, far: Vec<f32>, count: u64 = 0 }
+
+/// Moves everybody one 60th of a second.
+pub fn Crowd.tick(mut c: Crowd, m: Mesh) needs { std.tasks.Tasks } {
+    c.ticks += 1
+    c.refresh_routes(m)
+    c.plan(m)
+    c.lead(m)
+    let g = std.mem.replace(mut c.grid, Near {})
+    g.fill(c.agents)
+    let agents = std.mem.take(mut c.agents)
+    par.chunks(mut agents, 128) { k, mut some =>
+        let none = Line { x: 0.0, z: 0.0, dx: 1.0, dz: 0.0 }
+        let h = Hands { lines: Vec.filled(MAX_LINES, none), tmp: Vec.filled(MAX_LINES, none), near: Vec.filled(NEIGHBOURS, 0u64), far: Vec.filled(NEIGHBOURS, 0.0f32) }
+        for i in 0..some.len() { some[i] = step(c, m, g, some[i], k * 128 + i, mut h) }
+    }
+    c.agents = agents
+    c.grid = g
+}
+/// Makes at most one shared route anew per tick: when the mesh changed, or every two seconds to follow the crowding.
+fn Crowd.refresh_routes(mut c: Crowd, m: Mesh) {
+    let n = c.routes.len()
+    if n == 0 { return }
+    let pick = c.ticks % n
+    for i in 0..n {
+        let r = c.routes[i]
+        let old = r.field.stale(m)
+        if !old && (i != pick || r.crowding == 0.0 || (c.ticks / n) % 120 != 0) { continue }
+        let f = c.filters[r.filter.to_u64()]
+        let spots = [m.nearest_where(g, 2.0, f.allow) for g in r.goals]
+        let load: Vec<f32> = if r.crowding > 0.0 { c.crowding(m, r.crowding) } else { [] }
+        c.routes[i].field = m.field(mut c.planners[0].search, spots, f, load)
+        if !old { return }
+    }
+}
+/// Finds paths for the next agents in line that asked for one.
+fn Crowd.plan(mut c: Crowd, m: Mesh) needs { std.tasks.Tasks } {
+    let n = c.agents.len()
+    if n == 0 { return }
+    let found: u32 = 0
+    let seen: u64 = 0
+    while seen < n && found < c.plans_per_tick {
+        let i = c.next_plan.to_u64() % n
+        c.next_plan = ((i + 1) % n).to_u32()
+        seen += 1
+        let a = c.agents[i]
+        if !a.plan || a.doing == .Leaping || a.doing == .Gone || !a.on.found() { continue }
+        c.planners[found.to_u64() % PLANNERS].jobs.push(i.to_u32())
+        found += 1
+    }
+    if found == 0 { return }
+    let crew = std.mem.take(mut c.planners)
+    par.chunks(mut crew, 1) { _, mut p =>
+        for k in 0..p[0].jobs.len() {
+            let a = c.agents[p[0].jobs[k].to_u64()]
+            let f = c.filters[a.body.filter.to_u64()]
+            let way = m.path_between(mut p[0].search, a.on, m.nearest_where(a.goal, 2.0, f.allow), f)
+            p[0].paths.push(way)
+        }
+    }
+    for p in mut crew {
+        while p.paths.len() > 0 {
+            let way = p.paths.pop() catch { _ => break }
+            let i = (p.jobs.pop() catch { _ => break }).to_u64()
+            c.agents[i].plan = false
+            c.agents[i].planned = c.agents[i].goal
+            c.agents[i].turn = 1
+            c.agents[i].slow = 0.0
+            c.agents[i].hidden = 0
+            if c.agents[i].doing != .Gone { c.agents[i].doing = .Walking }
+            let _ = std.mem.replace(mut c.paths[i], move way)
+        }
+    }
+    c.planners = crew
+}
+
+/// Where an agent wants to go right now.
+@derive(Copy) struct Wish {
+    to: math.Vec3
+    /// Metres left when `to` is the end of the way, or infinite.
+    left: f32 = std.f32.INFINITY
+    /// Link to leave the ground by, once near `to`.
+    leap: u32 = NOWHERE
+}
+const LOOK_EVERY: u64 = 8
+
+fn step(c: Crowd, m: Mesh, g: Near, was: Agent, id: u64, mut h: Hands) -> Agent {
+    let a = was
+    if a.doing == .Gone { return a }
+    let f = c.filters[a.body.filter.to_u64()]
+    let look = (c.ticks + id) % LOOK_EVERY == 0
+    if a.changes != m.changes { a.look_again(m, c.paths[id], f) }
+    if a.doing == .Leaping { return a.fly(m) }
+    if !a.on.found() {
+        if look { a.on = Spot { poly: m.nearest(a.on.pos, 3.0).poly, pos: a.on.pos } }
+        if a.on.found() { a.on = m.nearest(a.on.pos, 3.0) }
+        return a
+    }
+    let wish = a.wish(c, m, g, id, look, f)
+    let p = a.on.pos
+    let (dx, dz) = (wish.to.x - p.x, wish.to.z - p.z)
+    let d = (dx * dx + dz * dz).sqrt()
+    a.gather(g, id, mut h)
+    if a.doing == .Walking && wish.leap != NOWHERE && d < 0.3 {
+        let l = m.joins[tile_of(a.on.poly)].link[wish.leap.to_u64()]
+        let s = if l.a.distance_sq(l.b) > 0.0001 { (p.distance(l.a) / l.a.distance(l.b)).min(1.0) } else { 0.0 }
+        let land = l.c.lerp(l.d, s)
+        if a.slow > 1.5 || g.is_free(land, a.body.radius * 1.6, id) {
+            a.leave(l, land)
+            return a
+        }
+    }
+    let (wx, wz) = (0.0f32, 0.0f32)
+    if a.doing == .Walking && d > 0.0001 {
+        let speed = a.body.speed.min((wish.left * 6.0).sqrt())
+        wx = dx / d * speed
+        wz = dz / d * speed
+        if a.slow > 0.7 {
+            // In a jam: try round the side it likes.
+            let (s, k) = ((a.lane.signum() * 0.9).sin(), (0.9f32).cos())
+            let x = wx * k - wz * s
+            wz = wx * s + wz * k
+            wx = x
+        }
+        let settled = wish.left < 0.12 || (wish.left < 8.0 && a.meets_arrived(g, h, wish.to))
+        if settled && (a.aim == .Path || a.aim == .Field) {
+            a.doing = .Idle
+            a.aim = .None
+        }
+        if settled {
+            wx = 0.0
+            wz = 0.0
+        }
+    }
+    if h.count == 0 && wx == 0.0 && wz == 0.0 && a.vel_x.abs() + a.vel_z.abs() < 0.001 { return a }
+    let (vx, vz, push_x, push_z) = a.avoid(m, g, c.horizon, wx, wz, mut h)
+    let (ax, az) = (vx - a.vel_x, vz - a.vel_z)
+    let change = (ax * ax + az * az).sqrt()
+    let k = if change > a.body.accel * TICK { a.body.accel * TICK / change } else { 1.0 }
+    a.vel_x += ax * k
+    a.vel_z += az * k
+    let next = m.slide(a.on, p.x + a.vel_x * TICK + push_x, p.z + a.vel_z * TICK + push_z, f)
+    next.pos.y = m.height(next.pos.x, next.pos.z, p.y)
+    a.on = next
+    let speed = (a.vel_x * a.vel_x + a.vel_z * a.vel_z).sqrt()
+    if speed > 0.25 {
+        let (tx, tz) = (a.face_x + (a.vel_x / speed - a.face_x) * 0.14, a.face_z + (a.vel_z / speed - a.face_z) * 0.14)
+        let l = (tx * tx + tz * tz).sqrt()
+        if l > 0.01 {
+            a.face_x = tx / l
+            a.face_z = tz / l
+        } else { a.face_x = -a.face_x }
+    }
+    if a.doing == .Walking && wx * wx + wz * wz > 0.1 && speed < a.body.speed * 0.2 { a.slow += TICK } else { a.slow = (a.slow - TICK * 2.0).max(0.0) }
+    if a.slow > 2.5 {
+        a.slow = 0.0
+        if a.aim != .Field { a.plan = true }
+    }
+    a
+}
+/// After the mesh or a door changed: is the ground still there, and the path?
+fn Agent.look_again(mut a: Agent, m: Mesh, p: Path, f: Filter) {
+    a.changes = m.changes
+    if a.on.found() && a.doing != .Leaping {
+        let t = m.tiles[tile_of(a.on.poly)]
+        let i = poly_of(a.on.poly)
+        let good = i < t.poly.len() && t.closest(t.poly[i], a.on.pos.x, a.on.pos.z).0 < 0.0001 && (t.flat_height(t.poly[i], a.on.pos.x, a.on.pos.z) - a.on.pos.y).abs() < 1.0
+        if !good {
+            let s = m.nearest(a.on.pos, 1.5)
+            a.on = if s.found() { s } else { Spot { pos: a.on.pos } }
+        }
+    }
+    if (a.aim == .Path || a.aim == .Follow || a.aim == .Slot) && p.polys.len() > 0 && !m.fresh(p, f) { a.plan = true }
+    if a.doing == .Stuck && a.aim != .None { a.plan = a.aim != .Field }
+}
+fn Agent.leave(mut a: Agent, l: Link, land: math.Vec3) {
+    a.doing = .Leaping
+    a.from = a.on.pos
+    a.to = Spot { poly: l.to, pos: land }
+    a.hop = l.hop
+    a.kind = l.kind
+    a.air = 0.0
+    a.slow = 0.0
+    a.air_time = if l.kind == JUMP || l.kind == DROP { ballistic(land.y - a.from.y, l.hop).1 } else { (a.from.distance(land) / 1.5).max(0.3) }
+    let (dx, dz) = (land.x - a.from.x, land.z - a.from.z)
+    let d = (dx * dx + dz * dz).sqrt()
+    if d > 0.05 {
+        a.face_x = dx / d
+        a.face_z = dz / d
+    }
+    a.vel_x = dx / a.air_time
+    a.vel_z = dz / a.air_time
+}
+fn Agent.fly(was: Agent, m: Mesh) -> Agent {
+    let a = was
+    a.air += TICK
+    let s = (a.air / a.air_time).min(1.0)
+    a.on.pos = if a.kind == JUMP || a.kind == DROP { arc(a.from, a.to.pos, a.hop, s) } else { a.from.lerp(a.to.pos, s) }
+    if s < 1.0 { return a }
+    a.on = a.to
+    if a.kind != JUMP { a.vel_x = 0.0 }
+    if a.kind != JUMP { a.vel_z = 0.0 }
+    a.doing = .Walking
+    if a.aim == .Path || a.aim == .Follow || a.aim == .Slot { a.turn += 1 }
+    // The ground may have been rebuilt meanwhile.
+    a.changes = m.changes - 1
+    a
+}
+/// Picks the point to walk to, and looks ahead now and then to cut corners that need no visit.
+fn Agent.wish(mut a: Agent, c: Crowd, m: Mesh, g: Near, id: u64, look: bool, f: Filter) -> Wish {
+    let p = a.on.pos
+    if a.aim == .None { return Wish { to: p } }
+    if a.aim == .Field { return a.follow_field(c.routes[a.of.to_u64()].field, m) }
+    if a.aim != .Path {
+        a.goal = if a.aim == .Follow { g.at[a.of.to_u64()] } else { c.squad_place(m, a.of, a.slot, f) }
+        let d = p.distance(a.goal)
+        if look { a.clear = d < 20.0 && (p.y - a.goal.y).abs() < 1.0 + d * 0.5 && m.raycast(a.on, a.goal, f).t >= 1.0 }
+        if a.clear {
+            a.doing = .Walking
+            return Wish { to: a.goal, left: if a.aim == .Follow { (d - a.slot.x).max(0.0) } else { d } }
+        }
+        if look && a.goal.distance(a.planned) > 1.0 + d * 0.15 { a.plan = true }
+    }
+    let way = c.paths[id]
+    let n = way.turns.len()
+    if n == 0 {
+        if !a.plan { a.doing = .Stuck }
+        return Wish { to: p }
+    }
+    if a.turn.to_u64() >= n {
+        if !a.plan {
+            a.doing = if way.partial { .Stuck } else { .Idle }
+            if a.aim == .Path && !way.partial { a.aim = .None }
+        }
+        return Wish { to: p }
+    }
+    let t = way.turns[a.turn.to_u64()]
+    let last = a.turn.to_u64() + 1 == n
+    if t.kind == WALK_LINK && !last {
+        let near = (t.pos.x - p.x) * (t.pos.x - p.x) + (t.pos.z - p.z) * (t.pos.z - p.z) < 0.09
+        if near || (look && m.raycast(a.on, way.turns[a.turn.to_u64() + 1].pos, f).t >= 1.0) {
+            a.turn += 1
+            a.hidden = 0
+            t = way.turns[a.turn.to_u64()]
+            last = a.turn.to_u64() + 1 == n
+        } else if look {
+            a.hidden = if m.raycast(a.on, t.pos, f).t < 0.98 { a.hidden + 1 } else { 0 }
+            if a.hidden > 5 {
+                a.hidden = 0
+                a.plan = true
+            }
+        }
+    }
+    if t.kind != WALK_LINK {
+        if m.stamp[tile_of(t.poly)] > way.epoch { return Wish { to: p } }
+        let l = m.joins[tile_of(t.poly)].link[t.link.to_u64()]
+        let to = nearest_on(p, l.a, l.b)
+        return Wish { to, leap: if a.on.poly == t.poly { t.link } else { NOWHERE } }
+    }
+    if last {
+        let d = p.distance(t.pos)
+        if way.partial && d < 0.4 { a.doing = .Stuck }
+        return Wish { to: t.pos, left: d }
+    }
+    // Pass the corner on the side away from its wall, each a little further out than the next.
+    let (b, e) = (way.turns[a.turn.to_u64() - 1].pos, way.turns[a.turn.to_u64() + 1].pos)
+    let away = t.pos.sub(b).normalize_or_zero().add(t.pos.sub(e).normalize_or_zero())
+    Wish { to: t.pos.add(away.scale(a.lane.abs() * 0.8)) }
+}
+fn Agent.follow_field(mut a: Agent, d: Field, m: Mesh) -> Wish {
+    let p = a.on.pos
+    let w = d.best_way(m, a.on)
+    if w.cost == std.f32.INFINITY {
+        a.doing = .Stuck
+        return Wish { to: p }
+    }
+    a.doing = .Walking
+    if w.link == NOWHERE {
+        let to = d.goals[0].pos
+        for g in d.goals { if g.poly == a.on.poly { to = g.pos } }
+        return Wish { to, left: w.cost }
+    }
+    let l = m.joins[tile_of(a.on.poly)].link[w.link.to_u64()]
+    if l.kind != WALK_LINK { return Wish { to: nearest_on(p, l.a, l.b), leap: w.link } }
+    let (q, side) = d.ahead[w.ahead.to_u64()].reach.corner_for(p)
+    let (dx, dz) = (q.x - p.x, q.z - p.z)
+    let far = (dx * dx + dz * dz).sqrt()
+    if side != 0.0 && far > 0.01 {
+        // The wall is on the other hand for somebody walking to the goal than for the search that came from it.
+        let k = side * a.lane.abs() * (far * 0.25).min(1.2) / far
+        q.x -= dz * k
+        q.z += dx * k
+    }
+    let to = through(p, q, l.a, l.b)
+    Wish { to: if flat_near(p, to, 0.25) { q } else { to } }
+}
+fn flat_near(a: math.Vec3, b: math.Vec3, d: f32) -> bool { (a.x - b.x) * (a.x - b.x) + (a.z - b.z) * (a.z - b.z) < d * d }
+
+/// Finds the nearest few others within reach.
+fn Agent.gather(a: Agent, g: Near, id: u64, mut h: Hands) {
+    let p = a.on.pos
+    h.count = 0
+    let (cx, cz) = ((p.x / SQUARE).floor().to_i32(), (p.z / SQUARE).floor().to_i32())
+    let limit: f32 = 9.0
+    for z in cz - 1..cz + 2 { for x in cx - 1..cx + 2 {
+        let q = (((z & (WRAP - 1)) * WRAP) + (x & (WRAP - 1))).to_u64()
+        for k in g.first[q + 1].to_u64()..g.first[q + 2].to_u64() {
+            let (dx, dz) = (g.x[k] - p.x, g.z[k] - p.z)
+            let d = dx * dx + dz * dz
+            if d >= limit || g.id[k] == id || (g.y[k] - p.y).abs() > a.body.height { continue }
+            let i = if h.count < NEIGHBOURS { h.count } else { NEIGHBOURS - 1 }
+            while i > 0 && h.far[i - 1] > d {
+                h.far[i] = h.far[i - 1]
+                h.near[i] = h.near[i - 1]
+                i -= 1
+            }
+            h.far[i] = d
+            h.near[i] = k
+            if h.count < NEIGHBOURS { h.count += 1 }
+            if h.count == NEIGHBOURS { limit = h.far[NEIGHBOURS - 1] }
+        }
+    } }
+}
+/// Touching somebody who stands nearer to the goal and has arrived counts as arriving: goals fill from the middle.
+fn Agent.meets_arrived(a: Agent, g: Near, h: Hands, goal: math.Vec3) -> bool {
+    let p = a.on.pos
+    let own = (goal.x - p.x) * (goal.x - p.x) + (goal.z - p.z) * (goal.z - p.z)
+    for i in 0..h.count {
+        let k = h.near[i]
+        let reach = a.body.radius + g.r[k] + 0.12
+        if g.still[k] && h.far[i] < reach * reach && (goal.x - g.x[k]) * (goal.x - g.x[k]) + (goal.z - g.z[k]) * (goal.z - g.z[k]) < own { return true }
+    }
+    false
+}
+fn Near.is_free(g: Near, p: math.Vec3, r: f32, id: u64) -> bool {
+    let (cx, cz) = ((p.x / SQUARE).floor().to_i32(), (p.z / SQUARE).floor().to_i32())
+    for z in cz - 1..cz + 2 { for x in cx - 1..cx + 2 {
+        let q = (((z & (WRAP - 1)) * WRAP) + (x & (WRAP - 1))).to_u64()
+        for k in g.first[q + 1].to_u64()..g.first[q + 2].to_u64() { if (g.x[k] - p.x) * (g.x[k] - p.x) + (g.z[k] - p.z) * (g.z[k] - p.z) < r * r && (g.y[k] - p.y).abs() < 1.5 && g.id[k] != id { return false } }
+    } }
+    true
+}
+/// The velocity nearest to the wish that hits nobody, and a nudge out of whoever it already touches.
+fn Agent.avoid(a: Agent, m: Mesh, g: Near, horizon: f32, wx: f32, wz: f32, mut h: Hands) -> (f32, f32, f32, f32) {
+    let p = a.on.pos
+    let n: u64 = 0
+    let t = m.tiles[tile_of(a.on.poly)]
+    let q = t.poly[poly_of(a.on.poly)]
+    let wall = m.joins[tile_of(a.on.poly)].wall[poly_of(a.on.poly)]
+    if wall != 0 {
+        for k in 0..q.n.to_u64() {
+            if (wall >> k.to_u8()) & 1 == 0 { continue }
+            let (u, v) = (t.vert[q.v[k].to_u64()], t.vert[q.v[(k + 1) % q.n.to_u64()].to_u64()])
+            let (dx, dz) = (v.x - u.x, v.z - u.z)
+            let l = (dx * dx + dz * dz).sqrt()
+            let (nx, nz) = (dz / l, -dx / l)
+            let d = ((p.x - u.x) * nx + (p.z - u.z) * nz).max(0.0) / 0.25
+            if d > a.body.speed { continue }
+            h.lines[n] = Line { x: -nx * d, z: -nz * d, dx: nz, dz: -nx }
+            n += 1
+        }
+    }
+    let hard = n
+    let (push_x, push_z) = (0.0f32, 0.0f32)
+    for i in 0..h.count {
+        let k = h.near[i]
+        let (dx, dz) = (g.x[k] - p.x, g.z[k] - p.z)
+        let reach = a.body.radius + g.r[k]
+        if h.far[i] < reach * reach {
+            let d = h.far[i].sqrt()
+            let over = (reach - d) * 0.2
+            if d > 0.0001 {
+                push_x -= dx / d * over
+                push_z -= dz / d * over
+            } else {
+                // Exactly on top of each other: part along a direction of one's own.
+                push_x += a.lane * over
+                push_z += (1.0 - a.lane.abs()) * over
+            }
+        }
+        h.lines[n] = give_way(a.vel_x, a.vel_z, dx, dz, a.vel_x - g.vx[k], a.vel_z - g.vz[k], reach, horizon, 0.5)
+        n += 1
+    }
+    let limit = a.body.speed * 1.15
+    let (held, x, z) = best_velocity(h.lines, n, limit, wx, wz, false)
+    if held == n { return (x, z, push_x, push_z) }
+    let (x, z) = least_bad(h.lines, n, hard, held, limit, x, z, mut h.tmp)
+    (x, z, push_x, push_z)
+}
