@@ -1,0 +1,44 @@
+# gltf
+
+Reads and writes models. glTF 2.0 (`.gltf`, `.glb`), OBJ with MTL, STL and PLY all become `geo.Model`; 16-bit PNG height maps become `geo.Heights`.
+
+```blood
+let r = gltf.read_any("robot.glb", bytes, gltf.Options {})?   // r.model, r.warnings
+let want = gltf.depends_any("house.gltf", bytes)?             // files to pass as Options.files
+let glb = gltf.write(r.model)?                                 // one self-contained GLB
+print(gltf.report(gltf.check(glb, [])))                        // "" when it follows the specification
+let hills = gltf.read_heights(png, 2.0, 0.0, 300.0)?           // cell size, height of black, height of white
+```
+
+`write_obj`, `write_stl` and `write_ply` export too; `walker()` (skinned, morphing, two clips) and `swatches()` (every material feature) are models to test with.
+Load through `engine/asset` in a game. From a terminal: `tools/assets.sh check|info|time|convert`.
+
+**glTF covers** all component types, normalised, interleaved and sparse accessors; strips and fans; node trees; skins with up to 16 influences (the strongest 4 are kept);
+morph targets; step, linear and cubic clips (cubic ones are resampled at `Options.sample_rate`); PNG, JPEG and WebP; the extensions clearcoat, transmission, sheen, ior, emissive strength, unlit, texture transform and mesh quantisation.
+Occlusion, roughness and metalness are merged into one texture, texture transforms are baked into the coordinates.
+
+**The checker** says where and what to fix: `error /accessors/3/max: ...`. It covers container, buffers, accessors and their bounds, indices, images, materials, nodes, skins and clips, and warns about inside-out meshes.
+It is this package's own reading of the specification; the Khronos validator has not been run against it.
+
+**Untrusted files** never trap and never allocate more than `Options.max_bytes` (1 GiB). Tests damage valid files; 120,000 broken glTF and 300,000 broken OBJ, STL, PLY and PNG files were tried.
+
+## Numbers
+M4, best of five on a busy machine (`tools/assets.sh time`):
+
+| File | Triangles | Read | Write GLB | Check |
+| --- | --- | --- | --- | --- |
+| walker.glb, 454 KB | 9,560 | 1.2 ms | 4.0 ms | 2.7 ms |
+| hill.glb, 23 MB | 999,698 | 32 ms | 31 ms | 113 ms |
+| hill.ply, 18 MB | 999,698 | 129 ms | | |
+| hill.obj, 91 MB | 999,698 | 676 ms | | |
+
+`games/gltf_demo` shows any of these files: `BONES_MODEL=path build/gltf_demo`, or `BONES_SHEET=out.png` for a sheet of angles and clip times.
+It draws with its own textured renderer, because `gfx.Batch` has no textures. Quickest frames at 1080p with other programs using the GPU: opaque 1.0 ms, late 0.9 ms, CPU 0.03 ms before the submit; shadow passes are not timed.
+
+## Limits
+- glTF models face +Z and are kept so; the engine's forward is -Z. Turn them half round when placing them.
+- Not read: Draco, meshopt and KTX2 data, cameras, lights, points, lines, animated materials. `Import.warnings` says what was left out.
+- One set of texture coordinates per mesh, always repeating. Tangents are not kept: shaders derive them.
+- An unlit material becomes a purely emissive one. Sheen and transmission keep their strength, not their colour or volume.
+
+Rotations come out of matrices by Shepperd's method, 1978.
