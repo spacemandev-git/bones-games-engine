@@ -202,15 +202,22 @@ fn Scene.trace(s: Scene, e: Eye, o0: math.Vec3, d: math.Vec3, key: math.Vec3, v:
         let mirror = studio(r, key, e, rough)
         if depth < 1 && (rough < 0.3 || m.clearcoat > 0.4) {
             // Shiny things show their surroundings.
-            let q = s.trace(e, p.add(flat.scale(tiny * 4.0)), r, key, View { floor: v.floor, wire: false }, px, jitter, depth + 1)
+            let q = s.trace(e, p.add(flat.scale(tiny * 4.0)), r, key, View { floor: v.floor, fine: v.fine, wire: false }, px, jitter, depth + 1)
             mirror = mirror.lerp(q.0, q.1 * (1.0 - rough))
         }
         let nl = n.dot(key)
         let lit: f32 = 0.0
-        let j = (jitter % 16).to_f32()
-        let (js, jc) = (j * 2.4).sin_cos()
-        let lamp = key.add(side(key).scale(js * 0.05 * (j / 16.0).sqrt() * 2.0)).add(key.cross(side(key)).scale(jc * 0.05 * (j / 16.0).sqrt() * 2.0)).normalize_or_zero()
-        if flat.dot(key) > 0.0 && nl > 0.0 { if s.tree.ray(p.add(flat.scale(tiny * 4.0)), lamp, far, true).0 < 0.0 { lit = 1.0 } }
+        // Two shadow rays each, on a disc turned per pixel; the rays of one pixel share the disc evenly.
+        if flat.dot(key) > 0.0 && nl > 0.0 {
+            let (e1, all) = (side(key), (v.fine * v.fine * 2).to_f32())
+            for q in 0..2u32 {
+                let i = (jitter & 255).to_f32() * 2.0 + q.to_f32()
+                let (js, jc) = (i * 2.3999632 + (jitter >> 8).to_f32() * 0.0245).sin_cos()
+                let out = 0.075 * ((i + 0.5) / all).sqrt()
+                let lamp = key.add(e1.scale(js * out)).add(key.cross(e1).scale(jc * out)).normalize_or_zero()
+                if s.tree.ray(p.add(flat.scale(tiny * 4.0)), lamp, far, true).0 < 0.0 { lit += 0.5 }
+            }
+        }
         let sky = n.y * 0.5 + 0.5
         let amb = v3(mix(0.24, 0.66, sky), mix(0.24, 0.69, sky), mix(0.25, 0.76, sky))
         let fill = fmax(n.dot(e.right.scale(0.8).add(e.up.scale(0.2)).sub(e.ahead.scale(0.4)).normalize_or_zero()), 0.0) * 0.35
@@ -261,9 +268,9 @@ fn Scene.trace(s: Scene, e: Eye, o0: math.Vec3, d: math.Vec3, key: math.Vec3, v:
             let open: f32 = 0.0
             let up = p.add(v3(0.0, tiny * 8.0, 0.0))
             for i in 0..5u32 {
-                let j = (jitter * 5 + i) % 64
-                let (js, jc) = (j.to_f32() * 2.3999632).sin_cos()
-                let w = ((j.to_f32() + 0.5) / 64.0).sqrt()
+                let j = (jitter & 255) * 5 + i
+                let (js, jc) = (j.to_f32() * 2.3999632 + (jitter >> 8).to_f32() * 0.0245).sin_cos()
+                let w = ((j.to_f32() + 0.5) / (v.fine * v.fine * 5).to_f32()).sqrt()
                 // Half the rays look for the lamp, half for the open sky.
                 let q = if i < 2 { key.add(side(key).scale(js * w * 0.14)).add(key.cross(side(key)).scale(jc * w * 0.14)).normalize_or_zero() } else { v3(js * w, fmax(1.0 - w * w, 0.02).sqrt(), jc * w) }
                 if s.tree.ray(up, q, if i < 2 { far } else { r * 0.8 }, true).0 < 0.0 { open += if i < 2 { 0.275 } else { 0.15 } }
@@ -289,7 +296,7 @@ pub fn Scene.render(s: Scene, v: View, w: u32, h: u32) -> geo.Image needs { std.
             let sx = (x.to_f32() + ((k % n).to_f32() + 0.5) / n.to_f32()) / w.to_f32() * 2.0 - 1.0
             let sy = 1.0 - (y.to_f32() + ((k / n).to_f32() + 0.5) / n.to_f32()) / h.to_f32() * 2.0
             let d = e.ahead.add(e.right.scale(e.cx + sx * e.half * aspect)).add(e.up.scale(e.cy + sy * e.half)).normalize_or_zero()
-            let q = s.trace(e, e.at, d, key, v, px, (hash64(pair(x, y.to_u32())) & 0xff).to_u32() + k * 5, 0)
+            let q = s.trace(e, e.at, d, key, v, px, ((hash64(pair(x, y.to_u32())) & 0xff).to_u32() << 8) + k, 0)
             // Tone each ray by itself: bright lamps then have smooth edges.
             sum = sum.add(v3(tone(q.0.x), tone(q.0.y), tone(q.0.z)))
             cover += q.1
@@ -322,7 +329,7 @@ pub fn write_text(mut m: geo.Image, text: str, x0: f32, y0: f32, size: f32, colo
     for ch in text.chars() {
         let c0: u32 = ch
         let c: u32 = if c0 >= 97 && c0 <= 122 { c0 - 32 } else { c0 }
-        let far: f32 = 2.0
+        let far: f32 = if c == 32 { 2.0 } else { 0.0 }
         if c != 32 { for line in GLYPHS.lines() {
             let me = std.text.from_scalar(c)
             if !line.starts_with(me) { continue }
@@ -374,6 +381,7 @@ pub fn turntable(m: geo.Model, cell: u32) -> geo.Image needs { std.tasks.Tasks }
         } else { s.render(views[i].1, cell - 2, cell - 2) }
         let (x, y) = ((i % 4).to_u32() * cell, (i / 4).to_u32() * cell)
         paste(mut out, pic, x + 1, y + 1)
+        for d in [1.0f32, 2.0] { let _ = write_text(mut out, name, x.to_f32() + 10.0 + d, y.to_f32() + 10.0 + d, fmax(cell.to_f32() * 0.03, 8.0), v3(0.02, 0.02, 0.03)) }
         let _ = write_text(mut out, name, x.to_f32() + 10.0, y.to_f32() + 10.0, fmax(cell.to_f32() * 0.03, 8.0), v3(0.85, 0.87, 0.9))
     }
     let tris: u64 = 0
