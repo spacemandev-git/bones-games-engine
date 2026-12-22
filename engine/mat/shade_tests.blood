@@ -1,0 +1,51 @@
+namespace mat
+
+fn wrong(k: Kind, s: str) -> str { check(k, s).report() }
+fn body(s: str) -> str { wrong(.Surface, "fn surface(in: SurfaceIn) -> Look {\n${s}\nreturn standard(in);\n}") }
+
+test "ready shaders and effects pass, with their parameters" {
+    for n in surface_names() {
+        let c = check(.Surface, surface_source(n))
+        let r = "${n}: ${c.report()}"
+        assert r == "${n}: "
+        assert c.params.len() > 1 && c.cost.ops > 5
+    }
+    for n in effect_names() {
+        let c = check(.Screen, effect_source(n))
+        let r = "${n}: ${c.report()}"
+        assert r == "${n}: "
+        assert c.params.len() > 0 && c.cost.samples > 0
+    }
+    let t = check(.Surface, surface_source("toon")).params
+    assert t[0].name == "color" && t[0].color && t[1].lo == 2.0 && t[1].hi == 6.0 && t[1].value[0] == 3.0 && t[1].doc == "steps from shadow to light"
+    assert check(.Surface, surface_source("hologram")).blend && check(.Surface, surface_source("flag")).moves && check(.Surface, surface_source("dissolve")).cuts
+}
+test "mistakes are found before the GPU, by line, with a hint" {
+    assert body("let a = lerp(0.0, 1.0, 0.5);").contains("line 2: `lerp` is not WGSL; use `mix(a, b, t)`")
+    assert body("\nlet a = smothstep(0.0, 1.0, 0.5);").contains("line 3: nothing is called `smothstep`. Did you mean `smoothstep`?")
+    assert body("while (true) { }").contains("no fixed bound")
+    assert body("var n = 3; for (var i = 0; i < n; i++) { }").contains("no bound the checker can see")
+    assert body("for (var i = 0; i < 100; i++) { for (var j = 0; j < 100; j++) { } }").contains("under 4096")
+    assert body("for (var i = 0; i < 9; i++) { i = 0; }").contains("loop counter `i`")
+    assert body("if (in.uv.x > 0.5) { let d = dpdx(in.uv.x); }").contains("must not sit inside `if`")
+    assert body("let a = (1.0;").contains("does not match") || body("let a = (1.0;").contains("never closed")
+    assert wrong(.Surface, "fn colour() -> f32 { return 1.0; }").contains("define `fn surface(")
+    assert wrong(.Surface, "@group(1) @binding(9) var<uniform> x: f32;\nfn surface(in: SurfaceIn) -> Look { return standard(in); }").contains("bindings belong to the engine")
+    assert wrong(.Surface, "fn a(x: f32) -> f32 { return a(x); }\nfn surface(in: SurfaceIn) -> Look { return standard(in); }").contains("no recursion")
+    assert wrong(.Surface, "fn bones_x() -> f32 { return 1.0; }\nfn surface(in: SurfaceIn) -> Look { return standard(in); }").contains("engine name")
+    assert wrong(.Screen, "fn effect(in: ScreenIn) -> vec3f { var c = vec3f(0); for (var i = 0; i < 100; i++) { c += scene(in.uv); } return c; }").contains("texture reads per pixel")
+    assert wrong(.Surface, "fn displace(in: VertexIn) -> vec3f { return in.local * sun_at(in, in.local); }\nfn surface(in: SurfaceIn) -> Look { return standard(in); }").contains("shadow pass")
+}
+test "cost counts loops and called functions" {
+    let c = check(.Screen, "fn twice(uv: vec2f) -> vec3f { return scene(uv) + scene(uv); }\nfn effect(in: ScreenIn) -> vec3f { var c = vec3f(0); for (var i = 0; i < 4; i++) { c += twice(in.uv); } return c; }")
+    assert c.cost.samples >= 8 && c.cost.samples <= 10
+}
+test "struct parameters read their notes" {
+    let c = check(.Surface, "struct Params {\n  // how strong\n  force: f32, // @range 0 2 @default 1.5\n  tone: vec3f, // @color @default 1 0.5 0 paint\n}\nfn surface(in: SurfaceIn) -> Look { var s = standard(in); s.albedo *= params.tone * params.force; return s; }")
+    assert c.report() == ""
+    assert c.params[0].value[0] == 1.5 && c.params[0].hi == 2.0 && c.params[1].value[1] == 0.5
+}
+test "compiler messages point at the author's line" {
+    let b = explain("Shader validation error: \n  ┌─ wgsl:103:9\n  type mismatch", Wrapped { text: "", first: 100 }, "a\nb\nc\nd")
+    assert b.line == 3 && b.why.contains("WGSL never converts")
+}

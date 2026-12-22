@@ -42,9 +42,9 @@ struct SurfaceIn { world: vec3f, normal: vec3f, uv: vec2f, local: vec3f, view: v
 /// What `surface` returns. Start with `look(...)` or `base(...)` and change fields. `unlit` 1 shows only `emissive`.
 struct Look { albedo: vec3f, rough: f32, normal: vec3f, metal: f32, emissive: vec3f, ao: f32, clearcoat: f32, sheen: f32, translucency: f32, ior: f32, alpha: f32, unlit: f32, aniso: f32, transmission: f32, height: f32, curve: f32 };
 fn look(albedo: vec3f, normal: vec3f, rough: f32, metal: f32) -> Look { return Look(albedo, rough, normal, metal, vec3f(0), 1.0, 0.0, 0.0, 0.0, 1.5, 1.0, 0.0, 0.0, 0.0, 0.5, 0.5); }
-var<private> mat_n: vec3f; var<private> mat_tu: vec3f; var<private> mat_tv: vec3f; var<private> mat_dx: vec2f; var<private> mat_dy: vec2f; var<private> mat_px: vec3f; var<private> mat_py: vec3f; var<private> mat_basis: mat3x3f;
+var<private> mat_n: vec3f; var<private> mat_tu: vec3f; var<private> mat_tv: vec3f; var<private> mat_dx: vec2f; var<private> mat_dy: vec2f; var<private> mat_px: vec3f; var<private> mat_py: vec3f; var<private> mat_basis: mat3x3f; var<private> mat_foot: f32;
 fn mat_begin(world: vec3f, local: vec3f, uv: vec2f, n: vec3f, m: mat4x4f) {
-  let dx = dpdx(world); let dy = dpdy(world); mat_dx = dpdx(uv); mat_dy = dpdy(uv); mat_px = dpdx(local); mat_py = dpdy(local); mat_n = n; mat_basis = mat3x3f(normalize(m[0].xyz), normalize(m[1].xyz), normalize(m[2].xyz));
+  let dx = dpdx(world); let dy = dpdy(world); mat_foot = min(length(dx), length(dy)); mat_dx = dpdx(uv); mat_dy = dpdy(uv); mat_px = dpdx(local); mat_py = dpdy(local); mat_n = n; mat_basis = mat3x3f(normalize(m[0].xyz), normalize(m[1].xyz), normalize(m[2].xyz));
   let det = mat_dx.x * mat_dy.y - mat_dx.y * mat_dy.x; let k = select(1.0 / det, 0.0, abs(det) < 1e-14); mat_tu = (dx * mat_dy.y - dy * mat_dx.y) * k; mat_tv = (dy * mat_dx.x - dx * mat_dy.x) * k;
   if (k == 0.0) { mat_tu = normalize(cross(vec3f(0.01, 1.0, 0.02), n)); mat_tv = cross(n, mat_tu); }
 }
@@ -69,25 +69,29 @@ fn base_box(p: vec3f, normal: vec3f) -> Look {
   if (w.z > 0.02) { let k = vec2f(s.z, -1.0); let u = q.xy * k; let dx = qx.xy * k; let dy = qy.xy * k; let t = mat_texn(textureSampleGrad(tex_normal, tex_sampler, u, dx, dy)); a += w.z * textureSampleGrad(tex_albedo, tex_sampler, u, dx, dy); o += w.z * textureSampleGrad(tex_orm, tex_sampler, u, dx, dy); r += w.z * textureSampleGrad(tex_relief, tex_sampler, u, dx, dy); g += w.z * vec3f(s.z * t.x, -t.y, 0.0); }
   let k = w.x + w.y + w.z; return mat_look(a / k, o / k, r / k, normalize(mat_basis * normalize(n + g)));
 }
+/// A world direction as (tiles along u per metre, tiles along v per metre, metres outwards).
+fn to_uv(d: vec3f) -> vec3f { return vec3f(dot(d, mat_tu) / max(dot(mat_tu, mat_tu), 1e-9), dot(d, mat_tv) / max(dot(mat_tv, mat_tv), 1e-9), dot(d, mat_n)); }
 /// Moves `uv` so the height map looks carved in. `metres` is how deep it goes; steps rise at grazing angles.
 fn parallax(in: SurfaceIn, uv: vec2f, metres: f32) -> vec2f {
-  let v = in.view; let nv = max(dot(v, mat_n), 0.12); let lu = max(dot(mat_tu, mat_tu), 1e-9); let lv = max(dot(mat_tv, mat_tv), 1e-9);
-  let full = -vec2f(dot(v, mat_tu) / lu, dot(v, mat_tv) / lv) / nv * metres; let steps = mix(28.0, 8.0, nv); let d = full / steps; var q = uv; var z = 1.0; var h = base_height(q); var last = h;
+  let v = to_uv(in.view); let nv = max(v.z, 0.12); let full = -v.xy / nv * metres; let steps = mix(28.0, 8.0, nv); let d = full / steps; var q = uv; var z = 1.0; var h = base_height(q); var last = h;
   for (var i = 0; i < 28; i++) { if (h >= z || f32(i) >= steps) { break; } q += d; z -= 1.0 / steps; last = h; h = base_height(q); }
   let after = h - z; let before = z + 1.0 / steps - last; return q - d * clamp(after / max(after + before, 1e-4), 0.0, 1.0);
 }
+/// Noise at `freq` lumps per metre that fades to its mean once lumps are smaller than pixels, so it never sparkles. Turned off
+/// the axes, so walls show no grid.
+fn grain3(p: vec3f, freq: f32) -> f32 { return mix(0.5, noise3(vec3f(dot(p, vec3f(0.36, 0.48, -0.8)), dot(p, vec3f(-0.8, 0.6, 0.0)), dot(p, vec3f(0.48, 0.64, 0.6))) * freq), clamp(1.6 - mat_foot * freq * 2.0, 0.0, 1.0)); }
 /// Wear, dirt, moss, water and snow over any look, from the material's `Layers`. They gather by height, curvature and slope.
 fn weather(s0: Look, in: SurfaceIn) -> Look {
   var s = s0; let k = mat_u.weather; let up = in.normal.y; if (k.x + k.y + k.z + k.w + mat_u.wear.x <= 0.0) { return s; }
-  let big = noise3(in.world * 1.9) * 0.6 + noise3(in.world * 5.7) * 0.4; let fine = noise3(in.world * 37.0) * 0.6 + noise3(in.world * 91.0) * 0.4; let low = 1.0 - s.height;
+  let big = grain3(in.world, 1.9) * 0.6 + grain3(in.world, 5.7) * 0.4; let fine = grain3(in.world, 37.0) * 0.6 + grain3(in.world, 91.0) * 0.4; let low = 1.0 - s.height;
   if (mat_u.wear.x > 0.0) { let e = (s.curve - 0.5) * 2.2 + (big - 0.5) * 0.9 + (fine - 0.5) * 0.5; let m = smoothstep(0.62, 0.74, e + mat_u.wear.x * 0.75); s.albedo = mix(s.albedo, mat_u.wear_color.rgb * (0.85 + 0.3 * fine), m); s.metal = mix(s.metal, mat_u.wear.y, m); s.rough = mix(s.rough, mat_u.wear.z + fine * 0.15, m); s.clearcoat *= 1.0 - m; }
   if (k.y > 0.0) { let e = low * 0.6 + (0.5 - s.curve) * 0.9 + big * 0.45 + (1.0 - s.ao) * 0.4 + (fine - 0.5) * 0.2; let m = smoothstep(1.02, 1.32, e + k.y * 0.95) * 0.94; s.albedo = mix(s.albedo, mat_u.dirt_color.rgb * (0.7 + 0.5 * fine), m); s.metal *= 1.0 - m; s.rough = mix(s.rough, 0.93, m); s.clearcoat *= 1.0 - m; s.sheen *= 1.0 - m; }
-  if (k.w > 0.0) { let e = low * 0.55 + big * 0.75 + up * 0.22 + (fine - 0.5) * 0.35; let m = smoothstep(1.12, 1.24, e + k.w * 1.1); let f = noise3(in.world * 160.0); s.albedo = mix(s.albedo, mat_u.moss_color.rgb * (0.35 + 0.9 * fine) * mix(vec3f(1), vec3f(1.35, 1.1, 0.5), big * f), m); s.metal *= 1.0 - m; s.rough = mix(s.rough, 0.96, m); s.normal = normalize(mix(s.normal, normalize(in.normal + 1.1 * (vec3f(noise3(in.world * 120.0), noise3(in.world.yzx * 120.0), noise3(in.world.zxy * 120.0)) - 0.5)), m * 0.75)); s.ao *= mix(1.0, 0.55 + 0.45 * f, m); s.sheen = mix(s.sheen, 0.5, m); s.clearcoat *= 1.0 - m; s.height = mix(s.height, 0.75, m); }
+  if (k.w > 0.0) { let e = low * 0.55 + big * 0.75 + up * 0.22 + (fine - 0.5) * 0.35; let m = smoothstep(1.12, 1.24, e + k.w * 1.1); let f = grain3(in.world, 160.0); s.albedo = mix(s.albedo, mat_u.moss_color.rgb * (0.35 + 0.9 * fine) * mix(vec3f(1), vec3f(1.35, 1.1, 0.5), big * f), m); s.metal *= 1.0 - m; s.rough = mix(s.rough, 0.96, m); s.normal = normalize(mix(s.normal, normalize(in.normal + 1.1 * (vec3f(grain3(in.world, 120.0), grain3(in.world.yzx, 120.0), grain3(in.world.zxy, 120.0)) - 0.5)), m * 0.75)); s.ao *= mix(1.0, 0.55 + 0.45 * f, m); s.sheen = mix(s.sheen, 0.5, m); s.clearcoat *= 1.0 - m; s.height = mix(s.height, 0.75, m); }
   if (k.x > 0.0) {
     let soak = clamp(k.x * 1.6, 0.0, 1.0) * (1.0 - s.metal) * smoothstep(0.1, 0.7, s.rough); s.albedo = mix(s.albedo, pow(s.albedo, vec3f(1.25)) * 0.55, soak); s.rough = mix(s.rough, max(s.rough * 0.35, 0.08), clamp(k.x * 1.3, 0.0, 1.0));
-    let pool = smoothstep(0.0, 0.16, k.x * 1.15 - 0.35 + (0.5 - s.height) * 0.5 + (big - 0.5) * 0.7) * smoothstep(0.94, 0.99, up); s.normal = normalize(mix(s.normal, in.normal, pool * 0.97)); s.rough = mix(s.rough, 0.03, pool); s.albedo *= 1.0 - 0.35 * pool; s.ao = mix(s.ao, 1.0, pool); s.metal *= 1.0 - pool;
+    let pool = smoothstep(0.0, 0.16, k.x * 1.15 - 0.55 + (0.5 - s.height) * 0.5 + (big - 0.5) * 0.7) * smoothstep(0.94, 0.99, up); s.normal = normalize(mix(s.normal, in.normal, pool * 0.97)); s.rough = mix(s.rough, 0.03, pool); s.albedo *= 1.0 - 0.35 * pool; s.ao = mix(s.ao, 1.0, pool); s.metal *= 1.0 - pool;
   }
-  if (k.z > 0.0) { let e = s.normal.y * 0.75 + s.height * 0.25 + (big - 0.5) * 0.55 + (fine - 0.5) * 0.12; let m = smoothstep(1.0, 1.12, e + k.z * 0.95) * smoothstep(-0.05, 0.3, up); let glint = pow(noise3(in.world * 700.0), 24.0); s.albedo = mix(s.albedo, vec3f(0.86, 0.90, 0.97), m); s.metal *= 1.0 - m; s.rough = mix(s.rough, 0.62 - 0.4 * glint, m); s.normal = normalize(mix(s.normal, normalize(in.normal + 0.35 * (vec3f(noise3(in.world * 23.0), 0.5, noise3(in.world.zxy * 23.0)) - 0.5)), m * 0.85)); s.ao = mix(s.ao, 1.0, m * 0.7); s.translucency = mix(s.translucency, 0.25, m); s.clearcoat *= 1.0 - m; s.sheen *= 1.0 - m; }
+  if (k.z > 0.0) { let e = s.normal.y * 0.75 + s.height * 0.25 + (big - 0.5) * 0.55 + (fine - 0.5) * 0.12; let m = smoothstep(1.0, 1.2, e + k.z * 0.98) * smoothstep(-0.05, 0.3, up); let glint = pow(grain3(in.world, 700.0), 24.0); s.albedo = mix(s.albedo, vec3f(0.86, 0.90, 0.97), m); s.metal *= 1.0 - m; s.rough = mix(s.rough, 0.62 - 0.4 * glint, m); s.normal = normalize(mix(s.normal, normalize(in.normal + 0.35 * (vec3f(grain3(in.world, 23.0), 0.5, grain3(in.world.zxy, 23.0)) - 0.5)), m * 0.85)); s.ao = mix(s.ao, 1.0, m * 0.7); s.translucency = mix(s.translucency, 0.25, m); s.clearcoat *= 1.0 - m; s.sheen *= 1.0 - m; }
   return s;
 }
 /// The material as baked: mapped by `uv` or by axis, tinted, weathered.
@@ -145,7 +149,8 @@ struct MatOut { @builtin(position) p: vec4f, @location(0) uv: vec2f, @location(1
 const CAST_CUT: str = """
 @fragment fn mat_cut(i: MatOut) { MAT_INIT if (cutout(CutIn(i.local, i.uv, i.time, i.seed)) < 0.5) { discard; } }
 """
-/// Moves the vertex, then finds the new normal from two neighbours moved the same way.
+/// Moves the vertex, then finds the new normal from two neighbours moved the same way. Only `local` differs between them,
+/// so shapes should follow `local`, not `uv`.
 const MOVE: str = """
   let q = VertexIn(p, n, v.uv, MAT_TIME, MAT_WIND, t.k.x); let e = 0.004; let ta = normalize(cross(n, select(vec3f(0, 1, 0), vec3f(1, 0, 0), abs(n.y) > 0.9))); let tb = cross(n, ta); var qa = q; qa.local += ta * e; var qb = q; qb.local += tb * e;
   p = displace(q); n = normalize(cross(displace(qa) - p, displace(qb) - p));

@@ -18,8 +18,9 @@ struct Shader {
     clear: rhi.Pipeline = rhi.Pipeline {}
     cast: rhi.Pipeline = rhi.Pipeline {}
 }
-fn Shader.load(name: str, kind: Kind, source: str) -> Shader needs { rhi.Host } {
-    let c = check(kind, source)
+fn Shader.load(name: str, mut book: Book, source: str) -> Shader needs { rhi.Host } {
+    let kind = book.kind
+    let c = book.check(source)
     let none = Wrapped { text: "", first: 0 }
     if c.problems.len() > 0 {
         let p = c.report()
@@ -40,7 +41,7 @@ fn Shader.settle(mut s: Shader) -> bool needs { rhi.Host } {
             .Pending => return false
             .Failed(why) => {
                 s.state = .Broken
-                s.problem = explain(why, if m.1 { s.draw_text } else { s.cast_text }, s.source.lines().len()).text()
+                s.problem = explain(why, if m.1 { s.draw_text } else { s.cast_text }, s.source).text()
                 return true
             }
             .Ready => {}
@@ -65,9 +66,9 @@ fn assign(params: [Param], mut block: [f32], name: str, value: [f32]) -> str {
 }
 
 struct Skin { shader: u64, traits: Traits, layers: Layers, box: bool, tiles: f32, holes: bool, user: Vec<f32>, buf: rhi.Buffer, group: rhi.Group, dirty: bool, baked: Baked }
-struct Shape { vb: rhi.Buffer, ib: rhi.Buffer, count: u32 }
+@derive(Copy) struct Shape { vb: rhi.Buffer, ib: rhi.Buffer, count: u32 }
 struct Item { mesh: u32, skin: u32, m: math.Mat4, tint: math.Vec4, uv: math.Vec4, seed: f32 }
-struct Run { mesh: u32, skin: u32, first: u32, count: u32 }
+@derive(Copy) struct Run { mesh: u32, skin: u32, first: u32, count: u32 }
 
 /// Draws meshes with baked materials and with your own surface shaders. See the README for a frame.
 pub struct Painter {
@@ -85,6 +86,7 @@ pub struct Painter {
     item_layout: rhi.Layout
     sampler: rhi.Sampler
     plain: Baked
+    book: Book
     frame: u64 = 0
 }
 const S_SAFE: u64 = 0
@@ -105,31 +107,35 @@ pub fn Painter.new(f: gfx.Frame) -> Painter needs { rhi.Host } {
         item_layout: rhi.layout([rhi.Slot.read(0, vf)])
         sampler: rhi.sampler(rhi.SamplerDesc { wrap: .Repeat, aniso: 8 })
         plain: Baked { albedo: flat_texture([204, 204, 204, 255]), normal: flat_texture([128, 128, 255, 255]), orm: flat_texture([255, 128, 0, 255]), relief: flat_texture([128, 0, 128, 255]), n: 1, traits: Traits {}, bytes: 16 }
+        book: Book.new(.Surface)
     }
     let _ = p.shader("safe", SAFE)
     let _ = p.shader("standard", STANDARD)
     let _ = p.shader("standard with holes", "${STANDARD}${HOLES}")
     p
 }
-/// Pipelines for a shader the compiler accepted.
-fn Painter.build(mut p: Painter, i: u64) needs { rhi.Host } {
+/// Makes the pipelines of an accepted shader that are missing. Compiling takes tens of milliseconds, so the late one waits
+/// until a clear material asks for it.
+fn Painter.build(mut p: Painter, i: u64, late: bool) needs { rhi.Host } {
     let s = p.shaders[i].draw_mod
     let k = p.shaders[i].cast_mod
     let cuts = p.shaders[i].checked.cuts
     let buffers: Vec<rhi.VertexBuffer> = [rhi.VertexBuffer { stride: 32, attrs: [rhi.Attr { format: rhi.VF_F32X3, offset: 0, location: 0 }, rhi.Attr { format: rhi.VF_F32X3, offset: 12, location: 1 }, rhi.Attr { format: rhi.VF_F32X2, offset: 24, location: 2 }] }]
     let layouts: Vec<rhi.Layout> = [p.scene, p.skin_layout, p.item_layout]
-    p.shaders[i].solid = rhi.pipeline(rhi.PipelineDesc { vs: s, fs: s, vs_entry: "mat_vs", fs_entry: "mat_opaque", layouts: layouts.clone(), cull: .None, depth_format: gfx.DEPTH, samples: gfx.SAMPLES, targets: [rhi.Target { format: gfx.HDR }], buffers: buffers.clone() })
-    p.shaders[i].clear = rhi.pipeline(rhi.PipelineDesc { vs: s, fs: s, vs_entry: "mat_vs", fs_entry: "mat_late", layouts, cull: .Back, depth_format: gfx.DEPTH, depth_write: false, samples: gfx.SAMPLES, targets: [rhi.Target { format: gfx.HDR, blend: .Alpha }], buffers: buffers.clone() })
+    if late {
+        if p.shaders[i].clear.id == 0 { p.shaders[i].clear = rhi.pipeline(rhi.PipelineDesc { vs: s, fs: s, vs_entry: "mat_vs", fs_entry: "mat_late", layouts, cull: .Back, depth_format: gfx.DEPTH, depth_write: false, samples: gfx.SAMPLES, targets: [rhi.Target { format: gfx.HDR, blend: .Alpha }], buffers }) }
+        return
+    }
+    if p.shaders[i].solid.id != 0 { return }
+    p.shaders[i].solid = rhi.pipeline(rhi.PipelineDesc { vs: s, fs: s, vs_entry: "mat_vs", fs_entry: "mat_opaque", layouts, cull: .None, depth_format: gfx.DEPTH, samples: gfx.SAMPLES, targets: [rhi.Target { format: gfx.HDR }], buffers: buffers.clone() })
     p.shaders[i].cast = rhi.pipeline(rhi.PipelineDesc { vs: k, fs: if cuts { k } else { rhi.Shader {} }, vs_entry: "mat_vs", fs_entry: "mat_cut", layouts: [p.cast_scene, p.skin_layout, p.item_layout], cull: .None, depth_format: gfx.DEPTH, depth_cmp: .Less, depth_bias: 2, depth_slope: 2.0, buffers })
 }
 /// Compiles a surface shader and returns its id. Mistakes never stop the game: the shader draws a loud checker until it
 /// is right, and `problem(id)` says what to change. `name` is for messages.
 pub fn Painter.shader(mut p: Painter, name: str, source: str) -> u32 needs { rhi.Host } {
-    let s = Shader.load(name, .Surface, source)
+    let s = Shader.load(name, mut p.book, source)
     p.shaders.push(move s)
-    let i = p.shaders.len() - 1
-    if p.shaders[i].settle() && p.shaders[i].state == State.Ready { p.build(i) }
-    i.to_u32()
+    (p.shaders.len() - 1).to_u32()
 }
 /// Like `shader`, from a file that is read again whenever it changes. Natively; browsers load it once through `source`.
 pub fn Painter.shader_file(mut p: Painter, path: str) -> u32 needs { rhi.Host, rhi.Plat } {
@@ -149,7 +155,7 @@ fn read_file(path: str) -> Option<str> needs { rhi.Plat } {
 /// Replaces a shader's code. If the new code is refused the last good version stays on screen.
 pub fn Painter.edit(mut p: Painter, id: u32, source: str) needs { rhi.Host } {
     let i = id.to_u64()
-    let s = Shader.load(p.shaders[i].name, .Surface, source)
+    let s = Shader.load(p.shaders[i].name, mut p.book, source)
     // Compilers answer at once natively. Browsers take a frame or two: wait on the old one.
     let done = s.settle()
     if done && s.state == State.Broken {
@@ -161,7 +167,6 @@ pub fn Painter.edit(mut p: Painter, id: u32, source: str) needs { rhi.Host } {
     s.path = p.shaders[i].path.clone()
     let old = std.mem.replace(mut p.shaders[i], move s)
     old.free()
-    if done { p.build(i) }
     for k in 0..p.skins.len() {
         if p.skins[k].shader == i {
             let user = starting(p.shaders[i].checked)
@@ -247,12 +252,17 @@ pub fn Painter.push(mut p: Painter, mesh: u32, material: u32, m: math.Mat4) { p.
 pub fn Painter.push_with(mut p: Painter, mesh: u32, material: u32, m: math.Mat4, tiles_u: f32, tiles_v: f32, tint: math.Vec4, seed: f32) {
     p.items.push(Item { mesh, skin: material, m, tint, uv: math.Vec4.new(tiles_u, tiles_v, 0.0, 0.0), seed })
 }
-fn Painter.late(p: Painter, skin: u32) -> bool { p.skins[skin.to_u64()].traits.transmission > 0.0 }
+fn Painter.late(p: Painter, skin: u32) -> bool { p.skins[skin.to_u64()].traits.transmission > 0.0 || p.shaders[p.skins[skin.to_u64()].shader].checked.blend }
 
 /// Sends this frame's items and changed materials, and moves waiting shaders along. Before `Frame.begin`.
 pub fn Painter.upload(mut p: Painter) needs { rhi.Host } {
     p.frame += 1
-    for i in 0..p.shaders.len() { if p.shaders[i].state == State.Waiting && p.shaders[i].settle() && p.shaders[i].state == State.Ready { p.build(i) } }
+    for s in mut p.shaders { let _ = s.settle() }
+    for t in p.items {
+        let s = p.skins[t.skin.to_u64()].shader
+        let i = if p.shaders[s].state == State.Ready { s } else { S_SAFE }
+        if p.shaders[i].state == State.Ready { p.build(i, p.late(t.skin)) }
+    }
     for i in 0..p.skins.len() {
         if !p.skins[i].dirty { continue }
         p.skins[i].dirty = false
@@ -299,7 +309,7 @@ fn Painter.run(p: Painter, mut c: rhi.Cmd, pass: Pass) {
         // Shadows of glass would be black; clear things cast none.
         if p.late(r.skin) != (pass == Pass.Clear) { continue }
         let s = p.skins[r.skin.to_u64()].shader
-        let i = if p.shaders[s].solid.id != 0 { s } else { S_SAFE }
+        let i = if p.shaders[s].state == State.Ready { s } else { S_SAFE }
         let want = if pass == Pass.Shadow { p.shaders[i].cast } else if pass == Pass.Solid { p.shaders[i].solid } else { p.shaders[i].clear }
         if want.id == 0 { continue }
         if want.id != pipe { c.pipeline(want) }
@@ -316,5 +326,5 @@ fn Painter.run(p: Painter, mut c: rhi.Cmd, pass: Pass) {
 pub fn Painter.cast(p: Painter, mut c: rhi.Cmd) { p.run(mut c, .Shadow) }
 /// Inside `begin_opaque`.
 pub fn Painter.draw(p: Painter, mut c: rhi.Cmd) { p.run(mut c, .Solid) }
-/// Inside `begin_late`: materials with `transmission`.
+/// Inside `begin_late`: materials with `transmission` and shaders marked `// @blend`.
 pub fn Painter.draw_late(p: Painter, mut c: rhi.Cmd) { p.run(mut c, .Clear) }

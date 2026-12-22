@@ -41,6 +41,8 @@ pub struct Checked {
     pub cost: Cost
     /// Mistakes in the author's lines, each with what to do about it.
     pub problems: Vec<Bad>
+    /// `// @blend` on a line of its own: drawn after the opaque scene, over it, by `alpha`.
+    pub blend: bool
     pub moves: bool
     pub cuts: bool
     code: str
@@ -139,18 +141,45 @@ const KEYWORDS: str = "fn let var const return if else for while loop break cont
 /// Words from other languages: the usual slip, then what WGSL says.
 const FOREIGN: str = "lerp=mix(a, b, t)|frac=fract(x)|mod=x % y|fmod=x % y|ddx=dpdx|ddy=dpdy|mul=a * b|tex2D=textureSample(tex, sampler, uv)|texture2D=textureSample(tex, sampler, uv)|texture=textureSample(tex, sampler, uv)|float=f32|float2=vec2f|float3=vec3f|float4=vec4f|half=f32|int=i32|uint=u32|ivec2=vec2i|ivec3=vec3i|uvec2=vec2u|uvec3=vec3u|bvec3=vec3<bool>|mat2=mat2x2f|mat3=mat3x3f|mat4=mat4x4f|inversesqrt=inverseSqrt|atan2f=atan2|gl_FragCoord=in.pixel|iTime=in.time|iResolution=in.size|uTime=in.time|time=in.time|uv=in.uv|void=no return type at all|inout=ptr<function, T>|define=const NAME = value;|main=surface or effect|sampler2D=the ready textures; call base(uv)|rgb2hsv=your own function|output=return the value"
 
-fn has_word(list: str, w: str) -> bool { " ${list} ".contains(" ${w} ") }
-fn weight(name: str) -> u32 {
-    if has_word("sin cos tan exp exp2 log log2 sqrt inverseSqrt length distance normalize", name) { return 4 }
-    if has_word("pow atan2 atan acos asin sinh cosh tanh refract", name) { return 10 }
-    if has_word("dot cross reflect smoothstep mix determinant transpose", name) { return 3 }
-    if has_word(TYPES, name) { return 0 }
-    1
+fn has_word(list: str, w: str) -> bool {
+    if w.is_empty() || !list.contains(w) { return false }
+    for x in list.split(" ") { if x == w { return true } }
+    false
 }
 struct Func { name: str, cost: Cost, derives: bool, calls: Vec<str> }
-fn find_func(all: [Func], name: str) -> i64 {
-    for i in 0..all.len() { if all[i].name == name { return i.to_i64() } }
-    -1
+/// What the checker knows before it reads a line of yours. Built once per kind: it reads the whole engine library.
+struct Book {
+    kind: Kind
+    /// Price of each built-in function and type.
+    weight: Map<str, u32>
+    derived: std.Set<str>
+    keywords: std.Set<str>
+    /// Engine names, all and those the shadow pass has.
+    names: std.Set<str>
+    shadow: std.Set<str>
+    funcs: Vec<Func> = []
+    at: Map<str, u64>
+}
+fn Book.new(kind: Kind) -> Book {
+    let b = Book { kind, weight: Map.new<str, u32>(), derived: std.Set.new<str>(), keywords: std.Set.new<str>(), names: std.Set.new<str>(), shadow: std.Set.new<str>(), at: Map.new<str, u64>() }
+    for l in [(FUNCTIONS, 1u32), ("sin cos tan exp exp2 log log2 sqrt inverseSqrt length distance normalize", 4u32), ("pow atan2 atan acos asin sinh cosh tanh refract", 10u32), ("dot cross reflect smoothstep mix determinant transpose", 3u32), (TYPES, 0u32), (DERIVED, 1u32)] { for w in l.0.split(" ") { b.weight.insert(w.clone(), l.1) } }
+    for w in DERIVED.split(" ") { let _ = b.derived.insert(w.clone()) }
+    for w in KEYWORDS.split(" ") { let _ = b.keywords.insert(w.clone()) }
+    for d in decls_of(Reader.new("${NOISE}${COMMON}")) { let _ = b.shadow.insert(d.name.clone()) }
+    let r = Reader.new(if kind == Kind.Surface { "${gfx.PRELUDE}${NOISE}${COMMON}${SHADING}" } else { "${gfx.PRELUDE}${NOISE}${SCREEN_LIB}" })
+    let none: Vec<Bad> = []
+    for d in decls_of(r) {
+        let _ = b.names.insert(d.name.clone())
+        if d.func {
+            let f = study(r, d, b, false, mut none)
+            b.learn(move f)
+        }
+    }
+    b
+}
+fn Book.learn(mut b: Book, move f: Func) {
+    b.at.insert(f.name.clone(), b.funcs.len())
+    b.funcs.push(move f)
 }
 /// How often a `for` header at token `i` can run: 0 when it cannot be told. Named constants are looked up in `r`.
 fn turns(r: Reader, i: u64) -> u32 {
@@ -177,7 +206,7 @@ fn turns(r: Reader, i: u64) -> u32 {
 }
 
 /// Prices one function body and gathers what it calls. `strict` also records mistakes.
-fn study(r: Reader, d: Decl, known: [Func], strict: bool, mut bad: Vec<Bad>) -> Func {
+fn study(r: Reader, d: Decl, known: Book, strict: bool, mut bad: Vec<Bad>) -> Func {
     let f = Func { name: d.name.clone(), cost: Cost {}, derives: false, calls: [] }
     // Open blocks: (closing token, times it runs, may differ between pixels).
     let open: Vec<(u64, u32, bool)> = []
@@ -221,9 +250,9 @@ fn study(r: Reader, d: Decl, known: [Func], strict: bool, mut bad: Vec<Bad>) -> 
             // After an early exit the remaining pixels are no longer all together.
             if w == "return" || w == "discard" { split = true }
         } else if !w.is_empty() && r.is(i + 1, '(') && !(i > 0 && r.is(i - 1, '.')) {
-            let j = find_func(known, w)
-            if j >= 0 {
-                let g = known[j.to_u64()]
+            let j = known.at.lookup(w) ?? std.u64.MAX
+            if j != std.u64.MAX {
+                let g = known.funcs[j]
                 f.cost.samples += g.cost.samples * times
                 f.cost.ops += g.cost.ops * times
                 f.derives = f.derives || g.derives
@@ -231,12 +260,12 @@ fn study(r: Reader, d: Decl, known: [Func], strict: bool, mut bad: Vec<Bad>) -> 
             } else if w.starts_with("textureSample") || w == "textureLoad" || w.starts_with("textureGather") {
                 f.cost.samples += times
             }
-            if has_word(DERIVED, w) {
+            if known.derived.contains(w) {
                 f.derives = true
                 f.cost.ops += times
                 if strict && inside { bad.push(Bad { line: r.line(i), why: "`${w}` needs its neighbours to run it too, so it must not sit inside `if`, a loop, or after an early return; move it up, or use textureSampleLevel(..., 0.0) or base(uv)" }) }
             }
-            if j < 0 { f.cost.ops += weight(w) * times }
+            if j == std.u64.MAX { f.cost.ops += (known.weight.lookup(w) ?? 1) * times }
             f.calls.push(w.clone())
         } else if r.toks[i].t == T.Mark {
             let c = r.s.byte(r.toks[i].a)
@@ -247,17 +276,6 @@ fn study(r: Reader, d: Decl, known: [Func], strict: bool, mut bad: Vec<Bad>) -> 
         i += 1
     }
     f
-}
-/// Every function of trusted text, priced in order.
-fn study_all(text: str, mut all: Vec<Func>) {
-    let r = Reader.new(text)
-    let none: Vec<Bad> = []
-    for d in decls_of(r) {
-        if d.func {
-            let f = study(r, d, all, false, mut none)
-            all.push(move f)
-        }
-    }
 }
 fn floats(s: str) -> Vec<f32> {
     let out: Vec<f32> = []
@@ -301,10 +319,13 @@ trait FirstOr { fn first_or(v: Self, other: f32) -> f32; }
 impl FirstOr for Vec<f32> { fn first_or(v: Vec<f32>, other: f32) -> f32 { if v.len() > 0 { v[0] } else { other } } }
 fn fill(mut p: Param, v: [f32]) { for k in 0..4u64 { if v.len() > 0 { p.value[k] = if k < v.len() { v[k] } else { v[v.len() - 1] } } } }
 
-fn provided(kind: Kind) -> str { if kind == Kind.Surface { "${gfx.PRELUDE}${NOISE}${COMMON}${SHADING}" } else { "${gfx.PRELUDE}${NOISE}${SCREEN_LIB}" } }
-
 /// Reads and checks author code without touching the GPU. Never fails: look at `problems`.
 pub fn check(kind: Kind, source: str) -> Checked {
+    let b = Book.new(kind)
+    b.check(source)
+}
+fn Book.check(mut book: Book, source: str) -> Checked {
+    let kind = book.kind
     let bad: Vec<Bad> = []
     let r = Reader.new(source)
     let entry = if kind == Kind.Surface { "surface" } else { "effect" }
@@ -350,11 +371,11 @@ pub fn check(kind: Kind, source: str) -> Checked {
     code.push(r.s[copied..r.s.len()])
     code.push(boxed(params))
     let at: u64 = 0
-    for k in 0..params.len() {
-        let n = slots_of(params[k].ty)
-        if n == 0 { bad.push(Bad { line: 0, why: "parameter `${params[k].name}` cannot be a `${params[k].ty}`; use f32, i32, u32, vec2f, vec3f or vec4f" }) }
+    for q in mut params {
+        let n = slots_of(q.ty)
+        if n == 0 { bad.push(Bad { line: 0, why: "parameter `${q.name}` cannot be a `${q.ty}`; use f32, i32, u32, vec2f, vec3f or vec4f" }) }
         if at % 4 + n > 4 { at = (at + 3) / 4 * 4 }
-        params[k].at = at
+        q.at = at
         at += n
     }
     if at > 64 { bad.push(Bad { line: 0, why: "parameters take ${at} numbers; 64 is the limit" }) }
@@ -386,14 +407,9 @@ pub fn check(kind: Kind, source: str) -> Checked {
         return refused(kind, move bad)
     }
     let decls = decls_of(c)
-    let lib: Vec<Func> = []
-    study_all(provided(kind), mut lib)
-    let names: Vec<str> = []
-    let lr = Reader.new(provided(kind))
-    for d in decls_of(lr) { names.push(d.name.clone()) }
     let mine: Vec<str> = []
     for d in decls {
-        if d.name.starts_with("bones_") || d.name.starts_with("mat_") || d.name.starts_with("tex_") || d.name.starts_with("__") { bad.push(Bad { line: d.line, why: "`${d.name}` starts like an engine name; choose another" }) } else if names.contains(d.name) { bad.push(Bad { line: d.line, why: "`${d.name}` already exists; use it or rename yours" }) } else if mine.contains(d.name) { bad.push(Bad { line: d.line, why: "`${d.name}` is declared twice" }) } else if has_word(FUNCTIONS, d.name) || has_word(DERIVED, d.name) || has_word(TYPES, d.name) { bad.push(Bad { line: d.line, why: "`${d.name}` is part of WGSL; rename yours" }) }
+        if d.name.starts_with("bones_") || d.name.starts_with("mat_") || d.name.starts_with("tex_") || d.name.starts_with("__") { bad.push(Bad { line: d.line, why: "`${d.name}` starts like an engine name; choose another" }) } else if book.names.contains(d.name) { bad.push(Bad { line: d.line, why: "`${d.name}` already exists; use it or rename yours" }) } else if mine.contains(d.name) { bad.push(Bad { line: d.line, why: "`${d.name}` is declared twice" }) } else if book.weight.contains(d.name) { bad.push(Bad { line: d.line, why: "`${d.name}` is part of WGSL; rename yours" }) }
         mine.push(d.name.clone())
     }
     if !mine.contains(entry) {
@@ -421,12 +437,12 @@ pub fn check(kind: Kind, source: str) -> Checked {
             bad.push(Bad { line, why: if has_word("vertex fragment compute workgroup_size", w) { "write only `${entry}`; the engine adds the entry points" } else if w == "group" || w == "binding" { "bindings belong to the engine; use a `param` for values and `base(uv)` for textures" } else { "`@${w}` is not needed here" } })
             continue
         }
-        if (k > 0 && c.is(k - 1, '.')) || local.contains(w) || names.contains(w) { continue }
+        if (k > 0 && c.is(k - 1, '.')) || local.contains(w) || book.names.contains(w) { continue }
         if w == "enable" || w == "requires" || w == "override" || w == "storage" || w == "workgroup" || w == "uniform" || w == "workgroupBarrier" || w.starts_with("atomic") || w == "textureStore" {
             bad.push(Bad { line, why: "`${w}` is not allowed in a ${if kind == Kind.Surface { "surface" } else { "screen" }} shader" })
             continue
         }
-        if has_word(KEYWORDS, w) || has_word(TYPES, w) || has_word(FUNCTIONS, w) || has_word(DERIVED, w) { continue }
+        if book.keywords.contains(w) || book.weight.contains(w) { continue }
         let tip: str = ""
         for f in FOREIGN.split("|") {
             let e = f.split("=")
@@ -435,7 +451,7 @@ pub fn check(kind: Kind, source: str) -> Checked {
         if tip.is_empty() {
             let all: Vec<str> = words(FUNCTIONS)
             for x in local { all.push(x.clone()) }
-            for x in names { if !x.starts_with("mat_") { all.push(x.clone()) } }
+            for x in book.names.items_view() { if !x.starts_with("mat_") { all.push(x.clone()) } }
             let near = suggest(w, all)
             tip = if near.contains("Choices") { "nothing is called `${w}`" } else { "nothing is called `${w}`.${near}" }
         }
@@ -445,21 +461,25 @@ pub fn check(kind: Kind, source: str) -> Checked {
     let todo: Vec<u64> = [k for k in 0..decls.len() if decls[k].func]
     let cost = Cost {}
     let quiet: Vec<Bad> = []
+    let learned: Vec<str> = []
     while todo.len() > 0 {
         let rest: Vec<u64> = []
         for k in todo {
             let d = decls[k]
-            let probe = study(c, d, lib, false, mut quiet)
+            let probe = study(c, d, book, false, mut quiet)
             let waits = false
             for x in probe.calls { for o in todo { if decls[o].name == x { waits = true } } }
             if waits {
                 rest.push(k)
                 continue
             }
-            let f = study(c, d, lib, true, mut bad)
+            let f = study(c, d, book, true, mut bad)
             if f.name == entry { cost = f.cost }
             if (f.name == "displace" || f.name == "cutout") && f.derives { bad.push(Bad { line: d.line, why: "`${f.name}` runs outside the picture; use textureSampleLevel(..., 0.0) in it" }) }
-            lib.push(move f)
+            if !book.at.contains(f.name) {
+                learned.push(f.name.clone())
+                book.learn(move f)
+            }
         }
         if rest.len() == todo.len() {
             bad.push(Bad { line: decls[rest[0]].line, why: "`${decls[rest[0]].name}` calls itself; WGSL has no recursion, use a bounded `for`" })
@@ -467,22 +487,25 @@ pub fn check(kind: Kind, source: str) -> Checked {
         }
         todo = rest
     }
+    // The book forgets this author before the next one.
+    for n in learned {
+        let _ = book.at.remove(n)
+        let _ = book.funcs.pop() ?? Func { name: "", cost: Cost {}, derives: false, calls: [] }
+    }
     if cost.samples > 96 { bad.push(Bad { line: 0, why: "up to ${cost.samples} texture reads per pixel; stay under 96" }) }
     let moves = mine.contains("displace")
     let cuts = mine.contains("cutout")
     if kind == Kind.Surface && (moves || cuts) {
-        let shadow: Vec<str> = []
-        for d in decls_of(Reader.new("${NOISE}${COMMON}")) { shadow.push(d.name.clone()) }
         for d in reach(c, decls) {
             for k in decls[d].a..=decls[d].b {
                 let w = c.text(k)
-                if c.toks[k].t == T.Word && names.contains(w) && !shadow.contains(w) && !(k > 0 && c.is(k - 1, '.')) { bad.push(Bad { line: c.line(k), why: "`${w}` is not there in the shadow pass, where displace and cutout also run; use only their inputs, noise and textureSampleLevel" }) }
+                if c.toks[k].t == T.Word && book.names.contains(w) && !book.shadow.contains(w) && !(k > 0 && c.is(k - 1, '.')) { bad.push(Bad { line: c.line(k), why: "`${w}` is not there in the shadow pass, where displace and cutout also run; use only their inputs, noise and textureSampleLevel" }) }
             }
         }
     }
-    Checked { kind, params, cost, problems: bad, moves, cuts, code, decls }
+    Checked { kind, params, cost, problems: bad, blend: source.contains("// @blend"), moves, cuts, code, decls }
 }
-fn refused(kind: Kind, move problems: Vec<Bad>) -> Checked { Checked { kind, params: [], cost: Cost {}, problems, moves: false, cuts: false, code: "", decls: [] } }
+fn refused(kind: Kind, move problems: Vec<Bad>) -> Checked { Checked { kind, params: [], cost: Cost {}, problems, blend: false, moves: false, cuts: false, code: "", decls: [] } }
 /// The comment on a line, or alone on the line above.
 fn note_at(r: Reader, line: u64) -> str {
     let above: str = ""
@@ -553,7 +576,7 @@ fn Checked.wrap(c: Checked, stage: Stage) -> Wrapped {
     // Shadows see only what `displace` and `cutout` use; the rest is blanked so lines keep their numbers.
     let r = Reader.new(c.code)
     let keep: Vec<bool> = Vec.filled(c.code.len(), false)
-    let used: str = ""
+    let used: str = "-"
     for d in reach(r, c.decls) {
         used.push(" ${c.decls[d].name}")
         for k in r.toks[c.decls[d].a].a..r.toks[c.decls[d].b].b { keep[k] = true }
@@ -565,22 +588,46 @@ fn Checked.wrap(c: Checked, stage: Stage) -> Wrapped {
     let tail = "${CAST}${if c.cuts { CAST_CUT } else { "" }}".replace("MAT_DISPLACE", if c.moves { MOVE.replace("MAT_TIME", "bones_cast.eye_time.w").replace("MAT_WIND", "vec3f(bones_cast.wind.x, 0.0, bones_cast.wind.z)") } else { "" }).replace("MAT_INIT", init)
     Wrapped { first: head.lines().len(), text: "${head}${code.to_str() ?? ""}${tail}" }
 }
-/// Turns a GPU compiler's message into the author's line and a hint.
-fn explain(message: str, w: Wrapped, author_lines: u64) -> Bad {
+/// Turns a GPU compiler's message into the author's line and a hint. Browsers point at the character; natively errors of
+/// type only name the function, so its first line stands in.
+fn explain(message: str, w: Wrapped, source: str) -> Bad {
     let line: u64 = 0
     if message.contains("wgsl:") {
-        let rest = message.split("wgsl:")
-        let n = std.num.parse_u64(rest[1].split(":")[0]) ?? 0
-        if n > w.first && n <= w.first + author_lines { line = n - w.first }
+        let n = std.num.parse_u64(message.split("wgsl:")[1].split(":")[0]) ?? 0
+        if n > w.first && n <= w.first + source.lines().len() { line = n - w.first }
     }
-    let first: str = ""
+    let place: str = ""
+    if line == 0 && message.contains("Function [") && message.contains("] '") {
+        let f = message.split("] '")[1].split("'")[0].clone()
+        let all = source.lines()
+        for i in 0..all.len() { if all[i].contains("fn ${f}(") { line = i + 1 } }
+        if line > 0 { place = "in `${f}`, which starts here: " }
+    }
+    // The innermost cause says the most; the frames around it only repeat it.
+    let parts: Vec<str> = []
     for l in message.lines() {
-        let t = l.trim().replace("Shader validation error:", "").replace("Validation Error", "").replace("Caused by:", "").trim()
-        if !t.is_empty() && !t.starts_with("In wgpu") && !t.contains("┌") && !t.starts_with("│") && !t.contains(" │") && first.len() < 260 {
-            if !first.is_empty() { first.push(" ") }
-            first.push(t)
+        let t = bare(l)
+        if t.is_empty() || t.contains("┌") || t.contains("│") || t.contains("Validation Error") || t.contains("Caused by") || t.starts_with("In wgpu") { continue }
+        for q in t.split("= ") { if !q.trim().is_empty() && !parts.contains(q.trim()) { parts.push(q.trim()) } }
+    }
+    if !place.is_empty() && parts.len() > 1 { parts = [parts[parts.len() - 1].clone()] }
+    let first = std.text.join(parts, "; ").replace("doesn't match the type", "has the wrong type")
+    if first.len() > 300 { first = first[0..first.floor_char_boundary(300)].clone() }
+    let hint = if first.contains("ssign") { "`let` never changes; declare it with `var`" } else if first.contains("ype") || first.contains("no matching") || first.contains("onver") || first.contains("perand") || first.contains("rgument") { "WGSL never converts by itself: write f32(i), vec3f(x), or give the vector sizes that match" } else if first.contains("expected") { "look for a missing `;`, `)` or `,` just before" } else if first.contains("return") { "every path must end with `return`" } else { "compare with the examples in the README" }
+    Bad { line, why: "${place}${first} (${hint})" }
+}
+/// Without the compiler's own numbering, like `[35] `.
+fn bare(s: str) -> str {
+    let out: str = ""
+    for part in s.replace("Shader validation error:", "").split("[") {
+        let e = part.split("]")
+        if e.len() == 2 && !e[0].is_empty() && digit(e[0].byte(0)) {
+            out.push(e[1].trim())
+            out.push(" ")
+        } else {
+            if !out.is_empty() { out.push("[") }
+            out.push(part)
         }
     }
-    let hint = if first.contains("ssign") { "`let` never changes; declare it with `var`" } else if first.contains("ype") || first.contains("no matching") || first.contains("onver") || first.contains("perand") || first.contains("rgument") { "WGSL never converts by itself: write f32(i), vec3f(x), or give the vector sizes that match" } else if first.contains("expected") { "look for a missing `;`, `)` or `,` just before" } else if first.contains("return") { "every path must end with `return`" } else { "compare with the examples in the README" }
-    Bad { line, why: "${first} (${hint})" }
+    out.trim()
 }

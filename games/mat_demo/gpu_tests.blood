@@ -44,3 +44,79 @@ test "the GPU and the CPU agree on every node" {
         }
     }
 }
+
+/// Draws a texture's first mip into plain RGBA8 and reads it, so compressed formats are decoded by the GPU itself.
+fn decoded(t: rhi.Texture, format: rhi.Format, n: u32) -> Vec<u8> needs { rhi.Host } {
+    let s = rhi.shader("@group(0) @binding(0) var t: texture_2d<f32>; @vertex fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f { return vec4f(vec2f(f32((i << 1u) & 2u), f32(i & 2u)) * 2.0 - 1.0, 0.0, 1.0); } @fragment fn fs(@builtin(position) p: vec4f) -> @location(0) vec4f { return textureLoad(t, vec2i(p.xy), 0); }")
+    let l = rhi.layout([rhi.Slot.texture(0, rhi.FRAGMENT, .D2)])
+    let p = rhi.pipeline(rhi.PipelineDesc { vs: s, fs: s, vs_entry: "vs", fs_entry: "fs", layouts: [l], cull: .None, targets: [rhi.Target { format }] })
+    let out = rhi.texture(rhi.TextureDesc { w: n, h: n, format, usage: rhi.TEX_RENDER | rhi.TEX_COPY_SRC })
+    let c = rhi.Cmd.new()
+    c.render([rhi.Color { view: rhi.view(out, rhi.ViewDesc {}) }], .None, 0)
+    c.pipeline(p)
+    c.group(0, rhi.group(l, [rhi.Bind.texture(0, t)]))
+    c.draw(3, 1)
+    c.end()
+    let _ = c.submit()
+    rhi.read_pixels(out, n, n, false)
+}
+/// Peak signal to noise in decibels over the first `k` channels.
+fn fidelity(a: [u8], b: [u8], k: u64) -> f32 {
+    let sum: f32 = 0.0
+    for i in 0..a.len() / 4 {
+        for c in 0..k {
+            let d = a[i * 4 + c].to_f32() - b[i * 4 + c].to_f32()
+            sum += d * d
+        }
+    }
+    10.0 * (255.0 * 255.0 / std.f32.max(sum / (a.len() / 4 * k).to_f32(), 0.0001)).log10()
+}
+test "compressed textures stay close to the raw ones" {
+    provide { rhi.Host, rhi.Plat } {
+        assert rhi.Plat.open("test", 64, 64, 1) == 0
+        if !rhi.caps().bc { return }
+        let b = mat.Baker.new()
+        for name in ["brick", "forest floor", "painted metal"] {
+            let p = mat.library(name, [], 1)?
+            let raw = b.bake(p, 256, .Raw, 0)
+            for pack in [(mat.Pack.Small, 32.0f32, 4u64), (mat.Pack.Fine, 34.0f32, 3u64)] {
+                let t = b.bake(p, 256, pack.0, 0)
+                let color = fidelity(decoded(raw.albedo, rhi.Format.RGBA8_SRGB, 256), decoded(t.albedo, rhi.Format.RGBA8_SRGB, 256), 3)
+                let normal = fidelity(decoded(raw.normal, rhi.Format.RGBA8, 256), decoded(t.normal, rhi.Format.RGBA8, 256), 2)
+                let orm = fidelity(decoded(raw.orm, rhi.Format.RGBA8, 256), decoded(t.orm, rhi.Format.RGBA8, 256), 3)
+                assert color > pack.1 && normal > pack.1 && orm > pack.1 && t.bytes * pack.2 < raw.bytes
+            }
+        }
+        assert rhi.take_error() == ""
+    }
+}
+test "a broken shader falls back, says where, and recovers by itself when the file is right" {
+    provide { rhi.Host, rhi.Plat, std.sys.Host } {
+        assert rhi.Plat.open("test", 64, 64, 1) == 0
+        let good = "param red: f32 = 0.5; // @range 0 1 how red\nfn surface(in: SurfaceIn) -> Look {\n  return look(vec3f(red, 0.0, 0.0), in.normal, 0.5, 0.0);\n}\n"
+        let dir = std.r#test.TempDir.with_prefix("mat")?
+        defer dir.close_quiet()
+        let path = "${dir.path()}/paint.wgsl"
+        std.sys.write_text(path, good)?
+        let p = mat.Painter.new(gfx.Frame.new())
+        let id = p.shader_file(path)
+        let m = p.custom(id, .None)
+        assert p.problem(id) == ""
+        assert p.set(m, "red", [0.9]) == "" && p.set(m, "read", [0.9]).contains("Did you mean `red`?")
+        // Our checker lets this through; the GPU's compiler does not, and its line comes back as the author's.
+        std.sys.write_text(path, good.replace("vec3f(red, 0.0, 0.0)", "vec2f(red, 0.0)"))?
+        for _ in 0..61 {
+            p.upload()
+            let _ = p.reload()
+        }
+        // Natively the compiler names the function, browsers name the line inside it.
+        assert p.problem(id).starts_with("line 2: in `surface`") && p.problem(id).contains("wrong type")
+        std.sys.write_text(path, good.replace("0.5, 0.0", "0.4, 0.0"))?
+        for _ in 0..61 {
+            p.upload()
+            let _ = p.reload()
+        }
+        assert p.problem(id) == ""
+        assert rhi.take_error() == ""
+    }
+}
