@@ -40,19 +40,19 @@ fn Look.pack(l: Look) -> [f32; 24] {
 }
 
 const IO: str = """
-struct Pose { m: mat4x4f };  // the last row holds look + 1 (0 keeps the vertex's), a seed, unused, unused
+struct Pose { m: mat4x4f };  // the last row holds look + 1 (0 keeps the vertex's) and where the grain starts
 @group(1) @binding(0) var<storage, read> poses: array<Pose>;
 struct V { @location(0) p: vec3f, @location(1) n: vec3f, @location(2) uv: vec2f, @location(3) k: vec2f, @builtin(instance_index) i: u32 };
 """
 const DRAW: str = """
 struct Look { color: vec3f, rough: f32, second: vec3f, metal: f32, third: vec3f, kind: f32, lining: vec3f, scale: f32, w: f32, h: f32, threads: f32, bump: f32, sheen: f32, trans: f32, coat: f32, vary: f32 };
 @group(1) @binding(1) var<storage, read> looks: array<Look>;
-struct O { @builtin(position) p: vec4f, @location(0) w: vec3f, @location(1) n: vec3f, @location(2) uv: vec2f, @location(3) o: vec3f, @location(4) @interpolate(flat) look: u32, @location(5) @interpolate(flat) seed: f32 };
+struct O { @builtin(position) p: vec4f, @location(0) w: vec3f, @location(1) n: vec3f, @location(2) uv: vec2f, @location(3) o: vec3f, @location(4) @interpolate(flat) look: u32, @location(5) @interpolate(flat) seed: vec3f };
 @vertex fn vs(v: V) -> O {
   let m = poses[u32(v.k.y) + v.i].m; let w = m[0].xyz * v.p.x + m[1].xyz * v.p.y + m[2].xyz * v.p.z + m[3].xyz;
   let n = cross(m[1].xyz, m[2].xyz) * v.n.x + cross(m[2].xyz, m[0].xyz) * v.n.y + cross(m[0].xyz, m[1].xyz) * v.n.z;
   let s = vec3f(length(m[0].xyz), length(m[1].xyz), length(m[2].xyz));
-  return O(bones.vp * vec4f(w, 1), w, n, v.uv, v.p * s, u32(select(v.k.x, m[0].w - 1.0, m[0].w > 0.5)), m[1].w);
+  return O(bones.vp * vec4f(w, 1), w, n, v.uv, v.p * s + vec3f(m[1].w, m[2].w, m[3].w), u32(select(v.k.x, m[0].w - 1.0, m[0].w > 0.5)), vec3f(m[1].w, m[2].w, m[3].w));
 }
 fn hash3(p: vec3f) -> f32 { var q = fract(p * vec3f(0.1031, 0.1030, 0.0973)); q += dot(q, q.yxz + 33.33); return fract((q.x + q.y) * q.z); }
 fn noise(p: vec3f) -> f32 {
@@ -61,15 +61,15 @@ fn noise(p: vec3f) -> f32 {
              mix(mix(hash3(i + vec3f(0, 0, 1)), hash3(i + vec3f(1, 0, 1)), u.x), mix(hash3(i + vec3f(0, 1, 1)), hash3(i + vec3f(1, 1, 1)), u.x), u.y), u.z);
 }
 // Depth of the surface in metres at a point of the pattern.
-fn relief(l: Look, uv: vec2f, o: vec3f, seed: f32, fade: f32) -> f32 {
+fn relief(l: Look, uv: vec2f, o: vec3f, fade: f32) -> f32 {
   let k = u32(l.kind);
   if (k == 7u) { return abs(sin(3.14159 * (3.0 * uv.x + uv.y / l.scale))) * l.scale * 0.12 * l.bump; }
-  if (k == 8u) { return (noise(vec3f(o.x * 3.0 + seed * 91.0, o.y * 40.0, o.z * 40.0)) * 0.6 + noise(vec3f(o.x * 11.0, o.y * 160.0, o.z * 160.0 + seed * 7.0)) * 0.4) * 0.004 * l.bump * fade; }
-  if (k == 9u) { let q = o + seed * 13.7; return (noise(q * 18.0) * 0.55 + noise(q * 55.0) * 0.3 * fade + noise(q * 170.0) * 0.15 * fade) * 0.02 * l.bump; }
+  if (k == 8u) { return (noise(vec3f(o.x * 3.0, o.y * 40.0, o.z * 40.0)) * 0.6 + noise(vec3f(o.x * 11.0, o.y * 160.0, o.z * 160.0)) * 0.4) * 0.004 * l.bump * fade; }
+  if (k == 9u) { return (noise(o * 18.0) * 0.55 + noise(o * 55.0) * 0.3 * fade + noise(o * 170.0) * 0.15 * fade) * 0.02 * l.bump; }
   if (l.threads <= 0.0) { return 0.0; }
   let t = uv * l.threads * 3.14159; let over = sin(t.x) * sin(t.y); return (abs(over) + 0.35 * over) * l.bump * fade * 0.6 / l.threads;
 }
-fn paint(l: Look, uv: vec2f, o: vec3f, seed: f32) -> vec3f {
+fn paint(l: Look, uv: vec2f, o: vec3f) -> vec3f {
   let k = u32(l.kind); let aa = fwidth(uv) + 1e-5; let c = l.color; let f = uv / vec2f(l.w, l.h); let fa = aa / vec2f(l.w, l.h);
   switch (k) {
     case 1u: { let t = abs(fract(uv.y / l.scale) - 0.5) * l.scale; return mix(c, l.second, smoothstep(-aa.y, aa.y, t - l.scale * 0.25)); }
@@ -79,8 +79,8 @@ fn paint(l: Look, uv: vec2f, o: vec3f, seed: f32) -> vec3f {
     case 5u: { let e = min(min(uv.x, l.w - uv.x), min(uv.y, l.h - uv.y)); let s = smoothstep(-aa.x, aa.x, e - l.scale); return mix(l.second, c, max(s, smoothstep(aa.x, -aa.x, abs(e - l.scale * 1.6) - l.scale * 0.12) * -1.0 + s)); }
     case 6u: { let d = min(abs(uv.x - l.w * 0.36), abs(uv.y - l.h * 0.5)); return mix(mix(l.third, l.second, smoothstep(-aa.x, aa.x, d - l.scale * 0.5)), c, smoothstep(-aa.x, aa.x, d - l.scale)); }
     case 7u: { return c * (0.55 + 0.45 * abs(sin(3.14159 * (3.0 * uv.x + uv.y / l.scale)))); }
-    case 8u: { let g = noise(vec3f(o.x * 2.0 + seed * 91.0, o.y * 30.0, o.z * 30.0 + noise(o * 3.0 + seed * 5.0) * 3.0)); return mix(c, l.second, g * 0.8); }
-    case 9u: { let q = o + seed * 13.7; return mix(c, l.second, smoothstep(0.35, 0.8, noise(q * 9.0) * 0.6 + noise(q * 60.0) * 0.4)); }
+    case 8u: { let g = noise(vec3f(o.x * 2.0, o.y * 30.0, o.z * 30.0 + noise(o * 3.0) * 3.0)); return mix(c, l.second, g * 0.8); }
+    case 9u: { return mix(c, l.second, smoothstep(0.35, 0.8, noise(o * 9.0) * 0.6 + noise(o * 60.0) * 0.4)); }
     default: { return c; }
   }
 }
@@ -88,10 +88,10 @@ fn surface(i: O, front: bool) -> BonesSurface {
   let l = looks[i.look]; var n = normalize(i.n) * select(-1.0, 1.0, front);
   let dx = dpdx(i.w); let dy = dpdy(i.w); let ux = dpdx(i.uv); let uy = dpdy(i.uv); let ox = dpdx(i.o); let oy = dpdy(i.o);
   let grain = select(select(l.threads, 160.0, u32(l.kind) >= 8u), 0.0, u32(l.kind) == 7u); let fade = saturate(1.0 - 1.4 * grain * max(length(dx), length(dy)));
-  let h = relief(l, i.uv, i.o, i.seed, fade); let hx = relief(l, i.uv + ux, i.o + ox, i.seed, fade) - h; let hy = relief(l, i.uv + uy, i.o + oy, i.seed, fade) - h;
+  let h = relief(l, i.uv, i.o, fade); let hx = relief(l, i.uv + ux, i.o + ox, fade) - h; let hy = relief(l, i.uv + uy, i.o + oy, fade) - h;
   let r1 = cross(dy, n); let r2 = cross(n, dx); let det = dot(dx, r1); n = normalize(abs(det) * n - sign(det) * (hx * r1 + hy * r2) + n * 1e-12);
-  var c = paint(l, i.uv, i.o, i.seed); if (!front && l.lining.x >= 0.0) { c = l.lining; }
-  c *= 1.0 + l.vary * (hash3(vec3f(i.seed * 511.0, 3.0, 7.0)) * 2.0 - 1.0);
+  var c = paint(l, i.uv, i.o); if (!front && l.lining.x >= 0.0) { c = l.lining; }
+  c *= 1.0 + l.vary * (hash3(i.seed * 51.1 + 7.0) * 2.0 - 1.0);
   var s = bones_surface(c, n, l.rough, l.metal); s.sheen = l.sheen; s.translucency = l.trans; s.clearcoat = l.coat; return s;
 }
 @fragment fn fs(i: O, @builtin(front_facing) front: bool) -> @location(0) vec4f { return vec4f(bones_fog(bones_light(surface(i, front), i.w, i.p.xy), i.w), 1.0); }
@@ -131,7 +131,11 @@ pub struct Drape {
     calls: Vec<Call> = []
     board: Slot
     link: Slot
+    /// Meshes of each `Rubble` pushed: vertices, solid and glass triangles, and the version they were built from.
+    piles: Vec<Pile> = []
+    piles_used: u64 = 0
 }
+@derive(Copy) priv struct Pile { vb: rhi.Buffer, solid: rhi.Buffer, glass: rhi.Buffer, solid_n: u32, glass_n: u32, version: u32, verts: u64 }
 fn vertices() -> Vec<rhi.VertexBuffer> {
     [rhi.VertexBuffer { stride: 40, attrs: [rhi.Attr { format: rhi.VF_F32X3, offset: 0, location: 0 }, rhi.Attr { format: rhi.VF_F32X3, offset: 12, location: 1 }, rhi.Attr { format: rhi.VF_F32X2, offset: 24, location: 2 }, rhi.Attr { format: rhi.VF_F32X2, offset: 32, location: 3 }] }]
 }
@@ -189,12 +193,13 @@ pub fn Drape.look(mut d: Drape, l: Look) -> u32 {
 pub fn Drape.clear(mut d: Drape) {
     d.calls.clear()
     d.used = 0
+    d.piles_used = 0
     d.poses.clear()
     gfx.push_mat(mut d.poses, math.Mat4.IDENTITY)
     d.poses[15] = 0.0
 }
-fn Drape.pose(mut d: Drape, m: math.Mat4, look: u32, seed: f32) {
-    for f in [m.x_axis.x, m.x_axis.y, m.x_axis.z, if look == NONE { 0.0 } else { look.to_f32() + 1.0 }, m.y_axis.x, m.y_axis.y, m.y_axis.z, seed, m.z_axis.x, m.z_axis.y, m.z_axis.z, 0.0, m.w_axis.x, m.w_axis.y, m.w_axis.z, 0.0] { d.poses.push(f) }
+fn Drape.pose(mut d: Drape, m: math.Mat4, look: u32, seed: math.Vec3) {
+    for f in [m.x_axis.x, m.x_axis.y, m.x_axis.z, if look == NONE { 0.0 } else { look.to_f32() + 1.0 }, m.y_axis.x, m.y_axis.y, m.y_axis.z, seed.x, m.z_axis.x, m.z_axis.y, m.z_axis.z, seed.y, m.w_axis.x, m.w_axis.y, m.w_axis.z, seed.z] { d.poses.push(f) }
 }
 /// Vertices that change every frame; triangles are sent again only when they change.
 fn Drape.stream(mut d: Drape, v: [f32], i: [u32], sum: u32) -> u64 needs { rhi.Host } {
@@ -229,11 +234,41 @@ pub fn Drape.push(mut d: Drape, w: World, t: f32) needs { rhi.Host } {
         let (boards, links): (Vec<math.Mat4>, Vec<math.Mat4>) = ([], [])
         b.props(t, mut boards, mut links)
         let first = (d.poses.len() / 16).to_u32()
-        for i in 0..boards.len() { d.pose(boards[i], b.plank_look, (i % 64).to_f32() / 64.0) }
-        for m in links { d.pose(m, b.look, 0.0) }
+        for i in 0..boards.len() { d.pose(boards[i], b.plank_look, math.Vec3.new((i % 64).to_f32() * 3.7, 0.0, (i % 7).to_f32())) }
+        for m in links { d.pose(m, b.look, math.Vec3.ZERO) }
         if boards.len() > 0 { d.calls.push(Call { vb: d.board.vb.id, ib: d.board.ib.id, count: 36, first, n: boards.len().to_u32(), glass: false }) }
         if links.len() > 0 { d.calls.push(Call { vb: d.link.vb.id, ib: d.link.ib.id, count: d.link.icap.to_u32(), first: first + boards.len().to_u32(), n: links.len().to_u32(), glass: false }) }
     }
+}
+/// Adds broken things and balls, `t` of the way from the last tick to this one.
+pub fn Drape.push_rubble(mut d: Drape, r: Rubble, t: f32) needs { rhi.Host } {
+    if r.chunks.len() == 0 { return }
+    let k = d.piles_used
+    d.piles_used += 1
+    if k == d.piles.len() || d.piles[k].version != r.version || d.piles[k].verts != r.verts.len() {
+        let (solid, glass): (Vec<u32>, Vec<u32>) = ([], [])
+        for t in 0..r.idx_look.len() { for c in 0..3u64 {
+            if d.glass_look[r.idx_look[t].to_u64()] { glass.push(r.idx[t * 3 + c]) } else { solid.push(r.idx[t * 3 + c]) }
+        } }
+        let p = Pile { vb: rhi.buffer_f32(r.verts, rhi.BUF_VERTEX), solid: rhi.Buffer {}, glass: rhi.Buffer {}, solid_n: solid.len().to_u32(), glass_n: glass.len().to_u32(), version: r.version, verts: r.verts.len() }
+        if solid.len() > 0 { p.solid = rhi.buffer_u32(solid, rhi.BUF_INDEX) }
+        if glass.len() > 0 { p.glass = rhi.buffer_u32(glass, rhi.BUF_INDEX) }
+        if k == d.piles.len() { d.piles.push(p) } else {
+            for b in [d.piles[k].vb, d.piles[k].solid, d.piles[k].glass] { if b.id != 0 { rhi.destroy_buffer(b) } }
+            d.piles[k] = p
+        }
+    }
+    let first = (d.poses.len() / 16).to_u32()
+    for i in 0..r.chunks.len() {
+        let b = r.movers[r.chunks[i].body.to_u64()]
+        let q = b.old_rot.nlerp(b.rot, t)
+        let at = b.old_pos.lerp(b.pos, t).add(q.mul_vec3(r.chunks[i].rest.sub(b.centre)))
+        let size = if b.alive { b.fade } else { 0.0 }
+        d.pose(math.Mat4.from_scale_rotation_translation(math.Vec3.splat(size), q, at), NONE, r.chunks[i].rest)
+    }
+    let p = d.piles[k]
+    if p.solid_n > 0 { d.calls.push(Call { vb: p.vb.id, ib: p.solid.id, count: p.solid_n, first, n: 1, glass: false }) }
+    if p.glass_n > 0 { d.calls.push(Call { vb: p.vb.id, ib: p.glass.id, count: p.glass_n, first, n: 1, glass: true }) }
 }
 /// Sends poses and looks. Call once, before recording passes.
 pub fn Drape.upload(mut d: Drape) needs { rhi.Host } {

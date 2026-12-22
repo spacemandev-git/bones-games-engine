@@ -1,0 +1,439 @@
+namespace cloth
+
+/// How something comes apart.
+@derive(Copy, Eq) pub enum Break {
+    /// Rounded chunks: stone, plaster, ice.
+    Stone
+    /// Long splinters along `grain`.
+    Wood
+    /// Whole bricks in running bond, along x, courses along y.
+    Brick
+    /// Shards that radiate from `focus` in a pane.
+    Glass
+}
+/// The recipe for `fracture`. The same recipe always gives the same pieces.
+@derive(Copy) pub struct Fracture {
+    pub kind: Break = Break.Stone
+    /// About how many pieces, 4..400. Bricks ignore it.
+    pub pieces: u32 = 40
+    pub seed: u32 = 1
+    /// Direction and length over width of splinters.
+    pub grain: math.Vec3 = math.Vec3 { x: 0.0, y: 1.0, z: 0.0 }
+    pub stretch: f32 = 7.0
+    /// Size of a brick with its mortar, in metres. Thicker walls get more leaves.
+    pub brick: math.Vec3 = math.Vec3 { x: 0.25, y: 0.085, z: 0.125 }
+    pub mortar: f32 = 0.008
+    /// Where it was or will be hit, in the mesh's space. Pieces are smaller there.
+    pub focus: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    /// Metres around `focus` with smaller pieces; 0 spreads them evenly.
+    pub focus_radius: f32 = 0.0
+    /// kg per cubic metre: brick 1900, oak 700, glass 2500, concrete 2400.
+    pub density: f32 = 1900.0
+    /// Pull that parts a bond, in pascals: mortar 300000, concrete 2000000, oak 5000000. Pushing takes ten times that.
+    pub strength: f32 = 300000.0
+    /// Looks from `Drape.look` for the skin and for fresh breaks.
+    pub skin: u32 = 0
+    pub inside: u32 = 0
+}
+/// One piece. Its mesh is centred on its centre of mass; `at` is where that was in the original.
+pub struct Piece {
+    pub mesh: geo.Mesh
+    /// Per triangle: true where the break shows.
+    pub fresh: Vec<bool>
+    pub at: math.Vec3
+    pub volume: f32
+    pub mass: f32
+    /// About the centre of mass.
+    pub inertia: math.Mat3
+}
+/// Two pieces that held together: area in square metres, middle and direction from `a` to `b`.
+@derive(Copy) pub struct Bond { pub a: u32, pub b: u32, pub area: f32, pub at: math.Vec3, pub n: math.Vec3 }
+pub struct Broken { pub pieces: Vec<Piece> = [], pub bonds: Vec<Bond> = [], pub recipe: Fracture = Fracture {} }
+
+@overflow(wrap) fn mix(x: u32) -> u32 {
+    let h = (x ^ (x >> 16)) * 0x7feb352du32
+    let k = (h ^ (h >> 15)) * 0x846ca68bu32
+    k ^ (k >> 16)
+}
+/// A number in 0..1 from a counter; equal seeds give equal numbers.
+@overflow(wrap) fn dice(mut seed: u32) -> f32 {
+    seed += 0x9e3779b9u32
+    (mix(seed) >> 8).to_f32() / 16777216.0
+}
+
+const SKIN: u32 = 0xffffffffu32
+const LOOSE: u32 = 0xfffffffeu32
+/// A closed surface being cut: shared points, and per triangle corner normals, uv and the cell across the cut.
+priv struct Solid { p: Vec<math.Vec3> = [], tri: Vec<u32> = [], n: Vec<math.Vec3> = [], uv: Vec<math.Vec2> = [], tag: Vec<u32> = [] }
+
+fn Solid.from_mesh(m: geo.Mesh) -> Solid {
+    let verts = [m.at(i) for i in 0..m.vertex_count()]
+    let id = weld(verts, 0.00005)
+    let s = Solid {}
+    for i in 0..id.len() { if id[i].to_u64() == s.p.len() { s.p.push(verts[i]) } }
+    for t in 0..m.triangle_count() {
+        let c = [m.idx[t * 3].to_u64(), m.idx[t * 3 + 1].to_u64(), m.idx[t * 3 + 2].to_u64()]
+        if id[c[0]] == id[c[1]] || id[c[1]] == id[c[2]] || id[c[2]] == id[c[0]] { continue }
+        for i in c {
+            s.tri.push(id[i])
+            s.n.push(m.normal_at(i))
+            s.uv.push(if m.uv.len() > 0 { math.Vec2.new(m.uv[i * 2], m.uv[i * 2 + 1]) } else { math.Vec2.new(0.0, 0.0) })
+        }
+        s.tag.push(SKIN)
+    }
+    s
+}
+fn Solid.corner(mut s: Solid, p: u32, n: math.Vec3, uv: math.Vec2) {
+    s.tri.push(p)
+    s.n.push(n)
+    s.uv.push(uv)
+}
+/// Keeps what lies behind the plane `n . x = d` and closes the hole. `n` need not be unit length.
+fn Solid.cut(mut s: Solid, n: math.Vec3, d: f32, tag: u32) {
+    let side: Vec<f32> = [p.dot(n) - d for p in s.p]
+    let (any_in, any_out) = (false, false)
+    for t in s.tri { if side[t.to_u64()] <= 0.0 { any_in = true } else { any_out = true } }
+    if !any_out { return }
+    if !any_in {
+        s = Solid {}
+        return
+    }
+    let o = Solid { p: s.p.clone() }
+    let made: Map<u64, u32> = Map.new()
+    let next: Map<u32, u32> = Map.new()
+    for t in 0..s.tag.len() {
+        let c = [s.tri[t * 3], s.tri[t * 3 + 1], s.tri[t * 3 + 2]]
+        let ins = [side[c[0].to_u64()] <= 0.0, side[c[1].to_u64()] <= 0.0, side[c[2].to_u64()] <= 0.0]
+        let kept: u32 = 0
+        for i in ins { if i { kept += 1 } }
+        if kept == 0 { continue }
+        if kept == 3 {
+            for k in 0..3u64 { o.corner(c[k], s.n[t * 3 + k], s.uv[t * 3 + k]) }
+            o.tag.push(s.tag[t])
+            continue
+        }
+        // Turn the triangle so that the odd corner out comes first.
+        let r: u64 = 0
+        for k in 0..3u64 { if ins[k] == (kept == 1) { r = k } }
+        let (i, j, k) = (r, (r + 1) % 3, (r + 2) % 3)
+        let (fi, fj, fk) = (side[c[i].to_u64()], side[c[j].to_u64()], side[c[k].to_u64()])
+        let cross: Vec<(u32, math.Vec3, math.Vec2)> = []
+        for e in [(j, fj), (k, fk)] {
+            let q = e.0
+            let key = edge_key(c[i], c[q])
+            // The new point depends on the edge only, not on which triangle asks first.
+            let low = c[i] < c[q]
+            let (a, b, fa, fb) = if low { (c[i], c[q], fi, e.1) } else { (c[q], c[i], e.1, fi) }
+            let x = if made.lookup(key) is .Some(x) { x } else {
+                let x = o.p.len().to_u32()
+                made.insert(key, x)
+                o.p.push(s.p[a.to_u64()].lerp(s.p[b.to_u64()], fa / (fa - fb)))
+                x
+            }
+            let f = fi / (fi - e.1)
+            let (u0, u1) = (s.uv[t * 3 + i], s.uv[t * 3 + q])
+            cross.push((x, s.n[t * 3 + i].lerp(s.n[t * 3 + q], f).normalize_or_zero(), math.Vec2.new(u0.x + (u1.x - u0.x) * f, u0.y + (u1.y - u0.y) * f)))
+        }
+        let (xj, xk) = (cross[0], cross[1])
+        if kept == 1 {
+            o.corner(c[i], s.n[t * 3 + i], s.uv[t * 3 + i])
+            o.corner(xj.0, xj.1, xj.2)
+            o.corner(xk.0, xk.1, xk.2)
+            next.insert(xk.0, xj.0)
+        } else {
+            o.corner(xj.0, xj.1, xj.2)
+            o.corner(c[j], s.n[t * 3 + j], s.uv[t * 3 + j])
+            o.corner(c[k], s.n[t * 3 + k], s.uv[t * 3 + k])
+            o.corner(xj.0, xj.1, xj.2)
+            o.corner(c[k], s.n[t * 3 + k], s.uv[t * 3 + k])
+            o.corner(xk.0, xk.1, xk.2)
+            o.tag.push(s.tag[t])
+            next.insert(xj.0, xk.0)
+        }
+        o.tag.push(s.tag[t])
+    }
+    o.close(next, n.normalize_or_zero(), tag)
+    s = move o
+}
+/// Fills the loops of a cut, holes included, with flat triangles facing `n`.
+fn Solid.close(mut s: Solid, next: Map<u32, u32>, n: math.Vec3, tag: u32) {
+    let u = n.cross(if n.y.abs() > 0.9 { math.Vec3.X } else { math.Vec3.Y }).normalize_or_zero()
+    let v = n.cross(u)
+    let done: Map<u32, bool> = Map.new()
+    let outer: Vec<Vec<u32>> = []
+    let holes: Vec<Vec<u32>> = []
+    for start in next.keys_view() {
+        if done.contains(start) { continue }
+        let l: Vec<u32> = []
+        let k = start
+        while !done.contains(k) {
+            done.insert(k, true)
+            l.push(k)
+            let .Some(q) = next.lookup(k) else { break }
+            k = q
+        }
+        if l.len() < 3 { continue }
+        let twice: f32 = 0.0
+        let o = s.p[l[0].to_u64()]
+        for i in 1..l.len() - 1 { twice += s.p[l[i].to_u64()].sub(o).cross(s.p[l[i + 1].to_u64()].sub(o)).dot(n) }
+        if twice >= 0.0 { outer.push(move l) } else { holes.push(move l) }
+    }
+    let flat: Vec<math.Vec2> = [math.Vec2.new(p.dot(u), p.dot(v)) for p in s.p]
+    for h in holes {
+        // Join each hole to the loop around it with a slit between their closest visible points.
+        let best: (f32, u64, u64, u64) = (std.f32.INFINITY, 0, 0, 0)
+        for l in 0..outer.len() {
+            if !around(flat, outer[l], flat[h[0].to_u64()]) { continue }
+            for i in 0..outer[l].len() { for j in 0..h.len() {
+                let d = s.p[outer[l][i].to_u64()].distance_sq(s.p[h[j].to_u64()])
+                if d < best.0 { best = (d, l, i, j) }
+            } }
+        }
+        if best.0 == std.f32.INFINITY { continue }
+        let (_, l, i, j) = best
+        let joined: Vec<u32> = []
+        for k in 0..=i { joined.push(outer[l][k]) }
+        for k in 0..=h.len() { joined.push(h[(j + k) % h.len()]) }
+        for k in i..outer[l].len() { joined.push(outer[l][k]) }
+        outer[l] = move joined
+    }
+    for l in outer {
+        let left = l.clone()
+        while left.len() >= 3 {
+            let m = left.len()
+            let (pick, most): (u64, f32) = (0, std.f32.NEG_INFINITY)
+            for i in 0..m {
+                let (a, b, c) = (left[(i + m - 1) % m], left[i], left[(i + 1) % m])
+                let area = turn(flat[a.to_u64()], flat[b.to_u64()], flat[c.to_u64()])
+                let clean = area > 0.0
+                if clean { for q in left { if clean && q != a && q != b && q != c {
+                    let z = flat[q.to_u64()]
+                    if turn(flat[a.to_u64()], flat[b.to_u64()], z) > 0.0 && turn(flat[b.to_u64()], flat[c.to_u64()], z) > 0.0 && turn(flat[c.to_u64()], flat[a.to_u64()], z) > 0.0 { clean = false }
+                } } }
+                // Any clean ear will do; without one, the flattest corner goes, so that the loop always ends.
+                let score = if clean { 1.0 } else { -area.abs() - 1.0 }
+                if score > most {
+                    most = score
+                    pick = i
+                }
+                if clean { break }
+            }
+            for i in [left[(pick + m - 1) % m], left[pick], left[(pick + 1) % m]] { s.corner(i, n, flat[i.to_u64()]) }
+            s.tag.push(tag)
+            left = [left[i] for i in 0..m if i != pick]
+        }
+    }
+}
+fn turn(a: math.Vec2, b: math.Vec2, c: math.Vec2) -> f32 { (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x) }
+fn around(flat: [math.Vec2], l: [u32], p: math.Vec2) -> bool {
+    let odd = false
+    for i in 0..l.len() {
+        let (a, b) = (flat[l[i].to_u64()], flat[l[(i + 1) % l.len()].to_u64()])
+        if (a.y > p.y) != (b.y > p.y) && p.x < (b.x - a.x) * (p.y - a.y) / (b.y - a.y) + a.x { odd = !odd }
+    }
+    odd
+}
+
+/// One side of a cut, to find which pieces touch across it.
+@derive(Copy) priv struct Face { piece: u32, cell: u32, other: u32, area: f32, at: math.Vec3, n: math.Vec3 }
+
+/// Turns the parts of one cell into pieces and notes their cut faces.
+fn Broken.take(mut b: Broken, s: Solid, cell: u32, mut faces: Vec<Face>) {
+    let group: Vec<u32> = [i.to_u32() for i in 0..s.p.len()]
+    for t in 0..s.tag.len() { for k in 1..3u64 {
+        let (x, y) = (root(group, s.tri[t * 3]), root(group, s.tri[t * 3 + k]))
+        if x < y { group[y.to_u64()] = x } else { group[x.to_u64()] = y }
+    } }
+    let part: Vec<u32> = [root(group, s.tri[t * 3]) for t in 0..s.tag.len()]
+    let kinds: Vec<u32> = []
+    for k in part { if !kinds.contains(k) { kinds.push(k) } }
+    for which in kinds {
+        let (vol, first): (f32, math.Vec3) = (0.0, math.Vec3.ZERO)
+        let o = s.p[which.to_u64()]
+        let (xx, yy, zz, xy, yz, zx): (f32, f32, f32, f32, f32, f32) = (0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
+        for t in 0..part.len() {
+            if part[t] != which { continue }
+            let (p, q, r) = (s.p[s.tri[t * 3].to_u64()].sub(o), s.p[s.tri[t * 3 + 1].to_u64()].sub(o), s.p[s.tri[t * 3 + 2].to_u64()].sub(o))
+            let v = p.dot(q.cross(r))
+            vol += v
+            let sum = p.add(q).add(r)
+            first = first.add(sum.scale(v))
+            // Second moments of a tetrahedron with one corner at the origin.
+            xx += v * (sum.x * sum.x + p.x * p.x + q.x * q.x + r.x * r.x)
+            yy += v * (sum.y * sum.y + p.y * p.y + q.y * q.y + r.y * r.y)
+            zz += v * (sum.z * sum.z + p.z * p.z + q.z * q.z + r.z * r.z)
+            xy += v * (sum.x * sum.y + p.x * p.y + q.x * q.y + r.x * r.y)
+            yz += v * (sum.y * sum.z + p.y * p.z + q.y * q.z + r.y * r.z)
+            zx += v * (sum.z * sum.x + p.z * p.x + q.z * q.x + r.z * r.x)
+        }
+        // Slivers a few millimetres across are dust.
+        if vol < 0.000003 { continue }
+        let c = first.scale(1.0 / (vol * 4.0))
+        let volume = vol / 6.0
+        let mass = volume * b.recipe.density
+        let k = b.recipe.density / 120.0
+        let (ax, ay, az) = (xx * k - mass * c.x * c.x, yy * k - mass * c.y * c.y, zz * k - mass * c.z * c.z)
+        let (bxy, byz, bzx) = (xy * k - mass * c.x * c.y, yz * k - mass * c.y * c.z, zx * k - mass * c.z * c.x)
+        // A little extra keeps needles from spinning wildly.
+        let e = (ax + ay + az) * 0.02
+        let inertia = math.Mat3.from_cols(math.Vec3.new(ay + az + e, -bxy, -bzx), math.Vec3.new(-bxy, az + ax + e, -byz), math.Vec3.new(-bzx, -byz, ax + ay + e))
+        let at = o.add(c)
+        let m = geo.Mesh { name: "piece" }
+        let fresh: Vec<bool> = []
+        let me = b.pieces.len().to_u32()
+        for t in 0..part.len() {
+            if part[t] != which { continue }
+            for j in 0..3u64 {
+                let i = t * 3 + j
+                m.idx.push(m.add(s.p[s.tri[i].to_u64()].sub(at), s.n[i], s.uv[i].x, s.uv[i].y))
+            }
+            fresh.push(s.tag[t] != SKIN)
+            if s.tag[t] < LOOSE {
+                let (p, q, r) = (s.p[s.tri[t * 3].to_u64()], s.p[s.tri[t * 3 + 1].to_u64()], s.p[s.tri[t * 3 + 2].to_u64()])
+                let area = q.sub(p).cross(r.sub(p)).length() * 0.5
+                let mid = p.add(q).add(r).scale(area / 3.0)
+                let found = false
+                for f in 0..faces.len() { if faces[f].piece == me && faces[f].other == s.tag[t] {
+                    found = true
+                    faces[f].area += area
+                    faces[f].at = faces[f].at.add(mid)
+                } }
+                if !found { faces.push(Face { piece: me, cell, other: s.tag[t], area, at: mid, n: s.n[t * 3] }) }
+            }
+        }
+        b.pieces.push(Piece { mesh: move m, fresh: move fresh, at, volume, mass, inertia })
+    }
+}
+
+/// Cuts a closed mesh into pieces with proper insides, and finds which of them held together.
+pub fn fracture(m: geo.Mesh, r: Fracture) -> Broken {
+    let b = Broken { recipe: r }
+    let whole = Solid.from_mesh(m)
+    let box = m.bounds()
+    if r.kind is .Brick {
+        b.lay_bricks(whole, box)
+        return b
+    }
+    let seed = mix(r.seed)
+    let size = box.max.sub(box.min)
+    // Distances shrink by `sqrt(squash)` along `axis`: long splinters, and shards that go straight through a pane.
+    let (axis, squash) = if r.kind is .Wood { (r.grain.normalize_or_zero(), 1.0 / (r.stretch * r.stretch)) } else if r.kind is .Glass {
+        (if size.x <= size.y && size.x <= size.z { math.Vec3.X } else if size.y <= size.z { math.Vec3.Y } else { math.Vec3.Z }, 0.0f32)
+    } else { (math.Vec3.Y, 1.0f32) }
+    let seeds: Vec<math.Vec3> = []
+    if r.kind is .Glass {
+        let u = if axis.x == 0.0 { math.Vec3.X } else { math.Vec3.Z }
+        let v = axis.cross(u)
+        let far = size.length()
+        let rings = (r.pieces.to_f32().sqrt() * 0.8).max(3.0)
+        let spokes = r.pieces.to_f32() / rings
+        let near = 0.03 * far
+        for k in 0..rings.to_u32() {
+            let radius = near * (far / near).pow(k.to_f32() / rings)
+            for j in 0..spokes.to_u32() {
+                let a = (j.to_f32() + 0.35 * (k % 2).to_f32() + (dice(mut seed) - 0.5) * 0.55) / spokes.floor() * std.f32.TAU
+                let q = r.focus.add(u.scale(a.cos()).add(v.scale(a.sin())).scale(radius * (0.8 + 0.4 * dice(mut seed))))
+                // Along the axis the seed sits in the middle of the pane, where a hole or an edge shows.
+                let mid = q.add(axis.scale(box.min.add(box.max).scale(0.5).sub(q).dot(axis)))
+                if inside(mid, whole.p, whole.tri) { seeds.push(mid) }
+            }
+        }
+    } else {
+        let tries: u32 = 0
+        while seeds.len() < r.pieces.to_u64() && tries < r.pieces * 60 {
+            tries += 1
+            let at = math.Vec3.new(dice(mut seed), dice(mut seed), dice(mut seed))
+            // Two of three seeds go near the focus when there is one.
+            let q = if r.focus_radius > 0.0 && tries % 3 != 0 { r.focus.add(at.scale(2.0).sub(math.Vec3.ONE).scale(r.focus_radius)) } else { box.min.add(at.mul(size)) }
+            if inside(q, whole.p, whole.tri) { seeds.push(q) }
+        }
+    }
+    let faces: Vec<Face> = []
+    for i in 0..seeds.len() {
+        let me = seeds[i]
+        let order: Vec<(f32, u32)> = []
+        for j in 0..seeds.len() { if j != i { order.push((stretched(seeds[j].sub(me), axis, squash), j.to_u32())) } }
+        order.sort_by { x, y => if x.0 < y.0 { .Less } else if x.0 > y.0 { .Greater } else { x.1.cmp(y.1) } }
+        let s = whole.clone_solid()
+        let reach = s.reach(me, axis, squash)
+        for q in order {
+            // Everything left is nearer to this seed than halfway to the next one.
+            if q.0 > reach * 4.0 || s.tri.len() == 0 { break }
+            let o = seeds[q.1.to_u64()]
+            let d = o.sub(me)
+            let n = d.sub(axis.scale(d.dot(axis) * (1.0 - squash)))
+            let l = n.length()
+            if l < 0.000001 { continue }
+            s.cut(n.scale(1.0 / l), n.dot(me.add(o)) * 0.5 / l, q.1)
+            reach = s.reach(me, axis, squash)
+        }
+        b.take(s, i.to_u32(), mut faces)
+    }
+    for f in faces {
+        if f.cell > f.other { continue }
+        let (best, far): (u32, f32) = (NONE, f.area)
+        let at = f.at.scale(1.0 / f.area)
+        for g in faces { if g.cell == f.other && g.other == f.cell {
+            let d = g.at.scale(1.0 / g.area).distance_sq(at)
+            if d < far {
+                far = d
+                best = g.piece
+            }
+        } }
+        if best != NONE && f.area > 0.000001 { b.bonds.push(Bond { a: f.piece, b: best, area: f.area, at, n: f.n }) }
+    }
+    b
+}
+fn stretched(d: math.Vec3, axis: math.Vec3, squash: f32) -> f32 {
+    let k = d.dot(axis)
+    std.f32.max(d.length_sq() - k * k * (1.0 - squash), 0.0)
+}
+fn Solid.clone_solid(s: Solid) -> Solid { Solid { p: s.p.clone(), tri: s.tri.clone(), n: s.n.clone(), uv: s.uv.clone(), tag: s.tag.clone() } }
+/// Largest squared distance from `from` to a corner in use.
+fn Solid.reach(s: Solid, from: math.Vec3, axis: math.Vec3, squash: f32) -> f32 {
+    let far: f32 = 0.0
+    for t in s.tri { far = std.f32.max(far, stretched(s.p[t.to_u64()].sub(from), axis, squash)) }
+    far
+}
+fn Broken.lay_bricks(mut b: Broken, whole: Solid, box: math.Aabb) {
+    let r = b.recipe
+    let size = box.max.sub(box.min)
+    let count = size.div(r.brick).add(math.Vec3.splat(0.5)).floor().max(math.Vec3.ONE)
+    let unit = size.div(count)
+    let (nx, ny, nz) = (count.x.to_u32(), count.y.to_u32(), count.z.to_u32())
+    let gap = r.mortar * 0.5
+    let faces: Vec<Face> = []
+    let boxes: Vec<math.Aabb> = []
+    for j in 0..ny { for k in 0..nz { for i in 0..nx + 1 {
+        // Every other course is shifted by half a brick, and leaves by a quarter.
+        let shift = (if j % 2 == 1 { 0.5f32 } else { 0.0f32 }) + (if k % 2 == 1 { 0.25f32 } else { 0.0f32 })
+        let lo = box.min.add(math.Vec3.new(i.to_f32() - shift, j.to_f32(), k.to_f32()).mul(unit))
+        let hi = lo.add(unit)
+        let (l, h) = (lo.max(box.min), hi.min(box.max))
+        if h.x - l.x < unit.x * 0.1 { continue }
+        let s = whole.clone_solid()
+        for a in 0..3u32 {
+            let n = if a == 0 { math.Vec3.X } else if a == 1 { math.Vec3.Y } else { math.Vec3.Z }
+            if hi.dot(n) < box.max.dot(n) - 0.0001 { s.cut(n, hi.dot(n) - gap, LOOSE) }
+            if lo.dot(n) > box.min.dot(n) + 0.0001 { s.cut(n.neg(), -(lo.dot(n) + gap), LOOSE) }
+        }
+        let first = b.pieces.len()
+        b.take(s, 0, mut faces)
+        for q in first..b.pieces.len() {
+            let m = b.pieces[q].mesh.bounds()
+            boxes.push(math.Aabb { min: m.min.add(b.pieces[q].at), max: m.max.add(b.pieces[q].at) })
+        }
+    } } }
+    let reach = r.mortar * 1.5 + 0.001
+    for i in 0..boxes.len() { for j in i + 1..boxes.len() {
+        let lo = boxes[i].min.max(boxes[j].min)
+        let hi = boxes[i].max.min(boxes[j].max)
+        let d = hi.sub(lo)
+        if d.x < -reach || d.y < -reach || d.z < -reach { continue }
+        // Touching boxes overlap widely along two axes and hardly along the third.
+        let (area, n, least) = if d.x < d.y && d.x < d.z { (d.y * d.z, math.Vec3.X, d.y.min(d.z)) } else if d.y < d.z { (d.x * d.z, math.Vec3.Y, d.x.min(d.z)) } else { (d.x * d.y, math.Vec3.Z, d.x.min(d.y)) }
+        if least < 0.01 { continue }
+        let out = if b.pieces[j].at.sub(b.pieces[i].at).dot(n) < 0.0 { n.neg() } else { n }
+        b.bonds.push(Bond { a: i.to_u32(), b: j.to_u32(), area, at: lo.add(hi).scale(0.5), n: out })
+    } }
+}

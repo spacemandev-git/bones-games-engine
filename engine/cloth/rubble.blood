@@ -1,0 +1,503 @@
+namespace cloth
+
+/// Something that happened, for sound, dust and scoring.
+@derive(Copy, Eq) pub enum Happening { Hit, Snap }
+/// `amount` is the impulse of a hit in newton seconds, or the area in square metres that parted.
+@derive(Copy) pub struct Event { pub kind: Happening, pub at: math.Vec3, pub amount: f32, pub look: u32 }
+
+/// Convex outline of a chunk, in the space of its structure and relative to the chunk's centre.
+priv struct Hull { points: Vec<math.Vec3> = [], normals: Vec<math.Vec3> = [], far: Vec<f32> = [], edges: Vec<u32> = [] }
+/// A piece at run time. `rest` is its centre in the structure it came from; `body` moves it.
+pub struct Chunk {
+    pub rest: math.Vec3
+    pub body: u32
+    pub look: u32
+    pub volume: f32
+    pub mass: f32
+    /// 0 for a piece, else the radius of a ball.
+    pub ball: f32 = 0.0
+    held: bool = false
+    inertia: math.Mat3
+    hull: u32
+    reach: f32
+}
+/// What a bond can still take, in pascals.
+@derive(Copy) priv struct Joint { a: u32, b: u32, area: f32, at: math.Vec3, n: math.Vec3, strength: f32 }
+
+/// A rigid group of chunks. `pos` is its centre of mass, `rot` turns the structure's space into the world.
+@derive(Copy) pub struct Mover {
+    pub pos: math.Vec3
+    pub rot: math.Quat = math.Quat { x: 0.0, y: 0.0, z: 0.0, w: 1.0 }
+    pub vel: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    pub spin: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    /// 0 while it is held by the world.
+    pub inv_mass: f32 = 0.0
+    pub chunks: u32 = 0
+    pub asleep: bool = false
+    /// 1 whole, 0 gone.
+    pub fade: f32 = 1.0
+    pub alive: bool = true
+    /// Pose at the last tick, for smooth drawing.
+    pub old_pos: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    pub old_rot: math.Quat = math.Quat { x: 0.0, y: 0.0, z: 0.0, w: 1.0 }
+    centre: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    inv_inertia: math.Mat3 = math.Mat3.ZERO
+    inv_world: math.Mat3 = math.Mat3.ZERO
+    volume: f32 = 0.0
+    quiet: u32 = 0
+    leaving: bool = false
+    dirty: bool = false
+    slide: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    turn: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+}
+/// One point where two chunks touch. `n` points from a to b. `b` may be a collider or the ground.
+@derive(Copy) priv struct Contact {
+    a: u32, b: u32, key: u64, at: math.Vec3, n: math.Vec3, gap: f32, rub: f32
+    jn: f32 = 0.0, j1: f32 = 0.0, j2: f32 = 0.0
+}
+/// A hull placed in the world for this tick.
+@derive(Copy) priv struct Placed { at: math.Vec3, lo: math.Vec3, hi: math.Vec3, first_point: u32, points: u32, first_side: u32, sides: u32, hull: u32, ball: f32, body: u32, swift: f32 }
+/// Up to four contacts found for one pair.
+@derive(Copy) priv struct Found { a: u32 = 0, b: u32 = 0, n: u32 = 0, c: [Contact; 4] }
+
+/// Broken things and what breaks them. Add whatever `fracture` made; hits, blasts and lost support take it apart,
+/// and the parts fall, pile up, sleep and fade. Balls can be thrown in too.
+pub struct Rubble {
+    pub chunks: Vec<Chunk> = []
+    pub movers: Vec<Mover> = []
+    pub events: Vec<Event> = []
+    /// What colliders with a mass felt in the last tick.
+    pub pushes: Vec<Push> = []
+    pub ground: Vec<geo.Heights> = []
+    pub gravity: math.Vec3 = math.Vec3 { x: 0.0, y: -9.81, z: 0.0 }
+    pub friction: f32 = 0.65
+    /// Loose groups kept at most; the smallest sleeping ones fade first.
+    pub budget: u32 = 400
+    /// Speeds below this many metres per second never break anything.
+    pub gentle: f32 = 1.2
+    pub ticks: u64 = 0
+    /// Grows when chunks are added, so renderers know to send meshes again.
+    pub version: u32 = 1
+    joints: Vec<Joint> = []
+    /// Joints of chunk `c`: `tie[tie_from[c]..tie_from[c + 1]]`.
+    tie: Vec<u32> = []
+    tie_from: Vec<u32> = [0]
+    hulls: Vec<Hull> = []
+    /// Ready-to-draw vertices of all chunks, and which chunk each triangle belongs to.
+    verts: Vec<f32> = []
+    idx: Vec<u32> = []
+    idx_look: Vec<u32> = []
+    contacts: Vec<Contact> = []
+    found: Vec<Found> = []
+    old_keys: Vec<u64> = []
+    old_slot: Vec<u32> = []
+    old_j: Vec<math.Vec3> = []
+    placed: Vec<Placed> = []
+    pts: Vec<math.Vec3> = []
+    sides: Vec<math.Vec3> = []
+    side_d: Vec<f32> = []
+    order: Vec<u32> = []
+}
+pub fn Rubble.new() -> Rubble { Rubble {} }
+
+/// At most 24 corners and 18 sides that wrap a mesh. Exact for convex pieces with few sides.
+fn hull_of(m: geo.Mesh) -> Hull {
+    let h = Hull {}
+    let big: Vec<(f32, math.Vec3)> = []
+    for t in 0..m.triangle_count() {
+        let (a, b, c) = (m.at(m.idx[t * 3].to_u64()), m.at(m.idx[t * 3 + 1].to_u64()), m.at(m.idx[t * 3 + 2].to_u64()))
+        let n = b.sub(a).cross(c.sub(a))
+        let area = n.length()
+        if area < 0.0000001 { continue }
+        let u = n.scale(1.0 / area)
+        let same = false
+        for i in 0..big.len() { if big[i].1.dot(u) > 0.96 {
+            big[i] = (big[i].0 + area, big[i].1)
+            same = true
+            break
+        } }
+        if !same { big.push((area, u)) }
+    }
+    big.sort_by { x, y => if x.0 > y.0 { .Less } else if x.0 < y.0 { .Greater } else { .Equal } }
+    for i in 0..std.num.min(big.len(), 12) { h.normals.push(big[i].1) }
+    for n in [math.Vec3.X, math.Vec3.Y, math.Vec3.Z] { for s in [1.0f32, -1.0f32] {
+        let near = false
+        for k in h.normals { if k.dot(n.scale(s)) > 0.8 { near = true } }
+        if !near { h.normals.push(n.scale(s)) }
+    } }
+    let verts = [m.at(i) for i in 0..m.vertex_count()]
+    let id = weld(verts, 0.0005)
+    let all: Vec<math.Vec3> = []
+    for i in 0..id.len() { if id[i].to_u64() == all.len() { all.push(verts[i]) } }
+    for n in h.normals {
+        let d = std.f32.NEG_INFINITY
+        for p in all { d = d.max(p.dot(n)) }
+        h.far.push(d)
+    }
+    // Keep the corners that stick out most, looking along sides and diagonals.
+    let keep: Vec<bool> = Vec.filled(all.len(), all.len() <= 24)
+    if all.len() > 24 { for x in -1..=1i32 { for y in -1..=1i32 { for z in -1..=1i32 {
+        let d = math.Vec3.new(x.to_f32() + 0.03, y.to_f32() + 0.05, z.to_f32() + 0.07)
+        let best: u64 = 0
+        for i in 0..all.len() { if all[i].dot(d) > all[best].dot(d) { best = i } }
+        keep[best] = true
+    } } } }
+    h.points = [all[i] for i in 0..all.len() if keep[i]]
+    // Corners that lie on two common sides span an edge.
+    for i in 0..h.points.len() { for j in i + 1..h.points.len() {
+        let common: u32 = 0
+        for k in 0..h.normals.len() { if h.points[i].dot(h.normals[k]) > h.far[k] - 0.002 && h.points[j].dot(h.normals[k]) > h.far[k] - 0.002 { common += 1 } }
+        if common >= 2 {
+            h.edges.push(i.to_u32())
+            h.edges.push(j.to_u32())
+        }
+    } }
+    h
+}
+
+/// Puts a broken thing into the world. Pieces for which `held` is true (it gets the piece's box in the mesh's own
+/// space) are fixed for good; whatever hangs together with them stands until its bonds give.
+pub fn Rubble.add(mut r: Rubble, b: Broken, pos: math.Vec3, rot: math.Quat, held: |math.Aabb| -> bool from {}) {
+    let first = r.chunks.len().to_u32()
+    let mover = r.movers.len().to_u32()
+    r.movers.push(Mover { pos, rot, old_pos: pos, old_rot: rot, dirty: true })
+    for p in b.pieces {
+        let m = p.mesh.bounds()
+        let look = b.recipe.skin
+        let c = r.chunks.len().to_u32()
+        r.hulls.push(hull_of(p.mesh))
+        let far: f32 = 0.0
+        for q in r.hulls[r.hulls.len() - 1].points { far = far.max(q.length()) }
+        r.chunks.push(Chunk { rest: p.at, body: mover, look, volume: p.volume, mass: p.mass, inertia: p.inertia, hull: (r.hulls.len() - 1).to_u32(), reach: far, held: held(math.Aabb { min: m.min.add(p.at), max: m.max.add(p.at) }) })
+        r.skin(p.mesh, c, look)
+        let from = r.verts.len() - p.mesh.vertex_count() * FLOATS
+        for t in 0..p.fresh.len() { if p.fresh[t] { for k in 0..3u64 { r.verts[from + (t * 3 + k) * FLOATS + 8] = b.recipe.inside.to_f32() } } }
+    }
+    let ties: Vec<Vec<u32>> = [[] for _p in b.pieces]
+    for k in b.bonds {
+        for c in [k.a, k.b] { ties[c.to_u64()].push(r.joints.len().to_u32()) }
+        r.joints.push(Joint { a: first + k.a, b: first + k.b, area: k.area, at: k.at, n: k.n, strength: b.recipe.strength })
+    }
+    for t in ties {
+        for k in t { r.tie.push(k) }
+        r.tie_from.push(r.tie.len().to_u32())
+    }
+    r.version += 1
+    r.regroup(mover)
+}
+fn Rubble.skin(mut r: Rubble, m: geo.Mesh, chunk: u32, look: u32) {
+    let base = (r.verts.len() / FLOATS).to_u32()
+    for f in mesh_floats(m, look.to_f32(), chunk.to_f32()) { r.verts.push(f) }
+    for i in m.idx { r.idx.push(base + i) }
+    for _t in 0..m.triangle_count() { r.idx_look.push(look) }
+}
+/// Throws in a ball and returns its index in `movers`.
+pub fn Rubble.ball(mut r: Rubble, pos: math.Vec3, vel: math.Vec3, radius: f32, mass: f32, look: u32) -> u32 {
+    let i = mass * radius * radius * 0.4
+    let m = r.movers.len().to_u32()
+    let c = r.chunks.len().to_u32()
+    r.hulls.push(Hull {})
+    r.chunks.push(Chunk { rest: math.Vec3.ZERO, body: m, look, volume: 4.18879 * radius * radius * radius, mass, ball: radius, inertia: math.Mat3.from_diagonal(math.Vec3.splat(i)), hull: (r.hulls.len() - 1).to_u32(), reach: radius })
+    r.tie_from.push(r.tie.len().to_u32())
+    r.movers.push(Mover { pos, vel, old_pos: pos })
+    r.weigh(m)
+    r.movers[m.to_u64()].vel = vel
+    r.skin(geo.sphere(radius, 40), c, look)
+    r.version += 1
+    m
+}
+
+fn turned(m: math.Mat3, r: math.Quat) -> math.Mat3 {
+    let q = r.to_mat3()
+    q.mul(m).mul(q.transpose())
+}
+/// Mass, centre and inertia of a mover from its chunks. Keeps the motion of its matter.
+fn Rubble.weigh(mut r: Rubble, m: u32) {
+    let k = m.to_u64()
+    let (mass, volume, count, held): (f32, f32, u32, bool) = (0.0, 0.0, 0, false)
+    let c = math.Vec3.ZERO
+    for q in r.chunks { if q.body == m {
+        mass += q.mass
+        volume += q.volume
+        count += 1
+        if q.held { held = true }
+        c = c.add(q.rest.scale(q.mass))
+    } }
+    let b = r.movers[k]
+    b.chunks = count
+    b.volume = volume
+    if count == 0 {
+        b.alive = false
+        r.movers[k] = b
+        return
+    }
+    c = c.scale(1.0 / mass)
+    let moved = b.rot.mul_vec3(c.sub(b.centre))
+    b.old_pos = b.old_pos.add(b.old_rot.mul_vec3(c.sub(b.centre)))
+    b.pos = b.pos.add(moved)
+    b.vel = b.vel.add(b.spin.cross(moved))
+    b.centre = c
+    if held {
+        b.inv_mass = 0.0
+        b.inv_inertia = math.Mat3.ZERO
+        b.vel = math.Vec3.ZERO
+        b.spin = math.Vec3.ZERO
+    } else {
+        let sum: Vec<math.Vec3> = [math.Vec3.ZERO, math.Vec3.ZERO, math.Vec3.ZERO]
+        for q in r.chunks { if q.body == m {
+            let d = q.rest.sub(c)
+            let l = d.length_sq()
+            sum[0] = sum[0].add(q.inertia.x_axis).add(math.Vec3.new(l, 0.0, 0.0).sub(d.scale(d.x)).scale(q.mass))
+            sum[1] = sum[1].add(q.inertia.y_axis).add(math.Vec3.new(0.0, l, 0.0).sub(d.scale(d.y)).scale(q.mass))
+            sum[2] = sum[2].add(q.inertia.z_axis).add(math.Vec3.new(0.0, 0.0, l).sub(d.scale(d.z)).scale(q.mass))
+        } }
+        b.inv_mass = 1.0 / mass
+        // Inertias are tiny in SI units; invert them scaled to one.
+        let s = 3.0 / (sum[0].x + sum[1].y + sum[2].z)
+        let inv = math.Mat3.from_cols(sum[0].scale(s), sum[1].scale(s), sum[2].scale(s)).try_inverse() ?? math.Mat3.IDENTITY
+        b.inv_inertia = math.Mat3.from_cols(inv.x_axis.scale(s), inv.y_axis.scale(s), inv.z_axis.scale(s))
+    }
+    b.inv_world = turned(b.inv_inertia, b.rot)
+    b.asleep = false
+    b.quiet = 0
+    r.movers[k] = b
+}
+/// Splits a mover into the parts that still hang together.
+fn Rubble.regroup(mut r: Rubble, m: u32) {
+    let n = r.chunks.len()
+    let group: Vec<u32> = [i.to_u32() for i in 0..n]
+    for j in r.joints { if j.strength > 0.0 && r.chunks[j.a.to_u64()].body == m {
+        let (x, y) = (root(group, j.a), root(group, j.b))
+        if x < y { group[y.to_u64()] = x } else { group[x.to_u64()] = y }
+    } }
+    let to: Vec<u32> = Vec.filled(n, NONE)
+    let first = true
+    let parts: Vec<u32> = [m]
+    let was = r.movers[m.to_u64()]
+    for i in 0..n {
+        if r.chunks[i].body != m { continue }
+        let g = root(group, i.to_u32()).to_u64()
+        if to[g] == NONE {
+            if first { to[g] = m } else {
+                to[g] = r.movers.len().to_u32()
+                r.movers.push(was)
+                parts.push(to[g])
+            }
+            first = false
+        }
+        to[i] = to[g]
+    }
+    for i in 0..n { if r.chunks[i].body == m && to[i] != NONE { r.chunks[i].body = to[i] } }
+    for p in parts { r.weigh(p) }
+}
+
+/// Where a chunk is now: rotation and centre.
+pub fn Rubble.pose_of(r: Rubble, chunk: u32) -> (math.Vec3, math.Quat) {
+    let c = r.chunks[chunk.to_u64()].rest
+    let b = r.movers[r.chunks[chunk.to_u64()].body.to_u64()]
+    (b.pos.add(b.rot.mul_vec3(c.sub(b.centre))), b.rot)
+}
+fn Mover.speed_at(b: Mover, p: math.Vec3) -> math.Vec3 { b.vel.add(b.spin.cross(p.sub(b.pos))) }
+
+/// An explosion: parts bonds and throws loose pieces. `power` is newton seconds per square metre at the centre;
+/// 2000 breaks brick, 20000 concrete.
+pub fn Rubble.blast(mut r: Rubble, at: math.Vec3, radius: f32, power: f32) {
+    let hit: Vec<u32> = []
+    for i in 0..r.chunks.len() {
+        if !r.movers[r.chunks[i].body.to_u64()].alive { continue }
+        let d = r.pose_of(i.to_u32()).0.distance(at)
+        if d < radius {
+            let side = r.chunks[i].reach
+            r.damage(i.to_u32(), power * (1.0 - d / radius) * side * side)
+            hit.push(i.to_u32())
+        }
+    }
+    r.split_all()
+    for i in hit {
+        let b = r.chunks[i.to_u64()].body
+        if r.movers[b.to_u64()].inv_mass == 0.0 { continue }
+        let p = r.pose_of(i).0
+        let d = p.sub(at)
+        let l = d.length().max(0.05)
+        let side = r.chunks[i.to_u64()].reach
+        r.kick(b, p, d.scale(power * (1.0 - l / radius).max(0.0) * side * side / l))
+    }
+}
+/// An impulse in newton seconds at a point of a mover.
+pub fn Rubble.kick(mut r: Rubble, mover: u32, at: math.Vec3, impulse: math.Vec3) {
+    let b = r.movers[mover.to_u64()]
+    b.vel = b.vel.add(impulse.scale(b.inv_mass))
+    b.spin = b.spin.add(b.inv_world.mul_vec3(at.sub(b.pos).cross(impulse)))
+    b.asleep = false
+    b.quiet = 0
+    r.movers[mover.to_u64()] = b
+}
+
+/// How long a blow lasts, in seconds: turns strength into the impulse a bond survives.
+const BLOW: f32 = 0.0015
+/// An impulse arrives at a chunk: bonds that cannot carry it part, and the rest of it goes on to the neighbours.
+fn Rubble.damage(mut r: Rubble, chunk: u32, impulse: f32) {
+    let front: Vec<(u32, f32)> = [(chunk, impulse)]
+    let at: u64 = 0
+    let seen: Vec<u32> = [chunk]
+    while at < front.len() && at < 256 {
+        let (c, j) = front[at]
+        at += 1
+        let hold: f32 = 0.0
+        let mine: Vec<u64> = []
+        for e in r.tie_from[c.to_u64()]..r.tie_from[c.to_u64() + 1] {
+            let k = r.tie[e.to_u64()].to_u64()
+            if r.joints[k].strength <= 0.0 { continue }
+            hold += r.joints[k].area * r.joints[k].strength * BLOW
+            mine.push(k)
+        }
+        if mine.len() == 0 { continue }
+        r.movers[r.chunks[c.to_u64()].body.to_u64()].dirty = true
+        if j < hold {
+            // It holds, but not as well as before.
+            if j > hold * 0.3 { for k in mine { r.joints[k].strength *= 1.0 - 0.5 * j / hold } }
+            continue
+        }
+        let part: f32 = 0.0
+        for k in mine {
+            part += r.joints[k].area
+            r.joints[k].strength = 0.0
+            let o = if r.joints[k].a == c { r.joints[k].b } else { r.joints[k].a }
+            if !seen.contains(o) {
+                seen.push(o)
+                front.push((o, (j - hold) * 0.55 / mine.len().to_f32()))
+            }
+        }
+        r.events.push(Event { kind: .Snap, at: r.pose_of(c).0, amount: part, look: r.chunks[c.to_u64()].look })
+    }
+}
+fn Rubble.split_all(mut r: Rubble) {
+    for m in 0..r.movers.len() { if r.movers[m].dirty && r.movers[m].alive {
+        r.regroup(m.to_u32())
+        // Held groups stay marked until their load has been checked.
+        if r.movers[m].inv_mass > 0.0 { r.movers[m].dirty = false }
+    } }
+}
+
+/// Whether what is left still carries itself. Going outwards from the held chunks, every group beyond a ring of bonds
+/// hangs on that ring like a beam on its section: weight and leverage give each bond its pull, push and shear.
+fn Rubble.support(mut r: Rubble, m: u32) {
+    let n = r.chunks.len()
+    let depth: Vec<u32> = Vec.filled(n, NONE)
+    let queue: Vec<u32> = []
+    for i in 0..n { if r.chunks[i].body == m && r.chunks[i].held {
+        depth[i] = 0
+        queue.push(i.to_u32())
+    } }
+    let at: u64 = 0
+    while at < queue.len() {
+        let c = queue[at].to_u64()
+        at += 1
+        for e in r.tie_from[c]..r.tie_from[c + 1] {
+            let j = r.joints[r.tie[e.to_u64()].to_u64()]
+            let o = if j.a.to_u64() == c { j.b } else { j.a }
+            if j.strength > 0.0 && depth[o.to_u64()] == NONE {
+                depth[o.to_u64()] = depth[c] + 1
+                queue.push(o)
+            }
+        }
+    }
+    let down = r.movers[m.to_u64()].rot.conjugate().mul_vec3(r.gravity)
+    let group: Vec<u32> = [i.to_u32() for i in 0..n]
+    let mass: Vec<f32> = [c.mass for c in r.chunks]
+    let sum: Vec<math.Vec3> = [c.rest.scale(c.mass) for c in r.chunks]
+    let section: Vec<Vec<u32>> = []
+    let slot: Vec<u32> = Vec.filled(n, NONE)
+    let broke = false
+    // From the outermost ring inwards, merging each ring with everything beyond it.
+    let end = queue.len()
+    while end > 0 {
+        let d = depth[queue[end - 1].to_u64()]
+        if d == 0 { break }
+        let begin = end
+        while begin > 0 && depth[queue[begin - 1].to_u64()] == d { begin -= 1 }
+        for q in begin..end {
+            let c = queue[q].to_u64()
+            for e in r.tie_from[c]..r.tie_from[c + 1] {
+                let j = r.joints[r.tie[e.to_u64()].to_u64()]
+                if j.strength <= 0.0 { continue }
+                let o = if j.a.to_u64() == c { j.b } else { j.a }
+                if depth[o.to_u64()] < d { continue }
+                let (x, y) = (root(group, c.to_u32()), root(group, o))
+                if x == y { continue }
+                let (lo, hi) = (std.num.min(x, y).to_u64(), std.num.max(x, y).to_u64())
+                group[hi] = lo.to_u32()
+                mass[lo] += mass[hi]
+                sum[lo] = sum[lo].add(sum[hi])
+            }
+        }
+        section.clear()
+        let owners: Vec<u32> = []
+        for q in begin..end {
+            let c = queue[q].to_u64()
+            let g = root(group, c.to_u32())
+            for e in r.tie_from[c]..r.tie_from[c + 1] {
+                let k = r.tie[e.to_u64()]
+                let j = r.joints[k.to_u64()]
+                let o = if j.a.to_u64() == c { j.b } else { j.a }
+                if j.strength <= 0.0 || depth[o.to_u64()] >= d { continue }
+                if slot[g.to_u64()] == NONE {
+                    slot[g.to_u64()] = section.len().to_u32()
+                    section.push([])
+                    owners.push(g)
+                }
+                section[slot[g.to_u64()].to_u64()].push(k)
+            }
+        }
+        for s in 0..section.len() {
+            let g = owners[s].to_u64()
+            slot[g] = NONE
+            if r.carry(section[s], down.scale(mass[g]), sum[g].scale(1.0 / mass[g]), depth, d) { broke = true }
+        }
+        end = begin
+    }
+    r.movers[m.to_u64()].dirty = broke
+}
+/// Loads one section of bonds with a weight at `centre`; true if any part.
+fn Rubble.carry(mut r: Rubble, section: [u32], load: math.Vec3, centre: math.Vec3, depth: [u32], d: u32) -> bool {
+    let area: f32 = 0.0
+    let mid = math.Vec3.ZERO
+    for k in section {
+        let j = r.joints[k.to_u64()]
+        area += j.area
+        mid = mid.add(j.at.scale(j.area))
+    }
+    mid = mid.scale(1.0 / area)
+    let (cx, cy, cz) = (math.Vec3.ZERO, math.Vec3.ZERO, math.Vec3.ZERO)
+    for k in section {
+        let j = r.joints[k.to_u64()]
+        let p = j.at.sub(mid)
+        // A bond resists turning by its own size as well.
+        let l = p.length_sq() + j.area * 0.1
+        cx = cx.add(math.Vec3.new(l, 0.0, 0.0).sub(p.scale(p.x)).scale(j.area))
+        cy = cy.add(math.Vec3.new(0.0, l, 0.0).sub(p.scale(p.y)).scale(j.area))
+        cz = cz.add(math.Vec3.new(0.0, 0.0, l).sub(p.scale(p.z)).scale(j.area))
+    }
+    let s = 3.0 / (cx.x + cy.y + cz.z)
+    let inv = math.Mat3.from_cols(cx.scale(s), cy.scale(s), cz.scale(s)).try_inverse() ?? math.Mat3.ZERO
+    let bend = inv.mul_vec3(centre.sub(mid).cross(load)).scale(s)
+    let broke = false
+    for k in section {
+        let j = r.joints[k.to_u64()]
+        let p = j.at.sub(mid)
+        let q = load.scale(1.0 / area).add(bend.cross(p))
+        // Outwards from the held side; what the far side pulls with counts as tension.
+        let out = if depth[j.a.to_u64()] >= d { j.n.neg() } else { j.n }
+        let pull = q.dot(out)
+        let shear = q.sub(out.scale(pull)).length()
+        // Turning about its own middle loads a bond's rim.
+        let rim = bend.length() * (j.area * 0.1).sqrt()
+        let stress = (if pull > 0.0 { pull } else { -pull * 0.1 }) + shear * 0.6 + rim
+        if stress > j.strength {
+            r.joints[k.to_u64()].strength = 0.0
+            r.events.push(Event { kind: .Snap, at: r.pose_of(j.a).0, amount: j.area, look: r.chunks[j.a.to_u64()].look })
+            broke = true
+        }
+    }
+    broke
+}
