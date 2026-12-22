@@ -90,6 +90,7 @@ struct Stored { name: str, l: Vec<f32> = [], r: Vec<f32> = [], frames: u64 = 0, 
     pub attack: f32 = 0.06
     pub release: f32 = 0.5
 }
+@derive(Copy)
 struct Send { to: u64, gain: f32, now: f32 }
 struct Node {
     name: str
@@ -143,6 +144,9 @@ pub struct Mixer {
     spare_used: u64 = 0
     mixed: u32 = 0
     opened: bool = false
+    /// Samples kept ahead of the loudspeakers, more after a frame that came too late.
+    ahead: u32 = 2880
+    flowing: bool = false
 }
 
 fn node(name: str, parent: u64) -> Node { Node { name: name.clone(), parent, l: Vec.filled(BLOCK, 0.0f32), r: Vec.filled(BLOCK, 0.0f32) } }
@@ -207,9 +211,10 @@ pub fn Mixer.send(mut m: Mixer, from: Bus, to: Bus, gain: f32) -> bool {
         m.nodes[i].sends[k].gain = gain
         return true
     } }
+    let count = m.nodes[i].sends.len()
     m.nodes[i].sends.push(Send { to: to.id.to_u64(), gain, now: 0.0 })
     if m.reorder() { return true }
-    let _ = try m.nodes[i].sends.pop()
+    m.nodes[i].sends.truncate(count)
     let _ = m.reorder()
     false
 }
@@ -816,7 +821,7 @@ pub fn Mixer.render(mut m: Mixer, mut out: [f32]) {
         m.nodes[0].fx.push(Fx.new(.Limiter {}))
         m.spare_used = BLOCK * 2
     }
-    for i in 0..out.len() {
+    for y in mut out {
         if m.spare_used == BLOCK * 2 {
             m.block()
             for k in 0..BLOCK {
@@ -825,7 +830,7 @@ pub fn Mixer.render(mut m: Mixer, mut out: [f32]) {
             }
             m.spare_used = 0
         }
-        out[i] = m.spare[m.spare_used]
+        y = m.spare[m.spare_used]
         m.spare_used += 1
     }
 }
@@ -837,7 +842,8 @@ pub fn Mixer.record(mut m: Mixer, name: str, seconds: f32) -> Clip {
     c.origin = Origin { kind: "code", source: "Mixer.record" }
     c
 }
-/// Call once a frame with its length in seconds: keeps about 60 ms of sound ahead of the loudspeakers. In a browser sound
+/// Call once a frame with its length in seconds: keeps 60 ms of sound ahead of the loudspeakers, up to
+/// 160 ms on a machine that stutters. In a browser sound
 /// starts at the first click or key; until then time passes silently, so nothing piles up.
 pub fn Mixer.pump(mut m: Mixer, dt: f32) needs { rhi.Plat } {
     if !m.opened {
@@ -846,7 +852,9 @@ pub fn Mixer.pump(mut m: Mixer, dt: f32) needs { rhi.Plat } {
     }
     let queued = rhi.Plat.audio_queued()
     let unheard = queued > 40000 || rhi.Plat.headless() != 0
-    let want = if unheard { (dt.clamp(0.0, 0.1) * SR).round().to_u64() } else if queued < 2880 { (2880 - queued).to_u64() } else { 0 }
+    if m.flowing && queued == 0 { m.ahead = std.num.min(m.ahead + 1200, 7680u32) }
+    m.flowing = !unheard
+    let want = if unheard { (dt.clamp(0.0, 0.1) * SR).round().to_u64() } else { m.ahead.to_u64() - std.num.min(queued.to_u64(), m.ahead.to_u64()) }
     if want == 0 { return }
     let v: Vec<f32> = Vec.filled(want * 2, 0.0f32)
     m.render(mut v)
