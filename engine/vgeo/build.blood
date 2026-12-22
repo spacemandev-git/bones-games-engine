@@ -1,0 +1,551 @@
+namespace vgeo
+
+/// Triangles and vertices per cluster, at most.
+const CLUSTER: u64 = 128
+/// Clusters simplified together: this many are wanted, and at most `GROUP_MAX`.
+const GROUP: u64 = 16
+const GROUP_MAX: u64 = 24
+/// Triangles at which simplifying stops.
+const LEAST: u64 = 24
+/// Children of a hierarchy node, at most.
+const FAN: u64 = 16
+/// Decoded words in a page. The largest group always fits.
+pub const PAGE_WORDS: u64 = 32768
+const ROOT_ERROR: f32 = 1.0e30
+
+/// Everything the builder shares between levels. Positions are whole numbers of grid steps.
+priv struct Work { pos: Vec<f32>, wpos: Vec<u32>, attr: Vec<f32>, mat: Vec<u32>, tri: Vec<u32>, cl: Vec<Cl>, groups: Vec<Grp> }
+/// A cluster: a run of triangles. `child` is the group it was simplified from, `group` the one it is simplified in.
+@derive(Copy) priv struct Cl { first: u32, count: u32, child: u32, group: u32, level: u32, ball: math.Vec4 }
+priv struct Grp { members: Vec<u32>, lod: math.Vec4, ball: math.Vec4, err: f32, level: u32 }
+
+/// The smallest ball around balls (x, y, z, radius), nearly.
+fn enclose(b: [math.Vec4]) -> math.Vec4 {
+    let lo = math.Vec3.splat(HUGE)
+    let hi = math.Vec3.splat(-HUGE)
+    for x in b {
+        lo = lo.min(math.Vec3.new(x.x - x.w, x.y - x.w, x.z - x.w))
+        hi = hi.max(math.Vec3.new(x.x + x.w, x.y + x.w, x.z + x.w))
+    }
+    let c = lo.lerp(hi, 0.5)
+    // Walk towards the furthest ball with shrinking steps (Badoiu and Clarkson).
+    let best = c
+    let least = HUGE
+    for i in 0..16u32 {
+        let far: f32 = 0.0
+        let to = c
+        for x in b {
+            let p = math.Vec3.new(x.x, x.y, x.z)
+            let d = c.distance(p) + x.w
+            if d > far {
+                far = d
+                to = p
+            }
+        }
+        if far < least {
+            least = far
+            best = c
+        }
+        c = c.lerp(to, 1.0 / (i.to_f32() + 2.0))
+    }
+    best.extend(least * 1.0001 + 0.001)
+}
+
+/// Position on a Hilbert curve through a 1024³ grid (Skilling 2004): neighbours on the curve are neighbours in space.
+fn hilbert(x: u32, y: u32, z: u32) -> u32 {
+    let v = [x, y, z]
+    let q: u32 = 512
+    while q > 1 {
+        let p = q - 1
+        for i in 0..3u64 {
+            if v[i] & q != 0 { v[0] ^= p } else {
+                let t = (v[0] ^ v[i]) & p
+                v[0] ^= t
+                v[i] ^= t
+            }
+        }
+        q >>= 1
+    }
+    v[1] ^= v[0]
+    v[2] ^= v[1]
+    let t: u32 = 0
+    q = 512
+    while q > 1 {
+        if v[2] & q != 0 { t ^= q - 1 }
+        q >>= 1
+    }
+    let h: u32 = 0
+    for b in 0..10u32 { for i in 0..3u64 { h = h << 1 | ((v[i] ^ t) >> (9 - b) & 1) } }
+    h
+}
+fn curve(p: math.Vec3) -> u32 { hilbert((p.x / 64.0).to_u32() & 1023, (p.y / 64.0).to_u32() & 1023, (p.z / 64.0).to_u32() & 1023) }
+
+/// Bits that sort like the number, for finite floats.
+@overflow(wrap) fn sortable(x: f32) -> u64 { let b = (x + 0.0).to_bits(); (if b >> 31 != 0 { b ^ 0xffffffffu32 } else { b | 0x80000000u32 }).to_u64() }
+
+/// Triangles cut into clusters: `tri` in cluster order, `count` triangles in each.
+priv struct Parts { tri: Vec<u32> = [], count: Vec<u32> = [] }
+/// Halves runs of triangles across their longest side until each fits a cluster of one material.
+fn partition(tri: [u32], wpos: [u32], pos: [f32], mat: [u32]) -> Parts {
+    let n = tri.len() / 3
+    let mid: Vec<math.Vec3> = Vec.filled(n, math.Vec3.ZERO)
+    let key: Vec<u64> = Vec.filled(n, 0u64)
+    for t in 0..n {
+        let s = math.Vec3.ZERO
+        for k in 0..3u64 {
+            let p = wpos[tri[t * 3 + k].to_u64()].to_u64() * 3
+            s = s.add(math.Vec3.new(pos[p], pos[p + 1], pos[p + 2]))
+        }
+        mid[t] = s
+        key[t] = mat[tri[t * 3].to_u64()].to_u64() << 32 | t
+    }
+    key.sort_unstable()
+    let order: Vec<u32> = [(k & 0xffffffffu64).to_u32() for k in key]
+    // Work through the runs from the front, so clusters that touch stay near each other in the list.
+    let todo: Vec<(u64, u64)> = []
+    let end = n
+    while end > 0 {
+        let m = mat[tri[order[end - 1].to_u64() * 3].to_u64()]
+        let from = end - 1
+        while from > 0 && mat[tri[order[from - 1].to_u64() * 3].to_u64()] == m { from -= 1 }
+        todo.push((from, end))
+        end = from
+    }
+    let o = Parts { tri: Vec.with_capacity(n * 3) }
+    let seen: Vec<u32> = []
+    while todo.len() > 0 {
+        let (a, b) = todo[todo.len() - 1]
+        todo.truncate(todo.len() - 1)
+        let size = b - a
+        let parts = (size + CLUSTER - 1) / CLUSTER
+        if parts == 1 {
+            seen.clear()
+            for i in a..b { for k in 0..3u64 { seen.push(tri[order[i].to_u64() * 3 + k]) } }
+            seen.sort_unstable()
+            let verts: u64 = 0
+            for i in 0..seen.len() { if i == 0 || seen[i] != seen[i - 1] { verts += 1 } }
+            if verts <= CLUSTER {
+                for i in a..b { for k in 0..3u64 { o.tri.push(tri[order[i].to_u64() * 3 + k]) } }
+                o.count.push(size.to_u32())
+                continue
+            }
+            parts = 2
+        }
+        let lo = math.Vec3.splat(HUGE)
+        let hi = math.Vec3.splat(-HUGE)
+        for i in a..b {
+            lo = lo.min(mid[order[i].to_u64()])
+            hi = hi.max(mid[order[i].to_u64()])
+        }
+        let e = hi.sub(lo)
+        let axis: u32 = if e.x >= e.y && e.x >= e.z { 0 } else if e.y >= e.z { 1 } else { 2 }
+        for i in a..b {
+            let c = mid[order[i].to_u64()]
+            key[i] = sortable(if axis == 0 { c.x } else if axis == 1 { c.y } else { c.z }) << 32 | order[i].to_u64()
+        }
+        std.slice.sort_u64(mut key[a..b])
+        for i in a..b { order[i] = (key[i] & 0xffffffffu64).to_u32() }
+        let cut = a + size * (parts / 2) / parts
+        todo.push((cut, b))
+        todo.push((a, cut))
+    }
+    o
+}
+
+/// One piece of parallel work: triangles in, clusters (and for groups, simplified geometry) out.
+priv struct Job { tri: Vec<u32> = [], parts: Parts = Parts {}, soup: Soup = Soup {}, err: f32 = 0.0, balls: Vec<math.Vec4> = [], edges: Vec<u64> = [] }
+
+/// Loads group triangles into a local soup, halves them and cuts the result into clusters.
+fn Job.halve(mut j: Job, w: Work, owner: [u32]) {
+    let (id, wedge) = weld(j.tri.len(), 1, j.tri)
+    let wide: Vec<u32> = [w.wpos[j.tri[i.to_u64()].to_u64()] for i in wedge]
+    let (wpos, place) = weld(wide.len(), 1, wide)
+    let s = Soup { tri: id.clone(), wpos: wpos.clone(), pos: Vec.with_capacity(place.len() * 3), attr: Vec.with_capacity(wedge.len() * ATTRS) }
+    for i in place {
+        let p = wide[i.to_u64()].to_u64()
+        for k in 0..3u64 { s.pos.push(w.pos[p * 3 + k]) }
+        s.locked.push(owner[p] == NONE - 1)
+    }
+    for i in wedge {
+        let g = j.tri[i.to_u64()]
+        s.src.push(g)
+        for k in 0..ATTRS { s.attr.push(w.attr[g.to_u64() * ATTRS + k]) }
+    }
+    let (r, e) = reduce(move s, j.tri.len() / 6, HUGE, true)
+    j.err = e
+    let mat: Vec<u32> = [w.mat[g.to_u64()] for g in r.src]
+    j.parts = partition(r.tri, r.wpos, r.pos, mat)
+    j.soup = r
+}
+fn ball_of(tri: [u32], wpos: [u32], pos: [f32]) -> math.Vec4 {
+    let b: Vec<math.Vec4> = Vec.with_capacity(tri.len())
+    for i in tri {
+        let p = wpos[i.to_u64()].to_u64() * 3
+        b.push(math.Vec4.new(pos[p], pos[p + 1], pos[p + 2], 0.0))
+    }
+    enclose(b)
+}
+/// Edges used once: the rim of a cluster.
+fn rim(tri: [u32], wpos: [u32]) -> Vec<u64> {
+    let e: Vec<u64> = Vec.with_capacity(tri.len())
+    for i in 0..tri.len() {
+        let (a, b) = (wpos[tri[i].to_u64()].to_u64(), wpos[tri[i / 3 * 3 + (i + 1) % 3].to_u64()].to_u64())
+        e.push(if a < b { a << 32 | b } else { b << 32 | a })
+    }
+    e.sort_unstable()
+    [e[i] for i in 0..e.len() if (i == 0 || e[i - 1] != e[i]) && (i + 1 == e.len() || e[i + 1] != e[i])]
+}
+
+/// Neighbours of each cluster, one entry per shared edge: `to[at[c]..at[c + 1]]`.
+priv struct Links { at: Vec<u32>, to: Vec<u32> }
+fn link(rims: Vec<Job>) -> Links {
+    let total: u64 = 0
+    for r in rims { total += r.edges.len() }
+    let size: u64 = 16
+    while size < total * 2 { size *= 2 }
+    let key: Vec<u64> = Vec.filled(size, std.u64.MAX)
+    let val: Vec<u32> = Vec.filled(size, 0u32)
+    let pairs: Vec<(u32, u32)> = []
+    for c in 0..rims.len() {
+        for e in rims[c].edges {
+            let i = mix(0, e) & (size - 1)
+            while key[i] != std.u64.MAX && key[i] != e { i = (i + 1) & (size - 1) }
+            if key[i] == e { pairs.push((val[i], c.to_u32())) } else {
+                key[i] = e
+                val[i] = c.to_u32()
+            }
+        }
+    }
+    let at: Vec<u32> = Vec.filled(rims.len() + 1, 0u32)
+    for p in pairs {
+        at[p.0.to_u64() + 1] += 1
+        at[p.1.to_u64() + 1] += 1
+    }
+    for i in 0..rims.len() { at[i + 1] += at[i] }
+    let fill = at.clone()
+    let to: Vec<u32> = Vec.filled(pairs.len() * 2, 0u32)
+    for p in pairs { for (a, b) in [(p.0, p.1), (p.1, p.0)] {
+        to[fill[a.to_u64()].to_u64()] = b
+        fill[a.to_u64()] += 1
+    } }
+    Links { at, to }
+}
+/// Puts clusters that share the most edges together. Old locked borders are the densest, so they end up inside.
+fn gather(rims: Vec<Job>) -> Vec<Vec<u32>> {
+    let l = link(rims)
+    let n = rims.len()
+    let of: Vec<u32> = Vec.filled(n, NONE)
+    let gain: Vec<u32> = Vec.filled(n, 0u32)
+    let out: Vec<Vec<u32>> = []
+    for seed in 0..n {
+        if of[seed] != NONE { continue }
+        let g = out.len().to_u32()
+        let members: Vec<u32> = [seed.to_u32()]
+        let near: Vec<u32> = []
+        of[seed] = g
+        let last = seed
+        while members.len() < GROUP {
+            for i in l.at[last]..l.at[last + 1] {
+                let c = l.to[i.to_u64()]
+                if of[c.to_u64()] != NONE { continue }
+                if gain[c.to_u64()] == 0 { near.push(c) }
+                gain[c.to_u64()] += 1
+            }
+            let best = NONE
+            let top: f32 = 0.0
+            for c in near {
+                if of[c.to_u64()] != NONE { continue }
+                let s = gain[c.to_u64()].to_f32() / rims[c.to_u64()].edges.len().to_f32()
+                if s > top || (s == top && c < best) {
+                    top = s
+                    best = c
+                }
+            }
+            if best == NONE { break }
+            of[best.to_u64()] = g
+            members.push(best)
+            last = best.to_u64()
+        }
+        for c in near { gain[c.to_u64()] = 0 }
+        out.push(members)
+    }
+    // Leftovers join the neighbour they touch most; islands join each other.
+    let island = NONE
+    for g in 0..out.len() {
+        if out[g].len() >= GROUP / 2 { continue }
+        let votes: Vec<(u32, u32)> = []
+        for c in out[g] { for i in l.at[c.to_u64()]..l.at[c.to_u64() + 1] {
+            let h = of[l.to[i.to_u64()].to_u64()]
+            if h == g.to_u32() { continue }
+            let known = false
+            for v in mut votes { if v.0 == h {
+                v.1 += 1
+                known = true
+            } }
+            if !known { votes.push((h, 1u32)) }
+        } }
+        let best = NONE
+        let top: u32 = 0
+        for v in votes { if v.1 > top && out[v.0.to_u64()].len() + out[g].len() <= GROUP_MAX {
+            top = v.1
+            best = v.0
+        } }
+        if votes.len() == 0 {
+            if island != NONE && out[island.to_u64()].len() + out[g].len() <= GROUP { best = island } else { island = g.to_u32() }
+        }
+        if best == NONE { continue }
+        let moved = std.mem.take(mut out[g])
+        for c in moved {
+            of[c.to_u64()] = best
+            out[best.to_u64()].push(c)
+        }
+    }
+    out.retain { m => m.len() > 0 }
+    out
+}
+
+/// The model's triangles welded onto the grid.
+fn load(m: geo.Model, origin: math.Vec3, step: f32) -> Work {
+    let tris: u64 = 0
+    let verts: u64 = 0
+    let places = placed(m)
+    for p in places {
+        tris += m.meshes[p.0].triangle_count()
+        verts += m.meshes[p.0].vertex_count()
+    }
+    let grid: Vec<u32> = Vec.filled(verts * 3, 0u32)
+    let attr: Vec<f32> = Vec.filled(verts * ATTRS, 0.0f32)
+    let keys: Vec<u32> = Vec.filled(verts * 4, 0u32)
+    let tri: Vec<u32> = Vec.with_capacity(tris * 3)
+    let base: u64 = 0
+    for p in places {
+        let g = m.meshes[p.0]
+        let t = p.1
+        let (x, y, z) = (t.x_axis.truncate(), t.y_axis.truncate(), t.z_axis.truncate())
+        let (nx, ny, nz) = (y.cross(z), z.cross(x), x.cross(y))
+        let side: f32 = if x.dot(nx) < 0.0 { -1.0 } else { 1.0 }
+        let tex: i32 = if g.material.to_u64() < m.materials.len() { m.materials[g.material.to_u64()].albedo_tex } else { -1 }
+        for i in 0..g.vertex_count() {
+            let v = base + i
+            let q = t.transform_point3(g.at(i)).sub(origin).scale(1.0 / step)
+            for (k, f) in [(0u64, q.x), (1u64, q.y), (2u64, q.z)] { grid[v * 3 + k] = (std.f32.clamp(f, 0.0, 65535.0) + 0.5).floor().to_bits() }
+            let n = g.normal_at(i)
+            let r = nx.scale(n.x).add(ny.scale(n.y)).add(nz.scale(n.z)).scale(side).normalize_or_zero()
+            let c = [1.0f32, 1.0f32, 1.0f32]
+            if g.color.len() > 0 { for k in 0..3u64 { c[k] = g.color[i * 4 + k] } }
+            if tex >= 0 && g.uv.len() > 0 {
+                let s = sample(m.textures[tex.to_u64()], g.uv[i * 2], g.uv[i * 2 + 1])
+                for k in 0..3u64 { c[k] *= s[k] }
+            }
+            let a = v * ATTRS
+            for (k, f) in [(0u64, r.x), (1u64, r.y), (2u64, r.z), (3u64, c[0]), (4u64, c[1]), (5u64, c[2])] { attr[a + k] = f }
+            keys[v * 4 + 1] = octahedral(r)
+            keys[v * 4 + 2] = pack_color(c[0], c[1], c[2])
+            keys[v * 4 + 3] = g.material
+        }
+        for i in 0..g.triangle_count() {
+            let (a, b, c) = (g.idx[i * 3] + base.to_u32(), g.idx[i * 3 + 1] + base.to_u32(), g.idx[i * 3 + 2] + base.to_u32())
+            tri.push(a)
+            tri.push(if side < 0.0 { c } else { b })
+            tri.push(if side < 0.0 { b } else { c })
+        }
+        base += g.vertex_count()
+    }
+    let (wpos, first) = weld(verts, 3, grid)
+    let w = Work { pos: Vec.with_capacity(first.len() * 9), wpos: [], attr: [], mat: [], tri: [], cl: [], groups: [] }
+    for i in first { for k in 0..3u64 { w.pos.push(std.f32.from_bits(grid[i.to_u64() * 3 + k])) } }
+    for i in 0..verts { keys[i * 4] = wpos[i] }
+    let (wedge, from) = weld(verts, 4, keys)
+    for i in from {
+        w.wpos.push(wpos[i.to_u64()])
+        w.mat.push(keys[i.to_u64() * 4 + 3])
+        for k in 0..ATTRS { w.attr.push(attr[i.to_u64() * ATTRS + k]) }
+    }
+    // Along a curve through space, so runs of triangles are compact.
+    let order: Vec<u64> = Vec.with_capacity(tris)
+    for t in 0..tris {
+        let (a, b, c) = (wpos[tri[t * 3].to_u64()], wpos[tri[t * 3 + 1].to_u64()], wpos[tri[t * 3 + 2].to_u64()])
+        if a == b || b == c || a == c { continue }
+        let i = a.to_u64() * 3
+        order.push(curve(math.Vec3.new(w.pos[i], w.pos[i + 1], w.pos[i + 2])).to_u64() << 32 | t)
+    }
+    order.sort_unstable()
+    w.tri = Vec.with_capacity(order.len() * 6)
+    for o in order { for k in 0..3u64 { w.tri.push(wedge[tri[(o & 0xffffffffu64) * 3 + k].to_u64()]) } }
+    w
+}
+/// Every mesh of a model with its place in the model.
+fn placed(m: geo.Model) -> Vec<(u64, math.Mat4)> {
+    if m.nodes.len() == 0 { return [(i, math.Mat4.IDENTITY) for i in 0..m.meshes.len()] }
+    let world: Vec<math.Mat4> = []
+    let out: Vec<(u64, math.Mat4)> = []
+    for n in m.nodes {
+        let l = n.local.to_mat4()
+        let w = if n.parent < 0 { l } else { world[n.parent.to_u64()].mul(l) }
+        world.push(w)
+        if n.mesh >= 0 { out.push((n.mesh.to_u64(), w)) }
+    }
+    out
+}
+fn sample(t: geo.Image, u: f32, v: f32) -> [f32; 3] {
+    let x = std.num.min((std.f32.rem_euclid(u, 1.0) * t.w.to_f32()).to_u64(), t.w.to_u64() - 1)
+    let y = std.num.min((std.f32.rem_euclid(v, 1.0) * t.h.to_f32()).to_u64(), t.h.to_u64() - 1)
+    let i = (y * t.w.to_u64() + x) * 4
+    let c = [0.0f32, 0.0f32, 0.0f32]
+    for k in 0..3u64 {
+        let s = t.pixels[i + k].to_f32() / 255.0
+        c[k] = if !t.srgb { s } else if s <= 0.04045 { s / 12.92 } else { ((s + 0.055) / 1.055).pow(2.4) }
+    }
+    c
+}
+
+/// Builds the cluster hierarchy of a model: node transforms are baked in, texture colour goes into the vertices.
+/// The same model gives the same asset on every machine, whatever the number of threads.
+pub fn build(m: geo.Model) -> Asset needs { std.tasks.Tasks } {
+    let lo = math.Vec3.splat(HUGE)
+    let hi = math.Vec3.splat(-HUGE)
+    for p in placed(m) { for i in 0..m.meshes[p.0].vertex_count() {
+        let v = p.1.transform_point3(m.meshes[p.0].at(i))
+        lo = lo.min(v)
+        hi = hi.max(v)
+    } }
+    let e = hi.sub(lo)
+    let step = std.f32.max(std.f32.max(e.x, std.f32.max(e.y, e.z)), 1.0e-6) / 65534.0
+    let w = load(m, lo, step)
+    let source = w.tri.len() / 3
+    let jobs: Vec<Job> = []
+    let block = CLUSTER * 64 * 3
+    let at: u64 = 0
+    while at < w.tri.len() {
+        let end = std.num.min(at + block, w.tri.len())
+        jobs.push(Job { tri: w.tri.slice(at, end) })
+        at = end
+    }
+    par.chunks(mut jobs, 1) { _, mut c =>
+        c[0].parts = partition(c[0].tri, w.wpos, w.pos, w.mat)
+        c[0].measure(w.wpos, w.pos)
+    }
+    w.tri.clear()
+    let open: Vec<u32> = []
+    for j in jobs { w.take(j.parts, j.balls, j.parts.tri, NONE, 0, mut open) }
+
+    let level: u32 = 0
+    // Go on past one cluster: thousands of far copies then cost a few triangles each.
+    while w.count(open) > LEAST {
+        let rims: Vec<Job> = [Job {} for _ in open]
+        par.chunks(mut rims, 32) { i, mut c => for k in 0..c.len() {
+            let x = w.cl[open[i * 32 + k].to_u64()]
+            c[k].edges = rim(w.tri[x.first.to_u64()..(x.first + x.count).to_u64()], w.wpos)
+        } }
+        let sets = gather(rims)
+        // A position used by two groups may not move, or the groups would come apart.
+        let owner: Vec<u32> = Vec.filled(w.pos.len() / 3, NONE)
+        let work: Vec<Job> = Vec.with_capacity(sets.len())
+        for g in 0..sets.len() {
+            let j = Job {}
+            for c in sets[g] {
+                let x = w.cl[open[c.to_u64()].to_u64()]
+                for i in x.first..x.first + x.count {
+                    let t = w.tri[i.to_u64()]
+                    j.tri.push(t)
+                    let p = w.wpos[t.to_u64()].to_u64()
+                    if owner[p] == NONE { owner[p] = g.to_u32() } else if owner[p] != g.to_u32() { owner[p] = NONE - 1 }
+                }
+            }
+            work.push(j)
+        }
+        par.chunks(mut work, 1) { _, mut c =>
+            c[0].halve(w, owner)
+            let s = std.mem.take(mut c[0].soup)
+            c[0].measure(s.wpos, s.pos)
+            c[0].soup = s
+        }
+        let next: Vec<u32> = []
+        let grown = false
+        for g in 0..sets.len() {
+            let members: Vec<u32> = [open[c.to_u64()] for c in sets[g]]
+            // Not worth a level: these clusters try again with other neighbours.
+            if work[g].soup.tri.len() * 5 > work[g].tri.len() * 4 {
+                for c in members { next.push(c) }
+                continue
+            }
+            grown = true
+            let id = w.groups.len().to_u32()
+            w.close(members, work[g].err, level)
+            w.adopt(work[g], id, level + 1, mut next)
+        }
+        if !grown { break }
+        open = next
+        level += 1
+    }
+    // What is left is always resident and always worth drawing.
+    let i: u64 = 0
+    while i < open.len() {
+        let end = std.num.min(i + GROUP, open.len())
+        w.close(open.slice(i, end), ROOT_ERROR, level)
+        i = end
+    }
+    finish(m, w, lo, step, source, level + 1)
+}
+fn Work.count(w: Work, open: [u32]) -> u64 {
+    let n: u64 = 0
+    for c in open { n += w.cl[c.to_u64()].count.to_u64() / 3 }
+    n
+}
+fn Job.measure(mut j: Job, wpos: [u32], pos: [f32]) {
+    let at: u64 = 0
+    for n in j.parts.count {
+        j.balls.push(ball_of(j.parts.tri[at..at + n.to_u64() * 3], wpos, pos))
+        at += n.to_u64() * 3
+    }
+}
+/// Adds clusters whose triangles are `tri`, in global wedges.
+fn Work.take(mut w: Work, p: Parts, balls: [math.Vec4], tri: [u32], child: u32, level: u32, mut open: Vec<u32>) {
+    let first = w.tri.len().to_u32()
+    for t in tri { w.tri.push(t) }
+    for i in 0..p.count.len() {
+        open.push(w.cl.len().to_u32())
+        w.cl.push(Cl { first, count: p.count[i] * 3, child, group: NONE, level, ball: balls[i] })
+        first += p.count[i] * 3
+    }
+}
+/// Adds what a group was simplified to. Locked vertices keep their identity, so neighbours still match.
+fn Work.adopt(mut w: Work, j: Job, child: u32, level: u32, mut open: Vec<u32>) {
+    let s = j.soup
+    let place: Vec<u32> = Vec.filled(s.locked.len(), NONE)
+    let wedge: Vec<u32> = Vec.with_capacity(s.wpos.len())
+    for i in 0..s.wpos.len() {
+        let p = s.wpos[i].to_u64()
+        if s.locked[p] {
+            wedge.push(s.src[i])
+            continue
+        }
+        if place[p] == NONE {
+            place[p] = (w.pos.len() / 3).to_u32()
+            for k in 0..3u64 { w.pos.push(s.pos[p * 3 + k]) }
+        }
+        wedge.push(w.wpos.len().to_u32())
+        w.wpos.push(place[p])
+        w.mat.push(w.mat[s.src[i].to_u64()])
+        for k in 0..ATTRS { w.attr.push(s.attr[i * ATTRS + k]) }
+    }
+    let tri: Vec<u32> = [wedge[t.to_u64()] for t in j.parts.tri]
+    w.take(j.parts, j.balls, tri, child, level, mut open)
+}
+/// Makes a group of finished clusters. Its error and ball cover those of everything finer, so a cut never tears.
+fn Work.close(mut w: Work, members: Vec<u32>, err: f32, level: u32) {
+    let id = w.groups.len().to_u32()
+    let most: f32 = 0.0
+    let lods: Vec<math.Vec4> = []
+    let balls: Vec<math.Vec4> = []
+    for c in members {
+        let x = w.cl[c.to_u64()]
+        balls.push(x.ball)
+        if x.child == NONE { lods.push(x.ball) } else {
+            most = std.f32.max(most, w.groups[x.child.to_u64()].err)
+            lods.push(w.groups[x.child.to_u64()].lod)
+        }
+        w.cl[c.to_u64()].group = id
+    }
+    w.groups.push(Grp { members: members.clone(), lod: enclose(lods), ball: enclose(balls), err: most + err, level })
+}

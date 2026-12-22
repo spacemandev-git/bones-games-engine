@@ -1,0 +1,340 @@
+namespace vgeo
+
+/// How to photograph a model for the far field.
+@derive(Copy) pub struct ImpostorDesc {
+    /// Views along each side of the direction map; `views²` pictures in all. More views blend less.
+    pub views: u32 = 12
+    /// Pixels across one picture: a power of two. Past the distance where the model is this many pixels tall it looks the same.
+    pub tile: u32 = 128
+    /// Only directions above the horizon: right for anything that stands on the ground.
+    pub upper: bool = true
+    /// Metres over which copies fade in. Draw the model itself up to `to`.
+    pub from: f32 = 40.0
+    pub to: f32 = 50.0
+}
+/// One copy. `yaw` turns it about +y.
+@derive(Copy) pub struct Copy { pub pos: math.Vec3, pub yaw: f32 = 0.0, pub scale: f32 = 1.0, pub tint: math.Vec3 = math.Vec3 { x: 1.0, y: 1.0, z: 1.0 } }
+
+/// Pictures of a model from all around: colour and coverage in one atlas, normal, depth and translucency in another.
+pub struct Impostor {
+    pub desc: ImpostorDesc
+    pub center: math.Vec3
+    pub radius: f32
+    pub color: rhi.Texture
+    pub shape: rhi.Texture
+    pub count: u32 = 0
+    copies: rhi.Buffer = rhi.Buffer {}
+    cap: u64 = 0
+    params: rhi.Buffer
+    layout: rhi.Layout
+    group: rhi.Group = rhi.Group {}
+    sampler: rhi.Sampler
+    solid: rhi.Pipeline
+    shadow: rhi.Pipeline
+}
+
+/// Directions to a square and back, and the axes of each picture.
+const OCTA: str = """
+struct Impostor { center: vec3f, radius: f32, views: f32, upper: f32, near: f32, far: f32, rough: f32, metal: f32, tile: f32, pad: f32 };
+fn octa_direction(e: vec2f, upper: f32) -> vec3f {
+  let q = e * 2.0 - 1.0; if (upper > 0.5) { let p = vec2f(q.x + q.y, q.x - q.y) * 0.5; return normalize(vec3f(p.x, 1.0 - abs(p.x) - abs(p.y), p.y)); }
+  let y = 1.0 - abs(q.x) - abs(q.y); let t = max(-y, 0.0); return normalize(vec3f(q.x + select(t, -t, q.x >= 0.0), y, q.y + select(t, -t, q.y >= 0.0)));
+}
+fn octa_square(d: vec3f, upper: f32) -> vec2f {
+  if (upper > 0.5) { let v = vec3f(d.x, max(d.y, 0.0), d.z); let p = v.xz / (abs(v.x) + v.y + abs(v.z)); return vec2f(p.x + p.y, p.x - p.y) * 0.5 + 0.5; }
+  var p = d.xz / (abs(d.x) + abs(d.y) + abs(d.z)); if (d.y < 0.0) { p = (1.0 - abs(p.yx)) * select(vec2f(-1), vec2f(1), p >= vec2f(0)); } return p * 0.5 + 0.5;
+}
+/// Right, up and towards the viewer.
+fn octa_axes(d: vec3f) -> mat3x3f { let r = normalize(cross(select(vec3f(0, 1, 0), vec3f(0, 0, -1), abs(d.y) > 0.999), d)); return mat3x3f(r, cross(d, r), d); }
+"""
+const BAKE: str = """
+struct Shot { cell: vec4f };
+@group(0) @binding(0) var<uniform> shot: Shot;
+@group(1) @binding(0) var<uniform> imp: Impostor;
+@group(1) @binding(1) var<uniform> mat: array<vec4f, 2>;  // colour, cutoff; translucency
+@group(1) @binding(2) var tex: texture_2d<f32>;
+@group(1) @binding(3) var smp: sampler;
+struct O { @builtin(position) p: vec4f, @location(0) n: vec3f, @location(1) uv: vec2f, @location(2) c: vec4f, @location(3) h: f32 };
+@vertex fn vs(@location(0) p: vec3f, @location(1) n: vec3f, @location(2) uv: vec2f, @location(3) c: vec4f) -> O {
+  let d = octa_direction(shot.cell.xy, imp.upper); let q = (p - imp.center) / imp.radius * octa_axes(d); return O(vec4f(q.xy, q.z * 0.5 + 0.5, 1), n, uv, c, q.z);
+}
+struct T { @location(0) color: vec4f, @location(1) shape: vec4f };
+@fragment fn fs(i: O, @builtin(front_facing) front: bool) -> T {
+  let t = textureSample(tex, smp, i.uv); if (t.a * i.c.a < mat[0].w) { discard; }
+  let d = octa_direction(shot.cell.xy, imp.upper); var n = normalize(i.n); if (dot(n, d) < 0.0) { n = -n; }
+  let e = octa_square(n, 0.0); return T(vec4f(sqrt(saturate(mat[0].rgb * t.rgb * i.c.rgb)), 1), vec4f(e, i.h * 0.5 + 0.5, mat[1].x));
+}
+"""
+const SHRINK: str = """
+@group(0) @binding(0) var src: texture_2d<f32>;
+@group(0) @binding(1) var dst: texture_storage_2d<rgba8unorm, write>;
+@compute @workgroup_size(8, 8) fn shrink(@builtin(global_invocation_id) id: vec3u) {
+  if (any(id.xy >= textureDimensions(dst))) { return; } let p = vec2i(id.xy) * 2;
+  textureStore(dst, id.xy, (textureLoad(src, p, 0) + textureLoad(src, p + vec2i(1, 0), 0) + textureLoad(src, p + vec2i(0, 1), 0) + textureLoad(src, p + vec2i(1, 1), 0)) * 0.25);
+}
+"""
+const COPIES: str = """
+@group(1) @binding(0) var<uniform> imp: Impostor;
+@group(1) @binding(1) var<storage, read> copies: array<vec4f>;  // pos, scale; yaw, tint
+@group(1) @binding(2) var color_map: texture_2d<f32>;
+@group(1) @binding(3) var shape_map: texture_2d<f32>;
+@group(1) @binding(4) var smp: sampler;
+fn spin(v: vec3f, a: f32) -> vec3f { let s = sin(a); let c = cos(a); return vec3f(c * v.x + s * v.z, v.y, c * v.z - s * v.x); }
+const CORNER = array<vec2f, 6>(vec2f(-1, -1), vec2f(1, -1), vec2f(1, 1), vec2f(-1, -1), vec2f(1, 1), vec2f(-1, 1));
+"""
+/// Every pixel looks along its own ray into the three nearest pictures, corrects for depth, and blends them.
+const FAR_DRAW: str = """
+struct O { @builtin(position) p: vec4f, @location(0) at: vec3f, @location(1) @interpolate(flat) eye: vec3f, @location(2) @interpolate(flat) a: vec4f, @location(3) @interpolate(flat) b: vec2f, @location(4) @interpolate(flat) w: vec4f, @location(5) @interpolate(flat) id: u32 };
+@vertex fn vs(@builtin(vertex_index) k: u32, @builtin(instance_index) id: u32) -> O {
+  let c = copies[id * 2u]; let y = copies[id * 2u + 1u]; var o: O; o.id = id;
+  // In units of the model's radius, around its centre.
+  let mid = c.xyz + spin(imp.center, y.x) * c.w; let r = imp.radius * c.w; let eye = spin(bones.eye.xyz - mid, -y.x) / r; let far = length(eye); let d = eye / far;
+  let fade = saturate((far * r - imp.near) / max(imp.far - imp.near, 1e-3)); if (fade <= 0.0) { o.p = vec4f(0, 0, 2, 1); return o; }
+  let g = octa_square(d, imp.upper) * (imp.views - 1.0); let f = min(floor(g), vec2f(imp.views - 2.0)); let t = g - f; let flip = t.x + t.y > 1.0;
+  o.a = vec4f(f + select(vec2f(0), vec2f(1), flip), f + vec2f(1, 0)); o.b = f + vec2f(0, 1); o.w = vec4f(select(vec3f(1.0 - t.x - t.y, t.x, t.y), vec3f(t.x + t.y - 1.0, 1.0 - t.y, 1.0 - t.x), flip), fade);
+  let axes = octa_axes(d); let q = CORNER[k] * min(far / sqrt(max(far * far - 1.0, 0.05)), 2.0); o.at = axes[0] * q.x + axes[1] * q.y; o.eye = eye;
+  o.p = bones.vp * vec4f(mid + spin(o.at, y.x) * r, 1); return o;
+}
+struct Look { color: vec4f, shape: vec4f, at: vec3f };
+fn picture(cell: vec2f, eye: vec3f, ray: vec3f, dx: vec2f, dy: vec2f) -> Look {
+  let axes = octa_axes(octa_direction(cell / (imp.views - 1.0), imp.upper)); let e = eye * axes; let v = ray * axes; let slope = v.xy / v.z; var q = e.xy - slope * e.z; let flat_at = q;
+  for (var i = 0; i < 2; i++) { let s = clamp(q * vec2f(0.5, -0.5) + 0.5, vec2f(0.002), vec2f(0.998)); let c = textureSampleGrad(color_map, smp, (cell + s) / imp.views, dx, dy).a; let z = textureSampleGrad(shape_map, smp, (cell + s) / imp.views, dx, dy).z;
+    q = flat_at + slope * select(0.0, z / max(c, 0.01) * 2.0 - 1.0, c > 0.1); }
+  let s = q * vec2f(0.5, -0.5) + 0.5; let inside = f32(all(s > vec2f(0.002)) && all(s < vec2f(0.998))); let uv = (cell + clamp(s, vec2f(0.002), vec2f(0.998))) / imp.views;
+  let c = textureSampleGrad(color_map, smp, uv, dx, dy) * inside; let m = textureSampleGrad(shape_map, smp, uv, dx, dy) * inside; let z = m.z / max(c.a, 0.01) * 2.0 - 1.0; return Look(c, m, axes * vec3f(q, z));
+}
+@fragment fn fs(i: O) -> @location(0) vec4f {
+  let ray = normalize(i.at - i.eye); let size = length(fwidth(i.at)) * 0.7071 * 0.5 / imp.views; let dx = vec2f(size, 0); let dy = vec2f(0, size);
+  let p = picture(i.a.xy, i.eye, ray, dx, dy); let q = picture(i.a.zw, i.eye, ray, dx, dy); let r = picture(i.b, i.eye, ray, dx, dy);
+  let c = p.color * i.w.x + q.color * i.w.y + r.color * i.w.z; let m = p.shape * i.w.x + q.shape * i.w.y + r.shape * i.w.z;
+  // Far copies are thinner than their pixels: let coverage through as it is instead of cutting at half.
+  let sharp = saturate((c.a - 0.5) / max(fwidth(c.a), 0.05) + 0.5); let alpha = mix(sharp, saturate(c.a * 1.3), saturate(size * imp.views * imp.tile * 0.25 - 0.5)) * i.w.w; if (alpha < 0.02) { discard; }
+  let k = 1.0 / max(c.a, 0.01); let y = copies[i.id * 2u + 1u]; let place = copies[i.id * 2u]; let n = spin(octa_direction(m.xy * k, 0.0), y.x);
+  let at = (p.at * p.color.a * i.w.x + q.at * q.color.a * i.w.y + r.at * r.color.a * i.w.z) * k; let world = place.xyz + spin(imp.center + at * imp.radius, y.x) * place.w;
+  let base = c.rgb * k; var s = bones_surface(base * base * y.yzw, n, imp.rough, imp.metal); s.translucency = m.w * k; s.ao = 0.75;
+  return vec4f(bones_fog(bones_light(s, world, i.p.xy), world), alpha);
+}
+"""
+const FAR_CAST: str = """
+struct O { @builtin(position) p: vec4f, @location(0) uv: vec2f };
+@vertex fn vs(@builtin(vertex_index) k: u32, @builtin(instance_index) id: u32) -> O {
+  let c = copies[id * 2u]; let y = copies[id * 2u + 1u]; let mid = c.xyz + spin(imp.center, y.x) * c.w; let r = imp.radius * c.w; if (distance(bones_cast.eye_time.xyz, mid) < imp.far) { return O(vec4f(0, 0, 2, 1), vec2f(0)); }
+  let m = bones_cast.vp; let light = spin(-normalize(vec3f(m[0][2], m[1][2], m[2][2])), -y.x); let cell = round(octa_square(light, imp.upper) * (imp.views - 1.0)); let axes = octa_axes(octa_direction(cell / (imp.views - 1.0), imp.upper));
+  let q = CORNER[k]; return O(m * vec4f(mid + spin(axes[0] * q.x + axes[1] * q.y, y.x) * r, 1), (cell + q * vec2f(0.498, -0.498) + 0.5) / imp.views);
+}
+@fragment fn fs(i: O) { if (textureSample(color_map, smp, i.uv).a < 0.4) { discard; } }
+"""
+
+/// An image no larger than 256 pixels a side, each pixel the mean of those it covers.
+fn shrunk(t: geo.Image) -> geo.Image {
+    let o = geo.Image { w: t.w, h: t.h, srgb: t.srgb, pixels: t.pixels.clone() }
+    while std.num.max(o.w, o.h) > 256 && o.w > 1 && o.h > 1 {
+        let (w, h) = ((o.w / 2).to_u64(), (o.h / 2).to_u64())
+        let p: Vec<u8> = Vec.filled(w * h * 4, 0u8)
+        for y in 0..h { for x in 0..w {
+            let i = (y * 2 * o.w.to_u64() + x * 2) * 4
+            let c = [i, i + 4, i + o.w.to_u64() * 4, i + o.w.to_u64() * 4 + 4]
+            let a: u32 = 0
+            for k in c { a += o.pixels[k + 3].to_u32() }
+            for n in 0..3u64 {
+                let s: u32 = 0
+                for k in c { s += o.pixels[k + n].to_u32() * (o.pixels[k + 3].to_u32() + 1) }
+                p[(y * w + x) * 4 + n] = (s / (a + 4)).to_u8()
+            }
+            p[(y * w + x) * 4 + 3] = (a / 4).to_u8()
+        } }
+        o = geo.Image { w: w.to_u32(), h: h.to_u32(), srgb: o.srgb, pixels: p }
+    }
+    o
+}
+
+/// Photographs a model from `views²` directions on the GPU. Submits its own work: call it while loading, not inside a frame.
+/// Node transforms are baked in; colour textures and cut-out alpha are kept, skinning is not.
+pub fn Impostor.bake(f: gfx.Frame, m: geo.Model, d: ImpostorDesc) -> Impostor needs { rhi.Host } {
+    let places = placed(m)
+    let lo = math.Vec3.splat(HUGE)
+    let hi = math.Vec3.splat(-HUGE)
+    for p in places { for i in 0..m.meshes[p.0].vertex_count() {
+        let v = p.1.transform_point3(m.meshes[p.0].at(i))
+        lo = lo.min(v)
+        hi = hi.max(v)
+    } }
+    let center = lo.lerp(hi, 0.5)
+    let radius: f32 = 0.001
+    let vertices: Vec<f32> = []
+    let index: Vec<u32> = []
+    let runs: Vec<(u32, u32, u32)> = []
+    for p in places {
+        let g = m.meshes[p.0]
+        let t = p.1
+        let (nx, ny, nz) = (t.y_axis.truncate().cross(t.z_axis.truncate()), t.z_axis.truncate().cross(t.x_axis.truncate()), t.x_axis.truncate().cross(t.y_axis.truncate()))
+        let base = (vertices.len() / 12).to_u32()
+        for i in 0..g.vertex_count() {
+            let v = t.transform_point3(g.at(i))
+            radius = std.f32.max(radius, v.distance(center))
+            let n = g.normal_at(i)
+            let w = nx.scale(n.x).add(ny.scale(n.y)).add(nz.scale(n.z)).normalize_or_zero()
+            for x in [v.x, v.y, v.z, w.x, w.y, w.z] { vertices.push(x) }
+            for k in 0..2u64 { vertices.push(if g.uv.len() > 0 { g.uv[i * 2 + k] } else { 0.0 }) }
+            for k in 0..4u64 { vertices.push(if g.color.len() > 0 { g.color[i * 4 + k] } else { 1.0 }) }
+        }
+        runs.push((index.len().to_u32(), g.idx.len().to_u32(), g.material))
+        for i in g.idx { index.push(i + base) }
+    }
+    // Room for filtering at the edge of a picture.
+    radius *= 1.04
+    let mats: Vec<geo.Material> = if m.materials.len() == 0 { [geo.Material {}] } else { m.materials.clone() }
+    let params = rhi.buffer_f32([center.x, center.y, center.z, radius, d.views.to_f32(), if d.upper { 1.0 } else { 0.0 }, d.from, d.to, mats[0].rough, mats[0].metal, d.tile.to_f32(), 0.0], rhi.BUF_UNIFORM)
+    let size = d.views * d.tile
+    let mips: u32 = 1
+    while d.tile >> mips >= 8 { mips += 1 }
+    let use = rhi.TEX_BIND | rhi.TEX_RENDER | rhi.TEX_STORAGE
+    let color = rhi.texture(rhi.TextureDesc { w: size, h: size, mips, format: rhi.Format.RGBA8, usage: use })
+    let shape = rhi.texture(rhi.TextureDesc { w: size, h: size, mips, format: rhi.Format.RGBA8, usage: use })
+    let shot = rhi.layout([rhi.Slot.uniform_dynamic(0, rhi.VERTEX | rhi.FRAGMENT)])
+    let own = rhi.layout([rhi.Slot.uniform(0, rhi.VERTEX | rhi.FRAGMENT), rhi.Slot.uniform(1, rhi.FRAGMENT), rhi.Slot.texture(2, rhi.FRAGMENT, .D2), rhi.Slot.sampler(3, rhi.FRAGMENT)])
+    let code = rhi.shader("${OCTA}${BAKE}")
+    let pipe = rhi.pipeline(rhi.PipelineDesc {
+        vs: code
+        fs: code
+        layouts: [shot, own]
+        cull: .None
+        depth_format: gfx.DEPTH
+        samples: 4
+        targets: [rhi.Target { format: rhi.Format.RGBA8 }, rhi.Target { format: rhi.Format.RGBA8 }]
+        buffers: [rhi.VertexBuffer { stride: 48, attrs: [rhi.Attr { format: rhi.VF_F32X3, offset: 0, location: 0 }, rhi.Attr { format: rhi.VF_F32X3, offset: 12, location: 1 }, rhi.Attr { format: rhi.VF_F32X2, offset: 24, location: 2 }, rhi.Attr { format: rhi.VF_F32X4, offset: 32, location: 3 }] }]
+    })
+    let cells: Vec<f32> = Vec.filled((d.views * d.views).to_u64() * 64, 0.0f32)
+    for i in 0..d.views * d.views {
+        cells[i.to_u64() * 64] = (i % d.views).to_f32() / (d.views - 1).to_f32()
+        cells[i.to_u64() * 64 + 1] = (i / d.views).to_f32() / (d.views - 1).to_f32()
+    }
+    let cell_buf = rhi.buffer_f32(cells, rhi.BUF_UNIFORM)
+    let shots = rhi.group(shot, [rhi.Bind.range(0, cell_buf, 0, 16)])
+    let sampler = rhi.sampler(rhi.SamplerDesc {})
+    let wrap = rhi.sampler(rhi.SamplerDesc { wrap: .Repeat })
+    let vb = rhi.buffer_f32(vertices, rhi.BUF_VERTEX)
+    let ib = rhi.buffer_u32(index, rhi.BUF_INDEX)
+    let textures: Vec<rhi.Texture> = [rhi.texture(rhi.TextureDesc { w: 1, h: 1, format: rhi.Format.RGBA8, usage: rhi.TEX_BIND | rhi.TEX_COPY_DST })]
+    rhi.write_texture(textures[0], rhi.Region { w: 1, h: 1 }, 4, [255u8, 255u8, 255u8, 255u8])
+    for t in m.textures {
+        let i = shrunk(t)
+        let x = rhi.texture(rhi.TextureDesc { w: i.w, h: i.h, format: if i.srgb { rhi.Format.RGBA8_SRGB } else { rhi.Format.RGBA8 }, usage: rhi.TEX_BIND | rhi.TEX_COPY_DST })
+        rhi.write_texture(x, rhi.Region { w: i.w, h: i.h }, i.w * 4, i.pixels)
+        textures.push(x)
+    }
+    let mat_bufs: Vec<rhi.Buffer> = []
+    let groups: Vec<rhi.Group> = []
+    for k in mats {
+        let b = rhi.buffer_f32([k.albedo.x, k.albedo.y, k.albedo.z, if k.alpha is .Mask { k.cutoff } else { 0.0 }, k.translucency, 0.0, 0.0, 0.0], rhi.BUF_UNIFORM)
+        groups.push(rhi.group(own, [rhi.Bind.buffer(0, params), rhi.Bind.buffer(1, b), rhi.Bind.texture(2, textures[(k.albedo_tex + 1).to_u64()]), rhi.Bind.sampler(3, wrap)]))
+        mat_bufs.push(b)
+    }
+    let temp = [rhi.texture(rhi.TextureDesc { w: size, h: size, samples: 4, format: rhi.Format.RGBA8, usage: rhi.TEX_RENDER }), rhi.texture(rhi.TextureDesc { w: size, h: size, samples: 4, format: rhi.Format.RGBA8, usage: rhi.TEX_RENDER }), rhi.texture(rhi.TextureDesc { w: size, h: size, samples: 4, format: gfx.DEPTH, usage: rhi.TEX_RENDER })]
+    let views: Vec<rhi.View> = []
+    for t in [color, shape] { for i in 0..mips { views.push(rhi.view(t, rhi.ViewDesc { mip: i, mips: 1 })) } }
+    let none = (0.0f32, 0.0f32, 0.0f32, 0.0f32)
+    let c = rhi.Cmd.new()
+    c.render([rhi.Color { view: temp[0].view(), resolve: views[0], clear: .Some(none), store: false }, rhi.Color { view: temp[1].view(), resolve: views[mips.to_u64()], clear: .Some(none), store: false }], .Some(rhi.Depth { view: temp[2].view(), clear: .Some(0.0f32), store: false }), 0)
+    c.pipeline(pipe)
+    c.vertices(0, vb, 0)
+    c.indices(ib)
+    for i in 0..d.views * d.views {
+        c.viewport((i % d.views * d.tile).to_f32(), (i / d.views * d.tile).to_f32(), d.tile.to_f32(), d.tile.to_f32())
+        c.group_at(0, shots, i * 256)
+        for r in runs {
+            c.group(1, groups[r.2.to_u64()])
+            c.draw_indexed(r.1, 1, r.0, 0, 0)
+        }
+    }
+    c.end()
+    // Coverage-weighted colour halves cleanly, so mips keep soft edges and no dark fringe.
+    let half = rhi.layout([rhi.Slot.texture_raw(0, rhi.COMPUTE, .D2), rhi.Slot.image_write(1, rhi.COMPUTE, .D2, rhi.Format.RGBA8)])
+    let small = rhi.compute(rhi.shader(SHRINK), "shrink", [half])
+    let steps: Vec<rhi.Group> = []
+    c.compute(0)
+    c.pipeline(small)
+    for t in 0..2u64 { for i in 1..mips {
+        let v = t * mips.to_u64() + i.to_u64()
+        let g = rhi.group(half, [rhi.Bind.view(0, views[v - 1]), rhi.Bind.view(1, views[v])])
+        steps.push(g)
+        c.group(0, g)
+        c.dispatch(((size >> i) + 7) / 8, ((size >> i) + 7) / 8, 1)
+    } }
+    c.end()
+    let _ = c.submit()
+    for t in temp { rhi.destroy_texture(t) }
+    for t in textures { rhi.destroy_texture(t) }
+    for b in mat_bufs { rhi.destroy_buffer(b) }
+    for b in [cell_buf, vb, ib] { rhi.destroy_buffer(b) }
+    for g in groups { rhi.destroy_group(g) }
+    for g in steps { rhi.destroy_group(g) }
+    rhi.destroy_group(shots)
+    for v in views { rhi.destroy_view(v) }
+    for p in [pipe, small] { rhi.destroy_pipeline(p) }
+
+    let vf = rhi.VERTEX | rhi.FRAGMENT
+    let layout = rhi.layout([rhi.Slot.uniform(0, vf), rhi.Slot.read(1, vf), rhi.Slot.texture(2, rhi.FRAGMENT, .D2), rhi.Slot.texture(3, rhi.FRAGMENT, .D2), rhi.Slot.sampler(4, rhi.FRAGMENT)])
+    let draw = rhi.shader("${gfx.PRELUDE}${OCTA}${COPIES}${FAR_DRAW}")
+    let cast = rhi.shader("${gfx.SHADOW_PRELUDE}${OCTA}${COPIES}${FAR_CAST}")
+    Impostor {
+        desc: d, center, radius, color, shape, params, layout, sampler
+        solid: rhi.pipeline(rhi.PipelineDesc { vs: draw, fs: draw, layouts: [f.layout, layout], cull: .None, depth_format: gfx.DEPTH, samples: gfx.SAMPLES, alpha_to_coverage: true, targets: [rhi.Target { format: gfx.HDR }] })
+        shadow: rhi.pipeline(rhi.PipelineDesc { vs: cast, fs: cast, layouts: [f.cast_layout, layout], cull: .None, depth_format: gfx.DEPTH, depth_cmp: .Less, depth_bias: 2, depth_slope: 2.0 })
+    }
+}
+
+/// Replaces all copies. Tens of thousands are fine, but send them once, not every frame.
+pub fn Impostor.set(mut i: Impostor, copies: [Copy]) needs { rhi.Host } {
+    let w: Vec<f32> = Vec.with_capacity(copies.len() * 8)
+    for c in copies { for x in [c.pos.x, c.pos.y, c.pos.z, c.scale, c.yaw, c.tint.x, c.tint.y, c.tint.z] { w.push(x) } }
+    i.count = copies.len().to_u32()
+    if w.len() > i.cap || i.cap == 0 {
+        i.cap = std.num.max(w.len(), 8)
+        if i.copies.id != 0 {
+            rhi.destroy_buffer(i.copies)
+            rhi.destroy_group(i.group)
+        }
+        i.copies = rhi.buffer(i.cap * 4, rhi.BUF_STORAGE | rhi.BUF_COPY_DST)
+        i.group = i.bind(i.copies)
+    }
+    if w.len() > 0 { rhi.write_f32(i.copies, 0, w) }
+}
+/// A bind group for your own buffer of copies, such as one a culling shader fills: 8 floats each, as
+/// `pos.xyz, scale, yaw, tint.rgb`. Use it with `draw_from` and `cast_from`.
+pub fn Impostor.bind(i: Impostor, copies: rhi.Buffer) -> rhi.Group needs { rhi.Host } {
+    rhi.group(i.layout, [rhi.Bind.buffer(0, i.params), rhi.Bind.buffer(1, copies), rhi.Bind.texture(2, i.color), rhi.Bind.texture(3, i.shape), rhi.Bind.sampler(4, i.sampler)])
+}
+/// Inside `Frame.begin_opaque`.
+pub fn Impostor.draw(i: Impostor, mut c: rhi.Cmd) {
+    if i.count == 0 { return }
+    c.pipeline(i.solid)
+    c.group(1, i.group)
+    c.draw(6, i.count)
+}
+/// Inside `Frame.begin_shadow`.
+pub fn Impostor.cast(i: Impostor, mut c: rhi.Cmd) {
+    if i.count == 0 { return }
+    c.pipeline(i.shadow)
+    c.group(1, i.group)
+    c.draw(6, i.count)
+}
+/// Draws copies the GPU chose. `args` holds 4 numbers at `offset`: 6, how many copies, 0, 0.
+pub fn Impostor.draw_from(i: Impostor, mut c: rhi.Cmd, copies: rhi.Group, args: rhi.Buffer, offset: u64) {
+    c.pipeline(i.solid)
+    c.group(1, copies)
+    c.draw_indirect(args, offset)
+}
+pub fn Impostor.cast_from(i: Impostor, mut c: rhi.Cmd, copies: rhi.Group, args: rhi.Buffer, offset: u64) {
+    c.pipeline(i.shadow)
+    c.group(1, copies)
+    c.draw_indirect(args, offset)
+}
+
+test "large images shrink to their mean" {
+    let p: Vec<u8> = []
+    for i in 0..512u32 * 512 { for b in [if i % 2 == 0 { 200u8 } else { 100u8 }, 50u8, 0u8, 255u8] { p.push(b) } }
+    let s = shrunk(geo.Image { w: 512, h: 512, pixels: p })
+    assert s.w == 256 && s.h == 256
+    assert s.pixels[0] == 150 && s.pixels[1] == 50 && s.pixels[3] == 255
+}

@@ -1,0 +1,465 @@
+namespace vgeo
+
+/// A node of the hierarchy, in grid units. Inner nodes hold nodes, groups hold clusters.
+/// `lod` and `err` decide detail and bound everything below; `ball` is for culling.
+@derive(Copy) priv struct Node { lod: math.Vec4, err: f32, ball: math.Vec4, first: u32, count: u32, leaf: bool, page: u32 = 0 }
+/// `cone` packs a direction (3 signed bytes) and a cutoff: see `cone_of`. `child` is the node of the finer group, or NONE.
+@derive(Copy) priv struct Cluster { ball: math.Vec4, cone: u32, child: u32, base: u32, tris: u32, verts: u32, material: u32, level: u32 }
+/// Packed words of a page in `Asset.data`, its size once decoded, and the pages that must be loaded before it.
+@derive(Copy) priv struct Page { at: u32, words: u32, deps: u32, dep_count: u32, first: u32, count: u32 }
+
+/// A processed mesh, ready for `Vgeo.add`. Positions lie on a grid: `origin + n * step` metres, 0 <= n < 65536.
+pub struct Asset {
+    pub name: str
+    pub origin: math.Vec3
+    pub step: f32
+    pub source_triangles: u64
+    /// Levels of detail in the hierarchy.
+    pub levels: u32
+    /// Steps from the root to a group.
+    pub depth: u32
+    pub materials: Vec<geo.Material>
+    /// The first `groups` nodes are groups, coarsest first; the last node is the root.
+    groups: u32
+    nodes: Vec<Node>
+    clusters: Vec<Cluster>
+    pages: Vec<Page>
+    deps: Vec<u32>
+    data: Vec<u32>
+}
+
+fn wrap_oct(n: math.Vec3) -> (f32, f32) {
+    let s = n.x.abs() + n.y.abs() + n.z.abs()
+    if s == 0.0 { return (0.0, 0.0) }
+    let (x, y) = (n.x / s, n.y / s)
+    if n.z >= 0.0 { return (x, y) }
+    ((1.0 - y.abs()) * (if x >= 0.0 { 1.0f32 } else { -1.0f32 }), (1.0 - x.abs()) * (if y >= 0.0 { 1.0f32 } else { -1.0f32 }))
+}
+/// A unit vector in 2 x 12 bits (Meyer et al. 2010).
+fn octahedral(n: math.Vec3) -> u32 {
+    let (x, y) = wrap_oct(n)
+    (x * 2047.0 + 2048.0).round().to_u32() | (y * 2047.0 + 2048.0).round().to_u32() << 12
+}
+fn pack_color(r: f32, g: f32, b: f32) -> u32 {
+    let c: u32 = 0
+    for f in [b, g, r] { c = c << 8 | (std.f32.clamp(f, 0.0, 1.0).sqrt() * 255.0).round().to_u32() }
+    c
+}
+
+priv struct Bits { words: Vec<u32> = [], at: u64 = 0 }
+fn Bits.put(mut b: Bits, value: u32, width: u32) {
+    if width == 0 { return }
+    let s = (b.at & 31).to_u32()
+    if b.at / 32 == b.words.len() { b.words.push(0) }
+    let i = b.at / 32
+    b.words[i] |= (value.to_u64() << s & 0xffffffffu64).to_u32()
+    if s + width > 32 { b.words.push(value >> (32 - s)) }
+    b.at += width.to_u64()
+}
+fn take_bits(d: [u32], mut at: u64, width: u32) -> u32 {
+    if width == 0 { return 0 }
+    let i = at / 32
+    let s = (at & 31).to_u32()
+    let v = d[i].to_u64() >> s
+    if s + width > 32 { v |= d[i + 1].to_u64() << (32 - s) }
+    at += width.to_u64()
+    (v & ((1u64 << width.to_u64()) - 1)).to_u32()
+}
+
+/// Bits of each vertex channel: x, y, z, normal u and v, red, green, blue.
+const CHANNELS: [u32; 8] = [16, 16, 16, 12, 12, 8, 8, 8]
+/// A small number for a small step either way, on a circle of `1 << bits`.
+fn fold(d: u32, bits: u32) -> u32 { let half = 1u32 << (bits - 1); if d < half { d * 2 } else { ((1u32 << bits) - d) * 2 - 1 } }
+fn unfold(z: u32, bits: u32) -> u32 { if z & 1 == 0 { z / 2 } else { (1u32 << bits) - (z + 1) / 2 } }
+
+/// Orders triangles so each reuses vertices of the last few.
+fn cache_order(tri: [u32]) -> Vec<u32> {
+    let n = tri.len() / 3
+    let stamp: Vec<u32> = Vec.filled(256, 0u32)
+    let used: Vec<bool> = Vec.filled(n, false)
+    let clock: u32 = 20
+    let out: Vec<u32> = Vec.with_capacity(tri.len())
+    for _i in 0..n {
+        let best: u64 = 0
+        let top: i32 = -1
+        for t in 0..n {
+            if used[t] { continue }
+            let s: i32 = 0
+            for k in 0..3u64 {
+                let v = stamp[tri[t * 3 + k].to_u64()]
+                if v > 0 && clock - v < 16 { s += 20 - (clock - v).to_i32() / 4 }
+            }
+            if s > top {
+                top = s
+                best = t
+            }
+        }
+        used[best] = true
+        for k in 0..3u64 {
+            let v = tri[best * 3 + k]
+            out.push(v)
+            if stamp[v.to_u64()] == 0 || clock - stamp[v.to_u64()] >= 16 {
+                clock += 1
+                stamp[v.to_u64()] = clock
+            }
+        }
+    }
+    out
+}
+
+/// A cluster encoded on its own, before it is placed in a page.
+priv struct Coded { bits: Bits = Bits {}, verts: u32 = 0, cone: u32 = 0 }
+fn Coded.make(w: Work, c: Cl) -> Coded {
+    let tri = w.tri[c.first.to_u64()..(c.first + c.count).to_u64()]
+    let (local, _) = weld(tri.len(), 1, tri)
+    let order = cache_order(local)
+    // Number vertices as they first appear, so most corners need one bit.
+    let name: Vec<u32> = Vec.filled(256, NONE)
+    let wedge: Vec<u32> = []
+    let global: Vec<u32> = Vec.filled(256, 0u32)
+    for i in 0..tri.len() { global[local[i].to_u64()] = tri[i] }
+    let b = Bits {}
+    for v in order {
+        let k = v.to_u64()
+        let n = wedge.len().to_u32()
+        if name[k] == NONE {
+            name[k] = n
+            wedge.push(global[k])
+            b.put(1, 1)
+        } else if n - 1 - name[k] < 16 { b.put((n - 1 - name[k]) << 2, 6) } else { b.put(name[k] << 2 | 2, 9) }
+    }
+    let last: Vec<u32> = Vec.filled(8, 0u32)
+    let steps: Vec<u32> = Vec.with_capacity(wedge.len() * 8)
+    let width: Vec<u32> = Vec.filled(8, 0u32)
+    for i in 0..wedge.len() {
+        let g = wedge[i].to_u64()
+        let (p, a) = (w.wpos[g].to_u64() * 3, g * ATTRS)
+        let n = octahedral(math.Vec3.new(w.attr[a], w.attr[a + 1], w.attr[a + 2]))
+        let k = pack_color(w.attr[a + 3], w.attr[a + 4], w.attr[a + 5])
+        let v = [w.pos[p].to_u32(), w.pos[p + 1].to_u32(), w.pos[p + 2].to_u32(), n & 4095, n >> 12, k & 255, k >> 8 & 255, k >> 16]
+        for j in 0..8u64 {
+            let m = CHANNELS[j]
+            if i == 0 { b.put(v[j], m) } else {
+                let z = fold((v[j] + (1u32 << m) - last[j]) & ((1u32 << m) - 1), m)
+                steps.push(z)
+                width[j] = std.num.max(width[j], 32 - z.leading_zeros())
+            }
+            last[j] = v[j]
+        }
+    }
+    for j in width { b.put(j, 5) }
+    for i in 0..steps.len() { b.put(steps[i], width[i % 8]) }
+    Coded { bits: b, verts: wedge.len().to_u32(), cone: cone_of(w, tri) }
+}
+/// The cone that holds every triangle normal: seen from outside it, the whole cluster faces away.
+/// Byte 3 is the sine of the half angle (0..127, rounded up), or 127 when nothing can be said.
+fn cone_of(w: Work, tri: [u32]) -> u32 {
+    let normals: Vec<math.Vec3> = []
+    let sum = math.Vec3.ZERO
+    for t in 0..tri.len() / 3 {
+        let p = [w.wpos[tri[t * 3 + k].to_u64()].to_u64() * 3 for k in 0..3u64]
+        let v = [math.Vec3.new(w.pos[i], w.pos[i + 1], w.pos[i + 2]) for i in p]
+        let n = v[1].sub(v[0]).cross(v[2].sub(v[0])).normalize_or_zero()
+        if n.length_sq() == 0.0 { continue }
+        normals.push(n)
+        sum = sum.add(n)
+    }
+    let axis = sum.normalize_or_zero()
+    let q = [(axis.x * 127.0).round(), (axis.y * 127.0).round(), (axis.z * 127.0).round()]
+    let back = math.Vec3.new(q[0], q[1], q[2]).normalize_or_zero()
+    let least: f32 = 1.0
+    for n in normals { least = std.f32.min(least, n.dot(back)) }
+    let sine = if least <= 0.05 { 1.0 } else { (1.0 - least * least).max(0.0).sqrt() + 0.01 }
+    let word: u32 = std.f32.min((sine * 127.0).ceil(), 127.0).to_u32() << 24
+    for i in 0..3u64 { word |= ((q[i] + 256.0).to_u32() & 255) << (i * 8).to_u32() }
+    word
+}
+
+fn finish(m: geo.Model, w: Work, origin: math.Vec3, step: f32, source: u64, levels: u32) -> Asset needs { std.tasks.Tasks } {
+    let coded: Vec<Coded> = [Coded {} for _ in w.cl]
+    par.chunks(mut coded, 16) { i, mut c => for k in 0..c.len() { c[k] = Coded.make(w, w.cl[i * 16 + k]) } }
+    let a = Asset { name: m.name.clone(), origin, step, source_triangles: source, levels, depth: 0, groups: w.groups.len().to_u32(), materials: if m.materials.len() == 0 { [geo.Material {}] } else { m.materials.clone() }, nodes: [], clusters: [], pages: [], deps: [], data: [] }
+    // Coarse groups first, so a page only ever needs pages before it.
+    let order: Vec<u64> = []
+    for g in 0..w.groups.len() {
+        let b = w.groups[g].ball
+        order.push((levels - w.groups[g].level).to_u64() << 58 | curve(math.Vec3.new(b.x, b.y, b.z)).to_u64() << 28 | g)
+    }
+    order.sort_unstable()
+    let rank: Vec<u32> = Vec.filled(order.len(), 0u32)
+    for i in 0..order.len() { rank[order[i] & 0xfffffffu64] = i.to_u32() }
+    let used: u64 = PAGE_WORDS
+    let links: Vec<u64> = []
+    for o in order {
+        let g = o & 0xfffffffu64
+        let need: u64 = 0
+        for c in w.groups[g].members { need += (coded[c.to_u64()].verts * 3 + w.cl[c.to_u64()].count / 3).to_u64() }
+        if used + need > PAGE_WORDS {
+            a.pages.push(Page { at: a.data.len().to_u32(), words: 0, deps: 0, dep_count: 0, first: a.clusters.len().to_u32(), count: 0 })
+            used = 0
+        }
+        let page = a.pages.len() - 1
+        a.nodes.push(Node { lod: w.groups[g].lod, err: w.groups[g].err, ball: w.groups[g].ball, first: a.clusters.len().to_u32(), count: w.groups[g].members.len().to_u32(), leaf: true, page: page.to_u32() })
+        for i in w.groups[g].members {
+            let c = w.cl[i.to_u64()]
+            let k = coded[i.to_u64()]
+            a.clusters.push(Cluster {
+                ball: c.ball
+                cone: k.cone
+                child: if c.child == NONE { NONE } else { rank[c.child.to_u64()] }
+                base: used.to_u32()
+                tris: c.count / 3
+                verts: k.verts
+                material: w.mat[w.tri[c.first.to_u64()].to_u64()]
+                level: c.level
+            })
+            used += (k.verts * 3 + c.count / 3).to_u64()
+            for x in k.bits.words { a.data.push(x) }
+            if c.child != NONE { links.push(rank[c.child.to_u64()].to_u64() << 32 | page) }
+        }
+        a.pages[page].words = used.to_u32()
+        a.pages[page].count = a.clusters.len().to_u32() - a.pages[page].first
+    }
+    for l in mut links { l = a.nodes[l >> 32].page.to_u64() << 32 | (l & 0xffffffffu64) }
+    links.sort_unstable()
+    for i in 0..links.len() {
+        let (from, to) = (links[i] >> 32, (links[i] & 0xffffffffu64).to_u32())
+        if from == to.to_u64() || (i > 0 && links[i] == links[i - 1]) { continue }
+        if a.pages[from].dep_count == 0 { a.pages[from].deps = a.deps.len().to_u32() }
+        a.pages[from].dep_count += 1
+        a.deps.push(to)
+    }
+    a.plant()
+    a
+}
+/// Builds the tree over the groups, one branch per level of detail: whole levels drop out at the top. The root comes last.
+fn Asset.plant(mut a: Asset) {
+    let groups = a.nodes.len()
+    let tops: Vec<Node> = []
+    let deep: Vec<u32> = Vec.filled(groups, 0u32)
+    let at: u64 = 0
+    while at < groups {
+        let level = a.clusters[a.nodes[at].first.to_u64()].level
+        let end = at
+        while end < groups && a.clusters[a.nodes[end].first.to_u64()].level == level { end += 1 }
+        let (from, to) = (at, end)
+        while to - from > 1 {
+            let next = a.nodes.len()
+            a.row(from, to, mut deep)
+            from = next
+            to = a.nodes.len()
+        }
+        tops.push(a.nodes[from])
+        at = end
+    }
+    let from = a.nodes.len()
+    for t in tops {
+        let d: u32 = 0
+        if !t.leaf { for i in t.first..t.first + t.count { d = std.num.max(d, deep[i.to_u64()] + 1) } }
+        a.nodes.push(t)
+        deep.push(d)
+    }
+    let to = a.nodes.len()
+    loop {
+        let next = a.nodes.len()
+        a.row(from, to, mut deep)
+        from = next
+        to = a.nodes.len()
+        if to - from == 1 { break }
+    }
+    a.depth = deep[deep.len() - 1]
+}
+/// Adds parents over the nodes `from..to`.
+fn Asset.row(mut a: Asset, from: u64, to: u64, mut deep: Vec<u32>) {
+    let i = from
+    while i < to {
+        let end = std.num.min(i + FAN, to)
+        let lods: Vec<math.Vec4> = []
+        let balls: Vec<math.Vec4> = []
+        let err: f32 = 0.0
+        let d: u32 = 0
+        for k in i..end {
+            lods.push(a.nodes[k].lod)
+            balls.push(a.nodes[k].ball)
+            err = std.f32.max(err, a.nodes[k].err)
+            d = std.num.max(d, deep[k] + 1)
+        }
+        a.nodes.push(Node { lod: enclose(lods), err, ball: enclose(balls), first: i.to_u32(), count: (end - i).to_u32(), leaf: false })
+        deep.push(d)
+        i = end
+    }
+}
+
+/// Decodes a page to what the GPU reads. Per cluster: `verts` x 3 words (x | y << 16, z | normal << 16, colour | normal
+/// high bits << 24), then `tris` words of 3 x 7-bit corners.
+fn Asset.decode(a: Asset, page: u64, mut out: Vec<u32>) {
+    let p = a.pages[page]
+    if out.len() != p.words.to_u64() { out = Vec.filled(p.words.to_u64(), 0u32) }
+    let at = p.at.to_u64()
+    let d = a.data[at..]
+    let bit: u64 = 0
+    let last: Vec<u32> = Vec.filled(8, 0u32)
+    let width: Vec<u32> = Vec.filled(8, 0u32)
+    for ci in p.first..p.first + p.count {
+        let c = a.clusters[ci.to_u64()]
+        let v = c.base.to_u64()
+        let t = v + c.verts.to_u64() * 3
+        bit = (bit + 31) / 32 * 32
+        let n: u32 = 0
+        for i in 0..c.tris.to_u64() {
+            let w: u32 = 0
+            for k in 0..3u32 {
+                let x = n
+                if take_bits(d, mut bit, 1) == 1 { n += 1 } else if take_bits(d, mut bit, 1) == 0 { x = n - 1 - take_bits(d, mut bit, 4) } else { x = take_bits(d, mut bit, 7) }
+                w |= x << (k * 7)
+            }
+            out[t + i] = w
+        }
+        for j in 0..8u64 { last[j] = take_bits(d, mut bit, CHANNELS[j]) }
+        for j in 0..8u64 { width[j] = take_bits(d, mut bit, 5) }
+        for i in 0..c.verts.to_u64() {
+            if i > 0 { for j in 0..8u64 { last[j] = (last[j] + unfold(take_bits(d, mut bit, width[j]), CHANNELS[j])) & ((1u32 << CHANNELS[j]) - 1) } }
+            let normal = last[3] | last[4] << 12
+            let o = v + i * 3
+            out[o] = last[0] | last[1] << 16
+            out[o + 1] = last[2] | (normal & 0xffff) << 16
+            out[o + 2] = last[5] | last[6] << 8 | last[7] << 16 | normal >> 16 << 24
+        }
+    }
+}
+
+/// Clusters in the hierarchy, and pages of `PAGE_WORDS` words they fill.
+pub fn Asset.cluster_count(a: Asset) -> u64 { a.clusters.len() }
+pub fn Asset.page_count(a: Asset) -> u64 { a.pages.len() }
+/// Triangles over all levels.
+pub fn Asset.stored_triangles(a: Asset) -> u64 {
+    let n: u64 = 0
+    for c in a.clusters { n += c.tris.to_u64() }
+    n
+}
+/// Bytes of packed geometry.
+pub fn Asset.packed_bytes(a: Asset) -> u64 { a.data.len() * 4 }
+/// Bounds in metres.
+pub fn Asset.ball(a: Asset) -> (math.Vec3, f32) {
+    let b = a.nodes[a.nodes.len() - 1].ball
+    (a.origin.add(math.Vec3.new(b.x, b.y, b.z).scale(a.step)), b.w * a.step)
+}
+
+/// The clusters of the cut where groups with `big` set are too coarse.
+fn Asset.chosen(a: Asset, big: [bool]) -> Vec<u32> {
+    let out: Vec<u32> = []
+    for n in 0..a.groups.to_u64() {
+        if !big[n] { continue }
+        for i in a.nodes[n].first..a.nodes[n].first + a.nodes[n].count {
+            let k = a.clusters[i.to_u64()].child
+            if k == NONE || !big[k.to_u64()] { out.push(i) }
+        }
+    }
+    out
+}
+/// The clusters to draw for an eye in grid units that accepts `slope` units of error per unit of distance.
+fn Asset.cut(a: Asset, eye: math.Vec3, slope: f32) -> Vec<u32> {
+    let big: Vec<bool> = [n.err > slope * std.f32.max(eye.distance(math.Vec3.new(n.lod.x, n.lod.y, n.lod.z)) - n.lod.w, 1.0) for n in a.nodes]
+    a.chosen(big)
+}
+/// A plain mesh whose surface is within about `error` metres of the source: for collision, picking or export.
+/// `material` is always 0.
+pub fn Asset.mesh(a: Asset, error: f32) -> geo.Mesh {
+    let big: Vec<bool> = [n.err > error / a.step for n in a.nodes]
+    a.extract(a.chosen(big))
+}
+fn Asset.extract(a: Asset, list: [u32]) -> geo.Mesh {
+    let m = geo.Mesh { name: a.name.clone() }
+    let words: Vec<u32> = []
+    let page: u64 = 0
+    for x in list {
+        let i = x.to_u64()
+        while words.len() == 0 || i >= (a.pages[page].first + a.pages[page].count).to_u64() {
+            if words.len() > 0 { page += 1 }
+            words.clear()
+            if i < (a.pages[page].first + a.pages[page].count).to_u64() { a.decode(page, mut words) } else { page += 1 }
+        }
+        let c = a.clusters[i]
+        let base = (m.pos.len() / 3).to_u32()
+        for v in 0..c.verts.to_u64() {
+            let o = c.base.to_u64() + v * 3
+            let (p, q, k) = (words[o], words[o + 1], words[o + 2])
+            for f in [p & 0xffff, p >> 16, q & 0xffff] { m.pos.push(f.to_f32() * a.step) }
+            let n = unpack_normal(q >> 16 | k >> 24 << 16)
+            for f in [n.x, n.y, n.z] { m.nrm.push(f) }
+            for b in [0u32, 8u32, 16u32] {
+                let f = (k >> b & 255).to_f32() / 255.0
+                m.color.push(f * f)
+            }
+            m.color.push(1.0)
+        }
+        for t in 0..c.tris.to_u64() {
+            let w = words[c.base.to_u64() + c.verts.to_u64() * 3 + t]
+            for b in [0u32, 7u32, 14u32] { m.idx.push(base + (w >> b & 127)) }
+        }
+    }
+    for i in 0..m.pos.len() / 3 {
+        m.pos[i * 3] += a.origin.x
+        m.pos[i * 3 + 1] += a.origin.y
+        m.pos[i * 3 + 2] += a.origin.z
+    }
+    let s = Soup.from_mesh(m)
+    Soup.to_mesh(s, m)
+}
+fn unpack_normal(n: u32) -> math.Vec3 {
+    let (x, y) = (((n & 4095).to_f32() - 2048.0) / 2047.0, ((n >> 12).to_f32() - 2048.0) / 2047.0)
+    let z = 1.0 - x.abs() - y.abs()
+    let t = std.f32.max(-z, 0.0)
+    math.Vec3.new(if x >= 0.0 { x - t } else { x + t }, if y >= 0.0 { y - t } else { y + t }, z).normalize_or_zero()
+}
+
+/// A closed, bumpy ball: `6 * n * n * 2` triangles.
+priv fn bumpy(n: u32) -> geo.Mesh {
+    let m = geo.Mesh { name: "bumpy" }
+    let w = n + 1
+    for f in 0..6u32 {
+        let s: f32 = if f % 2 == 0 { 1.0 } else { -1.0 }
+        let base = m.vertex_count().to_u32()
+        for j in 0..w { for i in 0..w {
+            let (u, v) = ((i.to_f32() * 2.0 - n.to_f32()) / n.to_f32(), (j.to_f32() * 2.0 - n.to_f32()) / n.to_f32())
+            let p = if f / 2 == 0 { math.Vec3.new(s, u * s, v) } else if f / 2 == 1 { math.Vec3.new(v, s, u * s) } else { math.Vec3.new(u * s, v, s) }
+            let d = p.normalize_or_zero()
+            let r = 1.0 + 0.1 * (d.x * 9.0).sin() * (d.y * 11.0).cos() + 0.03 * (d.z * 40.0).sin() * (d.x * 37.0).sin()
+            let _ = m.add(d.scale(r), d, 0.0, 0.0)
+        } }
+        for j in 0..n { for i in 0..n {
+            let a = base + j * w + i
+            m.tri(a, a + 1, a + w)
+            m.tri(a + 1, a + w + 1, a + w)
+        } }
+    }
+    m
+}
+test "every cut of the hierarchy is closed and as fine as asked" {
+    provide { std.tasks.PoolTasks } {
+        let m = bumpy(96)
+        assert open_edges(m) == 0
+        let a = build(geo.Model { name: "bumpy", meshes: [m] })
+        dbg("${a.levels} ${a.depth} ${a.groups} ${a.clusters.len()} ${a.pages.len()} ${a.data.len() * 4} ${a.stored_triangles()}")
+        assert a.source_triangles == 6 * 96 * 96 * 2
+        let last = std.u64.MAX
+        for e in [0.0f32, 0.0005f32, 0.002f32, 0.01f32, 0.05f32, 1.0f32] {
+            let x = a.mesh(e)
+            assert open_edges(x) == 0
+            dbg("${e} ${x.triangle_count()}")
+            assert x.triangle_count() < last
+            last = x.triangle_count()
+        }
+        assert last <= 256
+        assert a.mesh(0.0).triangle_count() == a.source_triangles
+        // Cuts that mix levels, as a camera close by makes them.
+        for i in 0..24u32 {
+            let t = i.to_f32() * 1.7
+            let eye = math.Vec3.new(t.sin(), (t * 0.7).cos(), t.cos()).scale(38000.0).add(math.Vec3.splat(32767.0))
+            let x = a.extract(a.cut(eye, 0.002 + 0.001 * i.to_f32()))
+            assert open_edges(x) == 0
+            dbg("${eye.x} ${x.triangle_count()}")
+            assert x.triangle_count() < a.source_triangles && x.triangle_count() > 200
+        }
+    }
+}

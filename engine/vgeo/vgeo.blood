@@ -1,0 +1,513 @@
+namespace vgeo
+
+/// Limits and quality. The defaults suit 1080p on a laptop; memory is about `pages` x 128 KB plus 12 bytes per triangle.
+@derive(Copy) pub struct Desc {
+    /// Geometry kept on the GPU, in pages of 128 KB. Finer pages wait outside when it is full.
+    pub pages: u32 = 1024
+    /// Pages sent to the GPU per frame, at most.
+    pub pages_per_frame: u32 = 24
+    /// Error allowed on screen in pixels. 0.5 is spotless, 2 is cheap.
+    pub pixels: f32 = 1.0
+    /// The same for shadows, in shadow-map texels.
+    pub shadow_texels: f32 = 1.5
+    /// Triangles drawn, at most: for the camera, and for each shadow cascade. Detail drops before it overflows.
+    pub triangles: u32 = 3000000
+    pub shadow_triangles: u32 = 1000000
+    /// Clusters drawn over all views, at most.
+    pub clusters: u32 = 131072
+    /// Hierarchy nodes in flight, at most.
+    pub nodes: u32 = 262144
+    /// First of 3 GPU timer slots: culling, depth for culling, second culling.
+    pub timer: u32 = 20
+}
+@derive(Copy, Eq) pub enum Look { Shaded, Clusters, Levels }
+
+/// What the last measured frame drew. `source` counts every triangle of every instance as modelled.
+@derive(Copy) pub struct Stats {
+    pub triangles: u64 = 0
+    pub late_triangles: u64 = 0
+    pub shadow_triangles: u64 = 0
+    pub clusters: u64 = 0
+    pub source: u64 = 0
+    pub instances: u32 = 0
+    pub pages_loaded: u32 = 0
+    pub pages_total: u32 = 0
+    pub pages_missing: u32 = 0
+    /// Rises above 1 while detail is held back to stay under `Desc.triangles`.
+    pub pressure: f32 = 1.0
+}
+
+/// A placed mesh. Rotation is a unit quaternion.
+@derive(Copy) pub struct Place { pub pos: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }, pub rot: math.Quat = math.Quat { x: 0.0, y: 0.0, z: 0.0, w: 1.0 }, pub scale: f32 = 1.0, pub tint: math.Vec3 = math.Vec3 { x: 1.0, y: 1.0, z: 1.0 } }
+
+/// Where one page is and who needs it. `kids` counts loaded pages that must leave before this one.
+@derive(Copy) priv struct Shelf { asset: u32, page: u32, slot: u32 = 0, kids: u32 = 0, used: u32 = 0, pinned: bool }
+priv struct Part { asset: Asset, first_page: u32, root: u32, material: u32 }
+
+priv const ITEM: u64 = 12
+/// Mirrors `region`s in the shaders: camera, four cascades, camera again after the second look.
+priv const REGIONS: u64 = 6
+
+pub struct Vgeo {
+    pub desc: Desc
+    /// Set to see clusters or levels instead of materials.
+    pub look: Look = Look.Shaded
+    /// Keeps drawing what was last selected, so you can fly around and look at it from behind.
+    pub frozen: bool = false
+    pub stats: Stats = Stats {}
+    parts: Vec<Part> = []
+    shelves: Vec<Shelf> = []
+    slots: Vec<u32>
+    items: Vec<u32> = []
+    owner: Vec<u32> = []
+    free: Vec<u32> = []
+    dirty_from: u64 = 0
+    dirty_to: u64 = 0
+    stale: bool = true
+    depth: u32 = 1
+    frame: u32 = 0
+    w: u32 = 0
+    h: u32 = 0
+    mips: u32 = 0
+    ticket: u32 = 0
+    ticket_draws: u32 = 0
+    page: Vec<u32> = []
+    item_cap: u64 = 0
+    b: Buffers
+    p: Pipes
+    g: Groups = Groups {}
+    depth_tex: rhi.Texture = rhi.Texture {}
+    hzb: rhi.Texture = rhi.Texture {}
+    hzb_views: Vec<rhi.View> = []
+    down: Vec<rhi.Group> = []
+}
+@derive(Copy) priv struct Buffers { views: rhi.Buffer, params: rhi.Buffer, draws: rhi.Buffer, queue: rhi.Buffer, ctl: rhi.Buffer, args: rhi.Buffer, seen: rhi.Buffer, index: rhi.Buffer, pool: rhi.Buffer, items: rhi.Buffer = rhi.Buffer {}, nodes: rhi.Buffer = rhi.Buffer {}, clusters: rhi.Buffer = rhi.Buffer {}, slots: rhi.Buffer = rhi.Buffer {}, uses: rhi.Buffer = rhi.Buffer {}, materials: rhi.Buffer = rhi.Buffer {} }
+@derive(Copy) priv struct Groups { setup: rhi.Group = rhi.Group {}, cull: rhi.Group = rhi.Group {}, step: rhi.Group = rhi.Group {}, tris: rhi.Group = rhi.Group {}, cast: rhi.Group = rhi.Group {}, draw: rhi.Group = rhi.Group {}, from_scene: rhi.Group = rhi.Group {}, from_depth: rhi.Group = rhi.Group {} }
+@derive(Copy) priv struct Pipes {
+    l_setup: rhi.Layout, l_cull: rhi.Layout, l_step: rhi.Layout, l_tris: rhi.Layout, l_cast: rhi.Layout, l_draw: rhi.Layout, l_down: rhi.Layout
+    setup: rhi.Pipeline, start: rhi.Pipeline, walk: rhi.Pipeline, walk_late: rhi.Pipeline, retry: rhi.Pipeline, next_walk: rhi.Pipeline, next_draw: rhi.Pipeline, triangles: rhi.Pipeline, seal: rhi.Pipeline, down: rhi.Pipeline
+    cast: rhi.Pipeline, depth: rhi.Pipeline, draw: rhi.Pipeline, clusters: rhi.Pipeline, levels: rhi.Pipeline
+}
+
+fn Pipes.new(f: gfx.Frame) -> Pipes needs { rhi.Host } {
+    let c = rhi.COMPUTE
+    let l_setup = rhi.layout([rhi.Slot.storage(0, c), rhi.Slot.uniform(1, c), rhi.Slot.storage(2, c)])
+    let l_cull = rhi.layout([rhi.Slot.uniform(0, c), rhi.Slot.uniform(1, c), rhi.Slot.read(2, c), rhi.Slot.read(3, c), rhi.Slot.read(4, c), rhi.Slot.read(5, c), rhi.Slot.storage(6, c), rhi.Slot.storage(7, c), rhi.Slot.storage(8, c), rhi.Slot.storage(9, c), rhi.Slot.texture_raw(10, c, .D2)])
+    let l_step = rhi.layout([rhi.Slot.storage(0, c), rhi.Slot.storage(1, c), rhi.Slot.uniform(2, c)])
+    let l_tris = rhi.layout([rhi.Slot.uniform(0, c), rhi.Slot.uniform(1, c), rhi.Slot.read(2, c), rhi.Slot.read(3, c), rhi.Slot.read(4, c), rhi.Slot.storage(5, c), rhi.Slot.storage(6, c), rhi.Slot.storage(7, c)])
+    let l_cast = rhi.layout([rhi.Slot.read(0, rhi.VERTEX), rhi.Slot.read(1, rhi.VERTEX), rhi.Slot.read(2, rhi.VERTEX)])
+    let l_draw = rhi.layout([rhi.Slot.read(0, rhi.VERTEX), rhi.Slot.read(1, rhi.VERTEX), rhi.Slot.read(2, rhi.VERTEX), rhi.Slot.read(3, rhi.FRAGMENT)])
+    let l_down = rhi.layout([rhi.Slot.texture_raw(0, c, .D2), rhi.Slot.image_write(1, c, .D2, rhi.Format.R32F)])
+    let setup = rhi.shader("${gfx.PRELUDE}${COMMON}${SETUP}")
+    let cull = rhi.shader("${COMMON}${CULL}")
+    let step = rhi.shader("${COMMON}${STEP}")
+    let tris = rhi.shader("${COMMON}${TRIANGLES}")
+    let cast = rhi.shader("${gfx.SHADOW_PRELUDE}${COMMON}${FETCH}${CAST}")
+    let depth = rhi.shader("${gfx.PRELUDE}${COMMON}${FETCH}${DEPTH}")
+    let draw = rhi.shader("${gfx.PRELUDE}${COMMON}${FETCH}${DRAW}")
+    let hdr = rhi.Target { format: gfx.HDR }
+    Pipes {
+        l_setup, l_cull, l_step, l_tris, l_cast, l_draw, l_down
+        setup: rhi.compute(setup, "setup", [f.layout, l_setup])
+        start: rhi.compute(cull, "start", [l_cull])
+        walk: rhi.compute(cull, "walk", [l_cull])
+        walk_late: rhi.compute(cull, "walk_late", [l_cull])
+        retry: rhi.compute(cull, "retry", [l_cull])
+        next_walk: rhi.compute(step, "next_walk", [l_step])
+        next_draw: rhi.compute(step, "next_draw", [l_step])
+        triangles: rhi.compute(tris, "triangles", [l_tris])
+        seal: rhi.compute(tris, "seal", [l_tris])
+        down: rhi.compute(rhi.shader(PYRAMID), "reduce", [l_down])
+        cast: rhi.pipeline(rhi.PipelineDesc { vs: cast, layouts: [f.cast_layout, l_cast], cull: .None, depth_format: gfx.DEPTH, depth_cmp: .Less, depth_bias: 2, depth_slope: 2.0 })
+        depth: rhi.pipeline(rhi.PipelineDesc { vs: depth, layouts: [f.layout, l_draw], cull: .None, depth_format: gfx.DEPTH })
+        draw: rhi.pipeline(rhi.PipelineDesc { vs: draw, fs: draw, layouts: [f.layout, l_draw], cull: .None, depth_format: gfx.DEPTH, samples: gfx.SAMPLES, targets: [hdr] })
+        clusters: rhi.pipeline(rhi.PipelineDesc { vs: draw, fs: draw, fs_entry: "fs_clusters", layouts: [f.layout, l_draw], cull: .None, depth_format: gfx.DEPTH, samples: gfx.SAMPLES, targets: [hdr] })
+        levels: rhi.pipeline(rhi.PipelineDesc { vs: draw, fs: draw, fs_entry: "fs_levels", layouts: [f.layout, l_draw], cull: .None, depth_format: gfx.DEPTH, samples: gfx.SAMPLES, targets: [hdr] })
+    }
+}
+
+pub fn Vgeo.new(f: gfx.Frame, d: Desc) -> Vgeo needs { rhi.Host } {
+    let s = rhi.BUF_STORAGE | rhi.BUF_COPY_DST | rhi.BUF_COPY_SRC
+    let indices = (d.triangles + d.triangles / 3 + d.shadow_triangles * 4).to_u64() * 3
+    let b = Buffers {
+        views: rhi.buffer(6 * 272, s | rhi.BUF_UNIFORM)
+        params: rhi.buffer(144, rhi.BUF_UNIFORM | rhi.BUF_COPY_DST)
+        draws: rhi.buffer(REGIONS * 32, s | rhi.BUF_INDIRECT)
+        queue: rhi.buffer(d.nodes.to_u64() * 16, s)
+        ctl: rhi.buffer(32, s)
+        args: rhi.buffer(48, s | rhi.BUF_INDIRECT)
+        seen: rhi.buffer(d.clusters.to_u64() * 16, s)
+        index: rhi.buffer(indices * 4, s | rhi.BUF_INDEX)
+        pool: rhi.buffer(d.pages.to_u64() * PAGE_WORDS * 4, s)
+    }
+    Vgeo { desc: d, slots: Vec.filled(d.pages.to_u64(), NONE), b, p: Pipes.new(f) }
+}
+
+/// Takes a mesh in and returns its handle. Add meshes while loading: it rebuilds shared tables on the next `upload`.
+pub fn Vgeo.add(mut v: Vgeo, move a: Asset) -> u32 {
+    let first_page = v.shelves.len().to_u32()
+    let root: u32 = 0
+    let material: u32 = 0
+    for p in v.parts {
+        root += p.asset.nodes.len().to_u32()
+        material += p.asset.materials.len().to_u32()
+    }
+    let part = v.parts.len().to_u32()
+    for i in 0..a.pages.len() { v.shelves.push(Shelf { asset: part, page: i.to_u32(), pinned: false }) }
+    for n in a.nodes { if n.leaf && n.err >= ROOT_ERROR { v.shelves[(first_page + n.page).to_u64()].pinned = true } }
+    v.depth = std.num.max(v.depth, a.depth)
+    v.parts.push(Part { root: root + a.nodes.len().to_u32() - 1, first_page, material, asset: a })
+    v.stale = true
+    part
+}
+
+fn Vgeo.fill(mut v: Vgeo, id: u32, mesh: u32, p: Place) {
+    let a = v.parts[mesh.to_u64()]
+    let o = p.pos.add(p.rot.mul_vec3(a.asset.origin.scale(p.scale)))
+    let q = p.rot.normalize_or_identity()
+    let t = p.tint.clamp(math.Vec3.ZERO, math.Vec3.ONE).scale(255.0)
+    let words = [o.x.to_bits(), o.y.to_bits(), o.z.to_bits(), (a.asset.step * p.scale).to_bits(), q.x.to_bits(), q.y.to_bits(), q.z.to_bits(), q.w.to_bits(), a.root, t.x.to_u32() | t.y.to_u32() << 8 | t.z.to_u32() << 16, 1u32, a.material]
+    let i = id.to_u64() * ITEM
+    for k in 0..ITEM { v.items[i + k] = words[k] }
+    v.touch(id)
+}
+fn Vgeo.touch(mut v: Vgeo, id: u32) {
+    let i = id.to_u64()
+    v.dirty_from = if v.dirty_to == 0 { i } else { std.num.min(v.dirty_from, i) }
+    v.dirty_to = std.num.max(v.dirty_to, i + 1)
+}
+/// Puts a copy of `mesh` in the world until `remove`. Tens of thousands are fine.
+pub fn Vgeo.place(mut v: Vgeo, mesh: u32, p: Place) -> u32 {
+    let id = if v.free.len() > 0 {
+        let x = v.free[v.free.len() - 1]
+        v.free.truncate(v.free.len() - 1)
+        x
+    } else {
+        for _k in 0..ITEM { v.items.push(0) }
+        v.owner.push(NONE)
+        (v.owner.len() - 1).to_u32()
+    }
+    v.owner[id.to_u64()] = mesh
+    v.fill(id, mesh, p)
+    v.stats.instances += 1
+    v.stats.source += v.parts[mesh.to_u64()].asset.source_triangles
+    id
+}
+pub fn Vgeo.move_to(mut v: Vgeo, id: u32, p: Place) { if v.owner[id.to_u64()] != NONE { v.fill(id, v.owner[id.to_u64()], p) } }
+pub fn Vgeo.remove(mut v: Vgeo, id: u32) {
+    let mesh = v.owner[id.to_u64()]
+    if mesh == NONE { return }
+    v.owner[id.to_u64()] = NONE
+    v.items[id.to_u64() * ITEM + 10] = 0
+    v.free.push(id)
+    v.touch(id)
+    v.stats.instances -= 1
+    v.stats.source -= v.parts[mesh.to_u64()].asset.source_triangles
+}
+
+fn push_ball(mut w: Vec<u32>, b: math.Vec4) { for f in [b.x, b.y, b.z, b.w] { w.push(f.to_bits()) } }
+fn renew(old: rhi.Buffer, words: Vec<u32>, usage: u32) -> rhi.Buffer needs { rhi.Host } {
+    if old.id != 0 { rhi.destroy_buffer(old) }
+    rhi.buffer_u32(words, usage)
+}
+/// Sends the tables that every mesh shares: nodes, clusters, materials, page slots.
+fn Vgeo.tables(mut v: Vgeo) needs { rhi.Host } {
+    let nodes: Vec<u32> = []
+    let clusters: Vec<u32> = []
+    let mats: Vec<f32> = []
+    for p in v.parts {
+        let base = (nodes.len() / 12).to_u32()
+        let cluster = (clusters.len() / 8).to_u32()
+        for n in p.asset.nodes {
+            push_ball(mut nodes, n.lod)
+            push_ball(mut nodes, n.ball)
+            for w in [n.err.to_bits(), n.first + (if n.leaf { cluster } else { base }), n.count | (if n.leaf { 0x80000000u32 } else { 0u32 }), n.page + p.first_page] { nodes.push(w) }
+        }
+        for i in 0..p.asset.pages.len() {
+            let g = p.asset.pages[i]
+            for k in g.first..g.first + g.count {
+                let c = p.asset.clusters[k.to_u64()]
+                push_ball(mut clusters, c.ball)
+                let two = p.asset.materials[c.material.to_u64()].double_sided
+                for w in [c.cone, if c.child == NONE { NONE } else { c.child + base }, c.base | (i.to_u32() + p.first_page) << 15, c.tris - 1 | (c.verts - 1) << 7 | c.material << 14 | c.level << 24 | (if two { 1u32 << 30 } else { 0u32 })] { clusters.push(w) }
+            }
+        }
+        for k in p.asset.materials { for f in [k.albedo.x, k.albedo.y, k.albedo.z, 1.0, k.rough, k.metal, k.clearcoat, k.sheen, k.emissive.x, k.emissive.y, k.emissive.z, k.translucency, k.ior, 0.0, 0.0, 0.0] { mats.push(f) } }
+    }
+    let s = rhi.BUF_STORAGE | rhi.BUF_COPY_SRC
+    v.b.nodes = renew(v.b.nodes, nodes, s)
+    v.b.clusters = renew(v.b.clusters, clusters, s)
+    let table: Vec<u32> = [x.slot for x in v.shelves]
+    v.b.slots = renew(v.b.slots, table, s)
+    v.b.uses = renew(v.b.uses, Vec.filled(table.len(), 0u32), s)
+    if v.b.materials.id != 0 { rhi.destroy_buffer(v.b.materials) }
+    v.b.materials = rhi.buffer_f32(mats, s)
+    v.stats.pages_total = v.shelves.len().to_u32()
+}
+fn Vgeo.resize(mut v: Vgeo, f: gfx.Frame) needs { rhi.Host } {
+    if v.w != 0 {
+        for t in [v.depth_tex, v.hzb] { rhi.destroy_texture(t) }
+        for x in v.hzb_views { rhi.destroy_view(x) }
+        for g in v.down { rhi.destroy_group(g) }
+        for g in [v.g.from_scene, v.g.from_depth] { rhi.destroy_group(g) }
+    }
+    v.w = f.w
+    v.h = f.h
+    let (w, h) = (under(f.w), under(f.h))
+    v.mips = 1
+    while (std.num.max(w, h) >> v.mips) > 0 { v.mips += 1 }
+    v.depth_tex = rhi.texture(rhi.TextureDesc { w: (f.w + 1) / 2, h: (f.h + 1) / 2, format: gfx.DEPTH, usage: rhi.TEX_RENDER | rhi.TEX_BIND })
+    v.hzb = rhi.texture(rhi.TextureDesc { w, h, mips: v.mips, format: rhi.Format.R32F, usage: rhi.TEX_STORAGE | rhi.TEX_BIND })
+    v.hzb_views = [rhi.view(v.hzb, rhi.ViewDesc { mip: i, mips: 1 }) for i in 0..v.mips]
+    v.down = [rhi.group(v.p.l_down, [rhi.Bind.view(0, v.hzb_views[i - 1]), rhi.Bind.view(1, v.hzb_views[i])]) for i in 1..v.mips.to_u64()]
+    v.g.from_scene = rhi.group(v.p.l_down, [rhi.Bind.texture(0, f.scene_depth), rhi.Bind.view(1, v.hzb_views[0])])
+    v.g.from_depth = rhi.group(v.p.l_down, [rhi.Bind.texture(0, v.depth_tex), rhi.Bind.view(1, v.hzb_views[0])])
+}
+/// The largest power of two within three quarters of `n`.
+fn under(n: u32) -> u32 {
+    let k: u32 = 1
+    while k * 2 <= std.num.max(n * 3 / 4, 1) { k *= 2 }
+    k
+}
+fn Vgeo.bind(mut v: Vgeo) needs { rhi.Host } {
+    if v.g.cull.id != 0 { for g in [v.g.setup, v.g.cull, v.g.step, v.g.tris, v.g.cast, v.g.draw] { rhi.destroy_group(g) } }
+    let b = v.b
+    v.g.setup = rhi.group(v.p.l_setup, [rhi.Bind.buffer(0, b.views), rhi.Bind.buffer(1, b.params), rhi.Bind.buffer(2, b.draws)])
+    v.g.cull = rhi.group(v.p.l_cull, [rhi.Bind.buffer(0, b.views), rhi.Bind.buffer(1, b.params), rhi.Bind.buffer(2, b.items), rhi.Bind.buffer(3, b.nodes), rhi.Bind.buffer(4, b.clusters), rhi.Bind.buffer(5, b.slots), rhi.Bind.buffer(6, b.queue), rhi.Bind.buffer(7, b.ctl), rhi.Bind.buffer(8, b.seen), rhi.Bind.buffer(9, b.uses), rhi.Bind.texture(10, v.hzb)])
+    v.g.step = rhi.group(v.p.l_step, [rhi.Bind.buffer(0, b.ctl), rhi.Bind.buffer(1, b.args), rhi.Bind.buffer(2, b.params)])
+    v.g.tris = rhi.group(v.p.l_tris, [rhi.Bind.buffer(0, b.views), rhi.Bind.buffer(1, b.params), rhi.Bind.buffer(2, b.items), rhi.Bind.buffer(3, b.pool), rhi.Bind.buffer(4, b.seen), rhi.Bind.buffer(5, b.ctl), rhi.Bind.buffer(6, b.index), rhi.Bind.buffer(7, b.draws)])
+    v.g.cast = rhi.group(v.p.l_cast, [rhi.Bind.buffer(0, b.items), rhi.Bind.buffer(1, b.pool), rhi.Bind.buffer(2, b.seen)])
+    v.g.draw = rhi.group(v.p.l_draw, [rhi.Bind.buffer(0, b.items), rhi.Bind.buffer(1, b.pool), rhi.Bind.buffer(2, b.seen), rhi.Bind.buffer(3, b.materials)])
+}
+
+/// Sends changes, moves pages in and out, and reads what the GPU asked for. Call once a frame, after `Frame.begin`.
+pub fn Vgeo.upload(mut v: Vgeo, f: gfx.Frame) needs { rhi.Host } {
+    if v.parts.len() == 0 { return }
+    let bind = v.stale
+    if v.stale {
+        v.listen(true)
+        v.tables()
+        v.stale = false
+    }
+    if v.w != f.w || v.h != f.h {
+        v.resize(f)
+        bind = true
+    }
+    if v.items.len() > v.item_cap || v.item_cap == 0 {
+        v.item_cap = std.num.max(v.items.len() * 2, ITEM * 64)
+        if v.b.items.id != 0 { rhi.destroy_buffer(v.b.items) }
+        v.b.items = rhi.buffer(v.item_cap * 4, rhi.BUF_STORAGE | rhi.BUF_COPY_DST)
+        v.dirty_from = 0
+        v.dirty_to = v.owner.len()
+        bind = true
+    }
+    if v.dirty_to > 0 { rhi.write_u32(v.b.items, v.dirty_from * ITEM * 4, v.items[v.dirty_from * ITEM..v.dirty_to * ITEM]) }
+    v.dirty_to = 0
+    if bind { v.bind() }
+    v.frame += 1
+    v.stream(v.listen(false))
+    let d = v.desc
+    let main = d.triangles * 3
+    let shade = d.shadow_triangles * 3
+    let w: Vec<u32> = [v.owner.len().to_u32(), under(v.w), under(v.h), v.mips, (d.pixels * v.stats.pressure).to_bits(), (d.shadow_texels * v.stats.pressure).to_bits(), d.nodes, d.clusters]
+    for r in 0..6u32 { for x in [if r == 0 { 0u32 } else if r == 5 { main + shade * 4 } else { main + shade * (r - 1) }, if r == 0 { main } else if r == 5 { d.triangles } else { shade }, 0u32, 0u32] { w.push(x) } }
+    for x in [if bind { 1u32 } else { 0u32 }, v.w, v.h, 0u32] { w.push(x) }
+    rhi.write_u32(v.b.params, 0, w)
+}
+
+/// Blocks until the GPU is idle, so the next `upload` sees what the last frame asked for. For tests and headless pictures,
+/// where frames are recorded faster than they are drawn. Native only.
+pub fn Vgeo.wait(v: Vgeo) needs { rhi.Host } { if v.frame > 0 { let _ = rhi.read_now(v.b.ctl, 0, 4) } }
+
+/// Collects last frames' counters when they have arrived, and asks for new ones. Returns the pages in use, or nothing yet.
+fn Vgeo.listen(mut v: Vgeo, drop: bool) -> Vec<u32> needs { rhi.Host } {
+    let none: Vec<u32> = []
+    if v.b.uses.id == 0 { return none }
+    if v.ticket == 0 {
+        if v.frame == 0 || drop { return none }
+        v.ticket = rhi.read_start(v.b.uses, 0, v.shelves.len() * 4)
+        v.ticket_draws = rhi.read_start(v.b.draws, 0, REGIONS * 32)
+        return none
+    }
+    let raw: Vec<u8> = Vec.filled(v.stats.pages_total.to_u64() * 4, 0u8)
+    if !rhi.read_done(v.ticket, mut raw) {
+        if drop { v.ticket = 0 }
+        return none
+    }
+    v.ticket = 0
+    let d: Vec<u8> = Vec.filled(REGIONS * 32, 0u8)
+    if rhi.read_done(v.ticket_draws, mut d) {
+        let n = words_of(d)
+        v.stats.triangles = n[6].to_u64()
+        v.stats.late_triangles = n[46].to_u64()
+        v.stats.shadow_triangles = (n[14] + n[22] + n[30] + n[38]).to_u64()
+        v.stats.clusters = (n[7] + n[47]).to_u64()
+        let full: f32 = 0.0
+        for r in 0..REGIONS {
+            let room = if r == 0 { v.desc.triangles } else if r == 5 { v.desc.triangles / 3 } else { v.desc.shadow_triangles }
+            full = std.f32.max(full, n[r * 8 + 6].to_f32() / room.to_f32())
+        }
+        // Triangles fall off with the square of the error, so this settles in a few steps.
+        if full > 0.95 { v.stats.pressure = std.f32.min(v.stats.pressure * std.f32.min((full / 0.85).sqrt(), 1.5), 64.0) } else if full < 0.75 { v.stats.pressure = std.f32.max(v.stats.pressure * 0.97, 1.0) }
+    }
+    words_of(raw)
+}
+fn words_of(b: [u8]) -> Vec<u32> { [b[i * 4].to_u32() | b[i * 4 + 1].to_u32() << 8 | b[i * 4 + 2].to_u32() << 16 | b[i * 4 + 3].to_u32() << 24 for i in 0..b.len() / 4] }
+
+/// Loads what is asked for, loudest first, and drops what was not used for longest. A page only comes in after the pages it
+/// depends on and only leaves after those that depend on it, so any mix of loaded pages draws without cracks.
+fn Vgeo.stream(mut v: Vgeo, uses: Vec<u32>) needs { rhi.Host } {
+    let wish: Vec<u64> = []
+    for i in 0..uses.len() {
+        if uses[i] == 0 { continue }
+        v.shelves[i].used = v.frame
+        if v.shelves[i].slot == 0 { wish.push(uses[i].to_u64() << 32 | (0xffffffffu64 - i)) }
+    }
+    for i in 0..v.shelves.len() { if v.shelves[i].pinned && v.shelves[i].slot == 0 { wish.push(0xffffffffu64 << 32 | (0xffffffffu64 - i)) } }
+    if uses.len() > 0 { v.stats.pages_missing = wish.len().to_u32() }
+    if wish.len() == 0 { return }
+    wish.sort_unstable()
+    let budget = v.desc.pages_per_frame
+    let k = wish.len()
+    while k > 0 && budget > 0 {
+        k -= 1
+        let id = v.ready(0xffffffffu64 - (wish[k] & 0xffffffffu64))
+        if v.shelves[id].slot != 0 { continue }
+        let slot = v.room()
+        if slot == NONE { return }
+        v.bring(id, slot)
+        budget -= 1
+        // Coarser pages came first; this one may still be waiting.
+        if id != 0xffffffffu64 - (wish[k] & 0xffffffffu64) { k += 1 }
+    }
+}
+/// `id`, or the first page it still waits for.
+fn Vgeo.ready(v: Vgeo, id: u64) -> u64 {
+    let s = v.shelves[id]
+    let p = v.parts[s.asset.to_u64()]
+    let g = p.asset.pages[s.page.to_u64()]
+    for i in g.deps..g.deps + g.dep_count {
+        let d = (p.asset.deps[i.to_u64()] + p.first_page).to_u64()
+        if v.shelves[d].slot == 0 { return v.ready(d) }
+    }
+    id
+}
+/// A free slot, making one if a page has been idle for a while.
+fn Vgeo.room(mut v: Vgeo) -> u32 needs { rhi.Host } {
+    let best = NONE
+    let oldest = std.num.max(v.frame, 12) - 12
+    for i in 0..v.slots.len() {
+        if v.slots[i] == NONE { return i.to_u32() }
+        let s = v.shelves[v.slots[i].to_u64()]
+        if !s.pinned && s.kids == 0 && s.used < oldest {
+            oldest = s.used
+            best = i.to_u32()
+        }
+    }
+    if best == NONE { return NONE }
+    let id = v.slots[best.to_u64()].to_u64()
+    v.shelves[id].slot = 0
+    v.hold(id, false)
+    v.slots[best.to_u64()] = NONE
+    v.stats.pages_loaded -= 1
+    rhi.write_u32(v.b.slots, id * 4, [0u32])
+    best
+}
+fn Vgeo.hold(mut v: Vgeo, id: u64, on: bool) {
+    let s = v.shelves[id]
+    let (first, deps) = (v.parts[s.asset.to_u64()].first_page, v.parts[s.asset.to_u64()].asset.pages[s.page.to_u64()])
+    for i in deps.deps..deps.deps + deps.dep_count {
+        let d = (v.parts[s.asset.to_u64()].asset.deps[i.to_u64()] + first).to_u64()
+        if on { v.shelves[d].kids += 1 } else { v.shelves[d].kids -= 1 }
+    }
+}
+fn Vgeo.bring(mut v: Vgeo, id: u64, slot: u32) needs { rhi.Host } {
+    let s = v.shelves[id]
+    v.parts[s.asset.to_u64()].asset.decode(s.page.to_u64(), mut v.page)
+    rhi.write_u32(v.b.pool, slot.to_u64() * PAGE_WORDS * 4, v.page)
+    rhi.write_u32(v.b.slots, id * 4, [slot + 1])
+    v.slots[slot.to_u64()] = id.to_u32()
+    v.shelves[id].slot = slot + 1
+    v.shelves[id].used = v.frame
+    v.hold(id, true)
+    v.stats.pages_loaded += 1
+}
+
+fn Vgeo.pyramid(v: Vgeo, mut c: rhi.Cmd, first: rhi.Group) {
+    c.pipeline(v.p.down)
+    let (w, h) = (under(v.w), under(v.h))
+    for m in 0..v.mips {
+        c.group(0, if m == 0 { first } else { v.down[m.to_u64() - 1] })
+        c.dispatch((std.num.max(w >> m, 1) + 7) / 8, (std.num.max(h >> m, 1) + 7) / 8, 1)
+    }
+}
+fn Vgeo.next(v: Vgeo, mut c: rhi.Cmd, p: rhi.Pipeline) {
+    c.pipeline(p)
+    c.group(0, v.g.step)
+    c.dispatch(1, 1, 1)
+}
+/// Walks down the hierarchy, then writes the triangles of what was found.
+fn Vgeo.descend(v: Vgeo, mut c: rhi.Cmd, walk: rhi.Pipeline) {
+    for _i in 0..=v.depth {
+        v.next(mut c, v.p.next_walk)
+        c.pipeline(walk)
+        c.group(0, v.g.cull)
+        c.dispatch_indirect(v.b.args, 0)
+    }
+    v.next(mut c, v.p.next_draw)
+    c.pipeline(v.p.triangles)
+    c.group(0, v.g.tris)
+    c.dispatch_indirect(v.b.args, 16)
+    c.pipeline(v.p.seal)
+    c.dispatch(1, 1, 1)
+}
+/// Selects what to draw, for the camera and all shadow cascades. Record it outside any pass, before the shadow passes.
+pub fn Vgeo.compute(v: Vgeo, f: gfx.Frame, mut c: rhi.Cmd) {
+    if v.frozen || v.parts.len() == 0 { return }
+    c.clear_buffer(v.b.ctl)
+    c.clear_buffer(v.b.uses)
+    // First look: against the depth of the last frame, from where the camera was then.
+    c.compute(v.desc.timer)
+    v.pyramid(mut c, v.g.from_scene)
+    c.pipeline(v.p.setup)
+    c.group(0, f.group(false))
+    c.group(1, v.g.setup)
+    c.dispatch(1, 1, 1)
+    c.pipeline(v.p.start)
+    c.group(0, v.g.cull)
+    c.dispatch((v.owner.len().to_u32() + 63) / 64, 1, 1)
+    v.descend(mut c, v.p.walk)
+    c.end()
+    // Second look: at what that hid, against the depth of what was just found.
+    c.render([], .Some(rhi.Depth { view: v.depth_tex.view(), clear: .Some(0.0f32) }), v.desc.timer + 1)
+    c.pipeline(v.p.depth)
+    c.group(0, f.group(false))
+    c.group(1, v.g.draw)
+    c.indices(v.b.index)
+    c.draw_indexed_indirect(v.b.draws, 0)
+    c.end()
+    c.compute(v.desc.timer + 2)
+    v.pyramid(mut c, v.g.from_depth)
+    c.pipeline(v.p.retry)
+    c.group(0, v.g.cull)
+    c.dispatch_indirect(v.b.args, 32)
+    v.descend(mut c, v.p.walk_late)
+    c.end()
+}
+/// Inside `Frame.begin_shadow(cascade)`.
+pub fn Vgeo.cast(v: Vgeo, mut c: rhi.Cmd, cascade: u32) {
+    if v.parts.len() == 0 { return }
+    c.pipeline(v.p.cast)
+    c.group(1, v.g.cast)
+    c.indices(v.b.index)
+    c.draw_indexed_indirect(v.b.draws, (cascade.to_u64() + 1) * 32)
+}
+/// Inside `Frame.begin_opaque`.
+pub fn Vgeo.draw(v: Vgeo, mut c: rhi.Cmd) {
+    if v.parts.len() == 0 { return }
+    c.pipeline(match v.look { .Shaded => v.p.draw, .Clusters => v.p.clusters, .Levels => v.p.levels })
+    c.group(1, v.g.draw)
+    c.indices(v.b.index)
+    c.draw_indexed_indirect(v.b.draws, 0)
+    c.draw_indexed_indirect(v.b.draws, 5 * 32)
+}
