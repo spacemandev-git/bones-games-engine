@@ -16,7 +16,7 @@ else
     play) exec "build/$g" ;;
     record) BONES_RECORD=$f exec "build/$g" ;;
     watch) BONES_REPLAY=$f exec "build/$g" ;;
-    check) r=$(BONES_HEADLESS=1 BONES_SIZE=320x180 BONES_FAST=100 BONES_FRAMES=100000 BONES_REPLAY=$f "build/$g") ;;
+    check) r=$(BONES_HEADLESS=1 BONES_SIZE=320x180 BONES_FAST=100 BONES_FRAMES=100000 BONES_REPLAY=$f "build/$g" 2>&1) ;;
     *) sed -n '2,7p' "$0"; exit 2 ;;
   esac
 fi
