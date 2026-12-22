@@ -1,0 +1,644 @@
+namespace city
+
+@derive(Copy, Eq) pub enum Control { Free, GiveWay, Signals }
+
+/// A stretch of road between two nodes. `way` holds its lanes and widths (its `pts` are empty here).
+pub struct Road {
+    pub a: u32
+    pub b: u32
+    pub way: Way
+    /// Centre line from node to node, at most 12 m between points, with height and distance.
+    pub pts: Vec<math.Vec2> = []
+    pub y: Vec<f32> = []
+    pub s: Vec<f32> = []
+    /// Unit offsets to the right, mitred at bends: the point `u` metres right of point i is `pts[i] + nrm[i] * u`.
+    pub nrm: Vec<math.Vec2> = []
+    /// The open stretch runs over points `from..=to`; beyond it the junctions begin.
+    pub from: u64 = 0
+    pub to: u64 = 0
+    /// Half the width between the kerbs.
+    pub half: f32 = 0.0
+    /// Zebra or signal crossing at each end of the open stretch.
+    pub cross_a: bool = false
+    pub cross_b: bool = false
+    /// 1 when driving on the right, -1 on the left.
+    pub hand: f32 = 1.0
+}
+/// One road's end at a node, in order around it (from +x towards +z).
+@derive(Copy) pub struct Arm { pub road: u32, pub out: bool, pub dir: math.Vec2, pub angle: f32, priv trim: f32 }
+/// The rounded pavement between arm k and arm k + 1: the kerb line and the building line, point for point.
+pub struct Corner { pub kerb: Vec<math.Vec2>, pub back: Vec<math.Vec2> }
+pub struct Node {
+    pub p: math.Vec2
+    pub y: f32 = 0.0
+    /// Metres above the ground: 7 per level.
+    pub lift: f32 = 0.0
+    pub control: Control = Control.Free
+    pub arms: Vec<Arm> = []
+    pub corners: Vec<Corner> = []
+}
+
+/// A place on a road, from `City.road_at`.
+@derive(Copy, Eq) pub enum Part { Lane, Edge, Pavement, Junction }
+@derive(Copy) pub struct RoadHit {
+    pub part: Part
+    /// `NONE` inside a junction.
+    pub road: u32
+    /// `NONE` on an open road.
+    pub node: u32
+    pub pos: math.Vec3
+    pub nrm: math.Vec3
+    /// Metres along the road from its first node, and right of its centre line.
+    pub s: f32
+    pub side: f32
+    /// 0, 1, 2 outwards from the middle along the road; -1, -2, -3 against it. 0 when not on a lane.
+    pub lane: i32
+    /// `geo` surface kind.
+    pub ground: u32
+}
+/// A point on a road's centre line.
+@derive(Copy) pub struct Spot { pub p: math.Vec2, pub y: f32, pub dir: math.Vec2, pub grade: f32 }
+
+const LIFT: f32 = 7.0
+
+pub fn Road.length(r: Road) -> f32 { r.s[r.s.len() - 1] }
+/// Distance along the road where the open stretch begins and ends.
+pub fn Road.open(r: Road) -> (f32, f32) { (r.s[r.from], r.s[r.to]) }
+pub fn Road.edge(r: Road, i: u64, u: f32) -> math.Vec2 { r.pts[i].add(r.nrm[i].scale(u)) }
+fn Road.seg(r: Road, s: f32) -> u64 {
+    let lo: u64 = 0
+    let hi = r.s.len() - 1
+    while hi - lo > 1 {
+        let m = (lo + hi) / 2
+        if r.s[m] <= s { lo = m } else { hi = m }
+    }
+    lo
+}
+pub fn Road.at(r: Road, s: f32) -> Spot {
+    let i = r.seg(s)
+    let len = most(r.s[i + 1] - r.s[i], 0.001)
+    let t = least(most((s - r.s[i]) / len, 0.0), 1.0)
+    Spot { p: r.pts[i].lerp(r.pts[i + 1], t), y: r.y[i] + (r.y[i + 1] - r.y[i]) * t, dir: r.pts[i + 1].sub(r.pts[i]).normalize_or_zero(), grade: (r.y[i + 1] - r.y[i]) / len }
+}
+/// Metres right of the centre line of a lane: 0, 1, 2 outwards along the road, -1, -2, -3 against it.
+pub fn Road.lane_side(r: Road, lane: i32) -> f32 {
+    let w = r.way.lane
+    let mid = (r.way.back.to_f32() - r.way.fwd.to_f32()) * w * 0.5
+    let k = if lane >= 0 { lane.to_f32() + 0.5 } else { lane.to_f32() + 0.5 }
+    r.hand * (mid + k * w + (if lane >= 0 { r.way.median } else { -r.way.median }) * 0.5)
+}
+fn Road.lane_at(r: Road, side: f32) -> i32 {
+    let w = r.way.lane
+    let u = r.hand * side - (r.way.back.to_f32() - r.way.fwd.to_f32()) * w * 0.5
+    let k = (u.abs() - r.way.median * 0.5) / w
+    if k < 0.0 { return 0 }
+    if u > 0.0 { k.to_i32() } else { -1 - k.to_i32() }
+}
+
+priv struct Raw { way: u64, a: u32, b: u32, pts: Vec<math.Vec2>, flip: bool, alive: bool }
+
+@overflow(wrap) fn key_of(p: math.Vec2) -> u64 {
+    let (x, z) = ((p.x * 20.0 + 0.5).floor().to_i64() + 0x40000000, (p.y * 20.0 + 0.5).floor().to_i64() + 0x40000000)
+    (x.to_u64() << 32) | z.to_u64()
+}
+fn seed_at(p: math.Vec2) -> u32 { (key_of(p) % 0xfffffffbu64).to_u32() }
+fn same_road(a: Way, b: Way) -> bool {
+    a.kind == b.kind && a.fwd == b.fwd && a.back == b.back && a.lane == b.lane && a.edge == b.edge && a.walk == b.walk && a.median == b.median && a.level == b.level && a.form == b.form && a.lit == b.lit
+}
+fn Way.settings(w: Way, flip: bool) -> Way {
+    Way { kind: w.kind, name: w.name.clone(), fwd: if flip { w.back } else { w.fwd }, back: if flip { w.fwd } else { w.back }, lane: w.lane, edge: w.edge, median: w.median, walk: w.walk, speed: w.speed, level: w.level, form: w.form, lit: w.lit }
+}
+/// Splits ways where they share points, then joins what only bends.
+fn weld(ways: [Way]) -> (Vec<Raw>, Vec<math.Vec2>) {
+    let uses: Map<u64, u32> = Map.new()
+    for w in ways {
+        for i in 0..w.pts.len() {
+            let k = key_of(w.pts[i])
+            let end: u32 = if i == 0 || i + 1 == w.pts.len() { 2 } else { 1 }
+            uses.insert(k, (uses.lookup(k) ?? 0) + end)
+        }
+    }
+    let ids: Map<u64, u32> = Map.new()
+    let at: Vec<math.Vec2> = []
+    let raws: Vec<Raw> = []
+    let touch: Vec<Vec<u64>> = []
+    for wi in 0..ways.len() {
+        let from: u32 = NONE
+        let run: Vec<math.Vec2> = []
+        for p in ways[wi].pts {
+            if run.len() > 0 && run[run.len() - 1].distance(p) < 0.05 { continue }
+            run.push(p)
+            let k = key_of(p)
+            if (uses.lookup(k) ?? 0) < 2 { continue }
+            let id = ids.lookup(k) ?? NONE
+            if id == NONE {
+                id = at.len().to_u32()
+                ids.insert(k, id)
+                at.push(p)
+                touch.push([])
+            }
+            if from != NONE && run.len() > 1 {
+                touch[from.to_u64()].push(raws.len())
+                touch[id.to_u64()].push(raws.len())
+                raws.push(Raw { way: wi, a: from, b: id, pts: run.clone(), flip: false, alive: true })
+            }
+            from = id
+            run = [p]
+        }
+    }
+    for n in 0..at.len() {
+        if touch[n].len() != 2 || touch[n][0] == touch[n][1] { continue }
+        let (i, j) = (touch[n][0], touch[n][1])
+        let id = n.to_u32()
+        // Turn i to end here and j to start here.
+        if raws[i].b != id { flip_raw(mut raws[i]) }
+        if raws[j].a != id { flip_raw(mut raws[j]) }
+        if raws[i].b != id || raws[j].a != id { continue }
+        let (wa, wb) = (ways[raws[i].way].settings(raws[i].flip), ways[raws[j].way].settings(raws[j].flip))
+        if !same_road(wa, wb) { continue }
+        let (p, q) = (raws[i].pts.clone(), raws[j].pts.clone())
+        let d0 = p[p.len() - 1].sub(p[p.len() - 2]).normalize_or_zero()
+        let d1 = q[1].sub(q[0]).normalize_or_zero()
+        if d0.dot(d1) < 0.6 { continue }
+        for k in 1..q.len() { p.push(q[k]) }
+        let far = raws[j].b
+        raws[i].pts = p
+        raws[i].b = far
+        raws[j].alive = false
+        let t = [if x == j { i } else { x } for x in touch[far.to_u64()]]
+        touch[far.to_u64()] = t
+        touch[n] = []
+    }
+    (raws, at)
+}
+fn flip_raw(mut r: Raw) {
+    let a = r.a
+    r.a = r.b
+    r.b = a
+    r.pts.reverse()
+    r.flip = !r.flip
+}
+
+/// Points no more than 12 m apart, with a point exactly at each distance in `cuts`.
+fn dense(pts: [math.Vec2], cuts: [f32]) -> Vec<math.Vec2> {
+    let out: Vec<math.Vec2> = [pts[0]]
+    let s: f32 = 0.0
+    for i in 0..pts.len() - 1 {
+        let (a, b) = (pts[i], pts[i + 1])
+        let len = a.distance(b)
+        let stops: Vec<f32> = []
+        let n = (len / 12.0).ceil().to_u32()
+        for k in 1..=n { stops.push(len * k.to_f32() / n.to_f32()) }
+        for c in cuts { if c > s + 0.05 && c < s + len - 0.05 { stops.push(c - s) } }
+        stops.sort_by { x, y => order(x, y) }
+        let last: f32 = 0.0
+        for t in stops {
+            let on_cut = false
+            for c in cuts { if (c - s - t).abs() < 0.001 { on_cut = true } }
+            if t - last < 1.0 && t < len && !on_cut { continue }
+            out.push(a.lerp(b, t / len))
+            last = t
+        }
+        s += len
+    }
+    out
+}
+fn distances(p: [math.Vec2]) -> Vec<f32> {
+    let s: Vec<f32> = [0.0f32]
+    for i in 1..p.len() { s.push(s[i - 1] + p[i].distance(p[i - 1])) }
+    s
+}
+fn mitres(p: [math.Vec2]) -> Vec<math.Vec2> {
+    let n = p.len()
+    let out: Vec<math.Vec2> = Vec.with_capacity(n)
+    for i in 0..n {
+        let a = right((if i > 0 { p[i].sub(p[i - 1]) } else { p[1].sub(p[0]) }).normalize_or_zero())
+        let b = right((if i + 1 < n { p[i + 1].sub(p[i]) } else { p[i].sub(p[i - 1]) }).normalize_or_zero())
+        let m = a.add(b)
+        out.push(m.scale(1.0 / most(m.dot(m) * 0.5, 0.4)))
+    }
+    out
+}
+
+/// A built city: the road network with real shapes and heights, and everything that stands beside it.
+pub struct City {
+    pub name: str = "city"
+    pub style: Region = Region.European
+    pub left_hand: bool = false
+    pub nodes: Vec<Node> = []
+    pub roads: Vec<Road> = []
+    pub sites: Vec<Site> = []
+    pub areas: Vec<Area> = []
+    pub trees: Vec<Tree> = []
+    pub lamps: Vec<Lamp> = []
+    /// The ground, with the roads cut into it once built.
+    pub ground: geo.Heights
+    cells: Cells = Cells {}
+    seg_road: Vec<u32> = []
+    seg_at: Vec<u32> = []
+    site_cells: Cells = Cells {}
+}
+
+/// Builds the network: joins ways, shapes junctions, sets heights from the ground.
+pub fn City.network(plan: Plan, ground: geo.Heights) -> City {
+    let (raws, at) = weld(plan.ways)
+    let c = City { name: plan.name.clone(), style: plan.style, left_hand: plan.left_hand, ground: ground.clone() }
+    let ids: Vec<u32> = Vec.filled(at.len(), NONE)
+    for r in raws {
+        if !r.alive { continue }
+        for e in [r.a, r.b] {
+            if ids[e.to_u64()] == NONE {
+                ids[e.to_u64()] = c.nodes.len().to_u32()
+                c.nodes.push(Node { p: at[e.to_u64()] })
+            }
+        }
+        let way = plan.ways[r.way].settings(r.flip)
+        let half = way.half()
+        c.roads.push(Road { a: ids[r.a.to_u64()], b: ids[r.b.to_u64()], way, half, pts: dense(r.pts, []), hand: if plan.left_hand { -1.0 } else { 1.0 } })
+    }
+    c.shape_nodes(plan.signals)
+    c.set_heights()
+    c.index()
+    c
+}
+fn City.shape_nodes(mut c: City, signals: [math.Vec2]) {
+    for i in 0..c.roads.len() {
+        c.roads[i].s = distances(c.roads[i].pts)
+        c.roads[i].y = Vec.filled(c.roads[i].pts.len(), 0.0f32)
+        let len = c.roads[i].length()
+        for out in [true, false] {
+            let d = if out { c.roads[i].at(least(14.0, len)).p.sub(c.roads[i].pts[0]) } else { c.roads[i].at(most(len - 14.0, 0.0)).p.sub(c.roads[i].at(len).p) }
+            let dir = d.normalize_or_zero()
+            let n = (if out { c.roads[i].a } else { c.roads[i].b }).to_u64()
+            c.nodes[n].arms.push(Arm { road: i.to_u32(), out, dir, angle: std.f32.atan2(dir.y, dir.x), trim: 0.0 })
+        }
+    }
+    // How far each arm must stop from its node so that neighbouring kerbs and building lines clear each other.
+    let trims: Vec<(f32, f32)> = Vec.filled(c.roads.len(), (0.0f32, 0.0f32))
+    for n in 0..c.nodes.len() {
+        c.nodes[n].arms.sort_by { x, y => order(x.angle, y.angle) }
+        let arms = c.nodes[n].arms.clone()
+        let k = arms.len()
+        for i in 0..k {
+            let t: f32 = if k > 1 { 1.5 } else { 0.0 }
+            if k > 1 {
+                for j in [(i + 1) % k, (i + k - 1) % k] {
+                    let cosine = arms[i].dir.dot(arms[j].dir)
+                    let sine = cross2(arms[i].dir, arms[j].dir) * (if j == (i + 1) % k { 1.0f32 } else { -1.0f32 })
+                    let (hi, hj) = (c.roads[arms[i].road.to_u64()].reach(), c.roads[arms[j].road.to_u64()].reach())
+                    if sine > 0.05 { t = most(t, (hj + hi * cosine) / sine + 2.0) } else if k == 2 && cosine < 0.0 { t = most(t, hi * -sine + 1.5) } else if cosine > 0.9 { t = most(t, 45.0) }
+                }
+            }
+            c.nodes[n].arms[i].trim = least(t, 45.0)
+            let r = arms[i].road.to_u64()
+            if arms[i].out { trims[r].0 = least(t, 45.0) } else { trims[r].1 = least(t, 45.0) }
+        }
+    }
+    for i in 0..c.roads.len() {
+        let len = c.roads[i].length()
+        let (a, b) = trims[i]
+        if a + b > len * 0.8 {
+            let k = len * 0.8 / (a + b)
+            a *= k
+            b *= k
+        }
+        let pts = dense(c.roads[i].pts, [a, len - b])
+        let s = distances(pts)
+        let last = s.len() - 1
+        let (from, to) = (0u64, last)
+        while from + 1 < last && s[from] < a - 0.02 { from += 1 }
+        while to > from + 1 && s[to] > len - b + 0.02 { to -= 1 }
+        c.roads[i].from = from
+        c.roads[i].to = to
+        c.roads[i].nrm = mitres(pts)
+        c.roads[i].s = s
+        c.roads[i].pts = pts
+    }
+    for n in 0..c.nodes.len() { c.shape_node(n, signals) }
+}
+/// Half the width including pavements.
+pub fn Road.reach(r: Road) -> f32 { r.half + r.way.walk }
+
+fn City.shape_node(mut c: City, n: u64, signals: [math.Vec2]) {
+    let arms = c.nodes[n].arms.clone()
+    let k = arms.len()
+    let corners: Vec<Corner> = []
+    let (big, walks, flat, small) = (0u32, 0u32, true, false)
+    for i in 0..k {
+        let x = c.roads[arms[i].road.to_u64()]
+        let y = c.roads[arms[(i + 1) % k].road.to_u64()]
+        let (bx, by) = (arms[i].out, arms[(i + 1) % k].out)
+        if x.way.kind is .Avenue { big += 1 }
+        if x.way.walk > 1.5 { walks += 1 }
+        if x.way.level != 0 { flat = false }
+        if x.way.kind is .Alley | .Track { small = true }
+        let kerb = bend(x, bx, x.half, y, by, y.half, k == 1)
+        let back = bend(x, bx, x.reach(), y, by, y.reach(), k == 1)
+        corners.push(Corner { kerb, back })
+    }
+    let p = c.nodes[n].p
+    let asked = false
+    for s in signals { if s.distance(p) < 12.0 { asked = true } }
+    if k >= 3 && flat {
+        c.nodes[n].control = if asked || big >= 3 || (big == 2 && !small && mix(seed_at(p), 3) % 3 != 0) { .Signals } else { .GiveWay }
+        if walks >= 2 {
+            for a in arms {
+                let r = a.road.to_u64()
+                let (s0, s1) = c.roads[r].open()
+                if s1 - s0 < 16.0 || c.roads[r].way.walk < 1.5 || (small && !(c.nodes[n].control is .Signals)) { continue }
+                if a.out { c.roads[r].cross_a = true } else { c.roads[r].cross_b = true }
+            }
+        }
+    }
+    c.nodes[n].corners = corners
+}
+fn round_end(c: math.Vec2, r: math.Vec2) -> Vec<math.Vec2> {
+    let q = right(r)
+    [c.add(r.scale((k.to_f32() * std.f32.PI / 12.0).cos())).add(q.scale((k.to_f32() * std.f32.PI / 12.0).sin())) for k in 0..=12u32]
+}
+const BEND: u32 = 7
+/// The line from the left side of arm x to the right side of the next arm y (seen outwards), `hx` and `hy` from their middles.
+fn bend(x: Road, x_out: bool, hx: f32, y: Road, y_out: bool, hy: f32, dead_end: bool) -> Vec<math.Vec2> {
+    let (ix, iy) = (if x_out { x.from } else { x.to }, if y_out { y.from } else { y.to })
+    let (sx, sy) = (if x_out { 1.0f32 } else { -1.0f32 }, if y_out { -1.0f32 } else { 1.0f32 })
+    let (p, q) = (x.edge(ix, hx * sx), y.edge(iy, hy * sy))
+    if dead_end { return round_end(x.pts[ix], p.sub(x.pts[ix])) }
+    let dx = x.pts[if x_out { ix + 1 } else { ix - 1 }].sub(x.pts[ix]).normalize_or_zero()
+    let dy = y.pts[if y_out { iy + 1 } else { iy - 1 }].sub(y.pts[iy]).normalize_or_zero()
+    let det = cross2(dx, dy)
+    let mid = p.lerp(q, 0.5)
+    if det.abs() > 0.08 {
+        let w = p.sub(q)
+        let (a, b) = (cross2(w, dy) / det, cross2(w, dx) / det)
+        if a > 0.0 && b > 0.0 && a < 60.0 && b < 60.0 { mid = p.sub(dx.scale(a)) }
+    }
+    [p.lerp(mid, i.to_f32() / BEND.to_f32()).lerp(mid.lerp(q, i.to_f32() / BEND.to_f32()), i.to_f32() / BEND.to_f32()) for i in 0..=BEND]
+}
+
+fn City.set_heights(mut c: City) {
+    for n in 0..c.nodes.len() {
+        let level: i32 = 99
+        let any: i32 = -99
+        for a in c.nodes[n].arms {
+            let l = c.roads[a.road.to_u64()].way.level
+            level = std.num.min(level, l)
+            any = std.num.max(any, l)
+        }
+        c.nodes[n].lift = (if level > 0 && level < 99 { level } else if any < 0 && any > -99 { any } else { 0 }).to_f32() * LIFT
+        let p = c.nodes[n].p
+        let sum: f32 = 0.0
+        for d in [v2(0.0, 0.0), v2(7.0, 0.0), v2(-7.0, 0.0), v2(0.0, 7.0), v2(0.0, -7.0)] { sum += c.ground.height(p.x + d.x, p.y + d.y) }
+        c.nodes[n].y = sum * 0.2 + c.nodes[n].lift
+    }
+    for i in 0..c.roads.len() {
+        let r = c.roads[i]
+        let (a, b) = (r.a.to_u64(), r.b.to_u64())
+        let (ya, yb, la, lb) = (c.nodes[a].y, c.nodes[b].y, c.nodes[a].lift, c.nodes[b].lift)
+        let n = r.pts.len()
+        let len = r.length()
+        let (s0, s1) = r.open()
+        let h = [c.ground.height(p.x, p.y) for p in r.pts]
+        let straight = !(r.way.form is .Ground) && r.way.level <= 0
+        for _pass in 0..(if r.way.level != 0 { 30u32 } else { 4u32 }) {
+            let last = h[0]
+            for k in 1..n - 1 {
+                let v = (last + h[k] * 2.0 + h[k + 1]) * 0.25
+                last = h[k]
+                h[k] = v
+            }
+        }
+        // A bridge between two ground nodes rises over whatever it crosses, as steeply as 6 %.
+        let hump = if r.way.level > 0 && la == 0.0 && lb == 0.0 { least(LIFT, len * 0.03) } else { 0.0 }
+        for k in 0..n {
+            let t = r.s[k] / len
+            h[k] = if straight { ya + (yb - ya) * step01(0.0, 1.0, t) } else { h[k] + la + (lb - la) * step01(s0 / len, s1 / len, t) + hump * step01(0.0, 0.5, t) * step01(1.0, 0.5, t) }
+        }
+        let (ea, eb) = (ya - h[r.from], yb - h[r.to])
+        let ramp = least(70.0, (s1 - s0) * 0.5)
+        let y: Vec<f32> = Vec.with_capacity(n)
+        for k in 0..n {
+            let s = r.s[k]
+            y.push(if s <= s0 { ya } else if s >= s1 { yb } else { h[k] + ea * (1.0 - step01(0.0, ramp, s - s0)) + eb * (1.0 - step01(0.0, ramp, s1 - s)) })
+        }
+        c.roads[i].y = y
+    }
+}
+fn City.index(mut c: City) {
+    let boxes: Vec<Boxed> = []
+    c.seg_road = []
+    c.seg_at = []
+    for i in 0..c.roads.len() {
+        let r = c.roads[i]
+        let m = v2(r.reach() * 1.3, r.reach() * 1.3)
+        for k in r.from..r.to {
+            boxes.push(Boxed { lo: r.pts[k].min(r.pts[k + 1]).sub(m), hi: r.pts[k].max(r.pts[k + 1]).add(m), item: c.seg_road.len().to_u32() })
+            c.seg_road.push(i.to_u32())
+            c.seg_at.push(k.to_u32())
+        }
+    }
+    for i in 0..c.nodes.len() {
+        let n = c.nodes[i]
+        let (lo, hi) = (n.p, n.p)
+        for q in n.corners { for p in q.back {
+            lo = lo.min(p)
+            hi = hi.max(p)
+        } }
+        boxes.push(Boxed { lo, hi, item: i.to_u32() | 0x80000000u32 })
+    }
+    c.cells = Cells.of(boxes, 32.0)
+}
+fn Way.surface(w: Way) -> u32 { if w.kind is .Track { geo.GRAVEL } else { geo.ASPHALT } }
+
+/// The highest road, junction or pavement at a point, exactly as it is drawn; `None` off the road.
+pub fn City.road_at(c: City, x: f32, z: f32) -> Option<RoadHit> { c.road_below(x, std.f32.MAX, z) }
+/// Like `road_at`, but the highest one not above `y`: use it under bridges.
+pub fn City.road_below(c: City, x: f32, y: f32, z: f32) -> Option<RoadHit> {
+    let p = v2(x, z)
+    let best: Option<RoadHit> = .None
+    let top = std.f32.NEG_INFINITY
+    let (i0, i1) = c.cells.range(p)
+    for i in i0..i1 {
+        let it = c.cells.item[i]
+        let hit = if it >= 0x80000000u32 { c.on_node(it - 0x80000000u32, p) } else { c.on_segment(it, p) }
+        if hit is .Some(h) { if h.pos.y <= y && h.pos.y > top {
+            top = h.pos.y
+            best = hit
+        } }
+    }
+    best
+}
+fn City.on_segment(c: City, seg: u32, p: math.Vec2) -> Option<RoadHit> {
+    let r = c.roads[c.seg_road[seg.to_u64()].to_u64()]
+    let k = c.seg_at[seg.to_u64()].to_u64()
+    let (a, b) = (r.pts[k], r.pts[k + 1])
+    // Inside the quad between the two mitred cross-sections: t where the section through p passes the centre line.
+    let (na, nb) = (r.nrm[k], r.nrm[k + 1])
+    let ab = b.sub(a)
+    let l2 = ab.dot(ab)
+    let t = p.sub(a).dot(ab) / l2
+    let u: f32 = 0.0
+    for _i in 0..3 {
+        let n = na.lerp(nb, t)
+        let q = a.lerp(b, t)
+        u = cross2(ab, p.sub(q)) / cross2(ab, n)
+        t = p.sub(n.scale(u)).sub(a).dot(ab) / l2
+    }
+    if t < -0.0001 || t > 1.0001 || u.abs() > r.reach() { return .None }
+    let len = l2.sqrt()
+    let part: Part = if u.abs() > r.half { .Pavement } else if u.abs() > r.half - r.way.edge { .Edge } else { .Lane }
+    let y = r.y[k] + (r.y[k + 1] - r.y[k]) * t + (if part is .Pavement { KERB } else { 0.0 })
+    let grade = (r.y[k + 1] - r.y[k]) / len
+    let d = ab.scale(1.0 / len)
+    .Some(RoadHit { part, road: c.seg_road[seg.to_u64()], node: NONE, pos: up(p, y), nrm: v3(-d.x * grade, 1.0, -d.y * grade).normalize_or_zero(), s: r.s[k] + len * t, side: u, lane: if part is .Lane { r.lane_at(u) } else { 0 }, ground: if part is .Pavement { geo.ROCK } else { r.way.surface() } })
+}
+fn City.on_node(c: City, node: u32, p: math.Vec2) -> Option<RoadHit> {
+    let n = c.nodes[node.to_u64()]
+    let (inner, outer) = (n.ring(false), n.ring(true))
+    if inner.len() < 3 || !in_ring(outer, p) { return .None }
+    let walk = !in_ring(inner, p)
+    let ground = c.roads[n.arms[0].road.to_u64()].way.surface()
+    .Some(RoadHit { part: if walk { .Pavement } else { .Junction }, road: NONE, node, pos: up(p, n.y + (if walk { KERB } else { 0.0 })), nrm: math.Vec3.Y, s: 0.0, side: 0.0, lane: 0, ground: if walk { geo.ROCK } else { ground } })
+}
+/// The outline of a junction: its kerbs, or with `back` its building lines.
+pub fn Node.ring(n: Node, back: bool) -> Vec<math.Vec2> {
+    let v: Vec<math.Vec2> = []
+    for q in n.corners { if back { for p in q.back { v.push(p) } } else { for p in q.kerb { v.push(p) } } }
+    v
+}
+/// The node closest to a point; `NONE` in a city without roads.
+pub fn City.nearest_node(c: City, x: f32, z: f32) -> u32 {
+    let best = NONE
+    let d = std.f32.MAX
+    for i in 0..c.nodes.len() {
+        let e = c.nodes[i].p.distance_sq(v2(x, z))
+        if e < d {
+            d = e
+            best = i.to_u32()
+        }
+    }
+    best
+}
+
+/// The land enclosed by streets, as rings along the building lines. Raised roads do not divide it.
+pub fn City.blocks(c: City) -> Vec<Vec<math.Vec2>> {
+    let seen: Vec<bool> = Vec.filled(c.roads.len() * 2, false)
+    let out: Vec<Vec<math.Vec2>> = []
+    for h in 0..seen.len() {
+        if seen[h] || !c.divides(h / 2) { continue }
+        let ring: Vec<math.Vec2> = []
+        let at = h
+        let ok = true
+        while !seen[at] {
+            seen[at] = true
+            let r = c.roads[at / 2]
+            let ahead = at % 2 == 0
+            let n = r.to - r.from
+            for k in 0..=n { ring.push(if ahead { r.edge(r.from + k, r.reach()) } else { r.edge(r.to - k, -r.reach()) }) }
+            let node = c.nodes[(if ahead { r.b } else { r.a }).to_u64()]
+            let m = node.arms.len()
+            let k: u64 = 0
+            while k < m && !(node.arms[k].road.to_u64() == at / 2 && node.arms[k].out != ahead) { k += 1 }
+            loop (tries: u64 = 0) {
+                k = (k + m - 1) % m
+                let back = node.corners[k].back
+                for i in 0..back.len() { ring.push(back[back.len() - 1 - i]) }
+                if c.divides(node.arms[k].road.to_u64()) { break }
+                if tries > m {
+                    ok = false
+                    break
+                }
+                continue(tries + 1)
+            }
+            at = node.arms[k].road.to_u64() * 2 + (if node.arms[k].out { 0 } else { 1 })
+        }
+        if ok && ring_area2(ring) > 200.0 { out.push(thin(ring)) }
+    }
+    out
+}
+fn City.divides(c: City, road: u64) -> bool { c.roads[road].way.level == 0 && !(c.roads[road].way.form is .Tunnel) }
+/// Drops corners that hardly bend.
+fn thin(r: [math.Vec2]) -> Vec<math.Vec2> {
+    let t = tidy_ring(r)
+    let v: Vec<math.Vec2> = []
+    for i in 0..t.len() {
+        let a = if v.len() > 0 { v[v.len() - 1] } else { t[t.len() - 1] }
+        let b = t[(i + 1) % t.len()]
+        let ab = b.sub(a).normalize_or_zero()
+        if cross2(ab, t[i].sub(a)).abs() > 0.15 || t[i].sub(a).dot(ab) < 0.0 { v.push(t[i]) }
+    }
+    if v.len() >= 3 { v } else { t }
+}
+
+/// Lowers and levels the ground under and beside every road at ground level, and marks asphalt and gravel.
+/// `blend` metres beyond the pavement return to the natural slope. Do this before building the terrain.
+pub fn City.grade(c: City, mut g: geo.Heights, blend: f32) {
+    let n = g.n.to_u64()
+    let (sum, weight, most_w): (Vec<f32>, Vec<f32>, Vec<f32>) = (Vec.filled(n * n, 0.0f32), Vec.filled(n * n, 0.0f32), Vec.filled(n * n, 0.0f32))
+    if g.ground.len() == 0 { g.ground = Vec.filled(n * n, geo.GRASS.to_u8()) }
+    for r in c.roads {
+        for k in 0..r.pts.len() - 1 {
+            if r.way.form is .Tunnel { continue }
+            let (a, b) = (r.pts[k], r.pts[k + 1])
+            // Raised stretches leave the ground alone; their feet are banked up to a metre and a half.
+            let mid = a.lerp(b, 0.5)
+            if (r.way.form is .Bridge || r.way.level != 0) && r.y[k] - g.height(mid.x, mid.y) > 1.5 { continue }
+            stamp(mut g, mut sum, mut weight, mut most_w, a, b, r.y[k], r.y[k + 1], r.half, r.way.walk, blend, r.way.surface())
+        }
+    }
+    for i in 0..n * n { if weight[i] > 0.0 { g.h[i] = g.h[i] + (sum[i] / weight[i] - g.h[i]) * most_w[i] } }
+}
+fn stamp(mut g: geo.Heights, mut sum: [f32], mut weight: [f32], mut most_w: [f32], a: math.Vec2, b: math.Vec2, ya: f32, yb: f32, half: f32, walk: f32, blend: f32, kind: u32) {
+    let m = half + walk + blend
+    let (i0, i1, j0, j1) = samples_in(g, a.min(b).sub(v2(m, m)), a.max(b).add(v2(m, m)))
+    let ab = b.sub(a)
+    let l2 = most(ab.dot(ab), 0.01)
+    for j in j0..=j1 {
+        if j0 > j1 { break }
+        for i in i0..=i1 {
+            if i0 > i1 { break }
+            let p = sample_pos(g, i, j)
+            let t = least(most(p.sub(a).dot(ab) / l2, 0.0), 1.0)
+            let d = p.distance(a.lerp(b, t))
+            if d >= m { continue }
+            let under = d < half + walk - 0.2
+            let y = ya + (yb - ya) * t + (if under { -0.14 } else if walk > 0.0 { KERB - 0.05 } else { -0.05 })
+            let k = (j * g.n + i).to_u64()
+            // Sharp preference for the nearest road keeps each one on its own height where two run close.
+            let near = 1.0 / (0.05 + (if under { 0.0 } else { d - half - walk + 0.2 }))
+            let w = near * near * near
+            sum[k] += y * w
+            weight[k] += w
+            most_w[k] = most(most_w[k], 1.0 - step01(half + walk + 1.0, m, d))
+            if d < half { g.ground[k] = kind.to_u8() }
+        }
+    }
+}
+
+const NOWHERE: RoadHit = RoadHit { part: Part.Edge, road: NONE, node: NONE, pos: math.Vec3 { x: 0.0, y: -99.0, z: 0.0 }, nrm: math.Vec3 { x: 0.0, y: 1.0, z: 0.0 }, s: 0.0, side: 0.0, lane: 99, ground: 99 }
+test "crossing streets make one junction and exact answers" {
+    let p = parse_plan("road avenue : -100 0 0 0 100 0\nroad street : 0 -90 0 0 0 90\nroad street level=1 form=bridge : 60 -100 60 100")?
+    let c = City.build(p, geo.Heights.from_fn(129, 4.0) { x, z => x * 0.02 + z * 0.0 })
+    assert c.roads.len() == 5
+    let mid = c.nearest_node(0.0, 0.0).to_u64()
+    assert c.nodes[mid].arms.len() == 4 && !(c.nodes[mid].control is .Free)
+    let j = c.road_at(1.0, 1.0) ?? NOWHERE
+    assert j.part is .Junction && j.node == mid.to_u32()
+    // Driving on the right towards +x is the +z side.
+    let l = c.road_at(50.0, 1.6) ?? NOWHERE
+    assert l.part is .Lane && l.lane == 0 && (l.side - 1.6).abs() < 0.01
+    assert (l.pos.y - 1.0).abs() < 0.25 && l.ground == geo.ASPHALT
+    let k = c.road_at(40.0, -11.0) ?? NOWHERE
+    assert k.part is .Pavement && k.lane == 0
+    assert c.road_at(40.0, -16.0) is .None
+    let over = c.road_at(60.0, 0.0) ?? NOWHERE
+    let under = c.road_below(60.0, over.pos.y - 1.0, 0.0) ?? NOWHERE
+    assert over.pos.y - under.pos.y > 4.0
+    assert c.blocks().len() == 0
+}
+test "a ring of streets encloses one block" {
+    let c = City.build(parse_plan("road street : 0 0 100 0 100 80 0 80 0 0\nroad street : 100 0 200 0")?, geo.Heights.flat(65, 8.0))
+    let b = c.blocks()
+    assert b.len() == 1
+    // 100 x 80 less 8.2 m on every side, with rounded corners.
+    assert (ring_area(b[0]) - 83.6 * 63.6).abs() < 120.0
+}

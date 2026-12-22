@@ -1,0 +1,590 @@
+namespace city
+
+/// How streets run. Every pattern also bends along steep ground and shores.
+@derive(Copy, Eq) pub enum Pattern { Grid, Radial, Organic, Coastal, Valley }
+/// A city in a dozen numbers. The same recipe, seed and ground give the same city everywhere.
+@derive(Copy) pub struct Recipe {
+    pub pattern: Pattern = Pattern.Organic
+    pub style: Region = Region.European
+    pub seed: u32 = 1
+    pub x: f32 = 0.0
+    pub z: f32 = 0.0
+    /// Metres from the centre to the last streets, 200..3000.
+    pub radius: f32 = 900.0
+    /// Metres between streets, and between the cross streets, 55..200.
+    pub block: f32 = 84.0
+    pub depth: f32 = 130.0
+    /// Metres between avenues, 200..900.
+    pub avenue: f32 = 380.0
+    /// World height of rivers and sea; streets keep off, avenues bridge up to 160 m of it.
+    pub water: f32 = -1000.0
+    /// Steepest ground built on, metres per metre.
+    pub steepest: f32 = 0.24
+    /// Metres of the tallest towers, 0 for none.
+    pub tallest: f32 = 130.0
+    /// Share of the radius that is the high centre, 0..1.
+    pub centre: f32 = 0.33
+    /// Share of blocks that become parks, 0..0.5.
+    pub parks: f32 = 0.08
+    /// A raised highway through the city, with ramps.
+    pub highway: bool = false
+    pub left_hand: bool = false
+}
+
+priv struct Line { pts: Vec<math.Vec2>, minor: bool, avenue: bool }
+/// Traced lines and an index of their points by 40 m cell.
+priv struct Weave { r: Recipe, ground: geo.Heights, half: f32, n: i32, lines: Vec<Line>, at: Vec<Vec<u64>> }
+
+const CELL: f32 = 40.0
+const STEP: f32 = 8.0
+
+fn Weave.cell(w: Weave, p: math.Vec2) -> (i32, i32) { (((p.x - w.r.x + w.half) / CELL).floor().to_i32(), ((p.y - w.r.z + w.half) / CELL).floor().to_i32()) }
+fn Weave.inside(w: Weave, p: math.Vec2) -> bool { (p.x - w.r.x).abs() < w.half - 1.0 && (p.y - w.r.z).abs() < w.half - 1.0 }
+fn Weave.slope(w: Weave, p: math.Vec2, e: f32) -> math.Vec2 {
+    v2(w.ground.height(p.x + e, p.y) - w.ground.height(p.x - e, p.y), w.ground.height(p.x, p.y + e) - w.ground.height(p.x, p.y - e)).scale(0.5 / e)
+}
+/// The edge of town wobbles around the radius.
+fn Recipe.reach(r: Recipe, p: math.Vec2) -> f32 {
+    let d = p.sub(v2(r.x, r.z))
+    let a = std.f32.atan2(d.y, d.x)
+    let s = r.seed.to_f32()
+    d.length() / (r.radius * (0.92 + 0.07 * (a * 3.0 + s).sin() + 0.05 * (a * 7.0 + s * 1.7).cos()))
+}
+/// Direction of the streets at a point, from a sum of simple fields (Chen et al. 2008). `minor` turns it across.
+fn Weave.dir(w: Weave, p: math.Vec2, minor: bool) -> math.Vec2 {
+    let r = w.r
+    let turn = span(r.seed, 1, -0.5, 0.5)
+    let t = v2((turn * 2.0).cos(), (turn * 2.0).sin())
+    let d = p.sub(v2(r.x, r.z))
+    match r.pattern {
+        .Radial => {
+            let l = most(d.dot(d), 1.0)
+            t = t.scale(0.12).add(v2(d.y * d.y - d.x * d.x, -2.0 * d.x * d.y).scale(1.0 / l))
+        }
+        .Organic => {
+            t = t.scale(0.25)
+            for k in 0..7u32 {
+                let c = v2(span(r.seed, k * 4 + 10, -0.9, 0.9), span(r.seed, k * 4 + 11, -0.9, 0.9)).scale(r.radius)
+                let e = d.sub(c)
+                let fall = (-e.dot(e) / (r.radius * r.radius * 0.16)).exp()
+                if k == 0 {
+                    t = t.add(v2(e.y * e.y - e.x * e.x, -2.0 * e.x * e.y).scale(1.2 * fall / most(e.dot(e), 1.0)))
+                } else {
+                    let a = span(r.seed, k * 4 + 12, 0.0, 6.28)
+                    t = t.add(v2(a.cos(), a.sin()).scale(fall))
+                }
+            }
+        }
+        _ => {}
+    }
+    // Along the contours: gradient turned by a quarter, as twice its angle.
+    let g = w.slope(p, 60.0)
+    let m = g.length()
+    let follow: f32 = match r.pattern { .Coastal | .Valley => 14.0, .Organic => 7.0, _ => 1.5 }
+    if m > 0.0001 {
+        let u = g.scale(1.0 / m)
+        t = t.add(v2(u.y * u.y - u.x * u.x, -2.0 * u.x * u.y).scale(least(m * follow, 3.0)))
+    }
+    let a = std.f32.atan2(t.y, t.x) * 0.5 + (if minor { std.f32.HALF_PI } else { 0.0 })
+    v2(a.cos(), a.sin())
+}
+/// True when no point of a line of the same family is within `d`, except the last `skip` of line `own`.
+fn Weave.clear(w: Weave, p: math.Vec2, d: f32, minor: bool, own: [math.Vec2]) -> bool {
+    let (ci, cj) = w.cell(p)
+    let k = (d / CELL).ceil().to_i32()
+    for j in cj - k..=cj + k { for i in ci - k..=ci + k {
+        if i < 0 || j < 0 || i >= w.n || j >= w.n { continue }
+        for e in w.at[(j * w.n + i).to_u64()] {
+            let l = w.lines[(e >> 32)]
+            if l.minor == minor && l.pts[e & 0xffffffff].distance_sq(p) < d * d { return false }
+        }
+    } }
+    let skip = (d * 2.0 / STEP).to_u64() + 2
+    if own.len() > skip { for i in 0..own.len() - skip { if own[i].distance_sq(p) < d * d { return false } } }
+    true
+}
+fn Weave.allowed(w: Weave, p: math.Vec2, avenue: bool) -> bool {
+    if !w.inside(p) { return false }
+    if !avenue && w.r.reach(p) > 1.0 { return false }
+    w.slope(p, 12.0).length() < w.r.steepest * (if avenue { 1.6 } else { 1.0 })
+}
+fn Weave.trace(w: Weave, from: math.Vec2, sign: f32, minor: bool, avenue: bool, apart: f32) -> Vec<math.Vec2> {
+    let out: Vec<math.Vec2> = [from]
+    let p = from
+    let d = w.dir(p, minor).scale(sign)
+    let wet: f32 = 0.0
+    let dry: u64 = 1
+    while out.len() < 1200 {
+        let m = w.dir(p.add(d.scale(STEP * 0.5)), minor)
+        if m.dot(d) < 0.0 { m = m.neg() }
+        if m.dot(d) < 0.7 { break }
+        let q = p.add(m.scale(STEP))
+        if !w.allowed(q, avenue) || !w.clear(q, apart, minor, out) { break }
+        if w.ground.height(q.x, q.y) < w.r.water + 0.8 {
+            wet += STEP
+            if !avenue || wet > 160.0 { break }
+        } else {
+            wet = 0.0
+            dry = out.len() + 1
+        }
+        out.push(q)
+        p = q
+        d = m
+    }
+    out.truncate(dry)
+    out
+}
+fn Weave.keep(mut w: Weave, l: Line) {
+    let id = w.lines.len()
+    for i in 0..l.pts.len() {
+        let (a, b) = w.cell(l.pts[i])
+        if a >= 0 && b >= 0 && a < w.n && b < w.n { w.at[(b * w.n + a).to_u64()].push((id << 32) | i) }
+    }
+    w.lines.push(Line { pts: l.pts.clone(), minor: l.minor, avenue: l.avenue })
+}
+/// Covers the city with lines of one family, `gap` apart, each new one seeded beside an old one (Jobard and Lefer 1997).
+fn Weave.fill(mut w: Weave, minor: bool, avenue: bool, gap: f32) {
+    let seeds: Vec<math.Vec2> = [v2(w.r.x + span(w.r.seed, 5, -30.0, 30.0), w.r.z + span(w.r.seed, 6, -30.0, 30.0))]
+    for l in w.lines { if l.minor == minor { beside(mut seeds, l.pts, gap) } }
+    let k = (w.half * 2.0 / gap).to_i32()
+    let late: Vec<math.Vec2> = []
+    for j in 0..=k { for i in 0..=k { late.push(v2(w.r.x - w.half + i.to_f32() * gap, w.r.z - w.half + j.to_f32() * gap)) } }
+    late.sort_by { a, b => order(a.distance_sq(v2(w.r.x, w.r.z)), b.distance_sq(v2(w.r.x, w.r.z))) }
+    let (at, next) = (0u64, 0u64)
+    while true {
+        let p = math.Vec2.ZERO
+        if at < seeds.len() {
+            p = seeds[at]
+            at += 1
+        } else if next < late.len() {
+            p = late[next]
+            next += 1
+        } else {
+            break
+        }
+        if w.r.reach(p) > 0.98 || !w.allowed(p, avenue) || w.ground.height(p.x, p.y) < w.r.water + 1.0 || !w.clear(p, gap * 0.97, minor, []) { continue }
+        let back = w.trace(p, -1.0, minor, avenue, gap * 0.62)
+        let ahead = w.trace(p, 1.0, minor, avenue, gap * 0.62)
+        back.reverse()
+        for i in 1..ahead.len() { back.push(ahead[i]) }
+        if back.len().to_f32() * STEP < gap { continue }
+        beside(mut seeds, back, gap)
+        w.keep(Line { pts: back, minor, avenue })
+    }
+}
+fn beside(mut seeds: Vec<math.Vec2>, l: [math.Vec2], gap: f32) {
+    let i: u64 = 2
+    while i + 1 < l.len() {
+        let n = right(l[i + 1].sub(l[i - 1]).normalize_or_zero()).scale(gap)
+        seeds.push(l[i].add(n))
+        seeds.push(l[i].sub(n))
+        i += 6
+    }
+}
+
+@derive(Copy) priv struct Meet { at: f32, node: u32 }
+
+/// Where segments p0-p1 and q0-q1 cross, as fractions along both.
+fn meet(p0: math.Vec2, p1: math.Vec2, q0: math.Vec2, q1: math.Vec2) -> Option<(f32, f32)> {
+    let (r, s) = (p1.sub(p0), q1.sub(q0))
+    let det = cross2(r, s)
+    if det.abs() < 0.0001 { return .None }
+    let t = cross2(q0.sub(p0), s) / det
+    let u = cross2(q0.sub(p0), r) / det
+    if t < 0.0 || t > 1.0 || u < 0.0 || u > 1.0 { .None } else { .Some((t, u)) }
+}
+/// Lengthens an end by up to `far` metres when that makes it reach another line.
+fn Weave.reach_out(w: Weave, id: u64, mut pts: Vec<math.Vec2>, far: f32) {
+    for _side in 0..2 {
+        let n = pts.len()
+        let (a, b) = (pts[n - 1], pts[n - 1].add(pts[n - 1].sub(pts[n - 2]).normalize_or_zero().scale(far)))
+        let best: f32 = 2.0
+        for k in 0..w.lines.len() {
+            if k == id { continue }
+            let q = w.lines[k].pts
+            for i in 0..q.len() - 1 { if meet(a, b, q[i], q[i + 1]) is .Some(h) { best = least(best, h.0) } }
+        }
+        if best < 2.0 { pts.push(a.add(b.sub(a).scale(best + 1.0 / far))) }
+        pts.reverse()
+    }
+}
+/// Finds all crossings, merges close ones, cuts loose ends, and returns ways that share points where they meet.
+fn Weave.ways(mut w: Weave) -> Vec<Way> {
+    let n = w.lines.len()
+    for i in 0..n {
+        let p = w.lines[i].pts.clone()
+        w.reach_out(i, mut p, w.r.block * 0.9)
+        w.lines[i].pts = p
+    }
+    let boxes: Vec<Boxed> = []
+    let (seg_line, seg_i): (Vec<u32>, Vec<u32>) = ([], [])
+    for i in 0..n { for k in 0..w.lines[i].pts.len() - 1 {
+        let (a, b) = (w.lines[i].pts[k], w.lines[i].pts[k + 1])
+        boxes.push(Boxed { lo: a.min(b), hi: a.max(b), item: seg_line.len().to_u32() })
+        seg_line.push(i.to_u32())
+        seg_i.push(k.to_u32())
+    } }
+    let cells = Cells.of(boxes, 32.0)
+    let nodes: Vec<math.Vec2> = []
+    let node_cells: Map<u64, Vec<u32>> = Map.new()
+    let meets: Vec<Vec<Meet>> = [[] for _i in 0..n]
+    for s in 0..seg_line.len() {
+        let (i, k) = (seg_line[s].to_u64(), seg_i[s].to_u64())
+        let (p0, p1) = (w.lines[i].pts[k], w.lines[i].pts[k + 1])
+        let (lo, hi) = (p0.min(p1), p0.max(p1))
+        let done: Vec<u32> = []
+        for q in [lo, v2(hi.x, lo.y), v2(lo.x, hi.y), hi] {
+            let (c0, c1) = cells.range(q)
+            for c in c0..c1 {
+                let t = cells.item[c]
+                if t.to_u64() <= s || seg_line[t.to_u64()] == seg_line[s] || done.contains(t) { continue }
+                done.push(t)
+                let (j, m) = (seg_line[t.to_u64()].to_u64(), seg_i[t.to_u64()].to_u64())
+                if meet(p0, p1, w.lines[j].pts[m], w.lines[j].pts[m + 1]) is .Some(h) {
+                    let p = p0.lerp(p1, h.0)
+                    let id = NONE
+                    let (gx, gz) = ((p.x / 24.0).floor().to_i32(), (p.y / 24.0).floor().to_i32())
+                    for dz in gz - 1..=gz + 1 { for dx in gx - 1..=gx + 1 {
+                        if node_cells.get_view(cell_key(dx, dz)) is .Some(v) { for e in 0..v.len() { if id == NONE && nodes[v[e].to_u64()].distance(p) < 24.0 { id = v[e] } } }
+                    } }
+                    if id == NONE {
+                        id = nodes.len().to_u32()
+                        nodes.push(p)
+                        let v = node_cells.lookup(cell_key(gx, gz)) ?? []
+                        v.push(id)
+                        node_cells.insert(cell_key(gx, gz), v)
+                    }
+                    meets[i].push(Meet { at: k.to_f32() + h.0, node: id })
+                    meets[j].push(Meet { at: m.to_f32() + h.1, node: id })
+                }
+            }
+        }
+    }
+    let out: Vec<Way> = []
+    let taken: Set<u64> = Set.new()
+    for i in 0..n {
+        let l = w.lines[i]
+        let m = meets[i].clone()
+        m.sort_by { a, b => order(a.at, b.at) }
+        let stops: Vec<Meet> = []
+        for x in m { if stops.len() == 0 || stops[stops.len() - 1].node != x.node { stops.push(x) } }
+        if stops.len() == 0 { continue }
+        // Avenues run on into the country; streets end at their last crossing.
+        if l.avenue {
+            let head = [l.pts[k] for k in 0..stops[0].at.to_u64() + 1]
+            let last = stops[stops.len() - 1].at.to_u64() + 1
+            let tail = [l.pts[k] for k in last..l.pts.len()]
+            tail.reverse()
+            country(mut out, w, head, nodes[stops[0].node.to_u64()])
+            country(mut out, w, tail, nodes[stops[stops.len() - 1].node.to_u64()])
+        }
+        for k in 1..stops.len() {
+            let (a, b) = (stops[k - 1], stops[k])
+            let pair = (std.num.min(a.node, b.node).to_u64() << 32) | std.num.max(a.node, b.node).to_u64()
+            if !taken.insert(pair) { continue }
+            let (p, q) = (nodes[a.node.to_u64()], nodes[b.node.to_u64()])
+            let run: Vec<math.Vec2> = [p]
+            for e in a.at.to_u64() + 1..b.at.to_u64() + 1 { if l.pts[e].distance(p) > 14.0 && l.pts[e].distance(q) > 14.0 { run.push(l.pts[e]) } }
+            run.push(q)
+            w.lay(mut out, relax(run), if l.avenue { .Avenue } else { .Street }, true)
+        }
+    }
+    out
+}
+fn cell_key(x: i32, z: i32) -> u64 { ((x + 0x100000).to_u64() << 32) | (z + 0x100000).to_u64() }
+fn relax(r: [math.Vec2]) -> Vec<math.Vec2> {
+    let p = [q for q in r]
+    for _pass in 0..4 { for i in 1..p.len() - 1 { p[i] = p[i].scale(0.5).add(p[i - 1].add(p[i + 1]).scale(0.25)) } }
+    p
+}
+/// The open road out of town: two lanes, no pavement.
+fn country(mut out: Vec<Way>, w: Weave, pts: [math.Vec2], node: math.Vec2) {
+    let run = [p for p in pts if p.distance(node) > 14.0]
+    run.push(node)
+    if run.len() < 6 { return }
+    w.lay(mut out, relax(run), .Track, false)
+}
+/// Adds a way, cut into bridges where it crosses water.
+fn Weave.lay(w: Weave, mut out: Vec<Way>, pts: [math.Vec2], kind: RoadKind, town: bool) {
+    let make = if town { Way.of(kind) } else { Way { edge: 0.6, walk: 0.0, lit: false, speed: 16.0, ..Way.of(.Street) } }
+    let wet = [w.ground.height(p.x, p.y) < w.r.water + 1.0 for p in pts]
+    let from: u64 = 0
+    while from + 1 < pts.len() {
+        let to = from + 1
+        let bridge = wet[from] || wet[to]
+        while to + 1 < pts.len() && (wet[to] || wet[to + 1]) == bridge { to += 1 }
+        let way = make.settings(false)
+        way.form = if bridge { .Bridge } else { .Ground }
+        if bridge { way.edge = 0.5 }
+        way.pts = [pts[i] for i in from..=to]
+        out.push(way)
+        from = to
+    }
+}
+
+/// Makes a whole city on `ground`. Read the built result's `ground` back: roads have been cut into it.
+pub fn generate(r: Recipe, ground: geo.Heights) -> City {
+    let half = r.radius * 1.35
+    let n = (half * 2.0 / CELL).ceil().to_i32() + 1
+    let w = Weave { r, ground: ground.clone(), half, n, lines: [], at: [[] for _i in 0..(n * n).to_u64()] }
+    w.fill(false, true, r.avenue)
+    w.fill(true, true, r.avenue)
+    w.fill(false, false, r.block)
+    w.fill(true, false, r.depth)
+    let ways = w.ways()
+    let p = Plan { style: r.style, left_hand: r.left_hand }
+    p.ways = main_part(ways)
+    if r.highway { raise_highway(mut p, r) }
+    let c = City.network(p, ground)
+    c.settle()
+    c.build_up(r)
+    c.finish()
+    c
+}
+/// The ways that can be reached from most others.
+fn main_part(ways: [Way]) -> Vec<Way> {
+    let ids: Map<u64, u32> = Map.new()
+    let up_: Vec<u32> = []
+    let ends: Vec<(u32, u32)> = []
+    for w in ways {
+        let e = [NONE, NONE]
+        for s in 0..2u64 {
+            let k = key_of(w.pts[if s == 0 { 0 } else { w.pts.len() - 1 }])
+            e[s] = ids.lookup(k) ?? NONE
+            if e[s] == NONE {
+                e[s] = up_.len().to_u32()
+                up_.push(e[s])
+                ids.insert(k, e[s])
+            }
+        }
+        let (a, b) = (root(up_, e[0]), root(up_, e[1]))
+        up_[std.num.max(a, b).to_u64()] = std.num.min(a, b)
+        ends.push((e[0], e[1]))
+    }
+    let count: Vec<u32> = Vec.filled(up_.len(), 0u32)
+    for e in ends { count[root(up_, e.0).to_u64()] += 1 }
+    let best: u64 = 0
+    for i in 0..count.len() { if count[i] > count[best] { best = i } }
+    let out: Vec<Way> = []
+    for i in 0..ways.len() {
+        if root(up_, ends[i].0).to_u64() == best {
+            let w = ways[i].settings(false)
+            w.pts = ways[i].pts.clone()
+            out.push(w)
+        }
+    }
+    out
+}
+fn root(v: [u32], i: u32) -> u32 {
+    let k = i
+    while v[k.to_u64()] != k { k = v[k.to_u64()] }
+    k
+}
+/// A viaduct across the city beside its centre, and ramps down to street corners.
+fn raise_highway(mut p: Plan, r: Recipe) {
+    let a = span(r.seed, 1, -0.5, 0.5) + 0.22
+    let d = v2(a.cos(), a.sin())
+    let q = right(d)
+    let line: Vec<math.Vec2> = []
+    let steps = (r.radius * 2.0 / 40.0).to_u32()
+    for i in 0..=steps {
+        let t = i.to_f32() / steps.to_f32() * 2.0 - 1.0
+        line.push(v2(r.x, r.z).add(d.scale(t * r.radius)).add(q.scale(r.radius * (0.42 + 0.10 * (t * 3.0).sin()))))
+    }
+    // Corners of streets on the ground, as places for ramps to land.
+    let corners: Vec<math.Vec2> = []
+    let uses: Map<u64, u32> = Map.new()
+    for w in p.ways { for e in [w.pts[0], w.pts[w.pts.len() - 1]] {
+        let k = key_of(e)
+        let c = (uses.lookup(k) ?? 0) + 1
+        uses.insert(k, c)
+        if c == 3 { corners.push(e) }
+    } }
+    let last: u64 = 0
+    for i in 4..line.len() - 8 {
+        if i < last + 14 { continue }
+        let dir = line[i + 1].sub(line[i - 1]).normalize_or_zero()
+        for c in corners {
+            let e = c.sub(line[i])
+            let (along, off) = (e.dot(dir), e.dot(right(dir)))
+            if along < 150.0 || along > 230.0 || off.abs() < 38.0 || off.abs() > 95.0 { continue }
+            if (off > 0.0) == p.left_hand { continue }
+            let c1 = line[i].add(dir.scale(along * 0.55)).add(right(dir).scale(16.0 * off.signum()))
+            let c2 = c.sub(dir.scale(along * 0.35))
+            let pts = [line[i].scale((1.0 - t) * (1.0 - t) * (1.0 - t)).add(c1.scale(3.0 * t * (1.0 - t) * (1.0 - t))).add(c2.scale(3.0 * t * t * (1.0 - t))).add(c.scale(t * t * t)) for t in [k.to_f32() / 16.0 for k in 0..=16u32]]
+            let blocked = false
+            for w in p.ways { for s in 0..w.pts.len() - 1 { for k in 9..15u64 { if meet(pts[k], pts[k + 1], w.pts[s], w.pts[s + 1]).is_some() { blocked = true } } } }
+            if blocked { continue }
+            p.ways.push(Way { fwd: 1, back: 0, lane: 4.0, edge: 0.8, walk: 0.0, speed: 13.0, level: 1, form: .Bridge, pts, ..Way.of(.Street) })
+            last = i
+            break
+        }
+    }
+    p.ways.push(Way { level: 1, form: .Bridge, pts: line, ..Way.of(.Highway) })
+}
+
+@derive(Copy) priv struct Zone { density: f32, seed: u32 }
+
+/// Parks, squares and buildings on every block of the network.
+pub fn City.build_up(mut c: City, r: Recipe) {
+    let blocks = c.blocks()
+    for bi in 0..blocks.len() {
+        let ring = blocks[bi]
+        let seed = mix(r.seed ^ seed_at(ring[0]), 100)
+        let centre = ring_centre(ring)
+        let area = ring_area(ring)
+        // 1 in the middle, 0 at the edge of town.
+        let density = most(1.0 - r.reach(centre), 0.0)
+        let core = step01(1.0 - r.centre * 1.25, 1.0 - r.centre * 0.4, density)
+        let far = area > 90000.0
+        if far { continue }
+        let dice = roll(seed, 1)
+        if dice < r.parks && area > 1500.0 {
+            c.add_area(if core > 0.5 && roll(seed, 2) < 0.4 { .Plaza } else { .Park }, inset(ring, 0.05))
+            continue
+        }
+        if dice < r.parks + 0.035 && area > 900.0 && area < 9000.0 && core < 0.9 {
+            c.add_area(.Parking, inset(ring, 0.05))
+            continue
+        }
+        if core > 0.15 || density > 0.45 { c.fill_ground(ring, geo.ROCK, .None) }
+        let homes = density < 0.30 && core < 0.1
+        let want: f32 = if core > 0.55 { 1500.0 } else if homes { 520.0 } else { 420.0 }
+        let lots: Vec<Vec<math.Vec2>> = []
+        split_lot(mut lots, ring, want, seed, 0)
+        for li in 0..lots.len() { c.build_lot(r, lots[li], ring, core, homes, mix(seed, li.to_u32() + 200)) }
+    }
+}
+/// Cuts a ring by the line through `p` along `d`, keeping what lies to its right.
+fn clip(r: [math.Vec2], p: math.Vec2, d: math.Vec2) -> Vec<math.Vec2> {
+    let out: Vec<math.Vec2> = []
+    let n = r.len()
+    for i in 0..n {
+        let (a, b) = (r[i], r[(i + 1) % n])
+        let (sa, sb) = (cross2(d, a.sub(p)), cross2(d, b.sub(p)))
+        if sa >= 0.0 { out.push(a) }
+        if (sa > 0.0 && sb < 0.0) || (sa < 0.0 && sb > 0.0) { out.push(a.lerp(b, sa / (sa - sb))) }
+    }
+    out
+}
+fn split_lot(mut out: Vec<Vec<math.Vec2>>, ring: [math.Vec2], want: f32, seed: u32, depth: u32) {
+    let r = tidy_ring(ring)
+    if r.len() < 3 { return }
+    let area = ring_area(r)
+    if area < want * span(seed, 1, 1.1, 1.9) || depth > 9 {
+        if area > want * 0.2 { out.push(r) }
+        return
+    }
+    // Across the longer side of the box along the longest wall.
+    let (best, d) = (0.0f32, math.Vec2.X)
+    for i in 0..r.len() {
+        let e = r[(i + 1) % r.len()].sub(r[i])
+        if e.length() > best {
+            best = e.length()
+            d = e.normalize_or_zero()
+        }
+    }
+    let q = right(d)
+    let (lo, hi) = (v2(std.f32.MAX, std.f32.MAX), v2(-std.f32.MAX, -std.f32.MAX))
+    for p in r {
+        let e = v2(p.dot(d), p.dot(q))
+        lo = lo.min(e)
+        hi = hi.max(e)
+    }
+    let long = hi.x - lo.x >= hi.y - lo.y
+    let t = span(seed, 2, 0.42, 0.58)
+    let at = d.scale(lo.x + (hi.x - lo.x) * (if long { t } else { 0.5 })).add(q.scale(lo.y + (hi.y - lo.y) * (if long { 0.5 } else { t })))
+    let cut = if long { q } else { d }
+    split_lot(mut out, clip(r, at, cut), want, mix(seed, 3), depth + 1)
+    split_lot(mut out, clip(r, at, cut.neg()), want, mix(seed, 4), depth + 1)
+}
+/// Index of the lot's longest side on the street, and its length.
+fn front_of(lot: [math.Vec2], block: [math.Vec2]) -> (u64, f32) {
+    let (side, len) = (0u64, 0.0f32)
+    for i in 0..lot.len() {
+        let (a, b) = (lot[i], lot[(i + 1) % lot.len()])
+        if a.distance(b) <= len { continue }
+        let m = a.lerp(b, 0.5)
+        for k in 0..block.len() {
+            let (p, q) = (block[k], block[(k + 1) % block.len()])
+            let e = q.sub(p)
+            let t = least(most(m.sub(p).dot(e) / most(e.dot(e), 0.01), 0.0), 1.0)
+            if m.distance(p.add(e.scale(t))) < 0.6 {
+                side = i
+                len = a.distance(b)
+                break
+            }
+        }
+    }
+    (side, len)
+}
+fn City.build_lot(mut c: City, r: Recipe, lot: [math.Vec2], block: [math.Vec2], core: f32, homes: bool, seed: u32) {
+    let (side, front) = front_of(lot, block)
+    if front < 7.0 { return }
+    let (a, b) = (lot[side], lot[(side + 1) % lot.len()])
+    let d = b.sub(a).normalize_or_zero()
+    let q = right(d)
+    let tall = r.tallest > 0.0 && core > 0.55 && roll(seed, 1) < 0.30 + core * 0.45
+    if homes {
+        // A house in its garden, facing the street.
+        let (wide, deep) = (least(span(seed, 2, 9.0, 13.0), front - 3.0), span(seed, 3, 7.5, 10.0))
+        if wide < 6.0 { return }
+        let o = a.lerp(b, 0.5).add(q.scale(span(seed, 4, 4.0, 7.0))).sub(d.scale(wide * 0.5))
+        let ring: Vec<math.Vec2> = [o, o.add(d.scale(wide)), o.add(d.scale(wide)).add(q.scale(deep)), o.add(q.scale(deep))]
+        for p in ring { if !in_ring(lot, p) { return } }
+        c.place(Building { ring, role: .House, levels: 1 + mix(seed, 5) % 2, height: 6.0, seed })
+        for k in 0..2u32 {
+            let p = o.add(d.scale(span(seed, 10 + k, -3.0, wide + 3.0))).add(q.scale(deep + span(seed, 20 + k, 3.0, 9.0)))
+            if in_ring(lot, p) { c.trees.push(Tree { pos: up(p, c.ground.height(p.x, p.y)), size: span(seed, 30 + k, 4.5, 8.0), seed: mix(seed, k) }) }
+        }
+        return
+    }
+    if tall && ring_area(lot) > 700.0 && lot.len() <= 6 {
+        let high = r.tallest * most(core * core * span(seed, 6, 0.45, 1.0), 0.28)
+        let podium = span(seed, 7, 9.0, 17.0)
+        let base = inset(lot, 0.4)
+        let role: Use = if roll(seed, 8) < 0.65 { .Tower } else { .Office }
+        let tower = inset(lot, least(front * 0.16, 6.0))
+        if ring_area2(tower) > 500.0 {
+            c.place(Building { ring: base, role: .Shops, height: podium, roof: .Flat, seed })
+            let crown = inset(tower, 3.0)
+            c.place(Building { ring: tower, role, height: high, base: podium - 1.0, roof: .Flat, seed: mix(seed, 9) })
+            if high > 70.0 && roll(seed, 10) < 0.6 { c.place(Building { ring: crown, role, height: high + span(seed, 11, 6.0, 22.0), base: high - 0.5, roof: .Flat, seed: mix(seed, 9) }) }
+            return
+        }
+    }
+    // A house wall to wall with its neighbours, as deep as daylight reaches.
+    let deep = span(seed / 7, 12, 12.0, 15.0) + core * 6.0
+    let ring = if ring_area(lot) < 260.0 { [p for p in lot] } else { clip(lot, a.add(q.scale(deep)), d.neg()) }
+    let floors = 2.0 + span(seed, 13, 0.6, 2.4) + core * span(seed, 14, 1.0, 5.0) + step01(0.0, 0.3, core) * 1.5
+    let shops = roll(seed, 15) < 0.25 + core * 0.7
+    let role: Use = if core > 0.35 && roll(seed, 16) < 0.18 { .Office } else if shops { .Shops } else { .Homes }
+    c.place(Building { ring, role, levels: floors.to_u32(), height: floors * 3.3, seed })
+}
+/// Adds a building unless it stands on a road or in water.
+fn City.place(mut c: City, b: Building) {
+    let r = tidy_ring(b.ring)
+    if r.len() < 3 || ring_area(r) < 30.0 { return }
+    let t = inset(r, 0.25)
+    for i in 0..t.len() {
+        for k in 0..4u32 {
+            let p = t[i].lerp(t[(i + 1) % t.len()], k.to_f32() * 0.25)
+            if c.road_at(p.x, p.y).is_some() || c.ground.kind(p.x, p.y) == geo.WATER { return }
+        }
+    }
+    c.add_building(b)
+}
+
+test "every pattern makes a connected city, the same one each time" {
+    let g = geo.Heights.from_fn(129, 16.0) { x, z => (x * 0.004).sin() * 12.0 + z * 0.01 }
+    for pattern in [Pattern.Grid, Pattern.Radial, Pattern.Organic, Pattern.Coastal, Pattern.Valley] {
+        let r = Recipe { pattern, radius: 420.0, avenue: 260.0, seed: 3, highway: pattern is .Grid }
+        let c = generate(r, g)
+        let d = generate(r, g)
+        dbg("${c.roads.len()} roads ${c.nodes.len()} nodes ${c.sites.len()} buildings ${c.lamps.len()} lamps ${c.trees.len()} trees")
+        assert c.roads.len() > 60 && c.sites.len() > 150
+        assert c.roads.len() == d.roads.len() && c.sites.len() == d.sites.len()
+        for i in 0..c.sites.len() { assert c.sites[i].centre.x == d.sites[i].centre.x && c.sites[i].floor == d.sites[i].floor }
+        for n in c.nodes { assert n.arms.len() > 0 }
+    }
+}
