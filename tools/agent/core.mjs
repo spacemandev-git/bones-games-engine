@@ -1,8 +1,9 @@
 // Shared ground: the workspace, refusals, sessions, locks, child processes.
 import { spawn } from 'node:child_process'
-import { mkdirSync, readdirSync, readFileSync, existsSync, realpathSync, writeFileSync, openSync, closeSync, rmSync, statSync } from 'node:fs'
+import { mkdirSync, readdirSync, readFileSync, existsSync, realpathSync, writeFileSync, openSync, closeSync, rmSync, statSync, renameSync, linkSync } from 'node:fs'
 import { join, resolve, dirname, relative, isAbsolute, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { loadavg, availableParallelism } from 'node:os'
 
 export const ROOT = realpathSync(join(dirname(fileURLToPath(import.meta.url)), '../..'))
 export const sleep = ms => new Promise(r => setTimeout(r, ms))
@@ -73,6 +74,8 @@ export function settings(g, env = {}) {
   return out
 }
 
+/// A warning when other work makes timings useless, else ''.
+export const busy = () => { const l = loadavg()[0], n = availableParallelism(); return l > n ? `the machine is busy (load ${l.toFixed(0)} on ${n} cores): times are too high` : '' }
 export const alive = pid => { try { process.kill(pid, 0); return true } catch (e) { return e.code === 'EPERM' } }
 export function killGroup(pid, sig = 'SIGTERM') { try { process.kill(-pid, sig) } catch { try { process.kill(pid, sig) } catch {} } }
 
@@ -96,7 +99,10 @@ export async function lock(name, f, { wait = 600000 } = {}) {
     try { const fd = openSync(file, 'wx'); writeFileSync(fd, String(process.pid)); closeSync(fd); break } catch (e) { if (e.code !== 'EEXIST') throw e }
     let pid = 0, age = 0; try { pid = +readFileSync(file, 'utf8'); age = Date.now() - statSync(file).mtimeMs } catch {}
     // An empty file is a holder that has not written its number yet, unless it is old.
-    if (pid ? !alive(pid) : age > 2000) { rmSync(file, { force: true }); continue }
+    if (pid ? !alive(pid) : age > 2000) {
+      // Move it aside, and put it back if another waiter was faster and this is already its lock.
+      const old = `${file}.${process.pid}`; try { renameSync(file, old); const now = +readFileSync(old, 'utf8'); if (now && now !== pid && alive(now)) linkSync(old, file); rmSync(old, { force: true }) } catch {} continue
+    }
     if (Date.now() - t0 > wait) throw new Refusal(`process ${pid} has held the lock "${name}" for ${Math.round(wait / 1000)} s`, 'wait for it, or stop it')
     await sleep(60)
   }

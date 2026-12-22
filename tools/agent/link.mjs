@@ -12,6 +12,9 @@ import { chunks } from './script.mjs'
 const born = pid => { try { return execFileSync('ps', ['-o', 'lstart=', '-p', String(pid)], { encoding: 'utf8' }).trim() } catch { return '' } }
 export const readLog = (r, n = 12) => { try { return readFileSync(r.log, 'utf8').trimEnd().split('\n').slice(-n).join('\n') } catch { return '' } }
 
+/// The lines of a log that explain why a game ended, else its last ones.
+export const reason = r => { const l = readLog(r, 400).split('\n'), hit = l.filter(x => /^\[bones|^bones: |^blood (trap|failure)|page error|no Chromium/.test(x)); return (hit.length ? [...new Set(hit)].slice(0, 5) : l.slice(-8)).join('\n') || '(it is empty)' }
+
 /// Starts a built game. Options: exe or web (folder), size, env, headless, paused, script, frames, shot, idle.
 /// The record it returns is plain data: any process that can read it can connect.
 export function start(session, game, o) {
@@ -53,7 +56,7 @@ export class Link {
   static async open(r, { timeout = 30000, dead } = {}) {
     if (!r.linked) throw new Refusal(`${r.game} has no link, so it can only be started, filmed and stopped`, 'add engine/agent to it (docs/AGENTS_GUIDE.md, "Make it observable"): Dep "agent", Agent.open() in init, agent.begin after app.begin')
     for (const t0 = Date.now(); ;) {
-      if (dead?.() || !alive(r.pid)) throw new Refusal(`${r.game} stopped before it could be reached`, `read its log:\n${readLog(r)}`)
+      if (dead?.() || !alive(r.pid)) throw new Refusal(`${r.game} stopped before it could be reached`, `read its log:\n${reason(r)}`)
       const s = await new Promise(ok => { if (!existsSync(r.sock)) return ok(null); const c = dial(r.sock); c.once('connect', () => ok(c)); c.once('error', () => ok(null)) })
       if (s) { const l = new Link(r, s); s.write(r.token + '\n'); return l }
       if (Date.now() - t0 > timeout) throw new Refusal(`${r.game} did not open its link within ${timeout / 1000} s`, `check that it calls Agent.open and agent.begin. Log:\n${readLog(r)}`)
@@ -65,7 +68,7 @@ export class Link {
     s.on('data', d => { let i, from = 0; while ((i = d.indexOf(10, from)) >= 0) { buf.push(d.subarray(from, i)); const line = Buffer.concat(buf).toString('utf8'); buf = []; from = i + 1; this.take(line) } if (from < d.length) buf.push(d.subarray(from)) })
     s.on('error', () => {}); s.on('close', () => { this.closed = true; for (const w of this.wait.values()) w.no(this.gone()); this.wait.clear() })
   }
-  gone() { const e = new Refusal(`${this.r.game} stopped while it was being used`, `read its log:\n${readLog(this.r)}`); e.gone = true; return e }
+  gone() { const e = new Refusal(`${this.r.game} stopped while it was being used`, `read its log:\n${reason(this.r)}`); e.gone = true; return e }
   take(line) { let m; try { m = JSON.parse(line) } catch { return } const w = this.wait.get(m.id); if (!w) return; this.wait.delete(m.id); clearTimeout(w.timer); m.ok ? w.ok(m) : w.no(new Refusal(m.error)) }
   ask(request, { timeout = 120000 } = {}) {
     if (this.closed) return Promise.reject(this.gone())

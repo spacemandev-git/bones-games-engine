@@ -2,7 +2,7 @@
 // each finding by replaying the same input from the start: games are deterministic, so two replays that differ in one key
 // differ only because of that key.
 import { writeFileSync } from 'node:fs'
-import { Refusal, rel } from './core.mjs'
+import { Refusal, rel, busy } from './core.mjs'
 import { start, Link, forget, readLog } from './link.mjs'
 import { compile, fromFile, isFile, toFile, keyName, EV, chunks } from './script.mjs'
 import { suspicious, load } from './png.mjs'
@@ -167,7 +167,7 @@ async function jammed(w, h, m) {
   const p = busy[0].player, far = Math.max(...busy.map(s => s.player ? flat(s.player, p) : 0)); if (far > m.speed * 10) return null
   // Since when has it been here?
   const r = await Run.open(w); let t = 0; try { await r.follow(h.events, h.t, EVERY, s => { if (flat(s.player, p) > 0.05) t = r.t }) } finally { r.close() }
-  return { kind: 'stuck', text: `the player cannot leave ${at(p)}: no control moves it`, history: { events: h.events, t }, hint: 'push the player out, or let it jump free' }
+  return { kind: 'stuck', text: `the player cannot leave ${at(p)}: no control moves it`, history: { events: h.events, t: Math.min(h.t, t + EVERY) }, hint: 'push the player out, or let it jump free' }
 }
 const heldAt = h => { const s = new Set(); for (const e of h.events) if (e.t < h.t) if (e.kind === EV.down) s.add(e.code); else if (e.kind === EV.up) s.delete(e.code); return [...s] }
 const lastInput = (h, t) => { const e = h.events.filter(e => e.t < t && e.kind === EV.down).at(-1); return e ? `${keyName(e.code)} at ${secs(e.t)}` : 'none' }
@@ -197,12 +197,17 @@ async function climb(w, goal, distance, m, seed) {
   w.closest = { d: best.d, history: best.h }; return { h: best.h }
 }
 
-/// Frame times and GPU errors of a whole drawn replay.
+/// GPU errors of a replay that draws every sixth tick: [{ t, n }] and the log.
+async function scan(w, h, ticks) {
+  const r = await Run.open(w), errors = []; let last = 0
+  try { for (const [n, e] of chunks(h.events, ticks)) for (let left = n, ev = e; left > 0; left -= 6, ev = '') { const s = await r.link.ask(`step ${Math.min(left, 6)} last ${ev}`); if (s.gpuErrors > last) { errors.push({ t: s.tick, n: s.gpuErrors - last }); last = s.gpuErrors } } return { errors, log: readLog(r.p.r, 400) } } finally { r.close() }
+}
+/// The time of every frame of a replay that draws them all, or as many as fit in 25 seconds: [[tick, ms]].
 async function film(w, h, ticks) {
-  const r = await Run.open(w); try {
-    await r.link.ask('profile start'); const errors = [], stop = Date.now() + 25000; let last = 0
-    for (const [n, e] of chunks(h.events, ticks)) { let left = n, ev = e; while (left > 0 && Date.now() < stop) { const k = Math.min(left, 12), s = await r.link.ask(`step ${k} all ${ev}`); ev = ''; left -= k; if (s.gpuErrors > last) { errors.push({ t: s.tick, n: s.gpuErrors - last }); last = s.gpuErrors } r.state = s } }
-    const prof = await r.link.ask('profile stop'); return { frames: prof.frames.map(f => [f[0], f[2]]), errors, state: r.state, log: readLog(r.p.r, 400) }
+  const r = await Run.open(w), stop = Date.now() + 25000
+  try {
+    await r.link.ask('profile start'); for (const [n, e] of chunks(h.events, ticks)) for (let left = n, ev = e; left > 0 && Date.now() < stop; left -= 12, ev = '') await r.link.ask(`step ${Math.min(left, 12)} all ${ev}`)
+    return (await r.link.ask('profile stop')).frames.map(f => [f[0], f[2]])
   } finally { r.close() }
 }
 
@@ -240,7 +245,8 @@ export async function playtest(ctx, g, o = {}) {
     if (strategies.has('monkey')) { say('random input'); const rounds = [[base, 1], [base, 2], ...(won || broken ? [] : [[best, 3]])]; await pool(rounds, 3, ([h, seed]) => monkey(w, h, model, seed, (o.monkey ?? 20) * 60, won && h === best)) }
     // A control that did nothing at the start gets more chances along the way: beside things, in the air, while moving.
     const quiet = model.controls.filter(c => !c.alive), dead = []
-    if (quiet.length && sure) {
+    if (quiet.length && broken) facts.push(`not judged because of the crash: ${quiet.map(c => c.name).join(', ')}`)
+    else if (quiet.length && sure) {
       say('dead controls'); const end = w.findings.find(f => f.kind === 'soft lock')?.history.t ?? best.t, some = Array.from({ length: 14 }, (_, i) => Math.round(base.t + (end - base.t) * (i + 0.5) / 14)).filter((t, i, l) => t > 0 && l.indexOf(t) === i)
       for (const c of quiet) { let works = false; const spots = [...new Set([...best.events.filter(e => e.kind === EV.down && e.code === c.key && e.t < end).map(e => e.t).slice(0, 12), ...some])]; for (let i = 0; i < spots.length && !works; i += 4) works = (await pool(spots.slice(i, i + 4), 4, async t => { try { const h = { events: best.events, t }, [x, y] = await Promise.all([watch(w, h, () => [], 60), watch(w, h, k => k < 18 ? [c.key] : [], 60)]); return !same(x, y) } catch (e) { if (e.crash) return true; throw e } })).some(Boolean); c.alive = works; if (!works) dead.push(c) }
       if (declared) for (const c of dead) w.report('dead control', `"${c.name}" (${keyName(c.key)}) changes nothing: tried standing, moving and at ${some.length} moments of the run`, { events: [{ t: 60, kind: EV.down, code: c.key, x: 0, y: 0 }], t: 90 }, 'connect the key, or remove agent.control for it')
@@ -251,12 +257,12 @@ export async function playtest(ctx, g, o = {}) {
     // Draw the best run again and again: a slow frame counts only when it is slow every time.
     let frames = []
     if (!broken) {
-      say('drawing the run'); const ticks = Math.min(Math.max(best.t, 300), 3600), one = await film(w, best, ticks), two = await film(w, best, ticks), slow = new Map(two.frames), t = one.frames.slice(30).map(f => f[1]).sort((x, y) => x - y), mid = t[t.length >> 1] || 0, line = Math.max(o.spike ?? 25, mid * 5); frames = t
-      let spikes = one.frames.filter(([k, ms]) => k > 30 && ms > line && slow.get(k) > line).map(([k, ms]) => [k, Math.min(ms, slow.get(k))])
+      say('drawing the run'); const ticks = Math.min(Math.max(best.t, 300), 3600), gpu = await scan(w, best, best.t), one = await film(w, best, ticks), slow = new Map(await film(w, best, ticks)), t = one.slice(30).map(f => f[1]).sort((x, y) => x - y), mid = t[t.length >> 1] || 0, line = Math.max(o.spike ?? 25, mid * 5); frames = t
+      let spikes = one.filter(([k, ms]) => k > 30 && ms > line && slow.get(k) > line).map(([k, ms]) => [k, Math.min(ms, slow.get(k))])
       // On a busy machine two hiccups can meet by chance; four do not.
-      for (let i = 0; i < 2 && spikes.length; i++) { const again = new Map((await film(w, best, ticks)).frames); spikes = spikes.filter(([k]) => again.get(k) > line).map(([k, ms]) => [k, Math.min(ms, again.get(k))]) }
+      for (let i = 0; i < 2 && spikes.length; i++) { const again = new Map(await film(w, best, ticks)); spikes = spikes.filter(([k]) => again.get(k) > line).map(([k, ms]) => [k, Math.min(ms, again.get(k))]) }
       if (spikes.length) { const [k, ms] = spikes.toSorted((x, y) => y[1] - x[1])[0]; w.report('frame spike', `${spikes.length} slow frame${spikes.length > 1 ? 's' : ''}, every time the run was drawn; worst ${ms.toFixed(0)} ms at ${secs(k)}, usual ${mid.toFixed(1)} ms`, { events: best.events, t: k }, `profile it: bones profile ${g}`) }
-      if (one.errors.length) w.report('GPU error', `${one.errors.reduce((s, e) => s + e.n, 0)} errors, first at ${secs(one.errors[0].t)}: ${/\[bones gpu\] (.*)/.exec(one.log)?.[1]?.slice(0, 200) || 'see the log'}`, { events: best.events, t: one.errors[0].t }, 'the message names the call; look for bad handles, sizes and layouts')
+      if (gpu.errors.length) w.report('GPU error', `${gpu.errors.reduce((s, e) => s + e.n, 0)} errors, first at ${secs(gpu.errors[0].t)}: ${/\[bones gpu\] (.*)/.exec(gpu.log)?.[1]?.slice(0, 200) || 'see the log'}`, { events: best.events, t: gpu.errors[0].t }, 'the message names the call; look for bad handles, sizes and layouts')
     }
     say('taking pictures'); const images = []
     await pool(w.findings, 3, async (f, i) => {
@@ -265,6 +271,7 @@ export async function playtest(ctx, g, o = {}) {
     })
     const replay = ctx.session.path('playtest', `${g}-best.txt`); writeFileSync(replay, toFile(best.events, `best run of ${g}, ${best.t} frames`))
     facts.push(`goals ${done.length}/${names.length}${done.length ? ': ' + done.map(([n, t]) => `${n} at ${secs(t)}`).join(', ') : ''}`, `controls ${model.controls.filter(c => c.alive).length}/${model.controls.length} work`, ...(frames.length ? [`frame ${frames[frames.length >> 1].toFixed(1)} ms median, ${frames.at(-1).toFixed(1)} ms worst at ${SIZE}${frames.length + 90 < Math.min(best.t, 3600) ? `, only the first ${secs(frames.length + 30)} drawn (busy machine)` : ''}`] : []), `${Math.round(w.ticks / 60)} s played in ${((Date.now() - t0) / 1000).toFixed(1)} s`)
+    if (busy()) facts.push(busy())
     if (!names.length) facts.push('no goals declared: add agent.goal and agent.marker for a real test')
     const found = w.findings, env = Object.entries(w.env).map(([k, v]) => ` --env ${k}=${v}`).join('')
     const text = `${found.length ? `FAIL ${g}: ${found.length} finding${found.length > 1 ? 's' : ''}` : `PASS ${g}`}\n${facts.join('; ')}\n` + found.map((f, i) => `${i + 1}. ${f.kind.toUpperCase()} at ${secs(f.history.t)}: ${f.text}${f.more ? ` (${f.more} more)` : ''}\n   hint: ${f.hint}\n   replay: bones play ${g} --script ${rel(f.script)} --frame ${f.history.t}${env}${f.picture ? `\n   picture: ${rel(f.picture)}` : ''}`).join('\n') + (found.length ? '\n' : '') + `best run: ${rel(replay)}`

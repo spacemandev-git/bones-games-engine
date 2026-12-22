@@ -2,8 +2,8 @@
 // An operation gets checked arguments and a context { session, signal, progress } and returns { text, images?, ok? }.
 import { writeFileSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { ROOT, Refusal, game, games, pkg, packages, summary, hasAgent, settings, inside, output, rel, lock } from './core.mjs'
-import { start, forget, Runs, Link, using, readLog } from './link.mjs'
+import { ROOT, Refusal, game, games, pkg, packages, summary, hasAgent, settings, inside, output, rel, lock, busy } from './core.mjs'
+import { start, forget, Runs, Link, using, readLog, reason } from './link.mjs'
 import { compile, fromFile, isFile, toFile, keyName, HELP, LOOK } from './script.mjs'
 import * as blood from './build.mjs'
 import { search } from './docs.mjs'
@@ -36,24 +36,28 @@ async function session(ctx, g, o, f) {
   const p = start(ctx.session, g, { ...o, paused: true, idle: 120 }), stop = () => forget(p.r); ctx.signal?.addEventListener('abort', stop)
   try { const l = await Link.open(p.r, { dead: () => p.code !== undefined, timeout: o.web ? 90000 : 30000 }); try { return await f(l, p.r) } finally { l.close() } } finally { ctx.signal?.removeEventListener('abort', stop); stop() }
 }
+/// The input of a command. Turning by degrees needs the mouse speed of the game, which it tells after its first tick.
+async function prepare(ctx, g, a, o) {
+  const text = a.script !== undefined ? readText(a.script) : a.play, turns = hasAgent(g) && text !== undefined && !isFile(text) && /\blook\b/i.test(text)
+  return input(a, turns ? await session(ctx, g, { ...o, size: '64x64' }, async l => { await l.ask('step 1 none'); return (await l.ask('state')).look }) : 0)
+}
 /// Pictures at the given frames; works for every game. Returns { files, notes, state }.
 async function film(ctx, g, a, frames) {
   const t = await target(ctx, g, a.web), size = sized(a.size), env = settings(g, a.env), files = frames.map(() => shotFile(ctx, g)), end = Math.max(...frames)
+  const i = await prepare(ctx, g, a, { ...t, env })
   if (hasAgent(g)) return session(ctx, g, { ...t, size, env }, async (l, r) => {
-    const first = await l.ask('step 1 none'), look = (await l.ask('state')).look, i = input(a, look)?.events ?? []; void first
-    // The first tick is spent on asking; input meant for it still counts.
-    const events = i.map(e => ({ ...e, t: Math.max(1, e.t) })); let at = 1, state
-    for (const k of frames.map((n, j) => j).sort((x, y) => frames[x] - frames[y])) { const n = Math.max(at + 1, frames[k]); if (n > at) state = await l.play(events, n, { from: at }); at = n; if (a.camera) await l.ask(`camera ${vec(a.camera, 6, 'camera').join(' ')}`); await l.ask('shot ' + files[k]) }
+    let at = 0, state
+    for (const k of frames.map((n, j) => j).sort((x, y) => frames[x] - frames[y])) { const n = Math.max(at, frames[k]); if (n > at) state = await l.play(i?.events ?? [], n, { from: at }); at = n; if (a.camera) await l.ask(`camera ${vec(a.camera, 6, 'camera').join(' ')}`); await l.ask('shot ' + files[k]) }
     return { files, notes: complaints(r), state: { ...state, ...(await l.ask('state')) } }
   })
   if (a.camera) throw new Refusal(`${g} has no free camera`, 'add engine/agent to it: docs/AGENTS_GUIDE.md, "Make it observable"')
-  const i = input(a), script = i ? ctx.session.path('scripts', g + '.txt') : undefined; if (i) writeFileSync(script, toFile(i.events)); const notes = []
+  const script = i ? ctx.session.path('scripts', g + '.txt') : undefined; if (i) writeFileSync(script, toFile(i.events)); const notes = []
   if (a.web) for (const [k, n] of frames.entries()) {
     const p = start(ctx.session, g, { ...t, size, env, script, frames: n })
     try { const l = await Link.open(p.r, { dead: () => p.code !== undefined, timeout: 90000 }); await l.ask(`frames ${n + 1}`); await l.ask('picture ' + files[k]); l.close(); notes.push(...complaints(p.r)) } finally { forget(p.r) }
   } else for (let k = 0; k < frames.length; k += 3) await Promise.all(frames.slice(k, k + 3).map(async (n, j) => {
     const p = start(ctx.session, g, { ...t, size, env, script, frames: n, shot: files[k + j] }), timer = setTimeout(() => forget(p.r), 120000); await p.exited; clearTimeout(timer)
-    const log = readLog(p.r, 6); notes.push(...complaints(p.r)); forget(p.r); if (p.code !== 0) throw new Refusal(`${g} stopped before frame ${n} (${p.sig || 'exit code ' + p.code})`, `read what it said:\n${log}`)
+    const log = reason(p.r); notes.push(...complaints(p.r)); forget(p.r); if (p.code !== 0) throw new Refusal(`${g} stopped before frame ${n} (${p.sig || 'exit code ' + p.code})`, `read what it said:\n${log}`)
   }))
   return { files, notes: [...new Set(notes)], end }
 }
@@ -94,8 +98,8 @@ export const OPS = {
       game(a.game); if ([a.times, a.cameras, a.orbit].filter(x => x !== undefined).length > 1) throw new Refusal('choose one of times, cameras and orbit'); const out = shotFile(ctx, a.game + '-sheet', a.out); let files, labels, notes
       if (a.cameras !== undefined || a.orbit !== undefined) {
         if (!hasAgent(a.game)) throw new Refusal(`${a.game} has no free camera`, 'use times, or add engine/agent to it: docs/AGENTS_GUIDE.md'); if (a.orbit !== undefined) range(a.orbit, 2, 24, 'orbit')
-        const t = await target(ctx, a.game, a.web); await session(ctx, a.game, { ...t, size: sized(a.size, '960x540'), env: settings(a.game, a.env) }, async (l, r) => {
-          await l.ask('step 1 none'); const i = input(a, (await l.ask('state')).look), s = await l.play((i?.events ?? []).map(e => ({ ...e, t: Math.max(1, e.t) })), Math.max(2, i ? i.frames + 6 : 60), { from: 1 }), p = s.player?.every(x => x !== null) ? s.player : [0, 0, 0], d = a.distance ?? 8
+        const t = await target(ctx, a.game, a.web), env = settings(a.game, a.env), i = await prepare(ctx, a.game, a, { ...t, env }); await session(ctx, a.game, { ...t, size: sized(a.size, '960x540'), env }, async (l, r) => {
+          const s = await l.play(i?.events ?? [], i ? i.frames + 6 : 60), p = s.player?.every(x => x !== null) ? s.player : [0, 0, 0], d = a.distance ?? 8
           const cams = a.cameras !== undefined ? a.cameras.split(';').filter(x => x.trim()).map(c => vec(c, 6, 'each camera')) : Array.from({ length: Math.round(a.orbit) }, (_, k) => { const w = k / Math.round(a.orbit) * Math.PI * 2; return [p[0] + Math.sin(w) * d, p[1] + d * 0.45, p[2] + Math.cos(w) * d, p[0], p[1] + 0.6, p[2]] }); range(cams.length, 1, 24, 'the number of cameras')
           files = []; labels = []; for (const [k, c] of cams.entries()) { await l.ask('camera ' + c.join(' ')); files.push(await liveShot(ctx, l, a.game)); labels.push(a.orbit ? `${Math.round(k / cams.length * 360)} deg` : `cam ${k + 1}`) } notes = complaints(r)
         })
@@ -115,7 +119,7 @@ export const OPS = {
       game(a.game); if (a.window && a.web) throw new Refusal('window and web cannot be combined'); if (!hasAgent(a.game) && !a.window) throw new Refusal(`${a.game} has no link, so it cannot be driven while it runs`, `use screenshot, sheet or profile, open it with --window, or add engine/agent to it: docs/AGENTS_GUIDE.md`)
       const env = settings(a.game, a.env), t = await target(ctx, a.game, a.web), old = Runs.list(ctx.session).filter(r => r.game === a.game); for (const r of old) Runs.stop(ctx.session, r)
       const p = start(ctx.session, a.game, { ...t, size: sized(a.size), env, headless: !a.window, paused: !a.window }); Runs.keep(ctx.session, p.r)
-      try { if (p.r.linked) { const l = await Link.open(p.r, { dead: () => p.code !== undefined, timeout: a.web ? 90000 : 30000 }); await l.ask('state'); l.close() } else await Promise.race([p.exited, new Promise(r => setTimeout(r, 700))]); if (p.code !== undefined) throw new Refusal(`${a.game} stopped at once`, `read what it said:\n${readLog(p.r)}`) } catch (e) { Runs.stop(ctx.session, p.r); throw e }
+      try { if (p.r.linked) { const l = await Link.open(p.r, { dead: () => p.code !== undefined, timeout: a.web ? 90000 : 30000 }); await l.ask('state'); l.close() } else await Promise.race([p.exited, new Promise(r => setTimeout(r, 700))]); if (p.code !== undefined) throw new Refusal(`${a.game} stopped at once`, `read what it said:\n${reason(p.r)}`) } catch (e) { Runs.stop(ctx.session, p.r); throw e }
       return { text: `${p.r.id} is running (process ${p.r.pid})${a.window ? ' in a window' : a.web ? ', web, paused at tick 0' : ', headless, paused at tick 0'}${old.length ? '; the older one was stopped' : ''}\nnext: bones play ${a.game} "hold W 2s", bones look, bones state, bones stop` }
     }
   },
@@ -146,10 +150,10 @@ export const OPS = {
     about: 'Measures a game: CPU zones, GPU passes, percentiles, draws, allocations, memory; names the worst offender, compares with a saved baseline and writes a Chrome trace.',
     args: { game: GAME, seconds: { type: 'number', about: 'game time to measure, default 5' }, size: { ...SIZE, about: 'default 1920x1080' }, play: PLAY, script: SCRIPT, web: WEB, env: ENV, save: { type: 'boolean', about: 'keep this measurement as the new baseline' } },
     run: async (ctx, a) => {
-      game(a.game); if (!hasAgent(a.game)) throw new Refusal(`${a.game} cannot be measured: it has no engine/agent`, 'add it, with zone_start and zone_end around the parts of a frame: docs/AGENTS_GUIDE.md'); const size = sized(a.size, '1920x1080'), secs = range(a.seconds ?? 5, 0.5, 100, 'seconds'), env = settings(a.game, a.env), t = await target(ctx, a.game, a.web)
-      const raw = await session(ctx, a.game, { ...t, size, env }, async l => { await l.ask('step 1 all'); const i = input(a, (await l.ask('state')).look), warm = 60; await l.play([], warm, { from: 1, draw: 'all' }); await l.ask('profile start'); await l.play((i?.events ?? []).map(e => ({ ...e, t: e.t + warm })), warm + Math.round(i && a.seconds === undefined ? Math.max(30, i.frames) : secs * 60), { from: warm, draw: 'all' }); return l.ask('profile stop', { timeout: 60000 }) })
+      game(a.game); if (!hasAgent(a.game)) throw new Refusal(`${a.game} cannot be measured: it has no engine/agent`, 'add it, with zone_start and zone_end around the parts of a frame: docs/AGENTS_GUIDE.md'); const size = sized(a.size, '1920x1080'), secs = range(a.seconds ?? 5, 0.5, 100, 'seconds'), env = settings(a.game, a.env), t = await target(ctx, a.game, a.web), i = await prepare(ctx, a.game, a, { ...t, env }), warm = 60
+      const raw = await session(ctx, a.game, { ...t, size, env }, async l => { await l.play([], warm, { draw: 'all' }); await l.ask('profile start'); await l.play((i?.events ?? []).map(e => ({ ...e, t: e.t + warm })), warm + Math.round(i && a.seconds === undefined ? Math.max(30, i.frames) : secs * 60), { from: warm, draw: 'all' }); return l.ask('profile stop', { timeout: 60000 }) })
       const d = digest(raw), key = `${a.game}-${size}-${a.web ? 'web' : 'native'}`, reg = regressions(key, d), file = ctx.session.path('profile', key + '.json'); writeFileSync(file, trace(raw, a.game)); const saved = a.save ? `\nbaseline saved: ${saveBaseline(key, d)}` : ''
-      return { ok: !reg.bad || !!a.save, text: `${report(d, `${a.game} ${size}${a.web ? ' web' : ''}`, raw)}\n${reg.text}${saved}\ntrace: ${rel(file)} (open in ui.perfetto.dev)` }
+      return { ok: !reg.bad || !!a.save, text: `${report(d, `${a.game} ${size}${a.web ? ' web' : ''}`, raw)}\n${reg.text}${saved}${busy() ? '\nnote: ' + busy() : ''}\ntrace: ${rel(file)} (open in ui.perfetto.dev)` }
     }
   },
   playtest: {

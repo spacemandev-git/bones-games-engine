@@ -1,0 +1,79 @@
+// node --test tools/agent/test/tools.test.mjs: everything that needs no game.
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { symlinkSync, mkdirSync, rmSync, writeFileSync, existsSync } from 'node:fs'
+import { join } from 'node:path'
+import { ROOT, inside, output, settings, game, lock, Session, sleep } from '../core.mjs'
+import { compile, toFile, fromFile, isFile, chunks, EV } from '../script.mjs'
+import { encode, decode, compare, sheet, suspicious, shrink } from '../png.mjs'
+import { items, search, signature } from '../docs.mjs'
+import { shorten, create } from '../build.mjs'
+import { digest, report, regressions, saveBaseline, trace } from '../profile.mjs'
+import { checked } from '../ops.mjs'
+
+const no = (f, re) => assert.throws(f, e => { assert.ok(e.refusal, `not a refusal: ${e.stack}`); assert.match(e.message, re); return true })
+
+test('input text compiles to frames', () => {
+  const a = compile('hold W+Shift 2s, press Space, look left 90 30f')
+  assert.deepEqual(a.events.slice(0, 5).map(e => [e.t, e.kind, e.code]), [[0, 1, 26], [0, 1, 225], [120, 2, 26], [120, 2, 225], [120, 1, 44]])
+  const turn = a.events.filter(e => e.kind === EV.delta).reduce((s, e) => s + e.x, 0); assert.ok(Math.abs(turn * 0.0025 + Math.PI / 2) < 1e-9)
+  assert.equal(a.frames, 120 + 6 + 30); assert.equal(compile('hold D 1s').frames, 61, 'the last release has a frame')
+  assert.equal(compile('3x(press E, wait 0.5s) # three times').events.length, 6); assert.equal(compile('type "Hi, you"').events.length, 7)
+  assert.deepEqual(compile('down W\nwait 1s\nup W').events.map(e => e.t), [0, 60]); assert.deepEqual(compile('click right 10 20').events.map(e => [e.kind, e.code]), [[3, 0], [5, 3], [6, 3]])
+})
+test('bad input says what is wrong', () => {
+  no(() => compile('hold Q9 1s'), /"Q9" is not a key/); no(() => compile('dance'), /"dance" is not a step[\s\S]*hold W 2s/); no(() => compile('hold W soon'), /"soon" is not a time/)
+  no(() => compile('look north 3'), /look left 90/); no(() => compile('3x(press E'), /not closed/); no(() => compile('type "x'), /quote/); no(() => compile('99999x(press E)'), /repeats/); no(() => compile('wait 9999999s'), /30 minutes/); no(() => compile('100x(100x(100x(press E)))'), /100000 events|30 minutes/)
+})
+test('scripts survive the trip through a file', () => {
+  const a = compile('hold W 1s, look up 10, press E'), b = fromFile(toFile(a.events, 'note\nmore')); assert.equal(b.events.length, a.events.length); assert.ok(isFile(toFile(a.events))); assert.ok(!isFile('hold W 1s')); assert.equal(b.frames, a.frames - 1)
+  assert.deepEqual(chunks([{ t: 3, kind: 1, code: 4, x: 0, y: 0 }], 10).map(c => c[0]), [3, 7]); assert.equal(chunks(a.events, a.frames).reduce((s, c) => s + c[0], 0), a.frames); no(() => fromFile('1 2 three'), /is not "frame/)
+})
+
+const paint = (w, h, f) => { const px = Buffer.alloc(w * h * 4, 255); for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) { const c = f(x, y); for (let k = 0; k < 3; k++) px[(y * w + x) * 4 + k] = c[k] } return { w, h, px } }
+test('pictures round trip, compare and tile', () => {
+  const a = paint(64, 40, (x, y) => [x * 4, y * 6, (x * y) & 255]), b = decode(encode(a)); assert.ok(a.px.equals(b.px)); assert.equal(compare(a, b).box, null)
+  const c = { ...a, px: Buffer.from(a.px) }; c.px[(10 * 64 + 20) * 4] ^= 128; const d = compare(a, c); assert.deepEqual(d.box, [20, 10, 21, 11]); assert.ok(Math.abs(d.changed - 1 / 2560) < 1e-9)
+  const s = sheet([a, b, c], ['0.5 s', 'two', ''], 32); assert.deepEqual([s.w, s.h], [68, 44]); assert.equal(shrink(a, 32).h, 20)
+  assert.match(suspicious(paint(64, 64, () => [0, 0, 0])), /black/); assert.match(suspicious(paint(64, 64, () => [90, 90, 90])), /flat/); assert.equal(suspicious(a), '')
+  no(() => compare(a, s), /same size/)
+})
+test('damaged pictures are refused', () => {
+  const b = encode(paint(20, 20, x => [x, 0, 0])); no(() => decode(Buffer.from('hello')), /not a PNG/); no(() => decode(b.subarray(0, 60)), /damaged|short/); const c = Buffer.from(b); c.writeUInt32BE(4e9, 16); no(() => decode(c), /too large/); const d = Buffer.from(b); d[24] = 16; no(() => decode(d), /8-bit/)
+})
+
+test('paths stay inside the workspace', () => {
+  for (const p of ['../../etc/passwd', '/etc/passwd', 'build/../../x', '', 'a\0b']) no(() => inside(p), /outside|empty/)
+  no(() => output('AGENTS.md', '.png'), /outside build/); no(() => output('engine/x.png', '.png'), /outside build/); no(() => output('build/x.txt', '.png'), /must end in/)
+  const d = join(ROOT, 'build/agent/test-links'); rmSync(d, { recursive: true, force: true }); mkdirSync(d, { recursive: true }); symlinkSync('/etc', join(d, 'out')); no(() => inside('build/agent/test-links/out/passwd'), /outside/); no(() => output('build/agent/test-links/out/new/x.png', '.png'), /outside/); rmSync(d, { recursive: true })
+  no(() => new Session('../x'), /session name/); no(() => game('demo; rm -rf /'), /there is no game/); no(() => game('../engine/app'), /there is no game/)
+})
+test('only settings the game reads get through', () => {
+  assert.deepEqual(settings('agent_demo', { BUG: 'dead' }), { BUG: 'dead' }); no(() => settings('agent_demo', { BGU: 'x' }), /reads no setting named BGU[\s\S]*BUG/)
+  for (const k of ['PATH', 'DYLD_INSERT_LIBRARIES', 'LD_PRELOAD', 'NODE_OPTIONS']) no(() => settings('agent_demo', { [k]: 'x' }), /reads no setting/); for (const k of ['BONES_LINK', 'BONES_SAVE', 'BONES_SHOT']) no(() => settings('agent_demo', { [k]: 'x' }), /set by the tools/)
+})
+test('arguments are checked against the table', () => {
+  assert.deepEqual(checked('screenshot', { game: 'starter', frame: '3' }, true), { game: 'starter', frame: 3 }); no(() => checked('screenshot', { game: 'starter', frame: '3' }), /must be a number/); no(() => checked('screenshot', {}), /needs "game"/); no(() => checked('screenshot', { game: 'starter', cam: 1 }), /no argument "cam"[\s\S]*camera/)
+  no(() => checked('time', { action: 'explode' }), /one of pause, resume/); no(() => checked('check', []), /needs an object/); no(() => checked('screenshot', { game: 'starter', __proto__x: 1 }), /no argument/)
+})
+test('locks exclude, wait and survive a dead holder', async () => {
+  const log = []; await Promise.all([1, 2, 3].map(i => lock('test', async () => { log.push('+' + i); await sleep(30); log.push('-' + i) }))); for (let i = 0; i < 6; i += 2) assert.equal(log[i].slice(1), log[i + 1].slice(1))
+  writeFileSync(join(ROOT, 'build/agent/locks/test'), '999999'); await lock('test', async () => {}); assert.ok(!existsSync(join(ROOT, 'build/agent/locks/test')))
+  writeFileSync(join(ROOT, 'build/agent/locks/test'), String(process.pid)); await assert.rejects(lock('test', async () => {}, { wait: 150 }), /has held the lock/); rmSync(join(ROOT, 'build/agent/locks/test'))
+})
+
+test('docs answer a symbol with its signature', () => {
+  assert.match(search('gfx.Batch.push'), /fn Batch\.push\(mut b: Batch, model: u32, m: math\.Mat4\)/); assert.match(search('Agent.goal'), /walks\s+to the marker/); assert.match(search('gfx.Camera'), /fov: f32 = 0\.9/); assert.match(search('BONES_SCRIPT'), /AGENTS\.md/); assert.equal(search('zzzzqq'), '')
+  assert.equal(signature('g.app.end'), 'fn App.end(mut a: App) needs { rhi.Plat, rhi.Host }')
+  const x = items('namespace a\n/// Adds.\n/// Twice.\npub fn T.add(\n    x: u32,\n) -> u32 needs { rhi.Host } { x }\npub const S: str = """\npub fn fake() {}\n"""\n', 'f'); assert.deepEqual(x.map(i => i.name), ['a.T.add', 'a.S']); assert.equal(x[0].doc, 'Adds. Twice.'); assert.match(x[0].sig, /needs \{ rhi\.Host \}$/)
+})
+test('compiler errors shrink to place, reason and fix', () => {
+  const s = shorten('[check] rejected type_mismatch: expected `str`, found `u64` (hello.init) at games/hello/hello.blood:38:25 (expr 7)\n  --> games/hello/hello.blood:38:25\n   |\n38 |     let sh = rhi.shader(3)\nerror: 1 definition(s) refused')
+  assert.match(s, /^games\/hello\/hello\.blood:38:25 type_mismatch: expected `str`, found `u64`\n {4}let sh = rhi\.shader\(3\)\n {4}fix: .*\n {4}takes: fn shader\(wgsl: str\) -> Shader/)
+  no(() => create('Bad-Name'), /small letters/); no(() => create('starter'), /taken/); no(() => create('math'), /taken/)
+})
+test('profiles name the worst offender and find regressions', () => {
+  const raw = k => ({ names: ['draw', 'inner', 'sim'], slots: { 1: 'opaque' }, rss: 1 << 20, frames: Array.from({ length: 100 }, (_, i) => [i, i * 16000, 5 * k, 10, 1000, 2, 0, 5, [1], [[1, 0, 1000, 1], [0, 0, 4000 * k, 0], [2, 4000, 500, 0]]]) })
+  const a = digest(raw(1)); assert.equal(a.zones.draw.avg, 4); assert.equal(a.own.draw.avg, 3); assert.match(report(a, 'x', raw(1)), /worst offender: CPU zone "draw", 3\.00 ms/); assert.equal(JSON.parse(trace(raw(1), 'x')).traceEvents.filter(e => e.name === 'sim').length, 100)
+  const key = 'test-' + process.pid; assert.match(regressions(key, a).text, /no baseline/); const f = saveBaseline(key, a); assert.equal(regressions(key, a).bad, 0); assert.match(regressions(key, digest(raw(2))).text, /REGRESSED.*CPU draw 3\.00 -> 7\.00/); rmSync(join(ROOT, f))
+})
