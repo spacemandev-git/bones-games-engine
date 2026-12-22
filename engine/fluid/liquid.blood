@@ -37,6 +37,8 @@ pub struct LiquidDesc {
 pub fn LiquidDesc.problem(d: LiquidDesc) -> str {
     if d.cell <= 0.001 { return "cell must be at least 0.001 m" }
     if d.size.x < d.cell * 4.0 || d.size.y < d.cell * 4.0 || d.size.z < d.cell * 4.0 { return "size must be at least 4 cells on every side" }
+    let wave = (3.0 * d.matter.elastic / std.f32.max(d.matter.density, 1.0)).sqrt() / (60.0 * std.num.clamp(d.steps, 1, 4).to_f32())
+    if wave > d.cell { return "matter this elastic needs more steps or larger cells" }
     let g = d.grid()
     if g.total() > 2000000 { return "the volume has ${g.total()} cells; stay under 2000000 with a larger cell or a smaller size" }
     let n = d.fill_count()
@@ -129,7 +131,6 @@ pub struct Liquid {
     ticket_ticks: u32 = 0
     ticket_at: u32 = 0
     last_ticks: u32 = 0
-    wipe: bool = false
     front: rhi.Pipeline
     front_group: rhi.Group
     blur: rhi.Pipeline
@@ -151,6 +152,8 @@ pub struct Liquid {
 @derive(Copy) struct Screen { w: u32 = 0, h: u32 = 0, full_w: u32 = 0, full_h: u32 = 0, za: rhi.Texture = rhi.Texture {}, zb: rhi.Texture = rhi.Texture {}, aa: rhi.Texture = rhi.Texture {}, ab: rhi.Texture = rhi.Texture {}, depth: rhi.Texture = rhi.Texture {}, across: rhi.Group = rhi.Group {}, down: rhi.Group = rhi.Group {}, surface: rhi.Group = rhi.Group {}, spray: rhi.Group = rhi.Group {} }
 
 const SPRAY_COUNT: u32 = 65536
+/// The grid blurs shear, so piles come out flatter than the friction asks for. Measured with sand poured on a floor.
+const RUB: f32 = 1.75
 
 /// Builds the volume and fills it. A description with a `problem` is clamped to something that runs.
 pub fn Liquid.new(f: gfx.Frame, s: Solids, desc: LiquidDesc) -> Liquid needs { rhi.Host } {
@@ -221,7 +224,7 @@ pub fn Liquid.new(f: gfx.Frame, s: Solids, desc: LiquidDesc) -> Liquid needs { r
     let shc = rhi.shader("${gfx.SHADOW_PRELUDE}${LOOK}${LIQUID_CAST}")
     let shd = rhi.shader("${gfx.PRELUDE}${LOOK}${SPRAY_DRAW}")
     let hdr = rhi.Target { format: gfx.HDR, blend: if m.opaque { rhi.Blend.None } else { rhi.Blend.Alpha } }
-    let l = Liquid {
+    Liquid {
         matter: m
         gravity: desc.gravity
         steps: std.num.clamp(desc.steps, 1, 4)
@@ -271,7 +274,6 @@ pub fn Liquid.new(f: gfx.Frame, s: Solids, desc: LiquidDesc) -> Liquid needs { r
         scale: match desc.quality { .Low => 0.5, .Medium => 0.6, .High => 0.75, .Ultra => 1.0 }
         bake
     }
-    l
 }
 
 /// Jittered positions inside the fills: 8 floats each, position, foam, velocity, temperature.
@@ -409,7 +411,7 @@ pub fn Liquid.upload(mut l: Liquid, f: gfx.Frame) needs { rhi.Host } {
     let m = l.matter
     let d = m.density
     rhi.write_f32(l.matter_uni, 0, [
-        0.125, m.viscosity / d, m.yield_stress / d, m.friction
+        0.125, m.viscosity / d, m.yield_stress / d, m.friction * RUB
         m.tension / d, m.elastic / d, 1.0 / std.f32.max(m.relax, 0.01), m.stretch
         m.stick, if m.temperature > 0.0 { 1.0 } else { 0.0 }, 290.0, m.cooling
         m.thicken, m.temperature, if m.viscosity > 0.05 || m.yield_stress > 0.0 || m.friction > 0.0 { 0.24 } else { 0.36 }, 0.35
@@ -528,9 +530,9 @@ fn Liquid.solve_pass(l: Liquid, mut c: rhi.Cmd, p: u64) {
     c.pipeline(l.solver[p])
     c.dispatch_indirect(l.args, 0)
 }
-/// Inside `Frame.begin_shadow`. Clear liquids cast none; they dim what is under them in `draw_late`.
+/// Inside `Frame.begin_shadow`. Opaque and milky (`scatter` from 2.5) matter casts; clear liquids do not.
 pub fn Liquid.cast(l: Liquid, mut c: rhi.Cmd) {
-    if !l.matter.opaque { return }
+    if !l.matter.opaque && l.matter.scatter < 2.5 { return }
     c.pipeline(l.cast)
     c.group(1, l.cast_group)
     c.draw(18, l.live)

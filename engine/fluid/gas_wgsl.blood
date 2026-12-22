@@ -57,9 +57,11 @@ fn noise(p: vec3f) -> f32 { let i = vec3i(floor(p)); let f = fract(p); let u = f
   for (var k = 0u; k < T.n.y; k++) { let q = T.sources[k]; let d = sd_shape(q.kind, q.size, qinv(q.rot, x - q.pos)); let a = saturate(0.5 - d / T.cell); if (a <= 0.0) { continue; }
     let j = saturate(0.55 + 0.9 * noise(x / T.cell * 0.22 + vec3f(0, -T.time * 3.0, T.time * 1.7)) + 0.35 * noise(x / T.cell * 0.55 + vec3f(T.time * 4.0, 0, 7))); s += vec4f(q.color, 1.0) * q.amount * a * j * T.dt; h.y += q.fuel * a * j * T.dt; h.x = max(h.x, (q.temp / 1000.0 - 0.29) * a * mix(j, 1.0, 0.3)); v = mix(v, qrot(q.rot, q.vel), a * select(0.0, 0.35, dot(q.vel, q.vel) > 0.0)); }
   // Forces act on faces, half a cell below the centre; the difference is smaller than the noise.
-  let f0 = max(0.0, h.x); v.y += T.dt * (G.lift * f0 - G.weight * s.w); v += T.dt * (T.gravity * 0.0 + cross(gw / max(length(gw), 1e-4), c.xyz) * G.swirl * T.cell);
+  let f0 = max(0.0, h.x); v.y += T.dt * (G.lift * f0 - G.weight * s.w); v += T.dt * cross(gw / max(length(gw), 1e-4), c.xyz) * G.swirl * T.cell;
   if (G.stir > 0.0) { let q = x * 2.6; let t = T.time; let e = G.stir * saturate(f0 * 1.2 + s.w * 0.15); v += T.dt * e * vec3f(noise(q * 1.7 + vec3f(t, -t * 2.0, 0)) + noise(q * 4.1 + vec3f(3, -t * 4.0, t)), 0.6 * noise(q * 3.1 + vec3f(9, -t * 3.0, t)), noise(q * 1.7 + vec3f(5, -t * 2.0, t)) + noise(q * 4.1 + vec3f(t, -t * 4.0, 8))); }
-  v = mix(v, T.wind.xyz, min(G.drag * T.dt, 1.0) );
+  // A calm rim at open sides: air that streams in there would otherwise feed on itself.
+  let rim = min(vec3f(id), T.dims - 1.0 - vec3f(id)); var calm = 1.0; for (var a = 0u; a < 3u; a++) { let low = vec3f(id)[a] < T.dims[a] * 0.5; if (!wall(a, !low)) { calm = min(calm, rim[a] / 5.0); } }
+  v = mix(v, T.wind.xyz, min(G.drag * T.dt + 0.25 * (1.0 - calm) * (1.0 - calm) * select(1.0, 0.15, v.y > 0.0 && f32(id.y) > T.dims.y * 0.8), 1.0));
   if (dist_at(i) < 0.0) { s = vec4f(0); h = vec4f(0); }
   textureStore(o0, i, vec4f(clamp(v, vec3f(-30), vec3f(30)), 0)); textureStore(o1, i, min(s, vec4f(400))); textureStore(o2, i, min(h, vec4f(3.5, 20, 400, 0)));
 }
@@ -159,14 +161,14 @@ struct O { @builtin(position) p: vec4f, @location(0) w: vec3f };
 fn lobe(c: f32, g: f32) -> f32 { return (1.0 - g * g) / (12.566 * pow(max(1.0 + g * g - 2.0 * g * c, 1e-3), 1.5)); }
 @fragment fn fs(i: O) -> @location(0) vec4f {
   let eye = bones.eye.xyz; let d = normalize(i.w - eye); let h = box_hit(eye, d); let z = textureLoad(bones_scene_depth, vec2i(i.p.xy), 0).x; var far = h.y; if (z > 0.0) { far = min(far, length(bones_world_from_depth(i.p.xy * bones.screen.zw, z) - eye)); }
-  let near = max(h.x, bones.eye.w * 0.0 + 0.02); if (far <= near) { discard; } let ds = max((far - near) / G.steps, G.cell * 0.8); let jit = fract(52.9829189 * fract(dot(i.p.xy, vec2f(0.06711056, 0.00583715))) + f32(bones.counts.y % 8u) * 0.0);
+  let near = max(h.x, 0.02); if (far <= near) { discard; } let ds = max((far - near) / G.steps, G.cell * 0.8); let jit = fract(52.9829189 * fract(dot(i.p.xy, vec2f(0.06711056, 0.00583715))));
   let c = dot(d, bones.sun_dir.xyz); let ph = mix(lobe(c, -0.25), lobe(c, 0.62), G.forward); let sun = bones.sun_color.rgb * bones.sun_dir.w; let up = bones_irradiance(vec3f(0, 1, 0), eye); let down = bones_irradiance(vec3f(0, -1, 0), eye); var L = vec3f(0); var A = 1.0; var t = near + ds * jit;
   for (var k = 0; k < 160; k++) { if (t > far || A < 0.01) { break; } let p = eye + d * t; let u = at(p); let s = textureSampleLevel(smoke, bones_linear, u, 0.0); let e = textureSampleLevel(heat, bones_linear, u, 0.0); let edge = min(min(u.x, 1.0 - u.x), min(u.z, 1.0 - u.z)) * 16.0; let soft = saturate(edge) * saturate((1.0 - u.y) * 10.0);
     let sig = s.a * soft; let glow = flame(e.x) * soft;
     if (sig > 0.02) { let alb = s.rgb / max(s.a, 1e-4); let l = textureSampleLevel(lit, bones_linear, u, 0.0); let T0 = l.a;
       // Light that bounced more than once reaches deeper (octaves after Wrenninge et al. 2013).
       let many = T0 * ph + 0.55 * alb * pow(T0, 0.45) * 0.0796 + 0.30 * alb * alb * pow(T0, 0.2) * 0.0796; let amb = mix(down, up, 0.35 + 0.65 * u.y) * (0.28 + 0.72 * exp(-s.a * 0.35));
-      let src = alb * (sun * many * 3.0 + amb * 0.85 + l.rgb * 0.16); let a = exp(-sig * ds); L += A * src * (1.0 - a); A *= a; }
+      let src = alb * (sun * many * 3.0 + amb * 0.85 + l.rgb * 0.10); let a = exp(-sig * ds); L += A * src * (1.0 - a); A *= a; }
     L += A * glow * ds; t += ds; }
   let fog = 1.0 - min(1.0 - exp(-bones.fog.x * near), bones.fog.w); return vec4f(L * fog + bones.sky_horizon.rgb * (1.0 - fog) * (1.0 - A), 1.0 - A);
 }
