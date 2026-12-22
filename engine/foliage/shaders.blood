@@ -49,6 +49,8 @@ struct FV { @location(0) p: vec3f, @location(1) n: vec4f, @location(2) uv: vec2f
 fn f_dither(p: vec2f) -> f32 { return fract(52.9829189 * fract(dot(p, vec2f(0.06711056, 0.00583715)))); }
 // Entry top byte: 0 whole, 1..127 fading out, 128..255 fading in. The two halves take complementary samples.
 fn f_keep(e: u32, p: vec2f) -> u32 { let k = e >> 24u; if (k == 0u) { return 15u; } let n = f_dither(floor(p)); let c = f32(k & 127u) / 127.0; var m = 0u; for (var i = 0u; i < 4u; i++) { if (fract(n + f32(i) * 0.25) < c) { m |= 1u << i; } } return select(m ^ 15u, m, k < 128u); }
+// Which of the four samples a leaf of coverage `a` fills; the first one differs from pixel to pixel.
+fn f_cover(a: f32, p: vec2f) -> u32 { let first = u32(p.x) + u32(p.y) * 2u; var m = 0u; for (var i = 0u; i < 4u; i++) { if (a > (f32((i + first) & 3u) + 0.5) * 0.25) { m |= 1u << i; } } return m; }
 fn f_sharp(a: f32, cut: f32) -> f32 { return saturate((a - cut) / max(fwidth(a), 0.02) + 0.5); }
 // Alpha that keeps its coverage as mips average it away.
 fn f_mip_alpha(uv: vec2f, size: f32) -> f32 { let d = max(dot(dpdx(uv), dpdx(uv)), dot(dpdy(uv), dpdy(uv))) * size * size; return 1.0 + max(0.5 * log2(max(d, 1e-8)), 0.0) * 0.22; }
@@ -97,7 +99,7 @@ fn f_shade(albedo: vec3f, soft: vec3f, w: vec3f, at: vec3f, pixel: vec2f, open: 
   if (leafy) { a *= mix(1.0, smoothstep(0.06, 0.32, abs(dot(normalize(cross(dp1, dp2)), normalize(bones.eye.xyz - i.w)))), f_kinds[k].more.w); }
   var n = normalize(g * max(t.z, 0.2) + (tx * t.x + ty * t.y) * inv * select(1.0, 0.75, leafy)); var albedo = pow(c.rgb, vec3f(2.2));
   if (i.m == 2u) { n = g; albedo = f_kinds[k].leaf.rgb; a = 1.0; } if (i.m > 0u) { albedo *= f_tint(i.k); }
-  return FOut(vec4f(f_shade(albedo, n, i.w, i.w, i.p.xy, i.open, select(0.0, 1.0, i.m > 0u), i.k, i.h), a), f_keep(i.e, i.p.xy));
+  return FOut(vec4f(f_shade(albedo, n, i.w, i.w, i.p.xy, i.open, select(0.0, 1.0, i.m > 0u), i.k, i.h), 1), f_keep(i.e, i.p.xy) & f_cover(a, i.p.xy));
 }
 @vertex fn far_vs(@builtin(vertex_index) v: u32, @location(0) slot: u32) -> FFar {
   var o = f_far(v, slot, bones.eye.xyz, false, 0.0, vec4f(0), bones.screen.y * 0.5 * bones.proj[1][1]); let s = f_plants[slot & 0xffffffu]; let k = f_kinds[s.k & 31u]; let c = f_scale(s.k);
@@ -111,7 +113,7 @@ fn f_shade(albedo: vec3f, soft: vec3f, w: vec3f, at: vec3f, pixel: vec2f, open: 
   let main = select(select(i.f.z, i.f.y, i.b.w > max(i.b.z, w2)), i.f.x, i.b.z > max(i.b.w, w2)); let at = select(select(i.b.xy, i.a.zw, i.b.w > max(i.b.z, w2)), i.a.xy, i.b.z > max(i.b.w, w2)); let wide = 2.5 + lift * 4.0 - 4.0;
   let around = textureSampleLevel(f_far_normal, f_clamp, f_far_at(at, main), k, wide); let cover_around = textureSampleLevel(f_far_color, f_clamp, f_far_at(at, main), k, wide).a; let hollow = (e.z - around.z / max(cover_around, 0.05)) * length(f_kinds[k].size.xy) / f_kinds[k].size.x;
   let lit = mix(1.0, 0.30 + 0.85 * smoothstep(-0.16, 0.12, hollow), leafy);
-  return FOut(vec4f(f_shade(lit * raw * mix(vec3f(1), f_tint(i.k), leafy), n, i.w, i.w + v * deep, i.p.xy, open, leafy, i.k, i.h), cover), f_keep(i.e, i.p.xy));
+  return FOut(vec4f(f_shade(lit * raw * mix(vec3f(1), f_tint(i.k), leafy), n, i.w, i.w + v * deep, i.p.xy, open, leafy, i.k, i.h), 1), f_keep(i.e, i.p.xy) & f_cover(cover, i.p.xy));
 }
 """
 const PLANT_CAST: str = """
@@ -142,7 +144,7 @@ struct O { @builtin(position) p: vec4f, @location(0) n: vec3f, @location(1) uv: 
 struct Out { @location(0) c: vec4f, @location(1) n: vec4f };
 @fragment fn bake_fs(i: O) -> Out {
   let leafy = i.m == 1u; let layer = f_which.x * 4u + select(0u, 2u, leafy); var c = textureSampleBias(f_pictures, f_repeat, i.uv, layer, -0.5); let px = max(dot(dpdx(i.uv), dpdx(i.uv)), dot(dpdy(i.uv), dpdy(i.uv))) * 262144.0; let lift = 1.0 + max(0.5 * log2(max(px, 1e-8)), 0.0) * 0.25; let t = textureSample(f_pictures, f_repeat, i.uv, layer + 1u).xyz * 2.0 - 1.0; let g = normalize(i.n); let dp1 = dpdx(i.w); let dp2 = dpdy(i.w); let du1 = dpdx(i.uv); let du2 = dpdy(i.uv);
-  if (i.m == 2u) { c = vec4f(pow(f_kind.leaf.rgb, vec3f(1.0 / 2.2)), 1); } if (i.m == 1u && c.a * lift < 0.42 || c.a < 0.1) { discard; }
+  if (i.m == 2u) { c = vec4f(pow(f_kind.leaf.rgb, vec3f(1.0 / 2.2)), 1); } if ((i.m == 1u && c.a * lift < 0.42) || c.a < 0.1) { discard; }
   let p2 = cross(dp2, g); let p1 = cross(g, dp1); let tx = p2 * du1.x + p1 * du2.x; let ty = p2 * du1.y + p1 * du2.y; let inv = inverseSqrt(max(max(dot(tx, tx), dot(ty, ty)), 1e-20)); let n = normalize(g * max(t.z, 0.2) + (tx * t.x + ty * t.y) * inv * select(0.75, 0.0, i.m == 2u));
   return Out(vec4f(c.rgb, 1), vec4f(f_oct(n) * 0.5 + 0.5, i.p.z, i.open * 0.48 + select(0.52, 0.0, i.m == 0u)));
 }
