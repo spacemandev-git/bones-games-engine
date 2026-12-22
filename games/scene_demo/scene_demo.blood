@@ -7,7 +7,12 @@ namespace scene_demo
 
 const SCENES: [str; 4] = ["courtyard", "camp", "dungeon", "harbour"]
 
-@derive(Copy) struct Draw { model: u32, item: u32, local: math.Mat4, tint: math.Vec4 }
+/// One mesh. `mover` is the script that carries it, or -1.
+@derive(Copy) struct Draw { model: u32, mover: i32, at: math.Mat4, tint: math.Vec4 }
+@derive(Copy) struct Lamp { light: gfx.Light, mover: i32, item: u32, flicker: f32 }
+@derive(Copy, Eq) enum Move { Bob, Sway, Spin }
+/// A script that moves its item and everything that hangs on it, on top of where the scene puts it.
+@derive(Copy) struct Mover { how: Move, item: u32, parent: i32, at: math.Mat4, back: math.Mat4, period: f32, amount: f32, roll: f32 }
 pub struct Game {
     app: app.App
     frame: gfx.Frame
@@ -26,7 +31,12 @@ pub struct Game {
     models: Map<str, u32> = Map.new()
     ground: Option<u32> = Option.None
     ground_key: str = ""
+    /// What each frame needs, worked out once per change.
     draws: Vec<Draw> = []
+    movers: Vec<Mover> = []
+    lamps: Vec<Lamp> = []
+    lens: scene.Lens = scene.Lens { eye: math.Vec3 { x: 0.0, y: 2.0, z: 5.0 }, target: math.Vec3 { x: 0.0, y: 0.0, z: 0.0 } }
+    env: gfx.Environment = gfx.Environment {}
     /// Seconds each item's script has been running. Survives edits.
     clock: Vec<f32> = []
     yaw: f32 = 0.0
@@ -34,6 +44,9 @@ pub struct Game {
     zoom: f32 = 1.0
     frames: u64 = 0
     ops: str = ""
+    /// Fastest frame so far: CPU nanoseconds, and GPU milliseconds by timer slot. Other programs only ever add to them.
+    cpu: u64 = std.u64.MAX
+    gpu: [f32; 4] = [1000.0, 1000.0, 1000.0, 1000.0]
 }
 
 fn file_of(name: str) -> str needs { rhi.Plat } {
@@ -108,12 +121,12 @@ fn Game.rebuild(mut g: Game) needs { rhi.Host, rhi.Plat } {
     g.land = land
     g.make_ground(b)
     g.draws.clear()
+    let carried = g.find_movers(b.flat)
     for i in 0..b.flat.items.len() {
         for q in b.solids.range(i.to_u32()).0..b.solids.range(i.to_u32()).1 {
             let s = b.solids.all[q]
             let k = b.flat.items[i].blocks[s.block.to_u64()]
             // Bevels depend on the size, so a size is a part of what a model is.
-            let inv = b.flat.items[i].world.try_inverse() ?? math.Mat4.IDENTITY
             let size = g.schemas.vec(k, "size")
             let key = "${g.schemas.value(k, "kind")} ${scene.vec3_text(size)} ${g.schemas.value(k, "color")} ${g.schemas.value(k, "rough")} ${g.schemas.value(k, "metal")} ${g.schemas.value(k, "glow")} ${g.schemas.value(k, "alpha")}"
             let model = g.models.get_cloned(key) ?? {
@@ -127,10 +140,12 @@ fn Game.rebuild(mut g: Game) needs { rhi.Host, rhi.Plat } {
             // Neighbours never have quite the same colour.
             let v = 0.9 + 0.2 * scene.chance(i.to_u32(), s.block, 9)
             let warm = 0.97 + 0.06 * scene.chance(i.to_u32(), s.block, 10)
-            g.draws.push(Draw { model, item: i.to_u32(), local: inv.mul(s.unit), tint: math.Vec4.new(v * warm, v, v / warm, 1.0) })
+            g.draws.push(Draw { model, mover: carried[i], at: s.unit, tint: math.Vec4.new(v * warm, v, v / warm, 1.0) })
         }
     }
     g.pools.load(b.flat, g.schemas)
+    g.lens = lens_of(b, g.schemas)
+    g.env = air_of(b.flat, g.schemas)
     g.built = .Some(b)
     g.editor = .Some(e)
 }
@@ -149,7 +164,7 @@ fn Game.make_ground(mut g: Game, b: scene.Built) needs { rhi.Host } {
             a = g.schemas.color(t, "color")
             c = g.schemas.color(t, "second")
         }
-        if i.block("path") is .Some(p) {
+        if i.block("path") is .Some(p) && !i.tags.contains("plan") {
             let pts = scene.parse_points(p.raw("points")) ?? []
             key.push("${p.raw("points")} ${p.raw("width")}")
             for k in 1..std.num.max(pts.len(), 1) { paths.push((i.world.transform_point3(pts[k - 1]), i.world.transform_point3(pts[k]), g.schemas.num(p, "width"))) }
@@ -160,41 +175,63 @@ fn Game.make_ground(mut g: Game, b: scene.Built) needs { rhi.Host } {
     g.ground = .Some(g.batch.add_mesh(g.land.mesh(a, c, paths), geo.Material { albedo: math.Vec3.ONE, rough: 0.95 }))
 }
 
-/// How a script moves its item, on top of where the scene puts it.
-fn moved_by(s: scene.Schemas, i: scene.Item, t: f32) -> math.Mat4 {
-    let .Some(b) = i.block("script") else { return math.Mat4.IDENTITY }
-    let get = b.raw("period")
-    let period = std.f32.max(if get.is_empty() { 4.0 } else { s.num(b, "period") }, 0.05)
-    let k = t / period * std.f32.TAU + i.pos().x * 1.7 + i.pos().z
-    match b.raw("name") {
-        "bob" => math.Mat4.from_translation(math.Vec3.new(0.0, k.sin() * s.num(b, "height"), 0.0)).mul(math.Mat4.from_rotation_z((k * 0.8).sin() * s.num(b, "roll") * std.f32.PI / 180.0))
-        "sway" => math.Mat4.from_rotation_z(k.sin() * s.num(b, "angle") * std.f32.PI / 180.0)
-        "spin" => math.Mat4.from_rotation_y(k)
-        _ => math.Mat4.IDENTITY
+/// Collects scripts and lamps. Returns the mover of each item.
+fn Game.find_movers(mut g: Game, f: scene.Flat) -> Vec<i32> {
+    let s = g.schemas
+    g.movers.clear()
+    g.lamps.clear()
+    let by: Vec<i32> = Vec.with_capacity(f.items.len())
+    for k in 0..f.items.len() {
+        let i = f.items[k]
+        let mover = if i.parent < 0 { -1 } else { by[i.parent.to_u64()] }
+        let flicker: f32 = 0.0
+        if i.block("script") is .Some(b) {
+            let how: Option<Move> = match b.raw("name") { "bob" => .Some(.Bob), "sway" => .Some(.Sway), "spin" => .Some(.Spin), _ => .None }
+            if how is .Some(h) {
+                let period = if b.has("period") { s.num(b, "period") } else { 4.0 }
+                g.movers.push(Mover { how: h, item: k.to_u32(), parent: mover, at: i.world, back: i.world.try_inverse() ?? math.Mat4.IDENTITY, period: std.f32.max(period, 0.05), amount: if h == .Bob { s.num(b, "height") } else { s.num(b, "angle") * std.f32.PI / 180.0 }, roll: s.num(b, "roll") * std.f32.PI / 180.0 })
+                mover = (g.movers.len() - 1).to_i32()
+            }
+            if b.raw("name") == "flicker" { flicker = s.num(b, "amount") }
+        }
+        by.push(mover)
+        if i.block("light") is .Some(l) {
+            let light = gfx.Light { pos: i.world.transform_point3(s.vec(l, "offset")), range: s.num(l, "range"), color: s.color(l, "color").scale(s.num(l, "power")), spot: s.value(l, "kind") == "spot", dir: i.world.transform_vector3(s.vec(l, "aim")), angle: s.num(l, "angle") * std.f32.PI / 180.0 }
+            g.lamps.push(Lamp { light, mover, item: k.to_u32(), flicker })
+        }
     }
+    by
 }
-fn flicker(s: scene.Schemas, i: scene.Item, t: f32) -> f32 {
-    let .Some(b) = i.block("script") else { return 1.0 }
-    if b.raw("name") != "flicker" { return 1.0 }
-    let k = t * 9.0 + i.pos().x * 5.0 + i.pos().z * 3.0
-    1.0 + s.num(b, "amount") * (k.sin() * 0.5 + (k * 2.3).sin() * 0.3 + (k * 0.37).sin() * 0.2)
+fn Mover.now(m: Mover, t: f32) -> math.Mat4 {
+    let k = t / m.period * std.f32.TAU + m.at.w_axis.x * 1.7 + m.at.w_axis.z
+    let own = match m.how {
+        .Bob => math.Mat4.from_translation(math.Vec3.new(0.0, k.sin() * m.amount, 0.0)).mul(math.Mat4.from_rotation_z((k * 0.8).sin() * m.roll))
+        .Sway => math.Mat4.from_rotation_z(k.sin() * m.amount)
+        .Spin => math.Mat4.from_rotation_y(k)
+    }
+    m.at.mul(own).mul(m.back)
 }
 
-fn Game.lens(g: Game, b: scene.Built) -> scene.Lens {
+/// The camera the scene asks for, or a view of all of it.
+fn lens_of(b: scene.Built, s: scene.Schemas) -> scene.Lens {
     let mid = b.lo.add(b.hi).scale(0.5)
     let l = scene.Lens { eye: mid.add(math.Vec3.new(0.0, (b.hi.x - b.lo.x) * 0.5, (b.hi.z - b.lo.z) * 0.8)), target: mid }
     for i in b.flat.items { if i.block("camera") is .Some(k) {
-        l = scene.Lens { eye: i.pos(), target: g.schemas.vec(k, "target"), fov: g.schemas.num(k, "fov") * std.f32.PI / 180.0 }
+        l = scene.Lens { eye: i.pos(), target: s.vec(k, "target"), fov: s.num(k, "fov") * std.f32.PI / 180.0 }
         break
     } }
+    l
+}
+/// That camera after the mouse has turned it.
+fn Game.look(g: Game) -> scene.Lens {
+    let l = g.lens
     let v = l.eye.sub(l.target).scale(g.zoom)
     let side = math.Vec3.Y.cross(v).normalize_or_zero()
     scene.Lens { eye: l.target.add(math.Quat.from_rotation_y(g.yaw).mul(math.Quat.from_axis_angle(side, g.pitch)).mul_vec3(v)), ..l }
 }
-fn Game.air(g: Game, b: scene.Built) -> gfx.Environment {
+fn air_of(f: scene.Flat, s: scene.Schemas) -> gfx.Environment {
     let e = gfx.Environment { sun_color: math.Vec3.ZERO, sun_dir: math.Vec3.new(0.0, -1.0, 0.0) }
-    let s = g.schemas
-    for i in b.flat.items {
+    for i in f.items {
         if i.block("sky") is .Some(k) {
             e.zenith = s.color(k, "zenith")
             e.horizon = s.color(k, "horizon")
@@ -214,6 +251,7 @@ fn Game.air(g: Game, b: scene.Built) -> gfx.Environment {
 
 pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat } {
     if !g.app.begin() { return }
+    let t0 = std.perf.now_ns()
     if g.app.input.hit(app.KEY_TAB) {
         g.which = (g.which + 1) % SCENES.len()
         g.file = scene.Watch.new(file_of(SCENES[g.which]))
@@ -248,36 +286,33 @@ pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat } {
     }
     g.zoom = (g.zoom * (1.0 - g.app.input.wheel * 0.05)).clamp(0.2, 3.0)
 
-    let lens = scene.Lens { eye: math.Vec3.new(0.0, 2.0, 5.0), target: math.Vec3.ZERO }
-    let env = gfx.Environment {}
-    let lights: Vec<gfx.Light> = []
+    let lens = g.look()
+    let lights: Vec<gfx.Light> = Vec.with_capacity(g.lamps.len())
     g.batch.clear()
-    if g.built is .Some(b) {
-        lens = g.lens(b)
-        env = g.air(b)
-        if g.ground is .Some(m) { g.batch.push(m, math.Mat4.IDENTITY) }
-        // Scripts move their item and everything that hangs on it.
-        let world: Vec<math.Mat4> = Vec.with_capacity(b.flat.items.len())
-        for k in 0..b.flat.items.len() {
-            let i = b.flat.items[k]
-            g.clock[k] = g.clock[k] + g.app.dt
-            let own = moved_by(g.schemas, i, g.clock[k])
-            let up = if i.parent < 0 { math.Mat4.IDENTITY } else { world[i.parent.to_u64()] }
-            // `up` is what the parents have done, in world terms.
-            let mine = if i.block("script").is_none() { up } else { up.mul(i.world).mul(own).mul(i.world.try_inverse() ?? math.Mat4.IDENTITY) }
-            world.push(mine)
-            if i.block("light") is .Some(l) {
-                let s = g.schemas
-                let p = mine.mul(i.world).transform_point3(s.vec(l, "offset"))
-                lights.push(gfx.Light { pos: p, range: s.num(l, "range"), color: s.color(l, "color").scale(s.num(l, "power") * flicker(s, i, g.clock[k])), spot: s.value(l, "kind") == "spot", dir: i.world.transform_vector3(s.vec(l, "aim")), angle: s.num(l, "angle") * std.f32.PI / 180.0 })
-            }
+    if g.ground is .Some(m) { g.batch.push(m, math.Mat4.IDENTITY) }
+    for t in mut g.clock { t += g.app.dt }
+    // What each script has done so far, in world terms. Parents come first.
+    let moved: Vec<math.Mat4> = Vec.with_capacity(g.movers.len())
+    for m in g.movers {
+        let own = m.now(g.clock[m.item.to_u64()])
+        moved.push(if m.parent < 0 { own } else { moved[m.parent.to_u64()].mul(own) })
+    }
+    for d in g.draws { g.batch.push_tinted(d.model, if d.mover < 0 { d.at } else { moved[d.mover.to_u64()].mul(d.at) }, d.tint) }
+    for l in g.lamps {
+        let q = l.light
+        if l.mover >= 0 { q.pos = moved[l.mover.to_u64()].transform_point3(q.pos) }
+        if l.flicker > 0.0 {
+            let k = g.clock[l.item.to_u64()] * 9.0 + q.pos.x * 5.0 + q.pos.z * 3.0
+            q.color = q.color.scale(1.0 + l.flicker * (k.sin() * 0.5 + (k * 2.3).sin() * 0.3 + (k * 0.37).sin() * 0.2))
         }
-        for d in g.draws { g.batch.push_tinted(d.model, world[d.item.to_u64()].mul(b.flat.items[d.item.to_u64()].world).mul(d.local), d.tint) }
+        lights.push(q)
+    }
+    if g.app.input.button_pressed[1] || g.app.input.hit(app.KEY_R) { if g.built is .Some(b) {
         if g.app.input.button_pressed[1] { app.log("click: ${b.pick(b.id_view(lens, 640, 640 * g.app.h / g.app.w, .None), g.app.input.mouse_x.to_u32(), g.app.input.mouse_y.to_u32(), g.app.w, g.app.h)}") }
         if g.app.input.hit(app.KEY_R) { if g.editor is .Some(e) { app.log(scene.findings_text(judge(g, e, b))) } }
-    }
+    } }
     g.batch.upload()
-    g.frame.begin(g.app.w, g.app.h, g.app.time, gfx.Camera { eye: lens.eye, target: lens.target, fov: lens.fov }, env, lights)
+    g.frame.begin(g.app.w, g.app.h, g.app.time, gfx.Camera { eye: lens.eye, target: lens.target, fov: lens.fov }, g.env, lights)
     let c = rhi.Cmd.new()
     for k in 0..gfx.CASCADES {
         g.frame.begin_shadow(mut c, k)
@@ -293,6 +328,10 @@ pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat } {
     c.end()
     g.frame.finish(mut c)
     let _ = c.submit()
+    if g.app.frame > 30 && g.app.frame + 1 != g.frames {
+        g.cpu = std.num.min(g.cpu, std.perf.now_ns() - t0)
+        for k in 0..4u32 { if rhi.timing(k) > 0.0 { g.gpu[k.to_u64()] = std.f32.min(g.gpu[k.to_u64()], rhi.timing(k)) } }
+    }
     if g.frames > 0 && g.app.frame + 1 == g.frames { report(g, lens) }
     g.app.end()
 }
@@ -380,16 +419,8 @@ pub fn main() -> u8 {
             return 0
         }
         let g = init()
-        let (cpu, n) = (0u64, 0u64)
-        while !g.app.quit {
-            let t = std.perf.now_ns()
-            frame(mut g)
-            if g.app.frame > 30 {
-                cpu += std.perf.now_ns() - t
-                n += 1
-            }
-        }
-        app.log("gpu ms: opaque ${rhi.timing(1)} late ${rhi.timing(2)} post ${rhi.timing(3)}, frame ${cpu / std.num.max(n, 1) / 1000} us")
+        while !g.app.quit { frame(mut g) }
+        app.log("fastest: gpu ms shadows ${g.gpu[0]} opaque ${g.gpu[1]} late ${g.gpu[2]} post ${g.gpu[3]}, cpu ${g.cpu / 1000} us")
         0
     }
 }

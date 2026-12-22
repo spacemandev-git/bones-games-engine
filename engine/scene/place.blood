@@ -15,6 +15,8 @@ pub struct Rule {
     pub to: str = ""
     /// Empty, `ground`, or the entity to stand on.
     pub on: str = ""
+    /// Keep the x and z of `at` when standing on a named thing; otherwise its middle is meant.
+    pub here: bool = false
     pub offset_x: f32 = 0.0
     pub offset_z: f32 = 0.0
     /// `left`, `right`, `front` or `behind` of `beside`.
@@ -31,7 +33,7 @@ pub struct Rule {
     pub scale_lo: f32 = 1.0
     pub scale_hi: f32 = 1.0
 }
-pub const PLACE_HELP: str = "Phrases: on ground | on [top of] NAME | offset X,Z | left of / right of / in front of / behind NAME | gap M | facing [away from] NAME or X,Z | turn DEG | sunk M | ring of N around NAME or X,Z radius M | row of N every M | row of N from X,Z to X,Z | grid of CxR every M | along PATH every M | scatter N in NAME or X0,Z0,X1,Z1 | within M of NAME or X,Z | spacing M | avoiding A,B | seed N | scale A..B"
+pub const PLACE_HELP: str = "Phrases: on ground | on [top of] NAME | here (on NAME, but at its own x and z) | offset X,Z | left of / right of / in front of / behind NAME | gap M | facing [away from] NAME or X,Z | turn DEG | sunk M | ring of N around NAME or X,Z radius M | row of N every M | row of N from X,Z to X,Z | grid of CxR every M | along PATH every M | scatter N in NAME or X0,Z0,X1,Z1 | within M of NAME or X,Z | spacing M | avoiding A,B | seed N | scale A..B"
 
 struct Words { v: Vec<str>, i: u64 = 0, why: str = "" }
 fn Words.end(w: Words) -> bool { w.i >= w.v.len() }
@@ -53,7 +55,7 @@ fn Words.num(mut w: Words, what: str, unit: str) -> f32 {
     if !unit.is_empty() { w.skip(unit) }
     v
 }
-const STARTS: [str; 24] = ["on", "ring", "row", "grid", "along", "scatter", "left", "right", "in", "front", "behind", "beside", "facing", "turn", "sunk", "offset", "gap", "radius", "every", "spacing", "avoiding", "seed", "scale", "within"]
+const STARTS: [str; 25] = ["on", "here", "ring", "row", "grid", "along", "scatter", "left", "right", "in", "front", "behind", "beside", "facing", "turn", "sunk", "offset", "gap", "radius", "every", "spacing", "avoiding", "seed", "scale", "within"]
 
 /// Understands a `place` line, or says what is wrong with it.
 pub fn parse_rule(l: Line) -> Result<Rule, str> {
@@ -70,6 +72,7 @@ pub fn parse_rule(l: Line) -> Result<Rule, str> {
                 w.skip("the")
                 r.on = w.next("`ground` or a name")
             }
+            "here" => r.here = true
             "offset" => {
                 let s = w.next("x,z")
                 let v = parse_numbers(s, "m") ?? []
@@ -167,6 +170,7 @@ pub fn parse_rule(l: Line) -> Result<Rule, str> {
     if r.pattern == .Grid && r.every <= 0.0 { return .Err("`grid` needs a distance: grid of 4x3 every 2") }
     if r.pattern == .Row && r.every <= 0.0 && (r.from.is_empty() || r.to.is_empty()) { return .Err("`row` needs a distance or two ends: row of 5 every 2, or: row of 5 from 0,0 to 8,0") }
     if l.args.len() == 0 { return .Err("`place` is empty. $PLACE_HELP") }
+    if r.pattern == .One && r.beside.is_empty() && (r.on.is_empty() || r.on == "ground" || r.here) && (r.offset_x != 0.0 || r.offset_z != 0.0) { return .Err("`offset` counts from the middle of a named thing. Write the place itself: at=x,0,z on the entity") }
     .Ok(r)
 }
 /// Entities a rule leans on.
@@ -290,15 +294,10 @@ fn Placer.settle(mut p: Placer, mut d: Doc, s: Schemas, f: Flat, solids: Solids,
         if !r.beside.is_empty() && d.find(r.beside) is .Some(o) { t = beside(d.body(f, solids, o), me, scale, r, t) }
         if !r.on.is_empty() && r.on != "ground" && d.find(r.on) is .Some(o) {
             let b = d.body(f, solids, o)
-            let m = b.at[std.num.min(q, b.at.len() - 1)]
             let c = b.box.center()
-            if r.pattern == .One && r.beside.is_empty() { t.pos = m.transform_point3(math.Vec3.new(c.x + r.offset_x, b.box.max.y, c.z + r.offset_z)) }
-            t.pos.y = top_under(b, m, t.pos.x, t.pos.z) - me.box.min.y * scale.y * t.scale - r.sunk
+            if r.pattern == .One && r.beside.is_empty() && !r.here { t.pos = b.at[0].transform_point3(math.Vec3.new(c.x + r.offset_x, b.box.max.y, c.z + r.offset_z)) }
+            t.pos.y = top_under(b, t.pos.x, t.pos.z) - me.box.min.y * scale.y * t.scale - r.sunk
         } else {
-            if r.pattern == .One && r.on.is_empty() == false {
-                t.pos.x += r.offset_x
-                t.pos.z += r.offset_z
-            }
             if r.on == "ground" { t.pos.y = rest(me.box, scale.scale(t.scale), t, ground) - r.sunk }
         }
         if !r.facing.is_empty() && r.facing != "random" && r.facing != "along" {
@@ -343,18 +342,23 @@ fn rest(b: math.Aabb, scale: math.Vec3, t: Spot, ground: |f32, f32| -> f32 from 
     }
     low - b.min.y * scale.y * t.scale
 }
-/// Highest top of a body under (x, z), or its highest point when nothing is there.
-fn top_under(b: Body, m: math.Mat4, x: f32, z: f32) -> f32 {
+/// Highest top of a body or its copies under (x, z), or the highest point of all when nothing is there.
+fn top_under(b: Body, x: f32, z: f32) -> f32 {
     let best = -std.f32.MAX
     let high = -std.f32.MAX
-    for o in b.rel {
-        let w = o.moved(m)
-        let k = w.bounds()
-        high = std.f32.max(high, k.max.y)
-        let from = math.Vec3.new(x, k.max.y + 1.0, z)
-        if w.ray(from, math.Vec3.NEG_Y) is .Some(t) { best = std.f32.max(best, from.y - t) }
+    let reach = b.box.extents().length() + b.box.center().length()
+    for m in b.at {
+        let (dx, dz) = (m.w_axis.x - x, m.w_axis.z - z)
+        let far = reach * std.f32.max(m.x_axis.length(), std.f32.max(m.y_axis.length(), m.z_axis.length()))
+        high = std.f32.max(high, m.w_axis.y + b.box.max.y * m.y_axis.y)
+        if dx * dx + dz * dz > far * far { continue }
+        for o in b.rel {
+            let w = o.moved(m)
+            let up = w.bounds().max.y + 1.0
+            if w.ray(math.Vec3.new(x, up, z), math.Vec3.NEG_Y) is .Some(t) { best = std.f32.max(best, up - t) }
+        }
     }
-    if best > -std.f32.MAX { best } else if high > -std.f32.MAX { high } else { m.w_axis.y }
+    if best > -std.f32.MAX { best } else { high }
 }
 fn beside(o: Body, me: Body, scale: math.Vec3, r: Rule, t: Spot) -> Spot {
     let m = o.at[0]
