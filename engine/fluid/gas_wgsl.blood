@@ -1,0 +1,173 @@
+namespace fluid
+
+const GAS_KIND: str = """
+struct Gas {
+  lift: f32, weight: f32, swirl: f32, stir: f32,       // m/s2 per 1000 K, m/s2 per 1/m of smoke, vorticity confinement, noise m/s2
+  burn: f32, heat: f32, soot: f32, expand: f32,        // fuel per second, 1000 K per fuel, 1/m per fuel, divergence per burn
+  cool: f32, fade: f32, drag: f32, glow: f32,
+  soot_color: vec3f, forward: f32,
+  lo: vec3f, cell: f32, dims: vec3f, reach: f32,       // reach: half width of the shadow map in metres
+  mid: vec3f, steps: f32, side: vec3f, relax: f32, up: vec3f, thin: f32,
+  heat_map: array<vec4f, 32>,
+};
+fn heat_color(t: f32) -> vec3f { let x = clamp((t - 500.0) / 100.0, 0.0, 30.99); let i = u32(x); return mix(G.heat_map[i].rgb, G.heat_map[i + 1u].rgb, fract(x)); }
+/// Light given off per metre by gas `t` thousand kelvin above the air.
+fn flame(t: f32) -> vec3f { return heat_color(t * 1000.0 + 290.0) * G.glow * smoothstep(0.42, 1.0, t); }
+"""
+
+/// Semi-Lagrangian solver on a staggered grid (Stam 1999, Fedkiw et al. 2001) with MacCormack correction (Selle et al. 2008).
+/// Velocity is held on the low faces of each cell. Smoke: colour * density, density. Heat: 1000 K above the air, fuel, burning.
+const GAS_SIM: str = """
+@group(1) @binding(0) var<uniform> G: Gas;
+@group(1) @binding(1) var ta: texture_3d<f32>;
+@group(1) @binding(2) var tb: texture_3d<f32>;
+@group(1) @binding(3) var tc: texture_3d<f32>;
+@group(1) @binding(4) var td: texture_3d<f32>;
+@group(1) @binding(5) var smp: sampler;
+@group(1) @binding(6) var solid: texture_3d<f32>;
+@group(1) @binding(7) var solid_vel: texture_3d<f32>;
+@group(1) @binding(8) var o0: texture_storage_3d<rgba16float, write>;
+@group(1) @binding(9) var o1: texture_storage_3d<rgba16float, write>;
+@group(1) @binding(10) var o2: texture_storage_3d<rgba16float, write>;
+@group(1) @binding(11) var<storage, read_write> pressure: array<f32>;
+@group(1) @binding(12) var<storage, read_write> cells: array<vec2f>;  // divergence, open neighbours: 6 bits, count << 6, 0 when solid
+@group(1) @binding(14) var te: texture_3d<f32>;
+fn dim() -> vec3i { return vec3i(T.dims); }
+fn idx(p: vec3i) -> u32 { return u32(p.x + dim().x * (p.y + dim().y * p.z)); }
+fn inside(p: vec3i) -> bool { return all(p >= vec3i(0)) && all(p < dim()); }
+fn tap(t: texture_3d<f32>, x: vec3f) -> vec4f { return textureSampleLevel(t, smp, (x + 0.5) / T.dims, 0.0); }
+fn flow(t: texture_3d<f32>, x: vec3f) -> vec3f { return vec3f(tap(t, x + vec3f(0.5, 0, 0)).x, tap(t, x + vec3f(0, 0.5, 0)).y, tap(t, x + vec3f(0, 0, 0.5)).z); }
+fn axis(a: u32) -> vec3i { return vec3i(i32(a == 0u), i32(a == 1u), i32(a == 2u)); }
+fn wall(a: u32, high: bool) -> bool { return (u32(T.walls) >> (a * 2u + u32(high)) & 1u) != 0u; }
+fn dist_at(p: vec3i) -> f32 { return textureLoad(solid, clamp(p, vec3i(0), dim() - 1), 0).w; }
+
+fn hash3(i: vec3i) -> f32 { return rand(u32(i.x + 512) + 1031u * u32(i.y + 512) + 1048573u * u32(i.z + 512)) * 2.0 - 1.0; }
+fn noise(p: vec3f) -> f32 { let i = vec3i(floor(p)); let f = fract(p); let u = f * f * (3.0 - 2.0 * f); var r = 0.0; for (var k = 0; k < 8; k++) { let o = vec3i(k & 1, (k >> 1) & 1, k >> 2); let w = mix(1.0 - u, u, vec3f(o)); r += hash3(i + o) * w.x * w.y * w.z; } return r; }
+
+@compute @workgroup_size(4, 4, 4) fn curl(@builtin(global_invocation_id) id: vec3u) {
+  let p = vec3f(id); let x1 = flow(ta, p + vec3f(1, 0, 0)); let x0 = flow(ta, p - vec3f(1, 0, 0)); let y1 = flow(ta, p + vec3f(0, 1, 0)); let y0 = flow(ta, p - vec3f(0, 1, 0)); let z1 = flow(ta, p + vec3f(0, 0, 1)); let z0 = flow(ta, p - vec3f(0, 0, 1));
+  let c = vec3f(y1.z - y0.z - z1.y + z0.y, z1.x - z0.x - x1.z + x0.z, x1.y - x0.y - y1.x + y0.x) * 0.5 / T.cell; textureStore(o0, id, vec4f(c, length(c)));
+}
+/// Sources, burning, cooling and every force. In: velocity, smoke, heat, curl.
+@compute @workgroup_size(4, 4, 4) fn act(@builtin(global_invocation_id) id: vec3u) {
+  let i = vec3i(id); var v = textureLoad(ta, i, 0).xyz; var s = textureLoad(tb, i, 0); var h = textureLoad(tc, i, 0); let x = T.origin + vec3f(id) * T.cell; let c = textureLoad(td, i, 0);
+  let gw = vec3f(tap(td, vec3f(id) + vec3f(1, 0, 0)).w - tap(td, vec3f(id) - vec3f(1, 0, 0)).w, tap(td, vec3f(id) + vec3f(0, 1, 0)).w - tap(td, vec3f(id) - vec3f(0, 1, 0)).w, tap(td, vec3f(id) + vec3f(0, 0, 1)).w - tap(td, vec3f(id) - vec3f(0, 0, 1)).w);
+  let burnt = min(h.y, h.y * G.burn * T.dt * step(0.25, h.x) + 0.02 * T.dt * step(0.001, h.y)); h.y -= burnt; h.x += burnt * G.heat; s += vec4f(G.soot_color, 1.0) * burnt * G.soot; h.z = mix(h.z, burnt / T.dt, 0.5);
+  let hot = h.x + 0.29; h.x = max(0.0, h.x - G.cool * T.dt * (hot * hot * hot * hot * 0.32 + 0.12 * h.x)); s *= 1.0 - min(G.fade * T.dt, 1.0);
+  for (var k = 0u; k < T.n.y; k++) { let q = T.sources[k]; let d = sd_shape(q.kind, q.size, qinv(q.rot, x - q.pos)); let a = saturate(0.5 - d / T.cell); if (a <= 0.0) { continue; }
+    let j = saturate(0.55 + 0.9 * noise(x / T.cell * 0.22 + vec3f(0, -T.time * 3.0, T.time * 1.7)) + 0.35 * noise(x / T.cell * 0.55 + vec3f(T.time * 4.0, 0, 7))); s += vec4f(q.color, 1.0) * q.amount * a * j * T.dt; h.y += q.fuel * a * j * T.dt; h.x = max(h.x, (q.temp / 1000.0 - 0.29) * a * mix(j, 1.0, 0.3)); v = mix(v, qrot(q.rot, q.vel), a * select(0.0, 0.35, dot(q.vel, q.vel) > 0.0)); }
+  // Forces act on faces, half a cell below the centre; the difference is smaller than the noise.
+  let f0 = max(0.0, h.x); v.y += T.dt * (G.lift * f0 - G.weight * s.w); v += T.dt * (T.gravity * 0.0 + cross(gw / max(length(gw), 1e-4), c.xyz) * G.swirl * T.cell);
+  if (G.stir > 0.0) { let q = x * 2.6; let t = T.time; let e = G.stir * saturate(f0 * 1.2 + s.w * 0.15); v += T.dt * e * vec3f(noise(q * 1.7 + vec3f(t, -t * 2.0, 0)) + noise(q * 4.1 + vec3f(3, -t * 4.0, t)), 0.6 * noise(q * 3.1 + vec3f(9, -t * 3.0, t)), noise(q * 1.7 + vec3f(5, -t * 2.0, t)) + noise(q * 4.1 + vec3f(t, -t * 4.0, 8))); }
+  v = mix(v, T.wind.xyz, min(G.drag * T.dt, 1.0) );
+  if (dist_at(i) < 0.0) { s = vec4f(0); h = vec4f(0); }
+  textureStore(o0, i, vec4f(clamp(v, vec3f(-30), vec3f(30)), 0)); textureStore(o1, i, min(s, vec4f(400))); textureStore(o2, i, min(h, vec4f(3.5, 20, 400, 0)));
+}
+/// Face velocities with walls and solids imposed. `a` is the axis, `p` the cell whose low face it is.
+fn face(t: texture_3d<f32>, p: vec3i, a: u32) -> f32 {
+  let q = p - axis(a); if (p[a] <= 0) { if (wall(a, false)) { return 0.0; } return textureLoad(t, max(p, vec3i(0)), 0)[a]; } if (p[a] >= dim()[a]) { if (wall(a, true)) { return 0.0; } return textureLoad(t, dim() * axis(a) + p * (1 - axis(a)) - axis(a), 0)[a]; }
+  let d0 = dist_at(q); let d1 = dist_at(p); if (d0 < 0.0 || d1 < 0.0) { return textureLoad(solid_vel, select(p, q, d0 < d1), 0)[a]; } return textureLoad(t, p, 0)[a];
+}
+@compute @workgroup_size(4, 4, 4) fn diverge(@builtin(global_invocation_id) id: vec3u) {
+  let p = vec3i(id); var m = 0u; var n = 0u; if (dist_at(p) < 0.0) { cells[idx(p)] = vec2f(0); pressure[idx(p)] = 0.0; return; } var d = 0.0;
+  for (var a = 0u; a < 3u; a++) { d += face(ta, p + axis(a), a) - face(ta, p, a);
+    if (p[a] > 0) { if (dist_at(p - axis(a)) >= 0.0) { m |= 1u << (a * 2u); n++; } } else if (!wall(a, false)) { n++; } if (p[a] < dim()[a] - 1) { if (dist_at(p + axis(a)) >= 0.0) { m |= 2u << (a * 2u); n++; } } else if (!wall(a, true)) { n++; } }
+  cells[idx(p)] = vec2f(d - textureLoad(tb, p, 0).z * G.expand * T.cell, f32(m | (n << 6u)));
+}
+fn relax(id: vec3u, odd: u32) {
+  let p = vec3i(i32(id.x * 2u + ((id.y + id.z + odd) & 1u)), vec2i(id.yz)); let k = idx(p); let c = cells[k]; let m = u32(c.y); let n = m >> 6u; if (n == 0u) { return; } let w = u32(dim().x); let l = w * u32(dim().y); var s = -c.x;
+  if ((m & 1u) != 0u) { s += pressure[k - 1u]; } if ((m & 2u) != 0u) { s += pressure[k + 1u]; } if ((m & 4u) != 0u) { s += pressure[k - w]; } if ((m & 8u) != 0u) { s += pressure[k + w]; } if ((m & 16u) != 0u) { s += pressure[k - l]; } if ((m & 32u) != 0u) { s += pressure[k + l]; }
+  pressure[k] = mix(pressure[k], s / f32(n), G.relax);
+}
+@compute @workgroup_size(4, 4, 4) fn red(@builtin(global_invocation_id) id: vec3u) { relax(id, 0u); }
+@compute @workgroup_size(4, 4, 4) fn black(@builtin(global_invocation_id) id: vec3u) { relax(id, 1u); }
+@compute @workgroup_size(4, 4, 4) fn project(@builtin(global_invocation_id) id: vec3u) {
+  let p = vec3i(id); var v = vec3f(0); let k = pressure[idx(p)];
+  for (var a = 0u; a < 3u; a++) { v[a] = face(ta, p, a); let q = p - axis(a); let here = dist_at(p) >= 0.0; if (p[a] == 0) { if (!wall(a, false) && here) { v[a] -= k; } } else if (here && dist_at(q) >= 0.0) { v[a] -= k - pressure[idx(q)]; } }
+  textureStore(o0, p, vec4f(v, 0));
+}
+fn within(x: vec3f) -> f32 { let m = min(x + 0.5, T.dims - 0.5 - x); return saturate(min(m.x, min(m.y, m.z)) + 1.0); }
+@compute @workgroup_size(4, 4, 4) fn carry_flow(@builtin(global_invocation_id) id: vec3u) {
+  let k = T.dt / T.cell; var r = vec3f(0); for (var a = 0u; a < 3u; a++) { let e = vec3f(axis(a)) * 0.5; let x = vec3f(id) - e; r[a] = tap(ta, x - flow(ta, x) * k + e)[a]; } textureStore(o0, id, vec4f(r, 0));
+}
+@compute @workgroup_size(4, 4, 4) fn correct_flow(@builtin(global_invocation_id) id: vec3u) {
+  let k = T.dt / T.cell; var r = vec3f(0);
+  for (var a = 0u; a < 3u; a++) { let e = vec3f(axis(a)) * 0.5; let x = vec3f(id) - e; let v = flow(ta, x) * k; let one = textureLoad(tb, id, 0)[a]; let two = tap(tb, x + v + e)[a]; let b = clamp(vec3i(floor(x - v + e)), vec3i(0), dim() - 2); var lo = 1e9; var hi = -1e9;
+    for (var c = 0; c < 8; c++) { let q = textureLoad(ta, b + vec3i(c & 1, (c >> 1) & 1, c >> 2), 0)[a]; lo = min(lo, q); hi = max(hi, q); } r[a] = clamp(one + 0.5 * (textureLoad(ta, id, 0)[a] - two), lo, hi); }
+  textureStore(o0, id, vec4f(r, 0));
+}
+@compute @workgroup_size(4, 4, 4) fn carry(@builtin(global_invocation_id) id: vec3u) { let x = vec3f(id); let q = x - flow(ta, x) * (T.dt / T.cell); let w = within(q); textureStore(o0, id, tap(tb, q) * w); textureStore(o1, id, tap(tc, q) * w); }
+@compute @workgroup_size(4, 4, 4) fn correct(@builtin(global_invocation_id) id: vec3u) {
+  let x = vec3f(id); let v = flow(ta, x) * (T.dt / T.cell); let b = clamp(vec3i(floor(x - v)), vec3i(0), dim() - 2); var s0 = vec4f(1e9); var s1 = vec4f(-1e9); var h0 = s0; var h1 = s1;
+  for (var c = 0; c < 8; c++) { let q = b + vec3i(c & 1, (c >> 1) & 1, c >> 2); let s = textureLoad(tb, q, 0); let h = textureLoad(tc, q, 0); s0 = min(s0, s); s1 = max(s1, s); h0 = min(h0, h); h1 = max(h1, h); }
+  let w = within(x - v); let one = textureLoad(td, id, 0); let oneh = textureLoad(te, id, 0);
+  textureStore(o0, id, max(clamp(one + 0.5 * (textureLoad(tb, id, 0) - tap(td, x + v)), s0, s1) * w, vec4f(0))); textureStore(o1, id, max(clamp(oneh + 0.5 * (textureLoad(tc, id, 0) - tap(te, x + v)), h0, h1) * w, vec4f(0)));
+}
+"""
+
+/// Light inside the gas, once per frame: sunlight left at each point, the fire as eight lamps, and the shadow it throws.
+const GAS_LIGHT: str = """
+@group(1) @binding(0) var<uniform> G: Gas;
+@group(1) @binding(1) var smoke: texture_3d<f32>;
+@group(1) @binding(2) var heat: texture_3d<f32>;
+@group(1) @binding(3) var out_light: texture_storage_3d<rgba16float, write>;
+@group(1) @binding(4) var out_drape: texture_storage_2d<rgba16float, write>;
+@group(1) @binding(5) var<storage, read_write> lamps: array<atomic<i32>>;  // 8 of: red, green, blue, weight, x, y, z in cells, unused
+fn at(p: vec3f) -> vec3f { return (p - G.lo) / (G.cell * G.dims); }
+fn exit(p: vec3f, d: vec3f) -> f32 { let a = (G.lo - p) / d; let b = (G.lo + G.dims * G.cell - p) / d; let m = max(a, b); return max(0.0, min(m.x, min(m.y, m.z))); }
+@compute @workgroup_size(1) fn dark() { for (var i = 0u; i < 64u; i++) { atomicStore(&lamps[i], 0); } }
+@compute @workgroup_size(4, 4, 4) fn gather(@builtin(global_invocation_id) id: vec3u) {
+  let c = vec3f(id) * 4.0 + 2.0; if (any(c > G.dims)) { return; } var e = vec3f(0); for (var k = 0u; k < 8u; k++) { let o = vec3f(vec3u(k & 1u, (k >> 1u) & 1u, k >> 2u)) * 2.0 - 1.0; e += flame(textureSampleLevel(heat, bones_linear, (c + o) / G.dims, 0.0).x); }
+  let w = dot(e, vec3f(0.3, 0.6, 0.1)); if (w < 0.004) { return; } let b = min(u32(c.y / G.dims.y * 12.0), 7u) * 8u;
+  atomicAdd(&lamps[b], i32(e.r * 256.0)); atomicAdd(&lamps[b + 1u], i32(e.g * 256.0)); atomicAdd(&lamps[b + 2u], i32(e.b * 256.0)); atomicAdd(&lamps[b + 3u], i32(w * 64.0)); for (var a = 0u; a < 3u; a++) { atomicAdd(&lamps[b + 4u + a], i32(w * 64.0 * c[a] / 4.0)); }
+}
+@compute @workgroup_size(4, 4, 4) fn light(@builtin(global_invocation_id) id: vec3u) {
+  let u = (vec3f(id) * 2.0 + 1.0) / G.dims; if (any(u > vec3f(1.0))) { return; } let p = G.lo + u * G.dims * G.cell; let far = exit(p, bones.sun_dir.xyz); let n = 20; let h = min(far / f32(n), G.cell * 5.0); var s = 0.0;
+  for (var i = 0; i < n; i++) { s += textureSampleLevel(smoke, bones_linear, at(p + bones.sun_dir.xyz * h * (f32(i) + 0.8)), 0.0).a; } var e = vec3f(0); let unit = G.cell * G.cell * G.cell * 8.0 / 256.0;
+  for (var k = 0u; k < 8u; k++) { let b = k * 8u; let w = f32(atomicLoad(&lamps[b + 3u])); if (w <= 0.0) { continue; } let q = G.lo + vec3f(f32(atomicLoad(&lamps[b + 4u])), f32(atomicLoad(&lamps[b + 5u])), f32(atomicLoad(&lamps[b + 6u]))) / w * 4.0 * G.cell; let d = q - p; e += vec3f(f32(atomicLoad(&lamps[b])), f32(atomicLoad(&lamps[b + 1u])), f32(atomicLoad(&lamps[b + 2u]))) * unit / (dot(d, d) + G.cell * G.cell * 16.0); }
+  for (var k = 0u; k < min(bones.counts.x, 32u); k++) { let g = bones_lights[k]; let q = at(g.pos); if (all(q > vec3f(0)) && all(q < vec3f(1))) { continue; } let d = g.pos - p; let r2 = dot(d, d); if (r2 > g.range * g.range) { continue; } var a = 1.0 / max(r2, 0.05); if (g.kind > 0.5) { a *= smoothstep(g.cone, mix(g.cone, 1.0, 0.3), dot(-d / sqrt(r2), g.dir)); } e += g.color * a; }
+  textureStore(out_light, id, vec4f(e, exp(-s * h) * bones_shadow(p, vec3f(0))));
+}
+@compute @workgroup_size(8, 8) fn drape(@builtin(global_invocation_id) id: vec3u) {
+  let q = (vec2f(id.xy) + 0.5) / 128.0 * 2.0 - 1.0; let p = G.mid + (G.side * q.x + G.up * q.y) * G.reach; let h = G.reach * 2.0 / 64.0; var s = 0.0;
+  for (var i = 0; i < 64; i++) { let u = at(p + bones.sun_dir.xyz * (f32(i) + 0.5 - 32.0) * h); if (all(u > vec3f(0)) && all(u < vec3f(1))) { s += textureSampleLevel(smoke, bones_linear, u, 0.0).a; } }
+  textureStore(out_drape, id.xy, vec4f(exp(-s * h), 0, 0, 0));
+}
+"""
+
+const GAS_DRAW: str = """
+@group(1) @binding(0) var<uniform> G: Gas;
+@group(1) @binding(1) var smoke: texture_3d<f32>;
+@group(1) @binding(2) var heat: texture_3d<f32>;
+@group(1) @binding(3) var lit: texture_3d<f32>;
+@group(1) @binding(4) var drape: texture_2d<f32>;
+fn box_hit(p: vec3f, d: vec3f) -> vec2f { let a = (G.lo - p) / d; let b = (G.lo + G.dims * G.cell - p) / d; let lo = min(a, b); let hi = max(a, b); return vec2f(max(lo.x, max(lo.y, lo.z)), min(hi.x, min(hi.y, hi.z))); }
+fn at(p: vec3f) -> vec3f { return (p - G.lo) / (G.cell * G.dims); }
+
+/// Darkens what the smoke stands in front of, seen from the sun.
+@vertex fn shade_vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f { return vec4f(f32((i << 1u) & 2u) * 2.0 - 1.0, f32(i & 2u) * 2.0 - 1.0, 0.0, 1.0); }
+@fragment fn shade(@builtin(position) fp: vec4f) -> @location(0) vec4f {
+  let z = textureLoad(bones_scene_depth, vec2i(fp.xy), 0).x; if (z <= 0.0 || bones.sun_dir.w <= 0.0) { discard; } let p = bones_world_from_depth(fp.xy * bones.screen.zw, z); let h = box_hit(p, bones.sun_dir.xyz); if (h.y <= max(h.x, 0.0)) { discard; }
+  var t = 1.0; if (h.x > 0.0) { let q = p - G.mid; t = textureSampleLevel(drape, bones_linear, vec2f(dot(q, G.side), dot(q, G.up)) / G.reach * 0.5 + 0.5, 0.0).x; } else { t = textureSampleLevel(lit, bones_linear, at(p), 0.0).a / max(bones_shadow(p, vec3f(0, 1, 0)), 0.02); }
+  let sun = dot(bones.sun_color.rgb, vec3f(0.33)) * 0.24; let sky = dot(bones.sky_zenith.rgb + bones.sky_horizon.rgb, vec3f(0.17)); let k = sun / (sun + sky) * bones_shadow(p, vec3f(0, 1, 0)); return vec4f(vec3f(1.0 - k * (1.0 - saturate(t))), 1);
+}
+struct O { @builtin(position) p: vec4f, @location(0) w: vec3f };
+@vertex fn vs(@builtin(vertex_index) i: u32) -> O {
+  let f = i / 6u; let q = vec2f(f32((0x16u >> (i % 6u)) & 1u), f32((0x34u >> (i % 6u)) & 1u)); let s = f32(f & 1u); let a = f / 2u; var c = vec3f(s, select(q.y, q.x, f % 2u == 1u), select(q.x, q.y, f % 2u == 1u)); if (a == 1u) { c = c.zxy; } if (a == 2u) { c = c.yzx; }
+  let w = G.lo + c * G.dims * G.cell; return O(bones.vp * vec4f(w, 1), w);
+}
+fn lobe(c: f32, g: f32) -> f32 { return (1.0 - g * g) / (12.566 * pow(max(1.0 + g * g - 2.0 * g * c, 1e-3), 1.5)); }
+@fragment fn fs(i: O) -> @location(0) vec4f {
+  let eye = bones.eye.xyz; let d = normalize(i.w - eye); let h = box_hit(eye, d); let z = textureLoad(bones_scene_depth, vec2i(i.p.xy), 0).x; var far = h.y; if (z > 0.0) { far = min(far, length(bones_world_from_depth(i.p.xy * bones.screen.zw, z) - eye)); }
+  let near = max(h.x, bones.eye.w * 0.0 + 0.02); if (far <= near) { discard; } let ds = max((far - near) / G.steps, G.cell * 0.8); let jit = fract(52.9829189 * fract(dot(i.p.xy, vec2f(0.06711056, 0.00583715))) + f32(bones.counts.y % 8u) * 0.0);
+  let c = dot(d, bones.sun_dir.xyz); let ph = mix(lobe(c, -0.25), lobe(c, 0.62), G.forward); let sun = bones.sun_color.rgb * bones.sun_dir.w; let up = bones_irradiance(vec3f(0, 1, 0), eye); let down = bones_irradiance(vec3f(0, -1, 0), eye); var L = vec3f(0); var A = 1.0; var t = near + ds * jit;
+  for (var k = 0; k < 160; k++) { if (t > far || A < 0.01) { break; } let p = eye + d * t; let u = at(p); let s = textureSampleLevel(smoke, bones_linear, u, 0.0); let e = textureSampleLevel(heat, bones_linear, u, 0.0); let edge = min(min(u.x, 1.0 - u.x), min(u.z, 1.0 - u.z)) * 16.0; let soft = saturate(edge) * saturate((1.0 - u.y) * 10.0);
+    let sig = s.a * soft; let glow = flame(e.x) * soft;
+    if (sig > 0.02) { let alb = s.rgb / max(s.a, 1e-4); let l = textureSampleLevel(lit, bones_linear, u, 0.0); let T0 = l.a;
+      // Light that bounced more than once reaches deeper (octaves after Wrenninge et al. 2013).
+      let many = T0 * ph + 0.55 * alb * pow(T0, 0.45) * 0.0796 + 0.30 * alb * alb * pow(T0, 0.2) * 0.0796; let amb = mix(down, up, 0.35 + 0.65 * u.y) * (0.28 + 0.72 * exp(-s.a * 0.35));
+      let src = alb * (sun * many * 3.0 + amb * 0.85 + l.rgb * 0.16); let a = exp(-sig * ds); L += A * src * (1.0 - a); A *= a; }
+    L += A * glow * ds; t += ds; }
+  let fog = 1.0 - min(1.0 - exp(-bones.fog.x * near), bones.fog.w); return vec4f(L * fog + bones.sky_horizon.rgb * (1.0 - fog) * (1.0 - A), 1.0 - A);
+}
+"""
