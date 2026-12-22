@@ -1,0 +1,480 @@
+namespace gfx
+
+/// How the finished picture is developed. Change `frame.post` before `Frame.begin`. The defaults suit most games.
+@derive(Copy) pub struct Post {
+    /// How far exposure follows the brightness of the view: 0 fixed, 1 always fully. Below 1 nights stay darker than days.
+    pub auto_exposure: f32 = 0.65
+    /// Limits of the automatic part, in stops.
+    pub min_ev: f32 = -4.0
+    pub max_ev: f32 = 5.0
+    /// Stops per second, roughly, when the view gets brighter and when it gets darker.
+    pub adapt_bright: f32 = 3.0
+    pub adapt_dark: f32 = 1.2
+    /// Local exposure: how much contrast between large bright areas, and large dark areas, survives. 1 turns it off.
+    pub highlights: f32 = 0.7
+    pub shadows: f32 = 0.65
+    /// Share of light scattered by the lens, 0..0.3, and how wide it spreads, 0..1.
+    pub bloom: f32 = 0.05
+    pub bloom_spread: f32 = 0.65
+    /// 0.5..1.5
+    pub contrast: f32 = 1.05
+    /// 0 grey, 1 natural, 1.3 vivid.
+    pub saturation: f32 = 1.1
+    /// White balance, -1 cool .. 1 warm, and -1 green .. 1 magenta.
+    pub temperature: f32 = 0.0
+    pub tint: f32 = 0.0
+    /// Added to the darks, a power for the middle, and a factor for the brights, per channel, after the tone curve.
+    pub lift: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    pub gamma: math.Vec3 = math.Vec3 { x: 1.0, y: 1.0, z: 1.0 }
+    pub gain: math.Vec3 = math.Vec3 { x: 1.0, y: 1.0, z: 1.0 }
+    pub vignette: f32 = 0.18
+    pub grain: f32 = 0.0
+    /// Ambient occlusion strength 0..1 and reach in metres.
+    pub ao: f32 = 0.85
+    pub ao_radius: f32 = 0.9
+    /// Depth of field: lens opening in metres, 0 off, 0.02..0.2 visible; and the distance in focus.
+    pub aperture: f32 = 0.0
+    pub focus: f32 = 5.0
+    /// Camera motion blur: share of the frame the shutter stays open, 0 off, 0.5 film.
+    pub motion_blur: f32 = 0.0
+    /// Smooths edges that multisampling misses: alpha cut-outs, highlights, shader detail.
+    pub fxaa: bool = true
+    /// 0..1
+    pub sharpen: f32 = 0.35
+    /// Render size as a share of the screen, 0.4..1. The picture is scaled up again at the end.
+    pub scale: f32 = 1.0
+    /// Above 0: `scale` becomes the upper limit and the renderer lowers it, in steps, to hold this many GPU
+    /// milliseconds over the passes that `gfx` times. Needs GPU timers.
+    pub target_ms: f32 = 0.0
+}
+
+/// GPU timer slots used by `gfx`: `rhi.timing(TIMER_LATE)`. Slots 4..23 are free for games and systems.
+pub const TIMER_OPAQUE: u32 = 1
+pub const TIMER_LATE: u32 = 2
+pub const TIMER_TONE: u32 = 3
+pub const TIMER_SKY: u32 = 24
+pub const TIMER_CLUSTERS: u32 = 25
+pub const TIMER_AO: u32 = 26
+pub const TIMER_RESOLVE: u32 = 27
+pub const TIMER_BLOOM: u32 = 28
+pub const TIMER_EXPOSURE: u32 = 29
+pub const TIMER_FINAL: u32 = 30
+/// The first sun cascade, and the second.
+pub const TIMER_SHADOW: u32 = 31
+
+const BLOOM_MIPS: u64 = 6
+const GRID_W: u32 = 32
+const GRID_H: u32 = 18
+const GRID_D: u32 = 16
+
+/// Prepended to every fullscreen pass and user effect. `src` is the picture so far.
+const POST_IO: str = """
+struct Look { size: vec4f, out: vec4f, meter: vec4f, local: vec4f, bloom: vec4f, white: vec4f, lift: vec4f, gamma: vec4f, gain: vec4f, lens: vec4f, ao: vec4f, reproject: mat4x4f };
+@group(0) @binding(0) var<uniform> look: Look;
+@group(0) @binding(1) var lin: sampler;
+@group(0) @binding(2) var src: texture_2d<f32>;
+@group(0) @binding(3) var depth_map: texture_2d<f32>;
+@group(0) @binding(4) var<storage, read> meter: vec4f;  // exposure, mean log2 luminance
+@group(0) @binding(5) var bloom_map: texture_2d<f32>;
+@group(0) @binding(6) var grid_map: texture_3d<f32>;
+struct O { @builtin(position) p: vec4f, @location(0) uv: vec2f };
+@vertex fn vs(@builtin(vertex_index) i: u32) -> O { let q = vec2f(f32((i << 1u) & 2u), f32(i & 2u)); return O(vec4f(q * 2.0 - 1.0, 0.0, 1.0), vec2f(q.x, 1.0 - q.y)); }
+fn luma(c: vec3f) -> f32 { return dot(c, vec3f(0.2126, 0.7152, 0.0722)); }
+fn noise(p: vec2f) -> f32 { return fract(52.9829189 * fract(dot(p, vec2f(0.06711056, 0.00583715)))); }
+fn src_at(uv: vec2f) -> vec3f { return textureSampleLevel(src, lin, uv, 0.0).rgb; }
+/// Metres from the eye plane; the sky is very far.
+fn depth_at(uv: vec2f) -> f32 { let d = vec2f(textureDimensions(depth_map)); return look.ao.w / max(textureLoad(depth_map, vec2i(clamp(uv * d, vec2f(0), d - 1.0)), 0).x, 1e-6); }
+"""
+
+const RESOLVE_WGSL: str = """
+@group(0) @binding(0) var ms: texture_multisampled_2d<f32>;
+@group(0) @binding(1) var<storage, read> meter: vec4f;
+@group(0) @binding(2) var ms_depth: texture_depth_multisampled_2d;
+@vertex fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f { return vec4f(vec2f(f32((i << 1u) & 2u), f32(i & 2u)) * 2.0 - 1.0, 0.0, 1.0); }
+/// Weighs samples as the eye will see them, so edges against bright things stay smooth.
+@fragment fn resolve(@builtin(position) p: vec4f) -> @location(0) vec4f {
+  var c = vec3f(0); var t = 0.0; for (var i = 0; i < 4; i++) { var s = textureLoad(ms, vec2i(p.xy), i).rgb; s = select(vec3f(0), clamp(s, vec3f(0), vec3f(6e4)), s == s); let w = 1.0 / (1.0 + max(s.r, max(s.g, s.b)) * meter.x); c += s * w; t += w; } return vec4f(c / t, 1);
+}
+@fragment fn depth(@builtin(position) p: vec4f) -> @location(0) vec4f { return vec4f(textureLoad(ms_depth, vec2i(p.xy), 0), 0, 0, 1); }
+"""
+
+const POST_WGSL: str = """
+// Bloom: dual filter (Bjorge 2015). The first step averages in a way that stops single bright pixels from flashing.
+fn half_texel() -> vec2f { return 0.5 / vec2f(textureDimensions(src)); }
+@fragment fn first(i: O) -> @location(0) vec4f { let h = half_texel() * 2.0; var c = vec3f(0); var t = 0.0; for (var k = 0; k < 4; k++) { let s = src_at(i.uv + vec2f(f32(k & 1) - 0.5, f32(k >> 1) - 0.5) * h); let w = 1.0 / (1.0 + luma(s) * meter.x); c += s * w; t += w; } return vec4f(c / t, 1); }
+@fragment fn shrink(i: O) -> @location(0) vec4f { let h = half_texel() * 2.0; return vec4f((src_at(i.uv) * 4.0 + src_at(i.uv - h) + src_at(i.uv + h) + src_at(i.uv + vec2f(h.x, -h.y)) + src_at(i.uv + vec2f(-h.x, h.y))) / 8.0, 1); }
+@fragment fn grow(i: O) -> @location(0) vec4f { let h = half_texel(); var c = src_at(i.uv + vec2f(-h.x * 2.0, 0)) + src_at(i.uv + vec2f(h.x * 2.0, 0)) + src_at(i.uv + vec2f(0, h.y * 2.0)) + src_at(i.uv + vec2f(0, -h.y * 2.0)); c += 2.0 * (src_at(i.uv + h) + src_at(i.uv - h) + src_at(i.uv + vec2f(h.x, -h.y)) + src_at(i.uv + vec2f(-h.x, h.y))); return vec4f(c / 12.0, look.bloom.y); }
+@fragment fn copy(i: O) -> @location(0) vec4f { return vec4f(src_at(i.uv), 1); }
+
+// Ambient occlusion by horizons (Jimenez and others 2016), at half size. Writes open fraction and view depth.
+fn view_of(p: vec2f) -> vec3f { let d = vec2f(textureDimensions(depth_map)); let t = clamp(floor(p), vec2f(0), d - 1.0); let z = look.ao.w / max(textureLoad(depth_map, vec2i(t), 0).x, 1e-6); return vec3f(((t + 0.5) / d * vec2f(2, -2) + vec2f(-1, 1)) * look.lens.zw * z, -z); }
+@fragment fn occlude(i: O) -> @location(0) vec4f {
+  let at = floor(i.p.xy) * 2.0 + 0.5; let p = view_of(at); let z = -p.z; if (z > 300.0) { return vec4f(1, z, 0, 0); }
+  let r = view_of(at + vec2f(1, 0)); let l = view_of(at - vec2f(1, 0)); let u = view_of(at - vec2f(0, 1)); let d = view_of(at + vec2f(0, 1));
+  let dx = select(p - l, r - p, abs(r.z - p.z) < abs(l.z - p.z)); let dy = select(p - d, u - p, abs(u.z - p.z) < abs(d.z - p.z)); let n = normalize(cross(dx, dy)); let v = normalize(-p);
+  let reach = min(look.ao.x / (z * look.lens.w * 2.0), 0.15) * look.size.y; let turn = noise(i.p.xy); let jitter = fract(noise(i.p.yx + 37.0) + 0.5); var open = 0.0;
+  for (var s = 0; s < 2; s++) {
+    let a = (f32(s) + turn) * 1.5707963; let dir = vec3f(cos(a), sin(a), 0); let step = vec2f(dir.x, -dir.y); let across = normalize(cross(dir, v)); let flat_n = n - across * dot(n, across); let len = max(length(flat_n), 1e-4);
+    let tangent = dir - v * dot(dir, v); let g = sign(dot(tangent, flat_n)) * acos(clamp(dot(flat_n, v) / len, -1.0, 1.0)); var h = vec2f(cos(g - 1.5707963), cos(g + 1.5707963));
+    for (var side = 0; side < 2; side++) { let sg = select(-1.0, 1.0, side == 1); for (var k = 0; k < 4; k++) { let e = (f32(k) + jitter) / 4.0; let q = view_of(at + step * sg * (e * e * reach + 1.5)) - p; let q2 = length(q); let c = dot(q / max(q2, 1e-5), v); let fade = saturate(1.2 - 1.2 * q2 / look.ao.x); h[side] = max(h[side], mix(h[side], c - 0.02, fade)); } }
+    // Horizon angles on both sides, measured from the view direction and kept within the hemisphere of the normal.
+    let h0 = g + max(-acos(clamp(h.x, -1.0, 1.0)) - g, -1.5707963); let h1 = g + min(acos(clamp(h.y, -1.0, 1.0)) - g, 1.5707963);
+    open += len * 0.25 * ((cos(g) + 2.0 * h0 * sin(g) - cos(2.0 * h0 - g)) + (cos(g) + 2.0 * h1 * sin(g) - cos(2.0 * h1 - g)));
+  }
+  return vec4f(saturate(open * 0.5), z, 0, 0);
+}
+@fragment fn soften(i: O) -> @location(0) vec4f {
+  let c = vec2i(i.p.xy); let m = vec2i(textureDimensions(src)) - 1; let a = textureLoad(src, c, 0).xy; var s = 0.0; var t = 0.0;
+  for (var y = -2; y <= 2; y++) { for (var x = -2; x <= 2; x++) { let b = textureLoad(src, clamp(c + vec2i(x, y), vec2i(0), m), 0).xy; let w = saturate(1.0 - abs(b.y - a.y) / (0.03 * a.y + 0.02)) + 1e-4; s += b.x * w; t += w; } } return vec4f(s / t, a.y, 0, 0);
+}
+
+// Depth of field: one gather over a disc. A sample counts where its own blur reaches this pixel.
+fn blur_of(z: f32) -> f32 { return min(look.lens.x * abs(1.0 / look.lens.y - 1.0 / z) / look.lens.w * 0.5, 0.018); }
+@fragment fn defocus(i: O) -> @location(0) vec4f {
+  let z = depth_at(i.uv); let own = blur_of(z); var c = src_at(i.uv); var t = 1.0; let turn = noise(i.p.xy) * 6.2831853; let shape = vec2f(look.size.y / look.size.x, 1.0);
+  var wide = own; for (var k = 0; k < 8; k++) { let a = f32(k) * 0.7853982 + turn; let q = depth_at(i.uv + vec2f(cos(a), sin(a)) * shape * 0.012); if (q < z) { wide = max(wide, blur_of(q)); } }
+  if (wide * look.size.y < 0.6) { return vec4f(c, 1); }
+  for (var k = 0; k < 48; k++) { let e = sqrt((f32(k) + 0.5) / 48.0); let a = f32(k) * 2.3999632 + turn; let uv = i.uv + vec2f(cos(a), sin(a)) * shape * e * wide; let q = depth_at(uv); let b = select(min(blur_of(q), own), blur_of(q), q < z); let w = smoothstep(e * wide * 0.75, e * wide, b) + 1e-4; c += src_at(uv) * w; t += w; } return vec4f(c / t, 1);
+}
+@fragment fn streak(i: O) -> @location(0) vec4f {
+  let d = vec2f(textureDimensions(depth_map)); let z = textureLoad(depth_map, vec2i(i.p.xy), 0).x; let p = look.reproject * vec4f(i.uv * vec2f(2, -2) + vec2f(-1, 1), max(z, 1e-6), 1); if (p.w <= 0.0) { return vec4f(src_at(i.uv), 1); }
+  var v = (i.uv - (p.xy / p.w * vec2f(0.5, -0.5) + 0.5)) * look.out.w; v *= min(1.0, 0.05 / max(length(v), 1e-6)); if (length(v * d) < 0.7) { return vec4f(src_at(i.uv), 1); }
+  var c = vec3f(0); for (var k = 0; k < 10; k++) { c += src_at(i.uv + v * ((f32(k) + noise(i.p.xy)) / 10.0 - 0.5)); } return vec4f(c / 10.0, 1);
+}
+
+// Tone: lens, exposure, local exposure, white balance, curve, grade, display encoding.
+fn curve(x: vec3f) -> vec3f { let p = pow(max(x, vec3f(0)), vec3f(1.45)); return p / (p + 0.379) * 1.012; }
+fn develop(c: vec3f) -> vec3f {
+  var x = c * look.white.rgb; let l = luma(x); x = max(mix(vec3f(l), x, look.white.w), vec3f(0)); x = 0.18 * pow(x / 0.18, vec3f(look.lift.w));
+  x = mix(vec3f(luma(x)), x, 0.88); x = curve(x); x = max(mix(vec3f(luma(x)), x, 1.1), vec3f(0));  // brights lose colour as film does, middles keep it
+  return clamp(pow(max(x * look.gain.rgb + look.lift.rgb * (1.0 - x), vec3f(0)), 1.0 / look.gamma.rgb), vec3f(0), vec3f(1));
+}
+@fragment fn tone(i: O) -> @location(0) vec4f {
+  let raw = src_at(i.uv); var c = mix(raw, textureSampleLevel(bloom_map, lin, i.uv, 0.0).rgb, look.bloom.x); let e = meter.x;
+  let l = clamp(log2(max(luma(c), 1e-6)), -13.9, 7.9); let g = textureSampleLevel(grid_map, lin, vec3f(i.uv, (l + 14.0) / 22.0), 0.0).xy; let base = select(l, g.x / max(g.y, 1e-5), g.y > 1e-4) + log2(e) + 2.474;
+  let ev = clamp(select(base * (look.local.y - 1.0), base * (look.local.x - 1.0), base > 0.0), -3.0, 3.0);
+  let q = i.uv * 2.0 - 1.0; let edge = 1.0 / (1.0 + look.bloom.z * dot(q, q)); c = develop(c * e * exp2(ev) * edge * edge);
+  let s = select(1.055 * pow(c, vec3f(1.0 / 2.4)) - 0.055, c * 12.92, c < vec3f(0.0031308)); let n = noise(i.p.xy + look.out.z * step(1e-4, look.bloom.w)) - 0.5; return vec4f(s + n * (1.0 / 255.0 + look.bloom.w * 0.12), 1);
+}
+
+// Last step: smooth leftover edges, scale up along edges, sharpen without halos.
+fn px(uv: vec2f) -> vec3f { return textureSampleLevel(src, lin, uv, 0.0).rgb; }
+fn smooth_edges(uv: vec2f, t: vec2f) -> vec3f {
+  let m = px(uv); if (look.gain.w < 0.5) { return m; } let lm = luma(m); let nw = luma(px(uv + vec2f(-0.5, -0.5) * t)); let ne = luma(px(uv + vec2f(0.5, -0.5) * t)); let sw = luma(px(uv + vec2f(-0.5, 0.5) * t)); let se = luma(px(uv + vec2f(0.5, 0.5) * t));
+  let hi = max(lm, max(max(nw, ne), max(sw, se))); let lo = min(lm, min(min(nw, ne), min(sw, se))); if (hi - lo < max(0.06, hi * 0.14)) { return m; }
+  var d = vec2f((sw + se) - (nw + ne), (nw + sw) - (ne + se)); d = clamp(d / (min(abs(d.x), abs(d.y)) + (nw + ne + sw + se) * 0.03 + 0.004), vec2f(-6), vec2f(6)) * t;
+  let a = 0.5 * (px(uv - d / 6.0) + px(uv + d / 6.0)); let b = a * 0.5 + 0.25 * (px(uv - d * 0.5) + px(uv + d * 0.5)); let lb = luma(b); return select(b, a, lb < lo || lb > hi);
+}
+fn load(p: vec2i) -> vec3f { return textureLoad(src, clamp(p, vec2i(0), vec2i(textureDimensions(src)) - 1), 0).rgb; }
+fn enlarge(uv: vec2f) -> vec3f {
+  let dim = vec2f(textureDimensions(src)); let q = uv * dim - 0.5; let b = vec2i(floor(q)); let f = fract(q); var s: array<vec3f, 16>; for (var k = 0; k < 16; k++) { s[k] = load(b + vec2i(k & 3, k >> 2) - 1); }
+  // Direction of the local edge, from the gradients around the sample point.
+  var gx = 0.0; var gy = 0.0; var flat_sum = 0.0; for (var k = 0; k < 4; k++) { let j = 5 + (k & 1) + (k >> 1) * 4; let w = mix(1.0 - f.x, f.x, f32(k & 1)) * mix(1.0 - f.y, f.y, f32(k >> 1)); let dx = luma(s[j + 1]) - luma(s[j - 1]); let dy = luma(s[j + 4]) - luma(s[j - 4]); gx += dx * w; gy += dy * w; flat_sum += (abs(luma(s[j + 1]) + luma(s[j - 1]) - 2.0 * luma(s[j])) + abs(luma(s[j + 4]) + luma(s[j - 4]) - 2.0 * luma(s[j]))) * w; }
+  let g = length(vec2f(gx, gy)); let n = select(vec2f(1, 0), vec2f(gx, gy) / max(g, 1e-5), g > 1e-3); let edge = saturate(g / (g + flat_sum * 0.5 + 0.02) * 1.3 - 0.2) * saturate(g * 8.0);
+  let along = mix(1.0, 0.55, edge); let over = mix(1.0, 1.12, edge); let lobe = mix(0.65, 0.35, edge); var c = vec3f(0); var t = 0.0;
+  for (var k = 0; k < 16; k++) { let o = vec2f(f32(k & 3) - 1.0, f32(k >> 2) - 1.0) - f; let r = vec2f(dot(o, n) * over, dot(o, vec2f(-n.y, n.x)) * along); let d2 = min(dot(r, r), 4.0); let x = d2 * 0.25; let w = (1.0 - x) * (1.0 - x) * (1.0 - d2 * lobe); c += s[k] * w; t += w; }
+  let lo = min(min(s[5], s[6]), min(s[9], s[10])); let hi = max(max(s[5], s[6]), max(s[9], s[10])); return clamp(c / t, lo, hi);
+}
+@fragment fn edges(i: O) -> @location(0) vec4f { return vec4f(smooth_edges(i.uv, 1.0 / vec2f(textureDimensions(src))), 1); }
+@fragment fn finish(i: O) -> @location(0) vec4f {
+  let same = all(look.size.xy == look.out.xy); let t = 1.0 / look.out.xy; var m: vec3f; var a: array<vec3f, 4>;
+  if (same) { let p = vec2i(i.p.xy); m = load(p); a = array<vec3f, 4>(load(p + vec2i(1, 0)), load(p - vec2i(1, 0)), load(p + vec2i(0, 1)), load(p - vec2i(0, 1))); }
+  else { m = enlarge(i.uv); a = array<vec3f, 4>(px(i.uv + vec2f(t.x, 0)), px(i.uv - vec2f(t.x, 0)), px(i.uv + vec2f(0, t.y)), px(i.uv - vec2f(0, t.y))); }
+  // Contrast-adaptive: the negative lobe is limited by the headroom to black and white.
+  let lo = min(m, min(min(a[0], a[1]), min(a[2], a[3]))); let hi = max(m, max(max(a[0], a[1]), max(a[2], a[3]))); let room = saturate(min(lo, 1.0 - hi) / max(hi, vec3f(1e-3))); let w = -sqrt(room) * look.gamma.w * 0.2;
+  return vec4f(clamp((m + (a[0] + a[1] + a[2] + a[3]) * w) / (1.0 + 4.0 * w), vec3f(0), vec3f(1)), 1);
+}
+"""
+
+const METER_WGSL: str = """
+struct Look { size: vec4f, out: vec4f, meter: vec4f, local: vec4f, bloom: vec4f, white: vec4f, lift: vec4f, gamma: vec4f, gain: vec4f, lens: vec4f, ao: vec4f, reproject: mat4x4f };
+@group(0) @binding(0) var<uniform> look: Look;
+@group(0) @binding(1) var src: texture_2d<f32>;
+@group(0) @binding(2) var<storage, read_write> bins: array<atomic<u32>, 128>;
+@group(0) @binding(3) var<storage, read_write> meter: vec4f;
+@group(0) @binding(4) var<storage, read_write> cells: array<vec2f>;
+@group(0) @binding(5) var grid_out: texture_storage_3d<rgba16float, write>;
+fn level(p: vec2u) -> f32 { return clamp(log2(max(dot(textureLoad(src, vec2i(p), 0).rgb, vec3f(0.2126, 0.7152, 0.0722)), 1e-6)), -14.0, 8.0); }
+@compute @workgroup_size(8, 8) fn count(@builtin(global_invocation_id) id: vec3u) {
+  let d = textureDimensions(src); if (any(id.xy >= d)) { return; } let q = (vec2f(id.xy) + 0.5) / vec2f(d) * 2.0 - 1.0; let w = 1.0 - 0.6 * dot(q, q) * 0.5; atomicAdd(&bins[u32(clamp((level(id.xy) + 14.0) / 22.0 * 127.0, 0.0, 127.0))], u32(w * 64.0));
+}
+/// Mean brightness without the darkest 40 % and the brightest 3 %, then the eye's slow adaptation.
+@compute @workgroup_size(1) fn expose() {
+  var total = 0.0; for (var i = 0u; i < 128u; i++) { total += f32(atomicLoad(&bins[i])); } var skip = total * 0.4; var keep = total * 0.57; var sum = 0.0; var t = 0.0;
+  for (var i = 0u; i < 128u; i++) { var b = f32(atomicLoad(&bins[i])); let s = min(b, skip); skip -= s; b = min(b - s, keep); keep -= b; sum += b * (f32(i) / 127.0 * 22.0 - 14.0); t += b; atomicStore(&bins[i], 0u); }
+  let want = clamp((-1.55 - sum / max(t, 1.0)) * look.meter.x, look.meter.y, look.meter.z); let old = meter.y; let speed = select(look.local.w, look.local.z, want < old); let ev = select(mix(want, old, exp(-look.meter.w * speed)), want, look.ao.z > 0.5);
+  meter = vec4f(exp2(ev) * look.ao.y, ev, 0, 0);
+}
+// Local exposure: a bilateral grid of log luminance (Chen, Paris and Durand 2007).
+@compute @workgroup_size(8, 8) fn splat(@builtin(global_invocation_id) id: vec3u) {
+  if (id.x >= 32u || id.y >= 18u) { return; } let d = vec2f(textureDimensions(src)); let a = vec2u(vec2f(id.xy) / vec2f(32, 18) * d); let b = vec2u(vec2f(id.xy + 1u) / vec2f(32, 18) * d); var h: array<vec2f, 16>;
+  let hop = max((b - a) / 12u, vec2u(1)); for (var y = a.y; y < b.y; y += hop.y) { for (var x = a.x; x < b.x; x += hop.x) { let l = level(vec2u(x, y)); h[u32((l + 14.0) / 22.0 * 15.999)] += vec2f(l, 1); } }
+  for (var k = 0u; k < 16u; k++) { cells[id.x + id.y * 32u + k * 576u] = h[k] / f32(max((b.x - a.x) * (b.y - a.y), 1u)); }
+}
+@compute @workgroup_size(4, 4, 4) fn spread(@builtin(global_invocation_id) id: vec3u) {
+  if (id.x >= 32u || id.y >= 18u) { return; } var c = vec2f(0); for (var z = -2; z <= 2; z++) { for (var y = -2; y <= 2; y++) { for (var x = -2; x <= 2; x++) { let p = vec3i(id) + vec3i(x, y, z); if (any(p < vec3i(0)) || any(p >= vec3i(32, 18, 16))) { continue; } c += cells[p.x + p.y * 32 + p.z * 576] * exp(-0.4 * f32(x * x + y * y + z * z)); } } }
+  textureStore(grid_out, vec3i(id), vec4f(c, 0, 0));
+}
+"""
+
+/// Targets and pipelines of the post passes.
+struct Chain {
+    uni: rhi.Buffer
+    meter: rhi.Buffer
+    io: rhi.Layout
+    meter_io: rhi.Layout
+    resolve_io: rhi.Layout
+    fx_io: rhi.Layout
+    lin: rhi.Sampler
+    blank: rhi.Texture
+    bins: rhi.Buffer
+    cells: rhi.Buffer
+    grid: rhi.Texture
+    grid_blank: rhi.Texture
+    resolve: rhi.Pipeline
+    depth: rhi.Pipeline
+    first: rhi.Pipeline
+    shrink: rhi.Pipeline
+    grow: rhi.Pipeline
+    copy: rhi.Pipeline
+    occlude: rhi.Pipeline
+    soften: rhi.Pipeline
+    defocus: rhi.Pipeline
+    streak: rhi.Pipeline
+    tone: rhi.Pipeline
+    edges: rhi.Pipeline
+    last: rhi.Pipeline
+    count: rhi.Pipeline
+    expose: rhi.Pipeline
+    splat: rhi.Pipeline
+    spread: rhi.Pipeline
+    effects: Vec<Effect> = []
+    /// Sized with the screen from here on. `hdr` and `ldr` hold a pair to swap between.
+    sized: Vec<rhi.Texture> = []
+    views: Vec<rhi.View> = []
+    groups: Vec<rhi.Group> = []
+    hdr: Vec<rhi.Texture> = []
+    ldr: Vec<rhi.Texture> = []
+    ao: rhi.Texture = rhi.Texture {}
+    ao_raw: rhi.Texture = rhi.Texture {}
+    bloom: Vec<rhi.View> = []
+    haze: Vec<rhi.View> = []
+    resolve_group: rhi.Group = rhi.Group {}
+    w: u32 = 0
+    h: u32 = 0
+    /// Reading hdr 0, hdr 1, ldr 0, ldr 1; then hdr 0, hdr 1 with bloom and the exposure grid.
+    read: Vec<rhi.Group> = []
+    bloom_read: Vec<rhi.Group> = []
+    haze_read: Vec<rhi.Group> = []
+    ao_read: rhi.Group = rhi.Group {}
+    ao_first: rhi.Group = rhi.Group {}
+    meter_group: rhi.Group = rhi.Group {}
+}
+struct Effect { pipe: rhi.Pipeline, uni: rhi.Buffer, group: rhi.Group, hdr: bool, on: bool }
+
+fn post_pipe(s: rhi.Shader, move entry: str, l: rhi.Layout, format: rhi.Format, blend: rhi.Blend) -> rhi.Pipeline needs { rhi.Host } {
+    rhi.pipeline(rhi.PipelineDesc { vs: s, fs: s, fs_entry: entry, layouts: [l], targets: [rhi.Target { format, blend }] })
+}
+const RG16F: rhi.Format = rhi.Format.RG16F
+
+fn Chain.new() -> Chain needs { rhi.Host } {
+    let fs = rhi.FRAGMENT
+    let io = rhi.layout([rhi.Slot.uniform(0, fs), rhi.Slot.sampler(1, fs), rhi.Slot.texture(2, fs, .D2), rhi.Slot.texture_raw(3, fs, .D2), rhi.Slot.read(4, fs), rhi.Slot.texture(5, fs, .D2), rhi.Slot.texture(6, fs, .D3)])
+    let resolve_io = rhi.layout([rhi.Slot.texture_raw(0, fs, .D2).multisampled(), rhi.Slot.read(1, fs), rhi.Slot.depth(2, fs, .D2).multisampled()])
+    let cs = rhi.COMPUTE
+    let meter_io = rhi.layout([rhi.Slot.uniform(0, cs), rhi.Slot.texture(1, cs, .D2), rhi.Slot.storage(2, cs), rhi.Slot.storage(3, cs), rhi.Slot.storage(4, cs), rhi.Slot.image_write(5, cs, .D3, HDR)])
+    let p = rhi.shader("${POST_IO}${POST_WGSL}")
+    let r = rhi.shader(RESOLVE_WGSL)
+    let m = rhi.shader(METER_WGSL)
+    Chain {
+        uni: rhi.buffer(256, rhi.BUF_UNIFORM | rhi.BUF_COPY_DST)
+        meter: rhi.buffer_f32([1.0, 0.0, 0.0, 0.0], rhi.BUF_STORAGE | rhi.BUF_COPY_SRC)
+        io
+        meter_io
+        resolve_io
+        fx_io: rhi.layout([rhi.Slot.uniform(0, fs)])
+        lin: rhi.sampler(rhi.SamplerDesc {})
+        blank: rhi.texture(rhi.TextureDesc { w: 1, h: 1, format: HDR, usage: rhi.TEX_BIND })
+        bins: rhi.buffer(512, rhi.BUF_STORAGE)
+        cells: rhi.buffer((GRID_W * GRID_H * GRID_D * 8).to_u64(), rhi.BUF_STORAGE)
+        grid: rhi.texture(rhi.TextureDesc { w: GRID_W, h: GRID_H, layers: GRID_D, d3: true, format: HDR, usage: rhi.TEX_BIND | rhi.TEX_STORAGE })
+        grid_blank: rhi.texture(rhi.TextureDesc { w: 1, h: 1, d3: true, format: HDR, usage: rhi.TEX_BIND })
+        resolve: post_pipe(r, "resolve", resolve_io, HDR, .None)
+        depth: post_pipe(r, "depth", resolve_io, rhi.Format.R32F, .None)
+        first: post_pipe(p, "first", io, HDR, .None)
+        shrink: post_pipe(p, "shrink", io, HDR, .None)
+        grow: post_pipe(p, "grow", io, HDR, .Alpha)
+        copy: post_pipe(p, "copy", io, HDR, .None)
+        occlude: post_pipe(p, "occlude", io, RG16F, .None)
+        soften: post_pipe(p, "soften", io, RG16F, .None)
+        defocus: post_pipe(p, "defocus", io, HDR, .None)
+        streak: post_pipe(p, "streak", io, HDR, .None)
+        tone: post_pipe(p, "tone", io, rhi.Format.RGBA8, .None)
+        edges: post_pipe(p, "edges", io, rhi.Format.RGBA8, .None)
+        last: post_pipe(p, "finish", io, rhi.Format.BGRA8, .None)
+        count: rhi.compute(m, "count", [meter_io])
+        expose: rhi.compute(m, "expose", [meter_io])
+        splat: rhi.compute(m, "splat", [meter_io])
+        spread: rhi.compute(m, "spread", [meter_io])
+    }
+}
+fn Chain.target(mut p: Chain, w: u32, h: u32, mips: u32, format: rhi.Format) -> rhi.Texture needs { rhi.Host } {
+    let t = rhi.texture(rhi.TextureDesc { w: std.num.max(w, 1), h: std.num.max(h, 1), mips, format, usage: rhi.TEX_RENDER | rhi.TEX_BIND })
+    p.sized.push(t)
+    t
+}
+fn Chain.mip(mut p: Chain, t: rhi.Texture, mip: u32) -> rhi.View needs { rhi.Host } {
+    let v = rhi.view(t, rhi.ViewDesc { mip, mips: 1 })
+    p.views.push(v)
+    v
+}
+fn Chain.reader(mut p: Chain, src: rhi.View, depth: rhi.Texture, bloom: rhi.Texture, grid: rhi.Texture) -> rhi.Group needs { rhi.Host } {
+    let g = rhi.group(p.io, [rhi.Bind.buffer(0, p.uni), rhi.Bind.sampler(1, p.lin), rhi.Bind.view(2, src), rhi.Bind.texture(3, depth), rhi.Bind.buffer(4, p.meter), rhi.Bind.texture(5, bloom), rhi.Bind.texture(6, grid)])
+    p.groups.push(g)
+    g
+}
+/// `scene` needs 5 mips: the first is the resolved opaque pass, the rest are blurred here for rough glass.
+fn Chain.resize(mut p: Chain, w: u32, h: u32, ms: rhi.Texture, ms_depth: rhi.Texture, scene: rhi.Texture, depth: rhi.Texture) needs { rhi.Host } {
+    for g in p.groups { rhi.destroy_group(g) }
+    for v in p.views { rhi.destroy_view(v) }
+    for t in p.sized { rhi.destroy_texture(t) }
+    p.groups.clear()
+    p.views.clear()
+    p.sized.clear()
+    p.hdr = [p.target(w, h, 1, HDR), p.target(w, h, 1, HDR)]
+    p.ldr = [p.target(w, h, 1, rhi.Format.RGBA8), p.target(w, h, 1, rhi.Format.RGBA8)]
+    p.ao = p.target(w / 2, h / 2, 1, RG16F)
+    p.ao_raw = p.target(w / 2, h / 2, 1, RG16F)
+    let levels: u32 = 1
+    while levels < BLOOM_MIPS.to_u32() && (std.num.min(w, h) / 2) >> levels >= 2 { levels += 1 }
+    let bloom = p.target(w / 2, h / 2, levels, HDR)
+    p.bloom = []
+    p.bloom_read = []
+    let none = p.blank
+    let flat = p.grid_blank
+    for i in 0..levels {
+        let v = p.mip(bloom, i)
+        p.bloom.push(v)
+        let g = p.reader(v, depth, none, flat)
+        p.bloom_read.push(g)
+    }
+    p.haze = []
+    p.haze_read = []
+    for i in 0..scene_mips(w, h) {
+        let v = p.mip(scene, i)
+        p.haze.push(v)
+        let g = p.reader(v, depth, none, flat)
+        p.haze_read.push(g)
+    }
+    let grid = p.grid
+    let inputs = [p.hdr[0], p.hdr[1], p.ldr[0], p.ldr[1], p.hdr[0], p.hdr[1]]
+    p.read = []
+    for i in 0..inputs.len() {
+        let g = if i < 4 { p.reader(inputs[i].view(), depth, none, flat) } else { p.reader(inputs[i].view(), depth, bloom, grid) }
+        p.read.push(g)
+    }
+    p.w = w
+    p.h = h
+    let raw = p.ao_raw.view()
+    p.ao_read = p.reader(raw, depth, none, flat)
+    p.ao_first = p.reader(none.view(), depth, none, flat)
+    p.resolve_group = rhi.group(p.resolve_io, [rhi.Bind.texture(0, ms), rhi.Bind.buffer(1, p.meter), rhi.Bind.texture(2, ms_depth)])
+    let from = if levels > 1 { p.bloom[1] } else { p.bloom[0] }
+    p.meter_group = rhi.group(p.meter_io, [rhi.Bind.buffer(0, p.uni), rhi.Bind.view(1, from), rhi.Bind.buffer(2, p.bins), rhi.Bind.buffer(3, p.meter), rhi.Bind.buffer(4, p.cells), rhi.Bind.texture(5, grid)])
+    p.groups.push(p.resolve_group)
+    p.groups.push(p.meter_group)
+}
+/// Mips of the scene colour that late surfaces may read.
+fn scene_mips(w: u32, h: u32) -> u32 { if std.num.min(w, h) >= 32 { 5 } else { 1 } }
+
+fn draw_to(mut c: rhi.Cmd, to: rhi.View, keep: bool, p: rhi.Pipeline, g: rhi.Group, timer: u32) {
+    c.render([rhi.Color { view: to, clear: if keep { .None } else { .Some((0.0f32, 0.0f32, 0.0f32, 1.0f32)) } }], .None, timer)
+    c.pipeline(p)
+    c.group(0, g)
+    c.draw(3, 1)
+    c.end()
+}
+/// Depth copy, and blurred mips of the opaque picture for rough glass.
+fn Chain.before_late(p: Chain, mut c: rhi.Cmd, depth: rhi.Texture) {
+    draw_to(mut c, depth.view(), false, p.depth, p.resolve_group, 0)
+    for i in 1..p.haze.len() { draw_to(mut c, p.haze[i], false, p.shrink, p.haze_read[i - 1], 0) }
+}
+fn Chain.finish(p: Chain, mut c: rhi.Cmd, s: Post) {
+    if s.ao > 0.0 {
+        draw_to(mut c, p.ao_raw.view(), false, p.occlude, p.ao_first, TIMER_AO)
+        draw_to(mut c, p.ao.view(), false, p.soften, p.ao_read, 0)
+    }
+    draw_to(mut c, p.hdr[0].view(), false, p.resolve, p.resolve_group, TIMER_RESOLVE)
+    let at: u64 = 0
+    for e in p.effects { if e.hdr && e.on {
+        p.effect(mut c, e, p.hdr[1 - at], p.read[at])
+        at = 1 - at
+    } }
+    if s.aperture > 0.0 {
+        draw_to(mut c, p.hdr[1 - at].view(), false, p.defocus, p.read[at], 0)
+        at = 1 - at
+    }
+    if s.motion_blur > 0.0 {
+        draw_to(mut c, p.hdr[1 - at].view(), false, p.streak, p.read[at], 0)
+        at = 1 - at
+    }
+    let n = p.bloom.len()
+    draw_to(mut c, p.bloom[0], false, p.first, p.read[at], TIMER_BLOOM)
+    for i in 1..n { draw_to(mut c, p.bloom[i], false, p.shrink, p.bloom_read[i - 1], 0) }
+    // The meter reads the second bloom level, a quarter of the picture, before the levels are blended together.
+    c.compute(TIMER_EXPOSURE)
+    c.group(0, p.meter_group)
+    c.pipeline(p.count)
+    c.dispatch(p.w / 32 + 1, p.h / 32 + 1, 1)
+    c.pipeline(p.expose)
+    c.dispatch(1, 1, 1)
+    c.pipeline(p.splat)
+    c.dispatch(GRID_W / 8, GRID_H / 8 + 1, 1)
+    c.pipeline(p.spread)
+    c.dispatch(GRID_W / 4, GRID_H / 4 + 1, GRID_D / 4)
+    c.end()
+    for i in 1..n { draw_to(mut c, p.bloom[n - 1 - i], true, p.grow, p.bloom_read[n - i], 0) }
+    draw_to(mut c, p.ldr[0].view(), false, p.tone, p.read[4 + at], TIMER_TONE)
+    at = 0
+    for e in p.effects { if !e.hdr && e.on {
+        p.effect(mut c, e, p.ldr[1 - at], p.read[2 + at])
+        at = 1 - at
+    } }
+    if s.fxaa {
+        draw_to(mut c, p.ldr[1 - at].view(), false, p.edges, p.read[2 + at], 0)
+        at = 1 - at
+    }
+    draw_to(mut c, rhi.SCREEN_VIEW, false, p.last, p.read[2 + at], TIMER_FINAL)
+}
+fn Chain.effect(p: Chain, mut c: rhi.Cmd, e: Effect, to: rhi.Texture, from: rhi.Group) {
+    c.render([rhi.Color { view: to.view(), clear: .Some((0.0f32, 0.0f32, 0.0f32, 1.0f32)) }], .None, 0)
+    c.pipeline(e.pipe)
+    c.group(0, from)
+    c.group(1, e.group)
+    c.draw(3, 1)
+    c.end()
+}
+
+const EFFECT_END: str = """
+@group(1) @binding(0) var<uniform> params: vec4f;
+@fragment fn fs(i: O) -> @location(0) vec4f { return vec4f(effect(i.uv, src_at(i.uv)), 1); }
+"""
+/// Adds a fullscreen effect of your own and returns its id. Effects run in the order they were added. `wgsl`
+/// defines `fn effect(uv: vec2f, color: vec3f) -> vec3f` and may use `src_at(uv)` for the picture so far,
+/// `depth_at(uv)` in metres, `noise(pixel)`, `look.size` (width, height, 1/width, 1/height) and `params: vec4f`, set with
+/// `Frame.set_effect`. With `hdr` it runs on linear light before bloom and tone mapping, otherwise on the
+/// finished 0..1 display colours. Check `rhi.take_error()` afterwards: it holds any compile error.
+pub fn Frame.add_effect(mut f: Frame, wgsl: str, hdr: bool) -> u32 needs { rhi.Host } {
+    let s = rhi.shader("${POST_IO}${wgsl}${EFFECT_END}")
+    let uni = rhi.buffer_f32([0.0, 0.0, 0.0, 0.0], rhi.BUF_UNIFORM)
+    let format = if hdr { HDR } else { rhi.Format.RGBA8 }
+    let pipe = rhi.pipeline(rhi.PipelineDesc { vs: s, fs: s, layouts: [f.chain.io, f.chain.fx_io], targets: [rhi.Target { format }] })
+    f.chain.effects.push(Effect { pipe, uni, group: rhi.group(f.chain.fx_io, [rhi.Bind.buffer(0, uni)]), hdr, on: pipe.id != 0 })
+    (f.chain.effects.len() - 1).to_u32()
+}
+/// Switches an effect on or off and sets its `params`. Call before recording `finish`.
+pub fn Frame.set_effect(mut f: Frame, id: u32, on: bool, params: math.Vec4) needs { rhi.Host } {
+    let i = id.to_u64()
+    f.chain.effects[i].on = on && f.chain.effects[i].pipe.id != 0
+    rhi.write_f32(f.chain.effects[i].uni, 0, [params.x, params.y, params.z, params.w])
+}

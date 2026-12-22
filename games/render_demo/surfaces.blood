@@ -1,0 +1,193 @@
+namespace render_demo
+
+// Tiling surfaces painted in code: each is a height field with colour and roughness; normals and creases follow from it.
+
+/// One texel of a surface.
+@derive(Copy) struct Texel { h: f32, c: math.Vec3, rough: f32, a: f32 = 1.0 }
+@derive(Copy, Eq) enum Kind { Stone, Cobbles, Timber, Plaster, Clay, Tiles }
+struct Maps { colour: geo.Image, normal: geo.Image, orm: geo.Image }
+
+@overflow(wrap) fn hash(x: i32, y: i32, seed: u32) -> f32 {
+    let h = (x + 4096).to_u32() * 374761393 + (y + 4096).to_u32() * 668265263 + seed * 2246822519
+    let k = (h ^ (h >> 13)) * 1274126177
+    ((k ^ (k >> 16)) & 0xffffff).to_f32() / 16777216.0
+}
+fn ease(t: f32) -> f32 { t * t * (3.0 - 2.0 * t) }
+fn wrap(x: i32, n: i32) -> i32 { ((x % n) + n) % n }
+/// Smooth noise 0..1 that repeats every `n` cells; `u` and `v` run 0..1 over the texture.
+fn noise(u: f32, v: f32, n: i32, m: i32, seed: u32) -> f32 {
+    let (x, y) = (u * n.to_f32(), v * m.to_f32())
+    let (i, j) = (x.floor().to_i32(), y.floor().to_i32())
+    let (f, g) = (ease(x - x.floor()), ease(y - y.floor()))
+    let a = std.f32.lerp(hash(wrap(i, n), wrap(j, m), seed), hash(wrap(i + 1, n), wrap(j, m), seed), f)
+    let b = std.f32.lerp(hash(wrap(i, n), wrap(j + 1, m), seed), hash(wrap(i + 1, n), wrap(j + 1, m), seed), f)
+    std.f32.lerp(a, b, g)
+}
+fn fbm(u: f32, v: f32, n: i32, m: i32, octaves: u32, seed: u32) -> f32 {
+    let sum: f32 = 0.0
+    let amp: f32 = 0.5
+    let (p, q) = (n, m)
+    for o in 0..octaves {
+        sum += noise(u, v, p, q, seed + o) * amp
+        amp *= 0.5
+        p *= 2
+        q *= 2
+    }
+    sum / (1.0 - amp * 2.0)
+}
+/// Nearest and second nearest jittered point of an n x m grid: (distance, second distance, id 0..1).
+fn cells(u: f32, v: f32, n: i32, m: i32, seed: u32) -> (f32, f32, f32) {
+    let (x, y) = (u * n.to_f32(), v * m.to_f32())
+    let (i, j) = (x.floor().to_i32(), y.floor().to_i32())
+    let near: f32 = 9.0
+    let next: f32 = 9.0
+    let id: f32 = 0.0
+    for q in 0..9i32 {
+        let (di, dj) = (q % 3 - 1, q / 3 - 1)
+        let (a, b) = (wrap(i + di, n), wrap(j + dj, m))
+        let px = (i + di).to_f32() + 0.5 + (hash(a, b, seed) - 0.5) * 0.7
+        let py = (j + dj).to_f32() + 0.5 + (hash(a, b, seed + 1) - 0.5) * 0.7
+        let d = ((x - px) * (x - px) + (y - py) * (y - py)).sqrt()
+        if d < near {
+            next = near
+            near = d
+            id = hash(a, b, seed + 2)
+        } else if d < next { next = d }
+    }
+    (near, next, id)
+}
+fn rgb(r: f32, g: f32, b: f32) -> math.Vec3 { math.Vec3.new(r, g, b) }
+fn texel(k: Kind, u: f32, v: f32) -> Texel {
+    match k {
+        .Stone => {
+            // Courses of blocks, every other one shifted, with worn, chipped edges and pitted faces.
+            let row = (v * 8.0).floor()
+            let shift: f32 = if row.to_i32() % 2 == 0 { 0.0 } else { 0.5 }
+            let x = u * 4.0 + shift
+            let bent = (fbm(u, v, 6, 6, 4, 40) - 0.5) * 0.10
+            let (fx, fy) = ((x - x.floor() + bent).clamp(0.0, 1.0), (v * 8.0 - row + bent * 1.4).clamp(0.0, 1.0))
+            let id = hash(wrap(x.floor().to_i32(), 4), row.to_i32(), 7)
+            let other = hash(wrap(x.floor().to_i32(), 4), row.to_i32(), 8)
+            let chip = fbm(u, v, 20, 20, 4, 41)
+            let edge = std.f32.min(std.f32.min(fx, 1.0 - fx) * 2.0, std.f32.min(fy, 1.0 - fy)) - (chip - 0.35).max(0.0) * 0.22
+            let face = std.f32.smoothstep(-0.01, 0.10 + id * 0.08, edge)
+            let pits = fbm(u, v, 28, 28, 5, 11)
+            let big = fbm(u, v, 9, 9, 4, 12)
+            let sand = noise(u, v, 256, 256, 13)
+            let base = rgb(0.47, 0.39, 0.29).lerp(rgb(0.31, 0.29, 0.27), id).lerp(rgb(0.52, 0.36, 0.24), other * other * 0.6).scale(0.55 + big * 0.85)
+            let joint = rgb(0.30, 0.27, 0.22).scale(0.6 + sand * 0.5)
+            Texel { h: face * (0.42 + id * 0.12 + big * 0.35) + (pits - 0.5) * 0.45 * face + sand * 0.05, c: joint.lerp(base.scale(0.66 + pits * 0.62 + sand * 0.10), face), rough: 0.96 - pits * 0.2 * face }
+        }
+        .Cobbles => {
+            // Rounded setts in gritty sand. The gap follows the border between two cells, so stones keep their shape.
+            let wob = (fbm(u, v, 10, 10, 3, 20) - 0.5) * 0.05
+            let (d, e, id) = cells(std.f32.fract(u + wob + 1.0), std.f32.fract(v + wob * 0.7 + 1.0), 11, 11, 21)
+            let border = (e - d) * 0.5
+            let dome = 1.0 - (1.0 - (border * 3.4).clamp(0.0, 1.0)).pow(2.6)
+            let gap = std.f32.smoothstep(0.02, 0.09, border)
+            let fine = fbm(u, v, 40, 40, 4, 23)
+            let sand = noise(u, v, 220, 220, 25)
+            let hue = hash((id * 997.0).to_i32(), 1, 24)
+            let c = rgb(0.24, 0.22, 0.205).lerp(rgb(0.37, 0.30, 0.235), id).lerp(rgb(0.20, 0.205, 0.225), hue * hue).scale(0.58 + fine * 0.85)
+            let grit = rgb(0.17, 0.14, 0.105).scale(0.6 + sand * 0.7)
+            Texel { h: dome * (0.72 + id * 0.16) + (fine - 0.5) * 0.12 * gap + sand * 0.035, c: grit.lerp(c, gap), rough: std.f32.lerp(0.98, 0.42 + fine * 0.45, gap) }
+        }
+        .Timber => {
+            // Sawn planks along v: growth rings cut lengthwise, fine fibre, knots, a few cracks.
+            let x = u * 4.0
+            let plank = x.floor().to_i32()
+            let fx = x - x.floor()
+            let id = hash(plank, 3, 31)
+            let bend = fbm(u, v, 4, 2, 3, 32 + plank.to_u32())
+            let (kd, _k2, kid) = cells(u, v, 4, 3, 37)
+            let knot = if kid > 0.62 { 1.0 - std.f32.smoothstep(0.03, 0.30, kd) } else { 0.0 }
+            let pull = fx * 7.0 + bend * 5.5 + id * 9.0 + knot * 2.4
+            let ring = (pull - pull.floor()).pow(2.2)
+            let fibre = noise(u, v, 256, 5, 35) * 0.6 + noise(u, v, 128, 9, 36) * 0.4
+            let crack = std.f32.smoothstep(0.78, 0.86, noise(u, v, 48, 3, 38) * 0.7 + fibre * 0.3)
+            let seam = std.f32.smoothstep(0.0, 0.035, std.f32.min(fx, 1.0 - fx))
+            let c = rgb(0.36, 0.215, 0.115).lerp(rgb(0.20, 0.105, 0.05), ring * 0.55 + fibre * 0.35).lerp(rgb(0.075, 0.035, 0.018), knot * 0.85).scale(0.72 + id * 0.5 + (bend - 0.5) * 0.4)
+            Texel { h: seam * 0.75 - ring * 0.05 + fibre * 0.13 - crack * 0.3 - knot * 0.08, c: c.scale((0.22 + 0.78 * seam) * (1.0 - crack * 0.6)), rough: 0.62 + ring * 0.1 + fibre * 0.14 }
+        }
+        .Plaster => {
+            let wide = fbm(u, v, 3, 3, 5, 51)
+            let grit = fbm(u, v, 48, 48, 3, 52)
+            let stain = std.f32.smoothstep(0.45, 0.75, fbm(u, v, 4, 2, 4, 53))
+            Texel { h: wide * 0.55 + grit * 0.14, c: rgb(0.74, 0.66, 0.54).lerp(rgb(0.52, 0.42, 0.31), stain * 0.6).scale(0.86 + grit * 0.24), rough: 0.9 - wide * 0.1 }
+        }
+        .Clay => {
+            // Turned on a wheel: fine rings, and pale salts that bloom through the fired surface.
+            let ring = noise(0.0, v, 1, 40, 61) * 0.6 + noise(u, v, 3, 110, 62) * 0.4
+            let bloom = std.f32.smoothstep(0.52, 0.8, fbm(u, v, 5, 5, 4, 63))
+            Texel { h: ring * 0.4 + fbm(u, v, 40, 40, 2, 64) * 0.1, c: rgb(0.50, 0.19, 0.085).scale(0.8 + ring * 0.35).lerp(rgb(0.62, 0.44, 0.33), bloom * 0.55), rough: 0.78 + bloom * 0.15 }
+        }
+        .Tiles => {
+            // Rounded roof tiles that overlap downhill.
+            let col = u * 8.0
+            let row = v * 6.0
+            let id = hash(wrap(col.floor().to_i32(), 8), wrap(row.floor().to_i32(), 6), 71)
+            let across = ((col - col.floor()) * std.f32.PI).sin()
+            let down = row - row.floor()
+            Texel { h: across * 0.8 + down * 0.35, c: rgb(0.44, 0.17, 0.085).lerp(rgb(0.27, 0.12, 0.08), id).scale(0.35 + 0.65 * across.sqrt()).scale(0.8 + fbm(u, v, 20, 20, 3, 72) * 0.4), rough: 0.85 }
+        }
+    }
+}
+fn byte(x: f32) -> u8 { (x.clamp(0.0, 1.0) * 255.0 + 0.5).to_u8() }
+fn srgb(x: f32) -> u8 { byte(if x < 0.0031308 { x * 12.92 } else { 1.055 * x.pow(1.0 / 2.4) - 0.055 }) }
+/// Paints `n` x `n` maps. `depth` is the height of the relief as a share of the tile's width.
+fn paint(k: Kind, n: u32, depth: f32) -> Maps {
+    let count = (n * n).to_u64()
+    let h: Vec<f32> = Vec.filled(count, 0.0f32)
+    let colour: Vec<u8> = Vec.filled(count * 4, 255u8)
+    let normal: Vec<u8> = Vec.filled(count * 4, 255u8)
+    let orm: Vec<u8> = Vec.filled(count * 4, 0u8)
+    for y in 0..n { for x in 0..n {
+        let i = (y * n + x).to_u64()
+        let t = texel(k, (x.to_f32() + 0.5) / n.to_f32(), (y.to_f32() + 0.5) / n.to_f32())
+        h[i] = t.h
+        colour[i * 4] = srgb(t.c.x)
+        colour[i * 4 + 1] = srgb(t.c.y)
+        colour[i * 4 + 2] = srgb(t.c.z)
+        orm[i * 4 + 1] = byte(t.rough)
+    } }
+    for y in 0..n { for x in 0..n {
+        let i = (y * n + x).to_u64()
+        let (l, r) = (h[(y * n + (x + n - 1) % n).to_u64()], h[(y * n + (x + 1) % n).to_u64()])
+        let (t, b) = (h[((y + n - 1) % n * n + x).to_u64()], h[((y + 1) % n * n + x).to_u64()])
+        let k = depth * n.to_f32() * 0.5
+        let v = math.Vec3.new((l - r) * k, (b - t) * k, 1.0).normalize_or_zero()
+        normal[i * 4] = byte(v.x * 0.5 + 0.5)
+        normal[i * 4 + 1] = byte(v.y * 0.5 + 0.5)
+        normal[i * 4 + 2] = byte(v.z * 0.5 + 0.5)
+        // Creases: how far a texel lies below those a few steps away.
+        let s = n / 64
+        let around = (h[(y * n + (x + n - s) % n).to_u64()] + h[(y * n + (x + s) % n).to_u64()] + h[((y + n - s) % n * n + x).to_u64()] + h[((y + s) % n * n + x).to_u64()]) * 0.25
+        orm[i * 4] = byte(1.0 - (around - h[i]).clamp(0.0, 0.6) * 1.1)
+    } }
+    Maps { colour: geo.Image { w: n, h: n, pixels: colour }, normal: geo.Image { w: n, h: n, srgb: false, pixels: normal }, orm: geo.Image { w: n, h: n, srgb: false, pixels: orm } }
+}
+/// A leaf with an alpha cut-out: pointed oval, midrib and veins.
+fn paint_leaf(n: u32) -> geo.Image {
+    let px: Vec<u8> = Vec.filled((n * n * 4).to_u64(), 0u8)
+    for y in 0..n { for x in 0..n {
+        let (u, v) = ((x.to_f32() + 0.5) / n.to_f32() * 2.0 - 1.0, (y.to_f32() + 0.5) / n.to_f32())
+        let half = (v * std.f32.PI).sin().max(0.0).pow(0.8) * 0.78 * (1.0 - v * 0.35)
+        let vein = ((v * 9.0 - u.abs() * 3.0) * std.f32.PI).sin().abs()
+        let rib = std.f32.min(u.abs() * 16.0, vein * 3.0 + 0.35).clamp(0.0, 1.0)
+        let c = rgb(0.16, 0.24, 0.05).lerp(rgb(0.07, 0.17, 0.03), rib)
+        let i = ((y * n + x) * 4).to_u64()
+        px[i] = srgb(c.x)
+        px[i + 1] = srgb(c.y)
+        px[i + 2] = srgb(c.z)
+        px[i + 3] = byte((half - u.abs()) * n.to_f32() * 0.25 + 0.5)
+    } }
+    geo.Image { w: n, h: n, pixels: px }
+}
+
+test "painted maps tile" {
+    for k in [Kind.Stone, Kind.Cobbles, Kind.Timber, Kind.Plaster, Kind.Clay] {
+        let (a, b) = (texel(k, 0.0, 0.3), texel(k, 0.99999, 0.3))
+        assert (a.h - b.h).abs() < 0.05
+    }
+    assert paint(.Plaster, 64, 0.02).normal.pixels.len() == 64 * 64 * 4
+}

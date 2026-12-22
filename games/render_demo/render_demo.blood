@@ -1,0 +1,313 @@
+/// A courtyard at dusk: six painted materials, glass, car paint, metals, wax and leaves, under hundreds of lamps.
+/// Settings: TIME hour 0..24, VIEW 0..5, LAMPS how many small lights, WET 0..1, CROWD extra instances, and
+/// SCALE, DOF, SPEED (hours per second). Keys: left and right turn the clock, 1 and up change the view, drag to look.
+namespace render_demo
+
+const VIEWS: u32 = 6
+
+pub struct Game {
+    app: app.App
+    frame: gfx.Frame
+    batch: gfx.Batch
+    lights: Vec<gfx.Light> = []
+    /// Lamp colours by day are zero; these are the full ones.
+    lit: Vec<math.Vec3> = []
+    wax: u32
+    hour: f32
+    speed: f32
+    wet: f32
+    view: u32
+    yaw: f32 = 0.0
+    pitch: f32 = 0.0
+    /// Least GPU milliseconds seen per timer slot, and least CPU time spent in `frame`.
+    best: Vec<f32>
+    cpu_ns: u64 = 1000000000
+    orbit: bool = false
+}
+
+fn number(key: str, or: f32) -> f32 needs { rhi.Plat } {
+    if app.env(key) is .Some(s) { (std.num.parse_f64(s) catch { _ => or.to_f64() }).to_f32() } else { or }
+}
+fn at(x: f32, y: f32, z: f32) -> math.Mat4 { math.Mat4.from_translation(math.Vec3.new(x, y, z)) }
+fn turned(x: f32, y: f32, z: f32, a: f32) -> math.Mat4 { at(x, y, z).mul(math.Mat4.from_rotation_y(a)) }
+fn v3(x: f32, y: f32, z: f32) -> math.Vec3 { math.Vec3.new(x, y, z) }
+/// Bright colours round the wheel.
+fn hue(t: f32) -> math.Vec3 { v3(0.5 + 0.5 * (t * std.f32.TAU).cos(), 0.5 + 0.5 * (t * std.f32.TAU - 2.1).cos(), 0.5 + 0.5 * (t * std.f32.TAU + 2.1).cos()) }
+
+struct Paints { maps: Vec<Vec<geo.Image>> }
+fn painted(mut b: gfx.Batch, m: geo.Mesh, k: Kind, p: Paints) -> u32 needs { rhi.Host } {
+    let i: u64 = match k { .Stone => 0, .Cobbles => 1, .Timber => 2, .Plaster => 3, .Clay => 4, .Tiles => 5 }
+    b.add_textured(m, geo.Material { albedo: math.Vec3.ONE, rough: 1.0, metal: 1.0, albedo_tex: 0, normal_tex: 1, orm_tex: 2 }, p.maps[i])
+}
+fn one(mut b: gfx.Batch, model: u32, m: math.Mat4) needs { rhi.Host } { let _ = b.place(model, [m], []) }
+
+pub fn init() -> Game needs { rhi.Host, rhi.Plat } {
+    let a = app.App.open("Bones render demo", 1280, 720)
+    let f = gfx.Frame.new()
+    let b = gfx.Batch.new(f)
+    let n: u32 = if rhi.Plat.is_web() == 1 { 256 } else { 512 }
+    let p = Paints { maps: [] }
+    for k in [(Kind.Stone, 0.05f32), (Kind.Cobbles, 0.055f32), (Kind.Timber, 0.018f32), (Kind.Plaster, 0.03f32), (Kind.Clay, 0.012f32), (Kind.Tiles, 0.06f32)] {
+        let m = paint(k.0, n, k.1)
+        p.maps.push([m.colour, m.normal, m.orm])
+    }
+    build_yard(mut b, p)
+    build_show(mut b, p)
+    let wax = b.add_mesh(knot(0.42, 0.075), geo.Material { albedo: v3(0.86, 0.47, 0.30), rough: 0.38, translucency: 0.9, sheen: 0.15 })
+    let lights: Vec<gfx.Light> = []
+    string_lamps(mut b, mut lights, number("LAMPS", 420.0).to_u32_sat())
+    let crowd = number("CROWD", 0.0).to_u32_sat()
+    if crowd > 0 { add_crowd(mut b, crowd) }
+    let lit: Vec<math.Vec3> = [l.color for l in lights]
+    f.post.scale = number("SCALE", 1.0)
+    f.post.target_ms = number("TARGET_MS", 0.0)
+    f.post.aperture = number("DOF", 0.0)
+    f.post.focus = 6.0
+    f.post.motion_blur = number("BLUR", 0.0)
+    f.post.fxaa = number("FXAA", 1.0) > 0.0
+    f.post.ao = number("AO", 0.85)
+    Game { app: a, frame: f, batch: b, lights, lit, wax, hour: number("TIME", 19.1), speed: number("SPEED", 0.0), wet: number("WET", 0.0), view: number("VIEW", 0.0).to_u32_sat() % VIEWS, best: Vec.filled(33, 999.0f32), orbit: number("ORBIT", 0.0) > 0.0 }
+}
+
+/// Walls, floor, pergola, roof, table and pots.
+fn build_yard(mut b: gfx.Batch, p: Paints) needs { rhi.Host } {
+    let floor = painted(mut b, block(v3(40.0, 0.2, 40.0), 0.01, 0.5), .Cobbles, p)
+    one(mut b, floor, at(0.0, -0.1, 0.0))
+    let stone = painted(mut b, block(v3(16.0, 4.2, 0.6), 0.04, 0.5), .Stone, p)
+    one(mut b, stone, at(0.0, 2.1, -7.3))
+    let side = painted(mut b, block(v3(14.0, 4.2, 0.5), 0.04, 0.4), .Plaster, p)
+    one(mut b, side, turned(-8.0, 2.1, -0.3, std.f32.HALF_PI))
+    let low = painted(mut b, block(v3(12.0, 1.1, 0.5), 0.05, 0.5), .Stone, p)
+    one(mut b, low, turned(8.0, 0.55, -1.3, std.f32.HALF_PI))
+    let roof = painted(mut b, block(v3(16.6, 0.16, 2.0), 0.03, 0.5), .Tiles, p)
+    one(mut b, roof, at(0.0, 4.55, -6.7).mul(math.Mat4.from_rotation_x(0.38)))
+    let post = painted(mut b, block(v3(0.22, 3.4, 0.22), 0.025, 0.8), .Timber, p)
+    let beam = painted(mut b, block(v3(0.16, 7.4, 0.24), 0.02, 0.8), .Timber, p)
+    let long = painted(mut b, block(v3(0.2, 13.0, 0.26), 0.02, 0.8), .Timber, p)
+    let posts: Vec<math.Mat4> = []
+    for x in [-6.0f32, -2.0f32, 2.0f32, 6.0f32] { for z in [-5.6f32, 1.0f32] { posts.push(at(x, 1.7, z)) } }
+    let _ = b.place(post, posts, [])
+    let down = math.Mat4.from_rotation_x(std.f32.HALF_PI)
+    let beams: Vec<math.Mat4> = []
+    for i in 0..9u32 { beams.push(at(-6.0 + i.to_f32() * 1.5, 3.62, -2.3).mul(down)) }
+    let _ = b.place(beam, beams, [])
+    let flat = math.Mat4.from_rotation_z(std.f32.HALF_PI)
+    for z in [-5.6f32, 1.0f32] { one(mut b, long, at(0.0, 3.42, z).mul(flat)) }
+    // Timber frame on the plaster wall.
+    let brace = painted(mut b, block(v3(0.24, 4.2, 0.12), 0.02, 0.8), .Timber, p)
+    for z in [-6.4f32, -3.2f32, 0.0f32, 3.2f32, 6.2f32] { one(mut b, brace, turned(-7.71, 2.1, z, std.f32.HALF_PI)) }
+    // Pots of several sizes, some planted.
+    let outline: Vec<(f32, f32)> = [(0.0f32, 0.0f32), (0.20f32, 0.0f32), (0.215f32, 0.02f32), (0.31f32, 0.36f32), (0.315f32, 0.38f32), (0.355f32, 0.385f32), (0.36f32, 0.40f32), (0.36f32, 0.47f32), (0.35f32, 0.485f32), (0.31f32, 0.485f32), (0.30f32, 0.47f32), (0.28f32, 0.36f32), (0.0f32, 0.36f32)]
+    let pot = painted(mut b, lathe(outline, 48, 2.0), .Clay, p)
+    let leaf = paint_leaf(128)
+    let bush = b.add_textured(crown(0.62, 900, 0.17), geo.Material { albedo: math.Vec3.ONE, rough: 0.42, alpha: .Mask, cutoff: 0.5, double_sided: true, translucency: 0.8, albedo_tex: 0 }, [leaf])
+    let pots: Vec<math.Mat4> = []
+    let bushes: Vec<math.Mat4> = []
+    for q in [(-6.9f32, 0.4f32, 1.25f32), (-6.7f32, -1.6f32, 1.0f32), (-6.95f32, -4.4f32, 1.4f32), (6.9f32, -5.9f32, 1.5f32), (7.0f32, -4.3f32, 1.0f32), (-4.6f32, -6.4f32, 1.2f32), (4.1f32, -6.45f32, 1.3f32), (7.05f32, 1.2f32, 1.2f32)] {
+        let s = math.Mat4.from_scale(math.Vec3.splat(q.2))
+        pots.push(turned(q.0, 0.0, q.1, q.0 * 3.0).mul(s))
+        bushes.push(turned(q.0, 0.92 * q.2, q.1, q.1 * 5.0).mul(s))
+    }
+    for q in [(-5.9f32, 1.3f32, 0.75f32), (-6.2f32, 2.3f32, 0.9f32), (5.2f32, -6.3f32, 0.7f32)] { pots.push(turned(q.0, 0.0, q.1, q.1).mul(math.Mat4.from_scale(math.Vec3.splat(q.2)))) }
+    let _ = b.place(pot, pots, [])
+    let _ = b.place(bush, bushes, [])
+}
+/// Plinths with the things to look at.
+fn build_show(mut b: gfx.Batch, p: Paints) needs { rhi.Host } {
+    let plinth = painted(mut b, lathe([(0.0f32, 0.0f32), (0.55f32, 0.0f32), (0.56f32, 0.012f32), (0.56f32, 0.10f32), (0.48f32, 0.14f32), (0.46f32, 0.17f32), (0.46f32, 0.68f32), (0.48f32, 0.71f32), (0.54f32, 0.74f32), (0.55f32, 0.755f32), (0.55f32, 0.83f32), (0.54f32, 0.845f32), (0.0f32, 0.845f32)], 72, 1.6), .Plaster, p)
+    let at_z: f32 = -2.6
+    let tops: Vec<math.Mat4> = []
+    for i in 0..7u32 { tops.push(turned(-4.5 + i.to_f32() * 1.5, 0.0, at_z, i.to_f32())) }
+    for i in 0..5u32 { tops.push(turned(-3.0 + i.to_f32() * 1.5, 0.0, 0.1, i.to_f32() + 9.0)) }
+    let _ = b.place(plinth, tops, [])
+    let ball = geo.sphere(0.44, 96)
+    // Back row: metals from polished to brushed, then three coats of paint.
+    let shown: Vec<geo.Material> = [
+        geo.Material { albedo: v3(1.0, 0.78, 0.34), metal: 1.0, rough: 0.08 }
+        geo.Material { albedo: v3(0.96, 0.64, 0.54), metal: 1.0, rough: 0.28 }
+        geo.Material { albedo: v3(0.56, 0.57, 0.58), metal: 1.0, rough: 0.5 }
+        geo.Material { albedo: v3(0.62, 0.012, 0.018), metal: 0.75, rough: 0.42, clearcoat: 1.0 }
+        geo.Material { albedo: v3(0.015, 0.09, 0.42), metal: 0.85, rough: 0.38, clearcoat: 1.0 }
+        geo.Material { albedo: v3(0.70, 0.72, 0.74), metal: 0.9, rough: 0.35, clearcoat: 1.0 }
+        geo.Material { albedo: v3(0.10, 0.012, 0.05), rough: 0.85, sheen: 1.0 }
+    ]
+    for i in 0..shown.len() {
+        let id = b.add_mesh(ball, shown[i])
+        one(mut b, id, at(-4.5 + i.to_f32() * 1.5, 1.285, at_z))
+    }
+    // Front row: solid glass, two panes one behind the other, frosted glass, jade.
+    let clear = b.add_mesh(ball, geo.Material { albedo: v3(0.96, 0.99, 0.98), rough: 0.0, transmission: 1.0, ior: 1.5 })
+    one(mut b, clear, at(-1.5, 1.285, 0.1))
+    let frosted = b.add_mesh(ball, geo.Material { albedo: v3(0.95, 0.72, 0.42), rough: 0.35, transmission: 1.0, ior: 1.45 })
+    one(mut b, frosted, at(1.5, 1.285, 0.1))
+    let jade = b.add_mesh(knot(0.40, 0.09), geo.Material { albedo: v3(0.16, 0.52, 0.30), rough: 0.22, translucency: 0.7 })
+    one(mut b, jade, at(3.0, 1.12, 0.1))
+    for q in [(v3(0.95, 0.25, 0.18), -0.24f32, 0.4f32), (v3(0.16, 0.55, 0.95), 0.0f32, 0.0f32), (v3(0.98, 0.82, 0.20), 0.24f32, -0.4f32)] {
+        let pane = b.add_mesh(block(v3(0.5, 0.75, 0.03), 0.004, 1.0), geo.Material { albedo: q.0, rough: 0.0, transmission: 1.0, ior: 1.5 })
+        one(mut b, pane, turned(q.1, 1.22, 0.1 + q.1, q.2))
+    }
+    // A table with bottles under the plaster wall.
+    let board = painted(mut b, block(v3(1.0, 2.6, 0.07), 0.012, 0.9), .Timber, p)
+    one(mut b, board, at(-5.1, 0.78, 3.0).mul(math.Mat4.from_rotation_x(std.f32.HALF_PI)))
+    let leg = painted(mut b, block(v3(0.09, 0.75, 0.09), 0.01, 0.9), .Timber, p)
+    for q in [(-5.5f32, 1.85f32), (-4.7f32, 1.85f32), (-5.5f32, 4.15f32), (-4.7f32, 4.15f32)] { one(mut b, leg, at(q.0, 0.375, q.1)) }
+    let bottle = lathe([(0.0f32, 0.0f32), (0.055f32, 0.0f32), (0.062f32, 0.008f32), (0.062f32, 0.17f32), (0.052f32, 0.205f32), (0.022f32, 0.24f32), (0.018f32, 0.30f32), (0.023f32, 0.303f32), (0.023f32, 0.315f32), (0.0f32, 0.315f32)], 40, 1.0)
+    for i in 0..7u32 {
+        let id = b.add_mesh(bottle, geo.Material { albedo: hue(i.to_f32() * 0.17 + 0.3).lerp(math.Vec3.ONE, 0.25), rough: 0.02, transmission: 1.0, ior: 1.5 })
+        one(mut b, id, at(-5.1 + (i.to_f32() * 2.1).sin() * 0.22, 0.815, 2.1 + i.to_f32() * 0.3))
+    }
+}
+/// A point on a wire that hangs from the beams.
+fn on_wire(wire: u32, t: f32) -> math.Vec3 { v3(-7.0 + t * 14.0, 3.31 - (t * std.f32.PI * 4.0).sin().abs() * 0.42, -5.5 + wire.to_f32() * 0.68) }
+/// Bulbs on wires that sag between the beams, and more in the plants and along the wall foot.
+fn string_lamps(mut b: gfx.Batch, mut lights: Vec<gfx.Light>, count: u32) needs { rhi.Host } {
+    let bulb = geo.sphere(0.035, 16)
+    let warm = v3(1.0, 0.55, 0.22)
+    let bulbs: Vec<Vec<math.Mat4>> = [[] for _i in 0..8u32]
+    let wires: Vec<math.Mat4> = []
+    for i in 0..count {
+        let k = i.to_i32()
+        let which = i % 8
+        let c = if which < 3 { warm } else { hue(which.to_f32() * 0.2 + 0.07).lerp(warm, 0.12) }
+        let p = if i % 3 != 2 {
+            // Along one of eleven wires.
+            let wire = (i / 3) % 11
+            let t = ((i / 33) * 2 + i % 3).to_f32() / std.f32.max((count / 33 * 2 + 1).to_f32(), 1.0)
+            on_wire(wire, t).sub(v3(0.0, 0.035, 0.0))
+        } else if i % 2 == 0 {
+            v3(-7.5 + hash(k, 5, 3) * 15.0, 0.08, -6.9 + hash(k, 6, 3) * 0.3)
+        } else {
+            v3(if hash(k, 7, 3) < 0.5 { -7.6 } else { 7.6 }, 0.1 + hash(k, 8, 3) * 0.1, -6.5 + hash(k, 9, 3) * 11.0)
+        }
+        bulbs[which.to_u64()].push(math.Mat4.from_translation(p))
+        lights.push(gfx.Light { pos: p, range: 2.1, color: c.scale(0.8), shadow: false })
+    }
+    for w in 0..8u32 {
+        let c = if w < 3 { warm } else { hue(w.to_f32() * 0.2 + 0.07).lerp(warm, 0.12) }
+        let id = b.add_mesh(bulb, geo.Material { albedo: c, emissive: c.scale(9.0), rough: 0.3 })
+        if bulbs[w.to_u64()].len() > 0 { let _ = b.place(id, bulbs[w.to_u64()], []) }
+    }
+    let cord = b.add_mesh(geo.box(v3(0.012, 0.012, 1.0)), geo.Material { albedo: v3(0.02, 0.02, 0.02), rough: 0.8 })
+    for wire in 0..11u32 { for s in 0..48u32 {
+        let (p, q) = (on_wire(wire, s.to_f32() / 48.0), on_wire(wire, (s + 1).to_f32() / 48.0))
+        let d = q.sub(p)
+        wires.push(math.Mat4.from_translation(p.add(q).scale(0.5)).mul(math.Mat4.from_rotation_z(d.y.atan2(d.x))).mul(math.Mat4.from_rotation_y(std.f32.HALF_PI)).mul(math.Mat4.from_scale(v3(1.0, 1.0, d.length()))))
+    } }
+    let _ = b.place(cord, wires, [])
+    // Lamps with shadows: two lanterns and spots over the plinths.
+    lights.push(gfx.Light { pos: v3(-3.4, 2.7, 1.9), range: 11.0, color: v3(9.0, 4.6, 1.7) })
+    lights.push(gfx.Light { pos: v3(5.4, 2.5, -4.6), range: 10.0, color: v3(7.0, 3.4, 1.3) })
+    for i in 0..6u32 { lights.push(gfx.Light { pos: v3(-5.0 + i.to_f32() * 2.0, 3.3, -0.8), range: 7.0, color: hue(i.to_f32() * 0.17).lerp(math.Vec3.ONE, 0.55).scale(16.0), spot: true, dir: v3(0.1, -1.0, -0.8), angle: 0.42 }) }
+}
+/// Small stones by the thousand, to measure placed instances.
+fn add_crowd(mut b: gfx.Batch, count: u32) needs { rhi.Host } {
+    let id = b.add_mesh(geo.sphere(0.05, 10), geo.Material { albedo: v3(0.35, 0.33, 0.30), rough: 0.8 })
+    let m: Vec<math.Mat4> = Vec.with_capacity(count.to_u64())
+    for i in 0..count {
+        let k = i.to_i32()
+        m.push(at(hash(k, 1, 77) * 200.0 - 100.0, 0.02, hash(k, 2, 78) * 200.0 - 100.0))
+    }
+    let _ = b.place(id, m, [])
+}
+
+/// Sun, sky and lamp brightness (0..1) at an hour.
+fn day(hour: f32) -> (gfx.Environment, f32) {
+    let t = (hour - 6.0) / 13.6 * std.f32.PI
+    let high = t.sin() * 0.98
+    let sun = v3(t.cos() * 0.85, high, 0.42).normalize_or_zero()
+    let noon = std.f32.smoothstep(0.0, 0.45, high)
+    let dusk = std.f32.smoothstep(-0.22, 0.06, high)
+    let night = 1.0 - dusk
+    let zenith = v3(0.0025, 0.0045, 0.013).lerp(v3(0.05, 0.085, 0.21), dusk).lerp(v3(0.14, 0.31, 0.74), noon)
+    let horizon = v3(0.008, 0.010, 0.020).lerp(v3(0.46, 0.23, 0.15), dusk).lerp(v3(0.60, 0.73, 0.90), noon)
+    let glow = v3(2.6, 0.85, 0.25).lerp(v3(6.4, 5.7, 4.8), noon)
+    let moon = high < -0.10
+    let e = gfx.Environment {
+        sun_dir: if moon { v3(-0.35, 0.75, 0.5) } else { sun }
+        sun_color: if moon { v3(0.035, 0.05, 0.085).scale(night) } else { glow.scale(std.f32.smoothstep(-0.10, 0.12, high)) }
+        zenith
+        horizon
+        ground: horizon.mul(v3(0.24, 0.21, 0.18)).add(glow.scale(0.012 * dusk))
+        shadow_distance: 70.0
+        fog_density: 0.0025
+    }
+    (e, 1.0 - std.f32.smoothstep(0.12, 0.42, high))
+}
+fn Game.look(g: Game) -> gfx.Camera {
+    let views: [(math.Vec3, math.Vec3, f32); 6] = [
+        (v3(1.4, 1.75, 6.6), v3(-0.7, 1.35, -2.4), 0.95)
+        (v3(1.6, 1.6, -0.6), v3(0.6, 1.25, -2.6), 0.75)
+        (v3(-0.6, 1.5, 2.5), v3(0.05, 1.2, 0.1), 0.75)
+        (v3(-4.6, 1.3, -3.0), v3(-6.6, 0.9, -6.6), 0.85)
+        (v3(4.6, 1.5, 1.9), v3(3.0, 1.15, 0.1), 0.6)
+        (v3(-3.5, 1.25, 4.3), v3(-5.6, 0.85, 2.6), 0.75)
+    ]
+    let (eye, target, fov) = views[g.view.to_u64()]
+    let d = target.sub(eye)
+    let turn = math.Mat4.from_rotation_y(g.yaw + if g.orbit { g.app.time.to_f32() * 0.25 } else { 0.0 })
+    let e = turn.transform_vector3(d)
+    gfx.Camera { eye, target: eye.add(v3(e.x, e.y + g.pitch * d.length(), e.z)), fov, near: 0.05 }
+}
+
+pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat } {
+    if !g.app.begin() { return }
+    let started = std.perf.now_ns()
+    let i = g.app.input
+    if i.hit(app.KEY_UP) || i.hit(app.KEY_1) { g.view = (g.view + 1) % VIEWS }
+    if i.button[1] {
+        g.yaw -= i.mouse_dx * 0.004
+        g.pitch = (g.pitch - i.mouse_dy * 0.004).clamp(-1.0, 1.0)
+    }
+    g.hour = std.f32.rem_euclid(g.hour + (g.speed + i.axis(app.KEY_LEFT, app.KEY_RIGHT) * 1.5) * g.app.dt, 24.0)
+    let (env, lamps) = day(g.hour)
+    env.wetness = g.wet
+    for k in 0..g.lights.len() { g.lights[k].color = g.lit[k].scale(lamps) }
+    let none: Vec<gfx.Light> = []
+    g.batch.clear()
+    g.batch.push(g.wax, at(-3.0, 1.20, 0.1).mul(math.Mat4.from_rotation_y(g.app.time.to_f32() * 0.3)).mul(math.Mat4.from_rotation_x(0.9)))
+    g.batch.upload()
+    g.frame.begin(g.app.w, g.app.h, g.app.time, g.look(), env, if lamps > 0.0 { g.lights } else { none })
+    let c = rhi.Cmd.new()
+    for k in g.frame.shadows() {
+        g.frame.begin_shadow(mut c, k)
+        g.batch.cast(mut c)
+        c.end()
+    }
+    g.frame.begin_opaque(mut c)
+    g.batch.draw(mut c)
+    c.end()
+    g.frame.begin_late(mut c)
+    g.batch.draw_late(mut c)
+    c.end()
+    g.frame.finish(mut c)
+    let _ = c.submit()
+    g.cpu_ns = std.num.min(g.cpu_ns, std.perf.now_ns() - started)
+    if g.app.frame > 4 {
+        for k in 1..33u32 {
+            let ms = rhi.timing(k)
+            if ms > 0.0 { g.best[k.to_u64()] = std.f32.min(g.best[k.to_u64()], ms) }
+        }
+    }
+    g.app.end()
+}
+fn Game.report(g: Game) needs { rhi.Plat } {
+    let s = "gpu ms (least seen):"
+    for q in [("shadow0", 31u64), ("shadow1", 32u64), ("sky", 24u64), ("clusters", 25u64), ("opaque", 1u64), ("late", 2u64), ("ao", 26u64), ("resolve", 27u64), ("bloom", 28u64), ("exposure", 29u64), ("tone", 3u64), ("final", 30u64)] { s.push(" ${q.0} ${g.best[q.1]}") }
+    app.log("${s}\ncpu ms per frame ${g.cpu_ns.to_f32() / 1000000.0}, scale ${g.frame.scale}")
+}
+pub fn main() -> u8 {
+    provide { rhi.Host, rhi.Plat } {
+        let g = init()
+        while !g.app.quit { frame(mut g) }
+        g.report()
+        0
+    }
+}
+@export("bones_start") pub fn web_start() -> u64 { provide { rhi.Host, rhi.Plat } { std.hot.box_new(init()) } }
+@export("bones_frame") pub fn web_frame(h: u64) {
+    provide { rhi.Host, rhi.Plat } {
+        let g: Game = std.hot.box_take(h)
+        frame(mut g)
+        std.hot.box_put(h, move g)
+    }
+}

@@ -1,0 +1,172 @@
+namespace gfx
+
+/// Where the sky comes from. `wgsl` must define `fn sky(d: vec3f) -> vec3f`: linear radiance in direction `d`,
+/// without the sun disc. It may use everything in `PRELUDE` and one bind group of its own, `@group(1)`.
+/// The result is drawn as the background and captured into `bones_env`, which feeds `bones_sky`, ambient light,
+/// reflections and fog in every shader of every system.
+pub struct Sky {
+    pub wgsl: str = SKY_DEFAULT
+    pub layout: rhi.Layout = rhi.Layout {}
+    pub group: rhi.Group = rhi.Group {}
+    /// Captures again every this many frames, for a sky that moves by itself (clouds). 0: only when a sky field of
+    /// `Environment` changes, or after `Frame.refresh_sky`.
+    pub every: u32 = 0
+}
+
+const ENV_SIZE: u32 = 256
+const ENV_MIPS: u32 = 6
+const RAW_MIPS: u32 = 8
+
+/// A clear sky from the colours in `Environment`: gradient, glow around the sun, ground below.
+const SKY_DEFAULT: str = """
+fn sky(d: vec3f) -> vec3f {
+  let up = max(d.y, 0.0); let base = mix(bones.sky_horizon.rgb, bones.sky_zenith.rgb, 1.0 - exp(-up * 3.2)); let k = max(dot(d, bones.sun_dir.xyz), 0.0); let low = exp(-max(d.y, 0.0) * 5.0) * saturate(1.0 - bones.sun_dir.y * 2.5);
+  let glow = bones.sun_color.rgb * bones.sun_dir.w * (0.05 * pow(k, 10.0) + 0.16 * pow(k, 90.0) + 0.5 * pow(k, 1200.0) + 0.06 * low * pow(k * 0.5 + 0.5, 3.0));
+  return mix(base + glow, bones.ground.rgb, 1.0 - exp(min(d.y, 0.0) * 14.0));
+}
+"""
+const SKY_DRAW: str = """
+struct O { @builtin(position) p: vec4f, @location(0) uv: vec2f };
+@vertex fn vs(@builtin(vertex_index) i: u32) -> O { let q = vec2f(f32((i << 1u) & 2u), f32(i & 2u)); return O(vec4f(q * 2.0 - 1.0, 0.0, 1.0), vec2f(q.x, 1.0 - q.y)); }
+@fragment fn fs(i: O) -> @location(0) vec4f { let d = normalize(bones_world_from_depth(i.uv, 0.5) - bones.eye.xyz); return vec4f(sky(d) + bones_sun_disc(d), 1.0); }
+"""
+const CUBE_DIR: str = """
+fn cube_dir(face: u32, uv: vec2f) -> vec3f { let p = uv * 2.0 - 1.0; switch (face) { case 0u: { return normalize(vec3f(1, -p.y, -p.x)); } case 1u: { return normalize(vec3f(-1, -p.y, p.x)); } case 2u: { return normalize(vec3f(p.x, 1, p.y)); } case 3u: { return normalize(vec3f(p.x, -1, -p.y)); } case 4u: { return normalize(vec3f(p.x, -p.y, 1)); } default: { return normalize(vec3f(-p.x, -p.y, -1)); } } }
+"""
+const SKY_CAPTURE: str = """
+@group(2) @binding(0) var face_out: texture_storage_2d_array<rgba16float, write>;
+@compute @workgroup_size(8, 8) fn capture(@builtin(global_invocation_id) id: vec3u) { let c = sky(cube_dir(id.z, (vec2f(id.xy) + 0.5) / 256.0)); textureStore(face_out, vec2i(id.xy), id.z, vec4f(clamp(c, vec3f(0), vec3f(2000)), 1)); }
+"""
+// Mips by box filter, then each reflection level by sampling the GGX lobe (Karis 2013, with mip-filtered importance
+// sampling after Krivanek and Colbert 2008), then nine spherical harmonics of irradiance (Ramamoorthi and Hanrahan 2001).
+const SKY_FILTER: str = """
+@group(0) @binding(0) var src: texture_cube<f32>;
+@group(0) @binding(1) var lin: sampler;
+@group(0) @binding(2) var dst: texture_storage_2d_array<rgba16float, write>;
+@group(0) @binding(3) var<storage, read_write> sh: array<vec4f, 9>;
+fn uv_of(id: vec3u) -> vec2f { return (vec2f(id.xy) + 0.5) / vec2f(textureDimensions(dst).xy); }
+@compute @workgroup_size(8, 8) fn shrink(@builtin(global_invocation_id) id: vec3u) { if (any(id.xy >= textureDimensions(dst).xy)) { return; } textureStore(dst, vec2i(id.xy), id.z, textureSampleLevel(src, lin, cube_dir(id.z, uv_of(id)), 0.0)); }
+@compute @workgroup_size(8, 8) fn blur(@builtin(global_invocation_id) id: vec3u) {
+  let dim = textureDimensions(dst).x; if (any(id.xy >= vec2u(dim))) { return; } let n = cube_dir(id.z, uv_of(id)); let level = round(log2(256.0 / f32(dim))); if (level == 0.0) { textureStore(dst, vec2i(id.xy), id.z, textureSampleLevel(src, lin, n, 0.0)); return; }
+  let rough = level / 5.0; let a = rough * rough; let up = select(vec3f(0, 1, 0), vec3f(1, 0, 0), abs(n.y) > 0.9); let t = normalize(cross(up, n)); let b = cross(n, t); var c = vec3f(0); var w = 0.0;
+  for (var i = 0u; i < 48u; i++) {
+    let e = vec2f((f32(i) + 0.5) / 48.0, fract(f32(i) * 0.61803399)); let z = sqrt((1.0 - e.x) / (1.0 + (a * a - 1.0) * e.x)); let s = sqrt(1.0 - z * z); let h = t * s * cos(e.y * 6.2831853) + b * s * sin(e.y * 6.2831853) + n * z; let l = 2.0 * z * h - n; let nl = dot(n, l); if (nl <= 0.0) { continue; }
+    let k = z * z * (a * a - 1.0) + 1.0; let pdf = a * a / (3.14159265 * k * k) * 0.25; let lod = 0.5 * log2(6.0 * 65536.0 / (4.0 * 3.14159265 * 48.0 * pdf)) + 1.0; c += textureSampleLevel(src, lin, l, clamp(lod, 0.0, 7.0)).rgb * nl; w += nl; }
+  textureStore(dst, vec2i(id.xy), id.z, vec4f(c / max(w, 1e-4), 1));
+}
+@compute @workgroup_size(1) fn harmonics() {
+  var c = array<vec3f, 9>(); var total = 0.0;
+  for (var f = 0u; f < 6u; f++) { for (var y = 0u; y < 16u; y++) { for (var x = 0u; x < 16u; x++) {
+    let uv = (vec2f(f32(x), f32(y)) + 0.5) / 16.0; let p = uv * 2.0 - 1.0; let d = cube_dir(f, uv); let w = pow(1.0 + dot(p, p), -1.5); let l = textureSampleLevel(src, lin, d, 4.0).rgb * w; total += w;
+    c[0] += l; c[1] += l * d.y; c[2] += l * d.z; c[3] += l * d.x; c[4] += l * d.x * d.y; c[5] += l * d.y * d.z; c[6] += l * (3.0 * d.z * d.z - 1.0); c[7] += l * d.x * d.z; c[8] += l * (d.x * d.x - d.y * d.y);
+  } } }
+  // Basis constants squared, times the cosine lobe (1, 2/3, 1/4), times 4 pi.
+  let k = array<f32, 9>(1.0, 2.0, 2.0, 2.0, 3.75, 3.75, 0.3125, 3.75, 0.9375); for (var i = 0u; i < 9u; i++) { sh[i] = vec4f(c[i] * k[i] / total, 0); }
+}
+"""
+
+/// The captured sky: `raw` holds the capture and its mips, `cube` the levels that `bones_reflection` reads.
+struct SkyMap {
+    raw: rhi.Texture
+    cube: rhi.Texture
+    sh: rhi.Buffer
+    filter: rhi.Layout
+    out: rhi.Layout
+    empty: rhi.Layout
+    empty_group: rhi.Group
+    shrink: rhi.Pipeline
+    blur: rhi.Pipeline
+    harmonics: rhi.Pipeline
+    /// Capture target, then one group per mip of `raw`, then one per level of `cube`, then the harmonics.
+    face: rhi.Group
+    down: Vec<rhi.Group>
+    level: Vec<rhi.Group>
+    total: rhi.Group
+    draw: rhi.Pipeline = rhi.Pipeline {}
+    capture: rhi.Pipeline = rhi.Pipeline {}
+    source: Sky = Sky {}
+    key: Vec<f32> = []
+    turn: u32 = 0
+}
+
+fn SkyMap.new() -> SkyMap needs { rhi.Host } {
+    let usage = rhi.TEX_BIND | rhi.TEX_STORAGE
+    let raw = rhi.texture(rhi.TextureDesc { w: ENV_SIZE, h: ENV_SIZE, layers: 6, mips: RAW_MIPS, format: HDR, usage })
+    let cube = rhi.texture(rhi.TextureDesc { w: ENV_SIZE, h: ENV_SIZE, layers: 6, mips: ENV_MIPS, format: HDR, usage })
+    let scrap = rhi.texture(rhi.TextureDesc { w: 1, h: 1, layers: 6, format: HDR, usage })
+    let sh = rhi.buffer(144, rhi.BUF_STORAGE | rhi.BUF_COPY_SRC)
+    let lin = rhi.sampler(rhi.SamplerDesc {})
+    let filter = rhi.layout([rhi.Slot.texture(0, rhi.COMPUTE, .Cube), rhi.Slot.sampler(1, rhi.COMPUTE), rhi.Slot.image_write(2, rhi.COMPUTE, .D2Array, HDR), rhi.Slot.storage(3, rhi.COMPUTE)])
+    let out = rhi.layout([rhi.Slot.image_write(0, rhi.COMPUTE, .D2Array, HDR)])
+    let empty = rhi.layout([])
+    let s = rhi.shader("${CUBE_DIR}${SKY_FILTER}")
+    let down: Vec<rhi.Group> = []
+    for i in 1..RAW_MIPS { down.push(sky_group(filter, rhi.view(raw, rhi.ViewDesc { dim: .Cube, mip: i - 1, mips: 1 }), lin, rhi.view(raw, rhi.ViewDesc { dim: .D2Array, mip: i, mips: 1 }), sh)) }
+    let all = rhi.view(raw, rhi.ViewDesc { dim: .Cube })
+    let level: Vec<rhi.Group> = []
+    for i in 0..ENV_MIPS { level.push(sky_group(filter, all, lin, rhi.view(cube, rhi.ViewDesc { dim: .D2Array, mip: i, mips: 1 }), sh)) }
+    SkyMap {
+        raw
+        cube
+        sh
+        filter
+        out
+        empty
+        empty_group: rhi.group(empty, [])
+        shrink: rhi.compute(s, "shrink", [filter])
+        blur: rhi.compute(s, "blur", [filter])
+        harmonics: rhi.compute(s, "harmonics", [filter])
+        face: rhi.group(out, [rhi.Bind.view(0, rhi.view(raw, rhi.ViewDesc { dim: .D2Array, mip: 0, mips: 1 }))])
+        down
+        level
+        total: sky_group(filter, all, lin, rhi.view(scrap, rhi.ViewDesc { dim: .D2Array }), sh)
+    }
+}
+fn sky_group(l: rhi.Layout, src: rhi.View, lin: rhi.Sampler, dst: rhi.View, sh: rhi.Buffer) -> rhi.Group needs { rhi.Host } {
+    rhi.group(l, [rhi.Bind.view(0, src), rhi.Bind.sampler(1, lin), rhi.Bind.view(2, dst), rhi.Bind.buffer(3, sh)])
+}
+fn SkyMap.set(mut m: SkyMap, frame: rhi.Layout, move s: Sky) needs { rhi.Host } {
+    if m.draw.id != 0 { rhi.destroy_pipeline(m.draw) }
+    if m.capture.id != 0 { rhi.destroy_pipeline(m.capture) }
+    let own = if s.layout.id == 0 { m.empty } else { s.layout }
+    let d = rhi.shader("${PRELUDE}${s.wgsl}${SKY_DRAW}")
+    m.draw = rhi.pipeline(rhi.PipelineDesc { vs: d, fs: d, layouts: [frame, own], depth_format: DEPTH, depth_write: false, depth_cmp: .Always, samples: SAMPLES, targets: [rhi.Target { format: HDR }] })
+    m.capture = rhi.compute(rhi.shader("${PRELUDE}${s.wgsl}${CUBE_DIR}${SKY_CAPTURE}"), "capture", [frame, own, m.out])
+    m.source = s
+    m.key.clear()
+}
+fn SkyMap.own(m: SkyMap) -> rhi.Group { if m.source.group.id == 0 { m.empty_group } else { m.source.group } }
+/// Records a capture when the sky changed, and puts the harmonics into the frame uniform.
+fn SkyMap.update(mut m: SkyMap, mut c: rhi.Cmd, frame: rhi.Group, key: [f32], uni: rhi.Buffer, sh_at: u64) {
+    let same = m.key.len() == key.len()
+    if same { for i in 0..key.len() { if m.key[i] != key[i] { same = false } } }
+    m.turn += 1
+    if same && (m.source.every == 0 || m.turn < m.source.every) { return }
+    m.turn = 0
+    m.key = [k for k in key]
+    c.compute(TIMER_SKY)
+    c.pipeline(m.capture)
+    c.group(0, frame)
+    c.group(1, m.own())
+    c.group(2, m.face)
+    c.dispatch(ENV_SIZE / 8, ENV_SIZE / 8, 6)
+    c.pipeline(m.shrink)
+    let size = ENV_SIZE
+    for g in m.down {
+        size /= 2
+        c.group(0, g)
+        c.dispatch((size + 7) / 8, (size + 7) / 8, 6)
+    }
+    c.pipeline(m.blur)
+    size = ENV_SIZE
+    for g in m.level {
+        c.group(0, g)
+        c.dispatch((size + 7) / 8, (size + 7) / 8, 6)
+        size /= 2
+    }
+    c.pipeline(m.harmonics)
+    c.group(0, m.total)
+    c.dispatch(1, 1, 1)
+    c.end()
+    c.copy_buffer(m.sh, 0, uni, sh_at, 144)
+}

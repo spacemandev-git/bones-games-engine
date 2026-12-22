@@ -1,0 +1,124 @@
+namespace gfx
+
+// Textures of a batch live in arrays, one pair (colour, data) per size: 128, 256, 512, 1024 or 2048 square. All maps
+// of a material share the size of its largest map; others are resampled on the GPU. Mips are made on the GPU too,
+// colour in linear light.
+const SIZES: [u32; 5] = [128, 256, 512, 1024, 2048]
+
+const BLIT_WGSL: str = """
+@group(0) @binding(0) var src: texture_2d<f32>;
+@group(0) @binding(1) var lin: sampler;
+struct O { @builtin(position) p: vec4f, @location(0) uv: vec2f };
+@vertex fn vs(@builtin(vertex_index) i: u32) -> O { let q = vec2f(f32((i << 1u) & 2u), f32(i & 2u)); return O(vec4f(q * 2.0 - 1.0, 0.0, 1.0), vec2f(q.x, 1.0 - q.y)); }
+@fragment fn fs(i: O) -> @location(0) vec4f { return textureSampleLevel(src, lin, i.uv, 0.0); }
+/// Keeps the opaque share of cut-outs as they shrink, so leaves do not thin out with distance.
+@fragment fn halve(i: O) -> @location(0) vec4f { let c = textureSampleLevel(src, lin, i.uv, 0.0); let h = 0.5 / vec2f(textureDimensions(src)); let a = max(max(textureSampleLevel(src, lin, i.uv + h, 0.0).a, textureSampleLevel(src, lin, i.uv - h, 0.0).a), max(textureSampleLevel(src, lin, i.uv + vec2f(h.x, -h.y), 0.0).a, textureSampleLevel(src, lin, i.uv + vec2f(-h.x, h.y), 0.0).a)); return vec4f(c.rgb, mix(c.a, a, 0.35)); }
+"""
+
+/// One texture array that grows.
+struct Pages { tex: rhi.Texture = rhi.Texture {}, used: u32 = 0, room: u32 = 0 }
+
+struct Shelf {
+    /// Colour and data arrays of each size, interleaved.
+    pages: Vec<Pages>
+    layout: rhi.Layout
+    groups: Vec<rhi.Group>
+    blit_layout: rhi.Layout
+    fill: Vec<rhi.Pipeline>
+    halve: Vec<rhi.Pipeline>
+    lin: rhi.Sampler
+    aniso: rhi.Sampler
+    blank: rhi.Texture
+}
+fn page_format(colour: bool) -> rhi.Format { if colour { rhi.Format.RGBA8_SRGB } else { rhi.Format.RGBA8 } }
+fn mips_of(size: u32) -> u32 {
+    let n: u32 = 1
+    while size >> n > 0 { n += 1 }
+    n
+}
+/// Index of the smallest size that holds `edge` texels.
+fn size_for(edge: u32) -> u64 {
+    for i in 0..5u64 { if SIZES[i] >= edge { return i } }
+    4
+}
+
+fn Shelf.new() -> Shelf needs { rhi.Host } {
+    let blit_layout = rhi.layout([rhi.Slot.texture(0, rhi.FRAGMENT, .D2), rhi.Slot.sampler(1, rhi.FRAGMENT)])
+    let s = rhi.shader(BLIT_WGSL)
+    let fill: Vec<rhi.Pipeline> = []
+    let halve: Vec<rhi.Pipeline> = []
+    for colour in [true, false] {
+        fill.push(post_pipe(s, "fs", blit_layout, page_format(colour), .None))
+        halve.push(post_pipe(s, "halve", blit_layout, page_format(colour), .None))
+    }
+    let layout = rhi.layout([rhi.Slot.texture(0, rhi.FRAGMENT, .D2Array), rhi.Slot.texture(1, rhi.FRAGMENT, .D2Array), rhi.Slot.sampler(2, rhi.FRAGMENT)])
+    let blank = rhi.texture(rhi.TextureDesc { w: 1, h: 1, format: rhi.Format.RGBA8, usage: rhi.TEX_BIND })
+    let shelf = Shelf {
+        pages: Vec.filled(10, Pages {})
+        layout
+        groups: []
+        blit_layout
+        fill
+        halve
+        lin: rhi.sampler(rhi.SamplerDesc {})
+        aniso: rhi.sampler(rhi.SamplerDesc { wrap: .Repeat, aniso: 8 })
+        blank
+    }
+    for i in 0..5u64 {
+        let g = shelf.bind(i)
+        shelf.groups.push(g)
+    }
+    shelf
+}
+fn Shelf.bind(s: Shelf, size: u64) -> rhi.Group needs { rhi.Host } {
+    let v: Vec<rhi.View> = []
+    for k in 0..2u64 {
+        let t = s.pages[size * 2 + k].tex
+        v.push(rhi.view(if t.id == 0 { s.blank } else { t }, rhi.ViewDesc { dim: .D2Array }))
+    }
+    rhi.group(s.layout, [rhi.Bind.view(0, v[0]), rhi.Bind.view(1, v[1]), rhi.Bind.sampler(2, s.aniso)])
+}
+/// Copies an image into the array for `size` and returns its layer.
+fn Shelf.add(mut s: Shelf, img: geo.Image, size: u64, colour: bool) -> u32 needs { rhi.Host } {
+    let edge = SIZES[size]
+    let mips = mips_of(edge)
+    let kind: u64 = if colour { 0 } else { 1 }
+    let at = size * 2 + kind
+    let c = rhi.Cmd.new()
+    if s.pages[at].used == s.pages[at].room {
+        let old = s.pages[at]
+        let room = if old.room == 0 { 2 } else { old.room * 2 }
+        let t = rhi.texture(rhi.TextureDesc { w: edge, h: edge, layers: room, mips, format: page_format(colour), usage: rhi.TEX_BIND | rhi.TEX_RENDER | rhi.TEX_COPY_SRC | rhi.TEX_COPY_DST })
+        if old.used > 0 { for m in 0..mips { c.copy_texture(old.tex, t, rhi.Region { mip: m, w: edge >> m, h: edge >> m, d: old.used }) } }
+        let _ = c.submit()
+        c.reset()
+        if old.tex.id != 0 { rhi.destroy_texture(old.tex) }
+        s.pages[at] = Pages { tex: t, used: old.used, room }
+        rhi.destroy_group(s.groups[size])
+        s.groups[size] = s.bind(size)
+    }
+    let layer = s.pages[at].used
+    s.pages[at].used = layer + 1
+    let own = rhi.texture(rhi.TextureDesc { w: img.w, h: img.h, format: page_format(colour), usage: rhi.TEX_BIND | rhi.TEX_COPY_DST })
+    rhi.write_texture(own, rhi.Region { w: img.w, h: img.h }, img.w * 4, img.pixels)
+    let views: Vec<rhi.View> = []
+    let groups: Vec<rhi.Group> = []
+    for m in 0..mips {
+        let from = if m == 0 { own.view() } else { views[(m - 1).to_u64()] }
+        let g = rhi.group(s.blit_layout, [rhi.Bind.view(0, from), rhi.Bind.sampler(1, s.lin)])
+        let to = rhi.view(s.pages[at].tex, rhi.ViewDesc { mip: m, mips: 1, layer, layers: 1 })
+        views.push(to)
+        groups.push(g)
+        draw_to(mut c, to, false, if m == 0 { s.fill[kind] } else { s.halve[kind] }, g, 0)
+    }
+    let _ = c.submit()
+    for g in groups { rhi.destroy_group(g) }
+    for v in views { rhi.destroy_view(v) }
+    rhi.destroy_texture(own)
+    layer
+}
+
+test "sizes round up and stop at the largest" {
+    assert size_for(1) == 0 && size_for(200) == 1 && size_for(256) == 1 && size_for(9000) == 4
+    assert mips_of(128) == 8 && mips_of(2048) == 12
+}

@@ -1,0 +1,125 @@
+namespace gfx
+
+// Clustered lights: the view is cut into 16 x 9 tiles and 24 depth slices. Each slice is one workgroup. It first
+// marks the lights that touch its depth range, then every cell keeps those that touch its box, in index order.
+// `bones_clusters` row = slice; a cell is 17 texels: the count, then 16 texels of eight 16-bit indices.
+const CLUSTER_W: u32 = 2448
+const CLUSTER_H: u32 = 24
+const CLUSTER_NEAR: f32 = 1.0
+const CLUSTER_FAR: f32 = 400.0
+
+const CLUSTER_WGSL: str = """
+@group(1) @binding(0) var cells: texture_storage_2d<rgba32uint, write>;
+var<workgroup> mask: array<atomic<u32>, 128>;
+fn slice_z(i: u32) -> f32 { return select(exp2((f32(i) - bones.slices.y) / bones.slices.x), 0.0, i == 0u); }
+@compute @workgroup_size(16, 9, 1) fn cluster(@builtin(global_invocation_id) id: vec3u, @builtin(local_invocation_index) me: u32) {
+  let n = bones.counts.x; let near = slice_z(id.z); let far = select(slice_z(id.z + 1u), 1e6, id.z == 23u);
+  for (var i = me; i < n; i += 144u) { let z = -(bones.view * vec4f(bones_lights[i].pos, 1)).z; let r = bones_lights[i].range; if (z + r > near && z - r < far) { atomicOr(&mask[i >> 5u], 1u << (i & 31u)); } }
+  workgroupBarrier();
+  let t = vec2f(1.0 / bones.proj[0][0], 1.0 / bones.proj[1][1]); let a = (vec2f(id.xy) / vec2f(16, 9) * 2.0 - 1.0) * t; let b = (vec2f(id.xy + 1u) / vec2f(16, 9) * 2.0 - 1.0) * t;
+  let lo = vec3f(min(a * near, a * far), -far); let hi = vec3f(max(b * near, b * far), -near); let mid = (lo + hi) * 0.5; let rad = length(hi - lo) * 0.5;
+  let at = vec2i(i32(id.x + id.y * 16u) * 17, i32(id.z)); var count = 0u; var pack = vec4u(0);
+  for (var w = 0u; w < (n + 31u) / 32u; w++) { var m = atomicLoad(&mask[w]); while (m != 0u && count < 128u) {
+    let i = w * 32u + firstTrailingBit(m); m &= m - 1u; let g = bones_lights[i]; let p = (bones.view * vec4f(g.pos, 1)).xyz; let d = p - clamp(p, lo, hi); if (dot(d, d) > g.range * g.range) { continue; }
+    if (g.kind > 0.5) { let q = mid - p; let axis = (bones.view * vec4f(g.dir, 0)).xyz; let along = dot(q, axis); if (g.cone * sqrt(max(dot(q, q) - along * along, 0.0)) - along * sqrt(1.0 - g.cone * g.cone) > rad) { continue; } }
+    let e = count & 7u; pack[e >> 1u] |= i << ((e & 1u) * 16u); count++; if (e == 7u) { textureStore(cells, at + vec2i(i32(count >> 3u), 0), pack); pack = vec4u(0); }
+  } }
+  if ((count & 7u) != 0u) { textureStore(cells, at + vec2i(i32(count >> 3u) + 1, 0), pack); } textureStore(cells, at, vec4u(count, 0, 0, 0));
+}
+"""
+
+/// Point lights with shadows (six views each) and spot lights with shadows, at most, at any moment.
+pub const SHADOW_POINTS: u32 = 2
+pub const SHADOW_SPOTS: u32 = 12
+/// All shadow views: 4 sun cascades, then the lamps.
+pub const SHADOW_VIEWS: u32 = 28
+const LAMP_SIZE: u32 = 512
+const LAMP_LAYERS: u32 = 24
+/// Lamp views redrawn in one frame, once every lamp has been drawn.
+const LAMP_BUDGET: u32 = 6
+
+/// A place in the lamp shadow map and the light that has it. Slots 0..SHADOW_POINTS hold points, the rest spots.
+@derive(Copy) struct Slot { used: bool = false, light: Light = Light { pos: math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }, color: math.Vec3 { x: 0.0, y: 0.0, z: 0.0 } }, drawn: u32 = 0, index: u64 = 0 }
+
+fn slot_layer(i: u64) -> u32 { if i < SHADOW_POINTS.to_u64() { i.to_u32() * 6 } else { SHADOW_POINTS * 6 + i.to_u32() - SHADOW_POINTS } }
+fn slot_views(i: u64) -> u32 { if i < SHADOW_POINTS.to_u64() { 6 } else { 1 } }
+fn luma(c: math.Vec3) -> f32 { c.x * 0.2126 + c.y * 0.7152 + c.z * 0.0722 }
+fn same_place(a: Light, b: Light) -> bool { a.pos.distance_sq(b.pos) < 0.25 && a.spot == b.spot && a.range == b.range }
+fn unmoved(a: Light, b: Light) -> bool { a.pos == b.pos && a.dir == b.dir && a.angle == b.angle }
+
+/// Gives shadow slots to the lights that matter most: bright, near the eye, not behind it. A light that has a slot
+/// is favoured, so shadows do not swap back and forth.
+fn pick_slots(mut slots: Vec<Slot>, lights: [Light], count: u64, eye: math.Vec3, fwd: math.Vec3) {
+    for i in 0..slots.len() {
+        let s = slots[i]
+        if !s.used { continue }
+        slots[i].used = false
+        for k in 0..count {
+            if lights[k].shadow && same_place(s.light, lights[k]) {
+                slots[i] = Slot { used: true, light: lights[k], drawn: if unmoved(s.light, lights[k]) { s.drawn } else { 0 }, index: k }
+                break
+            }
+        }
+    }
+    let taken: Vec<bool> = Vec.filled(count, false)
+    for s in slots { if s.used { taken[s.index] = true } }
+    let points = SHADOW_POINTS.to_u64()
+    for kind in 0..2u64 {
+        let (lo, hi) = if kind == 0 { (0u64, points) } else { (points, slots.len()) }
+        for _n in 0..hi - lo {
+            // The best light without a slot against the worst slot.
+            let best: f32 = 0.0
+            let who: u64 = 0
+            for k in 0..count {
+                if taken[k] || !lights[k].shadow || lights[k].spot != (kind == 1) { continue }
+                let v = weight(lights[k], eye, fwd)
+                if v > best {
+                    best = v
+                    who = k
+                }
+            }
+            let low = std.f32.INFINITY
+            let at = lo
+            for i in lo..hi {
+                let v = if slots[i].used { weight(slots[i].light, eye, fwd) * 1.5 } else { -1.0 }
+                if v < low {
+                    low = v
+                    at = i
+                }
+            }
+            if best <= 0.0 || best <= low { break }
+            if slots[at].used { taken[slots[at].index] = false }
+            slots[at] = Slot { used: true, light: lights[who], index: who }
+            taken[who] = true
+        }
+    }
+}
+fn weight(l: Light, eye: math.Vec3, fwd: math.Vec3) -> f32 {
+    let d = l.pos.sub(eye)
+    let gone = d.dot(fwd) < -l.range
+    if gone || d.length() > l.range + 90.0 { 0.0 } else { (luma(l.color) + 0.01) * l.range / (d.length() + l.range * 0.5) }
+}
+/// The view of one layer: a spot looks along itself, a point's six views look along -X, X, -Y, Y, -Z, Z (away from `d`).
+fn lamp_view(l: Light, view: u32) -> math.Mat4 {
+    let faces: [math.Vec3; 6] = [math.Vec3.X, math.Vec3.NEG_X, math.Vec3.Y, math.Vec3.NEG_Y, math.Vec3.Z, math.Vec3.NEG_Z]
+    let dir = if l.spot { l.dir.normalize_or_zero() } else { faces[view.to_u64()] }
+    let up = if dir.y.abs() > 0.9 { math.Vec3.Z } else { math.Vec3.Y }
+    math.Mat4.perspective_rh_zo(lamp_fov(l), 1.0, 0.05, std.f32.max(l.range, 0.1)).mul(math.Mat4.look_to_rh(l.pos, dir, up))
+}
+/// A few texels wider than needed, so soft edges stay inside the layer.
+fn lamp_fov(l: Light) -> f32 { if l.spot { std.f32.min(l.angle * 2.0 + 0.05, 2.9) } else { std.f32.HALF_PI + 0.03 } }
+
+test "bright near lights win shadow slots and keep them" {
+    let slots: Vec<Slot> = Vec.filled((SHADOW_POINTS + SHADOW_SPOTS).to_u64(), Slot {})
+    let lights: Vec<Light> = []
+    for i in 0..40u64 { lights.push(Light { pos: math.Vec3.new(i.to_f32() * 2.0, 2.0, -5.0), color: math.Vec3.ONE, spot: i % 2 == 0 }) }
+    pick_slots(mut slots, lights, 40, math.Vec3.ZERO, math.Vec3.NEG_Z)
+    assert slots[0].used && slots[1].used && slots[0].index + slots[1].index == 4
+    for s in slots { assert s.used && lights[s.index].spot == s.light.spot }
+    slots[0].drawn = 7
+    pick_slots(mut slots, lights, 40, math.Vec3.ZERO, math.Vec3.NEG_Z)
+    assert slots[0].drawn == 7
+    lights.clear()
+    pick_slots(mut slots, lights, 0, math.Vec3.ZERO, math.Vec3.NEG_Z)
+    for s in slots { assert !s.used }
+}
