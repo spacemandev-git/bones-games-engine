@@ -1,0 +1,142 @@
+namespace mixer
+
+/// One recorded note of an instrument; keys up to two semitones away borrow it.
+struct Zone { inst: u32, key: u32, data: Vec<f32> = [] }
+/// A note sounding now.
+@derive(Copy) struct Live { zone: u64, pos: i64 = 0, step: i64, gl: f32, gr: f32, wait: u64, left: u64, env: f32 = 1.0, fall: f32 }
+const FP: f32 = 2.3283064e-10
+
+/// Plays a `Song`, following `intensity`: layers join and leave at bar lines, sections change every eight bars, or
+/// after four when the intensity has moved a long way.
+pub struct Player {
+    pub song: Song
+    /// 0 a lone pad .. 1 everything, on the climactic section.
+    pub intensity: f32 = 0.5
+    zones: Vec<Zone> = []
+    /// Zones still to be rendered.
+    left: u64 = 0
+    live: Vec<Live> = []
+    section: u64 = 0
+    turn: u64 = 0
+    at: u64 = 0
+    cursor: u64 = 0
+    bar: i64 = -1
+    on: [bool; 7] = [false; 7]
+}
+fn zone_key(key: u32) -> u32 { key / 3 * 3 + 1 }
+/// The instruments still have to be rendered: call `prepare` until it returns 0, or let `Mixer.play_music` do it all.
+pub fn Player.new(move song: Song) -> Player {
+    let zones: Vec<Zone> = []
+    for i in 0..song.instruments.len() {
+        let used: Vec<bool> = Vec.filled(130, false)
+        for s in song.sections { for n in s.notes { if n.inst.to_u64() == i { used[(if song.instruments[i].drum { n.key } else { zone_key(n.key) }).to_u64()] = true } } }
+        for k in 0..130u32 { if used[k.to_u64()] { zones.push(Zone { inst: i.to_u32(), key: k }) } }
+    }
+    let left = zones.len()
+    Player { song: move song, zones, left }
+}
+/// Renders one more instrument note and returns how many are left, so a loading screen can keep moving.
+pub fn Player.prepare(mut p: Player) -> u64 {
+    if p.left == 0 { return 0 }
+    p.left -= 1
+    let i = p.left
+    let (inst, key) = (p.zones[i].inst, p.zones[i].key)
+    let q = p.song.instruments[inst.to_u64()].drum
+    // Long enough for the longest note, and its release.
+    let hold: f32 = 0.0
+    for s in p.song.sections { for n in s.notes { if n.inst == inst { hold = std.f32.max(hold, n.len) } } }
+    let secs = hold * 60.0 / p.song.tempo + p.song.instruments[inst.to_u64()].release * 1.5 + 0.1
+    let hz = if q { 440.0 * std.f32.exp2((key.to_f32() - 60.0) / 12.0) } else { 440.0 * std.f32.exp2((key.to_f32() - 69.0) / 12.0) }
+    let c = p.song.instruments[inst.to_u64()].recipe.note(hz, secs)
+    p.zones[i].data = padded(c.l, 0, 0)
+    p.left
+}
+/// Which sections suit an intensity, in the order they are cycled through.
+fn plan(intensity: f32, turn: u64) -> u64 {
+    if intensity < 0.35 { [0u64, 1, 2][turn % 3] } else if intensity < 0.7 { [0u64, 2, 1, 3][turn % 4] } else { [4u64, 3, 4, 1][turn % 4] }
+}
+fn Player.enter_section(mut p: Player) {
+    p.section = plan(p.intensity, p.turn)
+    p.turn += 1
+    p.at = 0
+    p.cursor = 0
+    p.bar = -1
+}
+/// The section playing, and the bar within it from 0.
+pub fn Player.place(p: Player) -> (str, u32) { (p.song.sections[p.section].name.clone(), std.num.max(p.bar, 0i64).to_u32()) }
+/// Whether a layer sounds in this bar.
+pub fn Player.sounding(p: Player, part: Part) -> bool { p.on[part_index(part)] }
+fn part_index(p: Part) -> u64 { match p { .Pad => 0, .Arp => 1, .Bass => 2, .Lead => 3, .Perc => 4, .Drums => 5, .Counter => 6 } }
+/// Adds the next block of music to `l` and `r`.
+fn Player.run(mut p: Player, mut l: [f32], mut r: [f32]) {
+    if p.left > 0 { return }
+    let n = l.len()
+    let beat = 60.0 / p.song.tempo.to_f64() * 48000.0
+    if p.turn == 0 { p.enter_section() }
+    let bars = p.song.sections[p.section].bars.to_f64()
+    let total = (bars * 4.0 * beat).to_u64()
+    let half = total / 2
+    let calm = p.section < 2
+    let far = (p.intensity >= 0.75 && p.section != 4 && p.section != 3) || (p.intensity < 0.3 && !calm)
+    if p.at >= total || (far && p.at >= half && p.at < half + n) { p.enter_section() }
+    let count = p.song.sections[p.section].notes.len()
+    while p.cursor < count {
+        let q = p.song.sections[p.section].notes[p.cursor]
+        let when = (q.at.to_f64() * beat).to_u64()
+        if when >= p.at + n { break }
+        p.cursor += 1
+        let bar = ((q.at + 0.06) / 4.0).to_i64()
+        if bar != p.bar {
+            p.bar = bar
+            for k in 0..PARTS { p.on[k] = p.intensity >= p.song.enter[k] }
+        }
+        if !p.on[part_index(q.part)] { continue }
+        let i = q.inst.to_u64()
+        let drum = p.song.instruments[i].drum
+        let want = if drum { q.key } else { zone_key(q.key) }
+        for z in 0..p.zones.len() { if p.zones[z].inst == q.inst && p.zones[z].key == want {
+            let step = (std.f64.exp2((q.key.to_f64() - want.to_f64()) / 12.0) * 4294967296.0).to_i64()
+            let a = ((p.song.instruments[i].pan + (q.key.to_f32() - 64.0) * (if drum || q.part == .Bass { 0.0 } else { 0.012 })).clamp(-0.8, 0.8) + 1.0) * 0.7853982
+            let g = q.vel * q.vel * p.song.instruments[i].gain * 0.8
+            let off = if drum { std.i64.MAX.to_u64() } else { (q.len.to_f64() * beat).to_u64() }
+            p.live.push(Live { zone: z, step, gl: g * a.cos(), gr: g * a.sin(), wait: when - std.num.min(when, p.at), left: off, fall: decay60(p.song.instruments[i].release * 1.6) })
+            break
+        } }
+    }
+    p.at += n
+    let i: u64 = 0
+    while i < p.live.len() {
+        let v = p.live[i]
+        if mix_note(p.zones[v.zone].data, mut v, mut l, mut r) {
+            p.live[i] = v
+            i += 1
+        } else { let _ = try p.live.swap_remove(i) }
+    }
+}
+/// Adds one note; false once it is over.
+fn mix_note(d: [f32], mut v: Live, mut l: [f32], mut r: [f32]) -> bool {
+    let n = l.len()
+    let i = v.wait
+    v.wait = 0
+    let room = d.len() - 4
+    while i < n {
+        let k = (v.pos >> 32).to_u64()
+        if k >= room || v.env < 0.0008 { return false }
+        let t = (v.pos & 0xffffffff).to_f32() * FP
+        let y = cubic(d[k], d[k + 1], d[k + 2], d[k + 3], t) * v.env
+        l[i] += y * v.gl
+        r[i] += y * v.gr
+        v.pos += v.step
+        if v.left > 0 { v.left -= 1 } else { v.env *= v.fall }
+        i += 1
+    }
+    true
+}
+/// Samples with the neighbours interpolation needs: one before, three after. A loop's neighbours wrap around.
+fn padded(x: [f32], loop_start: u64, loop_end: u64) -> Vec<f32> {
+    let n = x.len()
+    let out: Vec<f32> = Vec.filled(n + 4, 0.0f32)
+    for i in 0..n { out[i + 1] = x[i] }
+    if loop_end > loop_start && loop_end <= n { for k in 0..std.num.min(3u64, loop_end - loop_start) { out[loop_end + 1 + k] = x[loop_start + k] } }
+    out
+}

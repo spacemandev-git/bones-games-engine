@@ -1,0 +1,109 @@
+namespace mixer
+
+/// A compressed track read a few thousand samples at a time.
+struct Stream {
+    sound: u64 = 0
+    used: bool = true
+    wav: bool = false
+    /// Next byte to decode, where the samples begin and end, and bytes per WAV frame.
+    at: u64 = 0
+    first: u64 = 0
+    last: u64 = 0
+    ch: u64 = 1
+    bits: u64 = 16
+    float: bool = false
+    rate: u32 = 48000
+    l: Vec<f32> = []
+    r: Vec<f32> = []
+    have: u64 = 0
+    next: u64 = 0
+    /// The last four samples of each side, and how far between the middle two we are.
+    hl: [f32; 4] = [0.0; 4]
+    hr: [f32; 4] = [0.0; 4]
+    frac: f32 = 3.0
+    tail: u64 = 0
+}
+fn Stream.open(name: str, b: [u8]) -> Result<Stream, str> {
+    let s = Stream { l: Vec.filled(QOA_FRAME, 0.0f32), r: Vec.filled(QOA_FRAME, 0.0f32) }
+    if tag(b, 0, "qoaf") && b.len() > 16 {
+        s.first = 8
+        s.at = 8
+        s.last = b.len()
+        s.rate = be32(b, 8) & 0xffffff
+        if s.rate < 1000 || qoa_frame(b, 8, mut s.l, mut s.r).0 == 0 { return .Err("$name is a damaged QOA file") }
+        return .Ok(move s)
+    }
+    if !tag(b, 0, "RIFF") || b.len() < 44 { return .Err("$name cannot be streamed; use QOA or 16-bit, 24-bit or float WAV") }
+    s.wav = true
+    let at: u64 = 12
+    while at + 8 <= b.len() {
+        let n = std.num.min(le32(b, at + 4).to_u64(), b.len() - at - 8)
+        if tag(b, at, "fmt ") && n >= 16 {
+            let f = le16(b, at + 8)
+            s.float = f == 3
+            s.ch = le16(b, at + 10).to_u64()
+            s.rate = le32(b, at + 12)
+            s.bits = le16(b, at + 22).to_u64()
+            if (f != 1 && f != 3) || s.ch == 0 || s.ch > 2 || s.bits < 16 || s.bits > 32 || s.rate < 1000 { return .Err("$name: only mono or stereo 16-bit, 24-bit and float WAV can be streamed; use QOA") }
+        } else if tag(b, at, "data") {
+            s.first = at + 8
+            s.at = s.first
+            s.last = at + 8 + n
+        }
+        at += 8 + n + (n & 1)
+    }
+    if s.first == 0 || s.last <= s.first { return .Err("$name has no samples") }
+    .Ok(move s)
+}
+/// Decodes the next stretch; false at the end.
+fn Stream.refill(mut s: Stream, b: [u8]) -> bool {
+    s.next = 0
+    s.have = 0
+    if s.at >= s.last { return false }
+    if !s.wav {
+        let (n, used) = qoa_frame(b, s.at, mut s.l, mut s.r)
+        s.have = n
+        s.at += used
+        return n > 0
+    }
+    let w = s.bits / 8
+    let n = std.num.min((s.last - s.at) / (w * s.ch), 2048u64)
+    for i in 0..n {
+        s.l[i] = sample(b, s.at + i * w * s.ch, if s.float { 3 } else { 1 }, w)
+        s.r[i] = if s.ch == 2 { sample(b, s.at + i * w * 2 + w, if s.float { 3 } else { 1 }, w) } else { s.l[i] }
+    }
+    s.have = n
+    s.at = if n == 0 { s.last } else { s.at + n * w * s.ch }
+    n > 0
+}
+/// Fills a block at a gliding rate; false once the track is over.
+fn Stream.read(mut s: Stream, b: [u8], rate0: f32, rate1: f32, looped: bool, lead: u64, mut l: [f32], mut r: [f32]) -> bool {
+    let k = s.rate.to_f32() / SR
+    let step = rate0 * k
+    let ds = (rate1 - rate0) * k / BLOCK.to_f32()
+    for i in 0..lead {
+        l[i] = 0.0
+        r[i] = 0.0
+    }
+    for i in lead..l.len() {
+        while s.frac >= 1.0 {
+            s.frac -= 1.0
+            if s.next >= s.have && s.tail == 0 && !s.refill(b) {
+                if looped {
+                    s.at = s.first
+                    let _ = s.refill(b)
+                } else { s.tail = 1 }
+            }
+            let done = s.tail > 0 || s.next >= s.have
+            let (a, c) = if done { (0.0f32, 0.0f32) } else { (s.l[s.next], s.r[s.next]) }
+            if done { s.tail += 1 } else { s.next += 1 }
+            s.hl = [s.hl[1], s.hl[2], s.hl[3], a]
+            s.hr = [s.hr[1], s.hr[2], s.hr[3], c]
+        }
+        l[i] = cubic(s.hl[0], s.hl[1], s.hl[2], s.hl[3], s.frac)
+        r[i] = cubic(s.hr[0], s.hr[1], s.hr[2], s.hr[3], s.frac)
+        s.frac += step
+        step += ds
+    }
+    s.tail < 8
+}
