@@ -18,7 +18,8 @@ struct Shader {
     clear: rhi.Pipeline = rhi.Pipeline {}
     cast: rhi.Pipeline = rhi.Pipeline {}
 }
-fn Shader.load(name: str, mut book: Book, source: str) -> Shader needs { rhi.Host } {
+/// `ours` is for the engine's own code: a mistake there is an engine bug and must reach `rhi.take_error`, not hide.
+fn Shader.load(name: str, mut book: Book, source: str, ours: bool) -> Shader needs { rhi.Host } {
     let kind = book.kind
     let c = book.check(source)
     let none = Wrapped { text: "", first: 0 }
@@ -28,8 +29,8 @@ fn Shader.load(name: str, mut book: Book, source: str) -> Shader needs { rhi.Hos
     }
     let d = c.wrap(.Draw)
     let k = if kind == Kind.Surface { c.wrap(.Cast) } else { none }
-    let dm = rhi.try_shader(d.text)
-    let km = if kind == Kind.Surface { rhi.try_shader(k.text) } else { rhi.Shader {} }
+    let dm = if ours { rhi.shader(d.text) } else { rhi.try_shader(d.text) }
+    let km = if kind == Kind.Surface { if ours { rhi.shader(k.text) } else { rhi.try_shader(k.text) } } else { rhi.Shader {} }
     Shader { name: name.clone(), source: source.clone(), checked: c, draw_text: d, cast_text: k, draw_mod: dm, cast_mod: km }
 }
 /// True once the compiler has answered.
@@ -65,6 +66,8 @@ fn assign(params: [Param], mut block: [f32], name: str, value: [f32]) -> str {
     if all.len() == 0 { "this shader has no parameters" } else { "no parameter `${name}`.${suggest(name, all)}" }
 }
 
+/// New code for shader `id`, waiting for the compiler.
+struct Edit { id: u64, shader: Shader }
 struct Skin { shader: u64, traits: Traits, layers: Layers, box: bool, tiles: f32, holes: bool, user: Vec<f32>, buf: rhi.Buffer, group: rhi.Group, dirty: bool, baked: Baked }
 @derive(Copy) struct Shape { vb: rhi.Buffer, ib: rhi.Buffer, count: u32 }
 struct Item { mesh: u32, skin: u32, m: math.Mat4, tint: math.Vec4, uv: math.Vec4, seed: f32 }
@@ -74,6 +77,7 @@ struct Item { mesh: u32, skin: u32, m: math.Mat4, tint: math.Vec4, uv: math.Vec4
 pub struct Painter {
     shaders: Vec<Shader> = []
     skins: Vec<Skin> = []
+    edits: Vec<Edit> = []
     shapes: Vec<Shape> = []
     items: Vec<Item> = []
     runs: Vec<Run> = []
@@ -109,9 +113,10 @@ pub fn Painter.new(f: gfx.Frame) -> Painter needs { rhi.Host } {
         plain: Baked { albedo: flat_texture([204, 204, 204, 255]), normal: flat_texture([128, 128, 255, 255]), orm: flat_texture([255, 128, 0, 255]), relief: flat_texture([128, 0, 128, 255]), n: 1, traits: Traits {}, bytes: 16 }
         book: Book.new(.Surface)
     }
-    let _ = p.shader("safe", SAFE)
-    let _ = p.shader("standard", STANDARD)
-    let _ = p.shader("standard with holes", "${STANDARD}${HOLES}")
+    for s in [("safe", SAFE.clone()), ("standard", STANDARD.clone()), ("standard with holes", "${STANDARD}${HOLES}")] {
+        let k = Shader.load(s.0, mut p.book, s.1, true)
+        p.shaders.push(move k)
+    }
     p
 }
 /// Makes the pipelines of an accepted shader that are missing. Compiling takes tens of milliseconds, so the late one waits
@@ -133,7 +138,7 @@ fn Painter.build(mut p: Painter, i: u64, late: bool) needs { rhi.Host } {
 /// Compiles a surface shader and returns its id. Mistakes never stop the game: the shader draws a loud checker until it
 /// is right, and `problem(id)` says what to change. `name` is for messages.
 pub fn Painter.shader(mut p: Painter, name: str, source: str) -> u32 needs { rhi.Host } {
-    let s = Shader.load(name, mut p.book, source)
+    let s = Shader.load(name, mut p.book, source, surface_source(name) == source)
     p.shaders.push(move s)
     (p.shaders.len() - 1).to_u32()
 }
@@ -152,23 +157,37 @@ fn read_file(path: str) -> Option<str> needs { rhi.Plat } {
     if n < 0 { return .None }
     .Some(std.text.from_utf8(v) ?? "")
 }
-/// Replaces a shader's code. If the new code is refused the last good version stays on screen.
+/// Replaces a shader's code. The last good version stays on screen until the new one is accepted, or for good when it is
+/// refused; `problem(id)` then says why.
 pub fn Painter.edit(mut p: Painter, id: u32, source: str) needs { rhi.Host } {
     let i = id.to_u64()
-    let s = Shader.load(p.shaders[i].name, mut p.book, source)
-    // Compilers answer at once natively. Browsers take a frame or two: wait on the old one.
-    let done = s.settle()
-    if done && s.state == State.Broken {
-        p.shaders[i].problem = s.problem.clone()
-        p.shaders[i].source = source.clone()
-        s.free()
-        return
-    }
+    let s = Shader.load(p.shaders[i].name, mut p.book, source, false)
     s.path = p.shaders[i].path.clone()
-    let old = std.mem.replace(mut p.shaders[i], move s)
-    old.free()
-    for k in 0..p.skins.len() {
-        if p.skins[k].shader == i {
+    p.shaders[i].source = source.clone()
+    p.edits.push(Edit { id: i, shader: s })
+    p.settle_edits()
+}
+/// Takes over the edits the compiler has answered: at once natively, a frame or two later in browsers.
+fn Painter.settle_edits(mut p: Painter) needs { rhi.Host } {
+    let wait: Vec<Edit> = []
+    let all = std.mem.take(mut p.edits)
+    all.reverse()
+    while all.len() > 0 {
+        let e = all.pop() catch { std.NotFound { .. } => { return } }
+        let i = e.id
+        if !e.shader.settle() {
+            wait.push(move e)
+            continue
+        }
+        if e.shader.state == State.Broken {
+            p.shaders[i].problem = e.shader.problem.clone()
+            e.shader.free()
+            continue
+        }
+        let old = std.mem.replace(mut p.shaders[i], move e.shader)
+        old.free()
+        for k in 0..p.skins.len() {
+            if p.skins[k].shader != i { continue }
             let user = starting(p.shaders[i].checked)
             // Values the player or a script has set survive an edit when the parameter still exists.
             for a in old.checked.params { let _ = assign(p.shaders[i].checked.params, mut user, a.name, p.skins[k].user[a.at..a.at + slots_of(a.ty)]) }
@@ -176,6 +195,7 @@ pub fn Painter.edit(mut p: Painter, id: u32, source: str) needs { rhi.Host } {
             p.skins[k].dirty = true
         }
     }
+    p.edits = wait
 }
 /// Rereads shader files that changed. Call it every frame; it looks twice a second. Returns the ids it reloaded.
 pub fn Painter.reload(mut p: Painter) -> Vec<u32> needs { rhi.Host, rhi.Plat } {
@@ -257,6 +277,7 @@ fn Painter.late(p: Painter, skin: u32) -> bool { p.skins[skin.to_u64()].traits.t
 /// Sends this frame's items and changed materials, and moves waiting shaders along. Before `Frame.begin`.
 pub fn Painter.upload(mut p: Painter) needs { rhi.Host } {
     p.frame += 1
+    p.settle_edits()
     for s in mut p.shaders { let _ = s.settle() }
     for t in p.items {
         let s = p.skins[t.skin.to_u64()].shader
