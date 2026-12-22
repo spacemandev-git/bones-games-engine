@@ -25,9 +25,9 @@ static void start(void) {
   lfd = s; }
 // Compares every byte, so timing says nothing about the token.
 static int same(const char *a, size_t n) { size_t k = strlen(tok); unsigned d = (unsigned)(n ^ k); for (size_t i = 0; i < k; i++) d |= (unsigned char)tok[i] ^ (unsigned char)(i < n ? a[i] : 0); return d == 0; }
-// Copies the next line out. -1: no link, 0: nothing within wait_ms, else its length.
+// Copies the next line out. -1: no link, 0: nothing within wait_ms, else its length. With no room (n = 0) it only tells whether there is a link.
 int32_t bones_plat_link_recv(uint32_t wait_ms, uint8_t *o, size_t n) {
-  if (lfd == -2) start(); if (lfd < 0) return -1;
+  if (lfd == -2) start(); if (lfd < 0) return -1; if (!n) return 0;
   for (;;) {
     char *e = inn ? memchr(in, '\n', inn) : NULL;
     if (e) { size_t k = (size_t)(e - in), all = k + 1; if (!authed) { if (!same(in, k)) { hang_up(); continue; } authed = 1; k = 0; } if (k > n) k = n; memcpy(o, in, k); inn -= all; memmove(in, in + all, inn); if (k) return (int32_t)k; continue; }
