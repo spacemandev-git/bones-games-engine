@@ -22,7 +22,7 @@ pub struct Chunk {
     reach: f32
 }
 /// What a bond can still take, in pascals.
-@derive(Copy) priv struct Joint { a: u32, b: u32, area: f32, at: math.Vec3, n: math.Vec3, strength: f32 }
+@derive(Copy) priv struct Joint { a: u32, b: u32, area: f32, at: math.Vec3, n: math.Vec3, strength: f32, brittle: f32 }
 
 /// A rigid group of chunks. `pos` is its centre of mass, `rot` turns the structure's space into the world.
 @derive(Copy) pub struct Mover {
@@ -54,6 +54,8 @@ pub struct Chunk {
 @derive(Copy) priv struct Contact {
     a: u32, b: u32, key: u64, at: math.Vec3, n: math.Vec3, gap: f32, rub: f32
     jn: f32 = 0.0, j1: f32 = 0.0, j2: f32 = 0.0
+    // Whole impulse of the tick, and how fast the two met.
+    sum: f32 = 0.0, top: f32 = 0.0
 }
 /// A hull placed in the world for this tick.
 @derive(Copy) priv struct Placed { at: math.Vec3, lo: math.Vec3, hi: math.Vec3, first_point: u32, points: u32, first_side: u32, sides: u32, hull: u32, ball: f32, body: u32, swift: f32 }
@@ -71,6 +73,8 @@ pub struct Rubble {
     pub ground: Vec<geo.Heights> = []
     pub gravity: math.Vec3 = math.Vec3 { x: 0.0, y: -9.81, z: 0.0 }
     pub friction: f32 = 0.65
+    /// Share of the speed that comes back from a hit.
+    pub bounce: f32 = 0.2
     /// Loose groups kept at most; the smallest sleeping ones fade first.
     pub budget: u32 = 400
     /// Speeds below this many metres per second never break anything.
@@ -143,6 +147,8 @@ fn hull_of(m: geo.Mesh) -> Hull {
         keep[best] = true
     } } } }
     h.points = [all[i] for i in 0..all.len() if keep[i]]
+    let reach: f32 = 0.0
+    for p in h.points { reach = reach.max(p.length()) }
     // Corners that lie on two common sides span an edge.
     for i in 0..h.points.len() { for j in i + 1..h.points.len() {
         let common: u32 = 0
@@ -152,6 +158,10 @@ fn hull_of(m: geo.Mesh) -> Hull {
             h.edges.push(j.to_u32())
         }
     } }
+    // Two millimetres of play, so that neighbours do not start out wedged together.
+    let k = 1.0 - (0.002 / reach.max(0.004))
+    for i in 0..h.points.len() { h.points[i] = h.points[i].scale(k) }
+    for i in 0..h.far.len() { h.far[i] *= k }
     h
 }
 
@@ -176,7 +186,7 @@ pub fn Rubble.add(mut r: Rubble, b: Broken, pos: math.Vec3, rot: math.Quat, held
     let ties: Vec<Vec<u32>> = [[] for _p in b.pieces]
     for k in b.bonds {
         for c in [k.a, k.b] { ties[c.to_u64()].push(r.joints.len().to_u32()) }
-        r.joints.push(Joint { a: first + k.a, b: first + k.b, area: k.area, at: k.at, n: k.n, strength: b.recipe.strength })
+        r.joints.push(Joint { a: first + k.a, b: first + k.b, area: k.area, at: k.at, n: k.n, strength: b.recipe.strength, brittle: b.recipe.brittle })
     }
     for t in ties {
         for k in t { r.tie.push(k) }
@@ -308,7 +318,7 @@ pub fn Rubble.blast(mut r: Rubble, at: math.Vec3, radius: f32, power: f32) {
         let d = r.pose_of(i.to_u32()).0.distance(at)
         if d < radius {
             let side = r.chunks[i].reach
-            r.damage(i.to_u32(), power * (1.0 - d / radius) * side * side)
+            r.damage(i.to_u32(), r.pose_of(i.to_u32()).0.sub(at).normalize_or_zero(), power * (1.0 - d / radius) * side * side)
             hit.push(i.to_u32())
         }
     }
@@ -335,42 +345,55 @@ pub fn Rubble.kick(mut r: Rubble, mover: u32, at: math.Vec3, impulse: math.Vec3)
 
 /// How long a blow lasts, in seconds: turns strength into the impulse a bond survives.
 const BLOW: f32 = 0.0015
+/// The impulse a chunk's bonds survive together.
+fn Rubble.hold_of(r: Rubble, chunk: u32) -> f32 {
+    let hold: f32 = 0.0
+    for e in r.tie_from[chunk.to_u64()]..r.tie_from[chunk.to_u64() + 1] {
+        let j = r.joints[r.tie[e.to_u64()].to_u64()]
+        hold += j.area * j.strength * BLOW
+    }
+    hold
+}
+fn Rubble.weaken(mut r: Rubble, chunk: u32, by: f32) {
+    for e in r.tie_from[chunk.to_u64()]..r.tie_from[chunk.to_u64() + 1] { r.joints[r.tie[e.to_u64()].to_u64()].strength *= by }
+    r.movers[r.chunks[chunk.to_u64()].body.to_u64()].dirty = true
+}
 /// An impulse arrives at a chunk: bonds that cannot carry it part, and the rest of it goes on to the neighbours.
-fn Rubble.damage(mut r: Rubble, chunk: u32, impulse: f32) {
+/// Most of it goes straight on along `dir`.
+fn Rubble.damage(mut r: Rubble, chunk: u32, dir: math.Vec3, impulse: f32) {
     let front: Vec<(u32, f32)> = [(chunk, impulse)]
     let at: u64 = 0
     let seen: Vec<u32> = [chunk]
     while at < front.len() && at < 256 {
         let (c, j) = front[at]
         at += 1
-        let hold: f32 = 0.0
-        let mine: Vec<u64> = []
-        for e in r.tie_from[c.to_u64()]..r.tie_from[c.to_u64() + 1] {
-            let k = r.tie[e.to_u64()].to_u64()
-            if r.joints[k].strength <= 0.0 { continue }
-            hold += r.joints[k].area * r.joints[k].strength * BLOW
-            mine.push(k)
-        }
-        if mine.len() == 0 { continue }
-        r.movers[r.chunks[c.to_u64()].body.to_u64()].dirty = true
+        let hold = r.hold_of(c)
+        if hold == 0.0 { continue }
         if j < hold {
             // It holds, but not as well as before.
-            if j > hold * 0.3 { for k in mine { r.joints[k].strength *= 1.0 - 0.5 * j / hold } }
+            if j > hold * 0.3 { r.weaken(c, 1.0 - 0.5 * j / hold) }
             continue
         }
+        r.movers[r.chunks[c.to_u64()].body.to_u64()].dirty = true
+        let mine = [r.tie[e.to_u64()].to_u64() for e in r.tie_from[c.to_u64()]..r.tie_from[c.to_u64() + 1] if r.joints[r.tie[e.to_u64()].to_u64()].strength > 0.0]
         let part: f32 = 0.0
+        let from = r.pose_of(c).0
+        let weights: f32 = 0.0
+        for k in mine { weights += onward(dir, r.pose_of(r.joints[k].far_end(c)).0.sub(from)) }
         for k in mine {
             part += r.joints[k].area
             r.joints[k].strength = 0.0
-            let o = if r.joints[k].a == c { r.joints[k].b } else { r.joints[k].a }
+            let o = r.joints[k].far_end(c)
             if !seen.contains(o) {
                 seen.push(o)
-                front.push((o, (j - hold) * 0.55 / mine.len().to_f32()))
+                front.push((o, (j - hold) * r.joints[k].brittle * onward(dir, r.pose_of(o).0.sub(from)) / weights))
             }
         }
         r.events.push(Event { kind: .Snap, at: r.pose_of(c).0, amount: part, look: r.chunks[c.to_u64()].look })
     }
 }
+fn onward(dir: math.Vec3, d: math.Vec3) -> f32 { 0.4 + 1.6 * dir.dot(d.normalize_or_zero()).max(0.0) }
+fn Joint.far_end(j: Joint, from: u32) -> u32 { if j.a == from { j.b } else { j.a } }
 fn Rubble.split_all(mut r: Rubble) {
     for m in 0..r.movers.len() { if r.movers[m].dirty && r.movers[m].alive {
         r.regroup(m.to_u32())
@@ -395,7 +418,7 @@ fn Rubble.support(mut r: Rubble, m: u32) {
         at += 1
         for e in r.tie_from[c]..r.tie_from[c + 1] {
             let j = r.joints[r.tie[e.to_u64()].to_u64()]
-            let o = if j.a.to_u64() == c { j.b } else { j.a }
+            let o = j.far_end(c.to_u32())
             if j.strength > 0.0 && depth[o.to_u64()] == NONE {
                 depth[o.to_u64()] = depth[c] + 1
                 queue.push(o)
@@ -421,7 +444,7 @@ fn Rubble.support(mut r: Rubble, m: u32) {
             for e in r.tie_from[c]..r.tie_from[c + 1] {
                 let j = r.joints[r.tie[e.to_u64()].to_u64()]
                 if j.strength <= 0.0 { continue }
-                let o = if j.a.to_u64() == c { j.b } else { j.a }
+                let o = j.far_end(c.to_u32())
                 if depth[o.to_u64()] < d { continue }
                 let (x, y) = (root(group, c.to_u32()), root(group, o))
                 if x == y { continue }
@@ -439,7 +462,7 @@ fn Rubble.support(mut r: Rubble, m: u32) {
             for e in r.tie_from[c]..r.tie_from[c + 1] {
                 let k = r.tie[e.to_u64()]
                 let j = r.joints[k.to_u64()]
-                let o = if j.a.to_u64() == c { j.b } else { j.a }
+                let o = j.far_end(c.to_u32())
                 if j.strength <= 0.0 || depth[o.to_u64()] >= d { continue }
                 if slot[g.to_u64()] == NONE {
                     slot[g.to_u64()] = section.len().to_u32()

@@ -31,25 +31,19 @@ pub fn Rubble.tick(mut r: Rubble, hits: [Collider]) needs { std.tasks.Tasks } {
     r.find_pairs()
     r.touch_ground(real)
     r.warm_up()
-    // Blows come first: what they break is already loose when the solver sees it.
-    let broken = false
-    for i in 0..r.contacts.len() {
-        let c = r.contacts[i]
-        if c.jn > 0.0 { continue }
-        let (ma, mb) = (r.mover_of(c.a, guests), r.mover_of(c.b, guests))
-        let speed = ma.speed_at(c.at).sub(mb.speed_at(c.at)).dot(c.n)
-        if speed < r.gentle || speed * DT < c.gap { continue }
-        let give = r.softness(c.a, ma, c.at, c.n) + r.softness(c.b, mb, c.at, c.n)
-        if give <= 0.0 { continue }
-        let j = speed / give
-        r.events.push(Event { kind: .Hit, at: c.at, amount: j, look: if c.a < real { r.chunks[c.a.to_u64()].look } else { 0 } })
-        for k in [c.a, c.b] { if k < real && r.tie_from[k.to_u64() + 1] > r.tie_from[k.to_u64()] {
-            r.damage(k, j)
-            broken = true
-        } }
+    // What a blow breaks must not have stopped it: solve, look for chunks that took more than their bonds carry,
+    // part those, and solve again from the same start.
+    let round: u32 = 0
+    while round < 5 {
+        round += 1
+        let (before, them) = (r.movers.clone(), guests.clone())
+        r.solve(mut guests, movers.to_u32())
+        if round == 5 || !r.overload(before) { break }
+        guests = move them
+        r.split_all()
     }
-    if broken { r.split_all() }
-    r.solve(mut guests, movers.to_u32())
+    for c in r.contacts { if c.top > r.gentle { r.events.push(Event { kind: .Hit, at: c.at, amount: c.sum, look: r.chunks[c.a.to_u64()].look }) } }
+    r.remember()
     for i in 0..guests.len() { if guests[i].inv_mass > 0.0 {
         let d = guests[i].vel.sub(hits[i].vel).scale(hits[i].mass)
         if d.length_sq() > 0.0 { r.pushes.push(Push { id: hits[i].id, impulse: d, at: guests[i].pos }) }
@@ -62,16 +56,31 @@ pub fn Rubble.tick(mut r: Rubble, hits: [Collider]) needs { std.tasks.Tasks } {
     r.hulls.truncate(real.to_u64())
     r.ticks += 1
 }
-/// 1 / the mass that a blow at `p` along `n` has to stop. Held things only give at the chunk that is hit.
-fn Rubble.softness(r: Rubble, chunk: u32, b: Mover, p: math.Vec3, n: math.Vec3) -> f32 {
-    if b.inv_mass == 0.0 { return 0.0 }
-    let c = p.sub(b.pos).cross(n)
-    b.inv_mass + c.dot(b.inv_world.mul_vec3(c))
-}
-fn Rubble.mover_of(r: Rubble, chunk: u32, guests: [Mover]) -> Mover {
-    if chunk >= GROUND { return Mover { pos: math.Vec3.ZERO } }
-    let b = r.placed[chunk.to_u64()].body.to_u64()
-    if chunk.to_u64() < r.chunks.len() { r.movers[r.chunks[chunk.to_u64()].body.to_u64()] } else { guests[b - r.movers.len()] }
+/// Finds held or bonded chunks that were hit harder than they can take. If any part, takes the movers back to
+/// `before` and returns true.
+fn Rubble.overload(mut r: Rubble, move before: Vec<Mover>) -> bool {
+    let real = r.chunks.len()
+    let load: Vec<math.Vec3> = Vec.filled(real, math.Vec3.ZERO)
+    let (sharp, struck): (Vec<bool>, Vec<u32>) = (Vec.filled(real, false), [])
+    for c in r.contacts { if c.sum > 0.0 {
+        for (k, dir) in [(c.a, c.n.neg()), (c.b, c.n)] { if k.to_u64() < real && r.tie_from[k.to_u64() + 1] > r.tie_from[k.to_u64()] {
+            if load[k.to_u64()].length_sq() == 0.0 { struck.push(k) }
+            load[k.to_u64()] = load[k.to_u64()].add(dir.scale(c.sum))
+            if c.top > r.gentle { sharp[k.to_u64()] = true }
+        } }
+    } }
+    let blows: Vec<(u32, math.Vec3, f32)> = []
+    for k in struck {
+        let j = load[k.to_u64()].length()
+        // A steady push has the whole tick to act, a blow only an instant.
+        let hold = r.hold_of(k) * (if sharp[k.to_u64()] { 1.0 } else { DT / BLOW })
+        if hold <= 0.0 || j < hold * 0.3 { continue }
+        if j > hold { blows.push((k, load[k.to_u64()].scale(1.0 / j), j)) } else if sharp[k.to_u64()] { r.weaken(k, 1.0 - 0.5 * j / hold) }
+    }
+    if blows.len() == 0 { return false }
+    r.movers = move before
+    for b in blows { r.damage(b.0, b.1, b.2) }
+    true
 }
 
 /// Puts every hull where it is now.
@@ -381,7 +390,7 @@ fn Rubble.remember(mut r: Rubble) {
 @derive(Copy) priv struct Row {
     a: u32, b: u32, n: math.Vec3, t1: math.Vec3, t2: math.Vec3, ra: math.Vec3, rb: math.Vec3
     an: math.Vec3, bn: math.Vec3, a1: math.Vec3, b1: math.Vec3, a2: math.Vec3, b2: math.Vec3
-    mn: f32, m1: f32, m2: f32, gap: f32, rub: f32, jn: f32, j1: f32, j2: f32, top: f32
+    mn: f32, m1: f32, m2: f32, gap: f32, rub: f32, jn: f32, j1: f32, j2: f32, top: f32, sum: f32 = 0.0
 }
 /// Sequential impulses with soft contacts and small steps (Catto, "Solver2D", 2024).
 fn Rubble.solve(mut r: Rubble, mut guests: Vec<Mover>, movers: u32) {
@@ -428,9 +437,9 @@ fn Rubble.solve(mut r: Rubble, mut guests: Vec<Mover>, movers: u32) {
     // A little bounce for what came in fast.
     for i in 0..rows.len() {
         let c = rows[i]
-        if c.top > 0.0 && c.jn > 0.0 {
+        if c.top > 0.0 && c.sum > 0.0 {
             let v = b[c.b.to_u64()].vel.add(b[c.b.to_u64()].spin.cross(c.rb)).sub(b[c.a.to_u64()].vel.add(b[c.a.to_u64()].spin.cross(c.ra))).dot(c.n)
-            let j = (c.mn * (0.25 * c.top - v)).max(-c.jn)
+            let j = (c.mn * (r.bounce * c.top - v)).max(0.0)
             push(mut b, c, j, 0.0, 0.0)
         }
     }
@@ -438,8 +447,9 @@ fn Rubble.solve(mut r: Rubble, mut guests: Vec<Mover>, movers: u32) {
         r.contacts[i].jn = rows[i].jn
         r.contacts[i].j1 = rows[i].j1
         r.contacts[i].j2 = rows[i].j2
+        r.contacts[i].sum = rows[i].sum
+        r.contacts[i].top = rows[i].top
     }
-    r.remember()
     for i in 0..n { if b[i].alive && b[i].inv_mass > 0.0 && !b[i].asleep {
         let m = b[i]
         m.pos = m.pos.add(m.slide)
@@ -470,7 +480,7 @@ fn make_row(c: Contact, ia: u32, ib: u32, a: Mover, b: Mover) -> Row {
     Row {
         a: ia, b: ib, n, t1, t2, ra, rb, an, bn, a1, b1, a2, b2, gap: c.gap, rub: c.rub, jn: c.jn, j1: c.j1, j2: c.j2
         mn: if kn > 0.0 { 1.0 / kn } else { 0.0 }, m1: if k1 > 0.0 { 1.0 / k1 } else { 0.0 }, m2: if k2 > 0.0 { 1.0 / k2 } else { 0.0 }
-        top: if speed > 1.0 { speed } else { 0.0 }
+        top: if speed > 1.0 && speed * DT > c.gap { speed } else { 0.0 }
     }
 }
 @inline fn push(mut b: [Mover], c: Row, n: f32, t: f32, u: f32) {
@@ -507,6 +517,7 @@ fn solve_rows(mut b: [Mover], mut rows: [Row], h: f32, lean: bool) {
         let (j1, j2) = (d1 * f, d2 * f)
         push(mut b, c, jn - c.jn, j1 - c.j1, j2 - c.j2)
         rows[i].jn = jn
+        if !lean { rows[i].sum += jn }
         rows[i].j1 = j1
         rows[i].j2 = j2
     }
