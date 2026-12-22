@@ -1,32 +1,200 @@
+/// `city_demo`: a whole city by day, at night and from the air. Environment (or URL) settings:
+///   VIEW = day, night, aerial, dusk, drive     PATTERN = organic, grid, radial, coastal, valley
+///   STYLE = european, american, asian, mediterranean     SEED, CARS, PEOPLE = numbers     WET = 0..1
+///   EYE, AT = "x,y,z" to put the camera anywhere (y counts from the ground)
+/// Drag to look, WASD to move, or to drive in the `drive` view.
 namespace city_demo
+
+const WATER: f32 = -4.0
+pub struct Game {
+    app: app.App
+    frame: gfx.Frame
+    town: city.City
+    view: city.View
+    traffic: city.Traffic
+    desc: gfx.Environment
+    night: f32
+    wet: f32
+    eye: math.Vec3
+    yaw: f32
+    pitch: f32
+    speed: f32 = 0.0
+    drive: bool
+    ticks: u64 = 0
+    // Milliseconds spent on traffic and on `View.update`, and frames counted.
+    cost: Vec<f64> = [0.0, 0.0, 0.0]
+}
+fn number(key: str, other: f32) -> f32 needs { rhi.Plat } {
+    let .Some(t) = app.env(key) else { return other }
+    std.num.parse_f64(t).to_f32() catch { _ => other }
+}
+fn place(key: str) -> Option<math.Vec3> needs { rhi.Plat } {
+    let .Some(t) = app.env(key) else { return .None }
+    let n: Vec<f32> = [std.num.parse_f64(w).to_f32() catch { _ => 0.0 } for w in t.split(",")]
+    if n.len() == 3 { .Some(math.Vec3.new(n[0], n[1], n[2])) } else { .None }
+}
+/// A valley 2 km wide with a river that winds along it.
+fn valley(sea: bool) -> geo.Heights {
+    geo.Heights.from_fn(1025, 4.0) { x, z =>
+        let bed = (z * 0.0016).sin() * 190.0 + (z * 0.0041 + 1.0).sin() * 45.0
+        let d = (x - bed).abs()
+        let bank = ((d - 26.0) / 30.0).clamp(0.0, 1.0)
+        let river = -9.0 + bank * bank * (3.0 - 2.0 * bank) * 10.5
+        let side = ((x.abs() - 760.0 + (z * 0.004).sin() * 110.0) / 1100.0).clamp(0.0, 1.0)
+        let ridge = (x * 0.0061 + z * 0.0023).sin() * (z * 0.0052 - x * 0.0017).sin()
+        let rough = (x * 0.021).sin() * (z * 0.017).cos() * 9.0 + (x * 0.047 + z * 0.031).sin() * 3.5
+        let hills = side * side * (3.0 - 2.0 * side) * (300.0 + ridge * 110.0 + rough * 2.0)
+        let land = river + hills + (1.0 + (x * 0.006).sin() * (z * 0.005).cos()) * 2.0 * bank
+        if sea { least(land, (900.0 + (x * 0.004).sin() * 90.0 - z) * 0.05 + 1.0) } else { land }
+    }
+}
+fn least(a: f32, b: f32) -> f32 { if a < b { a } else { b } }
+
+/// The street to stand in: an avenue near the middle, straight and with something tall beside it.
+fn best_street(c: city.City, center: f32) -> (math.Vec2, math.Vec2) {
+    let (best, at, dir) = (-1.0e9f32, math.Vec2.new(0.0, 0.0), math.Vec2.new(0.0, 1.0))
+    for r in c.roads {
+        if r.way.kind is .Avenue && r.way.level == 0 && r.length() > 70.0 {
+            let (a, m, b) = (r.at(6.0), r.at(r.length() * 0.5), r.at(r.length() - 6.0))
+            let tall: f32 = 0.0
+            for s in c.sites { if s.centre.distance(m.p) < 60.0 { tall += least(s.height, 60.0) } }
+            let score = tall * 0.6 - m.p.length() * center + a.dir.dot(b.dir) * 200.0
+            if score > best {
+                best = score
+                at = a.p.add(math.Vec2.new(-a.dir.y, a.dir.x).scale(r.half - 1.4))
+                dir = a.dir
+            }
+        }
+    }
+    (at, dir)
+}
+fn ground_y(c: city.City, p: math.Vec3) -> f32 {
+    if c.road_at(p.x, p.z) is .Some(r) { return r.pos.y }
+    let y = c.ground.height(p.x, p.z)
+    if y < WATER { WATER } else { y }
+}
+pub fn init() -> Game needs { rhi.Host, rhi.Plat } {
+    let a = app.App.open("Bones city", 1920, 1080)
+    let t0 = std.perf.now_ns()
+    let view = app.env("VIEW") ?? "day"
+    let pattern: city.Pattern = match app.env("PATTERN") ?? "valley" { "grid" => .Grid, "radial" => .Radial, "coastal" => .Coastal, "organic" => .Organic, _ => .Valley }
+    let style: city.Region = match app.env("STYLE") ?? "european" { "american" => .American, "asian" => .Asian, "mediterranean" => .Mediterranean, _ => .European }
+    let town = city.generate(city.Recipe { pattern, style, radius: 1300.0, water: WATER, seed: number("SEED", 4.0).to_u32(), highway: app.env("HIGHWAY").is_some() }, valley(pattern is .Coastal))
+    let t1 = std.perf.now_ns()
+    let traffic = city.Traffic.new(town, city.TrafficDesc { cars: number("CARS", 3000.0).to_u32(), people: number("PEOPLE", 4000.0).to_u32() })
+    // Let queues form before the first picture.
+    for _i in 0..1200 { traffic.tick(town) }
+    let t2 = std.perf.now_ns()
+    let aerial = view == "aerial"
+    let night: f32 = if view == "night" { 1.0 } else if view == "dusk" { 0.7 } else { 0.0 }
+    let frame = gfx.Frame.new()
+    let screen = city.View.new(frame, town, city.ViewDesc { water: WATER, near: if aerial { 180.0 } else { 230.0 } })
+    let (at, dir) = best_street(town, 0.35)
+    let eye = math.Vec3.new(at.x, 1.7, at.y)
+    let yaw = std.f32.atan2(dir.x, -dir.y)
+    let pitch: f32 = 0.06
+    if aerial {
+        eye = math.Vec3.new(-420.0, 330.0, 1250.0)
+        yaw = 0.42
+        pitch = -0.33
+    }
+    if place("EYE") is .Some(p) { eye = p }
+    eye.y += if aerial { 0.0 } else { ground_y(town, eye) }
+    if place("AT") is .Some(p) {
+        let d = math.Vec3.new(p.x, p.y + ground_y(town, p), p.z).sub(eye).normalize_or_zero()
+        yaw = std.f32.atan2(d.x, -d.z)
+        pitch = d.y.asin()
+    }
+    screen.load_all(town, eye)
+    app.log("city ${(t1 - t0) / 1000000} ms, traffic ${(t2 - t1) / 1000000} ms for 1200 ticks, meshes ${(std.perf.now_ns() - t2) / 1000000} ms")
+    app.log("${town.roads.len()} roads, ${town.nodes.len()} nodes, ${town.sites.len()} buildings, ${town.lamps.len()} lamps, ${town.trees.len()} trees, ${traffic.cars.len()} cars, ${traffic.walkers.len()} people")
+    app.log("eye ${eye.x} ${eye.y} ${eye.z} yaw $yaw")
+    Game { app: a, frame, town, view: screen, traffic, desc: air(night, aerial), night, wet: number("WET", if night == 1.0 { 0.6 } else { 0.0 }), eye, yaw, pitch, drive: view == "drive" }
+}
+fn v(x: f32, y: f32, z: f32) -> math.Vec3 { math.Vec3.new(x, y, z) }
+/// Sun, sky and haze for an hour: 0 is day, 1 is night.
+fn air(night: f32, aerial: bool) -> gfx.Environment {
+    if night == 1.0 {
+        return gfx.Environment { sun_dir: v(-0.35, 0.55, -0.4), sun_color: v(0.018, 0.024, 0.040), zenith: v(0.0025, 0.0045, 0.012), horizon: v(0.030, 0.026, 0.030), ground: v(0.006, 0.005, 0.005), fog_density: 0.0011, fog_falloff: 0.02, exposure: 1.5, shadow_distance: 200.0 }
+    }
+    if night > 0.0 {
+        return gfx.Environment { sun_dir: v(-0.75, 0.09, -0.5), sun_color: v(1.5, 0.62, 0.25), zenith: v(0.035, 0.06, 0.15), horizon: v(0.42, 0.22, 0.17), ground: v(0.04, 0.03, 0.03), fog_density: 0.0009, fog_falloff: 0.02, exposure: 1.3, shadow_distance: 260.0 }
+    }
+    gfx.Environment { sun_dir: v(0.55, 0.62, 0.40), sun_color: v(6.2, 5.5, 4.5), zenith: v(0.16, 0.32, 0.72), horizon: v(0.60, 0.71, 0.86), ground: v(0.15, 0.14, 0.13), fog_density: if aerial { 0.00022 } else { 0.0005 }, fog_falloff: 0.008, shadow_distance: if aerial { 1500.0 } else { 260.0 } }
+}
+pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat } {
+    if !g.app.begin() { return }
+    let i = g.app.input
+    let (ahead, side) = (i.axis(app.KEY_S, app.KEY_W), i.axis(app.KEY_A, app.KEY_D))
+    if i.button[1] {
+        g.yaw += i.mouse_dx * 0.004
+        g.pitch = (g.pitch - i.mouse_dy * 0.004).clamp(-1.4, 1.4)
+    }
+    let look = math.Vec3.new(g.yaw.sin() * g.pitch.cos(), g.pitch.sin(), -g.yaw.cos() * g.pitch.cos())
+    let flat = math.Vec3.new(g.yaw.sin(), 0.0, -g.yaw.cos())
+    let mine: Vec<city.Prop> = []
+    let cam = gfx.Camera { eye: g.eye, target: g.eye.add(look), fov: 0.95 }
+    if g.drive {
+        // A toy car: enough to see traffic make room for it.
+        g.speed += (ahead * 6.0 - g.speed * 0.25) * g.app.dt
+        g.yaw += side * 0.9 * g.app.dt * (g.speed / 6.0).clamp(-1.0, 1.0)
+        g.eye = g.eye.add(flat.scale(g.speed * g.app.dt))
+        g.eye.y = ground_y(g.town, g.eye)
+        g.traffic.blockers = [city.Blocker { pos: g.eye, vel: flat.scale(g.speed), radius: 1.9 }]
+        mine.push(city.Prop { model: city.CAR, pos: g.eye, yaw: g.yaw, tint: math.Vec3.new(0.75, 0.05, 0.03), state: if g.night > 0.0 { 8.0 } else { 0.0 } })
+        cam = gfx.Camera { eye: g.eye.sub(flat.scale(7.5)).add(math.Vec3.new(0.0, 2.6, 0.0)), target: g.eye.add(flat.scale(6.0)).add(math.Vec3.new(0.0, 0.8, 0.0)), fov: 0.95 }
+    } else {
+        let v = if g.eye.y > 100.0 { 90.0 } else { 9.0 }
+        g.eye = g.eye.add(look.scale(ahead * v * g.app.dt)).add(math.Vec3.new(g.yaw.cos(), 0.0, g.yaw.sin()).scale(side * v * g.app.dt))
+        cam = gfx.Camera { eye: g.eye, target: g.eye.add(look), fov: 0.95 }
+    }
+    let t0 = std.perf.now_ns()
+    // Sixty steps a second whatever the frame rate, four at most.
+    let due = (g.app.time * 60.0).to_u64()
+    for _k in 0..4 { if g.ticks < due {
+        g.traffic.tick(g.town)
+        g.ticks += 1
+    } }
+    g.ticks = due
+    let t1 = std.perf.now_ns()
+    g.frame.begin(g.app.w, g.app.h, g.app.time, cam, g.desc, [])
+    g.view.update(g.frame, g.town, g.traffic, g.night, g.wet, mine)
+    let t2 = std.perf.now_ns()
+    g.cost[0] += (t1 - t0).to_f64() / 1000000.0
+    g.cost[1] += (t2 - t1).to_f64() / 1000000.0
+    let c = rhi.Cmd.new()
+    for k in 0..gfx.CASCADES {
+        g.frame.begin_shadow(mut c, k)
+        g.view.cast(mut c, k)
+        c.end()
+    }
+    g.frame.begin_opaque(mut c)
+    g.view.draw(mut c)
+    c.end()
+    g.frame.begin_late(mut c)
+    g.view.draw_late(mut c)
+    c.end()
+    g.frame.finish(mut c)
+    g.cost[2] += (std.perf.now_ns() - t2).to_f64() / 1000000.0
+    let _ = c.submit()
+    g.app.end()
+}
 pub fn main() -> u8 {
     provide { rhi.Host, rhi.Plat } {
-        let t0 = std.perf.now_ns()
-        let which = app.env("PATTERN") ?? "organic"
-        let pat: city.Pattern = match which { "grid" => .Grid, "radial" => .Radial, "coastal" => .Coastal, "valley" => .Valley, _ => .Organic }
-        let g = geo.Heights.from_fn(1025, 4.0) { x, z => { let r = (x + (z * 0.002).sin() * 300.0).abs(); let k = r / 700.0; k * k * 110.0 + (x * 0.01).sin() * (z * 0.008).cos() * 5.0 - 6.0 } }
-        let c = city.generate(city.Recipe { pattern: pat, radius: 1100.0, water: -3.0, seed: 4, highway: pat is .Grid }, g)
-        app.log("built in ${(std.perf.now_ns() - t0).to_f64() / 1000000.0} ms: ${c.roads.len()} roads ${c.nodes.len()} nodes ${c.sites.len()} buildings ${c.lamps.len()} lamps ${c.trees.len()} trees")
-        let n: u32 = 1600
-        let s: f32 = 2600.0 / n.to_f32()
-        let px: Vec<u8> = Vec.filled((n * n * 4).to_u64(), 255u8)
-        for j in 0..n { for i in 0..n {
-            let (x, z) = (i.to_f32() * s - 1300.0, j.to_f32() * s - 1300.0)
-            let k = ((j * n + i) * 4).to_u64()
-            let h = c.ground.height(x, z)
-            let col: (u8, u8, u8) = (((h * 1.2).clamp(0.0, 90.0) + 90.0).to_u8(), 140, 80)
-            if h < -3.0 { col = (40, 90, 200) }
-            let kind = c.ground.kind(x, z)
-            if kind == geo.ROCK { col = (170, 165, 160) }
-            let site = c.site_at(x, z)
-            if site != city.NONE { let v = (c.sites[site.to_u64()].height * 2.0 + 60.0).clamp(0.0, 250.0).to_u8(); col = (v, (v / 2), 40) }
-            if c.road_at(x, z) is .Some(r) { col = match r.part { .Pavement => (210, 210, 210), .Junction => (250, 80, 80), .Edge => (90, 90, 90), .Lane => (40, 40, 40) } }
-            px[k] = col.0
-            px[k + 1] = col.1
-            px[k + 2] = col.2
-        } }
-        let png = image.png_encode(image.Image { w: n, h: n, pixels: px }) catch { _ => return 1 }
-        let _ = rhi.Plat.file_write("build/map_${which}.png", png)
+        let g = init()
+        while !g.app.quit { frame(mut g) }
+        let n = if g.app.frame > 0 { g.app.frame.to_f64() } else { 1.0 }
+        app.log(g.view.describe())
+        app.log("cpu ms: traffic ${g.cost[0] / n} update ${g.cost[1] / n} record ${g.cost[2] / n}")
+        app.log("gpu ms: shadows ${rhi.timing(0)} opaque ${rhi.timing(1)} late ${rhi.timing(2)} post ${rhi.timing(3)}")
         0
+    }
+}
+@export("bones_start") pub fn web_start() -> u64 { provide { rhi.Host, rhi.Plat } { std.hot.box_new(init()) } }
+@export("bones_frame") pub fn web_frame(h: u64) {
+    provide { rhi.Host, rhi.Plat } {
+        let g: Game = std.hot.box_take(h)
+        frame(mut g)
+        std.hot.box_put(h, move g)
     }
 }
