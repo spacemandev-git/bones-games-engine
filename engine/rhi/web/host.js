@@ -42,7 +42,7 @@ export async function boot(wasmUrl, canvas) {
   const writeBuf = (id, off, bytes) => { const b = get(BUF, id), n = bytes.length & ~3; if (n) Q.writeBuffer(b, off >>> 0, bytes, 0, n); if (bytes.length > n) { const t = new Uint8Array(4); t.set(bytes.subarray(n)); Q.writeBuffer(b, (off >>> 0) + n, t) } }
   const writeTex = (id, r, bytes) => Q.writeTexture({ texture: get(TEX, id).t, mipLevel: r[0], origin: [r[1], r[2], r[3]] }, bytes, { bytesPerRow: r[7], rowsPerImage: r[8] }, [r[4], r[5], r[6]])
   const stage = (l) => l.length ? D.createPipelineLayout({ bindGroupLayouts: l.map(i => get(LAY, i)) }) : 'auto'
-  const reads = [null], files = [null], ready = new Map(), link = params.has('BONES_LINK') ? { in: [], send: () => {} } : null
+  const reads = [null], files = [null], ready = new Map(), link = params.has('BONES_LINK') ? { in: [], send: () => {}, fast: false } : null
   const gpu = {
     caps: (p, n) => { const L = D.limits, v = [1, +ts, L.maxTextureDimension2D, L.maxStorageBuffersPerShaderStage, Math.min(L.maxStorageBufferBindingSize, 0xffffffff), L.minUniformBufferOffsetAlignment, L.maxComputeInvocationsPerWorkgroup, +D.features.has('float32-filterable'), +D.features.has('texture-compression-bc'), L.maxStorageTexturesPerShaderStage, L.maxSampledTexturesPerShaderStage, L.maxColorAttachments]; u32(p, n).set(v.slice(0, n)); return v.length },
     error: (p, n) => { const k = out(errs, p, n); errs = ''; return k }, error_count: () => errCount,
@@ -114,7 +114,7 @@ export async function boot(wasmUrl, canvas) {
     store_set: (k, kn, p, n) => { try { let s = ''; for (const b of u8(p, n)) s += String.fromCharCode(b); localStorage.setItem('bones:' + location.pathname + ':' + str(k, kn), btoa(s)); return 0 } catch { return -1 } },
     store_get: (k, kn, p, n) => { try { const s = localStorage.getItem('bones:' + location.pathname + ':' + str(k, kn)); if (s === null) return -1; const b = Uint8Array.from(atob(s), c => c.charCodeAt(0)); if (n >= b.length) u8(p, n).set(b); return b.length } catch { return -1 } },
     env: (k, kn, p, n) => { const v = params.get(str(k, kn)); return v === null ? -1 : out(v, p, n) }, is_web: () => 1, headless: () => +(params.get('BONES_HEADLESS') === '1'),
-    // The development link: only the page itself (tools/agent/web.mjs) can reach `link`.
+    // The development link: only the page itself (tools/agent/web-host.mjs) can reach `link`; `fast` runs many undrawn ticks per display frame.
     link_recv: (_wait, p, n) => { if (!link) return -1; const l = link.in.shift(); return l === undefined ? 0 : out(l, p, n) }, link_send: (p, n) => link?.send(str(p, n))
   }
   const at = e => { const r = canvas.getBoundingClientRect(); return [(e.clientX - r.left) * W / r.width, (e.clientY - r.top) * H / r.height] }
@@ -131,6 +131,6 @@ export async function boot(wasmUrl, canvas) {
   // The input script must be there before the first frame.
   const script = params.get('BONES_SCRIPT'); if (script) { const r = await fetch(script); if (r.ok) ready.set(script, new Uint8Array(await r.arrayBuffer())) }
   const game = X.bones_start(); const state = { frames: 0, errors: () => errCount, text: () => errs, device: D, link }
-  const loop = () => { if (quit) return; fit(); X.bones_frame(game); state.frames++; requestAnimationFrame(loop) }
+  const loop = t0 => { if (quit) return; fit(); do { X.bones_frame(game); state.frames++ } while (link?.fast && performance.now() - t0 < 14); requestAnimationFrame(loop) }
   requestAnimationFrame(loop); return state
 }
