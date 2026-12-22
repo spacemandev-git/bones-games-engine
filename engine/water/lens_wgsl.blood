@@ -1,0 +1,89 @@
+namespace water
+
+/// Full-screen work around the sea: wet sand, the view under water, the waterline on the lens, spray.
+const SCREEN: str = """
+@group(1) @binding(9) var<storage, read> shore_map: array<vec4f>;
+struct S { @builtin(position) pos: vec4f };
+@vertex fn screen(@builtin(vertex_index) i: u32) -> S { let q = vec2f(f32((i << 1u) & 2u), f32(i & 2u)); return S(vec4f(q * 2.0 - 1.0, 1.0, 1.0)); }
+
+// Ground the sea has just left: darker, and a mirror until the film drains.
+@fragment fn wet(i: S) -> @location(0) vec4f {
+  let z = textureLoad(bones_scene_depth, vec2i(i.pos.xy), 0).r; if (z <= 0.0) { discard; } let w = bones_world_from_depth(i.pos.xy * bones.screen.zw, z); let e = w.y - water.now.x; if (e < -0.4 || e > 5.0) { discard; }
+  let p = w.xz; let r = ring(p); if (r.x > 2.5) { discard; } let g = place(p); if (g.climb * g.calm < 0.01) { discard; } let s = swash(Place(max(e, 0.0), g.arrive, g.gain, g.calm, g.dir, g.edge, g.climb), p);
+  let soft = 0.06 * w_noise(p * 0.9, 21u) + 0.05 * w_noise(p * 3.1, 22u); let wet = smoothstep(s.y * 1.06 + 0.10, s.y * 0.96 + 0.01, e + soft); if (wet <= 0.0) { discard; }
+  let c = CELL * pow(4.0, r.x); let l = u32(r.x); let slope = vec2f(ring_foam(p + vec2f(c, 0), r).w - ring_foam(p - vec2f(c, 0), r).w, ring_foam(p + vec2f(0, c), r).w - ring_foam(p - vec2f(0, c), r).w) / (2.0 * c);
+  let n = normalize(vec3f(-slope.x, 1, -slope.y)); let v = normalize(bones.eye.xyz - w); let film = wet * select(clamp(1.15 - s.z / 5.5, 0.0, 1.0), 1.0, e < s.x + 0.02) * smoothstep(0.75, 0.95, n.y); let nv = max(dot(n, v), 0.02); let F = (0.02 + 0.98 * pow(1.0 - nv, 5.0)) * film;
+  let m = reflect(-v, n); let h = normalize(v + bones.sun_dir.xyz); let a2 = 0.004; let d = pow(max(dot(n, h), 0.0), 2.0) * (a2 - 1.0) + 1.0; let sun = bones.sun_color.rgb * bones.sun_dir.w * bones_shadow(w, n) * min(a2 / (12.566 * d * d) * max(dot(n, bones.sun_dir.xyz), 0.0) * (0.02 + 0.98 * pow(1.0 - max(dot(v, h), 0.0), 5.0)) / nv, 30.0) * film;
+  let dark = wet * 0.45; return vec4f(bones_reflection(vec3f(m.x, abs(m.y), m.z), 0.08, w) * F + sun, 1.0 - (1.0 - dark) * (1.0 - F));
+}
+
+// Height of the lens at this pixel over the water in front of it.
+fn over(px: vec2f) -> f32 {
+  let far = bones_world_from_depth(px * bones.screen.zw, 0.5); let o = bones.eye.xyz + (far - bones.eye.xyz) * 0.52; var p = o.xz; var m = vec3f(0);
+  for (var i = 0; i < 3; i++) { let r = ring(p); let s = ring_shape(p, r); let ground = ring_foam(p, r).w; let k = w_fade(-ground); m = s.xyz; for (var c = 0u; c < 4u; c++) { m += textureSampleLevel(moves, wrap, w_patch(c, p), c, 0).xyz * k[c]; } m.y += textureSampleLevel(wakes, wrap, p / WAKE_SIZE, 0).x; p = o.xz - m.xz; }
+  return o.y - water.now.x - m.y;
+}
+@fragment fn below(i: S) -> @location(0) vec4f {
+  if (over(i.pos.xy) > 0.0) { discard; } let uv = i.pos.xy * bones.screen.zw; let z = textureLoad(bones_scene_depth, vec2i(i.pos.xy), 0).r; let sun = bones.sun_dir.xyz; let ray = normalize(bones_world_from_depth(uv, 0.5) - bones.eye.xyz);
+  var c = textureLoad(bones_scene_color, vec2i(i.pos.xy), 0).rgb; var dist = 300.0; let s = -refract(-sun, vec3f(0, 1, 0), 0.75); if (z > 0.0) { let hit = bones_world_from_depth(uv, z); dist = distance(hit, bones.eye.xyz); let deep = max(water.now.x - hit.y, 0.0); c *= mix(1.0, caustic(hit.xz + s.xz / s.y * deep, deep), exp(-deep * 0.12) * 0.7) * exp(-water.absorb.rgb * deep * 0.6); } else { c = vec3f(0); }
+  let t = exp(-water.absorb.rgb * dist); let depth = max(water.now.x - bones.eye.y, 0.0); let glow = volume(water.scatter.rgb, 1.0);
+  // Shafts: the waves above focus sunlight into moving beams.
+  var beam = 0.0; for (var j = 0; j < 7; j++) { let d = (f32(j) + fract(52.98 * fract(dot(i.pos.xy, vec2f(0.0671, 0.0058))))) * 1.7; let q = bones.eye.xyz + ray * min(d, dist); let deep = max(water.now.x - q.y, 0.05); let at = q.xz + s.xz / s.y * deep; let k = textureSampleLevel(slopes, wrap, w_patch(1u, at), 1, 2).xy + textureSampleLevel(slopes, wrap, w_patch(2u, at), 2, 3).xy; beam += smoothstep(0.02, 0.22, k.x + k.y) * exp(-d * 0.12 - deep * 0.08) * step(d, dist); }
+  let phase = 0.25 + 1.4 * pow(saturate(dot(ray, s)), 6.0); let lit = exp(-water.absorb.rgb * depth * 0.7) * mix(0.55, 1.35, saturate(ray.y * 0.6 + 0.5));
+  return vec4f(c * t + (glow * lit + sun_down() * water.scatter.rgb * beam * 0.30 * phase) * (1.0 - t), 1);
+}
+// The film of water that clings to the glass where the surface cuts it.
+@fragment fn line(i: S) -> @location(0) vec4f {
+  let h = over(i.pos.xy) / 0.0022; if (h < -1.6 || h > 1.0) { discard; } let a = smoothstep(1.0, 0.1, h) * smoothstep(-1.6, -0.3, h); let uv = (i.pos.xy * bones.screen.zw - vec2f(0.5)) * vec2f(1, -1) * 0.9 + 0.5;
+  let c = textureSampleLevel(bones_scene_color, bones_linear, uv, 0).rgb * 0.35 + volume(water.scatter.rgb, 1.0) * 1.2; let rim = smoothstep(0.35, 0.0, abs(h - 0.45)); return vec4f(mix(c, bones_reflection(vec3f(0, 1, 0), 0.4, bones.eye.xyz), rim * 0.55), a * 0.92);
+}
+
+struct Drop { at: vec4f, vel: vec4f };
+@group(1) @binding(8) var<storage, read> drops: array<Drop>;
+struct D { @builtin(position) pos: vec4f, @location(0) uv: vec2f, @location(1) world: vec3f, @location(2) @interpolate(flat) k: vec3f };
+@vertex fn drop_vs(@builtin(vertex_index) v: u32, @builtin(instance_index) n: u32) -> D {
+  let d = drops[n]; if (d.at.w <= 0.0) { return D(vec4f(0, 0, -1, 0), vec2f(0), vec3f(0), vec3f(0)); } let q = array<vec2f, 6>(vec2f(-1, -1), vec2f(1, -1), vec2f(1, 1), vec2f(-1, -1), vec2f(1, 1), vec2f(-1, 1))[v];
+  let to = normalize(bones.eye.xyz - d.at.xyz); var side = d.vel.xyz - to * dot(d.vel.xyz, to); let sp = length(side); side = select(vec3f(bones.view[0][0], bones.view[1][0], bones.view[2][0]), side / max(sp, 1e-3), sp > 0.3); let up = cross(to, side);
+  let w = d.at.xyz + (side * q.x * (1.0 + min(sp * 0.10, 1.2)) + up * q.y) * d.vel.w; return D(bones.vp * vec4f(w, 1), q, w, vec3f(min(d.at.w * 2.2, 1.0), d.vel.w, f32(n % 97u) / 97.0));
+}
+@fragment fn drop_fs(i: D) -> @location(0) vec4f {
+  let r = dot(i.uv, i.uv); let g = textureSampleLevel(pattern, wrap, i.uv * 0.045 + i.k.z * vec2f(3.7, 9.1), 1.0); let dots = smoothstep(0.42, 0.75, g.g + 0.35 * (g.a - 0.5)); var a = saturate(1.0 - r) * mix(0.12, 0.85, dots) * i.k.x * 0.42; if (a < 0.004) { discard; }
+  let z = textureLoad(bones_scene_depth, vec2i(i.pos.xy), 0).r; if (z > 0.0) { a *= saturate((bones.proj[3][2] / i.pos.z - bones.proj[3][2] / z) / -0.3); }
+  let v = normalize(i.world - bones.eye.xyz); let k = saturate(dot(v, bones.sun_dir.xyz)); let c = 0.8 * (bones.sun_color.rgb * bones.sun_dir.w * bones_shadow(i.world, vec3f(0, 1, 0)) * (0.16 + 0.55 * pow(k, 8.0)) + bones_irradiance(vec3f(0, 1, 0), i.world)); return vec4f(bones_fog(c, i.world) * a, a);
+}
+"""
+
+/// A patch of sea 128 m wide that answers hulls and splashes. Free waves are advanced exactly in the frequency domain, so
+/// every length travels at its own speed and a moving hull draws the wedge Kelvin described.
+const WAKE: str = """
+var<private> way: f32;
+@group(0) @binding(1) var<storage, read_write> state: array<vec4f>;  // height, potential
+@group(0) @binding(2) var<storage, read_write> work: array<vec4f>;
+@group(0) @binding(3) var wake_out: texture_storage_2d<rgba16float, write>;
+const GRAIN = WAKE_SIZE / 256.0;
+fn field(i: vec2u) -> vec4f {
+  let c = vec2i(floor(water.wake.xy / GRAIN)) - 128; let g = c + ((vec2i(i) - c) & vec2i(255)); let was = vec2i(floor(water.wake.zw / GRAIN)) - 128; var s = state[i.y * 256u + i.x].xy; if (any(g < was) || any(g >= was + 256)) { s = vec2f(0); }
+  let p = vec2f(g) * GRAIN; let e = abs(vec2f(g - c) - 128.0) / 128.0; let dt = water.now.w; s *= exp(-dt * (0.04 + 9.0 * smoothstep(0.78, 1.0, max(e.x, e.y))));
+  for (var h = 0u; h < 8u; h++) { let H = water.hulls[h]; if (H.size.x <= 0.0) { continue; } let d = p - H.at.xy; let a = dot(d, H.at.zw) / (H.size.x * 1.02); let b = dot(d, vec2f(-H.at.w, H.at.z)) / (H.size.y * 1.15); let wide = exp(-pow(abs(b), 4.0)); 
+    // Volume pushed aside per second: up before the bow, down behind the stern.
+    s.x += dt * clamp(H.size.z, -14.0, 14.0) * H.size.y * 0.62 / H.size.x * wide * (exp(-pow((a - 0.82) * 3.4, 2.0)) - exp(-pow((a + 0.82) * 3.4, 2.0))) * 2.2; }
+  for (var h = 0u; h < 16u; h++) { let q = water.splash[h]; if (q.w == 0.0) { continue; } let r2 = dot(p - q.xy, p - q.xy) / (q.z * q.z); s.x += q.w * (1.0 - r2) * exp(-r2); }
+  return vec4f(clamp(s, vec2f(-3.0), vec2f(3.0)), 0, 0);
+}
+@compute @workgroup_size(64) fn rows_in(@builtin(workgroup_id) g: vec3u, @builtin(local_invocation_index) b: u32) {
+  way = -1.0; for (var r = 0u; r < 4u; r++) { let i = b + r * 64u; line[i][0] = field(vec2u(i, g.x)); } transform(b); for (var r = 0u; r < 4u; r++) { let i = b + r * 64u; work[g.x * 256u + rev(i)] = line[i][0]; }
+}
+@compute @workgroup_size(64) fn columns_in(@builtin(workgroup_id) g: vec3u, @builtin(local_invocation_index) b: u32) {
+  way = -1.0; for (var r = 0u; r < 4u; r++) { let i = b + r * 64u; line[i][0] = work[i * 256u + g.x]; } transform(b); for (var r = 0u; r < 4u; r++) { let i = b + r * 64u; state[rev(i) * 256u + g.x] = line[i][0]; }
+}
+@compute @workgroup_size(64) fn rows_out(@builtin(workgroup_id) g: vec3u, @builtin(local_invocation_index) b: u32) {
+  way = 1.0; for (var r = 0u; r < 4u; r++) { let i = b + r * 64u; let z = state[g.x * 256u + i].xy; let q = state[((256u - g.x) & 255u) * 256u + ((256u - i) & 255u)].xy; var h = 0.5 * vec2f(z.x + q.x, z.y - q.y); var f = 0.5 * vec2f(z.y + q.y, q.x - z.x);
+    let k = (vec2f(f32(i), f32(g.x)) - select(vec2f(0), vec2f(256), vec2u(i, g.x) >= vec2u(128))) * TAU / WAKE_SIZE; let l = length(k); let w = sqrt(9.81 * l); let t = w * water.now.w; let lose = exp(-l * l * 0.012 * water.now.w) / 65536.0;
+    if (l > 0.0) { let a = h * cos(t) + f * (l / w) * sin(t); f = (f * cos(t) - h * (9.81 / w) * sin(t)) * lose; h = a * lose; } else { h = vec2f(0); f = vec2f(0); }
+    let ih = vec2f(-h.y, h.x); line[i][0] = vec4f(h.x - f.y, h.y + f.x, ih.x * k.x - ih.y * k.y, ih.y * k.x + ih.x * k.y); }
+  transform(b); for (var r = 0u; r < 4u; r++) { let i = b + r * 64u; work[g.x * 256u + rev(i)] = line[i][0]; }
+}
+@compute @workgroup_size(64) fn columns_out(@builtin(workgroup_id) g: vec3u, @builtin(local_invocation_index) b: u32) {
+  way = 1.0; for (var r = 0u; r < 4u; r++) { let i = b + r * 64u; line[i][0] = work[i * 256u + g.x]; } transform(b); for (var r = 0u; r < 4u; r++) { let i = b + r * 64u; let y = rev(i); let s = line[i][0]; state[y * 256u + g.x] = vec4f(s.xy, 0, 0); textureStore(wake_out, vec2u(g.x, y), vec4f(s.x, s.z, s.w, 0)); }
+}
+"""
