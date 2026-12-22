@@ -47,7 +47,7 @@ printed and the game goes on; a changed type carries its state over by field nam
 | demo save / recording | 0.07 ms, 26 KB / 23 bytes a tick, 6,400 ticks in 146 KB |
 | demo picture at 1080p, GPU | opaque 3.8 ms, late 1.7 ms |
 | replay of 6,400 ticks: native 320x180, native 1080p with another camera, Chromium | same hash every tick |
-| hot reload: swap (types changed) / build | 0.2 to 0.4 s (1.3 s) / 2 s for `starter`, 4 to 13 s for the demo at that load |
+| hot reload: swap (types changed) / build | 0.2 to 0.4 s (1.3 s) / 2 s for `starter` at load 7, 8 s at load 25; 4 to 13 s for the demo at load 40 |
 
 **Limits.** Replays compare fields of the top struct, 63 of them; deeper differences need `diff` of two dumps. Tapes are uncompressed. State must not hold GPU
 handles. Behaviour trees run on one thread; crowds use `Rules`. No path finding here (the demo floods its small map). Touch gives two sticks and two taps.
