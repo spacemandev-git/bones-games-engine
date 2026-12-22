@@ -10,6 +10,7 @@ model_demo time FILE FILE …                    build and bake times, triangles
 model_demo compare FILE REFERENCE.png [view]    differences with a picture, in words
 model_demo obj FILE OUT.obj [name=value …]      Wavefront export
 model_demo atlas FILE OUT.png [side]            unwraps the model into one texture; writes it and OUT_model.png
+model_demo lods FILE OUT.png                    the model whole, then at 40, 15 and 5 percent of its triangles
 model_demo print FILE                           the recipe, tidied
 model_demo guide [topic]                        how to write recipes
 """
@@ -20,8 +21,9 @@ fn triangles(m: geo.Model) -> u64 {
     for g in m.meshes { n += g.triangle_count() }
     n
 }
-fn read(path: str) -> Vec<u8> needs { std.sys.Fs } { std.sys.Fs.read(path) catch { _ => [] } }
-fn say(t: str) needs { std.sys.Stdio } { std.sys.Stdio.write_out(std.bytes.of_str("${t}\n")) catch { _ => {} } }
+fn read(path: str) -> Vec<u8> needs { std.sys.Fs } { std.sys.Fs.read(path) ?? [] }
+fn say(t: str) needs { std.sys.Stdio } { std.sys.Stdio.write_out(std.bytes.of_str("${t}\n")) ?? () }
+fn save(path: str, b: Vec<u8>) needs { std.sys.Fs, std.sys.Stdio } { std.sys.Fs.write(path, b) catch { std.sys.IoError { .. } => say("cannot write ${path}") } }
 
 /// Many models in one picture, a row each.
 fn sheet(out: str, files: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } {
@@ -41,7 +43,7 @@ fn sheet(out: str, files: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.ta
             for y in 0..c { for x in 0..c * 4 { img.pixels[((i * c + y) * 5 + j) * c * 4 + x] = r.pixels[y * c * 4 + x] } }
         }
     }
-    std.sys.Fs.write(out, model.png(img)) catch { _ => say("cannot write ${out}") }
+    save(out, model.png(img))
     0
 }
 /// Runs one command; the exit status says whether it worked.
@@ -114,7 +116,7 @@ fn tool(a: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } {
         let t3 = std.perf.now_ns()
         let pic = model.turntable(m, 420)
         let out = if names.len() > 0 { names[0].clone() } else { "build/look.png" }
-        std.sys.Fs.write(out, model.png(pic)) catch { _ => say("cannot write ${out}") }
+        save(out, model.png(pic))
         say("${triangles(m)} triangles baked; build ${(t1 - t0) / 1000000} ms, bake ${(t2 - t1) / 1000000} ms, picture ${(std.perf.now_ns() - t3) / 1000000} ms; ${out}")
         return 0
     }
@@ -122,14 +124,14 @@ fn tool(a: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } {
         let v = model.view_named(if names.len() > 1 { names[1] } else { "35 18" }) ?? model.View {}
         if names.len() > 2 { v.zoom = (std.num.parse_f64(names[2]) ?? 1.0).to_f32() }
         v.fine = 3
-        std.sys.Fs.write(names[0], model.png(model.Scene.new(m, "", 0.0).render(v, 1000, 1000))) catch { _ => say("cannot write ${names[0]}") }
+        save(names[0], model.png(model.Scene.new(m, "", 0.0).render(v, 1000, 1000)))
         return 0
     }
     if a[0] == "obj" && names.len() > 0 {
         let stem = names[0].replace(".obj", "")
         let (o, l) = model.obj(m, stem.split("/")[stem.split("/").len() - 1])
-        std.sys.write_text("${stem}.obj", o) catch { _ => say("cannot write ${stem}.obj") }
-        std.sys.write_text("${stem}.mtl", l) catch { _ => say("cannot write ${stem}.mtl") }
+        save("${stem}.obj", std.bytes.of_str(o))
+        save("${stem}.mtl", std.bytes.of_str(l))
         return 0
     }
     if a[0] == "atlas" && names.len() > 0 {
@@ -138,15 +140,29 @@ fn tool(a: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } {
         let one = model.atlas(m, std.num.clamp(side, 64, 4096))
         say("unwrapped in ${(std.perf.now_ns() - t3) / 1000000} ms: ${m.materials.len()} materials before")
         let sheet = one.materials[one.materials.len() - 1].albedo_tex
-        if sheet >= 0 { std.sys.Fs.write(names[0], model.png(one.textures[sheet.to_u64()])) catch { _ => say("cannot write ${names[0]}") } }
-        std.sys.Fs.write(names[0].replace(".png", "_model.png"), model.png(model.turntable(one, 420))) catch { _ => {} }
+        if sheet >= 0 { save(names[0], model.png(one.textures[sheet.to_u64()])) }
+        save(names[0].replace(".png", "_model.png"), model.png(model.turntable(one, 420)))
+        return 0
+    }
+    if a[0] == "lods" && names.len() > 0 {
+        let row = geo.Image { w: 2000, h: 500, pixels: Vec.filled(2000 * 500 * 4, 0u8) }
+        let t3 = std.perf.now_ns()
+        let few = model.lods(m, [1.0, 0.4, 0.15, 0.05])
+        say("reduced in ${(std.perf.now_ns() - t3) / 1000000} ms")
+        for j in 0..4u64 {
+            say("${triangles(few[j])} triangles")
+            let r = model.Scene.new(few[j], "", 0.0).render(model.View { yaw: 35.0, pitch: 18.0 }, 500, 500)
+            for y in 0..500u64 { for x in 0..2000u64 { row.pixels[(y * 2000 + j * 500) * 4 + x] = r.pixels[y * 2000 + x] } }
+        }
+        save(names[0], model.png(row))
         return 0
     }
     if a[0] == "compare" && names.len() > 0 {
-        let q = image.decode(read(names[0]), image.Caps {}) catch { _ => {
+        let q = image.decode(read(names[0]), image.Caps {}) ?? image.Image { w: 0, h: 0, pixels: [] }
+        if q.w == 0 {
             say("cannot read the picture ${names[0]}")
             return 1
-        } }
+        }
         let r = geo.Image { w: q.w, h: q.h, pixels: q.pixels.clone() }
         say(model.compare(m, r, if names.len() > 1 { names[1] } else { "auto" }))
         return 0

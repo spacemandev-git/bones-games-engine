@@ -1,0 +1,48 @@
+# model
+
+3D modelling without an editor: a short text recipe becomes a finished `geo.Model` with parts, materials, UVs, baked
+shade, wear, bones and clips. Look at it as pictures, read what is wrong as text. Everything runs on the CPU, needs no
+GPU, and gives the same mesh for the same recipe on every machine and thread count.
+
+```
+let k = model.build_text("""
+    model stool
+    param legs=3
+    seat: cylinder 0.2 0.04 at=(0,0.5,0) round=0.012 mat=oak
+    ring i legs r=0.13
+      leg: cylinder 0.018 from=(0,0,0) to=(-0.03,0.49,0) mat=walnut
+    """, "legs=4")?                         // fails { model.Bad }: the line and how to fix it
+let report = model.check(k)                 // floating, open, inside-out, z-fighting or tiny parts, triangle count
+let m = k.finish(model.Bake {})             // geo.Model, for any renderer
+let png = model.png(model.turntable(m, 420))
+let said = model.compare(m, reference, "auto")   // difference from a picture, in words
+let far = model.lods(m, [0.4, 0.15])        // also k.hulls(24), k.single_hull(32) for collision
+let one = model.atlas(m, 1024)              // unique unwrap: one material, its colour, bumps, roughness and glow painted
+let world = model.pose(m, "walk", t)        // then model.skin_matrices(m, world)
+```
+
+`model.guide(topic)` teaches the language: recipes shapes changes place materials blobs rig drawing quality example.
+The same solids are there as functions: `box lathe loft boolean Solid.bevel .shell .subdivide .bend .decimate Clay …`.
+Command line and 31 example recipes: `games/model_demo` (`tools/blood build model_demo.main -o build/model_demo`, then
+`build/model_demo look FILE`; without arguments it opens the gallery).
+
+Measured on an M-series laptop (10 cores) that was busy with other builds, so these are upper bounds:
+
+| | |
+|---|---|
+| Recipe to solids | 1–20 ms; with metaballs or many cuts 60–300 ms |
+| Full bake (40 rays, 256² patterns) | 0.06–1.5 s for 3k–48k triangles |
+| Light bake (12 rays, 128²) | 20–390 ms; all 31 models 14 s in a browser on one thread, room included |
+| Boolean fuzz | 120 odd pairs, 3 operations each: no open edge, no wrong volume |
+| LODs of a 48k model, 3 levels | 0.26 s |
+| Gallery, 628k triangles, 1920×1080 | GPU opaque 2.6, late 0.7, post 0.2 ms at best (2–4 times that while sharing the GPU); shadows have no timer; CPU 1.1–2.1 ms |
+
+Limits: booleans want closed solids and fall back to a 3D grid (rounded edges) when exact cutting fails. UVs of a plain
+`finish` repeat, so painting details needs `atlas`; it projects along the axes, keeps no texture for skinned or glass
+meshes, and fills about half the square. Skin weights come from distance to bones, not heat. Clips are keyed turns, moves
+and scales; there is no IK. The picture renderer is a small ray tracer for judging shape, not a match for the engine's
+look. LODs under 10 % lose thin parts.
+
+Methods: Wang et al. 2008 (rotation-minimising frames), Ju et al. 2002 (dual contouring), Garland and Heckbert 1997
+(quadric simplification), Taubin 1995 (smoothing), Van Oosterom and Strackee 1983 (solid angle, winding numbers), Catmull
+and Clark 1978 (subdivision), Quilez (smooth distance blends), Ericson 2005 (closest points), Schuler (tangents on screen).
