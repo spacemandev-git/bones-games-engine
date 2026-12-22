@@ -24,7 +24,7 @@ fn fw_sway(q: vec3f, root: vec2f, height: f32, reach: f32, stiff: f32, w: vec3f,
 /// Plants on the GPU, and the octahedral frames impostors are baked and shown with (Engelhardt and Dachsbacher 2008).
 const PLANT: str = """
 struct FPlant { p: vec3f, k: u32 };  // k: kind 5 | yaw 8 | scale 8 | cover 5 | tint 6
-struct FKind { size: vec4f, leaf: vec4f, lod: vec4f, more: vec4f };  // size: radius, half height, centre, stiffness; leaf: colour, translucency; lod: three distances and the last; more: height, reach, cutoff, fades with cover
+struct FKind { size: vec4f, leaf: vec4f, lod: vec4f, more: vec4f };  // size: radius, half height, centre, stiffness; leaf: colour, translucency; lod: three distances and the last; more: height, reach, unused, 1 when its leaves are cards
 const F_GRID = 8.0;
 fn f_scale(k: u32) -> f32 { return f32((k >> 13u) & 255u) * 0.01; }
 fn f_yaw(k: u32) -> vec2f { let a = f32((k >> 5u) & 255u) * 0.0245437; return vec2f(cos(a), sin(a)); }
@@ -47,8 +47,8 @@ const PLANT_IN: str = """
 @group(1) @binding(6) var f_clamp: sampler;
 struct FV { @location(0) p: vec3f, @location(1) n: vec4f, @location(2) uv: vec2f, @location(3) w: vec4f, @location(4) m: vec4f, @location(5) slot: u32 };
 fn f_dither(p: vec2f) -> f32 { return fract(52.9829189 * fract(dot(p, vec2f(0.06711056, 0.00583715)))); }
-// Entry top byte: 0 whole, 1..127 fading out, 128..255 fading in. Both halves of a change share one pattern.
-fn f_keep(e: u32, p: vec2f) -> f32 { let k = e >> 24u; if (k == 0u) { return 1.0; } let n = f_dither(floor(p)); return select(step(f32(k - 128u) / 127.0, n), step(n, f32(k) / 127.0), k < 128u); }
+// Entry top byte: 0 whole, 1..127 fading out, 128..255 fading in. The two halves take complementary samples.
+fn f_keep(e: u32, p: vec2f) -> u32 { let k = e >> 24u; if (k == 0u) { return 15u; } let n = f_dither(floor(p)); let c = f32(k & 127u) / 127.0; var m = 0u; for (var i = 0u; i < 4u; i++) { if (fract(n + f32(i) * 0.25) < c) { m |= 1u << i; } } return select(m ^ 15u, m, k < 128u); }
 fn f_sharp(a: f32, cut: f32) -> f32 { return saturate((a - cut) / max(fwidth(a), 0.02) + 0.5); }
 // Alpha that keeps its coverage as mips average it away.
 fn f_mip_alpha(uv: vec2f, size: f32) -> f32 { let d = max(dot(dpdx(uv), dpdx(uv)), dot(dpdy(uv), dpdy(uv))) * size * size; return 1.0 + max(0.5 * log2(max(d, 1e-8)), 0.0) * 0.22; }
@@ -72,6 +72,7 @@ fn f_far_color_at(i: FFar, dx: vec2f, dy: vec2f) -> vec4f { let k = i.k & 31u; l
   return textureSampleGrad(f_far_color, f_clamp, f_far_at(i.a.xy, i.f.x), k, dx, dy) * i.b.z * f_in(i.a.xy) + textureSampleGrad(f_far_color, f_clamp, f_far_at(i.a.zw, i.f.y), k, dx, dy) * i.b.w * f_in(i.a.zw) + textureSampleGrad(f_far_color, f_clamp, f_far_at(i.b.xy, i.f.z), k, dx, dy) * w2 * f_in(i.b.xy); }
 """
 const PLANT_DRAW: str = """
+struct FOut { @location(0) c: vec4f, @builtin(sample_mask) m: u32 };
 struct O { @builtin(position) p: vec4f, @location(0) w: vec3f, @location(1) n: vec3f, @location(2) uv: vec2f, @location(3) open: f32, @location(4) h: f32, @location(5) @interpolate(flat) k: u32, @location(6) @interpolate(flat) e: u32, @location(7) @interpolate(flat) m: u32 };
 @vertex fn vs(v: FV) -> O {
   let s = f_plants[v.slot & 0xffffffu]; let k = f_kinds[s.k & 31u]; let y = f_yaw(s.k); let c = f_scale(s.k); let q = f_turn(v.p, y) * c; let a = fw_wind(s.p.xz, bones.eye.w, bones.wind.xz, bones.wind.y);
@@ -81,29 +82,32 @@ struct O { @builtin(position) p: vec4f, @location(0) w: vec3f, @location(1) n: v
 // Colour of one plant: varied a little, and beyond the shadow maps darkened inside a wood as its neighbours would.
 fn f_tint(k: u32) -> vec3f { let t = f32(k >> 26u) / 63.0; let u = fract(t * 7.0); return mix(vec3f(0.80, 0.84, 0.78), vec3f(1.22, 1.12, 0.92), t) * (0.92 + 0.16 * u); }
 fn f_crowd(k: u32, h: f32) -> f32 { return mix(1.0, 0.25 + 0.75 * smoothstep(0.15, 1.0, h), f32((k >> 21u) & 31u) / 31.0); }
-fn f_shade(albedo: vec3f, n: vec3f, w: vec3f, at: vec3f, pixel: vec2f, open: f32, leafy: f32, k: u32, h: f32) -> vec3f {
+fn f_shade(albedo: vec3f, soft: vec3f, w: vec3f, at: vec3f, pixel: vec2f, open: f32, leafy: f32, k: u32, h: f32) -> vec3f {
+  let v = normalize(bones.eye.xyz - w); let n = normalize(soft + v * max(0.35 - dot(soft, v), 0.0) * leafy); // leaves on the far side of a crown still face us
   let far = smoothstep(0.75, 1.0, distance(w, bones.eye.xyz) / bones.cascade_far.w); let crowd = f_crowd(k, h); let through = f_kinds[k & 31u].leaf.w * leafy;
-  let back = saturate(-dot(n, bones.sun_dir.xyz)); var s = bones_surface(albedo * mix(vec3f(1), vec3f(1.25, 1.12, 0.55), back * through) * mix(1.0, crowd * (0.45 + 0.55 * open), far), n, mix(0.9, 0.62, leafy), 0.0);
+  let back = saturate(-dot(n, bones.sun_dir.xyz)); var s = bones_surface(albedo * mix(vec3f(1), vec3f(1.25, 1.12, 0.55), back * through) * mix(1.0, crowd * (0.45 + 0.55 * open), far), n, mix(0.9, 0.7, leafy), 0.0);
   s.translucency = through * 1.5; s.ao = open * crowd; s.ior = mix(1.4, 1.33, leafy); return bones_fog(bones_light(s, at, pixel), w);
 }
-@fragment fn fs(i: O) -> @location(0) vec4f {
+@fragment fn fs(i: O) -> FOut {
   let k = i.k & 31u; let leafy = i.m == 1u; let layer = k * 4u + select(0u, 2u, leafy); var c = textureSample(f_pictures, f_repeat, i.uv, layer); let t = textureSample(f_pictures, f_repeat, i.uv, layer + 1u).xyz * 2.0 - 1.0;
-  let cover = f_sharp(c.a * f_mip_alpha(i.uv, 512.0), 0.42); let dp1 = dpdx(i.w); let dp2 = dpdy(i.w); let du1 = dpdx(i.uv); let du2 = dpdy(i.uv); let g = normalize(i.n);
+  var a = f_sharp(c.a * f_mip_alpha(i.uv, 512.0), 0.42); let dp1 = dpdx(i.w); let dp2 = dpdy(i.w); let du1 = dpdx(i.uv); let du2 = dpdy(i.uv); let g = normalize(i.n);
   // Cotangent frame from derivatives (Mikkelsen 2010).
   let p2 = cross(dp2, g); let p1 = cross(g, dp1); let tx = p2 * du1.x + p1 * du2.x; let ty = p2 * du1.y + p1 * du2.y; let inv = inverseSqrt(max(max(dot(tx, tx), dot(ty, ty)), 1e-20));
-  var n = normalize(g * max(t.z, 0.2) + (tx * t.x + ty * t.y) * inv * select(1.0, 0.75, leafy)); var albedo = pow(c.rgb, vec3f(2.2)); var a = cover;
+  // A card seen edge-on is a streak, not a twig.
+  if (leafy) { a *= mix(1.0, smoothstep(0.06, 0.32, abs(dot(normalize(cross(dp1, dp2)), normalize(bones.eye.xyz - i.w)))), f_kinds[k].more.w); }
+  var n = normalize(g * max(t.z, 0.2) + (tx * t.x + ty * t.y) * inv * select(1.0, 0.75, leafy)); var albedo = pow(c.rgb, vec3f(2.2));
   if (i.m == 2u) { n = g; albedo = f_kinds[k].leaf.rgb; a = 1.0; } if (i.m > 0u) { albedo *= f_tint(i.k); }
-  return vec4f(f_shade(albedo, n, i.w, i.w, i.p.xy, i.open, select(0.0, 1.0, i.m > 0u), i.k, i.h), a * f_keep(i.e, i.p.xy));
+  return FOut(vec4f(f_shade(albedo, n, i.w, i.w, i.p.xy, i.open, select(0.0, 1.0, i.m > 0u), i.k, i.h), a), f_keep(i.e, i.p.xy));
 }
 @vertex fn far_vs(@builtin(vertex_index) v: u32, @location(0) slot: u32) -> FFar {
   var o = f_far(v, slot, bones.eye.xyz, false, 0.0, vec4f(0), bones.screen.y * 0.5 * bones.proj[1][1]); let s = f_plants[slot & 0xffffffu]; let k = f_kinds[s.k & 31u]; let c = f_scale(s.k);
   let a = fw_wind(s.p.xz, bones.eye.w, bones.wind.xz, bones.wind.y); o.w += fw_sway(max(o.w - s.p, vec3f(0)), s.p.xz, k.more.x * c, k.more.y * c, k.size.w, vec3f(0.3 * o.h, 0.5, 0), bones.eye.w, a); o.p = bones.vp * vec4f(o.w, 1); return o;
 }
-@fragment fn far_fs(i: FFar) -> @location(0) vec4f {
+@fragment fn far_fs(i: FFar) -> FOut {
   let k = i.k & 31u; let dx = dpdx(i.a.xy) / F_GRID; let dy = dpdy(i.a.xy) / F_GRID; let c = f_far_color_at(i, dx, dy); let w2 = 1.0 - i.b.z - i.b.w; let lift = f_mip_alpha(i.a.xy / F_GRID, 1024.0); let cover = f_sharp(c.a * lift, 0.40);
   let g = textureSampleGrad(f_far_normal, f_clamp, f_far_at(i.a.xy, i.f.x), k, dx, dy) * i.b.z + textureSampleGrad(f_far_normal, f_clamp, f_far_at(i.a.zw, i.f.y), k, dx, dy) * i.b.w + textureSampleGrad(f_far_normal, f_clamp, f_far_at(i.b.xy, i.f.z), k, dx, dy) * w2;
   let a = max(c.a, 0.004); let raw = pow(c.rgb / a, vec3f(2.2)); let e = g / a; let leafy = saturate(e.z); let n = f_turn(f_unoct(clamp(e.xy * 2.0 - 1.0, vec2f(-1), vec2f(1))), f_yaw(i.k)); let v = normalize(bones.eye.xyz - i.w);
-  return vec4f(f_shade(raw * mix(vec3f(1), f_tint(i.k), leafy), n, i.w, i.w + v * f_kinds[k].size.x * f_scale(i.k) * 0.55, i.p.xy, saturate(e.w), leafy, i.k, i.h), cover * f_keep(i.e, i.p.xy));
+  return FOut(vec4f(f_shade(raw * mix(vec3f(1), f_tint(i.k), leafy), n, i.w, i.w + v * f_kinds[k].size.x * f_scale(i.k) * 0.55, i.p.xy, saturate(e.w), leafy, i.k, i.h), cover), f_keep(i.e, i.p.xy));
 }
 """
 const PLANT_CAST: str = """
