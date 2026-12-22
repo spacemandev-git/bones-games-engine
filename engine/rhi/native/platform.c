@@ -9,7 +9,7 @@
 #endif
 
 static SDL_Window *win; static int headless, quit; static uint32_t W, H; static SDL_AudioStream *au; static SDL_Gamepad *pad[4]; static char title_[256];
-static struct { uint8_t *p; int64_t n; int used; } files[256];
+static struct { uint8_t *p; int64_t n; int used; char path[2048]; } files[256];
 
 int32_t bones_plat_open(const uint8_t *t, size_t tn, uint32_t w, uint32_t h, uint32_t flags) {
   W = w; H = h; const char *hl = getenv("BONES_HEADLESS"); headless = (flags & 1) || (hl && *hl == '1');
@@ -55,9 +55,22 @@ uint32_t bones_plat_audio_queued(void) { return au ? (uint32_t)(SDL_GetAudioStre
 void bones_plat_audio_push(const float *p, size_t n) { if (au) SDL_PutAudioStreamData(au, p, (int)(n * 4)); }
 void bones_plat_log(const uint8_t *p, size_t n) { fprintf(stderr, "%.*s\n", (int)n, p); }
 static void path_of(char *o, size_t cap, const char *root, const uint8_t *p, size_t n) { snprintf(o, cap, "%s%.*s", n && p[0] == '/' ? "" : root, (int)n, p); }
-uint32_t bones_plat_file_open(const uint8_t *p, size_t n) { char f[2048]; const char *r = getenv("BONES_ASSETS"); char root[1024]; snprintf(root, sizeof root, "%s/", r ? r : "."); path_of(f, sizeof f, root, p, n); int i = 1; while (i < 256 && files[i].used) i++; if (i == 256) return 0; files[i].used = 1; files[i].n = -2; files[i].p = NULL;
-  FILE *h = fopen(f, "rb"); if (h) { fseek(h, 0, SEEK_END); long m = ftell(h); fseek(h, 0, SEEK_SET); files[i].p = malloc(m > 0 ? m : 1); files[i].n = (int64_t)fread(files[i].p, 1, m, h); fclose(h); } return i; }
-int32_t bones_plat_file_size(uint32_t t) { return t && t < 256 && files[t].used ? (int32_t)files[t].n : -2; } // -1 pending, -2 failed
+// Assets come from $BONES_ASSETS, or the working folder, or beside the program (Contents/Resources in an app folder).
+static void asset_path(char *o, size_t cap, const uint8_t *p, size_t n) {
+  const char *r = getenv("BONES_ASSETS"), *base; char root[1024]; struct stat st; snprintf(root, sizeof root, "%s/", r ? r : "."); path_of(o, cap, root, p, n);
+  if (!r && n && p[0] != '/' && stat(o, &st) && (base = SDL_GetBasePath())) path_of(o, cap, base, p, n); }
+static int SDLCALL file_fill(void *arg) { int i = (int)(intptr_t)arg; int64_t got = -2; FILE *h = fopen(files[i].path, "rb");
+  if (h) { fseek(h, 0, SEEK_END); long m = ftell(h); fseek(h, 0, SEEK_SET); if (m >= 0 && (files[i].p = malloc(m > 0 ? m : 1))) got = (int64_t)fread(files[i].p, 1, m, h); fclose(h); } __atomic_store_n(&files[i].n, got, __ATOMIC_RELEASE); return 0; }
+static int file_slot(const uint8_t *p, size_t n) { int i = 1; while (i < 256 && files[i].used) i++; if (i == 256) return 0; files[i].used = 1; files[i].n = -1; files[i].p = NULL; asset_path(files[i].path, sizeof files[i].path, p, n); return i; }
+uint32_t bones_plat_file_open(const uint8_t *p, size_t n) { int i = file_slot(p, n); if (i) file_fill((void *)(intptr_t)i); return i; }
+uint32_t bones_plat_file_start(const uint8_t *p, size_t n) { int i = file_slot(p, n); if (i) { SDL_Thread *t = SDL_CreateThread(file_fill, "bones file", (void *)(intptr_t)i); if (t) SDL_DetachThread(t); else file_fill((void *)(intptr_t)i); } return i; }
+double bones_plat_file_time(const uint8_t *p, size_t n) { char f[2048]; struct stat st; asset_path(f, sizeof f, p, n); if (stat(f, &st)) return -1;
+#if defined(__APPLE__)
+  return st.st_mtimespec.tv_sec * 1e3 + st.st_mtimespec.tv_nsec / 1e6; }
+#else
+  return st.st_mtim.tv_sec * 1e3 + st.st_mtim.tv_nsec / 1e6; }
+#endif
+int32_t bones_plat_file_size(uint32_t t) { return t && t < 256 && files[t].used ? (int32_t)__atomic_load_n(&files[t].n, __ATOMIC_ACQUIRE) : -2; } // -1 pending, -2 failed
 uint32_t bones_plat_file_read(uint32_t t, uint8_t *o, size_t n) { if (!t || t > 255 || !files[t].used) return 0; int64_t k = files[t].n < 0 ? 0 : files[t].n; if ((size_t)k > n) k = n; if (k) memcpy(o, files[t].p, k); free(files[t].p); files[t].p = NULL; files[t].used = 0; return (uint32_t)k; }
 static void save_path(char *o, size_t cap, const uint8_t *p, size_t n) { const char *d = getenv("BONES_SAVE"); char *own = NULL; if (!d) d = own = SDL_GetPrefPath("bones", title_[0] ? title_ : "game"); char k[256]; size_t m = n < 255 ? n : 255; for (size_t i = 0; i < m; i++) k[i] = (p[i] == '/' || p[i] == '\\' || p[i] == '.') ? '_' : (char)p[i]; k[m] = 0; snprintf(o, cap, "%s/%s.sav", d ? d : ".", k); SDL_free(own); }
 int32_t bones_plat_store_set(const uint8_t *k, size_t kn, const uint8_t *v, size_t vn) { char f[2048]; save_path(f, sizeof f, k, kn); FILE *h = fopen(f, "wb"); if (!h) return -1; size_t w = fwrite(v, 1, vn, h); return fclose(h) || w != vn ? -1 : 0; }
