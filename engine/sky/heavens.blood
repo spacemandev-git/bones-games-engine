@@ -1,0 +1,94 @@
+namespace sky
+
+/// Where the sun, moon and stars stand, in world axes: -Z north, +X east, +Y up.
+@derive(Copy) pub struct Heavens {
+    pub sun: math.Vec3 = math.Vec3 { x: 0.4, y: 0.6, z: 0.35 }
+    pub moon: math.Vec3 = math.Vec3 { x: -0.4, y: 0.5, z: -0.6 }
+    /// Lit part of the moon, 0 new to 1 full. Sets the brightness of moonlight.
+    pub moon_lit: f32 = 1.0
+    /// Rows of the rotation from world axes to the fixed stars (x to the March equinox, z to the celestial north pole).
+    pub star_x: math.Vec3 = math.Vec3 { x: 0.0, y: 0.766, z: 0.643 }
+    pub star_y: math.Vec3 = math.Vec3 { x: 1.0, y: 0.0, z: 0.0 }
+    pub star_z: math.Vec3 = math.Vec3 { x: 0.0, y: 0.643, z: -0.766 }
+}
+/// A moment in universal time and a place. Degrees; north and east are positive.
+@derive(Copy) pub struct When {
+    pub year: i32 = 2026
+    pub month: i32 = 6
+    pub day: i32 = 21
+    /// Universal time, 0..24. May run past either end.
+    pub hour: f64 = 12.0
+    pub latitude: f64 = 47.0
+    pub longitude: f64 = 8.0
+}
+
+const RAD: f64 = 0.017453292519943295
+
+/// Days since noon on 1 January 2000, universal time (Fliegel and Van Flandern 1968).
+pub fn When.days(w: When) -> f64 {
+    let (y, m, d) = (w.year.to_i64(), w.month.to_i64(), w.day.to_i64())
+    let a = (m - 14) / 12
+    let jd = (1461 * (y + 4800 + a)) / 4 + (367 * (m - 2 - 12 * a)) / 12 - (3 * ((y + 4900 + a) / 100)) / 4 + d - 32075
+    (jd - 2451545).to_f64() - 0.5 + w.hour / 24.0
+}
+/// Sun and moon from the low-precision series of the Astronomical Almanac: good to about 0.01 and 0.3 degrees.
+pub fn Heavens.at(w: When) -> Heavens {
+    let n = w.days()
+    let tilt = (23.439 - 0.0000004 * n) * RAD
+    let g = (357.528 + 0.9856003 * n) * RAD
+    let sun_l = (280.460 + 0.9856474 * n + 1.915 * g.sin() + 0.020 * (2.0 * g).sin()) * RAD
+    let t = n / 36525.0
+    let moon_l = (218.32 + 481267.881 * t + 6.29 * wave(135.0, 477198.87, t) - 1.27 * wave(259.3, -413335.36, t) + 0.66 * wave(235.7, 890534.22, t) + 0.21 * wave(269.9, 954397.74, t) - 0.19 * wave(357.5, 35999.05, t) - 0.11 * wave(186.5, 966404.03, t)) * RAD
+    let moon_b = (5.13 * wave(93.3, 483202.02, t) + 0.28 * wave(228.2, 960400.89, t) - 0.28 * wave(318.3, 6003.15, t) - 0.17 * wave(217.6, -407332.21, t)) * RAD
+    let turn = ((18.697374558 + 24.06570982441908 * n) * 15.0 + w.longitude) * RAD
+    let (sl, cl) = (turn.sin(), turn.cos())
+    let (sp, cp) = ((w.latitude * RAD).sin(), (w.latitude * RAD).cos())
+    // Equatorial axes seen from the ground: x is east, y up, z south.
+    let x = math.Vec3.new((-sl).to_f32(), (cp * cl).to_f32(), (sp * cl).to_f32())
+    let y = math.Vec3.new(cl.to_f32(), (cp * sl).to_f32(), (sp * sl).to_f32())
+    let z = math.Vec3.new(0.0, sp.to_f32(), (-cp).to_f32())
+    let sun = ecliptic(sun_l, 0.0, tilt)
+    let moon = ecliptic(moon_l, moon_b, tilt)
+    Heavens {
+        sun: x.scale(sun.x).add(y.scale(sun.y)).add(z.scale(sun.z))
+        moon: x.scale(moon.x).add(y.scale(moon.y)).add(z.scale(moon.z))
+        moon_lit: (1.0 - sun.dot(moon)) * 0.5
+        star_x: x
+        star_y: y
+        star_z: z
+    }
+}
+fn wave(start: f64, rate: f64, t: f64) -> f64 { ((start + rate * t) * RAD).sin() }
+/// Ecliptic longitude and latitude to a unit vector in equatorial axes.
+fn ecliptic(l: f64, b: f64, tilt: f64) -> math.Vec3 {
+    let (x, y, z) = (b.cos() * l.cos(), b.cos() * l.sin(), b.sin())
+    math.Vec3.new(x.to_f32(), (y * tilt.cos() - z * tilt.sin()).to_f32(), (y * tilt.sin() + z * tilt.cos()).to_f32())
+}
+/// A sun at `height` degrees over the horizon and `bearing` degrees clockwise from north, with a full moon opposite.
+pub fn Heavens.angles(height: f32, bearing: f32) -> Heavens {
+    let (h, b) = (height * std.f32.PI / 180.0, bearing * std.f32.PI / 180.0)
+    Heavens.towards(math.Vec3.new(h.cos() * b.sin(), h.sin(), -(h.cos() * b.cos())))
+}
+/// A sun in direction `sun`. The moon stands opposite, but at least 25 degrees high once the sun has set.
+pub fn Heavens.towards(sun: math.Vec3) -> Heavens {
+    let s = sun.normalize_or_zero()
+    let m = math.Vec3.new(-s.x, std.f32.max(-s.y, 0.0) + 0.45, -s.z)
+    Heavens { sun: s, moon: m.normalize_or_zero(), ..Heavens {} }
+}
+
+test "the sun stands where the almanac says" {
+    // Greenwich, summer solstice noon: 90 - 51.48 + 23.44 = 61.96 degrees high, due south.
+    let a = Heavens.at(When { year: 2026, month: 6, day: 21, hour: 12.03, latitude: 51.48, longitude: 0.0 })
+    assert (a.sun.y.asin() * 57.29578 - 61.96).abs() < 0.1 && a.sun.z > 0.4 && a.sun.x.abs() < 0.01
+    // Morning is in the east, midnight below.
+    assert Heavens.at(When { hour: 6.0, longitude: 0.0 }).sun.x > 0.5
+    assert Heavens.at(When { hour: 0.0, longitude: 0.0 }).sun.y < 0.0
+    // Full moon of 29 June 2026, 23:57; new moon of 12 August 2026 with a total eclipse of the sun.
+    assert Heavens.at(When { year: 2026, month: 6, day: 29, hour: 23.9 }).moon_lit > 0.99
+    let e = Heavens.at(When { year: 2026, month: 8, day: 12, hour: 17.8 })
+    assert e.moon_lit < 0.002 && e.sun.dot(e.moon) > 0.999
+}
+test "the pole star keeps its place" {
+    let h = Heavens.at(When { latitude: 40.0, hour: 3.0 })
+    assert (h.star_z.y - 0.6428).abs() < 0.001 && h.star_z.z < 0.0
+}

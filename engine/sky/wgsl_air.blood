@@ -1,0 +1,130 @@
+namespace sky
+
+/// Uniforms and the atmosphere shared by every pass. The including shader binds `k` at group 1, binding 0.
+const COMMON: str = """
+struct SkyLayer { a: vec4f, b: vec4f, c: vec4f };  // cover, form, base m, height m; weather map offset xy, noise offset xz; density, noise offset y, unused
+struct SkyPlaced { p: vec4f, s: vec4f, r: vec4f };  // base centre, shape; size, density; cos, sin, noise offset, unused
+struct SkyBox { p: vec4f, h: vec4f, c: vec4f };     // centre, density; half size, edge; colour, unused
+struct SkyK {
+  air: vec4f,     // haze, ground albedo, lights in the air (1 sun, 2 sun and moon), light left under the clouds
+  sun: vec4f, sun_e: vec4f,    // direction, cos radius; light above the atmosphere, unused
+  moon: vec4f, moon_e: vec4f,  // the same for the moon; w = brightness of its disc
+  key: vec4f, key_e: vec4f,    // the light that clouds and fog see
+  up: vec4f, down: vec4f,      // average light from above and from below
+  flash: vec4f,   // lightning: place, strength
+  band: vec4f,    // lowest cloud base, highest top, layers, placed clouds
+  layers: array<SkyLayer, 2>,
+  cirrus: vec4f, cirrus_b: vec4f,  // cover, height, density, stretch angle; map offset
+  placed: array<SkyPlaced, 8>,
+  fog: vec4f, fog_c: vec4f,    // density, falloff, base, forward scattering; colour, unused
+  boxes: array<SkyBox, 8>,
+  map: vec4f, slope: vec4f,    // cloud shadow map: centre xz, 1 / width, light left beyond it; key light xz / y, fog boxes, unused
+  size: vec4f,    // march w, h; resolved w, h
+  step: vec4f,    // this frame's pixel offset xy, steps, frame index
+  wind: vec4f,    // cloud drift since the last frame; face of the environment cube to draw, -1 for all
+  vol: vec4f,     // air volume: far m, curve, unused, history is valid
+  star_x: vec4f, star_y: vec4f, star_z: vec4f,  // world to the fixed stars; w: star brightness, milky way, seconds
+};
+@group(1) @binding(0) var<uniform> k: SkyK;
+const PI: f32 = 3.14159265;
+const RG: f32 = 6360000.0; const RT: f32 = 6460000.0;
+/// Height above the sea of a point given relative to the eye in x and z, and in world metres in y.
+fn altitude(q: vec3f) -> f32 { let r2 = dot(q.xz, q.xz); let s = RG + q.y; return (q.y * (2.0 * RG + q.y) + r2) / (sqrt(s * s + r2) + RG); }
+/// Distances at which a ray from height `e` with slope `mu` meets the sphere at height `h`; x > y when it misses.
+fn shell(e: f32, mu: f32, h: f32) -> vec2f {
+  let b = (RG + e) * mu; let c = (e - h) * (2.0 * RG + e + h); let d = b * b - c; if (d < 0.0) { return vec2f(1.0, -1.0); }
+  let q = -(b + select(-1.0, 1.0, b >= 0.0) * sqrt(d)); if (q == 0.0) { return vec2f(0.0); } let t = c / q; return vec2f(min(q, t), max(q, t));
+}
+fn hits_ground(e: f32, mu: f32) -> bool { let g = shell(max(e, 1.0), mu, 0.0); return mu < 0.0 && g.x > 0.0; }
+struct Air { ray: vec3f, mie: f32, ext: vec3f };  // per metre
+fn air_at(h: f32) -> Air {
+  let r = vec3f(5.802e-6, 13.558e-6, 33.1e-6) * exp(-max(h, 0.0) / 8000.0); let m = exp(-max(h, 0.0) / 1200.0) * k.air.x;
+  let o = vec3f(0.650e-6, 1.881e-6, 0.085e-6) * max(0.0, 1.0 - abs(h - 25000.0) / 15000.0); return Air(r, 3.996e-6 * m, r + 4.44e-6 * m + o);
+}
+fn hg(g: f32, c: f32) -> f32 { let d = 1.0 + g * g - 2.0 * g * c; return (1.0 - g * g) / (4.0 * PI * d * sqrt(d)); }
+fn ray_phase(c: f32) -> f32 { return 3.0 / (16.0 * PI) * (1.0 + c * c); }
+fn trans_uv(h: f32, mu: f32) -> vec2f {
+  let H = sqrt((RT - RG) * (RT + RG)); let r = RG + clamp(h, 0.0, RT - RG); let rho = sqrt(max((r - RG) * (r + RG), 0.0));
+  let d = max(0.0, -r * mu + sqrt(max(r * r * (mu * mu - 1.0) + RT * RT, 0.0))); let lo = RT - r; let hi = rho + H;
+  return vec2f(((d - lo) / (hi - lo)) * (255.0 / 256.0) + 0.5 / 256.0, (rho / H) * (63.0 / 64.0) + 0.5 / 64.0);
+}
+fn ign(p: vec2f) -> f32 { return fract(52.9829189 * fract(dot(p, vec2f(0.06711056, 0.00583715)))); }
+"""
+/// Reads of the finished tables: needs `trans`, `multi` and `clamped` bound.
+const TABLES: str = """
+/// Light from a disc in direction cosine `mu` that reaches height `h`, 0 behind the planet.
+fn sun_at(h: f32, mu: f32) -> vec3f {
+  let g = max(h, 0.0); let dip = -sqrt(g * (2.0 * RG + g)) / (RG + g); return textureSampleLevel(trans, clamped, trans_uv(h, mu), 0.0).rgb * smoothstep(-0.0065, 0.0065, mu - dip);
+}
+fn multi_at(h: f32, mu: f32) -> vec3f { return textureSampleLevel(multi, clamped, (vec2f(mu * 0.5 + 0.5, clamp(h / (RT - RG), 0.0, 1.0)) * 31.0 + 0.5) / 32.0, 0.0).rgb; }
+struct Haze { l: vec3f, t: vec3f };
+/// Clear air between two distances along a ray.
+fn air_between(eye_y: f32, d: vec3f, a: f32, b: f32, steps: i32) -> Haze {
+  var o = Haze(vec3f(0), vec3f(1)); let cs = dot(d, k.sun.xyz); let cm = dot(d, k.moon.xyz); var t0 = a;
+  let ps = vec2f(ray_phase(cs), mix(hg(0.8, cs), hg(-0.3, cs), 0.1)); let pm = vec2f(ray_phase(cm), hg(0.8, cm));
+  for (var i = 0; i < steps; i++) {
+    let f = (f32(i) + 1.0) / f32(steps); let t1 = a + (b - a) * f * f; let t = mix(t0, t1, 0.45); let q = vec3f(d.x * t, eye_y + d.y * t, d.z * t); let h = altitude(q);
+    let up = normalize(vec3f(q.x, q.y + RG, q.z)); let m = air_at(h); let ms = dot(up, k.sun.xyz);
+    var s = (sun_at(h, ms) * (m.ray * ps.x + m.mie * ps.y) + multi_at(h, ms) * (m.ray + m.mie)) * k.sun_e.rgb;
+    if (k.air.z > 1.5) { let mm = dot(up, k.moon.xyz); s += (sun_at(h, mm) * (m.ray * pm.x + m.mie * pm.y) + multi_at(h, mm) * (m.ray + m.mie)) * k.moon_e.rgb; }
+    s *= mix(k.air.w, 1.0, smoothstep(k.band.x, k.band.x + 600.0, h));
+    let e = max(m.ext, vec3f(1e-12)); let x = exp(-e * (t1 - t0)); o.l += o.t * s * (1.0 - x) / e; o.t *= x; t0 = t1;
+  }
+  return o;
+}
+"""
+/// Transmittance, multiple scattering and sky view (Bruneton 2008, Hillaire 2020).
+const AIR_TABLES: str = """
+@group(1) @binding(1) var trans: texture_2d<f32>;
+@group(1) @binding(2) var multi: texture_2d<f32>;
+@group(1) @binding(3) var clamped: sampler;
+@group(1) @binding(4) var dst: texture_storage_2d<rgba16float, write>;
+@compute @workgroup_size(8, 8) fn transmittance(@builtin(global_invocation_id) id: vec3u) {
+  let u = vec2f(id.xy) / vec2f(255.0, 63.0); let H = sqrt((RT - RG) * (RT + RG)); let rho = H * u.y; let r = sqrt(rho * rho + RG * RG); let lo = RT - r; let d = lo + u.x * (rho + H - lo);
+  var mu = 1.0; if (d > 0.0) { mu = clamp((H * H - rho * rho - d * d) / (2.0 * r * d), -1.0, 1.0); } var o = vec3f(0);
+  for (var i = 0; i < 40; i++) { let t = (f32(i) + 0.5) / 40.0 * d; o += air_at(sqrt(r * r + t * t + 2.0 * r * mu * t) - RG).ext * d / 40.0; }
+  textureStore(dst, id.xy, vec4f(exp(-o), 1));
+}
+@compute @workgroup_size(8, 8) fn scattering(@builtin(global_invocation_id) id: vec3u) {
+  let u = vec2f(id.xy) / 31.0; let ms = u.x * 2.0 - 1.0; let h0 = clamp(u.y * (RT - RG), 10.0, RT - RG - 10.0); let sun = vec3f(sqrt(max(1.0 - ms * ms, 0.0)), ms, 0.0); var L = vec3f(0); var F = vec3f(0);
+  for (var j = 0; j < 64; j++) {
+    let z = 1.0 - (2.0 * f32(j) + 1.0) / 64.0; let a = f32(j) * 2.39996323; let s = sqrt(1.0 - z * z); let d = vec3f(s * cos(a), z, s * sin(a));
+    let g = shell(h0, d.y, 0.0); let ground = g.x > 0.0; let far = select(shell(h0, d.y, RT - RG).y, g.x, ground); var T = vec3f(1); let dt = far / 20.0;
+    for (var i = 0; i < 20; i++) {
+      let t = (f32(i) + 0.4) * dt; let q = vec3f(d.x * t, h0 + d.y * t, d.z * t); let h = altitude(q); let m = air_at(h); let sc = m.ray + m.mie; let x = exp(-m.ext * dt); let w = T * (1.0 - x) / max(m.ext, vec3f(1e-12));
+      L += w * sc * sun_at(h, dot(normalize(vec3f(q.x, q.y + RG, q.z)), sun)) / (4.0 * PI); F += w * sc; T *= x;
+    }
+    if (ground) { let q = vec3f(d.x * far, h0 + d.y * far + RG, d.z * far); let n = dot(normalize(q), sun); L += T * k.air.y / PI * max(n, 0.0) * sun_at(0.0, n); }
+  }
+  L /= 64.0; F /= 64.0; textureStore(dst, id.xy, vec4f(L / (1.0 - F), 1));
+}
+@compute @workgroup_size(8, 8) fn sky_view(@builtin(global_invocation_id) id: vec3u) {
+  let size = vec2f(textureDimensions(dst)); let e = max(bones.eye.y, 1.0); let d = view_dir((vec2f(id.xy) + 0.5) / size, e);
+  let top = shell(e, d.y, RT - RG); let g = shell(e, d.y, 0.0); let ground = d.y < 0.0 && g.x > 0.0;
+  if (top.y <= 0.0 || top.x > top.y) { textureStore(dst, id.xy, vec4f(0, 0, 0, 1)); return; }
+  let a = max(top.x, 0.0); let b = select(top.y, g.x, ground); let s = air_between(e, d, a, b, 32); var c = s.l;
+  if (ground) { let n = normalize(vec3f(d.x * b, e + d.y * b + RG, d.z * b)); let ms = dot(n, k.sun.xyz); let mm = dot(n, k.moon.xyz);
+    c += s.t * k.air.y * k.air.w * ((sun_at(0.0, ms) * max(ms, 0.0) / PI + multi_at(0.0, ms)) * k.sun_e.rgb + (sun_at(0.0, mm) * max(mm, 0.0) / PI + multi_at(0.0, mm)) * k.moon_e.rgb); }
+  textureStore(dst, id.xy, vec4f(c, dot(s.t, vec3f(0.333))));
+}
+"""
+/// The sky-view table's mapping: azimuth from the key light, height from the horizon, both finer near zero.
+const VIEW_MAP: str = """
+fn view_limits(eye_y: f32) -> vec3f { let h = max(eye_y, 1.0); let r = RG + h; let dip = atan2(sqrt(h * (2.0 * RG + h)), RG); let up = select(PI * 0.5 + dip, dip - acos(clamp(RT / r, 0.0, 1.0)), r > RT); return vec3f(-dip, up, PI * 0.5 - dip); }
+fn view_dir(uv: vec2f, eye_y: f32) -> vec3f {
+  let m = view_limits(eye_y); let c = 1.0 - 2.0 * uv.y; let e = m.x + select(-c * c * m.z, c * c * m.y, c > 0.0); let q = uv.x * 2.0 - 1.0; let a = atan2(k.key.z, k.key.x) + sign(q) * q * q * PI;
+  return vec3f(cos(e) * cos(a), sin(e), cos(e) * sin(a));
+}
+fn view_uv(d: vec3f, eye_y: f32) -> vec2f {
+  let m = view_limits(eye_y); let e = asin(clamp(d.y, -1.0, 1.0)) - m.x; let half = 0.5 / 144.0;
+  var v = 0.5 - 0.5 * sqrt(clamp(e / m.y, 0.0, 1.0)); if (e > 0.0) { v = min(v, 0.5 - half); } else { v = max(0.5 + 0.5 * sqrt(clamp(-e / m.z, 0.0, 1.0)), 0.5 + half); }
+  var a = atan2(d.z, d.x) - atan2(k.key.z, k.key.x); a -= round(a / (2.0 * PI)) * 2.0 * PI; return vec2f(0.5 + 0.5 * sign(a) * sqrt(abs(a) / PI), v);
+}
+"""
+const SCREEN: str = """
+/// Unit ray through a point of the screen; w = its length per metre of depth.
+fn screen_ray(uv: vec2f) -> vec4f {
+  let n = vec2f(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0); let v = vec3f((n.x + bones.proj[2][0]) / bones.proj[0][0], (n.y + bones.proj[2][1]) / bones.proj[1][1], -1.0); let l = length(v);
+  return vec4f((vec4f(v, 0.0) * bones.view).xyz / l, l);
+}
+"""

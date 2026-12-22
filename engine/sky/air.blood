@@ -1,0 +1,136 @@
+namespace sky
+
+/// The same atmosphere as the shaders, on the CPU and coarse: it gives `gfx.Environment` its colours without a read-back.
+struct Air {
+    /// Multiple scattering by sun height (32) and height above the sea (6).
+    multi: Vec<math.Vec3>
+}
+const GROUND_R: f32 = 6360000.0
+const AIR_TOP: f32 = 100000.0
+const MU: u32 = 32
+const LEVELS: u32 = 6
+const GROUND_ALBEDO: f32 = 0.22
+
+@derive(Copy) struct Medium { ray: math.Vec3, mie: f32, ext: math.Vec3 }
+fn medium(h: f32, haze: f32) -> Medium {
+    let y = std.f32.max(h, 0.0)
+    let r = math.Vec3.new(5.802e-6, 13.558e-6, 33.1e-6).scale((-y / 8000.0).exp())
+    let m = (-y / 1200.0).exp() * haze
+    let o = std.f32.max(0.0, 1.0 - (y - 25000.0).abs() / 15000.0)
+    Medium { ray: r, mie: 3.996e-6 * m, ext: r.add(math.Vec3.splat(4.44e-6 * m)).add(math.Vec3.new(0.650e-6, 1.881e-6, 0.085e-6).scale(o)) }
+}
+fn exp3(v: math.Vec3) -> math.Vec3 { math.Vec3.new((-v.x).exp(), (-v.y).exp(), (-v.z).exp()) }
+/// Height above the sea `t` metres along a ray from height `h` with slope `mu`.
+fn height_on(h: f32, mu: f32, t: f32) -> f32 {
+    let (y, r) = (h + mu * t, t * std.f32.max(1.0 - mu * mu, 0.0).sqrt())
+    let s = GROUND_R + y
+    (y * (2.0 * GROUND_R + y) + r * r) / ((s * s + r * r).sqrt() + GROUND_R)
+}
+/// Metres to the sphere at height `to`; negative when the ray misses it.
+fn reach(h: f32, mu: f32, to: f32, near: bool) -> f32 {
+    let (b, c) = ((GROUND_R + h) * mu, (h - to) * (2.0 * GROUND_R + h + to))
+    let d = b * b - c
+    if d < 0.0 { return -1.0 }
+    let q = if b >= 0.0 { -(b + d.sqrt()) } else { d.sqrt() - b }
+    let p = if q == 0.0 { 0.0f32 } else { c / q }
+    if near { std.f32.min(q, p) } else { std.f32.max(q, p) }
+}
+/// Share of a light in direction cosine `mu` that reaches height `h`, 0 behind the planet.
+fn sunlight(h: f32, mu: f32, haze: f32) -> math.Vec3 {
+    let y = std.f32.clamp(h, 1.0, AIR_TOP - 1.0)
+    let dip = -(y * (2.0 * GROUND_R + y)).sqrt() / (GROUND_R + y)
+    let seen = std.f32.smoothstep(-0.0065, 0.0065, mu - dip)
+    if seen <= 0.0 { return math.Vec3.ZERO }
+    let far = reach(y, mu, AIR_TOP, false)
+    let o = math.Vec3.ZERO
+    let t0: f32 = 0.0
+    for i in 0..16u32 {
+        let f = (i + 1).to_f32() / 16.0
+        let t1 = far * f * f
+        o = o.add(medium(height_on(y, mu, (t0 + t1) * 0.5), haze).ext.scale(t1 - t0))
+        t0 = t1
+    }
+    exp3(o).scale(seen)
+}
+fn Air.new() -> Air {
+    let multi: Vec<math.Vec3> = []
+    for l in 0..LEVELS { for m in 0..MU {
+        let h = 20.0 + 40000.0 * (l * l).to_f32() / 25.0
+        let mu = m.to_f32() / (MU - 1).to_f32() * 2.0 - 1.0
+        let sun = math.Vec3.new((1.0 - mu * mu).sqrt(), mu, 0.0)
+        let light = math.Vec3.ZERO
+        let back = math.Vec3.ZERO
+        for j in 0..24u32 {
+            let z = 1.0 - (2.0 * j.to_f32() + 1.0) / 24.0
+            let (a, s) = (j.to_f32() * 2.3999632, (1.0 - z * z).sqrt())
+            let d = math.Vec3.new(s * a.cos(), z, s * a.sin())
+            let g = if z < 0.0 { reach(h, z, 0.0, true) } else { -1.0f32 }
+            let dt = (if g > 0.0 { g } else { reach(h, z, AIR_TOP, false) }) / 10.0
+            let through = math.Vec3.ONE
+            for i in 0..10u32 {
+                let t = (i.to_f32() + 0.4) * dt
+                let y = height_on(h, z, t)
+                let k = medium(y, 1.0)
+                let q = math.Vec3.new(d.x * t, h + d.y * t + GROUND_R, d.z * t).normalize_or_zero()
+                let x = exp3(k.ext.scale(dt))
+                let w = through.mul(math.Vec3.ONE.sub(x)).div(k.ext.max(math.Vec3.splat(1.0e-12))).mul(k.ray.add(math.Vec3.splat(k.mie)))
+                light = light.add(w.mul(sunlight(y, q.dot(sun), 1.0)).scale(0.0795775))
+                back = back.add(w)
+                through = through.mul(x)
+            }
+            if g > 0.0 {
+                let c = math.Vec3.new(d.x * g, h + d.y * g + GROUND_R, d.z * g).normalize_or_zero().dot(sun)
+                light = light.add(through.mul(sunlight(1.0, c, 1.0)).scale(std.f32.max(c, 0.0) * GROUND_ALBEDO / std.f32.PI))
+            }
+        }
+        multi.push(light.scale(1.0 / 24.0).div(math.Vec3.ONE.sub(back.scale(1.0 / 24.0))))
+    } }
+    Air { multi }
+}
+fn Air.multi_at(a: Air, h: f32, mu: f32) -> math.Vec3 {
+    let u = std.f32.clamp(mu * 0.5 + 0.5, 0.0, 1.0) * (MU - 1).to_f32()
+    let v = std.f32.clamp((std.f32.max(h, 0.0) / 40000.0 * 25.0).sqrt(), 0.0, (LEVELS - 1).to_f32())
+    let i = std.num.min(u.floor().to_u32(), MU - 2)
+    let j = std.num.min(v.floor().to_u32(), LEVELS - 2)
+    let (x, y) = (u - i.to_f32(), v - j.to_f32())
+    let k = (j * MU + i).to_u64()
+    a.multi[k].lerp(a.multi[k + 1], x).lerp(a.multi[k + MU.to_u64()].lerp(a.multi[k + MU.to_u64() + 1], x), y)
+}
+/// Clear-sky radiance along `d` for a light of strength 1 in direction `sun`.
+fn Air.radiance(a: Air, h: f32, d: math.Vec3, sun: math.Vec3, haze: f32) -> math.Vec3 {
+    let y = std.f32.clamp(h, 1.0, AIR_TOP - 1.0)
+    let g = if d.y < 0.0 { reach(y, d.y, 0.0, true) } else { -1.0f32 }
+    let far = if g > 0.0 { g } else { reach(y, d.y, AIR_TOP, false) }
+    let c = d.dot(sun)
+    let ray = 3.0 / (16.0 * std.f32.PI) * (1.0 + c * c)
+    let q = 1.64 - 1.6 * c
+    let mie = 0.36 / (4.0 * std.f32.PI * q * q.sqrt())
+    let sum = math.Vec3.ZERO
+    let through = math.Vec3.ONE
+    let t0: f32 = 0.0
+    for i in 0..12u32 {
+        let f = (i + 1).to_f32() / 12.0
+        let t1 = far * f * f
+        let t = (t0 + t1) * 0.5
+        let z = height_on(y, d.y, t)
+        let k = medium(z, haze)
+        let mu = math.Vec3.new(d.x * t, y + d.y * t + GROUND_R, d.z * t).normalize_or_zero().dot(sun)
+        let into = sunlight(z, mu, haze).mul(k.ray.scale(ray).add(math.Vec3.splat(k.mie * mie))).add(a.multi_at(z, mu).mul(k.ray.add(math.Vec3.splat(k.mie))))
+        let x = exp3(k.ext.scale(t1 - t0))
+        sum = sum.add(through.mul(into).mul(math.Vec3.ONE.sub(x)).div(k.ext.max(math.Vec3.splat(1.0e-12))))
+        through = through.mul(x)
+        t0 = t1
+    }
+    sum
+}
+
+test "noon is blue, sunset is red, night is dark" {
+    let a = Air.new()
+    let up = math.Vec3.Y
+    let noon = a.radiance(2.0, up, math.Vec3.new(0.5, 0.86, 0.0), 1.0)
+    assert noon.z > noon.x * 2.0 && noon.z > 0.02 && noon.z < 0.2
+    let low = sunlight(2.0, 0.02, 1.0)
+    assert low.x > low.z * 10.0 && sunlight(2.0, 0.9, 1.0).x > 0.85
+    let night = a.radiance(2.0, up, math.Vec3.new(0.9, -0.43, 0.0), 1.0)
+    assert night.z < noon.z * 0.001
+}

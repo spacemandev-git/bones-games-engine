@@ -1,0 +1,73 @@
+namespace sky
+
+/// Textures baked once at start: cloud noise in 3D, weather maps, shapes of single clouds, the Milky Way.
+const BAKE: str = """
+struct Bake { n: vec4u };  // blobs, first level's size
+@group(0) @binding(0) var dst3: texture_storage_3d<rgba8unorm, write>;
+@group(0) @binding(1) var dst2: texture_storage_2d<rgba8unorm, write>;
+@group(0) @binding(2) var<storage, read> blobs: array<vec4f>;  // pairs: centre, radius; squash, channel, unused
+@group(0) @binding(3) var src3: texture_3d<f32>;
+fn hash3(v: vec3u) -> vec3f { var h = v * 1664525u + 1013904223u; h.x += h.y * h.z; h.y += h.z * h.x; h.z += h.x * h.y; h ^= h >> vec3u(16u); h.x += h.y * h.z; h.y += h.z * h.x; h.z += h.x * h.y; return vec3f(h >> vec3u(8u)) / 16777216.0; }
+fn wrap3(c: vec3i, n: i32, seed: u32) -> vec3f { return hash3(vec3u(((c % n) + n) % n) + seed * 131u); }
+/// Tiling cell noise: 1 in the middle of a cell, 0 far away.
+fn cells(p: vec3f, n: i32, seed: u32) -> f32 {
+  let q = p * f32(n); let i = vec3i(floor(q)); let f = fract(q); var m = 1.0;
+  for (var z = -1; z <= 1; z++) { for (var y = -1; y <= 1; y++) { for (var x = -1; x <= 1; x++) { let o = vec3i(x, y, z); let d = vec3f(o) + wrap3(i + o, n, seed) - f; m = min(m, dot(d, d)); } } }
+  return 1.0 - sqrt(m);
+}
+fn grad(c: vec3i, n: i32, seed: u32, f: vec3f) -> f32 { return dot(normalize(wrap3(c, n, seed) * 2.0 - 1.0 + vec3f(1e-4)), f); }
+/// Tiling gradient noise, -1..1.
+fn waves(p: vec3f, n: i32, seed: u32) -> f32 {
+  let q = p * f32(n); let i = vec3i(floor(q)); let f = fract(q); let u = f * f * f * (f * (f * 6.0 - 15.0) + 10.0); var c = array<f32, 8>();
+  for (var j = 0; j < 8; j++) { let o = vec3i(j & 1, (j >> 1u) & 1, (j >> 2u) & 1); c[j] = grad(i + o, n, seed, f - vec3f(o)); }
+  let a = mix(vec4f(c[0], c[2], c[4], c[6]), vec4f(c[1], c[3], c[5], c[7]), u.x); let b = mix(a.xz, a.yw, u.y); return mix(b.x, b.y, u.z) * 1.5;
+}
+fn waves_sum(p: vec3f, n: i32, oct: i32, seed: u32) -> f32 { var s = 0.0; var a = 0.5; var m = n; for (var i = 0; i < oct; i++) { s += a * waves(p, m, seed + u32(i)); a *= 0.5; m *= 2; } return s; }
+fn cells_sum(p: vec3f, n: i32, seed: u32) -> f32 { return cells(p, n, seed) * 0.625 + cells(p, n * 2, seed + 1u) * 0.25 + cells(p, n * 4, seed + 2u) * 0.125; }
+fn lift(v: f32, lo: f32, hi: f32) -> f32 { return clamp((v - lo) / (hi - lo), 0.0, 1.0); }
+@compute @workgroup_size(4, 4, 4) fn shape_noise(@builtin(global_invocation_id) id: vec3u) {
+  let p = (vec3f(id) + 0.5) / vec3f(textureDimensions(dst3)); let w = cells_sum(p, 5, 11u); let v = lift(waves_sum(p, 4, 5, 3u), -0.55, 0.55);
+  textureStore(dst3, id, vec4f(lift(mix(w, v + (1.0 - v) * w * 0.7, 0.55), 0.15, 0.95), lift(cells_sum(p, 8, 21u), 0.1, 0.85), lift(cells_sum(p, 16, 31u), 0.1, 0.85), v));
+}
+@compute @workgroup_size(4, 4, 4) fn fine_noise(@builtin(global_invocation_id) id: vec3u) {
+  let p = (vec3f(id) + 0.5) / vec3f(textureDimensions(dst3)); let b = cells_sum(p, 4, 41u); let r = 1.0 - abs(waves_sum(p, 4, 4, 51u)) * 2.2;
+  textureStore(dst3, id, vec4f(lift(b, 0.1, 0.85), clamp(r, 0.0, 1.0), lift(waves_sum(p, 3, 4, 61u), -0.55, 0.55), lift(cells_sum(p, 8, 71u), 0.1, 0.85)));
+}
+@compute @workgroup_size(4, 4, 4) fn halve(@builtin(global_invocation_id) id: vec3u) {
+  var s = vec4f(0); for (var i = 0u; i < 8u; i++) { s += textureLoad(src3, id * 2u + vec3u(i & 1u, (i >> 1u) & 1u, (i >> 2u) & 1u), 0); } textureStore(dst3, id, s / 8.0);
+}
+/// r: single clouds, g: large fields of them, b: how tall, a: streaks of ice. Each spread evenly over 0..1.
+@compute @workgroup_size(8, 8) fn weather_map(@builtin(global_invocation_id) id: vec3u) {
+  let p = vec3f((vec2f(id.xy) + 0.5) / vec2f(textureDimensions(dst2)), 0.0); let w = vec3f(waves_sum(p + vec3f(0, 0, 0.3), 9, 3, 5u), waves_sum(p + vec3f(0, 0, 0.7), 9, 3, 6u), 0.0) * 0.022;
+  let q = p + w; let c = cells(q, 34, 7u) * 0.62 + cells(q + 0.37, 71, 8u) * 0.38; let v = waves_sum(p, 22, 4, 9u);
+  let s = p + vec3f(waves_sum(p, 5, 4, 12u), waves_sum(p + 0.5, 5, 4, 13u), 0.0) * 0.07; var ice = 0.0; var a = 0.5;
+  for (var i = 0; i < 5; i++) { let f = i32(1 << u32(i)); let g = s * vec3f(4.0, 26.0, 1.0) * f32(f); ice += a * waves2(g, vec2i(4, 26) * f, 14u + u32(i)); a *= 0.55; }
+  textureStore(dst2, id.xy, vec4f(even((c - 0.45) * 1.05 + v * 0.55, 0.0, 0.24), even(waves_sum(p, 7, 5, 10u), 0.0, 0.21), even(waves_sum(p, 26, 3, 15u) , 0.0, 0.2), even(ice, 0.0, 0.21)));
+}
+/// Normal distribution to an even one.
+fn even(x: f32, mean: f32, dev: f32) -> f32 { let t = (x - mean) / dev; return 1.0 / (1.0 + exp(-1.7 * t)); }
+fn waves2(p: vec3f, n: vec2i, seed: u32) -> f32 {
+  let i = vec2i(floor(p.xy)); let f = fract(p.xy); let u = f * f * (3.0 - 2.0 * f); var c = array<f32, 4>();
+  for (var j = 0; j < 4; j++) { let o = vec2i(j & 1, j >> 1u); let g = hash3(vec3u(vec2u(((i + o) % n + n) % n), seed)).xy * 2.0 - 1.0; c[j] = dot(normalize(g + 1e-4), f - vec2f(o)); }
+  return mix(mix(c[0], c[1], u.x), mix(c[2], c[3], u.x), u.y) * 1.5;
+}
+/// Signed distance to a heap of ellipsoids, stored as 0.5 - 2 * distance: over 0.5 is inside.
+@compute @workgroup_size(4, 4, 4) fn heaps(@builtin(global_invocation_id) id: vec3u) {
+  let p = (vec3f(id) + 0.5) / vec3f(textureDimensions(dst3)); var d = vec4f(9.0); let n = arrayLength(&blobs) / 2u;
+  for (var i = 0u; i < n; i++) {
+    let b = blobs[i * 2u]; let s = blobs[i * 2u + 1u]; let c = u32(s.y); let e = vec3f(1.0, 1.0 / s.x, 1.0); let q = vec3f(p.x - 0.5, p.y * s.z, p.z - 0.5) - b.xyz;
+    let l = (length(q * e) - b.w) * min(1.0, s.x * 1.6); let h = max(0.03 - abs(d[c] - l), 0.0) / 0.03; let m = min(d[c], l) - h * h * 0.0075;
+    d[c] = m;
+  }
+  textureStore(dst3, id, clamp(0.5 - 2.0 * d, vec4f(0), vec4f(1)));
+}
+/// The Milky Way in galactic coordinates: light in rgb, dust taken out.
+@compute @workgroup_size(8, 8) fn milky_way(@builtin(global_invocation_id) id: vec3u) {
+  let u = (vec2f(id.xy) + 0.5) / vec2f(textureDimensions(dst2)); let l = (u.x - 0.5) * 6.2831853; let b = (u.y - 0.5) * 3.14159265; let d = vec3f(cos(b) * cos(l), sin(b), cos(b) * sin(l)); let p = d * 0.5 + 0.5;
+  let n = waves_sum(p, 6, 6, 81u); let c = waves_sum(p, 14, 5, 91u); let core = exp(-(l * l * 1.4 + b * b * 14.0));
+  let wide = exp(-abs(b + n * 0.10) * mix(10.0, 6.0, core)); let glow = wide * (0.35 + 0.65 * exp(-l * l * 0.35)) * (0.75 + 1.3 * c) + core * 0.9;
+  let lane = exp(-pow((b + 0.02 + n * 0.16) / 0.055, 2.0)) * smoothstep(-0.25, 0.25, c + 0.12) + smoothstep(0.02, 0.35, n + c * 0.6) * exp(-b * b * 30.0) * 0.8;
+  let v = max(glow, 0.0) * exp(-2.6 * lane); let tint = mix(vec3f(0.62, 0.74, 1.0), vec3f(1.0, 0.80, 0.58), clamp(core * 1.4 + lane * 0.3, 0.0, 1.0));
+  textureStore(dst2, id.xy, vec4f(sqrt(clamp(v * tint * 0.6, vec3f(0), vec3f(1))), 1));
+}
+"""

@@ -1,0 +1,86 @@
+namespace sky_demo
+
+@overflow(wrap) fn hash(x: i32, y: i32) -> f32 {
+    let h = bits(x) * 0x9E3779B1u32 + bits(y) * 0x85EBCA77u32
+    h = (h ^ (h >> 15)) * 0x2C1B3C6Du32
+    h = (h ^ (h >> 12)) * 0x297A2D39u32
+    ((h ^ (h >> 15)) >> 8).to_f32() / 16777216.0
+}
+fn bits(x: i32) -> u32 { (x + 100000).to_u32() }
+/// Smooth value noise, -1..1.
+fn noise(x: f32, y: f32) -> f32 {
+    let (i, j) = (x.floor(), y.floor())
+    let (u, v) = (x - i, y - j)
+    let (a, b) = (u * u * u * (u * (u * 6.0 - 15.0) + 10.0), v * v * v * (v * (v * 6.0 - 15.0) + 10.0))
+    let (p, q) = (i.to_i32(), j.to_i32())
+    let s = (hash(p, q) * (1.0 - a) + hash(p + 1, q) * a) * (1.0 - b) + (hash(p, q + 1) * (1.0 - a) + hash(p + 1, q + 1) * a) * b
+    s * 2.0 - 1.0
+}
+/// A broad valley running north between ridges that rise to about 900 m; the sea around it all.
+fn land(x: f32, z: f32) -> f32 {
+    let (wx, wz) = (x + 420.0 * noise(x * 0.0006 + 7.0, z * 0.0006), z + 420.0 * noise(x * 0.0006, z * 0.0006 + 9.0))
+    let ridge: f32 = 0.0
+    let amp: f32 = 1.0
+    let f: f32 = 0.00042
+    let keep: f32 = 1.0
+    for i in 0..7u32 {
+        let n = 1.0 - noise(wx * f + i.to_f32() * 17.3, wz * f - i.to_f32() * 9.1).abs()
+        let r = n * n * keep
+        ridge += r * amp
+        keep = std.f32.clamp(r * 1.4, 0.15, 1.0)
+        amp *= 0.47
+        f *= 2.07
+    }
+    let far = (x * x * 1.0 + z * z * 0.8).sqrt()
+    let valley = std.f32.smoothstep(250.0, 2300.0, (x - 260.0 * (z * 0.0009).sin()).abs())
+    let coast = std.f32.smoothstep(6300.0, 4300.0, far)
+    let rolling = 24.0 * noise(x * 0.0021 + 3.0, z * 0.0021) + 7.0 * noise(x * 0.008, z * 0.008 + 5.0) + 1.2 * noise(x * 0.04, z * 0.04)
+    (46.0 + rolling + valley * std.f32.max(ridge - 0.45, 0.0) * 760.0) * coast - 6.0 * (1.0 - coast)
+}
+/// Grass in the valley, darker woods on the slopes, rock where it is steep, snow on top.
+fn paint(mut m: geo.Mesh) {
+    for i in 0..m.vertex_count() {
+        let (p, n) = (m.at(i), m.normal_at(i))
+        let v = noise(p.x * 0.006, p.z * 0.006) * 0.5 + noise(p.x * 0.031, p.z * 0.031) * 0.5
+        let grass = math.Vec3.new(0.085, 0.125, 0.036).lerp(math.Vec3.new(0.17, 0.155, 0.062), std.f32.clamp(v * 0.8 + 0.45, 0.0, 1.0))
+        let woods = math.Vec3.new(0.030, 0.050, 0.022)
+        let rock = math.Vec3.new(0.17, 0.155, 0.14).scale(0.9 + 0.35 * v)
+        let c = grass.lerp(woods, std.f32.smoothstep(70.0, 190.0, p.y + v * 60.0) * 0.85)
+        c = c.lerp(rock, std.f32.smoothstep(0.86, 0.70, n.y + v * 0.05))
+        c = c.lerp(rock, std.f32.smoothstep(430.0, 580.0, p.y + v * 90.0))
+        c = c.lerp(math.Vec3.new(0.72, 0.76, 0.82), std.f32.smoothstep(600.0, 720.0, p.y + v * 130.0) * std.f32.smoothstep(0.58, 0.78, n.y))
+        c = c.lerp(math.Vec3.new(0.30, 0.26, 0.19), std.f32.smoothstep(9.0, 3.0, p.y))
+        for f in [c.x, c.y, c.z, 1.0] { m.color.push(f) }
+    }
+}
+/// A fir: stacked cones around a trunk, foot at the origin, one metre tall.
+fn fir() -> geo.Mesh {
+    let m = geo.Mesh { name: "fir" }
+    let sides: u32 = 9
+    for t in [(0.12f32, 0.52f32, 0.21f32), (0.34f32, 0.74f32, 0.165f32), (0.56f32, 1.0f32, 0.115f32)] {
+        for i in 0..sides {
+            let (a, b) = (i.to_f32() * std.f32.TAU / sides.to_f32() + t.0 * 3.0, (i + 1).to_f32() * std.f32.TAU / sides.to_f32() + t.0 * 3.0)
+            let j = if i % 2 == 0 { 0.86f32 } else { 1.0f32 }
+            let k = if i % 2 == 0 { 1.0f32 } else { 0.86f32 }
+            let (p, q) = (math.Vec3.new(a.cos() * t.2 * j, t.0, -(a.sin() * t.2 * j)), math.Vec3.new(b.cos() * t.2 * k, t.0, -(b.sin() * t.2 * k)))
+            let top = math.Vec3.new(0.0, t.1, 0.0)
+            let n = q.sub(p).cross(top.sub(p)).normalize_or_zero()
+            let o = m.add(p, n.add(math.Vec3.new(p.x * 2.0, 0.2, p.z * 2.0)).normalize_or_zero(), 0.0, 0.0)
+            let _ = m.add(q, n.add(math.Vec3.new(q.x * 2.0, 0.2, q.z * 2.0)).normalize_or_zero(), 0.0, 0.0)
+            let _ = m.add(top, n.add(math.Vec3.Y.scale(0.4)).normalize_or_zero(), 0.0, 0.0)
+            m.tri(o, o + 1, o + 2)
+        }
+    }
+    m
+}
+
+test "the land is sound" {
+    let g = geo.Heights.from_fn(33, 400.0) { x, z => land(x, z) }
+    let m = g.mesh()
+    paint(mut m)
+    assert m.problem() == ""
+    let top: f32 = 0.0
+    for h in g.h { top = std.f32.max(top, h) }
+    assert top > 400.0 && top < 1200.0 && g.h[0] < 0.0
+    assert fir().problem() == ""
+}
