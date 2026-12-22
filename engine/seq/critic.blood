@@ -18,6 +18,8 @@ pub struct Take {
     pub shots: Vec<i32> = []
     /// `names.len()` per sample.
     pub stands: Vec<Stand> = []
+    /// Share of the height hidden by each letterbox bar, per sample; empty for none.
+    pub bars: Vec<f32> = []
     briefs: Vec<Brief> = []
 }
 pub fn Take.new(names: [str], rate: f32, aspect: f32) -> Take { Take { rate, aspect, names: names.to_vec() } }
@@ -42,6 +44,7 @@ pub fn Script.take(s: Script, index: u64, actors: [Subject], rate: f32, aspect: 
     for i in 0..(q.seconds * rate + 0.5).to_u64() {
         let m = s.at(index, i.to_f32() / rate, actors, ground)
         t.push(m.view, m.shot, m.subjects)
+        t.bars.push(m.bars)
     }
     for l in q.lines {
         if l.kind != .Shot { continue }
@@ -115,9 +118,10 @@ pub fn Take.sight(t: Take, i: u64, who: u64, cast: |math.Vec3, math.Vec3, f32| -
     let v = t.views[i]
     let s = t.stand(i, who)
     let b = body(s)
+    let open = if i < t.bars.len() { 1.0 - 2.0 * t.bars[i] } else { 1.0 }
     let mid = v.project(b.at(0.5), t.aspect)
     let (head, foot, eyes) = (v.project(b.at(1.0), t.aspect), v.project(b.pos, t.aspect), v.project(b.eyes(), t.aspect))
-    let o = Sight { x: mid.x, y: mid.y, ahead: mid.z > 0.0, top: head.y, tall: (head.y - foot.y).abs() * 0.5, eyes: eyes.z > 0.0 && eyes.x.abs() < 1.0 && eyes.y.abs() < 1.0 }
+    let o = Sight { x: mid.x, y: mid.y / open, ahead: mid.z > 0.0, top: head.y / open, tall: (head.y - foot.y).abs() * 0.5 / open, eyes: eyes.z > 0.0 && eyes.x.abs() < 1.0 && eyes.y.abs() < open }
     let (inside, seen) = (0u32, 0u32)
     let all: u32 = 0
     for up in [0.08f32, 0.38f32, 0.68f32, 0.95f32] {
@@ -125,7 +129,7 @@ pub fn Take.sight(t: Take, i: u64, who: u64, cast: |math.Vec3, math.Vec3, f32| -
             all += 1
             let p = b.point(across, up, 0.0)
             let q = v.project(p, t.aspect)
-            if q.z <= 0.0 || q.x.abs() > 1.0 || q.y.abs() > 1.0 { continue }
+            if q.z <= 0.0 || q.x.abs() > 1.0 || q.y.abs() > open { continue }
             inside += 1
             let to = p.sub(v.eye)
             let far = to.length()
@@ -146,7 +150,8 @@ pub fn Take.sight(t: Take, i: u64, who: u64, cast: |math.Vec3, math.Vec3, f32| -
     o.clear = if inside > 0 { seen.to_f32() / inside.to_f32() } else { 0.0 }
     o
 }
-fn Take.blocker(t: Take, by: i64) -> str { if by >= 0 { t.names[by.to_u64()].clone() } else { "object #${-2 - by}" } }
+fn Take.blocker(t: Take, by: i64) -> str { if by >= 0 { t.names[by.to_u64()].clone() } else { thing(-2 - by) } }
+fn thing(id: i64) -> str { if id == 0xffffffff { "the ground" } else { "object #${id}" } }
 /// In words: "in view", "partly in view", "too small to read", "hidden by the tower", "out of the frame to the left", "behind the camera".
 fn Take.state(t: Take, s: Sight) -> str {
     if s.inside <= 0.0 || (s.inside < 0.1 && !s.eyes) {
@@ -371,7 +376,7 @@ fn Take.judge(t: Take, a: u64, b: u64, r: Rules, mut out: Vec<Note>, cast: |math
     }
     // The camera.
     let (deep, wall, fast, hard, spin) = (empty.clone(), empty.clone(), empty.clone(), empty.clone(), empty.clone())
-    let (thing, top_speed, top_push, top_turn, low) = (0u32, 0.0f32, 0.0f32, 0.0f32, 1.0e9f32)
+    let (what, top_speed, top_push, top_turn, low) = (0u32, 0.0f32, 0.0f32, 0.0f32, 1.0e9f32)
     for i in 0..n {
         let v = t.views[a + i]
         let h = v.eye.y - ground(v.eye.x, v.eye.z)
@@ -383,7 +388,7 @@ fn Take.judge(t: Take, a: u64, b: u64, r: Rules, mut out: Vec<Note>, cast: |math
             if cast(v.eye, d, r.gap) is .Some(x) {
                 if !deep[i] {
                     wall[i] = true
-                    thing = x.id
+                    what = x.id
                 }
             }
         }
@@ -397,7 +402,7 @@ fn Take.judge(t: Take, a: u64, b: u64, r: Rules, mut out: Vec<Note>, cast: |math
         let far = step.length()
         if far > 0.001 { if cast(t.views[a + i - 1].eye, step.scale(1.0 / far), far) is .Some(x) {
             wall[i] = true
-            thing = x.id
+            what = x.id
         } }
         let speed = far * t.rate
         top_speed = std.f32.max(top_speed, speed)
@@ -416,7 +421,7 @@ fn Take.judge(t: Take, a: u64, b: u64, r: Rules, mut out: Vec<Note>, cast: |math
         }
     }
     for s in runs(deep, 1) { t.note(mut out, Span { from: a + s.from, to: a + s.to }, 3, if low < 0.0 { "the camera is ${num(-low, 1)} m under the ground" } else { "the camera touches the ground" }) }
-    for s in runs(wall, 1) { t.note(mut out, Span { from: a + s.from, to: a + s.to }, 3, "the camera is in or against object #${thing}") }
+    for s in runs(wall, 1) { t.note(mut out, Span { from: a + s.from, to: a + s.to }, 3, "the camera is in or against ${thing(what.to_i64())}") }
     for s in runs(fast, 2) { t.note(mut out, Span { from: a + s.from, to: a + s.to }, 2, "the camera flies at ${num(top_speed, 1)} m/s; give the move more time or less distance") }
     for s in runs(hard, 2) { t.note(mut out, Span { from: a + s.from, to: a + s.to }, 2, "the camera jerks (${num(top_push, 0)} m/s2)") }
     for s in runs(spin, 2) { t.note(mut out, Span { from: a + s.from, to: a + s.to }, 2, "the camera turns at ${num(deg(top_turn), 0)} deg/s; slow down, or call it a whip pan") }
