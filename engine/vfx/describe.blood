@@ -1,0 +1,627 @@
+namespace vfx
+
+// Effects from words, by plain rules: split the sentence into clauses, find the thing each clause names, take its
+// layers from a preset or from PARTS, then apply the colours, elements and changes said about it.
+
+/// What came of a sentence: the effect, what was done in words, and the words nobody has taught it.
+pub struct Said { pub effect: Effect, pub notes: Vec<str> = [], pub unknown: Vec<str> = [] }
+pub fn Said.report(s: Said) -> str {
+    let r = std.text.join(s.notes, "\n")
+    if s.unknown.len() > 0 { r.push("\nnot understood: ${std.text.join(s.unknown, ", ")}") }
+    r
+}
+
+struct Palette { hot: math.Vec3, main: math.Vec3, edge: math.Vec3, smoke: math.Vec3 }
+fn palette_of(row: str) -> Palette {
+    let c: Vec<math.Vec3> = [parse_color(x) ?? math.Vec3.ONE for x in row.split(" ")]
+    Palette { hot: c[0], main: c[1], edge: c[2], smoke: c[3] }
+}
+/// A palette around one colour: white-hot to the colour to a deeper neighbour of it.
+fn around(c: math.Vec3) -> Palette {
+    let (h, s, v) = to_hsv(c)
+    Palette { hot: c.lerp(math.Vec3.splat(std.f32.max(v, 0.4)), 0.75), main: c, edge: of_hsv(h, std.f32.min(s * 1.25, 1.0), v * 0.7), smoke: c.lerp(math.Vec3.splat(lit(c)), 0.45) }
+}
+/// Gives a layer the colours of a palette and keeps how bright each moment is. `k` 0..1 is how much, for the light it
+/// gives off and for its matter.
+fn paint(mut l: Layer, p: Palette, k: f32, matter: f32) {
+    let g = l.glow.clone()
+    for i in 0..g.t.len() {
+        let c = g.c[i]
+        let m = top(c)
+        if m <= 0.0 { continue }
+        let white = std.f32.min(c.x, std.f32.min(c.y, c.z)) / m
+        let h = (white * 1.2 + (1.0 - g.t[i]) * 0.35).clamp(0.0, 1.0)
+        let want = if h > 0.5 { p.main.lerp(p.hot, h * 2.0 - 1.0) } else { p.edge.lerp(p.main, h * 2.0) }
+        let dark = top(p.main)
+        g.c[i] = c.lerp(want.scale(m / std.f32.max(top(want), 0.001) * std.f32.min(dark * 4.0, 1.0)), k)
+    }
+    l.glow = g
+    let s = p.smoke
+    let deep = lit(s)
+    l.color = l.color.map { c => c.lerp(s.scale(((lit(c) / std.f32.max(deep, 0.02)).pow(0.35)).clamp(0.4, 1.3)), matter).min(math.Vec3.splat(0.95)) }
+}
+
+/// The layers a source names; see THINGS.
+fn layers_from(source: str) -> Vec<Layer> {
+    let out: Vec<Layer> = []
+    for part in source.split(";") {
+        let cut = part.split(":")
+        let e = if cut[0] == "parts" { parse(PARTS).effect } else { preset(cut[0]) ?? Effect {} }
+        if cut.len() == 1 {
+            for l in e.layers { out.push(l.clone()) }
+            continue
+        }
+        for n in cut[1].split(",") { if e.find(n) is .Some(i) { out.push(e.layers[i].clone()) } }
+    }
+    out
+}
+/// Makes a borrowed layer fit an effect that loops, or one that happens once.
+fn settle(mut l: Layer, looping: bool, duration: f32) {
+    if !l.from.is_empty() { return }
+    if looping {
+        if l.life.hi >= FOREVER || l.every > 0.0 || l.rate > 0.0 { return }
+        if l.burst > 5 {
+            l.rate = l.burst.to_f32() / std.f32.max(l.life.mid() * 1.4, 0.5)
+            l.burst = 0
+            l.over = 0.0
+            return
+        }
+        l.every = std.f32.max(l.over + 0.4, std.f32.min(duration, 1.5))
+        l.times = 0
+    } else if l.rate > 0.0 {
+        let span = std.f32.min(duration, 0.6)
+        l.burst = (l.rate * std.f32.max(span, l.life.mid() * 0.6)).round().clamp(1.0, 4000.0).to_u32()
+        l.over = span
+        l.rate = 0.0
+    } else if l.life.hi >= FOREVER {
+        l.life = range(duration + 0.6, duration + 0.6)
+    }
+}
+fn Effect.take(mut e: Effect, move layers: Vec<Layer>) -> Vec<str> {
+    let names: Vec<str> = []
+    let renamed: Vec<(str, str)> = []
+    for l in layers {
+        let q = l.clone()
+        let n: u32 = 2
+        while e.find(q.name).is_some() {
+            q.name = "${l.name}$n"
+            n += 1
+        }
+        for r in renamed { if q.from == r.0 { q.from = r.1.clone() } }
+        renamed.push((l.name.clone(), q.name.clone()))
+        names.push(q.name.clone())
+        e.layers.push(q)
+    }
+    names
+}
+
+fn is_cloud(l: Layer) -> bool { l.kind is .Sprites && (l.look is .Smoke | .Fireball) }
+/// What an element does to a thing beyond its colours: ice turns fire into frost cloud and rocks into shards, and so on.
+/// Works on the layers named in `scope`.
+fn become(mut e: Effect, element: str, scope: Vec<str>) -> str {
+    let once = !e.looping
+    let extra = ""
+    for i in 0..e.layers.len() {
+        if !scope.contains(e.layers[i].name) { continue }
+        let l = e.layers[i].clone()
+        let flames = l.look is .Fireball | .Flame && l.kind is .Sprites
+        match element {
+            "ice" | "water" | "poison" | "nature" | "earth" => {
+                if flames && !(element == "poison") {
+                    l.look = if element == "water" { .Splash } else { .Smoke }
+                    l.facing = if element == "water" { .Motion } else { .Camera }
+                    l.aspect = 1.0
+                    l.glow = l.glow.map { c => c.scale(if element == "earth" { 0.02 } else { 0.07 }) }
+                    l.alpha = scale_curve(l.alpha, 0.85, 1.0)
+                    l.cover = flat(1.0)
+                    l.ramp = 0.0
+                    if element == "ice" { l.gravity = std.f32.max(l.gravity, 0.15) }
+                }
+                // Frost scatters light: a trace of glow keeps it pale in the dark.
+                if element == "ice" && l.look is .Smoke && top(l.glow.at(0.5)) < 0.05 { l.glow = solid(math.Vec3.new(0.02, 0.04, 0.07)) }
+                if element == "ice" && l.look is .Spark {
+                    l.look = .Star
+                    l.facing = .Camera
+                    l.stretch = 0.0
+                    l.size = l.size.scale(3.0)
+                    l.gravity *= 0.35
+                    l.drag += 1.0
+                    l.glow = l.glow.map { c => c.scale(0.4) }
+                    l.flicker = 0.6
+                }
+                if element == "water" && l.look is .Spark {
+                    l.look = .Drop
+                    l.glow = l.glow.map { c => c.scale(0.05) }
+                    l.gravity = 9.8
+                }
+                if element == "ice" && l.kind is .Meshes { l.look = .Shard }
+                if element == "ice" && l.kind is .Decal && l.look is .Scorch { l.look = .Crack }
+                if element == "water" && l.kind is .Decal && l.look is .Scorch { l.look = .Splat }
+            }
+            "electric" | "holy" | "arcane" => { if l.look is .Smoke { l.alpha = scale_curve(l.alpha, if element == "holy" { 0.35 } else { 0.55 }, 1.0) } }
+            "shadow" => {
+                l.glow = l.glow.map { c => c.scale(0.45) }
+                if is_cloud(l) { l.alpha = scale_curve(l.alpha, 1.25, 1.0) }
+            }
+            _ => {}
+        }
+        e.layers[i] = l
+    }
+    match element {
+        "ice" => { extra = if once { "shards,frost" } else { "glitter" } }
+        "electric" => { extra = "arcs,crackle" }
+        "poison" => { extra = "bubbles" }
+        "arcane" => { extra = "runes,glitter" }
+        "holy" => { extra = "glitter" }
+        "fire" => { extra = "embers" }
+        "nature" => { extra = "petals" }
+        _ => {}
+    }
+    extra
+}
+
+/// One clause, taken apart.
+struct Clause {
+    joint: str = ""
+    things: Vec<u64> = []
+    layers: Vec<str> = []
+    element: str = ""
+    color: Option<math.Vec3> = .None
+    form: str = ""
+    /// Name, amount.
+    tunes: Vec<(str, f32)> = []
+    seconds: f32 = 0.0
+    metres: f32 = 0.0
+    more: i32 = 0
+    remove: bool = false
+    add: bool = false
+    words: Vec<str> = []
+}
+const JOINTS: str = "with without then plus while but and also no minus"
+fn clean(text: str) -> Vec<str> {
+    let bytes: Vec<u8> = []
+    for i in 0..text.len() {
+        let c = text.byte(i)
+        if c == 44 || c == 59 || c == 10 { for x in [32u8, 44, 32] { bytes.push(x) } } else if c == 46 || (c >= 48 && c <= 57) || c == 95 || c >= 97 { bytes.push(c) } else if c >= 65 && c <= 90 { bytes.push(c + 32) } else { bytes.push(32) }
+    }
+    let s = std.text.from_utf8(bytes) ?? ""
+    let out: Vec<str> = []
+    for w in s.split(" ") {
+        let t = if w.ends_with(".") { w[0..w.len() - 1].clone() } else { w.clone() }
+        if !t.is_empty() { out.push(t) }
+        if w.ends_with(".") && w.len() > 1 { out.push(",") }
+    }
+    out
+}
+fn thing_words() -> Vec<str> { [t.0.clone() for t in THINGS] }
+fn element_words() -> Vec<str> { [t.1.clone() for t in ELEMENTS] }
+fn mod_words() -> Vec<str> { [t.0.clone() for t in MODS] }
+fn form_words() -> Vec<str> { [t.0.clone() for t in FORMS] }
+
+/// Reads the sentence into clauses. `names` are layers that may be called by name.
+fn clauses(text: str, names: Vec<str>, mut unknown: Vec<str>) -> Vec<Clause> {
+    let w = clean(text)
+    let (things, elements, mods, forms) = (thing_words(), element_words(), mod_words(), form_words())
+    let out: Vec<Clause> = [Clause {}]
+    let i: u64 = 0
+    let amount: f32 = 1.0
+    let factor: f32 = 0.0
+    while i < w.len() {
+        let t = w[i].clone()
+        let next = if i + 1 < w.len() { w[i + 1].clone() } else { "" }
+        let pair = "${t}_$next"
+        i += 1
+        let last = out.len() - 1
+        if t == "," || has(JOINTS, t) {
+            let fresh = out[last].words.len() == 0
+            if !fresh { out.push(Clause {}) }
+            let n = out.len() - 1
+            if t != "," && t != "and" { out[n].joint = t.clone() }
+            if t == "without" || t == "no" || t == "minus" { out[n].remove = true }
+            amount = 1.0
+            factor = 0.0
+            continue
+        }
+        out[last].words.push(t.clone())
+        if t == "remove" || t == "drop" || t == "delete" || t == "lose" {
+            out[last].remove = true
+            continue
+        }
+        if t == "add" {
+            out[last].add = true
+            continue
+        }
+        if t == "more" {
+            out[last].more = 1
+            continue
+        }
+        if t == "less" || t == "fewer" || t == "not" || t == "reduce" {
+            out[last].more = -1
+            continue
+        }
+        if has(LOUDER, t) {
+            amount = 2.0
+            continue
+        }
+        if has(QUIETER, t) {
+            amount = 0.5
+            continue
+        }
+        // Numbers: `3 seconds`, `2 metres`, `2x`.
+        let digits: u64 = 0
+        while digits < t.len() && ((t.byte(digits) >= 48 && t.byte(digits) <= 57) || t.byte(digits) == 46) { digits += 1 }
+        if digits > 0 {
+            let v = (std.num.parse_f64(t[0..digits]) catch { _ => 0.0 }).to_f32()
+            let unit = if digits < t.len() { t[digits..t.len()].clone() } else { next }
+            if unit.starts_with("s") { out[last].seconds = v } else if unit.starts_with("m") { out[last].metres = v } else if unit == "x" || unit == "times" { factor = v } else { unknown.push(t.clone()) }
+            if digits == t.len() && (unit.starts_with("s") || unit.starts_with("m") || unit == "x" || unit == "times") { i += 1 }
+            continue
+        }
+        if t == "twice" || t == "double" {
+            factor = 2.0
+            continue
+        }
+        if next == "of" && row_of(forms, t) is .Some(f) {
+            out[last].form = FORMS[f].1.clone()
+            i += 1
+            continue
+        }
+        if names.contains(t) {
+            out[last].layers.push(t.clone())
+            continue
+        }
+        if row_of(things, pair) is .Some(k) {
+            out[last].things.push(k)
+            i += 1
+            continue
+        }
+        // A word can be a quality and a thing: it is a thing only when no other thing follows it in the clause.
+        let follows = false
+        let j = i
+        while j < w.len() && w[j] != "," && !has(JOINTS, w[j]) {
+            if names.contains(w[j]) || row_of(things, w[j]).is_some() { follows = true }
+            j += 1
+        }
+        let k = row_of(things, t)
+        if k is .Some(x) && !(follows && (row_of(elements, t).is_some() || row_of(mods, t).is_some())) {
+            out[last].things.push(x)
+            continue
+        }
+        if row_of(mods, t) is .Some(m) {
+            let part = MODS[m].1.split(" ")
+            for q in 0..part.len() / 2 {
+                let v = (std.num.parse_f64(part[q * 2 + 1]) catch { _ => 1.0 }).to_f32()
+                let sign: f32 = if out[last].more < 0 { -1.0 } else { 1.0 }
+                let much = if out[last].more > 0 && amount == 1.0 { 1.3 } else { amount }
+                let by = if part[q * 2] == "warm" { v * much * sign } else if factor > 0.0 && q == 0 { if v > 1.0 { factor } else { 1.0 / factor } } else { v.pow(much * sign) }
+                out[last].tunes.push((part[q * 2].clone(), by))
+            }
+            amount = 1.0
+            continue
+        }
+        if row_of(elements, t) is .Some(q) {
+            out[last].element = ELEMENTS[q].0.clone()
+            continue
+        }
+        let stem = if t.ends_with("er") && t.len() > 4 { t[0..t.len() - 2].clone() } else { t.clone() }
+        let h = find_name(COLORS, t) ?? find_name(COLORS, stem) ?? find_name(COLORS, "${stem}e") ?? ""
+        if !h.is_empty() {
+            out[last].color = parse_color(h)
+            continue
+        }
+        if t == "looping" || t == "endless" || t == "continuous" || t == "constant" || t == "forever" {
+            out[last].seconds = -1.0
+            continue
+        }
+        if t == "once" || t == "day" || t == "daylight" || t == "night" || t == "dusk" { continue }
+        if !has(FILLER, t) { unknown.push(t.clone()) }
+    }
+    out
+}
+
+/// Layers of `e` that count as thing number `k`: by name first, then by look.
+fn members(e: Effect, k: u64) -> Vec<str> {
+    let by_name: Vec<str> = []
+    let by_look: Vec<str> = []
+    for l in e.layers {
+        for w in THINGS[k].0.split(" ") { if l.name.contains(w) && !by_name.contains(l.name) { by_name.push(l.name.clone()) } }
+        let look = name_of(LOOKS, l.look)
+        let drawn = l.on_gpu() || l.kind is .Decal | .Slash | .Bolt | .Beam
+        if (drawn && has(THINGS[k].3, look)) || (l.kind is .Light | .Flash && has(THINGS[k].3, "glow")) { by_look.push(l.name.clone()) }
+    }
+    if by_name.len() > 0 { by_name } else { by_look }
+}
+/// Applies what a clause says about the layers in `scope`. `whole` also lets it change the effect's own timing.
+fn say(mut e: Effect, c: Clause, scope: Vec<str>, whole: bool, mut notes: Vec<str>) {
+    let on = if whole { "all" } else { std.text.join(scope, " ") }
+    if !c.element.is_empty() {
+        for x in ELEMENTS {
+            if x.0 != c.element { continue }
+            let extra = become(mut e, x.0, scope)
+            let p = palette_of(x.2)
+            for i in 0..e.layers.len() { if scope.contains(e.layers[i].name) { paint(mut e.layers[i], p, 0.9, if e.layers[i].kind is .Meshes { 0.7 } else { 0.9 }) } }
+            let added = ""
+            if !extra.is_empty() && whole {
+                let more = layers_from("parts:$extra")
+                for i in 0..more.len() {
+                    settle(mut more[i], e.looping, e.duration)
+                    paint(mut more[i], p, 0.9, 0.9)
+                }
+                added = "; added ${std.text.join(e.take(move more), " ")}"
+            }
+            notes.push("${x.0}: colours and matter of $on$added")
+        }
+    }
+    if c.color is .Some(k) {
+        let p = around(k)
+        for i in 0..e.layers.len() { if scope.contains(e.layers[i].name) { paint(mut e.layers[i], p, 0.92, if c.element.is_empty() { 0.92 } else { 0.55 }) } }
+        notes.push("${show_color(k)}: $on")
+    }
+    for t in c.tunes {
+        if whole { e.tune(t.0, t.1) } else { for i in 0..e.layers.len() { if scope.contains(e.layers[i].name) { e.layers[i].tune(t.0, t.1) } } }
+        notes.push("${t.0} ${if t.0 == "warm" { "" } else { "x" }}${num(t.1)}: $on")
+    }
+    if !c.form.is_empty() {
+        for i in 0..e.layers.len() {
+            let l = e.layers[i].clone()
+            if !scope.contains(l.name) || !l.on_gpu() || !l.from.is_empty() { continue }
+            for f in c.form.split("|") {
+                if f.contains("*") {
+                    let q = f.split("*")
+                    l.tune(q[0], (std.num.parse_f64(q[1]) catch { _ => 1.0 }).to_f32())
+                } else {
+                    let q = f.split("=")
+                    let _ = l.set(q[0], q[1])
+                }
+            }
+            e.layers[i] = l
+        }
+        notes.push("arranged as ${c.form}: $on")
+    }
+    if c.seconds > 0.0 {
+        if e.looping || c.seconds > e.duration { 
+            e.duration = c.seconds
+            e.looping = false
+        } else { e = e.slowed(c.seconds / std.f32.max(e.length(), 0.1)) }
+        e.show = 0.0
+        notes.push("lasts ${num(c.seconds)} s")
+    }
+    if c.metres > 0.0 {
+        let r = e.reach()
+        let k = c.metres * 0.5 / std.f32.max(r, 0.05)
+        e = e.scaled(k)
+        notes.push("scaled ${num(k)} to be ${num(c.metres)} m wide")
+    }
+}
+/// How far from its centre an effect gets, roughly, in metres.
+fn Effect.reach(e: Effect) -> f32 {
+    let far: f32 = 0.0
+    for l in e.layers {
+        if l.kind is .Light | .Flash | .Shake { continue }
+        let life = std.f32.min(l.life.mid(), 10.0)
+        let slow = if l.drag > 0.01 { (1.0 - (0.0 - l.drag * life).exp()) / l.drag } else { life }
+        let fly = l.out.mid() + l.speed.mid() * (std.f32.min(l.spread, 90.0) * std.f32.PI / 180.0).sin()
+        let wide = if l.shape is .Line { 0.0 } else { std.f32.max(l.extent.x, l.extent.z) }
+        far = std.f32.max(far, wide + fly.abs() * slow * 0.8 + l.size.mid() * l.grow.peak() * 0.6)
+    }
+    far
+}
+
+/// Composes an effect from a sentence, such as "blue ice explosion with lingering mist".
+/// The first clause names the subject; `with`, `and`, commas add more; `without` takes away. Every word it used and every
+/// word it did not know is in the answer.
+pub fn Effect.describe(text: str) -> Said {
+    let unknown: Vec<str> = []
+    let notes: Vec<str> = []
+    let e = Effect { stage: "dusk" }
+    let parts = clauses(text, [], mut unknown)
+    let lead: Option<math.Vec3> = .None
+    let element = ""
+    let after: f32 = 0.0
+    let first = true
+    for i in 0..parts.len() {
+        let c = parts[i].clone()
+        if c.words.len() == 0 { continue }
+        if c.remove {
+            for k in c.things { cut(mut e, members(e, k), mut notes) }
+            continue
+        }
+        if c.joint == "then" { after = e.length() * 0.45 }
+        if c.things.len() == 0 {
+            if first && (!c.element.is_empty() || c.color.is_some() || !c.form.is_empty()) {
+                let own = match c.element {
+                    "ice" | "poison" | "shadow" | "arcane" | "plasma" => "burst",
+                    "fire" => "fire",
+                    "water" => "splash",
+                    "electric" => "lightning",
+                    "holy" | "healing" => "aura",
+                    "nature" => "leaves",
+                    "earth" => "dust",
+                    _ => "burst",
+                }
+                c.things.push(row_of(thing_words(), own) ?? 0)
+            } else if !first {
+                // Qualities on their own speak about everything so far.
+                say(mut e, c, [l.name.clone() for l in e.layers], true, mut notes)
+                continue
+            } else { continue }
+        }
+        // The last thing is the subject of the clause; things before it are extras of it.
+        let subject = c.things[c.things.len() - 1]
+        let scope: Vec<str> = []
+        for n in 0..c.things.len() {
+            let k = c.things[c.things.len() - 1 - n]
+            let main = first && n == 0
+            let source = if main { THINGS[k].1.clone() } else { THINGS[k].2.clone() }
+            if main {
+                let whole = preset(source.split(":")[0])
+                if whole is .Some(p) {
+                    e.duration = p.duration
+                    e.looping = p.looping
+                    e.stage = p.stage.clone()
+                    e.show = p.show
+                    if !source.contains(":") {
+                        e.view = p.view
+                        e.view_height = p.view_height
+                    }
+                } else {
+                    e.looping = !THINGS[k].0.contains("ring") && !THINGS[k].0.contains("shard")
+                    e.duration = if e.looping { 3.0 } else { 0.6 }
+                    e.stage = if source.contains("glow") || source.contains("glitter") || source.contains("circle") || source.contains("orb") || source.contains("embers") || source.contains("arcs") || source.contains("beam") || source.contains("ribbons") { "night" } else { "day" }
+                }
+                if c.seconds < 0.0 { e.looping = true }
+            }
+            let layers = layers_from(source)
+            for j in 0..layers.len() {
+                settle(mut layers[j], e.looping, e.duration)
+                layers[j].delay += after
+                // Extras wear the colours of the subject unless they are named with their own.
+                if !main && c.color.is_none() && c.element.is_empty() {
+                    let own = if layers[j].kind is .Meshes { 0.25 } else if is_cloud(layers[j]) { 0.45 } else { 0.85 }
+                    for x in ELEMENTS { if x.0 == element { paint(mut layers[j], palette_of(x.2), own, own) } }
+                    if lead is .Some(q) { paint(mut layers[j], around(q), own * 0.8, if element.is_empty() { own * 0.8 } else { 0.1 }) }
+                }
+            }
+            let got = e.take(move layers)
+            notes.push("${if main { "made of" } else { "added" }} ${std.text.join(got, " ")} ($source)")
+            for g in got { scope.push(g.clone()) }
+        }
+        if first {
+            element = c.element.clone()
+            if c.color is .Some(q) { lead = .Some(q) }
+            e.name = THINGS[subject].0.split(" ")[0].clone()
+        }
+        say(mut e, c, scope, first, mut notes)
+        first = false
+    }
+    for w in clean(text) {
+        if w == "night" || w == "dusk" { e.stage = w.clone() }
+        if w == "day" || w == "daylight" { e.stage = "day" }
+    }
+    if e.layers.len() == 0 {
+        notes.push("no thing named; say one of: ${std.text.join([t.0.split(" ")[0].clone() for t in THINGS], " ")}")
+    } else {
+        let slug = std.text.join([w.clone() for w in clean(text) if w != "," && !has(FILLER, w) && !has(JOINTS, w)], "_")
+        e.name = slug[0..slug.floor_char_boundary(std.num.min(slug.len(), 48))].clone()
+        if e.view > 0.0 && (e.layers.len() > 0) && notes.len() > 1 { e.view = 0.0 }
+    }
+    Said { effect: e, notes, unknown }
+}
+fn cut(mut e: Effect, names: Vec<str>, mut notes: Vec<str>) {
+    if names.len() == 0 { return }
+    let gone = names.clone()
+    // Children of a removed layer go with it.
+    for l in e.layers { if gone.contains(l.from) { gone.push(l.name.clone()) } }
+    e.layers = [l.clone() for l in e.layers if !gone.contains(l.name)]
+    notes.push("removed ${std.text.join(gone, " ")}")
+}
+
+/// `smoke.life 2..4` sets a field; `smoke+dust.alpha *1.5` and `all.hue +40` tune a quality (see TUNES) of some layers or all.
+/// "-" when it is not of that form, otherwise empty or what is wrong.
+fn Effect.direct(mut e: Effect, t: str) -> str {
+    let sp = t.find(" ") catch { _ => return if t.is_empty() { "" } else { "-" } }
+    let head = t[0..sp].clone()
+    let key = head.split(".")
+    let value = t[sp..t.len()].trim().clone()
+    if key.len() != 2 || value.is_empty() { return "-" }
+    let sign = value.byte(0)
+    if sign == 42 || sign == 43 {
+        if ![q.clone() for q in TUNES].contains(key[1]) { return "`${key[1]}` cannot be tuned; use one of: ${std.text.join([q.clone() for q in TUNES], " ")}" }
+        let k = (std.num.parse_f64(value[1..value.len()]) catch { _ => return "`$value` is not a number" }).to_f32()
+        if key[0] == "all" {
+            e.tune(key[1], k)
+            return ""
+        }
+        for n in key[0].split("+") { if e.find(n) is .Some(i) { e.layers[i].tune(key[1], k) } else { return "there is no layer `$n`; there are: ${std.text.join([l.name.clone() for l in e.layers], " ")}" } }
+        return ""
+    }
+    if e.find(key[0]) is .Some(i) { e.layers[i].set(key[1], value) } else { "there is no layer `${key[0]}`; there are: ${std.text.join([l.name.clone() for l in e.layers], " ")}" }
+}
+/// Changes an effect by a sentence: "slower, more sparks, warmer", "darker smoke, no debris, add embers", "twice as big".
+/// A clause that names a thing or a layer changes only that; others change everything. `smoke.life 2..4` sets a field,
+/// `smoke.alpha *1.5` or `all.hue +40` tunes one.
+pub fn Effect.refine(e: Effect, text: str) -> Said {
+    let r = e.clone()
+    let notes: Vec<str> = []
+    let unknown: Vec<str> = []
+    let rest: Vec<str> = []
+    for part in text.replace(";", ",").replace("\n", ",").split(",") {
+        let t = part.trim().clone()
+        let bad = r.direct(t)
+        if bad == "-" { rest.push(t) } else if !t.is_empty() { notes.push(if bad.is_empty() { t } else { bad }) }
+    }
+    if rest.len() == 0 { return Said { effect: r, notes, unknown } }
+    for said in clauses(std.text.join(rest, ","), [l.name.clone() for l in r.layers], mut unknown) {
+        let c = said.clone()
+        if c.words.len() == 0 { continue }
+        let scope = c.layers.clone()
+        for k in c.things {
+            let m = if c.add { [] } else { members(r, k) }
+            if m.len() == 0 && !c.remove && c.more >= 0 {
+                // Not there yet: bring it in, in the colours of the effect.
+                let layers = layers_from(THINGS[k].2)
+                let tone = r.tone()
+                for j in 0..layers.len() {
+                    settle(mut layers[j], r.looping, r.duration)
+                    if tone is .Some(q) && !is_cloud(layers[j]) && !(layers[j].kind is .Meshes) { paint(mut layers[j], around(q), 0.6, 0.3) }
+                }
+                m = r.take(move layers)
+                notes.push("added ${std.text.join(m, " ")} (${THINGS[k].2})")
+                c.more = 0
+            }
+            for x in m { if !scope.contains(x) { scope.push(x.clone()) } }
+        }
+        if c.remove {
+            cut(mut r, scope, mut notes)
+            continue
+        }
+        let named = c.things.len() + c.layers.len() > 0
+        if named && c.more != 0 && c.tunes.len() == 0 {
+            c.tunes.push(("count", if c.more > 0 { 1.8 } else { 0.55 }))
+            if c.more < 0 { c.tunes.push(("alpha", 0.85)) }
+        }
+        if named { say(mut r, c, scope, false, mut notes) } else { say(mut r, c, [l.name.clone() for l in r.layers], true, mut notes) }
+    }
+    Said { effect: r, notes, unknown }
+}
+/// The colour an effect gives off most.
+fn Effect.tone(e: Effect) -> Option<math.Vec3> {
+    let sum = math.Vec3.ZERO
+    for l in e.layers { if l.on_gpu() || l.kind is .Light {
+        let c = l.glow.at(0.4)
+        if top(c) > 0.5 { sum = sum.add(c.scale(1.0 / top(c))) }
+    } }
+    if top(sum) <= 0.0 { .None } else { .Some(sum.scale(1.0 / top(sum))) }
+}
+
+test "a sentence becomes an effect" {
+    let s = Effect.describe("blue ice explosion with lingering mist")
+    assert s.unknown.len() == 0
+    assert s.effect.problems() == ""
+    assert s.effect.find("mist").is_some() && s.effect.find("shards").is_some() && s.effect.find("fireball").is_some()
+    let g = s.effect.layers[s.effect.find("sparks") ?? 0].glow.at(0.4)
+    assert g.z > g.x
+    let mist = s.effect.layers[s.effect.find("mist") ?? 0].life.hi
+    assert mist > 6.0 && s.effect.layers[s.effect.find("fireball") ?? 0].life.hi < 2.0
+    assert parse(s.effect.print()).errors == ""
+}
+test "every thing can be described with every element" {
+    for t in THINGS { for x in ELEMENTS {
+        let s = Effect.describe("${x.0} ${t.0.split(" ")[0].replace("_", " ")} with sparks")
+        if s.effect.problems() != "" { dbg("${x.0} ${t.0}: ${s.effect.problems()}") }
+        assert s.effect.problems() == ""
+    } }
+}
+test "refining changes what it names and nothing else" {
+    let e = preset("explosion") ?? Effect {}
+    let s = e.refine("slower, more sparks, warmer")
+    assert s.unknown.len() == 0
+    let (a, b) = (e.find("sparks") ?? 0, e.find("fireball") ?? 0)
+    assert s.effect.layers[a].burst > e.layers[a].burst && s.effect.layers[b].burst == e.layers[b].burst
+    assert s.effect.layers[b].life.hi > e.layers[b].life.hi * 1.3
+    let q = e.refine("no debris, much darker smoke, smoke.life 3..4, add embers, frobnicate")
+    assert q.effect.find("debris").is_none() && q.effect.find("embers").is_some()
+    assert q.effect.layers[q.effect.find("smoke") ?? 0].life.lo == 3.0
+    assert q.unknown == ["frobnicate"]
+    assert e.refine("smoke.size *2, all.hue +30").effect.layers[q.effect.find("smoke") ?? 0].size.hi > 0.0
+}

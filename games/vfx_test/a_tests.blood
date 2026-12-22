@@ -1,0 +1,122 @@
+namespace vfx_test
+
+// Everything that needs a GPU. Each test opens a small screen without a window.
+
+const W: u32 = 192
+const H: u32 = 108
+fn studio() -> vfx.Studio needs { rhi.Host, rhi.Plat } {
+    assert rhi.Plat.open("vfx test", W, H, 1) == 0
+    vfx.Studio.new(W, H)
+}
+fn play(mut s: vfx.Studio, text: str) -> vfx.Playing {
+    let p = vfx.parse(text)
+    assert p.errors == ""
+    s.fx.forget()
+    let k = s.fx.define(p.effect)
+    s.fx.play(k, vfx.Place {})
+}
+/// Runs `ticks` ticks, `each` at a time, and returns every particle's state.
+fn run(mut s: vfx.Studio, ticks: u32, each: u32) -> Vec<f32> needs { rhi.Host } {
+    let env = vfx.stage_env("day")
+    let done: u32 = 0
+    while done < ticks {
+        for _i in 0..std.num.min(each, ticks - done) { assert s.fx.tick() }
+        done += std.num.min(each, ticks - done)
+        s.render(env, vfx.aimed(5.0, 1.0), W, H, true)
+    }
+    s.fx.snapshot()
+}
+
+test "the same seconds give the same particles at any frame rate, and the same pixels" {
+    provide { rhi.Host, rhi.Plat } {
+        let s = studio()
+        let names = ["explosion", "fireworks", "sparks", "healing_aura"]
+        for n in names {
+            let text = (vfx.preset(n) ?? vfx.Effect {}).print()
+            let _ = play(mut s, text)
+            let a = run(mut s, 48, 1)
+            let pixels = rhi.read_pixels(rhi.SCREEN, W, H, true)
+            let _ = play(mut s, text)
+            let b = run(mut s, 48, 8)
+            let again = rhi.read_pixels(rhi.SCREEN, W, H, true)
+            assert a.len() > 0
+            let off: u32 = 0
+            for i in 0..a.len() { if a[i].to_bits() != b[i].to_bits() { off += 1 } }
+            let dots: u32 = 0
+            for i in 0..pixels.len() { if pixels[i] != again[i] { dots += 1 } }
+            if off + dots > 0 { dbg("$n: $off of ${a.len()} numbers, $dots of ${pixels.len()} bytes differ") }
+            assert off == 0 && dots == 0
+        }
+        assert rhi.take_error() == ""
+    }
+}
+test "near sprites cover far ones, whichever was born first" {
+    provide { rhi.Host, rhi.Plat } {
+        let s = studio()
+        for order in [(1.0f32, -1.0f32), (-1.0, 1.0)] {
+            // The nearer one is green, the farther one red.
+            let one = "layer a sprites\n burst 1\n look smoke\n lit 0\n offset 0 1 ${order.0}\n life 9\n size 0.8\n alpha 1\n color ${if order.0 > 0.0 { "#00ff00" } else { "#ff0000" }}\n"
+            let two = "layer b sprites\n burst 1\n look smoke\n lit 0\n offset 0 1 ${order.1}\n life 9\n size 0.8\n alpha 1\n color ${if order.1 > 0.0 { "#00ff00" } else { "#ff0000" }}\n"
+            let _ = play(mut s, "effect order\n$one$two")
+            let _ = run(mut s, 4, 4)
+            let p = rhi.read_pixels(rhi.SCREEN, W, H, true)
+            let i = ((H / 2) * W + W / 2).to_u64() * 4
+            assert p[i + 1] > p[i]
+        }
+    }
+}
+test "particles are born on a surface, stop on the ground and end when their effect does" {
+    provide { rhi.Host, rhi.Plat } {
+        let s = studio()
+        let id = s.fx.add_surface(geo.sphere(2.0, 16))
+        let _ = play(mut s, "effect skin\nlayer a sprites\n burst 200\n shape mesh 1\n surface $id\n life 9\n")
+        let a = run(mut s, 2, 2)
+        let seen: u32 = 0
+        for i in 0..a.len() / 12 {
+            let k = i * 12
+            if a[k + 7] <= 0.0 { continue }
+            seen += 1
+            assert (math.Vec3.new(a[k], a[k + 1], a[k + 2]).length() - 2.0).abs() < 0.08
+        }
+        assert seen == 200
+        let h = play(mut s, "effect fall\nlayer a sprites\n burst 100\n shape box 1 0.5 1\n offset 0 2 0\n gravity 9.8\n collide ground stick\n life 3\n")
+        let b = run(mut s, 120, 8)
+        for i in 0..b.len() / 12 { if b[i * 12 + 7] > 0.0 { assert b[i * 12 + 1] > -0.02 && b[i * 12 + 1] < 0.4 } }
+        assert s.fx.alive(h)
+        let _ = run(mut s, 240, 8)
+        assert !s.fx.alive(h) && s.fx.load() == 0
+    }
+}
+test "blades, scene collision, lights and shake work together without GPU errors" {
+    provide { rhi.Host, rhi.Plat } {
+        let s = studio()
+        let h = play(mut s, "effect sword\nloop yes\nlayer edge slash\n trail 0.2\n life 1000\n glow #ffffff*8\n cover 0\n alpha 1\nlayer drops sprites\n rate 300\n shape box 3 0.1 3\n offset 0 3 0\n gravity 9.8\n life 2\n collide scene bounce 0.4\nlayer lamp light\n life 1000\n glow #ff8040*10\n alpha 1\nlayer kick shake\n life 1000\n shake 0.2\n alpha 1\n")
+        for i in 0..40u32 {
+            let a = i.to_f32() * 0.12
+            s.fx.blade(h, math.Vec3.new(0.0, 1.0, 0.0), math.Vec3.new(a.cos() * 1.4, 1.0 + a.sin() * 0.6, a.sin()))
+            assert s.fx.tick()
+            s.render(vfx.stage_env("night"), vfx.aimed(5.0, 1.0), W, H, true)
+        }
+        let lights: Vec<gfx.Light> = []
+        s.fx.lights(mut lights)
+        assert lights.len() == 1 && s.fx.shake(math.Vec3.new(0.0, 1.0, 3.0)).length() > 0.0
+        assert rhi.take_error() == ""
+        // A drop that hits the ball at (2.3, 0.45, -2.2) must not be inside it.
+        let p = s.fx.snapshot()
+        for i in 0..p.len() / 12 { if p[i * 12 + 7] > 0.0 { assert math.Vec3.new(p[i * 12] - 2.3, p[i * 12 + 1] - 0.45, p[i * 12 + 2] + 2.2).length() > 0.36 } }
+    }
+}
+test "fit finds its way back to an effect it has not seen" {
+    provide { rhi.Host, rhi.Plat } {
+        let s = studio()
+        let base = vfx.preset("magic_burst") ?? vfx.Effect {}
+        let secret = base.refine("all.hue +110, all.size *0.7, all.speed *0.75").effect
+        let times: Vec<f32> = [0.1, 0.25, 0.5, 0.9]
+        let cam = vfx.aimed(5.0, 1.0)
+        let goal = vfx.Goal { film: s.shoot(secret, times, cam).measure(), times, camera: .Some(cam) }
+        let told: Vec<str> = []
+        let r = s.fit(.Some(base), goal, 45, mut told)
+        dbg("fit ${r.before} -> ${r.after}: ${r.recipe}")
+        assert r.after < r.before * 0.5
+    }
+}

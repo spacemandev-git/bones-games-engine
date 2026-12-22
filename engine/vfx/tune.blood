@@ -1,0 +1,127 @@
+namespace vfx
+
+// Changes by name and amount. Words (`Effect.refine`) and the search (`fit`) both work through these, so whatever
+// an agent can say, the search can find, and the other way round.
+
+/// What `Layer.tune` understands. Amount 1 changes nothing, 2 is twice as much; `hue` turns by degrees and
+/// `warm` runs from -1 (cold) to 1 (warm), where 0 changes nothing.
+const TUNES: [str; 21] = ["speed", "size", "grain", "count", "bright", "alpha", "life", "linger", "rise", "spread", "weight", "noise", "swirl", "soft", "erode", "detail", "flicker", "trail", "sat", "hue", "warm"]
+
+fn lit(c: math.Vec3) -> f32 { c.x * 0.2126 + c.y * 0.7152 + c.z * 0.0722 }
+fn top(c: math.Vec3) -> f32 { std.f32.max(c.x, std.f32.max(c.y, c.z)) }
+/// Hue in turns, saturation, value.
+fn to_hsv(c: math.Vec3) -> (f32, f32, f32) {
+    let v = top(c)
+    let d = v - std.f32.min(c.x, std.f32.min(c.y, c.z))
+    if v <= 0.0 || d <= 0.0 { return (0.0, 0.0, v) }
+    let h = if v == c.x { (c.y - c.z) / d } else if v == c.y { 2.0 + (c.z - c.x) / d } else { 4.0 + (c.x - c.y) / d }
+    ((h / 6.0 + 1.0).fract(), d / v, v)
+}
+fn of_hsv(h: f32, s: f32, v: f32) -> math.Vec3 {
+    math.Vec3.new(wheel(h, s, v, 5.0), wheel(h, s, v, 3.0), wheel(h, s, v, 1.0))
+}
+fn wheel(h: f32, s: f32, v: f32, n: f32) -> f32 {
+    let k = ((n + h * 6.0) / 6.0).fract() * 6.0
+    v * (1.0 - s * std.f32.min(k, 4.0 - k).clamp(0.0, 1.0))
+}
+fn turn_hue(c: math.Vec3, degrees: f32) -> math.Vec3 {
+    let (h, s, v) = to_hsv(c)
+    of_hsv((h + degrees / 360.0 + 2.0).fract(), s, v)
+}
+/// Towards orange above 0, towards blue below, at the same brightness.
+fn warmed(c: math.Vec3, k: f32) -> math.Vec3 {
+    let t = if k > 0.0 { math.Vec3.new(1.0, 0.36, 0.07) } else { math.Vec3.new(0.10, 0.38, 1.0) }
+    c.lerp(t.scale(top(c)), k.abs().clamp(0.0, 1.0))
+}
+fn saturated(c: math.Vec3, k: f32) -> math.Vec3 {
+    let (h, s, v) = to_hsv(c)
+    of_hsv(h, (s * k).clamp(0.0, 1.0), v)
+}
+fn Layer.recolour(mut l: Layer, f: |math.Vec3| -> math.Vec3 from {}) {
+    l.glow = l.glow.map { c => f(c) }
+    l.color = l.color.map { c => f(c) }
+}
+fn more(n: u32, k: f32) -> u32 { if n == 0 { 0 } else { (n.to_f32() * k).round().clamp(1.0, 60000.0).to_u32() } }
+fn scale_curve(c: Curve, k: f32, most: f32) -> Curve { Curve { t: c.t.clone(), v: [std.f32.min(v * k, most) for v in c.v] } }
+
+/// Changes one quality of a layer by `k`. Unknown names change nothing.
+pub fn Layer.tune(mut l: Layer, what: str, k: f32) {
+    match what {
+        "speed" => { l = l.slowed(1.0 / k) }
+        "size" => { l = l.scaled(k) }
+        "grain" => {
+            l.size = l.size.scale(k)
+            if l.kind is .Slash | .Beam | .Bolt { l.width *= k }
+        }
+        "count" => {
+            // Repeats and single sprites carry the timing of an effect; only crowds grow.
+            if l.burst > 2 { l.burst = std.num.max(more(l.burst, k), 1) }
+            l.rate *= k
+            if !l.from.is_empty() { l.count = more(l.count, k) }
+            if l.branches > 0 { l.branches = more(l.branches, k) }
+        }
+        "bright" => {
+            l.glow = l.glow.map { c => c.scale(k) }
+            l.color = l.color.map { c => c.scale(k.pow(0.6)).min(math.Vec3.splat(0.95)) }
+            if l.kind is .Light { l.reach *= k.pow(0.3) }
+        }
+        "alpha" => { l.alpha = scale_curve(l.alpha, k, 1.0) }
+        "life" => { if l.life.lo < FOREVER { l.life = l.life.scale(k) } }
+        "linger" => {
+            if l.life.lo < FOREVER { l.life = l.life.scale(k) }
+            l.grow = Curve { t: l.grow.t.clone(), v: [l.grow.v[i] * (1.0 + (k.pow(0.4) - 1.0) * l.grow.t[i]) for i in 0..l.grow.t.len()] }
+            l.drag *= k.pow(0.3)
+        }
+        "rise" => {
+            l.speed = l.speed.scale(k)
+            if l.gravity < 0.0 { l.gravity *= k }
+        }
+        "spread" => {
+            l.out = l.out.scale(k)
+            if l.spread < 180.0 { l.spread = std.f32.min(l.spread * k, 180.0) }
+            if !(l.shape is .Line | .Mesh) { l.extent = l.extent.scale(k.pow(0.5)) }
+        }
+        "weight" => { l.gravity = if l.gravity > 0.0 { l.gravity * k } else { l.gravity / k + 1.5 * std.f32.max(k - 1.0, 0.0) } }
+        "noise" => { l.noise = if l.noise > 0.0 { l.noise * k } else { std.f32.max(k - 1.0, 0.0) * 2.0 } }
+        "swirl" => { l.vortex = if l.vortex != 0.0 { l.vortex * k } else { std.f32.max(k - 1.0, 0.0) * 1.5 } }
+        "soft" => {
+            l.soft *= k
+            l.detail /= k.pow(0.5)
+        }
+        "erode" => { l.erode = scale_curve(l.erode, k, 1.0) }
+        "detail" => { l.detail *= k }
+        "flicker" => { l.flicker = if l.flicker > 0.0 { std.f32.min(l.flicker * k, 1.0) } else { std.f32.min(std.f32.max(k - 1.0, 0.0) * 0.4, 1.0) } }
+        "trail" => {
+            l.trail *= k
+            l.stretch *= k
+        }
+        "sat" => { l.recolour { c => saturated(c, k) } }
+        "hue" => { l.recolour { c => turn_hue(c, k) } }
+        "warm" => { l.recolour { c => warmed(c, k) } }
+        _ => {}
+    }
+}
+/// Changes the whole effect: every layer, and for speed and size also its timing and its review camera's distance stays.
+pub fn Effect.tune(mut e: Effect, what: str, k: f32) {
+    if what == "speed" {
+        e.duration /= k
+        e.show /= k
+    }
+    for i in 0..e.layers.len() { e.layers[i].tune(what, k) }
+}
+
+test "hue goes round and comes back" {
+    let c = math.Vec3.new(4.0, 1.0, 0.2)
+    let d = turn_hue(turn_hue(c, 130.0), 230.0)
+    assert d.distance(c) < 0.001
+    assert turn_hue(c, 120.0).y > 3.9
+}
+test "tuning by nothing changes nothing, and speed undoes" {
+    let e = preset("explosion") ?? Effect {}
+    let f = e.clone()
+    for w in TUNES { if w != "hue" && w != "warm" { f.tune(w, 1.0) } }
+    assert f.layers.len() == e.layers.len() && f.layers[4].burst == e.layers[4].burst
+    f.tune("speed", 2.0)
+    f.tune("speed", 0.5)
+    assert (f.layers[4].life.hi - e.layers[4].life.hi).abs() < 0.0001
+}
