@@ -49,6 +49,8 @@ struct Solver {
     done: Vec<Atomic<u32>> = []
 }
 const COLORS: u64 = 48
+/// Looks at a counter before a helper gives up, some tens of microseconds.
+const PATIENCE: u32 = 20000
 
 @inline fn read_state(st: [Atomic<u64>], at: u32) -> Motion {
     let o = at.to_u64() * STATE
@@ -296,9 +298,7 @@ fn World.solve(mut w: World, awake: [u32]) needs { std.tasks.Tasks } {
     let hands = std.num.min(std.tasks.Tasks.width(), 1 + (blocks + live.len() * 2 + awake.len() / 8) / 24)
     let team: Vec<u32> = Vec.filled(hands, 0u32)
     let joints = w.joints.view_of()
-    let nap = std.sync.WaitFlag.new()
-    par.chunks(mut team, 1) { _c, mut _me => s.work_through(work, ends, joints, nap) }
-    std.sync.WaitFlag.close(move nap)
+    par.chunks(mut team, 1) { c, mut _me => s.work_through(work, ends, joints, c > 0) }
 
     // Results back into the world.
     {
@@ -366,7 +366,7 @@ fn plan(mut out: Vec<Stage>, op: Op, edges: [u32], total: u64, grain: u32) {
 /// `which`: the joint each unit of a joint stage works on.
 struct Work { h: f32, inv_h: f32, hard: Soft, which: Vec<u32> }
 /// Takes units off each stage in turn. A thread waits only for units another has already begun, so any number of threads will do.
-fn Solver.work_through(s: Solver, k: Work, ends: [(Slot, Slot)], joints: [Joint], nap: std.sync.WaitFlag) {
+fn Solver.work_through(s: Solver, k: Work, ends: [(Slot, Slot)], joints: [Joint], helper: bool) {
     let next = s.next.view_of()
     let done = s.done.view_of()
     for i in 0..s.stages.len() {
@@ -379,11 +379,14 @@ fn Solver.work_through(s: Solver, k: Work, ends: [(Slot, Slot)], joints: [Joint]
             s.unit(g.op, lo.to_u64(), std.num.min(lo + g.grain, g.hi).to_u64(), k, ends, joints)
             let _ = done[i].fetch_add(1, .AcqRel)
         }
-        // The others are nearly done, unless the machine took one off its core: then stand back and let it on again.
+        // The others are nearly done, unless the machine took one off its core. Then helpers go home and free theirs; the first
+        // thread stays and waits.
         let spins: u32 = 0
         while done[i].load(.Acquire) < units {
-            spins += 1
-            if spins > 4000 { let _ = nap.wait_timeout(20000) }
+            if helper {
+                spins += 1
+                if spins > PATIENCE { return }
+            }
         }
     }
 }
