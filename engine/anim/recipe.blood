@@ -1,0 +1,281 @@
+/// Motion written as text: poses at times, in words a person would use.
+///
+///   name salute; 0 idle; 0.3 arm_r up 70, elbow_r bend 130, head up 6; 1.2 hold; 1.6 idle
+///
+/// Parts end in `on`: entries are split by `;` or line ends, `#` starts a comment. An entry that begins with a number is a key:
+/// what the body has reached at that second. Whatever a key does not mention stays as the key before left it.
+namespace anim
+
+/// One moment of a recipe: the whole body and where it has travelled.
+@derive(Copy) pub struct Pose {
+    pub t: f32
+    pub body: Controls
+    pub at: Motion = Motion {}
+    /// Reached at full speed, for blows and stamps, instead of easing in.
+    pub snap: bool = false
+}
+/// A parsed recipe.
+pub struct Recipe {
+    pub name: str = "motion"
+    pub looped: bool = false
+    pub keys: Vec<Pose> = []
+    pub events: Vec<Event> = []
+    pub duration: f32 = 0.0
+    /// Breaths over the whole clip, 0 for none.
+    pub breaths: u32 = 0
+}
+
+/// Verb table: part, verb, channel (0..13 arm, 100 + leg, 200 + body, 300 travel), scale, value when no number follows.
+priv struct Verb { part: str, verb: str, ch: u64, k: f32 = 1.0, d: f32 = 30.0 }
+const VERBS: [Verb; 70] = [
+    Verb { part: "body", verb: "up", ch: 212, d: 0.3 }, Verb { part: "body", verb: "down", ch: 212, k: -1.0, d: 0.1 }
+    Verb { part: "hips", verb: "up", ch: 201, d: 0.05 }, Verb { part: "hips", verb: "down", ch: 201, k: -1.0, d: 0.2 }
+    Verb { part: "hips", verb: "forward", ch: 202, d: 0.1 }, Verb { part: "hips", verb: "back", ch: 202, k: -1.0, d: 0.1 }
+    Verb { part: "hips", verb: "right", ch: 200, d: 0.1 }, Verb { part: "hips", verb: "left", ch: 200, k: -1.0, d: 0.1 }
+    Verb { part: "hips", verb: "lean", ch: 203 }, Verb { part: "hips", verb: "lean_back", ch: 203, k: -1.0 }
+    Verb { part: "hips", verb: "tilt_r", ch: 204, d: 10.0 }, Verb { part: "hips", verb: "tilt_l", ch: 204, k: -1.0, d: 10.0 }
+    Verb { part: "hips", verb: "turn_l", ch: 205 }, Verb { part: "hips", verb: "turn_r", ch: 205, k: -1.0 }
+    Verb { part: "spine", verb: "lean", ch: 206 }, Verb { part: "spine", verb: "lean_back", ch: 206, k: -1.0, d: 15.0 }
+    Verb { part: "spine", verb: "tilt_r", ch: 207, d: 15.0 }, Verb { part: "spine", verb: "tilt_l", ch: 207, k: -1.0, d: 15.0 }
+    Verb { part: "spine", verb: "turn_l", ch: 208 }, Verb { part: "spine", verb: "turn_r", ch: 208, k: -1.0 }
+    Verb { part: "head", verb: "nod", ch: 209, d: 20.0 }, Verb { part: "head", verb: "down", ch: 209, d: 20.0 }, Verb { part: "head", verb: "up", ch: 209, k: -1.0, d: 15.0 }
+    Verb { part: "head", verb: "tilt_r", ch: 210, d: 12.0 }, Verb { part: "head", verb: "tilt_l", ch: 210, k: -1.0, d: 12.0 }
+    Verb { part: "head", verb: "turn_l", ch: 211 }, Verb { part: "head", verb: "turn_r", ch: 211, k: -1.0 }
+    Verb { part: "shoulder", verb: "up", ch: 0, d: 15.0 }, Verb { part: "shoulder", verb: "down", ch: 0, k: -1.0, d: 8.0 }
+    Verb { part: "shoulder", verb: "forward", ch: 1, d: 15.0 }, Verb { part: "shoulder", verb: "back", ch: 1, k: -1.0, d: 15.0 }
+    Verb { part: "arm", verb: "up", ch: 2, d: 90.0 }, Verb { part: "arm", verb: "out", ch: 2 }, Verb { part: "arm", verb: "in", ch: 2, k: -1.0, d: 10.0 }
+    Verb { part: "arm", verb: "forward", ch: 3, d: 80.0 }, Verb { part: "arm", verb: "back", ch: 3, k: -1.0 }
+    Verb { part: "arm", verb: "roll_in", ch: 4 }, Verb { part: "arm", verb: "roll_out", ch: 4, k: -1.0 }
+    Verb { part: "elbow", verb: "bend", ch: 5, d: 90.0 }, Verb { part: "elbow", verb: "straight", ch: 5, k: 0.0 }
+    Verb { part: "hand", verb: "roll_in", ch: 6, d: 60.0 }, Verb { part: "hand", verb: "roll_out", ch: 6, k: -1.0, d: 60.0 }
+    Verb { part: "hand", verb: "bend", ch: 7 }, Verb { part: "hand", verb: "bend_back", ch: 7, k: -1.0 }
+    Verb { part: "hand", verb: "tip_up", ch: 8, d: 20.0 }, Verb { part: "hand", verb: "tip_down", ch: 8, k: -1.0, d: 20.0 }
+    Verb { part: "hand", verb: "grip", ch: 9, d: 1.0 }, Verb { part: "hand", verb: "open", ch: 9, k: 0.0 }
+    Verb { part: "hand", verb: "free", ch: 10, k: 0.0 }
+    Verb { part: "leg", verb: "forward", ch: 107 }, Verb { part: "leg", verb: "back", ch: 107, k: -1.0 }
+    Verb { part: "leg", verb: "out", ch: 108 }, Verb { part: "leg", verb: "in", ch: 108, k: -1.0, d: 5.0 }
+    Verb { part: "leg", verb: "plant", ch: 100, k: 0.0 }
+    Verb { part: "knee", verb: "bend", ch: 109, d: 60.0 }, Verb { part: "knee", verb: "straight", ch: 109, k: 0.0 }
+    Verb { part: "knee", verb: "out", ch: 106, d: 20.0 }, Verb { part: "knee", verb: "in", ch: 106, k: -1.0, d: 10.0 }
+    Verb { part: "foot", verb: "out", ch: 101, d: 0.1 }, Verb { part: "foot", verb: "in", ch: 101, k: -1.0, d: 0.05 }
+    Verb { part: "foot", verb: "up", ch: 102, d: 0.1 }, Verb { part: "foot", verb: "down", ch: 102, k: 0.0 }
+    Verb { part: "foot", verb: "forward", ch: 103, d: 0.2 }, Verb { part: "foot", verb: "back", ch: 103, k: -1.0, d: 0.2 }
+    Verb { part: "foot", verb: "turn_out", ch: 104, d: 20.0 }, Verb { part: "foot", verb: "turn_in", ch: 104, k: -1.0, d: 10.0 }
+    Verb { part: "foot", verb: "heel_up", ch: 105 }, Verb { part: "foot", verb: "toes_up", ch: 105, k: -1.0, d: 20.0 }
+    Verb { part: "foot", verb: "point", ch: 110 }
+    Verb { part: "root", verb: "forward", ch: 301, d: 1.0 }
+]
+/// Named whole-body poses for keys.
+pub const POSES: [(str, str); 12] = [
+    ("idle", "")
+    ("crouch", "hips down 0.36 lean 24 back 0.06 spine lean 14 head up 26 arms forward 24 elbows bend 60 feet out 0.05 turn_out 16 knees out 14")
+    ("guard", "hips down 0.07 turn_r 28 spine lean 8 turn_r 8 head turn_l 30 nod 6 foot_l forward 0.20 foot_r back 0.16 turn_out 38 heel_up 14 arms forward 42 roll_in 26 elbows bend 118 hands grip hand_l tip_up 6 shoulders up 6 forward 6")
+    ("sit", "hips down 0.46 back 0.10 lean_back 4 spine lean 8 head nod 1 feet forward 0.34 out 0.03 arms forward 34 out 5 roll_in 20 elbows bend 52 hands roll_in 42 grip 0.25")
+    ("kneel", "hips down 0.40 spine lean 6 foot_l forward 0.28 foot_r back 0.42 heel_up 72 arms forward 14 elbows bend 40")
+    ("lie_back", "hips down 0.80 back 0.05 lean_back 88 spine lean 3 head nod 6 legs forward 3 out 7 knees bend 5 feet point 30 arms out 32 forward 4 elbows bend 14 hands grip 0.2")
+    ("lie_front", "hips down 0.81 lean 90 spine lean_back 3 head turn_l 62 legs forward 2 out 8 knees bend 4 feet point 72 arms out 118 roll_out 80 elbows bend 60 hands grip 0.2")
+    ("t_pose", "arms up 90 roll_in 0 elbows bend 0 hands grip 0")
+    ("hands_up", "arms up 150 roll_in 0 elbows bend 28 hands grip 0")
+    ("tuck", "hips lean 16 spine lean 26 legs forward 88 knees bend 104 feet point 18 arms forward 48 elbows bend 82 hands grip 0.6")
+    ("swim_pose", "hips down 0.0 lean 82 spine lean_back 4 head up 34 legs forward 0 knees bend 8 feet point 48 arms out 6 elbows bend 8 hands grip 0")
+    ("hang", "arms up 172 elbows bend 6 hands grip 1 legs forward 6 knees bend 12 feet point 34 head up 6")
+]
+
+fn bad(at: str, why: str) -> Bad { Bad { why: "in \"${at}\": ${why}" } }
+fn words_of(s: str) -> Vec<str> { [w.clone() for w in s.replace(",", " ").replace("\t", " ").split(" ") if !w.is_empty()] }
+fn number(s: str) -> Option<f32> {
+    let x = std.num.parse_f64(s) catch { _ => return .None }
+    .Some(x.to_f32())
+}
+/// Splits "arm_r", "arms", "hands" into the part and the sides it names (0 left, 1 right).
+fn part_of(w: str) -> (str, u64, u64) {
+    if w.ends_with("_l") { return (w[0..w.len() - 2].clone(), 0, 1) }
+    if w.ends_with("_r") { return (w[0..w.len() - 2].clone(), 1, 2) }
+    let p: str = if w == "feet" { "foot" } else if w == "hips" { "hips" } else if w.len() > 1 && w.ends_with("s") { w[0..w.len() - 1].clone() } else if w == "chest" || w == "back" { "spine" } else if w == "neck" { "head" } else { w.clone() }
+    (p, 0, 2)
+}
+fn verbs_for(part: str) -> str { std.text.join([v.verb.clone() for v in VERBS if v.part == part], ", ") }
+
+/// Applies pose words such as "crouch, arm_r up 80, head turn_l 20" to controls that already hold a pose.
+pub fn apply_pose(mut k: Pose, text: str) fails { Bad } { apply_words(mut k, words_of(text), text)? }
+fn apply_words(mut k: Pose, w: [str], at: str) fails { Bad } {
+    let part: str = ""
+    let (lo, hi) = (0u64, 2u64)
+    let i: u64 = 0
+    while i < w.len() {
+        let x = w[i]
+        i += 1
+        if x == "hold" || x == "same" { continue }
+        if x == "snap" {
+            k.snap = true
+            continue
+        }
+        let named = false
+        for p in POSES { if p.0 == x {
+            k.body = Controls.stand()
+            let inner = words_of(p.1)
+            apply_words(mut k, inner, p.0)?
+            named = true
+        } }
+        if named {
+            part = ""
+            continue
+        }
+        let (name, l, h) = part_of(x)
+        let known = false
+        for v in VERBS { if v.part == name { known = true } }
+        if known && !(part != "" && has_verb(part, x)) {
+            part = name
+            lo = l
+            hi = h
+            if (part == "arm" || part == "elbow" || part == "hand" || part == "shoulder" || part == "leg" || part == "knee" || part == "foot") == false && l + 1 == h { fail bad(at, "\"${x}\": the ${part} has no left or right") }
+            continue
+        }
+        if part.is_empty() { fail bad(at, "\"${x}\" is neither a body part nor a pose. Parts: body, root, hips, spine, head, shoulder_l, arm_l, elbow_l, hand_l, leg_l, knee_l, foot_l (or _r, or both: arms, legs, feet). Poses: ${std.text.join([p.0.clone() for p in POSES], ", ")}") }
+        // hand_r at X Y Z: outward, above the ground, forward.
+        if part == "hand" && x == "at" {
+            if i + 2 >= w.len() || number(w[i]) is .None || number(w[i + 1]) is .None || number(w[i + 2]) is .None { fail bad(at, "\"hand at\" needs three numbers: outward, above the ground and forward, in metres") }
+            for s in lo..hi {
+                k.body.c[arm(s, HAND_IK)] = 1.0
+                for n in 0..3u64 { k.body.c[arm(s, HAND_X + n)] = number(w[i + n]) ?? 0.0 }
+            }
+            i += 3
+            continue
+        }
+        let given: Option<f32> = if i < w.len() { number(w[i]) } else { .None }
+        if part == "root" {
+            let n = given ?? 1.0
+            if x == "forward" { k.at.z = -n } else if x == "back" { k.at.z = n } else if x == "right" { k.at.x = n } else if x == "left" { k.at.x = -n } else if x == "turn_l" { k.at.yaw = deg(n) } else if x == "turn_r" { k.at.yaw = -deg(n) } else { fail bad(at, "root has no verb \"${x}\"; use forward, back, left, right, turn_l, turn_r (from the start of the clip)") }
+            if given is .Some(_) { i += 1 }
+            continue
+        }
+        let hit = false
+        for v in VERBS {
+            if v.part != part || v.verb != x { continue }
+            hit = true
+            let n = (given ?? v.d) * v.k
+            if v.ch >= 200 { k.body.c[v.ch - 200] = n } else { for s in lo..hi {
+                if v.ch < 100 { k.body.c[arm(s, v.ch)] = n } else {
+                    let c = v.ch - 100
+                    if x != "plant" { k.body.c[leg(s, c)] = n }
+                    // Leg angles lift the foot off its plant; foot positions put it back.
+                    if x == "plant" || c >= FOOT_X && c <= FOOT_ROLL { k.body.c[leg(s, LEG_IK)] = 1.0 }
+                    if c == LEG_FWD || c == LEG_OUT || c == KNEE { k.body.c[leg(s, LEG_IK)] = 0.0 }
+                }
+            } }
+        }
+        if !hit { fail bad(at, "${part} has no verb \"${x}\"; use ${verbs_for(part)}") }
+        if given is .Some(_) { i += 1 }
+    }
+}
+fn has_verb(part: str, x: str) -> bool {
+    for v in VERBS { if v.part == part && v.verb == x { return true } }
+    false
+}
+
+/// Reads a recipe. Header entries: `name WORD`, `loop`, `length SECONDS`, `breathe COUNT`. Key entries: `TIME words`,
+/// with `event WORD` anywhere in them. The first key should be at 0; without one the motion starts from idle.
+pub fn Recipe.parse(text: str) -> Recipe fails { Bad } {
+    let r = Recipe {}
+    let k = Pose { t: 0.0, body: Controls.stand() }
+    let length: f32 = -1.0
+    for line in text.lines() {
+        let end = line.find("#") ?? line.len()
+        let clean = line[0..end].clone()
+        for part in clean.split(";") {
+            let at = part.trim()
+            let w = words_of(at)
+            if w.len() == 0 { continue }
+            if number(w[0]) is .Some(t) {
+                if r.keys.len() == 0 && t > 0.0 { r.keys.push(k) }
+                if t < 0.0 || r.keys.len() > 0 && t <= r.keys[r.keys.len() - 1].t { fail bad(at, "times must grow; this one is not after ${fixed(k.t, 2)}") }
+                k.t = t
+                k.snap = false
+                let rest: Vec<str> = []
+                let i: u64 = 1
+                while i < w.len() {
+                    if w[i] == "event" {
+                        if i + 1 >= w.len() { fail bad(at, "\"event\" needs a name after it") }
+                        r.events.push(Event { t, name: w[i + 1].clone() })
+                        i += 2
+                    } else {
+                        rest.push(w[i].clone())
+                        i += 1
+                    }
+                }
+                apply_words(mut k, rest, at)?
+                r.keys.push(k)
+            } else if w[0] == "loop" { r.looped = true } else if w[0] == "once" { r.looped = false } else if w[0] == "name" && w.len() > 1 { r.name = w[1].clone() } else if w[0] == "length" && w.len() > 1 { length = number(w[1]) ?? -1.0 } else if w[0] == "breathe" { r.breaths = (if w.len() > 1 { number(w[1]) ?? 1.0 } else { 1.0 }).to_u32() } else { fail bad(at, "a key starts with its time in seconds, as in \"0.4 arm_r up 80\"; other entries are name, loop, once, length, breathe") }
+        }
+    }
+    if r.keys.len() == 0 { fail Bad { why: "the recipe has no keys; write at least \"0 idle; 1 arm_r up 80\"" } }
+    let last = r.keys[r.keys.len() - 1].t
+    r.duration = std.f32.max(length, last)
+    if r.duration < 0.05 { fail Bad { why: "the motion lasts no time; add a later key or \"length 1\"" } }
+    if r.looped {
+        // A loop ends where it began.
+        let end = Pose { t: r.duration, body: r.keys[0].body, at: r.keys[r.keys.len() - 1].at }
+        if r.duration > last { r.keys.push(end) } else { r.keys[r.keys.len() - 1] = end }
+    }
+    r
+}
+
+/// Value of one channel along the keys: a monotone cubic, so nothing overshoots a pose that was asked for.
+fn Recipe.along(r: Recipe, t: f32, ch: u64) -> f32 {
+    let n = r.keys.len()
+    if n == 1 { return r.value(0, ch) }
+    let i: u64 = 0
+    while i + 2 < n && t >= r.keys[i + 1].t { i += 1 }
+    let (a, b) = (r.value(i, ch), r.value(i + 1, ch))
+    let h = r.keys[i + 1].t - r.keys[i].t
+    let u = sat((t - r.keys[i].t) / h)
+    if a == b { return a }
+    if r.keys[i + 1].snap { return a + (b - a) * u * u * u }
+    let slope = (b - a) / h
+    let before = if i > 0 { (a - r.value(i - 1, ch)) / (r.keys[i].t - r.keys[i - 1].t) } else if r.looped { (r.value(n - 1, ch) - r.value(n - 2, ch)) / (r.keys[n - 1].t - r.keys[n - 2].t) } else { 0.0 }
+    let after = if i + 2 < n { (r.value(i + 2, ch) - b) / (r.keys[i + 2].t - r.keys[i + 1].t) } else if r.looped { (r.value(1, ch) - r.value(0, ch)) / (r.keys[1].t - r.keys[0].t) } else { 0.0 }
+    let (m0, m1) = (tangent(before, slope) * h, tangent(slope, after) * h)
+    let (u2, u3) = (u * u, u * u * u)
+    a * (2.0 * u3 - 3.0 * u2 + 1.0) + m0 * (u3 - 2.0 * u2 + u) + b * (3.0 * u2 - 2.0 * u3) + m1 * (u3 - u2)
+}
+fn tangent(a: f32, b: f32) -> f32 { if a * b <= 0.0 { 0.0 } else { 2.0 * a * b / (a + b) } }
+fn Recipe.value(r: Recipe, i: u64, ch: u64) -> f32 {
+    let k = r.keys[i]
+    if ch < CHANNELS { k.body.c[ch] } else if ch == CHANNELS { k.at.x } else if ch == CHANNELS + 1 { k.at.z } else { k.at.yaw }
+}
+/// The body and its travel at `t` seconds.
+pub fn Recipe.pose(r: Recipe, t: f32) -> (Controls, Motion) {
+    let c = Controls {}
+    for i in 0..CHANNELS {
+        // Ends of limbs arrive a little after what carries them.
+        let late: f32 = if i >= ARM_BASE && i < LEG_BASE {
+            let k = (i - ARM_BASE) % ARM_SIZE
+            if k == ELBOW { 0.02 } else if k == WRIST || k == WRIST_SIDE || k == FORE_ROLL { 0.045 } else { 0.0 }
+        } else if i == HEAD_NOD || i == HEAD_TILT { 0.03 } else { 0.0 }
+        let x = t - late
+        if x < 0.0 { x = if r.looped { x + r.duration } else { 0.0 } }
+        c.c[i] = r.along(x, i)
+    }
+    if r.breaths > 0 {
+        let b = (t / r.duration * r.breaths.to_f32() * std.f32.TAU).sin()
+        c.c[SPINE_LEAN] = c.c[SPINE_LEAN] - 1.4 * b
+        c.c[HEAD_NOD] = c.c[HEAD_NOD] + 0.9 * b
+        for s in 0..2u64 { c.c[arm(s, SHRUG)] = c.c[arm(s, SHRUG)] + 1.5 * b }
+    }
+    (c, Motion { x: r.along(t, CHANNELS), z: r.along(t, CHANNELS + 1), yaw: r.along(t, CHANNELS + 2) })
+}
+/// Compresses a recipe into a clip for a humanoid rig.
+pub fn Recipe.clip(r: Recipe, rig: Rig) -> Anim fails { Bad } {
+    if !rig.is_humanoid() { fail Bad { why: "recipes need a rig with hips, head, arms and legs" } }
+    let w: Vec<Xf> = Vec.filled(rig.len(), Xf {})
+    let k = rig.hip_height / 0.93
+    let raw = bake(r.name, rig, r.duration, r.looped) { t, mut p =>
+        let (c, m) = r.pose(t)
+        solve(rig, c, mut p, mut w)
+        Motion { x: m.x * k, z: m.z * k, yaw: m.yaw }
+    }
+    for e in r.events { raw.events.push(Event { t: e.t, name: e.name.clone() }) }
+    raw.pack(rig, 0.004)
+}
+/// Text straight to a clip.
+pub fn describe(rig: Rig, text: str) -> Anim fails { Bad } { Recipe.parse(text)?.clip(rig)? }
