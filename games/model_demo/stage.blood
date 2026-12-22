@@ -1,0 +1,196 @@
+namespace model_demo
+
+const STAGE_IO: str = """
+struct Look { a: vec4f, b: vec4f, e: vec4f, f: vec4f };
+@group(1) @binding(0) var<storage, read> palette: array<mat4x4f>;
+@group(1) @binding(1) var<storage, read> looks: array<Look>;
+@group(1) @binding(2) var colours: texture_2d_array<f32>;
+@group(1) @binding(3) var details: texture_2d_array<f32>;  // normal x, normal y, roughness, metal
+@group(1) @binding(4) var tiled: sampler;
+struct V { @location(0) p: vec3f, @location(1) n: vec3f, @location(2) uv: vec2f, @location(3) c: vec4f, @location(4) j: vec4u, @location(5) w: vec4f, @location(6) look: u32, @builtin(instance_index) base: u32 };
+fn placed(v: V) -> mat4x4f { return palette[v.base + v.j.x] * v.w.x + palette[v.base + v.j.y] * v.w.y + palette[v.base + v.j.z] * v.w.z + palette[v.base + v.j.w] * v.w.w; }
+"""
+const STAGE_DRAW: str = """
+struct O { @builtin(position) p: vec4f, @location(0) w: vec3f, @location(1) n: vec3f, @location(2) c: vec3f, @location(3) uv: vec2f, @location(4) @interpolate(flat) look: u32 };
+@vertex fn vs(v: V) -> O { let m = placed(v); let w = m * vec4f(v.p, 1); return O(bones.vp * w, w.xyz, (m * vec4f(v.n, 0)).xyz, v.c.rgb * v.c.rgb * 2, v.uv, v.look); }
+fn surface(i: O, front: bool) -> BonesSurface {
+  let k = looks[i.look]; let layer = i32(max(k.f.y, 0.0)); let on = step(0.0, k.f.y);
+  let t = mix(vec3f(1), textureSample(colours, tiled, i.uv, layer).rgb, on); let d = mix(vec4f(0.5, 0.5, 1, 1), textureSample(details, tiled, i.uv, layer), on);
+  let up = normalize(i.n) * select(-1.0, 1.0, front);
+  // Directions of growing u and v from the slopes on screen (Schuler), so vertices carry no tangents.
+  let p1 = dpdx(i.w); let p2 = dpdy(i.w); let u1 = dpdx(i.uv); let u2 = dpdy(i.uv); let q1 = cross(up, p1); let q2 = cross(p2, up);
+  let tu = q2 * u1.x + q1 * u2.x; let tv = q2 * u1.y + q1 * u2.y; let len = max(max(dot(tu, tu), dot(tv, tv)), 1e-20); let b = (d.xy - 0.5) * 1.8;
+  let n = normalize(up + (tu * b.x + tv * b.y) * inverseSqrt(len));
+  // Bumps and curves finer than a pixel widen the highlight instead of sparkling.
+  let e1 = dpdx(n); let e2 = dpdy(n); let rough = sqrt(clamp(pow(k.b.x * d.z, 2.0) + min(0.25 * (dot(e1, e1) + dot(e2, e2)), 0.18), 0.0, 1.0));
+  var s = bones_surface(k.a.rgb * i.c * t, n, rough, k.b.y * d.w); s.emissive = k.e.rgb; s.clearcoat = k.b.z; s.sheen = k.b.w; s.translucency = k.e.w; s.ior = k.f.x; return s;
+}
+@fragment fn fs(i: O, @builtin(front_facing) front: bool) -> @location(0) vec4f { return vec4f(bones_fog(bones_light(surface(i, front), i.w, i.p.xy), i.w), 1); }
+// Glass: what it reflects is seen whole, its own colour only as far as it is opaque.
+@fragment fn glass(i: O, @builtin(front_facing) front: bool) -> @location(0) vec4f {
+  var s = surface(i, front); let a = looks[i.look].a.w; s.albedo *= a; let f = pow(1.0 - max(dot(s.normal, normalize(bones.eye.xyz - i.w)), 0.0), 5.0);
+  return vec4f(bones_light(s, i.w, i.p.xy), mix(a, 1.0, f));
+}
+"""
+const STAGE_CAST: str = """
+@vertex fn vs(v: V) -> @builtin(position) vec4f { return bones_cast.vp * (placed(v) * vec4f(v.p, 1)); }
+"""
+const LAYERS: u32 = 96
+
+/// One model on the GPU: all its solid triangles are one draw, and its glass another.
+struct Prop { vb: rhi.Buffer, ib: rhi.Buffer, solid: u32, glass: u32, nodes: u32 }
+struct Placed { prop: u32, base: u32 }
+
+/// Draws `geo.Model`s with their textures, node motion and skins: one draw per model and pass.
+struct Stage {
+    props: Vec<Prop> = []
+    looks: Vec<f32> = []
+    /// Fingerprints of the pattern layers in use; models share equal ones.
+    patterns: Vec<u64> = []
+    palette: Vec<f32> = []
+    placed: Vec<Placed> = []
+    side: u32
+    colours: rhi.Texture
+    details: rhi.Texture
+    looks_buf: rhi.Buffer
+    palette_buf: rhi.Buffer
+    group: rhi.Group
+    solid: rhi.Pipeline
+    glass: rhi.Pipeline
+    shadow: rhi.Pipeline
+}
+const LOOKS: u64 = 1024
+const MATRICES: u64 = 4096
+
+fn attr(format: u32, offset: u32, location: u32) -> rhi.Attr { rhi.Attr { format, offset, location } }
+fn stage_vertices() -> Vec<rhi.VertexBuffer> {
+    [rhi.VertexBuffer { stride: 52, attrs: [attr(rhi.VF_F32X3, 0, 0), attr(rhi.VF_F32X3, 12, 1), attr(rhi.VF_F32X2, 24, 2), attr(rhi.VF_UNORM8X4, 32, 3), attr(rhi.VF_U16X4, 36, 4), attr(rhi.VF_UNORM8X4, 44, 5), attr(rhi.VF_U32, 48, 6)] }]
+}
+/// `side`: pixels a side of the pattern textures the models are baked with.
+fn Stage.new(f: gfx.Frame, side: u32) -> Stage needs { rhi.Host } {
+    let own = rhi.layout([rhi.Slot.read(0, rhi.VERTEX), rhi.Slot.read(1, rhi.FRAGMENT), rhi.Slot.texture(2, rhi.FRAGMENT, .D2Array), rhi.Slot.texture(3, rhi.FRAGMENT, .D2Array), rhi.Slot.sampler(4, rhi.FRAGMENT)])
+    let s = rhi.shader("${gfx.PRELUDE}${STAGE_IO}${STAGE_DRAW}")
+    let k = rhi.shader("${gfx.SHADOW_PRELUDE}${STAGE_IO}${STAGE_CAST}")
+    let mips = side.trailing_zeros() + 1
+    let colours = rhi.texture(rhi.TextureDesc { w: side, h: side, layers: LAYERS, mips, format: rhi.Format.RGBA8_SRGB, usage: rhi.TEX_BIND | rhi.TEX_COPY_DST })
+    let details = rhi.texture(rhi.TextureDesc { w: side, h: side, layers: LAYERS, mips, format: rhi.Format.RGBA8, usage: rhi.TEX_BIND | rhi.TEX_COPY_DST })
+    let looks_buf = rhi.buffer(LOOKS * 64, rhi.BUF_STORAGE | rhi.BUF_COPY_DST)
+    let palette_buf = rhi.buffer(MATRICES * 64, rhi.BUF_STORAGE | rhi.BUF_COPY_DST)
+    let all = rhi.ViewDesc { dim: .D2Array }
+    Stage {
+        side, colours, details, looks_buf, palette_buf
+        group: rhi.group(own, [rhi.Bind.buffer(0, palette_buf), rhi.Bind.buffer(1, looks_buf), rhi.Bind.view(2, rhi.view(colours, all)), rhi.Bind.view(3, rhi.view(details, all)), rhi.Bind.sampler(4, rhi.sampler(rhi.SamplerDesc { wrap: .Repeat, aniso: 8 }))])
+        solid: rhi.pipeline(rhi.PipelineDesc { vs: s, fs: s, layouts: [f.layout, own], cull: .None, depth_format: gfx.DEPTH, samples: gfx.SAMPLES, targets: [rhi.Target { format: gfx.HDR }], buffers: stage_vertices() })
+        glass: rhi.pipeline(rhi.PipelineDesc { vs: s, fs: s, fs_entry: "glass", layouts: [f.layout, own], cull: .Back, depth_format: gfx.DEPTH, depth_write: false, samples: gfx.SAMPLES, targets: [rhi.Target { format: gfx.HDR, blend: .Premul }], buffers: stage_vertices() })
+        shadow: rhi.pipeline(rhi.PipelineDesc { vs: k, layouts: [f.cast_layout, own], cull: .None, depth_format: gfx.DEPTH, depth_cmp: .Less, depth_bias: 2, depth_slope: 2.0, buffers: stage_vertices() })
+    }
+}
+@overflow(wrap) fn fingerprint(a: [u8], b: [u8]) -> u64 {
+    let h: u64 = 14695981039346656037
+    for x in a { h = (h ^ x.to_u64()) * 1099511628211 }
+    for x in b { h = (h ^ x.to_u64()) * 1099511628211 }
+    h
+}
+fn write_mips(t: rhi.Texture, layer: u32, side: u32, move px: Vec<u8>) needs { rhi.Host } {
+    let (n, mip): (u32, u32) = (side, 0)
+    loop {
+        rhi.write_texture(t, rhi.Region { mip, z: layer, w: n, h: n }, n * 4, px)
+        if n == 1 { return }
+        let (w, h) = (n.to_u64(), n.to_u64() / 2)
+        let half: Vec<u8> = Vec.with_capacity(h * h * 4)
+        for y in 0..h { for x in 0..h { for k in 0..4u64 {
+            let i = (y * 2 * w + x * 2) * 4 + k
+            half.push(((px[i].to_u32() + px[i + 4].to_u32() + px[i + w * 4].to_u32() + px[i + w * 4 + 4].to_u32() + 2) / 4).to_u8())
+        } } }
+        px = move half
+        n /= 2
+        mip += 1
+    }
+}
+/// The layer of a material's pattern, uploaded now unless another model brought it already; -1 for none.
+fn Stage.pattern(mut s: Stage, m: geo.Model, k: geo.Material) -> i32 needs { rhi.Host } {
+    if k.albedo_tex < 0 { return -1 }
+    let c = m.textures[k.albedo_tex.to_u64()]
+    let n = m.textures[k.normal_tex.to_u64()]
+    let r = m.textures[k.orm_tex.to_u64()]
+    if c.w != s.side { return -1 }
+    let print = fingerprint(c.pixels, r.pixels)
+    for i in 0..s.patterns.len() { if s.patterns[i] == print { return i.to_i32() } }
+    if s.patterns.len() >= LAYERS.to_u64() { return -1 }
+    let layer = s.patterns.len().to_u32()
+    s.patterns.push(print)
+    let d: Vec<u8> = Vec.with_capacity(c.pixels.len())
+    for i in 0..c.pixels.len() / 4 { for x in [n.pixels[i * 4], n.pixels[i * 4 + 1], r.pixels[i * 4 + 1], r.pixels[i * 4 + 2]] { d.push(x) } }
+    write_mips(s.colours, layer, s.side, c.pixels.clone())
+    write_mips(s.details, layer, s.side, move d)
+    layer.to_i32()
+}
+fn pack8(x: f32) -> u32 { (x.clamp(0.0, 1.0) * 255.0 + 0.5).to_u32() }
+/// Uploads a model. Rigid meshes ride on their node; skinned ones on the joints, whose matrices follow the nodes'.
+fn Stage.add(mut s: Stage, m: geo.Model) -> u32 needs { rhi.Host } {
+    let base = (s.looks.len() / 16).to_u32()
+    for k in m.materials {
+        let layer = s.pattern(m, k)
+        for f in [k.albedo.x, k.albedo.y, k.albedo.z, if k.alpha is .Blend { k.opacity } else { 1.0 }, k.rough, k.metal, k.clearcoat, k.sheen, k.emissive.x, k.emissive.y, k.emissive.z, k.translucency, k.ior, layer.to_f32(), 0.0, 0.0] { s.looks.push(f) }
+    }
+    rhi.write_f32(s.looks_buf, 0, s.looks)
+    let (v, solid, glass): (Vec<u32>, Vec<u32>, Vec<u32>) = ([], [], [])
+    for n in 0..m.nodes.len() {
+        if m.nodes[n].mesh < 0 { continue }
+        let g = m.meshes[m.nodes[n].mesh.to_u64()]
+        let first = (v.len() / 13).to_u32()
+        for i in 0..g.vertex_count() {
+            for k in 0..3u64 { v.push(g.pos[i * 3 + k].to_bits()) }
+            for k in 0..3u64 { v.push(g.nrm[i * 3 + k].to_bits()) }
+            for k in 0..2u64 { v.push(g.uv[i * 2 + k].to_bits()) }
+            let c = [pack8((g.color[i * 4 + k] * 0.5).sqrt()) for k in 0..3u64]
+            v.push(c[0] | (c[1] << 8) | (c[2] << 16))
+            if g.joints.len() == 0 {
+                for x in [n.to_u32(), 0u32, 255u32] { v.push(x) }
+            } else {
+                let j = [g.joints[i * 4 + k] + m.nodes.len().to_u32() for k in 0..4u64]
+                let w = [pack8(g.weights[i * 4 + k]) for k in 0..4u64]
+                // Rounding must not shrink the body.
+                w[0] = 255 - std.num.min(w[1] + w[2] + w[3], 255)
+                v.push(j[0] | (j[1] << 16))
+                v.push(j[2] | (j[3] << 16))
+                v.push(w[0] | (w[1] << 8) | (w[2] << 16) | (w[3] << 24))
+            }
+            v.push(base + g.material)
+        }
+        let blend = m.materials[g.material.to_u64()].alpha is .Blend
+        for i in g.idx { if blend { glass.push(first + i) } else { solid.push(first + i) } }
+    }
+    let (a, b) = (solid.len().to_u32(), glass.len().to_u32())
+    for i in glass { solid.push(i) }
+    let joints = if m.skeletons.len() > 0 { m.skeletons[0].joints.len() } else { 0 }
+    s.props.push(Prop { vb: rhi.buffer_u32(v, rhi.BUF_VERTEX), ib: rhi.buffer_u32(solid, rhi.BUF_INDEX), solid: a, glass: b, nodes: (m.nodes.len() + joints).to_u32() })
+    (s.props.len() - 1).to_u32()
+}
+fn Stage.clear(mut s: Stage) {
+    s.palette.clear()
+    s.placed.clear()
+}
+/// Shows a prop at `at` this frame; `world` and `skin` come from `model.pose` and `model.skin_matrices`.
+fn Stage.push(mut s: Stage, prop: u32, at: math.Mat4, world: [math.Mat4], skin: [math.Mat4]) {
+    let base = (s.palette.len() / 16).to_u32()
+    if base.to_u64() + world.len() + skin.len() > MATRICES { return }
+    for m in world { gfx.push_mat(mut s.palette, at.mul(m)) }
+    for m in skin { gfx.push_mat(mut s.palette, at.mul(m)) }
+    s.placed.push(Placed { prop, base })
+}
+/// Shows a prop none of whose parts move.
+fn Stage.push_still(mut s: Stage, prop: u32, at: math.Mat4) { s.push(prop, at, Vec.filled(s.props[prop.to_u64()].nodes.to_u64(), math.Mat4.IDENTITY), []) }
+fn Stage.upload(s: Stage) needs { rhi.Host } { rhi.write_f32(s.palette_buf, 0, s.palette) }
+fn Stage.record(s: Stage, mut c: rhi.Cmd, p: rhi.Pipeline, glass: bool) {
+    c.pipeline(p)
+    c.group(1, s.group)
+    for q in s.placed {
+        let k = s.props[q.prop.to_u64()]
+        let n = if glass { k.glass } else { k.solid }
+        if n == 0 { continue }
+        c.vertices(0, k.vb, 0)
+        c.indices(k.ib)
+        c.draw_indexed(n, 1, if glass { k.solid } else { 0 }, 0, q.base)
+    }
+}
