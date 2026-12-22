@@ -1,0 +1,190 @@
+namespace phys
+
+/// Boxes in a tree with four children per node. Items are sorted along a Morton curve and the levels are implicit, so a
+/// rebuild is one sort and one sweep, and the same boxes always give the same tree.
+pub struct Bvh {
+    n: u64 = 0
+    order: Vec<u32> = []
+    /// 24 floats per node: min x, y, z then max x, y, z, four lanes each.
+    node: Vec<f32> = []
+    /// First node of each level; level 0 holds the items, the last level is the root.
+    first: Vec<u64> = []
+    keys: Vec<u64> = []
+    tmp: Vec<u64> = []
+}
+@derive(Copy) pub struct Box3 { pub lo: math.Vec3, pub hi: math.Vec3 }
+const NOBOX: Box3 = Box3 { lo: math.Vec3 { x: 1.0e30, y: 1.0e30, z: 1.0e30 }, hi: math.Vec3 { x: -1.0e30, y: -1.0e30, z: -1.0e30 } }
+@inline fn grow(b: Box3, m: f32) -> Box3 { Box3 { lo: v3(b.lo.x - m, b.lo.y - m, b.lo.z - m), hi: v3(b.hi.x + m, b.hi.y + m, b.hi.z + m) } }
+@inline fn join_box(a: Box3, b: Box3) -> Box3 { Box3 { lo: vmin(a.lo, b.lo), hi: vmax(a.hi, b.hi) } }
+@inline fn meets(a: Box3, b: Box3) -> bool { a.lo.x <= b.hi.x && b.lo.x <= a.hi.x && a.lo.y <= b.hi.y && b.lo.y <= a.hi.y && a.lo.z <= b.hi.z && b.lo.z <= a.hi.z }
+@inline fn holds(a: Box3, b: Box3) -> bool { a.lo.x <= b.lo.x && b.hi.x <= a.hi.x && a.lo.y <= b.lo.y && b.hi.y <= a.hi.y && a.lo.z <= b.lo.z && b.hi.z <= a.hi.z }
+
+@inline @overflow(wrap) fn spread(x: u64) -> u64 {
+    let v = (x | (x << 16)) & 0x030000FF
+    v = (v | (v << 8)) & 0x0300F00F
+    v = (v | (v << 4)) & 0x030C30C3
+    (v | (v << 2)) & 0x09249249
+}
+/// Rebuilds the tree over `ids`, whose boxes are `boxes[id]`.
+fn Bvh.build(mut t: Bvh, ids: [u32], boxes: [Box3]) {
+    let n = ids.len()
+    t.n = n
+    t.first.clear()
+    if n == 0 { return }
+    let all = NOBOX
+    for i in ids {
+        let b = boxes[i.to_u64()]
+        let c = b.lo.add(b.hi)
+        all.lo = vmin(all.lo, c)
+        all.hi = vmax(all.hi, c)
+    }
+    let d = all.hi.sub(all.lo)
+    let k = v3(1023.0 / fmax(d.x, 1.0e-6), 1023.0 / fmax(d.y, 1.0e-6), 1023.0 / fmax(d.z, 1.0e-6))
+    fit(mut t.keys, n, 0)
+    for i in 0..n {
+        let b = boxes[ids[i].to_u64()]
+        let c = b.lo.add(b.hi).sub(all.lo)
+        let m = spread((c.x * k.x).to_u32().to_u64()) | (spread((c.y * k.y).to_u32().to_u64()) << 1) | (spread((c.z * k.z).to_u32().to_u64()) << 2)
+        t.keys[i] = (m << 32) | ids[i].to_u64()
+    }
+    radix(mut t.keys, mut t.tmp)
+    fit(mut t.order, n, 0)
+    for i in 0..n { t.order[i] = (t.keys[i] & 0xffffffff).to_u32() }
+    let total: u64 = 0
+    let w = (n + 3) / 4
+    loop {
+        t.first.push(total)
+        total += w
+        if w == 1 { break }
+        w = (w + 3) / 4
+    }
+    fit(mut t.node, total * 24, 0.0f32)
+    t.refit(boxes)
+}
+fn Bvh.refit(mut t: Bvh, boxes: [Box3]) {
+    for l in 0..t.first.len() {
+        let count = if l == 0 { t.n } else { t.first[l] - t.first[l - 1] }
+        let nodes = (count + 3) / 4
+        for i in 0..nodes {
+            let at = (t.first[l] + i) * 24
+            for k in 0..4u64 {
+                let c = i * 4 + k
+                let b = if c >= count { NOBOX } else if l == 0 { boxes[t.order[c].to_u64()] } else { t.whole(t.first[l - 1] + c) }
+                t.node[at + k] = b.lo.x
+                t.node[at + 4 + k] = b.lo.y
+                t.node[at + 8 + k] = b.lo.z
+                t.node[at + 12 + k] = b.hi.x
+                t.node[at + 16 + k] = b.hi.y
+                t.node[at + 20 + k] = b.hi.z
+            }
+        }
+    }
+}
+@inline fn Bvh.row(t: Bvh, at: u64) -> simd<f32, 4> { std.simd.f32x4.load_slice(t.node, at) }
+fn Bvh.whole(t: Bvh, node: u64) -> Box3 {
+    let o = node * 24
+    Box3 {
+        lo: v3(std.simd.f32x4.reduce_min(t.row(o)), std.simd.f32x4.reduce_min(t.row(o + 4)), std.simd.f32x4.reduce_min(t.row(o + 8)))
+        hi: v3(std.simd.f32x4.reduce_max(t.row(o + 12)), std.simd.f32x4.reduce_max(t.row(o + 16)), std.simd.f32x4.reduce_max(t.row(o + 20)))
+    }
+}
+/// Bit k set: child k of `node` meets `q`.
+@inline fn Bvh.mask(t: Bvh, node: u64, q: Box3) -> u32 {
+    let o = node * 24
+    let m = (t.row(o) <= std.simd.f32x4.splat(q.hi.x)) & (t.row(o + 4) <= std.simd.f32x4.splat(q.hi.y)) & (t.row(o + 8) <= std.simd.f32x4.splat(q.hi.z)) & (t.row(o + 12) >= std.simd.f32x4.splat(q.lo.x)) & (t.row(o + 16) >= std.simd.f32x4.splat(q.lo.y)) & (t.row(o + 20) >= std.simd.f32x4.splat(q.lo.z))
+    std.simd.boolx4.bitmask(m)
+}
+/// Appends every item whose box meets `q`.
+fn Bvh.find(t: Bvh, q: Box3, mut out: Vec<u32>) {
+    if t.n == 0 { return }
+    let stack = [0u64; 64]
+    let top: u64 = 1
+    stack[0] = (t.first.len() - 1) << 48
+    while top > 0 {
+        top -= 1
+        let l = stack[top] >> 48
+        let i = stack[top] & 0xffffffffffff
+        let m = t.mask(t.first[l] + i, q)
+        while m != 0 {
+            let c = i * 4 + m.trailing_zeros().to_u64()
+            m &= m - 1
+            if l == 0 { out.push(t.order[c]) } else {
+                stack[top] = ((l - 1) << 48) | c
+                top += 1
+            }
+        }
+    }
+}
+/// Visits items whose box, grown by `half`, the ray enters before `reach`. `f(item, max)` returns the new `max`.
+fn Bvh.ray(t: Bvh, from: math.Vec3, dir: math.Vec3, half: math.Vec3, reach: f32, f: |u32, f32| -> f32) -> f32 {
+    let max = reach
+    if t.n == 0 { return max }
+    let stack = [0u64; 64]
+    let near = [0.0f32; 64]
+    let top: u64 = 1
+    stack[0] = (t.first.len() - 1) << 48
+    let inv = v3(safe_inv(dir.x), safe_inv(dir.y), safe_inv(dir.z))
+    while top > 0 {
+        top -= 1
+        if near[top] > max { continue }
+        let l = stack[top] >> 48
+        let i = stack[top] & 0xffffffffffff
+        let count = if l == 0 { t.n } else { t.first[l] - t.first[l - 1] }
+        let o = (t.first[l] + i) * 24
+        let (x0, x1) = slab(t.row(o), t.row(o + 12), from.x, inv.x, half.x)
+        let (y0, y1) = slab(t.row(o + 4), t.row(o + 16), from.y, inv.y, half.y)
+        let (z0, z1) = slab(t.row(o + 8), t.row(o + 20), from.z, inv.z, half.z)
+        let enter = std.simd.f32x4.max(std.simd.f32x4.max(x0, y0), std.simd.f32x4.max(z0, std.simd.f32x4.splat(0.0)))
+        let leave = std.simd.f32x4.min(std.simd.f32x4.min(x1, y1), std.simd.f32x4.min(z1, std.simd.f32x4.splat(max)))
+        let m = std.simd.boolx4.bitmask(enter <= leave)
+        let e = std.simd.f32x4.to_array(enter)
+        // Farthest first onto the stack, so the nearest child comes off next.
+        while m != 0 {
+            let far: u64 = 4
+            for k in 0..4u64 { if m & (1u32 << k.to_u32()) != 0 && (far == 4 || e[k] > e[far]) { far = k } }
+            m &= ~(1u32 << far.to_u32())
+            let c = i * 4 + far
+            if c >= count || e[far] > max { continue }
+            if l == 0 { max = f(t.order[c], max) } else {
+                stack[top] = ((l - 1) << 48) | c
+                near[top] = e[far]
+                top += 1
+            }
+        }
+    }
+    max
+}
+@inline fn safe_inv(x: f32) -> f32 { if x.abs() < 1.0e-20 { if x < 0.0 { -1.0e20 } else { 1.0e20 } } else { 1.0 / x } }
+@inline fn slab(lo: simd<f32, 4>, hi: simd<f32, 4>, o: f32, inv: f32, half: f32) -> (simd<f32, 4>, simd<f32, 4>) {
+    let k = std.simd.f32x4.splat(inv)
+    let a = (lo - std.simd.f32x4.splat(o + half)) * k
+    let b = (hi - std.simd.f32x4.splat(o - half)) * k
+    (std.simd.f32x4.min(a, b), std.simd.f32x4.max(a, b))
+}
+
+test "the tree finds what a scan finds" {
+    let boxes: Vec<Box3> = []
+    let ids: Vec<u32> = []
+    for i in 0..300u32 {
+        let f = i.to_f32()
+        let c = v3((f * 1.7).sin() * 20.0, (f * 0.9).cos() * 5.0, (f * 2.3).sin() * 20.0)
+        boxes.push(grow(Box3 { lo: c, hi: c }, 0.3 + (i % 5).to_f32() * 0.2))
+        ids.push(i)
+    }
+    let t = Bvh {}
+    t.build(ids, boxes)
+    for i in ids {
+        let q = grow(boxes[i.to_u64()], 1.0)
+        let got: Vec<u32> = []
+        t.find(q, mut got)
+        got.sort()
+        assert got == [k for k in ids if meets(q, boxes[k.to_u64()])]
+    }
+    let hits: u64 = 0
+    let _ = t.ray(v3(-40.0, 0.0, 0.0), v3(1.0, 0.0, 0.0), v3(1.0, 1.0, 1.0), 100.0) { i, max =>
+        hits += 1
+        assert boxes[i.to_u64()].lo.y <= 1.0 && boxes[i.to_u64()].hi.y >= -1.0
+        max
+    }
+    assert hits > 0
+}

@@ -1,0 +1,153 @@
+namespace phys
+
+const V0: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+const UP: math.Vec3 = math.Vec3 { x: 0.0, y: 1.0, z: 0.0 }
+const QI: math.Quat = math.Quat { x: 0.0, y: 0.0, z: 0.0, w: 1.0 }
+const BIG: f32 = 1.0e30
+/// A gap no search stops at; its square still fits in a float.
+const BIG_GAP: f32 = 1.0e15
+
+@inline fn v3(x: f32, y: f32, z: f32) -> math.Vec3 { math.Vec3 { x, y, z } }
+@inline fn fmin(a: f32, b: f32) -> f32 { if a < b { a } else { b } }
+@inline fn fmax(a: f32, b: f32) -> f32 { if a > b { a } else { b } }
+@inline fn clamp(x: f32, lo: f32, hi: f32) -> f32 { if x < lo { lo } else if x > hi { hi } else { x } }
+@inline fn vmin(a: math.Vec3, b: math.Vec3) -> math.Vec3 { v3(fmin(a.x, b.x), fmin(a.y, b.y), fmin(a.z, b.z)) }
+@inline fn vmax(a: math.Vec3, b: math.Vec3) -> math.Vec3 { v3(fmax(a.x, b.x), fmax(a.y, b.y), fmax(a.z, b.z)) }
+/// `a + b * s`.
+@inline fn mad(a: math.Vec3, b: math.Vec3, s: f32) -> math.Vec3 { v3(a.x + b.x * s, a.y + b.y * s, a.z + b.z * s) }
+@inline fn unit(a: math.Vec3) -> math.Vec3 { unit_or(a, UP) }
+@inline fn unit_or(a: math.Vec3, other: math.Vec3) -> math.Vec3 {
+    let l = a.dot(a)
+    if l < 1.0e-24 { other } else { a.scale(1.0 / l.sqrt()) }
+}
+@inline fn finite(a: math.Vec3) -> bool { (a.x - a.x) + (a.y - a.y) + (a.z - a.z) == 0.0 }
+/// Any unit vector at right angles to unit `n`.
+@inline fn perp(n: math.Vec3) -> math.Vec3 {
+    if n.x.abs() > 0.57735 { unit(v3(n.y, -n.x, 0.0)) } else { unit(v3(0.0, n.z, -n.y)) }
+}
+
+@inline fn mv(m: math.Mat3, v: math.Vec3) -> math.Vec3 {
+    let (a, b, c) = (m.x_axis, m.y_axis, m.z_axis)
+    v3(a.x * v.x + b.x * v.y + c.x * v.z, a.y * v.x + b.y * v.y + c.y * v.z, a.z * v.x + b.z * v.y + c.z * v.z)
+}
+/// Transposed `m` times `v`.
+@inline fn tmv(m: math.Mat3, v: math.Vec3) -> math.Vec3 { v3(m.x_axis.dot(v), m.y_axis.dot(v), m.z_axis.dot(v)) }
+/// Transposed `a` times `b`.
+@inline fn tmm(a: math.Mat3, b: math.Mat3) -> math.Mat3 { math.Mat3 { x_axis: tmv(a, b.x_axis), y_axis: tmv(a, b.y_axis), z_axis: tmv(a, b.z_axis) } }
+@inline fn mm(a: math.Mat3, b: math.Mat3) -> math.Mat3 { math.Mat3 { x_axis: mv(a, b.x_axis), y_axis: mv(a, b.y_axis), z_axis: mv(a, b.z_axis) } }
+
+/// The matrix of a unit quaternion.
+@inline fn mat(q: math.Quat) -> math.Mat3 {
+    let (x2, y2, z2) = (q.x + q.x, q.y + q.y, q.z + q.z)
+    let (xx, yy, zz) = (q.x * x2, q.y * y2, q.z * z2)
+    let (xy, xz, yz) = (q.x * y2, q.x * z2, q.y * z2)
+    let (wx, wy, wz) = (q.w * x2, q.w * y2, q.w * z2)
+    math.Mat3 { x_axis: v3(1.0 - yy - zz, xy + wz, xz - wy), y_axis: v3(xy - wz, 1.0 - xx - zz, yz + wx), z_axis: v3(xz + wy, yz - wx, 1.0 - xx - yy) }
+}
+@inline fn qv(q: math.Quat, v: math.Vec3) -> math.Vec3 {
+    let p = v3(q.x, q.y, q.z)
+    let t = p.cross(v).scale(2.0)
+    mad(v, t, q.w).add(p.cross(t))
+}
+@inline fn qtv(q: math.Quat, v: math.Vec3) -> math.Vec3 { qv(conj(q), v) }
+@inline fn conj(q: math.Quat) -> math.Quat { math.Quat { x: -q.x, y: -q.y, z: -q.z, w: q.w } }
+@inline fn qq(a: math.Quat, b: math.Quat) -> math.Quat {
+    math.Quat {
+        x: a.w * b.x + a.x * b.w + a.y * b.z - a.z * b.y
+        y: a.w * b.y - a.x * b.z + a.y * b.w + a.z * b.x
+        z: a.w * b.z + a.x * b.y - a.y * b.x + a.z * b.w
+        w: a.w * b.w - a.x * b.x - a.y * b.y - a.z * b.z
+    }
+}
+@inline fn qunit(q: math.Quat) -> math.Quat {
+    let l = q.x * q.x + q.y * q.y + q.z * q.z + q.w * q.w
+    if l < 1.0e-12 { return QI }
+    let s = 1.0 / l.sqrt()
+    math.Quat { x: q.x * s, y: q.y * s, z: q.z * s, w: q.w * s }
+}
+/// `q` turned by the rotation vector `r`, to second order; right for the small turns of a substep.
+@inline fn turn(q: math.Quat, r: math.Vec3) -> math.Quat {
+    let d = qq(math.Quat { x: r.x * 0.5, y: r.y * 0.5, z: r.z * 0.5, w: 0.0 }, q)
+    qunit(math.Quat { x: q.x + d.x, y: q.y + d.y, z: q.z + d.z, w: q.w + d.w })
+}
+/// The shortest turn from `a` to `b` as a rotation vector.
+fn turn_between(a: math.Quat, b: math.Quat) -> math.Vec3 {
+    let d = qq(b, conj(a))
+    let s: f32 = if d.w < 0.0 { -1.0 } else { 1.0 }
+    let v = v3(d.x * s, d.y * s, d.z * s)
+    let l = v.length()
+    if l < 1.0e-6 { return v.scale(2.0) }
+    v.scale(2.0 * std.f32.atan2(l, d.w * s) / l)
+}
+
+/// Symmetric 3x3: inertia and its inverse.
+@derive(Copy) pub struct Sym { pub xx: f32 = 0.0, pub yy: f32 = 0.0, pub zz: f32 = 0.0, pub xy: f32 = 0.0, pub xz: f32 = 0.0, pub yz: f32 = 0.0 }
+@inline fn sv(m: Sym, v: math.Vec3) -> math.Vec3 { v3(m.xx * v.x + m.xy * v.y + m.xz * v.z, m.xy * v.x + m.yy * v.y + m.yz * v.z, m.xz * v.x + m.yz * v.y + m.zz * v.z) }
+@inline fn sadd(a: Sym, b: Sym) -> Sym { Sym { xx: a.xx + b.xx, yy: a.yy + b.yy, zz: a.zz + b.zz, xy: a.xy + b.xy, xz: a.xz + b.xz, yz: a.yz + b.yz } }
+@inline fn sscale(a: Sym, s: f32) -> Sym { Sym { xx: a.xx * s, yy: a.yy * s, zz: a.zz * s, xy: a.xy * s, xz: a.xz * s, yz: a.yz * s } }
+fn sinv(m: Sym) -> Sym {
+    let (a, b, c) = (m.yy * m.zz - m.yz * m.yz, m.xz * m.yz - m.xy * m.zz, m.xy * m.yz - m.xz * m.yy)
+    let d = m.xx * a + m.xy * b + m.xz * c
+    if d.abs() < 1.0e-30 { return Sym {} }
+    let k = 1.0 / d
+    Sym { xx: a * k, xy: b * k, xz: c * k, yy: (m.xx * m.zz - m.xz * m.xz) * k, yz: (m.xy * m.xz - m.xx * m.yz) * k, zz: (m.xx * m.yy - m.xy * m.xy) * k }
+}
+/// `r m rᵀ`: a body-space tensor seen in the world.
+@inline fn sturn(m: Sym, r: math.Mat3) -> Sym {
+    let (a, b, c) = (sv(m, v3(r.x_axis.x, r.y_axis.x, r.z_axis.x)), sv(m, v3(r.x_axis.y, r.y_axis.y, r.z_axis.y)), sv(m, v3(r.x_axis.z, r.y_axis.z, r.z_axis.z)))
+    let (rx, ry, rz) = (v3(r.x_axis.x, r.y_axis.x, r.z_axis.x), v3(r.x_axis.y, r.y_axis.y, r.z_axis.y), v3(r.x_axis.z, r.y_axis.z, r.z_axis.z))
+    Sym { xx: rx.dot(a), yy: ry.dot(b), zz: rz.dot(c), xy: rx.dot(b), xz: rx.dot(c), yz: ry.dot(c) }
+}
+
+/// Stable least-significant-digit radix sort; digits that never vary are skipped. `tmp` is scratch.
+fn radix(mut a: Vec<u64>, mut tmp: Vec<u64>) {
+    let n = a.len()
+    if n < 2 { return }
+    if n < 48 {
+        for i in 1..n {
+            let x = a[i]
+            let j = i
+            while j > 0 && a[j - 1] > x {
+                a[j] = a[j - 1]
+                j -= 1
+            }
+            a[j] = x
+        }
+        return
+    }
+    fit(mut tmp, n, 0)
+    let (all, any) = (~0u64, 0u64)
+    for x in a {
+        all &= x
+        any |= x
+    }
+    let vary = all ^ any
+    let sum: Vec<u32> = Vec.filled(2048, 0u32)
+    let shift: u64 = 0
+    while shift < 64 {
+        if (vary >> shift) & 2047 != 0 {
+            for k in 0..2048u64 { sum[k] = 0 }
+            for i in 0..n { sum[(a[i] >> shift) & 2047] += 1 }
+            let at: u32 = 0
+            for k in 0..2048u64 {
+                let c = sum[k]
+                sum[k] = at
+                at += c
+            }
+            for i in 0..n {
+                let k = (a[i] >> shift) & 2047
+                tmp[sum[k].to_u64()] = a[i]
+                sum[k] += 1
+            }
+            std.mem.swap(mut a, mut tmp)
+            a.truncate(n)
+        }
+        shift += 11
+    }
+}
+/// Makes `v` exactly `n` long; new items are `x`.
+fn fit<T: std.Copy>(mut v: Vec<T>, n: u64, move x: T) {
+    if v.len() > n { v.truncate(n) }
+    if v.len() < n { v.reserve(n - v.len()) }
+    while v.len() < n { v.push(x) }
+}

@@ -1,0 +1,237 @@
+namespace phys
+
+/// A convex solid: corners, faces as counter-clockwise loops, and edges with the two faces they join.
+pub struct Hull {
+    pub verts: Vec<math.Vec3> = []
+    pub normals: Vec<math.Vec3> = []
+    /// Distance of each face plane from the origin.
+    pub offs: Vec<f32> = []
+    /// Face f uses `loops[start[f]..start[f + 1]]`.
+    pub start: Vec<u32> = []
+    pub loops: Vec<u32> = []
+    /// Four numbers per edge: corner, corner, face, face.
+    pub edges: Vec<u32> = []
+}
+const FACE_MAX: u64 = 24
+
+fn hull_box(h: math.Vec3) -> Hull {
+    let g = Hull {}
+    for i in 0..8u32 { g.verts.push(v3(if i & 1 != 0 { h.x } else { -h.x }, if i & 2 != 0 { h.y } else { -h.y }, if i & 4 != 0 { h.z } else { -h.z })) }
+    g.loops = [0, 4, 6, 2, 1, 3, 7, 5, 0, 1, 5, 4, 2, 6, 7, 3, 0, 2, 3, 1, 4, 5, 7, 6]
+    g.start = [0, 4, 8, 12, 16, 20, 24]
+    g.normals = [v3(-1.0, 0.0, 0.0), v3(1.0, 0.0, 0.0), v3(0.0, -1.0, 0.0), v3(0.0, 1.0, 0.0), v3(0.0, 0.0, -1.0), v3(0.0, 0.0, 1.0)]
+    g.offs = [h.x, h.x, h.y, h.y, h.z, h.z]
+    g.link()
+    g
+}
+/// Fills `edges` from the loops.
+fn Hull.link(mut g: Hull) {
+    let half: Vec<u64> = []
+    for f in 0..g.normals.len() {
+        let (a, b) = (g.start[f].to_u64(), g.start[f + 1].to_u64())
+        for i in a..b {
+            let (u, v) = (g.loops[i], g.loops[if i + 1 == b { a } else { i + 1 }])
+            half.push((std.num.min(u, v).to_u64() << 40) | (std.num.max(u, v).to_u64() << 20) | f)
+        }
+    }
+    half.sort_u64()
+    g.edges.clear()
+    let i: u64 = 0
+    while i + 1 < half.len() {
+        if half[i] >> 20 == half[i + 1] >> 20 {
+            for k in [half[i] >> 40, (half[i] >> 20) & 0xfffff, half[i] & 0xfffff, half[i + 1] & 0xfffff] { g.edges.push(k.to_u32()) }
+            i += 2
+        } else { i += 1 }
+    }
+}
+
+@derive(Copy) priv struct HullTri { a: u32, b: u32, c: u32, n: math.Vec3, d: f32 }
+
+/// The convex hull of a cloud of points, with at most `max_verts` corners (4 to 64). `None` when the points are flat.
+pub fn Hull.from_points(points: [math.Vec3], max_verts: u32) -> Option<Hull> {
+    let limit = std.num.clamp(max_verts, 4, 64).to_u64()
+    let b = NOBOX
+    for p in points {
+        if !finite(p) { return .None }
+        b.lo = vmin(b.lo, p)
+        b.hi = vmax(b.hi, p)
+    }
+    if points.len() < 4 { return .None }
+    let size = b.hi.sub(b.lo).length()
+    let eps = size * 1.0e-4 + 1.0e-7
+    // Four corners that span space: two far apart, one far from their line, one far from that plane.
+    let i0 = farthest(points) { p => -p.x - 0.01 * p.y - 0.001 * p.z }
+    let p0 = points[i0]
+    let i1 = farthest(points) { p => p.sub(p0).length() }
+    let axis = unit(points[i1].sub(p0))
+    let i2 = farthest(points) { p => axis.cross(p.sub(p0)).length() }
+    let n = axis.cross(points[i2].sub(p0))
+    if n.length() < eps { return .None }
+    let nu = unit(n)
+    let i3 = farthest(points) { p => nu.dot(p.sub(p0)).abs() }
+    let h = nu.dot(points[i3].sub(p0))
+    if h.abs() < eps * 2.0 { return .None }
+    let (a, q, c, d) = (i0.to_u32(), i1.to_u32(), i2.to_u32(), i3.to_u32())
+    let tris: Vec<HullTri> = []
+    if h < 0.0 {
+        for t in [[a, q, c], [a, d, q], [q, d, c], [c, d, a]] { tris.push(hull_tri(points, t[0], t[1], t[2])) }
+    } else {
+        for t in [[a, c, q], [a, q, d], [q, c, d], [c, a, d]] { tris.push(hull_tri(points, t[0], t[1], t[2])) }
+    }
+    let used: u64 = 4
+    while used < limit {
+        // The point farthest outside any face joins next.
+        let (best, at) = (eps, points.len())
+        for i in 0..points.len() {
+            let out = -BIG
+            for t in tris { out = fmax(out, t.n.dot(points[i]) - t.d) }
+            if out > best {
+                best = out
+                at = i
+            }
+        }
+        if at == points.len() { break }
+        let p = points[at]
+        let rim: Vec<u64> = []
+        let keep: Vec<HullTri> = []
+        for t in tris {
+            if t.n.dot(p) - t.d > eps * 0.1 {
+                for e in [(t.a, t.b), (t.b, t.c), (t.c, t.a)] { rim.push((e.0.to_u64() << 32) | e.1.to_u64()) }
+            } else { keep.push(t) }
+        }
+        for e in rim {
+            let back = (e << 32) | (e >> 32)
+            if !rim.contains(back) { keep.push(hull_tri(points, (e >> 32).to_u32(), (e & 0xffffffff).to_u32(), at.to_u32())) }
+        }
+        tris = keep
+        used += 1
+    }
+    merge_faces(points, tris)
+}
+fn farthest(points: [math.Vec3], f: |math.Vec3| -> f32) -> u64 {
+    let (best, at) = (-BIG, 0u64)
+    for i in 0..points.len() {
+        let d = f(points[i])
+        if d > best {
+            best = d
+            at = i
+        }
+    }
+    at
+}
+fn hull_tri(p: [math.Vec3], a: u32, b: u32, c: u32) -> HullTri {
+    let o = p[a.to_u64()]
+    let n = unit(p[b.to_u64()].sub(o).cross(p[c.to_u64()].sub(o)))
+    HullTri { a, b, c, n, d: n.dot(o) }
+}
+/// Joins triangles that share a plane into polygons and drops unused points.
+fn merge_faces(points: [math.Vec3], tris: [HullTri]) -> Option<Hull> {
+    let g = Hull { start: [0] }
+    let done: Vec<bool> = Vec.filled(tris.len(), false)
+    let name: Vec<u32> = Vec.filled(points.len(), 0xffffffffu32)
+    for i in 0..tris.len() {
+        if done[i] { continue }
+        let n = tris[i].n
+        let half: Vec<u64> = []
+        for j in i..tris.len() {
+            if done[j] || tris[j].n.dot(n) < 0.9998 { continue }
+            done[j] = true
+            let t = tris[j]
+            for e in [(t.a, t.b), (t.b, t.c), (t.c, t.a)] { half.push((e.0.to_u64() << 32) | e.1.to_u64()) }
+        }
+        let rim: Vec<u64> = []
+        for e in half { if !half.contains((e << 32) | (e >> 32)) { rim.push(e) } }
+        if rim.len() < 3 { continue }
+        let ring: Vec<u32> = []
+        let at = rim[0] >> 32
+        for _k in 0..rim.len() {
+            ring.push(at.to_u32())
+            let next = at
+            for e in rim { if e >> 32 == at { next = e & 0xffffffff } }
+            at = next
+            if at == rim[0] >> 32 { break }
+        }
+        if ring.len() < 3 { continue }
+        // The plane goes through the outermost corner, so every corner is inside or on it.
+        let far = -BIG
+        for v in ring { far = fmax(far, n.dot(points[v.to_u64()])) }
+        g.normals.push(n)
+        g.offs.push(far)
+        for v in ring {
+            if name[v.to_u64()] == 0xffffffff {
+                name[v.to_u64()] = g.verts.len().to_u32()
+                g.verts.push(points[v.to_u64()])
+            }
+            g.loops.push(name[v.to_u64()])
+        }
+        g.start.push(g.loops.len().to_u32())
+    }
+    if g.normals.len() < 4 { return .None }
+    g.link()
+    .Some(g)
+}
+/// Volume, centre of mass, and inertia about that centre for unit density.
+fn Hull.mass(g: Hull) -> (f32, math.Vec3, Sym) {
+    let o = g.verts[0]
+    let (vol, com) = (0.0f32, V0)
+    let (xx, yy, zz, xy, xz, yz) = (0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32)
+    for f in 0..g.normals.len() {
+        let (s, e) = (g.start[f].to_u64(), g.start[f + 1].to_u64())
+        let a = g.verts[g.loops[s].to_u64()].sub(o)
+        for k in s + 1..e - 1 {
+            let (b, c) = (g.verts[g.loops[k].to_u64()].sub(o), g.verts[g.loops[k + 1].to_u64()].sub(o))
+            let d = a.dot(b.cross(c))
+            vol += d / 6.0
+            com = com.add(a.add(b).add(c).scale(d / 24.0))
+            xx += d * (a.x * a.x + b.x * b.x + c.x * c.x + a.x * b.x + a.x * c.x + b.x * c.x) / 60.0
+            yy += d * (a.y * a.y + b.y * b.y + c.y * c.y + a.y * b.y + a.y * c.y + b.y * c.y) / 60.0
+            zz += d * (a.z * a.z + b.z * b.z + c.z * c.z + a.z * b.z + a.z * c.z + b.z * c.z) / 60.0
+            let s1 = a.add(b).add(c)
+            xy += d * (a.x * a.y + b.x * b.y + c.x * c.y + s1.x * s1.y) / 120.0
+            xz += d * (a.x * a.z + b.x * b.z + c.x * c.z + s1.x * s1.z) / 120.0
+            yz += d * (a.y * a.z + b.y * b.z + c.y * c.z + s1.y * s1.z) / 120.0
+        }
+    }
+    let v = fmax(vol, 1.0e-12)
+    let c = com.scale(1.0 / v)
+    let i = Sym { xx: yy + zz - v * (c.y * c.y + c.z * c.z), yy: xx + zz - v * (c.x * c.x + c.z * c.z), zz: xx + yy - v * (c.x * c.x + c.y * c.y), xy: v * c.x * c.y - xy, xz: v * c.x * c.z - xz, yz: v * c.y * c.z - yz }
+    (v, c.add(o), i)
+}
+
+test "the hull of a noisy cube is the cube" {
+    let p: Vec<math.Vec3> = []
+    for i in 0..200u32 {
+        let f = i.to_f32()
+        p.push(v3((f * 1.3).sin() * 0.99, (f * 2.1).cos() * 0.99, (f * 0.7).sin() * 0.99))
+    }
+    for v in hull_box(v3(1.0, 1.0, 1.0)).verts { p.push(v) }
+    match Hull.from_points(p, 64) {
+        .Some { value } => {
+            assert value.verts.len() == 8 && value.normals.len() == 6 && value.edges.len() == 48
+            let (v, c, i) = value.mass()
+            assert (v - 8.0).abs() < 0.001 && c.length() < 0.001
+            assert (i.xx - 16.0 / 3.0).abs() < 0.01 && i.xy.abs() < 0.001
+        }
+        .None => assert false
+    }
+    assert Hull.from_points([V0, UP, v3(1.0, 0.0, 0.0), v3(1.0, 1.0, 0.0)], 16) is .None
+}
+test "a hull of a ball is closed" {
+    let p: Vec<math.Vec3> = []
+    for i in 0..300u32 {
+        let y = 1.0 - (i.to_f32() + 0.5) / 150.0
+        let r = (1.0 - y * y).sqrt()
+        let a = i.to_f32() * 2.39996
+        p.push(v3(r * a.cos(), y, r * a.sin()).add(v3(5.0, 0.0, 0.0)))
+    }
+    match Hull.from_points(p, 48) {
+        .Some { value } => {
+            assert value.verts.len() == 48
+            // Euler: corners - edges + faces = 2.
+            assert value.verts.len() + value.normals.len() == value.edges.len() / 4 + 2
+            let (v, c, _i) = value.mass()
+            assert v > 3.4 && v < 4.19 && (c.x - 5.0).abs() < 0.05
+        }
+        .None => assert false
+    }
+}

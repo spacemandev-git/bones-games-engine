@@ -1,0 +1,198 @@
+namespace phys
+
+/// What two bodies share where they touch: up to four points with one normal, and the pushes found last tick.
+@derive(Copy) struct Manifold {
+    a: u32
+    b: u32
+    /// From `a` to `b`.
+    n: math.Vec3
+    count: u32
+    friction: f32
+    bounce: f32
+    /// The points in each body's own space, from its centre of mass.
+    la: [math.Vec3; 4]
+    lb: [math.Vec3; 4]
+    s: [f32; 4]
+    /// Pushes along the normal, along the surface (as a world vector) and about the normal.
+    jn: [f32; 4]
+    jt: math.Vec3
+    jw: f32
+}
+/// The contacts of 64 neighbouring pairs. Pair k of the chunk owns `m[first[k]..first[k + 1]]`.
+struct Narrow {
+    m: Vec<Manifold> = []
+    first: Vec<u32> = []
+    touch: Vec<u8> = []
+    cands: Vec<Cand> = []
+    ids: Vec<u32> = []
+}
+const CHUNK: u64 = 64
+
+/// Works out the contacts of every pair.
+fn World.narrow(mut w: World) needs { std.tasks.Tasks } {
+    std.mem.swap(mut w.now, mut w.old)
+    let chunks = (w.pairs.len() + CHUNK - 1) / CHUNK
+    let now = std.mem.take(mut w.now)
+    while now.len() < chunks { now.push(Narrow {}) }
+    now.truncate(chunks)
+    par.chunks(mut now, 1) { c, mut o => w.narrow_chunk(c, mut o[0]) }
+    w.now = now
+}
+fn World.narrow_chunk(w: World, c: u64, mut o: Narrow) {
+    o.m.clear()
+    o.first.clear()
+    o.touch.clear()
+    let end = std.num.min((c + 1) * CHUNK, w.pairs.len())
+    for i in c * CHUNK..end {
+        o.first.push(o.m.len().to_u32())
+        let touch = w.touch_pair(i, mut o)
+        o.touch.push(if touch { 1 } else { 0 })
+    }
+    o.first.push(o.m.len().to_u32())
+}
+/// The contacts pair `i` had last tick.
+fn World.before(w: World, i: u64) -> [Manifold] {
+    let s = w.src[i]
+    if s == NONE { return w.s.woken.m[0..0] }
+    if s & 0x80000000 != 0 {
+        let k = (s & 0x7fffffff).to_u64()
+        return w.s.woken.m[w.s.woken.first[k].to_u64()..w.s.woken.first[k + 1].to_u64()]
+    }
+    let q = w.old[s.to_u64() / CHUNK]
+    let k = s.to_u64() % CHUNK
+    q.m[q.first[k].to_u64()..q.first[k + 1].to_u64()]
+}
+fn World.touch_pair(w: World, i: u64, mut o: Narrow) -> bool {
+    let (ka, kb) = (w.pairs[i] >> 32, w.pairs[i] & 0xffffffff)
+    let was = w.touch[i] != 0
+    let trigger = (w.flags[ka] | w.flags[kb]) & TRIGGER != 0
+    let moving = (w.im[ka] > 0.0 && !w.asleep[ka]) || (w.im[kb] > 0.0 && !w.asleep[kb])
+    if !moving && !trigger {
+        // Nothing here can change: keep the contacts for when it wakes.
+        for m in w.before(i) { o.m.push(m) }
+        return was
+    }
+    if !meets(w.tight[ka], w.tight[kb]) { return false }
+    // The rounder side goes first; a mesh or height field always goes second.
+    let first_flat = w.pool.shapes[w.shape[ka].to_u64()].kind is .Mesh | .Heights
+    let (a, b) = if first_flat { (kb, ka) } else { (ka, kb) }
+    o.cands.clear()
+    let rush = w.vel[b].sub(w.vel[a]).length() * TICK
+    let sa = w.pool.shapes[w.shape[a].to_u64()]
+    let sb = w.pool.shapes[w.shape[b].to_u64()]
+    let inner = if sb.kind is .Mesh | .Heights { sa.inner } else { fmin(sa.inner, sb.inner) }
+    let margin = if trigger { 0.0 } else { SPECULATE + fmin(rush, 0.3 * inner) }
+    w.collide(a, b, margin, mut o)
+    let touch = false
+    let near_gap = if was { SPECULATE } else { 0.005 }
+    for c in o.cands { for k in 0..c.count.to_u64() { if c.s[k] < near_gap { touch = true } } }
+    if trigger { return o.cands.len() > 0 }
+    let prev = w.before(i)
+    let (ma, mb) = (w.m[a], w.m[b])
+    let d = w.pos[a].sub(w.pos[b])
+    let (friction, bounce) = ((w.friction[a] * w.friction[b]).sqrt(), fmax(w.bounce[a], w.bounce[b]))
+    for c in o.cands {
+        let m = Manifold { a: a.to_u32(), b: b.to_u32(), n: c.n, count: c.count, friction, bounce, la: c.p, lb: c.p, s: c.s, jn: [0.0; 4], jt: V0, jw: 0.0 }
+        if c.ground != 255 && c.ground.to_u64() < w.grip.len() { m.friction *= w.grip[c.ground.to_u64()] }
+        for k in 0..c.count.to_u64() {
+            m.la[k] = tmv(ma, c.p[k])
+            m.lb[k] = tmv(mb, c.p[k].add(d))
+        }
+        inherit(mut m, prev)
+        o.m.push(m)
+    }
+    touch
+}
+/// Starts from last tick's pushes where a point is still the same point of either body.
+fn inherit(mut m: Manifold, prev: [Manifold]) {
+    for q in prev {
+        if q.n.dot(m.n) < 0.9 || q.a != m.a { continue }
+        let (hit, used) = (0.0f32, 0u32)
+        for k in 0..m.count.to_u64() {
+            if m.jn[k] != 0.0 { continue }
+            let (best, at) = (0.0009f32, 4u64)
+            for j in 0..q.count.to_u64() {
+                if used & (1u32 << j.to_u32()) != 0 { continue }
+                let d = fmin(m.la[k].sub(q.la[j]).length_sq(), m.lb[k].sub(q.lb[j]).length_sq())
+                if d < best {
+                    best = d
+                    at = j
+                }
+            }
+            if at < 4 {
+                used |= 1u32 << at.to_u32()
+                m.jn[k] = q.jn[at]
+                hit += 1.0
+            }
+        }
+        if hit > 0.0 {
+            let share = hit / fmax(q.count.to_f32(), 1.0)
+            m.jt = m.jt.add(q.jt.scale(share))
+            m.jw += q.jw * share
+        }
+    }
+}
+
+/// Appends contacts between bodies `a` and `b`, in world directions, from the centre of mass of `a`.
+fn World.collide(w: World, a: u64, b: u64, margin: f32, mut o: Narrow) {
+    let sa = w.pool.shapes[w.shape[a].to_u64()]
+    let sb = w.pool.shapes[w.shape[b].to_u64()]
+    let (ma, mb) = (w.m[a], w.m[b])
+    let d = w.pos[b].sub(w.pos[a])
+    let pieces = sa.pieces.len()
+    for i in 0..pieces {
+        let k = sa.pieces[i]
+        let (ra, oa) = if k.square { (ma, mv(ma, k.pos)) } else { (mm(ma, k.m), mv(ma, k.pos)) }
+        let from = o.cands.len()
+        match sb.kind {
+            .Convex | .Compound => {
+                let many = pieces * sb.pieces.len() > 1
+                let ba = if many { grow(w.pool.convex_box(k.c, oa, ra), margin) } else { NOBOX }
+                for q in sb.pieces {
+                    let (rb, ob) = if q.square { (mb, mv(mb, q.pos).add(d)) } else { (mm(mb, q.m), mv(mb, q.pos).add(d)) }
+                    if many && !meets(ba, w.pool.convex_box(q.c, ob, rb)) { continue }
+                    collide_convex(w.pool, k.c, q.c, tmm(ra, rb), tmv(ra, ob.sub(oa)), margin, mut o.cands)
+                }
+            }
+            .Mesh => {
+                let s = w.pool.meshes[sb.at.to_u64()]
+                let (m, t) = (tmm(ra, mb), tmv(ra, d.sub(oa)))
+                let q = grow(w.pool.convex_box(k.c, tmv(m, t).neg(), tmm(m, math.Mat3.IDENTITY)), margin)
+                o.ids.clear()
+                s.tree.find(q, mut o.ids)
+                o.ids.sort()
+                for id in o.ids {
+                    let v = s.tri(id).t
+                    let at = o.cands.len()
+                    collide_tri(w.pool, k.c, [mv(m, v[0]).add(t), mv(m, v[1]).add(t), mv(m, v[2]).add(t)], s.sharp[id.to_u64()], false, margin, mut o.cands)
+                    if s.ground.len() > 0 { for z in at..o.cands.len() { o.cands[z].ground = s.ground[id.to_u64()].to_u32() } }
+                }
+                merge_flat(mut o.cands, from)
+            }
+            .Heights => {
+                let g = w.pool.fields[sb.at.to_u64()]
+                let (m, t) = (tmm(ra, mb), tmv(ra, d.sub(oa)))
+                let q = grow(w.pool.convex_box(k.c, tmv(m, t).neg(), tmm(m, math.Mat3.IDENTITY)), margin)
+                let (i0, j0, i1, j1) = field_cells(g, q)
+                for y in j0..j1 { for x in i0..i1 {
+                    let z = (y * g.n + x).to_u64()
+                    let n = g.n.to_u64()
+                    if fmax(fmax(g.h[z], g.h[z + 1]), fmax(g.h[z + n], g.h[z + n + 1])) < q.lo.y { continue }
+                    let at = o.cands.len()
+                    for half in 0..2u32 {
+                        let (c, sharp) = field_tri(g, x, y, half)
+                        collide_tri(w.pool, k.c, [mv(m, c.t[0]).add(t), mv(m, c.t[1]).add(t), mv(m, c.t[2]).add(t)], sharp, true, margin, mut o.cands)
+                    }
+                    if g.ground.len() > 0 { for e in at..o.cands.len() { o.cands[e].ground = g.ground[z].to_u32() } }
+                } }
+                merge_flat(mut o.cands, from)
+            }
+        }
+        for c in from..o.cands.len() {
+            let e = o.cands[c]
+            e.n = mv(ra, e.n)
+            for z in 0..e.count.to_u64() { e.p[z] = mv(ra, e.p[z]).add(oa) }
+            o.cands[c] = e
+        }
+    }
+}

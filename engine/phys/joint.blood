@@ -1,0 +1,363 @@
+namespace phys
+
+@derive(Copy, Eq) pub enum DriveMode {
+    Off
+    /// Keeps `target` metres (or radians) per second, as far as `most` allows.
+    Speed
+    /// Pulls to `target` metres (or radians) with a damped spring.
+    Spring
+}
+/// A motor or spring along or about one axis of a joint.
+@derive(Copy) pub struct Drive {
+    pub mode: DriveMode = DriveMode.Off
+    pub target: f32 = 0.0
+    /// Swings per second: 1 soft, 5 firm, 20 stiff. Springs only.
+    pub hertz: f32 = 3.0
+    /// 0 swings on, 1 settles without overshoot.
+    pub damping: f32 = 1.0
+    /// Largest force in newtons, or torque in newton metres.
+    pub most: f32 = 1.0e9
+}
+/// A joint with six axes. A limit whose low and high are equal locks its axis, low above high frees it.
+///
+/// Axis X of the joint's frame is the hinge, slide or twist axis. Drives 0 to 2 act along X, Y, Z and 3 to 5 about them.
+@derive(Copy) pub struct JointDesc {
+    pub a: u32
+    pub b: u32
+    /// Pivot on each body, in the world, as the bodies stand now. Usually the same point.
+    pub at: math.Vec3
+    pub at_b: Option<math.Vec3> = Option.None
+    /// Joint axis X in the world.
+    pub axis: math.Vec3 = math.Vec3 { x: 1.0, y: 0.0, z: 0.0 }
+    /// Metres of travel along X, Y, Z.
+    pub lin_lo: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    pub lin_hi: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    /// Radians about X (within pi), Y and Z (within about 2).
+    pub ang_lo: math.Vec3 = math.Vec3 { x: 1.0, y: 1.0, z: 1.0 }
+    pub ang_hi: math.Vec3 = math.Vec3 { x: -1.0, y: -1.0, z: -1.0 }
+    /// Largest angle between the two X axes. Below 0: none.
+    pub cone: f32 = -1.0
+    /// Only the distance between the pivots counts, from `lin_lo.x` to `lin_hi.x`; drive 0 acts on it.
+    pub distance: bool = false
+    pub drives: [Drive; 6] = [Drive { mode: DriveMode.Off, target: 0.0, hertz: 3.0, damping: 1.0, most: 1.0e9 }; 6]
+    /// Whether the two bodies still collide with each other.
+    pub collide: bool = false
+    /// Newtons and newton metres that break the joint. 0: never.
+    pub break_force: f32 = 0.0
+    pub break_torque: f32 = 0.0
+}
+@derive(Copy) struct Joint {
+    live: bool
+    a: u32
+    b: u32
+    /// Pivot from the centre of mass and frame, in each body's space.
+    pa: math.Vec3
+    pb: math.Vec3
+    qa: math.Quat
+    qb: math.Quat
+    d: JointDesc
+    /// Pushes kept between ticks. See `J_*`.
+    j: [f32; 26]
+    force: f32
+    torque: f32
+}
+const J_LIN: u64 = 0
+const J_ANG: u64 = 3
+/// Low and high limit of the six axes.
+const J_LIM: u64 = 6
+const J_DRV: u64 = 18
+const J_CONE: u64 = 24
+const J_WORDS: u64 = 13
+const FREE_LO: math.Vec3 = math.Vec3 { x: 1.0, y: 1.0, z: 1.0 }
+const FREE_HI: math.Vec3 = math.Vec3 { x: -1.0, y: -1.0, z: -1.0 }
+
+/// Adds a joint and returns its id.
+pub fn World.join(mut w: World, d: JointDesc) -> u32 {
+    let (a, b) = (d.a.to_u64(), d.b.to_u64())
+    let x = unit_or(d.axis, v3(1.0, 0.0, 0.0))
+    let y = perp(x)
+    let f = quat_of(math.Mat3 { x_axis: x, y_axis: y, z_axis: x.cross(y) })
+    let at_b = d.at_b ?? d.at
+    let j = Joint {
+        live: true, a: d.a, b: d.b
+        pa: tmv(w.m[a], d.at.sub(w.pos[a])), pb: tmv(w.m[b], at_b.sub(w.pos[b]))
+        qa: qunit(qq(conj(w.rot[a]), f)), qb: qunit(qq(conj(w.rot[b]), f))
+        d, j: [0.0; 26], force: 0.0, torque: 0.0
+    }
+    w.wake(d.a)
+    w.wake(d.b)
+    w.links_dirty = true
+    if w.joint_free.len() > 0 {
+        let id = w.joint_free[w.joint_free.len() - 1]
+        w.joint_free.truncate(w.joint_free.len() - 1)
+        w.joints[id.to_u64()] = j
+        return id
+    }
+    w.joints.push(j)
+    (w.joints.len() - 1).to_u32()
+}
+fn quat_of(m: math.Mat3) -> math.Quat {
+    let t = m.x_axis.x + m.y_axis.y + m.z_axis.z
+    if t > 0.0 {
+        let s = (t + 1.0).sqrt() * 2.0
+        return qunit(math.Quat { x: (m.y_axis.z - m.z_axis.y) / s, y: (m.z_axis.x - m.x_axis.z) / s, z: (m.x_axis.y - m.y_axis.x) / s, w: 0.25 * s })
+    }
+    if m.x_axis.x > m.y_axis.y && m.x_axis.x > m.z_axis.z {
+        let s = (1.0 + m.x_axis.x - m.y_axis.y - m.z_axis.z).sqrt() * 2.0
+        return qunit(math.Quat { x: 0.25 * s, y: (m.y_axis.x + m.x_axis.y) / s, z: (m.z_axis.x + m.x_axis.z) / s, w: (m.y_axis.z - m.z_axis.y) / s })
+    }
+    if m.y_axis.y > m.z_axis.z {
+        let s = (1.0 + m.y_axis.y - m.x_axis.x - m.z_axis.z).sqrt() * 2.0
+        return qunit(math.Quat { x: (m.y_axis.x + m.x_axis.y) / s, y: 0.25 * s, z: (m.z_axis.y + m.y_axis.z) / s, w: (m.z_axis.x - m.x_axis.z) / s })
+    }
+    let s = (1.0 + m.z_axis.z - m.x_axis.x - m.y_axis.y).sqrt() * 2.0
+    qunit(math.Quat { x: (m.z_axis.x + m.x_axis.z) / s, y: (m.z_axis.y + m.y_axis.z) / s, z: 0.25 * s, w: (m.x_axis.y - m.y_axis.x) / s })
+}
+/// Two points held together; everything turns freely.
+pub fn World.ball_joint(mut w: World, a: u32, b: u32, at: math.Vec3) -> u32 { w.join(JointDesc { a, b, at }) }
+/// Turns about one axis, from `lo` to `hi` radians; `lo > hi` turns freely.
+pub fn World.hinge(mut w: World, a: u32, b: u32, at: math.Vec3, axis: math.Vec3, lo: f32, hi: f32) -> u32 {
+    w.join(JointDesc { a, b, at, axis, ang_lo: v3(lo, 0.0, 0.0), ang_hi: v3(hi, 0.0, 0.0) })
+}
+/// Slides along one axis, from `lo` to `hi` metres, without turning.
+pub fn World.slider(mut w: World, a: u32, b: u32, at: math.Vec3, axis: math.Vec3, lo: f32, hi: f32) -> u32 {
+    w.join(JointDesc { a, b, at, axis, lin_lo: v3(lo, 0.0, 0.0), lin_hi: v3(hi, 0.0, 0.0), ang_lo: V0, ang_hi: V0 })
+}
+pub fn World.weld(mut w: World, a: u32, b: u32, at: math.Vec3) -> u32 { w.join(JointDesc { a, b, at, ang_lo: V0, ang_hi: V0 }) }
+/// Keeps two points between `lo` and `hi` metres apart: a rod when equal, a rope when `lo` is 0.
+pub fn World.rope(mut w: World, a: u32, b: u32, at: math.Vec3, at_b: math.Vec3, lo: f32, hi: f32) -> u32 {
+    w.join(JointDesc { a, b, at, at_b: .Some(at_b), distance: true, lin_lo: v3(lo, 0.0, 0.0), lin_hi: v3(hi, 0.0, 0.0), collide: true })
+}
+/// A shoulder: swings inside a cone about `axis` and twists between two angles.
+pub fn World.cone_twist(mut w: World, a: u32, b: u32, at: math.Vec3, axis: math.Vec3, cone: f32, lo: f32, hi: f32) -> u32 {
+    w.join(JointDesc { a, b, at, axis, cone, ang_lo: v3(lo, 1.0, 1.0), ang_hi: v3(hi, -1.0, -1.0) })
+}
+pub fn World.remove_joint(mut w: World, id: u32) {
+    let j = id.to_u64()
+    if j >= w.joints.len() || !w.joints[j].live { return }
+    w.joints[j].live = false
+    w.wake(w.joints[j].a)
+    w.wake(w.joints[j].b)
+    w.links_dirty = true
+    w.joint_free.push(id)
+}
+pub fn World.joint_alive(w: World, id: u32) -> bool { id.to_u64() < w.joints.len() && w.joints[id.to_u64()].live }
+/// Sets the motor or spring of axis 0 to 5: along X, Y, Z, about X, Y, Z.
+pub fn World.drive(mut w: World, id: u32, axis: u32, d: Drive) {
+    let j = id.to_u64()
+    if !w.joint_alive(id) || axis > 5 { return }
+    w.joints[j].d.drives[axis.to_u64()] = d
+    w.wake(w.joints[j].a)
+    w.wake(w.joints[j].b)
+}
+/// Newtons and newton metres above which a joint lets go; 0 means never.
+pub fn World.set_break(mut w: World, id: u32, force: f32, torque: f32) {
+    if !w.joint_alive(id) { return }
+    w.joints[id.to_u64()].d.break_force = force
+    w.joints[id.to_u64()].d.break_torque = torque
+}
+/// Metres along and radians about the joint's axes now.
+pub fn World.joint_state(w: World, id: u32) -> (math.Vec3, math.Vec3) {
+    let j = w.joints[id.to_u64()]
+    let (a, b) = (j.a.to_u64(), j.b.to_u64())
+    let (fa, fb) = (qq(w.rot[a], j.qa), qq(w.rot[b], j.qb))
+    let d = w.pos[b].add(mv(w.m[b], j.pb)).sub(w.pos[a]).sub(mv(w.m[a], j.pa))
+    let g = angles(qq(conj(fa), fb))
+    (if j.d.distance { v3(d.length(), 0.0, 0.0) } else { qtv(fa, d) }, v3(g.0, g.1.x, g.1.y))
+}
+/// Newtons and newton metres the joint carried in the last step.
+pub fn World.joint_load(w: World, id: u32) -> (f32, f32) { (w.joints[id.to_u64()].force, w.joints[id.to_u64()].torque) }
+
+/// Twist about X, then the swing's Y and Z parts and its size.
+fn angles(rel: math.Quat) -> (f32, math.Vec2, f32) {
+    let r = if rel.w < 0.0 { math.Quat { x: -rel.x, y: -rel.y, z: -rel.z, w: -rel.w } } else { rel }
+    let l = (r.x * r.x + r.w * r.w).sqrt()
+    let t = if l < 1.0e-6 { QI } else { math.Quat { x: r.x / l, y: 0.0, z: 0.0, w: r.w / l } }
+    let twist = 2.0 * std.f32.atan2(t.x, t.w)
+    let s = qq(r, conj(t))
+    let k = (s.y * s.y + s.z * s.z).sqrt()
+    let size = 2.0 * std.f32.atan2(k, s.w)
+    let e = if k < 1.0e-6 { 2.0 } else { size / k }
+    (twist, math.Vec2.new(s.y * e, s.z * e), size)
+}
+
+/// Two bodies as a joint sees them.
+struct Pair {
+    va: math.Vec3
+    wa: math.Vec3
+    vb: math.Vec3
+    wb: math.Vec3
+    ima: f32
+    imb: f32
+    ia: Sym
+    ib: Sym
+    j: [f32; 26]
+    warm: bool
+    bias: bool
+    h: f32
+    hard: Soft
+}
+/// One scalar constraint: `u` along, `ra`, `rb` the levers turned into axes. The push stays within `lo..hi`.
+@inline fn Pair.row(mut p: Pair, at: u64, u: math.Vec3, xa: math.Vec3, xb: math.Vec3, bias: f32, ms: f32, keep: f32, lo: f32, hi: f32) {
+    let (ta, tb) = (sv(p.ia, xa), sv(p.ib, xb))
+    let old = p.j[at]
+    let next = old
+    if !p.warm {
+        let k = (p.ima + p.imb) * u.dot(u) + xa.dot(ta) + xb.dot(tb)
+        if k <= 0.0 { return }
+        let c = u.dot(p.vb.sub(p.va)) + xb.dot(p.wb) - xa.dot(p.wa)
+        next = clamp(old - ms / k * (c + bias) - keep * old, lo, hi)
+        p.j[at] = next
+    }
+    let d = if p.warm { old } else { next - old }
+    p.va = mad(p.va, u, -d * p.ima)
+    p.vb = mad(p.vb, u, d * p.imb)
+    p.wa = mad(p.wa, ta, -d)
+    p.wb = mad(p.wb, tb, d)
+}
+/// Holds `c` at zero.
+@inline fn Pair.lock(mut p: Pair, at: u64, u: math.Vec3, xa: math.Vec3, xb: math.Vec3, c: f32) {
+    if p.bias { p.row(at, u, xa, xb, clamp(p.hard.bias * c, -4.0, 4.0), p.hard.mass, p.hard.keep, -BIG, BIG) } else { p.row(at, u, xa, xb, 0.0, 1.0, 0.0, -BIG, BIG) }
+}
+/// Keeps `c` at or above zero.
+@inline fn Pair.stop(mut p: Pair, at: u64, u: math.Vec3, xa: math.Vec3, xb: math.Vec3, c: f32) {
+    if c > 0.0 { p.row(at, u, xa, xb, c / p.h, 1.0, 0.0, 0.0, BIG) } else { p.lock_one(at, u, xa, xb, c) }
+}
+@inline fn Pair.lock_one(mut p: Pair, at: u64, u: math.Vec3, xa: math.Vec3, xb: math.Vec3, c: f32) {
+    if p.bias { p.row(at, u, xa, xb, fmax(p.hard.bias * c, -4.0), p.hard.mass, p.hard.keep, 0.0, BIG) } else { p.row(at, u, xa, xb, 0.0, 1.0, 0.0, 0.0, BIG) }
+}
+/// One axis: locked, limited or free, then its drive.
+fn Pair.axis(mut p: Pair, k: u64, main: u64, u: math.Vec3, xa: math.Vec3, xb: math.Vec3, c: f32, lo: f32, hi: f32, d: Drive) {
+    if d.mode is .Speed { p.row(J_DRV + k, u, xa, xb, -d.target, 1.0, 0.0, -d.most * p.h, d.most * p.h) }
+    if d.mode is .Spring {
+        let s = soft(d.hertz, d.damping, p.h)
+        p.row(J_DRV + k, u, xa, xb, s.bias * (c - d.target), s.mass, s.keep, -d.most * p.h, d.most * p.h)
+    }
+    if lo == hi { p.lock(main, u, xa, xb, c - lo) } else if lo < hi {
+        p.stop(J_LIM + k * 2, u, xa, xb, c - lo)
+        p.stop(J_LIM + k * 2 + 1, u.neg(), xa.neg(), xb.neg(), hi - c)
+    }
+}
+@inline fn same3(a: math.Vec3, b: math.Vec3) -> bool { a.x == b.x && a.y == b.y && a.z == b.z }
+
+/// One pass over joint `d`. `sa` and `sb` are its bodies, `x` their centres' distance at the start of the tick.
+fn joint_pass(d: Joint, sa: Slot, sb: Slot, st: [Atomic<u64>], imp: [Atomic<u64>], o: u64, warm: bool, bias: bool, h: f32, hard: Soft) {
+    let (ma, mb) = (read_state(st, sa.at), read_state(st, sb.at))
+    let p = Pair { va: ma.v, wa: ma.w, vb: mb.v, wb: mb.w, ima: sa.im, imb: sb.im, ia: sa.ii, ib: sb.ii, j: [0.0; 26], warm, bias, h, hard }
+    for k in 0..J_WORDS {
+        let u = imp[o + k].load(.Relaxed)
+        p.j[k * 2] = low(u)
+        p.j[k * 2 + 1] = high(u)
+    }
+    let (qa, qb) = (qq(ma.q, sa.q), qq(mb.q, sb.q))
+    let (ra, rb) = (qv(qa, d.pa), qv(qb, d.pb))
+    let gap = sb.x.sub(sa.x).add(mb.d.sub(ma.d)).add(rb).sub(ra)
+    let e = d.d
+    if e.distance {
+        let l = gap.length()
+        let u = if l > 1.0e-6 { gap.scale(1.0 / l) } else { UP }
+        p.axis(0, J_LIN, u, ra.cross(u), rb.cross(u), l, e.lin_lo.x, e.lin_hi.x, e.drives[0])
+    } else {
+        // Turning.
+        let (fa, fb) = (qq(qa, d.qa), qq(qb, d.qb))
+        let rel = qq(conj(fa), fb)
+        if same3(e.ang_lo, e.ang_hi) && same3(e.ang_lo, V0) {
+            let s: f32 = if rel.w < 0.0 { -2.0 } else { 2.0 }
+            let c = qv(fa, v3(rel.x * s, rel.y * s, rel.z * s))
+            let j = v3(p.j[J_ANG], p.j[J_ANG + 1], p.j[J_ANG + 2])
+            let i = j
+            if !warm {
+                let cdot = p.wb.sub(p.wa).add(if bias { c.scale(hard.bias) } else { V0 })
+                let r = sv(sinv(sadd(p.ia, p.ib)), cdot)
+                i = r.scale(if bias { -hard.mass } else { -1.0 }).sub(j.scale(if bias { hard.keep } else { 0.0 }))
+                let n = j.add(i)
+                p.j[J_ANG] = n.x
+                p.j[J_ANG + 1] = n.y
+                p.j[J_ANG + 2] = n.z
+            }
+            p.wa = p.wa.sub(sv(p.ia, i))
+            p.wb = p.wb.add(sv(p.ib, i))
+        } else {
+            let (twist, swing, size) = angles(rel)
+            let (xa, xb) = (qv(fa, v3(1.0, 0.0, 0.0)), qv(fb, v3(1.0, 0.0, 0.0)))
+            let sum = xa.add(xb)
+            let t = sum.scale(1.0 / fmax(1.0 + xa.dot(xb), 0.2))
+            let (y, z) = (qv(fa, UP), qv(fa, v3(0.0, 0.0, 1.0)))
+            p.axis(3, J_ANG, V0, t, t, twist, e.ang_lo.x, e.ang_hi.x, e.drives[3])
+            p.axis(4, J_ANG + 1, V0, y, y, swing.x, e.ang_lo.y, e.ang_hi.y, e.drives[4])
+            p.axis(5, J_ANG + 2, V0, z, z, swing.y, e.ang_lo.z, e.ang_hi.z, e.drives[5])
+            if e.cone >= 0.0 && size > 1.0e-4 {
+                let u = y.scale(-swing.x / size).add(z.scale(-swing.y / size))
+                p.stop(J_CONE, V0, u, u, e.cone - size)
+            }
+        }
+        // Sliding.
+        if same3(e.lin_lo, e.lin_hi) && same3(e.lin_lo, V0) {
+            let j = v3(p.j[J_LIN], p.j[J_LIN + 1], p.j[J_LIN + 2])
+            let i = j
+            if !warm {
+                let cdot = p.vb.add(p.wb.cross(rb)).sub(p.va).sub(p.wa.cross(ra))
+                if bias {
+                    let push = gap.scale(hard.bias)
+                    let l = push.length()
+                    cdot = cdot.add(if l > 4.0 { push.scale(4.0 / l) } else { push })
+                }
+                let r = sv(sinv(sadd(lever(p.ia, p.ima, ra), lever(p.ib, p.imb, rb))), cdot)
+                i = r.scale(if bias { -hard.mass } else { -1.0 }).sub(j.scale(if bias { hard.keep } else { 0.0 }))
+                let n = j.add(i)
+                p.j[J_LIN] = n.x
+                p.j[J_LIN + 1] = n.y
+                p.j[J_LIN + 2] = n.z
+            }
+            p.va = mad(p.va, i, -p.ima)
+            p.vb = mad(p.vb, i, p.imb)
+            p.wa = p.wa.sub(sv(p.ia, ra.cross(i)))
+            p.wb = p.wb.add(sv(p.ib, rb.cross(i)))
+        } else {
+            let ga = ra.add(gap)
+            let (x, y, z) = (qv(fa, v3(1.0, 0.0, 0.0)), qv(fa, UP), qv(fa, v3(0.0, 0.0, 1.0)))
+            p.axis(0, J_LIN, x, ga.cross(x), rb.cross(x), gap.dot(x), e.lin_lo.x, e.lin_hi.x, e.drives[0])
+            p.axis(1, J_LIN + 1, y, ga.cross(y), rb.cross(y), gap.dot(y), e.lin_lo.y, e.lin_hi.y, e.drives[1])
+            p.axis(2, J_LIN + 2, z, ga.cross(z), rb.cross(z), gap.dot(z), e.lin_lo.z, e.lin_hi.z, e.drives[2])
+        }
+    }
+    if sa.im > 0.0 { write_speed(st, sa.at, p.va, p.wa) }
+    if sb.im > 0.0 { write_speed(st, sb.at, p.vb, p.wb) }
+    if !warm { for k in 0..J_WORDS { imp[o + k].store(pack(p.j[k * 2], p.j[k * 2 + 1]), .Relaxed) } }
+}
+/// How much a unit push at lever `r` moves the point there.
+fn lever(i: Sym, im: f32, r: math.Vec3) -> Sym {
+    let (a, b, c) = (v3(0.0, r.z, -r.y), v3(-r.z, 0.0, r.x), v3(r.y, -r.x, 0.0))
+    let (x, y, z) = (sv(i, a), sv(i, b), sv(i, c))
+    Sym { xx: im + a.dot(x), yy: im + b.dot(y), zz: im + c.dot(z), xy: a.dot(y), xz: a.dot(z), yz: b.dot(z) }
+}
+/// How hard a joint pulled and twisted during the last substep, in newtons and newton metres.
+fn joint_effort(d: JointDesc, j: [f32; 26], h: f32) -> (f32, f32) {
+    let (f, t) = (V0, V0)
+    let l = [0.0f32; 6]
+    for k in 0..6u64 { l[k] = j[k] + j[J_LIM + k * 2] - j[J_LIM + k * 2 + 1] + j[J_DRV + k] }
+    f = v3(l[0], l[1], l[2])
+    t = v3(l[3], l[4], l[5])
+    (f.length() / h, (t.length() + j[J_CONE]) / h)
+}
+/// Rebuilds the list of pairs that joints keep from colliding.
+fn World.relink(mut w: World) {
+    if !w.links_dirty { return }
+    w.links_dirty = false
+    for i in 0..w.flags.len() { w.flags[i] &= ~JOINTED }
+    let was = w.linked.clone()
+    w.linked.clear()
+    for j in w.joints {
+        if !j.live || j.d.collide { continue }
+        w.flags[j.a.to_u64()] |= JOINTED
+        w.flags[j.b.to_u64()] |= JOINTED
+        w.linked.push(pair_key(j.a, j.b))
+    }
+    w.linked.sort_u64()
+    w.linked.dedup()
+    // Bodies whose freedom to collide changed look for pairs again.
+    for k in was { if !has(w.linked, k) { w.moved[k >> 32] = true
+        w.moved[k & 0xffffffff] = true } }
+    for k in w.linked { if !has(was, k) { w.moved[k >> 32] = true
+        w.moved[k & 0xffffffff] = true } }
+}
