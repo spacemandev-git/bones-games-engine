@@ -1,0 +1,427 @@
+namespace mixer
+
+/// In-place radix-2 transform; the length must be a power of two.
+fn fft(mut re: [f32], mut im: [f32]) {
+    let n = re.len()
+    let j: u64 = 0
+    for i in 1..n {
+        let bit = n >> 1
+        while j & bit != 0 {
+            j ^= bit
+            bit >>= 1
+        }
+        j ^= bit
+        if i < j {
+            let (a, b) = (re[i], im[i])
+            re[i] = re[j]
+            im[i] = im[j]
+            re[j] = a
+            im[j] = b
+        }
+    }
+    let len: u64 = 2
+    while len <= n {
+        let half = len / 2
+        for k in 0..half {
+            let (s, c) = std.f32.sin_cos(-TAU * k.to_f32() / len.to_f32())
+            let i = k
+            while i < n {
+                let m = i + half
+                let (x, y) = (re[m] * c - im[m] * s, re[m] * s + im[m] * c)
+                re[m] = re[i] - x
+                im[m] = im[i] - y
+                re[i] += x
+                im[i] += y
+                i += len
+            }
+        }
+        len *= 2
+    }
+}
+/// Power of each frequency bin of a Hann-windowed frame starting at `at`; zeros beyond the end.
+fn power_frame(x: [f32], at: u64, size: u64) -> Vec<f32> {
+    let re: Vec<f32> = Vec.filled(size, 0.0f32)
+    let im: Vec<f32> = Vec.filled(size, 0.0f32)
+    for i in 0..size { if at + i < x.len() { re[i] = x[at + i] * (0.5 - 0.5 * (TAU * i.to_f32() / size.to_f32()).cos()) } }
+    fft(mut re, mut im)
+    let k = 16.0 / (3.0 * size.to_f32() * size.to_f32()) * 2.0
+    [(re[i] * re[i] + im[i] * im[i]) * k for i in 0..size / 2]
+}
+/// The strongest repeating pitch in Hz, 0 if there is none (normalised autocorrelation, McLeod and Wyvill 2005).
+pub fn pitch_of(x: [f32], rate: f32) -> f32 {
+    let n = std.num.min(x.len(), 8192u64)
+    if n < 512 { return 0.0 }
+    let w = n / 2
+    let most = std.num.min(w, (rate / 40.0).to_u64())
+    let score: Vec<f32> = Vec.filled(most, 0.0f32)
+    let best: f32 = 0.0
+    let dipped = false
+    for lag in 1..most {
+        let (ac, e) = (0.0f32, 1.0e-9f32)
+        for i in 0..w {
+            ac += x[i] * x[i + lag]
+            e += x[i] * x[i] + x[i + lag] * x[i + lag]
+        }
+        let s = 2.0 * ac / e
+        if s < 0.0 { dipped = true }
+        score[lag] = if dipped { s } else { 0.0 }
+        best = std.f32.max(best, score[lag])
+    }
+    if best < 0.5 { return 0.0 }
+    for lag in 2..most - 1 {
+        if score[lag] > best * 0.92 && score[lag] >= score[lag - 1] && score[lag] >= score[lag + 1] {
+            let (a, b, c) = (score[lag - 1], score[lag], score[lag + 1])
+            return rate / (lag.to_f32() + 0.5 * (a - c) / std.f32.min(a - 2.0 * b + c, -1.0e-9))
+        }
+    }
+    0.0
+}
+
+/// Edges of the bands in `Report.bands`, Hz.
+pub const BANDS: [f32; 9] = [20.0, 60.0, 150.0, 400.0, 1000.0, 2500.0, 6000.0, 12000.0, 20000.0]
+const BAND_NAMES: [str; 8] = ["sub", "bass", "low-mid", "mid", "high-mid", "presence", "brilliance", "air"]
+
+/// What a sound is like, for readers who cannot hear it.
+pub struct Report {
+    pub name: str = ""
+    pub seconds: f32 = 0.0
+    pub channels: u32 = 1
+    /// Decibels below full scale; `true_peak_db` also looks between the samples.
+    pub peak_db: f32 = -180.0
+    pub true_peak_db: f32 = -180.0
+    pub rms_db: f32 = -180.0
+    /// Loudness by ITU-R BS.1770-4: gated over the whole sound, and the loudest 400 ms.
+    pub lufs: f32 = -180.0
+    pub loudest: f32 = -180.0
+    /// Energy per band of `BANDS`, dB relative to the whole.
+    pub bands: Vec<f32> = []
+    /// The balance point of the spectrum, Hz: under 500 is dull, above 4000 is bright.
+    pub centroid: f32 = 0.0
+    /// 0 a pure tone .. 1 noise.
+    pub noisiness: f32 = 0.0
+    /// The three strongest spectral peaks in Hz, and the repeating pitch if there is one.
+    pub tones: Vec<f32> = []
+    pub pitch: f32 = 0.0
+    pub dc: f32 = 0.0
+    /// 1 both sides the same, 0 unrelated, below 0 out of phase.
+    pub correlation: f32 = 1.0
+    /// Times in seconds.
+    pub onsets: Vec<f32> = []
+    pub clicks: Vec<f32> = []
+    pub clipped: Vec<f32> = []
+    /// Start and end of every stretch longer than 0.25 s below -60 dB.
+    pub silences: Vec<(f32, f32)> = []
+}
+
+/// K-weighted loudness blocks of 400 ms, 100 ms apart, as mean squares. Coefficients are the standard's, for 48 kHz.
+fn k_blocks(c: Clip) -> Vec<f64> {
+    let n = c.l.len()
+    let hop: u64 = 4800
+    let parts: Vec<f64> = Vec.filled(n / hop + 1, 0.0f64)
+    for side in 0..(if c.is_stereo() { 2u64 } else { 1u64 }) {
+        let (a1, a2, b1, b2) = (0.0f64, 0.0f64, 0.0f64, 0.0f64)
+        for i in 0..n {
+            let x = (if side == 0 { c.l[i] } else { c.r[i] }).to_f64()
+            let y = 1.53512485958697 * x + a1
+            a1 = -2.69169618940638 * x + 1.69065929318241 * y + a2
+            a2 = 1.19839281085285 * x - 0.73248077421585 * y
+            let z = y + b1
+            b1 = -2.0 * y + 1.99004745483398 * z + b2
+            b2 = y - 0.99007225036621 * z
+            parts[i / hop] += z * z
+        }
+    }
+    if n < hop * 4 {
+        let s: f64 = 0.0
+        for x in parts { s += x }
+        return [s / std.num.max(n, 1u64).to_f64()]
+    }
+    let out: Vec<f64> = []
+    for i in 0..n / hop - 3 { out.push((parts[i] + parts[i + 1] + parts[i + 2] + parts[i + 3]) / (hop * 4).to_f64()) }
+    out
+}
+fn lufs_of(ms: f64) -> f32 { (-0.691 + 10.0 * std.f64.log10(std.num.max(ms, 1.0e-18))).to_f32() }
+/// Averages the blocks above -70 LUFS, then only those within 10 dB of that average.
+fn gated(b: [f64]) -> f32 {
+    let floor = 1.1724653e-7f64
+    let mean: f64 = 0.0
+    for pass in 0..2u64 {
+        let (s, k) = (0.0f64, 0.0f64)
+        for x in b { if x > floor {
+            s += x
+            k += 1.0
+        } }
+        if k == 0.0 { return -180.0 }
+        mean = s / k
+        if pass == 0 { floor = std.num.max(floor, mean * 0.1) }
+    }
+    lufs_of(mean)
+}
+/// Loudness of a clip in LUFS (ITU-R BS.1770-4, gated).
+pub fn loudness(c: Clip) -> f32 {
+    if c.rate != RATE { return gated(k_blocks(c.resampled(RATE))) }
+    gated(k_blocks(c))
+}
+fn rms_of(x: [f32]) -> f32 {
+    let s: f64 = 0.0
+    for v in x { s += (v * v).to_f64() }
+    if x.len() == 0 { 0.0 } else { std.f64.sqrt(s / x.len().to_f64()).to_f32() }
+}
+/// Steps far bigger than anything around them. Square waves step all the time; that is their sound, so many steps count as none.
+fn find_clicks(x: [f32], rate: f32, open: bool, mut out: Vec<f32>) {
+    let n = x.len()
+    if n < 200 { return }
+    let near: u64 = 48
+    let had = out.len()
+    let last: u64 = 0
+    for i in near + 1..n - near - 2 {
+        let d = (x[i] - x[i - 1]).abs()
+        if d < 0.02 || (last > 0 && i - last < 480) { continue }
+        let (a, b) = (0.0f32, 0.0f32)
+        for k in 1..near {
+            a = std.f32.max(a, (x[i - k] - x[i - k - 1]).abs())
+            b = std.f32.max(b, (x[i + k + 1] - x[i + k]).abs())
+        }
+        if d > 6.0 * std.f32.max(a, b) {
+            out.push(i.to_f32() / rate)
+            last = i
+        }
+    }
+    if (out.len() - had).to_f32() > 30.0 * std.f32.max(n.to_f32() / rate, 0.2) { out.truncate(had) }
+    if open { return }
+    if x[0].abs() > 0.02 { out.push(0.0) }
+    if x[n - 1].abs() > 0.02 { out.push(n.to_f32() / rate) }
+}
+/// Times where the spectrum suddenly grows (spectral flux with a moving threshold, Bello et al. 2005).
+fn find_onsets(x: [f32], rate: f32) -> Vec<f32> {
+    let (size, hop) = (1024u64, 256u64)
+    let frames = x.len() / hop + 1
+    let last: Vec<f32> = Vec.filled(size / 2, 0.0f32)
+    let flux: Vec<f32> = Vec.filled(frames, 0.0f32)
+    for f in 0..frames {
+        // Frames are centred on their time; before the start is silence.
+        let p = if f * hop < size / 2 {
+            let y: Vec<f32> = Vec.filled(size, 0.0f32)
+            for i in 0..size { if i + f * hop >= size / 2 && i + f * hop - size / 2 < x.len() { y[i] = x[i + f * hop - size / 2] } }
+            power_frame(y, 0, size)
+        } else { power_frame(x, f * hop - size / 2, size) }
+        for i in 1..size / 2 {
+            let m = std.f32.ln(1.0 + 1000.0 * p[i].sqrt())
+            if m > last[i] { flux[f] += m - last[i] }
+            last[i] = m
+        }
+    }
+    let out: Vec<f32> = []
+    let top: f32 = 0.0
+    for v in flux { top = std.f32.max(top, v) }
+    let since: u64 = 100
+    for f in 0..frames {
+        since += 1
+        let lo = if f > 12 { f - 12 } else { 0 }
+        let mean: f32 = 0.0
+        for k in lo..f { mean += flux[k] }
+        mean /= std.num.max(f - lo, 1u64).to_f32()
+        let peak = (f == 0 || flux[f] >= flux[f - 1]) && (f + 1 >= frames || flux[f] > flux[f + 1])
+        if peak && since > 9 && flux[f] > mean * 2.0 + top * 0.12 && flux[f] > 4.0 {
+            out.push((f * hop).to_f32() / rate)
+            since = 0
+        }
+    }
+    out
+}
+/// Listens to a clip and writes down what it hears.
+pub fn analyse(c: Clip) -> Report {
+    let q = Report { name: c.name.clone(), seconds: c.seconds(), channels: if c.is_stereo() { 2 } else { 1 } }
+    let n = c.l.len()
+    let rate = c.rate.to_f32()
+    if n == 0 { return q }
+    let m = c.to_mono()
+    q.peak_db = to_db(c.peak())
+    let tp = c.peak()
+    for side in 0..q.channels {
+        for i in 1..n - std.num.min(n, 2u64) {
+            let (a, b, x, d) = if side == 0 { (c.l[i - 1], c.l[i], c.l[i + 1], c.l[std.num.min(i + 2, n - 1)]) } else { (c.r[i - 1], c.r[i], c.r[i + 1], c.r[std.num.min(i + 2, n - 1)]) }
+            if std.f32.max(b.abs(), x.abs()) > tp * 0.7 { for t in [0.25f32, 0.5f32, 0.75f32] { tp = std.f32.max(tp, cubic(a, b, x, d, t).abs()) } }
+        }
+    }
+    q.true_peak_db = to_db(tp)
+    q.rms_db = to_db(rms_of(m.l))
+    let blocks = if c.rate == RATE { k_blocks(c) } else { k_blocks(c.resampled(RATE)) }
+    q.lufs = gated(blocks)
+    for b in blocks { q.loudest = std.f32.max(q.loudest, lufs_of(b)) }
+    let sum: f64 = 0.0
+    for x in m.l { sum += x.to_f64() }
+    q.dc = (sum / n.to_f64()).to_f32()
+    if c.is_stereo() {
+        let (ab, aa, bb) = (0.0f64, 1.0e-12f64, 1.0e-12f64)
+        for i in 0..n {
+            ab += (c.l[i] * c.r[i]).to_f64()
+            aa += (c.l[i] * c.l[i]).to_f64()
+            bb += (c.r[i] * c.r[i]).to_f64()
+        }
+        q.correlation = (ab / std.f64.sqrt(aa * bb)).to_f32()
+    }
+    let size: u64 = 4096
+    let avg: Vec<f32> = Vec.filled(size / 2, 0.0f32)
+    let at: u64 = 0
+    let hop = std.num.max(size / 2, n / 400)
+    loop {
+        let p = power_frame(m.l, at, size)
+        for i in 0..size / 2 { avg[i] += p[i] }
+        at += hop
+        if at >= n { break }
+    }
+    let bin = rate / size.to_f32()
+    let (all, mass, logs, used) = (1.0e-20f32, 0.0f32, 0.0f32, 0.0f32)
+    let band: Vec<f32> = Vec.filled(8, 0.0f32)
+    for i in 1..size / 2 {
+        let f = i.to_f32() * bin
+        if f < 20.0 || f > 20000.0 { continue }
+        all += avg[i]
+        mass += avg[i] * f
+        logs += std.f32.ln(avg[i] + 1.0e-20)
+        used += 1.0
+        for b in 0..8u64 { if f >= BANDS[b] && f < BANDS[b + 1] { band[b] += avg[i] } }
+    }
+    q.bands = [std.f32.max(10.0 * std.f32.log10(b / all + 1.0e-9), -80.0) for b in band]
+    q.centroid = mass / all
+    q.noisiness = std.f32.exp(logs / used) / (all / used)
+    let left = avg.clone()
+    let strongest: f32 = 0.0
+    for _ in 0..3u64 {
+        let k: u64 = 2
+        for i in 2..size / 2 - 1 { if left[i] > left[k] { k = i } }
+        if strongest == 0.0 { strongest = left[k] }
+        if left[k] < strongest * 0.002 || strongest == 0.0 { break }
+        let (a, b, d) = (std.f32.ln(avg[k - 1] + 1.0e-20), std.f32.ln(avg[k] + 1.0e-20), std.f32.ln(avg[k + 1] + 1.0e-20))
+        q.tones.push((k.to_f32() + 0.5 * (a - d) / std.f32.min(a - 2.0 * b + d, -1.0e-6)) * bin)
+        for i in (if k > 6 { k - 6 } else { 0 })..std.num.min(k + 7, size / 2) { left[i] = 0.0 }
+    }
+    // The pitch is read at the loudest moment.
+    let win = std.num.min(n, 8192u64)
+    let (best, best_at, k) = (-1.0f32, 0u64, 0u64)
+    while k + win <= n {
+        let e = rms_of(m.l[k..k + win])
+        if e > best {
+            best = e
+            best_at = k
+        }
+        k += win / 2 + 1
+    }
+    q.pitch = pitch_of(m.l[best_at..best_at + win], rate)
+    q.onsets = find_onsets(m.l, rate)
+    find_clicks(c.l, rate, c.loop_end > 0, mut q.clicks)
+    if c.is_stereo() { find_clicks(c.r, rate, c.loop_end > 0, mut q.clicks) }
+    if c.loop_end > c.loop_start + 200 && c.loop_end <= n {
+        // Look at the seam as the voice will play it.
+        let seam: Vec<f32> = []
+        for i in c.loop_end - 100..c.loop_end { seam.push(m.l[i]) }
+        for i in c.loop_start..c.loop_start + 100 { seam.push(m.l[i]) }
+        let bad: Vec<f32> = []
+        find_clicks(seam, rate, true, mut bad)
+        if bad.len() > 0 { q.clicks.push(c.loop_end.to_f32() / rate) }
+    }
+    let run: u64 = 0
+    for i in 1..n {
+        let flat = (c.l[i].abs() >= 0.985 && (c.l[i] - c.l[i - 1]).abs() < 1.0e-6) || (c.is_stereo() && c.r[i].abs() >= 0.985 && (c.r[i] - c.r[i - 1]).abs() < 1.0e-6)
+        run = if flat { run + 1 } else { 0 }
+        if run == 2 { q.clipped.push(i.to_f32() / rate) }
+    }
+    let start: u64 = 0
+    let gap = (rate * 0.25).to_u64()
+    for i in 0..n + 1 {
+        if i == n || m.l[i].abs() > 0.001 {
+            if i - start > gap { q.silences.push((start.to_f32() / rate, i.to_f32() / rate)) }
+            start = i + 1
+        }
+    }
+    q
+}
+/// A number with `places` decimals.
+fn fixed(x: f32, places: u32) -> str {
+    if !std.f32.is_finite(x) { return "?" }
+    let k = std.f32.exp2(places.to_f32() * 3.3219281).round()
+    let v = (x.abs().to_f64() * k.to_f64() + 0.5).to_u64()
+    let m = k.to_u64()
+    let out = if x < 0.0 && v > 0 { "-${v / m}" } else { "${v / m}" }
+    if places > 0 {
+        let f = "${v % m}"
+        out.push(".")
+        for _ in f.len()..places.to_u64() { out.push("0") }
+        out.push(f)
+    }
+    out
+}
+fn times(v: [f32], most: u64) -> str {
+    let out: str = ""
+    for i in 0..std.num.min(v.len(), most) { out.push("${if i > 0 { " " } else { "" }}${fixed(v[i], 2)}") }
+    if v.len() > most { out.push(" and ${v.len() - most} more") }
+    out
+}
+/// Problems in plain words, one per line; empty when there are none.
+pub fn Report.problems(q: Report) -> str {
+    let out: str = ""
+    if q.peak_db < -60.0 { out.push("SILENT: nothing louder than -60 dB\n") }
+    if q.clipped.len() > 0 { out.push("CLIPPING: flat tops at full scale at ${times(q.clipped, 5)} s; lower the gain\n") }
+    if q.clicks.len() > 0 { out.push("CLICKS: sudden steps at ${times(q.clicks, 8)} s; add a fade or a loop crossfade\n") }
+    if q.dc.abs() > 0.01 { out.push("DC OFFSET: the wave is centred on ${fixed(q.dc, 3)}\n") }
+    if q.correlation < -0.3 { out.push("OUT OF PHASE: left and right cancel when played on one speaker\n") }
+    out
+}
+/// The whole report as a few lines of text.
+pub fn Report.text(q: Report) -> str {
+    let out = "${q.name}: ${fixed(q.seconds, 2)} s, ${if q.channels == 2 { "stereo" } else { "mono" }}\n"
+    out.push("  level     ${fixed(q.lufs, 1)} LUFS (loudest ${fixed(q.loudest, 1)}), peak ${fixed(q.peak_db, 1)} dB (true ${fixed(q.true_peak_db, 1)}), rms ${fixed(q.rms_db, 1)} dB\n")
+    let colour = if q.centroid < 500.0 { "dull" } else if q.centroid < 1500.0 { "warm" } else if q.centroid < 4000.0 { "clear" } else { "bright" }
+    let grain = if q.noisiness < 0.01 { "tonal" } else if q.noisiness < 0.15 { "mixed" } else { "noisy" }
+    out.push("  colour    $colour, $grain, centre ${fixed(q.centroid, 0)} Hz")
+    if q.pitch > 0.0 { out.push(", pitch ${fixed(q.pitch, 1)} Hz (${note_name(q.pitch)})") }
+    out.push("\n  bands    ")
+    for i in 0..q.bands.len() { out.push(" ${BAND_NAMES[i]} ${fixed(q.bands[i], 0)}") }
+    if q.tones.len() > 0 { out.push("\n  peaks     ${std.text.join([fixed(t, 0) for t in q.tones], " ")} Hz") }
+    out.push("\n  onsets    ${q.onsets.len()}: ${times(q.onsets, 12)}")
+    if q.channels == 2 { out.push("\n  stereo    correlation ${fixed(q.correlation, 2)}") }
+    if q.silences.len() > 0 { out.push("\n  silent    ${std.text.join(["${fixed(s.0, 2)}-${fixed(s.1, 2)}" for s in q.silences], " ")} s") }
+    let p = q.problems()
+    out.push(if p.is_empty() { "\n  problems  none\n" } else { "\n  ${p.trim().replace("\n", "\n  ")}\n" })
+    out
+}
+const NOTES: [str; 12] = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"]
+/// The nearest note, such as "A4 +3 cents".
+pub fn note_name(hz: f32) -> str {
+    if hz < 10.0 { return "-" }
+    let m = 69.0 + 12.0 * std.f32.log2(hz / 440.0)
+    let k = std.f32.max(m.round(), 0.0)
+    let cents = ((m - k) * 100.0).round().to_i32()
+    let i = k.to_u64()
+    let name = "${NOTES[i % 12]}${(i / 12).to_i64() - 1}"
+    if cents == 0 { name } else { "$name ${if cents > 0 { "+" } else { "" }}$cents cents" }
+}
+
+fn sine_clip(hz: f32, level: f32, n: u64) -> Clip { Clip.mono("sine", [level * (TAU * hz * i.to_f32() / SR).sin() for i in 0..n]) }
+test "loudness follows the standard" {
+    // BS.1770: a 997 Hz sine at full scale in one channel reads -3.01 LUFS.
+    let q = analyse(sine_clip(997.0, 1.0, 96000))
+    assert (q.lufs + 3.01).abs() < 0.05
+    assert (analyse(sine_clip(1000.0, 0.1, 96000)).lufs + 23.0).abs() < 0.05
+    assert q.tones.len() == 1 && (q.tones[0] - 997.0).abs() < 1.0 && (q.pitch - 997.0).abs() < 2.0
+}
+test "faults are found where they are" {
+    let c = sine_clip(200.0, 0.3, 48000)
+    assert analyse(c).problems() == ""
+    for i in 24000..48000u64 { c.l[i] = 0.0 - c.l[i] + 0.1 }
+    let q = analyse(c)
+    assert q.clicks.len() >= 1 && (q.clicks[0] - 0.5).abs() < 0.001
+    let hot = sine_clip(200.0, 3.0, 48000)
+    for i in 0..48000u64 { hot.l[i] = hot.l[i].clamp(-1.0, 1.0) }
+    assert analyse(hot).clipped.len() > 100
+    assert analyse(Clip.mono("s", Vec.filled(48000, 0.0f32))).problems().starts_with("SILENT")
+}
+test "onsets land on the hits" {
+    let v: Vec<f32> = Vec.filled(96000, 0.0f32)
+    let r = Rng.new(4)
+    for h in [0.25f32, 0.75f32, 1.5f32] { for i in 0..4000u64 { v[(h * SR).to_u64() + i] = r.both() * 0.5 * std.f32.exp(i.to_f32() * -0.002) } }
+    let o = analyse(Clip.mono("hits", move v)).onsets
+    assert o.len() == 3 && (o[0] - 0.25).abs() < 0.02 && (o[1] - 0.75).abs() < 0.02 && (o[2] - 1.5).abs() < 0.02
+}
+test "numbers print plainly" { assert fixed(-3.014, 2) == "-3.01" && fixed(0.996, 2) == "1.00" && fixed(12.0, 0) == "12" && note_name(440.0) == "A4" }

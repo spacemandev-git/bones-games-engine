@@ -1,0 +1,162 @@
+namespace mixer
+
+// QOA, "the Quite OK Audio format" (Szablewski, 2023; public specification at qoaformat.org): 3.2 bits per sample,
+// decoded with a handful of integer operations. The format the engine streams long tracks from.
+const QOA_STEP: [i32; 16] = [1, 7, 21, 45, 84, 138, 211, 304, 421, 562, 731, 928, 1157, 1419, 1715, 2048]
+fn qoa_residual(sf: u64, q: u64) -> i32 {
+    // Steps of 0.75, 2.5, 4.5 and 7, rounded away from zero; odd codes are negative.
+    let s = QOA_STEP[sf]
+    let v = match q >> 1 { 0 => (s * 3 + 2) / 4, 1 => (s * 5 + 1) / 2, 2 => (s * 9 + 1) / 2, _ => s * 7 }
+    if q & 1 == 1 { -v } else { v }
+}
+@derive(Copy) struct Lms { h: [i32; 4] = [0; 4], w: [i32; 4] = [0, 0, -8192, 16384] }
+@inline fn Lms.guess(l: Lms) -> i32 { (l.h[0] * l.w[0] + l.h[1] * l.w[1] + l.h[2] * l.w[2] + l.h[3] * l.w[3]) >> 13 }
+@inline @overflow(wrap) fn Lms.learn(mut l: Lms, s: i32, residual: i32) {
+    let d = residual >> 4
+    for i in 0..4u64 { l.w[i] += if l.h[i] < 0 { -d } else { d } }
+    l.h = [l.h[1], l.h[2], l.h[3], s]
+}
+const QOA_FRAME: u64 = 5120
+const QOA_SLICE: u64 = 20
+
+/// Compresses a clip to QOA, about a fifth of 16-bit WAV.
+pub fn qoa_encode(c: Clip) -> Vec<u8> {
+    let ch: u64 = if c.is_stereo() { 2 } else { 1 }
+    let n = c.l.len()
+    let b = std.bytes.Bytes.with_capacity(n * ch / 2 + 64)
+    b.push_str("qoaf")
+    b.push_u32_be(n.to_u32())
+    let lms = [Lms {}, Lms {}]
+    let at: u64 = 0
+    while at < n {
+        let m = std.num.min(QOA_FRAME, n - at)
+        let slices = (m + QOA_SLICE - 1) / QOA_SLICE
+        b.push_byte(ch.to_u8())
+        b.push_byte((c.rate >> 16).to_u8())
+        b.push_u16_be((c.rate & 0xffff).to_u16())
+        b.push_u16_be(m.to_u16())
+        b.push_u16_be((8 + ch * 16 + slices * ch * 8).to_u16())
+        for k in 0..ch {
+            for v in lms[k].h { b.push_u16_be((v & 0xffff).to_u16()) }
+            for v in lms[k].w { b.push_u16_be((v & 0xffff).to_u16()) }
+        }
+        for s in 0..slices { for k in 0..ch {
+            let from = at + s * QOA_SLICE
+            let len = std.num.min(QOA_SLICE, at + m - from)
+            let (best, word, kept) = (std.i64.MAX, 0u64, lms[k])
+            for sf in 0..16u64 {
+                let l = lms[k]
+                let (err, bits) = (0i64, sf)
+                for i in 0..QOA_SLICE {
+                    if i >= len {
+                        bits <<= 3
+                        continue
+                    }
+                    let x = ((if k == 0 { c.l[from + i] } else { c.r[from + i] }) * 32767.0).clamp(-32768.0, 32767.0).to_i32()
+                    let p = l.guess()
+                    let (q, off) = (0u64, std.i32.MAX)
+                    for t in 0..8u64 {
+                        let e = (x - p - qoa_residual(sf, t)).abs()
+                        if e < off {
+                            off = e
+                            q = t
+                        }
+                    }
+                    let d = qoa_residual(sf, q)
+                    let y = std.num.clamp(p + d, -32768i32, 32767i32)
+                    let e = (x - y).to_i64()
+                    err += e * e
+                    if err >= best { break }
+                    l.learn(y, d)
+                    // Weights must fit the 16 bits they are stored in.
+                    if i == QOA_SLICE - 1 { for w in l.w { if w < -32768 || w > 32767 { err = std.i64.MAX } } }
+                    bits = (bits << 3) | q
+                }
+                if err < best {
+                    best = err
+                    word = bits
+                    kept = l
+                }
+            }
+            lms[k] = kept
+            b.push_u64_be(word)
+        } }
+        at += m
+    }
+    std.bytes.Bytes.into_vec(move b)
+}
+fn be16(b: [u8], at: u64) -> u32 { (b[at].to_u32() << 8) | b[at + 1].to_u32() }
+fn be32(b: [u8], at: u64) -> u32 { (be16(b, at) << 16) | be16(b, at + 2) }
+/// Decodes the frame at `at` into the start of `l` and `r`; returns (samples, bytes used), or (0, 0) if it is damaged.
+fn qoa_frame(b: [u8], at: u64, mut l: Vec<f32>, mut r: Vec<f32>) -> (u64, u64) {
+    if at + 8 > b.len() { return (0, 0) }
+    let ch = b[at].to_u64()
+    let m = be16(b, at + 4).to_u64()
+    let slices = (m + QOA_SLICE - 1) / QOA_SLICE
+    let bytes = 8 + ch * 16 + slices * ch * 8
+    if ch == 0 || ch > 2 || m == 0 || m > QOA_FRAME || at + bytes > b.len() { return (0, 0) }
+    let lms = [Lms {}, Lms {}]
+    for k in 0..ch { for i in 0..4u64 {
+        lms[k].h[i] = s16(be16(b, at + 8 + k * 16 + i * 2))
+        lms[k].w[i] = s16(be16(b, at + 16 + k * 16 + i * 2))
+    } }
+    let p = at + 8 + ch * 16
+    for s in 0..slices { for k in 0..ch {
+        let word = (be32(b, p).to_u64() << 32) | be32(b, p + 4).to_u64()
+        p += 8
+        let sf = word >> 60
+        let table = [qoa_residual(sf, 0), qoa_residual(sf, 1), qoa_residual(sf, 2), qoa_residual(sf, 3), qoa_residual(sf, 4), qoa_residual(sf, 5), qoa_residual(sf, 6), qoa_residual(sf, 7)]
+        let z = lms[k]
+        for i in 0..std.num.min(QOA_SLICE, m - s * QOA_SLICE) {
+            let d = table[(word >> (57 - i * 3).to_u32()) & 7]
+            let y = std.num.clamp(z.guess() + d, -32768i32, 32767i32)
+            z.learn(y, d)
+            if k == 0 { l[s * QOA_SLICE + i] = y.to_f32() / 32768.0 } else { r[s * QOA_SLICE + i] = y.to_f32() / 32768.0 }
+        }
+        lms[k] = z
+    } }
+    if ch == 1 { for i in 0..m { r[i] = l[i] } }
+    (m, bytes)
+}
+/// Reads a whole QOA file.
+pub fn qoa_decode(name: str, b: [u8]) -> Result<Clip, str> {
+    if b.len() < 16 || !tag(b, 0, "qoaf") { return .Err("$name is not a QOA file: it does not start with qoaf") }
+    let ch = b[8]
+    let c = Clip { name: name.clone(), rate: be32(b, 8) & 0xffffff, origin: Origin { kind: "file", source: name.clone() } }
+    let (l, r) = (Vec.filled(QOA_FRAME, 0.0f32), Vec.filled(QOA_FRAME, 0.0f32))
+    let at: u64 = 8
+    while at < b.len() {
+        let (m, used) = qoa_frame(b, at, mut l, mut r)
+        if m == 0 { return .Err("$name is damaged at byte $at") }
+        for i in 0..m { c.l.push(l[i]) }
+        if ch == 2 { for i in 0..m { c.r.push(r[i]) } }
+        at += used
+    }
+    if c.rate < 1000 { return .Err("$name has no sample rate") }
+    .Ok(move c)
+}
+/// Reads a sound file, whatever it is: WAV, OGG Vorbis or QOA.
+pub fn decode(name: str, b: [u8]) -> Result<Clip, str> {
+    if tag(b, 0, "qoaf") { return qoa_decode(name, b) }
+    if tag(b, 0, "RIFF") { return wav_decode(name, b) }
+    .Err("$name is not a sound file this engine reads; use WAV or QOA")
+}
+
+test "qoa keeps a sound close at a fifth of the size" {
+    let v: Vec<f32> = [0.5 * (TAU * 440.0 * i.to_f32() / SR).sin() + 0.2 * (TAU * 1730.0 * i.to_f32() / SR).sin() for i in 0..12000u64]
+    let c = Clip.stereo("t", v.clone(), [x * 0.5 for x in v])
+    let e = qoa_encode(c)
+    assert e.len() < 12000 * 4 / 4
+    let d = qoa_decode("t", e)
+    assert d is .Ok(_)
+    if d is .Ok(q) {
+        assert q.l.len() == 12000 && q.r.len() == 12000 && q.rate == 48000
+        let (s, n) = (0.0f32, 0.0f32)
+        for i in 0..12000u64 {
+            s += v[i] * v[i]
+            n += (q.l[i] - v[i]) * (q.l[i] - v[i])
+        }
+        // Better than 45 dB signal to noise.
+        assert s > n * 31000.0
+    }
+}

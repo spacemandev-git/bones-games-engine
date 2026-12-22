@@ -1,0 +1,493 @@
+namespace mixer
+
+/// Relative frequencies of the first modes. Bars, membranes and bells follow the textbook ratios (Fletcher and Rossing,
+/// "The Physics of Musical Instruments"); the rest are in their spirit.
+fn modes(s: Shape) -> [f32; 12] {
+    match s {
+        .Bar => [1.0, 2.756, 5.404, 8.933, 13.34, 18.64, 1.004, 2.77, 5.43, 24.8, 0.0, 0.0],
+        .Plate => [1.0, 1.52, 1.94, 2.71, 3.36, 4.13, 4.87, 5.92, 7.31, 8.64, 10.7, 13.1],
+        .Wood => [1.0, 2.42, 3.61, 4.97, 6.55, 8.21, 1.73, 0.0, 0.0, 0.0, 0.0, 0.0],
+        .Glass => [1.0, 2.32, 4.25, 6.63, 9.38, 12.7, 1.012, 4.29, 16.1, 0.0, 0.0, 0.0],
+        .Membrane => [1.0, 1.594, 2.136, 2.296, 2.653, 2.918, 3.156, 3.501, 3.6, 4.06, 0.0, 0.0],
+        .Tube => [1.0, 2.0, 3.01, 4.03, 5.06, 6.1, 7.15, 0.0, 0.0, 0.0, 0.0, 0.0],
+        .Stone => [1.0, 1.87, 2.93, 4.41, 5.87, 7.9, 10.3, 13.0, 0.0, 0.0, 0.0, 0.0],
+        .Bell => [0.5, 1.0, 1.183, 1.506, 2.0, 2.514, 2.662, 3.011, 4.166, 5.433, 6.796, 8.215],
+    }
+}
+/// Band-limits the jump of a saw or square (Valimaki and Huovilainen 2007, polynomial BLEP).
+@inline fn blep(p: f32, d: f32) -> f32 {
+    if p < d {
+        let t = p / d
+        t + t - t * t - 1.0
+    } else if p > 1.0 - d {
+        let t = (p - 1.0) / d
+        t * t + t + t + 1.0
+    } else { 0.0 }
+}
+@inline fn wrap1(p: f32) -> f32 { p - p.floor() }
+fn power(a: f32, b: f32) -> f32 { std.f32.exp2(b * std.f32.log2(std.f32.max(a, 1.0e-9))) }
+/// Loudness of a layer `t` seconds in.
+fn Layer.env(l: Layer, t: f32) -> f32 {
+    let e: f32 = 1.0
+    if t < l.attack {
+        let x = t / l.attack
+        e = x * (2.0 - x)
+    } else if t > l.attack + l.hold {
+        e = l.sustain + (1.0 - l.sustain) * std.f32.exp(-6.9077553 * (t - l.attack - l.hold) / std.f32.max(l.decay, 0.001))
+    }
+    if l.length > 0.0 && t > l.length { e *= std.f32.max(1.0 - (t - l.length) / std.f32.max(l.release, 0.001), 0.0) }
+    e
+}
+/// Seconds one pass of the layer sounds.
+fn Layer.span(l: Layer) -> f32 {
+    if l.length > 0.0 { return l.length + std.f32.max(l.release, 0.001) }
+    if l.sustain > 0.0 { return 1.0 }
+    l.attack + l.hold + l.decay
+}
+/// Pitch `t` seconds in, before vibrato.
+fn Layer.pitch(l: Layer, t: f32, span: f32) -> f32 {
+    let f = l.freq
+    if l.freq_end > 0.0 {
+        let over = if l.sweep > 0.0 { l.sweep } else { span }
+        f *= power(l.freq_end / std.f32.max(l.freq, 0.1), std.f32.min(t / over, 1.0))
+    }
+    if l.jump != 1.0 && t >= l.jump_at { f *= l.jump }
+    f
+}
+/// Smooth random wandering, -1..1, a new target `hz` times a second.
+@derive(Copy) struct Drift { r: Rng, a: f32 = 0.0, b: f32 = 0.0, t: f32 = 0.0 }
+fn Drift.new(seed: u32) -> Drift {
+    let r = Rng.new(seed)
+    let a = r.both()
+    let b = r.both()
+    Drift { r, a, b }
+}
+fn Drift.step(mut d: Drift, dt: f32) -> f32 {
+    d.t += dt
+    while d.t >= 1.0 {
+        d.t -= 1.0
+        d.a = d.b
+        d.b = d.r.both()
+    }
+    d.a + (d.b - d.a) * d.t * d.t * (3.0 - 2.0 * d.t)
+}
+
+/// Adds one layer to `out`.
+fn Layer.render(l: Layer, seed: u32, mut out: Vec<f32>) {
+    let r = Rng.new(seed)
+    let n = l.repeat.clamp(1.0, 400.0).to_u64()
+    let at = l.at
+    let gain = l.gain
+    let one = l
+    for _ in 0..n {
+        let first = (std.f32.max(at, 0.0) * SR).to_u64()
+        if first < out.len() { one.pass(r.next(), gain, first, mut out) }
+        at += l.every * (1.0 + l.jitter * r.both())
+        gain *= l.fade * (1.0 + 0.5 * l.jitter * r.both())
+        one.freq *= l.climb
+        one.freq_end *= l.climb
+    }
+}
+fn Layer.pass(l: Layer, seed: u32, gain: f32, first: u64, mut out: Vec<f32>) {
+    let span = l.span()
+    let n = std.num.min((span * SR).to_u64() + 1, out.len() - first)
+    let x: Vec<f32> = Vec.filled(n, 0.0f32)
+    match l.kind {
+        .Modal => l.modal(seed, mut x),
+        .Pluck => l.pluck(seed, mut x),
+        .Tones | .Bursts => l.cloud(seed, mut x),
+        .Babble => l.babble(seed, mut x),
+        _ => l.tone(seed, span, mut x),
+    }
+    let own_env = l.kind == .Modal || l.kind == .Pluck
+    let (f1, f2, f3) = (Svf.new(l.low, l.q), Svf.new(l.high, 0.7), Svf.new(l.band, l.q))
+    let d = Drift.new(seed ^ 0x51u32)
+    let fade = std.num.min(96u64, n / 2)
+    let (level, prev) = (0.0f32, 0.0f32)
+    let i: u64 = 0
+    while i < n {
+        let end = std.num.min(i + 16, n)
+        let t = i.to_f32() / SR
+        let w = if l.drift > 0.0 { d.step(16.0 * l.drift_hz / SR) * l.drift } else { 0.0 }
+        let u = std.f32.min(t / (if l.sweep > 0.0 { l.sweep } else { span }), 1.0)
+        let bend = std.f32.exp2(w * 1.5)
+        if l.low > 0.0 { f1.tune((if l.low_end > 0.0 { l.low * power(l.low_end / l.low, u) } else { l.low }) * bend, l.q) }
+        if l.band > 0.0 { f3.tune((if l.band_end > 0.0 { l.band * power(l.band_end / l.band, u) } else { l.band }) * bend, l.q) }
+        level = if own_env { if l.attack > 0.0 { std.f32.min((t + 0.0003) / l.attack, 1.0) } else { 1.0 } } else { l.env(t + 16.0 / SR) }
+        level *= std.f32.max(1.0 + w, 0.0)
+        if l.trem > 0.0 { level *= 1.0 - l.trem * (0.5 + 0.5 * fast_sin(t * l.trem_hz)) }
+        let step = (level - prev) / (end - i).to_f32()
+        for k in i..end {
+            prev += step
+            let y = x[k]
+            if l.low > 0.0 {
+                f1.run(y)
+                y = f1.low
+            }
+            if l.high > 0.0 {
+                f2.run(y)
+                y = f2.high
+            }
+            if l.band > 0.0 {
+                f3.run(y)
+                y = f3.band
+            }
+            y *= prev
+            if l.drive > 0.0 { y = soft(y * (1.0 + l.drive * 8.0)) }
+            if n - k <= fade { y *= (n - k - 1).to_f32() / fade.to_f32() }
+            out[first + k] += y * gain
+        }
+        prev = level
+        i = end
+    }
+}
+/// Oscillators and noise.
+fn Layer.tone(l: Layer, seed: u32, span: f32, mut x: Vec<f32>) {
+    let r = Rng.new(seed)
+    let n = x.len()
+    if l.kind == .Noise {
+        let p = Pink {}
+        let b: f32 = 0.0
+        for i in 0..n {
+            let w = r.both()
+            let pink = p.run(w)
+            b = b * 0.998 + w * 0.06
+            x[i] = if l.color <= 1.0 { w * 0.6 * (1.0 - l.color) + pink * l.color } else { pink * (2.0 - l.color) + b * (l.color - 1.0) }
+        }
+        return
+    }
+    let m = l.unison.clamp(1.0, 9.0).to_u64()
+    let scale = 1.0 / m.to_f32().sqrt()
+    for u in 0..m {
+        let spread = if m == 1 { 0.0f32 } else { (u.to_f32() / (m - 1).to_f32() - 0.5) * l.detune / 600.0 }
+        let tune = std.f32.exp2(spread)
+        let p = if m == 1 { 0.0f32 } else { r.unit() }
+        let (q, back) = (0.0f32, 0.0f32)
+        let i: u64 = 0
+        while i < n {
+            let t = i.to_f32() / SR
+            let hz = l.pitch(t, span) * tune
+            if l.vibrato > 0.0 { hz *= 1.0 + l.vibrato * fast_sin(t * l.vibrato_hz) }
+            let d = (hz / SR).clamp(0.0, 0.45)
+            let idx = l.index_end + (l.index - l.index_end) * std.f32.exp(-4.0 * t / std.f32.max(l.decay, 0.01))
+            // Fewer sidebands for high notes, so nothing folds back.
+            let room = if l.ratio > 0.0 { std.f32.max((0.45 / std.f32.max(d, 1.0e-5) - 1.0) / l.ratio - 1.0, 0.0) } else { 0.0 }
+            idx = std.f32.min(idx, room)
+            let end = std.num.min(i + 16, n)
+            for k in i..end {
+                let y = match l.kind {
+                    .Sine => fast_sin(p),
+                    .Saw => 2.0 * p - 1.0 - blep(p, d),
+                    .Square => {
+                        let e = wrap1(p + 1.0 - l.duty)
+                        (if p < l.duty { 1.0f32 } else { -1.0f32 }) + blep(p, d) - blep(e, d)
+                    }
+                    .Triangle => 1.0 - 4.0 * (p - 0.5).abs(),
+                    _ => {
+                        let mo = fast_sin(q + back * l.feedback * 0.15)
+                        back = mo
+                        q = wrap1(q + d * l.ratio)
+                        fast_sin(p + mo * idx * 0.15915494)
+                    }
+                }
+                x[k] += y * scale
+                p += d
+                if p >= 1.0 { p -= 1.0 }
+            }
+            i = end
+        }
+    }
+}
+/// A struck body: a sum of dying sines (van den Doel and Pai 1998). High modes die first, soft blows wake fewer of them.
+fn Layer.modal(l: Layer, seed: u32, mut x: Vec<f32>) {
+    let r = Rng.new(seed)
+    let ratios = modes(l.shape)
+    let cut = 180.0 * std.f32.exp2(l.hard.clamp(0.0, 1.0) * 7.0)
+    let sum: f32 = 0.0
+    let m: u64 = 0
+    while m < 12 {
+        let ratio = ratios[m]
+        let f = l.freq * ratio * (1.0 + l.rough * r.both())
+        let a = (0.35 + 0.65 * r.unit()) * (if m == 0 { 1.0f32 } else { 1.0 / ratio.sqrt() }) / (1.0 + (f / cut) * (f / cut))
+        m += 1
+        if ratio == 0.0 || f > 19000.0 || a < 0.0005 { continue }
+        sum += a
+        let life = l.decay * power(1.0 / std.f32.max(ratio, 0.5), l.damp * 1.6)
+        let k = decay60(life)
+        let (s, c) = std.f32.sin_cos(TAU * f / SR)
+        let (rc, rs) = (c * k, s * k)
+        let (u, v) = (a, 0.0f32)
+        let glide_f = l.freq_end > 0.0
+        for i in 0..std.num.min(x.len(), (life * 1.4 * SR).to_u64()) {
+            x[i] += v
+            if glide_f && i % 32 == 0 {
+                let t = i.to_f32() / SR
+                let h = std.f32.sin_cos(TAU * f * l.pitch(t, life) / l.freq / SR)
+                rs = h.0 * k
+                rc = h.1 * k
+            }
+            let nu = u * rc - v * rs
+            v = u * rs + v * rc
+            u = nu
+        }
+    }
+    let g = 1.0 / std.f32.max(sum, 0.01)
+    for i in 0..x.len() { x[i] *= g }
+}
+fn Layer.pluck(l: Layer, seed: u32, mut x: Vec<f32>) {
+    let r = Rng.new(seed)
+    let f = l.freq.clamp(25.0, 6000.0) * (1.0 + l.rough * 0.02 * r.both())
+    let s = (0.05 + 0.45 * l.damp).clamp(0.02, 0.5)
+    let whole = SR / f - s
+    let len = (whole - 0.3).to_u64()
+    let frac = whole - len.to_f32()
+    let ap = (1.0 - frac) / (1.0 + frac)
+    let g = std.f32.exp(-6.9077553 / (std.f32.max(l.decay, 0.02) * f))
+    let line: Vec<f32> = Vec.filled(len, 0.0f32)
+    let (z, mean) = (0.0f32, 0.0f32)
+    let k = lp_coef(400.0 * std.f32.exp2(l.hard * 5.5))
+    for _ in 0..2u64 { for i in 0..len {
+        z += (r.both() - z) * k
+        line[i] = z
+    } }
+    // Plucked a fifth of the way along: the comb that gives a string its colour.
+    let raw = line.clone()
+    let pick = len / 5
+    for i in 0..len {
+        line[i] = raw[i] - raw[(i + len - pick) % len]
+        mean += line[i]
+    }
+    mean /= len.to_f32()
+    let top: f32 = 0.0001
+    for i in 0..len {
+        line[i] -= mean
+        top = std.f32.max(top, line[i].abs())
+    }
+    let (at, last, ax, ay) = (0u64, 0.0f32, 0.0f32, 0.0f32)
+    for i in 0..x.len() {
+        let v = line[at]
+        let lp = v * (1.0 - s) + last * s
+        last = v
+        let y = ap * (lp - ay) + ax
+        ax = lp
+        ay = y
+        line[at] = y * g + TINY
+        at = if at + 1 == len { 0 } else { at + 1 }
+        x[i] = v / top
+    }
+}
+/// Clouds of grains (Roads, "Microsound"): Poisson arrivals, random pitch and loudness.
+fn Layer.cloud(l: Layer, seed: u32, mut x: Vec<f32>) {
+    let r = Rng.new(seed)
+    let n = x.len()
+    let top = if l.freq_end > 0.0 { l.freq_end } else { l.freq }
+    let t: f32 = 0.0
+    loop {
+        t += -std.f32.ln(1.0 - r.unit()) / std.f32.max(l.density, 0.01)
+        let first = (t * SR).to_u64()
+        if first >= n { break }
+        let f = l.freq * power(top / l.freq, r.unit())
+        let loud = r.unit()
+        let a = 0.15 + 0.85 * loud * loud * loud
+        let life = l.grain * (0.5 + r.unit())
+        let k = decay60(life)
+        let m = std.num.min((life * SR).to_u64(), n - first)
+        let e = a
+        if l.kind == .Tones {
+            let p: f32 = 0.0
+            let d = f / SR
+            let up = std.f32.exp2(l.bend / std.f32.max(life * SR, 1.0))
+            let rise = std.f32.max(life * SR * 0.06, 12.0)
+            for i in 0..m {
+                x[first + i] += fast_sin(p) * e * std.f32.min(i.to_f32() / rise, 1.0)
+                p += d
+                if p >= 1.0 { p -= 1.0 }
+                d = std.f32.min(d * up, 0.45)
+                e *= k
+            }
+        } else {
+            let b = Biquad.new(.BandPass, f, std.f32.max(l.q, 0.5), 0.0)
+            let lift = std.f32.max(l.q, 0.7).sqrt() * 2.0
+            for i in 0..m {
+                x[first + i] += b.run(r.both() * e) * lift
+                e *= k
+            }
+        }
+    }
+}
+/// First three resonances of the throat for five vowels, Hz (Peterson and Barney 1952, rounded).
+const VOWEL: [[f32; 3]; 6] = [[730.0, 1090.0, 2440.0], [530.0, 1840.0, 2480.0], [270.0, 2290.0, 3010.0], [570.0, 840.0, 2410.0], [300.0, 870.0, 2240.0], [500.0, 1500.0, 2500.0]]
+fn Layer.babble(l: Layer, seed: u32, mut x: Vec<f32>) {
+    let r = Rng.new(seed)
+    let n = x.len()
+    let people = l.count.clamp(1.0, 60.0).to_u64()
+    let scale = 1.0 / people.to_f32().sqrt()
+    for _ in 0..people {
+        let low = r.chance(0.5)
+        let f0 = if low { r.range(90.0, 145.0) } else { r.range(170.0, 240.0) }
+        let throat = if low { 1.0f32 } else { 1.16f32 }
+        let far = r.range(0.35, 1.0) * scale
+        let f = [Svf {}, Svf {}, Svf {}]
+        let v = VOWEL[r.below(6)]
+        let (p, i) = (r.unit(), 0u64)
+        let tone = r.range(-1.0, 1.0)
+        while i < n {
+            // One syllable, or now and then a breath.
+            let quiet = r.chance(0.16)
+            let len = (r.range(0.11, 0.27) * (if quiet { 2.5f32 } else { 1.0f32 }) * SR).to_u64()
+            let w = VOWEL[r.below(6)]
+            let next = r.range(-1.0, 1.0)
+            let loud = if quiet { 0.0f32 } else { far * r.range(0.4, 1.0) }
+            let hiss = if r.chance(0.3) { 0.25f32 } else { 0.02f32 }
+            for k in 0..len {
+                if i + k >= n { break }
+                let u = k.to_f32() / len.to_f32()
+                if k % 32 == 0 { for j in 0..3u64 { f[j].tune((v[j] + (w[j] - v[j]) * std.f32.min(u * 2.5, 1.0)) * throat, [7.0f32, 10.0f32, 12.0f32][j]) } }
+                let d = f0 * (1.0 + 0.09 * (tone + (next - tone) * u)) / SR
+                p += d
+                if p >= 1.0 { p -= 1.0 }
+                let s = (2.0 * p - 1.0 - blep(p, d)) * 0.7 + r.both() * (if u < 0.18 { hiss } else { 0.02 })
+                for j in 0..3u64 { f[j].run(s) }
+                let e = std.f32.min(u * 7.0, 1.0) * std.f32.min((1.0 - u) * 4.0, 1.0)
+                x[i + k] += (f[0].band + f[1].band * 0.55 + f[2].band * 0.28) * e * loud
+            }
+            v = w
+            tone = next
+            i += len
+        }
+    }
+}
+
+/// Renders the recipe. Deterministic: same recipe, same samples, on every machine.
+pub fn Recipe.render(r: Recipe) -> Clip {
+    let dry: f32 = 0.05
+    for l in r.layers { if !(r.loops && l.sustain > 0.0 && l.length == 0.0) { dry = std.f32.max(dry, l.at + l.span() + l.every * std.f32.max(l.repeat - 1.0, 0.0) * (1.0 + l.jitter)) } }
+    if r.seconds > 0.0 { dry = r.seconds }
+    dry = std.f32.min(dry, 120.0)
+    let seam = if r.loops { std.f32.min(dry * 0.25, 1.0) } else { 0.0 }
+    let echoes: f32 = if r.echo > 0.0 { r.echo * std.f32.max(-50.0 / std.f32.min(to_db(r.echo_gain.clamp(0.01, 0.95)), -0.5), 1.0) } else { 0.0 }
+    let total = dry + seam + (if r.loops { 0.0 } else { std.f32.min(echoes + r.reverb * 1.1, 14.0) })
+    let n = (total * SR).to_u64()
+    let sides: u64 = if r.stereo { 2 } else { 1 }
+    let ch: Vec<Vec<f32>> = []
+    for side in 0..sides {
+        let x: Vec<f32> = Vec.filled(n, 0.0f32)
+        let i: u32 = 0
+        for l in r.layers {
+            let m = l
+            if m.sustain > 0.0 && m.length == 0.0 { m.length = std.f32.max(dry + seam - m.at, 0.05) }
+            // Noise and clouds differ between the sides, which is what makes them wide; tones are only panned.
+            let wide = m.kind == .Noise || m.kind == .Bursts || m.kind == .Tones || m.kind == .Babble
+            if r.stereo {
+                let a = (m.pan.clamp(-1.0, 1.0) + 1.0) * 0.7853982
+                m.gain *= (if side == 0 { a.cos() } else { a.sin() }) * 1.41421356
+            }
+            m.render(stir(r.seed, i * 2 + (if wide { side.to_u32() } else { 0 })), mut x)
+            i += 1
+        }
+        r.shape(mut x)
+        ch.push(move x)
+    }
+    let right: Vec<f32> = if r.stereo { ch[1].clone() } else { [] }
+    let c = Clip { name: r.name.clone(), l: ch[0].clone(), r: move right, origin: Origin { kind: "recipe", source: r.text() } }
+    r.space(mut c)
+    if r.loops { c.looped(seam) } else {
+        let end = c.l.len()
+        while end > 480 && c.l[end - 1].abs() < 0.0003 && (!r.stereo || c.r[end - 1].abs() < 0.0003) { end -= 1 }
+        c.l.truncate(end)
+        c.r.truncate(end)
+        c.fade(0.0, 0.004)
+    }
+    let p = c.peak()
+    if p > 1.0e-6 {
+        // Peaks reach `gain`, but steady sounds are held to an even loudness: a whistle must not shout over an explosion.
+        let g = r.gain.clamp(0.0, 1.0)
+        let top: f32 = -180.0
+        for b in k_blocks(c) { top = std.f32.max(top, lufs_of(b)) }
+        c.scale(std.f32.min(g / p, db((if r.loops { -21.0 } else { -14.0 }) - top) * g / (if r.loops { 0.5 } else { 0.7 })))
+    }
+    c
+}
+@overflow(wrap) fn stir(a: u32, b: u32) -> u32 { (a ^ (b * 0x9e3779b1u32)) * 0x85ebca6bu32 + b }
+/// Drive, retro reduction and overall filters, one channel.
+fn Recipe.shape(r: Recipe, mut x: Vec<f32>) {
+    let top: f32 = 1.0e-6
+    for v in x { top = std.f32.max(top, v.abs()) }
+    let g = (1.0 + r.drive * 10.0) / top
+    let (hp, lp) = (Biquad.new(.HighPass, std.f32.max(r.high, 18.0), 0.707, 0.0), Biquad.new(.LowPass, std.f32.max(r.low, 20.0), 0.707, 0.0))
+    let steps = std.f32.exp2(std.f32.max(r.bits, 1.0) - 1.0)
+    let hold = std.f32.max(r.hold, 1.0).to_u64()
+    let held: f32 = 0.0
+    for i in 0..x.len() {
+        let y = x[i] * g
+        if r.drive > 0.0 { y = soft(y) }
+        y = hp.run(y)
+        if r.low > 0.0 { y = lp.run(y) }
+        if r.bits > 0.0 || r.hold > 1.0 {
+            if i % hold == 0 { held = if r.bits > 0.0 { (y * steps).round() / steps } else { y } }
+            y = held
+        }
+        x[i] = y
+    }
+}
+fn Recipe.space(r: Recipe, mut c: Clip) {
+    if r.echo <= 0.0 && r.reverb <= 0.0 { return }
+    let chain: Vec<Fx> = []
+    if r.echo > 0.0 { chain.push(Fx.new(.Delay { seconds: r.echo, feedback: r.echo_gain, mix: r.echo_gain, tone_hz: 3500.0, ping_pong: r.stereo })) }
+    if r.reverb > 0.0 { chain.push(Fx.new(.Reverb { seconds: r.reverb, high_seconds: r.reverb * 0.5, size: r.room, mix: r.reverb_mix })) }
+    let n = c.l.len()
+    let i: u64 = 0
+    let spare: Vec<f32> = Vec.filled(BLOCK, 0.0f32)
+    while i < n {
+        let m = std.num.min(BLOCK, n - i)
+        if r.stereo { for f in mut chain { f.run(mut c.l[i..i + m], mut c.r[i..i + m]) } } else {
+            for k in 0..m { spare[k] = c.l[i + k] }
+            for f in mut chain { f.run(mut c.l[i..i + m], mut spare[0..m]) }
+        }
+        i += m
+    }
+}
+/// The recipe as an instrument: one note at `hz`, held for `seconds`. Layers are written for 440 Hz.
+pub fn Recipe.note(r: Recipe, hz: f32, seconds: f32) -> Clip {
+    let q = r.head()
+    let k = hz / 440.0
+    let soft_k = k.sqrt()
+    for l in r.layers {
+        let m = l
+        if m.fixed == 0.0 {
+            m.freq *= k
+            m.freq_end *= k
+            m.low = std.f32.min(m.low * soft_k, 20000.0)
+            m.low_end *= soft_k
+            // Low strings and bars ring longer than high ones.
+            if m.sustain == 0.0 { m.decay /= soft_k }
+        }
+        if m.sustain > 0.0 { m.length = seconds }
+        q.layers.push(m)
+    }
+    q.render()
+}
+
+test "every kind of layer makes a finite, audible sound" {
+    for k in ["sine", "triangle", "saw", "square", "noise", "fm", "modal plate", "pluck", "tones freq_end 2000", "bursts freq_end 4000", "babble"] {
+        let p = Recipe.parse("sound t seed 5\n$k decay 0.2")
+        assert p is .Ok(_)
+        if p is .Ok(r) {
+            let c = r.render()
+            assert c.peak() > 0.2 && c.peak() < 0.701 && c.frames() > 2000
+            for x in c.l { assert std.f32.is_finite(x) }
+        }
+    }
+}
+test "the same recipe gives the same samples, another seed does not" {
+    let r = Recipe { layers: [Layer { kind: .Noise }] }
+    let a = r.render()
+    let b = r.render()
+    assert a.l.len() == b.l.len() && a.l[777] == b.l[777]
+    r.seed = 2
+    assert r.render().l[777] != a.l[777]
+}
+test "a plucked string is in tune" {
+    let c = Recipe { layers: [Layer { kind: .Pluck, freq: 220.0, decay: 2.0, rough: 0.0 }] }.render()
+    assert (pitch_of(c.l[4800..12992], SR) - 220.0).abs() < 1.0
+}
