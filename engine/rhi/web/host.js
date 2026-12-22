@@ -42,7 +42,7 @@ export async function boot(wasmUrl, canvas) {
   const writeBuf = (id, off, bytes) => { const b = get(BUF, id), n = bytes.length & ~3; if (n) Q.writeBuffer(b, off >>> 0, bytes, 0, n); if (bytes.length > n) { const t = new Uint8Array(4); t.set(bytes.subarray(n)); Q.writeBuffer(b, (off >>> 0) + n, t) } }
   const writeTex = (id, r, bytes) => Q.writeTexture({ texture: get(TEX, id).t, mipLevel: r[0], origin: [r[1], r[2], r[3]] }, bytes, { bytesPerRow: r[7], rowsPerImage: r[8] }, [r[4], r[5], r[6]])
   const stage = (l) => l.length ? D.createPipelineLayout({ bindGroupLayouts: l.map(i => get(LAY, i)) }) : 'auto'
-  const reads = [null], files = [null]
+  const reads = [null], files = [null], ready = new Map(), link = params.has('BONES_LINK') ? { in: [], send: () => {} } : null
   const gpu = {
     caps: (p, n) => { const L = D.limits, v = [1, +ts, L.maxTextureDimension2D, L.maxStorageBuffersPerShaderStage, Math.min(L.maxStorageBufferBindingSize, 0xffffffff), L.minUniformBufferOffsetAlignment, L.maxComputeInvocationsPerWorkgroup, +D.features.has('float32-filterable'), +D.features.has('texture-compression-bc'), L.maxStorageTexturesPerShaderStage, L.maxSampledTexturesPerShaderStage, L.maxColorAttachments]; u32(p, n).set(v.slice(0, n)); return v.length },
     error: (p, n) => { const k = out(errs, p, n); errs = ''; return k }, error_count: () => errCount,
@@ -108,12 +108,14 @@ export async function boot(wasmUrl, canvas) {
     // Until the page has had a gesture the queue reports full, so games do not build up a backlog.
     audio_queued: () => node && AC.state === 'running' ? queued : 48000, audio_push: (p, n) => { if (!node || AC.state !== 'running') return; const b = f32(p, n).slice(); queued += b.length / 2; node.port.postMessage(b, [b.buffer]) },
     log: (p, n) => console.log(str(p, n)),
-    file_open: (p, n) => { const f = { n: -1 }; fetch(str(p, n)).then(r => r.ok ? r.arrayBuffer() : Promise.reject()).then(b => { f.b = new Uint8Array(b); f.n = f.b.length }).catch(() => f.n = -2); return files.push(f) - 1 },
+    file_open: (p, n) => { const f = { n: -1 }, r = ready.get(str(p, n)); if (r) return files.push({ n: r.length, b: r }) - 1; fetch(str(p, n)).then(r => r.ok ? r.arrayBuffer() : Promise.reject()).then(b => { f.b = new Uint8Array(b); f.n = f.b.length }).catch(() => f.n = -2); return files.push(f) - 1 },
     file_size: t => files[t]?.n ?? -2, file_read: (t, p, n) => { const f = files[t]; if (!f) return 0; files[t] = null; if (!f.b) return 0; const b = f.b.subarray(0, n >>> 0); u8(p, n).set(b); return b.length },
     file_write: (p, n, d, dn) => { const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([u8(d, dn).slice()])); a.download = str(p, n).split('/').pop(); a.click(); return 0 },
     store_set: (k, kn, p, n) => { try { let s = ''; for (const b of u8(p, n)) s += String.fromCharCode(b); localStorage.setItem('bones:' + location.pathname + ':' + str(k, kn), btoa(s)); return 0 } catch { return -1 } },
     store_get: (k, kn, p, n) => { try { const s = localStorage.getItem('bones:' + location.pathname + ':' + str(k, kn)); if (s === null) return -1; const b = Uint8Array.from(atob(s), c => c.charCodeAt(0)); if (n >= b.length) u8(p, n).set(b); return b.length } catch { return -1 } },
-    env: (k, kn, p, n) => { const v = params.get(str(k, kn)); return v === null ? -1 : out(v, p, n) }, is_web: () => 1, headless: () => +(params.get('BONES_HEADLESS') === '1')
+    env: (k, kn, p, n) => { const v = params.get(str(k, kn)); return v === null ? -1 : out(v, p, n) }, is_web: () => 1, headless: () => +(params.get('BONES_HEADLESS') === '1'),
+    // The development link: only the page itself (tools/agent/web.mjs) can reach `link`.
+    link_recv: (_wait, p, n) => { if (!link) return -1; const l = link.in.shift(); return l === undefined ? 0 : out(l, p, n) }, link_send: (p, n) => link?.send(str(p, n))
   }
   const at = e => { const r = canvas.getBoundingClientRect(); return [(e.clientX - r.left) * W / r.width, (e.clientY - r.top) * H / r.height] }
   addEventListener('keydown', e => { wake(); if (e.repeat) return; const k = HID[e.code]; if (k) { ev(1, k); if (k >= 40 && k < 83 && !e.metaKey) e.preventDefault() } if (e.key.length === 1 && !e.ctrlKey && !e.metaKey) ev(14, e.key.codePointAt(0)) })
@@ -126,7 +128,9 @@ export async function boot(wasmUrl, canvas) {
   const mod = await WebAssembly.compileStreaming(fetch(wasmUrl))
   for (const i of WebAssembly.Module.imports(mod)) if (!env[i.name]) throw Error('The game imports an unknown host function: ' + i.name)
   X = (await WebAssembly.instantiate(mod, { env })).exports; mem = X.memory; X.__wasm_call_ctors?.()
-  const game = X.bones_start(); const state = { frames: 0, errors: () => errCount, text: () => errs, device: D }
+  // The input script must be there before the first frame.
+  const script = params.get('BONES_SCRIPT'); if (script) { const r = await fetch(script); if (r.ok) ready.set(script, new Uint8Array(await r.arrayBuffer())) }
+  const game = X.bones_start(); const state = { frames: 0, errors: () => errCount, text: () => errs, device: D, link }
   const loop = () => { if (quit) return; fit(); X.bones_frame(game); state.frames++; requestAnimationFrame(loop) }
   requestAnimationFrame(loop); return state
 }
