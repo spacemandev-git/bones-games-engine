@@ -1,0 +1,120 @@
+namespace vgeo
+
+/// Change it with any change of the layout below, `Coded.make` or the meaning of a field: old files are then refused.
+pub const VERSION: u32 = 1
+const MAGIC: u32 = 0x4f454756
+const HEAD: u64 = 16
+/// Words of a node, a cluster, a page and a material.
+const SIZES: [u64; 4] = [11, 9, 6, 16]
+
+/// Why `Asset.load` refused a file, as a sentence.
+pub struct Bad { pub why: str }
+
+fn checksum(w: [u32]) -> u32 {
+    let h: u64 = 0
+    for x in w { h = mix(h, x.to_u64()) }
+    (h >> 32).to_u32()
+}
+fn push_floats(mut w: Vec<u32>, f: [f32]) { for x in f { w.push(x.to_bits()) } }
+
+/// The whole mesh as a file. The same mesh always gives the same bytes.
+pub fn Asset.save(a: Asset) -> Vec<u8> {
+    let name = std.bytes.of_str(a.name)
+    let w: Vec<u32> = [MAGIC, VERSION, 0, name.len().to_u32(), a.groups, a.nodes.len().to_u32(), a.clusters.len().to_u32(), a.pages.len().to_u32(), a.materials.len().to_u32(), a.deps.len().to_u32(), a.data.len().to_u32(), a.levels, a.depth, (a.source_triangles & 0xffffffffu64).to_u32(), (a.source_triangles >> 32).to_u32(), 0]
+    push_floats(mut w, [a.origin.x, a.origin.y, a.origin.z, a.step])
+    for i in 0..(name.len() + 3) / 4 {
+        let x: u32 = 0
+        for k in 0..4u64 { if i * 4 + k < name.len() { x |= name[i * 4 + k].to_u32() << (k * 8).to_u32() } }
+        w.push(x)
+    }
+    for n in a.nodes {
+        push_floats(mut w, [n.lod.x, n.lod.y, n.lod.z, n.lod.w, n.err, n.ball.x, n.ball.y, n.ball.z, n.ball.w])
+        w.push(n.first)
+        w.push(n.count | (if n.leaf { 1u32 << 31 } else { 0u32 }))
+    }
+    for c in a.clusters {
+        push_floats(mut w, [c.ball.x, c.ball.y, c.ball.z, c.ball.w])
+        for x in [c.cone, c.child, c.base, c.tris | c.verts << 8 | c.level << 16, c.material] { w.push(x) }
+    }
+    for p in a.pages { for x in [p.at, p.words, p.deps, p.dep_count, p.first, p.count] { w.push(x) } }
+    for m in a.materials { push_floats(mut w, [m.albedo.x, m.albedo.y, m.albedo.z, m.rough, m.metal, m.emissive.x, m.emissive.y, m.emissive.z, m.clearcoat, m.sheen, m.translucency, m.ior, if m.double_sided { 1.0 } else { 0.0 }, 0.0, 0.0, 0.0]) }
+    w.append_copy(a.deps)
+    w.append_copy(a.data)
+    w[2] = checksum(w[HEAD..])
+    let out: Vec<u8> = Vec.with_capacity(w.len() * 4)
+    for x in w { for k in 0..4u32 { out.push((x >> (k * 8) & 255).to_u8()) } }
+    out
+}
+
+/// Reads what `save` wrote. Nothing needs rebuilding: the result can go straight to `Vgeo.add`.
+pub fn Asset.load(b: [u8]) -> Asset fails { Bad } {
+    if b.len() < (HEAD + 4) * 4 || b.len() % 4 != 0 { fail Bad { why: "This is not a vgeo file: it is ${b.len()} bytes long." } }
+    let w = words_of(b)
+    if w[0] != MAGIC { fail Bad { why: "This is not a vgeo file." } }
+    if w[1] != VERSION { fail Bad { why: "This vgeo file has version ${w[1]}, but this engine reads version $VERSION. Build the mesh again." } }
+    let n = [w[k].to_u64() for k in 3..11u64]
+    let size = HEAD + 4 + (n[0] + 3) / 4 + n[2] * SIZES[0] + n[3] * SIZES[1] + n[4] * SIZES[2] + n[5] * SIZES[3] + n[6] + n[7]
+    if size != w.len() { fail Bad { why: "This vgeo file is cut short or damaged: it should have ${size * 4} bytes and has ${b.len()}." } }
+    if checksum(w[HEAD..]) != w[2] { fail Bad { why: "This vgeo file is damaged: its checksum does not match." } }
+    let at = HEAD + 4
+    let name = std.text.from_utf8_slice(b[at * 4..at * 4 + n[0]]) catch { std.Malformed { .. } => fail Bad { why: "This vgeo file is damaged: its name is not text." } }
+    at += (n[0] + 3) / 4
+    let f = [std.f32.from_bits(w[k]) for k in HEAD..HEAD + 4]
+    let a = Asset { name, origin: math.Vec3.new(f[0], f[1], f[2]), step: f[3], source_triangles: w[13].to_u64() | w[14].to_u64() << 32, levels: w[11], depth: w[12], groups: w[4], nodes: [], clusters: [], pages: [], materials: [], deps: [], data: [] }
+    for i in 0..n[2] {
+        let o = at + i * SIZES[0]
+        a.nodes.push(Node { lod: vec4_at(w, o), err: std.f32.from_bits(w[o + 4]), ball: vec4_at(w, o + 5), first: w[o + 9], count: w[o + 10] & 0x7fffffff, leaf: w[o + 10] >> 31 != 0 })
+    }
+    at += n[2] * SIZES[0]
+    for i in 0..n[3] {
+        let o = at + i * SIZES[1]
+        a.clusters.push(Cluster { ball: vec4_at(w, o), cone: w[o + 4], child: w[o + 5], base: w[o + 6], tris: w[o + 7] & 255, verts: w[o + 7] >> 8 & 255, level: w[o + 7] >> 16, material: w[o + 8] })
+    }
+    at += n[3] * SIZES[1]
+    for i in 0..n[4] {
+        let o = at + i * SIZES[2]
+        a.pages.push(Page { at: w[o], words: w[o + 1], deps: w[o + 2], dep_count: w[o + 3], first: w[o + 4], count: w[o + 5] })
+    }
+    at += n[4] * SIZES[2]
+    for i in 0..n[5] {
+        let v = [std.f32.from_bits(w[at + i * SIZES[3] + k]) for k in 0..13u64]
+        a.materials.push(geo.Material { albedo: math.Vec3.new(v[0], v[1], v[2]), rough: v[3], metal: v[4], emissive: math.Vec3.new(v[5], v[6], v[7]), clearcoat: v[8], sheen: v[9], translucency: v[10], ior: v[11], double_sided: v[12] != 0.0 })
+    }
+    at += n[5] * SIZES[3]
+    for x in w[at..at + n[6]] { a.deps.push(x) }
+    for x in w[at + n[6]..] { a.data.push(x) }
+    // A group lies in the page that holds its clusters.
+    let page: u64 = 0
+    for i in 0..a.groups.to_u64() {
+        while a.nodes[i].first >= a.pages[page].first + a.pages[page].count { page += 1 }
+        a.nodes[i].page = page.to_u32()
+    }
+    a
+}
+fn vec4_at(w: [u32], o: u64) -> math.Vec4 { math.Vec4.new(std.f32.from_bits(w[o]), std.f32.from_bits(w[o + 1]), std.f32.from_bits(w[o + 2]), std.f32.from_bits(w[o + 3])) }
+
+test "a mesh survives its file, and a bad file says why" {
+    provide { std.tasks.PoolTasks } {
+        let m = bumpy(40)
+        let a = build(geo.Model { name: "bümpy", meshes: [m], materials: [geo.Material { rough: 0.3, double_sided: true }] })
+        let b = a.save()
+        let c = Asset.load(b) catch { Bad { why } => { assert why == ""; return } }
+        assert c.name == a.name && c.page_count() == a.page_count() && c.materials[0].double_sided
+        assert c.save() == b
+        assert c.mesh(0.001).pos == a.mesh(0.001).pos
+        for i in 0..a.groups.to_u64() { assert c.nodes[i].page == a.nodes[i].page }
+        for (at, word) in [(0u64, "not a vgeo"), (4u64, "version"), (b.len() / 2, "checksum")] {
+            let d = b.clone()
+            d[at] ^= 1
+            let said = try { let _ = Asset.load(d)?; "" } catch { Bad { why } => why }
+            assert said.contains(word)
+        }
+        let said = try { let _ = Asset.load(b[..b.len() - 8])?; "" } catch { Bad { why } => why }
+        assert said.contains("cut short")
+    }
+}
+test "building twice gives the same bytes, on one thread or many" {
+    let one = provide { std.tasks.Tasks.Deterministic } { build(geo.Model { name: "b", meshes: [bumpy(40)] }).save() }
+    let many = provide { std.tasks.PoolTasks } { build(geo.Model { name: "b", meshes: [bumpy(40)] }).save() }
+    assert one == many
+}
