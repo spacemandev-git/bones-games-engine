@@ -1,0 +1,229 @@
+namespace logic_demo
+
+/// Rays that measure one guard's sight cone.
+const RAYS: u32 = 28
+
+fn Past.take(mut p: Past, s: Sim) {
+    p.pos = s.pos.data.clone()
+    p.turn = s.turn.data.clone()
+    p.gen = s.pos.gen.clone()
+}
+/// Where something is in the picture: between its last two ticks, unless it jumped.
+fn Past.place(p: Past, s: Sim, e: logic.Entity, alpha: f32) -> (math.Vec3, f32) {
+    let i = e.slot.to_u64()
+    let (now, turn) = (s.pos.at(e), s.turn.at(e))
+    if i >= p.pos.len() || p.gen[i] != s.pos.gen[i] || p.pos[i].distance(now) > 1.5 { return (now, turn) }
+    (p.pos[i].lerp(now, alpha), p.turn[i] + (turn - p.turn[i]) * alpha)
+}
+/// Moves someone's legs by the way they went since the last picture. Answers (phase, how hard they walk 0..1).
+fn Past.stride(mut p: Past, e: logic.Entity, at: math.Vec3, dt: f32) -> (f32, f32) {
+    let i = e.slot.to_u64()
+    while p.seen.len() <= i {
+        p.seen.push(at)
+        p.gait.push(0.0)
+        p.pace.push(0.0)
+    }
+    let way = at.distance(p.seen[i])
+    if way > 1.0 { way = 0.0 }
+    p.seen[i] = at
+    p.gait[i] += way * 4.6
+    p.pace[i] += (std.f32.min(way / std.f32.max(dt, 0.001) / 2.5, 1.0) - p.pace[i]) * std.f32.min(dt * 12.0, 1.0)
+    (p.gait[i], p.pace[i])
+}
+fn Game.person(mut g: Game, e: logic.Entity, model: u32, low: bool) -> math.Mat4 {
+    let (p, turn) = g.past.place(g.sim, e, g.clock.alpha)
+    let (phase, pace) = g.past.stride(e, p, g.app.dt)
+    let feet = math.Mat4.from_translation(p).mul(math.Mat4.from_rotation_y(turn))
+    let breath = (g.app.time.to_f32() * 1.7 + e.slot.to_f32()).sin() * 0.006
+    let tall: f32 = if low { 0.8 } else { 1.0 }
+    let body = feet.mul(move_to(0.0, phase.sin().abs() * 0.05 * pace, 0.0)).mul(math.Mat4.from_rotation_z(phase.sin() * 0.05 * pace)).mul(math.Mat4.from_rotation_x(-0.07 * pace - if low { 0.22 } else { 0.0 })).mul(math.Mat4.from_scale(v3(1.0, tall + breath, 1.0)))
+    g.things.push(model, body)
+    for s in [-1.0f32, 1.0f32] {
+        let a = phase + if s > 0.0 { std.f32.PI } else { 0.0 }
+        g.things.push(g.models.foot, feet.mul(move_to(s * 0.12, 0.06 + std.f32.max(a.cos(), 0.0) * 0.10 * pace, -a.sin() * 0.24 * pace - 0.03)))
+    }
+    body
+}
+/// A guard's view as it really is: every ray ends at the first wall.
+fn Game.cone(mut g: Game, eye: math.Vec3, turn: f32, mood: logic.Mood) {
+    let open = g.sim.door.to > 0.0
+    let model = g.models.cones[match mood { .Calm => 0u64, .Curious => 1u64, .Alarmed => 2u64 }]
+    let step = SIGHT.half_angle * 2.0 / RAYS.to_f32()
+    for i in 0..RAYS {
+        let a = turn - SIGHT.half_angle + (i.to_f32() + 0.5) * step
+        let far = g.book.yard.view(eye, eye.add(ahead(a).scale(SIGHT.range)), open, false)
+        let m = move_to(eye.x, 0.07, eye.z).mul(math.Mat4.from_rotation_y(a)).mul(math.Mat4.from_scale(v3(far, 1.0, far)))
+        g.things.push(model, m)
+    }
+}
+fn Game.camera(mut g: Game) -> gfx.Camera {
+    let (p, turn) = g.past.place(g.sim, g.sim.player, g.clock.alpha)
+    let want = p.add(ahead(turn).scale(if g.sim.talk.open { 0.0 } else { 1.2 }))
+    let far = g.focus.distance(want)
+    g.focus = if far > 12.0 { want } else { g.focus.lerp(want, std.f32.min(g.app.dt * 3.5, 1.0)) }
+    let zoom: f32 = if g.sim.talk.open || g.sim.over { 0.62 } else { 1.0 }
+    g.zoom += (zoom - g.zoom) * std.f32.min(g.app.dt * 3.0, 1.0)
+    let f = g.focus
+    match g.view {
+        .Follow => gfx.Camera { eye: f.add(v3(0.0, 13.5, 10.5).scale(g.zoom)), target: f.add(v3(0.0, 0.6, -0.4)), fov: 0.68 }
+        .Top => gfx.Camera { eye: v3(0.0, 58.0, 9.0), target: v3(0.0, 0.0, 1.0), fov: 0.72 }
+        .Low => gfx.Camera { eye: p.add(v3(3.0, 2.6, 6.5)), target: p.add(v3(0.0, 1.2, 0.0)), fov: 0.8 }
+    }
+}
+fn Game.draw(mut g: Game) needs { rhi.Host, rhi.Plat } {
+    let alpha = g.clock.alpha
+    let time = g.app.time.to_f32()
+    let y = g.book.yard
+    let cam = g.camera()
+    g.things.clear()
+    g.ground.clear()
+    g.hud.begin(cam, g.app.w, g.app.h)
+    g.ground.push(0, math.Mat4.IDENTITY)
+    g.ground.push(g.paving, math.Mat4.IDENTITY)
+    g.ground.push(g.sea, move_to((time * 0.35) % 4.0 - 2.0, (time * 0.8).sin() * 0.03, 0.0))
+    g.things.push(g.models.town, math.Mat4.IDENTITY)
+    g.things.push(g.models.town_glass, math.Mat4.IDENTITY)
+    // Lamps flicker a little, each in its own time.
+    let lights: Vec<gfx.Light> = []
+    for i in 0..g.book.lamps.len() {
+        let k = 1.0 + 0.06 * (time * 9.0 + i.to_f32() * 2.1).sin() * (time * 5.3 + i.to_f32()).sin()
+        lights.push(gfx.Light { pos: g.book.lamps[i].add(FLAME), range: 11.0, color: rgb(1.0, 0.52, 0.20).scale(16.0 * k) })
+    }
+    let hinge = y.marked('D')[0].add(v3(0.0, 0.0, -1.0))
+    g.things.push(g.models.gate, math.Mat4.from_translation(hinge).mul(math.Mat4.from_rotation_y(g.sim.door.value() * 1.9)))
+    let rock = math.Mat4.from_translation(y.marked('O')[0].add(v3(0.6, SEA + 0.18 + (time * 0.9).sin() * 0.05, 1.0))).mul(math.Mat4.from_rotation_x((time * 0.7).sin() * 0.05))
+    g.things.push(g.models.boat, rock)
+    g.things.push(g.models.boat_glass, rock)
+    lights.push(gfx.Light { pos: rock.transform_point3(v3(1.9, 1.7, 0.0)), range: 8.0, color: rgb(1.0, 0.55, 0.25).scale(9.0) })
+    g.people(mut lights)
+    // Small things.
+    let shine = math.Mat4.from_rotation_y(time * 2.4)
+    for e in g.sim.ids.tagged(g.sim.tags, COIN) { g.things.push(g.models.coin, math.Mat4.from_translation(g.sim.pos.at(e).add(v3(0.0, 0.5 + (time * 2.0 + e.slot.to_f32()).sin() * 0.06, 0.0))).mul(shine)) }
+    for e in g.sim.ids.tagged(g.sim.tags, KEY) {
+        let p = g.sim.pos.at(e)
+        g.things.push(g.models.key, math.Mat4.from_translation(p.add(v3(0.0, 0.85 + (time * 2.0).sin() * 0.05, 0.0))).mul(shine))
+        lights.push(gfx.Light { pos: p.add(v3(0.0, 1.4, 0.3)), range: 3.0, color: rgb(1.0, 0.7, 0.3).scale(1.6) })
+    }
+    for e in g.sim.ids.with(g.sim.stone) { g.things.push(g.models.stone, math.Mat4.from_translation(g.past.place(g.sim, e, alpha).0).mul(math.Mat4.from_rotation_x(time * 9.0))) }
+    for e in g.sim.ids.with(g.sim.rat) {
+        let (p, turn) = g.past.place(g.sim, e, alpha)
+        let hop = if g.sim.rat.at(e).doing < 3 { (time * 26.0 + e.slot.to_f32()).sin().abs() * 0.035 } else { 0.0 }
+        g.things.push(g.models.rat, move_to(p.x, hop, p.z).mul(math.Mat4.from_rotation_y(turn)))
+    }
+    g.words()
+    g.things.upload()
+    g.ground.upload()
+    g.hud.batch.upload()
+    let night = gfx.Environment { sun_dir: v3(-0.45, 0.72, 0.38), sun_color: rgb(0.34, 0.50, 0.92).scale(1.25), zenith: rgb(0.018, 0.034, 0.085), horizon: rgb(0.045, 0.075, 0.15), ground: rgb(0.022, 0.024, 0.034), fog_density: 0.004, exposure: 1.5, shadow_distance: if g.view == .Top { 110.0 } else { 60.0 } }
+    g.frame.begin(g.app.w, g.app.h, g.app.time, cam, night, lights)
+    let c = rhi.Cmd.new()
+    for k in 0..gfx.CASCADES {
+        g.frame.begin_shadow(mut c, k)
+        g.things.cast(mut c)
+        c.end()
+    }
+    g.frame.begin_opaque(mut c)
+    g.ground.draw(mut c)
+    g.things.draw(mut c)
+    c.end()
+    g.frame.begin_late(mut c)
+    g.things.draw_late(mut c)
+    g.hud.batch.draw_late(mut c)
+    c.end()
+    g.frame.finish(mut c)
+    let _ = c.submit()
+}
+fn Game.people(mut g: Game, mut lights: Vec<gfx.Light>) {
+    let (player, mira, brother, low) = (g.sim.player, g.sim.mira, g.sim.brother, g.sim.sneaking)
+    let models = g.models
+    let _ = g.person(player, models.player, low)
+    let _ = g.person(mira, models.mira, false)
+    let _ = g.person(brother, models.brother, false)
+    for e in g.sim.ids.with(g.sim.guard) {
+        let body = g.person(e, models.guard, false)
+        let hand = body.mul(move_to(-0.36, 0.62, -0.12))
+        g.things.push(models.lantern, hand)
+        g.things.push(models.lantern_glass, hand)
+        lights.push(gfx.Light { pos: hand.transform_point3(v3(0.0, 0.1, -0.1)), range: 5.5, color: rgb(1.0, 0.60, 0.28).scale(4.0) })
+        let mood = g.sim.guard.view_at(e).alert.mood
+        let (p, turn) = g.past.place(g.sim, e, g.clock.alpha)
+        g.cone(p, turn, mood)
+        if mood == .Curious { g.hud.sign(p.add(v3(0.0, 2.45, 0.0)), 0.75, "?", .Gold, 1.0) }
+        if mood == .Alarmed { g.hud.sign(p.add(v3(0.0, 2.45, 0.0)), 0.85, "!", .Red, 1.0) }
+    }
+}
+
+/// All writing: errands, what is said, hints, how the replay goes.
+fn Game.words(mut g: Game) {
+    let s = g.sim
+    let f = s.facts
+    let wide = g.hud.wide
+    let y: f32 = 12.0
+    for line in s.journey.open(g.book.quests) {
+        let k = line.find(": ") ?? 0
+        g.hud.text(12.0, y, 1.0, line[0..k], .Gold, 1.0)
+        y += 11.0
+        let goal = line[k + 2..line.len()].clone()
+        for l in g.hud.wrap(goal, 190.0) {
+            g.hud.text(12.0, y, 1.0, l, .White, 0.9)
+            y += 11.0
+        }
+        y += 5.0
+    }
+    if s.health.now < s.health.max {
+        g.hud.bar(12.0, y, 80.0, 5.0, .Dark, 0.6)
+        g.hud.bar(12.0, y, 80.0 * s.health.now / s.health.max, 5.0, .Red, 1.0)
+    }
+    let top = "Score ${s.score.points}"
+    g.hud.text(wide - 12.0 - g.hud.width(top, 1.0), 12.0, 1.0, top, .White, 1.0)
+    let bag = "Coins ${s.bag.count("coin")}${if s.bag.count("key") > 0 { "   Key" } else { "" }}"
+    g.hud.text(wide - 12.0 - g.hud.width(bag, 1.0), 23.0, 1.0, bag, .Gold, 1.0)
+    if s.prompt(g.book) is .Some(p) { g.hud.sign(p.0, 0.34, p.1, .White, 1.0) }
+    if s.talk.open { g.dialogue() } else if s.note_left.running() {
+        let a = std.f32.min(s.note_left.left.to_f32() / 30.0, 1.0)
+        let w = g.hud.width(s.note, 1.0) + 24.0
+        g.hud.bar((wide - w) * 0.5, 306.0, w, 20.0, .Dark, 0.62 * a)
+        g.hud.centred(312.0, 1.0, s.note, .White, a)
+    }
+    if s.over {
+        g.hud.bar(wide * 0.5 - 150.0, 96.0, 300.0, 82.0, .Dark, 0.72)
+        g.hud.centred(108.0, 2.0, "The boat is away", .Gold, 1.0)
+        let secs = s.tick / 60
+        g.hud.centred(136.0, 1.0, "Score ${s.score.points}     Time ${secs / 60}:${if secs % 60 < 10 { "0" } else { "" }}${secs % 60}", .White, 1.0)
+        g.hud.centred(152.0, 1.0, "Alarms ${f.get("alarms").to_u32()}     Caught ${f.get("caught").to_u32()}", .White, 1.0)
+    }
+    if s.since_retry < 45 && f.get("caught") > 0.0 { g.hud.bar(-10.0, -10.0, wide + 20.0, 380.0, .Dark, 1.0 - s.since_retry.to_f32() / 45.0) }
+    let state = if g.tape.mode == .Play { g.tape.report() } else if g.tape.mode == .Record { "Recording, tick ${g.tape.tick}" } else if g.clock.paused { "Paused: full stop steps once" } else if g.clock.speed < 1.0 { "Slow motion" } else { "" }
+    if !state.is_empty() { g.hud.text(12.0, 344.0, 1.0, state, if g.tape.diverged.is_empty() { Ink.Blue } else { Ink.Red }, 0.9) }
+}
+/// What is being said, letter by letter, and the answers one may choose.
+fn Game.dialogue(mut g: Game) {
+    let s = g.sim
+    let said = s.talk.text
+    let shown = std.num.min(s.talk.age.to_u64() * 3 / 4, said.len())
+    let w: f32 = 340.0
+    let x = ((g.hud.wide - w) * 0.5).floor()
+    let offers = s.talk.offers(g.book.talk, s.facts)
+    let lines = g.hud.wrap(said, w - 28.0)
+    let tall = 36.0 + 11.0 * lines.len().to_f32() + 12.0 * offers.len().to_f32()
+    let y = 340.0 - tall
+    g.hud.bar(x, y, w, tall, .Dark, 0.78)
+    g.hud.bar(x, y, w, 1.0, .Gold, 0.8)
+    g.hud.text(x + 14.0, y + 9.0, 1.0, s.talk.who, .Gold, 1.0)
+    let at = y + 22.0
+    let left = shown
+    for l in lines {
+        let n = std.num.min(left, l.len())
+        g.hud.text(x + 14.0, at, 1.0, l[0..n], .White, 1.0)
+        left -= n
+        at += 11.0
+    }
+    at += 3.0
+    if shown < said.len() { return }
+    for i in 0..offers.len() {
+        g.hud.text(x + 14.0, at, 1.0, "${i + 1}", .Gold, 1.0)
+        g.hud.text(x + 28.0, at, 1.0, offers[i].text, .Blue, 1.0)
+        at += 12.0
+    }
+    if offers.len() == 0 { g.hud.text(x + w - 20.0, y + tall - 12.0, 1.0, "E", .Gold, 0.6 + 0.4 * (g.app.time.to_f32() * 4.0).sin()) }
+}
