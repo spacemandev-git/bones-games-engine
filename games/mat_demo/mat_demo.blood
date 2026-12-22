@@ -1,3 +1,178 @@
+/// The material library and shader workshop. Settings (environment, or the address in a browser):
+/// VIEW=wall|spheres|close|say|shaders|screen, LIGHT=afternoon|backlight|dusk, MAT=name, SAY="old mossy brick, wet",
+/// FX=effect name, SIZE=texels, PAGE=n, SET="field=value,field=value", WET DIRT SNOW MOSS WEAR=0..1.
 namespace mat_demo
 
-pub fn main() -> u8 { 0 }
+pub struct Game {
+    app: app.App
+    frame: gfx.Frame
+    paint: mat.Painter
+    screen: mat.Screen
+    camera: gfx.Camera
+    env: gfx.Environment
+    lights: Vec<gfx.Light>
+    /// Kept when nothing moves, so a still picture costs one upload.
+    spin: f32 = 0.0
+    things: Vec<Thing> = []
+    cpu_ns: u64 = 0
+}
+struct Thing { mesh: u32, material: u32, pos: math.Vec3, turn: f32, scale: math.Vec3, tiles: f32, spins: bool }
+
+fn word(name: str, other: str) -> str needs { rhi.Plat } { app.env(name) ?? other.clone() }
+fn number(name: str, other: f32) -> f32 needs { rhi.Plat } { if app.env(name) is .Some(s) { (std.num.parse_f64(s) ?? 0.0).to_f32() } else { other } }
+
+/// A ball whose texture runs evenly over six faces, so patterns are not pinched at the poles.
+fn ball(radius: f32, n: u32) -> geo.Mesh {
+    let m = geo.Mesh { name: "ball" }
+    let faces = [(math.Vec3.X.neg(), math.Vec3.Y, math.Vec3.Z), (math.Vec3.X, math.Vec3.Y, math.Vec3.Z), (math.Vec3.Z.neg(), math.Vec3.Y, math.Vec3.X), (math.Vec3.Z, math.Vec3.Y, math.Vec3.X.neg()), (math.Vec3.X, math.Vec3.Z.neg(), math.Vec3.Y), (math.Vec3.X, math.Vec3.Z, math.Vec3.Y.neg())]
+    for k in 1..6u64 {
+        let (r, u, f) = faces[k]
+        let base = m.vertex_count().to_u32()
+        for j in 0..=n {
+            for i in 0..=n {
+                let (s, t) = (i.to_f32() / n.to_f32(), j.to_f32() / n.to_f32())
+                let (a, b) = (((s - 0.5) * std.f32.HALF_PI).tan(), ((0.5 - t) * std.f32.HALF_PI).tan())
+                let d = f.add(r.scale(a)).add(u.scale(b)).normalize_or_zero()
+                let _ = m.add(d.scale(radius), d, s, t)
+            }
+        }
+        for j in 0..n {
+            for i in 0..n {
+                let a = base + j * (n + 1) + i
+                m.tri(a, a + n + 1, a + 1)
+                m.tri(a + 1, a + n + 1, a + n + 2)
+            }
+        }
+    }
+    m
+}
+/// An upright square facing +Z, one metre wide, standing on y = 0.
+fn panel() -> geo.Mesh {
+    let m = geo.Mesh { name: "panel" }
+    for q in [(-0.5f32, 0.0f32), (0.5f32, 0.0f32), (0.5f32, 1.0f32), (-0.5f32, 1.0f32)] { let _ = m.add(math.Vec3.new(q.0, q.1, 0.0), math.Vec3.Z, q.0 + 0.5, 1.0 - q.1) }
+    m.tri(0, 1, 2)
+    m.tri(0, 2, 3)
+    m
+}
+fn floor() -> geo.Mesh {
+    let m = geo.Mesh { name: "floor" }
+    for q in [(-0.5f32, 0.5f32), (0.5f32, 0.5f32), (0.5f32, -0.5f32), (-0.5f32, -0.5f32)] { let _ = m.add(math.Vec3.new(q.0, 0.0, q.1), math.Vec3.Y, q.0 + 0.5, q.1 + 0.5) }
+    m.tri(0, 1, 2)
+    m.tri(0, 2, 3)
+    m
+}
+
+fn lighting(name: str) -> gfx.Environment {
+    if name == "backlight" { return gfx.Environment { sun_dir: math.Vec3.new(-0.35, 0.42, -0.85), sun_color: math.Vec3.new(6.5, 5.6, 4.4), zenith: math.Vec3.new(0.20, 0.36, 0.72), horizon: math.Vec3.new(0.80, 0.78, 0.74), ground: math.Vec3.new(0.16, 0.14, 0.12), fog_density: 0.0 } }
+    if name == "dusk" { return gfx.Environment { sun_dir: math.Vec3.new(0.85, 0.16, 0.45), sun_color: math.Vec3.new(3.6, 1.5, 0.55), zenith: math.Vec3.new(0.07, 0.10, 0.24), horizon: math.Vec3.new(0.50, 0.27, 0.20), ground: math.Vec3.new(0.05, 0.045, 0.05), fog_density: 0.0, exposure: 1.4 } }
+    gfx.Environment { sun_dir: math.Vec3.new(0.55, 0.62, 0.62), fog_density: 0.0 }
+}
+fn sets() -> Vec<mat.Set> needs { rhi.Plat } {
+    let out: Vec<mat.Set> = []
+    for p in word("SET", "").split(",") {
+        let e = p.split("=")
+        if e.len() == 2 { out.push(mat.Set { name: e[0].trim(), value: (std.num.parse_f64(e[1].trim()) ?? 0.0).to_f32() }) }
+    }
+    out
+}
+fn weather() -> mat.Layers needs { rhi.Plat } { mat.Layers { wet: number("WET", 0.0), dirt: number("DIRT", 0.0), snow: number("SNOW", 0.0), moss: number("MOSS", 0.0), wear: number("WEAR", 0.0) } }
+
+fn load(mut baker: mat.Baker, mut p: mat.Painter, name: str, size: u32, pack: mat.Pack, set: [mat.Set]) -> u32 needs { rhi.Host, rhi.Plat } {
+    let prog = mat.library(name, set, 1) catch { mat.Bad { line, why } => {
+        app.log("${name}: line ${line}: ${why}")
+        return 0
+    } }
+    p.material(baker.bake(prog, size, pack, 9), prog.holes)
+}
+
+pub fn init() -> Game needs { rhi.Host, rhi.Plat } {
+    let a = app.App.open("Bones materials", 1920, 1080)
+    let f = gfx.Frame.new()
+    let p = mat.Painter.new(f)
+    let s = mat.Screen.new(f)
+    let baker = mat.Baker.new()
+    let view = word("VIEW", "wall")
+    let size = number("SIZE", 512.0).to_u32()
+    let pack: mat.Pack = match word("PACK", "raw") { "small" => .Small, "fine" => .Fine, _ => .Raw }
+    let (sphere, wall, ground) = (p.mesh(ball(0.5, 32)), p.mesh(panel()), p.mesh(floor()))
+    let things: Vec<Thing> = []
+    let one = math.Vec3.ONE
+    let cam = gfx.Camera {}
+    let t0 = rhi.Plat.now_ms()
+    if view == "wall" {
+        // The contact sheet: a ball on a slab of each material, ten to a row.
+        let all = mat.names()
+        let (cols, page) = (10u64, number("PAGE", 0.0).to_u64())
+        let list = if page > 0 { all.slice(std.num.min((page - 1) * 20, all.len()), std.num.min(page * 20, all.len())) } else { all }
+        let c = if page > 0 { 5u64 } else { cols }
+        let rows = (list.len() + c - 1) / c
+        for i in 0..list.len() {
+            let m = load(mut baker, mut p, list[i], size, pack, [])
+            p.set_layers(m, weather())
+            let (x, y) = ((i % c).to_f32() * 1.12, -(i / c).to_f32() * 1.12)
+            things.push(Thing { mesh: wall, material: m, pos: math.Vec3.new(x, y, 0.0), turn: 0.0, scale: math.Vec3.new(1.06, 1.06, 1.0), tiles: 1.0, spins: false })
+            things.push(Thing { mesh: sphere, material: m, pos: math.Vec3.new(x + 0.13, y + 0.4, 0.42), turn: 0.0, scale: math.Vec3.splat(0.72), tiles: 1.0, spins: false })
+            app.log("${i / c + 1},${i % c + 1} ${list[i]}")
+        }
+        let (w, h) = ((c - 1).to_f32() * 1.12, (rows - 1).to_f32() * 1.12)
+        let centre = math.Vec3.new(w * 0.5, 0.53 - h * 0.5, 0.0)
+        let far = std.f32.max((h + 1.16) / 2.0, (w + 1.16) / 2.0 * 9.0 / 16.0) / (0.12f32).tan()
+        cam = gfx.Camera { eye: centre.add(math.Vec3.new(0.0, 0.0, far)), target: centre, fov: 0.24 }
+    } else {
+        let m = load(mut baker, mut p, word("MAT", "brick"), size, pack, sets())
+        p.set_layers(m, weather())
+        things.push(Thing { mesh: ground, material: m, pos: math.Vec3.ZERO, turn: 0.0, scale: math.Vec3.new(6.0, 1.0, 6.0), tiles: 5.0, spins: false })
+        things.push(Thing { mesh: wall, material: m, pos: math.Vec3.new(-0.2, 0.0, -1.0), turn: 0.0, scale: math.Vec3.new(3.6, 1.8, 1.0), tiles: 2.0, spins: false })
+        things.push(Thing { mesh: sphere, material: m, pos: math.Vec3.new(0.35, 0.5, 0.1), turn: 0.5, scale: one, tiles: 1.0, spins: true })
+        cam = gfx.Camera { eye: math.Vec3.new(0.0, 0.95, 2.6), target: math.Vec3.new(0.0, 0.55, 0.0), fov: 0.75 }
+        if view == "close" { cam = gfx.Camera { eye: math.Vec3.new(-0.6, 0.9, 0.55), target: math.Vec3.new(-0.55, 0.6, -1.0), fov: 0.7 } }
+    }
+    app.log("materials ready in ${(rhi.Plat.now_ms() - t0).round()} ms")
+    Game { app: a, frame: f, paint: p, screen: s, camera: cam, env: lighting(word("LIGHT", "afternoon")), lights: [], things }
+}
+
+pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat } {
+    if !g.app.begin() { return }
+    let t = g.app.time.to_f32()
+    g.paint.clear()
+    for k in g.things {
+        let q = math.Mat4.from_translation(k.pos).mul(math.Mat4.from_rotation_y(k.turn + if k.spins { t * 0.2 } else { 0.0 })).mul(math.Mat4.from_scale(k.scale))
+        let wide = if k.scale.z == 1.0 { k.scale.x / k.scale.y } else { 1.0 }
+        g.paint.push_with(k.mesh, k.material, q, k.tiles * wide, k.tiles, math.Vec4.new(1.0, 1.0, 1.0, 1.0), k.pos.x)
+    }
+    g.paint.upload()
+    g.frame.begin(g.app.w, g.app.h, g.app.time, g.camera, g.env, g.lights)
+    g.screen.upload(g.frame)
+    let c = rhi.Cmd.new()
+    for k in 0..gfx.CASCADES {
+        g.frame.begin_shadow(mut c, k)
+        g.paint.cast(mut c)
+        c.end()
+    }
+    g.frame.begin_opaque(mut c)
+    g.paint.draw(mut c)
+    c.end()
+    g.frame.begin_late(mut c)
+    g.paint.draw_late(mut c)
+    c.end()
+    g.frame.finish(mut c)
+    g.screen.apply(g.frame, mut c, 8)
+    let _ = c.submit()
+    g.app.end()
+}
+pub fn main() -> u8 {
+    provide { rhi.Host, rhi.Plat } {
+        let g = init()
+        while !g.app.quit { frame(mut g) }
+        app.log("gpu ms: opaque ${rhi.timing(1)} late ${rhi.timing(2)} post ${rhi.timing(3)} effects ${rhi.timing(8)} last bake ${rhi.timing(9)}")
+        0
+    }
+}
+@export("bones_start") pub fn web_start() -> u64 { provide { rhi.Host, rhi.Plat } { std.hot.box_new(init()) } }
+@export("bones_frame") pub fn web_frame(h: u64) {
+    provide { rhi.Host, rhi.Plat } {
+        let g: Game = std.hot.box_take(h)
+        frame(mut g)
+        std.hot.box_put(h, move g)
+    }
+}

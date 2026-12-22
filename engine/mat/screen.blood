@@ -1,0 +1,100 @@
+namespace mat
+
+/// Available to `effect`.
+const SCREEN_LIB: str = """
+/// The pixel being drawn: `uv` 0..1 from the top left, `pixel` in pixels, `size` of the picture, `time` in seconds.
+struct ScreenIn { uv: vec2f, pixel: vec2f, size: vec2f, time: f32 };
+struct MatE { a: vec4f, user: array<vec4f, 16> };
+@group(1) @binding(0) var<uniform> mat_e: MatE;
+@group(1) @binding(1) var tex_screen: texture_2d<f32>;
+@group(1) @binding(2) var tex_clamp: sampler;
+/// The finished picture, display-encoded 0..1.
+fn scene(uv: vec2f) -> vec3f { return textureSampleLevel(tex_screen, tex_clamp, clamp(uv, vec2f(0.0005), vec2f(0.9995)), 0.0).rgb; }
+/// Metres from the eye plane to the opaque scene; 10000 for sky.
+fn depth_at(uv: vec2f) -> f32 { let z = textureLoad(bones_scene_depth, vec2i(clamp(uv, vec2f(0), vec2f(0.9999)) * bones.screen.xy), 0).r; return min(bones.proj[3][2] / max(z, 1e-6), 10000.0); }
+/// World position of the opaque scene.
+fn world_at(uv: vec2f) -> vec3f { let q = clamp(uv, vec2f(0), vec2f(0.9999)); return bones_world_from_depth(q, max(textureLoad(bones_scene_depth, vec2i(q * bones.screen.xy), 0).r, 1e-6)); }
+/// Facing of the opaque scene, from depth.
+fn normal_at(uv: vec2f) -> vec3f { let e = bones.screen.zw; let a = world_at(uv - vec2f(e.x, 0)); let b = world_at(uv + vec2f(e.x, 0)); let c = world_at(uv - vec2f(0, e.y)); let d = world_at(uv + vec2f(0, e.y)); return normalize(cross(d - c, b - a) + vec3f(1e-9)); }
+fn grey(c: vec3f) -> f32 { return dot(c, vec3f(0.299, 0.587, 0.114)); }
+"""
+const SCREEN_ENTRY: str = """
+struct MatQuad { @builtin(position) p: vec4f, @location(0) uv: vec2f };
+@vertex fn mat_vs(@builtin(vertex_index) i: u32) -> MatQuad { let q = vec2f(f32((i << 1u) & 2u), f32(i & 2u)); return MatQuad(vec4f(q * 2.0 - 1.0, 0.0, 1.0), vec2f(q.x, 1.0 - q.y)); }
+@fragment fn mat_fs(i: MatQuad) -> @location(0) vec4f { MAT_INIT let was = scene(i.uv); let c = effect(ScreenIn(i.uv, i.p.xy, bones.screen.xy, bones.eye.w)); return vec4f(mix(was, clamp(c, vec3f(0), vec3f(1)), mat_e.a.x), 1.0); }
+"""
+
+struct Effect { shader: Shader, user: Vec<f32>, strength: f32, buf: rhi.Buffer, dirty: bool }
+/// A chain of picture effects over the finished frame.
+pub struct Screen {
+    effects: Vec<Effect> = []
+    scene: rhi.Layout
+    layout: rhi.Layout
+    sampler: rhi.Sampler
+    copy: rhi.Texture = rhi.Texture {}
+    groups: Vec<rhi.Group> = []
+    w: u32 = 0
+    h: u32 = 0
+}
+pub fn Screen.new(f: gfx.Frame) -> Screen needs { rhi.Host } {
+    Screen { scene: f.layout, layout: rhi.layout([rhi.Slot.uniform(0, rhi.FRAGMENT), rhi.Slot.texture(1, rhi.FRAGMENT, .D2), rhi.Slot.sampler(2, rhi.FRAGMENT)]), sampler: rhi.sampler(rhi.SamplerDesc {}) }
+}
+/// Adds an effect after the others and returns its id. `source` is one of `mat.effect_source(name)` or your own `effect`.
+/// A refused effect is skipped; `problem(id)` says why.
+pub fn Screen.add(mut s: Screen, name: str, source: str) -> u32 needs { rhi.Host } {
+    let k = Shader.load(name, .Screen, source)
+    let user = starting(k.checked)
+    s.effects.push(Effect { shader: k, user, strength: 1.0, buf: rhi.buffer(272, rhi.BUF_UNIFORM | rhi.BUF_COPY_DST), dirty: true })
+    // The bind groups are made again for the longer chain.
+    s.w = 0
+    (s.effects.len() - 1).to_u32()
+}
+pub fn Screen.problem(s: Screen, id: u32) -> str { s.effects[id.to_u64()].shader.problem.clone() }
+pub fn Screen.cost(s: Screen, id: u32) -> Cost { s.effects[id.to_u64()].shader.checked.cost }
+pub fn Screen.params(s: Screen, id: u32) -> Vec<Param> { s.effects[id.to_u64()].shader.checked.params.clone() }
+pub fn Screen.set(mut s: Screen, id: u32, name: str, value: [f32]) -> str {
+    let i = id.to_u64()
+    s.effects[i].dirty = true
+    assign(s.effects[i].shader.checked.params, mut s.effects[i].user, name, value)
+}
+/// 0 turns an effect off (and it then costs nothing), 1 is full.
+pub fn Screen.strength(mut s: Screen, id: u32, amount: f32) {
+    s.effects[id.to_u64()].strength = amount
+    s.effects[id.to_u64()].dirty = true
+}
+/// Before recording: sends changed values and follows the window's size.
+pub fn Screen.upload(mut s: Screen, f: gfx.Frame) needs { rhi.Host } {
+    for i in 0..s.effects.len() {
+        if s.effects[i].shader.state == State.Waiting && s.effects[i].shader.settle() && s.effects[i].shader.state == State.Ready {
+            let m = s.effects[i].shader.draw_mod
+            s.effects[i].shader.solid = rhi.pipeline(rhi.PipelineDesc { vs: m, fs: m, vs_entry: "mat_vs", fs_entry: "mat_fs", layouts: [s.scene, s.layout], cull: .None, targets: [rhi.Target { format: rhi.Format.BGRA8 }] })
+        }
+        if s.effects[i].dirty {
+            s.effects[i].dirty = false
+            let u: Vec<f32> = [s.effects[i].strength, 0.0, 0.0, 0.0]
+            for x in s.effects[i].user { u.push(x) }
+            rhi.write_f32(s.effects[i].buf, 0, u)
+        }
+    }
+    if s.effects.len() == 0 || (f.w == s.w && f.h == s.h) || f.w == 0 { return }
+    if s.copy.id != 0 { rhi.destroy_texture(s.copy) }
+    for g in s.groups { rhi.destroy_group(g) }
+    s.w = f.w
+    s.h = f.h
+    s.copy = rhi.texture(rhi.TextureDesc { w: s.w, h: s.h, format: rhi.Format.BGRA8, usage: rhi.TEX_BIND | rhi.TEX_COPY_DST })
+    s.groups = [rhi.group(s.layout, [rhi.Bind.buffer(0, e.buf), rhi.Bind.texture(1, s.copy), rhi.Bind.sampler(2, s.sampler)]) for e in s.effects]
+}
+/// After `Frame.finish`: each effect reads the picture and replaces it. `timer` is a GPU timer slot for the last one, or 0.
+pub fn Screen.apply(s: Screen, f: gfx.Frame, mut c: rhi.Cmd, timer: u32) {
+    if s.w != f.w || s.h != f.h { return }
+    for i in 0..s.effects.len() {
+        if s.effects[i].shader.solid.id == 0 || s.effects[i].strength <= 0.0 { continue }
+        c.copy_texture(rhi.SCREEN, s.copy, rhi.Region { w: s.w, h: s.h })
+        c.render([rhi.Color { view: rhi.SCREEN_VIEW }], .None, timer)
+        c.pipeline(s.effects[i].shader.solid)
+        c.group(0, f.group(true))
+        c.group(1, s.groups[i])
+        c.draw(3, 1)
+        c.end()
+    }
+}
