@@ -1,30 +1,57 @@
 namespace cloth
 
-/// Splits the cloth at threads stretched past `fabric.tear`, a few places per tick so that rips run.
+/// Splits the cloth at threads stretched past `fabric.tear`, the worst first, a few places per tick so that rips run.
 fn Body.rip(mut b: Body) {
-    for _i in 0..4u32 {
-        let worst = NONE
-        let most = b.fabric.tear
-        for k in 0..b.links.len() {
-            let l = b.links[k]
-            if l.kind == STRETCH {
-                let s = b.x[l.a.to_u64()].distance(b.x[l.b.to_u64()]) / l.rest
-                if s > most {
-                    most = s
-                    worst = k.to_u32()
-                }
-            }
-        }
-        if worst == NONE { return }
-        let l = b.links[worst.to_u64()]
+    let over: Vec<(f32, u32, u32)> = []
+    for l in b.links { if l.kind == STRETCH {
+        let s = b.x[l.a.to_u64()].distance(b.x[l.b.to_u64()]) / l.rest
+        if s <= b.fabric.tear { continue }
+        // The same stretch means less pull between light ends, so shreds do not tear themselves up.
+        let light = 2.0 / (l.rest * l.rest * b.fabric.density * std.f32.max(b.w[l.a.to_u64()] + b.w[l.b.to_u64()], 0.001))
+        let pull = 1.0 + (s - 1.0) * std.f32.min(light, 1.0)
+        if pull > b.fabric.tear { over.push((pull, l.a, l.b)) }
+    } }
+    if over.len() == 0 { return }
+    over.sort_by { x, y => if x.0 > y.0 { .Less } else if x.0 < y.0 { .Greater } else if x.1 != y.1 { x.1.cmp(y.1) } else { x.2.cmp(y.2) } }
+    let done: Vec<u32> = []
+    for o in over {
+        if done.len() >= 24 { break }
+        if done.contains(o.1) || done.contains(o.2) { continue }
+        done.push(o.1)
+        done.push(o.2)
         // Tear at the end with more cloth around it that is free to move.
-        let (na, nb) = (b.fan(l.a), b.fan(l.b))
-        let split = if b.w[l.a.to_u64()] == 0.0 { false } else { b.w[l.b.to_u64()] == 0.0 || na >= nb }
-        let (at, other) = if split { (l.a, l.b) } else { (l.b, l.a) }
-        if !b.split(at, other) { b.links = [b.links[k] for k in 0..b.links.len() if k != worst.to_u64()] }
+        let first = if b.w[o.1.to_u64()] == 0.0 { false } else { b.w[o.2.to_u64()] == 0.0 || b.fan(o.1) >= b.fan(o.2) }
+        let (at, other) = if first { (o.1, o.2) } else { (o.2, o.1) }
+        if !b.split(at, other) && !b.split(other, at) {
+            // Nothing to part: it comes off its pin, or the shred is lost.
+            if b.w[at.to_u64()] == 0.0 || b.w[other.to_u64()] == 0.0 { b.unpin(if b.w[at.to_u64()] == 0.0 { at } else { other }) } else { b.drop_shred(at, other) }
+            b.links = [l for l in b.links if l.a != o.1 || l.b != o.2]
+        }
         b.torn += 1
-        b.tethers.clear()
     }
+    b.tethers.clear()
+}
+/// Removes the triangles along an edge. Points left without any stop taking part.
+fn Body.drop_shred(mut b: Body, p: u32, q: u32) {
+    let (tri, idx): (Vec<u32>, Vec<u32>) = ([], [])
+    for t in 0..b.tri.len() / 3 {
+        let c = [b.tri[t * 3], b.tri[t * 3 + 1], b.tri[t * 3 + 2]]
+        if (c[0] == p || c[1] == p || c[2] == p) && (c[0] == q || c[1] == q || c[2] == q) { continue }
+        for k in 0..3u64 {
+            tri.push(c[k])
+            idx.push(b.idx[t * 3 + k])
+        }
+    }
+    let used: Vec<bool> = Vec.filled(b.x.len(), false)
+    for i in tri { used[i.to_u64()] = true }
+    for i in 0..used.len() { if !used[i] {
+        b.w[i] = 0.0
+        b.v[i] = math.Vec3.ZERO
+    } }
+    b.links = [l for l in b.links if used[l.a.to_u64()] && used[l.b.to_u64()]]
+    b.tri = move tri
+    b.idx = move idx
+    b.shape_version += 1
 }
 fn Body.fan(b: Body, p: u32) -> u32 {
     let n: u32 = 0
@@ -87,7 +114,9 @@ fn Body.split(mut b: Body, p: u32, toward: u32) -> bool {
     let out: Vec<Link> = Vec.with_capacity(b.links.len() + 4)
     for l in b.links {
         if l.a != p && l.b != p {
-            out.push(l)
+            // Folds and diagonals from one side of the rip to the other are cut with it.
+            let across = l.kind != STRETCH && ((go.contains(l.a) && !stay.contains(l.a) && stay.contains(l.b) && !go.contains(l.b)) || (go.contains(l.b) && !stay.contains(l.b) && stay.contains(l.a) && !go.contains(l.a)))
+            if !across { out.push(l) }
             continue
         }
         let q = if l.a == p { l.b } else { l.a }
