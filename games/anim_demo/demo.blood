@@ -2,9 +2,10 @@
 ///
 ///   SCENE=hills    a runner, her dog and a bird over uneven ground, all generated live
 ///   SCENE=walk     WASD, shift to run, space to jump, E to wave, F to punch: a state machine over blend spaces, stairs and a ramp
-///   SCENE=crowd    PEOPLE=1000 dancers from compressed clips
+///   SCENE=crowd    PEOPLE=1000 dancers from compressed clips; those beyond NEAR=25 metres update less often
 ///   SCENE=animals  horse, dog, cat, birds and a beetle walking circles
 ///   SCENE=faces    moods, blinking and talking
+///   SCENE=bench    prints what each part costs (native only)
 ///   SCENE=sheet    contact sheets on a wall; SHEET=walk,run,dance_disco picks clips; writes build/sheet.png when run natively
 namespace anim_demo
 
@@ -25,6 +26,11 @@ pub struct Game {
     anim_ns: u64 = 0
     push_ns: u64 = 0
     counted: u64 = 0
+    /// The quickest frame of each, which other programs on the machine disturb least.
+    anim_best: u64 = 1000000000
+    push_best: u64 = 1000000000
+    /// Quickest opaque, late and post passes, milliseconds.
+    gpu: [f32; 3] = [1000.0; 3]
     orbit: math.Vec2 = math.Vec2 { x: 0.0, y: 0.0 }
 }
 fn number(name: str, d: f32) -> f32 needs { rhi.Plat } {
@@ -38,7 +44,7 @@ pub fn init() -> Game needs { rhi.Host, rhi.Plat } {
     let b = gfx.Batch.new(f)
     let g = Game { app: a, frame: f, batch: b, scene: app.env("SCENE") ?? "hills" }
     let why = try {
-        if g.scene == "walk" { g.walk.push(Walk.new(mut g.batch)?) } else if g.scene == "crowd" { g.dance.push(Dance.new(mut g.batch, number("PEOPLE", 1000.0).to_u32())?) } else if g.scene == "animals" { g.farm.push(Farm.new(mut g.batch)?) } else if g.scene == "faces" { g.talk.push(Talk.new(mut g.batch)?) } else if g.scene == "sheet" { g.wall.push(Wall.new(mut g.batch, app.env("SHEET") ?? "", number("TURN", 60.0))?) } else { g.hills.push(Hills.new(mut g.batch)?) }
+        if g.scene == "walk" { g.walk.push(Walk.new(mut g.batch)?) } else if g.scene == "crowd" { g.dance.push(Dance.new(mut g.batch, number("PEOPLE", 1000.0).to_u32(), number("NEAR", 25.0))?) } else if g.scene == "animals" { g.farm.push(Farm.new(mut g.batch)?) } else if g.scene == "faces" { g.talk.push(Talk.new(mut g.batch)) } else if g.scene == "sheet" { g.wall.push(Wall.new(mut g.batch, app.env("SHEET") ?? "", number("TURN", 60.0))?) } else { g.hills.push(Hills.new(mut g.batch)?) }
         ""
     } catch { anim.Bad { why } => why }
     if !why.is_empty() {
@@ -51,11 +57,11 @@ pub fn init() -> Game needs { rhi.Host, rhi.Plat } {
 /// Sixty steps a second whatever the screen does, so every run is the same.
 fn Game.step(mut g: Game) needs { std.tasks.Tasks } {
     let i = g.app.input
-    for k in 0..g.hills.len() { g.hills[k].tick(STEP) }
-    for k in 0..g.walk.len() { g.walk[k].tick(i, STEP) }
-    for k in 0..g.dance.len() { g.dance[k].tick(STEP) }
-    for k in 0..g.farm.len() { g.farm[k].tick(STEP) }
-    for k in 0..g.talk.len() { g.talk[k].tick(STEP) }
+    for x in mut g.hills { x.tick(STEP) }
+    for x in mut g.walk { x.tick(i, STEP) }
+    for x in mut g.dance { x.tick(STEP) }
+    for x in mut g.farm { x.tick(STEP) }
+    for x in mut g.talk { x.tick(STEP) }
 }
 const STEP: f32 = 1.0 / 60.0
 
@@ -75,26 +81,33 @@ pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
     g.batch.clear()
     let cam = gfx.Camera {}
     let env = gfx.Environment { sun_dir: math.Vec3.new(0.45, 0.62, 0.42), shadow_distance: 60.0, exposure: 1.0 }
-    for k in 0..g.hills.len() { cam = g.hills[k].draw(mut g.batch) }
-    for k in 0..g.walk.len() { cam = g.walk[k].draw(mut g.batch) }
-    for k in 0..g.dance.len() {
-        cam = g.dance[k].draw(mut g.batch)
+    for x in mut g.hills { cam = x.draw(mut g.batch) }
+    for x in mut g.walk { cam = x.draw(mut g.batch) }
+    for x in mut g.dance {
+        cam = x.draw(mut g.batch)
         env.shadow_distance = 90.0
     }
-    for k in 0..g.farm.len() { cam = g.farm[k].draw(mut g.batch) }
-    for k in 0..g.talk.len() {
-        cam = g.talk[k].draw(mut g.batch)
+    for x in mut g.farm { cam = x.draw(mut g.batch) }
+    for x in mut g.talk {
+        cam = x.draw(mut g.batch)
         env.shadow_distance = 14.0
     }
-    for k in 0..g.wall.len() { cam = g.wall[k].draw(mut g.batch) }
+    for x in mut g.wall { cam = x.draw(mut g.batch) }
     let off = cam.eye.sub(cam.target)
     let turn = math.Quat.from_rotation_y(g.orbit.x)
     cam.eye = cam.target.add(turn.mul_vec3(off)).add(math.Vec3.new(0.0, g.orbit.y * off.length(), 0.0))
     g.batch.upload()
     if g.app.frame > 30 {
         g.anim_ns += t1 - t0
-        g.push_ns += now() - t1
+        let t2 = now() - t1
+        g.push_ns += t2
+        g.anim_best = std.num.min(g.anim_best, t1 - t0)
+        g.push_best = std.num.min(g.push_best, t2)
         g.counted += 1
+        for k in 0..3u64 {
+            let ms = rhi.timing(k.to_u32() + 1)
+            if ms > 0.0 { g.gpu[k] = std.f32.min(g.gpu[k], ms) }
+        }
     }
     g.frame.begin(g.app.w, g.app.h, g.app.time, cam, env, [])
     let c = rhi.Cmd.new()
@@ -117,11 +130,16 @@ fn now() -> u64 { if std.os.target() is .Wasm { 0 } else { std.perf.now_ns() } }
 
 pub fn main() -> u8 {
     provide { rhi.Host, rhi.Plat, std.tasks.PoolTasks } {
+        if (app.env("SCENE") ?? "") == "bench" {
+            bench() catch { anim.Bad { why } => app.log(why) }
+            return 0
+        }
         let g = init()
         if g.wall.len() > 0 { g.wall[0].save("build/sheet.png") }
         while !g.app.quit { frame(mut g) }
+        for w in g.walk { app.log(w.player.show(w.machine, w.clips)) }
         let n = std.num.max(g.counted, 1)
-        app.log("${g.scene}: cpu us: animation ${g.anim_ns / n / 1000} batch ${g.push_ns / n / 1000}; gpu ms: shadows ${rhi.timing(4)} ${rhi.timing(5)} ${rhi.timing(6)} opaque ${rhi.timing(1)} late ${rhi.timing(2)} post ${rhi.timing(3)}")
+        app.log("${g.scene}: cpu us: animation ${g.anim_ns / n / 1000} (best ${g.anim_best / 1000}) batch ${g.push_ns / n / 1000} (best ${g.push_best / 1000}); best gpu ms: opaque ${g.gpu[0]} late ${g.gpu[1]} post ${g.gpu[2]}")
         0
     }
 }
