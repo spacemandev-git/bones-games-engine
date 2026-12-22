@@ -21,6 +21,8 @@ const SLEEP_TIME: f32 = 0.5
     dw: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
     damp: f32 = 0.0
     spin_damp: f32 = 0.0
+    /// Spin lost per second to rolling resistance.
+    drag: f32 = 0.0
     gyro: bool = false
 }
 /// Motion of a body as it stands in the shared state.
@@ -177,6 +179,7 @@ fn World.solve(mut w: World, awake: [u32]) needs { std.tasks.Tasks } {
         for k in 0..w.now[c].m.len() {
             let (a, b) = (s.slot[w.now[c].m[k].a.to_u64()], s.slot[w.now[c].m[k].b.to_u64()])
             if !moves[a.to_u64()] && !moves[b.to_u64()] { continue }
+            for z in [a.to_u64(), b.to_u64()] { if moves[z] { s.slots[z].drag = w.drag(s.slots[z].body.to_u64()) } }
             refs.push((c << 32) | k)
             ea.push(a)
             eb.push(b)
@@ -418,6 +421,7 @@ fn World.slot_of(w: World, id: u32, at: u64, gravity: math.Vec3) -> Slot {
     s.gyro = w.flags[i] & UPRIGHT == 0 && (fmin(n.xx, fmin(n.yy, n.zz)) < 0.95 * t)
     s
 }
+fn World.drag(w: World, i: u64) -> f32 { w.rolling[i] * w.gravity.length() * w.grav[i].abs() / w.pool.shapes[w.shape[i].to_u64()].inner }
 fn gain_speed(b: Slot, st: [Atomic<u64>], h: f32) {
     if b.im == 0.0 { return }
     let s = read_state(st, b.at)
@@ -441,6 +445,7 @@ fn gain_speed(b: Slot, st: [Atomic<u64>], h: f32) {
             w = qv(q, o.sub(x))
         }
     }
+    if b.drag > 0.0 { w = w.scale(fmax(0.0, 1.0 - b.drag * h / fmax(w.length(), 1.0e-6))) }
     let (lv, lw) = (v.dot(v), w.dot(w))
     if lv > 250000.0 { v = v.scale(500.0 / lv.sqrt()) }
     if lw > 6400.0 { w = w.scale(80.0 / lw.sqrt()) }
@@ -460,7 +465,10 @@ fn World.land(w: World, b: Slot, s: Motion) -> Landing {
     let d = s.d.length()
     if d > 0.5 * sh.inner { l.x = mad(b.x, s.d, w.travel(b, s.d.scale(1.0 / d), d) / d) }
     let pace = s.v.length() + s.w.length() * sh.reach
-    if pace < SLEEP_PACE && w.flags[i] & NO_SLEEP == 0 { l.still = w.still[i] + TICK }
+    if w.flags[i] & NO_SLEEP == 0 {
+        // A twitch inside a big heap costs some rest, not all of it.
+        if pace < SLEEP_PACE { l.still = w.still[i] + TICK } else if pace < 5.0 * SLEEP_PACE { l.still = fmax(fmin(w.still[i], 2.0 * SLEEP_TIME) - 4.0 * TICK, 0.001) }
+    }
     l
 }
 /// How far body `b` gets along `dir` before its core meets something solid.
@@ -548,11 +556,13 @@ fn World.settle(mut w: World, awake: [u32], refs: [u64]) {
             if w.kind[o] == K_KINEMATIC && w.vel[o].length_sq() + w.spin[o].length_sq() > 0.0 { w.still[d] = 0.0 }
         }
     }
-    let least: Vec<f32> = Vec.filled(w.kind.len(), BIG)
+    // How many are in each island, and how many of them are not ready. A few twitching ones do not keep a big heap up.
+    let (size, busy): (Vec<u64>, Vec<u64>) = (Vec.filled(w.kind.len(), 0u64), Vec.filled(w.kind.len(), 0u64))
     for i in awake {
         if w.im[i.to_u64()] == 0.0 { continue }
         let r = root(mut up, i).to_u64()
-        least[r] = fmin(least[r], w.still[i.to_u64()])
+        size[r] += 1
+        if w.still[i.to_u64()] < SLEEP_TIME { busy[r] += if w.still[i.to_u64()] > 0.0 { 1 } else { 1000000 } }
     }
     let slept = false
     let last: Vec<u32> = Vec.filled(w.kind.len(), NONE)
@@ -560,7 +570,7 @@ fn World.settle(mut w: World, awake: [u32], refs: [u64]) {
         let k = i.to_u64()
         if w.im[k] == 0.0 { continue }
         let r = root(mut up, i).to_u64()
-        if least[r] < SLEEP_TIME { continue }
+        if busy[r] * 100 > size[r] { continue }
         slept = true
         w.asleep[k] = true
         w.vel[k] = V0
