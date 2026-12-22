@@ -1,0 +1,184 @@
+namespace fluid
+
+/// Constants of one liquid volume, shared by its simulation shaders. Stresses are divided by density.
+const MATTER: str = """
+struct Matter {
+  mass: f32,       // of one particle, in full cells
+  visc: f32, yield_: f32, friction: f32,
+  tension: f32, elastic: f32, relax: f32, stretch: f32,
+  stick: f32, thermal: f32, ambient: f32, cooling: f32,
+  thicken: f32, hot: f32, step: f32, swell: f32,
+  foam: f32, foam_fade: f32, momentum: f32, spare: f32,
+};
+"""
+
+/// Particle passes: APIC transfers (Jiang et al. 2015) in the MLS-MPM form (Hu et al. 2018).
+const PARTICLES: str = """
+@group(1) @binding(0) var<uniform> M: Matter;
+@group(1) @binding(1) var<storage, read_write> pos: array<vec4f>;   // w: foam 0..1, or -1 when unused
+@group(1) @binding(2) var<storage, read_write> vel: array<vec4f>;   // w: temperature
+@group(1) @binding(3) var<storage, read_write> aff: array<vec4f>;   // 3 per particle: velocity gradient columns; w: where it started
+@group(1) @binding(4) var<storage, read_write> ela: array<vec4f>;   // 2 per particle: elastic strain
+@group(1) @binding(5) var<storage, read_write> look: array<vec4f>;  // surface normal * strength, density
+@group(1) @binding(6) var<storage, read_write> acc: array<atomic<i32>>;
+@group(1) @binding(7) var<storage, read_write> gv: array<vec4f>;
+@group(1) @binding(8) var solid: texture_3d<f32>;
+@group(1) @binding(9) var solid_vel: texture_3d<f32>;
+@group(1) @binding(10) var smp: sampler;
+const FM = 4194304.0; const FV = 2097152.0;
+fn shape_point(s: Source, r: vec3f) -> vec3f {
+  if (s.kind > 0.5 && s.kind < 1.5) { return (r * 2.0 - 1.0) * s.size; }
+  let z = r.x * 2.0 - 1.0; let a = r.y * 6.2831853; let q = sqrt(max(1.0 - z * z, 0.0)); let b = vec3f(q * cos(a), z, q * sin(a)) * pow(r.z, 0.33333) * s.size.x;
+  return b + vec3f(0, select(0.0, clamp(z * 1.7, -1.0, 1.0) * s.size.y, s.kind > 1.5), 0);
+}
+@compute @workgroup_size(64) fn emit(@builtin(global_invocation_id) id: vec3u) {
+  if (id.x >= T.part.z) { return; } var s = 0u; var k = f32(id.x);
+  while (s + 1u < T.n.y && k >= T.sources[s].amount) { k -= T.sources[s].amount; s++; }
+  let src = T.sources[s]; let i = (T.part.y + id.x) % T.part.w; let h = hash1(T.n.w * 65537u + id.x + u32(T.seed)); let v = qrot(src.rot, src.vel);
+  let p = src.pos + qrot(src.rot, shape_point(src, rand3(h))) + v * T.dt * rand(h + 7u);
+  pos[i] = vec4f(p, 0.0); vel[i] = vec4f(v, src.temp); look[i] = vec4f(0, 0, 0, 1);
+  for (var c = 0u; c < 3u; c++) { aff[i * 3u + c] = vec4f(0, 0, 0, p[c]); } ela[i * 2u] = vec4f(0); ela[i * 2u + 1u] = vec4f(0);
+}
+fn kernel(f: vec3f) -> array<vec3f, 3> { return array<vec3f, 3>(0.5 * (1.5 - f) * (1.5 - f), 0.75 - (f - 1.0) * (f - 1.0), 0.5 * (f - 0.5) * (f - 0.5)); }
+@compute @workgroup_size(64) fn p2g(@builtin(global_invocation_id) id: vec3u) {
+  let i = id.x; if (i >= T.part.x) { return; } let p = pos[i]; if (p.w < 0.0) { return; }
+  let g = (p.xyz - T.origin) / T.cell; let b = floor(g - 0.5); let f = g - b; let w = kernel(f); let v = vel[i]; let d = vec3u(T.dims);
+  var A = mat3x3f(aff[i * 3u].xyz, aff[i * 3u + 1u].xyz, aff[i * 3u + 2u].xyz) * T.cell;
+  if (M.elastic > 0.0) { let e = ela[i * 2u].xyz; let s = ela[i * 2u + 1u].xyz; A -= mat3x3f(vec3f(e.x, s.x, s.z), vec3f(s.x, e.y, s.y), vec3f(s.z, s.y, e.z)) * (T.dt * 4.0 / T.cell * M.elastic); }
+  let base = vec3u(b);
+  for (var z = 0u; z < 3u; z++) { for (var y = 0u; y < 3u; y++) { for (var x = 0u; x < 3u; x++) {
+    let m = w[x].x * w[y].y * w[z].z * M.mass; let q = v.xyz + A * (vec3f(f32(x), f32(y), f32(z)) - f); let n = base + vec3u(x, y, z); let k = (n.x + d.x * (n.y + d.y * n.z)) * 5u;
+    atomicAdd(&acc[k], i32(q.x * m * FV)); atomicAdd(&acc[k + 1u], i32(q.y * m * FV)); atomicAdd(&acc[k + 2u], i32(q.z * m * FV)); atomicAdd(&acc[k + 3u], i32(m * FM));
+    if (M.thermal > 0.5) { atomicAdd(&acc[k + 4u], i32(m * v.w * 1024.0)); }
+  } } }
+}
+@compute @workgroup_size(64) fn g2p(@builtin(global_invocation_id) id: vec3u) {
+  let i = id.x; if (i >= T.part.x) { return; } var p = pos[i]; if (p.w < 0.0) { return; }
+  let g = (p.xyz - T.origin) / T.cell; let b = floor(g - 0.5); let f = g - b; let w = kernel(f); let d = vec3u(T.dims); let base = vec3u(b);
+  let dw = array<vec3f, 3>(f - 1.5, -2.0 * (f - 1.0), f - 0.5);
+  var v = vec3f(0); var B = mat3x3f(); var rho = 0.0; var grad = vec3f(0); var heat = 0.0; var hm = 1e-6;
+  for (var z = 0u; z < 3u; z++) { for (var y = 0u; y < 3u; y++) { for (var x = 0u; x < 3u; x++) {
+    let n = base + vec3u(x, y, z); let k = n.x + d.x * (n.y + d.y * n.z); let q = gv[k]; let wt = w[x].x * w[y].y * w[z].z; let r = vec3f(f32(x), f32(y), f32(z)) - f;
+    let wv = q.xyz * wt; v += wv; B += mat3x3f(wv * r.x, wv * r.y, wv * r.z); rho += wt * q.w; grad += vec3f(dw[x].x * w[y].y * w[z].z, w[x].x * dw[y].y * w[z].z, w[x].x * w[y].y * dw[z].z) * q.w;
+    if (M.thermal > 0.5) { let m = f32(atomicLoad(&acc[k * 5u + 3u])) / FM * wt; hm += m; if (m > 0.0) { heat += f32(atomicLoad(&acc[k * 5u + 4u])) / 1024.0 * wt; } }
+  } } }
+  let C = B * (4.0 / T.cell); let speed = length(v); v *= min(1.0, 1.8 * T.cell / (T.dt * max(speed, 1e-5)));
+  var temp = vel[i].w; let gl = length(grad); let edge = saturate(gl * 1.2) * saturate(1.6 - rho);
+  if (M.thermal > 0.5) { temp = mix(temp, heat / hm, 0.04); let k = temp / 1000.0; temp = max(M.ambient, temp - M.cooling * k * k * k * k * edge * T.dt); }
+  if (M.elastic > 0.0) {
+    let a = ela[i * 2u].xyz; let s = ela[i * 2u + 1u].xyz; var E = mat3x3f(vec3f(a.x, s.x, s.z), vec3f(s.x, a.y, s.y), vec3f(s.z, s.y, a.z)); let Ct = transpose(C);
+    E += T.dt * (C * E + E * Ct + C + Ct - E * M.relax); let tr = (E[0].x + E[1].y + E[2].z) / 3.0; E[0].x -= tr; E[1].y -= tr; E[2].z -= tr;
+    let n = sqrt(dot(E[0], E[0]) + dot(E[1], E[1]) + dot(E[2], E[2])); E *= min(1.0, M.stretch / max(n, 1e-6));
+    ela[i * 2u] = vec4f(E[0].x, E[1].y, E[2].z, 0); ela[i * 2u + 1u] = vec4f(E[0].y, E[1].z, E[2].x, 0);
+  }
+  var q = p.xyz + v * T.dt; let uvw = ((q - T.origin) / T.cell + 0.5) / T.dims; let s = textureSampleLevel(solid, smp, uvw, 0.0); let gap = T.cell * 0.12;
+  if (s.w < gap && s.w > -2.5 * T.cell) { let n = normalize(s.xyz + vec3f(0, 1e-5, 0)); q += n * (gap - s.w); let sv = textureLoad(solid_vel, vec3u(clamp(uvw, vec3f(0), vec3f(0.999)) * T.dims), 0).xyz; let vn = dot(v - sv, n); if (vn < 0.0) { v -= n * vn; } }
+  // Foam: air is trapped where fast surface water tumbles (after Ihmsen et al. 2012).
+  let shear = length(vec3f(C[1].z - C[2].y, C[2].x - C[0].z, C[0].y - C[1].x)); let kinetic = saturate(speed * speed * 0.10 - 0.12);
+  let foam = saturate(p.w + (M.foam * edge * kinetic * saturate(shear * 0.14 - 0.2) - M.foam_fade * p.w) * T.dt);
+  var alive = foam; let lim = (q - T.origin) / T.cell; if (any(lim < vec3f(2.0)) || any(lim > T.dims - 3.0)) { alive = -1.0; }
+  for (var k = 0u; k < T.n.z; k++) { let e = T.drains[k]; if (sd_shape(e.kind, e.size, qinv(e.rot, q - e.pos)) < 0.0) { alive = -1.0; } }
+  if (!(speed < 1e4)) { alive = -1.0; }
+  pos[i] = vec4f(q, alive); vel[i] = vec4f(v, temp); look[i] = vec4f(-grad / max(gl, 1e-5) * saturate(gl), rho);
+  aff[i * 3u] = vec4f(C[0], aff[i * 3u].w); aff[i * 3u + 1u] = vec4f(C[1], aff[i * 3u + 1u].w); aff[i * 3u + 2u] = vec4f(C[2], aff[i * 3u + 2u].w);
+}
+"""
+
+/// Finds the 4x4x4 blocks that hold matter, so the solver skips empty space.
+const BLOCKS: str = """
+@group(1) @binding(0) var<storage, read_write> acc: array<atomic<i32>>;
+@group(1) @binding(1) var<storage, read_write> flag: array<u32>;
+@group(1) @binding(2) var<storage, read_write> list: array<u32>;
+@group(1) @binding(3) var<storage, read_write> args: array<atomic<u32>, 4>;
+@group(1) @binding(4) var<storage, read_write> press: array<vec2f>;
+@group(1) @binding(5) var out_field: texture_storage_3d<rgba16float, write>;
+var<workgroup> any_mass: atomic<u32>;
+@compute @workgroup_size(64) fn clear(@builtin(global_invocation_id) id: vec3u, @builtin(num_workgroups) n: vec3u) {
+  let i = id.x + id.y * 64u * n.x; if (i >= arrayLength(&press)) { return; } if (atomicLoad(&acc[i * 5u + 3u]) == 0) { press[i] = vec2f(0); }
+  for (var k = 0u; k < 5u; k++) { atomicStore(&acc[i * 5u + k], 0); } if (i == 0u) { atomicStore(&args[0], 0u); atomicStore(&args[1], 1u); atomicStore(&args[2], 1u); }
+}
+@compute @workgroup_size(4, 4, 4) fn mark(@builtin(global_invocation_id) id: vec3u, @builtin(workgroup_id) b: vec3u, @builtin(local_invocation_index) l: u32) {
+  let d = vec3u(T.dims); if (atomicLoad(&acc[(id.x + d.x * (id.y + d.y * id.z)) * 5u + 3u]) > 0) { atomicStore(&any_mass, 1u); }
+  workgroupBarrier(); if (l == 0u) { let e = d / 4u; flag[b.x + e.x * (b.y + e.y * b.z)] = atomicLoad(&any_mass); }
+}
+@compute @workgroup_size(4, 4, 4) fn collect(@builtin(global_invocation_id) id: vec3u) {
+  let e = vec3i(T.dims) / 4; let b = vec3i(id); if (any(b >= e)) { return; } var on = 0u;
+  for (var z = -1; z <= 1; z++) { for (var y = -1; y <= 1; y++) { for (var x = -1; x <= 1; x++) { let q = b + vec3i(x, y, z); if (all(q >= vec3i(0)) && all(q < e)) { on |= flag[u32(q.x + e.x * (q.y + e.y * q.z))]; } } } }
+  if (on != 0u) { let k = atomicAdd(&args[0], 1u); list[k] = id.x | (id.y << 10u) | (id.z << 20u); }
+}
+@compute @workgroup_size(4, 4, 4) fn field(@builtin(global_invocation_id) id: vec3u) {
+  let d = vec3u(T.dims); let k = (id.x + d.x * (id.y + d.y * id.z)) * 5u; let m = f32(atomicLoad(&acc[k + 3u])) / 4194304.0; let t = f32(atomicLoad(&acc[k + 4u])) / 1024.0;
+  textureStore(out_field, id, vec4f(m, select(0.0, t / m, m > 1e-4), 0, 0));
+}
+"""
+
+/// The grid solve. Velocity lives on nodes, pressure and shear stress on cells. Each step finds the smallest pressure
+/// that keeps every cell from overfilling (Narain et al. 2010) and the smallest shear stress allowed by viscosity,
+/// yield and friction (Batty and Bridson 2008; Zhu and Bridson 2005), as one constrained problem solved by projected
+/// gradient steps with momentum (Beck and Teboulle 2009, restarts after O'Donoghue and Candes 2015).
+const SOLVER: str = """
+@group(1) @binding(0) var<uniform> M: Matter;
+@group(1) @binding(1) var<storage, read_write> acc: array<atomic<i32>>;
+@group(1) @binding(2) var<storage, read_write> star: array<vec4f>;  // velocity before stress, 1 / mass
+@group(1) @binding(3) var<storage, read_write> gv: array<vec4f>;    // velocity, mass
+@group(1) @binding(4) var<storage, read_write> press: array<vec2f>; // pressure, extrapolated pressure
+@group(1) @binding(5) var<storage, read_write> dev: array<vec4f>;   // 4 per cell: shear stress, extrapolated shear stress
+@group(1) @binding(6) var<storage, read_write> cells: array<vec4f>; // allowed divergence, step, viscosity, fill
+@group(1) @binding(7) var<storage, read> list: array<u32>;
+@group(1) @binding(8) var<storage, read_write> push: array<atomic<i32>>; // 6 per collider: impulse, angular impulse
+@group(1) @binding(9) var solid: texture_3d<f32>;
+@group(1) @binding(10) var solid_vel: texture_3d<f32>;
+@group(1) @binding(11) var open_map: texture_3d<f32>;
+fn idx(p: vec3u) -> u32 { return p.x + u32(T.dims.x) * (p.y + u32(T.dims.y) * p.z); }
+fn place(b: u32, l: vec3u) -> vec3u { let k = list[b]; return vec3u(k & 1023u, (k >> 10u) & 1023u, k >> 20u) * 4u + l; }
+fn corner(k: u32) -> vec3u { return vec3u(k & 1u, (k >> 1u) & 1u, k >> 2u); }
+fn sgn(k: u32) -> vec3f { return vec3f(corner(k)) * 2.0 - 1.0; }
+@compute @workgroup_size(4, 4, 4) fn node_init(@builtin(workgroup_id) w: vec3u, @builtin(local_invocation_id) l: vec3u) {
+  let p = place(w.x, l); let i = idx(p); let m = f32(atomicLoad(&acc[i * 5u + 3u])) / 4194304.0; if (m < 1e-5) { star[i] = vec4f(0); gv[i] = vec4f(0); return; }
+  let v = vec3f(f32(atomicLoad(&acc[i * 5u])), f32(atomicLoad(&acc[i * 5u + 1u])), f32(atomicLoad(&acc[i * 5u + 2u]))) / (2097152.0 * m) + T.gravity * T.dt;
+  star[i] = vec4f(v, 1.0 / max(m, 0.05)); gv[i] = vec4f(v, m);
+}
+@compute @workgroup_size(4, 4, 4) fn cell_init(@builtin(workgroup_id) w: vec3u, @builtin(local_invocation_id) l: vec3u) {
+  let p = place(w.x, l); let i = idx(p); var m = 0.0; var inv = 0.0; var heat = 0.0;
+  if (all(p + 1u < vec3u(T.dims))) { for (var k = 0u; k < 8u; k++) { let j = idx(p + corner(k)); m += gv[j].w; inv += star[j].w; if (M.thermal > 0.5) { heat += f32(atomicLoad(&acc[j * 5u + 4u])) / 1024.0; } } }
+  let fill = m * 0.125 / max(textureLoad(open_map, p, 0).x, 0.15); if (fill < 0.03 || inv <= 0.0) { cells[i] = vec4f(0); press[i] = vec2f(0); if (VISCOUS) { for (var k = 0u; k < 4u; k++) { dev[i * 4u + k] = vec4f(0); } } return; }
+  let over = fill - 1.0; let b = select(over / fill, min(over, 0.3) * M.swell, over > 0.0) / T.dt;
+  var visc = M.visc; var hard = 1.0; if (M.thermal > 0.5) { let t = heat / max(m, 1e-5); hard = exp(clamp(M.thicken * (M.hot - t) / 100.0, 0.0, 7.0)); visc *= hard; }
+  cells[i] = vec4f(b, M.step * 16.0 * T.cell * T.cell / (T.dt * 3.0 * inv), visc * min(fill, 1.0), select(-1.0, 1.0, fill > 0.0) * min(fill, 1.5));
+  press[i] = vec2f(press[i].x); if (VISCOUS) { let keep = 0.98; dev[i * 4u] *= keep; dev[i * 4u + 1u] = vec4f(dev[i * 4u + 1u].xyz * keep, hard); dev[i * 4u + 2u] = dev[i * 4u]; dev[i * 4u + 3u] = dev[i * 4u + 1u]; }
+}
+fn pushed(p: vec3u, i: u32) -> vec3f {
+  let s = star[i]; var f = vec3f(0);
+  for (var k = 0u; k < 8u; k++) { let c = idx(p - corner(k)); let g = sgn(k); let y = press[c].y;
+    if (VISCOUS) { let a = dev[c * 4u + 2u].xyz; let b = dev[c * 4u + 3u].xyz; f += vec3f((a.x - y) * g.x + b.x * g.y + b.z * g.z, b.x * g.x + (a.y - y) * g.y + b.y * g.z, b.z * g.x + b.y * g.y + (a.z - y) * g.z); } else { f -= g * y; } }
+  return s.xyz - f * (T.dt * s.w / (4.0 * T.cell));
+}
+fn hold(p: vec3u, v: vec3f) -> vec3f {
+  let s = textureLoad(solid, p, 0); if (s.w > 0.0) { return v; } let sv = textureLoad(solid_vel, p, 0); var r = (v - sv.xyz) * (1.0 - M.stick); let n = dot(r, s.xyz);
+  if (n < 0.0) { r -= s.xyz * n; let mu = select(0.0, T.colliders[u32(min(sv.w, 23.0))].friction, sv.w < 254.0); let l = length(r); r *= max(0.0, 1.0 + max(mu, M.friction) * n / max(l, 1e-6)); }
+  return sv.xyz + r;
+}
+@compute @workgroup_size(4, 4, 4) fn node(@builtin(workgroup_id) w: vec3u, @builtin(local_invocation_id) l: vec3u) {
+  let p = place(w.x, l); let i = idx(p); let m = gv[i].w; if (m <= 0.0 || any(p == vec3u(0))) { return; } gv[i] = vec4f(hold(p, pushed(p, i)), m);
+}
+@compute @workgroup_size(4, 4, 4) fn finish(@builtin(workgroup_id) w: vec3u, @builtin(local_invocation_id) l: vec3u) {
+  let p = place(w.x, l); let i = idx(p); let m = gv[i].w; if (m <= 0.0 || any(p == vec3u(0))) { return; } let a = pushed(p, i); let b = hold(p, a); gv[i] = vec4f(b, m);
+  let id = textureLoad(solid_vel, p, 0).w; if (id < 254.0) { let j = (a - b) * m; let k = u32(id); let t = cross((T.origin + vec3f(p) * T.cell - T.colliders[k].pos) / T.cell, j);
+    for (var c = 0u; c < 3u; c++) { atomicAdd(&push[k * 6u + c], i32(j[c] * 4096.0)); atomicAdd(&push[k * 6u + 3u + c], i32(t[c] * 1024.0)); } }
+}
+@compute @workgroup_size(4, 4, 4) fn cell(@builtin(workgroup_id) w: vec3u, @builtin(local_invocation_id) l: vec3u) {
+  let p = place(w.x, l); let i = idx(p); let c = cells[i]; if (c.w <= 0.0) { return; }
+  var gx = vec3f(0); var gy = vec3f(0); var gz = vec3f(0); var mean = vec3f(0); var n = 0.0; var sum = vec3f(0);
+  for (var k = 0u; k < 8u; k++) { let v = gv[idx(p + corner(k))]; if (v.w <= 0.0) { continue; } let s = sgn(k); gx += v.xyz * s.x; gy += v.xyz * s.y; gz += v.xyz * s.z; mean += v.xyz; sum += s; n += 1.0; }
+  mean /= max(n, 1.0); let q = 0.25 / T.cell; gx = (gx - mean * sum.x) * q; gy = (gy - mean * sum.y) * q; gz = (gz - mean * sum.z) * q;
+  let div = gx.x + gy.y + gz.z; let o = press[i]; let pn = max(select(0.0, -M.tension, c.w > 0.6), o.y - c.y * (div - c.x)); let go = pn - o.x; press[i] = vec2f(pn, pn + select(M.momentum, 0.0, go * (o.y - pn) > 0.0) * go);
+  if (VISCOUS) {
+    let a0 = dev[i * 4u]; let b0 = dev[i * 4u + 1u]; var a = dev[i * 4u + 2u].xyz; var b = dev[i * 4u + 3u].xyz; let t = c.y; let e = div / 3.0;
+    a += t * (vec3f(gx.x, gy.y, gz.z) - e); b += t * 0.5 * vec3f(gy.x + gx.y, gz.y + gy.z, gx.z + gz.x);
+    let mag = sqrt(0.5 * dot(a, a) + dot(b, b)); let lim = M.yield_ * b0.w * min(c.w, 1.0) + M.friction * max(pn, 0.0);
+    if (mag > lim) { let k = (lim + (mag - lim) / (1.0 + t / max(2.0 * c.z, 1e-9))) / mag; a *= k; b *= k; }
+    dev[i * 4u] = vec4f(a, 0); dev[i * 4u + 1u] = vec4f(b, b0.w); let da = a - a0.xyz; let db = b - b0.xyz; let up = select(M.momentum, 0.0, dot(da, dev[i * 4u + 2u].xyz - a) + 2.0 * dot(db, dev[i * 4u + 3u].xyz - b) > 0.0);
+    dev[i * 4u + 2u] = vec4f(a + up * da, 0); dev[i * 4u + 3u] = vec4f(b + up * db, b0.w);
+  }
+}
+"""
