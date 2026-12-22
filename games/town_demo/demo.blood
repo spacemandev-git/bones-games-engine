@@ -1,0 +1,89 @@
+/// Four views of `engine/town`. Keys 1 to 4 change the view, WASD and the mouse walk or fly.
+namespace town_demo
+
+pub struct Game {
+    app: app.App
+    frame: gfx.Frame
+    batch: gfx.Batch
+    world: town.Town
+    ids: Vec<u32>
+    ground: geo.Heights
+    hills: u32
+    eye: math.Vec3
+    target: math.Vec3
+}
+
+fn num(name: str, fallback: f32) -> f32 needs { rhi.Plat } { try { std.num.parse_f64(app.env(name) ?? "")?.to_f32() } catch { std.Malformed { .. } => fallback } }
+
+pub fn init() -> Game needs { rhi.Host, rhi.Plat } {
+    let a = app.App.open("Bones town", 1280, 720)
+    let f = gfx.Frame.new()
+    let b = gfx.Batch.new(f)
+    let g = geo.Heights.flat(65, 4.0)
+    let hills = b.add_mesh(g.mesh(), geo.Material { albedo: math.Vec3.new(0.10, 0.17, 0.045), rough: 0.95 })
+    let w = town.Town {}
+    let kind = app.env("KIND") ?? "house"
+    if app.env("STYLE").is_none() {
+        for i in 0..town.STYLES.len() {
+            for j in 0..2u32 {
+                let h = town.House { kind: kind.clone(), style: town.STYLES[i].clone(), seed: 3 + j * 7 + i.to_u32() }
+                w.join(h.build(), math.Vec3.new((i.to_f32() - 3.0) * 13.0, 0.25, -(j.to_f32() * 16.0)), 0.0)
+            }
+        }
+    } else { w.join(town.House { kind, style: app.env("STYLE") ?? "", seed: num("SEED", 3.0).to_u32() }.build(), math.Vec3.new(0.0, num("Y", 0.25), 0.0), 0.0) }
+    app.log(w.summary())
+    let ids: Vec<u32> = []
+    for m in w.models { ids.push(b.add(m)) }
+    let eye = math.Vec3.new(num("EX", 6.0), num("EY", 5.0), num("EZ", 17.0))
+    Game { app: a, frame: f, batch: b, world: w, ids, ground: g, hills, eye, target: math.Vec3.new(num("TX", 0.0), num("TY", 3.0), num("TZ", 0.0)) }
+}
+
+pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat } {
+    if !g.app.begin() { return }
+    g.batch.clear()
+    g.batch.push(g.hills, math.Mat4.IDENTITY)
+    for p in g.world.placed { g.batch.push_tinted(g.ids[p.model.to_u64()], p.at, p.tint.extend(1.0)) }
+    for d in g.world.doors { g.batch.push_tinted(g.ids[d.model.to_u64()], d.at(num("OPEN", 0.0)), d.tint.extend(1.0)) }
+    g.batch.upload()
+    let cam = gfx.Camera { eye: g.eye, target: g.target, fov: num("FOV", 0.8) }
+    let lights: Vec<gfx.Light> = []
+    if num("LAMPS", 0.0) > 0.0 { for l in g.world.lamps { lights.push(gfx.Light { pos: l.pos, color: l.color, range: l.range }) } }
+    let env = gfx.Environment { sun_dir: math.Vec3.new(0.5, 0.55, 0.6), sun_color: math.Vec3.new(7.0, 5.9, 4.5) }
+    if num("INSIDE", 0.0) > 0.0 {
+        env.zenith = env.zenith.scale(0.25)
+        env.horizon = env.horizon.scale(0.25)
+        env.exposure = 1.4
+    }
+    g.frame.begin(g.app.w, g.app.h, g.app.time, cam, env, lights)
+    let c = rhi.Cmd.new()
+    for k in 0..gfx.CASCADES {
+        g.frame.begin_shadow(mut c, k)
+        g.batch.cast(mut c)
+        c.end()
+    }
+    g.frame.begin_opaque(mut c)
+    g.batch.draw(mut c)
+    c.end()
+    g.frame.begin_late(mut c)
+    g.batch.draw_late(mut c)
+    c.end()
+    g.frame.finish(mut c)
+    let _ = c.submit()
+    g.app.end()
+}
+pub fn main() -> u8 {
+    provide { rhi.Host, rhi.Plat } {
+        let g = init()
+        while !g.app.quit { frame(mut g) }
+        app.log("gpu ms: shadow ${rhi.timing(0)} opaque ${rhi.timing(1)} late ${rhi.timing(2)} post ${rhi.timing(3)}")
+        0
+    }
+}
+@export("bones_start") pub fn web_start() -> u64 { provide { rhi.Host, rhi.Plat } { std.hot.box_new(init()) } }
+@export("bones_frame") pub fn web_frame(h: u64) {
+    provide { rhi.Host, rhi.Plat } {
+        let g: Game = std.hot.box_take(h)
+        frame(mut g)
+        std.hot.box_put(h, move g)
+    }
+}
