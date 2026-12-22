@@ -1,0 +1,114 @@
+namespace gltf
+
+/// Walks a text file word by word without copying it.
+struct Words { at: u64 = 0 }
+/// The next word on this line, or `.None` at its end.
+fn Words.word(mut w: Words, b: [u8]) -> Option<(u64, u64)> {
+    while w.at < b.len() && (b[w.at] == ' ' || b[w.at] == '\t' || b[w.at] == '\r') { w.at += 1 }
+    let from = w.at
+    while w.at < b.len() && b[w.at] > ' ' { w.at += 1 }
+    if w.at == from { .None } else { .Some((from, w.at)) }
+}
+fn Words.skip_line(mut w: Words, b: [u8]) {
+    while w.at < b.len() && b[w.at] != '\n' { w.at += 1 }
+    if w.at < b.len() { w.at += 1 }
+}
+/// The rest of the line, trimmed: names may hold spaces.
+fn Words.rest(mut w: Words, b: [u8]) -> str {
+    let from = w.at
+    while w.at < b.len() && b[w.at] != '\n' { w.at += 1 }
+    std.text.from_utf8_lossy(b[from..w.at]).trim()
+}
+/// The next number on this line, or `fallback`. Always finite.
+fn Words.number(mut w: Words, b: [u8], fallback: f32) -> f32 {
+    let .Some(s) = w.word(b) else { return fallback }
+    let f = std.num.parse_f32_bytes(b[s.0..s.1]) ?? fallback
+    if f.is_finite() { f } else { fallback }
+}
+/// The next word on this or a later line.
+fn Words.token(mut w: Words, b: [u8]) -> (u64, u64) {
+    loop {
+        if w.word(b) is .Some(s) { return s }
+        if w.at >= b.len() { return (w.at, w.at) }
+        w.skip_line(b)
+    }
+}
+
+/// Reads any model file by the ending of `name`: glb, gltf, obj, stl or ply.
+pub fn read_any(name: str, bytes: [u8], o: Options) -> Import fails { Error } {
+    let n = lower(name)
+    if n.ends_with(".glb") || n.ends_with(".gltf") { return read(bytes, o)? }
+    if n.ends_with(".obj") { return read_obj(bytes, o)? }
+    if n.ends_with(".stl") { return read_stl(bytes, o)? }
+    if n.ends_with(".ply") { return read_ply(bytes, o)? }
+    fail Error { message: "\"$name\" is not a model Bones can read; use .glb, .gltf, .obj, .stl or .ply" }
+}
+/// The files `name` refers to: read them, then pass them to `read_any` as `Options.files`. For an OBJ this is its `.mtl`;
+/// pass that to `mtl_depends` for the textures.
+pub fn depends_any(name: str, bytes: [u8]) -> Vec<str> fails { Error } {
+    let n = lower(name)
+    if n.ends_with(".glb") || n.ends_with(".gltf") { depends(bytes)? } else if n.ends_with(".obj") { mentions(bytes, ["mtllib"]) } else if n.ends_with(".mtl") { mtl_depends(bytes) } else { [] }
+}
+priv fn lower(s: str) -> str {
+    let b = std.bytes.of_str(s)
+    for c in mut b { if c >= 'A' && c <= 'Z' { c += 32 } }
+    std.text.from_utf8(b) ?? s.clone()
+}
+/// What follows any of `keys` at the start of a line, once each.
+priv fn mentions(b: [u8], keys: [str]) -> Vec<str> {
+    let out: Vec<str> = []
+    let w = Words {}
+    while w.at < b.len() {
+        if w.word(b) is .Some(s) {
+            let key = std.text.from_utf8_lossy(b[s.0..s.1])
+            if listed(keys, key) {
+                let name = file_of(w.rest(b))
+                if !name.is_empty() && !out.contains(name) { out.push(name) }
+            }
+        }
+        w.skip_line(b)
+    }
+    out
+}
+
+/// Every triangle mesh of a model in world space, nodes applied. Skins stay in their bind pose.
+pub fn baked(m: geo.Model) -> Vec<geo.Mesh> {
+    if m.nodes.len() == 0 { return m.meshes.clone() }
+    let out: Vec<geo.Mesh> = []
+    let world: Vec<math.Mat4> = []
+    for n in m.nodes {
+        let l = n.local.to_mat4()
+        let w = if n.parent < 0 { l } else { world[n.parent.to_u64()].mul(l) }
+        world.push(w)
+        if n.mesh < 0 { continue }
+        let g = m.meshes[n.mesh.to_u64()].clone()
+        if !n.name.is_empty() { g.name = n.name.clone() }
+        if g.joints.len() > 0 {
+            out.push(g)
+            continue
+        }
+        // Normals turn by the cofactor matrix, which stays right under uneven scale and mirrors.
+        let (x, y, z) = (axis(w.x_axis), axis(w.y_axis), axis(w.z_axis))
+        let (cx, cy, cz) = (y.cross(z), z.cross(x), x.cross(y))
+        let mirrored = x.dot(cx) < 0.0
+        for i in 0..g.vertex_count() {
+            let (p, q) = (w.transform_point3(g.at(i)), g.normal_at(i))
+            let r = cx.scale(q.x).add(cy.scale(q.y)).add(cz.scale(q.z)).normalize_or_zero()
+            let nrm = if mirrored { r.neg() } else { r }
+            for (k, a, b) in [(0u64, p.x, nrm.x), (1u64, p.y, nrm.y), (2u64, p.z, nrm.z)] {
+                g.pos[i * 3 + k] = a
+                g.nrm[i * 3 + k] = b
+            }
+        }
+        if mirrored {
+            for t in 0..g.triangle_count() {
+                let k = g.idx[t * 3 + 1]
+                g.idx[t * 3 + 1] = g.idx[t * 3 + 2]
+                g.idx[t * 3 + 2] = k
+            }
+        }
+        out.push(g)
+    }
+    out
+}
+priv fn axis(v: math.Vec4) -> math.Vec3 { math.Vec3.new(v.x, v.y, v.z) }

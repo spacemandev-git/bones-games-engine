@@ -1,0 +1,65 @@
+namespace gltf
+
+priv fn area(ms: [geo.Mesh]) -> f32 {
+    let a: f32 = 0.0
+    for m in ms { for t in 0..m.triangle_count() {
+        let p = m.at(m.idx[t * 3].to_u64())
+        a += m.at(m.idx[t * 3 + 1].to_u64()).sub(p).cross(m.at(m.idx[t * 3 + 2].to_u64()).sub(p)).length() * 0.5
+    } }
+    a
+}
+test "OBJ, STL and PLY keep the shape" {
+    let m = swatches()
+    let want = area(baked(m))
+    let files = write_obj(m, "s")?
+    assert files.len() == 2 + 4 && depends_any("s.obj", files[0].bytes)? == ["s.mtl"] && depends_any("s.mtl", files[1].bytes)?.len() == 4
+    let o = read_any("s.OBJ", files[0].bytes, Options { files: files.clone() })?
+    assert o.warnings.len() == 0
+    assert o.model.meshes.len() == 10 && (area(o.model.meshes) - want).abs() < 0.001
+    assert o.model.meshes[3].name == "swatch 3" && o.model.materials[2].clearcoat == 1.0 && o.model.materials[8].orm_tex >= 0
+    assert o.model.meshes[0].uv.len() == o.model.meshes[0].vertex_count() * 2
+    let s = read_any("a.stl", write_stl(m), Options {})?.model
+    assert (area(s.meshes) - want).abs() < 0.001 && s.meshes[0].vertex_count() == s.meshes[0].idx.len()
+    let p = read_any("a.ply", write_ply(m), Options {})?.model
+    assert (area(p.meshes) - want).abs() < 0.001 && p.meshes[0].uv.len() > 0 && p.meshes[0].color[0] == 1.0
+    assert (try read_any("a.fbx", [], Options {})).is_err()
+}
+test "text forms, polygons and negative indices are read" {
+    let o = read_obj("v 0 0 0\nv 1 0 0\nv 1 1 0 1 0 0\nv 0 1 0\nf -4 -3 -2 -1\n", Options {})?.model
+    assert o.meshes[0].idx.len() == 6 && o.meshes[0].nrm[2] == 1.0 && o.meshes[0].color.len() == 16
+    let s = read_stl("solid a\n facet normal 0 0 1\n outer loop\n vertex 0 0 0\n vertex 1 0 0\n vertex 0 1 0\n endloop\n endfacet\nendsolid", Options {})?.model
+    assert s.meshes[0].nrm[2] == 1.0
+    let p = read_ply("ply\nformat ascii 1.0\nelement vertex 3\nproperty float x\nproperty float y\nproperty double z\nproperty uchar red\nelement face 1\nproperty list uchar int vertex_indices\nend_header\n0 0 0 255\n1 0 0 0\n0 1 0 0\n3 0 1 2\n", Options {})?.model
+    assert p.meshes[0].nrm[2] == 1.0 && p.meshes[0].color[0] == 1.0
+    let e = (try read_obj("v 0 0 0\nf 1 2 3\n", Options {})).err()
+    assert (e ?? Error { message: "" }).message.contains("line 2")
+}
+test "heights keep 16 bits" {
+    let g = geo.Heights.from_fn(65, 2.0) { x, z => (x * 0.1).sin() * 20.0 + z * 0.05 }
+    let png = write_heights(g, -40.0, 40.0)
+    let r = read_heights(png, 2.0, -40.0, 40.0)?
+    let worst: f32 = 0.0
+    for i in 0..g.h.len() { worst = std.f32.max(worst, (g.h[i] - r.h[i]).abs()) }
+    assert worst < 0.0007 && r.n == 65 && r.origin_x == g.origin_x
+    // The first-party reader agrees that it is a good PNG.
+    let pic = image.decode(png, image.Caps {})?
+    assert pic.w == 65 && (pic.pixels[0].to_f32() / 255.0 * 80.0 - 40.0 - g.h[0]).abs() < 0.5
+}
+test "damaged OBJ, STL, PLY and heights never trap" (seed: u64) {
+    let s = seed * 104729 + 99
+    let m = geo.Model { meshes: [geo.box(math.Vec3.ONE)], materials: [geo.Material {}] }
+    let files = write_obj(m, "b")?
+    let (stl, ply) = (write_stl(m), write_ply(m))
+    let h = write_heights(geo.Heights.from_fn(9, 1.0) { x, _ => x }, -4.0, 4.0)
+    let ascii = std.bytes.of_str("ply\nformat ascii 1.0\nelement vertex 3\nproperty float x\nproperty float y\nproperty float z\nelement face 1\nproperty list uchar int vertex_indices\nend_header\n0 0 0\n1 0 0\n0 1 0\n3 0 1 2\n")
+    let bad: u64 = 0
+    for _i in 0..150u64 {
+        let o = Options { max_bytes: 1_000_000, files: [File { name: "b.mtl", bytes: damage(files[1].bytes, mut s) }] }
+        if (try read_obj(damage(files[0].bytes, mut s), o)).is_err() { bad += 1 }
+        if (try read_stl(damage(stl, mut s), o)).is_err() { bad += 1 }
+        if (try read_ply(damage(ply, mut s), o)).is_err() { bad += 1 }
+        if (try read_ply(damage(ascii, mut s), o)).is_err() { bad += 1 }
+        if (try read_heights(damage(h, mut s), 1.0, 0.0, 1.0)).is_err() { bad += 1 }
+    }
+    assert bad > 0
+}
