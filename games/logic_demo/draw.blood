@@ -58,7 +58,7 @@ fn Game.cone(mut g: Game, eye: math.Vec3, turn: f32, mood: logic.Mood) {
 }
 fn Game.camera(mut g: Game) -> gfx.Camera {
     let (p, turn) = g.past.place(g.sim, g.sim.player, g.clock.alpha)
-    let want = p.add(ahead(turn).scale(if g.sim.talk.open { 0.0 } else { 1.2 }))
+    let want = p.add(if g.sim.over { v3(0.0, 0.0, -2.2) } else { ahead(turn).scale(if g.sim.talk.open { 0.0 } else { 1.2 }) })
     let far = g.focus.distance(want)
     let hurry = std.f32.max(g.fast.to_f32(), 1.0)
     g.focus = if far > 12.0 { want } else { g.focus.lerp(want, std.f32.min(g.app.dt * 3.5 * hurry, 1.0)) }
@@ -70,6 +70,38 @@ fn Game.camera(mut g: Game) -> gfx.Camera {
         .Top => gfx.Camera { eye: v3(0.0, 58.0, 9.0), target: v3(0.0, 0.0, 1.0), fov: 0.72 }
         .Low => gfx.Camera { eye: p.add(v3(3.0, 2.6, 6.5)), target: p.add(v3(0.0, 1.2, 0.0)), fov: 0.8 }
     }
+}
+/// Houses, see-through while one stands between the camera and the player.
+fn Game.houses(mut g: Game, eye: math.Vec3) {
+    let p = g.past.place(g.sim, g.sim.player, g.clock.alpha).0.add(v3(0.0, 0.9, 0.0))
+    let room = v3(0.6, 0.0, 0.6)
+    for h in mut g.houses {
+        let want: f32 = if crosses(eye, p, h.low.sub(room), h.high.add(room)) { 0.16 } else { 1.0 }
+        h.seen += (want - h.seen) * std.f32.min(g.app.dt * 9.0, 1.0)
+        if h.seen > 0.97 {
+            g.things.push(h.solid, math.Mat4.IDENTITY)
+            g.things.push(h.glass, math.Mat4.IDENTITY)
+        } else { g.things.push_tinted(h.ghost, math.Mat4.IDENTITY, math.Vec4.new(1.0, 1.0, 1.0, h.seen)) }
+    }
+}
+/// Whether the way from `a` to `b` leads through a box.
+fn crosses(a: math.Vec3, b: math.Vec3, low: math.Vec3, high: math.Vec3) -> bool {
+    let d = b.sub(a)
+    let (near, far) = (0.0f32, 1.0f32)
+    for k in [(a.x, d.x, low.x, high.x), (a.y, d.y, low.y, high.y), (a.z, d.z, low.z, high.z)] {
+        if k.1.abs() < 0.00001 {
+            if k.0 < k.2 || k.0 > k.3 { return false }
+            continue
+        }
+        let (s, t) = ((k.2 - k.0) / k.1, (k.3 - k.0) / k.1)
+        near = std.f32.max(near, std.f32.min(s, t))
+        far = std.f32.min(far, std.f32.max(s, t))
+    }
+    near < far
+}
+test "a line through a box is found" {
+    assert crosses(v3(0.0, 5.0, 5.0), v3(0.0, 0.0, -2.0), v3(-1.0, 0.0, -1.0), v3(1.0, 2.0, 1.0))
+    assert !crosses(v3(0.0, 5.0, 5.0), v3(3.0, 0.0, -2.0), v3(-1.0, 0.0, -1.0), v3(1.0, 2.0, 1.0))
 }
 fn Game.draw(mut g: Game) needs { rhi.Host, rhi.Plat } {
     let alpha = g.clock.alpha
@@ -85,6 +117,7 @@ fn Game.draw(mut g: Game) needs { rhi.Host, rhi.Plat } {
     g.ground.push(g.sea, move_to((time * 0.35) % 4.0 - 2.0, (time * 0.8).sin() * 0.03, 0.0))
     g.things.push(g.models.town, math.Mat4.IDENTITY)
     g.things.push(g.models.town_glass, math.Mat4.IDENTITY)
+    g.houses(cam.eye)
     // Lamps flicker a little, each in its own time.
     let lights: Vec<gfx.Light> = []
     for i in 0..g.book.lamps.len() {
@@ -97,6 +130,8 @@ fn Game.draw(mut g: Game) needs { rhi.Host, rhi.Plat } {
     g.things.push(g.models.boat, rock)
     g.things.push(g.models.boat_glass, rock)
     lights.push(gfx.Light { pos: rock.transform_point3(v3(1.9, 1.7, 0.0)), range: 8.0, color: rgb(1.0, 0.55, 0.25).scale(9.0) })
+    // A little sky light on the player, so that one never loses sight of them.
+    lights.push(gfx.Light { pos: g.past.place(g.sim, g.sim.player, alpha).0.add(v3(0.4, 3.0, 1.8)), range: 6.5, color: rgb(0.55, 0.65, 0.95).scale(3.2) })
     g.people(mut lights)
     // Small things.
     let shine = math.Mat4.from_rotation_y(time * 2.4)
@@ -173,13 +208,13 @@ fn Game.words(mut g: Game) {
         }
         y += 5.0
     }
-    if y > 12.0 { g.hud.bar(4.0, 5.0, most + 16.0, y - 6.0, .Dark, 0.4) }
+    if y > 12.0 { g.hud.bar(4.0, 5.0, most + 16.0, y - 6.0, .Dark, 0.62) }
     if s.health.now < s.health.max {
         y += 4.0
         g.hud.bar(12.0, y, 80.0, 5.0, .Dark, 0.6)
         g.hud.bar(12.0, y, 80.0 * s.health.now / s.health.max, 5.0, .Red, 1.0)
     }
-    g.hud.bar(wide - 104.0, 5.0, 100.0, 31.0, .Dark, 0.4)
+    g.hud.bar(wide - 104.0, 5.0, 100.0, 31.0, .Dark, 0.62)
     let top = "Score ${s.score.points}"
     g.hud.text(wide - 12.0 - g.hud.width(top, 1.0), 12.0, 1.0, top, .White, 1.0)
     let bag = "Coins ${s.bag.count("coin")}${if s.bag.count("key") > 0 { "   Key" } else { "" }}"
