@@ -1,0 +1,463 @@
+namespace scene
+
+/// A scene worked out once for the critic and the views.
+pub struct Built {
+    pub flat: Flat
+    pub solids: Solids
+    pub walk: Walk
+    /// The scene's `min` and `max`, or its bounds when it has none.
+    pub lo: math.Vec3
+    pub hi: math.Vec3
+}
+pub fn Doc.build(d: Doc, s: Schemas, models: |str| -> Option<math.Aabb> from {}, ground: |f32, f32| -> f32 from {}) -> Built {
+    let flat = d.flatten(s)
+    let solids = flat.solids(s, models)
+    let b = math.Aabb.EMPTY
+    for q in solids.all { b = b.expand(q.lo).expand(q.hi) }
+    for i in flat.items { b = b.expand(i.pos()) }
+    let (lo, hi) = (b.min, b.max)
+    if d.head() is .Some(l) {
+        lo = parse_vec3(l.get("min")) ?? lo
+        hi = parse_vec3(l.get("max")) ?? hi
+    }
+    if flat.items.len() == 0 {
+        lo = math.Vec3.new(-10.0, 0.0, -10.0)
+        hi = math.Vec3.new(10.0, 1.0, 10.0)
+    }
+    let hard: Vec<Solid> = [q for q in solids.all if !flat.tagged(q.item, "soft")]
+    let walk = Walk.build(hard, ground, lo, hi, Walker {})
+    Built { flat, solids, walk, lo, hi }
+}
+/// Solids of a unit as a range of `solids.all`.
+fn Built.parts(b: Built, u: u32) -> (u64, u64) {
+    let (a, e) = b.flat.unit_items(u)
+    (b.solids.range(a.to_u32()).0, b.solids.range((e - 1).to_u32()).1)
+}
+fn Built.unit_box(b: Built, u: u32) -> math.Aabb {
+    let r = math.Aabb.EMPTY
+    let (p, q) = b.parts(u)
+    for k in p..q { r = r.expand(b.solids.all[k].lo).expand(b.solids.all[k].hi) }
+    r
+}
+/// The unit's first item: the entity itself.
+fn Built.unit_item(b: Built, u: u32) -> view Item { b.flat.items[b.flat.units[u.to_u64()].to_u64()] }
+
+pub struct Finding {
+    pub severity: Severity
+    /// A short fixed word: `floating`, `overlap`, `spawn-blocked` ...
+    pub code: str
+    pub entity: str
+    pub what: str
+    /// Edits that put it right, as text for `Editor.apply_text`; empty when a person or agent has to decide.
+    pub fix: str = ""
+}
+pub fn Finding.text(f: Finding) -> str {
+    let kind = match f.severity { .Error => "error  ", .Warning => "warning", .Note => "note   " }
+    "$kind ${f.code}: ${f.what}${if f.fix.is_empty() { "" } else { "\n        fix: ${f.fix.replace("\n", "\n             ")}" }}"
+}
+pub fn findings_text(v: [Finding]) -> str {
+    let s = ""
+    let (e, w, n) = (0u64, 0u64, 0u64)
+    for f in v {
+        s.push("${f.text()}\n")
+        match f.severity { .Error => e += 1, .Warning => w += 1, .Note => n += 1 }
+    }
+    s.push(if v.len() == 0 { "nothing to criticise\n" } else { "$e errors, $w warnings, $n notes\n" })
+    s
+}
+/// All suggested edits together.
+pub fn fixes_text(v: [Finding]) -> str {
+    let s = ""
+    for f in v { if !f.fix.is_empty() { s.push("${f.fix}\n") } }
+    s
+}
+
+/// Limits the critic judges by.
+@derive(Copy) pub struct Taste {
+    /// A gap under a thing counts as floating from here, in metres.
+    pub float_gap: f32 = 0.06
+    /// Share of the smaller thing inside the other one that counts as an overlap.
+    pub overlap: f32 = 0.4
+    pub max_items: u64 = 200000
+    pub max_lights: u64 = 128
+    /// Times the usual scale of the same prefab or model.
+    pub scale_ratio: f32 = 4.0
+    /// Light below this (candela per square metre of distance) is darkness.
+    pub dark: f32 = 0.03
+    /// Findings of one kind that are listed one by one.
+    pub list: u64 = 12
+}
+struct Notes { all: Vec<Finding> = [], count: Map<str, u64> = Map.new(), max: u64 }
+fn Notes.say(mut n: Notes, severity: Severity, code: str, entity: str, what: str, fix: str) {
+    let k = (n.count.get_cloned(code) ?? 0) + 1
+    n.count.insert(code.clone(), k)
+    if k <= n.max { n.all.push(Finding { severity, code: code.clone(), entity: entity.clone(), what: what.clone(), fix: fix.clone() }) }
+}
+/// The edit that shifts a unit. Empty when a layout rule would only move it back.
+fn Built.shift(b: Built, d: Doc, u: u32, by: math.Vec3) -> str {
+    let i = b.unit_item(u)
+    let n = d.nodes[i.node.to_u64()]
+    if n.foreign || n.line_of("place").is_some() { return "" }
+    // Into the parent's own terms.
+    let v = by
+    if i.parent >= 0 { v = (b.flat.items[i.parent.to_u64()].world.try_inverse() ?? math.Mat4.IDENTITY).transform_vector3(by) }
+    if i.copy == 0 { return "move ${n.name} by ${vec3_text(v)}" }
+    let seen: u32 = 0
+    for l in n.lines {
+        if l.word != "spot" { continue }
+        seen += 1
+        if seen == i.copy {
+            let old = l.args_text()
+            let at = l.get("at")
+            let all: Vec<str> = [x.args_text() for x in n.lines if x.word == "spot"]
+            all[(seen - 1).to_u64()] = std.text.replace(old, "at=$at", "at=${vec3_text((parse_vec3(at) ?? math.Vec3.ZERO).add(v))}")
+            return "set ${n.name} spots=\"${std.text.join(all, " | ")}\""
+        }
+    }
+    ""
+}
+
+/// Checks a scene before anybody plays it. `assets` says whether a file exists, `reach` whether one can walk from a to b
+/// (use `|a, b| built.walk.reaches(a, b)` when there is no navigation system). Tags quiet it down where something is meant:
+/// `floats`, `sunk`, `soft` (may be inside other things, nobody bumps into it), `outside`.
+pub fn criticise(d: Doc, s: Schemas, b: Built, ground: |f32, f32| -> f32 from {}, assets: |str| -> bool from {}, reach: |math.Vec3, math.Vec3| -> bool from {}, t: Taste) -> Vec<Finding> {
+    let n = Notes { max: t.list }
+    for p in d.problems { n.say(p.severity, if p.what.contains("already the name") { "duplicate-name" } else { "text" }, p.entity, "${if p.line > 0 { "line ${p.line}: " } else { "" }}${p.what}. ${p.fix}", p.ops) }
+    for p in b.flat.problems { n.say(p.severity, "broken", p.entity, "${if p.line > 0 { "line ${p.line}: " } else { "" }}${p.what}. ${p.fix}", parent_fix(d, p)) }
+    references(mut n, d, s, b, assets)
+    contacts(mut n, d, b, ground, t)
+    limits(mut n, d, s, b, t)
+    people(mut n, d, s, b, reach)
+    darkness(mut n, s, b, t)
+    n.count.for_each { k, c => if c > t.list { n.all.push(Finding { severity: .Note, code: k.clone(), entity: "", what: "and ${c - t.list} more like this" }) } }
+    n.all.sort_by { a, c => rank(a.severity).cmp(rank(c.severity)) }
+    n.all
+}
+fn rank(s: Severity) -> u32 { match s { .Error => 0, .Warning => 1, .Note => 2 } }
+fn parent_fix(d: Doc, p: Problem) -> str {
+    if !p.what.starts_with("its parent") { return "" }
+    let .Some(i) = d.find(p.entity) else { return "" }
+    let names = d.names()
+    names.retain { n => n != p.entity }
+    let near = nearest(d.nodes[i.to_u64()].head.get("parent").to_owned(), names)
+    "set ${p.entity} parent=$near"
+}
+fn references(mut n: Notes, d: Doc, s: Schemas, b: Built, assets: |str| -> bool from {}) {
+    let known: Map<str, bool> = Map.new()
+    for i in b.flat.items {
+        for k in i.blocks {
+            let .Some(def) = s.find(k.word) else { continue }
+            for a in k.args {
+                let .Some(f) = def.field(a.key) else { continue }
+                if f.kind == .Asset {
+                    let there = known.get_cloned(a.value) ?? {
+                        let x = assets(a.value)
+                        known.insert(a.value.clone(), x)
+                        x
+                    }
+                    if !there { n.say(.Error, "missing-asset", i.name, "`${i.name}` uses ${k.word} file `${a.value}`, which does not exist. Add the file or correct the name", "") }
+                }
+                if f.kind == .Ref && b.flat.find(a.value).is_none() && b.flat.find("${a.value}.1").is_none() {
+                    let near = nearest(a.value, d.names())
+                    n.say(.Error, "broken-reference", i.name, "`${i.name}` ${k.word}.${a.key} names `${a.value}`, which does not exist. ${suggest(a.value, d.names())}", if near.is_empty() || d.find(i.name).is_none() { "" } else { "set ${i.name} ${k.word}.${a.key}=$near" })
+                }
+            }
+        }
+    }
+}
+/// Overlapping, floating and buried things. One sweep along x finds every pair that is close.
+fn contacts(mut n: Notes, d: Doc, b: Built, ground: |f32, f32| -> f32 from {}, t: Taste) {
+    let units = b.flat.units.len()
+    let grow = t.float_gap
+    let order: Vec<u32> = Vec.from_fn(b.solids.all.len()) { i => i.to_u32() }
+    let xs: Vec<f32> = [q.lo.x for q in b.solids.all]
+    order.sort_by { p, q => if xs[p.to_u64()] < xs[q.to_u64()] { std.Ordering.Less } else if xs[p.to_u64()] > xs[q.to_u64()] { std.Ordering.Greater } else { p.cmp(q) } }
+    let boxes: Vec<Obb> = [q.obb() for q in b.solids.all]
+    let of_unit: Vec<u32> = [b.flat.items[q.item.to_u64()].unit for q in b.solids.all]
+    let soft: Vec<bool> = Vec.from_fn(units) { u => b.flat.tagged(b.flat.units[u], "soft") }
+    // Who holds whom: a flood from the ground over touching units.
+    let touch: Vec<(u32, u32)> = []
+    let clash: Map<(u32, u32), f32> = Map.new()
+    let live: Vec<u32> = []
+    for o in order {
+        let a = b.solids.all[o.to_u64()]
+        let k: u64 = 0
+        while k < live.len() {
+            let q = live[k]
+            let c = b.solids.all[q.to_u64()]
+            if c.hi.x + grow < a.lo.x {
+                live[k] = live[live.len() - 1]
+                live.truncate(live.len() - 1)
+                continue
+            }
+            k += 1
+            let (u, v) = (of_unit[o.to_u64()], of_unit[q.to_u64()])
+            if u == v || c.lo.y > a.hi.y + grow || c.hi.y + grow < a.lo.y || c.lo.z > a.hi.z + grow || c.hi.z + grow < a.lo.z { continue }
+            let deep = boxes[o.to_u64()].depth(boxes[q.to_u64()])
+            if deep < -grow { continue }
+            touch.push((u, v))
+            if deep < 0.03 || soft[u.to_u64()] || soft[v.to_u64()] { continue }
+            let (small, large) = if boxes[o.to_u64()].volume() <= boxes[q.to_u64()].volume() { (o, q) } else { (q, o) }
+            let share = inside_share(boxes[small.to_u64()], b.solids.all[large.to_u64()])
+            if share < t.overlap { continue }
+            // The worst pair of pieces speaks for two units; the smaller one is named first.
+            let key = (of_unit[small.to_u64()], of_unit[large.to_u64()])
+            if share > (clash.get_cloned(key) ?? 0.0f32) { clash.insert(key, share) }
+        }
+        live.push(o)
+    }
+    let pairs: Vec<(u32, u32)> = []
+    clash.for_each { k, _v => pairs.push(k) }
+    for (u, v) in pairs {
+        let (p, q) = (b.unit_box(u), b.unit_box(v))
+        // Out by the shortest way, sideways or up.
+        let ways = [math.Vec3.new(q.max.x - p.min.x, 0.0, 0.0), math.Vec3.new(q.min.x - p.max.x, 0.0, 0.0), math.Vec3.new(0.0, 0.0, q.max.z - p.min.z), math.Vec3.new(0.0, 0.0, q.min.z - p.max.z), math.Vec3.new(0.0, q.max.y - p.min.y, 0.0)]
+        let best = ways[0]
+        for w in ways { if w.length_sq() < best.length_sq() { best = w } }
+        let (a, c) = (b.unit_item(u).name.clone(), b.unit_item(v).name.clone())
+        let share = (clash.get_cloned((u, v)) ?? 0.0f32) * 100.0
+        let same = p.center().distance(q.center()) < 0.02 && p.extents().distance(q.extents()) < 0.02
+        let fix = if same && b.unit_item(u).copy == 0 { "remove $a" } else { b.shift(d, u, best.add(best.normalize_or_zero().scale(0.01))) }
+        n.say(if same { .Error } else { .Warning }, "overlap", a, if same { "`$a` and `$c` are the same size in the same place" } else { "${number_text(share.round())}% of `$a` is inside `$c`. ${if fix.is_empty() { "Its place rule decides where it stands: add avoiding ${d.nodes[b.unit_item(v).node.to_u64()].name}, or tag it soft" } else { "Tag it soft if that is meant" }}" }, fix)
+    }
+    let links: Vec<Vec<u32>> = Vec.from_fn(units) { _u => [] }
+    for (u, v) in touch {
+        links[u.to_u64()].push(v)
+        links[v.to_u64()].push(u)
+    }
+    let held: Vec<bool> = Vec.filled(units, false)
+    let todo: Vec<u32> = []
+    for u in 0..units {
+        let (p, q) = b.parts(u.to_u32())
+        for k in p..q {
+            let e = b.solids.all[k]
+            let c = e.lo.add(e.hi).scale(0.5)
+            let low = ground(c.x, c.z)
+            for (x, z) in [(e.lo.x, e.lo.z), (e.hi.x, e.lo.z), (e.lo.x, e.hi.z), (e.hi.x, e.hi.z)] { low = std.f32.max(low, ground(x, z)) }
+            if e.lo.y <= low + grow { held[u] = true }
+        }
+        if held[u] { todo.push(u.to_u32()) }
+    }
+    while todo.len() > 0 {
+        let u = todo[todo.len() - 1]
+        todo.truncate(todo.len() - 1)
+        for v in links[u.to_u64()] {
+            if held[v.to_u64()] { continue }
+            held[v.to_u64()] = true
+            todo.push(v)
+        }
+    }
+    for u in 0..units {
+        let (p, q) = b.parts(u.to_u32())
+        if p == q { continue }
+        let first = b.flat.units[u]
+        let x = b.unit_box(u.to_u32())
+        let c = x.center()
+        let name = b.flat.items[first.to_u64()].name.clone()
+        if !held[u] && !b.flat.tagged(first, "floats") {
+            let under = ground(c.x, c.z)
+            for k in 0..b.solids.all.len() {
+                if of_unit[k] == u.to_u32() { continue }
+                let e = b.solids.all[k]
+                if e.lo.x > c.x || e.hi.x < c.x || e.lo.z > c.z || e.hi.z < c.z { continue }
+                if e.span(c.x, c.z) is .Some(h) && h.1 <= x.min.y + 0.01 { under = std.f32.max(under, h.1) }
+            }
+            let gap = x.min.y - under
+            n.say(.Warning, "floating", name, "`$name` hangs ${number_text(gap)} m above what is under it and touches nothing. Tag it floats if that is meant", b.shift(d, u.to_u32(), math.Vec3.new(0.0, -gap, 0.0)))
+        }
+        if b.flat.tagged(first, "sunk") || b.flat.tagged(first, "soft") { continue }
+        let g = ground(c.x, c.z)
+        let tall = x.max.y - x.min.y
+        if x.max.y < g - 0.01 || (tall > 0.5 && g - x.min.y > tall * 0.65) { n.say(.Warning, "buried", name, "`$name` is ${if x.max.y < g { "completely" } else { "mostly" }} under the ground, by ${number_text(g - x.min.y)} m. Tag it sunk if that is meant", b.shift(d, u.to_u32(), math.Vec3.new(0.0, g - x.min.y, 0.0))) }
+    }
+}
+/// How much of a box is inside a solid, from 64 points in it.
+fn inside_share(a: Obb, e: Solid) -> f32 {
+    let hit: f32 = 0.0
+    for i in 0..4u32 { for j in 0..4u32 {
+        for k in 0..4u32 {
+            let p = a.c.add(a.x.scale(i.to_f32() * 0.5 - 0.75)).add(a.y.scale(j.to_f32() * 0.5 - 0.75)).add(a.z.scale(k.to_f32() * 0.5 - 0.75))
+            if e.span(p.x, p.z) is .Some(h) && p.y > h.0 && p.y < h.1 { hit += 1.0 }
+        }
+    } }
+    hit / 64.0
+}
+fn limits(mut n: Notes, d: Doc, s: Schemas, b: Built, t: Taste) {
+    if d.head() is .Some(l) && l.has("min") && l.has("max") {
+        for u in 0..b.flat.units.len() {
+            let i = b.unit_item(u.to_u32())
+            let p = i.pos()
+            let q = p.clamp(b.lo.min(b.hi), b.hi.max(b.lo))
+            if p.distance(q) < 0.001 || b.flat.tagged(b.flat.units[u], "outside") { continue }
+            n.say(.Error, "outside", i.name, "`${i.name}` is at ${vec3_text(p)}, outside the scene's min and max", b.shift(d, u.to_u32(), q.sub(p)))
+        }
+    }
+    let span = b.hi.sub(b.lo).length()
+    let lights: u64 = 0
+    let same: Map<str, Vec<(f32, u32)>> = Map.new()
+    for u in 0..b.flat.units.len() {
+        let i = b.unit_item(u.to_u32())
+        let w = i.world
+        let k = (axis(w.x_axis).length() * axis(w.y_axis).length() * axis(w.z_axis).length()).cbrt()
+        let what = i.prefab.clone()
+        if what.is_empty() { for q in i.blocks { if s.role(q.word) == "shape" && q.has("file") { what = q.raw("file").to_owned() } } }
+        if !what.is_empty() { same.push_entry(what, (k, u.to_u32())) }
+        let x = b.unit_box(u.to_u32())
+        if x.is_empty() { continue }
+        let long = x.max.sub(x.min)
+        let most = std.f32.max(long.x, std.f32.max(long.y, long.z))
+        if most < 0.004 { n.say(.Warning, "scale", i.name, "`${i.name}` is only ${number_text(most * 1000.0)} mm large; sizes are in metres", "") }
+        if most > span * 3.0 && !b.flat.tagged(b.flat.units[u], "outside") { n.say(.Warning, "scale", i.name, "`${i.name}` is ${number_text(most)} m large, much larger than the scene", "") }
+    }
+    for i in b.flat.items { for q in i.blocks { if s.role(q.word) == "light" { lights += 1 } } }
+    let odd: Vec<(str, f32, f32, u32)> = []
+    same.for_each { k, v =>
+        if v.len() >= 3 {
+            let z: Vec<f32> = [x.0 for x in v]
+            z.sort_by { p, q => if p < q { std.Ordering.Less } else if p > q { std.Ordering.Greater } else { std.Ordering.Equal } }
+            let mid = z[z.len() / 2]
+            for x in v { if x.0 > mid * t.scale_ratio || x.0 * t.scale_ratio < mid { odd.push((k.clone(), x.0, mid, x.1)) } }
+        }
+    }
+    for (k, v, mid, u) in odd {
+        let i = b.unit_item(u)
+        n.say(.Warning, "scale", i.name, "`${i.name}` has scale ${number_text(v)} while other `$k` have ${number_text(mid)}", if i.copy == 0 && i.parent < 0 { "set ${i.name} scale=${number_text(mid)}" } else { "" })
+    }
+    if b.flat.items.len() > t.max_items { n.say(.Warning, "count", "", "the scene has ${b.flat.items.len()} entities. Scatter grass and pebbles with a system made for it", "") }
+    if lights > t.max_lights { n.say(.Warning, "count", "", "the scene has $lights lights; keep to ${t.max_lights} or give them shorter ranges", "") }
+    for k in 0..d.nodes.len() {
+        let c: u64 = 0
+        for l in d.nodes[k].lines { if l.word == "spot" { c += 1 } }
+        if !d.nodes[k].dead && c > 20000 { n.say(.Warning, "count", d.nodes[k].name, "`${d.nodes[k].name}` has $c copies", "") }
+    }
+}
+fn people(mut n: Notes, d: Doc, s: Schemas, b: Built, reach: |math.Vec3, math.Vec3| -> bool from {}) {
+    let (spawns, goals): (Vec<(str, math.Vec3)>, Vec<(str, math.Vec3)>) = ([], [])
+    for i in b.flat.items { for k in i.blocks {
+        let role = s.role(k.word)
+        if role == "goal" { goals.push((i.name.clone(), i.pos())) }
+        if role != "spawn" { continue }
+        let p = i.pos()
+        let (h, r) = (std.f32.max(s.num(k, "height"), 0.2), std.f32.max(s.num(k, "radius"), 0.05))
+        let me = Obb { c: p.add(math.Vec3.new(0.0, h * 0.5 + 0.1, 0.0)), x: math.Vec3.X.scale(r), y: math.Vec3.Y.scale(h * 0.5 - 0.1), z: math.Vec3.Z.scale(r) }
+        let inside = ""
+        let floor = -std.f32.MAX
+        for q in b.solids.all {
+            if b.flat.items[q.item.to_u64()].unit == i.unit || b.flat.tagged(q.item, "soft") { continue }
+            if q.lo.x > p.x + r || q.hi.x < p.x - r || q.lo.z > p.z + r || q.hi.z < p.z - r { continue }
+            if q.span(p.x, p.z) is .Some(f) && f.1 <= p.y + 0.3 { floor = std.f32.max(floor, f.1) }
+            if q.kind == .Arch { if q.span(p.x, p.z) is .Some(f) && f.0 < p.y + h && f.1 > p.y + 0.1 { inside = b.flat.items[q.item.to_u64()].name.clone() } } else if me.depth(q.obb()) > 0.02 { inside = b.flat.items[q.item.to_u64()].name.clone() }
+        }
+        if !inside.is_empty() {
+            let fix = ""
+            if d.find(i.name) is .Some(x) && d.nodes[x.to_u64()].line_of("place").is_none() && b.walk.stand(p, 8.0) is .Some(z) { fix = b.shift(d, i.unit, z.0.sub(p)) }
+            n.say(.Error, "spawn-blocked", i.name, "whoever spawns at `${i.name}` is stuck inside `$inside`", fix)
+        } else {
+            if b.walk.stand(p, 1.0).is_none() { n.say(.Warning, "spawn-blocked", i.name, "there is nowhere to stand within a metre of `${i.name}`", if b.walk.stand(p, 12.0) is .Some(z) { b.shift(d, i.unit, z.0.sub(p)) } else { "" }) }
+            if s.value(k, "who") == "player" { spawns.push((i.name.clone(), p)) }
+        }
+    } }
+    for (g, at) in goals {
+        for (w, from) in spawns { if !reach(from, at) { n.say(.Error, "unreachable", g, "nobody can walk from spawn `$w` to goal `$g`. Open a way at least 0.7 m wide with steps below 0.45 m", "") } }
+    }
+    if goals.len() > 0 && spawns.len() == 0 { n.say(.Note, "unreachable", goals[0].0, "there is a goal but no usable player spawn to reach it from", "") }
+}
+/// Floors that no lamp reaches, when there is no sun. Lamps shine through nothing solid.
+fn darkness(mut n: Notes, s: Schemas, b: Built, t: Taste) {
+    let lamps: Vec<(math.Vec3, f32, f32)> = []
+    for i in b.flat.items { for k in i.blocks {
+        let role = s.role(k.word)
+        if role == "sun" && s.num(k, "power") > 0.0 && s.num(k, "height") > 0.0 { return }
+        if role == "light" { lamps.push((i.world.transform_point3(s.vec(k, "offset")), s.num(k, "power"), s.num(k, "range"))) }
+        if role == "shape" && s.num(k, "glow") > 0.5 { lamps.push((i.pos().add(math.Vec3.new(0.0, 0.5, 0.0)), s.num(k, "glow"), 3.0f32)) }
+    } }
+    if b.flat.items.len() == 0 { return }
+    if lamps.len() == 0 {
+        n.say(.Error, "dark", "", "the scene has no sun and no lamp", "add entity sun\n  sun azimuth=40 height=45")
+        return
+    }
+    let w = b.walk
+    let every = std.num.max((1.5 / w.cell).round().to_u32(), 1)
+    let (gx, gz) = (w.nx / every, w.nz / every)
+    let dark: Vec<bool> = Vec.filled(gx.to_u64() * gz.to_u64(), false)
+    let floor: Vec<f32> = Vec.filled(dark.len(), 0.0f32)
+    let blockers: Vec<Obb> = [q.obb() for q in b.solids.all if !b.flat.tagged(q.item, "soft") && s.num(b.flat.items[q.item.to_u64()].blocks[q.block.to_u64()], "glow") < 0.5 && q.kind != .Arch && q.hi.y - q.lo.y > 0.6]
+    let shade = dark.len() * lamps.len() * blockers.len() < 30_000_000
+    // Lamps add to the floors they reach.
+    let sum: Vec<f32> = Vec.filled(w.y.len(), 0.0f32)
+    let side = every.to_f32() * w.cell
+    let mid = (every / 2).to_f32() * w.cell + w.cell * 0.5
+    for (at, power, range) in lamps {
+        let i0 = std.f32.max(((at.x - range - w.x0 - mid) / side).ceil(), 0.0).to_u32()
+        let i1 = std.f32.min(((at.x + range - w.x0 - mid) / side).floor(), gx.to_f32() - 1.0).to_i32()
+        let j0 = std.f32.max(((at.z - range - w.z0 - mid) / side).ceil(), 0.0).to_u32()
+        let j1 = std.f32.min(((at.z + range - w.z0 - mid) / side).floor(), gz.to_f32() - 1.0).to_i32()
+        for j in j0.to_i32()..=j1 { for i in i0.to_i32()..=i1 {
+            let c = (j.to_u64() * every.to_u64() + (every / 2).to_u64()) * w.nx.to_u64() + i.to_u64() * every.to_u64() + (every / 2).to_u64()
+            for f in w.first[c]..w.first[c + 1] {
+                let v = at.sub(math.Vec3.new(w.x0 + mid + i.to_f32() * side, w.y[f.to_u64()] + 0.3, w.z0 + mid + j.to_f32() * side))
+                let r = v.length()
+                if r > range || w.label[f.to_u64()] == 0 { continue }
+                let open = true
+                if shade { for o in blockers { if o.ray(at.sub(v), v.scale(1.0 / std.f32.max(r, 0.001))) is .Some(h) && h > 0.02 && h < r - 0.4 { open = false } } }
+                let k = 1.0 - (r / range) * (r / range) * (r / range) * (r / range)
+                if open { sum[f.to_u64()] = sum[f.to_u64()] + power * k * k / std.f32.max(r * r, 0.01) }
+            }
+        } }
+    }
+    for j in 0..gz { for i in 0..gx {
+        let c = (j * every + every / 2).to_u64() * w.nx.to_u64() + (i * every + every / 2).to_u64()
+        for f in w.first[c]..w.first[c + 1] {
+            if w.label[f.to_u64()] == 0 || sum[f.to_u64()] >= t.dark { continue }
+            dark[(j * gx + i).to_u64()] = true
+            floor[(j * gx + i).to_u64()] = w.y[f.to_u64()]
+        }
+    } }
+    let made: u32 = 0
+    for c0 in 0..dark.len() {
+        if !dark[c0] { continue }
+        let todo: Vec<u64> = [c0]
+        dark[c0] = false
+        let patch: Vec<u64> = []
+        while todo.len() > 0 {
+            let c = todo[todo.len() - 1]
+            todo.truncate(todo.len() - 1)
+            patch.push(c)
+            let (i, j) = ((c % gx.to_u64()).to_i32(), (c / gx.to_u64()).to_i32())
+            for (dx, dz) in [(1i32, 0i32), (-1i32, 0i32), (0i32, 1i32), (0i32, -1i32)] {
+                let (x, z) = (i + dx, j + dz)
+                if x < 0 || z < 0 || x >= gx.to_i32() || z >= gz.to_i32() { continue }
+                let q = (z * gx.to_i32() + x).to_u64()
+                if dark[q] {
+                    dark[q] = false
+                    todo.push(q)
+                }
+            }
+        }
+        if patch.len().to_f32() * side * side < 6.0 { continue }
+        // The dark cell nearest the patch's middle, so that the lamp stands on its floor.
+        let (mx, mz): (f32, f32) = (0.0, 0.0)
+        for c in patch {
+            mx += (c % gx.to_u64()).to_f32() / patch.len().to_f32()
+            mz += (c / gx.to_u64()).to_f32() / patch.len().to_f32()
+        }
+        let best = patch[0]
+        let far = std.f32.MAX
+        for c in patch {
+            let (x, z) = ((c % gx.to_u64()).to_f32() - mx, (c / gx.to_u64()).to_f32() - mz)
+            if x * x + z * z < far {
+                far = x * x + z * z
+                best = c
+            }
+        }
+        made += 1
+        let name = "extra_lamp_$made"
+        while b.flat.find(name).is_some() {
+            made += 1
+            name = "extra_lamp_$made"
+        }
+        let at = math.Vec3.new(w.x0 + ((best % gx.to_u64()).to_f32() + 0.5) * side, floor[best] + 2.2, w.z0 + ((best / gx.to_u64()).to_f32() + 0.5) * side)
+        let area = patch.len().to_f32() * side * side
+        n.say(.Warning, "dark", "", "${number_text(area.round())} square metres of floor around ${vec3_text(at)} get no light", "add entity $name at=${vec3_text(at)}\n  light point power=20 range=${number_text((area.sqrt() + 3.0).ceil())}")
+    }
+}

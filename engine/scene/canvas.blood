@@ -1,0 +1,134 @@
+namespace scene
+
+/// A picture drawn on the processor, RGBA8, for maps and labels.
+pub struct Canvas { pub w: u32, pub h: u32, pub px: Vec<u8> }
+@derive(Copy) pub struct Ink { pub r: u8, pub g: u8, pub b: u8, pub a: f32 = 1.0 }
+pub fn Canvas.new(w: u32, h: u32, k: Ink) -> Canvas {
+    let c = Canvas { w, h, px: Vec.filled(w.to_u64() * h.to_u64() * 4, 255u8) }
+    for i in 0..w.to_u64() * h.to_u64() {
+        c.px[i * 4] = k.r
+        c.px[i * 4 + 1] = k.g
+        c.px[i * 4 + 2] = k.b
+    }
+    c
+}
+/// Linear light to a screen colour.
+pub fn Ink.from_linear(v: math.Vec3, a: f32) -> Ink {
+    let f: [u8; 3] = [0, 0, 0]
+    let c = [v.x, v.y, v.z]
+    for i in 0..3u64 { f[i] = (std.f32.pow(c[i].clamp(0.0, 1.0), 1.0 / 2.2) * 255.0 + 0.5).to_u8() }
+    Ink { r: f[0], g: f[1], b: f[2], a }
+}
+pub fn Ink.shade(k: Ink, by: f32) -> Ink { Ink { r: (k.r.to_f32() * by).clamp(0.0, 255.0).to_u8(), g: (k.g.to_f32() * by).clamp(0.0, 255.0).to_u8(), b: (k.b.to_f32() * by).clamp(0.0, 255.0).to_u8(), a: k.a } }
+pub fn Canvas.dot(mut c: Canvas, x: i32, y: i32, k: Ink) {
+    if x < 0 || y < 0 || x >= c.w.to_i32() || y >= c.h.to_i32() { return }
+    let i = (y.to_u64() * c.w.to_u64() + x.to_u64()) * 4
+    let v = [k.r, k.g, k.b]
+    for q in 0..3u64 { c.px[i + q] = if k.a >= 1.0 { v[q] } else { (c.px[i + q].to_f32() * (1.0 - k.a) + v[q].to_f32() * k.a + 0.5).to_u8() } }
+}
+pub fn Canvas.rect(mut c: Canvas, x: i32, y: i32, w: i32, h: i32, k: Ink) { for j in y..y + h { for i in x..x + w { c.dot(i, j, k) } } }
+pub fn Canvas.frame(mut c: Canvas, x: i32, y: i32, w: i32, h: i32, k: Ink) {
+    c.rect(x, y, w, 1, k)
+    c.rect(x, y + h - 1, w, 1, k)
+    c.rect(x, y + 1, 1, h - 2, k)
+    c.rect(x + w - 1, y + 1, 1, h - 2, k)
+}
+/// A line `width` thick; `dash` pixels on and off, 0 for solid.
+pub fn Canvas.line(mut c: Canvas, x0: f32, y0: f32, x1: f32, y1: f32, width: f32, dash: f32, k: Ink) {
+    let (dx, dy) = (x1 - x0, y1 - y0)
+    let l = (dx * dx + dy * dy).sqrt()
+    if l < 0.01 { return }
+    let half = width * 0.5
+    let (a, b) = ((std.f32.min(x0, x1) - half).floor().to_i32(), (std.f32.max(x0, x1) + half).ceil().to_i32())
+    let (e, f) = ((std.f32.min(y0, y1) - half).floor().to_i32(), (std.f32.max(y0, y1) + half).ceil().to_i32())
+    for y in std.num.max(e, 0)..=std.num.min(f, c.h.to_i32() - 1) { for x in std.num.max(a, 0)..=std.num.min(b, c.w.to_i32() - 1) {
+        let (px, py) = (x.to_f32() + 0.5 - x0, y.to_f32() + 0.5 - y0)
+        let t = (px * dx + py * dy) / l
+        if t < 0.0 || t > l || ((px * dy - py * dx) / l).abs() > half { continue }
+        if dash > 0.0 && std.f32.rem_euclid(t, dash * 2.0) > dash { continue }
+        c.dot(x, y, k)
+    } }
+}
+/// Fills a convex shape.
+pub fn Canvas.fill(mut c: Canvas, p: [(f32, f32)], k: Ink) {
+    let (lo, hi) = (c.h.to_f32(), 0.0f32)
+    for q in p {
+        lo = std.f32.min(lo, q.1)
+        hi = std.f32.max(hi, q.1)
+    }
+    for y in std.f32.max(lo.floor(), 0.0).to_i32()..=std.f32.min(hi.ceil(), c.h.to_f32() - 1.0).to_i32() {
+        let v = y.to_f32() + 0.5
+        let (a, b) = (std.f32.MAX, -std.f32.MAX)
+        for i in 0..p.len() {
+            let (q, r) = (p[i], p[(i + 1) % p.len()])
+            if (q.1 <= v) == (r.1 <= v) { continue }
+            let x = q.0 + (r.0 - q.0) * (v - q.1) / (r.1 - q.1)
+            a = std.f32.min(a, x)
+            b = std.f32.max(b, x)
+        }
+        if a > b { continue }
+        for x in std.f32.max((a - 0.5).ceil(), 0.0).to_i32()..=std.f32.min((b - 0.5).floor(), c.w.to_f32() - 1.0).to_i32() { c.dot(x, y, k) }
+    }
+}
+pub fn Canvas.outline(mut c: Canvas, p: [(f32, f32)], width: f32, k: Ink) {
+    for i in 0..p.len() {
+        let (q, r) = (p[i], p[(i + 1) % p.len()])
+        c.line(q.0, q.1, r.0, r.1, width, 0.0, k)
+    }
+}
+fn circle(x: f32, y: f32, r: f32, n: u32) -> Vec<(f32, f32)> {
+    let v: Vec<(f32, f32)> = []
+    for i in 0..n {
+        let (s, c) = (i.to_f32() / n.to_f32() * std.f32.TAU).sin_cos()
+        v.push((x + c * r, y + s * r))
+    }
+    v
+}
+/// Width of a text in pixels at size 1.
+pub fn text_width(s: str) -> i32 { s.len().to_i32() * 6 - 1 }
+/// Writes text with its top left corner at (x, y). A dark rim keeps it readable on anything.
+pub fn Canvas.write(mut c: Canvas, s: str, x: i32, y: i32, size: i32, k: Ink) {
+    let b: [u8] = s
+    for pass in 0..2u32 {
+        let at = x
+        for ch in b {
+            let bits = if ch > 32 && ch < 127 { FONT[(ch - 32).to_u64()] } else { 0 }
+            for i in 0..40i32 {
+                if (bits >> i.to_u64()) & 1 == 0 { continue }
+                let (px, py) = (at + i % 5 * size, y + i / 5 * size)
+                if pass == 0 { c.rect(px - 1, py - 1, size + 2, size + 2, Ink { r: 16, g: 18, b: 22 }) } else { c.rect(px, py, size, size, k) }
+            }
+            at += 6 * size
+        }
+    }
+}
+/// Half as large, every pixel the mean of four.
+fn Canvas.half(c: Canvas) -> Canvas {
+    let o = Canvas.new(c.w / 2, c.h / 2, Ink { r: 0, g: 0, b: 0 })
+    let row = c.w.to_u64() * 4
+    for y in 0..o.h.to_u64() { for x in 0..o.w.to_u64() {
+        for q in 0..3u64 {
+            let i = y * 2 * row + x * 8 + q
+            o.px[(y * o.w.to_u64() + x) * 4 + q] = ((c.px[i].to_u32() + c.px[i + 4].to_u32() + c.px[i + row].to_u32() + c.px[i + row + 4].to_u32() + 2) / 4).to_u8()
+        }
+    } }
+    o
+}
+/// The picture as a PNG file.
+pub fn Canvas.png(c: Canvas) -> Vec<u8> { image.png_encode(image.Image { w: c.w, h: c.h, pixels: c.px.clone() }) catch { _ => [] } }
+
+/// Letters of 5 x 8 dots, from the space on: bit 5 * row + column.
+const FONT: [u64; 95] = [
+    0x0, 0x8021084, 0x14a, 0x15f52bea, 0x0, 0x19d1173, 0x0, 0x84,
+    0x10421088, 0x4421082, 0x1573aa0, 0x84f9080, 0x88400000, 0x78000, 0x8000000, 0x4222110,
+    0x1d19d72e, 0x1c4210c4, 0x3e22222e, 0x1d18320f, 0x108fa988, 0x1d183c3f, 0x1d18bc2e, 0x842221f,
+    0x1d18ba2e, 0x1d0f462e, 0x400080, 0x88400080, 0x820888, 0xf03c00, 0x222082, 0x802222e,
+    0x0, 0x231fc62e, 0x1f18be2f, 0x1d10862e, 0x1f18c62f, 0x3e10bc3f, 0x210bc3f, 0x3d18f42e,
+    0x2318fe31, 0x1c42108e, 0xc94211c, 0x22929d31, 0x3e108421, 0x2318d771, 0x231cd671, 0x1d18c62e,
+    0x217c62f, 0x2c9ac62e, 0x2297c62f, 0x1f08383e, 0x842109f, 0x1d18c631, 0x8a54631, 0x23bac631,
+    0x22a21151, 0x8422a31, 0x3e11111f, 0xc210846, 0x0, 0x1884210c, 0x0, 0x7c0000000,
+    0x0, 0x3d2c3800, 0x1f18bc21, 0x1c10b800, 0x3d18fa10, 0x1c1fb800, 0x4213c4c, 0x743d18f800,
+    0x2318bc21, 0x1c421804, 0x190843008, 0x1253a421, 0x1c421086, 0x2b5abc00, 0x2318bc00, 0x1d18b800,
+    0x85f18bc00, 0x843d18f800, 0x211b400, 0x1ec1f800, 0x18213c42, 0x3d18c400, 0x8a8c400, 0x155ad400,
+    0x12632400, 0x888a8c400, 0x1e223c00, 0x0, 0x0, 0x0, 0x0
+]

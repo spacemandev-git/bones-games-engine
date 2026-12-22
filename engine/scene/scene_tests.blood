@@ -1,0 +1,245 @@
+namespace scene
+
+const YARD: str = """
+// A small yard.
+scene yard min=-20,-1,-20 max=20,10,20
+
+prefab lamp height=3 color=#ffcc88   // a post with a light
+  entity post
+    mesh cylinder size=0.1,$$height,0.1
+  entity bulb parent=post at=0,$$height,0
+    light point color=$$color power=$$height*10+5
+end
+
+prefab torch of=lamp height=1.5
+  set bulb.light.range=4
+end
+
+entity table   at=2, 0, 1  yaw=30 tags=furniture
+  mesh box size=1.2,0.75,0.8   // oak
+
+entity lamp1 of lamp height=4 at=5,0,0
+  set post.mesh.rough=0.2
+entity wall_torch of=torch at=0,1,-5
+  // no post on a wall
+  drop post
+entity cup
+  mesh cylinder size=0.08,0.1,0.08
+  place on top of table offset 0.2,0
+entity stone at=0,0,0
+  mesh rock size=0.5,0.4,0.5
+  place ring of 8 around table radius 3 on ground facing in
+// the end
+"""
+fn yard(s: Schemas) -> Doc { parse(YARD, s) }
+fn no_model(_name: str) -> Option<math.Aabb> { .None }
+
+test "a scene prints back exactly as written" {
+    let d = yard(Schemas.standard())
+    assert problems_text(d.problems) == ""
+    assert d.text() == YARD
+    let odd = "entity a\r\n  mesh box\n\n\nbogus line\nentity b // x\n  mehs box size=1"
+    assert parse(odd, Schemas.standard()).text() == odd
+}
+test "mistakes are answered with a line and a way out" {
+    let s = Schemas.standard()
+    let d = parse("""
+entity a at=1,2 yaw=30
+  mehs box
+  mesh bxo
+  mesh box colour=#fff rough=7
+  light pwoer=3
+entity a
+  sound gain=1
+  place ring of 8 arond a
+entity
+entiti c
+""", s)
+    let t = problems_text(d.problems)
+    for want in ["line 1: error: `at=1,2` must be three", "Did you mean `mesh`", "Did you mean `box`", "Did you mean `color`", "outside 0..1. Write rough=1", "Did you mean `power`", "already the name of another entity", "`sound` needs `file`", "`arond` is not a phrase", "line 9: error: `entity` needs a name", "Did you mean `entity`"] { assert t.contains(want) }
+}
+test "prefabs expand with parameters, variants, overrides and drops" {
+    let s = Schemas.standard()
+    let f = yard(s).flatten(s)
+    assert problems_text(f.problems) == ""
+    let bulb = f.items[(f.find("lamp1.bulb") ?? 0).to_u64()]
+    assert bulb.pos().sub(math.Vec3.new(5.0, 4.0, 0.0)).length() < 0.001
+    if bulb.block("light") is .Some(b) { assert s.num(b, "power") == 45.0 && s.num(b, "range") == 10.0 } else { assert false }
+    assert f.items[(f.find("lamp1.post") ?? 0).to_u64()].blocks[0].raw("rough") == "0.2"
+    // A part whose parent was dropped hangs on the instance instead.
+    assert f.find("wall_torch.post").is_none() && f.items[(f.find("wall_torch.bulb") ?? 0).to_u64()].pos().y == 2.5
+}
+test "prefab cycles, unknown parts and unknown parameters are reported" {
+    let s = Schemas.standard()
+    let d = parse("prefab a\n entity x of=b\nend\nprefab b\n entity y of=a\nend\nentity q of=a\nentity r of=aa\nentity p1 parent=p2\nentity p2 parent=p1\nprefab c w=1\n entity z\nend\nentity m of=c h=2\n set zz.at=0,1,0\n", s)
+    let t = problems_text(d.flatten(s).problems)
+    for want in ["prefab `a` contains itself: a > b > a", "there is no prefab `aa`", "each other's parents", "has no parameter `h`", "has no part `zz`"] { assert t.contains(want) }
+}
+test "layout rules resolve once and then stay put" {
+    let s = Schemas.standard()
+    let d = yard(s)
+    let bad: Vec<Problem> = []
+    let n = d.resolve(s, { m => no_model(m) }, { x, _z => x * 0.1 }, mut bad)
+    assert n == 2 && problems_text(bad) == ""
+    let cup = d.nodes[(d.find("cup") ?? 0).to_u64()].pos
+    assert (cup.y - 0.75).abs() < 0.002 && (cup.x - 2.0 - 0.2 * 0.866).abs() < 0.002
+    let f = d.flatten(s)
+    let one = f.items[(f.find("stone.1") ?? 0).to_u64()]
+    let p = one.pos()
+    assert (p.sub(math.Vec3.new(2.0, p.y, 1.0)).length() - 3.0).abs() < 0.002
+    assert one.forward().dot(math.Vec3.new(2.0 - p.x, 0.0, 1.0 - p.z)) > 2.9
+    let again = d.text()
+    assert d.resolve(s, { m => no_model(m) }, { x, _z => x * 0.1 }, mut bad) == 0 && d.text() == again
+    assert again.contains("place on top of table offset 0.2,0") && again.contains("spot at=")
+    let back = parse(again, s)
+    assert back.resolve(s, { m => no_model(m) }, { x, _z => x * 0.1 }, mut bad) == 0
+}
+test "scatter keeps its distance and avoids what it is told to" {
+    let s = Schemas.standard()
+    let t = "entity hut at=0,0,0\n  mesh box size=6,3,6\nentity road\n  path points=-20,8;20,8 width=2\nentity tree\n  mesh cone size=1,3,1\n  place scatter 60 in -20,-20,20,20 spacing 2 avoiding hut,road on ground scale 0.8..1.2 seed 4\n"
+    let d = parse(t, s)
+    let bad: Vec<Problem> = []
+    let _ = d.resolve(s, { m => no_model(m) }, { _x, _z => 0.0 }, mut bad)
+    let f = d.flatten(s)
+    let trees = [i.pos() for i in f.items if i.copy > 0]
+    assert trees.len() == 60 && bad.len() == 0
+    for a in 0..trees.len() {
+        assert !(trees[a].x.abs() < 3.3 && trees[a].z.abs() < 3.3) && (trees[a].z - 8.0).abs() > 1.3
+        for b in 0..a { assert trees[a].sub(trees[b]).length() >= 1.999 }
+    }
+}
+const PAIR: str = "entity table at=1,0,0 // keep me\n  mesh box size=1,1,1\nentity cup parent=table at=0,1,0\n  light point power=2\nentity chair at=4,0,0\n  place facing table on ground\n"
+fn does(mut e: Editor, text: str) { assert e.apply_text("a", e.rev, text).text.starts_with("ok") }
+
+test "edits apply, undo and redo exactly" {
+    let s = Schemas.standard()
+    let e = Editor.new(parse(PAIR, s), s)
+    does(mut e, "set table at=2,0,0 mesh.color=#ff0000\nmove chair by 1,0,0")
+    does(mut e, "rename table desk")
+    let t = e.doc.text()
+    assert t.contains("entity desk at=2,0,0 id=table  // keep me") && t.contains("parent=desk") && t.contains("place facing desk on ground") && t.contains("entity chair at=5,0,0")
+    does(mut e, "add entity vase parent=desk at=0,1,0\n  mesh cylinder size=0.1,0.3,0.1\ngroup set desk chair")
+    assert e.doc.text().contains("entity set at=3.5,0,0") && e.doc.text().contains("entity desk at=-1.5,0,0")
+    does(mut e, "remove desk")
+    assert e.doc.find("desk").is_none() && e.doc.text().contains("entity cup parent=set at=-1.5,1,0")
+    let end = e.doc.text()
+    assert e.undo().starts_with("undid a's remove desk")
+    while !e.undo().is_empty() {}
+    assert e.doc.text() == PAIR && e.doc.find("vase").is_none() && e.doc.find("table").is_some()
+    while !e.redo().is_empty() {}
+    assert e.doc.text() == end && e.rev == 13
+}
+test "a refused edit changes nothing and says why" {
+    let s = Schemas.standard()
+    let e = Editor.new(parse(PAIR, s), s)
+    for (ops, want) in [("set tabel at=1,1,1", "Did you mean `table`"), ("set table at=1,2", "three numbers"), ("set chair at=9,0,0\nset cup light.power=lots", "not a number"), ("set table parent=cup", "hangs on `table` itself"), ("add entity cup", "already exists"), ("sett cup x=1", "Did you mean `set`"), ("set table colour=red", "has no `colour`")] {
+        let o = e.apply_text("a", e.rev, ops)
+        assert !o.ok && o.text.starts_with("Nothing was changed") && o.text.contains(want)
+        assert e.doc.text() == PAIR && e.rev == 1
+    }
+}
+test "a late agent learns who changed the value first" {
+    let s = Schemas.standard()
+    let e = Editor.new(parse(PAIR, s), s)
+    assert e.apply_text("ann", 1, "set table at=3,0,0").ok
+    assert e.apply_text("bob", 1, "set chair at=7,0,0").ok
+    let o = e.apply_text("bob", 1, "set table at=9,0,0")
+    assert !o.ok && o.text.contains("ann set `table` at from `1,0,0` to `3,0,0` in revision 2")
+    assert e.apply_text("bob", o.rev, "set table at=9,0,0").ok
+}
+test "three-way merge takes both sides and explains conflicts" {
+    let s = Schemas.standard()
+    let base = parse(PAIR, s)
+    let ours = parse("entity desk at=2,0,0 id=table // keep me\n  mesh box size=1,1,1 color=#00ff00\nentity cup parent=desk at=0,1,0\n  light point power=2\nentity chair at=4,0,0\n  place facing desk on ground\n", s)
+    let theirs = parse("entity table at=5,0,0 // keep me\n  mesh box size=1,2,1\nentity cup parent=table at=0,1,0\n  light point power=9\n  body dynamic mass=4\nentity rug parent=table\n  mesh box size=2,0.02,2\n", s)
+    let m = merge(base, ours, theirs, s)
+    let t = m.doc.text()
+    for want in ["entity desk at=2,0,0 id=table", "size=1,2,1 color=#00ff00", "power=9", "body dynamic mass=4", "entity rug parent=desk"] { assert t.contains(want) }
+    // Ours also changed the chair, by renaming what it faces.
+    assert m.conflicts.len() == 2 && m.conflicts[0].text.contains("ours to `2,0,0`, theirs to `5,0,0`") && m.conflicts[1].text.contains("They removed `chair`, but we changed its place")
+    assert m.doc.flatten(s).problems.len() == 0
+}
+test "the difference of two scenes, applied, gives the second" {
+    let s = Schemas.standard()
+    let a = yard(s)
+    let b = parse(YARD.replace("power=$$height*10+5", "power=7").replace("at=5,0,0", "at=6,0,0").replace("  mesh rock size=0.5,0.4,0.5\n", "  mesh rock size=0.5,0.4,0.5\n  body dynamic mass=3\n").replace("entity cup\n", "entity cup2 id=cup\n"), s)
+    let e = Editor.new(a, s)
+    let v = diff(e.doc, b)
+    let bad: Vec<Problem> = []
+    assert parse_ops(ops_text(v), mut bad) == v && bad.len() == 0
+    assert e.apply("x", 1, v).text == "ok, revision 2"
+    assert diff(e.doc, b).len() == 0
+}
+fn judged(t: str, s: Schemas) -> Vec<Finding> {
+    let d = parse(t, s)
+    let b = d.build(s, { m => no_model(m) }, { _x, _z => 0.0 })
+    criticise(d, s, b, { _x, _z => 0.0 }, { f => f == "there.ogg" }, { a, c => b.walk.reaches(a, c) }, Taste {})
+}
+test "the critic finds what is wrong and its fixes work" {
+    let s = Schemas.standard()
+    let t = """
+scene bad min=-20,-1,-20 max=20,10,20
+entity wall at=0,0,0
+  mesh box size=10,3,0.3
+entity crate at=5,2,5
+  mesh box colour=#884422
+entity crate at=5,2,5
+  mesh box
+entity barrel at=-5,-0.9,5
+  mesh cylinder size=0.6,1,0.6
+entity far at=50,0,0
+  mesh box
+entity child parent=wal at=0,3,0
+  mesh box size=0.2,0.2,0.2
+entity start at=0,0,0
+  spawn
+entity bell
+  sound nope.ogg
+entity radio at=-3,0,3
+  mesh box size=0.4,0.3,0.2
+  sound there.ogg
+"""
+    let v = judged(t, s)
+    let text = findings_text(v)
+    for want in ["duplicate-name", "floating", "buried", "outside", "broken: line 12", "spawn-blocked", "missing-asset", "dark", "has no field `colour`", "same size in the same place"] { assert text.contains(want) }
+    let e = Editor.new(parse(t, s), s.clone())
+    // Fixes are independent, so each is applied by itself.
+    for _round in 0..4 {
+        for f in judged(e.doc.text(), s) { if !f.fix.is_empty() { let _ = e.apply_text("critic", e.rev, f.fix).ok } }
+    }
+    let left = judged(e.doc.text(), s)
+    assert left.len() == 1 && left[0].code == "missing-asset"
+}
+test "goals behind walls are unreachable until there is a door" {
+    let s = Schemas.standard()
+    let room = "scene room min=-6,0,-6 max=6,4,6\nentity sun\n  sun\nentity start at=0,0,4\n  spawn\nentity prize at=0,0,-4\n  goal\nentity left at=-3.5,0,0\n  mesh box size=5,3,0.3\nentity right at=3.5,0,0\n  mesh box size=5,3,0.3\n"
+    assert judged("${room}entity door\n  mesh box size=2,3,0.3\n", s)[0].code == "unreachable"
+    assert judged("${room}entity door\n  mesh arch size=2,3,0.3\n", s).len() == 0
+    assert judged(room, s).len() == 0
+}
+test "a live edit is a small difference and keeps state" {
+    let s = Schemas.standard()
+    let a = parse(PAIR, s).flatten(s)
+    let b = parse(PAIR.replace("entity chair at=4,0,0", "entity seat id=chair at=4,0,1").replace("power=2", "power=3").replace("entity cup", "entity vase\nentity cup"), s).flatten(s)
+    let d = delta(a, b)
+    assert d.added.len() == 1 && d.removed.len() == 0 && d.changed.len() == 2
+    let state: Vec<u32> = [10, 20, 30]
+    assert d.carry(state, { _i => 0 }) == [10u32, 0, 20, 30]
+}
+test "picking, labels and maps agree with the scene" {
+    let s = Schemas.standard()
+    let d = parse("scene p min=-5,0,-5 max=5,4,5\nentity post at=0,0,0\n  mesh cylinder size=1,2,1 color=#ff0000\nentity block at=0,0,-3 yaw=30\n  mesh box size=4,3,1\nentity stone at=2,0,2\n  mesh rock size=0.5,0.5,0.5\n", s)
+    let b = d.build(s, { m => no_model(m) }, { _x, _z => 0.0 })
+    let v = b.id_view(Lens { eye: math.Vec3.new(0.0, 1.0, 6.0), target: math.Vec3.new(0.0, 1.0, 0.0) }, 160, 90, .None)
+    let seen = b.pick(v, 640, 360, 1280, 720)
+    assert seen.starts_with("post, 5.5") && b.pick(v, 1000, 360, 1280, 720).starts_with("nothing")
+    assert v.at(560, 260, 1280, 720) == b.flat.find("block")
+    let c = Canvas.new(640, 360, Ink { r: 0, g: 0, b: 0 })
+    assert b.label(v, mut c, 0.5) == 3
+    let m = b.map(d, s, { _x, _z => 0.0 }, math.Vec3.splat(0.2), MapView { size: 268, names: false })
+    // The post's red, off its middle and off the grid lines.
+    let i = (138u64 * 268 + 138) * 4
+    assert m.w == 268 && m.px[i] > 150 && m.px[i + 1] < 60
+    assert b.ascii(d, s, 40).contains("A block") && b.outline(d).contains("stone at 2,0,2 size 0.5")
+    assert b.near("post", 3.0).starts_with("block") || b.near("post", 3.0).starts_with("stone")
+}

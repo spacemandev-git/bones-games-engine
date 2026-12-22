@@ -1,0 +1,156 @@
+namespace scene
+
+/// What a field may hold. `Ref` names another entity, `Asset` a file.
+@derive(Copy, Eq) pub enum FieldType { Number, Int, Bool, Text, Choice, Color, Vec2, Vec3, Points, Asset, Ref }
+pub struct Field {
+    pub name: str
+    pub kind: FieldType = FieldType.Number
+    pub choices: Vec<str> = []
+    /// Shown to agents, and accepted after a number.
+    pub unit: str = ""
+    pub min: f32 = std.f32.MIN
+    pub max: f32 = std.f32.MAX
+    /// As it would be written; empty means none.
+    pub default: str = ""
+    pub required: bool = false
+    pub doc: str = ""
+}
+/// What one block word means. The first field may be written without its name: `light spot` is `light kind=spot`.
+pub struct BlockDef {
+    pub word: str
+    /// What the scene tools use it as: `shape`, `light`, `sun`, `spawn`, `goal`, `path`, `zone`, `camera` or empty.
+    pub role: str = ""
+    pub doc: str = ""
+    /// Accepts fields that are not listed: script parameters.
+    pub open: bool = false
+    pub fields: Vec<Field> = []
+}
+/// Every block word a game understands. Systems add theirs with `add` or, as text, `add_text`.
+pub struct Schemas { pub defs: Vec<BlockDef> = [], index: Map<str, u64> = Map.new() }
+
+pub fn Schemas.new() -> Schemas { Schemas {} }
+/// `mesh`, `model`, `light`, `sun`, `sky`, `body`, `trigger`, `spawn`, `goal`, `sound`, `effect`, `vehicle`, `water`, `terrain`, `camera`, `path`, `script`.
+pub fn Schemas.standard() -> Schemas {
+    let s = Schemas.new()
+    let _ = s.add_text(STANDARD)
+    s
+}
+/// Replaces a block of the same name.
+pub fn Schemas.add(mut s: Schemas, move d: BlockDef) {
+    if s.index.get_cloned(d.word) is .Some(i) {
+        s.defs[i] = d
+        return
+    }
+    s.index.insert(d.word.clone(), s.defs.len())
+    s.defs.push(d)
+}
+pub fn Schemas.find(s: Schemas, word: str) -> Option<view BlockDef> {
+    let .Some(i) = s.index.get_cloned(word) else { return .None }
+    s.defs.get_view(i)
+}
+pub fn Schemas.role(s: Schemas, word: str) -> view str {
+    if s.index.get_cloned(word) is .Some(i) { return s.defs[i].role }
+    ""
+}
+pub fn Schemas.words(s: Schemas) -> Vec<str> { [d.word.clone() for d in s.defs] }
+fn BlockDef.field(d: BlockDef, name: str) -> Option<view Field> {
+    for i in 0..d.fields.len() { if d.fields[i].name == name { return d.fields.get_view(i) } }
+    .None
+}
+fn BlockDef.field_names(d: BlockDef) -> Vec<str> { [f.name.clone() for f in d.fields] }
+const TYPES: [str; 11] = ["number", "int", "bool", "text", "choice", "color", "vec2", "vec3", "points", "asset", "ref"]
+fn type_of(word: str) -> Option<FieldType> {
+    let t: FieldType = match word { "number" => FieldType.Number, "int" => .Int, "bool" => .Bool, "text" => .Text, "choice" => .Choice, "color" => .Color, "vec2" => .Vec2, "vec3" => .Vec3, "points" => .Points, "asset" => .Asset, "ref" => .Ref, _ => return .None }
+    .Some(t)
+}
+pub fn FieldType.text(t: FieldType) -> str {
+    match t { .Number => "number", .Int => "int", .Bool => "bool", .Text => "text", .Choice => "choice", .Color => "color", .Vec2 => "vec2", .Vec3 => "vec3", .Points => "points", .Asset => "asset", .Ref => "ref" }
+}
+/// Reads schemas written as text:
+/// ```
+/// block light role=light doc="A lamp."
+///   field kind choice of=point,spot default=point
+///   field power number unit=cd range=0..100000 default=100 doc="Brightness."
+/// ```
+pub fn Schemas.add_text(mut s: Schemas, text: str) -> Vec<Problem> {
+    let bad: Vec<Problem> = []
+    let at: u32 = 0
+    let cur: Option<BlockDef> = .None
+    for line in text.lines() {
+        at += 1
+        let l = Line {}
+        let why = split_line(line, 0, line.len(), mut l)
+        if !why.is_empty() {
+            bad.push(Problem { line: at, what: why })
+            continue
+        }
+        if l.word.is_empty() { continue }
+        if l.word == "block" && l.args.len() > 0 {
+            if cur is .Some(d) { s.add(d.clone()) }
+            cur = .Some(BlockDef { word: l.args[0].value.clone(), role: l.get("role").to_owned(), doc: l.get("doc").to_owned(), open: l.get("open") == "yes" })
+            continue
+        }
+        if l.word != "field" || l.args.len() < 2 || cur.is_none() {
+            bad.push(Problem { line: at, what: "expected `block NAME` or `field NAME TYPE` under a block", fix: suggest(l.word, ["block", "field"]) })
+            continue
+        }
+        let .Some(kind) = type_of(l.args[1].value) else {
+            bad.push(Problem { line: at, what: "`${l.args[1].value}` is not a field type", fix: suggest(l.args[1].value, TYPES) })
+            continue
+        }
+        let f = Field { name: l.args[0].value.clone(), kind, unit: l.get("unit").to_owned(), default: l.get("default").to_owned(), required: l.get("required") == "yes", doc: l.get("doc").to_owned() }
+        if l.has("of") { f.choices = l.get("of").to_owned().split(",") }
+        if l.has("range") {
+            let r = l.get("range").to_owned().split("..")
+            f.min = parse_number(r[0], "") ?? std.f32.MIN
+            if r.len() > 1 { f.max = parse_number(r[1], "") ?? std.f32.MAX }
+        }
+        if cur is .Some(d) {
+            let e = d.clone()
+            e.fields.push(f)
+            cur = .Some(e)
+        }
+    }
+    if cur is .Some(d) { s.add(d.clone()) }
+    bad
+}
+/// Empty when `value` fits the field, else what is wrong.
+fn Field.complaint(f: Field, value: str) -> (str, str) {
+    let n = f.name
+    match f.kind {
+        .Number | .Int => {
+            let .Some(x) = parse_number(value, f.unit) else {
+                let u = if f.unit.is_empty() { "" } else { " in ${f.unit}" }
+                return ("`$n=$value` is not a number", "Write one number$u, such as $n=${if f.default.is_empty() { "1" } else { f.default.clone() }}")
+            }
+            if f.kind == .Int && x != x.floor() { return ("`$n=$value` must be a whole number", "Write $n=${number_text(x.round())}") }
+            if x < f.min || x > f.max { return ("`$n=$value` is outside ${number_text(f.min)}..${number_text(f.max)}${f.unit}", "Write $n=${number_text(x.clamp(f.min, f.max))}") }
+        }
+        .Bool => if value != "yes" && value != "no" { return ("`$n=$value` must be yes or no", "Write $n=${if value == "true" || value == "1" || value == "on" { "yes" } else { "no" }}") }
+        .Choice => if !f.choices.contains(value) { return ("`$value` is not a ${n}", suggest(value, f.choices)) }
+        .Color => if parse_color(value).is_none() { return ("`$n=$value` is not a colour", "Write $n=#rrggbb") }
+        .Vec2 => if (parse_numbers(value, f.unit) ?? []).len() != 2 { return ("`$n=$value` must be two numbers", "Write $n=1,2") }
+        .Vec3 => if (parse_numbers(value, f.unit) ?? []).len() != 3 { return ("`$n=$value` must be three numbers", "Write $n=1,2,3") }
+        .Points => if (parse_points(value) ?? []).len() < 2 { return ("`$n` must be two or more x,z points", "Write $n=0,0;5,0;5,8") }
+        .Text | .Asset | .Ref => if value.is_empty() { return ("`$n` is empty", "Give it a value or remove it") }
+    }
+    ("", "")
+}
+/// A reference an agent can read: every block, field, type, unit, range, default and meaning.
+pub fn Schemas.reference(s: Schemas) -> str {
+    let o = ""
+    for d in s.defs {
+        o.push("${d.word}: ${d.doc}\n")
+        for f in d.fields {
+            o.push("  ${f.name}")
+            if f.kind == .Choice { o.push(" ${std.text.join(f.choices, "|")}") } else { o.push(" ${f.kind.text()}") }
+            if !f.unit.is_empty() { o.push(" [${f.unit}]") }
+            if f.min > std.f32.MIN || f.max < std.f32.MAX { o.push(" ${if f.min > std.f32.MIN { number_text(f.min) } else { "" }}..${if f.max < std.f32.MAX { number_text(f.max) } else { "" }}") }
+            if !f.default.is_empty() { o.push(" = ${f.default}") }
+            if f.required { o.push(" required") }
+            o.push(if f.doc.is_empty() { "\n" } else { "  ${f.doc}\n" })
+        }
+        if d.open { o.push("  ...any other name=value\n") }
+    }
+    o
+}

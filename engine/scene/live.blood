@@ -1,0 +1,88 @@
+namespace scene
+
+@derive(Copy) pub struct Pair { pub old: u32, pub new: u32, pub moved: bool, pub blocks: bool }
+/// What a running game has to do to follow a scene that was edited. Indices are into the items of the two scenes.
+pub struct Delta { pub added: Vec<u32> = [], pub removed: Vec<u32> = [], pub changed: Vec<Pair> = [], same: Vec<u32> = [] }
+
+/// Compares by id, so a renamed entity keeps its state.
+pub fn delta(old: Flat, new: Flat) -> Delta {
+    let d = Delta { same: Vec.filled(new.items.len(), NONE) }
+    let at: Map<str, u32> = Map.with_capacity(old.items.len() * 5 / 4)
+    for i in 0..old.items.len() { at.insert(old.items[i].id.clone(), i.to_u32()) }
+    let kept: Vec<bool> = Vec.filled(old.items.len(), false)
+    for i in 0..new.items.len() {
+        let n = new.items[i]
+        let .Some(k) = at.get_cloned(n.id) else {
+            d.added.push(i.to_u32())
+            continue
+        }
+        kept[k.to_u64()] = true
+        d.same[i] = k
+        let o = old.items[k.to_u64()]
+        let moved = o.world != n.world
+        let blocks = o.blocks != n.blocks || o.tags != n.tags
+        if moved || blocks { d.changed.push(Pair { old: k, new: i.to_u32(), moved, blocks }) }
+    }
+    for i in 0..kept.len() { if !kept[i] { d.removed.push(i.to_u32()) } }
+    d
+}
+/// Carries per-item running state over to the new scene; new items get `fresh(index)`.
+pub fn Delta.carry<T: std.Clone>(d: Delta, state: [T], fresh: |u32| -> T from {}) -> Vec<T> {
+    let v: Vec<T> = Vec.with_capacity(d.same.len())
+    for i in 0..d.same.len() { v.push(if d.same[i] == NONE { fresh(i.to_u32()) } else { state[d.same[i].to_u64()].clone() }) }
+    v
+}
+pub fn Delta.is_empty(d: Delta) -> bool { d.added.len() + d.removed.len() + d.changed.len() == 0 }
+/// "2 added, 1 moved: lamp1, table ..."
+pub fn Delta.text(d: Delta, old: Flat, new: Flat) -> str {
+    let (moved, blocks) = (0u64, 0u64)
+    let names: Vec<str> = []
+    for i in d.added { if names.len() < 8 { names.push("+${new.items[i.to_u64()].name}") } }
+    for i in d.removed { if names.len() < 8 { names.push("-${old.items[i.to_u64()].name}") } }
+    for p in d.changed {
+        if p.moved { moved += 1 }
+        if p.blocks { blocks += 1 }
+        if names.len() < 8 { names.push(new.items[p.new.to_u64()].name.clone()) }
+    }
+    "${d.added.len()} added, ${d.removed.len()} removed, $moved moved, $blocks changed: ${std.text.join(names, " ")}${if d.added.len() + d.removed.len() + d.changed.len() > names.len() { " ..." } else { "" }}"
+}
+
+/// Follows a file. The first answer is the file as it is; later ones come when its content has changed.
+/// Works in the browser too, where every look is a request.
+pub struct Watch {
+    pub path: str
+    /// Frames between looks.
+    pub every: u32 = 15
+    /// The last look found no file.
+    pub missing: bool = false
+    ticket: u32 = 0
+    wait: u32 = 0
+    last: Vec<u8> = []
+    seen: bool = false
+}
+pub fn Watch.new(path: str) -> Watch { Watch { path: path.clone() } }
+/// Call once a frame. The new text, when there is one.
+pub fn Watch.poll(mut w: Watch) -> Option<str> needs { rhi.Plat } {
+    if w.ticket == 0 {
+        if w.wait > 0 {
+            w.wait -= 1
+            return .None
+        }
+        w.ticket = rhi.Plat.file_open(w.path)
+        w.wait = w.every
+    }
+    let n = rhi.Plat.file_size(w.ticket)
+    if n == -1 { return .None }
+    let v: Vec<u8> = Vec.filled(if n < 0 { 0 } else { n.to_u64() }, 0u8)
+    let _ = rhi.Plat.file_read(w.ticket, mut v)
+    w.ticket = 0
+    w.missing = n < 0
+    // An editor that is just writing leaves the file empty for a moment.
+    if n <= 0 || (w.seen && v == w.last) { return .None }
+    let t = std.text.from_utf8_slice(v) ?? { return .None }
+    w.last = v
+    w.seen = true
+    .Some(t)
+}
+/// Tells the watcher that the game itself wrote this text.
+pub fn Watch.wrote(mut w: Watch, text: str) { w.last = std.bytes.of_str(text) }

@@ -1,0 +1,522 @@
+namespace scene
+
+/// `key=value`. `bare` values were written alone and stand for the schema's first field.
+@derive(Eq) pub struct Arg { pub key: str, pub value: str, pub bare: bool = false }
+
+/// One line of a scene: a word, then arguments. Edit it with `set` and `unset` so that it prints again.
+pub struct Line {
+    pub word: str = ""
+    pub args: Vec<Arg> = []
+    pub line: u32 = 0
+    /// Blank and comment lines above it, as written.
+    pub lead: str = ""
+    /// Comment at its end.
+    pub note: str = ""
+    raw: str = ""
+}
+/// The value of `key`, or empty.
+pub fn Line.get(l: Line, key: str) -> view str {
+    for i in 0..l.args.len() { if l.args[i].key == key { return l.args[i].value } }
+    ""
+}
+pub fn Line.has(l: Line, key: str) -> bool {
+    for a in l.args { if a.key == key { return true } }
+    false
+}
+pub fn Line.set(mut l: Line, key: str, value: str) {
+    l.raw = ""
+    for i in 0..l.args.len() {
+        if l.args[i].key == key {
+            l.args[i].value = value.clone()
+            return
+        }
+    }
+    l.args.push(Arg { key: key.clone(), value: value.clone() })
+}
+pub fn Line.unset(mut l: Line, key: str) {
+    l.raw = ""
+    l.args.retain { a => a.key != key }
+}
+fn needs_quotes(v: str, bare: bool) -> bool {
+    if v.is_empty() || v.starts_with("//") { return true }
+    let b: [u8] = v
+    for c in b { if c == ' ' || c == '"' || c == '\t' || (bare && c == '=') { return true } }
+    b[b.len() - 1] == ','
+}
+fn push_arg(mut o: std.bytes.Bytes, a: Arg) {
+    if !a.key.is_empty() && !a.bare {
+        o.push_str(a.key)
+        o.push_byte('=')
+    }
+    if !needs_quotes(a.value, a.key.is_empty() || a.bare) {
+        o.push_str(a.value)
+        return
+    }
+    o.push_byte('"')
+    let b: [u8] = a.value
+    for c in b {
+        if c == '"' || c == '\\' { o.push_byte('\\') }
+        o.push_byte(c)
+    }
+    o.push_byte('"')
+}
+/// The arguments as they would be written, without the word.
+pub fn Line.args_text(l: Line) -> str {
+    let o = std.bytes.Bytes.new()
+    for i in 0..l.args.len() {
+        if i > 0 { o.push_byte(' ') }
+        push_arg(mut o, l.args[i])
+    }
+    o.to_str() ?? ""
+}
+fn Line.write(l: Line, mut o: std.bytes.Bytes, indent: u64) {
+    o.push_str(l.lead)
+    if !l.raw.is_empty() { o.push_str(l.raw) } else {
+        for _i in 0..indent { o.push_byte(' ') }
+        o.push_str(l.word)
+        for a in l.args {
+            o.push_byte(' ')
+            push_arg(mut o, a)
+        }
+        if !l.note.is_empty() {
+            o.push_str("  ")
+            o.push_str(l.note)
+        }
+    }
+    o.push_byte('\n')
+}
+
+/// Splits text[from..to] into words. Returns what is wrong, or empty.
+fn split_line(text: str, from: u64, to: u64, mut l: Line) -> str {
+    let b: [u8] = text
+    let i = from
+    loop {
+        while i < to && (b[i] == ' ' || b[i] == '\t' || b[i] == '\r') { i += 1 }
+        if i >= to { return "" }
+        if b[i] == '/' && i + 1 < to && b[i + 1] == '/' {
+            l.note = text[i..to].trim_end()
+            return ""
+        }
+        if l.word.is_empty() {
+            let s = i
+            while i < to && b[i] != ' ' && b[i] != '\t' && b[i] != '\r' { i += 1 }
+            l.word = text[s..i].clone()
+            continue
+        }
+        let s = i
+        while i < to && b[i] != '=' && b[i] != ' ' && b[i] != '\t' && b[i] != '"' && b[i] != '\r' { i += 1 }
+        let key: str = ""
+        if i < to && b[i] == '=' {
+            if i == s { return "`=` has no name before it. Write name=value without spaces around =" }
+            key = text[s..i].clone()
+            i += 1
+            s = i
+        } else { i = s }
+        if i < to && b[i] == '"' {
+            let v = std.bytes.Bytes.new()
+            i += 1
+            while i < to && b[i] != '"' {
+                if b[i] == '\\' && i + 1 < to { i += 1 }
+                v.push_byte(b[i])
+                i += 1
+            }
+            if i >= to { return "a quote is not closed. End the value with \"" }
+            i += 1
+            l.args.push(Arg { bare: key.is_empty(), key, value: v.to_str() ?? "" })
+            continue
+        }
+        while i < to && b[i] != ' ' && b[i] != '\t' && b[i] != '\r' { i += 1 }
+        let v: str = text[s..i].clone()
+        // `at=1, 2, 3` reads as `at=1,2,3`.
+        while v.ends_with(",") {
+            let j = i
+            while j < to && (b[j] == ' ' || b[j] == '\t') { j += 1 }
+            let e = j
+            while e < to && b[e] != ' ' && b[e] != '\t' && b[e] != '\r' { e += 1 }
+            if e == j { break }
+            v.push(text[j..e])
+            i = e
+        }
+        l.args.push(Arg { bare: key.is_empty(), key, value: v })
+    }
+}
+
+@derive(Copy, Eq) pub enum Kind { Scene, Include, Entity, Prefab }
+pub const NONE: u32 = 0xFFFFFFFFu32
+
+/// A top-level thing: the scene's own line, an include, an entity or a prefab. Its index in `Doc.nodes` never changes.
+pub struct Node {
+    pub kind: Kind
+    /// Unique among its neighbours.
+    pub name: str
+    pub head: Line
+    /// Blocks, and the lines `place`, `spot`, `set` and `drop`.
+    pub lines: Vec<Line> = []
+    /// Entities of a prefab.
+    pub kids: Vec<u32> = []
+    /// The prefab this entity belongs to, or `NONE`.
+    pub home: u32 = NONE
+    /// Removed; kept so that undo can bring it back.
+    pub dead: bool = false
+    /// Came from an included file: usable, not printed.
+    pub foreign: bool = false
+    end: str = ""
+    pub pos: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    /// Pitch, yaw, roll in degrees.
+    pub rot: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    pub scale: math.Vec3 = math.Vec3 { x: 1.0, y: 1.0, z: 1.0 }
+}
+/// Stays the same when the entity is renamed.
+pub fn Node.id(n: Node) -> view str {
+    let i = n.head.get("id")
+    if i.is_empty() { return n.name }
+    i
+}
+pub fn Node.line_of(n: Node, word: str) -> Option<view Line> {
+    for i in 0..n.lines.len() { if n.lines[i].word == word { return n.lines.get_view(i) } }
+    .None
+}
+pub fn Node.tags(n: Node) -> view str { n.head.get("tags") }
+
+/// A scene as written: every comment, blank line and order kept. Read with `parse`, print with `text`.
+pub struct Doc {
+    pub nodes: Vec<Node> = []
+    /// Print order of everything that is not inside a prefab.
+    pub top: Vec<u32> = []
+    index: Map<str, u32> = Map.new()
+    tail: str = ""
+    open_end: bool = false
+    pub problems: Vec<Problem> = []
+}
+
+/// Words of an entity's first line. Anything else is a parameter of its prefab.
+const HEAD: [str; 9] = ["name", "id", "of", "at", "yaw", "rot", "scale", "parent", "tags"]
+/// Lines with a meaning of their own inside an entity.
+const LINES: [str; 4] = ["place", "spot", "set", "drop"]
+fn has_word(ws: [str], w: str) -> bool {
+    for x in ws { if x == w { return true } }
+    false
+}
+fn is_head(k: str) -> bool { has_word(HEAD, k) }
+fn arg_names(v: [Arg]) -> Vec<str> { [a.key.clone() for a in v] }
+
+fn good_name(s: str) -> bool {
+    let b: [u8] = s
+    for c in b { if !(std.text.is_ascii_alnum(c) || c == '_' || c == '-' || c >= 128) { return false } }
+    b.len() > 0
+}
+fn clean_name(s: str) -> str {
+    let o = std.bytes.Bytes.new()
+    let b: [u8] = s
+    for c in b { o.push_byte(if std.text.is_ascii_alnum(c) || c == '-' || c >= 128 { c } else { '_' }) }
+    o.to_str() ?? "thing"
+}
+
+/// Reads position, rotation and scale out of the header words. Returns what is wrong.
+fn Node.refresh(mut n: Node) -> Option<(str, str)> {
+    n.pos = math.Vec3.ZERO
+    n.rot = math.Vec3.ZERO
+    n.scale = math.Vec3.ONE
+    for i in 0..n.head.args.len() {
+        let k = n.head.args[i].key
+        if k == "at" {
+            n.pos = parse_vec3(n.head.args[i].value) ?? {
+                if n.head.args[i].value.contains("$$") { continue }
+                return .Some(("`at=${n.head.args[i].value}` must be three numbers", "Write at=x,y,z in metres"))
+            }
+        } else if k == "yaw" {
+            n.rot.y = parse_number(n.head.args[i].value, "deg") ?? {
+                if n.head.args[i].value.contains("$$") { continue }
+                return .Some(("`yaw=${n.head.args[i].value}` is not a number", "Write yaw=90 in degrees"))
+            }
+        } else if k == "rot" {
+            n.rot = parse_vec3(n.head.args[i].value.replace("deg", "")) ?? {
+                if n.head.args[i].value.contains("$$") { continue }
+                return .Some(("`rot=${n.head.args[i].value}` must be three numbers", "Write rot=pitch,yaw,roll in degrees"))
+            }
+        } else if k == "scale" {
+            let v = n.head.args[i].value
+            if v.contains("$$") { continue }
+            if parse_number(v, "") is .Some(x) { n.scale = math.Vec3.splat(x) } else {
+                n.scale = parse_vec3(v) ?? { return .Some(("`scale=$v` must be one or three numbers", "Write scale=1.5 or scale=1,2,1")) }
+            }
+            if n.scale.x == 0.0 || n.scale.y == 0.0 || n.scale.z == 0.0 { return .Some(("`scale=$v` is zero", "Write scale=1")) }
+        }
+    }
+    .None
+}
+/// Position, rotation (yaw, then pitch, then roll) and scale as a matrix.
+pub fn trs(pos: math.Vec3, rot: math.Vec3, scale: math.Vec3) -> math.Mat4 {
+    let r = std.f32.PI / 180.0
+    let q = math.Quat.from_rotation_y(rot.y * r)
+    if rot.x != 0.0 || rot.z != 0.0 { q = q.mul(math.Quat.from_rotation_x(rot.x * r)).mul(math.Quat.from_rotation_z(rot.z * r)) }
+    math.Mat4.from_scale_rotation_translation(scale, q, pos)
+}
+
+/// The edit that moves a value from a misspelt key to the right one, or nothing when `good` is unknown.
+fn set_op(owner: str, bad: str, before: str, good: str, value: str) -> str {
+    if good.is_empty() { return "" }
+    let b = std.bytes.Bytes.new()
+    push_arg(mut b, Arg { key: "$before$good", value: if value.is_empty() { "on" } else { value.clone() } })
+    "set $owner $bad= ${b.to_str() ?? ""}"
+}
+/// Names the bare words of a block after its schema and checks every value. Values with `$` are checked when expanded.
+fn check_line(s: Schemas, mut l: Line, owner: str, nth: u64, mut out: Vec<Problem>) {
+    let word = if nth < 2 { l.word.clone() } else { "${l.word}#$nth" }
+    if l.word == "place" {
+        for i in 0..l.args.len() {
+            if !l.args[i].bare {
+                out.push(Problem { line: l.line, entity: owner.clone(), what: "`place` is a phrase and takes no `${l.args[i].key}=`", fix: "Write for example: place ring of 8 around fountain radius 5" })
+                return
+            }
+            l.args[i].key = ""
+        }
+        if parse_rule(l) is .Err(why) { out.push(Problem { line: l.line, entity: owner.clone(), what: why }) }
+        return
+    }
+    if l.word == "set" {
+        for a in l.args { if a.bare || a.key.split(".").len() < 2 { out.push(Problem { line: l.line, entity: owner.clone(), what: "`${a.value}` does not say what to set", fix: "Write set part.block.field=value or set part.at=x,y,z" }) } }
+        return
+    }
+    if l.word == "drop" {
+        for i in 0..l.args.len() { l.args[i].key = "part" }
+        return
+    }
+    if l.word == "spot" {
+        for a in l.args {
+            if a.key == "at" && parse_vec3(a.value).is_some() { continue }
+            if (a.key == "yaw" || a.key == "scale") && parse_number(a.value, "deg").is_some() { continue }
+            out.push(Problem { line: l.line, entity: owner.clone(), what: "`spot` takes at=x,y,z yaw=degrees scale=number", fix: "Remove `place`'s spots and they are worked out again" })
+            return
+        }
+        return
+    }
+    let .Some(d) = s.find(l.word) else {
+        let known = s.words()
+        for w in LINES { known.push(w.clone()) }
+        out.push(Problem { line: l.line, entity: owner.clone(), what: "`${l.word}` is not a block this game knows", fix: suggest(l.word, known), ops: set_op(owner, word, "", nearest(l.word, known), l.args_text()) })
+        return
+    }
+    let used = false
+    for i in 0..l.args.len() {
+        if l.args[i].bare {
+            if used || d.fields.len() == 0 {
+                out.push(Problem { line: l.line, entity: owner.clone(), what: "`${l.args[i].value}` in `${l.word}` has no name", fix: "Write field=value; `${l.word}` has ${std.text.join(d.field_names(), ", ")}" })
+                l.args[i].key = "?"
+                continue
+            }
+            used = true
+            l.args[i].key = d.fields[0].name.clone()
+        }
+        let .Some(f) = d.field(l.args[i].key) else {
+            if !d.open { out.push(Problem { line: l.line, entity: owner.clone(), what: "`${l.word}` has no field `${l.args[i].key}`", fix: suggest(l.args[i].key, d.field_names()), ops: set_op(owner, "$word.${l.args[i].key}", "$word.", nearest(l.args[i].key, d.field_names()), l.args[i].value) }) }
+            continue
+        }
+        if l.args[i].value.contains("$$") { continue }
+        let (why, fix) = f.complaint(l.args[i].value)
+        if why.is_empty() { continue }
+        let good = if f.kind == .Choice { nearest(l.args[i].value, f.choices) } else if fix.starts_with("Write ${f.name}=") && !fix.ends_with("rrggbb") { fix[7 + f.name.len()..].clone() } else { "" }
+        out.push(Problem { line: l.line, entity: owner.clone(), what: why, fix, ops: if good.is_empty() { "" } else { "set $owner $word.${f.name}=$good" } })
+    }
+    for f in d.fields { if f.required && !l.has(f.name) { out.push(Problem { line: l.line, entity: owner.clone(), what: "`${l.word}` needs `${f.name}`", fix: "Add ${f.name}=${if f.default.is_empty() { "..." } else { f.default.clone() }}${if f.doc.is_empty() { "" } else { " (${f.doc})" }}" }) } }
+}
+
+pub fn Doc.path(d: Doc, i: u32) -> str {
+    let n = d.nodes[i.to_u64()]
+    if n.kind == .Prefab { return "${n.name}/" }
+    if n.home == NONE { n.name.clone() } else { "${d.nodes[n.home.to_u64()].name}/${n.name}" }
+}
+/// Index of an entity by name, of a prefab as `lamp/`, or of an entity inside a prefab as `lamp/bulb`.
+pub fn Doc.find(d: Doc, path: str) -> Option<u32> { d.index.get_cloned(path) }
+/// Names of the living entities of the scene, in order.
+pub fn Doc.names(d: Doc) -> Vec<str> {
+    let v: Vec<str> = []
+    for i in d.top { if d.nodes[i.to_u64()].kind == .Entity && !d.nodes[i.to_u64()].dead { v.push(d.nodes[i.to_u64()].name.clone()) } }
+    v
+}
+fn Doc.prefab_names(d: Doc) -> Vec<str> { [n.name.clone() for n in d.nodes if n.kind == .Prefab && !n.dead] }
+/// The scene's own line: `scene courtyard min=-30,-1,-30 max=30,20,30`.
+pub fn Doc.head(d: Doc) -> Option<view Line> {
+    for i in 0..d.nodes.len() { if d.nodes[i].kind == .Scene && !d.nodes[i].dead { return .Some(d.nodes[i].head) } }
+    .None
+}
+/// Files named by `include` lines. Read them and pass them to `link`.
+pub fn Doc.includes(d: Doc) -> Vec<str> { [n.name.clone() for n in d.nodes if n.kind == .Include && !n.dead] }
+/// Makes the prefabs of another file usable here.
+pub fn Doc.link(mut d: Doc, lib: Doc) {
+    for i in 0..lib.nodes.len() {
+        if lib.nodes[i].kind != .Prefab || lib.nodes[i].dead || d.index.contains("${lib.nodes[i].name}/") { continue }
+        let at = d.nodes.len().to_u32()
+        d.index.insert("${lib.nodes[i].name}/", at)
+        let kids: Vec<u32> = []
+        d.nodes.push(Node { foreign: true, ..lib.nodes[i].clone() })
+        for k in lib.nodes[i].kids {
+            let c = d.nodes.len().to_u32()
+            kids.push(c)
+            d.index.insert(lib.path(k), c)
+            d.nodes.push(Node { home: at, foreign: true, ..lib.nodes[k.to_u64()].clone() })
+        }
+        d.nodes[at.to_u64()].kids = kids
+    }
+}
+
+/// Reads a scene. Never fails: what cannot be understood is reported in `problems` and still printed back.
+pub fn parse(text: str, s: Schemas) -> Doc {
+    let b: [u8] = text
+    let n = b.len()
+    let d = Doc { open_end: n > 0 && b[n - 1] != '\n' }
+    d.nodes = Vec.with_capacity(n / 100 + 4)
+    let bad: Vec<Problem> = []
+    let i: u64 = 0
+    let lead = i
+    let row: u32 = 0
+    let prefab = NONE
+    let cur = NONE
+    let explicit: Vec<u32> = []
+    while i < n {
+        row += 1
+        let e = i
+        while e < n && b[e] != '\n' { e += 1 }
+        let start = i
+        i = e + 1
+        let f = start
+        while f < e && (b[f] == ' ' || b[f] == '\t' || b[f] == '\r') { f += 1 }
+        if f == e || (b[f] == '/' && f + 1 < e && b[f + 1] == '/') { continue }
+        let l = Line { line: row, args: Vec.with_capacity(4) }
+        let why = split_line(text, f, e, mut l)
+        if !why.is_empty() {
+            bad.push(Problem { line: row, what: why })
+            continue
+        }
+        if l.word == "end" {
+            if prefab == NONE {
+                bad.push(Problem { line: row, what: "`end` closes nothing", fix: "Remove it; only prefabs end with `end`" })
+                continue
+            }
+            d.nodes[prefab.to_u64()].end = text[lead..e].clone()
+            lead = std.num.min(i, n)
+            prefab = NONE
+            cur = NONE
+            continue
+        }
+        let kind = if l.word == "entity" { Kind.Entity } else if l.word == "prefab" { Kind.Prefab } else if l.word == "scene" { Kind.Scene } else if l.word == "include" { Kind.Include } else {
+            if cur == NONE {
+                bad.push(Problem { line: row, what: "`${l.word}` is not inside an entity", fix: suggest(l.word, ["entity", "prefab", "scene", "include", "end"]) })
+                continue
+            }
+            let near = if s.find(l.word).is_none() && !has_word(LINES, l.word) { nearest(l.word, ["entity", "prefab"]) } else { "" }
+            if !near.is_empty() {
+                bad.push(Problem { line: row, what: "`${l.word}` is not a word I know", fix: "Did you mean `$near`?" })
+                continue
+            }
+            l.lead = text[lead..start].clone()
+            l.raw = text[start..e].clone()
+            lead = std.num.min(i, n)
+            let nth: u64 = 1
+            for x in d.nodes[cur.to_u64()].lines { if x.word == l.word { nth += 1 } }
+            check_line(s, mut l, d.path(cur), nth, mut bad)
+            d.nodes[cur.to_u64()].lines.push(move l)
+            continue
+        }
+        l.lead = text[lead..start].clone()
+        l.raw = text[start..e].clone()
+        lead = std.num.min(i, n)
+        cur = d.adopt(kind, move l, prefab, mut bad)
+        if kind == .Prefab {
+            if prefab != NONE { bad.push(Problem { line: row, what: "a prefab cannot start inside prefab `${d.nodes[prefab.to_u64()].name}`", fix: "Write `end` before it" }) }
+            prefab = cur
+        } else if kind != .Entity { cur = NONE }
+        if cur != NONE && d.nodes[cur.to_u64()].head.has("id") { explicit.push(cur) }
+    }
+    if prefab != NONE { bad.push(Problem { line: d.nodes[prefab.to_u64()].head.line, entity: d.nodes[prefab.to_u64()].name.clone(), what: "prefab `${d.nodes[prefab.to_u64()].name}` has no `end`", fix: "Write `end` after its last entity" }) }
+    d.tail = text[lead..n].clone()
+    for x in explicit {
+        let id = d.nodes[x.to_u64()].id().to_owned()
+        if d.nodes[x.to_u64()].home == NONE && d.find(id) is .Some(o) && o != x && !d.nodes[o.to_u64()].head.has("id") {
+            bad.push(Problem { line: d.nodes[x.to_u64()].head.line, entity: d.nodes[x.to_u64()].name.clone(), what: "id `$id` also belongs to the entity named `$id`", fix: "Give one of them another id=" })
+        }
+    }
+    d.problems = bad
+    d
+}
+/// Puts a header line into the document as a new node and returns its index.
+fn Doc.adopt(mut d: Doc, kind: Kind, move l: Line, prefab: u32, mut bad: Vec<Problem>) -> u32 {
+    let at = d.nodes.len().to_u32()
+    // `of lamp` reads as `of=lamp`.
+    let k: u64 = 1
+    while k + 1 < l.args.len() {
+        if l.args[k].bare && l.args[k].value == "of" && l.args[k + 1].bare {
+            l.args[k + 1].key = "of"
+            l.args[k + 1].bare = false
+            let _ = l.args.remove(k) catch { _ => Arg { key: "", value: "" } }
+        }
+        k += 1
+    }
+    let row = l.line
+    let name: str = ""
+    if l.args.len() > 0 && l.args[0].bare {
+        l.args[0].key = "name"
+        name = l.args[0].value.clone()
+    } else { name = l.get("name").to_owned() }
+    if name.is_empty() {
+        name = "${l.word}_$at"
+        bad.push(Problem { line: row, what: "`${l.word}` needs a name", fix: "Write ${l.word} $name" })
+        l.raw = ""
+        let _ = l.args.insert(0, Arg { key: "name", value: name.clone(), bare: true }) catch { _ => {} }
+    } else if kind != .Include && !good_name(name) {
+        bad.push(Problem { line: row, entity: name.clone(), what: "the name `$name` holds a character that references cannot use", fix: "Use letters, digits, _ and -: `${clean_name(name)}`" })
+    }
+    let node = Node { kind, name, head: l, home: if kind == .Entity { prefab } else { NONE } }
+    if kind == .Entity || kind == .Prefab {
+        for q in 1..node.head.args.len() {
+            if node.head.args[q].bare { bad.push(Problem { line: row, entity: node.name.clone(), what: "`${node.head.args[q].value}` has no name", fix: "Write it as at=x,y,z or yaw=90 or parent=other" }) }
+        }
+        if kind == .Entity {
+            if !node.head.has("of") {
+                for a in node.head.args { if !a.bare && !is_head(a.key) { bad.push(Problem { line: row, entity: node.name.clone(), what: "an entity has no `${a.key}`", fix: suggest(a.key, HEAD) }) } }
+            }
+            if node.refresh() is .Some(w) { bad.push(Problem { line: row, entity: node.name.clone(), what: w.0, fix: w.1 }) }
+        }
+        node = d.unique(move node, at, mut bad)
+    }
+    if kind == .Entity && prefab != NONE { d.nodes[prefab.to_u64()].kids.push(at) } else { d.top.push(at) }
+    d.nodes.push(move node)
+    at
+}
+/// Indexes the node, first giving it a free name when its own is taken.
+fn Doc.unique(mut d: Doc, move n: Node, at: u32, mut bad: Vec<Problem>) -> Node {
+    let before = if n.kind == .Entity && n.home != NONE { "${d.nodes[n.home.to_u64()].name}/" } else { "" }
+    let after = if n.kind == .Prefab { "/" } else { "" }
+    let key = if before.is_empty() && after.is_empty() { n.name.clone() } else { "$before${n.name}$after" }
+    if d.index.get_cloned(key) is .Some(o) {
+        let k: u64 = 2
+        while d.index.contains("$before${n.name}_$k$after") { k += 1 }
+        let free = "${n.name}_$k"
+        let _ = o
+        bad.push(Problem { line: n.head.line, entity: free.clone(), what: "`${n.name}` is already the name of another ${n.head.word}", fix: "Rename this one; until then it is read as `$free`", ops: "rename $before$free$after $free" })
+        n.name = free.clone()
+        key = "$before$free$after"
+    }
+    d.index.insert(key, at)
+    n
+}
+
+fn Doc.write_node(d: Doc, i: u32, indent: u64, mut o: std.bytes.Bytes) {
+    let n = d.nodes[i.to_u64()]
+    if n.dead || n.foreign { return }
+    n.head.write(mut o, indent)
+    for l in n.lines { l.write(mut o, indent + 2) }
+    if n.kind == .Prefab {
+        for k in n.kids { d.write_node(k, indent + 2, mut o) }
+        o.push_str(if n.end.is_empty() { "end" } else { n.end })
+        o.push_byte('\n')
+    }
+}
+/// The document as text. Lines nobody edited come out exactly as they went in.
+pub fn Doc.text(d: Doc) -> str {
+    let o = std.bytes.Bytes.with_capacity(d.nodes.len() * 120 + 64)
+    for i in d.top { d.write_node(i, 0, mut o) }
+    o.push_str(d.tail)
+    if d.open_end && o.len() > 0 && o.view_of()[o.len() - 1] == '\n' { o.truncate(o.len() - 1) }
+    o.to_str() ?? ""
+}

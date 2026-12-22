@@ -1,0 +1,589 @@
+namespace scene
+
+@derive(Copy, Eq) pub enum Pattern { One, Ring, Row, Grid, Along, Scatter }
+/// A `place` line, understood. All lengths in metres, angles in degrees.
+pub struct Rule {
+    pub pattern: Pattern = Pattern.One
+    pub count: u32 = 1
+    pub columns: u32 = 1
+    /// Centre of a ring, path to follow, or area to scatter in: an entity, or numbers.
+    pub about: str = ""
+    pub radius: f32 = 0.0
+    pub every: f32 = 0.0
+    pub every_z: f32 = 0.0
+    pub from: str = ""
+    pub to: str = ""
+    /// Empty, `ground`, or the entity to stand on.
+    pub on: str = ""
+    pub offset_x: f32 = 0.0
+    pub offset_z: f32 = 0.0
+    /// `left`, `right`, `front` or `behind` of `beside`.
+    pub side: str = ""
+    pub beside: str = ""
+    pub gap: f32 = 0.0
+    /// Entity, `x,z`, `in`, `out`, `along` or `random`.
+    pub facing: str = ""
+    pub away: bool = false
+    pub turn: f32 = 0.0
+    pub sunk: f32 = 0.0
+    pub avoid: Vec<str> = []
+    pub seed: u32 = 1
+    pub scale_lo: f32 = 1.0
+    pub scale_hi: f32 = 1.0
+}
+pub const PLACE_HELP: str = "Phrases: on ground | on [top of] NAME | offset X,Z | left of / right of / in front of / behind NAME | gap M | facing [away from] NAME or X,Z | turn DEG | sunk M | ring of N around NAME or X,Z radius M | row of N every M | row of N from X,Z to X,Z | grid of CxR every M | along PATH every M | scatter N in NAME or X0,Z0,X1,Z1 | within M of NAME or X,Z | spacing M | avoiding A,B | seed N | scale A..B"
+
+struct Words { v: Vec<str>, i: u64 = 0, why: str = "" }
+fn Words.end(w: Words) -> bool { w.i >= w.v.len() }
+fn Words.next(mut w: Words, what: str) -> str {
+    if w.i >= w.v.len() {
+        if w.why.is_empty() { w.why = "`place` ends where $what should follow `${if w.i > 0 { w.v[w.i - 1].clone() } else { "place" }}`" }
+        return ""
+    }
+    w.i += 1
+    w.v[w.i - 1].clone()
+}
+fn Words.skip(mut w: Words, word: str) { if w.i < w.v.len() && w.v[w.i] == word { w.i += 1 } }
+fn Words.num(mut w: Words, what: str, unit: str) -> f32 {
+    let s = w.next(what)
+    let v = parse_number(s, unit) ?? {
+        if w.why.is_empty() { w.why = "`$s` in `place` should be $what" }
+        0.0
+    }
+    if !unit.is_empty() { w.skip(unit) }
+    v
+}
+const STARTS: [str; 24] = ["on", "ring", "row", "grid", "along", "scatter", "left", "right", "in", "front", "behind", "beside", "facing", "turn", "sunk", "offset", "gap", "radius", "every", "spacing", "avoiding", "seed", "scale", "within"]
+
+/// Understands a `place` line, or says what is wrong with it.
+pub fn parse_rule(l: Line) -> Result<Rule, str> {
+    let r = Rule {}
+    let w = Words { v: [a.value.clone() for a in l.args] }
+    while !w.end() && w.why.is_empty() {
+        let k = w.next("a phrase")
+        match k {
+            "on" => {
+                if w.i < w.v.len() && w.v[w.i] == "top" {
+                    w.i += 1
+                    w.skip("of")
+                }
+                w.skip("the")
+                r.on = w.next("`ground` or a name")
+            }
+            "offset" => {
+                let s = w.next("x,z")
+                let v = parse_numbers(s, "m") ?? []
+                if v.len() != 2 { w.why = "`offset $s` should be x,z such as 0.3,-0.1" } else {
+                    r.offset_x = v[0]
+                    r.offset_z = v[1]
+                }
+            }
+            "left" | "right" | "front" | "behind" | "beside" => {
+                w.skip("of")
+                r.side = if k == "beside" { "right" } else { k }
+                r.beside = w.next("a name")
+            }
+            "in" => {
+                w.skip("front")
+                w.skip("of")
+                r.side = "front"
+                r.beside = w.next("a name")
+            }
+            "gap" => r.gap = w.num("a distance", "m")
+            "facing" => {
+                if w.i < w.v.len() && w.v[w.i] == "away" {
+                    w.i += 1
+                    w.skip("from")
+                    r.away = true
+                }
+                r.facing = w.next("a name or x,z")
+            }
+            "turn" => r.turn = w.num("an angle", "deg")
+            "sunk" => r.sunk = w.num("a depth", "m")
+            "ring" | "row" | "grid" | "scatter" => {
+                w.skip("of")
+                if k == "grid" {
+                    let s = w.next("columns x rows")
+                    let n = s.split("x")
+                    r.columns = if n.len() == 2 { (std.num.parse_u64(n[0]) ?? 0).to_u32() } else { 0 }
+                    let rows = if n.len() == 2 { (std.num.parse_u64(n[1]) ?? 0).to_u32() } else { 0 }
+                    if r.columns == 0 || rows == 0 || r.columns > 1000 || rows > 1000 {
+                        w.why = "`grid of $s` should look like: grid of 4x3 every 2"
+                        continue
+                    }
+                    r.count = r.columns * rows
+                    r.pattern = .Grid
+                    continue
+                }
+                let n = w.num("a count", "")
+                if w.why.is_empty() && (n < 1.0 || n > 100000.0 || n != n.floor()) { w.why = "`$k of ${number_text(n)}` needs a whole count from 1 to 100000" }
+                r.count = n.to_u32()
+                r.pattern = if k == "ring" { Pattern.Ring } else if k == "row" { .Row } else { .Scatter }
+                if k == "ring" && w.i < w.v.len() && w.v[w.i] == "around" {
+                    w.i += 1
+                    r.about = w.next("a name or x,z")
+                }
+                if k == "scatter" && w.i < w.v.len() && w.v[w.i] == "in" {
+                    w.i += 1
+                    r.about = w.next("a name or x0,z0,x1,z1")
+                }
+            }
+            "within" => {
+                r.radius = w.num("a distance", "m")
+                w.skip("of")
+                r.about = w.next("a name or x,z")
+            }
+            "from" => r.from = w.next("x,z")
+            "to" => r.to = w.next("x,z")
+            "radius" => r.radius = w.num("a distance", "m")
+            "every" | "spacing" => {
+                let s = w.next("a distance")
+                let v = parse_numbers(s, "m") ?? []
+                w.skip("m")
+                if v.len() == 0 || v.len() > 2 || v[0] <= 0.0 { w.why = "`$k $s` should be a distance such as 2 or 2,3" } else {
+                    r.every = v[0]
+                    r.every_z = if v.len() > 1 { v[1] } else { v[0] }
+                }
+            }
+            "along" => {
+                r.pattern = .Along
+                r.about = w.next("the name of an entity with a path")
+            }
+            "avoiding" => for n in w.next("names").split(",") { if !n.is_empty() { r.avoid.push(n.clone()) } }
+            "seed" => r.seed = w.num("a number", "").to_u32()
+            "scale" => {
+                let s = w.next("a..b")
+                let p = s.split("..")
+                r.scale_lo = parse_number(p[0], "") ?? 0.0
+                r.scale_hi = if p.len() > 1 { parse_number(p[1], "") ?? 0.0 } else { r.scale_lo }
+                if r.scale_lo <= 0.0 || r.scale_hi < r.scale_lo { w.why = "`scale $s` should look like 0.8..1.2" }
+            }
+            _ => w.why = "`$k` is not a phrase `place` knows. ${suggest(k, STARTS)}"
+        }
+    }
+    if !w.why.is_empty() { return .Err(w.why.clone()) }
+    if (r.pattern == .Scatter && r.about.is_empty()) { return .Err("`scatter` needs an area: scatter 40 in x0,z0,x1,z1, or: scatter 40 within 12 of campfire") }
+    if r.pattern == .Along && r.every <= 0.0 { return .Err("`along ${r.about}` needs a distance: along ${r.about} every 3") }
+    if r.pattern == .Grid && r.every <= 0.0 { return .Err("`grid` needs a distance: grid of 4x3 every 2") }
+    if r.pattern == .Row && r.every <= 0.0 && (r.from.is_empty() || r.to.is_empty()) { return .Err("`row` needs a distance or two ends: row of 5 every 2, or: row of 5 from 0,0 to 8,0") }
+    if l.args.len() == 0 { return .Err("`place` is empty. $PLACE_HELP") }
+    .Ok(r)
+}
+/// Entities a rule leans on.
+fn Rule.refs(r: Rule) -> Vec<str> {
+    let v: Vec<str> = []
+    for s in [r.about.clone(), r.on.clone(), r.beside.clone(), r.facing.clone()] {
+        if s.is_empty() || s == "ground" || s == "in" || s == "out" || s == "along" || s == "random" || parse_numbers(s, "m").is_some() { continue }
+        v.push(s.clone())
+    }
+    v
+}
+
+@derive(Copy) struct Spot { pos: math.Vec3, yaw: f32, scale: f32 }
+/// What a rule needs to know about one entity: its solids around its own origin, and where its copies stand.
+struct Body { rel: Vec<Obb>, box: math.Aabb, at: Vec<math.Mat4> }
+struct Placer { rules: Vec<Option<Rule>>, state: Vec<u8>, bad: Vec<Problem>, changed: u32 = 0 }
+
+fn Obb.moved(o: Obb, m: math.Mat4) -> Obb { Obb { c: m.transform_point3(o.c), x: m.transform_vector3(o.x), y: m.transform_vector3(o.y), z: m.transform_vector3(o.z) } }
+fn Obb.bounds(o: Obb) -> math.Aabb {
+    let h = o.x.abs().add(o.y.abs()).add(o.z.abs())
+    math.Aabb { min: o.c.sub(h), max: o.c.add(h) }
+}
+fn join_box(a: math.Aabb, b: math.Aabb) -> math.Aabb { math.Aabb { min: a.min.min(b.min), max: a.max.max(b.max) } }
+
+/// Works out every `place` rule and writes the result into the document: `at` and `yaw` for one, `spot` lines for many.
+/// The rule stays, so running this again after a change moves what depends on it. `ground` is the height at (x, z).
+/// Returns how many entities changed. Problems are added to `out`.
+pub fn Doc.resolve(mut d: Doc, s: Schemas, models: |str| -> Option<math.Aabb> from {}, ground: |f32, f32| -> f32 from {}, mut out: Vec<Problem>) -> u32 {
+    let n = d.nodes.len()
+    let any = false
+    for i in 0..n { if d.nodes[i].line_of("place").is_some() { any = true } }
+    if !any { return 0 }
+    let p = Placer { rules: Vec.with_capacity(n), state: Vec.filled(n, 0u8), bad: [] }
+    for i in 0..n {
+        let r: Option<Rule> = .None
+        if d.nodes[i].kind == .Entity && !d.nodes[i].dead && d.nodes[i].line_of("place") is .Some(l) {
+            if d.nodes[i].home != NONE {
+                p.bad.push(Problem { line: l.line, entity: d.path(i.to_u32()), what: "`place` does not work inside a prefab", fix: "Write at=x,y,z here, and `place` on the entities made from the prefab" })
+            } else if parse_rule(l) is .Ok(q) { r = .Some(q.clone()) }
+        }
+        p.rules.push(r)
+    }
+    let f = d.flatten(s)
+    let solids = f.solids(s, models)
+    for i in 0..n { if p.rules[i].is_some() { p.settle(mut d, s, f, solids, i.to_u32(), ground) } }
+    for q in p.bad { out.push(q.clone()) }
+    p.changed
+}
+/// World matrix of a node's parent as the document stands now.
+fn parent_world(d: Doc, f: Flat, i: u32, depth: u32) -> math.Mat4 {
+    let link = d.nodes[i.to_u64()].head.get("parent")
+    if link.is_empty() || depth > 64 { return math.Mat4.IDENTITY }
+    if d.find(link) is .Some(p) { return parent_world(d, f, p, depth + 1).mul(d.nodes[p.to_u64()].local()) }
+    // A part of an instance: its place relative to the instance does not change here.
+    let .Some(root) = d.find(before_dot(link)) else { return math.Mat4.IDENTITY }
+    let .Some(part) = f.find(link) else { return math.Mat4.IDENTITY }
+    let .Some(whole) = f.find(before_dot(link)) else { return math.Mat4.IDENTITY }
+    let inv = f.items[whole.to_u64()].world.try_inverse() ?? math.Mat4.IDENTITY
+    parent_world(d, f, root, depth + 1).mul(d.nodes[root.to_u64()].local()).mul(inv).mul(f.items[part.to_u64()].world)
+}
+fn Node.local(n: Node) -> math.Mat4 { trs(n.pos, n.rot, n.scale) }
+fn Doc.body(d: Doc, f: Flat, solids: Solids, i: u32) -> Body {
+    let n = d.nodes[i.to_u64()]
+    let b = Body { rel: [], box: math.Aabb.EMPTY, at: [] }
+    let up = parent_world(d, f, i, 0)
+    for l in n.lines {
+        if l.word != "spot" { continue }
+        let turn = n.rot
+        if parse_number(l.get("yaw"), "deg") is .Some(y) { turn.y = y }
+        b.at.push(up.mul(trs(parse_vec3(l.get("at")) ?? n.pos, turn, n.scale.scale(parse_number(l.get("scale"), "") ?? 1.0))))
+    }
+    if b.at.len() == 0 { b.at.push(up.mul(n.local())) }
+    let k = f.first[i.to_u64()]
+    if k == NONE || k.to_u64() >= f.items.len() { return b }
+    let inv = f.items[k.to_u64()].world.try_inverse() ?? math.Mat4.IDENTITY
+    let (first, end) = f.unit_items(f.items[k.to_u64()].unit)
+    for q in solids.range(first.to_u32()).0..solids.range((end - 1).to_u32()).1 {
+        let o = solids.all[q].obb().moved(inv)
+        b.rel.push(o)
+        b.box = join_box(b.box, o.bounds())
+    }
+    if b.box.is_empty() { b.box = math.Aabb { min: math.Vec3.ZERO, max: math.Vec3.ZERO } }
+    b
+}
+fn Placer.settle(mut p: Placer, mut d: Doc, s: Schemas, f: Flat, solids: Solids, i: u32, ground: |f32, f32| -> f32 from {}) {
+    let k = i.to_u64()
+    if p.state[k] == 2 { return }
+    let name = d.nodes[k].name.clone()
+    let line: u32 = if d.nodes[k].line_of("place") is .Some(l) { l.line } else { 0 }
+    if p.state[k] == 1 {
+        p.bad.push(Problem { line, entity: name, what: "`$name` is placed by something that is placed by `$name`", fix: "Give one of them a plain at=" })
+        return
+    }
+    let .Some(r0) = p.rules[k] else { return }
+    let r = r0.clone()
+    p.state[k] = 1
+    let missing = false
+    for q in r.refs() {
+        if d.find(q) is .Some(t) {
+            if d.nodes[t.to_u64()].kind == .Entity { p.settle(mut d, s, f, solids, t, ground) }
+        } else {
+            missing = true
+            p.bad.push(Problem { line, entity: name.clone(), what: "`place` names `$q`, which does not exist", fix: suggest(q, d.names()) })
+        }
+    }
+    let up_link = d.nodes[k].head.get("parent").to_owned()
+    if !up_link.is_empty() && d.find(before_dot(up_link)) is .Some(t) { p.settle(mut d, s, f, solids, t, ground) }
+    p.state[k] = 2
+    if missing { return }
+    let me = d.body(f, solids, i)
+    let up = parent_world(d, f, i, 0)
+    let down = up.try_inverse() ?? math.Mat4.IDENTITY
+    // The parent's own turn, so that yaw can be written relative to it.
+    let fz = up.transform_vector3(math.Vec3.Z)
+    let up_yaw = std.f32.atan2(fz.x, fz.z) * 180.0 / std.f32.PI
+    let scale = d.nodes[k].scale
+    let here = up.transform_point3(d.nodes[k].pos)
+    let spots = p.spread(d, f, solids, r, me, here, d.nodes[k].rot.y + up_yaw, scale, line, name)
+    for q in 0..spots.len() {
+        let t = spots[q]
+        if !r.beside.is_empty() && d.find(r.beside) is .Some(o) { t = beside(d.body(f, solids, o), me, scale, r, t) }
+        if !r.on.is_empty() && r.on != "ground" && d.find(r.on) is .Some(o) {
+            let b = d.body(f, solids, o)
+            let m = b.at[std.num.min(q, b.at.len() - 1)]
+            let c = b.box.center()
+            if r.pattern == .One && r.beside.is_empty() { t.pos = m.transform_point3(math.Vec3.new(c.x + r.offset_x, b.box.max.y, c.z + r.offset_z)) }
+            t.pos.y = top_under(b, m, t.pos.x, t.pos.z) - me.box.min.y * scale.y * t.scale - r.sunk
+        } else {
+            if r.pattern == .One && r.on.is_empty() == false {
+                t.pos.x += r.offset_x
+                t.pos.z += r.offset_z
+            }
+            if r.on == "ground" { t.pos.y = rest(me.box, scale.scale(t.scale), t, ground) - r.sunk }
+        }
+        if !r.facing.is_empty() && r.facing != "random" && r.facing != "along" {
+            let at = math.Vec3.ZERO
+            let known = false
+            if parse_numbers(r.facing, "m") is .Some(v) {
+                at = math.Vec3.new(v[0], 0.0, if v.len() > 2 { v[2] } else if v.len() > 1 { v[1] } else { 0.0 })
+                known = true
+            } else if r.facing == "in" || r.facing == "out" {
+                at = centre_of(d, f, solids, r, here)
+                known = true
+            } else if d.find(r.facing) is .Some(o) {
+                let b = d.body(f, solids, o)
+                at = b.at[0].transform_point3(b.box.center())
+                known = true
+            }
+            let g = at.sub(t.pos)
+            if r.away != (r.facing == "out") { g = g.neg() }
+            if known && g.x * g.x + g.z * g.z > 0.000001 { t.yaw = std.f32.atan2(-g.x, -g.z) * 180.0 / std.f32.PI }
+        }
+        t.yaw = wrap(t.yaw + r.turn - up_yaw)
+        t.pos = down.transform_point3(t.pos)
+        spots[q] = t
+    }
+    if p.write(mut d, i, r, spots) { p.changed += 1 }
+}
+fn wrap(a: f32) -> f32 {
+    let b = std.f32.rem_euclid(a, 360.0)
+    if b > 180.0 { b - 360.0 } else { b }
+}
+/// Height at which a box rests on the ground: the lowest ground under its middle and corners, so that nothing hangs over a slope.
+fn rest(b: math.Aabb, scale: math.Vec3, t: Spot, ground: |f32, f32| -> f32 from {}) -> f32 {
+    let low = ground(t.pos.x, t.pos.z)
+    let (sn, cs) = (t.yaw * std.f32.PI / 180.0).sin_cos()
+    let wide = std.f32.max(b.max.x - b.min.x, b.max.z - b.min.z) * scale.x.abs() * t.scale
+    // Very wide things are laid by their middle.
+    if wide < 12.0 {
+        for (x0, z0) in [(b.min.x, b.min.z), (b.max.x, b.min.z), (b.min.x, b.max.z), (b.max.x, b.max.z)] {
+            let (x, z) = (x0 * scale.x * t.scale * 0.8, z0 * scale.z * t.scale * 0.8)
+            low = std.f32.min(low, ground(t.pos.x + x * cs + z * sn, t.pos.z - x * sn + z * cs))
+        }
+    }
+    low - b.min.y * scale.y * t.scale
+}
+/// Highest top of a body under (x, z), or its highest point when nothing is there.
+fn top_under(b: Body, m: math.Mat4, x: f32, z: f32) -> f32 {
+    let best = -std.f32.MAX
+    let high = -std.f32.MAX
+    for o in b.rel {
+        let w = o.moved(m)
+        let k = w.bounds()
+        high = std.f32.max(high, k.max.y)
+        let from = math.Vec3.new(x, k.max.y + 1.0, z)
+        if w.ray(from, math.Vec3.NEG_Y) is .Some(t) { best = std.f32.max(best, from.y - t) }
+    }
+    if best > -std.f32.MAX { best } else if high > -std.f32.MAX { high } else { m.w_axis.y }
+}
+fn beside(o: Body, me: Body, scale: math.Vec3, r: Rule, t: Spot) -> Spot {
+    let m = o.at[0]
+    let c = o.box.center()
+    let half = o.box.extents()
+    let s = m.x_axis.length()
+    let along_x = r.side == "left" || r.side == "right"
+    let mine = std.f32.max((me.box.max.x - me.box.min.x) * scale.x.abs(), (me.box.max.z - me.box.min.z) * scale.z.abs()) * 0.5
+    let reach = (if along_x { half.x } else { half.z }) * s + mine + r.gap
+    // Left and right as seen by the other thing itself, which faces -z.
+    let dir = if r.side == "left" { math.Vec3.NEG_X } else if r.side == "right" { math.Vec3.X } else if r.side == "front" { math.Vec3.NEG_Z } else { math.Vec3.Z }
+    let p = m.transform_point3(math.Vec3.new(c.x, o.box.min.y, c.z)).add(m.transform_vector3(dir).normalize_or_zero().scale(reach))
+    let side = m.transform_vector3(if along_x { math.Vec3.Z } else { math.Vec3.X }).normalize_or_zero()
+    let f = m.transform_vector3(math.Vec3.Z)
+    Spot { pos: p.add(side.scale(r.offset_x)), yaw: std.f32.atan2(f.x, f.z) * 180.0 / std.f32.PI, scale: t.scale }
+}
+fn centre_of(d: Doc, f: Flat, solids: Solids, r: Rule, here: math.Vec3) -> math.Vec3 {
+    if r.about.is_empty() { return here }
+    if parse_numbers(r.about, "m") is .Some(v) {
+        if v.len() == 4 { return math.Vec3.new((v[0] + v[2]) * 0.5, here.y, (v[1] + v[3]) * 0.5) }
+        if v.len() == 2 { return math.Vec3.new(v[0], here.y, v[1]) }
+        if v.len() == 3 { return math.Vec3.new(v[0], v[1], v[2]) }
+        return here
+    }
+    let .Some(o) = d.find(r.about) else { return here }
+    let b = d.body(f, solids, o)
+    let c = b.box.center()
+    b.at[0].transform_point3(math.Vec3.new(c.x, b.box.min.y, c.z))
+}
+/// Points of an entity's path in the world.
+fn Doc.path_points(d: Doc, f: Flat, i: u32) -> Vec<math.Vec3> {
+    let m = parent_world(d, f, i, 0).mul(d.nodes[i.to_u64()].local())
+    for l in d.nodes[i.to_u64()].lines {
+        if !l.has("points") { continue }
+        let v = [m.transform_point3(p) for p in parse_points(l.get("points")) ?? []]
+        if l.get("closed") == "yes" && v.len() > 0 { v.push(v[0]) }
+        return v
+    }
+    []
+}
+fn Placer.spread(mut p: Placer, d: Doc, f: Flat, solids: Solids, r: Rule, me: Body, here: math.Vec3, yaw: f32, scale: math.Vec3, line: u32, name: str) -> Vec<Spot> {
+    let v: Vec<Spot> = []
+    let c = centre_of(d, f, solids, r, here)
+    let own = std.f32.max((me.box.max.x - me.box.min.x) * scale.x.abs(), (me.box.max.z - me.box.min.z) * scale.z.abs()) * 0.5
+    match r.pattern {
+        .One => v.push(Spot { pos: here, yaw, scale: 1.0 })
+        .Ring => {
+            let radius = r.radius
+            if radius <= 0.0 {
+                radius = own + 1.0
+                if d.find(r.about) is .Some(o) {
+                    let b = d.body(f, solids, o).box
+                    radius += std.f32.max(b.max.x - b.min.x, b.max.z - b.min.z) * 0.5
+                }
+            }
+            for k in 0..r.count {
+                let (sn, cs) = (k.to_f32() / r.count.to_f32() * std.f32.TAU).sin_cos()
+                v.push(Spot { pos: c.add(math.Vec3.new(sn * radius, 0.0, -cs * radius)), yaw: -k.to_f32() * 360.0 / r.count.to_f32(), scale: 1.0 })
+            }
+        }
+        .Row => {
+            let (a, b) = (here, here)
+            if parse_numbers(r.from, "m") is .Some(x) && x.len() == 2 { a = math.Vec3.new(x[0], here.y, x[1]) }
+            let (sn, cs) = (yaw * std.f32.PI / 180.0).sin_cos()
+            if parse_numbers(r.to, "m") is .Some(x) && x.len() == 2 { b = math.Vec3.new(x[0], here.y, x[1]) } else { b = a.add(math.Vec3.new(cs, 0.0, -sn).scale(r.every * (r.count - 1).to_f32())) }
+            for k in 0..r.count {
+                let t: f32 = if r.count > 1 { k.to_f32() / (r.count - 1).to_f32() } else { 0.0 }
+                v.push(Spot { pos: a.lerp(b, t), yaw, scale: 1.0 })
+            }
+        }
+        .Grid => {
+            let rows = r.count / r.columns
+            let (sn, cs) = (yaw * std.f32.PI / 180.0).sin_cos()
+            for j in 0..rows { for i in 0..r.columns {
+                let x = (i.to_f32() - (r.columns - 1).to_f32() * 0.5) * r.every
+                let z = (j.to_f32() - (rows - 1).to_f32() * 0.5) * r.every_z
+                v.push(Spot { pos: here.add(math.Vec3.new(x * cs + z * sn, 0.0, -x * sn + z * cs)), yaw, scale: 1.0 })
+            } }
+        }
+        .Along => {
+            let line_of: Vec<math.Vec3> = if d.find(r.about) is .Some(o) { d.path_points(f, o) } else { [] }
+            if line_of.len() < 2 { p.bad.push(Problem { line, entity: name.clone(), what: "`${r.about}` has no path to follow", fix: "Add a line to it: path points=0,0;10,0" }) } else {
+                let carry: f32 = 0.0
+                for k in 0..line_of.len() - 1 {
+                    let (a, b) = (line_of[k], line_of[k + 1])
+                    let run = b.sub(a)
+                    let len = math.Vec3.new(run.x, 0.0, run.z).length()
+                    if len < 0.0001 { continue }
+                    let side = math.Vec3.new(-run.z / len, 0.0, run.x / len)
+                    while carry <= len + 0.0001 && v.len() < 100000 {
+                        v.push(Spot { pos: a.lerp(b, carry / len).add(side.scale(r.offset_x)), yaw: std.f32.atan2(-run.x, -run.z) * 180.0 / std.f32.PI, scale: 1.0 })
+                        carry += r.every
+                    }
+                    carry -= len
+                }
+            }
+        }
+        .Scatter => return p.scatter(d, f, solids, r, me, c, own, line, name)
+    }
+    if r.facing == "random" || r.scale_lo != 1.0 || r.scale_hi != 1.0 {
+        for k in 0..v.len() {
+            let q = k.to_u32()
+            if r.facing == "random" { v[k].yaw = chance(r.seed, q, 3) * 360.0 }
+            v[k].scale = r.scale_lo + (r.scale_hi - r.scale_lo) * chance(r.seed, q, 2)
+        }
+    }
+    v
+}
+/// Tries a fixed list of candidates in order, so that a new obstacle only removes what it covers.
+fn Placer.scatter(mut p: Placer, d: Doc, f: Flat, solids: Solids, r: Rule, me: Body, c: math.Vec3, own: f32, line: u32, name: str) -> Vec<Spot> {
+    let v: Vec<Spot> = []
+    let (x0, z0, x1, z1) = (c.x - r.radius, c.z - r.radius, c.x + r.radius, c.z + r.radius)
+    if r.radius <= 0.0 {
+        if parse_numbers(r.about, "m") is .Some(a) {
+            if a.len() != 4 {
+                p.bad.push(Problem { line, entity: name.clone(), what: "`scatter in ${r.about}` needs four numbers", fix: "Write scatter ${r.count} in x0,z0,x1,z1" })
+                return v
+            }
+            x0 = std.f32.min(a[0], a[2])
+            z0 = std.f32.min(a[1], a[3])
+            x1 = std.f32.max(a[0], a[2])
+            z1 = std.f32.max(a[1], a[3])
+        } else if d.find(r.about) is .Some(o) {
+            let b = d.body(f, solids, o)
+            let w = math.Aabb.EMPTY
+            for q in b.rel { w = join_box(w, q.moved(b.at[0]).bounds()) }
+            if w.is_empty() {
+                p.bad.push(Problem { line, entity: name.clone(), what: "`${r.about}` has no size to scatter in", fix: "Write scatter ${r.count} within 10 of ${r.about}" })
+                return v
+            }
+            x0 = w.min.x + own
+            z0 = w.min.z + own
+            x1 = w.max.x - own
+            z1 = w.max.z - own
+        }
+    }
+    let boxes: Vec<Obb> = []
+    let lanes: Vec<(math.Vec3, math.Vec3, f32)> = []
+    for a in r.avoid {
+        let hit: Vec<u32> = []
+        if d.find(a) is .Some(o) { hit.push(o) } else {
+            for k in 0..d.nodes.len() { if d.nodes[k].kind == .Entity && d.nodes[k].home == NONE && !d.nodes[k].dead && has_word(d.nodes[k].tags().to_owned().split(","), a) { hit.push(k.to_u32()) } }
+        }
+        if hit.len() == 0 { p.bad.push(Problem { line, entity: name.clone(), what: "`place` avoids `$a`, but nothing has that name or tag", fix: suggest(a, d.names()) }) }
+        for o in hit {
+            if d.nodes[o.to_u64()].name == name { continue }
+            let b = d.body(f, solids, o)
+            for m in b.at { for q in b.rel { boxes.push(q.moved(m)) } }
+            let way = d.path_points(f, o)
+            let wide: f32 = 1.0
+            for l in d.nodes[o.to_u64()].lines { if l.has("points") { wide = parse_number(l.get("width"), "m") ?? 1.0 } }
+            for k in 1..std.num.max(way.len(), 1) { lanes.push((way[k - 1], way[k], wide * 0.5)) }
+        }
+    }
+    let apart = if r.every > 0.0 { r.every } else { own * 2.0 }
+    // Cells as wide as the spacing: a neighbour that is too near sits in one of nine.
+    let cell = std.f32.max(apart, 0.05)
+    let taken: Map<(i32, i32), Vec<u32>> = Map.new()
+    let k: u32 = 0
+    while v.len() < r.count.to_u64() && k < r.count * 40 + 200 {
+        k += 1
+        let x = x0 + (x1 - x0) * chance(r.seed, k, 0)
+        let z = z0 + (z1 - z0) * chance(r.seed, k, 1)
+        if r.radius > 0.0 && (x - c.x) * (x - c.x) + (z - c.z) * (z - c.z) > r.radius * r.radius { continue }
+        let size = r.scale_lo + (r.scale_hi - r.scale_lo) * chance(r.seed, k, 2)
+        let mine = own * size
+        let free = true
+        for b in boxes {
+            let q = b.bounds()
+            if x < q.min.x - mine || x > q.max.x + mine || z < q.min.z - mine || z > q.max.z + mine { continue }
+            if b.distance(math.Vec3.new(x, b.c.y, z)) < mine { free = false }
+        }
+        for (a, b, w) in lanes {
+            let run = math.Vec3.new(b.x - a.x, 0.0, b.z - a.z)
+            let t = (((x - a.x) * run.x + (z - a.z) * run.z) / std.f32.max(run.length_sq(), 0.0001)).clamp(0.0, 1.0)
+            let (dx, dz) = (x - a.x - run.x * t, z - a.z - run.z * t)
+            if dx * dx + dz * dz < (w + mine) * (w + mine) { free = false }
+        }
+        if !free { continue }
+        let (ci, cj) = ((x / cell).floor().to_i32(), (z / cell).floor().to_i32())
+        for i in ci - 1..=ci + 1 { for j in cj - 1..=cj + 1 {
+            if taken.get_view((i, j)) is .Some(near) { for w in 0..near.len() {
+                let q = near[w]
+                let (dx, dz) = (v[q.to_u64()].pos.x - x, v[q.to_u64()].pos.z - z)
+                if dx * dx + dz * dz < apart * apart { free = false }
+            } }
+        } }
+        if !free { continue }
+        taken.push_entry((ci, cj), v.len().to_u32())
+        v.push(Spot { pos: math.Vec3.new(x, c.y, z), yaw: chance(r.seed, k, 3) * 360.0, scale: size })
+    }
+    if v.len() < r.count.to_u64() { p.bad.push(Problem { severity: .Warning, line, entity: name.clone(), what: "only ${v.len()} of ${r.count} fit in the area", fix: "Lower the spacing, widen the area or ask for fewer" }) }
+    v
+}
+/// Stores the result. Untouched lines keep their text, so a second run changes nothing.
+fn Placer.write(p: Placer, mut d: Doc, i: u32, r: Rule, spots: [Spot]) -> bool {
+    let _ = p
+    let k = i.to_u64()
+    if r.pattern == .One {
+        let t = spots[0]
+        let pos = parse_vec3(vec3_text(t.pos)) ?? t.pos
+        let yaw = scan_number(number_text(t.yaw), 0).0
+        let changed = false
+        if pos.sub(d.nodes[k].pos).abs().length() > 0.0015 || !d.nodes[k].head.has("at") {
+            d.nodes[k].head.set("at", vec3_text(t.pos))
+            changed = true
+        }
+        if wrap(yaw - d.nodes[k].rot.y).abs() > 0.0015 {
+            if d.nodes[k].head.has("rot") { d.nodes[k].head.set("rot", "${number_text(d.nodes[k].rot.x)},${number_text(t.yaw)},${number_text(d.nodes[k].rot.z)}") } else { d.nodes[k].head.set("yaw", number_text(t.yaw)) }
+            changed = true
+        }
+        if changed { let _ = d.nodes[k].refresh() }
+        return changed
+    }
+    let fresh: Vec<Line> = []
+    for t in spots {
+        let l = Line { word: "spot", args: [Arg { key: "at", value: vec3_text(t.pos) }] }
+        if number_text(t.yaw) != "0" { l.args.push(Arg { key: "yaw", value: number_text(t.yaw) }) }
+        if number_text(t.scale) != "1" { l.args.push(Arg { key: "scale", value: number_text(t.scale) }) }
+        fresh.push(l)
+    }
+    let old: Vec<str> = [l.args_text() for l in d.nodes[k].lines if l.word == "spot"]
+    if old == [l.args_text() for l in fresh] { return false }
+    let lines: Vec<Line> = []
+    for l in d.nodes[k].lines {
+        if l.word == "spot" { continue }
+        lines.push(l.clone())
+        if l.word == "place" { for x in fresh { lines.push(x.clone()) } }
+    }
+    d.nodes[k].lines = lines
+    true
+}

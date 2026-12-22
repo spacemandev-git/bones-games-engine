@@ -1,0 +1,152 @@
+namespace scene
+
+/// Which entity every pixel shows, drawn on the processor: exact for `mesh` shapes, a box for models. It needs no GPU,
+/// so it answers the same natively, in a browser and in a test.
+pub struct IdView {
+    pub w: u32
+    pub h: u32
+    /// Item index per pixel, or `NONE`.
+    pub ids: Vec<u32>
+    depth: Vec<f32>
+    vp: math.Mat4
+}
+/// How the picture was taken, with the same meaning as the camera of `gfx`.
+@derive(Copy) pub struct Lens { pub eye: math.Vec3, pub target: math.Vec3, pub fov: f32 = 0.9 }
+
+/// Draws the ids. `w` and `h` need not be the size of the picture, only its shape; 480 wide is plenty for names.
+/// `land` may be a ground mesh in world space that hides things.
+pub fn Built.id_view(b: Built, lens: Lens, w: u32, h: u32, land: Option<geo.Mesh>) -> IdView {
+    let vp = math.Mat4.perspective_infinite_reverse_rh(lens.fov, w.to_f32() / h.to_f32(), 0.1).mul(math.Mat4.look_at_rh(lens.eye, lens.target, math.Vec3.Y))
+    let v = IdView { w, h, ids: Vec.filled(w.to_u64() * h.to_u64(), NONE), depth: Vec.filled(w.to_u64() * h.to_u64(), 0.0f32), vp }
+    if land is .Some(m) { v.draw(m, math.Mat4.IDENTITY, NONE) }
+    let kinds = [Shape.Box, .Sphere, .Cylinder, .Cone, .Capsule, .Dome, .Wedge, .Roof, .Tube, .Rock]
+    // Bevels are left out: a box without them has 12 triangles.
+    let meshes: Vec<geo.Mesh> = [if q == .Box { geo.box(math.Vec3.ONE) } else { q.mesh(math.Vec3.ONE, 14) } for q in kinds]
+    for q in b.solids.all {
+        if q.kind == .Box { v.draw(meshes[0], q.unit.mul(math.Mat4.from_translation(math.Vec3.new(0.0, 0.5, 0.0))), q.item) } else if q.kind == .Arch {
+            v.draw(q.kind.mesh(math.Vec3.new(axis(q.unit.x_axis).length(), axis(q.unit.y_axis).length(), axis(q.unit.z_axis).length()), 14), q.unit, q.item)
+        } else { for i in 0..kinds.len() { if kinds[i] == q.kind { v.draw(meshes[i], q.unit, q.item) } } }
+    }
+    v
+}
+fn IdView.draw(mut v: IdView, m: geo.Mesh, world: math.Mat4, id: u32) {
+    let t = v.vp.mul(world)
+    let p: Vec<math.Vec4> = Vec.with_capacity(m.vertex_count())
+    let (left, right, up, down, back) = (true, true, true, true, true)
+    for i in 0..m.vertex_count() {
+        let q = t.mul_vec4(m.at(i).extend(1.0))
+        if q.x > -q.w { left = false }
+        if q.x < q.w { right = false }
+        if q.y > -q.w { down = false }
+        if q.y < q.w { up = false }
+        if q.w > 0.1 { back = false }
+        p.push(q)
+    }
+    if left || right || up || down || back { return }
+    for k in 0..m.triangle_count() {
+        let c = [p[m.idx[k * 3].to_u64()], p[m.idx[k * 3 + 1].to_u64()], p[m.idx[k * 3 + 2].to_u64()]]
+        // Cut at the near plane w = 0.1.
+        let cut: Vec<math.Vec4> = []
+        for i in 0..3u64 {
+            let (a, b) = (c[i], c[(i + 1) % 3])
+            if a.w >= 0.1 { cut.push(a) }
+            if (a.w >= 0.1) != (b.w >= 0.1) {
+                let s = (0.1 - a.w) / (b.w - a.w)
+                cut.push(math.Vec4.new(a.x + (b.x - a.x) * s, a.y + (b.y - a.y) * s, a.z + (b.z - a.z) * s, 0.1))
+            }
+        }
+        for i in 2..std.num.max(cut.len(), 2) { v.triangle(cut[0], cut[i - 1], cut[i], id) }
+    }
+}
+fn IdView.triangle(mut v: IdView, a: math.Vec4, b: math.Vec4, c: math.Vec4, id: u32) {
+    let (w, h) = (v.w.to_f32(), v.h.to_f32())
+    let (ax, ay, az) = ((a.x / a.w * 0.5 + 0.5) * w, (0.5 - a.y / a.w * 0.5) * h, 1.0 / a.w)
+    let (bx, by, bz) = ((b.x / b.w * 0.5 + 0.5) * w, (0.5 - b.y / b.w * 0.5) * h, 1.0 / b.w)
+    let (cx, cy, cz) = ((c.x / c.w * 0.5 + 0.5) * w, (0.5 - c.y / c.w * 0.5) * h, 1.0 / c.w)
+    let area = (bx - ax) * (cy - ay) - (by - ay) * (cx - ax)
+    if area.abs() < 0.000001 { return }
+    let x0 = std.f32.max(std.f32.min(ax, std.f32.min(bx, cx)).floor(), 0.0).to_u64()
+    let y0 = std.f32.max(std.f32.min(ay, std.f32.min(by, cy)).floor(), 0.0).to_u64()
+    let x1 = std.f32.min(std.f32.max(ax, std.f32.max(bx, cx)).ceil(), w)
+    let y1 = std.f32.min(std.f32.max(ay, std.f32.max(by, cy)).ceil(), h)
+    if x1 <= 0.0 || y1 <= 0.0 { return }
+    let k = 1.0 / area
+    for y in y0..y1.to_u64() { for x in x0..x1.to_u64() {
+        let (px, py) = (x.to_f32() + 0.5, y.to_f32() + 0.5)
+        let s = ((bx - px) * (cy - py) - (by - py) * (cx - px)) * k
+        let t = ((cx - px) * (ay - py) - (cy - py) * (ax - px)) * k
+        if s < 0.0 || t < 0.0 || s + t > 1.0 { continue }
+        let z = s * az + t * bz + (1.0 - s - t) * cz
+        let i = y * v.w.to_u64() + x
+        if z > v.depth[i] {
+            v.depth[i] = z
+            v.ids[i] = id
+        }
+    } }
+}
+/// The item at pixel (x, y) of a picture that is `w` by `h` pixels large.
+pub fn IdView.at(v: IdView, x: u32, y: u32, w: u32, h: u32) -> Option<u32> {
+    if x >= w || y >= h { return .None }
+    let i = v.ids[(y.to_u64() * v.h.to_u64() / h.to_u64()) * v.w.to_u64() + x.to_u64() * v.w.to_u64() / w.to_u64()]
+    if i == NONE { return .None }
+    .Some(i)
+}
+/// What is seen at a pixel, in words: the part, the entity it belongs to and how far away it is.
+pub fn Built.pick(b: Built, v: IdView, x: u32, y: u32, w: u32, h: u32) -> str {
+    let .Some(i) = v.at(x, y, w, h) else { return "nothing but ground or sky at $x,$y\n" }
+    let n = b.flat.items[i.to_u64()]
+    let d = 1.0 / v.depth[(y.to_u64() * v.h.to_u64() / h.to_u64()) * v.w.to_u64() + x.to_u64() * v.w.to_u64() / w.to_u64()]
+    let u = b.unit_item(n.unit)
+    "${n.name}${if u.name == n.name { "" } else { ", part of ${u.name}" }}, ${short(d)} m away, at ${short3(n.pos())}\n"
+}
+/// Draws a box and a name around everything that can be seen, on a picture taken with the same lens.
+/// Things smaller than `least` thousandths of the picture get neither. Returns how many were named.
+pub fn Built.label(b: Built, v: IdView, mut c: Canvas, least: f32) -> u32 {
+    let n = b.flat.units.len()
+    let count: Vec<u32> = Vec.filled(n, 0u32)
+    let (x0, y0): (Vec<u32>, Vec<u32>) = (Vec.filled(n, NONE), Vec.filled(n, NONE))
+    let (x1, y1): (Vec<u32>, Vec<u32>) = (Vec.filled(n, 0u32), Vec.filled(n, 0u32))
+    for y in 0..v.h { for x in 0..v.w {
+        let i = v.ids[y.to_u64() * v.w.to_u64() + x.to_u64()]
+        if i == NONE { continue }
+        let u = b.flat.items[i.to_u64()].unit.to_u64()
+        count[u] += 1
+        x0[u] = std.num.min(x0[u], x)
+        y0[u] = std.num.min(y0[u], y)
+        x1[u] = std.num.max(x1[u], x + 1)
+        y1[u] = std.num.max(y1[u], y + 1)
+    } }
+    let order: Vec<u32> = []
+    let all = (v.w * v.h).to_f32()
+    for u in 0..n { if count[u].to_f32() * 1000.0 > all * least { order.push(u.to_u32()) } }
+    order.sort_by { p, q => if count[p.to_u64()] != count[q.to_u64()] { count[q.to_u64()].cmp(count[p.to_u64()]) } else { p.cmp(q) } }
+    let (sx, sy) = (c.w.to_f32() / v.w.to_f32(), c.h.to_f32() / v.h.to_f32())
+    let size: i32 = if c.w >= 1100 { 2 } else { 1 }
+    let taken: Vec<(i32, i32, i32, i32)> = []
+    let made: u32 = 0
+    for u in order {
+        let k = u.to_u64()
+        // Floors and skies that fill the picture say nothing with a box.
+        let wide = (x1[k] - x0[k]).to_f32() / v.w.to_f32() > 0.9
+        let (x, y) = ((x0[k].to_f32() * sx).to_i32(), (y0[k].to_f32() * sy).to_i32())
+        let (w, h) = (((x1[k] - x0[k]).to_f32() * sx).to_i32(), ((y1[k] - y0[k]).to_f32() * sy).to_i32())
+        let hue = (u.to_f32() * 0.618034).fract() * std.f32.TAU
+        let ink = Ink { r: (190.0 + 60.0 * hue.cos()).to_u8(), g: (190.0 + 60.0 * (hue - 2.1).cos()).to_u8(), b: (190.0 + 60.0 * (hue + 2.1).cos()).to_u8() }
+        let name = b.unit_item(u).name.clone()
+        let tw = text_width(name) * size
+        let placed = false
+        for (tx, ty) in [(x, y - 9 * size), (x + 3, y + 3), (x + w - tw, y - 9 * size), (x, y + h + 2), (x + w / 2 - tw / 2, y + h / 2)] {
+            let r = (std.num.clamp(tx, 2, std.num.max(c.w.to_i32() - tw - 2, 2)), std.num.clamp(ty, 2, c.h.to_i32() - 8 * size - 2), tw, 8 * size)
+            let free = true
+            for t in taken { if r.0 < t.0 + t.2 + 4 && t.0 < r.0 + r.2 + 4 && r.1 < t.1 + t.3 + 2 && t.1 < r.1 + r.3 + 2 { free = false } }
+            if !free { continue }
+            if !wide { c.frame(x, y, w, h, Ink { a: 0.9, ..ink }) }
+            c.write(name, r.0, r.1, size, ink)
+            taken.push(r)
+            placed = true
+            break
+        }
+        if placed { made += 1 }
+    }
+    made
+}

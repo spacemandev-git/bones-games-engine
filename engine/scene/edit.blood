@@ -1,0 +1,746 @@
+namespace scene
+
+@derive(Copy, Eq) pub enum Act { Add, Remove, Set, Rename, Group, Move }
+/// One edit as data, or as a line of text; see `parse_ops`.
+@derive(Eq) pub struct Op {
+    pub act: Act
+    /// Entity, `lamp/bulb` for a part of a prefab, `lamp/` for the prefab itself, or the new group's name.
+    pub target: str
+    /// For `Set`: `at`, `parent`, `light.power`, `light#2.power`, `light` for the whole line, `place`, `spots`.
+    pub key: str = ""
+    /// The new value (empty removes it), new name, members of a group, or the text of what is added.
+    pub value: str = ""
+}
+/// As it is read by `parse_ops`.
+pub fn Op.text(o: Op) -> str {
+    match o.act {
+        .Add => if o.target.is_empty() { "add ${o.value.trim()}" } else { "add in=${o.target} ${o.value.trim()}" }
+        .Remove => "remove ${o.target}"
+        .Set => {
+            let b = std.bytes.Bytes.new()
+            push_arg(mut b, Arg { key: "_", value: o.value.clone() })
+            "set ${o.target} ${o.key}=${(b.to_str() ?? "_=")[2..]}"
+        }
+        .Rename => "rename ${o.target} ${o.value}"
+        .Group => "group ${o.target} ${o.value}"
+        .Move => "move ${o.target} by ${o.value}"
+    }
+}
+pub fn ops_text(v: [Op]) -> str {
+    let s = ""
+    for o in v { s.push("${o.text()}\n") }
+    s
+}
+pub const OPS_HELP: str = """
+add entity NAME at=x,y,z ...     then its blocks, indented, on the lines below
+add in=PREFAB entity NAME ...    adds a part to a prefab; `add prefab NAME ...` to `end` adds a prefab
+remove NAME                      its children move to its parent
+set NAME at=1,0,2 yaw=90         also parent, scale, tags, block.field, block#2.field
+set NAME light.power=            nothing after = removes the field; `light=` removes the block
+set NAME light="point power=5"   writes the whole block; `goal=on` adds a block without fields
+set NAME place="on ground"       a layout rule; `place=` removes the rule and keeps the position
+move NAME by 0,0,2               `move NAME to 1,0,2` is the same as set at=
+rename OLD NEW                   everything that names it follows
+group NAME a b c                 a new parent in their middle; nothing moves
+"""
+/// Reads one edit per line (see `OPS_HELP`). `//` starts a comment.
+pub fn parse_ops(text: str, mut bad: Vec<Problem>) -> Vec<Op> {
+    let out: Vec<Op> = []
+    let at: u32 = 0
+    let adding = false
+    let prefab = false
+    for row in text.lines() {
+        at += 1
+        let t = row.trim()
+        let l = Line {}
+        let why = split_line(row, 0, row.len(), mut l)
+        if adding && (row.starts_with(" ") || row.starts_with("\t") || prefab || t == "end" || t.is_empty()) {
+            let k = out.len() - 1
+            out[k].value.push("\n$row")
+            if t == "end" { prefab = false }
+            continue
+        }
+        adding = false
+        if t.is_empty() || t.starts_with("//") { continue }
+        if !why.is_empty() {
+            bad.push(Problem { line: at, what: why })
+            continue
+        }
+        let n = l.args.len()
+        let first = if n > 0 { l.args[0].value.clone() } else { "" }
+        match l.word {
+            "add" => {
+                let into = l.get("in").to_owned()
+                let kind = if into.is_empty() { first.clone() } else if n > 1 { l.args[1].value.clone() } else { "" }
+                if kind != "entity" && kind != "prefab" && kind != "include" && kind != "scene" {
+                    bad.push(Problem { line: at, what: "`add` needs `entity` or `prefab`", fix: "Write add entity NAME at=x,y,z" })
+                    continue
+                }
+                let rest = t[3..].trim()
+                if !into.is_empty() { rest = rest[rest.find(kind) ?? 0..].clone() }
+                out.push(Op { act: .Add, target: into, value: rest })
+                adding = true
+                prefab = kind == "prefab"
+            }
+            "remove" => {
+                if n == 0 { bad.push(Problem { line: at, what: "`remove` needs a name" }) }
+                for a in l.args { out.push(Op { act: .Remove, target: a.value.clone() }) }
+            }
+            "set" => {
+                if n < 2 || !l.args[0].bare { bad.push(Problem { line: at, what: "`set` needs a name and key=value", fix: "Write set lamp at=1,0,2 or set lamp light.power=30" }) }
+                for k in 1..std.num.max(n, 1) {
+                    if l.args[k].bare { bad.push(Problem { line: at, what: "`${l.args[k].value}` should be key=value", fix: "Write set $first ${l.args[k].value}=..." }) } else { out.push(Op { act: .Set, target: first.clone(), key: l.args[k].key.clone(), value: l.args[k].value.clone() }) }
+                }
+            }
+            "rename" => if n == 2 { out.push(Op { act: .Rename, target: first, value: l.args[1].value.clone() }) } else { bad.push(Problem { line: at, what: "`rename` needs the old and the new name" }) }
+            "move" => if n == 3 && l.args[1].value == "to" { out.push(Op { act: .Set, target: first, key: "at", value: l.args[2].value.clone() }) } else if n == 3 && l.args[1].value == "by" { out.push(Op { act: .Move, target: first, value: l.args[2].value.clone() }) } else { bad.push(Problem { line: at, what: "`move` is written: move lamp to 1,0,2 or: move lamp by 0,0,1" }) }
+            "group" => if n >= 2 { out.push(Op { act: .Group, target: first, value: std.text.join([l.args[k].value.clone() for k in 1..n], " ") }) } else { bad.push(Problem { line: at, what: "`group` needs a new name and its members" }) }
+            _ => bad.push(Problem { line: at, what: "`${l.word}` is not an edit", fix: suggest(l.word, ["add", "remove", "set", "move", "rename", "group"]) })
+        }
+    }
+    out
+}
+
+/// What one node was before and after an edit. Undo puts `before` back.
+struct Change { node: u32, before: Node, after: Node }
+/// The nodes an edit has touched so far.
+struct Touched { at: Map<u32, u64> = Map.new(), all: Vec<Change> = [] }
+fn Doc.touch(d: Doc, mut t: Touched, i: u32) {
+    if t.at.contains(i) { return }
+    t.at.insert(i, t.all.len())
+    let n = d.nodes[i.to_u64()].clone()
+    t.all.push(Change { node: i, before: n.clone(), after: n })
+}
+/// Puts one state of a node in place of the present one and keeps the names right.
+fn Doc.put(mut d: Doc, i: u32, n: Node) {
+    d.names_off(i)
+    for k in d.nodes[i.to_u64()].kids.clone() { d.names_off(k) }
+    d.nodes[i.to_u64()] = n.clone()
+    if n.dead { return }
+    d.index.insert(d.path(i), i)
+    for k in n.kids { if !d.nodes[k.to_u64()].dead { d.index.insert(d.path(k), k) } }
+}
+fn Doc.names_off(mut d: Doc, i: u32) {
+    let old = d.path(i)
+    if d.find(old) == .Some(i) { let _ = d.index.remove(old) }
+}
+
+/// Carries out one edit. Returns an empty string, or why it was refused; then nothing has changed.
+fn Doc.apply_one(mut d: Doc, s: Schemas, o: Op, mut t: Touched) -> str {
+    if o.act == .Add { return d.add(s, o, mut t) }
+    if o.act == .Group { return d.group(o, mut t) }
+    let .Some(i) = d.find(o.target) else {
+        if before_dot(o.target) != o.target && d.find(before_dot(o.target)).is_some() { return "`${o.target}` is a part of an instance. ${"Write set ${before_dot(o.target)} set.${o.target[before_dot(o.target).len() + 1..]}.${o.key}=${o.value} to change it here only"}" }
+        return "there is no `${o.target}`. ${suggest(o.target, d.names())}"
+    }
+    let k = i.to_u64()
+    if d.nodes[k].foreign { return "`${o.target}` comes from an included file. Edit that file" }
+    match o.act {
+        .Remove => {
+            d.touch(mut t, i)
+            // Children stay where they are and move up to the parent.
+            if d.nodes[k].kind == .Entity {
+                let up = d.nodes[k].head.get("parent").to_owned()
+                let m = d.nodes[k].local()
+                for c in 0..d.nodes.len() {
+                    if d.nodes[c].dead || d.nodes[c].home != d.nodes[k].home || d.nodes[c].kind != .Entity || d.nodes[c].head.get("parent") != d.nodes[k].name { continue }
+                    d.touch(mut t, c.to_u32())
+                    let w = m.mul(d.nodes[c].local())
+                    if up.is_empty() { d.nodes[c].head.unset("parent") } else { d.nodes[c].head.set("parent", up) }
+                    write_trs(mut d.nodes[c], w)
+                }
+            }
+            if d.nodes[k].kind == .Prefab {
+                for c in d.nodes[k].kids.clone() {
+                    if d.nodes[c.to_u64()].dead { continue }
+                    d.touch(mut t, c)
+                    let gone = d.nodes[c.to_u64()].clone()
+                    gone.dead = true
+                    d.put(c, gone)
+                }
+            }
+            let n = d.nodes[k].clone()
+            n.dead = true
+            d.put(i, n)
+        }
+        .Rename => {
+            if !good_name(o.value) { return "`${o.value}` cannot be a name. Use letters, digits, _ and -: `${clean_name(o.value)}`" }
+            let n = d.nodes[k].clone()
+            let old = n.name.clone()
+            if n.kind == .Entity && !n.head.has("id") { n.head.set("id", old) }
+            n.name = o.value.clone()
+            n.head.set("name", o.value)
+            if n.head.get("id") == n.name { n.head.unset("id") }
+            let path = if n.kind == .Prefab { "${n.name}/" } else if n.home == NONE { n.name.clone() } else { "${d.nodes[n.home.to_u64()].name}/${n.name}" }
+            if d.find(path) is .Some(x) && x != i { return "the name `${o.value}` is taken" }
+            d.touch(mut t, i)
+            d.put(i, n)
+            d.retarget(s, n.kind, n.home, old, o.value, mut t)
+        }
+        .Move => {
+            let .Some(v) = parse_vec3(o.value) else { return "`${o.value}` should be x,y,z" }
+            d.touch(mut t, i)
+            if d.nodes[k].lines.any({ l => l.word == "spot" }) {
+                for q in 0..d.nodes[k].lines.len() {
+                    if d.nodes[k].lines[q].word != "spot" { continue }
+                    let p = parse_vec3(d.nodes[k].lines[q].get("at")) ?? math.Vec3.ZERO
+                    d.nodes[k].lines[q].set("at", vec3_text(p.add(v)))
+                }
+            }
+            d.nodes[k].head.set("at", vec3_text(d.nodes[k].pos.add(v)))
+            let _ = d.nodes[k].refresh()
+        }
+        _ => return d.set(s, i, o, mut t)
+    }
+    ""
+}
+/// Writes a matrix back as at, rot or yaw, and scale.
+fn write_trs(mut n: Node, m: math.Mat4) {
+    let (x, y, z) = (axis(m.x_axis), axis(m.y_axis), axis(m.z_axis))
+    let scale = math.Vec3.new(x.length(), y.length(), z.length())
+    if x.cross(y).dot(z) < 0.0 { scale.x = -scale.x }
+    let (fx, fy, fz) = (x.scale(1.0 / scale.x), y.scale(1.0 / scale.y), z.scale(1.0 / scale.z))
+    let deg = 180.0 / std.f32.PI
+    let pitch = (-fz.y).clamp(-1.0, 1.0).asin() * deg
+    let (yaw, roll) = if fz.y.abs() < 0.9999 { (std.f32.atan2(fz.x, fz.z) * deg, std.f32.atan2(fx.y, fy.y) * deg) } else { (std.f32.atan2(-fx.z, fx.x) * deg, 0.0f32) }
+    n.head.set("at", vec3_text(axis(m.w_axis)))
+    n.head.unset("yaw")
+    n.head.unset("rot")
+    if pitch.abs() > 0.001 || roll.abs() > 0.001 { n.head.set("rot", "${number_text(pitch)},${number_text(yaw)},${number_text(roll)}") } else if yaw.abs() > 0.001 { n.head.set("yaw", number_text(yaw)) }
+    n.head.unset("scale")
+    if (scale.x - scale.y).abs() + (scale.y - scale.z).abs() > 0.001 { n.head.set("scale", vec3_text(scale)) } else if (scale.x - 1.0).abs() > 0.0005 { n.head.set("scale", number_text(scale.x)) }
+    let _ = n.refresh()
+}
+fn swap_name(v: str, old: str, new: str) -> str {
+    if v == old { return new.clone() }
+    if v.len() > old.len() && v.starts_with(old) && v.byte(old.len()) == '.' { return "$new${v[old.len()..]}" }
+    v.clone()
+}
+/// Makes everything that named `old` name `new`: parents, references, layout rules, instances, overrides.
+fn Doc.retarget(mut d: Doc, s: Schemas, kind: Kind, home: u32, old: str, new: str, mut t: Touched) {
+    for c in 0..d.nodes.len() {
+        if d.nodes[c].dead || d.nodes[c].foreign || (d.nodes[c].kind != .Entity && d.nodes[c].kind != .Prefab) { continue }
+        if kind == .Prefab {
+            if d.nodes[c].head.get("of") == old {
+                d.touch(mut t, c.to_u32())
+                d.nodes[c].head.set("of", new)
+            }
+            continue
+        }
+        if d.nodes[c].home != home { continue }
+        let p = d.nodes[c].head.get("parent").to_owned()
+        if !p.is_empty() && swap_name(p, old, new) != p {
+            d.touch(mut t, c.to_u32())
+            d.nodes[c].head.set("parent", swap_name(p, old, new))
+        }
+        for q in 0..d.nodes[c].lines.len() {
+            for a in 0..d.nodes[c].lines[q].args.len() {
+                let l = d.nodes[c].lines[q]
+                let v = l.args[a].value.clone()
+                let w = if l.word == "place" {
+                    if a == 0 || (a == 1 && l.args[0].value == "place") { v.clone() } else { std.text.join([swap_name(x, old, new) for x in v.split(",")], ",") }
+                } else if s.find(l.word) is .Some(b) && b.field(l.args[a].key) is .Some(f) && f.kind == .Ref { swap_name(v, old, new) } else { v.clone() }
+                if w == v { continue }
+                d.touch(mut t, c.to_u32())
+                d.nodes[c].lines[q].args[a].value = w
+                d.nodes[c].lines[q].raw = ""
+            }
+        }
+    }
+}
+fn Doc.add(mut d: Doc, s: Schemas, o: Op, mut t: Touched) -> str {
+    let home = NONE
+    if !o.target.is_empty() {
+        let .Some(p) = d.find("${before_slash(o.target)}/") else { return "there is no prefab `${o.target}`. ${suggest(o.target, d.prefab_names())}" }
+        home = p
+    }
+    let text = o.value.trim()
+    let n = parse("$text\n", s)
+    if error_count(n.problems) > 0 { return n.problems[0].text() }
+    let made: Vec<u32> = []
+    for q in n.top {
+        let i = d.nodes.len().to_u32()
+        let c = n.nodes[q.to_u64()].clone()
+        if home != NONE {
+            if c.kind != .Entity { return "only an entity can be added to a prefab" }
+            c.home = home
+        }
+        let path = if c.kind == .Prefab { "${c.name}/" } else if home == NONE { c.name.clone() } else { "${d.nodes[home.to_u64()].name}/${c.name}" }
+        if d.index.contains(path) { return "`${c.name}` already exists. Choose another name, or change it with set" }
+        c.dead = true
+        if home != NONE || c.kind == .Prefab { tidy(mut c) }
+        d.nodes.push(c.clone())
+        d.touch(mut t, i)
+        c.dead = false
+        let kids: Vec<u32> = []
+        for x in n.nodes[q.to_u64()].kids {
+            let j = d.nodes.len().to_u32()
+            let e = Node { home: i, dead: true, ..n.nodes[x.to_u64()].clone() }
+            d.nodes.push(e.clone())
+            d.touch(mut t, j)
+            e.dead = false
+            kids.push(j)
+            d.nodes[j.to_u64()] = e
+        }
+        c.kids = kids
+        d.put(i, c)
+        if home == NONE { d.top.push(i) } else {
+            d.touch(mut t, home)
+            d.nodes[home.to_u64()].kids.push(i)
+        }
+        made.push(i)
+    }
+    if made.len() == 0 { return "there is nothing to add" }
+    ""
+}
+fn before_slash(s: str) -> str { s[0..s.find("/") ?? s.len()].clone() }
+/// Lets the printer indent the lines afresh.
+fn tidy(mut n: Node) {
+    if n.kind == .Entity { n.head.raw = "" }
+    for l in mut n.lines { l.raw = "" }
+}
+fn Doc.group(mut d: Doc, o: Op, mut t: Touched) -> str {
+    if !good_name(o.target) { return "`${o.target}` cannot be a name. Use letters, digits, _ and -" }
+    if d.index.contains(o.target) { return "the name `${o.target}` is taken" }
+    let ids: Vec<u32> = []
+    let mid = math.Vec3.ZERO
+    for m in o.value.split(" ") {
+        if m.is_empty() { continue }
+        let .Some(i) = d.find(m) else { return "there is no `$m`. ${suggest(m, d.names())}" }
+        if d.nodes[i.to_u64()].kind != .Entity || d.nodes[i.to_u64()].home != NONE { return "`$m` cannot be grouped" }
+        if ids.len() > 0 && d.nodes[i.to_u64()].head.get("parent") != d.nodes[ids[0].to_u64()].head.get("parent") { return "`$m` has another parent than `${d.nodes[ids[0].to_u64()].name}`. Group things that share a parent" }
+        if !ids.contains(i) { ids.push(i) }
+        mid = mid.add(d.nodes[i.to_u64()].pos)
+    }
+    if ids.len() == 0 { return "a group needs members" }
+    mid = parse_vec3(vec3_text(math.Vec3.new(mid.x / ids.len().to_f32(), 0.0, mid.z / ids.len().to_f32()))) ?? mid
+    let up = d.nodes[ids[0].to_u64()].head.get("parent").to_owned()
+    let g = Node { kind: .Entity, name: o.target.clone(), pos: mid, head: Line { word: "entity", args: [Arg { key: "name", value: o.target.clone(), bare: true }, Arg { key: "at", value: vec3_text(mid) }] } }
+    if !up.is_empty() { g.head.set("parent", up) }
+    g.dead = true
+    let at = d.nodes.len().to_u32()
+    d.nodes.push(g.clone())
+    d.touch(mut t, at)
+    d.top.push(at)
+    g.dead = false
+    d.put(at, g)
+    for i in ids {
+        d.touch(mut t, i)
+        let k = i.to_u64()
+        d.nodes[k].head.set("parent", o.target)
+        d.nodes[k].head.set("at", vec3_text(d.nodes[k].pos.sub(mid)))
+        for q in 0..d.nodes[k].lines.len() {
+            if d.nodes[k].lines[q].word != "spot" { continue }
+            d.nodes[k].lines[q].set("at", vec3_text((parse_vec3(d.nodes[k].lines[q].get("at")) ?? mid).sub(mid)))
+        }
+        let _ = d.nodes[k].refresh()
+    }
+    ""
+}
+fn Doc.set(mut d: Doc, s: Schemas, i: u32, o: Op, mut t: Touched) -> str {
+    let n = d.nodes[i.to_u64()].clone()
+    let bad: Vec<Problem> = []
+    let own_block = s.find(nth_word(before_dot(o.key)).0).is_some() || has_word(LINES, nth_word(before_dot(o.key)).0) || n.line_of(nth_word(before_dot(o.key)).0).is_some()
+    if o.key == "name" { return "use rename to change a name" }
+    if o.key == "spots" {
+        n.lines.retain { l => l.word != "spot" }
+        let at: u64 = 0
+        for k in 0..n.lines.len() { if n.lines[k].word == "place" { at = k + 1 } }
+        for p in o.value.split("|") {
+            if p.trim().is_empty() { continue }
+            let l = Line { word: "spot" }
+            let q = "spot ${p.trim()}"
+            let _ = split_line(q, 5, q.len(), mut l)
+            check_line(s, mut l, n.name, 1, mut bad)
+            let _ = n.lines.insert(at, l) catch { _ => {} }
+            at += 1
+        }
+    } else if is_head(o.key) || (!own_block && !o.key.contains(".")) {
+        if !is_head(o.key) && n.kind == .Entity && !n.head.has("of") {
+            let known: Vec<str> = [h.clone() for h in HEAD]
+            for w in s.words() { known.push(w.clone()) }
+            return "an entity has no `${o.key}`. ${suggest(o.key, known)}"
+        }
+        if o.value.is_empty() { n.head.unset(o.key) } else { n.head.set(o.key, o.value) }
+        if n.kind == .Entity && n.refresh() is .Some(w) { return "${w.0}. ${w.1}" }
+        if o.key == "parent" && !o.value.is_empty() {
+            let up = o.value.clone()
+            let steps: u64 = 0
+            while !up.is_empty() && steps < 10000 {
+                if up == n.name { return "`${o.value}` hangs on `${n.name}` itself, so it cannot be its parent" }
+                let .Some(p) = d.find(if n.home == NONE { before_dot(up) } else { "${d.nodes[n.home.to_u64()].name}/${before_dot(up)}" }) else { return "there is no `$up` to be the parent. ${suggest(up, d.names())}" }
+                up = d.nodes[p.to_u64()].head.get("parent").to_owned()
+                steps += 1
+            }
+        }
+        if o.key == "of" && !o.value.is_empty() && d.find("${o.value}/").is_none() { return "there is no prefab `${o.value}`. ${suggest(o.value, d.prefab_names())}" }
+        // A moved copy source moves nothing by itself: the rule decides, so say so by keeping the rule.
+    } else {
+        let whole = !o.key.contains(".")
+        let (word, want) = nth_word(before_dot(o.key))
+        let field = if whole { "" } else { o.key[before_dot(o.key).len() + 1..].clone() }
+        let seen: u64 = 0
+        let hit = n.lines.len()
+        for k in 0..n.lines.len() {
+            if n.lines[k].word != word { continue }
+            seen += 1
+            if seen == want { hit = k }
+        }
+        if whole && o.value.is_empty() {
+            if hit == n.lines.len() { return "" }
+            let _ = n.lines.remove(hit) catch { _ => Line {} }
+        } else {
+            let l = if hit < n.lines.len() { n.lines[hit].clone() } else { Line { word: word.clone() } }
+            if whole {
+                l.args.clear()
+                l.raw = ""
+                if o.value != "on" || word == "place" {
+                    let why = split_line("$word ${o.value}", word.len(), word.len() + 1 + o.value.len(), mut l)
+                    if !why.is_empty() { return why }
+                }
+            } else if o.value.is_empty() { l.unset(field) } else { l.set(field, o.value) }
+            // Faults that were there before are not this edit's.
+            let old: Vec<Problem> = []
+            if hit < n.lines.len() {
+                let was = n.lines[hit].clone()
+                check_line(s, mut was, n.name, want, mut old)
+            }
+            check_line(s, mut l, n.name, want, mut bad)
+            bad.retain { p => !old.any({ q => q.what == p.what }) }
+            if hit < n.lines.len() { n.lines[hit] = l } else { n.lines.push(l) }
+        }
+    }
+    if error_count(bad) > 0 { return "${bad[0].what}. ${bad[0].fix}" }
+    d.touch(mut t, i)
+    d.put(i, n)
+    ""
+}
+
+/// One applied group of edits.
+pub struct Step { pub rev: u64, pub who: str, pub note: str, changes: Vec<Change> }
+/// What became of a request.
+pub struct Outcome { pub ok: bool, pub rev: u64, pub text: str }
+/// A scene that several agents edit: revisions, undo, redo and words for every conflict.
+pub struct Editor {
+    pub doc: Doc
+    pub schemas: Schemas
+    /// Goes up by one with every change, also with undo and redo.
+    pub rev: u64 = 1
+    past: Vec<Step> = []
+    future: Vec<Step> = []
+    /// Every step ever taken, for telling late agents what changed. Undo appears as a step of its own.
+    log: Vec<Step> = []
+}
+pub fn Editor.new(move doc: Doc, move schemas: Schemas) -> Editor { Editor { doc, schemas } }
+
+/// Applies all edits or none. `seen` is the revision the agent last read: if somebody has since changed the same
+/// value to something else, the request is refused and `text` says who did what.
+pub fn Editor.apply(mut e: Editor, who: str, seen: u64, ops: [Op]) -> Outcome {
+    let t = Touched {}
+    let why = ""
+    for o in ops {
+        why = e.doc.apply_one(e.schemas, o, mut t)
+        if !why.is_empty() {
+            why = "${o.text().lines()[0]}: $why"
+            break
+        }
+    }
+    for c in mut t.all { c.after = e.doc.nodes[c.node.to_u64()].clone() }
+    if why.is_empty() && seen < e.rev { why = e.clash(t.all, seen) }
+    if !why.is_empty() {
+        for k in 0..t.all.len() { e.doc.put(t.all[t.all.len() - 1 - k].node, t.all[t.all.len() - 1 - k].before) }
+        e.doc.reindex(t.all)
+        return Outcome { ok: false, rev: e.rev, text: "Nothing was changed. $why" }
+    }
+    e.rev += 1
+    let note = if ops.len() == 1 { ops[0].text().lines()[0].clone() } else { "${ops.len()} edits: ${if ops.len() > 0 { ops[0].text().lines()[0].clone() } else { "" }}, ..." }
+    let step = Step { rev: e.rev, who: who.clone(), note, changes: t.all.clone() }
+    e.log.push(step.clone())
+    e.past.push(step)
+    e.future.clear()
+    Outcome { ok: true, rev: e.rev, text: "ok, revision ${e.rev}" }
+}
+/// Reads the edits from text first.
+pub fn Editor.apply_text(mut e: Editor, who: str, seen: u64, text: str) -> Outcome {
+    let bad: Vec<Problem> = []
+    let ops = parse_ops(text, mut bad)
+    if bad.len() > 0 { return Outcome { ok: false, rev: e.rev, text: "Nothing was changed. ${problems_text(bad)}" } }
+    e.apply(who, seen, ops)
+}
+/// Runs the layout rules after an edit and makes what they moved a part of that edit, so that undo takes both back.
+/// See `Doc.resolve`. Returns how many entities moved.
+pub fn Editor.settle(mut e: Editor, models: |str| -> Option<math.Aabb> from {}, ground: |f32, f32| -> f32 from {}, mut out: Vec<Problem>) -> u32 {
+    let was: Vec<(u32, Node)> = []
+    for i in 0..e.doc.nodes.len() { if !e.doc.nodes[i].dead && e.doc.nodes[i].line_of("place").is_some() { was.push((i.to_u32(), e.doc.nodes[i].clone())) } }
+    let n = e.doc.resolve(e.schemas, models, ground, mut out)
+    if n == 0 || e.past.len() == 0 { return n }
+    let last = e.past.len() - 1
+    let known: Map<u32, u64> = Map.new()
+    for k in 0..e.past[last].changes.len() { known.insert(e.past[last].changes[k].node, k) }
+    for k in 0..was.len() {
+        let i = was[k].0
+        if same_node(was[k].1, e.doc.nodes[i.to_u64()]) { continue }
+        let now = e.doc.nodes[i.to_u64()].clone()
+        if known.get_cloned(i) is .Some(q) { e.past[last].changes[q].after = now } else { e.past[last].changes.push(Change { node: i, before: was[k].1.clone(), after: now }) }
+    }
+    n
+}
+/// Names of prefab parts depend on their prefab, so they are written again once every node is back.
+fn Doc.reindex(mut d: Doc, all: [Change]) { for c in all { if !d.nodes[c.node.to_u64()].dead { d.index.insert(d.path(c.node), c.node) } } }
+fn Editor.clash(e: Editor, mine: [Change], seen: u64) -> str {
+    for c in mine {
+        let want: Map<str, str> = Map.new()
+        for (k, v) in node_diff(c.before, c.after) { want.insert(k.clone(), v.clone()) }
+        let news: Vec<(str, str, str, u64, str)> = []
+        for s in e.log {
+            if s.rev <= seen { continue }
+            for x in s.changes {
+                if x.node != c.node { continue }
+                for (k, v) in node_diff(x.before, x.after) { news.push((k.clone(), v.clone(), s.who.clone(), s.rev, value_of(x.before, k))) }
+            }
+        }
+        for q in 0..news.len() {
+            let n = news[q]
+            // Only the last word on a value counts.
+            let last = true
+            for r in q + 1..news.len() { if news[r].0 == n.0 { last = false } }
+            if !last { continue }
+            if want.get_cloned(n.0) is .Some(v) && v != n.1 { return "${n.2} set `${c.before.name}` ${n.0} from `${n.4}` to `${n.1}` in revision ${n.3}, after you read revision $seen, and you want `$v`. Send it again with revision ${e.rev} to overrule, or leave that value out" }
+        }
+    }
+    ""
+}
+fn Editor.swing(mut e: Editor, move s: Step, back: bool) -> str {
+    let n = s.changes.len()
+    for k in 0..n {
+        let c = s.changes[if back { n - 1 - k } else { k }]
+        e.doc.put(c.node, if back { c.before } else { c.after })
+    }
+    e.doc.reindex(s.changes)
+    e.rev += 1
+    let what = "${if back { "undid" } else { "redid" }} ${s.who}'s ${s.note}"
+    let turned = Step { rev: e.rev, who: s.who.clone(), note: what.clone(), changes: if back { [Change { node: c.node, before: c.after.clone(), after: c.before.clone() } for c in s.changes] } else { s.changes.clone() } }
+    e.log.push(turned)
+    if back { e.future.push(s) } else { e.past.push(s) }
+    what
+}
+/// Takes back the last step and says which, or returns an empty string when there is none.
+pub fn Editor.undo(mut e: Editor) -> str {
+    let s = e.past.pop() ?? { return "" }
+    e.swing(s, true)
+}
+pub fn Editor.redo(mut e: Editor) -> str {
+    let s = e.future.pop() ?? { return "" }
+    e.swing(s, false)
+}
+/// One line per step: revision, author, edit.
+pub fn Editor.history(e: Editor) -> str {
+    let o = ""
+    for s in e.log { o.push("${s.rev}  ${s.who}  ${s.note}\n") }
+    o
+}
+
+/// The value a key of `Op.Set` stands for in this node.
+fn value_of(n: Node, key: str) -> str {
+    for (k, v) in node_values(n) { if k == key { return v.clone() } }
+    ""
+}
+/// A node as key and value pairs, in the terms of `Op.Set`.
+fn node_values(n: Node) -> Vec<(str, str)> {
+    let v: Vec<(str, str)> = []
+    if n.dead { return v }
+    v.push(("name", n.name.clone()))
+    for a in n.head.args { if a.key != "name" && a.key != "id" { v.push((a.key.clone(), a.value.clone())) } }
+    let spots: Vec<str> = []
+    for i in 0..n.lines.len() {
+        let l = n.lines[i]
+        if l.word == "spot" {
+            spots.push(l.args_text())
+            continue
+        }
+        let nth: u64 = 1
+        for j in 0..i { if n.lines[j].word == l.word { nth += 1 } }
+        let word = if nth == 1 { l.word.clone() } else { "${l.word}#$nth" }
+        if l.word == "place" || l.word == "drop" || l.args.len() == 0 {
+            v.push((word, if l.args.len() == 0 { "on" } else { l.args_text() }))
+            continue
+        }
+        for a in l.args { v.push(("$word.${a.key}", a.value.clone())) }
+    }
+    if spots.len() > 0 { v.push(("spots", std.text.join(spots, " | "))) }
+    v
+}
+/// Keys that differ, with their new value; empty when the key is gone. A removed node is `("removed", "yes")`.
+fn node_diff(a: Node, b: Node) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    if a.dead != b.dead {
+        out.push((if b.dead { "removed" } else { "added" }, "yes"))
+        if b.dead { return out }
+    }
+    let (x, y) = (node_values(a), node_values(b))
+    let (p, q) = (block_keys(a), block_keys(b))
+    // Blocks that are new or gone are one change, not one per field.
+    for i in 0..q.len() { if !has_key(p, q[i].0) { out.push((q[i].0.clone(), if b.lines[q[i].1].args.len() == 0 { "on" } else { b.lines[q[i].1].args_text() })) } }
+    for (k, _i) in p { if !has_key(q, k) { out.push((k.clone(), "")) } }
+    for (k, v) in y {
+        if k.contains(".") && !has_key(p, before_dot(k)) || has_key(q, k) && !has_key(p, k) { continue }
+        let same = false
+        for (k2, v2) in x { if k == k2 && v == v2 { same = true } }
+        if !same { out.push((k.clone(), v.clone())) }
+    }
+    for (k, _v) in x {
+        if k.contains(".") && !has_key(q, before_dot(k)) || has_key(p, k) && !has_key(q, k) { continue }
+        let there = false
+        for (k2, _w) in y { if k == k2 { there = true } }
+        if !there { out.push((k.clone(), "")) }
+    }
+    out
+}
+fn has_key(v: [(str, u64)], k: str) -> bool {
+    for (x, _i) in v { if x == k { return true } }
+    false
+}
+/// `light`, `light#2`, `place` ... with the line each one is on. Spots are one value and not listed.
+fn block_keys(n: Node) -> Vec<(str, u64)> {
+    let v: Vec<(str, u64)> = []
+    if n.dead { return v }
+    for i in 0..n.lines.len() {
+        if n.lines[i].word == "spot" { continue }
+        let nth: u64 = 1
+        for j in 0..i { if n.lines[j].word == n.lines[i].word { nth += 1 } }
+        v.push((if nth == 1 { n.lines[i].word.clone() } else { "${n.lines[i].word}#$nth" }, i))
+    }
+    v
+}
+fn same_line(a: Line, b: Line) -> bool { a.word == b.word && (if a.raw.is_empty() || b.raw.is_empty() { a.args == b.args } else { a.raw == b.raw || a.args == b.args }) }
+fn same_node(a: Node, b: Node) -> bool {
+    if a.name != b.name || a.lines.len() != b.lines.len() || !same_line(a.head, b.head) { return false }
+    for i in 0..a.lines.len() { if !same_line(a.lines[i], b.lines[i]) { return false } }
+    true
+}
+/// Id of a node with its prefab, which stays the same through renames.
+fn Doc.id_path(d: Doc, i: u32) -> str {
+    let n = d.nodes[i.to_u64()]
+    if n.kind == .Prefab { return "${n.id()}/" }
+    if n.home == NONE { n.id().to_owned() } else { "${d.nodes[n.home.to_u64()].id()}/${n.id()}" }
+}
+fn Doc.by_id(d: Doc) -> Map<str, u32> {
+    let m: Map<str, u32> = Map.with_capacity(d.nodes.len())
+    for i in 0..d.nodes.len() { if !d.nodes[i].dead && !d.nodes[i].foreign && (d.nodes[i].kind == .Entity || d.nodes[i].kind == .Prefab) { m.insert(d.id_path(i.to_u32()), i.to_u32()) } }
+    m
+}
+fn Doc.node_text(d: Doc, i: u32) -> str {
+    let o = std.bytes.Bytes.new()
+    let n = d.nodes[i.to_u64()]
+    let alone = Doc { nodes: [Node { dead: false, foreign: false, ..n.clone() }] }
+    if n.kind == .Prefab {
+        alone.nodes[0].kids = []
+        for k in n.kids {
+            if d.nodes[k.to_u64()].dead { continue }
+            alone.nodes[0].kids.push(alone.nodes.len().to_u32())
+            alone.nodes.push(d.nodes[k.to_u64()].clone())
+        }
+    }
+    alone.write_node(0, 0, mut o)
+    (o.to_str() ?? "").trim()
+}
+/// The edits that turn `a` into `b`: what changed, as an agent would have written it. Comments are not compared.
+pub fn diff(a: Doc, b: Doc) -> Vec<Op> {
+    let out: Vec<Op> = []
+    let (x, y) = (a.by_id(), b.by_id())
+    // Renames come first: later edits use the new names.
+    for i in 0..b.nodes.len() {
+        let n = b.nodes[i]
+        if n.dead || n.foreign || n.kind != .Entity || !n.head.has("id") { continue }
+        if x.get_cloned(b.id_path(i.to_u32())) is .Some(o) && a.nodes[o.to_u64()].name != n.name { out.push(Op { act: .Rename, target: a.path(o), value: n.name.clone() }) }
+    }
+    for i in 0..b.nodes.len() {
+        let n = b.nodes[i]
+        if n.dead || n.foreign || (n.kind != .Entity && n.kind != .Prefab) { continue }
+        if x.get_cloned(b.id_path(i.to_u32())) is .Some(o) {
+            if same_node(a.nodes[o.to_u64()], n) { continue }
+            for (k, v) in node_diff(a.nodes[o.to_u64()], n) { if k != "name" { out.push(Op { act: .Set, target: b.path(i.to_u32()), key: k.clone(), value: v.clone() }) } }
+        } else if n.home != NONE {
+            if x.contains(b.id_path(n.home)) { out.push(Op { act: .Add, target: b.nodes[n.home.to_u64()].name.clone(), value: b.node_text(i.to_u32()) }) }
+        } else { out.push(Op { act: .Add, target: "", value: b.node_text(i.to_u32()) }) }
+    }
+    for i in 0..a.nodes.len() {
+        let n = a.nodes[i]
+        if n.dead || n.foreign || (n.kind != .Entity && n.kind != .Prefab) || y.contains(a.id_path(i.to_u32())) { continue }
+        if n.home != NONE && !y.contains(a.id_path(n.home)) { continue }
+        out.push(Op { act: .Remove, target: a.path(i.to_u32()) })
+    }
+    out
+}
+
+pub struct Conflict {
+    pub entity: str
+    pub key: str
+    pub base: str
+    pub ours: str
+    pub theirs: str
+    /// The whole story in words, ending with the edit that would take their side.
+    pub text: str
+}
+pub struct Merged { pub doc: Doc, pub conflicts: Vec<Conflict>, pub taken: Vec<Op> }
+/// Three-way merge. Everything only `theirs` changed goes into `ours`; where both changed one value differently, ours
+/// stays and a conflict tells what theirs was.
+pub fn merge(base: Doc, ours: Doc, theirs: Doc, s: Schemas) -> Merged {
+    let m = Merged { doc: ours.clone(), conflicts: [], taken: [] }
+    let (b, o, h) = (base.by_id(), ours.by_id(), theirs.by_id())
+    let mine: Map<str, str> = Map.new()
+    for i in 0..ours.nodes.len() {
+        let n = ours.nodes[i]
+        if n.dead || (n.kind != .Entity && n.kind != .Prefab) { continue }
+        let id = ours.id_path(i.to_u32())
+        if b.get_cloned(id) is .Some(q) && !same_node(base.nodes[q.to_u64()], n) { for (k, v) in node_diff(base.nodes[q.to_u64()], n) { mine.insert("$id $k", v.clone()) } }
+    }
+    let renamed: Vec<(str, str)> = []
+    for i in 0..base.nodes.len() { if !base.nodes[i].dead && base.nodes[i].kind == .Entity && base.nodes[i].home == NONE && o.get_cloned(base.id_path(i.to_u32())) is .Some(q) && ours.nodes[q.to_u64()].name != base.nodes[i].name { renamed.push((base.nodes[i].name.clone(), ours.nodes[q.to_u64()].name.clone())) } }
+    let their_ids: Map<str, str> = Map.new()
+    for i in 0..theirs.nodes.len() { if !theirs.nodes[i].dead && (theirs.nodes[i].kind == .Entity || theirs.nodes[i].kind == .Prefab) { their_ids.insert(theirs.path(i.to_u32()), theirs.id_path(i.to_u32())) } }
+    let t = Touched {}
+    for q in diff(base, theirs) {
+        let op = q.clone()
+        if op.act == .Add {
+            for (from, to) in renamed { op.value = std.text.replace("${op.value}\n", "parent=$from\n", "parent=$to\n").replace("parent=$from ", "parent=$to ").trim() }
+            let name = Line {}
+            let _ = split_line(op.value.lines()[0], 0, op.value.lines()[0].len(), mut name)
+            let who = if name.args.len() > 0 { name.args[0].value.clone() } else { "" }
+            let at = if name.word == "prefab" { "$who/" } else if op.target.is_empty() { who.clone() } else { "${op.target}/$who" }
+            if m.doc.find(at) is .Some(x) {
+                if m.doc.node_text(x).split(" ") == op.value.split(" ") { continue }
+                let k: u64 = 2
+                while m.doc.index.contains("${at}_$k") { k += 1 }
+                m.conflicts.push(Conflict { entity: who.clone(), key: "", base: "", ours: m.doc.node_text(x), theirs: op.value.clone(), text: "Both sides added `$who`, differently. Ours stays. To have theirs too: add ${op.value.replace("${name.word} $who", "${name.word} ${who}_$k")}" })
+                continue
+            }
+        } else {
+            let id = if op.act == .Set { their_ids.get_cloned(op.target) ?? op.target.clone() } else if base.find(op.target) is .Some(x) { base.id_path(x) } else { op.target.clone() }
+            let .Some(x) = o.get_cloned(id) else {
+                if op.act == .Remove { continue }
+                m.conflicts.push(Conflict { entity: op.target.clone(), key: op.key.clone(), base: "", ours: "removed", theirs: op.value.clone(), text: "We removed `${op.target}`, but they set its ${op.key} to `${op.value}`. It stays removed. To have it back: add ${if h.get_cloned(id) is .Some(z) { theirs.node_text(z) } else { "" }}" })
+                continue
+            }
+            op.target = m.doc.path(x)
+            let key = if op.act == .Rename { "name" } else { op.key.clone() }
+            if op.act == .Remove {
+                let changed: Vec<str> = []
+                if b.get_cloned(id) is .Some(z) { for (k, _v) in node_diff(base.nodes[z.to_u64()], ours.nodes[x.to_u64()]) { changed.push(k.clone()) } }
+                if changed.len() > 0 {
+                    m.conflicts.push(Conflict { entity: op.target.clone(), key: "", base: "", ours: "changed", theirs: "removed", text: "They removed `${op.target}`, but we changed its ${std.text.join(changed, ", ")}. It stays. To remove it: ${op.text()}" })
+                    continue
+                }
+            } else if mine.get_cloned("$id $key") is .Some(v) {
+                if v == op.value { continue }
+                let was = if b.get_cloned(id) is .Some(z) { value_of(base.nodes[z.to_u64()], key) } else { "" }
+                m.conflicts.push(Conflict { entity: op.target.clone(), key: key.clone(), base: was.clone(), ours: v.clone(), theirs: op.value.clone(), text: "Both sides changed `${op.target}` $key from `$was`: ours to `$v`, theirs to `${op.value}`. Ours stays. To take theirs: ${op.text()}" })
+                continue
+            }
+            if op.key == "parent" { for (from, to) in renamed { op.value = swap_name(op.value, from, to) } }
+        }
+        let why = m.doc.apply_one(s, op, mut t)
+        if why.is_empty() { m.taken.push(op) } else { m.conflicts.push(Conflict { entity: op.target.clone(), key: op.key.clone(), base: "", ours: "", theirs: op.value.clone(), text: "Their edit `${op.text().lines()[0]}` does not fit our scene: $why" }) }
+    }
+    m
+}

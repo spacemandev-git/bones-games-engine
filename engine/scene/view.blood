@@ -1,0 +1,392 @@
+namespace scene
+
+/// Words for the size of a box: `1.2 x 0.8 x 0.6 m`, width, height, depth.
+fn size_text(b: math.Aabb) -> str {
+    let d = b.max.sub(b.min)
+    "${short(d.x)}x${short(d.y)}x${short(d.z)}"
+}
+/// Two decimals are enough to read.
+fn short(x: f32) -> str { number_text((x * 100.0).round() / 100.0) }
+fn short3(v: math.Vec3) -> str { "${short(v.x)},${short(v.y)},${short(v.z)}" }
+/// `north` is -z, `east` is +x.
+fn compass(x: f32, z: f32) -> str {
+    let a = std.f32.rem_euclid(std.f32.atan2(x, -z) * 180.0 / std.f32.PI + 22.5, 360.0)
+    let v: [str; 8] = ["north", "north-east", "east", "south-east", "south", "south-west", "west", "north-west"]
+    v[std.num.min((a / 45.0).to_u64(), 7)].clone()
+}
+
+/// The scene as an indented list: name, position, size, what it has. Copies are one line.
+pub fn Built.outline(b: Built, d: Doc) -> str {
+    let kids: Vec<Vec<u32>> = Vec.from_fn(b.flat.units.len()) { _i => [] }
+    let roots: Vec<u32> = []
+    for u in 0..b.flat.units.len() {
+        let i = b.unit_item(u.to_u32())
+        if i.copy > 1 { continue }
+        if i.parent < 0 { roots.push(u.to_u32()) } else { kids[b.flat.items[i.parent.to_u64()].unit.to_u64()].push(u.to_u32()) }
+    }
+    let s = ""
+    for r in roots { b.outline_unit(d, kids, r, 0, mut s) }
+    s
+}
+fn Built.outline_unit(b: Built, d: Doc, kids: [Vec<u32>], u: u32, depth: u64, mut s: str) {
+    let i = b.unit_item(u)
+    let n = d.nodes[i.node.to_u64()]
+    for _k in 0..depth { s.push("  ") }
+    s.push(n.name)
+    if i.copy > 0 {
+        let c: u64 = 0
+        for l in n.lines { if l.word == "spot" { c += 1 } }
+        s.push(" x$c")
+    }
+    if !i.prefab.is_empty() { s.push(" (${i.prefab})") }
+    s.push(" at ${short3(i.pos())}")
+    let x = b.unit_box(u)
+    if !x.is_empty() { s.push(" size ${size_text(x)}") }
+    let words: Vec<str> = []
+    for k in i.blocks { if !words.contains(k.word) { words.push(k.word.clone()) } }
+    if words.len() > 0 { s.push(" [${std.text.join(words, " ")}]") }
+    if n.line_of("place") is .Some(l) { s.push(" place ${l.args_text()}") }
+    s.push("\n")
+    if depth < 64 { for k in kids[u.to_u64()] { b.outline_unit(d, kids, k, depth + 1, mut s) } }
+}
+/// Distance from a point to a unit's box, or to its origin when it shows nothing.
+fn Built.distance(b: Built, u: u32, p: math.Vec3) -> f32 {
+    let x = b.unit_box(u)
+    if x.is_empty() { return b.unit_item(u).pos().distance(p) }
+    p.distance(p.clamp(x.min, x.max))
+}
+/// What is within `radius` metres of an entity, nearest first, in words.
+pub fn Built.near(b: Built, name: str, radius: f32) -> str {
+    let .Some(k) = b.flat.find(name) else {
+        let names: Vec<str> = []
+        for u in 0..b.flat.units.len() { names.push(b.unit_item(u.to_u32()).name.clone()) }
+        return "there is no `$name`. ${suggest(name, names)}\n"
+    }
+    let me = b.flat.items[k.to_u64()].unit
+    let own = b.unit_box(me)
+    let at = if own.is_empty() { b.flat.items[k.to_u64()].pos() } else { own.center() }
+    b.near_box(if own.is_empty() { math.Aabb { min: at, max: at } } else { own }, me, radius)
+}
+/// The same around a point.
+pub fn Built.near_point(b: Built, p: math.Vec3, radius: f32) -> str { b.near_box(math.Aabb { min: p, max: p }, NONE, radius) }
+fn Built.near_box(b: Built, own: math.Aabb, me: u32, radius: f32) -> str {
+    let hits: Vec<(f32, u32)> = []
+    let at = own.center()
+    for u in 0..b.flat.units.len() {
+        if u.to_u32() == me { continue }
+        let x = b.unit_box(u.to_u32())
+        if x.is_empty() {
+            let p = b.unit_item(u.to_u32()).pos()
+            x = math.Aabb { min: p, max: p }
+        }
+        let gap = x.min.sub(own.max).max(own.min.sub(x.max)).max(math.Vec3.ZERO).length()
+        if gap <= radius { hits.push((gap, u.to_u32())) }
+    }
+    hits.sort_by { p, q => if p.0 < q.0 { std.Ordering.Less } else if p.0 > q.0 { std.Ordering.Greater } else { p.1.cmp(q.1) } }
+    if hits.len() == 0 { return "nothing within ${short(radius)} m\n" }
+    let s = ""
+    for (gap, u) in hits {
+        let i = b.unit_item(u)
+        let x = b.unit_box(u)
+        let c = if x.is_empty() { i.pos() } else { x.center() }
+        let v = c.sub(at)
+        s.push("${i.name}  ${if gap < 0.01 { "touching" } else { "${short(gap)} m away" }}")
+        if v.x * v.x + v.z * v.z > 0.01 { s.push(", ${compass(v.x, v.z)}") }
+        if !x.is_empty() && x.min.y >= own.max.y - 0.02 { s.push(", above") }
+        if !x.is_empty() && x.max.y <= own.min.y + 0.02 { s.push(", below") }
+        if !x.is_empty() { s.push(", size ${size_text(x)}") }
+        s.push("\n")
+    }
+    s
+}
+
+/// What a map shows. Colours and symbols come from the blocks' roles.
+fn Built.color(b: Built, s: Schemas, q: Solid) -> math.Vec3 {
+    let k = b.flat.items[q.item.to_u64()].blocks[q.block.to_u64()]
+    if s.find(k.word) is .Some(d) && d.field("color").is_some() { return s.color(k, "color") }
+    math.Vec3.splat(0.4)
+}
+/// Letters on a grid, north up. Capitals and digits name the larger things and are listed below; `.` is open floor,
+/// `#` something solid without a letter, `~` water, `@` a spawn, `!` a goal, `*` a lamp.
+pub fn Built.ascii(b: Built, d: Doc, s: Schemas, columns: u32) -> str {
+    let w = std.num.max(columns, 8)
+    let cell = (b.hi.x - b.lo.x) / w.to_f32()
+    let h = std.num.max(((b.hi.z - b.lo.z) / cell * 0.5).ceil().to_u32(), 1)
+    let grid: Vec<u8> = Vec.filled((w * h).to_u64(), '.')
+    // Letters go to entities, not to copies: every stone of a ring is the same letter.
+    let order: Vec<u32> = []
+    let area: Map<u32, f32> = Map.new()
+    for u in 0..b.flat.units.len() {
+        let x = b.unit_box(u.to_u32())
+        let n = b.unit_item(u.to_u32()).node
+        if x.is_empty() { continue }
+        let a = (x.max.x - x.min.x) * (x.max.z - x.min.z)
+        if area.get_cloned(n) is .Some(o) { area.insert(n, o + a) } else {
+            area.insert(n, a)
+            order.push(n)
+        }
+    }
+    let whole = (b.hi.x - b.lo.x) * (b.hi.z - b.lo.z)
+    order.retain { n => (area.get_cloned(n) ?? 0.0) < whole * 0.45 }
+    order.sort_by { p, q => if (area.get_cloned(p) ?? 0.0) > (area.get_cloned(q) ?? 0.0) { std.Ordering.Less } else if (area.get_cloned(p) ?? 0.0) < (area.get_cloned(q) ?? 0.0) { std.Ordering.Greater } else { p.cmp(q) } }
+    let signs = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
+    let sign: Map<u32, u8> = Map.new()
+    for i in 0..order.len() { sign.insert(order[i], if i < signs.len() { signs.byte(i) } else { '#' }) }
+    // Low things first, so that a table shows on its floor.
+    let units: Vec<u32> = Vec.from_fn(b.flat.units.len()) { u => u.to_u32() }
+    let tops: Vec<f32> = Vec.from_fn(units.len()) { u => b.unit_box(u.to_u32()).max.y }
+    units.sort_by { p, q => if tops[p.to_u64()] < tops[q.to_u64()] { std.Ordering.Less } else if tops[p.to_u64()] > tops[q.to_u64()] { std.Ordering.Greater } else { p.cmp(q) } }
+    for i in b.flat.items { for k in i.blocks {
+        if s.role(k.word) != "water" { continue }
+        let v = parse_numbers(s.value(k, "size"), "m") ?? [0.0f32, 0.0f32]
+        let p = i.pos()
+        for r in 0..h { for c in 0..w {
+            let (x, z) = (b.lo.x + (c.to_f32() + 0.5) * cell, b.lo.z + (r.to_f32() + 0.5) * cell * 2.0)
+            if (x - p.x).abs() < v[0] * 0.5 && (z - p.z).abs() < v[1] * 0.5 { grid[(r * w + c).to_u64()] = '~' }
+        } }
+    } }
+    for u in units {
+        let ch = sign.get_cloned(b.unit_item(u).node) ?? '.'
+        if ch == '.' && b.unit_box(u).is_empty() { continue }
+        let (p, q) = b.parts(u)
+        for k in p..q {
+            let e = b.solids.all[k]
+            let c0 = ((e.lo.x - b.lo.x) / cell).floor().to_i32()
+            let c1 = ((e.hi.x - b.lo.x) / cell).floor().to_i32()
+            let r0 = ((e.lo.z - b.lo.z) / cell * 0.5).floor().to_i32()
+            let r1 = ((e.hi.z - b.lo.z) / cell * 0.5).floor().to_i32()
+            for r in std.num.max(r0, 0)..=std.num.min(r1, h.to_i32() - 1) { for c in std.num.max(c0, 0)..=std.num.min(c1, w.to_i32() - 1) {
+                let small = c0 == c1 || r0 == r1
+                if small || e.span(b.lo.x + (c.to_f32() + 0.5) * cell, b.lo.z + (r.to_f32() + 0.5) * cell * 2.0).is_some() { grid[(r * w.to_i32() + c).to_u64()] = ch }
+            } }
+        }
+    }
+    for i in b.flat.items { for k in i.blocks {
+        let role = s.role(k.word)
+        let ch: u8 = if role == "spawn" { '@' } else if role == "goal" { '!' } else if role == "light" { '*' } else { 0 }
+        let p = i.pos()
+        let (c, r) = (((p.x - b.lo.x) / cell).floor().to_i32(), ((p.z - b.lo.z) / cell * 0.5).floor().to_i32())
+        if ch != 0 && c >= 0 && r >= 0 && c < w.to_i32() && r < h.to_i32() { grid[(r * w.to_i32() + c).to_u64()] = ch }
+    } }
+    let o = std.bytes.Bytes.new()
+    o.push_str("north is up; one letter is ${short(cell)} m wide, ${short(cell * 2.0)} m high; x ${short(b.lo.x)}..${short(b.hi.x)}, z ${short(b.lo.z)}..${short(b.hi.z)}\n")
+    for r in 0..h {
+        for c in 0..w { o.push_byte(grid[(r * w + c).to_u64()]) }
+        o.push_str("  ${short(b.lo.z + (r.to_f32() + 0.5) * cell * 2.0)}\n")
+    }
+    for i in 0..std.num.min(order.len(), signs.len()) {
+        std.bytes.Bytes.push_byte(mut o, signs.byte(i))
+        o.push_str(" ${d.nodes[order[i].to_u64()].name}")
+        o.push_str(if i % 6 == 5 { "\n" } else { "   " })
+    }
+    o.push_byte('\n')
+    o.to_str() ?? ""
+}
+
+@derive(Copy) pub struct MapView {
+    /// Pixels along the longer side.
+    pub size: u32 = 1024
+    pub names: bool = true
+    /// Part of the world to show; equal corners mean all of it.
+    pub x0: f32 = 0.0
+    pub z0: f32 = 0.0
+    pub x1: f32 = 0.0
+    pub z1: f32 = 0.0
+}
+/// Corners of a box seen from above, in order around it.
+fn hull(o: Obb) -> Vec<(f32, f32)> {
+    let p: Vec<(f32, f32)> = []
+    for i in 0..8u32 {
+        let v = o.c.add(o.x.scale(if i & 1 == 0 { -1.0 } else { 1.0 })).add(o.y.scale(if i & 2 == 0 { -1.0 } else { 1.0 })).add(o.z.scale(if i & 4 == 0 { -1.0 } else { 1.0 }))
+        p.push((v.x, v.z))
+    }
+    // Monotone chain.
+    p.sort_by { a, b => if a.0 < b.0 || (a.0 == b.0 && a.1 < b.1) { std.Ordering.Less } else { std.Ordering.Greater } }
+    let out: Vec<(f32, f32)> = []
+    for side in 0..2u32 {
+        let base = out.len()
+        for i in 0..8u64 {
+            let q = p[if side == 0 { i } else { 7 - i }]
+            while out.len() >= base + 2 {
+                let (a, b) = (out[out.len() - 2], out[out.len() - 1])
+                if (b.0 - a.0) * (q.1 - a.1) - (b.1 - a.1) * (q.0 - a.0) > 0.000001 { break }
+                out.truncate(out.len() - 1)
+            }
+            out.push(q)
+        }
+        out.truncate(out.len() - 1)
+    }
+    out
+}
+/// A plan of the scene from above, north (-z) up: shapes in their colours, lamps with their reach, spawns, goals, paths,
+/// triggers, a grid in metres and names. `land` is the colour of bare ground.
+pub fn Built.map(b: Built, d: Doc, s: Schemas, ground: |f32, f32| -> f32 from {}, land: math.Vec3, v: MapView) -> Canvas {
+    let (x0, z0, x1, z1) = if v.x0 == v.x1 { (b.lo.x, b.lo.z, b.hi.x, b.hi.z) } else { (v.x0, v.z0, v.x1, v.z1) }
+    let edge: f32 = 34.0
+    let k = (v.size.to_f32() - edge * 2.0) / std.f32.max(x1 - x0, z1 - z0)
+    let (w, h) = (((x1 - x0) * k + edge * 2.0).ceil().to_u32(), ((z1 - z0) * k + edge * 2.0).ceil().to_u32())
+    // Drawn twice as large and shrunk, for smooth edges.
+    let c = Canvas.new(w * 2, h * 2, Ink { r: 24, g: 27, b: 32 })
+    let (k2, e2) = (k * 2.0, edge * 2.0)
+    for y in (e2.to_i32())..(h * 2).to_i32() - e2.to_i32() { for x in (e2.to_i32())..(w * 2).to_i32() - e2.to_i32() {
+        if x % 2 != 0 || y % 2 != 0 { continue }
+        let (wx, wz) = (x0 + (x.to_f32() - e2) / k2, z0 + (y.to_f32() - e2) / k2)
+        let q = std.f32.max(2.0 / k, 0.05)
+        let (a, sx, sz) = (ground(wx, wz), ground(wx + q, wz), ground(wx, wz + q))
+        let shade = (0.8 + (sx - a) / q * 0.5 + (sz - a) / q * 0.5).clamp(0.35, 1.3)
+        c.rect(x, y, 2, 2, Ink.from_linear(land.scale(shade), 1.0))
+    } }
+    for i in b.flat.items { for q in i.blocks {
+        if s.role(q.word) != "water" { continue }
+        let size = parse_numbers(s.value(q, "size"), "m") ?? [0.0f32, 0.0f32]
+        let p = i.pos()
+        let ink = Ink.from_linear(s.color(q, "color").lerp(math.Vec3.new(0.1, 0.35, 0.5), 0.4), 1.0)
+        for y in e2.to_i32()..(h * 2).to_i32() - e2.to_i32() { for x in e2.to_i32()..(w * 2).to_i32() - e2.to_i32() {
+            let (wx, wz) = (x0 + (x.to_f32() - e2) / k2, z0 + (y.to_f32() - e2) / k2)
+            if (wx - p.x).abs() > size[0] * 0.5 || (wz - p.z).abs() > size[1] * 0.5 { continue }
+            let deep = p.y - ground(wx, wz)
+            if deep > 0.0 { c.dot(x, y, Ink { a: (0.45 + deep * 0.3).clamp(0.0, 0.95), ..ink }) }
+        } }
+    } }
+    // Grid every 1, 2, 5, 10 ... metres.
+    let step: f32 = 1.0
+    for g in [1.0f32, 2.0, 5.0, 10.0, 20.0, 50.0, 100.0, 200.0, 500.0, 1000.0, 2000.0] { if g * k < 48.0 { step = g * 2.0 } }
+    step = if step >= 4.0 && step < 5.0 { 5.0 } else if step >= 40.0 && step < 50.0 { 50.0 } else if step >= 400.0 && step < 500.0 { 500.0 } else { step }
+    let ticks: Vec<(f32, bool)> = []
+    let g = (x0 / step).ceil() * step
+    while g <= x1 {
+        ticks.push((g, true))
+        c.line(e2 + (g - x0) * k2, e2, e2 + (g - x0) * k2, h.to_f32() * 2.0 - e2, 1.0, 0.0, Ink { r: 0, g: 0, b: 0, a: 0.22 })
+        g += step
+    }
+    g = (z0 / step).ceil() * step
+    while g <= z1 {
+        ticks.push((g, false))
+        c.line(e2, e2 + (g - z0) * k2, w.to_f32() * 2.0 - e2, e2 + (g - z0) * k2, 1.0, 0.0, Ink { r: 0, g: 0, b: 0, a: 0.22 })
+        g += step
+    }
+    // Low things first.
+    let order: Vec<u32> = Vec.from_fn(b.solids.all.len()) { i => i.to_u32() }
+    order.sort_by { p, q => if b.solids.all[p.to_u64()].hi.y < b.solids.all[q.to_u64()].hi.y { std.Ordering.Less } else if b.solids.all[p.to_u64()].hi.y > b.solids.all[q.to_u64()].hi.y { std.Ordering.Greater } else { p.cmp(q) } }
+    let tall = std.f32.max(b.hi.y - b.lo.y, 1.0)
+    for i in order {
+        let q = b.solids.all[i.to_u64()]
+        if q.hi.x < x0 || q.lo.x > x1 || q.hi.z < z0 || q.lo.z > z1 { continue }
+        let o = q.obb()
+        let round = q.kind == .Sphere || q.kind == .Cylinder || q.kind == .Cone || q.kind == .Dome || q.kind == .Capsule || q.kind == .Tube || q.kind == .Rock
+        let p: Vec<(f32, f32)> = []
+        if round && o.y.y.abs() > o.y.length() * 0.95 {
+            for (x, y) in circle(0.0, 0.0, 1.0, 28) { p.push((o.c.x + o.x.x * x + o.z.x * y, o.c.z + o.x.z * x + o.z.z * y)) }
+        } else { p = hull(o) }
+        for j in 0..p.len() { p[j] = (e2 + (p[j].0 - x0) * k2, e2 + (p[j].1 - z0) * k2) }
+        let ink = Ink.from_linear(b.color(s, q), 1.0).shade(0.8 + 0.35 * ((q.hi.y - b.lo.y) / tall).clamp(0.0, 1.0))
+        c.fill(p, ink)
+        c.outline(p, 2.0, Ink { a: 0.75, ..ink.shade(0.45) })
+    }
+    for i in b.flat.items { for q in i.blocks {
+        let p = i.pos()
+        let (x, y) = (e2 + (p.x - x0) * k2, e2 + (p.z - z0) * k2)
+        let f = i.forward()
+        match s.role(q.word) {
+            "light" => {
+                let tint = Ink.from_linear(s.color(q, "color"), 1.0)
+                c.outline(circle(x, y, s.num(q, "range") * k2, 64), 2.0, Ink { a: 0.35, ..tint })
+                for r in 1..5u32 { c.fill(circle(x, y, r.to_f32() * 5.0, 20), Ink { a: 0.28, ..tint }) }
+            }
+            "spawn" => {
+                c.fill([(x + f.x * 22.0, y + f.z * 22.0), (x - f.x * 12.0 - f.z * 13.0, y - f.z * 12.0 + f.x * 13.0), (x - f.x * 12.0 + f.z * 13.0, y - f.z * 12.0 - f.x * 13.0)], Ink { r: 70, g: 220, b: 120 })
+                c.outline([(x + f.x * 22.0, y + f.z * 22.0), (x - f.x * 12.0 - f.z * 13.0, y - f.z * 12.0 + f.x * 13.0), (x - f.x * 12.0 + f.z * 13.0, y - f.z * 12.0 - f.x * 13.0)], 2.0, Ink { r: 10, g: 40, b: 20 })
+            }
+            "goal" => {
+                c.fill(circle(x, y, 13.0, 4), Ink { r: 255, g: 205, b: 60 })
+                c.outline(circle(x, y, 13.0, 4), 2.0, Ink { r: 60, g: 40, b: 0 })
+            }
+            "camera" => {
+                let t = s.vec(q, "target").sub(p)
+                let l = std.f32.max((t.x * t.x + t.z * t.z).sqrt(), 0.001)
+                let a = s.num(q, "fov") * 0.8 * std.f32.PI / 180.0
+                for side in [-1.0f32, 1.0f32] {
+                    let (sn, cs) = (a * side).sin_cos()
+                    c.line(x, y, x + (t.x * cs - t.z * sn) / l * 60.0, y + (t.x * sn + t.z * cs) / l * 60.0, 2.0, 0.0, Ink { r: 150, g: 200, b: 255, a: 0.8 })
+                }
+            }
+            "path" => {
+                let pts = parse_points(q.raw("points")) ?? []
+                for j in 1..std.num.max(pts.len(), 1) {
+                    let (a, e) = (i.world.transform_point3(pts[j - 1]), i.world.transform_point3(pts[j]))
+                    c.line(e2 + (a.x - x0) * k2, e2 + (a.z - z0) * k2, e2 + (e.x - x0) * k2, e2 + (e.z - z0) * k2, 4.0, 10.0, Ink { r: 255, g: 240, b: 200, a: 0.8 })
+                }
+            }
+            "zone" => {
+                let z = s.vec(q, "size")
+                let m = i.world.mul(math.Mat4.from_scale_rotation_translation(z, math.Quat.IDENTITY, math.Vec3.ZERO))
+                let o = Solid { item: 0, block: 0, kind: .Box, unit: m, lo: p, hi: p }.obb()
+                let p2 = hull(o)
+                for j in 0..p2.len() {
+                    let (a, e) = (p2[j], p2[(j + 1) % p2.len()])
+                    c.line(e2 + (a.0 - x0) * k2, e2 + (a.1 - z0) * k2, e2 + (e.0 - x0) * k2, e2 + (e.1 - z0) * k2, 3.0, 8.0, Ink { r: 235, g: 120, b: 255 })
+                }
+            }
+            _ => {}
+        }
+    } }
+    let o = c.half()
+    // Nothing may hang over the frame.
+    let dark = Ink { r: 24, g: 27, b: 32 }
+    o.rect(0, 0, w.to_i32(), edge.to_i32(), dark)
+    o.rect(0, h.to_i32() - edge.to_i32(), w.to_i32(), edge.to_i32(), dark)
+    o.rect(0, 0, edge.to_i32(), h.to_i32(), dark)
+    o.rect(w.to_i32() - edge.to_i32(), 0, edge.to_i32(), h.to_i32(), dark)
+    let pale = Ink { r: 170, g: 178, b: 190 }
+    for (t, along) in ticks {
+        let l = number_text(t)
+        if along { o.write(l, (edge + (t - x0) * k).to_i32() - text_width(l) / 2, 22, 1, pale) } else { o.write(l, 30 - text_width(l), (edge + (t - z0) * k).to_i32() - 3, 1, pale) }
+    }
+    let title = if d.head() is .Some(l) { l.get("name").to_owned() } else { "scene" }
+    o.write("$title   north up, grid ${number_text(step)} m, ${b.flat.units.len()} entities", edge.to_i32(), 8, 1, Ink { r: 235, g: 238, b: 242 })
+    if v.names { b.map_names(d, mut o, x0, z0, k, edge) }
+    o
+}
+/// One name per entity where there is room; large and special things first.
+fn Built.map_names(b: Built, d: Doc, mut o: Canvas, x0: f32, z0: f32, k: f32, edge: f32) {
+    let order: Vec<(f32, u32)> = []
+    for u in 0..b.flat.units.len() {
+        let i = b.unit_item(u.to_u32())
+        if i.copy > 1 { continue }
+        let x = b.unit_box(u.to_u32())
+        let size: f32 = if x.is_empty() { if i.blocks.len() > 0 { 50.0 } else { 0.0 } } else { std.f32.min((x.max.x - x.min.x) * (x.max.z - x.min.z), 40.0) + (x.max.y - x.min.y) }
+        order.push((size, u.to_u32()))
+    }
+    order.sort_by { p, q => if p.0 > q.0 { std.Ordering.Less } else if p.0 < q.0 { std.Ordering.Greater } else { p.1.cmp(q.1) } }
+    let taken: Vec<(i32, i32, i32, i32)> = []
+    let left: u64 = 0
+    for (_s, u) in order {
+        let i = b.unit_item(u)
+        let name = d.nodes[i.node.to_u64()].name.clone()
+        if i.copy > 0 {
+            let c: u64 = 0
+            for l in d.nodes[i.node.to_u64()].lines { if l.word == "spot" { c += 1 } }
+            name = "$name x$c"
+        }
+        let x = b.unit_box(u)
+        let p = if x.is_empty() { i.pos() } else { x.center() }
+        let (cx, cy) = ((edge + (p.x - x0) * k).to_i32(), (edge + (p.z - z0) * k).to_i32())
+        if cx < edge.to_i32() || cy < edge.to_i32() || cx > o.w.to_i32() - edge.to_i32() || cy > o.h.to_i32() - edge.to_i32() { continue }
+        let w = text_width(name)
+        let half = if x.is_empty() { 14 } else { std.num.min(((x.max.z - x.min.z) * k * 0.5).to_i32() + 5, 60) }
+        let wide = if x.is_empty() { 14 } else { std.num.min(((x.max.x - x.min.x) * k * 0.5).to_i32() + 5, 80) }
+        let placed = false
+        for (dx, dy) in [(-w / 2, -3i32), (-w / 2, half), (-w / 2, -half - 8), (wide, -3i32), (-wide - w, -3i32), (wide, half), (-wide - w, -half - 8)] {
+            let r = (std.num.clamp(cx + dx, edge.to_i32() + 1, std.num.max(o.w.to_i32() - edge.to_i32() - w - 1, edge.to_i32() + 1)), cy + dy, w, 8i32)
+            let free = true
+            for t in taken { if r.0 < t.0 + t.2 + 3 && t.0 < r.0 + r.2 + 3 && r.1 < t.1 + t.3 + 2 && t.1 < r.1 + r.3 + 2 { free = false } }
+            if !free || r.1 < edge.to_i32() || r.1 > o.h.to_i32() - edge.to_i32() - 8 { continue }
+            o.write(name, r.0, r.1, 1, Ink { r: 250, g: 250, b: 245 })
+            taken.push(r)
+            placed = true
+            break
+        }
+        if !placed { left += 1 }
+    }
+    if left > 0 { o.write("$left names had no room; zoom in with x0 z0 x1 z1", edge.to_i32(), o.h.to_i32() - 20, 1, Ink { r: 170, g: 178, b: 190 }) }
+}
