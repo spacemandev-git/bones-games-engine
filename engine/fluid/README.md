@@ -1,0 +1,57 @@
+# fluid
+
+Simulated matter on the GPU, WebGPU limits only: liquids and grains (`Liquid`), smoke and fire (`Gas`), fur and hair
+(`Strands`). All three feel the same `Solids` and `Collider`s, are lit by gfx and sort correctly with the scene.
+
+```
+let solids = fluid.Solids.new(.Some(heights), [ring_mesh])      // or Solids.none()
+let pool = fluid.Liquid.new(frame, solids, fluid.LiquidDesc { matter: fluid.Matter.honey(), cell: 0.02, fills: [..] })
+pool.emitters = [fluid.Source { pos, size, vel, rate: 0.005 }]  // drains the same way
+let _ = pool.tick(solids, colliders)                            // per 60 Hz tick; skip it to pause
+frame.begin(.., pool.lights()); pool.upload(frame); pool.compute(frame, mut cmd)
+pool.cast(mut cmd)       // in the shadow passes
+pool.draw(mut cmd)       // in the opaque pass
+pool.draw_late(mut cmd)  // in the late pass
+pool.push(i)             // force and torque on collider i, a few frames old
+```
+
+`Gas` works the same (no `cast` or `draw`; `lights()` is the fire). `Strands.new(frame, solids, desc, mesh) { pos, normal =>
+length }` grows on a mesh, skinned or not; `place(joint, matrix)` moves it. `problem()` says in words what is wrong with a
+description. `to_text()` and `parse()` turn descriptions into lines such as `matter honey`, `cell 0.02`,
+`fill box at 0 1 0 size .2 .2 .2`. `Quality` scales cells, iterations and strand counts.
+Materials: water, honey, mud, lava, slime, sand, snow, or any `Matter` with your own fields.
+
+## Numbers
+
+M4, 1920x1080, `games/fluid_demo` (`SCENE=dam` ...), GPU ms, lowest of the last 120 of 360 frames over several runs. Other
+programs were using the GPU, so take these as upper bounds. "Surface" is the depth image and its smoothing, "draw" the whole
+gfx pass the matter is shaded in, with everything else in the scene.
+
+| scene | size | simulate | surface | draw |
+|---|---|---|---|---|
+| dam, low / medium / high / ultra | 61k / 132k / 257k / 410k particles | 2.9 / 5.9 / 11.0 / 18.1 | 2.3 / 3.9 / 5.9 / 10.1 | 4 to 9 |
+| sand / snow / slime (3 steps) | 106k+ / 260k / 74k | 5.9 / 11.0 / 7.5 | 3.8 / 7.2 / 2.5 | 3.7 / 6.1 / 1.5 |
+| honey / mud / lava, pouring | up to 200k / 260k / 220k | 5.2 / 4.7 / 2.2 | 3.3 / 3.9 / 2.0 | 3.2 / 3.7 / 3.5 |
+| campfire / crate / smoke | cells of 3 / 5.3 / 4 cm | 4.2 / 4.3 / 3.8 | light 0.4 / 0.4 / 0.2 | 3 to 9 |
+| creature / hair | 80k x 7 / 32k x 18 points | 1.2 / 0.6 | none | 8.5 / 5.2 |
+
+CPU: 0.05 to 0.6 ms for the demo's whole frame.
+
+## Limits
+
+- One material per volume, and volumes do not mix. Matter leaves at the edge of its box. Gas grids are bounded, not sparse.
+- 8 emitters, 4 drains, 24 colliders, 8 signed-distance meshes of 40^3; 4 ticks per frame. Colliders thinner than two cells leak.
+- Films thinner than a cell break up. Each liquid volume keeps screen-sized textures. The surface is an image: no mesh to export.
+- Clear liquids cast no shadow; their light patterns are drawn, not traced. Volumes that overlap on screen are not sorted.
+- Same ticks, same result, on one machine. `push` and `lights` arrive late by an amount that varies, so whatever you move with
+  them is not repeatable. Damp it: the demo's crates show how. Without a window, wait for the GPU or they lag by many frames.
+- Forces miss the half cell the grid cuts off; for spheres, boxes and capsules this is corrected (a ball 3.6 cells in
+  radius gets 93% of its true lift), for meshes not.
+
+## Papers
+
+Liquids: Zhu and Bridson 2005; Batty and Bridson 2008; Narain et al. 2010 (one-sided density constraint); Jiang et al. 2015
+(APIC); Hu et al. 2018 (MLS-MPM); solver after Beck and Teboulle 2009, O'Donoghue and Candes 2015. Surface: Yu and Turk 2013;
+Truong and Yuksel 2018; Ihmsen et al. 2012. Gas: Stam 1999; Fedkiw et al. 2001; Selle et al. 2008; Wyman et al. 2013; Wrenninge
+et al. 2013. Strands: Marschner et al. 2003; Petrovic et al. 2005; Han and Harada 2012; Mueller et al. 2012; Karis 2016.
+Signed distances: Jacobson et al. 2013.
