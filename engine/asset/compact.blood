@@ -222,16 +222,35 @@ fn In.mesh(mut r: In, b: [u8]) -> geo.Mesh fails { Error } {
     m
 }
 
-/// Halves a picture until it fits. Averages in the stored encoding.
-priv fn fitted(t: geo.Image, max: u32) -> image.Image {
-    let pic = image.Image { w: t.w, h: t.h, pixels: t.pixels.clone() }
-    let (w, h) = (t.w, t.h)
-    while std.num.max(w, h) > std.num.max(max, 1) {
-        w = std.num.max(w / 2, 1)
-        h = std.num.max(h / 2, 1)
+/// Halves a picture, averaging light rather than its display encoding. For mipmaps, and pictures too large.
+pub fn halved(p: geo.Image) -> geo.Image {
+    let (w, h) = (std.num.max(p.w / 2, 1u32), std.num.max(p.h / 2, 1u32))
+    let light = [if p.srgb { linear(i.to_f32() / 255.0) } else { i.to_f32() / 255.0 } for i in 0..256u32]
+    let code = [((if p.srgb { encoded(i.to_f32() / 4095.0) } else { i.to_f32() / 4095.0 }) * 255.0 + 0.5).to_u8() for i in 0..4096u32]
+    let out: Vec<u8> = Vec.filled(w.to_u64() * h.to_u64() * 4, 0u8)
+    let row = p.w.to_u64() * 4
+    for y in 0..h.to_u64() {
+        let y1 = std.num.min(y * 2 + 1, p.h.to_u64() - 1) * row
+        let y0 = std.num.min(y * 2, p.h.to_u64() - 1) * row
+        for x in 0..w.to_u64() {
+            let x0 = std.num.min(x * 2, p.w.to_u64() - 1) * 4
+            let x1 = std.num.min(x * 2 + 1, p.w.to_u64() - 1) * 4
+            let o = (y * w.to_u64() + x) * 4
+            for c in 0..3u64 {
+                let sum = light[p.pixels[y0 + x0 + c].to_u64()] + light[p.pixels[y0 + x1 + c].to_u64()] + light[p.pixels[y1 + x0 + c].to_u64()] + light[p.pixels[y1 + x1 + c].to_u64()]
+                out[o + c] = code[(sum * 1023.75 + 0.5).to_u64()]
+            }
+            out[o + 3] = ((p.pixels[y0 + x0 + 3].to_u32() + p.pixels[y0 + x1 + 3].to_u32() + p.pixels[y1 + x0 + 3].to_u32() + p.pixels[y1 + x1 + 3].to_u32() + 2) / 4).to_u8()
+        }
     }
-    if w == t.w && h == t.h { return pic }
-    (try image.resample(pic, w, h, .Box)).ok() ?? pic
+    geo.Image { w, h, srgb: p.srgb, pixels: out }
+}
+priv fn linear(v: f32) -> f32 { if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).pow(2.4) } }
+priv fn encoded(v: f32) -> f32 { if v <= 0.0031308 { v * 12.92 } else { 1.055 * v.pow(1.0 / 2.4) - 0.055 } }
+priv fn fitted(t: geo.Image, max: u32) -> image.Image {
+    let p = t.clone()
+    while std.num.max(p.w, p.h) > std.num.max(max, 1) { p = halved(p) }
+    image.Image { w: p.w, h: p.h, pixels: move p.pixels }
 }
 /// One prediction out of left, up and up-left, per row, as PNG does; green is taken out of red and blue first.
 @overflow(wrap) priv fn put_exact(mut b: std.bytes.Bytes, p: image.Image, channels: u64) {
