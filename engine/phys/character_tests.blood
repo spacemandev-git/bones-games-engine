@@ -1,0 +1,170 @@
+namespace phys
+
+const EAST: math.Vec3 = math.Vec3 { x: 3.0, y: 0.0, z: 0.0 }
+fn block(mut w: World, size: math.Vec3, pos: math.Vec3) -> u32 {
+    let s = w.box(size)
+    w.add(BodyDesc { shape: s, kind: .Static, pos })
+}
+fn walk(mut c: Character, mut w: World, k: Walk, ticks: u32) needs { std.tasks.Tasks } {
+    for _t in 0..ticks {
+        c.step(mut w, k)
+        w.step()
+    }
+}
+
+test "a character walks at the asked speed, stays on the floor and stops at a wall" {
+    let w = floor_world()
+    let _ = block(mut w, v3(1.0, 4.0, 40.0), v3(5.0, 2.0, 0.0))
+    let c = w.character(CharacterDesc {})
+    provide { std.tasks.PoolTasks } {
+        walk(mut c, mut w, Walk { go: EAST }, 60)
+        assert c.grounded && c.pos.y.abs() < 0.03 && (c.pos.x - 2.9).abs() < 0.1 && (w.position(c.body).x - c.pos.x).abs() < 0.001
+        walk(mut c, mut w, Walk { go: v3(3.0, 0.0, 3.0) }, 120)
+        assert (c.pos.x - 4.15).abs() < 0.03 && c.pos.z > 5.0
+    }
+}
+test "it climbs stairs and comes down them without leaving the ground, but not a wall of half a metre" {
+    let w = floor_world()
+    for i in 0..8u32 { let _ = block(mut w, v3(0.4, 0.3, 4.0), v3(2.0 + i.to_f32() * 0.4, 0.15 + i.to_f32() * 0.3, 0.0)) }
+    for i in 0..8u32 { let _ = block(mut w, v3(0.4, 0.3, 4.0), v3(5.2 + i.to_f32() * 0.4, 2.25 - i.to_f32() * 0.3, 0.0)) }
+    let _ = block(mut w, v3(1.0, 0.5, 4.0), v3(12.0, 0.25, 0.0))
+    let c = w.character(CharacterDesc {})
+    let (top, flew) = (0.0f32, 0u32)
+    provide { std.tasks.PoolTasks } {
+        for t in 0..300 {
+            c.step(mut w, Walk { go: EAST })
+            w.step()
+            top = fmax(top, c.pos.y)
+            if t > 1 && !c.grounded { flew += 1 }
+        }
+    }
+    assert top > 2.35 && flew == 0
+    assert (c.pos.x - 11.15).abs() < 0.03 && c.pos.y < 0.05
+}
+test "it walks up a slope it can stand on, stands still there, and slides down a steeper one" {
+    for (angle, can) in [(0.7f32, true), (1.0, false)] {
+        let w = floor_world()
+        let s = w.box(v3(20.0, 1.0, 10.0))
+        let _ = w.add(BodyDesc { shape: s, kind: .Static, pos: v3(2.0 + 10.0 * angle.cos(), 10.0 * angle.sin() - 0.6, 0.0), rot: math.Quat.from_rotation_z(angle) })
+        let c = w.character(CharacterDesc {})
+        provide { std.tasks.PoolTasks } {
+            walk(mut c, mut w, Walk { go: EAST }, 180)
+            if can {
+                assert c.pos.y > 3.0 && c.grounded
+                walk(mut c, mut w, Walk {}, 30)
+                let at = c.pos
+                walk(mut c, mut w, Walk {}, 120)
+                assert c.pos.sub(at).length() < 0.001
+            } else {
+                assert c.pos.y < 0.4
+                c.teleport(mut w, v3(2.0 + 10.0 * angle.cos(), 10.0 * angle.sin() + 1.0, 0.0))
+                walk(mut c, mut w, Walk {}, 150)
+                assert c.pos.y < 0.4 && c.pos.x < 3.0
+            }
+        }
+    }
+}
+test "it jumps as high as told, lands with a speed, and bumps its head" {
+    let w = floor_world()
+    let c = w.character(CharacterDesc { jump_height: 1.5 })
+    let (top, bang) = (0.0f32, 0.0f32)
+    provide { std.tasks.PoolTasks } {
+        walk(mut c, mut w, Walk {}, 10)
+        for t in 0..90 {
+            c.step(mut w, Walk { jump: t == 0 })
+            w.step()
+            top = fmax(top, c.pos.y)
+            bang = fmax(bang, c.landed)
+        }
+        assert (top - 1.5).abs() < 0.08 && (bang - 5.42).abs() < 0.3 && c.grounded
+        let _ = block(mut w, v3(4.0, 0.2, 4.0), v3(0.0, 2.1, 0.0))
+        top = 0.0
+        for t in 0..60 {
+            c.step(mut w, Walk { jump: t == 0 })
+            w.step()
+            top = fmax(top, c.pos.y)
+        }
+        assert top < 0.21 && top > 0.15
+    }
+}
+test "it crouches under a beam and cannot stand up there" {
+    let w = floor_world()
+    let _ = block(mut w, v3(3.0, 1.0, 4.0), v3(4.0, 1.8, 0.0))
+    let c = w.character(CharacterDesc {})
+    provide { std.tasks.PoolTasks } {
+        walk(mut c, mut w, Walk { go: EAST }, 90)
+        assert c.pos.x < 2.2
+        walk(mut c, mut w, Walk { go: EAST, crouch: true }, 40)
+        assert c.pos.x > 3.0
+        walk(mut c, mut w, Walk {}, 10)
+        assert c.crouching
+        walk(mut c, mut w, Walk { go: EAST }, 120)
+        assert !c.crouching && c.pos.x > 6.0
+    }
+}
+test "it rides a turning lift, keeps its speed when it jumps off, and falls off ledges" {
+    let w = World.new()
+    let deck = w.box(v3(6.0, 0.4, 6.0))
+    let lift = w.add(BodyDesc { shape: deck, kind: .Kinematic, pos: v3(0.0, -0.2, 0.0) })
+    let c = w.character(CharacterDesc { pos: v3(2.0, 0.0, 0.0) })
+    provide { std.tasks.PoolTasks } {
+        walk(mut c, mut w, Walk {}, 10)
+        let spun: f32 = 0.0
+        for t in 0..240u32 {
+            let s = (t + 1).to_f32() / 60.0
+            w.move_to(lift, v3(s * 2.0, -0.2 + (s * 2.0).sin() * 1.5, 0.0), math.Quat.from_rotation_y(s * 0.5))
+            c.step(mut w, Walk {})
+            w.step()
+            spun += c.turned
+            assert c.grounded
+        }
+        let p = w.to_local(lift, c.pos)
+        assert (p.x - 2.0).abs() < 0.03 && p.z.abs() < 0.03 && (p.y - 0.2).abs() < 0.04 && (spun - 2.0).abs() < 0.01
+        w.set_velocity(lift, v3(2.0, 0.0, 0.0))
+        w.set_spin(lift, V0)
+        walk(mut c, mut w, Walk {}, 5)
+        c.step(mut w, Walk { jump: true })
+        assert (c.vel.x - 2.0).abs() < 0.05 && !c.grounded
+        walk(mut c, mut w, Walk { go: v3(0.0, 0.0, 6.0) }, 150)
+        assert c.pos.y < -2.0
+    }
+}
+test "it pushes a crate but not a tonne, and a crate falling on it does not sink in" {
+    let w = floor_world()
+    let s = w.box(v3(1.0, 1.0, 1.0))
+    let light = w.add(BodyDesc { shape: s, pos: v3(2.0, 0.5, 0.0), mass: 40.0 })
+    let heavy = w.add(BodyDesc { shape: s, pos: v3(2.0, 0.5, 5.0), mass: 2000.0 })
+    let (a, b) = (w.character(CharacterDesc {}), w.character(CharacterDesc { pos: v3(0.0, 0.0, 5.0) }))
+    provide { std.tasks.PoolTasks } {
+        for _t in 0..180 {
+            a.step(mut w, Walk { go: EAST })
+            b.step(mut w, Walk { go: EAST })
+            w.step()
+        }
+        assert w.position(light).x > 3.5 && w.position(heavy).x < 2.05 && b.pos.x < 1.2
+        let lid = w.add(BodyDesc { shape: s, pos: v3(b.pos.x, 4.0, 5.0), mass: 30.0 })
+        let low = 9.0f32
+        for _t in 0..120 {
+            b.step(mut w, Walk {})
+            w.step()
+            if w.position(lid).x < b.pos.x + 0.2 && w.position(lid).x > b.pos.x - 0.2 { low = fmin(low, w.position(lid).y) }
+        }
+        assert low > 2.2 && b.pos.y.abs() < 0.03
+    }
+}
+test "a character stays inside a crowded corner" {
+    let w = floor_world()
+    let _ = block(mut w, v3(1.0, 6.0, 10.0), v3(3.0, 3.0, 0.0))
+    let s = w.box(v3(10.0, 6.0, 1.0))
+    let _ = w.add(BodyDesc { shape: s, kind: .Static, pos: v3(0.0, 3.0, 2.5), rot: math.Quat.from_rotation_y(0.4) })
+    let c = w.character(CharacterDesc {})
+    provide { std.tasks.PoolTasks } {
+        for t in 0..400u32 {
+            let a = t.to_f32() * 0.01
+            c.step(mut w, Walk { go: v3(5.0 * a.cos().abs(), 0.0, 5.0 * a.sin().abs()), jump: t % 50 == 0 })
+            w.step()
+            assert c.pos.x < 2.2
+            assert w.overlap(Convex.capsule(0.34, 1.78), c.pos.add(v3(0.0, 0.9, 0.0)), QI, Filter { skip: c.body }).len() == 0
+        }
+    }
+}
