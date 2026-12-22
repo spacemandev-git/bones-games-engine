@@ -11,6 +11,12 @@ pub struct Studio {
     post: u32
     w: u32
     h: u32
+    /// Frames photographed and not yet read back, and how many fit.
+    roll: rhi.Buffer
+    roll_len: u32 = 0
+    /// The empty set as last photographed, and for which light and camera.
+    empty: image.Image = image.Image { w: 0, h: 0, pixels: [] }
+    empty_of: str = ""
 }
 /// Uses the screen of an open app; `w` by `h` must be its size.
 pub fn Studio.new(w: u32, h: u32) -> Studio needs { rhi.Host } {
@@ -20,7 +26,7 @@ pub fn Studio.new(w: u32, h: u32) -> Studio needs { rhi.Host } {
     let block = batch.add_mesh(geo.box(math.Vec3.ONE), geo.Material { albedo: math.Vec3.new(0.34, 0.31, 0.27), rough: 0.7 })
     let post = batch.add_mesh(geo.sphere(1.0, 32), geo.Material { albedo: math.Vec3.new(0.4, 0.4, 0.42), rough: 0.3 })
     let fx = Vfx.new(frame, VfxDesc { particles: 131072 })
-    Studio { frame, fx, batch, tile, block, post, w, h }
+    Studio { frame, fx, batch, tile, block, post, w, h, roll: rhi.buffer(256, rhi.BUF_COPY_DST | rhi.BUF_COPY_SRC) }
 }
 /// The light of a stage.
 pub fn stage_env(stage: str) -> gfx.Environment {
@@ -152,23 +158,56 @@ pub fn aimed(far: f32, high: f32) -> gfx.Camera { gfx.Camera { eye: math.Vec3.ne
 /// Plays the effect from its start and photographs it at `times` (seconds, rising).
 pub fn Studio.shoot(mut s: Studio, e: Effect, times: [f32], cam: gfx.Camera) -> Shots needs { rhi.Host } {
     let env = stage_env(e.stage)
+    let n = times.len().to_u32()
+    if n + 1 > s.roll_len {
+        rhi.destroy_buffer(s.roll)
+        s.roll = rhi.buffer(s.shot_size() * (n + 1).to_u64(), rhi.BUF_COPY_DST | rhi.BUF_COPY_SRC)
+        s.roll_len = n + 1
+    }
     s.fx.forget()
-    s.render(env, cam, s.w, s.h, true)
-    let empty = s.photo()
+    let set = "${e.stage} ${show_vec(cam.eye)} ${show_vec(cam.target)} ${cam.fov}"
+    let fresh = set != s.empty_of
+    if fresh {
+        s.render(env, cam, s.w, s.h, true)
+        s.photo(n)
+    }
     let k = s.fx.define(e)
     let _ = s.fx.play(k, stage_place(e))
-    let frames: Vec<image.Image> = []
     let now: u64 = 0
-    for t in times {
-        let to = (t * 60.0).round().to_u64()
+    for i in 0..n {
+        let to = (times[i.to_u64()] * 60.0).round().to_u64()
         s.run_to(env, cam, now, to)
         s.render(env, cam, s.w, s.h, true)
         now = to
-        frames.push(s.photo())
+        s.photo(i)
     }
-    Shots { times: [t for t in times], frames, empty, camera: cam }
+    // One wait for all of them.
+    let raw = rhi.read_now(s.roll, 0, s.shot_size() * (if fresh { n + 1 } else { n }).to_u64())
+    if fresh {
+        s.empty = s.develop(raw, n)
+        s.empty_of = set
+    }
+    Shots { times: [t for t in times], frames: [s.develop(raw, i) for i in 0..n], empty: s.empty.clone(), camera: cam }
 }
-fn Studio.photo(s: Studio) -> image.Image needs { rhi.Host } { image.Image { w: s.w, h: s.h, pixels: rhi.read_pixels(rhi.SCREEN, s.w, s.h, true) } }
+fn Studio.stride(s: Studio) -> u32 { (s.w * 4 + 255) / 256 * 256 }
+fn Studio.shot_size(s: Studio) -> u64 { (s.stride() * s.h).to_u64() }
+fn Studio.photo(s: Studio, i: u32) needs { rhi.Host } {
+    let c = rhi.Cmd.new()
+    c.copy_to_buffer(rhi.SCREEN, rhi.Region { w: s.w, h: s.h }, s.roll, s.shot_size() * i.to_u64(), s.stride())
+    let _ = c.submit()
+}
+fn Studio.develop(s: Studio, raw: [u8], i: u32) -> image.Image {
+    let m = blank(s.w, s.h, (0, 0, 0))
+    let base = s.shot_size() * i.to_u64()
+    for y in 0..s.h { for x in 0..s.w {
+        let from = base + (y * s.stride() + x * 4).to_u64()
+        let to = (y * s.w + x).to_u64() * 4
+        m.pixels[to] = raw[from + 2]
+        m.pixels[to + 1] = raw[from + 1]
+        m.pixels[to + 2] = raw[from]
+    } }
+    m
+}
 
 /// Adds where living particles are, reading them back from the GPU. Native only; for tools, not for games.
 pub fn Vfx.spots(v: Vfx, mut xs: Vec<f32>, mut ys: Vec<f32>) needs { rhi.Host } {
