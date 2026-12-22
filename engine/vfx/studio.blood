@@ -1,0 +1,197 @@
+namespace vfx
+
+/// A small set for looking at effects without a window: tiled floor, a few props, day, dusk or night.
+/// Everything it renders is repeatable: same effect, same seconds, same pixels.
+pub struct Studio {
+    pub frame: gfx.Frame
+    pub fx: Vfx
+    batch: gfx.Batch
+    tile: u32
+    block: u32
+    post: u32
+    w: u32
+    h: u32
+}
+/// Uses the screen of an open app; `w` by `h` must be its size.
+pub fn Studio.new(w: u32, h: u32) -> Studio needs { rhi.Host } {
+    let frame = gfx.Frame.new()
+    let batch = gfx.Batch.new(frame)
+    let tile = batch.add_mesh(geo.box(math.Vec3.new(1.98, 0.2, 1.98)), geo.Material { albedo: math.Vec3.new(0.17, 0.165, 0.16), rough: 0.62 })
+    let block = batch.add_mesh(geo.box(math.Vec3.ONE), geo.Material { albedo: math.Vec3.new(0.34, 0.31, 0.27), rough: 0.7 })
+    let post = batch.add_mesh(geo.sphere(1.0, 32), geo.Material { albedo: math.Vec3.new(0.4, 0.4, 0.42), rough: 0.3 })
+    let fx = Vfx.new(frame, VfxDesc { particles: 131072 })
+    Studio { frame, fx, batch, tile, block, post, w, h }
+}
+/// The light of a stage.
+pub fn stage_env(stage: str) -> gfx.Environment {
+    match stage {
+        "day" => gfx.Environment { sun_dir: math.Vec3.new(-0.55, 0.62, 0.45), sun_color: math.Vec3.new(5.2, 4.7, 4.0), zenith: math.Vec3.new(0.20, 0.34, 0.62), horizon: math.Vec3.new(0.52, 0.62, 0.74), ground: math.Vec3.new(0.16, 0.15, 0.13), fog_density: 0.004 },
+        "night" => gfx.Environment { sun_dir: math.Vec3.new(-0.4, 0.7, 0.3), sun_color: math.Vec3.new(0.05, 0.07, 0.12), zenith: math.Vec3.new(0.006, 0.010, 0.024), horizon: math.Vec3.new(0.014, 0.020, 0.040), ground: math.Vec3.new(0.006, 0.007, 0.010), fog_density: 0.004 },
+        _ => gfx.Environment { sun_dir: math.Vec3.new(-0.75, 0.22, -0.35), sun_color: math.Vec3.new(1.5, 0.85, 0.5), zenith: math.Vec3.new(0.05, 0.075, 0.15), horizon: math.Vec3.new(0.20, 0.17, 0.19), ground: math.Vec3.new(0.045, 0.04, 0.045), fog_density: 0.006 },
+    }
+}
+/// Portals and slashes read best upright, muzzle and jet effects sideways.
+pub fn stage_place(e: Effect) -> Place {
+    if e.name.starts_with("portal") { return Place { pos: math.Vec3.new(0.0, 1.45, 0.0), dir: math.Vec3.new(0.12, 0.0, 1.0) } }
+    if e.name.starts_with("muzzle") || e.name.starts_with("jet") { return Place { pos: math.Vec3.new(-0.9, 1.1, 0.0), dir: math.Vec3.new(1.0, 0.04, 0.1) } }
+    Place {}
+}
+
+pub fn Studio.push_set(mut s: Studio) {
+    s.batch.clear()
+    for i in 0..18u32 { for j in 0..18u32 {
+        let k = 0.8 + 0.4 * rand(i * 31 + j, 3)
+        s.batch.push_tinted(s.tile, math.Mat4.from_translation(math.Vec3.new(i.to_f32() * 2.0 - 17.0, -0.1, j.to_f32() * 2.0 - 23.0)), math.Vec4.new(k, k, k, 1.0))
+    } }
+    for q in [(-3.3f32, -3.4f32, 1.6f32, 0.4f32), (-4.6, -2.7, 0.9, 0.9), (3.6, -4.0, 2.2, 0.2)] {
+        let (x, z, h, a) = q
+        s.batch.push(s.block, math.Mat4.from_translation(math.Vec3.new(x, h * 0.5, z)).mul(math.Mat4.from_rotation_y(a)).mul(math.Mat4.from_scale(math.Vec3.new(1.0, h, 1.0))))
+    }
+    s.batch.push(s.post, math.Mat4.from_translation(math.Vec3.new(2.3, 0.45, -2.2)).mul(math.Mat4.from_scale(math.Vec3.splat(0.45))))
+}
+/// Draws one frame of whatever `fx` is playing. `ticks` pending in `fx` are simulated first.
+pub fn Studio.render(mut s: Studio, env: gfx.Environment, cam: gfx.Camera, w: u32, h: u32, shown: bool) needs { rhi.Host } {
+    let lamps: Vec<gfx.Light> = []
+    let c = rhi.Cmd.new()
+    if shown {
+        s.fx.lights(mut lamps)
+        let k = s.fx.shake(cam.eye)
+        let moved = gfx.Camera { eye: cam.eye.add(k), target: cam.target.add(k), ..cam }
+        s.push_set()
+        s.batch.upload()
+        s.frame.begin(w, h, s.fx.time, moved, env, lamps)
+    } else {
+        s.frame.begin(w, h, s.fx.time, cam, env, lamps)
+    }
+    s.fx.upload()
+    s.fx.compute(s.frame, mut c, shown)
+    if shown {
+        for i in 0..gfx.CASCADES {
+            s.frame.begin_shadow(mut c, i)
+            s.batch.cast(mut c)
+            s.fx.cast(mut c)
+            c.end()
+        }
+        s.frame.begin_opaque(mut c)
+        s.batch.draw(mut c)
+        s.fx.draw(mut c)
+        c.end()
+        s.frame.begin_late(mut c)
+        s.fx.draw_late(mut c)
+        c.end()
+        s.frame.finish(mut c)
+    }
+    let _ = c.submit()
+}
+/// Simulates up to tick `to`, eight ticks a submit, leaving the last few pending for `render`.
+fn Studio.run_to(mut s: Studio, env: gfx.Environment, cam: gfx.Camera, now: u64, to: u64) needs { rhi.Host } {
+    for t in now..to {
+        let _ = s.fx.tick()
+        if (t - now) % 8 == 7 && t + 1 < to { s.render(env, cam, s.w, s.h, false) }
+    }
+}
+
+/// Pictures of an effect at chosen seconds, with the same view of the empty set.
+pub struct Shots { pub times: Vec<f32>, pub frames: Vec<image.Image>, pub empty: image.Image, pub camera: gfx.Camera }
+/// `count` moments that tell the story: dense at the start of one-shots, even over loops.
+pub fn moments(e: Effect, count: u32) -> Vec<f32> {
+    let total = if e.show > 0.0 { e.show } else if e.looping { std.f32.max(e.duration, 2.0) } else { std.f32.min(e.length(), 6.0) }
+    let bend: f32 = if e.looping { 1.0 } else { 1.7 }
+    let out: Vec<f32> = []
+    for i in 0..count {
+        let t = ((i + 1).to_f32() / count.to_f32()).pow(bend) * total
+        let tick = (t * 60.0).round()
+        let last = if out.len() == 0 { 0.0 } else { (out[out.len() - 1] * 60.0).round() }
+        out.push(std.f32.max(tick, last + 1.0) / 60.0)
+    }
+    out
+}
+/// A camera that holds the effect. Plays it once and looks at where the particles go.
+pub fn Studio.aim(mut s: Studio, e: Effect, times: [f32]) -> gfx.Camera needs { rhi.Host } {
+    let place = stage_place(e)
+    let (far, high) = (e.view, e.view_height)
+    if far <= 0.0 {
+        let xs: Vec<f32> = []
+        let ys: Vec<f32> = []
+        s.fx.forget()
+        let k = s.fx.define(e)
+        let _ = s.fx.play(k, place)
+        let env = stage_env("day")
+        let now: u64 = 0
+        for t in times {
+            let to = (t * 60.0).round().to_u64()
+            s.run_to(env, gfx.Camera {}, now, to)
+            s.render(env, gfx.Camera {}, s.w, s.h, false)
+            now = to
+            s.fx.spots(mut xs, mut ys)
+        }
+        for l in e.layers {
+            if l.on_gpu() { continue }
+            if l.kind is .Light | .Flash | .Shake { continue }
+            let a = place.at(l.offset)
+            let r = if l.kind is .Decal { l.size.hi } else { l.extent.x.abs() }
+            for q in [a, place.at(l.offset.add(if l.kind is .Beam | .Bolt { l.extent } else { math.Vec3.ZERO }))] { for d in [-r, r] { for _n in 0..8 {
+                xs.push(q.x + d)
+                ys.push(std.f32.max(q.y, 0.0))
+            } } }
+        }
+        if xs.len() == 0 { return aimed(4.0, 1.0) }
+        xs.sort_by { a, b => a.cmp(b) }
+        ys.sort_by { a, b => a.cmp(b) }
+        let cut = xs.len() / 50
+        let (x0, x1) = (xs[cut], xs[xs.len() - 1 - cut])
+        let (y0, y1) = (ys[cut], ys[ys.len() - 1 - cut])
+        let half = std.f32.max(std.f32.max(x0.abs(), x1.abs()) / 1.55, (y1 - y0) * 0.5)
+        far = (half * 2.5 + 0.9).clamp(1.2, 16.0)
+        high = (y0 + y1) * 0.5
+    }
+    aimed(far, high)
+}
+pub fn aimed(far: f32, high: f32) -> gfx.Camera { gfx.Camera { eye: math.Vec3.new(0.0, high + far * 0.22, far), target: math.Vec3.new(0.0, high, 0.0), fov: 0.8 } }
+
+/// Plays the effect from its start and photographs it at `times` (seconds, rising).
+pub fn Studio.shoot(mut s: Studio, e: Effect, times: [f32], cam: gfx.Camera) -> Shots needs { rhi.Host } {
+    let env = stage_env(e.stage)
+    s.fx.forget()
+    s.render(env, cam, s.w, s.h, true)
+    let empty = s.photo()
+    let k = s.fx.define(e)
+    let _ = s.fx.play(k, stage_place(e))
+    let frames: Vec<image.Image> = []
+    let now: u64 = 0
+    for t in times {
+        let to = (t * 60.0).round().to_u64()
+        s.run_to(env, cam, now, to)
+        s.render(env, cam, s.w, s.h, true)
+        now = to
+        frames.push(s.photo())
+    }
+    Shots { times: [t for t in times], frames, empty, camera: cam }
+}
+fn Studio.photo(s: Studio) -> image.Image needs { rhi.Host } { image.Image { w: s.w, h: s.h, pixels: rhi.read_pixels(rhi.SCREEN, s.w, s.h, true) } }
+
+/// Adds where living particles are, reading them back from the GPU. Native only; for tools, not for games.
+pub fn Vfx.spots(v: Vfx, mut xs: Vec<f32>, mut ys: Vec<f32>) needs { rhi.Host } {
+    let p = v.snapshot()
+    for i in 0..p.len() / 12 {
+        let k = i * 12
+        if p[k + 7] > 0.0 && p[k + 3] < p[k + 7] {
+            xs.push(p[k])
+            ys.push(p[k + 1])
+        }
+    }
+}
+/// The raw state of every particle slot in use, 12 floats each. Native only. Equal snapshots mean equal simulations.
+pub fn Vfx.snapshot(v: Vfx) -> Vec<f32> needs { rhi.Host } {
+    let n = (v.blocks.top * BLOCK).to_u64() * 48
+    if n == 0 { return [] }
+    let copy = rhi.buffer(n, rhi.BUF_COPY_SRC | rhi.BUF_COPY_DST)
+    let c = rhi.Cmd.new()
+    c.copy_buffer(v.b.pool, 0, copy, 0, n)
+    let _ = c.submit()
+    let raw = rhi.read_now(copy, 0, n)
+    rhi.destroy_buffer(copy)
+    let out: Vec<f32> = Vec.filled(n / 4, 0.0f32)
+    for i in 0..n / 4 { out[i] = std.f32.from_bits(raw[i * 4].to_u32() | (raw[i * 4 + 1].to_u32() << 8) | (raw[i * 4 + 2].to_u32() << 16) | (raw[i * 4 + 3].to_u32() << 24)) }
+    out
+}

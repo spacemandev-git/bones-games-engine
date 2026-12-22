@@ -1,0 +1,769 @@
+/// Particle effects: text in, pictures out. See README.md.
+namespace vfx
+
+@derive(Copy) pub struct VfxDesc {
+    /// Most particles alive at once, up to 1,048,576. 112 bytes of GPU memory each.
+    pub particles: u32 = 262144
+    /// Most trails alive at once.
+    pub trails: u32 = 4096
+    /// First of three GPU timer slots: simulation, lighting, sorting. 0 leaves them untimed.
+    pub timer: u32 = 8
+}
+struct Solid { vb: rhi.Buffer, ib: rhi.Buffer, count: u32 }
+struct Pipes {
+    sim: rhi.Pipeline
+    count: rhi.Pipeline
+    write: rhi.Pipeline
+    clear: rhi.Pipeline
+    extent: rhi.Pipeline
+    splat: rhi.Pipeline
+    resolve: rhi.Pipeline
+    up: rhi.Pipeline
+    mid: rhi.Pipeline
+    down: rhi.Pipeline
+    args: rhi.Pipeline
+    sort_count: rhi.Pipeline
+    sort_move: rhi.Pipeline
+    sprite: rhi.Pipeline
+    trail: rhi.Pipeline
+    strip: rhi.Pipeline
+    decal: rhi.Pipeline
+    mesh: rhi.Pipeline
+    cast: rhi.Pipeline
+    flash: rhi.Pipeline
+}
+struct Groups {
+    sim: rhi.Group = rhi.Group {}
+    gather: rhi.Group
+    shade: rhi.Group
+    scan_gather: rhi.Group
+    scan_sort: rhi.Group
+    args: rhi.Group
+    sort_ab: rhi.Group
+    sort_ba: rhi.Group
+    sprite: rhi.Group
+    trail: rhi.Group
+    strip: rhi.Group
+    decal: rhi.Group
+    mesh: rhi.Group
+    flash: rhi.Group
+}
+struct Buffers {
+    pool: rhi.Buffer
+    runs: rhi.Buffer
+    defs: rhi.Buffer
+    blocks: rhi.Buffer
+    hist: rhi.Buffer
+    land: rhi.Buffer = rhi.Buffer {}
+    steps: rhi.Buffer
+    small: rhi.Buffer
+    args: rhi.Buffer
+    grid: rhi.Buffer
+    strips: rhi.Buffer
+    pairs: rhi.Buffer
+    marks: rhi.Buffer
+    flash: rhi.Buffer
+}
+/// One pending 60 Hz step: its slice of the block lists per level.
+@derive(Copy) struct Tick { time: f64, first: u32, level: [u32; 5] }
+
+/// Every effect of a scene, simulated and drawn together. Each frame:
+/// `tick` 0..8 times, `lights` into `Frame.begin`, `upload`, `compute`, `cast` in shadow passes, `draw` in the opaque
+/// pass, `draw_late` in the late pass.
+pub struct Vfx {
+    /// Seconds simulated since the start or the last `clear`.
+    pub time: f64 = 0.0
+    /// Layers that did not fit in `particles` or `trails` and were left out.
+    pub dropped: u32 = 0
+    particles: u32
+    timer: u32
+    known: Vec<Entry> = []
+    def_count: u32 = 0
+    def_words: Vec<f32> = []
+    def_sent: u32 = 0
+    all: Vec<Instance> = []
+    next_age: u32 = 1
+    blocks: Pool
+    trails: Pool
+    run_free: Vec<u32>
+    run_top: u32 = 0
+    shade_free: Vec<i32>
+    changed: bool = true
+    ring: u32 = 0
+    level: [u32; 5] = [0, 0, 0, 0, 0]
+    lists: Vec<(u32, Vec<u32>)> = []
+    ticks: Vec<Tick> = []
+    records: Vec<Vec<f32>> = []
+    wipe: bool = false
+    ground: Option<geo.Heights> = .None
+    floor: f32 = 0.0
+    surfaces: Vec<Vec<f32>> = []
+    land_stale: bool = true
+    solids: Vec<Solid>
+    strip_list: Vec<(u32, bool)> = []
+    mark_count: u32 = 0
+    flash: math.Vec4 = math.Vec4 { x: 0.0, y: 0.0, z: 0.0, w: 0.0 }
+    b: Buffers
+    p: Pipes
+    g: Groups
+    sim_layout: rhi.Layout
+    curl: rhi.Texture
+    tile: rhi.Sampler
+}
+
+const VF: u32 = rhi.VERTEX | rhi.FRAGMENT
+fn bake(noise: rhi.Texture, curl: rhi.Texture, puff_a: rhi.Texture, puff_b: rhi.Texture, tile: rhi.Sampler) needs { rhi.Host } {
+    let c = rhi.COMPUTE
+    let sh = rhi.shader("${hash_only()}${BAKE}")
+    let first = rhi.layout([rhi.Slot.image_write(0, c, .D3, gfx.HDR), rhi.Slot.image_write(1, c, .D3, gfx.HDR)])
+    let second = rhi.layout([rhi.Slot.image_write(2, c, .D2Array, rhi.Format.RGBA8), rhi.Slot.image_write(3, c, .D2Array, rhi.Format.RGBA8), rhi.Slot.texture(4, c, .D3), rhi.Slot.sampler(5, c), rhi.Slot.uniform_dynamic(6, c)])
+    let ks: Vec<u32> = Vec.filled(256, 0u32)
+    for i in 0..4u64 { ks[i * 64] = i.to_u32() * 16 }
+    let k = rhi.buffer_u32(ks, rhi.BUF_UNIFORM)
+    let d3 = rhi.ViewDesc { dim: .D3 }
+    let arr = rhi.ViewDesc { dim: .D2Array }
+    let g1 = rhi.group(first, [rhi.Bind.view(0, rhi.view(noise, d3)), rhi.Bind.view(1, rhi.view(curl, d3))])
+    let g2 = rhi.group(second, [rhi.Bind.view(2, rhi.view(puff_a, arr)), rhi.Bind.view(3, rhi.view(puff_b, arr)), rhi.Bind.view(4, rhi.view(noise, d3)), rhi.Bind.sampler(5, tile), rhi.Bind.range(6, k, 0, 16)])
+    let volume = rhi.compute(sh, "volume", [first])
+    let swirl = rhi.compute(sh, "swirl", [first])
+    let puffs = rhi.compute(sh, "puffs", [second])
+    let cmd = rhi.Cmd.new()
+    cmd.compute(0)
+    cmd.group(0, g1)
+    cmd.pipeline(volume)
+    cmd.dispatch(16, 16, 16)
+    cmd.pipeline(swirl)
+    cmd.dispatch(8, 8, 8)
+    cmd.end()
+    cmd.compute(0)
+    cmd.pipeline(puffs)
+    for i in 0..4u32 {
+        cmd.group_at(0, g2, i * 256)
+        cmd.dispatch(16, 16, 16)
+    }
+    cmd.end()
+    let _ = cmd.submit()
+    for p in [volume, swirl, puffs] { rhi.destroy_pipeline(p) }
+    rhi.destroy_shader(sh)
+}
+/// `COMMON` without the functions that read definitions, for shaders that have none.
+fn hash_only() -> str {
+    let cut = COMMON.find("fn size_of") catch { _ => COMMON.len() }
+    COMMON[0..cut].clone()
+}
+
+pub fn Vfx.new(f: gfx.Frame, d: VfxDesc) -> Vfx needs { rhi.Host } {
+    let n = (std.num.clamp(d.particles, 1024, 1048576) + BLOCK - 1) / BLOCK * BLOCK
+    let trails = std.num.clamp(d.trails, 64, 65536) / BLOCK * BLOCK
+    let c = rhi.COMPUTE
+    let st = rhi.BUF_STORAGE
+    let dst = rhi.BUF_COPY_DST
+    let noise = rhi.texture(rhi.TextureDesc { w: 64, h: 64, layers: 64, d3: true, format: gfx.HDR, usage: rhi.TEX_BIND | rhi.TEX_STORAGE })
+    let curl = rhi.texture(rhi.TextureDesc { w: 32, h: 32, layers: 32, d3: true, format: gfx.HDR, usage: rhi.TEX_BIND | rhi.TEX_STORAGE })
+    let puff_a = rhi.texture(rhi.TextureDesc { w: 128, h: 128, layers: 64, format: rhi.Format.RGBA8, usage: rhi.TEX_BIND | rhi.TEX_STORAGE })
+    let puff_b = rhi.texture(rhi.TextureDesc { w: 128, h: 128, layers: 64, format: rhi.Format.RGBA8, usage: rhi.TEX_BIND | rhi.TEX_STORAGE })
+    let shade = rhi.texture(rhi.TextureDesc { w: 16, h: 16, layers: 16 * SHADE_SLOTS, d3: true, format: gfx.HDR, usage: rhi.TEX_BIND | rhi.TEX_STORAGE })
+    let tile = rhi.sampler(rhi.SamplerDesc { wrap: .Repeat })
+    bake(noise, curl, puff_a, puff_b, tile)
+    let d3 = rhi.ViewDesc { dim: .D3 }
+    let shade_view = rhi.view(shade, d3)
+    let b = Buffers {
+        pool: rhi.buffer(n.to_u64() * 48, st | dst | rhi.BUF_COPY_SRC)
+        runs: rhi.buffer((MAX_RUNS * MAX_TICKS).to_u64() * RUN_FLOATS * 4, st | dst)
+        defs: rhi.buffer(MAX_DEFS.to_u64() * DEF_FLOATS * 4, st | dst)
+        blocks: rhi.buffer((n / BLOCK * (MAX_TICKS + 1)).to_u64() * 4, st | dst)
+        hist: rhi.buffer((trails * TRAIL_POINTS).to_u64() * 16, st | dst)
+        steps: rhi.buffer(256 * 33, rhi.BUF_UNIFORM | dst)
+        small: rhi.buffer(256 * 6, rhi.BUF_UNIFORM | dst)
+        args: rhi.buffer(48, st | rhi.BUF_INDIRECT | dst)
+        grid: rhi.buffer(SHADE_SLOTS.to_u64() * 16384, st | dst)
+        strips: rhi.buffer(MAX_STRIPS * 48, st | dst)
+        pairs: rhi.buffer(MAX_PAIRS * 32, st | dst)
+        marks: rhi.buffer(MAX_MARKS * 96, st | dst)
+        flash: rhi.buffer(16, rhi.BUF_UNIFORM | dst)
+    }
+    for i in 0..4u64 { rhi.write_u32(b.small, (i + 2) * 256, [i.to_u32() * 4, 0, 0, 0]) }
+    rhi.write_u32(b.small, 256, [0, n, 0, 0])
+    let sprites = rhi.buffer(n.to_u64() * 64, st)
+    let (ka, kb) = (rhi.buffer(n.to_u64() * 8, st), rhi.buffer(n.to_u64() * 8, st))
+    let offsets = rhi.buffer(65536 * 4, st)
+    let counts = rhi.buffer(65536 * 4, st)
+    let sums = rhi.buffer(257 * 4, st)
+    let bounds = rhi.buffer(2048, st)
+
+    let sim_l = rhi.layout([rhi.Slot.uniform_dynamic(0, c), rhi.Slot.storage(1, c), rhi.Slot.read(2, c), rhi.Slot.read(3, c), rhi.Slot.read(4, c), rhi.Slot.storage(5, c), rhi.Slot.read(6, c), rhi.Slot.texture(7, c, .D3), rhi.Slot.sampler(8, c)])
+    let gather_l = rhi.layout([rhi.Slot.uniform(0, c), rhi.Slot.read(1, c), rhi.Slot.read(2, c), rhi.Slot.read(3, c), rhi.Slot.storage(4, c), rhi.Slot.storage(5, c), rhi.Slot.storage(6, c), rhi.Slot.read(7, c), rhi.Slot.texture(8, c, .D3), rhi.Slot.uniform(9, c)])
+    let shade_l = rhi.layout([rhi.Slot.uniform(0, c), rhi.Slot.read(1, c), rhi.Slot.read(2, c), rhi.Slot.read(3, c), rhi.Slot.storage(4, c), rhi.Slot.storage(5, c), rhi.Slot.image_write(6, c, .D3, gfx.HDR)])
+    let scan_l = rhi.layout([rhi.Slot.uniform_dynamic(0, c), rhi.Slot.storage(1, c), rhi.Slot.storage(2, c), rhi.Slot.read(3, c)])
+    let args_l = rhi.layout([rhi.Slot.uniform_dynamic(0, c), rhi.Slot.read(2, c), rhi.Slot.storage(4, c)])
+    let sort_l = rhi.layout([rhi.Slot.uniform_dynamic(0, c), rhi.Slot.read(1, c), rhi.Slot.storage(2, c), rhi.Slot.storage(3, c), rhi.Slot.read(4, c)])
+    let draw_l = rhi.layout([rhi.Slot.read(0, VF), rhi.Slot.texture(1, VF, .D3), rhi.Slot.sampler(2, VF), rhi.Slot.texture(3, VF, .D2Array), rhi.Slot.texture(4, VF, .D2Array), rhi.Slot.read(5, VF), rhi.Slot.read(6, VF), rhi.Slot.read(7, VF)])
+    let mesh_l = rhi.layout([rhi.Slot.read(0, VF), rhi.Slot.read(5, VF), rhi.Slot.read(6, VF)])
+    let flash_l = rhi.layout([rhi.Slot.uniform(0, rhi.FRAGMENT)])
+
+    let sim_s = rhi.shader("${gfx.PRELUDE}${COMMON}${SIM}")
+    let gather_s = rhi.shader("${gfx.PRELUDE}${COMMON}${GATHER}")
+    let shade_s = rhi.shader("${gfx.PRELUDE}${COMMON}${SHADE}")
+    let scan_s = rhi.shader(SCAN)
+    let sort_s = rhi.shader(SORT)
+    let sprite_s = rhi.shader("${gfx.PRELUDE}${COMMON}${LOOK}${SPRITE}")
+    let trail_s = rhi.shader("${gfx.PRELUDE}${COMMON}${LOOK}${TRAIL}")
+    let strip_s = rhi.shader("${gfx.PRELUDE}${COMMON}${LOOK}${STRIP}")
+    let decal_s = rhi.shader("${gfx.PRELUDE}${COMMON}${LOOK}${DECAL}")
+    let mesh_s = rhi.shader("${gfx.PRELUDE}${COMMON}${MESH_IO}${MESH}")
+    let cast_s = rhi.shader("${gfx.SHADOW_PRELUDE}${COMMON}${MESH_IO}${MESH_CAST}")
+    let flash_s = rhi.shader("${gfx.PRELUDE}${FLASH}")
+    let verts: Vec<rhi.VertexBuffer> = [rhi.VertexBuffer { stride: 24, attrs: [rhi.Attr { format: rhi.VF_F32X3, offset: 0, location: 0 }, rhi.Attr { format: rhi.VF_F32X3, offset: 12, location: 1 }] }]
+    let p = Pipes {
+        sim: rhi.compute(sim_s, "sim", [f.layout, sim_l])
+        count: rhi.compute(gather_s, "count", [f.layout, gather_l])
+        write: rhi.compute(gather_s, "write", [f.layout, gather_l])
+        clear: rhi.compute(shade_s, "clear", [f.layout, shade_l])
+        extent: rhi.compute(shade_s, "extent", [f.layout, shade_l])
+        splat: rhi.compute(shade_s, "splat", [f.layout, shade_l])
+        resolve: rhi.compute(shade_s, "resolve", [f.layout, shade_l])
+        up: rhi.compute(scan_s, "up", [scan_l])
+        mid: rhi.compute(scan_s, "mid", [scan_l])
+        down: rhi.compute(scan_s, "down", [scan_l])
+        args: rhi.compute(rhi.shader(ARGS), "main", [args_l])
+        sort_count: rhi.compute(sort_s, "count", [sort_l])
+        sort_move: rhi.compute(sort_s, "scatter", [sort_l])
+        sprite: late_pipe(f, draw_l, sprite_s, .TriangleStrip, .GreaterEqual, .None)
+        trail: late_pipe(f, draw_l, trail_s, .TriangleStrip, .GreaterEqual, .None)
+        strip: late_pipe(f, draw_l, strip_s, .TriangleStrip, .GreaterEqual, .None)
+        decal: late_pipe(f, draw_l, decal_s, .Triangles, .Always, .Front)
+        mesh: rhi.pipeline(rhi.PipelineDesc { vs: mesh_s, fs: mesh_s, layouts: [f.layout, mesh_l], cull: .None, depth_format: gfx.DEPTH, samples: gfx.SAMPLES, targets: [rhi.Target { format: gfx.HDR }], buffers: verts.clone() })
+        cast: rhi.pipeline(rhi.PipelineDesc { vs: cast_s, layouts: [f.cast_layout, mesh_l], cull: .None, depth_format: gfx.DEPTH, depth_cmp: .Less, depth_bias: 2, depth_slope: 2.0, buffers: verts })
+        flash: late_pipe(f, flash_l, flash_s, .Triangles, .Always, .None)
+    }
+    let look = [rhi.Bind.buffer(0, b.defs), rhi.Bind.view(1, rhi.view(noise, d3)), rhi.Bind.sampler(2, tile), rhi.Bind.view(3, rhi.view(puff_a, rhi.ViewDesc { dim: .D2Array })), rhi.Bind.view(4, rhi.view(puff_b, rhi.ViewDesc { dim: .D2Array }))]
+    let step = rhi.Bind.range(0, b.steps, 32 * 256, 16)
+    let small = rhi.Bind.range(0, b.small, 0, 16)
+    let g = Groups {
+        gather: rhi.group(gather_l, [step, rhi.Bind.buffer(1, b.pool), rhi.Bind.buffer(2, b.runs), rhi.Bind.buffer(3, b.defs), rhi.Bind.buffer(4, offsets), rhi.Bind.buffer(5, sprites), rhi.Bind.buffer(6, ka), rhi.Bind.buffer(7, bounds), rhi.Bind.view(8, shade_view), rhi.Bind.range(9, b.small, 512, 16)])
+        shade: rhi.group(shade_l, [step, rhi.Bind.buffer(1, b.pool), rhi.Bind.buffer(2, b.runs), rhi.Bind.buffer(3, b.defs), rhi.Bind.buffer(4, bounds), rhi.Bind.buffer(5, b.grid), rhi.Bind.view(6, shade_view)])
+        scan_gather: rhi.group(scan_l, [small, rhi.Bind.buffer(1, offsets), rhi.Bind.buffer(2, sums), rhi.Bind.buffer(3, b.args)])
+        scan_sort: rhi.group(scan_l, [small, rhi.Bind.buffer(1, counts), rhi.Bind.buffer(2, sums), rhi.Bind.buffer(3, b.args)])
+        args: rhi.group(args_l, [small, rhi.Bind.buffer(2, sums), rhi.Bind.buffer(4, b.args)])
+        sort_ab: rhi.group(sort_l, [small, rhi.Bind.buffer(1, ka), rhi.Bind.buffer(2, kb), rhi.Bind.buffer(3, counts), rhi.Bind.buffer(4, b.args)])
+        sort_ba: rhi.group(sort_l, [small, rhi.Bind.buffer(1, kb), rhi.Bind.buffer(2, ka), rhi.Bind.buffer(3, counts), rhi.Bind.buffer(4, b.args)])
+        sprite: draw_group(draw_l, look, sprites, ka, b.runs)
+        trail: draw_group(draw_l, look, b.pool, b.runs, b.hist)
+        strip: draw_group(draw_l, look, b.strips, b.pairs, b.runs)
+        decal: draw_group(draw_l, look, b.marks, b.pairs, b.runs)
+        mesh: rhi.group(mesh_l, [rhi.Bind.buffer(0, b.defs), rhi.Bind.buffer(5, b.pool), rhi.Bind.buffer(6, b.runs)])
+        flash: rhi.group(flash_l, [rhi.Bind.buffer(0, b.flash)])
+    }
+    rhi.write_u32(b.small, 512, [0, n, 0, 0])
+    Vfx {
+        particles: n
+        timer: d.timer
+        blocks: Pool { free: [(0, n / BLOCK)] }
+        trails: Pool { free: [(0, trails)] }
+        run_free: [MAX_RUNS - 1 - i for i in 0..MAX_RUNS]
+        shade_free: [(SHADE_SLOTS - 1 - i).to_i32() for i in 0..SHADE_SLOTS]
+        solids: [solid_mesh(rock_mesh()), solid_mesh(shard_mesh()), solid_mesh(petal_mesh())]
+        b, p, g
+        sim_layout: sim_l
+        curl
+        tile
+    }
+}
+fn late_pipe(f: gfx.Frame, own: rhi.Layout, s: rhi.Shader, topology: rhi.Topology, depth_cmp: rhi.Cmp, cull: rhi.Cull) -> rhi.Pipeline needs { rhi.Host } {
+    rhi.pipeline(rhi.PipelineDesc { vs: s, fs: s, layouts: [f.layout, own], topology, cull, depth_format: gfx.DEPTH, depth_write: false, depth_cmp, samples: gfx.SAMPLES, targets: [rhi.Target { format: gfx.HDR, blend: .Premul }] })
+}
+fn draw_group(l: rhi.Layout, look: [rhi.Bind], a: rhi.Buffer, b: rhi.Buffer, c: rhi.Buffer) -> rhi.Group needs { rhi.Host } {
+    let all: Vec<rhi.Bind> = [x for x in look]
+    for x in [rhi.Bind.buffer(5, a), rhi.Bind.buffer(6, b), rhi.Bind.buffer(7, c)] { all.push(x) }
+    rhi.group(l, all)
+}
+fn solid_mesh(m: geo.Mesh) -> Solid needs { rhi.Host } {
+    let v: Vec<f32> = []
+    for i in 0..m.vertex_count() { for f in [m.pos[i * 3], m.pos[i * 3 + 1], m.pos[i * 3 + 2], m.nrm[i * 3], m.nrm[i * 3 + 1], m.nrm[i * 3 + 2]] { v.push(f) } }
+    Solid { vb: rhi.buffer_f32(v, rhi.BUF_VERTEX), ib: rhi.buffer_u32(m.idx, rhi.BUF_INDEX), count: m.idx.len().to_u32() }
+}
+
+/// Teaches the GPU an effect. The answer is what `play` takes. Check `Effect.problems` first: broken layers stay silent.
+pub fn Vfx.define(mut v: Vfx, e: Effect) -> Known {
+    v.known.push(Entry { effect: e.clone(), first: v.def_count })
+    for l in e.layers {
+        if v.def_count < MAX_DEFS {
+            for x in l.record() { v.def_words.push(x) }
+            v.def_count += 1
+        }
+    }
+    Known { id: (v.known.len() - 1).to_u32() }
+}
+/// Stops and removes everything playing, and sets the clock to 0: the same calls after `clear` give the same pictures.
+pub fn Vfx.clear(mut v: Vfx) {
+    let _ = std.mem.take(mut v.all)
+    v.time = 0.0
+    v.dropped = 0
+    v.next_age = 1
+    v.blocks = Pool { free: [(0, v.particles / BLOCK)] }
+    let trails: u32 = v.trail_room()
+    v.trails = Pool { free: [(0, trails)] }
+    v.run_free = [MAX_RUNS - 1 - i for i in 0..MAX_RUNS]
+    v.run_top = 0
+    v.shade_free = [(SHADE_SLOTS - 1 - i).to_i32() for i in 0..SHADE_SLOTS]
+    v.changed = true
+    v.ticks.clear()
+    v.records.clear()
+    v.lists.clear()
+    v.wipe = true
+}
+/// `clear`, and forgets every definition too.
+pub fn Vfx.forget(mut v: Vfx) {
+    v.clear()
+    v.known.clear()
+    v.def_words.clear()
+    v.def_count = 0
+    v.def_sent = 0
+}
+fn Vfx.trail_room(v: Vfx) -> u32 {
+    let n: u32 = 0
+    for r in v.trails.free { n = std.num.max(n, r.0 + r.1) }
+    std.num.max(n, v.trails.top)
+}
+/// Ground for `collide ground`: a height map, read as `geo.Heights.height` reads it.
+pub fn Vfx.set_ground(mut v: Vfx, g: geo.Heights) {
+    v.ground = .Some(g.clone())
+    v.land_stale = true
+}
+/// Ground for `collide ground`: a level floor.
+pub fn Vfx.set_floor(mut v: Vfx, y: f32) {
+    v.ground = .None
+    v.floor = y
+    v.land_stale = true
+}
+/// Registers a surface that `shape mesh` can spawn on, and `meshes` layers can throw around: use the returned
+/// number as `surface N`. 0 is a unit sphere.
+pub fn Vfx.add_surface(mut v: Vfx, m: geo.Mesh) -> u32 needs { rhi.Host } {
+    if v.surfaces.len() == 0 { v.surfaces.push(scatter(geo.sphere(1.0, 24))) }
+    v.surfaces.push(scatter(m))
+    v.solids.push(solid_mesh(m))
+    v.land_stale = true
+    (v.surfaces.len() - 1).to_u32()
+}
+/// 512 points spread evenly over a mesh, each with its normal.
+fn scatter(m: geo.Mesh) -> Vec<f32> {
+    let sum: Vec<f32> = []
+    let total: f32 = 0.0
+    for t in 0..m.triangle_count() {
+        let (a, b, c) = (m.at(m.idx[t * 3].to_u64()), m.at(m.idx[t * 3 + 1].to_u64()), m.at(m.idx[t * 3 + 2].to_u64()))
+        total += b.sub(a).cross(c.sub(a)).length()
+        sum.push(total)
+    }
+    let out: Vec<f32> = []
+    let t: u64 = 0
+    for i in 0..512u32 {
+        let want = (i.to_f32() + 0.5) / 512.0 * total
+        while t + 1 < sum.len() && sum[t] < want { t += 1 }
+        let (i0, i1, i2) = (m.idx[t * 3].to_u64(), m.idx[t * 3 + 1].to_u64(), m.idx[t * 3 + 2].to_u64())
+        let r = rand(i, 1).sqrt()
+        let (wa, wb) = (1.0 - r, r * rand(i, 2))
+        let wc = 1.0 - wa - wb
+        let p = m.at(i0).scale(wa).add(m.at(i1).scale(wb)).add(m.at(i2).scale(wc))
+        let n = m.normal_at(i0).scale(wa).add(m.normal_at(i1).scale(wb)).add(m.normal_at(i2).scale(wc)).normalize_or_zero()
+        for f in [p.x, p.y, p.z, 0.0, n.x, n.y, n.z, 0.0] { out.push(f) }
+    }
+    out
+}
+
+/// Starts an effect. One-shot effects end by themselves; loops run until `stop`.
+pub fn Vfx.play(mut v: Vfx, k: Known, place: Place) -> Playing {
+    if k.id.to_u64() >= v.known.len() { return Playing {} }
+    let e = v.known[k.id.to_u64()].effect.clone()
+    let first = v.known[k.id.to_u64()].first
+    let end: f64 = if e.looping { 1000000000.0 } else { e.duration.to_f64() }
+    let it = Instance { id: v.next_age, age: v.next_age, known: k.id.to_u64(), place, was: place.pos, ends: if e.looping { 1000000000.0 } else { e.length().to_f64() + 0.1 } }
+    v.next_age += 1
+    // Children find their parent's first run by layer.
+    let run_of: Vec<i64> = Vec.filled(e.layers.len(), -1i64)
+    let smoky = false
+    for i in 0..e.layers.len() {
+        let l = e.layers[i]
+        if !l.on_gpu() || first + i.to_u32() >= MAX_DEFS { continue }
+        if l.kind is .Sprites && l.lit > 0.0 && l.cover.peak() > 0.0 && (l.look is .Smoke | .Fireball) { smoky = true }
+        let brood: f32 = 0.0
+        for c in e.layers { if c.from == l.name { brood = std.f32.max(brood, c.life.hi) } }
+        let hold = if brood > 0.0 { l.life.hi + brood } else { l.life.hi }
+        let parent: i64 = -1
+        let level: u64 = 0
+        let plans: Vec<(bool, u32)> = []
+        if !l.from.is_empty() {
+            if e.find(l.from) is .Some(j) && j < i { parent = run_of[j] }
+            if parent < 0 { continue }
+            level = std.num.min(it.runs[parent.to_u64()].level + 1, LEVELS - 1)
+            plans.push((false, it.runs[parent.to_u64()].cap * std.num.max(l.count, 1)))
+        } else {
+            if l.rate > 0.0 { plans.push((true, room_for(l, true, hold, end))) }
+            if l.burst > 0 { plans.push((false, room_for(l, false, hold, end))) }
+        }
+        for q in plans {
+            let (steady, cap) = q
+            if cap == 0 { continue }
+            let blocks = (cap + BLOCK - 1) / BLOCK
+            let slot = if v.run_free.len() > 0 { v.run_free.pop() ?? 0 } else {
+                v.dropped += 1
+                continue
+            }
+            let base = v.blocks.take(blocks)
+            let trail: Option<u32> = if l.kind is .Trails && base.is_some() { v.trails.take(cap) } else { .Some(0xffffffffu32) }
+            if base.is_none() || trail.is_none() {
+                if base is .Some(at) { v.blocks.give(at, blocks) }
+                v.run_free.push(slot)
+                v.dropped += 1
+                continue
+            }
+            v.run_top = std.num.max(v.run_top, slot + 1)
+            if run_of[i] < 0 { run_of[i] = it.runs.len().to_i64() }
+            let own = if e.looping { 1000000000.0f64 } else { l.ends(e.duration).to_f64() + 0.1 }
+            it.runs.push(Run { slot, layer: i, steady, base: (base ?? 0) * BLOCK, blocks, cap, parent, level, trail: trail ?? 0, ends: if parent >= 0 { it.runs[parent.to_u64()].ends + l.life.hi.to_f64() } else { own } })
+        }
+    }
+    // A parent keeps its slots until its children are done with them.
+    for k in 0..it.runs.len() {
+        let r = it.runs[it.runs.len() - 1 - k]
+        if r.parent >= 0 { it.runs[r.parent.to_u64()].ends = std.num.max(it.runs[r.parent.to_u64()].ends, r.ends) }
+    }
+    if smoky && v.shade_free.len() > 0 { it.shade = v.shade_free.pop() ?? -1 }
+    v.changed = true
+    for i in 0..v.all.len() {
+        if !v.all[i].live {
+            let h = Playing { slot: i.to_u32() + 1, age: it.age }
+            v.all[i] = it
+            return h
+        }
+    }
+    let h = Playing { slot: v.all.len().to_u32() + 1, age: it.age }
+    v.all.push(it)
+    h
+}
+fn Vfx.at(v: Vfx, h: Playing) -> Option<u64> {
+    if h.slot == 0 || h.slot.to_u64() > v.all.len() { return .None }
+    let i = h.slot.to_u64() - 1
+    if v.all[i].live && !v.all[i].dying && v.all[i].age == h.age { .Some(i) } else { .None }
+}
+pub fn Vfx.alive(v: Vfx, h: Playing) -> bool { v.at(h).is_some() }
+/// Moves or turns a playing effect. Emission is spread along the way.
+pub fn Vfx.move_to(mut v: Vfx, h: Playing, p: Place) { if v.at(h) is .Some(i) { v.all[i].place = Place { seed: v.all[i].place.seed, ..p } } }
+/// Ends emission; what is in the air lives out its life.
+pub fn Vfx.stop(mut v: Vfx, h: Playing) {
+    if v.at(h) is .Some(i) && v.all[i].stopped.is_none() {
+        let e = v.known[v.all[i].known].effect.clone()
+        v.all[i].stopped = .Some(v.all[i].ticks)
+        let tail: f32 = 0.1
+        for l in e.layers { tail += if l.from.is_empty() { 0.0 } else { l.life.hi } }
+        let life: f32 = 0.0
+        for l in e.layers { if l.life.hi < FOREVER { life = std.f32.max(life, l.life.hi + l.over) } }
+        v.all[i].ends = std.num.min(v.all[i].ends, v.all[i].ticks.to_f64() * DT + (std.f32.max(life, 1.0) + tail).to_f64())
+    }
+}
+/// Removes an effect at once.
+pub fn Vfx.kill(mut v: Vfx, h: Playing) { if v.at(h) is .Some(i) { v.all[i].dying = true } }
+/// Feeds a moving blade to the slash layers of a playing effect: call every tick with the ends of the edge, in world space.
+pub fn Vfx.blade(mut v: Vfx, h: Playing, hilt: math.Vec3, tip: math.Vec3) {
+    if v.at(h) is .Some(i) {
+        v.all[i].blade.push(Edge { a: hilt, b: tip, tick: v.all[i].ticks })
+        if v.all[i].blade.len() > 64 { let _ = try v.all[i].blade.remove(0) }
+    }
+}
+/// Particles that could be alive now: slots in use.
+pub fn Vfx.load(v: Vfx) -> u32 {
+    let n: u32 = 0
+    for i in v.all { if i.live { for r in i.runs { if !r.gone { n += r.cap } } } }
+    n
+}
+
+/// Advances every effect by 1/60 s. At most 8 ticks fit between two `upload`s; false means this one was refused.
+pub fn Vfx.tick(mut v: Vfx) -> bool {
+    if v.ticks.len() >= MAX_TICKS.to_u64() { return false }
+    for i in 0..v.all.len() {
+        if !v.all[i].live { continue }
+        if v.all[i].runs.len() > 0 && v.all[i].runs[0].fresh && v.all[i].dying && v.all[i].ticks > 0 {
+            v.release(i)
+            continue
+        }
+        if v.all[i].ticks.to_f64() * DT > v.all[i].ends {
+            v.release(i)
+        } else if v.all[i].dying {
+            if v.all[i].runs.len() == 0 { v.release(i) }
+            for k in 0..v.all[i].runs.len() { v.all[i].runs[k].fresh = true }
+            v.all[i].ticks = std.num.max(v.all[i].ticks, 1)
+        } else { v.reap(i, false) }
+    }
+    if v.changed { v.relist() }
+    let words: Vec<f32> = Vec.filled(v.run_top.to_u64() * RUN_FLOATS, 0.0f32)
+    for i in 0..v.all.len() { if v.all[i].live { v.emit(i, mut words) } }
+    v.records.push(words)
+    v.ticks.push(Tick { time: v.time, first: v.ring * (v.particles / BLOCK), level: v.level })
+    v.time += DT
+    true
+}
+/// Gives back the slots of runs that are over; all of them when `every`.
+fn Vfx.reap(mut v: Vfx, i: u64, every: bool) {
+    let t = v.all[i].ticks.to_f64() * DT
+    for k in 0..v.all[i].runs.len() {
+        let r = v.all[i].runs[k]
+        if r.gone || (!every && t <= r.ends) { continue }
+        v.blocks.give(r.base / BLOCK, r.blocks)
+        if r.trail != 0xffffffffu32 { v.trails.give(r.trail, r.cap) }
+        v.run_free.push(r.slot)
+        v.all[i].runs[k].gone = true
+        v.changed = true
+    }
+}
+fn Vfx.release(mut v: Vfx, i: u64) {
+    v.reap(i, true)
+    if v.all[i].shade >= 0 { v.shade_free.push(v.all[i].shade) }
+    v.all[i].live = false
+    v.changed = true
+}
+/// Rebuilds the list of blocks to simulate, parents before children.
+fn Vfx.relist(mut v: Vfx) {
+    let list: Vec<u32> = []
+    for level in 0..LEVELS {
+        v.level[level] = list.len().to_u32()
+        for it in v.all {
+            if !it.live { continue }
+            for r in it.runs { if r.level == level && !r.gone { for b in 0..r.blocks { list.push(r.slot | (b << 12)) } } }
+        }
+    }
+    v.level[LEVELS] = list.len().to_u32()
+    v.ring = (v.ring + 1) % (MAX_TICKS + 1)
+    v.lists.push((v.ring * (v.particles / BLOCK), list))
+    v.changed = false
+}
+/// Writes this tick's run records of one instance and moves its clock on.
+fn Vfx.emit(mut v: Vfx, i: u64, mut words: Vec<f32>) {
+    let p = v.all[i].place
+    let was = v.all[i].was
+    let (x, y, z) = p.basis()
+    let known = v.all[i].known
+    let end: f64 = if v.known[known].effect.looping { 1000000000.0 } else { v.known[known].effect.duration.to_f64() }
+    if v.all[i].stopped is .Some(s) { end = std.num.min(end, s.to_f64() * DT) }
+    let t = (v.all[i].ticks + 1).to_f64() * DT
+    for k in 0..v.all[i].runs.len() {
+        let r = v.all[i].runs[k]
+        if r.gone { continue }
+        let l = v.known[known].effect.layers[r.layer]
+        let born = if r.parent >= 0 || v.all[i].dying { r.born } else { std.num.max(born_by(l, r.steady, t, end), r.born) }
+        // Older births than slots would only overwrite each other.
+        let from = if born - r.born > r.cap { born - r.cap } else { r.born }
+        let up: u32 = if r.parent >= 0 { v.all[i].runs[r.parent.to_u64()].slot + 1 } else { 0 }
+        let seed = hash(p.seed ^ hash(r.slot_seed(k)))
+        let shown: f32 = if l.kind is .Sprites { 1.0 } else { -1.0 }
+        let shade: f32 = if (l.kind is .Sprites) && l.lit > 0.0 && l.cover.peak() > 0.0 { v.all[i].shade.to_f32() } else { -1.0 }
+        let dim: f32 = 1.0
+        if l.life.hi >= FOREVER && v.all[i].stopped is .Some(q) { dim = std.f32.max(1.0 - (v.all[i].ticks - q).to_f32() / 60.0, 0.0) }
+        put(mut words, r.slot.to_u64() * RUN_FLOATS, [
+            std.f32.from_bits(v.known[known].first + r.layer.to_u32()), std.f32.from_bits(r.base), std.f32.from_bits(r.cap), std.f32.from_bits(from),
+            std.f32.from_bits(born), std.f32.from_bits(up), std.f32.from_bits(if r.fresh { 1 } else { 0 }), std.f32.from_bits(if r.trail == 0xffffffffu32 { r.trail } else { r.trail * TRAIL_POINTS }),
+            p.scale, shade, std.f32.from_bits(seed), shown,
+            x.x, x.y, x.z, p.pos.x,
+            y.x, y.y, y.z, p.pos.y,
+            z.x, z.y, z.z, p.pos.z,
+            was.x, was.y, was.z, 1.0,
+            p.tint.x, p.tint.y, p.tint.z, p.alpha * dim,
+        ])
+        v.all[i].runs[k].born = born
+        v.all[i].runs[k].fresh = v.all[i].dying
+    }
+    v.all[i].was = p.pos
+    v.all[i].ticks += 1
+}
+/// Seeds depend on the place of the run in its effect, not on where it landed in memory.
+fn Run.slot_seed(r: Run, k: u64) -> u32 { (k * 64 + r.layer).to_u32() + 1 }
+
+/// Sends everything the GPU needs for the pending ticks. Call once a frame, before `compute`.
+pub fn Vfx.upload(mut v: Vfx) needs { rhi.Host } {
+    if v.def_sent < v.def_count {
+        rhi.write_f32(v.b.defs, 0, v.def_words)
+        v.def_sent = v.def_count
+    }
+    if v.land_stale { v.send_land() }
+    for l in v.lists { if l.1.len() > 0 { rhi.write_u32(v.b.blocks, l.0.to_u64() * 4, l.1) } }
+    v.lists.clear()
+    let n = v.ticks.len()
+    for i in 0..n {
+        // The newest tick sits first: everything drawn reads its records.
+        let at = (n - 1 - i).to_u32() * MAX_RUNS
+        if v.records[i].len() > 0 { rhi.write_f32(v.b.runs, at.to_u64() * RUN_FLOATS * 4, v.records[i]) }
+        for level in 0..LEVELS {
+            let w: Vec<u32> = [v.ticks[i].first + v.ticks[i].level[level], at, DT.to_f32().to_bits(), v.ticks[i].time.to_f32().to_bits()]
+            rhi.write_u32(v.b.steps, (i * LEVELS + level) * 256, w)
+        }
+    }
+    rhi.write_u32(v.b.small, 0, [std.num.max(v.blocks.top, 1), v.particles, 0, 0])
+    v.records.clear()
+    v.send_strips()
+    v.send_marks()
+    v.send_flash()
+}
+fn Vfx.send_land(mut v: Vfx) needs { rhi.Host } {
+    if v.surfaces.len() == 0 { v.surfaces.push(scatter(geo.sphere(1.0, 24))) }
+    let o: Vec<f32> = [0.0, 1.0, 0.0, 0.0, v.floor, 0.0, 0.0, 0.0]
+    if v.ground is .Some(g) {
+        o[0] = g.n.to_f32()
+        o[1] = g.cell
+        o[2] = g.origin_x
+        o[3] = g.origin_z
+        for h in g.h { o.push(h) }
+        while o.len() % 4 != 0 { o.push(0.0) }
+    }
+    let base = o.len() / 4
+    o[5] = base.to_f32()
+    let at = base + v.surfaces.len()
+    for s in v.surfaces {
+        for f in [at.to_f32(), (s.len() / 8).to_f32(), 0.0, 0.0] { o.push(f) }
+        at += s.len() / 4
+    }
+    for s in v.surfaces { for f in s { o.push(f) } }
+    if v.b.land.id != 0 { rhi.destroy_buffer(v.b.land) }
+    if v.g.sim.id != 0 { rhi.destroy_group(v.g.sim) }
+    v.b.land = rhi.buffer_f32(o, rhi.BUF_STORAGE)
+    v.g.sim = rhi.group(v.sim_layout, [rhi.Bind.range(0, v.b.steps, 0, 16), rhi.Bind.buffer(1, v.b.pool), rhi.Bind.buffer(2, v.b.runs), rhi.Bind.buffer(3, v.b.defs), rhi.Bind.buffer(4, v.b.blocks), rhi.Bind.buffer(5, v.b.hist), rhi.Bind.buffer(6, v.b.land), rhi.Bind.view(7, v.curl.view()), rhi.Bind.sampler(8, v.tile)])
+    v.land_stale = false
+}
+fn slot_of(timer: u32, k: u32) -> u32 { if timer == 0 { 0 } else { timer + k } }
+/// Simulates the pending ticks, then lights and sorts what is on screen. After `Frame.begin`, outside any pass.
+/// `draw: false` only simulates, for skipping ahead.
+pub fn Vfx.compute(mut v: Vfx, f: gfx.Frame, mut c: rhi.Cmd, draw: bool) {
+    if v.wipe { c.clear_buffer(v.b.pool) }
+    v.wipe = false
+    let n = v.ticks.len()
+    if n > 0 {
+        c.compute(slot_of(v.timer, 0))
+        c.pipeline(v.p.sim)
+        c.group(0, f.group(true))
+        for i in 0..n {
+            for level in 0..LEVELS {
+                let count = v.ticks[i].level[level + 1] - v.ticks[i].level[level]
+                if count == 0 { continue }
+                c.group_at(1, v.g.sim, ((i * LEVELS + level) * 256).to_u32())
+                c.dispatch(count, 1, 1)
+            }
+        }
+        c.end()
+    }
+    v.ticks.clear()
+    let top = v.blocks.top
+    if !draw || top == 0 { return }
+    let slots: u32 = 0
+    for i in v.all { if i.live && i.shade >= 0 { slots = std.num.max(slots, i.shade.to_u32() + 1) } }
+    if slots > 0 { c.clear_buffer(v.b.grid) }
+    c.compute(slot_of(v.timer, 1))
+    c.group(0, f.group(false))
+    if slots > 0 {
+        c.group(1, v.g.shade)
+        c.pipeline(v.p.clear)
+        c.dispatch(8, 1, 1)
+        c.pipeline(v.p.extent)
+        c.dispatch(top, 1, 1)
+        c.pipeline(v.p.splat)
+        c.dispatch(top, 1, 1)
+        c.pipeline(v.p.resolve)
+        c.dispatch(4, 4, slots * 4)
+    }
+    c.group(1, v.g.gather)
+    c.pipeline(v.p.count)
+    c.dispatch(top, 1, 1)
+    c.end()
+    c.compute(0)
+    c.group_at(0, v.g.scan_gather, 0)
+    c.pipeline(v.p.up)
+    c.dispatch((top + 255) / 256, 1, 1)
+    c.pipeline(v.p.mid)
+    c.dispatch(1, 1, 1)
+    c.pipeline(v.p.down)
+    c.dispatch((top + 255) / 256, 1, 1)
+    c.pipeline(v.p.args)
+    c.group_at(0, v.g.args, 0)
+    c.dispatch(1, 1, 1)
+    c.pipeline(v.p.write)
+    c.group(0, f.group(false))
+    c.group(1, v.g.gather)
+    c.dispatch(top, 1, 1)
+    c.end()
+    c.compute(slot_of(v.timer, 2))
+    for i in 0..4u32 {
+        c.pipeline(v.p.sort_count)
+        c.group_at(0, if i % 2 == 0 { v.g.sort_ab } else { v.g.sort_ba }, (i + 2) * 256)
+        c.dispatch_indirect(v.b.args, 16)
+        c.group_at(0, v.g.scan_sort, 256)
+        c.pipeline(v.p.up)
+        c.dispatch_indirect(v.b.args, 32)
+        c.pipeline(v.p.mid)
+        c.dispatch(1, 1, 1)
+        c.pipeline(v.p.down)
+        c.dispatch_indirect(v.b.args, 32)
+        c.pipeline(v.p.sort_move)
+        c.group_at(0, if i % 2 == 0 { v.g.sort_ab } else { v.g.sort_ba }, (i + 2) * 256)
+        c.dispatch_indirect(v.b.args, 16)
+    }
+    c.end()
+}
+fn Vfx.solids_of(v: Vfx, mut c: rhi.Cmd, p: rhi.Pipeline) {
+    let bound = false
+    for it in v.all {
+        if !it.live || it.ticks == 0 { continue }
+        for r in it.runs {
+            let l = v.known[it.known].effect.layers[r.layer]
+            if !(l.kind is .Meshes) || r.gone { continue }
+            if !bound {
+                c.pipeline(p)
+                c.group(1, v.g.mesh)
+            }
+            bound = true
+            let own: u64 = if l.look is .Shard { 1 } else if l.look is .Petal | .Leaf { 2 } else { 0 }
+            let s = v.solids[if l.surface > 0 && l.surface.to_u64() + 2 < v.solids.len() { l.surface.to_u64() + 2 } else { own }]
+            c.vertices(0, s.vb, 0)
+            c.indices(s.ib)
+            c.draw_indexed(s.count, r.cap, 0, 0, r.base)
+        }
+    }
+}
+/// Debris shadows. Inside `Frame.begin_shadow`.
+pub fn Vfx.cast(v: Vfx, mut c: rhi.Cmd) { v.solids_of(mut c, v.p.cast) }
+/// Debris. Inside `Frame.begin_opaque`.
+pub fn Vfx.draw(v: Vfx, mut c: rhi.Cmd) { v.solids_of(mut c, v.p.mesh) }
+/// Everything else. Inside `Frame.begin_late`, after water and glass.
+pub fn Vfx.draw_late(v: Vfx, mut c: rhi.Cmd) {
+    if v.mark_count > 0 {
+        c.pipeline(v.p.decal)
+        c.group(1, v.g.decal)
+        c.draw(36, v.mark_count)
+    }
+    if v.blocks.top > 0 {
+        c.pipeline(v.p.sprite)
+        c.group(1, v.g.sprite)
+        c.draw_indirect(v.b.args, 0)
+    }
+    let bound = false
+    for it in v.all {
+        if !it.live || it.ticks == 0 { continue }
+        for r in it.runs {
+            if r.trail == 0xffffffffu32 || r.gone { continue }
+            if !bound {
+                c.pipeline(v.p.trail)
+                c.group(1, v.g.trail)
+            }
+            bound = true
+            c.draw_range(((TRAIL_POINTS - 2) * 4 + 1) * 2, r.cap, 0, r.base)
+        }
+    }
+    if v.strip_list.len() > 0 {
+        c.pipeline(v.p.strip)
+        c.group(1, v.g.strip)
+        for i in 0..v.strip_list.len() {
+            let (n, bent) = v.strip_list[i]
+            c.draw_range(((n - 1) * (if bent { 6 } else { 1 }) + 1) * 2, 1, 0, i.to_u32())
+        }
+    }
+    if v.flash.w > 0.001 || v.flash.x + v.flash.y + v.flash.z > 0.001 {
+        c.pipeline(v.p.flash)
+        c.group(1, v.g.flash)
+        c.draw(3, 1)
+    }
+}

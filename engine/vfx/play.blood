@@ -1,0 +1,208 @@
+namespace vfx
+
+// The CPU half: which layers are playing, which particles are born each tick, where they live on the GPU.
+
+const BLOCK: u32 = 64
+const MAX_RUNS: u32 = 1024
+const MAX_TICKS: u32 = 8
+const MAX_DEFS: u32 = 1024
+const LEVELS: u64 = 4
+const DEF_FLOATS: u64 = 448
+const RUN_FLOATS: u64 = 32
+const TRAIL_POINTS: u32 = 24
+const SHADE_SLOTS: u32 = 64
+/// A layer with a life this long lasts as long as its effect plays, and fades in a second once stopped.
+const FOREVER: f32 = 1000.0
+const DT: f64 = 0.016666666666666666
+
+/// Where and how to play an effect. The effect's +Y points along `dir`.
+@derive(Copy) pub struct Place {
+    pub pos: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    pub dir: math.Vec3 = math.Vec3 { x: 0.0, y: 1.0, z: 0.0 }
+    /// Radians around `dir`.
+    pub roll: f32 = 0.0
+    pub scale: f32 = 1.0
+    pub tint: math.Vec3 = math.Vec3 { x: 1.0, y: 1.0, z: 1.0 }
+    pub alpha: f32 = 1.0
+    /// The same seed gives the same particles.
+    pub seed: u32 = 0
+}
+fn Place.basis(p: Place) -> (math.Vec3, math.Vec3, math.Vec3) {
+    let y = p.dir.normalize_or_zero()
+    if y.dot(y) < 0.5 { y = math.Vec3.Y }
+    let side = if y.y.abs() > 0.999 { math.Vec3.X } else { math.Vec3.Y.cross(y).normalize_or_zero() }
+    let x = side.sub(y.scale(side.dot(y))).normalize_or_zero()
+    let z = x.cross(y)
+    let (s, c) = p.roll.sin_cos()
+    (x.scale(c).add(z.scale(s)), y, z.scale(c).sub(x.scale(s)))
+}
+/// A point given in the effect's own space.
+pub fn Place.at(p: Place, local: math.Vec3) -> math.Vec3 {
+    let (x, y, z) = p.basis()
+    p.pos.add(x.scale(local.x * p.scale)).add(y.scale(local.y * p.scale)).add(z.scale(local.z * p.scale))
+}
+fn Place.turn(p: Place, local: math.Vec3) -> math.Vec3 { Place { pos: math.Vec3.ZERO, scale: 1.0, ..p }.at(local) }
+
+/// A playing effect. Handles of finished effects are ignored everywhere.
+@derive(Copy, Eq) pub struct Playing { pub slot: u32 = 0, pub age: u32 = 0 }
+/// An effect the GPU knows.
+@derive(Copy, Eq) pub struct Known { pub id: u32 }
+
+struct Entry { effect: Effect, first: u32 }
+/// One layer of one playing effect on the GPU.
+@derive(Copy) struct Run {
+    slot: u32
+    layer: u64
+    /// Rate and burst of the same layer are separate runs.
+    steady: bool
+    base: u32
+    blocks: u32
+    cap: u32
+    born: u32 = 0
+    /// Index into the instance's runs, or -1.
+    parent: i64 = -1
+    level: u64 = 0
+    trail: u32 = 0xffffffffu32
+    fresh: bool = true
+    /// Seconds after the start when its last particle is gone and its slots go back.
+    ends: f64 = 0.0
+    gone: bool = false
+}
+@derive(Copy) struct Edge { a: math.Vec3, b: math.Vec3, tick: u64 }
+struct Instance {
+    id: u32
+    age: u32
+    live: bool = true
+    /// Being cleared from the GPU: one more tick, then gone.
+    dying: bool = false
+    known: u64
+    place: Place
+    was: math.Vec3
+    ticks: u64 = 0
+    /// Tick at which emission ended early.
+    stopped: Option<u64> = .None
+    ends: f64
+    shade: i32 = -1
+    runs: Vec<Run> = []
+    blade: Vec<Edge> = []
+}
+
+/// First-fit ranges, kept sorted.
+struct Pool { free: Vec<(u32, u32)>, top: u32 = 0 }
+fn Pool.take(mut p: Pool, n: u32) -> Option<u32> {
+    for i in 0..p.free.len() {
+        let (at, len) = p.free[i]
+        if len < n { continue }
+        if len == n { let _ = try p.free.remove(i) } else { p.free[i] = (at + n, len - n) }
+        p.top = std.num.max(p.top, at + n)
+        return .Some(at)
+    }
+    .None
+}
+fn Pool.give(mut p: Pool, at: u32, n: u32) {
+    let i: u64 = 0
+    while i < p.free.len() && p.free[i].0 < at { i += 1 }
+    let all: Vec<(u32, u32)> = []
+    for k in 0..i { all.push(p.free[k]) }
+    all.push((at, n))
+    for k in i..p.free.len() { all.push(p.free[k]) }
+    let out: Vec<(u32, u32)> = []
+    for r in all {
+        let k = out.len()
+        if k > 0 && out[k - 1].0 + out[k - 1].1 == r.0 { out[k - 1] = (out[k - 1].0, out[k - 1].1 + r.1) } else { out.push(r) }
+    }
+    p.free = out
+}
+
+/// How many particles a run has given birth to `t` seconds after the effect started, if emission ends at `end`.
+fn born_by(l: Layer, steady: bool, t: f64, end: f64) -> u32 {
+    let s = std.num.min(t, end) - l.delay.to_f64()
+    if s <= 0.0 { return 0 }
+    if steady {
+        let stop = if l.until > 0.0 { std.num.min(s, l.until.to_f64()) } else { s }
+        return (stop * l.rate.to_f64()).ceil().to_u32()
+    }
+    let cycle: f64 = 0.0
+    if l.every > 0.0 {
+        cycle = (s / l.every.to_f64()).floor()
+        if l.times > 0 && cycle >= l.times.to_f64() { return l.burst * l.times }
+        s = s - cycle * l.every.to_f64()
+    }
+    let part = if l.over > 0.0 { (l.burst.to_f64() * std.num.min(s / l.over.to_f64(), 1.0)).ceil().to_u32() } else { l.burst }
+    cycle.to_u32() * l.burst + part
+}
+/// Slots a run needs so that nobody is overwritten while alive. `hold` is how long a slot stays busy.
+fn room_for(l: Layer, steady: bool, hold: f32, end: f64) -> u32 {
+    let most = 1048576.0f64
+    if steady {
+        let n = (l.rate.to_f64() * (hold.to_f64() + 0.1)).ceil() + 4.0
+        let all = if end < 100000.0 { born_by(l, true, 100000.0, end).to_f64() } else { most }
+        return std.num.max(std.num.min(n, std.num.min(all, most)), 1.0).to_u32()
+    }
+    if l.every <= 0.0 { return l.burst }
+    let cycles = ((l.over + hold) / l.every).ceil().to_u32() + 1
+    l.burst * (if l.times > 0 { std.num.min(cycles, l.times) } else { cycles })
+}
+
+/// Which repeats of a clock-driven layer show at `t`: (cycle, seconds into it, its life).
+fn cycles(l: Layer, t: f32, end: f64, seed: u32) -> Vec<(u32, f32, f32)> {
+    let out: Vec<(u32, f32, f32)> = []
+    let s = t - l.delay
+    if s < 0.0 { return out }
+    if l.every <= 0.0 {
+        let life = std.f32.lerp(l.life.lo, l.life.hi, rand(seed, 5))
+        if s < life { out.push((0, s, life)) }
+        return out
+    }
+    let now = (s / l.every).floor().to_u32()
+    for back in 0..std.num.min(now + 1, 8) {
+        let c = now - back
+        if (l.times > 0 && c >= l.times) || (l.delay + c.to_f32() * l.every).to_f64() >= end { continue }
+        let age = s - c.to_f32() * l.every
+        let life = std.f32.lerp(l.life.lo, l.life.hi, rand(seed, 5 + c))
+        if age < life { out.push((c, age, life)) }
+    }
+    out
+}
+
+fn put(mut o: Vec<f32>, at: u64, v: [f32]) { for i in 0..v.len() { o[at + i] = v[i] } }
+/// The definition record the shaders read; see `COMMON`.
+fn Layer.record(l: Layer) -> Vec<f32> {
+    let o: Vec<f32> = Vec.filled(DEF_FLOATS, 0.0f32)
+    let d = l.dir.normalize_or_zero()
+    let collide = code_of(COLLIDES, l.collide).to_f32() + 4.0 * code_of(ON_HITS, l.on_hit).to_f32()
+    let trail_step = std.f32.max((l.trail * 60.0 / (TRAIL_POINTS - 2).to_f32()).round(), 1.0)
+    put(mut o, 0, [l.life.lo, l.life.hi, l.size.lo, l.size.hi, l.speed.lo, l.speed.hi, l.out.lo, l.out.hi])
+    put(mut o, 8, [d.x, d.y, d.z, l.spread * std.f32.PI / 180.0, code_of(SHAPES, l.shape).to_f32(), l.extent.x, l.extent.y, l.extent.z])
+    put(mut o, 16, [l.offset.x, l.offset.y, l.offset.z, l.shell, l.gravity, l.drag, l.wind, l.inherit])
+    put(mut o, 24, [l.noise, l.noise_scale, l.noise_speed, l.vortex, l.pull, l.pull_at.x, l.pull_at.y, l.pull_at.z])
+    put(mut o, 32, [l.swirl.lo, l.swirl.hi, l.bounce, 0.0, l.angle.lo, l.angle.hi, l.spin.lo, l.spin.hi])
+    put(mut o, 40, [code_of(LOOKS, l.look).to_f32(), code_of(FACINGS, l.facing).to_f32(), l.aspect, l.stretch, l.ramp, l.lit, l.soft, l.detail])
+    put(mut o, 48, [collide, code_of(EVENTS, l.on).to_f32(), std.num.max(l.count, 1).to_f32(), trail_step, 0.0, 0.0, l.flicker, 1.0])
+    put(mut o, 56, [l.front, 0.0, l.vary, 0.0, l.surface.to_f32(), 0.0, 0.0, 0.0])
+    for i in 0..32u64 {
+        let t = i.to_f32() / 31.0
+        let (c, g) = (l.color.at(t), l.glow.at(t))
+        put(mut o, 64 + i * 4, [c.x, c.y, c.z, l.alpha.at(t)])
+        put(mut o, 192 + i * 4, [g.x, g.y, g.z, l.grow.at(t)])
+        put(mut o, 320 + i * 4, [l.erode.at(t), l.cover.at(t), 0.0, 0.0])
+    }
+    o
+}
+
+test "births add up over ticks, bursts and repeats" {
+    let l = Layer { name: "a", rate: 100.0, delay: 0.5 }
+    assert born_by(l, true, 0.5, 9.0) == 0 && born_by(l, true, 1.5, 9.0) == 100 && born_by(l, true, 99.0, 1.0) == 50
+    let b = Layer { name: "b", burst: 10, over: 0.1, every: 1.0, times: 3 }
+    assert born_by(b, false, 0.05, 9.0) == 5 && born_by(b, false, 1.5, 9.0) == 20 && born_by(b, false, 50.0, 99.0) == 30
+    assert room_for(b, false, 0.5, 99.0) == 20
+}
+test "pool ranges merge when given back" {
+    let p = Pool { free: [(0, 100)] }
+    let (a, b) = (p.take(10) ?? 999, p.take(20) ?? 999)
+    assert a == 0 && b == 10
+    p.give(a, 10)
+    p.give(b, 20)
+    assert p.free.len() == 1 && p.free[0].1 == 100 && p.top == 30
+    assert p.take(101).is_none()
+}

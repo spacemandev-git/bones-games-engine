@@ -1,0 +1,100 @@
+namespace vfx_demo
+
+fn save(path: str, m: image.Image) needs { rhi.Plat } {
+    let png = image.png_encode(m) catch { _ => {
+        app.log("vfx: cannot encode $path")
+        return
+    } }
+    if rhi.Plat.file_write(path, png) != 0 { app.log("vfx: cannot write $path; does its folder exist?") } else { app.log("wrote $path") }
+}
+fn load(n: str) -> vfx.Effect needs { rhi.Plat } {
+    if vfx.preset(n) is .Some(e) { return e }
+    let p = vfx.parse(std.text.from_utf8(app.load_now(n) ?? []) ?? "")
+    if !p.errors.is_empty() { app.log(p.errors) }
+    p.effect.clone()
+}
+
+/// The live scene: one effect after another, or many at once.
+pub struct Game {
+    app: app.App
+    studio: vfx.Studio
+    names: Vec<str>
+    at: u64 = 0
+    left: f32 = 0.0
+    playing: vfx.Playing = vfx.Playing {}
+    carry: f32 = 0.0
+    env: gfx.Environment
+    effect: vfx.Effect
+    camera: gfx.Camera = gfx.Camera {}
+    cpu: f64 = 0.0
+}
+fn open_game(a: app.App) -> Game needs { rhi.Host, rhi.Plat } {
+    let names: Vec<str> = if app.env("VFX") is .Some(v) { v.split(",") } else { vfx.preset_names() }
+    let g = Game { studio: vfx.Studio.new(a.w, a.h), names, env: vfx.stage_env("dusk"), effect: vfx.Effect {}, app: a.clone() }
+    g.start()
+    g
+}
+fn Game.start(mut g: Game) needs { rhi.Plat } {
+    g.effect = load(g.names[g.at])
+    g.studio.fx.forget()
+    g.env = vfx.stage_env(g.effect.stage)
+    let k = g.studio.fx.define(g.effect)
+    g.playing = g.studio.fx.play(k, vfx.stage_place(g.effect))
+    g.left = if g.effect.show > 0.0 { g.effect.show } else { 4.0 }
+    let far = if g.effect.view > 0.0 { g.effect.view } else { 6.0 }
+    g.camera = vfx.aimed(far, if g.effect.view > 0.0 { g.effect.view_height } else { 1.3 })
+}
+fn step(mut g: Game) needs { rhi.Host, rhi.Plat } {
+    if !g.app.begin() { return }
+    g.left -= g.app.dt
+    let n = g.names.len()
+    if g.app.input.hit(app.KEY_RIGHT) || (g.left < 0.0 && !g.app.headless) {
+        g.at = (g.at + 1) % n
+        g.start()
+    } else if g.app.input.hit(app.KEY_LEFT) {
+        g.at = (g.at + n - 1) % n
+        g.start()
+    } else if g.app.input.hit(app.KEY_SPACE) { g.start() }
+    g.carry += g.app.dt * 60.0
+    let start = std.perf.now_ns()
+    while g.carry > 0.999 {
+        let _ = g.studio.fx.tick()
+        g.carry -= 1.0
+    }
+    g.studio.render(g.env, g.camera, g.app.w, g.app.h, true)
+    g.cpu = g.cpu * 0.9 + (std.perf.now_ns() - start).to_f64() * 0.0000001
+    g.app.end()
+}
+pub fn main() -> u8 {
+    provide { rhi.Host, rhi.Plat } {
+        let sheets = app.env("VFX_DO") is .Some(_)
+        let a = app.App.open("Bones vfx", if sheets { 480 } else { 1280 }, if sheets { 270 } else { 720 })
+        if !sheets {
+            let g = open_game(a)
+            while !g.app.quit { step(mut g) }
+            app.log("gpu ms: sim ${rhi.timing(8)} light ${rhi.timing(9)} sort ${rhi.timing(10)} opaque ${rhi.timing(1)} late ${rhi.timing(2)}, cpu ms ${g.cpu}, slots ${g.studio.fx.load()}")
+            return 0
+        }
+        let s = vfx.Studio.new(a.w, a.h)
+        let names: Vec<str> = (app.env("VFX") ?? "explosion").split(",")
+        for n in names {
+            let e = load(n)
+            let times = vfx.moments(e, 12)
+            let cam = s.aim(e, times)
+            let shots = s.shoot(e, times, cam)
+            let captions: Vec<str> = ["${vfx.num(t)} S" for t in shots.times]
+            save("build/vfx_${e.name}.png", vfx.sheet(e.name, shots.frames, captions, 4))
+            let q = rhi.take_error()
+            if !q.is_empty() { app.log(q) }
+        }
+        0
+    }
+}
+@export("bones_start") pub fn web_start() -> u64 { provide { rhi.Host, rhi.Plat } { std.hot.box_new(open_game(app.App.open("Bones vfx", 1280, 720))) } }
+@export("bones_frame") pub fn web_frame(h: u64) {
+    provide { rhi.Host, rhi.Plat } {
+        let g: Game = std.hot.box_take(h)
+        step(mut g)
+        std.hot.box_put(h, move g)
+    }
+}

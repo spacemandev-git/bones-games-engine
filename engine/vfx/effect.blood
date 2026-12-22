@@ -1,0 +1,294 @@
+namespace vfx
+
+/// A random value between `lo` and `hi`, picked once per particle.
+@derive(Copy, Eq) pub struct Range { pub lo: f32 = 0.0, pub hi: f32 = 0.0 }
+pub fn range(lo: f32, hi: f32) -> Range { Range { lo, hi } }
+pub fn Range.mid(r: Range) -> f32 { (r.lo + r.hi) * 0.5 }
+pub fn Range.scale(r: Range, k: f32) -> Range { Range { lo: r.lo * k, hi: r.hi * k } }
+
+/// A value over a particle's life: straight lines between points. `t` runs 0..1 and rises.
+pub struct Curve { pub t: Vec<f32> = [], pub v: Vec<f32> = [] }
+pub fn flat(v: f32) -> Curve { Curve { t: [0.0], v: [v] } }
+/// Finds the segment around `t`: two indices and how far between them.
+fn segment(ts: [f32], t: f32) -> (u64, u64, f32) {
+    let n = ts.len()
+    if t <= ts[0] { return (0, 0, 0.0) }
+    for i in 1..n { if t < ts[i] { return (i - 1, i, (t - ts[i - 1]) / (ts[i] - ts[i - 1])) } }
+    (n - 1, n - 1, 0.0)
+}
+pub fn Curve.at(c: Curve, t: f32) -> f32 {
+    if c.t.len() == 0 { return 1.0 }
+    let (i, j, k) = segment(c.t, t)
+    c.v[i] * (1.0 - k) + c.v[j] * k
+}
+pub fn Curve.peak(c: Curve) -> f32 {
+    let m: f32 = 0.0
+    for v in c.v { m = std.f32.max(m, v) }
+    m
+}
+
+/// Linear HDR colour over life.
+pub struct Gradient { pub t: Vec<f32> = [], pub c: Vec<math.Vec3> = [] }
+pub fn solid(c: math.Vec3) -> Gradient { Gradient { t: [0.0], c: [c] } }
+pub fn Gradient.at(g: Gradient, t: f32) -> math.Vec3 {
+    if g.t.len() == 0 { return math.Vec3.ZERO }
+    let (i, j, k) = segment(g.t, t)
+    g.c[i].scale(1.0 - k).add(g.c[j].scale(k))
+}
+pub fn Gradient.map(g: Gradient, f: |math.Vec3| -> math.Vec3 from {}) -> Gradient { Gradient { t: g.t.clone(), c: [f(c) for c in g.c] } }
+
+/// What a layer is. The first three are simulated on the GPU; the rest follow the effect's own clock.
+@derive(Copy, Eq) pub enum Kind { Sprites, Trails, Meshes, Slash, Beam, Bolt, Decal, Light, Flash, Shake }
+/// Where particles are born, in the effect's own space (+Y is the direction it was placed with).
+@derive(Copy, Eq) pub enum Shape { Point, Sphere, Cone, Ring, Disc, Box, Line, Mesh }
+/// What a particle, strip, mesh or decal looks like. All are drawn by formula.
+@derive(Copy, Eq) pub enum Look { Glow, Smoke, Fireball, Flame, Spark, Star, Ring, Glyph, Rune, Leaf, Chip, Bubble, Drop, Snow, Wisp, Splash, Swirl, Heat, Shock, Orb, Rock, Shard, Petal, Scorch, Crack, Splat, Blade, Energy }
+/// How a sprite turns: to the camera, along its motion, flat on the effect's plane, or upright.
+@derive(Copy, Eq) pub enum Facing { Camera, Motion, Flat, Upright }
+/// What makes a child layer spawn from its parent's particles.
+@derive(Copy, Eq) pub enum Event { Death, Trail, Hit }
+@derive(Copy, Eq) pub enum Collide { None, Ground, Scene }
+@derive(Copy, Eq) pub enum OnHit { Bounce, Stick, Die }
+
+const KINDS: [(str, Kind); 10] = [("sprites", Kind.Sprites), ("trails", Kind.Trails), ("meshes", Kind.Meshes), ("slash", Kind.Slash), ("beam", Kind.Beam), ("bolt", Kind.Bolt), ("decal", Kind.Decal), ("light", Kind.Light), ("flash", Kind.Flash), ("shake", Kind.Shake)]
+const SHAPES: [(str, Shape); 8] = [("point", Shape.Point), ("sphere", Shape.Sphere), ("cone", Shape.Cone), ("ring", Shape.Ring), ("disc", Shape.Disc), ("box", Shape.Box), ("line", Shape.Line), ("mesh", Shape.Mesh)]
+/// The index in this table is the code the shaders switch on.
+const LOOKS: [(str, Look); 28] = [("glow", Look.Glow), ("smoke", Look.Smoke), ("fireball", Look.Fireball), ("flame", Look.Flame), ("spark", Look.Spark), ("star", Look.Star), ("ring", Look.Ring), ("glyph", Look.Glyph), ("rune", Look.Rune), ("leaf", Look.Leaf), ("chip", Look.Chip), ("bubble", Look.Bubble), ("drop", Look.Drop), ("snow", Look.Snow), ("wisp", Look.Wisp), ("splash", Look.Splash), ("swirl", Look.Swirl), ("heat", Look.Heat), ("shock", Look.Shock), ("orb", Look.Orb), ("rock", Look.Rock), ("shard", Look.Shard), ("petal", Look.Petal), ("scorch", Look.Scorch), ("crack", Look.Crack), ("splat", Look.Splat), ("blade", Look.Blade), ("energy", Look.Energy)]
+const FACINGS: [(str, Facing); 4] = [("camera", Facing.Camera), ("motion", Facing.Motion), ("flat", Facing.Flat), ("upright", Facing.Upright)]
+const EVENTS: [(str, Event); 3] = [("death", Event.Death), ("trail", Event.Trail), ("hit", Event.Hit)]
+const COLLIDES: [(str, Collide); 3] = [("none", Collide.None), ("ground", Collide.Ground), ("scene", Collide.Scene)]
+const ON_HITS: [(str, OnHit); 3] = [("bounce", OnHit.Bounce), ("stick", OnHit.Stick), ("die", OnHit.Die)]
+
+fn code_of<T: std.Eq>(table: [(str, T)], x: T) -> u64 {
+    for i in 0..table.len() { if table[i].1 == x { return i } }
+    0
+}
+fn name_of<T: std.Eq>(table: [(str, T)], x: T) -> str { table[code_of(table, x)].0.clone() }
+fn names<T>(table: [(str, T)]) -> Vec<str> { [e.0.clone() for e in table] }
+fn find_name<T: std.Clone>(table: [(str, T)], name: str) -> Option<T> {
+    for i in 0..table.len() { if table[i].0 == name { return .Some(table[i].1.clone()) } }
+    .None
+}
+
+/// One ingredient of an effect. Metres, seconds, degrees. Every field has a working default, so a layer is the
+/// handful of fields that make it special. The field reference in the README follows the same order.
+pub struct Layer {
+    pub name: str
+    pub kind: Kind = Kind.Sprites
+    // When
+    /// Seconds after the effect starts.
+    pub delay: f32 = 0.0
+    /// Particles born together, spread evenly over `over` seconds.
+    pub burst: u32 = 0
+    pub over: f32 = 0.0
+    /// Repeat the burst (or the slash, bolt, light…) every so many seconds, `times` times. 0 times: for as long as the effect plays.
+    pub every: f32 = 0.0
+    pub times: u32 = 0
+    /// Particles per second, until `until` seconds after `delay` (0: for as long as the effect plays).
+    pub rate: f32 = 0.0
+    pub until: f32 = 0.0
+    /// Born from the particles of this layer instead: `count` children per parent `on` an event.
+    pub from: str = ""
+    pub on: Event = Event.Death
+    pub count: u32 = 1
+    // Where
+    pub shape: Shape = Shape.Point
+    /// Radius in x (and tube radius in y for rings); half sizes for boxes; the end point for lines and beams.
+    pub extent: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    /// 0 fills the shape, 1 uses only its surface.
+    pub shell: f32 = 0.0
+    pub offset: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    /// Which surface registered with `Vfx.add_surface`, for `shape mesh`.
+    pub surface: u32 = 0
+    // Motion
+    pub dir: math.Vec3 = math.Vec3 { x: 0.0, y: 1.0, z: 0.0 }
+    /// Degrees around `dir`; 180 is every direction.
+    pub spread: f32 = 0.0
+    /// Metres per second along `dir`, away from the shape's centre, and around the effect's axis.
+    pub speed: Range = Range {}
+    pub out: Range = Range {}
+    pub swirl: Range = Range {}
+    /// Share of the parent's (or moving effect's) velocity kept at birth.
+    pub inherit: f32 = 0.0
+    pub life: Range = Range { lo: 1.0, hi: 1.0 }
+    /// Metres per second squared, downwards. Negative rises.
+    pub gravity: f32 = 0.0
+    /// Speed lost per second: 1 loses 63 % in a second.
+    pub drag: f32 = 0.0
+    /// 0..1 and above: how strongly the scene's wind carries it.
+    pub wind: f32 = 0.0
+    /// Swirling turbulence in m/s², the size of its swirls in metres, and how fast they change.
+    pub noise: f32 = 0.0
+    pub noise_scale: f32 = 1.0
+    pub noise_speed: f32 = 0.3
+    /// Turns per second... as radians per second around the effect's axis.
+    pub vortex: f32 = 0.0
+    /// m/s² towards `pull_at`.
+    pub pull: f32 = 0.0
+    pub pull_at: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    pub collide: Collide = Collide.None
+    pub on_hit: OnHit = OnHit.Bounce
+    pub bounce: f32 = 0.3
+    // Looks
+    pub look: Look = Look.Glow
+    pub facing: Facing = Facing.Camera
+    /// Radius in metres.
+    pub size: Range = Range { lo: 0.1, hi: 0.1 }
+    /// Multiplies `size` over life.
+    pub grow: Curve = Curve { t: [0.0], v: [1.0] }
+    /// Height over width.
+    pub aspect: f32 = 1.0
+    /// Seconds of motion a `motion` sprite is stretched by.
+    pub stretch: f32 = 0.0
+    /// Degrees, and degrees per second.
+    pub angle: Range = Range { lo: 0.0, hi: 360.0 }
+    pub spin: Range = Range {}
+    /// Reflected colour (lit) and light given off (not lit).
+    pub color: Gradient = Gradient { t: [0.0], c: [math.Vec3 { x: 0.8, y: 0.8, z: 0.8 }] }
+    pub glow: Gradient = Gradient { t: [0.0], c: [math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }] }
+    pub alpha: Curve = Curve { t: [0.0, 0.1, 0.6, 1.0], v: [0.0, 1.0, 0.8, 0.0] }
+    /// 0 is additive light, 1 covers what is behind.
+    pub cover: Curve = Curve { t: [0.0], v: [1.0] }
+    /// 0 whole, 1 eaten away by noise.
+    pub erode: Curve = Curve { t: [0.0], v: [0.0] }
+    /// 1: fully lit by sun, sky and lamps. 0: `color` as is.
+    pub lit: f32 = 1.0
+    /// Metres over which it fades where it meets the scene.
+    pub soft: f32 = 0.2
+    /// Fineness of the pattern inside each sprite, 1 is normal.
+    pub detail: f32 = 1.0
+    /// Thin parts of a sprite use colours from this much later in life: hot cores with cool edges.
+    pub ramp: f32 = 0.0
+    /// 0..1 brightness flicker.
+    pub flicker: f32 = 0.0
+    /// 0..1 random difference in hue and brightness between particles.
+    pub vary: f32 = 0.0
+    /// Metres nearer to the camera when sorting.
+    pub front: f32 = 0.0
+    /// Seconds of path a trail shows.
+    pub trail: f32 = 0.3
+    // Slash, beam and bolt
+    /// Degrees swept by a slash, and its blade width in metres.
+    pub arc: Range = Range { lo: -100.0, hi: 100.0 }
+    pub width: f32 = 0.3
+    /// Sideways wander of a bolt or beam in metres per metre, and its side branches.
+    pub chaos: f32 = 0.15
+    pub branches: u32 = 0
+    // Light, flash and shake
+    /// Metres a light reaches.
+    pub reach: f32 = 8.0
+    /// Metres of camera shake at the effect; it fades with distance.
+    pub shake: f32 = 0.1
+}
+
+/// A whole effect. It stays plain data: print it, edit it, hand it to `Vfx.define`.
+pub struct Effect {
+    pub name: str = "effect"
+    /// Seconds until emission ends. Particles may outlive it.
+    pub duration: f32 = 1.0
+    /// Loops emit until `Vfx.stop`.
+    pub looping: bool = false
+    /// The setting it is reviewed in: `day`, `dusk` or `night`.
+    pub stage: str = "dusk"
+    /// Seconds each review covers; 0 works it out.
+    pub show: f32 = 0.0
+    /// Review camera: metres away, and the height it looks at. 0 works it out from where the particles go.
+    pub view: f32 = 0.0
+    pub view_height: f32 = 1.0
+    pub layers: Vec<Layer> = []
+}
+pub fn Effect.find(e: Effect, name: str) -> Option<u64> {
+    for i in 0..e.layers.len() { if e.layers[i].name == name { return .Some(i) } }
+    .None
+}
+
+pub fn Layer.on_gpu(l: Layer) -> bool { l.kind is .Sprites | .Trails | .Meshes }
+/// Seconds from the layer's start until nothing of it is left, when the effect plays for `play` seconds.
+pub fn Layer.ends(l: Layer, play: f32) -> f32 {
+    let born: f32 = if l.rate > 0.0 { if l.until > 0.0 { l.until } else { play } } else if l.every > 0.0 { if l.times > 0 { l.every * (l.times - 1).to_f32() + l.over } else { std.f32.max(play - l.delay, 0.0) } } else { l.over }
+    l.delay + born + l.life.hi
+}
+/// Seconds from start to the last trace of the effect; for loops, of one `duration`.
+pub fn Effect.length(e: Effect) -> f32 {
+    let end: f32 = 0.0
+    let ends: Vec<f32> = []
+    for l in e.layers {
+        let t = l.ends(e.duration)
+        if !l.from.is_empty() {
+            let p = if e.find(l.from) is .Some(i) && i < ends.len() { ends[i] } else { 0.0 }
+            t = p + l.life.hi
+        }
+        ends.push(t)
+        end = std.f32.max(end, t)
+    }
+    end
+}
+
+/// The same effect `k` times slower (above 1) or faster (below 1): every path keeps its shape.
+pub fn Effect.slowed(e: Effect, k: f32) -> Effect {
+    let r = e.clone()
+    r.duration *= k
+    r.show *= k
+    for i in 0..r.layers.len() { r.layers[i] = r.layers[i].slowed(k) }
+    r
+}
+pub fn Layer.slowed(l: Layer, k: f32) -> Layer {
+    let r = l.clone()
+    let i = 1.0 / k
+    r.delay *= k
+    r.over *= k
+    r.every *= k
+    r.until *= k
+    r.rate *= i
+    r.life = l.life.scale(k)
+    r.speed = l.speed.scale(i)
+    r.out = l.out.scale(i)
+    r.swirl = l.swirl.scale(i)
+    r.spin = l.spin.scale(i)
+    r.stretch *= k
+    r.trail *= k
+    r.drag *= i
+    r.wind *= i
+    r.vortex *= i
+    r.noise_speed *= i
+    r.gravity *= i * i
+    r.noise *= i * i
+    r.pull *= i * i
+    r
+}
+/// The same effect `k` times larger.
+pub fn Effect.scaled(e: Effect, k: f32) -> Effect {
+    let r = e.clone()
+    r.view *= k
+    r.view_height *= k
+    for i in 0..r.layers.len() { r.layers[i] = r.layers[i].scaled(k) }
+    r
+}
+pub fn Layer.scaled(l: Layer, k: f32) -> Layer {
+    let r = l.clone()
+    if !(l.shape is .Mesh) { r.extent = l.extent.scale(k) }
+    r.offset = l.offset.scale(k)
+    r.pull_at = l.pull_at.scale(k)
+    r.speed = l.speed.scale(k)
+    r.out = l.out.scale(k)
+    r.swirl = l.swirl.scale(k)
+    r.size = l.size.scale(k)
+    r.gravity *= k
+    r.noise *= k
+    r.noise_scale *= k
+    r.pull *= k
+    r.soft *= k
+    r.width *= k
+    r.reach *= k
+    r.shake *= k
+    r
+}
+
+/// Hashes for everything random on the CPU side; the same integers as the shaders.
+@overflow(wrap) pub fn hash(x: u32) -> u32 {
+    let s = x * 747796405 + 2891336453
+    let w = ((s >> ((s >> 28) + 4)) ^ s) * 277803737
+    (w >> 22) ^ w
+}
+/// 0..1 from two integers.
+@overflow(wrap) pub fn rand(a: u32, b: u32) -> f32 { (hash(hash(a) ^ (b * 2654435769)) >> 8).to_f32() / 16777216.0 }

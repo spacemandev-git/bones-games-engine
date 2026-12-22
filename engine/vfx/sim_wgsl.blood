@@ -1,0 +1,252 @@
+namespace vfx
+
+// Shared by every shader: the records and the hash. A definition is 16 vec4 of settings then 3 rows of 32 samples over life:
+// colour + alpha, glow + size, (erosion, cover, unused, unused).
+const COMMON: str = """
+struct P { a: vec4f, b: vec4f, c: vec4u };  // position, age | velocity, life (0 = never born) | seed, angle bits, run, flags | ticks << 8
+struct Run { i: vec4u, j: vec4u, k: vec4f, x: vec4f, y: vec4f, z: vec4f, q: vec4f, tint: vec4f };
+// i: def, base, cap, first ordinal. j: end ordinal, parent + 1, fresh, history base. k: scale, grid slot, seed bits, light share. xyz columns with position in w. q: last position, speed of time.
+struct S { a: vec4f, b: vec4f, c: vec4u, d: vec4u };  // position, half size | axis, angle | tint 2x16f x2, seed, def | lamp colour, lamp direction, sun and sky, life fraction
+const HIT = 1u; const DIED = 2u; const REST = 4u;
+const DEF = 112u; const SEG = 24u;
+fn hash(x: u32) -> u32 { let s = x * 747796405u + 2891336453u; let w = ((s >> ((s >> 28u) + 4u)) ^ s) * 277803737u; return (w >> 22u) ^ w; }
+fn mixed(a: u32, b: u32) -> u32 { return hash(hash(a) ^ (b * 2654435769u)); }
+fn unit(h: u32) -> f32 { return f32(h >> 8u) / 16777216.0; }
+fn hash01(a: u32, b: u32) -> f32 { return unit(mixed(a, b)); }
+fn size_of(def: u32, seed: u32) -> f32 { let r = defs[def * DEF].zw; return mix(r.x, r.y, hash01(seed, 91u)); }
+fn lut(def: u32, row: u32, t: f32) -> vec4f { let x = saturate(t) * 31.0; let i = u32(x); let b = def * DEF + 16u + row * 32u; return mix(defs[b + i], defs[b + min(i + 1u, 31u)], x - f32(i)); }
+"""
+
+const SIM: str = """
+struct Step { first: u32, runs: u32, dt: f32, time: f32 };
+@group(1) @binding(0) var<uniform> step: Step;
+@group(1) @binding(1) var<storage, read_write> pool: array<P>;
+@group(1) @binding(2) var<storage, read> runs: array<Run>;
+@group(1) @binding(3) var<storage, read> defs: array<vec4f>;
+@group(1) @binding(4) var<storage, read> blocks: array<u32>;
+@group(1) @binding(5) var<storage, read_write> hist: array<vec4f>;
+@group(1) @binding(6) var<storage, read> land: array<vec4f>;  // [0] cells per side, cell, origin x, z. [1] plane height, surface base. then heights, 4 to a vec4; then surface points
+@group(1) @binding(7) var curl: texture_3d<f32>;
+@group(1) @binding(8) var tile: sampler;
+var<private> state: u32;
+fn rnd() -> f32 { state = hash(state); return unit(state); }
+fn pick(r: vec2f) -> f32 { return mix(r.x, r.y, rnd()); }
+fn ball() -> vec3f { let z = rnd() * 2.0 - 1.0; let a = rnd() * 6.2831853; let r = sqrt(max(1.0 - z * z, 0.0)); return vec3f(r * cos(a), z, r * sin(a)); }
+fn around(d: vec3f, angle: f32) -> vec3f { if (angle >= 3.1415) { return ball(); } let c = mix(1.0, cos(angle), rnd()); let s = sqrt(max(1.0 - c * c, 0.0)); let a = rnd() * 6.2831853;
+  let u = normalize(cross(d, select(vec3f(0, 1, 0), vec3f(1, 0, 0), abs(d.y) > 0.9))); return d * c + (u * cos(a) + cross(d, u) * sin(a)) * s; }
+fn cell(i: vec2i) -> f32 { let n = i32(land[0].x); let c = clamp(i, vec2i(0), vec2i(n - 1)); let k = u32(c.y * n + c.x); return land[2u + k / 4u][k % 4u]; }
+fn height(p: vec2f) -> f32 { if (land[0].x < 2.0) { return land[1].x; } let g = clamp((p - land[0].zw) / land[0].y, vec2f(0), vec2f(land[0].x - 1.0)); let i = vec2i(g); let f = g - vec2f(i);
+  return mix(mix(cell(i), cell(i + vec2i(1, 0)), f.x), mix(cell(i + vec2i(0, 1)), cell(i + vec2i(1, 1)), f.x), f.y); }
+fn screen_world(px: vec2i) -> vec3f { let z = textureLoad(bones_scene_depth, px, 0).r; return bones_world_from_depth((vec2f(px) + 0.5) * bones.screen.zw, max(z, 1e-6)); }
+
+fn birth(r: Run, seed: u32, frac: f32, from_pos: vec3f, from_vel: vec3f, child: bool) -> P {
+  let d = r.i.x * DEF; state = seed; let ext = defs[d + 3u].yzw; let shell = defs[d + 4u].w; var o = vec3f(0); var n = vec3f(0, 1, 0); var dir = defs[d + 2u].xyz; var wide = defs[d + 2u].w;
+  switch (u32(defs[d + 3u].x)) {
+    case 1u: { n = ball(); let e = select(ext, ext.xxx, ext.y == 0.0 && ext.z == 0.0); o = n * e * mix(pow(rnd(), 0.3333), 1.0, shell); }
+    case 2u: { let a = rnd() * 6.2831853; let k = sqrt(rnd()); n = vec3f(cos(a), 0, sin(a)); o = n * ext.x * mix(k, 1.0, shell); dir = normalize(dir + n * k * tan(min(wide, 1.4))); wide = 0.0; }
+    case 3u: { let a = rnd() * 6.2831853; n = vec3f(cos(a), 0, sin(a)); let b = ball() * pow(rnd(), 0.3333); o = n * ext.x + b * ext.y; }
+    case 4u: { let a = rnd() * 6.2831853; n = vec3f(cos(a), 0, sin(a)); o = n * ext.x * mix(sqrt(rnd()), 1.0, shell); }
+    case 5u: { o = (vec3f(rnd(), rnd(), rnd()) * 2.0 - 1.0) * ext; n = normalize(o + vec3f(1e-5)); }
+    case 6u: { o = ext * rnd(); n = around(normalize(ext + vec3f(1e-5)), 1.5707963); }
+    case 7u: { let s = u32(defs[d + 15u].x); let info = land[u32(land[1].y) + s]; let k = u32(info.x) + 2u * min(u32(rnd() * info.y), u32(info.y) - 1u); o = land[k].xyz; n = land[k + 1u].xyz; }
+    default: { n = ball(); }
+  }
+  o += defs[d + 4u].xyz; let radial = vec3f(o.x, 0, o.z); let rl = length(radial);
+  var v = around(dir, wide) * pick(defs[d + 1u].xy) + n * pick(defs[d + 1u].zw);
+  if (rl > 1e-4) { v += vec3f(radial.z, 0, -radial.x) / rl * pick(defs[d + 8u].xy); }
+  let m = mat3x3f(r.x.xyz, r.y.xyz, r.z.xyz); let at = vec3f(r.x.w, r.y.w, r.z.w); let own = (at - r.q.xyz) / step.dt;
+  var p: P; let base = select(mix(r.q.xyz, at, frac), from_pos, child); let early = (1.0 - frac) * step.dt;
+  let vel = m * v * r.k.x + select(own, from_vel, child) * defs[d + 5u].w;
+  p.a = vec4f(base + m * o * r.k.x + vel * early, early); p.b = vec4f(vel, pick(defs[d].xy)); p.c = vec4u(seed, bitcast<u32>(radians(pick(defs[d + 9u].xy))), 0u, 0u); return p;
+}
+fn note(r: Run, s: u32, p: P, born: bool) { if (r.j.w == 0xffffffffu) { return; } let every = max(1u, u32(defs[r.i.x * DEF + 12u].w)); let b = r.j.w + s * SEG; let t = p.c.w >> 8u;
+  if (born) { for (var i = 0u; i < SEG; i++) { hist[b + i] = vec4f(p.a.xyz, 0); } } else if (t % every == 0u) { hist[b + (t / every) % SEG] = vec4f(p.a.xyz, 1); } }
+
+@compute @workgroup_size(64) fn sim(@builtin(workgroup_id) g: vec3u, @builtin(local_invocation_index) l: u32) {
+  let bk = blocks[step.first + g.x]; let ri = bk & 0xfffu; let r = runs[step.runs + ri]; let s = (bk >> 12u) * 64u + l; let at = r.i.y + s; let d = r.i.x * DEF; var p = pool[at];
+  if (r.j.z == 1u || s >= r.i.z) { p = P(vec4f(0), vec4f(0), vec4u(0)); pool[at] = p; if (s >= r.i.z) { return; } }
+  p.c.w &= ~(HIT | DIED); let dt = step.dt; let evt = u32(defs[d + 12u].y); let per = u32(defs[d + 12u].z);
+  if (r.j.y == 0u) {
+    let o = r.i.w + (s + r.i.z - r.i.w % r.i.z) % r.i.z;
+    if (o < r.j.x) { let n = birth(r, mixed(bitcast<u32>(r.k.z), o), (f32(o - r.i.w) + 0.5) / f32(r.j.x - r.i.w), vec3f(0), vec3f(0), false); p = n; p.c.z = ri; note(r, s, p, true); pool[at] = p; return; }
+  } else {
+    let pr = runs[step.runs + r.j.y - 1u]; let ps = s / per; let j = s % per;
+    if (ps < pr.i.z) { let q = pool[pr.i.y + ps]; let fl = q.c.w; var go = false;
+      if (evt == 0u) { go = (fl & DIED) != 0u; } else if (evt == 2u) { go = (fl & HIT) != 0u; } else { let when = u32((f32(j) + hash01(q.c.x, j)) / f32(per) * q.b.w / dt); go = q.a.w < q.b.w && (fl >> 8u) == when; }
+      if (go) { p = birth(r, mixed(q.c.x, j + 7919u), rnd_frac(q.c.x, j), q.a.xyz, q.b.xyz, true); p.c.z = ri; note(r, s, p, true); pool[at] = p; return; } }
+  }
+  if (p.b.w <= 0.0 || p.a.w >= p.b.w) { pool[at] = p; return; }
+  p.a.w += dt; p.c.w += 256u; if (p.a.w >= p.b.w) { p.c.w |= DIED; pool[at] = p; return; }
+  let sc = r.k.x; var v = p.b.xyz; var x = p.a.xyz; let f5 = defs[d + 5u]; let f6 = defs[d + 6u]; let f7 = defs[d + 7u];
+  let up = normalize(r.y.xyz); let centre = vec3f(r.x.w, r.y.w, r.z.w);
+  if ((p.c.w & REST) == 0u) {
+    var acc = vec3f(0, -f5.x * sc, 0);
+    if (f6.x > 0.0) { let w = x / (f6.y * sc * 8.0) + vec3f(0.13, 0.71, 0.37) * (step.time * f6.z * 0.25); acc += (textureSampleLevel(curl, tile, w, 0).xyz + 0.5 * textureSampleLevel(curl, tile, w * 2.03 + 0.4, 0).xyz) * f6.x * sc; }
+    if (f7.x != 0.0) { let m = mat3x3f(r.x.xyz, r.y.xyz, r.z.xyz); let to = centre + m * f7.yzw * sc - x; acc += to / max(length(to), 0.05 * sc) * f7.x * sc; }
+    if (f5.z > 0.0) { acc += (vec3f(bones.wind.x, 0, bones.wind.z) * (1.0 + bones.wind.y * sin(step.time * 1.7 + x.x * 0.13 + x.z * 0.11)) - v) * f5.z; }
+    v = (v + acc * dt) * exp(-f5.y * dt); x += v * dt;
+    if (f6.w != 0.0) { let rel = x - centre; let ax = dot(rel, up) * up; let ra = rel - ax; let c = cos(f6.w * dt); let si = sin(f6.w * dt); let turn = ra * c + cross(up, ra) * si; x = centre + ax + turn; v = v * c + cross(up, v) * si + up * dot(up, v) * (1.0 - c); }
+    p.c.y = bitcast<u32>(bitcast<f32>(p.c.y) + radians(mix(defs[d + 9u].z, defs[d + 9u].w, hash01(p.c.x, 17u))) * dt);
+    let mode = u32(defs[d + 12u].x) & 3u; let act = u32(defs[d + 12u].x) >> 2u;
+    if (mode > 0u) {
+      let rad = size_of(r.i.x, p.c.x) * sc * 0.35; var n = vec3f(0, 1, 0); var deep = 0.0;
+      if (mode == 1u) { let e = max(land[0].y, 0.25); let h = height(x.xz); deep = h + rad - x.y; if (deep > 0.0 && land[0].x >= 2.0) { n = normalize(vec3f(height(x.xz - vec2f(e, 0)) - height(x.xz + vec2f(e, 0)), 2.0 * e, height(x.xz - vec2f(0, e)) - height(x.xz + vec2f(0, e)))); } }
+      else { let c = bones.vp * vec4f(x, 1); if (c.w > 0.05 && all(abs(c.xy) < vec2f(c.w))) { let px = vec2i((c.xy / c.w * vec2f(0.5, -0.5) + 0.5) * bones.screen.xy); let wp = screen_world(px); let fwd = -vec3f(bones.view[0][2], bones.view[1][2], bones.view[2][2]);
+          let behind = dot(x - wp, fwd); if (behind > -rad && behind < 0.6 + length(v) * dt * 2.0) { n = normalize(cross(screen_world(px + vec2i(0, -2)) - wp, wp - screen_world(px + vec2i(2, 0)))); if (dot(n, fwd) > 0.0) { n = -n; } deep = rad - dot(x - wp, n); } } }
+      if (deep > 0.0) { let vn = dot(v, n); x += n * deep; if (vn < 0.0) {
+          if (vn < -0.25 * sc || act > 0u) { p.c.w |= HIT; }
+          if (act == 2u) { p.a.w = p.b.w; } else if (act == 1u) { p.c.w |= REST; v = vec3f(0); }
+          else { let b = defs[d + 8u].z; let jit = (vec3f(hash01(p.c.x, p.c.w), hash01(p.c.x, p.c.w + 1u), hash01(p.c.x, p.c.w + 2u)) - 0.5) * 0.5 * -vn * b; v = (v - n * vn) * (0.35 + 0.6 * b) - n * vn * b + jit; if (length(v) < 0.15 * sc && n.y > 0.7) { p.c.w |= REST; v = vec3f(0); } } } }
+    }
+  }
+  p.a = vec4f(x, p.a.w); p.b = vec4f(v, p.b.w); note(r, s, p, false); pool[at] = p;
+}
+fn rnd_frac(a: u32, b: u32) -> f32 { return hash01(a, b + 31u); }
+"""
+
+/// Picks what is on screen, lights each sprite once and hands over keys for sorting.
+const GATHER: str = """
+struct Step { first: u32, runs: u32, dt: f32, time: f32 };
+@group(1) @binding(0) var<uniform> step: Step;
+@group(1) @binding(1) var<storage, read> pool: array<P>;
+@group(1) @binding(2) var<storage, read> runs: array<Run>;
+@group(1) @binding(3) var<storage, read> defs: array<vec4f>;
+@group(1) @binding(4) var<storage, read_write> offsets: array<u32>;
+@group(1) @binding(5) var<storage, read_write> sprites: array<S>;
+@group(1) @binding(6) var<storage, read_write> keys: array<vec2u>;
+@group(1) @binding(7) var<storage, read> bounds: array<vec4i>;
+@group(1) @binding(8) var shade: texture_3d<f32>;
+@group(1) @binding(9) var<uniform> room: vec4u;  // y: sprites that fit
+var<workgroup> seen: array<u32, 64>;
+fn visible(p: P) -> u32 {
+  if (p.b.w <= 0.0 || p.a.w >= p.b.w) { return 0u; } let r = runs[p.c.z]; if (r.k.w < 0.0) { return 0u; }
+  let s = size_of(r.i.x, p.c.x) * lut(r.i.x, 1u, p.a.w / p.b.w).w * r.k.x * max(defs[r.i.x * DEF + 10u].z, 1.0) * 1.5 + length(p.b.xyz) * defs[r.i.x * DEF + 10u].w; if (s <= 0.0) { return 0u; }
+  let c = bones.vp * vec4f(p.a.xyz, 1); let e = vec2f(bones.proj[0][0], bones.proj[1][1]) * s; return select(0u, 1u, c.w > -s && abs(c.x) < c.w + e.x + s && abs(c.y) < c.w + e.y + s);
+}
+@compute @workgroup_size(64) fn count(@builtin(workgroup_id) g: vec3u, @builtin(local_invocation_index) l: u32) {
+  seen[l] = visible(pool[g.x * 64u + l]); workgroupBarrier(); if (l == 0u) { var n = 0u; for (var i = 0u; i < 64u; i++) { n += seen[i]; } offsets[g.x] = n; }
+}
+fn pack_rgb(c: vec3f) -> u32 { let m = max(max(c.r, c.g), max(c.b, 1e-6)); let e = clamp(ceil(log2(m)), -15.0, 16.0); let q = vec3u(saturate(c / exp2(e)) * 511.0 + 0.5); return q.x | (q.y << 9u) | (q.z << 18u) | (u32(e + 15.0) << 27u); }
+@compute @workgroup_size(64) fn write(@builtin(workgroup_id) g: vec3u, @builtin(local_invocation_index) l: u32) {
+  let p = pool[g.x * 64u + l]; seen[l] = visible(p); workgroupBarrier(); if (seen[l] == 0u) { return; }
+  var at = offsets[g.x]; for (var i = 0u; i < l; i++) { at += seen[i]; } if (at >= room.y) { return; }
+  let r = runs[p.c.z]; let d = r.i.x * DEF; let t = p.a.w / p.b.w; let look = u32(defs[d + 10u].x); let facing = u32(defs[d + 10u].y); let x = p.a.xyz; let eye = bones.eye.xyz - x; let dist = length(eye);
+  var s: S; s.a = vec4f(x, size_of(r.i.x, p.c.x) * lut(r.i.x, 1u, t).w * r.k.x); s.b = vec4f(0, 0, 0, bitcast<f32>(p.c.y));
+  if (facing == 1u) { let sp = length(p.b.xyz); s.b = vec4f(p.b.xyz / max(sp, 1e-4) * (sp * defs[d + 10u].w * 0.5 + 1e-3), 0); } else if (facing == 2u) { s.b = vec4f(normalize(r.y.xyz), s.b.w); }
+  let vary = defs[d + 14u].z; let hv = vec3f(hash01(p.c.x, 41u), hash01(p.c.x, 42u), hash01(p.c.x, 43u)) * 2.0 - 1.0; let fl = 1.0 - defs[d + 13u].z * hash01(p.c.x, u32(p.a.w * 24.0) + 100u);
+  let tint = r.tint.rgb * max(vec3f(0.05), 1.0 + vary * (hv * 0.35 + (hv.x + hv.y) * 0.35)); s.c = vec4u(pack2x16float(tint.rg), pack2x16float(vec2f(tint.b, r.tint.a * fl)), p.c.x, r.i.x);
+  var sun = 1.0; var sky = 1.0; var lamp = vec3f(0); var ldir = vec3f(0, 1, 0);
+  if (defs[d + 11u].y > 0.0) {
+    sun = select(0.0, bones_shadow(x, vec3f(0)), bones.sun_dir.w > 0.0); let slot = i32(r.k.y);
+    if (slot >= 0) { let lo = vec3f(bounds[slot * 2].xyz) / 64.0; let hi = vec3f(bounds[slot * 2 + 1].xyz) / 64.0; let q = clamp((x - lo) / max(hi - lo, vec3f(0.01)), vec3f(0.03125), vec3f(0.96875)); let w = textureSampleLevel(shade, bones_linear, vec3f(q.xy, (q.z + f32(slot)) / 64.0), 0); sun *= w.x; sky = w.y; }
+    var way = vec3f(0); for (var i = 0u; i < bones.counts.x; i++) { let b = bones_lights[i]; let v = b.pos - x; let r2 = dot(v, v); if (r2 > b.range * b.range) { continue; } let w = saturate(1.0 - pow(r2 / (b.range * b.range), 2.0)); let e = normalize(v + vec3f(0, 1e-4, 0)); var k = w * w / max(r2, 0.25); if (b.kind > 0.5) { k *= smoothstep(b.cone, mix(b.cone, 1.0, 0.3), dot(-e, b.dir)); } lamp += b.color * k; way += e * k * dot(b.color, vec3f(0.33)); }
+    if (dot(way, way) > 1e-9) { ldir = normalize(way); }
+  }
+  s.d = vec4u(pack_rgb(lamp), pack4x8snorm(vec4f(ldir, 0)), pack4x8unorm(vec4f(sun, sky, 0, 0)), bitcast<u32>(t)); sprites[at] = s;
+  var key = 65535.0 * (1.0 - saturate(log2(1.0 + max(dist - defs[d + 14u].x * r.k.x, 0.0)) / 11.0)); if (look == 17u || look == 18u) { key = 0.0; } keys[at] = vec2u(u32(key), at);
+}
+"""
+
+/// Self-shadowing: smoke is splatted into a small grid per effect, then each cell asks how much sun and sky get through.
+const SHADE: str = """
+struct Step { first: u32, runs: u32, dt: f32, time: f32 };
+@group(1) @binding(0) var<uniform> step: Step;
+@group(1) @binding(1) var<storage, read> pool: array<P>;
+@group(1) @binding(2) var<storage, read> runs: array<Run>;
+@group(1) @binding(3) var<storage, read> defs: array<vec4f>;
+@group(1) @binding(4) var<storage, read_write> bounds: array<atomic<i32>>;
+@group(1) @binding(5) var<storage, read_write> grid: array<atomic<u32>>;
+@group(1) @binding(6) var shade: texture_storage_3d<rgba16float, write>;
+@compute @workgroup_size(64) fn clear(@builtin(global_invocation_id) g: vec3u) { if (g.x < 512u) { atomicStore(&bounds[g.x], select(-1000000000, 1000000000, g.x % 8u < 4u)); } }
+fn body(p: P) -> vec2f { if (p.b.w <= 0.0 || p.a.w >= p.b.w) { return vec2f(0); } let r = runs[p.c.z]; if (r.k.y < 0.0) { return vec2f(0); } let t = p.a.w / p.b.w; let s = size_of(r.i.x, p.c.x) * lut(r.i.x, 1u, t).w * r.k.x; let c = lut(r.i.x, 2u, t); return vec2f(s, lut(r.i.x, 0u, t).w * r.tint.a * c.y * (1.0 - 0.7 * c.x)); }
+@compute @workgroup_size(64) fn extent(@builtin(global_invocation_id) g: vec3u) {
+  let p = pool[g.x]; let b = body(p); if (b.x <= 0.0) { return; } let k = u32(runs[p.c.z].k.y) * 8u; let lo = vec3i(floor((p.a.xyz - b.x) * 64.0)); let hi = vec3i(ceil((p.a.xyz + b.x) * 64.0));
+  for (var i = 0u; i < 3u; i++) { atomicMin(&bounds[k + i], lo[i]); atomicMax(&bounds[k + 4u + i], hi[i]); }
+}
+fn lo_of(k: u32) -> vec3f { return vec3f(f32(atomicLoad(&bounds[k])), f32(atomicLoad(&bounds[k + 1u])), f32(atomicLoad(&bounds[k + 2u]))) / 64.0; }
+@compute @workgroup_size(64) fn splat(@builtin(global_invocation_id) g: vec3u) {
+  let p = pool[g.x]; let b = body(p); if (b.y <= 0.0) { return; } let slot = u32(runs[p.c.z].k.y); let lo = lo_of(slot * 8u); let hi = lo_of(slot * 8u + 4u); let cell = max(hi - lo, vec3f(0.01)) / 16.0;
+  let w = b.y * 2.2 * b.x * b.x / (cell.x * cell.y * cell.z) / 8.0;  // extinction added to each of 8 cells
+  for (var i = 0u; i < 8u; i++) { let o = (vec3f(vec3u(i, i >> 1u, i >> 2u) & vec3u(1u)) - 0.5) * b.x * 0.9; let c = vec3u(clamp((p.a.xyz + o - lo) / cell, vec3f(0), vec3f(15))); atomicAdd(&grid[slot * 4096u + c.z * 256u + c.y * 16u + c.x], u32(min(w, 1000.0) * 1024.0)); }
+}
+fn through(slot: u32, at: vec3f, dir: vec3f, cell: vec3f) -> f32 { let len = max(min(cell.x, min(cell.y, cell.z)), length(cell) * 0.4); var tau = 0.0; for (var i = 1u; i < 12u; i++) { let c = at + dir * len * f32(i) / cell; if (any(c < vec3f(0)) || any(c >= vec3f(16))) { break; } let u = vec3u(c); tau += f32(atomicLoad(&grid[slot * 4096u + u.z * 256u + u.y * 16u + u.x])) / 1024.0 * len; } return exp(-tau); }
+@compute @workgroup_size(4, 4, 4) fn resolve(@builtin(global_invocation_id) g: vec3u) {
+  let slot = g.z / 16u; let lo = lo_of(slot * 8u); let cell = max(lo_of(slot * 8u + 4u) - lo, vec3f(0.01)) / 16.0; let at = vec3f(vec3u(g.xy, g.z % 16u)) + 0.5;
+  let sky = through(slot, at, vec3f(0, 1, 0), cell) * 0.4 + 0.3 * through(slot, at, normalize(vec3f(1, 0.7, 0.3)), cell) + 0.3 * through(slot, at, normalize(vec3f(-0.8, 0.7, -0.6)), cell);
+  textureStore(shade, g, vec4f(through(slot, at, bones.sun_dir.xyz, cell), sky, 0, 0));
+}
+"""
+
+/// Running totals over up to 65536 counters, in blocks of 256. Then the sizes of the work that follows.
+const SCAN: str = """
+@group(0) @binding(0) var<uniform> k: vec4u;  // counters (0: 16 per sort block, from args), room for sprites
+@group(0) @binding(1) var<storage, read_write> v: array<u32>;
+@group(0) @binding(2) var<storage, read_write> sums: array<u32>;
+@group(0) @binding(3) var<storage, read> args: array<u32>;
+fn n() -> u32 { return select(k.x, args[4] * 16u, k.x == 0u); }
+@compute @workgroup_size(1) fn up(@builtin(workgroup_id) g: vec3u) { var s = 0u; let e = min(g.x * 256u + 256u, n()); for (var i = g.x * 256u; i < e; i++) { s += v[i]; } sums[g.x] = s; }
+@compute @workgroup_size(1) fn mid() { var s = 0u; let e = (n() + 255u) / 256u; for (var i = 0u; i < e; i++) { let x = sums[i]; sums[i] = s; s += x; } sums[256] = s; }
+@compute @workgroup_size(1) fn down(@builtin(workgroup_id) g: vec3u) { var s = sums[g.x]; let e = min(g.x * 256u + 256u, n()); for (var i = g.x * 256u; i < e; i++) { let x = v[i]; v[i] = s; s += x; } }
+"""
+/// args: draw (4, sprites, 0, 0), sort dispatch (blocks, 1, 1), 0, scan dispatch (blocks / 16, 1, 1), 0.
+const ARGS: str = """
+@group(0) @binding(0) var<uniform> k: vec4u;
+@group(0) @binding(2) var<storage, read> sums: array<u32>;
+@group(0) @binding(4) var<storage, read_write> args: array<u32>;
+@compute @workgroup_size(1) fn main() { let n = min(sums[256], k.y); let b = (n + 255u) / 256u; let a = array<u32, 12>(4u, n, 0u, 0u, b, 1u, 1u, 0u, (b + 15u) / 16u, 1u, 1u, 0u); for (var i = 0u; i < 12u; i++) { args[i] = a[i]; } }
+"""
+
+/// Stable radix sort, 4 bits a pass, 256 keys a block (Merrill and Grimshaw's reduce-then-scan). Ranks come from bit masks per digit.
+const SORT: str = """
+@group(0) @binding(0) var<uniform> k: vec4u;  // shift
+@group(0) @binding(1) var<storage, read> src: array<vec2u>;
+@group(0) @binding(2) var<storage, read_write> dst: array<vec2u>;
+@group(0) @binding(3) var<storage, read_write> counts: array<u32>;
+@group(0) @binding(4) var<storage, read> args: array<u32>;
+var<workgroup> bits: array<atomic<u32>, 128>;
+@compute @workgroup_size(256) fn count(@builtin(workgroup_id) g: vec3u, @builtin(local_invocation_index) l: u32) {
+  let i = g.x * 256u + l; if (i < args[1]) { let d = (src[i].x >> k.x) & 15u; atomicOr(&bits[d * 8u + l / 32u], 1u << (l % 32u)); } workgroupBarrier();
+  if (l < 16u) { var c = 0u; for (var w = 0u; w < 8u; w++) { c += countOneBits(atomicLoad(&bits[l * 8u + w])); } counts[l * args[4] + g.x] = c; }
+}
+@compute @workgroup_size(256) fn scatter(@builtin(workgroup_id) g: vec3u, @builtin(local_invocation_index) l: u32) {
+  let i = g.x * 256u + l; var e = vec2u(0); var d = 0u; let on = i < args[1]; if (on) { e = src[i]; d = (e.x >> k.x) & 15u; atomicOr(&bits[d * 8u + l / 32u], 1u << (l % 32u)); } workgroupBarrier();
+  if (on) { var c = counts[d * args[4] + g.x]; for (var w = 0u; w < l / 32u; w++) { c += countOneBits(atomicLoad(&bits[d * 8u + w])); } c += countOneBits(atomicLoad(&bits[d * 8u + l / 32u]) & ((1u << (l % 32u)) - 1u)); dst[c] = e; }
+}
+"""
+
+/// Runs once at start: tiling noise, its curl, and a flipbook of smoke puffs lit from six sides (4 kinds, 16 stages from billow to wisp).
+const BAKE: str = """
+@group(0) @binding(0) var noise_out: texture_storage_3d<rgba16float, write>;
+@group(0) @binding(1) var curl_out: texture_storage_3d<rgba16float, write>;
+@group(0) @binding(2) var puff_a: texture_storage_2d_array<rgba8unorm, write>;
+@group(0) @binding(3) var puff_b: texture_storage_2d_array<rgba8unorm, write>;
+@group(0) @binding(4) var noise: texture_3d<f32>;
+@group(0) @binding(5) var tile: sampler;
+@group(0) @binding(6) var<uniform> k: vec4u;
+fn h3(p: vec3i, n: i32, s: u32) -> u32 { let q = vec3u((p % n + n) % n); return mixed(q.x + q.y * 157u + q.z * 24611u, s); }
+fn grad(h: u32) -> vec3f { let z = unit(h) * 2.0 - 1.0; let a = unit(hash(h)) * 6.2831853; let r = sqrt(1.0 - z * z); return vec3f(r * cos(a), r * sin(a), z); }
+fn perlin(p: vec3f, n: i32, s: u32) -> f32 { let i = vec3i(floor(p)); let f = p - floor(p); let u = f * f * f * (f * (f * 6.0 - 15.0) + 10.0); var c: array<f32, 8>;
+  for (var j = 0; j < 8; j++) { let o = vec3i(j & 1, (j >> 1) & 1, j >> 2); c[j] = dot(grad(h3(i + o, n, s)), f - vec3f(o)); }
+  return mix(mix(mix(c[0], c[1], u.x), mix(c[2], c[3], u.x), u.y), mix(mix(c[4], c[5], u.x), mix(c[6], c[7], u.x), u.y), u.z); }
+fn worley(p: vec3f, n: i32, s: u32) -> f32 { let i = vec3i(floor(p)); let f = p - floor(p); var m = 9.0; for (var j = 0; j < 27; j++) { let o = vec3i(j % 3, (j / 3) % 3, j / 9) - 1; let h = h3(i + o, n, s); let q = vec3f(o) + vec3f(unit(h), unit(hash(h)), unit(hash(h + 1u))) - f; m = min(m, dot(q, q)); } return sqrt(m); }
+@compute @workgroup_size(4, 4, 4) fn volume(@builtin(global_invocation_id) g: vec3u) { let p = (vec3f(g) + 0.5) / 64.0;
+  var f = 0.0; var a = 0.5; for (var o = 0; o < 4; o++) { let n = 4 << u32(o); f += perlin(p * f32(n), n, u32(o)) * a; a *= 0.5; }
+  var w = 0.0; a = 0.6; for (var o = 0; o < 3; o++) { let n = 4 << u32(o); w += (1.0 - worley(p * f32(n), n, 20u + u32(o))) * a; a *= 0.45; }
+  let ridge = 1.0 - abs(perlin(p * 6.0, 6, 9u) * 1.6 + perlin(p * 12.0, 12, 10u) * 0.6); let fine = perlin(p * 16.0, 16, 11u) * 0.7 + perlin(p * 32.0, 32, 12u) * 0.35;
+  textureStore(noise_out, g, vec4f(saturate(f * 1.1 + 0.5), saturate(w), saturate(ridge), saturate(fine + 0.5))); }
+fn pot(p: vec3f) -> vec3f { return vec3f(perlin(p * 4.0, 4, 31u), perlin(p * 4.0, 4, 32u), perlin(p * 4.0, 4, 33u)); }
+@compute @workgroup_size(4, 4, 4) fn swirl(@builtin(global_invocation_id) g: vec3u) { let p = (vec3f(g) + 0.5) / 32.0; let e = 1.0 / 64.0;
+  let x = pot(p + vec3f(e, 0, 0)) - pot(p - vec3f(e, 0, 0)); let y = pot(p + vec3f(0, e, 0)) - pot(p - vec3f(0, e, 0)); let z = pot(p + vec3f(0, 0, e)) - pot(p - vec3f(0, 0, e));
+  textureStore(curl_out, g, vec4f(vec3f(y.z - z.y, z.x - x.z, x.y - y.x) / (2.0 * e) * 0.25, 0)); }
+fn dens(p: vec3f, kind: f32, age: f32) -> f32 { let r = length(p); if (r > 1.0) { return 0.0; } let q = p * 0.23 + vec3f(kind * 0.27, kind * 0.61 - age * 0.05, kind * 0.43);
+  let warp = textureSampleLevel(noise, tile, q * 0.7 + 0.3, 0).rga - 0.5; let n = textureSampleLevel(noise, tile, q + warp * (0.05 + 0.11 * age), 0);
+  let lump = textureSampleLevel(noise, tile, q * 0.45 + 0.7, 0).g; let billow = n.g * 0.8 + lump * 0.55 - 0.18; let wisp = n.b * 0.75 + n.r * 0.5 + lump * 0.3 - 0.42;
+  let v = 0.60 - r + (mix(billow, wisp, age * 0.85) - 0.5) * mix(1.15, 1.5, age) - age * 0.10; return saturate(v * mix(7.0, 2.2, age)) * smoothstep(1.0, 0.86, r); }
+fn trace(p: vec3f, d: vec3f, kind: f32, age: f32) -> f32 { var tau = 0.0; for (var i = 1; i <= 5; i++) { tau += dens(p + d * (f32(i) - 0.5) * 0.17, kind, age); } return exp(-tau * 0.17 * 6.5); }
+@compute @workgroup_size(8, 8) fn puffs(@builtin(global_invocation_id) g: vec3u) { let layer = g.z + k.x; let kind = f32(layer / 16u); let age = f32(layer % 16u) / 15.0; let uv = (vec2f(g.xy) + 0.5) / 64.0 - 1.0; let xy = vec2f(uv.x, -uv.y) * 1.03;
+  var t = 1.0; var six = array<f32, 6>(0, 0, 0, 0, 0, 0); let d = 2.0 / 24.0;
+  for (var i = 0; i < 24; i++) { let p = vec3f(xy, 1.0 - (f32(i) + 0.5) * d); let s = dens(p, kind, age); if (s < 0.004) { continue; } let a = 1.0 - exp(-s * d * 7.0); let w = t * a;
+    six[0] += w * trace(p, vec3f(1, 0, 0), kind, age); six[1] += w * trace(p, vec3f(-1, 0, 0), kind, age); six[2] += w * trace(p, vec3f(0, 1, 0), kind, age); six[3] += w * trace(p, vec3f(0, -1, 0), kind, age); six[4] += w * trace(p, vec3f(0, 0, 1), kind, age); six[5] += w * trace(p, vec3f(0, 0, -1), kind, age);
+    t *= 1.0 - a; if (t < 0.01) { break; } }
+  let c = 1.0 - t; let n = 1.0 / max(c, 0.02); textureStore(puff_a, g.xy, layer, vec4f(six[0], six[1], six[2], six[3]) * n); textureStore(puff_b, g.xy, layer, vec4f(six[4] * n, six[5] * n, c, textureSampleLevel(noise, tile, vec3f(xy * 0.3, kind * 0.37 + age * 0.1), 0).a)); }
+"""
