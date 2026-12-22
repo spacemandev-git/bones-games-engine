@@ -1,0 +1,186 @@
+namespace ui
+
+/// Built-in faces. Any glyph a face lacks is looked up in the others, then in fonts you add.
+pub const SANS: u32 = 0
+pub const BOLD: u32 = 1
+pub const HEAVY: u32 = 2
+pub const SERIF: u32 = 3
+const ATLAS: u32 = 2048
+
+/// Where a glyph lives in the atlas. `x`,`y` place its top-left corner relative to the pen, in ems, y down.
+@derive(Copy) priv struct Slot { u: f32 = 0.0, v: f32 = 0.0, w: f32 = 0.0, h: f32 = 0.0, x: f32 = 0.0, y: f32 = 0.0, em: f32 = 1.0, spread: f32 = 1.0 }
+
+/// Fonts and the signed-distance atlas they share. Glyphs are added the first time they are drawn.
+pub struct Fonts {
+    pub faces: Vec<Font> = []
+    slots: Vec<Slot> = []
+    /// Atlas slot by [face * 3 + level][glyph]: 0 not made yet, 1 blank.
+    table: Vec<Vec<u32>> = []
+    pixels: Vec<u8>
+    shelf_x: u32 = 1
+    shelf_y: u32 = 1
+    shelf_h: u32 = 0
+    /// Rows of the atlas that changed since the last upload.
+    dirty0: u32 = 0
+    dirty1: u32 = 0
+    full: bool = false
+    /// Code points no font has, each once. Add a font for them with `Fonts.add`.
+    pub missing: Vec<u32> = []
+}
+pub fn Fonts.new() -> Fonts {
+    let f = Fonts { pixels: Vec.filled((ATLAS * ATLAS).to_u64(), 0u8), slots: [Slot {}, Slot {}] }
+    let _ = f.add("Bones Sans", base64(FONT_SANS))
+    let _ = f.add("Bones Sans Bold", base64(FONT_BOLD))
+    let _ = f.add("Bones Heavy", base64(FONT_HEAVY))
+    let _ = f.add("Bones Serif", base64(FONT_SERIF))
+    f
+}
+/// Adds a .ttf or .otf to the end of the fallback chain and returns its number, for `TextStyle.font`.
+/// This is how other scripts come in. Scripts that need shaping (Arabic, Devanagari) must be shaped by the caller
+/// and drawn with `Canvas.glyph_run`.
+pub fn Fonts.add(mut f: Fonts, name: str, move data: Vec<u8>) -> Result<u32, str> {
+    match Font.parse(name, move data) {
+        .Ok(x) => {
+            for _ in 0..3u32 { f.table.push(Vec.filled(x.glyphs.to_u64() + 1, 0u32)) }
+            f.faces.push(x)
+            .Ok((f.faces.len() - 1).to_u32())
+        }
+        .Err(e) => .Err(e)
+    }
+}
+/// Face and glyph for a code point after fallback; glyph 0 when no font has it.
+pub fn Fonts.find(mut f: Fonts, face: u32, cp: u32) -> (u32, u32) {
+    let n = f.faces.len().to_u32()
+    let first = if face < n { face } else { 0 }
+    let g = f.faces[first.to_u64()].glyph(cp)
+    if g != 0 { return (first, g) }
+    for i in 0..n {
+        let k = f.faces[i.to_u64()].glyph(cp)
+        if k != 0 { return (i, k) }
+    }
+    if cp > 32 && !f.missing.contains(cp) { f.missing.push(cp) }
+    (first, 0)
+}
+/// Atlas slot for a glyph shown at `px` pixels per em. Three sizes are kept so small text stays light and large text sharp.
+fn Fonts.slot(mut f: Fonts, face: u32, g: u32, px: f32) -> u32 {
+    let level: u32 = if px <= 44.0 { 0 } else if px <= 130.0 { 1 } else { 2 }
+    let row = (face * 3 + level).to_u64()
+    if g.to_u64() >= f.table[row].len() { return 1 }
+    let known = f.table[row][g.to_u64()]
+    if known != 0 { return known }
+    let em: f32 = if level == 0 { 36.0 } else if level == 1 { 84.0 } else { 200.0 }
+    let spread: f32 = if level == 0 { 6.0 } else if level == 1 { 9.0 } else { 16.0 }
+    let o = f.faces[face.to_u64()].outline(g)
+    if o.pts.len() < 6 {
+        f.table[row][g.to_u64()] = 1
+        return 1
+    }
+    let (x0, y0, x1, y1) = (1.0e9f32, 1.0e9f32, -1.0e9f32, -1.0e9f32)
+    for i in 0..o.pts.len() / 2 {
+        x0 = std.f32.min(x0, o.pts[i * 2])
+        x1 = std.f32.max(x1, o.pts[i * 2])
+        y0 = std.f32.min(y0, o.pts[i * 2 + 1])
+        y1 = std.f32.max(y1, o.pts[i * 2 + 1])
+    }
+    let left = (x0 * em).floor() - spread
+    let top = (-y1 * em).floor() - spread
+    let w = ((x1 * em).ceil() + spread - left).clamp(1.0, 600.0).to_u32()
+    let h = ((-y0 * em).ceil() + spread - top).clamp(1.0, 600.0).to_u32()
+    if f.shelf_x + w + 1 > ATLAS {
+        f.shelf_x = 1
+        f.shelf_y += f.shelf_h + 1
+        f.shelf_h = 0
+    }
+    if f.shelf_y + h + 1 > ATLAS {
+        f.full = true
+        return 1
+    }
+    let (u, v) = (f.shelf_x, f.shelf_y)
+    f.shelf_x += w + 1
+    f.shelf_h = std.num.max(f.shelf_h, h)
+    let bits = distance_field(o, em, left, top, w.to_u64(), h.to_u64(), spread)
+    for y in 0..h.to_u64() {
+        let line = (v.to_u64() + y) * ATLAS.to_u64() + u.to_u64()
+        for x in 0..w.to_u64() { f.pixels[line + x] = bits[y * w.to_u64() + x] }
+    }
+    f.dirty0 = if f.dirty1 == 0 { v } else { std.num.min(f.dirty0, v) }
+    f.dirty1 = std.num.max(f.dirty1, v + h)
+    f.slots.push(Slot { u: u.to_f32(), v: v.to_f32(), w: w.to_f32(), h: h.to_f32(), x: left / em, y: top / em, em, spread })
+    let s = (f.slots.len() - 1).to_u32()
+    f.table[row][g.to_u64()] = s
+    s
+}
+/// Empties the atlas when it has filled up, so the next frame starts afresh.
+fn Fonts.recycle(mut f: Fonts) {
+    if !f.full { return }
+    f.full = false
+    for k in 0..f.table.len() { for g in 0..f.table[k].len() { f.table[k][g] = 0 } }
+    f.slots = [Slot {}, Slot {}]
+    f.shelf_x = 1
+    f.shelf_y = 1
+    f.shelf_h = 0
+    for i in 0..f.pixels.len() { f.pixels[i] = 0 }
+    f.dirty0 = 0
+    f.dirty1 = ATLAS
+}
+
+/// Signed distance to the outline, 128 on the edge and more inside, `spread` texels to either end of the range.
+/// Every segment visits only the texels it can reach; the sign comes from a nonzero winding scan of each row.
+fn distance_field(o: Outline, em: f32, left: f32, top: f32, w: u64, h: u64, spread: f32) -> Vec<u8> {
+    let far = spread * spread
+    let d: Vec<f32> = Vec.filled(w * h, far)
+    let cross: Vec<Vec<(f32, i32)>> = Vec.with_capacity(h)
+    for _ in 0..h { cross.push([]) }
+    let from: u64 = 0
+    for e in o.ends {
+        let to = e.to_u64()
+        for i in from..to {
+            let j = if i + 1 == to { from } else { i + 1 }
+            let ax = o.pts[i * 2] * em - left - 0.5
+            let ay = -o.pts[i * 2 + 1] * em - top - 0.5
+            let bx = o.pts[j * 2] * em - left - 0.5
+            let by = -o.pts[j * 2 + 1] * em - top - 0.5
+            let (dx, dy) = (bx - ax, by - ay)
+            let len = dx * dx + dy * dy
+            let inv: f32 = if len > 0.0 { 1.0 / len } else { 0.0 }
+            let x0 = (std.f32.min(ax, bx) - spread).ceil().clamp(0.0, w.to_f32()).to_u64()
+            let x1 = (std.f32.max(ax, bx) + spread + 1.0).floor().clamp(0.0, w.to_f32()).to_u64()
+            let y0 = (std.f32.min(ay, by) - spread).ceil().clamp(0.0, h.to_f32()).to_u64()
+            let y1 = (std.f32.max(ay, by) + spread + 1.0).floor().clamp(0.0, h.to_f32()).to_u64()
+            for y in y0..y1 {
+                let py = y.to_f32() - ay
+                for x in x0..x1 {
+                    let px = x.to_f32() - ax
+                    let t = ((px * dx + py * dy) * inv).clamp(0.0, 1.0)
+                    let (qx, qy) = (px - dx * t, py - dy * t)
+                    let q = qx * qx + qy * qy
+                    let k = y * w + x
+                    if q < d[k] { d[k] = q }
+                }
+            }
+            if ay != by {
+                let (lo, hi) = (std.f32.min(ay, by), std.f32.max(ay, by))
+                let r0 = lo.ceil().clamp(0.0, h.to_f32()).to_u64()
+                let r1 = hi.ceil().clamp(0.0, h.to_f32()).to_u64()
+                for y in r0..r1 { cross[y].push((ax + (y.to_f32() - ay) * dx / dy, if by > ay { 1 } else { -1 })) }
+            }
+        }
+        from = to
+    }
+    let out: Vec<u8> = Vec.filled(w * h, 0u8)
+    for y in 0..h {
+        cross[y].sort_by { (a: (f32, i32), b: (f32, i32)) -> Ordering => if a.0 < b.0 { Ordering.Less } else if a.0 > b.0 { Ordering.Greater } else { Ordering.Equal } }
+        let wind: i32 = 0
+        let c: u64 = 0
+        let n = cross[y].len()
+        for x in 0..w {
+            while c < n && cross[y][c].0 <= x.to_f32() {
+                wind += cross[y][c].1
+                c += 1
+            }
+            let s = d[y * w + x].sqrt() / spread
+            out[y * w + x] = (128.0 + (if wind != 0 { s } else { -s }) * 127.0).clamp(0.0, 255.0).to_u8()
+        }
+    }
+    out
+}

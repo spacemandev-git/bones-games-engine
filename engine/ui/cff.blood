@@ -1,0 +1,248 @@
+namespace ui
+
+/// Compact Font Format outlines (Adobe technical notes 5176 and 5177): what `.otf` files hold.
+pub struct Cff {
+    chars: Index
+    globals: Index
+    /// Local subroutines by font dict; plain fonts have one.
+    locals: Vec<Index> = []
+    /// Font dict select table of a CID font, 0 otherwise.
+    select: u64 = 0
+}
+@derive(Copy) priv struct Index { count: u64 = 0, off: u64 = 0, size: u64 = 1, base: u64 = 0, end: u64 = 0 }
+
+fn cff_index(d: [u8], at: u64) -> Index {
+    let n = at16(d, at)
+    if n == 0 { return Index { end: at + 2 } }
+    let size = std.num.clamp(b8(d, at + 2).to_u64(), 1, 4)
+    let x = Index { count: n, off: at + 3, size, base: at + 2 + (n + 1) * size }
+    Index { end: index_at(d, x, n), ..x }
+}
+fn index_at(d: [u8], x: Index, i: u64) -> u64 {
+    let v: u64 = 0
+    for k in 0..x.size { v = v << 8 | b8(d, x.off + i * x.size + k).to_u64() }
+    x.base + v
+}
+/// The operands of `op` in a dict, 12 xx written as 1200 + xx.
+fn dict_find(d: [u8], from: u64, to: u64, op: u32) -> Vec<f64> {
+    let args: Vec<f64> = []
+    let q = from
+    while q < to {
+        let b = b8(d, q)
+        q += 1
+        if b <= 21 {
+            let k = if b == 12 { 1200 + b8(d, q) } else { b }
+            if b == 12 { q += 1 }
+            if k == op { return args }
+            args.clear()
+        } else if b == 28 {
+            args.push(b16(d, q).to_i16().to_f64())
+            q += 2
+        } else if b == 29 {
+            args.push(b32(d, q).to_i32().to_f64())
+            q += 4
+        } else if b == 30 {
+            // Reals only appear in fields we do not read.
+            while q < to && b8(d, q) & 15 != 15 { q += 1 }
+            q += 1
+            args.push(0.0)
+        } else if b < 247 {
+            args.push(b.to_f64() - 139.0)
+        } else if b < 251 {
+            args.push((b.to_f64() - 247.0) * 256.0 + b8(d, q).to_f64() + 108.0)
+            q += 1
+        } else {
+            args.push(-(b.to_f64() - 251.0) * 256.0 - b8(d, q).to_f64() - 108.0)
+            q += 1
+        }
+    }
+    []
+}
+fn locals_of(d: [u8], base: u64, from: u64, to: u64) -> Index {
+    let p = dict_find(d, from, to, 18)
+    if p.len() < 2 { return Index {} }
+    let at = base + p[1].to_u64()
+    let s = dict_find(d, at, at + p[0].to_u64(), 19)
+    if s.len() == 0 { Index {} } else { cff_index(d, at + s[0].to_u64()) }
+}
+fn Cff.parse(d: [u8], base: u64) -> Cff {
+    let names = cff_index(d, base + b8(d, base + 2).to_u64())
+    let tops = cff_index(d, names.end)
+    let strings = cff_index(d, tops.end)
+    let globals = cff_index(d, strings.end)
+    let (from, to) = (index_at(d, tops, 0), index_at(d, tops, 1))
+    let cs = dict_find(d, from, to, 17)
+    let c = Cff { chars: if cs.len() == 0 { Index {} } else { cff_index(d, base + cs[0].to_u64()) }, globals }
+    let fds = dict_find(d, from, to, 1236)
+    if fds.len() > 0 {
+        let x = cff_index(d, base + fds[0].to_u64())
+        for i in 0..x.count { c.locals.push(locals_of(d, base, index_at(d, x, i), index_at(d, x, i + 1))) }
+        let s = dict_find(d, from, to, 1237)
+        if s.len() > 0 { c.select = base + s[0].to_u64() }
+    } else {
+        c.locals.push(locals_of(d, base, from, to))
+    }
+    c
+}
+fn Cff.dict_of(c: Cff, d: [u8], g: u32) -> u64 {
+    if c.select == 0 { return 0 }
+    if b8(d, c.select) == 0 { return b8(d, c.select + 1 + g.to_u64()).to_u64() }
+    let n = at16(d, c.select + 1)
+    for i in 0..n { if g < b16(d, c.select + 6 + i * 3) { return b8(d, c.select + 5 + i * 3).to_u64() } }
+    0
+}
+
+priv struct Pen { x: f32 = 0.0, y: f32 = 0.0, stack: Vec<f32> = [], hints: u64 = 0, first: bool = true, open: bool = false, scale: f32, steps: u32 = 0 }
+fn Pen.move_by(mut p: Pen, dx: f32, dy: f32, mut o: Outline) {
+    if p.open { o.close() }
+    p.open = true
+    p.x += dx
+    p.y += dy
+    o.point(p.x * p.scale, p.y * p.scale)
+}
+fn Pen.line(mut p: Pen, dx: f32, dy: f32, mut o: Outline) {
+    p.x += dx
+    p.y += dy
+    o.point(p.x * p.scale, p.y * p.scale)
+}
+fn Pen.curve(mut p: Pen, a: f32, b: f32, c: f32, d: f32, e: f32, f: f32, mut o: Outline) {
+    let (x1, y1) = (p.x + a, p.y + b)
+    let (x2, y2) = (x1 + c, y1 + d)
+    let (x3, y3) = (x2 + e, y2 + f)
+    let s = p.scale
+    o.cubic(p.x * s, p.y * s, x1 * s, y1 * s, x2 * s, y2 * s, x3 * s, y3 * s)
+    p.x = x3
+    p.y = y3
+}
+fn Cff.outline(c: Cff, d: [u8], g: u32, scale: f32, mut o: Outline) {
+    if g.to_u64() >= c.chars.count { return }
+    let p = Pen { scale }
+    let k = c.dict_of(d, g)
+    let local = if k < c.locals.len() { c.locals[k] } else { Index {} }
+    let _ = c.run(d, index_at(d, c.chars, g.to_u64()), index_at(d, c.chars, g.to_u64() + 1), local, 0, mut p, mut o)
+    if p.open { o.close() }
+}
+/// Runs a Type 2 charstring; true once it met `endchar`.
+fn Cff.run(c: Cff, d: [u8], from: u64, to: u64, local: Index, depth: u32, mut p: Pen, mut o: Outline) -> bool {
+    if depth > 10 { return true }
+    let q = from
+    while q < to {
+        p.steps += 1
+        if p.steps > 20000 || p.stack.len() > 96 { return true }
+        let b = b8(d, q)
+        q += 1
+        if b == 28 {
+            p.stack.push(i16at(d, q))
+            q += 2
+            continue
+        }
+        if b >= 32 {
+            if b < 247 { p.stack.push(b.to_f32() - 139.0) } else if b < 251 {
+                p.stack.push((b.to_f32() - 247.0) * 256.0 + b8(d, q).to_f32() + 108.0)
+                q += 1
+            } else if b < 255 {
+                p.stack.push(-(b.to_f32() - 251.0) * 256.0 - b8(d, q).to_f32() - 108.0)
+                q += 1
+            } else {
+                p.stack.push(b32(d, q).to_i32().to_f32() / 65536.0)
+                q += 4
+            }
+            continue
+        }
+        if b == 10 || b == 29 {
+            let x = if b == 10 { local } else { c.globals }
+            let bias: f32 = if x.count < 1240 { 107.0 } else if x.count < 33900 { 1131.0 } else { 32768.0 }
+            let i = ((try p.stack.pop()).ok() ?? -1.0e6) + bias
+            if i >= 0.0 && i.to_u64() < x.count {
+                if c.run(d, index_at(d, x, i.to_u64()), index_at(d, x, i.to_u64() + 1), local, depth + 1, mut p, mut o) { return true }
+            }
+            continue
+        }
+        if b == 11 { return false }
+        // The first stack-clearing operator may carry the width as an extra argument.
+        let n = p.stack.len()
+        let odd = b == 1 || b == 3 || b == 18 || b == 23 || b == 19 || b == 20
+        let want: u64 = if b == 21 { 2 } else if b == 22 || b == 4 { 1 } else { 0 }
+        let extra: u64 = if !p.first { 0 } else if odd { n % 2 } else if want > 0 || b == 14 { if n > want { 1 } else { 0 } } else { 0 }
+        p.first = false
+        let s: Vec<f32> = p.stack.slice(extra, n)
+        p.stack.clear()
+        let m = s.len()
+        if b == 14 { return true }
+        if b == 1 || b == 3 || b == 18 || b == 23 {
+            p.hints += m / 2
+        } else if b == 19 || b == 20 {
+            p.hints += m / 2
+            q += (p.hints + 7) / 8
+        } else if b == 21 && m >= 2 {
+            p.move_by(s[0], s[1], mut o)
+        } else if b == 22 && m >= 1 {
+            p.move_by(s[0], 0.0, mut o)
+        } else if b == 4 && m >= 1 {
+            p.move_by(0.0, s[0], mut o)
+        } else {
+            draw_op(b, b8(d, q), s, mut p, mut o)
+            if b == 12 { q += 1 }
+        }
+    }
+    false
+}
+fn draw_op(b: u32, sub: u32, s: [f32], mut p: Pen, mut o: Outline) {
+    let m = s.len()
+    let i: u64 = 0
+    if b == 5 {
+        while i + 1 < m {
+            p.line(s[i], s[i + 1], mut o)
+            i += 2
+        }
+    } else if b == 6 || b == 7 {
+        while i < m {
+            if (b == 6) == (i % 2 == 0) { p.line(s[i], 0.0, mut o) } else { p.line(0.0, s[i], mut o) }
+            i += 1
+        }
+    } else if b == 8 || b == 24 {
+        while i + 5 < m {
+            p.curve(s[i], s[i + 1], s[i + 2], s[i + 3], s[i + 4], s[i + 5], mut o)
+            i += 6
+        }
+        if b == 24 && i + 1 < m { p.line(s[i], s[i + 1], mut o) }
+    } else if b == 25 {
+        while i + 7 < m {
+            p.line(s[i], s[i + 1], mut o)
+            i += 2
+        }
+        if i + 5 < m { p.curve(s[i], s[i + 1], s[i + 2], s[i + 3], s[i + 4], s[i + 5], mut o) }
+    } else if b == 26 || b == 27 {
+        let side: f32 = 0.0
+        if m % 4 == 1 {
+            side = s[0]
+            i = 1
+        }
+        while i + 3 < m {
+            if b == 26 { p.curve(side, s[i], s[i + 1], s[i + 2], 0.0, s[i + 3], mut o) } else { p.curve(s[i], side, s[i + 1], s[i + 2], s[i + 3], 0.0, mut o) }
+            side = 0.0
+            i += 4
+        }
+    } else if b == 30 || b == 31 {
+        let across = b == 31
+        while i + 3 < m {
+            let last: f32 = if m - i == 5 { s[i + 4] } else { 0.0 }
+            if across { p.curve(s[i], 0.0, s[i + 1], s[i + 2], last, s[i + 3], mut o) } else { p.curve(0.0, s[i], s[i + 1], s[i + 2], s[i + 3], last, mut o) }
+            across = !across
+            i += 4
+        }
+    } else if b == 12 && sub == 35 && m >= 12 {
+        p.curve(s[0], s[1], s[2], s[3], s[4], s[5], mut o)
+        p.curve(s[6], s[7], s[8], s[9], s[10], s[11], mut o)
+    } else if b == 12 && sub == 34 && m >= 7 {
+        p.curve(s[0], 0.0, s[1], s[2], s[3], 0.0, mut o)
+        p.curve(s[4], 0.0, s[5], -s[2], s[6], 0.0, mut o)
+    } else if b == 12 && sub == 36 && m >= 9 {
+        p.curve(s[0], s[1], s[2], s[3], s[4], 0.0, mut o)
+        p.curve(s[5], 0.0, s[6], s[7], s[8], -(s[1] + s[3] + s[7]), mut o)
+    } else if b == 12 && sub == 37 && m >= 11 {
+        let (dx, dy) = (s[0] + s[2] + s[4] + s[6] + s[8], s[1] + s[3] + s[5] + s[7] + s[9])
+        p.curve(s[0], s[1], s[2], s[3], s[4], s[5], mut o)
+        if dx.abs() > dy.abs() { p.curve(s[6], s[7], s[8], s[9], s[10], -dy, mut o) } else { p.curve(s[6], s[7], s[8], s[9], -dx, s[10], mut o) }
+    }
+}
