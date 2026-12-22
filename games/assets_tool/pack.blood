@@ -1,0 +1,113 @@
+namespace assets_tool
+
+/// Raise when the compact forms change, so nothing stale comes out of the cache.
+const FORMAT: str = "bones pack 1"
+const CACHE: str = "build/cache"
+
+/// How one asset is packed: the rules of `pack.rules` that match it, later lines winning.
+struct Rule { skip: bool = false, keep: bool = false, compact: asset.Compact = asset.Compact {} }
+/// `skip ui/*`, `keep wood.png` (stay loose even if a model holds it), `jpeg 85 *`, `texture 1024 props/*`, `bits 13 rock.glb`.
+fn rule_for(rules: str, name: str) -> Rule fails { Failed } {
+    let r = Rule {}
+    for line in rules.lines() {
+        let f = [w.clone() for w in line.trim().split(" ") if !w.is_empty()]
+        if f.len() == 0 || f[0].starts_with("#") { continue }
+        if !matches(f[f.len() - 1], name) { continue }
+        let value = if f.len() == 3 { (std.num.parse_u64(f[1]) catch { std.Malformed { .. } => fail Failed { why: "pack.rules: \"$line\" needs a number" }, std.Overflow { .. } => fail Failed { why: "pack.rules: the number in \"$line\" is too large" } }).to_u32() } else { 0 }
+        if f[0] == "skip" { r.skip = true } else if f[0] == "keep" { r.keep = true } else if f[0] == "jpeg" { r.compact.jpeg = value } else if f[0] == "texture" { r.compact.max_texture = value } else if f[0] == "bits" { r.compact.position_bits = value } else { fail Failed { why: "pack.rules: \"${f[0]}\" is not skip, keep, jpeg, texture or bits" } }
+    }
+    r
+}
+/// `*` at the end matches anything.
+fn matches(pattern: str, name: str) -> bool { if pattern.ends_with("*") { name.starts_with(pattern[..pattern.len() - 1]) } else { pattern == name } }
+
+fn walk(root: str, under: str, mut out: Vec<str>) needs { std.sys.Fs } fails { Failed } {
+    let here = if under.is_empty() { root.clone() } else { std.path.join(root, under) }
+    let list = std.sys.Fs.list(here) catch { std.sys.IoError { .. } => fail Failed { why: "cannot read the folder $here" } }
+    for e in list {
+        if e.name.starts_with(".") { continue }
+        let path = if under.is_empty() { e.name.clone() } else { "$under/${e.name}" }
+        if e.kind == std.sys.FileKind.Dir { walk(root, path, mut out)? } else { out.push(path) }
+    }
+}
+@derive(std.Json) struct Row { name: str, kind: str, source_bytes: u64, packed_bytes: u64, source_hash: str, made_from: Vec<str> }
+@derive(std.Json) struct Manifest { pack: str, bytes: u64, assets: Vec<Row> }
+
+fn pack(folder: str, out: str, manifest: str) needs { std.sys.Fs, std.sys.Stdio } fails { Failed } {
+    let names: Vec<str> = []
+    walk(folder, "", mut names)?
+    names.sort()
+    let rules = std.sys.Fs.read_text(std.path.join(folder, "pack.rules")) catch { std.sys.IoError { .. } => "", std.Malformed { .. } => "" }
+    // A model takes its files in, so they need not be packed again beside it.
+    let folded: Set<str> = Set.new()
+    for n in names {
+        if asset.Kind.of(n) == asset.Kind.Model && !rule_for(rules, n)?.skip {
+            let path = std.path.join(folder, n)
+            for f in side_files(path, load(path)?)? { let _ = folded.insert(std.path.normalize(std.path.join(std.path.parent(n) ?? "", f.name))) }
+        }
+    }
+    let p = asset.Packer {}
+    let (rows, total): (Vec<Row>, u64) = ([], 0)
+    let reused: u64 = 0
+    for n in names {
+        let r = rule_for(rules, n)?
+        if r.skip || n == "pack.rules" || (folded.contains(n) && !r.keep) { continue }
+        let path = std.path.join(folder, n)
+        let bytes = load(path)?
+        let kind = asset.Kind.of(n)
+        let files = if kind == asset.Kind.Model { side_files(path, bytes)? } else { [] }
+        let h = std.hash.Blake3.new()
+        h.update("$FORMAT|$n|${r.compact.jpeg}|${r.compact.max_texture}|${r.compact.position_bits}|${bytes.len()}|")
+        h.update(bytes)
+        let source = bytes.len()
+        for f in files {
+            h.update("|${f.name}|${f.bytes.len()}|")
+            h.update(f.bytes)
+            source += f.bytes.len()
+        }
+        let hash = std.enc.hex_32(h.finish())
+        let cached = "$CACHE/$hash.pack"
+        let ready: Vec<u8> = std.sys.Fs.read(cached) catch { std.sys.IoError { .. } => [] }
+        if ready.len() > 0 { reused += 1 } else {
+            ready = one(n, kind, path, bytes, files, r.compact)?
+            save(cached, ready)?
+        }
+        let q = asset.Pack.open(ready) catch { e => fail Failed { why: "$cached: ${e.message}; delete build/cache" } }
+        rows.push(Row { name: n.clone(), kind: kind.name(), source_bytes: source, packed_bytes: q.entries[0].stored, source_hash: hash, made_from: [f.name.clone() for f in files] })
+        total += source
+        p.add_all(q)
+    }
+    let whole = p.finish()
+    let size = whole.len()
+    save(out, whole)?
+    if !manifest.is_empty() { save(manifest, std.bytes.of_str(std.json.format_pretty(std.json.encode(Manifest { pack: out.clone(), bytes: size, assets: rows.clone() })) ?? ""))? }
+    for r in rows { say("${pad("${r.source_bytes / 1024}", 9)} KB -> ${pad("${r.packed_bytes / 1024}", 8)} KB  ${r.name}") }
+    say("$out: ${rows.len()} assets, ${total / 1024} KB of sources in ${size / 1024} KB; $reused from the cache")
+}
+fn pad(s: str, width: u64) -> str {
+    let out = ""
+    for _i in s.len()..std.num.max(width, s.len()) { out.push(" ") }
+    out.push(s)
+    out
+}
+/// One asset in its smallest form, as a pack of its own.
+fn one(name: str, kind: asset.Kind, path: str, bytes: [u8], files: [gltf.File], o: asset.Compact) -> Vec<u8> needs { std.sys.Stdio } fails { Failed } {
+    let p = asset.Packer {}
+    if kind == asset.Kind.Model {
+        let r = read_model(path, bytes, files)?
+        for w in r.warnings { say("warning: $name: $w") }
+        p.add(name, kind, asset.encode_model(r.model, o), [])
+        return p.finish()
+    }
+    let needs_list: Vec<str> = if kind == asset.Kind.List { asset.list_names(bytes) } else { [] }
+    p.add(name, kind, bytes, needs_list)
+    let plain = p.finish()
+    if kind == asset.Kind.Image {
+        let pic = image.decode(bytes, image.Caps {}) catch { _ => fail Failed { why: "$path is not a picture that can be read" } }
+        let q = asset.Packer {}
+        q.add(name, kind, asset.encode_image(geo.Image { w: pic.w, h: pic.h, pixels: move pic.pixels }, o), [])
+        let small = q.finish()
+        if small.len() < plain.len() || std.num.max(pic.w, pic.h) > o.max_texture { return small }
+    }
+    plain
+}

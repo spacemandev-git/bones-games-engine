@@ -1,0 +1,65 @@
+namespace assets_tool
+
+fn shelf() -> str needs { std.sys.Env } {
+    if std.sys.Env.var("BONES_LIBRARY") is .Some(d) { return d }
+    std.path.join(std.sys.Env.var("HOME") ?? ".", "BonesLibrary")
+}
+fn read_library() -> asset.Library needs { std.sys.Env, std.sys.Fs } fails { Failed } {
+    let text = std.sys.Fs.read_text(std.path.join(shelf(), "index.json")) catch { std.sys.IoError { .. } => "", std.Malformed { .. } => fail Failed { why: "index.json is not text" } }
+    asset.Library.parse(text) catch { e => fail Failed { why: e.message } }
+}
+fn write_library(l: asset.Library) needs { std.sys.Env, std.sys.Fs } fails { Failed } {
+    std.sys.Fs.write_atomic(std.path.join(shelf(), "index.json"), l.text()) catch { std.sys.IoError { .. } => fail Failed { why: "cannot write the library's index.json" } }
+}
+/// Stores the model as one GLB, whatever it came as, after checking it.
+fn shelve(path: str, licence: str, origin: str, tags: str, name: str) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { Failed } {
+    let bytes = load(path)?
+    let r = read_model(path, bytes, side_files(path, bytes)?)?
+    let title = if name.is_empty() { std.path.file_name(path) ?? "model" } else { name.clone() }
+    let plain = if name.is_empty() { title.replace(".${std.path.extension(path) ?? ""}", "") } else { title }
+    let id = asset.slug(plain)
+    let glb = gltf.write(r.model) catch { e => fail Failed { why: "$path: ${e.message}" } }
+    let words = [asset.slug(t) for t in tags.split(",") if !t.trim().is_empty()]
+    let l = read_library()?
+    l.add(asset.Listing {
+        id: id.clone(), name: plain, file: "models/$id.glb", tags: words, licence: licence.clone(), origin: origin.clone(), bytes: glb.len(), triangles: triangles(r.model)
+        clips: [c.name.clone() for c in r.model.clips], size: size_of_model(r.model), hash: std.enc.hex_32(std.hash.blake3(glb))
+    }) catch { e => fail Failed { why: e.message } }
+    save(std.path.join(shelf(), "models/$id.glb"), glb)?
+    write_library(l)?
+    say("added $id")
+}
+fn find(query: str) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { Failed } {
+    let l = read_library()?
+    let found = l.search(query)
+    for f in found {
+        let n = l.items[f.item]
+        say("${n.id}  \"${n.name}\"  [${std.text.join(n.tags, ", ")}]  ${n.licence}  ${n.triangles} triangles, ${n.bytes / 1024} KB\n    ${std.path.join(shelf(), n.file)}\n    from ${n.origin}${if n.thumb.is_empty() { "" } else { "\n    picture ${std.path.join(shelf(), n.thumb)}" }}")
+    }
+    if found.len() == 0 { say("nothing matches \"$query\"; tools/assets.sh list shows everything") }
+}
+/// "id model-path picture-path" for each item without a picture, for tools/assets.sh to render.
+fn missing() needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { Failed } {
+    for n in read_library()?.items { if n.thumb.is_empty() { say("${std.path.join(shelf(), n.file)}\t${std.path.join(shelf(), "thumbs/${n.id}.png")}") } }
+}
+/// Notes the pictures that now exist and lays all of them out on one sheet, in index order.
+fn sheet(out: str) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { Failed } {
+    let l = read_library()?
+    let shots: Vec<image.Image> = []
+    for n in mut l.items {
+        let at = "thumbs/${n.id}.png"
+        let png = std.sys.Fs.read(std.path.join(shelf(), at)) catch { std.sys.IoError { .. } => continue }
+        n.thumb = at
+        if (try image.decode(png, image.Caps {})).ok() is .Some(p) { if (try image.resample(p, 256, 256, .Box)).ok() is .Some(q) { shots.push(q.clone()) } }
+    }
+    write_library(l)?
+    if shots.len() == 0 { return }
+    let across = std.num.min(shots.len(), 6)
+    let down = (shots.len() + across - 1) / across
+    let (w, h) = (across * 256, down * 256)
+    let px: Vec<u8> = Vec.filled(w * h * 4, 255u8)
+    for i in 0..shots.len() { for y in 0..256u64 { for x in 0..1024u64 { px[((i / across * 256 + y) * w + i % across * 256) * 4 + x] = shots[i].pixels[y * 1024 + x] } } }
+    let png = image.png_encode(image.Image { w: w.to_u32(), h: h.to_u32(), pixels: px }) catch { _ => fail Failed { why: "the sheet is too large" } }
+    save(out, png)?
+    say("$out shows ${shots.len()} items in the order of tools/assets.sh list")
+}
