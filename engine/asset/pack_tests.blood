@@ -1,0 +1,75 @@
+namespace asset
+
+priv fn worst(a: [f32], b: [f32]) -> f32 {
+    if a.len() != b.len() { return std.f32.INFINITY }
+    let e: f32 = 0.0
+    for i in 0..a.len() { e = std.f32.max(e, (a[i] - b[i]).abs()) }
+    e
+}
+test "a compact model keeps its shape, textures and motion" {
+    let m = gltf.walker()
+    let k = decode_model(encode_model(m, Compact {}), 100_000_000)?
+    assert k.meshes.len() == m.meshes.len() && k.nodes.len() == m.nodes.len() && k.skeletons[0].joints.view_of() == m.skeletons[0].joints.view_of()
+    for i in 0..m.meshes.len() {
+        let a = m.meshes[i].clone()
+        let b = k.meshes[i].clone()
+        assert a.idx.len() == b.idx.len() && b.problem() == ""
+        // Vertices are in a new order; compare triangle corners.
+        let (off, bent): (f32, f32) = (0.0, 1.0)
+        for c in 0..a.idx.len() {
+            let (x, y) = (a.idx[c].to_u64(), b.idx[c].to_u64())
+            off = std.f32.max(off, a.at(x).sub(b.at(y)).length())
+            bent = std.f32.min(bent, a.normal_at(x).dot(b.normal_at(y)))
+        }
+        assert off < 0.0001 && bent > 0.99998
+    }
+    for i in 0..3u64 { assert k.textures[i].pixels.view_of() == m.textures[i].pixels.view_of() }
+    assert worst(k.clips[0].tracks[4].values, m.clips[0].tracks[4].values) < 0.00002 && worst(k.clips[1].tracks[0].times, m.clips[1].tracks[0].times) < 0.00001
+    assert k.meshes[0].morphs[0].name == "breathe" && k.clips[1].morphs[0].values.len() == 33
+    assert k.materials[0].clearcoat == 0.6 && k.materials[2].emissive.z == 6.0
+}
+test "a pack holds what was put in and is the same every time" {
+    let p = Packer {}
+    p.add("z.txt", .Text, "hello hello hello hello hello hello hello", [])
+    p.add("a.glb", .Model, encode_model(gltf.walker(), Compact {}), ["z.txt"])
+    let bytes = p.finish()
+    let q = Packer {}
+    q.add("a.glb", .Model, encode_model(gltf.walker(), Compact {}), ["z.txt"])
+    q.add("z.txt", .Text, "hello hello hello hello hello hello hello", [])
+    assert q.finish().view_of() == bytes.view_of()
+    let r = Pack.open(bytes)?
+    assert r.entries.len() == 2 && r.entries[0].name == "a.glb" && r.entries[0].kind == Kind.Model && r.entries[0].depends == ["z.txt"]
+    assert std.text.from_utf8(r.read("z.txt")?)? == "hello hello hello hello hello hello hello"
+    assert (try r.read("none")).is_err()
+}
+@overflow(wrap) priv fn roll(mut s: u64) -> u64 {
+    s ^= s << 13
+    s ^= s >> 7
+    s ^= s << 17
+    s
+}
+test "damaged packs and models never trap" (seed: u64) {
+    let s = seed * 7907 + 17
+    let m = geo.Model { meshes: [geo.box(math.Vec3.ONE)], materials: [geo.Material {}], nodes: [geo.Node { name: "n", local: math.Transform.IDENTITY, mesh: 0 }] }
+    m.textures = [geo.Image { w: 4, h: 4, pixels: Vec.filled(64, 9u8) }]
+    m.meshes[0].morphs = [geo.Morph { pos: Vec.filled(72, 0.5f32) }]
+    m.clips = [geo.Clip { name: "c", duration: 1.0, tracks: [geo.Track { node: 0, path: .Scale, times: [0.0, 1.0], values: [1.0, 1.0, 1.0, 2.0, 2.0, 2.0] }], morphs: [geo.MorphTrack { mesh: 0, times: [0.0], values: [1.0] }] }]
+    let flat = encode_model(m, Compact {})
+    assert decode_model(flat, 1_000_000)?.meshes.len() == 1
+    let p = Packer {}
+    p.add("m", .Model, flat, [])
+    p.add("t", .Text, "abcabcabcabcabcabcabcabcabcabcabcabcabcabc", ["m"])
+    let whole = p.finish()
+    let bad: u64 = 0
+    for _i in 0..300u64 {
+        let (a, b) = (flat.clone(), whole.clone())
+        for _k in 0..roll(mut s) % 4 + 1 {
+            let (x, y) = (roll(mut s) % a.len(), roll(mut s) % b.len())
+            a[x] = roll(mut s).to_u8()
+            b[y] = roll(mut s).to_u8()
+        }
+        if (try decode_model(a, 1_000_000)).is_err() { bad += 1 }
+        if (try Pack.open(b)).ok() is .Some(q) { for e in q.entries { let _ = (try q.read(e.name)).is_ok() } }
+    }
+    assert bad > 0
+}
