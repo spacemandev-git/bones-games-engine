@@ -1,0 +1,120 @@
+namespace water
+
+/// The uniform block every water shader shares, and the maths that has a twin in Blood. `GRP` is replaced by the group.
+const COMMON: str = """
+struct WaterHull { at: vec4f, size: vec4f };  // centre xz, heading xz; half length, half beam, speed, drawn dry inside
+struct Water {
+  side: vec4f, cs: vec4f, sn: vec4f,  // patch sides and turns
+  now: vec4f,     // level, loop part, loop seconds, seconds since the last frame
+  wind: vec4f,    // speed, direction, peak frequency, Phillips constant
+  swell: vec4f,   // height, period, direction, choppiness
+  state: vec4f,   // depth, foam, rain, significant height
+  shore: vec4f,   // samples, cell, origin
+  shore2: vec4f,  // period, deep limit, along-crest direction
+  absorb: vec4f, scatter: vec4f,
+  clip: vec4f,    // centre, last centre
+  wake: vec4f,    // centre, last centre
+  lens: vec4f,    // 1 when the lens is near the surface, still level here, frame, mesh detail
+  hulls: array<WaterHull, 8>,
+  splash: array<vec4f, 16>,  // xz, radius, height
+};
+@group(GRP) @binding(0) var<uniform> water: Water;
+const TAU = 6.2831853;
+fn w_hash(x: i32, z: i32, s: u32) -> u32 {
+  var h = (bitcast<u32>(x) * 0x9E3779B1u) ^ (bitcast<u32>(z) * 0x85EBCA77u) ^ (s * 0xC2B2AE3Du);
+  h = h ^ (h >> 15u); h = h * 0x2C1B3C6Du; h = h ^ (h >> 12u); h = h * 0x297A2D39u; return h ^ (h >> 15u);
+}
+fn w_unit(h: u32) -> f32 { return f32(h >> 8u) / 16777216.0; }
+fn w_noise(p: vec2f, s: u32) -> f32 {
+  let f = floor(p); let i = vec2i(f); let t = p - f; let k = t * t * (3.0 - 2.0 * t);
+  return mix(mix(w_unit(w_hash(i.x, i.y, s)), w_unit(w_hash(i.x + 1, i.y, s)), k.x), mix(w_unit(w_hash(i.x, i.y + 1, s)), w_unit(w_hash(i.x + 1, i.y + 1, s)), k.x), k.y);
+}
+// Coordinates in patch c, in repeats.
+fn w_patch(c: u32, p: vec2f) -> vec2f { return vec2f(p.x * water.cs[c] + p.y * water.sn[c], p.y * water.cs[c] - p.x * water.sn[c]) / water.side[c] + 0.5 / 256.0; }
+// Share of the four bands left at a depth.
+fn w_fade(depth: f32) -> vec4f { let d = water.shore2.y; return vec4f(smoothstep(0.3 * d, d, depth), smoothstep(0.1, 0.6 * d, depth), smoothstep(0.05, 1.0, depth), smoothstep(0.0, 0.3, depth)); }
+fn w_sheet(ground: f32, edge: f32) -> f32 { return select(ground - 0.02, ground + 0.22 * (edge - ground), edge > ground); }
+"""
+
+/// Fills the amplitudes of all waves for the current weather. Twin of `spectrum` in weather.blood.
+const SPECTRUM: str = """
+@group(0) @binding(1) var<storage, read_write> h0: array<vec4f>;
+fn jonswap(w: f32, p: f32, lg: f32) -> f32 { let q = p / w; let e = (w - p) / (select(0.09, 0.07, w <= p) * p); let r = exp(-0.5 * min(e * e, 80.0)); return exp(-1.25 * min(q * q * q * q, 60.0) + lg * r) / (w * w * w * w * w); }
+fn turn(a: f32) -> f32 { return a - TAU * floor(a / TAU + 0.5); }
+fn sech2(x: f32) -> f32 { let c = 1.0 / cosh(min(abs(x), 40.0)); return c * c; }
+fn spread(x: f32, a: f32) -> f32 {
+  var b = pow(10.0, -0.4 + 0.8393 * exp(-0.567 * log(x * x))); if (x < 0.95) { b = 2.61 * pow(max(x, 0.56), 1.3); } else if (x < 1.6) { b = 2.28 * pow(x, -1.3); }
+  return b * sech2(b * turn(a)) / (2.0 * tanh(b * 3.1415927));
+}
+fn energy(k2: vec2f) -> f32 {
+  let g = 9.81; let k = length(k2); let kh = min(k * water.state.x, 20.0); let th = tanh(kh); let w = sqrt(g * k * th); let slope = g * (th + k * water.state.x * (1.0 - th * th)) / (2.0 * w);
+  let a = atan2(k2.y, k2.x); let wh = w * sqrt(water.state.x / g); var tma = 1.0; if (wh <= 1.0) { tma = 0.5 * wh * wh; } else if (wh < 2.0) { tma = 1.0 - 0.5 * (2.0 - wh) * (2.0 - wh); }
+  let sea = water.wind.w * g * g * jonswap(w, water.wind.z, 1.1939) * spread(w / water.wind.z, a - water.wind.y);
+  let sp = TAU / water.swell.y; let swell = 0.1547 * water.swell.x * water.swell.x * sp * sp * sp * sp * jonswap(w, sp, 1.9459) * exp(-(w * w) / (9.0 * sp * sp)) * 4.0 * sech2(8.0 * turn(a - water.swell.z));
+  return (sea * tma + swell) * slope / k * exp(-k * k * 0.0001);
+}
+fn gauss(i: vec2i, s: u32) -> vec2f { let r = sqrt(-2.0 * log(max(w_unit(w_hash(i.x, i.y, s)), 1e-7))); let a = TAU * w_unit(w_hash(i.x, i.y, s + 64u)); return r * vec2f(cos(a), sin(a)); }
+@compute @workgroup_size(8, 8, 4) fn main(@builtin(global_invocation_id) id: vec3u) {
+  let c = id.z; let i = vec2i(id.xy) - select(vec2i(0), vec2i(256), id.xy >= vec2u(128)); let at = c * 65536u + id.y * 256u + id.x;
+  let l = vec2f(i) * TAU / water.side[c]; let k = length(l);
+  let lo = select(9.0, 0.5, c == 0u) * TAU / water.side[c]; var hi = 126.0 * TAU / water.side.w; if (c < 3u) { hi = 9.0 * TAU / water.side[c + 1u]; }
+  if (k < lo || k >= hi) { h0[at] = vec4f(0); return; }
+  let kw = vec2f(l.x * water.cs[c] - l.y * water.sn[c], l.x * water.sn[c] + l.y * water.cs[c]); let dk = TAU / water.side[c]; let seed = u32(water.scatter.w) * 128u + c;
+  h0[at] = vec4f(gauss(i, seed) * 0.5 * dk * sqrt(energy(kw)), gauss(-i, seed) * 0.5 * dk * sqrt(energy(-kw)));
+}
+"""
+
+/// Radix-4 inverse transform of 256 points in one workgroup, two complex numbers per vec4f, two vec4f per point.
+const FFT: str = """
+var<workgroup> line: array<array<vec4f, LANES>, 256>;
+fn cmul(a: vec4f, w: vec2f) -> vec4f { return vec4f(a.x * w.x - a.y * w.y, a.x * w.y + a.y * w.x, a.z * w.x - a.w * w.y, a.z * w.y + a.w * w.x); }
+fn turn_left(a: vec4f) -> vec4f { return vec4f(-a.y, a.x, -a.w, a.z); }
+fn stage(b: u32, n: u32) {
+  let q = n / 4u; let j = b % q; let o = (b / q) * n + j; let t = TAU * f32(j) / f32(n); let w1 = vec2f(cos(t), DIR * sin(t)); let w2 = vec2f(cos(2.0 * t), DIR * sin(2.0 * t)); let w3 = vec2f(cos(3.0 * t), DIR * sin(3.0 * t));
+  for (var l = 0u; l < LANES; l++) {
+    let a = line[o][l]; let c = line[o + q][l]; let d = line[o + 2u * q][l]; let e = line[o + 3u * q][l];
+    let p = a + d; let m = a - d; let r = c + e; let s = turn_left(c - e) * DIR;
+    line[o][l] = p + r; line[o + q][l] = cmul(m + s, w1); line[o + 2u * q][l] = cmul(p - r, w2); line[o + 3u * q][l] = cmul(m - s, w3);
+  }
+}
+fn transform(b: u32) { workgroupBarrier(); stage(b, 256u); workgroupBarrier(); stage(b, 64u); workgroupBarrier(); stage(b, 16u); workgroupBarrier(); stage(b, 4u); workgroupBarrier(); }
+fn rev(i: u32) -> u32 { return ((i & 3u) << 6u) | ((i & 12u) << 2u) | ((i & 48u) >> 2u) | (i >> 6u); }
+"""
+
+/// Waves at this moment: amplitudes to displacement, slopes and stretch for all four patches.
+const OCEAN: str = """
+@group(0) @binding(1) var<storage, read> h0: array<vec4f>;
+@group(0) @binding(2) var<storage, read> omega: array<f32>;  // whole periods per loop
+@group(0) @binding(3) var<storage, read_write> work: array<array<vec4f, 2>>;
+@group(0) @binding(4) var move_out: texture_storage_2d_array<rgba16float, write>;   // east, up, south, slope squared
+@group(0) @binding(5) var slope_out: texture_storage_2d_array<rgba16float, write>;  // slope xz, stretch xz
+@compute @workgroup_size(64) fn rows(@builtin(workgroup_id) g: vec3u, @builtin(local_invocation_index) b: u32) {
+  let c = g.y; let z = f32(g.x) - select(0.0, 256.0, g.x >= 128u);
+  for (var r = 0u; r < 4u; r++) {
+    let i = b + r * 64u; let at = c * 65536u + g.x * 256u + i; let x = f32(i) - select(0.0, 256.0, i >= 128u); let l = vec2f(x, z) * TAU / water.side[c];
+    let k = vec2f(l.x * water.cs[c] - l.y * water.sn[c], l.x * water.sn[c] + l.y * water.cs[c]); let ph = TAU * fract(omega[at] * water.now.y); let cs = cos(ph); let sn = sin(ph); let q = h0[at];
+    let h = vec2f(q.x * cs + q.y * sn + q.z * cs + q.w * sn, q.y * cs - q.x * sn + q.z * sn - q.w * cs); let ih = vec2f(-h.y, h.x); let u = k * water.swell.w / max(length(k), 1e-6);
+    let dx = ih * u.x; let dz = ih * u.y; let sx = ih * k.x; let sz = ih * k.y; let xx = -h * u.x * k.x; let zz = -h * u.y * k.y;
+    line[i][0] = vec4f(h.x - dx.y, h.y + dx.x, dz.x - sx.y, dz.y + sx.x); line[i][1] = vec4f(sz.x - xx.y, sz.y + xx.x, zz.x, zz.y);
+  }
+  transform(b);
+  for (var r = 0u; r < 4u; r++) { let i = b + r * 64u; work[c * 65536u + g.x * 256u + rev(i)] = line[i]; }
+}
+@compute @workgroup_size(64) fn columns(@builtin(workgroup_id) g: vec3u, @builtin(local_invocation_index) b: u32) {
+  for (var r = 0u; r < 4u; r++) { let i = b + r * 64u; line[i] = work[g.y * 65536u + i * 256u + g.x]; }
+  transform(b);
+  for (var r = 0u; r < 4u; r++) { let i = b + r * 64u; let p = vec2u(g.x, rev(i)); let u = line[i][0]; let v = line[i][1]; let s = vec2f(u.w, v.x);
+    textureStore(move_out, p, g.y, vec4f(u.y, u.x, u.z, dot(s, s))); textureStore(slope_out, p, g.y, vec4f(s, v.y, v.z)); }
+}
+"""
+const MIPS: str = """
+@group(0) @binding(0) var a: texture_2d_array<f32>;
+@group(0) @binding(1) var b: texture_2d_array<f32>;
+@group(0) @binding(2) var a_out: texture_storage_2d_array<rgba16float, write>;
+@group(0) @binding(3) var b_out: texture_storage_2d_array<rgba16float, write>;
+@compute @workgroup_size(8, 8, 4) fn main(@builtin(global_invocation_id) id: vec3u) {
+  if (any(id.xy >= textureDimensions(a_out))) { return; } let p = id.xy * 2u; var s = vec4f(0); var t = vec4f(0);
+  for (var i = 0u; i < 4u; i++) { let q = p + vec2u(i & 1u, i >> 1u); s += textureLoad(a, q, id.z, 0); t += textureLoad(b, q, id.z, 0); }
+  textureStore(a_out, id.xy, id.z, s * 0.25); textureStore(b_out, id.xy, id.z, t * 0.25);
+}
+"""

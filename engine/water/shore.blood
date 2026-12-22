@@ -1,0 +1,297 @@
+namespace water
+
+/// How the ground shapes the sea: depth, and one train of the dominant waves traced over it. Made by `Shore.trace`.
+///
+/// Crests are lines of equal arrival time, found by solving the eikonal equation for the wave speed at each depth, so they
+/// slow and turn towards the beach by themselves. Their height follows the conservation of wave energy along the way.
+pub struct Shore {
+    /// Samples per side; 0 when there is only open sea.
+    pub n: u32 = 0
+    pub cell: f32 = 1.0
+    pub origin_x: f32 = 0.0
+    pub origin_z: f32 = 0.0
+    /// Seconds between crests.
+    pub period: f32 = 8.0
+    /// Depth where the traced waves have taken over from the open sea.
+    pub deep: f32 = 6.0
+    across_x: f32 = 0.0
+    across_z: f32 = 1.0
+    /// 8 floats per sample, see `Place`.
+    map: Vec<f32> = []
+}
+/// The map at one place.
+@derive(Copy) priv struct Place {
+    /// Ground above still water, metres.
+    ground: f32 = -1000.0
+    /// Seconds a crest needs to get here.
+    arrive: f32 = 0.0
+    /// Wave height over its height in open sea.
+    gain: f32 = 0.0
+    calm: f32 = 1.0
+    dir_x: f32 = 1.0
+    dir_z: f32 = 0.0
+    /// `arrive` at the nearest water's edge.
+    edge: f32 = 0.0
+    /// Metres of run-up per root metre of wave.
+    climb: f32 = 0.0
+}
+
+pub fn Shore.none() -> Shore { Shore {} }
+
+/// Share of a cascade left at a depth: long waves give way to the traced ones, short ones die at the edge.
+fn fade(c: u64, depth: f32, deep: f32) -> f32 {
+    if c == 0 { smooth(0.3 * deep, deep, depth) } else if c == 1 { smooth(0.1, 0.6 * deep, depth) } else if c == 2 { smooth(0.05, 1.0, depth) } else { smooth(0.0, 0.3, depth) }
+}
+/// Wave number of period-`w` waves over depth `h` (Eckart's formula, within 5 percent).
+fn number(w: f32, h: f32) -> f32 {
+    let d = w * w / GRAVITY
+    d / std.f32.min(d * h, 20.0).tanh().sqrt()
+}
+
+/// Traces the dominant waves of `w` over the ground. `calm` is 1 where waves are free and 0 where water lies still,
+/// painted over any area; pass `None` for free waves. Takes about 60 ms for a map of 512 samples a side.
+pub fn Shore.trace(ground: geo.Heights, calm: Option<geo.Heights>, level: f32, w: Weather) -> Shore {
+    let n = std.num.min(ground.n, 512).to_u64()
+    let size = (ground.n - 1).to_f32() * ground.cell
+    let cell = size / (n - 1).to_f32()
+    let (period0, dir) = w.dominant()
+    let period = LOOP.to_f32() / (LOOP.to_f32() / period0).round()
+    let om = TAU / period
+    let (dx, dz) = (dir.cos(), dir.sin())
+    let long = GRAVITY * period * period / TAU
+    let deep = clampf(0.07 * long, 1.5, 14.0)
+    let nn = n * n
+    let far: f32 = 1000000.0
+    let e: Vec<f32> = Vec.filled(nn, 0.0f32)
+    let time: Vec<f32> = Vec.filled(nn, far)
+    let slow: Vec<f32> = Vec.filled(nn, 0.0f32)
+    let fixed: Vec<bool> = Vec.filled(nn, false)
+    let c0 = GRAVITY / om
+    for j in 0..n { for i in 0..n {
+        let (x, z) = (i.to_f32() * cell, j.to_f32() * cell)
+        let h = ground.height(ground.origin_x + x, ground.origin_z + z) - level
+        // Towards the rim the sea becomes open sea, so the map joins what lies outside it.
+        let rim = std.f32.min(std.f32.min(x, size - x), std.f32.min(z, size - z)) / size
+        let k = j * n + i
+        e[k] = if h < 0.0 { lerp(std.f32.min(h, -60.0), h, smooth(0.0, 0.07, rim)) } else { h }
+        slow[k] = cell * number(om, std.f32.max(-e[k], 0.15)) / om
+        if e[k] >= 0.0 { continue }
+        let inflow = (i == 0 && dx > 0.3) || (i == n - 1 && dx < -0.3) || (j == 0 && dz > 0.3) || (j == n - 1 && dz < -0.3)
+        if inflow {
+            time[k] = (x * dx + z * dz) / c0 + 2.0 * size / c0
+            fixed[k] = true
+        }
+    } }
+    // Fast sweeping (Zhao 2005).
+    for round in 0..12u32 { for jj in 0..n { for ii in 0..n {
+        let i = if round % 2 == 0 { ii } else { n - 1 - ii }
+        let j = if round / 2 % 2 == 0 { jj } else { n - 1 - jj }
+        let k = j * n + i
+        if fixed[k] || e[k] >= 0.0 { continue }
+        let a = std.f32.min(if i > 0 { time[k - 1] } else { far }, if i < n - 1 { time[k + 1] } else { far })
+        let b = std.f32.min(if j > 0 { time[k - n] } else { far }, if j < n - 1 { time[k + n] } else { far })
+        let f = slow[k]
+        let d = a - b
+        let t = if d.abs() >= f { std.f32.min(a, b) + f } else { 0.5 * (a + b + (2.0 * f * f - d * d).sqrt()) }
+        time[k] = std.f32.min(time[k], t)
+    } } }
+    // Direction of travel, times group speed.
+    let gx: Vec<f32> = Vec.filled(nn, 0.0f32)
+    let gz: Vec<f32> = Vec.filled(nn, 0.0f32)
+    for j in 0..n { for i in 0..n {
+        let k = j * n + i
+        if time[k] >= far { continue }
+        let (l, r, u, d) = (if i > 0 { k - 1 } else { k }, if i < n - 1 { k + 1 } else { k }, if j > 0 { k - n } else { k }, if j < n - 1 { k + n } else { k })
+        let sx = std.f32.min(time[r], time[k] + 4.0 * slow[k]) - std.f32.min(time[l], time[k] + 4.0 * slow[k])
+        let sz = std.f32.min(time[d], time[k] + 4.0 * slow[k]) - std.f32.min(time[u], time[k] + 4.0 * slow[k])
+        let len = std.f32.max((sx * sx + sz * sz).sqrt(), 0.000001)
+        let h = std.f32.max(-e[k], 0.3)
+        let q = std.f32.min(number(om, h) * h, 8.0)
+        let speed = om / number(om, h) * 0.5 * (1.0 + 2.0 * q / (2.0 * q).sinh())
+        gx[k] = sx / len * speed
+        gz[k] = sz / len * speed
+    } }
+    // Energy flows with the group: what enters a cell leaves it.
+    let energy: Vec<f32> = [if f { 1.0f32 } else { 0.0f32 } for f in fixed]
+    for round in 0..8u32 { for jj in 0..n { for ii in 0..n {
+        let i = if round % 2 == 0 { ii } else { n - 1 - ii }
+        let j = if round / 2 % 2 == 0 { jj } else { n - 1 - jj }
+        let k = j * n + i
+        if fixed[k] || time[k] >= far { continue }
+        let inn: f32 = 0.0
+        let out: f32 = 0.000001
+        for s in 0..4u32 {
+            let edge = if s == 0 { i == 0 } else if s == 1 { i == n - 1 } else if s == 2 { j == 0 } else { j == n - 1 }
+            let own = if s == 0 { -gx[k] } else if s == 1 { gx[k] } else if s == 2 { -gz[k] } else { gz[k] }
+            if edge {
+                out += std.f32.max(own, 0.0)
+                continue
+            }
+            let q = if s == 0 { k - 1 } else if s == 1 { k + 1 } else if s == 2 { k - n } else { k + n }
+            let other = if s == 0 { -gx[q] } else if s == 1 { gx[q] } else if s == 2 { -gz[q] } else { gz[q] }
+            let flow = if time[q] >= far { own } else { 0.5 * (own + other) }
+            if flow > 0.0 { out += flow } else if time[q] < far { inn -= flow * energy[q] }
+        }
+        energy[k] = std.f32.min(inn / out, 6.0)
+    } } }
+    let near = nearest_edge(e, time, n, far)
+    let s = Shore { n: n.to_u32(), cell, origin_x: ground.origin_x, origin_z: ground.origin_z, period, deep, across_x: -dz, across_z: dx, map: Vec.filled(nn * 8, 0.0f32) }
+    let cg0 = 0.5 * c0
+    let arrive: Vec<f32> = Vec.filled(nn, 0.0f32)
+    let gain: Vec<f32> = Vec.filled(nn, 0.0f32)
+    let edge: Vec<f32> = Vec.filled(nn, 0.0f32)
+    let climb: Vec<f32> = Vec.filled(nn, 0.0f32)
+    for k in 0..nn {
+        let q = near[k]
+        let from = if time[k] < far { k } else { q }
+        let ok = time[from] < far
+        let speed = (gx[from] * gx[from] + gz[from] * gz[from]).sqrt()
+        arrive[k] = if ok { time[from] } else { 0.0 }
+        gain[k] = if ok { std.f32.min(energy[from].sqrt(), 1.8) } else { 0.0 }
+        if speed > 0.0 {
+            gx[k] = gx[from] / speed
+            gz[k] = gz[from] / speed
+        }
+        if time[q] < far {
+            let (i, j) = (q % n, q / n)
+            let sx = (e[j * n + std.num.min(i + 2, n - 1)] - e[j * n + (if i > 2 { i - 2 } else { 0 })]) / (4.0 * cell)
+            let sz = (e[std.num.min(j + 2, n - 1) * n + i] - e[(if j > 2 { j - 2 } else { 0 }) * n + i]) / (4.0 * cell)
+            let beta = clampf((sx * sx + sz * sz).sqrt(), 0.02, 0.35)
+            let h = std.f32.max(-e[q], 0.3)
+            let shelter = std.f32.min((energy[q] * om / number(om, h) / cg0).sqrt(), 1.2)
+            edge[k] = time[q]
+            // Stockdon and others 2006: run-up from beach slope, wave height and length.
+            climb[k] = 1.1 * (0.35 * beta + 0.5 * (0.563 * beta * beta + 0.004).sqrt()) * long.sqrt() * shelter
+        }
+    }
+    // The energy solve is first order and the nearest edge jumps: both want a little smoothing.
+    for _r in 0..3 {
+        blur(mut gain, n)
+        blur(mut edge, n)
+        blur(mut climb, n)
+        blur(mut gx, n)
+        blur(mut gz, n)
+    }
+    for k in 0..nn {
+        let (x, z) = (ground.origin_x + (k % n).to_f32() * cell, ground.origin_z + (k / n).to_f32() * cell)
+        let free: f32 = if calm is .Some(c) { painted(c, x, z) } else { 1.0 }
+        let o = k * 8
+        let v: [f32; 8] = [e[k], arrive[k], gain[k], free, gx[k], gz[k], edge[k], climb[k]]
+        for i in 0..8u64 { s.map[o + i] = v[i] }
+    }
+    s
+}
+/// A painted map holds 1 outside its own area.
+fn painted(c: geo.Heights, x: f32, z: f32) -> f32 {
+    let (u, v) = ((x - c.origin_x) / c.cell, (z - c.origin_z) / c.cell)
+    let m = (c.n - 1).to_f32()
+    if u < 0.0 || v < 0.0 || u > m || v > m { 1.0 } else { clampf(c.height(x, z), 0.0, 1.0) }
+}
+fn blur(mut v: [f32], n: u64) {
+    let o: Vec<f32> = v.to_vec()
+    for j in 0..n { for i in 0..n {
+        let k = j * n + i
+        let (l, r, u, d) = (if i > 0 { k - 1 } else { k }, if i < n - 1 { k + 1 } else { k }, if j > 0 { k - n } else { k }, if j < n - 1 { k + n } else { k })
+        v[k] = 0.25 * o[k] + 0.1875 * (o[l] + o[r] + o[u] + o[d])
+    } }
+}
+/// For every sample the reachable water sample at a shoreline that lies nearest (two sweeps of Danielsson's transform).
+fn nearest_edge(e: [f32], time: [f32], n: u64, far: f32) -> Vec<u64> {
+    let near: Vec<u64> = Vec.filled(n * n, 0u64)
+    let dist: Vec<f32> = Vec.filled(n * n, far * far)
+    for j in 1..n - 1 { for i in 1..n - 1 {
+        let k = j * n + i
+        if time[k] < far && (e[k - 1] >= 0.0 || e[k + 1] >= 0.0 || e[k - n] >= 0.0 || e[k + n] >= 0.0) {
+            near[k] = k
+            dist[k] = 0.0
+        }
+    } }
+    for round in 0..4u32 { for jj in 0..n { for ii in 0..n {
+        let i = if round % 2 == 0 { ii } else { n - 1 - ii }
+        let j = if round / 2 % 2 == 0 { jj } else { n - 1 - jj }
+        let k = j * n + i
+        for s in 0..4u32 {
+            if (s == 0 && i == 0) || (s == 1 && i == n - 1) || (s == 2 && j == 0) || (s == 3 && j == n - 1) { continue }
+            let q = if s == 0 { k - 1 } else if s == 1 { k + 1 } else if s == 2 { k - n } else { k + n }
+            if dist[q] >= far * far { continue }
+            let (a, b) = (i.to_f32() - (near[q] % n).to_f32(), j.to_f32() - (near[q] / n).to_f32())
+            if a * a + b * b < dist[k] {
+                dist[k] = a * a + b * b
+                near[k] = near[q]
+            }
+        }
+    } } }
+    near
+}
+
+fn Shore.at(s: Shore, x: f32, z: f32) -> Place {
+    if s.n == 0 { return Place {} }
+    let m = (s.n - 1).to_f32()
+    let (u, v) = (clampf((x - s.origin_x) / s.cell, 0.0, m), clampf((z - s.origin_z) / s.cell, 0.0, m))
+    let (fu, fv) = (std.f32.min(u.floor(), m - 1.0), std.f32.min(v.floor(), m - 1.0))
+    let k = (fv.to_u64() * s.n.to_u64() + fu.to_u64()) * 8
+    let (r, d) = (k + 8, k + s.n.to_u64() * 8)
+    let (a, b) = (std.simd.f32x4.splat(u - fu), std.simd.f32x4.splat(v - fv))
+    let o: [f32; 8] = [0.0; 8]
+    for i in [0u64, 4] {
+        let (p, q) = (std.simd.f32x4.load_slice(s.map, k + i), std.simd.f32x4.load_slice(s.map, d + i))
+        let top = p.add(std.simd.f32x4.load_slice(s.map, r + i).sub(p).mul(a))
+        let low = q.add(std.simd.f32x4.load_slice(s.map, d + 8 + i).sub(q).mul(a))
+        top.add(low.sub(top).mul(b)).store_slice(mut o, i)
+    }
+    Place { ground: o[0], arrive: o[1], gain: o[2], calm: o[3], dir_x: o[4], dir_z: o[5], edge: o[6], climb: o[7] }
+}
+
+// The traced wave. Every line below has a twin in the shader; see `SHORE` in ocean_wgsl.blood.
+
+/// Height of crest number `m` over the average, varying along the crest.
+fn Shore.crest(s: Shore, m: f32, along: f32) -> f32 {
+    let count = (LOOP.to_f32() / s.period).round()
+    0.45 + 1.1 * noise(along / 70.0, (m - count * (m / count).floor()) * 5.0, 7)
+}
+fn Shore.phase(s: Shore, arrive: f32, x: f32, z: f32, t: f32) -> f32 { (t - arrive) / s.period + 0.35 * noise(x / 70.0, z / 70.0, 3) }
+fn Shore.wave(s: Shore, g: Place, x: f32, z: f32, t: f32, w: Weather) -> Motion {
+    let depth = -g.ground
+    let f = fade(0, depth, s.deep)
+    let share = g.calm * (1.0 - f * f).sqrt()
+    if depth <= 0.02 || share * g.gain <= 0.001 { return Motion {} }
+    let along = x * s.across_x + z * s.across_z
+    let p = s.phase(g.arrive, x, z, t)
+    let u = p - p.floor()
+    let h0 = 0.85 * w.height() * g.gain * share
+    let limit = 0.78 * depth
+    let c = TAU / s.period / number(TAU / s.period, std.f32.max(depth, 0.15))
+    // Crests over the depth limit break; the rest grow a steeper front the shallower it gets.
+    let steep = smooth(0.15, 0.9, h0 / limit)
+    let front = clampf(std.f32.max(0.5 - 0.42 * steep, 1.3 * std.f32.min(h0, limit) / (c * s.period)), 0.04, 0.5)
+    let q = 1.0 + 2.0 * smooth(0.05, 0.6, h0 / limit)
+    let rise = u > 1.0 - front
+    let tall = std.f32.max(h0 * s.crest(p.floor() + (if rise { 1.0 } else { 0.0 }), along), 0.0001)
+    let h = tall * limit / (tall * tall + limit * limit).sqrt()
+    let v = if rise { (1.0 - u) / front } else { u / (1.0 - front) }
+    let shape = (0.5 + 0.5 * (3.1415927 * v).cos()).pow(q)
+    let mean = h0 * limit / (h0 * h0 + limit * limit).sqrt() * 0.5 * q.pow(-0.42)
+    let y = h * shape - mean
+    let lean = h * shape * w.choppy * lerp(0.4, 0.9, steep)
+    let run = c * clampf(y / std.f32.max(depth, 0.3), -0.6, 1.0)
+    let slope = if rise { h / (front * s.period) } else { -h / ((1.0 - front) * s.period) }
+    Motion { dx: g.dir_x * lean, dy: y, dz: g.dir_z * lean, vx: g.dir_x * run, vy: slope * (3.1415927 * v).sin(), vz: g.dir_z * run }
+}
+/// How high above still water the edge of the sea reaches now.
+fn Shore.swash(s: Shore, g: Place, x: f32, z: f32, t: f32, w: Weather) -> f32 {
+    let along = x * s.across_x + z * s.across_z
+    let p = s.phase(g.edge, x, z, t)
+    let top: f32 = 0.0
+    for i in 0..2u32 {
+        let m = p.floor() - i.to_f32()
+        let u = (p - m) / 1.2
+        if u < 1.0 { top = std.f32.max(top, 4.0 * u * (1.0 - u) * s.reach(g, m, along, x, z, w)) }
+    }
+    top
+}
+/// Highest level wave `m` reaches on the beach.
+fn Shore.reach(s: Shore, g: Place, m: f32, along: f32, x: f32, z: f32, w: Weather) -> f32 {
+    g.climb * g.calm * w.height().sqrt() * s.crest(m, along) * (0.8 + 0.4 * noise(x / 6.0 + m * 3.0, z / 6.0, 11))
+}
+/// Surface of the thin sheet over ground at `ground` when the edge stands at `edge`; just under the ground where it is dry.
+fn sheet(ground: f32, edge: f32) -> f32 { if edge > ground { ground + 0.22 * (edge - ground) } else { ground - 0.02 } }

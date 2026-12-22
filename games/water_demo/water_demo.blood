@@ -1,0 +1,86 @@
+/// SCENE = ocean, gale, beach, river, boat, under. START = seconds to skip. EYE = "x y z tx ty tz" overrides the camera.
+namespace water_demo
+
+pub struct Game {
+    app: app.App
+    frame: gfx.Frame
+    batch: gfx.Batch
+    water: water.Water
+    scene: str
+    env: gfx.Environment
+    cam: gfx.Camera
+    clock: f64
+    tick_ns: u64 = 0
+    ticks: u64 = 0
+}
+fn v3(x: f32, y: f32, z: f32) -> math.Vec3 { math.Vec3.new(x, y, z) }
+
+pub fn init() -> Game needs { rhi.Host, rhi.Plat } {
+    let a = app.App.open("Bones water", 1280, 720)
+    let f = gfx.Frame.new()
+    let b = gfx.Batch.new(f)
+    let scene = app.env("SCENE") ?? "ocean"
+    let e = gfx.Environment { sun_dir: v3(-0.55, 0.42, -0.75), fog_density: 0.00006, fog_falloff: 0.002 }
+    let cam = gfx.Camera { eye: v3(0.0, 4.5, 0.0), target: v3(-3.0, 3.2, -10.0) }
+    let d = water.WaterDesc {}
+    if scene == "gale" {
+        d.weather = water.Weather.gale()
+        d.look = water.Look.storm()
+        e = gfx.Environment { sun_dir: v3(-0.5, 0.30, -0.8), sun_color: v3(2.6, 2.4, 2.1), zenith: v3(0.20, 0.25, 0.30), horizon: v3(0.52, 0.56, 0.58), fog_density: 0.0006, fog_falloff: 0.004 }
+        cam = gfx.Camera { eye: v3(0.0, 6.5, 0.0), target: v3(-4.0, 5.0, -10.0) }
+    }
+    let w = water.Water.new(f, d)
+    let start: f64 = if app.env("START") is .Some(s) { std.num.parse_f64(s) ?? 0.0 } else { 0.0 }
+    if app.env("EYE") is .Some(s) {
+        let n = [(std.num.parse_f64(p) ?? 0.0).to_f32() for p in s.replace(",", " ").split(" ")]
+        if n.len() >= 6 { cam = gfx.Camera { eye: v3(n[0], n[1], n[2]), target: v3(n[3], n[4], n[5]) } }
+    }
+    Game { app: a, frame: f, batch: b, water: w, scene, env: e, cam, clock: start }
+}
+
+pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat } {
+    if !g.app.begin() { return }
+    g.clock += g.app.dt.to_f64()
+    let t0 = std.perf.now_ns()
+    g.water.tick(g.clock)
+    g.tick_ns += std.perf.now_ns() - t0
+    g.ticks += 1
+    let cam = g.cam
+    g.batch.clear()
+    g.batch.upload()
+    g.water.upload(cam, g.app.w, g.app.h)
+    g.frame.begin(g.app.w, g.app.h, g.clock, cam, g.env, [])
+    let c = rhi.Cmd.new()
+    g.water.compute(mut c)
+    for k in 0..gfx.CASCADES {
+        g.frame.begin_shadow(mut c, k)
+        g.batch.cast(mut c)
+        c.end()
+    }
+    g.frame.begin_opaque(mut c)
+    g.batch.draw(mut c)
+    c.end()
+    g.frame.begin_late(mut c)
+    g.water.draw_late(mut c)
+    g.batch.draw_late(mut c)
+    c.end()
+    g.frame.finish(mut c)
+    let _ = c.submit()
+    g.app.end()
+}
+pub fn main() -> u8 {
+    provide { rhi.Host, rhi.Plat } {
+        let g = init()
+        while !g.app.quit { frame(mut g) }
+        app.log("gpu ms: water compute ${rhi.timing(10)} late ${rhi.timing(2)} opaque ${rhi.timing(1)}; cpu tick us ${g.tick_ns / 1000 / g.ticks}")
+        0
+    }
+}
+@export("bones_start") pub fn web_start() -> u64 { provide { rhi.Host, rhi.Plat } { std.hot.box_new(init()) } }
+@export("bones_frame") pub fn web_frame(h: u64) {
+    provide { rhi.Host, rhi.Plat } {
+        let g: Game = std.hot.box_take(h)
+        frame(mut g)
+        std.hot.box_put(h, move g)
+    }
+}

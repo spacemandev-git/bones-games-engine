@@ -1,0 +1,107 @@
+namespace water
+
+/// The traced shore wave: twin of shore.blood. Needs `shore_map` with two vec4f per sample.
+const SHORE: str = """
+struct Place { ground: f32, arrive: f32, gain: f32, calm: f32, dir: vec2f, edge: f32, climb: f32 };
+fn place(p: vec2f) -> Place {
+  if (water.shore.x < 1.0) { return Place(-1000.0, 0.0, 0.0, 1.0, vec2f(1, 0), 0.0, 0.0); }
+  let m = water.shore.x - 1.0; let u = clamp((p - water.shore.zw) / water.shore.y, vec2f(0), vec2f(m)); let f = min(floor(u), vec2f(m - 1.0)); let t = u - f; let n = u32(water.shore.x); let k = (u32(f.y) * n + u32(f.x)) * 2u; let d = k + 2u * n;
+  let a = mix(mix(shore_map[k], shore_map[k + 2u], t.x), mix(shore_map[d], shore_map[d + 2u], t.x), t.y); let b = mix(mix(shore_map[k + 1u], shore_map[k + 3u], t.x), mix(shore_map[d + 1u], shore_map[d + 3u], t.x), t.y);
+  return Place(a.x, a.y, a.z, a.w, b.xy, b.z, b.w);
+}
+fn crest(m: f32, along: f32) -> f32 { let n = round(1200.0 / water.shore2.x); return 0.45 + 1.1 * w_noise(vec2f(along / 70.0, (m - n * floor(m / n)) * 5.0), 7u); }
+fn phase(arrive: f32, p: vec2f) -> f32 { return (water.now.z - arrive) / water.shore2.x + 0.35 * w_noise(p / 70.0, 3u); }
+struct Breaker { shift: vec3f, foam: f32, front: f32, speed: f32 };
+fn shore_wave(g: Place, p: vec2f) -> Breaker {
+  let depth = -g.ground; let f = smoothstep(0.3 * water.shore2.y, water.shore2.y, depth); let share = g.calm * sqrt(1.0 - f * f); if (depth <= 0.02 || share * g.gain <= 0.001) { return Breaker(vec3f(0), 0.0, 0.0, 0.0); }
+  let along = dot(p, water.shore2.zw); let ph = phase(g.arrive, p); let u = fract(ph); let h0 = 0.85 * water.state.w * g.gain * share; let limit = 0.78 * depth;
+  let w = TAU / water.shore2.x; let c = 9.81 / w * sqrt(tanh(min(w * w / 9.81 * max(depth, 0.15), 20.0)));
+  let steep = smoothstep(0.15, 0.9, h0 / limit); let front = clamp(max(0.5 - 0.42 * steep, 1.3 * min(h0, limit) / (c * water.shore2.x)), 0.04, 0.5); let q = 1.0 + 2.0 * smoothstep(0.05, 0.6, h0 / limit);
+  let rise = u > 1.0 - front; let tall = max(h0 * crest(floor(ph) + select(0.0, 1.0, rise), along), 1e-4); let h = tall * limit / sqrt(tall * tall + limit * limit);
+  let v = select(u / (1.0 - front), (1.0 - u) / front, rise); let shape = pow(0.5 + 0.5 * cos(3.1415927 * v), q); let mean = h0 * limit / sqrt(h0 * h0 + limit * limit) * 0.5 * pow(q, -0.42);
+  let lean = h * shape * water.swell.w * mix(0.4, 0.9, steep);
+  // Broken water: tumbling at the front, a trail behind it.
+  let broken = smoothstep(0.75, 1.25, tall / limit); let roll = select(exp(-u * water.shore2.x / 0.5), smoothstep(1.0, 0.35, v), rise);
+  return Breaker(vec3f(g.dir.x * lean, h * shape - mean, g.dir.y * lean), broken * roll, h, c);
+}
+fn reach(g: Place, m: f32, along: f32, p: vec2f) -> f32 { return g.climb * g.calm * sqrt(water.state.w) * crest(m, along) * (0.8 + 0.4 * w_noise(vec2f(p.x / 6.0 + m * 3.0, p.y / 6.0), 11u)); }
+// x: how high the edge of the sea stands. y: highest recent edge. z: seconds since the water left this ground.
+fn swash(g: Place, p: vec2f) -> vec3f {
+  let along = dot(p, water.shore2.zw); let ph = phase(g.edge, p); var o = vec3f(0, 0, 99);
+  for (var i = 0; i < 5; i++) { let m = floor(ph) - f32(i); let u = (ph - m) / 1.2; let r = reach(g, m, along, p); if (u < 1.0) { o.x = max(o.x, 4.0 * u * (1.0 - u) * r); }
+    o.y = max(o.y, r * step(0.5, u) * (1.0 - 0.07 * u)); if (r > g.ground) { let left = 0.5 + 0.5 * sqrt(max(1.0 - g.ground / max(r, 1e-3), 0.0)); if (u > left) { o.z = min(o.z, (u - left) * 1.2 * water.shore2.x); } } }
+  return o;
+}
+"""
+
+/// Camera-centred maps in three rings: shore waves, foam that lives from frame to frame, and where spray leaves.
+const CLIP: str = """
+struct Drop { at: vec4f, vel: vec4f };  // position, seconds left; velocity, size
+@group(0) @binding(1) var<storage, read> shore_map: array<vec4f>;
+@group(0) @binding(2) var<storage, read_write> foam: array<u32>;
+@group(0) @binding(3) var moves: texture_2d_array<f32>;
+@group(0) @binding(4) var slopes: texture_2d_array<f32>;
+@group(0) @binding(5) var wrap: sampler;
+@group(0) @binding(6) var shape_out: texture_storage_2d_array<rgba16float, write>;  // shore displacement, edge height
+@group(0) @binding(7) var foam_out: texture_storage_2d_array<rgba16float, write>;   // fresh, old, stirred sand, still ground
+@group(0) @binding(8) var<storage, read_write> drops: array<Drop>;
+@group(0) @binding(9) var<storage, read_write> head: atomic<u32>;
+fn spray(at: vec3f, vel: vec3f, size: f32, life: f32) { let i = atomicAdd(&head, 1u) % arrayLength(&drops); drops[i] = Drop(vec4f(at, life), vec4f(vel, size)); }
+@compute @workgroup_size(8, 8, 3) fn main(@builtin(global_invocation_id) id: vec3u) {
+  let l = id.z; let cell = CELL * pow(4.0, f32(l)); let c = vec2i(floor(water.clip.xy / cell)) - 256; let t = vec2i(id.xy); let i = c + ((t - c) & vec2i(511)); let p = (vec2f(i) + 0.5) * cell;
+  let was = vec2i(floor(water.clip.zw / cell)) - 256; let at = l * 262144u + id.y * 512u + id.x; var old = unpack2x16float(foam[at]); if (any(i < was) || any(i >= was + 512)) { old = vec2f(0); }
+  let g = place(p); let depth = -g.ground; let k = w_fade(depth) * g.calm; var b = Breaker(vec3f(0), 0.0, 0.0, 0.0); if (depth < water.shore2.y) { b = shore_wave(g, p); }
+  var stretch = 0.0; var m = vec3f(0); var slope = vec2f(0); for (var j = 0u; j < 4u; j++) { if (k[j] <= 0.0) { continue; } let uv = w_patch(j, p); let lod = max(log2(cell * 256.0 / water.side[j]), 0.0); let s = textureSampleLevel(slopes, wrap, uv, j, lod); stretch += (s.z + s.w) * k[j]; slope += s.xy * k[j]; if (j < 3u) { m += textureSampleLevel(moves, wrap, uv, j, lod).xyz * k[j]; } }
+  let dt = water.now.w; var edge = 0.0; if (g.ground > -3.0 && g.ground < 6.0) { edge = swash(g, p).x; }
+  // Where the surface folds, crests break.
+  let fold = 1.0 + stretch; let limit = 0.42 + 0.1 * f32(l); let crisp = smoothstep(limit, limit - 0.38, fold) * water.state.y * smoothstep(3.0, 9.0, water.wind.x);
+  let rush = smoothstep(0.0, 0.05, edge - g.ground) * smoothstep(0.10, 0.02, edge - g.ground) * step(-0.05, g.ground);
+  var hull = 0.0; for (var h = 0u; h < 8u; h++) { let H = water.hulls[h]; if (H.size.x <= 0.0) { continue; } let d = p + m.xz - H.at.xy; let a = dot(d, H.at.zw) / H.size.x; let e = abs(dot(d, vec2f(-H.at.w, H.at.z))) / H.size.y; if (abs(a) > 1.6 || e > 2.5) { continue; }
+    let half = sqrt(max(1.0 - max(a, 0.0) * max(a, 0.0), 0.0)); let v = clamp(abs(H.size.z) / 5.0, 0.0, 1.0); hull = max(hull, v * (smoothstep(0.35, 0.0, abs(e - half - 0.1)) * step(a, 1.02) * step(-1.0, a) + 0.9 * smoothstep(1.25, 0.7, e) * step(a, -0.95) * step(-1.4, a))); }
+  let src = clamp(max(max(crisp, b.foam), max(rush * 0.7 * step(0.01, g.climb), hull)), 0.0, 1.0);
+  let fresh = max(old.x * exp(-dt / 0.9), src); let lace = clamp(old.y * exp(-dt / mix(9.0, 5.0, smoothstep(2.0, 0.0, depth))) + fresh * dt * 1.3, 0.0, 1.0);
+  foam[at] = pack2x16float(vec2f(fresh, lace));
+  textureStore(shape_out, id.xy, l, vec4f(b.shift, edge)); textureStore(foam_out, id.xy, l, vec4f(fresh, lace, b.foam, max(g.ground, -200.0)));
+  if (dt <= 0.0 || l == 2u) { return; }
+  let r = w_hash(i.x, i.y, u32(water.lens.z)); let lucky = w_unit(r); let r2 = w_unit(r * 747796405u + 1u); let r3 = w_unit(r * 277803737u + 7u); let pos = vec3f(p.x, water.now.x, p.y) + m + b.shift; let blow = vec2f(cos(water.wind.y), sin(water.wind.y)) * water.wind.x;
+  let area = cell * cell * dt;
+  if (crisp > 0.55 && lucky < area * 9.0 * (crisp - 0.55) * smoothstep(8.0, 20.0, water.wind.x)) { spray(pos, vec3f(blow.x * (0.45 + 0.4 * r2), 1.0 + 2.5 * r3, blow.y * (0.45 + 0.4 * r2)), 0.10 + 0.35 * r2 * r3, 0.6 + 1.3 * r2); }
+  if (b.foam > 0.6 && b.front > 0.35 && lucky < area * 7.0) { let v = b.speed; spray(pos + vec3f(0, 0.1, 0), vec3f(g.dir.x * v * (0.7 + 0.5 * r2), (0.8 + 2.4 * r3) * sqrt(b.front), g.dir.y * v * (0.7 + 0.5 * r2)), 0.05 + 0.22 * r2 * r3, 0.4 + 0.8 * r3); }
+  if (hull > 0.6 && lucky < area * 60.0 * (hull - 0.5)) { let H = water.hulls[0]; let side = sign(dot(p + m.xz - H.at.xy, vec2f(-H.at.w, H.at.z))); let v = abs(H.size.z); spray(pos, vec3f(H.at.z * v * 0.5, 0.5 + 0.35 * v * r3, H.at.w * v * 0.5) + vec3f(-H.at.w, 0, H.at.z) * side * v * 0.4 * r2, 0.04 + 0.18 * r2 * r3, 0.3 + 0.7 * r3); }
+}
+"""
+
+const DROPS: str = """
+struct Drop { at: vec4f, vel: vec4f };
+@group(0) @binding(1) var<storage, read_write> drops: array<Drop>;
+@compute @workgroup_size(64) fn main(@builtin(global_invocation_id) id: vec3u) {
+  var d = drops[id.x]; if (d.at.w <= 0.0) { return; } let dt = water.now.w; let blow = vec3f(cos(water.wind.y), 0, sin(water.wind.y)) * water.wind.x * 0.8;
+  let drag = 0.35 / max(d.vel.w, 0.05); let v = blow + (d.vel.xyz - blow) * exp(-drag * dt) - vec3f(0, 9.81 * dt, 0); d.at = vec4f(d.at.xyz + v * dt, d.at.w - dt); d.vel = vec4f(v, d.vel.w * (1.0 + 0.9 * dt)); drops[id.x] = d;
+}
+"""
+
+/// The foam pattern: a height map whose upper part, cut at 1 - coverage, looks like rafts, then lace, then streaks.
+const PATTERN: str = """
+@group(0) @binding(1) var pattern_out: texture_storage_2d<rgba8unorm, write>;
+fn cell(p: vec2f, n: i32, s: u32) -> vec2f {
+  let q = p * f32(n); let b = vec2i(floor(q)); var d = vec2f(9);
+  for (var y = -1; y <= 1; y++) { for (var x = -1; x <= 1; x++) { let i = b + vec2i(x, y); let w = ((i % n) + n) % n; let o = vec2f(i) + vec2f(w_unit(w_hash(w.x, w.y, s)), w_unit(w_hash(w.x, w.y, s + 1u))) - q; let e = dot(o, o); if (e < d.x) { d = vec2f(e, d.x); } else if (e < d.y) { d.y = e; } } }
+  return sqrt(d);
+}
+fn tiled(p: vec2f, n: i32, s: u32) -> f32 { let q = p * f32(n); let f = floor(q); let i = vec2i(f); let t = q - f; let k = t * t * (3.0 - 2.0 * t); let a = ((i % n) + n) % n; let b = (a + 1) % n;
+  return mix(mix(w_unit(w_hash(a.x, a.y, s)), w_unit(w_hash(b.x, a.y, s)), k.x), mix(w_unit(w_hash(a.x, b.y, s)), w_unit(w_hash(b.x, b.y, s)), k.x), k.y); }
+fn soft(p: vec2f, n: i32, s: u32) -> f32 { return (tiled(p, n, s) * 0.5 + tiled(p, n * 2, s + 9u) * 0.27 + tiled(p, n * 4, s + 17u) * 0.15 + tiled(p, n * 8, s + 23u) * 0.08); }
+@compute @workgroup_size(8, 8) fn main(@builtin(global_invocation_id) id: vec3u) {
+  let p = (vec2f(id.xy) + 0.5) / vec2f(textureDimensions(pattern_out)); let w = p + 0.045 * (vec2f(soft(p, 5, 31u), soft(p, 5, 47u)) - 0.5) + 0.012 * (vec2f(soft(p, 17, 61u), soft(p, 17, 67u)) - 0.5);
+  let a = cell(w, 9, 1u); let b = cell(w, 23, 5u); let c = cell(p, 61, 9u); let wall = vec3f(1) - smoothstep(vec3f(0), vec3f(0.55, 0.6, 0.7), vec3f(a.y - a.x, b.y - b.x, c.y - c.x));
+  let lace = clamp(0.5 * max(wall.x, wall.y * 0.72) + 0.16 * wall.z + 0.5 * soft(p, 4, 77u) - 0.06, 0.0, 1.0); let bubble = clamp(0.45 * (1.0 - c.x) + 0.55 * soft(p, 32, 83u), 0.0, 1.0);
+  textureStore(pattern_out, id.xy, vec4f(lace, bubble, soft(p, 3, 91u), soft(p, 40, 97u)));
+}
+"""
+const PATTERN_MIPS: str = """
+@group(0) @binding(0) var a: texture_2d<f32>;
+@group(0) @binding(1) var o: texture_storage_2d<rgba8unorm, write>;
+@compute @workgroup_size(8, 8) fn main(@builtin(global_invocation_id) id: vec3u) {
+  if (any(id.xy >= textureDimensions(o))) { return; } var s = vec4f(0); for (var i = 0u; i < 4u; i++) { s += textureLoad(a, id.xy * 2u + vec2u(i & 1u, i >> 1u), 0); } textureStore(o, id.xy, s * 0.25);
+}
+"""
