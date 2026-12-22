@@ -3,7 +3,7 @@ namespace foliage
 /// The ground as shaders see it, at group 1: heights, normals, what grows where, and one colour for near and far, so
 /// grass can melt into it. Append after `gfx.PRELUDE` and `WIND`.
 pub const TURF: str = """
-struct FTurf { origin: vec2f, size: f32, cell: f32, n: vec4f, grass: vec4f, dry: vec4f, dirt: vec4f, litter: vec4f, moss: vec4f };
+struct FTurf { origin: vec2f, size: f32, cell: f32, n: vec4f, grass: vec4f, dry: vec4f, dirt: vec4f, litter: vec4f, moss: vec4f, canopy: vec4f };
 @group(1) @binding(0) var<uniform> turf: FTurf;
 @group(1) @binding(1) var turf_heights: texture_2d<f32>;
 @group(1) @binding(2) var turf_masks: texture_2d<f32>;
@@ -20,7 +20,7 @@ fn turf_albedo(xz: vec2f, m: vec4f, px: f32) -> vec3f {
   let leaf = fw_hash(floor(xz * 26.0 + 3.0 * vec2f(fw_noise(xz * 9.0), fw_noise(xz * 9.0 + 40.0)))); let speck = mix(0.5, leaf, near);
   let litter = turf.litter.rgb * mix(vec3f(0.55, 0.50, 0.45), vec3f(1.45, 1.30, 1.05), speck * 0.6 + b * 0.4) * (0.6 + 0.8 * c); let moss = turf.moss.rgb * (0.55 + 0.6 * b + 0.45 * c);
   let floor_ = mix(litter, moss, smoothstep(0.50, 0.66, d * 0.6 + a * 0.4)); let dirt = turf.dirt.rgb * (0.55 + 0.45 * a + 0.35 * b + 0.25 * c);
-  var g = turf_meadow(xz) * (0.72 + 0.36 * b + 0.2 * c); g = mix(floor_, g, smoothstep(0.1, 0.6, m.r + (b - 0.5) * 0.3)); return mix(g, dirt, smoothstep(0.35, 0.65, m.b + (a - 0.5) * 0.35 + (b - 0.5) * 0.25));
+  var g = turf_meadow(xz) * (0.72 + 0.36 * b + 0.2 * c); g = mix(floor_, g, smoothstep(0.1, 0.6, m.r + (b - 0.5) * 0.3)); g = mix(g, turf.canopy.rgb, m.g * saturate((px - 0.15) * 3.0)); return mix(g, dirt, smoothstep(0.35, 0.65, m.b + (a - 0.5) * 0.35 + (b - 0.5) * 0.25));
 }
 """
 const GROUND: str = """
@@ -33,7 +33,7 @@ struct O { @builtin(position) p: vec4f, @location(0) w: vec3f };
 @fragment fn fs(i: O) -> @location(0) vec4f {
   let d = distance(i.w, bones.eye.xyz); let px = d * 2.0 / (bones.proj[1][1] * bones.screen.y); let m = turf_mask(i.w.xz); let c = turf_albedo(i.w.xz, m, px); let e = 0.02 + px; let fine = saturate(0.03 / px);
   let q = i.w.xz; let bump = vec2f(fw_noise((q + vec2f(e, 0)) * 9.0) - fw_noise((q - vec2f(e, 0)) * 9.0), fw_noise((q + vec2f(0, e)) * 9.0) - fw_noise((q - vec2f(0, e)) * 9.0)) * fine;
-  let n = normalize(turf_normal(q) - vec3f(bump.x, 0, bump.y) * 0.45); let far = smoothstep(0.75, 1.0, d / bones.cascade_far.w); var s = bones_surface(c * mix(1.0, mix(1.0, 0.22, m.g), far), n, 0.92, 0.0);
+  let n = normalize(turf_normal(q) - vec3f(bump.x, 0, bump.y) * 0.45); let far = smoothstep(0.75, 1.0, d / bones.cascade_far.w); var s = bones_surface(c * mix(1.0, mix(1.0, 0.5, m.g), far) * mix(1.0, 0.42, m.r * (1.0 - m.b) * saturate(1.0 - px * 12.0)), n, 1.0, 0.0);
   s.ao = mix(1.0, 0.45, m.g) * mix(1.0, 0.7, m.r * saturate(1.0 - px * 12.0)); s.ior = 1.25; return vec4f(bones_fog(bones_light(s, i.w, i.p.xy), i.w), 1);
 }
 """
@@ -45,6 +45,8 @@ struct O { @builtin(position) p: vec4f, @location(0) w: vec3f };
     pub dirt: math.Vec3 = math.Vec3 { x: 0.150, y: 0.105, z: 0.065 }
     pub litter: math.Vec3 = math.Vec3 { x: 0.105, y: 0.062, z: 0.032 }
     pub moss: math.Vec3 = math.Vec3 { x: 0.045, y: 0.075, z: 0.014 }
+    /// Woods too far away to draw as trees.
+    pub canopy: math.Vec3 = math.Vec3 { x: 0.045, y: 0.075, z: 0.022 }
 }
 /// Ground data on the GPU: heights, masks and colours. `Grass` grows from it; `draw` shows plain ground beneath.
 pub struct Turf {
@@ -85,7 +87,7 @@ pub fn Turf.new(f: gfx.Frame, land: geo.Heights, d: TurfDesc, mask: |f32, f32| -
     let all = rhi.VERTEX | rhi.FRAGMENT | rhi.COMPUTE
     let layout = rhi.layout([rhi.Slot.uniform(0, all), rhi.Slot.texture_raw(1, all, .D2), rhi.Slot.texture(2, all, .D2), rhi.Slot.sampler(3, all)])
     let u: Vec<f32> = [land.origin_x, land.origin_z, size, land.cell, land.n.to_f32(), 0.0, 0.0, 0.0]
-    for c in [d.grass, d.dry, d.dirt, d.litter, d.moss] { for v in [c.x, c.y, c.z, 0.0f32] { u.push(v) } }
+    for c in [d.grass, d.dry, d.dirt, d.litter, d.moss, d.canopy] { for v in [c.x, c.y, c.z, 0.0f32] { u.push(v) } }
     let ix: Vec<u32> = []
     for j in 0..64u32 { for i in 0..64u32 {
         let a = j * 65 + i

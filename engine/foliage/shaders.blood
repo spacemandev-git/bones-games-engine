@@ -85,8 +85,8 @@ fn f_crowd(k: u32, h: f32) -> f32 { return mix(1.0, 0.25 + 0.75 * smoothstep(0.1
 fn f_shade(albedo: vec3f, soft: vec3f, w: vec3f, at: vec3f, pixel: vec2f, open: f32, leafy: f32, k: u32, h: f32) -> vec3f {
   let v = normalize(bones.eye.xyz - w); let n = normalize(soft + v * max(0.35 - dot(soft, v), 0.0) * leafy); // leaves on the far side of a crown still face us
   let far = smoothstep(0.75, 1.0, distance(w, bones.eye.xyz) / bones.cascade_far.w); let crowd = f_crowd(k, h); let through = f_kinds[k & 31u].leaf.w * leafy;
-  let back = saturate(-dot(n, bones.sun_dir.xyz)); var s = bones_surface(albedo * mix(vec3f(1), vec3f(1.25, 1.12, 0.55), back * through) * mix(1.0, crowd * (0.45 + 0.55 * open), far), n, mix(0.9, 0.7, leafy), 0.0);
-  s.translucency = through * 1.5; s.ao = open * crowd; s.ior = mix(1.4, 1.33, leafy); return bones_fog(bones_light(s, at, pixel), w);
+  let back = saturate(-dot(n, bones.sun_dir.xyz)); var s = bones_surface(albedo * mix(vec3f(1), vec3f(1.25, 1.12, 0.55), back * through) * mix(1.0, crowd * (0.45 + 0.55 * open), far), n, mix(0.9, mix(0.78, 1.0, smoothstep(20.0, 90.0, distance(w, bones.eye.xyz))), leafy), 0.0);
+  s.translucency = through * 1.5; s.ao = open * crowd; s.ior = mix(1.4, 1.25, leafy); return bones_fog(bones_light(s, at, pixel), w);
 }
 @fragment fn fs(i: O) -> FOut {
   let k = i.k & 31u; let leafy = i.m == 1u; let layer = k * 4u + select(0u, 2u, leafy); var c = textureSample(f_pictures, f_repeat, i.uv, layer); let t = textureSample(f_pictures, f_repeat, i.uv, layer + 1u).xyz * 2.0 - 1.0;
@@ -106,8 +106,12 @@ fn f_shade(albedo: vec3f, soft: vec3f, w: vec3f, at: vec3f, pixel: vec2f, open: 
 @fragment fn far_fs(i: FFar) -> FOut {
   let k = i.k & 31u; let dx = dpdx(i.a.xy) / F_GRID; let dy = dpdy(i.a.xy) / F_GRID; let c = f_far_color_at(i, dx, dy); let w2 = 1.0 - i.b.z - i.b.w; let lift = f_mip_alpha(i.a.xy / F_GRID, 1024.0); let cover = f_sharp(c.a * lift, 0.40);
   let g = textureSampleGrad(f_far_normal, f_clamp, f_far_at(i.a.xy, i.f.x), k, dx, dy) * i.b.z + textureSampleGrad(f_far_normal, f_clamp, f_far_at(i.a.zw, i.f.y), k, dx, dy) * i.b.w + textureSampleGrad(f_far_normal, f_clamp, f_far_at(i.b.xy, i.f.z), k, dx, dy) * w2;
-  let a = max(c.a, 0.004); let raw = pow(c.rgb / a, vec3f(2.2)); let e = g / a; let leafy = saturate(e.z); let n = f_turn(f_unoct(clamp(e.xy * 2.0 - 1.0, vec2f(-1), vec2f(1))), f_yaw(i.k)); let v = normalize(bones.eye.xyz - i.w);
-  return FOut(vec4f(f_shade(raw * mix(vec3f(1), f_tint(i.k), leafy), n, i.w, i.w + v * f_kinds[k].size.x * f_scale(i.k) * 0.55, i.p.xy, saturate(e.w), leafy, i.k, i.h), cover), f_keep(i.e, i.p.xy));
+  let a = max(c.a, 0.004); let raw = pow(c.rgb / a, vec3f(2.2)); let e = g / a; let leafy = smoothstep(0.42, 0.56, e.w); let open = saturate(select(e.w, e.w - 0.52, e.w > 0.5) / 0.48); let deep = (e.z - 0.5) / 0.49 * length(f_kinds[k].size.xy) * f_scale(i.k); let n = f_turn(f_unoct(clamp(e.xy * 2.0 - 1.0, vec2f(-1), vec2f(1))), f_yaw(i.k)); let v = normalize(bones.eye.xyz - i.w);
+  // Hollows between branches lie deeper than their surroundings: the light a shadow map would keep out of them.
+  let main = select(select(i.f.z, i.f.y, i.b.w > max(i.b.z, w2)), i.f.x, i.b.z > max(i.b.w, w2)); let at = select(select(i.b.xy, i.a.zw, i.b.w > max(i.b.z, w2)), i.a.xy, i.b.z > max(i.b.w, w2)); let wide = 2.5 + lift * 4.0 - 4.0;
+  let around = textureSampleLevel(f_far_normal, f_clamp, f_far_at(at, main), k, wide); let cover_around = textureSampleLevel(f_far_color, f_clamp, f_far_at(at, main), k, wide).a; let hollow = (e.z - around.z / max(cover_around, 0.05)) * length(f_kinds[k].size.xy) / f_kinds[k].size.x;
+  let lit = mix(1.0, 0.30 + 0.85 * smoothstep(-0.16, 0.12, hollow), leafy);
+  return FOut(vec4f(f_shade(lit * raw * mix(vec3f(1), f_tint(i.k), leafy), n, i.w, i.w + v * deep, i.p.xy, open, leafy, i.k, i.h), cover), f_keep(i.e, i.p.xy));
 }
 """
 const PLANT_CAST: str = """
@@ -137,10 +141,10 @@ struct O { @builtin(position) p: vec4f, @location(0) n: vec3f, @location(1) uv: 
 }
 struct Out { @location(0) c: vec4f, @location(1) n: vec4f };
 @fragment fn bake_fs(i: O) -> Out {
-  let leafy = i.m == 1u; let layer = f_which.x * 4u + select(0u, 2u, leafy); var c = textureSampleBias(f_pictures, f_repeat, i.uv, layer, -0.5); let t = textureSample(f_pictures, f_repeat, i.uv, layer + 1u).xyz * 2.0 - 1.0; let g = normalize(i.n); let dp1 = dpdx(i.w); let dp2 = dpdy(i.w); let du1 = dpdx(i.uv); let du2 = dpdy(i.uv);
-  if (i.m == 2u) { c = vec4f(pow(f_kind.leaf.rgb, vec3f(1.0 / 2.2)), 1); } if (c.a < 0.4) { discard; }
+  let leafy = i.m == 1u; let layer = f_which.x * 4u + select(0u, 2u, leafy); var c = textureSampleBias(f_pictures, f_repeat, i.uv, layer, -0.5); let px = max(dot(dpdx(i.uv), dpdx(i.uv)), dot(dpdy(i.uv), dpdy(i.uv))) * 262144.0; let lift = 1.0 + max(0.5 * log2(max(px, 1e-8)), 0.0) * 0.25; let t = textureSample(f_pictures, f_repeat, i.uv, layer + 1u).xyz * 2.0 - 1.0; let g = normalize(i.n); let dp1 = dpdx(i.w); let dp2 = dpdy(i.w); let du1 = dpdx(i.uv); let du2 = dpdy(i.uv);
+  if (i.m == 2u) { c = vec4f(pow(f_kind.leaf.rgb, vec3f(1.0 / 2.2)), 1); } if (i.m == 1u && c.a * lift < 0.42 || c.a < 0.1) { discard; }
   let p2 = cross(dp2, g); let p1 = cross(g, dp1); let tx = p2 * du1.x + p1 * du2.x; let ty = p2 * du1.y + p1 * du2.y; let inv = inverseSqrt(max(max(dot(tx, tx), dot(ty, ty)), 1e-20)); let n = normalize(g * max(t.z, 0.2) + (tx * t.x + ty * t.y) * inv * select(0.75, 0.0, i.m == 2u));
-  return Out(vec4f(c.rgb, 1), vec4f(f_oct(n) * 0.5 + 0.5, select(1.0, 0.0, i.m == 0u), i.open));
+  return Out(vec4f(c.rgb, 1), vec4f(f_oct(n) * 0.5 + 0.5, i.p.z, i.open * 0.48 + select(0.52, 0.0, i.m == 0u)));
 }
 """
 /// Halves a picture: one mip from the one above.
