@@ -1,0 +1,204 @@
+namespace seq
+
+/// A camera position with its lens. Identity looks along -Z.
+@derive(Copy) pub struct View {
+    pub eye: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    pub rot: math.Quat = math.Quat { x: 0.0, y: 0.0, z: 0.0, w: 1.0 }
+    /// Vertical field of view in radians.
+    pub fov: f32 = 0.7
+    /// Metres to the plane in focus.
+    pub focus: f32 = 10.0
+    /// The f-number: 1.4 is a shallow focus, 16 a deep one.
+    pub stop: f32 = 5.6
+}
+/// Something a camera cares about: a box standing at `pos`.
+pub struct Subject {
+    pub name: str = ""
+    /// Centre of its base, on the ground.
+    pub pos: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    /// Facing, in radians about +Y. 0 faces -Z.
+    pub yaw: f32 = 0.0
+    /// Width, height and depth in metres.
+    pub size: math.Vec3 = math.Vec3 { x: 0.6, y: 1.8, z: 0.4 }
+    pub vel: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    pub grounded: bool = true
+}
+
+pub fn rad(degrees: f32) -> f32 { degrees * (std.f32.PI / 180.0) }
+pub fn deg(radians: f32) -> f32 { radians * (180.0 / std.f32.PI) }
+/// Field of view of a lens on a full-frame camera (a 24 mm tall gate).
+pub fn fov_of_lens(mm: f32) -> f32 { 2.0 * (12.0 / std.f32.max(mm, 1.0)).atan() }
+pub fn lens_of_fov(fov: f32) -> f32 { 12.0 / (std.f32.clamp(fov, 0.01, 3.0) * 0.5).tan() }
+/// The same angle within half a turn of 0.
+pub fn wrap(a: f32) -> f32 { std.f32.rem_euclid(a + std.f32.PI, std.f32.TAU) - std.f32.PI }
+/// Unit direction for a heading and a pitch (up is positive).
+pub fn heading(yaw: f32, pitch: f32) -> math.Vec3 {
+    let c = pitch.cos()
+    math.Vec3.new(-(yaw.sin()) * c, pitch.sin(), -(yaw.cos()) * c)
+}
+/// Heading of a direction on the ground plane.
+pub fn yaw_of(d: math.Vec3) -> f32 { (-d.x).atan2(-d.z) }
+pub fn turn(yaw: f32, pitch: f32, roll: f32) -> math.Quat { math.Quat.from_euler(.Yxz, yaw, pitch, roll) }
+pub fn smooth(k: f32) -> f32 {
+    let x = std.f32.clamp(k, 0.0, 1.0)
+    x * x * x * (x * (x * 6.0 - 15.0) + 10.0)
+}
+
+pub fn Subject.at(s: Subject, up: f32) -> math.Vec3 { s.pos.add(math.Vec3.new(0.0, s.size.y * up, 0.0)) }
+pub fn Subject.eyes(s: Subject) -> math.Vec3 { s.at(0.93) }
+pub fn Subject.facing(s: Subject) -> math.Vec3 { heading(s.yaw, 0.0) }
+/// Half its width as seen along a horizontal direction.
+pub fn Subject.half_width(s: Subject, along: math.Vec3) -> f32 {
+    let f = s.facing()
+    let (c, k) = ((f.x * along.x + f.z * along.z).abs(), (f.x * along.z - f.z * along.x).abs())
+    (s.size.x * c + s.size.z * k) * 0.5
+}
+/// The point of the box at -1..1 across, 0..1 up, -1..1 towards its front.
+pub fn Subject.point(s: Subject, across: f32, up: f32, front: f32) -> math.Vec3 {
+    let f = s.facing()
+    let r = math.Vec3.new(-f.z, 0.0, f.x)
+    s.at(up).add(r.scale(across * s.size.x * 0.5)).add(f.scale(front * s.size.z * 0.5))
+}
+
+pub fn View.look(eye: math.Vec3, target: math.Vec3, fov: f32) -> View {
+    let d = target.sub(eye)
+    let flat = (d.x * d.x + d.z * d.z).sqrt()
+    View { eye, rot: turn(if flat > 0.00001 { yaw_of(d) } else { 0.0 }, d.y.atan2(flat), 0.0), fov, focus: std.f32.max(d.length(), 0.05) }
+}
+pub fn View.forward(v: View) -> math.Vec3 { v.rot.mul_vec3(math.Vec3.NEG_Z) }
+pub fn View.right(v: View) -> math.Vec3 { v.rot.mul_vec3(math.Vec3.X) }
+pub fn View.up(v: View) -> math.Vec3 { v.rot.mul_vec3(math.Vec3.Y) }
+/// For `Frame.begin`.
+pub fn View.camera(v: View) -> gfx.Camera { gfx.Camera { eye: v.eye, target: v.eye.add(v.forward().scale(std.f32.max(v.focus, 0.1))), up: v.up(), fov: v.fov } }
+/// Where a point lands: x and y in -1..1 inside the frame (right and up), z metres in front. Behind the camera z is negative.
+pub fn View.project(v: View, p: math.Vec3, aspect: f32) -> math.Vec3 {
+    let q = v.rot.conjugate().mul_vec3(p.sub(v.eye))
+    let t = (v.fov * 0.5).tan()
+    let d = std.f32.max(q.z.abs(), 0.0001)
+    math.Vec3.new(q.x / (d * t * aspect), q.y / (d * t), -q.z)
+}
+/// Between two views at `k` 0..1. Views of nearly the same point travel around it instead of cutting through it.
+pub fn View.blend(a: View, b: View, k: f32) -> View {
+    let (pa, pb) = (a.eye.add(a.forward().scale(a.focus)), b.eye.add(b.forward().scale(b.focus)))
+    let (ra, rb) = (a.eye.sub(pa), b.eye.sub(pb))
+    let arc = ra.normalize_or_zero().dot(rb.normalize_or_zero())
+    let near = pa.distance(pb) < 0.5 * std.f32.min(a.focus, b.focus) && arc > -0.95
+    let eye = if near {
+        let q = math.Quat.IDENTITY.slerp(math.Quat.from_rotation_arc(ra, rb), k)
+        pa.lerp(pb, k).add(q.mul_vec3(ra.normalize_or_zero()).scale(std.f32.lerp(a.focus, b.focus, k)))
+    } else {
+        a.eye.lerp(b.eye, k)
+    }
+    View { eye, rot: a.rot.slerp(b.rot, k), fov: std.f32.lerp(a.fov, b.fov, k), focus: 1.0 / std.f32.lerp(1.0 / a.focus, 1.0 / b.focus, k), stop: std.f32.lerp(a.stop, b.stop, k) }
+}
+
+/// A value that trails its goal without overshoot. The motion is the exact solution for a goal moving in a straight line
+/// over the step, so 30, 60 and 144 Hz agree.
+@derive(Copy) pub struct Damp { pub x: f32 = 0.0, pub v: f32 = 0.0, goal: f32 = 0.0, live: bool = false }
+/// `lag` is how many seconds it trails a goal of constant speed. 0 follows exactly.
+pub fn Damp.tick(mut d: Damp, goal: f32, lag: f32, dt: f32) -> f32 {
+    if !d.live || lag <= 0.0001 || dt <= 0.0 {
+        if !d.live || dt > 0.0 {
+            d.v = if d.live { (goal - d.x) / dt } else { 0.0 }
+            d.x = goal
+        }
+        d.goal = goal
+        d.live = true
+        return d.x
+    }
+    let w = 2.0 / lag
+    let gv = (goal - d.goal) / dt
+    let e = d.x - d.goal + gv * lag
+    let k = d.v - gv + w * e
+    let s = (-(w * dt)).exp()
+    let left = (e + k * dt) * s
+    d.x = goal - gv * lag + left
+    d.v = gv + k * s - w * left
+    d.goal = goal
+    d.x
+}
+/// Jumps to a value and stops there.
+pub fn Damp.set(mut d: Damp, x: f32) { d = Damp { x, v: 0.0, goal: x, live: true } }
+/// The same for an angle: takes the short way round.
+pub fn Damp.tick_angle(mut d: Damp, goal: f32, lag: f32, dt: f32) -> f32 {
+    let g = if d.live { d.goal + wrap(goal - d.goal) } else { goal }
+    d.tick(g, lag, dt)
+}
+@derive(Copy) pub struct Damp3 { x: Damp = Damp {}, y: Damp = Damp {}, z: Damp = Damp {} }
+pub fn Damp3.tick(mut d: Damp3, goal: math.Vec3, lag: f32, lag_y: f32, dt: f32) -> math.Vec3 {
+    math.Vec3.new(d.x.tick(goal.x, lag, dt), d.y.tick(goal.y, lag_y, dt), d.z.tick(goal.z, lag, dt))
+}
+pub fn Damp3.set(mut d: Damp3, p: math.Vec3) {
+    d.x.set(p.x)
+    d.y.set(p.y)
+    d.z.set(p.z)
+}
+pub fn Damp3.at(d: Damp3) -> math.Vec3 { math.Vec3.new(d.x.x, d.y.x, d.z.x) }
+
+@overflow(wrap) fn hash(seed: u32, i: i32) -> f32 {
+    let h = seed * 0x9e3779b1u32 + (i + 1073741824).to_u32() * 0x85ebca6bu32
+    h = (h ^ (h >> 15)) * 0x2c1b3c6du32
+    h = (h ^ (h >> 12)) * 0x297a2d39u32
+    h = h ^ (h >> 15)
+    (h & 0xffffffu32).to_f32() / 8388607.5 - 1.0
+}
+/// Smooth random motion in about -1..1, one wave per unit of `t`.
+pub fn noise(seed: u32, t: f32) -> f32 {
+    let i = t.floor()
+    let f = t - i
+    let n = i.to_i32()
+    let (a, b) = (hash(seed, n) * f, hash(seed, n + 1) * (f - 1.0))
+    (a + (b - a) * smooth(f)) * 2.0
+}
+
+/// Camera shake. Add trauma for each knock; the picture moves with its square, so small knocks stay small.
+@derive(Copy) pub struct Shake {
+    /// 0..1.
+    pub trauma: f32 = 0.0
+    /// Trauma lost per second.
+    pub decay: f32 = 1.1
+    /// Largest turn in radians, and move in metres.
+    pub angle: f32 = 0.06
+    pub offset: f32 = 0.12
+    /// Waves per second.
+    pub rate: f32 = 11.0
+    pub t: f32 = 0.0
+}
+pub fn Shake.add(mut s: Shake, trauma: f32) { s.trauma = std.f32.clamp(s.trauma + trauma, 0.0, 1.0) }
+pub fn Shake.tick(mut s: Shake, dt: f32) {
+    s.t += dt
+    s.trauma = std.f32.max(s.trauma - s.decay * dt, 0.0)
+}
+pub fn Shake.apply(s: Shake, v: View) -> View {
+    if s.trauma <= 0.0 { return v }
+    let k = s.trauma * s.trauma
+    let t = s.t * s.rate
+    let r = turn(noise(1, t) * k * s.angle, noise(2, t) * k * s.angle, noise(3, t) * k * s.angle)
+    let m = math.Vec3.new(noise(4, t), noise(5, t), 0.0).scale(k * s.offset)
+    View { eye: v.eye.add(v.rot.mul_vec3(m)), rot: v.rot.mul(r), ..v }
+}
+/// The breath and sway of a camera held by hand. `amount` 1 is a careful operator, 3 is running.
+pub fn handheld(v: View, t: f32, amount: f32) -> View {
+    let k = amount * 0.006
+    let r = turn(sway(11, t) * k, sway(12, t) * k, sway(13, t) * k * 0.6)
+    let m = math.Vec3.new(sway(14, t), sway(15, t), sway(16, t)).scale(amount * 0.012)
+    View { eye: v.eye.add(v.rot.mul_vec3(m)), rot: v.rot.mul(r), ..v }
+}
+fn sway(seed: u32, t: f32) -> f32 { noise(seed, t * 0.45) + noise(seed + 40, t * 1.3) * 0.45 + noise(seed + 80, t * 3.7) * 0.12 }
+
+/// A number with a fixed count of decimals.
+pub fn num(x: f32, places: u32) -> str {
+    if !x.is_finite() { return "?" }
+    let p: f64 = 1.0
+    for _i in 0..places { p *= 10.0 }
+    let n = (x.to_f64().abs() * p + 0.5).floor().to_u64()
+    let q = p.to_u64()
+    let out: str = if x < 0.0 && n > 0 { "-${n / q}" } else { "${n / q}" }
+    if places > 0 {
+        let frac = "${n % q}"
+        out.push(".")
+        for _i in frac.len()..places.to_u64() { out.push("0") }
+        out.push(frac)
+    }
+    out
+}
