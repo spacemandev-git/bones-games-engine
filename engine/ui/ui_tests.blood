@@ -1,0 +1,191 @@
+namespace ui
+
+/// A made-up OpenType font with CFF outlines: "A" is a box, "V" a disc of radius 0.3, and the pair AV is kerned by -0.08.
+const TINY_OTF: str = "T1RUTwAKAIAAAwAgQ0ZGIIy2H3EAAAIIAAAAZUdQT1OwAb7DAAACcAAAAFBPUy8yRFlBGwAAARAAAABgY21hcAB9AIkAAAGsAAAAPGhlYWQwD6ZwAAAArAAAADZoaGVhBXoB+AAAAOQAAAAkaG10eAbWAGQAAALAAAAADG1heHAAA1AAAAABCAAAAAZuYW1lAJlcyAAAAXAAAAA8cG9zdAADAAAAAAHoAAAAIAABAAAAAQAAIm+jW18PPPUAAwPoAAAAAOdQsWoAAAAA51CxagAAAAACWAK8AAAAAwACAAAAAAAAAAEAAAMg/zgAAAKKAAAAMgJYAAEAAAAAAAAAAAAAAAAAAAADAABQAAADAAAAAwJHAZAABQAEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABAAAAAAAAAAAAAAAAPz8/PwAAAEEAVgMg/zgAAAAAAAAAAAAAAAAAAAAAAAAAAAAgAAIAAAAEADYAAQAAAAAAAQABAAAAAQAAAAAAAgABAAEAAwABBAkAAQACAAIAAwABBAkAAgACAARUUgBUAFIAAAACAAAAAwAAABQAAwABAAAAFAAEACgAAAAGAAQAAQACAEEAVv//AAAAQQBW////wP+sAAEAAAAAAAAAAwAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEABAEAAQEBAlQAAQEBEcACi4v47PlQBa4Pi/ASsxEAAAAAAAAiADcAAwEBBBA3+IgO+OzvFvlQ+CT9UAcO+R73wBb3Ofcb9xv3Ofc5+xv3G/s5+zn7G/sb+zn7Ofcb+xv3OR8OAAAAAAEAAAAKAB4ALAABREZMVAAIAAQAAAAA//8AAQAAAAFrZXJuAAgAAAABAAAAAQAEAAIAAAABAAgAAQAMAAQAAAABABIAAQABAAEAAQAC/7AB9AAAAlgAZAKKAAA="
+fn near(a: f32, b: f32, by: f32) -> bool { (a - b).abs() <= by }
+fn area_of(o: Outline) -> f32 {
+    let sum: f32 = 0.0
+    let from: u64 = 0
+    for e in o.ends {
+        let n = e.to_u64() - from
+        for k in 0..n {
+            let (i, j) = ((from + k) * 2, (from + (k + 1) % n) * 2)
+            sum += o.pts[i] * o.pts[j + 1] - o.pts[j] * o.pts[i + 1]
+        }
+        from = e.to_u64()
+    }
+    (sum * 0.5).abs()
+}
+test "an OpenType font with CFF curves and GPOS kerning reads right" {
+    let f = Font.parse("tiny", base64(TINY_OTF))
+    let .Ok(t) = f else { assert false; return }
+    let (a, v) = (t.glyph(65), t.glyph(86))
+    assert a == 1 && v == 2 && t.glyph(66) == 0
+    assert near(t.advance(a), 0.6, 0.001)
+    assert near(t.kerning(a, v), -0.08, 0.001) && t.kerning(v, a) == 0.0
+    assert near(area_of(t.outline(a)), 0.28, 0.0001)
+    assert near(area_of(t.outline(v)), std.f32.PI * 0.09, 0.003)
+}
+test "a broken font says so and never traps" {
+    assert Font.parse("x", [1, 2, 3]).is_err()
+    let whole = base64(TINY_OTF)
+    for n in 1..30u64 {
+        if Font.parse("cut", whole.slice(0, whole.len() * n / 30)) is .Ok(f) { let _ = f.outline(f.glyph(86)) }
+    }
+}
+test "the shipped fonts cover Latin, Greek and Cyrillic" {
+    let f = Fonts.new()
+    for c in "Aé€ßŁőΩψжЇ…–".chars() { for face in 0..4u32 { assert f.find(face, c).1 != 0 } }
+    let s = TextStyle { size: 100.0 }
+    assert f.layout("AV", s, 0.0, .None).w < f.layout("A", s, 0.0, .None).w + f.layout("V", s, 0.0, .None).w - 2.0
+}
+test "text wraps, aligns and hides its markup" {
+    let f = Fonts.new()
+    let s = TextStyle { size: 20.0 }
+    let l = f.layout("one two three four five", s, 100.0, .None)
+    assert l.lines > 1 && l.w <= 100.0
+    assert near(l.h, l.lines.to_f32() * 26.0, 0.5)
+    let plain = f.layout("a red word", s, 0.0, .Some(Markup {}))
+    let rich = f.layout("a <bad>red</> word", s, 0.0, .Some(Markup {}))
+    assert rich.glyphs.len() == plain.glyphs.len() && near(rich.w, plain.w, 0.01)
+    assert rich.glyphs[2].color.is_some() && rich.glyphs[7].color.is_none()
+    let right = f.layout("i\nwide", TextStyle { align: .Right, ..s }, 200.0, .None)
+    assert right.glyphs[0].x > 180.0
+}
+test "strings fill, count and fall back" {
+    let s = Strings.parse("[en]\na = Hi {who}\nn = {n} coin | {n} coins\nonly = here\n[uk]\na = Вітаю, {who}\nn = {n} монета | {n} монети | {n} монет")
+    let .Ok(t) = s else { assert false; return }
+    assert t.fill("a", [("who", "Ada")]) == "Hi Ada"
+    assert t.plural("n", 1) == "1 coin" && t.plural("n", 0) == "0 coins"
+    assert t.use_language("uk")
+    assert t.plural("n", 21) == "21 монета" && t.plural("n", 3) == "3 монети" && t.plural("n", 12) == "12 монет"
+    assert t.get("only") == "here" && t.missing.contains("only")
+    t.pseudo = true
+    let p = t.fill("a", [("who", "Ada")])
+    assert p.contains("Ada") && p.starts_with("[")
+    assert Strings.parse("[en]\nk = 1\nk = 2").is_err()
+}
+test "themes survive being written and read" {
+    let all = themes()
+    assert all.len() == 5
+    for t in all {
+        let .Ok(b) = Theme.parse(t.text()) else { assert false; return }
+        assert b.text() == t.text()
+    }
+    assert Theme.parse("radius wide").is_err() && Theme.parse("nonsense 3").is_err()
+}
+test "settings survive being written and read" {
+    let s = Settings {}
+    s.bindings.add("jump", "Jump", 44, PAD_A)
+    s.bindings.add("use", "Use", 8, PAD_X)
+    let was = s.text()
+    s.music = 0.25
+    s.access.palette = .RedGreen
+    s.access.text_scale = 1.4
+    assert s.bindings.rebind(0, 8) == "Use"
+    let t = Settings {}
+    t.bindings = Bindings {}
+    t.bindings.add("jump", "Jump", 44, PAD_A)
+    t.bindings.add("use", "Use", 8, PAD_X)
+    t.load("${s.text()}unknown 4\n")
+    assert t.text() == s.text() && t.text() != was
+    t.bindings.reset()
+    assert t.bindings.list[1].key == 8
+}
+
+/// Three buttons and a slider; answers which button was clicked, plus one.
+fn small_menu(mut u: Ui, mut x: f32) -> u32 {
+    let hit: u32 = 0
+    u.panel("menu", Area { anchor: .Center, w: .Px(300.0) })
+    if u.button("One") { hit = 1 }
+    if u.button("Two") { hit = 2 }
+    if u.button_as("Off", Button { off: true }) { hit = 9 }
+    let _ = u.slider("Level", mut x, 0.0, 1.0, 0.1)
+    if u.button("Three") { hit = 3 }
+    u.close()
+    hit
+}
+fn step(mut u: Ui, mut i: app.Input, mut x: f32, events: [app.Event]) -> u32 {
+    i.clear_edges()
+    for e in events { i.apply(e) }
+    u.begin(i, Pad.new(), 1280, 720, 1.0 / 60.0)
+    let hit = small_menu(mut u, mut x)
+    u.finish()
+    hit
+}
+fn press(k: u32) -> app.Event { app.Event { kind: app.EV_KEY_DOWN, code: k } }
+fn lift(k: u32) -> app.Event { app.Event { kind: app.EV_KEY_UP, code: k } }
+test "a click needs press and release on the same button" {
+    let (u, i, x) = (Ui.new(), app.Input.new(), 0.5f32)
+    let _ = step(mut u, mut i, mut x, [])
+    let .Some(r) = u.rect_of("Two") else { assert false; return }
+    let at = app.Event { kind: app.EV_MOUSE_MOVE, x: r.cx(), y: r.cy() }
+    assert step(mut u, mut i, mut x, [at, app.Event { kind: app.EV_BUTTON_DOWN, code: 1, x: at.x, y: at.y }]) == 0
+    assert u.busy
+    assert step(mut u, mut i, mut x, [app.Event { kind: app.EV_BUTTON_UP, code: 1, x: at.x, y: at.y }]) == 2
+    // Let go somewhere else and nothing happens.
+    let _ = step(mut u, mut i, mut x, [app.Event { kind: app.EV_BUTTON_DOWN, code: 1, x: at.x, y: at.y }])
+    assert step(mut u, mut i, mut x, [app.Event { kind: app.EV_MOUSE_MOVE, x: 5.0, y: 5.0 }, app.Event { kind: app.EV_BUTTON_UP, code: 1, x: 5.0, y: 5.0 }]) == 0
+}
+test "keys walk past what is switched off and move sliders" {
+    let (u, i, x) = (Ui.new(), app.Input.new(), 0.5f32)
+    let _ = step(mut u, mut i, mut x, [])
+    for _ in 0..3u32 {
+        let _ = step(mut u, mut i, mut x, [press(app.KEY_DOWN)])
+        let _ = step(mut u, mut i, mut x, [lift(app.KEY_DOWN)])
+    }
+    let _ = step(mut u, mut i, mut x, [press(app.KEY_RIGHT)])
+    assert near(x, 0.6, 0.001)
+    let _ = step(mut u, mut i, mut x, [lift(app.KEY_RIGHT), press(app.KEY_DOWN)])
+    assert step(mut u, mut i, mut x, [press(app.KEY_ENTER)]) == 3
+    // Past the end the focus wraps to the top.
+    let _ = step(mut u, mut i, mut x, [lift(app.KEY_DOWN), lift(app.KEY_ENTER)])
+    let _ = step(mut u, mut i, mut x, [press(app.KEY_DOWN)])
+    assert step(mut u, mut i, mut x, [press(app.KEY_ENTER)]) == 1
+}
+test "a dialog keeps the game's buttons out of reach" {
+    let (u, i) = (Ui.new(), app.Input.new())
+    let got = false
+    for k in 0..6u32 {
+        i.clear_edges()
+        if k == 3 { i.apply(app.Event { kind: app.EV_MOUSE_MOVE, x: 60.0, y: 30.0 }) }
+        if k == 4 { i.apply(app.Event { kind: app.EV_BUTTON_DOWN, code: 1, x: 60.0, y: 30.0 }) }
+        if k == 5 { i.apply(app.Event { kind: app.EV_BUTTON_UP, code: 1, x: 60.0, y: 30.0 }) }
+        u.begin(i, Pad.new(), 1280, 720, 0.02)
+        u.open("corner", Area { anchor: .TopLeft, w: .Px(200.0) })
+        if u.button("Behind") { got = true }
+        u.close()
+        let _ = u.pause_screen()
+        u.finish()
+    }
+    assert !got && u.busy
+}
+test "the check finds what is wrong with a bad screen" {
+    let u = Ui.new()
+    let found = check_screen(mut u, [(1280, 720)]) { v =>
+        v.open("bad", Area { anchor: .TopLeft, dx: 1200.0, look: .Panel, w: .Px(60.0) })
+        v.label("Far too long for sixty units")
+        v.close()
+        v.open("a", Area { anchor: .BottomLeft, look: .Panel, w: .Px(300.0), pad: 10.0 })
+        v.styled("Grey on grey", TextStyle { color: rgb(0x333a4a) }, false)
+        v.close()
+        v.open("b", Area { anchor: .BottomLeft, w: .Px(300.0) })
+        v.label("@no.such.key")
+    }
+    let kinds = [p.kind.clone() for p in found]
+    for k in ["clipped", "contrast", "overlap", "missing text", "structure"] { assert kinds.contains(k) }
+}
+test "a swipe is quick and long, a tap is short" {
+    let (s, i) = (Swiper {}, app.Input.new())
+    i.apply(app.Event { kind: app.EV_TOUCH_DOWN, code: 7, x: 300.0, y: 200.0 })
+    assert s.update(i, 1.0, 0.02) is .None
+    i.clear_edges()
+    i.apply(app.Event { kind: app.EV_TOUCH_UP, code: 7, x: 180.0, y: 210.0 })
+    assert s.update(i, 1.0, 0.1) is .Left
+}
+test "drawing culls what lies outside and batches the rest" {
+    let c = Canvas.new()
+    c.begin(100.0, 100.0)
+    for k in 0..50u32 { c.rect(rect(k.to_f32() * 10.0, 0.0, 8.0, 8.0), Paint {}) }
+    assert c.count() == 11
+}
