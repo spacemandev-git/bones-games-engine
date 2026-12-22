@@ -1,0 +1,250 @@
+namespace vehicle
+
+/// A sail with its foot on the boom. The sheet lets it swing until it draws; the crew trims it by itself unless told.
+@derive(Copy) pub struct Sail {
+    pub area: f32 = 18.0
+    /// Centre of effort, body space.
+    pub pos: math.Vec3 = math.Vec3 { x: 0.0, y: 3.6, z: -0.2 }
+    pub aspect: f32 = 3.2
+    /// The angle to the wind it is trimmed for, radians.
+    pub trim: f32 = 0.26
+}
+pub struct BoatDesc {
+    pub name: str = "boat"
+    pub mass: f32 = 900.0
+    /// Beam, hull depth and length in metres.
+    pub size: math.Vec3 = math.Vec3 { x: 2.0, y: 0.9, z: 5.5 }
+    /// Height of the centre of mass above the keel line. Ballast lowers it, even below 0.
+    pub cg: f32 = 0.45
+    /// Metres the centre of mass sits behind the centre of buoyancy. More lifts the bow. 0..0.5.
+    pub aft: f32 = 0.0
+    /// Angle of the V of the bottom, radians. 0 flat .. 0.45 deep.
+    pub deadrise: f32 = 0.30
+    /// Buoyancy samples across and along.
+    pub across: u32 = 4
+    pub along: u32 = 9
+    /// Full power in W, propeller radius in m, and its position in body space.
+    pub power: f32 = 85000.0
+    pub prop_radius: f32 = 0.18
+    pub prop: math.Vec3 = math.Vec3 { x: 0.0, y: -0.55, z: 2.4 }
+    /// Largest angle of the outboard or rudder, radians.
+    pub lock: f32 = 0.55
+    /// How much of the lock is held back at speed, 0..1: 1 keeps the turn equally hard at any speed.
+    pub steer_help: f32 = 0.7
+    /// True steers by turning the thrust as an outboard does.
+    pub outboard: bool = true
+    /// Rudder and keel in body space; area 0 for none.
+    pub rudder: Foil
+    pub keel: Foil
+    /// Wave-making drag at its worst, as a fraction of weight. 0.03 slim .. 0.12 tubby.
+    pub wave: f32 = 0.06
+    /// Drag area of everything above water, m².
+    pub windage: f32 = 1.2
+    pub sail: Option<Sail> = Option.None
+}
+@derive(Copy) pub struct Helm {
+    /// -1 astern .. 1 ahead.
+    pub throttle: f32 = 0.0
+    /// -1 to port (left) .. 1 to starboard.
+    pub steer: f32 = 0.0
+    /// How far the sheet is let out beyond the best trim: 0 drawing .. 1 spilling all wind.
+    pub ease: f32 = 0.0
+}
+/// A column of hull volume.
+@derive(Copy) priv struct Cell { foot: math.Vec3, nrm: math.Vec3, area: f32, height: f32, side: f32, bottom: f32 }
+
+pub struct Boat {
+    pub desc: BoatDesc
+    /// Fraction of the hull volume under water, 0..1.
+    pub sunk: f32 = 0.0
+    /// Angle of outboard or rudder; 0..1 power; propeller revolutions per second for sound.
+    pub steer: f32 = 0.0
+    pub throttle: f32 = 0.0
+    pub revs: f32 = 0.0
+    /// Boom angle for drawing, radians, positive to starboard, and the wind the crew feels, world.
+    pub boom: f32 = 0.0
+    pub apparent: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    /// Hardest slam of the bottom this tick in m/s, for spray and sound.
+    pub slam: f32 = 0.0
+    pub capsized: bool = false
+    /// Middle of the hull behind the centre of mass, metres: where to draw it.
+    pub middle: f32 = 0.0
+    cells: Vec<Cell>
+}
+
+/// Outboard runabout, 85 kW, planes from about 25 km/h.
+pub fn speedboat() -> BoatDesc {
+    BoatDesc {
+        name: "speedboat", aft: 0.3
+        rudder: Foil { pos: v3(0.0, -0.45, 2.5), area: 0.06, flap: 1.0, up: math.Vec3.X, aspect: 1.5, stall: 0.4 }
+        keel: Foil { pos: v3(0.0, -0.40, 0.6), area: 0.35, up: math.Vec3.X, aspect: 0.35, stall: 0.5, drag: 0.004 }
+    }
+}
+/// Heavy displacement launch, 60 kW.
+pub fn trawler() -> BoatDesc {
+    BoatDesc {
+        name: "trawler", mass: 14000.0, size: v3(3.9, 2.4, 11.5), cg: 1.15, deadrise: 0.35, power: 90000.0, prop_radius: 0.45, prop: v3(0.0, -1.0, 4.8)
+        outboard: false, wave: 0.09, windage: 9.0
+        rudder: Foil { pos: v3(0.0, -0.9, 5.4), area: 0.6, flap: 1.0, up: math.Vec3.X, aspect: 1.4, stall: 0.5 }
+        keel: Foil { pos: v3(0.0, -1.0, 0.8), area: 7.0, up: math.Vec3.X, aspect: 0.25, stall: 0.5, drag: 0.004 }
+    }
+}
+/// Keelboat with 24 m² of sail and a small motor. Rights itself.
+pub fn sailboat() -> BoatDesc {
+    BoatDesc {
+        name: "sailboat", mass: 1500.0, size: v3(2.3, 1.15, 7.0), cg: 0.22, deadrise: 0.28, power: 4000.0, prop_radius: 0.14, prop: v3(0.0, -0.45, 2.7)
+        outboard: false, wave: 0.10, windage: 1.6
+        rudder: Foil { pos: v3(0.0, -0.55, 2.95), area: 0.22, flap: 1.0, up: math.Vec3.X, aspect: 3.0, stall: 0.3 }
+        keel: Foil { pos: v3(0.0, -0.95, 0.05), area: 1.1, up: math.Vec3.X, aspect: 2.4, stall: 0.3, drag: 0.008 }
+        sail: .Some(Sail { area: 24.0, pos: v3(0.0, 3.4, 0.1) })
+    }
+}
+pub fn BoatDesc.problem(d: BoatDesc) -> str {
+    if d.across == 0 || d.along < 3 { return "across must be at least 1 and along at least 3" }
+    if d.mass <= 0.0 { return "mass must be above 0" }
+    let room = d.size.x * d.size.y * d.size.z * 0.6 * SEA
+    if d.mass > room { return "mass: this hull sinks; keep it under ${fixed(room, 0)} kg or enlarge size" }
+    ""
+}
+/// Half-breadth of the hull at `t` from bow 0 to stern 1, as a fraction of half the beam. Shared with the drawn hull.
+pub fn hull_width(t: f32) -> f32 { (1.0 - (1.0 - std.f32.min(t / 0.62, 1.0)).pow(2.2)) * (1.0 - 0.1 * std.f32.max(t - 0.7, 0.0) / 0.3) }
+/// Height of the keel line at `t`, as a fraction of the hull depth: the bow rises.
+pub fn hull_rise(t: f32) -> f32 { (1.0 - std.f32.min(t / 0.45, 1.0)).pow(2.4) * 0.72 }
+
+pub fn Boat.new(move d: BoatDesc) -> Boat {
+    let cells: Vec<Cell> = []
+    // Balance the hull on the water it displaces at rest.
+    let draft = d.draft()
+    let (sum, moment) = (0.0f32, 0.0f32)
+    for k in 0..64u32 {
+        let t = (k.to_f32() + 0.5) / 64.0
+        let v = hull_width(t) * std.f32.max(draft - hull_rise(t) * d.size.y - 0.25 * d.size.x * hull_width(t) * d.deadrise.tan(), 0.0)
+        sum += v
+        moment += v * (t - 0.5) * d.size.z
+    }
+    let aft = d.aft + moment / std.f32.max(sum, 0.0001)
+    let dz = d.size.z / d.along.to_f32()
+    for k in 0..d.along {
+        let t = (k.to_f32() + 0.5) / d.along.to_f32()
+        let half = d.size.x * 0.5 * hull_width(t)
+        let dx = 2.0 * half / d.across.to_f32()
+        let rise = hull_rise(t) * d.size.y
+        for i in 0..d.across {
+            let x = -half + (i.to_f32() + 0.5) * dx
+            let y = rise + x.abs() * d.deadrise.tan()
+            let slope = (rise - hull_rise(t + 0.02) * d.size.y) / (0.02 * d.size.z)
+            let n = v3(std.f32.signum(x) * d.deadrise.sin(), -(d.deadrise.cos()), -slope).normalize_or_zero()
+            cells.push(Cell { foot: v3(x, y - d.cg, (t - 0.5) * d.size.z - aft), nrm: n, area: dx * dz, height: std.f32.max(d.size.y - y, 0.05), side: dz / d.across.to_f32(), bottom: dx * dz / d.deadrise.cos() })
+        }
+    }
+    Boat { desc: move d, middle: -aft, cells }
+}
+fn BoatDesc.draft(d: BoatDesc) -> f32 { d.mass / (SEA * d.size.x * d.size.z * 0.68) + 0.2 * d.size.x * d.deadrise }
+/// At rest near its waterline; let it settle for a second.
+pub fn BoatDesc.body(d: BoatDesc, water: math.Vec3, heading: f32) -> Body {
+    let i = box_inertia(d.mass, v3(d.size.x, d.size.y * 1.6, d.size.z))
+    Body { pos: water.add(v3(0.0, d.cg - d.draft(), 0.0)), rot: math.Quat.from_rotation_y(-heading), mass: d.mass, inertia: i.scale(1.15) }
+}
+
+/// Force and torque over the next `dt`. `water` is |x, z, t| -> surface height; `time` is passed to it. `wind` in m/s, world.
+pub fn Boat.tick(mut s: Boat, b: Body, helm: Helm, time: f32, wind: math.Vec3, dt: f32, water: |f32, f32, f32| -> f32 from {}) -> Wrench {
+    let out = Wrench {}
+    let speed = b.speed()
+    let calm = 1.0 - s.desc.steer_help * (1.0 - 7.0 / std.f32.max(speed, 7.0))
+    s.steer = approach(s.steer, helm.steer.clamp(-1.0, 1.0) * s.desc.lock * calm, 1.4 * dt)
+    s.throttle = approach(s.throttle, helm.throttle.clamp(-1.0, 1.0), 1.5 * dt)
+    s.slam = 0.0
+    let up = b.up()
+    let volume: f32 = 0.0
+    let wet: f32 = 0.0
+    let weight = b.mass * GRAVITY
+    for c in s.cells {
+        let foot = b.at(c.foot)
+        let top = foot.add(up.scale(c.height))
+        let level = water(foot.x, foot.z, time)
+        // How much of the column is under water; a lying column fades over its own width.
+        let low = std.f32.min(foot.y, top.y)
+        let span = std.f32.max((top.y - foot.y).abs(), c.area.sqrt() * 0.7)
+        let f = ((level - low) / span).clamp(0.0, 1.0)
+        volume += c.area * c.height
+        if f <= 0.0 { continue }
+        wet += f * c.area * c.height
+        let held = if top.y >= foot.y { foot.add(up.scale(c.height * f * 0.5)) } else { top.sub(up.scale(c.height * f * 0.5)) }
+        out.push(b, v3(0.0, SEA * GRAVITY * c.area * c.height * f, 0.0), held)
+        // Water pressure on the bottom: carries a planing hull and cushions a slam.
+        let v = b.point_vel(foot)
+        let n = b.dir(c.nrm)
+        let into = v.dot(n)
+        let edge = (f * 6.0).clamp(0.0, 1.0)
+        let press = SEA * c.bottom * edge * (0.55 * into * std.f32.max(v.length(), 1.2) + if into > 0.0 { 0.0 } else { 0.15 * into })
+        let hard = b.mass * 6.0 / s.cells.len().to_f32() / dt
+        let lift = std.f32.clamp(press * if into > 0.0 { 1.0f32 } else { 0.35 }, -hard, hard)
+        out.push(b, n.scale(-lift), foot)
+        if into > s.slam && f < 0.5 { s.slam = into }
+        // Skin friction along the hull and form drag across it.
+        let along = v.sub(n.scale(into))
+        let across = b.right().scale(v.dot(b.right()))
+        out.push(b, along.scale(-0.5 * SEA * 0.0042 * c.bottom * edge * along.length()), foot)
+        out.push(b, across.scale(-0.5 * SEA * 0.5 * c.side * c.height * f * (across.length() + 0.4)), held)
+    }
+    s.sunk = wet / volume
+    s.capsized = up.y < 0.1
+    let carried = std.f32.min(wet * SEA * GRAVITY / weight, 1.5)
+    if carried <= 0.0 { return s.above(b, wind, helm, mut out) }
+    // Waves cost most near hull speed and are left behind when planing.
+    let k = (speed.abs() / (GRAVITY * s.desc.size.z).sqrt() / 0.5).pow(4.0)
+    let along = b.forward()
+    out.force = out.force.sub(along.scale(std.f32.signum(speed) * s.desc.wave * weight * carried * 1.9 * k / (1.0 + k.pow(1.5))))
+    let p = b.at(s.desc.prop)
+    let deep = ((water(p.x, p.z, time) - p.y) / (2.0 * s.desc.prop_radius) + 0.5).clamp(0.0, 1.0)
+    let astern: f32 = if s.throttle < 0.0 { -0.45 } else { 1.0 }
+    let pull = prop_thrust(s.desc.power * 0.58 * s.throttle.abs(), s.desc.prop_radius, speed * std.f32.signum(astern), SEA) * astern * deep
+    let turn = if s.desc.outboard { s.steer } else { 0.0 }
+    // Steering right turns the thrust so that the stern goes left.
+    let dir = b.dir(v3(-(turn.sin()), 0.0, -(turn.cos())))
+    out.push(b, dir.scale(pull), p)
+    s.revs = s.throttle.abs() * (18.0 + 22.0 * (1.0 - deep)) + speed.abs() * 0.6
+    let afloat = std.f32.min(carried, 1.0)
+    // The propeller's wash keeps the rudder alive at low speed.
+    let area = std.f32.PI * s.desc.prop_radius * s.desc.prop_radius
+    let wash = if s.desc.outboard { 0.0 } else { 0.6 * (std.f32.max(pull, 0.0) * 2.0 / (SEA * area)).sqrt() }
+    if s.desc.rudder.area > 0.0 { s.desc.rudder.push(b, along.scale(-wash), -s.steer, SEA, afloat, mut out) }
+    if s.desc.keel.area > 0.0 { s.desc.keel.push(b, math.Vec3.ZERO, 0.0, SEA, afloat, mut out) }
+    // Rolling and yawing water with the hull.
+    let spin = b.to_local(b.spin)
+    let hold = v3(0.35, 0.5, 0.55).scale(afloat)
+    out.torque = out.torque.sub(b.dir(spin.mul(b.inertia).mul(hold)))
+    s.above(b, wind, helm, mut out)
+}
+/// Wind on hull and sail.
+fn Boat.above(mut s: Boat, b: Body, wind: math.Vec3, helm: Helm, mut out: Wrench) -> Wrench {
+    let air = wind.sub(b.vel)
+    s.apparent = air
+    out.force = out.force.add(air.scale(0.5 * AIR * s.desc.windage * air.length()))
+    if s.desc.sail is .Some(sail) {
+        let rel = b.to_local(air)
+        // Where the wind comes from, measured from the bow towards starboard.
+        let from = (-rel.x).atan2(rel.z)
+        let side = std.f32.signum(from)
+        let open = std.f32.min(std.f32.max(from.abs() - sail.trim, 0.0) + helm.ease * 0.9, 1.45)
+        // The boom goes to leeward, away from the wind.
+        s.boom = -side * open
+        let ahead = v3(side * open.sin(), 0.0, -(open.cos()))
+        // Lift pulls towards leeward of the cloth.
+        let lee = v3(-side * open.cos(), 0.0, -(open.sin()))
+        let up = std.f32.max(b.up().y, 0.0)
+        // Too close to the wind the cloth flaps and pulls nowhere.
+        let full = std.f32.smoothstep(0.15, 0.42, from.abs())
+        s.boom *= full
+        Foil { pos: sail.pos, area: sail.area * up, aspect: sail.aspect, ahead, up: lee, stall: 0.32, drag: 0.03 }.push(b, wind, 0.0, AIR, 0.1 + 0.9 * full, mut out)
+    }
+    out
+}
+/// Moves `b` by one tick in four substeps without a physics engine.
+pub fn Boat.step(mut s: Boat, mut b: Body, helm: Helm, time: f32, wind: math.Vec3, dt: f32, water: |f32, f32, f32| -> f32 from {}) {
+    let h = dt * 0.25
+    for i in 0..4u32 {
+        let w = s.tick(b, helm, time + i.to_f32() * h, wind, h, water)
+        b.step(w, h)
+    }
+}

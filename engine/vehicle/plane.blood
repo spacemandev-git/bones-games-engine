@@ -1,0 +1,216 @@
+namespace vehicle
+
+/// Which stick axis moves a panel.
+@derive(Copy, Eq) pub enum Control { Fixed, Roll, Pitch, Yaw }
+/// A foil on the airframe. `throw` is its deflection in radians at full stick (sign included), `flaps` at full flaps.
+@derive(Copy) pub struct Panel { pub foil: Foil, pub control: Control = Control.Fixed, pub throw: f32 = 0.0, pub flaps: f32 = 0.0 }
+
+pub struct PlaneDesc {
+    pub name: str = "plane"
+    pub mass: f32 = 1050.0
+    /// Wing span, height and length, metres.
+    pub size: math.Vec3 = math.Vec3 { x: 11.0, y: 2.6, z: 8.2 }
+    pub panels: Vec<Panel>
+    /// Drag area of fuselage and gear, m².
+    pub drag_area: f32 = 0.42
+    /// Propeller: shaft power in W and radius in m. Jet: static thrust in N. Leave one at 0.
+    pub power: f32 = 0.0
+    pub prop_radius: f32 = 0.95
+    pub thrust: f32 = 0.0
+    /// Where thrust acts, body space, and seconds for the engine to follow the lever.
+    pub engine: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: -2.2 }
+    pub spool: f32 = 0.5
+    /// Speed of sound fraction where drag climbs steeply.
+    pub mach: f32 = 0.85
+    /// Landing gear. The first wheel steers.
+    pub gear: Vec<WheelDesc>
+    /// Largest brake torque per main wheel, N m.
+    pub brakes: f32 = 700.0
+    /// Speeds in m/s the autopilot and the report use.
+    pub stall: f32 = 27.0
+    pub cruise: f32 = 55.0
+    pub surfaces: Vec<Surface>
+}
+/// Sticks: `pitch` 1 pulls the nose up, `roll` and `yaw` 1 to the right, each -1..1. The rest 0..1.
+@derive(Copy) pub struct Stick {
+    pub pitch: f32 = 0.0
+    pub roll: f32 = 0.0
+    pub yaw: f32 = 0.0
+    pub throttle: f32 = 0.0
+    pub flaps: f32 = 0.0
+    pub brake: f32 = 0.0
+}
+pub struct Plane {
+    pub desc: PlaneDesc
+    pub wheels: Vec<Wheel>
+    /// Engine power actually delivered, 0..1, and flap position.
+    pub throttle: f32 = 0.0
+    pub flaps: f32 = 0.0
+    /// Largest angle of attack on the wing in radians, and true once a wing panel has stalled.
+    pub attack: f32 = 0.0
+    pub stalled: bool = false
+    /// Airspeed in m/s, and thrust in N.
+    pub airspeed: f32 = 0.0
+    pub pull: f32 = 0.0
+    pub impact: f32 = 0.0
+    trim: f32 = 0.0
+    lever: f32 = 0.5
+}
+
+/// Wing panels for both sides, ailerons outboard and flaps inboard. `z` is the quarter chord behind the centre of mass.
+fn wing(span: f32, area: f32, y: f32, z: f32, set: f32, dihedral: f32, stall: f32, sweep: f32) -> Vec<Panel> {
+    let out: Vec<Panel> = []
+    for side in [-1.0f32, 1.0f32] { for k in 0..3u32 {
+        let at = (k.to_f32() + 0.5) / 3.0 * span * 0.5
+        // Washout: the tips fly at a smaller angle and stall last.
+        let foil = Foil { pos: v3(side * at, y + at * dihedral.sin(), z + (at - span * 0.25) * sweep.tan()), area: area / 6.0, aspect: span * span / area, up: v3(-side * dihedral.sin(), dihedral.cos(), 0.0), set: set - k.to_f32() * 0.012, stall }
+        out.push(Panel { foil, control: if k == 2 { .Roll } else { .Fixed }, throw: if k == 2 { -side * 0.32 } else { 0.0 }, flaps: if k < 2 { 0.5 } else { 0.0 } })
+    } }
+    out
+}
+fn strut(x: f32, y: f32, z: f32, radius: f32, load: f32, freq: f32) -> WheelDesc {
+    let m = load / GRAVITY
+    let w = std.f32.TAU * freq
+    WheelDesc { hub: v3(x, y, z), radius, width: radius * 0.4, inertia: 0.5 * radius * radius * 30.0, spring: m * w * w, damper: 1.2 * m * w, load, bump: 0.2, droop: 0.12, tyre: Tyre { mu: 0.8, relax: 0.4 } }
+}
+/// Four-seat high-wing trainer, 134 kW.
+pub fn trainer_plane() -> PlaneDesc {
+    let panels = wing(11.0, 16.2, 0.75, 0.12, 0.055, 0.03, 0.27, 0.0)
+    panels.push(Panel { foil: Foil { pos: v3(0.0, 0.1, 4.7), area: 3.6, aspect: 3.8, set: -0.035, stall: 0.3 }, control: .Pitch, throw: -0.55 })
+    panels.push(Panel { foil: Foil { pos: v3(0.0, 0.8, 4.8), area: 1.9, aspect: 1.8, up: math.Vec3.X, stall: 0.35 }, control: .Yaw, throw: -0.42 })
+    let w = 1050.0 * GRAVITY
+    PlaneDesc {
+        name: "trainer plane", panels, power: 134000.0
+        gear: [strut(0.0, -0.95, -1.35, 0.19, w * 0.22, 1.8), strut(-1.25, -0.95, 0.38, 0.21, w * 0.39, 1.8), strut(1.25, -0.95, 0.38, 0.21, w * 0.39, 1.8)]
+        surfaces: surfaces()
+    }
+}
+/// Two-seat swept-wing jet, 29 kN.
+pub fn jet_plane() -> PlaneDesc {
+    let panels = wing(9.4, 16.7, -0.2, 0.18, 0.02, 0.035, 0.30, 0.38)
+    panels.push(Panel { foil: Foil { pos: v3(0.0, 0.0, 4.9), area: 4.4, aspect: 3.4, set: -0.015, stall: 0.35 }, control: .Pitch, throw: -0.38 })
+    panels.push(Panel { foil: Foil { pos: v3(0.0, 1.4, 4.4), area: 2.6, aspect: 1.6, up: math.Vec3.X, stall: 0.4 }, control: .Yaw, throw: -0.35 })
+    let w = 5200.0 * GRAVITY
+    PlaneDesc {
+        name: "jet", mass: 5200.0, size: v3(9.4, 3.2, 11.5), panels, thrust: 29000.0, engine: v3(0.0, 0.0, 3.0), spool: 1.4, drag_area: 0.30
+        gear: [strut(0.0, -1.25, -3.3, 0.25, w * 0.14, 1.6), strut(-1.7, -1.25, 0.54, 0.3, w * 0.43, 1.6), strut(1.7, -1.25, 0.54, 0.3, w * 0.43, 1.6)]
+        brakes: 6000.0, stall: 56.0, cruise: 150.0, surfaces: surfaces()
+    }
+}
+pub fn PlaneDesc.problem(d: PlaneDesc) -> str {
+    if d.panels.len() == 0 { return "panels: a plane needs wings" }
+    if (d.power > 0.0) == (d.thrust > 0.0) { return "set either power (propeller) or thrust (jet)" }
+    if d.surfaces.len() != geo.WATER.to_u64() + 1 { return "surfaces: start from vehicle.surfaces()" }
+    ""
+}
+/// Standing on its wheels.
+pub fn PlaneDesc.body(d: PlaneDesc, ground: math.Vec3, heading: f32) -> Body {
+    let high: f32 = if d.gear.len() > 0 { d.gear[0].radius - d.gear[0].hub.y } else { d.size.y * 0.5 }
+    let i = v3(d.size.z * d.size.z * 0.075, (d.size.x * d.size.x + d.size.z * d.size.z) * 0.055, d.size.x * d.size.x * 0.045)
+    Body { pos: ground.add(v3(0.0, high, 0.0)), rot: math.Quat.from_rotation_y(-heading), mass: d.mass, inertia: i.scale(d.mass) }
+}
+pub fn Plane.new(move d: PlaneDesc) -> Plane {
+    let n = d.gear.len()
+    Plane { desc: move d, wheels: Vec.filled(n, Wheel {}) }
+}
+
+/// Force and torque over the next `dt`; substeps inside.
+pub fn Plane.tick(mut p: Plane, b: Body, stick: Stick, wind: math.Vec3, dt: f32, cast: |math.Vec3, math.Vec3, f32| -> Option<geo.Hit> from {}) -> Wrench {
+    let steps: u32 = 6
+    let h = dt / steps.to_f32()
+    let sum = Wrench {}
+    let q = b
+    p.throttle += (stick.throttle.clamp(0.0, 1.0) - p.throttle) * std.f32.min(dt / p.desc.spool, 1.0)
+    p.flaps = approach(p.flaps, stick.flaps.clamp(0.0, 1.0), dt * 0.4)
+    for i in 0..p.wheels.len() { p.wheels[i].probe(p.desc.gear[i], b, cast) }
+    for _s in 0..steps {
+        let out = Wrench {}
+        let air = q.vel.sub(wind)
+        let speed = air.length()
+        let rho = air_at(q.pos.y)
+        p.airspeed = speed
+        p.attack = 0.0
+        p.stalled = false
+        let f = q.forward()
+        let along = air.dot(f)
+        p.pull = if p.desc.thrust > 0.0 { p.desc.thrust * p.throttle * (rho / AIR).pow(0.75) * (1.0 - 0.0006 * along.clamp(0.0, 300.0)) } else { prop_thrust(p.desc.power * 0.82 * p.throttle * rho / AIR, p.desc.prop_radius, along, rho) }
+        out.push(q, f.scale(p.pull), q.at(p.desc.engine))
+        // Tail surfaces sit in the propeller's wash.
+        let disc = std.f32.PI * p.desc.prop_radius * p.desc.prop_radius
+        let wash = if p.desc.power > 0.0 { ((along * along + 2.0 * p.pull / (rho * disc)).sqrt() - along.abs()) * 0.5 } else { 0.0f32 }
+        let mach = 1.0 + 6.0 * std.f32.smoothstep(p.desc.mach - 0.08, p.desc.mach + 0.12, speed / 330.0)
+        for k in p.desc.panels {
+            let input = match k.control { .Fixed => 0.0f32, .Roll => stick.roll, .Pitch => stick.pitch, .Yaw => stick.yaw }
+            let deflect = k.throw * input.clamp(-1.0, 1.0) + k.flaps * p.flaps * 0.6
+            let tail = k.control is .Pitch || k.control is .Yaw
+            let flow = if tail { wind.sub(f.scale(wash)) } else { wind }
+            k.foil.push(q, flow, deflect, rho, 1.0, mut out)
+            if !tail && speed > 5.0 {
+                let a = k.foil.attack(q, flow, 0.0)
+                p.attack = if a.abs() > p.attack.abs() { a } else { p.attack }
+                if a.abs() > k.foil.stall { p.stalled = true }
+            }
+        }
+        out.force = out.force.sub(air.scale(0.5 * rho * (p.desc.drag_area * mach + p.flaps * 0.035 * p.desc.size.x) * speed))
+        for i in 0..p.wheels.len() {
+            let d = p.desc.gear[i]
+            p.wheels[i].steer = if i == 0 { stick.yaw * 0.6 / (1.0 + speed * 0.12) } else { 0.0 }
+            p.wheels[i].suspend(d, q, 0.0)
+            let s = p.desc.surfaces[p.wheels[i].ground.to_u64()]
+            p.wheels[i].grip(d, q, s, 0.0, h, mut out)
+            p.wheels[i].roll(d, s, if i == 0 { 0.0 } else { stick.brake * p.desc.brakes }, h)
+        }
+        q.step(out, h)
+        sum = sum.add(out)
+    }
+    for i in 0..p.wheels.len() { p.wheels[i].angle = std.f32.rem_euclid(p.wheels[i].angle + p.wheels[i].spin * dt, std.f32.TAU) }
+    sum.scale(1.0 / steps.to_f32())
+}
+pub fn Plane.step(mut p: Plane, mut b: Body, stick: Stick, wind: math.Vec3, dt: f32, cast: |math.Vec3, math.Vec3, f32| -> Option<geo.Hit> from {}) {
+    let w = p.tick(b, stick, wind, dt, cast)
+    b.step(w, dt)
+    let (x, y, z) = (p.desc.size.x * 0.5, p.desc.size.y, p.desc.size.z * 0.5)
+    let hull = [v3(0.0, -0.2 * y, -z), v3(0.0, -0.1 * y, z), v3(-x, 0.2, 0.2), v3(x, 0.2, 0.2), v3(0.0, 0.6 * y, z * 0.9), v3(0.0, -0.25 * y, 0.0)]
+    p.impact = b.collide(hull, 0.4, dt, cast)
+}
+
+/// What the autopilot holds.
+@derive(Copy) pub struct Hold {
+    /// Radians clockwise from -Z, metres, m/s.
+    pub heading: f32 = 0.0
+    pub altitude: f32 = 500.0
+    pub speed: f32 = 55.0
+    /// Steepest climb or descent in m/s, and largest bank in radians.
+    pub climb: f32 = 4.0
+    pub bank: f32 = 0.6
+}
+/// Shortest signed difference of two headings.
+pub fn turn_to(from: f32, to: f32) -> f32 { std.f32.rem_euclid(to - from + std.f32.PI, std.f32.TAU) - std.f32.PI }
+/// Nose elevation and bank to the right, radians.
+pub fn Body.attitude(b: Body) -> (f32, f32) { (b.forward().y.clamp(-1.0, 1.0).asin(), (-(b.right().y)).atan2(b.up().y)) }
+
+/// Stick for flying to `bank` (right) and climbing at `climb` m/s. Players' "easy" flight mode maps its stick onto this.
+pub fn Plane.guide(mut p: Plane, b: Body, bank: f32, climb: f32, dt: f32) -> Stick {
+    let (_, now) = b.attitude()
+    let rate = b.to_local(b.spin)
+    let speed = std.f32.max(b.vel.length(), p.desc.stall * 0.6)
+    // Controls bite with speed squared.
+    let soft = (p.desc.cruise * p.desc.cruise / (speed * speed)).clamp(0.05, 2.5)
+    let path = (b.vel.y / speed).clamp(-1.0, 1.0).asin()
+    let want = (climb / speed).clamp(-0.5, 0.5)
+    // Too slow: lower the nose before anything else.
+    let slow = ((p.desc.stall * 1.12 - p.airspeed) / p.desc.stall * 4.0).clamp(0.0, 1.0)
+    let err = want - path - slow * 0.3
+    p.trim = (p.trim + err * dt * 0.9).clamp(-0.7, 0.7)
+    let turning = GRAVITY * bank.tan() * bank.sin() / speed
+    let pitch = (err * 1.6 + p.trim - (rate.x - turning) * 0.9 + (1.0 / std.f32.max(bank.cos(), 0.4) - 1.0) * 0.25) * soft
+    Stick { pitch: pitch.clamp(-1.0, 1.0), roll: (((bank - now) * 1.6 + rate.z * 0.7) * soft).clamp(-1.0, 1.0), yaw: ((b.vel.dot(b.right()) / speed) * 1.5).clamp(-0.6, 0.6) }
+}
+/// Holds heading, altitude and speed.
+pub fn Plane.fly(mut p: Plane, b: Body, h: Hold, dt: f32) -> Stick {
+    let bank = (turn_to(b.vel.x.atan2(-b.vel.z), h.heading) * 1.3).clamp(-h.bank, h.bank)
+    let s = p.guide(b, bank, ((h.altitude - b.pos.y) * 0.18).clamp(-h.climb, h.climb), dt)
+    let err = h.speed - p.airspeed
+    p.lever = (p.lever + err * dt * 0.02).clamp(0.0, 1.0)
+    Stick { throttle: (p.lever + err * 0.08).clamp(0.0, 1.0), ..s }
+}

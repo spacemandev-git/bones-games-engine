@@ -1,0 +1,236 @@
+namespace vehicle
+
+/// How the ground treats a tyre. One per `geo` surface kind.
+@derive(Copy) pub struct Surface {
+    /// Grip relative to dry asphalt. 0.1 ice .. 1.
+    pub grip: f32 = 1.0
+    /// Peak slip relative to asphalt: loose ground needs 2 to 3 times as much slip.
+    pub slip: f32 = 1.0
+    /// How much grip is lost once sliding. 1 like asphalt, 0 none: loose ground piles up and holds.
+    pub fall: f32 = 1.0
+    /// Rolling resistance as a fraction of load.
+    pub roll: f32 = 0.012
+    /// Height of the bumps in metres, for shake and rumble.
+    pub rough: f32 = 0.0
+    /// A mark or a spray appears here: loose ground.
+    pub loose: bool = false
+}
+/// Indexed by `geo.ROCK` .. `geo.WATER`.
+pub fn surfaces() -> Vec<Surface> {
+    [
+        Surface { grip: 0.85, roll: 0.018, rough: 0.012 },
+        Surface { grip: 0.70, slip: 2.0, fall: 0.35, roll: 0.03, rough: 0.012, loose: true },
+        Surface { grip: 0.55, slip: 1.8, fall: 0.6, roll: 0.06, rough: 0.015, loose: true },
+        Surface { grip: 0.50, slip: 2.8, fall: 0.1, roll: 0.18, rough: 0.01, loose: true },
+        Surface { grip: 0.30, slip: 2.0, fall: 0.5, roll: 0.06, rough: 0.008, loose: true },
+        Surface { grip: 0.42, slip: 2.6, fall: 0.2, roll: 0.14, rough: 0.015, loose: true },
+        Surface { grip: 0.65, slip: 2.2, fall: 0.3, roll: 0.035, rough: 0.01, loose: true },
+        Surface {},
+        Surface { grip: 0.75, roll: 0.015, rough: 0.004 },
+        Surface { grip: 0.60, roll: 0.01, rough: 0.002 },
+        Surface { grip: 0.12, slip: 0.7, fall: 0.6, roll: 0.01 },
+        Surface { grip: 0.25, slip: 2.0, fall: 0.5, roll: 0.25, rough: 0.01, loose: true },
+    ]
+}
+
+@derive(Copy) pub struct Tyre {
+    /// Peak friction on dry asphalt at the design load. City 0.95, sport 1.15, slick 1.5, lorry 0.75.
+    pub mu: f32 = 1.0
+    /// Slip ratio of peak drive or brake force. 0.08..0.2.
+    pub peak_slip: f32 = 0.11
+    /// Slip angle of peak cornering force, radians. 0.1 sharp .. 0.25 soft.
+    pub peak_angle: f32 = 0.14
+    /// Friction lost per doubling of load. 0.05..0.25. This is what makes anti-roll bars change the balance.
+    pub load_fade: f32 = 0.13
+    /// Metres rolled until the carcass has built up its force.
+    pub relax: f32 = 0.35
+    /// Multiplies grip on loose ground: slicks 0.6, road 1, knobbly 1.3.
+    pub loose: f32 = 1.0
+    /// Multiplies grip on snow and ice: summer 0.8, winter 1.4, studs 3.
+    pub winter: f32 = 1.0
+    /// Sideways force per radian of lean, as a fraction of load. Motorcycles 0.9.
+    pub camber: f32 = 0.0
+}
+
+/// Peak friction for this load, tyre and ground.
+pub fn Tyre.friction(t: Tyre, s: Surface, ground: u32, load: f32, design: f32) -> f32 {
+    let kind = if ground == geo.SNOW || ground == geo.ICE { t.winter } else if s.loose { t.loose } else { 1.0f32 }
+    t.mu * s.grip * kind * std.f32.max(1.0 - t.load_fade * (load / design - 1.0), 0.35)
+}
+/// Force as a fraction of peak for a combined slip normalised so that 1 is the peak.
+/// Pacejka's sine-of-arctangent with the shape factor taken from how far grip falls when sliding.
+pub fn magic(slip: f32, fall: f32) -> f32 {
+    let c = 1.12 + 0.36 * fall
+    let b = (std.f32.HALF_PI / c).tan()
+    (c * (b * slip).atan()).sin()
+}
+
+/// Where a wheel sits and how it is sprung.
+@derive(Copy) pub struct WheelDesc {
+    /// Hub at rest under the vehicle's own weight, body space.
+    pub hub: math.Vec3
+    pub radius: f32 = 0.32
+    pub width: f32 = 0.2
+    /// Spin inertia including brakes and half-shafts, kg m².
+    pub inertia: f32 = 1.0
+    /// N per metre at the wheel.
+    pub spring: f32 = 30000.0
+    /// N per m/s at the wheel.
+    pub damper: f32 = 3000.0
+    /// Load at rest, N.
+    pub load: f32 = 3000.0
+    /// Travel up from rest before the bump stop, and down before the wheel hangs, metres.
+    pub bump: f32 = 0.09
+    pub droop: f32 = 0.1
+    pub tyre: Tyre = Tyre {}
+}
+
+/// One wheel now. Sound, particles, marks and drawing read this.
+@derive(Copy) pub struct Wheel {
+    /// Rolling speed, rad/s; positive forwards. `angle` is its integral, wrapped.
+    pub spin: f32 = 0.0
+    pub angle: f32 = 0.0
+    /// Radians, positive to the right.
+    pub steer: f32 = 0.0
+    /// Hub height above rest, metres; positive is compressed.
+    pub lift: f32 = 0.0
+    /// Force on the ground, N.
+    pub load: f32 = 0.0
+    pub touching: bool = false
+    /// Surface under the tyre, and what was hit.
+    pub ground: u32 = 0
+    pub hit: u32 = 0
+    pub contact: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    pub normal: math.Vec3 = math.Vec3 { x: 0.0, y: 1.0, z: 0.0 }
+    /// Slip ratio (positive driving) and tangent of the slip angle (positive pushes right), as the tread carries them:
+    /// they follow the true slip with a lag and stop growing a little past the peak.
+    pub slip: f32 = 0.0
+    pub side: f32 = 0.0
+    /// Combined slip; above 1 the tyre is past its peak.
+    pub over: f32 = 0.0
+    /// Speed of rubber over ground, m/s: squeal, smoke and marks grow with it.
+    pub scrub: f32 = 0.0
+    /// Force of the ground on the tyre along the wheel and to its right, N. The body it stands on gets the opposite.
+    pub drive: f32 = 0.0
+    pub lateral: f32 = 0.0
+    /// The most force the tyre could give at this load on this ground, N.
+    pub grip: f32 = 0.0
+}
+
+/// Finds the ground under the wheel. Once per tick; substeps then treat it as a plane.
+pub fn Wheel.probe(mut w: Wheel, d: WheelDesc, b: Body, cast: |math.Vec3, math.Vec3, f32| -> Option<geo.Hit> from {}) {
+    let up = b.up()
+    let from = b.at(d.hub).add(up.scale(d.bump + d.radius))
+    let hit = cast(from, up.neg(), d.bump + d.droop + d.radius * 2.0 + 0.3)
+    w.touching = false
+    if hit is .Some(h) {
+        if h.nrm.dot(up) > 0.2 {
+            w.touching = true
+            w.contact = h.pos
+            w.normal = h.nrm
+            w.ground = h.ground
+            w.hit = h.id
+        }
+    }
+}
+/// Spring and damper. `bar` is extra load from an anti-roll bar.
+pub fn Wheel.suspend(mut w: Wheel, d: WheelDesc, b: Body, bar: f32) {
+    let up = b.up()
+    let hub = b.at(d.hub)
+    let lean = up.dot(w.normal)
+    let gap = if w.touching && lean > 0.2 { hub.sub(w.contact).dot(w.normal) / lean } else { 1000.0f32 }
+    let lift = d.radius - gap
+    if lift <= -d.droop {
+        w.lift = -d.droop
+        w.load = 0.0
+        return
+    }
+    w.lift = std.f32.min(lift, d.bump + d.radius * 0.3)
+    let sink = -b.point_vel(hub).dot(w.normal)
+    let stop = std.f32.max(lift - d.bump, 0.0) * d.spring * 12.0
+    // Rebound is damped harder than bump, as on real dampers.
+    let damp = d.damper * if sink > 0.0 { 0.8 } else { 1.2 }
+    w.load = std.f32.max(d.load + d.spring * lift + stop + damp * sink + bar, 0.0)
+}
+/// Tyre force for one substep: adds it to `out`. `lean` tilts the tyre for camber thrust.
+///
+/// Transient slip follows Pacejka's single contact point model: the tread deflects, the deflection relaxes with
+/// distance rolled, and the steady curve is read at that deflection. At rest it is a spring, so parked cars stay parked.
+pub fn Wheel.grip(mut w: Wheel, d: WheelDesc, b: Body, s: Surface, lean: f32, dt: f32, mut out: Wrench) {
+    if w.load <= 0.0 {
+        w.slip = 0.0
+        w.side = 0.0
+        w.over = 0.0
+        w.scrub = 0.0
+        w.drive = 0.0
+        w.lateral = 0.0
+        return
+    }
+    let t = d.tyre
+    let n = w.normal
+    let (sn, cs) = w.steer.sin_cos()
+    let ahead = b.dir(v3(sn, 0.0, -cs))
+    let f = ahead.sub(n.scale(ahead.dot(n))).normalize_or_zero()
+    let r = f.cross(n)
+    let p = b.at(d.hub).sub(b.up().scale(d.radius - w.lift))
+    let v = b.point_vel(p)
+    let vx = v.dot(f)
+    let sx = w.spin * d.radius - vx
+    let sy = -v.dot(r)
+    // The carcass is stiffer when barely rolling, which keeps a stopping car from rocking back.
+    let relax = t.relax * (vx.abs() * 0.3).clamp(0.35, 1.0)
+    let fade = 1.0 + vx.abs() * dt / relax
+    let (px, py) = (t.peak_slip * s.slip, t.peak_angle * s.slip)
+    let sag = if w.spin == 0.0 { 0.03f32 } else { 0.004 } / (1.0 + vx.abs())
+    w.slip = (w.slip + sx * dt / relax) / fade
+    w.side = (w.side + sy * dt / relax) / fade
+    // The tread cannot stretch far past the peak; beyond that it slides, and the curve is read at the true slip.
+    let held = (w.slip / px).hypot(w.side / py)
+    if held > 1.25 {
+        w.slip *= 1.25 / held
+        w.side *= 1.25 / held
+    }
+    let nx = (w.slip + sx * sag / relax) / px
+    let ny = (w.side + sy * sag / relax) / py
+    let k = nx.hypot(ny)
+    let speed = std.f32.max(vx.abs(), 2.0)
+    let slide = (sx / (speed * px)).hypot(sy / (speed * py))
+    w.over = if held > 1.0 { std.f32.max(k, std.f32.min(slide, 12.0)) } else { k }
+    w.grip = t.friction(s, w.ground, w.load, d.load) * w.load
+    let pull = if k > 0.00001 { w.grip * magic(w.over, s.fall) / k } else { 0.0f32 }
+    w.drive = pull * nx
+    w.lateral = pull * ny + t.camber * lean * w.load * s.grip
+    let total = w.drive.hypot(w.lateral)
+    if total > w.grip {
+        w.drive *= w.grip / total
+        w.lateral *= w.grip / total
+    }
+    w.scrub = sx.hypot(sy) * ((w.over - 0.7) * 2.0).clamp(0.0, 1.0)
+    out.push(b, n.scale(w.load).add(f.scale(w.drive)).add(r.scale(w.lateral)), p)
+}
+/// Turns the wheel by the ground's pull, then lets brakes and rolling resistance (N m) slow it without reversing it.
+pub fn Wheel.roll(mut w: Wheel, d: WheelDesc, s: Surface, brake: f32, dt: f32) {
+    w.spin -= w.drive * d.radius * dt / d.inertia
+    let drag = (brake + s.roll * w.load * d.radius + 0.3) * dt / d.inertia
+    w.spin = approach(w.spin, 0.0, drag)
+}
+/// Drawing transform: the wheel's axle is its x axis.
+pub fn Wheel.matrix(w: Wheel, d: WheelDesc, b: Body) -> math.Mat4 {
+    let q = b.rot.mul(math.Quat.from_rotation_y(-w.steer)).mul(math.Quat.from_rotation_x(-w.angle))
+    math.Mat4.from_rotation_translation(q, b.at(v3(d.hub.x, d.hub.y + w.lift, d.hub.z)))
+}
+
+test "the tyre curve peaks at one and falls when sliding" {
+    assert (magic(1.0, 1.0) - 1.0).abs() < 0.001 && (magic(1.0, 0.0) - 1.0).abs() < 0.001
+    assert magic(0.5, 1.0) < 1.0 && magic(0.2, 1.0) > 0.3
+    assert magic(9.0, 1.0) < 0.85 && magic(9.0, 0.0) > 0.95
+}
+test "friction falls with load, and tyres suit their ground" {
+    let t = Tyre {}
+    let g = surfaces()
+    let a = g[geo.ASPHALT.to_u64()]
+    assert t.friction(a, geo.ASPHALT, 6000.0, 3000.0) < t.friction(a, geo.ASPHALT, 3000.0, 3000.0)
+    let mud = g[geo.MUD.to_u64()]
+    assert Tyre { loose: 1.3, ..t }.friction(mud, geo.MUD, 3000.0, 3000.0) > t.friction(mud, geo.MUD, 3000.0, 3000.0)
+    assert g.len() == geo.WATER.to_u64() + 1
+}

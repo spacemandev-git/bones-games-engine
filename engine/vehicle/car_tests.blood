@@ -1,0 +1,183 @@
+namespace vehicle
+
+/// Plausible range of a figure.
+@derive(Copy) priv struct Band { lo: f32, hi: f32 }
+fn check_in(what: str, x: f32, b: Band) {
+    if x < b.lo || x > b.hi { dbg("${what}: ${fixed(x, 2)} is outside ${fixed(b.lo, 2)}..${fixed(b.hi, 2)}") }
+    assert x >= b.lo && x <= b.hi
+}
+fn band(lo: f32, hi: f32) -> Band { Band { lo, hi } }
+
+test "presets match published figures of such vehicles" {
+    // 0-100 km/h (0-50 for truck and bus), top speed, stopping distance, lateral g, turning circle.
+    let expect = [
+        [band(9.0, 12.0), band(180.0, 210.0), band(36.0, 43.0), band(0.78, 0.92), band(9.5, 11.0)],
+        [band(3.4, 4.4), band(290.0, 320.0), band(29.0, 35.0), band(1.0, 1.2), band(9.8, 11.5)],
+        [band(3.5, 5.0), band(180.0, 215.0), band(35.0, 43.0), band(0.8, 1.0), band(8.5, 11.5)],
+        [band(9.0, 16.0), band(85.0, 92.0), band(44.0, 65.0), band(0.4, 0.7), band(15.0, 20.0)],
+        [band(7.0, 9.5), band(185.0, 210.0), band(39.0, 48.0), band(0.65, 0.8), band(10.8, 12.8)],
+        [band(8.0, 14.0), band(95.0, 102.0), band(45.0, 65.0), band(0.5, 0.75), band(19.0, 23.0)],
+        [band(3.0, 4.5), band(230.0, 270.0), band(36.0, 46.0), band(0.9, 1.15), band(5.0, 9.0)],
+    ]
+    let cars = garage()
+    for k in 0..cars.len() {
+        let d = cars[k]
+        assert d.problem() == ""
+        let r = d.measure(geo.ASPHALT)
+        let e = expect[k]
+        check_in("${d.name} acceleration", if d.limit > 0.0 && d.limit < 30.0 { r.to_50 } else { r.to_100 }, e[0])
+        check_in("${d.name} top speed", r.top, e[1])
+        check_in("${d.name} braking", r.brake, e[2])
+        check_in("${d.name} lateral", r.lateral, e[3])
+        check_in("${d.name} turning circle", r.turning, e[4])
+    }
+}
+test "ground decides how a car stops, and knobbly tyres help off the road" {
+    let dry = city_car().measure(geo.ASPHALT)
+    let ice = city_car().measure(geo.ICE)
+    assert ice.brake > dry.brake * 5.0 && ice.lateral < 0.2
+    assert rally_car().measure(geo.GRAVEL).to_100 < off_road().measure(geo.GRAVEL).to_100
+}
+/// Drives for `seconds` on a flat floor.
+fn go(mut c: Car, mut b: Body, ctl: Drive, seconds: f32, ground: u32) {
+    for _i in 0..(seconds * 60.0).to_u32() { c.step(mut b, ctl, TICK) { p, r, m => flat(p, r, m, ground) } }
+}
+test "a parked car stays put on a hill and a free one rolls down" {
+    let ramp = geo.Heights.from_fn(129, 2.0) { _x, z => z * 0.2 }
+    for held in [true, false] {
+        let c = Car.new(city_car())
+        let b = c.desc.body(math.Vec3.ZERO, 0.0)
+        b.rot = math.Quat.from_rotation_x(-(0.2f32.atan()))
+        for _i in 0..60 { c.step(mut b, Drive { hand: 1.0, brake: 0.09 }, TICK) { p, r, m => ramp.ray(p, r, m) } }
+        let from = b.pos
+        c.desc.automatic = false
+        c.gear = 0
+        for _i in 0..300 { c.step(mut b, Drive { hand: if held { 1.0 } else { 0.0 } }, TICK) { p, r, m => ramp.ray(p, r, m) } }
+        let moved = b.pos.distance(from)
+        assert if held { moved < 0.05 } else { moved > 5.0 && b.pos.y < from.y }
+    }
+}
+test "the handbrake turns the car round and countersteer help catches less" {
+    let c = Car.new(rally_car())
+    let b = c.desc.body(math.Vec3.ZERO, 0.0)
+    go(mut c, mut b, Drive { throttle: 1.0 }, 4.0, geo.GRAVEL)
+    let straight = b.heading()
+    go(mut c, mut b, Drive { steer: 1.0, hand: 1.0 }, 1.4, geo.GRAVEL)
+    let drift = b.vel.dot(b.right()).atan2(b.speed()).abs()
+    assert (b.heading() - straight).abs() > 0.8 && drift > 0.4
+    assert c.wheels[2].scrub > 1.0 && c.wheels[2].ground == geo.GRAVEL
+}
+test "rear drive slides under power without aids, and holds its line with them" {
+    let slip = [0.0f32, 0.0f32]
+    for k in 0..2u64 {
+        let help: f32 = if k == 0 { 0.0 } else { 1.0 }
+        let c = Car.new(CarDesc { traction: help, stability: help, counter: 0.0, ..sports_car() })
+        let b = c.desc.body(math.Vec3.ZERO, 0.0)
+        go(mut c, mut b, Drive { throttle: 0.5 }, 2.2, geo.ASPHALT)
+        for _i in 0..120 {
+            c.step(mut b, Drive { throttle: 1.0, steer: 0.8 }, TICK) { p, r, m => flat(p, r, m, geo.ASPHALT) }
+            slip[k] = std.f32.max(slip[k], b.vel.dot(b.right()).atan2(b.speed()).abs())
+        }
+    }
+    assert slip[0] > 0.5 && slip[1] < 0.25
+}
+test "a locked differential drives out where an open one spins a wheel" {
+    // The left wheels stand on ice.
+    let went = [0.0f32, 0.0f32]
+    for k in 0..2u64 {
+        let d = off_road()
+        for i in 0..2u64 { d.axles[i].diff = if k == 0 { .Open } else { .Locked } }
+        d.traction = 0.0
+        let c = Car.new(move d)
+        let b = c.desc.body(math.Vec3.ZERO, 0.0)
+        for _i in 0..240 { c.step(mut b, Drive { throttle: 0.6 }, TICK) { p, r, m => flat(p, r, m, if p.x < 0.0 { geo.ICE } else { geo.ASPHALT }) } }
+        went[k] = b.speed()
+    }
+    assert went[1] > went[0] * 1.3
+}
+test "tall and narrow rolls over, low and wide slides" {
+    let tall = Car.new(CarDesc { cg: 1.25, steer_help: 0.0, stability: 0.0, counter: 0.0, ..off_road() })
+    let low = Car.new(CarDesc { steer_help: 0.0, stability: 0.0, counter: 0.0, ..sports_car() })
+    let b = tall.desc.body(math.Vec3.ZERO, 0.0)
+    go(mut tall, mut b, Drive { throttle: 1.0 }, 6.0, geo.ASPHALT)
+    go(mut tall, mut b, Drive { steer: 1.0 }, 3.0, geo.ASPHALT)
+    assert b.up().y < 0.5
+    let e = low.desc.body(math.Vec3.ZERO, 0.0)
+    go(mut low, mut e, Drive { throttle: 1.0 }, 3.0, geo.ASPHALT)
+    go(mut low, mut e, Drive { steer: 1.0 }, 3.0, geo.ASPHALT)
+    assert e.up().y > 0.97
+}
+test "gears shift up by themselves and by hand, and reverse comes from the brake" {
+    let c = Car.new(city_car())
+    let b = c.desc.body(math.Vec3.ZERO, 0.0)
+    go(mut c, mut b, Drive { throttle: 1.0 }, 15.0, geo.ASPHALT)
+    assert c.gear >= 3 && c.rpm > 2000.0 && c.rpm <= c.desc.redline * 1.05
+    go(mut c, mut b, Drive { brake: 1.0 }, 8.0, geo.ASPHALT)
+    assert c.gear == -1 && b.speed() < -1.0
+    let m = Car.new(CarDesc { automatic: false, ..city_car() })
+    b = m.desc.body(math.Vec3.ZERO, 0.0)
+    go(mut m, mut b, Drive { throttle: 1.0 }, 6.0, geo.ASPHALT)
+    // On the limiter in first.
+    assert m.gear == 1 && b.speed() * 3.6 < 60.0 && m.rpm > m.desc.redline * 0.95
+    m.step(mut b, Drive { throttle: 1.0, up: true }, TICK) { p, r, x => flat(p, r, x, geo.ASPHALT) }
+    go(mut m, mut b, Drive { throttle: 1.0 }, 3.0, geo.ASPHALT)
+    assert m.gear == 2 && b.speed() * 3.6 > 62.0
+}
+test "a motorcycle leans into its turns and stands up again" {
+    let c = Car.new(motorcycle())
+    let b = c.desc.body(math.Vec3.ZERO, 0.0)
+    go(mut c, mut b, Drive { throttle: 0.6 }, 4.0, geo.ASPHALT)
+    go(mut c, mut b, Drive { throttle: 0.1, steer: -0.6 }, 2.0, geo.ASPHALT)
+    let v = b.speed()
+    let lean = -b.attitude().1
+    // Balance: tan(lean) = v × yaw rate / g.
+    assert lean > 0.3 && (lean.tan() - v * b.spin.y / GRAVITY).abs() < 0.12
+    go(mut c, mut b, Drive { throttle: 0.1 }, 2.0, geo.ASPHALT)
+    assert b.attitude().1.abs() < 0.05
+}
+test "the same drive gives the same bits" {
+    let g = geo.Heights.from_fn(65, 2.0) { x, z => (x * 0.13).sin() * (z * 0.11).cos() * 1.5 }
+    let ends: Vec<math.Vec3> = []
+    for _k in 0..2 {
+        let c = Car.new(rally_car())
+        let b = c.desc.body(v3(0.0, 2.0, 0.0), 0.3)
+        for i in 0..600u32 { c.step(mut b, Drive { throttle: 0.7, steer: (i.to_f32() * 0.02).sin() }, TICK) { p, r, m => g.ray(p, r, m) } }
+        ends.push(b.pos)
+    }
+    assert ends[0] == ends[1] && ends[0].is_finite()
+}
+test "one 60 Hz tick from an outside engine moves the car like its own integrator" {
+    let c = Car.new(sports_car())
+    let b = c.desc.body(math.Vec3.ZERO, 0.0)
+    for _i in 0..300 {
+        let w = c.tick(b, Drive { throttle: 1.0, steer: 0.1 }, TICK) { p, r, m => flat(p, r, m, geo.ASPHALT) }
+        b.step(w, TICK)
+    }
+    assert b.speed() > 30.0 && b.up().y > 0.99
+}
+test "a driver laps a hilly circuit on the road" {
+    let g = geo.Heights.from_fn(201, 2.0) { x, z => (x * 0.03).sin() * (z * 0.025).cos() * 6.0 }
+    g.ground = Vec.filled(201 * 201, geo.ASPHALT.to_u8())
+    let corners = [v3(0.0, 0.0, 100.0), v3(-70.0, 0.0, 90.0), v3(-120.0, 0.0, 20.0), v3(-60.0, 0.0, -20.0), v3(-90.0, 0.0, -100.0), v3(20.0, 0.0, -120.0), v3(60.0, 0.0, -40.0), v3(130.0, 0.0, -10.0), v3(90.0, 0.0, 90.0)]
+    let road = Path.smooth(corners, 5.0, 4.0, true)
+    let line = road.racing_line(1.6, 60)
+    line.plan(45.0, 7.0, 3.5, 6.5)
+    for d in [city_car(), rally_car(), motorcycle()] {
+        let start = line.points[0]
+        let to = line.points[1].sub(start)
+        let c = Car.new(d.clone())
+        let b = d.body(v3(start.x, g.height(start.x, start.z) + 0.1, start.z), to.x.atan2(-to.z))
+        let bot = Driver { look: if d.lean > 0.0 { 0.9 } else { 0.45 } }
+        let worst: f32 = 0.0
+        let ticks: u32 = 0
+        while bot.laps < 1 && ticks < 60 * 90 {
+            let ctl = bot.drive(line, b, c.steer_limit(b.speed()), d.wheelbase(), [], TICK)
+            c.step(mut b, ctl, TICK) { p, r, m => g.ray(p, r, m) }
+            let near = line.points[line.nearest(b.pos)]
+            worst = std.f32.max(worst, v3(near.x - b.pos.x, 0.0, near.z - b.pos.z).length())
+            ticks += 1
+        }
+        check_in("${d.name} lap time", ticks.to_f32() * TICK, band(30.0, 70.0))
+        check_in("${d.name} off the line", worst, band(0.0, 5.0))
+    }
+}

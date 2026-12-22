@@ -1,0 +1,224 @@
+namespace vehicle
+
+/// An arcade kart: hop into a drift, hold it to charge, let go for a boost. Handling is set directly in m/s² and rad/s,
+/// so numbers mean what they say. Ride height, slopes and jumps still come from springs and gravity.
+pub struct KartDesc {
+    pub mass: f32 = 180.0
+    /// Width, height, length, metres; wheel radius.
+    pub size: math.Vec3 = math.Vec3 { x: 1.3, y: 0.8, z: 1.9 }
+    pub radius: f32 = 0.18
+    /// Top speed in m/s on hard ground, forwards and in reverse.
+    pub top: f32 = 25.0
+    pub back: f32 = 8.0
+    /// m/s².
+    pub accel: f32 = 13.0
+    pub brake: f32 = 26.0
+    /// Seconds to reach top speed grows with this: how early acceleration fades, 0..1.
+    pub fade: f32 = 0.8
+    /// Turn rate at low and at top speed, rad/s.
+    pub turn_slow: f32 = 2.6
+    pub turn_fast: f32 = 1.35
+    /// Largest sideways acceleration that keeps the kart on its line, m/s².
+    pub grip: f32 = 38.0
+    /// Fraction of top speed on loose ground without a boost.
+    pub off_road: f32 = 0.55
+    /// Upwards m/s of a hop.
+    pub hop: f32 = 2.6
+    /// Turn rate in a drift when steering out, neutral, in: rad/s.
+    pub drift_wide: f32 = 0.55
+    pub drift_tight: f32 = 2.1
+    /// How far the nose points into the corner in a drift, radians.
+    pub drift_angle: f32 = 0.42
+    /// Seconds of drifting for each boost tier, and how long each lasts.
+    pub charge: Vec<f32> = [0.9, 2.0, 3.4]
+    pub boost_time: Vec<f32> = [0.6, 1.1, 1.8]
+    /// Boost speed over top speed, and its acceleration in m/s².
+    pub boost_top: f32 = 1.32
+    pub boost_accel: f32 = 40.0
+    /// Top speed gained in a full slipstream, as a fraction.
+    pub draft: f32 = 0.16
+    pub surfaces: Vec<Surface>
+}
+@derive(Copy) pub struct KartInput {
+    pub throttle: f32 = 0.0
+    pub brake: f32 = 0.0
+    pub steer: f32 = 0.0
+    /// Held: hops, and drifts if steering when it lands.
+    pub hop: bool = false
+}
+pub struct Kart {
+    pub desc: KartDesc
+    /// Front left, front right, rear left, rear right: for drawing, sound and marks.
+    pub wheels: Vec<Wheel>
+    pub specs: Vec<WheelDesc>
+    /// -1 left, 1 right, 0 not drifting.
+    pub drift: f32 = 0.0
+    /// Seconds charged, and the tier reached: 0 none, 1.. for spark colours.
+    pub charge: f32 = 0.0
+    pub tier: u32 = 0
+    /// Seconds of boost left.
+    pub boost: f32 = 0.0
+    pub grounded: bool = false
+    /// Seconds since the wheels last touched.
+    pub air: f32 = 0.0
+    pub steer: f32 = 0.0
+    /// 0..1 slipstream built up; at 1 it releases a small boost.
+    pub draft: f32 = 0.0
+    held: bool = false
+}
+pub fn kart_desc() -> KartDesc { KartDesc { surfaces: surfaces() } }
+pub fn KartDesc.body(d: KartDesc, ground: math.Vec3, heading: f32) -> Body {
+    Body { pos: ground.add(v3(0.0, d.radius + 0.1, 0.0)), rot: math.Quat.from_rotation_y(-heading), mass: d.mass, inertia: box_inertia(d.mass, d.size) }
+}
+pub fn Kart.new(move d: KartDesc) -> Kart {
+    let load = d.mass * GRAVITY * 0.25
+    let w = std.f32.TAU * 3.0
+    let m = d.mass * 0.25
+    let specs: Vec<WheelDesc> = []
+    for z in [-0.34f32, 0.34f32] { for x in [-0.44f32, 0.44f32] {
+        specs.push(WheelDesc { hub: v3(x * d.size.x, -0.1, z * d.size.z), radius: d.radius, width: 0.16, spring: m * w * w, damper: 1.4 * m * w, load, bump: 0.08, droop: 0.12 })
+    } }
+    Kart { desc: move d, wheels: Vec.filled(4, Wheel {}), specs }
+}
+/// How deep in the slipstream of `others` a vehicle is, 0..1: behind, within 12 m and inside a narrow cone.
+pub fn slipstream(b: Body, others: [Body]) -> f32 {
+    let best: f32 = 0.0
+    let f = b.forward()
+    for o in others {
+        let to = o.pos.sub(b.pos)
+        let ahead = to.dot(f)
+        if ahead < 1.5 || ahead > 12.0 || o.vel.dot(f) < 8.0 { continue }
+        let off = to.sub(f.scale(ahead)).length()
+        best = std.f32.max(best, (1.6 - off).clamp(0.0, 1.0) * ((12.0 - ahead) / 6.0).clamp(0.0, 1.0))
+    }
+    best
+}
+
+/// Force and torque for the next `dt`. `stream` comes from `slipstream`.
+pub fn Kart.tick(mut k: Kart, b: Body, ctl: KartInput, stream: f32, dt: f32, cast: |math.Vec3, math.Vec3, f32| -> Option<geo.Hit> from {}) -> Wrench {
+    let out = Wrench {}
+    let up = b.up()
+    let speed = b.speed()
+    let normal = math.Vec3.ZERO
+    let slow: f32 = 1.0
+    let touching: f32 = 0.0
+    for i in 0..4u64 {
+        k.wheels[i].probe(k.specs[i], b, cast)
+        k.wheels[i].suspend(k.specs[i], b, 0.0)
+        let w = k.wheels[i]
+        if w.load > 0.0 {
+            out.push(b, w.normal.scale(std.f32.min(w.load, b.mass * 25.0)), b.at(k.specs[i].hub))
+            normal = normal.add(w.normal)
+            touching += 1.0
+            let s = k.desc.surfaces[w.ground.to_u64()]
+            if s.loose { slow = k.desc.off_road }
+        }
+    }
+    k.grounded = touching >= 2.0
+    k.air = if k.grounded { 0.0 } else { k.air + dt }
+    let press = ctl.hop && !k.held
+    k.held = ctl.hop
+    k.steer = approach(k.steer, ctl.steer.clamp(-1.0, 1.0), dt * 7.0)
+    k.boost = std.f32.max(k.boost - dt, 0.0)
+    k.draft = if stream > 0.2 { k.draft + stream * dt * 0.7 } else { std.f32.max(k.draft - dt * 1.5, 0.0) }
+    if k.draft >= 1.0 {
+        k.draft = 0.0
+        k.boost = std.f32.max(k.boost, k.desc.boost_time[0])
+    }
+    if !k.grounded {
+        // Keep the kart level and let the player turn it a little.
+        let tip = up.cross(math.Vec3.Y)
+        let want = v3(0.0, -k.steer * 1.2, 0.0)
+        out.torque = out.torque.add(tip.scale(28.0).sub(b.spin.sub(want).scale(6.0)).scale(b.inertia.y))
+        k.spin_wheels(speed, dt)
+        return out
+    }
+    let n = normal.normalize_or_zero()
+    let f = b.forward().sub(n.scale(b.forward().dot(n))).normalize_or_zero()
+    let r = f.cross(n)
+    if press { out.force = out.force.add(n.scale(b.mass * k.desc.hop / dt)) }
+    // Landing with the hop held and the wheel turned starts a drift.
+    if ctl.hop && !press && k.drift == 0.0 && k.steer.abs() > 0.3 && speed > k.desc.top * 0.4 {
+        k.drift = std.f32.signum(k.steer)
+        k.charge = 0.0
+    }
+    if k.drift != 0.0 {
+        if ctl.hop && speed > k.desc.top * 0.3 {
+            k.charge += dt * (1.0 + 0.45 * k.steer * k.drift)
+            k.tier = 0
+            for t in k.desc.charge { if k.charge >= t { k.tier += 1 } }
+        } else {
+            if k.tier > 0 && !ctl.hop { k.boost = std.f32.max(k.boost, k.desc.boost_time[(k.tier - 1).to_u64()]) }
+            k.drift = 0.0
+            k.charge = 0.0
+            k.tier = 0
+        }
+    }
+    let boosting = k.boost > 0.0
+    let top = k.desc.top * (if boosting { k.desc.boost_top } else { slow }) * (1.0 + k.desc.draft * std.f32.min(stream, 1.0))
+    let frac = (speed / top).clamp(0.0, 1.2)
+    let gas = if boosting { 1.0f32 } else { ctl.throttle }
+    let push = if boosting { k.desc.boost_accel } else { k.desc.accel * (1.0 - k.desc.fade * frac * frac) }
+    // One target speed and a limit on how hard it may be chased.
+    let along = if gas > 0.05 && speed >= -0.5 {
+        ((top * gas - speed) / (dt * 6.0)).clamp(-8.0, push)
+    } else if ctl.brake > 0.05 {
+        if speed > 0.5 { -std.f32.min(k.desc.brake * ctl.brake, speed / dt) } else { ((-k.desc.back * ctl.brake - speed) / (dt * 6.0)).clamp(-k.desc.accel, k.desc.accel) }
+    } else { (-speed / (dt * 6.0)).clamp(-4.5, 4.5) }
+    let pace = (speed.abs() / k.desc.top).clamp(0.0, 1.0)
+    let free = (k.desc.turn_slow + (k.desc.turn_fast - k.desc.turn_slow) * pace) * k.steer * (speed / 3.0).clamp(-1.0, 1.0)
+    let blend = 0.5 + 0.5 * k.steer * k.drift
+    let turn = if k.drift == 0.0 { free } else { k.drift * (k.desc.drift_wide + (k.desc.drift_tight - k.desc.drift_wide) * blend) }
+    // In a drift the kart travels outwards of its nose by the drift angle.
+    let slide = -k.drift * speed * (k.desc.drift_angle * (0.6 + 0.4 * blend)).sin()
+    let vs = b.vel.dot(r)
+    // Turning needs v × rate of centripetal acceleration on top of chasing the sideways target.
+    let side = (turn * speed + (slide - vs) * 12.0).clamp(-k.desc.grip, k.desc.grip)
+    out.force = out.force.add(f.scale(along * b.mass)).add(r.scale(side * b.mass))
+    let yaw = -b.spin.dot(n)
+    let tip = up.cross(n)
+    let roll = b.spin.sub(n.scale(b.spin.dot(n)))
+    out.torque = out.torque.sub(n.scale((turn - yaw) * 14.0 * b.inertia.y)).add(tip.scale(70.0).sub(roll.scale(9.0)).scale(b.inertia.y))
+    k.spin_wheels(speed, dt)
+    for i in 0..4u64 {
+        k.wheels[i].scrub = if i > 1 { k.drift.abs() * vs.abs() } else { 0.0 }
+        k.wheels[i].over = k.drift.abs() * 2.0
+    }
+    out
+}
+fn Kart.spin_wheels(mut k: Kart, speed: f32, dt: f32) {
+    for i in 0..4u64 {
+        k.wheels[i].spin = speed / k.desc.radius
+        k.wheels[i].angle = std.f32.rem_euclid(k.wheels[i].angle + k.wheels[i].spin * dt, std.f32.TAU)
+        if i < 2 { k.wheels[i].steer = (k.steer - k.drift * 0.7).clamp(-1.0, 1.0) * 0.45 }
+    }
+}
+pub fn Kart.step(mut k: Kart, mut b: Body, ctl: KartInput, stream: f32, dt: f32, cast: |math.Vec3, math.Vec3, f32| -> Option<geo.Hit> from {}) {
+    let w = k.tick(b, ctl, stream, dt, cast)
+    b.step(w, dt)
+    let hull = box_corners(v3(k.desc.size.x, 0.3, k.desc.size.z))
+    let _ = b.collide(hull, 0.3, dt, cast)
+}
+
+test "a held drift charges and pays out as a boost" {
+    let k = Kart.new(kart_desc())
+    let b = k.desc.body(math.Vec3.ZERO, 0.0)
+    for _i in 0..240 { k.step(mut b, KartInput { throttle: 1.0 }, 0.0, 1.0 / 60.0) { p, d, m => flat(p, d, m, geo.ASPHALT) } }
+    let cruise = b.speed()
+    assert (cruise - 25.0).abs() < 1.0
+    for _i in 0..180 { k.step(mut b, KartInput { throttle: 1.0, steer: 0.7, hop: true }, 0.0, 1.0 / 60.0) { p, d, m => flat(p, d, m, geo.ASPHALT) } }
+    assert k.drift == 1.0 && k.tier == 2
+    // Nose inside the direction of travel.
+    assert b.vel.dot(b.right()) < -4.0
+    for _i in 0..40 { k.step(mut b, KartInput { throttle: 1.0 }, 0.0, 1.0 / 60.0) { p, d, m => flat(p, d, m, geo.ASPHALT) } }
+    assert k.boost > 0.0 && b.speed() > cruise * 1.2
+    for _i in 0..240 { k.step(mut b, KartInput { throttle: 1.0 }, 0.0, 1.0 / 60.0) { p, d, m => flat(p, d, m, geo.GRASS) } }
+    assert b.speed() < cruise * 0.6 && b.up().y > 0.99
+}
+test "a slipstream needs somebody close ahead" {
+    let me = Body { vel: v3(0.0, 0.0, -20.0) }
+    let lead = Body { pos: v3(0.2, 0.0, -5.0), vel: v3(0.0, 0.0, -20.0) }
+    assert slipstream(me, [lead]) > 0.8
+    assert slipstream(lead, [me]) == 0.0
+    assert slipstream(me, [Body { pos: v3(4.0, 0.0, -5.0), vel: lead.vel }]) == 0.0
+}

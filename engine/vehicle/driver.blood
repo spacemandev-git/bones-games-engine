@@ -1,0 +1,225 @@
+namespace vehicle
+
+/// A closed or open road as points about evenly apart, with what a driver needs to know at each.
+pub struct Path {
+    pub points: Vec<math.Vec3>
+    /// Half the usable width at each point, metres.
+    pub half: Vec<f32>
+    /// Target speed, m/s. `Path.plan` fills it.
+    pub speed: Vec<f32> = []
+    pub closed: bool = true
+}
+fn Path.next(p: Path, i: u64, step: u64) -> u64 { if p.closed { (i + step) % p.points.len() } else { std.num.min(i + step, p.points.len() - 1) } }
+fn Path.before(p: Path, i: u64) -> u64 { if i > 0 { i - 1 } else if p.closed { p.points.len() - 1 } else { 0 } }
+fn level(v: math.Vec3) -> math.Vec3 { v3(v.x, 0.0, v.z) }
+
+/// Points every `spacing` metres along a smooth curve through `corners` (Catmull-Rom).
+pub fn Path.smooth(corners: [math.Vec3], half: f32, spacing: f32, closed: bool) -> Path {
+    let out: Vec<math.Vec3> = []
+    let n = corners.len()
+    let last = if closed { n } else { n - 1 }
+    let left: f32 = 0.0
+    let prev = corners[0]
+    out.push(prev)
+    for i in 0..last {
+        let (b, c) = (corners[i], corners[(i + 1) % n])
+        let a = if i > 0 { corners[i - 1] } else if closed { corners[n - 1] } else { b }
+        let d = if i + 2 < n || closed { corners[(i + 2) % n] } else { c }
+        for k in 1..=64u32 {
+            let t = k.to_f32() / 64.0
+            let (t2, t3) = (t * t, t * t * t)
+            let p = b.scale(2.0).add(c.sub(a).scale(t)).add(a.scale(2.0).sub(b.scale(5.0)).add(c.scale(4.0)).sub(d).scale(t2)).add(b.scale(3.0).sub(a).sub(c.scale(3.0)).add(d).scale(t3)).scale(0.5)
+            left += p.distance(prev)
+            prev = p
+            if left >= spacing {
+                left -= spacing
+                out.push(p)
+            }
+        }
+    }
+    // The last point of a loop would sit on the first.
+    if closed && out[out.len() - 1].distance(out[0]) < spacing * 0.6 { out.truncate(out.len() - 1) }
+    let count = out.len()
+    Path { points: out, half: Vec.filled(count, half), closed }
+}
+/// Bend per metre at point `i`, positive to the right, seen from above.
+pub fn Path.bend(p: Path, i: u64) -> f32 {
+    let a = level(p.points[p.before(i)])
+    let b = level(p.points[i])
+    let c = level(p.points[p.next(i, 1)])
+    let (u, v) = (b.sub(a), c.sub(b))
+    let area = u.z * v.x - u.x * v.z
+    let d = u.length() * v.length() * c.sub(a).length()
+    if d < 0.0001 { 0.0 } else { -2.0 * area / d }
+}
+/// The racing line: slides every point sideways within the road (less `margin` metres) until the bends are as gentle as they get.
+pub fn Path.racing_line(p: Path, margin: f32, rounds: u32) -> Path {
+    let n = p.points.len()
+    if n < 25 { return Path { points: p.points.clone(), half: p.half.clone(), closed: p.closed } }
+    let side: Vec<math.Vec3> = Vec.filled(n, math.Vec3.ZERO)
+    for i in 0..n { side[i] = level(p.points[p.next(i, 1)].sub(p.points[p.before(i)])).normalize_or_zero().cross(math.Vec3.Y) }
+    let off: Vec<f32> = Vec.filled(n, 0.0f32)
+    let line = p.points.clone()
+    // Least bending: each point moves to where a thin beam through its neighbours would rest, long waves first.
+    for stride in [12u64, 6u64, 3u64, 1u64] { for _r in 0..rounds {
+        for i in 0..n {
+            if !p.closed && (i < stride * 2 || i + stride * 2 >= n) { continue }
+            let near = line[(i + n - stride) % n].add(line[(i + stride) % n])
+            let far = line[(i + n - stride * 2) % n].add(line[(i + stride * 2) % n])
+            let rest = near.scale(4.0).sub(far).scale(1.0 / 6.0)
+            let room = std.f32.max(p.half[i] - margin, 0.0)
+            off[i] = (off[i] + rest.sub(line[i]).dot(side[i])).clamp(-room, room)
+            line[i] = p.points[i].add(side[i].scale(off[i]))
+        }
+    } }
+    Path { points: line, half: p.half.clone(), closed: p.closed }
+}
+/// Fills `speed`: as fast as `lateral` allows in each bend, braking and accelerating within `brake` and `accel` (m/s²).
+pub fn Path.plan(mut p: Path, top: f32, lateral: f32, accel: f32, brake: f32) {
+    let n = p.points.len()
+    let v: Vec<f32> = Vec.filled(n, top)
+    for i in 0..n {
+        // Averaging three bends hides the grid the points sit on.
+        let k = (p.bend(p.before(i)).abs() + p.bend(i).abs() + p.bend(p.next(i, 1)).abs()) / 3.0
+        v[i] = std.f32.min(top, (lateral / std.f32.max(k, 0.0001)).sqrt())
+    }
+    for _lap in 0..2 {
+        for r in 0..n {
+            let i = n - 1 - r
+            let j = p.next(i, 1)
+            v[i] = std.f32.min(v[i], (v[j] * v[j] + 2.0 * brake * p.points[i].distance(p.points[j])).sqrt())
+        }
+        for i in 0..n {
+            let j = p.next(i, 1)
+            v[j] = std.f32.min(v[j], (v[i] * v[i] + 2.0 * accel * p.points[i].distance(p.points[j])).sqrt())
+        }
+    }
+    p.speed = v
+}
+/// The nearest point to `at`, searching the whole path.
+pub fn Path.nearest(p: Path, at: math.Vec3) -> u64 {
+    let best: u64 = 0
+    let near = std.f32.MAX
+    for i in 0..p.points.len() {
+        let d = level(p.points[i].sub(at)).length_sq()
+        if d < near {
+            near = d
+            best = i
+        }
+    }
+    best
+}
+pub fn Path.length(p: Path) -> f32 {
+    let sum: f32 = 0.0
+    for i in 0..p.points.len() { sum += p.points[i].distance(p.points[p.next(i, 1)]) }
+    sum
+}
+
+/// Drives a path. One per bot; plain data, no randomness.
+pub struct Driver {
+    /// Nearest path point, laps finished and metres driven along the path.
+    pub at: u64 = 0
+    pub laps: u32 = 0
+    pub distance: f32 = 0.0
+    /// Fraction of the planned speed: 0.8 careful .. 1.05 brave.
+    pub nerve: f32 = 0.95
+    /// Seconds ahead the driver looks. A motorcycle must lean before it turns: give it 0.9.
+    pub look: f32 = 0.45
+    /// Sideways place on the road in metres, to the right: keeps a field apart. The driver moves it to pass.
+    pub lane: f32 = 0.0
+    pass: f32 = 0.0
+    stuck: f32 = 0.0
+    backing: f32 = 0.0
+}
+/// Pedals and wheel for this tick. `lock` is the angle full steering gives now (`Car.steer_limit`), `base` the wheelbase.
+///
+/// Pure pursuit (Coulter 1992) steers at a point ahead on the path; speed follows the plan. `others` are avoided.
+pub fn Driver.drive(mut d: Driver, p: Path, b: Body, lock: f32, base: f32, others: [Body], dt: f32) -> Drive {
+    let n = p.points.len()
+    if n < 3 { return Drive { hand: 1.0 } }
+    // Advance along the path; look a few points around instead of everywhere.
+    for _k in 0..8 {
+        let j = p.next(d.at, 1)
+        if j == d.at || level(p.points[j].sub(b.pos)).length_sq() > level(p.points[d.at].sub(b.pos)).length_sq() { break }
+        d.distance += p.points[j].distance(p.points[d.at])
+        if j < d.at { d.laps += 1 }
+        d.at = j
+    }
+    let near = p.points[d.at]
+    if level(near.sub(b.pos)).length() > 25.0 { d.at = p.nearest(b.pos) }
+    let speed = b.speed()
+    let ahead = std.f32.max(speed, 0.0) * d.look + base * 1.6 + 1.5
+    let i = d.at
+    let run: f32 = 0.0
+    while run < ahead {
+        let j = p.next(i, 1)
+        if j == i { break }
+        run += p.points[i].distance(p.points[j])
+        i = j
+    }
+    let along = level(p.points[p.next(i, 1)].sub(p.points[p.before(i)])).normalize_or_zero()
+    let side = along.cross(math.Vec3.Y)
+    // Someone slower ahead: go past on the side with more room.
+    let f = b.forward()
+    let r = b.right()
+    let want_pass: f32 = 0.0
+    let follow: f32 = 1000.0
+    for o in others {
+        let to = o.pos.sub(b.pos)
+        let (gap, off) = (to.dot(f), to.dot(r))
+        let closing = speed - o.vel.dot(f)
+        if gap > 0.5 && gap < 9.0 + std.f32.max(closing, 0.0) * 1.6 && off.abs() < 2.6 {
+            want_pass = if off > 0.0 { off - 3.0 } else { off + 3.0 }
+            if gap < 7.0 && off.abs() < 1.7 { follow = std.f32.min(follow, o.vel.dot(f) + (gap - 5.0) * 1.0) }
+        }
+    }
+    d.pass = approach(d.pass, want_pass, dt * 4.0)
+    let room = std.f32.max(p.half[i] - 1.2, 0.0)
+    let target = p.points[i].add(side.scale((d.lane + d.pass).clamp(-room, room)))
+    let to = target.sub(b.pos)
+    let (x, z) = (to.dot(r), to.dot(f))
+    let reach = std.f32.max(x * x + z * z, 1.0)
+    let angle = (2.0 * base * x / reach).atan()
+    // Reverse out when wedged against something.
+    d.stuck = if speed.abs() < 0.7 && d.backing <= 0.0 { d.stuck + dt } else { 0.0 }
+    if d.stuck > 2.5 {
+        d.backing = 1.8
+        d.stuck = 0.0
+    }
+    d.backing = std.f32.max(d.backing - dt, 0.0)
+    if d.backing > 0.0 { return Drive { brake: 0.7, steer: (-angle / lock).clamp(-1.0, 1.0) } }
+    let plan = if p.speed.len() == n {
+        // Judge the speed a little ahead: pedals take time.
+        let v = p.speed[d.at]
+        let j = d.at
+        let gone: f32 = 0.0
+        while gone < std.f32.max(speed, 0.0) * 0.25 {
+            let q = p.next(j, 1)
+            if q == j { break }
+            gone += p.points[j].distance(p.points[q])
+            j = q
+            v = std.f32.min(v, p.speed[j])
+        }
+        v * d.nerve
+    } else { 15.0f32 }
+    let err = std.f32.min(plan, std.f32.max(follow, 0.0)) - speed
+    let steer = (angle / lock).clamp(-1.0, 1.0)
+    // Full throttle and full lock together only spin wheels.
+    let gas = if z < 0.0 { 0.35 } else { (err * 0.45 + 0.12).clamp(0.0, 1.0) }
+    Drive { throttle: if err < -0.7 { 0.0 } else { gas }, brake: ((-err - 0.7) * 0.28).clamp(0.0, 1.0), steer }
+}
+test "the racing line is quicker than the middle of the road" {
+    let corners = [v3(0.0, 0.0, 0.0), v3(80.0, 0.0, -10.0), v3(120.0, 0.0, -70.0), v3(60.0, 0.0, -90.0), v3(40.0, 0.0, -160.0), v3(-60.0, 0.0, -150.0), v3(-70.0, 0.0, -40.0)]
+    let mid = Path.smooth(corners, 5.0, 4.0, true)
+    let line = mid.racing_line(1.2, 60)
+    for i in 0..mid.points.len() { assert mid.points[i].distance(line.points[i]) < 3.9 }
+    let times = [0.0f32, 0.0f32]
+    for k in 0..2u64 {
+        let p = if k == 0 { Path { points: mid.points.clone(), half: mid.half.clone() } } else { Path { points: line.points.clone(), half: line.half.clone() } }
+        p.plan(50.0, 9.0, 5.0, 9.0)
+        for i in 0..p.points.len() { times[k] += p.points[i].distance(p.points[p.next(i, 1)]) / p.speed[i] }
+    }
+    assert times[1] < times[0] * 0.97
+    // Right-hand bends are positive.
+    assert Path.smooth([v3(0.0, 0.0, 0.0), v3(0.0, 0.0, -20.0), v3(20.0, 0.0, -30.0)], 3.0, 2.0, false).bend(10) > 0.0
+}
