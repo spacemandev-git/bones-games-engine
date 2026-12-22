@@ -1,0 +1,456 @@
+namespace model
+
+/// Flat drawings: closed loops in metres, x right and y up. Loops inside loops are holes.
+pub struct Outline { pub loops: Vec<Vec<math.Vec2>> = [] }
+
+fn loop_area(q: [math.Vec2]) -> f32 {
+    let a: f32 = 0.0
+    for i in 0..q.len() {
+        let (p, r) = (q[i], q[(i + 1) % q.len()])
+        a += p.x * r.y - r.x * p.y
+    }
+    a * 0.5
+}
+fn in_loop(q: [math.Vec2], p: math.Vec2) -> bool {
+    let inside = false
+    let j = q.len() - 1
+    for i in 0..q.len() {
+        if (q[i].y > p.y) != (q[j].y > p.y) && p.x < (q[j].x - q[i].x) * (p.y - q[i].y) / (q[j].y - q[i].y) + q[i].x { inside = !inside }
+        j = i
+    }
+    inside
+}
+/// Drops loops without area and turns outer loops counter-clockwise, holes clockwise.
+pub fn Outline.tidy(mut o: Outline) {
+    let keep: Vec<Vec<math.Vec2>> = []
+    for l in o.loops {
+        let q: Vec<math.Vec2> = []
+        for p in l { if q.len() == 0 || q[q.len() - 1].distance_sq(p) > 0.0000000001 { q.push(p) } }
+        while q.len() > 1 && q[0].distance_sq(q[q.len() - 1]) <= 0.0000000001 { let _ = q.try_pop() }
+        if q.len() >= 3 && loop_area(q).abs() > 0.000000001 { keep.push(move q) }
+    }
+    for i in 0..keep.len() {
+        let depth: u64 = 0
+        for j in 0..keep.len() { if i != j && in_loop(keep[j], keep[i][0]) { depth += 1 } }
+        if (loop_area(keep[i]) > 0.0) != (depth % 2 == 0) { keep[i].reverse() }
+    }
+    o.loops = move keep
+}
+pub fn Outline.bounds(o: Outline) -> (math.Vec2, math.Vec2) {
+    let (lo, hi) = (v2(std.f32.MAX, std.f32.MAX), v2(-std.f32.MAX, -std.f32.MAX))
+    for l in o.loops { for p in l {
+        lo = lo.min(p)
+        hi = hi.max(p)
+    } }
+    (lo, hi)
+}
+
+pub fn circle(r: f32, sides: u32) -> Outline { ellipse(r, r, sides) }
+pub fn ellipse(rx: f32, ry: f32, sides: u32) -> Outline {
+    let q: Vec<math.Vec2> = []
+    for i in 0..sides {
+        let (s, c) = (i.to_f32() / sides.to_f32() * std.f32.TAU).sin_cos()
+        q.push(v2(c * rx, s * ry))
+    }
+    Outline { loops: [move q] }
+}
+/// Superellipse: 1 diamond, 2 ellipse, 4 squircle, 10 nearly a box. `top` and `bottom` shape the two halves apart.
+pub fn squircle(w: f32, h: f32, top: f32, bottom: f32, sides: u32) -> Vec<math.Vec2> {
+    let q: Vec<math.Vec2> = []
+    for i in 0..sides {
+        let (s, c) = ((i.to_f32() + 0.5) / sides.to_f32() * std.f32.TAU).sin_cos()
+        let e = fmax(if s >= 0.0 { top } else { bottom }, 0.2)
+        let k = 1.0 / (c.abs().pow(e) + s.abs().pow(e)).pow(1.0 / e)
+        q.push(v2(c * k * w * 0.5, s * k * h * 0.5))
+    }
+    q
+}
+/// A rectangle around the origin with rounded corners.
+pub fn rect(w: f32, h: f32, round: f32, steps: u32) -> Outline {
+    let r = fmin(round, fmin(w, h) * 0.5)
+    if r <= 0.0 { return Outline { loops: [[v2(-w * 0.5, -h * 0.5), v2(w * 0.5, -h * 0.5), v2(w * 0.5, h * 0.5), v2(-w * 0.5, h * 0.5)]] } }
+    let q: Vec<math.Vec2> = []
+    for k in 0..4u32 {
+        let (cx, cy) = (if k == 0 || k == 3 { w * 0.5 - r } else { r - w * 0.5 }, if k < 2 { h * 0.5 - r } else { r - h * 0.5 })
+        for i in 0..=steps {
+            let (s, c) = ((k.to_f32() + i.to_f32() / steps.to_f32()) * std.f32.HALF_PI).sin_cos()
+            q.push(v2(cx + c * r, cy + s * r))
+        }
+    }
+    let o = Outline { loops: [move q] }
+    o.tidy()
+    o
+}
+pub fn star(points: u32, outer: f32, inner: f32) -> Outline {
+    let q: Vec<math.Vec2> = []
+    for i in 0..points * 2 {
+        let (s, c) = (std.f32.HALF_PI + i.to_f32() / points.to_f32() * std.f32.PI).sin_cos()
+        let r = if i % 2 == 0 { outer } else { inner }
+        q.push(v2(c * r, s * r))
+    }
+    Outline { loops: [move q] }
+}
+/// A gear wheel with flat-topped teeth and an optional bore.
+pub fn gear(teeth: u32, r: f32, depth: f32, bore: f32) -> Outline {
+    let q: Vec<math.Vec2> = []
+    for i in 0..teeth { for k in 0..4u32 {
+        let turn = (i.to_f32() + [0.0f32, 0.14f32, 0.36f32, 0.5f32][k.to_u64()]) / teeth.to_f32() * std.f32.TAU
+        let (s, c) = turn.sin_cos()
+        let h = if k == 1 || k == 2 { r } else { r - depth }
+        q.push(v2(c * h, s * h))
+    } }
+    let o = Outline { loops: [move q] }
+    if bore > 0.0 { o.loops.push(circle(bore, 24).loops[0].clone()) }
+    o.tidy()
+    o
+}
+
+/// A smooth curve through points (centripetal-like Catmull-Rom), `steps` pieces between neighbours.
+pub fn spline(pts: [math.Vec3], closed: bool, steps: u32) -> Vec<math.Vec3> {
+    let n = pts.len()
+    if n < 3 || steps < 2 { return pts.to_vec() }
+    let out: Vec<math.Vec3> = []
+    let spans = if closed { n } else { n - 1 }
+    for i in 0..spans {
+        let b = pts[i]
+        let c = pts[(i + 1) % n]
+        let a = if i > 0 { pts[i - 1] } else if closed { pts[n - 1] } else { b.scale(2.0).sub(c) }
+        let d = if i + 2 < n { pts[i + 2] } else if closed { pts[(i + 2) % n] } else { c.scale(2.0).sub(b) }
+        let (ta, tb, tc) = (fmax(a.distance(b), 0.00001).sqrt(), fmax(b.distance(c), 0.00001).sqrt(), fmax(c.distance(d), 0.00001).sqrt())
+        let m0 = b.sub(a).scale(1.0 / ta).sub(c.sub(a).scale(1.0 / (ta + tb))).add(c.sub(b).scale(1.0 / tb)).scale(tb)
+        let m1 = c.sub(b).scale(1.0 / tb).sub(d.sub(b).scale(1.0 / (tb + tc))).add(d.sub(c).scale(1.0 / tc)).scale(tb)
+        for k in 0..steps {
+            let t = k.to_f32() / steps.to_f32()
+            let (t2, t3) = (t * t, t * t * t)
+            out.push(b.scale(2.0 * t3 - 3.0 * t2 + 1.0).add(m0.scale(t3 - 2.0 * t2 + t)).add(c.scale(3.0 * t2 - 2.0 * t3)).add(m1.scale(t3 - t2)))
+        }
+    }
+    if !closed { out.push(pts[n - 1]) }
+    out
+}
+pub fn spline2(pts: [math.Vec2], closed: bool, steps: u32) -> Vec<math.Vec2> {
+    let q = [p.extend(0.0) for p in pts]
+    [p.truncate() for p in spline(q, closed, steps)]
+}
+
+/// One stroke of a drawn path.
+pub struct Stroke { pub pts: Vec<math.Vec2> = [], pub closed: bool = false }
+
+/// Reads a path in the SVG notation (M L H V C S Q T A Z, capitals absolute, small letters relative) with y up.
+/// `detail` is the number of pieces per curve. Fails with a sentence.
+pub fn parse_path(text: str, detail: u32) -> Vec<Stroke> fails { Bad } {
+    let out: Vec<Stroke> = []
+    let b = std.bytes.of_str(text)
+    let i: u64 = 0
+    let cmd: u8 = 0
+    let nums: Vec<f32> = []
+    let cur = math.Vec2.ZERO
+    let ctrl = math.Vec2.ZERO
+    let start = math.Vec2.ZERO
+    let last: u8 = 0
+    while true {
+        while i < b.len() && (b[i] <= 32 || b[i] == ',') { i += 1 }
+        if i >= b.len() { break }
+        if (b[i] | 32) >= 'a' && (b[i] | 32) <= 'z' {
+            cmd = b[i]
+            i += 1
+        } else if cmd == 0 { fail Bad { text: "a path starts with M, for example \"M 0 0 L 1 0 L 1 1 Z\"" } }
+        let low = cmd | 32
+        let rel = cmd == low
+        if low == 'z' {
+            if out.len() > 0 { out[out.len() - 1].closed = true }
+            cur = start
+            last = low
+            cmd = 0
+            continue
+        }
+        let need: u64 = if low == 'm' || low == 'l' || low == 't' { 2 } else if low == 'h' || low == 'v' { 1 } else if low == 'c' { 6 } else if low == 's' || low == 'q' { 4 } else if low == 'a' { 7 } else { fail Bad { text: "unknown path letter `${std.text.from_scalar(cmd.to_u32())}`; use M L H V C S Q T A Z" } }
+        nums.clear()
+        while nums.len() < need {
+            while i < b.len() && (b[i] <= 32 || b[i] == ',') { i += 1 }
+            let s = i
+            if i < b.len() && (b[i] == '-' || b[i] == '+') { i += 1 }
+            let dot = false
+            while i < b.len() && ((b[i] >= '0' && b[i] <= '9') || (b[i] == '.' && !dot)) {
+                if b[i] == '.' { dot = true }
+                i += 1
+            }
+            let t = std.text.from_utf8_slice(b[s..i]) ?? ""
+            let v = std.num.parse_f64(t) catch { _ => fail Bad { text: "path letter `${std.text.from_scalar(cmd.to_u32())}` needs $need numbers" } }
+            nums.push(v.to_f32())
+        }
+        let o = if rel { cur } else { math.Vec2.ZERO }
+        if low == 'm' {
+            cur = v2(nums[0], nums[1]).add(o)
+            start = cur
+            out.push(Stroke { pts: [cur] })
+            cmd = if rel { 'l' } else { 'L' }
+            last = low
+            continue
+        }
+        if out.len() == 0 || last == 'z' { out.push(Stroke { pts: [cur] }) }
+        let k = out.len() - 1
+        if low == 'l' || low == 'h' || low == 'v' {
+            cur = if low == 'l' { v2(nums[0], nums[1]).add(o) } else if low == 'h' { v2(nums[0] + o.x, cur.y) } else { v2(cur.x, nums[0] + o.y) }
+            out[k].pts.push(cur)
+        } else if low == 'a' {
+            let e = v2(nums[5], nums[6]).add(o)
+            arc_to(mut out[k].pts, cur, nums[0], nums[1], deg(nums[2]), nums[3] != 0.0, nums[4] != 0.0, e, detail)
+            cur = e
+        } else {
+            let smooth = if (low == 's' && (last == 'c' || last == 's')) || (low == 't' && (last == 'q' || last == 't')) { cur.scale(2.0).sub(ctrl) } else { cur }
+            let cubic = low == 'c' || low == 's'
+            let (c1, c2, e) = if low == 'c' { (v2(nums[0], nums[1]).add(o), v2(nums[2], nums[3]).add(o), v2(nums[4], nums[5]).add(o)) } else if low == 's' { (smooth, v2(nums[0], nums[1]).add(o), v2(nums[2], nums[3]).add(o)) } else if low == 'q' { (v2(nums[0], nums[1]).add(o), v2(nums[0], nums[1]).add(o), v2(nums[2], nums[3]).add(o)) } else { (smooth, smooth, v2(nums[0], nums[1]).add(o)) }
+            for s in 1..=detail {
+                let t = s.to_f32() / detail.to_f32()
+                let u = 1.0 - t
+                out[k].pts.push(if cubic { cur.scale(u * u * u).add(c1.scale(3.0 * u * u * t)).add(c2.scale(3.0 * u * t * t)).add(e.scale(t * t * t)) } else { cur.scale(u * u).add(c1.scale(2.0 * u * t)).add(e.scale(t * t)) })
+            }
+            ctrl = c2
+            cur = e
+        }
+        last = low
+    }
+    out
+}
+/// Endpoint arc of the SVG notation, as in its implementation notes.
+fn arc_to(mut out: Vec<math.Vec2>, a: math.Vec2, rx0: f32, ry0: f32, phi: f32, large: bool, ccw: bool, b: math.Vec2, detail: u32) {
+    let (rx, ry) = (rx0.abs(), ry0.abs())
+    if rx < 0.000001 || ry < 0.000001 || a.distance_sq(b) < 0.000000000001 {
+        out.push(b)
+        return
+    }
+    let (sn, cs) = phi.sin_cos()
+    let d = a.sub(b).scale(0.5)
+    let (x, y) = (cs * d.x + sn * d.y, cs * d.y - sn * d.x)
+    let over = x * x / (rx * rx) + y * y / (ry * ry)
+    if over > 1.0 {
+        rx *= over.sqrt()
+        ry *= over.sqrt()
+    }
+    let k = fmax((rx * rx * ry * ry - rx * rx * y * y - ry * ry * x * x) / (rx * rx * y * y + ry * ry * x * x), 0.0).sqrt() * if large == ccw { -1.0f32 } else { 1.0f32 }
+    let (cx, cy) = (k * rx * y / ry, -k * ry * x / rx)
+    let mid = a.add(b).scale(0.5)
+    let c = v2(cs * cx - sn * cy + mid.x, sn * cx + cs * cy + mid.y)
+    let t0 = std.f32.atan2((y - cy) / ry, (x - cx) / rx)
+    let t1 = std.f32.atan2((-y - cy) / ry, (-x - cx) / rx)
+    let sweep = t1 - t0
+    if ccw && sweep < 0.0 { sweep += std.f32.TAU }
+    if !ccw && sweep > 0.0 { sweep -= std.f32.TAU }
+    let n = std.num.max((sweep.abs() / std.f32.HALF_PI * detail.to_f32()).ceil().to_u32(), 1u32)
+    for i in 1..=n {
+        if i == n {
+            out.push(b)
+            break
+        }
+        let (s, q) = (t0 + sweep * i.to_f32() / n.to_f32()).sin_cos()
+        out.push(v2(c.x + cs * q * rx - sn * s * ry, c.y + sn * q * rx + cs * s * ry))
+    }
+}
+/// The closed shape a path draws.
+pub fn outline_of(text: str, detail: u32) -> Outline fails { Bad } {
+    let o = Outline {}
+    for s in parse_path(text, detail)? { o.loops.push(s.pts.clone()) }
+    o.tidy()
+    if o.loops.len() == 0 { fail Bad { text: "the path encloses no area; give it at least three points" } }
+    o
+}
+
+fn seg_dist2(p: math.Vec2, a: math.Vec2, b: math.Vec2) -> f32 {
+    let d = b.sub(a)
+    let t = unit(p.sub(a).dot(d) / fmax(d.length_sq(), 0.000000000001))
+    p.distance_sq(a.add(d.scale(t)))
+}
+/// The outline around strokes drawn with a round pen of `width`: letters, wires, signs.
+pub fn thicken(strokes: [Stroke], width: f32) -> Outline {
+    let (lo, hi) = (v2(std.f32.MAX, std.f32.MAX), v2(-std.f32.MAX, -std.f32.MAX))
+    let segs: Vec<(math.Vec2, math.Vec2)> = []
+    for s in strokes {
+        for i in 0..s.pts.len() {
+            lo = lo.min(s.pts[i])
+            hi = hi.max(s.pts[i])
+            if i + 1 < s.pts.len() { segs.push((s.pts[i], s.pts[i + 1])) } else if s.closed { segs.push((s.pts[i], s.pts[0])) }
+        }
+    }
+    if segs.len() == 0 || width <= 0.0 { return Outline {} }
+    let h = width * 0.5
+    let cell = width / 4.0
+    let o = lo.sub(v2(h + cell * 1.5, h + cell * 1.5))
+    let nx = ((hi.x - lo.x + width + cell * 3.0) / cell).ceil().to_u64() + 1
+    let ny = ((hi.y - lo.y + width + cell * 3.0) / cell).ceil().to_u64() + 1
+    let g: Vec<f32> = Vec.filled(nx * ny, std.f32.MAX)
+    for s in segs {
+        let (a, b) = (s.0.min(s.1).sub(o), s.0.max(s.1).sub(o))
+        let pad = h + cell * 2.0
+        let i0 = fmax((a.x - pad) / cell, 0.0).to_u64()
+        let j0 = fmax((a.y - pad) / cell, 0.0).to_u64()
+        let i1 = std.num.min(((b.x + pad) / cell).to_u64() + 1, nx)
+        let j1 = std.num.min(((b.y + pad) / cell).to_u64() + 1, ny)
+        for j in j0..j1 { for i in i0..i1 {
+            let d = seg_dist2(o.add(v2(i.to_f32() * cell, j.to_f32() * cell)), s.0, s.1)
+            if d < g[j * nx + i] { g[j * nx + i] = d }
+        } }
+    }
+    for k in 0..g.len() { g[k] = g[k].sqrt() - h }
+    contour(g, nx, ny, o, cell)
+}
+/// Marching squares: loops around the cells where `g` is below zero.
+fn contour(g: [f32], nx: u64, ny: u64, o: math.Vec2, cell: f32) -> Outline {
+    // Crossing points are numbered by grid edge: 2 * sample + (0 along x, 1 along y).
+    let link = Keys.new(nx * ny)
+    let starts: Vec<u32> = []
+    for j in 0..ny - 1 { for i in 0..nx - 1 {
+        let k = j * nx + i
+        let c = (if g[k] < 0.0 { 1u32 } else { 0u32 }) | (if g[k + 1] < 0.0 { 2u32 } else { 0u32 }) | (if g[k + nx + 1] < 0.0 { 4u32 } else { 0u32 }) | (if g[k + nx] < 0.0 { 8u32 } else { 0u32 })
+        if c == 0 || c == 15 { continue }
+        let (s, e, n, w) = ((k * 2).to_u32(), ((k + 1) * 2 + 1).to_u32(), ((k + nx) * 2).to_u32(), (k * 2 + 1).to_u32())
+        let join: Vec<(u32, u32)> = if c == 1 { [(s, w)] } else if c == 2 { [(e, s)] } else if c == 3 { [(e, w)] } else if c == 4 { [(n, e)] } else if c == 5 { [(s, w), (n, e)] } else if c == 6 { [(n, s)] } else if c == 7 { [(n, w)] } else if c == 8 { [(w, n)] } else if c == 9 { [(s, n)] } else if c == 10 { [(e, s), (w, n)] } else if c == 11 { [(e, n)] } else if c == 12 { [(w, e)] } else if c == 13 { [(s, e)] } else { [(w, s)] }
+        for q in join {
+            link.put(q.0.to_u64(), q.1)
+            starts.push(q.0)
+        }
+    } }
+    let used: Vec<bool> = Vec.filled(nx * ny * 2, false)
+    let out = Outline {}
+    for s in starts {
+        if used[s.to_u64()] { continue }
+        let q: Vec<math.Vec2> = []
+        let e = s
+        while e != NONE && !used[e.to_u64()] {
+            used[e.to_u64()] = true
+            let k = e.to_u64() / 2
+            let up = e % 2 == 1
+            let t = g[k] / (g[k] - g[if up { k + nx } else { k + 1 }])
+            let (i, j) = ((k % nx).to_f32(), (k / nx).to_f32())
+            q.push(o.add(v2(i + if up { 0.0 } else { t }, j + if up { t } else { 0.0 }).scale(cell)))
+            e = link.find(e.to_u64())
+        }
+        out.loops.push(simplify(q, cell * 0.03))
+    }
+    out.tidy()
+    out
+}
+/// Drops points of a closed loop that stay within `tol` of the line between their neighbours (Douglas-Peucker).
+pub fn simplify(q: [math.Vec2], tol: f32) -> Vec<math.Vec2> {
+    let n = q.len()
+    if n < 5 { return q.to_vec() }
+    let keep: Vec<bool> = Vec.filled(n, false)
+    let far: u64 = 0
+    for i in 0..n { if q[i].distance_sq(q[0]) > q[far].distance_sq(q[0]) { far = i } }
+    keep[0] = true
+    keep[far] = true
+    let todo: Vec<(u64, u64)> = [(0, far), (far, n)]
+    while todo.try_pop() is .Some(r) {
+        let best = r.0
+        let d = tol * tol
+        for i in r.0 + 1..r.1 {
+            let e = seg_dist2(q[i], q[r.0], q[r.1 % n])
+            if e > d {
+                d = e
+                best = i
+            }
+        }
+        if best != r.0 {
+            keep[best] = true
+            todo.push((r.0, best))
+            todo.push((best, r.1))
+        }
+    }
+    [q[i] for i in 0..n if keep[i]]
+}
+
+/// Capital letters, digits and signs as pen strokes on a grid 6 high; small letters use the capitals.
+const GLYPHS: str = """
+A M0 0L2.1 6L4.2 0M0.8 2H3.4
+B M0 0V6H2Q3.7 6 3.7 4.6Q3.7 3.2 2 3.2H0M2 3.2Q4 3.2 4 1.6Q4 0 2 0H0
+C M4 4.9Q3.4 6 2.1 6Q0 6 0 3Q0 0 2.1 0Q3.4 0 4 1.1
+D M0 0V6H1.6Q4.2 6 4.2 3Q4.2 0 1.6 0H0
+E M3.6 6H0V0H3.6M0 3H3
+F M3.6 6H0V0M0 3H3
+G M4 4.9Q3.4 6 2.1 6Q0 6 0 3Q0 0 2.1 0Q4.1 0 4.1 2.6H2.4
+H M0 0V6M4 0V6M0 3H4
+I M0 0V6
+J M3 6V1.6Q3 0 1.5 0Q0 0 0 1.4
+K M0 0V6M3.8 6L0 2.4M1.3 3.6L4 0
+L M0 6V0H3.4
+M M0 0V6L2.4 2.2L4.8 6V0
+N M0 0V6L4 0V6
+O M2.1 6Q0 6 0 3Q0 0 2.1 0Q4.2 0 4.2 3Q4.2 6 2.1 6
+P M0 0V6H2.2Q4 6 4 4.4Q4 2.7 2.2 2.7H0
+Q M2.1 6Q0 6 0 3Q0 0 2.1 0Q4.2 0 4.2 3Q4.2 6 2.1 6M2.6 1.6L4.4 -0.4
+R M0 0V6H2.2Q4 6 4 4.4Q4 2.8 2.2 2.8H0M2 2.8L4 0
+S M3.8 5Q3.2 6 2 6Q0.2 6 0.2 4.5Q0.2 3.3 2 3Q4 2.7 4 1.5Q4 0 2 0Q0.6 0 0 1
+T M0 6H4.2M2.1 6V0
+U M0 6V2Q0 0 2 0Q4 0 4 2V6
+V M0 6L2.1 0L4.2 6
+W M0 6L1.4 0L2.8 4.4L4.2 0L5.6 6
+X M0 6L4 0M0 0L4 6
+Y M0 6L2.1 3L4.2 6M2.1 3V0
+Z M0 6H4L0 0H4
+0 M2 6Q0 6 0 3Q0 0 2 0Q4 0 4 3Q4 6 2 6
+1 M0 4.8L1.4 6V0
+2 M0.1 4.6Q0.3 6 2 6Q3.9 6 3.9 4.3Q3.9 3 0 0H4
+3 M0.2 6H3.8L1.8 3.6Q4 3.6 4 1.8Q4 0 2 0Q0.5 0 0 1.1
+4 M3 0V6L0 1.8H4
+5 M3.6 6H0.6L0.3 3.4Q1 3.8 2 3.8Q4 3.8 4 1.9Q4 0 2 0Q0.6 0 0 1
+6 M3.4 5.4Q3 6 2.1 6Q0 6 0 2Q0 0 2 0Q4 0 4 1.8Q4 3.6 2 3.6Q0.4 3.6 0 2
+7 M0 6H4L1.4 0
+8 M2 3.2Q0.2 3.2 0.2 4.6Q0.2 6 2 6Q3.8 6 3.8 4.6Q3.8 3.2 2 3.2Q0 3.2 0 1.6Q0 0 2 0Q4 0 4 1.6Q4 3.2 2 3.2
+9 M0.6 0.6Q1 0 1.9 0Q4 0 4 4Q4 6 2 6Q0 6 0 4.2Q0 2.4 2 2.4Q3.6 2.4 4 4
+- M0 3H2.4
++ M0 3H3M1.5 1.5V4.5
+. M0 0V0.05
+, M0.3 0.2L0 -0.8
+! M0 6V2M0 0V0.05
+? M0 4.6Q0.2 6 1.8 6Q3.6 6 3.6 4.5Q3.6 3.2 1.8 2.8V1.8M1.8 0V0.05
+: M0 0.8V0.85M0 3.6V3.65
+/ M0 0L2.6 6
+' M0 6V4.8
+& M4.2 0L0.8 4.4Q0.8 6 2 6Q3.2 6 3.2 4.8Q3.2 3.8 1.6 3.2Q0 2.6 0 1.4Q0 0 1.7 0Q3.6 0 4.2 2.4
+# M1 0.6L1.6 5.4M2.8 0.6L3.4 5.4M0 2H4.2M0.2 4H4.4
+"""
+/// Text as an outline: `height` metres tall, `weight` pen width as a part of the height (0.16 is bold), centred.
+pub fn letters(text: str, height: f32, weight: f32) -> Outline {
+    let all: Vec<Stroke> = []
+    let x: f32 = 0.0
+    let k = height / 6.0
+    for ch in text.chars() {
+        let c0: u32 = ch
+        let c: u32 = if c0 >= 97 && c0 <= 122 { c0 - 32 } else { c0 }
+        if c == 32 {
+            x += 3.0
+            continue
+        }
+        let me = std.text.from_scalar(c)
+        for line in GLYPHS.lines() {
+            if !line.starts_with(me) { continue }
+            let far: f32 = 0.0
+            let strokes = parse_path(line[me.len()..line.len()], 6) catch { _ => [] }
+            for s in strokes {
+                for p in s.pts { far = fmax(far, p.x) }
+                all.push(Stroke { pts: [v2((p.x + x) * k, p.y * k) for p in s.pts], closed: s.closed })
+            }
+            x += far + 1.1 + weight * 6.0
+            break
+        }
+    }
+    let o = thicken(all, weight * height)
+    if o.loops.len() == 0 { return o }
+    let (lo, hi) = o.bounds()
+    let mid = lo.add(hi).scale(0.5)
+    for l in 0..o.loops.len() { for i in 0..o.loops[l].len() { o.loops[l][i] = o.loops[l][i].sub(mid) } }
+    o
+}
+
+/// What went wrong, as a sentence that says what to change.
+@derive(Eq) pub struct Bad { pub text: str }
+
+test "paths, letters and holes" {
+    let o = outline_of("M0 0H2V2H0Z M0.5 0.5h1v1h-1z", 8) catch { _ => return }
+    assert o.loops.len() == 2 && (loop_area(o.loops[0]) - 4.0).abs() < 0.001 && (loop_area(o.loops[1]) + 1.0).abs() < 0.001
+    let b = letters("B8", 1.0, 0.12)
+    assert b.loops.len() == 6
+    let c = outline_of("M1 0A1 1 0 0 1 -1 0A1 1 0 0 1 1 0Z", 16) catch { _ => return }
+    assert (loop_area(c.loops[0]) - 3.14).abs() < 0.02
+    assert (try { outline_of("L 3 x", 4)?.loops.len() } catch { Bad { text } => text.len() }) > 10
+}

@@ -1,0 +1,242 @@
+namespace model
+
+/// Triangles whose corners name a point and an attribute wedge (a vertex with its own normal and UV at that point).
+priv struct Net { p: Vec<math.Vec3>, tri: Vec<u32>, wedge: Vec<u32>, mat: Vec<u32> }
+
+const QN: u64 = 11
+fn add_plane(mut q: Vec<f64>, v: u32, n: math.Vec3, o: math.Vec3, w: f64) {
+    let k = v.to_u64() * QN
+    let (a, b, c) = (n.x.to_f64(), n.y.to_f64(), n.z.to_f64())
+    let d = -(a * o.x.to_f64() + b * o.y.to_f64() + c * o.z.to_f64())
+    let t = [a * a, a * b, a * c, a * d, b * b, b * c, b * d, c * c, c * d, d * d, 1.0f64]
+    for i in 0..QN { q[k + i] += t[i] * w }
+}
+/// Mean squared distance of `p` to the planes gathered in quadrics u and v (Garland and Heckbert 1997).
+fn quad_error(q: [f64], u: u32, v: u32, p: math.Vec3) -> f64 {
+    let (i, j) = (u.to_u64() * QN, v.to_u64() * QN)
+    let at = [q[i + k] + q[j + k] for k in 0..QN]
+    let (x, y, z) = (p.x.to_f64(), p.y.to_f64(), p.z.to_f64())
+    let e = at[0] * x * x + 2.0 * at[1] * x * y + 2.0 * at[2] * x * z + 2.0 * at[3] * x + at[4] * y * y + 2.0 * at[5] * y * z + 2.0 * at[6] * y + at[7] * z * z + 2.0 * at[8] * z + at[9]
+    e.abs() / at[10].max(0.000000000000001)
+}
+/// Collapses edges until `target` triangles are left or the shape would move by more than `limit` metres.
+fn Net.reduce(mut n: Net, target: u64, limit: f32) {
+    let np = n.p.len()
+    let q: Vec<f64> = Vec.filled(np * QN, 0.0f64)
+    let edges = Keys.new(n.tri.len())
+    for c in 0..n.tri.len() { edges.put(pair(n.tri[c], n.tri[c - c % 3 + (c + 1) % 3]), c.to_u32()) }
+    for t in 0..n.mat.len() {
+        let (a, b, c) = (n.p[n.tri[t * 3].to_u64()], n.p[n.tri[t * 3 + 1].to_u64()], n.p[n.tri[t * 3 + 2].to_u64()])
+        let m = b.sub(a).cross(c.sub(a))
+        let area = m.length().to_f64()
+        let u = m.normalize_or_zero()
+        for k in 0..3u64 { add_plane(mut q, n.tri[t * 3 + k], u, a, area) }
+        for k in 0..3u64 {
+            // Rims, material borders and seams between smooth areas are held by an extra wall.
+            let (i, j) = (t * 3 + k, t * 3 + (k + 1) % 3)
+            let o = edges.find(pair(n.tri[j], n.tri[i]))
+            let seam = if o == NONE { true } else {
+                let e = o.to_u64()
+                n.mat[e / 3] != n.mat[t] || n.wedge[e] != n.wedge[j] || n.wedge[e - e % 3 + (e + 1) % 3] != n.wedge[i]
+            }
+            if seam {
+                let d = n.p[n.tri[j].to_u64()].sub(n.p[n.tri[i].to_u64()])
+                let w = d.length_sq().to_f64() * if o == NONE { 10.0 } else { 1.0 }
+                let wall = d.cross(u).normalize_or_zero()
+                add_plane(mut q, n.tri[i], wall, n.p[n.tri[i].to_u64()], w)
+                add_plane(mut q, n.tri[j], wall, n.p[n.tri[i].to_u64()], w)
+            }
+        }
+    }
+    let count = n.mat.len()
+    let max = (limit * limit).to_f64()
+    for _pass in 0..60 {
+        if count <= target { break }
+        let start: Vec<u32> = Vec.filled(np + 1, 0u32)
+        for i in n.tri { start[i.to_u64() + 1] += 1 }
+        for i in 0..np { start[i + 1] += start[i] }
+        let fill = start.clone()
+        let list: Vec<u32> = Vec.filled(n.tri.len(), 0u32)
+        for c in 0..n.tri.len() {
+            let i = n.tri[c].to_u64()
+            list[fill[i].to_u64()] = c.to_u32()
+            fill[i] += 1
+        }
+        let cand: Vec<(f64, u32, u32)> = []
+        for u in 0..np {
+            let best = (max, NONE, NONE)
+            for s in start[u]..start[u + 1] {
+                let c = list[s.to_u64()].to_u64()
+                for k in 1..3u64 {
+                    let v = n.tri[c - c % 3 + (c + k) % 3]
+                    let e = quad_error(q, u.to_u32(), v, n.p[v.to_u64()]) + n.p[u].distance_sq(n.p[v.to_u64()]).to_f64() * 0.000001
+                    if e < best.0 { best = (e, u.to_u32(), v) }
+                }
+            }
+            if best.1 != NONE { cand.push(best) }
+        }
+        cand.sort_by() { (a: (f64, u32, u32), b: (f64, u32, u32)) -> Ordering => if a.0 < b.0 { Ordering.Less } else if a.0 > b.0 { Ordering.Greater } else { a.1.cmp(b.1) } }
+        let locked: Vec<bool> = Vec.filled(np, false)
+        let dead: Vec<bool> = Vec.filled(n.mat.len(), false)
+        let done: u64 = 0
+        let mark: Vec<u32> = Vec.filled(np, NONE)
+        for e in cand {
+            if count <= target { break }
+            // Work from cheap to dear, but not far past the cheap ones before costs are measured again.
+            if done > 8 && done * 3 > cand.len() { break }
+            let (u, v) = (e.1.to_u64(), e.2.to_u64())
+            if locked[u] || locked[v] { continue }
+            let ok = true
+            let shared: u32 = 0
+            for s in start[v]..start[v + 1] {
+                let c = list[s.to_u64()].to_u64()
+                for k in 1..3u64 { mark[n.tri[c - c % 3 + (c + k) % 3].to_u64()] = u.to_u32() }
+            }
+            let faces: u32 = 0
+            for s in start[u]..start[u + 1] {
+                let c = list[s.to_u64()].to_u64()
+                let (ia, ib) = (n.tri[c - c % 3 + (c + 1) % 3].to_u64(), n.tri[c - c % 3 + (c + 2) % 3].to_u64())
+                if ia == v || ib == v {
+                    faces += 1
+                    continue
+                }
+                let (a, b) = (n.p[ia], n.p[ib])
+                let old = a.sub(n.p[u]).cross(b.sub(n.p[u]))
+                let new = a.sub(n.p[v]).cross(b.sub(n.p[v]))
+                if new.dot(old) <= 0.25 * new.length() * old.length() || new.length() < 0.0000000001 { ok = false }
+            }
+            let seen: Vec<u32> = []
+            for s in start[u]..start[u + 1] {
+                let c = list[s.to_u64()].to_u64()
+                for k in 1..3u64 {
+                    let w = n.tri[c - c % 3 + (c + k) % 3]
+                    if w.to_u64() != v && mark[w.to_u64()] == u.to_u32() && !seen.contains(w) {
+                        seen.push(w)
+                        shared += 1
+                    }
+                }
+            }
+            if !ok || shared > faces { continue }
+            // Which wedge at v continues each wedge at u.
+            let map: Vec<(u32, u32)> = []
+            for s in start[u]..start[u + 1] {
+                let c = list[s.to_u64()].to_u64()
+                for k in 1..3u64 {
+                    let j = c - c % 3 + (c + k) % 3
+                    if n.tri[j].to_u64() == v { map.push((n.wedge[c], n.wedge[j])) }
+                }
+            }
+            for s in start[u]..start[u + 1] {
+                let c = list[s.to_u64()].to_u64()
+                let t = c / 3
+                let (j1, j2) = (t * 3 + (c + 1) % 3, t * 3 + (c + 2) % 3)
+                locked[n.tri[j1].to_u64()] = true
+                locked[n.tri[j2].to_u64()] = true
+                if n.tri[j1].to_u64() == v || n.tri[j2].to_u64() == v {
+                    dead[t] = true
+                    count -= 1
+                    continue
+                }
+                let w = map[0].1
+                for m in map { if m.0 == n.wedge[c] { w = m.1 } }
+                n.tri[c] = v.to_u32()
+                n.wedge[c] = w
+            }
+            locked[u] = true
+            locked[v] = true
+            for k in 0..QN { q[v * QN + k] += q[u * QN + k] }
+            done += 1
+        }
+        if done == 0 { break }
+        let k: u64 = 0
+        for t in 0..n.mat.len() {
+            if dead[t] { continue }
+            for i in 0..3u64 {
+                n.tri[k * 3 + i] = n.tri[t * 3 + i]
+                n.wedge[k * 3 + i] = n.wedge[t * 3 + i]
+            }
+            n.mat[k] = n.mat[t]
+            k += 1
+        }
+        n.tri.truncate(k * 3)
+        n.wedge.truncate(k * 3)
+        n.mat.truncate(k)
+        count = k
+    }
+}
+
+/// Fewer triangles, same shape: stops at `target` triangles or before moving the surface by more than `limit` metres.
+pub fn Solid.decimate(mut s: Solid, target: u64, limit: f32) {
+    s.triangulate()
+    let n = Net { p: s.p.clone(), tri: s.idx.clone(), wedge: s.idx.clone(), mat: s.mat.clone() }
+    n.reduce(target, limit)
+    s.at = [(i * 3).to_u32() for i in 0..=n.mat.len()]
+    s.idx = move n.tri
+    s.mat = move n.mat
+    s.clean()
+}
+/// A coarser copy of a finished mesh with about `ratio` of its triangles. Normals, UVs, colours and skin weights stay.
+pub fn reduce_mesh(m: geo.Mesh, ratio: f32, limit: f32) -> geo.Mesh {
+    let s = Solid { p: [m.at(i) for i in 0..m.vertex_count()] }
+    let ids = Keys.new(m.vertex_count())
+    let to: Vec<u32> = []
+    let p: Vec<math.Vec3> = []
+    for i in 0..m.vertex_count() {
+        let q = s.p[i]
+        let k = hash64(pair(q.x.to_bits(), q.y.to_bits())) ^ q.z.to_bits().to_u64()
+        let id = ids.entry(k, p.len().to_u32())
+        if id.to_u64() == p.len() { p.push(q) }
+        to.push(id)
+    }
+    let n = Net { p: move p, tri: [to[i.to_u64()] for i in m.idx], wedge: m.idx.clone(), mat: Vec.filled(m.idx.len() / 3, 0u32) }
+    n.reduce((m.triangle_count().to_f32() * ratio).to_u64(), limit)
+    let o = geo.Mesh { name: m.name.clone(), material: m.material }
+    let used: Vec<u32> = Vec.filled(m.vertex_count(), NONE)
+    let count: u32 = 0
+    for w in n.wedge {
+        let i = w.to_u64()
+        if used[i] == NONE {
+            used[i] = count
+            count += 1
+            for k in 0..3u64 {
+                o.pos.push(m.pos[i * 3 + k])
+                o.nrm.push(m.nrm[i * 3 + k])
+            }
+            if m.uv.len() > 0 { for k in 0..2u64 { o.uv.push(m.uv[i * 2 + k]) } }
+            if m.color.len() > 0 { for k in 0..4u64 { o.color.push(m.color[i * 4 + k]) } }
+            if m.joints.len() > 0 { for k in 0..4u64 {
+                o.joints.push(m.joints[i * 4 + k])
+                o.weights.push(m.weights[i * 4 + k])
+            } }
+        }
+        o.idx.push(used[i])
+    }
+    o
+}
+/// Levels of detail: the model at each ratio of its triangle count, keeping nodes, materials and clips.
+/// Every halving may move the surface by about 0.4 % of the model's size.
+pub fn lods(m: geo.Model, ratios: [f32]) -> Vec<geo.Model> {
+    let size: f32 = 0.0
+    for g in m.meshes {
+        let b = g.bounds()
+        size = fmax(size, b.max.sub(b.min).length())
+    }
+    let out: Vec<geo.Model> = []
+    for r in ratios {
+        let c = m.clone()
+        c.meshes = [reduce_mesh(g, r, size * 0.004 / fmax(r, 0.01)) for g in m.meshes]
+        out.push(move c)
+    }
+    out
+}
+
+test "decimation keeps shape and stays closed" {
+    let s = ball(v3(1.0, 1.0, 1.0), 24)
+    let before = s.triangles()
+    s.decimate(400, 1.0)
+    assert sound(s) && s.triangles() <= 400 && before > 3000 && near(s.volume(), 4.15, 0.15)
+    let b = box(v3(1.0, 1.0, 1.0), 0.0, 0)
+    b.subdivide(3, 30.0)
+    b.decimate(12, 0.001)
+    assert sound(b) && b.triangles() == 12 && near(b.volume(), 1.0, 0.0001)
+}
