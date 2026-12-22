@@ -1,0 +1,108 @@
+namespace city
+
+/// The quickest way between two nodes: `roads[i]` leads from `nodes[i]` to `nodes[i + 1]`.
+pub struct Route { pub nodes: Vec<u32> = [], pub roads: Vec<u32> = [], pub metres: f32 = 0.0, pub seconds: f32 = 0.0 }
+@derive(Copy) priv struct Open { cost: f32, node: u32 }
+
+/// Seconds lost at a junction with other roads: slowing down, waiting, turning.
+fn delay(n: Node) -> f32 { match n.control { .Free => if n.arms.len() > 2 { 1.0 } else { 0.0 }, .GiveWay => 3.0, .Signals => 9.0 } }
+
+/// Finds the quickest route for a car, at the speed of each road and keeping to one-way streets. `None` when there is none.
+/// Start from `nearest_node`. A* (Hart, Nilsson and Raphael 1968) with a binary heap.
+pub fn City.route(c: City, from: u32, to: u32) -> Option<Route> {
+    let n = c.nodes.len()
+    if from.to_u64() >= n || to.to_u64() >= n { return .None }
+    let fastest: f32 = 1.0
+    for r in c.roads { fastest = most(fastest, r.way.speed) }
+    let goal = c.nodes[to.to_u64()].p
+    let best: Vec<f32> = Vec.filled(n, std.f32.MAX)
+    let by: Vec<u32> = Vec.filled(n, NONE)
+    let done: Vec<bool> = Vec.filled(n, false)
+    let heap: Vec<Open> = [Open { cost: 0.0, node: from }]
+    best[from.to_u64()] = 0.0
+    while heap.len() > 0 {
+        let k = take_first(mut heap).node.to_u64()
+        if done[k] { continue }
+        done[k] = true
+        if k == to.to_u64() { break }
+        for a in c.nodes[k].arms {
+            let r = c.roads[a.road.to_u64()]
+            if (if a.out { r.way.fwd } else { r.way.back }) == 0 { continue }
+            let e = (if a.out { r.b } else { r.a }).to_u64()
+            let cost = best[k] + r.length() / r.way.speed + delay(c.nodes[e])
+            if cost < best[e] {
+                best[e] = cost
+                by[e] = a.road
+                add_open(mut heap, Open { cost: cost + c.nodes[e].p.distance(goal) / fastest, node: e.to_u32() })
+            }
+        }
+    }
+    if !done[to.to_u64()] { return .None }
+    let out = Route { nodes: [to], seconds: best[to.to_u64()] }
+    let at = to
+    while at != from {
+        let id = by[at.to_u64()]
+        let r = c.roads[id.to_u64()]
+        out.metres += r.length()
+        at = if r.b == at { r.a } else { r.b }
+        out.roads.push(id)
+        out.nodes.push(at)
+    }
+    out.roads.reverse()
+    out.nodes.reverse()
+    .Some(out)
+}
+fn add_open(mut h: Vec<Open>, move o: Open) {
+    h.push(o)
+    let i = h.len() - 1
+    while i > 0 && h[(i - 1) / 2].cost > h[i].cost {
+        h.swap(i, (i - 1) / 2)
+        i = (i - 1) / 2
+    }
+}
+fn take_first(mut h: Vec<Open>) -> Open {
+    let first = h[0]
+    let last = h[h.len() - 1]
+    h.truncate(h.len() - 1)
+    if h.len() == 0 { return first }
+    h[0] = last
+    let i: u64 = 0
+    while true {
+        let k = i * 2 + 1
+        if k >= h.len() { break }
+        if k + 1 < h.len() && h[k + 1].cost < h[k].cost { k += 1 }
+        if h[k].cost >= h[i].cost { break }
+        h.swap(i, k)
+        i = k
+    }
+    first
+}
+/// The route as a line down the middle of the kerb lane, for signs, maps and cars that steer themselves.
+pub fn Route.line(r: Route, c: City) -> Vec<math.Vec3> {
+    let out: Vec<math.Vec3> = []
+    for i in 0..r.roads.len() {
+        let road = c.roads[r.roads[i].to_u64()]
+        let along = road.a == r.nodes[i]
+        let side = road.lane_side(if along { road.way.fwd.to_i32() - 1 } else { -road.way.back.to_i32() })
+        for k in road.from..=road.to {
+            let j = if along { k } else { road.from + road.to - k }
+            out.push(up(road.edge(j, side), road.y[j]))
+        }
+    }
+    out
+}
+
+test "routes keep to one-way streets and take the quick road" {
+    // A square of streets; the south side is one-way eastwards, and a fast road runs round the north.
+    let p = parse_plan("road street lanes=1+0 speed=10 : 0 100 200 100\nroad street speed=10 : 0 0 0 100\nroad street speed=10 : 200 0 200 100\nroad street speed=30 : 0 0 100 -10 200 0\nroad street : 0 100 -100 100\nroad street : 200 100 300 100")?
+    let c = City.network(p, geo.Heights.from_fn(65, 16.0) { _x, _z => 0.0 })
+    let (w, e) = (c.nearest_node(0.0, 100.0), c.nearest_node(200.0, 100.0))
+    let there = c.route(w, e) ?? Route {}
+    let back = c.route(e, w) ?? Route {}
+    assert there.roads.len() == 1 && (there.metres - 200.0).abs() < 1.0
+    assert back.roads.len() == 3 && back.metres > 395.0
+    assert there.nodes[0] == w && back.nodes[0] == e && back.nodes[3] == w
+    let l = back.line(c)
+    assert l[0].x > 190.0 && l[l.len() - 1].x < 10.0
+    assert c.route(w, w).is_some()
+}
