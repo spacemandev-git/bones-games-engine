@@ -1,0 +1,343 @@
+namespace vehicle_demo
+
+/// What the player can take: the garage first, then everything else.
+pub const KINDS: u32 = 17
+const KART: u32 = 7
+const TANK: u32 = 8
+const HOVER: u32 = 9
+const SPEEDBOAT: u32 = 10
+const TRAWLER: u32 = 11
+const SAILBOAT: u32 = 12
+const TRAINER: u32 = 13
+const JET: u32 = 14
+const HELICOPTER: u32 = 15
+const DRONE: u32 = 16
+
+/// One set of controls for every machine; each reads what it needs.
+@derive(Copy) pub struct Pad {
+    pub throttle: f32 = 0.0
+    pub brake: f32 = 0.0
+    pub steer: f32 = 0.0
+    /// Handbrake, hop, or climb.
+    pub hand: f32 = 0.0
+    /// Right stick or arrows: nose up and down, and yaw.
+    pub pitch: f32 = 0.0
+    pub yaw: f32 = 0.0
+    pub up: bool = false
+    pub down: bool = false
+}
+
+/// A machine with its body. Exactly one of the lists holds one entry.
+pub struct Rig {
+    pub kind: u32
+    pub body: vehicle.Body
+    pub car: Vec<vehicle.Car> = []
+    pub kart: Vec<vehicle.Kart> = []
+    pub tank: Vec<vehicle.Tank> = []
+    pub hover: Vec<vehicle.Hover> = []
+    pub boat: Vec<vehicle.Boat> = []
+    pub plane: Vec<vehicle.Plane> = []
+    pub copter: Vec<vehicle.Copter> = []
+    pub size: math.Vec3
+    pub driver: vehicle.Driver = vehicle.Driver {}
+    /// The driver's line with this machine's speeds, and its wheelbase.
+    pub line: vehicle.Path
+    pub base: f32 = 2.6
+    /// Model handles: body, then what turns or moves.
+    pub parts: Vec<u32> = []
+    /// Propeller angle, for drawing.
+    pub turn: f32 = 0.0
+    pub paint: u32 = 0
+}
+
+pub fn floats(kind: u32) -> bool { kind >= SPEEDBOAT && kind <= SAILBOAT }
+pub fn flies(kind: u32) -> bool { kind >= TRAINER }
+
+/// Sideways grip in m/s², pull and braking a driver may plan with.
+fn pace(kind: u32) -> (f32, f32, f32, f32) {
+    match kind {
+        0 => (45.0, 6.6, 2.2, 6.5), 1 => (75.0, 8.8, 6.0, 8.0), 2 => (52.0, 7.2, 4.5, 7.0), 3 => (24.0, 4.2, 1.0, 4.5), 4 => (45.0, 5.4, 3.0, 6.0), 5 => (27.0, 4.4, 1.2, 4.5), 6 => (60.0, 6.6, 6.0, 6.0)
+        7 => (26.0, 17.0, 8.0, 14.0), 8 => (15.0, 3.4, 1.5, 4.0), 9 => (20.0, 3.0, 2.5, 1.6), 10 => (21.0, 5.0, 2.0, 1.5), _ => (30.0, 4.0, 2.0, 2.0)
+    }
+}
+
+/// Puts a machine at `at` with its nose along `heading`, on ground with the normal `up`.
+pub fn Rig.new(kind: u32, at: math.Vec3, up: math.Vec3, heading: f32, road: vehicle.Path) -> Rig {
+    let line = if floats(kind) {
+        let ring = [v3(LAKE_X + (a.to_f32() * 0.7853982).sin() * 56.0, LEVEL, LAKE_Z - (a.to_f32() * 0.7853982).cos() * 56.0) for a in 0..8u32]
+        vehicle.Path.smooth(ring, 12.0, 4.0, true)
+    } else { vehicle.Path { points: road.points.clone(), half: road.half.clone() } }
+    let (top, side, pull, stop) = pace(kind)
+    line.plan(top, side, pull, stop)
+    let r = Rig { kind, body: vehicle.Body {}, size: math.Vec3.ONE, line }
+    if kind < KART {
+        let d = vehicle.garage()[kind.to_u64()].clone()
+        r.size = d.size
+        r.base = d.wheelbase()
+        r.body = d.body(at, heading)
+        if d.lean > 0.0 { r.driver.look = 0.9 }
+        r.car.push(vehicle.Car.new(move d))
+    } else if kind == KART {
+        let d = vehicle.kart_desc()
+        r.size = d.size
+        r.base = 1.3
+        r.body = d.body(at, heading)
+        r.kart.push(vehicle.Kart.new(move d))
+    } else if kind == TANK {
+        let d = vehicle.tank_desc()
+        r.size = d.size
+        r.base = 4.0
+        r.body = d.body(at, heading)
+        r.tank.push(vehicle.Tank.new(move d))
+    } else if kind == HOVER {
+        let d = vehicle.HoverDesc {}
+        r.size = d.size
+        r.base = 4.0
+        r.driver.look = 1.1
+        r.body = d.body(at, heading)
+        r.hover.push(vehicle.Hover.new(move d))
+    } else if floats(kind) {
+        let d = if kind == SPEEDBOAT { vehicle.speedboat() } else if kind == TRAWLER { vehicle.trawler() } else { vehicle.sailboat() }
+        r.size = d.size
+        r.base = d.size.z
+        r.body = d.body(at, heading)
+        r.boat.push(vehicle.Boat.new(move d))
+    } else if kind == TRAINER || kind == JET {
+        let d = if kind == JET { vehicle.jet_plane() } else { vehicle.trainer_plane() }
+        r.size = d.size
+        r.body = d.body(at, heading)
+        r.body.vel = r.body.forward().scale(d.cruise)
+        r.plane.push(vehicle.Plane.new(move d))
+        r.plane[0].throttle = 0.6
+    } else {
+        let d = if kind == DRONE { vehicle.drone() } else { vehicle.helicopter() }
+        r.size = d.size
+        r.body = d.body(at, heading)
+        r.copter.push(vehicle.Copter.new(move d))
+    }
+    r.driver.at = r.line.nearest(at)
+    // Stand square on the slope.
+    if !floats(kind) && !(kind == TRAINER || kind == JET) {
+        r.body.rot = math.Quat.from_rotation_arc(math.Vec3.Y, up).mul(r.body.rot)
+        r.body.pos = at.add(up.scale(r.body.pos.y - at.y))
+    }
+    r
+}
+
+/// Controls from the built-in driver or autopilot.
+pub fn Rig.auto(mut r: Rig, others: [vehicle.Body], dt: f32) -> Pad {
+    let speed = r.body.speed()
+    let v = std.f32.max(speed.abs(), 3.0)
+    if flies(r.kind) {
+        // Follow the road from above.
+        // Steering a machine in the air is the autopilot's work; the driver only keeps the place.
+        let _ = r.driver.drive(r.line, r.body, 1.0, 5.0, [], dt)
+        let n = r.line.points.len()
+        let to = r.line.points[(r.driver.at + 14) % n]
+        // Clear every crest on the way.
+        for k in 0..14u64 { to.y = std.f32.max(to.y, r.line.points[(r.driver.at + k) % n].y) }
+        for c in r.copter {
+            let s = c.goto(r.body, to.add(v3(0.0, if r.kind == DRONE { 5.0 } else { 16.0 }, 0.0)))
+            return Pad { pitch: -s.pitch, steer: s.roll, yaw: s.yaw, hand: s.climb }
+        }
+        // Aeroplanes circle above the hills instead, as wide as they must.
+        let ring: f32 = if r.kind == JET { 1500.0 } else { 290.0 }
+        let a = r.body.pos.x.atan2(-r.body.pos.z) + 0.5
+        let way = v3(a.sin() * ring, 0.0, -a.cos() * ring).sub(r.body.pos)
+        let turn = vehicle.turn_to(r.body.vel.x.atan2(-r.body.vel.z), way.x.atan2(-way.z))
+        return Pad { throttle: 0.72, steer: (turn * 1.4).clamp(-1.0, 1.0), pitch: ((70.0 - r.body.pos.y) * 0.08).clamp(-1.0, 1.0) }
+    }
+    let lock: f32 = 0.5
+    for c in r.car { lock = c.steer_limit(speed) }
+    for c in r.kart { lock = ((c.desc.turn_slow + (c.desc.turn_fast - c.desc.turn_slow) * (v / c.desc.top).clamp(0.0, 1.0)) * r.base / v).atan() }
+    if r.kind == TANK { lock = (1.2 * r.base / v).atan() }
+    if r.kind == HOVER { lock = (0.9 * r.base / v).atan() }
+    let d = r.driver.drive(r.line, r.body, lock, r.base, others, dt)
+    Pad { throttle: d.throttle, brake: d.brake, steer: d.steer }
+}
+
+/// One tick of 1/60 s.
+pub fn Rig.step(mut r: Rig, p: Pad, w: World, time: f32, wind: math.Vec3, draft: f32) {
+    let dt = vehicle.TICK
+    let b = r.body
+    let drive = vehicle.Drive { throttle: p.throttle, brake: p.brake, steer: p.steer, hand: p.hand, up: p.up, down: p.down }
+    for c in mut r.car { c.step(mut b, drive, dt) { a, d, m => w.ray(a, d, m, false, time) } }
+    for c in mut r.kart { c.step(mut b, vehicle.KartInput { throttle: p.throttle, brake: p.brake, steer: p.steer, hop: p.hand > 0.5 }, draft, dt) { a, d, m => w.ray(a, d, m, false, time) } }
+    for c in mut r.tank { c.step(mut b, vehicle.Levers { throttle: p.throttle - p.brake, steer: p.steer, brake: p.hand }, dt) { a, d, m => w.ray(a, d, m, false, time) } }
+    for c in mut r.hover { c.step(mut b, drive, wind, dt) { a, d, m => w.ray(a, d, m, true, time) } }
+    for c in mut r.boat {
+        c.step(mut b, vehicle.Helm { throttle: p.throttle - p.brake, steer: p.steer, ease: p.hand }, time, wind, dt) { x, z, t => water(x, z, t) }
+        let (x, y, z) = (r.size.x * 0.35, -r.size.y * 0.5, r.size.z * 0.4)
+        let _ = b.collide([v3(-x, y, z), v3(x, y, z), v3(0.0, y, -z), v3(0.0, -y, -z)], 0.5, dt) { a, d, m => w.ray(a, d, m, false, time) }
+    }
+    for c in mut r.plane {
+        let s = c.guide(b, p.steer * 0.95, p.pitch * 11.0, dt)
+        s.throttle = p.throttle
+        s.brake = p.brake
+        s.flaps = if c.airspeed < c.desc.stall * 1.5 { 0.6 } else { 0.0 }
+        s.yaw = (s.yaw + p.yaw).clamp(-1.0, 1.0)
+        c.step(mut b, s, wind, dt) { a, d, m => w.ray(a, d, m, false, time) }
+        r.turn = std.f32.rem_euclid(r.turn + (12.0 + c.throttle * 30.0) * dt, std.f32.TAU)
+    }
+    for c in mut r.copter { c.step(mut b, vehicle.Sticks { pitch: -p.pitch, roll: p.steer, yaw: p.yaw, climb: p.hand }, wind, dt) { a, d, m => w.ray(a, d, m, false, time) } }
+    r.body = b
+}
+
+/// Engine speed 0..1, for the dial.
+pub fn Rig.effort(r: Rig) -> f32 {
+    for c in r.car { return c.rpm / (c.desc.redline * 1.08) }
+    for c in r.kart { return (r.body.speed() / c.desc.top).clamp(0.05, 1.0) }
+    for c in r.tank { return 0.15 + c.load * 0.8 }
+    for c in r.hover { return 0.15 + (c.thrust / c.desc.thrust).abs() * 0.8 }
+    for c in r.boat { return c.revs.abs().clamp(0.0, 1.0) }
+    for c in r.plane { return c.throttle }
+    for c in r.copter { return c.load }
+    0.0
+}
+pub fn Rig.gear(r: Rig) -> i32 {
+    for c in r.car { return c.gear }
+    99
+}
+
+// ---- looks ------------------------------------------------------------------
+
+fn paints(i: u32) -> vehicle.Paint {
+    let all = [
+        (v3(0.52, 0.020, 0.022), v3(0.75, 0.74, 0.70)), (v3(0.018, 0.10, 0.42), v3(0.85, 0.85, 0.82)), (v3(0.72, 0.72, 0.70), v3(0.05, 0.07, 0.10))
+        (v3(0.72, 0.30, 0.012), v3(0.06, 0.06, 0.07)), (v3(0.012, 0.16, 0.09), v3(0.80, 0.70, 0.35)), (v3(0.03, 0.032, 0.038), v3(0.62, 0.03, 0.03)), (v3(0.76, 0.56, 0.03), v3(0.03, 0.03, 0.035))
+        (v3(0.10, 0.12, 0.055), v3(0.05, 0.055, 0.04)), (v3(0.80, 0.80, 0.78), v3(0.02, 0.16, 0.36))
+    ]
+    let (body, second) = all[i.to_u64() % all.len()]
+    vehicle.Paint { body, second }
+}
+fn default_paint(kind: u32) -> u32 {
+    match kind { 1 => 0, 2 => 1, 3 => 8, 4 => 4, 5 => 6, 6 => 0, 7 => 0, 8 => 7, 9 => 3, 10 => 8, 11 => 1, 12 => 8, 13 => 8, 14 => 2, 15 => 1, 16 => 5, _ => 6 }
+}
+
+/// Models made so far, by kind and paint.
+pub struct Looks { made: Map<u32, Vec<u32>> }
+
+pub fn Looks.new() -> Looks { Looks { made: Map.new() } }
+/// Gives the rig its models, making them the first time. `paint` 99 picks the one that suits it.
+pub fn Looks.dress(mut l: Looks, mut r: Rig, paint: u32, mut b: gfx.Batch) needs { rhi.Host } {
+    r.paint = if paint == 99 { default_paint(r.kind) } else { paint }
+    let key = r.kind * 16 + r.paint
+    if l.made.get_cloned(key) is .Some(p) {
+        r.parts = move p
+        return
+    }
+    let p = paints(r.paint)
+    let out: Vec<u32> = []
+    for c in r.car {
+        let spokes: u32 = match r.kind { 0 => 7, 1 => 10, 2 => 6, 4 => 5, 6 => 9, _ => 0 }
+        out.push(b.add(vehicle.car_model(c.desc, p)))
+        for a in c.desc.axles { out.push(b.add(vehicle.wheel_model(a.radius, a.width, spokes))) }
+    }
+    for c in r.kart {
+        out.push(b.add(vehicle.kart_model(c.desc, p)))
+        out.push(b.add(vehicle.wheel_model(c.desc.radius, 0.16, 5)))
+    }
+    for c in r.tank {
+        out.push(b.add(vehicle.tank_model(c.desc, p)))
+        out.push(b.add(vehicle.wheel_model(c.desc.radius - 0.05, c.desc.width * 0.8, 0)))
+        out.push(b.add(vehicle.track_model(c.desc)))
+    }
+    for c in r.hover {
+        out.push(b.add(vehicle.hover_model(c.desc, p)))
+        out.push(b.add(vehicle.prop_model(0.62, 5, 0.14)))
+    }
+    for c in r.boat {
+        out.push(b.add(vehicle.boat_model(c.desc, c.middle, p)))
+        if c.desc.sail is .Some(s) { for k in 0..9u32 { out.push(b.add(vehicle.sail_model(s, k.to_f32() * 0.25 - 1.0, p))) } }
+    }
+    for c in r.plane {
+        out.push(b.add(vehicle.plane_model(c.desc, p)))
+        for g in c.desc.gear { out.push(b.add(vehicle.wheel_model(g.radius, g.width, 0))) }
+        if c.desc.power > 0.0 { out.push(b.add(vehicle.prop_model(c.desc.prop_radius, 2, 0.16))) }
+    }
+    for c in r.copter {
+        let one = c.desc.rotors[0].radius
+        let big = c.desc.rotors.len() == 1
+        out.push(b.add(vehicle.copter_model(c.desc, p)))
+        out.push(b.add(vehicle.prop_model(one, if big { 4 } else { 2 }, one * (if big { 0.075 } else { 0.2 }))))
+        if big { out.push(b.add(vehicle.prop_model(0.95, 4, 0.16))) }
+    }
+    r.parts = out.clone()
+    l.made.insert(key, move out)
+}
+
+fn turned(w: vehicle.Wheel, d: vehicle.WheelDesc, b: vehicle.Body) -> math.Mat4 {
+    let m = w.matrix(d, b)
+    // Models show their outside towards +x.
+    if d.hub.x < 0.0 { m.mul(math.Mat4.from_quat(math.Quat.from_rotation_y(std.f32.PI))) } else { m }
+}
+/// Queues every part of the machine for drawing.
+pub fn Rig.show(r: Rig, mut b: gfx.Batch, time: f32) {
+    let m = r.body.matrix()
+    let p = r.parts
+    b.push(p[0], m)
+    for c in r.car { for i in 0..c.wheels.len() { b.push(p[1 + (if c.wheels.len() == 2 { i } else { i / 2 })], turned(c.wheels[i], c.specs[i], r.body)) } }
+    for c in r.kart { for i in 0..4u64 { b.push(p[1], turned(c.wheels[i], c.specs[i], r.body)) } }
+    for c in r.tank {
+        for i in 0..c.wheels.len() { b.push(p[1], turned(c.wheels[i], c.specs[i], r.body)) }
+        for i in 0..76u32 {
+            b.push(p[2], m.mul(c.desc.track_link(-1.0, i, 76, c.run_left)))
+            b.push(p[2], m.mul(c.desc.track_link(1.0, i, 76, c.run_right)))
+        }
+    }
+    let spin_z = math.Quat.from_rotation_y(-std.f32.HALF_PI)
+    for c in r.hover {
+        let a = time * (8.0 + c.thrust.abs() * 0.012)
+        b.push(p[1], m.mul(math.Mat4.from_rotation_translation(spin_z.mul(math.Quat.from_rotation_x(a)), v3(0.0, 0.85, 1.75))))
+    }
+    for c in r.boat {
+        if c.desc.sail is .Some(s) {
+            // The wind blows the belly to leeward.
+            let side = r.body.to_local(c.apparent).x
+            let k = ((side * 0.35).clamp(-1.0, 1.0) * 4.0 + 4.5).to_u32_sat()
+            b.push(p[1 + k.to_u64()], m.mul(math.Mat4.from_rotation_translation(math.Quat.from_rotation_y(-c.boom), v3(0.0, c.desc.size.y - c.desc.cg, vehicle.mast_at(s)))))
+        }
+    }
+    for c in r.plane {
+        let n = c.wheels.len()
+        for i in 0..n { b.push(p[1 + i], turned(c.wheels[i], c.desc.gear[i], r.body)) }
+        if c.desc.power > 0.0 { b.push(p[1 + n], m.mul(math.Mat4.from_rotation_translation(spin_z.mul(math.Quat.from_rotation_x(r.turn)), c.desc.engine))) }
+    }
+    for c in r.copter {
+        for i in 0..c.desc.rotors.len() {
+            let q = math.Quat.from_rotation_y(-c.angle[i]).mul(math.Quat.from_rotation_z(std.f32.HALF_PI))
+            b.push(p[1], m.mul(math.Mat4.from_rotation_translation(q, c.desc.rotors[i].pos)))
+        }
+        if c.desc.rotors.len() == 1 { b.push(p[2], m.mul(math.Mat4.from_rotation_translation(math.Quat.from_rotation_x(c.angle[0] * 4.0), c.desc.tail))) }
+    }
+}
+
+/// Two machines, or a machine and something fixed (`fixed`), pushed apart where they overlap: a row of balls along each.
+pub fn bump(mut a: Rig, mut b: vehicle.Body, size: math.Vec3, fixed: bool) {
+    let (ra, rb) = (a.size.x * 0.5, size.x * 0.5)
+    let (la, lb) = (std.f32.max(a.size.z * 0.5 - ra, 0.0), std.f32.max(size.z * 0.5 - rb, 0.0))
+    for i in 0..3u32 { for j in 0..3u32 {
+        let p = a.body.at(v3(0.0, 0.0, (i.to_f32() - 1.0) * la))
+        let q = b.at(v3(0.0, 0.0, (j.to_f32() - 1.0) * lb))
+        let d = v3(p.x - q.x, 0.0, p.z - q.z)
+        let gap = d.length() - ra - rb
+        if gap >= 0.0 || (p.y - q.y).abs() > (a.size.y + size.y) * 0.5 || d.length_sq() < 1.0e-6 { continue }
+        let n = d.normalize_or_zero()
+        let at = q.add(n.scale(rb))
+        let share = if fixed { 1.0 } else { b.mass / (a.body.mass + b.mass) }
+        a.body.pos = a.body.pos.sub(n.scale(gap * share * 0.5))
+        if !fixed { b.pos = b.pos.add(n.scale(gap * (1.0 - share) * 0.5)) }
+        let rel = a.body.point_vel(at).sub(b.point_vel(at))
+        let into = rel.dot(n)
+        if into >= 0.0 { continue }
+        let arm = at.sub(a.body.pos)
+        let give = 1.0 / a.body.mass + a.body.turn(arm.cross(n)).cross(arm).dot(n) + (if fixed { 0.0 } else { 1.0 / b.mass })
+        let hit = n.scale(-1.25 * into / give).sub(rel.sub(n.scale(into)).scale(0.15 / give))
+        a.body.vel = a.body.vel.add(hit.scale(1.0 / a.body.mass))
+        a.body.spin = a.body.spin.add(a.body.turn(arm.cross(hit)))
+        if !fixed {
+            b.vel = b.vel.sub(hit.scale(1.0 / b.mass))
+            b.spin = b.spin.sub(b.turn(at.sub(b.pos).cross(hit)))
+        }
+    } }
+}
