@@ -1,0 +1,863 @@
+namespace town
+
+/// A place for a building: its middle, the way its front looks, and the street height before it.
+@derive(Copy) struct Spot { plot: Plot, yaw: f32, street: f32, back: f32 }
+
+/// Everything known while a settlement is laid out.
+struct Site {
+    r: Recipe
+    land: geo.Heights
+    dice: Dice
+    t: Town
+    /// Streets with paving, then lanes.
+    lines: Vec<Line>
+    square: Option<Plot>
+    level: f32 = 0.0
+    river: Line
+    taken: Vec<Plot>
+    pads: Vec<Edit>
+    pen: Pen
+    /// Above 0 the land is a floating island of that radius about the origin.
+    isle: f32 = 0.0
+}
+/// Lays out nothing yet: just the land and the recipe.
+fn Site.new(r: Recipe, land: geo.Heights) -> Site {
+    Site { r: r.clone(), land: copy_of(land), dice: Dice.new(r.seed), t: Town { name: r.name.clone() }, lines: [], square: .None, river: Line { pts: [], half: 0.0 }, taken: [], pads: [], pen: Pen.new() }
+}
+fn copy_of(g: geo.Heights) -> geo.Heights { geo.Heights { n: g.n, cell: g.cell, origin_x: g.origin_x, origin_z: g.origin_z, h: g.h.clone() } }
+
+/// Builds the settlement on the land. The land is not changed: apply `Town.terrace` to it, or `Town.edits` your own way.
+/// A recipe with a problem gives an empty town with the problem as its name.
+pub fn Recipe.build(r: Recipe, land: geo.Heights) -> Town {
+    if r.problem() != "" { return Town { name: r.problem() } }
+    if r.islands > 0 { return archipelago(r) }
+    let s = Site.new(r, land)
+    let need = (r.houses + r.buildings.len().to_u32()).to_f32() * 9.0
+    let reach = (need / r.ways.to_f32() * 0.5 + 20.0).clamp(26.0, 170.0)
+    let mid = s.centre()
+    if r.river { s.dig_river(mid, reach) }
+    let edits: Vec<Edit> = []
+    if s.river.pts.len() > 1 {
+        let bed: Vec<math.Vec3> = [p.sub(v3(0.0, 1.3, 0.0)) for p in s.river.pts]
+        let e = Edit.Bed { points: bed, half: s.river.half - 1.0, blend: 4.5 }
+        e.apply(mut s.land)
+        edits.push(e)
+        s.t.waters.push(Water { points: s.river.pts.clone(), width: s.river.half * 2.0 + 5.0 })
+    }
+    s.lay_streets(mid, reach)
+    let spots = s.choose_plots()
+    s.shape(land, move edits)
+    for q in spots { s.raise(q.0, q.1) }
+    s.pave()
+    s.bridges()
+    if r.wall { s.ramparts(mid) }
+    s.dress_square()
+    s.dress_streets()
+    s.gardens(spots)
+    s.fields(mid, reach)
+    s.plant(mid, reach)
+    let t = s.finish()
+    t.places.push(Place { name: r.name.clone(), kind: "settlement", pos: v3(mid.x, s.land.height(mid.x, mid.z), mid.z), radius: reach })
+    t
+}
+/// Shapes the untouched land: pads first, streets last, so nobody's garden spills over a road.
+fn Site.shape(mut s: Site, land: geo.Heights, move edits: Vec<Edit>) {
+    for p in s.pads { edits.push(p.clone()) }
+    match s.square {
+        .Some(q) => edits.push(Edit.Pad { x: q.x, z: q.z, half_x: q.hx + 1.0, half_z: q.hz + 1.0, yaw: q.yaw, y: s.level - 0.05, blend: 5.0 })
+        .None => {}
+    }
+    for q in s.t.roads { if q.kind != Way.Bridge { edits.push(Edit.Path { points: [p.sub(v3(0.0, 0.05, 0.0)) for p in q.points], half: q.width * 0.5 + 0.5, blend: 2.6 }) } }
+    s.land = copy_of(land)
+    for e in edits { e.apply(mut s.land) }
+    s.t.edits = edits
+}
+/// Takes the town out, with everything drawn by hand as its last model.
+fn Site.finish(mut s: Site) -> Town {
+    let t = Town {}
+    std.mem.swap(mut t, mut s.t)
+    let p = Pen.new()
+    std.mem.swap(mut p, mut s.pen)
+    let id = t.add_model(Pen.model(move p, "streets of ${s.r.name}"))
+    t.placed.push(Placed { model: id, at: math.Mat4.IDENTITY })
+    t
+}
+
+/// The flattest spot near where the recipe wants the middle.
+fn Site.centre(s: Site) -> math.Vec3 {
+    let best: f32 = 1.0e9
+    let at = v3(s.r.x, 0.0, s.r.z)
+    for i in -3..=3i32 {
+        for j in -3..=3i32 {
+            let (x, z) = (s.r.x + i.to_f32() * 6.0, s.r.z + j.to_f32() * 6.0)
+            let (lo, hi) = s.relief(Plot { x, z, hx: 13.0, hz: 13.0 })
+            let c = hi - lo + 0.03 * v3(i.to_f32(), 0.0, j.to_f32()).length()
+            if c < best {
+                best = c
+                at = v3(x, s.land.height(x, z), z)
+            }
+        }
+    }
+    at
+}
+/// Lowest and highest ground under a plot.
+fn Site.relief(s: Site, p: Plot) -> (f32, f32) {
+    let (lo, hi) = (1.0e9f32, -1.0e9f32)
+    let a = Axes.yaw(v3(p.x, 0.0, p.z), p.yaw)
+    for i in -2..=2i32 {
+        for j in -2..=2i32 {
+            let q = a.point(v3(p.hx * i.to_f32() * 0.5, 0.0, p.hz * j.to_f32() * 0.5))
+            let h = s.land.height(q.x, q.z)
+            lo = lo.min(h)
+            hi = hi.max(h)
+        }
+    }
+    (lo, hi)
+}
+/// Runs a river past the middle, along the lowest of several courses, always downhill.
+fn Site.dig_river(mut s: Site, mid: math.Vec3, reach: f32) {
+    let g = s.land
+    let size = (g.n - 1).to_f32() * g.cell
+    let off = (reach * 0.45).clamp(19.0, 34.0)
+    let best: f32 = 1.0e12
+    let line: Vec<math.Vec3> = []
+    let phase = s.dice.unit() * 6.0
+    for k in 0..16u32 {
+        let a = k.to_f32() / 16.0 * std.f32.TAU
+        let (d, n) = (v3(a.cos(), 0.0, a.sin()), v3(-(a.sin()), 0.0, a.cos()))
+        let pts: Vec<math.Vec3> = []
+        let m = (size * 0.75 / 6.0).to_i32()
+        let sum: f32 = 0.0
+        for i in -m..=m {
+            let t = i.to_f32() * 6.0
+            let bend = (t * 0.045 + phase).sin() * 6.0 + (t * 0.021 + phase * 2.0).sin() * 9.0 * ((t.abs() - 20.0) / 40.0).clamp(0.0, 1.0)
+            let p = mid.add(d.scale(t)).add(n.scale(off + bend))
+            if p.x < g.origin_x - 8.0 || p.z < g.origin_z - 8.0 || p.x > g.origin_x + size + 8.0 || p.z > g.origin_z + size + 8.0 { continue }
+            pts.push(v3(p.x, g.height(p.x, p.z), p.z))
+        }
+        if pts.len() < 4 { continue }
+        if pts[0].y < pts[pts.len() - 1].y { pts.reverse() }
+        let low: f32 = 1.0e9
+        for q in mut pts {
+            low = low.min(q.y - 0.75)
+            sum += (q.y - low) * (q.y - low)
+            q = v3(q.x, low, q.z)
+        }
+        if sum / pts.len().to_f32() < best {
+            best = sum / pts.len().to_f32()
+            line = pts
+        }
+    }
+    s.river = Line { pts: smooth(line, 2, 3.0), half: 4.2 }
+}
+
+fn Site.lay_streets(mut s: Site, mid: math.Vec3, reach: f32) {
+    let half: f32 = if s.r.houses > 14 || s.r.square { 2.5 } else { 2.0 }
+    let turn = s.dice.unit() * std.f32.TAU
+    if s.river.pts.len() > 1 {
+        // The first street runs for the river, so there is a bridge to see.
+        let near = s.river.pts[0]
+        for p in s.river.pts { if flat(p.sub(mid)).length() < flat(near.sub(mid)).length() { near = p } }
+        turn = std.f32.atan2(near.z - mid.z, near.x - mid.x)
+    }
+    s.level = mid.y
+    if s.r.square {
+        let k = (s.r.houses.to_f32() / 24.0).sqrt().clamp(0.75, 1.35)
+        let q = Plot { x: mid.x, z: mid.z, hx: 12.0 * k, hz: 9.5 * k, yaw: -turn }
+        let (lo, hi) = s.relief(q)
+        s.level = (lo + hi) * 0.5
+        s.square = .Some(q)
+        let e = Edit.Pad { x: q.x, z: q.z, half_x: q.hx + 1.0, half_z: q.hz + 1.0, yaw: q.yaw, y: s.level, blend: 5.0 }
+        e.apply(mut s.land)
+    }
+    let from = v3(mid.x, s.level, mid.z)
+    for i in 0..s.r.ways {
+        let a = turn + (i.to_f32() + (if i == 0 { 0.0f32 } else { s.dice.wobble(0.16) })) / s.r.ways.to_f32() * std.f32.TAU
+        let l = reach * s.dice.between(0.9, 1.1)
+        let to = v3(mid.x + a.cos() * l, 0.0, mid.z + a.sin() * l)
+        to.y = s.land.height(to.x, to.z)
+        let path = smooth(trace(s.land, from, to, s.river, s.lines), 3, 2.0)
+        s.road(path, half, Way.Street)
+        // Beyond the houses it goes on as a track.
+        let end = path[path.len() - 1]
+        let go = flat(end.sub(from)).normalize_or_zero().scale(70.0)
+        let far = v3(end.x + go.x, 0.0, end.z + go.z)
+        far.y = s.land.height(far.x, far.z)
+        if !s.off_land(far, 2.0) { s.road(smooth(trace(s.land, end, far, s.river, s.lines), 3, 2.0), 1.5, Way.Lane) }
+    }
+    // Lanes leave the streets sideways and follow the slope.
+    let mains = s.lines.len()
+    for m in 0..mains {
+        if s.lines[m].half < 1.9 { continue }
+        let l = length(s.lines[m].pts)
+        let at = if s.r.square { 27.0f32 } else { 16.0f32 }
+        let side: f32 = if s.dice.chance(0.5) { 1.0 } else { -1.0 }
+        while at < l - 10.0 {
+            let (p, d) = along(s.lines[m].pts, at)
+            s.lane(p, v3(-d.z * side, 0.0, d.x * side), s.dice.between(22.0, 34.0).min(reach * 0.75))
+            side = -side
+            at += s.dice.between(17.0, 24.0)
+        }
+    }
+}
+fn Site.lane(mut s: Site, from: math.Vec3, dir0: math.Vec3, len: f32) {
+    let pts = [from]
+    let v: Vec<math.Vec3> = [pts[0]]
+    let p = from
+    let dir = dir0
+    let gone: f32 = 0.0
+    while gone < len {
+        // Of a few headings, the levellest.
+        let best: f32 = 1.0e9
+        let next = dir
+        for k in -2..=2i32 {
+            let d = math.Quat.from_rotation_y(k.to_f32() * 0.16).mul_vec3(dir)
+            let q = p.add(d.scale(5.0))
+            let c = (s.land.height(q.x, q.z) - s.land.height(p.x, p.z)).abs() + 0.12 * k.abs().to_f32()
+            if c < best {
+                best = c
+                next = d
+            }
+        }
+        dir = next
+        let q = p.add(dir.scale(4.0))
+        gone += 4.0
+        if best > 2.2 || s.off_land(q, 6.0) || s.river.pts.len() > 1 && s.river.near(q.x, q.z).0 < s.river.half + 7.0 { break }
+        let close = false
+        for i in 0..s.lines.len() { if gone > 6.0 && s.lines[i].near(q.x, q.z).0 < 12.0 && s.lines[i].near(from.x, from.z).0 > 1.0 { close = true } }
+        if close { break }
+        q.y = s.land.height(q.x, q.z)
+        v.push(q)
+        p = q
+    }
+    if v.len() >= 6 { s.road(smooth(v, 2, 2.0), 1.5, Way.Lane) }
+}
+fn Site.off_land(s: Site, p: math.Vec3, by: f32) -> bool {
+    if s.isle > 0.0 { return (p.x * p.x + p.z * p.z).sqrt() + by * 0.75 > rim(s.isle, s.r.seed, p.x, p.z) - 0.6 }
+    let size = (s.land.n - 1).to_f32() * s.land.cell
+    p.x < s.land.origin_x + by || p.z < s.land.origin_z + by || p.x > s.land.origin_x + size - by || p.z > s.land.origin_z + size - by
+}
+/// Gives a path its heights: smoothed ground, straight and level over water. Splits it into road and bridges.
+fn Site.road(mut s: Site, path: Vec<math.Vec3>, half: f32, kind: Way) {
+    let p = path.clone()
+    let n = p.len()
+    let wet: Vec<bool> = [s.river.pts.len() > 1 && s.river.near(q.x, q.z).0 < s.river.half + 2.6 for q in p]
+    let y: Vec<f32> = [s.land.height(q.x, q.z) for q in p]
+    let i: u64 = 0
+    while i < n {
+        if !wet[i] {
+            i += 1
+            continue
+        }
+        let j = i
+        while j + 1 < n && wet[j + 1] { j += 1 }
+        let deck = s.river.near(p[i].x, p[i].z).1 + 1.9
+        if i > 0 { deck = deck.max(y[i - 1]) }
+        if j + 1 < n { deck = deck.max(y[j + 1]) }
+        let (a, b) = (p[i], p[j])
+        for k in i..j + 1 {
+            let t = if j > i { (k - i).to_f32() / (j - i).to_f32() } else { 0.0 }
+            p[k] = a.lerp(b, t)
+            y[k] = deck
+        }
+        i = j + 1
+    }
+    // Two passes keep every step under one in seven, lifting the approaches to a bridge.
+    for q in 1..n { if !wet[q] { y[q] = y[q].clamp(y[q - 1] - 0.3, y[q - 1] + 0.3) } }
+    for q in 1..n { let r = n - 1 - q; if !wet[r] { y[r] = y[r].clamp(y[r + 1] - 0.3, y[r + 1] + 0.3) } }
+    let soft: Vec<f32> = y.clone()
+    for q in 0..n {
+        if wet[q] { continue }
+        let (sum, w) = (0.0f32, 0.0f32)
+        for d in 0..7u64 {
+            let r = q + d
+            if r < 3 || r - 3 >= n { continue }
+            sum += y[r - 3]
+            w += 1.0
+        }
+        soft[q] = sum / w
+    }
+    if kind is .Lane && n > 0 { soft[0] = path[0].y }
+    for q in 0..n { p[q] = v3(p[q].x, soft[q], p[q].z) }
+    let a: u64 = 0
+    while a + 1 < n {
+        let over = wet[a] && wet[a + 1]
+        let b = a + 1
+        while b + 1 < n && (wet[b] && wet[b + 1]) == over { b += 1 }
+        s.t.roads.push(Road { kind: if over { Way.Bridge } else { kind }, width: half * 2.0, points: [p[k] for k in a..b + 1] })
+        a = b
+    }
+    s.lines.push(Line { pts: p, half })
+}
+
+/// Finds a plot for every building, best places first, and flattens the land for each.
+fn Site.choose_plots(mut s: Site) -> Vec<(House, Spot)> {
+    let queue: Vec<House> = []
+    for b in s.r.buildings { queue.push(House { style: if b.style == "" { s.r.style.clone() } else { b.style.clone() }, seed: if b.seed == 0 { s.dice.next() % 100000 } else { b.seed }, ..b.clone() }) }
+    for i in 0..s.r.houses {
+        let x = s.dice.unit()
+        let far = i.to_f32() / s.r.houses.to_f32().max(1.0)
+        let kind = if far < 0.35 && x < 0.32 { "shop" } else if far > 0.7 && x < 0.55 { "cottage" } else { "house" }
+        queue.push(House { kind, style: s.r.style.clone(), seed: s.dice.next() % 100000 })
+    }
+    // Places along the streets, nearest the middle first.
+    let edges: Vec<(Line, bool)> = []
+    match s.square {
+        .Some(q) => {
+            let a = Axes.yaw(v3(q.x, s.level, q.z), q.yaw)
+            let c = [v3(-q.hx, 0.0, q.hz), v3(q.hx, 0.0, q.hz), v3(q.hx, 0.0, -q.hz), v3(-q.hx, 0.0, -q.hz)]
+            for i in 0..4u64 { edges.push((Line { pts: smooth([a.point(c[i]), a.point(c[(i + 1) % 4])], 0, 2.0), half: 0.0 }, true)) }
+        }
+        .None => {}
+    }
+    for l in s.lines { edges.push((l.clone(), false)) }
+    let mid = match s.square {
+        .Some(q) => v3(q.x, 0.0, q.z)
+        .None => v3(s.r.x, 0.0, s.r.z)
+    }
+    let tries: Vec<(f32, u32, f32, f32)> = []
+    for e in 0..edges.len() {
+        let l = edges[e].0
+        let at: f32 = 0.0
+        let end = length(l.pts)
+        while at < end {
+            let p = along(l.pts, at).0
+            for m in [1.0f32, -1.0f32] {
+                if edges[e].1 && m < 0.0 { continue }
+                tries.push((flat(p.sub(mid)).length() + (if edges[e].1 { -30.0f32 } else { 0.0f32 }), e.to_u32(), at, m))
+            }
+            at += 1.5
+        }
+    }
+    tries.sort_by { a, b => if a.0 < b.0 { .Less } else if a.0 > b.0 { .Greater } else if a.1 != b.1 { if a.1 < b.1 { .Less } else { .Greater } } else if a.2 != b.2 { if a.2 < b.2 { .Less } else { .Greater } } else if a.3 < b.3 { .Less } else if a.3 > b.3 { .Greater } else { .Equal } }
+    let out: Vec<(House, Spot)> = []
+    for i in 0..queue.len() {
+        let h = queue[i].clone()
+        s.measure(mut h)
+        let spaced = 0.5 + 5.0 * (i.to_f32() / queue.len().to_f32() - 0.25).max(0.0) * s.dice.unit()
+        for t in tries {
+            let e = edges[t.1.to_u64()]
+            let (p, d) = along(e.0.pts, t.2)
+            // Left of the direction of travel for m = 1. A square's edges run with the outside on the left.
+            let n = v3(d.z * t.3, 0.0, -d.x * t.3)
+            if e.1 { n = n.neg() }
+            let set = e.0.half + (if h.kind == "chapel" || h.kind == "temple" || h.kind == "palace" { 3.0f32 } else { 1.25f32 })
+            let c = p.add(n.scale(set + h.depth * 0.5 + WALL * 0.5))
+            let yaw = std.f32.atan2(-n.x, -n.z)
+            let plot = Plot { x: c.x, z: c.z, hx: h.width * 0.5 + 0.55 + spaced * 0.5, hz: h.depth * 0.5 + 0.9, yaw }
+            if !s.open(plot, 0.25) { continue }
+            let (lo, hi) = s.relief(plot)
+            if hi - lo > 3.4 { continue }
+            let street = if e.1 { s.level } else { e.0.near(c.x, c.z).1 }
+            let floor = street + 0.22 + ((lo + hi) * 0.5 - street).clamp(-0.5, 1.25)
+            h.deep = (floor - lo + 0.6).max(1.2)
+            s.taken.push(plot)
+            s.pads.push(Edit.Pad { x: c.x, z: c.z, half_x: h.width * 0.5 + 0.9, half_z: h.depth * 0.5 + 0.9, yaw, y: floor - 0.2, blend: 2.4 })
+            out.push((h.clone(), Spot { plot, yaw, street: floor, back: h.depth * 0.5 }))
+            break
+        }
+    }
+    out
+}
+/// Settles a building's size before it has a place.
+fn Site.measure(mut s: Site, mut h: House) {
+    let near = h.width == 0.0
+    let (w, d) = match h.kind {
+        "cottage" => (s.dice.between(6.0, 7.4), s.dice.between(5.2, 5.8))
+        "shop" => (s.dice.between(6.6, 9.4), s.dice.between(6.0, 7.0))
+        "inn" | "hall" => (s.dice.between(11.4, 13.0), s.dice.between(7.2, 8.0))
+        "smithy" | "barn" => (s.dice.between(7.6, 9.0), s.dice.between(6.0, 7.0))
+        "chapel" => (7.0f32, 11.6f32)
+        "temple" => (10.5f32, 7.6f32)
+        "pagoda" => (6.4f32, 6.4f32)
+        "tower" => (5.4f32, 5.4f32)
+        "palace" => (33.0f32, 28.0f32)
+        _ => (s.dice.between(6.2, 9.6), s.dice.between(5.7, 7.0))
+    }
+    if near { h.width = (w * 10.0).round() / 10.0 }
+    if h.depth == 0.0 { h.depth = (d * 10.0).round() / 10.0 }
+}
+/// True when a plot touches no other plot, street, square or river, and lies on the land.
+fn Site.open(s: Site, p: Plot, gap: f32) -> bool {
+    if s.isle > 0.0 {
+        let a = Axes.yaw(v3(p.x, 0.0, p.z), p.yaw)
+        for c in [(-1.0f32, -1.0f32), (1.0f32, -1.0f32), (1.0f32, 1.0f32), (-1.0f32, 1.0f32)] {
+            let q = a.point(v3(c.0 * p.hx, 0.0, c.1 * p.hz))
+            if s.off_land(q, 0.0) { return false }
+        }
+    } else if s.off_land(v3(p.x, 0.0, p.z), p.hx + p.hz) { return false }
+    for q in s.taken { if (q.x - p.x).abs() + (q.z - p.z).abs() < 60.0 && q.overlap(p) > 0.0 { return false } }
+    let wide = Plot { hx: p.hx + gap, hz: p.hz + gap, ..p }
+    for l in s.lines { if l.meets(Plot { hx: p.hx - 0.55, hz: p.hz - 0.55, ..wide }) { return false } }
+    match s.square {
+        .Some(q) => if q.overlap(Plot { hx: p.hx - 0.3, hz: p.hz - 0.7, ..p }) > 0.0 { return false }
+        .None => {}
+    }
+    s.river.pts.len() < 2 || !(Line { pts: s.river.pts.clone(), half: s.river.half + 2.5 }).meets(p)
+}
+/// Builds a house on its plot, with steps from its doors down to the ground.
+fn Site.raise(mut s: Site, h: House, q: Spot) {
+    let lift: f32 = if h.kind == "temple" || h.kind == "pagoda" { 0.75 } else if h.kind == "palace" { 1.7 } else { 0.0 }
+    let base = v3(q.plot.x, q.street + lift, q.plot.z)
+    let b = h.build()
+    let a = Axes.yaw(base, q.yaw)
+    if lift == 0.0 {
+        for d in b.doors {
+            if d.outside >= 0 || d.hinge.y.abs() > 0.1 || d.swing < 0.0 && d.width < 0.95 { continue }
+            let w = if d.width < 0.9 { d.width * 2.0 } else { d.width }
+            let f = Axes.yaw(d.hinge, d.yaw)
+            let c = f.point(v3(w * 0.5, 0.0, 0.0))
+            s.stoop(a.point(c), a.dir(f.z).scale(if d.swing < 0.0 { -1.0 } else { 1.0 }), w + 0.35)
+        }
+    }
+    s.t.places.push(Place { name: if h.name == "" { "${h.kind} ${s.t.buildings + 1}" } else { h.name.clone() }, kind: h.kind.clone(), pos: a.point(v3(0.0, 0.0, q.back + 1.2)), radius: q.plot.hx })
+    s.t.join(move b, base, q.yaw)
+}
+/// Steps from a doorstep out along `n` until they meet the ground.
+fn Site.stoop(mut s: Site, door: math.Vec3, n: math.Vec3, w: f32) {
+    let y = door.y - 0.02
+    let out: f32 = 0.3
+    let yaw = std.f32.atan2(n.x, n.z)
+    let c = rgb(GRANITE)
+    for i in 0..9u32 {
+        let p = door.add(n.scale(out + 0.17))
+        let g = s.land.height(p.x, p.z)
+        if y - g < 0.17 { return }
+        y -= 0.17
+        let mid = v3(p.x, y - 0.6, p.z)
+        s.pen.block(STONE, mid, v3(w, 1.2, 0.36), yaw, vary(c, 0.12, rnd(i, 1, 3), rnd(i, 2, 3)))
+        s.t.solids.push(Solid { pos: mid, half: v3(w * 0.5, 0.6, 0.18), rot: math.Quat.from_rotation_y(yaw), ground: geo.ROCK })
+        out += 0.33
+    }
+}
+
+/// Cobbles on the square and streets, trodden earth with stray stones on lanes.
+fn Site.pave(mut s: Site) {
+    let cobble = rgb(if s.r.style == "adobe" { 0xb89468 } else if s.r.style == "mediterranean" { 0xb8a888 } else if s.r.style == "sky" { 0xc4bbaa } else { 0x928a7e })
+    let sand = rgb(if s.r.style == "adobe" { 0xc89c6c } else { 0x8a7254 })
+    match s.square {
+        .Some(q) => {
+            let a = Axes.yaw(v3(q.x, s.level, q.z), q.yaw)
+            let f = Face { o: a.point(v3(-q.hx, 0.0, q.hz)), u: a.x, v: a.z.neg(), n: math.Vec3.Y }
+            s.pen.quad(EARTH, f.at(0.0, 0.0, 0.0), f.at(q.hx * 2.0, 0.0, 0.0), f.at(q.hx * 2.0, q.hz * 2.0, 0.0), f.at(0.0, q.hz * 2.0, 0.0), cobble.scale(0.42))
+            // Rings about the middle, rows beyond.
+            let r: f32 = 1.5
+            let ring = 5.8f32.min(q.hz - 0.5)
+            while r < ring {
+                let n = (r * std.f32.TAU / 0.36).round().to_u32()
+                for i in 0..n {
+                    let (t0, t1) = ((i.to_f32() + 0.03) / n.to_f32() * std.f32.TAU, (i.to_f32() + 0.97) / n.to_f32() * std.f32.TAU)
+                    let k = (r / 0.3).round().to_u32()
+                    let c = if k % 6 == 0 { cobble.scale(1.35) } else { cobble }
+                    let (o, i1) = (r + 0.28, r)
+                    let g = [v3(i1 * t0.cos(), 0.0, i1 * t0.sin()), v3(i1 * t1.cos(), 0.0, i1 * t1.sin()), v3(o * t1.cos(), 0.0, o * t1.sin()), v3(o * t0.cos(), 0.0, o * t0.sin())]
+                    s.sett([a.point(g[3]), a.point(g[2]), a.point(g[1]), a.point(g[0])], vary(c, 0.2, rnd(i, k, 1), rnd(i, k, 2)))
+                }
+                r += 0.3
+            }
+            let nz = (q.hz * 2.0 / 0.3).floor().to_u32()
+            for j in 0..nz {
+                let z = -q.hz + j.to_f32() * 0.3
+                let x = -q.hx - rnd(j, 7, 1) * 0.3
+                let i: u32 = 0
+                while x < q.hx {
+                    let w = 0.26 + 0.2 * rnd(i, j, 31)
+                    let (x0, x1) = (x.max(-q.hx), (x + w - 0.02).min(q.hx))
+                    x += w
+                    i += 1
+                    let far = ((x0 + x1) * 0.5 * (x0 + x1) * 0.5 + (z + 0.15) * (z + 0.15)).sqrt()
+                    if far < ring + 0.12 || x1 - x0 < 0.08 { continue }
+                    let edge_row = q.hx - x1.abs().max(x0.abs()) < 0.5 || q.hz - z.abs() < 0.6
+                    s.sett([a.point(v3(x0, 0.0, z + 0.28)), a.point(v3(x1, 0.0, z + 0.28)), a.point(v3(x1, 0.0, z)), a.point(v3(x0, 0.0, z))], vary(if edge_row { cobble.scale(1.15) } else { cobble }, 0.22, rnd(i, j, 3), rnd(i, j, 4)))
+                }
+            }
+            s.t.walks.push(Walk { corners: [a.point(v3(-q.hx, 0.0, q.hz)), a.point(v3(q.hx, 0.0, q.hz)), a.point(v3(q.hx, 0.0, -q.hz)), a.point(v3(-q.hx, 0.0, -q.hz))] })
+            s.t.places.push(Place { name: "${s.r.name} square", kind: "square", pos: v3(q.x, s.level, q.z), radius: q.hx })
+        }
+        .None => {}
+    }
+    for i in 0..s.lines.len() {
+        let l = s.lines[i].clone()
+        let lane = l.half < 1.9
+        let total = length(l.pts)
+        let row: f32 = 0.31
+        let n = (total / row).to_u32()
+        for j in 0..n {
+            let (a, da) = along(l.pts, j.to_f32() * row)
+            let (b, db) = along(l.pts, (j + 1).to_f32() * row)
+            let (na, nb) = (v3(-da.z, 0.0, da.x), v3(-db.z, 0.0, db.x))
+            if s.paved(i, a, l.half) { continue }
+            let crown: f32 = 0.05
+            s.pen.quad4(EARTH, [a.sub(na.scale(l.half + 0.1)), a.add(v3(0.0, crown, 0.0)), b.add(v3(0.0, crown, 0.0)), b.sub(nb.scale(l.half + 0.1))], if lane { [sand.scale(0.8), sand, sand, sand.scale(0.8)] } else { [cobble.scale(0.42), cobble.scale(0.42), cobble.scale(0.42), cobble.scale(0.42)] })
+            s.pen.quad4(EARTH, [a.add(v3(0.0, crown, 0.0)), a.add(na.scale(l.half + 0.1)), b.add(nb.scale(l.half + 0.1)), b.add(v3(0.0, crown, 0.0))], if lane { [sand, sand.scale(0.8), sand.scale(0.8), sand] } else { [cobble.scale(0.42), cobble.scale(0.42), cobble.scale(0.42), cobble.scale(0.42)] })
+            let u = -l.half
+            let k: u32 = 0
+            while u < l.half - 0.05 {
+                let border = !lane && (k == 0 || u > l.half - 0.45)
+                let w = if border { 0.3 } else { 0.24 + 0.2 * rnd(j, k, i.to_u32() + 40) }
+                let (u0, u1) = (u, (u + w - 0.025).min(l.half))
+                u += w
+                k += 1
+                // A lane keeps only stray stones, more at the edges.
+                if lane && rnd(j, k, 77) > 0.07 + 0.25 * (u0.abs() / l.half) * (u0.abs() / l.half) { continue }
+                let (h0, h1) = (crown * (1.0 - u0.abs() / l.half), crown * (1.0 - u1.abs() / l.half))
+                let q = [a.add(na.scale(u0)).add(v3(0.0, h0, 0.0)), a.add(na.scale(u1)).add(v3(0.0, h1, 0.0)), b.add(nb.scale(u1)).add(v3(0.0, h1, 0.0)), b.add(nb.scale(u0)).add(v3(0.0, h0, 0.0))]
+                let r = 0.04
+                let e = q[0].lerp(q[3], r)
+                let g = q[1].lerp(q[2], r)
+                s.sett([g, e, q[3].lerp(q[0], r), q[2].lerp(q[1], r)], vary(if border { cobble.scale(1.18) } else { cobble }, 0.24, rnd(j, k, 5), rnd(j, k, 6)))
+            }
+        }
+        for j in 0..l.pts.len() - 1 {
+            let (a, b) = (l.pts[j], l.pts[j + 1])
+            let d = flat(b.sub(a)).normalize_or_zero()
+            let m = v3(-d.z, 0.0, d.x).scale(l.half)
+            s.t.walks.push(Walk { corners: [a.add(m), b.add(m), b.sub(m), a.sub(m)] })
+        }
+    }
+}
+/// True where an earlier street or the square already has paving.
+fn Site.paved(s: Site, line: u64, p: math.Vec3, half: f32) -> bool {
+    match s.square {
+        .Some(q) => if (Plot { hx: q.hx + 0.1, hz: q.hz + 0.1, ..q }).holds(p.x, p.z) { return true }
+        .None => {}
+    }
+    for i in 0..line { if s.lines[i].near(p.x, p.z).0 < s.lines[i].half - 0.15 { return true } }
+    false
+}
+/// One worn cobble.
+fn Site.sett(mut s: Site, q0: [math.Vec3; 4], c: math.Vec3) {
+    let q = if q0[1].sub(q0[0]).cross(q0[3].sub(q0[0])).y < 0.0 { [q0[3], q0[2], q0[1], q0[0]] } else { q0 }
+    let mid = q[0].add(q[1]).add(q[2]).add(q[3]).scale(0.25)
+    let up = v3(0.0, 0.035 + 0.012 * c.x, 0.0)
+    let top = [q[0].lerp(mid, 0.2).add(up), q[1].lerp(mid, 0.2).add(up), q[2].lerp(mid, 0.2).add(up), q[3].lerp(mid, 0.2).add(up)]
+    let y = math.Vec3.Y
+    s.pen.soft(STONE, top, [y, y, y, y], [c, c, c, c])
+    let lo = c.scale(0.6)
+    for i in 0..4u64 {
+        let j = (i + 1) % 4
+        let n = q[i].add(q[j]).scale(0.5).sub(mid).normalize_or_zero().scale(0.55).add(y)
+        s.pen.soft(STONE, [q[i], q[j], top[j], top[i]], [n, n, n, n], [lo, lo, c, c])
+    }
+}
+
+/// Stone bridges with an arch and parapets.
+fn Site.bridges(mut s: Site) {
+    let count: u32 = 0
+    for i in 0..s.t.roads.len() {
+        if s.t.roads[i].kind != Way.Bridge { continue }
+        let pts = s.t.roads[i].points.clone()
+        let half = s.t.roads[i].width * 0.5
+        let d = flat(pts[pts.len() - 1].sub(pts[0])).normalize_or_zero()
+        let (a, b) = (pts[0].sub(d.scale(1.2)), pts[pts.len() - 1].add(d.scale(1.2)))
+        let len = flat(b.sub(a)).length()
+        let water = s.river.near((a.x + b.x) * 0.5, (a.z + b.z) * 0.5).1
+        let deck = a.y.max(b.y)
+        let coat = Coat { finish: .Rubble, color: rgb(0xa39a88), joint: rgb(0x6a6458), seed: s.r.seed + i.to_u32() }
+        let n = v3(-d.z, 0.0, d.x)
+        let low = water - 1.6
+        for m in [1.0f32, -1.0f32] {
+            let o = if m > 0.0 { a } else { b }
+            // The face looks along m n; its u runs right as seen from outside.
+            let f = Face.new(v3(o.x, low, o.z).add(n.scale(m * (half + 0.32))), n.scale(m))
+            if f.u.dot(if m > 0.0 { d } else { d.neg() }) < 0.0 { f = Face { o: v3(if m > 0.0 { b.x } else { a.x }, low, if m > 0.0 { b.z } else { a.z }).add(n.scale(m * (half + 0.32))), ..f } }
+            let high = deck + 0.85 - low
+            let g = Gap { u0: len * 0.5 - 4.2, u1: len * 0.5 + 4.2, v0: 0.0, v1: deck - 0.35 - low, arch: .Round }
+            for q in panels(rect(0.0, 0.0, len, high), [g]) { s.pen.paint(f, q, coat) }
+            s.pen.arch_head(f, g, half * 2.0 + 0.64, coat, coat.color, .Some(coat.color.scale(1.2)))
+            s.pen.reveal(f, g, half * 2.0 + 0.64, coat.color.scale(0.8), false)
+            let inner = flip(f, len, -0.34)
+            s.pen.paint(inner, rect(0.0, deck - low - 0.05, len, high), coat)
+            s.pen.beam(STONE, f.at(-0.1, high + 0.06, -0.17), f.at(len + 0.1, high + 0.06, -0.17), 0.12, 0.46, f.n, coat.color.scale(1.15))
+            let mid = f.at(len * 0.5, deck - low + 0.4, -0.17)
+            let rot = math.Quat.from_rotation_y(std.f32.atan2(-(f.u.z), f.u.x))
+            s.t.solids.push(Solid { pos: mid, half: v3(len * 0.5, 0.5, 0.17), rot, ground: geo.ROCK })
+            for e in [0.0f32, len] {
+                s.pen.block(STONE, f.at(e, high - 0.5, -0.17), v3(0.55, 1.5, 0.55), std.f32.atan2(f.n.x, f.n.z), coat.color.scale(1.1))
+                s.pen.lathe_at(STONE, f.at(e, high + 0.25, -0.17), [(0.3f32, 0.0f32), (0.16f32, 0.1f32), (0.2f32, 0.3f32), (0.0f32, 0.45f32)], 10, coat.color.scale(1.1))
+            }
+        }
+        let mid = a.add(b).scale(0.5)
+        s.t.solids.push(Solid { pos: v3(mid.x, deck - 0.25, mid.z), half: v3(len * 0.5, 0.25, half), rot: math.Quat.from_rotation_y(std.f32.atan2(-(d.z), d.x)), ground: geo.ROCK })
+        count += 1
+        s.t.places.push(Place { name: if count == 1 { "${s.r.name} bridge" } else { "${s.r.name} bridge $count" }, kind: "bridge", pos: v3(mid.x, deck, mid.z), radius: len * 0.5 })
+    }
+}
+
+/// Walls round everything built, with towers, and gates where streets pass.
+fn Site.ramparts(mut s: Site, mid: math.Vec3) {
+    let n: u64 = 20
+    let r: Vec<f32> = Vec.filled(n, 20.0f32)
+    let pts: Vec<math.Vec3> = []
+    for p in s.taken { for q in [(-1.0f32, -1.0f32), (1.0f32, -1.0f32), (1.0f32, 1.0f32), (-1.0f32, 1.0f32)] { pts.push(Axes.yaw(v3(p.x, 0.0, p.z), p.yaw).point(v3(q.0 * p.hx, 0.0, q.1 * p.hz))) } }
+    for p in pts {
+        let (dx, dz) = (p.x - mid.x, p.z - mid.z)
+        let l = (dx * dx + dz * dz).sqrt()
+        for i in 0..n {
+            let a = i.to_f32() / n.to_f32() * std.f32.TAU
+            let near = (dx * a.cos() + dz * a.sin()) / l.max(0.1)
+            if near > 0.94 { r[i] = r[i].max(l + 5.0) }
+        }
+    }
+    let soft = r.clone()
+    for i in 0..n { soft[i] = r[i].max((r[(i + 1) % n] + r[(i + n - 1) % n]) * 0.5) }
+    let ring: Vec<math.Vec3> = []
+    for i in 0..n {
+        let a = i.to_f32() / n.to_f32() * std.f32.TAU
+        let q = v3(mid.x + a.cos() * soft[i], 0.0, mid.z + a.sin() * soft[i])
+        ring.push(v3(q.x, s.land.height(q.x, q.z), q.z))
+    }
+    let coat = Coat { finish: if s.r.style == "adobe" { Finish.Adobe } else { Finish.Rubble }, color: rgb(if s.r.style == "adobe" { 0xc99a68 } else { 0xa49c8c }), joint: rgb(0x5a544a), seed: s.r.seed }
+    let gates: u32 = 0
+    for i in 0..n {
+        let (a, b) = (ring[i], ring[(i + 1) % n])
+        let d = flat(b.sub(a)).normalize_or_zero()
+        let l = flat(b.sub(a)).length()
+        let holes: Vec<(f32, f32, bool, f32)> = []
+        for j in 0..s.lines.len() {
+            let q = s.lines[j].pts.clone()
+            for k in 0..q.len() - 1 { match crossing(a, b, q[k], q[k + 1]) { .Some(t) => holes.push((t * l, s.lines[j].half, true, q[k].y)), .None => {} } }
+        }
+        for k in 0..std.num.max(s.river.pts.len(), 1) - 1 { match crossing(a, b, s.river.pts[k], s.river.pts[k + 1]) { .Some(t) => holes.push((t * l, s.river.half + 1.5, false, 0.0)), .None => {} } }
+        holes.sort_by { p, q => if p.0 < q.0 { .Less } else if p.0 > q.0 { .Greater } else { .Equal } }
+        let at: f32 = 0.0
+        for h in holes {
+            if h.0 - h.1 < at - 1.0 { continue }
+            s.rampart(a.add(d.scale(at)), a.add(d.scale(h.0 - h.1 - 0.6)), coat)
+            for m in [-1.0f32, 1.0f32] { s.bastion(a.add(d.scale(h.0 + m * (h.1 + 1.5))), 1.6, 8.0, coat, true) }
+            if h.2 {
+                gates += 1
+                let c = a.add(d.scale(h.0))
+                s.gate(v3(c.x, h.3, c.z), d, h.1, coat, gates)
+            }
+            at = h.0 + h.1 + 0.6
+        }
+        s.rampart(a.add(d.scale(at)), b, coat)
+        if i % 2 == 0 && (holes.len() == 0 || holes[0].0 > 6.0) { s.bastion(a, 2.1, 7.2, coat, i % 4 == 0) }
+    }
+}
+/// Where segment ab meets pq on the ground, as a fraction of ab.
+priv fn crossing(a: math.Vec3, b: math.Vec3, p: math.Vec3, q: math.Vec3) -> Option<f32> {
+    let (rx, rz, sx, sz) = (b.x - a.x, b.z - a.z, q.x - p.x, q.z - p.z)
+    let det = rx * sz - rz * sx
+    if det.abs() < 0.0001 { return .None }
+    let (t, u) = (((p.x - a.x) * sz - (p.z - a.z) * sx) / det, ((p.x - a.x) * rz - (p.z - a.z) * rx) / det)
+    if t >= 0.0 && t < 1.0 && u >= 0.0 && u < 1.0 { .Some(t) } else { .None }
+}
+fn Site.rampart(mut s: Site, a: math.Vec3, b: math.Vec3, coat: Coat) {
+    let l = flat(b.sub(a)).length()
+    if l < 1.2 { return }
+    let n = (l / 7.0).ceil().to_u32()
+    let d = flat(b.sub(a)).scale(1.0 / l)
+    for i in 0..n {
+        let (p, q) = (a.add(d.scale(l * i.to_f32() / n.to_f32())), a.add(d.scale(l * (i + 1).to_f32() / n.to_f32())))
+        let (ya, yb) = (s.land.height(p.x, p.z), s.land.height(q.x, q.z))
+        let (lo, top) = (ya.min(yb) - 1.2, (((ya + yb) * 0.5 + 4.6) * 2.0).round() * 0.5)
+        let w = l / n.to_f32()
+        let nrm = v3(d.z, 0.0, -d.x)
+        for m in [1.0f32, -1.0f32] {
+            let f = Face.new(v3(p.x, lo, p.z).add(nrm.scale(m * 0.65)), nrm.scale(m))
+            if f.u.dot(d) < 0.0 { f = Face { o: v3(q.x, lo, q.z).add(nrm.scale(m * 0.65)), ..f } }
+            s.pen.paint(f, rect(0.0, 0.0, w, top - lo), Coat { seed: coat.seed + i, ..coat })
+        }
+        let mid = p.add(q).scale(0.5)
+        let yaw = std.f32.atan2(-(d.z), d.x)
+        s.pen.block(STONE, v3(mid.x, top + 0.08, mid.z), v3(w + 0.1, 0.18, 1.55), yaw, coat.color)
+        let k = (w / 1.35).round().max(1.0).to_u32()
+        for j in 0..k { let c = p.add(d.scale(w * (j.to_f32() + 0.5) / k.to_f32())); s.pen.block(STONE, v3(c.x, top + 0.52, c.z).sub(nrm.scale(-0.5)), v3(0.72, 0.75, 0.42), yaw, vary(coat.color, 0.12, rnd(j, i, 1), 0.5)) }
+        s.t.solids.push(Solid { pos: v3(mid.x, (lo + top) * 0.5, mid.z), half: v3(w * 0.5, (top - lo) * 0.5, 0.65), rot: math.Quat.from_rotation_y(yaw), ground: geo.ROCK })
+    }
+}
+fn Site.bastion(mut s: Site, at: math.Vec3, r: f32, high: f32, coat: Coat, roofed: bool) {
+    let y = s.land.height(at.x, at.z) - 1.5
+    let o = v3(at.x, y, at.z)
+    s.pen.turret(mut s.t, o, r, high + 1.5, coat, coat.color.scale(1.12))
+    let top = o.add(v3(0.0, high + 1.5, 0.0))
+    let style = Style.named(s.r.style) ?? Style { name: "" }
+    if roofed && style.shape != Shape.Flat { s.pen.spire(top, r + 0.45, r * 2.1, 0.15, if style.cover is .Thatch { Cover.Slate } else if style.cover is .Slate { Cover.Slate } else { Cover.Tile }, rgb(style.roofs[0]), s.r.seed) } else { s.pen.crown(top, r, coat.color) }
+}
+fn Site.gate(mut s: Site, at: math.Vec3, d: math.Vec3, half: f32, coat: Coat, number: u32) {
+    let n = v3(d.z, 0.0, -d.x)
+    let len = half * 2.0 + 0.6
+    let f = Face.new(at.add(n.scale(0.9)).add(v3(0.0, -0.4, 0.0)), n)
+    f = Face { o: f.at(-len * 0.5, 0.0, 0.0), ..f }
+    let t = Town {}
+    s.pen.arcade(mut t, f, len, 6.2, 1, 1.8, coat, coat.color.scale(1.15))
+    s.t.join(move t, math.Vec3.ZERO, 0.0)
+    let yaw = std.f32.atan2(n.x, n.z)
+    for i in 0..4u32 { s.pen.block(STONE, f.at(len * (i.to_f32() + 0.5) / 4.0, 6.75, -0.3), v3(0.7, 0.8, 0.45), yaw, coat.color) }
+    for m in [-1.0f32, 1.0f32] { let _ = s.t.put("banner", Axes.yaw(f.at(len * 0.5 + m * (half - 0.3), 6.0, 0.05), yaw), rgb(0x9a2f2c)) }
+    let _ = s.t.put("lantern", Axes.yaw(f.at(0.2, 2.9, 0.1), yaw), math.Vec3.ONE)
+    s.t.places.push(Place { name: "${s.r.name} gate $number", kind: "gate", pos: at, radius: half + 1.0 })
+}
+
+fn Site.stand(mut s: Site, part: str, x: f32, z: f32, yaw: f32, gap: f32) -> bool {
+    let .Some(i) = Part.named(part) else { return false }
+    let p = Plot { x, z, hx: i.size.x * 0.5 + gap, hz: i.size.z * 0.5 + gap, yaw }
+    for q in s.taken { if (q.x - x).abs() + (q.z - z).abs() < 60.0 && q.overlap(p) > 0.0 { return false } }
+    s.taken.push(p)
+    let t = if part == "tree" || part == "pine" || part == "cypress" || part == "bush" { s.dice.between(0.8, 1.2) } else { 1.0 }
+    let tone = if part == "tree" || part == "bush" { v3(s.dice.between(0.85, 1.25), 1.0, s.dice.between(0.7, 1.0)) } else { math.Vec3.ONE }
+    let a = Axes.yaw(v3(x, s.land.height(x, z), z), yaw)
+    s.t.put(part, Axes { x: a.x.scale(t), y: a.y.scale(t), z: a.z.scale(t), o: a.o }, tone)
+}
+fn Site.dress_square(mut s: Site) {
+    let .Some(q) = s.square else { return }
+    let a = Axes.yaw(v3(q.x, s.level, q.z), q.yaw)
+    let grand = s.r.houses > 30 || s.r.style == "mediterranean" || s.r.style == "sky"
+    if s.r.well { let _ = s.stand(if grand { "fountain" } else { "well" }, q.x, q.z, q.yaw, 0.5) }
+    for i in 0..s.r.stalls {
+        // Two rows of stalls looking at each other across the middle.
+        let m: f32 = if i % 2 == 0 { 1.0 } else { -1.0 }
+        let c = a.point(v3((i / 2).to_f32() * 3.9 - q.hx + 4.6, 0.0, m * (q.hz - 4.3)))
+        if (c.x - q.x).abs() + (c.z - q.z).abs() < 2.8 || !q.holds(c.x, c.z) { continue }
+        if s.stand("stall", c.x, c.z, q.yaw + (if m > 0.0 { std.f32.PI } else { 0.0f32 }) + s.dice.wobble(0.07), 0.3) {
+            for p in ["crate", "barrel", "sacks"] { if s.dice.chance(0.6) { let e = a.point(v3((i / 2).to_f32() * 3.9 - q.hx + 4.6 + s.dice.wobble(1.6), 0.0, m * (q.hz - 2.9))); let _ = s.stand(p, e.x, e.z, q.yaw + s.dice.wobble(0.5), 0.05) } }
+        }
+    }
+    for c in [(1.0f32, 1.0f32), (-1.0f32, 1.0f32), (1.0f32, -1.0f32), (-1.0f32, -1.0f32)] {
+        let e = a.point(v3(c.0 * (q.hx - 1.1), 0.0, c.1 * (q.hz - 1.1)))
+        let _ = s.stand("lamp post", e.x, e.z, q.yaw, 0.1)
+        let b = a.point(v3(c.0 * (q.hx - 3.6), 0.0, c.1 * (q.hz - 0.9)))
+        let _ = s.stand("bench", b.x, b.z, q.yaw + (if c.1 > 0.0 { std.f32.PI } else { 0.0f32 }), 0.2)
+    }
+    let c = a.point(v3(q.hx - 4.0, 0.0, 1.5))
+    let _ = s.stand("cart", c.x, c.z, q.yaw + 0.7, 0.2)
+}
+fn Site.dress_streets(mut s: Site) {
+    let last = s.lines.len()
+    for i in 0..last {
+        let l = s.lines[i].clone()
+        let end = length(l.pts)
+        let side: f32 = 1.0
+        let at = match s.square {
+            .Some(q) => q.hx + 4.0
+            .None => 4.0
+        }
+        while s.r.lamps > 0.0 && at < end {
+            let (p, d) = along(l.pts, at)
+            let n = v3(-d.z * side, 0.0, d.x * side)
+            let q = p.add(n.scale(l.half + 0.15))
+            if s.clear_of_roads(q, i) && (s.river.pts.len() < 2 || s.river.near(q.x, q.z).0 > s.river.half + 4.0) { let _ = s.stand(if s.r.style == "temple" { "stone lantern" } else { "lamp post" }, q.x, q.z, std.f32.atan2(-n.x, -n.z), 0.0) }
+            side = -side
+            at += s.r.lamps
+        }
+    }
+    // Things people leave by their front walls.
+    let plots = s.t.doors.len()
+    for i in 0..plots {
+        if s.t.doors[i].outside >= 0 || s.dice.chance(0.3) { continue }
+        let f = Axes.yaw(s.t.doors[i].hinge, s.t.doors[i].yaw)
+        let out: f32 = if s.t.doors[i].swing < 0.0 { -1.0 } else { 1.0 }
+        for m in [-1.35f32, 2.5f32] {
+            let part = ["barrel", "pot", "bench", "pot", "crate", "woodpile", "flowers", "bush", "flowers"][s.dice.below(9).to_u64()]
+            let q = f.point(v3(m, 0.0, out * 0.72))
+            if (s.land.height(q.x, q.z) - f.o.y).abs() < 0.7 && s.clear_of_roads(q, 9999) {
+                let a = Axes.yaw(v3(q.x, s.land.height(q.x, q.z), q.z), std.f32.atan2(f.z.x * out, f.z.z * out))
+                let _ = s.t.put(part, a, math.Vec3.ONE)
+            }
+        }
+    }
+}
+/// True off every street but `own`.
+fn Site.clear_of_roads(s: Site, p: math.Vec3, own: u64) -> bool {
+    for i in 0..s.lines.len() { if i != own && s.lines[i].near(p.x, p.z).0 < s.lines[i].half + 0.1 { return false } }
+    true
+}
+/// Fenced plots behind houses with beds, bushes and a fruit tree.
+fn Site.gardens(mut s: Site, spots: Vec<(House, Spot)>) {
+    for q in spots {
+        if !s.dice.chance(s.r.gardens) || q.0.kind == "temple" || q.0.kind == "chapel" || q.0.kind == "palace" { continue }
+        let deep = s.dice.between(5.5, 8.0)
+        let a = Axes.yaw(v3(q.1.plot.x, 0.0, q.1.plot.z), q.1.yaw)
+        let half = q.0.width * 0.5 + 0.3
+        let c = a.point(v3(0.0, 0.0, -(q.0.depth * 0.5 + 1.0 + deep * 0.5)))
+        let plot = Plot { x: c.x, z: c.z, hx: half + 0.2, hz: deep * 0.5, yaw: q.1.yaw }
+        let (lo, hi) = s.relief(plot)
+        if !s.open(plot, 0.5) || hi - lo > 2.6 { continue }
+        // Fence panels two metres long along three sides, each at its own height.
+        let sides = [(v3(-half, 0.0, deep * 0.5), v3(-half, 0.0, -deep * 0.5)), (v3(-half, 0.0, -deep * 0.5), v3(half, 0.0, -deep * 0.5)), (v3(half, 0.0, -deep * 0.5), v3(half, 0.0, deep * 0.5))]
+        let b = Axes.yaw(c, q.1.yaw)
+        for e in sides {
+            let (p0, p1) = (b.point(e.0), b.point(e.1))
+            let l = p0.distance(p1)
+            let n = (l / 2.0).round().max(1.0).to_u32()
+            for i in 0..n {
+                let (u, v) = (p0.lerp(p1, i.to_f32() / n.to_f32()), p0.lerp(p1, (i + 1).to_f32() / n.to_f32()))
+                let (yu, yv) = (s.land.height(u.x, u.z), s.land.height(v.x, v.z))
+                let x = v3(v.x - u.x, yv - yu, v.z - u.z).scale(0.5)
+                let m = u.add(v).scale(0.5)
+                let z = flat(x).normalize_or_zero().cross(math.Vec3.Y)
+                let _ = s.t.put("fence", Axes { o: v3(m.x, (yu + yv) * 0.5, m.z), x, y: math.Vec3.Y, z }, math.Vec3.ONE)
+            }
+        }
+        for i in 0..2u32 {
+            let p = b.point(v3((i.to_f32() - 0.5) * half, 0.0, -0.3 - s.dice.unit()))
+            let _ = s.stand("vegetables", p.x, p.z, q.1.yaw, 0.1)
+        }
+        let p = b.point(v3(s.dice.wobble(half - 1.0), 0.0, deep * 0.5 - 1.6))
+        if deep > 6.5 { let _ = s.stand(if s.r.style == "mediterranean" { "cypress" } else { "tree" }, p.x, p.z, s.dice.unit() * 6.0, 0.3) }
+        let w = b.point(v3(-half + 0.9, 0.0, -deep * 0.5 + 0.8))
+        let _ = s.stand("bush", w.x, w.z, s.dice.unit() * 6.0, 0.0)
+        s.taken.push(plot)
+    }
+}
+/// Strips of crops beyond the houses: ridges of wheat, greens and bare earth that follow the ground.
+fn Site.fields(mut s: Site, mid: math.Vec3, reach: f32) {
+    let left = s.r.fields
+    for _i in 0..s.r.fields * 40 {
+        if left == 0 { return }
+        let (a, d) = (s.dice.unit() * std.f32.TAU, reach * s.dice.between(0.8, 1.9) + 8.0)
+        let q = Plot { x: mid.x + a.cos() * d, z: mid.z + a.sin() * d, hx: s.dice.between(6.0, 10.0), hz: s.dice.between(8.0, 14.0), yaw: s.dice.unit() * 3.0 }
+        let (lo, hi) = s.relief(q)
+        if hi - lo > 4.5 || !s.open(q, 1.0) { continue }
+        left -= 1
+        s.taken.push(Plot { hx: q.hx + 0.6, hz: q.hz + 0.6, ..q })
+        let b = Axes.yaw(v3(q.x, 0.0, q.z), q.yaw)
+        let kind = s.dice.below(3)
+        let (crop, high, step) = if kind == 0 { (rgb(0xc9a24a), 0.62f32, 0.62f32) } else if kind == 1 { (rgb(0x5f8a3a), 0.34f32, 0.95f32) } else { (rgb(0x8a6444), 0.16f32, 0.8f32) }
+        let (rows, len) = ((q.hx * 2.0 / step).to_u32(), (q.hz / 0.8).to_u32())
+        for i in 0..rows {
+            let x = -q.hx + (i.to_f32() + 0.5) * step
+            for j in 0..len {
+                let (z0, z1) = (-q.hz + j.to_f32() * 1.6, -q.hz + (j + 1).to_f32() * 1.6)
+                let c = vary(crop, 0.2, rnd(i, j, 3), rnd(i, j / 3, 4))
+                let (g0, g1) = (b.point(v3(x, 0.0, z0)), b.point(v3(x, 0.0, z1)))
+                g0.y = s.land.height(g0.x, g0.z) - 0.08
+                g1.y = s.land.height(g1.x, g1.z) - 0.08
+                let (h0, h1) = (v3(0.0, high * (0.85 + 0.3 * rnd(i, j, 5)), 0.0), v3(0.0, high * (0.85 + 0.3 * rnd(i, j + 1, 5)), 0.0))
+                let w = b.x.scale(step * 0.46)
+                let t = b.x.scale(step * (if kind == 0 { 0.3f32 } else { 0.14f32 }))
+                let low = c.scale(0.5)
+                s.pen.quad4(EARTH, [g1.add(w), g0.add(w), g0.add(t).add(h0), g1.add(t).add(h1)], [low, low, c, c])
+                s.pen.quad4(EARTH, [g0.sub(w), g1.sub(w), g1.sub(t).add(h1), g0.sub(t).add(h0)], [low, low, c, c])
+                s.pen.quad4(EARTH, [g0.sub(t).add(h0), g1.sub(t).add(h1), g1.add(t).add(h1), g0.add(t).add(h0)], [c, c, c, c])
+            }
+        }
+        s.t.places.push(Place { name: "${["wheat", "cabbage", "ploughed"][kind.to_u64()]} field ${s.r.fields - left}", kind: "field", pos: v3(q.x, s.land.height(q.x, q.z), q.z), radius: q.hx })
+    }
+}
+/// Trees in small woods round the edges, and some alone between the houses.
+fn Site.plant(mut s: Site, mid: math.Vec3, reach: f32) {
+    let main = if s.r.style == "mediterranean" || s.r.style == "sky" { "cypress" } else if s.r.style == "alpine" { "pine" } else { "tree" }
+    let left = s.r.trees
+    let woods: Vec<(f32, f32, f32)> = []
+    for _i in 0..4 + s.r.trees / 14 {
+        let (a, d) = (s.dice.unit() * std.f32.TAU, reach * s.dice.between(1.1, 2.0))
+        woods.push((mid.x + a.cos() * d, mid.z + a.sin() * d, s.dice.between(6.0, 15.0)))
+    }
+    for i in 0..s.r.trees * 12 {
+        if left == 0 { break }
+        let (a, u) = (s.dice.unit() * std.f32.TAU, s.dice.unit())
+        let (x, z) = (mid.x + a.cos() * reach * 1.45 * u.pow(0.6), mid.z + a.sin() * reach * 1.45 * u.pow(0.6))
+        if s.isle == 0.0 && i % 4 != 0 {
+            let w = woods[s.dice.below(woods.len().to_u32()).to_u64()]
+            x = w.0 + a.cos() * w.2 * u.sqrt()
+            z = w.1 + a.sin() * w.2 * u.sqrt()
+        }
+        let part = if s.dice.chance(0.22) { "bush" } else if s.dice.chance(0.8) { main } else { "tree" }
+        let size: f32 = if part == "bush" { 0.7 } else { 1.5 }
+        if !s.open(Plot { x, z, hx: size, hz: size }, 0.3) { continue }
+        if s.stand(part, x, z, s.dice.unit() * 6.0, size * 0.6) { left -= 1 }
+    }
+}
