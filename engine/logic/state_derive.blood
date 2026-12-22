@@ -1,0 +1,111 @@
+namespace logic
+
+@overflow(wrap) fn name_id(name: str) -> u64 {
+    let h: u64 = 0x811C9DC5
+    let b: [u8] = name
+    for c in b { h = ((h ^ c.to_u64()) * 0x01000193) & 0xffff_ffff }
+    h
+}
+/// Writes `State` for a struct or enum.
+@budget(max_steps: 2000000)
+pub fn derive_state(s: std.meta.Schema) -> std.meta.DerivePlan {
+    try { state_plan(s)? } catch { std.meta.Refused { field, reason } => std.meta.DerivePlan.Refuse { field, reason } }
+}
+fn kept(fields: Vec<std.meta.Field>) -> Vec<std.meta.Field> fails { std.meta.Refused } {
+    let out: Vec<std.meta.Field> = []
+    for f in fields {
+        if std.meta.attr_bool(f.attrs, "skip")? {
+            if f.default is std.meta.Default.Required { fail std.meta.Refused { field: f.name.clone(), reason: "a skipped field needs a default value: write `= value`" } }
+        } else {
+            out.push(f.clone())
+        }
+    }
+    out
+}
+fn put_all(mut b: std.meta.Builder, s: std.meta.Schema, fields: Vec<std.meta.Field>, ops: Vec<std.meta.Operand>) -> Vec<std.meta.Expr> {
+    let o = std.meta.param(mut b, 1)
+    let out: Vec<std.meta.Expr> = []
+    for k in 0..fields.len() {
+        let v = std.meta.read_op(mut b, ops[k])
+        let name = std.meta.str_lit(mut b, fields[k].name)
+        let id = std.meta.u64_lit(mut b, name_id(fields[k].name))
+        out.push(quote { logic.Out.key(mut $o, $name, $id) })
+        out.push(quote { $(s.trait_def).put($v, mut $o) })
+        out.push(quote { logic.Out.end(mut $o) })
+    }
+    out
+}
+fn state_plan(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.Refused } {
+    std.meta.check_target_non_linear(s)?
+    let b = std.meta.builder(s)
+    let i = std.meta.param(mut b, 1)
+    let x = std.meta.param(mut b, 0)
+    let target = s.target
+    let (put, get, blank) = match std.meta.def_info(s, target).shape {
+        std.meta.DefShape.Struct { fields, .. } => {
+            let fields = kept(fields)?
+            let gets: Vec<std.meta.Expr> = []
+            let inits: Vec<std.meta.FieldInit> = []
+            for f in fields {
+                let was = std.meta.attr_str(f.attrs, "was", "")?
+                let id = std.meta.u64_lit(mut b, name_id(f.name))
+                let old = std.meta.u64_lit(mut b, name_id(if was == "" { f.name } else { was }))
+                let name = f.name.clone()
+                let read = quote { $(s.trait_def).get(mut $x.$name, mut $i) }
+                let found = if was == "" { quote { logic.In.key(mut $i, $id) } } else { quote { logic.In.key(mut $i, $id) || logic.In.key(mut $i, $old) } }
+                gets.push(quote { if $found { $read; logic.In.end(mut $i) } })
+                if f.default is std.meta.Default.Required { inits.push(std.meta.FieldInit { name: f.name.clone(), value: quote { $(s.trait_def).blank() } }) }
+            }
+            let ops = std.meta.struct_ops(0, fields)
+            let puts = put_all(mut b, s, fields, ops)
+            (quote { ..$puts; }, quote { ..$gets; }, quote { $target { ..$inits } })
+        }
+        std.meta.DefShape.Enum { variants, .. } => {
+            let arms: Vec<std.meta.MatchArm> = []
+            let reads: Vec<std.meta.Expr> = []
+            let first: Option<std.meta.Expr> = .None
+            let u = std.meta.u64_ty(mut b)
+            for v in variants {
+                let id = std.meta.u64_lit(mut b, name_id(v.name))
+                let name = std.meta.str_lit(mut b, v.name)
+                let o = std.meta.param(mut b, 1)
+                let ops = std.meta.local_ops("f_", v.fields)
+                let puts = put_all(mut b, s, v.fields, ops)
+                let pat = std.meta.variant_bind_pat(mut b, target, v.name, "f_", v.fields)
+                arms.push(std.meta.arm(mut b, pat, quote { { logic.Out.variant(mut $o, $name, $id); ..$puts; } }))
+                let steps: Vec<std.meta.Step> = []
+                let inits: Vec<std.meta.FieldInit> = []
+                let blanks: Vec<std.meta.FieldInit> = []
+                let gets: Vec<std.meta.Expr> = []
+                for f in v.fields {
+                    let local = "g_".concat(f.name)
+                    steps.push(std.meta.Step.Let { name: local.clone(), ty: f.ty, value: quote { $(s.trait_def).blank() } })
+                    let slot = std.meta.local(mut b, local)
+                    let fid = std.meta.u64_lit(mut b, name_id(f.name))
+                    gets.push(quote { if logic.In.key(mut $i, $fid) { $(s.trait_def).get(mut $slot, mut $i); logic.In.end(mut $i) } })
+                    inits.push(std.meta.FieldInit { name: f.name.clone(), value: slot })
+                    blanks.push(std.meta.FieldInit { name: f.name.clone(), value: quote { $(s.trait_def).blank() } })
+                }
+                let vname = v.name.clone()
+                let made = quote { { ..$gets; $x = $target.$vname { ..$inits } } }
+                let body = std.meta.seq(mut b, steps, made)
+                let tag = std.meta.local(mut b, "tag")
+                reads.push(quote { if $tag == $id { $body } })
+                if first is .None { first = .Some(quote { $target.$vname { ..$blanks } }) }
+            }
+            let .Some(blank) = first else { fail std.meta.Refused { field: "", reason: "an enum without variants has no state" } }
+            let rest = quote { ..$reads; }
+            let get = std.meta.seq(mut b, [std.meta.Step.Let { name: "tag", ty: u, value: quote { logic.In.variant(mut $i) } }], rest)
+            (quote { match $x { ..$arms } }, get, blank)
+        }
+        _ => fail std.meta.Refused { field: "", reason: "logic.State needs a struct or an enum" }
+    }
+    let none = std.meta.u64_lit(mut b, 0)
+    let mode = std.meta.OverflowMode.Default
+    std.meta.emit(b, [
+        std.meta.ImplFn { name: "put", overflow: mode, body: put },
+        std.meta.ImplFn { name: "get", overflow: mode, body: get },
+        std.meta.ImplFn { name: "blank", overflow: mode, body: blank },
+        std.meta.ImplFn { name: "fixed", overflow: mode, body: none },
+    ])
+}

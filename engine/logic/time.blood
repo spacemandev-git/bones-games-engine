@@ -1,0 +1,184 @@
+namespace logic
+
+/// Ticks per second. Everything in `logic` counts ticks, so results never depend on the frame rate.
+pub const TICK_RATE: f32 = 60.0
+/// Seconds per tick.
+pub const STEP: f32 = 0.016666668
+/// Whole ticks in `seconds`, at least 0.
+pub fn ticks(seconds: f32) -> u32 { std.f32.max(seconds * TICK_RATE + 0.5, 0.0).floor().to_u32() }
+
+/// Turns frames of any length into fixed ticks.
+///
+///     for _ in 0..g.clock.advance(g.app.dt) { tick(mut g.sim) }
+///     draw at `old.lerp(now, g.clock.alpha)`
+pub struct Clock {
+    pub paused: bool = false
+    /// 1 is real time, 0.25 slow motion. 0..8.
+    pub speed: f32 = 1.0
+    /// How far the picture lies between the last two ticks, 0..1.
+    pub alpha: f32 = 0.0
+    owed: f64 = 0.0
+    single: u32 = 0
+}
+/// The number of ticks to run now. After a long stall it drops time rather than running more than 8.
+pub fn Clock.advance(mut c: Clock, dt: f32) -> u32 {
+    if c.paused {
+        let n = c.single
+        c.single = 0
+        if n > 0 { c.alpha = 1.0 }
+        return n
+    }
+    let one = 1.0f64 / 60.0
+    c.owed += dt.to_f64() * c.speed.to_f64()
+    let n: u32 = 0
+    // The small allowance keeps a frame of 1/60 s, rounded to f32, worth exactly one tick.
+    while c.owed >= one - 0.000001 && n < 8 {
+        c.owed -= one
+        n += 1
+    }
+    if n == 8 { c.owed = 0.0 }
+    c.alpha = (c.owed / one).clamp(0.0, 1.0).to_f32()
+    n
+}
+/// While paused: run exactly one more tick.
+pub fn Clock.step_once(mut c: Clock) {
+    c.paused = true
+    c.single += 1
+}
+
+/// Counts down once. `step` is true on the tick it runs out.
+@derive(Copy, State) pub struct Timer { pub left: u32 = 0 }
+pub fn Timer.of(seconds: f32) -> Timer { Timer { left: ticks(seconds) } }
+pub fn Timer.running(t: Timer) -> bool { t.left > 0 }
+pub fn Timer.step(mut t: Timer) -> bool {
+    if t.left == 0 { return false }
+    t.left -= 1
+    t.left == 0
+}
+/// Something that may be done only every `wait` ticks.
+@derive(Copy, State) pub struct Cooldown { pub wait: u32 = 60, pub left: u32 = 0 }
+pub fn Cooldown.of(seconds: f32) -> Cooldown { Cooldown { wait: ticks(seconds) } }
+pub fn Cooldown.step(mut c: Cooldown) { if c.left > 0 { c.left -= 1 } }
+pub fn Cooldown.ready(c: Cooldown) -> bool { c.left == 0 }
+/// True, and the wait begins again, when it was ready.
+pub fn Cooldown.take(mut c: Cooldown) -> bool {
+    if c.left > 0 { return false }
+    c.left = c.wait
+    true
+}
+
+/// How a change speeds up and slows down. `In` starts slowly, `Out` ends slowly.
+@derive(Copy, Eq, State) pub enum Ease { Linear, InQuad, OutQuad, InOutQuad, InCubic, OutCubic, InOutCubic, OutQuint, InOutSine, OutBack, OutElastic, OutBounce }
+/// Maps 0..1 to 0..1; `OutBack` and `OutElastic` overshoot on the way.
+pub fn ease(e: Ease, x: f32) -> f32 {
+    let t = x.clamp(0.0, 1.0)
+    let u = 1.0 - t
+    match e {
+        .Linear => t
+        .InQuad => t * t
+        .OutQuad => 1.0 - u * u
+        .InOutQuad => if t < 0.5 { 2.0 * t * t } else { 1.0 - 2.0 * u * u }
+        .InCubic => t * t * t
+        .OutCubic => 1.0 - u * u * u
+        .InOutCubic => if t < 0.5 { 4.0 * t * t * t } else { 1.0 - 4.0 * u * u * u }
+        .OutQuint => 1.0 - u * u * u * u * u
+        .InOutSine => 0.5 - 0.5 * (t * std.f32.PI).cos()
+        .OutBack => 1.0 - u * u * (2.70158 * u - 1.70158)
+        .OutElastic => if t == 0.0 || t == 1.0 { t } else { 1.0 + (-(10.0 * t) * 0.6931472).exp() * ((t * 10.0 - 0.75) * 2.0943952).sin() }
+        .OutBounce => bounce(t)
+    }
+}
+fn bounce(t: f32) -> f32 {
+    let k: f32 = 7.5625
+    if t < 0.36363637 { return k * t * t }
+    let (off, up) = if t < 0.72727275 { (0.54545456f32, 0.75f32) } else if t < 0.9090909 { (0.8181818f32, 0.9375f32) } else { (0.95454544f32, 0.984375f32) }
+    let s = t - off
+    k * s * s + up
+}
+/// A number on its way from `from` to `to`.
+@derive(Copy, State) pub struct Tween { pub from: f32 = 0.0, pub to: f32 = 0.0, pub ticks: u32 = 0, pub at: u32 = 0, pub ease: Ease = .InOutCubic }
+pub fn Tween.of(from: f32, to: f32, seconds: f32, e: Ease) -> Tween { Tween { from, to, ticks: ticks(seconds), ease: e } }
+/// Moves on one tick; true on the tick it arrives.
+pub fn Tween.step(mut t: Tween) -> bool {
+    if t.at >= t.ticks { return false }
+    t.at += 1
+    t.at == t.ticks
+}
+pub fn Tween.done(t: Tween) -> bool { t.at >= t.ticks }
+pub fn Tween.value(t: Tween) -> f32 {
+    if t.done() { return t.to }
+    t.from + (t.to - t.from) * ease(t.ease, t.at.to_f32() / t.ticks.to_f32())
+}
+/// Starts again from the present value towards `to`.
+pub fn Tween.aim(mut t: Tween, to: f32, seconds: f32) {
+    t.from = t.value()
+    t.to = to
+    t.at = 0
+    t.ticks = ticks(seconds)
+}
+
+@derive(State) struct Post<T: State> { due: u64, what: T }
+/// Events in order: first by tick, then in the order they were posted.
+///
+///     q.post(Event.Alarm)
+///     q.post_in(2.0, Event.OpenGate)
+///     q.step()                                   // once per tick
+///     while q.next() is .Some(e) { match e { … } }
+@derive(State) pub struct Queue<T: State> { now: u64 = 0, posts: Vec<Post<T>> = [] }
+pub fn Queue.new<T: State>() -> Queue<T> { Queue { now: 0, posts: [] } }
+pub fn Queue.post<T: State>(mut q: Queue<T>, move what: T) { q.post_in(0.0, move what) }
+pub fn Queue.post_in<T: State>(mut q: Queue<T>, seconds: f32, move what: T) {
+    let due = q.now + ticks(seconds).to_u64()
+    let at = q.posts.len()
+    while at > 0 && q.posts[at - 1].due > due { at -= 1 }
+    q.posts.insert(at, Post { due, what }) catch { _ => () }
+}
+pub fn Queue.step<T: State>(mut q: Queue<T>) { q.now += 1 }
+/// Takes the next event that is due.
+pub fn Queue.next<T: State>(mut q: Queue<T>) -> Option<T> {
+    if q.posts.len() == 0 || q.posts[0].due > q.now { return .None }
+    let p = q.posts.remove(0) catch { _ => return .None }
+    .Some(p.what)
+}
+pub fn Queue.clear<T: State>(mut q: Queue<T>) { q.posts.clear() }
+
+@derive(State) struct Beat<T: State> { wait: u32, what: T }
+/// "Wait 2 s, then this, then that": a list of events with pauses, played into a `Queue`.
+///
+///     let intro = logic.Sequence.new<Event>().wait(2.0).then(Event.OpenGate).wait(1.0).then(Event.Say("Go!"))
+@derive(State) pub struct Sequence<T: State> { beats: Vec<Beat<T>> = [], pause: u32 = 0, at: u32 = 0, left: u32 = 0, pub playing: bool = false, pub loops: bool = false }
+pub fn Sequence.new<T: State>() -> Sequence<T> { Sequence { beats: [], pause: 0, at: 0, left: 0, playing: false, loops: false } }
+pub fn Sequence.wait<T: State>(move s: Sequence<T>, seconds: f32) -> Sequence<T> {
+    s.pause += ticks(seconds)
+    s
+}
+pub fn Sequence.then<T: State>(move s: Sequence<T>, move what: T) -> Sequence<T> {
+    s.beats.push(Beat { wait: s.pause, what })
+    s.pause = 0
+    s
+}
+pub fn Sequence.play<T: State>(mut s: Sequence<T>) {
+    s.at = 0
+    s.playing = s.beats.len() > 0
+    if s.playing { s.left = s.beats[0].wait }
+}
+pub fn Sequence.stop<T: State>(mut s: Sequence<T>) { s.playing = false }
+/// Call once per tick: posts what is due.
+pub fn Sequence.step<T: State + std.Clone>(mut s: Sequence<T>, mut q: Queue<T>) {
+    if !s.playing { return }
+    if s.left > 0 { s.left -= 1 }
+    while s.playing && s.left == 0 {
+        q.post(s.beats[s.at.to_u64()].what.clone())
+        s.at += 1
+        if s.at.to_u64() < s.beats.len() {
+            s.left = s.beats[s.at.to_u64()].wait
+        } else {
+            s.playing = false
+            if s.loops {
+                s.play()
+                // A loop without any pause still lets the tick end.
+                s.left = std.num.max(s.left + s.pause, 1u32)
+            }
+        }
+    }
+}

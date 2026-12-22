@@ -1,0 +1,418 @@
+namespace logic
+
+// One derive, four uses: `@derive(logic.State)` lets a value be saved, loaded, hashed and printed.
+//
+// Structs are written as named fields. A field added later keeps the value it already had, a removed one is
+// skipped, and a renamed one is found again with `@logic.State(was: "old_name")`. So old saves, and the state of
+// a running game whose code was just edited, load without any migration code.
+
+/// Attributes on a field of a `@derive(logic.State)` type.
+pub struct StateAttrs {
+    /// The name this field had in older saves.
+    was: str = ""
+    /// Leave the field out of saves, hashes and dumps. It then needs a default value.
+    skip: bool = false
+}
+
+@deriver(logic.derive_state, attrs: logic.StateAttrs)
+pub trait State {
+    /// Writes the value: to bytes, into a hash, or as text.
+    fn put(x: Self, mut o: Out)
+    /// Reads the value in place. Whatever the bytes do not mention keeps its current value.
+    fn get(mut x: Self, mut i: In)
+    /// The value a new list element starts from.
+    fn blank() -> Self
+    /// Bytes per value when always the same, else 0.
+    fn fixed() -> u64
+}
+
+@derive(Copy, Eq) enum Mode { Bytes, Hash, Parts, Text }
+
+/// Where `State.put` writes.
+pub struct Out {
+    mode: Mode
+    bytes: Vec<u8> = []
+    h: u64 = 0x9E3779B97F4A7C15
+    /// Start of each open length-prefixed part, or the length of `path` before it.
+    open: Vec<u64> = []
+    path: str = ""
+    text: str = ""
+    names: Vec<str> = []
+    parts: Vec<u64> = []
+}
+pub fn Out.bytes() -> Out { Out { mode: .Bytes } }
+pub fn Out.hash() -> Out { Out { mode: .Hash } }
+pub fn Out.text() -> Out { Out { mode: .Text } }
+
+@inline @overflow(wrap) fn mix(h: u64, w: u64) -> u64 {
+    let a = (h ^ w) * 0xD6E8FEB86659FD93u64
+    a ^ (a >> 32)
+}
+/// One number of `size` bytes (1, 2, 4 or 8). `show` is what a text dump prints.
+@inline pub fn Out.word(mut o: Out, w: u64, size: u64, show: || -> str from {}) {
+    if o.mode == .Hash || o.mode == .Parts {
+        o.h = mix(o.h, w)
+    } else if o.mode == .Bytes {
+        for k in 0..size { o.bytes.push(((w >> (k * 8)) & 255).to_u8()) }
+    } else {
+        o.line(show())
+    }
+}
+fn Out.line(mut o: Out, s: str) {
+    let p = o.path.clone()
+    o.text.push("${p} ${s}\n")
+}
+fn Out.begin(mut o: Out) {
+    for _k in 0..4u64 { o.bytes.push(0u8) }
+    o.open.push(o.bytes.len())
+}
+fn Out.finish(mut o: Out) {
+    let at = o.open.pop() ?? 4
+    let n = o.bytes.len() - at
+    for k in 0..4u64 { o.bytes[at - 4 + k] = ((n >> (k * 8)) & 255).to_u8() }
+}
+/// Starts a named field. Close it with `end`.
+pub fn Out.key(mut o: Out, name: str, id: u64) {
+    if o.mode == .Hash { return }
+    if o.mode == .Parts {
+        if o.open.len() == 0 {
+            o.names.push(name.clone())
+            o.h = mix(0, id)
+        }
+        o.open.push(0)
+        return
+    }
+    if o.mode == .Text {
+        o.open.push(o.path.len())
+        if !o.path.is_empty() { o.path.push(".") }
+        o.path.push(name)
+        return
+    }
+    o.word(id & 0xffff_ffff, 4) { => "" }
+    o.begin()
+}
+pub fn Out.end(mut o: Out) {
+    if o.mode == .Bytes { o.finish() }
+    if o.mode == .Parts {
+        let _ = o.open.pop() ?? 0
+        if o.open.len() == 0 { o.parts.push(o.h) }
+    }
+    if o.mode == .Text {
+        let n = o.open.pop() ?? 0
+        o.path = o.path[0..n].clone()
+    }
+}
+/// Starts element `i` of a list whose elements are `fixed` bytes each, 0 when they vary. Close it with `end_item`.
+pub fn Out.item(mut o: Out, i: u64, fixed: u64) {
+    if o.mode == .Bytes && fixed == 0 { o.begin() }
+    if o.mode == .Text {
+        o.open.push(o.path.len())
+        o.path.push("[${i}]")
+    }
+}
+pub fn Out.end_item(mut o: Out, fixed: u64) { if o.mode == .Text || (o.mode == .Bytes && fixed == 0) { o.end() } }
+/// Which variant of an enum follows.
+pub fn Out.variant(mut o: Out, name: str, id: u64) { o.word(id & 0xffff_ffff, 4) { => ".${name}" } }
+
+/// Where `State.get` reads. It never traps: damaged or foreign bytes leave values as they are and count in `odd`.
+pub struct In {
+    data: Vec<u8>
+    at: u64 = 0
+    end: u64
+    /// Enclosing parts, as (start, end) pairs.
+    outer: Vec<(u64, u64)> = []
+    start: u64 = 0
+    /// Values whose size did not match what the code expects.
+    pub odd: u32 = 0
+}
+pub fn In.new(move data: Vec<u8>) -> In {
+    let n = data.len()
+    In { data, end: n }
+}
+/// The next number of `size` bytes, or `.None` when this part has fewer left.
+pub fn In.word(mut i: In, size: u64) -> Option<u64> {
+    if i.end - i.at < size {
+        i.odd += 1
+        i.at = i.end
+        return .None
+    }
+    let w: u64 = 0
+    for k in 0..size { w = w | (i.data[i.at + k].to_u64() << (k * 8)) }
+    i.at += size
+    .Some(w)
+}
+/// Which variant of an enum follows.
+pub fn In.variant(mut i: In) -> u64 { i.word(4) ?? 0 }
+fn In.push(mut i: In, start: u64, end: u64) {
+    i.outer.push((i.start, i.end))
+    i.start = start
+    i.end = end
+    i.at = start
+}
+/// Enters the field called `id` if this record has it. Leave with `end`.
+pub fn In.key(mut i: In, id: u64) -> bool {
+    let from = i.at
+    let at = from
+    let wrapped = false
+    loop {
+        if at + 8 > i.end {
+            if wrapped { break }
+            wrapped = true
+            at = i.start
+            if at + 8 > i.end { break }
+        }
+        if wrapped && at >= from { break }
+        let k = i.peek(at)
+        let n = i.peek(at + 4)
+        if n > i.end - at - 8 { break }
+        if k == (id & 0xffff_ffff) {
+            i.push(at + 8, at + 8 + n)
+            return true
+        }
+        at = at + 8 + n
+        continue
+    }
+    i.at = from
+    false
+}
+fn In.peek(i: In, at: u64) -> u64 {
+    i.data[at].to_u64() | (i.data[at + 1].to_u64() << 8) | (i.data[at + 2].to_u64() << 16) | (i.data[at + 3].to_u64() << 24)
+}
+/// Leaves a field or element; whatever of it was not read is skipped.
+pub fn In.end(mut i: In) {
+    let done = i.end
+    let n = i.outer.len()
+    if n == 0 { return }
+    let (s, e) = i.outer[n - 1]
+    i.outer.truncate(n - 1)
+    i.start = s
+    i.end = e
+    i.at = done
+}
+/// Enters the next list element. False when the bytes ran out.
+pub fn In.item(mut i: In, fixed: u64) -> bool {
+    if fixed != 0 {
+        if i.end - i.at < fixed { return false }
+        i.push(i.at, i.at + fixed)
+        return true
+    }
+    if i.end - i.at < 4 { return false }
+    let n = i.peek(i.at)
+    if n > i.end - i.at - 4 { return false }
+    i.push(i.at + 4, i.at + 4 + n)
+    true
+}
+
+impl State for bool {
+    fn put(x: Self, mut o: Out) { o.word(if x { 1 } else { 0 }, 1) { => if x { "true" } else { "false" } } }
+    fn get(mut x: Self, mut i: In) { if i.word(1) is .Some(w) { x = w != 0 } }
+    fn blank() -> Self { false }
+    fn fixed() -> u64 { 1 }
+}
+impl State for u8 {
+    fn put(x: Self, mut o: Out) { o.word(x.to_u64(), 1) { => "${x}" } }
+    fn get(mut x: Self, mut i: In) { if i.word(1) is .Some(w) { x = w.to_u8() } }
+    fn blank() -> Self { 0 }
+    fn fixed() -> u64 { 1 }
+}
+impl State for u32 {
+    fn put(x: Self, mut o: Out) { o.word(x.to_u64(), 4) { => "${x}" } }
+    fn get(mut x: Self, mut i: In) { if i.word(4) is .Some(w) { x = w.to_u32() } }
+    fn blank() -> Self { 0 }
+    fn fixed() -> u64 { 4 }
+}
+impl State for i32 {
+    fn put(x: Self, mut o: Out) { o.word(rhi.i32_bits(x).to_u64(), 4) { => "${x}" } }
+    fn get(mut x: Self, mut i: In) { if i.word(4) is .Some(w) { x = (if w >= 0x8000_0000 { w.to_i64() - 0x1_0000_0000 } else { w.to_i64() }).to_i32() } }
+    fn blank() -> Self { 0 }
+    fn fixed() -> u64 { 4 }
+}
+impl State for u64 {
+    fn put(x: Self, mut o: Out) { o.word(x, 8) { => "${x}" } }
+    fn get(mut x: Self, mut i: In) { if i.word(8) is .Some(w) { x = w } }
+    fn blank() -> Self { 0 }
+    fn fixed() -> u64 { 8 }
+}
+impl State for f32 {
+    fn put(x: Self, mut o: Out) { o.word(x.to_bits().to_u64(), 4) { => "${x}" } }
+    fn get(mut x: Self, mut i: In) { if i.word(4) is .Some(w) { x = std.f32.from_bits(w.to_u32()) } }
+    fn blank() -> Self { 0.0 }
+    fn fixed() -> u64 { 4 }
+}
+impl State for f64 {
+    fn put(x: Self, mut o: Out) { o.word(x.to_bits(), 8) { => "${x}" } }
+    fn get(mut x: Self, mut i: In) { if i.word(8) is .Some(w) { x = std.f64.from_bits(w) } }
+    fn blank() -> Self { 0.0 }
+    fn fixed() -> u64 { 8 }
+}
+impl State for str {
+    fn put(x: Self, mut o: Out) {
+        if o.mode == .Text {
+            o.line("\"${x}\"")
+            return
+        }
+        o.word(x.len(), 4) { => "" }
+        let b: [u8] = x
+        for c in b { o.word(c.to_u64(), 1) { => "" } }
+    }
+    fn get(mut x: Self, mut i: In) {
+        let .Some(n) = i.word(4) else { return }
+        if n > i.end - i.at {
+            i.odd += 1
+            return
+        }
+        let s = std.text.from_utf8_slice(i.data[i.at..i.at + n]) ?? ""
+        i.at += n
+        x = s
+    }
+    fn blank() -> Self { "" }
+    fn fixed() -> u64 { 0 }
+}
+impl State for math.Vec2 {
+    fn put(x: Self, mut o: Out) { put_floats([x.x, x.y], mut o) }
+    fn get(mut x: Self, mut i: In) {
+        State.get(mut x.x, mut i)
+        State.get(mut x.y, mut i)
+    }
+    fn blank() -> Self { math.Vec2.ZERO }
+    fn fixed() -> u64 { 8 }
+}
+impl State for math.Vec3 {
+    fn put(x: Self, mut o: Out) { put_floats([x.x, x.y, x.z], mut o) }
+    fn get(mut x: Self, mut i: In) {
+        State.get(mut x.x, mut i)
+        State.get(mut x.y, mut i)
+        State.get(mut x.z, mut i)
+    }
+    fn blank() -> Self { math.Vec3.ZERO }
+    fn fixed() -> u64 { 12 }
+}
+impl State for math.Quat {
+    fn put(x: Self, mut o: Out) { put_floats([x.x, x.y, x.z, x.w], mut o) }
+    fn get(mut x: Self, mut i: In) {
+        State.get(mut x.x, mut i)
+        State.get(mut x.y, mut i)
+        State.get(mut x.z, mut i)
+        State.get(mut x.w, mut i)
+    }
+    fn blank() -> Self { math.Quat.IDENTITY }
+    fn fixed() -> u64 { 16 }
+}
+fn put_floats(v: [f32], mut o: Out) {
+    if o.mode == .Text {
+        o.line(std.text.join([std.text.show(f) for f in v], " "))
+        return
+    }
+    for f in v { o.word(f.to_bits().to_u64(), 4) { => "" } }
+}
+impl<T: State> State for Option<T> {
+    fn put(x: Self, mut o: Out) {
+        match x {
+            .None => o.word(0, 1) { => "none" }
+            .Some { value } => {
+                if o.mode != .Text { o.word(1, 1) { => "" } }
+                State.put(value, mut o)
+            }
+        }
+    }
+    fn get(mut x: Self, mut i: In) {
+        let .Some(w) = i.word(1) else { return }
+        if w == 0 {
+            x = .None
+            return
+        }
+        let v: T = State.blank()
+        State.get(mut v, mut i)
+        x = .Some(v)
+    }
+    fn blank() -> Self { .None }
+    fn fixed() -> u64 { 0 }
+}
+impl<T: State> State for Vec<T> {
+    fn put(x: Self, mut o: Out) {
+        if o.mode != .Text { o.word(x.len(), 4) { => "" } }
+        let size = T.fixed()
+        for i in 0..x.len() {
+            o.item(i, size)
+            State.put(x[i], mut o)
+            o.end_item(size)
+        }
+    }
+    fn get(mut x: Self, mut i: In) {
+        let .Some(n) = i.word(4) else { return }
+        let size = T.fixed()
+        x.clear()
+        for _k in 0..n {
+            if !i.item(size) {
+                i.odd += 1
+                return
+            }
+            let v: T = State.blank()
+            State.get(mut v, mut i)
+            i.end()
+            x.push(move v)
+        }
+    }
+    fn blank() -> Self { [] }
+    fn fixed() -> u64 { 0 }
+}
+
+/// A 64-bit fingerprint of a value: equal states give equal hashes on every platform.
+pub fn hash<T: State>(x: T) -> u64 {
+    let o = Out.hash()
+    State.put(x, mut o)
+    o.h
+}
+/// One fingerprint per field of a struct, with the fields' names.
+pub fn part_hashes<T: State>(x: T) -> (Vec<str>, Vec<u64>) {
+    let o = Out { mode: .Parts }
+    State.put(x, mut o)
+    (o.names, o.parts)
+}
+/// The value as text, one `path value` line per number: easy to read, to search and to `diff`.
+pub fn dump<T: State>(x: T) -> str {
+    let o = Out.text()
+    State.put(x, mut o)
+    o.text
+}
+pub fn to_bytes<T: State>(x: T) -> Vec<u8> {
+    let o = Out.bytes()
+    State.put(x, mut o)
+    o.bytes
+}
+/// Reads `bytes` made by `to_bytes` into `x`. Returns how many values did not fit.
+pub fn from_bytes<T: State>(mut x: T, move bytes: Vec<u8>) -> u32 {
+    let i = In.new(move bytes)
+    State.get(mut x, mut i)
+    i.odd
+}
+/// The text before the first space, and after it.
+fn cut(s: str) -> (str, str) {
+    let k = s.find(" ") ?? s.len()
+    (s[0..k].clone(), s[std.num.min(k + 1, s.len())..s.len()].clone())
+}
+/// The first few lines that differ between two dumps, `path was -> now`; empty when equal.
+pub fn diff(was: str, now: str, limit: u64) -> str {
+    let a: Map<str, str> = Map.new()
+    for l in was.lines() { let (k, v) = cut(l)
+        a.insert(k, v)
+    }
+    let out = ""
+    let n: u64 = 0
+    for l in now.lines() {
+        let (path, value) = cut(l)
+        let old = a.lookup(path) ?? "(absent)"
+        let _ = a.remove(path)
+        if old == value { continue }
+        n += 1
+        if n <= limit { out.push("${path} ${old} -> ${value}\n") }
+    }
+    for l in was.lines() {
+        let (path, value) = cut(l)
+        if !a.contains(path) { continue }
+        n += 1
+        if n <= limit { out.push("${path} ${value} -> (absent)\n") }
+    }
+    if n > limit { out.push("and ${n - limit} more\n") }
+    out
+}

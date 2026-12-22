@@ -1,0 +1,307 @@
+namespace logic
+
+// A world is a struct of yours: one `Ids`, and one `Column` per kind of component.
+//
+//     pub struct World { ids: logic.Ids, pos: logic.Column<math.Vec3>, hp: logic.Column<logic.Health> }
+//     let e = w.ids.spawn()
+//     w.pos.set(e, spot)
+//     for e in w.ids.with2(w.pos, w.hp) { if w.hp.at(e).now <= 0.0 { w.ids.kill(e) } }
+//     w.ids.flush()
+//
+// Queries answer a list in slot order, so the loop body may change any column, spawn and kill.
+
+/// A thing in the world. The generation tells it from later things that reuse its slot. `Entity {}` is nobody.
+@derive(Copy, Eq, State) pub struct Entity { pub slot: u32 = 0, pub gen: u32 = 0 }
+pub fn Entity.is_none(e: Entity) -> bool { e.gen == 0 }
+
+@derive(Copy, State) struct Kin { parent: Entity = Entity {}, first: Entity = Entity {}, last: Entity = Entity {}, next: Entity = Entity {}, prev: Entity = Entity {} }
+
+/// Which entities exist, and who is whose child.
+@derive(State) pub struct Ids {
+    /// Odd while the slot is in use.
+    gen: Vec<u32> = []
+    free: Vec<u32> = []
+    dying: Vec<Entity> = []
+    kin: Vec<Kin> = []
+    pub count: u32 = 0
+}
+pub fn Ids.new() -> Ids { Ids {} }
+/// A new entity, alive at once. Lists made by earlier queries do not hold it.
+pub fn Ids.spawn(mut w: Ids) -> Entity {
+    w.count += 1
+    if w.free.len() > 0 {
+        let slot = w.free.pop() ?? 0
+        let k = slot.to_u64()
+        w.gen[k] += 1
+        w.kin[k] = Kin {}
+        return Entity { slot, gen: w.gen[k] }
+    }
+    let slot = w.gen.len().to_u32()
+    w.gen.push(1)
+    w.kin.push(Kin {})
+    Entity { slot, gen: 1 }
+}
+@inline pub fn Ids.alive(w: Ids, e: Entity) -> bool { e.gen != 0 && e.slot.to_u64() < w.gen.len() && w.gen[e.slot.to_u64()] == e.gen }
+/// Removes `e` and everything attached below it at the next `flush`. Until then all of it stays readable.
+pub fn Ids.kill(mut w: Ids, e: Entity) { if w.alive(e) && !w.dying.contains(e) { w.dying.push(e) } }
+pub fn Ids.is_dying(w: Ids, e: Entity) -> bool { w.dying.contains(e) }
+/// Carries out `kill`. Returns who died, parents before children. Call once, at the end of a tick.
+pub fn Ids.flush(mut w: Ids) -> Vec<Entity> {
+    let dead: Vec<Entity> = []
+    let todo = std.mem.take(mut w.dying)
+    for e in todo {
+        if w.alive(e) {
+            w.detach(e)
+            w.bury(e, mut dead)
+        }
+    }
+    dead
+}
+fn Ids.bury(mut w: Ids, e: Entity, mut dead: Vec<Entity>) {
+    let from = dead.len()
+    dead.push(e)
+    let at = from
+    while at < dead.len() {
+        let kids = w.children(dead[at])
+        for k in kids { dead.push(k) }
+        at += 1
+    }
+    for k in from..dead.len() {
+        let s = dead[k].slot
+        w.gen[s.to_u64()] += 1
+        w.free.push(s)
+        w.count -= 1
+    }
+}
+/// Makes `child` follow `parent`: it dies with it. Answers false when that would make a loop or either is gone.
+pub fn Ids.attach(mut w: Ids, child: Entity, parent: Entity) -> bool {
+    if !w.alive(child) || !w.alive(parent) { return false }
+    let up = parent
+    while !up.is_none() {
+        if up == child { return false }
+        up = w.parent(up)
+    }
+    w.detach(child)
+    let (c, p) = (child.slot.to_u64(), parent.slot.to_u64())
+    let last = w.kin[p].last
+    w.kin[c].parent = parent
+    w.kin[c].prev = last
+    if last.is_none() { w.kin[p].first = child } else { w.kin[last.slot.to_u64()].next = child }
+    w.kin[p].last = child
+    true
+}
+pub fn Ids.detach(mut w: Ids, child: Entity) {
+    if !w.alive(child) { return }
+    let k = w.kin[child.slot.to_u64()]
+    if k.parent.is_none() { return }
+    let p = k.parent.slot.to_u64()
+    if k.prev.is_none() { w.kin[p].first = k.next } else { w.kin[k.prev.slot.to_u64()].next = k.next }
+    if k.next.is_none() { w.kin[p].last = k.prev } else { w.kin[k.next.slot.to_u64()].prev = k.prev }
+    w.kin[child.slot.to_u64()] = Kin { first: k.first, last: k.last }
+}
+pub fn Ids.parent(w: Ids, e: Entity) -> Entity { if w.alive(e) { w.kin[e.slot.to_u64()].parent } else { Entity {} } }
+/// Children in the order they were attached.
+pub fn Ids.children(w: Ids, e: Entity) -> Vec<Entity> {
+    let out: Vec<Entity> = []
+    if !w.alive(e) { return out }
+    let k = w.kin[e.slot.to_u64()].first
+    while !k.is_none() {
+        out.push(k)
+        k = w.kin[k.slot.to_u64()].next
+    }
+    out
+}
+
+/// One kind of component, in slot order. A dead entity's entries vanish with it, without any cleaning up.
+pub struct Column<T: State> {
+    /// Values by slot. For fast loops of your own; `Ids.each` skips the unused ones for you.
+    pub data: Vec<T>
+    /// Generation of the entity that owns each value; 0 for none.
+    pub gen: Vec<u32>
+    rev: Vec<u32>
+    now: u32
+    none: T
+}
+pub fn Column.new<T: State>() -> Column<T> { Column { data: [], gen: [], rev: [], now: 1, none: State.blank() } }
+/// Gives `e` this component, or replaces it.
+pub fn Column.set<T: State>(mut c: Column<T>, e: Entity, move value: T) {
+    let k = e.slot.to_u64()
+    while c.data.len() <= k {
+        c.data.push(State.blank())
+        c.gen.push(0)
+        c.rev.push(0)
+    }
+    c.data[k] = move value
+    c.gen[k] = e.gen
+    c.rev[k] = c.now
+}
+@inline pub fn Column.has<T: State>(c: Column<T>, e: Entity) -> bool { e.gen != 0 && e.slot.to_u64() < c.gen.len() && c.gen[e.slot.to_u64()] == e.gen }
+/// The component of `e`, or a blank one when it has none.
+@inline pub fn Column.at<T: State>(c: Column<T>, e: Entity) -> view T { if c.has(e) { c.data[e.slot.to_u64()] } else { c.none } }
+/// Changes the component of `e` in place, if it has one: `w.hp.edit(e) { mut h => h.now -= 3.0 }`.
+pub fn Column.edit<T: State>(mut c: Column<T>, e: Entity, f: |mut T| -> ()) {
+    let k = e.slot.to_u64()
+    if k < c.gen.len() && c.gen[k] == e.gen {
+        c.rev[k] = c.now
+        f(mut c.data[k])
+    }
+}
+pub fn Column.drop<T: State>(mut c: Column<T>, e: Entity) { if c.has(e) { c.gen[e.slot.to_u64()] = 0 } }
+/// A mark for `changed`: remember it, and later ask what was set or edited since.
+pub fn Column.mark<T: State>(mut c: Column<T>) -> u32 {
+    c.now += 1
+    c.now
+}
+/// Entities whose component was set or edited after `mark` was taken.
+pub fn Column.changed<T: State>(c: Column<T>, ids: Ids, mark: u32) -> Vec<Entity> { [e for e in ids.with(c) if c.rev[e.slot.to_u64()] >= mark] }
+/// The entities of `list` that have this component.
+pub fn Column.only<T: State>(c: Column<T>, list: [Entity]) -> Vec<Entity> { [e for e in list if c.has(e)] }
+/// The entities of `list` that lack it.
+pub fn Column.without<T: State>(c: Column<T>, list: [Entity]) -> Vec<Entity> { [e for e in list if !c.has(e)] }
+
+impl<T: State> State for Column<T> {
+    fn put(x: Self, mut o: Out) {
+        let size = T.fixed()
+        let n: u64 = 0
+        for g in x.gen { if g != 0 { n += 1 } }
+        if o.mode != .Text { o.word(n, 4) { => "" } }
+        for k in 0..x.data.len() {
+            if x.gen[k] == 0 { continue }
+            if o.mode != .Text { State.put(Entity { slot: k.to_u32(), gen: x.gen[k] }, mut o) }
+            o.item(k, size)
+            State.put(x.data[k], mut o)
+            o.end_item(size)
+        }
+    }
+    fn get(mut x: Self, mut i: In) {
+        let .Some(n) = i.word(4) else { return }
+        let size = T.fixed()
+        x = Column { data: [], gen: [], rev: [], now: x.now, none: State.blank() }
+        for _k in 0..n {
+            let e = Entity {}
+            State.get(mut e, mut i)
+            if e.slot > MAX_SLOT || !i.item(size) {
+                i.odd += 1
+                return
+            }
+            let v: T = State.blank()
+            State.get(mut v, mut i)
+            i.end()
+            x.set(e, move v)
+        }
+    }
+    fn blank() -> Self { Column.new() }
+    fn fixed() -> u64 { 0 }
+}
+/// No world holds more things than this; larger numbers in a file mean damage.
+const MAX_SLOT: u32 = 4000000
+
+// Queries. All answer in slot order.
+
+pub fn Ids.all(w: Ids) -> Vec<Entity> { pick(w.gen, w.gen.len()) { k, g => g & 1 == 1 } }
+pub fn Ids.with<A: State>(w: Ids, a: Column<A>) -> Vec<Entity> {
+    let ga: [u32] = a.gen
+    pick(w.gen, ga.len()) { k, g => ga[k] == g }
+}
+pub fn Ids.with2<A: State, B: State>(w: Ids, a: Column<A>, b: Column<B>) -> Vec<Entity> {
+    let ga: [u32] = a.gen
+    let gb: [u32] = b.gen
+    pick(w.gen, std.num.min(ga.len(), gb.len())) { k, g => ga[k] == g && gb[k] == g }
+}
+pub fn Ids.with3<A: State, B: State, C: State>(w: Ids, a: Column<A>, b: Column<B>, c: Column<C>) -> Vec<Entity> {
+    let ga: [u32] = a.gen
+    let gb: [u32] = b.gen
+    let gc: [u32] = c.gen
+    pick(w.gen, std.num.min(std.num.min(ga.len(), gb.len()), gc.len())) { k, g => ga[k] == g && gb[k] == g && gc[k] == g }
+}
+@inline fn pick(gen: [u32], n: u64, want: |u64, u32| -> bool from {}) -> Vec<Entity> {
+    let n = std.num.min(n, gen.len())
+    let out: Vec<Entity> = Vec.filled(n, Entity {})
+    let at: u64 = 0
+    for k in 0..n {
+        let g = gen[k]
+        if want(k, g) {
+            out[at] = Entity { slot: k.to_u32(), gen: g }
+            at += 1
+        }
+    }
+    out.truncate(at)
+    out
+}
+/// Runs `f(slot, value)` on every component of a kind, in place and without a list. Use it when thousands change
+/// every tick; `entity_in(slot)` names the owner.
+pub fn Ids.each<A: State>(w: Ids, mut a: Column<A>, f: |u64, mut A| -> () from {}) {
+    for k in 0..std.num.min(w.gen.len(), a.data.len()) {
+        if a.gen[k] == w.gen[k] {
+            a.rev[k] = a.now
+            f(k, mut a.data[k])
+        }
+    }
+}
+/// The same over two kinds; the second is only read.
+pub fn Ids.each2<A: State, B: State>(w: Ids, mut a: Column<A>, b: Column<B>, f: |u64, mut A, B| -> () from {}) {
+    for k in 0..std.num.min(w.gen.len(), std.num.min(a.data.len(), b.data.len())) {
+        if a.gen[k] == w.gen[k] && b.gen[k] == w.gen[k] {
+            a.rev[k] = a.now
+            f(k, mut a.data[k], b.data[k])
+        }
+    }
+}
+pub fn Ids.entity_in(w: Ids, slot: u64) -> Entity { Entity { slot: slot.to_u32(), gen: w.gen[slot] } }
+
+/// Up to 64 yes/no labels per entity. Name them with constants: `const GUARD: u64 = 1`, `const ALARMED: u64 = 2`, 4, 8…
+@derive(State) pub struct Tags { bits: Column<u64> = Column.new() }
+pub fn Tags.add(mut t: Tags, e: Entity, tag: u64) { t.bits.set(e, t.of(e) | tag) }
+pub fn Tags.remove(mut t: Tags, e: Entity, tag: u64) { t.bits.set(e, t.of(e) & ~tag) }
+pub fn Tags.of(t: Tags, e: Entity) -> u64 { if t.bits.has(e) { t.bits.data[e.slot.to_u64()] } else { 0 } }
+/// True when `e` has every label in `tag`.
+pub fn Tags.has(t: Tags, e: Entity, tag: u64) -> bool { t.of(e) & tag == tag }
+/// Everyone with every label in `tag`.
+pub fn Ids.tagged(w: Ids, t: Tags, tag: u64) -> Vec<Entity> { [e for e in w.with(t.bits) if t.has(e, tag)] }
+
+/// Finds neighbours among thousands of positions. Rebuild it each tick; answers come in a fixed order.
+pub struct Grid { cell: f32, start: Vec<u32>, who: Vec<Entity>, at: Vec<math.Vec3> }
+const BUCKETS: u64 = 4096
+/// `cell` in metres: about the usual search radius.
+pub fn Grid.new(cell: f32) -> Grid { Grid { cell, start: Vec.filled(BUCKETS + 1, 0u32), who: [], at: [] } }
+@overflow(wrap) fn bucket(i: i32, j: i32) -> u64 {
+    let h = rhi.i32_bits(i) * 0x9E3779B1u32 ^ rhi.i32_bits(j) * 0x85EBCA77u32
+    ((h ^ (h >> 15)) & 4095u32).to_u64()
+}
+fn Grid.cell_of(g: Grid, v: f32) -> i32 { (v / g.cell).floor().to_i32() }
+pub fn Grid.build(mut g: Grid, list: [Entity], pos: Column<math.Vec3>) {
+    let n = list.len()
+    let key: Vec<u32> = Vec.filled(n, 0u32)
+    for k in 0..=BUCKETS { g.start[k] = 0 }
+    for k in 0..n {
+        let p = pos.data[list[k].slot.to_u64()]
+        let b = bucket(g.cell_of(p.x), g.cell_of(p.z))
+        key[k] = b.to_u32()
+        g.start[b + 1] += 1
+    }
+    for k in 0..BUCKETS { g.start[k + 1] += g.start[k] }
+    let next = g.start.clone()
+    g.who = Vec.filled(n, Entity {})
+    g.at = Vec.filled(n, math.Vec3.ZERO)
+    for k in 0..n {
+        let b = key[k].to_u64()
+        let to = next[b].to_u64()
+        next[b] += 1
+        g.who[to] = list[k]
+        g.at[to] = pos.data[list[k].slot.to_u64()]
+    }
+}
+/// Everyone within `radius` metres of `p` on the ground plane.
+pub fn Grid.near(g: Grid, p: math.Vec3, radius: f32) -> Vec<Entity> {
+    let out: Vec<Entity> = []
+    for j in g.cell_of(p.z - radius)..=g.cell_of(p.z + radius) { for i in g.cell_of(p.x - radius)..=g.cell_of(p.x + radius) {
+        let b = bucket(i, j)
+        for k in g.start[b].to_u64()..g.start[b + 1].to_u64() {
+            let q = g.at[k]
+            let (dx, dz) = (q.x - p.x, q.z - p.z)
+            // Several cells share a bucket: only take what truly lies in this one.
+            if dx * dx + dz * dz <= radius * radius && g.cell_of(q.x) == i && g.cell_of(q.z) == j { out.push(g.who[k]) }
+        }
+    } }
+    out
+}
