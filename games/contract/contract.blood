@@ -1,0 +1,124 @@
+/// The reference plug-in: shadow, opaque and late passes through `gfx`. Copy its shape for new visual systems.
+namespace contract
+
+const SCENE: str = """
+struct O { @builtin(position) p: vec4f, @location(0) w: vec3f, @location(1) n: vec3f, @location(2) @interpolate(flat) k: u32 };
+@group(1) @binding(0) var<storage, read> items: array<vec4f>;  // per instance: position, material
+@vertex fn vs(@location(0) p: vec3f, @location(1) n: vec3f, @builtin(instance_index) i: u32) -> O { let t = items[i]; let w = p + t.xyz; return O(bones.vp * vec4f(w, 1), w, n, u32(t.w)); }
+@fragment fn fs(i: O) -> @location(0) vec4f {
+  let f = f32(i.k); var s = bones_surface(0.5 + 0.45 * cos(f * 1.7 + vec3f(0, 2, 4)), normalize(i.n), fract(f * 0.37) * 0.8 + 0.12, step(0.6, fract(f * 0.61)));
+  if (i.k == 0u) { let c = floor(i.w.xz); s.albedo = mix(vec3f(0.18), vec3f(0.30), abs(c.x + c.y) % 2.0); s.rough = 0.7; s.metal = 0.0; }
+  return vec4f(bones_fog(bones_light(s, i.w, i.p.xy), i.w), 1);
+}
+"""
+const CAST: str = """
+@group(1) @binding(0) var<storage, read> items: array<vec4f>;
+@vertex fn vs(@location(0) p: vec3f, @location(1) n: vec3f, @builtin(instance_index) i: u32) -> @builtin(position) vec4f { return bones_cast.vp * vec4f(p + items[i].xyz, 1); }
+"""
+const GLASS: str = """
+struct O { @builtin(position) p: vec4f, @location(0) w: vec3f };
+@vertex fn vs(@builtin(vertex_index) v: u32) -> O { let q = array<vec2f, 6>(vec2f(-1,0), vec2f(1,0), vec2f(1,1), vec2f(-1,0), vec2f(1,1), vec2f(-1,1))[v]; let w = vec3f(q.x * 2.5, q.y * 3.0, 3.2); return O(bones.vp * vec4f(w, 1), w); }
+@fragment fn fs(i: O) -> @location(0) vec4f {
+  let n = normalize(vec3f(sin(i.w.x * 9.0) * 0.25, cos(i.w.y * 7.0) * 0.25, 1)); let v = normalize(bones.eye.xyz - i.w); let uv = i.p.xy * bones.screen.zw + n.xy * 0.03;
+  let z = textureLoad(bones_scene_depth, vec2i(i.p.xy), 0).r; let behind = length(bones_world_from_depth(i.p.xy * bones.screen.zw, z) - i.w); let absorb = exp(-min(behind, 6.0) * vec3f(0.12, 0.03, 0.05));
+  let c = textureSampleLevel(bones_scene_color, bones_linear, uv, 0).rgb * absorb; let f = 0.04 + 0.96 * pow(1.0 - max(dot(n, v), 0.0), 5.0); return vec4f(mix(c, bones_reflection(reflect(-v, n), 0.05, i.w), f), 1);
+}
+"""
+
+pub struct Game {
+    app: app.App
+    frame: gfx.Frame
+    vb: rhi.Buffer
+    ib: rhi.Buffer
+    group: rhi.Group
+    draw: rhi.Pipeline
+    cast: rhi.Pipeline
+    glass: rhi.Pipeline
+    first_ball: u32
+    ball_count: u32
+    base: i32
+}
+
+/// Position and normal, interleaved.
+fn interleave(mut v: Vec<f32>, m: geo.Mesh) {
+    for i in 0..m.vertex_count() { for f in [m.pos[i * 3], m.pos[i * 3 + 1], m.pos[i * 3 + 2], m.nrm[i * 3], m.nrm[i * 3 + 1], m.nrm[i * 3 + 2]] { v.push(f) } }
+}
+
+pub fn init() -> Game needs { rhi.Host, rhi.Plat } {
+    let a = app.App.open("Bones contract", 1280, 720)
+    let f = gfx.Frame.new()
+    let floor = geo.box(math.Vec3.new(60.0, 0.2, 60.0))
+    let ball = geo.sphere(0.7, 48)
+    let v: Vec<f32> = []
+    interleave(mut v, floor)
+    interleave(mut v, ball)
+    let ix = floor.idx.clone()
+    for i in ball.idx { ix.push(i) }
+    let items: Vec<f32> = [0.0, -0.1, 0.0, 0.0]
+    for i in 0..49u32 { for k in [(i % 7).to_f32() * 1.7 - 5.1, 0.7, (i / 7).to_f32() * 1.7 - 8.0, i.to_f32() + 1.0] { items.push(k) } }
+    let own = rhi.layout([rhi.Slot.read(0, rhi.VERTEX)])
+    let buffers: Vec<rhi.VertexBuffer> = [rhi.VertexBuffer { stride: 24, attrs: [rhi.Attr { format: rhi.VF_F32X3, offset: 0, location: 0 }, rhi.Attr { format: rhi.VF_F32X3, offset: 12, location: 1 }] }]
+    let scene = rhi.shader("${gfx.PRELUDE}${SCENE}")
+    let glass = rhi.shader("${gfx.PRELUDE}${GLASS}")
+    let hdr = rhi.Target { format: gfx.HDR }
+    Game {
+        app: a
+        vb: rhi.buffer_f32(v, rhi.BUF_VERTEX)
+        ib: rhi.buffer_u32(ix, rhi.BUF_INDEX)
+        group: rhi.group(own, [rhi.Bind.buffer(0, rhi.buffer_f32(items, rhi.BUF_STORAGE))])
+        draw: rhi.pipeline(rhi.PipelineDesc { vs: scene, fs: scene, layouts: [f.layout, own], depth_format: gfx.DEPTH, samples: gfx.SAMPLES, targets: [hdr], buffers: buffers.clone() })
+        cast: rhi.pipeline(rhi.PipelineDesc { vs: rhi.shader("${gfx.SHADOW_PRELUDE}${CAST}"), layouts: [f.cast_layout, own], depth_format: gfx.DEPTH, depth_cmp: .Less, depth_bias: 2, depth_slope: 2.0, buffers })
+        glass: rhi.pipeline(rhi.PipelineDesc { vs: glass, fs: glass, layouts: [f.layout], cull: .None, depth_format: gfx.DEPTH, depth_write: false, samples: gfx.SAMPLES, targets: [hdr] })
+        first_ball: floor.idx.len().to_u32()
+        ball_count: ball.idx.len().to_u32()
+        base: floor.vertex_count().to_i32()
+        frame: f
+    }
+}
+fn Game.items(g: Game, mut c: rhi.Cmd) {
+    c.group(1, g.group)
+    c.vertices(0, g.vb, 0)
+    c.indices(g.ib)
+    c.draw_indexed(g.first_ball, 1, 0, 0, 0)
+    c.draw_indexed(g.ball_count, 49, g.first_ball, g.base, 1)
+}
+pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat } {
+    if !g.app.begin() { return }
+    let t = g.app.time.to_f32()
+    let cam = gfx.Camera { eye: math.Vec3.new((t * 0.3 + 0.5).sin() * 13.0, 5.0, (t * 0.3 + 0.5).cos() * 13.0), target: math.Vec3.new(0.0, 0.6, -2.0) }
+    g.frame.begin(g.app.w, g.app.h, g.app.time, cam, gfx.Environment {}, [gfx.Light { pos: math.Vec3.new(-3.0, 2.5, 1.5), color: math.Vec3.new(30.0, 8.0, 3.0) }])
+    let c = rhi.Cmd.new()
+    for i in 0..gfx.CASCADES {
+        g.frame.begin_shadow(mut c, i)
+        c.pipeline(g.cast)
+        g.items(mut c)
+        c.end()
+    }
+    g.frame.begin_opaque(mut c)
+    c.pipeline(g.draw)
+    g.items(mut c)
+    c.end()
+    g.frame.begin_late(mut c)
+    c.pipeline(g.glass)
+    c.draw(6, 1)
+    c.end()
+    g.frame.finish(mut c)
+    let _ = c.submit()
+    g.app.end()
+}
+pub fn main() -> u8 {
+    provide { rhi.Host, rhi.Plat } {
+        let g = init()
+        while !g.app.quit { frame(mut g) }
+        app.log("gpu ms: opaque ${rhi.timing(1)} late ${rhi.timing(2)} post ${rhi.timing(3)}")
+        0
+    }
+}
+@export("bones_start") pub fn web_start() -> u64 { provide { rhi.Host, rhi.Plat } { std.hot.box_new(init()) } }
+@export("bones_frame") pub fn web_frame(h: u64) {
+    provide { rhi.Host, rhi.Plat } {
+        let g: Game = std.hot.box_take(h)
+        frame(mut g)
+        std.hot.box_put(h, move g)
+    }
+}

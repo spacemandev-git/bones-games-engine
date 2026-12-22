@@ -1,0 +1,172 @@
+namespace geo
+
+// Metres, seconds, radians, kilograms. Right-handed, +Y up, -Z forward. Counter-clockwise front faces.
+// Colours in data are linear Rec.709.
+
+/// A triangle mesh as flat arrays. `pos` and `nrm` hold 3 floats per vertex, `uv` 2, `color` 4.
+/// `uv` and `color` may be empty; so may `joints`/`weights` (4 per vertex when skinned).
+pub struct Mesh {
+    pub name: str = ""
+    pub pos: Vec<f32> = []
+    pub nrm: Vec<f32> = []
+    pub uv: Vec<f32> = []
+    pub color: Vec<f32> = []
+    pub joints: Vec<u32> = []
+    pub weights: Vec<f32> = []
+    pub idx: Vec<u32> = []
+    /// Index into `Model.materials`.
+    pub material: u32 = 0
+}
+
+@derive(Copy, Eq) pub enum Alpha { Opaque, Mask, Blend }
+
+/// Physically based surface. Texture fields index `Model.textures`; -1 means none.
+@derive(Copy) pub struct Material {
+    pub albedo: math.Vec3 = math.Vec3 { x: 0.8, y: 0.8, z: 0.8 }
+    pub opacity: f32 = 1.0
+    pub alpha: Alpha = Alpha.Opaque
+    pub cutoff: f32 = 0.5
+    pub rough: f32 = 0.6
+    pub metal: f32 = 0.0
+    pub emissive: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    pub clearcoat: f32 = 0.0
+    pub sheen: f32 = 0.0
+    /// Light passing through thin or waxy surfaces: leaves, skin, cloth. 0..1.
+    pub translucency: f32 = 0.0
+    /// 1 for glass and clear liquids.
+    pub transmission: f32 = 0.0
+    pub ior: f32 = 1.5
+    pub double_sided: bool = false
+    pub albedo_tex: i32 = -1
+    pub normal_tex: i32 = -1
+    /// Occlusion, roughness, metalness in R, G, B.
+    pub orm_tex: i32 = -1
+    pub emissive_tex: i32 = -1
+}
+
+/// Tightly packed RGBA8.
+pub struct Image { pub w: u32, pub h: u32, pub srgb: bool = true, pub pixels: Vec<u8> }
+
+/// A node in a model's hierarchy. Parents come before children; -1 is a root.
+pub struct Node { pub name: str, pub parent: i32 = -1, pub local: math.Transform, pub mesh: i32 = -1 }
+
+pub struct Skeleton {
+    /// Indices into `Model.nodes`.
+    pub joints: Vec<u32> = []
+    pub inverse_bind: Vec<math.Mat4> = []
+}
+
+@derive(Copy, Eq) pub enum Path { Translation, Rotation, Scale }
+/// Keyframes for one node. `values` holds 3 floats per key, or 4 (x, y, z, w) for rotation.
+pub struct Track { pub node: u32, pub path: Path, pub times: Vec<f32>, pub values: Vec<f32>, pub step: bool = false }
+pub struct Clip { pub name: str, pub duration: f32, pub tracks: Vec<Track> }
+
+/// Everything a modelled, imported or generated object is made of.
+pub struct Model {
+    pub name: str = ""
+    pub meshes: Vec<Mesh> = []
+    pub materials: Vec<Material> = []
+    pub textures: Vec<Image> = []
+    pub nodes: Vec<Node> = []
+    pub skeletons: Vec<Skeleton> = []
+    pub clips: Vec<Clip> = []
+}
+
+pub fn Mesh.vertex_count(m: Mesh) -> u64 { m.pos.len() / 3 }
+pub fn Mesh.triangle_count(m: Mesh) -> u64 { m.idx.len() / 3 }
+pub fn Mesh.at(m: Mesh, i: u64) -> math.Vec3 { math.Vec3.new(m.pos[i * 3], m.pos[i * 3 + 1], m.pos[i * 3 + 2]) }
+pub fn Mesh.normal_at(m: Mesh, i: u64) -> math.Vec3 { math.Vec3.new(m.nrm[i * 3], m.nrm[i * 3 + 1], m.nrm[i * 3 + 2]) }
+/// Appends a vertex and returns its index.
+pub fn Mesh.add(mut m: Mesh, p: math.Vec3, n: math.Vec3, u: f32, v: f32) -> u32 {
+    let i = m.vertex_count().to_u32()
+    for f in [p.x, p.y, p.z] { m.pos.push(f) }
+    for f in [n.x, n.y, n.z] { m.nrm.push(f) }
+    m.uv.push(u)
+    m.uv.push(v)
+    i
+}
+pub fn Mesh.tri(mut m: Mesh, a: u32, b: u32, c: u32) { for i in [a, b, c] { m.idx.push(i) } }
+pub fn Mesh.bounds(m: Mesh) -> math.Aabb {
+    let lo = math.Vec3.splat(std.f32.from_bits(0x7f800000u32))
+    let hi = lo.neg()
+    for i in 0..m.vertex_count() {
+        lo = lo.min(m.at(i))
+        hi = hi.max(m.at(i))
+    }
+    math.Aabb { min: lo, max: hi }
+}
+/// Replaces normals with area-weighted smooth ones.
+pub fn Mesh.smooth_normals(mut m: Mesh) {
+    let n = m.vertex_count()
+    let acc: Vec<math.Vec3> = Vec.filled(n, math.Vec3.ZERO)
+    for t in 0..m.triangle_count() {
+        let (a, b, c) = (m.idx[t * 3].to_u64(), m.idx[t * 3 + 1].to_u64(), m.idx[t * 3 + 2].to_u64())
+        let f = m.at(b).sub(m.at(a)).cross(m.at(c).sub(m.at(a)))
+        for i in [a, b, c] { acc[i] = acc[i].add(f) }
+    }
+    m.nrm.clear()
+    for v in acc {
+        let u = v.normalize_or_zero()
+        for f in [u.x, u.y, u.z] { m.nrm.push(f) }
+    }
+}
+/// Empty when the mesh is sound; otherwise what is wrong with it.
+pub fn Mesh.problem(m: Mesh) -> str {
+    let n = m.vertex_count()
+    if m.pos.len() % 3 != 0 || m.nrm.len() != m.pos.len() { return "pos and nrm must hold 3 floats per vertex" }
+    if m.uv.len() != 0 && m.uv.len() != n * 2 { return "uv must hold 2 floats per vertex" }
+    if m.color.len() != 0 && m.color.len() != n * 4 { return "color must hold 4 floats per vertex" }
+    if m.joints.len() != m.weights.len() || (m.joints.len() != 0 && m.joints.len() != n * 4) { return "joints and weights must hold 4 values per vertex" }
+    if m.idx.len() % 3 != 0 { return "idx must hold whole triangles" }
+    for i in m.idx { if i.to_u64() >= n { return "an index is out of range" } }
+    for f in m.pos { if !f.is_finite() { return "a position is not finite" } }
+    for f in m.nrm { if !f.is_finite() { return "a normal is not finite" } }
+    ""
+}
+
+pub fn box(size: math.Vec3) -> Mesh {
+    let m = Mesh { name: "box" }
+    let h = size.scale(0.5)
+    for f in 0..6u32 {
+        let s: f32 = if f % 2 == 0 { 1.0 } else { -1.0 }
+        let (n, u) = if f / 2 == 0 { (math.Vec3.X.scale(s), math.Vec3.Y) } else if f / 2 == 1 { (math.Vec3.Y.scale(s), math.Vec3.Z) } else { (math.Vec3.Z.scale(s), math.Vec3.X) }
+        let v = n.cross(u)
+        let b = m.vertex_count().to_u32()
+        for q in [(-1.0f32, -1.0f32), (1.0f32, -1.0f32), (1.0f32, 1.0f32), (-1.0f32, 1.0f32)] {
+            let _ = m.add(n.add(u.scale(q.0)).add(v.scale(q.1)).mul(h), n, q.0 * 0.5 + 0.5, q.1 * 0.5 + 0.5)
+        }
+        m.tri(b, b + 1, b + 2)
+        m.tri(b, b + 2, b + 3)
+    }
+    m
+}
+pub fn sphere(radius: f32, segments: u32) -> Mesh {
+    let m = Mesh { name: "sphere" }
+    let rings = segments / 2
+    for r in 0..=rings {
+        for s in 0..=segments {
+            let (u, v) = (s.to_f32() / segments.to_f32(), r.to_f32() / rings.to_f32())
+            let (a, t) = (u * std.f32.PI * 2.0, v * std.f32.PI)
+            let n = math.Vec3.new(t.sin() * a.cos(), t.cos(), -(t.sin() * a.sin()))
+            let _ = m.add(n.scale(radius), n, u, v)
+        }
+    }
+    for r in 0..rings {
+        for s in 0..segments {
+            let i = r * (segments + 1) + s
+            m.tri(i, i + segments + 1, i + 1)
+            m.tri(i + 1, i + segments + 1, i + segments + 2)
+        }
+    }
+    m
+}
+
+test "primitives are sound and face outwards" {
+    for m in [box(math.Vec3.ONE), sphere(1.0, 24)] {
+        assert m.problem() == ""
+        for t in 0..m.triangle_count() {
+            let (a, b, c) = (m.at(m.idx[t * 3].to_u64()), m.at(m.idx[t * 3 + 1].to_u64()), m.at(m.idx[t * 3 + 2].to_u64()))
+            assert b.sub(a).cross(c.sub(a)).dot(a.add(b).add(c)) > -0.000001
+        }
+    }
+}

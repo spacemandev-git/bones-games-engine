@@ -1,0 +1,291 @@
+namespace gfx
+
+/// Scene passes draw to HDR with 4x MSAA and reverse-Z depth. Every scene pipeline must use these.
+pub const HDR: rhi.Format = rhi.Format.RGBA16F
+pub const DEPTH: rhi.Format = rhi.Format.DEPTH32F
+pub const SAMPLES: u32 = 4
+pub const CASCADES: u32 = 4
+pub const SHADOW_SIZE: u32 = 2048
+pub const MAX_LIGHTS: u64 = 1024
+
+@derive(Copy) pub struct Camera {
+    pub eye: math.Vec3 = math.Vec3 { x: 0.0, y: 2.0, z: 6.0 }
+    pub target: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    pub up: math.Vec3 = math.Vec3 { x: 0.0, y: 1.0, z: 0.0 }
+    /// Vertical field of view.
+    pub fov: f32 = 0.9
+    pub near: f32 = 0.1
+}
+@derive(Copy) pub struct Environment {
+    /// Towards the sun.
+    pub sun_dir: math.Vec3 = math.Vec3 { x: 0.4, y: 0.6, z: 0.35 }
+    pub sun_color: math.Vec3 = math.Vec3 { x: 6.0, y: 5.4, z: 4.6 }
+    pub zenith: math.Vec3 = math.Vec3 { x: 0.18, y: 0.36, z: 0.80 }
+    pub horizon: math.Vec3 = math.Vec3 { x: 0.62, y: 0.74, z: 0.90 }
+    pub ground: math.Vec3 = math.Vec3 { x: 0.14, y: 0.13, z: 0.11 }
+    pub fog_density: f32 = 0.0015
+    pub fog_falloff: f32 = 0.03
+    pub fog_base: f32 = 0.0
+    pub fog_max: f32 = 1.0
+    /// Metres per second.
+    pub wind: math.Vec3 = math.Vec3 { x: 3.0, y: 0.0, z: 1.0 }
+    pub gust: f32 = 0.3
+    pub exposure: f32 = 1.0
+    pub shadow_distance: f32 = 160.0
+}
+@derive(Copy) pub struct Light {
+    pub pos: math.Vec3
+    pub range: f32 = 10.0
+    pub color: math.Vec3
+    pub spot: bool = false
+    pub dir: math.Vec3 = math.Vec3 { x: 0.0, y: -1.0, z: 0.0 }
+    /// Half angle of the spot cone.
+    pub angle: f32 = 0.6
+}
+
+/// Owns the render targets and group 0. One frame, in this order:
+///   begin -> for i in 0..CASCADES { begin_shadow(i), draw casters, end } -> begin_opaque, draw, end
+///   -> begin_late, draw transparent things, end -> finish.
+pub struct Frame {
+    /// Use as layout 0 of every scene pipeline.
+    pub layout: rhi.Layout
+    /// Use as layout 0 of every shadow pipeline.
+    pub cast_layout: rhi.Layout
+    pub env: Environment = Environment {}
+    pub camera: Camera = Camera {}
+    pub w: u32 = 0
+    pub h: u32 = 0
+    /// Single-sample copies available after the opaque pass.
+    pub scene_color: rhi.Texture = rhi.Texture {}
+    pub scene_depth: rhi.Texture = rhi.Texture {}
+    pub view_proj: math.Mat4 = math.Mat4.IDENTITY
+    uni: rhi.Buffer
+    cast: rhi.Buffer
+    lights: rhi.Buffer
+    shadow: rhi.Texture
+    shadow_views: Vec<rhi.View>
+    cmp: rhi.Sampler
+    linear: rhi.Sampler
+    blank: rhi.Texture
+    blank_depth: rhi.Texture
+    env_cube: rhi.Texture
+    env_view: rhi.View
+    gi: rhi.Texture
+    gi_view: rhi.View
+    cast_group: rhi.Group
+    early: rhi.Group = rhi.Group {}
+    late: rhi.Group = rhi.Group {}
+    ms_color: rhi.Texture = rhi.Texture {}
+    ms_depth: rhi.Texture = rhi.Texture {}
+    sky: rhi.Pipeline
+    depth_copy: rhi.Pipeline
+    depth_layout: rhi.Layout
+    depth_group: rhi.Group = rhi.Group {}
+    tone: rhi.Pipeline
+    tone_layout: rhi.Layout
+    tone_group: rhi.Group = rhi.Group {}
+    tone_uni: rhi.Buffer
+    prev: math.Mat4 = math.Mat4.IDENTITY
+    index: u32 = 0
+}
+
+const SKY: str = """
+struct O { @builtin(position) p: vec4f, @location(0) uv: vec2f };
+@vertex fn vs(@builtin(vertex_index) i: u32) -> O { let q = vec2f(f32((i << 1u) & 2u), f32(i & 2u)); return O(vec4f(q * 2.0 - 1.0, 0.0, 1.0), vec2f(q.x, 1.0 - q.y)); }
+@fragment fn fs(i: O) -> @location(0) vec4f { return vec4f(bones_sky(normalize(bones_world_from_depth(i.uv, 0.5) - bones.eye.xyz)), 1.0); }
+"""
+const POST: str = """
+struct O { @builtin(position) p: vec4f, @location(0) uv: vec2f };
+@vertex fn vs(@builtin(vertex_index) i: u32) -> O { let q = vec2f(f32((i << 1u) & 2u), f32(i & 2u)); return O(vec4f(q * 2.0 - 1.0, 0.0, 1.0), vec2f(q.x, 1.0 - q.y)); }
+@group(0) @binding(0) var ms_depth: texture_depth_multisampled_2d;
+@fragment fn depth(i: O) -> @location(0) vec4f { return vec4f(textureLoad(ms_depth, vec2i(i.p.xy), 0), 0, 0, 1); }
+@group(0) @binding(1) var hdr: texture_2d<f32>;
+@group(0) @binding(2) var<uniform> k: vec4f;
+@fragment fn tone(i: O) -> @location(0) vec4f { let x = max(textureLoad(hdr, vec2i(i.p.xy), 0).rgb * k.x * 0.6, vec3f(0.0)); let c = clamp(x * (2.51 * x + 0.03) / (x * (2.43 * x + 0.59) + 0.14), vec3f(0.0), vec3f(1.0));
+  let s = select(1.055 * pow(c, vec3f(1.0 / 2.4)) - 0.055, c * 12.92, c < vec3f(0.0031308)); let n = fract(52.9829189 * fract(dot(i.p.xy, vec2f(0.06711056, 0.00583715)))); return vec4f(s + (n - 0.5) / 255.0, 1.0); }
+"""
+
+pub fn push_mat(mut u: Vec<f32>, m: math.Mat4) { for c in [m.x_axis, m.y_axis, m.z_axis, m.w_axis] { for f in [c.x, c.y, c.z, c.w] { u.push(f) } } }
+fn push4(mut u: Vec<f32>, v: math.Vec3, w: f32) { for f in [v.x, v.y, v.z, w] { u.push(f) } }
+
+pub fn Frame.new() -> Frame needs { rhi.Host } {
+    let vf = rhi.VERTEX | rhi.FRAGMENT
+    let all = vf | rhi.COMPUTE
+    let layout = rhi.layout([
+        rhi.Slot.uniform(0, all),
+        rhi.Slot.depth(1, all, .D2Array),
+        rhi.Slot.sampler_compare(2, all),
+        rhi.Slot.read(3, rhi.FRAGMENT | rhi.COMPUTE),
+        rhi.Slot.sampler(4, all),
+        rhi.Slot.texture(5, all, .D2),
+        rhi.Slot.texture_raw(6, all, .D2),
+        rhi.Slot.texture(7, all, .Cube),
+        rhi.Slot.texture(8, all, .D3),
+    ])
+    let cast_layout = rhi.layout([rhi.Slot.uniform_dynamic(0, rhi.VERTEX)])
+    let depth_layout = rhi.layout([rhi.Slot.depth(0, rhi.FRAGMENT, .D2).multisampled()])
+    let tone_layout = rhi.layout([rhi.Slot.texture(1, rhi.FRAGMENT, .D2), rhi.Slot.uniform(2, rhi.FRAGMENT)])
+    let shadow = rhi.texture(rhi.TextureDesc { w: SHADOW_SIZE, h: SHADOW_SIZE, layers: CASCADES, format: DEPTH, usage: rhi.TEX_RENDER | rhi.TEX_BIND })
+    let cast = rhi.buffer(256 * CASCADES.to_u64(), rhi.BUF_UNIFORM | rhi.BUF_COPY_DST)
+    let env_cube = rhi.texture(rhi.TextureDesc { w: 1, h: 1, layers: 6, format: HDR, usage: rhi.TEX_BIND | rhi.TEX_COPY_DST })
+    let gi = rhi.texture(rhi.TextureDesc { w: 1, h: 1, d3: true, format: HDR, usage: rhi.TEX_BIND | rhi.TEX_COPY_DST })
+    let sky = rhi.shader("${PRELUDE}${SKY}")
+    let post = rhi.shader(POST)
+    Frame {
+        layout
+        cast_layout
+        uni: rhi.buffer(1024, rhi.BUF_UNIFORM | rhi.BUF_COPY_DST)
+        cast
+        lights: rhi.buffer(MAX_LIGHTS * 48, rhi.BUF_STORAGE | rhi.BUF_COPY_DST)
+        shadow
+        shadow_views: [rhi.view(shadow, rhi.ViewDesc { dim: .D2, layer: i, layers: 1 }) for i in 0..CASCADES]
+        cmp: rhi.sampler(rhi.SamplerDesc { compare: .LessEqual })
+        linear: rhi.sampler(rhi.SamplerDesc {})
+        blank: rhi.texture(rhi.TextureDesc { w: 1, h: 1, format: HDR, usage: rhi.TEX_BIND | rhi.TEX_COPY_DST })
+        blank_depth: rhi.texture(rhi.TextureDesc { w: 1, h: 1, format: rhi.Format.R32F, usage: rhi.TEX_BIND | rhi.TEX_COPY_DST })
+        env_cube
+        env_view: rhi.view(env_cube, rhi.ViewDesc { dim: .Cube })
+        gi
+        gi_view: rhi.view(gi, rhi.ViewDesc { dim: .D3 })
+        cast_group: rhi.group(cast_layout, [rhi.Bind.range(0, cast, 0, 96)])
+        sky: rhi.pipeline(rhi.PipelineDesc { vs: sky, fs: sky, layouts: [layout], depth_format: DEPTH, depth_write: false, depth_cmp: .Always, samples: SAMPLES, targets: [rhi.Target { format: HDR }] })
+        depth_layout
+        depth_copy: rhi.pipeline(rhi.PipelineDesc { vs: post, fs: post, fs_entry: "depth", layouts: [depth_layout], targets: [rhi.Target { format: rhi.Format.R32F }] })
+        tone_layout
+        tone: rhi.pipeline(rhi.PipelineDesc { vs: post, fs: post, fs_entry: "tone", layouts: [tone_layout], targets: [rhi.Target { format: rhi.Format.BGRA8 }] })
+        tone_uni: rhi.buffer(16, rhi.BUF_UNIFORM | rhi.BUF_COPY_DST)
+    }
+}
+fn Frame.group0(f: Frame, color: rhi.Texture, depth: rhi.Texture) -> rhi.Group needs { rhi.Host } {
+    rhi.group(f.layout, [
+        rhi.Bind.buffer(0, f.uni),
+        rhi.Bind.view(1, f.shadow.view()),
+        rhi.Bind.sampler(2, f.cmp),
+        rhi.Bind.buffer(3, f.lights),
+        rhi.Bind.sampler(4, f.linear),
+        rhi.Bind.texture(5, color),
+        rhi.Bind.texture(6, depth),
+        rhi.Bind.view(7, f.env_view),
+        rhi.Bind.view(8, f.gi_view),
+    ])
+}
+fn Frame.resize(mut f: Frame, w: u32, h: u32) needs { rhi.Host } {
+    if f.w != 0 {
+        for t in [f.ms_color, f.ms_depth, f.scene_color, f.scene_depth] { rhi.destroy_texture(t) }
+        for g in [f.early, f.late, f.depth_group, f.tone_group] { rhi.destroy_group(g) }
+    }
+    f.w = w
+    f.h = h
+    f.ms_color = rhi.texture(rhi.TextureDesc { w, h, samples: SAMPLES, format: HDR, usage: rhi.TEX_RENDER })
+    f.ms_depth = rhi.texture(rhi.TextureDesc { w, h, samples: SAMPLES, format: DEPTH, usage: rhi.TEX_RENDER | rhi.TEX_BIND })
+    f.scene_color = rhi.texture(rhi.TextureDesc { w, h, format: HDR, usage: rhi.TEX_RENDER | rhi.TEX_BIND | rhi.TEX_COPY_SRC | rhi.TEX_COPY_DST })
+    f.scene_depth = rhi.texture(rhi.TextureDesc { w, h, format: rhi.Format.R32F, usage: rhi.TEX_RENDER | rhi.TEX_BIND | rhi.TEX_COPY_SRC })
+    f.early = f.group0(f.blank, f.blank_depth)
+    f.late = f.group0(f.scene_color, f.scene_depth)
+    f.depth_group = rhi.group(f.depth_layout, [rhi.Bind.texture(0, f.ms_depth)])
+    f.tone_group = rhi.group(f.tone_layout, [rhi.Bind.texture(1, f.scene_color), rhi.Bind.buffer(2, f.tone_uni)])
+}
+/// Uploads camera, sun, cascades and lights. Call before recording passes.
+pub fn Frame.begin(mut f: Frame, w: u32, h: u32, time: f64, camera: Camera, env: Environment, lights: [Light]) needs { rhi.Host } {
+    if w != f.w || h != f.h { f.resize(w, h) }
+    f.camera = camera
+    f.env = env
+    let aspect = w.to_f32() / h.to_f32()
+    let view = math.Mat4.look_at_rh(camera.eye, camera.target, camera.up)
+    let proj = math.Mat4.perspective_infinite_reverse_rh(camera.fov, aspect, camera.near)
+    let vp = proj.mul(view)
+    let sun = env.sun_dir.normalize_or_zero()
+    let u: Vec<f32> = Vec.with_capacity(256)
+    push_mat(mut u, vp)
+    push_mat(mut u, vp.try_inverse() ?? math.Mat4.IDENTITY)
+    push_mat(mut u, view)
+    push_mat(mut u, proj)
+    push_mat(mut u, if f.index == 0 { vp } else { f.prev })
+    let far: Vec<f32> = []
+    let casts: Vec<f32> = Vec.filled(64 * CASCADES.to_u64(), 0.0f32)
+    let fwd = camera.target.sub(camera.eye).normalize_or_zero()
+    let near: f32 = 0.0
+    for i in 0..CASCADES.to_u64() {
+        let k = (i + 1).to_f32() / CASCADES.to_f32()
+        let end = env.shadow_distance * (0.12 * k + 0.88 * k * k * k)
+        // A sphere around the slice keeps the cascade size fixed as the camera turns; snapping to texels stops crawl.
+        let t = (camera.fov * 0.5).tan()
+        let half = end * t * (1.0 + aspect * aspect).sqrt()
+        let mid = (near + end) * 0.5
+        let radius = (half * half + (end - mid) * (end - mid)).sqrt().ceil()
+        let centre = camera.eye.add(fwd.scale(mid))
+        let up = if sun.y.abs() > 0.99 { math.Vec3.Z } else { math.Vec3.Y }
+        let basis = math.Mat4.look_to_rh(math.Vec3.ZERO, sun.neg(), up)
+        let texel = radius * 2.0 / SHADOW_SIZE.to_f32()
+        let c = basis.transform_point3(centre)
+        let (cx, cy) = ((c.x / texel).floor() * texel, (c.y / texel).floor() * texel)
+        let cv = math.Mat4.orthographic_rh_zo(cx - radius, cx + radius, cy - radius, cy + radius, -c.z - radius - 300.0, -c.z + radius).mul(basis)
+        push_mat(mut u, cv)
+        let m: Vec<f32> = []
+        push_mat(mut m, cv)
+        push4(mut m, env.wind, env.gust)
+        push4(mut m, camera.eye, time.to_f32())
+        for j in 0..m.len() { casts[i * 64 + j] = m[j] }
+        far.push(end)
+        near = end
+    }
+    for v in far { u.push(v) }
+    push4(mut u, camera.eye, time.to_f32())
+    push4(mut u, sun, if sun.y > -0.05 { 1.0 } else { 0.0 })
+    push4(mut u, env.sun_color, 0.0)
+    push4(mut u, env.zenith, 0.0)
+    push4(mut u, env.horizon, 0.0)
+    push4(mut u, env.ground, 0.0)
+    for v in [env.fog_density, env.fog_falloff, env.fog_base, env.fog_max, env.wind.x, env.gust, env.wind.z, 1.0, w.to_f32(), h.to_f32(), 1.0 / w.to_f32(), 1.0 / h.to_f32()] { u.push(v) }
+    rhi.write_f32(f.uni, 0, u)
+    let n = std.num.min(lights.len(), MAX_LIGHTS)
+    rhi.write_u32(f.uni, u.len() * 4, [n.to_u32(), f.index, 0, 0])
+    rhi.write_f32(f.cast, 0, casts)
+    let l: Vec<f32> = Vec.with_capacity(n * 12)
+    for i in 0..n {
+        let g = lights[i]
+        push4(mut l, g.pos, g.range)
+        push4(mut l, g.color, if g.spot { 1.0 } else { 0.0 })
+        push4(mut l, g.dir.normalize_or_zero(), g.angle.cos())
+    }
+    if n > 0 { rhi.write_f32(f.lights, 0, l) }
+    rhi.write_f32(f.tone_uni, 0, [env.exposure, 0.0, 0.0, 0.0])
+    f.view_proj = vp
+    f.prev = vp
+    f.index += 1
+}
+/// Starts a depth-only shadow pass for one cascade. Shadow depth is standard (near 0, `Less`).
+pub fn Frame.begin_shadow(f: Frame, mut c: rhi.Cmd, cascade: u32) {
+    c.render([], .Some(rhi.Depth { view: f.shadow_views[cascade.to_u64()], clear: .Some(1.0f32) }), 0)
+    c.group_at(0, f.cast_group, cascade * 256)
+}
+/// Starts the opaque pass with the sky already drawn and group 0 bound.
+pub fn Frame.begin_opaque(f: Frame, mut c: rhi.Cmd) {
+    c.render([rhi.Color { view: f.ms_color.view(), resolve: f.scene_color.view(), clear: .Some((0.0f32, 0.0f32, 0.0f32, 1.0f32)) }], .Some(rhi.Depth { view: f.ms_depth.view(), clear: .Some(0.0f32) }), 1)
+    c.pipeline(f.sky)
+    c.group(0, f.early)
+    c.draw(3, 1)
+}
+/// Starts the pass for water, glass and particles. `bones_scene_color` and `bones_scene_depth` hold the opaque
+/// scene. Depth is still tested; do not write it. Draws go to the single-sample `scene_color`'s multisampled twin.
+pub fn Frame.begin_late(f: Frame, mut c: rhi.Cmd) {
+    c.render([rhi.Color { view: f.scene_depth.view(), clear: .Some((0.0f32, 0.0f32, 0.0f32, 1.0f32)) }], .None, 0)
+    c.pipeline(f.depth_copy)
+    c.group(0, f.depth_group)
+    c.draw(3, 1)
+    c.end()
+    c.render([rhi.Color { view: f.ms_color.view() }], .Some(rhi.Depth { view: f.ms_depth.view() }), 2)
+    c.group(0, f.late)
+}
+/// Resolves the late pass, then tone maps to the screen.
+pub fn Frame.finish(f: Frame, mut c: rhi.Cmd) {
+    c.render([rhi.Color { view: f.ms_color.view(), resolve: f.scene_color.view() }], .None, 0)
+    c.end()
+    c.render([rhi.Color { view: rhi.SCREEN_VIEW, clear: .Some((0.0f32, 0.0f32, 0.0f32, 1.0f32)) }], .None, 3)
+    c.pipeline(f.tone)
+    c.group(0, f.tone_group)
+    c.draw(3, 1)
+    c.end()
+}
+/// Group 0 for compute work that wants the frame data. Set it yourself inside a compute pass.
+pub fn Frame.group(f: Frame, late: bool) -> rhi.Group { if late { f.late } else { f.early } }

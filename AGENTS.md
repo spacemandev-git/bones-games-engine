@@ -1,0 +1,56 @@
+# Bones: rules for agents
+
+Bones is a game engine written in Blood. No editor: people talk to agents, agents write code and look at pictures.
+Every game builds natively (Metal, Vulkan, D3D12 through wgpu) and for browsers (WebGPU) from the same source.
+Read `docs/ARCHITECTURE.md` once. Learn Blood with `blood guide` and `blood guide std`; copy the shape of `games/starter` and `games/contract`.
+
+## Commands
+Always use `tools/blood`, not `blood`: it caps how many compilers run at once on this machine.
+
+| Do | Command |
+| --- | --- |
+| Type check everything (1 s) | `tools/blood check` |
+| Lint | `tools/blood lint` (ignore lines from `.blood/pkgs`) |
+| Tests of one package | `tools/blood test engine/NAME` |
+| Native picture, no window | `tools/shot.sh GAME build/out.png [frames] [WxH]` |
+| Build for the browser | `tools/build-web.sh GAME` |
+| Browser picture; fails on any GPU error | `node tools/web-shot.mjs GAME build/out.png [frames] [query]` |
+| Play in a window | `build/GAME` after `tools/shot.sh` or `tools/blood build GAME.main -o build/GAME` |
+
+Games read settings from environment variables natively and URL parameters on the web: `BONES_HEADLESS=1`, `BONES_SIZE=WxH`, `BONES_FRAMES=n`,
+`BONES_SHOT=out.png`, `BONES_SCRIPT=file` (lines of `frame kind code x y`, played as input), `BONES_ASSETS=dir`, `BONES_SAVE=dir`. Use `app.env("NAME")` for your own.
+
+## Rules
+- Own your folders (`engine/NAME`, `games/NAME_demo`). Touch shared packages (`rhi`, `app`, `gfx`, `geo`, `par`, `tools`) only for a bug or a small missing
+  piece you need: keep it additive, in its own commit, and say so in your report. Never change a public name others use.
+- Depend on foundation packages only. Need another system? Take plain data or a function: `|x, z| -> f32` for ground, `geo.Hit` for casts, `geo.Heights`, `geo.Mesh`, `geo.Model`.
+- Simulation is deterministic: fixed 60 Hz ticks, seeded randomness, no clocks, no hash-map iteration order, results never depend on thread count. f32 maths is bit-identical native and in wasm.
+- Shaders are WGSL inside `const X: str = """…"""`, prefixed by `gfx.PRELUDE`. Browser limits apply: 8 storage buffers per stage, 4 bind groups, no 64-bit, no subgroups, no hardware ray tracing.
+- Do not allocate GPU objects every frame. Do not read back from the GPU inside a frame except with `rhi.read_start`.
+- Everything here is original work. Use published papers and general knowledge, never another engine's source, shaders, assets or names. Record the paper in the package README.
+- Code is short and plain. Doc comments (`///`) say what a caller must know. No dead code, no TODO, no stubs that pretend: if something is missing, the README says so.
+
+## Done means
+1. `tools/blood check` and your tests pass; `lint` shows nothing new from your files.
+2. The demo renders natively **and** in the browser with `"gpuErrors":0`.
+3. You opened both pictures, looked critically, and fixed what was ugly or wrong. Several rounds. A picture that merely renders is not finished.
+4. Measured: GPU time by timer slot, CPU time by `std.perf.now_ns`. Goals at 1080p on an M4: 16 ms for a whole game, so each system must stay small. Numbers go in the README.
+5. `engine/NAME/README.md`: what it does, the API by example, numbers, limits. One screen.
+6. Everything committed on your branch. Do not push, merge or touch other worktrees.
+
+## Blood, learned the hard way
+- One broken package blocks `check` for the whole workspace. Keep yours compiling.
+- Packages: `Dep { name: "geo" }`; first-party libraries: `Dep { name: "math", source: .Blood }`; `rhi` always as `Dep { name: "rhi", allow_ffi: true }`.
+  Threads: `Dep { name: "par", caps: [.Scheduler] }` plus `caps: [.Scheduler]`. New libraries need `tools/blood pkg lock`.
+- Games need `ffi: Ffi { symbols: ["bones_start", "bones_frame"] }`.
+- A function that uses a service says `needs { rhi.Host }` (GPU) or `needs { rhi.Plat }` (window, files, audio). Only `main`, tests and `@export` functions may `provide`.
+- Tests that use the GPU are refused in engine packages. Put them in a test package like `games/gputest` (`ffi: Ffi { symbols: [] }`).
+- Threads: `par.chunks(mut items, chunk, f) needs { std.tasks.Tasks }`. Native `main` and tests provide `std.tasks.PoolTasks`; `bones_start` and `bones_frame` provide `par.Web`. Browsers run it serially.
+- `region` is a keyword. A test title and a function may not share a name. `///` must touch the item below it.
+- Closures are parameters only: they cannot be stored in variables or fields. Give the parameter an effect row: `f: |f32| -> f32 from {}`.
+- No operator overloading: `a.add(b)`, `v.scale(s)`. No `.R32F` shorthand for struct constants (`rhi.Format.R32F`); enum variants do have it (`.Alpha`).
+- Floats are `f32` in game code: `1.0f32` when inference needs help. `std.f32.from_bits`, `x.to_bits()`; use `rhi.i32_bits` for `i32`.
+- A method that takes `mut` is called as `x.f()`; a free function needs `f(mut x)`. A fresh `Vec` cannot be passed as `mut [T]`: bind it first.
+- Integer overflow traps. Hashes and random numbers need `@overflow(wrap)` on the function.
+- `Vec` push in hot loops is slow: size with `Vec.filled` and index. Structs of arrays beat arrays of structs for thousands of items.
+- zsh does not split `$VAR` into words, and macOS has no `timeout`.

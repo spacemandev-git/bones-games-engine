@@ -1,0 +1,207 @@
+namespace gfx
+
+const BATCH_IO: str = """
+struct BonesItem { m: mat4x4f, tint: vec4f, k: vec4u };  // k: palette base + 1, or 0 when rigid
+struct BonesMaterial { a: vec4f, b: vec4f, e: vec4f, f: vec4f };
+@group(1) @binding(0) var<storage, read> items: array<BonesItem>;
+@group(1) @binding(1) var<storage, read> palette: array<mat4x4f>;
+@group(1) @binding(2) var<storage, read> materials: array<BonesMaterial>;
+struct V { @location(0) p: vec3f, @location(1) n: vec3f, @location(2) uv: vec2f, @location(3) c: vec4f, @location(4) j: vec4f, @location(5) w: vec4f, @location(6) mat: f32, @builtin(instance_index) i: u32 };
+fn model_of(v: V) -> mat4x4f {
+  let t = items[v.i]; if (t.k.x == 0u) { return t.m; } let b = t.k.x - 1u; let j = vec4u(v.j);
+  return t.m * (palette[b + j.x] * v.w.x + palette[b + j.y] * v.w.y + palette[b + j.z] * v.w.z + palette[b + j.w] * v.w.w);
+}
+"""
+const BATCH_DRAW: str = """
+struct O { @builtin(position) p: vec4f, @location(0) w: vec3f, @location(1) n: vec3f, @location(2) c: vec4f, @location(3) @interpolate(flat) m: u32 };
+@vertex fn vs(v: V) -> O { let m = model_of(v); let w = m * vec4f(v.p, 1); let n = mat3x3f(cross(m[1].xyz, m[2].xyz), cross(m[2].xyz, m[0].xyz), cross(m[0].xyz, m[1].xyz)) * v.n; return O(bones.vp * w, w.xyz, n, v.c * items[v.i].tint, u32(v.mat)); }
+@fragment fn fs(i: O, @builtin(front_facing) front: bool) -> @location(0) vec4f {
+  let m = materials[i.m]; let n = normalize(i.n); var s = bones_surface(m.a.rgb * i.c.rgb, select(-n, n, front), m.b.x, m.b.y);
+  s.emissive = m.e.rgb; s.clearcoat = m.b.z; s.sheen = m.b.w; s.translucency = m.e.w; s.ior = m.f.x;
+  let alpha = m.a.a * i.c.a; if (alpha < m.f.y) { discard; }
+  return vec4f(bones_fog(bones_light(s, i.w, i.p.xy), i.w), alpha);
+}
+"""
+const BATCH_CAST: str = """
+@vertex fn vs(v: V) -> @builtin(position) vec4f { return bones_cast.vp * (model_of(v) * vec4f(v.p, 1)); }
+"""
+
+priv struct Part { vb: rhi.Buffer, ib: rhi.Buffer, count: u32, blend: bool, local: math.Mat4 }
+priv struct Item { part: u32, m: math.Mat4, tint: math.Vec4, palette: u32 }
+@derive(Copy) priv struct Run { part: u32, first: u32, count: u32 }
+
+/// Draws any number of `geo.Model`s: instanced, lit, shadowed, optionally skinned.
+///
+/// Each frame: `clear`, `push*`, `upload`, then `cast` in every shadow pass, `draw` in the opaque pass and
+/// `draw_late` in the late pass.
+pub struct Batch {
+    parts: Vec<Part> = []
+    models: Vec<Vec<u32>> = []
+    materials: Vec<f32> = []
+    items: Vec<Item> = []
+    palette: Vec<f32> = []
+    runs: Vec<Run> = []
+    item_buf: rhi.Buffer
+    item_cap: u64 = 0
+    pal_buf: rhi.Buffer
+    pal_cap: u64 = 0
+    mat_buf: rhi.Buffer
+    mat_cap: u64 = 0
+    mat_sent: u64 = 0
+    layout: rhi.Layout
+    group: rhi.Group = rhi.Group {}
+    solid: rhi.Pipeline
+    glass: rhi.Pipeline
+    shadow: rhi.Pipeline
+}
+
+fn at(format: u32, offset: u32, location: u32) -> rhi.Attr { rhi.Attr { format, offset, location } }
+fn batch_vertices() -> Vec<rhi.VertexBuffer> {
+    [rhi.VertexBuffer { stride: 84, attrs: [at(rhi.VF_F32X3, 0, 0), at(rhi.VF_F32X3, 12, 1), at(rhi.VF_F32X2, 24, 2), at(rhi.VF_F32X4, 32, 3), at(rhi.VF_F32X4, 48, 4), at(rhi.VF_F32X4, 64, 5), at(rhi.VF_F32, 80, 6)] }]
+}
+
+pub fn Batch.new(f: Frame) -> Batch needs { rhi.Host } {
+    let own = rhi.layout([rhi.Slot.read(0, rhi.VERTEX), rhi.Slot.read(1, rhi.VERTEX), rhi.Slot.read(2, rhi.FRAGMENT)])
+    let s = rhi.shader("${PRELUDE}${BATCH_IO}${BATCH_DRAW}")
+    let k = rhi.shader("${SHADOW_PRELUDE}${BATCH_IO}${BATCH_CAST}")
+    let solid = rhi.pipeline(rhi.PipelineDesc { vs: s, fs: s, layouts: [f.layout, own], cull: .None, depth_format: DEPTH, samples: SAMPLES, targets: [rhi.Target { format: HDR }], buffers: batch_vertices() })
+    let glass = rhi.pipeline(rhi.PipelineDesc { vs: s, fs: s, layouts: [f.layout, own], cull: .None, depth_format: DEPTH, depth_write: false, samples: SAMPLES, targets: [rhi.Target { format: HDR, blend: .Alpha }], buffers: batch_vertices() })
+    let shadow = rhi.pipeline(rhi.PipelineDesc { vs: k, layouts: [f.cast_layout, own], cull: .None, depth_format: DEPTH, depth_cmp: .Less, depth_bias: 2, depth_slope: 2.0, buffers: batch_vertices() })
+    Batch { item_buf: rhi.Buffer {}, pal_buf: rhi.Buffer {}, mat_buf: rhi.Buffer {}, layout: own, solid, glass, shadow }
+}
+
+/// Uploads a model and returns its handle. Node transforms are baked in; skinned meshes stay in bind space.
+pub fn Batch.add(mut b: Batch, m: geo.Model) -> u32 needs { rhi.Host } {
+    let base = (b.materials.len() / 16).to_u32()
+    let mats: Vec<geo.Material> = if m.materials.len() == 0 { [geo.Material {}] } else { m.materials.clone() }
+    for k in mats {
+        let cut: f32 = if k.alpha is .Mask { k.cutoff } else { 0.0 }
+        for f in [k.albedo.x, k.albedo.y, k.albedo.z, if k.alpha is .Blend { k.opacity } else { 1.0 }, k.rough, k.metal, k.clearcoat, k.sheen, k.emissive.x, k.emissive.y, k.emissive.z, k.translucency, k.ior, cut, k.transmission, 0.0] { b.materials.push(f) }
+    }
+    let parts: Vec<u32> = []
+    if m.nodes.len() == 0 {
+        for i in 0..m.meshes.len() { parts.push(b.part(m.meshes[i], mats, base, math.Mat4.IDENTITY)) }
+    } else {
+        let world: Vec<math.Mat4> = []
+        for n in m.nodes {
+            let l = n.local.to_mat4()
+            let w = if n.parent < 0 { l } else { world[n.parent.to_u64()].mul(l) }
+            world.push(w)
+            if n.mesh >= 0 {
+                let g = m.meshes[n.mesh.to_u64()]
+                parts.push(b.part(g, mats, base, if g.joints.len() > 0 { math.Mat4.IDENTITY } else { w }))
+            }
+        }
+    }
+    b.models.push(parts)
+    (b.models.len() - 1).to_u32()
+}
+pub fn Batch.add_mesh(mut b: Batch, m: geo.Mesh, k: geo.Material) -> u32 needs { rhi.Host } {
+    b.add(geo.Model { meshes: [geo.Mesh { material: 0, ..m.clone() }], materials: [k] })
+}
+fn Batch.part(mut b: Batch, m: geo.Mesh, mats: [geo.Material], base: u32, local: math.Mat4) -> u32 needs { rhi.Host } {
+    let v: Vec<f32> = []
+    for i in 0..m.vertex_count() {
+        for k in 0..3u64 { v.push(m.pos[i * 3 + k]) }
+        for k in 0..3u64 { v.push(m.nrm[i * 3 + k]) }
+        for k in 0..2u64 { v.push(if m.uv.len() > 0 { m.uv[i * 2 + k] } else { 0.0 }) }
+        for k in 0..4u64 { v.push(if m.color.len() > 0 { m.color[i * 4 + k] } else { 1.0 }) }
+        for k in 0..4u64 { v.push(if m.joints.len() > 0 { m.joints[i * 4 + k].to_f32() } else { 0.0 }) }
+        for k in 0..4u64 { v.push(if m.weights.len() > 0 { m.weights[i * 4 + k] } else { 0.0 }) }
+        v.push((base + m.material).to_f32())
+    }
+    let k = mats[m.material.to_u64()]
+    b.parts.push(Part { vb: rhi.buffer_f32(v, rhi.BUF_VERTEX), ib: rhi.buffer_u32(m.idx, rhi.BUF_INDEX), count: m.idx.len().to_u32(), blend: k.alpha is .Blend, local })
+    (b.parts.len() - 1).to_u32()
+}
+
+pub fn Batch.clear(mut b: Batch) {
+    b.items.clear()
+    b.palette.clear()
+}
+pub fn Batch.push(mut b: Batch, model: u32, m: math.Mat4) { b.push_tinted(model, m, math.Vec4.splat(1.0)) }
+pub fn Batch.push_tinted(mut b: Batch, model: u32, m: math.Mat4, tint: math.Vec4) {
+    let parts = b.models[model.to_u64()].clone()
+    for p in parts { b.items.push(Item { part: p, m: m.mul(b.parts[p.to_u64()].local), tint, palette: 0 }) }
+}
+/// `joints` are skinning matrices: joint world (in model space) times inverse bind.
+pub fn Batch.push_skinned(mut b: Batch, model: u32, m: math.Mat4, joints: [math.Mat4]) {
+    let base = (b.palette.len() / 16).to_u32() + 1
+    for j in joints { push_mat(mut b.palette, j) }
+    let parts = b.models[model.to_u64()].clone()
+    for p in parts { b.items.push(Item { part: p, m, tint: math.Vec4.splat(1.0), palette: base }) }
+}
+/// Sends this frame's instances to the GPU. Call once, before recording passes.
+pub fn Batch.upload(mut b: Batch) needs { rhi.Host } {
+    let count: Vec<u32> = Vec.filled(b.parts.len(), 0u32)
+    for i in b.items { count[i.part.to_u64()] += 1 }
+    b.runs.clear()
+    let slots: Vec<u32> = []
+    let n: u32 = 0
+    for p in 0..count.len() {
+        slots.push(n)
+        if count[p] > 0 { b.runs.push(Run { part: p.to_u32(), first: n, count: count[p] }) }
+        n += count[p]
+    }
+    let words: Vec<f32> = Vec.filled(std.num.max(n.to_u64(), 1) * 24, 0.0f32)
+    for i in b.items {
+        let slot = slots[i.part.to_u64()].to_u64() * 24
+        slots[i.part.to_u64()] += 1
+        let o = slot
+        for c in [i.m.x_axis, i.m.y_axis, i.m.z_axis, i.m.w_axis, i.tint] {
+            words[o] = c.x
+            words[o + 1] = c.y
+            words[o + 2] = c.z
+            words[o + 3] = c.w
+            o += 4
+        }
+        words[o] = std.f32.from_bits(i.palette)
+    }
+    let stale = b.group.id == 0
+    if words.len() > b.item_cap {
+        b.item_cap = words.len() * 2
+        if b.item_buf.id != 0 { rhi.destroy_buffer(b.item_buf) }
+        b.item_buf = rhi.buffer(b.item_cap * 4, rhi.BUF_STORAGE | rhi.BUF_COPY_DST)
+        stale = true
+    }
+    if b.pal_cap == 0 || b.palette.len() > b.pal_cap {
+        b.pal_cap = std.num.max(b.palette.len() * 2, 16)
+        if b.pal_buf.id != 0 { rhi.destroy_buffer(b.pal_buf) }
+        b.pal_buf = rhi.buffer(b.pal_cap * 4, rhi.BUF_STORAGE | rhi.BUF_COPY_DST)
+        stale = true
+    }
+    if b.mat_cap == 0 || b.materials.len() > b.mat_cap {
+        b.mat_cap = std.num.max(b.materials.len() * 2, 16)
+        if b.mat_buf.id != 0 { rhi.destroy_buffer(b.mat_buf) }
+        b.mat_buf = rhi.buffer(b.mat_cap * 4, rhi.BUF_STORAGE | rhi.BUF_COPY_DST)
+        b.mat_sent = 0
+        stale = true
+    }
+    rhi.write_f32(b.item_buf, 0, words)
+    if b.palette.len() > 0 { rhi.write_f32(b.pal_buf, 0, b.palette) }
+    if b.materials.len() != b.mat_sent {
+        rhi.write_f32(b.mat_buf, 0, b.materials)
+        b.mat_sent = b.materials.len()
+    }
+    if stale {
+        if b.group.id != 0 { rhi.destroy_group(b.group) }
+        b.group = rhi.group(b.layout, [rhi.Bind.buffer(0, b.item_buf), rhi.Bind.buffer(1, b.pal_buf), rhi.Bind.buffer(2, b.mat_buf)])
+    }
+}
+fn Batch.record(b: Batch, mut c: rhi.Cmd, p: rhi.Pipeline, blend: bool) {
+    c.pipeline(p)
+    c.group(1, b.group)
+    for r in b.runs {
+        let q = b.parts[r.part.to_u64()]
+        if q.blend != blend { continue }
+        c.vertices(0, q.vb, 0)
+        c.indices(q.ib)
+        c.draw_indexed(q.count, r.count, 0, 0, r.first)
+    }
+}
+/// Inside `Frame.begin_shadow`.
+pub fn Batch.cast(b: Batch, mut c: rhi.Cmd) { b.record(mut c, b.shadow, false) }
+/// Inside `Frame.begin_opaque`.
+pub fn Batch.draw(b: Batch, mut c: rhi.Cmd) { b.record(mut c, b.solid, false) }
+/// Inside `Frame.begin_late`: blended materials.
+pub fn Batch.draw_late(b: Batch, mut c: rhi.Cmd) { b.record(mut c, b.glass, true) }

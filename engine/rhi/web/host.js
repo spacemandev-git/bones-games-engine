@@ -1,0 +1,132 @@
+// Web host: the same ABI as native/*.c, over WebGPU and the DOM. Keep the two in step.
+const FMT = [undefined, 'r8unorm', 'rg8unorm', 'rgba8unorm', 'rgba8unorm-srgb', 'bgra8unorm', 'bgra8unorm-srgb', 'r16float', 'rg16float', 'rgba16float', 'r32float', 'rg32float', 'rgba32float', 'r32uint', 'rg32uint', 'rgba32uint', 'r8uint', 'rgba8uint', 'rg11b10ufloat', 'rgb10a2unorm', 'depth32float', 'depth24plus', 'depth16unorm', 'depth24plus-stencil8', 'r16uint', 'r32sint', 'rgba8snorm', 'rg16uint']
+const VF = [undefined, 'float32', 'float32x2', 'float32x3', 'float32x4', 'uint32', 'uint32x2', 'uint32x3', 'uint32x4', 'unorm8x4', 'snorm8x4', 'uint8x4', 'uint16x2', 'uint16x4', 'unorm16x2', 'unorm16x4', 'snorm16x2', 'snorm16x4', 'float16x2', 'float16x4', 'sint32']
+const CMP = [undefined, 'never', 'less', 'equal', 'less-equal', 'greater', 'not-equal', 'greater-equal', 'always']
+const VD = [undefined, '1d', '2d', '2d-array', 'cube', 'cube-array', '3d'], WRAP = ['clamp-to-edge', 'repeat', 'mirror-repeat'], LN = ['nearest', 'linear']
+const bl = (c, a) => ({ color: { operation: c[0], srcFactor: c[1], dstFactor: c[2] }, alpha: { operation: a[0], srcFactor: a[1], dstFactor: a[2] } })
+const BLEND = [undefined, bl(['add', 'src-alpha', 'one-minus-src-alpha'], ['add', 'one', 'one-minus-src-alpha']), bl(['add', 'one', 'one-minus-src-alpha'], ['add', 'one', 'one-minus-src-alpha']), bl(['add', 'one', 'one'], ['add', 'one', 'one']), bl(['add', 'dst', 'zero'], ['add', 'dst-alpha', 'zero']), bl(['min', 'one', 'one'], ['min', 'one', 'one']), bl(['max', 'one', 'one'], ['max', 'one', 'one']), bl(['add', 'zero', 'one-minus-src'], ['add', 'zero', 'one-minus-src-alpha'])]
+const HID = { Enter: 40, Escape: 41, Backspace: 42, Tab: 43, Space: 44, Minus: 45, Equal: 46, BracketLeft: 47, BracketRight: 48, Backslash: 49, Semicolon: 51, Quote: 52, Backquote: 53, Comma: 54, Period: 55, Slash: 56, CapsLock: 57, Home: 74, PageUp: 75, Delete: 76, End: 77, PageDown: 78, ArrowRight: 79, ArrowLeft: 80, ArrowDown: 81, ArrowUp: 82, ControlLeft: 224, ShiftLeft: 225, AltLeft: 226, MetaLeft: 227, ControlRight: 228, ShiftRight: 229, AltRight: 230, MetaRight: 231 }
+for (let i = 0; i < 26; i++) HID['Key' + String.fromCharCode(65 + i)] = 4 + i
+for (let i = 0; i < 10; i++) HID['Digit' + i] = i ? 29 + i : 39
+for (let i = 1; i <= 12; i++) HID['F' + i] = 57 + i
+
+export async function boot(wasmUrl, canvas) {
+  if (!navigator.gpu) throw Error('This browser has no WebGPU')
+  const adapter = await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' }); if (!adapter) throw Error('No WebGPU adapter')
+  const want = ['timestamp-query', 'float32-filterable', 'rg11b10ufloat-renderable', 'indirect-first-instance', 'texture-compression-bc', 'bgra8unorm-storage'].filter(f => adapter.features.has(f))
+  const L = adapter.limits, requiredLimits = {}
+  for (const k of ['maxTextureDimension2D', 'maxStorageBuffersPerShaderStage', 'maxStorageBufferBindingSize', 'maxBufferSize', 'maxStorageTexturesPerShaderStage', 'maxSampledTexturesPerShaderStage', 'maxComputeInvocationsPerWorkgroup', 'maxComputeWorkgroupSizeX', 'maxComputeWorkgroupSizeY', 'maxComputeWorkgroupStorageSize', 'maxColorAttachmentBytesPerSample', 'maxBindGroupsPlusVertexBuffers', 'maxVertexAttributes', 'maxInterStageShaderVariables']) if (L[k] !== undefined) requiredLimits[k] = L[k]
+  const D = await adapter.requestDevice({ requiredFeatures: want, requiredLimits }), Q = D.queue
+  let errs = '', errCount = 0, mem, X, quit = false
+  const fail = m => { errCount++; if (errs.length < 4000) errs += m + '\n'; console.error('[bones gpu]', m) }
+  D.addEventListener('uncapturederror', e => fail(e.error.message))
+  const ctx = canvas.getContext('webgpu'); ctx.configure({ device: D, format: 'bgra8unorm', usage: GPUTextureUsage.COPY_DST | GPUTextureUsage.RENDER_ATTACHMENT, alphaMode: 'opaque' })
+  const T = Array.from({ length: 9 }, () => [null]), free = Array.from({ length: 9 }, () => [])
+  const [BUF, TEX, VIEW, SAMP, SHAD, LAY, GRP, PIPE] = [1, 2, 3, 4, 5, 6, 7, 8]
+  const put = (k, v) => { const i = free[k].length ? free[k].pop() : T[k].length; T[k][i] = v; return i }
+  const get = (k, i) => { const v = T[k][i >>> 0]; if (!v) { fail(`bad handle: kind ${k} id ${i >>> 0}`); throw 0 } return v }
+  const safe = f => (...a) => { try { return f(...a) } catch (e) { if (e !== 0) fail(String(e)); return 0 } }
+  const u8 = (p, n) => new Uint8Array(mem.buffer, p >>> 0, n >>> 0), u32 = (p, n) => new Uint32Array(mem.buffer, p >>> 0, n >>> 0), f32 = (p, n) => new Float32Array(mem.buffer, p >>> 0, n >>> 0)
+  const dec = new TextDecoder(), enc = new TextEncoder(), str = (p, n) => dec.decode(u8(p, n)), out = (s, p, n) => { const b = enc.encode(s).subarray(0, n >>> 0); u8(p, n).set(b); return b.length }
+  const cvt = new DataView(new ArrayBuffer(4)), F = u => (cvt.setUint32(0, u), cvt.getFloat32(0)), U = f => (cvt.setFloat32(0, f), cvt.getUint32(0))
+  let W = 0, H = 0
+  const target = () => { const o = T[TEX][1]; if (o) o.t.destroy(); const t = D.createTexture({ size: [W, H], format: 'bgra8unorm', usage: 0x17 }); T[TEX][1] = { t, v: t.createView() } }
+  const params = new URLSearchParams(location.search), events = []
+  const ev = (k, c = 0, x = 0, y = 0) => events.push([k, c, U(x), U(y), 0, performance.now() >>> 0])
+  const fit = () => { const s = params.get('BONES_SIZE')?.split('x').map(Number), d = devicePixelRatio || 1, w = s ? s[0] : Math.max(1, Math.round(canvas.clientWidth * d)), h = s ? s[1] : Math.max(1, Math.round(canvas.clientHeight * d)); if (w !== W || h !== H) { W = canvas.width = w; H = canvas.height = h; target(); events.push([8, 0, W, H, 0, 0]) } }
+  fit()
+  const view = id => { id >>>= 0; if (!id) return undefined; if (id & 0x80000000) { const x = get(TEX, id & 0x7fffffff); return x.v ??= x.t.createView() } return get(VIEW, id) }
+  // Timestamps, when the browser allows them.
+  const ts = D.features.has('timestamp-query'), ms = new Float32Array(32); let qs, qres, qmap, qbusy = false
+  if (ts) { qs = D.createQuerySet({ type: 'timestamp', count: 64 }); qres = D.createBuffer({ size: 512, usage: 0x204 }); qmap = D.createBuffer({ size: 512, usage: 9 }) }
+  const writeBuf = (id, off, bytes) => { const b = get(BUF, id), n = bytes.length & ~3; if (n) Q.writeBuffer(b, off >>> 0, bytes, 0, n); if (bytes.length > n) { const t = new Uint8Array(4); t.set(bytes.subarray(n)); Q.writeBuffer(b, (off >>> 0) + n, t) } }
+  const writeTex = (id, r, bytes) => Q.writeTexture({ texture: get(TEX, id).t, mipLevel: r[0], origin: [r[1], r[2], r[3]] }, bytes, { bytesPerRow: r[7], rowsPerImage: r[8] }, [r[4], r[5], r[6]])
+  const stage = (l) => l.length ? D.createPipelineLayout({ bindGroupLayouts: l.map(i => get(LAY, i)) }) : 'auto'
+  const reads = [null], files = [null]
+  const gpu = {
+    caps: (p, n) => { const L = D.limits, v = [1, +ts, L.maxTextureDimension2D, L.maxStorageBuffersPerShaderStage, Math.min(L.maxStorageBufferBindingSize, 0xffffffff), L.minUniformBufferOffsetAlignment, L.maxComputeInvocationsPerWorkgroup, +D.features.has('float32-filterable'), +D.features.has('texture-compression-bc'), L.maxStorageTexturesPerShaderStage, L.maxSampledTexturesPerShaderStage, L.maxColorAttachments]; u32(p, n).set(v.slice(0, n)); return v.length },
+    error: (p, n) => { const k = out(errs, p, n); errs = ''; return k }, error_count: () => errCount,
+    buffer: (size, usage) => put(BUF, D.createBuffer({ size: ((size >>> 0) + 3) & ~3, usage })),
+    write_buffer: (b, o, p, n) => writeBuf(b, o, u8(p, n)), write_buffer_f32: (b, o, p, n) => writeBuf(b, o, u8(p, n * 4)), write_buffer_u32: (b, o, p, n) => writeBuf(b, o, u8(p, n * 4)),
+    texture: (p, n) => { const d = u32(p, n); return put(TEX, { t: D.createTexture({ dimension: d[0] === 3 ? '3d' : d[0] === 1 ? '1d' : '2d', size: [d[1], d[2], d[3]], mipLevelCount: d[4], sampleCount: d[5], format: FMT[d[6]], usage: d[7] }) }) },
+    write_texture: (t, r, rn, p, n) => writeTex(t, [...u32(r, rn)], u8(p, n)), write_texture_f32: (t, r, rn, p, n) => writeTex(t, [...u32(r, rn)], u8(p, n * 4)),
+    view: (p, n) => { const d = u32(p, n); return put(VIEW, get(TEX, d[0]).t.createView({ dimension: VD[d[1]], baseMipLevel: d[2], mipLevelCount: d[3] || undefined, baseArrayLayer: d[4], arrayLayerCount: d[5] || undefined, aspect: ['all', 'stencil-only', 'depth-only'][d[6]], format: FMT[d[7]] })) },
+    sampler: (p, n) => { const d = u32(p, n); return put(SAMP, D.createSampler({ addressModeU: WRAP[d[0]], addressModeV: WRAP[d[1]], addressModeW: WRAP[d[2]], magFilter: LN[d[3]], minFilter: LN[d[4]], mipmapFilter: LN[d[5]], compare: CMP[d[6]], maxAnisotropy: d[7] || 1, lodMinClamp: F(d[8]), lodMaxClamp: F(d[9]) })) },
+    shader: (p, n) => put(SHAD, D.createShaderModule({ code: str(p, n) })),
+    layout: (p, n) => { const e = u32(p, n), entries = []; for (let i = 0; i < e.length; i += 6) { const [binding, visibility, k, a, b, c] = e.subarray(i, i + 6), x = { binding, visibility }
+      if (k < 3) x.buffer = { type: ['uniform', 'storage', 'read-only-storage'][k], hasDynamicOffset: !!a }; else if (k === 3) x.texture = { sampleType: ['float', 'unfilterable-float', 'depth', 'uint', 'sint'][a], viewDimension: VD[b], multisampled: !!c }; else if (k === 4) x.sampler = { type: ['filtering', 'non-filtering', 'comparison'][a] }; else x.storageTexture = { access: ['write-only', 'read-only', 'read-write'][a], viewDimension: VD[b], format: FMT[c] }; entries.push(x) } return put(LAY, D.createBindGroupLayout({ entries })) },
+    pipeline_layout: (p, i) => put(LAY, get(PIPE, p).p.getBindGroupLayout(i)),
+    group: (l, p, n) => { const e = u32(p, n), entries = []; for (let i = 0; i < e.length; i += 5) { const [binding, k, id, offset, size] = e.subarray(i, i + 5); entries.push({ binding, resource: k === 0 ? { buffer: get(BUF, id), offset, size: size || undefined } : k === 1 ? get(SAMP, id) : view(id) }) } return put(GRP, D.createBindGroup({ layout: get(LAY, l), entries })) },
+    render_pipeline: (p, n, sp, sn) => { const d = u32(p, n); let i = 0; const x = () => d[i++], vs = x(), fs = x(), ls = Array.from({ length: x() }, x), topo = x(), cull = x(), front = x(), df = x(), dw = x(), dc = x(), bias = x() | 0, slope = F(x()), count = x(), a2c = x()
+      const targets = Array.from({ length: x() }, () => ({ format: FMT[x()], blend: BLEND[x()], writeMask: x() })), buffers = Array.from({ length: x() }, () => ({ arrayStride: x(), stepMode: x() ? 'instance' : 'vertex', attributes: Array.from({ length: x() }, () => ({ format: VF[x()], offset: x(), shaderLocation: x() })) })), [ve, fe] = str(sp, sn).split(' ')
+      return put(PIPE, { p: D.createRenderPipeline({ layout: stage(ls), vertex: { module: get(SHAD, vs), entryPoint: ve, buffers }, fragment: fs ? { module: get(SHAD, fs), entryPoint: fe, targets } : undefined, primitive: { topology: ['triangle-list', 'triangle-strip', 'line-list', 'line-strip', 'point-list'][topo], cullMode: ['none', 'back', 'front'][cull], frontFace: front ? 'cw' : 'ccw' }, depthStencil: df ? { format: FMT[df], depthWriteEnabled: !!dw, depthCompare: CMP[dc] || 'always', depthBias: bias, depthBiasSlopeScale: slope } : undefined, multisample: { count, alphaToCoverageEnabled: !!a2c } }) }) },
+    compute_pipeline: (s, lp, ln, p, n) => put(PIPE, { p: D.createComputePipeline({ layout: stage([...u32(lp, ln)]), compute: { module: get(SHAD, s), entryPoint: str(p, n) } }) }),
+    destroy: (k, id) => { if (k === TEX && id === 1) return; const v = get(k, id); if (k === BUF) v.destroy(); if (k === TEX) v.t.destroy(); T[k][id] = null; free[k].push(id) },
+    submit: (ptr, len) => { const w = u32(ptr, len), before = errCount, E = D.createCommandEncoder(); let i = 0, P = null, used = 0; const x = () => w[i++], tw = s => { if (!ts || !s || s > 32) return undefined; used |= 1 << (s - 1); return { querySet: qs, beginningOfPassWriteIndex: s * 2 - 2, endOfPassWriteIndex: s * 2 - 1 } }
+      while (i < w.length) { const op = x(); switch (op) {
+        case 1: { const colorAttachments = Array.from({ length: x() }, () => ({ view: view(x()), resolveTarget: view(x()), loadOp: x() ? 'clear' : 'load', storeOp: x() ? 'store' : 'discard', clearValue: [F(x()), F(x()), F(x()), F(x())] })), dv = x(), dl = x(), ds = x(), dc = F(x()), ro = x(), t = x(); P = E.beginRenderPass({ colorAttachments, depthStencilAttachment: dv ? { view: view(dv), depthReadOnly: !!ro, ...(ro ? {} : { depthLoadOp: dl ? 'clear' : 'load', depthStoreOp: ds ? 'store' : 'discard', depthClearValue: dc }) } : undefined, timestampWrites: tw(t) }); break }
+        case 2: P.setPipeline(get(PIPE, x()).p); break
+        case 3: { const s = x(), g = get(GRP, x()), n = x(); P.setBindGroup(s, g, Array.from({ length: n }, x)); break }
+        case 4: { const s = x(), b = get(BUF, x()), o = x(), n = x(); P.setVertexBuffer(s, b, o, n || undefined); break }
+        case 5: { const b = get(BUF, x()), f = x(); P.setIndexBuffer(b, f ? 'uint32' : 'uint16', x()); break }
+        case 6: P.setViewport(F(x()), F(x()), F(x()), F(x()), F(x()), F(x())); break
+        case 7: P.setScissorRect(x(), x(), x(), x()); break
+        case 8: P.draw(x(), x(), x(), x()); break
+        case 9: P.drawIndexed(x(), x(), x(), x() | 0, x()); break
+        case 10: P.drawIndirect(get(BUF, x()), x()); break
+        case 11: P.drawIndexedIndirect(get(BUF, x()), x()); break
+        case 12: P.end(); P = null; break
+        case 13: P = E.beginComputePass({ timestampWrites: tw(x()) }); break
+        case 14: P.dispatchWorkgroups(x(), x(), x()); break
+        case 15: P.dispatchWorkgroupsIndirect(get(BUF, x()), x()); break
+        case 16: E.copyBufferToBuffer(get(BUF, x()), x(), get(BUF, x()), x(), x()); break
+        case 17: E.copyBufferToTexture({ buffer: get(BUF, x()), offset: x(), bytesPerRow: x(), rowsPerImage: x() }, { texture: get(TEX, x()).t, mipLevel: x(), origin: [x(), x(), x()] }, [x(), x(), x()]); break
+        case 18: E.copyTextureToBuffer({ texture: get(TEX, x()).t, mipLevel: x(), origin: [x(), x(), x()] }, { buffer: get(BUF, x()), offset: x(), bytesPerRow: x(), rowsPerImage: x() }, [x(), x(), x()]); break
+        case 19: E.copyTextureToTexture({ texture: get(TEX, x()).t, mipLevel: x(), origin: [x(), x(), x()] }, { texture: get(TEX, x()).t, mipLevel: x(), origin: [x(), x(), x()] }, [x(), x(), x()]); break
+        case 20: { const b = get(BUF, x()), o = x(); E.clearBuffer(b, o, x() || undefined); break }
+        default: throw Error('submit: bad opcode ' + op) } }
+      const q = used && !qbusy; if (q) { E.resolveQuerySet(qs, 0, 64, qres, 0); E.copyBufferToBuffer(qres, 0, qmap, 0, 512) }
+      Q.submit([E.finish()]); if (q) { qbusy = true; qmap.mapAsync(1).then(() => { const t = new BigUint64Array(qmap.getMappedRange()); for (let k = 0; k < 32; k++) if (used >>> k & 1) ms[k] = Number(t[k * 2 + 1] - t[k * 2]) / 1e6; qmap.unmap(); qbusy = false }, () => { qbusy = false }) }
+      return errCount === before ? 0 : -1 },
+    timings: (p, n) => { f32(p, n).set(ms.subarray(0, n)); return +ts },
+    read: (b, off, size) => { size = ((size >>> 0) + 3) & ~3; const m = D.createBuffer({ size, usage: 9 }), E = D.createCommandEncoder(); E.copyBufferToBuffer(get(BUF, b), off >>> 0, m, 0, size); Q.submit([E.finish()]); const r = { m, s: 0 }; m.mapAsync(1).then(() => r.s = 1, () => r.s = -1); return reads.push(r) - 1 },
+    read_poll: (t, _wait, p, n) => { const r = reads[t]; if (!r) return -1; if (!r.s) return 0; if (r.s === 1) { const b = new Uint8Array(r.m.getMappedRange()); u8(p, n).set(b.subarray(0, n >>> 0)) } r.m.destroy(); reads[t] = null; return r.s }
+  }
+  // Audio: a worklet ring fed by audio_push.
+  let AC, node, queued = 0
+  const wake = () => AC?.resume()
+  const plat = {
+    open: (p, n) => { document.title = str(p, n); return 0 },
+    poll: (p, n) => { const k = Math.min(events.length, n / 6 | 0), o = u32(p, n); for (let i = 0; i < k; i++) o.set(events[i], i * 6); events.splice(0, k); return k },
+    size: (p, n) => u32(p, n).set([W, H]), now_ms: () => performance.now(),
+    present: () => { const E = D.createCommandEncoder(); E.copyTextureToTexture({ texture: T[TEX][1].t }, { texture: ctx.getCurrentTexture() }, [W, H]); Q.submit([E.finish()]) },
+    capture_mouse: on => { if (on) canvas.requestPointerLock?.(); else document.exitPointerLock?.() },
+    gamepad: (i, p, n) => { const g = navigator.getGamepads?.()[i]; if (!g || n < 21) return 0; const b = k => g.buttons[k]?.value || 0; f32(p, 21).set([g.axes[0], g.axes[1], g.axes[2], g.axes[3], b(6), b(7), ...[0, 1, 2, 3, 8, 16, 9, 10, 11, 4, 5, 12, 13, 14, 15].map(b)]); return 1 },
+    rumble: (i, lo, hi, ms) => navigator.getGamepads?.()[i]?.vibrationActuator?.playEffect?.('dual-rumble', { duration: ms, strongMagnitude: lo, weakMagnitude: hi }),
+    audio_open: () => { if (AC) return 48000; AC = new AudioContext({ sampleRate: 48000 }); const src = `registerProcessor('bones',class extends AudioWorkletProcessor{constructor(){super();this.q=[];this.o=0;this.port.onmessage=e=>this.q.push(e.data)}process(_,[c]){let n=0;for(;n<c[0].length&&this.q.length;n++){const b=this.q[0];c[0][n]=b[this.o++];(c[1]||c[0])[n]=b[this.o++];if(this.o>=b.length){this.q.shift();this.o=0}}if(n)this.port.postMessage(n);return true}})`
+      AC.audioWorklet.addModule(URL.createObjectURL(new Blob([src], { type: 'text/javascript' }))).then(() => { node = new AudioWorkletNode(AC, 'bones', { outputChannelCount: [2] }); node.port.onmessage = e => { queued = Math.max(0, queued - e.data) }; node.connect(AC.destination) }); return 48000 },
+    // Until the page has had a gesture the queue reports full, so games do not build up a backlog.
+    audio_queued: () => node && AC.state === 'running' ? queued : 48000, audio_push: (p, n) => { if (!node || AC.state !== 'running') return; const b = f32(p, n).slice(); queued += b.length / 2; node.port.postMessage(b, [b.buffer]) },
+    log: (p, n) => console.log(str(p, n)),
+    file_open: (p, n) => { const f = { n: -1 }; fetch(str(p, n)).then(r => r.ok ? r.arrayBuffer() : Promise.reject()).then(b => { f.b = new Uint8Array(b); f.n = f.b.length }).catch(() => f.n = -2); return files.push(f) - 1 },
+    file_size: t => files[t]?.n ?? -2, file_read: (t, p, n) => { const f = files[t]; if (!f) return 0; files[t] = null; if (!f.b) return 0; const b = f.b.subarray(0, n >>> 0); u8(p, n).set(b); return b.length },
+    file_write: (p, n, d, dn) => { const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([u8(d, dn).slice()])); a.download = str(p, n).split('/').pop(); a.click(); return 0 },
+    store_set: (k, kn, p, n) => { try { let s = ''; for (const b of u8(p, n)) s += String.fromCharCode(b); localStorage.setItem('bones:' + location.pathname + ':' + str(k, kn), btoa(s)); return 0 } catch { return -1 } },
+    store_get: (k, kn, p, n) => { try { const s = localStorage.getItem('bones:' + location.pathname + ':' + str(k, kn)); if (s === null) return -1; const b = Uint8Array.from(atob(s), c => c.charCodeAt(0)); if (n >= b.length) u8(p, n).set(b); return b.length } catch { return -1 } },
+    env: (k, kn, p, n) => { const v = params.get(str(k, kn)); return v === null ? -1 : out(v, p, n) }, is_web: () => 1, headless: () => +(params.get('BONES_HEADLESS') === '1')
+  }
+  const at = e => { const r = canvas.getBoundingClientRect(); return [(e.clientX - r.left) * W / r.width, (e.clientY - r.top) * H / r.height] }
+  addEventListener('keydown', e => { wake(); if (e.repeat) return; const k = HID[e.code]; if (k) { ev(1, k); if (k >= 40 && k < 83 && !e.metaKey) e.preventDefault() } if (e.key.length === 1 && !e.ctrlKey && !e.metaKey) ev(14, e.key.codePointAt(0)) })
+  addEventListener('keyup', e => { const k = HID[e.code]; if (k) ev(2, k) }); addEventListener('blur', () => ev(10))
+  canvas.addEventListener('pointermove', e => { const [x, y] = at(e); if (e.pointerType === 'touch') return ev(12, e.pointerId, x, y); ev(3, 0, x, y); ev(4, 0, e.movementX, e.movementY) })
+  canvas.addEventListener('pointerdown', e => { wake(); const [x, y] = at(e); canvas.setPointerCapture?.(e.pointerId); ev(e.pointerType === 'touch' ? 11 : 5, e.pointerType === 'touch' ? e.pointerId : e.button + 1, x, y) })
+  for (const n of ['pointerup', 'pointercancel']) canvas.addEventListener(n, e => { const [x, y] = at(e); ev(e.pointerType === 'touch' ? 13 : 6, e.pointerType === 'touch' ? e.pointerId : e.button + 1, x, y) })
+  canvas.addEventListener('wheel', e => { ev(7, 0, -e.deltaX / 100, -e.deltaY / 100); e.preventDefault() }, { passive: false }); canvas.addEventListener('contextmenu', e => e.preventDefault())
+  const env = {}; for (const [k, f] of Object.entries(gpu)) env['bones_gpu_' + k] = safe(f); for (const [k, f] of Object.entries(plat)) env['bones_plat_' + k] = safe(f)
+  const mod = await WebAssembly.compileStreaming(fetch(wasmUrl))
+  for (const i of WebAssembly.Module.imports(mod)) if (!env[i.name]) throw Error('The game imports an unknown host function: ' + i.name)
+  X = (await WebAssembly.instantiate(mod, { env })).exports; mem = X.memory; X.__wasm_call_ctors?.()
+  const game = X.bones_start(); const state = { frames: 0, errors: () => errCount, text: () => errs, device: D }
+  const loop = () => { if (quit) return; fit(); X.bones_frame(game); state.frames++; requestAnimationFrame(loop) }
+  requestAnimationFrame(loop); return state
+}

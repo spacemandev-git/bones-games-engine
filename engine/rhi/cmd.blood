@@ -1,0 +1,101 @@
+namespace rhi
+
+/// Records GPU work. Build one per frame (or reuse with `reset`), then `submit`.
+pub struct Cmd { pub words: Vec<u32> = [] }
+pub fn Cmd.new() -> Cmd { Cmd {} }
+pub fn Cmd.reset(mut c: Cmd) { c.words.clear() }
+fn put(mut c: Cmd, words: [u32]) { for w in words { c.words.push(w) } }
+
+@derive(Copy) pub struct Color {
+    pub view: View
+    /// Multisample resolve target.
+    pub resolve: View = View {}
+    /// `None` keeps what is there.
+    pub clear: Option<(f32, f32, f32, f32)> = Option.None
+    pub store: bool = true
+}
+@derive(Copy) pub struct Depth {
+    pub view: View
+    /// Reverse-Z: clear to 0.
+    pub clear: Option<f32> = Option.None
+    pub store: bool = true
+    pub read_only: bool = false
+}
+/// Starts a render pass. `timer` 1..32 records GPU time, 0 does not.
+pub fn Cmd.render(mut c: Cmd, colors: [Color], depth: Option<Depth>, timer: u32) {
+    put(mut c, [1, colors.len().to_u32()])
+    for a in colors {
+        let k = a.clear ?? (0.0f32, 0.0f32, 0.0f32, 0.0f32)
+        put(mut c, [a.view.id, a.resolve.id, if a.clear.is_some() { 1 } else { 0 }, if a.store { 1 } else { 0 }, k.0.to_bits(), k.1.to_bits(), k.2.to_bits(), k.3.to_bits()])
+    }
+    if depth is .Some(d) {
+        let z: f32 = d.clear ?? 0.0
+        put(mut c, [d.view.id, if d.clear.is_some() { 1 } else { 0 }, if d.store { 1 } else { 0 }, z.to_bits(), if d.read_only { 1 } else { 0 }])
+    } else {
+        put(mut c, [0, 0, 0, 0, 0])
+    }
+    c.words.push(timer)
+}
+pub fn Cmd.compute(mut c: Cmd, timer: u32) { put(mut c, [13, timer]) }
+/// Ends the current render or compute pass.
+pub fn Cmd.end(mut c: Cmd) { c.words.push(12) }
+pub fn Cmd.pipeline(mut c: Cmd, p: Pipeline) { put(mut c, [2, p.id]) }
+pub fn Cmd.group(mut c: Cmd, index: u32, g: Group) { put(mut c, [3, index, g.id, 0]) }
+pub fn Cmd.group_at(mut c: Cmd, index: u32, g: Group, dynamic_offset: u32) { put(mut c, [3, index, g.id, 1, dynamic_offset]) }
+pub fn Cmd.vertices(mut c: Cmd, slot: u32, b: Buffer, offset: u64) { put(mut c, [4, slot, b.id, offset.to_u32(), 0]) }
+pub fn Cmd.indices(mut c: Cmd, b: Buffer) { put(mut c, [5, b.id, 1, 0]) }
+pub fn Cmd.indices_u16(mut c: Cmd, b: Buffer) { put(mut c, [5, b.id, 0, 0]) }
+pub fn Cmd.viewport(mut c: Cmd, x: f32, y: f32, w: f32, h: f32) {
+    let lo: f32 = 0.0
+    let hi: f32 = 1.0
+    put(mut c, [6, x.to_bits(), y.to_bits(), w.to_bits(), h.to_bits(), lo.to_bits(), hi.to_bits()])
+}
+pub fn Cmd.scissor(mut c: Cmd, x: u32, y: u32, w: u32, h: u32) { put(mut c, [7, x, y, w, h]) }
+pub fn Cmd.draw(mut c: Cmd, vertices: u32, instances: u32) { put(mut c, [8, vertices, instances, 0, 0]) }
+pub fn Cmd.draw_range(mut c: Cmd, vertices: u32, instances: u32, first_vertex: u32, first_instance: u32) { put(mut c, [8, vertices, instances, first_vertex, first_instance]) }
+pub fn Cmd.draw_indexed(mut c: Cmd, count: u32, instances: u32, first: u32, base_vertex: i32, first_instance: u32) { put(mut c, [9, count, instances, first, i32_bits(base_vertex), first_instance]) }
+pub fn Cmd.draw_indirect(mut c: Cmd, b: Buffer, offset: u64) { put(mut c, [10, b.id, offset.to_u32()]) }
+pub fn Cmd.draw_indexed_indirect(mut c: Cmd, b: Buffer, offset: u64) { put(mut c, [11, b.id, offset.to_u32()]) }
+pub fn Cmd.dispatch(mut c: Cmd, x: u32, y: u32, z: u32) { put(mut c, [14, x, y, z]) }
+pub fn Cmd.dispatch_indirect(mut c: Cmd, b: Buffer, offset: u64) { put(mut c, [15, b.id, offset.to_u32()]) }
+pub fn Cmd.copy_buffer(mut c: Cmd, src: Buffer, src_off: u64, dst: Buffer, dst_off: u64, size: u64) { put(mut c, [16, src.id, src_off.to_u32(), dst.id, dst_off.to_u32(), size.to_u32()]) }
+/// `bytes_per_row` must be a multiple of 256.
+pub fn Cmd.copy_to_buffer(mut c: Cmd, src: Texture, r: Region, dst: Buffer, offset: u64, bytes_per_row: u32) { put(mut c, [18, src.id, r.mip, r.x, r.y, r.z, dst.id, offset.to_u32(), bytes_per_row, r.h, r.w, r.h, r.d]) }
+/// Copies region `r` to the same place in `dst`.
+pub fn Cmd.copy_texture(mut c: Cmd, src: Texture, dst: Texture, r: Region) { put(mut c, [19, src.id, r.mip, r.x, r.y, r.z, dst.id, r.mip, r.x, r.y, r.z, r.w, r.h, r.d]) }
+pub fn Cmd.clear_buffer(mut c: Cmd, b: Buffer) { put(mut c, [20, b.id, 0, 0]) }
+/// Sends the recorded work to the GPU. False means it was rejected; see `take_error`.
+pub fn Cmd.submit(c: Cmd) -> bool needs { Host } { Host.submit(c.words) == 0 }
+
+/// Reads a buffer back, blocking. Native only: on the web use `read_start` and `read_done` across frames.
+pub fn read_now(b: Buffer, offset: u64, size: u64) -> Vec<u8> needs { Host } {
+    let out: Vec<u8> = Vec.filled(size, 0u8)
+    let t = Host.read(b.id, offset.to_u32(), size.to_u32())
+    while Host.read_poll(t, 1, mut out) == 0 {}
+    out
+}
+pub fn read_start(b: Buffer, offset: u64, size: u64) -> u32 needs { Host } { Host.read(b.id, offset.to_u32(), size.to_u32()) }
+/// True once `out` has been filled.
+pub fn read_done(ticket: u32, mut out: [u8]) -> bool needs { Host } { Host.read_poll(ticket, 0, mut out) == 1 }
+
+/// Reads a BGRA8 or RGBA8 texture as tightly packed RGBA. Native only.
+pub fn read_pixels(t: Texture, w: u32, h: u32, bgra: bool) -> Vec<u8> needs { Host } {
+    let row = (w * 4 + 255) / 256 * 256
+    let b = buffer((row * h).to_u64(), BUF_COPY_DST | BUF_COPY_SRC)
+    let c = Cmd.new()
+    c.copy_to_buffer(t, Region { w, h }, b, 0, row)
+    let _ = c.submit()
+    let raw = read_now(b, 0, (row * h).to_u64())
+    destroy_buffer(b)
+    let out: Vec<u8> = Vec.with_capacity((w * h * 4).to_u64())
+    for y in 0..h.to_u64() {
+        for x in 0..w.to_u64() {
+            let i = y * row.to_u64() + x * 4
+            out.push(raw[if bgra { i + 2 } else { i }])
+            out.push(raw[i + 1])
+            out.push(raw[if bgra { i } else { i + 2 }])
+            out.push(raw[i + 3])
+        }
+    }
+    out
+}

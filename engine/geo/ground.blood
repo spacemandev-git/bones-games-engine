@@ -1,0 +1,127 @@
+namespace geo
+
+/// Where a ray, sweep or probe touched something.
+@derive(Copy) pub struct Hit {
+    /// Distance along the ray in metres.
+    pub t: f32
+    pub pos: math.Vec3
+    /// Unit normal facing the ray's origin.
+    pub nrm: math.Vec3
+    /// Body, prop or tile id in the system that answered.
+    pub id: u32 = 0
+    /// Surface kind for friction, sound and particles. See `Ground.*`.
+    pub ground: u32 = 0
+}
+
+/// Surface kinds shared by terrain, physics, vehicles, audio and effects.
+pub const ROCK: u32 = 0
+pub const DIRT: u32 = 1
+pub const GRASS: u32 = 2
+pub const SAND: u32 = 3
+pub const SNOW: u32 = 4
+pub const MUD: u32 = 5
+pub const GRAVEL: u32 = 6
+pub const ASPHALT: u32 = 7
+pub const WOOD: u32 = 8
+pub const METAL: u32 = 9
+pub const ICE: u32 = 10
+pub const WATER: u32 = 11
+
+/// A square grid of heights: the world's ground as every package reads it. Cell (i, j) sits at
+/// `origin + (i * cell, j * cell)` in x and z. Row-major in z.
+pub struct Heights {
+    /// Samples per side.
+    pub n: u32
+    /// Metres between samples.
+    pub cell: f32
+    pub origin_x: f32 = 0.0
+    pub origin_z: f32 = 0.0
+    pub h: Vec<f32>
+    /// Surface kind per sample; empty means GRASS everywhere.
+    pub ground: Vec<u8> = []
+}
+pub fn Heights.flat(n: u32, cell: f32) -> Heights {
+    let half = (n - 1).to_f32() * cell * 0.5
+    Heights { n, cell, origin_x: -half, origin_z: -half, h: Vec.filled(n.to_u64() * n.to_u64(), 0.0f32) }
+}
+/// A map sampled from `f(x, z)`.
+pub fn Heights.from_fn(n: u32, cell: f32, f: |f32, f32| -> f32 from {}) -> Heights {
+    let g = Heights.flat(n, cell)
+    for j in 0..n { for i in 0..n { g.h[(j * n + i).to_u64()] = f(g.origin_x + i.to_f32() * cell, g.origin_z + j.to_f32() * cell) } }
+    g
+}
+pub fn Heights.sample(g: Heights, i: i32, j: i32) -> f32 {
+    let m = g.n.to_i32() - 1
+    let (a, b) = (std.num.clamp(i, 0, m), std.num.clamp(j, 0, m))
+    g.h[(b * g.n.to_i32() + a).to_u64()]
+}
+/// Bilinear height in metres; clamps outside the grid.
+pub fn Heights.height(g: Heights, x: f32, z: f32) -> f32 {
+    let m = (g.n - 1).to_f32()
+    let u = std.f32.min(std.f32.max((x - g.origin_x) / g.cell, 0.0), m)
+    let v = std.f32.min(std.f32.max((z - g.origin_z) / g.cell, 0.0), m)
+    let (i, j) = (u.floor().to_i32(), v.floor().to_i32())
+    let (fu, fv) = (u - i.to_f32(), v - j.to_f32())
+    let a = g.sample(i, j) * (1.0 - fu) + g.sample(i + 1, j) * fu
+    let b = g.sample(i, j + 1) * (1.0 - fu) + g.sample(i + 1, j + 1) * fu
+    a * (1.0 - fv) + b * fv
+}
+pub fn Heights.normal(g: Heights, x: f32, z: f32) -> math.Vec3 {
+    let e = g.cell
+    math.Vec3.new(g.height(x - e, z) - g.height(x + e, z), 2.0 * e, g.height(x, z - e) - g.height(x, z + e)).normalize_or_zero()
+}
+pub fn Heights.kind(g: Heights, x: f32, z: f32) -> u32 {
+    if g.ground.len() == 0 { return GRASS }
+    let m = g.n.to_i32() - 1
+    let i = std.num.clamp(((x - g.origin_x) / g.cell + 0.5).floor().to_i32(), 0, m)
+    let j = std.num.clamp(((z - g.origin_z) / g.cell + 0.5).floor().to_i32(), 0, m)
+    g.ground[(j * g.n.to_i32() + i).to_u64()].to_u32()
+}
+/// First point where a ray (unit `dir`) goes under the ground within `max` metres.
+pub fn Heights.ray(g: Heights, from: math.Vec3, dir: math.Vec3, max: f32) -> Option<Hit> {
+    let t: f32 = 0.0
+    let last: f32 = 0.0
+    let step = g.cell * 0.5
+    while t <= max {
+        let p = from.add(dir.scale(t))
+        if p.y <= g.height(p.x, p.z) {
+            let lo = last
+            let hi = t
+            for _i in 0..12 {
+                let mid = (lo + hi) * 0.5
+                let q = from.add(dir.scale(mid))
+                if q.y <= g.height(q.x, q.z) { hi = mid } else { lo = mid }
+            }
+            let q = from.add(dir.scale(hi))
+            return .Some { value: Hit { t: hi, pos: q, nrm: g.normal(q.x, q.z), ground: g.kind(q.x, q.z) } }
+        }
+        if t == max { return .None }
+        last = t
+        t = std.f32.min(t + step, max)
+    }
+    .None
+}
+/// A renderable mesh of the whole map, one vertex per sample.
+pub fn Heights.mesh(g: Heights) -> Mesh {
+    let m = Mesh { name: "ground" }
+    for j in 0..g.n { for i in 0..g.n {
+        let (x, z) = (g.origin_x + i.to_f32() * g.cell, g.origin_z + j.to_f32() * g.cell)
+        let _ = m.add(math.Vec3.new(x, g.h[(j * g.n + i).to_u64()], z), g.normal(x, z), x, z)
+    } }
+    for j in 0..g.n - 1 { for i in 0..g.n - 1 {
+        let a = j * g.n + i
+        m.tri(a, a + g.n, a + 1)
+        m.tri(a + 1, a + g.n, a + g.n + 1)
+    } }
+    m
+}
+
+test "rays land on the ground they pass under" {
+    let g = Heights.from_fn(65, 1.0) { x, z => x * 0.5 + z * 0.0 }
+    assert g.mesh().problem() == ""
+    match g.ray(math.Vec3.new(4.0, 10.0, 0.0), math.Vec3.new(0.0, -1.0, 0.0), 50.0) {
+        .Some { value } => assert (value.pos.y - 2.0).abs() < 0.01 && value.nrm.x < -0.4 && value.ground == GRASS
+        .None => assert false
+    }
+    assert g.ray(math.Vec3.new(4.0, 10.0, 0.0), math.Vec3.new(0.0, 1.0, 0.0), 50.0) is .None
+}
