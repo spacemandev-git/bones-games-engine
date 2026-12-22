@@ -1,0 +1,67 @@
+namespace cloth
+
+@derive(Copy, Eq) pub enum Shape { Sphere, Capsule, Box }
+/// Something solid that cloth, ropes, soft bodies and rubble touch. Give the pose at the end of the tick and the
+/// velocity that brought it there.
+@derive(Copy) pub struct Collider {
+    pub shape: Shape = Shape.Sphere
+    pub pos: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    pub rot: math.Quat = math.Quat { x: 0.0, y: 0.0, z: 0.0, w: 1.0 }
+    /// Sphere: x is the radius. Capsule along its local Y: x radius, y half length without caps. Box: half sizes.
+    pub size: math.Vec3 = math.Vec3 { x: 0.5, y: 0.5, z: 0.5 }
+    pub vel: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    /// Radians per second.
+    pub spin: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    /// kg; 0 cannot be moved. Only `Rubble` reads it.
+    pub mass: f32 = 0.0
+    /// Multiplies the fabric's friction.
+    pub friction: f32 = 1.0
+    /// Yours: comes back in `Push.id`.
+    pub id: u32 = 0
+}
+/// A capsule between two points, for limbs. `from_vel` and `to_vel` are the speeds of its ends.
+pub fn Collider.limb(from: math.Vec3, to: math.Vec3, radius: f32, from_vel: math.Vec3, to_vel: math.Vec3) -> Collider {
+    let d = to.sub(from)
+    let len = d.length()
+    let up = if len > 0.0001 { d.scale(1.0 / len) } else { math.Vec3.Y }
+    Collider {
+        shape: .Capsule, pos: from.add(to).scale(0.5), rot: math.Quat.from_rotation_arc(math.Vec3.Y, up), size: math.Vec3.new(radius, len * 0.5, radius)
+        vel: from_vel.add(to_vel).scale(0.5), spin: up.cross(to_vel.sub(from_vel)).scale(1.0 / std.f32.max(len, 0.01))
+    }
+}
+fn Collider.reach(c: Collider) -> f32 {
+    match c.shape { .Sphere => c.size.x, .Capsule => c.size.x + c.size.y, .Box => c.size.length() }
+}
+/// The collider `back` seconds before the end of the tick.
+fn Collider.earlier(c: Collider, back: f32) -> Collider {
+    Collider { pos: c.pos.sub(c.vel.scale(back)), rot: if c.spin.length_sq() > 0.0 { c.rot.integrate(c.spin, -back) } else { c.rot }, ..c }
+}
+fn Collider.speed_at(c: Collider, p: math.Vec3) -> math.Vec3 { c.vel.add(c.spin.cross(p.sub(c.pos))) }
+/// Signed distance and outward direction.
+fn Collider.gap(c: Collider, p: math.Vec3) -> (f32, math.Vec3) {
+    let d = p.sub(c.pos)
+    match c.shape {
+        .Sphere => {
+            let l = d.length()
+            (l - c.size.x, if l > 0.000001 { d.scale(1.0 / l) } else { math.Vec3.Y })
+        }
+        .Capsule => {
+            let up = c.rot.mul_vec3(math.Vec3.Y)
+            let q = d.sub(up.scale(std.f32.clamp(d.dot(up), -c.size.y, c.size.y)))
+            let l = q.length()
+            (l - c.size.x, if l > 0.000001 { q.scale(1.0 / l) } else { c.rot.mul_vec3(math.Vec3.X) })
+        }
+        .Box => {
+            let q = c.rot.conjugate().mul_vec3(d)
+            let e = q.abs().sub(c.size)
+            let sign = math.Vec3.new(if q.x < 0.0 { -1.0 } else { 1.0 }, if q.y < 0.0 { -1.0 } else { 1.0 }, if q.z < 0.0 { -1.0 } else { 1.0 })
+            if e.x <= 0.0 && e.y <= 0.0 && e.z <= 0.0 {
+                let n = if e.x > e.y && e.x > e.z { math.Vec3.new(sign.x, 0.0, 0.0) } else if e.y > e.z { math.Vec3.new(0.0, sign.y, 0.0) } else { math.Vec3.new(0.0, 0.0, sign.z) }
+                return (std.f32.max(e.x, std.f32.max(e.y, e.z)), c.rot.mul_vec3(n))
+            }
+            let o = e.max(math.Vec3.ZERO)
+            let l = o.length()
+            (l, c.rot.mul_vec3(o.mul(sign).scale(1.0 / l)))
+        }
+    }
+}

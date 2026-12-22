@@ -1,0 +1,430 @@
+namespace cloth
+
+/// Seconds per tick.
+pub const DT: f32 = 0.016666668f32
+
+/// Gravity and wind, the same for every body in a `World`.
+@derive(Copy) pub struct Air {
+    pub gravity: math.Vec3 = math.Vec3 { x: 0.0, y: -9.81, z: 0.0 }
+    /// Metres per second.
+    pub wind: math.Vec3 = math.Vec3 { x: 3.0, y: 0.0, z: 1.0 }
+    /// 0 steady, 0.3 breeze, 1 storm: how much the wind swells and turns as it passes.
+    pub gust: f32 = 0.3
+}
+/// Wind at a point: swells several metres long that travel with the wind, and smaller eddies.
+pub fn Air.at(a: Air, p: math.Vec3, time: f32) -> math.Vec3 {
+    let s = a.wind.length()
+    if s < 0.001 { return math.Vec3.ZERO }
+    let dir = a.wind.scale(1.0 / s)
+    let side = dir.cross(math.Vec3.Y)
+    let u = p.dot(dir) - s * time
+    let q = p.dot(side)
+    let swell = (u * 0.31).sin() * 0.55 + (u * 0.83 + q * 0.4 + 1.3).sin() * 0.3 + (u * 2.1 + p.y * 0.9 + 4.1).sin() * 0.25
+    let turn = (u * 0.47 + q * 0.3 + 2.0).sin() * 0.3 + (u * 1.7 + p.y * 1.3).sin() * 0.25
+    let rise = (u * 1.3 + q * 1.1 + 0.7).sin() * 0.2
+    a.wind.scale(1.0 + a.gust * swell).add(side.scale(s * a.gust * turn)).add(math.Vec3.Y.scale(s * a.gust * rise))
+}
+
+/// A surface point of another body that mingles. With a normal it is a small disc facing outwards, else a ball.
+@derive(Copy) priv struct Ghost { p: math.Vec3, v: math.Vec3, n: math.Vec3, r: f32, w: f32, body: u32 }
+/// Points sorted into hashed cells: those of cell `c` are `order[start[c]..start[c + 1]]`.
+priv struct Cells { size: f32 = 1.0, start: Vec<u32> = [], order: Vec<u32> = [] }
+
+@overflow(wrap) @inline fn cell_hash(x: i32, y: i32, z: i32, mask: u32) -> u64 {
+    let h = (x.to_u32() * 73856093) ^ (y.to_u32() * 19349663) ^ (z.to_u32() * 83492791)
+    ((h ^ (h >> 15)) & mask).to_u64()
+}
+@inline fn coord(x: f32, inv: f32) -> i32 { (x * inv).floor().to_i32() }
+fn sort_cells(p: [math.Vec3], size: f32, mut start: Vec<u32>, mut order: Vec<u32>) {
+    let slots: u64 = 64
+    while slots < p.len() * 2 { slots *= 2 }
+    let mask = (slots - 1).to_u32()
+    if start.len() != slots + 2 { start = Vec.filled(slots + 2, 0u32) } else { for i in 0..start.len() { start[i] = 0 } }
+    if order.len() != p.len() { order = Vec.filled(p.len(), 0u32) }
+    let inv = 1.0 / size
+    for q in p { start[cell_hash(coord(q.x, inv), coord(q.y, inv), coord(q.z, inv), mask) + 2] += 1 }
+    for i in 2..start.len() { start[i] += start[i - 1] }
+    for i in 0..p.len() {
+        let c = cell_hash(coord(p[i].x, inv), coord(p[i].y, inv), coord(p[i].z, inv), mask) + 1
+        order[start[c].to_u64()] = i.to_u32()
+        start[c] += 1
+    }
+}
+
+/// One 60 Hz tick of one body: extended position-based dynamics with small steps and one pass each.
+fn Body.step(mut b: Body, air: Air, time: f32, hits: [Collider], ground: [geo.Heights], ghosts: [Ghost], cells: Cells, me: u32) {
+    if b.detail >= 3 || b.x.len() == 0 { return }
+    let n = b.x.len()
+    for i in 0..n { b.old[i] = b.x[i] }
+    b.pushes.clear()
+    if b.work.prev.len() != n {
+        b.work.prev = b.x.clone()
+        b.work.force = Vec.filled(n, math.Vec3.ZERO)
+    }
+    if b.pins.len() > 0 && b.tethers.len() == 0 && b.tri.len() > 0 { b.tether() }
+    let count = if b.detail == 0 { b.fabric.steps } else if b.detail == 1 { std.num.max(b.fabric.steps * 2 / 3, 3) } else { std.num.max(b.fabric.steps / 3, 2) }
+    let h = DT / count.to_f32()
+    b.find_touches(hits, ground)
+    b.find_meets(ghosts, cells, me)
+    if b.still > 45 {
+        if b.work.near.len() == 0 && b.work.pairs.len() == 0 { return }
+        let calm = true
+        for c in b.work.near { if c.vel.length_sq() + c.spin.length_sq() > 0.0001 { calm = false } }
+        for m in b.work.pairs { if ghosts[m.b.to_u64()].v.length_sq() > 0.02 { calm = false } }
+        if calm { return }
+        b.still = 0
+    }
+    let selfish = b.fabric.self_collide && b.detail == 0
+    let meets = b.work.pairs.len()
+    if selfish { b.find_pairs() }
+    b.work.pin_from.clear()
+    for p in b.pins { b.work.pin_from.push(b.x[p.p.to_u64()]) }
+    for c in b.work.near { b.pushes.push(Push { id: c.id, impulse: math.Vec3.ZERO, at: math.Vec3.ZERO }) }
+    // Layers that move faster than this past each other in one step could swap sides.
+    let drift = math.Vec3.ZERO
+    for v in b.v { drift = drift.add(v) }
+    drift = drift.scale(1.0 / n.to_f32())
+    let cap = if selfish { b.fabric.thickness * 0.6 / h } else { 60.0 }
+    let g = air.gravity.scale(b.fabric.gravity)
+    let drag = 1.0 / (1.0 + b.fabric.damping * h)
+    for s in 0..count {
+        if s % 4 == 0 { b.blow_wind(air, time) }
+        for i in 0..n {
+            b.work.prev[i] = b.x[i]
+            let w = b.w[i]
+            if w > 0.0 {
+                let v = b.v[i].add(g.add(b.work.force[i].scale(w)).scale(h))
+                b.v[i] = v
+                b.x[i] = b.x[i].add(v.scale(h))
+            }
+        }
+        let t = (s + 1).to_f32() / count.to_f32()
+        for k in 0..b.pins.len() {
+            let p = b.pins[k]
+            let to = if p.bone != NONE && p.bone.to_u64() < b.bones.len() { b.bones[p.bone.to_u64()].transform_point3(p.at) } else { p.at }
+            let i = p.p.to_u64()
+            if p.give == 0.0 { b.x[i] = b.work.pin_from[k].lerp(to, t) } else { b.x[i] = b.x[i].lerp(to, b.w[i] / (b.w[i] + p.give / (h * h))) }
+        }
+        solve_links(mut b.x, b.w, b.links, 1.0 / (h * h), s % 2 == 1)
+        for k in b.tethers {
+            let d = b.x[k.p.to_u64()].sub(b.x[k.to.to_u64()])
+            let len = d.length()
+            if len > k.len && b.w[k.p.to_u64()] > 0.0 { b.x[k.p.to_u64()] = b.x[k.p.to_u64()].sub(d.scale((len - k.len) / len)) }
+        }
+        if b.tets.len() > 0 { solve_tets(mut b.x, b.w, b.tets) }
+        if b.fabric.pressure > 0.0 { b.inflate() }
+        if selfish { b.part_layers(meets) }
+        b.meet(ghosts, meets, h, (s + 1).to_f32() * h)
+        b.touch(ground, h, DT - (s + 1).to_f32() * h)
+        let ih = 1.0 / h
+        for i in 0..n {
+            let v = b.x[i].sub(b.work.prev[i]).scale(ih * drag)
+            let r = v.sub(drift)
+            let l = r.length_sq()
+            b.v[i] = if l > cap * cap { drift.add(r.scale(cap / l.sqrt())) } else { v }
+        }
+    }
+    b.pushes = [p for p in b.pushes if p.impulse.length_sq() > 0.0]
+    if b.fabric.tear > 0.0 { b.rip() }
+    if b.fabric.yield_at > 0.0 { b.settle_shape() }
+    let fast: f32 = 0.0
+    for v in b.v { fast = std.f32.max(fast, v.length_sq()) }
+    b.still = if fast < 0.0025 { b.still + 1 } else { 0 }
+}
+
+@inline(never) fn solve_links(mut x: [math.Vec3], w: [f32], links: [Link], inv_h2: f32, back: bool) {
+    let n = links.len()
+    for s in 0..n {
+        let l = links[if back { n - 1 - s } else { s }]
+        let (i, j) = (l.a.to_u64(), l.b.to_u64())
+        let (wi, wj) = (w[i], w[j])
+        if wi + wj == 0.0 { continue }
+        let (p, q) = (x[i], x[j])
+        let d = p.sub(q)
+        let len = d.length()
+        if len < 0.000001 { continue }
+        let k = (len - l.rest) / (len * (wi + wj + l.give * inv_h2))
+        x[i] = p.sub(d.scale(k * wi))
+        x[j] = q.add(d.scale(k * wj))
+    }
+}
+@inline(never) fn solve_tets(mut x: [math.Vec3], w: [f32], tets: [Tet]) {
+    for t in tets {
+        let (i, j, k, l) = (t.a.to_u64(), t.b.to_u64(), t.c.to_u64(), t.d.to_u64())
+        let (a, b, c, d) = (x[i], x[j], x[k], x[l])
+        let (ab, ac, ad) = (b.sub(a), c.sub(a), d.sub(a))
+        let gb = ac.cross(ad)
+        let gc = ad.cross(ab)
+        let gd = ab.cross(ac)
+        let ga = gb.add(gc).add(gd).neg()
+        let sum = w[i] * ga.length_sq() + w[j] * gb.length_sq() + w[k] * gc.length_sq() + w[l] * gd.length_sq()
+        if sum < 0.0000000000001 { continue }
+        let s = (t.vol6 - ab.dot(gb)) / sum
+        x[i] = a.add(ga.scale(s * w[i]))
+        x[j] = b.add(gb.scale(s * w[j]))
+        x[k] = c.add(gc.scale(s * w[k]))
+        x[l] = d.add(gd.scale(s * w[l]))
+    }
+}
+/// Keeps the enclosed volume at `pressure` times the volume at rest.
+fn Body.inflate(mut b: Body) {
+    let n = b.x.len()
+    if b.work.grad.len() != n { b.work.grad = Vec.filled(n, math.Vec3.ZERO) }
+    for i in 0..n { b.work.grad[i] = math.Vec3.ZERO }
+    let vol: f32 = 0.0
+    let origin = b.x[0]
+    for t in 0..b.tri.len() / 3 {
+        let (i, j, k) = (b.tri[t * 3].to_u64(), b.tri[t * 3 + 1].to_u64(), b.tri[t * 3 + 2].to_u64())
+        let (p, q, r) = (b.x[i].sub(origin), b.x[j].sub(origin), b.x[k].sub(origin))
+        let qr = q.cross(r)
+        vol += p.dot(qr)
+        b.work.grad[i] = b.work.grad[i].add(qr)
+        b.work.grad[j] = b.work.grad[j].add(r.cross(p))
+        b.work.grad[k] = b.work.grad[k].add(p.cross(q))
+    }
+    let sum: f32 = 0.0
+    for i in 0..n { sum += b.w[i] * b.work.grad[i].length_sq() }
+    if sum <= 0.0 { return }
+    let s = (b.volume * 6.0 * b.fabric.pressure - vol) / sum
+    for i in 0..n { b.x[i] = b.x[i].add(b.work.grad[i].scale(s * b.w[i])) }
+}
+/// Lift and drag per triangle, after Wilson and others, "Simulating wind effects on cloth and hair" (2014).
+fn Body.blow_wind(mut b: Body, air: Air, time: f32) {
+    let f = b.fabric
+    if f.drag == 0.0 && f.lift == 0.0 { return }
+    for i in 0..b.x.len() { b.work.force[i] = math.Vec3.ZERO }
+    if b.tri.len() == 0 {
+        // Threads: air pushes across them, on the width they show.
+        for l in b.lines { for k in 0..l.count - 1 {
+            let (i, j) = (b.path[(l.first + k).to_u64()].to_u64(), b.path[(l.first + k + 1).to_u64()].to_u64())
+            let along = b.x[j].sub(b.x[i])
+            let len = along.length()
+            if len < 0.00001 { continue }
+            let mid = b.x[i].add(b.x[j]).scale(0.5)
+            let r = air.at(mid, time).sub(b.v[i].add(b.v[j]).scale(0.5))
+            let across = r.sub(along.scale(r.dot(along) / (len * len)))
+            let push = across.scale(std.f32.min(0.6 * f.drag * across.length(), 12.0) * len * (l.r0 + l.r1) * 0.5)
+            b.work.force[i] = b.work.force[i].add(push)
+            b.work.force[j] = b.work.force[j].add(push)
+        } }
+        return
+    }
+    for t in 0..b.tri.len() / 3 {
+        let (i, j, k) = (b.tri[t * 3].to_u64(), b.tri[t * 3 + 1].to_u64(), b.tri[t * 3 + 2].to_u64())
+        let (p, q, r) = (b.x[i], b.x[j], b.x[k])
+        let c = q.sub(p).cross(r.sub(p))
+        let twice = c.length()
+        if twice < 0.0000001 { continue }
+        let mid = p.add(q).add(r).scale(1.0 / 3.0)
+        let v = air.at(mid, time).sub(b.v[i].add(b.v[j]).add(b.v[k]).scale(1.0 / 3.0))
+        let speed = v.length()
+        if speed < 0.001 { continue }
+        let nrm = c.scale(1.0 / twice)
+        let face = v.dot(nrm)
+        let n = if face < 0.0 { nrm.neg() } else { nrm }
+        // Half the air's density times area, shared by three corners. Fast air is capped so light cloth stays stable.
+        let k1 = 0.1 * twice * std.f32.min(speed, 30.0)
+        let push = v.scale((f.drag - f.lift) * face.abs() / speed).add(n.scale(f.lift * face.abs())).scale(k1)
+        b.work.force[i] = b.work.force[i].add(push)
+        b.work.force[j] = b.work.force[j].add(push)
+        b.work.force[k] = b.work.force[k].add(push)
+    }
+}
+
+fn Body.points(b: Body) -> u64 { if b.marks.len() > 0 { b.marks.len() } else { b.x.len() } }
+fn Body.point(b: Body, i: u64) -> math.Vec3 { if b.marks.len() > 0 { b.marks[i].of(b.x) } else { b.x[i] } }
+/// Which points could reach which colliders during this tick.
+fn Body.find_touches(mut b: Body, hits: [Collider], ground: [geo.Heights]) {
+    b.work.near.clear()
+    b.work.touch.clear()
+    let box = b.bounds()
+    let fast: f32 = 0.0
+    for v in b.v { fast = std.f32.max(fast, v.length_sq()) }
+    let reach = fast.sqrt() * DT * 1.5 + b.fabric.thickness + 0.03
+    for c in hits {
+        let r = c.reach() + reach + c.vel.length() * DT
+        let q = c.pos.clamp(box.min, box.max)
+        if q.distance_sq(c.pos) > r * r { continue }
+        let slot = b.work.near.len().to_u32()
+        b.work.near.push(c)
+        let far = reach + (c.vel.length() + c.spin.length() * c.reach()) * DT
+        for i in 0..b.points() { if c.gap(b.point(i)).0 < far { b.work.touch.push(Touch { p: i.to_u32(), hit: slot }) } }
+    }
+    for k in 0..ground.len() {
+        for i in 0..b.points() {
+            let p = b.point(i)
+            if p.y - reach < ground[k].height(p.x, p.z) + reach { b.work.touch.push(Touch { p: i.to_u32(), hit: 0x80000000u32 + k.to_u32() }) }
+        }
+    }
+}
+@inline fn Body.shove(mut b: Body, m: Mark, d: math.Vec3) {
+    // Moves the marked point by `d` with the least effort.
+    if m.wa != 0.0 { b.x[m.a.to_u64()] = b.x[m.a.to_u64()].add(d.scale(m.wa * b.w[m.a.to_u64()])) }
+    if m.wb != 0.0 { b.x[m.b.to_u64()] = b.x[m.b.to_u64()].add(d.scale(m.wb * b.w[m.b.to_u64()])) }
+    if m.wc != 0.0 { b.x[m.c.to_u64()] = b.x[m.c.to_u64()].add(d.scale(m.wc * b.w[m.c.to_u64()])) }
+    if m.wd != 0.0 { b.x[m.d.to_u64()] = b.x[m.d.to_u64()].add(d.scale(m.wd * b.w[m.d.to_u64()])) }
+}
+fn Body.ease(b: Body, m: Mark) -> f32 {
+    m.wa * m.wa * b.w[m.a.to_u64()] + m.wb * m.wb * b.w[m.b.to_u64()] + m.wc * m.wc * b.w[m.c.to_u64()] + m.wd * m.wd * b.w[m.d.to_u64()]
+}
+@inline fn single(p: u32) -> Mark { Mark { a: p, b: p, c: p, d: p, wa: 1.0, wb: 0.0, wc: 0.0, wd: 0.0 } }
+fn Body.mark(b: Body, i: u32) -> Mark { if b.marks.len() > 0 { b.marks[i.to_u64()] } else { single(i) } }
+
+fn Body.touch(mut b: Body, ground: [geo.Heights], h: f32, back: f32) {
+    let now: Vec<Collider> = []
+    for c in b.work.near { now.push(c.earlier(back)) }
+    let r = b.fabric.thickness
+    for t in b.work.touch {
+        let m = b.mark(t.p)
+        let p = m.of(b.x)
+        let ease = b.ease(m)
+        if ease <= 0.0 { continue }
+        let n = math.Vec3.Y
+        let deep: f32 = 0.0
+        let speed = math.Vec3.ZERO
+        let rub = b.fabric.friction
+        if t.hit >= 0x80000000u32 {
+            let g = (t.hit - 0x80000000u32).to_u64()
+            let y = ground[g].height(p.x, p.z) + r
+            if p.y >= y { continue }
+            n = ground[g].normal(p.x, p.z)
+            deep = (y - p.y) * n.y
+        } else {
+            let c = now[t.hit.to_u64()]
+            let (gap, dir) = c.gap(p)
+            if gap >= r { continue }
+            n = dir
+            deep = r - gap
+            speed = c.speed_at(p)
+            rub *= c.friction
+        }
+        deep = std.f32.min(deep, 0.04 + speed.length() * h)
+        let d = p.sub(m.of(b.work.prev)).sub(speed.scale(h))
+        let slip = d.sub(n.scale(d.dot(n)))
+        let l = slip.length()
+        let move_by = if l > 0.0000001 { n.scale(deep).sub(slip.scale(std.f32.min(rub * deep / l, 1.0))) } else { n.scale(deep) }
+        let push = move_by.scale(1.0 / ease)
+        b.shove(m, push)
+        if t.hit < 0x80000000u32 {
+            let k = t.hit.to_u64()
+            b.pushes[k].impulse = b.pushes[k].impulse.sub(push.scale(1.0 / h))
+            b.pushes[k].at = p
+        }
+    }
+}
+
+/// The nearest point of another body for each of ours. Kept in front of `work.pairs`.
+fn Body.find_meets(mut b: Body, ghosts: [Ghost], cells: Cells, me: u32) {
+    b.work.pairs.clear()
+    if !b.fabric.mingle || ghosts.len() == 0 { return }
+    let inv = 1.0 / cells.size
+    let mask = (cells.start.len() - 3).to_u32()
+    for i in 0..b.points() {
+        let p = b.point(i)
+        let best = NONE
+        let far = cells.size * cells.size
+        let (cx, cy, cz) = (coord(p.x, inv), coord(p.y, inv), coord(p.z, inv))
+        for z in cz - 1..=cz + 1 { for y in cy - 1..=cy + 1 { for x in cx - 1..=cx + 1 {
+            let c = cell_hash(x, y, z, mask)
+            for k in cells.start[c]..cells.start[c + 1] {
+                let g = cells.order[k.to_u64()]
+                if ghosts[g.to_u64()].body == me { continue }
+                let d = ghosts[g.to_u64()].p.distance_sq(p)
+                if d < far {
+                    far = d
+                    best = g
+                }
+            }
+        } } }
+        if best != NONE { b.work.pairs.push(Pair { a: i.to_u32(), b: best, d: 0.0 }) }
+    }
+}
+fn Body.meet(mut b: Body, ghosts: [Ghost], count: u64, h: f32, ahead: f32) {
+    let r = b.fabric.thickness
+    for k in 0..count {
+        let m = b.work.pairs[k]
+        let g = ghosts[m.b.to_u64()]
+        let mk = b.mark(m.a)
+        let p = mk.of(b.x)
+        let d = p.sub(g.p.add(g.v.scale(ahead)))
+        let n = g.n
+        let deep: f32 = 0.0
+        if n.length_sq() > 0.0 {
+            let up = d.dot(n)
+            if up >= r || up < -2.0 * g.r || d.sub(n.scale(up)).length() > g.r { continue }
+            deep = r - up
+        } else {
+            let l = d.length()
+            if l >= r + g.r || l < 0.00001 { continue }
+            n = d.scale(1.0 / l)
+            deep = r + g.r - l
+        }
+        let ease = b.ease(mk)
+        if ease <= 0.0 { continue }
+        // Both sides see the other where it was a tick ago, so each does its share by weight, gently.
+        let share = std.f32.min(deep, 0.02) * 0.5 * ease / (ease + g.w)
+        let rel = p.sub(mk.of(b.work.prev)).sub(g.v.scale(h))
+        let slip = rel.sub(n.scale(rel.dot(n)))
+        let l = slip.length()
+        let move_by = if l > 0.0000001 { n.scale(share).sub(slip.scale(std.f32.min(b.fabric.friction * share / l, 0.5))) } else { n.scale(share) }
+        b.shove(mk, move_by.scale(1.0 / ease))
+    }
+}
+
+/// Particle pairs of this body that may touch during this tick, appended to `work.pairs`.
+fn Body.find_pairs(mut b: Body) {
+    let r = b.fabric.thickness
+    let reach = r * 1.8
+    sort_cells(b.x, reach, mut b.work.cell, mut b.work.order)
+    let inv = 1.0 / reach
+    let mask = (b.work.cell.len() - 3).to_u32()
+    let far = reach * reach
+    for i in 0..b.x.len() {
+        let p = b.x[i]
+        let (cx, cy, cz) = (coord(p.x, inv), coord(p.y, inv), coord(p.z, inv))
+        for z in cz - 1..=cz + 1 { for y in cy - 1..=cy + 1 { for x in cx - 1..=cx + 1 {
+            let c = cell_hash(x, y, z, mask)
+            for k in b.work.cell[c]..b.work.cell[c + 1] {
+                let j = b.work.order[k.to_u64()].to_u64()
+                if j <= i { continue }
+                let q = b.x[j]
+                if q.distance_sq(p) > far { continue }
+                let d = std.f32.min(b.rest[i].distance(b.rest[j]), r)
+                if d > r * 0.5 && b.w[i] + b.w[j] > 0.0 { b.work.pairs.push(Pair { a: i.to_u32(), b: j.to_u32(), d }) }
+            }
+        } } }
+    }
+}
+fn Body.part_layers(mut b: Body, from: u64) {
+    for k in from..b.work.pairs.len() {
+        let m = b.work.pairs[k]
+        let (i, j) = (m.a.to_u64(), m.b.to_u64())
+        let (p, q) = (b.x[i], b.x[j])
+        let d = p.sub(q)
+        let l2 = d.length_sq()
+        if l2 >= m.d * m.d || l2 < 0.0000000001 { continue }
+        let len = l2.sqrt()
+        let (wi, wj) = (b.w[i], b.w[j])
+        let push = d.scale((m.d - len) / (len * (wi + wj)))
+        // Rubbing: both lose a share of their difference in motion.
+        let slip = p.sub(b.work.prev[i]).sub(q.sub(b.work.prev[j])).scale(0.1 / (wi + wj))
+        b.x[i] = p.add(push.sub(slip).scale(wi))
+        b.x[j] = q.sub(push.sub(slip).scale(wj))
+    }
+}
+
+/// Clay and dents: links stretched past the limit keep part of it.
+fn Body.settle_shape(mut b: Body) {
+    let f = b.fabric
+    if b.first_rest.len() != b.links.len() { b.first_rest = [l.rest for l in b.links] }
+    for i in 0..b.links.len() {
+        let l = b.links[i]
+        let len = b.x[l.a.to_u64()].distance(b.x[l.b.to_u64()])
+        let over = (len / l.rest - 1.0).abs() - f.yield_at
+        if over > 0.0 {
+            let first = b.first_rest[i]
+            let give = (if len > l.rest { over } else { -over }) * l.rest * f.creep
+            b.links[i].rest = std.f32.clamp(l.rest + give, first * (1.0 - f.creep_max), first * (1.0 + f.creep_max))
+        }
+    }
+}

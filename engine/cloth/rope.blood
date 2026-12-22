@@ -1,0 +1,153 @@
+namespace cloth
+
+/// A rope between two points. Leave an end loose with `hold_from` / `hold_to`.
+@derive(Copy) pub struct Rope {
+    pub from: math.Vec3 = math.Vec3 { x: 0.0, y: 2.0, z: 0.0 }
+    pub to: math.Vec3 = math.Vec3 { x: 2.0, y: 2.0, z: 0.0 }
+    /// Length over distance: 1 taut, 1.1 hangs.
+    pub slack: f32 = 1.05
+    /// Metres between particles.
+    pub spacing: f32 = 0.1
+    pub radius: f32 = 0.02
+    /// Radius at the far end over radius at the near end: 0.2 makes a whip.
+    pub taper: f32 = 1.0
+    pub hold_from: bool = true
+    pub hold_to: bool = true
+    /// kg hanging on the far end.
+    pub load: f32 = 0.0
+}
+pub fn Body.rope(r: Rope, f: Fabric) -> Body {
+    let b = Body { fabric: Fabric { thickness: r.radius, ..f }, draw: .Tube }
+    let span = r.to.sub(r.from)
+    let len = span.length() * r.slack
+    let n = std.num.max((len / r.spacing + 0.5).floor().to_u32(), 2) + 1
+    let step = len / (n - 1).to_f32()
+    // A parabola of about the right length, so the rope does not start by snapping into place.
+    let flat = math.Vec3.new(span.x, 0.0, span.z).length()
+    let sag = if r.hold_to && r.slack > 1.0 { (0.375 * flat * flat * (r.slack - 1.0)).sqrt() } else { 0.0 }
+    for i in 0..n {
+        let t = i.to_f32() / (n - 1).to_f32()
+        let thin = 1.0 + (r.taper - 1.0) * t
+        let end = if i == n - 1 { r.load } else { 0.0 }
+        let p = b.particle(r.from.add(span.scale(t)).sub(math.Vec3.Y.scale(sag * 4.0 * t * (1.0 - t))), f.density * step * thin * thin + end)
+        b.path.push(p)
+    }
+    b.string(0, n, step)
+    b.lines.push(Line { first: 0, count: n, r0: r.radius, r1: r.radius * r.taper })
+    if r.hold_from { b.pin(0, r.from) }
+    if r.hold_to { b.pin(n - 1, r.to) }
+    b
+}
+/// A rope of iron links.
+pub fn Body.chain(r: Rope) -> Body {
+    let b = Body.rope(r, CHAIN)
+    b.draw = .Links
+    b
+}
+/// Links particles `first..first + n` in a row, `step` metres apart.
+fn Body.string(mut b: Body, first: u32, n: u32, step: f32) {
+    for i in first..first + n - 1 { b.links.push(Link { a: i, b: i + 1, rest: step, kind: STRETCH, give: b.fabric.stretch }) }
+    for i in first..first + n - 2 { b.links.push(Link { a: i, b: i + 2, rest: step * 2.0, kind: BEND, give: b.fabric.bend * step * step * 400.0 }) }
+}
+
+/// Boards on two ropes with a railing on each side.
+@derive(Copy) pub struct Bridge {
+    pub from: math.Vec3 = math.Vec3 { x: -4.0, y: 2.0, z: 0.0 }
+    pub to: math.Vec3 = math.Vec3 { x: 4.0, y: 2.0, z: 0.0 }
+    pub width: f32 = 1.4
+    /// Metres from one board to the next, and the share of it that is wood.
+    pub pitch: f32 = 0.32
+    pub board: f32 = 0.8
+    pub slack: f32 = 1.02
+    /// kg per board.
+    pub mass: f32 = 9.0
+    pub rail: f32 = 1.0
+    pub radius: f32 = 0.025
+}
+pub fn Body.bridge(d: Bridge, f: Fabric) -> Body {
+    let b = Body { fabric: Fabric { drag: 0.3, ..f }, draw: .Tube, plank_size: math.Vec3.new(d.width * 0.94, 0.05, d.pitch * d.board) }
+    let span = d.to.sub(d.from)
+    let n = std.num.max((span.length() * d.slack / d.pitch).round().to_u32(), 2)
+    let step = span.length() * d.slack / n.to_f32()
+    let side = span.normalize_or_zero().cross(math.Vec3.Y).normalize_or_zero().scale(d.width * 0.5)
+    let sag = (0.375 * span.length_sq() * std.f32.max(d.slack - 1.0, 0.0)).sqrt()
+    // Four rows: deck left, deck right, rail left, rail right.
+    for row in 0..4u32 { for i in 0..=n {
+        let t = i.to_f32() / n.to_f32()
+        let up = if row >= 2 { d.rail } else { 0.0 }
+        let out = side.scale((if row % 2 == 0 { -1.0 } else { 1.0 }) * (if row >= 2 { 1.08 } else { 1.0 }))
+        let mass = if row < 2 { d.mass * 0.5 } else { f.density * step * 2.0 }
+        let p = b.particle(d.from.add(span.scale(t)).add(out).add(math.Vec3.Y.scale(up - sag * 4.0 * t * (1.0 - t))), mass)
+        b.path.push(p)
+    } }
+    let m = n + 1
+    for row in 0..4u32 {
+        b.string(row * m, m, step)
+        b.lines.push(Line { first: row * m, count: m, r0: d.radius, r1: d.radius })
+        b.pin(row * m, b.x[(row * m).to_u64()])
+        b.pin(row * m + n, b.x[(row * m + n).to_u64()])
+    }
+    for i in 0..m {
+        b.link(i, m + i, STRETCH)
+        for s in 0..2u32 { if i > 0 && i < n {
+            b.link(s * m + i, (s + 2) * m + i, STRETCH)
+            b.lines.push(Line { first: b.path.len().to_u32(), count: 2, r0: d.radius * 0.5, r1: d.radius * 0.5 })
+            b.path.push(s * m + i)
+            b.path.push((s + 2) * m + i)
+        } }
+    }
+    for i in 0..n {
+        b.link(i, m + i + 1, SHEAR)
+        b.link(m + i, i + 1, SHEAR)
+        b.planks.push(Plank { a: i, b: m + i, c: i + 1, d: m + i + 1 })
+        for u in 0..7u32 { for v in 0..2u32 {
+            let (s, t) = ((u.to_f32() + 0.5) / 7.0, v.to_f32() * 0.5 + 0.25)
+            b.marks.push(Mark { a: i, b: m + i, c: i + 1, d: m + i + 1, wa: (1.0 - s) * (1.0 - t), wb: s * (1.0 - t), wc: (1.0 - s) * t, wd: s * t })
+        } }
+    }
+    for i in 0..2 * m { b.marks.push(single(2 * m + i)) }
+    b
+}
+
+/// Where one strand grows.
+@derive(Copy) pub struct Root { pub pos: math.Vec3, pub dir: math.Vec3, pub length: f32 = 0.4 }
+/// Hair, fur tails, grass: many thin strands in one body.
+@derive(Copy) pub struct Strands {
+    /// Particles per strand, 3..16.
+    pub points: u32 = 7
+    pub radius: f32 = 0.004
+    pub taper: f32 = 0.2
+    /// How far strands droop from `dir` at rest, 0 straight .. 1.
+    pub droop: f32 = 0.3
+    /// Give towards the rest shape at the tip: 0.2 stiff grass, 5 loose hair, 0 none at all.
+    pub hold: f32 = 1.0
+    /// Bone that carries the roots; the default is the world.
+    pub bone: u32 = 0xffffffffu32
+}
+/// `bone` is the matrix of that bone now; roots are given in the world.
+pub fn Body.strands(roots: [Root], s: Strands, f: Fabric, bone: math.Mat4) -> Body {
+    let b = Body { fabric: Fabric { thickness: s.radius, ..f }, draw: .Ribbon }
+    let inv = bone.try_inverse() ?? math.Mat4.IDENTITY
+    for r in roots {
+        let first = b.x.len().to_u32()
+        let step = r.length / (s.points - 1).to_f32()
+        let p = r.pos
+        let dir = r.dir.normalize_or_zero()
+        for i in 0..s.points {
+            let t = i.to_f32() / (s.points - 1).to_f32()
+            let k = b.particle(p, f.density * step * (1.0 + (s.taper - 1.0) * t))
+            b.path.push(k)
+            let at = if s.bone == NONE { p } else { inv.transform_point3(p) }
+            if i < 2 { b.pin_to(Pin { p: k, bone: s.bone, at }) } else if s.hold > 0.0 { b.pins.push(Pin { p: k, bone: s.bone, at, give: s.hold / (1.05 - t) }) }
+            p = p.add(dir.scale(step))
+            dir = dir.sub(math.Vec3.Y.scale(s.droop * 1.5 / s.points.to_f32())).normalize_or_zero()
+        }
+        b.string(first, s.points, step)
+        b.lines.push(Line { first, count: s.points, r0: s.radius, r1: s.radius * s.taper })
+    }
+    if s.bone != NONE {
+        while b.bones.len() <= s.bone.to_u64() { b.bones.push(math.Mat4.IDENTITY) }
+        b.bones[s.bone.to_u64()] = bone
+    }
+    b
+}

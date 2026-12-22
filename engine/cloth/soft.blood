@@ -1,0 +1,174 @@
+namespace cloth
+
+/// Closest point to `p` on a triangle.
+fn nearest_on(p: math.Vec3, a: math.Vec3, b: math.Vec3, c: math.Vec3) -> math.Vec3 {
+    let (ab, ac, ap) = (b.sub(a), c.sub(a), p.sub(a))
+    let (d1, d2) = (ab.dot(ap), ac.dot(ap))
+    if d1 <= 0.0 && d2 <= 0.0 { return a }
+    let bp = p.sub(b)
+    let (d3, d4) = (ab.dot(bp), ac.dot(bp))
+    if d3 >= 0.0 && d4 <= d3 { return b }
+    let vc = d1 * d4 - d3 * d2
+    if vc <= 0.0 && d1 >= 0.0 && d3 <= 0.0 { return a.add(ab.scale(d1 / (d1 - d3))) }
+    let cp = p.sub(c)
+    let (d5, d6) = (ab.dot(cp), ac.dot(cp))
+    if d6 >= 0.0 && d5 <= d6 { return c }
+    let vb = d5 * d2 - d1 * d6
+    if vb <= 0.0 && d2 >= 0.0 && d6 <= 0.0 { return a.add(ac.scale(d2 / (d2 - d6))) }
+    let va = d3 * d6 - d5 * d4
+    if va <= 0.0 && d4 - d3 >= 0.0 && d5 - d6 >= 0.0 { return b.add(c.sub(b).scale((d4 - d3) / (d4 - d3 + d5 - d6))) }
+    let s = 1.0 / (va + vb + vc)
+    a.add(ab.scale(vb * s)).add(ac.scale(vc * s))
+}
+/// Whether a point is inside a closed mesh: counts crossings along a ray that is aligned with nothing.
+fn inside(p: math.Vec3, pos: [math.Vec3], tri: [u32]) -> bool {
+    let dir = math.Vec3.new(0.8391, 0.3127, 0.4451)
+    let odd = false
+    for t in 0..tri.len() / 3 {
+        let a = pos[tri[t * 3].to_u64()]
+        let (e1, e2) = (pos[tri[t * 3 + 1].to_u64()].sub(a), pos[tri[t * 3 + 2].to_u64()].sub(a))
+        let h = dir.cross(e2)
+        let det = e1.dot(h)
+        if det.abs() < 0.000000000001 { continue }
+        let s = p.sub(a)
+        let u = s.dot(h) / det
+        if u < 0.0 || u > 1.0 { continue }
+        let q = s.cross(e1)
+        let v = dir.dot(q) / det
+        if v < 0.0 || u + v > 1.0 { continue }
+        if e2.dot(q) / det > 0.0 { odd = !odd }
+    }
+    odd
+}
+fn vol6(a: math.Vec3, b: math.Vec3, c: math.Vec3, d: math.Vec3) -> f32 { b.sub(a).dot(c.sub(a).cross(d.sub(a))) }
+
+/// A squashy solid from any closed mesh. `cells` is how many tetrahedron blocks fit along its longest side, 3..10.
+/// The mesh itself follows as the skin, so give it enough triangles to bend.
+pub fn Body.soft(m: geo.Mesh, f: Fabric, cells: u32) -> Body {
+    let b = Body { fabric: f, name: m.name.clone() }
+    b.take_surface(m)
+    b.idx = m.idx.clone()
+    let verts = [m.at(i) for i in 0..m.vertex_count()]
+    let box = m.bounds()
+    let size = box.max.sub(box.min)
+    let cell = std.f32.max(size.x, std.f32.max(size.y, size.z)) / cells.to_f32()
+    let grid = [(size.x / cell - 0.01).ceil().max(1.0).to_u32(), (size.y / cell - 0.01).ceil().max(1.0).to_u32(), (size.z / cell - 0.01).ceil().max(1.0).to_u32()]
+    let low = box.min.add(box.max).scale(0.5).sub(math.Vec3.new(grid[0].to_f32(), grid[1].to_f32(), grid[2].to_f32()).scale(cell * 0.5))
+    let (gx, gy, gz) = (grid[0] + 1, grid[1] + 1, grid[2] + 1)
+    let node: Vec<math.Vec3> = []
+    let solid: Vec<bool> = []
+    for k in 0..gz { for j in 0..gy { for i in 0..gx {
+        let p = low.add(math.Vec3.new(i.to_f32(), j.to_f32(), k.to_f32()).scale(cell))
+        node.push(p)
+        solid.push(inside(p, verts, m.idx))
+    } } }
+    let tets: Vec<Tet> = []
+    for k in 0..grid[2] { for j in 0..grid[1] { for i in 0..grid[0] {
+        let c: Vec<u32> = [(k + (q >> 2)) * gx * gy + (j + ((q >> 1) & 1)) * gx + i + (q & 1) for q in 0..8u32]
+        let touches = inside(low.add(math.Vec3.new(i.to_f32() + 0.5, j.to_f32() + 0.5, k.to_f32() + 0.5).scale(cell)), verts, m.idx)
+        for q in c { if solid[q.to_u64()] { touches = true } }
+        if !touches { continue }
+        // Five tetrahedra per cube, mirrored in every other cube so that faces match.
+        let five: Vec<[u64; 4]> = if (i + j + k) % 2 == 0 { [[0, 1, 2, 4], [3, 2, 1, 7], [5, 4, 7, 1], [6, 7, 4, 2], [1, 2, 4, 7]] } else { [[1, 3, 0, 5], [2, 0, 3, 6], [4, 5, 6, 0], [7, 6, 5, 3], [0, 3, 5, 6]] }
+        for t in five {
+            let (p, q, r, s) = (c[t[0]], c[t[1]], c[t[2]], c[t[3]])
+            let v = vol6(node[p.to_u64()], node[q.to_u64()], node[r.to_u64()], node[s.to_u64()])
+            tets.push(if v > 0.0 { Tet { a: p, b: q, c: r, d: s, vol6: v } } else { Tet { a: p, b: r, c: q, d: s, vol6: -v } })
+        }
+    } } }
+    // Pull corners that stick out back to the surface, as far as the blocks around them allow.
+    for i in 0..node.len() {
+        if solid[i] { continue }
+        let mine = [t for t in tets if t.a.to_u64() == i || t.b.to_u64() == i || t.c.to_u64() == i || t.d.to_u64() == i]
+        if mine.len() == 0 { continue }
+        let best = node[i]
+        let far = std.f32.INFINITY
+        for t in 0..m.triangle_count() {
+            let q = nearest_on(node[i], verts[m.idx[t * 3].to_u64()], verts[m.idx[t * 3 + 1].to_u64()], verts[m.idx[t * 3 + 2].to_u64()])
+            let d = q.distance_sq(node[i])
+            if d < far {
+                far = d
+                best = q
+            }
+        }
+        let from = node[i]
+        for k in [1.0f32, 0.8f32, 0.6f32, 0.4f32, 0.2f32, 0.0f32] {
+            node[i] = from.lerp(best, k)
+            let good = true
+            for t in mine { if vol6(node[t.a.to_u64()], node[t.b.to_u64()], node[t.c.to_u64()], node[t.d.to_u64()]) < 0.12 * cell * cell * cell { good = false } }
+            if good { break }
+        }
+    }
+    let id: Vec<u32> = Vec.filled(node.len(), NONE)
+    let mass: Vec<f32> = Vec.filled(node.len(), 0.0f32)
+    for i in 0..tets.len() {
+        let t = tets[i]
+        tets[i].vol6 = vol6(node[t.a.to_u64()], node[t.b.to_u64()], node[t.c.to_u64()], node[t.d.to_u64()])
+        for q in [t.a, t.b, t.c, t.d] { mass[q.to_u64()] += tets[i].vol6 * f.density / 24.0 }
+    }
+    for i in 0..node.len() { if mass[i] > 0.0 { id[i] = b.particle(node[i], mass[i]) } }
+    let seen: Map<u64, bool> = Map.new()
+    for t in tets {
+        let q = [id[t.a.to_u64()], id[t.b.to_u64()], id[t.c.to_u64()], id[t.d.to_u64()]]
+        b.tets.push(Tet { a: q[0], b: q[1], c: q[2], d: q[3], vol6: t.vol6 })
+        for e in [(0u64, 1u64), (0u64, 2u64), (0u64, 3u64), (1u64, 2u64), (1u64, 3u64), (2u64, 3u64)] {
+            let key = edge_key(q[e.0], q[e.1])
+            if !seen.contains(key) {
+                seen.insert(key, true)
+                b.link(q[e.0], q[e.1], STRETCH)
+            }
+        }
+    }
+    for i in 0..b.links.len() { b.links[i].give = f.stretch * 0.1 / cell }
+    for v in verts { b.skin.push(b.hang(v)) }
+    b.touch_points(verts, cell * 0.4)
+    b
+}
+/// The tetrahedron that holds `p`, or the nearest one, as weights.
+fn Body.hang(b: Body, p: math.Vec3) -> Mark {
+    let best = single(0)
+    let most = std.f32.NEG_INFINITY
+    for t in b.tets {
+        let (a, q, r, s) = (b.rest[t.a.to_u64()], b.rest[t.b.to_u64()], b.rest[t.c.to_u64()], b.rest[t.d.to_u64()])
+        let i = 1.0 / t.vol6
+        let (wa, wb, wc) = (vol6(p, q, r, s) * i, vol6(a, p, r, s) * i, vol6(a, q, p, s) * i)
+        let wd = 1.0 - wa - wb - wc
+        let least = std.f32.min(std.f32.min(wa, wb), std.f32.min(wc, wd))
+        if least > most {
+            most = least
+            best = Mark { a: t.a, b: t.b, c: t.c, d: t.d, wa, wb, wc, wd }
+        }
+    }
+    best
+}
+/// Chooses surface vertices about `apart` metres from each other to collide with the world.
+fn Body.touch_points(mut b: Body, verts: [math.Vec3], apart: f32) {
+    let kept: Vec<math.Vec3> = []
+    for i in 0..verts.len() {
+        let near = false
+        for k in kept { if k.distance_sq(verts[i]) < apart * apart { near = true } }
+        if near { continue }
+        kept.push(verts[i])
+        b.mark_vert.push(i.to_u32())
+        if b.skin.len() > 0 { b.marks.push(b.skin[i]) }
+    }
+    b.patch = apart * 1.3
+}
+
+/// A gas-filled skin from any closed mesh. `fabric.pressure` 1 is limp, 1.3 firm, 2 about to burst.
+pub fn Body.balloon(m: geo.Mesh, f: Fabric) -> Body {
+    let b = Body.from_mesh(m, f)
+    let vol: f32 = 0.0
+    let area: f32 = 0.0
+    for t in 0..b.tri.len() / 3 {
+        let (p, q, r) = (b.x[b.tri[t * 3].to_u64()], b.x[b.tri[t * 3 + 1].to_u64()], b.x[b.tri[t * 3 + 2].to_u64()])
+        vol += p.dot(q.cross(r))
+        area += q.sub(p).cross(r.sub(p)).length() * 0.5
+    }
+    b.volume = vol / 6.0
+    let first: Vec<u32> = Vec.filled(b.x.len(), 0u32)
+    for i in 0..b.vert.len() { first[b.vert[b.vert.len() - 1 - i].to_u64()] = (b.vert.len() - 1 - i).to_u32() }
+    b.mark_vert = move first
+    b.patch = (area / b.x.len().to_f32()).sqrt() * 1.2
+    b
+}

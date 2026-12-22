@@ -1,0 +1,481 @@
+namespace cloth
+
+/// No bone, no particle, no body.
+pub const NONE: u32 = 0xffffffffu32
+
+/// How a material moves. "Give" is XPBD compliance in metres per newton: 0 does not give at all.
+/// Copy a preset and change one field: `Fabric { tear: 1.3, ..CANVAS }`.
+@derive(Copy) pub struct Fabric {
+    /// kg per square metre for cloth, per metre for ropes, per cubic metre for soft bodies.
+    pub density: f32 = 0.2
+    /// Give along the threads, 0..0.01. Soft bodies: 0.0001 rubber, 0.01 pudding.
+    pub stretch: f32 = 0.0
+    /// Give along the diagonals: high values drape and swing, 0..0.1.
+    pub shear: f32 = 0.0005
+    /// Give when folded, measured at 5 cm spacing: 0.0005 leather, 0.02 cotton, 1 silk.
+    pub bend: f32 = 0.02
+    /// Speed lost per second, 0..5.
+    pub damping: f32 = 0.15
+    /// 0 ice, 0.4 cloth, 1 rubber.
+    pub friction: f32 = 0.4
+    /// Metres kept clear of colliders and of itself.
+    pub thickness: f32 = 0.02
+    /// How strongly air pushes along the wind and across it, 0..2.
+    pub drag: f32 = 1.0
+    pub lift: f32 = 0.6
+    /// Tears where a thread is this many times its length, for example 1.2. 0 never tears.
+    pub tear: f32 = 0.0
+    /// Layers of the same cloth push each other apart. Costs about as much as everything else together.
+    pub self_collide: bool = false
+    /// Solver steps per 60 Hz tick, 2..20. More is stiffer.
+    pub steps: u32 = 8
+    /// Soft bodies: stretch beyond which the shape stays bent, for example 0.1. 0 always springs back.
+    pub yield_at: f32 = 0.0
+    /// Soft bodies: share of the extra stretch kept each tick, and how far from the first shape it may go.
+    pub creep: f32 = 0.2
+    pub creep_max: f32 = 0.6
+    /// Balloons: volume of the gas over the volume of the skin at rest. 0 is not a balloon.
+    pub pressure: f32 = 0.0
+    /// Collides with other bodies that mingle too.
+    pub mingle: bool = false
+    /// Multiplies gravity; negative floats.
+    pub gravity: f32 = 1.0
+}
+pub const COTTON: Fabric = Fabric {}
+pub const FLAG: Fabric = Fabric { density: 0.12, shear: 0.002, bend: 0.3, damping: 0.05, lift: 0.9 }
+pub const CAPE: Fabric = Fabric { density: 0.35, bend: 0.03, damping: 0.25, thickness: 0.03, self_collide: true }
+pub const CURTAIN: Fabric = Fabric { density: 0.3, shear: 0.004, bend: 0.06, damping: 0.4, thickness: 0.03, self_collide: true }
+pub const SILK: Fabric = Fabric { density: 0.07, shear: 0.01, bend: 1.0, damping: 0.08, friction: 0.2, thickness: 0.012, lift: 0.9 }
+pub const CANVAS: Fabric = Fabric { density: 0.45, shear: 0.0002, bend: 0.004, damping: 0.3, friction: 0.6 }
+pub const LEATHER: Fabric = Fabric { density: 0.9, shear: 0.0001, bend: 0.0005, damping: 0.6, friction: 0.6, thickness: 0.03 }
+pub const SAIL: Fabric = Fabric { density: 0.3, shear: 0.0001, bend: 0.01, damping: 0.25, drag: 1.2, lift: 1.1 }
+pub const ROPE: Fabric = Fabric { density: 0.4, bend: 0.002, damping: 0.4, friction: 0.7, thickness: 0.03 }
+pub const CHAIN: Fabric = Fabric { density: 2.5, bend: 1000000.0, damping: 0.15, friction: 0.4, thickness: 0.03, drag: 0.2 }
+pub const CABLE: Fabric = Fabric { density: 1.2, bend: 0.0002, damping: 0.5, thickness: 0.02 }
+pub const HAIR: Fabric = Fabric { density: 0.02, bend: 0.05, damping: 1.5, thickness: 0.004, steps: 6 }
+pub const GRASS: Fabric = Fabric { density: 0.03, bend: 0.001, damping: 1.2, thickness: 0.004, drag: 0.5, steps: 6 }
+pub const JELLY: Fabric = Fabric { density: 1000.0, stretch: 0.0004, damping: 0.4, friction: 0.5, thickness: 0.005, drag: 0.0, steps: 10, mingle: true }
+pub const CLAY: Fabric = Fabric { density: 1500.0, stretch: 0.00005, damping: 1.0, friction: 0.9, thickness: 0.005, drag: 0.0, steps: 10, yield_at: 0.03, creep: 0.35, mingle: true }
+pub const BALLOON: Fabric = Fabric { density: 0.05, stretch: 0.0002, shear: 0.0002, bend: 0.05, damping: 0.6, friction: 0.5, thickness: 0.01, pressure: 1.3, drag: 0.6, lift: 0.0, steps: 10, mingle: true }
+
+pub const STRETCH: u32 = 0
+pub const SHEAR: u32 = 1
+pub const BEND: u32 = 2
+/// Two particles held `rest` metres apart.
+@derive(Copy) pub struct Link { pub a: u32, pub b: u32, pub rest: f32, pub kind: u32, pub give: f32 }
+/// A particle that may not go further than `len` from a pinned one: keeps long cloth from sagging.
+@derive(Copy) priv struct Tether { p: u32, to: u32, len: f32 }
+/// Four particles and the signed volume they keep, times six.
+@derive(Copy) pub struct Tet { pub a: u32, pub b: u32, pub c: u32, pub d: u32, pub vol6: f32 }
+/// A point carried by up to four particles: where surfaces touch things and how skins follow.
+@derive(Copy) pub struct Mark { pub a: u32, pub b: u32, pub c: u32, pub d: u32, pub wa: f32, pub wb: f32, pub wc: f32, pub wd: f32 }
+/// A particle held in place, or carried by a bone. With `give` above 0 it is only drawn towards the place:
+/// that is how hair keeps its style and grass stands up.
+@derive(Copy) pub struct Pin { pub p: u32, pub bone: u32 = 0xffffffffu32, pub at: math.Vec3, pub give: f32 = 0.0 }
+/// Particles `path[first..first + count]`, drawn as a tube or ribbon. Radii in metres at both ends.
+@derive(Copy) pub struct Line { pub first: u32, pub count: u32, pub r0: f32, pub r1: f32 }
+/// A board or chain link carried by four particles: two at each end.
+@derive(Copy) pub struct Plank { pub a: u32, pub b: u32, pub c: u32, pub d: u32 }
+
+/// How a body is drawn.
+@derive(Copy, Eq) pub enum Draw { Skin, Tube, Ribbon, Links }
+
+/// Anything that bends: particles, the constraints between them and a surface to draw. Make one with `grid`,
+/// `from_mesh`, `rope`, `chain`, `whip`, `bridge`, `strands`, `soft` or `balloon`, then give it to a `World`.
+pub struct Body {
+    pub name: str = ""
+    pub fabric: Fabric = Fabric {}
+    /// Index from `Drape.look`.
+    pub look: u32 = 0
+    /// Particles now, at the last tick, their speed, and 1 / mass (0 while pinned).
+    pub x: Vec<math.Vec3> = []
+    pub old: Vec<math.Vec3> = []
+    pub v: Vec<math.Vec3> = []
+    pub w: Vec<f32> = []
+    /// 1 / mass without pins, and the shape at rest.
+    free_w: Vec<f32> = []
+    pub rest: Vec<math.Vec3> = []
+    pub links: Vec<Link> = []
+    pub tets: Vec<Tet> = []
+    pub pins: Vec<Pin> = []
+    tethers: Vec<Tether> = []
+    /// Triangles of particles for wind, pressure and tearing.
+    pub tri: Vec<u32> = []
+    /// Extra points that collide, besides the particles.
+    marks: Vec<Mark> = []
+    /// Closed bodies: the surface vertex at each colliding point, and the metres of surface it stands for.
+    mark_vert: Vec<u32> = []
+    patch: f32 = 0.05
+    shell: Vec<Ghost> = []
+    volume: f32 = 0.0
+    first_rest: Vec<f32> = []
+    /// World matrices of the bones that pins refer to.
+    pub bones: Vec<math.Mat4> = []
+
+    pub draw: Draw = Draw.Skin
+    /// The surface: particle or mark of each vertex, texture coordinates in metres, triangles.
+    vert: Vec<u32> = []
+    skin: Vec<Mark> = []
+    uv: Vec<f32> = []
+    pub idx: Vec<u32> = []
+    /// Vertices with the same number share a normal.
+    smooth: Vec<u32> = []
+    smooth_n: u32 = 0
+    /// Set where a surface has a hard edge; empty when it has none.
+    hard: Vec<bool> = []
+    /// Midpoints that round the surface when seen close: two vertices each, and three per triangle.
+    mids: Vec<u32> = []
+    tri_mid: Vec<u32> = []
+    pub path: Vec<u32> = []
+    pub lines: Vec<Line> = []
+    pub planks: Vec<Plank> = []
+    pub plank_size: math.Vec3 = math.Vec3 { x: 1.0, y: 0.04, z: 0.2 }
+    pub plank_look: u32 = 0
+
+    /// 0 near, 1 middle, 2 far, 3 asleep until near again. `World.focus` sets it.
+    pub detail: u32 = 0
+    /// Grows whenever triangles change, so renderers know to send them again.
+    pub shape_version: u32 = 1
+    pub torn: u32 = 0
+    /// Ticks without movement; the body sleeps after 45.
+    pub still: u32 = 0
+    pushes: Vec<Push> = []
+    work: Work = Work {}
+    /// Vertices ready to draw: position, normal, uv, look, 0. Filled by `World.pose`.
+    pub verts: Vec<f32> = []
+    pub vert_count: u32 = 0
+    pub drawn: Vec<u32> = []
+    drawn_version: u32 = 0
+    /// Checksum of `drawn`.
+    pub drawn_sum: u32 = 0
+}
+/// Impulse in newton seconds that a collider took from everything touching it in one tick.
+@derive(Copy) pub struct Push { pub id: u32, pub impulse: math.Vec3, pub at: math.Vec3 }
+
+/// Scratch memory kept between ticks.
+priv struct Work {
+    prev: Vec<math.Vec3> = []
+    force: Vec<math.Vec3> = []
+    pin_from: Vec<math.Vec3> = []
+    touch: Vec<Touch> = []
+    pairs: Vec<Pair> = []
+    npairs: u64 = 0
+    cell: Vec<u32> = []
+    order: Vec<u32> = []
+    near: Vec<Collider> = []
+    grad: Vec<math.Vec3> = []
+    nrm: Vec<math.Vec3> = []
+    pos: Vec<math.Vec3> = []
+}
+@derive(Copy) priv struct Touch { p: u32, hit: u32 }
+@derive(Copy) priv struct Pair { a: u32, b: u32, d: f32 }
+
+pub fn Body.count(b: Body) -> u64 { b.x.len() }
+fn Body.particle(mut b: Body, p: math.Vec3, mass: f32) -> u32 {
+    let i = b.x.len().to_u32()
+    b.x.push(p)
+    b.old.push(p)
+    b.rest.push(p)
+    b.v.push(math.Vec3.ZERO)
+    b.w.push(if mass > 0.0 { 1.0 / mass } else { 0.0 })
+    b.free_w.push(if mass > 0.0 { 1.0 / mass } else { 0.0 })
+    i
+}
+fn Body.link(mut b: Body, i: u32, j: u32, kind: u32) {
+    let rest = b.rest[i.to_u64()].distance(b.rest[j.to_u64()])
+    let f = b.fabric
+    let give = if kind == STRETCH { f.stretch } else if kind == SHEAR { f.shear } else { f.bend * rest * rest * 100.0 }
+    b.links.push(Link { a: i, b: j, rest, kind, give })
+}
+
+/// A sheet of `w` by `h` metres. By default it hangs in the XY plane from its top left corner `at`.
+@derive(Copy) pub struct Sheet {
+    pub w: f32 = 1.5
+    pub h: f32 = 1.0
+    /// Metres between particles, 0.02..0.2. Half the spacing costs four times as much.
+    pub spacing: f32 = 0.05
+    pub at: math.Vec3 = math.Vec3 { x: 0.0, y: 2.0, z: 0.0 }
+    /// Directions of increasing u (width) and v (height).
+    pub across: math.Vec3 = math.Vec3 { x: 1.0, y: 0.0, z: 0.0 }
+    pub down: math.Vec3 = math.Vec3 { x: 0.0, y: -1.0, z: 0.0 }
+    /// Gathers the sheet into this many waves along its width, as a curtain rail does; `fold` is their depth.
+    pub folds: f32 = 0.0
+    pub fold: f32 = 0.05
+    /// Width at the bottom over width at the top: 1.5 makes a cape.
+    pub flare: f32 = 1.0
+}
+pub fn Sheet.columns(s: Sheet) -> u32 { std.num.max((s.w / s.spacing + 0.5).floor().to_u32(), 1) + 1 }
+pub fn Sheet.rows(s: Sheet) -> u32 { std.num.max((s.h / s.spacing + 0.5).floor().to_u32(), 1) + 1 }
+
+/// Cloth from a sheet. Particle `row * columns + column`, row 0 at the top.
+pub fn Body.grid(s: Sheet, f: Fabric) -> Body {
+    let b = Body { fabric: f }
+    let (nx, ny) = (s.columns(), s.rows())
+    let (dx, dy) = (s.w / (nx - 1).to_f32(), s.h / (ny - 1).to_f32())
+    let out = s.across.cross(s.down).normalize_or_zero()
+    for j in 0..ny { for i in 0..nx {
+        let (u, v) = (i.to_f32() * dx, j.to_f32() * dy)
+        let wide = 1.0 + (s.flare - 1.0) * v / s.h
+        let edge: f32 = (if i == 0 || i == nx - 1 { 0.5 } else { 1.0 }) * (if j == 0 || j == ny - 1 { 0.5 } else { 1.0 })
+        let wave = if s.folds > 0.0 { (u / s.w * s.folds * std.f32.TAU).sin() * s.fold } else { 0.0 }
+        let p = s.at.add(s.across.scale((u - s.w * 0.5) * wide + s.w * 0.5)).add(s.down.scale(v)).add(out.scale(wave))
+        let _ = b.particle(p, std.f32.max(f.density * dx * wide * dy * edge, 0.00001))
+        b.uv.push(u)
+        b.uv.push(v)
+        b.vert.push(j * nx + i)
+        b.smooth.push(j * nx + i)
+    } }
+    b.smooth_n = nx * ny
+    for j in 0..ny { for i in 0..nx {
+        let p = j * nx + i
+        if i + 1 < nx { b.link(p, p + 1, STRETCH) }
+        if j + 1 < ny { b.link(p, p + nx, STRETCH) }
+    } }
+    for j in 0..ny - 1 { for i in 0..nx - 1 {
+        let p = j * nx + i
+        b.link(p, p + nx + 1, SHEAR)
+        b.link(p + 1, p + nx, SHEAR)
+        if (i + j) % 2 == 0 {
+            for k in [p, p + nx, p + 1, p + 1, p + nx, p + nx + 1] { b.tri.push(k) }
+        } else {
+            for k in [p, p + nx, p + nx + 1, p, p + nx + 1, p + 1] { b.tri.push(k) }
+        }
+    } }
+    for j in 0..ny { for i in 0..nx {
+        let p = j * nx + i
+        if i + 2 < nx { b.link(p, p + 2, BEND) }
+        if j + 2 < ny { b.link(p, p + 2 * nx, BEND) }
+    } }
+    b.idx = b.tri.clone()
+    b
+}
+
+/// Groups points closer than `eps`: returns the group of each point, numbered by first appearance.
+fn weld(p: [math.Vec3], eps: f32) -> Vec<u32> {
+    let n = p.len()
+    let dir = math.Vec3.new(0.5402, 0.6231, 0.5656)
+    let key: Vec<f32> = [q.dot(dir) for q in p]
+    let order: Vec<u32> = [i.to_u32() for i in 0..n]
+    order.sort_by { i, j =>
+        let (a, b) = (key[i.to_u64()], key[j.to_u64()])
+        if a < b { .Less } else if a > b { .Greater } else { i.cmp(j) }
+    }
+    let to: Vec<u32> = [i.to_u32() for i in 0..n]
+    for s in 0..n {
+        let i = order[s].to_u64()
+        let k = s
+        while k > 0 {
+            k -= 1
+            let j = order[k].to_u64()
+            if key[i] - key[j] > eps * 1.8 { break }
+            if p[i].distance_sq(p[j]) <= eps * eps {
+                let (ri, rj) = (root(to, i.to_u32()), root(to, j.to_u32()))
+                if ri < rj { to[rj.to_u64()] = ri } else { to[ri.to_u64()] = rj }
+            }
+        }
+    }
+    let name: Vec<u32> = Vec.filled(n, NONE)
+    let count: u32 = 0
+    let out: Vec<u32> = Vec.with_capacity(n)
+    for i in 0..n {
+        let r = root(to, i.to_u32()).to_u64()
+        if name[r] == NONE {
+            name[r] = count
+            count += 1
+        }
+        out.push(name[r])
+    }
+    out
+}
+fn root(to: [u32], i: u32) -> u32 {
+    let k = i
+    while to[k.to_u64()] != k { k = to[k.to_u64()] }
+    k
+}
+fn edge_key(a: u32, b: u32) -> u64 { if a < b { (a.to_u64() << 32) | b.to_u64() } else { (b.to_u64() << 32) | a.to_u64() } }
+
+/// Cloth from any triangle mesh, for example a modelled dress. Every edge becomes a thread.
+pub fn Body.from_mesh(m: geo.Mesh, f: Fabric) -> Body {
+    let b = Body { fabric: f, name: m.name.clone() }
+    b.take_surface(m)
+    let verts = [m.at(i) for i in 0..m.vertex_count()]
+    let id = weld(verts, 0.0001)
+    let pos: Vec<math.Vec3> = []
+    for i in 0..id.len() { if id[i].to_u64() == pos.len() { pos.push(verts[i]) } }
+    let mass: Vec<f32> = Vec.filled(pos.len(), 0.0f32)
+    for t in 0..m.triangle_count() {
+        let (i, j, k) = (id[m.idx[t * 3].to_u64()], id[m.idx[t * 3 + 1].to_u64()], id[m.idx[t * 3 + 2].to_u64()])
+        if i == j || j == k || k == i { continue }
+        for q in [i, j, k] { b.tri.push(q) }
+        let (pi, pj, pk) = (pos[i.to_u64()], pos[j.to_u64()], pos[k.to_u64()])
+        let area = pj.sub(pi).cross(pk.sub(pi)).length() * 0.5
+        for q in [i, j, k] { mass[q.to_u64()] += area * f.density / 3.0 }
+    }
+    for i in 0..pos.len() { let _ = b.particle(pos[i], std.f32.max(mass[i], 0.00001)) }
+    b.vert = move id
+    b.idx = m.idx.clone()
+    b.thread_edges()
+    b
+}
+/// Links along every triangle edge, and across every pair of triangles to resist folding.
+fn Body.thread_edges(mut b: Body) {
+    let seen: Map<u64, u32> = Map.new()
+    let n = b.tri.len() / 3
+    for t in 0..n { for e in 0..3u64 {
+        let (i, j, k) = (b.tri[t * 3 + e], b.tri[t * 3 + (e + 1) % 3], b.tri[t * 3 + (e + 2) % 3])
+        let key = edge_key(i, j)
+        if seen.get_view(key) is .Some(other) {
+            if other != k { b.link(other, k, BEND) }
+        } else {
+            seen.insert(key, k)
+            b.link(i, j, STRETCH)
+        }
+    } }
+}
+/// Texture coordinates and shared normals of a surface mesh.
+fn Body.take_surface(mut b: Body, m: geo.Mesh) {
+    let n = m.vertex_count()
+    b.uv = if m.uv.len() == n * 2 { m.uv.clone() } else { Vec.filled(n * 2, 0.0f32) }
+    // Vertices share a normal when they meet in position and already agreed on the direction.
+    let verts = [m.at(i) for i in 0..n]
+    let id = weld(verts, 0.0001)
+    let first: Vec<Vec<u32>> = []
+    for i in 0..n {
+        let g = id[i].to_u64()
+        if g == first.len() { first.push([]) }
+        let found = NONE
+        for c in first[g] { if found == NONE && m.normal_at(c.to_u64()).dot(m.normal_at(i)) > 0.6 { found = b.smooth[c.to_u64()] } }
+        if found == NONE {
+            found = b.smooth_n
+            b.smooth_n += 1
+        }
+        b.smooth.push(found)
+        first[g].push(i.to_u32())
+    }
+    let sharp: Vec<bool> = []
+    for g in first {
+        let s = false
+        for c in g { if b.smooth[c.to_u64()] != b.smooth[g[0].to_u64()] { s = true } }
+        sharp.push(s)
+    }
+    if sharp.contains(true) { b.hard = [sharp[k.to_u64()] for k in id] }
+}
+
+/// Holds a particle at a point in the world. Pinning again moves it there over the next tick.
+pub fn Body.pin(mut b: Body, p: u32, at: math.Vec3) { b.pin_to(Pin { p, at }) }
+/// Holds a particle to `bones[bone]`, at `local` in that bone's space. Set the bones with `Body.pose_bones`.
+pub fn Body.pin_bone(mut b: Body, p: u32, bone: u32, local: math.Vec3) { b.pin_to(Pin { p, bone, at: local }) }
+fn Body.pin_to(mut b: Body, pin: Pin) {
+    if pin.p.to_u64() >= b.x.len() { return }
+    if pin.give == 0.0 { b.w[pin.p.to_u64()] = 0.0 }
+    b.still = 0
+    for i in 0..b.pins.len() { if b.pins[i].p == pin.p {
+        b.pins[i] = pin
+        return
+    } }
+    b.pins.push(pin)
+    b.tethers.clear()
+}
+/// Pins every particle for which `pick(rest position)` is true where it is now.
+pub fn Body.pin_where(mut b: Body, pick: |math.Vec3| -> bool from {}) {
+    for i in 0..b.x.len() { if pick(b.rest[i]) { b.pin(i.to_u32(), b.x[i]) } }
+}
+/// The same, carried by a bone whose matrix now is `m`.
+pub fn Body.pin_bone_where(mut b: Body, bone: u32, m: math.Mat4, pick: |math.Vec3| -> bool from {}) {
+    let inv = m.try_inverse() ?? math.Mat4.IDENTITY
+    for i in 0..b.x.len() { if pick(b.rest[i]) { b.pin_bone(i.to_u32(), bone, inv.transform_point3(b.x[i])) } }
+    while b.bones.len() <= bone.to_u64() { b.bones.push(math.Mat4.IDENTITY) }
+    b.bones[bone.to_u64()] = m
+}
+pub fn Body.unpin(mut b: Body, p: u32) {
+    if p.to_u64() >= b.x.len() { return }
+    b.pins = [q for q in b.pins if q.p != p]
+    b.w[p.to_u64()] = b.free_w[p.to_u64()]
+    b.tethers.clear()
+    b.still = 0
+}
+/// Bone matrices for the next tick: joint to world.
+pub fn Body.pose_bones(mut b: Body, m: [math.Mat4]) {
+    b.bones.clear()
+    for k in m { b.bones.push(k) }
+    b.still = 0
+}
+/// Moves the whole body at once, without dragging it through the world.
+pub fn Body.teleport(mut b: Body, by: math.Mat4) {
+    for i in 0..b.x.len() {
+        b.x[i] = by.transform_point3(b.x[i])
+        b.old[i] = b.x[i]
+        b.v[i] = by.transform_vector3(b.v[i])
+    }
+    for i in 0..b.pins.len() { if b.pins[i].bone == NONE { b.pins[i].at = by.transform_point3(b.pins[i].at) } }
+}
+/// Pushes particles within `radius` of `at`, up to `impulse` newton seconds shared among them.
+pub fn Body.blow(mut b: Body, at: math.Vec3, radius: f32, impulse: math.Vec3) {
+    let sum: f32 = 0.0
+    for i in 0..b.x.len() { sum += std.f32.max(1.0 - b.x[i].distance(at) / radius, 0.0) }
+    if sum <= 0.0 { return }
+    for i in 0..b.x.len() { b.v[i] = b.v[i].add(impulse.scale(std.f32.max(1.0 - b.x[i].distance(at) / radius, 0.0) / sum * b.w[i])) }
+    b.still = 0
+}
+
+/// Shortest way along links from each particle to a pinned one.
+fn Body.tether(mut b: Body) {
+    b.tethers.clear()
+    if b.lines.len() > 0 || b.tets.len() > 0 { return }
+    let n = b.x.len()
+    let dist: Vec<f32> = Vec.filled(n, 1000000.0f32)
+    let from: Vec<u32> = Vec.filled(n, NONE)
+    for p in b.pins { if p.give == 0.0 {
+        dist[p.p.to_u64()] = 0.0
+        from[p.p.to_u64()] = p.p
+    } }
+    // Links are stored roughly in reading order, so sweeping both ways settles in a few rounds.
+    let moved = true
+    let round: u32 = 0
+    while moved && round < 64 {
+        moved = false
+        round += 1
+        for s in 0..b.links.len() {
+            let l = b.links[if round % 2 == 1 { s } else { b.links.len() - 1 - s }]
+            if l.kind == BEND { continue }
+            let (i, j) = (l.a.to_u64(), l.b.to_u64())
+            if dist[i] + l.rest < dist[j] - 0.00001 {
+                dist[j] = dist[i] + l.rest
+                from[j] = from[i]
+                moved = true
+            } else if dist[j] + l.rest < dist[i] - 0.00001 {
+                dist[i] = dist[j] + l.rest
+                from[i] = from[j]
+                moved = true
+            }
+        }
+    }
+    let slack = 1.02 + b.fabric.stretch * 20.0
+    for i in 0..n { if from[i] != NONE && from[i] != i.to_u32() { b.tethers.push(Tether { p: i.to_u32(), to: from[i], len: dist[i] * slack }) } }
+}
+
+/// The surface as it is now, for physics, export or tests.
+pub fn Body.mesh(b: Body) -> geo.Mesh {
+    let m = geo.Mesh { name: b.name.clone(), uv: b.uv.clone(), idx: b.idx.clone() }
+    for i in 0..b.surface_count() {
+        let p = b.surface_at(i)
+        for f in [p.x, p.y, p.z] { m.pos.push(f) }
+    }
+    m.smooth_normals()
+    m
+}
+fn Body.surface_count(b: Body) -> u64 { if b.skin.len() > 0 { b.skin.len() } else { b.vert.len() } }
+fn Body.surface_at(b: Body, i: u64) -> math.Vec3 { if b.skin.len() > 0 { b.skin[i].of(b.x) } else { b.x[b.vert[i].to_u64()] } }
+fn Mark.of(m: Mark, x: [math.Vec3]) -> math.Vec3 {
+    x[m.a.to_u64()].scale(m.wa).add(x[m.b.to_u64()].scale(m.wb)).add(x[m.c.to_u64()].scale(m.wc)).add(x[m.d.to_u64()].scale(m.wd))
+}
+/// Smallest box around the particles.
+pub fn Body.bounds(b: Body) -> math.Aabb {
+    let lo = math.Vec3.splat(std.f32.INFINITY)
+    let hi = lo.neg()
+    for p in b.x {
+        lo = lo.min(p)
+        hi = hi.max(p)
+    }
+    math.Aabb { min: lo, max: hi }
+}

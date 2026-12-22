@@ -1,0 +1,280 @@
+namespace cloth
+
+/// What is printed, woven or grown into a surface. Texture coordinates are metres on cloth.
+@derive(Copy, Eq) pub enum Pattern { Plain, Stripes, Checks, Bands, Disc, Hem, Cross, Twist, Wood, Stone }
+/// The surface of a body or of rubble. `Look {}` is plain light cotton.
+@derive(Copy) pub struct Look {
+    pub color: math.Vec3 = math.Vec3 { x: 0.75, y: 0.72, z: 0.66 }
+    pub rough: f32 = 0.85
+    pub metal: f32 = 0.0
+    /// Second and third colours of the pattern.
+    pub second: math.Vec3 = math.Vec3 { x: 0.5, y: 0.1, z: 0.08 }
+    pub third: math.Vec3 = math.Vec3 { x: 0.1, y: 0.2, z: 0.5 }
+    pub pattern: Pattern = Pattern.Plain
+    /// Metres per repeat, or width of a hem.
+    pub scale: f32 = 0.2
+    /// Width and height of the cloth in metres, for Bands, Disc, Hem and Cross.
+    pub w: f32 = 1.0
+    pub h: f32 = 1.0
+    /// Colour of the other side; negative x repeats the front.
+    pub lining: math.Vec3 = math.Vec3 { x: -1.0, y: 0.0, z: 0.0 }
+    /// Threads per metre, 0 smooth, 300 canvas, 700 cotton, and how deep they look, 0..1.
+    pub threads: f32 = 500.0
+    pub bump: f32 = 0.5
+    /// Soft glow at grazing angles, 0..1.
+    pub sheen: f32 = 0.4
+    /// Sunlight that comes through, 0..1.
+    pub translucency: f32 = 0.35
+    pub clearcoat: f32 = 0.0
+    /// Below 1 draws glass: background bent and tinted by `color`.
+    pub opacity: f32 = 1.0
+    /// How much lightness differs from piece to piece, 0..1.
+    pub vary: f32 = 0.0
+}
+fn Look.pack(l: Look) -> [f32; 24] {
+    let kind: f32 = match l.pattern { .Plain => 0.0, .Stripes => 1.0, .Checks => 2.0, .Bands => 3.0, .Disc => 4.0, .Hem => 5.0, .Cross => 6.0, .Twist => 7.0, .Wood => 8.0, .Stone => 9.0 }
+    [
+        l.color.x, l.color.y, l.color.z, l.rough, l.second.x, l.second.y, l.second.z, l.metal, l.third.x, l.third.y, l.third.z, kind
+        l.lining.x, l.lining.y, l.lining.z, l.scale, l.w, l.h, l.threads, l.bump, l.sheen, l.translucency, l.clearcoat, l.vary
+    ]
+}
+
+const IO: str = """
+struct Pose { m: mat4x4f };  // the last row holds look + 1 (0 keeps the vertex's), a seed, unused, unused
+@group(1) @binding(0) var<storage, read> poses: array<Pose>;
+struct V { @location(0) p: vec3f, @location(1) n: vec3f, @location(2) uv: vec2f, @location(3) k: vec2f, @builtin(instance_index) i: u32 };
+"""
+const DRAW: str = """
+struct Look { color: vec3f, rough: f32, second: vec3f, metal: f32, third: vec3f, kind: f32, lining: vec3f, scale: f32, w: f32, h: f32, threads: f32, bump: f32, sheen: f32, trans: f32, coat: f32, vary: f32 };
+@group(1) @binding(1) var<storage, read> looks: array<Look>;
+struct O { @builtin(position) p: vec4f, @location(0) w: vec3f, @location(1) n: vec3f, @location(2) uv: vec2f, @location(3) o: vec3f, @location(4) @interpolate(flat) look: u32, @location(5) @interpolate(flat) seed: f32 };
+@vertex fn vs(v: V) -> O {
+  let m = poses[u32(v.k.y) + v.i].m; let w = m[0].xyz * v.p.x + m[1].xyz * v.p.y + m[2].xyz * v.p.z + m[3].xyz;
+  let n = cross(m[1].xyz, m[2].xyz) * v.n.x + cross(m[2].xyz, m[0].xyz) * v.n.y + cross(m[0].xyz, m[1].xyz) * v.n.z;
+  let s = vec3f(length(m[0].xyz), length(m[1].xyz), length(m[2].xyz));
+  return O(bones.vp * vec4f(w, 1), w, n, v.uv, v.p * s, u32(select(v.k.x, m[0].w - 1.0, m[0].w > 0.5)), m[1].w);
+}
+fn hash3(p: vec3f) -> f32 { var q = fract(p * vec3f(0.1031, 0.1030, 0.0973)); q += dot(q, q.yxz + 33.33); return fract((q.x + q.y) * q.z); }
+fn noise(p: vec3f) -> f32 {
+  let i = floor(p); let f = fract(p); let u = f * f * (3.0 - 2.0 * f);
+  return mix(mix(mix(hash3(i), hash3(i + vec3f(1, 0, 0)), u.x), mix(hash3(i + vec3f(0, 1, 0)), hash3(i + vec3f(1, 1, 0)), u.x), u.y),
+             mix(mix(hash3(i + vec3f(0, 0, 1)), hash3(i + vec3f(1, 0, 1)), u.x), mix(hash3(i + vec3f(0, 1, 1)), hash3(i + vec3f(1, 1, 1)), u.x), u.y), u.z);
+}
+// Depth of the surface in metres at a point of the pattern.
+fn relief(l: Look, uv: vec2f, o: vec3f, seed: f32, fade: f32) -> f32 {
+  let k = u32(l.kind);
+  if (k == 7u) { return abs(sin(3.14159 * (3.0 * uv.x + uv.y / l.scale))) * l.scale * 0.12 * l.bump; }
+  if (k == 8u) { return (noise(vec3f(o.x * 3.0 + seed * 91.0, o.y * 40.0, o.z * 40.0)) * 0.6 + noise(vec3f(o.x * 11.0, o.y * 160.0, o.z * 160.0 + seed * 7.0)) * 0.4) * 0.004 * l.bump * fade; }
+  if (k == 9u) { let q = o + seed * 13.7; return (noise(q * 18.0) * 0.55 + noise(q * 55.0) * 0.3 * fade + noise(q * 170.0) * 0.15 * fade) * 0.02 * l.bump; }
+  if (l.threads <= 0.0) { return 0.0; }
+  let t = uv * l.threads * 3.14159; let over = sin(t.x) * sin(t.y); return (abs(over) + 0.35 * over) * l.bump * fade * 0.6 / l.threads;
+}
+fn paint(l: Look, uv: vec2f, o: vec3f, seed: f32) -> vec3f {
+  let k = u32(l.kind); let aa = fwidth(uv) + 1e-5; let c = l.color; let f = uv / vec2f(l.w, l.h); let fa = aa / vec2f(l.w, l.h);
+  switch (k) {
+    case 1u: { let t = abs(fract(uv.y / l.scale) - 0.5) * l.scale; return mix(c, l.second, smoothstep(-aa.y, aa.y, t - l.scale * 0.25)); }
+    case 2u: { let t = abs(fract(uv / l.scale) - 0.5) * l.scale; let s = smoothstep(-aa, aa, t - l.scale * 0.25); return mix(c, l.second, (s.x + s.y) * 0.5); }
+    case 3u: { return mix(mix(c, l.second, smoothstep(-fa.x, fa.x, f.x - 0.3333)), l.third, smoothstep(-fa.x, fa.x, f.x - 0.6667)); }
+    case 4u: { let d = length(uv - vec2f(l.w, l.h) * 0.5) - l.scale; return mix(l.second, c, smoothstep(-aa.x, aa.x, d)); }
+    case 5u: { let e = min(min(uv.x, l.w - uv.x), min(uv.y, l.h - uv.y)); let s = smoothstep(-aa.x, aa.x, e - l.scale); return mix(l.second, c, max(s, smoothstep(aa.x, -aa.x, abs(e - l.scale * 1.6) - l.scale * 0.12) * -1.0 + s)); }
+    case 6u: { let d = min(abs(uv.x - l.w * 0.36), abs(uv.y - l.h * 0.5)); return mix(mix(l.third, l.second, smoothstep(-aa.x, aa.x, d - l.scale * 0.5)), c, smoothstep(-aa.x, aa.x, d - l.scale)); }
+    case 7u: { return c * (0.55 + 0.45 * abs(sin(3.14159 * (3.0 * uv.x + uv.y / l.scale)))); }
+    case 8u: { let g = noise(vec3f(o.x * 2.0 + seed * 91.0, o.y * 30.0, o.z * 30.0 + noise(o * 3.0 + seed * 5.0) * 3.0)); return mix(c, l.second, g * 0.8); }
+    case 9u: { let q = o + seed * 13.7; return mix(c, l.second, smoothstep(0.35, 0.8, noise(q * 9.0) * 0.6 + noise(q * 60.0) * 0.4)); }
+    default: { return c; }
+  }
+}
+fn surface(i: O, front: bool) -> BonesSurface {
+  let l = looks[i.look]; var n = normalize(i.n) * select(-1.0, 1.0, front);
+  let dx = dpdx(i.w); let dy = dpdy(i.w); let ux = dpdx(i.uv); let uy = dpdy(i.uv); let ox = dpdx(i.o); let oy = dpdy(i.o);
+  let grain = select(select(l.threads, 160.0, u32(l.kind) >= 8u), 0.0, u32(l.kind) == 7u); let fade = saturate(1.0 - 1.4 * grain * max(length(dx), length(dy)));
+  let h = relief(l, i.uv, i.o, i.seed, fade); let hx = relief(l, i.uv + ux, i.o + ox, i.seed, fade) - h; let hy = relief(l, i.uv + uy, i.o + oy, i.seed, fade) - h;
+  let r1 = cross(dy, n); let r2 = cross(n, dx); let det = dot(dx, r1); n = normalize(abs(det) * n - sign(det) * (hx * r1 + hy * r2) + n * 1e-12);
+  var c = paint(l, i.uv, i.o, i.seed); if (!front && l.lining.x >= 0.0) { c = l.lining; }
+  c *= 1.0 + l.vary * (hash3(vec3f(i.seed * 511.0, 3.0, 7.0)) * 2.0 - 1.0);
+  var s = bones_surface(c, n, l.rough, l.metal); s.sheen = l.sheen; s.translucency = l.trans; s.clearcoat = l.coat; return s;
+}
+@fragment fn fs(i: O, @builtin(front_facing) front: bool) -> @location(0) vec4f { return vec4f(bones_fog(bones_light(surface(i, front), i.w, i.p.xy), i.w), 1.0); }
+@fragment fn glass(i: O, @builtin(front_facing) front: bool) -> @location(0) vec4f {
+  let l = looks[i.look]; let n = normalize(i.n) * select(-1.0, 1.0, front); let v = normalize(bones.eye.xyz - i.w); let nv = max(dot(n, v), 0.0);
+  let bend = (bones.view * vec4f(n, 0.0)).xy * vec2f(-0.012, 0.012); let uv = clamp(i.p.xy * bones.screen.zw + bend, vec2f(0.0), vec2f(1.0));
+  let behind = textureSampleLevel(bones_scene_color, bones_linear, uv, 0.0).rgb;
+  var s = bones_surface(vec3f(0.0), n, l.rough, 0.0); s.ior = 1.5; let f = 0.04 + 0.96 * pow(1.0 - nv, 5.0);
+  return vec4f(bones_fog(behind * mix(vec3f(1.0), l.color, saturate(0.35 / max(nv, 0.2))) * (1.0 - f) + bones_light(s, i.w, i.p.xy), i.w), 1.0);
+}
+"""
+const CAST: str = """
+@vertex fn vs(v: V) -> @builtin(position) vec4f { let m = poses[u32(v.k.y) + v.i].m; return bones_cast.vp * vec4f(m[0].xyz * v.p.x + m[1].xyz * v.p.y + m[2].xyz * v.p.z + m[3].xyz, 1); }
+"""
+
+priv struct Slot { vb: rhi.Buffer, ib: rhi.Buffer, vcap: u64, icap: u64, sum: u32 }
+@derive(Copy) priv struct Call { vb: u32, ib: u32, count: u32, first: u32, n: u32, glass: bool }
+
+/// Draws `World`s and `Rubble` through `gfx`: lit, shadowed, two-sided. Each frame: `clear`, `push` / `push_rubble`,
+/// `upload`, then `cast` in every shadow pass, `draw` in the opaque pass and `draw_late` in the late pass.
+pub struct Drape {
+    looks: Vec<f32> = []
+    glass_look: Vec<bool> = []
+    look_buf: rhi.Buffer
+    look_cap: u64 = 0
+    looks_sent: u64 = 0
+    poses: Vec<f32> = []
+    pose_buf: rhi.Buffer = rhi.Buffer {}
+    pose_cap: u64 = 0
+    layout: rhi.Layout
+    group: rhi.Group = rhi.Group {}
+    solid: rhi.Pipeline
+    clear_pane: rhi.Pipeline
+    shadow: rhi.Pipeline
+    slots: Vec<Slot> = []
+    used: u64 = 0
+    calls: Vec<Call> = []
+    board: Slot
+    link: Slot
+}
+fn vertices() -> Vec<rhi.VertexBuffer> {
+    [rhi.VertexBuffer { stride: 40, attrs: [rhi.Attr { format: rhi.VF_F32X3, offset: 0, location: 0 }, rhi.Attr { format: rhi.VF_F32X3, offset: 12, location: 1 }, rhi.Attr { format: rhi.VF_F32X2, offset: 24, location: 2 }, rhi.Attr { format: rhi.VF_F32X2, offset: 32, location: 3 }] }]
+}
+fn mesh_floats(m: geo.Mesh, look: f32, pose: f32) -> Vec<f32> {
+    let n = m.vertex_count()
+    let out: Vec<f32> = Vec.filled(n * FLOATS, 0.0f32)
+    for i in 0..n {
+        put_vertex(mut out, i, m.at(i), m.normal_at(i), if m.uv.len() > 0 { m.uv[i * 2] } else { 0.0 }, if m.uv.len() > 0 { m.uv[i * 2 + 1] } else { 0.0 }, look)
+        out[i * FLOATS + 9] = pose
+    }
+    out
+}
+fn slot(v: [f32], i: [u32]) -> Slot needs { rhi.Host } { Slot { vb: rhi.buffer_f32(v, rhi.BUF_VERTEX), ib: rhi.buffer_u32(i, rhi.BUF_INDEX), vcap: v.len(), icap: i.len(), sum: checksum(i) } }
+/// One link of a chain: a bent round bar, 1 long between the centres of its neighbours, along Y.
+fn link_mesh() -> geo.Mesh {
+    let m = geo.Mesh { name: "link" }
+    let (rings, sides) = (24u32, 8u32)
+    for r in 0..=rings { for s in 0..=sides {
+        let a = r.to_f32() / rings.to_f32() * std.f32.TAU
+        let b = s.to_f32() / sides.to_f32() * std.f32.TAU
+        // A stretched ring: half circles joined by straight sides. Radii are in units of two bar widths.
+        let out = math.Vec3.new(a.cos(), a.sin() * 0.36, 0.0)
+        let c = math.Vec3.new(a.cos() * 0.95, a.sin() * 0.36 + std.f32.clamp(a.sin() * 3.0, -1.0, 1.0) * 0.24, 0.0)
+        let n = out.normalize_or_zero().scale(b.cos()).add(math.Vec3.Z.scale(b.sin()))
+        let _ = m.add(c.add(n.mul(math.Vec3.new(0.45, 0.1, 0.45))), n, r.to_f32() / rings.to_f32(), s.to_f32() / sides.to_f32())
+    } }
+    for r in 0..rings { for s in 0..sides {
+        let i = r * (sides + 1) + s
+        m.tri(i, i + sides + 1, i + 1)
+        m.tri(i + 1, i + sides + 1, i + sides + 2)
+    } }
+    m
+}
+pub fn Drape.new(f: gfx.Frame) -> Drape needs { rhi.Host } {
+    let own = rhi.layout([rhi.Slot.read(0, rhi.VERTEX), rhi.Slot.read(1, rhi.FRAGMENT)])
+    let s = rhi.shader("${gfx.PRELUDE}${IO}${DRAW}")
+    let k = rhi.shader("${gfx.SHADOW_PRELUDE}${IO}${CAST}")
+    let (box, link) = (geo.box(math.Vec3.ONE), link_mesh())
+    Drape {
+        layout: own
+        look_buf: rhi.Buffer {}
+        solid: rhi.pipeline(rhi.PipelineDesc { vs: s, fs: s, layouts: [f.layout, own], cull: .None, depth_format: gfx.DEPTH, samples: gfx.SAMPLES, targets: [rhi.Target { format: gfx.HDR }], buffers: vertices() })
+        clear_pane: rhi.pipeline(rhi.PipelineDesc { vs: s, fs: s, fs_entry: "glass", layouts: [f.layout, own], cull: .Back, depth_format: gfx.DEPTH, depth_write: false, samples: gfx.SAMPLES, targets: [rhi.Target { format: gfx.HDR }], buffers: vertices() })
+        shadow: rhi.pipeline(rhi.PipelineDesc { vs: k, layouts: [f.cast_layout, own], cull: .None, depth_format: gfx.DEPTH, depth_cmp: .Less, depth_bias: 2, depth_slope: 2.0, buffers: vertices() })
+        board: slot(mesh_floats(box, 0.0, 0.0), box.idx)
+        link: slot(mesh_floats(link, 0.0, 0.0), link.idx)
+    }
+}
+/// Registers a surface; put the result in `Body.look`, `Body.plank_look` or a fracture recipe.
+pub fn Drape.look(mut d: Drape, l: Look) -> u32 {
+    for f in l.pack() { d.looks.push(f) }
+    d.glass_look.push(l.opacity < 1.0)
+    (d.glass_look.len() - 1).to_u32()
+}
+pub fn Drape.clear(mut d: Drape) {
+    d.calls.clear()
+    d.used = 0
+    d.poses.clear()
+    gfx.push_mat(mut d.poses, math.Mat4.IDENTITY)
+    d.poses[15] = 0.0
+}
+fn Drape.pose(mut d: Drape, m: math.Mat4, look: u32, seed: f32) {
+    for f in [m.x_axis.x, m.x_axis.y, m.x_axis.z, if look == NONE { 0.0 } else { look.to_f32() + 1.0 }, m.y_axis.x, m.y_axis.y, m.y_axis.z, seed, m.z_axis.x, m.z_axis.y, m.z_axis.z, 0.0, m.w_axis.x, m.w_axis.y, m.w_axis.z, 0.0] { d.poses.push(f) }
+}
+/// Vertices that change every frame; triangles are sent again only when they change.
+fn Drape.stream(mut d: Drape, v: [f32], i: [u32], sum: u32) -> u64 needs { rhi.Host } {
+    let k = d.used
+    d.used += 1
+    if k == d.slots.len() { d.slots.push(Slot { vb: rhi.Buffer {}, ib: rhi.Buffer {}, vcap: 0, icap: 0, sum: 0 }) }
+    if v.len() > d.slots[k].vcap {
+        if d.slots[k].vb.id != 0 { rhi.destroy_buffer(d.slots[k].vb) }
+        d.slots[k].vcap = v.len() + v.len() / 4
+        d.slots[k].vb = rhi.buffer(d.slots[k].vcap * 4, rhi.BUF_VERTEX | rhi.BUF_COPY_DST)
+    }
+    rhi.write_f32(d.slots[k].vb, 0, v)
+    if i.len() > d.slots[k].icap {
+        if d.slots[k].ib.id != 0 { rhi.destroy_buffer(d.slots[k].ib) }
+        d.slots[k].icap = i.len() + i.len() / 4
+        d.slots[k].ib = rhi.buffer(d.slots[k].icap * 4, rhi.BUF_INDEX | rhi.BUF_COPY_DST)
+        d.slots[k].sum = 0
+    }
+    if d.slots[k].sum != sum {
+        rhi.write_u32(d.slots[k].ib, 0, i)
+        d.slots[k].sum = sum
+    }
+    k
+}
+/// Adds a world as `World.pose(t, …)` left it.
+pub fn Drape.push(mut d: Drape, w: World, t: f32) needs { rhi.Host } {
+    for b in w.bodies {
+        if b.vert_count > 0 {
+            let k = d.stream(b.verts, b.drawn, b.drawn_sum)
+            d.calls.push(Call { vb: d.slots[k].vb.id, ib: d.slots[k].ib.id, count: b.drawn.len().to_u32(), first: 0, n: 1, glass: d.glass_look[b.look.to_u64()] })
+        }
+        let (boards, links): (Vec<math.Mat4>, Vec<math.Mat4>) = ([], [])
+        b.props(t, mut boards, mut links)
+        let first = (d.poses.len() / 16).to_u32()
+        for i in 0..boards.len() { d.pose(boards[i], b.plank_look, (i % 64).to_f32() / 64.0) }
+        for m in links { d.pose(m, b.look, 0.0) }
+        if boards.len() > 0 { d.calls.push(Call { vb: d.board.vb.id, ib: d.board.ib.id, count: 36, first, n: boards.len().to_u32(), glass: false }) }
+        if links.len() > 0 { d.calls.push(Call { vb: d.link.vb.id, ib: d.link.ib.id, count: d.link.icap.to_u32(), first: first + boards.len().to_u32(), n: links.len().to_u32(), glass: false }) }
+    }
+}
+/// Sends poses and looks. Call once, before recording passes.
+pub fn Drape.upload(mut d: Drape) needs { rhi.Host } {
+    let stale = d.group.id == 0
+    if d.poses.len() > d.pose_cap {
+        if d.pose_buf.id != 0 { rhi.destroy_buffer(d.pose_buf) }
+        d.pose_cap = d.poses.len() * 2
+        d.pose_buf = rhi.buffer(d.pose_cap * 4, rhi.BUF_STORAGE | rhi.BUF_COPY_DST)
+        stale = true
+    }
+    if d.looks.len() == 0 { let _ = d.look(Look {}) }
+    if d.looks.len() > d.look_cap {
+        if d.look_buf.id != 0 { rhi.destroy_buffer(d.look_buf) }
+        d.look_cap = d.looks.len() * 2
+        d.look_buf = rhi.buffer(d.look_cap * 4, rhi.BUF_STORAGE | rhi.BUF_COPY_DST)
+        d.looks_sent = 0
+        stale = true
+    }
+    rhi.write_f32(d.pose_buf, 0, d.poses)
+    if d.looks_sent != d.looks.len() {
+        rhi.write_f32(d.look_buf, 0, d.looks)
+        d.looks_sent = d.looks.len()
+    }
+    if stale {
+        if d.group.id != 0 { rhi.destroy_group(d.group) }
+        d.group = rhi.group(d.layout, [rhi.Bind.buffer(0, d.pose_buf), rhi.Bind.buffer(1, d.look_buf)])
+    }
+}
+fn Drape.record(d: Drape, mut c: rhi.Cmd, p: rhi.Pipeline, glass: bool) {
+    c.pipeline(p)
+    c.group(1, d.group)
+    for k in d.calls {
+        if k.glass != glass || k.count == 0 { continue }
+        c.vertices(0, rhi.Buffer { id: k.vb }, 0)
+        c.indices(rhi.Buffer { id: k.ib })
+        c.draw_indexed(k.count, k.n, 0, 0, k.first)
+    }
+}
+/// Inside `Frame.begin_shadow`. Glass casts none.
+pub fn Drape.cast(d: Drape, mut c: rhi.Cmd) { d.record(mut c, d.shadow, false) }
+/// Inside `Frame.begin_opaque`.
+pub fn Drape.draw(d: Drape, mut c: rhi.Cmd) { d.record(mut c, d.solid, false) }
+/// Inside `Frame.begin_late`: glass.
+pub fn Drape.draw_late(d: Drape, mut c: rhi.Cmd) { d.record(mut c, d.clear_pane, true) }
