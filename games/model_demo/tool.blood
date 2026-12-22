@@ -1,0 +1,85 @@
+namespace model_demo
+
+const USAGE: str = """
+model_demo                                      the gallery
+model_demo look FILE [OUT.png] [name=value …]   turntable picture and report
+model_demo view FILE OUT.png "35 20" [zoom]     one picture
+model_demo compare FILE REFERENCE.png [view]    differences with a picture, in words
+model_demo obj FILE OUT.obj [name=value …]      Wavefront export
+model_demo print FILE                           the recipe, tidied
+model_demo guide [topic]                        how to write recipes
+"""
+fn read(path: str) -> Vec<u8> needs { std.sys.Fs } { std.sys.Fs.read(path) catch { _ => [] } }
+fn say(t: str) needs { std.sys.Stdio } { std.sys.Stdio.write_out(std.bytes.of_str("${t}\n")) catch { _ => {} } }
+
+/// Runs one command; the exit status says whether it worked.
+fn tool(a: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } {
+    if a[0] == "guide" {
+        say(model.guide(if a.len() > 1 { a[1] } else { "" }))
+        return 0
+    }
+    if a.len() < 2 {
+        say(USAGE)
+        return 1
+    }
+    let text = std.text.from_utf8(read(a[1])) ?? ""
+    if text.is_empty() {
+        say("cannot read ${a[1]}")
+        return 1
+    }
+    let set = ""
+    let names: Vec<str> = []
+    for i in 2..a.len() { if a[i].contains("=") { set.push(" ${a[i]}") } else { names.push(a[i].clone()) } }
+    if a[0] == "print" {
+        let r = model.parse_recipe(text) catch { model.Bad { text: t } => {
+            say(t)
+            return 1
+        } }
+        say(r.print())
+        return 0
+    }
+    let t0 = std.perf.now_ns()
+    let k = model.build_text(text, set) catch { model.Bad { text: t } => {
+        say(t)
+        return 1
+    } }
+    let t1 = std.perf.now_ns()
+    let m = k.finish(model.Bake {})
+    let t2 = std.perf.now_ns()
+    if a[0] == "look" {
+        say(model.check(k))
+        let t3 = std.perf.now_ns()
+        let pic = model.turntable(m, 420)
+        let out = if names.len() > 0 { names[0].clone() } else { "build/look.png" }
+        std.sys.Fs.write(out, model.png(pic)) catch { _ => say("cannot write ${out}") }
+        let tris: u64 = 0
+        for g in m.meshes { tris += g.triangle_count() }
+        say("${tris} triangles baked; build ${(t1 - t0) / 1000000} ms, bake ${(t2 - t1) / 1000000} ms, picture ${(std.perf.now_ns() - t3) / 1000000} ms; ${out}")
+        return 0
+    }
+    if a[0] == "view" && names.len() > 0 {
+        let v = model.view_named(if names.len() > 1 { names[1] } else { "35 18" }) ?? model.View {}
+        if names.len() > 2 { v.zoom = (std.num.parse_f64(names[2]) ?? 1.0).to_f32() }
+        v.fine = 3
+        std.sys.Fs.write(names[0], model.png(model.Scene.new(m, "", 0.0).render(v, 1000, 1000))) catch { _ => say("cannot write ${names[0]}") }
+        return 0
+    }
+    if a[0] == "obj" && names.len() > 0 {
+        let stem = names[0].replace(".obj", "")
+        let (o, l) = model.obj(m, stem.split("/")[stem.split("/").len() - 1])
+        std.sys.write_text("${stem}.obj", o) catch { _ => say("cannot write ${stem}.obj") }
+        std.sys.write_text("${stem}.mtl", l) catch { _ => say("cannot write ${stem}.mtl") }
+        return 0
+    }
+    if a[0] == "compare" && names.len() > 0 {
+        let q = image.decode(read(names[0]), image.Caps {}) catch { _ => {
+            say("cannot read the picture ${names[0]}")
+            return 1
+        } }
+        let r = geo.Image { w: q.w, h: q.h, pixels: q.pixels.clone() }
+        say(model.compare(m, r, if names.len() > 1 { names[1] } else { "auto" }))
+        return 0
+    }
+    say(USAGE)
+    1
+}

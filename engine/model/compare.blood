@@ -1,0 +1,160 @@
+namespace model
+
+const GRID: u64 = 96
+/// A subject cut from its background and scaled to one height: coverage and colour on a grid three units wide.
+priv struct Cut { on: Vec<bool>, col: Vec<math.Vec3>, aspect: f32 }
+
+/// Marks the pixels of a picture that belong to its subject: by alpha, or else everything that a flood of the border
+/// colour cannot reach.
+pub fn subject(m: geo.Image) -> Vec<bool> {
+    let (w, h) = (m.w.to_u64(), m.h.to_u64())
+    let clear = false
+    for i in 0..w * h { if m.pixels[i * 4 + 3] < 200 { clear = true } }
+    if clear { return [m.pixels[i * 4 + 3] >= 128 for i in 0..w * h] }
+    let on: Vec<bool> = Vec.filled(w * h, true)
+    let todo: Vec<u32> = []
+    for x in 0..w { for i in [x, (h - 1) * w + x] { if on[i] {
+        on[i] = false
+        todo.push(i.to_u32())
+    } } }
+    for y in 0..h { for i in [y * w, y * w + w - 1] { if on[i] {
+        on[i] = false
+        todo.push(i.to_u32())
+    } } }
+    while todo.try_pop() is .Some(i0) {
+        let i = i0.to_u64()
+        let (x, y) = (i % w, i / w)
+        for d in 0..4u32 {
+            if (d == 0 && x == 0) || (d == 1 && x + 1 == w) || (d == 2 && y == 0) || (d == 3 && y + 1 == h) { continue }
+            let j = if d == 0 { i - 1 } else if d == 1 { i + 1 } else if d == 2 { i - w } else { i + w }
+            if !on[j] { continue }
+            let far: i32 = 0
+            for k in 0..3u64 { far += (m.pixels[i * 4 + k].to_i32() - m.pixels[j * 4 + k].to_i32()).abs() }
+            if far < 14 {
+                on[j] = false
+                todo.push(j.to_u32())
+            }
+        }
+    }
+    on
+}
+fn cut_out(m: geo.Image, on: [bool]) -> Option<Cut> {
+    let (w, h) = (m.w.to_u64(), m.h.to_u64())
+    let (x0, y0, x1, y1) = (w, h, 0u64, 0u64)
+    for y in 0..h { for x in 0..w { if on[y * w + x] {
+        x0 = std.num.min(x0, x)
+        x1 = std.num.max(x1, x + 1)
+        y0 = std.num.min(y0, y)
+        y1 = std.num.max(y1, y + 1)
+    } } }
+    if x1 <= x0 || y1 <= y0 { return .None }
+    let c = Cut { on: Vec.filled(GRID * 3 * GRID, false), col: Vec.filled(GRID * 3 * GRID, math.Vec3.ZERO), aspect: (x1 - x0).to_f32() / (y1 - y0).to_f32() }
+    let step_ = (y1 - y0).to_f32() / GRID.to_f32()
+    let mid = (x0 + x1).to_f32() * 0.5
+    for j in 0..GRID { for i in 0..GRID * 3 {
+        let x = mid + (i.to_f32() + 0.5 - GRID.to_f32() * 1.5) * step_
+        let y = y0.to_f32() + (j.to_f32() + 0.5) * step_
+        if x < 0.0 || x >= w.to_f32() || y >= h.to_f32() { continue }
+        let k = y.to_u64() * w + x.to_u64()
+        c.on[j * GRID * 3 + i] = on[k]
+        c.col[j * GRID * 3 + i] = v3(m.pixels[k * 4].to_f32(), m.pixels[k * 4 + 1].to_f32(), m.pixels[k * 4 + 2].to_f32()).scale(1.0 / 255.0)
+    } }
+    .Some(c)
+}
+fn overlap(a: Cut, b: Cut) -> f32 {
+    let (both, any) = (0.0f32, 0.0f32)
+    for i in 0..a.on.len() {
+        if a.on[i] && b.on[i] { both += 1.0 }
+        if a.on[i] || b.on[i] { any += 1.0 }
+    }
+    both / fmax(any, 1.0)
+}
+fn row_width(c: Cut, j: u64) -> f32 {
+    let n: f32 = 0.0
+    for i in 0..GRID * 3 { if c.on[j * GRID * 3 + i] { n += 1.0 } }
+    n / GRID.to_f32()
+}
+/// How the model differs from a reference picture in outline and colour, in words an agent can act on. `view` is a view
+/// name, `yaw pitch`, or `auto` to look for the closest side.
+pub fn compare(m: geo.Model, reference: geo.Image, view: str) -> str needs { std.tasks.Tasks } {
+    let .Some(want) = cut_out(reference, subject(reference)) else { return "the reference picture shows nothing but background" }
+    let s = Scene.new(m, "", 0.0)
+    let best = View { floor: false }
+    let name = view.clone()
+    if view == "auto" {
+        let score: f32 = -1.0
+        for yaw in [0.0f32, 90.0, 180.0, 270.0, 35.0, -35.0, 145.0, 215.0] { for pitch in [2.0f32, 18.0, 40.0] {
+            let v = View { yaw, pitch, floor: false, fine: 1 }
+            let r = s.render(v, 128, 128)
+            let mask = [r.pixels[i * 4 + 3] >= 128 for i in 0..128u64 * 128]
+            if cut_out(r, mask) is .Some(c) {
+                let q = overlap(want, c)
+                if q > score {
+                    score = q
+                    best = v
+                }
+            }
+        } }
+        name = "yaw ${digits(best.yaw)} pitch ${digits(best.pitch)}"
+    } else if view_named(view) is .Some(v) { best = View { yaw: v.yaw, pitch: v.pitch, floor: false } } else { return "unknown view `${view}`; use front, right, back, left, top, bottom, auto, or yaw and pitch such as \"35 20\"" }
+    best.fine = 2
+    let r = s.render(best, 320, 320)
+    let mask = [r.pixels[i * 4 + 3] >= 128 for i in 0..320u64 * 320]
+    let .Some(have) = cut_out(r, mask) else { return "the model is empty" }
+    let o: Vec<str> = []
+    let same = overlap(want, have)
+    o.push("seen from ${name}: outlines overlap ${digits((same * 100.0).round())} % (${if same > 0.93 { "very close" } else if same > 0.82 { "close" } else if same > 0.65 { "roughly right" } else { "far off" }})")
+    let k = want.aspect / have.aspect
+    if (k - 1.0).abs() > 0.04 { o.push("- the reference is ${percent(k)} ${if k > 1.0 { "wider" } else { "narrower" }} for its height (width/height ${round2(want.aspect)} against ${round2(have.aspect)})") }
+    for q in [(0.05f32, "at the very top"), (0.2f32, "at 80 % of the height"), (0.4f32, "at 60 %"), (0.6f32, "at 40 %"), (0.8f32, "at 20 %"), (0.95f32, "at the foot")] {
+        let j = (q.0 * GRID.to_f32()).to_u64()
+        let (a, b) = (row_width(want, j), row_width(have, j))
+        if (a - b).abs() > 0.05 && (a - b).abs() > fmax(a, b) * 0.12 { o.push("- ${q.1} make it ${if a > b { "wider" } else { "narrower" }}: ${digits((a / want.aspect * 100.0).round())} % of the full width in the reference, ${digits((b / have.aspect * 100.0).round())} % in the model") }
+    }
+    let rows = ["top", "middle", "bottom"]
+    let cols = ["left", "centre", "right"]
+    let wide = fmax(want.aspect, have.aspect) * GRID.to_f32()
+    for cy in 0..3u64 { for cx in 0..3u64 {
+        let (miss, extra, all) = (0.0f32, 0.0f32, 0.0f32)
+        let (ca, cb, n) = (math.Vec3.ZERO, math.Vec3.ZERO, 0.0f32)
+        for j in cy * GRID / 3..(cy + 1) * GRID / 3 { for i in 0..GRID * 3 {
+            let x = (i.to_f32() - GRID.to_f32() * 1.5) / wide + 0.5
+            if x < cx.to_f32() / 3.0 || x >= (cx + 1).to_f32() / 3.0 { continue }
+            let g = j * GRID * 3 + i
+            all += 1.0
+            if want.on[g] && !have.on[g] { miss += 1.0 } else if have.on[g] && !want.on[g] { extra += 1.0 } else if want.on[g] {
+                ca = ca.add(want.col[g])
+                cb = cb.add(have.col[g])
+                n += 1.0
+            }
+        } }
+        let place = "${rows[cy]} ${cols[cx]}"
+        if miss > all * 0.14 { o.push("- ${place}: something is missing (${digits((miss / all * 100.0).round())} % of that part of the picture)") }
+        if extra > all * 0.14 { o.push("- ${place}: too much (${digits((extra / all * 100.0).round())} % that the reference does not have)") }
+        if n > all * 0.15 {
+            let d = ca.sub(cb).scale(1.0 / n)
+            let light = (d.x + d.y + d.z) / 3.0
+            let words: Vec<str> = []
+            if light.abs() > 0.12 { words.push(if light > 0.0 { "lighter" } else { "darker" }) }
+            if d.x - light > 0.08 { words.push("redder") }
+            if d.y - light > 0.06 { words.push("greener") }
+            if d.z - light > 0.08 { words.push("bluer") }
+            if light - d.z > 0.1 && d.x - light <= 0.08 { words.push("yellower") }
+            if words.len() > 0 {
+                let c = ca.scale(1.0 / n)
+                o.push("- ${place}: the reference is ${std.text.join(words, " and ")} (about ${hex(c)})")
+            }
+        }
+    } }
+    if o.len() == 1 { o.push("no difference worth a change at this size") }
+    std.text.join(o, "\n")
+}
+fn percent(k: f32) -> str { "${digits(((if k > 1.0 { k - 1.0 } else { 1.0 - k }) * 100.0).round())} %" }
+fn hex(c: math.Vec3) -> str {
+    let t = "#"
+    for x in [c.x, c.y, c.z] {
+        let b = byte(x).to_u64()
+        for d in [b / 16, b % 16] { t.push("0123456789abcdef"[d..d + 1]) }
+    }
+    t
+}

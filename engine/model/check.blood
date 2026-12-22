@@ -1,0 +1,175 @@
+namespace model
+
+/// Usual longest side in metres of things people model, to notice slips of scale.
+const USUAL: str = "chair 1 table 1.8 lantern 0.4 sword 1.1 chest 0.9 crate 1 barrel 1 car 4.5 truck 8 ship 30 boat 6 house 10 tower 20 castle 40 tree 8 robot 2.5 dragon 6 guitar 1 camera 0.2 teapot 0.3 mug 0.12 bottle 0.3 spaceship 25 plane 12 helicopter 12 bicycle 1.8 motorbike 2.2 person 1.8 dog 0.9 cat 0.6 horse 2.4 fish 0.5 lamp 0.6 clock 0.4 book 0.25 key 0.08 coin 0.03 shield 0.9 axe 1 hammer 0.4 cannon 2.5 windmill 14 bridge 20 bench 1.6 bed 2.1 phone 0.15 hydrant 0.8 mushroom 0.2 anvil 0.7 cart 2.5 train 15 rocket 30 drone 0.5 helmet 0.35 throne 2 well 2.2"
+
+/// What is wrong or odd about a model, and its size, in words. Lines that start with `!` want fixing.
+pub fn check(k: Kit) -> str {
+    let o: Vec<str> = []
+    let world = k.world()
+    let bodies: Vec<Solid> = []
+    let boxes: Vec<math.Aabb> = []
+    let tris: u64 = 0
+    for i in 0..k.parts.len() {
+        let s = k.parts[i].body.clone()
+        s.triangulate()
+        s.transform(world[i])
+        tris += s.faces()
+        boxes.push(s.bounds())
+        bodies.push(move s)
+    }
+    let whole = k.bounds()
+    let d = whole.max.sub(whole.min)
+    let size = fmax(d.length(), 0.000001)
+    let count: u64 = 0
+    for b in bodies { if b.faces() > 0 { count += 1 } }
+    o.push("size ${round2(d.x)} x ${round2(d.y)} x ${round2(d.z)} m (width x, height y, length z), ${count} parts, ${tris} triangles before baking, ${k.finishes.len()} materials")
+    if d.x.max(d.y).max(d.z) > 500.0 { o.push("! larger than 500 m: are the numbers metres?") }
+    if d.x.max(d.y).max(d.z) < 0.01 { o.push("! smaller than 1 cm: are the numbers metres?") }
+    let words = USUAL.split(" ")
+    for i in 0..words.len() / 2 { if k.name.contains(words[i * 2]) {
+        let want = num(words[i * 2 + 1])
+        let have = d.x.max(d.y).max(d.z)
+        if have > want * 5.0 || have < want / 5.0 { o.push("! a ${words[i * 2]} is usually about ${words[i * 2 + 1]} m, this one is ${round2(have)} m") }
+        break
+    } }
+    if whole.min.y.abs() > size * 0.01 { o.push("- the lowest point is ${round2(whole.min.y.abs())} m ${if whole.min.y < 0.0 { "below" } else { "above" }} y=0; props usually stand on 0") }
+    let mid = whole.min.add(whole.max).scale(0.5)
+    if v2(mid.x, mid.z).length() > size * 0.2 { o.push("- the model is off centre by (${round2(mid.x)}, ${round2(mid.z)}) in x and z") }
+    let holes: Vec<str> = []
+    let turned: Vec<str> = []
+    for i in 0..bodies.len() {
+        let s = k.parts[i].body
+        if s.faces() == 0 { continue }
+        let open = s.open_edges()
+        if open > 0 { holes.push("${k.parts[i].name} (${open})") } else if s.volume() < 0.0 { turned.push(k.parts[i].name.clone()) }
+    }
+    if holes.len() > 0 { o.push("! open edges, so light and physics leak: ${some(holes)}") }
+    if turned.len() > 0 { o.push("! faces point inwards, add `flip=1`: ${some(turned)}") }
+    // Which parts touch: overlapping boxes, then real distance between surfaces.
+    let trees = [b.tree() for b in bodies]
+    let group = [i for i in 0..bodies.len()]
+    let reach = size * 0.004
+    for i in 0..bodies.len() {
+        if bodies[i].faces() == 0 { continue }
+        for j in 0..i {
+            if bodies[j].faces() == 0 || root(group, i) == root(group, j) { continue }
+            if touches(bodies[i], trees[i], boxes[i], bodies[j], trees[j], boxes[j], reach) {
+                let (a, b) = (root(group, i), root(group, j))
+                group[std.num.max(a, b)] = std.num.min(a, b)
+            }
+        }
+    }
+    let ground = bodies.len()
+    let main_ = ground
+    let most: u64 = 0
+    for i in 0..bodies.len() {
+        if bodies[i].faces() == 0 { continue }
+        let n: u64 = 0
+        for j in 0..bodies.len() { if bodies[j].faces() > 0 && root(group, j) == root(group, i) { n += 1 } }
+        if n > most {
+            most = n
+            main_ = root(group, i)
+        }
+    }
+    let loose: Vec<str> = []
+    for i in 0..bodies.len() {
+        if bodies[i].faces() == 0 || root(group, i) != i || i == main_ { continue }
+        let low = std.f32.MAX
+        for j in 0..bodies.len() { if bodies[j].faces() > 0 && root(group, j) == i { low = fmin(low, boxes[j].min.y) } }
+        if low - whole.min.y > reach { loose.push(k.parts[i].name.clone()) }
+    }
+    if loose.len() > 0 { o.push("! floating, touching nothing: ${some(loose)}") }
+    // Walls thinner than the eye or a shadow map can hold.
+    let thin: Vec<str> = []
+    for i in 0..bodies.len() {
+        let s = bodies[i]
+        if s.faces() == 0 { continue }
+        let least = std.f32.MAX
+        let stride = s.faces() / 60 + 1
+        for f in 0..s.faces() {
+            if f % stride != 0 { continue }
+            let n = s.normal(f)
+            if n.length_sq() < 0.5 { continue }
+            let h = trees[i].ray(s.centre(f).sub(n.scale(size * 0.00002)), n.neg(), size, false)
+            if h.0 > 0.0 && s.normal(h.1.to_u64()).dot(n) < -0.9 { least = fmin(least, h.0) }
+        }
+        if least < size * 0.0012 { thin.push("${k.parts[i].name} (${round2(least * 1000.0)} mm)") }
+    }
+    if thin.len() > 0 { o.push("- very thin for a model of this size: ${some(thin)}") }
+    if tris > 60000 { o.push("- heavy: ${tris} triangles; lower `style detail`, raise a blob's cell, or use lods()") }
+    if k.finishes.len() > 14 { o.push("- ${k.finishes.len()} materials mean that many draw calls; reuse a few") }
+    let bad = false
+    for l in o { if l.starts_with("!") { bad = true } }
+    if !bad { o.push("sound: closed, facing out, nothing floating") }
+    std.text.join(o, "\n")
+}
+fn some(v: [str]) -> str {
+    let t = ""
+    for i in 0..std.num.min(v.len(), 8) { t.push(if i == 0 { v[i].clone() } else { ", ${v[i]}" }) }
+    if v.len() > 8 { t.push(" and ${v.len() - 8} more") }
+    t
+}
+fn root(g: [u64], i0: u64) -> u64 {
+    let i = i0
+    while g[i] != i { i = g[i] }
+    i
+}
+fn touches(a: Solid, ta: Bvh, ba: math.Aabb, b: Solid, tb: Bvh, bb: math.Aabb, reach: f32) -> bool {
+    let r = math.Vec3.splat(reach)
+    if !math.Aabb.new(ba.min.sub(r), ba.max.add(r)).intersects(bb) { return false }
+    for p in a.p { if near_box(p, bb, reach) && (tb.nearest(p, reach).1 != NONE || tb.inside(p)) { return true } }
+    for p in b.p { if near_box(p, ba, reach) && (ta.nearest(p, reach).1 != NONE || ta.inside(p)) { return true } }
+    // Crossing without any corner near: edges through faces.
+    for i in 0..a.idx.len() {
+        let (p, e) = (a.p[a.idx[i].to_u64()], a.p[a.idx[i - i % 3 + (i + 1) % 3].to_u64()])
+        let len = p.distance(e)
+        if len > reach && tb.ray(p, e.sub(p).scale(1.0 / len), len, true).0 >= 0.0 { return true }
+    }
+    for i in 0..b.idx.len() {
+        let (p, e) = (b.p[b.idx[i].to_u64()], b.p[b.idx[i - i % 3 + (i + 1) % 3].to_u64()])
+        let len = p.distance(e)
+        if len > reach && ta.ray(p, e.sub(p).scale(1.0 / len), len, true).0 >= 0.0 { return true }
+    }
+    false
+}
+fn near_box(p: math.Vec3, b: math.Aabb, r: f32) -> bool { p.x >= b.min.x - r && p.y >= b.min.y - r && p.z >= b.min.z - r && p.x <= b.max.x + r && p.y <= b.max.y + r && p.z <= b.max.z + r }
+
+/// Wavefront OBJ text and its material library; write them as `name.obj` and `name.mtl`.
+pub fn obj(m: geo.Model, name: str) -> (str, str) {
+    let o = std.text.Builder.new()
+    let l = std.text.Builder.new()
+    o.push_str("mtllib ${name}.mtl\n")
+    for i in 0..m.materials.len() {
+        let k = m.materials[i]
+        l.push_str("newmtl m${i}\nKd ${k.albedo.x} ${k.albedo.y} ${k.albedo.z}\nPr ${k.rough}\nPm ${k.metal}\nKe ${k.emissive.x} ${k.emissive.y} ${k.emissive.z}\nd ${if k.alpha is .Blend { k.opacity } else { 1.0f32 }}\n")
+    }
+    let world = pose(m, "", 0.0)
+    let base: u64 = 1
+    for n in 0..m.nodes.len() {
+        if m.nodes[n].mesh < 0 { continue }
+        let g = m.meshes[m.nodes[n].mesh.to_u64()]
+        o.push_str("o ${m.nodes[n].name}\nusemtl m${g.material}\n")
+        let w = if g.joints.len() > 0 { math.Mat4.IDENTITY } else { world[n] }
+        for i in 0..g.vertex_count() {
+            let p = w.transform_point3(g.at(i))
+            o.push_str("v ${p.x} ${p.y} ${p.z}")
+            if g.color.len() > 0 { o.push_str(" ${g.color[i * 4]} ${g.color[i * 4 + 1]} ${g.color[i * 4 + 2]}") }
+            o.push_str("\n")
+        }
+        for i in 0..g.vertex_count() {
+            let q = w.transform_vector3(g.normal_at(i))
+            o.push_str("vn ${q.x} ${q.y} ${q.z}\nvt ${g.uv[i * 2]} ${g.uv[i * 2 + 1]}\n")
+        }
+        for t in 0..g.triangle_count() {
+            o.push_str("f")
+            for c in 0..3u64 {
+                let i = g.idx[t * 3 + c].to_u64() + base
+                o.push_str(" ${i}/${i}/${i}")
+            }
+            o.push_str("\n")
+        }
+        base += g.vertex_count()
+    }
+    (move o.finish(), move l.finish())
+}
