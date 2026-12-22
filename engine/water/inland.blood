@@ -1,0 +1,288 @@
+namespace water
+
+/// Character of a river or lake.
+@derive(Copy) pub struct Style {
+    pub look: Look = Look {}
+    /// Steepness of the small waves: 0.01 glassy, 0.06 lively, 0.15 rough.
+    pub ripple: f32 = 0.05
+    /// Whitewater where it runs fast: 0 none, 1 natural.
+    pub foam: f32 = 1.0
+}
+/// Clear, green, quick to foam.
+pub fn Style.mountain() -> Style { Style { look: Look { absorb: math.Vec3.new(0.42, 0.10, 0.14), scatter: math.Vec3.new(0.02, 0.085, 0.075) }, ripple: 0.09 } }
+/// Brown and slow; the bed is out of sight after half a metre.
+pub fn Style.muddy() -> Style { Style { look: Look { absorb: math.Vec3.new(1.6, 2.4, 4.2), scatter: math.Vec3.new(0.17, 0.115, 0.055) }, ripple: 0.05, foam: 0.5 } }
+/// A mirror with dark depths.
+pub fn Style.still() -> Style { Style { look: Look { absorb: math.Vec3.new(0.55, 0.22, 0.30), scatter: math.Vec3.new(0.010, 0.034, 0.028) }, ripple: 0.014, foam: 0.6 } }
+
+/// A river as a line of points on its surface, from source to mouth. Steep stretches become rapids, near-vertical ones falls.
+pub struct River {
+    pub points: Vec<math.Vec3>
+    /// Metres, one per point, or a single one for all.
+    pub width: Vec<f32> = [6.0]
+    /// Cubic metres per second. A brook 1, a mountain river 20, a lowland river 300.
+    pub flow: f32 = 12.0
+    /// Bed roughness (Manning): 0.03 smooth, 0.05 boulders.
+    pub bed: f32 = 0.04
+    pub style: Style = Style {}
+}
+/// Still water inside a closed outline (x, z), either way round.
+pub struct Lake {
+    pub outline: Vec<math.Vec2>
+    pub level: f32
+    pub style: Style = Style {}
+}
+
+/// One cross section of a river.
+@derive(Copy) priv struct Station { p: math.Vec3, dir: math.Vec2, half: f32, along: f32, speed: f32, depth: f32, foam: f32, drop: f32 }
+@derive(Copy) priv struct Box2 { x0: f32, z0: f32, x1: f32, z1: f32 }
+priv struct Course { stations: Vec<Station>, boxes: Vec<Box2>, style: Style }
+/// A river mouth pushing into a lake.
+@derive(Copy) priv struct Jet { x: f32, z: f32, dir: math.Vec2, half: f32, speed: f32, foam: f32, level: f32 }
+
+/// Rivers and lakes as physics sees them. Pure data: usable without a GPU.
+pub struct Inland { courses: Vec<Course> = [], pub lakes: Vec<Lake> = [], jets: Vec<Jet> = [] }
+
+const CHUNK: u64 = 16
+
+/// Returns a sentence saying what to change when the data makes no sense, else an empty string.
+pub fn River.problem(r: River) -> str {
+    if r.points.len() < 2 { return "a river needs at least 2 points" }
+    if r.width.len() != 1 && r.width.len() != r.points.len() { return "give a river one width, or one per point" }
+    for w in r.width { if w <= 0.0 { return "river widths must be positive" } }
+    if r.flow <= 0.0 { return "river flow must be positive, in cubic metres per second" }
+    for i in 1..r.points.len() { if r.points[i].y > r.points[i - 1].y + 0.001 { return "river point ${i} lies higher than the one before it; water runs downhill" } }
+    ""
+}
+/// The smoothed centreline, for carving beds: x, height of the surface, z, half width. Empty when `problem` is not.
+pub fn River.path(r: River) -> Vec<math.Vec4> {
+    if !r.problem().is_empty() { return [] }
+    [math.Vec4.new(s.p.x, s.p.y, s.p.z, s.half) for s in survey(r).stations]
+}
+pub fn Inland.new(move rivers: Vec<River>, move lakes: Vec<Lake>) -> Inland {
+    let o = Inland { lakes: move lakes }
+    for r in rivers {
+        if !r.problem().is_empty() { continue }
+        let c = survey(r)
+        let e = c.stations[c.stations.len() - 1]
+        o.courses.push(move c)
+        for l in o.lakes { if inside(l.outline, e.p.x, e.p.z) { o.jets.push(Jet { x: e.p.x, z: e.p.z, dir: e.dir, half: e.half, speed: e.speed, foam: e.foam, level: l.level }) } }
+    }
+    o
+}
+fn spline(a: f32, b: f32, c: f32, d: f32, t: f32) -> f32 { b + 0.5 * t * (c - a + t * (2.0 * a - 5.0 * b + 4.0 * c - d + t * (3.0 * (b - c) + d - a))) }
+/// Cross sections about a third of a width apart, with depth and speed from Manning's formula.
+fn survey(r: River) -> Course {
+    let v: Vec<Station> = []
+    let n = r.points.len()
+    let along: f32 = 0.0
+    for i in 0..n - 1 {
+        let (p0, p1, p2, p3) = (r.points[if i > 0 { i - 1 } else { 0 }], r.points[i], r.points[i + 1], r.points[std.num.min(i + 2, n - 1)])
+        let (w1, w2) = if r.width.len() == 1 { (r.width[0], r.width[0]) } else { (r.width[i], r.width[i + 1]) }
+        let len = p2.distance(p1)
+        let steps = std.num.max((len / std.f32.max(0.18 * (w1 + w2) * 0.5, 0.25)).ceil().to_u32(), 1)
+        for k in 0..steps + (if i == n - 2 { 1 } else { 0 }) {
+            let t = k.to_f32() / steps.to_f32()
+            // Height is monotone between points: a curve there would make water run uphill.
+            let q = math.Vec3.new(spline(p0.x, p1.x, p2.x, p3.x, t), lerp(p1.y, p2.y, t), spline(p0.z, p1.z, p2.z, p3.z, t))
+            if v.len() > 0 { along += q.distance(v[v.len() - 1].p) }
+            v.push(Station { p: q, dir: math.Vec2.new(1.0, 0.0), half: 0.5 * lerp(w1, w2, t), along, speed: 1.0, depth: 1.0, foam: 0.0, drop: 0.0 })
+        }
+    }
+    let m = v.len()
+    for i in 0..m {
+        let (a, b) = (v[if i > 1 { i - 2 } else { 0 }], v[std.num.min(i + 2, m - 1)])
+        let flat = math.Vec2.new(b.p.x - a.p.x, b.p.z - a.p.z)
+        let run = std.f32.max(flat.length(), 0.001)
+        let s = clampf((a.p.y - b.p.y) / run, 0.0005, 4.0)
+        let q = r.flow / (2.0 * v[i].half)
+        let depth = clampf((q * r.bed / s.sqrt()).pow(0.6), 0.03, 30.0)
+        let dir = if run > 0.01 { flat.scale(1.0 / run) } else if i > 0 { v[i - 1].dir } else { v[i].dir }
+        v[i] = Station { dir, speed: std.f32.min(q / depth, 9.0), depth, drop: smooth(0.5, 1.6, s), ..v[i] }
+    }
+    // Rapids make foam where the flow is faster than its own waves; the river carries it on.
+    let carried: f32 = 0.0
+    for i in 0..m {
+        let x = v[i]
+        let froude = x.speed / (GRAVITY * x.depth).sqrt()
+        let made = std.f32.max(smooth(0.65, 1.7, froude) * 0.8, x.drop) * r.style.foam
+        if i > 0 { carried *= (-(x.along - v[i - 1].along) / (2.5 * std.f32.max(x.speed, 0.3))).exp() }
+        carried = std.f32.max(carried, made)
+        v[i].foam = carried
+    }
+    let boxes: Vec<Box2> = []
+    let i: u64 = 0
+    while i < m {
+        let b = Box2 { x0: 1000000000.0, z0: 1000000000.0, x1: -1000000000.0, z1: -1000000000.0 }
+        for k in i..std.num.min(i + CHUNK + 1, m) {
+            let s = v[k]
+            b = Box2 { x0: std.f32.min(b.x0, s.p.x - s.half), z0: std.f32.min(b.z0, s.p.z - s.half), x1: std.f32.max(b.x1, s.p.x + s.half), z1: std.f32.max(b.z1, s.p.z + s.half) }
+        }
+        boxes.push(b)
+        i += CHUNK
+    }
+    Course { stations: v, boxes, style: r.style }
+}
+fn inside(o: [math.Vec2], x: f32, z: f32) -> bool {
+    let c = false
+    let j = o.len() - 1
+    for i in 0..o.len() {
+        let (a, b) = (o[i], o[j])
+        if (a.y > z) != (b.y > z) && x < (b.x - a.x) * (z - a.y) / (b.y - a.y) + a.x { c = !c }
+        j = i
+    }
+    c
+}
+/// The river surface at (x, z), if any: height, current and depth.
+fn Course.at(c: Course, x: f32, z: f32) -> Option<Surface> {
+    let best: f32 = 1.0
+    let out: Option<Surface> = .None
+    for q in 0..c.boxes.len() {
+        let b = c.boxes[q]
+        if x < b.x0 || x > b.x1 || z < b.z0 || z > b.z1 { continue }
+        for i in q * CHUNK..std.num.min((q + 1) * CHUNK, c.stations.len() - 1) {
+            let (s, e) = (c.stations[i], c.stations[i + 1])
+            let (ex, ez) = (e.p.x - s.p.x, e.p.z - s.p.z)
+            let t = clampf(((x - s.p.x) * ex + (z - s.p.z) * ez) / std.f32.max(ex * ex + ez * ez, 0.000001), 0.0, 1.0)
+            let (dx, dz) = (x - s.p.x - ex * t, z - s.p.z - ez * t)
+            let u = (dx * dx + dz * dz).sqrt() / lerp(s.half, e.half, t)
+            if u >= best { continue }
+            best = u
+            let v = lerp(s.speed, e.speed, t) * 1.4 * (1.0 - u * u)
+            let d = s.dir.lerp(e.dir, t).normalize_or_zero()
+            let len = std.f32.max((ex * ex + ez * ez).sqrt(), 0.01)
+            let fall = (e.p.y - s.p.y) / len
+            out = .Some(Surface { height: lerp(s.p.y, e.p.y, t), normal: math.Vec3.new(-fall * d.x, 1.0, -fall * d.y).normalize_or_zero(), velocity: math.Vec3.new(d.x * v, clampf(fall, -4.0, 0.0) * v, d.y * v), depth: lerp(s.depth, e.depth, t) * (1.0 - u * u) })
+        }
+    }
+    out
+}
+fn Inland.jet(o: Inland, x: f32, z: f32, level: f32) -> (math.Vec2, f32) {
+    let v = math.Vec2.new(0.0, 0.0)
+    let foam: f32 = 0.0
+    for j in o.jets {
+        if (j.level - level).abs() > 0.01 { continue }
+        let d = math.Vec2.new(x - j.x, z - j.z)
+        let a = std.f32.max(d.dot(j.dir), 0.0)
+        let r = (d.length_sq() - a * a).sqrt()
+        // A free jet widens by a fifth of its way and slows as it does.
+        let wide = j.half + 0.22 * a
+        let k = (-(r * r) / (wide * wide) * 1.5).exp() * j.half / wide
+        v = v.add(j.dir.scale(j.speed * k))
+        foam += j.foam * k * (-a / (3.0 * j.speed + 2.0 * j.half)).exp()
+    }
+    (v, foam)
+}
+/// The river or lake at (x, z), if there is one. Rivers win over the lakes they run into, except where they are lower.
+pub fn Inland.surface(o: Inland, x: f32, z: f32) -> Option<Surface> {
+    let out: Option<Surface> = .None
+    for l in o.lakes { if inside(l.outline, x, z) {
+        let v = o.jet(x, z, l.level).0
+        out = .Some(Surface { height: l.level, velocity: math.Vec3.new(v.x, 0.0, v.y) })
+    } }
+    for c in o.courses { if c.at(x, z) is .Some(s) { if s.height >= (if out is .Some(q) { q.height } else { -1000000.0 }) { out = .Some(s) } } }
+    out
+}
+/// The current that carries a drifting thing at (x, z), m/s; zero on land.
+pub fn Inland.flow(o: Inland, x: f32, z: f32) -> math.Vec3 { if o.surface(x, z) is .Some(s) { s.velocity } else { math.Vec3.ZERO } }
+
+/// Level and look of the river or lake a lens is in or just above.
+fn Inland.pool(o: Inland, eye: math.Vec3) -> Option<(f32, Look)> {
+    let .Some(s) = o.surface(eye.x, eye.z) else { return .None }
+    if eye.y > s.height + 0.3 { return .None }
+    for l in o.lakes { if l.level == s.height { return .Some((s.height, l.style.look)) } }
+    for c in o.courses { if c.at(eye.x, eye.z) is .Some(_) { return .Some((s.height, c.style.look)) } }
+    .None
+}
+
+// Meshes: position, current xz, along and across the stream, foam, fall, style, depth.
+const INLAND_FLOATS: u64 = 12
+priv struct Mesh2 { v: Vec<f32> = [], idx: Vec<u32> = [] }
+fn Mesh2.add(mut m: Mesh2, f: [f32; 12]) { for x in f { m.v.push(x) } }
+
+fn Inland.mesh(o: Inland, ground: Option<geo.Heights>) -> Mesh2 {
+    let m = Mesh2 {}
+    for ci in 0..o.courses.len() {
+        let c = o.courses[ci]
+        let base = (m.v.len() / INLAND_FLOATS).to_u32()
+        for s in c.stations {
+            for k in 0..13u32 {
+                let u = k.to_f32() / 6.0 - 1.0
+                // A little wider than told, so banks cut the edge; without banks it thins out.
+                let w = s.half * 1.12 * u
+                let (x, z) = (s.p.x - s.dir.y * w, s.p.z + s.dir.x * w)
+                let v = s.speed * 1.4 * std.f32.max(1.0 - 0.8 * u * u, 0.0)
+                let bed = if ground is .Some(g) { s.p.y - g.height(x, z) } else { s.depth * (1.0 - u * u) }
+                m.add([x, s.p.y, z, s.dir.x * v, s.dir.y * v, s.along, w, s.foam, s.drop, ci.to_f32(), bed, u])
+            }
+        }
+        for i in 0..c.stations.len().to_u32() - 1 { for k in 0..12u32 {
+            let a = base + i * 13 + k
+            for q in [a, a + 1, a + 13, a + 1, a + 14, a + 13] { m.idx.push(q) }
+        } }
+    }
+    for li in 0..o.lakes.len() { o.lake_mesh(mut m, li, ground) }
+    m
+}
+/// Square cells over the lake; corners that fall outside slide onto the outline.
+fn Inland.lake_mesh(o: Inland, mut m: Mesh2, li: u64, ground: Option<geo.Heights>) {
+    let l = o.lakes[li]
+    if l.outline.len() < 3 { return }
+    let (lo, hi) = (l.outline[0], l.outline[0])
+    for p in l.outline {
+        lo = lo.min(p)
+        hi = hi.max(p)
+    }
+    let cell = std.f32.max(std.f32.max(hi.x - lo.x, hi.y - lo.y) / 120.0, 1.0)
+    let nx = ((hi.x - lo.x) / cell).ceil().to_u64() + 2
+    let nz = ((hi.y - lo.y) / cell).ceil().to_u64() + 2
+    let wet: Vec<bool> = Vec.filled(nx * nz, false)
+    for j in 0..nz { for i in 0..nx { wet[j * nx + i] = inside(l.outline, lo.x + (i.to_f32() - 0.5) * cell, lo.y + (j.to_f32() - 0.5) * cell) } }
+    let id: Vec<u32> = Vec.filled(nx * nz, 0u32)
+    for j in 0..nz - 1 { for i in 0..nx - 1 {
+        let q = [j * nx + i, j * nx + i + 1, (j + 1) * nx + i, (j + 1) * nx + i + 1]
+        if !(wet[q[0]] || wet[q[1]] || wet[q[2]] || wet[q[3]]) { continue }
+        for k in q {
+            if id[k] > 0 { continue }
+            let p = math.Vec2.new(lo.x + ((k % nx).to_f32() - 0.5) * cell, lo.y + ((k / nx).to_f32() - 0.5) * cell)
+            if !wet[k] { p = nearest_on(l.outline, p) }
+            let (v, foam) = o.jet(p.x, p.y, l.level)
+            let bed = if ground is .Some(g) { l.level - g.height(p.x, p.y) } else { 0.25 * p.distance(nearest_on(l.outline, p)) }
+            id[k] = (m.v.len() / INLAND_FLOATS).to_u32() + 1
+            m.add([p.x, l.level, p.y, v.x, v.y, 0.0, 0.0, foam, 0.0, (o.courses.len() + li).to_f32(), bed, 0.0])
+        }
+        for k in [q[0], q[2], q[1], q[1], q[2], q[3]] { m.idx.push(id[k] - 1) }
+    } }
+}
+fn nearest_on(o: [math.Vec2], p: math.Vec2) -> math.Vec2 {
+    let best = o[0]
+    let j = o.len() - 1
+    for i in 0..o.len() {
+        let e = o[i].sub(o[j])
+        let t = clampf(p.sub(o[j]).dot(e) / std.f32.max(e.length_sq(), 0.000001), 0.0, 1.0)
+        let q = o[j].add(e.scale(t))
+        if q.distance_sq(p) < best.distance_sq(p) { best = q }
+        j = i
+    }
+    best
+}
+
+test "a river runs downhill, fastest in the middle, and carries things into the lake" {
+    let r = River { points: [math.Vec3.new(0.0, 10.0, 0.0), math.Vec3.new(50.0, 8.0, 5.0), math.Vec3.new(54.0, 2.0, 5.0), math.Vec3.new(100.0, 1.0, 0.0)], width: [8.0], flow: 10.0 }
+    assert r.problem() == ""
+    let l = Lake { outline: [math.Vec2.new(95.0, -40.0), math.Vec2.new(180.0, -40.0), math.Vec2.new(180.0, 40.0), math.Vec2.new(95.0, 40.0)], level: 1.0 }
+    let o = Inland.new([r], [l])
+    let mid = o.flow(25.0, 2.5)
+    let side = o.flow(25.0, 5.4)
+    assert mid.x > 0.5 && side.x > 0.0 && side.x < mid.x
+    assert o.flow(25.0, 60.0).length() == 0.0
+    assert o.flow(110.0, 0.0).x > o.flow(170.0, 0.0).x && o.flow(110.0, 0.0).x > 0.1
+    assert (o.surface(150.0, 20.0) is .Some(s)) && s.height == 1.0
+    let m = o.mesh(.None)
+    assert m.idx.len() > 1000
+    for i in m.idx { assert i.to_u64() * INLAND_FLOATS < m.v.len() }
+}
+test "bad rivers say what is wrong" {
+    let r = River { points: [math.Vec3.new(0.0, 1.0, 0.0), math.Vec3.new(9.0, 3.0, 0.0)] }
+    assert r.problem().contains("downhill")
+}
