@@ -1,22 +1,120 @@
+/// Landscapes from recipes or a few words, seen with a fly camera.
+///   LAND=alpine|island|canyon|dunes|volcano|hills|coast|moon, or any words; RECIPE=file; CAM=x,z,height,yaw,pitch
+///   (metres above the ground, degrees); MAP=out.png draws a relief map and quits; PRINT=1 logs the recipe.
+/// WASD and QE fly, arrows or the mouse turn, Shift is fast.
 namespace terrain_demo
 
+pub struct Game {
+    app: app.App
+    frame: gfx.Frame
+    map: terrain.Map
+    view: terrain.View
+    env: gfx.Environment
+    eye: math.Vec3
+    yaw: f32
+    pitch: f32
+}
+
+fn numbers(s: str) -> Vec<f32> { [(std.num.parse_f64(p) ?? 0.0).to_f32() for p in s.split(",")] }
+
+fn land() -> terrain.Recipe needs { rhi.Plat } fails { terrain.Bad } {
+    if app.env("RECIPE") is .Some(path) {
+        let b = app.load_now(path) ?? fail terrain.Bad { why: "cannot read the recipe '${path}'" }
+        return terrain.Recipe.parse(std.text.from_utf8(b) ?? "")?
+    }
+    terrain.Recipe.describe(app.env("LAND") ?? "alpine valley with a lake and snowy peaks")?
+}
+/// Builds the land asked for, or gentle hills after a line saying what was wrong with it.
+fn build() -> terrain.Map needs { rhi.Plat, std.tasks.Tasks } {
+    let hills = terrain.Recipe { steps: [.Noise(terrain.Noise {})] }
+    let r = land() catch { terrain.Bad { why } => {
+        app.log("terrain: ${why}")
+        hills.clone()
+    } }
+    if app.env("SAMPLES") is .Some(s) { r.samples = (std.num.parse_u64(s) ?? 1024).to_u32() }
+    if app.env("PRINT") is .Some(_) { app.log(r.print()) }
+    loop {
+        let t = rhi.Plat.now_ms()
+        let m = terrain.build(r) catch { terrain.Bad { why } => {
+            app.log("terrain: ${why}")
+            r = hills.clone()
+            continue
+        } }
+        app.log("built ${r.name} in ${(rhi.Plat.now_ms() - t).round()} ms: ${m.water.rivers.len()} rivers, ${m.water.lakes.len()} lakes")
+        return m
+    }
+}
+
+pub fn init() -> Game needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
+    let a = app.App.open("Bones terrain", 1280, 720)
+    let f = gfx.Frame.new()
+    let m = build()
+    let v = terrain.View.new(f, m, terrain.ViewDesc {})
+    let cam = numbers(app.env("CAM") ?? "0,900,60,0,-4")
+    let e = gfx.Environment { sun_dir: math.Vec3.new(-0.55, 0.42, -0.35), sun_color: math.Vec3.new(7.0, 6.2, 5.0), fog_density: 0.00016, fog_falloff: 0.0012, shadow_distance: 260.0 }
+    let g = Game { app: a, frame: f, view: v, env: e, eye: math.Vec3.new(cam[0], m.heights.height(cam[0], cam[1]) + cam[2], cam[1]), yaw: cam[3] / 57.29578, pitch: cam[4] / 57.29578, map: m }
+    g
+}
+fn Game.fly(mut g: Game) {
+    let i = g.app.input
+    let dt = g.app.dt
+    g.yaw += i.axis(app.KEY_LEFT, app.KEY_RIGHT) * dt * 1.2
+    g.pitch = std.f32.clamp(g.pitch + i.axis(app.KEY_DOWN, app.KEY_UP) * dt, -1.5, 1.5)
+    if i.button[1] {
+        g.yaw += i.mouse_dx * 0.004
+        g.pitch = std.f32.clamp(g.pitch - i.mouse_dy * 0.004, -1.5, 1.5)
+    }
+    let speed: f32 = if i.held(app.KEY_LSHIFT) { 260.0 } else { 26.0 }
+    let fwd = g.forward()
+    let side = math.Vec3.new(-fwd.z, 0.0, fwd.x).normalize_or_zero()
+    g.eye = g.eye.add(fwd.scale(i.axis(app.KEY_S, app.KEY_W) * speed * dt)).add(side.scale(i.axis(app.KEY_A, app.KEY_D) * speed * dt))
+    g.eye.y = std.f32.max(g.eye.y + i.axis(app.KEY_Q, app.KEY_E) * speed * dt, g.map.heights.height(g.eye.x, g.eye.z) + 1.7)
+}
+fn Game.forward(g: Game) -> math.Vec3 { math.Vec3.new(g.yaw.sin() * g.pitch.cos(), g.pitch.sin(), -(g.yaw.cos() * g.pitch.cos())) }
+
+pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
+    if !g.app.begin() { return }
+    g.fly()
+    let cam = gfx.Camera { eye: g.eye, target: g.eye.add(g.forward()), near: 0.2, fov: 0.95 }
+    g.frame.begin(g.app.w, g.app.h, g.app.time, cam, g.env, [])
+    g.view.update(mut g.map, g.frame)
+    let c = rhi.Cmd.new()
+    g.view.compute(mut c, 4)
+    for k in 0..gfx.CASCADES {
+        g.frame.begin_shadow(mut c, k)
+        g.view.cast(mut c)
+        c.end()
+    }
+    g.frame.begin_opaque(mut c)
+    g.view.draw(mut c)
+    c.end()
+    g.frame.begin_late(mut c)
+    c.end()
+    g.frame.finish(mut c)
+    let _ = c.submit()
+    g.app.end()
+}
 pub fn main() -> u8 {
     provide { rhi.Host, rhi.Plat, std.tasks.PoolTasks } {
-        let words = app.env("LAND") ?? "alpine valley with a lake and snowy peaks"
-        let r = terrain.Recipe.describe(words) catch { terrain.Bad { why } => {
-            app.log(why)
-            return 1
-        } }
-        if app.env("PRINT") is .Some(_) { app.log(r.print()) }
-        let t0 = std.perf.now_ns()
-        let m = terrain.build(r) catch { terrain.Bad { why } => {
-            app.log(why)
-            return 1
-        } }
-        app.log("built in ${(std.perf.now_ns() - t0) / 1000000} ms, ${m.water.rivers.len()} rivers, ${m.water.lakes.len()} lakes")
-        let p = m.picture(1000)
-        let png = image.png_encode(image.Image { w: p.w, h: p.h, pixels: p.pixels }) catch { _ => return 1 }
-        let _ = rhi.Plat.file_write(app.env("MAP") ?? "build/map.png", png)
+        if app.env("MAP") is .Some(path) {
+            let m = build()
+            let p = m.picture(1000)
+            let png = image.png_encode(image.Image { w: p.w, h: p.h, pixels: p.pixels }) catch { _ => return 1 }
+            return if rhi.Plat.file_write(path, png) == 0 { 0 } else { 1 }
+        }
+        let g = init()
+        let t = std.perf.now_ns()
+        while !g.app.quit { frame(mut g) }
+        app.log("cpu ms per frame ${(std.perf.now_ns() - t).to_f64() / 1000000.0 / g.app.frame.to_f64()}, triangles ${g.view.triangles} + ${g.view.cast_triangles} per cascade")
+        app.log("gpu ms: opaque ${rhi.timing(1)} late ${rhi.timing(2)} post ${rhi.timing(3)} terrain compute ${rhi.timing(4)}")
         0
+    }
+}
+@export("bones_start") pub fn web_start() -> u64 { provide { rhi.Host, rhi.Plat, par.Web } { std.hot.box_new(init()) } }
+@export("bones_frame") pub fn web_frame(h: u64) {
+    provide { rhi.Host, rhi.Plat, par.Web } {
+        let g: Game = std.hot.box_take(h)
+        frame(mut g)
+        std.hot.box_put(h, move g)
     }
 }
