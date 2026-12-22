@@ -1,0 +1,128 @@
+namespace agent
+
+/// One finished zone: index into the names, start and length in microseconds since the frame began, nesting depth.
+@derive(Copy) priv struct Zone { name: u32, start: f32, len: f32, depth: u32 }
+priv struct FrameRecord { tick: u64, at_us: f64, cpu_ms: f32, zones: Vec<Zone>, gpu: Vec<f32>, draws: u32, triangles: u64, passes: u32, dispatches: u32, allocs: u64 }
+
+/// Frame time runs to the end of the last zone, or to the next frame in a game without zones.
+/// Records CPU zones, GPU timer slots, draw counts and heap allocations of every frame while `on`.
+pub struct Profile {
+    pub on: bool = false
+    names: Vec<str> = []
+    slots: Vec<str> = []
+    frames: Vec<FrameRecord> = []
+    /// The frame being recorded.
+    now: FrameRecord
+    recording: bool = false
+    first_ms: f64 = 0.0
+    start_ms: f64 = 0.0
+    /// End of the last zone: what follows is waiting for the display or the GPU.
+    mark_ms: f64 = 0.0
+    allocs0: u64 = 0
+    stack: Vec<(u32, f64)> = []
+    timings: Vec<f32> = []
+}
+fn blank_frame() -> FrameRecord { FrameRecord { tick: 0, at_us: 0.0, cpu_ms: 0.0, zones: [], gpu: [], draws: 0, triangles: 0, passes: 0, dispatches: 0, allocs: 0 } }
+pub fn Profile.new() -> Profile {
+    let slots: Vec<str> = Vec.filled(33, "")
+    slots[1] = "opaque"
+    slots[2] = "late"
+    slots[3] = "post"
+    Profile { slots, now: blank_frame(), timings: Vec.filled(32, 0.0f32) }
+}
+fn Profile.reset(mut p: Profile, now_ms: f64) {
+    p.frames.clear()
+    p.stack.clear()
+    p.recording = false
+    p.first_ms = now_ms
+}
+fn Profile.name_slot(mut p: Profile, slot: u32, name: str) { if p.slots[slot.to_u64()] != name { p.slots[slot.to_u64()] = name.clone() } }
+fn Profile.start_frame(mut p: Profile, now_ms: f64, tick: u64) {
+    if !p.on || p.frames.len() >= MAX_FRAMES { return }
+    p.recording = true
+    p.start_ms = now_ms
+    p.allocs0 = std.perf.heap_allocs()
+    p.mark_ms = 0.0
+    p.now = blank_frame()
+    p.now.tick = tick
+    p.now.at_us = (now_ms - p.first_ms) * 1000.0
+}
+fn Profile.end_frame(mut p: Profile, now_ms: f64) needs { rhi.Host } {
+    if !p.recording { return }
+    p.recording = false
+    while p.stack.len() > 0 { p.close(now_ms) }
+    p.now.cpu_ms = ((if p.mark_ms > 0.0 { p.mark_ms } else { now_ms }) - p.start_ms).to_f32()
+    p.now.allocs = std.perf.heap_allocs() - p.allocs0
+    let _ = rhi.Host.timings(mut p.timings)
+    p.now.gpu = p.timings.clone()
+    let done = std.mem.replace(mut p.now, blank_frame())
+    p.frames.push(done)
+}
+fn Profile.open(mut p: Profile, name: str, now_ms: f64) {
+    let k: u64 = p.names.len()
+    for i in 0..p.names.len() {
+        if p.names[i] == name {
+            k = i
+            break
+        }
+    }
+    if k == p.names.len() { p.names.push(name.clone()) }
+    p.stack.push((k.to_u32(), now_ms))
+}
+fn Profile.close(mut p: Profile, now_ms: f64) {
+    let (name, start) = p.stack.pop() catch { NotFound => return }
+    p.mark_ms = now_ms
+    p.now.zones.push(Zone { name, start: ((start - p.start_ms) * 1000.0).to_f32(), len: ((now_ms - start) * 1000.0).to_f32(), depth: p.stack.len().to_u32() })
+}
+/// Walks a command list of `rhi.Cmd`; the opcodes are listed in rhi/cmd.blood.
+fn Profile.count(mut p: Profile, w: [u32]) {
+    // Words after the opcode; 1 and 3 depend on their contents.
+    let size: Vec<u64> = [0, 0, 1, 3, 4, 3, 6, 4, 4, 5, 2, 2, 0, 1, 3, 2, 5, 12, 12, 13, 3]
+    let i: u64 = 0
+    while i < w.len() {
+        let op = w[i].to_u64()
+        if op == 0 || op >= size.len() { return }
+        if op == 1 { p.now.passes += 1 }
+        if op == 13 { p.now.passes += 1 }
+        if op == 14 || op == 15 { p.now.dispatches += 1 }
+        if op >= 8 && op <= 11 { p.now.draws += 1 }
+        if op == 8 || op == 9 { p.now.triangles += w[i + 1].to_u64() / 3 * w[i + 2].to_u64() }
+        i += 1 + (if op == 1 { 1 + w[i + 1].to_u64() * 8 + 6 } else if op == 3 { 3 + w[i + 3].to_u64() } else { size[op] })
+    }
+}
+/// `"names":[..],"slots":{..},"rss":bytes,"frames":[[tick,at_us,cpu_ms,draws,triangles,passes,dispatches,allocs,[gpu..],[[name,start,len,depth]..]]..]`
+fn Profile.json(p: Profile) -> str {
+    let o = "\"names\":["
+    for n in p.names {
+        sep(mut o)
+        quote(mut o, n)
+    }
+    o.push("],\"slots\":{")
+    let used: Vec<u64> = []
+    for k in 1..33u64 {
+        let any = false
+        for f in p.frames { if f.gpu[k - 1] > 0.0 { any = true } }
+        if !any { continue }
+        used.push(k - 1)
+        sep(mut o)
+        o.push("\"${k}\":")
+        quote(mut o, if p.slots[k].is_empty() { "slot ${k}" } else { p.slots[k].clone() })
+    }
+    o.push("},\"rss\":${std.perf.rss_bytes() ?? 0},\"frames\":[")
+    for f in p.frames {
+        sep(mut o)
+        o.push("[${f.tick},${f.at_us},${f.cpu_ms},${f.draws},${f.triangles},${f.passes},${f.dispatches},${f.allocs},[")
+        for k in used {
+            sep(mut o)
+            o.push("${f.gpu[k]}")
+        }
+        o.push("],[")
+        for z in f.zones {
+            sep(mut o)
+            o.push("[${z.name},${z.start},${z.len},${z.depth}]")
+        }
+        o.push("]]")
+    }
+    o.push("]")
+    o
+}

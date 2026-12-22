@@ -1,0 +1,99 @@
+// Compiler front end: check, test, lint, build, with answers cut down to file, line, reason and fix.
+import { existsSync, readFileSync, rmSync, cpSync, writeFileSync, mkdirSync } from 'node:fs'
+import { join } from 'node:path'
+import { ROOT, Refusal, exec, lock, game, games, rel } from './core.mjs'
+import { signature } from './docs.mjs'
+
+const BLOOD = join(ROOT, 'tools/blood')
+// Advice for refusals whose own message does not say what to do.
+const FIX = {
+  type_mismatch: 'convert the value (.to_f32(), .to_u32(), .to_u64()) or pass the type it expects',
+  use_after_move: 'clone it before the move, or borrow (drop `move`)',
+  service_wiring: 'add `needs { rhi.Host }` (GPU) or `needs { rhi.Plat }` (window, files, audio) to this function and its callers',
+  untyped_literal: 'write the type: `let x: u64 = 5` or `5u64`',
+  unbound_name: 'check the spelling with: bones docs NAME; a new package also needs a Dep in package.blood',
+  argument_arity_mismatch: 'match the signature',
+  integer_overflow: 'use wider types, or @overflow(wrap) for hashes'
+}
+/// One diagnostic of the compiler as "file:line:col code: reason", the source line, and the fix.
+export function shorten(d) {
+  const head = d.split('\n')[0], m = /^(?:\[\w+\] )?rejected (\w+): ([\s\S]*?)(?: \(([^()]*)\))? at ([^\s:]+):(\d+):(\d+)/.exec(head); if (!m) return head.slice(0, 400)
+  const [, code, why, , file, line, col] = m, src = d.split('\n').find(l => l.startsWith(line + ' |'))?.replace(/^\d+ \|\s?/, '').trim(), hint = /did you mean ([\w.]+)/.exec(why)?.[1]
+  // The call being made: the signature is what the reader needs next.
+  const called = src && [...src.matchAll(/([A-Za-z_][\w.]*)\s*\(/g)].map(x => x[1]).find(n => signature(hint || n)), sig = signature(hint || called || '')
+  const more = d.split('\n').slice(1).filter(l => /^ at .*: `/.test(l)).map(l => l.trim().replace(/ \(expr \d+\)/, ''))
+  return [`${file}:${line}:${col} ${code}: ${why.replace(/ \(moved at expr \d+\)/, '')}`, src && `    ${src}`, ...more.map(l => '    ' + l), /did you mean|—|, so |: match/.test(why) || !FIX[code] ? null : `    fix: ${FIX[code]}`, sig && `    takes: ${sig}`].filter(Boolean).join('\n')
+}
+/// Pulls the compiler's refusals out of its plain output.
+export function refusals(text) {
+  const out = []; for (const l of text.split('\n')) if (/^(\[\w+\] )?rejected /.test(l)) out.push(l); else if (out.length) out[out.length - 1] += '\n' + l
+  return out.length ? out.map(shorten) : [text.trim().split('\n').slice(-12).join('\n')]
+}
+const json = t => { try { return JSON.parse(t.slice(t.indexOf('{'))) } catch { return null } }
+
+export async function check(ctx) {
+  const t0 = Date.now(), r = await exec(BLOOD, ['--json', 'check', '--all-errors'], ctx), j = json(r.out)
+  if (r.code === 0 && j?.ok !== false) return `ok: everything type checks (${((Date.now() - t0) / 1000).toFixed(1)} s)`
+  const all = j?.diagnostics?.length ? j.diagnostics.map(shorten) : refusals(r.all), syntax = all.filter(x => x.includes(' syntax_error: '))
+  // A file that does not parse makes everything that uses it fail too.
+  const list = syntax.length ? syntax : all, rest = all.length - list.length
+  throw new Refusal(`${list.length} error${list.length > 1 ? 's' : ''}\n${list.slice(0, 12).join('\n')}${list.length > 12 ? `\n… ${list.length - 12} more` : ''}${rest ? `\n${rest} other error${rest > 1 ? 's' : ''} may only follow from this` : ''}`)
+}
+export async function test(ctx, pkg, name) {
+  const r = await exec(BLOOD, ['--json', 'test', ...(pkg ? [pkg] : []), ...(name ? ['-k', name] : [])], { ...ctx, timeout: 900000, limit: 8 << 20 }), j = json(r.out)
+  if (!j?.choices?.length) { if (j && !j.diagnostics?.length && r.code !== 1) return `no tests${pkg ? ` in ${pkg}` : ''}`; throw new Refusal(refusals(j?.diagnostics?.join('\n') || r.all).slice(0, 12).join('\n')) }
+  const bad = j.choices.filter(c => !c.cached && !c.replay_passed && c.observation?.stop !== 'Complete'), ok = j.choices.length - bad.length
+  if (r.code === 0 && !bad.length) return `ok: ${j.choices.length} tests pass${pkg ? ` in ${pkg}` : ''}`
+  throw new Refusal(`${bad.length} of ${j.choices.length} tests fail\n` + bad.slice(0, 10).map(c => {
+    const d = c.refusal || c.observation?.detail || '', at = /\(?((?:engine|games)\/[^\s():]+:\d+)/.exec(d)?.[1] || '', why = d.split('\n').filter(l => l && !/^\s*#|backtrace/.test(l))
+    return `${at || c.name}  "${c.name}"\n    ${why.map(l => l.replace(/^blood (failure|trap): /, '').replace(/ in \S+:.*?(?= at |\(|$)/, '').trim()).slice(0, 4).join('\n    ')}`
+  }).join('\n') + (ok ? `\n${ok} pass` : ''))
+}
+export async function lint(ctx, pkg) {
+  const r = await exec(BLOOD, ['lint', ...(pkg ? [pkg.split('/')[1]] : [])], { ...ctx, limit: 4 << 20 })
+  const list = r.all.split('\n').flatMap(l => { const m = /^((?:engine|games)\/\S+?:\d+:\d+|[\w.]+): (warning|advice|error) lint\[(\w+)\] \([^)]*\): (.*?)(?: \| fix: (.*))?$/.exec(l); return m ? [{ at: m[1], level: m[2], name: m[3], why: m[4], fix: m[5] }] : [] }).filter(x => pkg ? x.at.startsWith(pkg + '/') || x.at.startsWith(pkg.split('/')[1] + '.') : /^(engine|games)\//.test(x.at))
+  return list.length ? `${list.length} finding${list.length > 1 ? 's' : ''}\n` + list.slice(0, 30).map(x => `${x.at} ${x.name}: ${x.why}${x.fix ? `\n    fix: ${x.fix}` : ''}`).join('\n') + (list.length > 30 ? `\n… ${list.length - 30} more; name a package to narrow it` : '') : 'ok: no findings'
+}
+
+/// Builds into the session's own folder and returns the program, or the folder of the web build.
+export function build(ctx, g, web) {
+  game(g)
+  return lock(`${ctx.session.name}-${g}-${web ? 'web' : 'native'}`, async () => {
+    if (!web) {
+      const exe = ctx.session.path('bin', g), r = await exec(BLOOD, ['build', `${g}.main`, '-o', exe], ctx)
+      if (r.code) throw new Refusal(`${g} does not build\n${refusals(r.all).slice(0, 8).join('\n')}`)
+      return exe
+    }
+    const dir = ctx.session.path('web', g, 'game.wasm').slice(0, -10), r = await exec(join(ROOT, 'tools/build-web.sh'), [g, dir], ctx)
+    if (r.code) throw new Refusal(`${g} does not build for the web\n${refusals(r.all).slice(0, 8).join('\n')}`)
+    return dir
+  })
+}
+
+/// Copies games/starter under a new name and wires in engine/agent.
+export function create(name) {
+  if (typeof name !== 'string' || !/^[a-z][a-z0-9_]{1,30}$/.test(name)) throw new Refusal(`"${name}" cannot be a game name`, 'use small letters, digits and _, starting with a letter')
+  if (existsSync(join(ROOT, 'games', name)) || existsSync(join(ROOT, 'engine', name)) || ['math', 'image', 'std', 'main'].includes(name)) throw new Refusal(`the name "${name}" is taken`, `pick another; games: ${games().join(', ')}`)
+  const from = join(ROOT, 'games/starter'), to = join(ROOT, 'games', name); cpSync(from, to, { recursive: true })
+  const swap = (f, pairs) => { let s = readFileSync(f, 'utf8'); for (const [a, b] of pairs) { if (!s.includes(a)) throw new Refusal(`games/starter has changed: "${a}" is missing`, 'update create() in tools/agent/build.mjs'); s = s.replaceAll(a, b) } writeFileSync(f, s) }
+  try {
+    swap(join(to, 'package.blood'), [['/// `starter`: the smallest lit game. Copy this folder to begin a new one.', `/// \`${name}\`: say here what the game is.`], ['"starter"', `"${name}"`], ['"starter.main"', `"${name}.main"`], ['deps: [', 'deps: [Dep { name: "agent" }, ']])
+    const src = join(to, name + '.blood'); cpSync(join(to, 'starter.blood'), src); rmSync(join(to, 'starter.blood'))
+    swap(src, [['namespace starter', `namespace ${name}`], ['/// The smallest lit game: hills, a crate you drive with WASD, a glass ball. Copy it to begin a new one.', `/// ${name}: hills, a crate you drive with WASD, a glass ball. Change it into your game.`], ['"Bones starter"', `"${name}"`],
+      ['    app: app.App\n', '    app: app.App\n    agent: agent.Agent\n'], ['Game { app: a,', 'Game { agent: agent.Agent.open(), app: a,'],
+      ['    if !g.app.begin() { return }\n', '    if !g.app.begin() { return }\n    if !g.agent.begin(mut g.app) { return }\n'],
+      ['    g.batch.clear()\n', `    // What tools and the playtester may see. Add a line for everything worth checking.
+    g.agent.player(g.pos, 0.0)
+    g.agent.control("left", app.KEY_A)
+    g.agent.control("right", app.KEY_D)
+    g.agent.control("forward", app.KEY_W)
+    g.agent.control("back", app.KEY_S)
+    g.agent.marker("ball", math.Vec3.new(3.0, g.ground.height(3.0, 0.0), 0.0))
+    g.agent.goal("ball", (g.pos.x - 3.0).abs() + g.pos.z.abs() < 2.0)
+    if !g.agent.drawing() { return g.app.end() }
+    g.agent.zone_start("draw")
+    g.batch.clear()\n`],
+      ['g.app.time, cam,', 'g.app.time, g.agent.view(cam),'], ['    let _ = c.submit()\n', '    g.agent.count(c)\n    let _ = c.submit()\n    g.agent.zone_end()\n']])
+  } catch (e) { rmSync(to, { recursive: true, force: true }); throw e }
+  return rel(to)
+}

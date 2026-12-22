@@ -1,0 +1,249 @@
+/// Obstacle course: WASD to move, mouse to look, Space to jump, Shift to dash, E at the lever, R to start again.
+/// `BUG=dead|softlock|fall|stuck|spike|gpu|silent|unreachable|nan|random|crash` switches one bug on.
+namespace agent_demo
+
+const LOOK: f32 = 0.0025
+
+pub struct Game {
+    app: app.App
+    agent: agent.Agent
+    frame: gfx.Frame
+    batch: gfx.Batch
+    /// Models by `Solid.look`, then the extra ones.
+    box: Vec<u32>
+    ball: u32
+    gold: u32
+    glow: u32
+    glass: u32
+    skin: u32
+    course: Course
+    keys: Keys = Keys {}
+    pitch: f32 = -0.28
+    acc: f32 = 0.0
+    stride: f32 = 0.0
+    eye: math.Vec3 = math.Vec3 { x: 0.0, y: 3.0, z: 7.0 }
+    /// Sounding notes: frequency, seconds since the start, length.
+    notes: Vec<(f32, f32, f32)> = []
+    mix: Vec<f32>
+    audio: bool
+}
+
+pub fn init() -> Game needs { rhi.Host, rhi.Plat } {
+    let a = app.App.open("Bones agent demo", 1280, 720)
+    let f = gfx.Frame.new()
+    let b = gfx.Batch.new(f)
+    let unit = geo.box(math.Vec3.ONE)
+    let looks = [
+        geo.Material { albedo: math.Vec3.new(0.34, 0.27, 0.19), rough: 0.85 },
+        geo.Material { albedo: math.Vec3.new(0.03, 0.22, 0.25), rough: 0.45 },
+        geo.Material { albedo: math.Vec3.new(0.95, 0.58, 0.06), rough: 0.4 },
+        geo.Material { albedo: math.Vec3.new(0.55, 0.57, 0.62), rough: 0.25, metal: 1.0 },
+        geo.Material { albedo: math.Vec3.new(0.80, 0.07, 0.05), rough: 0.3, clearcoat: 1.0 },
+        geo.Material { albedo: math.Vec3.new(0.16, 0.11, 0.08), rough: 0.8 },
+    ]
+    let models: Vec<u32> = []
+    for m in looks { models.push(b.add_mesh(unit, m)) }
+    Game {
+        course: Course.new(Bug.parse(app.env("BUG") ?? ""))
+        agent: agent.Agent.open()
+        ball: b.add_mesh(geo.sphere(1.0, 32), geo.Material { albedo: math.Vec3.new(0.9, 0.9, 0.88), rough: 0.35, clearcoat: 1.0 })
+        gold: b.add_mesh(unit, geo.Material { albedo: math.Vec3.new(1.0, 0.70, 0.25), rough: 0.25, metal: 1.0 })
+        glow: b.add_mesh(geo.sphere(1.0, 24), geo.Material { albedo: math.Vec3.new(0.1, 0.1, 0.1), emissive: math.Vec3.new(1.0, 1.0, 1.0) })
+        glass: b.add_mesh(unit, geo.Material { albedo: math.Vec3.new(1.0, 0.8, 0.3), rough: 0.1, alpha: .Blend, opacity: 0.35 })
+        skin: b.add_mesh(geo.sphere(1.0, 32), geo.Material { albedo: math.Vec3.new(0.12, 0.20, 0.75), rough: 0.4, clearcoat: 0.6 })
+        box: models
+        mix: Vec.filled(1600, 0.0f32)
+        audio: rhi.Plat.audio_open() != 0
+        app: a
+        frame: f
+        batch: b
+    }
+}
+
+fn Game.simulate(mut g: Game) needs { rhi.Plat } {
+    let i = g.app.input
+    if g.agent.command("restart") || i.hit(app.KEY_R) { g.course.restart() }
+    if i.button[1] || g.agent.on { g.pitch = (g.pitch - i.mouse_dy * LOOK).clamp(-1.2, 0.5) }
+    g.keys.turn += if i.button[1] || g.agent.on { -i.mouse_dx * LOOK } else { 0.0 }
+    g.keys.x = i.axis(app.KEY_A, app.KEY_D)
+    g.keys.z = i.axis(app.KEY_W, app.KEY_S)
+    g.keys.dash = i.held(app.KEY_LSHIFT)
+    g.keys.jump = g.keys.jump || i.hit(app.KEY_SPACE)
+    g.keys.use = g.keys.use || i.hit(app.KEY_E)
+    g.acc += g.app.dt
+    while g.acc >= TICK * 0.999 {
+        g.acc -= TICK
+        let noise = if g.course.bug == .Random { rhi.Plat.now_ms().to_f32() } else { 0.0 }
+        let before = g.course.pos
+        g.course.tick(g.keys, noise)
+        g.stride += flat_distance(before, g.course.pos)
+        g.keys = Keys { x: g.keys.x, z: g.keys.z, dash: g.keys.dash }
+        for s in g.course.sounds { g.play(s) }
+        if g.course.bug == .Spike && g.course.ticks % 400 == 399 { waste(60) }
+        g.sound()
+    }
+}
+/// Burns milliseconds: the `Spike` bug.
+fn waste(ms: u64) {
+    let end = std.perf.now_ns() + ms * 1000000
+    while std.perf.now_ns() < end {}
+}
+fn Game.play(mut g: Game, s: Sound) {
+    match s {
+        .Jump => {
+            g.agent.cue("jump")
+            g.notes.push((420.0f32, 0.0f32, 0.16f32))
+        }
+        .Lever => {
+            g.agent.cue("lever")
+            g.notes.push((220.0f32, 0.0f32, 0.5f32))
+        }
+        .Win => {
+            g.agent.cue("win")
+            for f in [523.0f32, 659.0f32, 784.0f32] { g.notes.push((f, 0.0f32, 1.2f32)) }
+        }
+        .Fall => {
+            g.agent.cue("fall")
+            g.notes.push((110.0f32, 0.0f32, 0.6f32))
+        }
+    }
+}
+/// Mixes one tick (800 stereo frames) of decaying sine notes.
+fn Game.sound(mut g: Game) needs { rhi.Plat } {
+    let gain: f32 = if g.course.bug == .Silent { 0.0 } else { 0.2 }
+    for k in 0..800u64 {
+        let t = k.to_f32() / 48000.0
+        let v: f32 = 0.0
+        for n in g.notes {
+            let age = n.1 + t
+            if age < n.2 { v += (age * n.0 * 6.2831855).sin() * (1.0 - age / n.2) * (age * 400.0).min(1.0) }
+        }
+        g.mix[k * 2] = v * gain
+        g.mix[k * 2 + 1] = v * gain
+    }
+    g.notes = [(n.0, n.1 + TICK, n.2) for n in g.notes if n.1 + TICK < n.2]
+    g.agent.audio(g.mix)
+    if g.audio && rhi.Plat.audio_queued() < 4800 { rhi.Plat.audio_push(g.mix) }
+}
+
+/// Everything tools may see and change. Costs nothing when no tool is attached.
+fn Game.tell(mut g: Game) {
+    let feet = g.course.pos.sub(math.Vec3.new(0.0, HALF.y, 0.0))
+    g.agent.player(feet, g.course.yaw)
+    g.agent.bounds(math.Vec3.new(-8.0, -9.0, -42.0), math.Vec3.new(8.0, 20.0, 11.0))
+    g.agent.mouse_look(LOOK)
+    g.agent.control("forward", app.KEY_W)
+    g.agent.control("back", app.KEY_S)
+    g.agent.control("left", app.KEY_A)
+    g.agent.control("right", app.KEY_D)
+    g.agent.control("jump", app.KEY_SPACE)
+    g.agent.control("dash", app.KEY_LSHIFT)
+    g.agent.control("use", app.KEY_E)
+    g.agent.goal("lever", g.course.lever)
+    g.agent.goal("finish", g.course.won)
+    g.agent.entity("lever", lever_pos(), if g.course.lever { "pulled" } else { "waiting for E" })
+    g.agent.marker("finish", finish_pos())
+    g.agent.entity("sweeper", g.course.solids[g.course.sweeper_at].at, "moving")
+    g.agent.probe("gate", g.course.gate)
+    g.agent.probe("speed", (g.course.vel.x * g.course.vel.x + g.course.vel.z * g.course.vel.z).sqrt())
+    g.agent.probe("falls", g.course.falls.to_f32())
+    g.agent.tune("jump speed", mut g.course.jump_speed, 0.0, 20.0)
+    g.agent.tune("walk speed", mut g.course.walk_speed, 0.0, 20.0)
+}
+
+fn placed(at: math.Vec3, size: math.Vec3) -> math.Mat4 { math.Mat4.from_scale_rotation_translation(size, math.Quat.IDENTITY, at) }
+fn Game.scene(mut g: Game) {
+    g.batch.clear()
+    for s in g.course.solids { g.batch.push(g.box[s.look.to_u64()], placed(s.at, s.half.scale(2.0))) }
+    // Paving, so speed and distance can be judged; dark posts under the slab.
+    for z in 0..24u64 {
+        for x in 0..6u64 {
+            let at = math.Vec3.new(x.to_f32() * 2.0 - 5.0, 0.004, 8.0 - z.to_f32() * 2.0)
+            let hole = g.course.bug == .Fall && at.x < 1.0 && at.z < -20.0 && at.z > -24.0
+            if (x + z) % 2 == 0 && !hole { g.batch.push_tinted(g.box[0], placed(at, math.Vec3.new(1.96, 0.02, 1.96)), math.Vec4.new(0.72, 0.70, 0.68, 1.0)) }
+        }
+    }
+    for z in 0..5u64 { for x in [-4.5f32, 4.5f32] { g.batch.push(g.box[5], placed(math.Vec3.new(x, -21.0, 4.0 - z.to_f32() * 10.0), math.Vec3.new(1.2, 40.0, 1.2))) } }
+    let l = lever_pos()
+    let tilt: f32 = if g.course.lever { -0.7 } else { 0.7 }
+    g.batch.push(g.box[3], placed(l.add(math.Vec3.new(0.0, 0.2, 0.0)), math.Vec3.new(0.7, 0.4, 0.4)))
+    let arm = math.Mat4.from_translation(l.add(math.Vec3.new(0.0, 0.4, 0.0))).mul(math.Mat4.from_rotation_z(tilt))
+    g.batch.push(g.gold, arm.mul(placed(math.Vec3.new(0.0, 0.45, 0.0), math.Vec3.new(0.09, 0.9, 0.09))))
+    let lamp = if g.course.lever { math.Vec4.new(0.2, 3.0, 0.5, 1.0) } else { math.Vec4.new(4.0, 0.5, 0.2, 1.0) }
+    g.batch.push_tinted(g.ball, arm.mul(placed(math.Vec3.new(0.0, 0.95, 0.0), math.Vec3.splat(0.14))), lamp)
+    let f = finish_pos()
+    for x in [-1.5f32, 1.5f32] { g.batch.push(g.gold, placed(f.add(math.Vec3.new(x, 1.5, 0.0)), math.Vec3.new(0.3, 3.0, 0.3))) }
+    g.batch.push(g.gold, placed(f.add(math.Vec3.new(0.0, 3.15, 0.0)), math.Vec3.new(3.6, 0.35, 0.4)))
+    g.batch.push(g.glass, placed(f.add(math.Vec3.new(0.0, 1.5, 0.0)), math.Vec3.new(2.7, 2.95, 0.05)))
+    // The player: a round body with a head, eyes and swinging feet.
+    let feet = g.course.pos.sub(math.Vec3.new(0.0, HALF.y, 0.0))
+    let body = math.Mat4.from_translation(feet).mul(math.Mat4.from_rotation_y(g.course.yaw))
+    let swing = (g.stride * 5.0).sin() * 0.16
+    g.batch.push(g.skin, body.mul(placed(math.Vec3.new(0.0, 0.48, 0.0), math.Vec3.new(0.30, 0.36, 0.26))))
+    g.batch.push(g.ball, body.mul(placed(math.Vec3.new(0.0, 0.98, 0.0), math.Vec3.splat(0.24))))
+    for x in [-0.09f32, 0.09f32] { g.batch.push(g.box[5], body.mul(placed(math.Vec3.new(x, 1.0, -0.21), math.Vec3.new(0.05, 0.09, 0.06)))) }
+    g.batch.push(g.box[2], body.mul(placed(math.Vec3.new(-0.14, 0.08, swing), math.Vec3.new(0.15, 0.16, 0.26))))
+    g.batch.push(g.box[2], body.mul(placed(math.Vec3.new(0.14, 0.08, -swing), math.Vec3.new(0.15, 0.16, 0.26))))
+}
+fn Game.camera(mut g: Game) -> gfx.Camera {
+    let (cp, sp) = (g.pitch.cos(), g.pitch.sin())
+    let back = math.Vec3.new(g.course.yaw.sin() * cp, -sp, g.course.yaw.cos() * cp)
+    let head = g.course.pos.add(math.Vec3.new(0.0, 0.7, 0.0))
+    let want = head.add(back.scale(6.5))
+    g.eye = g.eye.lerp(want, 1.0 - (-10.0 * g.app.dt).exp())
+    gfx.Camera { eye: g.eye, target: head }
+}
+
+pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat } {
+    if !g.app.begin() { return }
+    if !g.agent.begin(mut g.app) { return }
+    g.agent.zone_start("simulate")
+    g.simulate()
+    g.agent.zone_end()
+    g.tell()
+    let cam = g.camera()
+    if !g.agent.drawing() { return g.app.end() }
+    g.agent.zone_start("scene")
+    g.scene()
+    g.batch.upload()
+    g.agent.zone_end()
+    g.agent.zone_start("record")
+    let env = gfx.Environment { sun_dir: math.Vec3.new(0.55, 0.62, 0.35), fog_density: 0.004, shadow_distance: 70.0 }
+    g.frame.begin(g.app.w, g.app.h, g.app.time, g.agent.view(cam), env, [gfx.Light { pos: lever_pos().add(math.Vec3.new(0.0, 1.5, 0.0)), range: 6.0, color: if g.course.lever { math.Vec3.new(1.0, 9.0, 3.0) } else { math.Vec3.new(12.0, 3.0, 1.0) } }])
+    let c = rhi.Cmd.new()
+    for k in 0..gfx.CASCADES {
+        g.frame.begin_shadow(mut c, k)
+        g.batch.cast(mut c)
+        c.end()
+    }
+    g.frame.begin_opaque(mut c)
+    g.batch.draw(mut c)
+    if g.course.bug == .Gpu && g.course.lever { c.group(1, rhi.Group { id: 9999 }) }
+    c.end()
+    g.frame.begin_late(mut c)
+    g.batch.draw_late(mut c)
+    c.end()
+    g.frame.finish(mut c)
+    g.agent.zone_end()
+    g.agent.count(c)
+    g.agent.zone_start("submit")
+    let _ = c.submit()
+    g.agent.zone_end()
+    g.app.end()
+}
+pub fn main() -> u8 {
+    provide { rhi.Host, rhi.Plat } {
+        let g = init()
+        while !g.app.quit { frame(mut g) }
+        app.log("gpu ms: opaque ${rhi.timing(1)} late ${rhi.timing(2)} post ${rhi.timing(3)}")
+        0
+    }
+}
+@export("bones_start") pub fn web_start() -> u64 { provide { rhi.Host, rhi.Plat } { std.hot.box_new(init()) } }
+@export("bones_frame") pub fn web_frame(h: u64) {
+    provide { rhi.Host, rhi.Plat } {
+        let g: Game = std.hot.box_take(h)
+        frame(mut g)
+        std.hot.box_put(h, move g)
+    }
+}
