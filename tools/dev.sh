@@ -7,10 +7,11 @@ cd "$(dirname "$0")/.."; g=$1; d=$PWD/build/dev/$g; ext=dylib; [ "$(uname)" = Da
 rm -rf "$d"; mkdir -p "$d/save"; opt=--dev; [ "${FAST:-1}" = 0 ] && opt=--release
 export BONES_HOT="$d" BONES_SAVE="${BONES_SAVE:-$d/save}"
 clock() { perl -MTime::HiRes=time -e 'printf "%.2f\n", time'; }
-one() { tools/blood build "$g.$1" "$opt" --emit dylib --state-type "$g.Game" -o "$d/$2.$ext" >"$d/log" 2>&1 || { cat "$d/log"; return 1; }; }
-# With `bones_dev` a game comes as one library; without, as the two exports of its web build.
+one() { tools/blood build "$1" "$opt" --emit dylib --state-type "$g.Game" -o "$d/$2.$ext" >"$d/log" 2>&1 || { cat "$d/log"; return 1; }; }
+# With a package games/GAME_dev (one export, `bones_dev`) a game comes as one library that also carries its state over
+# changed types; without, as the two exports of its web build.
 make_version() {
-  if grep -q '"bones_dev"' "games/$g/package.blood"; then one web_dev "$1" || return 1; else one web_frame "$1" && one web_start "$1-start" || return 1; echo 2 >"$d/$1.parts"; fi
+  if [ -d "games/${g}_dev" ]; then one "${g}_dev.dev" "$1" || return 1; else one "$g.web_frame" "$1" && one "$g.web_start" "$1-start" || return 1; echo 2 >"$d/$1.parts"; fi
   mv "$d/$1.$ext.state-abi.json" "$d/$1.layout"; echo "$1" >"$d/now.new"; mv "$d/now.new" "$d/now"
 }
 tools/blood build hotload.main --export-rt -o "$d/host" >&2 || exit 1

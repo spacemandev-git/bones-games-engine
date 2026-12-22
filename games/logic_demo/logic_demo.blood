@@ -39,6 +39,8 @@ pub struct Game {
     closed: bool = false
     sim_ms: f64 = 0.0
     draw_ms: f64 = 0.0
+    /// The quickest opaque, late and post passes so far: other programs on the same GPU do not count.
+    gpu_ms: [f32; 3] = [1000.0, 1000.0, 1000.0]
 }
 fn number(name: str, other: u64) -> u64 needs { rhi.Plat } { if app.env(name) is .Some(s) { std.num.parse_u64(s) ?? other } else { other } }
 
@@ -54,9 +56,11 @@ pub fn init() -> Game needs { rhi.Host, rhi.Plat } {
     let gold = geo.Material { albedo: rgb(1.0, 0.62, 0.18), rough: 0.25, metal: 1.0, emissive: rgb(0.30, 0.15, 0.02) }
     let flame = geo.Material { albedo: rgb(0.8, 0.5, 0.2), emissive: rgb(9.0, 4.6, 1.5) }
     let _ = ground.add_mesh(soil(), matt)
+    let (solid_parts, around, glass) = town(y)
+    // Outside the walls nothing casts a shadow that matters.
+    let _ = ground.add_mesh(around, matt)
     let stones = ground.add_mesh(paving(y), geo.Material { rough: 0.62, ..matt })
     let water = ground.add_mesh(sea(), geo.Material { albedo: rgb(0.006, 0.02, 0.03), rough: 0.12 })
-    let (solid_parts, glass) = town(y)
     let (boat_glass, lamp_glass, lamp) = (Kit {}, Kit {}, Kit {})
     let hull = boat(mut boat_glass)
     lamp.lantern(mut lamp_glass, math.Vec3.ZERO, 0.75)
@@ -81,7 +85,7 @@ pub fn init() -> Game needs { rhi.Host, rhi.Plat } {
         town_glass: things.add_mesh(glass, geo.Material { emissive: rgb(3.6, 1.7, 0.5), ..flame })
         cones: []
     }
-    for c in [rgb(0.85, 0.75, 0.32), rgb(1.5, 0.62, 0.08), rgb(1.9, 0.12, 0.06)] { models.cones.push(things.add_mesh(slice(SIGHT.half_angle / RAYS.to_f32() * 1.02), glow(c))) }
+    for c in [rgb(0.50, 0.43, 0.16), rgb(1.1, 0.42, 0.05), rgb(1.5, 0.09, 0.05)] { models.cones.push(things.add_mesh(slice(SIGHT.half_angle / RAYS.to_f32() ), glow(c))) }
     let seed = number("BONES_SEED", 5)
     let rats = number("BONES_RATS", 60).to_u32()
     let sim = Sim.new(book, seed, rats)
@@ -117,12 +121,17 @@ fn Game.controls(mut g: Game) needs { rhi.Plat } {
         g.past = Past {}
     }
     if i.hit(key_f5) {
-        let bad = logic.save("night", g.sim, 1)
-        g.sim.tell(if bad.is_empty() { "Saved. F9 brings you back here." } else { bad })
+        g.keep("night")
+        g.sim.tell("Saved. F9 brings you back here.")
     }
     if i.hit(key_f9) { g.load("night") }
 }
-fn Game.load(mut g: Game, slot: str) needs { rhi.Plat } {
+/// Writes the state to a slot of the platform's store.
+pub fn Game.keep(g: Game, slot: str) needs { rhi.Plat } {
+    let bad = logic.save(slot, g.sim, 1)
+    if !bad.is_empty() { app.log(bad) }
+}
+pub fn Game.load(mut g: Game, slot: str) needs { rhi.Plat } {
     let l = logic.load(slot, mut g.sim)
     g.sim.tell(if l.problem.is_empty() { "Loaded." } else { l.problem })
     if l.problem.is_empty() { g.sim.keep() }
@@ -145,12 +154,14 @@ pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
         if g.fast > 0 { n = if g.tape.mode == .Play && g.tape.done { 0 } else { g.fast } }
         for _ in 0..n { g.tick() }
     }
+    if g.tape.done { g.close() }
     let t1 = rhi.Plat.now_ms()
     g.draw()
     let t2 = rhi.Plat.now_ms()
     // Slow averages, for the log.
     g.sim_ms += (t1 - t0 - g.sim_ms) * 0.02
     g.draw_ms += (t2 - t1 - g.draw_ms) * 0.02
+    if g.app.frame > 20 { for k in 0..3u32 { g.gpu_ms[k.to_u64()] = std.f32.min(g.gpu_ms[k.to_u64()], std.f32.max(rhi.timing(k + 1), 0.001)) } }
     g.app.end()
 }
 /// Ends a recording or a replay with its result, once.
@@ -165,7 +176,7 @@ pub fn main() -> u8 {
         let g = init()
         while !g.app.quit { frame(mut g) }
         g.close()
-        app.log("cpu ms: ticks ${g.sim_ms} drawing ${g.draw_ms}; gpu ms: shadows ${rhi.timing(0)} opaque ${rhi.timing(1)} late ${rhi.timing(2)} post ${rhi.timing(3)}")
+        app.log("cpu ms: ticks ${g.sim_ms} drawing ${g.draw_ms}; gpu ms: opaque ${g.gpu_ms[0]} late ${g.gpu_ms[1]} post ${g.gpu_ms[2]}")
         0
     }
 }
@@ -175,20 +186,5 @@ pub fn main() -> u8 {
         let g: Game = std.hot.box_take(h)
         frame(mut g)
         std.hot.box_put(h, move g)
-    }
-}
-/// For `tools/dev.sh`: 0 starts, 1 draws a frame, 2 keeps the state for a version that is coming, 3 takes it over.
-@export("bones_dev") pub fn web_dev(what: u32, h: u64) -> u64 {
-    provide { rhi.Host, rhi.Plat, std.tasks.PoolTasks } {
-        if what == 0 { return std.hot.box_new(init()) }
-        let g: Game = std.hot.box_take(h)
-        if what == 1 { frame(mut g) }
-        if what == 2 {
-            let bad = logic.save("hot", g.sim, 1)
-            if !bad.is_empty() { app.log(bad) }
-        }
-        if what == 3 { g.load("hot") }
-        std.hot.box_put(h, move g)
-        h
     }
 }
