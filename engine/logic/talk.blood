@@ -1,0 +1,225 @@
+namespace logic
+
+// Dialogue and quests as text, with conditions and effects over `Facts`.
+//
+//     @start
+//     [!met] Mira: You there. Keep your voice down.  {met}
+//     [met] Mira: Back again?
+//     ? Where is your brother? -> brother
+//     ? [gold >= 3] Take these coins. {gold -= 3, trust += 1} -> thanks
+//     ? Goodbye. -> end
+//
+// `@name` starts a part. `Who: words` is said. `? words -> part` is a choice. `-> part` alone jumps. `[…]` in front is
+// a condition, `{…}` an effect that happens when the line is said or the choice is taken. `end` closes the talk.
+
+@derive(Copy, Eq) enum LineKind { Say, Choice, Jump }
+struct Line { kind: LineKind, who: str = "", text: str = "", when: Vec<Test> = [], then: Vec<Change> = [], to: str = "" }
+struct Part { name: str, lines: Vec<Line> }
+pub struct Dialogue {
+    parts: Vec<Part> = []
+    /// "" or what is wrong with the text, and in which line.
+    pub problem: str = ""
+}
+/// The text between `open` and `close`, and the text without it.
+fn take_out(s: str, open: str, close: str) -> (str, str) {
+    let a = s.find(open) ?? s.len()
+    let b = s.find_from(close, a) ?? s.len()
+    if a >= b { return ("", s.clone()) }
+    (s[a + 1..b].clone(), "${s[0..a].trim()} ${s[b + 1..s.len()].trim()}".trim())
+}
+pub fn Dialogue.parse(text: str) -> Dialogue {
+    let d = Dialogue {}
+    let n: u64 = 0
+    for raw in text.lines() {
+        n += 1
+        let s = raw.trim()
+        if s.is_empty() || s.starts_with("#") { continue }
+        if s.starts_with("@") {
+            d.parts.push(Part { name: s[1..s.len()].trim(), lines: [] })
+            continue
+        }
+        if d.parts.len() == 0 { d.parts.push(Part { name: "start", lines: [] }) }
+        let (when, s) = take_out(s, "[", "]")
+        let (then, s) = take_out(s, "{", "}")
+        let (when, bad) = parse_tests(when)
+        let (then, worse) = parse_changes(then)
+        if !bad.is_empty() || !worse.is_empty() { return Dialogue { problem: "line ${n}: ${bad}${worse}" } }
+        let arrow = s.find("->") ?? s.len()
+        let to = if arrow < s.len() { s[arrow + 2..s.len()].trim() } else { "" }
+        let words = s[0..arrow].trim()
+        let line = if words.starts_with("?") {
+            if to.is_empty() { return Dialogue { problem: "line ${n}: a choice needs `-> part`, or `-> end`" } }
+            Line { kind: .Choice, text: words[1..words.len()].trim(), when, then, to }
+        } else if words.is_empty() {
+            Line { kind: .Jump, when, then, to }
+        } else {
+            let colon = words.find(":") ?? 0
+            if !to.is_empty() { return Dialogue { problem: "line ${n}: put `-> ${to}` on a line of its own" } }
+            Line { kind: .Say, who: words[0..colon].trim(), text: if colon > 0 { words[colon + 1..words.len()].trim() } else { words }, when, then }
+        }
+        d.parts[d.parts.len() - 1].lines.push(line)
+    }
+    for p in d.parts { for l in p.lines { if !l.to.is_empty() && l.to != "end" && d.find(l.to) == d.parts.len() { return Dialogue { problem: "part '${p.name}' leads to '${l.to}', which does not exist; add `@${l.to}`" } } } }
+    d
+}
+fn Dialogue.find(d: Dialogue, name: str) -> u64 {
+    for k in 0..d.parts.len() { if d.parts[k].name == name { return k } }
+    d.parts.len()
+}
+/// Names of parts that nothing leads to, apart from the first: usually a slip.
+pub fn Dialogue.unreached(d: Dialogue) -> Vec<str> {
+    let used: Vec<str> = []
+    for p in d.parts { for l in p.lines { used.push(l.to.clone()) } }
+    [d.parts[k].name.clone() for k in 1..std.num.max(d.parts.len(), 1) if !used.contains(d.parts[k].name)]
+}
+
+/// A choice on offer. Give its `line` to `Talk.choose`.
+pub struct Offer { pub text: str, pub line: u32 }
+/// A conversation going on. Saved with the game, it goes on after loading.
+@derive(State) pub struct Talk {
+    pub open: bool = false
+    pub who: str = ""
+    /// What is being said, already filled in.
+    pub text: str = ""
+    /// Ticks since this line began: for letters that appear one by one.
+    pub age: u32 = 0
+    part: str = ""
+    line: u32 = 0
+}
+/// Starts at a part, usually "start".
+pub fn Talk.begin(mut t: Talk, d: Dialogue, part: str, mut f: Facts) {
+    t.open = true
+    t.part = part.clone()
+    t.line = 0
+    t.run(d, mut f)
+}
+/// Goes on from the present line to the next thing said, or to the choices.
+fn Talk.run(mut t: Talk, d: Dialogue, mut f: Facts) {
+    // A part may jump, but not for ever.
+    for _ in 0..200u32 {
+        let k = d.find(t.part)
+        if k == d.parts.len() || t.line.to_u64() >= d.parts[k].lines.len() {
+            t.stop()
+            return
+        }
+        let l = d.parts[k].lines[t.line.to_u64()]
+        if l.kind == .Choice {
+            if t.offers(d, f).len() == 0 { t.stop() }
+            return
+        }
+        t.line += 1
+        if !holds(l.when, f) { continue }
+        apply(l.then, mut f)
+        if l.kind == .Say {
+            t.who = l.who.clone()
+            t.text = l.text.clone()
+            t.age = 0
+            return
+        }
+        if l.to.is_empty() { continue }
+        t.part = l.to.clone()
+        t.line = 0
+    }
+    t.stop()
+}
+pub fn Talk.stop(mut t: Talk) { t = Talk {} }
+pub fn Talk.step(mut t: Talk) { if t.open { t.age += 1 } }
+/// The choices the player has now; empty while someone still has something to say.
+pub fn Talk.offers(t: Talk, d: Dialogue, f: Facts) -> Vec<Offer> {
+    let out: Vec<Offer> = []
+    let k = d.find(t.part)
+    if !t.open || k == d.parts.len() { return out }
+    let lines: [Line] = d.parts[k].lines
+    for j in t.line.to_u64()..lines.len() {
+        let ok = holds(lines[j].when, f)
+        if lines[j].kind != .Choice && (ok || out.len() > 0) { break }
+        if ok { out.push(Offer { text: lines[j].text.clone(), line: j.to_u32() }) }
+    }
+    out
+}
+/// The player wants to hear more. Does nothing while a choice is due.
+pub fn Talk.next(mut t: Talk, d: Dialogue, mut f: Facts) { if t.open && t.offers(d, f).len() == 0 { t.run(d, mut f) } }
+/// Takes the `pick`-th of the present `offers`.
+pub fn Talk.choose(mut t: Talk, d: Dialogue, mut f: Facts, pick: u64) {
+    let o = t.offers(d, f)
+    if pick >= o.len() { return }
+    let l = d.parts[d.find(t.part)].lines[o[pick].line.to_u64()]
+    apply(l.then, mut f)
+    t.part = l.to.clone()
+    t.line = 0
+    if l.to == "end" { t.stop() } else { t.run(d, mut f) }
+}
+
+// Quests:
+//
+//     @rescue Free the prisoner
+//     - Find the key [has_key]
+//     - Open the cell [cell_open]
+//     - Get out unseen [outside and !alarm] {gold += 20}
+//
+// Goals are met in order; each is met once its condition holds. Effects happen then.
+
+struct Goal { text: str, when: Vec<Test>, then: Vec<Change> }
+struct Quest { name: str, title: str, goals: Vec<Goal> }
+pub struct Quests { list: Vec<Quest> = [], pub problem: str = "" }
+pub fn Quests.parse(text: str) -> Quests {
+    let q = Quests {}
+    let n: u64 = 0
+    for raw in text.lines() {
+        n += 1
+        let s = raw.trim()
+        if s.is_empty() || s.starts_with("#") { continue }
+        if s.starts_with("@") {
+            let (name, title) = cut(s[1..s.len()])
+            q.list.push(Quest { name, title, goals: [] })
+            continue
+        }
+        let (when, s) = take_out(s, "[", "]")
+        let (then, s) = take_out(s, "{", "}")
+        let (when, bad) = parse_tests(when)
+        let (then, worse) = parse_changes(then)
+        if !bad.is_empty() || !worse.is_empty() { return Quests { problem: "line ${n}: ${bad}${worse}" } }
+        if q.list.len() == 0 || !s.starts_with("-") || when.len() == 0 { return Quests { problem: "line ${n}: write `@name Title`, then goals like `- Find the key [has_key]`" } }
+        q.list[q.list.len() - 1].goals.push(Goal { text: s[1..s.len()].trim(), when, then })
+    }
+    q
+}
+/// How far the player got. `goals` counts the goals met.
+@derive(State) pub struct Journey { pub names: Vec<str> = [], pub goals: Vec<u32> = [] }
+pub fn Journey.start(mut j: Journey, name: str) {
+    if j.names.contains(name) { return }
+    j.names.push(name.clone())
+    j.goals.push(0)
+}
+fn quest_of(q: Quests, name: str) -> Option<view Quest> {
+    for k in 0..q.list.len() { if q.list[k].name == name { return .Some(q.list[k]) } }
+    .None
+}
+/// Call each tick. Answers a line for each goal met just now, to show or to log.
+pub fn Journey.step(mut j: Journey, q: Quests, mut f: Facts) -> Vec<str> {
+    let out: Vec<str> = []
+    for k in 0..j.names.len() {
+        let .Some(x) = quest_of(q, j.names[k]) else { continue }
+        while j.goals[k].to_u64() < x.goals.len() && holds(x.goals[j.goals[k].to_u64()].when, f) {
+            let g = x.goals[j.goals[k].to_u64()]
+            apply(g.then, mut f)
+            j.goals[k] += 1
+            out.push("${g.text}: done")
+            if j.goals[k].to_u64() == x.goals.len() { out.push("${x.title}: complete") }
+        }
+    }
+    out
+}
+pub fn Journey.complete(j: Journey, q: Quests, name: str) -> bool {
+    for k in 0..j.names.len() { if j.names[k] == name { if quest_of(q, name) is .Some(x) { return j.goals[k].to_u64() >= x.goals.len() } } }
+    false
+}
+/// What to do next, one line per open quest.
+pub fn Journey.open(j: Journey, q: Quests) -> Vec<str> {
+    let out: Vec<str> = []
+    for k in 0..j.names.len() {
+        let .Some(x) = quest_of(q, j.names[k]) else { continue }
+        if j.goals[k].to_u64() < x.goals.len() { out.push("${x.title}: ${x.goals[j.goals[k].to_u64()].text}") }
+    }
+    out
+}
