@@ -1,0 +1,73 @@
+namespace seq
+
+const OVERLAY: str = """
+struct K { fade: vec4f, size: vec4f, say: vec4f, note: vec4f };  // size: w, h, bar height px; say and note: x, y, w, h in px
+@group(0) @binding(0) var<uniform> k: K;
+@group(0) @binding(1) var ink: texture_2d<f32>;
+@vertex fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f { return vec4f(vec2f(f32((i << 1u) & 2u), f32(i & 2u)) * 2.0 - 1.0, 0, 1); }
+fn over(a: vec4f, b: vec4f) -> vec4f { return a + b * (1.0 - a.a); }
+fn words(p: vec2f, r: vec4f, row: i32) -> vec4f {
+  let q = vec2i(p - r.xy); if (q.x < 0 || q.y < 0 || q.x >= i32(r.z) || q.y >= i32(r.w)) { return vec4f(0); }
+  let t = textureLoad(ink, q + vec2i(0, row), 0).rg; let a = max(t.r, t.g * 0.75); return vec4f(vec3f(0.96, 0.95, 0.92) * t.r, a);
+}
+@fragment fn fs(@builtin(position) p: vec4f) -> @location(0) vec4f {
+  var c = vec4f(k.fade.rgb * k.fade.a, k.fade.a);
+  if (p.y < k.size.z || p.y > k.size.y - k.size.z) { c = vec4f(0, 0, 0, 1); }
+  return over(words(p.xy, k.note, 96), over(words(p.xy, k.say, 0), c));
+}
+"""
+const INK_W: u32 = 1600
+const INK_H: u32 = 96
+
+/// Draws fades, letterbox bars, subtitles and a small caption over the finished frame.
+pub struct Overlay {
+    pipe: rhi.Pipeline
+    group: rhi.Group
+    uni: rhi.Buffer
+    tex: rhi.Texture
+    say: str = ""
+    note: str = ""
+    size: f32 = 0.0
+}
+pub fn Overlay.new() -> Overlay needs { rhi.Host } {
+    let l = rhi.layout([rhi.Slot.uniform(0, rhi.FRAGMENT), rhi.Slot.texture(1, rhi.FRAGMENT, .D2)])
+    let s = rhi.shader(OVERLAY)
+    let uni = rhi.buffer(64, rhi.BUF_UNIFORM | rhi.BUF_COPY_DST)
+    let tex = rhi.texture(rhi.TextureDesc { w: INK_W, h: INK_H * 2, format: rhi.Format.RG8, usage: rhi.TEX_BIND | rhi.TEX_COPY_DST })
+    Overlay { pipe: rhi.pipeline(rhi.PipelineDesc { vs: s, fs: s, layouts: [l], targets: [rhi.Target { format: rhi.Format.BGRA8, blend: .Premul }] }), group: rhi.group(l, [rhi.Bind.buffer(0, uni), rhi.Bind.texture(1, tex)]), uni, tex }
+}
+fn write_ink(t: rhi.Texture, row: u32, text: str, size: f32) needs { rhi.Host } {
+    let n = (INK_W * INK_H).to_u64()
+    let (core, edge) = (Vec.filled(n, 0.0f32), Vec.filled(n, 0.0f32))
+    ink(mut core, INK_W, INK_H, 8.0, INK_H.to_f32() * 0.66, size, text, std.f32.max(size * 0.075, 0.6), 1.0)
+    ink(mut edge, INK_W, INK_H, 8.0, INK_H.to_f32() * 0.66, size, text, size * 0.16 + 1.0, size * 0.18 + 1.0)
+    let b: Vec<u8> = Vec.filled(n * 2, 0u8)
+    for i in 0..n {
+        b[i * 2] = (core[i] * 255.0).to_u8()
+        b[i * 2 + 1] = (edge[i] * 255.0).to_u8()
+    }
+    rhi.write_texture(t, rhi.Region { y: row, w: INK_W, h: INK_H }, INK_W * 2, b)
+}
+/// Call after `Frame.finish`, with the same command list. `note` is a caption in the top left corner.
+pub fn Overlay.draw(mut o: Overlay, mut c: rhi.Cmd, w: u32, h: u32, m: Moment, note: str) needs { rhi.Host } {
+    if m.fade.w <= 0.0 && m.bars <= 0.0 && m.say == "" && note == "" { return }
+    let (fw, fh) = (w.to_f32(), h.to_f32())
+    let size = std.f32.clamp(fh / 38.0, 9.0, 30.0)
+    let fresh = o.size != size
+    if fresh || o.say != m.say { write_ink(o.tex, 0, m.say, size) }
+    if fresh || o.note != note { write_ink(o.tex, INK_H, note, size * 0.75) }
+    o.size = size
+    o.say = m.say.clone()
+    o.note = note.clone()
+    let bar = m.bars * fh
+    let wide = text_width(m.say, size) + 16.0
+    // Inside the bar when it is tall enough, else just above it.
+    let base = if bar > size * 2.2 { fh - bar * 0.5 + size * 0.5 } else { fh - bar - size * 1.4 }
+    let row = INK_H.to_f32()
+    rhi.write_f32(o.uni, 0, [m.fade.x, m.fade.y, m.fade.z, m.fade.w, fw, fh, bar, 0.0, ((fw - wide) * 0.5).floor(), (base - row * 0.66).floor(), std.f32.min(wide, INK_W.to_f32()), if m.say == "" { 0.0 } else { row }, 12.0, (bar + size * 1.8 - row * 0.66).floor(), INK_W.to_f32(), if note == "" { 0.0 } else { row }])
+    c.render([rhi.Color { view: rhi.SCREEN_VIEW }], .None, 0)
+    c.pipeline(o.pipe)
+    c.group(0, o.group)
+    c.draw(3, 1)
+    c.end()
+}
