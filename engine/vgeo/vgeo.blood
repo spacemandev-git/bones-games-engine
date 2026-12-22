@@ -13,9 +13,9 @@ namespace vgeo
     /// Triangles drawn, at most: for the camera, and for each shadow cascade. Detail drops before it overflows.
     pub triangles: u32 = 3000000
     pub shadow_triangles: u32 = 1000000
-    /// Clusters drawn over all views, at most.
+    /// Clusters drawn over all views, at most. Detail drops before it overflows.
     pub clusters: u32 = 131072
-    /// Hierarchy nodes in flight, at most.
+    /// Hierarchy nodes visited over all views, at most: allow 5 per instance and more. Detail drops here too.
     pub nodes: u32 = 262144
     /// First of 3 GPU timer slots: culling, depth for culling, second culling.
     pub timer: u32 = 20
@@ -33,7 +33,7 @@ namespace vgeo
     pub pages_loaded: u32 = 0
     pub pages_total: u32 = 0
     pub pages_missing: u32 = 0
-    /// Rises above 1 while detail is held back to stay under `Desc.triangles`.
+    /// Rises above 1 while detail is held back to stay under the limits in `Desc`.
     pub pressure: f32 = 1.0
 }
 
@@ -71,6 +71,7 @@ pub struct Vgeo {
     mips: u32 = 0
     ticket: u32 = 0
     ticket_draws: u32 = 0
+    ticket_ctl: u32 = 0
     page: Vec<u32> = []
     item_cap: u64 = 0
     b: Buffers
@@ -327,6 +328,7 @@ fn Vgeo.listen(mut v: Vgeo, drop: bool) -> Vec<u32> needs { rhi.Host } {
         if v.frame == 0 || drop { return none }
         v.ticket = rhi.read_start(v.b.uses, 0, v.shelves.len() * 4)
         v.ticket_draws = rhi.read_start(v.b.draws, 0, REGIONS * 32)
+        v.ticket_ctl = rhi.read_start(v.b.ctl, 0, 32)
         return none
     }
     let raw: Vec<u8> = Vec.filled(v.stats.pages_total.to_u64() * 4, 0u8)
@@ -336,13 +338,16 @@ fn Vgeo.listen(mut v: Vgeo, drop: bool) -> Vec<u32> needs { rhi.Host } {
     }
     v.ticket = 0
     let d: Vec<u8> = Vec.filled(REGIONS * 32, 0u8)
-    if rhi.read_done(v.ticket_draws, mut d) {
+    let e: Vec<u8> = Vec.filled(32, 0u8)
+    if rhi.read_done(v.ticket_draws, mut d) && rhi.read_done(v.ticket_ctl, mut e) {
         let n = words_of(d)
+        let q = words_of(e)
         v.stats.triangles = n[6].to_u64()
         v.stats.late_triangles = n[46].to_u64()
         v.stats.shadow_triangles = (n[14] + n[22] + n[30] + n[38]).to_u64()
         v.stats.clusters = (n[7] + n[47]).to_u64()
-        let full: f32 = 0.0
+        // The queues count what did not fit as well.
+        let full = std.f32.max(std.num.max(q[0], q[3]).to_f32() / v.desc.nodes.to_f32(), q[4].to_f32() / v.desc.clusters.to_f32())
         for r in 0..REGIONS {
             let room = if r == 0 { v.desc.triangles } else if r == 5 { v.desc.triangles / 3 } else { v.desc.shadow_triangles }
             full = std.f32.max(full, n[r * 8 + 6].to_f32() / room.to_f32())

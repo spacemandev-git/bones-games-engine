@@ -52,7 +52,7 @@ const BAKE: str = """
 struct Shot { cell: vec4f };
 @group(0) @binding(0) var<uniform> shot: Shot;
 @group(1) @binding(0) var<uniform> imp: Impostor;
-@group(1) @binding(1) var<uniform> mat: array<vec4f, 2>;  // colour, cutoff; translucency
+@group(1) @binding(1) var<uniform> mat: array<vec4f, 2>;  // colour, cutoff; translucency, two sided
 @group(1) @binding(2) var tex: texture_2d<f32>;
 @group(1) @binding(3) var smp: sampler;
 struct O { @builtin(position) p: vec4f, @location(0) n: vec3f, @location(1) uv: vec2f, @location(2) c: vec4f, @location(3) h: f32 };
@@ -61,9 +61,10 @@ struct O { @builtin(position) p: vec4f, @location(0) n: vec3f, @location(1) uv: 
 }
 struct T { @location(0) color: vec4f, @location(1) shape: vec4f };
 @fragment fn fs(i: O, @builtin(front_facing) front: bool) -> T {
-  let t = textureSample(tex, smp, i.uv); if (t.a * i.c.a < mat[0].w) { discard; }
-  let d = octa_direction(shot.cell.xy, imp.upper); var n = normalize(i.n); if (dot(n, d) < 0.0) { n = -n; }
-  let e = octa_square(n, 0.0); return T(vec4f(sqrt(saturate(mat[0].rgb * t.rgb * i.c.rgb)), 1), vec4f(e, i.h * 0.5 + 0.5, mat[1].x));
+  let t = textureSample(tex, smp, i.uv); if (t.a * i.c.a < mat[0].w || (!front && mat[1].y < 0.5)) { discard; }
+  // The normal as seen in this picture: x and y say it all, since what is visible faces the viewer. They blend without seams.
+  let n = normalize(select(-i.n, i.n, front)) * octa_axes(octa_direction(shot.cell.xy, imp.upper)); let e = select(n.xy, normalize(n.xy + 1e-6), n.z < 0.0);
+  return T(vec4f(sqrt(saturate(mat[0].rgb * t.rgb * i.c.rgb)), 1), vec4f(e * 0.5 + 0.5, i.h * 0.5 + 0.5, mat[1].x));
 }
 """
 const SHRINK: str = """
@@ -96,23 +97,24 @@ struct O { @builtin(position) p: vec4f, @location(0) at: vec3f, @location(1) @in
   let axes = octa_axes(d); let q = CORNER[k] * min(far / sqrt(max(far * far - 1.0, 0.05)), 2.0); o.at = axes[0] * q.x + axes[1] * q.y; o.eye = eye;
   o.p = bones.vp * vec4f(mid + spin(o.at, y.x) * r, 1); return o;
 }
-struct Look { color: vec4f, shape: vec4f, at: vec3f };
+struct Look { color: vec4f, glow: f32, at: vec3f, n: vec3f };  // all weighted by coverage
 fn picture(cell: vec2f, eye: vec3f, ray: vec3f, dx: vec2f, dy: vec2f) -> Look {
   let axes = octa_axes(octa_direction(cell / (imp.views - 1.0), imp.upper)); let e = eye * axes; let v = ray * axes; let slope = v.xy / v.z; var q = e.xy - slope * e.z; let flat_at = q;
   for (var i = 0; i < 2; i++) { let s = clamp(q * vec2f(0.5, -0.5) + 0.5, vec2f(0.002), vec2f(0.998)); let c = textureSampleGrad(color_map, smp, (cell + s) / imp.views, dx, dy).a; let z = textureSampleGrad(shape_map, smp, (cell + s) / imp.views, dx, dy).z;
     q = flat_at + slope * select(0.0, z / max(c, 0.01) * 2.0 - 1.0, c > 0.1); }
   let s = q * vec2f(0.5, -0.5) + 0.5; let inside = f32(all(s > vec2f(0.002)) && all(s < vec2f(0.998))); let uv = (cell + clamp(s, vec2f(0.002), vec2f(0.998))) / imp.views;
-  let c = textureSampleGrad(color_map, smp, uv, dx, dy) * inside; let m = textureSampleGrad(shape_map, smp, uv, dx, dy) * inside; let z = m.z / max(c.a, 0.01) * 2.0 - 1.0; return Look(c, m, axes * vec3f(q, z));
+  let c = textureSampleGrad(color_map, smp, uv, dx, dy) * inside; let m = textureSampleGrad(shape_map, smp, uv, dx, dy) * inside;
+  let k = m.xyz / max(c.a, 0.01) * 2.0 - 1.0; return Look(c, m.w, axes * vec3f(q, k.z) * c.a, axes * vec3f(k.xy, sqrt(max(1.0 - dot(k.xy, k.xy), 0.0))) * c.a);
 }
 @fragment fn fs(i: O) -> @location(0) vec4f {
   let ray = normalize(i.at - i.eye); let size = length(fwidth(i.at)) * 0.7071 * 0.5 / imp.views; let dx = vec2f(size, 0); let dy = vec2f(0, size);
   let p = picture(i.a.xy, i.eye, ray, dx, dy); let q = picture(i.a.zw, i.eye, ray, dx, dy); let r = picture(i.b, i.eye, ray, dx, dy);
-  let c = p.color * i.w.x + q.color * i.w.y + r.color * i.w.z; let m = p.shape * i.w.x + q.shape * i.w.y + r.shape * i.w.z;
+  let c = p.color * i.w.x + q.color * i.w.y + r.color * i.w.z;
   // Far copies are thinner than their pixels: let coverage through as it is instead of cutting at half.
   let sharp = saturate((c.a - 0.5) / max(fwidth(c.a), 0.05) + 0.5); let alpha = mix(sharp, saturate(c.a * 1.3), saturate(size * imp.views * imp.tile * 0.25 - 0.5)) * i.w.w; if (alpha < 0.02) { discard; }
-  let k = 1.0 / max(c.a, 0.01); let y = copies[i.id * 2u + 1u]; let place = copies[i.id * 2u]; let n = spin(octa_direction(m.xy * k, 0.0), y.x);
-  let at = (p.at * p.color.a * i.w.x + q.at * q.color.a * i.w.y + r.at * r.color.a * i.w.z) * k; let world = place.xyz + spin(imp.center + at * imp.radius, y.x) * place.w;
-  let base = c.rgb * k; var s = bones_surface(base * base * y.yzw, n, imp.rough, imp.metal); s.translucency = m.w * k; s.ao = 0.75;
+  let k = 1.0 / max(c.a, 0.01); let y = copies[i.id * 2u + 1u]; let place = copies[i.id * 2u]; let n = normalize(spin(p.n * i.w.x + q.n * i.w.y + r.n * i.w.z, y.x));
+  let at = (p.at * i.w.x + q.at * i.w.y + r.at * i.w.z) * k; let world = place.xyz + spin(imp.center + at * imp.radius, y.x) * place.w;
+  let base = c.rgb * k; var s = bones_surface(base * base * y.yzw, n, imp.rough, imp.metal); s.translucency = (p.glow * i.w.x + q.glow * i.w.y + r.glow * i.w.z) * k;
   return vec4f(bones_fog(bones_light(s, world, i.p.xy), world), alpha);
 }
 """
@@ -227,7 +229,7 @@ pub fn Impostor.bake(f: gfx.Frame, m: geo.Model, d: ImpostorDesc) -> Impostor ne
     let mat_bufs: Vec<rhi.Buffer> = []
     let groups: Vec<rhi.Group> = []
     for k in mats {
-        let b = rhi.buffer_f32([k.albedo.x, k.albedo.y, k.albedo.z, if k.alpha is .Mask { k.cutoff } else { 0.0 }, k.translucency, 0.0, 0.0, 0.0], rhi.BUF_UNIFORM)
+        let b = rhi.buffer_f32([k.albedo.x, k.albedo.y, k.albedo.z, if k.alpha is .Mask { k.cutoff } else { 0.0 }, k.translucency, if k.double_sided { 1.0 } else { 0.0 }, 0.0, 0.0], rhi.BUF_UNIFORM)
         groups.push(rhi.group(own, [rhi.Bind.buffer(0, params), rhi.Bind.buffer(1, b), rhi.Bind.texture(2, textures[(k.albedo_tex + 1).to_u64()]), rhi.Bind.sampler(3, wrap)]))
         mat_bufs.push(b)
     }
