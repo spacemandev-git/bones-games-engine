@@ -2,7 +2,7 @@
 ///
 /// Arrows or WASD drive; SPACE is the handbrake, the kart's hop and the way up, SHIFT the way down; Q and E turn the tail of
 /// aircraft. A gamepad and touch work too. Settings for playtests: VEHICLE=0..16, AUTO=1 lets the driver drive, ORBIT=degrees and
-/// ZOOM=factor fix the view, FAR=metres starts further along the road.
+/// ZOOM=factor fix the view, FAR=metres starts further along the road; REPORT=1 prints measured figures instead of playing.
 namespace vehicle_demo
 
 pub struct Game {
@@ -37,6 +37,8 @@ pub struct Game {
     sim_ns: u64 = 0
     draw_ns: u64 = 0
     frames: u64 = 0
+    /// Quickest GPU time of the opaque, late and post passes, ms: other programs share the GPU and only ever add to it.
+    gpu: Vec<f32> = [1000.0, 1000.0, 1000.0]
 }
 const BOTS: u32 = 5
 const WIND: math.Vec3 = math.Vec3 { x: 5.0, y: 0.0, z: 3.0 }
@@ -112,7 +114,7 @@ fn Game.read_pad(mut g: Game) -> Pad needs { rhi.Plat } {
     let up = i.held(app.KEY_W) || i.held(app.KEY_UP)
     let down = i.held(app.KEY_S) || i.held(app.KEY_DOWN)
     let climb = i.axis(app.KEY_LSHIFT, app.KEY_SPACE)
-    let p = Pad { steer: (i.axis(app.KEY_A, app.KEY_D) + i.axis(app.KEY_LEFT, app.KEY_RIGHT)).clamp(-1.0, 1.0), throttle: if up { 1.0 } else { 0.0 }, brake: if down { 1.0 } else { 0.0 }, hand: std.f32.max(climb, 0.0), yaw: i.axis(app.KEY_Q, app.KEY_E), pitch: p_axis(down, up) }
+    let p = Pad { steer: (i.axis(app.KEY_A, app.KEY_D) + i.axis(app.KEY_LEFT, app.KEY_RIGHT)).clamp(-1.0, 1.0), throttle: if up { 1.0 } else { 0.0 }, brake: if down { 1.0 } else { 0.0 }, hand: std.f32.max(climb, 0.0), yaw: i.axis(app.KEY_Q, app.KEY_E), pitch: (i.axis(app.KEY_W, app.KEY_S) + i.axis(app.KEY_UP, app.KEY_DOWN)).clamp(-1.0, 1.0) }
     let axes: Vec<f32> = Vec.filled(24, 0.0f32)
     let lift = climb
     if rhi.Plat.gamepad(0, mut axes) > 0 {
@@ -148,7 +150,6 @@ fn Game.read_pad(mut g: Game) -> Pad needs { rhi.Plat } {
     }
     p
 }
-fn p_axis(back: bool, ahead: bool) -> f32 { (if back { 1.0f32 } else { 0.0 }) - (if ahead { 1.0f32 } else { 0.0 }) }
 /// Speed lost in the last knock, m/s.
 fn Rig.jolt(r: Rig) -> f32 {
     for c in r.car { return c.impact }
@@ -293,6 +294,10 @@ pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat } {
     g.draw_ns += std.perf.now_ns() - t1
     let _ = c.submit()
     g.frames += 1
+    for i in 0..3u32 {
+        let t = rhi.timing(i + 1)
+        if g.frames > 60 && t > 0.0 { g.gpu[i.to_u64()] = std.f32.min(g.gpu[i.to_u64()], t) }
+    }
     g.app.end()
 }
 /// Back on the road, or upright on the water, where it is.
@@ -311,10 +316,18 @@ fn Game.reset(mut g: Game) {
 }
 pub fn main() -> u8 {
     provide { rhi.Host, rhi.Plat } {
+        if app.env("REPORT").is_some() {
+            report()
+            return 0
+        }
         let g = init()
         while !g.app.quit { frame(mut g) }
         let n = std.num.max(g.frames, 1)
-        app.log("gpu ms: shadow ${rhi.timing(0)} opaque ${rhi.timing(1)} late ${rhi.timing(2)} post ${rhi.timing(3)}; cpu us: simulation ${g.sim_ns / n / 1000} drawing ${g.draw_ns / n / 1000}")
+        app.log("quickest gpu ms: opaque ${g.gpu[0]} late ${g.gpu[1]} post ${g.gpu[2]}; mean cpu us: simulation ${g.sim_ns / n / 1000} drawing ${g.draw_ns / n / 1000}")
+        for r in g.rigs {
+            let off = r.line.points[r.line.nearest(r.body.pos)].sub(r.body.pos)
+            app.log("${NAMES[r.kind.to_u64()]}: ${vehicle.fixed(r.driver.distance, 0)} m driven, ${vehicle.fixed(off.x.hypot(off.z), 1)} m from its line, ${vehicle.fixed(r.body.vel.length() * 3.6, 0)} km/h")
+        }
         for c in g.rigs[0].car { app.log(c.text(g.rigs[0].body)) }
         0
     }
