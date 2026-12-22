@@ -1,0 +1,116 @@
+namespace sprite_demo
+
+/// Isometric pictures are drawn from small solids by casting a ray through every pixel, so all share one light and one angle.
+/// Units are cells: x runs down-right, y down-left, z up.
+@derive(Copy) pub enum Form { Box, Ball, Cone, Roof }
+@derive(Copy) pub struct Lump {
+    form: Form
+    /// Corner for boxes and roofs, middle of the base for cones, middle for balls.
+    x: f32
+    y: f32
+    z: f32
+    /// Size; for balls and cones the radius, and the height.
+    w: f32
+    d: f32
+    h: f32
+    color: u32
+    /// Lit from inside, such as a window.
+    glow: bool = false
+    /// The end wall under a roof.
+    wall: u32 = 0
+}
+fn box_(x: f32, y: f32, z: f32, w: f32, d: f32, h: f32, color: u32) -> Lump { Lump { form: .Box, x, y, z, w, d, h, color } }
+fn ball(x: f32, y: f32, z: f32, r: f32, h: f32, color: u32) -> Lump { Lump { form: .Ball, x, y, z, w: r, d: r, h, color } }
+fn cone(x: f32, y: f32, z: f32, r: f32, h: f32, color: u32) -> Lump { Lump { form: .Cone, x, y, z, w: r, d: r, h, color } }
+fn roof(x: f32, y: f32, z: f32, w: f32, d: f32, h: f32, color: u32, wall: u32) -> Lump { Lump { form: .Roof, x, y, z, w, d, h, color, wall } }
+
+/// Pixels per unit of height, and how far up the ray to the eye climbs per cell.
+const TALL: f32 = 20.0
+const CLIMB: f32 = 0.8
+/// Where along the ray from ground point `px`, `py` the solid is nearest to the eye, and which way its surface faces.
+fn cast(l: Lump, px: f32, py: f32) -> Option<(f32, f32, f32, f32)> {
+    match l.form {
+        .Box => {
+            // The eye sees the far ends in x, y and z; the ray leaves through the nearest of them.
+            let (tx, ty, tz) = (l.x + l.w - px, l.y + l.d - py, (l.z + l.h) / CLIMB)
+            let t = std.f32.min(tx, std.f32.min(ty, tz))
+            if px + t < l.x || py + t < l.y || t * CLIMB < l.z { return .None }
+            .Some(if t == tz { (t, 0.0, 0.0, 1.0) } else if t == tx { (t, 1.0, 0.0, 0.0) } else { (t, 0.0, 1.0, 0.0) })
+        }
+        .Ball => {
+            let k = l.w / l.h
+            let (ox, oy, oz) = (px - l.x, py - l.y, -l.z * k)
+            let g = CLIMB * k
+            let a = 2.0 + g * g
+            let b = ox + oy + oz * g
+            let q = b * b - a * (ox * ox + oy * oy + oz * oz - l.w * l.w)
+            if q < 0.0 { return .None }
+            let t = (-b + q.sqrt()) / a
+            .Some((t, (ox + t) / l.w, (oy + t) / l.w, (oz + g * t) / l.w))
+        }
+        .Cone => {
+            let s = l.w / l.h
+            let top = l.z + l.h
+            let (ox, oy) = (px - l.x, py - l.y)
+            let a = 2.0 - s * s * CLIMB * CLIMB
+            let b = ox + oy + s * s * top * CLIMB
+            let q = b * b - a * (ox * ox + oy * oy - s * s * top * top)
+            if q < 0.0 { return .None }
+            let t = (-b + q.sqrt()) / a
+            if t * CLIMB < l.z || t * CLIMB > top { return .None }
+            let r = std.f32.max(s * (top - t * CLIMB), 0.001)
+            .Some((t, (ox + t) / r * 0.8, (oy + t) / r * 0.8, 0.5))
+        }
+        .Roof => {
+            // A gable whose ridge runs along x: two slopes over y.
+            let s = l.h / (l.d * 0.5)
+            let t1 = (l.z + s * (l.y + l.d - py)) / (CLIMB + s)
+            let t2 = (l.z - s * (l.y - py)) / (CLIMB - s)
+            let best: Option<(f32, f32, f32, f32)> = .None
+            let near: f32 = -1.0e9
+            for k in 0..2u32 {
+                let t = if k == 0 { t1 } else { t2 }
+                let (x, y, z) = (px + t, py + t, t * CLIMB)
+                let ok = if k == 0 { y >= l.y + l.d * 0.5 && y <= l.y + l.d } else { y >= l.y && y <= l.y + l.d * 0.5 }
+                if ok && x >= l.x && x <= l.x + l.w && z >= l.z - 0.001 && t > near {
+                    near = t
+                    best = .Some(if k == 0 { (t, 0.0, 0.62, 0.78) } else { (t, 0.0, -0.62, 0.78) })
+                }
+            }
+            // The gable end that faces the eye.
+            let t = l.x + l.w - px
+            let (y, z) = (py + t, t * CLIMB)
+            if y >= l.y && y <= l.y + l.d && z >= l.z && z <= l.z + l.h - (y - l.y - l.d * 0.5).abs() * s && t > near { best = .Some((t, 1.0, 0.0, 0.0)) }
+            best
+        }
+    }
+}
+/// Paints solids into a picture of `w` x `h` whose cell middle (0.5, 0.5) lies `foot` pixels above the bottom edge.
+/// With `lit` only the glowing parts are drawn, to lay over the rest.
+pub fn solids(list: [Lump], w: i32, h: i32, foot: i32, lit: bool) -> sprite.Art {
+    let a = sprite.Art.new(w, h)
+    for j in 0..h { for i in 0..w {
+        let u = (i.to_f32() + 0.5 - w.to_f32() * 0.5) / 16.0
+        let v = (j.to_f32() + 0.5 - (h - foot).to_f32()) / 8.0
+        let (px, py) = ((u + v) * 0.5 + 0.5, (v - u) * 0.5 + 0.5)
+        let near: f32 = -1.0e9
+        let seen: Option<(Lump, f32, f32, f32)> = .None
+        for l in list { if cast(l, px, py) is .Some(q) { if q.0 > near + 0.0001 {
+            near = q.0
+            seen = .Some((l, q.1, q.2, q.3))
+        } } }
+        let .Some(s) = seen else { continue }
+        if s.0.glow != lit { continue }
+        let base = c(if (s.0.form is .Roof) && s.1 == 1.0 { s.0.wall } else { s.0.color })
+        if lit {
+            a.set(i, j, base)
+            continue
+        }
+        let grain = sprite.noise(((px + near) * 9.0).floor().to_i32(), ((py + near) * 9.0 + near * 40.0).floor().to_i32(), 51) - 0.5
+        let shade = 0.3 + 0.62 * s.3 + 0.32 * s.2 - 0.02 * s.1 + grain * 0.16
+        let k = ((shade + (dither(i, j) - 0.5) * 0.12) * 6.0).floor() / 6.0
+        let dark = base.mix(c(0x2a2050), 0.55).darker(0.25)
+        a.set(i, j, if k < 0.62 { dark.mix(base, k.clamp(0.0, 0.62) / 0.62) } else { base.mix(c(0xfff0c8), (k - 0.62).clamp(0.0, 0.4) * 1.1) })
+    } }
+    a
+}

@@ -1,0 +1,283 @@
+namespace sprite_demo
+
+/// The level. `#` earth, `b` cave wall, `=` planks, `P` start, `F` flag, `c` coin, `t` torch, `s` slime, `m` glowing mushroom,
+/// `M` lift, `B` crate, `o` boulder, `f` flowers, `g` grass.
+fn level_rows() -> Vec<str> {
+    [
+        "....................................................................................................................",
+        "....................................................................................................................",
+        "....................................................................................................................",
+        "....................................................................................................................",
+        "............................................c.......................................................................",
+        "...................................................########.........................................................",
+        "...........................................===.....########..........................cc.............................",
+        "...................................cc...cc.........################..............................c..................",
+        "##......................cc..........f..............################.................====.......c...c................",
+        "##................................####.====........################...............tBB.........................f.F.g.",
+        "##..............c......====.....f.####.........t...################.......c.....f..BBB.o.s.f...........tc.c.########",
+        "##.............c.c...........t.#######...f.s.g.....################............##############.M.......f..gf.########",
+        "##....c.c.c.t.......fs..g.f.s..#################bbb################bbbbbbbbbbbb##############........###############",
+        "##.fP..g.f...g....##############################bbb#####bbbbb######bbbbcbbbb#################........###############",
+        "###############...##############################bcbbbbbbbbbbbbbbbbbbbbbbbbbb#################........###############",
+        "###############...##############################bbbbbbbbbbbtbbbbbtbbbbbbb####################........###############",
+        "###############...##############################bcbbtbbbbbbbbbbbbbbbcbbbb####################........###############",
+        "###############...##############################bbbbbbbbbbbbbbcbcbbbbb#######################........###############",
+        "###############...##############################bbbbbcbcbcbbbbbbbbbbbb#######################........###############",
+        "###############...##############################bbmbbbmbsbbbbbbbsbb##########################........###############",
+        "###############...########################################bbmbmb#############################........###############",
+        "###############...###########################################################################........###############",
+        "###############...###########################################################################........###############",
+        "###############...###########################################################################........###############",
+    ]
+}
+
+@derive(Copy) priv struct Slime { x: f32, y: f32, dir: f32 = -1.0, dead: f32 = 0.0, seed: f32 = 0.0 }
+@derive(Copy) priv struct Coin { x: f32, y: f32, taken: bool = false }
+/// A short-lived speck. `kind` 0 falls, 1 floats, 2 rises.
+@derive(Copy) priv struct Mote { x: f32, y: f32, vx: f32, vy: f32, life: f32, full: f32, size: f32, color: ui.Color, glow: f32, kind: u32 }
+
+/// The platformer: rules only, so it runs the same with or without a window.
+pub struct Run {
+    tiles: sprite.Tiles
+    back: sprite.Tiles
+    hero: sprite.Walker
+    feel: sprite.Feel = sprite.Feel {}
+    face: f32 = 1.0
+    camera: sprite.Camera
+    lift: sprite.Mover
+    lift_x: f32 = 0.0
+    world: sprite.World = sprite.World {}
+    slimes: Vec<Slime> = []
+    coins: Vec<Coin> = []
+    torches: Vec<(f32, f32)> = []
+    shrooms: Vec<(f32, f32)> = []
+    plants: Vec<(f32, f32, u32)> = []
+    motes: Vec<Mote> = []
+    /// The scarf: a chain of points that trails behind the neck.
+    scarf: Vec<(f32, f32)> = []
+    start: (f32, f32)
+    flag: (f32, f32)
+    tick: u32 = 0
+    got: u32 = 0
+    hearts: u32 = 3
+    hurt: f32 = 0.0
+    stretch: f32 = 0.0
+    won: bool = false
+    won_at: f32 = 0.0
+}
+/// Rows of the level; falling below them costs a heart.
+const DEPTH: u64 = 24
+const TICK: f32 = 0.016666667
+pub fn Run.new() -> Run {
+    let rows = level_rows()
+    // A tall screen sees deeper than the level goes.
+    for _ in 0..8u32 { rows.push(rows[DEPTH - 1].clone()) }
+    let (w, h) = (rows[0].len().to_i32(), rows.len().to_i32())
+    let t = sprite.Tiles.new(w, h, .Square, 16.0, 16.0)
+    let _ = t.add(sprite.Kind { auto: true, solid: .Full, opaque: true, cost: 0.0 })
+    let _ = t.add(sprite.Kind { auto: true, solid: .Top })
+    t.fill_text(rows, [("#", 1), ("=", 2)])
+    let b = sprite.Tiles.new(w, h, .Square, 16.0, 16.0)
+    let _ = b.add(sprite.Kind { auto: true })
+    let r = Run { tiles: t, back: b, hero: sprite.Walker { x: 0.0, y: 0.0, w: 9.0, h: 15.0 }, camera: sprite.Camera { bounds: ui.rect(0.0, -96.0, w.to_f32() * 16.0, DEPTH.to_f32() * 16.0 + 96.0), shake: 5.0 }, lift: sprite.Mover { r: ui.rect(0.0, 0.0, 48.0, 8.0) }, start: (0.0, 0.0), flag: (0.0, 0.0) }
+    for y in 0..rows.len() {
+        for x in 0..rows[y].len() {
+            let k = rows[y].byte(x)
+            let (px, py) = (x.to_f32() * 16.0 + 8.0, y.to_f32() * 16.0 + 16.0)
+            if k == 'P' { r.start = (px, py) }
+            if k == 'F' { r.flag = (px, py) }
+            if k == 'c' { r.coins.push(Coin { x: px, y: py - 8.0 }) }
+            if k == 't' { r.torches.push((px, py)) }
+            if k == 'm' { r.shrooms.push((px, py)) }
+            if k == 's' { r.slimes.push(Slime { x: px, y: py, seed: x.to_f32() }) }
+            if k == 'f' || k == 'g' { r.plants.push((px, py, if k == 'g' { 9 } else { (x % 3).to_u32() })) }
+            if k == 'B' { let _ = r.world.add(sprite.Body { form: .Box(7.0, 7.0), x: px, y: py - 7.0, mass: 1.0, bounce: 0.05, friction: 0.6 }) }
+            if k == 'o' { let _ = r.world.add(sprite.Body { form: .Ball(7.5), x: px, y: py - 7.5, mass: 2.0, bounce: 0.1 }) }
+            if k == 'M' {
+                r.lift_x = px
+                r.lift.r = ui.rect(px, py - 16.0, 48.0, 8.0)
+            }
+            // The cave wall lies behind everything marked, and behind the earth next to it.
+            let cave = k == 'b' || y > 11 && x > 47 && x < 79 && k != '#' && k != '.'
+            if cave { for d in [(0i32, 0i32), (1, 0), (-1, 0), (0, 1), (0, -1)] { r.back.set(x.to_i32() + d.0, y.to_i32() + d.1, 1) } }
+        }
+    }
+    r.reset()
+    r
+}
+/// Gives the tiles their pictures.
+pub fn Run.dress(mut r: Run, l: Look) {
+    r.tiles.kinds[1].cells = l.ground.clone()
+    r.tiles.kinds[2].cells = l.plank.clone()
+    r.back.kinds[1].cells = l.back.clone()
+}
+fn Run.reset(mut r: Run) {
+    r.hero = sprite.Walker { x: r.start.0, y: r.start.1, w: 9.0, h: 15.0, ground: true }
+    r.camera.x = r.start.0
+    r.camera.y = r.start.1 - 40.0
+    r.hearts = 3
+    r.scarf = Vec.filled(6, (r.start.0, r.start.1 - 9.0))
+}
+fn Run.puff(mut r: Run, x: f32, y: f32, n: u32, speed: f32, color: ui.Color, glow: f32, kind: u32) {
+    for k in 0..n {
+        let i = r.tick.to_i32() * 7 + k.to_i32()
+        let a = sprite.noise(i, 1, 3) * std.f32.TAU
+        let v = speed * (0.3 + sprite.noise(i, 2, 3) * 0.7)
+        let life = 0.3 + sprite.noise(i, 3, 3) * 0.45
+        r.motes.push(Mote { x, y, vx: a.cos() * v, vy: a.sin() * v * 0.7 - speed * 0.3, life, full: life, size: 1.0 + (sprite.noise(i, 4, 3) * 2.0).floor(), color, glow, kind })
+    }
+}
+/// One sixtieth of a second.
+pub fn Run.step(mut r: Run, wish: sprite.Wish) {
+    r.tick += 1
+    let t = r.tick.to_f32() * TICK
+    r.hurt = std.f32.max(r.hurt - TICK, 0.0)
+    // The lift goes to and fro over the chasm and rests at both ends.
+    let along = ((t * 0.8).sin() * 1.25).clamp(-1.0, 1.0) * 0.5 + 0.5
+    r.lift.dx = r.lift_x - 12.0 + along * 72.0 - r.lift.r.x
+    let was_ground = r.hero.ground
+    r.hero.step(r.tiles, [r.lift], r.feel, if r.won { sprite.Wish {} } else { wish }, TICK)
+    r.lift.r = r.lift.r.shift(r.lift.dx, 0.0)
+    if wish.move_x != 0.0 && !r.won { r.face = if wish.move_x < 0.0 { -1.0 } else { 1.0 } }
+    let dust = c(0xe8c9a8)
+    let (x, y) = (r.hero.x, r.hero.y)
+    if r.hero.jumped {
+        r.puff(x, y, 5, 40.0, dust, 0.0, 1)
+        r.stretch = 1.0
+    }
+    if r.hero.landed > 60.0 && !was_ground {
+        r.puff(x, y, 6, 50.0, dust, 0.0, 1)
+        r.stretch = -1.0
+        if r.hero.landed > 240.0 { r.camera.kick(0.3) }
+    }
+    r.stretch *= 0.86
+    if r.hero.ground && r.hero.vx.abs() > 80.0 && r.tick % 9 == 0 { r.puff(x - r.face * 4.0, y, 1, 14.0, dust, 0.0, 1) }
+    r.things(t)
+    r.trail()
+    if (x - r.flag.0).abs() < 10.0 && !r.won && r.hero.ground {
+        r.won = true
+        r.won_at = t
+        for k in 0..40i32 { r.motes.push(Mote { x: r.flag.0 + (sprite.noise(k, 0, 5) - 0.5) * 60.0, y: r.flag.1 - 30.0 - sprite.noise(k, 1, 5) * 50.0, vx: (sprite.noise(k, 2, 5) - 0.5) * 60.0, vy: -30.0 - sprite.noise(k, 3, 5) * 60.0, life: 2.4, full: 2.4, size: 2.0, color: pick([0xff8fa3, 0xffe066, 0x8be0ff, 0xb8f28a], sprite.noise(k, 4, 5)), glow: 1.0, kind: 0 }) }
+    }
+    if y > DEPTH.to_f32() * 16.0 + 30.0 { r.harm(true) }
+    r.camera.follow(x + r.face * 18.0, y - 30.0, 5.0, TICK)
+}
+fn Run.harm(mut r: Run, fell: bool) {
+    if r.hurt > 0.0 && !fell { return }
+    r.camera.kick(0.55)
+    r.hearts = if r.hearts > 0 { r.hearts - 1 } else { 0 }
+    r.hurt = 1.2
+    if fell || r.hearts == 0 {
+        let left = r.hearts
+        r.reset()
+        if left > 0 { r.hearts = left }
+        r.hurt = 1.2
+    } else {
+        r.hero.vy = -150.0
+        r.hero.vx = -r.face * 120.0
+        r.hero.ground = false
+    }
+}
+fn Run.things(mut r: Run, t: f32) {
+    let (x, y) = (r.hero.x, r.hero.y)
+    for i in 0..r.coins.len() {
+        let k = r.coins[i]
+        if !k.taken && (k.x - x).abs() < 11.0 && (k.y - (y - 8.0)).abs() < 14.0 {
+            r.coins[i].taken = true
+            r.got += 1
+            r.puff(k.x, k.y, 9, 60.0, c(0xffd65c), 1.6, 1)
+        }
+    }
+    for i in 0..r.slimes.len() {
+        let s = r.slimes[i]
+        if s.dead > 0.0 {
+            r.slimes[i].dead += TICK
+            continue
+        }
+        // It creeps in pulses and turns at walls and edges.
+        let pulse = std.f32.max((t * 5.0 + s.seed).sin(), 0.0)
+        let nx = s.x + s.dir * pulse * 34.0 * TICK
+        let (cx, cy) = (((nx + s.dir * 8.0) / 16.0).floor().to_i32(), (s.y / 16.0).round().to_i32())
+        if (r.tiles.solid(cx, cy - 1) is .Full) || !(r.tiles.solid(cx, cy) is .Full) { r.slimes[i].dir = -s.dir } else { r.slimes[i].x = nx }
+        if (s.x - x).abs() < 11.0 && y > s.y - 13.0 && y - 15.0 < s.y {
+            if r.hero.vy > 20.0 && y < s.y - 3.0 {
+                r.slimes[i].dead = 0.01
+                r.hero.vy = -200.0
+                r.hero.ground = false
+                r.puff(s.x, s.y - 4.0, 14, 80.0, c(0xee5f95), 0.0, 0)
+                r.camera.kick(0.25)
+            } else { r.harm(false) }
+        }
+    }
+    // Running into crates pushes them.
+    for b in mut r.world.bodies {
+        let (dx, dy) = (b.x - x, b.y - (y - 7.0))
+        if dx.abs() < 12.5 && dy.abs() < 13.0 && !r.won { if dx * r.face > 0.0 && dy > -9.0 { b.vx = std.f32.max(b.vx * r.face, r.hero.vx.abs() * 0.9 + 25.0) * r.face } }
+    }
+    r.world.step(r.tiles, TICK)
+    for i in 0..r.torches.len() { if (r.tick + i.to_u32() * 17) % 13 == 0 { r.motes.push(Mote { x: r.torches[i].0 + (sprite.noise(r.tick.to_i32(), i.to_i32(), 6) - 0.5) * 4.0, y: r.torches[i].1 - 16.0, vx: 0.0, vy: -22.0, life: 0.9, full: 0.9, size: 1.0, color: c(0xffa040), glow: 2.0, kind: 2 }) } }
+    // Fireflies outside, spores in the cave.
+    if r.tick % 6 == 0 {
+        let k = r.tick.to_i32()
+        let mx = r.camera.x + (sprite.noise(k, 1, 8) - 0.5) * 420.0
+        let my = r.camera.y + (sprite.noise(k, 2, 8) - 0.5) * 200.0
+        let inside = r.back.get((mx / 16.0).floor().to_i32(), (my / 16.0).floor().to_i32()) == 1
+        r.motes.push(Mote { x: mx, y: my, vx: (sprite.noise(k, 3, 8) - 0.5) * 12.0, vy: -4.0, life: 3.5, full: 3.5, size: 1.0, color: c(if inside { 0x7ff0e4 } else { 0xfff0a0 }), glow: 1.8, kind: 2 })
+    }
+    for m in mut r.motes {
+        m.life -= TICK
+        m.vy += (if m.kind == 0 { 260.0 } else if m.kind == 1 { 40.0 } else { 0.0 }) * TICK
+        if m.kind == 1 {
+            m.vx *= 0.93
+            m.vy *= 0.93
+        }
+        m.x += m.vx * TICK + (if m.kind == 2 { ((m.life * 3.0 + m.y * 0.1).sin() * 0.15) } else { 0.0 })
+        m.y += m.vy * TICK
+    }
+    r.motes.retain { m => m.life > 0.0 }
+}
+fn Run.trail(mut r: Run) {
+    let t = r.tick.to_f32() * TICK
+    r.scarf[0] = (r.hero.x - r.face * 1.5, r.hero.y - 8.5)
+    for i in 1..r.scarf.len() {
+        let (a, b) = (r.scarf[i - 1], r.scarf[i])
+        // It hangs, flutters and is pulled along.
+        let (x, y) = (b.0 - r.face * 0.5 - r.hero.vx * 0.004, b.1 + 0.35 + (t * 11.0 - i.to_f32() * 0.9).sin() * 0.28)
+        let (dx, dy) = (x - a.0, y - a.1)
+        let d = std.f32.max(std.f32.hypot(dx, dy), 0.001)
+        let k = std.f32.min(d, 2.0) / d
+        r.scarf[i] = (a.0 + dx * k, a.1 + dy * k)
+    }
+}
+/// Plays by itself: goes right, jumps over what is in the way and waits for the lift. For tests and demo reels.
+pub fn Run.bot(r: Run) -> sprite.Wish {
+    let (x, y) = (r.hero.x, r.hero.y)
+    let row = ((y - 1.0) / 16.0).floor().to_i32()
+    if r.hero.x > r.lift_x - 50.0 && r.hero.x < r.lift_x + 116.0 && y < 200.0 { return r.bot_lift() }
+    let ahead = ((x + 16.0) / 16.0).floor().to_i32()
+    let wall = r.tiles.solid(ahead, row) is .Full
+    let gap = r.hero.ground && !r.floor_below(((x + 9.0) / 16.0).floor().to_i32(), row)
+    let enemy = false
+    for s in r.slimes { if s.dead == 0.0 && s.x > x && s.x - x < 34.0 && (s.y - y).abs() < 20.0 { enemy = true } }
+    let go = (wall || gap || enemy) && r.hero.ground
+    sprite.Wish { move_x: 1.0, jump: go, hold: go || r.hero.vy < 0.0 }
+}
+fn Run.floor_below(r: Run, x: i32, row: i32) -> bool {
+    for y in row..r.tiles.h { if !(r.tiles.solid(x, y) is .None) { return true } }
+    false
+}
+fn Run.bot_lift(r: Run) -> sprite.Wish {
+    let x = r.hero.x
+    let edge = r.lift_x - 24.0
+    let l = r.lift.r
+    let riding = r.hero.ground && x > l.x - 4.0 && x < l.right() + 4.0 && (r.hero.y - l.y).abs() < 2.0
+    if riding {
+        let near = r.lift_x + 120.0 - l.right() < 44.0
+        if near && x > l.right() - 12.0 { return sprite.Wish { move_x: 1.0, jump: true, hold: true } }
+        return sprite.Wish { move_x: if near || x < l.x + 20.0 { 1.0 } else { 0.0 } }
+    }
+    if !r.hero.ground { return sprite.Wish { move_x: 1.0, hold: true } }
+    if x < edge - 8.0 { return sprite.Wish { move_x: 1.0 } }
+    let here = l.x - x < 26.0 && l.x > x - 20.0
+    sprite.Wish { move_x: if here { 1.0 } else { 0.0 }, jump: here, hold: here }
+}
