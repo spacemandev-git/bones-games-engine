@@ -6,8 +6,9 @@ struct SkyLayer { a: vec4f, b: vec4f, c: vec4f };  // cover, form, base m, heigh
 struct SkyPlaced { p: vec4f, s: vec4f, r: vec4f };  // base centre, shape; size, density; cos, sin, noise offset, unused
 struct SkyBox { p: vec4f, h: vec4f, c: vec4f };     // centre, density; half size, edge; colour, unused
 struct SkyK {
-  air: vec4f,     // haze, ground albedo, lights in the air (1 sun, 2 sun and moon), light left under the clouds
-  sun: vec4f, sun_e: vec4f,    // direction, cos radius; light above the atmosphere, unused
+  air: vec4f,     // haze, ground albedo, lights in the air (1 sun, 2 sun and moon), unused
+  under: vec4f,   // light under a closed ceiling of clouds, how closed it is
+  sun: vec4f, sun_e: vec4f,    // direction, cos radius; light above the atmosphere, glare
   moon: vec4f, moon_e: vec4f,  // the same for the moon; w = brightness of its disc
   key: vec4f, key_e: vec4f,    // the light that clouds and fog see
   up: vec4f, down: vec4f,      // average light from above and from below
@@ -32,7 +33,7 @@ const RG: f32 = 6360000.0; const RT: f32 = 6460000.0;
 fn altitude(q: vec3f) -> f32 { let r2 = dot(q.xz, q.xz); let s = RG + q.y; return (q.y * (2.0 * RG + q.y) + r2) / (sqrt(s * s + r2) + RG); }
 /// Distances at which a ray from height `e` with slope `mu` meets the sphere at height `h`; x > y when it misses.
 fn shell(e: f32, mu: f32, h: f32) -> vec2f {
-  let b = (RG + e) * mu; let c = (e - h) * (2.0 * RG + e + h); let d = b * b - c; if (d < 0.0) { return vec2f(1.0, -1.0); }
+  let b = (RG + e) * mu; let c = (e - h) * (2.0 * RG + e + h); let d = b * b - c; if (d < 0.0) { return vec2f(-1.0, -2.0); }
   let q = -(b + select(-1.0, 1.0, b >= 0.0) * sqrt(d)); if (q == 0.0) { return vec2f(0.0); } let t = c / q; return vec2f(min(q, t), max(q, t));
 }
 fn hits_ground(e: f32, mu: f32) -> bool { let g = shell(max(e, 1.0), mu, 0.0); return mu < 0.0 && g.x > 0.0; }
@@ -57,6 +58,7 @@ fn sun_at(h: f32, mu: f32) -> vec3f {
   let g = max(h, 0.0); let dip = -sqrt(g * (2.0 * RG + g)) / (RG + g); return textureSampleLevel(trans, clamped, trans_uv(h, mu), 0.0).rgb * smoothstep(-0.0065, 0.0065, mu - dip);
 }
 fn multi_at(h: f32, mu: f32) -> vec3f { return textureSampleLevel(multi, clamped, (vec2f(mu * 0.5 + 0.5, clamp(h / (RT - RG), 0.0, 1.0)) * 31.0 + 0.5) / 32.0, 0.0).rgb; }
+fn below_ceiling(h: f32) -> f32 { return k.under.w * (1.0 - smoothstep(k.band.x, k.band.x + 600.0, h)); }
 struct Haze { l: vec3f, t: vec3f };
 /// Clear air between two distances along a ray.
 fn air_between(eye_y: f32, d: vec3f, a: f32, b: f32, steps: i32) -> Haze {
@@ -67,7 +69,7 @@ fn air_between(eye_y: f32, d: vec3f, a: f32, b: f32, steps: i32) -> Haze {
     let up = normalize(vec3f(q.x, q.y + RG, q.z)); let m = air_at(h); let ms = dot(up, k.sun.xyz);
     var s = (sun_at(h, ms) * (m.ray * ps.x + m.mie * ps.y) + multi_at(h, ms) * (m.ray + m.mie)) * k.sun_e.rgb;
     if (k.air.z > 1.5) { let mm = dot(up, k.moon.xyz); s += (sun_at(h, mm) * (m.ray * pm.x + m.mie * pm.y) + multi_at(h, mm) * (m.ray + m.mie)) * k.moon_e.rgb; }
-    s *= mix(k.air.w, 1.0, smoothstep(k.band.x, k.band.x + 600.0, h));
+    s = mix(s, k.under.rgb * (m.ray + m.mie), below_ceiling(h));
     let e = max(m.ext, vec3f(1e-12)); let x = exp(-e * (t1 - t0)); o.l += o.t * s * (1.0 - x) / e; o.t *= x; t0 = t1;
   }
   return o;
@@ -104,7 +106,7 @@ const AIR_TABLES: str = """
   if (top.y <= 0.0 || top.x > top.y) { textureStore(dst, id.xy, vec4f(0, 0, 0, 1)); return; }
   let a = max(top.x, 0.0); let b = select(top.y, g.x, ground); let s = air_between(e, d, a, b, 32); var c = s.l;
   if (ground) { let n = normalize(vec3f(d.x * b, e + d.y * b + RG, d.z * b)); let ms = dot(n, k.sun.xyz); let mm = dot(n, k.moon.xyz);
-    c += s.t * k.air.y * k.air.w * ((sun_at(0.0, ms) * max(ms, 0.0) / PI + multi_at(0.0, ms)) * k.sun_e.rgb + (sun_at(0.0, mm) * max(mm, 0.0) / PI + multi_at(0.0, mm)) * k.moon_e.rgb); }
+    c += s.t * k.air.y * mix((sun_at(0.0, ms) * max(ms, 0.0) / PI + multi_at(0.0, ms)) * k.sun_e.rgb + (sun_at(0.0, mm) * max(mm, 0.0) / PI + multi_at(0.0, mm)) * k.moon_e.rgb, k.under.rgb, k.under.w); }
   textureStore(dst, id.xy, vec4f(c, dot(s.t, vec3f(0.333))));
 }
 """

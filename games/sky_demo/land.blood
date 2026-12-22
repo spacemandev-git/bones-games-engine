@@ -37,47 +37,80 @@ fn land(x: f32, z: f32) -> f32 {
     let rolling = 24.0 * noise(x * 0.0021 + 3.0, z * 0.0021) + 7.0 * noise(x * 0.008, z * 0.008 + 5.0) + 1.2 * noise(x * 0.04, z * 0.04)
     (46.0 + rolling + valley * std.f32.max(ridge - 0.45, 0.0) * 760.0) * coast - 6.0 * (1.0 - coast)
 }
-/// Grass in the valley, darker woods on the slopes, rock where it is steep, snow on top.
-fn paint(mut m: geo.Mesh) {
-    for i in 0..m.vertex_count() {
-        let (p, n) = (m.at(i), m.normal_at(i))
-        let v = noise(p.x * 0.006, p.z * 0.006) * 0.5 + noise(p.x * 0.031, p.z * 0.031) * 0.5
-        let grass = math.Vec3.new(0.085, 0.125, 0.036).lerp(math.Vec3.new(0.17, 0.155, 0.062), std.f32.clamp(v * 0.8 + 0.45, 0.0, 1.0))
-        let woods = math.Vec3.new(0.030, 0.050, 0.022)
-        let rock = math.Vec3.new(0.17, 0.155, 0.14).scale(0.9 + 0.35 * v)
-        let c = grass.lerp(woods, std.f32.smoothstep(70.0, 190.0, p.y + v * 60.0) * 0.85)
-        c = c.lerp(rock, std.f32.smoothstep(0.86, 0.70, n.y + v * 0.05))
-        c = c.lerp(rock, std.f32.smoothstep(430.0, 580.0, p.y + v * 90.0))
-        c = c.lerp(math.Vec3.new(0.72, 0.76, 0.82), std.f32.smoothstep(600.0, 720.0, p.y + v * 130.0) * std.f32.smoothstep(0.58, 0.78, n.y))
-        c = c.lerp(math.Vec3.new(0.30, 0.26, 0.19), std.f32.smoothstep(9.0, 3.0, p.y))
-        for f in [c.x, c.y, c.z, 1.0] { m.color.push(f) }
+/// Hills in the valley's colours: grass, darker woods on the slopes, rock where it is steep, snow on top.
+const GROUND: str = """
+struct O { @builtin(position) p: vec4f, @location(0) w: vec3f, @location(1) n: vec3f };
+@vertex fn vs(@location(0) p: vec3f, @location(1) n: vec3f) -> O { return O(bones.vp * vec4f(p, 1), p, n); }
+fn rnd(p: vec2f) -> f32 { var q = vec2u(vec2i(p) + 100000) * vec2u(1597334677u, 3812015801u); let h = (q.x ^ q.y) * 1597334677u; return f32((h ^ (h >> 16u)) & 0xffffffu) / 16777215.0; }
+fn soft(p: vec2f) -> f32 { let i = floor(p); let f = p - i; let u = f * f * (3.0 - 2.0 * f); return mix(mix(rnd(i), rnd(i + vec2f(1, 0)), u.x), mix(rnd(i + vec2f(0, 1)), rnd(i + vec2f(1, 1)), u.x), u.y); }
+fn rough(p: vec2f, far: f32) -> f32 { var s = 0.0; var a = 0.5; var q = p; for (var i = 0; i < 5; i++) { let size = exp2(-f32(i)); s += a * mix(soft(q), 0.5, clamp(far * 0.004 / size, 0.0, 1.0)); a *= 0.55; q = vec2f(q.x * 1.6 - q.y * 1.2, q.x * 1.2 + q.y * 1.6); } return s / 0.95; }
+@fragment fn fs(i: O) -> @location(0) vec4f {
+  let far = length(i.w - bones.eye.xyz); let up = normalize(i.n); let q = i.w.xz; let big = rough(q * 0.006, far * 0.006); let mid = rough(q * 0.05, far * 0.05); let tiny = rough(q * 1.7, far * 1.7); let cliff = rough(vec2f(dot(q, vec2f(0.05, 0.05)), i.w.y * 0.045), far * 0.04);
+  let e = 0.35; let b = vec2f(rough((q + vec2f(e, 0)) * 1.7, far * 1.7), rough((q + vec2f(0, e)) * 1.7, far * 1.7)) - tiny; let n = normalize(up - vec3f(b.x, 0.0, b.y) * 0.45);
+  var c = mix(vec3f(0.060, 0.092, 0.024), vec3f(0.150, 0.135, 0.050), smoothstep(0.35, 0.7, big * 0.5 + mid * 0.5)) * (0.55 + 0.9 * tiny);
+  c = mix(c, vec3f(0.026, 0.045, 0.018) * (0.6 + 0.8 * mid), smoothstep(70.0, 190.0, i.w.y + (big - 0.5) * 120.0) * 0.9); let rock = mix(vec3f(0.115, 0.105, 0.096), vec3f(0.23, 0.205, 0.18), cliff) * (0.7 + 0.6 * mid);
+  c = mix(c, rock, max(smoothstep(0.88, 0.74, up.y + (mid - 0.5) * 0.12), smoothstep(400.0, 560.0, i.w.y + (big - 0.5) * 200.0)));
+  let snow = smoothstep(590.0, 680.0, i.w.y + (big - 0.5) * 260.0 + (cliff - 0.5) * 120.0) * smoothstep(0.52, 0.76, up.y + (cliff - 0.5) * 0.2); c = mix(c, vec3f(0.78, 0.82, 0.87), snow); c = mix(c, vec3f(0.30, 0.26, 0.19), smoothstep(9.0, 3.0, i.w.y));
+  return vec4f(bones_fog(bones_light(bones_surface(c, n, mix(0.95, 0.6, snow), 0.0), i.w, i.p.xy), i.w), 1.0);
+}
+"""
+const GROUND_CAST: str = """
+@vertex fn vs(@location(0) p: vec3f, @location(1) n: vec3f) -> @builtin(position) vec4f { return bones_cast.vp * vec4f(p, 1); }
+"""
+struct Ground { vb: rhi.Buffer, ib: rhi.Buffer, count: u32, draw: rhi.Pipeline, cast: rhi.Pipeline }
+fn Ground.new(f: gfx.Frame, g: geo.Heights) -> Ground needs { rhi.Host } {
+    let m = g.mesh()
+    let v: Vec<f32> = Vec.filled(m.pos.len() * 2, 0.0f32)
+    for i in 0..m.vertex_count() { for k in 0..3u64 {
+        v[i * 6 + k] = m.pos[i * 3 + k]
+        v[i * 6 + 3 + k] = m.nrm[i * 3 + k]
+    } }
+    let buffers: Vec<rhi.VertexBuffer> = [rhi.VertexBuffer { stride: 24, attrs: [rhi.Attr { format: rhi.VF_F32X3, offset: 0, location: 0 }, rhi.Attr { format: rhi.VF_F32X3, offset: 12, location: 1 }] }]
+    let s = rhi.shader("${gfx.PRELUDE}${GROUND}")
+    Ground {
+        vb: rhi.buffer_f32(v, rhi.BUF_VERTEX)
+        ib: rhi.buffer_u32(m.idx, rhi.BUF_INDEX)
+        count: m.idx.len().to_u32()
+        draw: rhi.pipeline(rhi.PipelineDesc { vs: s, fs: s, layouts: [f.layout], depth_format: gfx.DEPTH, samples: gfx.SAMPLES, targets: [rhi.Target { format: gfx.HDR }], buffers: buffers.clone() })
+        cast: rhi.pipeline(rhi.PipelineDesc { vs: rhi.shader("${gfx.SHADOW_PRELUDE}${GROUND_CAST}"), layouts: [f.cast_layout], depth_format: gfx.DEPTH, depth_cmp: .Less, depth_bias: 2, depth_slope: 2.0, buffers })
     }
 }
-/// A fir: stacked cones around a trunk, foot at the origin, one metre tall.
+fn Ground.show(g: Ground, mut c: rhi.Cmd, p: rhi.Pipeline) {
+    c.pipeline(p)
+    c.vertices(0, g.vb, 0)
+    c.indices(g.ib)
+    c.draw_indexed(g.count, 1, 0, 0, 0)
+}
+/// A fir: ragged cones around a trunk, foot at the origin, one metre tall.
 fn fir() -> geo.Mesh {
     let m = geo.Mesh { name: "fir" }
-    let sides: u32 = 9
-    for t in [(0.12f32, 0.52f32, 0.21f32), (0.34f32, 0.74f32, 0.165f32), (0.56f32, 1.0f32, 0.115f32)] {
-        for i in 0..sides {
-            let (a, b) = (i.to_f32() * std.f32.TAU / sides.to_f32() + t.0 * 3.0, (i + 1).to_f32() * std.f32.TAU / sides.to_f32() + t.0 * 3.0)
-            let j = if i % 2 == 0 { 0.86f32 } else { 1.0f32 }
-            let k = if i % 2 == 0 { 1.0f32 } else { 0.86f32 }
-            let (p, q) = (math.Vec3.new(a.cos() * t.2 * j, t.0, -(a.sin() * t.2 * j)), math.Vec3.new(b.cos() * t.2 * k, t.0, -(b.sin() * t.2 * k)))
-            let top = math.Vec3.new(0.0, t.1, 0.0)
-            let n = q.sub(p).cross(top.sub(p)).normalize_or_zero()
-            let o = m.add(p, n.add(math.Vec3.new(p.x * 2.0, 0.2, p.z * 2.0)).normalize_or_zero(), 0.0, 0.0)
-            let _ = m.add(q, n.add(math.Vec3.new(q.x * 2.0, 0.2, q.z * 2.0)).normalize_or_zero(), 0.0, 0.0)
-            let _ = m.add(top, n.add(math.Vec3.Y.scale(0.4)).normalize_or_zero(), 0.0, 0.0)
-            m.tri(o, o + 1, o + 2)
-        }
+    cone(mut m, -0.1, 0.5, 0.018, 6, 0)
+    for i in 0..6i32 {
+        let t = i.to_f32() / 6.0
+        cone(mut m, 0.07 + t * 0.76, 0.33 + t * 0.70, 0.165 * (1.0 - t * 0.86), 14, i + 1)
     }
     m
+}
+fn cone(mut m: geo.Mesh, low: f32, high: f32, r: f32, sides: i32, salt: i32) {
+    let top = math.Vec3.new(0.0, high, 0.0)
+    for i in 0..sides {
+        let (p, q) = (rim(i, sides, low, r, salt), rim((i + 1) % sides, sides, low, r, salt))
+        let o = m.add(p, math.Vec3.new(p.x, r * 0.5, p.z).normalize_or_zero(), 0.0, 0.0)
+        let _ = m.add(q, math.Vec3.new(q.x, r * 0.5, q.z).normalize_or_zero(), 0.0, 0.0)
+        let _ = m.add(top, p.add(q).normalize_or_zero().add(math.Vec3.Y).normalize_or_zero(), 0.0, 0.0)
+        m.tri(o, o + 1, o + 2)
+    }
+}
+fn rim(i: i32, sides: i32, y: f32, r: f32, salt: i32) -> math.Vec3 {
+    let a = (i.to_f32() + 0.37 * salt.to_f32()) * std.f32.TAU / sides.to_f32()
+    let k = if i % 2 == 0 { 0.72f32 } else { 1.0f32 }
+    let d = r * (k + 0.25 * hash(i, salt + 40))
+    math.Vec3.new(a.cos() * d, y - (k - 0.72) * r * 0.55, -(a.sin() * d))
 }
 
 test "the land is sound" {
     let g = geo.Heights.from_fn(33, 400.0) { x, z => land(x, z) }
     let m = g.mesh()
-    paint(mut m)
     assert m.problem() == ""
     let top: f32 = 0.0
     for h in g.h { top = std.f32.max(top, h) }

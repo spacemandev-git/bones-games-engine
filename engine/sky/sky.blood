@@ -27,6 +27,8 @@ namespace sky
     /// Times the true size of the discs (half a degree).
     pub sun_size: f32 = 1.0
     pub moon_size: f32 = 1.6
+    /// Veil of light the eye sees around the sun. Lower it when a bloom pass does the same.
+    pub glare: f32 = 1.0
     /// 0 keeps exposure at 1; 1 opens the eye fully as it gets dark.
     pub adapt: f32 = 1.0
 }
@@ -44,7 +46,7 @@ const SHAPE_SIZE: u32 = 128
 const SHAPE_LEVELS: u32 = 5
 const FINE_SIZE: u32 = 64
 const FINE_LEVELS: u32 = 4
-const UNIFORMS: u64 = 1248
+const UNIFORMS: u64 = 1264
 /// Metres after which cloud noise repeats exactly.
 const DRIFT: f64 = 213200.0
 const MAP_TILE: f64 = 96000.0
@@ -322,7 +324,7 @@ fn slide(speed: f32, time: f64, seed: u32, axis: u32, period: f64) -> f32 { std.
 fn CloudLayer.closes(l: CloudLayer) -> f32 { std.f32.smoothstep(0.35, 0.95, l.cover) * std.f32.min(l.density * l.height / 500.0, 1.0) }
 
 /// Colours of the light for a view: what `gfx` needs to light the scene like this sky. Also usable without a GPU.
-struct Light { key: math.Vec3, key_e: math.Vec3, moon_e: math.Vec3, up: math.Vec3, down: math.Vec3, dim: f32, closed: f32, sun_up: f32, env: gfx.Environment }
+struct Light { key: math.Vec3, key_e: math.Vec3, moon_e: math.Vec3, up: math.Vec3, down: math.Vec3, under: math.Vec3, shut: f32, closed: f32, env: gfx.Environment }
 fn Air.light(a: Air, d: SkyDesc, v: View, flash: Flash) -> Light {
     let w = v.weather
     let sun = v.heavens.sun.normalize_or_zero()
@@ -349,7 +351,7 @@ fn Air.light(a: Air, d: SkyDesc, v: View, flash: Flash) -> Light {
     }
     top = top.add(glow)
     low = low.add(glow)
-    let up = top.lerp(low, 0.4)
+    let up = top.lerp(low, 0.35)
     let mu = std.f32.max(key.y, 0.0)
     // Under a closed ceiling the light is what the clouds let through, grey and even.
     let shut: f32 = 1.0 - (1.0 - w.low.closes()) * (1.0 - w.mid.closes())
@@ -362,10 +364,12 @@ fn Air.light(a: Air, d: SkyDesc, v: View, flash: Flash) -> Light {
     let open = 1.0 - std.f32.min(w.low.cover + w.mid.cover * 0.6, 1.0) * 0.35
     let burst = math.Vec3.new(0.60, 0.70, 1.0).scale(flash.strength * 0.5)
     let zenith = top.lerp(grey.scale(1.15), c).add(burst)
-    let horizon = low.lerp(grey.scale(0.85), c).add(burst)
+    // gfx lights upward faces with the middle of zenith and horizon: that middle should be the true average.
+    let horizon = up.scale(2.0).sub(top).max(up.scale(0.5)).lerp(grey.scale(0.85), c).add(burst)
     let around = zenith.lerp(horizon, 0.4)
     let ground = direct.scale(mu * open * (1.0 - c) / std.f32.PI).add(around).mul(math.Vec3.new(0.20, 0.19, 0.16))
-    let seen = luma(direct.scale((mu * 0.7 + 0.12) * (1.0 - c * 0.9) / std.f32.PI).add(up.lerp(grey, c)))
+    let deck = luma(above) * 0.9
+    let seen = lerp(luma(direct.scale((mu * 0.7 + 0.12) * (1.0 - c * 0.9) / std.f32.PI).add(up.lerp(grey, c))), std.f32.max(deck, luma(direct) * 0.14), shut * (1.0 - below))
     let exposure = std.f32.clamp(std.f32.pow(1.9 / std.f32.max(seen, 0.0001), 0.42), 0.8, 9.0)
     Light {
         key
@@ -373,9 +377,9 @@ fn Air.light(a: Air, d: SkyDesc, v: View, flash: Flash) -> Light {
         moon_e
         up
         down: direct.scale(mu * open / std.f32.PI).add(up).mul(math.Vec3.new(0.20, 0.19, 0.16))
-        dim: lerp(1.0, std.f32.max(through, 0.18), shut)
+        under: grey.add(burst)
+        shut
         closed: std.f32.max(shut, std.f32.min(w.low.cover + w.mid.cover * 0.5, 1.0) * 0.55)
-        sun_up: sun.y
         env: gfx.Environment { sun_dir: key, sun_color: direct, zenith, horizon, ground, fog_density: w.fog, fog_falloff: w.fog_falloff, fog_base: w.fog_base, wind: w.wind, gust: w.gust, exposure: lerp(1.0, exposure, d.adapt) }
     }
 }
@@ -417,10 +421,11 @@ pub fn Sky.prepare(mut s: Sky, w: u32, h: u32, v: View) -> gfx.Environment needs
     }
     s.cloudy = hi > lo || e.high.cover > 0.001
     let u: Vec<f32> = Vec.with_capacity(UNIFORMS / 4)
-    put(mut u, e.haze, GROUND_ALBEDO, if luma(l.moon_e) > 0.00001 { 2.0 } else { 1.0 }, l.dim)
+    put(mut u, e.haze, GROUND_ALBEDO, if luma(l.moon_e) > 0.00001 { 2.0 } else { 1.0 }, 0.0)
+    put3(mut u, l.under, l.shut)
     let night = std.f32.smoothstep(-0.05, -0.20, v.heavens.sun.y)
     put3(mut u, v.heavens.sun.normalize_or_zero(), (0.00465 * d.sun_size).cos())
-    put3(mut u, d.sun_light, 0.0)
+    put3(mut u, d.sun_light, d.glare)
     put3(mut u, v.heavens.moon.normalize_or_zero(), (0.00452 * d.moon_size).cos())
     put3(mut u, l.moon_e, 0.20 + 0.25 * std.f32.smoothstep(-0.1, 0.1, v.heavens.sun.y))
     put3(mut u, l.key, 0.0)
