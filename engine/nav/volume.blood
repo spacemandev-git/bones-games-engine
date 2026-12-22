@@ -1,0 +1,309 @@
+namespace nav
+
+/// What flies or swims, and how finely its space is cut up.
+@derive(Copy) pub struct Flyer {
+    /// Metres kept from anything solid.
+    pub radius: f32 = 0.4
+    /// Metres per cell. Gaps narrower than two cells and the body may be missed.
+    pub cell: f32 = 0.5
+    /// Metres of open sky above the highest thing.
+    pub sky: f32 = 10.0
+}
+const OPEN: u32 = 0
+const FULL: u32 = 1
+/// Space to fly or swim in: blocks of 8 by 8 by 8 cells, of which only the mixed ones are stored.
+pub struct Volume {
+    pub body: Flyer
+    lo: math.Vec3
+    nx: i32
+    ny: i32
+    nz: i32
+    /// `OPEN`, `FULL`, or 2 more than the number of a mixed block.
+    block: Vec<u32>
+    /// A bit per solid cell, 8 words per mixed block: one per layer of height.
+    bits: Vec<u64> = []
+}
+struct Slab { at: u64, block: Vec<u32> = [], bits: Vec<u64> = [] }
+
+/// Cuts up the space around a world. `inside(x, y, z)` says where the flyer may be at all: pass `{ _, _, _ => true }`
+/// for the whole sky, or `{ _, y, _ => y < 0.0 }` to stay under water.
+pub fn Volume.bake(w: World, b: Flyer, inside: |f32, f32, f32| -> bool from {}) -> Volume needs { std.tasks.Tasks } {
+    let (lo, hi) = w.bounds()
+    let side = b.cell * 8.0
+    let v = Volume { body: b, lo, nx: 0, ny: 0, nz: 0, block: [] }
+    if !lo.x.is_finite() || b.cell <= 0.0 { return v }
+    v.nx = ((hi.x - lo.x) / side).ceil().max(1.0).to_i32()
+    v.nz = ((hi.z - lo.z) / side).ceil().max(1.0).to_i32()
+    v.ny = ((hi.y + b.sky - lo.y) / side).ceil().max(1.0).to_i32()
+    let pad = (b.radius / b.cell).ceil().to_u64() + 1
+    let g = Grid { ox: lo.x, oz: lo.z, side, pad: pad.to_f32() * b.cell }
+    let soup = Soup.gather(w, g, Span2 { x0: 0, z0: 0, x1: v.nx, z1: v.nz })
+    let slabs: Vec<Slab> = [Slab { at: k } for k in 0..(v.nx * v.nz).to_u64()]
+    let (nx, ny) = (v.nx.to_u64(), v.ny.to_u64())
+    par.chunks(mut slabs, 8) { _, mut some => for i in 0..some.len() { fill_slab(w, soup, g, b, lo.y, nx, ny, pad, mut some[i]) } }
+    let (words, blocks) = (0u64, nx * ny * v.nz.to_u64())
+    for s in slabs { words += s.bits.len() }
+    v.block = Vec.filled(blocks, OPEN)
+    v.bits = Vec.filled(words, 0u64)
+    let at: u64 = 0
+    for s in slabs {
+        let base = (at / 8).to_u32()
+        for k in 0..s.block.len() { v.block[s.at * ny + k] = if s.block[k] > FULL { s.block[k] + base } else { s.block[k] } }
+        for k in 0..s.bits.len() { v.bits[at + k] = s.bits[k] }
+        at += s.bits.len()
+    }
+    v.keep(inside)
+    v
+}
+fn fill_slab(w: World, soup: Soup, g: Grid, b: Flyer, floor: f32, nx: u64, ny: u64, pad: u64, mut out: Slab) {
+    let n = 8 + pad * 2
+    let (ox, oz) = (g.ox + (out.at % nx).to_f32() * g.side, g.oz + (out.at / nx).to_f32() * g.side)
+    let d = Bake { cell: b.cell, walker: Walker { step: 0.0 } }
+    let s = solidify(w, soup, out.at, n, ox - g.pad, oz - g.pad, d)
+    let layers = ny * 8
+    let solid: Vec<u64> = Vec.filled(layers, 0u64)
+    let r = pad.to_i32()
+    for z in 0..8i32 { for x in 0..8i32 { for dz in -r..r + 1 { for dx in -r..r + 1 {
+        // Matter fills its column to half a cell from the middle.
+        let (ex, ez) = ((dx.to_f32().abs() - 0.5).max(0.0) * b.cell, (dz.to_f32().abs() - 0.5).max(0.0) * b.cell)
+        let room = b.radius * b.radius - ex * ex - ez * ez
+        if room <= 0.0 { continue }
+        let more = room.sqrt()
+        let i = s.head[((z + r + dz) * n.to_i32() + x + r + dx).to_u64()]
+        while i >= 0 {
+            let k = i.to_u64()
+            i = s.next[k]
+            let from = ((s.lo[k] - more - floor) / b.cell - 0.5).ceil().max(0.0).to_u64()
+            let to = ((s.hi[k] + more - floor) / b.cell - 0.5).floor()
+            if to < 0.0 { continue }
+            for y in from..std.num.min(to.to_u64() + 1, layers) { solid[y] |= 1u64 << (z * 8 + x).to_u64() }
+        }
+    } } } }
+    for y in 0..ny {
+        let (all, any) = (std.u64.MAX, 0u64)
+        for k in 0..8u64 {
+            all &= solid[y * 8 + k]
+            any |= solid[y * 8 + k]
+        }
+        if any == 0 { out.block.push(OPEN) } else if all == std.u64.MAX { out.block.push(FULL) } else {
+            out.block.push((out.bits.len() / 8).to_u32() + 2)
+            for k in 0..8u64 { out.bits.push(solid[y * 8 + k]) }
+        }
+    }
+}
+/// Closes the cells whose middle is not inside.
+fn Volume.keep(mut v: Volume, inside: |f32, f32, f32| -> bool from {}) {
+    for b in 0..v.block.len() {
+        if v.block[b] == FULL { continue }
+        let words: Vec<u64> = Vec.filled(8, 0u64)
+        if v.block[b] != OPEN { for y in 0..8u64 { words[y] = v.bits[(v.block[b] - 2).to_u64() * 8 + y] } }
+        let shut: u64 = 0
+        for c in 0..512u64 {
+            let p = v.middle(b * 512 + c)
+            if !inside(p.x, p.y, p.z) {
+                words[c / 64] |= 1u64 << (c % 64)
+                shut += 1
+            }
+        }
+        if shut == 0 { continue }
+        if shut == 512 {
+            v.block[b] = FULL
+            continue
+        }
+        if v.block[b] == OPEN {
+            v.block[b] = (v.bits.len() / 8).to_u32() + 2
+            for y in words { v.bits.push(y) }
+        } else { for y in 0..8u64 { v.bits[(v.block[b] - 2).to_u64() * 8 + y] = words[y] } }
+    }
+}
+/// Middle of a cell. Cells are numbered block * 512 + layer * 64 + z * 8 + x, blocks by column, bottom first.
+fn Volume.middle(v: Volume, cell: u64) -> math.Vec3 {
+    let (b, c) = (cell / 512, cell % 512)
+    let col = b / v.ny.to_u64()
+    let (bx, by, bz) = (col % v.nx.to_u64(), b % v.ny.to_u64(), col / v.nx.to_u64())
+    math.Vec3.new(v.lo.x + ((bx * 8 + c % 8).to_f32() + 0.5) * v.body.cell, v.lo.y + ((by * 8 + c / 64).to_f32() + 0.5) * v.body.cell, v.lo.z + ((bz * 8 + c / 8 % 8).to_f32() + 0.5) * v.body.cell)
+}
+fn Volume.block_of(v: Volume, x: i32, y: i32, z: i32) -> i64 {
+    if x < 0 || y < 0 || z < 0 || x >= v.nx * 8 || y >= v.ny * 8 || z >= v.nz * 8 { return -1 }
+    (((z >> 3) * v.nx + (x >> 3)) * v.ny + (y >> 3)).to_i64()
+}
+fn inner(x: i32, y: i32, z: i32) -> u64 { ((y & 7) * 64 + (z & 7) * 8 + (x & 7)).to_u64() }
+/// The search node of a cell: the cell itself, or its whole block when that is open. -1 when solid.
+fn Volume.node(v: Volume, x: i32, y: i32, z: i32) -> i64 {
+    let b = v.block_of(x, y, z)
+    if b < 0 { return -1 }
+    let k = v.block[b.to_u64()]
+    if k == OPEN { return b * 512 }
+    if k == FULL { return -1 }
+    let c = inner(x, y, z)
+    if (v.bits[(k - 2).to_u64() * 8 + c / 64] >> (c % 64)) & 1 == 1 { -1 } else { b * 512 + c.to_i64() }
+}
+fn Volume.cell(v: Volume, p: math.Vec3) -> (i32, i32, i32) {
+    let q = p.sub(v.lo).scale(1.0 / v.body.cell).floor()
+    (q.x.to_i32(), q.y.to_i32(), q.z.to_i32())
+}
+/// May the flyer be here?
+pub fn Volume.is_open(v: Volume, p: math.Vec3) -> bool {
+    let (x, y, z) = v.cell(p)
+    v.node(x, y, z) >= 0
+}
+/// Can it fly straight from one point to the other? Steps from cell to cell (Amanatides and Woo 1987), over open blocks at once.
+pub fn Volume.sees(v: Volume, a: math.Vec3, b: math.Vec3) -> bool {
+    let d = b.sub(a)
+    let len = d.length()
+    if !v.is_open(a) || !v.is_open(b) { return false }
+    if len < 0.0001 { return true }
+    let u = d.scale(1.0 / len)
+    let c = v.body.cell
+    let t: f32 = 0.0
+    for _i in 0..100000u32 {
+        let p = a.add(u.scale(t + c * 0.001)).sub(v.lo)
+        let (x, y, z) = ((p.x / c).floor().to_i32(), (p.y / c).floor().to_i32(), (p.z / c).floor().to_i32())
+        let k = v.node(x, y, z)
+        if t + c * 0.001 >= len { return true }
+        if k < 0 { return false }
+        let wide = v.block[(k / 512).to_u64()] == OPEN
+        let s = if wide { c * 8.0 } else { c }
+        let far = std.f32.INFINITY
+        for (q, w) in [(p.x, u.x), (p.y, u.y), (p.z, u.z)] { if w.abs() > 0.000001 { far = far.min(((if w > 0.0 { (q / s).floor() + 1.0 } else { (q / s).floor() }) * s - q) / w) } }
+        t += far.max(0.0) + c * 0.001
+    }
+    false
+}
+/// The open cell nearest to a point within a few cells, or the point itself when it is open.
+fn Volume.snap(v: Volume, p: math.Vec3) -> Option<math.Vec3> {
+    if v.is_open(p) { return .Some(p) }
+    let (x, y, z) = v.cell(p)
+    let (best, d) = (p, std.f32.INFINITY)
+    for dy in -3i32..4 { for dz in -3i32..4 { for dx in -3i32..4 {
+        if v.node(x + dx, y + dy, z + dz) < 0 { continue }
+        let q = v.lo.add(math.Vec3.new((x + dx).to_f32() + 0.5, (y + dy).to_f32() + 0.5, (z + dz).to_f32() + 0.5).scale(v.body.cell))
+        if q.distance_sq(p) < d {
+            d = q.distance_sq(p)
+            best = q
+        }
+    } } }
+    if d < std.f32.INFINITY { .Some(best) } else { .None }
+}
+
+@derive(Copy) struct Hop { node: i64, pos: math.Vec3, g: f32, from: u32, shut: bool = false }
+/// A way through the air or water as points joined by straight lines, start and goal included. Empty when there is none.
+/// Searches over cells and open blocks, and lets each point join the last one it can still see (Theta*, Nash and others 2007).
+pub fn Volume.path(v: Volume, mut s: Search, from: math.Vec3, to: math.Vec3) -> Vec<math.Vec3> {
+    let .Some(a) = v.snap(from) else { return [] }
+    let .Some(b) = v.snap(to) else { return [] }
+    if v.sees(a, b) { return [a, b] }
+    let (gx, gy, gz) = v.cell(b)
+    let goal = v.node(gx, gy, gz)
+    let (ax, ay, az) = v.cell(a)
+    let seen: Map<i64, u32> = Map.new()
+    let hops: Vec<Hop> = [Hop { node: v.node(ax, ay, az), pos: a, g: 0.0, from: 0 }]
+    seen.insert(hops[0].node, 0)
+    s.size = 0
+    s.opened = 0
+    s.push(Entry { f: a.distance(b), r: 0 })
+    let end: u32 = NOWHERE
+    let next: Vec<i64> = []
+    while s.size > 0 {
+        let i = s.pop().r
+        let h = hops[i.to_u64()]
+        if h.shut { continue }
+        hops[i.to_u64()].shut = true
+        s.opened += 1
+        if h.node == goal {
+            end = i
+            break
+        }
+        next.clear()
+        v.around(h.node, mut next)
+        let root = hops[h.from.to_u64()]
+        for n in next {
+            let known = seen.lookup(n)
+            if known is .Some(k) && hops[k.to_u64()].shut { continue }
+            let p = if n == goal { b } else { v.place(n) }
+            let straight = v.sees(root.pos, p)
+            let (g, up) = if straight { (root.g + root.pos.distance(p), h.from) } else { (h.g + h.pos.distance(p), i) }
+            if known is .Some(k) {
+                if hops[k.to_u64()].g <= g { continue }
+                hops[k.to_u64()] = Hop { node: n, pos: p, g, from: up }
+                s.push(Entry { f: g + p.distance(b), r: k })
+            } else {
+                let k = hops.len().to_u32()
+                seen.insert(n, k)
+                hops.push(Hop { node: n, pos: p, g, from: up })
+                s.push(Entry { f: g + p.distance(b), r: k })
+            }
+        }
+    }
+    if end == NOWHERE { return [] }
+    let back: Vec<math.Vec3> = [b]
+    let i = end
+    loop {
+        if hops[i.to_u64()].pos.distance(back[back.len() - 1]) > 0.001 { back.push(hops[i.to_u64()].pos) }
+        if i == 0 { break }
+        i = hops[i.to_u64()].from
+    }
+    back.reverse()
+    // Leave out every point its neighbours can do without.
+    let out: Vec<math.Vec3> = [back[0]]
+    let k: u64 = 0
+    while k + 1 < back.len() {
+        let j = back.len() - 1
+        while j > k + 1 && !v.sees(back[k], back[j]) { j -= 1 }
+        out.push(back[j])
+        k = j
+    }
+    out
+}
+fn Volume.place(v: Volume, n: i64) -> math.Vec3 {
+    let k = n.to_u64()
+    if v.block[k / 512] != OPEN { return v.middle(k) }
+    let e = v.body.cell * 3.5
+    v.middle(k).add(math.Vec3.splat(e))
+}
+/// Nodes that share a face with a node.
+fn Volume.around(v: Volume, n: i64, mut out: Vec<i64>) {
+    let k = n.to_u64()
+    let b = k / 512
+    let col = b / v.ny.to_u64()
+    let (x, y, z) = ((col % v.nx.to_u64() * 8).to_i32(), (b % v.ny.to_u64() * 8).to_i32(), (col / v.nx.to_u64() * 8).to_i32())
+    for (dx, dy, dz) in [(1i32, 0i32, 0i32), (-1i32, 0i32, 0i32), (0i32, 1i32, 0i32), (0i32, -1i32, 0i32), (0i32, 0i32, 1i32), (0i32, 0i32, -1i32)] {
+        if v.block[b] != OPEN {
+            let c = (k % 512).to_i32()
+            let m = v.node(x + c % 8 + dx, y + c / 64 + dy, z + c / 8 % 8 + dz)
+            if m >= 0 { out.push(m) }
+            continue
+        }
+        let (bx, by, bz) = (x / 8 + dx, y / 8 + dy, z / 8 + dz)
+        if bx < 0 || by < 0 || bz < 0 || bx >= v.nx || by >= v.ny || bz >= v.nz { continue }
+        let kind = v.block[((bz * v.nx + bx) * v.ny + by).to_u64()]
+        if kind == FULL { continue }
+        if kind == OPEN {
+            out.push(((bz * v.nx + bx) * v.ny + by).to_i64() * 512)
+            continue
+        }
+        for p in 0..8i32 { for q in 0..8i32 {
+            let near_face = if dx + dy + dz > 0 { 0i32 } else { 7i32 }
+            let (u, w, t) = if dx != 0 { (near_face, p, q) } else if dy != 0 { (p, near_face, q) } else { (p, q, near_face) }
+            let m = v.node(bx * 8 + u, by * 8 + w, bz * 8 + t)
+            if m >= 0 { out.push(m) }
+        } }
+    }
+}
+/// Speed for the next tick of something flying along a path: aims a little ahead, rounds corners, slows at the end.
+/// `turn` is the point it is heading for; start it at 1.
+pub fn Volume.steer(v: Volume, way: [math.Vec3], mut turn: u32, pos: math.Vec3, vel: math.Vec3, speed: f32, accel: f32) -> math.Vec3 {
+    if way.len() == 0 { return vel.scale(0.9) }
+    while turn.to_u64() + 1 < way.len() && (pos.distance(way[turn.to_u64()]) < speed * 0.25 || v.sees(pos, way[turn.to_u64() + 1])) { turn += 1 }
+    let to = way[std.num.min(turn.to_u64(), way.len() - 1)].sub(pos)
+    let d = to.length()
+    let go = if turn.to_u64() + 1 >= way.len() { speed.min((d * accel).sqrt()) } else { speed }
+    let change = to.scale(go / d.max(0.001)).sub(vel)
+    let l = change.length()
+    vel.add(change.scale((accel * TICK / l.max(0.0001)).min(1.0)))
+}
+pub fn Volume.report(v: Volume) -> str {
+    let (open, full): (u64, u64) = (0, 0)
+    for b in v.block { if b == OPEN { open += 1 } else if b == FULL { full += 1 } }
+    "volume: ${v.nx} x ${v.ny} x ${v.nz} blocks of ${v.body.cell * 8.0} m, ${open} open, ${full} full, ${v.bits.len() / 8} mixed, ${(v.block.len() * 4 + v.bits.len() * 8) / 1024} KB"
+}
