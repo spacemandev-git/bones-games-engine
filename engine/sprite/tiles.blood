@@ -1,0 +1,227 @@
+namespace sprite
+
+/// `Square`: seen from the side or from above. `Diamond`: isometric. `Hex`: pointy tops, odd rows moved half a cell right.
+@derive(Copy, Eq) pub enum Shape { Square, Diamond, Hex }
+/// `Top` holds you up only when you fall onto it from above.
+@derive(Copy, Eq) pub enum Solid { None, Full, Top }
+/// A sort of tile.
+pub struct Kind {
+    /// Pictures: any number of variants picked at random, or, with `auto`, 16 by joined edges or 47 by edges and corners.
+    pub cells: Vec<u32> = []
+    pub auto: bool = false
+    pub solid: Solid = Solid.None
+    /// Blocks light.
+    pub opaque: bool = false
+    /// How dear a step onto it is for paths; 0 means nobody walks there.
+    pub cost: f32 = 1.0
+    pub glow: f32 = 0.0
+}
+/// A map of tiles. Kind 0 is empty.
+pub struct Tiles {
+    pub w: i32
+    pub h: i32
+    pub shape: Shape = Shape.Square
+    /// Size of a cell in world units: the pitch of squares, the full diamond, the full hexagon.
+    pub cw: f32 = 16.0
+    pub ch: f32 = 16.0
+    pub kinds: Vec<Kind> = []
+    ids: Vec<u8>
+}
+pub fn Tiles.new(w: i32, h: i32, shape: Shape, cw: f32, ch: f32) -> Tiles { Tiles { w, h, shape, cw, ch, kinds: [Kind {}], ids: Vec.filled((w * h).to_u64(), 0u8) } }
+/// Reads a map from text, one character per cell; `legend` pairs a character with a kind number.
+pub fn Tiles.fill_text(mut t: Tiles, rows: [str], legend: [(str, u8)]) {
+    for y in 0..std.num.min(rows.len(), t.h.to_u64()) {
+        for x in 0..std.num.min(rows[y].len(), t.w.to_u64()) {
+            for l in legend { if l.0.byte(0) == rows[y].byte(x) { t.set(x.to_i32(), y.to_i32(), l.1) } }
+        }
+    }
+}
+/// Adds a kind and returns its number.
+pub fn Tiles.add(mut t: Tiles, move k: Kind) -> u8 {
+    t.kinds.push(k)
+    (t.kinds.len() - 1).to_u8()
+}
+pub fn Tiles.has(t: Tiles, x: i32, y: i32) -> bool { x >= 0 && y >= 0 && x < t.w && y < t.h }
+/// Kind at a cell. Outside the map it is the nearest cell inside.
+pub fn Tiles.get(t: Tiles, x: i32, y: i32) -> u8 { t.ids[(std.num.clamp(y, 0, t.h - 1) * t.w + std.num.clamp(x, 0, t.w - 1)).to_u64()] }
+pub fn Tiles.set(mut t: Tiles, x: i32, y: i32, id: u8) { if t.has(x, y) { t.ids[(y * t.w + x).to_u64()] = id } }
+pub fn Tiles.solid(t: Tiles, x: i32, y: i32) -> Solid { t.kinds[t.get(x, y).to_u64()].solid }
+
+/// World position of a cell's middle.
+pub fn Tiles.center(t: Tiles, x: i32, y: i32) -> (f32, f32) {
+    let (i, j) = (x.to_f32(), y.to_f32())
+    match t.shape {
+        .Square => ((i + 0.5) * t.cw, (j + 0.5) * t.ch)
+        .Diamond => ((i - j) * t.cw * 0.5, (i + j + 1.0) * t.ch * 0.5)
+        .Hex => ((i + 0.5 + (if y & 1 == 1 { 0.5 } else { 0.0 })) * t.cw, (j * 0.75 + 0.5) * t.ch)
+    }
+}
+/// The cell under a world point, which may lie outside the map.
+pub fn Tiles.cell_at(t: Tiles, x: f32, y: f32) -> (i32, i32) {
+    match t.shape {
+        .Square => ((x / t.cw).floor().to_i32(), (y / t.ch).floor().to_i32())
+        .Diamond => {
+            let (a, b) = (x / t.cw, y / t.ch)
+            ((a + b).floor().to_i32(), (b - a).floor().to_i32())
+        }
+        .Hex => {
+            // The nearest of the few middles around is the right one.
+            let j = (y / t.ch / 0.75 - 0.6).round().to_i32()
+            let best = (0i32, 0i32)
+            let far: f32 = 1.0e30
+            for r in j - 1..=j + 1 {
+                let i = (x / t.cw - 0.5 - (if r & 1 == 1 { 0.5 } else { 0.0 })).round().to_i32()
+                let c = t.center(i, r)
+                // Cube distance for a regular hexagon squeezed to cw x ch.
+                let (u, v) = ((x - c.0) / t.cw, (y - c.1) / t.ch * 1.1547005)
+                if u * u + v * v < far {
+                    far = u * u + v * v
+                    best = (i, r)
+                }
+            }
+            best
+        }
+    }
+}
+/// Which of the four neighbours (up 1, right 2, down 4, left 8) are the same kind, for sets of 16.
+pub fn Tiles.edges(t: Tiles, x: i32, y: i32) -> u32 {
+    let k = t.get(x, y)
+    (if t.get(x, y - 1) == k { 1u32 } else { 0 }) | (if t.get(x + 1, y) == k { 2 } else { 0 }) | (if t.get(x, y + 1) == k { 4 } else { 0 }) | (if t.get(x - 1, y) == k { 8 } else { 0 })
+}
+/// `edges` plus the corners that matter: up-right 16, down-right 32, down-left 64, up-left 128. A corner counts only
+/// between two joined edges, which leaves 47 cases.
+pub fn Tiles.blob(t: Tiles, x: i32, y: i32) -> u32 {
+    let k = t.get(x, y)
+    let e = t.edges(x, y)
+    if e & 3 == 3 && t.get(x + 1, y - 1) == k { e |= 16 }
+    if e & 6 == 6 && t.get(x + 1, y + 1) == k { e |= 32 }
+    if e & 12 == 12 && t.get(x - 1, y + 1) == k { e |= 64 }
+    if e & 9 == 9 && t.get(x - 1, y - 1) == k { e |= 128 }
+    e
+}
+/// The 47 masks in the order `Kind.cells` wants them. Draw one picture for each.
+pub fn blob_masks() -> Vec<u32> {
+    let out: Vec<u32> = []
+    for m in 0..256u32 {
+        let e = m & 15
+        if m & 16 != 0 && e & 3 != 3 || m & 32 != 0 && e & 6 != 6 || m & 64 != 0 && e & 12 != 12 || m & 128 != 0 && e & 9 != 9 { continue }
+        out.push(m)
+    }
+    out
+}
+fn blob_rank() -> Vec<u8> {
+    let out: Vec<u8> = Vec.filled(256, 0u8)
+    let k: u8 = 0
+    for m in blob_masks() {
+        out[m.to_u64()] = k
+        k += 1
+    }
+    out
+}
+/// Draws the cells in view. Pictures sit with their bottom middle on the cell's bottom middle, so tall ones stand up.
+/// With `sorted`, each row gets its own order (its world height), to mix with characters on the same layer.
+pub fn Batch.tiles(mut b: Batch, t: Tiles, layer: i32, sorted: bool) {
+    let rank = blob_rank()
+    let v = b.view
+    // Tall pictures reach up from below the view.
+    let deep = v.h + t.ch * 6.0
+    let (x0, y0, x1, y1) = match t.shape {
+        .Square => ((v.left / t.cw).floor().to_i32() - 1, (v.top / t.ch).floor().to_i32() - 1, ((v.left + v.w) / t.cw).ceil().to_i32() + 1, ((v.top + deep) / t.ch).ceil().to_i32())
+        .Hex => ((v.left / t.cw).floor().to_i32() - 2, (v.top / t.ch / 0.75).floor().to_i32() - 2, ((v.left + v.w) / t.cw).ceil().to_i32() + 1, ((v.top + deep) / t.ch / 0.75).ceil().to_i32())
+        .Diamond => (0i32, 0i32, t.w, t.h)
+    }
+    for y in std.num.max(y0, 0)..std.num.min(y1, t.h) {
+        for x in std.num.max(x0, 0)..std.num.min(x1, t.w) {
+            let id = t.get(x, y).to_u64()
+            let n = t.kinds[id].cells.len()
+            if n == 0 { continue }
+            let c = t.center(x, y)
+            if c.0 + t.cw < v.left || c.0 - t.cw > v.left + v.w || c.1 + t.ch < v.top || c.1 - t.ch * 6.0 > v.top + v.h { continue }
+            let at: u64 = if !t.kinds[id].auto { (noise(x, y, 7) * n.to_f32()).to_u64() } else if n >= 47 { rank[t.blob(x, y).to_u64()].to_u64() } else { t.edges(x, y).to_u64() }
+            b.put(Sprite { cell: t.kinds[id].cells[std.num.min(at, n - 1)], x: c.0, y: c.1 + t.ch * 0.5, layer, order: if sorted { c.1 } else { 0.0 }, glow: t.kinds[id].glow, upright: sorted })
+        }
+    }
+}
+
+priv struct Open { f: f32, i: u32 }
+/// Cells next to `x`, `y` and the length of the step. Diagonals of squares and diamonds need both sides free.
+fn Tiles.steps(t: Tiles, x: i32, y: i32) -> Vec<(i32, i32, f32)> {
+    let out: Vec<(i32, i32, f32)> = []
+    if t.shape is .Hex {
+        let s = y & 1
+        for d in [(1i32, 0i32), (-1, 0), (s, -1), (s - 1, -1), (s, 1), (s - 1, 1)] { if t.walkable(x + d.0, y + d.1) { out.push((x + d.0, y + d.1, 1.0)) } }
+        return out
+    }
+    for d in [(1i32, 0i32), (0, 1), (-1, 0), (0, -1)] { if t.walkable(x + d.0, y + d.1) { out.push((x + d.0, y + d.1, 1.0)) } }
+    for d in [(1i32, 1i32), (-1, 1), (-1, -1), (1, -1)] { if t.walkable(x + d.0, y + d.1) && t.walkable(x + d.0, y) && t.walkable(x, y + d.1) { out.push((x + d.0, y + d.1, 1.41421)) } }
+    out
+}
+pub fn Tiles.walkable(t: Tiles, x: i32, y: i32) -> bool { t.has(x, y) && t.kinds[t.get(x, y).to_u64()].cost > 0.0 }
+fn Tiles.guess(t: Tiles, x: i32, y: i32, gx: i32, gy: i32) -> f32 {
+    if t.shape is .Hex {
+        let (q, r) = (x - (y - (y & 1)) / 2 - (gx - (gy - (gy & 1)) / 2), y - gy)
+        return (q.abs() + r.abs() + (q + r).abs()).to_f32() * 0.5
+    }
+    let (dx, dy) = ((x - gx).abs().to_f32(), (y - gy).abs().to_f32())
+    std.f32.max(dx, dy) + std.f32.min(dx, dy) * 0.41421
+}
+/// The cheapest way from one cell to another (A* search), as cells after the start. Empty when there is none.
+/// The same question always gets the same answer. Costs below 1 make it miss the very best way.
+pub fn Tiles.path(t: Tiles, sx: i32, sy: i32, gx: i32, gy: i32) -> Vec<(i32, i32)> {
+    let out: Vec<(i32, i32)> = []
+    if !t.walkable(gx, gy) || !t.has(sx, sy) { return out }
+    let n = (t.w * t.h).to_u64()
+    let cost: Vec<f32> = Vec.filled(n, 1.0e30f32)
+    let from: Vec<u32> = Vec.filled(n, 0xffffffffu32)
+    let start = (sy * t.w + sx).to_u32()
+    let goal = (gy * t.w + gx).to_u32()
+    let heap: Vec<Open> = [Open { f: 0.0, i: start }]
+    cost[start.to_u64()] = 0.0
+    while heap.len() > 0 {
+        let top = pop_least(mut heap)
+        if top.i == goal { break }
+        let (x, y) = (top.i.to_i32() % t.w, top.i.to_i32() / t.w)
+        let base = cost[top.i.to_u64()]
+        if top.f > base + t.guess(x, y, gx, gy) + 0.001 { continue }
+        for s in t.steps(x, y) {
+            let k = (s.1 * t.w + s.0).to_u64()
+            let c = base + s.2 * t.kinds[t.get(s.0, s.1).to_u64()].cost
+            if c + 0.0001 < cost[k] {
+                cost[k] = c
+                from[k] = top.i
+                push_open(mut heap, Open { f: c + t.guess(s.0, s.1, gx, gy), i: k.to_u32() })
+            }
+        }
+    }
+    if from[goal.to_u64()] == 0xffffffff { return out }
+    let k = goal
+    while k != start {
+        out.push((k.to_i32() % t.w, k.to_i32() / t.w))
+        k = from[k.to_u64()]
+    }
+    out.reverse()
+    out
+}
+fn before(a: Open, b: Open) -> bool { a.f < b.f || a.f == b.f && a.i < b.i }
+fn push_open(mut h: Vec<Open>, move o: Open) {
+    h.push(o)
+    let i = h.len() - 1
+    while i > 0 && before(h[i], h[(i - 1) / 2]) {
+        h.swap(i, (i - 1) / 2)
+        i = (i - 1) / 2
+    }
+}
+fn pop_least(mut h: Vec<Open>) -> Open {
+    h.swap(0, h.len() - 1)
+    let out = h.pop() catch { NotFound { .. } => Open { f: 0.0, i: 0 } }
+    let i: u64 = 0
+    loop {
+        let k = i * 2 + 1
+        if k >= h.len() { break }
+        if k + 1 < h.len() && before(h[k + 1], h[k]) { k += 1 }
+        if !before(h[k], h[i]) { break }
+        h.swap(i, k)
+        i = k
+    }
+    out
+}

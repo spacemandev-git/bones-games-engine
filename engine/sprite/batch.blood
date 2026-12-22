@@ -1,0 +1,105 @@
+namespace sprite
+
+/// One picture in the world.
+@derive(Copy) pub struct Sprite {
+    pub cell: u32 = 0
+    /// Where the pivot goes.
+    pub x: f32 = 0.0
+    pub y: f32 = 0.0
+    /// The point of the picture that sits at `x`, `y` and that it turns around: (0.5, 1) is the middle of the feet.
+    pub px: f32 = 0.5
+    pub py: f32 = 1.0
+    /// Size; negative values mirror.
+    pub sx: f32 = 1.0
+    pub sy: f32 = 1.0
+    pub angle: f32 = 0.0
+    pub tint: ui.Color = ui.Color { r: 1.0, g: 1.0, b: 1.0, a: 1.0 }
+    /// 0 takes the light of its place, 1 shows its own colours, above 1 glows (up to 4).
+    pub glow: f32 = 0.0
+    /// 0 to 1: turns white, for hits.
+    pub flash: f32 = 0.0
+    /// Higher layers cover lower ones. Within a layer a larger `order` is in front; equal ones keep the order they were added.
+    pub layer: i32 = 0
+    pub order: f32 = 0.0
+    /// Takes the light at its pivot for the whole picture. For things that stand up in a view from above.
+    pub upright: bool = false
+}
+const INST: u64 = 12
+/// Everything to draw this frame. Fill it between `begin` and `Painter.draw`.
+pub struct Batch {
+    pub sheet: Sheet
+    pub view: View = View {}
+    pub lights: Vec<Light> = []
+    keys: Vec<u64> = []
+    raw: Vec<u32> = []
+    sorted: bool = true
+    out: Vec<u32> = []
+}
+pub fn Batch.new() -> Batch { Batch { sheet: Sheet.new() } }
+pub fn Batch.begin(mut b: Batch, v: View) {
+    b.view = v
+    b.lights.clear()
+    b.keys.clear()
+    b.raw.clear()
+    b.sorted = true
+}
+/// How many sprites are on the screen.
+pub fn Batch.count(b: Batch) -> u64 { b.keys.len() }
+/// Adds a sprite. One that is off the screen costs almost nothing.
+pub fn Batch.put(mut b: Batch, s: Sprite) {
+    let c = b.sheet.cells[s.cell.to_u64()]
+    let (w, h) = (c.w * s.sx.abs(), c.h * s.sy.abs())
+    let (ox, oy) = ((0.5 - s.px) * c.w * s.sx, (0.5 - s.py) * c.h * s.sy)
+    let (k, n) = if s.angle == 0.0 { (1.0f32, 0.0f32) } else { (s.angle.cos(), s.angle.sin()) }
+    let x = s.x + ox * k - oy * n
+    let y = s.y + ox * n + oy * k
+    let reach = if s.angle == 0.0 { std.f32.max(w, h) * 0.5 + 1.0 } else { (w + h) * 0.5 }
+    if x + reach < b.view.left || x - reach > b.view.left + b.view.w || y + reach < b.view.top || y - reach > b.view.top + b.view.h { return }
+    if b.view.pixel && s.angle == 0.0 {
+        // Whole pixels, so art stays as it was drawn.
+        x = (x - w * 0.5 + 0.5).floor() + w * 0.5
+        y = (y - h * 0.5 + 0.5).floor() + h * 0.5
+    }
+    let i = b.keys.len()
+    let z = ((s.order + 100000.0) * 40.0).clamp(0.0, 16777215.0).to_u64()
+    let key = std.num.clamp(s.layer + 2048, 0, 4095).to_u64() << 52 | z << 28 | i
+    if i > 0 && b.keys[i - 1] > key { b.sorted = false }
+    b.keys.push(key)
+    let (u0, u1) = if s.sx < 0.0 { (c.x + c.w, c.x) } else { (c.x, c.x + c.w) }
+    let (v0, v1) = if s.sy < 0.0 { (c.y + c.h, c.y) } else { (c.y, c.y + c.h) }
+    let glow = (s.glow.clamp(0.0, 4.0) * 63.75).to_u32()
+    let flash = (s.flash.clamp(0.0, 1.0) * 255.0).to_u32()
+    for v in [x.to_bits(), y.to_bits(), (w * 0.5).to_bits(), (h * 0.5).to_bits(), k.to_bits(), n.to_bits(), s.tint.pack(), glow | flash << 8 | (if s.upright { 0x10000 } else { 0 }), u0.to_u32() | v0.to_u32() << 16, u1.to_u32() | v1.to_u32() << 16, s.x.to_bits(), s.y.to_bits()] { b.raw.push(v) }
+}
+/// A filled rectangle.
+pub fn Batch.rect(mut b: Batch, r: ui.Rect, c: ui.Color, layer: i32, glow: f32) { b.put(Sprite { cell: DOT, x: r.x, y: r.y, px: 0.0, py: 0.0, sx: r.w, sy: r.h, tint: c, layer, glow }) }
+/// A soft round glow of radius `r`.
+pub fn Batch.blob(mut b: Batch, x: f32, y: f32, r: f32, c: ui.Color, layer: i32, glow: f32) { b.put(Sprite { cell: SOFT, x, y, py: 0.5, sx: r / 16.0, sy: r / 16.0, tint: c, layer, glow }) }
+/// A picture repeated side by side across the view. `far` is how much it moves with the world: 0 stays still like the sky,
+/// 1 moves like the level. `y` is the world height of its bottom edge when the view's middle is at `level`.
+pub fn Batch.parallax(mut b: Batch, s: Sprite, far: f32, y: f32, level: f32) {
+    let w = b.sheet.cells[s.cell.to_u64()].w * s.sx.abs()
+    let mx = b.view.left + b.view.w * 0.5
+    let my = b.view.top + b.view.h * 0.5
+    // Its own origin moves at (1 - far) of the camera.
+    let base = mx * (1.0 - far) + s.x
+    let k = ((b.view.left - base) / w).floor()
+    let at = base + k * w
+    while at < b.view.left + b.view.w {
+        b.put(Sprite { x: at, y: y + (my - level) * (1.0 - far), px: 0.0, py: 1.0, ..s })
+        at += w
+    }
+}
+/// Puts the sprites in order for the GPU.
+fn Batch.sort(mut b: Batch) {
+    if b.sorted {
+        std.mem.swap(mut b.out, mut b.raw)
+        return
+    }
+    b.keys.sort()
+    b.out.clear()
+    for k in b.keys {
+        let i = (k & 0xfffffff) * INST
+        for j in 0..INST { b.out.push(b.raw[i + j]) }
+    }
+}
