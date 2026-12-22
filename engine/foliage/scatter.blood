@@ -1,0 +1,381 @@
+/// Where plants stand. Blue noise by priority: every cell of a grid offers one candidate, and in each round the
+/// candidates that outrank all their neighbours within `spacing` win (parallel dart throwing, after Wei 2008).
+namespace foliage
+
+@derive(Copy) pub struct Share { pub species: u32, pub weight: f32 = 1.0 }
+/// One kind of planting. Rules run in order; later ones can keep close to, or away from, earlier ones.
+pub struct Rule {
+    pub species: Vec<Share>
+    /// Least distance between two plants of this rule, metres 0.2..100.
+    pub spacing: f32 = 5.0
+    /// Share of the possible places that are taken, 0..1.
+    pub density: f32 = 1.0
+    /// Slope in radians and height in metres where it grows.
+    pub slope_max: f32 = 0.7
+    pub height_min: f32 = -10000.0
+    pub height_max: f32 = 10000.0
+    /// Surface kinds it grows on (`geo.GRASS` ...).
+    pub grounds: Vec<u32> = [geo.GRASS, geo.DIRT]
+    /// Patches: size in metres, and how much of the land they leave bare, 0..1. 0 means even cover.
+    pub patch: f32 = 40.0
+    pub bare: f32 = 0.0
+    pub scale_min: f32 = 0.75
+    pub scale_max: f32 = 1.25
+    /// Only within `near_max` metres of a plant of rule `near` (-1: anywhere).
+    pub near: i32 = -1
+    pub near_max: f32 = 4.0
+    /// Metres kept free around every plant of every earlier rule.
+    pub clear: f32 = 0.6
+    /// Metres kept free beside paths, beyond their own half width.
+    pub verge: f32 = 0.5
+    /// Ignore clearings: for the plants that belong in them.
+    pub in_clearings: bool = false
+}
+@derive(Copy) pub struct Clearing { pub x: f32, pub z: f32, pub radius: f32 }
+/// A path as x, z pairs, `width` metres wide.
+pub struct Path { pub points: Vec<(f32, f32)>, pub width: f32 = 2.0 }
+/// What scattering must know about a species. `Recipe.kind` makes one.
+@derive(Copy) pub struct Kind { pub height: f32, pub reach: f32, pub trunk: f32 }
+pub fn Recipe.kind(r: Recipe) -> Kind {
+    let bough: f32 = if r.fronds.count > 0 { r.fronds.length * 0.8 } else { r.reach }
+    Kind { height: r.height, reach: bough + r.tuft, trunk: if r.stems > 1 { 0.0 } else { r.trunk } }
+}
+pub struct Planting {
+    pub seed: u32 = 1
+    pub kinds: Vec<Kind>
+    /// At most 15.
+    pub rules: Vec<Rule>
+    pub clearings: Vec<Clearing> = []
+    pub paths: Vec<Path> = []
+}
+@derive(Copy) pub struct Plant.Spot {
+    /// Stable: the same place in the same rule has the same id whatever happens around it.
+    pub id: u32
+    pub species: u32
+    pub pos: math.Vec3
+    pub yaw: f32
+    /// 0 once removed.
+    pub scale: f32
+}
+/// A trunk as a collision shape. `id` is the plant's.
+@derive(Copy) pub struct Capsule { pub a: math.Vec3, pub b: math.Vec3, pub radius: f32, pub id: u32 }
+
+struct Grid { cell: f32, n: u32, spacing: f32, at: Vec<u32> = [] }
+/// Every plant in the world, as plain data on the CPU.
+pub struct Scatter {
+    pub plan: Planting
+    pub plants: Vec<Plant.Spot> = []
+    /// Indices of plants changed since the renderer last looked.
+    pub changed: Vec<u32> = []
+    grids: Vec<Grid> = []
+    x0: f32
+    z0: f32
+    size: f32
+    cover: Vec<f32> = []
+    cover_n: u32 = 1
+    hand: u32 = 0
+}
+const HAND: u32 = 15
+const COVER_CELL: f32 = 6.0
+
+@overflow(wrap) fn cell_hash(seed: u32, rule: u32, x: u32, z: u32) -> u32 { mix(mix2(seed * 16 + rule, x) ^ (z * 0x85ebca6bu32)) }
+fn candidate(h: u32, x: u32, z: u32, g: Grid) -> (f32, f32) { ((x.to_f32() + unit(mix2(h, 1))) * g.cell, (z.to_f32() + unit(mix2(h, 2))) * g.cell) }
+/// Smooth noise over the plane, 0..1.
+@overflow(wrap) fn land_noise(x: f32, z: f32, seed: u32) -> f32 {
+    let (a, b) = (x + 40000.0, z + 40000.0)
+    tile_noise(a, b, 1 << 20, 1 << 20, seed) * 0.65 + tile_noise(a * 2.3, b * 2.3, 1 << 20, 1 << 20, seed + 3) * 0.35
+}
+fn path_distance(p: Path, x: f32, z: f32) -> f32 {
+    let best: f32 = 1000000.0
+    for i in 1..p.points.len() {
+        let (a, b) = (p.points[i - 1], p.points[i])
+        let (dx, dz) = (b.0 - a.0, b.1 - a.1)
+        let t = saturate(((x - a.0) * dx + (z - a.1) * dz) / std.f32.max(dx * dx + dz * dz, 0.0001))
+        best = std.f32.min(best, (x - a.0 - dx * t).hypot(z - a.1 - dz * t))
+    }
+    best - p.width * 0.5
+}
+/// Metres to the nearest path's edge; negative on it.
+pub fn Planting.path_at(d: Planting, x: f32, z: f32) -> f32 {
+    let best: f32 = 1000000.0
+    for p in d.paths { best = std.f32.min(best, path_distance(p, x, z)) }
+    best
+}
+/// Metres to the nearest clearing's edge; negative inside.
+pub fn Planting.clearing_at(d: Planting, x: f32, z: f32) -> f32 {
+    let best: f32 = 1000000.0
+    for c in d.clearings { best = std.f32.min(best, (x - c.x).hypot(z - c.z) - c.radius) }
+    best
+}
+/// Empty when the plan can be planted; otherwise what to change.
+pub fn Planting.problem(d: Planting, g: geo.Heights) -> str {
+    if d.rules.len() > 15 { return "at most 15 rules" }
+    if d.kinds.len() == 0 || d.kinds.len() > 32 { return "kinds must list 1..32 species" }
+    let size = (g.n - 1).to_f32() * g.cell
+    for i in 0..d.rules.len() {
+        let r = d.rules[i]
+        if r.species.len() == 0 { return "rule ${i} names no species" }
+        for s in r.species { if s.species.to_u64() >= d.kinds.len() { return "rule ${i} names species ${s.species}, but there are only ${d.kinds.len()}" } }
+        if !(r.spacing >= 0.2) || size / r.spacing > 11000.0 { return "rule ${i}: spacing is too small for this map; the least here is ${std.f32.max(size / 11000.0, 0.2)}" }
+        if r.near >= i.to_i32() { return "rule ${i}: near must name an earlier rule" }
+        if r.scale_min < 0.1 || r.scale_max > 2.5 { return "rule ${i}: scales must be 0.1..2.5" }
+    }
+    ""
+}
+
+
+/// True when any plant of rule `r` stands within `d` metres (coordinates from the map's corner).
+fn Scatter.any_within(s: Scatter, r: u64, x: f32, z: f32, d: f32) -> bool {
+    let g = s.grids[r]
+    if g.at.len() == 0 { return false }
+    let m = g.n.to_i32() - 1
+    let (i0, i1) = (std.num.clamp(((x - d) / g.cell).floor().to_i32(), 0, m), std.num.clamp(((x + d) / g.cell).floor().to_i32(), 0, m))
+    let (j0, j1) = (std.num.clamp(((z - d) / g.cell).floor().to_i32(), 0, m), std.num.clamp(((z + d) / g.cell).floor().to_i32(), 0, m))
+    for j in j0..=j1 { for i in i0..=i1 {
+        let k = g.at[(j * (m + 1) + i).to_u64()]
+        if k > 0 {
+            let p = s.plants[(k - 1).to_u64()]
+            if p.scale > 0.0 && (p.pos.x - s.x0 - x).hypot(p.pos.z - s.z0 - z) < d { return true }
+        }
+    } }
+    false
+}
+/// Whether rule `r` lets something grow at (x, z), measured from the map's corner.
+fn Scatter.allows(s: Scatter, land: geo.Heights, r: u64, x: f32, z: f32, chance: f32) -> bool {
+    let q = s.plan.rules[r]
+    let (wx, wz) = (x + s.x0, z + s.z0)
+    let keep = q.density
+    if q.bare > 0.0 {
+        let n = land_noise(wx / q.patch, wz / q.patch, s.plan.seed + r.to_u32() * 17)
+        keep *= std.f32.smoothstep(q.bare - 0.12, q.bare + 0.12, 0.5 + (n - 0.5) * 1.5)
+    }
+    if chance >= keep { return false }
+    let kind = land.kind(wx, wz)
+    let fits = false
+    for k in q.grounds { if k == kind { fits = true } }
+    if !fits { return false }
+    let h = land.height(wx, wz)
+    if h < q.height_min || h > q.height_max || land.normal(wx, wz).y < q.slope_max.cos() { return false }
+    if s.plan.path_at(wx, wz) < q.verge { return false }
+    if !q.in_clearings && s.plan.clearing_at(wx, wz) < 0.0 { return false }
+    if q.near >= 0 && !s.any_within(q.near.to_u64(), x, z, q.near_max) { return false }
+    if q.clear > 0.0 { for k in 0..r { if s.any_within(k, x, z, q.clear) { return false } } }
+    true
+}
+fn Scatter.spot(s: Scatter, land: geo.Heights, r: u64, h: u32, cx: u32, cz: u32) -> Plant.Spot {
+    let q = s.plan.rules[r]
+    let (x, z) = candidate(h, cx, cz, s.grids[r])
+    let total: f32 = 0.0
+    for w in q.species { total += w.weight }
+    let pick = unit(mix2(h, 5)) * total
+    let species = q.species[q.species.len() - 1].species
+    for w in q.species {
+        if pick < w.weight {
+            species = w.species
+            break
+        }
+        pick -= w.weight
+    }
+    let (wx, wz) = (x + s.x0, z + s.z0)
+    Plant.Spot { id: r.to_u32() << 28 | cz << 14 | cx, species, pos: math.Vec3.new(wx, land.height(wx, wz), wz), yaw: unit(mix2(h, 6)) * 6.2831853, scale: lerp(q.scale_min, q.scale_max, unit(mix2(h, 7))) }
+}
+
+/// Plants the whole map. The same plan and ground give the same plants on any machine and thread count.
+/// Check `Planting.problem` first for plans from outside.
+pub fn Scatter.new(move plan: Planting, land: geo.Heights) -> Scatter needs { std.tasks.Tasks } {
+    let size = (land.n - 1).to_f32() * land.cell
+    let s = Scatter { plan, x0: land.origin_x, z0: land.origin_z, size }
+    for r in 0..s.plan.rules.len() { s.plant_rule(land, r) }
+    s.measure_cover()
+    s
+}
+fn Scatter.plant_rule(mut s: Scatter, land: geo.Heights, r: u64) needs { std.tasks.Tasks } {
+    let spacing = s.plan.rules[r].spacing
+    let cell = spacing * 0.70710677
+    let n = (s.size / cell).floor().to_u32()
+    s.grids.push(Grid { cell, n, spacing })
+    if n == 0 { return }
+    let w = n.to_u64()
+    let seed = s.plan.seed
+    // 0 nothing, 1 undecided, 2 taken.
+    let state: Vec<u8> = Vec.filled(w * w, 0u8)
+    par.chunks(mut state, w) { j, mut row =>
+        let z = j.to_u32()
+        for i in 0..n {
+            let h = cell_hash(seed, r.to_u32(), i, z)
+            let (x, y) = candidate(h, i, z, s.grids[r])
+            if s.allows(land, r, x, y, unit(mix2(h, 3))) { row[i.to_u64()] = 1 }
+        }
+    }
+    for _k in 0..6 {
+        let next = state.clone()
+        par.chunks(mut next, w) { j, mut row => settle(state, mut row, j.to_i32(), n.to_i32(), seed, r.to_u32(), s.grids[r]) }
+        state = move next
+    }
+    let count: u64 = 0
+    for v in state { if v == 2 { count += 1 } }
+    let at: Vec<u32> = Vec.filled(w * w, 0u32)
+    s.plants.reserve(count)
+    for z in 0..n { for x in 0..n {
+        let i = (z * n + x).to_u64()
+        if state[i] == 2 {
+            s.plants.push(s.spot(land, r, cell_hash(seed, r.to_u32(), x, z), x, z))
+            at[i] = s.plants.len().to_u32()
+        }
+    } }
+    s.grids[r].at = move at
+}
+/// One round for one row: a candidate outranking every rival within `spacing` is taken; one near a taken plant is out.
+fn settle(state: [u8], mut row: [u8], j: i32, n: i32, seed: u32, rule: u32, g: Grid) {
+    for i in 0..n {
+        if state[(j * n + i).to_u64()] != 1 { continue }
+        let h = cell_hash(seed, rule, i.to_u32(), j.to_u32())
+        let (x, z) = candidate(h, i.to_u32(), j.to_u32(), g)
+        let best = true
+        let out = false
+        for b in std.num.max(j - 2, 0)..=std.num.min(j + 2, n - 1) { for a in std.num.max(i - 2, 0)..=std.num.min(i + 2, n - 1) {
+            let k = state[(b * n + a).to_u64()]
+            if k == 0 || (a == i && b == j) { continue }
+            let o = cell_hash(seed, rule, a.to_u32(), b.to_u32())
+            if k == 1 && (o < h || (o == h && (b < j || (b == j && a < i)))) { continue }
+            let (p, q) = candidate(o, a.to_u32(), b.to_u32(), g)
+            if (p - x) * (p - x) + (q - z) * (q - z) < g.spacing * g.spacing { if k == 2 { out = true } else { best = false } }
+        } }
+        row[i.to_u64()] = if out { 0 } else if best { 2 } else { 1 }
+    }
+}
+/// How much of the sky the crowns cover, on a coarse grid, softened.
+fn Scatter.measure_cover(mut s: Scatter) {
+    let n = std.num.max((s.size / COVER_CELL).ceil().to_u32(), 1)
+    let raw: Vec<f32> = Vec.filled((n * n).to_u64(), 0.0f32)
+    for p in s.plants {
+        let k = s.plan.kinds[p.species.to_u64()]
+        if k.height < 3.0 || p.scale <= 0.0 { continue }
+        let i = std.num.min(std.f32.max((p.pos.x - s.x0) / COVER_CELL, 0.0).to_u32(), n - 1)
+        let j = std.num.min(std.f32.max((p.pos.z - s.z0) / COVER_CELL, 0.0).to_u32(), n - 1)
+        let a = k.reach * p.scale
+        raw[(j * n + i).to_u64()] += a * a * 2.4 / (COVER_CELL * COVER_CELL)
+    }
+    let m = n.to_i32()
+    s.cover = Vec.filled((n * n).to_u64(), 0.0f32)
+    s.cover_n = n
+    for j in 0..m { for i in 0..m {
+        let sum: f32 = 0.0
+        for b in -1i32..=1 { for a in -1i32..=1 {
+            let w: f32 = if a == 0 && b == 0 { 0.25 } else if a == 0 || b == 0 { 0.125 } else { 0.0625 }
+            sum += w * raw[(std.num.clamp(j + b, 0, m - 1) * m + std.num.clamp(i + a, 0, m - 1)).to_u64()]
+        } }
+        s.cover[(j * m + i).to_u64()] = 1.0 - (-sum * 1.3).exp()
+    } }
+}
+/// Share of the sky hidden by crowns at a place, 0 open .. 1 dense forest.
+pub fn Scatter.cover_at(s: Scatter, x: f32, z: f32) -> f32 {
+    let m = (s.cover_n - 1).to_f32()
+    let u = ((x - s.x0) / COVER_CELL - 0.5).clamp(0.0, m)
+    let v = ((z - s.z0) / COVER_CELL - 0.5).clamp(0.0, m)
+    let (i, j) = (u.floor().to_u32(), v.floor().to_u32())
+    let (i1, j1) = (std.num.min(i + 1, s.cover_n - 1), std.num.min(j + 1, s.cover_n - 1))
+    let at = [s.cover[(j * s.cover_n + i).to_u64()], s.cover[(j * s.cover_n + i1).to_u64()], s.cover[(j1 * s.cover_n + i).to_u64()], s.cover[(j1 * s.cover_n + i1).to_u64()]]
+    lerp(lerp(at[0], at[1], u.fract()), lerp(at[2], at[3], u.fract()), v.fract())
+}
+
+/// Index of a living plant by id.
+pub fn Scatter.find(s: Scatter, id: u32) -> Option<u64> {
+    let r = (id >> 28).to_u64()
+    if r == HAND.to_u64() {
+        for i in 0..s.plants.len() { if s.plants[i].id == id && s.plants[i].scale > 0.0 { return .Some(i) } }
+        return .None
+    }
+    if r >= s.grids.len() { return .None }
+    let g = s.grids[r]
+    let (x, z) = (id & 0x3fff, (id >> 14) & 0x3fff)
+    if x >= g.n || z >= g.n { return .None }
+    let k = g.at[(z * g.n + x).to_u64()]
+    if k == 0 || s.plants[(k - 1).to_u64()].scale <= 0.0 { .None } else { .Some((k - 1).to_u64()) }
+}
+/// Removes a plant. False when there is none with that id.
+pub fn Scatter.remove(mut s: Scatter, id: u32) -> bool {
+    let .Some(i) = s.find(id) else { return false }
+    s.plants[i].scale = 0.0
+    s.changed.push(i.to_u32())
+    if id >> 28 < HAND { s.grids[(id >> 28).to_u64()].at[(((id >> 14) & 0x3fff) * s.grids[(id >> 28).to_u64()].n + (id & 0x3fff)).to_u64()] = 0 }
+    true
+}
+/// Stands one plant exactly here and returns its id.
+pub fn Scatter.add(mut s: Scatter, species: u32, pos: math.Vec3, yaw: f32, scale: f32) -> u32 {
+    let id = HAND << 28 | s.hand
+    s.hand += 1
+    s.plants.push(Plant.Spot { id, species, pos, yaw, scale })
+    s.changed.push((s.plants.len() - 1).to_u32())
+    id
+}
+/// Brush: removes everything rooted within `radius`. Returns how many.
+pub fn Scatter.erase(mut s: Scatter, x: f32, z: f32, radius: f32) -> u32 {
+    let ids = [s.plants[i.to_u64()].id for i in s.near(x, z, radius)]
+    for id in ids { let _ = s.remove(id) }
+    ids.len().to_u32()
+}
+/// Brush: fills the circle with rule `rule` as thickly as its spacing allows, wherever `density` (0..1) says so.
+/// Ground, slope and paths still count; patches do not. Returns how many were planted.
+pub fn Scatter.paint(mut s: Scatter, land: geo.Heights, rule: u32, x: f32, z: f32, radius: f32, density: f32) -> u32 {
+    let r = rule.to_u64()
+    if r >= s.grids.len() || s.grids[r].n == 0 { return 0 }
+    let (cell, n, spacing) = (s.grids[r].cell, s.grids[r].n, s.grids[r].spacing)
+    let (u, v) = (x - s.x0, z - s.z0)
+    let m = n.to_i32() - 1
+    let old = s.plan.rules[r].bare
+    let thin = s.plan.rules[r].density
+    s.plan.rules[r].bare = 0.0
+    s.plan.rules[r].density = density
+    let planted: u32 = 0
+    for j in std.num.clamp(((v - radius) / cell).floor().to_i32(), 0, m)..=std.num.clamp(((v + radius) / cell).floor().to_i32(), 0, m) {
+        for i in std.num.clamp(((u - radius) / cell).floor().to_i32(), 0, m)..=std.num.clamp(((u + radius) / cell).floor().to_i32(), 0, m) {
+            let (cx, cz) = (i.to_u32(), j.to_u32())
+            let at = (cz * n + cx).to_u64()
+            if s.grids[r].at[at] != 0 { continue }
+            let h = cell_hash(s.plan.seed, rule, cx, cz)
+            let (px, pz) = candidate(h, cx, cz, s.grids[r])
+            if (px - u).hypot(pz - v) > radius || s.any_within(r, px, pz, spacing) || !s.allows(land, r, px, pz, unit(mix2(h, 3))) { continue }
+            s.plants.push(s.spot(land, r, h, cx, cz))
+            s.grids[r].at[at] = s.plants.len().to_u32()
+            s.changed.push((s.plants.len() - 1).to_u32())
+            planted += 1
+        }
+    }
+    s.plan.rules[r].bare = old
+    s.plan.rules[r].density = thin
+    planted
+}
+/// Indices of living plants rooted within `radius`, in a fixed order.
+pub fn Scatter.near(s: Scatter, x: f32, z: f32, radius: f32) -> Vec<u32> {
+    let out: Vec<u32> = []
+    let (u, v) = (x - s.x0, z - s.z0)
+    for g in s.grids {
+        if g.n == 0 { continue }
+        let m = g.n.to_i32() - 1
+        for j in std.num.clamp(((v - radius) / g.cell).floor().to_i32(), 0, m)..=std.num.clamp(((v + radius) / g.cell).floor().to_i32(), 0, m) {
+            for i in std.num.clamp(((u - radius) / g.cell).floor().to_i32(), 0, m)..=std.num.clamp(((u + radius) / g.cell).floor().to_i32(), 0, m) {
+                let k = g.at[(j * (m + 1) + i).to_u64()]
+                if k > 0 && s.touches(k - 1, x, z, radius) { out.push(k - 1) }
+            }
+        }
+    }
+    if s.hand > 0 { for i in 0..s.plants.len() { if s.plants[i].id >> 28 == HAND && s.touches(i.to_u32(), x, z, radius) { out.push(i.to_u32()) } } }
+    out
+}
+fn Scatter.touches(s: Scatter, i: u32, x: f32, z: f32, radius: f32) -> bool {
+    let p = s.plants[i.to_u64()]
+    p.scale > 0.0 && (p.pos.x - x).hypot(p.pos.z - z) <= radius
+}
+/// Trunks standing within `radius` of a point, for collision. Plants without one trunk (bushes, ferns) have none.
+pub fn Scatter.trunks(s: Scatter, x: f32, z: f32, radius: f32) -> Vec<Capsule> {
+    let out: Vec<Capsule> = []
+    for i in s.near(x, z, radius) {
+        let p = s.plants[i.to_u64()]
+        let k = s.plan.kinds[p.species.to_u64()]
+        if k.trunk < 0.02 { continue }
+        let r = k.trunk * p.scale
+        out.push(Capsule { a: p.pos.add(UP.scale(r)), b: p.pos.add(UP.scale(std.f32.max(k.height * p.scale * 0.8, r * 1.1))), radius: r, id: p.id })
+    }
+    out
+}

@@ -1,0 +1,369 @@
+/// Turns a `Recipe` into meshes. Parametric branching after Weber and Penn, "Creation and Rendering of Realistic
+/// Trees" (SIGGRAPH 1995); golden-angle phyllotaxis after Vogel (1979).
+namespace foliage
+
+pub const LODS: u64 = 3
+const GOLDEN: f32 = 2.3999632
+const UP: math.Vec3 = math.Vec3 { x: 0.0, y: 1.0, z: 0.0 }
+
+/// Materials of every plant, in order.
+pub const BARK: u32 = 0
+pub const LEAF: u32 = 1
+pub const STEM: u32 = 2
+
+/// One level of detail. `parts[k]` uses material `k` (BARK, LEAF, STEM) and may be empty. Vertex colour is baked occlusion.
+/// `wind[k]` holds 4 values in 0..1 per vertex: branch sway, branch phase, leaf flutter, spare. Trunk sway follows
+/// from height alone.
+pub struct Lod { pub parts: Vec<geo.Mesh> = [], pub wind: Vec<Vec<f32>> = [] }
+/// A grown plant: three levels of detail, materials, and pictures for bark and leaves.
+pub struct Plant {
+    pub recipe: Recipe
+    pub lods: Vec<Lod> = []
+    pub materials: Vec<geo.Material> = []
+    /// Bark colour, bark normals, leaf colour with alpha, leaf normals.
+    pub textures: Vec<geo.Image> = []
+    /// Farthest any vertex gets from the trunk's axis, lowest and highest point, metres.
+    pub radius: f32 = 0.0
+    pub low: f32 = 0.0
+    pub high: f32 = 0.0
+}
+
+priv struct Limb { p: Vec<math.Vec3> = [], r: Vec<f32> = [], len: f32 = 0.0, level: u32 = 0, sway0: f32 = 0.0, sway1: f32 = 0.0, phase: f32 = 0.0 }
+@derive(Copy) priv struct Card { p: math.Vec3, d: math.Vec3, n: math.Vec3, len: f32, sway: f32, phase: f32 }
+@derive(Copy) priv struct Frond { p: math.Vec3, out: math.Vec3, elev: f32, len: f32, sway: f32, phase: f32 }
+@derive(Copy) priv struct Tip { p: math.Vec3, d: math.Vec3, sway: f32, phase: f32 }
+
+priv fn lerp(a: f32, b: f32, t: f32) -> f32 { a + (b - a) * t }
+priv fn saturate(x: f32) -> f32 { x.clamp(0.0, 1.0) }
+priv fn any_perp(d: math.Vec3) -> math.Vec3 { d.cross(if d.y.abs() > 0.9 { math.Vec3.X } else { UP }).normalize_or_zero() }
+
+fn Limb.at(l: Limb, t: f32) -> math.Vec3 {
+    let x = saturate(t) * (l.p.len() - 1).to_f32()
+    let i = std.num.min(x.floor().to_u64(), l.p.len() - 2)
+    l.p[i].lerp(l.p[i + 1], x - i.to_f32())
+}
+fn Limb.dir(l: Limb, t: f32) -> math.Vec3 {
+    let i = std.num.min((saturate(t) * (l.p.len() - 1).to_f32()).floor().to_u64(), l.p.len() - 2)
+    l.p[i + 1].sub(l.p[i]).normalize_or_zero()
+}
+fn Limb.radius(l: Limb, t: f32) -> f32 {
+    let x = saturate(t) * (l.r.len() - 1).to_f32()
+    let i = std.num.min(x.floor().to_u64(), l.r.len() - 2)
+    lerp(l.r[i], l.r[i + 1], x - i.to_f32())
+}
+fn Limb.sway(l: Limb, t: f32) -> f32 { lerp(l.sway0, l.sway1, t) }
+
+/// Reach of the crown at height `t` within it: 0 lowest bough, 1 top.
+fn outline(c: Crown, t: f32) -> f32 {
+    match c {
+        .Round => std.f32.max(1.0 - ((t - 0.38) / 0.68) * ((t - 0.38) / 0.68), 0.05).sqrt()
+        .Cone => 1.0 - t * 0.94
+        .Column => 0.35 + 0.65 * ((0.12 + 0.8 * t) * std.f32.PI).sin()
+        .Dome => 0.12 + 0.88 * std.f32.max(1.0 - t * t, 0.0).sqrt()
+        .Flat => std.f32.min(0.55 + 0.8 * t, 1.0) * (1.0 - 0.75 * std.f32.max((t - 0.6) / 0.4, 0.0) * std.f32.max((t - 0.6) / 0.4, 0.0))
+    }
+}
+
+fn grow_limb(mut g: Rng, from: math.Vec3, dir: math.Vec3, len: f32, r0: f32, steps: u32, lift: f32, tip_lift: f32, wiggle: f32) -> Limb {
+    let l = Limb { len, p: [from], r: [r0] }
+    let d = dir
+    let p = from
+    let ds = 1.0 / steps.to_f32()
+    for i in 0..steps {
+        let t = (i + 1).to_f32() * ds
+        d = d.add(UP.scale((lift + tip_lift * t * 2.0) * ds)).add(g.vec().scale(wiggle * ds.sqrt() * 0.7)).normalize_or_zero()
+        p = p.add(d.scale(len * ds))
+        l.p.push(p)
+        l.r.push(r0 * lerp(1.0, 0.12, t))
+    }
+    l
+}
+/// Direction of a child leaving `axis` at `angle`, turned `around` it; `flat` presses it into the horizontal plane.
+fn branch_dir(axis: math.Vec3, angle: f32, around: f32, flat: f32) -> math.Vec3 {
+    let u = any_perp(axis)
+    let v = axis.cross(u)
+    let o = u.scale(around.cos()).add(v.scale(around.sin()))
+    let side = axis.cross(UP).normalize_or_zero()
+    let o2 = o.lerp(side.scale(if o.dot(side) < 0.0 { -1.0 } else { 1.0 }), flat).normalize_or_zero()
+    axis.scale(angle.cos()).add(o2.scale(angle.sin())).normalize_or_zero()
+}
+
+priv struct Skeleton { limbs: Vec<Limb> = [], cards: Vec<Card> = [], fronds: Vec<Frond> = [], tips: Vec<Tip> = [] }
+
+fn add_cards(mut s: Skeleton, mut g: Rng, l: Limb, leaf: Leaf, n: u32, from: f32) {
+    let turn = g.next() * 6.28
+    for k in 0..n {
+        let t = lerp(from, 1.0, (k.to_f32() + 0.35 + g.next() * 0.5) / n.to_f32())
+        let axis = l.dir(t)
+        let d = branch_dir(axis, leaf.angle * (1.0 - 0.6 * t) * (0.8 + 0.4 * g.next()), turn + k.to_f32() * GOLDEN, 0.35)
+        d = d.lerp(UP.neg(), leaf.droop * (0.7 + 0.5 * g.next())).normalize_or_zero()
+        let p = l.at(t)
+        let out = math.Vec3.new(p.x, 0.0, p.z).normalize_or_zero()
+        let want = UP.scale(1.0 - leaf.droop * 0.7).add(out.scale(0.45 + leaf.droop)).add(g.vec().scale(0.75))
+        let n = want.sub(d.scale(want.dot(d))).normalize_or_zero()
+        s.cards.push(Card { p, d, n, len: leaf.size * (0.75 + 0.5 * g.next()), sway: l.sway(t), phase: l.phase })
+    }
+}
+
+fn skeleton(r: Recipe) -> Skeleton {
+    let g = Rng { s: mix2(r.seed, 0x9e37u32) }
+    let s = Skeleton {}
+    for k in 0..r.stems {
+        let az = k.to_f32() * GOLDEN + g.about(0.3)
+        let ring = ((k.to_f32() + 0.3) / r.stems.to_f32()).sqrt()
+        let out = math.Vec3.new(az.cos(), 0.0, az.sin())
+        let tilt = r.splay * ring + g.about(r.lean) + r.lean * 0.5
+        let small: f32 = if r.stems > 1 { 0.72 + 0.4 * g.next() } else { 1.0 }
+        let height = r.height * small
+        let steps: u32 = if r.stems > 4 { 5 } else { 11 }
+        // Splayed stems straighten up again; a leaning palm curves back towards the light.
+        let trunk = grow_limb(mut g, out.scale(r.tuft * ring), UP.scale(tilt.cos()).add(out.scale(tilt.sin())), height, r.trunk * small, steps, 0.12 + tilt.abs() * 0.7, 0.0, r.wiggle)
+        trunk.phase = g.next()
+        trunk.sway1 = if r.stems > 1 { 0.8 } else { 0.0 }
+        for i in 0..trunk.r.len() {
+            let h = i.to_f32() / steps.to_f32()
+            trunk.r[i] = if r.fronds.count > 0 { r.trunk * small * lerp(1.0, 0.72, h) } else { r.trunk * small * (1.0 - h).pow(0.85) + 0.012 * r.trunk }
+        }
+        if r.boughs.count > 0 { grow_boughs(mut s, mut g, r, trunk, small) }
+        for i in 0..r.fronds.count {
+            let f = r.fronds
+            let u = (i.to_f32() + 0.5) / f.count.to_f32()
+            let a = i.to_f32() * GOLDEN + g.about(0.25)
+            let at = f.at * (1.0 - 0.02 * u)
+            s.fronds.push(Frond { p: trunk.at(at), out: math.Vec3.new(a.cos(), 0.0, a.sin()), elev: lerp(f.rise, f.fall, u) + g.about(0.14), len: f.length * small * (0.78 + 0.3 * g.next()), sway: trunk.sway(at), phase: g.next() })
+        }
+        if r.head.kind is .None {} else { s.tips.push(Tip { p: trunk.at(1.0), d: trunk.dir(1.0).add(out.scale(0.25)).add(g.vec().scale(0.25)).normalize_or_zero(), sway: trunk.sway1, phase: trunk.phase }) }
+        s.limbs.push(trunk)
+    }
+    s
+}
+fn grow_boughs(mut s: Skeleton, mut g: Rng, r: Recipe, trunk: Limb, small: f32) {
+    let b = r.boughs
+    let turn = g.next() * 6.28
+    for i in 0..b.count {
+        let k = if r.whorl > 0 { (i / r.whorl).to_f32() * r.whorl.to_f32() / b.count.to_f32() + g.next() * 0.02 } else { (i.to_f32() + g.next() * 0.6) / b.count.to_f32() }
+        let c = saturate(k)
+        let t = lerp(b.start, 0.985, c)
+        let around = if r.whorl > 0 { turn + (i % r.whorl).to_f32() * 6.2832 / r.whorl.to_f32() + (i / r.whorl).to_f32() * 0.7 + g.about(0.25) } else { turn + i.to_f32() * GOLDEN + g.about(0.4) }
+        let d = branch_dir(trunk.dir(t), lerp(b.angle, b.angle_tip, c) + g.about(0.12), around, 0.0)
+        let len = r.reach * small * outline(r.crown, c) * (0.8 + 0.35 * g.next())
+        let r0 = std.f32.min(trunk.radius(t) * 0.62, 0.006 + len * 0.021)
+        let l = grow_limb(mut g, trunk.at(t), d, len, r0, 7, b.lift, b.tip_lift, b.wiggle)
+        l.level = 1
+        l.phase = g.next()
+        l.sway0 = trunk.sway(t)
+        l.sway1 = saturate(l.sway0 + len / r.reach * 0.7)
+        let n = r.branches.count
+        if n == 0 {
+            add_cards(mut s, mut g, l, r.leaf, r.leaf.count, 0.25)
+        } else {
+            // Short boughs near the top carry fewer branches.
+            let m = std.num.max((n.to_f32() * (0.35 + 0.65 * std.f32.min(len / r.reach * 1.25, 1.0)) + 0.5).floor().to_u32(), 2)
+            let a = r.branches
+            let spin = g.next() * 6.28
+            for j in 0..m {
+                let u = lerp(a.start, 0.97, (j.to_f32() + 0.2 + 0.6 * g.next()) / m.to_f32())
+                let d2 = branch_dir(l.dir(u), lerp(a.angle, a.angle_tip, u) + g.about(0.15), spin + j.to_f32() * if a.flat > 0.5 { std.f32.PI } else { GOLDEN }, a.flat)
+                let len2 = len * a.length * (1.15 - 0.65 * u) * (0.75 + 0.5 * g.next())
+                let q = grow_limb(mut g, l.at(u), d2, len2, std.f32.min(l.radius(u) * 0.65, 0.004 + len2 * 0.014), 4, a.lift, a.tip_lift, a.wiggle)
+                q.level = 2
+                q.phase = l.phase + g.about(0.08)
+                q.sway0 = l.sway(u)
+                q.sway1 = saturate(q.sway0 + len2 / r.reach * 0.7)
+                add_cards(mut s, mut g, q, r.leaf, r.leaf.count, 0.2)
+                s.limbs.push(q)
+            }
+            add_cards(mut s, mut g, l, r.leaf, (r.leaf.count + 1) / 2, 0.7)
+        }
+        s.limbs.push(l)
+    }
+    if r.leaf.count > 0 { add_cards(mut s, mut g, trunk, Leaf { angle: 0.5, ..r.leaf }, 4, 0.93) }
+}
+
+/// Shape of the leafy part, for soft normals and occlusion.
+@derive(Copy) priv struct Puff { c: math.Vec3, e: math.Vec3 }
+fn Puff.normal(f: Puff, p: math.Vec3) -> math.Vec3 { p.sub(f.c).div(f.e).div(f.e).normalize_or_zero() }
+/// 0 deep inside and below, 1 at the outside.
+fn Puff.open(f: Puff, p: math.Vec3) -> f32 {
+    let q = p.sub(f.c).div(f.e)
+    let k = saturate(q.length_sq() * 0.9 + q.y * 0.3)
+    0.22 + 0.78 * k
+}
+
+fn Lod.put(mut b: Lod, part: u32, p: math.Vec3, n: math.Vec3, u: f32, v: f32, open: f32, w: (f32, f32, f32)) -> u32 {
+    let k = part.to_u64()
+    for x in [open, open, open, 1.0f32] { b.parts[k].color.push(x) }
+    for x in [saturate(w.0), w.1.fract().abs(), saturate(w.2), 0.0f32] { b.wind[k].push(x) }
+    b.parts[k].add(p, n, u, v)
+}
+fn Lod.tube(mut b: Lod, l: Limb, part: u32, sides: u32, skip: u64, r: Recipe, puff: Puff) {
+    let base: u32 = 0
+    let along: f32 = 0.0
+    let around = std.f32.max((6.2832 * l.r[0] / r.bark.scale).round(), 1.0)
+    let u0 = any_perp(l.dir(0.0))
+    let last = l.p.len() - 1
+    let rings: Vec<f32> = [0.0]
+    // Two extra rings shape the flare at the foot of a trunk.
+    if l.level == 0 && r.flare > 0.0 && skip == 1 {
+        rings.push(std.f32.min(l.r[0] * 0.7 / l.len, 0.03) * last.to_f32())
+        rings.push(std.f32.min(l.r[0] * 2.2 / l.len, 0.07) * last.to_f32())
+    }
+    for i in 1..=last { if i % skip == 0 || i == last { rings.push(i.to_f32()) } }
+    let prev = l.p[0]
+    for i in 0..rings.len() {
+        let t = rings[i] / last.to_f32()
+        let c = l.at(t)
+        let d = l.dir(t)
+        along += c.distance(prev)
+        prev = c
+        // Carrying the frame along the limb keeps the tube from twisting.
+        let u = u0.sub(d.scale(u0.dot(d))).normalize_or_zero()
+        let v = d.cross(u)
+        let foot: f32 = if l.level == 0 { r.flare * (-(t * l.len) / std.f32.max(l.r[0] * 1.1, 0.0001)).exp() } else { 0.0 }
+        let down: f32 = if l.level == 0 && i == 0 { l.r[0] * 0.8 } else { 0.0 }
+        for k in 0..=sides {
+            let a = k.to_f32() / sides.to_f32() * 6.2831853
+            let o = u.scale(a.cos()).add(v.scale(a.sin()))
+            let rad = l.radius(t) * (1.0 + foot * (1.0 + 0.45 * (a * 5.0 + l.phase * 6.0).sin()))
+            let p = c.add(o.scale(rad)).sub(UP.scale(down))
+            let shade = if r.leaf.count > 0 { std.f32.max(0.35 + 0.65 * puff.open(p), if l.level == 0 { 0.6 } else { 0.0 }) } else { 1.0 }
+            let q = b.put(part, p, o, k.to_f32() / sides.to_f32() * around, along / r.bark.scale, shade, (l.sway(t), l.phase, 0.0))
+            if i == 0 && k == 0 { base = q }
+        }
+    }
+    let w = sides + 1
+    for i in 0..(rings.len() - 1).to_u32() { for k in 0..sides {
+        let a = base + i * w + k
+        b.parts[part.to_u64()].tri(a, a + 1, a + w)
+        b.parts[part.to_u64()].tri(a + 1, a + w + 1, a + w)
+    } }
+}
+fn Lod.card(mut b: Lod, c: Card, aspect: f32, scale: f32, rows: u32, puff: Puff, seed: u32) {
+    let side = c.d.cross(c.n).normalize_or_zero()
+    let len = c.len * scale
+    let half = len * aspect * 0.5
+    let base: u32 = 0
+    for i in 0..=rows {
+        let t = i.to_f32() / rows.to_f32()
+        let p = c.p.add(c.d.scale(len * (t - 0.06))).add(c.n.scale(len * 0.22 * (t - t * t * 1.3)))
+        for s in [-1.0f32, 1.0f32] {
+            let q = p.add(side.scale(half * s))
+            // Mostly the crown's own roundness, partly the card's: soft masses with some sparkle.
+            let n = puff.normal(q).scale(1.0).add(c.n.scale(0.45)).add(side.scale(s * 0.25)).normalize_or_zero()
+            let k = b.put(LEAF, q, n, if seed % 2 == 0 { s * 0.5 + 0.5 } else { 0.5 - s * 0.5 }, t, puff.open(q), (c.sway + 0.12 * t, c.phase, 0.25 + 0.75 * t))
+            if i == 0 && s < 0.0 { base = k }
+        }
+    }
+    for i in 0..rows {
+        let a = base + i * 2
+        b.parts[LEAF.to_u64()].tri(a, a + 1, a + 2)
+        b.parts[LEAF.to_u64()].tri(a + 1, a + 3, a + 2)
+    }
+}
+fn Lod.frond(mut b: Lod, f: Frond, r: Recipe, steps: u32, fold: bool, wide: f32) {
+    let side = UP.cross(f.out).normalize_or_zero()
+    let half = r.fronds.width * 0.5 * wide
+    let cols: Vec<f32> = if fold { [-1.0, 0.0, 1.0] } else { [-1.0, 1.0] }
+    let p = f.p
+    let base: u32 = 0
+    for i in 0..=steps {
+        let t = i.to_f32() / steps.to_f32()
+        let e = f.elev - r.fronds.arch * t.pow(1.25)
+        let n = UP.scale(e.cos()).sub(f.out.scale(e.sin()))
+        for s in cols {
+            let q = p.add(side.scale(half * s)).add(n.scale(if fold { half * 0.32 * s.abs() } else { 0.0 }))
+            let m = n.sub(side.scale(s * 0.4)).normalize_or_zero()
+            let open = saturate(0.35 + 0.75 * t)
+            let k = b.put(LEAF, q, m, s * 0.5 + 0.5, t, open, (f.sway + 0.55 * t * t, f.phase, t))
+            if i == 0 && s == cols[0] { base = k }
+        }
+        p = p.add(f.out.scale(e.cos()).add(UP.scale(e.sin())).scale(f.len / steps.to_f32()))
+    }
+    let w = cols.len().to_u32()
+    for i in 0..steps { for k in 0..w - 1 {
+        let a = base + i * w + k
+        b.parts[LEAF.to_u64()].tri(a, a + 1, a + w)
+        b.parts[LEAF.to_u64()].tri(a + 1, a + w + 1, a + w)
+    } }
+}
+fn Lod.head(mut b: Lod, t: Tip, r: Recipe, sides: u32, puff: Puff) {
+    let u = any_perp(t.d)
+    let v = t.d.cross(u)
+    let h = r.head
+    if h.kind is .Cattail {
+        let l = Limb { p: [t.p.sub(t.d.scale(h.size * 1.2)), t.p.sub(t.d.scale(h.size * 1.12)), t.p.sub(t.d.scale(h.size * 0.28)), t.p.sub(t.d.scale(h.size * 0.2))], r: [h.size * 0.02, h.size * 0.085, h.size * 0.085, h.size * 0.02], len: h.size, level: 1, sway0: t.sway, sway1: t.sway, phase: t.phase }
+        b.tube(l, BARK, sides, 1, r, puff)
+        return
+    }
+    let c = b.put(BARK, t.p, t.d, 0.5, 0.5, 1.0, (t.sway, t.phase, 0.3))
+    for k in 0..=sides {
+        let a = k.to_f32() / sides.to_f32() * 6.2831853
+        let o = u.scale(a.cos()).add(v.scale(a.sin()))
+        let _ = b.put(BARK, t.p.add(o.scale(h.size)).add(t.d.scale(h.size * h.cup)), t.d.sub(o.scale(h.cup * 0.6)).normalize_or_zero(), 0.5 + 0.5 * a.cos(), 0.5 + 0.5 * a.sin(), 1.0, (t.sway, t.phase, 0.4))
+    }
+    for k in 0..sides { b.parts[BARK.to_u64()].tri(c, c + 1 + k, c + 2 + k) }
+}
+
+fn puff_of(r: Recipe, s: Skeleton) -> Puff {
+    let lo = math.Vec3.splat(1000.0)
+    let hi = math.Vec3.splat(-1000.0)
+    for c in s.cards {
+        let q = c.p.add(c.d.scale(c.len * 0.5))
+        lo = lo.min(q)
+        hi = hi.max(q)
+    }
+    if s.cards.len() == 0 { return Puff { c: math.Vec3.new(0.0, r.height * 0.4, 0.0), e: math.Vec3.new(r.reach, r.height * 0.7, r.reach) } }
+    Puff { c: math.Vec3.new((lo.x + hi.x) * 0.5, lerp(lo.y, hi.y, 0.42), (lo.z + hi.z) * 0.5), e: hi.sub(lo).scale(0.55).max(math.Vec3.splat(0.05)) }
+}
+
+/// Grows a plant: meshes, wind weights and pictures. Check `Recipe.problem` first for recipes from outside.
+pub fn grow(r: Recipe) -> Plant {
+    let s = skeleton(r)
+    let puff = puff_of(r, s)
+    let p = Plant { recipe: r, low: 0.0 }
+    // A stem without bark: grasses and flowers.
+    let trunk_part = if r.trunk < 0.02 { STEM } else { BARK }
+    for lod in 0..LODS {
+        let b = Lod { parts: [geo.Mesh { name: "bark", material: BARK }, geo.Mesh { name: "leaves", material: LEAF }, geo.Mesh { name: "stems", material: STEM }], wind: [[], [], []] }
+        let thin = r.trunk < 0.06
+        let sides: [u32; 3] = if lod == 0 { [if thin { 4 } else { 14 }, 6, 3] } else if lod == 1 { [if thin { 3 } else { 8 }, 4, 0] } else { [if thin { 3 } else { 5 }, 3, 0] }
+        for l in s.limbs {
+            // Without leaves the branches are all there is to see.
+            let bare = r.leaf.count == 0 && l.level == 2 && lod < 2
+            let n = if bare { 3 } else { sides[l.level.to_u64()] }
+            if n == 0 || (lod == 2 && l.level == 1 && l.r[0] < 0.035) || (lod == 2 && r.stems > 8 && r.trunk < 0.02 && l.phase > 0.6) { continue }
+            b.tube(l, if l.level == 0 { trunk_part } else { BARK }, n, if lod == 0 { 1 } else if lod == 1 { 2 } else { 4 }, r, puff)
+        }
+        let step: u64 = if lod == 0 { 1 } else if lod == 1 { 2 } else { 5 }
+        let grown: f32 = if lod == 0 { 1.0 } else if lod == 1 { 1.33 } else { 1.9 }
+        for i in 0..s.cards.len() { if i % step == 0 { b.card(s.cards[i], r.leaf.aspect, grown, if lod == 0 { 2 } else { 1 }, puff, i.to_u32() / step.to_u32()) } }
+        let wide_leaf = !(r.leaf.shape is .Blade)
+        for i in 0..s.fronds.len() {
+            if lod == 2 && i % 2 == 1 { continue }
+            b.frond(s.fronds[i], r, if lod == 0 { if wide_leaf { 8 } else { 5 } } else if lod == 1 { 4 } else { 2 }, wide_leaf && lod < 2, if lod == 2 { 1.45 } else { 1.0 })
+        }
+        for t in s.tips { b.head(t, r, if lod == 0 { 8 } else if lod == 1 { 5 } else { 4 }, puff) }
+        p.lods.push(b)
+    }
+    for m in p.lods[0].parts { for i in 0..m.vertex_count() {
+        let q = m.at(i)
+        p.radius = std.f32.max(p.radius, (q.x * q.x + q.z * q.z).sqrt())
+        p.high = std.f32.max(p.high, q.y)
+        p.low = std.f32.min(p.low, q.y)
+    } }
+    let leafy = geo.Material { albedo: math.Vec3.ONE, alpha: .Mask, cutoff: 0.45, rough: 0.55, translucency: r.leaf.through, double_sided: true, albedo_tex: 2, normal_tex: 3 }
+    p.materials = [geo.Material { albedo: math.Vec3.ONE, rough: 0.9, alpha: if r.head.kind is .Bloom { .Mask } else { .Opaque }, double_sided: true, albedo_tex: 0, normal_tex: 1 }, leafy, geo.Material { albedo: r.leaf.color, rough: 0.6, translucency: r.leaf.through }]
+    let (bc, bn) = paint_bark(r)
+    let (lc, ln) = paint_leaf(r)
+    p.textures = [bc, bn, lc, ln]
+    p
+}
+/// One level of detail as an ordinary model, without wind.
+pub fn Plant.model(p: Plant, lod: u32) -> geo.Model {
+    geo.Model { name: "plant", meshes: [m.clone() for m in p.lods[std.num.min(lod.to_u64(), LODS - 1)].parts if m.idx.len() > 0], materials: p.materials.clone(), textures: p.textures.clone() }
+}
+pub fn Plant.triangles(p: Plant, lod: u32) -> u64 {
+    let n: u64 = 0
+    for m in p.lods[lod.to_u64()].parts { n += m.triangle_count() }
+    n
+}

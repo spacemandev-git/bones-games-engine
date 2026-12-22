@@ -1,0 +1,325 @@
+/// Pictures for leaves and bark, drawn from formulas: no image files.
+namespace foliage
+
+/// Pixels per side of every plant picture.
+pub const PICTURE: u32 = 512
+
+priv struct Canvas { rgb: Vec<f32>, nx: Vec<f32>, ny: Vec<f32>, a: Vec<f32> }
+priv fn canvas(back: math.Vec3) -> Canvas {
+    let n = (PICTURE * PICTURE).to_u64()
+    let c = Canvas { rgb: Vec.filled(n * 3, 0.0f32), nx: Vec.filled(n, 0.0f32), ny: Vec.filled(n, 0.0f32), a: Vec.filled(n, 0.0f32) }
+    for i in 0..n {
+        c.rgb[i * 3] = back.x
+        c.rgb[i * 3 + 1] = back.y
+        c.rgb[i * 3 + 2] = back.z
+    }
+    c
+}
+fn Canvas.blend(mut c: Canvas, i: u64, col: math.Vec3, nx: f32, ny: f32, a: f32) {
+    let k = 1.0 - a
+    c.rgb[i * 3] = c.rgb[i * 3] * k + col.x * a
+    c.rgb[i * 3 + 1] = c.rgb[i * 3 + 1] * k + col.y * a
+    c.rgb[i * 3 + 2] = c.rgb[i * 3 + 2] * k + col.z * a
+    c.nx[i] = c.nx[i] * k + nx * a
+    c.ny[i] = c.ny[i] * k + ny * a
+    c.a[i] = std.f32.max(c.a[i], a)
+}
+priv fn srgb8(x: f32) -> u8 { (saturate(if x <= 0.0031308 { x * 12.92 } else { 1.055 * x.pow(1.0 / 2.4) - 0.055 }) * 255.0 + 0.5).to_u8() }
+priv fn unorm8(x: f32) -> u8 { (saturate(x) * 255.0 + 0.5).to_u8() }
+fn Canvas.finish(c: Canvas) -> (geo.Image, geo.Image) {
+    let n = c.a.len()
+    let col: Vec<u8> = Vec.filled(n * 4, 255u8)
+    let nrm: Vec<u8> = Vec.filled(n * 4, 255u8)
+    for i in 0..n {
+        for k in 0..3u64 { col[i * 4 + k] = srgb8(c.rgb[i * 3 + k]) }
+        col[i * 4 + 3] = unorm8(c.a[i])
+        let z = std.f32.max(1.0 - c.nx[i] * c.nx[i] - c.ny[i] * c.ny[i], 0.05).sqrt()
+        nrm[i * 4] = unorm8(c.nx[i] * 0.5 + 0.5)
+        nrm[i * 4 + 1] = unorm8(c.ny[i] * 0.5 + 0.5)
+        nrm[i * 4 + 2] = unorm8(z * 0.5 + 0.5)
+    }
+    (geo.Image { w: PICTURE, h: PICTURE, pixels: col }, geo.Image { w: PICTURE, h: PICTURE, srgb: false, pixels: nrm })
+}
+
+/// Half width of a leaf at `u` along it, as a fraction of its length.
+fn leaf_width(s: LeafShape, u: f32) -> f32 {
+    let bell = std.f32.max((u.pow(0.85) * std.f32.PI).sin(), 0.0)
+    match s {
+        .Oval => 0.25 * bell.pow(0.7)
+        .Lobed => 0.29 * std.f32.max((u.pow(1.35) * std.f32.PI).sin(), 0.0).pow(0.6) * (0.70 + 0.30 * (u * 6.2832 * 3.6 + 0.6).cos())
+        .Serrated => 0.31 * (if u < 0.28 { (u / 0.28).sqrt() } else { (1.0 - (u - 0.28) / 0.72).pow(0.95) }) * (0.90 + 0.13 * (u * 13.0).fract())
+        .Lance => 0.075 * bell.pow(0.7)
+        .Pinnate => 0.125 * (1.0 - u).pow(0.55) * (0.5 + 0.5 * (u * std.f32.PI * 9.0).cos().abs())
+        .Feather => 0.034 * std.f32.min(u * 9.0, 1.0) * (1.0 - u).pow(0.45)
+        _ => 0.02
+    }
+}
+@derive(Copy) priv struct Stamp { x: f32, y: f32, ang: f32, len: f32, shape: LeafShape, col: math.Vec3, tilt_x: f32 = 0.0, tilt_y: f32 = 0.0 }
+/// Paints one leaf. Positions are 0..1; angle 0 points along +v, the way twigs grow.
+fn Canvas.leaf(mut c: Canvas, s: Stamp) {
+    let size = PICTURE.to_f32()
+    let (sa, ca) = (s.ang.sin(), s.ang.cos())
+    let (ex, ey) = (s.x + sa * s.len, s.y + ca * s.len)
+    let pad = s.len * 0.32
+    let last = PICTURE.to_i32() - 1
+    let (x0, x1) = (px(std.f32.min(s.x, ex) - pad, last), px(std.f32.max(s.x, ex) + pad, last))
+    let (y0, y1) = (px(std.f32.min(s.y, ey) - pad, last), px(std.f32.max(s.y, ey) + pad, last))
+    let soft = 1.0 / size / s.len
+    for y in y0..=y1 { for x in x0..=x1 {
+        let (dx, dy) = ((x.to_f32() + 0.5) / size - s.x, (y.to_f32() + 0.5) / size - s.y)
+        let u = (dx * sa + dy * ca) / s.len
+        if u <= 0.0 || u >= 1.0 { continue }
+        let v = (dx * ca - dy * sa) / s.len
+        let w = leaf_width(s.shape, u)
+        let a = saturate((w - v.abs()) / soft + 0.5)
+        if a <= 0.0 { continue }
+        let side: f32 = if v < 0.0 { -1.0 } else { 1.0 }
+        let rib = saturate(1.0 - v.abs() / (0.012 + soft))
+        let vein = ((u - v.abs() * 0.8) * 9.0).fract()
+        let tone = 0.93 + 0.12 * vein - 0.18 * (v.abs() / std.f32.max(w, 0.001)).pow(3.0)
+        let col = s.col.scale(tone).lerp(s.col.scale(1.5).add(math.Vec3.splat(0.015)), rib * 0.6)
+        // Folded along the midrib, curling down at the tip.
+        let (na, nb) = (side * 0.28, (u - 0.4) * 0.4)
+        c.blend((y * (last + 1) + x).to_u64(), col, na * ca + nb * sa + s.tilt_x, nb * ca - na * sa + s.tilt_y, a)
+    } }
+}
+priv fn px(v: f32, last: i32) -> i32 { std.num.clamp((v * PICTURE.to_f32()).floor().to_i32(), 0, last) }
+/// A tapering stroke: twigs and needles.
+fn Canvas.line(mut c: Canvas, x0: f32, y0: f32, x1: f32, y1: f32, w0: f32, w1: f32, col: math.Vec3, tilt: f32) {
+    let size = PICTURE.to_f32()
+    let last = PICTURE.to_i32() - 1
+    let pad = std.f32.max(w0, w1) + 1.5 / size
+    let (dx, dy) = (x1 - x0, y1 - y0)
+    let len2 = std.f32.max(dx * dx + dy * dy, 0.0000001)
+    let inv = 1.0 / len2.sqrt()
+    for y in px(std.f32.min(y0, y1) - pad, last)..=px(std.f32.max(y0, y1) + pad, last) { for x in px(std.f32.min(x0, x1) - pad, last)..=px(std.f32.max(x0, x1) + pad, last) {
+        let (qx, qy) = ((x.to_f32() + 0.5) / size - x0, (y.to_f32() + 0.5) / size - y0)
+        let t = saturate((qx * dx + qy * dy) / len2)
+        let (rx, ry) = (qx - dx * t, qy - dy * t)
+        let d = (rx * rx + ry * ry).sqrt()
+        let a = saturate((lerp(w0, w1, t) - d) * size + 0.5)
+        if a > 0.0 {
+            let side = saturate(d * size * 0.5) * if qx * dy - qy * dx > 0.0 { 1.0 } else { -1.0 }
+            c.blend((y * (last + 1) + x).to_u64(), col.scale(0.85 + 0.3 * t), dy * inv * side * 0.4 + tilt, -dx * inv * side * 0.4, a)
+        }
+    } }
+}
+
+fn leaf_length(s: LeafShape) -> f32 { match s { .Oval => 0.21, .Lobed => 0.27, .Serrated => 0.185, .Lance => 0.30, _ => 0.2 } }
+
+fn paint_leaf(r: Recipe) -> (geo.Image, geo.Image) {
+    let l = r.leaf
+    let g = Rng { s: mix2(r.seed, 0x1eafu32) }
+    let mid = l.color.lerp(l.color2, 0.4)
+    let c = canvas(mid)
+    let twig = r.bark.color.lerp(l.color, 0.45)
+    let n = std.num.max(l.paint, 1)
+    match l.shape {
+        .None => {}
+        .Oval | .Lobed | .Serrated | .Lance => {
+            c.line(0.5, 0.0, 0.5, 0.86, 0.008, 0.003, twig, 0.0)
+            for i in 0..n {
+                // The lowest layer first and dark, so the card has depth of its own.
+                let top = i.to_f32() / n.to_f32()
+                let t = saturate(((i * 7) % n).to_f32() / n.to_f32() + g.about(0.05))
+                let s: f32 = if i % 2 == 0 { 1.0 } else { -1.0 }
+                let reach = 0.30 * (1.0 - 0.75 * t) * g.next()
+                let (x, y) = (0.5 + s * reach, 0.03 + t * 0.76 + reach * 0.35)
+                c.line(0.5, y - reach * 0.5, x, y, 0.004, 0.002, twig, 0.0)
+                let ang = s * (if l.shape is .Lance { 0.28 } else { 1.05 } * (1.0 - 0.75 * t) + 0.15) + g.about(0.5)
+                let len = leaf_length(l.shape) * (0.75 + 0.45 * g.next())
+                // Keep the tip on the card.
+                let ex = x + ang.sin() * len
+                let ey = y + ang.cos() * len
+                let over = std.f32.max(std.f32.max(ex - 0.985, 0.015 - ex), std.f32.max(ey - 0.985, 0.015 - ey))
+                if over > 0.0 { len = std.f32.max(len - over * 1.25, 0.05) }
+                let col = l.color.lerp(l.color2, g.next()).scale(0.55 + 0.55 * top)
+                c.leaf(Stamp { x, y, ang, len, shape: l.shape, col, tilt_x: g.about(0.35), tilt_y: g.about(0.35) })
+            }
+        }
+        .Needle => {
+            for i in 0..n {
+                let t = (i.to_f32() + 0.5) / n.to_f32()
+                let s: f32 = if i % 2 == 0 { 1.0 } else { -1.0 }
+                let len = std.f32.min(0.50 * (1.0 - t * 0.88) * (0.85 + 0.2 * g.next()), 0.47)
+                let ang = s * (0.95 - 0.35 * t + g.about(0.08))
+                needles(mut c, mut g, l, 0.5, t * 0.9, ang, len, 0.05, twig)
+            }
+            needles(mut c, mut g, l, 0.5, 0.0, 0.0, 0.94, 0.05, twig)
+        }
+        .Tuft => {
+            c.line(0.5, 0.0, 0.5, 0.75, 0.010, 0.005, twig, 0.0)
+            for i in 0..n {
+                let t = if i + 1 == n { 1.0 } else { (i.to_f32() + 0.4) / n.to_f32() }
+                let s: f32 = if i + 1 == n { 0.0 } else if i % 2 == 0 { 1.0 } else { -1.0 }
+                let (x, y) = (0.5 + s * 0.22 * (1.0 - 0.4 * t), 0.14 + t * 0.62)
+                c.line(0.5, y - 0.12, x, y, 0.006, 0.004, twig, 0.0)
+                let aim = s * 0.9
+                for _k in 0..58 {
+                    let a = aim + g.about(1.75)
+                    let len = 0.21 * (0.7 + 0.3 * g.next()) * (1.0 - 0.18 * (a - aim).abs())
+                    c.line(x, y, x + a.sin() * len, y + a.cos() * len, 0.0032, 0.0012, l.color.lerp(l.color2, g.next()).scale(0.6 + 0.6 * g.next()), a.sin() * 0.4)
+                }
+            }
+        }
+        .Pinnate | .Feather => {
+            let palm = l.shape is .Feather
+            for i in 0..n {
+                let t = (i.to_f32() + 0.5) / n.to_f32()
+                let body = if palm { std.f32.min(0.35 + t * 3.2, 1.0) * (1.0 - t * t * 0.75) } else { std.f32.min(0.25 + t * 4.0, 1.0) * (1.0 - t).pow(0.8) }
+                for s in [-1.0f32, 1.0f32] {
+                    let ang = s * (if palm { 1.12 - 0.75 * t } else { 1.38 - 0.55 * t } + g.about(0.05))
+                    let len = std.f32.min(0.485 * body, 0.485) / std.f32.max(ang.abs().sin(), 0.35)
+                    let y = t * if palm { 0.86 } else { 0.95 }
+                    let len2 = std.f32.min(len, (0.99 - y) / std.f32.max(ang.cos(), 0.1))
+                    c.leaf(Stamp { x: 0.5, y, ang, len: std.f32.max(len2, 0.02), shape: l.shape, col: l.color.lerp(l.color2, t * 0.6 + 0.4 * g.next()).scale(0.8 + 0.3 * g.next()), tilt_x: s * 0.2, tilt_y: g.about(0.2) })
+                }
+            }
+            c.line(0.5, 0.0, 0.5, 0.97, if palm { 0.016 } else { 0.009 }, 0.002, l.color2.scale(1.1), 0.0)
+        }
+        .Blade => {
+            let n = PICTURE.to_u64()
+            for y in 0..n { for x in 0..n {
+                let (u, t) = ((x.to_f32() + 0.5) / n.to_f32() - 0.5, (y.to_f32() + 0.5) / n.to_f32())
+                let a = saturate((0.47 * (1.0 - t.pow(2.2)) - u.abs()) * n.to_f32() + 0.5)
+                let vein = (u * 60.0).sin() * 0.1
+                if a > 0.0 { c.blend(y * n + x, l.color.lerp(l.color2, t).scale(1.0 + vein), u * 1.3 + vein, 0.0, a) }
+            } }
+        }
+    }
+    c.finish()
+}
+/// A twig with short needles down both sides.
+fn needles(mut c: Canvas, mut g: Rng, l: Leaf, x: f32, y: f32, ang: f32, len: f32, size: f32, twig: math.Vec3) {
+    let (sa, ca) = (ang.sin(), ang.cos())
+    c.line(x, y, x + sa * len, y + ca * len, 0.004, 0.002, twig, 0.0)
+    let n = (len / 0.0085).to_u32()
+    for i in 0..n {
+        let t = (i.to_f32() + g.next()) / n.to_f32()
+        let a = ang + (if i % 2 == 0 { 1.0 } else { -1.0 }) * (0.75 + g.about(0.3)) * (1.0 - 0.5 * t)
+        let k = size * (0.75 + 0.4 * g.next()) * (1.0 - 0.35 * t)
+        let (bx, by) = (x + sa * len * t, y + ca * len * t)
+        c.line(bx, by, bx + a.sin() * k, by + a.cos() * k, 0.0034, 0.0014, l.color.lerp(l.color2, t * t).scale(0.65 + 0.55 * g.next()), a.sin() * 0.3)
+    }
+}
+
+/// Value noise that repeats every `px` by `py` cells.
+@overflow(wrap) fn tile_noise(x: f32, y: f32, px: u32, py: u32, seed: u32) -> f32 {
+    let (fx, fy) = (x.floor(), y.floor())
+    let (tx, ty) = (x - fx, y - fy)
+    let (ux, uy) = (tx * tx * (3.0 - 2.0 * tx), ty * ty * (3.0 - 2.0 * ty))
+    let (ix, iy) = (std.f32.rem_euclid(fx, px.to_f32()).to_u32(), std.f32.rem_euclid(fy, py.to_f32()).to_u32())
+    let (jx, jy) = ((ix + 1) % px, (iy + 1) % py)
+    let a = unit(mix(ix + iy * 1024 + seed * 977))
+    let b = unit(mix(jx + iy * 1024 + seed * 977))
+    let c = unit(mix(ix + jy * 1024 + seed * 977))
+    let d = unit(mix(jx + jy * 1024 + seed * 977))
+    lerp(lerp(a, b, ux), lerp(c, d, ux), uy)
+}
+priv fn tile_fbm(x: f32, y: f32, px: u32, py: u32, seed: u32) -> f32 {
+    tile_noise(x, y, px, py, seed) * 0.55 + tile_noise(x * 2.0, y * 2.0, px * 2, py * 2, seed + 1) * 0.29 + tile_noise(x * 4.0, y * 4.0, px * 4, py * 4, seed + 2) * 0.16
+}
+/// Distance between the two nearest cell points, and the nearest cell's random number (Worley 1996).
+@overflow(wrap) fn cracks(x: f32, y: f32, px: u32, py: u32, seed: u32) -> (f32, f32) {
+    let (a, b, id) = (9.0f32, 9.0f32, 0.0f32)
+    for j in -1i32..=1 { for i in -1i32..=1 {
+        let (cx, cy) = (x.floor() + i.to_f32(), y.floor() + j.to_f32())
+        let h = mix(std.f32.rem_euclid(cx, px.to_f32()).to_u32() + std.f32.rem_euclid(cy, py.to_f32()).to_u32() * 1024 + seed * 977)
+        let (dx, dy) = (cx + unit(h) - x, cy + unit(mix(h)) - y)
+        let d = (dx * dx + dy * dy).sqrt()
+        if d < a {
+            b = a
+            a = d
+            id = unit(mix(h + 7))
+        } else if d < b { b = d }
+    } }
+    (b - a, id)
+}
+
+fn paint_bark(r: Recipe) -> (geo.Image, geo.Image) {
+    let k = r.bark
+    let n = PICTURE.to_u64()
+    if r.head.kind is .Bloom { return paint_bloom(r) }
+    let c = canvas(k.color)
+    let h: Vec<f32> = Vec.filled(n * n, 0.0f32)
+    let seed = r.seed + 40
+    let tail = r.head.kind is .Cattail
+    for y in 0..n { for x in 0..n {
+        let (u, v) = (x.to_f32() / n.to_f32(), y.to_f32() / n.to_f32())
+        let fine = tile_fbm(u * 24.0, v * 24.0, 24, 24, seed)
+        let (height, col) = if tail {
+            (fine, r.head.color.scale(0.6 + 0.8 * fine))
+        } else {
+            match k.style {
+                .Ridged => {
+                    let w = tile_fbm(u * 5.0, v * 3.0, 5, 3, seed + 5) * 1.6
+                    let a = 1.0 - (2.0 * tile_noise(u * 13.0 + w, v * 3.0 + w, 13, 3, seed + 9) - 1.0).abs()
+                    let b = 1.0 - (2.0 * tile_noise(u * 22.0 + w * 2.0, v * 7.0, 22, 7, seed + 10) - 1.0).abs()
+                    let q = saturate(1.15 - (a * a * 0.8 + b * b * 0.45)) * 0.8 + fine * 0.25
+                    (q, k.color2.lerp(k.color, saturate(q * 1.5 - 0.35)).scale(0.8 + 0.45 * fine))
+                }
+                .Smooth => {
+                    let band = tile_noise(u * 6.0, v * 40.0, 6, 40, seed + 5)
+                    let dash = saturate((band - 0.74) * 9.0)
+                    (0.5 + fine * 0.25 - dash * 0.4, k.color.lerp(k.color2, dash * 0.8).scale(0.75 + 0.5 * tile_fbm(u * 4.0, v * 4.0, 4, 4, seed)))
+                }
+                .Birch => {
+                    let dash = saturate((tile_noise(u * 7.0, v * 46.0, 7, 46, seed + 5) - 0.76) * 11.0)
+                    let scar = saturate((tile_fbm(u * 4.0, v * 5.0, 4, 5, seed + 6) - 0.63) * 12.0)
+                    let peel = saturate((tile_noise(u * 3.0, v * 14.0, 3, 14, seed + 8) - 0.55) * 4.0)
+                    let dark = saturate(dash + scar)
+                    (0.6 + fine * 0.12 - dark * 0.4 + peel * 0.1, k.color.lerp(math.Vec3.new(0.50, 0.38, 0.27), peel * 0.35).lerp(k.color2, dark).scale(0.85 + 0.25 * fine))
+                }
+                .Plates => {
+                    let w = tile_fbm(u * 6.0, v * 6.0, 6, 6, seed + 5) * 0.8
+                    let (gap, id) = cracks(u * 7.0 + w, v * 5.0 + w * 0.7, 7, 5, seed + 9)
+                    let up = saturate(gap * 5.0)
+                    (up * (0.6 + 0.2 * id) + fine * 0.28, k.color2.lerp(k.color.scale(0.65 + 0.7 * id), up).scale(0.75 + 0.5 * fine))
+                }
+                .Rings => {
+                    let s = (v * 14.0 + tile_noise(u * 5.0, v * 14.0, 5, 14, seed) * 0.35).fract()
+                    let fib = tile_noise(u * 60.0, v * 8.0, 60, 8, seed + 3)
+                    (s * 0.7 + fib * 0.3, k.color2.lerp(k.color, saturate(s * 1.6)).scale(0.7 + 0.55 * fib))
+                }
+                .Weathered => {
+                    let w = tile_fbm(u * 3.0, v * 2.0, 3, 2, seed + 5)
+                    let a = tile_noise(u * 34.0 + w * 3.0, v * 2.0, 34, 2, seed + 9)
+                    let split = saturate((tile_noise(u * 15.0 + w * 2.0, v * 3.0, 15, 3, seed + 11) - 0.68) * 9.0)
+                    (a * 0.5 + 0.4 - split * 0.5, k.color.lerp(k.color2, split).scale(0.65 + 0.5 * a + 0.25 * fine))
+                }
+            }
+        }
+        let i = y * n + x
+        h[i] = height
+        c.blend(i, col, 0.0, 0.0, 1.0)
+    } }
+    for y in 0..n { for x in 0..n {
+        let i = y * n + x
+        c.nx[i] = (h[y * n + (x + n - 1) % n] - h[y * n + (x + 1) % n]).clamp(-0.4, 0.4) * 2.0
+        c.ny[i] = (h[(y + n - 1) % n * n + x] - h[(y + 1) % n * n + x]).clamp(-0.4, 0.4) * 2.0
+    } }
+    c.finish()
+}
+/// The open face of a flower.
+fn paint_bloom(r: Recipe) -> (geo.Image, geo.Image) {
+    let h = r.head
+    let n = PICTURE.to_u64()
+    let c = canvas(h.color)
+    let few = saturate((9.0 - h.petals.to_f32()) / 5.0)
+    for y in 0..n { for x in 0..n {
+        let (u, v) = ((x.to_f32() + 0.5) / n.to_f32() - 0.5, (y.to_f32() + 0.5) / n.to_f32() - 0.5)
+        let q = (u * u + v * v).sqrt() * 2.0
+        let a = v.atan2(u) / 6.2831853 * h.petals.to_f32()
+        let k = (a - a.round()).abs() * 2.0
+        let id = unit(mix(std.f32.rem_euclid(a.round(), h.petals.to_f32()).to_u32() + r.seed * 31))
+        let edge = (0.86 + 0.12 * id) * (1.0 - k.pow(lerp(3.0, 2.2, few)) * lerp(0.75, 0.45, few))
+        let alpha = saturate((edge - q) * n.to_f32() * 0.35)
+        let streak = 0.9 + 0.1 * (a * 40.0).sin()
+        let petal = h.color.scale((0.62 + 0.4 * q) * streak * (1.0 - 0.35 * k * k))
+        let eye = saturate((lerp(0.30, 0.2, few) - q) * 40.0)
+        let bump = tile_noise(u * 60.0 + 60.0, v * 60.0 + 60.0, 120, 120, r.seed)
+        let col = petal.lerp(h.eye.scale(0.5 + 0.8 * bump), eye)
+        c.blend(y * n + x, col, u * 0.5 + k * 0.1, v * 0.5, std.f32.max(alpha, eye))
+    } }
+    c.finish()
+}

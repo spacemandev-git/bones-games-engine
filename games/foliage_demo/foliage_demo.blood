@@ -1,0 +1,204 @@
+/// Set SCENE to `meadow` (default), `forest`, `aerial` or `nursery`. WASD and the mouse fly; Q and E go down and up.
+/// EYE=x,y,z and LOOK=x,y,z place the camera; y counts from the ground.
+namespace foliage_demo
+
+pub struct Game {
+    app: app.App
+    frame: gfx.Frame
+    land: geo.Heights
+    turf: foliage.Turf
+    grass: foliage.Grass
+    has_grass: bool
+    forest: foliage.Forest
+    scatter: foliage.Scatter
+    env: gfx.Environment
+    eye: math.Vec3
+    yaw: f32
+    pitch: f32
+    scene: str
+    fly: f32 = 6.0
+    cpu_ns: u64 = 0
+}
+
+fn v3(x: f32, y: f32, z: f32) -> math.Vec3 { math.Vec3.new(x, y, z) }
+/// Rolling ground: a few sines whose directions never line up.
+fn hills(x: f32, z: f32, size: f32, height: f32) -> f32 {
+    let (u, v) = (x / size, z / size)
+    height * ((u * 1.0 + v * 0.35 + 0.4).sin() * 0.5 + (v * 1.27 - u * 0.61 + 1.9).sin() * 0.33 + (u * 2.3 + v * 1.7).sin() * 0.14 + (u * 4.1 - v * 3.3 + 0.7).sin() * 0.06 + (u * 9.7 + v * 7.9).sin() * 0.018)
+}
+fn share(species: u32, weight: f32) -> foliage.Share { foliage.Share { species, weight } }
+
+struct Scene { names: Vec<str>, land: geo.Heights, plan: foliage.Planting, env: gfx.Environment, eye: math.Vec3, look: math.Vec3, grass: bool = true, meadow: f32 = 1.0 }
+
+fn wood_rules() -> Vec<foliage.Rule> {
+    [
+        // Canopy, then what grows under and beside it.
+        foliage.Rule { species: [share(0, 1.0), share(1, 0.9), share(2, 0.35), share(3, 0.6)], spacing: 5.2, scale_min: 0.7, scale_max: 1.3, verge: 1.2, patch: 45.0, bare: 0.12 }
+        foliage.Rule { species: [share(3, 1.0), share(1, 0.7), share(0, 0.4)], spacing: 4.0, density: 0.45, scale_min: 0.22, scale_max: 0.5, clear: 1.6, near: 0, near_max: 9.0 }
+        foliage.Rule { species: [share(4, 1.0)], spacing: 2.4, density: 0.5, near: 0, near_max: 7.0, clear: 0.9, scale_min: 0.6, scale_max: 1.35, patch: 14.0, bare: 0.3 }
+        foliage.Rule { species: [share(5, 1.0)], spacing: 0.85, density: 0.85, near: 0, near_max: 6.5, clear: 0.5, scale_min: 0.55, scale_max: 1.25, verge: 0.2, patch: 9.0, bare: 0.38, slope_max: 0.9 }
+        // The skirt of the wood spills into the clearing.
+        foliage.Rule { species: [share(4, 1.0), share(1, 0.12)], spacing: 2.2, density: 0.7, near: 0, near_max: 7.0, clear: 0.9, scale_min: 0.5, scale_max: 1.3, in_clearings: true, patch: 12.0, bare: 0.3 }
+        foliage.Rule { species: [share(6, 1.0)], spacing: 1.6, density: 0.25, near: 0, near_max: 14.0, clear: 0.5, in_clearings: true, patch: 10.0, bare: 0.5 }
+    ]
+}
+const WOOD: [str; 7] = ["oak", "birch", "pine", "spruce", "bush", "fern", "flowers"]
+fn wood_recipes() -> Vec<str> { [s.clone() for s in WOOD] }
+
+fn scene_of(name: str) -> Scene {
+    if name == "forest" {
+        let land = geo.Heights.from_fn(513, 1.0) { x, z => hills(x, z, 34.0, 4.5) }
+        let trail: Vec<(f32, f32)> = [((k * 0.24).sin() * 5.0 + (k * 0.11).sin() * 7.0, k * 8.0) for k in steps(-30.0, 30.0)]
+        return Scene {
+            names: wood_recipes(), land
+            plan: foliage.Planting { seed: 5, kinds: [], rules: wood_rules(), paths: [foliage.Path { points: trail, width: 1.5 }] }
+            env: gfx.Environment { sun_dir: v3(-0.42, 0.62, -0.66), sun_color: v3(9.0, 7.6, 5.6), zenith: v3(0.20, 0.36, 0.66), horizon: v3(0.62, 0.70, 0.66), ground: v3(0.05, 0.055, 0.03), fog_density: 0.006, fog_falloff: 0.02, wind: v3(2.0, 0.0, 1.0), gust: 0.4, exposure: 1.5, shadow_distance: 90.0 }
+            eye: v3(1.0, 1.65, 26.0), look: v3(-1.5, 1.9, 0.0)
+        }
+    }
+    if name == "aerial" {
+        let land = geo.Heights.from_fn(1025, 4.4) { x, z => hills(x, z, 420.0, 150.0) + hills(z, x, 95.0, 14.0) }
+        return Scene {
+            names: ["oak", "birch", "pine", "spruce"], land, grass: false, meadow: 0.0
+            plan: foliage.Planting { seed: 9, kinds: [], rules: [
+                foliage.Rule { species: [share(3, 1.0), share(2, 0.6)], spacing: 3.7, height_min: 10.0, slope_max: 0.9, patch: 190.0, bare: 0.25, scale_min: 0.6, scale_max: 1.3 }
+                foliage.Rule { species: [share(0, 1.0), share(1, 0.8)], spacing: 3.9, slope_max: 0.8, patch: 230.0, bare: 0.33, scale_min: 0.55, scale_max: 1.2, clear: 2.4 }
+            ] }
+            env: gfx.Environment { sun_dir: v3(-0.62, 0.34, -0.5), sun_color: v3(9.5, 7.4, 5.0), zenith: v3(0.17, 0.33, 0.70), horizon: v3(0.70, 0.72, 0.72), ground: v3(0.07, 0.075, 0.05), fog_density: 0.00042, fog_falloff: 0.006, fog_base: -60.0, wind: v3(5.0, 0.0, 2.0), gust: 0.6, shadow_distance: 900.0 }
+            eye: v3(300.0, 175.0, 1500.0), look: v3(-250.0, -40.0, 0.0)
+        }
+    }
+    if name == "nursery" {
+        return Scene {
+            names: [s.clone() for s in foliage.PRESETS], land: geo.Heights.flat(257, 1.0)
+            plan: foliage.Planting { kinds: [], rules: [] }
+            env: gfx.Environment { sun_dir: v3(0.5, 0.6, 0.6), wind: v3(1.0, 0.0, 0.5) }
+            eye: v3(0.0, 4.0, 42.0), look: v3(0.0, 5.0, 0.0), meadow: 0.0
+        }
+    }
+    let land = geo.Heights.from_fn(513, 1.0) { x, z => hills(x, z, 60.0, 4.0) }
+    let track: Vec<(f32, f32)> = [((k * 0.33 + 0.5).sin() * 5.0 - 2.0 + k * 0.2, k * 7.0) for k in steps(-30.0, 30.0)]
+    Scene {
+        names: wood_recipes(), land
+        plan: foliage.Planting { seed: 3, kinds: [], rules: wood_rules(), clearings: [foliage.Clearing { x: 0.0, z: 12.0, radius: 44.0 }, foliage.Clearing { x: 34.0, z: -6.0, radius: 26.0 }], paths: [foliage.Path { points: track, width: 1.3 }] }
+        env: gfx.Environment { sun_dir: v3(-0.42, 0.26, -0.86), sun_color: v3(11.0, 7.6, 4.3), zenith: v3(0.20, 0.33, 0.62), horizon: v3(0.95, 0.72, 0.48), ground: v3(0.09, 0.085, 0.05), fog_density: 0.0035, fog_falloff: 0.05, wind: v3(3.5, 0.0, 1.2), gust: 0.6, shadow_distance: 130.0 }
+        eye: v3(6.0, 1.45, 40.0), look: v3(-6.0, 3.2, -10.0)
+    }
+}
+fn steps(from: f32, to: f32) -> Vec<f32> {
+    let v: Vec<f32> = []
+    let k = from
+    while k <= to {
+        v.push(k)
+        k += 1.0
+    }
+    v
+}
+/// Reads "x,y,z".
+fn point(text: str) -> Option<math.Vec3> {
+    let f = [(std.num.parse_f64(p.trim()) ?? 0.0).to_f32() for p in text.split(",")]
+    if f.len() == 3 { .Some(v3(f[0], f[1], f[2])) } else { .None }
+}
+
+pub fn init() -> Game needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
+    let a = app.App.open("Bones foliage", 1280, 720)
+    let f = gfx.Frame.new()
+    let name = app.env("SCENE") ?? "meadow"
+    let s = scene_of(name)
+    let recipes = [foliage.preset(n) ?? foliage.Recipe {} for n in s.names]
+    let plan = foliage.Planting { kinds: [r.kind() for r in recipes], seed: s.plan.seed, rules: s.plan.rules, clearings: s.plan.clearings, paths: s.plan.paths }
+    let t0 = std.perf.now_ns()
+    let scatter = foliage.Scatter.new(move plan, s.land)
+    let t1 = std.perf.now_ns()
+    if name == "nursery" {
+        let x: f32 = -42.0
+        for k in 0..recipes.len() {
+            let w = std.f32.max(recipes[k].kind().reach, 0.7)
+            x += w
+            let _ = scatter.add(k.to_u32(), v3(x, 0.0, 0.0), 0.0, 1.0)
+            x += w + 0.7
+        }
+    }
+    let forest = foliage.Forest.new(f, recipes, foliage.ForestDesc {})
+    let t2 = std.perf.now_ns()
+    forest.place(mut scatter)
+    let t3 = std.perf.now_ns()
+    let meadow = s.meadow
+    let turf = foliage.Turf.new(f, s.land, foliage.TurfDesc {}) { x, z =>
+        let cover = scatter.cover_at(x, z)
+        let bare = std.f32.smoothstep(0.7, -0.5, scatter.plan.path_at(x, z))
+        let open = std.f32.smoothstep(0.75, 0.25, cover)
+        (open * meadow, cover, bare, open * meadow)
+    }
+    app.log("${scatter.plants.len()} plants: scatter ${(t1 - t0) / 1000000} ms, grow and bake ${(t2 - t1) / 1000000} ms, upload ${(t3 - t2) / 1000000} ms, turf ${(std.perf.now_ns() - t3) / 1000000} ms")
+    let grass = foliage.Grass.new(f, turf, foliage.GrassDesc {})
+    let eye = if app.env("EYE") is .Some(e) { point(e) ?? s.eye } else { s.eye }
+    let look = if app.env("LOOK") is .Some(e) { point(e) ?? s.look } else { s.look }
+    eye.y += s.land.height(eye.x, eye.z)
+    look.y += s.land.height(look.x, look.z)
+    let d = look.sub(eye).normalize_or_zero()
+    Game { app: a, frame: f, land: s.land, turf, grass, has_grass: s.grass, forest, scatter, env: s.env, eye, yaw: d.x.atan2(-d.z), pitch: d.y.asin(), scene: name, fly: if s.grass { 5.0 } else { 90.0 } }
+}
+
+pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat } {
+    if !g.app.begin() { return }
+    let t0 = std.perf.now_ns()
+    let i = g.app.input
+    if i.button[1] {
+        g.yaw += i.mouse_dx * 0.003
+        g.pitch = (g.pitch - i.mouse_dy * 0.003).clamp(-1.5, 1.5)
+    }
+    let fwd = v3(g.yaw.sin() * g.pitch.cos(), g.pitch.sin(), -(g.yaw.cos() * g.pitch.cos()))
+    let right = fwd.cross(math.Vec3.Y).normalize_or_zero()
+    let step = g.fly * g.app.dt * if i.held(app.KEY_LSHIFT) { 4.0 } else { 1.0 }
+    g.eye = g.eye.add(fwd.scale(i.axis(app.KEY_S, app.KEY_W) * step)).add(right.scale(i.axis(app.KEY_A, app.KEY_D) * step)).add(v3(0.0, i.axis(app.KEY_Q, app.KEY_E) * step, 0.0))
+    g.eye.y = std.f32.max(g.eye.y, g.land.height(g.eye.x, g.eye.z) + 0.25)
+    let cam = gfx.Camera { eye: g.eye, target: g.eye.add(fwd), fov: if g.scene == "aerial" { 0.8 } else { 0.95 } }
+    g.frame.begin(g.app.w, g.app.h, g.app.time, cam, g.env, [])
+    g.forest.sync(mut g.scatter)
+    g.turf.upload(g.frame)
+    let c = rhi.Cmd.new()
+    g.forest.compute(g.frame, mut c)
+    draw_all(mut g, mut c)
+    let _ = c.submit()
+    g.cpu_ns = std.perf.now_ns() - t0
+    g.app.end()
+}
+fn draw_all(mut g: Game, mut c: rhi.Cmd) needs { rhi.Host } {
+    if g.has_grass {
+        // Something unseen rolls round the meadow and presses the grass aside.
+        let t = g.app.time.to_f32() * 0.5
+        let (x, z) = (t.sin() * 5.0, 30.0 + t.cos() * 4.0)
+        g.grass.upload(g.frame, g.land, [math.Vec4.new(x, g.land.height(x, z) + 0.5, z, 0.6)])
+        g.grass.compute(g.frame, g.turf, mut c)
+    }
+    for k in 0..gfx.CASCADES {
+        g.frame.begin_shadow(mut c, k)
+        g.forest.cast(mut c, k)
+        c.end()
+    }
+    g.frame.begin_opaque(mut c)
+    g.forest.draw(mut c)
+    if g.has_grass { g.grass.draw(g.turf, mut c) }
+    g.turf.draw(mut c)
+    c.end()
+    g.frame.begin_late(mut c)
+    c.end()
+    g.frame.finish(mut c)
+}
+pub fn main() -> u8 {
+    provide { rhi.Host, rhi.Plat, std.tasks.PoolTasks } {
+        let g = init()
+        while !g.app.quit { frame(mut g) }
+        app.log("gpu ms: cull ${rhi.timing(10)} grass ${rhi.timing(11)} opaque ${rhi.timing(1)} late ${rhi.timing(2)} post ${rhi.timing(3)}; cpu ${g.cpu_ns / 1000} us")
+        0
+    }
+}
+@export("bones_start") pub fn web_start() -> u64 { provide { rhi.Host, rhi.Plat, par.Web } { std.hot.box_new(init()) } }
+@export("bones_frame") pub fn web_frame(h: u64) {
+    provide { rhi.Host, rhi.Plat } {
+        let g: Game = std.hot.box_take(h)
+        frame(mut g)
+        std.hot.box_put(h, move g)
+    }
+}

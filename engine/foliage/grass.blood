@@ -1,0 +1,237 @@
+/// Grass and wildflowers, grown around the camera by a compute shader every frame.
+namespace foliage
+
+/// One species of grass.
+@derive(Copy) pub struct Blade {
+    /// Metres 0.03..2, and how much it varies, 0..1.
+    pub height: f32 = 0.38
+    pub vary: f32 = 0.5
+    /// Metres.
+    pub width: f32 = 0.0055
+    /// How far the tip hangs over at rest, 0..1 of its height.
+    pub lean: f32 = 0.45
+    pub base: math.Vec3 = math.Vec3 { x: 0.035, y: 0.065, z: 0.012 }
+    pub tip: math.Vec3 = math.Vec3 { x: 0.135, y: 0.205, z: 0.045 }
+    /// Share of the meadow, and size in metres of the patches it keeps to.
+    pub weight: f32 = 1.0
+    pub patch: f32 = 7.0
+    /// Width of a seed head as a multiple of the blade; 0 for none.
+    pub seeds: f32 = 0.0
+}
+/// One species of flower standing in the grass.
+@derive(Copy) pub struct Flower {
+    pub height: f32 = 0.42
+    /// Radius of the open flower, metres.
+    pub size: f32 = 0.022
+    /// 3..8.
+    pub petals: u32 = 5
+    pub color: math.Vec3
+    pub eye: math.Vec3 = math.Vec3 { x: 0.55, y: 0.34, z: 0.02 }
+    /// Flowers per square metre where it grows thickest.
+    pub density: f32 = 2.0
+    pub patch: f32 = 9.0
+    /// 0 flat, 1 a cup.
+    pub cup: f32 = 0.4
+}
+pub struct GrassDesc {
+    /// At most 8 of each.
+    pub blades: Vec<Blade> = [
+        Blade {}
+        Blade { height: 0.62, vary: 0.4, width: 0.0045, lean: 0.35, base: math.Vec3 { x: 0.05, y: 0.07, z: 0.018 }, tip: math.Vec3 { x: 0.30, y: 0.27, z: 0.105 }, weight: 0.75, patch: 13.0, seeds: 2.6 }
+        Blade { height: 0.24, vary: 0.5, width: 0.0095, lean: 0.75, tip: math.Vec3 { x: 0.09, y: 0.19, z: 0.035 }, weight: 0.8, patch: 5.0 }
+    ]
+    pub flowers: Vec<Flower> = [
+        Flower { color: math.Vec3 { x: 0.85, y: 0.85, z: 0.80 }, petals: 8, size: 0.022, density: 3.0 }
+        Flower { color: math.Vec3 { x: 0.62, y: 0.035, z: 0.015 }, petals: 4, size: 0.034, height: 0.52, cup: 0.8, eye: math.Vec3 { x: 0.01, y: 0.01, z: 0.01 }, density: 1.2, patch: 16.0 }
+        Flower { color: math.Vec3 { x: 0.14, y: 0.19, z: 0.75 }, petals: 7, size: 0.020, height: 0.55, eye: math.Vec3 { x: 0.12, y: 0.05, z: 0.35 }, density: 1.6, patch: 11.0 }
+        Flower { color: math.Vec3 { x: 0.85, y: 0.55, z: 0.02 }, petals: 5, size: 0.014, height: 0.34, cup: 0.7, density: 4.0, patch: 6.0 }
+    ]
+    /// Blades per square metre at your feet, 50..600.
+    pub density: f32 = 330.0
+    /// Metres to the last blade, 40..200; the ground's own colour goes on from there.
+    pub distance: f32 = 130.0
+}
+pub const MAX_MOVERS: u64 = 32
+
+const GRASS_DATA: str = """
+struct GBlade { p: vec3f, k: u32, a: u32, b: u32, c: u32, d: u32 };  // k: kind 4 | ring 4 | random 24; a: facing, height; b: width, lean; c: push; d: cover, melt, gust, tint
+struct GKind { a: vec4f, base: vec4f, tip: vec4f, b: vec4f };        // a: height, vary, width, lean; base.w weight; b: patch, seeds
+struct GFlower { a: vec4f, color: vec4f, eye: vec4f };               // a: height, size, petals, cup; color.w density; eye.w patch
+struct GParams { planes: array<vec4f, 5>, rings: array<vec4f, 4>, counts: vec4u, movers: array<vec4f, 32>, kinds: array<GKind, 8>, flowers: array<GFlower, 8> };  // ring: cell, from, to, widen
+@group(2) @binding(0) var<uniform> G: GParams;
+"""
+const GRASS_GROW: str = """
+struct Args { vertices: u32, count: atomic<u32>, first: u32, base: u32 };
+@group(2) @binding(1) var<storage, read> tiles: array<vec4i>;
+@group(2) @binding(2) var<storage, read_write> out: array<GBlade>;
+@group(2) @binding(3) var<storage, read_write> args: array<Args, 4>;
+const CAPS = array<u32, 4>(65536u, 131072u, 196608u, 16384u); const BASES = array<u32, 4>(0u, 65536u, 196608u, 393216u);
+fn rnd(h: ptr<function, u32>) -> f32 { *h = *h * 747796405u + 2891336453u; var x = ((*h >> ((*h >> 28u) + 4u)) ^ *h) * 277803737u; x = (x >> 22u) ^ x; return f32(x >> 8u) / 16777216.0; }
+fn seen(c: vec3f, r: f32) -> bool { for (var i = 0; i < 5; i++) { if (dot(G.planes[i], vec4f(c, 1)) < -r) { return false; } } return true; }
+@compute @workgroup_size(16, 16) fn cs(@builtin(workgroup_id) w: vec3u, @builtin(local_invocation_id) l: vec3u) {
+  let t = tiles[w.x]; let ring = u32(t.z); let R = G.rings[ring]; let cell = t.xy * 16 + vec2i(l.xy); var h = bitcast<u32>(cell.x) * 0x9E3779B1u ^ bitcast<u32>(cell.y) * 0x85EBCA77u ^ (ring * 0x27D4EB2Fu); rnd(&h);
+  let xz = (vec2f(cell) + vec2f(rnd(&h), rnd(&h))) * R.x; let flat_ = distance(xz, bones.eye.xz); if (flat_ > R.z || flat_ < R.y * 0.75) { return; } if (any(xz < turf.origin) || any(xz > turf.origin + turf.size)) { return; }
+  let m = turf_mask(xz); let dice = rnd(&h); let melt = smoothstep(0.35, 1.0, flat_ / G.rings[2].z); var inside = smoothstep(R.y * 0.75, R.y, flat_) * (1.0 - smoothstep(R.z * 0.75, R.z, flat_)); if (R.y == 0.0) { inside = 1.0 - smoothstep(R.z * 0.6, R.z, flat_); }
+  let r1 = rnd(&h); let r2 = rnd(&h); let r3 = rnd(&h); let r4 = rnd(&h); let p = vec3f(xz.x, turf_height(xz), xz.y); if (!seen(p + vec3f(0, 0.4, 0), 0.8)) { return; } let wind = fw_wind(xz, bones.eye.w, bones.wind.xz, bones.wind.y);
+  var push = vec2f(0); var press = 0.0;
+  for (var i = 0u; i < G.counts.x; i++) { let s = G.movers[i]; let d = xz - s.xz; let far = length(d); let reach = s.w * 1.25; let over = s.y - s.w - p.y; if (far < reach && over < 0.7) { let k = 1.0 - far / reach; push += d / max(far, 0.01) * sqrt(k) * 1.4; press = max(press, k); } }
+  var b: GBlade; b.p = p; var bucket = ring;
+  if (ring == 3u) {
+    var pick = 99u; var left = dice;
+    for (var i = 0u; i < G.counts.z; i++) { let f = G.flowers[i]; let n = fw_noise(xz / f.eye.w + f32(i) * 19.3) * 0.75 + fw_noise(xz / f.eye.w * 3.1 + f32(i) * 7.7) * 0.25; let c = f.color.w * R.x * R.x * smoothstep(0.50, 0.70, n) * m.a * inside; if (left < c) { pick = i; break; } left -= c; }
+    if (pick == 99u) { return; } let f = G.flowers[pick]; b.k = pick | (ring << 4u) | (u32(r4 * 16777215.0) << 8u); b.a = pack2x16float(vec2f(r1 * 6.2832, f.a.x * (0.7 + 0.55 * r2) * (1.0 - 0.6 * press))); b.b = pack2x16float(vec2f(f.a.y * (0.75 + 0.5 * r3), 0.12 + 0.25 * r4)); push += wind.dir * wind.speed * 0.035;
+  } else {
+    // The nearest of nine jittered points names this blade's clump; clumps share height, facing and species.
+    let q = xz / 0.62; var best = 9.0; var id = vec2f(0); for (var j = -1; j <= 1; j++) { for (var i = -1; i <= 1; i++) { let c = floor(q) + vec2f(f32(i), f32(j)); let o = c + vec2f(fw_hash(c), fw_hash(c + 57.0)) - q; let d = dot(o, o); if (d < best) { best = d; id = c; } } }
+    let own = fw_hash(id + 13.0); var kind = 0u; var top = -1.0; for (var i = 0u; i < G.counts.y; i++) { let k = G.kinds[i]; let s = k.base.w * (0.15 + fw_noise(xz / k.b.x + f32(i) * 23.1)) * (0.6 + 0.4 * fw_hash(id + f32(i) * 5.0)) * (0.8 + 0.2 * fract(r1 * 13.0 + f32(i) * 0.37)); if (s > top) { top = s; kind = i; } }
+    let k = G.kinds[kind]; let alive = inside * m.r * (1.0 - 0.8 * m.b); if (dice > alive) { return; } let grow = saturate((alive - dice) * 5.0 + 0.15);
+    let tall = k.a.x * mix(0.55, 1.15, own) * (1.0 - k.a.y * r2) * mix(1.0, 0.5, m.g) * grow * (1.0 - 0.7 * press) * mix(1.0, 0.75, melt); let face = (own * 6.2832) + (r1 - 0.5) * 4.4;
+    let bend = wind.speed * 0.055 * (0.8 + 0.4 * r3); push += wind.dir * bend; b.k = kind | (ring << 4u) | (u32(r4 * 16777215.0) << 8u); b.a = pack2x16float(vec2f(face, tall)); b.b = pack2x16float(vec2f(k.a.z * R.w * (0.75 + 0.5 * r3), k.a.w * (0.5 + 0.9 * r4)));
+  }
+  b.c = pack2x16float(push); b.d = pack4x8unorm(vec4f(m.g, melt, wind.gust, own_tint(xz, r2))); let n = atomicAdd(&args[bucket].count, 1u); if (n < CAPS[bucket]) { out[BASES[bucket] + n] = b; } else { atomicSub(&args[bucket].count, 1u); }
+}
+fn own_tint(xz: vec2f, r: f32) -> f32 { return saturate(fw_noise(xz * 0.09) * 0.6 + r * 0.4); }
+"""
+const GRASS_DRAW: str = """
+@group(2) @binding(1) var<storage, read> blades: array<GBlade>;
+struct O { @builtin(position) p: vec4f, @location(0) w: vec3f, @location(1) n: vec3f, @location(2) c: vec3f, @location(3) x: vec3f };  // x: occlusion, translucency, roughness
+// A quadratic curve from the root whose length stays the blade's height however hard it is pushed.
+struct Curve { p: vec3f, d: vec3f };
+fn curve(root: vec3f, tall: f32, over: vec2f, t: f32) -> Curve { let r = length(over); let s = min(r, 3.0) / sqrt(1.0 + r * r * 0.75); let o = over / max(r, 1e-4) * min(s, 0.97); let up = sqrt(max(1.0 - dot(o, o), 0.02)); let b = vec3f(o.x * 0.25, up * 0.72, o.y * 0.25) * tall; let c = vec3f(o.x, up, o.y) * tall; return Curve(root + 2.0 * (1.0 - t) * t * b + t * t * c, normalize(mix(b, c - b, t))); }
+fn blade(v: u32, i: u32, last: u32) -> O {
+  let b = blades[i]; let k = G.kinds[b.k & 15u]; let fh = unpack2x16float(b.a); let wl = unpack2x16float(b.b); let d = unpack4x8unorm(b.d); let r = f32(b.k >> 8u) / 16777215.0; let t = f32(v / 2u) / f32(last); let s = select(f32(v & 1u) * 2.0 - 1.0, 0.0, v == last * 2u);
+  let f = vec2f(cos(fh.x), sin(fh.x)); let q = bones.eye.w * (5.0 + 3.0 * r) + r * 40.0; let shake = (0.03 + 0.07 * d.z) * vec2f(sin(q), cos(q * 0.83)); let c = curve(b.p, fh.y, f * wl.y + unpack2x16float(b.c) + shake, t);
+  let away = normalize(b.p - bones.eye.xyz); let view_side = normalize(cross(away, vec3f(0, 1, 0))); var side = vec3f(-f.y, 0, f.x); side *= sign(dot(side, view_side) + 1e-4); side = normalize(mix(side, view_side, 0.45)); let dist = distance(b.p, bones.eye.xyz);
+  let head = smoothstep(0.62, 0.78, t) * step(0.01, k.b.y); let shape = mix(1.0 - t * t * 0.85, k.b.y * (1.0 - abs(t - 0.84) * 4.0), head * step(0.62, t)); let px = dist * 2.0 / (bones.proj[1][1] * bones.screen.y); let wide = max(wl.x * max(shape, 0.12), px * 0.55 * (1.0 - t * 0.6)); let w = c.p + side * s * wide;
+  var n = normalize(cross(side, c.d)); if (dot(n, away) > 0.0) { n = -n; } n = normalize(n + side * s * 0.55); let ground = turf_normal(b.p.xz); n = normalize(mix(n, ground, 0.45 + 0.5 * d.y));
+  let hue = mix(vec3f(0.82, 0.90, 0.85), vec3f(1.28, 1.10, 0.90), d.w); var col = mix(k.base.rgb, k.tip.rgb, t * (0.55 + 0.45 * t)) * hue * (0.85 + 0.3 * r) * (1.0 + 0.28 * d.z * t); col = mix(col, turf_meadow(b.p.xz) * mix(0.75, 1.25, t), d.y * 0.9);
+  return O(bones.vp * vec4f(w, 1), w, n, col, vec3f(mix(0.28 + 0.2 * d.y, 1.0, t) * mix(1.0, 0.5, d.x), 0.95 * (0.4 + 0.6 * t), mix(0.55, 0.85, d.y)));
+}
+@vertex fn vs0(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> O { return blade(v, i, 6u); }
+@vertex fn vs1(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> O { return blade(v, i, 3u); }
+@vertex fn vs2(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> O { return blade(v, i, 1u); }
+@vertex fn flower(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> O {
+  let b = blades[i]; let k = G.flowers[b.k & 15u]; let fh = unpack2x16float(b.a); let wl = unpack2x16float(b.b); let d = unpack4x8unorm(b.d); let r = f32(b.k >> 8u) / 16777215.0; let f = vec2f(cos(fh.x), sin(fh.x)); let q = bones.eye.w * (3.0 + 2.0 * r) + r * 40.0; let over = f * wl.y + unpack2x16float(b.c) + (0.03 + 0.05 * d.z) * vec2f(sin(q), cos(q * 0.8));
+  let away = normalize(b.p - bones.eye.xyz); let side = normalize(cross(away, vec3f(0, 1, 0))); let px = distance(b.p, bones.eye.xyz) * 2.0 / (bones.proj[1][1] * bones.screen.y); var o: O; var w: vec3f; var n: vec3f; var col: vec3f; var x = vec3f(1, 0.6, 0.7);
+  if (v < 12u) { let e = array<vec2f, 6>(vec2f(-1, 0), vec2f(1, 0), vec2f(1, 1), vec2f(-1, 0), vec2f(1, 1), vec2f(-1, 1))[v % 6u]; let t = (f32(v / 6u) + e.y) * 0.5; let c = curve(b.p, fh.y, over, t); w = c.p + side * e.x * max(0.0016, px * 0.4); n = normalize(-away + vec3f(0, 0.6, 0)); col = mix(vec3f(0.04, 0.07, 0.015), vec3f(0.09, 0.15, 0.035), t); x.x = mix(0.3, 1.0, t); }
+  else {
+    let c = curve(b.p, fh.y, over, 1.0); let up = normalize(c.d + vec3f(0, 0.6, 0) + bones.sun_dir.xyz * 0.5); let u = normalize(cross(up, vec3f(f.x, 0.01, f.y))); let z = cross(up, u); let size = max(wl.x, px * 1.1);
+    if (v < 60u) { let j = (v - 12u) / 6u; let e = (v - 12u) % 6u; let petals = u32(k.a.z); if (j >= petals) { o.p = vec4f(0, 0, 2, 1); return o; } let a = (f32(j) + r) * 6.2832 / k.a.z; let half = 2.7 / k.a.z; let out = array<f32, 6>(0.08, 0.68, 1.0, 0.08, 1.0, 0.68)[e]; let turn = array<f32, 6>(0.0, -0.5, 0.0, 0.0, 0.0, 0.5)[e] * half * 1.05; let ang = a + turn; let dir = u * cos(ang) + z * sin(ang); w = c.p + (dir * out * cos(k.a.w) + up * out * out * sin(k.a.w)) * size; n = normalize(up - dir * k.a.w * 0.5); col = k.color.rgb * (0.65 + 0.4 * out); x = vec3f(1, 0.8, 0.7); }
+    else { let e = array<vec2f, 6>(vec2f(-1, -1), vec2f(1, -1), vec2f(1, 1), vec2f(-1, -1), vec2f(1, 1), vec2f(-1, 1))[v - 60u]; w = c.p + (u * e.x + z * e.y) * size * 0.2 + up * size * 0.1; n = up; col = k.eye.rgb; }
+  }
+  o.p = bones.vp * vec4f(w, 1); o.w = w; o.n = n; o.c = col; o.x = x * vec3f(mix(1.0, 0.6, d.x), 1, 1); return o;
+}
+@fragment fn fs(i: O) -> @location(0) vec4f {
+  let n = normalize(i.n); let back = saturate(-dot(n, bones.sun_dir.xyz)); var s = bones_surface(i.c * mix(vec3f(1), vec3f(1.2, 1.1, 0.6), back), n, i.x.z, 0.0); s.translucency = i.x.y * 1.4; s.ao = i.x.x; s.ior = 1.3; let l = bones_light(s, i.w, i.p.xy); return vec4f(bones_fog(l, i.w), 1);
+}
+"""
+
+pub struct Grass {
+    pub desc: GrassDesc
+    params: rhi.Buffer
+    tiles: rhi.Buffer
+    args: rhi.Buffer
+    args_zero: rhi.Buffer
+    grow: rhi.Pipeline
+    grow_group: rhi.Group
+    draws: Vec<rhi.Pipeline>
+    groups: Vec<rhi.Group>
+    rings: Vec<(f32, f32, f32, f32)>
+    count: u32 = 0
+}
+const MAX_TILES: u64 = 16384
+
+/// Empty when the description is usable; otherwise what to change.
+pub fn GrassDesc.problem(d: GrassDesc) -> str {
+    if d.blades.len() == 0 || d.blades.len() > 8 { return "blades must list 1..8 species" }
+    if d.flowers.len() > 8 { return "at most 8 flowers" }
+    if !(d.density >= 50.0 && d.density <= 600.0) { return "density must be 50..600 blades per square metre" }
+    if !(d.distance >= 40.0 && d.distance <= 200.0) { return "distance must be 40..200 metres" }
+    ""
+}
+pub fn Grass.new(f: gfx.Frame, t: Turf, d: GrassDesc) -> Grass needs { rhi.Host } {
+    let vis = rhi.VERTEX | rhi.FRAGMENT
+    let grow_layout = rhi.layout([rhi.Slot.uniform(0, rhi.COMPUTE), rhi.Slot.read(1, rhi.COMPUTE), rhi.Slot.storage(2, rhi.COMPUTE), rhi.Slot.storage(3, rhi.COMPUTE)])
+    let draw_layout = rhi.layout([rhi.Slot.uniform(0, vis), rhi.Slot.read(1, rhi.VERTEX)])
+    let grow = rhi.shader("${gfx.PRELUDE}${WIND}${TURF}${GRASS_DATA}${GRASS_GROW}")
+    let draw = rhi.shader("${gfx.PRELUDE}${WIND}${TURF}${GRASS_DATA}${GRASS_DRAW}")
+    let params = rhi.buffer(80 + 64 + 16 + 512 + 512 + 384, rhi.BUF_UNIFORM | rhi.BUF_COPY_DST)
+    let tiles = rhi.buffer(MAX_TILES * 16, rhi.BUF_STORAGE | rhi.BUF_COPY_DST)
+    let blades = rhi.buffer((393216 + 16384) * 32, rhi.BUF_STORAGE)
+    let args = rhi.buffer(64, rhi.BUF_STORAGE | rhi.BUF_INDIRECT | rhi.BUF_COPY_DST)
+    let caps: [(u64, u64); 4] = [(0u64, 65536u64), (65536u64, 131072u64), (196608u64, 196608u64), (393216u64, 16384u64)]
+    let cell = 1.0 / d.density.sqrt()
+    let draws: Vec<rhi.Pipeline> = []
+    let entries = ["vs0", "vs1", "vs2", "flower"]
+    for k in 0..4u64 {
+        draws.push(rhi.pipeline(rhi.PipelineDesc { vs: draw, fs: draw, vs_entry: entries[k].clone(), layouts: [f.layout, t.layout, draw_layout], topology: if k == 3 { .Triangles } else { .TriangleStrip }, cull: .None, depth_format: gfx.DEPTH, samples: gfx.SAMPLES, targets: [rhi.Target { format: gfx.HDR }] }))
+    }
+    Grass {
+        params, tiles, args, draws
+        args_zero: rhi.buffer_u32([13, 0, 0, 0, 7, 0, 0, 0, 3, 0, 0, 0, 66, 0, 0, 0], rhi.BUF_COPY_SRC)
+        grow: rhi.compute(grow, "cs", [f.layout, t.layout, grow_layout])
+        grow_group: rhi.group(grow_layout, [rhi.Bind.buffer(0, params), rhi.Bind.buffer(1, tiles), rhi.Bind.buffer(2, blades), rhi.Bind.buffer(3, args)])
+        groups: [rhi.group(draw_layout, [rhi.Bind.buffer(0, params), rhi.Bind.range(1, blades, c.0 * 32, c.1 * 32)]) for c in caps]
+        // Each ring is sparser than the last and its blades wider, so cover stays the same.
+        rings: [(cell, 0.0f32, d.distance * 0.10, 1.0f32), (cell * 2.2, d.distance * 0.08, d.distance * 0.34, 2.1f32), (cell * 5.6, d.distance * 0.28, d.distance, 5.2f32), (0.30f32, 0.0f32, d.distance * 0.75, 1.0f32)]
+        desc: GrassDesc { blades: d.blades.clone(), flowers: d.flowers.clone(), density: d.density, distance: d.distance }
+    }
+}
+/// Chooses the tiles to grow and sends the movers: spheres (xyz, radius) that press the grass aside, at most
+/// `MAX_MOVERS`. Call after `Frame.begin`.
+pub fn Grass.upload(mut g: Grass, f: gfx.Frame, land: geo.Heights, movers: [math.Vec4]) needs { rhi.Host } {
+    let planes = view_planes(f.view_proj)
+    let u = planes.clone()
+    let tiles: Vec<u32> = []
+    let eye = f.camera.eye
+    for k in 0..4u64 {
+        let r = g.rings[k]
+        for v in [r.0, r.1, r.2, r.3] { u.push(v) }
+        let w = r.0 * 16.0
+        let (i0, i1) = (((eye.x - r.2) / w).floor().to_i32(), ((eye.x + r.2) / w).floor().to_i32())
+        let (j0, j1) = (((eye.z - r.2) / w).floor().to_i32(), ((eye.z + r.2) / w).floor().to_i32())
+        for j in j0..=j1 { for i in i0..=i1 {
+            let (x, z) = ((i.to_f32() + 0.5) * w, (j.to_f32() + 0.5) * w)
+            let d = (x - eye.x).hypot(z - eye.z)
+            if d > r.2 + w * 0.71 || d < r.1 * 0.75 - w * 0.71 || tiles.len() >= MAX_TILES * 4 { continue }
+            if behind(planes, math.Vec3.new(x, land.height(x, z) + 0.4, z), w * 0.75 + 1.0) { continue }
+            for q in [rhi.i32_bits(i), rhi.i32_bits(j), k.to_u32(), 0u32] { tiles.push(q) }
+        } }
+    }
+    g.count = (tiles.len() / 4).to_u32()
+    if g.count > 0 { rhi.write_u32(g.tiles, 0, tiles) }
+    rhi.write_f32(g.params, 0, u)
+    let n = std.num.min(movers.len(), MAX_MOVERS)
+    rhi.write_u32(g.params, 144, [n.to_u32(), g.desc.blades.len().to_u32(), g.desc.flowers.len().to_u32(), 0])
+    let m: Vec<f32> = Vec.filled(128, 0.0f32)
+    for i in 0..n { for (j, v) in [(0u64, movers[i].x), (1u64, movers[i].y), (2u64, movers[i].z), (3u64, movers[i].w)] { m[i * 4 + j] = v } }
+    for i in 0..8u64 {
+        let b = if i < g.desc.blades.len() { g.desc.blades[i] } else { Blade {} }
+        for v in [b.height, b.vary, b.width, b.lean, b.base.x, b.base.y, b.base.z, b.weight, b.tip.x, b.tip.y, b.tip.z, 0.0f32, b.patch, b.seeds, 0.0f32, 0.0f32] { m.push(v) }
+    }
+    for i in 0..8u64 {
+        let w = if i < g.desc.flowers.len() { g.desc.flowers[i] } else { Flower { color: math.Vec3.ZERO } }
+        for v in [w.height, w.size, w.petals.to_f32(), w.cup, w.color.x, w.color.y, w.color.z, w.density, w.eye.x, w.eye.y, w.eye.z, w.patch] { m.push(v) }
+    }
+    rhi.write_f32(g.params, 160, m)
+}
+/// Grows this frame's blades. Record it before the opaque pass. GPU timer 11.
+pub fn Grass.compute(g: Grass, f: gfx.Frame, t: Turf, mut c: rhi.Cmd) {
+    c.copy_buffer(g.args_zero, 0, g.args, 0, 64)
+    c.compute(11)
+    c.pipeline(g.grow)
+    c.group(0, f.group(false))
+    c.group(1, t.group)
+    c.group(2, g.grow_group)
+    c.dispatch(g.count, 1, 1)
+    c.end()
+}
+/// Inside `Frame.begin_opaque`, after the plants.
+pub fn Grass.draw(g: Grass, t: Turf, mut c: rhi.Cmd) {
+    c.group(1, t.group)
+    for i in 0..4u64 {
+        c.pipeline(g.draws[i])
+        c.group(2, g.groups[i])
+        c.draw_indirect(g.args, i * 16)
+    }
+}
