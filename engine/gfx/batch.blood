@@ -63,9 +63,9 @@ fn glass(i: O, s: BonesSurface) -> Glass {
   var onward = -v; if (solid) { let out = normalize(exit - (i.w - n * size * 0.5)); let o = refract(into, -out, s.ior); onward = select(into, o, dot(o, o) > 0.5); }
   let behind = length(bones_world_from_depth(i.p.xy * bones.screen.zw, max(textureLoad(bones_scene_depth, here, 0).x, 1e-5)) - i.w); let far = select(min(behind, 60.0), 3.0, solid);
   let p = bones.vp * vec4f(exit + onward * far, 1); var uv = p.xy / max(p.w, 1e-3) * vec2f(0.5, -0.5) + 0.5; let fit = select(0.0, saturate(min(min(uv.x, uv.y), min(1.0 - uv.x, 1.0 - uv.y)) * 10.0), p.w > 0.0);
-  if (textureLoad(bones_scene_depth, vec2i(clamp(uv, vec2f(0), vec2f(0.999)) * bones.screen.xy), 0).x > i.p.z) { uv = i.p.xy * bones.screen.zw; }  // something in front of the glass: look straight through instead
+  if (!solid && textureLoad(bones_scene_depth, vec2i(clamp(uv, vec2f(0), vec2f(0.999)) * bones.screen.xy), 0).x > i.p.z) { uv = i.p.xy * bones.screen.zw; }  // something in front of the glass: look straight through instead
   let level = min(sqrt(s.rough) * 5.5 * saturate(far * 0.6 + select(0.1, 0.6, solid)), f32(textureNumLevels(bones_scene_color)) - 1.0); let seen = mix(textureSampleLevel(bones_env, bones_linear, onward, s.rough * 5.0).rgb, textureSampleLevel(bones_scene_color, bones_linear, uv, level).rgb, fit);
-  let r = (s.ior - 1.0) / (s.ior + 1.0); let through = clear * (1.0 - r * r) * (1.0 - pow(1.0 - nv, 5.0)) * pow(max(s.albedo, vec3f(0.002)), vec3f(len / size)); let light = seen * through; let base = max(textureLoad(bones_scene_color, here, 0).rgb, vec3f(1e-4)); return Glass(light, min(light / base, vec3f(6.0)));
+  let r = (s.ior - 1.0) / (s.ior + 1.0); let through = clear * (1.0 - r * r) * (1.0 - pow(1.0 - nv, 5.0)) * pow(max(s.albedo, vec3f(0.002)), vec3f(len / size)); let light = seen * through; let base = max(textureLoad(bones_scene_color, here, 0).rgb, vec3f(1e-4)); let keep = select(1.0 - smoothstep(0.1, 0.4, s.rough), 0.0, solid); return Glass(light, min(light / base, vec3f(6.0)) * keep);  // lenses and frost replace what is straight behind
 }
 @fragment fn fs_glass_tint(i: O, @builtin(front_facing) front: bool) -> @location(0) vec4f { return vec4f(glass(i, shade(i, front).s).scale, 1); }
 @fragment fn fs_glass_add(i: O, @builtin(front_facing) front: bool) -> @location(0) vec4f {
@@ -134,8 +134,12 @@ pub struct Batch {
     mat_room: u64 = 0
     mat_sent: u64 = 0
     layout: rhi.Layout
+    scene: Vec<rhi.Layout>
+    shadow: Vec<rhi.Layout>
+    lit: rhi.Shader = rhi.Shader {}
+    dark: rhi.Shader = rhi.Shader {}
     /// PIPES rigid ones, then as many skinned: solid, cut-out, shadow, cut-out shadow, blended far side and near
-    /// side, glass far side, glass colour, glass light.
+    /// side, glass far side, glass colour, glass light. Id 0 until `prepare` is asked for one.
     pipes: Vec<rhi.Pipeline>
 }
 
@@ -150,30 +154,38 @@ pub fn Batch.new(f: Frame) -> Batch needs { rhi.Host } {
     let vf = rhi.VERTEX | rhi.FRAGMENT
     let own = rhi.layout([rhi.Slot.read(0, rhi.VERTEX), rhi.Slot.read(1, rhi.VERTEX), rhi.Slot.read(2, vf)])
     let shelf = Shelf.new()
-    let s = rhi.shader("${PRELUDE}${BATCH_IO}${BATCH_DRAW}")
-    let k = rhi.shader("${SHADOW_PRELUDE}${BATCH_IO}${BATCH_CAST}")
-    let pipes: Vec<rhi.Pipeline> = []
-    let hdr = rhi.Target { format: HDR }
-    let over = rhi.Target { format: HDR, blend: .Premul }
-    let times = rhi.Target { format: HDR, blend: .Multiply }
-    let plus = rhi.Target { format: HDR, blend: .Additive }
-    for skinned in [false, true] {
-        let vs = if skinned { "vs_skin" } else { "vs" }
-        let scene: Vec<rhi.Layout> = [f.layout, own, shelf.layout]
-        let cast: Vec<rhi.Layout> = [f.cast_layout, own, shelf.layout]
-        pipes.push(rhi.pipeline(rhi.PipelineDesc { vs: s, fs: s, vs_entry: vs.clone(), layouts: scene.clone(), cull: .None, depth_format: DEPTH, samples: SAMPLES, targets: [hdr], buffers: batch_vertices(skinned) }))
-        pipes.push(rhi.pipeline(rhi.PipelineDesc { vs: s, fs: s, vs_entry: vs.clone(), fs_entry: "fs_mask", layouts: scene.clone(), cull: .None, depth_format: DEPTH, samples: SAMPLES, alpha_to_coverage: true, targets: [hdr], buffers: batch_vertices(skinned) }))
-        pipes.push(rhi.pipeline(rhi.PipelineDesc { vs: k, vs_entry: vs.clone(), layouts: cast.clone(), cull: .None, depth_format: DEPTH, depth_cmp: .Less, depth_bias: 2, depth_slope: 2.0, buffers: batch_vertices(skinned) }))
-        pipes.push(rhi.pipeline(rhi.PipelineDesc { vs: k, fs: k, vs_entry: if skinned { "vs_mask_skin" } else { "vs_mask" }, fs_entry: "fs_mask", layouts: cast, cull: .None, depth_format: DEPTH, depth_cmp: .Less, depth_bias: 2, depth_slope: 2.0, buffers: batch_vertices(skinned) }))
-        pipes.push(late_pipe(s, skinned, "fs_blend", scene, .Front, over))
-        pipes.push(late_pipe(s, skinned, "fs_blend", scene, .Back, over))
-        pipes.push(late_pipe(s, skinned, "fs_glass_far", scene, .Front, plus))
-        pipes.push(late_pipe(s, skinned, "fs_glass_tint", scene, .Back, times))
-        pipes.push(late_pipe(s, skinned, "fs_glass_add", scene, .Back, plus))
-    }
-    Batch { shelf, layout: own, pipes, lots: [Lot {}] }
+    let maps = shelf.layout
+    Batch { shelf, layout: own, scene: [f.layout, own, maps], shadow: [f.cast_layout, own, maps], pipes: Vec.filled(PIPES * 2, rhi.Pipeline {}), lots: [Lot {}] }
 }
-
+/// Builds the pipelines one kind of part needs, the first time a model brings such a part. A game without glass or
+/// skinned meshes never waits for theirs.
+fn Batch.prepare(mut b: Batch, look: u32, skinned: bool) needs { rhi.Host } {
+    let base = if skinned { PIPES } else { 0u64 }
+    let first = base + [0u64, 1u64, 4u64, 6u64][look.to_u64()]
+    if b.pipes[first].id != 0 { return }
+    if b.lit.id == 0 {
+        b.lit = rhi.shader("${PRELUDE}${BATCH_IO}${BATCH_DRAW}")
+        b.dark = rhi.shader("${SHADOW_PRELUDE}${BATCH_IO}${BATCH_CAST}")
+    }
+    let (s, k) = (b.lit, b.dark)
+    let hdr = rhi.Target { format: HDR }
+    if look < 2 {
+        let mask = look == 1
+        let vs = if skinned { "vs_skin" } else { "vs" }
+        let cast_vs = if mask { if skinned { "vs_mask_skin" } else { "vs_mask" } } else { vs.clone() }
+        b.pipes[first] = rhi.pipeline(rhi.PipelineDesc { vs: s, fs: s, vs_entry: vs, fs_entry: if mask { "fs_mask" } else { "fs" }, layouts: b.scene.clone(), cull: .None, depth_format: DEPTH, samples: SAMPLES, alpha_to_coverage: mask, targets: [hdr], buffers: batch_vertices(skinned) })
+        b.pipes[first + 2] = rhi.pipeline(rhi.PipelineDesc { vs: k, fs: if mask { k } else { rhi.Shader {} }, vs_entry: cast_vs, fs_entry: if mask { "fs_mask" } else { "fs" }, layouts: b.shadow.clone(), cull: .None, depth_format: DEPTH, depth_cmp: .Less, depth_bias: 2, depth_slope: 2.0, buffers: batch_vertices(skinned) })
+    } else if look == 2 {
+        let over = rhi.Target { format: HDR, blend: .Premul }
+        b.pipes[first] = late_pipe(s, skinned, "fs_blend", b.scene, .Front, over)
+        b.pipes[first + 1] = late_pipe(s, skinned, "fs_blend", b.scene, .Back, over)
+    } else {
+        let plus = rhi.Target { format: HDR, blend: .Additive }
+        b.pipes[first] = late_pipe(s, skinned, "fs_glass_far", b.scene, .Front, plus)
+        b.pipes[first + 1] = late_pipe(s, skinned, "fs_glass_tint", b.scene, .Back, rhi.Target { format: HDR, blend: .Multiply })
+        b.pipes[first + 2] = late_pipe(s, skinned, "fs_glass_add", b.scene, .Back, plus)
+    }
+}
 fn late_pipe(s: rhi.Shader, skinned: bool, entry: str, layouts: [rhi.Layout], cull: rhi.Cull, target: rhi.Target) -> rhi.Pipeline needs { rhi.Host } {
     rhi.pipeline(rhi.PipelineDesc { vs: s, fs: s, vs_entry: if skinned { "vs_skin" } else { "vs" }, fs_entry: entry.clone(), layouts: [l for l in layouts], cull, depth_format: DEPTH, depth_write: false, samples: SAMPLES, targets: [target], buffers: batch_vertices(skinned) })
 }
@@ -288,6 +300,7 @@ fn Batch.part(mut b: Batch, m: geo.Mesh, mats: [geo.Material], shelves: [u64], b
     let radius: f32 = 0.0
     for i in 0..n { radius = std.f32.max(radius, m.at(i).distance(centre)) }
     let look: u32 = if k.transmission > 0.0 { 3 } else if k.alpha is .Blend { 2 } else if k.alpha is .Mask { 1 } else { 0 }
+    b.prepare(look, skin.id != 0)
     let scale = largest_scale(local)
     let glass = if n == 0 { 0 } else { glass_bits(box.max.sub(box.min).scale(scale)) }
     b.parts.push(Part { vb: rhi.buffer_u32(v, rhi.BUF_VERTEX), skin, ib, count: m.idx.len().to_u32(), short, look, material: base + which.to_u32(), shelf: shelves[which], local, centre, radius, glass })
@@ -400,9 +413,12 @@ pub fn Batch.place(mut b: Batch, model: u32, at: [math.Mat4], tint: [math.Vec4])
         lot.add_run(parts[p], q.look, (p * n).to_u32(), n.to_u32(), balls)
     }
     lot.buf = rhi.buffer_u32(words, rhi.BUF_STORAGE)
-    b.lots.push(lot)
+    // A handle freed by `unplace` is used again, so streaming parts of a world in and out does not grow the list.
+    let slot = b.lots.len()
+    for i in 1..b.lots.len() { if !b.lots[i].live { slot = i } }
+    if slot == b.lots.len() { b.lots.push(lot) } else { b.lots[slot] = lot }
     b.sync()
-    (b.lots.len() - 1).to_u32()
+    slot.to_u32()
 }
 /// Removes what `place` put down.
 pub fn Batch.unplace(mut b: Batch, handle: u32) needs { rhi.Host } {

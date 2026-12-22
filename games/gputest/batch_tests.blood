@@ -1,0 +1,126 @@
+namespace gputest
+
+const SIDE: u32 = 96
+
+/// A frame that looks at the origin from 4 m away, with everything automatic switched off.
+fn plain() -> gfx.Frame needs { rhi.Host } {
+    let f = gfx.Frame.new()
+    f.post = gfx.Post { auto_exposure: 0.0, ao: 0.0, bloom: 0.0, vignette: 0.0, highlights: 1.0, shadows: 1.0 }
+    f
+}
+/// Draws the batch a few times and returns the last picture. Fails the test on any GPU error.
+fn shoot(mut f: gfx.Frame, mut b: gfx.Batch, env: gfx.Environment, lights: [gfx.Light]) -> Vec<u8> needs { rhi.Host } {
+    b.upload()
+    for i in 0..3u32 {
+        f.begin(SIDE, SIDE, i.to_f64() * 0.016, gfx.Camera { eye: math.Vec3.new(0.0, 0.0, 4.0) }, env, lights)
+        let c = rhi.Cmd.new()
+        for v in f.shadows() {
+            f.begin_shadow(mut c, v)
+            b.cast(mut c)
+            c.end()
+        }
+        f.begin_opaque(mut c)
+        b.draw(mut c)
+        c.end()
+        f.begin_late(mut c)
+        b.draw_late(mut c)
+        c.end()
+        f.finish(mut c)
+        assert c.submit()
+    }
+    assert rhi.take_error() == ""
+    rhi.read_pixels(rhi.SCREEN, SIDE, SIDE, true)
+}
+@derive(Copy) struct Rgb { r: i32, g: i32, b: i32 }
+fn pixel(px: [u8], x: u32, y: u32) -> Rgb {
+    let o = ((y * SIDE + x) * 4).to_u64()
+    Rgb { r: px[o].to_i32(), g: px[o + 1].to_i32(), b: px[o + 2].to_i32() }
+}
+fn middle(px: [u8]) -> Rgb { pixel(px, SIDE / 2, SIDE / 2) }
+/// No sun and a dim grey sky.
+fn dim() -> gfx.Environment {
+    let grey = math.Vec3.splat(0.02)
+    gfx.Environment { sun_color: math.Vec3.ZERO, zenith: grey, horizon: grey, ground: grey, fog_density: 0.0 }
+}
+fn glowing(c: math.Vec3) -> geo.Material { geo.Material { albedo: math.Vec3.ZERO, emissive: c } }
+
+test "pushed and placed objects show up, and leave again" {
+    provide { rhi.Host, rhi.Plat } {
+        assert rhi.Plat.open("test", SIDE, SIDE, 1) == 0
+        let f = plain()
+        let b = gfx.Batch.new(f)
+        let red = b.add_mesh(geo.box(math.Vec3.ONE), glowing(math.Vec3.new(1.0, 0.0, 0.0)))
+        let green = b.add_mesh(geo.box(math.Vec3.ONE), glowing(math.Vec3.new(0.0, 1.0, 0.0)))
+        b.push(red, math.Mat4.IDENTITY)
+        let a = middle(shoot(mut f, mut b, dim(), []))
+        assert a.r > 150 && a.r > a.g + 80
+        b.clear()
+        let h = b.place(green, [math.Mat4.IDENTITY], [])
+        let c = middle(shoot(mut f, mut b, dim(), []))
+        assert c.g > 150 && c.g > c.r + 80
+        b.unplace(h)
+        let d = middle(shoot(mut f, mut b, dim(), []))
+        assert d.g < 80
+        assert b.place(green, [math.Mat4.IDENTITY], []) == h
+    }
+}
+test "textures colour a surface and cut holes in it" {
+    provide { rhi.Host, rhi.Plat } {
+        assert rhi.Plat.open("test", SIDE, SIDE, 1) == 0
+        let f = plain()
+        let b = gfx.Batch.new(f)
+        // Left half blue, right half see-through.
+        let img = geo.Image { w: 16, h: 16, pixels: [] }
+        for _ in 0..16u32 { for x in 0..16u32 { for v in [0u8, 0u8, 255u8, if x < 8 { 255u8 } else { 0u8 }] { img.pixels.push(v) } } }
+        let m = geo.Mesh {}
+        for q in [(-1.0f32, -1.0f32), (1.0f32, -1.0f32), (1.0f32, 1.0f32), (-1.0f32, 1.0f32)] { let _ = m.add(math.Vec3.new(q.0, q.1, 0.0), math.Vec3.Z, q.0 * 0.5 + 0.5, 0.5 - q.1 * 0.5) }
+        m.tri(0, 1, 2)
+        m.tri(0, 2, 3)
+        let card = b.add_textured(m, geo.Material { albedo: math.Vec3.ONE, alpha: .Mask, albedo_tex: 0 }, [img])
+        b.push(card, math.Mat4.IDENTITY)
+        let bright = gfx.Environment { sun_dir: math.Vec3.new(0.1, 0.2, 1.0), zenith: math.Vec3.new(0.5, 0.0, 0.0), horizon: math.Vec3.new(0.5, 0.0, 0.0), ground: math.Vec3.new(0.5, 0.0, 0.0), fog_density: 0.0 }
+        let px = shoot(mut f, mut b, bright, [])
+        let left = pixel(px, SIDE / 2 - 12, SIDE / 2)
+        let right = pixel(px, SIDE / 2 + 12, SIDE / 2)
+        assert left.b > left.r + 60
+        assert right.r > right.b + 60
+    }
+}
+test "joints move a skinned mesh" {
+    provide { rhi.Host, rhi.Plat } {
+        assert rhi.Plat.open("test", SIDE, SIDE, 1) == 0
+        let f = plain()
+        let b = gfx.Batch.new(f)
+        let m = geo.box(math.Vec3.ONE)
+        for _ in 0..m.vertex_count() {
+            for j in [0u32, 1u32, 0u32, 0u32] { m.joints.push(j) }
+            for w in [0.5f32, 0.5f32, 0.0f32, 0.0f32] { m.weights.push(w) }
+        }
+        let who = b.add_mesh(m, glowing(math.Vec3.new(0.0, 1.0, 0.0)))
+        // Half of a 2 m move: the box ends up 1 m to the right.
+        b.push_skinned(who, math.Mat4.IDENTITY, [math.Mat4.IDENTITY, math.Mat4.from_translation(math.Vec3.new(2.0, 0.0, 0.0))])
+        let px = shoot(mut f, mut b, dim(), [])
+        assert middle(px).g < 80 || pixel(px, 30, SIDE / 2).g < 80
+        assert pixel(px, SIDE / 2 + 26, SIDE / 2).g > 150
+    }
+}
+test "glass takes its colour from what is behind it and overlaps in any order" {
+    provide { rhi.Host, rhi.Plat } {
+        assert rhi.Plat.open("test", SIDE, SIDE, 1) == 0
+        let f = plain()
+        let b = gfx.Batch.new(f)
+        let wall = b.add_mesh(geo.box(math.Vec3.new(6.0, 6.0, 0.1)), glowing(math.Vec3.ONE))
+        let pane = geo.box(math.Vec3.new(1.0, 1.0, 0.02))
+        let yellow = b.add_mesh(pane, geo.Material { albedo: math.Vec3.new(0.9, 0.9, 0.05), rough: 0.0, transmission: 1.0 })
+        let cyan = b.add_mesh(pane, geo.Material { albedo: math.Vec3.new(0.05, 0.9, 0.9), rough: 0.0, transmission: 1.0 })
+        b.push(wall, math.Mat4.from_translation(math.Vec3.new(0.0, 0.0, -1.0)))
+        // The near pane is pushed first: the batch has to sort them.
+        b.push(yellow, math.Mat4.from_translation(math.Vec3.new(-0.2, 0.0, 0.5)))
+        b.push(cyan, math.Mat4.from_translation(math.Vec3.new(0.2, 0.0, 0.0)))
+        let px = shoot(mut f, mut b, dim(), [])
+        let both = middle(px)
+        assert both.g > both.r + 40 && both.g > both.b + 40
+        let one = pixel(px, SIDE / 2 - 14, SIDE / 2)
+        assert one.r > one.b + 40 && one.g > one.b + 40
+    }
+}
