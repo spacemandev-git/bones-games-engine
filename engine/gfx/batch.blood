@@ -54,6 +54,11 @@ fn shade(i: O, front: bool) -> Shade {
   let q = shade(i, front); var s = q.s; let haze = bones_haze(i.w); s.albedo *= q.alpha; let c = bones_light(s, i.w, i.p.xy); return vec4f(mix(c, haze.rgb * q.alpha, haze.w), q.alpha);
 }
 struct Glass { light: vec3f, scale: vec3f };
+/// Whether an opaque outline crosses this pixel. Its samples then differ, and only the glass's own colour suits them all.
+fn on_edge(p: vec2i) -> bool {
+  let z = textureLoad(bones_scene_depth, p, 0).x; let x = textureLoad(bones_scene_depth, p + vec2i(1, 0), 0).x + textureLoad(bones_scene_depth, p - vec2i(1, 0), 0).x; let y = textureLoad(bones_scene_depth, p + vec2i(0, 1), 0).x + textureLoad(bones_scene_depth, p - vec2i(0, 1), 0).x;
+  return max(abs(x - 2.0 * z), abs(y - 2.0 * z)) > 0.02 * z;
+}
 /// What arrives through glass from the opaque picture, bent and coloured; and that as a factor on the picture straight
 /// behind. The factor is multiplied onto the target, so other glass behind keeps its own colour.
 fn glass(i: O, s: BonesSurface) -> Glass {
@@ -62,10 +67,12 @@ fn glass(i: O, s: BonesSurface) -> Glass {
   // A deep piece bends light a second time on leaving, as a ball lens does; a thin one only shifts it.
   var onward = -v; if (solid) { let out = normalize(exit - (i.w - n * size * 0.5)); let o = refract(into, -out, s.ior); onward = select(into, o, dot(o, o) > 0.5); }
   let behind = length(bones_world_from_depth(i.p.xy * bones.screen.zw, max(textureLoad(bones_scene_depth, here, 0).x, 1e-5)) - i.w); let far = select(min(behind, 60.0), 3.0, solid);
-  let p = bones.vp * vec4f(exit + onward * far, 1); var uv = p.xy / max(p.w, 1e-3) * vec2f(0.5, -0.5) + 0.5; let fit = select(0.0, saturate(min(min(uv.x, uv.y), min(1.0 - uv.x, 1.0 - uv.y)) * 10.0), p.w > 0.0);
+  // A pane is taken to look at something near it: bending by the true distance would tear where that jumps.
+  let p = bones.vp * vec4f(exit + onward * select(0.5, 3.0, solid), 1); var uv = p.xy / max(p.w, 1e-3) * vec2f(0.5, -0.5) + 0.5; let fit = select(0.0, saturate(min(min(uv.x, uv.y), min(1.0 - uv.x, 1.0 - uv.y)) * 10.0), p.w > 0.0);
   if (!solid && textureLoad(bones_scene_depth, vec2i(clamp(uv, vec2f(0), vec2f(0.999)) * bones.screen.xy), 0).x > i.p.z) { uv = i.p.xy * bones.screen.zw; }  // something in front of the glass: look straight through instead
   let level = min(sqrt(s.rough) * 5.5 * saturate(far * 0.6 + select(0.1, 0.6, solid)), f32(textureNumLevels(bones_scene_color)) - 1.0); let seen = mix(textureSampleLevel(bones_env, bones_linear, onward, s.rough * 5.0).rgb, textureSampleLevel(bones_scene_color, bones_linear, uv, level).rgb, fit);
-  let r = (s.ior - 1.0) / (s.ior + 1.0); let through = clear * (1.0 - r * r) * (1.0 - pow(1.0 - nv, 5.0)) * pow(max(s.albedo, vec3f(0.002)), vec3f(len / size)); let light = seen * through; let base = max(textureLoad(bones_scene_color, here, 0).rgb, vec3f(1e-4)); let keep = select(1.0 - smoothstep(0.1, 0.4, s.rough), 0.0, solid); return Glass(light, min(light / base, vec3f(6.0)) * keep);  // lenses and frost replace what is straight behind
+  let r = (s.ior - 1.0) / (s.ior + 1.0); let through = clear * (1.0 - r * r) * (1.0 - pow(1.0 - nv, 5.0)) * pow(max(s.albedo, vec3f(0.002)), vec3f(len / size)); let light = seen * through; let base = max(textureLoad(bones_scene_color, here, 0).rgb, vec3f(1e-4)); let keep = select(1.0 - smoothstep(0.1, 0.4, s.rough), 0.0, solid);
+  return Glass(light, min(light / base, select(vec3f(6.0), through, on_edge(here))) * keep);  // lenses and frost replace what is straight behind
 }
 @fragment fn fs_glass_tint(i: O, @builtin(front_facing) front: bool) -> @location(0) vec4f { return vec4f(glass(i, shade(i, front).s).scale, 1); }
 @fragment fn fs_glass_add(i: O, @builtin(front_facing) front: bool) -> @location(0) vec4f {
