@@ -1,4 +1,6 @@
 /// SCENE = ocean, gale, beach, river, boat, under. START = seconds to skip. EYE = "x y z tx ty tz" overrides the camera.
+/// RAIN = 0..1, MIRROR = 0, BITS = 1 logs a hash of the waves, CALM = 1 shelters a part of the beach,
+/// STYLE = muddy.
 namespace water_demo
 
 /// A floating thing moved by nothing but gravity, water and its propeller.
@@ -22,8 +24,8 @@ pub struct Game {
     floats: Vec<Floater>
     /// Metres from the middle of the boat to its centre of mass.
     aft: f32
-    tick_ns: u64 = 0
-    ticks: u64 = 0
+    /// Least time seen: water compute, late and opaque passes on the GPU in ms, one tick on the CPU in us.
+    best: [f64; 4] = [1000000.0, 1000000.0, 1000000.0, 1000000.0]
 }
 /// Cheap smooth noise for the demo's ground, about -1..1.
 fn bumps(x: f32, z: f32) -> f32 { (x + 1.7 * (z * 0.73).sin()).sin() * (z * 1.13 + 1.3 * (x * 0.61).cos()).cos() }
@@ -35,7 +37,7 @@ fn step(a: f32, b: f32, x: f32) -> f32 {
 /// A sandy bay between two headlands. The sea lies towards -z.
 fn bay(x: f32, z: f32) -> f32 {
     let s = z + 7.0 * (x / 41.0).sin() + 3.0 * (x / 17.0 + 1.0).sin() + 0.0016 * x * x
-    let sea = -0.045 * -s - 0.00016 * s * s
+    let sea = -0.045 * -s - 0.00016 * s * s - 26.0 * step(-110.0, -215.0, s)
     let bar = 0.9 * (-(s + 62.0) * (s + 62.0) / 420.0).exp()
     let dune = 0.055 * s * step(60.0, 20.0, s) + 2.6 * step(18.0, 46.0, s) + step(34.0, 70.0, s) * (2.0 + 1.5 * rough(x * 0.045, z * 0.05))
     let sand = if s < 0.0 { sea + bar } else { dune }
@@ -103,6 +105,18 @@ fn ground_mesh(g: geo.Heights, grass: f32) -> geo.Mesh {
         m.color[i * 4 + 2] = c.z
     }
     m
+}
+/// A hash of 256 values of a gale running up a coast. The same number natively and in every browser.
+fn wave_bits() -> u32 {
+    let s = water.Sea.new(water.Weather.gale(), 5, 0.0)
+    s.shore = water.Shore.trace(geo.Heights.from_fn(65, 4.0) { x, z => x * 0.05 + (z * 0.03).sin() - 2.0 }, .None, 0.0, s.weather)
+    s.tick(33.25)
+    let h: u32 = 2166136261
+    for i in 0..64u32 {
+        let q = s.surface(i.to_f32() * 3.7 - 100.0, i.to_f32() * 1.9 - 60.0, 33.26)
+        for f in [q.height, q.normal.x, q.velocity.x, q.velocity.y] { h = std.u32.wrapping_mul(h ^ f.to_bits(), 16777619) }
+    }
+    h
 }
 fn v3(x: f32, y: f32, z: f32) -> math.Vec3 { math.Vec3.new(x, y, z) }
 
@@ -224,10 +238,9 @@ fn shifted(m: geo.Mesh, by: math.Vec3, material: u32) -> geo.Mesh {
 fn Game.float(mut g: Game) {
     let dt: f32 = 1.0 / 60.0
     let t = g.clock
-    for i in 0..g.floats.len() {
-        let f = g.floats[i]
+    let w = g.water
+    for f in mut g.floats {
         let (b, mass, inertia) = (f.body, f.mass, f.inertia)
-        let w = g.water
         let p = f.hull.push(b) { x, z => w.surface(x, z, t) }
         let boat = mass > 5000.0
         let ahead = b.rot.mul_vec3(math.Vec3.Z)
@@ -236,7 +249,7 @@ fn Game.float(mut g: Game) {
         let vel = b.vel.add(p.force.add(drive).scale(dt / mass)).sub(v3(0.0, water.GRAVITY * dt, 0.0))
         let local = b.rot.conjugate().mul_vec3(p.torque.add(turn))
         let spin = b.spin.add(b.rot.mul_vec3(local.div(inertia)).scale(dt)).scale(0.995)
-        g.floats[i].body = water.Body { pos: b.pos.add(vel.scale(dt)), rot: b.rot.integrate(spin, dt), vel, spin }
+        f.body = water.Body { pos: b.pos.add(vel.scale(dt)), rot: b.rot.integrate(spin, dt), vel, spin }
     }
 }
 pub fn init() -> Game needs { rhi.Host, rhi.Plat } {
@@ -284,6 +297,7 @@ pub fn init() -> Game needs { rhi.Host, rhi.Plat } {
     let aft: f32 = 0.0
     if scene == "river" {
         let r = brook()
+        if app.env("STYLE") == .Some("muddy") { r.style = water.Style.muddy() }
         let path = r.path()
         let land = geo.Heights.from_fn(449, 1.0) { x, z => valley(path, x, z) }
         props.push(b.add_mesh(valley_mesh(land, path), geo.Material { albedo: v3(1.0, 1.0, 1.0), rough: 0.92 }))
@@ -332,7 +346,9 @@ pub fn init() -> Game needs { rhi.Host, rhi.Plat } {
     if scene == "beach" || scene == "under" {
         let land = geo.Heights.from_fn(513, 1.0) { x, z => bay(x, z) }
         props.push(b.add_mesh(ground_mesh(land, 3.4), geo.Material { albedo: v3(1.0, 1.0, 1.0), rough: 0.9 }))
-        w.set_ground(land, .None)
+        // Painted calm: a sheltered corner to the left.
+        let shelter = geo.Heights.from_fn(129, 4.0) { x, z => step(-20.0, 0.0, x + 0.3 * z) }
+        w.set_ground(land, if app.env("CALM") is .Some(_) { .Some(shelter) } else { .None })
         let stone = b.add_mesh(boulder(3), geo.Material { albedo: v3(0.16, 0.13, 0.11), rough: 0.8 })
         for i in 0..46u32 {
             let k = i.to_f32()
@@ -341,6 +357,7 @@ pub fn init() -> Game needs { rhi.Host, rhi.Plat } {
             if scene == "under" { still.push((stone, math.Mat4.from_scale_rotation_translation(v3(size * 1.3, size, size), math.Quat.from_rotation_y(k), v3(x, land.height(x, z) + size * 0.2, z)))) }
         }
     }
+    if app.env("BITS") is .Some(_) { app.log("wave bits ${wave_bits()}") }
     let start: f64 = if app.env("START") is .Some(s) { std.num.parse_f64(s) ?? 0.0 } else { 0.0 }
     let fixed = false
     if app.env("EYE") is .Some(s) {
@@ -361,8 +378,7 @@ pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat } {
         g.clock += 1.0 / 60.0
         let t0 = std.perf.now_ns()
         g.water.tick(g.clock)
-        g.tick_ns += std.perf.now_ns() - t0
-        g.ticks += 1
+        g.best[3] = std.f64.min(g.best[3], (std.perf.now_ns() - t0).to_f64() / 1000.0)
         g.float()
     }
     let cam = g.cam
@@ -404,12 +420,17 @@ pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat } {
     g.frame.finish(mut c)
     let _ = c.submit()
     g.app.end()
+    let slots: [u32; 3] = [10, 2, 1]
+    for i in 0..3u64 {
+        let ms = rhi.timing(slots[i]).to_f64()
+        if ms > 0.0 { g.best[i] = std.f64.min(g.best[i], ms) }
+    }
 }
 pub fn main() -> u8 {
     provide { rhi.Host, rhi.Plat } {
         let g = init()
         while !g.app.quit { frame(mut g) }
-        app.log("gpu ms: water compute ${rhi.timing(10)} late ${rhi.timing(2)} opaque ${rhi.timing(1)}; cpu tick us ${g.tick_ns / 1000 / g.ticks}")
+        app.log("least gpu ms: water compute ${g.best[0]} late ${g.best[1]} opaque ${g.best[2]}; tick us ${g.best[3]}")
         0
     }
 }

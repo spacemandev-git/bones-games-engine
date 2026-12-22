@@ -160,10 +160,10 @@ pub fn Water.new(f: gfx.Frame, d: WaterDesc) -> Water needs { rhi.Host } {
     ])
     let drop_layout = rhi.layout([rhi.Slot.uniform(0, c), rhi.Slot.storage(1, c)])
     // Drawing.
-    let vf = rhi.VERTEX | rhi.FRAGMENT
+    let vf = rhi.VERTEX | rhi.FRAGMENT | rhi.COMPUTE
     let draw_layout = rhi.layout([
         rhi.Slot.uniform(0, vf), rhi.Slot.texture(1, vf, .D2Array), rhi.Slot.texture(2, vf, .D2Array), rhi.Slot.texture(3, vf, .D2Array), rhi.Slot.texture(4, vf, .D2Array),
-        rhi.Slot.texture(5, vf, .D2), rhi.Slot.sampler(6, vf), rhi.Slot.texture(7, vf, .D2), rhi.Slot.read(8, rhi.VERTEX), rhi.Slot.read(9, rhi.FRAGMENT),
+        rhi.Slot.texture(5, vf, .D2), rhi.Slot.sampler(6, vf), rhi.Slot.texture(7, vf, .D2), rhi.Slot.read(8, rhi.VERTEX | rhi.COMPUTE), rhi.Slot.read(9, rhi.FRAGMENT),
     ])
     let wake_layout = rhi.layout([rhi.Slot.uniform(0, c), rhi.Slot.storage(1, c), rhi.Slot.storage(2, c), rhi.Slot.image_write(3, c, .D2, gfx.HDR)])
     let wake = rhi.shader(wgsl([common("0"), FFT.replace("LANES", "1u").replace("DIR", "way"), WAKE]))
@@ -466,6 +466,27 @@ pub fn Water.compute(mut w: Water, mut c: rhi.Cmd) {
     }
     c.end()
 }
+fn word(raw: [u8], i: u64) -> f32 { std.f32.from_bits(raw[i].to_u32() | raw[i + 1].to_u32() << 8 | raw[i + 2].to_u32() << 16 | raw[i + 3].to_u32() << 24) }
+/// For tests and tools: where the sea drawn last frame stands above its level at `at`, up to 256 places. First with every
+/// wave, second with the long waves that `Sea.height` also has. Native only, and it waits for the GPU.
+pub fn Water.drawn(w: Water, at: [math.Vec2]) -> Vec<(f32, f32)> needs { rhi.Host } {
+    let ask: Vec<f32> = []
+    for p in at { push4(mut ask, p.x, p.y, 0.0, 0.0) }
+    let b = rhi.buffer_f32(ask, rhi.BUF_STORAGE | rhi.BUF_COPY_SRC)
+    let layout = rhi.layout([rhi.Slot.storage(0, rhi.COMPUTE)])
+    let c = rhi.Cmd.new()
+    c.compute(0)
+    c.pipeline(rhi.compute(rhi.shader(wgsl([gfx.PRELUDE, common("1"), LOOK, PROBE])), "probe", [layout, w.draw_layout]))
+    c.group(0, rhi.group(layout, [rhi.Bind.buffer(0, b)]))
+    c.group(1, w.draw_group)
+    c.dispatch(at.len().to_u32(), 1, 1)
+    c.end()
+    let _ = c.submit()
+    let raw = rhi.read_now(b, 0, ask.len() * 4)
+    rhi.destroy_buffer(b)
+    [(word(raw, i * 16 + 8), word(raw, i * 16 + 12)) for i in 0..at.len()]
+}
+
 /// Inside `Frame.begin_late`, before other transparent things. Writes depth, so waves hide each other and what floats behind them.
 pub fn Water.draw_late(w: Water, mut c: rhi.Cmd) {
     c.group(1, w.draw_group)
