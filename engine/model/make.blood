@@ -1,0 +1,381 @@
+namespace model
+
+const SHAPES: str = "box ball cylinder cone capsule torus tube wedge prism pyramid poly rock text extrude star gear lathe pipe loft sheet hull mesh copy"
+
+fn Builder.sides(b: Builder, mut a: Args, r: f32) -> u32 fails { Bad } {
+    let n = a.key("sides", 0.0)?
+    if n > 0.0 { return std.num.clamp(n.to_u32(), 3u32, 256u32) }
+    let base: f32 = if r < 0.02 { 10.0 } else if r < 0.06 { 14.0 } else if r < 0.2 { 20.0 } else if r < 0.6 { 28.0 } else { 36.0 }
+    std.num.clamp((base * b.detail).to_u32(), 6u32, 128u32)
+}
+/// The width a softened edge gets when the recipe says nothing: small against the thinnest side.
+fn Builder.soften(b: Builder, thin: f32, wide: f32) -> f32 { b.soft * fmin(thin * 0.09, wide * 0.03) }
+/// Edge width and pieces from `bevel=` or `round=`, or the default softness.
+fn Builder.rim(b: Builder, mut a: Args, thin: f32, wide: f32) -> (f32, u32) fails { Bad } {
+    let r = a.nums("round")?
+    if r.len() > 0 { return (r[0], if r.len() > 1 { r[1].to_u32() } else { 3 }) }
+    let v = a.nums("bevel")?
+    if v.len() > 0 { return (v[0], if v.len() > 1 { v[1].to_u32() } else { 1 }) }
+    (b.soften(thin, wide), 1)
+}
+/// The outline a line draws: `path="M0 0 L…"` or `points=[(x,y), …]`, with `smooth` pieces per curve and `half`
+/// to mirror a half drawing across x = 0.
+fn Builder.outline(b: Builder, mut a: Args) -> Outline fails { Bad } {
+    let half = a.key("half", 0.0)? != 0.0
+    let detail = std.num.clamp((8.0 * b.detail).to_u32(), 2u32, 32u32)
+    let loops: Vec<Vec<math.Vec2>> = []
+    if a.word("path") is .Some(t) {
+        let strokes = parse_path(t, detail) catch { Bad { text } => fail fault(a.no, text) }
+        for s in strokes { loops.push(s.pts.clone()) }
+    } else {
+        let q = [p.truncate() for p in a.points("points")?]
+        if q.len() == 0 { fail fault(a.no, "${a.shape} needs a drawing: points=[(0,0), (1,0), (1,1)] or path=\"M0 0 L1 0 L1 1 Z\"") }
+        let k = a.key("smooth", 0.0)?
+        loops.push(if k > 0.0 && !half { spline2(q, true, std.num.min(k.to_u32(), 16)) } else if k > 0.0 { spline2(q, false, std.num.min(k.to_u32(), 16)) } else { move q })
+    }
+    if half { for i in 0..loops.len() {
+        let n = loops[i].len()
+        for k in 0..n {
+            let p = loops[i][n - 1 - k]
+            if p.x.abs() > 0.00001 { loops[i].push(v2(-p.x, p.y)) }
+        }
+    } }
+    let o = Outline { loops: move loops }
+    o.tidy()
+    if o.loops.len() == 0 { fail fault(a.no, "the drawing encloses no area; it needs at least three points that are not in line") }
+    o
+}
+/// Extrudes and turns a drawing: free ones face along `axis` (z unless given); mounted with `on` they lie on the surface.
+fn Builder.plate(b: Builder, mut a: Args, o: Outline, depth: f32) -> Solid fails { Bad } {
+    if depth <= 0.0 { fail fault(a.no, "depth must be above 0") }
+    let (lo, hi) = o.bounds()
+    let rim = b.rim(mut a, fmin(depth, fmin(hi.x - lo.x, hi.y - lo.y)), fmax(hi.x - lo.x, hi.y - lo.y))?
+    let twist = a.key("spin", 0.0)?
+    let far = a.key("far", 1.0)?
+    let s = extrude(o, Extrude { depth, bevel: rim.0, bevel_steps: rim.1, twist, taper: far, steps: if twist != 0.0 { (twist.abs() / 8.0).to_u32() + 2 } else { 1 } })
+    let flat = a.has("on")
+    let w = a.word("axis") ?? if flat { "y" } else { "z" }
+    if w == "y" { s.transform(math.Transform.from_rotation_x(-std.f32.HALF_PI)) } else if w == "x" { s.transform(math.Transform.from_rotation_y(std.f32.HALF_PI)) } else if w != "z" { fail fault(a.no, "axis is x, y or z") }
+    s
+}
+/// Builds the bare shape of a line. The second value is the frame `from=… to=…` asks for.
+fn Builder.make(mut b: Builder, mut a: Args) -> (Solid, Option<math.Transform>) fails { Bad } {
+    let k = a.shape.clone()
+    let line_up: Option<math.Transform> = .None
+    let len: f32 = 1.0
+    let spans = false
+    if k != "pipe" && a.has("from") && a.has("to") {
+        let (p, q) = (a.vec("from", math.Vec3.ZERO)?, a.vec("to", math.Vec3.Y)?)
+        len = p.distance(q)
+        if len < 0.00001 { fail fault(a.no, "from and to are the same point") }
+        spans = true
+        line_up = .Some(math.Transform.from_rotation_translation(math.Quat.from_rotation_arc(math.Vec3.Y, q.sub(p).normalize_or_zero()), p.add(q).scale(0.5)))
+    }
+    if k == "box" {
+        let v = if spans {
+            let t = a.size("size", v3(0.1, 0.1, 0.1))?
+            v3(t.x, len, t.y)
+        } else { a.size("size", math.Vec3.ONE)? }
+        let thin = fmin(v.x, fmin(v.y, v.z))
+        let round = a.has("round")
+        let r = b.rim(mut a, thin, fmax(v.x, fmax(v.y, v.z)))?
+        return (box(v, fmin(r.0, thin * 0.5), if round { std.num.max(r.1, 1u32) } else if r.1 > 1 { r.1 } else { 0 }), line_up)
+    }
+    if k == "ball" {
+        let v = a.size("r", v3(0.5, 0.5, 0.5))?
+        let n = a.key("detail", 0.0)?
+        let r = fmax(v.x, fmax(v.y, v.z))
+        let d = if n > 0.0 { n.to_u32() } else { std.num.clamp(((if r < 0.03 { 4.0 } else if r < 0.12 { 6.0 } else if r < 0.5 { 8.0 } else { 12.0 }) * b.detail).to_u32(), 2u32, 48u32) }
+        return (ball(v, d), line_up)
+    }
+    if k == "cylinder" || k == "cone" || k == "prism" || k == "pyramid" {
+        let n = if k == "prism" { a.num("sides", 6.0)? } else if k == "pyramid" { 4.0f32 } else { 0.0f32 }
+        let r = a.num("r", 0.5)?
+        let h = if spans { len } else { a.num("h", 1.0)? }
+        let top = a.key("top", if k == "cone" || k == "pyramid" { 0.0 } else { r })?
+        let low = a.key("bottom", r)?
+        if r < 0.0 || h <= 0.0 || top < 0.0 || low < 0.0 || (top <= 0.0 && low <= 0.0) { fail fault(a.no, "${k} needs a radius and a height above 0") }
+        let wide = fmax(top, low)
+        let sides = if n >= 3.0 { n.to_u32() } else { b.sides(mut a, wide)? }
+        let thin = if top <= 0.0 || low <= 0.0 { fmin(wide * 2.0, h) } else { fmin(fmin(top, low) * 2.0, h) }
+        let r2 = b.rim(mut a, thin, fmax(wide * 2.0, h))?
+        let s = cylinder(low, top, h, sides, r2.0, r2.1)
+        if n >= 3.0 {
+            // Prisms stand with a flat side to the front.
+            s.transform(math.Transform.from_rotation_y(std.f32.PI / n))
+        }
+        return (move s, line_up)
+    }
+    if k == "capsule" {
+        let r = a.num("r", 0.25)?
+        let h = if spans { len + r * 2.0 } else { a.num("h", 1.0)? }
+        return (capsule(r, h, b.sides(mut a, r)?), line_up)
+    }
+    if k == "torus" {
+        let r = a.num("r", 0.5)?
+        let t = a.num("tube", r * 0.2)?
+        let ring = a.key("ring", 0.0)?
+        let turn = a.key("turn", 360.0)?
+        return (torus(r, t, b.sides(mut a, r)?, if ring >= 3.0 { ring.to_u32() } else { std.num.clamp((10.0 * b.detail).to_u32(), 6u32, 48u32) }, turn), line_up)
+    }
+    if k == "tube" {
+        let r = a.num("r", 0.5)?
+        let i = a.num("inner", r * 0.8)?
+        let h = if spans { len } else { a.num("h", 1.0)? }
+        if i >= r || i <= 0.0 { fail fault(a.no, "tube needs inner between 0 and r") }
+        let m = b.rim(mut a, fmin(r - i, h), r * 2.0)?
+        return (tube(r, i, h, b.sides(mut a, r)?, m.0, m.1), line_up)
+    }
+    if k == "wedge" {
+        let v = a.size("size", math.Vec3.ONE)?
+        let o = Outline { loops: [[v2(-v.z * 0.5, -v.y * 0.5), v2(v.z * 0.5, -v.y * 0.5), v2(-v.z * 0.5, v.y * 0.5)]] }
+        o.tidy()
+        let r = b.rim(mut a, fmin(v.x, fmin(v.y, v.z)), fmax(v.x, fmax(v.y, v.z)))?
+        let s = extrude(o, Extrude { depth: v.x })
+        s.transform(math.Transform.from_rotation_y(std.f32.HALF_PI))
+        s.bevel(r.0, r.1, 28.0)
+        return (move s, line_up)
+    }
+    if k == "poly" {
+        let n = a.num("faces", 20.0)?.to_u32()
+        if n != 4 && n != 6 && n != 8 && n != 12 && n != 20 { fail fault(a.no, "poly has 4, 6, 8, 12 or 20 faces") }
+        return (regular(n, a.num("r", 0.5)?), line_up)
+    }
+    if k == "rock" {
+        let v = a.size("r", v3(0.5, 0.5, 0.5))?
+        let seed = a.key("seed", b.random() * 1000.0)?.to_u32()
+        let q: Vec<math.Vec3> = []
+        for i in 0..26u32 {
+            let y = 1.0 - (i.to_f32() + 0.5) / 13.0
+            let (s, c) = (i.to_f32() * 2.3999632 + hash3(i.to_i32(), 1, 0, seed) * 0.5).sin_cos()
+            let w = fmax(1.0 - y * y, 0.0).sqrt()
+            q.push(v3(c * w, y, s * w).scale(0.82 + 0.18 * hash3(i.to_i32(), 2, 0, seed)).mul(v))
+        }
+        let s = hull(q, 0)
+        if !a.has("bevel") && !a.has("round") { s.bevel(fmin(v.x, fmin(v.y, v.z)) * 0.07, 1, 12.0) }
+        return (move s, line_up)
+    }
+    if k == "text" {
+        let i = a.pick("text")
+        let t = if i is .Some(n) { if a.items[n].1 is .Text { v } { v.clone() } else if a.items[n].1 is .Num { v } { digits(v) } else { "" } } else { "" }
+        if t.is_empty() { fail fault(a.no, "text needs its words in quotes, such as text \"OPEN\" 0.2") }
+        let h = a.num("h", 0.2)?
+        let d = a.num("depth", h * 0.15)?
+        let o = letters(t, h, a.key("weight", 0.15)?)
+        if o.loops.len() == 0 { fail fault(a.no, "none of these letters can be drawn; A-Z, 0-9 and - + . , ! ? : / ' & # are known") }
+        let free = !a.has("on") && !a.has("axis")
+        let s = b.plate(mut a, o, d)?
+        if free { s.transform(math.Transform.from_rotation_y(std.f32.PI)) }
+        return (move s, line_up)
+    }
+    if k == "extrude" {
+        let o = b.outline(mut a)?
+        let d = a.num("depth", 0.1)?
+        return (b.plate(mut a, o, d)?, line_up)
+    }
+    if k == "star" {
+        let n = std.num.clamp(a.num("points", 5.0)?, 2.0, 100.0).to_u32()
+        let r = a.num("r", 0.5)?
+        let o = star(n, r, a.num("inner", r * 0.45)?)
+        let d = a.num("depth", r * 0.25)?
+        return (b.plate(mut a, o, d)?, line_up)
+    }
+    if k == "gear" {
+        let n = std.num.clamp(a.num("teeth", 12.0)?, 3.0, 200.0).to_u32()
+        let r = a.num("r", 0.5)?
+        let d = a.num("depth", r * 0.3)?
+        let o = gear(n, r, a.key("tooth", r * 0.18)?, a.key("bore", r * 0.3)?)
+        return (b.plate(mut a, o, d)?, line_up)
+    }
+    if k == "lathe" {
+        let q: Vec<math.Vec2> = []
+        if a.word("path") is .Some(t) {
+            let strokes = parse_path(t, std.num.clamp((8.0 * b.detail).to_u32(), 2u32, 32u32)) catch { Bad { text } => fail fault(a.no, text) }
+            if strokes.len() > 0 { q = strokes[0].pts.clone() }
+        } else { q = [p.truncate() for p in a.points("points")?] }
+        if q.len() < 2 { fail fault(a.no, "lathe needs (radius, height) points from bottom to top, such as lathe [(0.2,0), (0.3,0.2), (0.1,0.5)]") }
+        let smooth = a.key("smooth", 0.0)?
+        if smooth >= 2.0 { q = spline2(q, false, std.num.min(smooth.to_u32(), 24)) }
+        let r = a.nums("round")?
+        if r.len() > 0 { q = round_profile(q, r[0], if r.len() > 1 { r[1].to_u32() } else { 2 }) }
+        let wide: f32 = 0.0
+        for i in 0..q.len() {
+            q[i].x = fmax(q[i].x, 0.0)
+            wide = fmax(wide, q[i].x)
+        }
+        if wide <= 0.0 { fail fault(a.no, "lathe points are (radius, height); every radius here is 0") }
+        return (revolve(q, a.key("closed", 0.0)? != 0.0, b.sides(mut a, wide)?, a.key("turn", 360.0)?), line_up)
+    }
+    if k == "pipe" {
+        let q = a.points("points")?
+        if q.len() == 0 && a.has("from") { q = [a.vec("from", math.Vec3.ZERO)?, a.vec("to", math.Vec3.Y)?] }
+        if q.len() < 2 { fail fault(a.no, "pipe needs at least two points, such as pipe [(0,0,0), (0,1,0), (1,1,0)] r=0.05") }
+        let r = a.key("r", 0.05)?
+        let closed = a.key("closed", 0.0)? != 0.0
+        let steps = a.key("smooth", if q.len() > 2 { 5.0 } else { 0.0 })?
+        if steps >= 2.0 { q = spline(q, closed, std.num.min(steps.to_u32(), 32)) }
+        let flat = a.nums("flat")?
+        let n = b.sides(mut a, fmin(r, 0.05))?
+        let o = if flat.len() == 2 { rect(flat[0], flat[1], a.key("round", fmin(flat[0], flat[1]) * 0.15 * b.soft)?, 1) } else { circle(r, n) }
+        let up = a.vec("up", math.Vec3.Y)?
+        return (sweep(o.loops[0], q, closed, a.nums("size")?, a.key("spin", 0.0)?, up), .None)
+    }
+    if k == "loft" {
+        let i = a.pick("sections")
+        let rows: Vec<Vec<f32>> = []
+        if i is .Some(n) { if a.items[n].1 is .List { items } { for q in items { rows.push(numbers(q) ?? []) } } }
+        if rows.len() < 2 { fail fault(a.no, "loft needs sections of (position, width, height), such as loft [(0,1,1), (1,0.5,0.5)]; more numbers: lift, squareness (2 round, 8 boxy)") }
+        let square = a.key("square", 2.0)?
+        let (top, bottom) = (a.key("top", 0.0)?, a.key("bottom", 0.0)?)
+        let flat: Vec<math.Vec3> = []
+        let more: Vec<math.Vec3> = []
+        for q in rows {
+            if q.len() < 3 { fail fault(a.no, "each loft section needs at least (position, width, height)") }
+            flat.push(v3(q[0], fmax(q[1], 0.0), fmax(q[2], 0.0)))
+            more.push(v3(if q.len() > 3 { q[3] } else { 0.0 }, if q.len() > 4 { q[4] } else { square }, 0.0))
+        }
+        let steps = a.key("smooth", 4.0)?
+        if steps >= 2.0 {
+            flat = spline(flat, false, std.num.min(steps.to_u32(), 24))
+            // The second spline needs the same spacing, so it follows the same positions.
+            let base = [v3(rows[j][0], more[j].x, more[j].y) for j in 0..rows.len()]
+            let q = spline(base, false, std.num.min(steps.to_u32(), 24))
+            more = [v3(p.y, p.z, 0.0) for p in q]
+        }
+        let w = a.word("axis") ?? "z"
+        let ax = axis_word(w) ?? 3
+        if ax == 3 { fail fault(a.no, "axis is x, y or z") }
+        let n = std.num.max(b.sides(mut a, 0.3)?, 8u32) / 4 * 4
+        let rings: Vec<Vec<math.Vec3>> = []
+        for j in 0..flat.len() {
+            let e = more[j].y
+            let q = squircle(fmax(flat[j].y, 0.0001), fmax(flat[j].z, 0.0001), if top > 0.0 { top } else { e }, if bottom > 0.0 { bottom } else { e }, n)
+            let r: Vec<math.Vec3> = []
+            for p in q { r.push(if ax == 2 { v3(p.x, p.y + more[j].x, flat[j].x) } else if ax == 1 { v3(p.x, flat[j].x, p.y + more[j].x) } else { v3(flat[j].x, p.y + more[j].x, p.x) }) }
+            rings.push(move r)
+        }
+        return (loft(rings), line_up)
+    }
+    if k == "sheet" {
+        let rows: Vec<Vec<math.Vec3>> = []
+        if a.pick("rows") is .Some(n) { if a.items[n].1 is .List { items } { for q in items { if q is .List { items: pts } {
+            let r: Vec<math.Vec3> = []
+            for p in pts {
+                let v = numbers(p) ?? []
+                if v.len() == 3 { r.push(v3(v[0], v[1], v[2])) }
+            }
+            rows.push(move r)
+        } } } }
+        let w = if rows.len() > 0 { rows[0].len() } else { 0 }
+        for r in rows { if r.len() != w { fail fault(a.no, "all rows of a sheet need the same number of (x,y,z) points") } }
+        if rows.len() < 2 || w < 2 { fail fault(a.no, "sheet needs rows of points: sheet [[(0,0,0),(1,0,0)], [(0,1,0),(1,1,0)]]") }
+        let steps = a.key("smooth", 0.0)?.to_u32()
+        if steps >= 2 {
+            let across = [spline(r, false, steps) for r in rows]
+            let n = across[0].len()
+            let cols: Vec<Vec<math.Vec3>> = []
+            for c in 0..n {
+                let q = [r[c] for r in across]
+                cols.push(spline(q, false, steps))
+            }
+            rows = []
+            for r in 0..cols[0].len() { rows.push([c[r] for c in cols]) }
+        }
+        let s = sheet(rows, fmax(a.key("thick", 0.01)?, 0.00001))
+        return (move s, line_up)
+    }
+    if k == "hull" {
+        let s = hull(a.points("points")?, 0)
+        if s.faces() == 0 { fail fault(a.no, "hull needs at least four points that do not lie in one plane") }
+        return (move s, line_up)
+    }
+    if k == "mesh" {
+        let s = Solid { p: a.points("points")? }
+        if a.pick("faces") is .Some(n) { if a.items[n].1 is .List { items } { for q in items {
+            let f: Vec<u32> = []
+            for x in numbers(q) ?? [] {
+                if x < 0.0 || x.to_u64() >= s.p.len() { fail fault(a.no, "a face names point ${digits(x)}, but there are only ${s.p.len()} points (counted from 0)") }
+                f.push(x.to_u32())
+            }
+            if f.len() >= 3 { s.add(f, 0) }
+        } } }
+        if s.faces() == 0 { fail fault(a.no, "mesh needs points=[…] and faces=[(0,1,2), …]") }
+        return (move s, line_up)
+    }
+    if k == "copy" {
+        let name = ""
+        for i in 0..a.items.len() { if !a.used[i] && a.items[i].0.is_empty() && name.is_empty() { if a.items[i].1 is .Word { v } {
+            name = v.clone()
+            a.used[i] = true
+        } } }
+        if name.is_empty() { fail fault(a.no, "copy needs the name of a part, such as `right: copy left at=(1,0,0)`") }
+        let i = b.latest(name, a.no)?
+        return (b.shape_of(i), line_up)
+    }
+    for q in b.shapes { if q.name == k { fail fault(a.no, "`${k}` is a shape of several parts; it cannot be used to cut") } }
+    let known = SHAPES.split(" ")
+    for q in b.shapes { known.push(q.name.clone()) }
+    fail fault(a.no, "there is no shape `${k}`${meant(k, known)}")
+}
+
+/// One lump of a blob from a line such as `head: ball 0.2 at=(0,1,0) blend=0.05`.
+fn Builder.lump(mut b: Builder, l: Line) fails { Bad } {
+    let a = b.args(l)?
+    let k = l.shape
+    let m: Mode = if l.verb == "cut" || a.key("carve", 0.0)? != 0.0 { .Carve } else if l.verb == "common" { .Keep } else { .Add }
+    let tint = math.Vec3.ONE
+    if b.tint_of(mut a)? is .Some(c) { tint = v3(c.x / fmax(b.clay_base.x, 0.01), c.y / fmax(b.clay_base.y, 0.01), c.z / fmax(b.clay_base.z, 0.01)) }
+    let blend = a.key("blend", b.clay_blend)?
+    let lumps: Vec<Lump> = []
+    if k == "limb" || k == "capsule" {
+        let q = a.points("points")?
+        if a.has("from") { q = [a.vec("from", math.Vec3.ZERO)?, a.vec("to", math.Vec3.Y)?] }
+        if q.len() < 2 { fail fault(a.no, "limb needs from= and to=, or points=[…], and r= with one radius per point") }
+        let steps = a.key("smooth", if q.len() > 2 { 4.0 } else { 0.0 })?
+        if steps >= 2.0 { q = spline(q, false, std.num.min(steps.to_u32(), 12)) }
+        let r = a.nums("r")?
+        for i in 0..q.len() - 1 {
+            let (t0, t1) = (i.to_f32() / (q.len() - 1).to_f32(), (i + 1).to_f32() / (q.len() - 1).to_f32())
+            let ra = sample(r, t0, 0.1)
+            // Pieces of one limb join tightly; the limb as a whole melts into the body.
+            lumps.push(Lump { mode: m, tint, blend: if i == 0 { blend } else { fmin(blend, ra * 0.5) }, ..Lump.limb(q[i], q[i + 1], ra, sample(r, t1, 0.1)) })
+        }
+    } else if k == "ball" {
+        lumps.push(Lump { mode: m, tint, blend, size: a.size("r", v3(0.5, 0.5, 0.5))? })
+    } else if k == "box" {
+        lumps.push(Lump { form: .Box, mode: m, tint, blend, size: a.size("size", math.Vec3.ONE)?.scale(0.5), round: a.key("round", 0.0)? })
+    } else if k == "cylinder" {
+        let r = a.num("r", 0.5)?
+        lumps.push(Lump { form: .Disc, mode: m, tint, blend, size: v3(r, a.num("h", 1.0)? * 0.5, r), round: a.key("round", 0.0)? })
+    } else if k == "torus" {
+        let r = a.num("r", 0.5)?
+        lumps.push(Lump { form: .Ring, mode: m, tint, blend, size: v3(r, a.num("tube", r * 0.2)?, r) })
+    } else { fail fault(a.no, "a blob is made of ball, limb, box, cylinder and torus, not `${k}`") }
+    let at = a.vec("at", math.Vec3.ZERO)?
+    let rot = a.vec("rot", math.Vec3.ZERO)?
+    let aim = a.vec("aim", math.Vec3.ZERO)?
+    let q = turn_of(rot)
+    if aim.length() > 0.0 { q = math.Quat.from_rotation_arc(math.Vec3.Y, aim.normalize_or_zero()).mul(q) }
+    let place = b.pre.mul(math.Transform.from_rotation_translation(q, at))
+    a.finish()?
+    for x in lumps { b.clay.add(Lump { place: place.mul(x.place), ..x }) }
+    if b.clay.lumps.len() > 2000 { fail fault(a.no, "a blob can hold 2000 lumps") }
+}
+fn Builder.tint_of(mut b: Builder, mut a: Args) -> Option<math.Vec3> fails { Bad } {
+    let w = a.word("color")
+    for i in 0..a.items.len() { if !a.used[i] && a.items[i].0.is_empty() {
+        if a.items[i].1 is .Word { v } {
+            a.used[i] = true
+            w = .Some(v.clone())
+        } else if a.items[i].1 is .Text { v } {
+            a.used[i] = true
+            w = .Some(v.clone())
+        }
+    } }
+    if w is .Some(c) {
+        if colour(c) is .Some(v) { return .Some(v) }
+        if b.finish_of(c) is .Some(f) { return .Some(f.mat.albedo) }
+        fail fault(a.no, "`${c}` is no colour or material")
+    }
+    .None
+}

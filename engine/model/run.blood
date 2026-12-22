@@ -1,0 +1,496 @@
+namespace model
+
+priv struct Place { pre: math.Transform, parent: i32, suffix: str, mat: str, tone: Option<str>, vars: u64 }
+fn Builder.save(b: Builder) -> Place { Place { pre: b.pre, parent: b.parent, suffix: b.suffix.clone(), mat: b.mat.clone(), tone: b.tone.clone(), vars: b.vars.len() } }
+fn Builder.back(mut b: Builder, move p: Place) {
+    b.vars.truncate(p.vars)
+    b.pre = p.pre
+    b.parent = p.parent
+    b.suffix = move p.suffix
+    b.mat = move p.mat
+    b.tone = move p.tone
+}
+/// The frame new parts are measured in, before copies move it.
+fn Builder.here(b: Builder) -> math.Transform { if b.parent >= 0 { b.logic[b.parent.to_u64()] } else { math.Transform.IDENTITY } }
+
+fn Builder.run(mut b: Builder, lines: [Line]) needs { std.tasks.Tasks } {
+    let taken = true
+    for l in lines {
+        if b.errors.len() >= 12 { return }
+        if l.verb == "else" {
+            if !taken { b.run(l.body) }
+            continue
+        }
+        if l.verb == "if" {
+            let v = try { b.eval(l.args[0].value, l.no)? } catch { Bad { text } => {
+                b.errors.push(text.clone())
+                Value.Num { v: 0.0 }
+            } }
+            taken = if v is .Num { v: x } { x != 0.0 } else { true }
+            if taken { b.run(l.body) }
+            continue
+        }
+        b.line(l) catch { Bad { text } => b.errors.push(text.clone()) }
+    }
+}
+fn Builder.line(mut b: Builder, l: Line) needs { std.tasks.Tasks } fails { Bad } {
+    let v = l.verb
+    if b.kit.parts.len() > MAX_PARTS || b.faces > MAX_FACES { fail fault(l.no, "the model has grown past ${MAX_PARTS} parts or ${MAX_FACES} faces; use fewer copies or less detail") }
+    if v == "model" || v == "param" { return }
+    if v == "let" {
+        if l.args.len() != 1 { fail fault(l.no, "write `let NAME = VALUE`, with the whole calculation in brackets if it has spaces") }
+        let x = b.eval(l.args[0].value, l.no)?
+        b.vars.push((l.name.clone(), move x))
+        return
+    }
+    if v == "shape" {
+        b.shapes.push(l.clone())
+        return
+    }
+    if v == "style" {
+        let a = b.args(l)?
+        b.soft = a.key("soft", b.soft)?
+        b.detail = std.f32.clamp(a.key("detail", b.detail)?, 0.2, 4.0)
+        b.seed = a.key("seed", b.seed.to_f32())?.to_u32()
+        if a.word("mat") is .Some(m) {
+            if b.finish_of(m) is .None { fail fault(l.no, "there is no material `${m}`${meant(m, finish_names())}") }
+            b.mat = m.clone()
+        }
+        if a.word("color") is .Some(c) { b.tone = .Some(c.clone()) }
+        a.finish()?
+        return
+    }
+    if v == "material" {
+        let a = b.args(l)?
+        let i = b.look(mut a)?
+        a.finish()?
+        b.customs.push(Finish { name: l.name.clone(), ..b.kit.finishes[i.to_u64()].clone() })
+        return
+    }
+    if v == "part" {
+        if b.in_clay { return b.lump(l)? }
+        return b.part(l)?
+    }
+    if v == "cut" || v == "join" || v == "common" {
+        if b.in_clay { return b.lump(l)? }
+        return b.combine(l)?
+    }
+    if v == "edit" { return b.edit(l)? }
+    if v == "bone" { return b.bone(l)? }
+    if v == "anim" { return b.anim(l)? }
+    if v == "blob" { return b.blob(l)? }
+    let keep = b.save()
+    let r = try { b.copies(l)? }
+    b.back(move keep)
+    if r is .Err(e) { fail e }
+}
+/// One round of a block: its own names, its own place.
+fn Builder.once(mut b: Builder, l: Line, m: math.Transform, tag: str, vars: [(str, f32)]) needs { std.tasks.Tasks } {
+    let keep = b.save()
+    let g = b.here()
+    b.pre = b.pre.mul(g).mul(m).mul(g.inverse())
+    b.suffix = "${tag}${b.suffix}"
+    for v in vars { if !v.0.is_empty() { b.vars.push((v.0.clone(), .Num { v: v.1 })) } }
+    b.run(l.body)
+    b.back(move keep)
+}
+fn Builder.copies(mut b: Builder, l: Line) needs { std.tasks.Tasks } fails { Bad } {
+    let v = l.verb
+    if l.body.len() == 0 { fail fault(l.no, "`${v}` needs indented lines below it") }
+    let a = b.args(l)?
+    if v == "group" {
+        if b.in_clay { fail fault(l.no, "a blob cannot hold groups") }
+        let i = b.empty(l.name, mut a)?
+        if a.word("mat") is .Some(m) {
+            if b.finish_of(m) is .None { fail fault(l.no, "there is no material `${m}`${meant(m, finish_names())}") }
+            b.mat = m.clone()
+        }
+        if a.word("color") is .Some(c) { b.tone = .Some(c.clone()) }
+        a.finish()?
+        b.parent = i.to_i32()
+        b.run(l.body)
+        return
+    }
+    if v == "mirror" {
+        let w = if a.word("axis") is .Some(x) { x } else if a.items.len() > 0 && a.items[0].1 is .Word { .. } {
+            a.used[0] = true
+            describe(a.items[0].1).replace("the word `", "").replace("`", "")
+        } else { "x" }
+        let ax = axis_word(w) ?? 3
+        if ax == 3 { fail fault(l.no, "mirror takes x, y or z") }
+        let at = a.key("at", 0.0)?
+        a.finish()?
+        b.once(l, math.Transform.IDENTITY, "_a", [])
+        let m = math.Transform.from_scale(with_axis(math.Vec3.ONE, ax, -1.0))
+        m.translation = axis_unit(ax).scale(at * 2.0)
+        b.once(l, m, "_b", [])
+        return
+    }
+    let count = a.num("count", 0.0)?
+    let from: f32 = 0.0
+    if v == "repeat" {
+        let end = a.num("to", -1.0)?
+        if end >= 0.0 || a.has("to") {
+            from = count
+            count = end - from
+        }
+    }
+    if count < 0.0 || count > 2000.0 { fail fault(l.no, "${v} can make 0 to 2000 copies, not ${digits(count)}") }
+    let n = count.to_u32()
+    if v == "repeat" {
+        a.finish()?
+        for i in 0..n { b.once(l, math.Transform.IDENTITY, "_${i}", [(l.name.clone(), i.to_f32() + from)]) }
+        return
+    }
+    if v == "ring" {
+        let ax = axis_word(a.word("axis") ?? "y") ?? 1
+        let turn = a.key("turn", 360.0)?
+        let start = a.key("start", 0.0)?
+        let r = a.key("r", 0.0)?
+        let at = a.vec("at", math.Vec3.ZERO)?
+        a.finish()?
+        let gaps = if turn.abs() >= 359.9 { count } else { fmax(count - 1.0, 1.0) }
+        for i in 0..n {
+            let q = math.Quat.from_axis_angle(axis_unit(ax), deg(start + turn * i.to_f32() / gaps))
+            let out = if ax == 0 { math.Vec3.Y } else { math.Vec3.X }
+            let m = math.Transform.from_translation(at).mul(math.Transform.from_quat(q)).mul(math.Transform.from_translation(out.scale(r)))
+            b.once(l, m, "_${i}", [(l.name.clone(), i.to_f32())])
+        }
+        return
+    }
+    if v == "along" {
+        let q = a.points("points")?
+        if q.len() < 2 { fail fault(l.no, "along needs a count and points, such as `along i 10 points=[(0,0,0), (3,0,1)]`") }
+        let closed = a.key("closed", 0.0)? != 0.0
+        let steps = a.key("smooth", if q.len() > 2 { 8.0 } else { 0.0 })?
+        let level_ = a.key("upright", 1.0)? != 0.0
+        a.finish()?
+        if steps >= 2.0 { q = spline(q, closed, std.num.min(steps.to_u32(), 32)) }
+        if closed { q.push(q[0]) }
+        let len: Vec<f32> = [0.0]
+        for i in 1..q.len() { len.push(len[i - 1] + q[i].distance(q[i - 1])) }
+        let total = len[len.len() - 1]
+        for i in 0..n {
+            let d = total * i.to_f32() / fmax(if closed { count } else { count - 1.0 }, 1.0)
+            let k: u64 = 1
+            while k + 1 < q.len() && len[k] < d { k += 1 }
+            let t = unit((d - len[k - 1]) / fmax(len[k] - len[k - 1], 0.000001))
+            let x = q[k].sub(q[k - 1]).normalize_or_zero()
+            let up = if level_ && x.y.abs() < 0.98 { math.Vec3.Y } else { side(x) }
+            let z = x.cross(up).normalize_or_zero()
+            b.once(l, math.Transform.from_cols(x, z.cross(x), z, q[k - 1].lerp(q[k], t)), "_${i}", [(l.name.clone(), i.to_f32()), ("t", i.to_f32() / fmax(count - 1.0, 1.0))])
+        }
+        return
+    }
+    // scatter: spots on a surface, even by area, kept apart from each other.
+    let .Some(on) = a.word("on") else { fail fault(l.no, "scatter needs a surface, such as `scatter i 40 on=crown`") }
+    let t = b.latest(on, l.no)?
+    let seed = a.key("seed", b.seed.to_f32())?.to_u32()
+    let least = a.key("up", -1.0)?
+    let gap = a.key("gap", 0.0)?
+    a.finish()?
+    let s = b.shape_of(t)
+    s.triangulate()
+    let sum: Vec<f32> = []
+    let all: f32 = 0.0
+    for f in 0..s.faces() {
+        let m = s.area_normal(f)
+        if m.normalize_or_zero().y >= least { all += m.length() }
+        sum.push(all)
+    }
+    if all <= 0.0 { fail fault(l.no, "`${on}` has no surface to scatter on that faces that way") }
+    let far = if gap > 0.0 { gap } else { (all * 0.5 / fmax(count, 1.0)).sqrt() * 0.75 }
+    let spots: Vec<(math.Vec3, math.Vec3)> = []
+    let tries: u32 = 0
+    let g = b.here().inverse().mul(b.logic[t])
+    while spots.len() < n.to_u64() && tries < n * 30 {
+        tries += 1
+        let k = tries.to_i32()
+        let r = (hash3(k, 1, 7, seed) * 0.5 + 0.5) * all
+        let (lo, hi) = (0u64, sum.len() - 1)
+        while lo < hi {
+            let mid = (lo + hi) / 2
+            if sum[mid] < r { lo = mid + 1 } else { hi = mid }
+        }
+        let (u, w) = ((hash3(k, 2, 7, seed) * 0.5 + 0.5).sqrt(), hash3(k, 3, 7, seed) * 0.5 + 0.5)
+        let (p, q, c) = (s.p[s.idx[lo * 3].to_u64()], s.p[s.idx[lo * 3 + 1].to_u64()], s.p[s.idx[lo * 3 + 2].to_u64()])
+        let at = p.scale(1.0 - u).add(q.scale(u * (1.0 - w))).add(c.scale(u * w))
+        let clear = true
+        for x in spots { if x.0.distance_sq(at) < far * far { clear = false } }
+        if clear { spots.push((at, s.normal(lo))) }
+        if tries % 200 == 0 { far *= 0.9 }
+    }
+    for i in 0..spots.len() {
+        let q = math.Quat.from_rotation_arc(math.Vec3.Y, spots[i].1).mul(math.Quat.from_rotation_y(hash3(i.to_i32(), 4, 7, seed) * std.f32.PI))
+        b.once(l, g.mul(math.Transform.from_rotation_translation(q, spots[i].0)), "_${i}", [(l.name.clone(), i.to_f32())])
+    }
+}
+
+/// An empty part that others ride on.
+fn Builder.empty(mut b: Builder, name: str, mut a: Args) -> u32 fails { Bad } {
+    let s = Solid {}
+    let (parent, logic) = b.placed(mut a, mut s, .None)?
+    let k = a.nums("scale")?
+    if k.len() == 1 { logic = logic.mul(math.Transform.from_scale(math.Vec3.splat(k[0]))) } else if k.len() == 3 { logic = logic.mul(math.Transform.from_scale(v3(k[0], k[1], k[2]))) }
+    let pivot = a.vec("pivot", math.Vec3.ZERO)?
+    b.push(name, parent, logic, pivot, move s, Part { name: "" })
+}
+fn Builder.part(mut b: Builder, l: Line) needs { std.tasks.Tasks } fails { Bad } {
+    let a = b.args(l)?
+    for i in 0..b.shapes.len() {
+        if b.shapes[i].name != l.shape { continue }
+        // A shape of the recipe's own: a group with its settings as variables.
+        b.depth += 1
+        if b.depth > 12 { fail fault(l.no, "`${l.shape}` is built from itself without end") }
+        let def = b.shapes[i].clone()
+        let keep = b.save()
+        let r = try { b.instance(def, l.name, mut a)? }
+        b.depth -= 1
+        b.back(move keep)
+        if r is .Err(e) { fail e }
+        return
+    }
+    let own = l.shape == "copy" && !a.has("mat") && !a.has("color")
+    let look: u32 = if own { 0 } else { b.look(mut a)? }
+    let (s, line_up) = b.make(mut a)?
+    if !own { s.paint(look) }
+    b.settle(l.name, mut a, move s, line_up)?
+}
+/// What every new body goes through: changes, place, pivot, surface settings.
+fn Builder.settle(mut b: Builder, name: str, mut a: Args, move s: Solid, line_up: Option<math.Transform>) needs { std.tasks.Tasks } fails { Bad } {
+    let p = Part { name: "" }
+    b.change(mut a, mut s, mut p.smooth)?
+    let light = a.key("tint", 1.0)?
+    if light != 1.0 {
+        s.full_tint()
+        for i in 0..s.tint.len() { s.tint[i] = s.tint[i].scale(light) }
+    }
+    let (parent, logic) = b.placed(mut a, mut s, line_up)?
+    let pivot = math.Vec3.ZERO
+    if a.find("pivot") is .Some(i) {
+        if a.items[i].1 is .Word { v } {
+            let box = s.bounds()
+            let d = math.Vec3.ZERO
+            for w in v.split(".") {
+                if side_dir(w).length_sq() < 0.5 && w != "center" && w != "middle" { fail fault(a.no, "pivot is a point or sides such as back.bottom, not `${v}`") }
+                d = d.add(side_dir(w))
+            }
+            pivot = box.min.add(box.max).scale(0.5).add(d.mul(box.max.sub(box.min)).scale(0.5))
+        } else { pivot = a.vec("pivot", math.Vec3.ZERO)? }
+    }
+    if a.word("uv") is .Some(w) { p.unwrap = if w == "box" { .Box } else if w == "cylinder" { .Cylinder } else if w == "planar" { .Planar } else { fail fault(a.no, "uv is box, cylinder or planar") } }
+    if a.word("grain") is .Some(w) { p.grain = (axis_word(w) ?? 1).to_i32() }
+    if a.key("skin", 0.0)? != 0.0 { p.skinned = true }
+    let hold: i32 = -1
+    if a.word("bone") is .Some(w) {
+        hold = b.bone_named(w, a.no)?.to_i32()
+        p.skinned = true
+    }
+    a.finish()?
+    let i = b.push(name, parent, logic, pivot, move s, p)
+    b.kit.parts[i.to_u64()].hold = hold
+}
+fn Builder.instance(mut b: Builder, def: Line, name: str, mut a: Args) needs { std.tasks.Tasks } fails { Bad } {
+    let set: Vec<(str, Value)> = []
+    for d in def.args {
+        let v = if a.find(d.key) is .Some(i) { a.items[i].1.clone() } else { b.eval(d.value, def.no)? }
+        set.push((d.key.clone(), move v))
+    }
+    let i = b.empty(name, mut a)?
+    if a.word("mat") is .Some(m) { b.mat = m.clone() }
+    if a.word("color") is .Some(c) { b.tone = .Some(c.clone()) }
+    a.finish()?
+    b.parent = i.to_i32()
+    for v in move set { b.vars.push(v.clone()) }
+    b.run(def.body)
+}
+fn Builder.blob(mut b: Builder, l: Line) needs { std.tasks.Tasks } fails { Bad } {
+    if l.body.len() == 0 { fail fault(l.no, "a blob needs indented lumps below it: ball, limb, box, cylinder or torus") }
+    let a = b.args(l)?
+    let look = b.look(mut a)?
+    let keep = b.save()
+    b.in_clay = true
+    b.clay = Clay { seed: b.seed }
+    b.clay_blend = a.key("blend", 0.05)?
+    b.clay_base = b.kit.finishes[look.to_u64()].mat.albedo
+    b.pre = math.Transform.IDENTITY
+    b.parent = -1
+    let bumps = a.nums("bumps")?
+    if bumps.len() > 0 {
+        b.clay.rough = bumps[0]
+        b.clay.rough_size = if bumps.len() > 1 { bumps[1] } else { bumps[0] * 6.0 }
+    }
+    b.run(l.body)
+    b.in_clay = false
+    b.back(move keep)
+    let c = std.mem.replace(mut b.clay, Clay {})
+    if c.lumps.len() == 0 { fail fault(l.no, "blob `${l.name}` has no lumps") }
+    let box = c.bounds()
+    let d = box.max.sub(box.min)
+    let cell = a.key("cell", fmax(d.x, fmax(d.y, d.z)) / (44.0 * b.detail))?
+    if cell <= 0.0 { fail fault(l.no, "cell must be above 0") }
+    let s = c.mesh(cell)
+    if s.faces() == 0 { fail fault(l.no, "blob `${l.name}` comes out empty; are its lumps bigger than cell=${digits(cell)}?") }
+    let loose = a.key("simplify", 0.05)?
+    if loose > 0.0 { s.decimate(200, cell * loose) }
+    s.paint(look)
+    a.items.push(("smooth", .Num { v: a.key("smooth", 60.0)? }))
+    a.used.push(false)
+    b.settle(l.name, mut a, move s, .None)?
+}
+fn Builder.combine(mut b: Builder, l: Line) needs { std.tasks.Tasks } fails { Bad } {
+    let a = b.args(l)?
+    let t = b.latest(l.name, l.no)?
+    if b.kit.parts[t].body.faces() == 0 { fail fault(l.no, "`${l.name}` is a group; ${l.verb} works on one part") }
+    let given = a.has("mat") || a.has("color")
+    for i in a.items { if i.0.is_empty() { if i.1 is .Word { v } { if b.finish_of(v) is .Some(_) || colour(v) is .Some(_) { given = true } } } }
+    let look = if given { b.look(mut a)? } else { b.kit.parts[t].body.mat[0] }
+    let (s, line_up) = b.make(mut a)?
+    s.paint(look)
+    let smooth: f32 = 0.0
+    b.change(mut a, mut s, mut smooth)?
+    let (_, logic) = b.placed(mut a, mut s, line_up)?
+    a.finish()?
+    s.transform(b.frame[t].inverse().mul(b.pre).mul(logic))
+    let was = b.kit.parts[t].body.open_edges()
+    let r = boolean(b.kit.parts[t].body, s, if l.verb == "cut" { .Cut } else if l.verb == "join" { .Union } else { .Common })
+    if r.faces() == 0 { fail fault(l.no, "nothing of `${l.name}` is left after this ${l.verb}") }
+    if was == 0 && s.open_edges() == 0 && r.open_edges() > 0 {
+        // Exact cutting left a crack: rebuild the shape from distance fields instead.
+        let box = b.kit.parts[t].body.bounds()
+        let c = Clay {}
+        c.add_solid(b.kit.parts[t].body, Lump {})
+        c.add_solid(s, Lump { mode: if l.verb == "cut" { .Carve } else if l.verb == "join" { .Add } else { .Keep } })
+        let m = b.kit.parts[t].body.mat[0]
+        r = c.mesh(box.max.sub(box.min).length() / 90.0)
+        r.paint(m)
+    }
+    b.kit.parts[t].body = move r
+}
+fn Builder.edit(mut b: Builder, l: Line) needs { std.tasks.Tasks } fails { Bad } {
+    let who = b.named(l.name)
+    if who.len() == 0 { fail b.missing(l.name, l.no) }
+    for t in who {
+        let a = b.args(l)?
+        let i = t.to_u64()
+        let s = b.kit.parts[i].body.clone()
+        s.transform(b.to_logic[i])
+        let smooth = b.kit.parts[i].smooth
+        b.change(mut a, mut s, mut smooth)?
+        if a.has("mat") || a.has("color") { s.paint(b.look(mut a)?) }
+        a.finish()?
+        s.transform(b.to_logic[i].inverse())
+        b.kit.parts[i].body = move s
+        b.kit.parts[i].smooth = smooth
+    }
+}
+fn Builder.bone_named(b: Builder, name: str, no: u32) -> u64 fails { Bad } {
+    let i = b.kit.bones.len()
+    let known: Vec<str> = []
+    while i > 0 {
+        i -= 1
+        if b.kit.bones[i].name == name || b.kit.bones[i].name == "${name}${b.suffix}" { return i }
+        known.push(b.kit.bones[i].name.clone())
+    }
+    fail fault(no, "there is no bone `${name}`${meant(name, known)}")
+}
+fn Builder.bone(mut b: Builder, l: Line) fails { Bad } {
+    let a = b.args(l)?
+    let m = b.pre.mul(b.here())
+    let parent: i32 = -1
+    if a.word("parent") is .Some(p) { parent = b.bone_named(p, l.no)?.to_i32() } else if a.word("in") is .Some(p) { parent = b.bone_named(p, l.no)?.to_i32() }
+    let head = if a.has("from") || parent < 0 { m.transform_point3(a.vec("from", math.Vec3.ZERO)?) } else { b.kit.bones[parent.to_u64()].tail }
+    let tail = m.transform_point3(a.vec("to", math.Vec3.Y)?)
+    let reach = a.key("r", 0.0)?
+    a.finish()?
+    b.kit.bones.push(Bone { name: "${l.name}${b.suffix}", parent, head, tail, reach })
+}
+fn Builder.anim(mut b: Builder, l: Line) fails { Bad } {
+    let a = b.args(l)?
+    let time = a.key("time", 1.0)?
+    if time <= 0.0 { fail fault(l.no, "time must be above 0 seconds") }
+    let ease = a.key("ease", 0.0)? != 0.0
+    let phase = a.key("phase", 0.0)?
+    let channels: Vec<Vec<f32>> = []
+    for k in ["rx", "ry", "rz", "x", "y", "z", "scale"] {
+        let v = a.nums(k)?
+        // A single number means from rest to there.
+        if v.len() == 1 { v = [if k == "scale" { 1.0f32 } else { 0.0f32 }, v[0]] }
+        channels.push(move v)
+    }
+    let swing: Vec<(u64, f32)> = []
+    for k in ["spin", "swing"] {
+        let .Some(i) = a.find(k) else { continue }
+        let n: f32 = 1.0
+        let ax: u32 = 0
+        if a.items[i].1 is .List { items } { for q in items { if q is .Word { v } { ax = axis_word(v) ?? 0 } else if q is .Num { v } { n = v } } } else if a.items[i].1 is .Word { v } { ax = axis_word(v) ?? 0 } else if a.items[i].1 is .Num { v } { n = v }
+        if k == "spin" { channels[ax.to_u64()] = [0.0, 360.0 * n] } else { swing.push((ax.to_u64(), n)) }
+    }
+    a.finish()?
+    let who: Vec<(u32, bool, bool)> = []
+    for i in b.named(l.shape) { who.push((i, false, b.flipped[i.to_u64()])) }
+    if who.len() == 0 { for i in 0..b.kit.bones.len() {
+        let n = b.kit.bones[i].name
+        if (if b.suffix.is_empty() { n == l.shape || n.starts_with("${l.shape}_") } else { n == "${l.shape}${b.suffix}" }) { who.push((i.to_u32(), true, n.ends_with("_b"))) }
+    } }
+    if who.len() == 0 { fail b.missing(l.shape, l.no) }
+    for g in 0..3u64 {
+        let base = g * 3
+        let count: u64 = if g == 2 { 1 } else { 3 }
+        let n: u64 = 0
+        for c in base..base + count {
+            let v = channels[c]
+            if v.len() < 2 { continue }
+            let big: f32 = 0.0
+            if g == 0 { for i in 1..v.len() { big = fmax(big, (v[i] - v[i - 1]).abs()) } }
+            n = std.num.max(n, (v.len() - 1) * if ease { 6 } else { 1 } * std.num.max((big / 90.0).ceil().to_u64(), 1))
+        }
+        if g == 0 && swing.len() > 0 { n = std.num.max(n, 12) }
+        if n == 0 { continue }
+        let times: Vec<f32> = []
+        let values: Vec<math.Vec3> = []
+        for i in 0..=n {
+            let t = i.to_f32() / n.to_f32()
+            times.push(t * time)
+            let x = [0.0f32, 0.0f32, 0.0f32]
+            for c in 0..count {
+                let v = channels[base + c]
+                if v.len() < 2 { continue }
+                let f = t * (v.len() - 1).to_f32()
+                let k = std.num.min(f.to_u64(), v.len() - 2)
+                let s = f - k.to_f32()
+                x[c] = mix(v[k], v[k + 1], if ease { step(0.0, 1.0, s) } else { s })
+            }
+            if g == 0 { for w in swing { x[w.0] += w.1 * ((t + phase) * std.f32.TAU).sin() } }
+            values.push(if g == 2 { math.Vec3.splat(x[0]) } else { v3(x[0], x[1], x[2]) })
+        }
+        for w in who {
+            // A mirrored part moves as its reflection does.
+            let v = if !w.2 || g == 2 { values.clone() } else if g == 0 { [v3(q.x, -q.y, -q.z) for q in values] } else { [v3(-q.x, q.y, q.z) for q in values] }
+            b.kit.motions.push(Motion { clip: l.name.clone(), target: w.0, bone: w.1, path: if g == 0 { .Rotation } else if g == 1 { .Translation } else { .Scale }, times: times.clone(), values: move v })
+            if !w.1 { b.kit.parts[w.0.to_u64()].moves = true }
+        }
+    }
+}
+
+/// Builds the parts of a recipe. All mistakes found come back together, one sentence per line, each with its line number.
+pub fn build(r: Recipe) -> Kit needs { std.tasks.Tasks } fails { Bad } {
+    let b = Builder {}
+    b.kit.name = r.name.clone()
+    // Parameters come first so that the whole recipe sees them.
+    for l in r.lines { if l.verb == "param" { for a in l.args {
+        if a.key.is_empty() { fail fault(l.no, "write parameters as `param NAME=VALUE`") }
+        let v = b.eval(a.value, l.no)?
+        b.vars.push((a.key.clone(), move v))
+    } } }
+    b.run(r.lines)
+    if b.errors.len() > 0 { fail Bad { text: std.text.join(b.errors, "\n") } }
+    if b.kit.parts.len() == 0 { fail Bad { text: "the recipe makes no parts; start with a line such as `body: box (1, 1, 1) mat=oak`" } }
+    move b.kit
+}
+/// Recipe text to parts. `settings` overrides parameters, as in `size=2 planks=5`.
+pub fn build_text(text: str, settings: str) -> Kit needs { std.tasks.Tasks } fails { Bad } {
+    let r = parse_recipe(text)?
+    if !settings.trim().is_empty() { r.set(settings)? }
+    build(r)?
+}
