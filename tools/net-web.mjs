@@ -10,7 +10,7 @@ await new Promise(r => srv.once('listening', r))
 const cache = process.env.PLAYWRIGHT_BROWSERS_PATH || join(homedir(), 'Library/Caches/ms-playwright')
 const exe = process.env.CHROME || readdirSync(cache).filter(d => /^chromium-\d+$/.test(d)).sort().reverse().flatMap(d => ['chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing', 'chrome-mac/Chromium.app/Contents/MacOS/Chromium', 'chrome-linux/chrome', 'chrome-linux64/chrome'].map(p => join(cache, d, p))).find(existsSync)
 const found = {}, note = (who, s) => { for (const l of s.split('\n')) if (l) { console.log(`${who}: ${l}`); const m = l.match(/net: result (\{.*\})/); if (m) found[who] = JSON.parse(m[1]) } }
-const relay = spawn('build/relay', [String(port)], { stdio: ['ignore', 'pipe', 'inherit'] }); relay.stdout.on('data', d => note('relay', String(d)))
+const relay = spawn('build/relay', [String(port)], { stdio: ['ignore', 'ignore', 'pipe'] }); relay.stderr.on('data', d => note('relay', String(d)))
 const set = { BONES_AUTO: '1', BONES_TICKS: ticks, BONES_PLAYERS: '2', BONES_ROOM: code, BONES_RELAY: `ws://127.0.0.1:${port}`, BONES_LAG: lag }
 await new Promise(r => setTimeout(r, 400))
 const native = spawn(join('build', game), [], { env: { ...process.env, ...set, BONES_NET: 'host', BONES_NAME: 'native', BONES_HEADLESS: '1', BONES_SIZE: '640x360' }, stdio: ['ignore', 'ignore', 'pipe'] }); native.stderr.on('data', d => note('native', String(d)))
