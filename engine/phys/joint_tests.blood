@@ -1,0 +1,102 @@
+namespace phys
+
+/// A 2 kg bar, a metre long along x, whose left end is at `at`.
+fn bar(mut w: World, at: math.Vec3) -> u32 {
+    let s = w.box(v3(1.0, 0.1, 0.1))
+    w.add(BodyDesc { shape: s, pos: at.add(v3(0.5, 0.0, 0.0)), mass: 2.0 })
+}
+test "a pendulum on a ball joint keeps its length and nearly its height" {
+    let w = World.new()
+    let b = bar(mut w, V0)
+    let _ = w.ball_joint(WORLD, b, V0)
+    let top = -BIG
+    provide { std.tasks.PoolTasks } {
+        for t in 0..300 {
+            w.step()
+            assert w.to_world(b, v3(-0.5, 0.0, 0.0)).length() < 0.01
+            if t > 60 { top = fmax(top, w.position(b).y) }
+        }
+    }
+    assert top > -0.12 && top < 0.02
+}
+test "a hinge turns only about its axis, stops at its limits and follows its motor" {
+    let w = World.new()
+    let b = bar(mut w, V0)
+    let j = w.hinge(WORLD, b, V0, v3(0.0, 0.0, 1.0), -0.7, 0.4)
+    provide { std.tasks.PoolTasks } { run(mut w, 240) }
+    assert (w.joint_state(j).1.x + 0.7).abs() < 0.02
+    w.drive(j, 3, Drive { mode: .Speed, target: 2.0, most: 100.0 })
+    provide { std.tasks.PoolTasks } { run(mut w, 15) }
+    assert (w.spin_of(b).z - 2.0).abs() < 0.05
+    provide { std.tasks.PoolTasks } { run(mut w, 120) }
+    assert (w.joint_state(j).1.x - 0.4).abs() < 0.02 && w.position(b).z.abs() < 0.005
+    // Too weak a motor cannot lift it: the bar needs 9.8 Nm.
+    w.drive(j, 3, Drive { mode: .Speed, target: 2.0, most: 5.0 })
+    provide { std.tasks.PoolTasks } { run(mut w, 180) }
+    assert w.joint_state(j).1.x < -0.65
+}
+test "a slider slides, its spring settles where it should and its ends hold" {
+    let w = World.new()
+    let s = w.box(v3(0.5, 0.5, 0.5))
+    let b = w.add(BodyDesc { shape: s, mass: 4.0, spin: v3(1.0, 2.0, 3.0) })
+    let j = w.slider(WORLD, b, V0, UP, -1.0, 1.0)
+    provide { std.tasks.PoolTasks } { run(mut w, 120) }
+    assert (w.joint_state(j).0.x + 1.0).abs() < 0.02 && w.position(b).x.abs() < 0.005 && w.rotation(b).w > 0.999
+    w.drive(j, 0, Drive { mode: .Spring, target: 0.5, hertz: 4.0, damping: 1.0 })
+    provide { std.tasks.PoolTasks } { run(mut w, 180) }
+    // A 4 Hz spring sags by g / w² = 15.5 mm.
+    assert (w.position(b).y - 0.4845).abs() < 0.005
+}
+test "welded planks stay one piece, a rope only pulls, a cone holds" {
+    let w = World.new()
+    let (a, b) = (bar(mut w, V0), bar(mut w, v3(1.0, 0.0, 0.0)))
+    let _ = w.weld(WORLD, a, V0)
+    let _ = w.weld(a, b, v3(1.0, 0.0, 0.0))
+    let s = w.sphere(0.1)
+    let ball = w.add(BodyDesc { shape: s, pos: v3(0.0, 4.0, 3.0), mass: 1.0 })
+    let r = w.rope(WORLD, ball, v3(0.0, 4.0, 3.0), v3(0.0, 4.0, 3.0), 0.0, 2.0)
+    let c = bar(mut w, v3(0.0, 0.0, -5.0))
+    let k = w.cone_twist(WORLD, c, v3(0.0, 0.0, -5.0), v3(1.0, 0.0, 0.0), 0.5, -0.2, 0.2)
+    provide { std.tasks.PoolTasks } { run(mut w, 300) }
+    assert w.position(b).y > -0.06 && (w.position(b).x - 1.5).abs() < 0.01
+    assert (w.joint_state(r).0.x - 2.0).abs() < 0.02
+    let x = w.to_world(c, v3(0.5, 0.0, 0.0)).sub(w.to_world(c, v3(-0.5, 0.0, 0.0)))
+    assert (x.x.acos() - 0.5).abs() < 0.03 && w.joint_state(k).1.x.abs() < 0.22
+}
+test "a six axis joint frees what it is told to" {
+    let w = World.new()
+    w.gravity = V0
+    let s = w.box(v3(0.5, 0.5, 0.5))
+    let b = w.add(BodyDesc { shape: s, vel: v3(3.0, 3.0, 3.0), spin: v3(2.0, 2.0, 2.0) })
+    let j = w.join(JointDesc { a: WORLD, b, at: V0, lin_lo: v3(1.0, -0.5, 0.0), lin_hi: v3(-1.0, 0.5, 0.0), ang_lo: v3(0.0, -0.3, 0.0), ang_hi: v3(0.0, 0.3, 0.0) })
+    provide { std.tasks.PoolTasks } { run(mut w, 60) }
+    let (p, r) = w.joint_state(j)
+    assert p.x > 1.0 && p.y.abs() < 0.52 && p.z.abs() < 0.01
+    assert r.x.abs() < 0.02 && r.y.abs() < 0.33 && r.z.abs() < 0.02
+}
+test "an overloaded joint breaks and says so" {
+    let w = World.new()
+    let s = w.box(v3(1.0, 1.0, 1.0))
+    let b = w.add(BodyDesc { shape: s, mass: 10.0 })
+    let j = w.weld(WORLD, b, V0)
+    w.set_break(j, 300.0, 0.0)
+    provide { std.tasks.PoolTasks } { run(mut w, 30) }
+    // It carries 98 N.
+    assert w.joint_alive(j) && (w.joint_load(j).0 - 98.1).abs() < 2.0
+    let heard = false
+    provide { std.tasks.PoolTasks } {
+        for _t in 0..30 {
+            w.push(b, v3(0.0, -400.0, 0.0))
+            w.step()
+            if w.broken.contains(j) { heard = true }
+        }
+    }
+    assert heard && !w.joint_alive(j) && w.position(b).y < -0.5
+}
+test "a ragdoll falls, keeps its limbs together and comes to rest" {
+    let w = floor_world()
+    let d = w.ragdoll(person(v3(0.0, 0.3, 0.0), QI, 1.8), RagdollDesc { vel: v3(1.0, 0.0, 0.5) })
+    provide { std.tasks.PoolTasks } { run(mut w, 600) }
+    for i in 0..d.joints.len() { if d.joints[i] != NONE { assert w.joint_state(d.joints[i]).0.length() < 0.02 } }
+    for b in d.bodies { assert !w.is_awake(b) && w.position(b).y > 0.02 && w.position(b).y < 0.5 }
+}

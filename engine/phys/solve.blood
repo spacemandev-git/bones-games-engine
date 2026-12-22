@@ -28,8 +28,8 @@ const SLEEP_TIME: f32 = 0.5
 /// Motion of a body as it stands in the shared state.
 @derive(Copy) struct Motion { v: math.Vec3, w: math.Vec3, d: math.Vec3, q: math.Quat }
 /// Where a body ends the tick.
-@derive(Copy) struct Landing { x: math.Vec3, q: math.Quat, m: math.Mat3, v: math.Vec3, w: math.Vec3, still: f32 }
-const LANDING0: Landing = Landing { x: math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }, q: math.Quat { x: 0.0, y: 0.0, z: 0.0, w: 1.0 }, m: math.Mat3 { x_axis: math.Vec3 { x: 1.0, y: 0.0, z: 0.0 }, y_axis: math.Vec3 { x: 0.0, y: 1.0, z: 0.0 }, z_axis: math.Vec3 { x: 0.0, y: 0.0, z: 1.0 } }, v: math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }, w: math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }, still: 0.0 }
+@derive(Copy) struct Landing { x: math.Vec3, q: math.Quat, m: math.Mat3, v: math.Vec3, w: math.Vec3, still: f32, stray: bool }
+const LANDING0: Landing = Landing { x: math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }, q: math.Quat { x: 0.0, y: 0.0, z: 0.0, w: 1.0 }, m: math.Mat3 { x_axis: math.Vec3 { x: 1.0, y: 0.0, z: 0.0 }, y_axis: math.Vec3 { x: 0.0, y: 1.0, z: 0.0 }, z_axis: math.Vec3 { x: 0.0, y: 0.0, z: 1.0 } }, v: math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }, w: math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }, still: 0.0, stray: false }
 
 @derive(Copy, Eq) enum Op { Speed, WarmJoints, Warm, Joints, Contacts, Move, LooseJoints, Loose, Bounce }
 /// A step every thread helps with: units `lo..hi`, taken `grain` at a time. The next stage starts when all are done.
@@ -233,7 +233,7 @@ fn World.solve(mut w: World, awake: [u32]) needs { std.tasks.Tasks } {
             for k in 0..out.len() / BLOCK {
                 let i = c * 16 + k
                 let q = lanes[i]
-                let push = [[0.0f32; 4]; 7]
+                let push = [[0.0f32; 4]; 8]
                 for l in 0..4u64 {
                     if q.at[l] == NONE {
                         for f in 0..F_COUNT { out[k * BLOCK + f * 4 + l] = 0.0 }
@@ -248,7 +248,7 @@ fn World.solve(mut w: World, awake: [u32]) needs { std.tasks.Tasks } {
                     push[5][l] = m.jt.dot(m.n.cross(t))
                     push[6][l] = m.jw
                 }
-                for z in 0..7u64 { save_push(imp, i * WORDS + z * 2, std.simd.f32x4.from_array(push[z])) }
+                for z in 0..8u64 { save_push(imp, i * WORDS + z * 2, std.simd.f32x4.from_array(push[z])) }
             }
         }
     }
@@ -321,6 +321,7 @@ fn World.solve(mut w: World, awake: [u32]) needs { std.tasks.Tasks } {
                 let d = i * BLOCK
                 o[0].m[k].jt = v3(data[d + F_T * 4 + l], data[d + F_T * 4 + 4 + l], data[d + F_T * 4 + 8 + l]).scale(a).add(v3(data[d + F_U * 4 + l], data[d + F_U * 4 + 4 + l], data[d + F_U * 4 + 8 + l]).scale(b))
                 o[0].m[k].jw = t
+                o[0].m[k].hit = std.simd.f32x4.to_array(load_push(imp, i * WORDS + 14))[l]
             }
         }
     }
@@ -350,7 +351,10 @@ fn World.solve(mut w: World, awake: [u32]) needs { std.tasks.Tasks } {
         w.still[i] = land[k].still
         w.force[i] = V0
         w.torque[i] = V0
+        // Knocked out of the box the trees hold: casts must find it all the same.
+        if land[k].stray { w.place(i) }
     }
+    w.sync()
     for j in w.broken.clone() { w.remove_joint(j) }
     w.stats = Stats { bodies: (w.kind.len() - w.free.len()).to_u32(), awake: awake.len().to_u32(), pairs: w.pairs.len().to_u32(), contacts: refs.len().to_u32(), colors: (cc.start.len() - 1).to_u32(), joints: live.len().to_u32() }
     w.s = s
@@ -459,11 +463,13 @@ fn move_on(b: Slot, st: [Atomic<u64>], h: f32) {
 fn World.land(w: World, b: Slot, s: Motion) -> Landing {
     let i = b.body.to_u64()
     let q = qunit(qq(s.q, b.q))
-    let l = Landing { x: b.x.add(s.d), q, m: mat(q), v: s.v, w: s.w, still: 0.0 }
+    let l = Landing { x: b.x.add(s.d), q, m: mat(q), v: s.v, w: s.w, still: 0.0, stray: false }
     if b.im == 0.0 { return l }
     let sh = w.pool.shapes[w.shape[i].to_u64()]
     let d = s.d.length()
     if d > 0.5 * sh.inner { l.x = mad(b.x, s.d, w.travel(b, s.d.scale(1.0 / d), d) / d) }
+    let off = l.x.sub(b.x).sub(w.vel[i].scale(TICK))
+    l.stray = off.dot(off) > 0.0025
     let pace = s.v.length() + s.w.length() * sh.reach
     if w.flags[i] & NO_SLEEP == 0 {
         // A twitch inside a big heap costs some rest, not all of it.
@@ -512,18 +518,21 @@ fn World.report(mut w: World) {
         let key = w.pairs[i]
         let (a, b) = (key >> 32, key & 0xffffffff)
         let (c, k) = (i / CHUNK, i % CHUNK)
+        let (lo, hi) = (w.now[c].first[k].to_u64(), w.now[c].first[k + 1].to_u64())
         let (was, is_) = (w.touch[i] != 0, w.now[c].touch[k] != 0)
-        w.touch[i] = w.now[c].touch[k]
+        // They were apart when the tick began and met during it.
+        if !is_ { for z in lo..hi { if w.now[c].m[z].hit > 0.0 { is_ = true } } }
+        w.touch[i] = if is_ { 1 } else { 0 }
         let f = w.flags[a] | w.flags[b]
         if f & (TRIGGER | EVENTS) == 0 || (!was && !is_) { continue }
         let e = Event { phase: if !was { .Enter } else if is_ { .Stay } else { .Exit }, a: a.to_u32(), b: b.to_u32(), trigger: f & TRIGGER != 0, pos: w.pos[b] }
         let (p, count) = (V0, 0.0f32)
-        for z in w.now[c].first[k].to_u64()..w.now[c].first[k + 1].to_u64() {
+        for z in lo..hi {
             let m = w.now[c].m[z]
             e.nrm = if m.a.to_u64() == a { m.n } else { m.n.neg() }
+            e.impulse += m.hit
             for q in 0..m.count.to_u64() {
                 p = p.add(mv(w.m[m.a.to_u64()], m.la[q]).add(w.pos[m.a.to_u64()]))
-                e.impulse += m.jn[q]
                 count += 1.0
             }
         }
