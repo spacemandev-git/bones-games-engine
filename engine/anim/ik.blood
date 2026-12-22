@@ -1,0 +1,229 @@
+/// Reaching: limbs, chains, gazes and feet on uneven ground. Everything works in model space unless it says world.
+/// Functions take a pose and its `world` transforms together and leave both up to date.
+namespace anim
+
+/// Recomputes model-space transforms from joint `first` on.
+fn refresh(r: Rig, pose: [Xf], mut world: [Xf], first: u64) {
+    for i in first..pose.len() {
+        let p = r.parent[i]
+        world[i] = if p < 0 { pose[i] } else { world[p.to_u64()].mul(pose[i]) }
+    }
+}
+/// Turns one joint to a model-space rotation, carrying its children along.
+pub fn turn_to(r: Rig, mut pose: [Xf], mut world: [Xf], joint: u64, q: math.Quat) {
+    let p = r.parent[joint]
+    pose[joint].q = if p < 0 { q } else { local_rot(world[p.to_u64()], q) }
+    refresh(r, pose, mut world, joint)
+}
+/// Bends the middle joint of three so that `tip` reaches `goal`; `pole` is the direction the middle joint points, or zero
+/// to keep the way it bends now. The tip keeps its own rotation. `weight` 0..1 blends the reach in.
+pub fn reach(r: Rig, mut pose: [Xf], mut world: [Xf], root: u64, mid: u64, tip: u64, goal: math.Vec3, pole: math.Vec3, weight: f32) {
+    if weight <= 0.0 { return }
+    let (a, b, c) = (world[root].p, world[mid].p, world[tip].p)
+    let target = mix_v(c, goal, sat(weight))
+    let bend = if pole.length_sq() > 1.0e-6 { pole } else {
+        let axis = c.sub(a)
+        let k = b.sub(a).dot(axis) / std.f32.max(axis.length_sq(), 1.0e-8)
+        let out = b.sub(a.add(axis.scale(k)))
+        if out.length_sq() > 1.0e-7 { out } else { math.Vec3.NEG_Z }
+    }
+    let (l1, l2) = (a.distance(b), b.distance(c))
+    let (g, h) = two_bone(a, target, l1, l2, bend)
+    let keep = world[tip].q
+    // Swing each bone from where it points to where it must, leaving its twist alone.
+    let d1 = rot(g, math.Vec3.NEG_Y)
+    turn_to(r, mut pose, mut world, root, math.Quat.from_rotation_arc(b.sub(a), d1).mul(world[root].q))
+    let d2 = rot(h, math.Vec3.NEG_Y)
+    turn_to(r, mut pose, mut world, mid, math.Quat.from_rotation_arc(world[tip].p.sub(world[mid].p), d2).mul(world[mid].q))
+    turn_to(r, mut pose, mut world, tip, keep)
+}
+/// Puts a hand at a place, turned as `grip` says if given. `side` 0 left, 1 right; needs a humanoid.
+pub fn hand_to(r: Rig, mut pose: [Xf], mut world: [Xf], side: u32, goal: math.Vec3, grip: Option<math.Quat>, weight: f32) {
+    let o = side * RIGHT
+    let out: f32 = if side == 0 { -1.0 } else { 1.0 }
+    let tip = r.of(HAND + o).to_u64()
+    let was = world[tip].q
+    let chest = if r.of(CHEST) >= 0 { r.of(CHEST).to_u64() } else { r.of(HIPS).to_u64() }
+    let up = world[chest].q.mul(r.stand[chest].conjugate())
+    reach(r, mut pose, mut world, r.of(ARM + o).to_u64(), r.of(FORE + o).to_u64(), tip, goal, rot(up, v3(0.5 * out, -0.75, 0.45)), weight)
+    if grip is .Some(q) { turn_to(r, mut pose, mut world, tip, mix_q(was, q, weight)) }
+}
+
+/// How far a joint may swing from its bind pose and twist about its bone, radians.
+@derive(Copy) pub struct Limit { pub swing: f32 = 3.2, pub twist: f32 = 3.2 }
+/// Keeps a rotation (relative to the bind pose, bone along `axis`) inside a limit.
+pub fn Limit.hold(l: Limit, q: math.Quat, axis: math.Vec3) -> math.Quat {
+    let d = q.x * axis.x + q.y * axis.y + q.z * axis.z
+    let twist = unit(math.Quat { x: axis.x * d, y: axis.y * d, z: axis.z * d, w: q.w })
+    let swing = q.mul(twist.conjugate())
+    let (s, t) = (quat_log(swing), quat_log(twist))
+    let (sl, tl) = (s.length(), t.length())
+    let s1 = if sl > l.swing { quat_exp(s.scale(l.swing / sl)) } else { swing }
+    let t1 = if tl > l.twist { quat_exp(t.scale(l.twist / tl)) } else { twist }
+    unit(s1.mul(t1))
+}
+/// Cyclic coordinate descent: turns the joints of a chain, listed from the root, until its last joint nears `goal`.
+/// `limits` has one entry per joint or is empty. Returns the distance left. Good for tails, tentacles, backs and necks.
+pub fn chain_to(r: Rig, mut pose: [Xf], mut world: [Xf], chain: [u32], goal: math.Vec3, limits: [Limit], rounds: u32) -> f32 {
+    let tip = chain[chain.len() - 1].to_u64()
+    for _n in 0..rounds {
+        for k in 1..chain.len() {
+            let i = chain.len() - 1 - k
+            let j = chain[i].to_u64()
+            let (at, end) = (world[j].p, world[tip].p)
+            if end.distance(goal) < 0.0005 { return end.distance(goal) }
+            let q = math.Quat.from_rotation_arc(end.sub(at), goal.sub(at))
+            turn_to(r, mut pose, mut world, j, unit(q.mul(world[j].q)))
+            if limits.len() > i {
+                let bone = r.rest[chain[i + 1].to_u64()].p.normalize_or_zero()
+                let rel = limits[i].hold(r.rest[j].q.conjugate().mul(pose[j].q), bone)
+                pose[j].q = unit(r.rest[j].q.mul(rel))
+                refresh(r, pose, mut world, j)
+            }
+        }
+    }
+    world[tip].p.distance(goal)
+}
+/// Forward and backward reaching (Aristidou and Lasenby, 2011) on bare points, for ropes, spines and legs of any count.
+/// The first point stays; segment lengths are kept.
+pub fn fabrik(mut p: [math.Vec3], goal: math.Vec3, rounds: u32) {
+    let n = p.len()
+    let len: Vec<f32> = [p[i].distance(p[i + 1]) for i in 0..n - 1]
+    let root = p[0]
+    for _n in 0..rounds {
+        if p[n - 1].distance(goal) < 0.0005 { return }
+        p[n - 1] = goal
+        for k in 1..n {
+            let i = n - 1 - k
+            p[i] = p[i + 1].add(p[i].sub(p[i + 1]).normalize_or_zero().scale(len[i]))
+        }
+        p[0] = root
+        for i in 1..n { p[i] = p[i - 1].add(p[i].sub(p[i - 1]).normalize_or_zero().scale(len[i - 1])) }
+    }
+}
+/// Turns joints of a chain so they pass through given points, one per joint.
+pub fn follow(r: Rig, mut pose: [Xf], mut world: [Xf], chain: [u32], points: [math.Vec3]) {
+    for i in 0..chain.len() - 1 {
+        let (j, c) = (chain[i].to_u64(), chain[i + 1].to_u64())
+        turn_to(r, mut pose, mut world, j, unit(math.Quat.from_rotation_arc(world[c].p.sub(world[j].p), points[i + 1].sub(points[i])).mul(world[j].q)))
+    }
+}
+
+/// Turns chest, neck and head towards a model-space point. `yaw` and `pitch` are the largest turns in degrees; beyond
+/// them the gaze stops at the edge, and lets go when the target is behind.
+pub fn look_at(r: Rig, mut pose: [Xf], mut world: [Xf], goal: math.Vec3, weight: f32, yaw: f32, pitch: f32) {
+    if !r.is_humanoid() || weight <= 0.0 { return }
+    let head = r.of(HEAD).to_u64()
+    let hips = r.of(HIPS).to_u64()
+    let body = world[hips].q.mul(r.stand[hips].conjugate())
+    // The body's heading only: looking should not lean with the hips.
+    let f = rot(body, math.Vec3.NEG_Z)
+    let facing = math.Quat.from_rotation_y(std.f32.atan2(-f.x, -f.z))
+    let to = rot(facing.conjugate(), goal.sub(world[head].p.add(v3(0.0, 0.08 * r.hip_height, 0.0))))
+    let turn = std.f32.atan2(-to.x, -to.z)
+    let up = std.f32.atan2(to.y, std.f32.hypot(to.x, to.z))
+    let near = 1.0 - smooth(2.3, 2.9, turn.abs())
+    let w = weight * near
+    let (y, p) = (turn.clamp(-deg(yaw), deg(yaw)), up.clamp(-deg(pitch), deg(pitch)))
+    let aim = facing.mul(math.Quat.from_rotation_y(y)).mul(math.Quat.from_rotation_x(p))
+    for part in [(CHEST, 0.22f32, 0.10f32), (NECK, 0.6f32, 0.5f32), (HEAD, 1.0f32, 1.0f32)] {
+        if r.of(part.0) < 0 { continue }
+        let j = r.of(part.0).to_u64()
+        let now = world[j].q.mul(r.stand[j].conjugate())
+        let share = if part.0 == HEAD { aim } else { facing.mul(math.Quat.from_rotation_y(y * part.1)).mul(math.Quat.from_rotation_x(p * part.2)) }
+        let q = if part.0 == CHEST { math.Quat.from_rotation_y(y * part.1).mul(now) } else { share }
+        turn_to(r, mut pose, mut world, j, mix_q(now, q, w).mul(r.stand[j]))
+    }
+}
+
+@derive(Copy) struct Grip { held: bool = false, at: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }, slip: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }, lift: f32 = 0.0, normal: math.Vec3 = math.Vec3 { x: 0.0, y: 1.0, z: 0.0 } }
+/// Plants feet on real ground: holds each one still while the motion says it stands, matches height and slope, and lowers
+/// the hips until the lower foot reaches. Keep one per character.
+@derive(Copy) pub struct Feet {
+    /// Vertical hip correction in use, metres.
+    pub hips: f32 = 0.0
+    /// Farthest a foot may be held behind its animated place before it lets go, metres.
+    pub leash: f32 = 0.18
+    /// Lowest and highest ground difference followed, metres.
+    pub depth: f32 = 0.5
+    fresh: bool = true
+    grip: [Grip; 2] = [Grip {}; 2]
+}
+/// Forgets held feet, after a teleport.
+pub fn Feet.reset(mut f: Feet) { f.fresh = true }
+/// `at` is the character's world transform with `at.p.y` on the ground under it, `contacts` the planted feet
+/// (`Anim.contacts`, `Stride.contacts`), `ground` the height at a world x, z. For casts pass a closure that casts down.
+pub fn Feet.tick(mut f: Feet, r: Rig, mut pose: [Xf], mut world: [Xf], at: Xf, contacts: u8, dt: f32, ground: |f32, f32| -> f32 from {}) {
+    if !r.is_humanoid() { return }
+    let back = at.inverse()
+    let goal: [math.Vec3; 2] = [math.Vec3.ZERO; 2]
+    let tilt: [math.Quat; 2] = [math.Quat.IDENTITY; 2]
+    let low: f32 = 1.0e9
+    let hip_at = r.of(HIPS).to_u64()
+    for s in 0..2u64 {
+        let o = (s * 8).to_u32()
+        let foot = r.of(FOOT + o).to_u64()
+        let sole = r.sole(s)
+        let g = f.grip[s]
+        let here = at.point(world[foot].p)
+        let planted = (contacts >> s.to_u8()) & 1 == 1
+        if f.fresh { g = Grip {} }
+        if planted && !g.held {
+            g.held = true
+            g.at = here.add(g.slip)
+        }
+        if g.held {
+            g.slip = v3(g.at.x - here.x, 0.0, g.at.z - here.z)
+            if !planted || g.slip.length() > f.leash * r.hip_height { g.held = false }
+        }
+        // A released foot returns to the motion without a jump.
+        if !g.held { g.slip = g.slip.scale((-dt * 14.0).exp()) }
+        let p = here.add(g.slip)
+        let fwd = rot(at.q.mul(world[foot].q).mul(r.stand[foot].conjugate()), math.Vec3.NEG_Z)
+        let flat = v3(fwd.x, 0.0, fwd.z).normalize_or_zero()
+        let (toe, heel) = (0.13 * r.hip_height, 0.05 * r.hip_height)
+        let side = v3(-flat.z, 0.0, flat.x).scale(0.05 * r.hip_height)
+        let (h, a, b) = (ground(p.x, p.z), ground(p.x + flat.x * toe, p.z + flat.z * toe), ground(p.x - flat.x * heel, p.z - flat.z * heel))
+        let (c, d) = (ground(p.x + side.x, p.z + side.z), ground(p.x - side.x, p.z - side.z))
+        // On a step's edge the foot stays level on the higher part.
+        let along = flat.scale(toe + heel).add(v3(0.0, (a - b).clamp(-0.12, 0.12), 0.0))
+        let across = side.scale(2.0).add(v3(0.0, (c - d).clamp(-0.06, 0.06), 0.0))
+        let n = across.cross(along).normalize_or_zero()
+        let lift = (std.f32.max(h, (a + b) * 0.5) - at.p.y).clamp(-f.depth, f.depth)
+        let quick = if f.fresh { 1.0 } else { 1.0 - (-dt * 22.0).exp() }
+        // While standing, height follows the ground exactly unless it jumps.
+        g.lift = if g.held && (lift - g.lift).abs() < 0.03 { lift } else { lerp(g.lift, lift, quick) }
+        g.normal = mix_v(g.normal, if n.y > 0.5 { n } else { math.Vec3.Y }, quick).normalize_or_zero()
+        let above = std.f32.max(world[foot].p.y - sole.ankle.y, 0.0)
+        let cling = 1.0 - smooth(0.02, 0.22, above / r.hip_height)
+        let slope = math.Quat.from_rotation_arc(math.Vec3.Y, mix_v(math.Vec3.Y, g.normal, cling).normalize_or_zero())
+        goal[s] = back.point(v3(p.x, here.y + g.lift, p.z).add(rot(slope, v3(0.0, sole.ankle.y, 0.0))).sub(v3(0.0, sole.ankle.y, 0.0)))
+        tilt[s] = at.q.conjugate().mul(slope).mul(at.q)
+        low = std.f32.min(low, g.lift + above * 0.6)
+        f.grip[s] = g
+    }
+    let drop = low.clamp(-f.depth, 0.10)
+    f.hips = if f.fresh { drop } else { lerp(f.hips, drop, 1.0 - (-dt * 11.0).exp()) }
+    f.fresh = false
+    // Lower further if a leg still cannot reach.
+    let need = f.hips
+    for s in 0..2u64 {
+        let o = (s * 8).to_u32()
+        let (t, m, e) = (world[r.of(THIGH + o).to_u64()].p, world[r.of(SHIN + o).to_u64()].p, world[r.of(FOOT + o).to_u64()].p)
+        let full = (t.distance(m) + m.distance(e)) * 0.995
+        let flat = std.f32.hypot(goal[s].x - t.x, goal[s].z - t.z)
+        if flat < full && f.grip[s].held { need = std.f32.min(need, goal[s].y + (full * full - flat * flat).sqrt() - t.y) }
+    }
+    let shift = std.f32.max(need, -f.depth)
+    let hp = r.parent[hip_at]
+    let parent = if hp < 0 { Xf {} } else { world[hp.to_u64()] }
+    pose[hip_at].p = parent.inverse().point(world[hip_at].p.add(v3(0.0, shift, 0.0)))
+    refresh(r, pose, mut world, hip_at)
+    for s in 0..2u64 {
+        let o = (s * 8).to_u32()
+        let foot = r.of(FOOT + o).to_u64()
+        let q = tilt[s].mul(world[foot].q)
+        reach(r, mut pose, mut world, r.of(THIGH + o).to_u64(), r.of(SHIN + o).to_u64(), foot, goal[s], math.Vec3.ZERO, 1.0)
+        turn_to(r, mut pose, mut world, foot, q)
+    }
+}

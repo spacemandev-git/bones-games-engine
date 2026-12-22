@@ -1,0 +1,137 @@
+/// Faces: a dozen named shapes, on the joints of generated heads or on morph targets, and lip movement from text.
+namespace anim
+
+pub const JAW: u64 = 0
+pub const SMILE: u64 = 1
+pub const WIDE: u64 = 2
+pub const ROUND: u64 = 3
+pub const PRESS: u64 = 4
+pub const BLINK_L: u64 = 5
+pub const BLINK_R: u64 = 6
+/// Eyelids drawn back.
+pub const STARE: u64 = 7
+pub const BROW_UP: u64 = 8
+/// Brows down and together, and up in the middle.
+pub const BROW_ANGRY: u64 = 9
+pub const BROW_SAD: u64 = 10
+/// Eyes to the right and up, -1..1.
+pub const LOOK_X: u64 = 11
+pub const LOOK_Y: u64 = 12
+pub const SHAPES: u64 = 13
+pub const SHAPE_NAMES: [str; 13] = ["jaw", "smile", "wide", "round", "press", "blink_l", "blink_r", "stare", "brow_up", "brow_angry", "brow_sad", "look_x", "look_y"]
+
+/// Shape weights, 0..1. A negative smile is a frown.
+@derive(Copy) pub struct Face { pub w: [f32; 13] = [0.0; 13] }
+pub fn Face.with(f: Face, shape: u64, weight: f32) -> Face {
+    let r = f
+    r.w[shape] = weight
+    r
+}
+/// The face that goes with a mood.
+pub fn Face.of(m: Mood) -> Face {
+    let f = Face {}
+    match m {
+        .Neutral => f
+        .Happy => f.with(SMILE, 1.0).with(BROW_UP, 0.4).with(JAW, 0.12)
+        .Sad => f.with(SMILE, -0.8).with(BROW_SAD, 1.0).with(BLINK_L, 0.25).with(BLINK_R, 0.25).with(LOOK_Y, -0.3)
+        .Angry => f.with(SMILE, -0.6).with(BROW_ANGRY, 1.0).with(PRESS, 0.5)
+        .Proud => f.with(SMILE, 0.45).with(BLINK_L, 0.2).with(BLINK_R, 0.2)
+        .Tired => f.with(BLINK_L, 0.55).with(BLINK_R, 0.55).with(SMILE, -0.25).with(BROW_SAD, 0.3)
+        .Scared => f.with(STARE, 1.0).with(BROW_SAD, 0.7).with(BROW_UP, 0.8).with(JAW, 0.25).with(WIDE, 0.5)
+        .Sneaky => f.with(SMILE, 0.4).with(BROW_ANGRY, 0.5).with(BLINK_L, 0.3).with(BLINK_R, 0.3).with(LOOK_X, 0.6)
+    }
+}
+pub fn Face.mix(a: Face, b: Face, t: f32) -> Face {
+    let r = a
+    for i in 0..SHAPES { r.w[i] = a.w[i] + (b.w[i] - a.w[i]) * t }
+    r
+}
+/// Adds blinks: about one every four seconds, different for each seed.
+pub fn Face.blinking(f: Face, seed: u32, time: f32) -> Face {
+    let slot = (time / 3.7).floor()
+    let start = 0.3 + 2.9 * chance(seed, slot.to_u32())
+    let t = time - slot * 3.7 - start
+    let shut = if t < 0.0 || t > 0.22 { 0.0 } else if t < 0.07 { t / 0.07 } else { 1.0 - (t - 0.07) / 0.15 }
+    f.with(BLINK_L, std.f32.max(f.w[BLINK_L], shut)).with(BLINK_R, std.f32.max(f.w[BLINK_R], shut))
+}
+
+fn Rig.shift(r: Rig, mut pose: [Xf], name: str, by: math.Vec3, q: math.Quat) {
+    let j = r.find(name)
+    if j < 0 { return }
+    let i = j.to_u64()
+    pose[i] = Xf { p: r.rest[i].p.add(by), q, s: r.rest[i].s }
+}
+/// Puts a face on a generated human (`HumanDesc.face`). Rigs without face joints are left alone.
+pub fn set_face(r: Rig, f: Face, mut pose: [Xf]) {
+    if r.find("jaw") < 0 { return }
+    let k = r.hip_height / 0.93
+    let w = f.w
+    let open = w[JAW] * (1.0 - w[PRESS])
+    r.shift(mut pose, "jaw", math.Vec3.ZERO, rx(-11.0 * open))
+    r.shift(mut pose, "lip_low", v3(0.0, -0.0165 * open + 0.002 * w[PRESS], -0.003 * w[ROUND] + 0.004 * open).scale(k), math.Quat.IDENTITY)
+    r.shift(mut pose, "lip_up", v3(0.0, 0.0025 * open - 0.0015 * w[PRESS] + 0.0012 * w[ROUND], -0.003 * w[ROUND]).scale(k), math.Quat.IDENTITY)
+    let bow = w[SMILE]
+    for s in [("l", -1.0f32, BLINK_L), ("r", 1.0f32, BLINK_R)] {
+        let out = 0.006 * w[WIDE] - 0.010 * w[ROUND] + 0.005 * std.f32.max(bow, 0.0)
+        r.shift(mut pose, "lip_${s.0}", v3(s.1 * out, 0.0075 * bow - 0.007 * open, 0.004 * std.f32.max(bow, 0.0) - 0.003 * w[ROUND] + 0.002 * w[WIDE]).scale(k), math.Quat.IDENTITY)
+        r.shift(mut pose, "lid_${s.0}", math.Vec3.ZERO, rx(-92.0 * w[s.2] + 26.0 * w[STARE] - 8.0 * w[BROW_ANGRY]))
+        r.shift(mut pose, "brow_${s.0}", v3(-s.1 * 0.003 * w[BROW_ANGRY], 0.009 * w[BROW_UP] - 0.005 * w[BROW_ANGRY] + 0.003 * w[BROW_SAD], 0.0).scale(k), rz(s.1 * (20.0 * w[BROW_ANGRY] - 18.0 * w[BROW_SAD])))
+        r.shift(mut pose, "eye_${s.0}", math.Vec3.ZERO, ry(-24.0 * w[LOOK_X]).mul(rx(18.0 * w[LOOK_Y])))
+    }
+}
+
+/// One mouth shape in a line of speech.
+@derive(Copy) pub struct Viseme { pub t: f32, pub face: Face }
+/// Lip movement for a line of text.
+pub struct Speech { pub duration: f32, pub keys: Vec<Viseme> }
+/// Guesses mouth shapes from spelling. `rate` is letters per second, 14 for ordinary talk. Works tolerably for most Latin-script languages.
+pub fn speak(text: str, rate: f32) -> Speech {
+    let s = Speech { duration: 0.0, keys: [Viseme { t: 0.0, face: Face {} }] }
+    let t: f32 = 0.05
+    let last: u8 = 0
+    for i in 0..text.len() {
+        let c = text.byte(i)
+        if c >= 'A' && c <= 'Z' { c += 32 }
+        let f = Face {}
+        let len: f32 = 1.0
+        if c == 'a' { f = f.with(JAW, 0.85).with(WIDE, 0.25) } else if c == 'e' { f = f.with(JAW, 0.42).with(WIDE, 0.7) } else if c == 'i' || c == 'y' { f = f.with(JAW, 0.25).with(WIDE, 0.9) } else if c == 'o' { f = f.with(JAW, 0.6).with(ROUND, 0.8) } else if c == 'u' || c == 'w' || c == 'q' { f = f.with(JAW, 0.22).with(ROUND, 1.0) } else if c == 'm' || c == 'b' || c == 'p' { f = f.with(PRESS, 1.0) } else if c == 'f' || c == 'v' { f = f.with(PRESS, 0.45).with(JAW, 0.12) } else if c == ' ' {
+            f = f.with(JAW, 0.06)
+            len = 0.7
+        } else if c == ',' || c == ';' || c == ':' { len = 3.0 } else if c == '.' || c == '!' || c == '?' { len = 5.0 } else if c < 'a' || c > 'z' {
+            // Digits and other marks take no time of their own.
+            len = 0.0
+        } else { f = f.with(JAW, 0.2).with(WIDE, 0.35) }
+        if len == 0.0 || c == last && c != ' ' { continue }
+        last = c
+        s.keys.push(Viseme { t, face: f })
+        t += len / rate
+    }
+    s.keys.push(Viseme { t, face: Face {} })
+    s.duration = t + 0.1
+    s
+}
+/// Mouth shape at `t` seconds, to lay over a mood with `Face.over`.
+pub fn Speech.at(s: Speech, t: f32) -> Face {
+    let n = s.keys.len()
+    for i in 1..n { if t < s.keys[i].t { return s.keys[i - 1].face.mix(s.keys[i].face, smooth(s.keys[i - 1].t, s.keys[i].t, t)) } }
+    Face {}
+}
+/// Mouth movement from `talk` on top of an expression.
+pub fn Face.over(mood: Face, talk: Face) -> Face {
+    let r = mood
+    for i in [JAW, WIDE, ROUND, PRESS] { r.w[i] = std.f32.max(mood.w[i] * 0.4, talk.w[i]) }
+    r
+}
+
+/// Offsets from a mesh's positions, 3 per vertex, for meshes that carry their own expressions.
+pub struct Morph { pub name: str, pub delta: Vec<f32> }
+/// Positions of `m` with morph targets added by weight. Upload the result yourself; normals keep the base shape.
+pub fn morph(m: geo.Mesh, targets: [Morph], weights: [f32], mut out: [f32]) fails { Bad } {
+    if weights.len() != targets.len() { fail Bad { why: "${targets.len()} morph targets need ${targets.len()} weights, not ${weights.len()}" } }
+    for i in 0..out.len() { out[i] = m.pos[i] }
+    for k in 0..targets.len() {
+        if targets[k].delta.len() != m.pos.len() { fail Bad { why: "morph target \"${targets[k].name}\" must hold 3 numbers for each of the mesh's ${m.vertex_count()} vertices" } }
+        if weights[k] == 0.0 { continue }
+        for i in 0..out.len() { out[i] = out[i] + targets[k].delta[i] * weights[k] }
+    }
+}

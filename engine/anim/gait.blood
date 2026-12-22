@@ -102,6 +102,18 @@ fn ground_path(go: Move, p: math.Vec2, t: f32) -> math.Vec2 {
     math.Vec2 { x: dx * c + dy * s, y: dy * c - dx * s }
 }
 
+/// The way through the air, `w` 0..1, from where a planted foot was left behind to where it will land, leaving and
+/// arriving with the ground. `ease` 0..1 is how much of the ground's speed it keeps.
+fn swing_path(go: Move, home: math.Vec2, w: f32, stance: f32, air: f32, ease: f32) -> math.Vec2 {
+    let (a, b) = (ground_path(go, home, stance * 0.5), ground_path(go, home, -stance * 0.5))
+    let e = 0.01 * stance
+    let (a1, b1) = (ground_path(go, home, stance * 0.5 + e), ground_path(go, home, -stance * 0.5 - e))
+    let k = air * ease / e
+    let (w2, w3) = (w * w, w * w * w)
+    let (h0, h1, h2, h3) = (2.0 * w3 - 3.0 * w2 + 1.0, w3 - 2.0 * w2 + w, 3.0 * w2 - 2.0 * w3, w3 - w2)
+    math.Vec2 { x: a.x * h0 + (a1.x - a.x) * k * h1 + b.x * h2 + (b.x - b1.x) * k * h3, y: a.y * h0 + (a1.y - a.y) * k * h1 + b.y * h2 + (b.y - b1.y) * k * h3 }
+}
+
 /// Plans a stride for a rig. Speeds outside a human's range still work but look strained.
 pub fn Stride.plan(r: Rig, go: Move) -> Stride {
     let k = r.hip_height / 0.93
@@ -201,17 +213,7 @@ fn Stride.steps(s: Stride, ph: f32) -> Controls {
             roll = if u < land { -strike * (1.0 - smooth(0.0, land, u) ) } else if u > off { push * ((u - off) / (1.0 - off)).pow(1.55) } else { 0.0 }
         } else {
             let w = (p - s.duty) / (1.0 - s.duty)
-            let air = (1.0 - s.duty) * s.period
-            let (a, b) = (ground_path(s.go, home, stance * 0.5), ground_path(s.go, home, -stance * 0.5))
-            // Leaves and lands moving with the ground.
-            let e = 0.01 * s.period
-            let (a1, b1) = (ground_path(s.go, home, stance * 0.5 + e), ground_path(s.go, home, -stance * 0.5 - e))
-            let ease = lerp(0.55, 0.35, s.run)
-            let (ax, ay) = ((a1.x - a.x) / e * air * ease, (a1.y - a.y) / e * air * ease)
-            let (bx, by) = ((b.x - b1.x) / e * air * ease, (b.y - b1.y) / e * air * ease)
-            let (w2, w3) = (w * w, w * w * w)
-            let (h0, h1, h2, h3) = (2.0 * w3 - 3.0 * w2 + 1.0, w3 - 2.0 * w2 + w, 3.0 * w2 - 2.0 * w3, w3 - w2)
-            pos = math.Vec2 { x: a.x * h0 + ax * h1 + b.x * h2 + bx * h3, y: a.y * h0 + ay * h1 + b.y * h2 + by * h3 }
+            pos = swing_path(s.go, home, w, stance, (1.0 - s.duty) * s.period, lerp(0.55, 0.35, s.run))
             // Passing legs give each other room when crossing.
             pos.x += out * 0.03 * sideways * (w * std.f32.PI).sin() * s.k
             let peak = lerp(0.42, 0.40, s.run)
@@ -285,6 +287,9 @@ pub fn Stride.pose(s: Stride, ph: f32) -> Controls {
     c
 }
 
+/// Feet on the ground at phase `ph`, as `CONTACT_L | CONTACT_R`.
+pub fn Stride.contacts(s: Stride, ph: f32) -> u8 { (if wrap01(ph) < s.duty { CONTACT_L } else { 0 }) | (if wrap01(ph + 0.5) < s.duty { CONTACT_R } else { 0 }) }
+
 /// Standing still, breathing and shifting weight. Repeats every `IDLE` seconds.
 pub const IDLE: f32 = 7.2
 pub fn Style.idle(st: Style, t: f32) -> Controls {
@@ -323,7 +328,7 @@ pub fn Style.idle(st: Style, t: f32) -> Controls {
 pub fn bake_stride(rig: Rig, name: str, go: Move) -> Anim {
     let s = Stride.plan(rig, go)
     let w: Vec<Xf> = Vec.filled(rig.len(), Xf {})
-    let raw = bake(name, rig, s.period, true) { t, mut p =>
+    let raw = record(name, rig, s.period, true) { t, mut p =>
         solve(rig, s.pose(t / s.period), mut p, mut w)
         let at = body_path(go, t)
         Motion { x: at.x, z: -at.y, yaw: go.turn * t }
@@ -332,7 +337,7 @@ pub fn bake_stride(rig: Rig, name: str, go: Move) -> Anim {
 }
 pub fn bake_idle(rig: Rig, name: str, style: Style) -> Anim {
     let w: Vec<Xf> = Vec.filled(rig.len(), Xf {})
-    let raw = bake(name, rig, IDLE, true) { t, mut p =>
+    let raw = record(name, rig, IDLE, true) { t, mut p =>
         solve(rig, style.idle(t), mut p, mut w)
         Motion {}
     }
