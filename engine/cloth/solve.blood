@@ -39,7 +39,7 @@ fn sort_cells(p: [math.Vec3], size: f32, mut start: Vec<u32>, mut order: Vec<u32
     let slots: u64 = 64
     while slots < p.len() * 2 { slots *= 2 }
     let mask = (slots - 1).to_u32()
-    if start.len() != slots + 2 { start = Vec.filled(slots + 2, 0u32) } else { for i in 0..start.len() { start[i] = 0 } }
+    if start.len() != slots + 2 { start = Vec.filled(slots + 2, 0u32) } else { for s in mut start { s = 0 } }
     if order.len() != p.len() { order = Vec.filled(p.len(), 0u32) }
     let inv = 1.0 / size
     for q in p { start[cell_hash(coord(q.x, inv), coord(q.y, inv), coord(q.z, inv), mask) + 2] += 1 }
@@ -86,7 +86,8 @@ fn Body.step(mut b: Body, air: Air, time: f32, hits: [Collider], ground: [geo.He
     drift = drift.scale(1.0 / n.to_f32())
     let cap = if selfish { b.fabric.thickness * 0.6 / h } else { 60.0 }
     let g = air.gravity.scale(b.fabric.gravity)
-    let drag = 1.0 / (1.0 + b.fabric.damping * h)
+    let solid = b.tets.len() > 0
+    let drag = if solid { 1.0 } else { 1.0 / (1.0 + b.fabric.damping * h) }
     for s in 0..count {
         if s % 4 == 0 { b.blow_wind(air, time) }
         for i in 0..n {
@@ -127,9 +128,11 @@ fn Body.step(mut b: Body, air: Air, time: f32, hits: [Collider], ground: [geo.He
     b.pushes = [p for p in b.pushes if p.impulse.length_sq() > 0.0]
     if b.fabric.tear > 0.0 { b.rip() }
     if b.fabric.yield_at > 0.0 { b.settle_shape() }
-    let fast: f32 = 0.0
-    for v in b.v { fast = std.f32.max(fast, v.length_sq()) }
-    b.still = if fast < 0.0025 { b.still + 1 } else { 0 }
+    if solid { b.calm_down(std.f32.min(b.fabric.damping, 0.9)) }
+    // Steps tremble a little in contact, so what counts is the way made in the whole tick.
+    let far: f32 = 0.0
+    for i in 0..n { far = std.f32.max(far, b.x[i].sub(b.old[i]).length_sq()) }
+    b.still = if far < 0.0025 * DT * DT { b.still + 1 } else { 0 }
 }
 
 @inline(never) fn solve_links(mut x: [math.Vec3], w: [f32], links: [Link], inv_h2: f32, back: bool) {
@@ -159,7 +162,8 @@ fn Body.step(mut b: Body, air: Air, time: f32, hits: [Collider], ground: [geo.He
         let ga = gb.add(gc).add(gd).neg()
         let sum = w[i] * ga.length_sq() + w[j] * gb.length_sq() + w[k] * gc.length_sq() + w[l] * gd.length_sq()
         if sum < 0.0000000000001 { continue }
-        let s = (t.vol6 - ab.dot(gb)) / sum
+        // Half the way: all of it, step after step, makes neighbours fight and pumps up a slow sway.
+        let s = (t.vol6 - ab.dot(gb)) * 0.5 / sum
         x[i] = a.add(ga.scale(s * w[i]))
         x[j] = b.add(gb.scale(s * w[j]))
         x[k] = c.add(gc.scale(s * w[k]))
@@ -410,6 +414,19 @@ fn Body.part_layers(mut b: Body, from: u64) {
         let slip = p.sub(b.work.prev[i]).sub(q.sub(b.work.prev[j])).scale(0.1 / (wi + wj))
         b.x[i] = p.add(push.sub(slip).scale(wi))
         b.x[j] = q.sub(push.sub(slip).scale(wj))
+    }
+}
+
+/// Slows wobble only: a share of the speed at which linked points part or close. Falling and turning are left alone.
+fn Body.calm_down(mut b: Body, share: f32) {
+    for l in b.links {
+        let (i, j) = (l.a.to_u64(), l.b.to_u64())
+        let (w, d) = (b.w[i] + b.w[j], b.x[j].sub(b.x[i]))
+        let len2 = d.length_sq()
+        if w <= 0.0 || len2 < 0.0000000001 { continue }
+        let pull = d.scale(share * d.dot(b.v[j].sub(b.v[i])) / (len2 * w))
+        b.v[i] = b.v[i].add(pull.scale(b.w[i]))
+        b.v[j] = b.v[j].sub(pull.scale(b.w[j]))
     }
 }
 

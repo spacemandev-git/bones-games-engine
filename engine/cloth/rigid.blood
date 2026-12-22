@@ -10,9 +10,9 @@ const GROUND: u32 = 0xffff0000u32
 pub fn Rubble.tick(mut r: Rubble, hits: [Collider]) needs { std.tasks.Tasks } {
     r.events.clear()
     r.pushes.clear()
-    for i in 0..r.movers.len() {
-        r.movers[i].old_pos = r.movers[i].pos
-        r.movers[i].old_rot = r.movers[i].rot
+    for b in mut r.movers {
+        b.old_pos = b.pos
+        b.old_rot = b.rot
     }
     let real = r.chunks.len().to_u32()
     let movers = r.movers.len()
@@ -38,8 +38,9 @@ pub fn Rubble.tick(mut r: Rubble, hits: [Collider]) needs { std.tasks.Tasks } {
         round += 1
         let (before, them) = (r.movers.clone(), guests.clone())
         r.solve(mut guests, movers.to_u32())
-        if round == 5 || !r.overload(before) { break }
-        guests = move them
+        let again = r.overload(before, round < 5)
+        if !again { break }
+        if round < 5 { guests = move them }
         r.split_all()
     }
     for c in r.contacts { if c.top > r.gentle { r.events.push(Event { kind: .Hit, at: c.at, amount: c.sum, look: r.chunks[c.a.to_u64()].look }) } }
@@ -56,9 +57,9 @@ pub fn Rubble.tick(mut r: Rubble, hits: [Collider]) needs { std.tasks.Tasks } {
     r.hulls.truncate(real.to_u64())
     r.ticks += 1
 }
-/// Finds held or bonded chunks that were hit harder than they can take. If any part, takes the movers back to
-/// `before` and returns true.
-fn Rubble.overload(mut r: Rubble, move before: Vec<Mover>) -> bool {
+/// Finds held or bonded chunks that were hit harder than they can take and parts them; true if there were any.
+/// With `rewind` the movers go back to `before` first.
+fn Rubble.overload(mut r: Rubble, move before: Vec<Mover>, rewind: bool) -> bool {
     let real = r.chunks.len()
     let load: Vec<math.Vec3> = Vec.filled(real, math.Vec3.ZERO)
     let (sharp, struck): (Vec<bool>, Vec<u32>) = (Vec.filled(real, false), [])
@@ -78,7 +79,7 @@ fn Rubble.overload(mut r: Rubble, move before: Vec<Mover>) -> bool {
         if j > hold { blows.push((k, load[k.to_u64()].scale(1.0 / j), j)) } else if sharp[k.to_u64()] { r.weaken(k, 1.0 - 0.5 * j / hold) }
     }
     if blows.len() == 0 { return false }
-    r.movers = move before
+    if rewind { r.movers = move before }
     for b in blows { r.damage(b.0, b.1, b.2) }
     true
 }
@@ -188,10 +189,11 @@ fn Rubble.find_pairs(mut r: Rubble) needs { std.tasks.Tasks } {
     let sides: [math.Vec3] = r.sides
     let side_d: [f32] = r.side_d
     let hulls: [Hull] = r.hulls
-    par.chunks(mut all, 64) { _i, mut c => for k in 0..c.len() { c[k] = meet_hulls(c[k], placed, pts, sides, side_d, hulls) } }
+    par.chunks(mut all, 64) { _i, mut c => for f in mut c { f = meet_hulls(f, placed, pts, sides, side_d, hulls) } }
     r.contacts.clear()
     for f in all { for k in 0..f.n { r.contacts.push(f.c[k.to_u64()]) } }
-    for i in 0..r.contacts.len() { r.contacts[i].rub = r.friction }
+    let rub = r.friction
+    for c in mut r.contacts { c.rub = rub }
     r.found = move all
 }
 const NO_CONTACT: Contact = Contact { a: 0, b: 0, key: 0, at: math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }, n: math.Vec3 { x: 0.0, y: 1.0, z: 0.0 }, gap: 0.0, rub: 0.6 }
@@ -253,9 +255,9 @@ fn meet_hulls(f: Found, placed: [Placed], pts: [math.Vec3], sides: [math.Vec3], 
     let got: Vec<Contact> = Vec.with_capacity(16)
     clip(a, b, n, margin, key, pts, sides, side_d, hulls, mut got)
     clip(b, a, n.neg(), margin, key + 2048, pts, sides, side_d, hulls, mut got)
-    for i in 0..got.len() {
-        got[i].a = f.a
-        got[i].b = f.b
+    for c in mut got {
+        c.a = f.a
+        c.b = f.b
     }
     if got.len() == 0 { return o }
     // Four are enough: the deepest and the ones that spread widest.
@@ -392,6 +394,8 @@ fn Rubble.remember(mut r: Rubble) {
     an: math.Vec3, bn: math.Vec3, a1: math.Vec3, b1: math.Vec3, a2: math.Vec3, b2: math.Vec3
     mn: f32, m1: f32, m2: f32, gap: f32, rub: f32, jn: f32, j1: f32, j2: f32, top: f32, sum: f32 = 0.0
 }
+/// The part of a mover that the solver changes.
+@derive(Copy) priv struct Hot { v: math.Vec3, w: math.Vec3, slide: math.Vec3, turn: math.Vec3, m: f32 }
 /// Sequential impulses with soft contacts and small steps (Catto, "Solver2D", 2024).
 fn Rubble.solve(mut r: Rubble, mut guests: Vec<Mover>, movers: u32) {
     let n = r.movers.len()
@@ -414,34 +418,28 @@ fn Rubble.solve(mut r: Rubble, mut guests: Vec<Mover>, movers: u32) {
             b[x.to_u64()].quiet = 0
         }
     } }
-    for i in 0..b.len() {
-        b[i].slide = math.Vec3.ZERO
-        b[i].turn = math.Vec3.ZERO
-    }
+    let hot = [Hot { v: k.vel, w: k.spin, slide: math.Vec3.ZERO, turn: math.Vec3.ZERO, m: if k.asleep || !k.alive { 0.0 } else { k.inv_mass } } for k in b]
     let h = DT / SUBSTEPS.to_f32()
     let g = r.gravity.scale(h)
-    for s in 0..SUBSTEPS {
-        for i in 0..n { if b[i].alive && b[i].inv_mass > 0.0 && !b[i].asleep {
-            b[i].vel = b[i].vel.add(g).scale(0.9998)
-            b[i].spin = b[i].spin.scale(0.998)
+    for _s in 0..SUBSTEPS {
+        for i in 0..n { if hot[i].m > 0.0 {
+            hot[i].v = hot[i].v.add(g).scale(0.9998)
+            hot[i].w = hot[i].w.scale(0.998)
         } }
-        for i in 0..rows.len() { push(mut b, rows[i], rows[i].jn, rows[i].j1, rows[i].j2) }
-        solve_rows(mut b, mut rows, h, true)
-        for i in 0..b.len() { if !b[i].asleep && b[i].alive {
-            let v = b[i].vel
-            b[i].slide = b[i].slide.add(v.scale(h))
-            b[i].turn = b[i].turn.add(b[i].spin.scale(h))
-        } }
-        solve_rows(mut b, mut rows, h, false)
+        for i in 0..rows.len() { push(mut hot, rows[i], rows[i].jn, rows[i].j1, rows[i].j2) }
+        solve_rows(mut hot, mut rows, h, true)
+        for m in mut hot {
+            m.slide = m.slide.add(m.v.scale(h))
+            m.turn = m.turn.add(m.w.scale(h))
+        }
+        solve_rows(mut hot, mut rows, h, false)
     }
     // A little bounce for what came in fast.
     for i in 0..rows.len() {
         let c = rows[i]
-        if c.top > 0.0 && c.sum > 0.0 {
-            let v = b[c.b.to_u64()].vel.add(b[c.b.to_u64()].spin.cross(c.rb)).sub(b[c.a.to_u64()].vel.add(b[c.a.to_u64()].spin.cross(c.ra))).dot(c.n)
-            let j = (c.mn * (r.bounce * c.top - v)).max(0.0)
-            push(mut b, c, j, 0.0, 0.0)
-        }
+        if c.top == 0.0 || c.sum == 0.0 { continue }
+        let j = (c.mn * (r.bounce * c.top - closing(hot, c))).max(0.0)
+        push(mut hot, c, j, 0.0, 0.0)
     }
     for i in 0..rows.len() {
         r.contacts[i].jn = rows[i].jn
@@ -450,15 +448,17 @@ fn Rubble.solve(mut r: Rubble, mut guests: Vec<Mover>, movers: u32) {
         r.contacts[i].sum = rows[i].sum
         r.contacts[i].top = rows[i].top
     }
-    for i in 0..n { if b[i].alive && b[i].inv_mass > 0.0 && !b[i].asleep {
-        let m = b[i]
-        m.pos = m.pos.add(m.slide)
-        m.rot = m.rot.integrate(m.turn, 1.0)
-        m.inv_world = turned(m.inv_inertia, m.rot)
-        b[i] = m
+    for i in 0..b.len() { if hot[i].m > 0.0 {
+        b[i].vel = hot[i].v
+        b[i].spin = hot[i].w
+        if i < n {
+            b[i].pos = b[i].pos.add(hot[i].slide)
+            b[i].rot = b[i].rot.integrate(hot[i].turn, 1.0)
+            b[i].inv_world = turned(b[i].inv_inertia, b[i].rot)
+        }
     } }
     for i in 0..guests.len() { guests[i] = b[n + i] }
-    while b.len() > n { let _ = b.pop() catch { _ => break } }
+    b.truncate(n)
     r.movers = move b
 }
 fn make_row(c: Contact, ia: u32, ib: u32, a: Mover, b: Mover) -> Row {
@@ -483,43 +483,53 @@ fn make_row(c: Contact, ia: u32, ib: u32, a: Mover, b: Mover) -> Row {
         top: if speed > 1.0 && speed * DT > c.gap { speed } else { 0.0 }
     }
 }
-@inline fn push(mut b: [Mover], c: Row, n: f32, t: f32, u: f32) {
+/// Speed at which `b` leaves `a` along the normal.
+@inline fn closing(b: [Hot], c: Row) -> f32 {
+    let (p, q) = (b[c.a.to_u64()], b[c.b.to_u64()])
+    q.v.add(q.w.cross(c.rb)).sub(p.v).sub(p.w.cross(c.ra)).dot(c.n)
+}
+@inline fn push(mut b: [Hot], c: Row, n: f32, t: f32, u: f32) {
     let j = c.n.scale(n).add(c.t1.scale(t)).add(c.t2.scale(u))
     let (x, y) = (c.a.to_u64(), c.b.to_u64())
-    if b[x].inv_mass > 0.0 && !b[x].asleep {
-        b[x].vel = b[x].vel.sub(j.scale(b[x].inv_mass))
-        b[x].spin = b[x].spin.sub(c.an.scale(n).add(c.a1.scale(t)).add(c.a2.scale(u)))
+    let (p, q) = (b[x], b[y])
+    if p.m > 0.0 {
+        b[x].v = p.v.sub(j.scale(p.m))
+        b[x].w = p.w.sub(c.an.scale(n).add(c.a1.scale(t)).add(c.a2.scale(u)))
     }
-    if b[y].inv_mass > 0.0 && !b[y].asleep {
-        b[y].vel = b[y].vel.add(j.scale(b[y].inv_mass))
-        b[y].spin = b[y].spin.add(c.bn.scale(n).add(c.b1.scale(t)).add(c.b2.scale(u)))
+    if q.m > 0.0 {
+        b[y].v = q.v.add(j.scale(q.m))
+        b[y].w = q.w.add(c.bn.scale(n).add(c.b1.scale(t)).add(c.b2.scale(u)))
     }
 }
-fn solve_rows(mut b: [Mover], mut rows: [Row], h: f32, lean: bool) {
-    // A stiff, overdamped spring closes overlaps: 60 Hz, damping ratio 10.
+/// `lean` pushes overlaps apart with a stiff, overdamped spring. The other pass takes the speed of that push out
+/// again and rubs.
+@inline(never) fn solve_rows(mut b: [Hot], mut rows: [Row], h: f32, lean: bool) {
     let w = std.f32.TAU * 0.25 / h
     let z = 2.0 * 10.0 + h * w
     let k = h * w * z
     let (rate, soft, keep) = (w / z, k / (1.0 + k), 1.0 / (1.0 + k))
-    for i in 0..rows.len() {
-        let c = rows[i]
+    for c in mut rows {
         if c.mn == 0.0 { continue }
         let (x, y) = (c.a.to_u64(), c.b.to_u64())
-        let dv = b[y].vel.add(b[y].spin.cross(c.rb)).sub(b[x].vel).sub(b[x].spin.cross(c.ra))
-        let gap = c.gap + b[y].slide.add(b[y].turn.cross(c.rb)).sub(b[x].slide).sub(b[x].turn.cross(c.ra)).dot(c.n)
+        let (p, q) = (b[x], b[y])
+        let dv = q.v.add(q.w.cross(c.rb)).sub(p.v).sub(p.w.cross(c.ra))
+        let gap = c.gap + q.slide.add(q.turn.cross(c.rb)).sub(p.slide).sub(p.turn.cross(c.ra)).dot(c.n)
         let (bias, mass, back): (f32, f32, f32) = if gap > 0.0 { (gap / h, 1.0, 0.0) } else if lean { ((rate * (gap + 0.002).min(0.0)).max(-3.0), soft, keep) } else { (0.0, 1.0, 0.0) }
-        // A held relax pass must not undo the push-out, so only the clamp may take impulse away.
         let jn = (c.jn - c.mn * mass * (dv.dot(c.n) + bias) - back * c.jn).max(0.0)
+        if lean {
+            push(mut b, c, jn - c.jn, 0.0, 0.0)
+            c.jn = jn
+            continue
+        }
         let (d1, d2) = (c.j1 - c.m1 * dv.dot(c.t1), c.j2 - c.m2 * dv.dot(c.t2))
         let cap = c.rub * jn
         let l = (d1 * d1 + d2 * d2).sqrt()
         let f = if l > cap { cap / l } else { 1.0 }
-        let (j1, j2) = (d1 * f, d2 * f)
-        push(mut b, c, jn - c.jn, j1 - c.j1, j2 - c.j2)
-        rows[i].jn = jn
-        if !lean { rows[i].sum += jn }
-        rows[i].j1 = j1
-        rows[i].j2 = j2
+        push(mut b, c, jn - c.jn, d1 * f - c.j1, d2 * f - c.j2)
+        c.jn = jn
+        c.j1 = d1 * f
+        c.j2 = d2 * f
+        c.sum += jn
     }
 }
 
@@ -531,7 +541,7 @@ fn Rubble.rest_and_fade(mut r: Rubble) {
         if !b.alive || b.inv_mass == 0.0 { continue }
         loose += 1
         if !b.asleep {
-            b.quiet = if b.vel.length_sq() < 0.01 && b.spin.length_sq() < 0.03 { b.quiet + 1 } else { 0 }
+            b.quiet = if b.vel.length_sq() < 0.01 && b.spin.length_sq() < 0.06 { b.quiet + 1 } else { 0 }
             if b.quiet > 30 {
                 b.asleep = true
                 b.vel = math.Vec3.ZERO

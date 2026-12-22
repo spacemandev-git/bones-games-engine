@@ -1,0 +1,277 @@
+namespace cloth
+
+/// Flat words written and read back in the same order.
+priv struct Words { w: Vec<u32> = [], at: u64 = 0 }
+fn Words.u(mut s: Words, x: u32) { s.w.push(x) }
+fn Words.f(mut s: Words, x: f32) { s.w.push(x.to_bits()) }
+fn Words.long(mut s: Words, x: u64) {
+    s.w.push((x >> 32).to_u32())
+    s.w.push((x & 0xffffffff).to_u32())
+}
+fn Words.vec(mut s: Words, v: math.Vec3) { for f in [v.x, v.y, v.z] { s.w.push(f.to_bits()) } }
+fn Words.quat(mut s: Words, q: math.Quat) { for f in [q.x, q.y, q.z, q.w] { s.w.push(f.to_bits()) } }
+fn Words.vecs(mut s: Words, v: [math.Vec3]) {
+    s.u(v.len().to_u32())
+    for p in v { s.vec(p) }
+}
+fn Words.floats(mut s: Words, v: [f32]) {
+    s.u(v.len().to_u32())
+    for x in v { s.f(x) }
+}
+fn Words.uints(mut s: Words, v: [u32]) {
+    s.u(v.len().to_u32())
+    for x in v { s.u(x) }
+}
+/// Reading past the end gives zeros; `World.load` checks lengths first.
+fn Words.get(mut s: Words) -> u32 {
+    s.at += 1
+    if s.at > s.w.len() { 0 } else { s.w[s.at - 1] }
+}
+fn Words.get_f(mut s: Words) -> f32 { std.f32.from_bits(s.get()) }
+fn Words.get_long(mut s: Words) -> u64 {
+    let hi = s.get().to_u64()
+    (hi << 32) | s.get().to_u64()
+}
+fn Words.get_vec(mut s: Words) -> math.Vec3 {
+    let (x, y) = (s.get_f(), s.get_f())
+    math.Vec3.new(x, y, s.get_f())
+}
+fn Words.get_quat(mut s: Words) -> math.Quat {
+    let (x, y, z) = (s.get_f(), s.get_f(), s.get_f())
+    math.Quat { x, y, z, w: s.get_f() }
+}
+fn Words.count(mut s: Words) -> u64 { std.num.min(s.get().to_u64(), s.w.len()) }
+fn Words.get_vecs(mut s: Words) -> Vec<math.Vec3> { [s.get_vec() for _i in 0..s.count()] }
+fn Words.get_floats(mut s: Words) -> Vec<f32> { [s.get_f() for _i in 0..s.count()] }
+fn Words.get_uints(mut s: Words) -> Vec<u32> { [s.get() for _i in 0..s.count()] }
+fn Words.bytes(s: Words) -> Vec<u8> {
+    let out: Vec<u8> = Vec.filled(s.w.len() * 4, 0u8)
+    for i in 0..s.w.len() { for k in 0..4u64 { out[i * 4 + k] = ((s.w[i] >> (k * 8).to_u32()) & 255).to_u8() } }
+    out
+}
+fn Words.from(b: [u8]) -> Words {
+    Words { w: [b[i * 4].to_u32() | (b[i * 4 + 1].to_u32() << 8) | (b[i * 4 + 2].to_u32() << 16) | (b[i * 4 + 3].to_u32() << 24) for i in 0..b.len() / 4] }
+}
+@overflow(wrap) fn stir_hash(h: u64, x: u32) -> u64 {
+    let k = (h ^ x.to_u64()) * 0x100000001b3u64
+    k ^ (k >> 29)
+}
+fn stir_vec(h: u64, v: math.Vec3) -> u64 { stir_hash(stir_hash(stir_hash(h, v.x.to_bits()), v.y.to_bits()), v.z.to_bits()) }
+
+const WORLD_MARK: u32 = 0x57434c31u32
+const RUBBLE_MARK: u32 = 0x57524231u32
+
+/// Everything that changes while playing, about 24 bytes per particle; bodies that tear or dent store their links too.
+pub fn World.save(w: World) -> Vec<u8> {
+    let s = Words {}
+    s.u(WORLD_MARK)
+    s.long(w.ticks)
+    s.u(w.bodies.len().to_u32())
+    for v in [w.air.gravity, w.air.wind] { s.vec(v) }
+    s.f(w.air.gust)
+    for b in w.bodies {
+        for x in [b.links.len().to_u32(), b.detail, b.still, b.torn, b.shape_version, b.pins.len().to_u32(), b.bones.len().to_u32()] { s.u(x) }
+        s.vecs(b.x)
+        s.vecs(b.v)
+        for p in b.pins {
+            s.u(p.p)
+            s.u(p.bone)
+            s.vec(p.at)
+            s.f(p.give)
+        }
+        let m: Vec<f32> = []
+        for k in b.bones { gfx.push_mat(mut m, k) }
+        s.floats(m)
+        if b.fabric.tear > 0.0 || b.fabric.yield_at > 0.0 {
+            let (rest, give): (Vec<f32>, Vec<f32>) = ([l.rest for l in b.links], [l.give for l in b.links])
+            s.floats(rest)
+            s.floats(give)
+            s.floats(b.first_rest)
+        }
+        if b.fabric.tear > 0.0 {
+            let (from, to, kind): (Vec<u32>, Vec<u32>, Vec<u32>) = ([l.a for l in b.links], [l.b for l in b.links], [l.kind for l in b.links])
+            for v in [from, to, kind] { s.uints(v) }
+            s.vecs(b.rest)
+            s.floats(b.free_w)
+            for v in [b.tri.clone(), b.idx.clone(), b.vert.clone(), b.smooth.clone()] { s.uints(v) }
+            s.floats(b.uv)
+        }
+    }
+    s.bytes()
+}
+/// Puts a world built from the same recipes back to a `save`. Returns what is wrong, or "" when it worked.
+pub fn World.load(mut w: World, data: [u8]) -> str {
+    let s = Words.from(data)
+    if s.get() != WORLD_MARK { return "this is not a cloth world snapshot" }
+    let ticks = s.get_long()
+    if s.get().to_u64() != w.bodies.len() { return "the snapshot has a different number of bodies: build the same world first" }
+    let air = Air { gravity: s.get_vec(), wind: s.get_vec(), gust: s.get_f() }
+    let fresh: Vec<Body> = []
+    for k in 0..w.bodies.len() {
+        let b = w.bodies[k].clone_body()
+        let links = s.get().to_u64()
+        b.detail = s.get()
+        b.still = s.get()
+        b.torn = s.get()
+        b.shape_version = s.get()
+        let (pins, bones) = (s.get().to_u64(), s.get().to_u64())
+        b.x = s.get_vecs()
+        b.v = s.get_vecs()
+        if pins > s.w.len() || bones > s.w.len() { return "the snapshot is damaged" }
+        b.pins = [Pin { p: s.get(), bone: s.get(), at: s.get_vec(), give: s.get_f() } for _i in 0..pins]
+        let m = s.get_floats()
+        if m.len() != bones * 16 { return "the snapshot is damaged" }
+        b.bones = [math.Mat4.from_cols(column(m, i * 16), column(m, i * 16 + 4), column(m, i * 16 + 8), column(m, i * 16 + 12)) for i in 0..bones]
+        if b.fabric.tear > 0.0 || b.fabric.yield_at > 0.0 {
+            let (rest, give) = (s.get_floats(), s.get_floats())
+            b.first_rest = s.get_floats()
+            if rest.len() != links || give.len() != links { return "the snapshot is damaged" }
+            if b.fabric.tear > 0.0 {
+                let (from, to, kind) = (s.get_uints(), s.get_uints(), s.get_uints())
+                if from.len() != links || to.len() != links || kind.len() != links { return "the snapshot is damaged" }
+                b.links = [Link { a: from[i], b: to[i], rest: rest[i], kind: kind[i], give: give[i] } for i in 0..links]
+                b.rest = s.get_vecs()
+                b.free_w = s.get_floats()
+                b.tri = s.get_uints()
+                b.idx = s.get_uints()
+                b.vert = s.get_uints()
+                b.smooth = s.get_uints()
+                b.uv = s.get_floats()
+                b.smooth_n = 0
+                for i in b.smooth { b.smooth_n = std.num.max(b.smooth_n, i + 1) }
+                if b.hard.len() > 0 { while b.hard.len() < b.vert.len() { b.hard.push(false) } }
+            } else {
+                if links != b.links.len() { return "body ${k} is not the one that was saved: build the same world first" }
+                for i in 0..links { b.links[i].rest = rest[i] }
+            }
+        }
+        if b.x.len() != b.rest.len() || b.v.len() != b.x.len() { return "body ${k} is not the one that was saved: build the same world first" }
+        b.old = b.x.clone()
+        b.w = b.free_w.clone()
+        for p in b.pins { if p.p.to_u64() < b.w.len() && p.give == 0.0 { b.w[p.p.to_u64()] = 0.0 } }
+        b.tethers.clear()
+        // Triangles may have changed back: renderers must send them again.
+        b.drawn_version = 0
+        if b.fabric.mingle && ticks > 0 { b.show_shell() }
+        fresh.push(move b)
+    }
+    if s.at != s.w.len() { return "the snapshot is damaged" }
+    w.bodies = move fresh
+    w.ticks = ticks
+    w.air = air
+    ""
+}
+fn column(m: [f32], i: u64) -> math.Vec4 { math.Vec4.new(m[i], m[i + 1], m[i + 2], m[i + 3]) }
+fn Body.clone_body(b: Body) -> Body {
+    Body {
+        name: b.name.clone(), fabric: b.fabric, look: b.look, free_w: b.free_w.clone(), rest: b.rest.clone(), links: b.links.clone(), tets: b.tets.clone(), tri: b.tri.clone()
+        marks: b.marks.clone(), mark_vert: b.mark_vert.clone(), patch: b.patch, volume: b.volume, first_rest: b.first_rest.clone(), draw: b.draw, vert: b.vert.clone(), skin: b.skin.clone()
+        uv: b.uv.clone(), idx: b.idx.clone(), smooth: b.smooth.clone(), smooth_n: b.smooth_n, hard: b.hard.clone(), path: b.path.clone(), lines: b.lines.clone(), planks: b.planks.clone()
+        plank_size: b.plank_size, plank_look: b.plank_look
+    }
+}
+/// Equal on every machine that ran the same ticks.
+pub fn World.hash(w: World) -> u64 {
+    let h: u64 = 0xcbf29ce484222325u64 ^ w.ticks
+    for b in w.bodies {
+        h = stir_hash(h, b.links.len().to_u32())
+        for p in b.x { h = stir_vec(h, p) }
+        for p in b.v { h = stir_vec(h, p) }
+    }
+    h
+}
+
+/// Everything that changes while playing: groups, bonds, resting contacts and thrown balls.
+pub fn Rubble.save(r: Rubble) -> Vec<u8> {
+    let s = Words {}
+    s.u(RUBBLE_MARK)
+    s.long(r.ticks)
+    s.u(r.chunks.len().to_u32())
+    for c in r.chunks {
+        s.u(c.body)
+        s.u(c.look)
+        s.f(c.ball)
+        s.f(c.mass)
+    }
+    let strength = [j.strength for j in r.joints]
+    s.floats(strength)
+    s.u(r.movers.len().to_u32())
+    for b in r.movers {
+        for v in [b.pos, b.vel, b.spin, b.centre, b.inv_inertia.x_axis, b.inv_inertia.y_axis, b.inv_inertia.z_axis] { s.vec(v) }
+        s.quat(b.rot)
+        for f in [b.inv_mass, b.fade, b.volume] { s.f(f) }
+        for u in [b.chunks, b.quiet, (if b.asleep { 1u32 } else { 0u32 }) | (if b.alive { 2u32 } else { 0u32 }) | (if b.leaving { 4u32 } else { 0u32 }) | (if b.dirty { 8u32 } else { 0u32 })] { s.u(u) }
+    }
+    s.u(r.old_keys.len().to_u32())
+    for k in r.old_keys { s.long(k) }
+    s.vecs(r.old_j)
+    s.bytes()
+}
+/// Puts rubble made of the same fractures back to a `save`; balls thrown since then vanish, missing ones return.
+/// Returns what is wrong, or "" when it worked.
+pub fn Rubble.load(mut r: Rubble, data: [u8]) -> str {
+    let s = Words.from(data)
+    if s.get() != RUBBLE_MARK { return "this is not a rubble snapshot" }
+    let ticks = s.get_long()
+    let chunks = [(s.get(), s.get(), s.get_f(), s.get_f()) for _i in 0..s.count()]
+    let strength = s.get_floats()
+    let movers: Vec<Mover> = []
+    for _i in 0..s.count() {
+        let b = Mover { pos: s.get_vec(), vel: s.get_vec(), spin: s.get_vec(), centre: s.get_vec() }
+        b.inv_inertia = math.Mat3.from_cols(s.get_vec(), s.get_vec(), s.get_vec())
+        b.rot = s.get_quat()
+        b.inv_mass = s.get_f()
+        b.fade = s.get_f()
+        b.volume = s.get_f()
+        b.chunks = s.get()
+        b.quiet = s.get()
+        let f = s.get()
+        b.asleep = f & 1 != 0
+        b.alive = f & 2 != 0
+        b.leaving = f & 4 != 0
+        b.dirty = f & 8 != 0
+        b.old_pos = b.pos
+        b.old_rot = b.rot
+        b.inv_world = turned(b.inv_inertia, b.rot)
+        movers.push(b)
+    }
+    let keys = [s.get_long() for _i in 0..s.count()]
+    let kept = s.get_vecs()
+    if s.at != s.w.len() || kept.len() != keys.len() { return "the snapshot is damaged" }
+    if strength.len() != r.joints.len() { return "the snapshot is of other things: add the same fractures first" }
+    for i in 0..chunks.len() {
+        if i < r.chunks.len() && (r.chunks[i].ball != chunks[i].2 || r.chunks[i].mass != chunks[i].3) { return "chunk ${i} is not the one that was saved: add the same fractures first" }
+        if i >= r.chunks.len() && chunks[i].2 == 0.0 { return "the snapshot has more pieces: add the same fractures first" }
+        if chunks[i].0.to_u64() >= movers.len() { return "the snapshot is damaged" }
+    }
+    for i in r.chunks.len()..chunks.len() { let _ = r.ball(math.Vec3.ZERO, math.Vec3.ZERO, chunks[i].2, chunks[i].3, chunks[i].1) }
+    if r.chunks.len() > chunks.len() {
+        // Balls were added last, so their triangles are at the end.
+        let verts: u64 = 0
+        while verts < r.verts.len() / FLOATS && r.verts[verts * FLOATS + 9].to_u64() < chunks.len() { verts += 1 }
+        let kept: u64 = 0
+        while kept < r.idx.len() && r.idx[kept].to_u64() < verts { kept += 1 }
+        r.verts.truncate(verts * FLOATS)
+        r.idx.truncate(kept)
+        r.idx_look.truncate(kept / 3)
+        r.version += 1
+    }
+    r.chunks.truncate(chunks.len())
+    r.hulls.truncate(chunks.len())
+    r.tie_from.truncate(chunks.len() + 1)
+    for i in 0..chunks.len() { r.chunks[i].body = chunks[i].0 }
+    for i in 0..strength.len() { r.joints[i].strength = strength[i] }
+    r.movers = move movers
+    r.ticks = ticks
+    r.contacts = [Contact { key: keys[i], jn: kept[i].x, j1: kept[i].y, j2: kept[i].z, ..NO_CONTACT } for i in 0..keys.len()]
+    r.remember()
+    r.contacts.clear()
+    ""
+}
+pub fn Rubble.hash(r: Rubble) -> u64 {
+    let h: u64 = 0xcbf29ce484222325u64 ^ r.ticks
+    for c in r.chunks { h = stir_hash(h, c.body) }
+    for j in r.joints { h = stir_hash(h, j.strength.to_bits()) }
+    for b in r.movers { for v in [b.pos, b.vel, b.spin, math.Vec3.new(b.rot.x, b.rot.y, b.rot.z)] { h = stir_vec(h, v) } }
+    h
+}
