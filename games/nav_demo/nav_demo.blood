@@ -40,6 +40,8 @@ pub struct Game {
     owed: f32 = 0.0
     spent: f64 = 0.0
     worst: f64 = 0.0
+    /// Least GPU time of the opaque, late and post passes since the last report.
+    gpu: Vec<f32> = [0.0, 0.0, 0.0]
     steps: u32 = 0
 }
 const GUARDS: u32 = 9
@@ -184,7 +186,8 @@ fn Sim.errands(mut s: Sim) {
             continue
         }
         s.trips += 1
-        if d == .Idle { s.arrived += 1 }
+        if d == .Idle && s.looks[k].travelled { s.arrived += 1 }
+        s.looks[k].travelled = true
         let to = s.mesh.nearest(s.scene.places[(nav.noise(51, s.trips) * n.to_f32()).to_u64() % n], 2.0)
         s.crowd.go(i, s.mesh.random_near(mut s.search, to, 6.0, nav.Filter {}, s.trips).pos)
         s.rest[k] = 40 + (nav.noise(52, s.trips) * 200.0).to_u32()
@@ -250,6 +253,10 @@ pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
         g.worst = g.worst.max(took)
         g.steps += 1
     }
+    for i in 0..3u64 {
+        let t = rhi.timing(i.to_u32() + 1)
+        if t > 0.0 && (g.gpu[i] == 0.0 || t < g.gpu[i]) { g.gpu[i] = t }
+    }
     if g.steps >= 300 { g.say() }
     if g.app.input.button[1] {
         g.yaw -= g.app.input.mouse_dx * 0.005
@@ -259,8 +266,8 @@ pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
     let (fx, fz) = (g.yaw.sin(), g.yaw.cos())
     let (x, z) = (g.app.input.axis(app.KEY_A, app.KEY_D), g.app.input.axis(app.KEY_W, app.KEY_S))
     g.look_at = g.look_at.add(v3(fz * x + fx * z, 0.0, fz * z - fx * x).scale(g.away * 0.7 * g.app.dt))
-    g.show()
     let eye = g.look_at.add(v3(fx * g.pitch.cos(), g.pitch.sin(), fz * g.pitch.cos()).scale(g.away))
+    g.show(eye)
     let env = gfx.Environment { sun_dir: v3(-0.55, 0.62, 0.42), sun_color: v3(6.6, 5.5, 4.2), fog_density: 0.0012, shadow_distance: if g.sim.big { 220.0 } else { 130.0 } }
     g.frame.begin(g.app.w, g.app.h, g.app.time, gfx.Camera { eye, target: g.look_at, fov: 0.8, near: 0.2 }, env, [])
     let c = rhi.Cmd.new()
@@ -280,7 +287,7 @@ pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
     g.app.end()
 }
 /// Files everything that is seen this frame.
-fn Game.show(mut g: Game) needs { rhi.Host } {
+fn Game.show(mut g: Game, eye: math.Vec3) needs { rhi.Host } {
     g.batch.clear()
     g.batch.push(g.place, math.Mat4.IDENTITY)
     if g.overlay is .Some(o) { g.batch.push(o, math.Mat4.IDENTITY) }
@@ -291,7 +298,7 @@ fn Game.show(mut g: Game) needs { rhi.Host } {
             let p = g.sim.crowd.pos(i)
             // A quarter turn, a lean and a hop with every step, written out: there are ten thousand of these.
             let (hop, tilt, s) = (l.stride.sin().abs() * 0.05, l.stride.cos() * 0.05, l.size)
-            g.batch.push_tinted(g.dress.pawn, math.Mat4.from_cols(math.Vec4.new(-f.z * s, tilt * s, f.x * s, 0.0), math.Vec4.new(f.z * tilt * s + f.x * 0.06, s, -f.x * tilt * s + f.z * 0.06, 0.0), math.Vec4.new(-f.x * s, 0.0, -f.z * s, 0.0), math.Vec4.new(p.x, p.y + hop, p.z, 1.0)), l.shirt)
+            g.batch.push_tinted(if p.distance_sq(eye) < 1600.0 { g.dress.pawn } else { g.dress.far_pawn }, math.Mat4.from_cols(math.Vec4.new(-f.z * s, tilt * s, f.x * s, 0.0), math.Vec4.new(f.z * tilt * s + f.x * 0.06, s, -f.x * tilt * s + f.z * 0.06, 0.0), math.Vec4.new(-f.x * s, 0.0, -f.z * s, 0.0), math.Vec4.new(p.x, p.y + hop, p.z, 1.0)), l.shirt)
         }
     } else {
         g.batch.push(g.water, math.Mat4.from_translation(v3(0.0, -1.7, 1.5)))
@@ -304,7 +311,8 @@ fn Game.show(mut g: Game) needs { rhi.Host } {
 }
 fn Game.say(mut g: Game) needs { rhi.Host, rhi.Plat } {
     let n = g.steps.to_f64()
-    app.log("tick ${g.sim.ticks}: ${g.sim.crowd.len()} agents, ${(g.spent / n * 100.0).round() / 100.0} ms a tick, worst ${(g.worst * 100.0).round() / 100.0}; ${g.sim.arrived} arrived, ${g.sim.jumps} jumps; gpu ms opaque ${rhi.timing(1)} late ${rhi.timing(2)} post ${rhi.timing(3)}")
+    app.log("tick ${g.sim.ticks}: ${g.sim.crowd.len()} agents, ${(g.spent / n * 100.0).round() / 100.0} ms a tick, worst ${(g.worst * 100.0).round() / 100.0}; ${g.sim.arrived} arrived, ${g.sim.jumps} jumps; least gpu ms: opaque ${g.gpu[0]} late ${g.gpu[1]} post ${g.gpu[2]}")
+    g.gpu = [0.0, 0.0, 0.0]
     g.spent = 0.0
     g.worst = 0.0
     g.steps = 0
@@ -313,7 +321,7 @@ pub fn main() -> u8 {
     provide { rhi.Host, rhi.Plat, std.tasks.PoolTasks } {
         let g = init()
         while !g.app.quit { frame(mut g) }
-        g.say()
+        if g.steps > 0 { g.say() }
         0
     }
 }
