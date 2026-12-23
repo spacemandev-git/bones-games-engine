@@ -1,0 +1,611 @@
+namespace letters
+
+// After Microsoft's script development descriptions; where they leave a question open, after HarfBuzz: see THIRD_PARTY.md.
+
+// Devanagari, Bengali, Gurmukhi, Gujarati, Oriya, Tamil, Telugu, Kannada and Malayalam, after Microsoft's descriptions of each.
+
+// Places inside a syllable, in the order they are drawn or kept.
+const AT_REPH: u32 = 1
+const AT_LEFT: u32 = 2
+const AT_HALF: u32 = 3
+const AT_BASE: u32 = 4
+const AT_AFTER_MAIN: u32 = 5
+const AT_BEFORE_SUB: u32 = 7
+const AT_SUB: u32 = 8
+const AT_AFTER_SUB: u32 = 9
+const AT_BEFORE_POST: u32 = 10
+const AT_POST: u32 = 11
+const AT_AFTER_POST: u32 = 12
+const AT_SIGN: u32 = 13
+const AT_END: u32 = 14
+
+const M_RPHF: u32 = 2
+const M_PREF: u32 = 4
+const M_BLWF: u32 = 8
+const M_ABVF: u32 = 16
+const M_HALF: u32 = 32
+const M_PSTF: u32 = 64
+const M_INIT: u32 = 128
+const M_CFAR: u32 = 256
+
+/// What sets one of the nine scripts apart: `reph` is where a reph goes; `sign` how it is asked for: 0 by Ra and halant, 1 only with a joiner behind, 2 by a letter of its own.
+/// `above`, `below`, `right` are the places of vowel signs.
+@derive(Copy) struct Indic { tag: u32, virama: u32, reph: u32, sign: u32 = 0, half_below: bool = true, above: u32 = AT_AFTER_SUB, below: u32 = AT_AFTER_SUB, right: u32 = AT_AFTER_POST }
+const INDIC: [Indic; 9] = [
+    Indic { tag: 0x44657661, virama: 0x94d, reph: AT_BEFORE_POST, right: AT_AFTER_SUB },
+    Indic { tag: 0x42656e67, virama: 0x9cd, reph: AT_AFTER_SUB },
+    Indic { tag: 0x47757275, virama: 0xa4d, reph: AT_BEFORE_SUB, above: AT_AFTER_POST, below: AT_AFTER_POST },
+    Indic { tag: 0x47756a72, virama: 0xacd, reph: AT_BEFORE_POST, below: AT_AFTER_POST },
+    Indic { tag: 0x4f727961, virama: 0xb4d, reph: AT_AFTER_MAIN, above: AT_AFTER_MAIN },
+    Indic { tag: 0x54616d6c, virama: 0xbcd, reph: AT_AFTER_POST, below: AT_AFTER_POST },
+    Indic { tag: 0x54656c75, virama: 0xc4d, reph: AT_AFTER_POST, sign: 1, half_below: false, above: AT_BEFORE_SUB, below: AT_BEFORE_SUB, right: AT_BEFORE_SUB },
+    Indic { tag: 0x4b6e6461, virama: 0xccd, reph: AT_AFTER_POST, half_below: false, above: AT_BEFORE_SUB, below: AT_BEFORE_SUB, right: AT_BEFORE_SUB },
+    Indic { tag: 0x4d6c796d, virama: 0xd4d, reph: AT_AFTER_MAIN, sign: 2, below: AT_AFTER_POST },
+]
+const DEVA: u64 = 0
+const TELU: u64 = 6
+const KNDA: u64 = 7
+const MLYM: u64 = 8
+const TAML: u64 = 5
+fn indic_of(s: u32) -> Option<u64> {
+    for i in 0..INDIC.len() { if INDIC[i].tag == s { return .Some(i) } }
+    .None
+}
+fn indic_wants(mut w: Vec<Want>, mut p: Plan) {
+    for t in ["locl", "ccmp"] { w.push(Want { tag: tag(t), syllable: true }) }
+    let steps: [(str, u32); 11] = [("nukt", 1), ("akhn", 1), ("rphf", M_RPHF), ("rkrf", 1), ("pref", M_PREF), ("blwf", M_BLWF), ("abvf", M_ABVF), ("half", M_HALF), ("pstf", M_PSTF), ("vatu", 1), ("cjct", 1)]
+    for i in 0..11u64 { w.push(Want { tag: tag(steps[i].0), mask: steps[i].1, zwj: false, zwnj: false, syllable: true, stage: i.to_u32() + 1 }) }
+    w.push(Want { tag: tag("init"), mask: M_INIT, zwj: false, zwnj: false, syllable: true, stage: 12 })
+    for t in ["pres", "abvs", "blws", "psts", "haln"] { w.push(Want { tag: tag(t), zwj: false, zwnj: false, syllable: true, stage: 12 }) }
+    p.stages = 13
+}
+/// Whether the feature would turn exactly these glyphs into something else. `strict` minds what a rule asks to stand around them, which is nothing here.
+fn Plan.turns(p: Plan, f: Face, mut r: Run, mask: u32, want: u32, seq: [u32], strict: bool) -> bool {
+    if !p.found.contains(want) { return false }
+    let d: view [u8] = f.gsub.view_of()
+    for l in p.subs {
+        if l.mask & mask == 0 || l.stage == 0 { continue }
+        let at = lookup_at(d, l.index)
+        for s in 0..at16(d, at + 4) {
+            let (kind, t) = subtable(d, at, s, 7)
+            r.work -= 1
+            if r.work < 0 { return false }
+            if would(d, kind, t, seq, strict, mut r.work) { return true }
+        }
+    }
+    false
+}
+fn would(d: [u8], kind: u32, t: u64, seq: [u32], strict: bool, mut left: i64) -> bool {
+    let n = seq.len()
+    let form = b16(d, t)
+    if (kind == 5 || kind == 6) && form == 3 {
+        let (nb, q) = if kind == 6 { (at16(d, t + 2), t + 4 + at16(d, t + 2) * 2) } else { (0u64, t + 2) }
+        if at16(d, q) != n { return false }
+        if kind == 6 && strict && (nb > 0 || at16(d, q + 2 + n * 2) > 0) { return false }
+        let list = if kind == 6 { q + 2 } else { t + 6 }
+        for i in 0..n { if covered(d, t + at16(d, list + i * 2), seq[i]).is_none() { return false } }
+        return true
+    }
+    let c = covered(d, t + at16(d, t + 2), seq[0]) ?? 65536
+    if c == 65536 { return false }
+    if kind == 1 || kind == 2 || kind == 3 { return n == 1 }
+    if kind == 4 {
+        let q = t + at16(d, t + 6 + c * 2)
+        for k in 0..at16(d, q) {
+            left -= 1
+            if left < 0 { return false }
+            let r = q + at16(d, q + 2 + k * 2)
+            if at16(d, r + 2) == n && same(d, r + 4, seq, 0, 0) { return true }
+        }
+        return false
+    }
+    if kind != 5 && kind != 6 || form != 1 && form != 2 { return false }
+    let head: u64 = if form == 1 { 4 } else if kind == 6 { 10 } else { 6 }
+    let base = if form == 1 { 0 } else if kind == 6 { t + at16(d, t + 6) } else { t + at16(d, t + 4) }
+    let row = if form == 1 { c } else { class_in(d, base, seq[0]).to_u64() }
+    if row >= at16(d, t + head) || at16(d, t + head + 2 + row * 2) == 0 { return false }
+    let set = t + at16(d, t + head + 2 + row * 2)
+    for k in 0..at16(d, set) {
+        left -= 1
+        if left < 0 { return false }
+        let q = set + at16(d, set + 2 + k * 2)
+        if kind == 5 {
+            if at16(d, q) == n && same(d, q + 4, seq, form - 1, base) { return true }
+        } else {
+            let nb = at16(d, q)
+            let m = q + 2 + nb * 2
+            if at16(d, m) == n && same(d, m + 2, seq, form - 1, base) && (!strict || nb == 0 && at16(d, m + n * 2) == 0) { return true }
+        }
+    }
+    false
+}
+fn same(d: [u8], t: u64, seq: [u32], how: u32, base: u64) -> bool {
+    for i in 1..seq.len() { if !fits(d, how, base, b16(d, t + (i - 1) * 2), seq[i]) { return false } }
+    true
+}
+
+// Syllables. Each reader starts at a place and tells where what it knows ends; `i` itself when there is none.
+fn cat(r: Run, i: u64) -> u32 { if i < r.g.len() { r.g[i].cat } else { K_X } }
+fn is(r: Run, i: u64, a: u32) -> bool { i < r.g.len() && r.g[i].cat == a }
+fn joiner(r: Run, i: u64) -> bool { i < r.g.len() && (r.g[i].cat == K_ZWJ || r.g[i].cat == K_ZWNJ) }
+fn opt(r: Run, i: u64, a: u32) -> u64 { if is(r, i, a) { i + 1 } else { i } }
+fn nuktas(r: Run, i: u64) -> u64 {
+    let k = opt(r, i, K_ZWNJ)
+    let j = if is(r, k, K_RS) { k + 1 } else { i }
+    let a = opt(r, j, K_N)
+    if a > j { opt(r, a, K_N) } else { j }
+}
+fn consonant(r: Run, i: u64) -> u64 { if is(r, i, K_C) || is(r, i, K_RA) { nuktas(r, opt(r, i + 1, K_ZWJ)) } else { i } }
+fn halant(r: Run, i: u64) -> u64 {
+    let k = if joiner(r, i) { i + 1 } else { i }
+    if !is(r, k, K_H) { return i }
+    if is(r, k + 1, K_ZWJ) { opt(r, k + 2, K_N) } else { k + 1 }
+}
+fn vowel_sign(r: Run, i: u64) -> u64 {
+    let k = i
+    while joiner(r, k) { k += 1 }
+    if is(r, k, K_M) { return opt(r, opt(r, k + 1, K_N), K_H) }
+    let m = opt(r, k, K_SM)
+    if is(r, m, K_MPST) { opt(r, opt(r, m + 1, K_N), K_H) } else { i }
+}
+fn signs(r: Run, i: u64) -> u64 {
+    let k = if joiner(r, i) { i + 1 } else { i }
+    let j = i
+    if is(r, k, K_SM) {
+        j = opt(r, k + 1, K_SM)
+        j = opt(r, j, K_ZWNJ)
+    }
+    while is(r, j, K_A) { j += 1 }
+    j
+}
+fn rest(r: Run, from: u64) -> u64 {
+    let i = from
+    loop {
+        let h = halant(r, i)
+        if h == i { break }
+        let c = consonant(r, h)
+        if c == h { break }
+        i = c
+    }
+    i = opt(r, i, K_CM)
+    let h = halant(r, i)
+    if h > i {
+        // A non-joiner behind the halant belongs to it, but not when it was given one in front.
+        i = if is(r, i, K_H) && is(r, i + 1, K_ZWNJ) { i + 2 } else { h }
+    } else {
+        loop {
+            let m = vowel_sign(r, i)
+            if m == i { break }
+            i = m
+        }
+    }
+    signs(r, i)
+}
+fn reph(r: Run, i: u64) -> u64 { if is(r, i, K_RA) && is(r, i + 1, K_H) { i + 2 } else if is(r, i, K_REPHA) { i + 1 } else { i } }
+/// The end of the syllable that starts at `i`, and whether it lacks a letter to stand on.
+fn indic_syllable(r: Run, i: u64) -> (u64, bool) {
+    let best = i
+    let lead = if is(r, i, K_REPHA) || is(r, i, K_CS) { i + 1 } else { i }
+    let c = consonant(r, lead)
+    if c > lead { best = rest(r, c) }
+    if is(r, lead, K_PLACE) { best = std.num.max(best, rest(r, nuktas(r, lead + 1))) }
+    let q = reph(r, i)
+    if is(r, q, K_V) {
+        let v = nuktas(r, q + 1)
+        best = std.num.max(best, std.num.max(opt(r, v, K_ZWJ), rest(r, v)))
+    }
+    if is(r, q, K_DOT) { best = std.num.max(best, rest(r, nuktas(r, q + 1))) }
+    if is(r, i, K_SYM) { best = std.num.max(best, signs(r, opt(r, i + 1, K_N))) }
+    if best > i { return (best, false) }
+    let b = rest(r, nuktas(r, q))
+    if b > i { (b, true) } else { (i + 1, false) }
+}
+/// Numbers the syllables, and gives a dotted circle to those without a letter.
+fn Run.syllables(mut r: Run, f: Face, way: Way) {
+    let i = 0u64
+    let n = r.g.len()
+    let syl = 0u32
+    let broken = false
+    while i < n {
+        let (end, bad) = match way {
+            .Indic => indic_syllable(r, i)
+            .Khmer => khmer_syllable(r, i)
+            .Myanmar => myanmar_syllable(r, i)
+            _ => use_syllable(r, i)
+        }
+        syl += 2
+        for k in i..std.num.max(end, i + 1) { r.g[k].syl = syl + (if bad { 1 } else { 0 }) }
+        broken = broken || bad
+        i = std.num.max(end, i + 1)
+    }
+    if !broken || f.circle == 0 || r.g.len() * 2 > r.most { return }
+    let old = std.mem.take(mut r.g)
+    r.g = Vec.with_capacity(old.len() + 8)
+    let last = 0u32
+    for k in 0..old.len() {
+        let g = old[k]
+        let first = g.cat == (if way == Way.Use { U_R } else { K_REPHA }) && way != Way.Khmer && way != Way.Myanmar
+        let end = k + 1 == old.len() || old[k + 1].syl != g.syl
+        if first && end && g.syl & 1 == 1 && g.syl != last { r.g.push(g) }
+        if g.syl & 1 == 1 && g.syl != last && (!first || end) {
+            r.g.push(G { id: f.circle, c: 0x25cc, kind: class_of(0x25cc), cluster: g.cluster, syl: g.syl, cat: if way == Way.Use { U_B } else { K_DOT }, class: 1, mask: g.mask })
+            last = g.syl
+            if first { continue }
+        }
+        r.g.push(g)
+    }
+}
+fn Run.classes(mut r: Run, way: Way) {
+    for i in 0..r.g.len() { r.g[i].cat = if way == Way.Use { use_of(r.g[i].kind) } else { cat_of(r.g[i].kind) } }
+}
+fn syllable_end(r: Run, i: u64) -> u64 {
+    let e = i + 1
+    while e < r.g.len() && r.g[e].syl == r.g[i].syl { e += 1 }
+    e
+}
+fn letter(c: u32) -> bool { c == K_C || c == K_RA || c == K_CS || c == K_CM || c == K_V || c == K_PLACE || c == K_DOT }
+fn is_letter(r: Run, i: u64) -> bool { r.g[i].cat < 64 && letter(r.g[i].cat) && !(r.g[i].state & LIGATED != 0) }
+fn is_halant(r: Run, i: u64) -> bool { r.g[i].cat == K_H && r.g[i].state & LIGATED == 0 }
+fn is_joiner(r: Run, i: u64) -> bool { (r.g[i].cat == K_ZWJ || r.g[i].cat == K_ZWNJ) && r.g[i].state & LIGATED == 0 }
+
+/// Before any form is made: finds each base, and sorts the syllable around it.
+fn Plan.indic_first(p: Plan, f: Face, mut r: Run) {
+    let which = indic_of(p.script) ?? 0
+    let s = INDIC[which]
+    let old = p.chosen & 0xff != 0x32
+    let strict = !old && which != MLYM
+    let virama = f.glyph(s.virama)
+    for i in 0..r.g.len() {
+        let g = r.g[i]
+        let k = g.cat
+        r.g[i].pos = if k == K_M || k == K_MPST {
+            let side = side_of(g.kind)
+            if side == 3 { AT_LEFT } else if side == 1 { s.above } else if side == 2 { s.below } else if (which == TELU && g.c > 0xc42) || (which == KNDA && g.c >= 0xcc3 && g.c <= 0xcd6) { AT_AFTER_SUB } else { s.right }
+        } else if g.c == 0xb01 { AT_BEFORE_SUB } else if k == K_SM || k == K_A || k == K_SYM { AT_SIGN } else if letter(k) { AT_BASE } else { AT_END }
+        if (k == K_C || k == K_RA) && virama != 0 {
+            // The font is asked once about each letter of a text.
+            let known = 0u32
+            for q in r.sorts { if q.0 == g.id { known = q.1 } }
+            if known != 0 {
+                r.g[i].pos = known
+                continue
+            }
+            let (a, b) = ([virama, g.id], [g.id, virama])
+            if p.turns(f, mut r, M_BLWF, BLWF, a, strict) || p.turns(f, mut r, M_BLWF, BLWF, b, strict) || p.turns(f, mut r, 1, VATU, a, strict) || p.turns(f, mut r, 1, VATU, b, strict) { r.g[i].pos = AT_SUB } else if p.turns(f, mut r, M_PSTF, PSTF, a, strict) || p.turns(f, mut r, M_PSTF, PSTF, b, strict)
+                || p.turns(f, mut r, M_PREF, PREF, a, strict) || p.turns(f, mut r, M_PREF, PREF, b, strict) { r.g[i].pos = AT_POST }
+            if r.sorts.len() < 256 { r.sorts.push((g.id, r.g[i].pos)) }
+        }
+    }
+    let a = 0u64
+    while a < r.g.len() {
+        let e = syllable_end(r, a)
+        let k = r.g[a].cat
+        if e - a > 1 || letter(k) { p.arrange(f, mut r, which, old, strict, a, e) }
+        a = e
+    }
+}
+const BLWF: u32 = 0x626c7766
+const PSTF: u32 = 0x70737466
+const PREF: u32 = 0x70726566
+const VATU: u32 = 0x76617475
+const RPHF: u32 = 0x72706866
+
+fn Plan.arrange(p: Plan, f: Face, mut r: Run, which: u64, old: bool, strict: bool, a: u64, e: u64) {
+    let s = INDIC[which]
+    // Kannada of old wrote Ra, halant, joiner for what is now Ra, joiner, halant.
+    if which == KNDA && a + 3 <= e && is(r, a, K_RA) && is(r, a + 1, K_H) && is(r, a + 2, K_ZWJ) {
+        r.merge(a + 1, a + 3)
+        r.carry(a + 1, a + 2)
+    }
+    // The base: the last letter with no form below or behind another, not counting a Ra that becomes a reph.
+    let (base, limit, has_reph) = (e, a, false)
+    if s.sign != 2 && a + 3 <= e && (if s.sign == 0 { !joiner(r, a + 2) } else { is(r, a + 2, K_ZWJ) }) && r.g[a].cat == K_RA && is(r, a + 1, K_H) {
+        if p.turns(f, mut r, M_RPHF, RPHF, [r.g[a].id, r.g[a + 1].id], strict) || s.sign == 1 && p.turns(f, mut r, M_RPHF, RPHF, [r.g[a].id, r.g[a + 1].id, r.g[a + 2].id], strict) {
+            limit = a + 2
+            has_reph = true
+        }
+    } else if s.sign == 2 && is(r, a, K_REPHA) {
+        limit = a + 1
+        has_reph = true
+    }
+    if has_reph {
+        while limit < e && joiner(r, limit) { limit += 1 }
+        base = a
+    }
+    let (i, below) = (e, false)
+    while i > limit {
+        i -= 1
+        if letter(r.g[i].cat) {
+            base = i
+            if r.g[i].pos != AT_SUB && (r.g[i].pos != AT_POST || below) { break }
+            if r.g[i].pos == AT_SUB { below = true }
+        } else if a < i && r.g[i].cat == K_ZWJ && r.g[i - 1].cat == K_H { break }
+    }
+    if has_reph && base == a && limit - base <= 2 { has_reph = false }
+
+    for i in a..std.num.min(base, e) { r.g[i].pos = std.num.min(r.g[i].pos, AT_HALF) }
+    if base < e { r.g[base].pos = AT_BASE }
+    if has_reph { r.g[a].pos = AT_REPH }
+    if old {
+        // Fonts of the first kind look for the halant behind the letters below.
+        let i = base + 1
+        while i < e && r.g[i].cat != K_H { i += 1 }
+        if i < e {
+            let j = e - 1
+            while j > i && !(letter(r.g[j].cat) || which != KNDA && r.g[j].cat == K_H) { j -= 1 }
+            if r.g[j].cat != K_H && j > i { r.carry(i, j) }
+        }
+    }
+    // Small signs go with what they follow.
+    let last = 0u32
+    for i in a..e {
+        let k = r.g[i].cat
+        if k == K_ZWJ || k == K_ZWNJ || k == K_N || k == K_RS || k == K_CM || k == K_H {
+            r.g[i].pos = last
+            if k == K_H && last == AT_LEFT {
+                let j = i
+                while j > a {
+                    if r.g[j - 1].pos != AT_LEFT {
+                        r.g[i].pos = r.g[j - 1].pos
+                        break
+                    }
+                    j -= 1
+                }
+            }
+        } else if r.g[i].pos != AT_SIGN {
+            if k == K_MPST && i > a && r.g[i - 1].cat == K_SM { r.g[i - 1].pos = r.g[i].pos }
+            last = r.g[i].pos
+        }
+    }
+    // Letters behind the base own what stands before them.
+    let from = base
+    for i in base + 1..e {
+        if letter(r.g[i].cat) {
+            for j in from + 1..i { if r.g[j].pos < AT_SIGN { r.g[j].pos = r.g[i].pos } }
+            from = i
+        } else if r.g[i].cat == K_M || r.g[i].cat == K_MPST { from = i }
+    }
+    for i in a..e { r.g[i].was = i.to_u32() }
+    r.sort(a, e)
+    // Vowels to the left that follow one another are drawn from the last to the first.
+    let (l0, l1) = (e, e)
+    base = e
+    for i in a..e {
+        if r.g[i].pos == AT_BASE {
+            base = i
+            break
+        }
+        if r.g[i].pos == AT_LEFT {
+            if l0 == e { l0 = i }
+            l1 = i
+        }
+    }
+    if l0 < l1 {
+        r.flip(l0, l1 + 1)
+        let i = l0
+        for j in l0..=l1 {
+            if r.g[j].cat == K_M || r.g[j].cat == K_MPST {
+                r.flip(i, j + 1)
+                i = j + 1
+            }
+        }
+    }
+    // What changed places with something shares its cluster.
+    if old || e - a > 127 { if base < e { r.merge(base, e) } } else {
+        for i in base..e {
+            let (lo, hi, k) = (i, i, r.g[i].was.to_u64())
+            if k == NOWHERE { continue }
+            r.g[i].was = NOWHERE.to_u32()
+            while k != i && k != NOWHERE {
+                lo = std.num.min(lo, k)
+                hi = std.num.max(hi, k)
+                let next = r.g[k].was.to_u64()
+                r.g[k].was = NOWHERE.to_u32()
+                k = next
+            }
+            r.merge(std.num.max(lo, base), hi + 1)
+        }
+    }
+    let i = a
+    while i < e && r.g[i].pos == AT_REPH {
+        r.g[i].mask |= M_RPHF
+        i += 1
+    }
+    for i in a..base { r.g[i].mask |= M_HALF | (if !old && s.half_below { M_BLWF } else { 0 }) }
+    for i in base + 1..e { r.g[i].mask |= M_BLWF | M_ABVF | M_PSTF }
+    if old && which == DEVA {
+        for i in a..base { if i + 1 < base && r.g[i].cat == K_RA && r.g[i + 1].cat == K_H && (i + 2 == base || r.g[i + 2].cat != K_ZWJ) {
+            r.g[i].mask |= M_BLWF
+            r.g[i + 1].mask |= M_BLWF
+        } }
+    }
+    if p.found.contains(PREF) && base + 2 < e {
+        for i in base + 1..e - 1 {
+            if p.turns(f, mut r, M_PREF, PREF, [r.g[i].id, r.g[i + 1].id], strict) {
+                r.g[i].mask |= M_PREF
+                r.g[i + 1].mask |= M_PREF
+                break
+            }
+        }
+    }
+    for i in a + 1..e {
+        if !joiner(r, i) { continue }
+        let j = i
+        loop {
+            j -= 1
+            if r.g[i].cat == K_ZWNJ { r.g[j].mask &= ~M_HALF }
+            if j <= a || letter(r.g[j].cat) { break }
+        }
+    }
+}
+const NOWHERE: u64 = 0xffffffff
+fn Run.flip(mut r: Run, a: u64, b: u64) {
+    for k in 0..(b - a) / 2 {
+        let (x, y) = (r.g[a + k], r.g[b - 1 - k])
+        r.g[a + k] = y
+        r.g[b - 1 - k] = x
+    }
+}
+fn whole(r: Run, i: u64) -> bool { r.g[i].state & LIGATED != 0 && r.g[i].state & SPLIT == 0 }
+fn sign_or_halant(r: Run, i: u64) -> bool { (r.g[i].cat == K_M || r.g[i].cat == K_MPST || r.g[i].cat == K_H) && r.g[i].state & LIGATED == 0 }
+
+/// After the basic forms are made: left vowels, reph and a Ra drawn in front find their last places.
+fn Plan.indic_last(p: Plan, f: Face, mut r: Run) {
+    let which = indic_of(p.script) ?? 0
+    let virama = f.glyph(INDIC[which].virama)
+    for i in 0..r.g.len() {
+        // A halant that a ligature gave back is a halant again.
+        if virama != 0 && r.g[i].id == virama && r.g[i].state & LIGATED != 0 && r.g[i].state & SPLIT != 0 {
+            r.g[i].cat = K_H
+            r.g[i].state &= ~(LIGATED | SPLIT)
+        }
+    }
+    let a = 0u64
+    while a < r.g.len() {
+        let e = syllable_end(r, a)
+        p.finish(mut r, which, a, e)
+        a = e
+    }
+}
+fn Plan.finish(p: Plan, mut r: Run, which: u64, a: u64, e: u64) {
+    let s = INDIC[which]
+    let front = p.found.contains(PREF)
+    let base = a
+    while base < e && r.g[base].pos < AT_BASE { base += 1 }
+    if base < e {
+        if front && base + 1 < e {
+            for i in base + 1..e {
+                if r.g[i].mask & M_PREF == 0 { continue }
+                if !(r.g[i].state & CHANGED != 0 && whole(r, i)) {
+                    // The font kept this Ra as it was: then it is the base.
+                    base = i
+                    while base < e && is_halant(r, base) { base += 1 }
+                    if base < e { r.g[base].pos = AT_BASE }
+                    front = false
+                }
+                break
+            }
+            // Below-base letters may have been joined to the one before.
+            if which == MLYM {
+                let i = base + 1
+                while i < e {
+                    while i < e && is_joiner(r, i) { i += 1 }
+                    if i == e || !is_halant(r, i) { break }
+                    i += 1
+                    while i < e && is_joiner(r, i) { i += 1 }
+                    if i < e && is_letter(r, i) && r.g[i].pos == AT_SUB {
+                        base = i
+                        r.g[base].pos = AT_BASE
+                    }
+                    i += 1
+                }
+            }
+        }
+        if a < base && base < e && r.g[base].pos > AT_BASE { base -= 1 }
+    }
+    if base == e && a < base && is_joiner(r, base - 1) { base -= 1 }
+    if base < e { while a < base && (r.g[base].cat == K_N || r.g[base].cat == K_H) && r.g[base].state & LIGATED == 0 { base -= 1 } }
+
+    if a + 1 < e && a < base {
+        let to = if base == e { if base - a >= 2 { base - 2 } else { a } } else { base - 1 }
+        if which != MLYM && which != TAML {
+            loop {
+                while to > a && !sign_or_halant(r, to) { to -= 1 }
+                if is_halant(r, to) && r.g[to].pos != AT_LEFT {
+                    if to + 1 < e {
+                        // A joiner behind it asks for a half form, which the vowel goes before.
+                        if r.g[to + 1].cat == K_ZWJ && to > a {
+                            to -= 1
+                            continue
+                        }
+                        if r.g[to + 1].cat == K_ZWNJ { to += 1 }
+                    }
+                } else { to = a }
+                break
+            }
+        }
+        if a < to && r.g[to].pos != AT_LEFT {
+            let i = to
+            while i > a {
+                if r.g[i - 1].pos == AT_LEFT {
+                    let from = i - 1
+                    if from < base && base <= to { base -= 1 }
+                    r.carry(from, to)
+                    r.merge(to, std.num.min(e, base + 1))
+                    if to == 0 { break }
+                    to -= 1
+                }
+                i -= 1
+            }
+        } else {
+            for i in a..base {
+                if r.g[i].pos == AT_LEFT {
+                    r.merge(i, std.num.min(e, base + 1))
+                    break
+                }
+            }
+        }
+    }
+    if a + 1 < e && r.g[a].pos == AT_REPH && (r.g[a].cat == K_REPHA) != whole(r, a) {
+        let to = reph_place(r, s, a, base, e)
+        r.merge(a, to + 1)
+        r.carry(a, to)
+        if a < base && base <= to { base -= 1 }
+    }
+    if front && base + 1 < e {
+        for i in base + 1..e {
+            if r.g[i].mask & M_PREF == 0 { continue }
+            if whole(r, i) {
+                let to = base
+                if which != MLYM && which != TAML { while to > a && !sign_or_halant(r, to - 1) { to -= 1 } }
+                if to > a && is_halant(r, to - 1) && to < e && is_joiner(r, to) { to += 1 }
+                r.merge(to, i + 1)
+                r.carry(i, to)
+            }
+            break
+        }
+    }
+    if r.g[a].pos == AT_LEFT {
+        let k = if a > 0 { r.g[a - 1].kind } else { 0 }
+        if a == 0 || !(kind_of(k) == LETTER || is_mark(k) || is_hidden(k)) { r.g[a].mask |= M_INIT }
+    }
+}
+fn reph_place(r: Run, s: Indic, a: u64, base: u64, e: u64) -> u64 {
+    // Behind the first halant that still shows.
+    let i = a + 1
+    while i < base && !is_halant(r, i) { i += 1 }
+    if i < base { return if i + 1 < base && is_joiner(r, i + 1) { i + 1 } else { i } }
+    if s.reph != AT_AFTER_POST {
+        if s.reph == AT_AFTER_MAIN {
+            let k = base
+            while k + 1 < e && r.g[k + 1].pos <= AT_AFTER_MAIN { k += 1 }
+            if k < e { return k }
+        }
+        if s.reph == AT_AFTER_SUB {
+            let k = base
+            while k + 1 < e && !(r.g[k + 1].pos == AT_POST || r.g[k + 1].pos == AT_AFTER_POST || r.g[k + 1].pos == AT_SIGN) { k += 1 }
+            if k < e { return k }
+        }
+    }
+    let k = e - 1
+    while k > a && r.g[k].pos == AT_SIGN { k -= 1 }
+    // Before a halant that closes a vowel sign, so that the two still meet.
+    if is_halant(r, k) { for m in base + 1..k { if r.g[m].cat == K_M || r.g[m].cat == K_MPST { return k - 1 } } }
+    k
+}
+/// Vowel letters written in pieces: a dotted circle shows the mistake.
+fn Run.mend_vowels(mut r: Run) {
+    let old = std.mem.take(mut r.g)
+    r.g = Vec.with_capacity(old.len() + 8)
+    for g in old {
+        let n = r.g.len()
+        let (a, b) = (if n > 0 { r.g[n - 1].c } else { 0 }, g.c)
+        let bad = false
+        for k in 0..BAD_VOWELS.len() / 3 {
+            let (x, y, z) = (BAD_VOWELS[k * 3], BAD_VOWELS[k * 3 + 1], BAD_VOWELS[k * 3 + 2])
+            if z == 0 && x == a && y == b || z != 0 && z == b && y == a && n > 1 && r.g[n - 2].c == x { bad = true }
+        }
+        if bad && n > 0 { r.g.push(G { c: 0x25cc, kind: class_of(0x25cc), cluster: g.cluster }) }
+        r.g.push(g)
+    }
+}

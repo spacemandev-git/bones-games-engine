@@ -1,10 +1,10 @@
-// node tools/test/docs.mjs [new|first|graft|frame|packages|base|blood|organ]: does the code in the guides compile? Makes each game as a reader would, in games/docs_*,
+// node tools/test/docs.mjs [new|first|graft|frame|packages|base|blood|characters|recipes|words|organ] [--no-draw]: does the code in the guides compile? Makes each game as a reader would, in games/docs_*,
 // type checks it and takes it away again. FIRST_GAME.md is followed step by step, checked wherever the page says the game runs.
 import { execFileSync, spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join, dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
-const root = join(dirname(fileURLToPath(import.meta.url)), '../..'), want = process.argv.slice(2), refs = 'skills/bones/references/'
+const root = join(dirname(fileURLToPath(import.meta.url)), '../..'), args = process.argv.slice(2), drawn = !args.includes('--no-draw'), want = args.filter(a => a !== '--no-draw'), refs = 'skills/bones/references/'
 const read = f => readFileSync(join(root, f), 'utf8'), blocks = t => [...t.matchAll(/^```blood\n([\s\S]*?)^```/gm)].map(m => ({ code: m[1], before: t.slice(0, m.index).trimEnd().split('\n\n').pop() }))
 let bad = 0
 const check = what => {
@@ -59,6 +59,18 @@ game('frame', (name, dir) => {
 game('packages', (name, dir) => { loose(name, dir, blocks(read(refs + 'packages.md')).map(b => b.code)); check('packages.md, every function') })
 game('base', (name, dir) => { loose(name, dir, ['app', 'geo', 'par'].flatMap(p => blocks(read(`engine/${p}/README.md`)).map(b => b.code))); check('the READMEs of app, geo and par') })
 game('blood', (name, dir) => { loose(name, dir, blocks(read(refs + 'blood.md')).map(b => b.code)); check('blood.md, the shapes') })
+game('characters', (name, dir) => { loose(name, dir, blocks(read('docs/CHARACTERS.md')).map(b => b.code)); check('CHARACTERS.md, the functions') })
+game('recipes', name => {   // every recipe of the guide is built and drawn once, in one picture; without a graphics card (--no-draw) it is only checked
+  const all = [...read('docs/CHARACTERS.md').matchAll(/^```recipe\n([\s\S]*?)^```/gm)].map(m => m[1]), f = 'build/docs_recipes.txt'; mkdirSync(join(root, 'build'), { recursive: true })
+  writeFileSync(join(root, f), all.map((r, i) => `=== r${i + 1}\n${r}`).join(''))
+  const r = spawnSync('tools/bones', ['character', ...(drawn ? ['sheet', f, '--view', 'three,portrait', '--out', 'build/docs_recipes.png'] : ['check', f])], { cwd: root, encoding: 'utf8' })
+  // `check` finds fault with the looks of a recipe, too; here it counts that it was built.
+  if (drawn ? r.status : all.some((_, i) => !r.stdout.includes(` r${i + 1}: `))) { bad++; console.log(`FAIL CHARACTERS.md, the recipes\n  ${(r.stdout + r.stderr).trim().split('\n').slice(0, 4).join('\n  ')}`) } else console.log(`ok   CHARACTERS.md, ${all.length} recipes${drawn ? ': build/docs_recipes.png' : ', not drawn'}`)
+})
+game('words', () => {
+  const r = spawnSync('node', ['tools/character-words.mjs', 'check'], { cwd: root, encoding: 'utf8' })
+  if (r.status) { bad++; console.log(`FAIL ${(r.stdout + r.stderr).trim()}`) } else console.log('ok   CHARACTER_WORDS.md says what the engine knows')
+})
 // ORGANS.md: the first organ, made and changed as the page says. Each block goes below the line that the text before it names.
 if (!want.length || want.includes('organ')) {
   const name = 'docs_organ', dir = join(root, 'organs', name); if (existsSync(dir)) throw new Error(`${dir} is in the way: look at it, then remove it`)

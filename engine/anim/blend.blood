@@ -85,3 +85,72 @@ pub fn Mixture.contacts(m: Mixture, clips: [Anim], phase: f32, time: f32) -> u8 
     let a = clips[m.id[b].to_u64()]
     a.contacts(if a.speed() < 0.01 { time } else { phase * a.duration })
 }
+
+/// Fades a standing body over to pose `b`, 0 keeps `pose`, 1 gives `b`. Joints turn as in `blend`, but the feet go straight from one
+/// place to the other: where only joints are blended, hips sink faster than knees bend and the feet go into the ground. An arm
+/// that has far to go passes in front of the body, never behind it.
+/// `world` must fit `pose` and is kept up to date.
+pub fn cross_fade(r: Rig, mut pose: [Xf], mut world: [Xf], b: [Xf], t: f32) {
+    if t <= 0.0 { return }
+    let whole = t >= 1.0 || r.of(FOOT) < 0 || r.of(FOOT + RIGHT) < 0
+    // Hip, knee, ankle of both sides, before and after.
+    let from: [Xf; 6] = [Xf {}; 6]
+    let to = from
+    let arms: [math.Quat; 2] = [math.Quat.IDENTITY; 2]
+    let low: [f32; 2] = [0.0; 2]
+    if !whole {
+        low = [r.lowest(world, 0), r.lowest(world, 1)]
+        for s in 0..2u32 {
+            let (j, e) = (r.of(ARM + s * RIGHT), r.of(FORE + s * RIGHT))
+            if j >= 0 && e >= 0 { arms[s.to_u64()] = r.arm_between(j.to_u64(), pose[j.to_u64()].q, b[j.to_u64()].q, t) }
+        }
+        for i in 0..6u32 { from[i.to_u64()] = world[r.of(leg_joint(i)).to_u64()] }
+    }
+    blend(mut pose, b, t)
+    if whole {
+        to_world(r, pose, mut world)
+        return
+    }
+    for s in 0..2u32 { if r.of(ARM + s * RIGHT) >= 0 && r.of(FORE + s * RIGHT) >= 0 { pose[r.of(ARM + s * RIGHT).to_u64()].q = arms[s.to_u64()] } }
+    to_world(r, b, mut world)
+    for i in 0..6u32 { to[i.to_u64()] = world[r.of(leg_joint(i)).to_u64()] }
+    low = [lerp(low[0], r.lowest(world, 0), t), lerp(low[1], r.lowest(world, 1), t)]
+    to_world(r, pose, mut world)
+    for s in 0..2u64 {
+        let k = s * 3
+        let (hip, knee, foot) = (r.of(leg_joint((k).to_u32())).to_u64(), r.of(leg_joint((k + 1).to_u32())).to_u64(), r.of(leg_joint((k + 2).to_u32())).to_u64())
+        let pole = mix_v(fold(r, knee, from[k].p, from[k + 1], from[k + 2].p), fold(r, knee, to[k].p, to[k + 1], to[k + 2].p), t)
+        reach(r, mut pose, mut world, hip, knee, foot, mix_v(from[k + 2].p, to[k + 2].p, t), pole, 1.0)
+        turn_to(r, mut pose, mut world, foot, mix_q(from[k + 2].q, to[k + 2].q, t))
+        // Nor does a hand go deeper on the way than where it comes from and where it goes.
+        let (arm, fore, hand) = (r.of(ARM + s.to_u32() * RIGHT), r.of(FORE + s.to_u32() * RIGHT), r.of(HAND + s.to_u32() * RIGHT))
+        let deep = low[s] - r.lowest(world, s)
+        if deep > 0.0 && arm >= 0 && fore >= 0 && hand >= 0 { reach(r, mut pose, mut world, arm.to_u64(), fore.to_u64(), hand.to_u64(), world[hand.to_u64()].p.add(v3(0.0, deep, 0.0)), math.Vec3.ZERO, 1.0) }
+    }
+}
+/// How far the lowest joint of a hand is below the ground the body stands on; 0 above it.
+fn Rig.lowest(r: Rig, world: [Xf], side: u64) -> f32 {
+    let y: f32 = 0.0
+    let hand = r.of(HAND + side.to_u32() * RIGHT)
+    if hand >= 0 { y = std.f32.min(y, world[hand.to_u64()].p.y) }
+    for j in r.digits[side] { if j >= 0 { y = std.f32.min(y, world[j.to_u64()].p.y) } }
+    y
+}
+/// From turn `a` to turn `b` of an upper arm. The farther apart they are, the nearer the way leads past an arm that hangs a little
+/// forward: the shortest turn from a hand on the back to one overhead would go through the shoulder.
+fn Rig.arm_between(r: Rig, j: u64, a: math.Quat, b: math.Quat, t: f32) -> math.Quat {
+    let far = 1.0 - smooth(0.55, 0.85, (a.x * b.x + a.y * b.y + a.z * b.z + a.w * b.w).abs())
+    if far <= 0.0 || r.parent[j] < 0 { return mix_q(a, b, t) }
+    let hangs = local_rot(Xf { q: r.stand[r.parent[j].to_u64()] }, rx(30.0).mul(r.stand[j]))
+    let by = mix_q(mix_q(a, b, 0.5), hangs, far)
+    mix_q(mix_q(a, by, t), mix_q(by, b, t), t)
+}
+fn leg_joint(i: u32) -> u32 { [THIGH, SHIN, FOOT, THIGH + RIGHT, SHIN + RIGHT, FOOT + RIGHT][i.to_u64()] }
+/// Which way a knee points: across the leg while it is bent, and ahead of the shin when that says little.
+fn fold(r: Rig, shin: u64, hip: math.Vec3, knee: Xf, ankle: math.Vec3) -> math.Vec3 {
+    let axis = ankle.sub(hip).normalize_or_zero()
+    let out = knee.p.sub(hip)
+    let side = out.sub(axis.scale(out.dot(axis)))
+    let ahead = rot(knee.q.mul(r.stand[shin].conjugate()), math.Vec3.NEG_Z)
+    side.scale(8.0 / std.f32.max(ankle.distance(hip), 1.0e-4)).add(ahead).normalize_or_zero()
+}

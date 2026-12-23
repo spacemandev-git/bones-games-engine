@@ -1,0 +1,467 @@
+/// A studio for people made from recipes. It reads the recipe while it runs, so an edit needs no new build.
+///
+///   RECIPE=file    recipes: one, or several with a line `=== name` before each. In a .blood file the text between """ counts
+///   WHO=ranger     a ready character instead
+///   FILE=a.glb     a rigged model from elsewhere instead; MAP=file says which joint is which, HEIGHT=1.8 how tall it is
+///   LEARN=a.glb    the first character does the moves of this file, by their names or, as `learned`, the one that LEARN_CLIP names or the first; LEARN_MAP=a.map
+///   EXPORT=a.glb   writes the first character as glTF, with the clips in MOVES
+///   OUT=file.png   draws every view of CELLS side by side, each as large as BONES_SIZE, and quits
+///   CELLS=front:0:walk:0.5,back   view : level : move : seconds; `portrait` alone will do. `N/front` is the Nth recipe
+///   COLS=4         cells in a row
+///   ASK=words|check|random|text   prints instead of drawing; MOVES=run,sit or all: what `check` goes through
+/// Without OUT it is a window: drag to turn, wheel to come near, space for the next move. The recipe is read again whenever it changes.
+namespace character
+
+pub struct Cell { who: u64 = 0, view: str = "front", level: u64 = 0, move_name: str = "", t: f32 = 0.6 }
+pub struct Game {
+    app: app.App
+    frame: gfx.Frame
+    batch: gfx.Batch
+    floor: u32
+    names: Vec<str> = []
+    /// Moves that came with a model from elsewhere.
+    clips: Vec<anim.Anim> = []
+    /// The file that is being fetched.
+    asked: u32 = NOTHING
+    casts: Vec<cast.Cast> = []
+    models: Vec<Vec<u32>> = []
+    cells: Vec<Cell> = []
+    out: str = ""
+    cols: u64 = 4
+    at: u64 = 0
+    held: u32 = 0
+    px: Vec<u8> = []
+    actor: Vec<cast.Actor> = []
+    /// For the window.
+    text: str = ""
+    turn: f32 = 0.4
+    near: f32 = 1.0
+    move_at: u64 = 0
+    ticks: u32 = 0
+}
+const NOTHING: u32 = 4294967295
+fn setting(name: str, d: str) -> str needs { rhi.Plat } { app.env(name) ?? d.clone() }
+fn number(s: str, d: f32) -> f32 { (std.num.parse_f64(s) ?? d.to_f64()).to_f32() }
+
+/// The recipes of a file with their names.
+fn recipes(text: str, name: str) -> Vec<(str, str)> {
+    let body = text.clone()
+    let quotes = "\"\"\""
+    if text.contains(quotes) {
+        let a = (text.find(quotes) ?? 0) + 3
+        let b = text.find_from(quotes, a) ?? text.len()
+        body = text[a..b].clone()
+    }
+    let out: Vec<(str, str)> = []
+    let (title, lines) = (name.clone(), "")
+    for l in body.lines() {
+        if l.trim().starts_with("=== ") {
+            if !lines.trim().is_empty() { out.push((title.clone(), lines.clone())) }
+            title = l.trim()[4..l.trim().len()].clone()
+            lines = ""
+        } else { lines = "${lines}${l}\n" }
+    }
+    if !lines.trim().is_empty() { out.push((title.clone(), lines.clone())) }
+    out
+}
+fn file(path: str) -> str needs { rhi.Plat } {
+    let .Some(b) = app.load_now(path) else { return "" }
+    std.text.from_utf8(b) ?? ""
+}
+fn Game.load(mut g: Game, list: [(str, str)]) -> str needs { rhi.Host } {
+    g.casts = []
+    g.models = []
+    g.names = []
+    for r in list {
+        let why = try {
+            let c = cast.build(r.0, r.1, cast.Options { seed: g.casts.len().to_u32() + 1 })?
+            g.models.push([g.batch.add(m) for m in c.models])
+            g.casts.push(move c)
+            g.names.push(r.0.clone())
+            ""
+        } catch { cast.Bad { why } => "${r.0}: ${why}" }
+        if !why.is_empty() { return why }
+    }
+    ""
+}
+/// Takes in a model from elsewhere and tells what became of its joints.
+fn Game.take_in(mut g: Game, path: str) needs { rhi.Host, rhi.Plat } {
+    let name = ""
+    for w in path.split("/") { name = w.clone() }
+    // A browser has the file only some frames later; the window asks again.
+    let size = rhi.Plat.file_size(g.asked)
+    if size == -1 && g.out.is_empty() { return }
+    let why = try {
+        if size < 0 { fail cast.Bad { why: "cannot read ${name}" } }
+        let bytes: Vec<u8> = Vec.filled(size.to_u64(), 0u8)
+        let _ = rhi.Plat.file_read(g.asked, mut bytes)
+        let m = gltf.read(bytes, gltf.Options {})?.model
+        let got = cast.adopt(m, name, cast.Adopt { map: file(setting("MAP", "")), height: number(setting("HEIGHT", "0"), 0.0) })?
+        for l in got.map.lines() { app.log("map\t${l}") }
+        for n in got.notes { app.log("note\t${n}") }
+        for a in got.moves { app.log("clip\t${a.name}\t${a.duration}") }
+        let c = got.cast
+        app.log("size\t${c.height}\t${c.rig.len()}\t${c.triangles(0)}")
+        g.models.push([g.batch.add(k) for k in c.models])
+        g.casts.push(c.clone())
+        g.names.push(name.clone())
+        g.clips = got.moves.clone()
+        ""
+    } catch {
+        cast.Bad { why } => why
+        gltf.Error { message } => "${name}: ${message}"
+    }
+    g.asked = NOTHING
+    if !why.is_empty() { give_up(why) }
+}
+/// Puts the moves of a file on the first character.
+fn Game.learn(mut g: Game, path: str) needs { rhi.Plat } {
+    let why = try {
+        let .Some(bytes) = app.load_now(path) else { fail cast.Bad { why: "cannot read ${path}" } }
+        let got = g.casts[0].learn(gltf.read(bytes, gltf.Options {})?.model, file(setting("LEARN_MAP", "")))?
+        let want = setting("LEARN_CLIP", got.moves[0].name)
+        for l in got.map.lines() { app.log("map\t${l}") }
+        for n in got.notes { app.log("note\t${n}") }
+        for a in got.moves {
+            app.log("clip\t${a.name}\t${a.duration}")
+            g.clips.push(a.clone())
+            if a.name == want && !g.clips.any({ q => q.name == "learned" }) {
+                g.clips.push(a.clone())
+                g.clips[g.clips.len() - 1].name = "learned"
+            }
+        }
+        if !g.clips.any({ q => q.name == "learned" }) { fail cast.Bad { why: "the file has no move \"${want}\"; there are ${std.text.join([a.name.clone() for a in got.moves], ", ")}" } }
+        ""
+    } catch {
+        cast.Bad { why } => why
+        gltf.Error { message } => message
+    }
+    if !why.is_empty() { give_up(why) }
+}
+/// Writes the first character as glTF.
+fn Game.send_out(mut g: Game, path: str) needs { rhi.Plat } {
+    let moves = [n.trim().clone() for n in setting("MOVES", "").split(",") if !n.trim().is_empty()]
+    let why = try {
+        let m = g.casts[0].export(moves)?
+        let bytes = gltf.write(m)?
+        if rhi.Plat.file_write(path, bytes) != 0 { fail cast.Bad { why: "cannot write ${path}" } }
+        app.log("wrote\t${g.casts[0].triangles(0)}\t${m.skeletons[0].joints.len()}\t${m.clips.len()}\t${bytes.len()}")
+        ""
+    } catch {
+        cast.Bad { why } => why
+        gltf.Error { message } => message
+    }
+    if !why.is_empty() { give_up(why) }
+}
+fn backdrop() -> geo.Mesh {
+    let m = geo.Mesh {}
+    for j in 0..40u32 { for i in 0..2u32 {
+        let t = j.to_f32() / 39.0
+        let (sn, cs) = std.f32.sin_cos(((t - 0.6) / 0.25).clamp(0.0, 1.0) * 1.5708)
+        let z = if t < 0.6 { 8.0 - t / 0.6 * 12.0 } else { -4.0 - 2.5 * sn }
+        let y = 2.5 * (1.0 - cs) + std.f32.max(t - 0.85, 0.0) * 60.0
+        let _ = m.add(math.Vec3.new((i.to_f32() - 0.5) * 60.0, y, z), math.Vec3.new(0.0, cs, sn), 0.0, 0.0)
+    } }
+    for j in 0..39u32 {
+        m.tri(j * 2, j * 2 + 1, j * 2 + 3)
+        m.tri(j * 2, j * 2 + 3, j * 2 + 2)
+    }
+    m
+}
+fn cells_of(text: str) -> Vec<Cell> {
+    let out: Vec<Cell> = []
+    for c in text.split(",") {
+        if c.trim().is_empty() { continue }
+        let cell = Cell {}
+        let rest = c.trim().clone()
+        let slash = rest.split("/")
+        if slash.len() == 2 {
+            cell.who = number(slash[0], 0.0).to_u32().to_u64()
+            rest = slash[1].clone()
+        }
+        let p = rest.split(":")
+        cell.view = p[0].clone()
+        if p.len() > 1 { cell.level = number(p[1], 0.0).to_u32().to_u64() }
+        if p.len() > 2 { cell.move_name = p[2].clone() }
+        if p.len() > 3 { cell.t = number(p[3], 0.6) }
+        out.push(cell)
+    }
+    out
+}
+/// What there is, a line each, with tabs between the fields.
+fn tell_words() needs { rhi.Plat } {
+    for w in cast.words() {
+        app.log("word\t${w.group}\t${w.part}\t${w.first}\t${w.says}")
+        for k in w.list() { app.log("key\t${w.part}\t${k.name}\t${k.kind}\t${k.says}") }
+    }
+    for k in ["cut", "beard", "garment", "gear", "pose"] { for r in cast.ready(k) { app.log("ready\t${k}\t${r.look}\t${r.name}\t${r.says}") } }
+    for s in cast.sockets() { app.log("socket\t${s.0}\t${s.1}") }
+    for m in anim.move_names() { app.log("move\t${m}") }
+    for c in cast.plain_colours() { app.log("colour\t${c.0}\t${c.1}") }
+    for n in cast.creature_names() { app.log("creature\t${n}") }
+    for n in cast.names() { app.log("character\t${n}") }
+}
+fn give_up(why: str) needs { rhi.Plat } { app.log("wrong\t${why}") }
+pub fn init() -> Game needs { rhi.Host, rhi.Plat } {
+    let a = app.App.open("Bones character", 1280, 720)
+    let f = gfx.Frame.new()
+    f.post.scale = 1.0
+    let b = gfx.Batch.new(f)
+    let g = Game { app: a, frame: f, batch: b, floor: 0, out: setting("OUT", ""), cols: number(setting("COLS", "4"), 4.0).to_u32().to_u64(), cells: cells_of(setting("CELLS", "front,side,back")) }
+    g.floor = g.batch.add_mesh(backdrop(), geo.Material { albedo: math.Vec3.new(0.20, 0.19, 0.18), rough: 0.9 })
+    let ask = setting("ASK", "")
+    if ask == "words" { tell_words() }
+    if ask == "random" { for i in 0..number(setting("COUNT", "12"), 12.0).to_u32() {
+        let n = number(setting("SEED", "1"), 1.0).to_u32() + i
+        app.log("=== ${n}\n${cast.random(n, setting("LOOK", "real"), setting("STYLE", "folk"))}")
+    } }
+    if ask == "text" { for n in setting("WHO", "ranger").split(",") { app.log(cast.recipe(n) catch { cast.Bad { why } => "wrong\t${why}" }) } }
+    if ask == "words" || ask == "random" || ask == "text" {
+        g.app.quit = true
+        return g
+    }
+    let list: Vec<(str, str)> = []
+    let from = setting("FILE", "")
+    if !from.is_empty() {
+        g.asked = rhi.Plat.file_open(from)
+        g.take_in(from)
+    } else if app.env("RECIPE") is .Some(path) {
+        g.text = file(path)
+        list = recipes(g.text, "it")
+        if list.is_empty() { give_up("no recipe in ${path}") }
+    } else {
+        for n in setting("WHO", "ranger").split(",") {
+            let t = cast.recipe(n) catch { cast.Bad { why } => {
+                give_up(why)
+                ""
+            } }
+            list.push((n.clone(), t))
+        }
+    }
+    let why = if from.is_empty() { g.load(list) } else { "" }
+    if !why.is_empty() { give_up(why) }
+    if app.env("LEARN") is .Some(path) { if !g.casts.is_empty() { g.learn(path) } }
+    let to = setting("EXPORT", "")
+    if !to.is_empty() && !g.casts.is_empty() {
+        g.send_out(to)
+        g.app.quit = true
+        return g
+    }
+    if (g.casts.is_empty() && g.asked == NOTHING) || (!why.is_empty() && !g.out.is_empty()) {
+        g.app.quit = true
+        return g
+    }
+    if ask == "check" {
+        for i in 0..g.casts.len() {
+            let why = try {
+                check(cast.build(list[i].0, list[i].1, cast.Options { seed: i.to_u32() + 1, whole: true })?, g.casts[i], g.names[i], cast.from_text(list[i].0, list[i].1, cast.Options {})?.heads(), setting("MOVES", ""))
+                let r = Report { name: g.names[i].clone() }
+                for u in cast.unused(list[i].1)? { r.say("look", u) }
+                ""
+            } catch { cast.Bad { why } => why }
+            if !why.is_empty() { give_up(why) }
+        }
+        if g.out.is_empty() { g.app.quit = true }
+    }
+    g
+}
+/// Metres per second of the ways of going; 0 for moves.
+fn speed(name: str) -> f32 { if name.starts_with("walk") { 1.4 } else if name.starts_with("run") { 4.2 } else if name == "sprint" { 7.0 } else { 0.0 } }
+/// Lets a fresh actor live up to the moment a cell shows.
+fn Game.begin_cell(mut g: Game, c: Cell) needs { rhi.Plat } {
+    let i = std.num.min(c.who, g.casts.len() - 1)
+    let a = cast.Actor.on(g.casts[i], g.models[i])
+    a.walker.yaw = 3.14159
+    let v = speed(c.move_name)
+    let own = false
+    for k in g.clips { if k.name == c.move_name {
+        a.play_clip(k.clone(), false)
+        own = true
+    } }
+    if !c.move_name.is_empty() && v == 0.0 && !own { a.play(c.move_name, false) catch { cast.Bad { why } => give_up(why) } }
+    // Cloth and hair settle, and nobody blinks for the picture.
+    let ahead = anim.rot(math.Quat.from_rotation_y(a.walker.yaw), math.Vec3.new(0.0, a.cast.eyes, -4.0))
+    let n = (c.t * 60.0).to_u32()
+    if v > 0.0 || c.move_name.is_empty() { n += 60 }
+    let k: u32 = 0
+    while k < n || (c.move_name.is_empty() && k < n + 60 && blinks(a)) {
+        a.tick(cast.Act { go: anim.Move { forward: v }, look: if v == 0.0 { .Some(ahead) } else { .None } }, 1.0 / 60.0) { _x, _z => 0.0 }
+        k += 1
+    }
+    g.actor = [a]
+}
+fn blinks(a: cast.Actor) -> bool { anim.Face {}.blinking(a.cast.seed, a.time).w[anim.BLINK_L] > 0.0 || anim.Face {}.blinking(a.cast.seed, a.time + 0.1).w[anim.BLINK_L] > 0.0 }
+/// Camera of a view: where from (degrees round the character, up), what it looks at, how much fits in.
+struct Shot { turn: f32 = 0.0, up: f32 = 0.10, to: math.Vec3, tall: f32 }
+fn shot(a: cast.Actor, view: str) -> Shot {
+    let h = a.cast.height
+    let s = Shot { to: a.walker.at.add(math.Vec3.new(0.0, h * 0.50, 0.0)), tall: h * 1.16 }
+    let eyes = if a.cast.rig.find("eye_l") >= 0 { a.joint("eye_l").p.add(a.joint("eye_r").p).scale(0.5) } else { a.joint("head").p.add(math.Vec3.new(0.0, 0.10, 0.0)) }
+    let head = std.f32.max(h - (a.joint("head").p.y - a.walker.at.y), 0.18)
+    match view {
+        "side" => s.turn = 90.0
+        "other" => s.turn = -90.0
+        "back" => s.turn = 180.0
+        "three" => s.turn = 38.0
+        "portrait" => {
+            s.turn = 26.0
+            s.to = eyes.add(math.Vec3.new(0.0, -head * 0.08, 0.0))
+            s.tall = head * 2.1
+        }
+        "face" => {
+            s.to = eyes.add(math.Vec3.new(0.0, -head * 0.06, 0.0))
+            s.tall = head * 1.7
+        }
+        "profile" => {
+            s.turn = 90.0
+            s.to = eyes.add(math.Vec3.new(0.0, -head * 0.06, -head * 0.25))
+            s.tall = head * 2.1
+        }
+        "nape" => {
+            s.turn = 155.0
+            s.to = eyes.add(math.Vec3.new(0.0, -head * 0.10, 0.0))
+            s.tall = head * 2.3
+        }
+        "chest" => {
+            s.turn = 14.0
+            s.to.y = a.walker.at.y + h * 0.70
+            s.tall = h * 0.55
+        }
+        "hands" => {
+            s.turn = -38.0
+            s.up = 0.18
+            s.to = a.joint("hand_l").p.add(math.Vec3.new(0.0, -0.05 * h, 0.0))
+            s.tall = h * 0.22
+        }
+        "feet" => {
+            s.turn = 32.0
+            s.up = 0.35
+            s.to = a.walker.at.add(math.Vec3.new(0.0, h * 0.10, 0.0))
+            s.tall = h * 0.36
+        }
+        _ => s.turn = 0.0
+    }
+    s
+}
+fn Game.draw(mut g: Game, s: Shot, level: u64, fov: f32) needs { rhi.Host } {
+    let wide = std.f32.min(g.app.w.to_f32() / g.app.h.to_f32() / 0.55, 1.0)
+    let far = s.tall * 0.5 / (fov * 0.5).tan() / wide
+    let (sn, cs) = std.f32.sin_cos(s.turn * 0.0174533)
+    let eye = s.to.add(math.Vec3.new(sn * far * s.up.cos(), far * s.up.sin(), cs * far * s.up.cos()))
+    // The studio turns with the camera, so every view has the same light.
+    let q = math.Quat.from_rotation_y(s.turn * 0.0174533)
+    let on = math.Vec3.new(s.to.x, 0.0, s.to.z)
+    g.batch.clear()
+    g.batch.push(g.floor, anim.Xf { p: on, q }.to_mat4())
+    for a in g.actor { a.draw_level(mut g.batch, level) }
+    g.batch.upload()
+    let env = gfx.Environment { sun_dir: anim.rot(q, math.Vec3.new(-0.55, 0.75, 0.62)), sun_color: math.Vec3.new(4.6, 4.0, 3.3), zenith: math.Vec3.new(0.30, 0.36, 0.48), horizon: math.Vec3.new(0.50, 0.50, 0.52), ground: math.Vec3.new(0.20, 0.17, 0.15), fog_density: 0.0, shadow_distance: 12.0 }
+    let lights = [
+        gfx.Light { pos: on.add(anim.rot(q, math.Vec3.new(2.6, 2.6, -2.4))), range: 9.0, color: math.Vec3.new(26.0, 34.0, 46.0) }
+        gfx.Light { pos: on.add(anim.rot(q, math.Vec3.new(-3.0, 2.2, -2.2))), range: 9.0, color: math.Vec3.new(34.0, 22.0, 12.0) }
+    ]
+    g.frame.begin(g.app.w, g.app.h, g.app.time, gfx.Camera { eye, target: s.to, fov }, env, lights)
+    let c = rhi.Cmd.new()
+    for k in g.frame.shadows() {
+        g.frame.begin_shadow(mut c, k)
+        g.batch.cast(mut c)
+        c.end()
+    }
+    g.frame.begin_opaque(mut c)
+    g.batch.draw(mut c)
+    c.end()
+    g.frame.begin_late(mut c)
+    g.batch.draw_late(mut c)
+    c.end()
+    g.frame.finish(mut c)
+    let _ = c.submit()
+}
+/// Frames each cell is held: the picture settles over them.
+const HOLD: u32 = 6
+fn Game.sheet(mut g: Game) needs { rhi.Host, rhi.Plat } {
+    let c = Cell { who: g.cells[g.at].who, view: g.cells[g.at].view.clone(), level: g.cells[g.at].level, move_name: g.cells[g.at].move_name.clone(), t: g.cells[g.at].t }
+    if g.held == 0 { g.begin_cell(c) }
+    let s = shot(g.actor[0], c.view)
+    g.draw(s, c.level, 0.32)
+    g.held += 1
+    if g.held < HOLD { return }
+    g.held = 0
+    let (w, h, n) = (g.app.w, g.app.h, g.cells.len())
+    let cols = std.num.min(g.cols, n)
+    let rows = (n + cols - 1) / cols
+    if g.px.is_empty() { g.px = Vec.filled(cols * rows * (w * h).to_u64() * 4, 40u8) }
+    let px = rhi.read_pixels(rhi.SCREEN, w, h, true)
+    let line = w.to_u64() * 4
+    let (col, row) = (g.at % cols, g.at / cols)
+    for y in 0..h.to_u64() {
+        let to = ((row * h.to_u64() + y) * cols + col) * line
+        for x in 0..line { g.px[to + x] = px[y * line + x] }
+    }
+    g.at += 1
+    if g.at == n {
+        let none: Vec<u8> = []
+        let done = image.png_encode(image.Image { w: w * cols.to_u32(), h: h * rows.to_u32(), pixels: g.px.clone() }) ?? none
+        if done.is_empty() || rhi.Plat.file_write(g.out, done) != 0 { give_up("cannot write ${g.out}") }
+        g.app.quit = true
+    }
+}
+/// The window: one character, turned by the mouse, and the recipe read again when it changes.
+fn Game.live(mut g: Game) needs { rhi.Host, rhi.Plat } {
+    g.ticks += 1
+    if app.env("RECIPE") is .Some(path) { if g.ticks % 20 == 0 {
+        let t = file(path)
+        if !t.is_empty() && t != g.text {
+            g.text = t.clone()
+            let old = g.casts.len()
+            let why = g.load(recipes(t, "it"))
+            if !why.is_empty() { app.log(why) } else if old > 0 { app.log("read again") }
+            if !g.casts.is_empty() { g.actor = [] }
+        }
+    } }
+    if g.asked != NOTHING { g.take_in(setting("FILE", "")) }
+    if g.casts.is_empty() { return }
+    if g.actor.is_empty() {
+        g.actor = [cast.Actor.on(g.casts[0], g.models[0])]
+        g.actor[0].walker.yaw = 3.14159
+    }
+    if g.app.input.held(app.KEY_LEFT) { g.turn -= 0.03 }
+    if g.app.input.held(app.KEY_RIGHT) { g.turn += 0.03 }
+    if g.app.input.button[0] { g.turn -= g.app.input.mouse_dx * 0.01 }
+    g.near = (g.near * (1.0 - g.app.input.wheel * 0.08)).clamp(0.12, 2.0)
+    let moves: Vec<str> = ["", "walk", "run"]
+    for m in anim.move_names() { moves.push(m.clone()) }
+    if g.app.input.hit(app.KEY_SPACE) {
+        g.move_at = (g.move_at + 1) % moves.len()
+        app.log(if g.move_at == 0 { "standing" } else { moves[g.move_at] })
+        g.actor[0].stop()
+        if speed(moves[g.move_at]) == 0.0 && g.move_at > 0 { g.actor[0].play(moves[g.move_at], false) catch { cast.Bad { why } => app.log(why) } }
+    }
+    let go = anim.Move { forward: speed(moves[g.move_at]) }
+    g.actor[0].tick(cast.Act { go }, 1.0 / 60.0) { _x, _z => 0.0 }
+    let s = shot(g.actor[0], "front")
+    s.turn = g.turn * 57.29578
+    // Coming near, the camera rises to the face.
+    s.to.y += (g.actor[0].cast.eyes - s.to.y) * (1.0 - std.f32.min(g.near, 1.0))
+    s.tall *= g.near
+    g.draw(s, 0, 0.5)
+}
+pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat } {
+    if !g.app.begin() { return }
+    if g.out.is_empty() { g.live() } else if !g.app.quit { g.sheet() }
+    g.app.end()
+}
+pub fn main() -> u8 {
+    provide { rhi.Host, rhi.Plat } {
+        let g = init()
+        while !g.app.quit { frame(mut g) }
+        0
+    }
+}
+@export("bones_start") pub fn web_start() -> u64 { provide { rhi.Host, rhi.Plat } { std.hot.box_new(init()) } }
+@export("bones_frame") pub fn web_frame(h: u64) {
+    provide { rhi.Host, rhi.Plat } {
+        let g: Game = std.hot.box_take(h)
+        frame(mut g)
+        std.hot.box_put(h, move g)
+    }
+}
