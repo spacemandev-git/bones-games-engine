@@ -71,14 +71,15 @@ helpers are asked once it takes longer. A place where the page was slower with h
 100 turns, unless a turn takes over 4 ms. Both only move work about; they cannot change a result.
 
 ## What is patched, and why
-Blood 0.0.19 has atomics and thread-local state, but cannot build wasm for shared memory. Three things are missing, and the link step
+Blood 0.0.20 has atomics and thread-local state, but cannot build wasm for shared memory. Three things are missing, and the link step
 supplies them (`tools/wasm-ld-threads.sh`, `tools/wasm/`), without touching the compiler:
 
 1. **Atomics in the list of features.** Every function in Blood's bitcode carries `"target-features"="…,+mutable-globals,…"`, without
    `+atomics`, so LLVM turns atomic operations into plain ones and the linker refuses shared memory. `threads.mjs before` changes that
    list in copies of the bitcode, to text of the same length.
 2. **A lock round the allocator**, which for wasm expects one thread. `threads.c` wraps it with the linker's `--wrap`.
-3. **A way to hand a job to other threads.** `std.tasks.PoolTasks` does not compile for wasm. `par.team` does one chunk per call;
+3. **A way to hand a job to other threads.** `std.tasks.PoolTasks` compiles for wasm since Blood 0.0.20, but has a width of 1 there and
+   starts no thread. `par.team` does one chunk per call;
    `threads.mjs after` finds it by name in the linked file and puts `bones_team` of `threads.c` in its place.
 
 Each step refuses anything it does not know exactly: an object that is no bitcode, another list of features, `par.team` missing or with
