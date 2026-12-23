@@ -20,7 +20,7 @@ realm.serve_zone(realm.RealmDesc { game: "plain", server: net.ServerDesc { field
 ```
 - `login` and `born` are asked at the desk. `pack` gives everything about a player that must survive, `settle` puts them into the world from that, `unsettle` forgets them. A record may have 256 KB.
 - `stop` puts a player back who cannot go on, because the next zone is down.
-- In `tick`, take `z.inputs_due(s, uid)` inputs for each player: one, or two while somebody catches up what they missed at a border.
+- In `tick`, take `z.inputs_due(s, uid)` inputs for each player: one, or two while somebody catches up what they missed at a border, because the server came too late for a tick, or because their inputs did.
 - `z.send_away(uid, seconds)` ends a player's sessions in all zones, and keeps them out for so long, at least four minutes.
 - What neighbours show stands in `s` like your own things. Look at it, do not change it: to hit somebody, `z.send(id, call, data)`, which arrives as a `deed` in the zone that decides about them.
 
@@ -39,6 +39,7 @@ The player's side is a `Journey` in place of a `Visit`: `pump`, `steps`, `drive`
 | between the last tick in one zone and the first in the next | half of them 50 ms, 95 % 57, worst 98; a tick is 50 |
 | 10 minutes in which one zone after the other is killed (`kill -9`) and starts again 2 s later, 194 times | 4,304 borders crossed. At the end all 96 players in exactly one zone, all 9,600 coins there, and of 9,676 stays in a zone no two of one player at the same time |
 | the same, for a player whose zone is killed | at most 10 s without an answer, and put back by up to 6 m, one second of walking (three such runs) |
+| 15 s of walking, 24 walkers, while one zone after the other is stopped for 0.4 s, every 1.3 s | one's own figure never put back, others up to 4 m in a tick: what they walked meanwhile (four runs) |
 | tests without processes | every order, loss and repetition of the words of a crossing, with either side dying at any moment, for few players and few moves |
 
 Not tried: zones on several machines, real delay between them, more than 96 players crossing at a time, a day of running. The encryption and the proofs between zones have had no review from outside.
@@ -120,7 +121,7 @@ A road carries the largest record (256 KB) in one piece; a larger one is refused
 **How sure this is.** `keeper_tests.blood` walks through *every* moment that can follow from any order, loss, repetition and delay of words, any writes not yet on disk, and either
 side dying anywhere: one player and two zones with two deaths, or with three moves; three zones; two players who trade and cross. In each moment: one place per player, all coins there, nobody playing twice, and the counts of two zones
 differ by exactly those who are on the way, so no road stays closed for nothing; and from each, when the trouble ends, everybody arrives. Of twelve deliberate mistakes in the protocol it found eleven; the twelfth did no harm (tried before the counts were added).
-`zones_tests.blood` plays the whole with simulated sessions, `links_tests.blood` the roads over real sockets, among them somebody who has the sessions' key and carries letters between two zones. `tools/test/zones.sh` runs five real processes, kills them with -9, and audits the books; what it measured stands above.
+`zones_tests.blood` plays the whole with simulated sessions, `links_tests.blood` the roads over real sockets, among them somebody who has the sessions' key and carries letters between two zones. `tools/test/zones.sh` runs five real processes, kills them with -9, and audits the books; what it measured stands above. Zones write down the ticks they had to leave out (`lost`), so that `walkers leaps` can tell the machine's leaps from ours.
 
 **What it leans on.** Nothing changes for a game with one process. A row per player, `zone/UID`; what a game keeps elsewhere in the store does not travel, only what `pack` gives.
 - `store`: is saved at once while somebody stands at a border and waits for it (one or two ticks), else once a second, as in a world of one zone: with 1,000 records changing in each tick, saving every tick writes 8.2 MB/s, once a second 0.2.

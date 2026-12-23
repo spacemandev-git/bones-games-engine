@@ -19,7 +19,7 @@ impl Land for Dots {
     fn tick(mut g: Dots, mut s: net.Server, mut z: Zones, tick: u32) {
         for w in mut g.who {
             for _ in 0..z.inputs_due(mut s, w.0) { if s.input(w.0) is .Some(q) { w.1 += q.to_f32() } }
-            s.put(w.0, 1, w.0, w.1, w.2, [0])
+            s.put(w.0, 1, w.0, w.1, w.2, [w.1.to_i32()])
         }
     }
 }
@@ -73,6 +73,113 @@ test "after a border somebody catches up what they missed, and not a step more" 
         // 61 ticks have passed, the first of them before any input came.
         assert went <= 61.0 + std.num.min(waited, 20).to_f32() && went >= 60.0 + std.num.min(waited, 20).to_f32()
     }
+}
+/// Somebody who sees where they are, and counts how often they were put elsewhere than they went.
+struct Legs { x: i32 = 0, put_back: u32 = 0 }
+impl net.Mover for Legs {
+    fn step(mut m: Legs, input: u64) { m.x += input.to_i32() }
+    fn correct(mut m: Legs, fields: [i32]) { m.x = fields[0] }
+}
+struct Walked { put_back: u32 = 0, waiting: u64 = 0, metres: f32 = 0.0 }
+/// Somebody walks through 600 ticks' time, one input for each. At `(from, for, whose)` the zone's process stands still for so many ticks (0),
+/// or their packets wait on the way (1), or they hold their inputs back and send them all at once (2).
+fn walk_through(halts: [(u32, u32, u8)]) -> Walked fails { BadChart } {
+    let (p, s, store) = (wide(1)?, net.Server.new(net.ServerDesc { fields: 1 }), shop())
+    let (c, me, w) = (net.Client.new(net.ClientDesc {}), Legs {}, Walked {})
+    assert World.admit(mut p, mut store, Login { extra: [5] }) is .Ok(_)
+    s.look(5, 0.0, 0.0)
+    World.enter(mut p, mut s, mut store, 5)
+    // Far from the border.
+    p.game.who[0].1 = -3000.0
+    let on_the_way: Vec<Vec<u8>> = []
+    let stood: u32 = 0
+    for now in 1..601u32 {
+        let whose: u8 = 9
+        for h in halts { if now >= h.0 && now < h.0 + h.1 { whose = h.2 } }
+        let was = me.x
+        c.drive(mut me, 5, 1)
+        // The first snapshot shows where they begin.
+        if now > 5 && me.x != was + 1 { w.put_back += 1 }
+        on_the_way.push(c.report())
+        if whose == 0 {
+            stood += 1
+            continue
+        }
+        if stood > 0 { p.zones.lag(mut s, [5], stood) }
+        stood = 0
+        if whose == 9 { for r in std.mem.take(mut on_the_way) { assert s.hear(5, r) } }
+        s.tick += 1
+        let tick = s.tick
+        World.tick(mut p, mut s, mut store, tick)
+        s.hurry(5, SPARE_INPUTS)
+        let _ = c.read(s.snapshot(5))
+        if now > 560 { w.waiting = std.num.max(w.waiting, s.viewers[0].inputs.len()) }
+    }
+    w.metres = p.game.who[0].1 + 3000.0
+    w
+}
+test "a zone that stood still puts nobody back, and nobody stays behind" {
+    for long in [1u32, 2u32, 5u32, 10u32, 20u32] {
+        let w = walk_through([(100, long, 0), (200, long, 0), (300, long, 0), (400, 1, 0)])?
+        assert w.put_back == 0 && w.waiting <= SPARE_INPUTS && w.metres >= 598.0 && w.metres <= 600.0
+    }
+}
+test "zones that stand still at any time, and packets that come late, put nobody back" (seed: u64) {
+    let dice = std.rand.seeded(seed)
+    let halts: Vec<(u32, u32, u8)> = []
+    let at: u32 = 10
+    while at < 520 {
+        let whose = dice.below(2).to_u8()
+        let long = 1 + dice.below(if whose == 0 { 12 } else { CATCH_UP_LATE.to_u64() }).to_u32()
+        halts.push((at, long, whose))
+        at += long * 2 + 3 + dice.below(30).to_u32()
+    }
+    let w = walk_through(halts)?
+    assert w.put_back == 0 && w.waiting <= SPARE_INPUTS && w.metres >= 598.0 && w.metres <= 600.0
+}
+test "who holds their inputs back does not save up for a dash" {
+    // They stood still for ten seconds and send all of it at once.
+    let w = walk_through([(100, 200, 1)])?
+    assert w.metres <= 400.0 + CATCH_UP_LATE.to_f32() && w.put_back > 0
+}
+test "what somebody has not caught up with goes with them over the border" {
+    let (z, s) = (wide(1)?.zones, net.Server.new(net.ServerDesc { fields: 1 }))
+    z.tick = 100
+    z.keeper.now = 100
+    assert z.keeper.born(5, packed(-1.0, 0.0, 0, []))
+    z.lag(mut s, [5], 7)
+    z.keeper.ask(5, 2)
+    z.keeper.hear(2, Word { say: .Ready, uid: 5, epoch: z.keeper.epoch(5) + 1 })
+    z.keeper.out.clear()
+    assert z.give(5, 2, 1.0, 0.0, 0, [])
+    // While the books are written, the process stands still once more.
+    z.keeper.now = 102
+    z.lag(mut s, [], 3)
+    z.keeper.on_disk(z.keeper.count)
+    let gave = [w.1.waited for w in z.keeper.out if w.1.say == .Give]
+    assert gave.len() == 1 && gave[0] == 12
+}
+test "a zone keeps what it hears for somebody whom a neighbour plays, until they come" {
+    let (p, s, store) = (wide(2)?, net.Server.new(net.ServerDesc { fields: 1 }), shop())
+    let (c, me) = (net.Client.new(net.ClientDesc {}), Foot {})
+    // The other zone has done one input of theirs, and then stood still for ten ticks.
+    adopt(mut s, 5, 1)
+    for t in 1..11u32 {
+        c.drive(mut me, 5, 1)
+        s.tick = t
+        assert s.hear(5, c.report())
+        World.tick(mut p, mut s, mut store, t)
+    }
+    p.zones.keeper.hear(1, Word { say: .Give, uid: 5, epoch: 2, record: packed(10.0, 0.0, 1, []), waited: 10 })
+    for t in 11..31u32 {
+        c.drive(mut me, 5, 1)
+        s.tick = t
+        assert s.hear(5, c.report())
+        World.tick(mut p, mut s, mut store, t)
+        s.hurry(5, SPARE_INPUTS)
+    }
+    // 30 inputs, the first of them done over there.
+    assert p.game.who[0].1 == 39.0
 }
 fn read_by(p: Province<Dots>, d: [u8]) -> Option<Ticket> { Ticket.read(d, p.zones.key, p.zones.me, p.zones.seconds) }
 test "tickets: forged, for another zone, late" {
