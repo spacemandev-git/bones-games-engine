@@ -13,8 +13,8 @@ const KINDS: str = "  connects   connects and hangs up, as fast as it goes
   spam       real players who send inputs, words and nonsense far too often
   deaf       real players who never read what they are sent"
 
-struct Harm { did: u64 = 0, opened: u64 = 0, shut: u64 = 0, failed: u64 = 0, bytes: u64 = 0 }
-struct Foe { port: u16, kind: str, count: u64, rate: u64, end: u64, r: net.Rng, plan: Plan, harm: Harm = Harm {} }
+struct Harm { did: u64 = 0, opened: u64 = 0, shut: u64 = 0, failed: u64 = 0, bytes: u64 = 0, shown: u64 = 0, wanted: u64 = 0, why: str = "" }
+struct Foe { port: u16, kind: str, count: u64, addresses: u32, rate: u64, end: u64, r: net.Rng, plan: Plan, harm: Harm = Harm {} }
 
 fn noise(mut r: net.Rng, n: u64) -> Vec<u8> {
     let d: Vec<u8> = Vec.filled(n, 0u8)
@@ -25,6 +25,7 @@ fn hostile(a: Asked) -> u8 needs { std.sys.Net, std.sys.Clock, std.sys.Stdio } {
     let seconds = a.number("seconds", 10)
     let f = Foe {
         port: a.number("port", 47900).to_u16(), kind: a.text("kind", ""), count: std.num.clamp(a.number("count", 100), 1, 60000), rate: std.num.max(a.number("rate", 5000), 1)
+        addresses: std.num.clamp(a.number("addresses", 4), 1, 200).to_u32()
         end: now_us() / 1000 + seconds * 1000, r: net.Rng { state: a.number("seed", 1) * 7919 + 5 }
         plan: Plan { key: a.text("key", ""), port: a.number("port", 47900).to_u16(), players: 20000, weather: net.Weather {} }
     }
@@ -34,7 +35,9 @@ fn hostile(a: Asked) -> u8 needs { std.sys.Net, std.sys.Clock, std.sys.Stdio } {
     }
     if f.kind == "noise" || f.kind == "hellos" { f.packets() } else if f.kind == "begun" { f.beginners() } else if f.kind == "replay" || f.kind == "spam" || f.kind == "deaf" { f.insiders() } else { f.strangers() }
     let h = f.harm
-    print("  ${f.kind.clone()}: ${h.did} times in $seconds s, ${h.bytes / 1024} KB; ${h.opened} connections, ${h.shut} shut by the server, ${h.failed} not possible")
+    print("  ${f.kind.clone()}: ${h.did} times in $seconds s, ${h.bytes / 1024} KB; ${h.opened} connections, ${h.shut} shut by the server, ${h.failed} not possible${if h.why.is_empty() { "" } else { ": ${h.why}" }}")
+    // Ten a second is what everyone gets who is not under attack; one turn takes 20 ms or a little more.
+    if f.kind == "replay" { print("  replay: the players whose packets were copied got ${h.shown * 100 * 5 / std.num.max(h.wanted, 1)} % of their snapshots") }
     if h.did == 0 { 1 } else { 0 }
 }
 /// How many of its deeds are due by now, at `rate` a second and at most a burst of 256.
@@ -76,7 +79,7 @@ fn Foe.packets(mut f: Foe) needs { std.sys.Net, std.sys.Clock } {
 fn Foe.beginners(mut f: Foe) needs { std.sys.Net, std.sys.Clock } {
     let fds: Vec<std.os.Fd> = Vec.new_linear<std.os.Fd>()
     let asked: Vec<net.Session> = []
-    for i in 0..f.count { if dial(false, f.port, 40000 + (i % 1000).to_u32()) is .Some(fd) {
+    for i in 0..f.count { if dial(false, f.port, 40001 + i.to_u32() % f.addresses) is .Some(fd) {
         fds.push_linear(move fd)
         asked.push(greet(f.plan, [], 1, 0))
     } }
@@ -202,7 +205,7 @@ fn Foe.insiders(mut f: Foe) needs { std.sys.Net, std.sys.Clock } {
     let fds: Vec<Option<std.os.Fd>> = Vec.new_linear<Option<std.os.Fd>>()
     let bots: Vec<Bot> = []
     for i in 0..f.count {
-        let b = Bot.new(f.plan, 15000 + i)
+        let b = Bot.new(f.plan, 19000 + i + (if f.kind == "spam" { 300 } else if f.kind == "deaf" { 600 } else { 0 }))
         b.line.web = if f.kind == "deaf" { i % 4 != 0 } else { i % 2 == 0 }
         fds.push_linear(Option<std.os.Fd>.None)
         bots.push(move b)
@@ -222,11 +225,17 @@ fn Foe.insiders(mut f: Foe) needs { std.sys.Net, std.sys.Clock } {
                 if !inside || f.kind != "deaf" { alive = bots[i].line.receive(fd, now, mut got) }
                 for d in got { let _ = bots[i].session.receive(now, d) }
                 for m in move std.mem.take(mut bots[i].session.mail) {
-                    if m.call == CALL_SNAPSHOT { let _ = bots[i].client.read(m.data) }
-                    if m.call == CALL_GATE && m.data.len() > 0 { if m.data[0] == 0 { bots[i].life = .In } else { alive = false } }
+                    if m.call == CALL_SNAPSHOT { if bots[i].client.read(m.data) && inside { f.harm.shown += 1 } }
+                    if m.call == CALL_GATE && m.data.len() > 0 { if m.data[0] == 0 { bots[i].life = .In } else {
+                        bots[i].word = std.text.from_utf8_lossy(m.data[1..])
+                        alive = false
+                    } }
                 }
                 if bots[i].session.state is .Closed(_) { alive = false }
-                if inside { f.misbehave(mut bots[i], now, begun) }
+                if inside {
+                    f.harm.wanted += 1
+                    f.misbehave(mut bots[i], now, begun)
+                }
                 out.clear()
                 bots[i].session.flush(now, mut out)
                 if bots[i].line.stage is .Ready { for d in out {
@@ -238,8 +247,8 @@ fn Foe.insiders(mut f: Foe) needs { std.sys.Net, std.sys.Clock } {
                         let n = std.num.max(e.len(), 1)
                         if what == 1 { e[f.r.below(n)] = e[f.r.below(n)] ^ (1u8 << f.r.below(8).to_u8()) }
                         if what == 2 { e.truncate(f.r.below(n)) }
-                        // The same again on the same way, or from an address that is not ours.
-                        if what == 3 { if stranger is .Some(s) { std.sys.Net.send(s, e) catch { std.sys.IoError { .. } => f.harm.failed += 1 } } } else { let _ = bots[i].line.put(fd, e) }
+                        // The same again on the same way; or forged, or just a copy, from an address that is not the player's.
+                        if what > 0 { if stranger is .Some(s) { std.sys.Net.send(s, e) catch { std.sys.IoError { .. } => f.harm.failed += 1 } } } else { let _ = bots[i].line.put(fd, e) }
                         f.harm.did += 1
                     } }
                 } }
@@ -254,6 +263,7 @@ fn Foe.insiders(mut f: Foe) needs { std.sys.Net, std.sys.Clock } {
             }
             if !alive {
                 f.harm.shut += 1
+                f.harm.why = if bots[i].session.state is .Closed(w) { w.clone() } else if !bots[i].word.is_empty() { bots[i].word.clone() } else { "the line broke: ${bots[i].line.why}" }
                 bots[i].life = .Away
                 bots[i].next = now + 500
                 let old = std.mem.replace(mut fds[i], Option<std.os.Fd>.None)

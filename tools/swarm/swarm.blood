@@ -11,8 +11,9 @@ const USAGE: str = "usage: swarm [--port 47900] [--players N] …      a bare wo
   players=100  square=0 (players in one square of 40 m; 0: spread out)  web=2 (every how manieth over WebSocket; 0: none)
   pace=0 (players a second at the door; 0: all at once)  settle=3  seconds=10  churn=0 (percent who go each second and come back)
   weather=\"120 20 5 1\" (round trip ms, jitter ms, loss %, repeats %)  walking=70 (percent)  wave=2000  word=30000 (ms)
+  watch=0 (seconds between two words about the server's memory)  most_mb= (fails above that)
   threads=8  witnesses=200  seed=1  row=0 (1: also a row for a table)
-       swarm hostile key=KEY kind=NAME [port=47900] [seconds=10] [count=100] [rate=5000]      those who mean harm
+       swarm hostile key=KEY kind=NAME [port=47900] [seconds=10] [count=100] [rate=5000] [addresses=4]      those who mean harm
 $KINDS"
 
 fn now_us() -> u64 { std.perf.now_ns() / 1000 }
@@ -56,6 +57,11 @@ fn world() -> u8 needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio
     let w = Bare.new()
     realm.serve(realm.RealmDesc { game: GAME, server: net.ServerDesc { fields: FIELDS, radius: RADIUS, margin: MARGIN } }, mut w)
 }
+fn middle(of: [u64]) -> u64 {
+    let v = of.to_vec()
+    v.sort()
+    if v.is_empty() { 0 } else { v[v.len() / 2] }
+}
 fn kb(h: Hist, q: f64) -> str { one(h.rank(q).to_f64() / 1000.0) }
 fn one(v: f64) -> str {
     let n = (v * 10.0 + 0.5).to_u64()
@@ -82,6 +88,9 @@ fn bots(a: Asked) -> u8 needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sy
     let (u0, u1, most): (Used, Used, u64) = (Used {}, Used {}, 0)
     let (n0, n1, files, lost): (u64, u64, u64, u64) = (0, 0, 0, 0)
     let empty = Used.of(pid)
+    // The server's memory, twice a second, and how often to say it.
+    let mb: Vec<u64> = []
+    let (watch, told): (u64, u64) = (a.number("watch", 0), 1)
     scope {
         let work = Vec.new_linear<std.tasks.Task<Tally, std.tasks.NoError>>()
         for k in 0..threads { work.push_linear(fork { crew(p, k, threads, truth, gone) }) }
@@ -94,6 +103,11 @@ fn bots(a: Asked) -> u8 needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sy
             most = std.num.max(most, u.kb)
             lost = std.num.max(lost, spilt(p.port.to_u64()))
             files = std.num.max(files, u.files)
+            mb.push(u.kb / 1024)
+            if watch > 0 && now_us() / 1000 >= from + told * watch * 1000 {
+                print("  ${told * watch} s: ${u.kb / 1024} MB, ${u.files} files, ${u.threads} threads")
+                told += 1
+            }
         }
         u1 = Used.of(pid)
         n1 = file(notes).len()
@@ -118,11 +132,16 @@ fn bots(a: Asked) -> u8 needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sy
     print("  views       ${t.views} checked, ${t.pairs} neighbours; ticks old: mean ${one(t.stale.mean())}, 99 % ${t.stale.rank(0.99)}, worst ${t.stale.most}; shown older than before ${t.backwards} of ${t.shown} times")
     print("  errors      missing ${t.missing}, never there ${t.wrong}, too far or gone ${t.ghosts}, garbled ${t.garbled}, twice ${t.twice}, unheard ${t.unheard}, miscounted ${t.miscounted}, astray ${t.astray} of ${t.settled}")
     print("  prediction  ${t.corrected} corrected, furthest ${t.furthest} cm; not taken ${t.unread}; bots: a round 99 % ${one(t.round.rank(0.99).to_f64() / 1000.0)} ms, worst ${one(t.round.most.to_f64() / 1000.0)}, ${t.behind} ticks skipped")
+    // A leak shows as the last quarter above the second, whatever the players do meanwhile.
+    let grew = mb.len() > 240 && middle(mb[mb.len() * 3 / 4..]) > middle(mb[mb.len() / 4..mb.len() / 2]) * 5 / 4 + 8
+    if grew { print("  MEMORY GREW from ${middle(mb[mb.len() / 4..mb.len() / 2])} to ${middle(mb[mb.len() * 3 / 4..])} MB") }
+    let fat = most / 1024 > a.number("most_mb", 1000000)
+    if fat { print("  TOO MUCH MEMORY: ${most / 1024} MB") }
     if died { print("  THE SERVER DIED") }
     for w in t.why { print("    ${w}") }
     if a.number("row", 0) == 1 {
         print("| ${players}, ${kind} | ${one(n.rank(0.5))} / ${one(n.rank(0.99))} / ${one(n.rank(1.0))} | ${n.late} | ${one(cores)} | ${most / 1024} | ${kb(t.down, 0.5)} / ${kb(t.down, 0.99)} | ${kb(t.up, 0.5)} | ${t.waves.rank(0.5)} / ${t.waves.rank(0.99)} | ${t.joins.rank(0.5)} / ${t.joins.most} |")
     }
     let bad = t.wrong + t.ghosts + t.missing + t.garbled + t.twice + t.unheard + t.miscounted + t.astray
-    if bad > 0 || died || t.entered == 0 || t.settled < players * (if p.churn > 0.0 { 80 } else { 99 }) / 100 { 1 } else { 0 }
+    if bad > 0 || died || grew || fat || t.entered == 0 || t.settled < players * (if p.churn > 0.0 { 80 } else { 99 }) / 100 { 1 } else { 0 }
 }
