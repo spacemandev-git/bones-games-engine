@@ -111,7 +111,7 @@ s.tell(call, data, true)                                    // reliable: once, i
 s.flush(now, mut out)                                       // once per frame or tick: send all of `out`, each up to 1200 bytes
 if s.state is .Closed(why) { .. }                           // a sentence for the player
 ```
-How a server sorts packets to its sessions, and how a player comes back after a break or from another address, stands in `engine/realm/DESIGN.md`.
+How a server sorts packets to its sessions, and how a player comes back after a break or from another address, stands in [engine/realm/INSIDE.md](../realm/INSIDE.md).
 Getting in takes three questions and answers: a cookie, the keys, then `login` inside the first sealed packet. Long messages are split, lost parts of
 reliable ones are sent again, and the speed follows what the line carries (a 200 KB/s line with two downloads was 96 % used, 3 % of its packets lost).
 
