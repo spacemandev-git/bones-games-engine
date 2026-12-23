@@ -1,0 +1,137 @@
+namespace mixer_demo
+
+struct Out { dir: str, report: str = "" }
+fn Out.save(o: Out, name: str, data: [u8]) needs { rhi.Plat } {
+    if rhi.Plat.file_write("${o.dir}/$name", data) != 0 { app.log("cannot write ${o.dir}/$name; does the folder exist?") }
+}
+fn Out.sheet(mut o: Out, name: str, clips: [mixer.Clip], columns: u32) needs { rhi.Plat } {
+    o.report.push("== $name\n")
+    for c in clips {
+        o.report.push(mixer.analyse(c).text())
+        o.save("${c.name}.wav", mixer.wav_encode(c, .Pcm16))
+    }
+    o.save("$name.png", mixer.png(mixer.sheet(clips, columns, 1600 / columns, 230)))
+}
+/// Writes every kind of sound the package makes into `dir`: WAV files, sheets of spectrograms, `report.txt`.
+pub fn offline(dir: str, only: str) needs { rhi.Plat } {
+    let o = Out { dir: dir.clone() }
+    if only.is_empty() || only == "sfx" {
+        let clips: Vec<mixer.Clip> = []
+        for n in mixer.PRESETS { if mixer.Sfx.preset(n, 0) is .Some(r) { clips.push(r.render()) } }
+        o.sheet("presets_1", clips[0..16], 4)
+        o.sheet("presets_2", clips[16..32], 4)
+        o.sheet("presets_3", clips[32..clips.len()], 4)
+    }
+    if only.is_empty() || only == "steps" {
+        let names = ["rock", "dirt", "grass", "sand", "snow", "mud", "gravel", "asphalt", "wood", "metal", "ice", "water"]
+        let clips: Vec<mixer.Clip> = []
+        for k in 0..12u32 {
+            let c = mixer.Sfx.footstep(k, 0.5, 1).render()
+            c.name = "step_${names[k.to_u64()]}"
+            clips.push(move c)
+        }
+        for k in 0..12u32 {
+            let c = mixer.Sfx.impact(geo.METAL, k, 0.7, 1).render()
+            c.name = "metal_on_${names[k.to_u64()]}"
+            clips.push(move c)
+        }
+        o.sheet("surfaces", clips, 4)
+    }
+    if only.is_empty() || only == "words" {
+        let clips: Vec<mixer.Clip> = []
+        for t in ["heavy metal door slam with long echo", "tiny glass bell", "distant thunder", "wooden box hits stone", "footsteps in snow", "retro laser", "big splash in a cave", "muffled explosion"] {
+            o.report.push("'$t'\n${mixer.Sfx.explain(t)}")
+            clips.push(mixer.Sfx.describe(t).render())
+        }
+        o.sheet("described", clips, 4)
+    }
+    if only.is_empty() || only == "motors" { o.sheet("motors", motors(), 2) }
+    if only.is_empty() || only == "space" { o.sheet("space", spaces(), 2) }
+    if only.is_empty() || only == "music" {
+        let clips: Vec<mixer.Clip> = []
+        let names = ["calm", "happy", "sad", "tense", "epic", "mystery", "action", "playful"]
+        for k in 0..8u64 {
+            let song = mixer.compose(mixer.SongDesc { mood: MOODS[k], key: (k * 5 % 12).to_u32(), seed: 1 })
+            o.report.push(song.text())
+            let m = mixer.Mixer.new()
+            let v = m.play_music(mixer.Player.new(move song))
+            let parts: Vec<f32> = []
+            // Intensity climbs, peaks and lets go.
+            for step in [0.05f32, 0.25, 0.45, 0.6, 0.9, 1.0, 0.4, 0.1] {
+                m.intensity(v, step)
+                let x: Vec<f32> = Vec.filled(48000 * 16, 0.0f32)
+                m.render(mut x)
+                for y in x { parts.push(y) }
+            }
+            m.stop(v, 1.0)
+            let x: Vec<f32> = Vec.filled(48000 * 4, 0.0f32)
+            m.render(mut x)
+            for y in x { parts.push(y) }
+            clips.push(mixer.Clip.from_interleaved("music_${names[k]}", parts))
+        }
+        // Songs also as QOA, a fifth of the size.
+        for c in clips { o.save("${c.name}.qoa", mixer.qoa_encode(c)) }
+        o.sheet("music", clips, 1)
+    }
+    o.save("report.txt", o.report)
+}
+
+const MOODS: [mixer.Mood; 8] = [mixer.Mood.Calm, mixer.Mood.Happy, mixer.Mood.Sad, mixer.Mood.Tense, mixer.Mood.Epic, mixer.Mood.Mystery, mixer.Mood.Action, mixer.Mood.Playful]
+/// Every vehicle: idle, a pull through the revs, a lift, and for cars a skid.
+fn motors() -> Vec<mixer.Clip> {
+    let out: Vec<mixer.Clip> = []
+    let kinds = ["car", "muscle", "kart", "truck", "boat", "jet", "propeller", "gravel"]
+    for k in 0..8u64 {
+        let d = if k == 1 { mixer.MotorDesc.muscle() } else if k == 2 { mixer.MotorDesc.kart() } else if k == 3 { mixer.MotorDesc.truck() } else if k == 4 { mixer.MotorDesc.boat() } else if k == 5 { mixer.MotorDesc.jet() } else if k == 6 { mixer.MotorDesc.propeller() } else { mixer.MotorDesc.car() }
+        let (idle, top) = (d.idle, d.redline)
+        let m = mixer.Mixer.new()
+        let v = m.play_motor(move d, mixer.Play {})
+        let all: Vec<f32> = Vec.filled(48000 * 24, 0.0f32)
+        for i in 0..720u64 {
+            let t = i.to_f32() / 60.0
+            let pull = ((t - 2.0) / 6.0).clamp(0.0, 1.0)
+            let lift = ((t - 8.0) / 2.0).clamp(0.0, 1.0)
+            let rpm = idle + (top * 0.92 - idle) * pull * (1.0 - lift * 0.6)
+            let foot: f32 = if t > 2.0 && t < 8.0 { 1.0 } else { 0.0 }
+            m.drive(v, mixer.Drive { rpm, load: foot, throttle: foot, speed: 45.0 * pull * (1.0 - lift * 0.4), slip: if t > 9.5 && t < 11.3 { 0.8 } else { 0.0 }, surface: if k == 7 { geo.GRAVEL } else { geo.ASPHALT } })
+            m.render(mut all[i * 1600..(i + 1) * 1600])
+        }
+        out.push(excerpt("motor_${kinds[k]}", all))
+    }
+    out
+}
+/// Things only placement does: a fly-past, a walk into a hall, a wall between, a circle round the head.
+fn spaces() -> Vec<mixer.Clip> {
+    let out: Vec<mixer.Clip> = []
+    for k in 0..4u64 {
+        let m = mixer.Mixer.new()
+        let tone = m.add_recipe(mixer.Recipe { name: "tone", loops: true, seconds: 2.0, layers: [mixer.Layer { kind: .Saw, freq: 440.0, sustain: 1.0, low: 5000.0 }, mixer.Layer { kind: .Noise, color: 1.0, sustain: 1.0, gain: 0.25 }] })
+        let hit = m.add_recipe(mixer.Sfx.describe("wooden knock"))
+        if k == 1 { m.zones = [mixer.ReverbZone { pos: math.Vec3.new(0.0, 0.0, -40.0), half: math.Vec3.new(15.0, 12.0, 25.0), fade: 6.0, room: mixer.Room { size: math.Vec3.new(30.0, 16.0, 50.0), walls: geo.ROCK, floor: geo.ROCK, soft: 0.0 } }] }
+        let v = if k == 1 { mixer.Voice {} } else { m.play(tone, mixer.Play { looped: true, place: .Some(mixer.Place { near: 4.0, far: 200.0 }) }) }
+        let all: Vec<f32> = Vec.filled(48000 * 16, 0.0f32)
+        for i in 0..480u64 {
+            let t = i.to_f32() / 60.0
+            if k == 0 { m.move_to(v, math.Vec3.new(-160.0 + 40.0 * t, 0.0, -5.0), math.Vec3.new(40.0, 0.0, 0.0)) }
+            if k == 1 {
+                m.listener.pos = math.Vec3.new(0.0, 0.0, -t * 6.0)
+                if i % 60 == 10 { let _ = m.play_at(hit, m.listener.pos.add(math.Vec3.new(1.0, 0.0, -2.0))) }
+            }
+            if k == 2 {
+                m.move_to(v, math.Vec3.new(0.0, 0.0, -6.0), math.Vec3.ZERO)
+                let shut: f32 = if t > 2.0 && t < 5.0 { 1.0 } else { 0.0 }
+                m.occlude({ _, _ => shut })
+            }
+            if k == 3 { m.move_to(v, math.Vec3.new((t * 0.785).sin() * 5.0, 0.0, -(t * 0.785).cos() * 5.0), math.Vec3.ZERO) }
+            m.render(mut all[i * 1600..(i + 1) * 1600])
+        }
+        out.push(excerpt(["fly_past", "into_a_hall", "behind_a_wall", "round_the_head"][k], all))
+    }
+    out
+}
+/// A recording cut out of a running mix, with its ends faded.
+fn excerpt(name: str, x: [f32]) -> mixer.Clip {
+    let c = mixer.Clip.from_interleaved(name, x)
+    c.fade(0.01, 0.01)
+    c
+}

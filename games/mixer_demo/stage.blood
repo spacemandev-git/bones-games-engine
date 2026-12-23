@@ -1,0 +1,189 @@
+namespace mixer_demo
+
+/// Sources whose waves the ground shows, the ticks of history each has, and floats per tick.
+const TRACES: u64 = 8
+const TICKS: u64 = 160
+const WALLS: u64 = 4
+/// Metres a second that waves are drawn at: slow enough to watch.
+const WAVE: f32 = 14.0
+
+/// The ground: a painted stage. Every source leaves its loudness behind as it moves, and the ground reads that history at
+/// the distance a wave would have come, so rings carry the true envelope, bunch up ahead of movers and die behind walls.
+const GROUND: str = """
+struct Stage { now: vec4f, stream: vec4f, road: vec4f, hall: vec4f, tint: array<vec4f, 8>, wall: array<vec4f, 4>, trace: array<vec4f, 1280> };
+@group(1) @binding(0) var<storage, read> stage: Stage;
+struct O { @builtin(position) p: vec4f, @location(0) w: vec3f };
+@vertex fn vs(@builtin(vertex_index) i: u32) -> O { let q = vec2f(f32(i & 1u), f32((i >> 1u) & 1u)) * 2.0 - 1.0; let w = vec3f(q.x * 90.0, 0.0, q.y * 90.0); return O(bones.vp * vec4f(w, 1), w); }
+fn hash(p: vec2f) -> f32 { return fract(sin(dot(p, vec2f(127.1, 311.7))) * 43758.5453); }
+fn noise(p: vec2f) -> f32 { let i = floor(p); let f = p - i; let u = f * f * (3.0 - 2.0 * f); return mix(mix(hash(i), hash(i + vec2f(1, 0)), u.x), mix(hash(i + vec2f(0, 1)), hash(i + vec2f(1, 1)), u.x), u.y); }
+fn fbm(p: vec2f) -> f32 { return noise(p) * 0.5 + noise(p * 2.03 + 7.1) * 0.3 + noise(p * 4.1 + 3.7) * 0.2; }
+fn trace(s: u32, age: f32) -> vec4f {
+  let a = clamp(age * 60.0, 0.0, 157.0); let k = u32(a); let h = u32(stage.now.x);
+  return mix(stage.trace[s * 160u + (h + 160u - k) % 160u], stage.trace[s * 160u + (h + 159u - k) % 160u], fract(a));
+}
+fn blocked(a: vec2f, b: vec2f, w: vec4f) -> f32 {
+  let d = b - a; let inv = 1.0 / select(d, vec2f(1e-5), abs(d) < vec2f(1e-5)); let t0 = (w.xy - w.zw - a) * inv; let t1 = (w.xy + w.zw - a) * inv;
+  let n = max(max(min(t0.x, t1.x), min(t0.y, t1.y)), 0.0); let f = min(min(max(t0.x, t1.x), max(t0.y, t1.y)), 1.0); return smoothstep(0.0, 0.03, f - n);
+}
+fn waves(p: vec2f) -> vec3f {
+  var c = vec3f(0); let river = stage.stream.zw - stage.stream.xy;
+  for (var s = 0u; s < 8u; s++) {
+    if (stage.tint[s].w == 0.0) { continue; }
+    var t = trace(s, 0.0); var src = t.xy; if (s == 1u) { src = stage.stream.xy + river * saturate(dot(p - stage.stream.xy, river) / dot(river, river)); }
+    var d = distance(p, src);
+    // A mover was somewhere else when the wave left it: a few steps find where.
+    if (s >= 5u) { for (var i = 0; i < 4; i++) { t = trace(s, d / stage.now.y); src = t.xy; d = distance(p, src); } }
+    let age = d / stage.now.y; if (age > 2.0) { continue; } let level = trace(s, age).z; if (level < 0.01) { continue; }
+    let phase = fract((stage.now.z - age) * stage.tint[s].w); let ring = 0.10 + 1.1 * smoothstep(0.0, 0.12, phase) * pow(1.0 - phase, 2.0);
+    var a = level * ring * (1.0 - smoothstep(1.0, 2.0, age)) * 3.2 / (3.2 + d * (1.0 + 0.10 * d)); if (a < 0.004) { continue; }
+    for (var w = 0u; w < 4u; w++) { a *= 1.0 - 0.95 * blocked(src, p, stage.wall[w]); }
+    c += stage.tint[s].rgb * a;
+  }
+  return c;
+}
+@fragment fn fs(i: O) -> @location(0) vec4f {
+  let p = i.w.xz; let far = length(i.w - bones.eye.xyz); let soft = 1.0 + far * 0.02;
+  let g = fbm(p * 0.55); let fine = noise(p * 9.0);
+  var albedo = mix(vec3f(0.030, 0.062, 0.030), vec3f(0.075, 0.105, 0.040), g) * (0.85 + 0.3 * fine); var rough = 0.95; var n = vec3f(0, 1, 0);
+  // Road: an oval, by the distance to its middle line.
+  let q = (p - stage.road.xy) / stage.road.zw; let k = length(q); let road = abs((k - 1.0) * k / max(length(q / stage.road.zw), 1e-4) );
+  let on = 1.0 - smoothstep(1.55, 1.55 + 0.06 * soft, road); albedo = mix(albedo, vec3f(0.050, 0.052, 0.060) * (0.9 + 0.2 * fine), on); rough = mix(rough, 0.72, on);
+  let edge = smoothstep(0.07 * soft, 0.03, abs(road - 1.38)); albedo = mix(albedo, vec3f(0.55, 0.52, 0.45), edge * on * 0.8);
+  let a = atan2(q.y, q.x) * 14.0; let dash = smoothstep(0.08 * soft, 0.03, road) * step(0.5, fract(a)); albedo = mix(albedo, vec3f(0.6, 0.45, 0.12), dash * 0.8);
+  // Yard inside the oval: pale flagstones around the listener.
+  let yard = 1.0 - smoothstep(5.6, 5.75, length(p - vec2f(0.0, 1.0))); let r = length(p - vec2f(0.0, 1.0)); let ringn = floor(r / 1.4); let slots = 6.0 * (ringn + 1.0); let ang = atan2(p.y - 1.0, p.x) / 6.2831853 * slots + ringn * 0.5;
+  let gap = min(min(fract(r / 1.4), 1.0 - fract(r / 1.4)) * 1.4, min(fract(ang), 1.0 - fract(ang)) * 6.2831853 * r / slots); let tile = hash(vec2f(floor(ang), ringn));
+  let stone = mix(vec3f(0.13, 0.12, 0.11), vec3f(0.22, 0.20, 0.18), tile) * (0.9 + 0.2 * fine) * mix(0.35, 1.0, smoothstep(0.02, 0.05 * soft, gap));
+  albedo = mix(albedo, stone, yard); rough = mix(rough, 0.6 + 0.2 * tile, yard);
+  // Stream.
+  let ab = stage.stream.zw - stage.stream.xy; let t = saturate(dot(p - stage.stream.xy, ab) / dot(ab, ab)); let bend = sin(p.y * 0.45) * 0.5; let sd = distance(p - vec2f(bend, 0.0), stage.stream.xy + ab * t) - 1.15;
+  let wet = 1.0 - smoothstep(-0.05, 0.05 * soft, sd); let bank = 1.0 - smoothstep(0.0, 0.6, sd + 0.25 * g); albedo = mix(albedo, vec3f(0.10, 0.085, 0.06), bank * (1.0 - wet));
+  let u = vec2f(p.x * 2.2, p.y * 1.1 - bones.eye.w * 2.4); let nx = noise(u + vec2f(0.05, 0.0)) - noise(u - vec2f(0.05, 0.0)); let nz = noise(u + vec2f(0.0, 0.05)) - noise(u - vec2f(0.0, 0.05));
+  n = normalize(mix(n, vec3f(-nx * 1.6, 1.0, -nz * 1.6), wet)); albedo = mix(albedo, vec3f(0.010, 0.070, 0.105) * (0.7 + 0.6 * noise(u * 0.7)), wet); rough = mix(rough, 0.10, wet);
+  let foam = wet * smoothstep(0.80, 0.98, noise(vec2f(u.x * 3.0, u.y * 0.9)) + 0.32 * smoothstep(-0.35, 0.0, sd)); albedo = mix(albedo, vec3f(0.5, 0.58, 0.6), foam * 0.6);
+  // Hall floor.
+  let h = abs(p - stage.hall.xy) - stage.hall.zw; if (max(h.x, h.y) < 0.0) { let f = abs(fract(p / 1.1) - 0.5); albedo = mix(vec3f(0.12, 0.11, 0.12), vec3f(0.17, 0.155, 0.15), hash(floor(p / 1.1))) * mix(1.0, 0.45, step(0.475, max(f.x, f.y))); rough = 0.35; }
+  var s = bones_surface(albedo, n, rough, 0.0); s.emissive = waves(p) * (1.0 - 0.7 * wet);
+  return vec4f(bones_fog(bones_light(s, i.w, i.p.xy), i.w), 1.0);
+}
+"""
+/// Things that glow: boxes that light up from below, soft round lights, flames.
+const GLOW: str = """
+struct Item { pos: vec4f, size: vec4f, color: vec4f };  // pos.w: 0 box, 1 light, 2 flame; size.w: turn about y, or a seed
+@group(1) @binding(0) var<storage, read> items: array<Item>;
+struct O { @builtin(position) p: vec4f, @location(0) uv: vec3f, @location(1) c: vec3f, @location(2) @interpolate(flat) k: vec2f, @location(3) w: vec3f, @location(4) n: vec3f };
+@vertex fn vs(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> O {
+  let m = items[i]; let e = array<vec2f, 6>(vec2f(-1, -1), vec2f(1, -1), vec2f(1, 1), vec2f(-1, -1), vec2f(1, 1), vec2f(-1, 1))[v % 6u];
+  if (m.pos.w > 0.5) {
+    if (v >= 6u) { return O(vec4f(0), vec3f(0), vec3f(0), vec2f(0), vec3f(0), vec3f(0)); }
+    let right = vec3f(bones.view[0][0], bones.view[1][0], bones.view[2][0]); var up = vec3f(bones.view[0][1], bones.view[1][1], bones.view[2][1]); if (m.pos.w > 1.5) { up = vec3f(0, 1, 0); }
+    let w = m.pos.xyz + right * e.x * m.size.x + up * e.y * m.size.y; return O(bones.vp * vec4f(w, 1), vec3f(e, 0), m.color.rgb, vec2f(m.pos.w, m.size.w), w, up);
+  }
+  let f = v / 6u; let s = select(-1.0, 1.0, (f & 1u) == 0u); var n = vec3f(0); var a = vec3f(0); if (f < 2u) { n.x = s; a.y = 1.0; } else if (f < 4u) { n.y = s; a.z = 1.0; } else { n.z = s; a.x = 1.0; }
+  let q = n + a * e.x + cross(n, a) * e.y; let c = cos(m.size.w); let z = sin(m.size.w); let l = q * m.size.xyz; let w = m.pos.xyz + vec3f(l.x * c + l.z * z, l.y, l.z * c - l.x * z);
+  return O(bones.vp * vec4f(w, 1), q, m.color.rgb, vec2f(0, m.size.y), w, vec3f(n.x * c + n.z * z, n.y, n.z * c - n.x * z));
+}
+fn hash(p: vec2f) -> f32 { return fract(sin(dot(p, vec2f(127.1, 311.7))) * 43758.5453); }
+fn noise(p: vec2f) -> f32 { let i = floor(p); let f = p - i; let u = f * f * (3.0 - 2.0 * f); return mix(mix(hash(i), hash(i + vec2f(1, 0)), u.x), mix(hash(i + vec2f(0, 1)), hash(i + vec2f(1, 1)), u.x), u.y); }
+@fragment fn boxes(i: O) -> @location(0) vec4f {
+  let up = i.uv.y * 0.5 + 0.5; let face = 0.7 + 0.3 * abs(i.n.z) + 0.5 * max(i.n.y, 0.0); return vec4f(bones_fog(i.c * face * (0.25 + 0.75 * up * up), i.w), 1.0);
+}
+@fragment fn lights(i: O) -> @location(0) vec4f {
+  let e = i.uv.xy;
+  if (i.k.x < 1.5) { let r = saturate(1.0 - length(e)); return vec4f(i.c * r * r * r, 0.0); }
+  let t = bones.eye.w; let y = e.y * 0.5 + 0.5; let q = vec2f(e.x * 2.2, e.y * 1.5 - t * 3.4) + i.k.y; let turb = (noise(q) * 0.65 + noise(q * 2.3 + 5.0) * 0.35 - 0.5) * (0.35 + y);
+  let width = 0.62 * pow(1.0 - y, 0.55) * smoothstep(0.0, 0.16, y + 0.05); let body = smoothstep(width, width * 0.35, abs(e.x + turb * 0.75)) * smoothstep(1.0, 0.55, y + turb * 0.8);
+  let hot = saturate(body * (1.25 - y)); return vec4f(i.c * body * mix(vec3f(1.0, 0.16, 0.02), vec3f(1.0, 0.62, 0.2), hot), 0.0);
+}
+"""
+
+@derive(Copy)
+struct Trace { tint: math.Vec3, beat: f32, pos: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }, level: f32 = 0.0 }
+/// A block of stone sound must go round or through, in the ground plane: centre and half sizes.
+@derive(Copy) struct Wall { x: f32, z: f32, w: f32, d: f32, h: f32 }
+struct Stage {
+    ground: rhi.Pipeline
+    boxes: rhi.Pipeline
+    lights: rhi.Pipeline
+    ground_group: rhi.Group
+    glow_group: rhi.Group
+    data: rhi.Buffer
+    items: rhi.Buffer
+    /// x, z, level, unused for each tick of each trace.
+    past: Vec<f32>
+    at: u64 = 0
+    solid: Vec<f32> = []
+    shine: Vec<f32> = []
+}
+const GLOWS: u64 = 256
+fn Stage.new(f: gfx.Frame) -> Stage needs { rhi.Host } {
+    let own = rhi.layout([rhi.Slot.read(0, rhi.VERTEX | rhi.FRAGMENT)])
+    let g = rhi.shader("${gfx.PRELUDE}${GROUND}")
+    let k = rhi.shader("${gfx.PRELUDE}${GLOW}")
+    let ground = rhi.pipeline(rhi.PipelineDesc { vs: g, fs: g, layouts: [f.layout, own], topology: .TriangleStrip, cull: .None, depth_format: gfx.DEPTH, samples: gfx.SAMPLES, targets: [rhi.Target { format: gfx.HDR }] })
+    let boxes = rhi.pipeline(rhi.PipelineDesc { vs: k, fs: k, fs_entry: "boxes", layouts: [f.layout, own], cull: .None, depth_format: gfx.DEPTH, samples: gfx.SAMPLES, targets: [rhi.Target { format: gfx.HDR }] })
+    let lights = rhi.pipeline(rhi.PipelineDesc { vs: k, fs: k, fs_entry: "lights", layouts: [f.layout, own], cull: .None, depth_format: gfx.DEPTH, depth_write: false, samples: gfx.SAMPLES, targets: [rhi.Target { format: gfx.HDR, blend: .Additive }] })
+    let data = rhi.buffer((16 + TRACES * 4 + WALLS * 4 + TRACES * TICKS * 4) * 4, rhi.BUF_STORAGE | rhi.BUF_COPY_DST)
+    let items = rhi.buffer(GLOWS * 48, rhi.BUF_STORAGE | rhi.BUF_COPY_DST)
+    Stage { ground, boxes, lights, data, items, ground_group: rhi.group(own, [rhi.Bind.buffer(0, data)]), glow_group: rhi.group(own, [rhi.Bind.buffer(0, items)]), past: Vec.filled(TRACES * TICKS * 4, 0.0f32) }
+}
+/// Remembers where every source is and how loud, once a tick.
+fn Stage.remember(mut s: Stage, traces: [Trace]) {
+    s.at = (s.at + 1) % TICKS
+    for k in 0..traces.len() {
+        let o = (k * TICKS + s.at) * 4
+        s.past[o] = traces[k].pos.x
+        s.past[o + 1] = traces[k].pos.z
+        s.past[o + 2] = traces[k].level
+    }
+}
+fn Stage.box(mut s: Stage, pos: math.Vec3, half: math.Vec3, turn: f32, color: math.Vec3) { for v in [pos.x, pos.y, pos.z, 0.0, half.x, half.y, half.z, turn, color.x, color.y, color.z, 1.0] { s.solid.push(v) } }
+fn Stage.light(mut s: Stage, pos: math.Vec3, size: f32, color: math.Vec3) { for v in [pos.x, pos.y, pos.z, 1.0, size, size, 0.0, 0.0, color.x, color.y, color.z, 1.0] { s.shine.push(v) } }
+fn Stage.flame(mut s: Stage, pos: math.Vec3, w: f32, h: f32, seed: f32, color: math.Vec3) { for v in [pos.x, pos.y, pos.z, 2.0, w, h, 0.0, seed, color.x, color.y, color.z, 1.0] { s.shine.push(v) } }
+fn Stage.upload(mut s: Stage, time: f32, traces: [Trace], walls: [Wall]) needs { rhi.Host } {
+    let v: Vec<f32> = [s.at.to_f32(), WAVE, time, 0.0, STREAM_A.x, STREAM_A.z, STREAM_B.x, STREAM_B.z, ROAD.x, ROAD.y, ROAD.z, ROAD.w, HALL.x, HALL.z, 4.4, 3.4]
+    for t in traces { for x in [t.tint.x, t.tint.y, t.tint.z, t.beat] { v.push(x) } }
+    for _ in traces.len()..TRACES { for _ in 0..4u32 { v.push(0.0) } }
+    for w in walls { for x in [w.x, w.z, w.w, w.d] { v.push(x) } }
+    rhi.write_f32(s.data, 0, v)
+    rhi.write_f32(s.data, (16 + TRACES * 4 + WALLS * 4) * 4, s.past)
+    if s.solid.len() > 0 { rhi.write_f32(s.items, 0, s.solid) }
+    if s.shine.len() > 0 { rhi.write_f32(s.items, s.solid.len() * 4, s.shine) }
+}
+fn Stage.draw(s: Stage, mut c: rhi.Cmd) {
+    c.pipeline(s.ground)
+    c.group(1, s.ground_group)
+    c.draw(4, 1)
+    c.pipeline(s.boxes)
+    c.group(1, s.glow_group)
+    c.draw(36, (s.solid.len() / 12).to_u32())
+}
+fn Stage.draw_late(s: Stage, mut c: rhi.Cmd) {
+    c.pipeline(s.lights)
+    c.group(1, s.glow_group)
+    c.draw_range(6, (s.shine.len() / 12).to_u32(), 0, (s.solid.len() / 12).to_u32())
+}
+
+/// Turns a profile of (radius, height) points about the y axis.
+fn lathe(profile: [(f32, f32)], segments: u32) -> geo.Mesh {
+    let m = geo.Mesh { name: "lathe" }
+    for k in 1..profile.len() {
+        let ((r0, y0), (r1, y1)) = (profile[k - 1], profile[k])
+        let (dx, dy) = (r1 - r0, y1 - y0)
+        let l = std.f32.max((dx * dx + dy * dy).sqrt(), 0.00001)
+        let b = m.vertex_count().to_u32()
+        for i in 0..=segments {
+            let a = i.to_f32() / segments.to_f32() * std.f32.PI * 2.0
+            let (c, s) = (a.cos(), a.sin())
+            let n = math.Vec3.new(c * dy / l, -dx / l, s * dy / l)
+            let _ = m.add(math.Vec3.new(c * r0, y0, s * r0), n, 0.0, 0.0)
+            let _ = m.add(math.Vec3.new(c * r1, y1, s * r1), n, 0.0, 1.0)
+        }
+        for i in 0..segments {
+            let j = b + i * 2
+            m.tri(j, j + 1, j + 2)
+            m.tri(j + 1, j + 3, j + 2)
+        }
+    }
+    m
+}

@@ -1,0 +1,159 @@
+namespace mixer
+
+/// A 3 by 5 pixel letter, 15 bits from the top left.
+fn glyph(c: u8) -> u32 {
+    match c {
+        '0' => 0b111101101101111, '1' => 0b010110010010111, '2' => 0b111001111100111, '3' => 0b111001111001111, '4' => 0b101101111001001, '5' => 0b111100111001111,
+        '6' => 0b111100111101111, '7' => 0b111001010010010, '8' => 0b111101111101111, '9' => 0b111101111001111, 'a' => 0b010101111101101, 'b' => 0b110101110101110,
+        'c' => 0b011100100100011, 'd' => 0b110101101101110, 'e' => 0b111100110100111, 'f' => 0b111100110100100, 'g' => 0b011100101101011, 'h' => 0b101101111101101,
+        'i' => 0b111010010010111, 'j' => 0b001001001101010, 'k' => 0b101101110101101, 'l' => 0b100100100100111, 'm' => 0b101111111101101, 'n' => 0b110101101101101,
+        'o' => 0b010101101101010, 'p' => 0b110101110100100, 'q' => 0b010101101110011, 'r' => 0b110101110101101, 's' => 0b011100010001110, 't' => 0b111010010010010,
+        'u' => 0b101101101101111, 'v' => 0b101101101101010, 'w' => 0b101101111111101, 'x' => 0b101101010101101, 'y' => 0b101101010010010, 'z' => 0b111001010100111,
+        '.' => 0b000000000000010, '-' => 0b000000111000000, ':' => 0b000010000010000, '+' => 0b000010111010000, '/' => 0b001001010100100, _ => 0,
+    }
+}
+struct Canvas { w: u64, h: u64, px: Vec<u8> }
+fn Canvas.new(w: u64, h: u64) -> Canvas {
+    let px: Vec<u8> = Vec.filled(w * h * 4, 255u8)
+    for i in 0..w * h {
+        px[i * 4] = 14
+        px[i * 4 + 1] = 15
+        px[i * 4 + 2] = 20
+    }
+    Canvas { w, h, px }
+}
+fn Canvas.dot(mut c: Canvas, x: u64, y: u64, r: u8, g: u8, b: u8) {
+    if x >= c.w || y >= c.h { return }
+    let i = (y * c.w + x) * 4
+    c.px[i] = r
+    c.px[i + 1] = g
+    c.px[i + 2] = b
+}
+fn Canvas.words(mut c: Canvas, x: u64, y: u64, s: str, size: u64, v: u8) {
+    let at = x
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        let g = glyph(if b >= 'A' && b <= 'Z' { b + 32 } else { b })
+        for row in 0..5u64 { for col in 0..3u64 { if (g >> (14 - row * 3 - col).to_u32()) & 1 == 1 { for a in 0..size { for d in 0..size { c.dot(at + col * size + a, y + row * size + d, v, v, v) } } } } }
+        at += 4 * size
+    }
+}
+/// Dark to bright, evenly in lightness.
+fn heat(t: f32) -> (u8, u8, u8) {
+    let x = t.clamp(0.0, 0.9999) * 5.0
+    let c = [[10.0f32, 10.0f32, 20.0f32], [62.0, 20.0, 104.0], [150.0, 42.0, 120.0], [228.0, 84.0, 82.0], [252.0, 172.0, 78.0], [253.0, 247.0, 200.0]]
+    let i = x.to_u64()
+    let f = x - i.to_f32()
+    ((c[i][0] + (c[i + 1][0] - c[i][0]) * f).to_u8(), (c[i][1] + (c[i + 1][1] - c[i][1]) * f).to_u8(), (c[i][2] + (c[i + 1][2] - c[i][2]) * f).to_u8())
+}
+const LOW_HZ: f32 = 40.0
+/// Draws one labelled panel: the wave above, the spectrogram below on a logarithmic scale of 40 Hz to 20 kHz.
+/// Colours span -95 dB (black) to -15 dB (white) of full scale.
+fn Canvas.panel(mut cv: Canvas, c: Clip, x0: u64, y0: u64, w: u64, h: u64) {
+    let m = c.to_mono()
+    let n = std.num.max(m.l.len(), 1u64)
+    let rate = c.rate.to_f32()
+    cv.words(x0 + 26, y0 + 2, c.name, 2, 235)
+    cv.words(x0 + 30 + c.name.len() * 8, y0 + 5, "${fixed(c.seconds(), 2)}s", 1, 150)
+    let (wx, wy, ww, wh) = (x0 + 26, y0 + 15, w - 30, h / 6)
+    for x in 0..ww {
+        let (a, b) = (x * n / ww, std.num.max((x + 1) * n / ww, x * n / ww + 1))
+        let (lo, hi) = (0.0f32, 0.0f32)
+        for i in a..std.num.min(b, m.l.len()) {
+            lo = std.f32.min(lo, m.l[i])
+            hi = std.f32.max(hi, m.l[i])
+        }
+        let mid = wh.to_f32() * 0.5
+        let top = (mid - hi.clamp(-1.0, 1.0) * mid).to_u64()
+        for y in top..std.num.max((mid - lo.clamp(-1.0, 1.0) * mid).to_u64(), top + 1) { cv.dot(wx + x, wy + y, 110, 190, 230) }
+    }
+    let sy = wy + wh + 3
+    let sh = h - (sy - y0) - 9
+    let span = std.f32.log2(std.f32.min(20000.0, rate * 0.5) / LOW_HZ)
+    for x in 0..ww {
+        let mid = (x * n / ww).to_i64()
+        // A long window resolves the low notes, a short one the timing of the high ones.
+        let long = centred(m.l, mid, 4096)
+        let short = centred(m.l, mid, 1024)
+        for y in 0..sh {
+            let f0 = LOW_HZ * std.f32.exp2(span * (sh - y - 1).to_f32() / sh.to_f32())
+            let f1 = LOW_HZ * std.f32.exp2(span * (sh - y).to_f32() / sh.to_f32())
+            let u = (std.f32.log2(f0 / 400.0) * 0.5).clamp(0.0, 1.0)
+            let p = (if u < 1.0 { peak_in(long, f0, f1, rate / 4096.0) * (1.0 - u) } else { 0.0 }) + (if u > 0.0 { peak_in(short, f0, f1, rate / 1024.0) * u } else { 0.0 })
+            let (r, g, b) = heat((10.0 * std.f32.log10(p + 1.0e-12) + 95.0) / 80.0)
+            cv.dot(wx + x, sy + y, r, g, b)
+        }
+    }
+    for t in [(100.0f32, "100"), (1000.0f32, "1k"), (10000.0f32, "10k")] {
+        let y = sy + sh - (std.f32.log2(t.0 / LOW_HZ) / span * sh.to_f32()).to_u64()
+        cv.words(x0 + 24 - t.1.len() * 8, y - 5, t.1, 2, 170)
+        let x: u64 = 0
+        while x < ww {
+            cv.dot(wx + x, y, 120, 120, 130)
+            x += 8
+        }
+    }
+    let secs = c.seconds()
+    let gap: f32 = 0.05
+    for g in [0.1f32, 0.2f32, 0.5f32, 1.0f32, 2.0f32, 5.0f32, 10.0f32, 20.0f32, 60.0f32] { if secs / gap > 9.0 { gap = g } }
+    let t = gap
+    while t < secs * 0.97 {
+        let x = wx + (t / secs * ww.to_f32()).to_u64()
+        for y in 0..3u64 { cv.dot(x, sy + sh + y, 170, 170, 170) }
+        cv.words(x + 2, sy + sh + 2, fixed(t, if gap < 0.1 { 2 } else if gap < 1.0 { 1 } else { 0 }), 1, 170)
+        t += gap
+    }
+}
+fn centred(x: [f32], mid: i64, size: u64) -> Vec<f32> {
+    let first = mid - (size / 2).to_i64()
+    if first >= 0 { return power_frame(x, first.to_u64(), size) }
+    let y: Vec<f32> = Vec.filled(size, 0.0f32)
+    let skip = (-first).to_u64()
+    for i in skip..size { if i - skip < x.len() { y[i] = x[i - skip] } }
+    power_frame(y, 0, size)
+}
+fn peak_in(p: [f32], f0: f32, f1: f32, bin: f32) -> f32 {
+    let a = f0 / bin
+    let i = a.to_u64()
+    if i + 1 >= p.len() { return 0.0 }
+    let v = p[i] + (p[i + 1] - p[i]) * (a - i.to_f32())
+    for k in i + 1..std.num.min((f1 / bin).to_u64() + 1, p.len()) { v = std.f32.max(v, p[k]) }
+    v
+}
+/// A picture of a sound: wave and spectrogram, with frequency and time marked.
+pub fn spectrogram(c: Clip, w: u32, h: u32) -> geo.Image {
+    let cv = Canvas.new(std.num.max(w, 120u32).to_u64(), std.num.max(h, 90u32).to_u64())
+    let (cw, ch) = (cv.w, cv.h)
+    cv.panel(c, 0, 0, cw, ch)
+    geo.Image { w: cw.to_u32(), h: ch.to_u32(), pixels: cv.px.clone() }
+}
+/// Many sounds on one picture, `columns` across, each `w` by `h` pixels.
+pub fn sheet(clips: [Clip], columns: u32, w: u32, h: u32) -> geo.Image {
+    let cols = std.num.max(columns, 1u32).to_u64()
+    let (pw, ph) = (std.num.max(w, 120u32).to_u64(), std.num.max(h, 90u32).to_u64())
+    let rows = std.num.max((clips.len() + cols - 1) / cols, 1u64)
+    let cv = Canvas.new(pw * cols, ph * rows)
+    for i in 0..clips.len() { cv.panel(clips[i], i % cols * pw, i / cols * ph, pw, ph) }
+    geo.Image { w: (pw * cols).to_u32(), h: (ph * rows).to_u32(), pixels: cv.px.clone() }
+}
+/// PNG bytes of a picture.
+pub fn png(i: geo.Image) -> Vec<u8> {
+    image.png_encode(image.Image { w: i.w, h: i.h, pixels: i.pixels.clone() }) catch { _ => [] }
+}
+
+test "a rising tone draws a rising line" {
+    let v: Vec<f32> = Vec.filled(48000, 0.0f32)
+    let p: f32 = 0.0
+    for i in 0..48000u64 {
+        p = wrap1(p + 100.0 * std.f32.exp2(i.to_f32() / 48000.0 * 6.0) / SR)
+        v[i] = 0.7 * fast_sin(p)
+    }
+    let s = spectrogram(Clip.mono("sweep", move v), 300, 200)
+    assert row_of(s, 60) > row_of(s, 160) + 30 && row_of(s, 160) > row_of(s, 270) + 30
+    assert png(s).len() > 1000
+}
+fn row_of(s: geo.Image, x: u64) -> u64 {
+    let best: u64 = 60
+    for y in 55..185u64 { if s.pixels[(y * s.w.to_u64() + x) * 4].to_u64() + s.pixels[(y * s.w.to_u64() + x) * 4 + 1].to_u64() > s.pixels[(best * s.w.to_u64() + x) * 4].to_u64() + s.pixels[(best * s.w.to_u64() + x) * 4 + 1].to_u64() { best = y } }
+    best
+}

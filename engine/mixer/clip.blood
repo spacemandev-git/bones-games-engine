@@ -1,0 +1,150 @@
+namespace mixer
+
+/// Where a sound came from. Every clip carries one; `Mixer.credits` lists them all.
+pub struct Origin {
+    /// "described", "recipe", "composed", "file", "code".
+    pub kind: str = "code"
+    /// The text, recipe or path it was made from.
+    pub source: str = ""
+    pub author: str = ""
+    pub license: str = ""
+}
+pub fn Origin.line(o: Origin) -> str {
+    let s = "${o.kind}: ${o.source.replace("\n", "; ")}"
+    if !o.author.is_empty() { s.push(" by ${o.author}") }
+    if !o.license.is_empty() { s.push(" (${o.license})") }
+    s
+}
+
+/// Recorded sound: one channel in `l`, or two with `r`.
+pub struct Clip {
+    pub name: str = ""
+    pub rate: u32 = 48000
+    pub l: Vec<f32> = []
+    pub r: Vec<f32> = []
+    /// Frames repeated by a looping voice. `loop_end` 0 means the clip does not loop.
+    pub loop_start: u64 = 0
+    pub loop_end: u64 = 0
+    pub origin: Origin = Origin {}
+}
+pub fn Clip.mono(name: str, move l: Vec<f32>) -> Clip { Clip { name: name.clone(), l, origin: Origin { source: name.clone() } } }
+pub fn Clip.stereo(name: str, move l: Vec<f32>, move r: Vec<f32>) -> Clip { Clip { name: name.clone(), l, r, origin: Origin { source: name.clone() } } }
+pub fn Clip.frames(c: Clip) -> u64 { c.l.len() }
+pub fn Clip.is_stereo(c: Clip) -> bool { c.r.len() == c.l.len() && c.l.len() > 0 }
+pub fn Clip.seconds(c: Clip) -> f32 { c.l.len().to_f32() / std.num.max(c.rate, 1u32).to_f32() }
+/// Splits interleaved stereo, as `Mixer.render` writes it.
+pub fn Clip.from_interleaved(name: str, x: [f32]) -> Clip {
+    let n = x.len() / 2
+    let l: Vec<f32> = Vec.filled(n, 0.0f32)
+    let r: Vec<f32> = Vec.filled(n, 0.0f32)
+    for i in 0..n {
+        l[i] = x[i * 2]
+        r[i] = x[i * 2 + 1]
+    }
+    Clip.stereo(name, move l, move r)
+}
+/// Largest absolute sample.
+pub fn Clip.peak(c: Clip) -> f32 {
+    let p: f32 = 0.0
+    for x in c.l { p = std.f32.max(p, x.abs()) }
+    for x in c.r { p = std.f32.max(p, x.abs()) }
+    p
+}
+pub fn Clip.scale(mut c: Clip, k: f32) {
+    for x in mut c.l { x *= k }
+    for x in mut c.r { x *= k }
+}
+/// Both channels averaged. Positional voices do this on their own.
+pub fn Clip.to_mono(c: Clip) -> Clip {
+    let l = c.l.clone()
+    if c.is_stereo() { for i in 0..l.len() { l[i] = (l[i] + c.r[i]) * 0.5 } }
+    Clip { name: c.name.clone(), rate: c.rate, l, loop_start: c.loop_start, loop_end: c.loop_end, origin: Origin { kind: c.origin.kind.clone(), source: c.origin.source.clone(), author: c.origin.author.clone(), license: c.origin.license.clone() } }
+}
+/// Makes the clip loop without a seam: the last `fade` seconds blend into what precedes the loop point,
+/// so playing costs nothing extra. The first `fade` seconds then play once, as a lead-in.
+pub fn Clip.looped(mut c: Clip, fade: f32) {
+    let n = c.l.len()
+    if n < 8 { return }
+    let f = std.num.clamp((std.f32.max(fade, 0.0) * c.rate.to_f32()).to_u64(), 1u64, n / 2)
+    let end = if c.loop_end > f * 2 && c.loop_end <= n { c.loop_end } else { n }
+    let start = std.num.clamp(c.loop_start, f, end - f)
+    cross(mut c.l, start, end, f)
+    if c.r.len() == n { cross(mut c.r, start, end, f) }
+    c.loop_start = start
+    c.loop_end = end
+}
+/// Equal power while the two ends are unrelated, equal gain when they are alike: chosen from their correlation.
+fn cross(mut x: Vec<f32>, start: u64, end: u64, f: u64) {
+    let (ab, aa, bb) = (0.0f32, 1.0e-9f32, 1.0e-9f32)
+    for i in 0..f {
+        let (a, b) = (x[end - f + i], x[start - f + i])
+        ab += a * b
+        aa += a * a
+        bb += b * b
+    }
+    let r = (ab / (aa * bb).sqrt()).clamp(0.0, 1.0)
+    for i in 0..f {
+        let t = (i + 1).to_f32() / f.to_f32()
+        let (a, b) = (1.0 - t, t)
+        let k = 1.0 / (a * a + b * b + 2.0 * a * b * r).sqrt()
+        x[end - f + i] = (x[end - f + i] * a + x[start - f + i] * b) * k
+    }
+    x.truncate(end)
+}
+/// Fades the ends so the clip starts and stops at silence.
+pub fn Clip.fade(mut c: Clip, fade_in: f32, fade_out: f32) {
+    fade_ends(mut c.l, (fade_in * c.rate.to_f32()).to_u64(), (fade_out * c.rate.to_f32()).to_u64())
+    fade_ends(mut c.r, (fade_in * c.rate.to_f32()).to_u64(), (fade_out * c.rate.to_f32()).to_u64())
+}
+fn fade_ends(mut x: Vec<f32>, a: u64, b: u64) {
+    let n = x.len()
+    for i in 0..std.num.min(a, n) { x[i] *= i.to_f32() / a.to_f32() }
+    for i in 0..std.num.min(b, n) { x[n - 1 - i] *= i.to_f32() / b.to_f32() }
+}
+
+/// Four-point cubic (Catmull-Rom) interpolation between `b` and `c`.
+@inline fn cubic(a: f32, b: f32, c: f32, d: f32, t: f32) -> f32 {
+    let k1 = 0.5 * (c - a)
+    let k2 = a - 2.5 * b + 2.0 * c - 0.5 * d
+    let k3 = 0.5 * (d - a) + 1.5 * (b - c)
+    ((k3 * t + k2) * t + k1) * t + b
+}
+/// The clip at another sample rate.
+pub fn Clip.resampled(c: Clip, rate: u32) -> Clip {
+    let step = c.rate.to_f64() / rate.to_f64()
+    let n = (c.l.len().to_f64() / step).to_u64()
+    let out = c.to_mono()
+    out.l = resample(c.l, n, step)
+    if c.is_stereo() { out.r = resample(c.r, n, step) }
+    out.rate = rate
+    out.loop_start = (c.loop_start.to_f64() / step).to_u64()
+    out.loop_end = std.num.min((c.loop_end.to_f64() / step).to_u64(), n)
+    out
+}
+fn resample(x: [f32], n: u64, step: f64) -> Vec<f32> {
+    let out: Vec<f32> = Vec.filled(n, 0.0f32)
+    let m = x.len().to_i64()
+    if m == 0 { return out }
+    for i in 0..n {
+        let p = i.to_f64() * step
+        let k = p.to_i64()
+        out[i] = cubic(edge(x, k - 1), edge(x, k), edge(x, k + 1), edge(x, k + 2), (p - k.to_f64()).to_f32())
+    }
+    out
+}
+fn edge(x: [f32], j: i64) -> f32 { x[std.num.clamp(j, 0i64, x.len().to_i64() - 1).to_u64()] }
+
+test "a looped noise has no seam" {
+    let r = Rng.new(3)
+    let p = Svf.new(300.0, 0.7)
+    let v: Vec<f32> = Vec.filled(20000, 0.0f32)
+    for i in 0..v.len() {
+        p.run(r.both())
+        v[i] = p.low
+    }
+    let c = Clip.mono("n", move v)
+    c.looped(0.05)
+    assert c.loop_start == 2400 && c.loop_end == 20000
+    // The sample after the last is the first of the loop: no bigger step than the noise itself makes.
+    assert (c.l[19999] - c.l[2399]).abs() < 1.0e-5
+}

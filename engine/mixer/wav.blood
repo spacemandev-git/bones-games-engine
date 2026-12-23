@@ -1,0 +1,236 @@
+namespace mixer
+
+fn le16(b: [u8], at: u64) -> u32 { b[at].to_u32() | (b[at + 1].to_u32() << 8) }
+fn le32(b: [u8], at: u64) -> u32 { le16(b, at) | (le16(b, at + 2) << 16) }
+fn s16(x: u32) -> i32 { if x & 0x8000 != 0 { (x & 0xffff).to_i32() - 65536 } else { (x & 0xffff).to_i32() } }
+fn tag(b: [u8], at: u64, t: str) -> bool { at + 4 <= b.len() && b[at] == t.byte(0) && b[at + 1] == t.byte(1) && b[at + 2] == t.byte(2) && b[at + 3] == t.byte(3) }
+
+/// Reads any common WAV: 8, 16, 24 and 32-bit integers, 32 and 64-bit floats, A-law, mu-law, IMA and Microsoft ADPCM,
+/// any channel count (more than two are mixed down), with loop points. Errors say what is wrong.
+pub fn wav_decode(name: str, b: [u8]) -> Result<Clip, str> {
+    if b.len() < 12 || !tag(b, 0, "RIFF") || !tag(b, 8, "WAVE") { return .Err("$name is not a WAV file: it does not start with RIFF....WAVE") }
+    let (at, fmt, bits, ch, align, rate) = (12u64, 0u32, 0u32, 0u64, 0u64, 0u32)
+    let (from, size) = (0u64, 0u64)
+    let c = Clip { name: name.clone(), origin: Origin { kind: "file", source: name.clone() } }
+    while at + 8 <= b.len() {
+        let n = std.num.min(le32(b, at + 4).to_u64(), b.len() - at - 8)
+        let p = at + 8
+        if tag(b, at, "fmt ") && n >= 16 {
+            fmt = le16(b, p)
+            ch = le16(b, p + 2).to_u64()
+            rate = le32(b, p + 4)
+            align = le16(b, p + 12).to_u64()
+            bits = le16(b, p + 14)
+            if fmt == 0xfffe && n >= 26 { fmt = le16(b, p + 24) }
+        } else if tag(b, at, "data") {
+            from = p
+            size = n
+        } else if tag(b, at, "smpl") && n >= 60 && le32(b, p + 28) > 0 {
+            c.loop_start = le32(b, p + 44).to_u64()
+            c.loop_end = le32(b, p + 48).to_u64() + 1
+        }
+        at = p + n + (n & 1)
+    }
+    if ch == 0 || ch > 64 || rate < 1000 || rate > 768000 { return .Err("$name has no usable format: $ch channels at $rate Hz") }
+    if from == 0 { return .Err("$name has no data chunk") }
+    c.rate = rate
+    let d = b[from..from + size]
+    let all: Vec<f32> = []
+    if fmt == 17 || fmt == 2 {
+        if ch > 2 || align < 7 * ch || bits != 4 { return .Err("$name: ADPCM must be 4-bit mono or stereo") }
+        all = if fmt == 17 { ima(d, ch, align) } else { ms_adpcm(d, ch, align) }
+    } else {
+        let w = (bits.to_u64() + 7) / 8
+        let known = (fmt == 1 && w >= 1 && w <= 4) || (fmt == 3 && (w == 4 || w == 8)) || ((fmt == 6 || fmt == 7) && w == 1)
+        if !known { return .Err("$name uses WAV format $fmt with $bits bits; save it as 16-bit, 24-bit or float PCM") }
+        all = Vec.filled(size / w / ch * ch, 0.0f32)
+        for i in 0..all.len() { all[i] = sample(d, i * w, fmt, w) }
+    }
+    let n = all.len() / ch
+    c.l = Vec.filled(n, 0.0f32)
+    if ch > 1 { c.r = Vec.filled(n, 0.0f32) }
+    for i in 0..n {
+        c.l[i] = all[i * ch]
+        if ch > 1 { c.r[i] = all[i * ch + 1] }
+        for k in 2..std.num.max(ch, 2u64) {
+            c.l[i] += all[i * ch + k] * 0.5
+            c.r[i] += all[i * ch + k] * 0.5
+        }
+    }
+    if c.loop_end > n || c.loop_start >= c.loop_end {
+        c.loop_start = 0
+        c.loop_end = 0
+    }
+    .Ok(move c)
+}
+fn sample(d: [u8], at: u64, fmt: u32, w: u64) -> f32 {
+    if fmt == 3 {
+        if w == 4 { return std.f32.from_bits(le32(d, at)) }
+        return std.f64.from_bits(le32(d, at).to_u64() | (le32(d, at + 4).to_u64() << 32)).to_f32()
+    }
+    if fmt == 6 {
+        let a = d[at].to_u32() ^ 0x55
+        let e = (a >> 4) & 7
+        let m = ((a & 15) << 4) + 8
+        let v = if e == 0 { m } else { (m + 256) << (e - 1) }
+        return (if a & 0x80 != 0 { v.to_f32() } else { -v.to_f32() }) / 32768.0
+    }
+    if fmt == 7 {
+        let a = d[at].to_u32() ^ 0xff
+        let v = ((((a & 15) << 3) + 132) << ((a >> 4) & 7)) - 132
+        return (if a & 0x80 != 0 { -v.to_f32() } else { v.to_f32() }) / 32768.0
+    }
+    if w == 1 { return (d[at].to_f32() - 128.0) / 128.0 }
+    if w == 2 { return s16(le16(d, at)).to_f32() / 32768.0 }
+    let v = if w == 3 { (le16(d, at) << 8) | (d[at + 2].to_u32() << 24) } else { le32(d, at) }
+    let top = (v ^ 0x80000000u32).to_f64() - 2147483648.0
+    (top / 2147483648.0).to_f32()
+}
+
+const IMA_STEP: [i32; 89] = [7, 8, 9, 10, 11, 12, 13, 14, 16, 17, 19, 21, 23, 25, 28, 31, 34, 37, 41, 45, 50, 55, 60, 66, 73, 80, 88, 97, 107, 118, 130, 143, 157, 173, 190, 209, 230, 253, 279, 307, 337, 371, 408, 449, 494, 544, 598, 658, 724, 796, 876, 963, 1060, 1166, 1282, 1411, 1552, 1707, 1878, 2066, 2272, 2499, 2749, 3024, 3327, 3660, 4026, 4428, 4871, 5358, 5894, 6484, 7132, 7845, 8630, 9493, 10442, 11487, 12635, 13899, 15289, 16818, 18500, 20350, 22385, 24623, 27086, 29794, 32767]
+const IMA_NEXT: [i32; 8] = [-1, -1, -1, -1, 2, 4, 6, 8]
+/// IMA ADPCM: a 4-byte header per channel and block, then 8 samples per channel in turn.
+fn ima(d: [u8], ch: u64, align: u64) -> Vec<f32> {
+    let per = (align - 4 * ch) * 2 / ch + 1
+    let out: Vec<f32> = []
+    let at: u64 = 0
+    while at + 4 * ch < d.len() {
+        let end = std.num.min(at + align, d.len())
+        let base = out.len()
+        let have = std.num.min((end - at - 4 * ch) / (4 * ch) * 8 + 1, per)
+        for _ in 0..have * ch { out.push(0.0) }
+        for c in 0..ch {
+            let p = s16(le16(d, at + c * 4))
+            let k = std.num.clamp(d[at + c * 4 + 2].to_i32(), 0i32, 88i32)
+            out[base + c] = p.to_f32() / 32768.0
+            for i in 1..have {
+                let j = i - 1
+                let byte = d[at + 4 * ch + j / 8 * 4 * ch + c * 4 + (j % 8) / 2].to_i32()
+                let q = if j % 2 == 0 { byte & 15 } else { byte >> 4 }
+                let s = IMA_STEP[k.to_u64()]
+                let diff = s >> 3
+                if q & 1 != 0 { diff += s >> 2 }
+                if q & 2 != 0 { diff += s >> 1 }
+                if q & 4 != 0 { diff += s }
+                p = std.num.clamp(if q & 8 != 0 { p - diff } else { p + diff }, -32768i32, 32767i32)
+                k = std.num.clamp(k + IMA_NEXT[(q & 7).to_u64()], 0i32, 88i32)
+                out[base + i * ch + c] = p.to_f32() / 32768.0
+            }
+        }
+        at += align
+    }
+    out
+}
+const MS_A: [i32; 7] = [256, 512, 0, 192, 240, 460, 392]
+const MS_B: [i32; 7] = [0, -256, 0, 64, 0, -208, -232]
+const MS_NEXT: [i32; 16] = [230, 230, 230, 230, 307, 409, 512, 614, 768, 614, 512, 409, 307, 230, 230, 230]
+fn ms_adpcm(d: [u8], ch: u64, align: u64) -> Vec<f32> {
+    let out: Vec<f32> = []
+    let at: u64 = 0
+    while at + 7 * ch <= d.len() {
+        let end = std.num.min(at + align, d.len())
+        let k = [std.num.min(d[at], 6u8).to_u64(), std.num.min(d[at + ch - 1], 6u8).to_u64()]
+        let delta = [0i32, 0i32]
+        let (a, b) = ([0i32, 0i32], [0i32, 0i32])
+        for c in 0..ch {
+            delta[c] = s16(le16(d, at + ch + c * 2))
+            a[c] = s16(le16(d, at + ch * 3 + c * 2))
+            b[c] = s16(le16(d, at + ch * 5 + c * 2))
+        }
+        for c in 0..ch { out.push(b[c].to_f32() / 32768.0) }
+        for c in 0..ch { out.push(a[c].to_f32() / 32768.0) }
+        let c: u64 = 0
+        for i in at + 7 * ch..end { for half in 0..2u64 {
+            let q = if half == 0 { d[i].to_i32() >> 4 } else { d[i].to_i32() & 15 }
+            let s = if q >= 8 { q - 16 } else { q }
+            let v = std.num.clamp(((a[c] * MS_A[k[c]] + b[c] * MS_B[k[c]]) >> 8) + s * delta[c], -32768i32, 32767i32)
+            b[c] = a[c]
+            a[c] = v
+            delta[c] = std.num.max((MS_NEXT[q.to_u64()] * std.num.min(delta[c], 2000000i32)) >> 8, 16i32)
+            out.push(v.to_f32() / 32768.0)
+            c = if ch == 2 { 1 - c } else { 0 }
+        } }
+        at += align
+    }
+    out.truncate(out.len() / ch * ch)
+    out
+}
+
+@derive(Copy, Eq) pub enum WavFormat { Pcm16, Pcm24, Float32 }
+/// A WAV file of the clip, with its loop points and origin. 16-bit samples are dithered, the same way every time.
+pub fn wav_encode(c: Clip, format: WavFormat) -> Vec<u8> {
+    let w: u64 = match format { .Pcm16 => 2, .Pcm24 => 3, .Float32 => 4 }
+    let ch: u64 = if c.is_stereo() { 2 } else { 1 }
+    let n = c.l.len()
+    let note = c.origin.line()
+    let b = std.bytes.Bytes.with_capacity(n * w * ch + 256)
+    b.push_str("RIFF")
+    b.push_u32_le(0)
+    b.push_str("WAVEfmt ")
+    b.push_u32_le(16)
+    b.push_u16_le(if format == .Float32 { 3 } else { 1 })
+    b.push_u16_le(ch.to_u16())
+    b.push_u32_le(c.rate)
+    b.push_u32_le(c.rate * (ch * w).to_u32())
+    b.push_u16_le((ch * w).to_u16())
+    b.push_u16_le((w * 8).to_u16())
+    b.push_str("data")
+    b.push_u32_le((n * w * ch).to_u32())
+    let r = Rng.new(1)
+    for i in 0..n { for k in 0..ch {
+        let x = (if k == 0 { c.l[i] } else { c.r[i] }).clamp(-8.0, 8.0)
+        match format {
+            .Float32 => b.push_u32_le(x.to_bits())
+            .Pcm16 => {
+                let v = (x * 32767.0 + (if x == 0.0 { 0.0f32 } else { r.unit() - r.unit() })).round().clamp(-32768.0, 32767.0).to_i32()
+                b.push_u16_le((v & 0xffff).to_u16())
+            }
+            .Pcm24 => {
+                let v = (x * 8388607.0).round().clamp(-8388608.0, 8388607.0).to_i32() & 0xffffff
+                b.push_u16_le((v & 0xffff).to_u16())
+                b.push_byte((v >> 16).to_u8())
+            }
+        }
+    } }
+    if (n * w * ch) & 1 == 1 { b.push_byte(0) }
+    if c.loop_end > 0 {
+        b.push_str("smpl")
+        b.push_u32_le(60)
+        for v in [0u32, 0, 1000000000 / std.num.max(c.rate, 1u32), 60, 0, 0, 0, 1, 0, 0, 0, c.loop_start.to_u32(), c.loop_end.to_u32() - 1, 0, 0] { b.push_u32_le(v) }
+    }
+    let pad = (note.len() + 1) & 1
+    b.push_str("LIST")
+    b.push_u32_le((12 + note.len() + 1 + pad).to_u32())
+    b.push_str("INFOICMT")
+    b.push_u32_le((note.len() + 1).to_u32())
+    b.push_str(note)
+    for _ in 0..1 + pad { b.push_byte(0) }
+    let out = std.bytes.Bytes.into_vec(move b)
+    let total = (out.len() - 8).to_u32()
+    for i in 0..4u64 { out[4 + i] = ((total >> (i * 8).to_u32()) & 255).to_u8() }
+    out
+}
+
+test "wav files survive the round trip in every format" {
+    let r = Rng.new(2)
+    let c = Clip.stereo("t", [r.both() * 0.9 for _ in 0..999u64], [r.both() * 0.9 for _ in 0..999u64])
+    c.loop_start = 10
+    c.loop_end = 900
+    for f in [(WavFormat.Pcm16, 0.0001f32), (WavFormat.Pcm24, 0.000001f32), (WavFormat.Float32, 0.0f32)] {
+        let d = wav_decode("t", wav_encode(c, f.0))
+        assert d is .Ok(_)
+        if d is .Ok(b) {
+            assert b.l.len() == 999 && b.r.len() == 999 && b.loop_start == 10 && b.loop_end == 900 && b.rate == 48000
+            for i in 0..999u64 { assert (b.l[i] - c.l[i]).abs() <= f.1 && (b.r[i] - c.r[i]).abs() <= f.1 }
+        }
+    }
+}
+test "broken wav files are refused with a reason" {
+    assert wav_decode("x", "hello") is .Err(_)
+    let w = wav_encode(sine_clip(300.0, 0.5, 100), .Pcm16)
+    w[20] = 85
+    assert wav_decode("x", w) is .Err(_)
+    // Cut short anywhere, it still must not trap.
+    let g = wav_encode(sine_clip(300.0, 0.5, 100), .Pcm16)
+    for n in 0..g.len() { let _ = wav_decode("x", g[0..n]) }
+}
