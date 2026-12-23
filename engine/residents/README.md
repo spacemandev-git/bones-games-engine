@@ -71,5 +71,5 @@ flooded; a thinker that obeyed all of them was refused every time, and nobody di
 ## Not proven
 - **No real model has thought for them.** All numbers are of habits and of the scripted thinker. Whether a model makes them less repetitive, and what it costs, nobody has measured.
 - **No people have lived with them.** The visitors of `residents_day` are simulated, and the longest run was a week of their time in seconds of ours, not a server that was up for a week.
-- `start_world` with residents has not met the internet, and its tests ran on one machine. On a phone one can see them there but not talk to them: only the Enter key opens the line for words.
+- `start_world` with residents has not met the internet, and its tests ran on one machine. Two people who pull at a stone from browsers have not been seen, only simulated ones. On a phone one can see them there but not talk to them: only the Enter key opens the line for words.
 - The numbers of speed come from one busy Linux machine.

@@ -26,7 +26,7 @@ replayed. `Live` holds physics (phys) and paths (nav), and is always built again
 | `world` `book` `props` `assets/village.scene` | town and terrain (the town lays its edits into the ground), places, props from a scene file |
 | `story` `words` `sim` `bot` | logic: quests, dialogue, facts, schedule, saves, tapes; every text by key |
 | `scenery` `green` `bounce` `grain` | sky from dusk to night, river (water), foliage, bounce light (gi) with moving lamps, plaster and stone from mat |
-| `people` `things` `shapes` `banners` | anim (placed feet, looks, a dog), model recipes, cloth for the cape and banners |
+| `people` `things` `shapes` `banners` | cast (townspeople by trade), anim (placed feet, looks, a dog), model recipes, cloth for the cape and banners |
 | `effects` `sound` `camera` `hud` | vfx, mixer (steps by surface, rooms, music by place), seq (talks and the film), ui |
 
 Edit `assets/village.scene` while the game runs: things move at once and the story goes on. `EDIT=1` allows it on the web.

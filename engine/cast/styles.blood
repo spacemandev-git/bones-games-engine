@@ -1,0 +1,420 @@
+/// Hair that is tied, curled or coiled: ponytail, bun, braids, ringlets and tight coils. All of it grows out of the cap in
+/// `hair.blood` and is cut from the same picture; tight coils have a picture of their own below it.
+namespace cast
+
+/// How hair is held together: at one place behind, or at one behind each ear.
+@derive(Copy, Eq) enum Tie { Loose, Tail, Bun, Braid, Braids }
+fn Cut.tied(k: Cut) -> bool { !(k.tie is .Loose) }
+/// Where hair from angle `a` is held, on the flat map.
+fn Cut.knot(k: Cut, a: f32) -> math.Vec2 { flat_at(if k.tie is .Braids { std.f32.copysign(2.12, a) } else { std.f32.PI }, way_to(k.at)) }
+/// How far down from the crown hair that is drawn back begins: a little higher at the temples, and never along a ruler.
+fn Cut.brow_way(k: Cut, a: f32) -> f32 {
+    let front = anim.smooth(1.35, 1.0, a.abs())
+    way_to(hairline(a, k.line)) * (0.985 + front * (0.05 * (noise(v3(a * 9.0, k.seed.to_f32(), 0.5)) - 0.5) + 0.04 * (noise(v3(a * 31.0, k.seed.to_f32(), 7.5)) - 0.5) - 0.06 * bell(a.abs() - 0.62, 0.30)))
+}
+/// Whether hair that starts at `q` of the flat map grows along the forehead: 1, and 0 at the sides, behind and on a parting between braids.
+fn Cut.brow(k: Cut, q: math.Vec2) -> f32 {
+    let front = anim.smooth(1.35, 1.0, std.f32.atan2(q.x, -q.y).abs())
+    if k.tie is .Braids { front * anim.smooth(0.003, 0.02, q.x.abs()) } else { front }
+}
+/// Where hair of angle `a` starts: round the hairline, and with two braids along a parting from the neck to the forehead too.
+fn Cut.rim(k: Cut, a: f32) -> math.Vec2 {
+    if !(k.tie is .Braids) { return flat_at(a, k.brow_way(a)) }
+    let t = a.abs() / std.f32.PI
+    if t < 0.55 {
+        let s = std.f32.copysign(t / 0.55 * std.f32.PI, a)
+        return flat_at(s, k.brow_way(s))
+    }
+    // The two sides lap over each other by a hair, and over what grows along the forehead.
+    math.Vec2 { x: std.f32.copysign(0.0015, -a), y: anim.lerp(k.brow_way(std.f32.PI), -k.brow_way(0.0) - 0.004, (t - 0.55) / 0.45) }
+}
+/// Hair drawn tight from the hairline to where it is tied.
+fn Cut.drawn(k: Cut, a: f32) -> Flow {
+    let (from, end) = (k.rim(a), k.knot(a))
+    // It passes above the ears.
+    let mid = from.lerp(end, 0.5).scale(0.93)
+    if k.tie is .Braids {
+        // What starts low at the temple has to climb for that.
+        let climb = anim.smooth(way_to(0.112), way_to(0.090), from.length()) * anim.smooth(0.9, 1.1, std.f32.atan2(from.x.abs(), -from.y)) * anim.smooth(1.9, 1.6, std.f32.atan2(from.x.abs(), -from.y))
+        mid = mid.scale(anim.lerp(1.0, std.f32.min(way_to(0.146) / mid.length(), 1.0), climb))
+    }
+    Flow { p: [from, mid, end], way: std.f32.max(0.5 * end.distance(from) + 0.5 * (mid.distance(from) + end.distance(mid)), 0.02), on: 0.7 }
+}
+/// The place where hair is tied and the way out of the head there, in head units from the head joint.
+fn Cut.hold(k: Cut, o: f32) -> (math.Vec3, math.Vec3) {
+    let p = k.on(k.knot(o * 2.0), 0.006 + 0.5 * k.full)
+    (p, p.sub(HEART).normalize_or_zero())
+}
+
+/// A tail from where it is tied down to its end, in metres of the bind pose: six places, joints at the second to fourth.
+fn Cut.tail_path(k: Cut, b: Body) -> Vec<math.Vec3> {
+    let (p, out) = k.hold(0.0)
+    let at = b.head_at()
+    let l = k.long
+    let z = p.z + if k.tie is .Tail { 0.050 } else { 0.022 }
+    [at.add(q.scale(b.head)) for q in [p, p.add(out.scale(if k.tie is .Tail { 0.034 } else { 0.012 })), v3(0.0, p.y - 0.22 * l, z), v3(0.0, p.y - 0.50 * l, z + 0.004), v3(0.0, p.y - 0.76 * l, z + 0.002), v3(0.0, p.y - l, z)]]
+}
+/// Which joints a tail of six places follows: `v` 0..1 along it.
+fn hung_bones(head: Bones, k: u32, v: f32) -> Bones { head.mix(Bones.one(k), anim.smooth(0.12, 0.36, v)).mix(Bones.one(k + 1), anim.smooth(0.40, 0.60, v)).mix(Bones.one(k + 2), anim.smooth(0.62, 0.84, v)) }
+
+/// Two braids from behind the ears over the shoulders, clear of cowl, robe and sleeves. Joints `braid_l1..3`, `braid_r1..3`.
+fn braid_path(b: Body, i: u64) -> Vec<math.Vec3> {
+    let (o, h, at) = (side(i), b.head, b.head_at())
+    // It lies on whatever stands out most above.
+    let on: [math.Vec3; 3] = [b.trunk(o * 0.52, 1.34, 0.062), b.trunk(o * 0.52, 1.22, 0.062), b.trunk(o * 0.52, 1.11, 0.060)]
+    let z1 = std.f32.min(on[1].z, on[0].z + 0.012)
+    let z2 = std.f32.min(on[2].z, z1 + 0.014)
+    let root = Cut.braided().hold(o).0
+    [at.add(root.scale(h)), at.add(v3(o * 0.092, 0.010, 0.036).scale(h)), v3(o * 0.126, 1.468 + b.up, -0.106), v3(on[0].x, 1.34 + b.up, on[0].z), v3(on[1].x, 1.22 + b.up, z1), v3(on[1].x, 1.11 + b.up, z2)]
+}
+/// Hair that runs into two braids.
+fn Cut.braided() -> Cut { Cut { line: v3(0.176, 0.065, 0.010), long: 0.4, full: 0.006, flick: 0.0, wide: 0.0080, locks: 120.0, part: 0.0, sweep: 0.0, curl: 0.0, seed: 3, over: 0.0, fringe: 0.122, wisps: 0.5, layers: 0.0, tie: .Braids, at: 0.052 } }
+fn Sculpt.braids(mut s: Sculpt, b: Body, c: math.Vec3, tie: math.Vec3, first: u32) {
+    let head = Bones.one(b.j(J_HEAD))
+    let (h, near) = (b.head, s.fine > 0.5)
+    let start = s.start(STRANDS)
+    for i in 0..2u64 {
+        let path = braid_path(b, i)
+        let k = first + i.to_u32() * 3
+        s.plait(path[0..5].to_vec(), 0.0185 * h, 9.0, c, v3(side(i) * 0.35, 0.0, -1.0), 3 + i.to_u32()) { v => hung_bones(head, k, v * 0.8) }
+        let last = Bones.one(k + 2)
+        let low = path[5].sub(path[4]).normalize_or_zero()
+        s.hair_tie(path[4], low, 0.0085 * h, 0.0036 * h, tie, last)
+        s.bundle([path[4].sub(low.scale(0.012)), path[4].add(low.scale(0.028)), path[4].add(low.scale(0.065))], if near { 14 } else { 5 }, (if near { 0.0058 } else { 0.0100 }) * h, 3, 31 + i.to_u32(), c, 0.002) { v => (h * (0.007 + 0.009 * v), last) }
+    }
+    s.pieces.push(Piece { mat: STRANDS, first: start.to_u32(), count: (s.start(STRANDS) - start).to_u32() })
+}
+
+/// One cross-section of a rope of hair: its middle, its two half axes, where along the picture it lies, how light, and its bones.
+@derive(Copy) struct Lap { p: math.Vec3, x: math.Vec3, z: math.Vec3, v: f32, shade: f32, b: Bones }
+/// A closed round strand of hair through `laps`. `u` and `span` are its part of the picture, `twist` how far hairs run round it.
+fn Sculpt.wound(mut s: Sculpt, laps: [Lap], cols: u32, u: f32, span: f32, twist: f32, c: math.Vec3) {
+    let g = STRANDS.to_u64()
+    let base = s.same[g].len().to_u32()
+    let n = laps.len()
+    for j in 0..n {
+        let l = laps[j]
+        let way = laps[std.num.min(j + 1, n - 1)].p.sub(laps[if j > 0 { j - 1 } else { 0 }].p).normalize_or_zero()
+        let (rx, rz) = (std.f32.max(l.x.length(), 0.0001), std.f32.max(l.z.length(), 0.0001))
+        for i in 0..=cols {
+            let x = i.to_f32() / cols.to_f32()
+            let (sn, cs) = std.f32.sin_cos(x * std.f32.TAU)
+            let out = l.x.scale(cs / (rx * rx)).add(l.z.scale(sn / (rz * rz))).normalize_or_zero()
+            let round = l.z.scale(cs).sub(l.x.scale(sn)).normalize_or_zero()
+            // Folded on itself, so that the picture closes without a seam.
+            let _ = s.strand_vertex(Pt { p: l.p.add(l.x.scale(cs)).add(l.z.scale(sn)), c: c.scale(l.shade), b: l.b }, out, way.add(round.scale(twist)), u + span * (x * 2.0 - 1.0).abs(), l.v)
+        }
+    }
+    for j in 0..(n - 1).to_u32() { for i in 0..cols {
+        let q = base + j * (cols + 1) + i
+        s.meshes[g].tri(q, q + 1, q + cols + 2)
+        s.meshes[g].tri(q, q + cols + 2, q + cols + 1)
+    } }
+}
+/// The closed part of the picture, to and fro, `t` metres along.
+fn along_hair(t: f32) -> f32 { 0.16 + 0.36 * (t / 0.10 % 2.0 - 1.0).abs() }
+/// A plait of three strands along `path`, `r` thick at its beginning, with `turns` crossings. `out` points away from the body.
+fn Sculpt.plait(mut s: Sculpt, path: [math.Vec3], r: f32, turns: f32, c: math.Vec3, out: math.Vec3, seed: u32, bones: |f32| -> Bones from {}) {
+    let near = s.fine > 0.5
+    let (rows, cols) = if near { ((turns * 10.0).to_u32(), 8u32) } else if s.fine > 0.3 { ((turns * 4.0).to_u32(), 4u32) } else { ((turns * 2.0).to_u32(), 4u32) }
+    let length: f32 = 0.0
+    for i in 1..path.len() { length += path[i].distance(path[i - 1]) }
+    // Far away the three are one, thick and thin in turn.
+    let far = s.fine <= 0.3
+    for k in 0..(if far { 1u32 } else { 3 }) {
+        let laps: Vec<Lap> = []
+        for j in 0..=rows {
+            let v = j.to_f32() / rows.to_f32()
+            let dir = along(path, v + 0.02).sub(along(path, v - 0.02)).normalize_or_zero()
+            let x = dir.cross(out).normalize_or_zero()
+            let z = x.cross(dir)
+            let w = v * turns * std.f32.PI + k.to_f32() / 3.0 * std.f32.TAU
+            // A touch uneven, as fingers leave it.
+            let thin = r * anim.lerp(1.0, 0.58, v) * (0.94 + 0.12 * noise(v3(v * 9.0, k.to_f32(), seed.to_f32()))) * anim.smooth(-0.04, 0.03, v)
+            if far {
+                let e = thin * (1.0 + 0.26 * if j % 2 == 0 { -1.0f32 } else { 1.0 })
+                laps.push(Lap { p: along(path, v), x: x.scale(e * 1.15), z: z.scale(e * 0.80), v: along_hair(v * length), shade: 0.72 + 0.32 * (j % 2).to_f32(), b: bones(v) })
+                continue
+            }
+            let high = (w * 2.0).sin()
+            let p = along(path, v).add(x.scale(w.sin() * thin * 0.66)).add(z.scale(high * thin * 0.36))
+            // Where a strand comes over the others it is broad; under them it is squeezed.
+            let e = thin * (0.60 + 0.10 * high)
+            laps.push(Lap { p, x: x.scale(e), z: z.scale(e * 0.78), v: along_hair(v * length + 0.03 * k.to_f32()), shade: 0.74 + 0.30 * high, b: bones(v) })
+        }
+        s.wound(laps, cols, 0.05 + 0.27 * k.to_f32(), 0.16, 0.25, c)
+    }
+}
+/// Loose strands side by side along `path`; `at` gives the width of all and the bones at each part of the way: a tail, or what a braid ends in.
+fn Sculpt.bundle(mut s: Sculpt, path: [math.Vec3], n: u32, half: f32, rows: u32, seed: u32, c: math.Vec3, curl: f32, at: |f32| -> (f32, Bones) from {}) {
+    let g = STRANDS.to_u64()
+    for i in 0..n {
+        let (r1, r2, r3) = (anim.chance(seed, i * 3), anim.chance(seed, i * 3 + 1), anim.chance(seed, i * 3 + 2))
+        let (sn, cs) = std.f32.sin_cos(i.to_f32() * 2.3999632 + 0.6 * r1)
+        let deep = ((i.to_f32() + 0.5) / n.to_f32()).sqrt()
+        let long = 1.0 - 0.30 * r2 * r2 - 0.10 * deep
+        let base = s.same[g].len().to_u32()
+        let strip = 0.25 * (r1 * 3.99).floor() + 0.004
+        for j in 0..=rows {
+            let t = j.to_f32() / rows.to_f32()
+            let v = t * long
+            let way = along(path, v + 0.03).sub(along(path, v - 0.03)).normalize_or_zero()
+            let x = way.cross(v3(0.0, 0.3, 1.0)).normalize_or_zero()
+            let z = x.cross(way)
+            let (r, bones) = at(v)
+            let bend = curl * t * (t * 11.0 + r3 * 6.0).sin()
+            let out = x.scale(cs).add(z.scale(sn))
+            let round = z.scale(cs).sub(x.scale(sn))
+            let p = along(path, v).add(out.scale(r * deep)).add(round.scale(bend))
+            let wide = half * (0.75 + 0.5 * r3) * if t < 0.3 { 0.25 + 2.5 * t } else { 1.0 - 0.6 * ((t - 0.3) / 0.7).pow(1.5) }
+            for o in [-1.0f32, 1.0] {
+                let _ = s.strand_vertex(Pt { p: p.add(round.scale(o * wide)), c: c.scale((0.55 + 0.45 * deep) * anim.lerp(0.72, 1.12, t)), b: bones }, out.add(round.scale(0.4 * o)).normalize_or_zero(), way, strip + 0.242 * (0.5 + 0.5 * o), 0.02 + 0.96 * t)
+            }
+        }
+        for j in 0..rows {
+            let q = base + j * 2
+            s.meshes[g].tri(q, q + 1, q + 3)
+            s.meshes[g].tri(q, q + 3, q + 2)
+        }
+    }
+}
+/// A band round a tail: `way` points along the tail.
+fn Sculpt.hair_tie(mut s: Sculpt, at: math.Vec3, way: math.Vec3, r: f32, thick: f32, c: math.Vec3, b: Bones) {
+    let x = way.cross(v3(0.3, 0.0, 1.0)).normalize_or_zero()
+    let z = x.cross(way)
+    s.torus(LINEN, 18, 8) { u, v =>
+        let (sa, ca) = std.f32.sin_cos(u * std.f32.TAU)
+        let (sb, cb) = std.f32.sin_cos(v * std.f32.TAU)
+        let k = r + cb * thick * (0.85 + 0.15 * (u * 75.0).sin())
+        Pt { p: at.add(x.scale(ca * k)).add(z.scale(sa * k)).add(way.scale(sb * thick * 1.5)), c: c.scale(0.8 + 0.2 * cb), b }
+    }
+}
+/// What hangs from where hair is tied: a tail, a bun or one braid. `braids` makes two.
+fn Sculpt.tied_hair(mut s: Sculpt, b: Body, k: Cut, c: math.Vec3, tie: math.Vec3) {
+    let head = Bones.one(b.j(J_HEAD))
+    let h = b.head
+    let near = s.fine > 0.5
+    let mid = s.fine > 0.3
+    if k.tie is .Braids { return }
+    let start = s.start(STRANDS)
+    if k.tie is .Bun {
+        let (p0, out) = k.hold(0.0)
+        let p = p0.add(out.scale(0.004))
+        let x = v3(1.0, 0.0, 0.0)
+        let z = out.cross(x).normalize_or_zero()
+        let turns: f32 = 2.6
+        let rows: u32 = if near { 56 } else if mid { 28 } else { 13 }
+        let size = 0.8 + 3.4 * k.long
+        let laps: Vec<Lap> = []
+        for j in 0..=rows {
+            let t = j.to_f32() / rows.to_f32()
+            let (sn, cs) = std.f32.sin_cos(t * turns * std.f32.TAU + 1.0)
+            let arm = x.scale(cs).add(z.scale(sn))
+            let thick = size * (0.0150 - 0.0035 * t) * (0.92 + 0.16 * noise(v3(t * 14.0, 0.5, k.seed.to_f32()))) * anim.smooth(-0.03, 0.06, t)
+            // From the rim inwards and up over itself, its end tucked into the middle.
+            let mid_at = p.add(arm.scale(size * 0.031 * (1.0 - t).pow(0.8))).add(out.scale(size * (0.006 + 0.030 * anim.smooth(0.15, 0.95, t))))
+            laps.push(Lap { p: b.head_at().add(mid_at.scale(h)), x: arm.scale(thick * h), z: out.scale(thick * h * 0.95), v: along_hair(t * 0.5), shade: 0.84 + 0.18 * t, b: head })
+        }
+        s.wound(laps, if near { 9 } else if mid { 6 } else { 5 }, 0.10, 0.22, 0.45, c)
+        s.pieces.push(Piece { mat: STRANDS, first: start.to_u32(), count: (s.start(STRANDS) - start).to_u32() })
+        return
+    }
+    let path = k.tail_path(b)
+    let way = path[1].sub(path[0]).normalize_or_zero()
+    if k.tie is .Tail {
+        let full = 0.4 + 0.6 * k.full / 0.008
+        let (n, half, rows) = if near { (76u32, 0.0068f32, 9u32) } else if mid { (22u32, 0.0125f32, 6u32) } else { (8u32, 0.0210f32, 4u32) }
+        s.bundle(path, n, half * h, rows, k.seed + 30, c, (0.004 + 0.03 * k.curl) * h) { v => (h * full * table([(0.0, 0.009), (0.10, 0.011), (0.30, 0.034), (0.60, 0.033), (1.0, 0.012)], v), hung_bones(head, k.first, v)) }
+        s.hair_tie(path[0].lerp(path[1], 0.55), way, 0.0115 * h, 0.0042 * h, tie, head)
+    } else {
+        s.plait(path[0..5].to_vec(), 0.019 * h, 8.0, c, v3(0.0, 0.0, 1.0), k.seed) { v => hung_bones(head, k.first, v * 0.8) }
+        let last = Bones.one(k.first + 2)
+        let low = path[5].sub(path[4]).normalize_or_zero()
+        s.hair_tie(path[4], low, 0.0085 * h, 0.0035 * h, tie, last)
+        s.bundle([path[4].sub(low.scale(0.012)), path[4].add(low.scale(0.028)), path[4].add(low.scale(0.065))], if near { 14 } else { 5 }, (if near { 0.0058 } else { 0.0100 }) * h, 3, k.seed + 31, c, 0.002) { v => (h * (0.007 + 0.009 * v), last) }
+    }
+    s.pieces.push(Piece { mat: STRANDS, first: start.to_u32(), count: (s.start(STRANDS) - start).to_u32() })
+}
+
+/// A ringlet: a flat strand wound round the way a lock takes, like a ribbon drawn over a blade.
+fn Sculpt.ringlet(mut s: Sculpt, b: Body, k: Cut, l: Tress, r: f32, steps_a_turn: f32, strip: f32, c: math.Vec3) {
+    let g = STRANDS.to_u64()
+    let base = s.same[g].len().to_u32()
+    let pitch = r * 3.1
+    let turns = std.f32.max(l.long / pitch, 1.0)
+    let steps = std.num.max((turns * steps_a_turn).to_u32(), 4)
+    let hand: f32 = if l.r.0 < 0.5 { -1.0 } else { 1.0 }
+    let axis: Vec<math.Vec3> = [l.at(k, 0.0, q.to_f32() / 6.0) for q in 0..7u32]
+    for j in 0..=steps {
+        let t = j.to_f32() / steps.to_f32()
+        let p = along(axis, t)
+        let way = along(axis, t + 0.08).sub(along(axis, t - 0.08)).normalize_or_zero()
+        let out = p.sub(HEART).normalize_or_zero()
+        let x = way.cross(out).normalize_or_zero()
+        let z = x.cross(way)
+        let (sn, cs) = std.f32.sin_cos(hand * t * turns * std.f32.TAU + l.phase)
+        let wide = r * (0.45 + 0.55 * anim.smooth(0.0, 0.12, t)) * (1.0 - 0.35 * t * t)
+        let arm = x.scale(cs).add(z.scale(sn))
+        let run = z.scale(cs).sub(x.scale(sn)).scale(hand * wide * turns * std.f32.TAU).add(way.scale(l.long))
+        let n = arm.add(out.scale(0.35)).normalize_or_zero()
+        let half = pitch * 0.42 * (1.0 - 0.55 * anim.smooth(0.7, 1.0, t))
+        // Its inner side is dark, and so is what lies near the scalp.
+        let shade = c.scale(anim.lerp(0.70, 1.10, anim.smooth(0.0, 0.5, t)) * (0.80 + 0.22 * arm.dot(out)))
+        for o in [-1.0f32, 1.0] { let _ = s.hair_vertex(b, k, p.add(arm.scale(wide)).add(way.scale(o * half)), n, run, strip + 0.12 * (0.5 + 0.5 * o), 0.03 + 0.94 * t, shade) }
+    }
+    for j in 0..steps {
+        let q = base + j * 2
+        s.meshes[g].tri(q, q + 1, q + 3)
+        s.meshes[g].tri(q, q + 3, q + 2)
+    }
+}
+/// Curls all over the head, on top of the cap.
+fn Sculpt.ringlets(mut s: Sculpt, b: Body, k: Cut, c: math.Vec3) {
+    let (n, r, steps) = if s.fine > 0.5 { (1.55f32, 1.0f32, 7.0f32) } else if s.fine > 0.3 { (0.60f32, 1.60f32, 4.0f32) } else { (0.21f32, 2.5f32, 3.0f32) }
+    for l in k.locks((n * k.locks).to_u32(), k.ring, k.seed) {
+        if !k.seen(l) { continue }
+        let size = k.ring * r * (0.60 + 0.8 * l.r.0)
+        // They start on the cap, end where they like, and none hangs quite straight.
+        let up = 0.0070 + 0.62 * k.full * k.left(l.flow.at(l.from).0)
+        s.ringlet(b, k, Tress { lift: v3(up, l.lift.y + size * 0.6, l.lift.z + size * (0.4 + 1.6 * l.r.0)), long: std.f32.min(l.long, k.long * (0.55 + 0.75 * l.r.1)), bend: l.bend * 1.6, wave: 0.006, ..l }, size, steps, 0.05 + 0.8 * l.r.0, c.scale(0.86 + 0.26 * l.r.1))
+    }
+}
+
+/// Hair of a few millimetres: single short tufts on tinted skin.
+fn Sculpt.fuzz(mut s: Sculpt, b: Body, k: Cut, c: math.Vec3) {
+    if k.long <= 0.0 || s.fine < 0.3 { return }
+    let g = STRANDS.to_u64()
+    let first = s.start(STRANDS)
+    let near = s.fine > 0.5
+    let (n, half) = if near { (2800u32, 0.0015f32) } else { (900u32, 0.0030f32) }
+    for i in 0..n {
+        let (r1, r2, r3) = (anim.chance(k.seed + 8, i * 3), anim.chance(k.seed + 8, i * 3 + 1), anim.chance(k.seed + 8, i * 3 + 2))
+        let f = k.flow(i.to_f32() * 2.3999632 % std.f32.TAU - std.f32.PI)
+        let (q, dir) = f.at(f.way * (((i.to_f32() + 0.5) / n.to_f32()).sqrt() - 0.004 - 0.02 * r2))
+        let (sn, cs) = std.f32.sin_cos((r1 - 0.5) * 1.1)
+        let way = math.Vec2 { x: dir.x * cs - dir.y * sn, y: dir.x * sn + dir.y * cs }
+        let long = k.long * (0.7 + 0.6 * r3) * (if near { 1.0 } else { 1.8 })
+        let (p, e) = (k.on(q, 0.0002), k.on(q.add(way.scale(long)), 0.0010 + 0.30 * k.long * r2))
+        let out = p.sub(HEART).normalize_or_zero()
+        // Lit as hair that lies in order, or it would glitter.
+        let lie = k.on(q.add(dir.scale(long)), 0.0010).sub(p)
+        let x = e.sub(p).cross(out).normalize_or_zero().scale(half)
+        let strip = 0.25 * (r2 * 3.99).floor() + 0.02 + 0.10 * r1
+        let base = s.same[g].len().to_u32()
+        for j in 0..2u32 { for o in [-1.0f32, 1.0] {
+            let _ = s.hair_vertex(b, k, (if j == 0 { p } else { e }).add(x.scale(o)), out, lie, strip + 0.03 * o, if j == 0 { 0.42 } else { 0.97 }, c.scale(0.62 + 0.18 * r3))
+        } }
+        s.meshes[g].tri(base, base + 1, base + 3)
+        s.meshes[g].tri(base, base + 3, base + 2)
+    }
+    s.pieces.push(Piece { mat: STRANDS, first: first.to_u32(), count: (s.start(STRANDS) - first).to_u32() })
+}
+/// How far tight coils stand out from the scalp: little at the hairline, rounding quickly to their full depth. `left` is the way to the edge.
+fn Cut.depth(k: Cut, p: math.Vec3, left: f32) -> f32 {
+    let lump = noise(v3(p.x * 55.0, p.y * 55.0 + k.seed.to_f32(), p.z * 55.0)) - 0.5
+    k.puff * (1.0 - (1.0 - (left / 0.050).clamp(0.0, 1.0)).pow(2.2)) * (1.0 + 0.34 * lump) + 0.003 * anim.smooth(0.0, 0.01, left)
+}
+/// Coils run every way; for the light they lie across the head.
+const COILS_LIE: math.Vec3 = math.Vec3 { x: 1.0, y: 0.2, z: 0.0 }
+/// Puffs of tight coils over the cap, and near by single coils that stand out against the light.
+fn Sculpt.puffs(mut s: Sculpt, b: Body, k: Cut, c: math.Vec3) {
+    let g = STRANDS.to_u64()
+    let near = s.fine > 0.5
+    let (n, half) = if near { (900u32, 0.0118f32) } else if s.fine > 0.3 { (420u32, 0.0165f32) } else { (130u32, 0.0290f32) }
+    for i in 0..n {
+        let (r1, r2, r3) = (anim.chance(k.seed + 5, i * 3), anim.chance(k.seed + 5, i * 3 + 1), anim.chance(k.seed + 5, i * 3 + 2))
+        let x = (i.to_f32() * 0.61803399 + 0.21) % 1.0
+        let t = ((i.to_f32() + 0.5) / n.to_f32()).pow(0.55) * 0.985
+        let (p, left) = k.cap(x, t)
+        let out = p.sub(HEART).normalize_or_zero()
+        let e = std.f32.min(half * (0.75 + 0.5 * r1), 0.009 + 0.6 * left)
+        // Each lies its own way and leans, so that no two make one face.
+        let a = r2 * std.f32.TAU
+        let side_way = v3(-out.z, 0.0, out.x).normalize_or_zero()
+        let up = side_way.cross(out)
+        let u0 = side_way.scale(a.cos()).add(up.scale(a.sin())).add(out.scale((r3 - 0.5) * 0.4)).normalize_or_zero()
+        let v0 = out.cross(u0).add(out.scale((r1 - 0.5) * 0.4)).normalize_or_zero()
+        let cell = if r3 < 0.5 { 0.502f32 } else { 0.752 }
+        let deep = 0.72 + 0.36 * (r2 * 0.6 + 0.4 * r3)
+        let base = s.same[g].len().to_u32()
+        // All are lit as if they lay one way, or each would shine as a plate of its own.
+        for q in [(-1.0f32, -1.0f32), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)] {
+            let _ = s.hair_vertex(b, k, p.add(u0.scale(q.0 * e)).add(v0.scale(q.1 * e)).add(out.scale(0.0030)), out, COILS_LIE, cell + 0.246 * (0.5 + 0.5 * q.0), 1.02 + 0.96 * (0.5 + 0.5 * q.1), c.scale(deep))
+        }
+        s.meshes[g].tri(base, base + 1, base + 2)
+        s.meshes[g].tri(base, base + 2, base + 3)
+    }
+    if !near || k.under is .Helmet { return }
+    // Single coils stand out of the mass all over, each a small spring.
+    let count = (1000.0 * k.wisps).to_u32()
+    for i in 0..count {
+        let (r1, r2, r3) = (anim.chance(k.seed + 6, i * 3), anim.chance(k.seed + 6, i * 3 + 1), anim.chance(k.seed + 6, i * 3 + 2))
+        let (p, left) = k.cap((i.to_f32() * 0.61803399 + 0.37) % 1.0, ((i.to_f32() + 0.5) / count.to_f32()).pow(0.55) * 0.97)
+        let out = p.sub(HEART).normalize_or_zero()
+        let side_way = v3(-out.z, 0.0, out.x).normalize_or_zero()
+        let (sa, ca) = std.f32.sin_cos(r2 * std.f32.TAU)
+        // Most lean over and lie on the others.
+        let way = out.scale(0.25 + 0.9 * r1 * r1).add(side_way.scale(ca)).add(side_way.cross(out).scale(sa)).normalize_or_zero()
+        let x = way.cross(out).normalize_or_zero()
+        let z = x.cross(way)
+        let base = s.same[g].len().to_u32()
+        let long = (0.013 + 0.010 * r3) * std.f32.min(left / 0.02, 1.0)
+        let r = 0.0026 + 0.0014 * r2
+        for j in 0..=8u32 {
+            let t = j.to_f32() / 8.0
+            let (sn, cs) = std.f32.sin_cos(t * 11.5 + r3 * 6.0)
+            let arm = x.scale(cs).add(z.scale(sn))
+            let q = p.add(way.scale(long * t)).add(arm.scale(r)).add(out.scale(0.002))
+            for o in [-1.0f32, 1.0] { let _ = s.hair_vertex(b, k, q.add(way.scale(o * 0.00085 * (1.0 - 0.6 * t))), out.add(arm.scale(0.8)).normalize_or_zero(), z.scale(cs).sub(x.scale(sn)), 0.05 + 0.85 * r1 + 0.012 * o, 0.25 + 0.2 * t, c.scale(0.75 + 0.45 * r3)) }
+        }
+        for j in 0..8u32 {
+            let q = base + j * 2
+            s.meshes[g].tri(q, q + 1, q + 3)
+            s.meshes[g].tri(q, q + 3, q + 2)
+        }
+    }
+}
+/// The picture of tight coils, as high as that of the strands and laid below it: on its left half a closed field that thins
+/// out towards the top, for the ground; on its right two loose puffs. `high` is the relief, for normals.
+fn coil_map(mut a: [u8], mut c: [u8], mut high: [f32], shade: geo.Steps) {
+    let (wide, tall) = (ACROSS.to_i32(), ALONG.to_i32())
+    let n: u32 = 1700
+    for i in 0..n {
+        let (r1, r2, r3, r4) = (anim.chance(23, i * 4), anim.chance(23, i * 4 + 1), anim.chance(23, i * 4 + 2), anim.chance(23, i * 4 + 3))
+        let (x, y) = (r1 * wide.to_f32(), r2 * tall.to_f32())
+        if x < 256.0 {
+            if y < 40.0 && r3 > y / 40.0 { continue }
+        } else {
+            // A puff is round and frayed.
+            let (dx, dy) = ((x % 128.0 - 64.0) / 64.0, (y - 64.0) / 64.0)
+            if dx * dx + dy * dy > 0.40 + 0.36 * r3 { continue }
+        }
+        // Fewer and larger ones in the puffs, so that one sees into them.
+        if x >= 256.0 && i % 4 != 0 { continue }
+        let (r, w) = if x < 256.0 { (5.0 + 4.5 * r3, 1.35 + 0.5 * r4) } else { (7.0 + 6.0 * r3, 1.5 + 0.6 * r4) }
+        // Every coil is a ring seen from its own side.
+        let (sn, cs) = std.f32.sin_cos(r4 * 6.2831853)
+        let flat = 0.45 + 0.5 * r1 * r4
+        let lay = i.to_f32() / n.to_f32()
+        let e = (r + w).ceil().to_i32()
+        for yy in (y.to_i32() - e)..=(y.to_i32() + e) {
+            if yy < 0 || yy >= tall { continue }
+            for xx in (x.to_i32() - e)..=(x.to_i32() + e) {
+                let (px, py) = (xx.to_f32() + 0.5 - x, yy.to_f32() + 0.5 - y)
+                let (qx, qy) = (px * cs + py * sn, (py * cs - px * sn) / flat)
+                let len = (qx * qx + qy * qy).sqrt()
+                let d = (len - r).abs() * (if len > 0.0 { std.f32.max(flat, qx.abs() / len) } else { 1.0 })
+                if d > w || xx < 0 || xx >= wide || (x < 256.0) != (xx < 256) { continue }
+                let at = ((yy + tall) * wide + xx).to_u64()
+                let h = 1.0 - (d / w) * (d / w)
+                a[at * 4 + 3] = std.num.max(a[at * 4 + 3], byte(h * 2.0))
+                if h < 0.25 { continue }
+                high[at] = h + lay
+                let lit = shade.of((0.12 + 0.62 * lay + 0.16 * r2) * (0.45 + 0.55 * h))
+                for q in 0..3u64 { a[at * 4 + q] = lit }
+                c[at * 4] = byte(0.35 + 0.50 * lay + 0.15 * h)
+                c[at * 4 + 1] = byte(0.97)
+            }
+        }
+    }
+}
