@@ -5,15 +5,16 @@
 ///                                                              or walk_turn, run_turn: sharp turns to and fro
 ///   LEVEL=0..2  forces a level of detail                         MOOD=happy, or any words of `anim.Face.named`
 ///   PARTS=1  triangles of every line of the recipe
-///   TEXT=…  a recipe of your own instead of the ready one
+///   TEXT=…  a recipe of your own instead of the ready one; `|` between the characters, nothing for a ready one
 ///   POKES=1     draws nothing, but takes everybody through every way of going and every move, and says what came
 ///               through the clothes and which faces flicker (with BONES_HEADLESS=1 BONES_DRAW=0; POKES=run,sit for some)
 ///   MOVE=stress every pose of `cast.STRESS` in turn, 1.5 s each; the name of one of them holds it
 ///   WHO=adult|woman|child|stout|thin    plain bodies in tights, to see how they bend
-///   AT=hand_r   any joint, from FAR=0.6 metres, UP=30 degrees above it
+///   AT=hand_r   any joint, from FAR=0.6 metres (for all of AT), UP=30 degrees above it
 ///   EXTRA="-hair;hair cut=bun|hat"  lines to leave out (-) and to add, `|` between the characters; one alone is for all of them
 ///   GAP=0.4  metres between them                                SAY="Good morning"  words they speak, again and again
 ///   PLACE=wood  a sunlit clearing instead of the studio          LIGHT=night  moonlight and one warm lamp from the side
+///   LIGHT=lamps  a panel and a tube in the dark, and an emblem on the first one's chest
 ///
 /// SHEET=build/faces.png puts portraits into one picture and quits: a row for every character of WHO, a column for every view
 /// of VIEWS, each as large as BONES_SIZE. See sheet.blood for the words a view is made of.
@@ -34,6 +35,8 @@ pub struct Game {
     up: f32 = 0.0
     level: i32 = -1
     night: bool = false
+    /// With LIGHT=lamps, from the first frame on.
+    lamps: Option<Lamps> = .None
     face: anim.Face
     words: anim.Speech = anim.Speech { duration: 0.0, keys: [] }
     ticks: u32 = 0
@@ -98,7 +101,10 @@ pub fn init() -> Game needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
             let (extra, without): (Vec<str>, Vec<str>) = ([], [])
             for l in all[if all.len() == 1 { 0 } else { std.num.min(i, all.len() - 1) }].split(";") { if l.starts_with("-") { without.push(l.replace("-", "")) } else { extra.push(l.clone()) } }
             let lines: Vec<str> = []
-            for l in (app.env("TEXT") ?? cast.plain(names[i]) ?? cast.recipe(names[i])?).split("\n") { if !without.contains(l.trim().split(" ")[0]) { lines.push(l.clone()) } }
+            let texts: Vec<str> = (app.env("TEXT") ?? "").split("|")
+            let mine = texts[if texts.len() == 1 { 0 } else { std.num.min(i, texts.len() - 1) }].clone()
+            let own: Option<str> = if mine.trim().is_empty() { .None } else { .Some(mine) }
+            for l in (own ?? cast.plain(names[i]) ?? cast.recipe(names[i])?).split("\n") { if !without.contains(l.trim().split(" ")[0]) { lines.push(l.clone()) } }
             let c = whole(names[i], std.text.join(lines, "\n"), cast.Options { seed: i.to_u32() + 1, extra: std.text.join(extra, "\n") })?
             let ms = (now() - t).to_f32() / 1000000.0
             app.log("${names[i]}: ${c.triangles(0)} / ${c.triangles(1)} / ${c.triangles(2)} triangles, ${c.rig.len()} joints, ${ms} ms")
@@ -175,9 +181,10 @@ pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat } {
     let joint = g.who[0].cast.rig.find(g.at)
     if joint >= 0 {
         first = anim.rot(math.Quat.from_rotation_y(-(g.who[0].walker.yaw - 3.14159 - g.turn * 0.0174533)), g.who[0].joint(g.at).p.sub(g.who[0].walker.at))
-        dist = if g.far > 0.0 { g.far } else { 1.0 }
+        dist = 1.0
         fov = 0.42
     }
+    if g.far > 0.0 { dist = g.far }
     let eye = first.add(anim.rot(anim.rx(-g.up), math.Vec3.new(0.0, if g.at == "all" { 0.35 } else if joint >= 0 { 0.0 } else { 0.05 }, dist)))
     if g.move_name == "stress" && g.ticks % 90 == 0 {
         let k = cast.STRESS[(g.ticks / 90).to_u64() % cast.STRESS.len()]
@@ -206,6 +213,14 @@ pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat } {
     g.batch.clear()
     if g.wood.len() == 0 { g.batch.push(g.floor, anim.Xf { p: on, q }.to_mat4()) } else { for m in g.wood[0].stones { g.batch.push(g.wood[0].stone, m) } }
     for a in g.who { if g.level >= 0 { a.draw_level(mut g.batch, g.level.to_u64()) } else { a.draw(mut g.batch, eye) } }
+    let shine: Vec<gfx.Light> = []
+    if (app.env("LIGHT") ?? "") == "lamps" {
+        shine = lamps((n - 1.0) * 0.5 * number("GAP", 1.15))
+        g.frame.post.taa = true  // smooths the grain of the wide shadows
+        let chest = g.who[0].joint("chest")
+        if g.lamps is .None { g.lamps = .Some(Lamps.new(mut g.frame, mut g.batch, chest, g.who[0].walker.yaw)) }
+        if g.lamps is .Some(l) { l.draw(mut g.frame, mut g.batch, shine, chest) }
+    }
     g.batch.upload()
     let env = gfx.Environment { sun_dir: anim.rot(q, math.Vec3.new(-0.55, 0.75, 0.62)), sun_color: math.Vec3.new(4.6, 4.0, 3.3), zenith: math.Vec3.new(0.30, 0.36, 0.48), horizon: math.Vec3.new(0.50, 0.50, 0.52), ground: math.Vec3.new(0.20, 0.17, 0.15), fog_density: 0.0, shadow_distance: 16.0 }
     if g.wood.len() > 0 { env = g.wood[0].air() }
@@ -220,6 +235,11 @@ pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat } {
         env.horizon = env.horizon.scale(0.012)
         env.ground = env.ground.scale(0.012)
         lights = [gfx.Light { pos: on.add(anim.rot(q, math.Vec3.new(1.7, 1.9, 0.9))), range: 7.0, color: math.Vec3.new(9.0, 5.0, 2.0) }]
+    }
+    if !shine.is_empty() {
+        let dark = math.Vec3.splat(0.010)
+        env = gfx.Environment { sun_color: math.Vec3.ZERO, zenith: dark, horizon: dark, ground: dark, fog_density: 0.0 }
+        lights = shine.clone()
     }
     g.frame.begin(g.app.w, g.app.h, g.app.time, gfx.Camera { eye, target: first, fov }, env, lights)
     let c = rhi.Cmd.new()
