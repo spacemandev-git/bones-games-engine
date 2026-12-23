@@ -1,0 +1,38 @@
+# Browser builds and releases
+
+```sh
+tools/build-web.sh my_game                         # build/web/my_game: game.wasm, host.js, index.html and the game's assets
+node tools/web-shot.mjs my_game build/web.png 60   # 60 frames in headless Chromium; must print "gpuErrors":0
+tools/pack.sh my_game "My Game"                    # build/release/my_game: an app, web/, a zip of it, and size.txt
+```
+
+To play it yourself: `python3 -m http.server -d build/web/my_game 8000`, then open http://localhost:8000. Opening `index.html` as a file does not work: browsers refuse to load wasm that way.
+
+## What differs from native
+
+| | Browser |
+| --- | --- |
+| Threads | none: `par` runs the same work on one thread. Move long generation to `init`, make it smaller, or bake it |
+| Files | fetched beside `index.html`; put them in `games/NAME/assets`. Saves go to the browser's local storage |
+| Settings | URL parameters instead of environment variables: `?SEED=4` for `app.env("SEED")` |
+| Sound | starts after the first key, click or touch, as browsers require |
+| Network | WebSocket through a relay instead of UDP |
+| GPU | 8 storage buffers per stage, 4 bind groups, no 64-bit, no subgroups, no hardware ray tracing |
+
+Rules give the same bits in both, so a replay recorded natively checks in the browser: `tools/play.sh NAME check FILE web`.
+
+## Hosting
+
+Any static host will do. All paths are relative, so a sub-folder works. Requirements: https (or localhost), `.wasm` sent as `application/wasm`, and compression, which more than halves the wasm.
+No special headers are needed, because there are no threads.
+
+## Size
+
+An empty lit game is about 0.6 MB of wasm; every package adds to it. The game in [frame.md](frame.md) with physics, sky, models, effects, sound and a HUD is 3 MB. `size.txt` from `tools/pack.sh` lists every part.
+
+## Before you call it done
+
+1. `tools/bones screenshot NAME --web` beside the native picture: same light, same colours, same things in it.
+2. `gpuErrors` is 0.
+3. Load it once with an empty cache: how long is the first picture away? Browsers compile shaders on first use.
+4. Only Chromium has been tried by this project. Say so, and ask the user to try other browsers and phones.
