@@ -28,7 +28,8 @@ paint.draw(mut u.canvas, mut cmd, .None)                       // after gfx.Fram
 - **Strings**: `[en]` tables, `{name}`, plurals ` | ` for every language of Unicode's list (Arabic has six forms, Japanese one), `number(1234567)`, and `choose(app.languages())` for the player's language. `pseudo` and `pseudo_rtl` find what is not translated or does not fit.
 - **Every language**: see below. One call, `speak`, and a game that leaves it out carries nothing of it.
 - **Touch**: `stick`, `touch_button`, `Swiper`; hidden until a finger is used.
-- **Check**: `ui.check_screen(mut u, ui.check_sizes()) { v => my_screen(mut v) }` returns clipped, overlapping, off-screen, unsafe, too small, low-contrast, untranslated and glyph-less items as sentences. Put it in a test, as `games/ui_demo/pages_tests.blood` does. `u.dump()` prints the tree with rectangles.
+- **Check**: `ui.check_screen(mut u, ui.check_sizes()) { v => my_screen(mut v) }` returns clipped, overlapping, off-screen, unsafe, too small, low-contrast, untranslated and glyph-less items as sentences. Put it in a test, as `games/ui_demo/pages_tests.blood` does. `u.dump()` prints the tree with rectangles;
+  `u.shows()` gives the words on the screen and what can be chosen, as a person reads them.
 
 ## Every language
 

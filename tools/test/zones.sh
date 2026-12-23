@@ -27,9 +27,10 @@ for n in 1 2 3 4 5; do open $n; done
 i=0; key=; while [ $i -lt 50 ] && [ -z "$key" ]; do sleep 0.1; key=$(sed -n 's/^key //p' "$dir/1.log" | head -1); i=$((i + 1)); done
 [ -n "$key" ] || { cat "$dir"/*.log; exit 1; }
 sleep 0.3; for n in 1 2 3 4 5; do eval "kill -0 \$z$n" || { cat "$dir/$n.log"; exit 1; }; done
-crowd=; bad=0; k=0
+# One end for all: on a busy machine they do not start together.
+crowd=; bad=0; k=0; stop=$(($(date +%s) + seconds + 1))
 while [ $k -lt $crews ]; do
-  "$WALKERS" $how "${WAY:-udp}://127.0.0.1:$((port + 1))" "$key" $((walkers / crews)) "$seconds" $((1 + k * (walkers / crews))) >"$dir/crew$k" 2>&1 & crowd="$crowd $!"; k=$((k + 1))
+  "$WALKERS" $how "${WAY:-udp}://127.0.0.1:$((port + 1))" "$key" $((walkers / crews)) "$seconds" $((1 + k * (walkers / crews))) $stop >"$dir/crew$k" 2>&1 & crowd="$crowd $!"; k=$((k + 1))
 done
 kills=0
 if [ "$how" = kill ]; then

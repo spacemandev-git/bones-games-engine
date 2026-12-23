@@ -1,0 +1,207 @@
+namespace sprite
+
+/// One picture of a look: its cell, the point of it that stands at the sprite's place, and how long it shows.
+@derive(Copy) pub struct Pose {
+    pub cell: u32 = DOT
+    /// Parts of the cell, as in `Sprite`; below 0 or above 1 when only the middle of a larger frame was kept.
+    pub px: f32 = 0.5
+    pub py: f32 = 1.0
+    pub seconds: f32 = 0.1
+}
+/// Something that happens when a picture of a clip appears: a foot comes down, a blow lands.
+pub struct Cue { pub at: u32, pub name: str }
+/// Pictures shown one after another under a name.
+pub struct Clip {
+    pub name: str
+    /// Numbers of poses in the order they show; one may come more than once.
+    pub poses: Vec<u32>
+    /// How often it plays; 0 goes on for ever.
+    pub rounds: u32 = 0
+    /// The clip that follows after the last round. Empty: the last picture stays.
+    pub next: str = ""
+    pub speed: f32 = 1.0
+    /// `at` counts the pictures of this clip from 0.
+    pub cues: Vec<Cue> = []
+}
+/// A rectangle with a name in the frames of a look, in pixels from the frame's pivot: where a blow hits, where a hand is.
+pub struct Mark {
+    pub name: str
+    /// It holds from this pose to the next one of the same name.
+    pub from: u32 = 0
+    pub box: ui.Rect
+    /// A point of its own, in pixels from the frame's pivot too.
+    pub x: f32 = 0.0
+    pub y: f32 = 0.0
+    pub nine: Option<Nine> = Option.None
+    pub text: str = ""
+}
+/// Everything a figure, a chest or a door can show: poses, and clips made of them.
+pub struct Look {
+    pub poses: Vec<Pose> = []
+    pub clips: Vec<Clip> = []
+    pub marks: Vec<Mark> = []
+    /// Size of a whole frame in pixels.
+    pub w: f32 = 0.0
+    pub h: f32 = 0.0
+}
+/// Adds a clip of cells that stand on their bottom middle, for art made in code. `rounds` 0 plays for ever.
+pub fn Look.add(mut l: Look, name: str, cells: [u32], fps: f32, rounds: u32) {
+    let from = l.poses.len().to_u32()
+    for c in cells { l.poses.push(Pose { cell: c, seconds: 1.0 / fps.clamp(0.01, 1000.0) }) }
+    l.clips.push(Clip { name: name.clone(), poses: [from + i.to_u32() for i in 0..cells.len()], rounds })
+}
+pub fn Look.find(l: Look, clip: str) -> Option<u64> {
+    for i in 0..l.clips.len() { if l.clips[i].name == clip { return .Some(i) } }
+    .None
+}
+/// Seconds one round of a clip takes; 0 when there is no such clip.
+pub fn Look.length(l: Look, clip: str) -> f32 {
+    let .Some(k) = l.find(clip) else { return 0.0 }
+    let t: f32 = 0.0
+    for i in 0..l.clips[k].poses.len() { t += l.seconds(k, i) }
+    t
+}
+fn Look.seconds(l: Look, clip: u64, at: u64) -> f32 {
+    let c = l.clips[clip]
+    let .Some(p) = l.poses.get_view(c.poses[at].to_u64()) else { return 0.1 }
+    std.f32.max(p.seconds / std.f32.max(c.speed, 0.001), 0.001)
+}
+/// The mark of that name as it is at a pose, or nothing when it has none or is hidden there.
+pub fn Look.mark(l: Look, name: str, pose: u32) -> Option<view Mark> {
+    let best: Option<u64> = .None
+    for i in 0..l.marks.len() {
+        if l.marks[i].name != name || l.marks[i].from > pose { continue }
+        if best is .Some(b) && l.marks[b].from > l.marks[i].from { continue }
+        best = .Some(i)
+    }
+    let .Some(i) = best else { return .None }
+    if l.marks[i].box.w <= 0.0 || l.marks[i].box.h <= 0.0 { return .None }
+    l.marks.get_view(i)
+}
+
+/// Plays the clips of a look. It holds no pictures, so a hundred of them may share one look.
+///
+/// ```
+/// hero.play("run")                              // at once; said again every tick, it runs on
+/// hero.then("idle")                             // when this round is over
+/// hero.tick(look, 1.0 / 60.0)                   // every tick
+/// for c in hero.cues { if c == "step" { … } }   // what happened in it
+/// b.put(sprite.Sprite { x, y, layer: 1, ..hero.sprite(look) })
+/// ```
+pub struct Actor {
+    pub clip: str
+    /// Looks the other way.
+    pub flip: bool = false
+    pub speed: f32 = 1.0
+    /// Names of the cues of the last tick.
+    pub cues: Vec<str> = []
+    /// The last round is over and the last picture stays.
+    pub done: bool = false
+    /// What is wrong, as a sentence, such as a clip that is not there. The clip before it plays on.
+    pub trouble: str = ""
+    at: u64 = 0
+    left: f32 = 0.0
+    round: u32 = 0
+    fresh: bool = true
+    after: str = ""
+    was: str = ""
+}
+pub fn Actor.new(clip: str) -> Actor { Actor { clip: clip.clone() } }
+/// Shows a clip from its start. The one that plays already goes on undisturbed, so it may be said every tick.
+pub fn Actor.play(mut a: Actor, clip: str) {
+    a.after = ""
+    if a.clip == clip { return }
+    a.start(clip)
+}
+/// Shows a clip from its start, also when it plays already: for the second blow.
+pub fn Actor.again(mut a: Actor, clip: str) {
+    a.after = ""
+    a.start(clip)
+}
+/// Shows a clip when the round that plays now is over.
+pub fn Actor.then(mut a: Actor, clip: str) { if a.done { a.play(clip) } else { a.after = clip.clone() } }
+fn Actor.start(mut a: Actor, clip: str) {
+    if !a.fresh { a.was = a.clip.clone() }
+    a.clip = clip.clone()
+    a.fresh = true
+    a.done = false
+    a.trouble = ""
+}
+/// Whether a clip with an end is still on its way to it, such as a blow that should not be cut short.
+pub fn Actor.busy(a: Actor, l: Look) -> bool {
+    let .Some(k) = l.find(a.clip) else { return false }
+    l.clips[k].rounds > 0 && !a.done
+}
+/// One step of time.
+pub fn Actor.tick(mut a: Actor, l: Look, dt: f32) {
+    a.cues.clear()
+    let .Some(k) = a.known(l) else { return }
+    let clip = k
+    if a.at >= l.clips[clip].poses.len() { a.at = 0 }
+    if a.fresh { a.enter(l, clip, 0.0) } else if !a.done { a.left -= std.f32.clamp(dt, 0.0, 1.0) * std.f32.max(a.speed, 0.0) }
+    // Pictures last a thousandth of a second at least, so this ends.
+    for _ in 0..4096u32 {
+        if a.left > 0.0 || a.done { return }
+        let c = l.clips[clip]
+        if a.at + 1 < c.poses.len() { a.at += 1 } else {
+            a.round += 1
+            let to = if !a.after.is_empty() { std.mem.take(mut a.after) } else if c.rounds > 0 && a.round >= c.rounds { c.next.clone() } else { "" }
+            if !to.is_empty() {
+                let over = a.left
+                a.start(to)
+                let .Some(n) = a.known(l) else { return }
+                clip = n
+                a.enter(l, clip, over)
+                continue
+            }
+            if c.rounds > 0 && a.round >= c.rounds {
+                a.done = true
+                return
+            }
+            a.at = 0
+        }
+        a.left += l.seconds(clip, a.at)
+        a.tell(l, clip)
+    }
+    a.left = 0.001
+}
+/// The number of the clip that plays. When it is not there: says so, and goes back to the one before or to the first.
+fn Actor.known(mut a: Actor, l: Look) -> Option<u64> {
+    if l.find(a.clip) is .Some(k) && l.clips[k].poses.len() > 0 { return .Some(k) }
+    let names = std.text.join([c.name.clone() for c in l.clips], ", ")
+    a.trouble = if l.find(a.clip).is_some() { "clip \"${a.clip}\" has no pictures" } else { "there is no clip \"${a.clip}\"; clips: ${if names.is_empty() { "none" } else { names }}" }
+    for i in 0..l.clips.len() { if l.clips[i].name == a.was && l.clips[i].poses.len() > 0 {
+        a.clip = a.was.clone()
+        return .Some(i)
+    } }
+    for i in 0..l.clips.len() { if l.clips[i].poses.len() > 0 {
+        a.clip = l.clips[i].name.clone()
+        return .Some(i)
+    } }
+    .None
+}
+fn Actor.enter(mut a: Actor, l: Look, clip: u64, over: f32) {
+    a.fresh = false
+    a.done = false
+    a.round = 0
+    a.at = 0
+    a.left = over + l.seconds(clip, 0)
+    a.tell(l, clip)
+}
+fn Actor.tell(mut a: Actor, l: Look, clip: u64) { for c in l.clips[clip].cues { if c.at.to_u64() == a.at { a.cues.push(c.name.clone()) } } }
+/// The number of the pose that shows now.
+pub fn Actor.pose(a: Actor, l: Look) -> u32 {
+    let .Some(k) = l.find(a.clip) else { return 0 }
+    let p = l.clips[k].poses
+    if p.len() == 0 { 0 } else { p[std.num.min(a.at, p.len() - 1)] }
+}
+/// What shows now, for `Batch.put`: add place, layer and light to it.
+pub fn Actor.sprite(a: Actor, l: Look) -> Sprite {
+    let .Some(p) = l.poses.get_view(a.pose(l).to_u64()) else { return Sprite { tint: ui.CLEAR } }
+    Sprite { cell: p.cell, px: p.px, py: p.py, sx: if a.flip { -1.0 } else { 1.0 } }
+}
+/// The rectangle of a mark now, for a figure standing at `x`, `y`; turned round when it looks the other way.
+pub fn Actor.box(a: Actor, l: Look, mark: str, x: f32, y: f32) -> Option<ui.Rect> {
+    let m = l.mark(mark, a.pose(l))?
+    .Some(if a.flip { ui.rect(x - m.box.right(), y + m.box.y, m.box.w, m.box.h) } else { m.box.shift(x, y) })
+}

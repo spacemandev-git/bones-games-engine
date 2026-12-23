@@ -98,7 +98,7 @@ export const OPS = {
   new: {
     about: 'Creates games/NAME: with a kind a small complete game on engine/kit (world in a scene file, menus, sound, goals), without one the starter: a landscape, a walking hero, something to do. Both are wired for tools.',
     args: { name: { type: 'string', pos: 0, required: true, about: 'small letters, digits and _' }, kind: { type: 'string', about: `game to begin from: ${Object.keys(blood.kinds()).join(', ')}` } },
-    run: (ctx, a) => lock('new', () => { const to = blood.create(a.name, a.kind); return { text: `made ${to}\nnext: edit ${to}/${a.name}.blood${a.kind === undefined ? '' : ` and ${to}/assets/`}, then: bones check, bones screenshot ${a.name}, bones playtest ${a.name}${a.kind === 'world' ? `\nshared: bones run ${a.name} starts its server and a player, again another player, with --crowd 100 simulated ones` : ''}` } })
+    run: (ctx, a) => lock('new', () => { const to = blood.create(a.name, a.kind); return { text: `made ${to}\nnext: edit ${to}/${a.name}.blood${a.kind === undefined ? '' : ` and ${to}/assets/`}, then: bones check, bones screenshot ${a.name}, bones playtest ${a.name}${a.kind === 'world' ? `\nshared: bones run ${a.name} starts its server and a player, again another player, with --crowd 100 simulated ones` : ''}${blood.flat(a.name) ? `\nyour own art: put hero.png, hero.aseprite or level.tmx (Tiled) into ${to}/assets/, see it with: bones sprite show FILE, and play it with art.Shelf: bones guide art` : ''}` } })
   },
   check: { about: 'Type checks the whole workspace (about a second). Errors come as file:line:col, reason, source line and fix.', args: {}, run: async ctx => ({ text: await blood.check(ctx) }) },
   test: { about: 'Runs the tests of one package, or of all.', args: { package: { type: 'string', pos: 0, about: 'engine/NAME, games/NAME or just NAME' }, name: { type: 'string', about: 'only tests whose title contains this' } }, run: async (ctx, a) => ({ text: await blood.test(ctx, a.package && pkg(a.package), a.name) }) },
@@ -207,6 +207,20 @@ export const OPS = {
       for (const k of ['hours', 'episodes', 'length', 'size', 'layers', 'fps', 'players', 'branches', 'seed', 'jobs']) if (a[k] !== undefined) words.push('--' + k, String(a[k])); if (a.out !== undefined) words.push('--out', inside(a.out, ROOT, 'out'))
       const b = await exec('tools/blood', ['build', 'record.main', '-o', 'build/record', '--release'], { signal: ctx.signal }); if (b.code) throw new Refusal(`the recorder does not build\n${b.all.slice(-2000)}`)
       const r = await exec('build/record', words, { signal: ctx.signal, timeout: 86400000 }); return { ok: r.code === 0, text: r.all.trim().split('\n').slice(-40).join('\n') }
+    }
+  },
+  players: {
+    about: 'Lets 1 to 5 scripted players (newcomer, explorer, hurried, rule_breaker) play a game with verbs, share a board, and report what is wrong: crashes, broken numbers, broken promises, falls out of the world, a figure that is stuck. Each finding counts only when its inputs show it again in a fresh game; a goal nobody got to is a suspicion with a replay. At level near, the default, players are told only what the figure sees, hears and remembers; what they were not told (values, goals nobody saw) stands at the end. verbs plays a list of verbs instead, replay shows a finding again. In a terminal "bones players --help" lists every option, also for your own programs as players.',
+    args: {
+      game: GAME, team: { type: 'string', about: 'roles with commas between, default all four' }, level: { type: 'string', choices: ['near', 'handbook', 'all'], about: 'what players are told, default near' }, minutes: { type: 'number', about: 'of play for each player, default 5' },
+      round: { type: 'number', about: 'seconds of one round at most, default 300' }, seed: { type: 'number', about: 'other dice, other rounds; default 1' }, variant: { type: 'number', about: 'of the world, default 0' }, verbs: { type: 'string', about: 'such as "go star; take star | explore": plays this and shows what the player is told after each |' },
+      replay: { type: 'string', about: 'file of a finding, to see it again' }, out: { type: 'string', about: 'folder to write, default data/players/GAME' }
+    },
+    run: async (ctx, a) => {
+      game(a.game); if (a.verbs !== undefined && a.replay !== undefined) throw new Refusal('give verbs or replay, not both')
+      const words = [a.game]; for (const k of ['team', 'level', 'minutes', 'round', 'seed', 'variant', 'verbs']) if (a[k] !== undefined) words.push('--' + k, String(a[k])); for (const k of ['replay', 'out']) if (a[k] !== undefined) words.push('--' + k, inside(a[k], ROOT, k))
+      const b = await exec('tools/blood', ['build', 'players.main', '-o', 'build/players', '--release'], { signal: ctx.signal }); if (b.code) throw new Refusal(`the players do not build\n${b.all.slice(-2000)}`)
+      const r = await exec('build/players', words, { signal: ctx.signal, timeout: 86400000 }); return { ok: r.code === 0, text: r.all.trim().split('\n').slice(-60).join('\n') }
     }
   },
   ...MAKE, ...CHARACTER, ...LIBRARY, ...ORGAN, ...GRAFT, ...PUPPET, ...FONT,

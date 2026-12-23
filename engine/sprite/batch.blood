@@ -74,7 +74,7 @@ pub fn Batch.put(mut b: Batch, s: Sprite) {
     let (v0, v1) = if s.sy < 0.0 { (c.y + c.h, c.y) } else { (c.y, c.y + c.h) }
     let glow = (s.glow.clamp(0.0, 4.0) * 63.75).to_u32()
     let flash = (s.flash.clamp(0.0, 1.0) * 255.0).to_u32()
-    for v in [x.to_bits(), y.to_bits(), (w * 0.5).to_bits(), (h * 0.5).to_bits(), k.to_bits(), n.to_bits(), s.tint.pack(), glow | flash << 8 | (if s.upright { 0x10000 } else { 0 }) | (if b.view.glide && s.cell == SOFT && s.sx > 1.0 { 0x20000 } else { 0 }), u0.to_u32() | v0.to_u32() << 16, u1.to_u32() | v1.to_u32() << 16, s.x.to_bits(), s.y.to_bits()] { b.raw.push(v) }
+    for v in [x.to_bits(), y.to_bits(), (w * 0.5).to_bits(), (h * 0.5).to_bits(), k.to_bits(), n.to_bits(), s.tint.pack(), glow | flash << 8 | (if s.upright { 0x10000 } else { 0 }) | (if b.view.glide && s.cell == SOFT && s.sx > 1.0 { 0x20000 } else { 0 }) | c.page << 24, u0.to_u32() | v0.to_u32() << 16, u1.to_u32() | v1.to_u32() << 16, s.x.to_bits(), s.y.to_bits()] { b.raw.push(v) }
 }
 /// Which way pictures lie that are no plain rectangles.
 const TRIANGLE: u32 = 0x40000
@@ -82,7 +82,7 @@ const LEANING: u32 = 0x80000
 /// What all pieces of one bent picture share: the place in the drawing order, the look, and where it takes its light.
 fn Batch.share(b: Batch, s: Sprite, flag: u32) -> (u64, u32, u32) {
     let z = ((s.order + 100000.0) * 40.0).clamp(0.0, 16777215.0).to_u64()
-    let more = (s.glow.clamp(0.0, 4.0) * 63.75).to_u32() | (s.flash.clamp(0.0, 1.0) * 255.0).to_u32() << 8 | (if s.upright { 0x10000 } else { 0 }) | flag
+    let more = (s.glow.clamp(0.0, 4.0) * 63.75).to_u32() | (s.flash.clamp(0.0, 1.0) * 255.0).to_u32() << 8 | (if s.upright { 0x10000 } else { 0 }) | flag | b.sheet.cells[s.cell.to_u64()].page << 24
     let (u, v) = (((s.x - b.view.left) / b.view.w + 0.5).clamp(0.0, 1.99), ((s.y - b.view.top) / b.view.h + 0.5).clamp(0.0, 1.99))
     (std.num.clamp(s.layer + 2048, 0, 4095).to_u64() << 52 | z << 28, more, (u * 32768.0).to_u32() | (v * 32768.0).to_u32() << 16)
 }
@@ -105,7 +105,7 @@ pub fn Batch.lean(mut b: Batch, x: f32, y: f32, ax: f32, ay: f32, bx: f32, by: f
     b.raw.append_copy([x.to_bits(), y.to_bits(), ax.to_bits(), ay.to_bits(), bx.to_bits(), by.to_bits(), s.tint.pack(), more, texel(c.x, c.y), texel(c.x + c.w, c.y + c.h), 0, foot])
 }
 /// A picture bent over a net of triangles. `at` holds x, y of every corner in the world, `uv` its place in the sheet in texels (`Sheet.cells`), `net` three corners
-/// a triangle; neighbours written as a, b, c, a, c, d draw as one. All of it is one thing in the drawing order. Of `s` it takes the same as `lean`, but no `cell`. Corners that are not there leave out their triangle.
+/// a triangle; neighbours written as a, b, c, a, c, d draw as one. All of it is one thing in the drawing order. Of `s` it takes the same as `lean`; its `cell` only says on which page of the sheet the picture lies. Corners that are not there leave out their triangle.
 pub fn Batch.net(mut b: Batch, at: [f32], uv: [f32], net: [u32], s: Sprite) {
     let n = std.num.min(at.len(), uv.len()) / 2
     let (key, more, foot) = b.share(s, TRIANGLE)
@@ -137,6 +137,20 @@ fn fine(x: f32) -> f32 { x + 49152.0 - 49152.0 }
 fn beside(x: f32, y: f32) -> u32 { (x * 256.0 + 32768.0).to_u32() | (y * 256.0 + 32768.0).to_u32() << 16 }
 /// A filled rectangle.
 pub fn Batch.rect(mut b: Batch, r: ui.Rect, c: ui.Color, layer: i32, glow: f32) { b.put(Sprite { cell: DOT, x: r.x, y: r.y, px: 0.0, py: 0.0, sx: r.w, sy: r.h, tint: c, layer, glow }) }
+/// Draws a picture cut by `Sheet.nine` into a rectangle of the world. Layer, order, tint, glow and flash come from `s`.
+pub fn Batch.nine(mut b: Batch, n: Nine, r: ui.Rect, s: Sprite) {
+    // Too small for its corners, they shrink. Edges lie on whole pixels, or the parts would leave gaps.
+    let (kx, ky) = ((r.w / std.f32.max(n.cols[0] + n.cols[2], 0.01)).min(1.0), (r.h / std.f32.max(n.rows[0] + n.rows[2], 0.01)).min(1.0))
+    let (x1, y1) = (r.right().round(), r.bottom().round())
+    let (x0, y0) = (r.x.round(), r.y.round())
+    let xs: [f32; 4] = [x0, x0 + (n.cols[0] * kx).round(), x1 - (n.cols[2] * kx).round(), x1]
+    let ys: [f32; 4] = [y0, y0 + (n.rows[0] * ky).round(), y1 - (n.rows[2] * ky).round(), y1]
+    for j in 0..3u64 { for i in 0..3u64 {
+        let (w, h) = (xs[i + 1] - xs[i], ys[j + 1] - ys[j])
+        if w <= 0.0 || h <= 0.0 || n.cols[i] <= 0.0 || n.rows[j] <= 0.0 { continue }
+        b.put(Sprite { cell: n.first + (j * 3 + i).to_u32(), x: xs[i], y: ys[j], px: 0.0, py: 0.0, sx: w / n.cols[i], sy: h / n.rows[j], angle: 0.0, ..s })
+    } }
+}
 /// A soft round glow of radius `r`.
 pub fn Batch.blob(mut b: Batch, x: f32, y: f32, r: f32, c: ui.Color, layer: i32, glow: f32) { b.put(Sprite { cell: SOFT, x, y, py: 0.5, sx: r / 16.0, sy: r / 16.0, tint: c, layer, glow }) }
 /// A picture repeated side by side across the view. `far` is how much it moves with the world: 0 stays still like the sky,
@@ -168,4 +182,36 @@ fn Batch.sort(mut b: Batch) {
         let i = (k & 0xfffffff) * INST
         for j in 0..INST { b.out.push(b.raw[i + j]) }
     }
+}
+/// Paints what was put so far without a graphics card, in its own colours, at one pixel per world unit: for tools, tests and thumbnails.
+/// What `lean` and `net` put is left out.
+pub fn Batch.picture(mut b: Batch) -> Art {
+    let a = Art.new(b.view.w.ceil().to_i32(), b.view.h.ceil().to_i32())
+    b.sort()
+    for i in 0..b.out.len() / INST {
+        let w = [b.out[i * INST + k] for k in 0..INST]
+        if w[7] & (TRIANGLE | LEANING) != 0 { continue }
+        let f = [std.f32.from_bits(v) for v in w]
+        let (hw, hh, c, s) = (f[2], f[3], f[4], f[5])
+        if hw <= 0.0 || hh <= 0.0 { continue }
+        let (x, y) = (f[0] - b.view.left, f[1] - b.view.top)
+        let (rx, ry) = (hw * c.abs() + hh * s.abs(), hw * s.abs() + hh * c.abs())
+        let base = (w[7] >> 24).to_u64() * PAGE
+        let (u0, v0, u1, v1) = ((w[8] & 0xffff).to_f32(), (w[8] >> 16).to_f32(), (w[9] & 0xffff).to_f32(), (w[9] >> 16).to_f32())
+        let tint = [(w[6] >> (k * 8) & 255).to_f32() / 255.0 for k in 0..4u32]
+        for py in std.num.max((y - ry).floor().to_i32(), 0)..std.num.min((y + ry).ceil().to_i32(), a.h) { for px in std.num.max((x - rx).floor().to_i32(), 0)..std.num.min((x + rx).ceil().to_i32(), a.w) {
+            // Back into the picture.
+            let (dx, dy) = (px.to_f32() + 0.5 - x, py.to_f32() + 0.5 - y)
+            let (p, r) = ((dx * c + dy * s) / hw * 0.5 + 0.5, (dy * c - dx * s) / hh * 0.5 + 0.5)
+            if p < 0.0 || r < 0.0 || p >= 1.0 || r >= 1.0 { continue }
+            let (u, v) = ((u0 + (u1 - u0) * p).floor().to_u64(), (v0 + (v1 - v0) * r).floor().to_u64())
+            let at = base + (v * SHEET.to_u64() + u) * 4
+            if b.sheet.pixels[at + 3] == 0 { continue }
+            a.blend(px, py, ui.Color { r: b.sheet.pixels[at].to_f32() / 255.0 * tint[0], g: b.sheet.pixels[at + 1].to_f32() / 255.0 * tint[1], b: b.sheet.pixels[at + 2].to_f32() / 255.0 * tint[2], a: b.sheet.pixels[at + 3].to_f32() / 255.0 * tint[3] })
+        } }
+    }
+    // Still there for the painter.
+    b.raw = b.out.clone()
+    b.sorted = true
+    a
 }

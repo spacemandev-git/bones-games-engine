@@ -1,0 +1,310 @@
+namespace show_sprites
+
+// The film: a sheet lies there, is cut, its pictures lift out, and at 2.4 seconds the figure runs in its world. Beats are 0.6 seconds.
+// The pictures, the map and the run are those of the game; only the way from the card into the world is made here.
+const BEAT: f32 = 0.6
+/// The card, in units of the picture (480 x 270).
+const CARD: ui.Rect = ui.Rect { x: 76.0, y: 42.0, w: 368.0, h: 182.0 }
+
+struct Scene {
+    app: app.App
+    film: film.Film
+    files: Files
+    /// The tile sheet cut into its tiles.
+    tiles: u64
+    batch: sprite.Batch
+    paint: sprite.Painter
+    run: Run
+    camera: sprite.Camera
+    ticks: u32 = 0
+    dust: Vec<Mote> = []
+    /// Seconds without a film.
+    own: f32 = 0.0
+}
+/// One picture on the card: whose, which, and where its point stands on the card.
+@derive(Copy) struct Bit { look: u64, pose: u32, x: f32, y: f32, box: ui.Rect, home: u8, n: i32 }
+
+fn ease(t: f32, a: f32, b: f32) -> f32 { std.f32.smoothstep(a, b, t) }
+/// From 0 to 1 a little too far and back.
+fn spring(t: f32) -> f32 {
+    let u = t.clamp(0.0, 1.0) - 1.0
+    1.0 + 2.4 * u * u * u + 1.4 * u * u
+}
+const HERO_X: f32 = 214.0
+const LETTERS: (f32, f32) = (372.0, 474.0)
+const FLOOR: f32 = 208.0
+const FOX_X: f32 = 359.0
+fn scene_run(m: art.Map) -> Run {
+    let r = Run.new(m)
+    r.hero.x = HERO_X
+    r.hero.y = FLOOR
+    r.beasts.retain { b => b.kind == .Toad }
+    r.beasts.push(Beast { kind: .Fox, at: sprite.Walker { x: FOX_X, y: FLOOR, w: 20.0, h: 16.0 }, show: sprite.Actor.new("sit"), home: FOX_X + 150.0, wait: 0.0 })
+    r.letters = [Letter { name: "a", x: LETTERS.0, y: FLOOR - 18.0 }, Letter { name: "b", x: LETTERS.1, y: FLOOR - 62.0 }]
+    r
+}
+fn card(f: Files, tiles: u64) -> Vec<Bit> {
+    let out: Vec<Bit> = []
+    for k in 0..8i32 {
+        let x = CARD.x + 8.0 + k.to_f32() * 44.0
+        out.push(Bit { look: f.hero, pose: 6 + k.to_u32(), x: x + 21.0, y: CARD.y + 55.0, box: ui.rect(x, CARD.y + 6.0, 44.0, 52.0), home: 1, n: k })
+        out.push(Bit { look: f.fox, pose: 6 + k.to_u32(), x: x + 21.0, y: CARD.y + 91.0, box: ui.rect(x, CARD.y + 58.0, 44.0, 36.0), home: 2, n: k })
+    }
+    for k in 0..6i32 { out.push(Bit { look: f.toad, pose: 4 + k.to_u32(), x: CARD.x + 8.0 + k.to_f32() * 36.0 + 16.0, y: CARD.y + 127.0, box: ui.rect(CARD.x + 8.0 + k.to_f32() * 36.0, CARD.y + 98.0, 36.0, 32.0), home: 3, n: k }) }
+    for k in 0..4i32 {
+        out.push(Bit { look: f.letter, pose: k.to_u32(), x: CARD.x + 8.0 + k.to_f32() * 22.0 + 11.0, y: CARD.y + 151.0, box: ui.rect(CARD.x + 8.0 + k.to_f32() * 22.0, CARD.y + 134.0, 22.0, 18.0), home: 4, n: k })
+        out.push(Bit { look: f.moth, pose: k.to_u32(), x: CARD.x + 110.0 + k.to_f32() * 18.0 + 9.0, y: CARD.y + 150.0, box: ui.rect(CARD.x + 110.0 + k.to_f32() * 18.0, CARD.y + 134.0, 18.0, 18.0), home: 5, n: k })
+    }
+    for k in 0..40i32 { out.push(Bit { look: tiles, pose: k.to_u32(), x: tile_x(k), y: tile_y(k), box: ui.rect(tile_x(k) - 8.0, tile_y(k) - 16.0, 16.0, 16.0), home: 6, n: k }) }
+    out
+}
+fn tile_x(k: i32) -> f32 { CARD.x + 232.0 + 8.0 + (k % 8).to_f32() * 16.0 }
+fn tile_y(k: i32) -> f32 { CARD.y + 98.0 + 16.0 + (k / 8).to_f32() * 16.0 - (if k >= 32 { 0.0 } else { 0.0 }) }
+
+/// The card may lie askew: from a place on it to the picture.
+@derive(Copy) struct Lay { angle: f32, size: f32, dx: f32, dy: f32 }
+fn Lay.at(l: Lay, x: f32, y: f32) -> (f32, f32) {
+    let (u, v) = ((x - CARD.cx()) * l.size, (y - CARD.cy()) * l.size)
+    let (c, s) = (l.angle.cos(), l.angle.sin())
+    (CARD.cx() + l.dx + u * c - v * s, CARD.cy() + l.dy + u * s + v * c)
+}
+fn Scene.new() -> Scene needs { rhi.Host, rhi.Plat } {
+    let a = app.App.open("Sprites from files", 1920, 1080)
+    let crew = film.Film.plain(mut a)
+    let folder = if app.env("BONES_ASSETS").is_some() { "" } else { "games/show_sprites/assets/" }
+    let f = Files.ask(folder)
+    let tiles = f.shelf.look_with("${folder}tiles.png", art.Options { w: 16, h: 16 })
+    f.shelf.hot = false
+    Scene { run: Run { jump: 62.0, ..Run.new(f.shelf.maps[f.village]) }, files: f, tiles, app: a, film: crew, batch: sprite.Batch.new(), paint: sprite.Painter.new(), camera: sprite.Camera { min_w: 480.0, min_h: 270.0, slack_x: 0.0, slack_y: 0.0, glide: true } }
+}
+fn Scene.step(mut s: Scene) {
+    s.ticks += 1
+    let t = s.ticks.to_f32() * TICK
+    let go = t > BEAT * 4.0
+    // The run is the game's: one jump on the beat at 4.2.
+    if t > BEAT * 3.0 { s.run.step(s.files, sprite.Wish { move_x: if go { 1.0 } else { 0.0 }, jump: s.ticks == 252, hold: true }, false) }
+    let lead = HERO_X + 86.0 + t * 4.0
+    s.camera.x = if go { std.f32.lerp(lead, s.run.hero.x + 62.0, ease(t, 2.4, 3.6)) } else { lead }
+    s.camera.y = 137.0
+}
+/// Where the sun and the lamps stand in this story.
+fn Scene.draw(mut s: Scene, t: f32) needs { rhi.Host } {
+    let m = s.files.shelf.maps[s.files.village]
+    let v = s.camera.view(s.app.w, s.app.h)
+    s.batch.begin(v)
+    let b = s.batch
+    let (ox, oy) = (v.left, v.top)
+    let floor = (m.layer("places") ?? 0).to_i32()
+    if t < 2.4 {
+        before(s.files, s.tiles, t, mut b, m, v, floor)
+    } else { show(s.run, s.files, 4.0 + t, mut b) }
+    // The lamps come on with the beat and settle.
+    let on = if t < 2.4 { 0.12 * ease(t, 1.8, 2.4) } else { 1.0 + 0.6 * (-(t - 2.4) * 5.0).exp() }
+    for l in mut b.lights { l.power *= on }
+    if t < 2.4 {
+        // One lamp over the card, that swings a little.
+        let k = 1.0 - ease(t, 1.5, 2.3)
+        b.lights.push(sprite.Light { x: ox + 250.0 + (t * 1.7).sin() * 46.0, y: oy + 96.0 + (t * 1.1).cos() * 12.0, r: 330.0, color: c(0xffd29a), power: 1.25 * k, size: 20.0, shadows: false })
+    } else {
+        let k = (-(t - 2.4) * 6.0).exp()
+        b.blob(s.run.hero.x, s.run.hero.y - 22.0, 22.0 + 26.0 * (1.0 - k), c(0xffe0a0).alpha(0.42 * k), floor + 1, 1.3)
+    }
+    s.batch = b
+    let day = ease(t, 1.5, 2.4)
+    let dim = sprite.Sky { open: ui.Color { r: 0.50, g: 0.42, b: 0.50, a: 1.0 }, deep: DUSK.deep, bloom: 0.55, haze: 0.0 }
+    let full = if t < 2.4 { day * 0.55 } else { 1.0 }
+    let sky = sprite.Sky { open: mixed(dim.open, DUSK.open, full), deep: DUSK.deep, bloom: 0.55 + (if t < 2.4 { 0.0 } else { 0.5 * (-(t - 2.4) * 4.0).exp() }), haze: 0.07 * day }
+    let cmd = rhi.Cmd.new()
+    s.paint.draw(mut s.batch, sky, mut cmd)
+    let _ = cmd.submit()
+}
+fn mixed(a: ui.Color, b: ui.Color, k: f32) -> ui.Color { ui.Color { r: std.f32.lerp(a.r, b.r, k), g: std.f32.lerp(a.g, b.g, k), b: std.f32.lerp(a.b, b.b, k), a: 1.0 } }
+
+/// Everything before the figure runs.
+fn before(f: Files, tiles: u64, t: f32, mut b: sprite.Batch, m: art.Map, v: sprite.View, floor: i32) {
+    let (ox, oy) = (v.left, v.top)
+    let top = floor + 10
+    // The far view is there from 1.5 on, behind a dark cloth that fades.
+    if t > 1.2 { for i in 0..4u32 { m.draw_layer(mut b, i, i.to_i32(), 4.0 + t) } }
+    let cloth = 1.0 - ease(t, 1.35, 2.15)
+    if cloth > 0.0 {
+        b.put(sprite.Sprite { cell: sprite.DOT, x: ox - 4.0, y: oy - 4.0, px: 0.0, py: 0.0, sx: v.w + 8.0, sy: v.h + 8.0, tint: c(0x3a2a3c).alpha(cloth), layer: 4 })
+        for k in 0..30i32 {
+            // Boards of the table.
+            let y = k.to_f32() * 27.0
+            if y > v.h + 27.0 { break }
+            b.put(sprite.Sprite { cell: sprite.DOT, x: ox - 4.0, y: oy + y, px: 0.0, py: 0.0, sx: v.w + 8.0, sy: 1.0, tint: c(0x1c1220).alpha(cloth * 0.7), layer: 4, order: 1.0 })
+            for i in 0..5i32 { b.put(sprite.Sprite { cell: sprite.DOT, x: ox + sprite.noise(i, k, 3) * v.w, y: oy + y + 4.0 + sprite.noise(i, k, 4) * 19.0, px: 0.0, py: 0.0, sx: 30.0 + sprite.noise(i, k, 5) * 70.0, sy: 1.0, tint: c(0x2a1c2c).alpha(cloth * 0.55), layer: 4, order: 1.0 }) }
+        }
+    }
+    // It lies askew and slides; cutting puts it straight.
+    let square = ease(t, 0.55, 1.05)
+    let lay = Lay { angle: -0.075 * (1.0 - square) - 0.012 * t * (1.0 - square), size: 0.90 + 0.05 * t.min(1.2) + 0.04 * square, dx: 14.0 - 9.0 * t.min(1.6), dy: 5.0 - 3.0 * t.min(1.6) }
+    let gone = ease(t, 1.38, 1.82)
+    let paper = 1.0 - gone
+    if paper > 0.0 {
+        let low = gone * 40.0
+        let (cx, cy) = lay.at(CARD.cx(), CARD.cy())
+        for q in [(7.0f32, 9.0f32, 0.30f32), (3.0, 4.0, 0.35)] { b.put(sprite.Sprite { cell: sprite.DOT, x: ox + cx + q.0, y: oy + cy + q.1 + low, py: 0.5, sx: CARD.w * lay.size, sy: CARD.h * lay.size, angle: lay.angle, tint: ui.rgba(0x0c0410, q.2 * paper), layer: 5 }) }
+        b.put(sprite.Sprite { cell: sprite.DOT, x: ox + cx, y: oy + cy + low, py: 0.5, sx: CARD.w * lay.size, sy: CARD.h * lay.size, angle: lay.angle, tint: c(0xe8d4b4).alpha(paper), layer: 6 })
+        // Squares show where nothing is painted.
+        for j in 0..22i32 { for i in 0..46i32 {
+            if (i + j) % 2 == 0 { continue }
+            let (w, h) = ((CARD.w - i.to_f32() * 8.0).min(8.0), (CARD.h - j.to_f32() * 8.0).min(8.0))
+            if w <= 0.0 || h <= 0.0 { continue }
+            let (x, y) = lay.at(CARD.x + i.to_f32() * 8.0 + w * 0.5, CARD.y + j.to_f32() * 8.0 + h * 0.5)
+            b.put(sprite.Sprite { cell: sprite.DOT, x: ox + x, y: oy + y + low, py: 0.5, sx: w * lay.size, sy: h * lay.size, angle: lay.angle, tint: c(0xd6bd9c).alpha(paper), layer: 6, order: 1.0 })
+        } }
+    }
+    let all = card(f, tiles)
+    if t >= 0.6 && paper > 0.0 { for q in all { cut(mut b, lay, q, t, ox, oy + gone * 40.0, paper) } }
+    // The land comes out of the tiles, from the figure outwards.
+    if t > 1.7 { fly(t, mut b, m, v, lay) }
+    for q in all {
+        let look = f.shelf.looks[q.look]
+        if q.pose.to_u64() >= look.poses.len() { continue }
+        let p = look.poses[q.pose.to_u64()]
+        // Lifted in a wave from the left.
+        let wave = (q.box.x - CARD.x) / CARD.w * 0.16
+        let up = spring((t - 1.2 - wave) / 0.34) * (if t > 1.2 + wave { 1.0 } else { 0.0 })
+        let (x, y) = lay.at(q.x, q.y)
+        let hover = up * (9.0 + 1.6 * (t * 5.0 + q.n.to_f32() * 0.8 + q.home.to_f32()).sin())
+        let (px, py) = (ox + x, oy + y - hover)
+        let size = lay.size * (1.0 + 0.10 * up)
+        let base = sprite.Sprite { cell: p.cell, x: px, y: py, px: p.px, py: p.py, sx: size, sy: size, angle: lay.angle, layer: top, order: q.box.y, glow: 0.12 + 0.2 * up }
+        // The shadow it leaves on the card.
+        if up > 0.0 && paper > 0.0 { b.put(sprite.Sprite { tint: ui.rgba(0x1a0a18, 0.34 * paper), x: px + 3.0 * up, y: oy + y + 4.0 * up, layer: 7, glow: 1.0, ..base }) }
+        let end: (f32, f32) = match q.home {
+            1 => (HERO_X, FLOOR)
+            2 => (FOX_X, FLOOR)
+            3 => (HERO_X + 350.0, FLOOR)
+            4 => if q.n % 2 == 0 { (LETTERS.0, FLOOR - 19.0) } else { (LETTERS.1, FLOOR - 63.0) }
+            5 => (232.0, FLOOR - 58.0)
+            _ => (px, py)
+        }
+        if q.home == 6 {
+            // The tiles themselves fade once their copies are on the way.
+            let k = 1.0 - ease(t, 1.95, 2.2)
+            if k > 0.0 { b.put(sprite.Sprite { tint: ui.WHITE.alpha(k), ..base }) }
+            continue
+        }
+        // One picture after the other lands where the figure will stand: the row becomes a movement.
+        let start = 1.74 + q.n.to_f32() * 0.036
+        let k = ((t - start) / 0.36).clamp(0.0, 1.0)
+        let e = k * k * (3.0 - 2.0 * k)
+        if k >= 1.0 { continue }
+        let arc = (e * std.f32.PI).sin() * (26.0 + 4.0 * q.n.to_f32())
+        let scale = std.f32.lerp(size, 1.0, e)
+        for g in 0..3i32 {
+            // A short trail.
+            let back = (e - g.to_f32() * 0.05).max(0.0)
+            if g > 0 && (k <= 0.0 || back <= 0.0) { continue }
+            let lift = (back * std.f32.PI).sin() * (26.0 + 4.0 * q.n.to_f32())
+            b.put(sprite.Sprite { x: std.f32.lerp(px, end.0, back), y: std.f32.lerp(py, end.1, back) - (if g == 0 { arc } else { lift }), sx: scale, sy: scale, tint: ui.WHITE.alpha(if g == 0 { 1.0 } else { 0.26 / g.to_f32() }), order: base.order - g.to_f32() * 0.1 + 200.0, ..base })
+        }
+    }
+    // Who has landed shows the picture that landed last.
+    for q in [(1u8, f.hero, HERO_X), (2, f.fox, FOX_X)] {
+        let landed = ((t - 1.74 - 0.36) / 0.036).floor()
+        if landed < 0.0 { continue }
+        let n = std.num.min(landed.to_i32(), 7)
+        let look = f.shelf.looks[q.1]
+        let p = look.poses[6 + n.to_u64()]
+        let pop = 1.0 + 0.10 * (1.0 - landed + landed.floor()).clamp(0.0, 1.0) * (1.0 - n.to_f32() / 8.0)
+        b.put(sprite.Sprite { cell: p.cell, x: q.2, y: FLOOR, px: p.px, py: p.py, sx: pop, sy: pop, layer: floor + 2, glow: 0.2, flash: 0.25 * (1.0 - n.to_f32() / 7.0) })
+    }
+}
+/// The lines around one picture: they run along its edges, column after column.
+fn cut(mut b: sprite.Batch, l: Lay, q: Bit, t: f32, ox: f32, oy: f32, paper: f32) {
+    let wait = (q.box.x - CARD.x) / CARD.w * 0.26 + (q.box.y - CARD.y) / CARD.h * 0.06
+    let k = ease(t, 0.6 + wait, 0.76 + wait)
+    if k <= 0.0 { return }
+    let hot = (1.0 - (t - 0.76 - wait) * 3.2).clamp(0.0, 1.0)
+    let tone = mixed(c(0xc23a2a), c(0xff7a30), hot).alpha(paper * (0.75 + 0.25 * hot))
+    let r = q.box
+    for e in [(r.x + r.w * k * 0.5, r.y, r.w * k, 1.0f32), (r.x + r.w * k * 0.5, r.bottom(), r.w * k, 1.0), (r.x, r.y + r.h * k * 0.5, 1.0, r.h * k), (r.right(), r.y + r.h * k * 0.5, 1.0, r.h * k)] {
+        let (x, y) = l.at(e.0, e.1)
+        b.put(sprite.Sprite { cell: sprite.DOT, x: ox + x, y: oy + y, py: 0.5, sx: e.2 * l.size, sy: e.3 * l.size, angle: l.angle, tint: tone, layer: 8, glow: 1.0 + 0.9 * hot })
+    }
+    if hot > 0.0 && k < 1.0 {
+        let (x, y) = l.at(r.x + r.w * k, r.y)
+        b.blob(ox + x, oy + y, 5.0, c(0xffd090).alpha(0.8 * hot), 8, 2.0)
+    }
+}
+/// Tiles, houses and trees on their way to where the map has them.
+fn fly(t: f32, mut b: sprite.Batch, m: art.Map, v: sprite.View, lay: Lay) {
+    for which in 4..m.layers.len().to_u32() - 1 {
+        if m.layers[which.to_u64()].kind == art.LayerKind.Objects {
+            for o in 0..m.objects.len() {
+                if m.objects[o].layer != which { continue }
+                let .Some(q) = m.object_sprite(o, 4.0 + t) else { continue }
+                // They grow out of the ground.
+                let foot = m.objects[o].foot()
+                let wait = ((foot.0 - HERO_X).abs() / 260.0).min(1.0) * 0.16
+                let k = ((t - 1.84 - wait) / 0.36).clamp(0.0, 1.0)
+                if k <= 0.0 { continue }
+                let e = spring(k)
+                b.put(sprite.Sprite { x: foot.0, y: foot.1, py: 1.0, sy: q.sy * e, sx: q.sx * (0.7 + 0.3 * e), layer: which.to_i32(), ..q })
+            }
+            continue
+        }
+        for j in 0..m.h { for i in (v.left / m.cw).floor().to_i32() - 1..((v.left + v.w) / m.cw).ceil().to_i32() + 1 {
+            let .Some((_, id)) = m.tile_at(which, i, j) else { continue }
+            let .Some(q) = m.sprite_at(which, i, j, 4.0 + t) else { continue }
+            let far = std.f32.hypot(q.x - HERO_X, (q.y - FLOOR) * 2.0) / 300.0
+            let start = 1.76 + far.min(1.0) * 0.30 + sprite.noise(i, j, 8) * 0.05
+            let k = ((t - start) / 0.28).clamp(0.0, 1.0)
+            if k <= 0.0 { continue }
+            if k >= 1.0 {
+                b.put(sprite.Sprite { layer: which.to_i32(), flash: if q.y < FLOOR { 0.18 * (1.0 - (t - start - 0.28) * 9.0).clamp(0.0, 1.0) } else { 0.0 }, ..q })
+                continue
+            }
+            let e = 1.0 - (1.0 - k) * (1.0 - k) * (1.0 - k)
+            let n = id.to_i32()
+            let (x, y) = lay.at(tile_x(n), tile_y(n) - 8.0)
+            let (px, py) = (v.left + x, v.top + y - 9.0)
+            let spin = (1.0 - e) * (sprite.noise(i, j, 9) - 0.5) * 5.0
+            b.put(sprite.Sprite { x: std.f32.lerp(px, q.x, e), y: std.f32.lerp(py, q.y, e) - (e * std.f32.PI).sin() * 34.0, angle: spin, layer: floor_of(m) + 9, glow: q.glow.max(0.15), ..q })
+        } }
+    }
+}
+fn floor_of(m: art.Map) -> i32 { (m.layer("places") ?? 0).to_i32() }
+
+fn Scene.frame(mut s: Scene) needs { rhi.Host, rhi.Plat } {
+    if !s.app.begin() { return }
+    s.film.begin(mut s.app)
+    s.own += TICK
+    let t = if s.film.on { s.film.t.max(0.0) } else { s.own - TICK }
+    while (s.ticks + 1).to_f32() * TICK <= t + 0.0005 { s.step() }
+    if s.ticks == 0 { s.camera.x = HERO_X + 86.0 }
+    s.camera.y = 137.0
+    // Between two ticks everything that runs goes on by its speed, so that fast films stay smooth.
+    let over = t - s.ticks.to_f32() * TICK
+    let (r, cam) = (s.run.clone(), s.camera)
+    s.run.hero.x += r.hero.vx * over
+    s.run.hero.y += r.hero.vy * over
+    for q in mut s.run.beasts {
+        q.at.x += q.at.vx * over
+        q.at.y += q.at.vy * over
+    }
+    s.camera.x += (if t > 3.6 { r.hero.vx } else { 4.0 }) * over
+    s.draw(t)
+    s.run = r
+    s.camera = cam
+    s.film.end(mut s.app)
+    s.app.end()
+}
+fn scene_main() -> u8 needs { rhi.Host, rhi.Plat } {
+    let s = Scene.new()
+    // The film begins with everything there; reading takes a few milliseconds.
+    let start = std.perf.now_ns()
+    while !(s.files.shelf.tick(mut s.batch.sheet) && s.files.shelf.version >= 7) && std.perf.now_ns() - start < 5_000_000_000 {}
+    for e in s.files.shelf.errors() { app.log(e) }
+    if !s.files.whole() { return 1 }
+    let m = s.files.shelf.maps[s.files.village]
+    s.paint.set_field(sprite.Field.new(m.rules, true))
+    s.run = scene_run(m)
+    s.camera.bounds = m.bounds()
+    while !s.app.quit { s.frame() }
+    0
+}

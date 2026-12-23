@@ -266,6 +266,7 @@ Each name links to a README with the API by example, and with measured costs and
 - **[letters](engine/letters/README.md)**: text shaping in every script, from joined Arabic to Devanagari and Thai, with places for the caret. Glyphs and places only: it draws nothing.
 - **[lines](engine/lines/README.md)**: the rules around it: which way text runs, where a letter ends, where a line may end, in every language. `ui` uses both. `tools/bones font cut` makes a font small: only the letters your texts need.
 - **[puppet](engine/puppet/README.md)**: figures of bones for 2D games, from a few lines of text or DragonBones files: walks whose feet stay on the ground, clothes that change, tails and cloaks that swing.
+- **[art](engine/art/README.md)**: your own 2D art from the files a painter saves: pictures, `.aseprite` files, packed sheets, Tiled maps. A saved file changes the running game.
 
 ### 3D modelling from text
 - **[model](engine/model/README.md)**: a recipe of a few lines becomes a finished model with parts, materials, wear, bones and clips.
@@ -385,7 +386,7 @@ The package READMEs name further limits.
 | World | `globe` `stage` `terrain` `foliage` `town` `plans` `floorplan` `city` `water` `scene` |
 | Motion | `phys` `vehicle` `cloth` `fluid` `anim` `cast` |
 | Play | `kit` `logic` `nav` `net` `ws` `realm` `organ` `graft` `nerve` `wasm` |
-| Senses | `mixer` `ui` `sprite` `seq` `theatre` `puppet` |
+| Senses | `mixer` `ui` `sprite` `art` `puppet` `letters` `seq` `theatre` |
 | Making | `model` `asset` `blocks` `gltf` `agent` `hotload` |
 
 How they fit together: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). Commands for people: `tools/blood check`, `tools/test.sh NAME` (tests of one package; all without a name), `tools/blood lint`.

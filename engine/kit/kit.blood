@@ -159,6 +159,8 @@ pub struct Kit {
     back_to: Menu = Menu.Title
     ending: Ending = Ending {}
     fresh: bool = true
+    /// Rounds that the player began over in a menu.
+    again: u32 = 0
     caught: bool = false
     sounds: Vec<Known> = []
     bursts: Vec<Burst> = []
@@ -500,7 +502,7 @@ pub fn Kit.over(mut k: Kit, title: str, stars: u32, rows: [ui.Score]) {
         k.agent.note("last round", "${k.rounds}: $title, $stars stars")
         k.agent.done(title)
         // An episode is over with the round, and its last picture shows how it ended.
-        if !k.agent.recording() { k.start() }
+        if !k.agent.recording() && !k.agent.senses() { k.start() }
     } else { k.go(.Over) }
 }
 
@@ -512,6 +514,7 @@ pub fn Kit.follow(mut k: Kit, who: [seq.Subject], cast: |math.Vec3, math.Vec3, f
     let before = k.rig.clone()
     let _ = k.rig.tick(who, i, k.app.dt, { from, dir, max => cast(from, dir, max) })
     k.view = k.rig.out()
+    k.agent.eye(k.view.eye, k.view.rot, k.view.fov, k.app.w.to_f32() / k.app.h.to_f32().max(1.0))
     // Paused, or files are on their way: a picture may show it, but the rig is where it was when time goes on.
     if k.app.dt == 0.0 { k.rig = before }
 }
@@ -558,7 +561,7 @@ pub fn Kit.hear(mut k: Kit, name: str) { k.play(name, mixer.Play {}) }
 pub fn Kit.hear_at(mut k: Kit, name: str, pos: math.Vec3) { k.play(name, mixer.Play { place: .Some(mixer.Place { pos }) }) }
 pub fn Kit.play(mut k: Kit, name: str, p: mixer.Play) {
     let .Some(s) = k.find_sound(name) else { return }
-    k.agent.cue(name)
+    if p.place is .Some(at) { k.agent.cue_at(name, at.pos) } else { k.agent.cue(name) }
     let _ = k.mix.play(s, p)
 }
 
@@ -618,7 +621,7 @@ fn Kit.lens(mut k: Kit) -> gfx.Camera {
 /// Text in every language, see `ui.Canvas.speak`: call it each drawn frame when the interface is complete, right before `show`
 /// (or `open_scene`, or `show_flat`). Games that only write Latin, Greek and Cyrillic leave it out and stay smaller.
 pub fn Kit.speak(mut k: Kit) needs { rhi.Host, rhi.Plat } {
-    if k.reel.is_none() { k.menus() }
+    if k.reel.is_none() && !k.app.veiled { k.menus() }
     k.ui.finish()
     k.ui.canvas.speak()
     k.spoke = true
@@ -753,7 +756,8 @@ pub fn Kit.show_flat(mut k: Kit, mut c: rhi.Cmd) needs { rhi.Host, rhi.Plat } {
     }
     k.agent.zone_start("interface")
     if !k.spoke {
-        k.menus()
+        // The title fades in over the finished world.
+        if !k.app.veiled { k.menus() }
         k.ui.finish()
     }
     k.spoke = false
@@ -763,6 +767,10 @@ pub fn Kit.show_flat(mut k: Kit, mut c: rhi.Cmd) needs { rhi.Host, rhi.Plat } {
     if k.agent.on {
         let wrong = std.text.join([p.text.clone() for p in k.ui.check()], "; ")
         if !wrong.is_empty() { k.agent.note("interface", wrong) }
+    }
+    if std.os.target() is .Wasm {} else if k.agent.senses() {
+        let (words, choices) = k.ui.shows()
+        k.agent.screen(words, choices)
     }
     if !k.agent.bare() { k.paint.draw(mut k.ui.canvas, mut c, .None) }
     k.agent.count(c)
@@ -797,6 +805,12 @@ fn Kit.listen(mut k: Kit) needs { rhi.Plat } {
 /// Turns the music up or down in energy, 0..1.
 pub fn Kit.intensity(mut k: Kit, x: f32) { if k.song is .Some(v) { k.mix.intensity(v, x) } }
 fn ear_at(v: seq.View) -> mixer.Listener { mixer.Listener { pos: v.eye, forward: v.forward(), up: v.up() } }
+/// The player begins again in a menu. Tools that count what one round is worth read it in the note `restarts`.
+fn Kit.start_over(mut k: Kit) {
+    k.again += 1
+    k.agent.note("restarts", "${k.again}")
+    k.start()
+}
 fn Kit.menus(mut k: Kit) needs { rhi.Plat } {
     k.ui.whole()
     k.picked = .None
@@ -815,14 +829,14 @@ fn Kit.menus(mut k: Kit) needs { rhi.Plat } {
             let pick = k.ui.title_screen(k.desc.title, k.desc.tagline, items, hint)
             if pick is .Some(n) { if n == 0 {
                 k.seat_first()
-                k.start()
+                k.start_over()
             } else if n <= more { k.picked = .Some(n - 1) } else if n + 1 < items.len() { k.go(.Page) } else { k.open_settings(.Title) } }
         }
         .Page => if k.page_screen() { k.go(.Title) }
         .Pause => match k.ui.pause_screen() {
             .None => {}
             .Resume => k.go(.Play)
-            .Restart => k.start()
+            .Restart => k.start_over()
             .Settings => k.open_settings(.Pause)
             .Quit => k.go(.Title)
         }
@@ -842,7 +856,7 @@ fn Kit.menus(mut k: Kit) needs { rhi.Plat } {
         .Over => {
             let e = k.ending
             let pick = k.ui.results_screen(e.title, e.stars, e.rows, [if e.stars > 0 { "@ui.again" } else { "@ui.retry" }, "@ui.menu"])
-            if pick is .Some(n) { if n == 0 { k.start() } else { k.go(.Title) } }
+            if pick is .Some(n) { if n == 0 { k.start_over() } else { k.go(.Title) } }
         }
     }
 }

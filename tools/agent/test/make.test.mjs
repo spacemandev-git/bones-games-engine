@@ -20,7 +20,7 @@ after(() => { p.stdin.end(); rmSync(dir, { recursive: true, force: true }) })
 
 test('every creation loop is a tool with an action', async () => {
   const { tools } = (await ask('tools/list')).result
-  for (const n of ['model', 'mat', 'sound', 'vfx', 'terrain', 'town', 'scene', 'seq']) { const t = tools.find(t => t.name === n); assert.ok(t, n); assert.ok(t.inputSchema.properties.do.enum.length, n); assert.deepEqual(t.inputSchema.required, ['do']) }
+  for (const n of ['model', 'mat', 'sound', 'vfx', 'terrain', 'town', 'scene', 'seq', 'sprite']) { const t = tools.find(t => t.name === n); assert.ok(t, n); assert.ok(t.inputSchema.properties.do.enum.length, n); assert.deepEqual(t.inputSchema.required, ['do']) }
   for (const n of ['guide', 'preflight']) assert.ok(tools.some(t => t.name === n), n)
 })
 test('guides answer by topic, by package and by a common word', async () => {
@@ -91,4 +91,12 @@ test('scenes may hold the blocks of the organs a game uses', async () => {
 })
 test('organs are listed with what they may touch, and refusals say what to do', async () => {
   assert.match((await tool('organ', { do: 'list' })).text, /weather[\s\S]*used by[\s\S]*may touch/); const r = await tool('organ', { do: 'remove', what: 'nothing_like_it' }); assert.ok(r.bad); assert.match(r.text, /Do: bones organ list/)
+})
+test('2D art is shown, checked and packed, and a wrong file says what to do', async () => {
+  const hero = 'games/show_sprites/assets/hero.aseprite', s = await tool('sprite', { do: 'show', what: hero }); assert.ok(!s.bad, s.text); assert.equal(s.pictures, 1); assert.match(s.text, /clip run: 8 pictures[\s\S]*step@3/)
+  const c = await tool('sprite', { do: 'check', what: 'show_sprites' }); assert.ok(!c.bad, c.text); assert.match(c.text, /village\.tmx: 120 x 17 cells/); assert.match(c.text, /moth\.clips/)
+  const p = await tool('sprite', { do: 'pack', what: `${hero},games/show_sprites/assets/fox.aseprite`, save: 'build/make-test/all.png' }); assert.ok(!p.bad, p.text); assert.ok(existsSync(join(dir, 'all.json')))
+  assert.ok(!(await tool('sprite', { do: 'show', what: 'build/make-test/all.json' })).bad)
+  writeFileSync(join(dir, 'a.aseprite'), 'no'); const r = await tool('sprite', { do: 'check', what: 'build/make-test/a.aseprite' }); assert.ok(r.bad); assert.match(r.text, /a\.aseprite/)
+  assert.match((await tool('sprite', { do: 'show', what: 'build/none.png' })).text, /no file/); assert.match((await tool('sprite', { do: 'pack', what: hero, save: 'games/a.png' })).text, /not a place/)
 })

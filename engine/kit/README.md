@@ -84,6 +84,7 @@ An edit, in the file or through `Level.edit`, rebuilds only the entities it chan
 ## For tools
 The kit declares everything `tools/bones` needs: goals and pickups as markers, controls, bounds, zones for the profiler (simulate, gather, record, interface, submit), commands `restart` and `menu title|play|pause|settings|over`,
 and, when something is wrong, the note `interface`: clipped, overlapping, too small or low-contrast widgets of the present screen.
+For [players who are programs](../../docs/PLAYERS.md) it also tells the camera, the people, the words and buttons on the screen, and which walls, doors and things hide what lies behind them (`Level.hides`). It does so only while such a player plays.
 
 ## Numbers (M4)
 | | |

@@ -1,0 +1,235 @@
+/// What a player answers: verbs with `;` between, raw inputs, or nothing. A list of verbs, no language: nothing here repeats, asks or computes.
+namespace players
+
+pub const VERBS: [str; 11] = ["go", "take", "talk", "use", "fight", "choose", "press", "look", "jump", "explore", "wait"]
+/// Letters of a line and of a name, verbs in a line, and seconds a verb may ask for.
+const LINE: u64 = 2000
+const NAME: u64 = 60
+const MANY: u64 = 32
+const LONG: f64 = 120.0
+/// Seconds for a verb that goes somewhere, unless `within` says otherwise.
+const SOON: f64 = 20.0
+
+pub struct Verb {
+    /// The word, and all of it as it was written.
+    word: str
+    said: str
+    /// What stands behind the word: a name, a direction, keys; without its numbers where they mean something of their own.
+    name: str = ""
+    /// Numbers behind it: a place, metres, degrees or seconds.
+    n: Vec<f64> = []
+    seconds: f64 = 20.0
+}
+pub enum Answer { Nothing, Verbs(Vec<Verb>), Raw(Vec<record.Event>), Wrong { said: str, why: str } }
+
+fn decimal(t: str) -> Option<f64> {
+    if t.is_empty() || t.len() > 16 { return .None }
+    for i in 0..t.len() { if !(t.byte(i) >= '0' && t.byte(i) <= '9' || t.byte(i) == '.' || t.byte(i) == '-' && i == 0) { return .None } }
+    (try std.num.parse_f64(t)).ok()
+}
+fn words(t: str) -> Vec<str> { [w.clone() for w in t.trim().split(" ") if !w.is_empty()] }
+/// Without control characters, and no longer than `most` bytes.
+pub fn tidy(t: str, most: u64) -> str {
+    let o = std.bytes.Bytes.new()
+    for i in 0..std.num.min(t.len(), most) { o.push_byte(if t.byte(i) < 32 || t.byte(i) == 127 { ' ' } else { t.byte(i) }) }
+    std.text.from_utf8_lossy(o)
+}
+fn is_raw(t: str) -> bool {
+    let l = words(t)
+    !l.is_empty() && !(l.any({ w => !(w.contains(":") && w.byte(0) >= '0' && w.byte(0) <= '9') }))
+}
+
+/// Reads an answer that begins at tick `from`. A line with one wrong verb is refused as a whole, with the reason.
+pub fn read_answer(line: str, from: u64) -> Answer {
+    if line.len() > LINE { return .Wrong { said: tidy(line, 40), why: "a line holds at most $LINE letters" } }
+    let t = tidy(line, LINE).trim().clone()
+    if t.is_empty() { return .Nothing }
+    if t.starts_with("{") { return .Wrong { said: tidy(t, 40), why: "a line in {…} is a note, such as one about cost, not an answer; write the words, such as go mill" } }
+    if is_raw(t) {
+        let l = [e for e in record.unwire(t, from) if e.kind >= 1 && e.kind <= 6 && e.code < 512 && e.tick < from + 7200 && big(e.x) < 1.0e5 && big(e.y) < 1.0e5]
+        if l.is_empty() || l.len() > 200 { return .Wrong { said: tidy(t, 40), why: "raw inputs are kind:code:x:y@tick, with a kind from 1 to 6, and at most 200 of them" } }
+        return .Raw(l)
+    }
+    let out: Vec<Verb> = []
+    for part in t.split(";") {
+        if part.trim().is_empty() { continue }
+        if out.len() >= MANY { return .Wrong { said: tidy(part.trim(), NAME), why: "a line holds at most $MANY verbs" } }
+        match read_verb(part.trim()) {
+            .Ok(v) => out.push(v)
+            .Err(why) => return .Wrong { said: tidy(part.trim(), NAME), why }
+        }
+    }
+    if out.is_empty() { .Nothing } else { .Verbs(out) }
+}
+fn big(x: f64) -> f64 { if x < 0.0 { -x } else { x } }
+fn read_verb(t: str) -> Result<Verb, str> {
+    let l = words(t)
+    let v = Verb { word: std.text.ascii_lower_str(l[0]), said: tidy(t, NAME + 20), seconds: SOON }
+    if !(VERBS.any({ w => w == v.word })) { return .Err("there is no verb '${tidy(l[0], 20)}': ${std.text.join(VERBS.to_vec(), ", ")}") }
+    let rest = [l[i].clone() for i in 1..l.len()]
+    if rest.len() >= 2 && rest[rest.len() - 2] == "within" && one_of(v.word, ["go", "take", "talk", "use", "fight"]) {
+        let .Some(s) = decimal(rest[rest.len() - 1]) else { return .Err("within needs seconds") }
+        if !(s > 0.0 && s <= LONG) { return .Err("within goes up to ${LONG.to_u64()} s") }
+        v.seconds = s
+        rest.truncate(rest.len() - 2)
+    }
+    v.name = std.text.join(rest, " ")
+    if v.name.len() > NAME { return .Err("a name holds at most $NAME letters") }
+    let last = if rest.is_empty() { Option<f64>.None } else { decimal(rest[rest.len() - 1]) }
+    let before = std.text.join([rest[i].clone() for i in 0..std.num.max(rest.len(), 1) - 1], " ")
+    match v.word {
+        "wait" | "explore" => {
+            v.name = ""
+            if rest.len() == 2 && rest[0] == "for" { rest = [rest[1].clone()] }
+            v.n = [last ?? if v.word == "wait" { 1.0 } else { 10.0 }]
+            if rest.len() > 1 || !rest.is_empty() && last.is_none() { return .Err("${v.word} takes only seconds") }
+            if !(v.n[0] > 0.0 && v.n[0] <= LONG) { return .Err("${v.word} takes up to ${LONG.to_u64()} s") }
+        }
+        "go" => {
+            if rest.is_empty() { return .Err("go where? A name, X Z, or ahead, back, left, right and metres") }
+            let all: Vec<f64> = []
+            for w in rest { if decimal(w) is .Some(x) { all.push(x) } }
+            if all.len() == rest.len() {
+                if all.len() != 2 && all.len() != 3 { return .Err("a place is two numbers, x and z") }
+                v.n = [all[0], all[all.len() - 1]]
+                v.name = ""
+            } else if SIDES.any({ w => w == rest[0] }) && rest.len() <= 2 && (rest.len() == 1 || last.is_some()) {
+                v.name = rest[0].clone()
+                v.n = [std.num.min(big(last ?? 5.0), 200.0)]
+            }
+        }
+        "press" => {
+            if rest.is_empty() { return .Err("press which key?") }
+            v.n = [0.1]
+            // `press 2` is the key 2; `press jump 0.5` a time.
+            if last is .Some(s) { if rest.len() > 1 {
+                if !(s > 0.0 && s <= 30.0) { return .Err("a key is held for at most 30 s") }
+                v.n = [s]
+                v.name = before
+            } }
+        }
+        "look" => {
+            if rest.is_empty() { v.name = "around" }
+            if one_of(v.name, ["left", "right", "up", "down"]) { v.n = [45.0] }
+            if last is .Some(d) { if one_of(before, ["left", "right", "up", "down"]) {
+                v.name = before
+                v.n = [std.num.min(big(d), 360.0)]
+            } }
+        }
+        "take" | "use" | "jump" => {}
+        _ => if rest.is_empty() { return .Err("${v.word} needs a name behind it") }
+    }
+    .Ok(v)
+}
+fn one_of(w: str, l: [str]) -> bool { l.any({ x => x == w }) }
+const SIDES: [str; 4] = ["ahead", "back", "left", "right"]
+
+/// The number of a key by its name on the keyboard, as `app.KEY_*` has it.
+pub fn key_code(name: str) -> Option<u64> {
+    let n = std.text.ascii_lower_str(name)
+    if n.len() == 1 {
+        let c = n.byte(0).to_u64()
+        if c >= 97 && c <= 122 { return .Some(c - 93) }
+        if c == 48 { return .Some(39) }
+        if c >= 49 && c <= 57 { return .Some(c - 19) }
+    }
+    for k in KEYS { if std.text.ascii_lower_str(k.0) == n { return .Some(k.1) } }
+    .None
+}
+pub fn key_name(code: u64) -> str {
+    for k in KEYS { if k.1 == code { return k.0.clone() } }
+    if code >= 4 && code <= 29 { return std.text.from_utf8([(code + 61).to_u8()]) ?? "" }
+    if code == 39 { return "0" }
+    if code >= 30 && code <= 38 { return "${code - 29}" }
+    "key $code"
+}
+const KEYS: [(str, u64); 17] = [("Enter", 40), ("Escape", 41), ("Backspace", 42), ("Tab", 43), ("Space", 44), ("Comma", 54), ("Period", 55), ("Right", 79), ("Left", 80), ("Down", 81), ("Up", 82), ("LeftCtrl", 224), ("LeftShift", 225), ("LeftAlt", 226), ("Shift", 225), ("Ctrl", 224), ("Return", 40)]
+
+test "verbs are read with names, places and times" {
+    let .Verbs(l) = read_answer("go star 3; take star 3 within 40;wait 1.5 ; go 4 -7.5; go left 3; press jump+right 0.4; press 2; look; look up 20; go house 12; explore for 20", 0) else {
+        assert false
+        return
+    }
+    assert l.len() == 11 && l[10].n[0] == 20.0 && l[0].name == "star 3" && l[0].seconds == 20.0 && l[1].name == "star 3" && l[1].seconds == 40.0 && l[2].n[0] == 1.5
+    assert l[3].name.is_empty() && l[3].n[1] == -7.5 && l[4].name == "left" && l[4].n[0] == 3.0 && l[5].name == "jump+right" && l[5].n[0] == 0.4
+    assert l[6].name == "2" && l[7].name == "around" && l[8].name == "up" && l[8].n[0] == 20.0 && l[9].name == "house 12"
+}
+test "raw inputs and silence are answers too, and nonsense gets a reason" {
+    assert read_answer("  ", 0) is .Nothing
+    let .Raw(e) = read_answer("1:26:0:0 4:0:12:-3@2", 100) else {
+        assert false
+        return
+    }
+    assert e.len() == 2 && e[1].tick == 102 && e[1].y == -3.0
+    for t in ["fly home", "go", "wait nan", "wait 1e9", "wait 5000", "go star within 900", "press", "99:1:0:0", "talk", "go 1 2 3 4", "press jump 99"] {
+        let w = read_answer(t, 0)
+        assert w is .Wrong { .. }
+    }
+    assert read_answer("{\"action\":\"go mill\"}", 0) is .Wrong { why, .. } && why.contains("write the words")
+    let long = ""
+    for _ in 0..3000u64 { long.push("x") }
+    assert read_answer(long, 0) is .Wrong { .. }
+    let many = ""
+    for _ in 0..40u64 { many.push("wait;") }
+    assert read_answer(many, 0) is .Wrong { .. }
+}
+test "keys have names both ways" {
+    for c in [4u64, 26, 30, 39, 44, 225] { assert (key_code(key_name(c)) ?? 0) == c }
+    assert key_code("wonder").is_none()
+}
+/// Real lines, broken in up to six places. `games/fuzz` has no leave to start processes, which this package needs, so its parsers are fed here.
+fn broken(mut d: record.Dice, samples: [str]) -> str {
+    let l: Vec<u8> = []
+    l.append_move(std.bytes.of_str(samples[d.below(samples.len())]))
+    for _ in 0..d.below(6) + 1 {
+        let (at, how) = (d.below(l.len() + 1), d.below(4))
+        let o: Vec<u8> = []
+        for i in 0..l.len() {
+            if i == at {
+                if how == 0 { continue }
+                if how == 1 { o.push(d.below(256).to_u8()) } else if how == 2 { o.append_move(std.bytes.of_str(samples[d.below(samples.len())])) }
+            }
+            o.push(l[i])
+        }
+        l = o
+    }
+    std.text.from_utf8_lossy(l)
+}
+test "twenty thousand broken lines are read or refused with a reason, and never more than allowed comes out" {
+    let d = record.Dice.new(7, 0x66757a7a)
+    let samples: Vec<str> = ["go star 3; take star 3 within 40;wait 1.5", "go 4 -7.5; go left 3", "press jump+right 0.4;look up 20", "1:26:0:0 4:0:12:-3@2", "choose 2;talk Älva;use", "9999999999999999999999;-;;", "look left 1e309", "1:18446744073709551615:nan:-inf@99999999999999999999"]
+    let (read, refused) = (0u32, 0u32)
+    for _ in 0..20000u32 {
+        match read_answer(broken(mut d, samples), 100) {
+            .Nothing => {}
+            .Raw(l) => {
+                read += 1
+                assert l.len() <= 200 && !l.any({ e => e.tick < 100 || e.tick >= 7300 || !e.x.is_finite() || !e.y.is_finite() })
+            }
+            .Verbs(l) => {
+                read += 1
+                assert l.len() <= MANY && !l.any({ v => v.name.len() > NAME || !(v.seconds > 0.0 && v.seconds <= LONG) || v.n.any({ x => !x.is_finite() }) })
+            }
+            .Wrong { said, why } => {
+                refused += 1
+                assert why.len() >= 12 && why.len() < 400 && said.len() <= NAME + 8
+            }
+        }
+    }
+    assert read > 1000 && refused > 1000
+}
+test "a broken file of a finding is no finding, or one that can be played" {
+    let d = record.Dice.new(9, 0x66757a7a)
+    let samples: Vec<str> = ["# episode 3 0 senses=1\n# finding stuck 1.5 0 -2 10 200 no key moves it\n# player a 1\n12 1 26 0 0\n", "# finding goal nan inf 1 5 -3 x\n", "# finding \n# episode \n1 2 3", "12 1 26 0 0\n99999999999999999999 1 1 1 1\n"]
+    let n = 0u32
+    for _ in 0..5000u32 { if read_finding(broken(mut d, samples)).is_some() { n += 1 } }
+    assert n > 100
+    // Kept rounds.
+    let rounds: Vec<str> = ["# episode 3 0 senses=1\n# player a 1\n# verb 10 go star 1\n# mark 24 00ff 1.5 0 -2\n12 1 26 0 0\n# mark 324 01ff 1.5 nan -2\n", "# mark 18446744073709551616 x 1 2 3\n# episode 1\n"]
+    let m = 0u32
+    for _ in 0..5000u32 { if read_track(broken(mut d, rounds)) is .Some(t) {
+        m += 1
+        assert t.marks[t.marks.len() - 1].tick <= 2160000
+    } }
+    assert m > 100
+}

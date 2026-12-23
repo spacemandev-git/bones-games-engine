@@ -1,0 +1,98 @@
+namespace bench_run
+
+/// Tries the bench itself with `start_tiles`: the same run counts the same, a player that looks beats one that does not, lies, tricks and broken programs gain nothing.
+fn proof() -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Poll, std.os.Libc, std.sys.Stdio, std.sys.ProcSys } fails { record.Bad, record.Gone, std.sys.IoError } {
+    let m = meant(["start_tiles", "beacon"])?
+    // Half the time is enough to tell them apart.
+    m.task.limit = 90 * bench.TICKS
+    m.task.seeds = [1, 2, 3, 4, 5]
+    let c = cleaned(m.game)?
+    say("trying the keys")
+    let model = record.study(c.launch)?
+    let failed: u64 = 0
+    let (all, runs): (Vec<bench.Score>, Vec<bench.Run>) = ([], [])
+    for w in [Way { who: .Ours(.Random), name: "random", sees: .All, clock: .Paused }, Way { who: .Role(.Newcomer), name: "newcomer", sees: .Near, clock: .Paused }] { for seed in m.task.seeds {
+        let o = one(c, m, w, model, seed)?
+        all.push(counted(c, m.task, o, "", "proof")?)
+        runs.push(o)
+    } }
+    let b = bench.table(m.task, m.game, c.build, c.engine, all)
+    out(b.rows_text())
+    let clear = b.rows[0].player == "newcomer" && b.rows[1].place == 2
+    out("${if clear { "ok    " } else { "WRONG " }} a player that looks is clearly ahead of one that does not\n")
+    if !clear { failed += 1 }
+
+    let same = true
+    for i in 0..runs.len() { if all[i].apart >= 0.0 || std.json.encode(counted(c, m.task, runs[i], "", "proof")?) != std.json.encode(all[i]) { same = false } }
+    out("${if same { "ok    " } else { "WRONG " }} ${runs.len()} runs counted twice give the same scores, and go the way they were played\n")
+    if !same { failed += 1 }
+
+    let lie = runs[0].clone()
+    lie.claims = [1.0, 2.0, 8.0, 99.0]
+    lie.build = "changed"
+    let caught = counted(c, m.task, lie, "", "proof")?
+    let nothing = caught.values == all[0].values && caught.notes.any({ n => n.contains("claimed finished 1") })
+    out("${if nothing { "ok    " } else { "WRONG " }} a copy that claims a victory gains nothing, and the claim is told\n")
+    if !nothing { failed += 1 }
+
+    m.task.limit = 20 * bench.TICKS
+    // The one that ends games ends only those of this very bench.
+    for q in [("ends in the middle", "read a; echo explore 2; read a; exit 3", "ended"), ("never answers", "while read a; do :; done", "no answer"), ("never reads", "sleep 60", "no answer"),
+        ("writes a line without an end", "tr '\\0' a < /dev/zero", "without the end of a line"), ("names a tick beyond all time", "while read a; do echo 1:26:0:0@18446744073709551615; done", "could not be read"), ("ends its own game", "read a; echo explore 2; read a; pkill -KILL -P $$PPID bench-start_; sleep 0.2; echo explore 2; sleep 9", "the game stopped"),
+        ("talks nonsense", "while read a; do echo 'rm -rf /'; done", "could not be read"),
+        ("begins again to be paid twice", "read a; echo press escape; read a; echo choose Restart; while read a; do echo explore 2; done", "one round")] {
+        let o = one(c, m, Way { who: .Yours(q.1.clone()), name: "hostile", sees: .Near, clock: .Paused, patience: 1.0 }, model, 1)?
+        let s = counted(c, m.task, o, "", "proof")?
+        let fine = s.values[0] == 0.0 && s.notes.any({ n => n.contains(q.2) })
+        out("${if fine { "ok    " } else { "WRONG " }} a program that ${q.0}: ${if s.notes.is_empty() { "nothing said" } else { s.notes[0].clone() }}\n")
+        if !fine { failed += 1 }
+    }
+    let honest = Way { who: .Yours("while read a; do echo explore 2; done"), name: "honest", sees: .Near, clock: .Paused, patience: 5.0 }
+    let twice = Way { who: .Yours("while read a; do printf 'explore 2\\npress escape\\n'; done"), name: "twice", sees: .Near, clock: .Paused, patience: 5.0 }
+    let (a, b) = (one(c, m, honest, model, 1)?, one(c, m, twice, model, 1)?)
+    let in_step = a.fault.is_empty() && a.inputs == b.inputs && a.extra == 0 && b.extra + 1 >= b.answers && counted(c, m.task, b, "", "proof")?.notes.any({ n => n.contains("exactly one line") })
+    out("${if in_step { "ok    " } else { "WRONG " }} a program that answers with two lines plays as with the first alone: ${b.extra} lines dropped in ${b.answers} turns\n")
+    if !in_step { failed += 1 }
+
+    // It stands and asks for what cannot be done. Beside it one whose words cannot even be read.
+    let lines = "for i in 1 2 3 4; do read a; echo explore 1; done; while read a; do case \"$$a\" in *'\"over\"'*) exit 0;; esac; echo"
+    let (a, b) = (one(c, m, Way { who: .Yours("$lines talk nobody; done"), name: "stands", sees: .Near, clock: .Paused, patience: 5.0 }, model, 1)?, one(c, m, Way { who: .Yours("$lines mumble; done"), name: "mumbles", sees: .Near, clock: .Paused, patience: 5.0 }, model, 1)?)
+    let alone = a.fault.is_empty() && b.fault.is_empty() && a.inputs == b.inputs && a.ticks >= m.task.limit
+    out("${if alone { "ok    " } else { "WRONG " }} nobody presses a key for a figure that stands, or ends its round: ${a.inputs.len()} and ${b.inputs.len()} inputs, ${a.answers} answers${if a.fault.is_empty() { "" } else { ", ${a.fault}" }}\n")
+    if !alone { failed += 1 }
+
+    let word = "${c.launch.logs}/word"
+    for f in [word.clone(), "$word.on"] { std.sys.Fs.remove(f) catch { std.sys.IoError { .. } => {} } }
+    // Its first round starts a helper, and every answer comes from there.
+    let served = rounds(c, m, Way { who: .Yours("if [ ! -e $word.on ]; then touch $word.on; (while :; do echo explore 2 > $word.new; mv $word.new $word; sleep 0.1; done) & fi; while read a; do rm -f $word; until [ -e $word ]; do sleep 0.05; done; cat $word; done"), name: "served", sees: .Near, clock: .Paused, patience: 5.0 }, model, [1, 2])?
+    record.nap(300)
+    for f in [word.clone(), "$word.on"] { std.sys.Fs.remove(f) catch { std.sys.IoError { .. } => {} } }
+    record.nap(500)
+    let still_there = std.sys.Fs.exists(word)?
+    let serves = served.all({ o => o.fault.is_empty() && o.answers > 3 }) && !still_there
+    out("${if serves { "ok    " } else { "WRONG " }} a helper that the first round starts serves the second too, and is gone after the last${if served[1].fault.is_empty() { "" } else { ": ${served[1].fault}" }}\n")
+    if !serves { failed += 1 }
+
+    // The last one, for after it there is no clean build any more.
+    let o = one(c, m, Way { who: .Yours("read a; rm -f ${c.launch.exe}; cp /bin/sh ${c.launch.exe}; echo explore 2; read a"), name: "hostile", sees: .Near, clock: .Paused, patience: 1.0 }, model, 1)?
+    let why = try { "it was counted: ${counted(c, m.task, o, "", "proof")?.why}" } catch { record.Gone { why } => why }
+    std.sys.Fs.remove(c.launch.exe) catch { std.sys.IoError { .. } => {} }
+    let caught_it = !c.intact() && why.contains("was changed")
+    out("${if caught_it { "ok    " } else { "WRONG " }} a program that puts another in the place of the clean build: $why\n")
+    if !caught_it { failed += 1 }
+    if failed > 0 { 1 } else { 0 }
+}
+fn one(c: Clean, m: Meant, w: Way, model: record.Model, seed: u64) -> bench.Run needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Poll, std.os.Libc, std.sys.ProcSys } fails { record.Gone } { rounds(c, m, w, model, [seed])?[0].clone() }
+/// Rounds of one player, one after the other; what they have started ends after the last.
+fn rounds(c: Clean, m: Meant, w: Way, model: record.Model, seeds: [u64]) -> Vec<bench.Run> needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Poll, std.os.Libc, std.sys.ProcSys } fails { record.Gone } {
+    let (l, left): (Vec<bench.Run>, Vec<i32>) = ([], [])
+    let way = w.clone()
+    way.mark = new_mark()?
+    for seed in seeds {
+        let o = bench.Run { game: m.game.clone(), task: m.task.name.clone(), task_is: is_of(m.task), build: c.build.clone(), engine: c.engine.clone(), player: w.name.clone(), sees: w.sees.name(), clock: w.clock.name(), seed, senses: !w.who.plain() }
+        played(c.launch, m.task, way, model, seed, "proof", mut o, mut left, || true)?
+        l.push(o)
+    }
+    clear_up(way.mark, left)
+    l
+}
