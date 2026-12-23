@@ -40,6 +40,8 @@ pub struct KitDesc {
     pub touch_controls: bool = true
     /// The game pauses when the player goes to another window. False for a match that goes on without them.
     pub pause_away: bool = true
+    /// More items for the title, between Play and Settings, such as "Play together". `Kit.picked` tells which was chosen.
+    pub more: Vec<str> = []
     /// False leaves out clouds and air, for games seen from above or from the side.
     pub sky: bool = true
     pub weather: sky.Weather = sky.Weather.FAIR
@@ -80,6 +82,10 @@ pub struct Kit {
     /// A page of switches behind a button of the title screen, or none.
     pub page: Page = Page {}
     flipped: Option<(str, bool)> = Option.None
+    /// Which of `KitDesc.more` was chosen in the last frame.
+    pub picked: Option<u64> = Option.None
+    /// A page of the game stands in front, drawn between `begin` and `drawing`: the kit leaves out its own menu meanwhile.
+    pub aside: bool = false
     /// Ticks played since the last start.
     pub ticks: u64 = 0
     /// Metres from the eye to the last sharp shadow.
@@ -313,15 +319,16 @@ pub fn Kit.follow(mut k: Kit, who: [seq.Subject], cast: |math.Vec3, math.Vec3, f
 }
 /// The ray under the mouse or the first finger that is on no button, into the world as it was last filmed: from, unit direction. For `World.ray`.
 pub fn Kit.pointer(k: Kit) -> (math.Vec3, math.Vec3) {
-    let i = k.app.input
-    let (x, y) = (i.mouse_x, i.mouse_y)
-    for t in i.touches { if !k.ui.grabbed.contains(t.id) {
-        x = t.x
-        y = t.y
-        break
-    } }
+    let (x, y) = pointed(k.app.input, k.ui.touch, (k.ui.px, k.ui.py), k.ui.grabbed)
     let (w, h) = (k.app.w.to_f32().max(1.0), k.app.h.to_f32().max(1.0))
     (k.view.eye, ray_at(k.view, x / w, y / h, w / h))
+}
+/// Where the player points, in pixels. Under fingers the interface remembers the `last` place: a phone has no mouse to fall back on.
+fn pointed(i: app.Input, touch: bool, last: (f32, f32), grabbed: Vec<u32>) -> (f32, f32) {
+    for t in i.touches { if !grabbed.contains(t.id) { return (t.x, t.y) } }
+    // A tap shorter than a frame is gone already; only its coming down tells where it was.
+    for e in i.events { if e.kind == app.EV_TOUCH_DOWN && !grabbed.contains(e.code) { return (e.x, e.y) } }
+    if touch { last } else { (i.mouse_x, i.mouse_y) }
 }
 /// True on the frame the left button or a finger went down, but not on a button of the interface.
 pub fn Kit.clicked(k: Kit) -> bool {
@@ -356,6 +363,10 @@ pub fn Kit.play(mut k: Kit, name: str, p: mixer.Play) {
     k.agent.cue(name)
     let _ = k.mix.play(s, p)
 }
+
+/// Shakes the gamepad, deep and fine motor 0..1, unless the player switched it off. A game that does so says
+/// `k.settings.shakes = true` at its start, and the settings show the switch.
+pub fn Kit.rumble(k: Kit, low: f32, high: f32, seconds: f32) needs { rhi.Plat } { if k.settings.vibration && !k.agent.on { rhi.Plat.rumble(0, low, high, (seconds * 1000.0).to_u32()) } }
 
 /// Teaches the kit an effect: the name of a preset, or words such as `small puff of dust`.
 pub fn Kit.effect(mut k: Kit, name: str, words: str) {
@@ -488,6 +499,7 @@ fn Kit.listen(mut k: Kit) needs { rhi.Plat } {
     k.mix.set_bus(mixer.MUSIC, s.music)
     k.mix.set_bus(mixer.EFFECTS, s.effects)
     k.mix.set_bus(mixer.AMBIENCE, s.effects)
+    k.mix.set_bus(mixer.SPEECH, s.voices)
     if !k.agent.on { return k.mix.pump(k.app.dt) }
     let v: Vec<f32> = Vec.filled((k.app.dt * mixer.SR).round().to_u64() * 2, 0.0f32)
     k.mix.render(mut v)
@@ -497,12 +509,19 @@ fn Kit.listen(mut k: Kit) needs { rhi.Plat } {
 /// Turns the music up or down in energy, 0..1.
 pub fn Kit.intensity(mut k: Kit, x: f32) { if k.song is .Some(v) { k.mix.intensity(v, x) } }
 fn Kit.menus(mut k: Kit) needs { rhi.Plat } {
+    k.picked = .None
+    if k.aside { return }
     match k.menu {
         .Play => {}
         .Title => {
-            let items: Vec<str> = if k.page.title.is_empty() { ["@ui.play", "@ui.settings"] } else { ["@ui.play", k.page.title.clone(), "@ui.settings"] }
-            let pick = k.ui.title_screen(k.desc.title, k.desc.tagline, items, k.controls_text())
-            if pick is .Some(n) { if n == 0 { k.start() } else if n == 1 && !k.page.title.is_empty() { k.go(.Page) } else { k.open_settings(.Title) } }
+            let hint = k.controls()
+            let more = k.desc.more.len()
+            let items: Vec<str> = ["@ui.play"]
+            for m in k.desc.more { items.push(m.clone()) }
+            if !k.page.title.is_empty() { items.push(k.page.title.clone()) }
+            items.push("@ui.settings")
+            let pick = k.ui.title_screen(k.desc.title, k.desc.tagline, items, hint)
+            if pick is .Some(n) { if n == 0 { k.start() } else if n <= more { k.picked = .Some(n - 1) } else if n + 1 < items.len() { k.go(.Page) } else { k.open_settings(.Title) } }
         }
         .Page => if k.page_screen() { k.go(.Title) }
         .Pause => match k.ui.pause_screen() {
@@ -527,7 +546,7 @@ fn Kit.menus(mut k: Kit) needs { rhi.Plat } {
         }
         .Over => {
             let e = k.ending
-            let pick = k.ui.results_screen(e.title, e.stars, e.rows, ["@ui.retry", "@ui.menu"])
+            let pick = k.ui.results_screen(e.title, e.stars, e.rows, [if e.stars > 0 { "@ui.again" } else { "@ui.retry" }, "@ui.menu"])
             if pick is .Some(n) { if n == 0 { k.start() } else { k.go(.Title) } }
         }
     }
@@ -541,16 +560,27 @@ fn Kit.look_again(mut k: Kit) {
     let t = ui.themes()
     k.ui.set_look(t[std.num.min(k.settings.theme, t.len() - 1)], k.settings.access)
 }
-fn Kit.controls_text(k: Kit) -> str {
-    let out = "Move ${k.keys("forward")}${k.keys("left")}${k.keys("back")}${k.keys("right")}"
-    for b in k.settings.bindings.list { if b.action != "forward" && b.action != "back" && b.action != "left" && b.action != "right" { out.push("  ·  ${b.label} ${ui.key_name(b.key)}") } }
+/// The game's controls in one line, as the title shows them: for keys, for a gamepad or for fingers, whichever was used last.
+pub fn Kit.controls(mut k: Kit) -> str {
+    let walk: Vec<str> = [n.clone() for n in ["forward", "left", "back", "right"] if k.settings.bindings.list.any { b => b.action == n }]
+    if k.ui.touch {
+        // Everything else has a button with its name.
+        if !k.desc.touch_controls || walk.is_empty() { return "" }
+        return if k.desc.mouse_look { "Left thumb moves, right thumb looks" } else { "Left thumb moves" }
+    }
+    let names = [k.keys(n) for n in walk]
+    let gap = if (names.any { n => n.len() > 1 }) { " " } else { "" }
+    let out = if walk.is_empty() { "" } else if k.ui.pad { "Move Left stick" } else { "Move ${std.text.join(names, gap)}" }
+    for b in k.settings.bindings.list.clone() {
+        if walk.contains(b.action) { continue }
+        if !out.is_empty() { out.push("  ·  ") }
+        out.push("${b.label} ${k.keys(b.action)}")
+    }
     out
 }
-/// The key of an action as the player knows it, for hints: `Press ${k.keys("jump")}`.
-pub fn Kit.keys(k: Kit, name: str) -> str {
-    for b in k.settings.bindings.list { if b.action == name { return ui.key_name(b.key) } }
-    ""
-}
+/// What the player presses for an action, for hints: `Press ${k.keys("jump")}`. It is the key, the gamepad's button if that was
+/// used last, or under fingers the label on its button; empty when it has none because `KitDesc.touch_controls` is off.
+pub fn Kit.keys(mut k: Kit, name: str) -> str { if k.ui.touch && !k.desc.touch_controls { "" } else { k.ui.control(k.settings.bindings, name) } }
 /// Where a file of the game is, natively and in the browser.
 pub fn Kit.path(k: Kit, file: str) -> str needs { rhi.Plat } {
     if file.starts_with("/") || rhi.Plat.is_web() != 0 || k.desc.assets.is_empty() || (app.env("BONES_ASSETS").is_some() && !k.desc.assets.starts_with("/")) { file.clone() } else { "${k.desc.assets}/$file" }

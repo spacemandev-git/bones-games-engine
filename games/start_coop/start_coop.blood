@@ -1,7 +1,7 @@
 /// A game for two over the network: carry a blanket between you, catch the owlets that jump from the tree, fill the nest.
 /// Alone, a bot holds the other end. The rules are in `rules.blood`, the garden is `assets/garden.scene`.
 ///
-/// Together:   tools/net-two.sh start_coop                      two windows on this machine
+/// Together:   "Play together" in the title, or tools/net-two.sh start_coop for two windows on this machine
 ///             BONES_NET=host BONES_ROOM=OWLETS build/start_coop      and the other with BONES_NET=join
 /// Further away, and in browsers: see BONES_RELAY in engine/net/README.md.
 /// For scripts: BONES_AUTO=1 plays by itself (2 stands still), BONES_TICKS=n stops after tick n and prints its hash.
@@ -36,6 +36,11 @@ pub struct Game {
     /// The grafts, mods that players add, and how we meet somebody who has others: see grafts.blood.
     shelf: graft.Shelf
     door: Door
+    /// How we enter, as BONES_NET says it, and the code of the room, or "" for a new one.
+    mode: str
+    at: str
+    /// What was typed so far on the page "Play together".
+    code: str = ""
 }
 fn number(s: Option<str>) -> u64 { std.num.parse_u64(s ?? "") ?? 0 }
 
@@ -53,9 +58,11 @@ pub fn init() -> Game needs { rhi.Host, rhi.Plat, rhi.Net } {
     }
     let cloth: [u32; 2] = [k.batch.add_mesh(squares(0), geo.Material { albedo: math.Vec3.new(0.78, 0.07, 0.06), rough: 0.9 }), k.batch.add_mesh(squares(1), geo.Material { albedo: math.Vec3.new(0.86, 0.83, 0.76), rough: 0.9 })]
     let ring = k.batch.add_mesh(circle(), geo.Material { albedo: math.Vec3.new(1.0, 0.95, 0.75), emissive: math.Vec3.new(0.9, 0.75, 0.35), rough: 0.9 })
+    // A browser reaches others only through a relay.
+    if rhi.Plat.is_web() == 0 || app.env("BONES_RELAY").is_some() { k.desc.more = ["Play together"] }
     // The room is entered when the grafts are there: its host wants to know which.
     let door = if app.env("BONES_NET").is_some() { Door.Waits } else { Door.Open }
-    let g = Game { k, level: l, online: net.Online.enter(room(0), "", ""), yard: Yard.new(7), bodies, cloth, ring, auto: number(app.env("BONES_AUTO")), stop: number(app.env("BONES_TICKS")).to_u32(), shelf, door }
+    let g = Game { k, level: l, online: net.Online.enter(room(0), "", ""), yard: Yard.new(7), bodies, cloth, ring, auto: number(app.env("BONES_AUTO")), stop: number(app.env("BONES_TICKS")).to_u32(), shelf, door, mode: app.env("BONES_NET") ?? "", at: app.env("BONES_ROOM") ?? "" }
     for _ in 0..20u32 { g.walk() }
     g
 }
@@ -66,7 +73,31 @@ fn stage(mut k: kit.Kit) -> kit.Level needs { rhi.Host, rhi.Plat } {
     k.effect("dust", "small puff of brown dust")
     kit.Level.open(k, "garden")
 }
-fn room(delay: u32) -> net.RoomDesc { net.RoomDesc { game: "bones owlets", version: 1, name: "keeper", rollback: net.RollbackDesc { players: 2, hold: HOLD, delay } } }
+fn room(delay: u32) -> net.RoomDesc { net.RoomDesc { game: "bones owlets", version: 1, name: "keeper", members: 2, rollback: net.RollbackDesc { players: 2, hold: HOLD, delay } } }
+/// The page "Play together": open a room, or join one with its code.
+fn Game.together(mut g: Game) needs { rhi.Plat, rhi.Net } {
+    let u = g.k.ui
+    let (mode, back) = ("", u.back)
+    u.dialog("together", ui.Area { w: .Px(400.0), gap: 12.0 })
+    u.heading("Play together")
+    if u.button_as("Host a game", ui.Button { tone: .Accent }) { mode = "lan-host" }
+    u.offer_last()
+    if u.touch { u.text("To join, a keyboard is needed for the code of the room.") } else {
+        u.text("Or type the code that stands on your friend's screen:")
+        let entered = u.field("Room code", mut g.code, "ABCD-EFGH-JKLM-NPQR")
+        if (u.button_as("Join", ui.Button { off: g.code.trim().is_empty() }) || entered) && !g.code.trim().is_empty() { mode = "lan-join" }
+    }
+    if u.button_as("@ui.back", ui.Button { tone: .Quiet }) { back = true }
+    u.close()
+    g.k.ui = u
+    if back || !mode.is_empty() { g.k.aside = false }
+    if mode.is_empty() { return }
+    // With BONES_RELAY set the same room is reached through the relay.
+    g.online.leave()
+    g.mode = mode.clone()
+    g.at = if mode == "lan-join" { g.code.trim() } else { "" }
+    g.door = .Waits
+}
 /// Leaves the room, if there is one, and goes on alone with a bot.
 fn Game.part(mut g: Game) needs { rhi.Plat, rhi.Net } {
     g.online.leave()
@@ -133,7 +164,8 @@ fn Game.meet(mut g: Game) needs { rhi.Plat, rhi.Net } {
         .Left(name) => app.log("net: $name left, a bot takes over")
         .Closed(why) => {
             app.log("net: closed: $why")
-            if r.wanted.is_empty() { g.k.ui.toast(why, .Info, .Warn) }
+            // Such as "The room is full.": a third person would only watch, and has a blanket of their own instead.
+            if r.wanted.is_empty() { g.k.ui.toast("$why You play on with a bot.", .Info, .Warn) }
             closed = true
         }
         .Desync { with, at } => app.log("net: DESYNC with $with at tick ${at.tick}")
@@ -292,7 +324,7 @@ fn Game.hud(mut g: Game) {
     for i in 0..y.misses { u.icon(.Heart, 24.0, if i + y.missed < y.misses { ui.rgb(0xff5d6c) } else { ui.rgba(0x1a1020, 0.55) }) }
     u.close()
     u.close()
-    let line = if room.state == .Joining { "Looking for room ${room.code}" } else if room.state == .Lobby { "Room ${room.code}: waiting for a friend. Dash starts with a bot" } else if y.tick < y.said_until { y.said.clone() } else if y.tick < 420 { "Hold the blanket under the ring, one of you on each side" } else { "" }
+    let line = if room.state == .Joining && g.k.ticks > 600 { "No answer from room ${net.show_code(room.code)} yet. Is the code right?" } else if room.state == .Joining { "Looking for room ${net.show_code(room.code)}" } else if room.state == .Lobby { "Room ${net.show_code(room.code)}: waiting for a friend. ${if u.touch { "Dash" } else { u.control(g.k.settings.bindings, "dash") }} starts with a bot" } else if y.tick < y.said_until { y.said.clone() } else if y.tick < 420 { "Hold the blanket under the ring, one of you on each side" } else { "" }
     if !line.is_empty() {
         u.open("line", ui.Area { anchor: .Bottom, dy: 30.0 })
         u.scene_text(line, 20.0)
@@ -317,6 +349,8 @@ fn Game.finish(mut g: Game) needs { rhi.Plat } {
 
 pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat, rhi.Net, std.tasks.Tasks } {
     if !g.k.begin() { return }
+    if g.k.picked is .Some(_) { g.k.aside = true }
+    if g.k.aside { g.together() }
     let dt = g.online.begin()
     g.mods()
     // Other grafts bring other files: open the garden again with them.
