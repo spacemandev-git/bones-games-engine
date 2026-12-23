@@ -143,6 +143,7 @@ With 4,000 players spread out an action took 344 ms until half of the neighbours
 
 - **It has not met the internet.** Delay and loss were acted out. No finished game with real people has run on it.
 - **Nobody independent has checked the cryptography** of rooms, sessions and accounts. Send no secrets over them, and do not trust them with more than a game.
+- **The code of a room is its only key.** Whoever has it and a changed program can speak as any other player, take over as host and open the lock that `room.locked` closes. To be rid of somebody, open a room with a new code.
 - **A large flood can still make a server or a relay unreachable.** What a stranger can make grow has a limit, but the line to the machine has one too. A flood can also keep people from logging in with a password from a place that is new to their account.
 - A power cut costs about the last second. The whole world is in the server's memory and on one machine: send copies elsewhere.
 - Accounts never expire. No payment, no matchmaking, no mail: who forgets a password gets a new one from you, with `realm-data`.

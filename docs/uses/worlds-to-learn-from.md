@@ -131,7 +131,7 @@ Use Pillow or another image library for the pictures, as here. `world_data.pictu
 - **Glass, smoke, rain and mirrors** have no distance or motion of their own; the label shows the solid surface behind, or the surface of the mirror. `marks` tells where.
 - **It is a game.** A model learns the physics, light and people that the game has, not nature. The players that come with it do not act like people.
 - **Size**: about 0.43 MB a moment with all labels at 256 × 256, 0.12 MB for the picture alone. The recorder says before it starts what it will need.
-- **Speed** hangs on the game, the labels and the machine. The recorder prints its own. A busy M4 Mac recorded 1.02 hours of play in an hour at 256 × 256 with all labels, four games at once. Try a minute before you plan a week.
+- **Speed** hangs on the game, the labels and the machine. The recorder prints its own. An M4 Mac that was busy with other work recorded 3.9 hours of play in an hour: 8 episodes of 30 seconds at 256 × 256 with all labels, four games at once, 4,800 pictures and 2.1 GB in 74 seconds. Short episodes come out slower, for each game has to start. Try a minute before you plan a week.
 - What you record from your own game is yours. Models and sounds of others must allow it, and other people's play needs their consent: [Whose data it is](../WORLD_DATA.md#whose-data-it-is).
 
 Every file, field and unit is described in [WORLD_DATA.md](../WORLD_DATA.md).

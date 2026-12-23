@@ -11,7 +11,7 @@ Two different things. Choose before you write a rule, because the rules are buil
 | Accounts, saving | no | yes |
 | Begin with | `tools/bones new NAME --kind coop` | `tools/bones new NAME --kind world` |
 
-**For strangers always the server.** A room believes its players: whoever changes their own game can cheat. No public codes, no matchmaking on top of rooms. Say so when your user wants a public game with them.
+**For strangers always the server.** A room believes its players: whoever changes their own game can cheat. No public codes, no matchmaking on top of rooms. `room.kick` and `room.locked = true` hold when the host changes, but not against a changed program that has the code: it can take over as host and open the lock. To be rid of somebody, open a room with a new code. Say so when your user wants a public game with them.
 A game that exists and was made for one player: rooms are the shorter way when its whole state fits into `save` and `load` and `tick` has no clock and no chance of its own.
 
 ## A room

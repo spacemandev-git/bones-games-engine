@@ -14,7 +14,7 @@ counts ticks for you. For `needs { std.tasks.Tasks }`, `main` provides `std.task
 
 **Others:** [a guard that notices me](#a-guard-that-notices-me), [enemies that find their way round walls](#enemies-that-find-their-way-round-walls), [somebody to talk to](#somebody-to-talk-to), [two players over the net](#two-players-over-the-net), [a world on a server that a thousand players share](#a-world-on-a-server-that-a-thousand-players-share).
 
-**Screen, sound and story:** [a health bar](#a-health-bar), [a pause menu](#a-pause-menu), [save the game](#save-the-game), [music that follows the danger](#music-that-follows-the-danger), [footsteps that fit the ground](#footsteps-that-fit-the-ground), [a cutscene](#a-cutscene).
+**Screen, sound and story:** [a platform game in pixels](#a-platform-game-in-pixels), [a health bar](#a-health-bar), [a pause menu](#a-pause-menu), [save the game](#save-the-game), [music that follows the danger](#music-that-follows-the-danger), [footsteps that fit the ground](#footsteps-that-fit-the-ground), [a cutscene](#a-cutscene).
 
 ## A door that opens when I come near
 Packages: `geo` `gfx` `math` `rhi`
@@ -504,6 +504,37 @@ impl realm.World for Town {
 }
 ```
 Change `step` and what `put` sends to have more than dots; `mail` gets their words, which go with `s.tell` to those near, never to all. The player's side, once a frame: `v.pump(now)`, `for _ in 0..v.steps() { v.client.drive(mut me, v.uid, keys) }`, `v.flush(now)`, with `v` from `realm.Visit.open`; draw the others where `v.client.sample(id)` says. The server is a package of its own, as `games/realm_demo`. [engine/realm](../engine/realm/README.md) says the rest.
+
+## A platform game in pixels
+Packages: `app` `rhi` `sprite` `ui`
+```blood
+const CAVE: [str; 9] = ["................", "................", "...........===..", "................", "......===.......", "g..............g", "#..............#", "#..........ggggg", "#gggggggggg#####"]
+pub struct Cave { pub me: sprite.Walker, pub map: sprite.Tiles, batch: sprite.Batch, hero: u32, eye: sprite.Camera = sprite.Camera { min_h: 144.0, bounds: ui.rect(0.0, 0.0, 256.0, 144.0) } }
+pub fn Cave.new() -> Cave {
+    let b = sprite.Batch.new()
+    let hero = b.sheet.add(sprite.Art.from_text(["..rrrr..", ".rrrrrr.", ".rwkwkr.", ".rwwwwr.", "..bbbb..", ".bbbbbb.", ".b.bb.b.", "..k..k.."], [("r", 0xd8402f), ("w", 0xf4d6b0), ("k", 0x1c1a24), ("b", 0x3f7fd0)]))
+    let map = sprite.Tiles.new(16, 9, .Square, 16.0, 16.0)
+    for t in [("#", [(0i32, 16i32, 0x6b4632u32), (6, 1, 0x5a3a2a)]), ("g", [(0, 16, 0x6b4632), (0, 4, 0x63b04a)]), ("=", [(0, 3, 0xc08a4a), (3, 1, 0x7d5328)])] {
+        let a = sprite.Art.new(16, 16)
+        for s in t.1 { a.rect(0, s.0, 16, s.1, ui.rgb(s.2)) }
+        map.fill_text(CAVE, [(t.0.clone(), map.add(sprite.Kind { cells: [b.sheet.add(a)], solid: if t.0 == "=" { .Top } else { .Full }, opaque: t.0 != "=" }))])
+    }
+    Cave { me: sprite.Walker { x: 32.0, y: 100.0, w: 6.0, h: 8.0 }, map, batch: b, hero }
+}
+/// Every tick.
+pub fn Cave.tick(mut c: Cave, i: app.Input) {
+    c.me.step(c.map, [], sprite.Feel {}, sprite.Wish { move_x: i.axis(app.KEY_A, app.KEY_D), jump: i.hit(app.KEY_SPACE), hold: i.held(app.KEY_SPACE) }, 1.0 / 60.0)
+}
+/// Every picture. `paint` comes from `sprite.Painter.new()`; submit the commands afterwards.
+pub fn Cave.draw(mut c: Cave, mut paint: sprite.Painter, w: u32, h: u32, mut cmd: rhi.Cmd) needs { rhi.Host } {
+    c.batch.begin(c.eye.view(w, h))
+    for k in 0..9u32 { c.batch.rect(ui.rect(0.0, k.to_f32() * 16.0, 256.0, 16.0), ui.rgb(0x2b3a67).mix(ui.rgb(0xf0a070), k.to_f32() / 8.0), -1, 1.0) }
+    c.batch.tiles(c.map, 0, false)
+    c.batch.put(sprite.Sprite { cell: c.hero, x: c.me.x, y: c.me.y, layer: 1 })
+    paint.draw(mut c.batch, sprite.Sky {}, mut cmd)
+}
+```
+Change the map, a sign for each square of 16 pixels, and `sprite.Feel { jump: 70.0 }` for higher jumps. In a larger map, `c.eye.follow(c.me.x, c.me.y, 5.0, 1.0 / 60.0)` in every tick. Pictures from files, lights and enemies: `games/sprite_demo`. With menus and a goal: `tools/bones new NAME --kind tiles`.
 
 ## A health bar
 Packages: `logic` `ui`

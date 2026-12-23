@@ -71,7 +71,9 @@ goals 10/10: star 1 at 11.1 s, star 2 at 57.5 s, … beacon at 102.0 s; controls
 
 ## A platform game
 
-`games/sprite_demo` holds one: run, jump, planks, a lift, crates, slimes, thirty coins, a flag. Start it with `tools/play.sh sprite_demo`; Tab changes to a village seen from above, where a click finds the way.
+The smallest one is 25 lines, with its pictures and its map: [a platform game in pixels](../RECIPES.md#a-platform-game-in-pixels). It shows what every 2D game is made of: an atlas of small pictures, a layer of tiles, a body that runs and jumps, a camera.
+
+`games/sprite_demo` holds a whole one: run, jump, planks, a lift, crates, slimes, thirty coins, a flag. Start it with `tools/play.sh sprite_demo`; Tab changes to a village seen from above, where a click finds the way.
 To make it yours, copy it under a name of your own:
 ```sh
 cp -r games/sprite_demo games/my_plat
