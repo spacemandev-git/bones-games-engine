@@ -74,9 +74,14 @@ pub struct Game {
     yaw: f32 = 0.35
     pitch: f32 = -0.03
     dist: f32 = 6.6
+    /// How far the camera has gone round and how near it has come, because rock hid the explorer.
+    round: f32 = 0.0
+    near: f32 = 1.0
     eye: math.Vec3 = math.Vec3 { x: 3.0, y: 1.7, z: 27.0 }
     look: math.Vec3 = math.Vec3 { x: 0.0, y: 2.0, z: 19.0 }
     near_shrine: f32 = 0.0
+    /// Seconds she has pushed against something without getting on.
+    held: f32 = 0.0
     /// Seconds since the wheel was turned; negative before.
     open: f32 = -1.0
     contacts: u8 = 3
@@ -85,9 +90,8 @@ pub struct Game {
     touch_a: Vec<app.Touch> = []
     tap: f32 = 0.0
     quality: u32 = 2
-    /// Share of the full size drawn, and the slow frames that lower it.
-    size: f32 = 1.0
-    slow: f32 = 0.0
+    /// Share of the full size drawn.
+    pace: app.Pace = app.Pace { least: 0.5, step: 0.1 }
     chosen: bool = false
     // Sound.
     mix: mixer.Mixer
@@ -150,7 +154,7 @@ pub fn init() -> Game needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
     let size: f32 = if app.env("BONES_LIGHT") is .Some(_) { 0.65 } else { 1.0 }
     if moments.len() + views.len() > 0 && app.env("DYNAMIC") is .None { f.post.target_ms = 0.0 }
     Game {
-        size
+        pace: app.Pace { level: size, least: 0.5, most: size, step: 0.1 }
         app: a, film: crew, moments, stone: Stone.new(f), wet: Wet.new(f), batch: gfx.Batch.new(f), baker: mat.Baker.new(), frame: f, land, wall: Wall.new(), views, started: rhi.Plat.now_ms()
         garden: Garden { scatter: foliage.Scatter.new(foliage.Planting { kinds, rules: [] }, tiny) }
         loading: rhi.pipeline(rhi.PipelineDesc { vs: sh, fs: sh, layouts: [layout], targets: [rhi.Target { format: rhi.Format.BGRA8 }] }), load_uni, load_group: rhi.group(layout, [rhi.Bind.buffer(0, load_uni)])
@@ -321,10 +325,14 @@ fn footing(land: geo.Heights, x: f32, z: f32, y: f32) -> f32 {
 fn Game.allowed(g: Game, from: math.Vec3, to: math.Vec3) -> bool {
     let h = footing(g.land, to.x, to.z, from.y)
     let run = (to.x - from.x).hypot(to.z - from.z)
-    if h - from.y > 0.10 + run * 1.3 || from.y - h > 0.45 + run * 1.6 { return false }
+    // Who is held up climbs steeper after a moment: there are hollows that one slides into and could not leave.
+    let more = (g.held - 0.6).clamp(0.0, 1.4)
+    if h - from.y > 0.10 + run * 1.3 + more || from.y - h > 0.45 + run * 1.6 + more { return false }
     if water_at(to.z) - h > 1.12 { return false }
     if to.z > 34.0 || to.z < -62.0 { return false }
     if to.y < 5.0 && to.x.abs() > wall_half(to.z, to.x.signum()) - 1.2 { return false }
+    // Higher up the rock itself is the border.
+    if !g.wall.clear_of(v3(to.x, h, to.z)) && g.wall.clear_of(from) { return false }
     if (to.x - SHRINE.x).hypot(to.z - SHRINE.z) < 1.12 && (to.x - SHRINE.x).hypot(to.z - SHRINE.z) < (from.x - SHRINE.x).hypot(from.z - SHRINE.z) { return false }
     true
 }
@@ -449,6 +457,7 @@ fn Game.play(mut g: Game, dt: f32) needs { rhi.Plat } {
     walk_on(mut g.hero[0], g.land, go, look, dt, y)
     let now = g.slide(at, g.hero[0].actor.walker.at)
     g.hero[0].actor.walker.at = now
+    g.held = if speed > 0.2 && now.distance(at) < speed * dt * 0.2 { std.f32.min(g.held + dt, 2.0) } else { std.f32.max(g.held - dt * 2.0, 0.0) }
     g.steps(now, deep, speed, dt)
     g.camera(w, now, dt)
 }
@@ -487,23 +496,16 @@ fn Game.steps(mut g: Game, at: math.Vec3, deep: f32, speed: f32, dt: f32) {
         if g.trail.len() > 5 { let _ = g.trail.remove(0) ?? at }
     }
 }
-/// A gentle camera: behind the explorer when steered, slow pictures of its own before that.
-fn Game.camera(mut g: Game, w: Wish, at: math.Vec3, dt: f32) {
-    g.yaw -= w.look_x
-    g.pitch = (g.pitch - w.look_y).clamp(-1.0, 0.55)
-    g.dist = (g.dist * (1.0 - w.zoom * 0.08)).clamp(2.2, 11.0)
-    let heading = g.hero[0].actor.walker.yaw
-    let going = g.hero[0].actor.walker.go.forward
-    if !g.played {
-        // Swing slowly round the way the path leads.
-        let lead = if g.time < 5.0 { 0.33 } else { heading + 0.42 * (g.time * 0.11 + 0.7).sin() }
-        g.yaw += wrap(lead - g.yaw) * (1.0 - (-dt * 0.45).exp())
-        let tilt = if g.time < 5.0 { 0.10 } else { -0.06 + 0.10 * (g.time * 0.13).sin() }
-        g.pitch += (tilt - g.pitch) * (1.0 - (-dt * 0.5).exp())
-        g.dist += (5.4 + 1.6 * (g.time * 0.09 + 1.2).sin() - g.dist) * (1.0 - (-dt * 0.4).exp())
-    } else if w.look_x == 0.0 && going > 0.3 && g.still < 0.5 { g.yaw += wrap(heading - g.yaw) * (1.0 - (-dt * 0.55).exp()) * step_to(2.6, 1.6, wrap(heading - g.yaw).abs()) }
-    let back = v3(g.yaw.sin() * g.pitch.cos(), -g.pitch.sin(), g.yaw.cos() * g.pitch.cos())
-    let side = v3(g.yaw.cos(), 0.0, -g.yaw.sin())
+/// How much of the way from the explorer to the camera, 0..1, no rock stands in.
+fn Game.sight(g: Game, from: math.Vec3, to: math.Vec3) -> f32 {
+    let free = g.wall.free(from, to)
+    for r in g.rocks { if r.w > 0.5 { free = std.f32.min(free, past(r, from, to)) } }
+    free
+}
+/// What the camera turns about, over the shoulder, and where it stands when it looks along `yaw`.
+fn Game.stand(g: Game, at: math.Vec3, yaw: f32) -> (math.Vec3, math.Vec3) {
+    let back = v3(yaw.sin() * g.pitch.cos(), -g.pitch.sin(), yaw.cos() * g.pitch.cos())
+    let side = v3(yaw.cos(), 0.0, -yaw.sin())
     let focus = at.add(v3(0.0, 1.45, 0.0)).add(side.scale(0.55))
     let eye = focus.add(back.scale(g.dist))
     // Stay inside the gorge and above ground, water and log.
@@ -519,6 +521,42 @@ fn Game.camera(mut g: Game, w: Wish, at: math.Vec3, dt: f32) {
         if q.y < low { eye.y += (low - q.y) * (6.0 / k.to_f32()) * 0.6 }
     }
     eye.y = std.f32.max(eye.y, std.f32.max(g.land.height(eye.x, eye.z) + 0.45, water_at(eye.z) + 0.35))
+    (focus, eye)
+}
+/// A gentle camera: behind the explorer when steered, slow pictures of its own before that.
+fn Game.camera(mut g: Game, w: Wish, at: math.Vec3, dt: f32) {
+    g.yaw -= w.look_x
+    g.pitch = (g.pitch - w.look_y).clamp(-1.0, 0.55)
+    g.dist = (g.dist * (1.0 - w.zoom * 0.08)).clamp(2.2, 11.0)
+    let heading = g.hero[0].actor.walker.yaw
+    let going = g.hero[0].actor.walker.go.forward
+    if !g.played {
+        // Swing slowly round the way the path leads.
+        let lead = if g.time < 5.0 { 0.33 } else { heading + 0.42 * (g.time * 0.11 + 0.7).sin() }
+        g.yaw += wrap(lead - g.yaw) * (1.0 - (-dt * 0.45).exp())
+        let tilt = if g.time < 5.0 { 0.10 } else { -0.06 + 0.10 * (g.time * 0.13).sin() }
+        g.pitch += (tilt - g.pitch) * (1.0 - (-dt * 0.5).exp())
+        g.dist += (5.4 + 1.6 * (g.time * 0.09 + 1.2).sin() - g.dist) * (1.0 - (-dt * 0.4).exp())
+    } else if w.look_x == 0.0 && going > 0.3 && g.still < 0.5 { g.yaw += wrap(heading - g.yaw) * (1.0 - (-dt * 0.55).exp()) * step_to(2.6, 1.6, wrap(heading - g.yaw).abs()) }
+    // Past the rock on the side that takes the least way; nearer only if no side is free.
+    let chest = at.add(v3(0.0, 1.45, 0.0))
+    let (round, near) = (0.0f32, g.sight(chest, g.stand(at, g.yaw).1))
+    if near < 1.0 {
+        let hand = if g.round < 0.0 { -1.0f32 } else { 1.0 }
+        for k in 0..8u32 {
+            let a = hand * if k % 2 == 0 { 0.2f32 } else { -0.2 } * (k / 2 + 1).to_f32()
+            let free = g.sight(chest, g.stand(at, g.yaw + a).1)
+            if free > near + 0.05 {
+                round = a
+                near = free
+            }
+            if near == 1.0 { break }
+        }
+    }
+    g.round += (round - g.round) * (1.0 - (-dt * 3.0).exp())
+    g.near += (std.f32.max(near, 0.3) - g.near) * (1.0 - (-dt * 3.0).exp())
+    let (focus, eye) = g.stand(at, g.yaw + g.round)
+    eye = focus.lerp(eye, g.near)
     let aim = focus.add(v3(0.0, 0.25 * g.dist * g.pitch.max(0.0), 0.0))
     if g.open > 2.6 && g.open < 21.0 {
         // The temple wakes: first its face, then the river in flower.
@@ -646,12 +684,8 @@ pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat } {
     } else { g.advance(g.app.dt) }
     let (eye, look) = if g.views.len() > 0 { g.views[g.view_at] } else { (g.eye, g.look) }
     // A machine that cannot keep up draws fewer pixels, step by step, unless the visitor chose.
-    if g.app.dt > 0.021 && g.time > 2.0 && !g.film.on { g.slow += g.app.dt } else { g.slow = std.f32.max(g.slow - g.app.dt * 0.6, 0.0) }
-    if g.slow > 1.2 && g.size > 0.5 {
-        g.size -= 0.1
-        g.slow = 0.0
-    }
-    g.frame.post.scale = if g.chosen { [0.55f32, 0.75, 1.0][g.quality.to_u64()] } else { g.size }
+    if g.time > 2.0 && !g.film.on { let _ = g.pace.tick(g.app.dt) }
+    g.frame.post.scale = if g.chosen { [0.55f32, 0.75, 1.0][g.quality.to_u64()] } else { g.pace.level }
     let env = g.env
     env.exposure = step_to(-0.2, 1.4, g.time)
     let cam = gfx.Camera { eye, target: look, fov: 0.86, near: 0.08 }
