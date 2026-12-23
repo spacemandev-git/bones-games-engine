@@ -11,7 +11,7 @@ impl World for Diary {
         w.log.push("+$uid")
         s.put(uid, 1, uid, (uid % 32).to_f32(), (uid / 32).to_f32(), [uid.to_i32(), 0])
         s.look(uid, (uid % 32).to_f32(), (uid / 32).to_f32())
-        s.tell(0, ENTERED, [(uid & 255).to_u8()], true)
+        let _ = s.tell(0, ENTERED, [(uid & 255).to_u8()], true)
     }
     fn leave(mut w: Diary, mut s: net.Server, uid: u32) {
         w.log.push("-$uid")
@@ -22,7 +22,7 @@ impl World for Diary {
         assert m.from == uid && m.call < 65000
     }
     fn tick(mut w: Diary, mut s: net.Server, tick: u32) {
-        for v in 0..w.loud { s.tell(0, 9, Vec.filled(1000, 7u8), true) }
+        for v in 0..w.loud { let _ = s.tell(0, 9, Vec.filled(1000, 7u8), true) }
         for id in 1..65u32 { if s.input(id) is .Some(q) { s.put(id, 1, id, (id % 32).to_f32(), (id / 32).to_f32(), [id.to_i32(), q.to_i32()]) } }
     }
 }
@@ -43,6 +43,11 @@ fn Bot.how(b: Bot) -> Option<u8> {
 fn town(players: u64, per_address: u64) -> Gate {
     Gate.new(RealmDesc { game: "test", players, per_address, server: net.ServerDesc { fields: 2 } }, [9u8; 32], [8u8; 32], (std.crypto.SipKey.from_bytes([1u8; 16]), std.crypto.SipKey.from_bytes([3u8; 16])))
 }
+fn Gate.whole(mut g: Gate, mut w: Diary, now: u64) needs { std.tasks.Tasks } {
+    g.step(mut w, now)
+    g.look(now)
+    g.finish(now)
+}
 /// One tick with everything on the way delivered at once.
 fn turn(mut g: Gate, mut w: Diary, mut bots: Vec<Bot>, now: u64) needs { std.tasks.Tasks } {
     for b in mut bots {
@@ -50,12 +55,13 @@ fn turn(mut g: Gate, mut w: Diary, mut bots: Vec<Bot>, now: u64) needs { std.tas
         b.s.flush(now, mut out)
         for p in move out { g.heard(now, b.from, move p) }
     }
-    g.step(mut w, now)
+    g.whole(mut w, now)
     let place: Map<u64, u64> = Map.new<u64, u64>()
     for i in 0..bots.len() { place.insert(bots[i].from, i) }
     for p in move std.mem.take(mut g.out) { if place.lookup(p.0) is .Some(i) { bots[i].take(now, p.1) } }
     for i in 0..g.guests.len() {
         let from = g.guests[i].from
+        for p in move std.mem.take(mut g.guests[i].aside) { if place.lookup(p.0) is .Some(k) { bots[k].take(now, p.1) } }
         for p in move std.mem.take(mut g.guests[i].out) { if place.lookup(from) is .Some(k) { bots[k].take(now, p) } }
     }
 }
@@ -63,7 +69,7 @@ fn Bot.take(mut b: Bot, now: u64, p: [u8]) {
     b.got += 1
     b.bytes.push_bytes(p)
     let _ = b.s.receive(now, p)
-    for m in move std.mem.take(mut b.s.mail) { if m.call == CALL_SNAPSHOT { let _ = b.client.read(m.data) } else { b.told.push(move m) } }
+    for m in move std.mem.take(mut b.s.mail) { if m.call == net.CALL_SNAPSHOT { let _ = b.client.read(m.data) } else { b.told.push(move m) } }
 }
 /// A packet that names somebody's session and is nothing.
 fn junk_for(id: u32, k: u64) -> Vec<u8> {
@@ -103,7 +109,7 @@ fn parade() -> Vec<u64> needs { std.tasks.Tasks } {
     let (g, w) = (town(200, 200), Diary {})
     let bots = crowd(g, 90)
     for t in 0..20u64 {
-        for b in mut bots { if b.client.tick > 0 { let _ = b.s.tell(CALL_INPUTS, b.client.report(), false) } }
+        for b in mut bots { if b.client.tick > 0 { let _ = b.s.tell(net.CALL_INPUTS, b.client.report(), false) } }
         turn(mut g, mut w, mut bots, 1000 + t * 50)
     }
     [std.bytes.load_u64_le(std.crypto.sha256(b.bytes), 0) for b in bots]
@@ -196,6 +202,33 @@ test "when the server stops, everybody leaves the world and is told" {
         assert g.guests.is_empty()
     }
 }
+test "who copies packets and is always first cannot take a visitor's place, nor close their WebSocket" {
+    provide { std.tasks.PoolTasks } {
+        let (g, w) = (town(20, 30), Diary {})
+        let bots: Vec<Bot> = [Bot.new(g, SOCKET | 5, 1, 1)]
+        for t in 0..5u64 { turn(mut g, mut w, mut bots, 1000 + t * 50) }
+        let tick = bots[0].client.tick
+        let lured: u64 = 0
+        for t in 0..200u64 {
+            let now = 1300 + t * 50
+            let out: Vec<Vec<u8>> = []
+            let _ = bots[0].s.tell(net.CALL_INPUTS, bots[0].client.report(), false)
+            bots[0].s.flush(now, mut out)
+            // From two addresses in turn, each packet before the real one.
+            for p in out {
+                g.heard(now, HOME + 900 + t % 2, p.clone())
+                g.heard(now, SOCKET | 5, p.clone())
+            }
+            g.whole(mut w, now)
+            assert g.guests[0].from == SOCKET | 5 && g.guests[0].old.is_empty() && g.hang_up.is_empty()
+            for p in move std.mem.take(mut g.guests[0].out) { bots[0].take(now, p) }
+            for p in move std.mem.take(mut g.guests[0].aside) { lured += p.1.len() }
+        }
+        // They never notice, and the copier gets a trickle.
+        assert bots[0].client.tick >= tick + 195 && bots[0].s.state is .Open
+        assert lured > 0 && lured < 60 * 40
+    }
+}
 test "who comes through another address stays who they are" {
     provide { std.tasks.PoolTasks } {
         let (g, w) = (town(20, 30), Diary {})
@@ -210,7 +243,7 @@ test "who comes through another address stays who they are" {
         let k = g.where.get_cloned(bots[0].s.id.to_u64()) ?? 99
         assert g.guests[k].from == SOCKET | 5
         g.lost(SOCKET | 5)
-        g.step(mut w, 1600)
+        g.whole(mut w, 1600)
         assert g.inside == 2 && g.guests[k].from == NOWHERE
         bots[0].from = SOCKET | 6
         let had = bots[0].got
@@ -225,9 +258,9 @@ test "a WebSocket that belongs to nobody is hung up on" {
     provide { std.tasks.PoolTasks } {
         let (g, w) = (town(20, 30), Diary {})
         for k in 1..300u64 { g.opened(1000, SOCKET | k) }
-        g.step(mut w, 5000)
+        g.whole(mut w, 5000)
         assert g.hang_up.is_empty()
-        g.step(mut w, 12000)
+        g.whole(mut w, 12000)
         assert g.hang_up.len() == 299 && g.lobby.is_empty()
         // One who speaks of a session that is not here is told at once.
         g.heard(12000, SOCKET | 900, junk_for(77, 3))

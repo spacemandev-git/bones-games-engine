@@ -201,10 +201,9 @@ pub fn Server.look_from(mut s: Server, uid: u32, eye: Place, ahead_x: f32, ahead
     s.viewers[i].ahead_x = ahead_x
     s.viewers[i].ahead_z = ahead_z
 }
-/// Forgets a member who left, or comes back as a new one: what they saw, their inputs and what they were still to be told.
-/// Their things stay until you `remove` them.
+/// Forgets a member who left, or comes back as a new one: what they saw and their inputs. Their things stay until you `remove` them, and
+/// what you told them before stays in `outbox`, so that a last word still goes out.
 pub fn Server.forget(mut s: Server, uid: u32) {
-    s.outbox.retain({ w => w.to != uid || uid == 0 })
     let i = s.uids.find(uid)
     if i == NONE { return }
     s.uids.remove(uid)
@@ -299,8 +298,29 @@ pub fn Server.post(mut s: Server) {
         for data in move std.mem.take(mut s.viewers[i].packets) { s.outbox.push(Word { to, call: CALL_SNAPSHOT, reliable: false, data: move data }) }
     }
 }
-/// Says something to a member (0: to everybody): it reaches their `mail` under your number `call`, below 65000.
-pub fn Server.tell(mut s: Server, uid: u32, call: u16, data: [u8], reliable: bool) { s.outbox.push(Word { to: uid, call, reliable, data: copy(data) }) }
+/// Bytes of words for one member that may be told in one tick.
+const MOST_TOLD: u64 = 1048576
+/// From here on calls belong to the engine.
+const OWN_CALLS: u16 = 65000
+/// Your own words to a member (0: to everybody), through `outbox`: they come out of `Session.mail` or `Room.mail` over there. `call` is below 65000.
+/// False when they are not here, or were told more than a megabyte in this tick.
+pub fn Server.tell(mut s: Server, uid: u32, call: u16, data: [u8], reliable: bool) -> bool {
+    if call >= OWN_CALLS { return false }
+    if uid == 0 {
+        s.outbox.push(Word { to: 0, call, reliable, data: data.to_vec() })
+        return true
+    }
+    let i = s.uids.find(uid).to_u64()
+    if i >= s.viewers.len() { return false }
+    if s.viewers[i].told_at != s.tick {
+        s.viewers[i].told_at = s.tick
+        s.viewers[i].told = 0
+    }
+    if s.viewers[i].told + data.len() > MOST_TOLD { return false }
+    s.viewers[i].told += data.len() + 16
+    s.outbox.push(Word { to: uid, call, reliable, data: data.to_vec() })
+    true
+}
 
 /// Starts a tick: reads everybody's inputs from the room.
 pub fn Server.pull(mut s: Server, mut room: Room) {
