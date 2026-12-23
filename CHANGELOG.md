@@ -45,7 +45,7 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - `terrain.over` makes a map from heights made elsewhere; islands can join; `View.floor` leaves out ground deep under water.
 - `phys.World.balanced` puts a body's centre of mass where ballast would.
 - `vgeo` copies can be stretched along each axis, and meshes can be dropped again.
-- `rhi.TIMER_FRAME`: the GPU time of a whole frame with overlapping passes counted once. `BONES_TIMES=1` prints what every pass cost.
+- `BONES_TIMES=1` prints what every GPU pass of a native game cost.
 
 ### Changed
 - `net` speaks protocol 2: old and new games cannot play together, and an old relay does not fit. Build the relay again, put it up, and give all players the new game.
@@ -62,7 +62,6 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - `sky`: far clouds no longer flicker in front of trees at dusk, and puddles mirror whole clouds.
 - `seq`: a `Group` shot no longer drifts to its default distance.
 - Native games: writing a file makes its missing folders.
-- `gfx`: `Post.target_ms` no longer counts overlapping GPU passes twice, so it keeps a sharper picture.
 - Clouds of `sky` hide glass, smoke and other see-through things behind them.
 - No tiles show where more than 128 lamps light one place.
 - Light things leaning on a heavy body no longer slow its spin.
