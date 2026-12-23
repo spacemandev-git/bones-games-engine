@@ -107,6 +107,7 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - vehicle: replacing skid marks while a `MarksView` draws them no longer stops the game.
 - gfx: rain leaves soil and turf rough, puddles have ragged edges and stand on level ground only.
 - terrain: a moving sun no longer costs one slow frame in eight; far shadows follow it over eight frames.
+- Isles: the underside of a coat no longer flickers, best seen from below while gliding.
 - `sky`: with the camera just inside the edge of a cloud, its haze over the land no longer ends in steps and holes.
 - The agent tools (`tools/bones` and its MCP server) refuse a setting that names a file outside your project inside a list too, such as `VFX=fire,../../other/file.vfx`.
 - `net`: a room or watch code typed with letters outside ASCII is refused; it used to stop the game. A match message of one byte cannot stop a guest any more.
