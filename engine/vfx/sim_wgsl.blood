@@ -127,6 +127,12 @@ fn visible(p: P) -> u32 {
   seen[l] = visible(pool[g.x * 64u + l]); workgroupBarrier(); if (l == 0u) { var n = 0u; for (var i = 0u; i < 64u; i++) { n += seen[i]; } offsets[g.x] = n; }
 }
 fn pack_rgb(c: vec3f) -> u32 { let m = max(max(c.r, c.g), max(c.b, 1e-6)); let e = clamp(ceil(log2(m)), -15.0, 16.0); let q = vec3u(saturate(c / exp2(e)) * 511.0 + 0.5); return q.x | (q.y << 9u) | (q.z << 18u) | (u32(e + 15.0) << 27u); }
+// Does something solid keep the sun from here? Smoke in the shadow map stops the light in a pattern of 4 by 4 texels, and
+// where it lets a tenth through some of them are open. Only what is solid closes them all.
+fn walled(x: vec3f) -> bool {
+  let c = u32(bones_cascade(x).x); if (c == 4u) { return false; } let p = bones.cascade_vp[c] * vec4f(x, 1.0); let dim = f32(textureDimensions(bones_shadow_map).x); let at = floor((p.xy * vec2f(0.5, -0.5) + 0.5) * dim * 0.25) * 4.0; let z = p.z - 0.05 / bones.cascade_depth[c];
+  for (var i = 0u; i < 4u; i++) { if (any(textureGatherCompare(bones_shadow_map, bones_shadow_cmp, (at + 1.0 + 2.0 * vec2f(f32(i & 1u), f32(i >> 1u))) / dim, c, z) > vec4f(0.0))) { return false; } } return true;
+}
 @compute @workgroup_size(64) fn write(@builtin(workgroup_id) g: vec3u, @builtin(local_invocation_index) l: u32) {
   let p = pool[g.x * 64u + l]; seen[l] = visible(p); workgroupBarrier(); if (seen[l] == 0u) { return; }
   var at = offsets[g.x]; for (var i = 0u; i < l; i++) { at += seen[i]; } if (at >= room.y) { return; }
@@ -139,9 +145,10 @@ fn pack_rgb(c: vec3f) -> u32 { let m = max(max(c.r, c.g), max(c.b, 1e-6)); let e
   if (defs[d + 11u].y > 0.0) {
     var outside = x; let slot = i32(r.k.y);
     // Smoke shades itself through its grid, so its own shadow in the map must not count: look from where the sunlight enters the grid.
+    // Something solid within the grid, such as the car that whirls up the dust, shades it all the same.
     if (slot >= 0) { let sd = bones.sun_dir.xyz; let e = (vec3f(vec3i(bounds[slot * 2 + select(0, 1, sd.x > 0.0)].x, bounds[slot * 2 + select(0, 1, sd.y > 0.0)].y, bounds[slot * 2 + select(0, 1, sd.z > 0.0)].z)) / 64.0 - x) / select(sd, vec3f(1e-4), abs(sd) < vec3f(1e-4)); outside = x + sd * (max(min(abs(e.x), min(abs(e.y), abs(e.z))), 0.0) + 0.05); }
     sun = select(0.0, bones_shadow(outside, vec3f(0)), bones.sun_dir.w > 0.0);
-    if (slot >= 0) { let lo = vec3f(bounds[slot * 2].xyz) / 64.0; let hi = vec3f(bounds[slot * 2 + 1].xyz) / 64.0; let q = clamp((x - lo) / max(hi - lo, vec3f(0.01)), vec3f(0.03125), vec3f(0.96875)); let w = textureSampleLevel(shade, bones_linear, vec3f(q.xy, (q.z + f32(slot)) / 64.0), 0); sun *= w.x; sky = w.y; }
+    if (slot >= 0) { let lo = vec3f(bounds[slot * 2].xyz) / 64.0; let hi = vec3f(bounds[slot * 2 + 1].xyz) / 64.0; let q = clamp((x - lo) / max(hi - lo, vec3f(0.01)), vec3f(0.03125), vec3f(0.96875)); let w = textureSampleLevel(shade, bones_linear, vec3f(q.xy, (q.z + f32(slot)) / 64.0), 0); sun *= w.x; sky = w.y; if (sun > 0.0 && w.x > 0.1 && walled(x)) { sun = 0.0; } }
     var way = vec3f(0); for (var i = 0u; i < bones.counts.x; i++) { let b = bones_lights[i]; let v = b.pos - x; let r2 = dot(v, v); if (r2 > b.range * b.range) { continue; } let w = saturate(1.0 - pow(r2 / (b.range * b.range), 2.0)); let e = normalize(v + vec3f(0, 1e-4, 0)); var k = w * w / max(r2, 0.25); if (b.kind > 0.5) { k *= smoothstep(b.cone, mix(b.cone, 1.0, 0.3), dot(-e, b.dir)); } lamp += b.color * k; way += e * k * dot(b.color, vec3f(0.33)); }
     // What other effects give off, as one lamp each.
     let own = max(slot, i32(abs(r.k.w)) - 2);

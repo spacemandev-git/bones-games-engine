@@ -28,6 +28,9 @@ w.follow(x, z)                                 // each tick
 v.update_world(mut w, frame)                   // instead of update
 ```
 
+`Flatten` and `Road` ground stays level in fine tiles, and so does paint (`Map.calm`, `Map.painted`); a road with
+`grade=0` is one level strip, for a runway. `canyon x= z= reach=` keeps a canyon in one part of a large map.
+
 Steps: level slope valley noise mountains island canyon dunes terraces crater volcano erode thermal smooth flatten road
 river rivers lake shore import. Ground rules choose rock, dirt, grass, sand, snow, mud, gravel or asphalt by height,
 slope, moisture, flow, curvature and noise. `Map.heights` is the ground as drawn to 7 cm, and `Map.surface` adds those
@@ -57,10 +60,14 @@ frames; CPU times are from a busy M4.
 beyond. Flights of up to 300 consecutive frames over alpine, canyon and dunes were compared frame by frame: tiles change
 size and load without a jump; the most that was left is a few pixels on stones far off.
 
+`ViewDesc { fine: 1.0, spacing: 0.12, detail: 1.5, page: 2048 }` is for films: snow with drifts, wind ridges and glitter, rock with cracks,
+sharp borders between them. It needs a strong GPU, `Map.surface` does not know its relief (up to 0.4 m), and `fine: 0` changes nothing.
+
 ## Limits
 
 - Drainage follows brushes only when `drain` is called, and it looks at the whole map (about 0.15 s). Fine tiles are cut
   from the map as it was when they loaded.
+- When the sun moves by a quarter of a degree the far shadows follow it over eight frames, an eighth of the map in each.
 - A height edit works out far shadows and mip levels for the whole map again; its GPU time was not measured.
 - The coarse map of a world stays in memory; only the fine tiles come and go.
 - `describe` knows about a hundred words. Close-up grass is a texture; blades belong to a plant system.

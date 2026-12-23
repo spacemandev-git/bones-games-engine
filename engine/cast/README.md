@@ -47,14 +47,13 @@ and pack. `drape_tests.blood` skins cloth and body through every way of walking 
 | --- | --- | --- |
 | ranger's cloak, tunic | 16 / 88, 6 / 31 | 4 / 12, 3 / 3 |
 | knight's cloak, tunic | 21 / 86, 27 / 52 | 4 / 7, 3 / 3 |
-| witch's cloak, robe | 13 / 21, 33 / 33 | 3 / 3, 14 / 24 |
+| witch's cloak, robe | 13 / 21, 33 / 33 | 3 / 3, 0 / 0 |
 | keeper's coat, explorer's coat, fox's vest | 20 / 42, 22 / 22, 2 / 19 | 3 / 12, 2 / 2, 2 / 2 |
-| giant's kilt | 136 / 139 | 114 / 127 |
+| giant's kilt | 136 / 139 | 131 / 131 |
 
 A whole tick takes 47 µs for the ranger, 66 µs for the knight and 74 µs for the witch (native, best of three runs).
 
-**Limits.** A thick thigh raised high goes into the giant's kilt under the belt, where it is not seen; the witch's boot tip can pass
-her hem in a sprint. Cloth does not meet the ground, other characters or itself. Fingers bend together. Hair swings on springs
+**Limits.** A thick thigh raised high goes into the giant's kilt under the belt, where it is not seen. Cloth does not meet the ground, other characters or itself. Fingers bend together. Hair swings on springs
 and may pass through cloth. Colours are per vertex, so patterns finer than the mesh are not possible.
 
 Parts: body face hair hands torso arms legs feet; ears braids fur tail horns; shirt tunic vest coat robe cloak scarf cowl

@@ -51,7 +51,7 @@ if !g.agent.begin(mut g.app) { return }                first line after app.begi
 g.agent.player(feet, yaw)                              what the player steers; yaw: where W leads (below)
 g.agent.control("jump", app.KEY_SPACE)                 keys the tester presses, and reports when they do nothing
 g.agent.goal("key", g.has_key)                         to be reached in this order…
-g.agent.marker("key", key_pos)                         …by walking to the marker of the same name
+g.agent.marker("key", key_pos)                         …by walking to the marker of the same name; keep it ahead of a vehicle, and the tester holds the throttle and follows
 g.agent.entity("wolf", pos, "hunting")                 shows up in `state`
 g.agent.bounds(lo, hi)                                 outside is "fell out of the world"
 g.agent.probe("speed", v); g.agent.tune("jump speed", mut g.jump, 0.0, 20.0)
@@ -59,6 +59,7 @@ if g.agent.command("restart") { … }
 g.agent.cue("jump"); g.agent.audio(mix)                finds silent sounds
 let cam = g.camera()                                   anything eased with app.dt comes before the next line, or it lags in tools
 if !g.agent.drawing() { return g.app.end() }           before drawing: the tester then runs a minute in milliseconds
+g.agent.loading(mut g.app)                                 after Agent.open and on every loading-screen frame: tools wait for the world
 g.frame.begin(…, g.agent.view(cam), …)                 lets tools move the camera
 g.agent.zone_start("ai") … g.agent.zone_end(); g.agent.count(c)      what the profiler shows
 ```

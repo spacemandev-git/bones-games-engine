@@ -1,5 +1,9 @@
 /// The word BONES, nine metres tall, in a meadow. Someone walks a dog past it: WASD or the arrow keys, Shift runs, drag to look round. Until the first key she strolls to and fro.
 /// EYE and LOOK = "x,y,z" (y from the ground), FOV in radians, SUN = "height,bearing" in degrees, WALK = "x,z,yaw", WARM = seconds the blood has run already: these place things for a picture. BLOOD = low takes a quarter of the memory, off leaves it out.
+/// AIR = "haze,fog,clouds" and SLOW = 2, blood at half speed, are for films: see `games/film`. So are
+/// WOODS = dark, firs and pines over fern, COAT = "pour,most,rough" of `fluid.CoatDesc`, OPEN = "x,z,radius", one more clearing to let a low sun in,
+/// LAMP = "x,y,z,range,red,green,blue", FLAG = "x,z,length,height", a wall across the sun that stands out of the picture, DROPS = fine,
+/// and FLOWERS = dark, without the white and yellow ones.
 namespace meadow
 
 pub struct Actor { model: u32, rig: anim.Rig, pose: Vec<anim.Xf>, world: Vec<anim.Xf>, skin: Vec<math.Mat4> }
@@ -13,6 +17,7 @@ fn Actor.draw(mut a: Actor, mut b: gfx.Batch, at: anim.Xf) {
 
 pub struct Game {
     app: app.App
+    film: film.Film
     frame: gfx.Frame
     sky: sky.Sky
     batch: gfx.Batch
@@ -49,10 +54,15 @@ pub struct Game {
     near: f32 = 1.0
     /// Where she is heading before the first key: she strolls to and fro past the word.
     stroll: f32
-    ticks: app.Ticks = app.Ticks {}
+    pace: app.Ticks = app.Ticks {}
     /// Where the two were before the last ticks.
     walker_was: math.Vec3 = math.Vec3.ZERO
     dog_was: math.Vec3 = math.Vec3.ZERO
+    air: Vec<f32>
+    lamps: Vec<gfx.Light>
+    flags: Vec<(u32, math.Mat4)>
+    slow: u32
+    ticks: u32 = 0
 }
 
 fn v3(x: f32, y: f32, z: f32) -> math.Vec3 { math.Vec3.new(x, y, z) }
@@ -64,14 +74,18 @@ fn hills(x: f32, z: f32) -> f32 {
     h * std.f32.smoothstep(8.0, 60.0, d) + std.f32.smoothstep(-25.0, -170.0, z) * 16.0
 }
 fn share(species: u32, weight: f32) -> foliage.Share { foliage.Share { species, weight } }
-fn plan(move kinds: Vec<foliage.Kind>) -> foliage.Planting {
-    foliage.Planting { seed: 11, kinds, rules: [
-        foliage.Rule { species: [share(0, 1.0), share(1, 0.9), share(2, 0.35), share(3, 0.6)], spacing: 5.2, scale_min: 0.7, scale_max: 1.35, verge: 1.2, patch: 45.0, bare: 0.12 }
-        foliage.Rule { species: [share(3, 1.0), share(1, 0.7), share(0, 0.4)], spacing: 4.0, density: 0.4, scale_min: 0.22, scale_max: 0.5, clear: 1.6, near: 0, near_max: 9.0, verge: 3.5 }
-        foliage.Rule { species: [share(4, 1.0)], spacing: 2.4, density: 0.5, verge: 1.5, near: 0, near_max: 7.0, clear: 0.9, scale_min: 0.6, scale_max: 1.35, patch: 14.0, bare: 0.3 }
+fn plan(move kinds: Vec<foliage.Kind>, dark: bool, open: [f32]) -> foliage.Planting {
+    let trees: Vec<foliage.Share> = if dark { [share(2, 0.5), share(3, 1.0)] } else { [share(0, 1.0), share(1, 0.9), share(2, 0.35), share(3, 0.6)] }
+    let young: Vec<foliage.Share> = if dark { [share(3, 1.0)] } else { [share(3, 1.0), share(1, 0.7), share(0, 0.4)] }
+    let p = foliage.Planting { seed: 11, kinds, rules: [
+        foliage.Rule { species: trees, spacing: 5.2, scale_min: 0.7, scale_max: 1.35, verge: 1.2, patch: 45.0, bare: 0.12 }
+        foliage.Rule { species: young, spacing: 4.0, density: 0.4, scale_min: 0.22, scale_max: 0.5, clear: 1.6, near: 0, near_max: 9.0, verge: 3.5 }
+        foliage.Rule { species: [share(if dark { 5 } else { 4 }, 1.0)], spacing: 2.4, density: 0.5, verge: 1.5, near: 0, near_max: 7.0, clear: 0.9, scale_min: 0.6, scale_max: 1.35, patch: 14.0, bare: 0.3 }
         foliage.Rule { species: [share(6, 1.0)], spacing: 1.5, density: 0.3, near: 0, near_max: 40.0, clear: 0.5, in_clearings: true, patch: 10.0, bare: 0.45 }
     ], clearings: [foliage.Clearing { x: 0.0, z: 22.0, radius: 46.0 }, foliage.Clearing { x: -34.0, z: 8.0, radius: 22.0 }, foliage.Clearing { x: 34.0, z: 8.0, radius: 22.0 }, foliage.Clearing { x: 0.0, z: 80.0, radius: 40.0 }]
       paths: [foliage.Path { points: [(-90.0, 16.0), (-50.0, 19.0), (-24.0, 13.5), (-6.0, 11.0), (12.0, 13.0), (34.0, 20.0), (60.0, 22.0), (95.0, 14.0)], width: 1.2 }] }
+    if open.len() == 3 { p.clearings.push(foliage.Clearing { x: open[0], z: open[1], radius: open[2] }) }
+    p
 }
 fn numbers(name: str) -> Vec<f32> needs { rhi.Plat } { [(std.num.parse_f64(p.trim()) ?? 0.0).to_f32() for p in (app.env(name) ?? "").split(",") if p.len() > 0] }
 fn over(land: geo.Heights, n: [f32], or: math.Vec3) -> math.Vec3 {
@@ -89,7 +103,7 @@ pub fn init() -> Game needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
     let b = gfx.Batch.new(f)
     let land = geo.Heights.from_fn(513, 1.0) { x, z => hills(x, z) }
     let recipes = [foliage.oak(), foliage.birch(), foliage.pine(), foliage.spruce(), foliage.bush(), foliage.fern(), foliage.flowers()]
-    let scatter = foliage.Scatter.new(plan(move [r.kind() for r in recipes]), land)
+    let scatter = foliage.Scatter.new(plan(move [r.kind() for r in recipes], (app.env("WOODS") ?? "") == "dark", numbers("OPEN")), land)
     let forest = foliage.Forest.new(f, recipes, foliage.ForestDesc {})
     forest.place(mut scatter)
     let turf = foliage.Turf.new(f, land, foliage.TurfDesc {}) { x, z =>
@@ -100,7 +114,9 @@ pub fn init() -> Game needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
         let open = std.f32.smoothstep(0.75, 0.25, cover)
         (open, cover, bare, open)
     }
-    let grass = foliage.Grass.new(f, turf, foliage.GrassDesc {})
+    let growth = foliage.GrassDesc {}
+    if (app.env("FLOWERS") ?? "") == "dark" { growth.flowers = [w.clone() for w in growth.flowers if w.color.x < 0.7] }
+    let grass = foliage.Grass.new(f, turf, growth)
     // Without letters the rest still shows; the log says which line of the recipe is wrong.
     let blood: Vec<fluid.Coat> = []
     let walls: Vec<(f32, f32, f32)> = []
@@ -108,11 +124,13 @@ pub fn init() -> Game needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
     let word: u32 = try {
         let letters = model.build_text(RECIPE, "")?.finish(model.Bake { ao_rays: 16 })
         let warm = numbers("WARM")
+        let coat = numbers("COAT")
+        if coat.len() != 3 { coat = [0.74, 0.4, 0.07] }
         let floor = land.height(0.0, 0.0)
         walls = outline(letters, stand(land), floor + 0.3, floor + 1.8)
         screens = outline(letters, stand(land), floor + 1.2, floor + 3.2)
         let how = app.env("BLOOD") ?? (if (app.env("BONES_LIGHT") ?? "") == "1" { "low" } else { "on" })
-        if how != "off" { blood.push(fluid.Coat.new(f, letters, stand(land), land, fluid.CoatDesc { cell: if how == "low" { 0.068 } else { 0.034 }, stains: how != "low", warm: if warm.len() == 1 { warm[0] } else { 16.0 } })) }
+        if how != "off" { blood.push(fluid.Coat.new(f, letters, stand(land), land, fluid.CoatDesc { cell: if how == "low" { 0.068 } else { 0.034 }, stains: how != "low", warm: if warm.len() == 1 { warm[0] } else { 16.0 }, pour: coat[0], most: coat[1], rough: coat[2], fine_drops: (app.env("DROPS") ?? "") == "fine" })) }
         b.add(letters)
     } catch { model.Bad { text } => {
         app.log("recipe: ${text}")
@@ -128,7 +146,13 @@ pub fn init() -> Game needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
     let yaw = if w.len() == 3 { w[2] } else { -1.62f32 }
     let view = numbers("SUN")
     let fov = numbers("FOV")
-    Game { app: a, frame: f, sky: s, batch: b, turf, grass, forest, scatter, word, walls, screens, blood, who, dog, pet, stroll: yaw
+    let slow = numbers("SLOW")
+    let l = numbers("LAMP")
+    let lamps: Vec<gfx.Light> = if l.len() == 7 { [gfx.Light { pos: v3(l[0], l[1], l[2]), range: l[3], color: v3(l[4], l[5], l[6]) }] } else { [] }
+    let k = numbers("FLAG")
+    let flags: Vec<(u32, math.Mat4)> = if k.len() == 4 { [(b.add_mesh(geo.box(math.Vec3.ONE), geo.Material {}), math.Mat4.from_translation(v3(k[0], land.height(k[0], k[1]) + k[3] * 0.5, k[1])).mul(math.Mat4.from_scale(v3(0.5, k[3], k[2]))))] } else { [] }
+    let crew = film.Film.open(mut a, mut f)
+    Game { app: a, film: crew, air: numbers("AIR"), lamps, flags, slow: if slow.len() == 1 { slow[0].to_u32() } else { 1 }, frame: f, sky: s, batch: b, turf, grass, forest, scatter, word, walls, screens, blood, who, dog, pet, stroll: yaw
         walker: anim.Walker { at: start, yaw }, dog_at: start.add(v3(1.5, 0.0, 0.9)), dog_yaw: yaw
         eye: over(land, numbers("EYE"), v3(4.0, 2.0, 40.0)), look: over(land, numbers("LOOK"), v3(0.0, 5.0, 0.0)), fov: if fov.len() == 1 { fov[0] } else { 0.7 }
         sun: v3(if view.len() == 2 { view[0] } else { 17.0 }, if view.len() == 2 { view[1] } else { 118.0 }, 0.0), land }
@@ -197,21 +221,24 @@ fn Game.tick(mut g: Game, dt: f32) {
 
 pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat } {
     if !g.app.begin() { return }
+    g.film.begin(mut g.app)
     let i = g.app.input
     if i.button[0] || i.button[1] {
         g.view_yaw -= i.mouse_dx * 0.004
         g.view_pitch = (g.view_pitch + i.mouse_dy * 0.003).clamp(-0.15, 0.9)
     }
-    let due = g.ticks.due(g.app)
+    let due = if g.film.on { g.film.ticks() } else { g.pace.due(g.app) }
     if due > 0 {
         g.walker_was = g.walker.at
         g.dog_was = g.dog_at
     }
     for _ in 0..due {
         g.tick(1.0 / 60.0)
-        for k in 0..g.blood.len() { g.blood[k].tick() }
+        g.ticks += 1
+        if g.ticks % g.slow == 0 { for k in 0..g.blood.len() { g.blood[k].tick() } }
     }
-    let (p, q) = (g.ticks.mix(g.walker_was, g.walker.at), g.ticks.mix(g.dog_was, g.dog_at))
+    let (p, q) = (g.pace.mix(g.walker_was, g.walker.at), g.pace.mix(g.dog_was, g.dog_at))
+    g.film.ride(g.walker.at)
     let (eye, look) = (g.eye, g.look)
     // An upright phone stands further back and sees wider, or it would show two letters of the word.
     let tall = g.app.h > g.app.w
@@ -232,11 +259,18 @@ pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat } {
         eye = eye0.lerp(eye, k)
         look = look0.lerp(look, k)
     }
-    let cam = gfx.Camera { eye, target: look, fov }
+    let shot = g.film.camera(mut g.frame, g.app, gfx.Camera { eye, target: look, fov })
     let weather = sky.Weather { haze: 1.3, fog: 0.0011, fog_falloff: 0.05, wind: v3(3.2, 0.0, 1.2), gust: 0.55, ..sky.Weather.FAIR }
-    let env = g.sky.prepare(g.app.w, g.app.h, sky.View { time: g.app.time + 40.0, eye, heavens: sky.Heavens.angles(g.sun.x, g.sun.y), weather })
+    if g.air.len() == 3 {
+        weather.haze = g.air[0]
+        weather.fog = g.air[1]
+        weather.low.cover = g.air[2]
+    }
+    let (high, side) = g.film.sun_at(g.sun.x, g.sun.y)
+    let env = g.sky.prepare(g.app.w, g.app.h, sky.View { time: g.app.time + 40.0, eye: shot.eye, heavens: sky.Heavens.angles(high, side), weather })
     env.shadow_distance = 150.0
-    g.frame.begin(g.app.w, g.app.h, g.app.time, cam, env, [])
+    env = g.film.look(mut g.frame, env)
+    g.frame.begin(g.app.w, g.app.h, g.app.time, shot, env, g.lamps)
     g.forest.sync(mut g.scatter)
     // Leaves between the camera and her are left out.
     g.forest.open_view(eye, look.lerp(eye, 0.1), if g.driven { 0.8 } else { 0.0 })
@@ -244,9 +278,10 @@ pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat } {
     g.grass.upload(g.frame, g.land, [math.Vec4.new(p.x, p.y + 0.3, p.z, 0.6), math.Vec4.new(q.x, q.y + 0.2, q.z, 0.5)])
     g.batch.clear()
     g.batch.push(g.word, stand(g.land))
+    for f in g.flags { g.batch.push(f.0, f.1) }
     g.who.draw(mut g.batch, g.walker.place())
     g.pet.draw(mut g.batch, anim.Xf { p: g.dog_at, q: math.Quat.from_rotation_y(g.dog_yaw) })
-    let (t, fresh) = g.ticks.between()
+    let (t, fresh) = if g.film.on { g.film.between() } else { g.pace.between() }
     g.batch.between(t, fresh)
     g.batch.upload()
     let c = rhi.Cmd.new()
@@ -280,6 +315,7 @@ pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat } {
     c.end()
     g.frame.finish(mut c)
     let _ = c.submit()
+    g.film.end(mut g.app)
     g.app.end()
 }
 pub fn main() -> u8 {

@@ -14,7 +14,14 @@ Every game builds natively and for the browser (WebGPU) from the same source. It
 | ![Generated people](site/img/crowd.webp) | ![A race car](site/img/race.webp) | ![A 2D platform game](site/img/plat.webp) |
 | `anim`: people made from numbers | `vehicle`: cars, boats, aircraft, tanks | `sprite`: whole 2D games |
 
-Every picture is a frame from the engine. More pictures, sounds and eight scenes to play in the browser: [bloodandbones.dev](https://bloodandbones.dev/).
+| ![The coast of a planet from orbit](site/img/planet.webp) | ![A scanned floor plan and the house built from it](site/img/plan.webp) | ![A motor boat on its way to an island](site/img/kind-boat.webp) |
+| `globe`: from orbit to the ground | `floorplan`: a drawing becomes a house | `tools/bones new my_game --kind boat` |
+
+[![The trailer: the word BONES built from bones before a forest, somebody walking a dog in front. Opens on YouTube](docs/trailer.webp)](https://www.youtube.com/watch?v=WSfxiplNreo)
+
+The trailer, two minutes, on YouTube.
+
+Every picture is a frame from the engine. More pictures, sounds and nine scenes to play in the browser: [bloodandbones.dev](https://bloodandbones.dev/).
 
 **Contents:** [Quick start](#quick-start) · [Use it with your agent](#use-it-with-your-agent) · [The starter game](#the-starter-game) · [Features](#features) · [How agents work with it](#how-agents-work-with-it) · [Where it runs](#where-it-runs) · [Numbers](#numbers) · [Limits](#limits) · [Packages](#packages) · [Changelog](CHANGELOG.md) · [Contributing](#contributing) · [Licence](#licence)
 
@@ -51,10 +58,14 @@ Put the `export PATH` line in your shell's profile, or every new terminal has to
 To begin your own, follow [Your first game](docs/FIRST_GAME.md): a goal, a hunter, a score, sound and an ending in five steps. Or start straight away:
 
 ```sh
-tools/bones new my_game      # makes games/my_game
-tools/dev.sh my_game         # opens it, and reloads the code into the running game after each edit
-tools/pack.sh my_game        # an app, and a zip for any static web host
+tools/bones new my_game --kind third   # makes games/my_game: a village, coins, menus, sound and an ending
+tools/dev.sh my_game                   # opens it, and reloads the code into the running game after each edit
+tools/bones preflight my_game          # everything at once before others play it: code, scenes, sounds, screens, weight
+tools/pack.sh my_game                  # an app, and a zip for any static web host
 ```
+
+Ten kinds are there to copy, each a small complete game: `first` and `third` person, `side`, `top`, `boat`, `flight`, `race`, `tiles` (2D), `click` (mouse) and `coop` (two players over the network).
+Without `--kind` you get the starter, below.
 
 ## Use it with your agent
 
@@ -91,7 +102,7 @@ The skill is [skills/bones](skills/bones/SKILL.md). It works as plain reading fo
 
 ![The starter: a traveller in a red cloak on a path through an autumn valley](site/img/starter.webp)
 
-[`games/starter/starter.blood`](games/starter/starter.blood) is one file of about 130 lines: someone in a cloak walks a path through a valley and wakes seven stone lanterns. It has three parts.
+[`games/starter/starter.blood`](games/starter/starter.blood) is one file of 148 lines: someone in a cloak walks a path through a valley and wakes seven stone lanterns. It has three parts.
 
 ```blood
 pub fn init() -> Game needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
@@ -109,10 +120,17 @@ pub fn init() -> Game needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
 
 What happens after the seventh lantern stands in [`feast.blood`](games/starter/feast.blood). The lantern and its lights are text in [`recipes.blood`](games/starter/recipes.blood). Change a word and `tools/dev.sh starter` shows it.
 
-A game made with `tools/bones new` is this one, wired to the tools: they can drive it, look at it and check its goals. As a game grows, separate rules from pictures: a `tick` that runs exactly 60 times a second decides everything, `frame` only draws. The same input then always gives the same game, which is what
+A game made with `tools/bones new` and no `--kind` is this one, wired to the tools: they can drive it, look at it and check its goals. As a game grows, separate rules from pictures: a `tick` that runs exactly 60 times a second decides everything, `frame` only draws. The same input then always gives the same game, which is what
 replays, playtests and rollback need. [A complete small game](skills/bones/references/frame.md) with physics, sky, a model, effects, sound and a HUD is in the skill.
 
 ## Features
+
+**A library to start from**: 87 models, 70 materials, 46 effects and 124 sounds in [`library/`](library), each a short text you may change. Ask for them in everyday words:
+
+```sh
+tools/bones assets search "something to sit on"
+tools/bones assets use chair my_game     # copies it into the game and prints the lines for the scene and the code
+```
 
 Each name links to a README with the API by example, and with measured costs and limits where there are any. Most packages have a demo in `games/NAME_demo`.
 
@@ -121,14 +139,17 @@ Each name links to a README with the API by example, and with measured costs and
 - **[sky](engine/sky/README.md)**: sun, moon and stars by date and place, volumetric clouds and their shadows, fog, light shafts, eight weathers that blend.
 - **[gi](engine/gi/README.md)**: bounce light and reflections in changing scenes, without ray tracing hardware.
 - **[mat](engine/mat/README.md)**: 66 surfaces computed from recipes, more from a description (“old mossy brick, wet”), surface shaders and screen effects.
+- **[rays](engine/rays/README.md)**: sun shadows and reflections traced by the graphics card. Experimental, native only, with a library you build yourself: [docs/RAY_TRACING.md](docs/RAY_TRACING.md).
 - **[vgeo](engine/vgeo/README.md)**: meshes of millions of triangles at the detail the screen can show. Also a mesh simplifier and impostors.
 
 ### World building
+- **[globe](engine/globe/README.md)**: a whole planet, from orbit down to the ground, from a seed or from map data in files.
 - **[terrain](engine/terrain/README.md)**: land from a sentence or a list of steps, with erosion, rivers and lakes; brushes; large worlds in tiles.
 - **[foliage](engine/foliage/README.md)**: trees, bushes, grass and flowers grown from recipes and planted by rule.
 - **[stage](engine/stage/README.md)**: a finished landscape with path, trees, grass, mountains and sky from a few settings, and a hero in a cloak to walk in it.
 - **[town](engine/town/README.md)**: villages that follow the land, houses with rooms and stairs, floating islands.
 - **[floorplan](engine/floorplan/README.md)**: a drawing of a floor plan read into walls, doors and rooms, then built as a house to walk through.
+- **[plans](engine/plans/README.md)**: such a plan as plain numbers, shared by `floorplan` and `town`.
 - **[city](engine/city/README.md)**: roads, bridges, blocks and traffic, generated or read from an OpenStreetMap extract.
 - **[water](engine/water/README.md)**: sea, breakers, rivers, lakes, wakes. Physics can ask for the height of the waves.
 - **[scene](engine/scene/README.md)**: a level as text, with prefabs and placement rules (“on top of table”). A running game follows edits.
@@ -139,10 +160,11 @@ Each name links to a README with the API by example, and with measured costs and
 - **[cloth](engine/cloth/README.md)**: flags, capes, ropes, hair, jelly, balloons, and walls that break into pieces.
 
 ### Animation
-- **[anim](engine/anim/README.md)**: people and animals generated from numbers, walking on real ground without sliding, 30 ready moves, clips from text or glTF, blending, state machines, inverse kinematics.
+- **[anim](engine/anim/README.md)**: people and animals generated from numbers, walking on real ground without sliding, 30 ready moves, clips from text or glTF, blending, state machines, inverse kinematics. People who are hit stagger, fall and get up.
 - **[cast](engine/cast/README.md)**: finished characters from text recipes: faces that blink, hands with fingers, hair, clothes and gear. They use every move of `anim`.
 
 ### Gameplay
+- **[kit](engine/kit/README.md)**: what every small game needs, wired together: window, camera, keys and gamepad, menus, settings, heroes, vehicles, levels from a scene file. A game fits in 200 lines.
 - **[logic](engine/logic/README.md)**: game state that can be saved, compared and replayed; input actions with rebinding; guards that see and hear; quests, dialogue, timers.
 - **[nav](engine/nav/README.md)**: paths over ground, jumps, ladders and doors; crowds and formations; flyers, swimmers and cars.
 
@@ -171,10 +193,14 @@ build/model_demo guide recipes      # teaches the language
 
 ### Cinematics
 - **[seq](engine/seq/README.md)**: gameplay cameras, films written in film words (“slow dolly in from low angle, then orbit left”), a critic that checks framing and hidden subjects, and a recorder.
+- **[theatre](engine/theatre/README.md)**: plays a film's voices, sounds, effects and clips by name. Actors speak their subtitles with moving lips.
 
 ### Assets
 - **[asset](engine/asset/README.md)**: loads files by name in the background, reloads them when they change, packs them for release.
 - **[gltf](engine/gltf/README.md)**: reads and writes glTF, OBJ, STL and PLY.
+
+### Foundation
+- **[app](engine/app/README.md)**: window, main loop and input. **[geo](engine/geo/README.md)**: meshes, materials, ground. **[par](engine/par/README.md)**: work for all cores, in browsers too. **[rhi](engine/rhi/README.md)**: graphics card and platform.
 
 ### Agent tools
 - **[agent](engine/agent/README.md)**: lets a running game be seen, driven and tested from outside.
@@ -188,6 +214,7 @@ An agent cannot see an editor, so Bones answers in pictures and sentences. `tool
 tools/bones check                                    # type check: file, line, reason, fix
 tools/bones screenshot my_game --play "hold W 1s"    # play, then a picture
 tools/bones sheet my_game --times 0.5,1,2            # moments side by side; --orbit goes round
+tools/bones run my_game                              # keeps it running, for `play`, `look`, `state` and `stop`
 tools/bones state my_game                            # the game's own numbers, as text
 tools/bones playtest my_game                         # plays to the goals; reports bugs with picture and replay
 tools/bones compare A.png B.png                      # did the change do anything?
@@ -222,7 +249,7 @@ From start to finish: [docs/AGENTS_GUIDE.md](docs/AGENTS_GUIDE.md). Rules of thi
 
 ## Numbers
 
-One Apple M4 with 10 cores, 1920 × 1080, **while many other programs were using it**. Most are the best times seen: read them as what is possible, not as a promise. No quiet machine has been available yet. Each package README says how its numbers were taken.
+One Apple M4 with 10 cores, 1920 × 1080 unless a line says otherwise, **while many other programs were using it**. Most are the best times seen: read them as what is possible, not as a promise. No quiet machine has been available yet. Each package README says how its numbers were taken.
 
 | What | Cost | Conditions |
 | --- | --- | --- |
@@ -233,6 +260,8 @@ One Apple M4 with 10 cores, 1920 × 1080, **while many other programs were using
 | 5,000 rigid bodies in a heap, all awake | 7.4 to 9.5 ms a tick | 10 threads; 29.5 ms on one |
 | 1,000 animated people | 0.13 ms CPU | all cores, best; 0.23 ms typical |
 | 10,000 walkers in a crowd | 1.3 to 2.2 ms a tick | all threads; 12 to 18 ms on one, as in a browser that shares no memory |
+| 25,000 walkers in a browser | 60 frames a second on four threads | 18 on one; Chromium, 960 × 540 |
+| 6,000 falling bodies in a browser | 48 frames a second on four threads | 10 on one; Chromium, 960 × 540. Light scenes gain nothing |
 | City with 4,125 buildings and 50,500 trees | 260 to 400 ms, once | to generate |
 | Rollback for two players | 4.9 KB/s each | simulated 120 ms round trip, 20 ms jitter, 5 % loss |
 | Starter game for the browser | 2.8 MB of wasm | 1.1 MB with gzip |
@@ -240,10 +269,10 @@ One Apple M4 with 10 cores, 1920 × 1080, **while many other programs were using
 ## Limits
 
 - Browser builds run on one thread, or on up to four where the page may share memory ([how](docs/WEB_THREADS.md)): what takes 5 ms on many cores can take 40 ms there.
-- No hardware ray tracing. No block-compressed textures from files.
+- Ray tracing by the graphics card is an experiment for native games. Browsers have none. No block-compressed textures from files.
 - Audio has been checked by analysis, never by ear.
 - Play across the internet needs a relay that you run ([tools/relay](tools/relay)). Packets are signed, not encrypted. Two physical machines have not been tried.
-- Generated people are stylised, not realistic. No speech synthesis.
+- Generated people are stylised, not realistic. Their voices are babble with the melody of the sentence, not words.
 - The `describe` functions know a fixed set of words and skip the others, and say so.
 - The first start of a game on a busy Mac can wait a minute or more while the system compiles shaders. The tools say what they wait for; later starts take seconds.
 - The language and the engine are young, and names still change.
@@ -252,13 +281,13 @@ The package READMEs name further limits.
 
 ## Packages
 
-40 packages under `engine/`. Most depend only on the foundation ones and take plain data from the others. `stage`, `cast`, `kit` and `theatre` are built from several.
+41 packages under `engine/`. Most depend only on the foundation ones and take plain data from the others. `stage`, `cast`, `kit` and `theatre` are built from several.
 
 | Group | Packages |
 | --- | --- |
 | Foundation | `rhi` graphics card and platform · `app` window, loop, input · `geo` meshes, ground, rays · `par` threads · `gfx` renderer |
 | Look | `sky` `gi` `rays` `mat` `vgeo` `vfx` |
-| World | `stage` `terrain` `foliage` `town` `plans` `floorplan` `city` `water` `scene` |
+| World | `globe` `stage` `terrain` `foliage` `town` `plans` `floorplan` `city` `water` `scene` |
 | Motion | `phys` `vehicle` `cloth` `fluid` `anim` `cast` |
 | Play | `kit` `logic` `nav` `net` |
 | Senses | `mixer` `ui` `sprite` `seq` `theatre` |

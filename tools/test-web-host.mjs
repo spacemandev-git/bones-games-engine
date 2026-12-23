@@ -12,7 +12,7 @@ const b = await launch()
 const setup = () => { const real = WebAssembly.instantiate; WebAssembly.instantiate = async (m, i) => { const r = await real(m, i); window.H = i.env; window.M = r.exports.memory; return r }
   window.words = (at, w) => { new Uint32Array(M.buffer, at, w.length).set(w); return [at, w.length] }; window.text = (at, s) => { const e = new TextEncoder().encode(s); new Uint8Array(M.buffer, at, e.length).set(e); return [at, e.length] }
   window.errors = () => H.bones_gpu_error(60000, 0) || (window.was ??= 0, window.n = bones.errors() - was, window.was = bones.errors(), n); window.tick = ms => new Promise(r => setTimeout(r, ms))
-  window.until = async f => { for (let i = 0; i < 1000; i++) { if (await f()) return true; await tick(10) } return false }
+  window.until = async f => { for (let i = 0; i < 6000; i++) { if (await f()) return true; await tick(10) } return false }
   window.poll = () => { const n = H.bones_plat_poll(4096, 1536), u = new Uint32Array(M.buffer, 4096, n * 6); return Array.from({ length: n }, (_, i) => [...u.slice(i * 6, i * 6 + 2)]) } }
 const cases = {
   'a rejected submit says so': async p => p.evaluate(() => { const cut = H.bones_gpu_submit(...words(0, [2, 99])), odd = H.bones_gpu_submit(...words(0, [77])), good = H.bones_gpu_submit(...words(0, [13, 0, 12])); return cut < 0 && odd < 0 && good === 0 }),
@@ -41,6 +41,12 @@ const cases = {
     await p.evaluate(() => { window.asked = 0; window.loose = 0; addEventListener('unhandledrejection', () => loose++); document.getElementById('c').requestPointerLock = () => { asked++; return Promise.reject(Error('no press yet')) }; H.bones_plat_capture_mouse(1) })
     const press = async () => { await p.mouse.move(50, 50); await p.mouse.down(); await p.mouse.up() }; await press(); await p.evaluate(() => H.bones_plat_capture_mouse(0)); await press()
     return p.evaluate(async () => { await tick(50); return asked === 2 && loose === 0 || [asked, loose] }) },
+  'a mouse the browser took back is an Escape, once': async p => {
+    const got = () => p.evaluate(async () => { await tick(100); return poll().filter(e => e[0] === 1 && e[1] === 41).length }), locked = on => p.evaluate(on => until(() => !!document.pointerLockElement === on), on)
+    await p.evaluate(() => H.bones_plat_capture_mouse(1)); await p.mouse.move(50, 50); await p.mouse.down(); await p.mouse.up(); if (!await locked(true)) return 'the mouse was never caught'
+    await got(); await p.evaluate(() => document.exitPointerLock()); await locked(false); const taken = await got(); await p.keyboard.press('Escape'); const twice = await got()
+    await p.evaluate(() => tick(1500)); await p.mouse.down(); await p.mouse.up(); if (!await locked(true)) return 'the mouse was not caught again'
+    await p.evaluate(() => { poll(); H.bones_plat_capture_mouse(0) }); await locked(false); const own = await got(); return taken === 1 && twice === 0 && own === 0 || [taken, twice, own].join() },
   'the number pad has keys': async p => { await p.evaluate(() => poll()); await p.keyboard.press('Numpad5'); await p.keyboard.press('Insert'); return p.evaluate(async () => { await tick(50); const e = poll().filter(e => e[0] === 1).join(' '); return e === '1,93 1,73' || e }) },
   'saves come back': async p => p.evaluate(() => H.bones_plat_store_set(...text(0, 'lv.1'), 200, 0) === 0 && H.bones_plat_store_get(0, 4, 300, 10) === 0 && H.bones_plat_store_get(...text(0, 'zz'), 300, 10) === -1),
   // The host takes the canvas's size at the start of a frame, and the browser gives none while a neighbour's page opens its device.

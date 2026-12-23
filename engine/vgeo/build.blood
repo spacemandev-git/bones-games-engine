@@ -12,11 +12,13 @@ const FAN: u64 = 16
 /// Decoded words in a page. The largest group always fits.
 pub const PAGE_WORDS: u64 = 32768
 const ROOT_ERROR: f32 = 1.0e30
+/// How often a cluster looks for neighbours it can get simpler with.
+const TRIES: u32 = 2
 
 /// Everything the builder shares between levels. Positions are whole numbers of grid steps.
 priv struct Work { pos: Vec<f32>, wpos: Vec<u32>, attr: Vec<f32>, mat: Vec<u32>, tri: Vec<u32>, cl: Vec<Cl>, groups: Vec<Grp> }
 /// A cluster: a run of triangles. `child` is the group it was simplified from, `group` the one it is simplified in.
-@derive(Copy) priv struct Cl { first: u32, count: u32, child: u32, group: u32, level: u32, ball: math.Vec4 }
+@derive(Copy) priv struct Cl { first: u32, count: u32, child: u32, group: u32, level: u32, ball: math.Vec4, tries: u32 = 0 }
 priv struct Grp { members: Vec<u32>, lod: math.Vec4, ball: math.Vec4, err: f32, level: u32 }
 
 /// The smallest ball around balls (x, y, z, radius), nearly.
@@ -432,6 +434,8 @@ pub fn build(m: geo.Model) -> Asset needs { std.tasks.Tasks } {
     for j in jobs { w.take(j.parts, j.balls, j.parts.tri, NONE, 0, mut open) }
 
     let level: u32 = 0
+    // Clusters of many small loose pieces cannot get simpler. Those that failed TRIES times rest until the end.
+    let rest: Vec<u32> = []
     // Go on past one cluster: thousands of far copies then cost a few triangles each.
     while w.count(open) > LEAST {
         let rims: Vec<Job> = [Job {} for _ in open]
@@ -442,6 +446,10 @@ pub fn build(m: geo.Model) -> Asset needs { std.tasks.Tasks } {
         let sets = gather(rims)
         // A position used by two groups may not move, or the groups would come apart.
         let owner: Vec<u32> = Vec.filled(w.pos.len() / 3, NONE)
+        for c in rest {
+            let x = w.cl[c.to_u64()]
+            for i in x.first..x.first + x.count { owner[w.wpos[w.tri[i.to_u64()].to_u64()].to_u64()] = NONE - 1 }
+        }
         let work: Vec<Job> = Vec.with_capacity(sets.len())
         for g in 0..sets.len() {
             let j = Job {}
@@ -468,7 +476,11 @@ pub fn build(m: geo.Model) -> Asset needs { std.tasks.Tasks } {
             let members: Vec<u32> = [open[c.to_u64()] for c in sets[g]]
             // Not worth a level: these clusters try again with other neighbours.
             if work[g].soup.tri.len() * 5 > work[g].tri.len() * 4 {
-                for c in members { next.push(c) }
+                for c in members {
+                    let i = c.to_u64()
+                    w.cl[i].tries += 1
+                    if w.cl[i].tries < TRIES { next.push(c) } else { rest.push(c) }
+                }
                 continue
             }
             grown = true
@@ -480,6 +492,7 @@ pub fn build(m: geo.Model) -> Asset needs { std.tasks.Tasks } {
         open = next
         level += 1
     }
+    for c in rest { open.push(c) }
     // What is left is always resident and always worth drawing.
     let i: u64 = 0
     while i < open.len() {
