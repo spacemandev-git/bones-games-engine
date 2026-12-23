@@ -78,7 +78,8 @@ Smoke with glass (`glass_demo`, `TURN=20`, whole late pass in ms, 1920x1080, NVI
 
 About 0.2 ms of that is fixed: the depth of the glass, and the picture resolved and blurred again. Only frost, lenses and water need the second part. The rest is sprites going through the GPU twice.
 
-`fit`, with 0 the same and 1 nothing in common, choosing the preset itself, about 430 tries in 2 to 2.5 minutes:
+`fit`, with 0 the same and 1 nothing in common, choosing the preset itself, about 430 tries in 2 to 2.5 minutes. Measured before `fit` learned to add, swap and
+recolour layers; not measured again since. Now 800 tries are a good number and 300 the least that finds much:
 
 - An explosion with six hidden changes, frame times, camera and empty view given: 0.40 to **0.03**. Speed came back as 0.72 (hidden 0.70), size 0.74 (0.75), hue +197 (+200). This is the easy case: the changes are ones `fit` can make, and the random seed is the same.
 - One contact sheet of a described "slow green poison explosion with orange sparks and no debris", only times given: 0.49 to **0.19**. Colour, timing and brightness match; the sparks came out green, the bubbles are missing and the late smoke is too dark.
@@ -91,6 +92,7 @@ About 0.2 ms of that is fixed: the depth of the glass, and the picture resolved 
 - `collide scene` uses the depth of the last frame: what the camera does not see is not hit, and it is not repeatable if the camera moves differently.
 - Smoke shadows itself through a coarse 16³ grid per effect (64 effects at once), not other effects, and casts no shadow on the scene. Only mesh particles do.
 - Words are matched by rule, not understood; look at `not understood`.
-- `fit` tunes and removes layers of the nearest preset or of `VFX`. It never adds one, and mixes of colours inside one effect come out approximate. Real footage needs a plain, still background and is untested.
+- `fit` tunes, removes, adds, swaps and recolours layers of the nearest presets, of `VFX` or from nothing. Its `refine` sentence names only the tuned knobs: take `build/fit.vfx` for the rest.
+- Footage needs a still background. A part of the effect that stands in the same place in every frame counts as background, so give `VFX_EMPTY` for loops. Real footage is untested.
 
 Papers and methods: Merrill and Grimshaw (radix sort), Bridson et al. 2007 (curl noise), six-way lighting for smoke sprites, Wrenninge et al. (multiple scattering octaves), Perlin and Worley noise, Catmull-Rom splines.
