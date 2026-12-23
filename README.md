@@ -12,7 +12,7 @@ Every game builds natively and for the browser (WebGPU) from the same source. It
 | ![A misty forest path](site/img/forest.webp) | ![A canyon](site/img/canyon.webp) | ![A cloud sea](site/img/flight.webp) |
 | `foliage`: no plant files | `terrain`: “red desert canyon” | `sky`: from the ground to orbit |
 
-[![The trailer: the word BONES built from bones before a forest, somebody walking a dog in front. Opens on YouTube](docs/trailer.webp)](https://www.youtube.com/watch?v=WSfxiplNreo)
+[![The trailer: the word BONES built from bones before a forest, somebody walking a dog in front. Opens on YouTube](docs/trailer.webp)](https://www.youtube.com/watch?v=Xeyim3fm5ZI)
 
 The trailer, on YouTube.
 
