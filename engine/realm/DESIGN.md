@@ -116,7 +116,8 @@ pub fn Server.cork();  .flush();  .waiting(id) -> u64;  .is_open(id);  .address_
 pub fn Server.udp_send(to: u64, data) -> bool      // the UDP socket of the same port number; `to` and `from` are ip << 16 | port, as in `net`
 pub fn Client.dial(url) -> Client;  .poll(now, mut messages: Vec<Vec<u8>>);  .send(data) -> bool;  .state() -> State;  .close(code, why);  .stop()
 pub enum State { Connecting, Open, Closing, Closed { code, why } }
-// needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Dns, std.os.Libc }; Dep { name: "ws", caps: [.Net, .Clock, .Random], allow_ffi: true }
+// needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Dns, std.tasks.Tasks, std.os.Libc }; Dep { name: "ws", caps: [.Net, .Clock, .Random, .Scheduler], allow_ffi: true }
+// `gate`: please add `.Scheduler` to the ws line of engine/realm/package.blood. It does no harm before ws uses threads; ws is pushed with them once `mmo` has it.
 ```
 
 ```blood
