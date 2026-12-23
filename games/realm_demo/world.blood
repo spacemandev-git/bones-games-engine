@@ -12,23 +12,38 @@ impl net.Mover for Walker {
     }
     fn correct(mut w: Walker, fields: [i32]) { w = Walker { x: net.unquant(fields[0], 0.01), z: net.unquant(fields[1], 0.01) } }
 }
-struct Player { uid: u32, at: Walker, last: u64 = 5 }
+struct Player { uid: u32, name: str, at: Walker, last: u64 = 5 }
 
-/// Everybody is a dot that walks and may say something to all.
-pub struct Plaza { players: Vec<Player> = [], next: u32 = 1 }
+/// Everybody is a dot that walks and may say something to all. Whoever comes back under the same name stands where they left.
+pub struct Plaza { players: Vec<Player> = [], next: u32 = 1, names: Vec<(u32, str)> = [] }
 impl realm.World for Plaza {
-    fn admit(mut p: Plaza, hello: [u8]) -> Result<u32, str> {
-        if hello.is_empty() || hello.len() > 40 { return .Err("Tell us a name of 1 to 40 letters.") }
+    fn admit(mut p: Plaza, mut store: realm.Store, who: realm.Login) -> Result<u32, str> {
+        let name = std.text.from_utf8_slice(who.extra) ?? ""
+        if name.is_empty() || name.len() > 40 { return .Err("Tell us a name of 1 to 40 letters.") }
         p.next += 1
+        p.names.push((p.next - 1, name.clone()))
         .Ok(p.next - 1)
     }
-    fn enter(mut p: Plaza, mut s: net.Server, uid: u32) { p.players.push(Player { uid, at: Walker { x: (uid % 40).to_f32(), z: (uid / 40 % 40).to_f32() } }) }
-    fn leave(mut p: Plaza, mut s: net.Server, uid: u32) {
+    fn enter(mut p: Plaza, mut s: net.Server, mut store: realm.Store, uid: u32) {
+        let name = ""
+        for n in p.names { if n.0 == uid { name = n.1.clone() } }
+        p.names.retain({ n => n.0 != uid })
+        let at = Walker { x: (uid % 40).to_f32(), z: (uid / 40 % 40).to_f32() }
+        if store.get("walker/$name") is .Some(b) { if b.len() == 8 { at = Walker { x: std.f32.from_bits(std.bytes.load_u32_le(b, 0)), z: std.f32.from_bits(std.bytes.load_u32_le(b, 4)) } } }
+        p.players.push(Player { uid, name, at })
+    }
+    fn leave(mut p: Plaza, mut s: net.Server, mut store: realm.Store, uid: u32) {
+        for q in p.players { if q.uid == uid {
+            let b = std.bytes.Bytes.new()
+            b.push_u32_le(q.at.x.to_bits())
+            b.push_u32_le(q.at.z.to_bits())
+            let _ = store.set("walker/${q.name}", b)
+        } }
         p.players.retain({ q => q.uid != uid })
         s.remove(uid)
     }
-    fn mail(mut p: Plaza, mut s: net.Server, uid: u32, m: net.Mail) { if m.call == CALL_SAY && m.data.len() <= 200 { let _ = s.tell(0, CALL_SAY, m.data, true) } }
-    fn tick(mut p: Plaza, mut s: net.Server, tick: u32) {
+    fn mail(mut p: Plaza, mut s: net.Server, mut store: realm.Store, uid: u32, m: net.Mail) { if m.call == CALL_SAY && m.data.len() <= 200 { s.tell(0, CALL_SAY, m.data, true) } }
+    fn tick(mut p: Plaza, mut s: net.Server, mut store: realm.Store, tick: u32) {
         for q in mut p.players {
             // Late inputs: go on as before.
             q.last = s.input(q.uid) ?? q.last
