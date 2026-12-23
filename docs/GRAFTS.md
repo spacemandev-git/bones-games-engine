@@ -262,7 +262,7 @@ On an Apple M4 with other work going on, one core:
 | `ghost_wolf`, a tick | 0.005 ms, in Chromium 0.02 |
 | `moon_harvest`, a tick | 0.005 ms, in Chromium 0.03 |
 | a graft that uses up its whole share of 3 million instructions | 2.3 ms |
-| a graft with code, packed | 26 to 38 KB |
+| a graft with code, packed | 11 to 38 KB |
 
 The same 22,500 distances between points take a graft 0.75 ms and the game's own code 0.03 ms: a graft is about 25 times slower. That is plenty for rules and a few hundred things, and wrong for pictures, physics or thousands of creatures: let the game offer those as one ask.
 
