@@ -1,0 +1,84 @@
+namespace start_world
+
+/// `folk` who play by themselves on an empty hill.
+fn filled(folk: u32) -> Hill {
+    let h = Hill {}
+    for i in 0..folk {
+        h.enter(i + 1, "Ann", [])
+        h.people[i.to_u64()].folk = true
+    }
+    h
+}
+/// Ticks until so many stones stand. The tests count in these, so that they hold with other numbers in rules.blood.
+fn until(mut h: Hill, stones: u64) -> u32 {
+    let s = net.Server.new(world_desc())
+    let began = h.tick
+    while standing(h) < stones {
+        assert h.tick < began + 7 * WORK + 100 * RATE
+        h.step(mut s)
+    }
+    h.tick - began
+}
+fn standing(h: Hill) -> u64 { [w for w in h.work if w == WORK].len() }
+
+test "more hands raise a stone sooner" {
+    let (one, ten) = (filled(1), filled(10))
+    assert until(mut ten, 1) < until(mut one, 1)
+}
+test "a hundred raise the ring, which lies down again after the feast, and what they raised stays theirs" {
+    let (h, s) = (filled(100), net.Server.new(world_desc()))
+    let raised = until(mut h, STONES)
+    while standing(h) > 0 { h.step(mut s) }
+    assert h.tick >= raised + FEAST && h.tick <= raised + FEAST + 2
+    assert h.people.any({ p => p.raised > 0 })
+}
+test "nobody is moved by what is not an input, nor past the edge or into a stone" (seed: u64) {
+    let (w, r) = (Walker {}, net.Rng { state: seed })
+    for _ in 0..600u32 { net.Mover.step(mut w, r.next()) }
+    assert w.far(Walker {}) < EDGE + 0.01
+    for s in 0..STONES { assert w.far(foot(s)) > 0.89 }
+}
+test "a few who never stop talking do not drown the others, and nonsense is not passed on" {
+    let (h, s) = (Hill {}, net.Server.new(world_desc()))
+    for uid in 1..11u32 { h.enter(uid, "Ann", []) }
+    let words = Vec.filled(LETTERS, 65u8)
+    for _ in 0..200u32 {
+        for uid in 1..4u32 { for _ in 0..16u32 { h.hear(mut s, uid, net.Mail { from: uid, call: SAY, reliable: true, data: words.clone() }) } }
+        h.step(mut s)
+    }
+    let told = [w.call for w in s.outbox if w.to == 9].len()
+    assert told >= 30 && told <= 42
+    s.outbox.clear()
+    for bad in [Vec.filled(LETTERS + 1, 65u8), [255u8, 254], [7u8], [32u8, 32], []] { h.hear(mut s, 9, net.Mail { from: 9, call: SAY, reliable: true, data: bad.clone() }) }
+    assert s.outbox.is_empty()
+}
+test "accounts come back to where they were, and guests leave nothing behind" {
+    provide { std.sys.Host } {
+        let (h, s, store) = (Hill {}, net.Server.new(world_desc()), realm.Store.in_memory()?)
+        let ids: Vec<u32> = [7, realm.FIRST_GUEST + 1]
+        for uid in ids {
+            assert realm.World.admit(mut h, mut store, realm.Login { uid, name: "Ann $uid" }) == .Ok(uid)
+            realm.World.enter(mut h, mut s, mut store, uid)
+        }
+        assert h.people[0].name == "Ann 7" && h.people[1].uid == ids[1]
+        for p in mut h.people {
+            p.at = Walker { x: 12.5, z: -3.0 }
+            p.raised = 4
+        }
+        for uid in ids { realm.World.leave(mut h, mut s, mut store, uid) }
+        assert store.len() == 1 && h.people.is_empty()
+        for uid in ids { realm.World.enter(mut h, mut s, mut store, uid) }
+        assert h.people[0].at.x == 12.5 && h.people[0].raised == 4 && h.people[1].raised == 0
+    }
+}
+test "the stones and who raised them are on the disk together" {
+    provide { std.sys.Host } {
+        let (h, s, store) = (Hill {}, net.Server.new(world_desc()), realm.Store.in_memory()?)
+        h.enter(7, "Ann", [])
+        h.people[0].folk = true
+        while standing(h) == 0 { realm.World.tick(mut h, mut s, mut store, 0) }
+        let again = Hill {}
+        realm.World.open(mut again, mut store)
+        assert standing(again) == 1 && store.len() == 2
+    }
+}

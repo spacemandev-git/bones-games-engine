@@ -63,6 +63,9 @@ pub struct Login {
     pub role: Role = .Player
     /// What the game's client sent along: with no accounts, all of its hello.
     pub extra: Vec<u8> = []
+    /// The same number for everybody who calls from one address, until the server starts again, and never 0: for limits of your own, such as on
+    /// chat. It is not the address and does not tell it.
+    pub place: u64 = 0
 }
 /// A world that `serve` runs. It reaches no files, clocks or sockets; everything is called from one thread, in the same order whatever the
 /// number of threads. What must survive goes into `store`: all that changes there within one tick is saved together or not at all.
@@ -146,6 +149,8 @@ struct Gate {
     homes: std.SecureMap<u64, u64>
     /// Visitors from one address.
     places: std.SecureMap<u64, u64>
+    /// Makes `Login.place` out of an address.
+    veil: [u8; 32]
     players: u64
     per_address: u64
     snapshot_every: u32
@@ -174,6 +179,7 @@ fn Gate.new(d: RealmDesc, secret: [u8; 32], entropy: [u8; 32], keys: (std.crypto
     Gate {
         porter: net.Porter.new(net.PorterDesc { game: d.game.clone(), version: d.version, per_second: HANDSHAKES_A_TICK * d.tick_rate.to_u64(), per_address: std.num.max(d.per_address, 50), limits: d.limits }, secret, entropy), server: net.Server.new(net.ServerDesc { packet: std.num.min(d.server.packet, SNAPSHOT), ..d.server })
         where: std.SecureMap.with_key<u64, u64>(keys.0), homes: std.SecureMap.with_key<u64, u64>(keys.0), places: std.SecureMap.with_key<u64, u64>(keys.1)
+        veil: std.hash.blake3_derive_key("bones realm place 1", entropy)
         players: d.players, per_address: d.per_address, snapshot_every: std.num.max(d.snapshot_every, 1), rate: d.tick_rate.to_u8(), accounts: d.accounts is .Some(_)
         door_ns: 62500000 / d.tick_rate.to_u64(), door_left: 62500000 / d.tick_rate.to_u64()
         words: std.num.max(d.words.to_u64() * 1000 / d.tick_rate.to_u64(), 1), word_bytes: std.num.max(d.word_bytes.to_u64() / d.tick_rate.to_u64(), 1)
@@ -211,7 +217,7 @@ fn Gate.heard(mut g: Gate, now: u64, from: u64, move data: Vec<u8>) {
     let .Some(answer) = g.porter.queue(now, if from & SOCKET == 0 { from } else { SOCKET | ((share ^ share >> 47) & 0x7fffffffffff) << 16 | (from & 0xffff) }, from, data) else { return }
     match move answer {
         .Reply(bytes) => g.out.push((from, bytes))
-        .Welcome { session, hello } => g.welcome(share, from, move session, hello)
+        .Welcome { session, hello } => g.welcome(now, share, from, move session, hello)
         .Drop => {
             g.refused.nonsense += 1
             // Somebody from before the server began again, or no visitor at all. Over UDP nobody can be told so.
@@ -236,15 +242,24 @@ fn Gate.door(mut g: Gate, now: u64) needs { std.tasks.Tasks } {
         began = t
     }
 }
-fn Gate.welcome(mut g: Gate, share: u64, from: u64, move session: net.Session, hello: [u8]) {
+/// Tells somebody why not, in one packet, and keeps nothing of them. They may ask again.
+fn Gate.decline(mut g: Gate, now: u64, from: u64, move session: net.Session, why: str) {
+    session.close(why)
+    let out: Vec<Vec<u8>> = []
+    session.flush(now, mut out)
+    for p in move out { g.out.push((from, p)) }
+}
+fn Gate.welcome(mut g: Gate, now: u64, share: u64, from: u64, move session: net.Session, hello: [u8]) {
     // Those who are being told that it is full need a place for a moment, but not without end.
     if g.guests.len() >= g.players + 256 {
         g.refused.full += 1
+        g.decline(now, from, move session, "The world is full.")
         return
     }
     let had = g.places.get_cloned(share) ?? 0
     if had >= g.per_address {
         g.refused.crowded += 1
+        g.decline(now, from, move session, "The server lets in no more players from your address.")
         return
     }
     g.places.insert(share, had + 1)
@@ -290,9 +305,15 @@ fn Gate.out_of_world<W: World>(mut g: Gate, mut w: W, mut store: Store, i: u64) 
     W.leave(mut w, mut g.server, mut store, uid)
     g.server.forget(uid)
 }
+fn Gate.veiled(g: Gate, share: u64) -> u64 {
+    let b: [u8; 8] = [0u8; 8]
+    std.bytes.store_u64_le_slice(mut b, 0, share)
+    std.num.max(std.crypto.siphash24(std.bytes.load_u64_le(g.veil, 0), std.bytes.load_u64_le(g.veil, 8), b), 1)
+}
 fn Gate.admit<W: World>(mut g: Gate, mut w: W, mut store: Store, i: u64, now: u64) {
     let hello = std.mem.take(mut g.guests[i].hello)
     let who = std.mem.replace(mut g.guests[i].login, Option<Login>.None) ?? Login { extra: hello }
+    who.place = g.veiled(g.guests[i].share)
     // Whoever takes over from themselves needs no other place.
     let twice = who.uid != 0 && g.guests.any({ v => v.uid != 0 && v.account == who.uid })
     if g.inside >= g.players && !twice {
