@@ -195,3 +195,117 @@ fn w_bytes(mut r: Rng) -> Vec<u8> {
     for _ in 0..r.below(60) { w.put(r.next() >> r.below(64), 64) }
     w.finish()
 }
+
+/// Everything `p.rooms[i]` was sent, as anyone on the way can record it, the relay included.
+struct Tape { packets: Vec<Packet> }
+fn Party.tape(mut p: Party, frames: u64, from: u64, to: u64) -> Tape {
+    let t = Tape { packets: [] }
+    for _ in 0..frames {
+        for f in p.sea.flights { if f.from == from && (f.to == to || f.to == 0) && f.due <= p.now + 16 { t.packets.push(Packet { from, data: copy(f.data) }) } }
+        p.run(1)
+    }
+    t
+}
+test "a recorded visit played back later brings nobody in and throws nobody out" {
+    let p = party(1, Weather { latency: 20 }, 3)
+    p.enter(RoomDesc { token: 99, ..desc("ann") })
+    let t = p.tape(60, 2, 1)
+    p.rooms[1].chat("once")
+    for k in p.tape(60, 2, 1).packets { t.packets.push(Packet { from: k.from, data: copy(k.data) }) }
+    assert p.said("0 <ann> once")
+    // Ann's program restarts and she is back with her slot.
+    p.off[1] = true
+    p.enter(RoomDesc { token: 99, ..desc("ann") })
+    p.run(100)
+    let ann = p.rooms[2].me
+    assert p.rooms[0].present() == 2 && p.rooms[0].find(ann) is .Some(_)
+    p.log.clear()
+    for _ in 0..3u32 { for k in t.packets { p.rooms[0].receive(p.now, 77, k.data) } }
+    p.run(100)
+    assert !p.said("0 <ann> once") && !p.said("0 +ann")
+    assert p.rooms[0].find(ann) is .Some(_) && p.rooms[2].state == .Lobby && p.rooms[0].present() == 2
+}
+test "greetings alone do not fill a room" {
+    let p = party(1, Weather { latency: 20 }, 3)
+    let key = p.rooms[0].key
+    for i in 0..40u32 {
+        let w = note(LETTER_HELLO)
+        w.put(1, 32)
+        w.put(i.to_u64() + 5, 64)
+        w.flag(true)
+        w.text("ghost")
+        p.rooms[0].receive(p.now, 50 + i.to_u64(), letter(key, 1000 + i, 0, w.finish()))
+    }
+    assert p.rooms[0].members.len() <= 16
+    p.enter(desc("real"))
+    p.run(60)
+    assert p.rooms[1].state == .Lobby && p.rooms[0].present() == 2
+}
+test "a full room lets a crashed player back in at once" {
+    let p = party(1, Weather { latency: 20 }, 3)
+    p.rooms[0].desc.members = 2
+    p.enter(RoomDesc { token: 99, ..desc("ann") })
+    p.run(60)
+    p.off[1] = true
+    p.enter(RoomDesc { token: 99, ..desc("ann") })
+    p.run(60)
+    assert p.rooms[2].state == .Lobby && p.rooms[0].present() == 2
+}
+test "numbers at the edge do not stop a room" {
+    for kind in 0..3u32 {
+        let p = party(2, Weather { latency: 10 }, 9)
+        p.run(100)
+        let far = std.u32.MAX.to_u64()
+        let r = p.rooms[0].me
+        let w = note(if kind == 2 { MSG_START } else { MSG_ROSTER })
+        if kind == 2 {
+            w.put(far, 32)
+            w.put(1, 64)
+            w.put(3, 8)
+        } else {
+            w.put(if kind == 0 { far } else { 5 }, 32)
+            w.put(far, 32)
+            w.put(r.to_u64(), 32)
+            w.put(if kind == 1 { far } else { 0 }, 32)
+            w.flag(false)
+            w.put(4, 4)
+            w.put(2, 4)
+            w.put(10, 5)
+            w.put(far, 64)
+            w.varint(2)
+            for id in [r, p.rooms[1].me] {
+                w.put(id.to_u64(), 32)
+                w.put(7, 32)
+                w.put(std.u64.MAX, 64)
+                w.put(0, 8)
+                w.flag(true)
+                w.flag(false)
+                w.flag(true)
+                w.text("x")
+            }
+        }
+        p.rooms[1].take_message(r, Message { reliable: true, data: w.finish() })
+        // The host vanishes, the guest takes over and starts a match.
+        p.off[0] = true
+        p.run(400)
+        assert p.rooms[1].is_host()
+        let _ = p.rooms[1].start(4)
+        p.run(20)
+    }
+}
+test "mail nobody reads has a limit in bytes" {
+    let p = party(2, Weather { latency: 10 }, 9)
+    p.run(100)
+    let w = note(MSG_MAIL)
+    w.put(1, 16)
+    w.blob(Vec.filled(4000000, 1u8))
+    let m = Message { reliable: true, data: w.finish() }
+    let from = p.rooms[1].me
+    for _ in 0..30u32 { p.rooms[0].take_message(from, m) }
+    assert p.rooms[0].mail.len() < 10
+}
+test "addresses from others go nowhere strange" {
+    assert udp_place((0xc0a80105u64 << 16) | 47800, false) == .Some((0xc0a80105u32, 47800u32))
+    assert udp_place((0x08080808u64 << 16) | 53, false) is .None && udp_place((0x08080808u64 << 16) | 53, true) is .Some(_)
+    assert udp_place(std.u64.MAX, true) is .None && udp_place(0x7f000001u64 << 16, true) is .None
+}

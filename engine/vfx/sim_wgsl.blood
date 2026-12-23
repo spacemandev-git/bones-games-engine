@@ -19,7 +19,7 @@ fn lut(def: u32, row: u32, t: f32) -> vec4f { let x = saturate(t) * 31.0; let i 
 
 const SIM: str = """
 struct Step { first: u32, runs: u32, dt: f32, time: f32 };
-@group(1) @binding(0) var<uniform> step: Step;
+@group(1) @binding(0) var<uniform> tick: Step;
 @group(1) @binding(1) var<storage, read_write> pool: array<P>;
 @group(1) @binding(2) var<storage, read> runs: array<Run>;
 @group(1) @binding(3) var<storage, read> defs: array<vec4f>;
@@ -54,8 +54,8 @@ fn birth(r: Run, seed: u32, frac: f32, from_pos: vec3f, from_vel: vec3f, child: 
   o += defs[d + 4u].xyz; let radial = vec3f(o.x, 0, o.z); let rl = length(radial);
   var v = around(dir, wide) * pick(defs[d + 1u].xy) + n * pick(defs[d + 1u].zw);
   if (rl > 1e-4) { v += vec3f(radial.z, 0, -radial.x) / rl * pick(defs[d + 8u].xy); }
-  let m = mat3x3f(r.x.xyz, r.y.xyz, r.z.xyz); let at = vec3f(r.x.w, r.y.w, r.z.w); let own = (at - r.q.xyz) / step.dt;
-  var p: P; let base = select(mix(r.q.xyz, at, frac), from_pos, child); let early = (1.0 - frac) * step.dt;
+  let m = mat3x3f(r.x.xyz, r.y.xyz, r.z.xyz); let at = vec3f(r.x.w, r.y.w, r.z.w); let own = (at - r.q.xyz) / tick.dt;
+  var p: P; let base = select(mix(r.q.xyz, at, frac), from_pos, child); let early = (1.0 - frac) * tick.dt;
   let vel = m * v * r.k.x + select(own, from_vel, child) * defs[d + 5u].w;
   p.a = vec4f(base + m * o * r.k.x + vel * early, early); p.b = vec4f(vel, pick(defs[d].xy)); p.c = vec4u(seed, bitcast<u32>(radians(pick(defs[d + 9u].xy))), 0u, 0u); return p;
 }
@@ -63,14 +63,14 @@ fn note(r: Run, s: u32, p: P, born: bool) { if (r.j.w == 0xffffffffu) { return; 
   if (born) { for (var i = 0u; i < SEG; i++) { hist[b + i] = vec4f(p.a.xyz, 0); } } else if (t % every == 0u) { hist[b + (t / every) % SEG] = vec4f(p.a.xyz, 1); } }
 
 @compute @workgroup_size(64) fn sim(@builtin(workgroup_id) g: vec3u, @builtin(local_invocation_index) l: u32) {
-  let bk = blocks[step.first + g.x]; let ri = bk & 0xfffu; let r = runs[step.runs + ri]; let s = (bk >> 12u) * 64u + l; let at = r.i.y + s; let d = r.i.x * DEF; var p = pool[at];
+  let bk = blocks[tick.first + g.x]; let ri = bk & 0xfffu; let r = runs[tick.runs + ri]; let s = (bk >> 12u) * 64u + l; let at = r.i.y + s; let d = r.i.x * DEF; var p = pool[at];
   if (r.j.z == 1u || s >= r.i.z) { p = P(vec4f(0), vec4f(0), vec4u(0)); pool[at] = p; if (s >= r.i.z) { return; } }
-  p.c.w &= ~(HIT | DIED); let dt = step.dt; let evt = u32(defs[d + 12u].y); let per = u32(defs[d + 12u].z);
+  p.c.w &= ~(HIT | DIED); let dt = tick.dt; let evt = u32(defs[d + 12u].y); let per = u32(defs[d + 12u].z);
   if (r.j.y == 0u) {
     let o = r.i.w + (s + r.i.z - r.i.w % r.i.z) % r.i.z;
     if (o < r.j.x) { let n = birth(r, mixed(bitcast<u32>(r.k.z), o), (f32(o - r.i.w) + 0.5) / f32(r.j.x - r.i.w), vec3f(0), vec3f(0), false); p = n; p.c.z = ri; note(r, s, p, true); pool[at] = p; return; }
   } else {
-    let pr = runs[step.runs + r.j.y - 1u]; let ps = s / per; let j = s % per;
+    let pr = runs[tick.runs + r.j.y - 1u]; let ps = s / per; let j = s % per;
     if (ps < pr.i.z) { let q = pool[pr.i.y + ps]; let fl = q.c.w; var go = false;
       if (evt == 0u) { go = (fl & DIED) != 0u; } else if (evt == 2u) { go = (fl & HIT) != 0u; } else { let when = u32((f32(j) + hash01(q.c.x, j)) / f32(per) * q.b.w / dt); go = q.a.w < q.b.w && (fl >> 8u) == when; }
       if (go) { p = birth(r, mixed(q.c.x, j + 7919u), rnd_frac(q.c.x, j), q.a.xyz, q.b.xyz, true); p.c.z = ri; note(r, s, p, true); pool[at] = p; return; } }
@@ -81,9 +81,9 @@ fn note(r: Run, s: u32, p: P, born: bool) { if (r.j.w == 0xffffffffu) { return; 
   let up = normalize(r.y.xyz); let centre = vec3f(r.x.w, r.y.w, r.z.w);
   if ((p.c.w & REST) == 0u) {
     var acc = vec3f(0, -f5.x * sc, 0);
-    if (f6.x > 0.0) { let w = x / (f6.y * sc * 8.0) + vec3f(0.13, 0.71, 0.37) * (step.time * f6.z * 0.25); acc += (textureSampleLevel(curl, tile, w, 0).xyz + 0.5 * textureSampleLevel(curl, tile, w * 2.03 + 0.4, 0).xyz) * f6.x * sc; }
+    if (f6.x > 0.0) { let w = x / (f6.y * sc * 8.0) + vec3f(0.13, 0.71, 0.37) * (tick.time * f6.z * 0.25); acc += (textureSampleLevel(curl, tile, w, 0).xyz + 0.5 * textureSampleLevel(curl, tile, w * 2.03 + 0.4, 0).xyz) * f6.x * sc; }
     if (f7.x != 0.0) { let m = mat3x3f(r.x.xyz, r.y.xyz, r.z.xyz); let to = centre + m * f7.yzw * sc - x; acc += to / max(length(to), 0.05 * sc) * f7.x * sc; }
-    if (f5.z > 0.0) { acc += (vec3f(bones.wind.x, 0, bones.wind.z) * (1.0 + bones.wind.y * sin(step.time * 1.7 + x.x * 0.13 + x.z * 0.11)) - v) * f5.z; }
+    if (f5.z > 0.0) { acc += (vec3f(bones.wind.x, 0, bones.wind.z) * (1.0 + bones.wind.y * sin(tick.time * 1.7 + x.x * 0.13 + x.z * 0.11)) - v) * f5.z; }
     v = (v + acc * dt) * exp(-f5.y * dt); x += v * dt;
     if (f6.w != 0.0) { let rel = x - centre; let ax = dot(rel, up) * up; let ra = rel - ax; let c = cos(f6.w * dt); let si = sin(f6.w * dt); let turn = ra * c + cross(up, ra) * si; x = centre + ax + turn; v = v * c + cross(up, v) * si + up * dot(up, v) * (1.0 - c); }
     p.c.y = bitcast<u32>(bitcast<f32>(p.c.y) + radians(mix(defs[d + 9u].z, defs[d + 9u].w, hash01(p.c.x, 17u))) * dt);
@@ -107,7 +107,7 @@ fn rnd_frac(a: u32, b: u32) -> f32 { return hash01(a, b + 31u); }
 /// Picks what is on screen, lights each sprite once and hands over keys for sorting.
 const GATHER: str = """
 struct Step { first: u32, runs: u32, dt: f32, time: f32 };
-@group(1) @binding(0) var<uniform> step: Step;
+@group(1) @binding(0) var<uniform> tick: Step;
 @group(1) @binding(1) var<storage, read> pool: array<P>;
 @group(1) @binding(2) var<storage, read> runs: array<Run>;
 @group(1) @binding(3) var<storage, read> defs: array<vec4f>;
@@ -150,7 +150,7 @@ fn pack_rgb(c: vec3f) -> u32 { let m = max(max(c.r, c.g), max(c.b, 1e-6)); let e
 /// Self-shadowing: smoke is splatted into a small grid per effect, then each cell asks how much sun and sky get through.
 const SHADE: str = """
 struct Step { first: u32, runs: u32, dt: f32, time: f32 };
-@group(1) @binding(0) var<uniform> step: Step;
+@group(1) @binding(0) var<uniform> tick: Step;
 @group(1) @binding(1) var<storage, read> pool: array<P>;
 @group(1) @binding(2) var<storage, read> runs: array<Run>;
 @group(1) @binding(3) var<storage, read> defs: array<vec4f>;

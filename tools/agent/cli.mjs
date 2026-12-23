@@ -4,7 +4,7 @@ import { Session, Refusal, rel } from './core.mjs'
 
 const usage = (k, o) => `bones ${k}${Object.entries(o.args).filter(([, s]) => s.pos !== undefined).sort((a, b) => a[1].pos - b[1].pos).map(([n, s]) => s.required ? ` ${n.toUpperCase()}` : ` [${n.toUpperCase()}]`).join('')}${Object.entries(o.args).filter(([, s]) => s.pos === undefined).map(([n, s]) => ` [--${n}${s.type === 'boolean' ? '' : s.type === 'object' ? ' KEY=VALUE' : ' …'}]`).join('')}`
 function help(name) {
-  if (name && OPS[name]) return `${usage(name, OPS[name])}\n${OPS[name].about}\n` + Object.entries(OPS[name].args).map(([n, s]) => `  ${n}: ${s.about.split('\n').join('\n    ')}${s.choices ? ` (${s.choices.join(', ')})` : ''}`).join('\n')
+  if (name && Object.hasOwn(OPS, name)) return `${usage(name, OPS[name])}\n${OPS[name].about}\n` + Object.entries(OPS[name].args).map(([n, s]) => `  ${n}: ${s.about.split('\n').join('\n    ')}${s.choices ? ` (${s.choices.join(', ')})` : ''}`).join('\n')
   return `bones COMMAND: build, see, play and test games. "bones help COMMAND" explains one; "bones mcp" serves the same over MCP.\n` + Object.entries(OPS).map(([k, o]) => `  ${k.padEnd(11)}${o.about.split(/(?<=\.) |: /)[0]}`).join('\n')
 }
 function parse(name, words) {
@@ -28,7 +28,8 @@ export async function main(words) {
   if (!Object.hasOwn(OPS, name)) { console.error(`there is no command "${name}"\nDo: pick one of ${Object.keys(OPS).join(', ')}, mcp`); return 2 }
   if (rest.includes('--help')) { console.log(help(name)); return 0 }
   let args, session; try { args = parse(name, rest); session = new Session() } catch (e) { if (!e.refusal) throw e; console.error(e.message); return 2 }
-  const stop = new AbortController(); for (const s of ['SIGINT', 'SIGTERM']) process.once(s, () => stop.abort())
+  // The first signal stops the work in order, the second at once.
+  const stop = new AbortController(); for (const s of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(s, () => { if (stop.signal.aborted) process.exit(130); stop.abort() })
   try {
     const r = await OPS[name].run({ session, signal: stop.signal, progress: t => { if (process.stderr.isTTY) process.stderr.write(`\r\x1b[K${t}`) } }, args); if (process.stderr.isTTY) process.stderr.write('\r\x1b[K')
     const more = (r.images || []).map(rel).filter(f => !r.text.includes(f)); console.log(r.text + (more.length ? '\npictures: ' + more.join(', ') : '')); return r.ok === false ? 1 : 0
