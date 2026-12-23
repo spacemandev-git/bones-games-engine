@@ -35,7 +35,7 @@ M4, best of five on a busy machine:
 | hill.glb, 1 M triangles, a smooth grid | 23,464 KB | 509 KB | | 37 ms | 26 ms |
 
 Decode times leave out unzipping. `gltf_demo` released: macOS 9.7 MB program, 5.6 MB zip; web 1.8 MB of wasm (674 KB gzip), 878 KB zip.
-Ran on macOS arm64 and Chromium. **The Linux branch of `pack.sh` has never been run.**
+Ran on macOS arm64 and Chromium. On Linux arm64 `starter` was released and the program from its folder started, without a window.
 
 ## Limits
 - Decoding runs on the main thread, `slice_ms` a frame; one asset is never split, so a very large one can still drop a frame.

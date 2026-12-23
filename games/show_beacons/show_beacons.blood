@@ -47,6 +47,9 @@ pub struct Game {
     coast: Coast
     sound: Sound
     keeper: Keeper
+    /// Where the keeper last stood with open ground all round.
+    footing: math.Vec3
+    climbing: bool = false
     trail: Vec<math.Vec3>
     towers: Vec<Tower>
     m_tower: u32
@@ -162,7 +165,7 @@ fn begin(f: gfx.Frame, move map: terrain.Map, move view: terrain.View, move b: g
     let g = Game {
         towers: [Tower { at: v3(t.0, map.heights.height(t.0, t.1), t.1), turn: t.1 * 0.7 } for t in TOWERS]
         fire: effect(mut fx, BEACON_FIRE), answer: effect(mut fx, FAR_FIRE), flame: fx.play(torch, vfx.Place { pos: keeper.flame() })
-        batch: b, sky: sk, sea, map, view, turf, grass, near, fx, coast, sound: Sound.new(), keeper, trail: trail(), m_tower, m_runes
+        batch: b, sky: sk, sea, map, view, turf, grass, near, fx, coast, sound: Sound.new(), footing: keeper.walker.at, keeper, trail: trail(), m_tower, m_runes
         yaw: number("YAW", 0.46), pitch: number("PITCH", 0.07), far: number("FAR", 5.0)
     }
     let lit = number("LIT", 0.0).to_u64()
@@ -170,6 +173,7 @@ fn begin(f: gfx.Frame, move map: terrain.Map, move view: terrain.View, move b: g
     if lit > 0 {
         let t = g.towers[lit - 1].at
         g.keeper.jump(v3(t.x + 3.6, map_height(g.map, t.x + 3.6, t.z + 1.0), t.z + 1.0))
+        g.footing = g.keeper.walker.at
         g.dusk = lit.to_f32() / 5.0
     }
     for _i in 0..(number("WARP", 0.0) * 60.0).to_u32() {
@@ -221,19 +225,32 @@ fn Game.tick(mut g: Game, stick: math.Vec2, run: bool) needs { std.tasks.Tasks }
         if g.guide() is .Some(p) { want = v3(p.x - at.x, 0.0, p.z - at.z).normalize_or_zero().scale(2.4) }
     }
     if g.driven { g.drive_time += TICK }
+    // Someone who slid onto a rock face, with hardly a way open, climbs back to where they last stood well.
+    let ways: u32 = 0
+    for k in 0..8u32 {
+        let turn = k.to_f32() * 0.7853982
+        if g.open(at.x - turn.sin() * 0.8, at.z - turn.cos() * 0.8, at.y) { ways += 1 }
+    }
+    if ways == 8 { g.footing = at }
+    let back = v3(g.footing.x - at.x, 0.0, g.footing.z - at.z)
+    if back.length() < 0.3 { g.climbing = false }
+    if g.climbing { want = back.normalize_or_zero().scale(std.f32.min(want.length(), 2.4)) }
     // Round towers, away from cliffs: the nearest free heading, or none.
     let speed = want.length()
     let go = anim.Move { forward: 0.0 }
+    let stuck = speed > 0.05 && ways < 3
     if speed > 0.05 {
         let base = std.f32.atan2(-want.x, -want.z)
         for k in 0..11u32 {
             let turn = base + ((k + 1) / 2).to_f32() * 0.3 * (if k % 2 == 0 { 1.0 } else { -1.0 })
-            if !g.open(at.x - turn.sin() * 0.8, at.z - turn.cos() * 0.8, at.y) { continue }
+            if !g.climbing && !g.open(at.x - turn.sin() * 0.8, at.z - turn.cos() * 0.8, at.y) { continue }
             let off = wrap(turn - g.keeper.walker.yaw)
             go = anim.Move { forward: speed * std.f32.max(off.cos(), 0.12), turn: (off * 6.0).clamp(-5.0, 5.0) }
+            stuck = false
             break
         }
     }
+    if stuck { g.climbing = true }
     let touch = false
     g.keeper.gazing += (0.0 - g.keeper.gazing) * 0.03
     for i in 0..g.towers.len() {
