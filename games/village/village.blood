@@ -81,16 +81,27 @@ const SCENE: str = "village.scene"
 /// Share of the screen's size that is drawn, by quality.
 const SCALE: [f32; 3] = [0.6, 0.8, 1.0]
 fn quality(q: u64) -> Quality { if q == 0 { .Low } else if q == 1 { .Medium } else { .High } }
-/// Builds the game from its scene file's text; `watch` goes on looking for edits.
-pub fn init(move watch: scene.Watch, text: str) -> Game needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
+/// Where the scene file is: the page's folder or `$BONES_ASSETS`, and for a program started from the repository its own assets.
+fn scene_file() -> str needs { rhi.Plat } {
+    let own = "games/village/assets/${SCENE}"
+    if rhi.Plat.is_web() == 0 && app.load_now(SCENE).is_none() && app.load_now(own).is_some() { own } else { SCENE.clone() }
+}
+/// Builds the game from its scene file's text; `watch` goes on looking for edits. None when nothing stands in that village:
+/// without its things there is no evening to play.
+pub fn init(move watch: scene.Watch, text: str) -> Option<Game> needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
     let a = app.App.open("Lantern Eve", 1280, 720)
     let t0 = rhi.Plat.now_ms()
     let f = gfx.Frame.new()
     let bad: Vec<str> = []
     let p = Place.new()
     for s in p.problems { bad.push(s.clone()) }
-    if text.is_empty() { bad.push("${SCENE} is missing or empty: nothing stands in the village") }
-    let b = Book.new(p, props_of(p, text, mut bad))
+    let props = props_of(p, text, mut bad)
+    if props.is_empty() {
+        for q in bad { app.log("village: ${q}") }
+        app.log("village: ${SCENE} is missing or empty. It lies in games/village/assets: start from the repository's folder, or set BONES_ASSETS to that folder")
+        return .None
+    }
+    let b = Book.new(p, move props)
     if !b.problem().is_empty() { bad.push(b.problem()) }
     let sim = Sim.new(p, b, 7)
     let live = Live.new(p, b, sim)
@@ -130,7 +141,7 @@ pub fn init(move watch: scene.Watch, text: str) -> Game needs { rhi.Host, rhi.Pl
     }
     for q in bad { app.log("village: ${q}") }
     app.log("ready in ${(rhi.Plat.now_ms() - t0).round()} ms")
-    g
+    .Some(g)
 }
 /// Lets the bot play for some ticks, unseen.
 fn Game.skip(mut g: Game, n: u32) needs { std.tasks.Tasks } {
@@ -452,9 +463,10 @@ pub fn main() -> u8 {
             dry(what)
             return 0
         }
-        let watch = scene.Watch.new(SCENE)
-        let text = watch.poll() ?? std.text.from_utf8_lossy(app.load_now(SCENE) ?? [])
-        let g = init(move watch, text)
+        let file = scene_file()
+        let watch = scene.Watch.new(file)
+        let text = watch.poll() ?? std.text.from_utf8_lossy(app.load_now(file) ?? [])
+        let .Some(g) = init(move watch, text) else { return 1 }
         if app.env("SCREENS").is_some() {
             let n = g.screens()
             app.log("${n} mistakes on screens")
@@ -482,14 +494,35 @@ pub fn main() -> u8 {
     }
 }
 /// The game in a page: it begins once its scene file has arrived.
-struct Boot { watch: scene.Watch, game: Vec<Game> = [] }
+struct Boot { watch: scene.Watch, game: Vec<Game> = [], lost: Vec<Lost> = [] }
+/// What a page shows instead of the game when the scene file did not come.
+struct Lost { app: app.App, hud: Hud, pad: ui.Pad }
+fn Lost.frame(mut l: Lost) needs { rhi.Host, rhi.Plat } {
+    if !l.app.begin() { return }
+    let u = l.hud.ui
+    u.begin(l.app.input, l.pad, l.app.w, l.app.h, l.app.dt)
+    u.open("lost", ui.Area { anchor: .Center, align: .Some(.Center), gap: 10.0 })
+    u.title("@title")
+    u.text("@title.lost")
+    u.close()
+    u.finish()
+    let c = rhi.Cmd.new()
+    l.hud.paint.draw(mut u.canvas, mut c, .Some(ui.rgb(0x101820)))
+    let _ = c.submit()
+    l.hud.ui = u
+    l.app.end()
+}
 @export("bones_start") pub fn web_start() -> u64 { provide { rhi.Host, rhi.Plat, par.Web } { std.hot.box_new(Boot { watch: scene.Watch.new(SCENE) }) } }
 @export("bones_frame") pub fn web_frame(h: u64) {
     provide { rhi.Host, rhi.Plat, par.Web } {
         let b: Boot = std.hot.box_take(h)
-        if b.game.len() > 0 { frame(mut b.game[0]) } else {
+        if b.game.len() > 0 { frame(mut b.game[0]) } else if b.lost.len() > 0 { b.lost[0].frame() } else {
             let text = b.watch.poll()
-            if text.is_some() || b.watch.missing { b.game.push(init(scene.Watch.new(SCENE), text ?? "")) }
+            if text.is_some() || b.watch.missing { if init(scene.Watch.new(SCENE), text ?? "") is .Some(g) { b.game.push(move g) } else {
+                let hud = Hud.new(mut [])
+                settle(mut hud)
+                b.lost.push(Lost { app: app.App.open("Lantern Eve", 1280, 720), hud: move hud, pad: ui.Pad.new() })
+            } }
         }
         std.hot.box_put(h, move b)
     }
