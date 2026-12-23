@@ -23,7 +23,7 @@ All shapes, people, movements, sounds and colours come from the code in this fol
 
 ## What it costs
 650 KB compressed, one draw call per shape, no textures of its own, no late pass, the sky captured only when the hour has moved on.
-On the machine it was built on (a desktop NVIDIA GPU) 1920x1080 takes about 1.4 ms of GPU time and under 1 ms of script time.
+On the machine it was built on (a desktop NVIDIA GPU) 1920x1080 takes 1.3 to 1.8 ms of GPU time, day or night, and about 1 ms of script time.
 Up to 410,000 triangles stand in the world; far grass is thinned. Resolution follows the measured time.
 
 Limits: villagers walk set paths, the glider has one speed, and the people have no fingers.
