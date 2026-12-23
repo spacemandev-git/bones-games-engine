@@ -1,0 +1,92 @@
+/// Two more ways to build from flat faces, for bodies with muscles: hulls through sections drawn point by point, and limbs.
+namespace cast
+
+/// One section of a trunk or head: seven points of its right half from the top down, metres across and up from `at`.
+/// The left half mirrors it. `far` is the last level that still has it.
+@derive(Copy) pub struct Rib { pub at: math.Vec3, pub tip: f32 = 0.0, pub far: u32 = 2, pub half: [(f32, f32); 7] }
+/// One section of a limb: half its width, and how far it reaches to the front and to the back.
+@derive(Copy) pub struct Ring { pub at: math.Vec3, pub w: f32, pub f: f32, pub k: f32, pub c: math.Vec3, pub under: math.Vec3, pub b: Bones, pub far: u32 = 2 }
+const KEEP: [[u64; 7]; 3] = [[0, 1, 2, 3, 4, 5, 6], [0, 2, 3, 5, 6, 6, 6], [0, 2, 4, 6, 6, 6, 6]]
+const KEPT: [u64; 3] = [7, 5, 4]
+
+/// A closed solid through the sections. `tip` leans a section, degrees: 0 stands upright, 90 lies with its top to the back.
+/// `paint` gives colour and joints for row, point (0 top, 6 bottom) and place.
+pub fn Facets.hull(mut f: Facets, rows: [Rib], paint: |u64, u64, math.Vec3| -> (math.Vec3, Bones) from {}) {
+    let first = f.len()
+    let lv = std.num.min(f.level, 2).to_u64()
+    let n = KEPT[lv]
+    let around = n * 2 - 2
+    let rings: Vec<Vec<Pt>> = []
+    for r in 0..rows.len() {
+        let c = rows[r]
+        if c.far < f.level { continue }
+        let q = anim.rx(c.tip)
+        let ring: Vec<Pt> = []
+        for i in 0..around {
+            let (k, o) = if i < n { (KEEP[lv][i], 1.0f32) } else { (KEEP[lv][around - i], -1.0f32) }
+            let p = c.at.add(anim.rot(q, v3(c.half[k].0 * o, c.half[k].1, 0.0)))
+            let (col, b) = paint(r, k, p)
+            ring.push(Pt { p, c: col, b })
+        }
+        rings.push(move ring)
+    }
+    for r in 0..rings.len() - 1 { for i in 0..around {
+        let j = (i + 1) % around
+        // Both halves of a plane keep one brightness, and so do left and right.
+        let g = 1.0 + f.grain * (anim.chance(31, (r * 16 + std.num.min(i, around - 1 - i)).to_u32()) - 0.5) * 1.4
+        let q: [Pt; 4] = [rings[r][i], rings[r][j], rings[r + 1][j], rings[r + 1][i]]
+        for x in mut q { x.c = x.c.scale(g) }
+        // One slant on the right, its mirror on the left: no plane is cut at random.
+        if i < n - 1 {
+            f.tri(q[0], q[1], q[2])
+            f.tri(q[0], q[2], q[3])
+        } else {
+            f.tri(q[0], q[1], q[3])
+            f.tri(q[1], q[2], q[3])
+        }
+    } }
+    for e in 0..2u64 {
+        let g = rings[if e == 0 { 0 } else { rings.len() - 1 }]
+        // Flat ends, in strips from side to side.
+        for i in 0..n - 1 {
+            let (a, b) = (g[i], g[i + 1])
+            let (c, d) = (g[(around - i - 1) % around], g[(around - i) % around])
+            if e == 0 { f.quad(d, c, b, a) } else { f.quad(a, b, c, d) }
+        }
+    }
+    let grain = f.grain
+    f.grain = 0.0
+    f.close(first)
+    f.grain = grain
+}
+/// A limb along rings; `front` is where their front points.
+pub fn Facets.muscle(mut f: Facets, rings: [Ring], front: math.Vec3, half: [(f32, f32)]) {
+    let rows: Vec<Ring> = [r for r in rings if r.far >= f.level]
+    let last = rows.len() - 1
+    let s: Vec<Section> = []
+    for i in 0..=last {
+        let r = rows[i]
+        let d = rows[std.num.min(i + 1, last)].at.sub(rows[if i == 0 { 0 } else { i - 1 }].at)
+        s.push(Section { at: r.at, q: aimed(d, front), w: r.w, up: r.f, down: r.k, c: r.c, under: r.under, b: r.b })
+    }
+    f.loft(s, half)
+}
+/// A band round something: cuffs, shackles, links of a chain. `q` turns it; its hole is along Y; `long` stretches it along X.
+pub fn Facets.band(mut f: Facets, at: math.Vec3, q: math.Quat, inner: f32, outer: f32, high: f32, long: f32, sides: u32, c: math.Vec3, b: Bones) {
+    let first = f.len()
+    let n = if f.level == 0 { sides } else { std.num.max(sides / 2, 4) }
+    for i in 0..n {
+        let g: [Pt; 8] = [Pt { p: at, c, b }; 8]
+        for e in 0..2u32 {
+            let (sn, cs) = std.f32.sin_cos((i + e).to_f32() / n.to_f32() * std.f32.TAU)
+            for k in 0..4u32 {
+                let r = if k < 2 { inner } else { outer }
+                let y = if k == 0 || k == 3 { -high } else { high }
+                let p = at.add(anim.rot(q, v3(cs * r + std.f32.copysign(long, cs) * (if cs.abs() < 0.01 { 0.0 } else { 1.0 }), y, sn * r)))
+                g[(e * 4 + k).to_u64()] = Pt { p, c: if k < 2 { c.scale(0.6) } else { c }, b }
+            }
+        }
+        for k in 0..4u64 { f.quad(g[k], g[(k + 1) % 4], g[4 + (k + 1) % 4], g[4 + k]) }
+    }
+    f.close(first)
+}
