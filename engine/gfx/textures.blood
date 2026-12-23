@@ -11,9 +11,34 @@ const BLIT_WGSL: str = """
 struct O { @builtin(position) p: vec4f, @location(0) uv: vec2f };
 @vertex fn vs(@builtin(vertex_index) i: u32) -> O { let q = vec2f(f32((i << 1u) & 2u), f32(i & 2u)); return O(vec4f(q * 2.0 - 1.0, 0.0, 1.0), vec2f(q.x, 1.0 - q.y)); }
 @fragment fn fs(i: O) -> @location(0) vec4f { return textureSampleLevel(src, lin, i.uv, 0.0); }
+/// Normal maps kept in two channels get their third back.
+@fragment fn dent(i: O) -> @location(0) vec4f { let q = textureSampleLevel(src, lin, i.uv, 0.0).xy * 2.0 - 1.0; return vec4f(vec3f(q, sqrt(max(1.0 - dot(q, q), 0.0))) * 0.5 + 0.5, 1.0); }
 /// Keeps the opaque share of cut-outs as they shrink, so leaves do not thin out with distance.
 @fragment fn halve(i: O) -> @location(0) vec4f { let c = textureSampleLevel(src, lin, i.uv, 0.0); let h = 0.5 / vec2f(textureDimensions(src)); let a = max(max(textureSampleLevel(src, lin, i.uv + h, 0.0).a, textureSampleLevel(src, lin, i.uv - h, 0.0).a), max(textureSampleLevel(src, lin, i.uv + vec2f(h.x, -h.y), 0.0).a, textureSampleLevel(src, lin, i.uv + vec2f(-h.x, h.y), 0.0).a)); return vec4f(c.rgb, mix(c.a, a, 0.35)); }
 """
+
+const GLOW_WGSL: str = """
+@group(0) @binding(0) var src: texture_2d<f32>;
+@group(0) @binding(1) var lin: sampler;
+@group(0) @binding(2) var share: texture_2d<f32>;
+struct O { @builtin(position) p: vec4f, @location(0) uv: vec2f };
+@vertex fn vs(@builtin(vertex_index) i: u32) -> O { let q = vec2f(f32((i << 1u) & 2u), f32(i & 2u)); return O(vec4f(q * 2.0 - 1.0, 0.0, 1.0), vec2f(q.x, 1.0 - q.y)); }
+@fragment fn fs(i: O) -> @location(0) vec4f { return vec4f(textureSampleLevel(src, lin, i.uv, 0.0).rgb * textureSampleLevel(share, lin, i.uv, 0.0).g, 1.0); }
+"""
+
+/// Textures that are already on the GPU, `size` square, for `Batch.add_maps`. Leave out what a material does not have.
+/// `mat.Baked.maps()` makes one from a baked recipe.
+@derive(Copy) pub struct Maps {
+    pub size: u32
+    /// Colour, with opacity in alpha. An sRGB format, or linear values.
+    pub albedo: rhi.Texture = rhi.Texture {}
+    /// Tangent space, green up. Two channels are enough.
+    pub normal: rhi.Texture = rhi.Texture {}
+    /// Occlusion, roughness, metalness.
+    pub orm: rhi.Texture = rhi.Texture {}
+    /// Its green says how much of `albedo` glows; `emissive` of the material says how strongly.
+    pub glow: rhi.Texture = rhi.Texture {}
+}
 
 /// One texture array that grows.
 struct Pages { tex: rhi.Texture = rhi.Texture {}, used: u32 = 0, room: u32 = 0 }
@@ -123,6 +148,27 @@ fn Shelf.add(mut s: Shelf, img: geo.Image, size: u64, colour: bool) -> u32 needs
     rhi.destroy_view(to)
     rhi.destroy_texture(own)
     s.shrink(size, colour, layer, true)
+    layer
+}
+/// Copies a texture into the array for `size` and returns its layer. `share` cuts a colour down to what glows.
+fn Shelf.take(mut s: Shelf, from: rhi.Texture, share: rhi.Texture, size: u64, colour: bool, normal: bool) -> u32 needs { rhi.Host } {
+    let layer = s.reserve(size, colour)
+    let glows = share.id != 0
+    let f = page_format(colour)
+    let binds: Vec<rhi.Bind> = [rhi.Bind.texture(0, from), rhi.Bind.sampler(1, s.lin)]
+    if glows { binds.push(rhi.Bind.texture(2, share)) }
+    let l = if glows { rhi.layout([rhi.Slot.texture(0, rhi.FRAGMENT, .D2), rhi.Slot.sampler(1, rhi.FRAGMENT), rhi.Slot.texture(2, rhi.FRAGMENT, .D2)]) } else { s.blit_layout }
+    let own = glows || normal
+    let pipe = if glows { post_pipe(rhi.shader(GLOW_WGSL), "fs", l, f, .None) } else if normal { post_pipe(rhi.shader(BLIT_WGSL), "dent", l, f, .None) } else { s.fill[if colour { 0 } else { 1 }] }
+    let g = rhi.group(l, binds)
+    let to = s.layer(size, colour, layer, 0)
+    let c = rhi.Cmd.new()
+    draw_to(mut c, to, false, pipe, g, 0)
+    let _ = c.submit()
+    rhi.destroy_group(g)
+    rhi.destroy_view(to)
+    if own { rhi.destroy_pipeline(pipe) }
+    s.shrink(size, colour, layer, colour && !glows)
     layer
 }
 /// Makes the mips of a layer. `leaves` keeps the opaque share of cut-outs; without it every mip is the plain mean.
