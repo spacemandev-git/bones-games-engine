@@ -7,15 +7,21 @@ for (let i = 0; i < 26; i++) KEYS[String.fromCharCode(97 + i)] = 4 + i
 for (let i = 0; i < 10; i++) KEYS[i] = i ? 29 + i : 39
 for (let i = 1; i <= 12; i++) KEYS['f' + i] = 57 + i
 export const keyName = code => { const n = Object.keys(KEYS).find(k => KEYS[k] === code); return n ? n[0].toUpperCase() + n.slice(1) : `key ${code}` }
-export const EV = { down: 1, up: 2, move: 3, delta: 4, press: 5, release: 6, wheel: 7, touch: 11, drag: 12, lift: 13, text: 14 }
+export const EV = { down: 1, up: 2, move: 3, delta: 4, press: 5, release: 6, wheel: 7, touch: 11, drag: 12, lift: 13, text: 14, pad: 15, axis: 16 }
+/// Gamepad buttons and axes in the order of `logic.Pad`. The second pad's codes start at 256.
+export const PADS = ['a', 'b', 'x', 'y', 'back', 'guide', 'start', 'l3', 'r3', 'l1', 'r1', 'up', 'down', 'left', 'right']
+export const padName = b => PADS[b % 256] ? PADS[b % 256][0].toUpperCase() + PADS[b % 256].slice(1) : `button ${b}`
 export const LOOK = 0.0025
 const MAX = 60 * 60 * 30
 export const HELP = `Steps run one after another, separated by commas or new lines. Time is 2s, 500ms or 30f (frames; 60 per second).
 wait 1s | hold W 2s | hold W+Shift 2s | press Space | down W ... up W (overlap other steps) | look left 90 [0.5s] | look up 20
-click [left|right|middle] [x y] | move x y | wheel -1 | tap x y | type "text" | 3x(press Space, wait 0.5s) | # comment`
+click [left|right|middle] [x y] | move x y | wheel -1 | tap x y | type "text" | 3x(press Space, wait 0.5s) | # comment
+gamepad: pad A [0.5s] | pad down A ... pad up A | stick left 0,1 2s (right, ahead: -1 to 1) | trigger right 1 1s | pad2, stick2, trigger2 are the second pad
+buttons: A B X Y L1 R1 L3 R3 Back Start Guide Up Down Left Right`
 
 const secs = (t, d) => { if (t === undefined) return d; const m = /^(\d+(?:\.\d+)?)(s|ms|f)?$/.exec(t); if (!m) throw new Refusal(`"${t}" is not a time`, 'write 2s, 500ms or 30f'); return Math.max(1, Math.round(m[2] === 'f' ? +m[1] : m[2] === 'ms' ? m[1] * 0.06 : m[1] * 60)) }
 const keys = t => (t || '').split('+').map(k => { const c = KEYS[k.toLowerCase()]; if (!c) throw new Refusal(`"${k}" is not a key`, 'use letters, digits, Space, Shift, Ctrl, Alt, Enter, Escape, Tab, Up, Down, Left, Right, F1 to F12; join with +'); return c })
+const button = t => { const b = PADS.indexOf((t || '').toLowerCase()); if (b < 0) throw new Refusal(`"${t ?? ''}" is not a gamepad button`, `use ${PADS.map((_, i) => padName(i)).join(', ')}`); return b }
 const num = (t, what) => { const x = Number(t); if (t === undefined || t === '' || !Number.isFinite(x)) throw new Refusal(`${what} needs a number, not "${t ?? ''}"`); return x }
 /// Splits at commas and line ends outside quotes and brackets.
 function split(text) {
@@ -45,6 +51,13 @@ export function compile(text, { look = LOOK } = {}) {
     else if (v === 'move') { ev(EV.move, 0, num(w[1], 'move'), num(w[2], 'move')); go(1) }
     else if (v === 'wheel') { ev(EV.wheel, 0, 0, num(w[1], 'wheel')); go(1) }
     else if (v === 'tap') { const x = num(w[1], 'tap'), y = num(w[2], 'tap'); ev(EV.touch, 1, x, y); go(4); ev(EV.lift, 1, x, y); go(2) }
+    else if (/^(pad|stick|trigger)[2-4]?$/.test(v)) {
+      const base = (+(/\d$/.exec(v)?.[0] ?? 1) - 1) * 256, kind = v.replace(/\d$/, ''), a = w[1]?.toLowerCase()
+      if (kind === 'pad') { if ((a === 'down' || a === 'up') && w[2] && !/^\d/.test(w[2])) ev(EV.pad, base + button(w[2]), a === 'down' ? 1 : 0); else { ev(EV.pad, base + button(w[1]), 1); go(secs(w[2], 4)); ev(EV.pad, base + button(w[1]), 0); go(2) } return }
+      const side = ['left', 'right'].indexOf(a); if (side < 0) throw new Refusal(`"${s}" is not a ${kind}`, 'write: stick left 0,1 2s, stick right 1,0 1s, trigger right 1 1s')
+      if (kind === 'trigger') { ev(EV.axis, base + 4 + side, Math.min(1, Math.max(0, num(w[2] ?? '1', 'trigger')))); go(secs(w[3], 60)); ev(EV.axis, base + 4 + side, 0); return }
+      const to = (w[2] ?? '').split(','), [x, y] = [num(to[0], 'stick'), num(to[1], 'stick')].map(n => Math.min(1, Math.max(-1, n))); ev(EV.axis, base + side * 2, x); ev(EV.axis, base + side * 2 + 1, -y); go(secs(w[3], 60)); ev(EV.axis, base + side * 2, 0); ev(EV.axis, base + side * 2 + 1, 0)
+    }
     else throw new Refusal(`"${s}" is not a step`, HELP)
   }
   for (const s of split(text)) run(s, 0)
