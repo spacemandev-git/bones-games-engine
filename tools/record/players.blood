@@ -24,6 +24,8 @@ pub struct Player {
     /// Keys held, each until its tick.
     held: Vec<(u64, u64)> = []
     next_key: u64 = 0
+    /// When a vehicle was last seen rolling.
+    moved_at: u64 = 0
     /// How fast the view swings now and shall swing, in radians a tick; when to choose again; how far up it looks.
     swing: f64 = 0.0
     swing_to: f64 = 0.0
@@ -78,8 +80,8 @@ fn usable(c: Control) -> bool { c.role != .Never && !unlikely(c.name) }
 pub fn Player.wish(mut p: Player, s: State, world: Atlas, own: Atlas, tick: u64) -> Wish {
     if p.last.is_none() {
         p.origin = s.player ?? Spot {}
-        // Others were lost there. Now and then somebody goes and looks all the same.
-        if !p.model.flies && !p.model.side() { for k in world.deadly.keys_view() { if p.dice.chance(0.85) && p.finder.cell * 2.0 < p.origin.flat(middle(square_of(k), p.finder.cell)) { let _ = p.finder.blocked.insert(k) } } }
+        // Others were lost there (a car is lost by how it drives, not by the place). Now and then somebody goes and looks all the same.
+        if p.model.style != .Steer && !p.model.side() { for k in world.deadly.keys_view() { if p.dice.chance(0.85) && p.finder.cell * 2.0 < p.origin.flat(middle(square_of(k), p.finder.cell)) { let _ = p.finder.blocked.insert(k) } } }
     }
     let w = match p.kind {
         .Random => p.random(world, tick)
@@ -253,6 +255,10 @@ fn Player.best(p: Player, role: Role, worth: |Control| -> f64) -> Option<u64> {
     } }
     out
 }
+fn named_back(name: str) -> bool {
+    let n = std.text.ascii_lower_str(name)
+    !n.contains("hand") && (n.contains("brake") || n.contains("back") || n.contains("reverse"))
+}
 /// Vehicles: hold the pedal, turn towards the target ahead of time, back out of dead ends. Aircraft also keep their height.
 fn Player.steer(mut p: Player, mut w: Wish, s: State, here: Spot, to: Spot, tick: u64) {
     let spin: f64 = 0.0
@@ -276,7 +282,15 @@ fn Player.steer(mut p: Player, mut w: Wish, s: State, here: Spot, to: Spot, tick
     }
     let go = p.best(.Move, |c| c.ahead)
     let back = p.best(.Move, |c| -c.ahead)
-    if p.pace == 0.0 { p.pace = p.model.speed * p.dice.between(0.6, 1.3) }
+    // From a stand a brake does nothing for a while, and its use is not seen when the keys are tried.
+    if back.is_none() { for c in p.model.controls { if named_back(c.name) && usable(c) { back = .Some(c.key) } } }
+    if speed > p.model.speed * 0.04 || backing || !p.off || p.model.flies { p.moved_at = tick } else if tick > p.moved_at + 50 {
+        // Something stands in the way. Some games soon take a car that does not get on off the road.
+        p.finder.back_until = tick + 70 + p.dice.below(50)
+        p.finder.back_turn = soon < 0.0
+        p.finder.mark_at = p.finder.back_until
+    }
+    if p.pace == 0.0 { p.pace = p.model.speed * p.dice.between(0.5, 1.1) }
     if backing { if back is .Some(x) { w.keys.push(x) } } else if p.model.flies { if go is .Some(x) { w.keys.push(x) } } else {
         // No faster than the wheel can still turn it onto the target, and each driver has a pace of their own.
         let bend: f64 = 0.0
@@ -392,8 +406,9 @@ fn Player.explore(mut p: Player, s: State, world: Atlas, own: Atlas, tick: u64) 
     // Behind a wheel the ways are where the game wants one to go: mostly there, and off them now and then.
     if p.model.style == .Steer && p.kind == .Explore {
         if tick >= p.mood_until {
-            p.mood_until = tick + p.dice.between(300.0, 900.0).to_u64()
-            let on = !s.markers.is_empty() && p.dice.chance(0.75)
+            // Off the road most games soon put a car back, and that ends the episode.
+            let on = !s.markers.is_empty() && p.dice.chance(0.85)
+            p.mood_until = tick + if on { p.dice.between(400.0, 1200.0) } else { p.dice.between(100.0, 300.0) }.to_u64()
             if on != (p.mood == .Goals) { p.drop_target() }
             p.mood = if on { .Goals } else { .Explore }
         }
@@ -425,7 +440,7 @@ fn Player.go(mut p: Player, mut w: Wish, s: State, here: Spot, world: Atlas, own
         let reach = if p.model.style == .Steer { p.finder.cell * 1.6 } else { std.num.max(p.finder.cell * 0.6, 0.7) }
         while p.leg + 1 < p.legs.len() && p.legs[p.leg].flat(here) < reach { p.leg += 1 }
         next = p.legs[p.leg]
-    } else if !p.model.flies { next = p.finder.next(own, here, to, tick) }
+    } else if !p.model.flies && !(p.model.style == .Steer && p.finder.clear(here, to)) { next = p.finder.next(own, here, to, tick) }
     if p.model.side() {
         p.hop(here, to, world, tick)
         next = to
