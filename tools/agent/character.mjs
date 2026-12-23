@@ -25,7 +25,7 @@ function ofGame(g) {
 function who(ctx, what) {
   if (!what?.trim()) throw new Refusal('say which character', 'a game (bones character new NAME makes one), a recipe file, a ready name such as ranger, or the recipe itself')
   if (/\n|^\s*look\s/.test(what)) return { list: recipes(what, 'it'), from: 'the text' }
-  if (/\.(glb|gltf)$/i.test(what.trim())) return foreign(what.trim())
+  if (/\.(glb|gltf|fbx)$/i.test(what.trim())) return foreign(what.trim())
   const list = [], from = []
   for (const w of what.split(',').map(s => s.trim()).filter(Boolean)) {
     if (/^person:/.test(w)) { list.push({ name: w, ready: true }); from.push(w); continue }
@@ -241,14 +241,14 @@ export const FIRST = { facet: 'look facet\nbody age=32 sex=female build=athletic
 
 export const CHARACTER = {
   character: {
-    about: 'People and other figures from a few lines of text: new (a game with one character to change), sheet (one picture with front, side, back, portrait, hands, levels of detail and moves), film (frames of a move), check (budget, what comes through clothes, flicker, weights, levels), list (haircuts, wardrobe, gear, faces, moods, moves … with pictures), random (believable people), words (the whole language), text (the recipe of a ready one), adopt (a rigged .glb from elsewhere on our skeleton, so that it walks, looks and holds things: which joint was taken for which, what is missing, and a picture in moves), export (a character as .glb with skeleton and moves). WHAT is a game, a recipe file, the recipe itself, or a ready name such as ranger. A recipe is read when it is drawn: no build after an edit.',
+    about: 'People and other figures from a few lines of text: new (a game with one character to change), sheet (one picture with front, side, back, portrait, hands, levels of detail and moves), film (frames of a move), check (budget, what comes through clothes, flicker, weights, levels), list (haircuts, wardrobe, gear, faces, moods, moves … with pictures), random (believable people), words (the whole language), text (the recipe of a ready one), adopt (a rigged .glb or .fbx from elsewhere on our skeleton, so that it walks, looks and holds things: which joint was taken for which, what is missing, and a picture in moves), export (a character as .glb with skeleton and moves). WHAT is a game, a recipe file, the recipe itself, or a ready name such as ranger. A recipe is read when it is drawn: no build after an edit.',
     args: {
       do: { type: 'string', pos: 0, required: true, choices: ['new', 'sheet', 'film', 'check', 'list', 'random', 'words', 'text', 'adopt', 'export'], about: 'what to do' },
-      what: { type: 'string', pos: 1, about: 'new: a name; sheet, film, check: a game, a recipe file, a ready name or the recipe itself, several with commas; list: haircuts, beards, wardrobe, gear, poses, moods, faces, moves, sockets, characters; random: how many; words: one word, or all for the whole document; adopt: a rigged .glb, which sheet and film take as well' },
+      what: { type: 'string', pos: 1, about: 'new: a name; sheet, film, check: a game, a recipe file, a ready name or the recipe itself, several with commas; list: haircuts, beards, wardrobe, gear, poses, moods, faces, moves, sockets, characters; random: how many; words: one word, or all for the whole document; adopt: a rigged .glb or .fbx, which sheet and film take as well' },
       look: { type: 'string', choices: LOOKS, about: 'facet (flat planes), painted (smooth and brushed) or real, for new, list and random' },
       say: { type: 'string', about: 'for new: the recipe to begin with, lines separated by ; or line ends' },
       view: { type: 'string', about: `for sheet: only these, with commas, larger: ${VIEWS.join(', ')}, each also with level, move and seconds as in three:0:run:1.2; for film: one` },
-      move: { type: 'string', about: 'for film: walk, run, sprint, a move from the list, or a .glb whose moves this character shall do, dance.glb or dance.glb:NAME; for check: the moves to go through, with commas, or all; for export: the clips to write, with commas' },
+      move: { type: 'string', about: 'for film: walk, run, sprint, a move from the list, or a .glb or .fbx whose moves this character shall do, dance.fbx or dance.fbx:NAME; for check: the moves to go through, with commas, or all; for export: the clips to write, with commas' },
       seconds: { type: 'number', about: 'for film: how long, default 1.6' }, frames: { type: 'number', about: 'for film: how many pictures, default 12' },
       seed: { type: 'number', about: 'for random: the first number' }, style: { type: 'string', choices: ['folk', 'city', 'sport', 'work', 'fantasy'], about: 'for random: how they dress' },
       height: { type: 'number', about: 'for adopt: metres from the soles to the crown, when the file has another size' },
@@ -273,7 +273,7 @@ export const CHARACTER = {
           return { text: `${from}: ${l.map(p => p.name).join(', ')}\n${rel(out)}`, images: [out] }
         }
         case 'film': {
-          const { list: l } = who(ctx, a.what), file = /^(.*\.(?:glb|gltf))(?::(.+))?$/i.exec(a.move?.trim() ?? ''), from = file && foreign(file[1]).list[0], m = file ? 'learned' : a.move ?? 'walk', n = Math.round(a.frames ?? 12), s = a.seconds ?? 1.6; if (!(n >= 1 && n <= 40)) throw new Refusal('frames must be 1 to 40'); if (!(s > 0 && s <= 20)) throw new Refusal('seconds must be more than 0 and at most 20')
+          const { list: l } = who(ctx, a.what), file = /^(.*\.(?:glb|gltf|fbx))(?::(.+))?$/i.exec(a.move?.trim() ?? ''), from = file && foreign(file[1]).list[0], m = file ? 'learned' : a.move ?? 'walk', n = Math.round(a.frames ?? 12), s = a.seconds ?? 1.6; if (!(n >= 1 && n <= 40)) throw new Refusal('frames must be 1 to 40'); if (!(s > 0 && s <= 20)) throw new Refusal('seconds must be more than 0 and at most 20')
           const v = a.view ?? 'three'; if (!VIEWS.includes(v)) throw new Refusal(`there is no view "${v}"`, `views: ${VIEWS.join(', ')}`); const out = shot(ctx, m.replace(/\W/g, '_'), a.out), env = from ? { LEARN: from.file, ...(from.map ? { LEARN_MAP: from.map } : {}), ...(file[2] ? { LEARN_CLIP: file[2] } : {}) } : {}
           const time = i => (s * (i + 0.5) / n).toFixed(2), name = file ? file[2] ?? from.name : m, r = await draw(ctx, l.slice(0, 1), Array.from({ length: n }, (_, i) => ({ cell: `0/${v}:0:${m}:${time(i)}`, label: `${name} ${time(i)} s` })), out, 280, 360, Math.min(n, 6), env), of = k => r.text.split('\n').filter(x => x.startsWith(k + '\t')).map(x => x.slice(k.length + 1))
           return { text: [`${l[0].name}: ${name}, ${n} pictures over ${s} s`, ...(file ? [`moves of the file: ${of('clip').map(c => c.split('\t')).map(([n, t]) => `${n} ${(+t).toFixed(1)} s`).join(', ')}`, ...of('note').map(n => `note: ${n}`)] : []), rel(out)].join('\n'), images: [out] }
@@ -294,7 +294,7 @@ export const CHARACTER = {
           let group = ''; return { text: t.word.filter(x => !w || x[1] === w).map(([g, p, first, says]) => `${g !== group && !w ? `\n[${group = g}]\n` : ''}${p}${first ? ` ${first.toUpperCase()}` : ''}: ${says}${w ? '\n' + t.key.filter(k => k[0] === p).map(([, k, kind, s]) => `  ${k}=${kind}${s ? `  ${s}` : ''}`).join('\n') : ` (${t.key.filter(k => k[0] === p && k[1] !== first).map(k => k[1]).join(' ')})`}`).join('\n').trim() }
         }
         case 'adopt': {
-          if (!/\.(glb|gltf)$/i.test(a.what?.trim() ?? '')) throw new Refusal('adopt takes a .glb or .gltf file with a skeleton', 'bones character adopt games/mine/assets/hero.glb')
+          if (!/\.(glb|gltf|fbx)$/i.test(a.what?.trim() ?? '')) throw new Refusal('adopt takes a .glb, .gltf or .fbx file with a skeleton', 'bones character adopt games/mine/assets/hero.glb')
           const { list: l } = foreign(a.what.trim()), out = shot(ctx, 'adopt', a.out), to = a.save && saving(a.save, '.map'); l[0].height = a.height
           const r = await draw(ctx, l, ADOPTED.map(([c, label]) => ({ cell: `0/${c}`, label })), out, 320, 420, 5), of = k => r.text.split('\n').filter(x => x.startsWith(k + '\t')).map(x => x.slice(k.length + 1))
           const [tall, joints, tris] = of('size')[0].split('\t'), map = of('map').join('\n'), clips = of('clip').map(c => c.split('\t')); if (to) writeFileSync(to, map + '\n')

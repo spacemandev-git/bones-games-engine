@@ -337,7 +337,7 @@ A new kind of body is one file; [the README of cast](../engine/cast/README.md) n
 
 ## A model from elsewhere
 
-A figure made in another program walks, looks, talks and holds things like ours once its skin hangs on our skeleton. It needs joints and weights, and comes as `.glb`.
+A figure made in another program walks, looks, talks and holds things like ours once its skin hangs on our skeleton. It needs joints and weights, and comes as `.glb` or `.fbx`.
 
 ```sh
 bones character adopt games/mine/assets/hero.glb            # which joint is which, what is missing, and a picture in ten poses
@@ -356,17 +356,17 @@ shape blink_l = Wink_Left    # shapes of the face: jaw smile wide round press bl
 
 ```blood
 fn guest(bytes: [u8], map: str) -> cast.Adopted fails { cast.Bad, gltf.Error } {
-    cast.adopt(gltf.read(bytes, gltf.Options {})?.model, "guest", cast.Adopt { map: map.clone(), height: 1.75 })?
+    cast.adopt(gltf.read_any("guest.fbx", bytes, gltf.Options {})?.model, "guest", cast.Adopt { map: map.clone(), height: 1.75 })?
 }
 fn dance(mut a: cast.Actor, g: cast.Adopted) { if g.moves.len() > 0 { a.play_clip(g.moves[0].clone(), false) } }    // the clips of the file
 ```
 
-**Only the moves.** A file with moves, made for any other figure and with or without a skin, teaches them to one of ours: `bones character film archer --move dance.glb` shows it,
-`--move dance.glb:NAME` one of several. `Cast.learn` finds the joints as `adopt` does, with the same table, and carries turns and travel over to other proportions:
+**Only the moves.** A file with moves, made for any other figure and with or without a skin, teaches them to one of ours: `bones character film archer --move dance.fbx` shows it,
+`--move dance.fbx:NAME` one of several; `.glb` is as good. `Cast.learn` finds the joints as `adopt` does, with the same table, and carries turns and travel over to other proportions:
 
 ```blood
 fn taught(mut a: cast.Actor, bytes: [u8]) fails { cast.Bad, gltf.Error } {
-    let got = a.cast.learn(gltf.read(bytes, gltf.Options {})?.model, "")?
+    let got = a.cast.learn(gltf.read_any("dance.fbx", bytes, gltf.Options {})?.model, "")?
     a.play_clip(got.moves[0].clone(), false)
 }
 ```

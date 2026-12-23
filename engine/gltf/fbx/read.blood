@@ -57,8 +57,18 @@ pub fn read(b: [u8], o: gltf.Options) -> gltf.Import fails { gltf.Error } {
 /// Says what the file holds that nobody here can read.
 fn Building.unread(mut u: Building, s: Scene) {
     let (curved, stored) = (false, false)
+    let (smooth, caged) = ("", 0u64)
     for q in 0..s.objs.len() {
         let i = q.to_u32()
+        // 0 is the cage alone, 1 and 3 the smooth surface with and without it, 2 the surface.
+        if (s.kind(i) is .Mesh || s.old && s.kind(i) is .Model) && (s.t.int(s.t.child(s.objs[q].rec, "Smoothness")) ?? 0) > 0 {
+            if caged == 0 {
+                smooth = s.name(i)
+                let (c, d) = s.over(i)
+                if smooth.is_empty() && c < d { smooth = s.name(s.links[s.up[c].to_u64()].parent) }
+            }
+            caged += 1
+        }
         if s.kind(i) is .Model && !curved {
             let sort = s.sort(i)
             if sort == "NurbsSurface" || sort == "Patch" || sort == "TrimNurbsSurface" || sort == "Boundary" {
@@ -71,6 +81,7 @@ fn Building.unread(mut u: Building, s: Scene) {
             u.r.warn("\"${s.name(i)}\" moves by a cache of points in a file of its own, which is not read; only its first shape is here")
         }
     }
+    if caged > 0 { u.r.warn("mesh \"$smooth\"${if caged > 1 { " and ${caged - 1} more" } else { "" }} is shown subdivided in its program; here it keeps the corners of its cage, so subdivide it for good before exporting") }
 }
 
 /// The tree of nodes, parents first. A ring of parents is cut where it is first met.
@@ -207,9 +218,36 @@ fn Building.meshes(mut u: Building, s: Scene) fails { gltf.Error } {
     }
 }
 
+/// The longest side of everything that can be seen, metres.
+fn widest(m: geo.Model) -> f32 {
+    let (lo, hi) = (math.Vec3.splat(std.f32.INFINITY), math.Vec3.splat(-std.f32.INFINITY))
+    let boxes: Vec<math.Aabb> = [g.bounds() for g in m.meshes]
+    let world: Vec<math.Mat4> = []
+    for n in m.nodes {
+        let w = if n.parent < 0 || n.parent.to_u64() >= world.len() { n.local.to_mat4() } else { world[n.parent.to_u64()].mul(n.local.to_mat4()) }
+        world.push(w)
+        if n.mesh < 0 || m.meshes[n.mesh.to_u64()].pos.len() == 0 { continue }
+        let b = boxes[n.mesh.to_u64()]
+        for k in 0..8u32 {
+            let p = math.Vec3.new(if k & 1 == 0 { b.min.x } else { b.max.x }, if k & 2 == 0 { b.min.y } else { b.max.y }, if k & 4 == 0 { b.min.z } else { b.max.z })
+            let at = if m.meshes[n.mesh.to_u64()].joints.len() > 0 { p } else { w.transform_point3(p) }
+            lo = lo.min(at)
+            hi = hi.max(at)
+        }
+    }
+    let d = hi.sub(lo)
+    if d.x >= 0.0 { d.x.max(d.y).max(d.z) } else { 0.0 }
+}
 /// Says so when the size of a figure cannot be meant.
 fn Building.weigh(mut u: Building, s: Scene) {
-    if u.m.skeletons.len() == 0 || u.o.unit > 0.0 { return }
+    if u.o.unit > 0.0 { return }
+    if s.old && s.creator.contains("Blender") && s.axes.unit < 0.02 {
+        // Old Blender calls its metres centimetres. A thing that is small by that is a hundred times larger.
+        let wide = widest(u.m)
+        if wide > 0.0 && wide < 0.3 { u.r.warn("the model is $wide m at its widest: Blender's old text files call metres centimetres, so it is likely 100 times too small; set Options.unit to 1.0, or export it again as binary FBX") }
+        return
+    }
+    if u.m.skeletons.len() == 0 { return }
     let (lo, hi) = (std.f32.INFINITY, -std.f32.INFINITY)
     for g in u.m.meshes { if g.joints.len() > 0 {
         let b = g.bounds()

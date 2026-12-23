@@ -18,7 +18,7 @@ You talk to a coding agent, and it does the work? Give it the [skill](../skills/
 | --- | --- |
 | [Your first game](FIRST_GAME.md) | a complete small game in five steps, every line explained |
 | [Recipes](RECIPES.md) | short code for common wishes: a door that opens, a car, a health bar, a cutscene |
-| [Guides by topic](GUIDES.md) | the loop of commands for models, terrain, sounds, effects, films, …; also `tools/bones guide TOPIC` |
+| [Guides by topic](GUIDES.md) | the loop of commands for models (made from text, or `.fbx` and `.glb` from other programs), terrain, sounds, effects, films, …; also `tools/bones guide TOPIC` |
 
 ## Look up
 
