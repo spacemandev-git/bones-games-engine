@@ -10,6 +10,7 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 
 ### Added
 - Threads in the browser: `par.chunks` runs on up to four threads there, with no change to your game and with the same bits. Build again with `tools/build-web.sh` or `tools/pack.sh` and publish the whole folder: it holds a second game file and `isolate.js`. A static host needs no settings, and threads start with a player's second visit; on itch.io switch on "SharedArrayBuffer support". Without them the game runs on one thread as before. [How it works](docs/WEB_THREADS.md).
+- A small game, [Low Tide](games/low_tide/README.md): carry five bells home over the sand before the sea returns. It shows a tide that rises over a beach, wet sand as a surface shader, and a start behind a picture.
 
   What it gives, in Chromium on an M4 Mac at 960x540:
 
@@ -109,6 +110,9 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - The ruins: nobody runs on the spot against a wall, a pillar or the altar.
 - The cast: one sound button instead of two; on a phone the buttons make room for the walking thumb; neighbours no longer stand before the lens.
 - The jungle: beside a cliff the camera changes shoulders and goes round; it no longer looks at rock, into the explorer or down on her from above.
+- Meadow: a phone sees the whole word BONES, and the first step glides into the view behind the walker instead of cutting away from the word.
+- Neon: the courier stops at walls and at the ends of the street instead of running on the spot, and the hint is large enough to read.
+- The cast: neighbours who stand between the camera and the chosen character step out of the picture.
 
 ### Faster
 - `net`: snapshots for players in a crowd take less than half the time.
