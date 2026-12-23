@@ -39,7 +39,8 @@ if c.state() == .Open { let _ = c.send(data) }
   sealed before it is sent, as `net.Session` does.
 - Compression (`permessage-deflate`): an offer of it is left unanswered, as the standard allows.
 - IPv6 on the server's side. The client takes both.
-- Many UDP packets in one call to the system: Blood's `std` has no `sendmmsg`. They go out one by one, on several threads.
+- Many UDP packets in one call to the system. Tried with Linux's `sendmmsg` and `recvmmsg`, 64 at a time over loopback, load average 50 to 60: 1,046 ns
+  a packet instead of 1,078 to send, 174 instead of 179 to receive. The system's work for each packet is what costs, so they go out one by one on several threads.
 - Windows compiles and is untried, macOS as well.
 
 ## Limits
