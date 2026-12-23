@@ -1,7 +1,8 @@
 // node tools/test/wasm.mjs [COUNT] [FIRST] [web]: makes COUNT (2000) random WebAssembly modules, runs them in Node and in engine/wasm, and compares every result,
 // trap, byte of memory, global and the budget used. With `web` the engine's own machine runs inside WebAssembly too, as it does in a browser build.
+// With `broken` the modules are damaged first, and both must refuse the same ones.
 // Start several with different FIRST to use more processors. Build first: tools/blood build wasm_lab.main -o build/wasm_lab
-// node tools/test/wasm.mjs file MODULE.wasm NAME [ARG...]: one call in both.
+// node tools/test/wasm.mjs file MODULE.wasm NAME [ARG...] [, NAME [ARG...]]...: calls one after the other in both. `$` is the result of the first call.
 import { readFileSync, writeFileSync, mkdirSync, unlinkSync } from 'node:fs'
 import { spawnSync } from 'node:child_process'
 
@@ -191,14 +192,14 @@ const kindsOf = (b) => { // parameters and results of every function, from the t
   while (i < b.length) {
     const id = b[i++], end = leb() + i
     if (id === 1) for (let n = leb(); n > 0; n--) { i++; const p = [], r = []; for (let m = leb(); m > 0; m--) p.push(ALL.indexOf(b[i++])); for (let m = leb(); m > 0; m--) r.push(ALL.indexOf(b[i++])); types.push({ p, r }) }
-    if (id === 2) for (let n = leb(); n > 0; n--) { const a = leb(); i += a; const m = leb(); i += m; i++; imports.push(types[leb()]) }
+    if (id === 2) for (let n = leb(); n > 0; n--) { const text = () => { const m = leb(); i += m; return Buffer.from(b.subarray(i - m, i)).toString() }, module = text(), name = text(); i++; imports.push({ module, name, ...types[leb()] }) }
     if (id === 3) for (let n = leb(); n > 0; n--) funcs.push(types[leb()])
     if (id === 7) for (let n = leb(); n > 0; n--) { const m = leb(), s = Buffer.from(b.subarray(i, i + m)).toString(); i += m; const k = b[i++], x = leb(); if (k === 0) exports[s] = [...imports, ...funcs][x] }
     i = end
   }
   return { imports, exports }
 }
-const WHY = [[/null function|signature|table index|other types|empty entry/, 'entry'], [/divide by zero|remainder by zero|divides by zero/, 'zero'], [/unrepresentable|too large for its type|not a number/, 'big'], [/out of bounds|outside its memory/, 'outside'], [/unreachable|stopped itself/, 'stop'], [/call stack|too many calls/, 'deep']]
+const WHY = [[/table index/, 'table'], [/null function|signature|other types|empty entry/, 'entry'], [/divide by zero|remainder by zero|divides by zero/, 'zero'], [/unrepresentable|too large for its type|not a number/, 'big'], [/out of bounds|outside its memory/, 'outside'], [/unreachable|stopped itself/, 'stop'], [/call stack|too many calls/, 'deep'], [/is not a function|has no function/, 'none']]
 const why = s => WHY.find(w => w[0].test(s))?.[1] ?? s
 function reply(kinds, i, vs) {
   let h = i + 7
@@ -208,9 +209,9 @@ function reply(kinds, i, vs) {
 }
 function sum(b) { let h = 2166136261; for (const x of new Uint32Array(b)) h = Math.imul(h ^ x, 16777619); return h >>> 0 }
 function inNode(file, calls, kinds, countedToo) {
-  const out = [], { imports, exports } = kindsOf(file), env = {}
-  imports.forEach((k, i) => { env[`h${i}`] = (...vs) => reply(k, i, vs) })
-  const e = new WebAssembly.Instance(new WebAssembly.Module(file), { env }).exports
+  const out = [], { imports, exports } = kindsOf(file), given = {}
+  imports.forEach((k, i) => { (given[k.module] ??= {})[k.name] = (...vs) => reply(k, i, vs) })
+  const e = new WebAssembly.Instance(new WebAssembly.Module(file), given).exports
   for (const c of calls) {
     let line
     if (countedToo) e.count.value = 0n
@@ -222,12 +223,14 @@ function inNode(file, calls, kinds, countedToo) {
 }
 const kinds2 = (kinds, e) => kinds.map((k, i) => ' ' + fromJs(k, e[`g${i}`].value)).join('')
 const u32 = n => { const b = Buffer.alloc(4); b.writeUInt32LE(n); return b }, u64 = n => { const b = Buffer.alloc(8); b.writeBigUInt64LE(BigInt(n)); return b }
-const pack = c => Buffer.concat([u32(c.plain.length), c.plain, u64(c.slice), u32(c.calls.length), ...c.calls.flatMap(k => [u32(k.name.length), Buffer.from(k.name), u32(k.args.length), ...k.args.flatMap(([t, x]) => [Buffer.from([t]), u64(x)])])])
+const pack = c => Buffer.concat([u32(c.plain.length), c.plain, u64(c.slice), u32(c.calls.length), ...c.calls.flatMap(k => [u32(Buffer.from(k.name).length), Buffer.from(k.name), u32(k.args.length), ...k.args.flatMap(([t, x]) => [Buffer.from([t]), u64(x)])])])
 // JavaScript does not show the bits of a NaN, so there is only one here; those in memory are compared.
 const flat = s => s.replace(/ f(\d+)/g, (w, x) => (x & 0x7fffffff) > 0x7f800000 ? ' f2143289344' : w).replace(/ d(\d+)/g, (w, x) => (BigInt(x) & 0x7fffffffffffffffn) > 0x7ff0000000000000n ? ' d9221120237041090560' : w)
 const tidy = s => flat(s).replace(/^broken (.*?)( used \d+)?$/, (_, w, u) => `broken ${why(w)}${u ?? ''}`)
+/// Whether a line of Node's and one of ours say the same. Of a wrong place in a table Node does not say whether it was called or copied.
+const equal = (a, b) => a === b || a === 'broken table' && (b === 'broken entry' || b === 'broken outside')
 /// What the engine's machine says of a file of cases: a list of lines for each.
-function inBones(cases, web) {
+function inBones(cases, web, raw = false) {
   const file = Buffer.concat(cases.map(pack))
   let text
   if (web) {
@@ -246,17 +249,85 @@ function inBones(cases, web) {
     if (p.status !== 0) throw new Error(`wasm_lab ended with ${p.status ?? p.signal}: ${p.stderr.slice(0, 3000)}\nafter ${p.stdout.slice(-200)}`)
     text = p.stdout
   }
-  return text.split(/^# \d+\n/m).slice(1).map(s => s.trimEnd().split('\n').map(tidy))
+  return text.split(/^# \d+\n/m).slice(1).map(s => { const l = s.trimEnd().split('\n'); return raw ? l : l.map(tidy) })
+}
+
+/// Damages a module: bits, bytes, stretches, numbers at their limits. The lengths of sections and functions are often put right again, so that the damage gets past them.
+function damage(b, seed) {
+  const r = dice(seed ^ 0x5bd1e995), out = [...b]
+  for (let n = 1 + r.below(3); n > 0 && out.length > 9; n--) {
+    const at = 8 + r.below(out.length - 8), k = r.below(9)
+    if (k < 3) out[at] = r.below(256)
+    else if (k === 3) out[at] ^= 1 << r.below(8)
+    else if (k === 4) out[at] = r.pick([0, 1, 0x7f, 0x80, 0xff, 0x40, 0x0b, 0x05, 0x04, 0x0e, 0x41])
+    else if (k === 5) out.splice(at, 1 + r.below(4))
+    else if (k === 6) out.splice(at, 0, ...out.slice(at, at + 1 + r.below(12)))
+    else if (k === 7) out.splice(at, 0, ...r.pick([[0x1a], [0x0b], [0x00], [0x41, 0], [0x0c, 0], [0x0f], [0x02, 0x40], [0xff, 0xff, 0xff, 0xff, 0x0f], [0x80, 0x80, 0x80, 0x80, 0], [0xfc, 11, 0], [0x20, 0], [0x21, 0], [0x05]]))
+    else if (r.odds(1, 10) && at < out.length) out.length = at
+  }
+  return mend(new Uint8Array(out), b)
+}
+/// Puts the lengths right where the sections can still be followed: every section keeps the id it had, and takes its share of the change.
+function mend(b, old) {
+  const parts = [], leb = (a, i) => { let x = 0, s = 0, c; do { c = a[i++]; x += (c & 127) * 2 ** s; s += 7 } while (c & 128 && s < 35); return [x, i] }
+  for (let i = 8; i < old.length;) { const [n, from] = leb(old, i + 1); parts.push([i, from, from + n]); i = from + n }
+  let same = 0
+  while (same < b.length && b[same] === old[same]) same++
+  const grew = b.length - old.length, p = parts.find(([, , to]) => same < to)
+  if (!grew || !p || same < p[1]) return b
+  let body = b.slice(p[1], p[2] + grew)
+  if (old[p[0]] === 10) {
+    let [n, i] = leb(old, p[1])
+    for (; n > 0; n--) { const [m, from] = leb(old, i); if (same < from + m && same >= from) { const mine = b.slice(from, from + m + grew); body = Uint8Array.from([...b.slice(p[1], i), ...uleb(mine.length), ...mine, ...b.slice(from + m + grew, p[2] + grew)]); break } i = from + m }
+  }
+  return Uint8Array.from([...b.slice(0, p[0] + 1), ...uleb(body.length), ...body, ...b.slice(p[2] + grew)])
+}
+/// Things that Node knows and this machine refuses on purpose, by the words it does it with. Node also takes an offset written in up to ten bytes, as for a 64-bit memory; the standard allows five.
+const OURS = /does not know|written too long|which grafts cannot|more than|this machine knows|only functions can be had|past (its|the) end|a start value|too many|says it has|names an unknown table|takes or gives/
+function hostile(count, first, web) {
+  const tally = { both: 0, ours: 0, run: 0, traps: 0 }
+  let bad = 0
+  const say = (seed, c, s) => { bad++; writeFileSync(`build/wasm_bad_${seed}.wasm`, c.plain); console.log(`seed ${seed}: ${s}  (build/wasm_bad_${seed}.wasm)`) }
+  for (let at = first; at < first + count && bad < 6; at += 1000) {
+    const cases = Array.from({ length: Math.min(1000, first + count - at) }, (_, i) => { const c = make(at + i >> 2); c.plain = damage(c.plain, at + i); c.slice = 20000; return c })
+    const got = inBones(cases, web)
+    cases.forEach((c, i) => {
+      const mine = got[i] ?? ['nothing'], refused = mine[0]?.startsWith('refused '), node = WebAssembly.validate(c.plain)
+      if (refused && !node) { tally.both++; return }
+      if (refused) { if (OURS.test(mine[0])) tally.ours++; else say(at + i, c, `Node accepts it, engine/wasm says "${mine[0]}"`); return }
+      if (!node) { let why = ''; try { new WebAssembly.Module(c.plain) } catch (e) { why = e.message } say(at + i, c, `engine/wasm accepts it, Node says "${why}"`); return }
+      // JavaScript turns arguments into the type it needs; this machine does not.
+      if (mine.some(l => /^endless|^broken takes /.test(l))) return
+      let want
+      try { want = inNode(c.plain, c.calls, [], false) } catch (e) { if (!/exports|import|kinds|Uint32Array|undefined/i.test(e.message)) say(at + i, c, `Node: ${e.message}`); return }
+      tally.run++; tally.traps += want.filter(l => l.startsWith('broken')).length
+      const bare = l => (l ?? '').replace(/^(end \d+ \d+).*$/, '$1').replace(/ used \d+$/, ''), n = want.findIndex((l, j) => !equal(l, bare(mine[j])))
+      // Damaged arithmetic can carry a NaN whose bits differ between machines; the undamaged runs watch those.
+      if (n >= 0 && !(n === want.length - 1 && /[\x8b-\xa6]/.test(Buffer.from(c.plain).toString('latin1')))) say(at + i, c, `line ${n}: Node says "${want[n]}", engine/wasm "${mine[n]}"`)
+    })
+  }
+  console.log(bad ? `${bad} damaged modules differ` : `${count} damaged modules: ${tally.both} refused by both, ${tally.ours} only here and on purpose, ${tally.run} run in both (${tally.traps} calls end in a trap): no difference${web ? ' in wasm' : ''}`)
+  return bad
 }
 
 mkdirSync('build', { recursive: true })
 export { make, inNode, inBones, kindsOf, fromJs, toJs, why, pack }
 const args = process.argv.slice(2)
 if (import.meta.filename !== process.argv[1]) { } else if (args[0] === 'file') {
-  const file = readFileSync(args[1]), { exports } = kindsOf(file), k = exports[args[2]]
-  const calls = [{ name: args[2], args: k.p.map((t, i) => { const v = args[3 + i] ?? 0; return [t, t < 2 ? BigInt.asUintN(t ? 64 : 32, BigInt(v)) : BigInt(fromJs(t, +v).slice(1))] }) }]
-  console.log(inBones([{ plain: file, slice: 1000000, calls }], false)[0].join('\n'))
-} else {
+  const file = readFileSync(args[1]), { exports } = kindsOf(file), calls = [], lists = args.slice(2).join(' ').split(',').map(s => s.trim().split(/\s+/))
+  let first = 0n
+  for (const [n, ...vs] of lists) {
+    calls.push({ name: n, args: exports[n].p.map((t, i) => { const v = vs[i] === '$' ? first : vs[i] ?? 0; return [t, t < 2 ? BigInt.asUintN(t ? 64 : 32, BigInt(v)) : BigInt(fromJs(t, +v).slice(1))] }) })
+    if (calls.length === 1 && lists.length > 1) first = BigInt(inNode(file, calls, [], false)[0].match(/\d+/)?.[0] ?? 0)
+  }
+  const t0 = performance.now(), want = inNode(file, calls, [], false), t1 = performance.now(), mine = inBones([{ plain: file, slice: 1n << 50n, calls }], false)[0], t2 = performance.now()
+  // Only what both can see: this module need not export its globals.
+  const bare = l => l.replace(/^(end \d+ \d+).*$/, '$1').replace(/ used \d+$/, ''), n = want.findIndex((l, i) => !equal(l, bare(mine[i] ?? '')))
+  const used = mine.reduce((s, l) => s + +(l.match(/used (\d+)$/)?.[1] ?? 0), 0)
+  console.log(n < 0 ? `the same: ${want.length > 4 ? `${want.length - 1} calls` : want.join(', ')}; ${(used / 1e6).toFixed(1)} million instructions, ${(t2 - t1).toFixed(0)} ms, Node ${(t1 - t0).toFixed(0)} ms` : `line ${n}: Node says "${want[n]}", engine/wasm "${mine[n]}"`)
+  process.exit(n < 0 ? 0 : 1)
+} else if (args[0] === 'broken') process.exit(hostile(+(args[1] ?? 10000), +(args[2] ?? 0), args.includes('web')) ? 1 : 0)
+else {
   const count = +(args[0] ?? 2000), first = +(args[1] ?? 0), web = args.includes('web')
   let bad = 0, calls = 0, broken = 0, counts = 0
   for (let at = first; at < first + count; at += 500) {
@@ -267,11 +338,11 @@ if (import.meta.filename !== process.argv[1]) { } else if (args[0] === 'file') {
       const want = inNode(c.plain, c.calls, c.kinds, false), mine = got[i] ?? ['nothing']
       calls += c.calls.length; broken += want.filter(l => l.startsWith('broken')).length
       const bare = mine.map(l => l.replace(/ used \d+$/, ''))
-      const n = want.findIndex((l, j) => l !== bare[j])
+      const n = want.findIndex((l, j) => !equal(l, bare[j] ?? ''))
       if (n >= 0 || bare.length !== want.length) { bad++; writeFileSync(`build/wasm_bad_${at + i}.wasm`, c.plain); console.log(`seed ${at + i}, line ${n}: Node says "${want[n]}", engine/wasm "${mine[n]}"  (build/wasm_bad_${at + i}.wasm)`); return }
       if (c.counted) {
         const paid = inNode(c.counted, c.calls, c.kinds, true); counts += c.calls.length
-        const n = paid.findIndex((l, j) => l !== mine[j])
+        const n = paid.findIndex((l, j) => !equal(l.replace(/ used.*/, ''), (mine[j] ?? '').replace(/ used.*/, '')) || l.match(/ used.*/)?.[0] !== mine[j].match(/ used.*/)?.[0])
         if (n >= 0) { bad++; writeFileSync(`build/wasm_bad_${at + i}.wasm`, c.plain); console.log(`seed ${at + i}, line ${n}: counted "${paid[n]}", engine/wasm "${mine[n]}"`) }
       }
     })

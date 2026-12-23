@@ -28,4 +28,6 @@ let bytes = m.save(); other.load(bytes)?; m.hash()                // between cal
   Imports are functions only. SIMD, threads, 64-bit memory, exceptions, tail calls and references as values are refused by name.
 - **NaNs** that come out of arithmetic always have the bits `0x7fc00000` or `0x7ff8000000000000`.
 
-`node tools/test/wasm.mjs 20000` makes random modules and compares results, traps, memory, globals and budgets with Node.
+`node tools/test/wasm.mjs 20000` makes random modules and compares results, traps, memory, globals and budgets with Node; `… wasm.mjs broken 20000` damages them first and compares the verdict too.
+`node tools/test/wasm-spec.mjs CORE WABT` runs the public test suite (version 2, without vectors): 19,899 results, 1,438 traps and 2,231 modules that must be refused, all as they should be;
+what needs references, more tables or a memory from outside is counted apart. Both take `web` for the machine inside a wasm build. `games/fuzz` has the targets `wasm/module` and `wasm/state`.
