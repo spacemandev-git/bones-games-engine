@@ -33,17 +33,23 @@ let text = cast.townsfolk(7)                // the recipe, to change lines of it
 let street = cast.Throng {}                 // many of them, who walk along lines, stand and talk
 street.fill(mut batch, lines, 4.0, 60, 0)?  // sixty along these lines (Vec<Vec<math.Vec3>>), on streets 4 m wide, from number 0 on
 street.stand(mut batch, "baker-3", stall, yaw)?
+street.talk(mut batch, ["trader-1", "farmer-2"], place)?    // two to five, who take turns
+street.lean(mut batch, town.nooks(), 6, 100)?               // six with their backs to walls beside front doors
 street.tick(eye, dt) { x, z => ground(x, z) }
 street.draw(mut batch, eye)
 ```
 
+Who stands does it in a way of their own: `actor.stance("crossed")` keeps one of `cast.STANCES` (`hip` `crossed` `behind` `chin` `belt` `listen`
+`stoop`, and `lean` and `prop` with a wall `cast.BACK` metres behind) until another one or `release(cast.Zone.All)`; `actor.gesture("point")` talks with
+the hands over it (`tell` `point` `count` `shrug` `laugh` `size`) until `stop()`. A hand that carries something keeps it.
+
 A person has at most 9,000 triangles near, 1,500 from five body heights away and 400 from thirteen, one draw each at the far levels, and 32
 to 35 joints (`body bones=few`: no twist joints, one row of fingers). What tells people apart survives the far levels: outline, hat, apron,
 what they carry and three or four groups of colour. `games/crowd_view` shows them: `N=24` on steps, `SHOW=street N=60 FAR=20` a crowd,
-`TRADE=smith`, `WHO=smith-3,folk-9`, `LEVEL=2`.
+`TRADE=smith`, `WHO=smith-3,folk-9`, `LEVEL=2`, `STANCE=lean,tell`.
 
 Lines for clothes of your own with `look facet`: `bodice` `sleeves long=0.5` `waistcoat open=0.4` `skirt low=0.2 gap=0.4` `pinafore bib=yes`
-`surcoat badge=…` `sash` `shawl low=1.1 point=0.1`, `headwear kind=cook|straw|felt|flatcap|beanie|kerchief|hood|kettle|wreath`,
+`surcoat badge=…` `sash` `shawl low=1.2 point=0.1` or `shawl gap=0.4`, a cape that is open below the brooch, `headwear kind=cook|straw|felt|flatcap|beanie|kerchief|hood|kettle|wreath`,
 `bag kind=satchel|sack|basket|wood`, `tool kind=hammer|spear|basket|tray|book|… hand=r` (the arm holds it by itself), `hold hand=l way=hip`,
 `stoop by=20`.
 
