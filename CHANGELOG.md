@@ -138,6 +138,7 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - The ruins: when only the guardian behind the start still sleeps, the hint says where that one stands.
 - `rays`: things that cast no shadow, such as a lamp's shade with `casts: false`, no longer block the traced sun.
 - Corners no longer flash bright for a frame, up to twice a second, when a busy GPU makes the engine change its render scale: the shading in corners is kept over the change.
+- Surfaces that flickered as the camera moved: the kerb and shop fronts of Neon Rain, gables, thresholds and timber of generated houses, the well of the Isle, crates and piers of Voyage, pieces of four starter games and nine library models.
 
 ### Faster
 - `vgeo.build` takes about half the time for models of many small loose pieces, such as a village.
