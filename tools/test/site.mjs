@@ -1,0 +1,80 @@
+// node tools/test/site.mjs OUT [--pictures=DIR] [--only=TEXT] | --serve[=PORT] OUT: tries the page that tools/build-site.sh put into OUT.
+// Layout at phone, tablet and desk sizes in Chromium and WebKit (nothing cut off, touch targets, weight, layout jumps), then the
+// three ways to show a demo, and every failure that must end in the film. --serve only serves OUT, with the byte ranges that
+// Safari wants for films. WebKit: npx playwright-core install webkit
+import { createServer } from 'node:http'; import { readFileSync, existsSync, mkdirSync } from 'node:fs'; import { join, extname } from 'node:path'; import { gzipSync } from 'node:zlib'
+import { webkit } from 'playwright-core'; import { launch } from '../browser.mjs'
+const args = process.argv.slice(2), opt = n => args.find(a => a === '--' + n || a.startsWith(`--${n}=`))?.replace(/^[^=]*=?/, ''), root = args.find(a => !a.startsWith('--')), only = opt('only') || '', dir = opt('pictures')
+if (!root || !existsSync(join(root, 'index.html'))) { console.error('usage: node tools/test/site.mjs OUT [--pictures=DIR] [--only=TEXT] | --serve[=PORT] OUT'); process.exit(2) }
+const mime = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.webp': 'image/webp', '.png': 'image/png', '.jpg': 'image/jpeg', '.mp4': 'video/mp4', '.m4a': 'audio/mp4', '.woff2': 'font/woff2' }
+const srv = createServer((q, r) => {
+  let p = decodeURIComponent(new URL(q.url, 'http://x').pathname); if (p.endsWith('/')) p += 'index.html'; const f = join(root, p); let b
+  try { if (p.includes('..')) throw 0; b = readFileSync(f) } catch { r.statusCode = 404; return r.end() }
+  const type = mime[extname(f)] || 'application/octet-stream', m = /^bytes=(\d+)-(\d*)$/.exec(q.headers.range || ''); r.setHeader('content-type', type); r.setHeader('accept-ranges', 'bytes')
+  if (m) { const from = +m[1], to = m[2] ? Math.min(+m[2], b.length - 1) : b.length - 1; r.statusCode = 206; r.setHeader('content-range', `bytes ${from}-${to}/${b.length}`); b = b.subarray(from, to + 1) } else if (/text|javascript/.test(type)) { b = gzipSync(b); r.setHeader('content-encoding', 'gzip') }
+  r.setHeader('content-length', b.length); r.end(q.method === 'HEAD' ? undefined : b)
+}).listen(+opt('serve') || 0, '127.0.0.1'); await new Promise(r => srv.once('listening', r)); const home = `http://127.0.0.1:${srv.address().port}/`
+if (opt('serve') !== undefined) { console.log(home); await new Promise(() => {}) }
+let bad = 0; const say = (ok, name, more = '') => { if (!ok) bad++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}${more ? ': ' + more : ''}`) }
+if (dir) mkdirSync(dir, { recursive: true })
+const phone = (width, height, scale = 3) => ({ viewport: { width, height }, screen: { width, height }, deviceScaleFactor: scale, isMobile: true, hasTouch: true })
+const sizes = [['320', phone(320, 568, 2)], ['360', phone(360, 740)], ['390', phone(390, 664)], ['430', phone(430, 740)], ['land', phone(750, 342)], ['small-land', phone(568, 320, 2)], ['tablet', phone(820, 1106, 2)], ['tablet-land', phone(1180, 746, 2)], ['desk', { viewport: { width: 1440, height: 900 } }]]
+const settle = async p => { await p.evaluate(async () => { for (let y = 0; y < document.body.scrollHeight; y += innerHeight * .8) { scrollTo({ top: y, behavior: 'instant' }); await new Promise(r => setTimeout(r, 25)) } await Promise.all([...document.images].filter(i => i.src && i.getClientRects().length).map(i => Promise.race([i.decode().catch(() => {}), new Promise(r => setTimeout(r, 2000))]))); scrollTo({ top: 0, behavior: 'instant' }) }); await p.waitForTimeout(150) }
+async function layout(engine, name, how, b) {
+  const c = await b.newContext(how), p = await c.newPage(), wrong = []; let sum = 0; p.on('pageerror', e => wrong.push(e.message)); p.on('response', async r => { sum += +(r.headers()['content-length'] || 0); if (r.status() >= 400) wrong.push(`${r.status()} ${r.url()}`) })
+  await p.addInitScript(() => { window.jumps = 0; try { new PerformanceObserver(l => l.getEntries().forEach(e => { if (!e.hadRecentInput) window.jumps += e.value })).observe({ type: 'layout-shift', buffered: true }) } catch {} })
+  await p.goto(home); await p.waitForTimeout(500); const first = sum; await settle(p)
+  const r = await p.evaluate(coarse => {
+    const w = document.documentElement.clientWidth, vis = e => e.checkVisibility?.({ checkVisibilityCSS: true }) !== false && e.getClientRects().length, nm = e => `${e.tagName.toLowerCase()}${e.id ? '#' + e.id : e.className ? '.' + String(e.className).split(' ')[0] : ''} "${(e.textContent || e.alt || '').trim().slice(0, 24)}"`
+    const inside = e => { for (let x = e.parentElement; x && x !== document.body; x = x.parentElement) if (/auto|scroll|hidden|clip/.test(getComputedStyle(x).overflowX)) return true }
+    return {
+      wide: document.documentElement.scrollWidth - w, cut: [...document.querySelectorAll('body *')].filter(e => vis(e) && !inside(e) && (e.getBoundingClientRect().right > w + 1 || e.getBoundingClientRect().left < -1)).slice(0, 5).map(nm),
+      boxes: [...document.querySelectorAll('pre, .scroll, code')].filter(e => vis(e) && e.scrollWidth > e.clientWidth + 1 && getComputedStyle(e).display !== 'inline').map(nm),
+      small: coarse ? [...document.querySelectorAll('a, button')].filter(e => vis(e) && !e.closest('p:not(.do):not(footer p:last-child)') && !e.closest('.skip')).filter(e => { const r = e.getBoundingClientRect(); return r.height < 43.5 || (e.tagName === 'BUTTON' && r.width < 43.5) }).map(e => nm(e) + ' ' + Math.round(e.getBoundingClientRect().height)).slice(0, 9) : [],
+      tiny: [...new Set([...document.querySelectorAll('body *')].filter(e => vis(e) && [...e.childNodes].some(n => n.nodeType === 3 && n.data.trim()) && parseFloat(getComputedStyle(e).fontSize) < 12.5).map(nm))].slice(0, 5), jumps: +window.jumps.toFixed(3), tall: document.body.scrollHeight }
+  }, !!how.hasTouch)
+  // Window by window: a picture of the whole page at once loses the rules for fingers and what sticks.
+  if (dir) for (let i = 0, h = how.viewport.height; i * h < r.tall; i++) { await p.evaluate(y => scrollTo({ top: y, behavior: 'instant' }), i * h); await p.waitForTimeout(60); await p.screenshot({ path: `${dir}/${engine}-${name}-${String(i).padStart(2, '0')}.png`, scale: 'css' }) }
+  const f = [r.wide > 0 && `scrolls sideways by ${r.wide}`, r.cut.length && `cut off: ${r.cut}`, how.hasTouch && r.boxes.length && `scrolls inside: ${r.boxes}`, r.small.length && `small targets: ${r.small}`, r.tiny.length && `tiny text: ${r.tiny}`, r.jumps > .02 && `layout jumps ${r.jumps}`, ...wrong].filter(Boolean)
+  say(!f.length, `${engine} ${name}`, [...f, `${Math.round(first / 1000)} KB at first, ${Math.round(sum / 1000)} KB after reading it all, ${r.tall} high`].join('; ')); await c.close()
+}
+// How a demo ends up: [name, browser, size, address, what to break before the page starts, what must come].
+const strip = () => { delete Navigator.prototype.gpu }
+const noAdapter = () => { navigator.gpu.requestAdapter = async () => null }
+const noDevice = () => { GPUAdapter.prototype.requestDevice = async () => { throw Error('no device for you') } }
+const lost = () => { const own = GPUAdapter.prototype.requestDevice; GPUAdapter.prototype.requestDevice = async function (...a) { const d = await own.apply(this, a); setTimeout(() => d.destroy(), 5000); return d } }
+const trap = () => { const own = WebAssembly.instantiate; WebAssembly.instantiate = async (...a) => { const i = await own(...a); let n = 0; return { exports: { ...i.exports, bones_frame: g => { if (n++ > 40) throw new WebAssembly.RuntimeError('memory access out of bounds'); return i.exports.bones_frame(g) } } } } }
+const still = () => { const own = WebAssembly.instantiate; WebAssembly.instantiate = async (...a) => { const i = await own(...a); return new Promise(r => setTimeout(() => r(i), 3e5)) } }
+const slow = () => { const own = window.requestAnimationFrame; if (window !== top) window.requestAnimationFrame = f => setTimeout(() => own(f), 200) }
+const blank = () => { if (window === top) return; const own = GPUCommandEncoder.prototype.copyTextureToBuffer; GPUCommandEncoder.prototype.copyTextureToBuffer = function (s, d, z) { if (z[0] < 100) return own.call(this, s, d, z) } }
+const pocket = phone(390, 664), desk = { viewport: { width: 1280, height: 800 } }
+const cases = [
+  ['full on a desk', 'chromium', desk, 'starter', '', null, 'live'], ['light on a phone', 'chromium', pocket, 'starter', '', null, 'live'], ['light on its side', 'chromium', phone(750, 342), 'starter', '', null, 'live'],
+  ['meadow with 16 textures', 'chromium', pocket, 'meadow', '', null, 'any'], ['film asked for', 'chromium', desk, 'starter', '?demo=film', null, 'film'],
+  ['no WebGPU, phone', 'chromium', pocket, 'meadow', '', strip, 'film'], ['no WebGPU, WebKit', 'webkit', pocket, 'meadow', '', null, 'film'], ['no WebGPU, WebKit, side', 'webkit', phone(750, 342), 'starter', '', null, 'film'], ['no WebGPU, desk', 'webkit', desk, 'starter', '', null, 'film'],
+  ['no adapter', 'chromium', pocket, 'starter', '', noAdapter, 'film'], ['no device', 'chromium', pocket, 'starter', '', noDevice, 'film'], ['device lost', 'chromium', pocket, 'starter', '', lost, 'film'], ['trapped', 'chromium', pocket, 'starter', '', trap, 'film'],
+  ['blank picture', 'chromium', pocket, 'starter', '', blank, 'film'], ['start hangs', 'chromium', pocket, 'starter', '', still, 'offer'], ['five frames a second', 'chromium', pocket, 'starter', '', slow, 'offer']]
+async function demo([name, engine, how, id, query, broken, want], b) {
+  const c = await b.newContext(how), p = await c.newPage(); let note = ''; p.on('pageerror', e => { if (!/out of bounds/.test(e.message)) note += ' ' + e.message }); if (broken) await p.addInitScript(broken)
+  try {
+    await p.goto(home + query); await p.locator(`[data-live="${id}"][data-into="${id === 'meadow' ? 'top' : 'starter'}"]`).click()
+    const state = () => p.evaluate(() => { const l = document.querySelector('.live'), v = l?.querySelector('video'), f = l?.querySelector('iframe')?.contentWindow; return !l ? 'closed' : v ? (v.currentTime > .1 && v.videoWidth === 1280 ? 'film' : 'film waits') : !l.querySelector('.offer').hidden ? 'offer' : l.classList.contains('ready') ? 'live' : 'loading' })
+    let s, t0 = Date.now(), soon = /lost|trapped|frames a/.test(name); while (Date.now() - t0 < 25000) { s = await state(); if (want === 'any' ? /^(film|live)$/.test(s) : s === want) break; await p.waitForTimeout(200) }
+    const took = Date.now() - t0; await p.waitForTimeout(700); const say_ = await p.evaluate(() => document.querySelector('.live [role=status]')?.textContent)
+    if (dir) await p.screenshot({ path: `${dir}/way-${name.replace(/\W+/g, '-')}.png` })
+    if (s === 'live' && how.hasTouch) { // Push the stick up with the left thumb, then the picture must change; the canvas must be small.
+      const x = await p.evaluate(() => { const w = document.querySelector('.live iframe').contentWindow, k = w.document.getElementById('c'); w.keys = []; for (const n of ['keydown', 'keyup']) w.addEventListener(n, e => w.keys.push(n[3] + e.code)); w.mouse = 0; k.addEventListener('pointermove', e => { w.mouse += Math.abs(e.movementX) }); return { px: k.width * k.height, w: k.width, css: k.clientWidth } })
+      const cdp = await c.newCDPSession(p), { width: W, height: H } = how.viewport, touch = (type, pts) => cdp.send('Input.dispatchTouchEvent', { type, touchPoints: pts.map(([x, y, id]) => ({ x, y, id })) })
+      await touch('touchStart', [[80, H - 90, 1]]); await touch('touchMove', [[80, H - 130, 1]]); await p.waitForTimeout(300); await touch('touchStart', [[80, H - 130, 1], [W - 120, H - 200, 2]]); await touch('touchMove', [[80, H - 130, 1], [W - 60, H - 200, 2]]); await p.waitForTimeout(500); if (dir) await p.screenshot({ path: `${dir}/way-${name.replace(/\W+/g, '-')}-thumbs.png` }); await touch('touchEnd', []); await p.waitForTimeout(100)
+      const y = await p.evaluate(() => { const w = document.querySelector('.live iframe').contentWindow; return { keys: w.keys.join(' '), mouse: Math.round(w.mouse) } }); note += ` ${x.w}/${x.css} px wide, keys ${y.keys}, look ${y.mouse}`; if (!/dKeyW/.test(y.keys) || !/uKeyW/.test(y.keys) || !(y.mouse > 40) || x.px > 7.3e5) s = 'thumbs do not work'
+      await p.setViewportSize({ width: H, height: W }); await p.waitForTimeout(500); const t = await p.evaluate(() => { const k = document.querySelector('.live iframe').contentDocument.getElementById('c'); return [k.width / k.height, innerWidth / innerHeight] }); if (Math.abs(t[0] - t[1]) > .1) s = `turned wrongly ${t}`
+    }
+    if (how.hasTouch && s !== 'closed') { await p.goBack({ waitUntil: 'commit' }).catch(() => {}); await p.waitForTimeout(300); if (await p.locator('.live').count()) note += ' STAYS OPEN after going back' }
+    say((want === 'any' ? /^(film|live)$/.test(s) : s === want) && !/STAYS/.test(note), `demo ${name}`, `${s} after ${(took / 1000).toFixed(1)} s;${note} "${say_}"`)
+  } catch (e) { say(false, `demo ${name}`, String(e.message).split('\n')[0] + note) } await c.close()
+}
+const open = {}, of = e => open[e] ??= e === 'webkit' ? webkit.launch() : launch(), jobs = []
+for (const e of ['chromium', 'webkit']) for (const [n, how] of sizes) if (`${e} ${n}`.includes(only)) jobs.push(async () => layout(e, n, how, await of(e)))
+for (const c of cases) if (`demo ${c[0]}`.includes(only)) jobs.push(async () => demo(c, await of(c[1])))
+await Promise.all(Array.from({ length: 4 }, async () => { for (let j; (j = jobs.shift());) await Promise.race([j().catch(e => say(false, 'a check', e.message.split('\n')[0])), new Promise(r => setTimeout(() => { r(say(false, 'a check', 'took over 45 s')) }, 45000).unref())]) }))
+for (const b of Object.values(open)) await (await b).close(); srv.close(); console.log(bad ? `${bad} failed` : 'all good'); process.exit(bad ? 1 : 0)

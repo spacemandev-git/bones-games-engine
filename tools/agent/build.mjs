@@ -101,7 +101,7 @@ export function create(name) {
   try {
     swap(join(to, 'package.blood'), [['/// `starter`: a small finished game to read first. Copy this folder to begin a new one.', `/// \`${name}\`: say here what the game is.`], ['"starter"', `"${name}"`], ['"starter.main"', `"${name}.main"`], ['deps: [', 'deps: [Dep { name: "agent" }, ']])
     swap(join(to, 'recipes.blood'), [['namespace starter', `namespace ${name}`], ['What the starter makes from text', 'What the game makes from text']])
-    writeFileSync(join(to, 'README.md'), `# ${name}\n\nSay here what the game is, how it is played and what it costs.\n`)
+    rmSync(join(to, 'still.webp'), { force: true }); writeFileSync(join(to, 'README.md'), `# ${name}\n\nSay here what the game is, how it is played and what it costs.\n`)
     const src = join(to, name + '.blood'); cpSync(join(to, 'starter.blood'), src); rmSync(join(to, 'starter.blood'))
     swap(src, [['namespace starter', `namespace ${name}`], ['/// The starter: an evening walk along a path, waking stone lanterns. Copy it to begin a new game.', `/// ${name}: an evening walk along a path, waking stone lanterns. Change it into your game.`], ['"Bones starter"', `"${name}"`],
       ['    app: app.App\n', '    app: app.App\n    agent: agent.Agent\n'], ['Game { app: window,', 'Game { agent: agent.Agent.open(), app: window,'],
