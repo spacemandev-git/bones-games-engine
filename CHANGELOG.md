@@ -181,6 +181,7 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - The Ruins: the picture no longer shakes when a pillar, a guardian or the oak stands between the camera and the hero.
 
 ### Faster
+- `cast`: characters are made in half to two thirds of the time: the grain of cloth and skin is worked out only for what is worn, and faster.
 - `water`: a tick of the `Sea` that boats float on takes about a third less time on the processor, with the same waves to the last bit.
 - `foliage`: a dense wood takes about 1 ms less of 20 on an M4 at 1080p: leaves beyond 25 m fill whole pixels, and only leaves within 8 m get the finest light.
 - `vgeo.build` takes about half the time for models of many small loose pieces, such as a village.
