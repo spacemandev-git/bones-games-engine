@@ -1,0 +1,46 @@
+namespace fuzz
+
+const BLOCKS: [str; 2] = ["blocks/ktx", "blocks/decode"]
+
+/// A picture of 20 x 12 pixels in blocks of one of the seven formats that can be decoded.
+fn squeezed(way: u64) -> blocks.Blocks needs { std.tasks.Tasks } {
+    let px: Vec<u8> = Vec.filled(960, 0u8)
+    for i in 0..960u64 { px[i] = ((i * i / 7 + i % 4 * 60) % 256).to_u8() }
+    let kind: blocks.Kind = [blocks.Kind.Color, .ColorAlpha, .Mask, .Normal, .Color, .ColorAlpha, .Data][way]
+    try { if way < 4 { blocks.encode_etc2(px, 20, 12, kind, .Fine)? } else { blocks.encode_astc(px, 20, 12, way * 2 - 4, kind, .Fine)? } } catch { blocks.Bad { .. } => blocks.Blocks { format: .Bc7, srgb: false, w: 0, h: 0, data: [] } }
+}
+fn block_samples(name: str) -> (bool, Vec<Vec<u8>>) needs { std.tasks.Tasks } {
+    let out: Vec<Vec<u8>> = []
+    for way in 0..7u64 {
+        let b = squeezed(way)
+        if name == "blocks/ktx" {
+            out.push(try { blocks.Ktx.new([b])?.write()? } catch { blocks.Bad { .. } => [] })
+            continue
+        }
+        // Which format, then the blocks.
+        let v: Vec<u8> = [way.to_u8()]
+        for x in b.data { v.push(x) }
+        out.push(v)
+    }
+    (false, out)
+}
+/// What is wrong with the pixels of `b`, or why it was refused.
+fn unpacked(b: blocks.Blocks) -> str {
+    let easy = b.decode() catch { blocks.Bad { message } => return "refused what it need not: $message" }
+    if easy.len() != b.w * b.h * 4 { return "${easy.len()} bytes for ${b.w} x ${b.h}" }
+    let strict = b.decode_strict() catch { blocks.Bad { message } => return told(message) }
+    if strict != easy { "two ways to decode disagree" } else { "" }
+}
+fn block_call(name: str, b: [u8]) -> str needs { std.tasks.Tasks } {
+    if name == "blocks/decode" {
+        if b.len() == 0 { return told("there is not even a format") }
+        let f = blocks.FORMATS[b[0].to_u64() % 7]
+        let n = (b.len() - 1) / f.bytes()
+        return if n == 0 { told("there is not even a block") } else { unpacked(blocks.Blocks { format: f, srgb: b[0] >= 128, w: n * f.side(), h: f.side(), data: b[1..1 + n * f.bytes()].to_vec() }) }
+    }
+    let k = blocks.read_ktx2(b) catch { blocks.Bad { message } => return told(message) }
+    let again = try { blocks.read_ktx2(k.write()?)? } catch { blocks.Bad { message } => return "what was read cannot be written and read: $message" }
+    if again.levels != k.levels || again.format != k.format || again.srgb != k.srgb || again.w != k.w || again.h != k.h || again.layers != k.layers || again.cube != k.cube { return "reads back differently" }
+    let last = k.picture(k.levels.len() - 1, std.num.max(k.layers, 1) - 1, if k.cube { 5 } else { 0 }) catch { blocks.Bad { message } => return message }
+    if k.format.is_bc() { "" } else { unpacked(last) }
+}

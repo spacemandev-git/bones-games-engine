@@ -196,6 +196,7 @@ build/model_demo guide recipes      # teaches the language
 - **[theatre](engine/theatre/README.md)**: plays a film's voices, sounds, effects and clips by name. Actors speak their subtitles with moving lips.
 
 ### Assets
+- **[blocks](engine/blocks/README.md)**: compresses textures into ETC2, EAC and ASTC for phones and Apple devices, and reads and writes KTX2 files.
 - **[asset](engine/asset/README.md)**: loads files by name in the background, reloads them when they change, packs them for release.
 - **[gltf](engine/gltf/README.md)**: reads and writes glTF, OBJ, STL and PLY.
 
@@ -281,7 +282,7 @@ The package READMEs name further limits.
 
 ## Packages
 
-41 packages under `engine/`. Most depend only on the foundation ones and take plain data from the others. `stage`, `cast`, `kit` and `theatre` are built from several.
+42 packages under `engine/`. Most depend only on the foundation ones and take plain data from the others. `stage`, `cast`, `kit` and `theatre` are built from several.
 
 | Group | Packages |
 | --- | --- |
@@ -291,7 +292,7 @@ The package READMEs name further limits.
 | Motion | `phys` `vehicle` `cloth` `fluid` `anim` `cast` |
 | Play | `kit` `logic` `nav` `net` |
 | Senses | `mixer` `ui` `sprite` `seq` `theatre` |
-| Making | `model` `asset` `gltf` `agent` `hotload` |
+| Making | `model` `asset` `blocks` `gltf` `agent` `hotload` |
 
 How they fit together: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). Commands for people: `tools/blood check`, `tools/test.sh NAME` (tests of one package; all without a name), `tools/blood lint`.
 Use `tools/blood` instead of `blood`: it limits how many compilers run at once.
