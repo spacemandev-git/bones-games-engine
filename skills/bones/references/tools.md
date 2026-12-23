@@ -17,7 +17,12 @@ Run from the engine folder. `tools/bones help COMMAND` prints every option; an M
 | All round | `tools/bones sheet NAME --orbit 6` |
 | The browser build | `tools/bones screenshot NAME --web` |
 | Two pictures | `tools/bones compare build/a.png build/b.png` |
-| Play it to its goals | `tools/bones playtest NAME` |
+| Play it to its goals | `tools/bones playtest NAME`; `--pad` on a gamepad alone |
+| Faults that programs find who play by what they see | `tools/bones players NAME --minutes 1` |
+| Who plays better, yours or ours | `tools/bones bench run start_third` |
+| A figure, from all sides | `tools/bones character sheet ranger` |
+| The user's own sprites and maps | `tools/bones sprite show FILE` |
+| What a model file holds, and what was left out | `tools/bones assets info FILE` |
 | Everything before others play it | `tools/bones preflight NAME` |
 | Where the time goes | `tools/bones profile NAME`; `--save` keeps a baseline to compare with |
 | Data for models that learn worlds | `tools/bones record NAME --hours 1 --layers rgb,depth`; `tools/bones record --help` |
