@@ -17,6 +17,12 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - `kit`: games can be played on a touch screen to the end: a pause button and one for every `bind` appear once a finger is used (`KitDesc.touch_controls: false` leaves only the pause button). A game pauses when the player goes to another window, unless `KitDesc.pause_away` is false.
 - `ui`: `touch_word`, a touch button with words inside, and `Ui.grabbed`, the fingers that hold something of the interface.
 - `logic`: `Actions.hold` lets a button on the screen press an action, and `Actions.taken` keeps the fingers on such buttons (`Ui.grabbed`) away from the touch sticks.
+- `net`: `Field.soon` marks a number that others must see at once, like the number of a blow: a change of it goes with the next snapshot of everyone near, also from far away.
+- [`ws`](engine/ws/README.md): WebSockets (RFC 6455) and UDP for servers with thousands of connections and for native clients, written in Blood, with a limit on everything that strangers can make grow. `tools/relay` runs on it and closes connections that break the rules of WebSockets, or that greet without the headers the standard asks for.
+- `realm`: worlds that a thousand and more players share. `serve` runs your `World` on a server without a window: UDP and WebSocket on one port, everything encrypted, limits against strangers, a status line, a clean end. `Visit` is the player's side, native and in browsers. New and measured over loopback only; [how, and what it does not do](engine/realm/README.md).
+- `realm`: a `Store` that keeps a server's world through crashes and power cuts: records in memory, saved every second by a thread of their own, everything a tick changes together or not at all. `tools/realm-data` lists, shows, copies a running world, checks, compacts, exports and imports it.
+- `realm`: accounts: guests, names with passwords (Argon2id), keys (Ed25519), tickets for coming back, roles and bans. Passwords are worked out by threads of their own, every kind of flood and guessing has a limit, and names that look alike are one name. `RealmDesc.accounts` and `World.wishes` on the server's side, `Visit.open_as` on the player's.
+- `net`: `Session` and `Porter`, an encrypted connection between a player and a dedicated server that thousands share: a server only your game knows, reliable and unreliable messages, and players who come back after a break or from another address. Early and unaudited; [what it protects against and what not](engine/net/README.md#sessions-one-player-one-dedicated-server-encrypted).
 - The game `games/flight`: fly a small plane and a helicopter from a mountain airfield. Mail drops, a canyon run, a rescue above the clouds, short strips, and a formation race for two over the network. It uses 21 engine packages at once.
 - `gfx`: `Post.least_scale` sets how far dynamic resolution may go down.
 - `terrain`: `canyon x= z= reach=` keeps a canyon in one part of a large map, a `road` with `grade=0` is one level strip, for a runway, and levelled or painted ground stays so in fine tiles (`Map.calm`, `Map.painted`).
@@ -96,7 +102,8 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - `tools/bones playtest` tells what it is doing without a terminal too, and what it has found when it is interrupted.
 
 ### Changed
-- `net` speaks protocol 2: old and new games cannot play together, and an old relay does not fit. Build the relay again, put it up, and give all players the new game.
+- `net`: one `Server` serves thousands: snapshots look only at what is near, can be written on many threads (`ask`, `prepare`, `write_all`, `take`), and send each thing as the difference from what the player surely has. A snapshot may be several packets, each readable alone. `Shape`, `Place`, `Kind`, `tell`, `publish`, `Client.show` are new.
+- `net` speaks protocol 3: old and new games cannot play together, and an old relay does not fit. Build the relay again, put it up, and give all players the new game.
 - `net`: room codes that the game makes have 16 letters instead of 6, so that nobody can guess them. Make room for them on your screens. Codes you choose yourself still work; under 13 letters the log warns.
 - `tools/relay` allows 32 connections from one address. Behind a proxy start it with `--proxy X-Forwarded-For`, for a school or an event raise `--per-address`.
 - Linux releases from `tools/pack.sh` start on every system with glibc 2.31 or newer, not only on ones as new as yours. Run `tools/fetch-native.sh` once more before you pack: it fetches what this needs.
@@ -183,7 +190,7 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - `vgeo` scenes take about a third less GPU time. Call `v.light(frame, mut cmd)` after the shadow passes and before `begin_opaque` to get all of it.
 - Water takes about a sixth less GPU time; particle fluids skip empty blocks and hidden drops.
 - Scattering plants takes half the time in browsers.
-- Loading: models are shaded in half the time, plants are painted faster, and a browser game with sound no longer stands still for up to a second while the sound starts. On a first visit the meadow is ready in 5.7 s instead of 10.0, the Jungle in 3.4 instead of 6.7.
+- Loading: models are shaded in half the time, plants are painted faster, and a browser game with sound no longer stands still for up to a second while the sound starts. On a first visit in Chromium the meadow is ready in 5.7 s instead of 10.0, the Jungle in 3.4 instead of 6.7.
 - A first visit in Safari, which prepares every shader then, is shorter in large scenes: on a fast 16-core Mac the starter stands complete after 9 seconds instead of 12, the beacons after 11 instead of 12.6. The shaders needed first are prepared first, a game goes on loading meanwhile, and grass and ground take three pipelines instead of eight. Small scenes gain nothing.
 
 ## [0.1.0] - 2026-12-22

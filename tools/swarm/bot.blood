@@ -1,0 +1,322 @@
+/// One player: calls the server, walks, waves and chats, and compares what it is told with what is true.
+namespace swarm
+
+/// Truth: where every player was at each of the last ticks, as the server told that player themselves. 64 ticks each,
+/// written by the thread whose player it is and read by all.
+fn pack_truth(tick: u32, x: i32, z: i32) -> u64 { (tick & 0x3ffff).to_u64() << 46 | (x + 4194304).to_u64() << 23 | (z + 4194304).to_u64() }
+@derive(Copy) struct Spot { x: i64, z: i64 }
+fn truth_at(all: [std.sync.Atomic<u64>], uid: u32, tick: u32) -> Option<Spot> {
+    let v = all[(uid.to_u64() - 1) * 64 + tick.to_u64() % 64].load(.Relaxed)
+    if v == 0 || v >> 46 != (tick & 0x3ffff).to_u64() { return .None }
+    .Some(Spot { x: (v >> 23 & 0x7fffff).to_i64() - 4194304, z: (v & 0x7fffff).to_i64() - 4194304 })
+}
+
+/// Whether they were in the world without a break for the second before `tick`. Everyone hears of themselves in every second tick.
+fn steady(all: [std.sync.Atomic<u64>], uid: u32, tick: u32) -> bool {
+    for k in 0..=10u32 { if truth_at(all, uid, tick - k * 2) is .None { return false } }
+    true
+}
+
+/// After this silence a session ends, and whoever was cut off is gone from the world.
+const SILENCE_MS: u64 = 20000
+/// What all bots of a run have in common.
+struct Plan {
+    /// The server's key, as it says it.
+    key: str = ""
+    port: u16 = 24700
+    players: u64 = 100
+    square: u64 = 0
+    /// Every how manieth player comes over WebSocket; 0: none.
+    web: u64 = 2
+    weather: net.Weather
+    /// Players a second at the door; 0: all at once.
+    pace: u64 = 0
+    /// Percent of the players who go every second, and come back after a moment.
+    churn: f32 = 0.0
+    /// Percent of the time they walk, and milliseconds between two waves and between two words of one player.
+    walking: u64 = 70
+    /// Ticks for which they keep one direction, at most.
+    turning: u64 = 100
+    wave_ms: u64 = 2000
+    word_ms: u64 = 30000
+    /// How many players look at everything they are sent; the others look now and then.
+    witnesses: u64 = 200
+    seed: u64 = 1
+    /// Milliseconds on the machine's clock: doors open, counting begins and ends, everyone stands still, the end.
+    begin: u64 = 0
+    from: u64 = 0
+    to: u64 = 0
+    end: u64 = 0
+}
+@derive(Copy) enum Life { Away, Coming, In }
+/// What one snapshot showed, kept until the others have learned where they were.
+struct Claim { tick: u32, due: u64, at: Spot, seen: Vec<(u32, Spot)>, early: bool = false }
+struct Bot {
+    uid: u32
+    witness: bool
+    life: Life = .Away
+    line: Line
+    session: net.Session
+    /// What the gate said when it sent us away.
+    word: str = ""
+    client: net.Client
+    me: Walker = Walker {}
+    r: net.Rng
+    home: Home
+    /// When it calls again, called, and acts next.
+    call_at: u64 = 0
+    called: u64 = 0
+    /// The tick of the first snapshot.
+    came: u32 = 0
+    next: u64 = 0
+    dir: u64 = 0
+    dir_left: u64 = 0
+    /// Waves on this connection, those the server had counted when it began, and the most it ever told.
+    waved: i32 = 0
+    base: i32 = 0
+    counted: i32 = 0
+    ever: bool = false
+    said: u32 = 0
+    echoed: u32 = 0
+    said_before: u32 = 0
+    heard: Vec<u32> = []
+    /// Of each neighbour: the most waves they were shown with, and the tick they were last seen.
+    stamps: Vec<i32> = []
+    seen: Vec<u32> = []
+    claims: Vec<Claim> = []
+    claim_in: u64 = 0
+    down0: u64 = 0
+    up0: u64 = 0
+}
+fn Bot.new(p: Plan, i: u64) -> Bot {
+    let r = net.Rng { state: p.seed * 1000003 + i * 7919 + 17 }
+    let _ = r.next()
+    // Both kinds in every thread, however many threads there are.
+    let web = p.web > 0 && (i + i / 16) % p.web == 0
+    let wait = if p.pace == 0 { r.below(20) } else { i * 1000 / p.pace }
+    Bot {
+        uid: i.to_u32() + 1, witness: i % std.num.max(p.players / std.num.max(p.witnesses, 1), 1) == 0
+        line: Line.new(web, p.weather, r.next()), session: greet(p, [], r.next(), 0), client: net.Client.new(net.ClientDesc { delay: 3.0 })
+        home: Ground { players: p.players, square: p.square }.home(i), call_at: p.begin + wait, r
+    }
+}
+/// A new session. These players have no secrets, so the clock is chance enough; but a handshake must never be the same twice, or the server
+/// takes it for a copy of the first and does not answer.
+fn greet(p: Plan, hello: [u8], seed: u64, now: u64) -> net.Session {
+    let r = net.Rng { state: seed ^ now_us().wrapping_mul(0x9e3779b97f4a7c15) }
+    let dice: [u8; 32] = [0u8; 32]
+    for i in 0..32u64 { dice[i] = (r.next() >> 40 & 255).to_u8() }
+    net.Session.dial(net.ServerKey.parse(p.key) ?? net.ServerKey.of([1u8; 32]), GAME, 1, hello, dice, now)
+}
+fn Bot.start(b: Bot) -> Walker {
+    let r = net.Rng { state: b.uid.to_u64() * 104729 + 3 }
+    let _ = r.next()
+    let across = b.home.half.to_u64() * 2 + 1
+    Walker { x: b.home.x - b.home.half + r.below(across).to_i32(), z: b.home.z - b.home.half + r.below(across).to_i32() }
+}
+/// What the player does this tick.
+fn Bot.choose(mut b: Bot, p: Plan, now: u64) -> u64 {
+    if now >= p.to { return 0 }
+    if b.dir_left == 0 {
+        b.dir_left = std.num.max(p.turning / 5 + b.r.below(p.turning * 4 / 5 + 1), 1)
+        b.dir = if b.r.below(100) < p.walking { 1 + b.r.below(16) } else { 0 }
+    }
+    b.dir_left -= 1
+    // Whoever comes to the edge of their ground turns back.
+    if b.dir > 0 {
+        let (dx, dz) = (DX[b.dir - 1], DZ[b.dir - 1])
+        let (x, z) = (b.me.x - b.home.x, b.me.z - b.home.z)
+        if x > b.home.half && dx > 0 || x < 0 - b.home.half && dx < 0 || z > b.home.half && dz > 0 || z < 0 - b.home.half && dz < 0 { b.dir = 1 + (b.dir + 7) % 16 }
+    }
+    let wave = b.life is .In && b.r.below(p.wave_ms) < STEP_MS
+    if wave { b.waved += 1 }
+    input_of(b.dir, if wave { .Some(now) } else { .None })
+}
+fn far(a: Spot, b: Spot) -> i64 { (a.x - b.x) * (a.x - b.x) + (a.z - b.z) * (a.z - b.z) }
+fn metres(m: f32) -> i64 { (m * 100.0).to_i64() * (m * 100.0).to_i64() }
+
+/// A snapshot has come in: writes down the truth about oneself, looks for waves, and now and then for errors.
+fn Bot.look(mut b: Bot, p: Plan, now: u64, truth: [std.sync.Atomic<u64>], mut t: Tally) {
+    t.snapshots += 1
+    let tick = b.client.tick
+    let .Some(mine) = b.client.latest(b.uid) else { return }
+    if mine.len() != FIELDS || mine[F_SEAL] != seal_of(b.uid) {
+        t.garbled += 1
+        return
+    }
+    let at = Spot { x: mine[F_X].to_i64(), z: mine[F_Z].to_i64() }
+    truth[(b.uid.to_u64() - 1) * 64 + tick.to_u64() % 64].store(pack_truth(tick, mine[F_X], mine[F_Z]), .Relaxed)
+    if b.life is .Coming {
+        b.life = .In
+        b.came = tick
+        t.entered += 1
+        t.joins.add(now - b.called)
+        net.Mover.correct(mut b.me, mine)
+        // The waves of last time that arrived after we were gone are ours; more than we made are not.
+        if b.ever && (mine[F_WAVES] < b.counted || mine[F_WAVES] > b.base + b.waved) {
+            t.miscounted += 1
+            t.note("player ${b.uid} came back with ${mine[F_WAVES]} waves, had seen ${b.counted} and made ${b.base + b.waved}")
+        }
+        b.base = mine[F_WAVES]
+        b.waved = 0
+        b.ever = true
+        b.next = now
+    }
+    b.counted = mine[F_WAVES]
+    if b.counted > b.base + b.waved {
+        t.miscounted += 1
+        t.note("player ${b.uid} waved ${b.waved} times and is said to have ${b.counted - b.base}")
+    }
+    let claim = b.claim_in == 0
+    if claim { b.claim_in = 20 + b.r.below(40) } else { b.claim_in -= 1 }
+    if !claim && !b.witness { return }
+    let seen: Vec<(u32, Spot)> = []
+    for (id, _) in b.client.present() {
+        if id == b.uid || id == 0 || id.to_u64() > p.players { continue }
+        let .Some(f) = b.client.latest(id) else { continue }
+        if f[F_SEAL] != seal_of(id) { t.garbled += 1 }
+        if claim { seen.push((id, Spot { x: f[F_X].to_i64(), z: f[F_Z].to_i64() })) }
+        if b.witness {
+            let i = id.to_u64()
+            let counts = b.seen[i] > 0 && b.seen[i] + 10 > tick && now >= p.from && now < p.to
+            if counts && f[F_WAVES] > b.stamps[i] { t.waves.add(age(now, f[F_STAMP].to_u64())) }
+            // Older than what was shown before: the neighbour jumps back.
+            if counts { t.shown += 1 }
+            if counts && f[F_WAVES] < b.stamps[i] { t.backwards += 1 }
+            b.stamps[i] = std.num.max(b.stamps[i], f[F_WAVES])
+            b.seen[i] = tick
+        }
+    }
+    // `present` gives them in no order; `judge` walks through them by number.
+    if claim { seen.sort_by({ (a: (u32, Spot), b: (u32, Spot)) -> std.Ordering => a.0.cmp(b.0) }) }
+    if claim && now >= p.from { b.claims.push(Claim { tick, due: now + 700, at, seen, early: tick < b.came + 20 }) }
+}
+/// Compares an old view with where everybody really was.
+fn Bot.judge(mut b: Bot, p: Plan, now: u64, truth: [std.sync.Atomic<u64>], gone: [std.sync.Atomic<u64>], mut t: Tally) {
+    // Oldest first, and at most one a tick.
+    if !b.claims.is_empty() && b.claims[0].due <= now {
+        let c = b.claims.remove(0) catch { NotFound {} => return }
+        t.views += 1
+        for (id, spot) in c.seen {
+            t.pairs += 1
+            let (found, gaps): (bool, u64) = (false, 0)
+            for back in 0..40u32 {
+                if back >= c.tick { break }
+                match truth_at(truth, id, c.tick - back) {
+                    .Some(was) => if was.x == spot.x && was.z == spot.z {
+                        found = true
+                        t.stale.add(back.to_u64())
+                        break
+                    }
+                    .None => gaps += 1
+                }
+            }
+            if !found && gaps == 0 {
+                t.wrong += 1
+                t.note("player ${b.uid} was shown ${id} at ${spot.x},${spot.z} at tick ${c.tick}, where they had not been for two seconds")
+            }
+            let end = gone[id.to_u64()].load(.Relaxed)
+            if !found && gaps == 40 && end > 0 && c.due > end + 700 {
+                t.ghosts += 1
+                t.note("player ${b.uid} was still shown ${id} at tick ${c.tick}, who is long gone")
+            }
+            // One tick of walking and a metre are allowed.
+            if truth_at(truth, id, c.tick) is .Some(real) { if far(real, c.at) > metres(RADIUS + MARGIN + 6.0) { t.ghosts += 1 } }
+        }
+        // Where packets get lost, a newcomer may have to be sent several times.
+        let long: u32 = if p.weather.loss > 0.0 { 40 } else { 20 }
+        // Who has just come, or come back, is shown the farthest a few snapshots later than the nearest.
+        if c.early || c.tick < long { return }
+        // In a crowd the server shows the nearest only: as many as `crowd` have to be nearer than whoever is left out.
+        let all: Vec<i64> = []
+        for id in 1..=p.players.to_u32() {
+            if id == b.uid { continue }
+            // Half of them learn where they are in one tick, half in the next.
+            if truth_at(truth, id, c.tick) is .Some(real) { all.push(far(real, c.at)) } else if truth_at(truth, id, c.tick - 1) is .Some(real) { all.push(far(real, c.at)) }
+        }
+        all.sort()
+        let crowd = net.ServerDesc {}.most * 8 / 10
+        let edge = if all.len() > crowd { all[crowd].to_f64().sqrt() } else { std.f64.INFINITY }
+        let (k, lacking, nearest): (u64, u64, f64) = (0, 0, std.f64.INFINITY)
+        for id in 1..=p.players.to_u32() {
+            while k < c.seen.len() && c.seen[k].0 < id { k += 1 }
+            if id == b.uid || k < c.seen.len() && c.seen[k].0 == id { continue }
+            // Whoever has been near for so long belongs in the picture.
+            let .Some(then) = truth_at(truth, id, c.tick - long) else { continue }
+            let .Some(real) = truth_at(truth, id, c.tick) else { continue }
+            let .Some(half) = truth_at(truth, id, c.tick - long / 2) else { continue }
+            let .Some(me) = truth_at(truth, b.uid, c.tick - long) else { continue }
+            if far(then, me) < metres(RADIUS - 6.0) && far(real, c.at) < metres(RADIUS - 6.0) && far(half, c.at) < metres(RADIUS - 6.0) {
+                // Whoever left and came back within that second is new here, or sees everything anew.
+                if !steady(truth, id, c.tick) || !steady(truth, b.uid, c.tick) {
+                    t.renewed += 1
+                    continue
+                }
+                let away = far(real, c.at).to_f64().sqrt()
+                if away > edge - 300.0 {
+                    t.crowded_out += 1
+                    continue
+                }
+                lacking += 1
+                nearest = std.num.min(nearest, away)
+            }
+        }
+        if lacking == 0 { return }
+        t.missing += lacking
+        let furthest = c.seen.fold(0.0f64) { m, q => std.num.max(m, far(q.1, c.at).to_f64().sqrt()) }
+        t.note("player ${b.uid} at tick ${c.tick} was shown ${c.seen.len()}, the furthest ${one(furthest / 100.0)} m away, and lacked ${lacking} who had been near for ${long / 20} s, the nearest ${one(nearest / 100.0)} m away; ${crowd} are within ${one(edge / 100.0)} m")
+    }
+}
+/// A word from someone near.
+fn Bot.hear(mut b: Bot, now: u64, data: [u8], p: Plan, mut t: Tally) {
+    let .Some(w) = Word.unpack(data) else {
+        t.garbled += 1
+        return
+    }
+    // Not one of ours: a hostile one, for instance.
+    if w.from == 0 || w.from.to_u64() > p.players { return }
+    let i = w.from.to_u64()
+    if w.count <= b.heard[i] {
+        t.twice += 1
+        t.note("player ${b.uid} heard word ${w.count} of ${w.from} after word ${b.heard[i]}")
+    }
+    b.heard[i] = w.count
+    if w.from == b.uid { b.echoed += 1 }
+    if now >= p.from && now < p.to { t.words.add(age(now, w.stamp.to_u64())) }
+}
+/// One tick of the player.
+fn Bot.act(mut b: Bot, p: Plan, now: u64, mut t: Tally) {
+    let input = b.choose(p, now)
+    let hoped = b.me
+    net.Mover.step(mut hoped, input)
+    b.client.drive(mut b.me, b.uid, input)
+    b.client.advance(1.0)
+    if hoped.x != b.me.x || hoped.z != b.me.z {
+        t.corrected += 1
+        t.furthest = std.num.max(t.furthest, far(Spot { x: hoped.x.to_i64(), z: hoped.z.to_i64() }, Spot { x: b.me.x.to_i64(), z: b.me.z.to_i64() }).to_f64().sqrt().to_u64())
+    }
+    if !b.session.tell(CALL_INPUTS, b.client.report(), false) { t.unread += 1 }
+    if now >= p.from && now + 2000 < p.to && b.r.below(p.word_ms) < STEP_MS {
+        b.said += 1
+        if !b.session.tell(CALL_SAY, Word { from: b.uid, count: b.said, stamp: (now % STAMPS).to_u32() }.pack(), true) { t.unread += 1 }
+    }
+}
+/// At the end everyone has stood still for a while: then nothing may be left open.
+fn Bot.settle(mut b: Bot, mut t: Tally) {
+    if !(b.life is .In) { return }
+    t.settled += 1
+    let .Some(f) = b.client.latest(b.uid) else { return }
+    if f[F_X] != b.me.x || f[F_Z] != b.me.z {
+        t.astray += 1
+        t.note("player ${b.uid} believes to be at ${b.me.x},${b.me.z}, the server says ${f[F_X]},${f[F_Z]}")
+    }
+    t.waved += b.waved.to_u64()
+    if f[F_WAVES] < b.base + b.waved { t.skipped += (b.base + b.waved - f[F_WAVES]).to_u64() } else if f[F_WAVES] > b.base + b.waved {
+        t.miscounted += 1
+        t.note("player ${b.uid} waved ${b.waved} times, ${f[F_WAVES] - b.base} were counted")
+    }
+    if b.echoed != b.said - b.said_before {
+        t.unheard += 1
+        t.note("player ${b.uid} said ${b.said - b.said_before} words and heard ${b.echoed} of them")
+    }
+}
