@@ -109,7 +109,6 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - `tools/bones playtest` looks for one goal by random moves for a minute at most, and says when a slow start of the game makes the test long.
 
 ### Fixed
-- `start_tiles`: whoever reaches the beacon with too few stars is told how many are missing; before, nothing happened there.
 - `ui`: a tap shorter than one frame counts, for buttons of the interface and touch buttons alike; the first tap on a phone hits what it aimed at even then.
 - The `coop` starter over the network: "Quit" leaves the match, "Restart" by the host begins another one for both, and whoever is refused by a room reads why and plays on with a bot instead of standing in a frozen garden.
 - Lantern Eve: "Continue" goes on from the evening just saved, not from the one before the program was started; a second evening announces its finished tasks again; "Stay" at the end holds on screens faster than 60 Hz; there is a pause button for fingers, and leaving the window pauses.
