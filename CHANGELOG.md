@@ -10,6 +10,7 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 
 ### Added
 - Threads in the browser: `par.chunks` runs on up to four threads there, with no change to your game and with the same bits. Build again with `tools/build-web.sh` or `tools/pack.sh` and publish the whole folder: it holds a second game file and `isolate.js`. A static host needs no settings, and threads start with a player's second visit; on itch.io switch on "SharedArrayBuffer support". Without them the game runs on one thread as before. [How it works](docs/WEB_THREADS.md).
+- A small game, [Low Tide](games/low_tide/README.md): carry five bells home over the sand before the sea returns. It shows a tide that rises over a beach, wet sand as a surface shader, and a start behind a picture.
 
   What it gives, in Chromium on an M4 Mac at 960x540:
 
