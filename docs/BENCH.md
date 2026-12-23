@@ -134,7 +134,7 @@ What it does see to:
 - What a player's own copy of the game says is not what counts. A run is a seed and the inputs with their ticks. When your program's turn is over, the bench plays them again in a copy it built itself, and counts there. If the two went different ways, the table says from which second on. **This finds mistakes and simple tricks, no more:** a program that hides itself can outlast its turn and answer in place of that copy, on every system. The table then shows what it made up. Only when it forgets that every goal pays does a remark say so.
 - The file of that copy is built anew for each `bench run` and looked at before and after every count. If somebody has changed the file, there is no table at all.
 - A round in which your program or its game breaks is a lost round. None can vanish. An older run never fills its place.
-- Whoever did the very same as another player at every tick is told, for it may be a run played back.
+- Whoever did the very same as another player at every tick is told, for it may be a run played back, or both simply did the same. From three equal seeds on, the rows get a `!`.
 
 Of a copy changed so that the beacon burnt after one second, with 99 hearts, this was left: finished 0, time 180, hearts 0, and the remark that it had claimed otherwise. `tools/bones bench proof` shows on your machine how such tricks and broken programs end.
 

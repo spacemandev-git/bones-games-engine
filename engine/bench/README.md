@@ -31,7 +31,7 @@ out(bench.table(task, game, build, engine, scores).text())
 - **One round.** A run ends when the player begins again in a menu: goals and rewards of an earlier round would else count twice.
 - **One run for each seed.** The first counts, and more are told. A row is one player with one program, one level of sight and one clock. The program is a hash of its command and of the files that names; for ours, of `tools/players` and `tools/record`.
 - **A tie** is a lead that is not beyond Welch's test with Student's t at `0.05 / tries`, where `tries` is the number of measures times the pairs of players: whoever looks twenty times finds something. Players are compared by the first measure that is no tie, each with the first of the place above, so that a
-  chain of ties does not lift anybody. Places go to rows with all seeds of the task, at least 5. A row's place goes from one behind all that are clearly ahead of it to one before all that are clearly behind it: `1-3`, in JSON `place` and `place_to`.
+  chain of ties does not lift anybody. Places go to rows with all seeds of the task, at least 5. A row's place goes from one behind all that are clearly ahead of it to one before all that are clearly behind it: `1-3`, in JSON `place` and `place_to`. There `each` has a run's value for every one of the row's `seeds`, beside the `median`.
   Simulated with equal players: a table names a wrong winner in at most 5.6 of 100 cases, for 2, 6 and 10 players with 5, 8 and 32 seeds, and in 3.4 when most runs are good and some very bad. Before, with a fixed factor, it was 18 with 8 seeds, and up to 61 with ten players.
 - **Limits.** Task: 16 KB, 200 lines, 1000 seeds, 4 hours. Run: 50 MB, 200 inputs in a tick. Answer of a program: 4096 bytes a line are read and 2000 letters taken, a longer one is refused and costs its turn; 1 MB without the end of a line, 100 lines beside an answer, 16 MB on stderr or no answer within its patience cost the round.
 
@@ -47,11 +47,11 @@ Averages of 8 seeds, each another world, paused clock; `still` gets 0 everywhere
 | | |
 | --- | --- |
 | 104 runs of three games (bench 1, before these tables) counted twice here, and once each on macOS (Apple chip), Linux (x86-64, no graphics card) and Linux (ARM) | the same bytes everywhere; 80 s to 6 min |
-| 176 runs, the tables above and two more, 4 games at once here and 8 on another Linux machine without a graphics card | the same tables, and the same `build` |
+| 176 runs of the same tasks (bench 2), 4 games at once here and 8 on another Linux machine without a graphics card | the same tables, and the same `build` |
 | 32 runs of `start_tiles`, played and counted | 15 s with 12 games at once |
 | one run with 1.9 million inputs and three other hostile files | counted or refused in 14 s, with the build |
-| a program that thinks 2 s for each answer, `start_third`, 5 seeds | fastest run 23.1 s and 26.0 s in two tries on the live clock, with 4 and 5 villages finished; the same program without the wait, paused: 12.9 s |
-| the solver, `start_tiles`, 5 seeds | live 13.9 s, paused 13.8 s |
+| a program that thinks 2 s for each answer, `start_third`, 5 seeds (bench 2) | fastest run 23.1 s and 26.0 s in two tries on the live clock, with 4 and 5 villages finished; the same program without the wait, paused: 12.9 s |
+| the solver, `start_tiles`, 5 seeds (bench 2) | live 13.9 s, paused 13.8 s |
 | `start_tiles` changed to be won after 1 s with 99 hearts | claimed finished 1, hearts 99; counted finished 0, hearts 0 |
 | 40 000 broken task files, 40 000 broken runs | refused with a sentence or read back the same; none stops the program |
 
