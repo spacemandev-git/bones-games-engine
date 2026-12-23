@@ -92,3 +92,59 @@ pub fn Client.dial(url) -> Client;  .poll(now, mut messages);  .send(bytes) -> b
 - Saving never holds up a tick.
 - Each owner works on a branch `mmo-PART` and changes only the part's files. `gate` joins them in `mmo`; take `mmo` in often.
 - Until a neighbour's part exists, work against a small stand-in in your tests with the agreed names.
+
+## Zones: several processes share one world
+**The map** is one small text file that every process reads: rectangles that do not overlap, zones `apart` (dungeons, reached only by `travel`), and the
+one zone that is the `desk` (accounts and logins). Each zone is one process with a folder and a store of its own; none can stop another.
+```
+key   realm.key                                  # 32 random bytes in a file that only its owner may read
+desk  north
+zone  north  -512 -512    0    0   play=ws://127.0.0.1:47900  link=127.0.0.1:48900
+zone  cave   apart                 play=ws://127.0.0.1:47904  link=127.0.0.1:48904
+```
+**Seeing over the border.** Every tick a zone gives each neighbour what stands within `radius + margin + hold` of the neighbour's rectangle: a `net.Server` per
+neighbour, read there by a `net.Client`. These *mirrored* things are read-only; the neighbour `put`s them beside its own. Ids are the same everywhere:
+people are 1 to 2^24-1, what a zone makes itself is `zone << 24 | n`. When the link breaks, its mirrored things go.
+
+**Handing over.** A player is a row in a store, `uid -> (epoch, place, record)`, with place `Here`, `Given(to)` or `Gone(to)`. The epoch grows by one at each move.
+Each step is *one* write of *one* row, so no transaction ever spans two processes.
+
+| Step | Leaving zone A | Entering zone B | Who decides | Saved in |
+|---|---|---|---|---|
+| near the border | asks B for a seat, sends the client a ticket | holds a seat (in memory); the client opens a session, sees B's side; `Ready` | A | A: `Here`, n |
+| `hold` past the border, seat ready | writes `Given(B)`, n+1, with the record; the player stands still | | nobody, 1 to 2 ticks | A: `Given` |
+| that write is on disk | sends `Give`, again and again until answered | | nobody | A: `Given` |
+| `Give` arrives | | writes `Here`, n+1; the player walks on | **B** | A and B; the row `Here` counts |
+| that write is on disk | `Got` arrives: writes `Gone(B)`, drops the record | sends `Got` | B | B: `Here`, n+1 |
+
+Until A writes `Given` it may change its mind at any time; afterwards never. `Give` is never refused, not even by a full zone, and a `Give` whose epoch is not newer than
+B's row changes nothing but is answered. `Gone` rows stay (20 bytes): they are what makes late repeats harmless, and they point to where somebody went.
+
+**When a process dies.** A before `Given` is on disk: the player is in A, as last saved. A after it: in A's store, sent when A is back. B before its write is on disk: A
+still has the row and gives it again. B later: the player is in B's store like all others there. So whoever dies in the middle of a border waits for one of the two
+processes to return, and is neither lost nor doubled; that wait is the price of needing no third party. Nothing in this rests on clocks or on guessing whether the other side is dead.
+
+**The connection.** Weighed: a *front process* that keeps the connection, against a client that *opens the next session early*. The front needs no change in clients and hides the zones,
+but every byte passes one more process and is sealed twice, its death throws everybody out, and it has to learn of each handover at the right moment: a third party in
+the table above. **Chosen: the early session.** It costs each zone an address the client can reach, and gives a rule with no gap: *A hands nobody over whose client does not already
+stand in B* (`Ready` says so). A client that cannot reach B stays in A, whole. The switch itself is a choice between two open sessions: the client sends its inputs to all it has open, and
+believes the zone that says `Yours` with the highest epoch. A **ticket** (uid, epoch, zone, time, keyed BLAKE3 with the realm's key) opens a session without a login, for two minutes.
+Logging in is the same thing: the desk checks the password and gives a ticket for the zone of the last known place; a zone where they are `Gone` gives a ticket onwards, always
+to a higher epoch, so the chase ends. All zones have the same `ServerKey`, so a client pins one.
+
+**Standing on the line.** Hands over only `hold` (3 m) *outside* the old rectangle and inside another, so going back takes 6 m and a new decision. Seats are asked for within `early` (30 m) and given back 10 m
+further off. Where the neighbour is down, full or not ready, the player is stopped at `hold`: a closed road.
+
+**Across a border, in this version.** Works: seeing, talking (`say` to neighbours), and *one-way* deeds such as a hit: `zones.send(id, call, data)` reaches the zone that decides about `id`, once or, if it
+dies just then, not at all. A game must not: change a mirrored thing; pay here for something done there; trade (`zones.both_here(a, b)` says whether it may; "step closer" if not); keep a trade or a ride open
+while a player leaves (`pack` must close it: what a record does not hold is gone).
+
+**`travel(uid, zone, x, z)`** is the same handover without a border. A new account is a player born at the desk who travels. A dungeon is a zone `apart`; that one for each party is started on demand is not in this version.
+
+**Between processes.** A `net.Session` for each pair, dialled by the zone later in the file, again every second while it is down; each side proves with a keyed hash over the other's fresh number that it has the realm's key, before anything else is read.
+Silent for 3 s: the road is closed. It opens again by itself.
+
+**Needed from the others.** Nothing in the rest changes for a game with one process.
+- `store`: ordered writes of rows, several in one atomic write (a trade), a number for each write and "on disk up to number n" without waiting; all rows at the start. Player rows go through `Keeper.save`, which adds the epoch and refuses who is not `Here`.
+- `gate`: the loop of `serve` as a value (`Realm.open(d)`, `step(mut w)` until it is false), because links run between ticks; `drop(uid, why)`; a hello up to 256 bytes given to `admit` unread; in `Visit` a list of sessions instead of one.
+- `crowd`: `Client.follow(mut next, old)`: numbering of inputs, waiting inputs and corrections go on where `old` was; `Server.used(uid)` and `Server.adopt(uid, used)`: the same on the server's side.
