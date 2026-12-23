@@ -1,8 +1,11 @@
-/// Two small 2D games on `sprite`: a platformer at sunset and an isometric village at night. All art is made in code.
+/// Four small 2D games on `sprite`: a platformer at sunset, a flight over a summer sea, a crypt lit by fire, and an isometric village at night.
+/// All art is made in code.
 ///
-/// Settings: BONES_SCENE=run|village, BONES_BOT=1 (the platformer plays itself), BONES_AT=x (start at tile x),
+/// Settings: BONES_SCENE=run|flight|crypt|village, BONES_BOT=1 (the first three play themselves), BONES_AT=x (start at tile x),
 /// BONES_DEBUG=1 (names, boxes and paths), BONES_TOUCH=1, BONES_MANY=n (n extra sprites).
 namespace sprite_demo
+
+@derive(Copy, Eq) pub enum Scene { Run, Flight, Crypt, Village }
 
 pub struct Game {
     app: app.App
@@ -11,15 +14,18 @@ pub struct Game {
     paint: sprite.Painter
     look: Look
     run: Run
+    flight: Flight
+    crypt: Crypt
     village: Village
     field_run: sprite.Field
+    field_crypt: sprite.Field
     field_village: sprite.Field
     ui: ui.Ui
     over: ui.Painter
     pad: ui.Pad
-    in_village: bool = false
+    scene: Scene = Scene.Run
     /// The scene whose walls the painter has.
-    lit_for: Option<bool> = Option.None
+    lit_for: Option<Scene> = Option.None
     bot: bool = false
     debug: bool = false
     many: u64 = 0
@@ -41,11 +47,15 @@ demo.walk = Walk there
 demo.click = Click
 demo.won = You made it
 demo.again = Play again
-demo.to_village = To the village
 demo.coins = Coins
 demo.time = Time
 demo.goal = Reach the flag
 demo.evening = A walk through the village
+demo.fly = Fly
+demo.fire = Fire
+demo.walks = Walk
+demo.quiet = Peace and quiet
+demo.onward = Next scene
 """
 fn init() -> Game needs { rhi.Host, rhi.Plat } {
     let a = app.App.open("Bones Sprite", 1280, 720)
@@ -55,6 +65,8 @@ fn init() -> Game needs { rhi.Host, rhi.Plat } {
     let v = Village.new(mut b.sheet)
     let r = Run.new()
     r.dress(l)
+    let k = Crypt.new()
+    k.dress(l)
     let u = ui.Ui.new()
     match ui.Strings.parse("${ui.WORDS_EN}\n${WORDS}") {
         .Ok(s) => { u.strings = s }
@@ -75,14 +87,17 @@ fn init() -> Game needs { rhi.Host, rhi.Plat } {
         paint: sprite.Painter.new()
         look: l
         field_run: sprite.Field.new(r.tiles, true)
+        field_crypt: sprite.Field.new(k.map, false)
         field_village: sprite.Field.new(v.map, false)
         run: r
+        flight: Flight.new()
+        crypt: k
         village: v
         batch: b
         ui: u
         over: ui.Painter.new()
         pad: ui.Pad.new()
-        in_village: (app.env("BONES_SCENE") ?? "") == "village"
+        scene: match app.env("BONES_SCENE") ?? "" { "village" => .Village, "flight" => .Flight, "crypt" => .Crypt, _ => .Run }
         bot: app.env("BONES_BOT") is .Some(_)
         debug: app.env("BONES_DEBUG") is .Some(_)
         many: std.num.parse_u64(app.env("BONES_MANY") ?? "") ?? 0
@@ -99,20 +114,32 @@ fn frame(mut g: Game) needs { rhi.Host, rhi.Plat } {
     g.ui.begin(i, g.pad, g.app.w, g.app.h, g.app.dt)
     g.help = std.f32.max(g.help - g.app.dt, 0.0)
     let wish = g.wish()
+    let steer = g.steer()
     if !g.film.on { g.menus() }
     g.spare += std.f32.min(g.app.dt, 0.1)
     while g.spare >= TICK {
         g.spare -= TICK
-        if g.in_village { g.village.step() } else {
-            g.run.step(if g.bot { g.run.bot() } else { sprite.Wish { jump: g.jump, ..wish } })
-            g.jump = false
+        match g.scene {
+            .Run => {
+                g.run.step(if g.bot { g.run.bot() } else { sprite.Wish { jump: g.jump, ..wish } })
+                g.jump = false
+            }
+            .Flight => g.flight.step(if g.bot { g.flight.bot() } else { steer })
+            .Crypt => g.crypt.step(if g.bot { g.crypt.bot() } else { steer })
+            .Village => g.village.step()
         }
     }
-    let view = if g.in_village { g.village.camera.view(g.app.w, g.app.h) } else { g.run.camera.view(g.app.w, g.app.h) }
-    if g.in_village {
-        g.point(view)
-        g.village.draw(g.look, mut g.batch, view)
-    } else { g.run.draw(g.look, mut g.batch, view) }
+    let camera = match g.scene { .Run => g.run.camera, .Flight => g.flight.camera, .Crypt => g.crypt.camera, .Village => g.village.camera }
+    let view = camera.view(g.app.w, g.app.h)
+    match g.scene {
+        .Run => g.run.draw(g.look, mut g.batch, view)
+        .Flight => g.flight.draw(g.look, mut g.batch, view)
+        .Crypt => g.crypt.draw(g.look, mut g.batch, view)
+        .Village => {
+            g.point(view)
+            g.village.draw(g.look, mut g.batch, view)
+        }
+    }
     for k in 0..g.many {
         let n = k.to_i32()
         g.batch.put(sprite.Sprite { cell: g.look.coin.at(g.app.time.to_f32() + n.to_f32() * 0.1), x: view.left + sprite.noise(n, 1, 90) * view.w, y: view.top + sprite.noise(n, 2, 90) * view.h, py: 0.5, layer: 20, order: n.to_f32() * 0.01 })
@@ -120,11 +147,11 @@ fn frame(mut g: Game) needs { rhi.Host, rhi.Plat } {
     g.ui.finish()
     if g.debug { g.marks(view) }
     let c = rhi.Cmd.new()
-    if g.lit_for != .Some(g.in_village) {
-        g.lit_for = .Some(g.in_village)
-        g.paint.set_field(if g.in_village { g.field_village } else { g.field_run })
+    if g.lit_for != .Some(g.scene) {
+        g.lit_for = .Some(g.scene)
+        g.paint.set_field(match g.scene { .Village => g.field_village, .Crypt => g.field_crypt, _ => g.field_run })
     }
-    g.paint.draw(mut g.batch, if g.in_village { night() } else { sunset() }, mut c)
+    g.paint.draw(mut g.batch, match g.scene { .Run => sunset(), .Flight => noon(), .Crypt => gloom(), .Village => night() }, mut c)
     g.over.draw(mut g.ui.canvas, mut c, .None)
     g.cpu_ns = std.num.min(g.cpu_ns, std.perf.now_ns() - start)
     let _ = c.submit()
@@ -134,12 +161,12 @@ fn frame(mut g: Game) needs { rhi.Host, rhi.Plat } {
     g.app.end()
 }
 fn Game.swap(mut g: Game) {
-    g.in_village = !g.in_village
+    g.scene = match g.scene { .Run => .Flight, .Flight => .Crypt, .Crypt => .Village, .Village => .Run }
     g.help = 7.0
 }
 /// Keys, gamepad and thumbs, all at once.
 fn Game.wish(mut g: Game) -> sprite.Wish {
-    if g.in_village { return sprite.Wish {} }
+    if g.scene != .Run { return sprite.Wish {} }
     let i = g.app.input
     let x = i.axis(app.KEY_A, app.KEY_D) + i.axis(app.KEY_LEFT, app.KEY_RIGHT) + (if g.pad.lx.abs() > 0.25 { g.pad.lx } else { 0.0 })
     let s = g.ui.stick("move", .BottomLeft, 24.0, 24.0, 130.0)
@@ -149,6 +176,19 @@ fn Game.wish(mut g: Game) -> sprite.Wish {
     if press && !g.run.won { g.jump = true }
     let hold = i.held(app.KEY_SPACE) || i.held(app.KEY_UP) || i.held(app.KEY_W) || g.pad.down[0] || thumb
     sprite.Wish { move_x: x + s.0, hold, down: i.held(app.KEY_DOWN) || i.held(app.KEY_S) || g.pad.ly > 0.6 || s.1 > 0.6 }
+}
+/// Where to in the air and in the crypt, and whether to fire.
+fn Game.steer(mut g: Game) -> Steer {
+    if g.scene != .Flight && g.scene != .Crypt { return Steer {} }
+    let i = g.app.input
+    let s = g.ui.stick("steer", .BottomLeft, 24.0, 24.0, 130.0)
+    let thumb = g.ui.touch_button("fire", .Flame, .BottomRight, 30.0, 34.0, 92.0)
+    let (lx, ly) = (if g.pad.lx.abs() > 0.25 { g.pad.lx } else { 0.0 }, if g.pad.ly.abs() > 0.25 { g.pad.ly } else { 0.0 })
+    Steer {
+        x: i.axis(app.KEY_A, app.KEY_D) + i.axis(app.KEY_LEFT, app.KEY_RIGHT) + lx + s.0
+        y: i.axis(app.KEY_W, app.KEY_S) + i.axis(app.KEY_UP, app.KEY_DOWN) + ly + s.1
+        fire: i.held(app.KEY_SPACE) || g.pad.down[0] || thumb || !g.ui.touch && !g.ui.busy && i.button[1]
+    }
 }
 /// In the village a click or tap says where to go; arrows and stick walk too.
 fn Game.point(mut g: Game, v: sprite.View) {
@@ -171,42 +211,69 @@ fn Game.menus(mut g: Game) {
     let narrow = g.ui.narrow()
     let m: f32 = if narrow { 14.0 } else { 22.0 }
     g.ui.open("top", ui.Area { anchor: .TopLeft, dx: m, dy: m, gap: 8.0 })
-    if g.in_village { g.ui.scene_text("@demo.evening", 18.0) } else {
+    if g.scene == .Village { g.ui.scene_text("@demo.evening", 18.0) } else {
+        let (hearts, purse) = match g.scene {
+            .Flight => (g.flight.hearts, "${g.flight.got}")
+            .Crypt => (g.crypt.hearts, "${g.crypt.got}")
+            _ => (g.run.hearts, "${g.run.got} / ${g.run.coins.len()}")
+        }
         g.ui.open("hearts", ui.Area { dir: .Row, gap: 6.0 })
-        for k in 0..3u32 { g.ui.icon(.Heart, 26.0, if k < g.run.hearts { ui.rgb(0xff5d6c) } else { ui.rgba(0x1a1020, 0.55) }) }
+        for k in 0..3u32 { g.ui.icon(.Heart, 26.0, if k < hearts { ui.rgb(0xff5d6c) } else { ui.rgba(0x1a1020, 0.55) }) }
         g.ui.close()
         g.ui.open("purse", ui.Area { dir: .Row, gap: 6.0 })
         g.ui.icon(.Coin, 22.0, ui.rgb(0xffc933))
-        g.ui.scene_text("${g.run.got} / ${g.run.coins.len()}", 18.0)
+        g.ui.scene_text(purse, 18.0)
         g.ui.close()
+        if g.scene == .Crypt {
+            g.ui.open("skulls", ui.Area { dir: .Row, gap: 6.0 })
+            g.ui.icon(.Skull, 22.0, ui.rgb(0xe8e0cc))
+            g.ui.scene_text("${g.crypt.foes.len()}", 18.0)
+            g.ui.close()
+        }
     }
     g.ui.close()
     g.ui.open("corner", ui.Area { anchor: .TopRight, dx: m, dy: m })
     let next = g.ui.button_as("##scene", ui.Button { icon: .Map })
     g.ui.close()
-    if !g.ui.touch && g.help > 0.0 && !g.run.won {
+    if !g.ui.touch && g.help > 0.0 && !(g.scene == .Run && g.run.won) && !(g.scene == .Crypt && g.crypt.won) {
         g.ui.open("help", ui.Area { anchor: .BottomLeft, dx: m, dy: m, dir: .Row, gap: 18.0 })
-        if g.in_village { g.ui.prompt("@demo.click", "@demo.walk") } else {
-            g.ui.prompt("A D", "@demo.move")
-            g.ui.prompt("Space", "@demo.jump")
+        match g.scene {
+            .Run => {
+                g.ui.prompt("A D", "@demo.move")
+                g.ui.prompt("Space", "@demo.jump")
+            }
+            .Village => { g.ui.prompt("@demo.click", "@demo.walk") }
+            _ => {
+                g.ui.prompt("W A S D", if g.scene == .Flight { "@demo.fly" } else { "@demo.walks" })
+                g.ui.prompt("Space", "@demo.fire")
+            }
         }
         g.ui.prompt("Tab", "@demo.scene")
         g.ui.close()
     }
     let t = g.run.tick.to_f32() * TICK
-    if g.run.won && !g.in_village && t - g.run.won_at > 1.4 {
+    if g.run.won && g.scene == .Run && t - g.run.won_at > 1.4 {
         let got = "${g.run.got} / ${g.run.coins.len()}"
-        let r = g.ui.results_screen("@demo.won", 1 + (if g.run.got * 2 >= g.run.coins.len().to_u32() { 1 } else { 0 }) + (if g.run.got.to_u64() == g.run.coins.len() { 1 } else { 0 }), [ui.Score { label: "@demo.time", value: ui.clock(g.run.won_at) }, ui.Score { label: "@demo.coins", value: got }], ["@demo.to_village", "@demo.again"])
+        let r = g.ui.results_screen("@demo.won", 1 + (if g.run.got * 2 >= g.run.coins.len().to_u32() { 1 } else { 0 }) + (if g.run.got.to_u64() == g.run.coins.len() { 1 } else { 0 }), [ui.Score { label: "@demo.time", value: ui.clock(g.run.won_at) }, ui.Score { label: "@demo.coins", value: got }], ["@demo.onward", "@demo.again"])
         if r is .Some(k) {
             g.run = Run.new()
             g.run.dress(g.look)
             if k == 0 { g.swap() }
         }
     }
+    if g.crypt.won && g.scene == .Crypt && g.crypt.tick.to_f32() * TICK - g.crypt.won_at > 1.4 {
+        let r = g.ui.results_screen("@demo.quiet", g.crypt.hearts, [ui.Score { label: "@demo.time", value: ui.clock(g.crypt.won_at) }, ui.Score { label: "@demo.coins", value: "${g.crypt.got}" }], ["@demo.onward", "@demo.again"])
+        if r is .Some(k) {
+            g.crypt = Crypt.new()
+            g.crypt.dress(g.look)
+            if k == 0 { g.swap() }
+        }
+    }
     if next { g.swap() }
 }
 fn Game.marks(mut g: Game, v: sprite.View) {
-    if g.in_village {
+    if g.scene == .Flight || g.scene == .Crypt { return }
+    if g.scene == .Village {
         for k in 0..g.village.folk.len() {
             let p = g.village.folk[k]
             sprite.debug_text(mut g.ui.canvas, v, p.x + 8.0, p.y - 22.0, "$k: ${p.to.len()} to go")
