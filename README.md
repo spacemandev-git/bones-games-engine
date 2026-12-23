@@ -402,7 +402,7 @@ The package READMEs name further limits.
 | World | `globe` `stage` `terrain` `foliage` `town` `plans` `floorplan` `city` `water` `scene` |
 | Motion | `phys` `vehicle` `cloth` `fluid` `anim` `cast` |
 | Play | `kit` `logic` `nav` `net` `ws` `realm` `residents` `organ` `graft` `nerve` `wasm` |
-| Senses | `mixer` `ui` `sprite` `art` `puppet` `letters` `seq` `theatre` |
+| Senses | `mixer` `ui` `sprite` `art` `puppet` `letters` `lines` `seq` `theatre` |
 | Making | `model` `asset` `blocks` `gltf` `agent` `bench` `episode` `hotload` |
 
 How they fit together: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). Commands for people: `tools/blood check`, `tools/test.sh NAME` (tests of one package; all without a name), `tools/blood lint`.
