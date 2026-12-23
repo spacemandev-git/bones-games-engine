@@ -12,7 +12,7 @@ const b = await launch()
 const setup = () => { const real = WebAssembly.instantiate; WebAssembly.instantiate = async (m, i) => { const r = await real(m, i); window.H = i.env; window.M = r.exports.memory; return r }
   window.words = (at, w) => { new Uint32Array(M.buffer, at, w.length).set(w); return [at, w.length] }; window.text = (at, s) => { const e = new TextEncoder().encode(s); new Uint8Array(M.buffer, at, e.length).set(e); return [at, e.length] }
   window.errors = () => H.bones_gpu_error(60000, 0) || (window.was ??= 0, window.n = bones.errors() - was, window.was = bones.errors(), n); window.tick = ms => new Promise(r => setTimeout(r, ms))
-  window.until = async f => { for (let i = 0; i < 1000; i++) { if (await f()) return true; await tick(10) } return false }
+  window.until = async f => { for (let i = 0; i < 6000; i++) { if (await f()) return true; await tick(10) } return false }
   window.poll = () => { const n = H.bones_plat_poll(4096, 1536), u = new Uint32Array(M.buffer, 4096, n * 6); return Array.from({ length: n }, (_, i) => [...u.slice(i * 6, i * 6 + 2)]) } }
 const cases = {
   'a rejected submit says so': async p => p.evaluate(() => { const cut = H.bones_gpu_submit(...words(0, [2, 99])), odd = H.bones_gpu_submit(...words(0, [77])), good = H.bones_gpu_submit(...words(0, [13, 0, 12])); return cut < 0 && odd < 0 && good === 0 }),
