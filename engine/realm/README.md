@@ -285,24 +285,22 @@ loses what was not synced, a full disk, a disk that never answers. `trial`: 2,40
 rewritten all the time, and 100 copies made while the server traded: no trade halved, nothing missing that had been reported safe.
 
 ### Measured: accounts
-`realm-data flood`: a server process with 300 players walking in view of each other, 20 ticks a second, over real sockets; then 800 addresses that call as fast as they
-are answered. The machine had 35 to 85 runnable threads for its 20 cores from other work, which is most of the 99 % column.
+`realm-data flood`: a server process with 300 players walking in view of each other, 20 ticks a second, over real sockets; then 800 addresses that call again as soon as they
+are answered. On a machine with 24 cores whose load average was 73 to 82 from other work: the first column shows what that alone does to the ticks.
 
-| Eight runs, lowest to highest | nobody else | 1,040 to 1,075 strangers a second who say nothing sensible | 980 strangers a second who log in |
+| Five runs of 5 to 6 s, lowest to highest | nobody else (two of the runs) | 580 to 765 strangers a second who say nothing sensible | 570 to 710 strangers a second who log in |
 |---|---|---|---|
-| half of the ticks take up to | 1.3 to 3.3 ms | 1.7 to 7.2 ms | 2.0 to 8.5 ms |
-| 99 % of them | 6 to 15 ms | 14 to 47 ms | 11 to 57 ms |
-| began more than 5 ms late, of some 215 | 0 to 8 | 2 to 27 | 0 to 44 |
-| worst | 8 to 69 ms | 19 to 103 ms | 13 to 135 ms |
-| of one core | 12 to 18 % | 26 to 34 % | 145 to 233 %, mostly the two threads for passwords |
-| a player comes in with a ticket (half of them) | 95 to 98 ms | 97 to 133 ms, once 2.6 s | 92 to 113 ms |
-| with a password, from an address their account knows | 146 to 289 ms | 146 to 356 ms | 0.3 to 0.6 s |
+| half of the ticks take up to | 6.5 to 8.3 ms | 9.7 to 14 ms | 14 to 17 ms |
+| 99 % of them | 30 to 37 ms | 28 to 55 ms | 41 to 58 ms |
+| worst | 35 to 42 ms | 30 to 94 ms | 53 to 89 ms |
+| began more than 5 ms late, of 100 to 126 | 2 to 7 | 0 to 7 | 3 to 11 |
+| of one core | 10 to 11 % | 19 to 22 % | 107 to 156 %, mostly the two threads for passwords |
+| somebody comes in with a ticket, each time from another address: half of them | 96 to 99 ms | 143 to 158 ms, the slowest 1.3 s | 148 to 159 ms, the slowest 1.3 s |
+| somebody logs in with a password from one address every 1.5 s | 145 to 185 ms | 1.3 to 1.9 s | 1.4 to 2.5 s |
 
-So no password is ever worked out in a tick. Logins take the world's thread 0.2 to 0.4 ms a tick, which is part of the times above; the rest of what a flood
-costs is its handshakes and packets, whether it logs in or not. The longest ticks, 50 to 135 ms, went by
-with receiving, most of them at its beginning: up to 1,000 handshakes are answered in one go. Above 1,000 a second everybody's handshakes are left out alike, so a player
-who comes in may have to ask again; `Visit` does.
-At 15 ms each the two threads manage about 130 passwords a second; whoever finds them busy is told to come later. The server needed 63 MB.
+No password is ever worked out in a tick. What a flood costs is its handshakes and packets, whether it logs in or not, and handshakes have a sixteenth of each tick.
+Whoever comes for the first time in half a minute is served before those who keep asking; who asks again and again, like the last row, waits among the strangers. Nobody failed to get in.
+At 15 ms each the two threads manage about 130 passwords a second; whoever finds them busy is told to come later. The server needed 64 to 86 MB.
 
 ### What saving does not do
 - All records are in memory. A world larger than that needs several processes.
