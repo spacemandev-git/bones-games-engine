@@ -185,44 +185,86 @@ fn Scatter.spot(s: Scatter, land: geo.Heights, r: u64, h: u32, cx: u32, cz: u32)
 
 /// Plants the whole map. The same plan and ground give the same plants on any machine and thread count.
 /// Check `Planting.problem` first for plans from outside.
-pub fn Scatter.new(move plan: Planting, land: geo.Heights) -> Scatter needs { std.tasks.Tasks } {
-    let size = (land.n - 1).to_f32() * land.cell
-    let s = Scatter { plan, x0: land.origin_x, z0: land.origin_z, size }
-    for r in 0..s.plan.rules.len() { s.plant_rule(land, r) }
-    s.measure_cover()
+pub fn Scatter.new(move plan: Planting, land: geo.Heights) -> Scatter needs { std.tasks.Tasks } { Planter.new(move plan, land).finish(land) }
+/// Planting under way, for a loading picture that moves: call `step` once or more a frame until it is true, then `finish`.
+/// It gives the same plants as `Scatter.new`.
+pub struct Planter {
+    s: Scatter
+    rule: u64 = 0
+    /// Rows asked so far, then rounds settled.
+    row: u64 = 0
+    round: u32 = 0
+    /// For each place of the rule's grid: 0 nothing, 1 undecided, 2 taken.
+    state: Vec<u8> = []
+}
+/// Places asked in one step.
+const BAND: u64 = 262144
+pub fn Planter.new(move plan: Planting, land: geo.Heights) -> Planter { Planter { s: Scatter { plan, x0: land.origin_x, z0: land.origin_z, size: (land.n - 1).to_f32() * land.cell } } }
+/// The plants; what is still missing is planted first.
+pub fn Planter.finish(move p: Planter, land: geo.Heights) -> Scatter needs { std.tasks.Tasks } {
+    let it = p
+    while !it.step(land) {}
+    let Planter { s, .. } = it
     s
 }
-fn Scatter.plant_rule(mut s: Scatter, land: geo.Heights, r: u64) needs { std.tasks.Tasks } {
-    let spacing = s.plan.rules[r].spacing
-    let cell = spacing * 0.70710677
-    let n = (s.size / cell).floor().to_u32()
-    s.grids.push(Grid { cell, n, spacing })
-    if n == 0 { return }
+/// Goes on by one step; `land` is the ground given to `new`. True when everything stands.
+pub fn Planter.step(mut p: Planter, land: geo.Heights) -> bool needs { std.tasks.Tasks } {
+    let r = p.rule
+    if r == p.s.plan.rules.len() {
+        if p.s.crowns.len() == 0 { p.s.measure_cover() }
+        return true
+    }
+    if p.s.grids.len() == r {
+        let spacing = p.s.plan.rules[r].spacing
+        let cell = spacing * 0.70710677
+        let n = (p.s.size / cell).floor().to_u32()
+        p.s.grids.push(Grid { cell, n, spacing })
+        p.state = Vec.filled(n.to_u64() * n.to_u64(), 0u8)
+        p.row = 0
+        p.round = 0
+    }
+    let n = p.s.grids[r].n
     let w = n.to_u64()
-    let seed = s.plan.seed
-    // 0 nothing, 1 undecided, 2 taken.
-    let state: Vec<u8> = Vec.filled(w * w, 0u8)
-    par.chunks(mut state, w) { j, mut row =>
-        let z = j.to_u32()
-        for i in 0..n {
-            let h = cell_hash(seed, r.to_u32(), i, z)
-            let (x, y) = candidate(h, i, z, s.grids[r])
-            if s.allows(land, r, x, y, unit(mix2(h, 3))) { row[i.to_u64()] = 1 }
+    let seed = p.s.plan.seed
+    if p.row < w {
+        let (from, to) = (p.row, std.num.min(p.row + std.num.max(BAND / w, 1), w))
+        let s = p.s
+        par.chunks(mut p.state.items.slice_mut(from * w, to * w), w) { j, mut row =>
+            let z = (from + j).to_u32()
+            for i in 0..n {
+                let h = cell_hash(seed, r.to_u32(), i, z)
+                let (x, y) = candidate(h, i, z, s.grids[r])
+                if s.allows(land, r, x, y, unit(mix2(h, 3))) { row[i.to_u64()] = 1 }
+            }
         }
+        p.row = to
+        return false
     }
-    for _k in 0..6 {
+    if w > 0 && p.round < 6 {
+        let state = std.mem.take(mut p.state)
+        let g = p.s.grids[r]
         let next = state.clone()
-        par.chunks(mut next, w) { j, mut row => settle(state, mut row, j.to_i32(), n.to_i32(), seed, r.to_u32(), s.grids[r]) }
-        state = move next
+        par.chunks(mut next, w) { j, mut row => settle(state, mut row, j.to_i32(), n.to_i32(), seed, r.to_u32(), g) }
+        p.state = move next
+        p.round += 1
+        return false
     }
+    p.s.stand(land, r, p.state)
+    p.state.clear()
+    p.rule += 1
+    false
+}
+/// Stands a plant of rule `r` on every taken place.
+fn Scatter.stand(mut s: Scatter, land: geo.Heights, r: u64, state: [u8]) {
+    let n = s.grids[r].n
     let count: u64 = 0
     for v in state { if v == 2 { count += 1 } }
-    let at: Vec<u32> = Vec.filled(w * w, 0u32)
+    let at: Vec<u32> = Vec.filled(state.len(), 0u32)
     s.plants.reserve(count)
     for z in 0..n { for x in 0..n {
         let i = (z * n + x).to_u64()
         if state[i] == 2 {
-            s.plants.push(s.spot(land, r, cell_hash(seed, r.to_u32(), x, z), x, z))
+            s.plants.push(s.spot(land, r, cell_hash(s.plan.seed, r.to_u32(), x, z), x, z))
             at[i] = s.plants.len().to_u32()
         }
     } }
