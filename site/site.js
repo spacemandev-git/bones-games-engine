@@ -1,6 +1,8 @@
 // Everything here is an addition: without it all sentences, pictures and links are still on the page.
 const $ = (s, at = document) => at.querySelector(s), all = (s, at = document) => [...at.querySelectorAll(s)]
 document.documentElement.classList.add('js')
+// From the next visit on demos may use several threads. See isolate.js.
+if (!globalThis.crossOriginIsolated) navigator.serviceWorker?.register('./isolate.js').catch(() => {})
 
 // Sentences: tabs with arrow keys.
 {
