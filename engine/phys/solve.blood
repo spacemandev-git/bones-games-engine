@@ -23,6 +23,8 @@ const SLEEP_TIME: f32 = 0.5
     spin_damp: f32 = 0.0
     /// Spin lost per second to rolling resistance.
     drag: f32 = 0.0
+    /// What `drag` becomes when it touches something that carries all of it.
+    rolls: f32 = 0.0
     gyro: bool = false
 }
 /// Motion of a body as it stands in the shared state.
@@ -179,8 +181,8 @@ fn World.solve(mut w: World, awake: [u32]) needs { std.tasks.Tasks } {
             if !moves[a.to_u64()] && !moves[b.to_u64()] { continue }
             // What carries or stops a body resists its rolling, as far as its weight goes; what stands on top does not.
             let down = w.now[c].m[k].n.dot(gravity) / fmax(gravity.length(), 1.0e-6)
-            if down > -0.5 { s.brake(w, a, b) }
-            if down < 0.5 { s.brake(w, b, a) }
+            if down > -0.5 { s.brake(a, b) }
+            if down < 0.5 { s.brake(b, a) }
             refs.push((c << 32) | k)
             ea.push(a)
             eb.push(b)
@@ -422,16 +424,25 @@ fn World.slot_of(w: World, id: u32, at: u64, gravity: math.Vec3) -> Slot {
     // Bodies as heavy about every axis need no gyroscopic step.
     let (n, t) = (w.inertia[i], fmax(w.inertia[i].xx, fmax(w.inertia[i].yy, w.inertia[i].zz)))
     s.gyro = w.flags[i] & UPRIGHT == 0 && (fmin(n.xx, fmin(n.yy, n.zz)) < 0.95 * t)
+    s.rolls = w.drag(s)
     s
 }
 /// Rolling resistance on slot `a` from touching slot `by`. The strongest touch counts.
-fn Solver.brake(mut s: Solver, w: World, a: u32, by: u32) {
+fn Solver.brake(mut s: Solver, a: u32, by: u32) {
     let (x, y) = (s.slots[a.to_u64()], s.slots[by.to_u64()])
     if x.im == 0.0 { return }
     let share = if y.im > x.im { x.im / y.im } else { 1.0 }
-    s.slots[a.to_u64()].drag = fmax(x.drag, w.drag(x.body.to_u64()) * share)
+    s.slots[a.to_u64()].drag = fmax(x.drag, x.rolls * share)
 }
-fn World.drag(w: World, i: u64) -> f32 { w.rolling[i] * w.gravity.length() * w.grav[i].abs() / w.pool.shapes[w.shape[i].to_u64()].inner }
+/// Spin lost per second by a body that rests on something: its weight on a lever that grows with `inner`, against its inertia about the
+/// axis it turns on. For a ball that is `rolling * gravity / radius`; a pillar that tips over loses next to nothing.
+fn World.drag(w: World, s: Slot) -> f32 {
+    let i = s.body.to_u64()
+    if w.rolling[i] <= 0.0 { return 0.0 }
+    let l = s.w.dot(s.w)
+    let about = if l > 1.0e-8 { s.w.dot(sv(sturn(s.inertia, s.m), s.w)) / l } else { fmax(s.inertia.xx, fmax(s.inertia.yy, s.inertia.zz)) }
+    w.rolling[i] * w.gravity.length() * w.grav[i].abs() * 0.4 * w.pool.shapes[w.shape[i].to_u64()].inner / fmax(about * s.im, 1.0e-9)
+}
 fn gain_speed(b: Slot, st: [Atomic<u64>], h: f32) {
     if b.im == 0.0 { return }
     let s = read_state(st, b.at)

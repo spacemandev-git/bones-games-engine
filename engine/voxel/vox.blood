@@ -1,0 +1,145 @@
+namespace voxel
+
+/// Reads `.vox`, the common file of voxel editors: every model of its scene at its place, turned as the scene has it, y up. Colours are
+/// added to `palette` as plain blocks. Layers, cameras and materials are passed over. The lowest cells stand on layer 0.
+pub fn read_vox(data: [u8], mut palette: Palette) -> Vec<Piece> fails { Bad } {
+    let r = Reader { data: data.to_vec() }
+    if r.bytes(4)? != std.bytes.of_str("VOX ") { fail Bad { why: "this is not a .vox file" } }
+    let _ = r.word()?
+    let models: Vec<([i32; 3], Vec<u8>)> = []
+    let size = [0i32; 3]
+    let colors: Vec<u32> = []
+    let nodes: std.Map<u32, Node> = std.Map.new()
+    while r.at + 12 <= r.data.len() {
+        let id = r.bytes(4)?
+        let n = r.word()?.to_u64()
+        let _ = r.word()?
+        if id == std.bytes.of_str("MAIN") { continue }
+        let body = Reader { data: r.bytes(n)? }
+        if id == std.bytes.of_str("SIZE") { size = [body.word()?.cast_signed(), body.word()?.cast_signed(), body.word()?.cast_signed()] }
+        if id == std.bytes.of_str("XYZI") {
+            for s in size { if s < 1 || s > 256 { fail Bad { why: "a model of the .vox file has a side of $s cells; 1 to 256 are allowed" } } }
+            let count = body.word()?.to_u64()
+            if count > body.data.len() / 4 { fail Bad { why: "a model of the .vox file ends too early" } }
+            models.push((size, body.bytes(count * 4)?))
+        }
+        if id == std.bytes.of_str("RGBA") { for _ in 0..256 { colors.push(body.word()?) } }
+        if id == std.bytes.of_str("nTRN") {
+            let k = body.word()?
+            body.names()?
+            let to = body.word()?
+            let _ = body.bytes(8)?
+            let frames = body.word()?
+            let (move_to, turn) = ([0i32; 3], 4u32)
+            if frames > 0 {
+                let d = body.pairs()?
+                for q in d {
+                    if q.0 == "_t" {
+                        let v = q.1.split(" ")
+                        for i in 0..3u64 { if i < v.len() { move_to[i] = std.num.clamp(std.num.parse_i64(v[i]) ?? 0, -1000000, 1000000).to_i32() } }
+                    }
+                    if q.0 == "_r" { turn = (std.num.parse_u64(q.1) ?? 4).to_u32() & 127 }
+                }
+            }
+            nodes.insert(k, Node { next: [to], at: move_to, turn })
+        }
+        if id == std.bytes.of_str("nGRP") || id == std.bytes.of_str("nSHP") {
+            let k = body.word()?
+            body.names()?
+            let count = body.word()?
+            let q = Node { model: id == std.bytes.of_str("nSHP") }
+            if count.to_u64() > body.data.len() / 4 { fail Bad { why: "the scene of the .vox file is broken" } }
+            for _ in 0..count {
+                q.next.push(body.word()?)
+                if q.model { body.names()? }
+            }
+            nodes.insert(k, q)
+        }
+    }
+    if models.len() == 0 { fail Bad { why: "the .vox file holds no model" } }
+    let block: Vec<u8> = Vec.filled(256, AIR)
+    let used: Vec<bool> = Vec.filled(256, false)
+    for m in models { for i in 0..m.1.len() / 4 { used[m.1[i * 4 + 3].to_u64()] = true } }
+    for i in 1..256u64 {
+        if !used[i] { continue }
+        // Without a palette of its own a file means a fixed one, which this stands in for with greys.
+        let c = if colors.len() == 256 { colors[i - 1] } else { i.to_u32() * 0x010101 }
+        block[i] = palette.paint(math.Vec3.new(geo.from_srgb((c & 255).to_f32() / 255.0), geo.from_srgb((c >> 8 & 255).to_f32() / 255.0), geo.from_srgb((c >> 16 & 255).to_f32() / 255.0)))
+    }
+    let out: Vec<Piece> = []
+    if nodes.len() == 0 { for m in models { out.push(place_model(m.0, m.1, block, [[1, 0, 0], [0, 1, 0], [0, 0, 1]], [m.0[0] / 2, m.0[1] / 2, m.0[2] / 2])) } } else {
+        let line: Vec<(u32, [[i32; 3]; 3], [i32; 3], u32)> = [(0, [[1, 0, 0], [0, 1, 0], [0, 0, 1]], [0, 0, 0], 0)]
+        while line.len() > 0 && out.len() < 4096 {
+            let q = line[line.len() - 1]
+            line.truncate(line.len() - 1)
+            if q.3 > 64 { fail Bad { why: "the scene of the .vox file runs in a circle" } }
+            let .Some(n) = nodes.get_view(q.0) else { continue }
+            if n.model {
+                for k in n.next { if k.to_u64() < models.len() { out.push(place_model(models[k.to_u64()].0, models[k.to_u64()].1, block, q.1, q.2)) } }
+                continue
+            }
+            let turn = turn_of(n.turn)
+            let at = [q.2[0] + dot3(q.1[0], n.at), q.2[1] + dot3(q.1[1], n.at), q.2[2] + dot3(q.1[2], n.at)]
+            let both = [[0i32; 3]; 3]
+            for a in 0..3u64 { for b in 0..3u64 { both[a][b] = q.1[a][0] * turn[0][b] + q.1[a][1] * turn[1][b] + q.1[a][2] * turn[2][b] } }
+            if line.len() + n.next.len() > 100000 { fail Bad { why: "the scene of the .vox file is too large" } }
+            for k in 0..n.next.len() { line.push((n.next[n.next.len() - 1 - k], both, at, q.3 + 1)) }
+        }
+    }
+    let low = i32_max()
+    for p in out { low = std.num.min(low, p.at[1]) }
+    for p in mut out {
+        p.at[1] -= low
+        p.weigh(palette, 1.0)
+    }
+    out
+}
+struct Node { next: Vec<u32> = [], model: bool = false, at: [i32; 3] = [0, 0, 0], turn: u32 = 4 }
+fn dot3(a: [i32; 3], b: [i32; 3]) -> i32 { a[0] * b[0] + a[1] * b[1] + a[2] * b[2] }
+/// The seven bits of a turn: which column holds the number of the first and second row, and the signs of all three.
+fn turn_of(r: u32) -> [[i32; 3]; 3] {
+    let out = [[0i32; 3]; 3]
+    let (a, b) = ((r & 3) % 3, (r >> 2 & 3) % 3)
+    if a == b { return [[1, 0, 0], [0, 1, 0], [0, 0, 1]] }
+    out[0][a.to_u64()] = if r >> 4 & 1 == 0 { 1 } else { -1 }
+    out[1][b.to_u64()] = if r >> 5 & 1 == 0 { 1 } else { -1 }
+    out[2][(3 - a - b).to_u64()] = if r >> 6 & 1 == 0 { 1 } else { -1 }
+    out
+}
+/// The file has z up and models about their middle: x stays, z becomes y, y becomes -z.
+fn place_model(size: [i32; 3], cells: Vec<u8>, block: Vec<u8>, turn: [[i32; 3]; 3], at: [i32; 3]) -> Piece {
+    let (lo, hi) = ([i32_max(); 3], [-i32_max(); 3])
+    for i in 0..8i32 {
+        let p = spot(size, turn, at, (i & 1) * (size[0] - 1), (i >> 1 & 1) * (size[1] - 1), (i >> 2) * (size[2] - 1))
+        for k in 0..3u64 {
+            lo[k] = std.num.min(lo[k], p[k])
+            hi[k] = std.num.max(hi[k], p[k])
+        }
+    }
+    let n = [hi[0] - lo[0] + 1, hi[1] - lo[1] + 1, hi[2] - lo[2] + 1]
+    let p = Piece { size: n, at: lo, cells: Vec.filled((n[0] * n[1] * n[2]).to_u64(), AIR) }
+    for i in 0..cells.len() / 4 {
+        let (x, y, z) = (cells[i * 4].to_i32(), cells[i * 4 + 1].to_i32(), cells[i * 4 + 2].to_i32())
+        if x >= size[0] || y >= size[1] || z >= size[2] { continue }
+        let q = spot(size, turn, at, x, y, z)
+        p.cells[(((q[2] - lo[2]) * n[1] + q[1] - lo[1]) * n[0] + q[0] - lo[0]).to_u64()] = block[cells[i * 4 + 3].to_u64()]
+    }
+    p
+}
+fn spot(size: [i32; 3], turn: [[i32; 3]; 3], at: [i32; 3], x: i32, y: i32, z: i32) -> [i32; 3] {
+    // Twice the distance from the middle, so that even and odd sizes both stay whole numbers.
+    let c = [2 * x + 1 - size[0] / 2 * 2, 2 * y + 1 - size[1] / 2 * 2, 2 * z + 1 - size[2] / 2 * 2]
+    let p = [(dot3(turn[0], c) >> 1) + at[0], (dot3(turn[1], c) >> 1) + at[1], (dot3(turn[2], c) >> 1) + at[2]]
+    [p[0], p[2], -1 - p[1]]
+}
+fn Reader.text(mut r: Reader) -> str fails { Bad } {
+    let n = r.word()?.to_u64()
+    std.text.from_utf8(r.bytes(n)?) catch { std.Malformed { .. } => "", Bad { why } => fail Bad { why } }
+}
+fn Reader.pairs(mut r: Reader) -> Vec<(str, str)> fails { Bad } {
+    let n = r.word()?
+    let out: Vec<(str, str)> = []
+    for _ in 0..n { out.push((r.text()?, r.text()?)) }
+    out
+}
+fn Reader.names(mut r: Reader) fails { Bad } { let _ = r.pairs()? }

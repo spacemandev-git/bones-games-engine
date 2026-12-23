@@ -603,7 +603,8 @@ fn collide_tri(p: Pool, a: Convex, t: [math.Vec3; 3], sharp: u8, solid: bool, ma
     let plane = n.dot(t[0])
     match a.core {
         .Ball => tri_ball(V0, a.r, t, n, sharp, solid, margin, mut out)
-        .Box | .Hull => tri_hull(p.hulls[a.hull.to_u64()], t, n, sharp, solid, margin, mut out)
+        .Box => tri_box(p.hulls[a.hull.to_u64()], a.h, t, n, sharp, solid, margin, mut out)
+        .Hull => tri_hull(p.hulls[a.hull.to_u64()], t, n, sharp, solid, margin, mut out)
         _ => {
             // Capsule and cylinder: the end or rim faces first, then what the nearest points say.
             let low = support(p, a, n.neg()).dot(n) - plane - a.r
@@ -713,6 +714,80 @@ fn tri_hull(g: Hull, t: [math.Vec3; 3], n: math.Vec3, sharp: u8, solid: bool, ma
     }
     let _ = face_contact(tri, hull_face(g, facing(g, n.neg())), 0.0, 0.0, false, margin, mut out)
 }
+
+/// `tri_hull` for a box of half size `h`, which has three directions of edges and mirrors itself: a fraction of the work.
+fn tri_box(g: Hull, h: math.Vec3, t: [math.Vec3; 3], n: math.Vec3, sharp: u8, solid: bool, margin: f32, mut out: Vec<Cand>) {
+    let plane = n.dot(t[0])
+    let st = -span_of(n, h) - plane
+    if st > margin { return }
+    if plane > 0.0 {
+        if solid { let _ = face_contact(tri_feat(t, n), hull_face(g, facing(g, n.neg())), 0.0, 0.0, false, margin, mut out) }
+        return
+    }
+    let (sf, df) = (-BIG, V0)
+    for a in 0..3u64 {
+        let (x0, x1, x2, w) = (axis_of(t[0], a), axis_of(t[1], a), axis_of(t[2], a), axis_of(h, a))
+        let (low, high) = (fmin(x0, fmin(x1, x2)) - w, -fmax(x0, fmax(x1, x2)) - w)
+        if low > margin || high > margin { return }
+        if low > sf {
+            sf = low
+            df = axis_dir(a, 1.0)
+        }
+        if high > sf {
+            sf = high
+            df = axis_dir(a, -1.0)
+        }
+    }
+    let tri = tri_feat(t, n)
+    if sharp != 0 {
+        let (se, ne, ea, eb) = (-BIG, V0, 0u64, 0u64)
+        for k in 0..3u64 {
+            if sharp & (1u8 << k.to_u8()) == 0 { continue }
+            let e = t[(k + 1) % 3].sub(t[k])
+            let least = 1.0e-5 * e.length_sq()
+            for a in 0..3u64 {
+                let x = if a == 0 { v3(0.0, -e.z, e.y) } else if a == 1 { v3(e.z, 0.0, -e.x) } else { v3(-e.y, e.x, 0.0) }
+                let l = x.length_sq()
+                if l < least { continue }
+                let d = x.scale(1.0 / l.sqrt())
+                // From the box to the triangle, never up through the face.
+                if d.dot(n) > 0.0 { d = d.neg() }
+                let s = fmin(d.dot(t[0]), fmin(d.dot(t[1]), d.dot(t[2]))) - span_of(d, h)
+                if s > margin { return }
+                if s > se {
+                    se = s
+                    ne = d
+                    ea = a
+                    eb = k
+                }
+            }
+        }
+        if se > fmax(st, sf) + 0.003 {
+            // The edge of the box that lies farthest along `ne`.
+            let mid = v3(if ne.x > 0.0 { h.x } else { -h.x }, if ne.y > 0.0 { h.y } else { -h.y }, if ne.z > 0.0 { h.z } else { -h.z })
+            let half = axis_dir(ea, axis_of(h, ea))
+            if ea == 0 { mid.x = 0.0 } else if ea == 1 { mid.y = 0.0 } else { mid.z = 0.0 }
+            let (w0, w1) = (t[eb], t[(eb + 1) % 3])
+            let (pa, pb, _s, _u) = segments(mid, half, w0.add(w1).scale(0.5), w1.sub(w0).scale(0.5))
+            out.push(one_point(ne, pa.add(pb).scale(0.5), se))
+            return
+        }
+        if sf > st + 0.003 && df.dot(n) < 0.0 {
+            // A face of the box meets an edge or corner: only a sharp one may answer.
+            let (x0, x1, x2) = (df.dot(t[0]), df.dot(t[1]), df.dot(t[2]))
+            let low = fmin(x0, fmin(x1, x2)) + 0.001
+            let near_bits: u8 = (if x0 <= low { 1u8 } else { 0 }) | (if x1 <= low { 2u8 } else { 0 }) | (if x2 <= low { 4u8 } else { 0 })
+            let edges: u8 = match near_bits { 1 => 5, 2 => 3, 4 => 6, 3 => 1, 6 => 2, 5 => 4, _ => 0 }
+            if edges & sharp != 0 {
+                if face_contact(hull_face(g, facing(g, df)), tri, 0.0, 0.0, true, margin, mut out) { return }
+            }
+        }
+    }
+    let _ = face_contact(tri, hull_face(g, facing(g, n.neg())), 0.0, 0.0, false, margin, mut out)
+}
+/// How far a box of half size `h` reaches along `d`.
+@inline fn span_of(d: math.Vec3, h: math.Vec3) -> f32 { d.x.abs() * h.x + d.y.abs() * h.y + d.z.abs() * h.z }
+@inline fn axis_dir(a: u64, x: f32) -> math.Vec3 { if a == 0 { v3(x, 0.0, 0.0) } else if a == 1 { v3(0.0, x, 0.0) } else { v3(0.0, 0.0, x) } }
 
 /// Joins contacts that share a normal, so a box over ten triangles costs the solver one patch.
 fn merge_flat(mut v: Vec<Cand>, from: u64) {

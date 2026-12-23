@@ -1,0 +1,107 @@
+namespace voxel
+
+fn sketched(text: str) -> str {
+    let m = Map.new(MapDesc { cell: 0.25, light: false })
+    let _ = m.sketch(text, math.Vec3.ZERO) catch { Bad { why } => return why }
+    ""
+}
+test "sketches build what they say" {
+    let m = Map.new(MapDesc { cell: 0.25, light: false })
+    let (brick, glass) = (m.palette.id("brick")?, m.palette.id("glass")?)
+    assert m.sketch("box brick at=0,0,0 size=4,2,4 hollow=0.25", math.Vec3.ZERO)? == 16 * 8 * 16 - 14 * 6 * 14
+    assert m.sketch("box air at=1,0.25,-0.1 size=1,1.5,0.4\nbox glass at=3.9,0.5,1 size=0.5,0.5,0.5 under=yes n=2 step=0,0,1", math.Vec3.ZERO)? == 4 * 6 + 2 * 8
+    assert m.get(5, 3, 0) == AIR && m.get(3, 3, 0) == brick && m.get(16, 3, 4) == glass && m.get(15, 3, 4) == brick
+    // A part turned by 90 degrees about its own origin: what lay along x now lies along -z.
+    let _ = m.sketch("part arm\nbox stone at=0,0,0 size=2,0.25,0.25\nend\nuse arm at=10,0,10 turn=90", math.Vec3.ZERO)?
+    let p = m.piece([30, 0, 30], [50, 1, 50])
+    assert p.count == 8 && m.get(40, 0, 39) == m.palette.id("stone")? && m.get(40, 0, 32) != AIR && m.get(40, 0, 40) == AIR
+}
+test "every form is about as large as it should be" {
+    for c in [("ball stone at=0,0,0 size=4,4,4", 33.51f32), ("tube stone at=0,0,0 size=4,2,4", 25.13), ("tube stone at=0,0,0 size=2,4,4 way=x", 25.13), ("roof stone at=0,0,0 size=6,2,4 way=x", 24.0), ("roof stone at=0,0,0 size=4,2,6 way=z", 24.0), ("stairs stone at=0,0,0 size=4,2,1 way=-x", 4.4), ("beam stone at=0,0,0 to=6,0,0 size=1", 5.24)] {
+        let m = Map.new(MapDesc { cell: 0.1, light: false })
+        let n = m.sketch(c.0, math.Vec3.new(0.05, 0.05, 0.05))?.to_f32() * 0.001
+        if (n / c.1 - 1.0).abs() > 0.05 { dbg("${c.0}: $n for ${c.1}") }
+        assert (n / c.1 - 1.0).abs() < 0.05
+    }
+}
+test "a sketch with a mistake names the line" {
+    for c in [("box cheese at=0,0,0 size=1", "cheese"), ("box stone at=0,0 size=1", "three numbers"), ("box stone at=0,0,0", "needs a size"), ("blob stone size=1", "one of"), ("use roof at=0,0,0", "no part"), ("part a\nbox stone size=1", "no \"end\""), ("end", "without"), ("box stone size=1 turn=90", "only \"use\"")] {
+        let why = sketched(c.0)
+        assert why.contains(c.1)
+    }
+    assert sketched("// a note\n\nbox stone size=1") == ""
+}
+test "models become cells, filled inside and in their colours" {
+    let p = Palette.bare()
+    let m = geo.Model { meshes: [geo.sphere(1.0, 48)], materials: [geo.Material { albedo: math.Vec3.new(0.6, 0.1, 0.1) }] }
+    let .Some(q) = from_model(m, 0.1, mut p, []) else { assert false }
+    assert (q.count.to_f32() * 0.001 / 4.19 - 1.0).abs() < 0.2 && p.blocks.len() == 2 && (p.blocks[1].color.x - 0.6).abs() < 0.01
+    assert q.get(10, 10, 10) != AIR && q.get(0, 0, 0) == AIR && q.at[0] >= -11 && q.at[0] <= -10
+    assert from_model(geo.Model {}, 0.1, mut p, []) is .None && from_model(m, 0.0001, mut p, []) is .None
+    let own = Palette.standard()
+    let .Some(q) = from_model(m, 0.1, mut own, [own.id("brick")?]) else { assert false }
+    assert q.most() == own.id("brick")?
+}
+fn word(mut b: std.bytes.Bytes, x: i32) { b.push_u32_le(x.cast_unsigned()) }
+fn chunk(mut b: std.bytes.Bytes, id: str, body: std.bytes.Bytes) {
+    b.push_str(id)
+    b.push_u32_le(body.len().to_u32())
+    b.push_u32_le(0)
+    b.push_bytes(body)
+}
+/// Two bars of 3 cells: one as it is, one turned so that x runs along the file's y, 10 cells up.
+fn small_vox() -> Vec<u8> {
+    let b = std.bytes.Bytes.new()
+    b.push_str("VOX ")
+    word(mut b, 150)
+    chunk(mut b, "MAIN", std.bytes.Bytes.new())
+    let s = std.bytes.Bytes.new()
+    for n in [3i32, 1, 1] { word(mut s, n) }
+    chunk(mut b, "SIZE", s)
+    let c = std.bytes.Bytes.new()
+    word(mut c, 3)
+    for x in 0..3u8 { for q in [x, 0u8, 0u8, x + 1] { c.push_byte(q) } }
+    chunk(mut b, "XYZI", c)
+    let g = std.bytes.Bytes.new()
+    for n in [1i32, 0, 2, 2, 4] { word(mut g, n) }
+    let f = std.bytes.Bytes.new()
+    for n in [0i32, 0, 1, -1, -1, 1, 0] { word(mut f, n) }
+    chunk(mut b, "nTRN", f)
+    chunk(mut b, "nGRP", g)
+    for k in [2i32, 4] {
+        let t = std.bytes.Bytes.new()
+        for n in [k, 0, k + 1, -1, 0, 1, if k == 4 { 2 } else { 1 }] { word(mut t, n) }
+        for w in (if k == 4 { ["_t", "0 0 10", "_r", "1"] } else { ["_t", "0 0 0", "", ""] }) { if w != "" {
+            word(mut t, w.len().to_i32())
+            t.push_str(w)
+        } }
+        chunk(mut b, "nTRN", t)
+        let h = std.bytes.Bytes.new()
+        for n in [k + 1, 0, 1, 0, 0] { word(mut h, n) }
+        chunk(mut b, "nSHP", h)
+    }
+    let r = std.bytes.Bytes.new()
+    for i in 0..256u32 { r.push_u32_le(if i == 0 { 0xff0000ffu32 } else { 0xff00ff00 + i }) }
+    chunk(mut b, "RGBA", r)
+    std.bytes.Bytes.into_vec(b)
+}
+test ".vox files keep places, turns and colours" {
+    let p = Palette.bare()
+    let q = read_vox(small_vox(), mut p)?
+    assert q.len() == 2 && q[0].size == [3, 1, 1] && q[0].at == [-1, 0, -1] && q[1].at[1] == 10 && q[1].size == [1, 1, 3]
+    assert q[0].count == 3 && p.blocks[q[0].get(0, 0, 0).to_u64()].color.x == 1.0
+}
+test "broken .vox files are refused or read, never fatal" {
+    let good = small_vox()
+    for i in 0..3000u32 {
+        let b = good.clone()
+        for k in 0..1 + i % 4 { b[(hash(i.cast_signed(), k.cast_signed(), 1, 3) % b.len().to_u32()).to_u64()] = (hash(i.cast_signed(), k.cast_signed(), 2, 3) & 255).to_u8() }
+        if i % 3 == 0 { b.truncate((hash(i.cast_signed(), 0, 3, 3) % b.len().to_u32()).to_u64()) }
+        let p = Palette.bare()
+        let q = read_vox(b, mut p) catch { Bad { why } => {
+            assert why.len() > 10
+            continue
+        } }
+        assert q.len() <= 4096
+    }
+}

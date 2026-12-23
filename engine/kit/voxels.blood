@@ -8,7 +8,7 @@ pub struct VoxelsDesc {
     pub radius: i32 = 8
     /// Loose pieces that may lie about; beyond it the oldest that rest sink away.
     pub pieces: u64 = 96
-    /// Boxes a piece may have for collision. More follow its shape better and cost more.
+    /// Boxes a piece may have for collision, and four times that above 4,000 cells. More follow its shape better and cost more.
     pub boxes: u64 = 40
     /// Groups of fewer cells than this turn to dust instead of falling.
     pub crumbs: u64 = 4
@@ -29,6 +29,8 @@ pub struct Loose {
     born: u64
     /// Ticks until it may break again.
     calm: u32 = 0
+    /// How fast it was a moment ago: what it lost of that is the blow it took.
+    pace: f32 = 0.0
     /// Counts down while it sinks away.
     going: u32 = 0
     /// Its place then.
@@ -141,15 +143,17 @@ fn Voxels.fall(mut v: Voxels, mut w: phys.World, p: voxel.Piece, vel: math.Vec3,
         return
     }
     let parts: Vec<phys.Part> = []
-    for q in p.boxes(v.map.cell, v.desc.boxes) {
+    // Large things get more: a tower on a coarse foot would never tip.
+    for q in p.boxes(v.map.cell, if p.count > 4000 { v.desc.boxes * 4 } else { v.desc.boxes }) {
         // A hair smaller than its cells, or a stone cut free would sit wedged between its neighbours.
-        let size = q.hi.sub(q.lo).sub(math.Vec3.splat(v.map.cell * 0.04))
+        // Coarse boxes also shrink to what they hold, so that lumps of one thing do not start inside each other and fly apart.
+        let size = q.hi.sub(q.lo).scale(std.f32.clamp(q.full, 0.2, 1.0).pow(0.3333)).sub(math.Vec3.splat(v.map.cell * 0.04))
         parts.push(phys.Part { shape: w.box(size), pos: q.lo.add(q.hi).scale(0.5) })
     }
     let shape = w.compound(parts)
     let (pos, rot, _) = split(at)
     let body = w.add(phys.BodyDesc { shape, pos, rot, vel, spin, mass: p.kilograms, ground: b.ground, friction: 0.75, events: true, rolling: 0.06, damping: 0.02, spin_damping: 0.15 })
-    v.loose.push(Loose { body, piece: p.clone(), shape, view: NONE, was: pos, turn: rot, born: v.ticks, calm: 4 })
+    v.loose.push(Loose { body, piece: p.clone(), shape, view: NONE, was: pos, turn: rot, born: v.ticks, calm: 12 })
 }
 /// Makes chunks solid where something is near, and lets go of the others after two seconds.
 fn Voxels.hold(mut v: Voxels, mut w: phys.World, who: [math.Vec3]) {
@@ -212,14 +216,25 @@ fn Voxels.lay(mut v: Voxels, mut w: phys.World, i: u64, rows: Vec<u64>, kinds: V
 fn blow(speed: f32, brittle: f32) -> f32 { std.f32.max(speed - 2.0, 0.0) * 0.75 * brittle }
 fn Voxels.blows(mut v: Voxels, mut w: phys.World) {
     let hits: Vec<(u64, math.Vec3, f32)> = []
+    // The strongest touch of each piece in this tick.
+    let touch: Vec<(f32, math.Vec3)> = [(0.0f32, math.Vec3.ZERO) for _p in v.loose]
     for e in w.events {
         if e.phase is .Exit || e.impulse <= 0.0 { continue }
-        for i in 0..v.loose.len() {
-            let p = v.loose[i]
-            if p.going > 0 || p.calm > 0 || (p.body != e.a && p.body != e.b) { continue }
-            let speed = e.impulse / p.piece.kilograms
-            if speed < 1.0 { continue }
-            if hits.len() < 12 && !([h.0 for h in hits].contains(i)) { hits.push((i, e.pos, speed)) }
+        for i in 0..v.loose.len() { if (v.loose[i].body == e.a || v.loose[i].body == e.b) && e.impulse > touch[i].0 { touch[i] = (e.impulse, e.pos) } }
+    }
+    for i in 0..v.loose.len() {
+        let p = v.loose[i]
+        if p.going > 0 { continue }
+        // Not only the first touch counts: a tower that tips lands on ground it touched all along. The ends of a long thing move faster.
+        let long = std.num.max(p.piece.size[0], std.num.max(p.piece.size[1], p.piece.size[2])).to_f32() * v.map.cell
+        let now = w.velocity(p.body).length() + w.spin_of(p.body).length() * long * 0.25
+        let speed = std.f32.max(p.pace - now, touch[i].0 / p.piece.kilograms)
+        let calm = p.calm > 0
+        v.loose[i].pace = std.f32.max(now, v.loose[i].pace * 0.85)
+        if calm || touch[i].0 <= 0.0 || speed < 1.0 { continue }
+        if hits.len() < 12 {
+            hits.push((i, touch[i].1, speed))
+            v.loose[i].pace = now
         }
     }
     let done: Vec<u64> = []
@@ -235,7 +250,7 @@ fn Voxels.blows(mut v: Voxels, mut w: phys.World) {
         let size = std.f32.max(count.to_f32(), 1.0).pow(0.3333)
         let r = v.map.cell * (1.0 + size * std.f32.clamp(h.2 * 0.045, 0.1, 0.6))
         if v.desc.dents {
-            let d = v.map.dig(h.1, r * 0.6, power * 0.6)
+            let d = v.map.dent(h.1, r * 0.6, power * 0.6)
             if d.count > 0 { v.tell(d) }
         }
         let at = w.transform(body)
@@ -243,18 +258,20 @@ fn Voxels.blows(mut v: Voxels, mut w: phys.World) {
         if d.count == 0 { continue }
         for q in 0..d.some.len() { d.some[q].0 = at.transform_point3(d.some[q].0) }
         v.tell(d)
-        v.part(mut w, h.0)
+        // Large things of stone crack across when they land hard; metal only bends.
+        let lumps = if b.hard < 6.0 && count > 300 && power > 1.0 { std.f32.min(1.0 + power * size * 0.03, 8.0).to_u64() } else { 1 }
+        v.part(mut w, h.0, lumps)
         done.push(h.0)
     }
     v.forget(done)
 }
 /// Replaces a piece by those it fell into, which fly on as it did.
-fn Voxels.part(mut v: Voxels, mut w: phys.World, i: u64) {
+fn Voxels.part(mut v: Voxels, mut w: phys.World, i: u64, lumps: u64) {
     let p = v.loose[i].piece.clone()
     let (body, shape, view) = (v.loose[i].body, v.loose[i].shape, v.loose[i].view)
     let at = w.transform(body)
     let spin = w.spin_of(body)
-    let parts = p.split(v.map.palette, v.map.cell)
+    let parts = p.crack(v.map.palette, v.map.cell, lumps, v.ticks.to_u32())
     let speeds: Vec<math.Vec3> = []
     for q in parts {
         let own = cell_corner([q.at[0] - p.at[0], q.at[1] - p.at[1], q.at[2] - p.at[2]], v.map.cell)
@@ -330,7 +347,7 @@ pub fn Voxels.dig(mut v: Voxels, mut w: phys.World, at: math.Vec3, radius: f32, 
         if e.count == 0 { continue }
         for q in 0..e.some.len() { e.some[q].0 = place.transform_point3(e.some[q].0) }
         v.tell(e)
-        v.part(mut w, i)
+        v.part(mut w, i, 1)
         gone.push(i)
     }
     v.forget(gone)

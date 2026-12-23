@@ -123,8 +123,8 @@ pub const PIECE: i32 = 96
 const FAR: u64 = 60000
 
 /// Takes everything out of the map that nothing holds any more, after `set`, `edit` and `dig`. A group of cells holds while it touches
-/// bedrock (`hard` below 0), the layers up to `Map.base`, or ground that is not loaded. Side by side is enough: no weights are reckoned
-/// here. Pieces come in the order of the changes, the same on every machine.
+/// bedrock (`hard` below 0), the layers up to `Map.base`, or ground that is not loaded; with `MapDesc.balance` it must also stand:
+/// see balance.blood. Pieces come in the order of the changes, the same on every machine.
 pub fn Map.loose(mut m: Map) -> Vec<Piece> {
     let out: Vec<Piece> = []
     let scars = std.mem.take(mut m.scars)
@@ -146,6 +146,10 @@ pub fn Map.loose(mut m: Map) -> Vec<Piece> {
                 seen = std.Map.new()
             }
         } } }
+    }
+    if m.balance > 0 {
+        let ground = Sheet {}
+        for s in std.mem.take(mut m.cuts) { for _n in 0..8u64 { if !m.lean(s.0, s.1, mut ground, mut out) { break } } }
     }
     out
 }
@@ -190,26 +194,42 @@ fn Map.flood(mut m: Map, from: u64, mut seen: std.Map<u64, u32>) -> Vec<u64> {
     own
 }
 fn Map.is_firm(m: Map, b: u8) -> bool { b != AIR && (b == UNKNOWN || !m.palette.blocks[b.to_u64()].soft) }
-/// Moves groups of cells out of the map into pieces of at most `PIECE` cells a side.
+/// Some of the 32 cells of a row of a chunk: bit x for cell x.
+@derive(Copy) struct Row { slot: u64, row: u64, bits: u32 }
 fn Map.take_out(mut m: Map, groups: Vec<u64>, mut out: Vec<Piece>) {
-    let cells: Vec<([i32; 3], u8)> = []
-    let (lo, hi) = ([i32_max(); 3], [-i32_max(); 3])
+    let rows: Vec<Row> = []
     for k in groups {
         let (slot, g) = (k >> 16, (k & 65535).to_u16())
-        let at = m.chunks[slot].at
-        for row in 0..1024u64 { for i in m.chunks[slot].parts.rows[row]..m.chunks[slot].parts.rows[row + 1] {
-            let r = m.chunks[slot].parts.runs[i.to_u64()]
-            if r.group != g { continue }
-            for x in r.from.to_i32()..=r.to.to_i32() {
-                let c = [at[0] * 32 + x, at[1] * 32 + (row % 32).to_i32(), at[2] * 32 + (row / 32).to_i32()]
-                cells.push((c, m.chunks[slot].get(row * 32 + x.to_u64())))
-                for a in 0..3u64 {
-                    lo[a] = std.num.min(lo[a], c[a])
-                    hi[a] = std.num.max(hi[a], c[a])
-                }
+        let p = m.chunks[slot].parts
+        for row in 0..1024u64 {
+            let bits: u32 = 0
+            for i in p.rows[row]..p.rows[row + 1] {
+                let r = p.runs[i.to_u64()]
+                if r.group == g { bits |= bits_between(r.from.to_u32(), r.to.to_u32()) }
             }
-        } }
+            if bits != 0 { rows.push(Row { slot, row, bits }) }
+        }
     }
+    m.take_rows(rows, mut out)
+}
+@inline fn bits_between(from: u32, to: u32) -> u32 { (0xffffffffu32 >> (31 - to)) & (0xffffffffu32 << from) }
+/// Moves cells out of the map into pieces of at most `PIECE` cells a side.
+fn Map.take_rows(mut m: Map, rows: Vec<Row>, mut out: Vec<Piece>) {
+    let cells: Vec<([i32; 3], u8)> = []
+    let (lo, hi) = ([i32_max(); 3], [-i32_max(); 3])
+    for r in rows {
+        let at = m.chunks[r.slot].at
+        for x in 0..32u64 {
+            if r.bits >> x.to_u32() & 1 == 0 { continue }
+            let c = [at[0] * 32 + x.to_i32(), at[1] * 32 + (r.row % 32).to_i32(), at[2] * 32 + (r.row / 32).to_i32()]
+            cells.push((c, m.chunks[r.slot].get(r.row * 32 + x)))
+            for a in 0..3u64 {
+                lo[a] = std.num.min(lo[a], c[a])
+                hi[a] = std.num.max(hi[a], c[a])
+            }
+        }
+    }
+    if cells.len() == 0 { return }
     let n = [(hi[0] - lo[0]) / PIECE + 1, (hi[1] - lo[1]) / PIECE + 1, (hi[2] - lo[2]) / PIECE + 1]
     for w in 0..(n[0] * n[1] * n[2]) {
         let q = [w % n[0], w / n[0] % n[1], w / (n[0] * n[1])]
@@ -234,22 +254,17 @@ fn Map.take_out(mut m: Map, groups: Vec<u64>, mut out: Vec<Piece>) {
         p.weigh(m.palette, m.cell)
         out.push(p)
     }
-    for k in groups {
-        let slot = k >> 16
-        if !m.chunks[slot].parts.ready { continue }
-        m.chunks[slot].open()
-        for j in groups {
-            if j >> 16 != slot { continue }
-            let g = (j & 65535).to_u16()
-            for row in 0..1024u64 { for i in m.chunks[slot].parts.rows[row]..m.chunks[slot].parts.rows[row + 1] {
-                let r = m.chunks[slot].parts.runs[i.to_u64()]
-                if r.group == g { for x in r.from.to_u64()..=r.to.to_u64() { m.chunks[slot].cells[row * 32 + x] = AIR } }
-            } }
-        }
-        m.chunks[slot].edited = true
-        m.chunks[slot].parts.ready = false
-        m.chunks[slot].close()
+    m.clear_rows(rows, lo, hi)
+}
+/// Makes air of cells that lie between `lo` and `hi`.
+fn Map.clear_rows(mut m: Map, rows: Vec<Row>, lo: [i32; 3], hi: [i32; 3]) {
+    for r in rows {
+        m.chunks[r.slot].open()
+        for x in 0..32u64 { if r.bits >> x.to_u32() & 1 != 0 { m.chunks[r.slot].cells[r.row * 32 + x] = AIR } }
+        m.chunks[r.slot].edited = true
+        m.chunks[r.slot].parts.ready = false
     }
+    for r in rows { m.chunks[r.slot].close() }
     m.changed(lo, hi)
     m.shake(lo, hi, false)
 }
@@ -345,6 +360,34 @@ pub fn Piece.split(p: Piece, palette: Palette, cell: f32) -> Vec<Piece> {
     out.sort_by { a, b => if a.count > b.count { .Less } else if a.count < b.count { .Greater } else { order(a.at, b.at) } }
     out
 }
+fn spot_of(i: u32, nx: u64, ny: u64) -> [f32; 3] { [(i.to_u64() % nx).to_f32(), (i.to_u64() / nx % ny).to_f32(), (i.to_u64() / (nx * ny)).to_f32()] }
+/// Cracks a piece into about `n` lumps of cells round places that `seed` picks in it, for hard landings. Nothing is lost.
+pub fn Piece.crack(p: Piece, palette: Palette, cell: f32, n: u64, seed: u32) -> Vec<Piece> {
+    let full: Vec<u32> = [i.to_u32() for i in 0..p.cells.len() if p.cells[i] != AIR]
+    if full.len() < 2 || n < 2 { return p.split(palette, cell) }
+    let (nx, ny) = (p.size[0].to_u64(), p.size[1].to_u64())
+    let hearts: Vec<[f32; 3]> = [spot_of(full[hash(k.to_i32(), 1, 2, seed).to_u64() % full.len()], nx, ny) for k in 0..std.num.min(n, 16)]
+    let parts: Vec<Piece> = [Piece { size: p.size, at: p.at, cells: Vec.filled(p.cells.len(), AIR) } for _k in 0..hearts.len()]
+    for i in full {
+        let q = spot_of(i, nx, ny)
+        // Ragged by the cells and in waves, so that lumps have no flat sides.
+        let rough = (unit(hash(q[0].to_i32() / 3, q[1].to_i32() / 3, q[2].to_i32() / 3, seed)) - 0.5) * 5.0
+        let (best, near) = (0u64, 1.0e30f32)
+        for k in 0..hearts.len() {
+            let h = hearts[k]
+            let d = std.f32.sqrt((q[0] - h[0]) * (q[0] - h[0]) + (q[1] - h[1]) * (q[1] - h[1]) + (q[2] - h[2]) * (q[2] - h[2])) + rough * (if k % 2 == 0 { 1.0 } else { -1.0 })
+            if d < near {
+                near = d
+                best = k
+            }
+        }
+        parts[best].cells[i.to_u64()] = p.cells[i.to_u64()]
+    }
+    let out: Vec<Piece> = []
+    for q in parts { for r in q.split(palette, cell) { out.push(r.clone()) } }
+    out.sort_by { a, b => if a.count > b.count { .Less } else if a.count < b.count { .Greater } else { order(a.at, b.at) } }
+    out
+}
 fn reach(cells: Vec<u8>, mut mark: Vec<u32>, mut stack: Vec<u32>, i: u64, n: u32) {
     if cells[i] == AIR || mark[i] != 0 { return }
     mark[i] = n
@@ -404,7 +447,10 @@ fn filled(full: Vec<u32>, n: [i32; 3], x: i32, y: i32, z: i32, w: i32, h: i32, n
 fn Map.shake(mut m: Map, lo: [i32; 3], hi: [i32; 3], gone: bool) {
     // A look walks through the cells of a scar, so a huge edit is left out of it: worlds are made with those.
     let big = (hi[0] - lo[0] + 1).to_u64() * (hi[1] - lo[1] + 1).to_u64() * (hi[2] - lo[2] + 1).to_u64() > 4000000
-    if gone && !big { m.scars.push((lo, hi)) }
+    if gone && !big {
+        m.scars.push((lo, hi))
+        if m.balance > 0 { m.cuts.push((lo, hi)) }
+    }
     if big { return }
     for z in lo[2]..=hi[2] { for x in lo[0]..=hi[0] { for y in lo[1]..=hi[1] + 1 {
         if m.shaky.len() >= 4096 { return }
@@ -422,6 +468,8 @@ pub fn Map.sink(mut m: Map) -> u64 {
     if m.shaky.len() == 0 { return 0 }
     let now = std.mem.take(mut m.shaky)
     let moved: u64 = 0
+    // Running sand is no blow: what stands need not be looked at again for each grain.
+    let cuts = m.cuts.len()
     for c in now {
         if moved >= 512 {
             m.shaky.push(c)
@@ -434,5 +482,6 @@ pub fn Map.sink(mut m: Map) -> u64 {
         let _ = m.set(c[0], c[1] - 1, c[2], b)
         moved += 1
     }
+    m.cuts.truncate(cuts)
     moved
 }

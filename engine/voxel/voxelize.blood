@@ -1,0 +1,112 @@
+namespace voxel
+
+/// Any model as cells of `cell` metres: a shell of the colours it shows, filled inside. Colours are added to `palette` as plain blocks, up
+/// to its 254; `blocks` may name a block for each material instead, by the material's place in the model (`AIR` keeps the colour).
+/// The model stands where it stood: its cell (0, 0, 0) is `Piece.at`. None when it has no triangles or would need more than 16 million cells.
+pub fn from_model(m: geo.Model, cell: f32, mut palette: Palette, blocks: [u8]) -> Option<Piece> {
+    if !(cell > 0.0) { return .None }
+    let (lo, hi) = (math.Vec3.splat(1.0e9), math.Vec3.splat(-1.0e9))
+    let places = meshes_of(m)
+    for n in places {
+        let at = n.1
+        let g = m.meshes[n.0]
+        for i in 0..g.vertex_count() {
+            let p = at.transform_point3(g.at(i))
+            lo = lo.min(p)
+            hi = hi.max(p)
+        }
+    }
+    if !(lo.x <= hi.x) || !(hi.sub(lo).length() < 1.0e6) { return .None }
+    let first = [(lo.x / cell).floor().to_i32(), (lo.y / cell).floor().to_i32(), (lo.z / cell).floor().to_i32()]
+    let size = [((hi.x / cell).floor()).to_i32() - first[0] + 1, ((hi.y / cell).floor()).to_i32() - first[1] + 1, ((hi.z / cell).floor()).to_i32() - first[2] + 1]
+    if size[0].to_u64() * size[1].to_u64() * size[2].to_u64() > 16777216 { return .None }
+    let p = Piece { size, at: first, cells: Vec.filled((size[0] * size[1] * size[2]).to_u64(), AIR) }
+    // The part of a triangle nearest to the middle of a cell gives the colour.
+    let near: Vec<f32> = Vec.filled(p.cells.len(), 9.0f32)
+    for n in places {
+        let at = n.1
+        let g = m.meshes[n.0]
+        let k = if g.material.to_u64() < m.materials.len() { m.materials[g.material.to_u64()].clone() } else { geo.Material {} }
+        let own = if g.material.to_u64() < blocks.len() { blocks[g.material.to_u64()] } else { AIR }
+        for t in 0..g.triangle_count() {
+            let i = [g.idx[t * 3].to_u64(), g.idx[t * 3 + 1].to_u64(), g.idx[t * 3 + 2].to_u64()]
+            let v = [at.transform_point3(g.at(i[0])).scale(1.0 / cell), at.transform_point3(g.at(i[1])).scale(1.0 / cell), at.transform_point3(g.at(i[2])).scale(1.0 / cell)]
+            let long = std.f32.max(std.f32.max(v[0].distance(v[1]), v[1].distance(v[2])), v[2].distance(v[0]))
+            // Points closer together than half a cell leave no holes.
+            let steps = (long * 2.2).ceil().to_u32() + 1
+            for a in 0..=steps { for b in 0..=steps - a {
+                let (s, r) = (a.to_f32() / steps.to_f32(), b.to_f32() / steps.to_f32())
+                let q = v[0].scale(1.0 - s - r).add(v[1].scale(s)).add(v[2].scale(r))
+                let c = [std.num.clamp(q.x.floor().to_i32() - first[0], 0, size[0] - 1), std.num.clamp(q.y.floor().to_i32() - first[1], 0, size[1] - 1), std.num.clamp(q.z.floor().to_i32() - first[2], 0, size[2] - 1)]
+                let to = ((c[2] * size[1] + c[1]) * size[0] + c[0]).to_u64()
+                let d = math.Vec3.new((first[0] + c[0]).to_f32() + 0.5, (first[1] + c[1]).to_f32() + 0.5, (first[2] + c[2]).to_f32() + 0.5).distance(q)
+                if d >= near[to] { continue }
+                near[to] = d
+                p.cells[to] = if own != AIR { own } else {
+                    let color = k.albedo
+                    if g.color.len() > 0 { color = color.mul(math.Vec3.new(g.color[i[0] * 4], g.color[i[0] * 4 + 1], g.color[i[0] * 4 + 2])) }
+                    if k.albedo_tex >= 0 && k.albedo_tex.to_u64() < m.textures.len() && g.uv.len() > 0 {
+                        let u = g.uv[i[0] * 2] * (1.0 - s - r) + g.uv[i[1] * 2] * s + g.uv[i[2] * 2] * r
+                        let w = g.uv[i[0] * 2 + 1] * (1.0 - s - r) + g.uv[i[1] * 2 + 1] * s + g.uv[i[2] * 2 + 1] * r
+                        color = color.mul(texel(m.textures[k.albedo_tex.to_u64()], u, w))
+                    }
+                    palette.paint(color)
+                }
+            } }
+        }
+    }
+    p.fill_inside()
+    p.weigh(palette, cell)
+    if p.count == 0 { .None } else { .Some(p) }
+}
+/// Every mesh with the place its nodes give it, as the model rests.
+fn meshes_of(m: geo.Model) -> Vec<(u64, math.Mat4)> {
+    if m.nodes.len() == 0 { return [(i, math.Mat4.IDENTITY) for i in 0..m.meshes.len()] }
+    let out: Vec<(u64, math.Mat4)> = []
+    for n in 0..m.nodes.len() {
+        if m.nodes[n].mesh < 0 || m.nodes[n].mesh.to_u64() >= m.meshes.len() { continue }
+        let at = m.nodes[n].local.to_mat4()
+        let up = m.nodes[n].parent
+        let deep: u32 = 0
+        while up >= 0 && up.to_u64() < m.nodes.len() && deep < 1000 {
+            at = m.nodes[up.to_u64()].local.to_mat4().mul(at)
+            up = m.nodes[up.to_u64()].parent
+            deep += 1
+        }
+        out.push((m.nodes[n].mesh.to_u64(), at))
+    }
+    out
+}
+fn texel(i: geo.Image, u: f32, v: f32) -> math.Vec3 {
+    if i.w == 0 || i.h == 0 || i.pixels.len() < i.w.to_u64() * i.h.to_u64() * 4 { return math.Vec3.ONE }
+    let (x, y) = (((u - u.floor()) * i.w.to_f32()).to_u32() % i.w, ((v - v.floor()) * i.h.to_f32()).to_u32() % i.h)
+    let k = (y.to_u64() * i.w.to_u64() + x.to_u64()) * 4
+    math.Vec3.new(geo.from_srgb(i.pixels[k].to_f32() / 255.0), geo.from_srgb(i.pixels[k + 1].to_f32() / 255.0), geo.from_srgb(i.pixels[k + 2].to_f32() / 255.0))
+}
+/// What air from outside cannot reach becomes the block of the nearest filled cell below it, or beside it.
+fn Piece.fill_inside(mut p: Piece) {
+    let (nx, ny, nz) = (p.size[0].to_u64(), p.size[1].to_u64(), p.size[2].to_u64())
+    let mark: Vec<u32> = Vec.filled(p.cells.len(), 0u32)
+    let line: Vec<u32> = []
+    for i in 0..p.cells.len() {
+        let (x, y, z) = (i % nx, i / nx % ny, i / (nx * ny))
+        if x > 0 && x + 1 < nx && y > 0 && y + 1 < ny && z > 0 && z + 1 < nz { continue }
+        if p.cells[i] == AIR && mark[i] == 0 {
+            mark[i] = 1
+            line.push(i.to_u32())
+        }
+    }
+    let air: Vec<u8> = [if c == AIR { 1 } else { 0 } for c in p.cells]
+    while line.len() > 0 {
+        let i = line[line.len() - 1].to_u64()
+        line.truncate(line.len() - 1)
+        let (x, y, z) = (i % nx, i / nx % ny, i / (nx * ny))
+        if x > 0 { reach(air, mut mark, mut line, i - 1, 1) }
+        if x + 1 < nx { reach(air, mut mark, mut line, i + 1, 1) }
+        if y > 0 { reach(air, mut mark, mut line, i - nx, 1) }
+        if y + 1 < ny { reach(air, mut mark, mut line, i + nx, 1) }
+        if z > 0 { reach(air, mut mark, mut line, i - nx * ny, 1) }
+        if z + 1 < nz { reach(air, mut mark, mut line, i + nx * ny, 1) }
+    }
+    for i in 0..p.cells.len() { if p.cells[i] == AIR && mark[i] == 0 { p.cells[i] = if i >= nx && p.cells[i - nx] != AIR { p.cells[i - nx] } else if i > 0 { p.cells[i - 1] } else { 1 } } }
+}

@@ -1,0 +1,219 @@
+namespace voxel
+
+/// A form that cells are cut from. Places are metres from the origin of the sketch.
+@derive(Copy, Eq) enum Kind { Box, Ball, Tube, Roof, Stairs, Beam }
+@derive(Copy) struct Form3 {
+    kind: Kind, block: u8
+    at: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    size: math.Vec3 = math.Vec3 { x: 1.0, y: 1.0, z: 1.0 }
+    /// Thickness of the shell; 0 is massive.
+    hollow: f32 = 0.0
+    /// The other end of a beam.
+    to: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    /// 0 x, 1 y, 2 z: along what a tube lies, a ridge runs. Stairs: 0 to 3 for rising towards +x, +z, -x, -z.
+    way: u32 = 1
+    n: u32 = 1
+    step: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    /// Quarter turns about the origin of the part it came from, and where that was put.
+    turn: u32 = 0
+    put: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    /// Fills only what is free.
+    under: bool = false
+}
+struct Part { name: str, forms: Vec<Form3> = [] }
+
+/// Builds from a text, one form a line, in metres; later lines cut into earlier ones. `at` is where the text's 0,0,0 goes.
+///
+///     box brick at=0,0,0 size=8,3,6 hollow=0.25     walls, floor and ceiling a quarter metre thick
+///     box air at=3.5,0.25,-0.1 size=1,2,0.5         a doorway
+///     box glass at=1,1,5.75 size=1,1,0.25 n=3 step=2.5,0,0
+///     roof slate at=-0.5,3,-0.5 size=9,2,7 way=x hollow=0.25
+///     tube stone at=2,0,2 size=0.6,3,0.6            round, standing; way=x or z lays it down
+///     ball leaves at=0,5,0 size=3,3,3               at is the middle of a ball
+///     stairs planks at=1,0,1 size=3,3,1 way=x       rises towards x, z, -x or -z
+///     beam log at=0,3,0 to=4,5,0 size=0.3
+///     part window … end, then use window at=2,1,0 turn=90
+///
+/// Every form also takes `n=` and `step=x,y,z` for copies, and `under=yes` to fill only free cells. Returns how many cells changed.
+/// A text with a mistake changes nothing and names the line.
+pub fn Map.sketch(mut m: Map, text: str, at: math.Vec3) -> u64 fails { Bad } {
+    let forms = read_sketch(m.palette, text)?
+    let count: u64 = 0
+    for f in forms { for i in 0..f.n { count += m.cut(f, at.add(f.put), f.step.scale(i.to_f32())) } }
+    count
+}
+fn read_sketch(p: Palette, text: str) -> Vec<Form3> fails { Bad } {
+    let out: Vec<Form3> = []
+    let parts: Vec<Part> = []
+    let inside = false
+    let n: u64 = 0
+    for line in text.lines() {
+        n += 1
+        let t = line.trim()
+        if t.is_empty() || t.starts_with("//") { continue }
+        let w = words_of(t)
+        if w[0] == "end" {
+            if !inside { fail Bad { why: "line $n: \"end\" without a \"part\" before it" } }
+            inside = false
+            continue
+        }
+        if w[0] == "part" {
+            if inside || w.len() != 2 { fail Bad { why: "line $n: a part begins with \"part NAME\", outside of other parts" } }
+            parts.push(Part { name: w[1].clone() })
+            inside = true
+            continue
+        }
+        let f = form_of(p, parts, w) catch { Bad { why } => fail Bad { why: "line $n: $why" } }
+        if out.len() + f.len() > 20000 { fail Bad { why: "line $n: a sketch may have 20,000 forms" } }
+        for q in f { if inside { parts[parts.len() - 1].forms.push(q) } else { out.push(q) } }
+    }
+    if inside { fail Bad { why: "part \"${parts[parts.len() - 1].name}\" has no \"end\"" } }
+    out
+}
+const KINDS: [str; 6] = ["box", "ball", "tube", "roof", "stairs", "beam"]
+const KIND_OF: [Kind; 6] = [Kind.Box, Kind.Ball, Kind.Tube, Kind.Roof, Kind.Stairs, Kind.Beam]
+fn form_of(p: Palette, parts: Vec<Part>, w: Vec<str>) -> Vec<Form3> fails { Bad } {
+    let use = w[0] == "use"
+    if w.len() < 2 { fail Bad { why: "\"${clip(w[0])}\" needs what it is made of, like: box brick at=0,0,0 size=4,3,4" } }
+    let f = Form3 { kind: if use { Kind.Box } else { KIND_OF[choice("the first word", w[0], KINDS)?] }, block: if use { AIR } else { p.id(w[1])? } }
+    let (turn, given) = (0u32, false)
+    for i in 2..w.len() {
+        let (key, v) = pair_of(w[i])?
+        match key {
+            "at" => f.at = point_of(key, v)?
+            "size" => {
+                given = true
+                f.size = if v.contains(",") { point_of(key, v)? } else { math.Vec3.splat(number(key, v, 0.0, 10000.0)?) }
+                if !(f.size.x >= 0.0 && f.size.y >= 0.0 && f.size.z >= 0.0) { fail Bad { why: "size=${clip(v)} must not be negative" } }
+            }
+            "to" => f.to = point_of(key, v)?
+            "hollow" => f.hollow = number(key, v, 0.0, 1000.0)?
+            "way" => f.way = if f.kind is .Stairs { choice(key, v, ["x", "z", "-x", "-z"])?.to_u32() } else { choice(key, v, ["x", "y", "z"])?.to_u32() }
+            "n" => f.n = number(key, v, 1.0, 1000.0)?.to_u32()
+            "step" => f.step = point_of(key, v)?
+            "under" => f.under = yes_no(key, v)?
+            "turn" => {
+                turn = number(key, v, 0.0, 270.0)?.to_u32()
+                if !use || turn % 90 != 0 { fail Bad { why: "turn=${clip(v)}: only \"use\" turns, by 0, 90, 180 or 270" } }
+            }
+            _ => fail Bad { why: "\"${clip(key)}\" is not known; there are at, size, to, hollow, way, n, step, under, and turn for \"use\"" }
+        }
+    }
+    if !use {
+        if !given { fail Bad { why: "a ${w[0]} needs a size" } }
+        return [f]
+    }
+    for q in parts { if q.name == w[1] {
+        let out: Vec<Form3> = []
+        for i in 0..f.n { for g in q.forms {
+            // A part in a part: its own place turns with it.
+            let k = turn / 90
+            out.push(Form3 { turn: (g.turn + k) % 4, put: quarter(g.put, k).add(f.at).add(f.step.scale(i.to_f32())), ..g })
+        } }
+        return out
+    } }
+    fail Bad { why: "there is no part \"${clip(w[1])}\" before this line" }
+}
+fn point_of(key: str, v: str) -> math.Vec3 fails { Bad } {
+    let q = v.split(",")
+    if q.len() != 3 { fail Bad { why: "$key=${clip(v)} needs three numbers: $key=1,2,3" } }
+    math.Vec3.new(number(key, q[0], -100000.0, 100000.0)?, number(key, q[1], -100000.0, 100000.0)?, number(key, q[2], -100000.0, 100000.0)?)
+}
+/// Turns a place about the upright axis, seen from above against the clock.
+fn quarter(p: math.Vec3, k: u32) -> math.Vec3 { match k % 4 { 0 => p, 1 => math.Vec3.new(p.z, p.y, -p.x), 2 => math.Vec3.new(-p.x, p.y, -p.z), _ => math.Vec3.new(-p.z, p.y, p.x) } }
+
+fn Form3.bounds(f: Form3) -> (math.Vec3, math.Vec3) {
+    match f.kind {
+        .Ball => (f.at.sub(f.size.scale(0.5)), f.at.add(f.size.scale(0.5)))
+        .Beam => {
+            let r = math.Vec3.splat(f.size.x * 0.5)
+            (f.at.min(f.to).sub(r), f.at.max(f.to).add(r))
+        }
+        _ => (f.at, f.at.add(f.size))
+    }
+}
+/// Whether the middle of a cell lies in the form.
+fn Form3.holds(f: Form3, p: math.Vec3) -> bool {
+    let q = p.sub(f.at)
+    let s = f.size
+    match f.kind {
+        .Box => {
+            if q.x < 0.0 || q.y < 0.0 || q.z < 0.0 || q.x >= s.x || q.y >= s.y || q.z >= s.z { return false }
+            let rim = std.f32.min(std.f32.min(std.f32.min(q.x, s.x - q.x), std.f32.min(q.y, s.y - q.y)), std.f32.min(q.z, s.z - q.z))
+            f.hollow <= 0.0 || rim < f.hollow
+        }
+        .Ball => {
+            let d = round(q.x, s.x, 0.0) + round(q.y, s.y, 0.0) + round(q.z, s.z, 0.0)
+            if d > 1.0 { return false }
+            f.hollow <= 0.0 || round(q.x, s.x, f.hollow) + round(q.y, s.y, f.hollow) + round(q.z, s.z, f.hollow) > 1.0
+        }
+        .Tube => {
+            let (a, b, l) = if f.way == 0 { (q.y, q.z, q.x) } else if f.way == 1 { (q.x, q.z, q.y) } else { (q.x, q.y, q.z) }
+            let (w, h, n) = if f.way == 0 { (s.y, s.z, s.x) } else if f.way == 1 { (s.x, s.z, s.y) } else { (s.x, s.y, s.z) }
+            if l < 0.0 || l >= n || round(a - w * 0.5, w, 0.0) + round(b - h * 0.5, h, 0.0) > 1.0 { return false }
+            f.hollow <= 0.0 || round(a - w * 0.5, w, f.hollow) + round(b - h * 0.5, h, f.hollow) > 1.0
+        }
+        .Roof => {
+            // Two slopes that meet in a ridge along x, or along z.
+            let (across, along, wide, long) = if f.way == 2 { (q.x, q.z, s.x, s.z) } else { (q.z, q.x, s.z, s.x) }
+            if q.y < 0.0 || along < 0.0 || along >= long || across < 0.0 || across >= wide { return false }
+            let top = s.y * (1.0 - (across / wide * 2.0 - 1.0).abs())
+            q.y < top && (f.hollow <= 0.0 || q.y >= top - f.hollow * std.f32.hypot(1.0, s.y * 2.0 / std.f32.max(wide, 0.001)))
+        }
+        .Stairs => {
+            if q.x < 0.0 || q.y < 0.0 || q.z < 0.0 || q.x >= s.x || q.y >= s.y || q.z >= s.z { return false }
+            let t = match f.way { 0 => q.x / s.x, 1 => q.z / s.z, 2 => 1.0 - q.x / s.x, _ => 1.0 - q.z / s.z }
+            // Steps of about 0.2 m.
+            let n = std.f32.max((s.y / 0.2).round(), 1.0)
+            let top = ((t * n).floor() + 1.0) / n * s.y
+            q.y < top && (f.hollow <= 0.0 || q.y >= top - f.hollow - s.y / n)
+        }
+        .Beam => {
+            let d = f.to.sub(f.at)
+            let t = clamp01(q.dot(d) / std.f32.max(d.dot(d), 1.0e-9))
+            q.distance(d.scale(t)) <= s.x * 0.5
+        }
+    }
+}
+@inline fn round(x: f32, size: f32, less: f32) -> f32 {
+    let r = size * 0.5 - less
+    if r <= 0.0 { return 2.0 }
+    x * x / (r * r)
+}
+fn Map.cut(mut m: Map, f: Form3, put: math.Vec3, step: math.Vec3) -> u64 {
+    // Forms turn about the origin of their part, so the corners turn and the cells turn back.
+    let k = f.turn
+    let (a, b) = f.bounds()
+    let (p, q) = (quarter(a.add(step), k).add(put), quarter(b.add(step), k).add(put))
+    // A thousandth of a cell more, since 0.3 / 0.1 is a little less than 3.
+    let (lo, hi) = (m.cell_at(p.min(q)), m.cell_at(p.max(q)))
+    let (cell, tiny) = (m.cell, math.Vec3.new(0.00013, 0.00017, 0.00011).scale(m.cell))
+    m.edit(lo, hi) { x, y, z, was =>
+        if (f.under && was != AIR) || was == UNKNOWN { was } else {
+            let c = math.Vec3.new(x.to_f32() + 0.5, y.to_f32() + 0.5, z.to_f32() + 0.5).scale(cell).sub(put)
+            if f.holds(quarter(c, 4 - k).sub(step).add(tiny)) { f.block } else { was }
+        }
+    }
+}
+/// The cells of a box as a piece, for `stamp` and for moving things: 0 air. The map keeps them.
+pub fn Map.piece(m: Map, lo: [i32; 3], hi: [i32; 3]) -> Piece {
+    let size = [std.num.max(hi[0] - lo[0] + 1, 0), std.num.max(hi[1] - lo[1] + 1, 0), std.num.max(hi[2] - lo[2] + 1, 0)]
+    let p = Piece { size, at: lo, cells: [] }
+    for z in lo[2]..=hi[2] { for y in lo[1]..=hi[1] { for x in lo[0]..=hi[0] {
+        let b = m.get(x, y, z)
+        p.cells.push(if b == UNKNOWN { AIR } else { b })
+    } } }
+    p.weigh(m.palette, m.cell)
+    p
+}
+/// Turns a piece by quarter turns about the upright axis, seen from above against the clock.
+pub fn Piece.turned(p: Piece, quarters: u32) -> Piece {
+    let q = p.clone()
+    for _ in 0..quarters % 4 {
+        let o = q.clone()
+        let (nx, ny, nz) = (o.size[2], o.size[1], o.size[0])
+        q.size = [nx, ny, nz]
+        for z in 0..nz { for y in 0..ny { for x in 0..nx { q.cells[((z * ny + y) * nx + x).to_u64()] = o.get(nz - 1 - z, y, x) } } }
+    }
+    q
+}

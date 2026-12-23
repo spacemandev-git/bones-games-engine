@@ -1,0 +1,251 @@
+namespace voxel
+
+// Whether things still stand. A cut is made at the height of a hole: all that hangs together above it is one thing, and the cells just
+// below that carry it are its foot. It falls when its centre of weight lies outside the foot or close to its edge, or when the foot is too small for it.
+
+/// Newtons a square metre of a block of `hard` 1 carries; it grows with the square of `hard`. Far below real stone, so that a tower
+/// comes down when most of its foot is gone.
+const CARRIES: f32 = 100000.0
+/// How near its edge the weight may stand on a foot, as a part of the foot's width: 0.5 would be its middle. Walls can not pull, so
+/// they open and tip before the weight is past the edge.
+const EDGE: f64 = 0.2
+
+/// Cells marked in the chunks of a map: for each chunk that has any, the place of its 1,024 rows, plus one.
+struct Sheet { at: Vec<u32> = [], slots: Vec<u32> = [], rows: Vec<u32> = [] }
+@inline fn Sheet.of(s: Sheet, slot: u64, row: u64) -> u32 { if slot < s.at.len() && s.at[slot] != 0 { s.rows[(s.at[slot].to_u64() - 1) * 1024 + row] } else { 0 } }
+fn Sheet.page(mut s: Sheet, slot: u64) -> u64 {
+    while s.at.len() <= slot { s.at.push(0) }
+    if s.at[slot] == 0 {
+        s.slots.push(slot.to_u32())
+        s.at[slot] = s.slots.len().to_u32()
+        for _k in 0..1024u64 { s.rows.push(0) }
+    }
+    (s.at[slot].to_u64() - 1) * 1024
+}
+fn Sheet.add(mut s: Sheet, slot: u64, row: u64, bits: u32) {
+    let i = s.page(slot)
+    s.rows[i + row] |= bits
+}
+fn Sheet.join(mut s: Sheet, o: Sheet) {
+    for k in 0..o.slots.len() {
+        let i = s.page(o.slots[k].to_u64())
+        for row in 0..1024u64 { s.rows[i + row] |= o.rows[k * 1024 + row] }
+    }
+}
+fn Sheet.all(s: Sheet) -> Vec<Row> {
+    let out: Vec<Row> = []
+    for k in 0..s.slots.len() { for row in 0..1024u64 {
+        let bits = s.rows[k * 1024 + row]
+        if bits != 0 { out.push(Row { slot: s.slots[k].to_u64(), row, bits }) }
+    } }
+    out
+}
+fn Map.firm_bits(m: Map, slot: u64, row: u64) -> u32 {
+    let p = m.chunks[slot].parts
+    let bits: u32 = 0
+    for i in p.rows[row]..p.rows[row + 1] { bits |= bits_between(p.runs[i.to_u64()].from.to_u32(), p.runs[i.to_u64()].to.to_u32()) }
+    bits
+}
+
+/// A thing above a cut.
+struct Heap {
+    seen: Sheet = Sheet {}
+    count: u64 = 0
+    /// Kilograms, and those times the place of each cell.
+    mass: f64 = 0.0
+    mx: f64 = 0.0
+    mz: f64 = 0.0
+}
+/// Looks at what stands round a hole. `ground` is what earlier looks of this moment walked through and gave up on: whatever reaches it holds.
+/// Takes out the first thing that does not hold and says so.
+fn Map.lean(mut m: Map, lo: [i32; 3], hi: [i32; 3], mut ground: Sheet, mut out: Vec<Piece>) -> bool {
+    let top = hi[1] + 1
+    // What was reached by the first cut of any walk, and by any cut at all.
+    let (first, all) = (Sheet {}, Sheet {})
+    let walks: u64 = 0
+    let y = top
+    while y >= lo[1] {
+        for z in lo[2] - 1..=hi[2] + 1 { for x in lo[0] - 1..=hi[0] + 1 {
+            let .Some(slot) = m.slot(chunk_of(x), chunk_of(y), chunk_of(z)) else { continue }
+            let row = (in_chunk(z) * 32 + in_chunk(y)).to_u64()
+            let bit = 1u32 << in_chunk(x).to_u32()
+            if (if y == top { first.of(slot, row) } else { all.of(slot, row) }) & bit != 0 { continue }
+            m.part(slot)
+            if m.firm_bits(slot, row) & bit == 0 { continue }
+            walks += 1
+            if walks > 24 { return false }
+            if !m.stands(Row { slot, row, bits: bit }, y, lo[1], y == top, mut first, mut all, mut ground, mut out) { return true }
+        } }
+        y -= 1
+    }
+    false
+}
+/// The row beside another, with those of `bits` that are firm there. `held` is set where the ground of the world begins.
+fn Map.beside(mut m: Map, r: Row, bits: u32, dx: i32, dy: i32, dz: i32, mut to: Vec<Row>, mut held: bool) {
+    let (y, z) = ((r.row % 32).to_i32() + dy, (r.row / 32).to_i32() + dz)
+    let slot = r.slot
+    if dx != 0 || y < 0 || y > 31 || z < 0 || z > 31 {
+        let at = m.chunks[r.slot].at
+        let c = [at[0] + dx, at[1] + (y >> 5), at[2] + (z >> 5)]
+        let .Some(s) = m.slot(c[0], c[1], c[2]) else {
+            if m.outside(c[1]) != AIR { held = true }
+            return
+        }
+        slot = s
+        m.part(slot)
+    }
+    let row = ((z & 31) * 32 + (y & 31)).to_u64()
+    let b = m.firm_bits(slot, row) & bits
+    if b != 0 { to.push(Row { slot, row, bits: b }) }
+}
+/// Walks through the thing a cell belongs to, with a cut below it that goes down to `low` step by step, and tells whether it stands at each.
+fn Map.stands(mut m: Map, from: Row, start: i32, low: i32, note: bool, mut first: Sheet, mut all: Sheet, mut ground: Sheet, mut out: Vec<Piece>) -> bool {
+    let h = Heap {}
+    let stack: Vec<Row> = [from]
+    let foot: Vec<Row> = []
+    let held = false
+    let cut = start
+    let weight: Vec<f64> = [(b.density * m.cell * m.cell * m.cell).to_f64() for b in m.palette.blocks]
+    let solid: Vec<bool> = [b.hard < 0.0 for b in m.palette.blocks]
+    let large = false
+    while !held {
+        let wide: u64 = 0
+        while stack.len() > 0 && !held {
+            let r = stack[stack.len() - 1]
+            stack.truncate(stack.len() - 1)
+            let firm = m.firm_bits(r.slot, r.row)
+            let seen = h.seen.of(r.slot, r.row)
+            let grown = r.bits & ~seen
+            if grown == 0 { continue }
+            while (grown | grown << 1 | grown >> 1) & firm != grown { grown = (grown | grown << 1 | grown >> 1) & firm }
+            grown = grown & ~seen
+            h.seen.add(r.slot, r.row, grown)
+            if ground.of(r.slot, r.row) & grown != 0 { held = true }
+            let at = m.chunks[r.slot].at
+            let y = at[1] * 32 + (r.row % 32).to_i32()
+            if y <= m.base { held = true }
+            h.count += grown.popcount().to_u64()
+            if y == cut { wide += grown.popcount().to_u64() }
+            // A layer that is an eighth of all a walk may see is ground, not the floor of a house.
+            large = h.count > m.balance || wide * 8 > m.balance
+            if large || held {
+                held = true
+                break
+            }
+            let z = (at[2] * 32 + (r.row / 32).to_i32()).to_f64() + 0.5
+            if m.chunks[r.slot].cells.len() == 0 && grown == 0xffffffff {
+                let b = m.chunks[r.slot].fill.to_u64()
+                if solid[b] { held = true }
+                h.mass += weight[b] * 32.0
+                h.mx += weight[b] * 32.0 * ((at[0] * 32).to_f64() + 16.0)
+                h.mz += weight[b] * 32.0 * z
+            } else { for x in 0..32u64 {
+                if grown >> x.to_u32() & 1 == 0 { continue }
+                let b = m.chunks[r.slot].get(r.row * 32 + x).to_u64()
+                if solid[b] { held = true }
+                h.mass += weight[b]
+                h.mx += weight[b] * ((at[0] * 32).to_f64() + x.to_f64() + 0.5)
+                h.mz += weight[b] * z
+            } }
+            if held { break }
+            m.beside(r, grown, 0, 1, 0, mut stack, mut held)
+            m.beside(r, grown, 0, 0, 1, mut stack, mut held)
+            m.beside(r, grown, 0, 0, -1, mut stack, mut held)
+            if grown & 1 != 0 { m.beside(r, 0x80000000, -1, 0, 0, mut stack, mut held) }
+            if grown >> 31 != 0 { m.beside(r, 1, 1, 0, 0, mut stack, mut held) }
+            if y <= cut { m.beside(r, grown, 0, -1, 0, mut foot, mut held) } else { m.beside(r, grown, 0, -1, 0, mut stack, mut held) }
+        }
+        if note && cut == start { first.join(h.seen) }
+        if held || foot.len() == 0 { break }
+        let weak: Vec<Row> = []
+        if !m.bears(h, foot, mut weak) {
+            m.take_rows(h.seen.all(), mut out)
+            m.crush(weak, low)
+            return false
+        }
+        if cut <= low { break }
+        cut -= 1
+        stack = std.mem.take(mut foot)
+    }
+    all.join(h.seen)
+    // Only the lowest layer: what stands on it was walked through as well, and may still fall.
+    if large { for r in h.seen.all() { if m.chunks[r.slot].at[1] * 32 + (r.row % 32).to_i32() == cut { ground.add(r.slot, r.row, r.bits) } } }
+    true
+}
+/// Whether a foot carries a thing. If not, `weak` gets the part that gives way under it: all when it is too heavy, the side it leans to
+/// when its weight is near the edge, nothing when that is past the edge already.
+fn Map.bears(m: Map, h: Heap, foot: Vec<Row>, mut weak: Vec<Row>) -> bool {
+    if h.mass <= 0.0 { return true }
+    let (cx, cz) = (h.mx / h.mass, h.mz / h.mass)
+    let far: [f64; 16] = [-1.0e9f64; 16]
+    let carries: f32 = 0.0
+    let ways: [(f64, f64); 16] = [(0.0f64, 0.0f64); 16]
+    for k in 0..16u64 { ways[k] = (std.f64.cos(k.to_f64() * 0.39269908169872414), std.f64.sin(k.to_f64() * 0.39269908169872414)) }
+    for r in foot {
+        let at = m.chunks[r.slot].at
+        let z = (at[2] * 32 + (r.row / 32).to_i32()).to_f64() - cz
+        let (x0, x1) = (0u64, 31u64)
+        while r.bits >> x0.to_u32() & 1 == 0 { x0 += 1 }
+        while r.bits >> x1.to_u32() & 1 == 0 { x1 -= 1 }
+        let (a, b) = ((at[0] * 32).to_f64() + x0.to_f64() - cx, (at[0] * 32).to_f64() + x1.to_f64() + 1.0 - cx)
+        for k in 0..16u64 {
+            let (dx, dz) = ways[k]
+            far[k] = std.f64.max(far[k], std.f64.max(a * dx, b * dx) + std.f64.max(z * dz, (z + 1.0) * dz))
+        }
+        for x in x0..=x1 {
+            if r.bits >> x.to_u32() & 1 == 0 { continue }
+            // The harder of the two sides of the cut counts, or soil would give way under every house.
+            let (under, over) = (m.palette.blocks[m.chunks[r.slot].get(r.row * 32 + x).to_u64()].hard, m.get(at[0] * 32 + x.to_i32(), at[1] * 32 + (r.row % 32).to_i32() + 1, at[2] * 32 + (r.row / 32).to_i32()))
+            let hard = std.f32.max(if under < 0.0 { 1000.0 } else { under }, if over == UNKNOWN { 1000.0 } else { m.palette.blocks[over.to_u64()].hard })
+            carries += hard * hard
+        }
+    }
+    if h.mass * 9.81 > (carries * CARRIES * m.cell * m.cell).to_f64() {
+        weak = foot.clone()
+        return false
+    }
+    let (side, least) = (0u64, 1.0e9f64)
+    for k in 0..16u64 {
+        let part = far[k] / (far[k] + far[(k + 8) % 16])
+        if part < least {
+            least = part
+            side = k
+        }
+    }
+    if least >= EDGE { return true }
+    // What is left of the foot lies a quarter of its width behind the weight, so it tips.
+    let back = (far[side] + far[(side + 8) % 16]) * -0.25
+    let (dx, dz) = ways[side]
+    for r in foot {
+        let at = m.chunks[r.slot].at
+        let z = (at[2] * 32 + (r.row / 32).to_i32()).to_f64() + 0.5 - cz
+        let bits: u32 = 0
+        for x in 0..32u64 { if r.bits >> x.to_u32() & 1 != 0 && ((at[0] * 32).to_f64() + x.to_f64() + 0.5 - cx) * dx + z * dz > back { bits |= 1u32 << x.to_u32() } }
+        if bits != 0 { weak.push(Row { slot: r.slot, row: r.row, bits }) }
+    }
+    false
+}
+/// Grinds a foot that gave way to nothing, down to `low`, so that what stood on it drops.
+fn Map.crush(mut m: Map, foot: Vec<Row>, low: i32) {
+    let now = foot.clone()
+    let gone: Vec<Row> = []
+    let (lo, hi) = ([i32_max(); 3], [-i32_max(); 3])
+    let held = false
+    while now.len() > 0 {
+        let next: Vec<Row> = []
+        for r in now {
+            let at = m.chunks[r.slot].at
+            let y = at[1] * 32 + (r.row % 32).to_i32()
+            let z = at[2] * 32 + (r.row / 32).to_i32()
+            let soft: u32 = 0
+            for x in 0..32u64 { if r.bits >> x.to_u32() & 1 != 0 && m.palette.blocks[m.chunks[r.slot].get(r.row * 32 + x).to_u64()].hard >= 0.0 { soft |= 1u32 << x.to_u32() } }
+            if soft == 0 { continue }
+            gone.push(Row { slot: r.slot, row: r.row, bits: soft })
+            lo = [std.num.min(lo[0], at[0] * 32), std.num.min(lo[1], y), std.num.min(lo[2], z)]
+            hi = [std.num.max(hi[0], at[0] * 32 + 31), std.num.max(hi[1], y), std.num.max(hi[2], z)]
+            if y > low && y - 1 > m.base { m.beside(r, soft, 0, -1, 0, mut next, mut held) }
+        }
+        now = next
+    }
+    if gone.len() > 0 { m.clear_rows(gone, lo, hi) }
+}

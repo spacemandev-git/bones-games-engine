@@ -1,4 +1,4 @@
-/// Worlds of cells to dig, build and break. SCENE = land | tower. LAND = words for the land, EYE = x,y,z and LOOK = x,y,z film from a place.
+/// Worlds of cells to dig, build and break. SCENE = land | yard. BLAST = tick:x,y,z,radius,power;… sets off charges. LAND = words for the land, EYE = x,y,z and LOOK = x,y,z film from a place.
 namespace voxel_demo
 
 fn v3(x: f32, y: f32, z: f32) -> math.Vec3 { math.Vec3.new(x, y, z) }
@@ -10,6 +10,12 @@ pub struct Game {
     scene: str
     eye: math.Vec3
     at: math.Vec3
+    /// Tick, place, radius, power.
+    charges: Vec<(u64, math.Vec3, f32, f32)> = []
+    ticks: u64 = 0
+    /// The slowest step: which, its nanoseconds and its loose pieces; and how many took over 8 ms.
+    worst: [u64; 3] = [0, 0, 0]
+    slow: u64 = 0
 }
 fn point(name: str, or: math.Vec3) -> math.Vec3 needs { rhi.Plat } {
     let p = (app.env(name) ?? "").split(",")
@@ -22,6 +28,8 @@ pub fn init() -> Game needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
     let sun = std.num.parse_f64(app.env("SUN") ?? "42") ?? 42.0
     let k = kit.Kit.open(kit.KitDesc { title: "Voxels", tagline: "Dig, build and break", camera: "first", sun: sun.to_f32(), bearing: 205.0 })
     k.shadows = 180.0
+    k.add_effect("blast", vfx.preset("explosion") ?? vfx.Effect {})
+    if scene == "yard" { return yard(k) }
     let words = app.env("LAND") ?? "hills"
     let (recipe, odd) = voxel.describe(words, (std.num.parse_u64(app.env("SEED") ?? "1") ?? 1).to_u32())
     for w in odd { app.log("voxel_demo: LAND does not know \"$w\"") }
@@ -33,7 +41,36 @@ pub fn init() -> Game needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
     g.vox.arrive(eye)
     g
 }
-pub fn Game.step(mut g: Game) needs { std.tasks.Tasks } { g.vox.step(mut g.world, [g.eye]) }
+fn yard(move k: kit.Kit) -> Game needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
+    k.shadows = 60.0
+    let v = kit.Voxels.new(mut k, kit.VoxelsDesc { map: voxel.MapDesc { cell: 0.125, light: false, base: -47, balance: 300000 }, view: voxel.ViewDesc { reach: [12, 5, 12] } })
+    let made: u64 = v.map.sketch("$YARD\n${cap()}", math.Vec3.ZERO) catch { voxel.Bad { why } => {
+        app.log("yard: $why")
+        0
+    } }
+    app.log("yard: $made cells")
+    v.arrive(math.Vec3.ZERO)
+    let g = Game { k, world: phys.World.new(), vox: v, scene: "yard", eye: point("EYE", v3(-2.0, 3.2, 17.0)), at: point("LOOK", v3(-0.5, 3.4, 0.0)) }
+    for c in (app.env("BLAST") ?? "").split(";") {
+        let q = c.split(":")
+        if q.len() != 2 { continue }
+        let n = [(std.num.parse_f64(f) ?? 0.0).to_f32() for f in q[1].split(",")]
+        if n.len() == 5 { g.charges.push((std.num.parse_u64(q[0]) ?? 0, v3(n[0], n[1], n[2]), n[3], n[4])) }
+    }
+    g
+}
+pub fn Game.step(mut g: Game) needs { std.tasks.Tasks } {
+    g.ticks += 1
+    for c in g.charges { if c.0 == g.ticks {
+        let _ = g.vox.blast(mut g.world, c.1, c.2, c.3)
+        let _ = g.k.burst_as("blast", vfx.Place { pos: c.1, scale: c.2 * 0.5 })
+    } }
+    let t = std.perf.now_ns()
+    g.vox.step(mut g.world, [g.eye])
+    let ns = std.perf.now_ns() - t
+    if ns > g.worst[1] { g.worst = [g.ticks, ns, g.vox.loose.len()] }
+    if ns > 8000000 { g.slow += 1 }
+}
 pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
     if !g.k.begin() { return }
     if g.k.ticks == 0 && !g.k.playing() { g.k.start() }
@@ -47,10 +84,14 @@ pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
 fn look(d: math.Vec3) -> math.Quat { math.Quat.from_rotation_y(std.f32.atan2(-d.x, -d.z)).mul(math.Quat.from_rotation_x(std.f32.atan2(d.y, std.f32.hypot(d.x, d.z)))) }
 pub fn main() -> u8 {
     provide { rhi.Host, rhi.Plat, std.tasks.PoolTasks } {
+        if app.env("BENCH") is .Some(b) {
+            if b == "2" { bench_yard() } else { bench() }
+            return 0
+        }
         let g = init()
         while !g.k.app.quit { frame(mut g) }
         let s = g.vox.view.stats()
-        app.log("faces ${s.faces} in ${s.chunks} chunks, ${s.bytes / 1048576} MB, waiting ${s.waiting}; gpu ms: opaque ${rhi.timing(1)} late ${rhi.timing(2)} post ${rhi.timing(3)}, cpu ${g.k.cpu_ns / 1000} us")
+        app.log("faces ${s.faces} in ${s.chunks} chunks, ${s.bytes / 1048576} MB, waiting ${s.waiting}, ${g.vox.loose.len()} loose; gpu ms: opaque ${rhi.timing(1)} late ${rhi.timing(2)} post ${rhi.timing(3)}, cpu ${g.k.cpu_ns / 1000} us; slowest step ${g.worst[1] / 1000} us at tick ${g.worst[0]} with ${g.worst[2]} pieces, ${g.slow} over 8 ms")
         0
     }
 }
@@ -60,5 +101,30 @@ pub fn main() -> u8 {
         let g: Game = std.hot.box_take(h)
         frame(mut g)
         std.hot.box_put(h, move g)
+    }
+}
+/// What a look at balance costs, with BENCH=2.
+fn bench_yard() needs { rhi.Plat } {
+    let m = voxel.Map.new(voxel.MapDesc { cell: 0.125, light: false, base: -47, balance: 300000 })
+    let _n: u64 = m.sketch("$YARD\n${cap()}", math.Vec3.ZERO) catch { voxel.Bad { .. } => 0u64 }
+    let _ = m.loose()
+    let t0 = std.perf.now_ns()
+    for i in 0..60u64 {
+        let _ = m.dig(v3(-7.0 + (i % 6).to_f32() * 2.0, 0.5, -4.0 + (i / 6).to_f32() * 0.8), 1.5, 12.0)
+        let _ = m.loose()
+    }
+    app.log("60 digs and looks: ${(std.perf.now_ns() - t0) / 60000} us each")
+}
+/// What a chunk or column costs, with BENCH=1.
+fn bench() needs { rhi.Plat, std.tasks.Tasks } {
+    for words in ["hills", "mountains", "floating"] {
+        let m = voxel.Map.new(voxel.MapDesc { recipe: .Some(voxel.describe(words, 1).0) })
+        let t0 = std.perf.now_ns()
+        let _ = m.follow(math.Vec3.ZERO, 6, 1)
+        let t1 = std.perf.now_ns()
+        let _ = m.follow(math.Vec3.ZERO, 6, 1000)
+        let t2 = std.perf.now_ns()
+        let cost = m.measure()
+        app.log("$words: one column ${(t1 - t0) / 1000} us, ${m.chunks.len() / 7 - 1} more ${(t2 - t1) / 1000} us; a chunk: faces ${cost.0} us, light ${cost.1} us, loose search after a blow ${cost.2} us, dig of 4 m ${cost.3} us")
     }
 }
