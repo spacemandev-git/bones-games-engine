@@ -6,7 +6,7 @@ engine/<system>    one folder per system; plain data in, plain data or draw comm
 engine/gfx         frame graph, shared WGSL, Batch mesh renderer
 engine/app         window, main loop, input, assets, capture
 engine/geo         meshes, materials, models, skeletons, ground, hits: data everyone exchanges
-engine/par         threads natively, a plain loop on the web
+engine/par         threads natively, and on the web where the page may share memory (WEB_THREADS.md)
 engine/rhi         typed GPU API over one host ABI
   native/*.c       ABI over wgpu-native and SDL3
   web/host.js      the same ABI over WebGPU and the DOM

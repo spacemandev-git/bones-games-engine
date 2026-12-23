@@ -20,6 +20,7 @@ Always use `tools/blood`, not `blood`: it caps how many compilers run at once on
 | Build for the browser | `tools/build-web.sh GAME` |
 | Browser picture; fails on any GPU error | `node tools/web-shot.mjs GAME build/out.png [frames] [query]` |
 | Tests of the C and JavaScript hosts under `rhi` | `tools/test-host.sh` and `node tools/test-web-host.mjs` |
+| Threads in browsers (after `tools/build-web.sh same` and `phys_demo`) | `node tools/test-threads.mjs` and `node tools/test-web-threads.mjs` |
 | Long runs, bad treatment, sanitizers | `tools/soak.sh` (a minute), or `long`, `abuse`, `web`, `asan`, each with games to pick |
 | Version and changelog agree | `node tools/release.mjs check` |
 | Everything as one tool or MCP server | `tools/bones help` (see `docs/AGENTS_GUIDE.md`) |
@@ -75,7 +76,7 @@ A new Blood compiler version is a `minor`, with a line under Changed. After merg
 - Games need `ffi: Ffi { symbols: ["bones_start", "bones_frame"] }`.
 - A function that uses a service says `needs { rhi.Host }` (GPU) or `needs { rhi.Plat }` (window, files, audio). Only `main`, tests and `@export` functions may `provide`.
 - Tests that use the GPU are refused in engine packages. Put them in a test package like `games/gputest` (`ffi: Ffi { symbols: [] }`).
-- Threads: `par.chunks(mut items, chunk, f) needs { std.tasks.Tasks }`. Native `main` and tests provide `std.tasks.PoolTasks`; `bones_start` and `bones_frame` provide `par.Web`. Browsers run it serially, and so does `tools/dev.sh` without a `GAME_dev` package.
+- Threads: `par.chunks(mut items, chunk, f) needs { std.tasks.Tasks }`. Native `main` and tests provide `std.tasks.PoolTasks`; `bones_start` and `bones_frame` provide `par.Web`. Browsers use up to four threads where the page may share memory, else one (`docs/WEB_THREADS.md`); `tools/dev.sh` uses one without a `GAME_dev` package.
 - `region` is a keyword. A test title and a function may not share a name. `///` must touch the item below it.
 - Closures are parameters only: they cannot be stored in variables or fields. Give the parameter an effect row: `f: |f32| -> f32 from {}`.
 - No operator overloading: `a.add(b)`, `v.scale(s)`. No `.R32F` shorthand for struct constants (`rhi.Format.R32F`); enum variants do have it (`.Alpha`).

@@ -135,7 +135,7 @@ node tools/web-shot.mjs my_game build/web.png                         # must rep
 tools/pack.sh my_game "My Game"                                       # an app, and a zip for any static host
 ```
 
-The browser build runs on one thread, has no hardware ray tracing, no file system, and must be served over http or https to a browser with WebGPU. What takes 5 ms on eight cores can take 40 ms there:
+The browser build runs on one thread, or up to four where the host allows it (`references/web.md`), has no hardware ray tracing, no file system, and must be served over http or https to a browser with WebGPU. What takes 5 ms on eight cores can take 40 ms there:
 do heavy generation once at start, or bake it. Details and hosting: [references/web.md](references/web.md).
 
 ## 8. What the engine cannot do
