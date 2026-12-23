@@ -1,0 +1,198 @@
+namespace market
+
+// One picture of the game: what the player does, what is around them, what they see and hear.
+
+/// The mouse turns the camera while one walks about, and belongs to the windows otherwise.
+fn Game.catch_mouse(mut g: Game, want: bool) needs { rhi.Plat } {
+    let want = want && !g.hud.ui.touch && g.pilot.is_empty()
+    if want == g.caught { return }
+    if !g.app.headless { rhi.Plat.capture_mouse(if want { 1 } else { 0 }) }
+    g.caught = want
+}
+/// Where the player wants to go.
+fn Game.wished(mut g: Game, busy: bool) -> market_rules.Stride {
+    if g.hud.page == .Arrive { return market_rules.Stride { yaw: g.you.yaw } }
+    if !g.pilot.is_empty() { return g.steer() }
+    if busy { return market_rules.Stride { yaw: g.you.yaw } }
+    let q = g.hud.settings
+    let (cx, cy) = (g.actions.value("cam_x"), g.actions.value("cam_y"))
+    let flip = if q.invert_y { -1.0f32 } else { 1.0 }
+    if g.caught {
+        let k = 0.0010 + 0.0030 * q.sensitivity
+        g.you.turn(g.app.input.mouse_dx * k, g.app.input.mouse_dy * k * flip)
+    }
+    let speed = g.app.dt * (1.4 + 2.6 * q.sensitivity)
+    g.you.turn(cx * cx.abs() * speed, cy * cy.abs() * speed * 0.7 * flip)
+    g.you.reach = (g.you.reach - g.app.input.wheel * 0.35).clamp(1.8, 9.0)
+    let (x, y) = (g.actions.value("move_x") + g.fingers[0], g.actions.value("move_y") + g.fingers[1])
+    let far = std.f32.hypot(x, y)
+    // The camera swings round behind whoever walks without turning it by hand.
+    let still = g.app.input.mouse_dx.abs() + cx.abs() < 0.01
+    if still && far > 0.3 && (g.hud.ui.touch || cx != 0.0 || !g.caught) { g.you.look = market_rules.wrap(g.you.look + (x / far.max(1.0)) * -0.9 * g.app.dt) }
+    let stick = g.fingers[0] != 0.0 || g.fingers[1] != 0.0
+    g.you.stride(x, y, g.actions.held("run") || stick && far > 0.93)
+}
+/// A townsperson's rules at the wheel: one thought for every tick.
+fn Game.steer(mut g: Game) -> market_rules.Stride {
+    let near: Vec<(f32, f32)> = []
+    for m in g.scene.crowd.members { if m.seen.id != g.links[g.on].uid() && apart(m.seen.at, g.you.at) < 1.9 { near.push((m.seen.at.x, m.seen.at.z)) } }
+    g.walked += g.app.dt * 20.0
+    let me = g.oneself()
+    let hour = g.news.hour
+    let now = g.you.now
+    let ticks = g.walked.floor()
+    g.walked -= ticks
+    if ticks < 1.0 {
+        for p in g.pilot { return p.stride }
+    }
+    let ground = g.you.me.ground.clone()
+    let roads = std.mem.take(mut g.roads)
+    for p in mut g.pilot { for r in roads { for _ in 0..ticks.to_u32() {
+        p.tick += 1
+        let (goods, lit) = match me { .Some(s) => (s.goods, s.lit), .None => (0u8, false) }
+        let (s, w) = p.mind.think(ground, r, now, goods, lit, hour, p.tick, near)
+        p.stride = s
+        if w != .None { p.wish = w }
+    } } }
+    g.roads = roads
+    let out = market_rules.Stride {}
+    for p in g.pilot { out = p.stride }
+    // The camera follows softly.
+    g.you.look = market_rules.wrap(g.you.look + market_rules.wrap(g.you.yaw - g.you.look) * (1.0 - (-g.app.dt * 0.9).exp()))
+    out
+}
+/// One's own figure for the crowd: placed by oneself, the rest as the server has it.
+fn Game.oneself(g: Game) -> Option<Seen> {
+    let l = g.links[g.on]
+    let uid = l.uid()
+    if uid == 0 || !g.you.here { return .None }
+    let .Some(q) = l.latest(uid) else { return .None }
+    let f = [x.to_f32() for x in q]
+    let s = seen_from(uid, 0, f, q, g.place)
+    s.at = g.you.at
+    s.yaw = g.you.yaw
+    s.own = true
+    // What one tries on at the pier is seen at once.
+    if g.hud.page == .Arrive { s.look = g.hud.papers.look() } else { for e in l.present() { if e.0 == uid { s.look.figure = e.1 } } }
+    .Some(s)
+}
+/// The figure from the front, beside the arrival window.
+fn Game.portrait(g: Game) -> gfx.Camera {
+    let (sin, cos) = (g.you.yaw.sin(), g.you.yaw.cos())
+    let narrow = g.app.w < g.app.h
+    let (eye, aim) = if narrow { (v3(0.25, 1.5, -4.2), v3(0.0, 0.35, 0.0)) } else { (v3(0.1, 1.5, -3.5), v3(0.85, 1.02, 0.0)) }
+    gfx.Camera { eye: g.you.at.add(turned(eye, sin, cos)), target: g.you.at.add(turned(aim, sin, cos)), fov: 0.8 }
+}
+fn turned(p: math.Vec3, sin: f32, cos: f32) -> math.Vec3 { v3(p.x * cos + p.z * sin, p.y, p.z * cos - p.x * sin) }
+
+/// Who stands before one, near enough to shake hands; 0 is nobody.
+fn Game.partner(g: Game) -> u32 {
+    let (best, who): (f32, u32) = (market_rules.HANDSHAKE * 0.8, 0)
+    for m in g.scene.crowd.members {
+        if m.seen.own || !m.here { continue }
+        let d = apart(m.seen.at, g.you.at)
+        if d >= best { continue }
+        let to = market_rules.facing(m.seen.at.x - g.you.at.x, m.seen.at.z - g.you.at.z)
+        if market_rules.wrap(to - g.you.yaw).abs() < 0.9 { 
+            best = d
+            who = m.seen.id
+         }
+    }
+    who
+}
+fn Game.interface(mut g: Game, cam: gfx.Camera, me: Option<Seen>, here: bool) -> Wish needs { rhi.Plat } {
+    let near: Vec<u32> = []
+    for m in g.scene.crowd.members { if m.here && apart(m.seen.at, g.you.at) < NAMES_FROM + 3.0 { near.push(m.seen.id) } }
+    g.news.tick(mut g.links[g.on], near, g.app.dt)
+    let (goods, lamp, lit) = match me { .Some(s) => (s.goods, s.lamp, s.lit), .None => (0u8, 0u8, false) }
+    let body = g.you.me.body
+    let s = Scenery {
+        uid: g.links[g.on].uid(), goods, lamp, lit, deed: if here { market_rules.deed_at(body, goods, lit, g.news.hour) } else { .None }, near: if here { g.partner() } else { 0 }, words: g.gate.clone()
+        people: g.scene.crowd.members.len(), ping: g.links[g.on].ping(), online: g.on == 1, in_square: market_rules.in_square(body)
+    }
+    g.hud.frame(g.app.input, g.pad, g.app.w, g.app.h, g.app.dt, g.news, s, g.scene.crowd, Lookout.new(cam, g.app.w, g.app.h))
+}
+/// Does what was picked on the screen or pressed.
+fn Game.heed(mut g: Game, q: Wish, busy: bool, now: u64) needs { rhi.Plat, rhi.Net } {
+    g.fingers = [q.move_x, q.move_y]
+    g.you.turn(q.turn_x, q.turn_y)
+    for n in std.mem.take(mut g.news.notes) {
+        g.hud.toast(n.0, n.1)
+        for s in mut g.sound { s.note(n.0) }
+    }
+    if q.enter { return g.enter() }
+    if q.leave {
+        if g.on == 1 || rhi.Plat.is_web() != 0 {
+            g.part(now)
+            g.hud.page = .Arrive
+        } else { g.app.quit = true }
+        return
+    }
+    if q.changed {
+        for s in mut g.sound { s.levels(g.hud.settings) }
+        if g.hud.page != .Settings {
+            let _ = rhi.Plat.store_set(std.bytes.of_str("market.settings"), std.bytes.of_str(g.hud.settings.text()))
+            if g.hud.settings.quality != (match g.scene.quality { .Low => 0u64, .Medium => 1, .High => 2 }) { g.hud.ui.toast("The new quality begins with the next start", .Info, .Normal) }
+        }
+    }
+    let k = g.on
+    let act = q.act
+    let sign = q.sign
+    let say = q.say.clone()
+    let trade = q.trade.clone()
+    if !busy {
+        if g.actions.pressed("act") { act = true }
+        for n in 0..4u64 { if g.actions.pressed(["wave", "bow", "dance", "cheer"][n]) { sign = n.to_u32() + 1 } }
+        if g.actions.pressed("talk") { g.hud.talking = true }
+        if g.actions.pressed("quick") { g.hud.quick = true }
+        if g.actions.pressed("menu") { g.hud.page = .Pause }
+        if g.actions.pressed("trade") {
+            let n = g.partner()
+            if n != 0 { trade = .Some(market_rules.trade_mail(0, n, false, false)) }
+        }
+    }
+    for p in mut g.pilot {
+        match p.wish {
+            .Do => act = true
+            .Sign(a) => sign = a.code().to_u32()
+            .Say(n) => { say = QUICK[n.to_u64() % 8].clone() }
+            .None => {}
+        }
+        p.wish = .None
+    }
+    if act { let _ = g.links[k].tell(market_rules.ASK_DO, []) }
+    if sign > 0 {
+        let w = net.Writer.new()
+        w.put(sign.to_u64(), 3)
+        let _ = g.links[k].tell(market_rules.ASK_SIGN, w.finish())
+    }
+    if !say.is_empty() {
+        let w = net.Writer.new()
+        w.text(market_rules.tidy_words(say))
+        let _ = g.links[k].tell(market_rules.ASK_SAY, w.finish())
+    }
+    if trade is .Some(m) { let _ = g.links[k].tell(market_rules.ASK_TRADE, m) }
+}
+/// The evening goes on with the lantern hour: dusk while people trade, night when the lanterns rise.
+fn Game.evening(mut g: Game) {
+    let to: f32 = match g.news.hour { .Quiet => if g.news.left > 0.0 && g.news.left < 50.0 { 0.56 } else { 0.42 }, .Gather => 0.68, .Rise => 0.8 }
+    g.dusk += (to - g.dusk) * (1.0 - (-g.app.dt * 0.09).exp())
+}
+fn Game.hear_and_show(mut g: Game, cam: gfx.Camera) needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
+    g.evening()
+    let near: u64 = 0
+    for m in g.scene.crowd.members { if apart(m.seen.at, g.you.at) < 16.0 { near += 1 } }
+    for s in mut g.sound {
+        if g.news.struck { s.strike(g.news.hour) }
+        for id in g.news.spoke { for m in g.scene.crowd.members { if m.seen.id == id { s.speak(m.marks[3]) } } }
+        s.tick(g.you, cam, g.place.square, near, g.dusk, g.app.dt)
+    }
+    g.news.struck = false
+    g.news.spoke.clear()
+    let shot = Shot { cam, time: g.app.time, step: g.app.dt, dusk: g.dusk }
+    // A lantern by the camera for whoever looks at their new clothes.
+    if g.hud.page == .Arrive { shot.lights.push(gfx.Light { pos: cam.eye.lerp(g.you.at, 0.3).add(v3(0.0, 0.8, 0.0)), color: v3(5.0, 3.6, 2.3), range: 7.0 }) }
+    let c = g.scene.draw(mut g.frame, mut g.place, shot, g.app.w, g.app.h)
+    g.hud.paint.draw(mut g.hud.ui.canvas, mut c, .None)
+    let _ = c.submit()
+}

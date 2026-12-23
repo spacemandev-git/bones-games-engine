@@ -49,8 +49,11 @@ pub struct Login {
     /// The number of their account; 0 while the realm keeps no accounts, and then the world gives numbers itself.
     pub uid: u32 = 0
     pub name: str = ""
+    /// Nobody in particular: `uid` is a new one each time, from `FIRST_GUEST` on. That is a large number: do not multiply it.
+    pub guest: bool = false
     /// The account was made just now.
     pub fresh: bool = false
+    pub role: Role = .Player
     /// What the game's client sent along: with no accounts, all of its hello.
     pub extra: Vec<u8> = []
 }
@@ -67,6 +70,18 @@ pub trait World {
     fn mail(mut w: Self, mut s: net.Server, mut store: Store, uid: u32, m: net.Mail);
     /// One step. Inputs from `s.input(uid)`, results with `s.put`, what each sees with `s.look`, words with `s.tell(uid, call, data, reliable)`.
     fn tick(mut w: Self, mut s: net.Server, mut store: Store, tick: u32);
+    /// What the world wants done about people, asked for after every tick of a realm with accounts.
+    fn wishes(mut w: Self) -> Vec<Wish> { [] }
+}
+/// Things a world may want and cannot do itself. Who may ask for them in the game is the world's to decide: see `Login.role`. `uid` is always
+/// `Login.uid`, also when the world gave them another id.
+pub enum Wish {
+    /// Sends somebody away; they may come back.
+    Away { uid: u32, why: str }
+    /// Sends an account away and keeps it out for so many hours (0: lets it in again). With `address`, everybody who comes from there too.
+    Ban { uid: u32, hours: u64, why: str, address: bool = false }
+    /// From their next login on.
+    Role { uid: u32, role: Role }
 }
 
 struct Guest {
@@ -82,8 +97,14 @@ struct Guest {
     /// Probes, and where to.
     aside: Vec<(u64, Vec<u8>)> = []
     uid: u32 = 0
+    /// `Login.uid`; without accounts the same as `uid`.
+    account: u32 = 0
     session: net.Session
     hello: Vec<u8> = []
+    /// Of a realm with accounts: they were asked who they are; and who they are, with a ticket for coming back.
+    asked: bool = false
+    login: Option<Login> = .None
+    ticket: Vec<u8> = []
     inbox: Vec<Parcel> = []
     inbox_bytes: u64 = 0
     strange: u64 = 0
@@ -97,9 +118,9 @@ struct Guest {
 @derive(Copy) struct Claim { to: u64 = NOWHERE, began: u64 = 0, asked: u64 = 0 }
 struct Parcel { at: u64, from: u64, data: Vec<u8> }
 /// Turned away or lost, by reason.
-@derive(Copy) pub struct Refusals { pub full: u64 = 0, pub crowded: u64 = 0, pub by_world: u64 = 0, pub nonsense: u64 = 0, pub flooded: u64 = 0, pub slow: u64 = 0, pub silent: u64 = 0 }
+@derive(Copy) pub struct Refusals { pub full: u64 = 0, pub crowded: u64 = 0, pub by_world: u64 = 0, pub by_login: u64 = 0, pub nonsense: u64 = 0, pub flooded: u64 = 0, pub slow: u64 = 0, pub silent: u64 = 0 }
 /// Microseconds.
-@derive(Copy) struct Phases { hear: u64 = 0, world: u64 = 0, look: u64 = 0, seal: u64 = 0 }
+@derive(Copy) struct Phases { hear: u64 = 0, world: u64 = 0, look: u64 = 0, seal: u64 = 0, logins: u64 = 0 }
 
 /// The server without its sockets: `heard` takes what came in, `step` is one tick, and `out`, `Guest.out` and `hang_up` are what is to be done.
 struct Gate {
@@ -121,6 +142,8 @@ struct Gate {
     words: u64
     word_bytes: u64
     rate: u8
+    /// People come in when `Guest.login` says who they are.
+    accounts: bool
     welcomes: u64 = 0
     out: Vec<(u64, Vec<u8>)> = []
     hang_up: Vec<(u64, str)> = []
@@ -135,7 +158,7 @@ fn Gate.new(d: RealmDesc, secret: [u8; 32], entropy: [u8; 32], keys: (std.crypto
     Gate {
         porter: net.Porter.new(net.PorterDesc { game: d.game.clone(), version: d.version, per_address: std.num.max(d.per_address, 50), limits: d.limits }, secret, entropy), server: net.Server.new(net.ServerDesc { packet: std.num.min(d.server.packet, SNAPSHOT), ..d.server })
         where: std.SecureMap.with_key<u64, u64>(keys.0), homes: std.SecureMap.with_key<u64, u64>(keys.0), places: std.SecureMap.with_key<u64, u64>(keys.1)
-        players: d.players, per_address: d.per_address, snapshot_every: std.num.max(d.snapshot_every, 1), rate: d.tick_rate.to_u8()
+        players: d.players, per_address: d.per_address, snapshot_every: std.num.max(d.snapshot_every, 1), rate: d.tick_rate.to_u8(), accounts: d.accounts is .Some(_)
         words: std.num.max(d.words.to_u64() * 1000 / d.tick_rate.to_u64(), 1), word_bytes: std.num.max(d.word_bytes.to_u64() / d.tick_rate.to_u64(), 1)
     }
 }
@@ -234,7 +257,10 @@ fn Gate.out_of_world<W: World>(mut g: Gate, mut w: W, mut store: Store, i: u64) 
 }
 fn Gate.admit<W: World>(mut g: Gate, mut w: W, mut store: Store, i: u64, now: u64) {
     let hello = std.mem.take(mut g.guests[i].hello)
-    if g.inside >= g.players {
+    let who = std.mem.replace(mut g.guests[i].login, Option<Login>.None) ?? Login { extra: hello }
+    // Whoever takes over from themselves needs no other place.
+    let twice = who.uid != 0 && g.guests.any({ v => v.uid != 0 && v.account == who.uid })
+    if g.inside >= g.players && !twice {
         g.refused.full += 1
         g.send_off(i, now, GATE_LATER, "The world is full.")
         return
@@ -243,7 +269,7 @@ fn Gate.admit<W: World>(mut g: Gate, mut w: W, mut store: Store, i: u64, now: u6
         g.send_off(i, now, GATE_LATER, g.shut.clone())
         return
     }
-    match W.admit(mut w, mut store, Login { extra: hello }) {
+    match W.admit(mut w, mut store, who) {
         .Err(why) => {
             g.refused.by_world += 1
             g.send_off(i, now, GATE_NO, why)
@@ -254,6 +280,7 @@ fn Gate.admit<W: World>(mut g: Gate, mut w: W, mut store: Store, i: u64, now: u6
                 g.send_off(k, now, GATE_TWICE, "You came in from somewhere else.")
             } }
             g.guests[i].uid = uid
+            g.guests[i].account = if who.uid != 0 { who.uid } else { uid }
             g.guests[i].words = 2 * g.words * g.rate.to_u64()
             g.guests[i].word_bytes = (g.word_bytes * g.rate.to_u64()).to_i64()
             g.inside += 1
@@ -261,12 +288,66 @@ fn Gate.admit<W: World>(mut g: Gate, mut w: W, mut store: Store, i: u64, now: u6
             note.push_byte(GATE_IN)
             note.push_u32_le(uid)
             note.push_byte(g.rate)
+            if g.accounts {
+                let ticket = std.mem.take(mut g.guests[i].ticket)
+                note.push_byte(ticket.len().to_u8())
+                note.push_bytes(ticket)
+                note.push_str(who.name)
+            }
             let _ = g.guests[i].session.tell(CALL_GATE, note, true)
             // From here on the server knows them, so that `enter` can already tell them something.
             g.server.look(uid, 0.0, 0.0)
             W.enter(mut w, mut g.server, mut store, uid)
         }
     }
+}
+/// Asks everybody new who they are, and takes the answers that are there: those come in with the next tick.
+fn Gate.ask(mut g: Gate, mut a: Accounts, mut store: Store, desk: LoginDesk, now: u64) {
+    for i in 0..g.guests.len() {
+        if g.guests[i].asked || g.guests[i].parting != 0 || !(g.guests[i].session.state is .Open) { continue }
+        g.guests[i].asked = true
+        let hello = std.mem.take(mut g.guests[i].hello)
+        if g.shut.is_empty() { a.ask(mut store, desk, g.guests[i].session.id.to_u64(), g.guests[i].share, g.guests[i].session.caller, hello) } else { g.send_off(i, now, GATE_LATER, g.shut.clone()) }
+    }
+    for r in move a.answers(mut store, desk) {
+        // Who went away meanwhile is not there any more.
+        let i = g.where.get_cloned(r.0) ?? continue
+        match r.1 {
+            .In { who, ticket } => {
+                g.guests[i].login = .Some(who)
+                g.guests[i].ticket = ticket
+            }
+            .No(why) => {
+                g.refused.by_login += 1
+                g.send_off(i, now, GATE_NO, why)
+            }
+            .Later(why) => {
+                g.refused.by_login += 1
+                g.send_off(i, now, GATE_LATER, why)
+            }
+        }
+    }
+}
+/// Does what the world wants done about people. Those who were let in and are not in the world yet are sent away too.
+fn Gate.grant<W: World>(mut g: Gate, mut w: W, mut store: Store, now: u64, wall: u64) {
+    for x in W.wishes(mut w) {
+        match x {
+            .Away { uid, why } => g.away(mut w, mut store, now, uid, why)
+            .Ban { uid, hours, why, address } => {
+                let until = if hours == 0 { 0 } else { wall + std.num.min(hours, 876000) * 3600 }
+                let _ = ban(mut store, uid, until, why)
+                for v in g.guests { if address && v.uid != 0 && v.account == uid { ban_address(mut store, v.share, until, why) } }
+                if hours != 0 { g.away(mut w, mut store, now, uid, why) }
+            }
+            .Role { uid, role } => { let _ = give_role(mut store, uid, role) }
+        }
+    }
+}
+fn Gate.away<W: World>(mut g: Gate, mut w: W, mut store: Store, now: u64, uid: u32, why: str) {
+    for i in 0..g.guests.len() { if g.guests[i].uid != 0 && g.guests[i].account == uid || g.guests[i].login is .Some(l) && l.uid == uid {
+        g.out_of_world(mut w, mut store, i)
+        g.send_off(i, now, GATE_NO, why)
+    } }
 }
 /// One tick, in three parts between which `heard` may take in more: hears everybody and lets the world take its step,
 fn Gate.step<W: World>(mut g: Gate, mut w: W, mut store: Store, now: u64) needs { std.tasks.Tasks } {
@@ -359,9 +440,16 @@ fn Gate.attend<W: World>(mut g: Gate, mut w: W, mut store: Store, i: u64, now: u
         g.guests[i].parting = std.num.max(now, 1)
         return
     }
-    if g.guests[i].uid == 0 && g.guests[i].session.state is .Open { g.admit(mut w, mut store, i, now) }
+    if g.guests[i].uid == 0 && g.guests[i].session.state is .Open && (!g.accounts || g.guests[i].login is .Some(_)) { g.admit(mut w, mut store, i, now) }
     let uid = g.guests[i].uid
-    if uid == 0 { return }
+    if uid == 0 {
+        // Still waiting for the answer to their login: they may talk, but not without end.
+        if g.guests[i].session.mail.len() > MAIL_MOST {
+            g.refused.flooded += 1
+            g.send_off(i, now, GATE_NO, "Too many messages.")
+        }
+        return
+    }
     let most = 2 * g.words * g.rate.to_u64()
     g.guests[i].words = std.num.min(g.guests[i].words + g.words, most)
     g.guests[i].word_bytes = std.num.min(g.guests[i].word_bytes + g.word_bytes.to_i64(), (g.word_bytes * g.rate.to_u64()).to_i64())

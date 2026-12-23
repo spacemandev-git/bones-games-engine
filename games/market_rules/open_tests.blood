@@ -1,0 +1,114 @@
+namespace market_rules
+
+// Holes that are known and still open, each shown by a test that passes as long as it is there ("open: ..."). Whoever closes one turns
+// its last assertion round. The other tests here are attacks that lead nowhere.
+
+fn come(mut t: Town, mut s: net.Server, key: u64, name: str) -> u32 {
+    match t.admit(greeting(key, name)) {
+        .Ok(uid) => {
+            t.enter(mut s, uid)
+            uid
+        }
+        .Err(_) => 0
+    }
+}
+fn coins_of(t: Town, uid: u32) -> u32 { match t.market.find(uid) { .Some(i) => t.market.people[i].coins, .None => 0 } }
+fn trade(mut t: Town, mut s: net.Server, uid: u32, what: u64, n: u32) { t.mail(mut s, uid, net.Mail { from: uid, call: ASK_TRADE, reliable: true, data: trade_mail(what, n, false, false) }) }
+
+test "open: a stranger with many secrets makes the market forget everybody who is not there" {
+    let (t, s) = small_town(0)
+    let ann = come(mut t, mut s, 1, "Ann")
+    if t.market.find(ann) is .Some(i) { assert t.market.pay(.None, .Some(i), 500) }
+    t.leave(mut s, ann)
+    let logins: u64 = 0
+    while t.guests.any({ g => g.uid == ann }) && logins < 30000 {
+        let uid = come(mut t, mut s, 1000 + logins, "x")
+        t.leave(mut s, uid)
+        s.outbox.clear()
+        t.market.out.clear()
+        t.changed.clear()
+        logins += 1
+    }
+    let again = come(mut t, mut s, 1, "Ann")
+    assert logins == MOST_KEPT && again != ann && coins_of(t, again) == FIRST_COINS
+}
+test "open: every new secret brings six coins to whoever makes it up" {
+    let (t, s) = small_town(0)
+    let main = come(mut t, mut s, 1, "Main")
+    let .Some(m) = t.market.find(main) else { assert false; return }
+    let at = t.market.people[m].body
+    for k in 0..100u64 {
+        let mule = come(mut t, mut s, 100 + k, "x")
+        if t.market.find(mule) is .Some(i) { t.market.people[i].body = at }
+        trade(mut t, mut s, mule, 0, main)
+        trade(mut t, mut s, main, 0, mule)
+        trade(mut t, mut s, mule, 1, 6)
+        trade(mut t, mut s, mule, 2, 2)
+        trade(mut t, mut s, main, 2, 2)
+        t.leave(mut s, mule)
+        for n in 0..12u32 { t.tick(mut s, n) }
+        s.outbox.clear()
+    }
+    assert coins_of(t, main) == 101 * FIRST_COINS
+}
+test "open: one person keeps another from trading with anybody" {
+    let (t, s) = small_town(0)
+    let (a, b, foe) = (come(mut t, mut s, 1, "Ann"), come(mut t, mut s, 2, "Bo"), come(mut t, mut s, 3, "Foe"))
+    for id in [a, b, foe] { if t.market.find(id) is .Some(i) { t.market.people[i].body = Body { x: 0.0, z: 48.0 } } }
+    let (free, tables, opened): (u64, u64, u64) = (0, 0, 0)
+    for n in 0..1200u32 {
+        // Ann walks off at once, and asks Bo; Bo asks Ann. The foe asks Ann ten times a second.
+        if n % 2 == 0 { trade(mut t, mut s, foe, 0, a) }
+        if n % 10 == 5 {
+            trade(mut t, mut s, a, 3, 0)
+            if n % 2 == 1 { trade(mut t, mut s, foe, 0, a) }
+        }
+        if n % 10 == 7 { trade(mut t, mut s, a, 0, b) }
+        if n % 10 == 8 { trade(mut t, mut s, b, 0, a) }
+        for q in t.market.out { if q.to == a && q.word is .Deal { tables += 1 } }
+        t.tick(mut s, n)
+        for w in s.outbox { if w.to == a && w.call == TELL_DEAL { tables += 1 } }
+        s.outbox.clear()
+        if t.market.deals.any({ d => d.opened && (d.ids[0] == b || d.ids[1] == b) }) { opened += 1 }
+        if t.market.find(a) is .Some(i) { if t.market.people[i].deal == 0 { free += 1 } }
+    }
+    assert free < 120 && opened == 0 && tables > 300
+}
+test "open: coming in again gives five more sentences" {
+    let (t, s) = small_town(0)
+    let (a, b) = (come(mut t, mut s, 1, "Ann"), come(mut t, mut s, 2, "Bo"))
+    let said: u64 = 0
+    let w = net.Writer.new()
+    w.text("buy my gold")
+    let words = w.finish()
+    for n in 0..200u32 {
+        if n % 10 == 0 {
+            t.leave(mut s, a)
+            a = come(mut t, mut s, 1, "Ann")
+        }
+        for id in [a, b] { if t.market.find(id) is .Some(i) { t.market.people[i].body = Body { x: 0.0, z: 48.0 } } }
+        t.market.near.sort(t.market.people)
+        t.mail(mut s, a, net.Mail { from: a, call: ASK_SAY, reliable: true, data: words.clone() })
+        t.tick(mut s, n)
+        for q in s.outbox { if q.to == b && q.call == TELL_HEARD { said += 1 } }
+        s.outbox.clear()
+    }
+    assert said == 100
+}
+test "open: names that look the same, letters that nobody sees" {
+    let (t, s) = small_town(0)
+    let names: Vec<str> = []
+    for (k, n) in [(1u64, "Ann"), (2u64, "\u{410}nn"), (3u64, "ann"), (4u64, "Ann 2"), (5u64, "Ann-"), (6u64, "Ann"), (7u64, "Il"), (8u64, "lI")] {
+        let id = come(mut t, mut s, k, n)
+        if t.market.find(id) is .Some(i) { names.push(t.market.people[i].name.clone()) }
+    }
+    let unseen: Vec<str> = []
+    for c in [0xadu32, 0x34f, 0x61c, 0x115f, 0x1160, 0x17b4, 0x180e, 0x200b, 0x202e, 0x2066, 0x2800, 0x3164, 0xfe0f, 0xfff9, 0xffa0, 0x1d173, 0xe0000, 0xe0001, 0x300, 0x20dd] {
+        if tidy_words("a${std.text.from_scalar(c)}b").len() > 3 { unseen.push("$c") }
+    }
+    let pile = "a"
+    for _ in 0..119u32 { pile.push(std.text.from_scalar(0x300)) }
+    // Six people whom nobody can tell apart at a glance, and signs that leave no mark or pile up over the lines above.
+    assert names[1] == "\u{410}nn" && names[2] == "ann" && names[3] == "Ann 2" && names[5] == "Ann 3" && names[7] == "lI"
+    assert unseen.len() == 16 && tidy_words(pile).len() == 1 + 2 * 119
+}

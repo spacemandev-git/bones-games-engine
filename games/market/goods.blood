@@ -1,0 +1,228 @@
+namespace market
+
+// Wares, signs, garlands and lanterns: what people carry, buy and let go.
+
+/// A paper lantern on its way up.
+@derive(Copy) struct Rise { from: math.Vec3, born: f64, id: u32 }
+const RISES: f64 = 75.0
+const MOST_RISING: u64 = 600
+/// Lanterns look smaller in the hand than they are in the sky.
+const HELD: f32 = 0.75
+/// Paper of the painted lanterns, 1 to 6.
+pub const PAINTS: [(str, u32); 6] = [("Poppy", 0xff3a20), ("Marigold", 0xff8a18), ("Primrose", 0xffc84a), ("Fern", 0x5fd45a), ("Tide", 0x3aa0ff), ("Heather", 0xc060ff)]
+
+pub struct Goods {
+    crates: Vec<u32> = []
+    sky: u32 = 0
+    belts: Vec<u32> = []
+    rising: Vec<Rise> = []
+    /// Who held a burning lantern in the picture before, and where: in the order of their numbers.
+    held: Vec<(u32, math.Vec3)> = []
+    /// Crates on the quay as the server says; before it does, some.
+    pub piles: [u32; 4] = [18, 18, 18, 18]
+}
+/// A model with two coarser ones for the distance.
+fn stepped(mut b: gfx.Batch, name: str, text: str, settings: str, mut problems: Vec<str>) -> u32 needs { rhi.Host, std.tasks.Tasks } {
+    let m = made(name, text, settings, mut problems)
+    let levels: Vec<gfx.Level> = [gfx.Level { model: m.clone() }]
+    for l in model.lods(m, [0.3, 0.07]) { levels.push(gfx.Level { model: l.clone() }) }
+    b.add_levels(levels, gfx.Far.NONE)
+}
+pub fn Goods.new(mut b: gfx.Batch, p: Place, mut problems: Vec<str>) -> Goods needs { rhi.Host, std.tasks.Tasks } {
+    let g = Goods {}
+    for k in 0..4u64 { g.crates.push(stepped(mut b, market_rules.GOODS[k + 1], [FISH, CLOTH, SPICE, FRUIT][k], "", mut problems)) }
+    g.sky = stepped(mut b, "lantern", SKY_LAMP, "", mut problems)
+    for q in PAINTS { g.belts.push(stepped(mut b, q.0, BELT_LAMP.replace("#ff6a2a", "#${hex(q.1)}"), "", mut problems)) }
+    // What a stall wants hangs over it; what lies on the quay is said behind the pile.
+    for e in 1..6u32 {
+        let sign = b.add(made("sign", BOARD, "emblem=$e post=0", mut problems))
+        let at: Vec<math.Mat4> = []
+        for k in 0..market_rules.STALLS.len() + 1 {
+            let s = if k < market_rules.STALLS.len() { market_rules.STALLS[k] } else { market_rules.LAMP_STALL }
+            let wants = if k < market_rules.STALLS.len() { (k % 4 + 1).to_u32() } else { 5 }
+            if wants != e { continue }
+            let front = v3(s.2.sin(), 0.0, s.2.cos())
+            let turn = math.Quat.from_rotation_y(s.2)
+            at.push(math.Mat4.from_rotation_translation(turn, v3(s.0, p.floor(s.0, s.1) + 1.95, s.1).add(front.scale(-1.1)).add(turn.mul_vec3(v3(-0.39, 0.0, 0.0)))))
+        }
+        if !at.is_empty() { let _ = b.place(sign, at, []) }
+        if e < 5 {
+            let q = PILE_AT[(e - 1).to_u64()]
+            let post = b.add(made("board", BOARD, "emblem=$e post=1", mut problems))
+            // Its face looks towards whoever comes for a crate.
+            let _ = b.place(post, [math.Mat4.from_rotation_translation(math.Quat.from_rotation_y(3.14159), v3(q.0 + 1.5, QUAY_Y + 0.02, q.1 + 2.42))], [])
+        }
+    }
+    g.string_up(mut b, p)
+    g
+}
+fn hex(c: u32) -> str {
+    let s = ""
+    for k in 0..6u32 { s.push("0123456789abcdef"[(c >> (20 - k * 4) & 15).to_u64()..][0..1]) }
+    s
+}
+
+/// Everything of the frame that is not a person: crates in arms and on the quay, lanterns in hands, at belts and in the air.
+pub fn Goods.show(mut g: Goods, mut b: gfx.Batch, crowd: Crowd, eye: math.Vec3, time: f64, mut lights: Vec<gfx.Light>) {
+    for k in 0..4u64 {
+        let q = PILE_AT[k]
+        for n in 0..std.num.min(g.piles[k], 30) {
+            let (layer, row, col) = (n / 15, n / 5 % 3, n % 5)
+            let d = chance(n + k.to_u32() * 40, 5) - 0.5
+            // The front row goes last, so that a pile gets lower from the front.
+            let at = v3(q.0 - 1.28 + col.to_f32() * 0.62 + d * 0.03, QUAY_Y + 0.03 + layer.to_f32() * (if k == 1 { 0.245f32 } else { 0.21 }), q.1 + 2.15 - row.to_f32() * 0.46)
+            b.push(g.crates[k], math.Mat4.from_scale_rotation_translation(math.Vec3.splat(1.12), math.Quat.from_rotation_y(d * 0.16 + (if n % 2 == 0 { 0.0 } else { 3.14159 })), at))
+        }
+    }
+    let near: Vec<(f32, math.Vec3, math.Vec3, f32)> = []
+    let held: Vec<(u32, math.Vec3)> = []
+    let old: u64 = 0
+    for m in crowd.members {
+        if m.far > 110.0 { continue }
+        let turn = math.Quat.from_rotation_y(m.seen.yaw)
+        if m.seen.goods > 0 && m.seen.goods < 5 && m.mix.laden > 0.35 && m.drawn { b.push(g.crates[m.seen.goods.to_u64() - 1], math.Mat4.from_rotation_translation(turn, m.marks[0].add(v3(0.0, 0.03, 0.0)))) }
+        if m.seen.lamp > 0 && m.seen.lamp < 7 && m.drawn && m.far < 60.0 {
+            // It swings a little with the steps.
+            let swing = math.Quat.from_rotation_x((m.phase * 6.2832).sin() * 0.05 * m.speed.min(4.0))
+            b.push(g.belts[m.seen.lamp.to_u64() - 1], math.Mat4.from_rotation_translation(turn.mul(swing), m.marks[2]))
+            if m.far < 16.0 { near.push((m.far + 6.0, m.marks[2].add(v3(0.0, -0.12, 0.0)), warm(PAINTS[m.seen.lamp.to_u64() - 1].1), 2.4)) }
+        }
+        if m.seen.lit {
+            let at = m.marks[1].add(v3(0.0, -0.02, 0.0))
+            held.push((m.seen.id, at))
+            if m.drawn { b.push(g.sky, math.Mat4.from_scale_rotation_translation(math.Vec3.splat(HELD), turn, at)) }
+            if m.far < 40.0 { near.push((m.far, at.add(v3(0.0, 0.25, 0.0)), v3(5.5, 2.5, 0.8), 6.0)) }
+        }
+    }
+    // Whoever held one and holds none now has let it go.
+    for h in g.held {
+        while old < held.len() && held[old].0 < h.0 { old += 1 }
+        if old < held.len() && held[old].0 == h.0 { continue }
+        if crowd.has(h.0) && g.rising.len() < MOST_RISING { g.rising.push(Rise { from: h.1, born: time, id: h.0 }) }
+    }
+    g.held = held
+    g.rising.retain { r => time - r.born < RISES && time >= r.born }
+    for r in g.rising {
+        let at = r.at((time - r.born).to_f32())
+        b.push(g.sky, math.Mat4.from_scale_rotation_translation(math.Vec3.splat(at.1), math.Quat.from_rotation_y(chance(r.id, 8) * 6.0).mul(math.Quat.from_rotation_x((time.to_f32() * 0.9 + r.id.to_f32()).sin() * 0.06)), at.0))
+        let d = apart(at.0, eye)
+        if d < 40.0 { near.push((d, at.0.add(v3(0.0, 0.25, 0.0)), v3(5.5, 2.5, 0.8), 7.0)) }
+    }
+    near.sort_by { a, b => if a.0 < b.0 { .Less } else if a.0 > b.0 { .Greater } else { .Equal } }
+    for q in near {
+        if lights.len() >= 28 { break }
+        lights.push(gfx.Light { pos: q.1, color: q.2, range: q.3 })
+    }
+}
+/// Where a lantern is after `t` seconds, and how large: it hangs back, then the warm air takes it and the evening wind.
+fn Rise.at(r: Rise, t: f32) -> (math.Vec3, f32) {
+    let (a, b, c) = (chance(r.id, 6), chance(r.id, 7), chance(r.id, 9))
+    let climb = 0.75 + 0.5 * a
+    let up = climb * t * t / (t + 3.0)
+    let wind = t * t / (t + 14.0) * (0.45 + 0.3 * b)
+    let sway = 0.35 * (t * 0.5).min(1.0)
+    (r.from.add(v3(wind + sway * (t * 0.7 + a * 6.0).sin(), up, wind * 0.36 * (c * 2.0 - 1.0) + wind * 0.3 + sway * (t * 0.55 + b * 6.0).cos() - sway)), (HELD + (1.0 - HELD) * soft(0.0, 6.0, t)) - soft(RISES.to_f32() - 8.0, RISES.to_f32(), t) * 0.98)
+}
+/// Painted paper lets most of the candle's own colour through.
+fn warm(c: u32) -> math.Vec3 { town.rgb(c).scale(0.2).add(v3(0.42, 0.23, 0.09)) }
+
+/// Strings of paper lamps: from house to house over the square and the streets, and from post to post along the water.
+fn Goods.string_up(mut g: Goods, mut b: gfx.Batch, p: Place) needs { rhi.Host } {
+    let spans: Vec<(math.Vec3, math.Vec3)> = []
+    let c = p.square
+    let round: Vec<Option<math.Vec3>> = []
+    for k in 0..18u32 {
+        let a = k.to_f32() * 6.28318 / 18.0
+        round.push(p.wall_from(v3(c.x, p.floor(c.x, c.z) + 6.3, c.z), v3(a.sin(), 0.0, a.cos()), 10.0, 34.0))
+    }
+    for k in 0..18u64 { for hop in [5u64, 6] { if (k + hop) % 2 == 0 { if round[k] is .Some(q) { if round[(k + hop) % 18] is .Some(r) { spans.push((q, r)) } } } } }
+    for r in p.town.roads { for i in 1..r.points.len() {
+        if i % 9 != 4 { continue }
+        let q = r.points[i]
+        if apart(q, c) < 24.0 || q.z > QUAY_Z0 - 3.0 || q.length() > 95.0 { continue }
+        let d = flat(q.sub(r.points[i - 1])).normalize_or_zero()
+        let from = v3(q.x, p.floor(q.x, q.z) + 5.0, q.z)
+        if p.wall_from(from, v3(-(d.z), 0.0, d.x), 1.0, 11.0) is .Some(a) { if p.wall_from(from, v3(d.z, 0.0, -(d.x)), 1.0, 11.0) is .Some(e) { spans.push((a, e)) } }
+    } }
+    let posts = [-58.0f32, -43.0, -14.5, 0.0, 14.5, 41.0, 58.0]
+    for k in 1..posts.len() { if posts[k] - posts[k - 1] < 18.0 { spans.push((v3(posts[k - 1], QUAY_Y + 3.05, 55.6), v3(posts[k], QUAY_Y + 3.05, 55.6))) } }
+    let k: u64 = 0
+    while k < spans.len() {
+        let (cord, bulbs) = (geo.Mesh { name: "garland" }, geo.Mesh { name: "bulbs" })
+        for n in k..std.num.min(k + 6, spans.len()) { garland(mut cord, mut bulbs, spans[n].0, spans[n].1, n.to_u32()) }
+        let _ = b.place(b.add_mesh(cord, geo.Material { albedo: math.Vec3.ONE, rough: 0.9, translucency: 0.4, double_sided: true }), [math.Mat4.IDENTITY], [])
+        let _ = b.place(b.add_mesh(bulbs, geo.Material { albedo: v3(0.9, 0.6, 0.3), rough: 0.5, emissive: v3(3.0, 1.35, 0.36) }), [math.Mat4.IDENTITY], [])
+        k += 6
+    }
+}
+/// The light the garlands give, for the town's own list of lamps.
+pub fn Place.hang_lamps(mut p: Place) {
+    let c = p.square
+    let y = p.floor(c.x, c.z)
+    for k in 0..6u32 {
+        let a = k.to_f32() * 1.0472 + 0.3
+        p.town.lamps.push(town.Lamp { pos: v3(c.x + a.sin() * 9.0, y + 4.6, c.z + a.cos() * 9.0), color: v3(9.0, 4.9, 1.9), range: 11.0 })
+    }
+    for s in market_rules.STALLS { p.town.lamps.push(town.Lamp { pos: v3(s.0 - s.2.sin() * 0.75, p.floor(s.0, s.1) + 2.0, s.1 - s.2.cos() * 0.75), color: v3(6.0, 3.3, 1.3), range: 5.5 }) }
+    for q in PILE_AT { p.town.lamps.push(town.Lamp { pos: v3(q.0, QUAY_Y + 3.0, q.1 + 0.4), color: v3(7.0, 3.8, 1.5), range: 8.0 }) }
+}
+/// The first wall from `at` along `d`, a little before it; none when there is none between `least` and `most` metres.
+fn Place.wall_from(p: Place, at: math.Vec3, d: math.Vec3, least: f32, most: f32) -> Option<math.Vec3> {
+    let t: f32 = least
+    while t < most {
+        let q = at.add(d.scale(t))
+        for r in p.town.rooms {
+            let l = math.Quat.from_rotation_y(-r.yaw).mul_vec3(q.sub(r.centre))
+            if l.x.abs() < r.half.x + 0.25 && l.z.abs() < r.half.z + 0.25 && l.y.abs() < r.half.y + 0.6 { return .Some(at.add(d.scale(t - 0.1))) }
+        }
+        t += 0.2
+    }
+    .None
+}
+fn garland(mut cord: geo.Mesh, mut bulbs: geo.Mesh, p: math.Vec3, q: math.Vec3, seed: u32) {
+    let long = apart(p, q)
+    let n = std.num.max((long / 0.42).to_u32() / 4 * 4, 8)
+    let across = flat(q.sub(p)).normalize_or_zero()
+    let side = v3(-(across.z), 0.0, across.x)
+    let drop = (long * 0.055).min(1.6)
+    let last = p
+    for i in 0..=n {
+        let u = i.to_f32() / n.to_f32()
+        let at = p.lerp(q, u).sub(v3(0.0, 4.0 * u * (1.0 - u) * drop, 0.0))
+        if i > 0 { ribbon(mut cord, last, at, 0.011, side, town.rgb(0x5a4630)) }
+        if i > 0 && i < n { if i % 4 == 2 { bulb(mut bulbs, at) } else {
+            let c = town.rgb([0xb03028u32, 0xe0a030, 0xe8dcc0, 0x2f6a6a][((i + seed) % 4).to_u64()])
+            let (a, d, e) = (at.sub(across.scale(0.105)), at.add(across.scale(0.105)), at.add(v3(0.0, -0.27, 0.0)).add(side.scale(0.02)))
+            let v = cord.vertex_count().to_u32()
+            for w in [a, d, e] {
+                let _ = cord.add(w, side, 0.0, 0.0)
+                for x in [c.x, c.y, c.z, 1.0f32] { cord.color.push(x) }
+            }
+            cord.tri(v, v + 2, v + 1)
+        } }
+        last = at
+    }
+}
+fn bulb(mut m: geo.Mesh, at: math.Vec3) {
+    let b = geo.sphere(0.085, 12)
+    let from = m.vertex_count().to_u32()
+    for k in 0..b.vertex_count() {
+        let v = b.at(k)
+        let _ = m.add(v3(v.x, v.y * 1.25 - 0.14, v.z).add(at), b.normal_at(k), 0.0, 0.0)
+    }
+    for k in b.idx { m.idx.push(k + from) }
+}
+/// A four-sided cord between two points.
+fn ribbon(mut m: geo.Mesh, a: math.Vec3, b: math.Vec3, r: f32, side: math.Vec3, c: math.Vec3) {
+    let along = b.sub(a).normalize_or_zero()
+    for o in [side, math.Vec3.Y, side.scale(-1.0), v3(0.0, -1.0, 0.0)] {
+        let w = along.cross(o).scale(r)
+        let v = m.vertex_count().to_u32()
+        for q in [a.add(o.scale(r)).sub(w), a.add(o.scale(r)).add(w), b.add(o.scale(r)).add(w), b.add(o.scale(r)).sub(w)] {
+            let _ = m.add(q, o, 0.0, 0.0)
+            for x in [c.x, c.y, c.z, 1.0f32] { m.color.push(x) }
+        }
+        m.tri(v, v + 2, v + 1)
+        m.tri(v, v + 3, v + 2)
+    }
+}
