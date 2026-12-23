@@ -52,6 +52,24 @@ picture of hairs (no file); the nearest level has 320 narrow ones and 120 single
 Tails, braids and hair longer than 0.15 swing on joints (`pony1..3`, `braid_l1..3`, `braid_r1..3`, `hair_l1..2`, `hair_r1..2`, `hair_b1..2`) and are kept off chest and arms.
 Fur (`fur on=beard|mane|brow|cheeks|trunk|arms|legs`) and plumes are bands of the same picture; `Root.long` shortens a tuft of your own `tufts`.
 
+**`look painted`.** A line of its own in the recipe: smooth, strong shapes in materials that look painted by hand, without a picture file.
+`courier`, `falconer` and `ferryman` are three to start from. Body, hands and trousers are modelled in clay without a seam, cloth is cut to an outline with a
+thick edge, and light and shade are partly painted into the colours. Its own words, each with good defaults:
+
+| | |
+| --- | --- |
+| `hands` `skin low=1.22` | five clay fingers; bare skin of trunk and arms from that height up (what clothes hide need not be there) |
+| `hair style=swept` | `swept` `bun` `crop`: a few big locks. `locks` `long` `wide` `full` `flick` `sweep` (-1, 1), hairline `front` `sides` `back`, `seed` |
+| `beard long=0.06` | follows the jaw, leaves the mouth free |
+| `tunic` `bodice from=1.1` | without sleeves. `neck` `vee` `cap` `hem` `loose` (folds) `blouse` (how far it hangs over the belt) `ease` `seed`; a tunic also has a skirt to `low`, with `slits` (0 to 3), `gap` `folds` `depth` `flare` |
+| `trousers` `boots` | gathered below the knee: `full` `low` `top`; `top` `cuff` `trim` `wrap=1` (bands wound round) |
+| `wraps on=both` `scarf` `sash` | `from` `to` `turns` `second` `thick`; `size` `drop`; `at` `wide` `side`, with a loose end that swings |
+| `belt` `pouch` | `at` `wide` `ease` `tilt` `buckle` (its angle); two belts are two lines |
+| `ring on=l at=0.13` `necklace` `targe on=l` `dagger side=-1.3` | jewellery, a small shield, a dagger in its sheath |
+
+Words without a painted shape (`cloak`, `fur`, `pack` …) are the usual ones. `cast_view` shows them in a wood with `PLACE=wood`.
+The clay is skinned with surface nets (S. Gibson, 1998) and evened out after G. Taubin (1995).
+
 `hero.repaint(mut batch, other)` dresses an actor in the colours of the same character made again, without new GPU memory.
 
 | | triangles near / middle / far | made in |
@@ -64,6 +82,9 @@ Fur (`fur on=beard|mane|brow|cheeks|trunk|arms|legs`) and plumes are bands of th
 | fox | 60,244 / 20,264 / 8,474 | 16 ms |
 | giant | 56,370 / 17,508 / 7,758 | 15 ms |
 | keeper | 56,294 / 19,418 / 7,242 | 14 ms |
+| courier | 48,458 / 18,822 / 9,010 | 44 ms |
+| falconer | 44,558 / 17,328 / 8,642 | 40 ms |
+| ferryman | 47,312 / 18,094 / 8,786 | 47 ms |
 
 Measured natively with all three levels together (`curls` and `coils` take 5 ms more); `step` cuts it into small pieces. Levels change at `hero.levels`, in heights of the character.
 

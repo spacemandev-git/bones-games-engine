@@ -28,6 +28,8 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - `cast`: five low-poly heroes, `fighter`, `archer`, `mender`, `veteran` and `smith`, and recipe words for their gear: belts with buckles, pouches, harness, shoulder plates, quilted panels, cloak, hood, scarf, apron, braid, scabbard, quiver and more
 - `cast`: `Fighter` moves a character with sword, axe, hammer, bow or staff: it draws and stows, stands ready, strikes, blocks, leaps, looses arrows that fly, casts, and tells the game when a blow lands. [`games/heroes`](games/heroes/README.md) shows all of it.
 - `cast`: people in clear flat planes. The line `look facet` in a recipe builds them on the same skeleton with the same moves; `wayfarer` and `wanderer` are two to start from, and [the README](engine/cast/README.md) lists the functions for gear and haircuts of your own.
+- `cast`: people that look painted by hand. The line `look painted` in a recipe gives smooth, strong shapes, big sculpted locks, cloth with thick edges and folds, and brushed light; `courier`, `falconer` and `ferryman` are three to start from, and [the README](engine/cast/README.md) lists the words.
+- `geo.Material.paint` shades any solid surface as if by hand, and `contour` gives it a thin dark outline.
 - Native games run without a graphics card or driver when nothing is drawn: `BONES_HEADLESS=1 BONES_DRAW=0`, for tests of the game itself on a server. So does `tools/bones playtest --draw=false`.
 - `tools/bones playtest GAME --paths` also writes where the player went in every run, with goals and findings, as a text file to draw or measure.
 - A small game, [Low Tide](games/low_tide/README.md): carry five bells home over the sand before the sea returns. It shows a tide that rises over a beach, wet sand as a surface shader, and a start behind a picture.
@@ -201,7 +203,8 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - The isle: people have whites round their eyes, lids, solid brows, elbows and five fingers, and a beard no longer hides the mouth.
 
 ### Faster
-- `cast`: characters are made in half to two thirds of the time: the grain of cloth and skin is worked out only for what is worn, and faster.
+- `cast`: the grain of cloth, leather, steel and hair is worked out two to six times faster, with the same pictures.
+- `cast`: characters are made in half to two thirds of the time: the grain of cloth and skin is worked out only for what is worn.
 - `water`: a tick of the `Sea` that boats float on takes about a third less time on the processor, with the same waves to the last bit.
 - `foliage`: a dense wood takes about 1 ms less of 20 on an M4 at 1080p: leaves beyond 25 m fill whole pixels, and only leaves within 8 m get the finest light.
 - `vgeo.build` takes about half the time for models of many small loose pieces, such as a village.

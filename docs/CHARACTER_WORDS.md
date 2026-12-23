@@ -256,6 +256,7 @@ Lengths are metres on a person of 1.86.
 | `neck` | 0.3 to 2 | width of the neckline |
 | `vee` | 0 to 0.3 | depth of a cut in front |
 | `loose` | 0 to 0.06 | how far folds stand out |
+| `blouse` | 0 to 0.1 | how far it hangs over the belt |
 | `seed` | 0 to 4000000000 |  |
 
 **`tunic`** The same, to the thigh.
@@ -285,6 +286,7 @@ Lengths are metres on a person of 1.86.
 | `neck` | 0.3 to 2 | width of the neckline |
 | `vee` | 0 to 0.3 | depth of a cut in front |
 | `loose` | 0 to 0.06 | how far folds stand out |
+| `blouse` | 0 to 0.1 | how far it hangs over the belt |
 | `seed` | 0 to 4000000000 |  |
 
 **`vest`** Without sleeves.
@@ -314,6 +316,7 @@ Lengths are metres on a person of 1.86.
 | `neck` | 0.3 to 2 | width of the neckline |
 | `vee` | 0 to 0.3 | depth of a cut in front |
 | `loose` | 0 to 0.06 | how far folds stand out |
+| `blouse` | 0 to 0.1 | how far it hangs over the belt |
 | `seed` | 0 to 4000000000 |  |
 
 **`coat`** Open in front.
@@ -343,6 +346,7 @@ Lengths are metres on a person of 1.86.
 | `neck` | 0.3 to 2 | width of the neckline |
 | `vee` | 0 to 0.3 | depth of a cut in front |
 | `loose` | 0 to 0.06 | how far folds stand out |
+| `blouse` | 0 to 0.1 | how far it hangs over the belt |
 | `seed` | 0 to 4000000000 |  |
 
 **`robe`** To the ankles.
@@ -372,6 +376,7 @@ Lengths are metres on a person of 1.86.
 | `neck` | 0.3 to 2 | width of the neckline |
 | `vee` | 0 to 0.3 | depth of a cut in front |
 | `loose` | 0 to 0.06 | how far folds stand out |
+| `blouse` | 0 to 0.1 | how far it hangs over the belt |
 | `seed` | 0 to 4000000000 |  |
 
 **`trousers`** Trousers.
