@@ -36,12 +36,23 @@ are, who has hurt it.
 ## What counts
 | | |
 | --- | --- |
-| **FOUND** | the game stops or hangs, a number is none, the figure falls and falls, no key moves it any more, or a promise is broken. The inputs were played in a fresh game and showed it again. Met five times, it counts once |
+| **FOUND** | the game stops or hangs, a number is none, the figure falls or rises without end, no key moves it any more, or a promise is broken. The inputs were played in a fresh game and showed it again. Met five times, it counts once |
 | **suspicion** | a goal nobody got to, or nobody even saw. A replay proves that a try fails, not that there is no way, so this never counts |
 | **not proven** | it happened, and did not happen again. Never counts; the inputs are kept |
 | **opinion** | what a player says it thinks. Never checked, never counted |
 
-It ends with 1 when something was FOUND, with 0 when not, and with 2 when it could not play. It needs no graphics card. No finding does not mean there is no bug: it means these players did not meet one in this time. More `--minutes` and another `--seed` look elsewhere.
+**When it counts.** So that a parachute and a scene are no faults:
+- *falls*: more than 60 m down without a rest, and below the box the game gives with `bounds`, or no ground after 30 s more. *Rises*: more than 200 m up, for a minute, without a rest. Not in games whose figure flies.
+- *stuck*: every key is tried again and again for a minute, alone and with a jump, and none moves the figure over the ground. A figure that can only hop is stuck.
+- *hangs*: no answer for a minute, or for 15 s in which the game was busy all the while. After two hangs a player stops.
+
+When your game itself holds or carries the figure for longer, say so each tick while it lasts, and none of the first two counts: `g.k.agent.busy("scene")`, `g.k.agent.busy("parachute")`.
+
+**One fault may count several times.** Places 8 m apart (falls) or 3 m apart (stuck) are taken for different holes and traps; a rule that holds the figure wherever it stands is then found in several places. The summary says when that may be so.
+A game that breaks while its keys are tried, before anybody plays, is a finding too; its replay tries the keys again. The keys are learnt once for each build.
+
+It ends with 1 when something was FOUND, with 0 when not, and with 2 when nobody has played or the call was wrong: an unknown option, a program that ended at once. It needs no graphics card. No finding does not mean there is no bug:
+it means these players did not meet one in this time. More `--minutes` and another `--seed` look elsewhere.
 
 **Promises** let the players see what only you can know:
 ```
@@ -101,6 +112,7 @@ It is started as you wrote it, with your rights: this is no cage for programs yo
 ## What they cannot do
 - They find what they meet. No finding is no proof that there is no bug.
 - On foot, by pointing and from the side the four play whole starters, though not every goal of each. Boats, cars and planes they steer, but do not finish a race or a flight.
+- A game that is wrong for less than those times, or in a way none of the kinds covers (a dash through a wall onto good ground, a coin counted twice), is not found, unless a promise says what must hold.
 - They judge rules, not looks, and only what the game names: markers, entities, people, words on the screen.
 - They play the native game, not the one in a browser.
 

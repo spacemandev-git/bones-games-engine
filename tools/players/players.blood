@@ -15,10 +15,34 @@ tools/bones players GAME --verbs FILE         plays the verbs in FILE, or 'go st
 tools/bones players GAME --replay FILE        shows a finding once more, in a fresh game, or plays a kept round and compares
 At level near players are told what the figure sees, hears and remembers: no values, no places not seen, no goals of which nobody has seen the
 place. That goes for you as well: what they were not told stands at the end of the summary. --level handbook adds the names, --level all everything.
-A finding counts only when its inputs show it again in a fresh game, and once. A goal nobody got to is only a suspicion. Ends with 1 when something was found, with 2 when it could not play."
+A finding counts only when its inputs show it again in a fresh game, and once. A goal nobody got to is only a suspicion. Ends with 1 when something was found,
+with 0 when nothing was found, and with 2 when nobody has played or something is wrong with the call."
 
 pub struct Bad { why: str }
 fn bad<T>(why: str) -> T fails { Bad } { fail Bad { why: why.clone() } }
+const OPTIONS: [str; 16] = ["team", "yours", "level", "minutes", "round", "lines", "notes", "think", "seed", "variant", "out", "keep", "verbs", "replay", "exe", "help"]
+/// What is not understood is refused: a typing error must not look like a game without faults.
+fn check(a: record.Args) fails { Bad } {
+    for n in a.named { if !OPTIONS.any({ o => o == n.0 }) { return bad("there is no option --${tidy(n.0, 40)}; --help tells all of them")? } }
+    if a.words.len() > 1 { return bad("one game, not also '${tidy(a.words[1], 40)}'")? }
+    let level = a.get("level") ?? "near"
+    if level != "near" && level != "handbook" && level != "all" { return bad("--level is near, handbook or all, not '${tidy(level, 40)}'")? }
+}
+/// Ends the games as well when this program is told to end: a game that hangs would run on for ever.
+fn guard(watch: std.sys.SignalWatcher, over: std.sync.Mutex<bool>) needs { std.sys.Signals, std.sys.Process, std.sys.FsSys, std.os.Libc } {
+    loop {
+        let sig = std.sys.Signals.wait(watch, .Some(200000000)) catch { std.sys.IoError { .. } => Option<std.sys.Signal>.None }
+        if sig.is_some() {
+            let c = std.sys.command("pkill")
+            c.args = ["-KILL", "-P", "${std.sys.FsSys.getpid()}"]
+            let _: Option<std.sys.Output> = try std.sys.Process.run(c)
+            std.os.exit(130)
+        }
+        let done = over.with { mut o => o }
+        if done { return }
+        continue
+    }
+}
 fn say(t: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln(t) }
 
 /// Builds the game, once for each version of it.
@@ -35,6 +59,7 @@ fn build(game: str) -> str needs { std.sys.Fs, std.sys.Process } fails { Bad, st
 }
 
 fn run(a: record.Args) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Poll, std.os.Libc, std.sys.Stdio, std.sys.ProcSys, std.tasks.Tasks } fails { Bad, record.Bad, record.Gone, std.sys.IoError } {
+    check(a)?
     let game = a.words[0].clone()
     if !(std.sys.Fs.exists("games/$game")?) { return bad("there is no game '$game' under games/")? }
     let level = a.get("level") ?? "near"
@@ -48,11 +73,7 @@ fn run(a: record.Args) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Clock,
     // Neither learning the keys nor the words on the screen need a graphics card.
     let env = record.clean_env()
     env.push("BONES_DRAW=0")
-    let l = record.Launch { exe, assets: if std.sys.Fs.exists(assets)? { assets } else { "" }, w: 640, h: 360, logs: "$out/logs", tmp: if short.len() > 60 { "/tmp" } else { short }, env }
-    let kept = "$out/controls.json"
-    let model = if (try std.json.decode<record.Model>(std.sys.Fs.read_text(kept) ?? "")).ok() is .Some(m) { m } else { record.study(l)? }
-    std.sys.Fs.write_atomic(kept, std.bytes.of_str(std.json.encode(model)))?
-    let s = Setup { launch: l.clone(), model, level, seed, variant }
+    let l = record.Launch { exe: exe.clone(), assets: if std.sys.Fs.exists(assets)? { assets } else { "" }, w: 640, h: 360, patience: record.HANGS, logs: "$out/logs", tmp: if short.len() > 60 { "/tmp" } else { short }, env }
     if a.get("replay") is .Some(file) {
         let text = std.sys.Fs.read_text(file) catch { _ => return bad("cannot read $file")? }
         let .Some(f) = read_finding(text) else {
@@ -65,6 +86,22 @@ fn run(a: record.Args) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Clock,
         say("${if again { "shown again" } else { "NOT shown again" }}: ${f.seen.text()}")
         return if again { 0 } else { 1 }
     }
+    // What the keys do is learnt once for every build.
+    let (kept, mark) = ("$out/controls.json", "$out/controls.build")
+    let sum = record.sum_of(exe, std.sys.Fs.stat(exe)?.len)?
+    let old = if (std.sys.Fs.read_text(mark) ?? "") == sum { (try std.json.decode<record.Model>(std.sys.Fs.read_text(kept) ?? "")).ok() } else { Option<record.Model>.None }
+    let model = if move old is .Some(m) { m } else {
+        match study(l, "keys") {
+            .Ok(m) => m
+            .Err(e) => {
+                if !is_fault(e.0) { return bad(e.0)? }
+                return broken_by_a_key(l, game, out, e)?
+            }
+        }
+    }
+    std.sys.Fs.write_atomic(kept, std.bytes.of_str(std.json.encode(model)))?
+    std.sys.Fs.write_atomic(mark, std.bytes.of_str(sum))?
+    let s = Setup { launch: l.clone(), model, level, seed, variant }
     if a.get("verbs") is .Some(t) {
         let lines = [x.clone() for x in (if !t.contains("|") && !t.contains(";") && t.len() < 250 && std.sys.Fs.exists(t)? { std.sys.Fs.read_text(t) catch { _ => return bad("cannot read $t")? } } else { t.replace("|", "\n") }).split("\n") if !x.trim().is_empty()]
         let b = by_lines(s, lines, |said, told| { if !said.is_empty() { say("> $said") }; say(told) })?
@@ -92,6 +129,28 @@ fn run(a: record.Args) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Clock,
     let spent = (std.sys.Clock.now() - t0).to_f64() / 1.0e9
     p.report(game, t, spent)?
 }
+/// The game broke before anybody could play: that is a finding too.
+fn broken_by_a_key(l: record.Launch, game: str, out: str, e: (str, str)) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Poll, std.os.Libc, std.sys.Stdio } fails { std.sys.IoError } {
+    let who = if e.1.is_empty() { "the start" } else { "the trial of the key ${e.1}" }
+    let f = Finding { seen: Seen { fault: .Crash, what: crash_name(e.0) }, who: who.clone(), round: 0, line: TRIAL, log: [] }
+    let proven = prove(l, f, "proof")
+    fresh_folder("$out/findings")?
+    let file = "$out/findings/${if proven { "" } else { "unproven-" }}1.txt"
+    std.sys.Fs.write_atomic(file, std.bytes.of_str(f.write()))?
+    std.sys.Fs.write_atomic("$out/findings.jsonl", std.bytes.of_str("{\"kind\":\"crash\",\"what\":${std.json.encode(f.seen.what)},\"who\":${std.json.encode(who)},\"round\":0,\"tick\":0,\"pos\":[],\"proven\":$proven,\"times\":1,\"file\":\"findings/${if proven { "" } else { "unproven-" }}1.txt\"}\n"))?
+    say("$game broke while its keys were tried, before anybody could play")
+    if !proven {
+        say("not proven, not counted: ${f.seen.text()} ($who)")
+        return 2
+    }
+    say("FOUND ${f.seen.text()}\n  first by $who\n  again: tools/bones players $game --replay $file")
+    1
+}
+/// Findings of an earlier run would only mislead.
+fn fresh_folder(dir: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    if std.sys.Fs.exists(dir)? { for e in std.sys.Fs.list(dir)? { if e.name.ends_with(".txt") { std.sys.Fs.remove("$dir/${e.name}")? } } }
+    std.sys.Fs.make_dir_all(dir)?
+}
 fn free(l: [Who], name: str) -> str {
     let n: u64 = 1
     for w in l { if w.name == name || w.name.starts_with("$name-") { n += 1 } }
@@ -117,6 +176,7 @@ fn Seen.text(q: Seen) -> str {
         .Number => "a number that is none: ${q.what}"
         .Promise => "a promise is broken: ${q.what}"
         .Fell => "the figure falls out of the world $at"
+        .Rose => "the figure rises out of the world $at"
         .Stuck => "the figure is stuck $at"
         .Goal => "goal ${q.what} is not reached; the nearest try ended $at"
     }
@@ -137,13 +197,11 @@ fn Plan.report(p: Plan, game: str, t: Team, spent: f64) -> u8 needs { std.sys.Fs
         say("  ${q.who}: ${q.rounds} rounds, ${seconds(q.ticks)}, ${q.lines} lines, ${q.well} of ${q.verbs} verbs went well, ${q.goals.len()} goals, ${q.falls} falls; rounds ended: ${tally(q.ends)}$cost; ${q.ended}")
     }
     if p.keep {
-        std.sys.Fs.make_dir_all("${p.out}/rounds")?
-        for e in std.sys.Fs.list("${p.out}/rounds")? { if e.name.ends_with(".txt") { std.sys.Fs.remove("${p.out}/rounds/${e.name}")? } }
+        fresh_folder("${p.out}/rounds")?
         for k in t.tracks { std.sys.Fs.write_atomic("${p.out}/rounds/${k.who}-${k.round}.txt", std.bytes.of_str(k.write()))? }
     }
     let old = "${p.out}/findings"
-    if std.sys.Fs.exists(old)? { for e in std.sys.Fs.list(old)? { if e.name.ends_with(".txt") { std.sys.Fs.remove("$old/${e.name}")? } } }
-    std.sys.Fs.make_dir_all(old)?
+    fresh_folder(old)?
     let (good, n) = (0u32, 0u32)
     let lines = ""
     for v in verdicts {
@@ -154,6 +212,10 @@ fn Plan.report(p: Plan, game: str, t: Team, spent: f64) -> u8 needs { std.sys.Fs
         let f = v.finding
         lines.push("{\"kind\":\"${f.seen.fault.name()}\",\"what\":${std.json.encode(f.seen.what)},\"who\":${std.json.encode(f.who)},\"round\":${f.round},\"tick\":${f.seen.tick},\"pos\":${std.json.encode(place(f.seen.at))},\"proven\":${v.proven},\"times\":${v.times},\"file\":\"findings/${if v.proven { "" } else { "unproven-" }}$n.txt\"}\n")
         if v.proven { say("FOUND ${f.seen.text()}\n  first by ${f.who}, round ${f.round}, ${seconds(f.seen.tick)}; met ${v.times} times, credited once\n  again: tools/bones players $game --replay $file") }
+    }
+    for (kind, word) in [(Fault.Stuck, "stuck"), (Fault.Fell, "lost")] {
+        let many = [v.times for v in verdicts if v.proven && v.finding.seen.fault == kind].len()
+        if many > 1 { say("the figure is $word in $many places: that may be one fault or several") }
     }
     // A replay proves that a try fails again, not that there is no way: a goal nobody got to is a suspicion, never a finding.
     for v in t.unreached() {
@@ -183,24 +245,49 @@ fn Plan.report(p: Plan, game: str, t: Team, spent: f64) -> u8 needs { std.sys.Fs
     std.sys.Fs.write_atomic("${p.out}/scores.jsonl", std.bytes.of_str(std.text.join(["${std.json.encode(o)}\n" for o in t.scores], "")))?
     if good > 0 { return 1 }
     // Silence after no play is no good news.
-    if played == 0 {
+    if !t.scores.any({ s => s.verbs > 0 }) && !t.tracks.any({ k => !k.log.is_empty() }) {
         say("nobody could play: this says nothing about the game")
         return 2
     }
     0
 }
 pub fn main() -> u8 {
-    provide { std.sys.Host, std.os.Libc, std.sys.ProcSys, std.tasks.PoolTasks } {
+    provide { std.sys.Host, std.os.Libc, std.sys.ProcSys, std.sys.FsSys, std.tasks.PoolTasks } {
         let a = record.read_args(std.os.args())
         if a.words.is_empty() || a.get("help").is_some() {
             say(HELP)
             return if a.get("help").is_some() { 0 } else { 2 }
         }
+        let watch = std.sys.Signals.open([.Int, .Term]) catch { std.sys.IoError { .. } => {
+            say("players: this system passes no signals on")
+            return 2
+        } }
+        let over = std.sync.Mutex.new(false)
+        let code: u8 = 2
+        scope {
+            let t = fork {
+                let c = work(a)
+                over.with { mut o => o = true }
+                c
+            }
+            guard(watch, over)
+            code = std.tasks.Task.join_ok(move t)
+        }
+        let _ = std.sync.Mutex.into_inner(move over)
+        std.sys.Signals.close(move watch) catch { std.sys.IoError { .. } => {} }
+        code
+    }
+}
+fn work(a: record.Args) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Poll, std.os.Libc, std.sys.Stdio, std.sys.ProcSys, std.tasks.Tasks } {
         run(a) catch {
             Bad { why } => { say("players: $why"); 2 }
             record.Bad { why } => { say("players: $why"); 2 }
             record.Gone { why } => { say("players: $why"); 2 }
             std.sys.IoError { path, .. } => { say("players: cannot use $path"); 2 }
         }
-    }
+}
+fn ok(l: [str]) -> bool { (try check(record.read_args(l))) is .Ok(_) }
+test "an option nobody knows is refused, and so is a level that is none" {
+    assert ok(["yard", "--level", "all", "--keep"]) && ok(["yard", "--minutes=2"])
+    assert !ok(["yard", "--bogus", "3"]) && !ok(["yard", "--level", "god"]) && !ok(["yard", "other"])
 }
