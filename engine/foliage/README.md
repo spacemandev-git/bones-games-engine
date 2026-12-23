@@ -29,12 +29,16 @@ turf.repaint(x, z, 14.0) { x, z => (1.0, scatter.cover_at(x, z), 0.0, 1.0) }   /
 
 Shaped plants of your own: fill `Plant.lods` and `textures` and hand them to `Forest.of_plants(frame, plants, desc)`. `grow_in(recipe, .Some(bark))` grows
 a recipe in a bark you painted, and `blank()` gives pictures for a part without triangles.
-`forest.push([ball])` (xyz, radius; at most 8) presses stems and leaves aside where somebody walks, `forest.open_view(eye,
+`forest.refine(detail, shade)` changes the detail while the game runs, as `grass.share` does for blades. `forest.push([ball])` (xyz, radius; at most 8) presses stems and leaves aside where somebody walks, `forest.open_view(eye,
 to, radius)` leaves out what hides a figure from the camera, and `Recipe.gloss` 0..1 makes leaves waxy or wet.
 
 Presets: oak, birch, pine, spruce, palm, willow, cherry, dead_tree, bush, fern, reeds, flowers. `WIND` (`fw_*`) and
 `TURF` (`turf_*`) are WGSL other packages may use, so cloth or water can feel the same gusts.
-Pictures: `games/foliage_demo`, `SCENE=meadow|forest|edge|aerial|nursery`.
+Pictures: `games/foliage_demo`, `SCENE=meadow|forest|edge|aerial|nursery`; `FINE=1` with the forest or the meadow is the film version.
+
+For slow films in 4K, not for play: `ForestDesc.picture: 2048` paints larger leaves and bark, gives bark real depth and
+grows round trunks with roots; `TurfDesc.floor: 4096` turns the ground into leaves, path and moss that the eye's ray is
+followed into; `GrassDesc.fine` gives blades and petals shapes of their own and shadows. `fallen_leaf` and `bark_pictures` make pictures for things lying about. All are off by default.
 
 ## Numbers
 
@@ -67,6 +71,8 @@ Scattering takes 72 ms of CPU for 162k plants and 435 ms for 1.14M; growing and 
 - Past the edge of the land its mirror image goes on to the horizon (`TurfDesc.horizon`), flattening out, without plants.
 - What stands behind something that vanished from one frame to the next shows up one frame late.
 - `sync` appends; a scene that keeps adding more than `ForestDesc.spare` plants pays for a full upload now and then.
+- `TurfDesc.floor` repeats every 3 m, takes 0.5 GB, and at very shallow angles smears the sides of steep leaves. Grass still
+  takes its colour from the plain ground.
 - `ForestDesc.shade` lowers the detail of shadows alone. In rally's wood 0.4 took the frame from 25.6 to 23.1 ms (M4, 1080p) without a visible change.
 - Impostors are 128 px a view: up close (`ForestDesc.detail` under 0.5) they look soft.
 - Trunks are capsules without branches. No seasons, growth over time, or breaking.

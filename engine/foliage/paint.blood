@@ -1,13 +1,13 @@
 /// Pictures for leaves and bark, drawn from formulas: no image files.
 namespace foliage
 
-/// Pixels per side of every plant picture.
+/// Pixels per side of a plant picture, unless `ForestDesc.picture` asks for more.
 pub const PICTURE: u32 = 512
 
-priv struct Canvas { rgb: Vec<f32>, nx: Vec<f32>, ny: Vec<f32>, a: Vec<f32> }
-priv fn canvas(back: math.Vec3) -> Canvas {
-    let n = (PICTURE * PICTURE).to_u64()
-    let c = Canvas { rgb: Vec.filled(n * 3, 0.0f32), nx: Vec.filled(n, 0.0f32), ny: Vec.filled(n, 0.0f32), a: Vec.filled(n, 0.0f32) }
+priv struct Canvas { size: u32, rgb: Vec<f32>, nx: Vec<f32>, ny: Vec<f32>, a: Vec<f32> }
+priv fn canvas(back: math.Vec3, size: u32) -> Canvas {
+    let n = (size * size).to_u64()
+    let c = Canvas { size, rgb: Vec.filled(n * 3, 0.0f32), nx: Vec.filled(n, 0.0f32), ny: Vec.filled(n, 0.0f32), a: Vec.filled(n, 0.0f32) }
     for i in 0..n {
         c.rgb[i * 3] = back.x
         c.rgb[i * 3 + 1] = back.y
@@ -39,17 +39,19 @@ fn Canvas.finish(c: Canvas) -> (geo.Image, geo.Image) {
         nrm[i * 4 + 1] = unorm8(c.ny[i] * 0.5 + 0.5)
         nrm[i * 4 + 2] = unorm8(z * 0.5 + 0.5)
     }
-    (geo.Image { w: PICTURE, h: PICTURE, pixels: col }, geo.Image { w: PICTURE, h: PICTURE, srgb: false, pixels: nrm })
+    (geo.Image { w: c.size, h: c.size, pixels: col }, geo.Image { w: c.size, h: c.size, srgb: false, pixels: nrm })
 }
 /// Pictures for a part of a plant that has no triangles. Nothing shows them.
-pub fn blank() -> (geo.Image, geo.Image) {
-    let n = (PICTURE * PICTURE).to_u64()
+pub fn blank() -> (geo.Image, geo.Image) { blank_at(PICTURE) }
+/// The same, `size` pixels a side: all pictures of a plant share one size.
+fn blank_at(size: u32) -> (geo.Image, geo.Image) {
+    let n = (size * size).to_u64()
     let flat: Vec<u8> = Vec.filled(n * 4, 255u8)
     for i in 0..n {
         flat[i * 4] = 128
         flat[i * 4 + 1] = 128
     }
-    (geo.Image { w: PICTURE, h: PICTURE, pixels: Vec.filled(n * 4, 255u8) }, geo.Image { w: PICTURE, h: PICTURE, srgb: false, pixels: flat })
+    (geo.Image { w: size, h: size, pixels: Vec.filled(n * 4, 255u8) }, geo.Image { w: size, h: size, srgb: false, pixels: flat })
 }
 
 /// More than `leaf_width` ever gives.
@@ -70,11 +72,11 @@ fn leaf_width(s: LeafShape, u: f32) -> f32 {
 @derive(Copy) priv struct Stamp { x: f32, y: f32, ang: f32, len: f32, shape: LeafShape, col: math.Vec3, tilt_x: f32 = 0.0, tilt_y: f32 = 0.0 }
 /// Paints one leaf. Positions are 0..1; angle 0 points along +v, the way twigs grow.
 fn Canvas.leaf(mut c: Canvas, s: Stamp) {
-    let size = PICTURE.to_f32()
+    let size = c.size.to_f32()
     let (sa, ca) = (s.ang.sin(), s.ang.cos())
     let (ex, ey) = (s.x + sa * s.len, s.y + ca * s.len)
     let pad = s.len * 0.32
-    let last = PICTURE.to_i32() - 1
+    let last = c.size.to_i32() - 1
     let (x0, x1) = (px(std.f32.min(s.x, ex) - pad, last), px(std.f32.max(s.x, ex) + pad, last))
     let (y0, y1) = (px(std.f32.min(s.y, ey) - pad, last), px(std.f32.max(s.y, ey) + pad, last))
     let soft = 1.0 / size / s.len
@@ -96,14 +98,22 @@ fn Canvas.leaf(mut c: Canvas, s: Stamp) {
         let col = s.col.scale(tone).lerp(s.col.scale(1.5).add(math.Vec3.splat(0.015)), rib * 0.6)
         // Folded along the midrib, curling down at the tip.
         let (na, nb) = (side * 0.28, (u - 0.4) * 0.4)
+        if size > 512.0 {
+            // Side veins stand out as pale lines with the blade arched between them.
+            let line = saturate(1.0 - std.f32.min(vein, 1.0 - vein) / (0.05 + soft * 9.0))
+            let mottle = tile_noise(dx / s.len * 38.0 + 64.0, dy / s.len * 38.0 + 64.0, 128, 128, 3)
+            col = col.scale(0.86 + 0.28 * mottle).lerp(s.col.scale(1.45), line * 0.35)
+            na += (vein - 0.5) * 0.3 * side
+            nb += (vein - 0.5) * 0.4
+        }
         c.blend((y * (last + 1) + x).to_u64(), col, na * ca + nb * sa + s.tilt_x, nb * ca - na * sa + s.tilt_y, a)
     } }
 }
-priv fn px(v: f32, last: i32) -> i32 { std.num.clamp((v * PICTURE.to_f32()).floor().to_i32(), 0, last) }
+priv fn px(v: f32, last: i32) -> i32 { std.num.clamp((v * (last + 1).to_f32()).floor().to_i32(), 0, last) }
 /// A tapering stroke: twigs and needles.
 fn Canvas.line(mut c: Canvas, x0: f32, y0: f32, x1: f32, y1: f32, w0: f32, w1: f32, col: math.Vec3, tilt: f32) {
-    let size = PICTURE.to_f32()
-    let last = PICTURE.to_i32() - 1
+    let size = c.size.to_f32()
+    let last = c.size.to_i32() - 1
     let pad = std.f32.max(w0, w1) + 1.5 / size
     let (dx, dy) = (x1 - x0, y1 - y0)
     let len2 = std.f32.max(dx * dx + dy * dy, 0.0000001)
@@ -123,11 +133,11 @@ fn Canvas.line(mut c: Canvas, x0: f32, y0: f32, x1: f32, y1: f32, w0: f32, w1: f
 
 fn leaf_length(s: LeafShape) -> f32 { match s { .Oval => 0.125, .Lobed => 0.165, .Serrated => 0.12, .Lance => 0.26, _ => 0.2 } }
 
-fn paint_leaf(r: Recipe) -> (geo.Image, geo.Image) {
+fn paint_leaf(r: Recipe, size: u32) -> (geo.Image, geo.Image) {
     let l = r.leaf
     let g = Rng { s: mix2(r.seed, 0x1eafu32) }
     let mid = l.color.lerp(l.color2, 0.4)
-    let c = canvas(mid)
+    let c = canvas(mid, size)
     let twig = r.bark.color.lerp(l.color, 0.45)
     let n = std.num.max(l.paint, 1)
     match l.shape {
@@ -203,7 +213,7 @@ fn paint_leaf(r: Recipe) -> (geo.Image, geo.Image) {
             c.line(0.5, 0.0, 0.5, 0.97, if palm { 0.016 } else { 0.009 }, 0.002, l.color2.scale(1.1), 0.0)
         }
         .Blade => {
-            let n = PICTURE.to_u64()
+            let n = size.to_u64()
             for y in 0..n { for x in 0..n {
                 let (u, t) = ((x.to_f32() + 0.5) / n.to_f32() - 0.5, (y.to_f32() + 0.5) / n.to_f32())
                 // The foot narrows too, or it would show at the tip where the picture wraps.
@@ -264,11 +274,11 @@ priv fn tile_fbm(x: f32, y: f32, px: u32, py: u32, seed: u32) -> f32 {
     (b - a, id)
 }
 
-fn paint_bark(r: Recipe) -> (geo.Image, geo.Image) {
+fn paint_bark(r: Recipe, size: u32) -> (geo.Image, geo.Image) {
     let k = r.bark
-    let n = PICTURE.to_u64()
-    if r.head.kind is .Bloom { return paint_bloom(r) }
-    let c = canvas(k.color)
+    let n = size.to_u64()
+    if r.head.kind is .Bloom { return paint_bloom(r, size) }
+    let c = canvas(k.color, size)
     let h: Vec<f32> = Vec.filled(n * n, 0.0f32)
     let seed = r.seed + 40
     let tail = r.head.kind is .Cattail
@@ -328,11 +338,122 @@ fn paint_bark(r: Recipe) -> (geo.Image, geo.Image) {
     } }
     c.finish()
 }
+/// How deep a bark is from its ridges to its furrows, metres.
+fn bark_depth(r: Recipe) -> f32 {
+    if r.trunk < 0.06 { return 0.0 }
+    match r.bark.style { .Ridged => 0.030, .Plates => 0.022, .Birch => 0.007, .Rings => 0.012, .Weathered => 0.014, .Smooth => 0.003 }
+}
+/// Bark from close by: height in the alpha of the normals, slopes true to scale.
+fn carve_bark(r: Recipe, size: u32) -> (geo.Image, geo.Image) {
+    let k = r.bark
+    let n = size.to_u64()
+    let c = canvas(k.color, size)
+    let h: Vec<f32> = Vec.filled(n * n, 0.0f32)
+    let seed = r.seed + 40
+    for y in 0..n { for x in 0..n {
+        let (height, col) = bark_at(k, seed, (x.to_f32() + 0.5) / n.to_f32(), (y.to_f32() + 0.5) / n.to_f32())
+        h[y * n + x] = saturate(height)
+        c.blend(y * n + x, col, 0.0, 0.0, 1.0)
+    } }
+    let steep = bark_depth(r) * n.to_f32() / (2.0 * k.scale)
+    for y in 0..n { for x in 0..n {
+        let i = y * n + x
+        let sx = (h[y * n + (x + n - 1) % n] - h[y * n + (x + 1) % n]) * steep
+        let sy = (h[(y + n - 1) % n * n + x] - h[(y + 1) % n * n + x]) * steep
+        let l = 1.0 / (1.0 + sx * sx + sy * sy).sqrt()
+        c.nx[i] = sx * l
+        c.ny[i] = sy * l
+    } }
+    let (color, normal) = c.finish()
+    for i in 0..n * n { normal.pixels[i * 4 + 3] = unorm8(h[i]) }
+    (color, normal)
+}
+/// Height 0..1 and colour of a bark at one point of its tile.
+fn bark_at(k: Bark, seed: u32, u: f32, v: f32) -> (f32, math.Vec3) {
+    let fine = tile_fbm(u * 40.0, v * 40.0, 40, 40, seed)
+    let grit = tile_fbm(u * 190.0, v * 150.0, 190, 150, seed + 1)
+    match k.style {
+        .Ridged | .Rings | .Weathered | .Smooth => {
+            // Long ridges that part and join, broken across, with fibres running along them.
+            let (wx, wy) = (tile_fbm(u * 5.0, v * 4.0, 5, 4, seed + 5) - 0.5, tile_fbm(u * 6.0, v * 5.0, 6, 5, seed + 6) - 0.5)
+            let (gap, id) = cracks(u * 15.0 + wx * 3.4 + (fine - 0.5) * 0.35, v * 5.0 + wy * 2.4, 15, 5, seed + 9)
+            let (split, chip) = cracks(u * 27.0 + wx * 5.0 + (fine - 0.5) * 0.7, v * 15.0 + wy * 7.0 + (grit - 0.5) * 0.3, 27, 15, seed + 12)
+            let fibre = tile_noise(u * 150.0 + wx * 30.0, v * 14.0, 150, 14, seed + 3) * 0.6 + tile_noise(u * 320.0 + wx * 60.0, v * 40.0, 320, 40, seed + 4) * 0.4
+            let ridge = std.f32.smoothstep(0.02, 0.42, gap)
+            let crack = std.f32.smoothstep(0.0, 0.16, split)
+            let q = ridge * (0.62 + 0.14 * id + 0.12 * chip * crack) * (0.80 + 0.20 * crack) + 0.10 * fibre + 0.07 * grit + 0.05 * fine
+            let worn = saturate(ridge * 1.2 - 0.25) * (0.55 + 0.45 * crack)
+            let col = k.color2.scale(0.7).lerp(k.color.scale(0.80 + 0.55 * chip), worn).scale(0.55 + 0.5 * fibre + 0.45 * grit)
+            // Grey crusts of lichen on the ridges.
+            let crust = std.f32.smoothstep(0.56, 0.62, tile_fbm(u * 9.0, v * 7.0, 9, 7, seed + 20) * 0.75 + grit * 0.25) * std.f32.smoothstep(0.55, 0.8, worn)
+            (q, col.lerp(math.Vec3.new(0.20, 0.215, 0.15).scale(0.6 + 0.7 * grit), crust * 0.55))
+        }
+        .Plates => {
+            let (wx, wy) = (tile_fbm(u * 6.0, v * 6.0, 6, 6, seed + 5) - 0.5, tile_fbm(u * 5.0, v * 5.0, 5, 5, seed + 6) - 0.5)
+            let (gap, id) = cracks(u * 9.0 + wx * 2.2 + (fine - 0.5) * 0.3, v * 4.0 + wy * 1.6, 9, 4, seed + 9)
+            let (edge, flake) = cracks(u * 21.0 + wx * 4.0 + (fine - 0.5) * 0.9, v * 13.0 + wy * 4.0 + (fine - 0.5) * 0.9, 21, 13, seed + 12)
+            let (edge2, flake2) = cracks(u * 47.0 + (fine - 0.5) * 2.0, v * 33.0 + (fine - 0.5) * 2.0, 47, 33, seed + 15)
+            let up = std.f32.smoothstep(0.02, 0.24, gap)
+            // Flakes lie in layers: each has its own level and a thin dark rim.
+            let level = (flake * 3.0).floor() / 3.0
+            let rim = std.f32.smoothstep(0.0, 0.07, edge) * (0.7 + 0.3 * std.f32.smoothstep(0.0, 0.10, edge2))
+            let q = up * (0.45 + 0.12 * id + 0.24 * level + 0.09 * flake2) * (0.86 + 0.14 * rim) + 0.09 * grit + 0.04 * fine
+            (q, k.color2.scale(0.7).lerp(k.color.scale(0.65 + 0.40 * level + 0.35 * flake2), up * (0.55 + 0.45 * rim)).scale(0.60 + 0.65 * grit + 0.15 * fine))
+        }
+        .Birch => {
+            // Paper: fine bands around the trunk, tatters that curl away and bare tan wood beneath, raised lenticels,
+            // and black rough diamonds where the bark has burst.
+            let (wx, wy) = (tile_fbm(u * 5.0, v * 5.0, 5, 5, seed + 5) - 0.5, tile_fbm(u * 9.0, v * 7.0, 9, 7, seed + 6) - 0.5)
+            let band = tile_noise(u * 9.0, v * 210.0 + wx * 9.0, 9, 210, seed + 2) * 0.6 + tile_noise(u * 26.0, v * 430.0 + wx * 18.0, 26, 430, seed + 3) * 0.4
+            let sheet = tile_noise(u * 3.0 + wy * 0.9, v * 15.0 + wx * 2.4, 3, 15, seed + 8) * 0.8 + tile_noise(u * 24.0, v * 60.0, 24, 60, seed + 7) * 0.2 - 0.785
+            let bare = std.f32.smoothstep(0.0, 0.012, sheet)
+            let curl = std.f32.smoothstep(-0.075, -0.004, sheet) * (1.0 - bare)
+            let (dash, lip) = lenticels(u, v + wx * 0.012, seed + 30)
+            let burst = tile_fbm(u * 4.0 + wx * 0.8, v * 7.0 + wy * 1.2, 4, 7, seed + 11) + (fine - 0.5) * 0.10
+            let scar = std.f32.smoothstep(0.655, 0.685, burst)
+            let swell = std.f32.smoothstep(0.60, 0.655, burst) * (1.0 - scar)
+            let (gap, id) = cracks(u * 34.0 + fine * 2.0, v * 30.0 + fine * 2.0, 34, 30, seed + 13)
+            let hair = 1.0 - std.f32.smoothstep(0.0, 0.03, (tile_noise(u * 44.0 + wx * 6.0, v * 5.0, 44, 5, seed + 14) - 0.5).abs())
+            let torn = hair * std.f32.smoothstep(0.52, 0.62, tile_noise(u * 7.0, v * 9.0, 7, 9, seed + 16))
+            let paper = 0.54 + 0.12 * band + 0.05 * fine + 0.10 * grit + 0.34 * curl - 0.20 * bare + 0.14 * lip - 0.30 * dash + 0.18 * swell - 0.22 * torn
+            let q = lerp(paper, 0.18 + 0.55 * std.f32.smoothstep(0.02, 0.3, gap) * (0.5 + 0.5 * id) + 0.2 * grit, scar)
+            let white = k.color.scale(0.66 + 0.30 * band + 0.14 * fine + 0.20 * grit).lerp(math.Vec3.new(0.50, 0.42, 0.33), saturate(wy * 1.6 + 0.12) * 0.5)
+            let tan = math.Vec3.new(0.36, 0.285, 0.235).scale(0.55 + 0.6 * band + 0.35 * grit)
+            let col = white.lerp(tan, bare * 0.85).lerp(white.scale(1.15), curl * 0.6).scale(1.0 - 0.45 * torn - 0.25 * swell * (1.0 - fine))
+            // A shadow where the tatter lifts off, just inside the bare patch.
+            let under = bare * (1.0 - std.f32.smoothstep(0.012, 0.045, sheet))
+            col = col.scale(1.0 - 0.55 * under).lerp(k.color2.scale(0.6 + 0.9 * grit), saturate(dash * 0.95 + scar * (0.72 + 0.28 * (1.0 - id))))
+            (q, col)
+        }
+    }
+}
+/// Dark slits across birch bark and the lips around them, each 0..1.
+@overflow(wrap) fn lenticels(u: f32, v: f32, seed: u32) -> (f32, f32) {
+    let (dash, lip) = (0.0f32, 0.0f32)
+    for layer in 0..2u32 {
+        let (nx, ny) = if layer == 0 { (7u32, 34u32) } else { (17u32, 90u32) }
+        let (x, y) = (u * nx.to_f32(), v * ny.to_f32())
+        for j in -1i32..=1 { for i in -1i32..=1 {
+            let (cx, cy) = (x.floor() + i.to_f32(), y.floor() + j.to_f32())
+            let h = mix(std.f32.rem_euclid(cx, nx.to_f32()).to_u32() + std.f32.rem_euclid(cy, ny.to_f32()).to_u32() * 1024 + (seed + layer) * 977)
+            if unit(h) > 0.42 { continue }
+            let (a, b, c) = (unit(mix(h + 1)), unit(mix(h + 2)), unit(mix(h + 3)))
+            let half = 0.16 + 0.75 * c * c
+            let dx = (x - cx - a) / half
+            if dx.abs() > 1.15 { continue }
+            let wide = (0.10 + 0.13 * unit(mix(h + 4))) * std.f32.max(1.0 - dx * dx, 0.0).sqrt()
+            let dy = (y - cy - b - 0.10 * (dx * 3.0 + a * 6.0).sin()).abs()
+            dash = std.f32.max(dash, saturate((wide - dy) * 12.0))
+            lip = std.f32.max(lip, saturate(1.0 - (dy - wide).abs() * 5.0) * saturate(1.15 - dx.abs()) * 1.2)
+        } }
+    }
+    (dash, std.f32.min(lip, 1.0) * (1.0 - dash))
+}
 /// The open face of a flower.
-fn paint_bloom(r: Recipe) -> (geo.Image, geo.Image) {
+fn paint_bloom(r: Recipe, size: u32) -> (geo.Image, geo.Image) {
     let h = r.head
-    let n = PICTURE.to_u64()
-    let c = canvas(h.color)
+    let n = size.to_u64()
+    let c = canvas(h.color, size)
     let few = saturate((9.0 - h.petals.to_f32()) / 5.0)
     for y in 0..n { for x in 0..n {
         let (u, v) = ((x.to_f32() + 0.5) / n.to_f32() - 0.5, (y.to_f32() + 0.5) / n.to_f32() - 0.5)
@@ -348,6 +469,30 @@ fn paint_bloom(r: Recipe) -> (geo.Image, geo.Image) {
         let bump = tile_noise(u * 60.0 + 60.0, v * 60.0 + 60.0, 120, 120, r.seed)
         let col = petal.lerp(h.eye.scale(0.5 + 0.8 * bump), eye)
         c.blend(y * n + x, col, u * 0.5 + k * 0.1, v * 0.5, std.f32.max(alpha, eye))
+    } }
+    c.finish()
+}
+/// The bark of a tree with its relief, colours and normals: for roots, logs and fallen boughs.
+pub fn bark_pictures(r: Recipe, size: u32) -> (geo.Image, geo.Image) { carve_bark(r, size) }
+/// One dry leaf lying flat, its stem at the lower edge, and its normals: for litter on the ground. `size` is in pixels.
+pub fn fallen_leaf(shape: LeafShape, color: math.Vec3, size: u32, seed: u32) -> (geo.Image, geo.Image) {
+    let c = canvas(color.scale(0.8), size)
+    c.line(0.5, 0.0, 0.5, 0.12, 0.008, 0.006, color.scale(0.6), 0.0)
+    c.leaf(Stamp { x: 0.5, y: 0.08, ang: 0.0, len: 0.91, shape, col: color })
+    let n = size.to_u64()
+    for y in 0..n { for x in 0..n {
+        let i = y * n + x
+        let (u, v) = (x.to_f32() / n.to_f32(), y.to_f32() / n.to_f32())
+        let blotch = tile_fbm(u * 5.0, v * 5.0, 5, 5, seed)
+        let grain = tile_fbm(u * 60.0, v * 60.0, 60, 60, seed + 5)
+        // The net of small veins shows in dry leaves.
+        let (net, _id) = cracks(u * 46.0, v * 46.0, 46, 46, seed + 9)
+        let (a, _b) = cracks(u * 9.0 + grain * 0.6, v * 9.0 + grain * 0.6, 9, 9, seed + 11)
+        let spot = std.f32.smoothstep(0.80, 0.95, a) * std.f32.smoothstep(0.45, 0.6, blotch)
+        let k = (0.55 + 0.6 * blotch + 0.35 * grain) * (1.0 - 0.75 * spot) * (1.0 + 0.22 * saturate(1.0 - net * 9.0))
+        for q in 0..3u64 { c.rgb[i * 3 + q] *= k }
+        c.nx[i] += (grain - 0.5) * 0.35
+        c.ny[i] += (blotch - 0.5) * 0.5
     } }
     c.finish()
 }
