@@ -78,6 +78,7 @@ materials from elsewhere. Medium traces at most 1.1 million rays a frame at 1080
 - Lamps cast no shadow at first hand (that is `gfx`), only in bounces. Lamps in reflections show only in near mirrors.
 - Rays see flat colours (textures averaged per triangle), skinned meshes in bind pose, no blended materials. Reflections at Medium are half size, so edges are a little jagged.
 - For a few frames after a change, glossy floors and the surroundings of small emitters sparkle a little. A carried lamp at 10 frames a second jitters slightly more than it did (2.8 % against 2.4 %); at 60 it does not.
+- `Frame.rebase` does not move what `gi` remembers: after a floating origin has jumped, bounce light is learnt anew over a few frames, and reflections blend one picture from the wrong place. No game here uses both.
 - At most 1024 glowing instances are aimed at, by total light and not by distance. Tested on Apple M4 and NVIDIA GB10.
 
 ## The hook in gfx
