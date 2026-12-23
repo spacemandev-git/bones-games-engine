@@ -83,10 +83,11 @@ const cases = [
   ['no WebGPU, phone', 'chromium', pocket, 'meadow', '', strip, 'film'], ['no WebGPU, WebKit', 'webkit', pocket, 'meadow', '', null, 'film'], ['no WebGPU, WebKit, side', 'webkit', phone(750, 342), 'starter', '', null, 'film'], ['no WebGPU, desk', 'webkit', desk, 'starter', '', null, 'film'],
   ['no adapter', 'chromium', pocket, 'starter', '', noAdapter, 'film'], ['no device', 'chromium', pocket, 'starter', '', noDevice, 'film'], ['device lost', 'chromium', pocket, 'starter', '', lost, 'film'], ['trapped', 'chromium', pocket, 'starter', '', trap, 'film'],
   ['blank picture', 'chromium', pocket, 'starter', '', blank, 'film'], ['start hangs', 'chromium', pocket, 'starter', '', still, 'offer'], ['five frames a second', 'chromium', pocket, 'starter', '', slow, 'offer']]
+const page = readFileSync(join(root, 'index.html'), 'utf8'); for (const [, id] of page.matchAll(/data-live="(show_\w+)"/g)) cases.push([`${id} on a phone`, 'chromium', pocket, id, '', null, 'live'])
 async function demo([name, engine, how, id, query, broken, want], b) {
   const c = await b.newContext(how), p = await c.newPage(); let note = ''; p.on('pageerror', e => { if (!/out of bounds/.test(e.message)) note += ' ' + e.message }); if (broken) await p.addInitScript(broken)
   try {
-    await p.goto(home + query); await p.locator(`[data-live="${id}"][data-into="${id === 'meadow' ? 'top' : 'starter'}"]`).click()
+    await p.goto(home + query); await p.locator(`[data-live="${id}"][data-into="${id === 'meadow' ? 'top' : id === 'starter' ? 'starter' : 'stage'}"]`).click()
     const state = () => p.evaluate(() => { const l = document.querySelector('.live'), v = l?.querySelector('video'), f = l?.querySelector('iframe')?.contentWindow; return !l ? 'closed' : v ? (v.currentTime > .1 && v.videoWidth === 1280 ? 'film' : 'film waits') : !l.querySelector('.offer').hidden ? 'offer' : l.classList.contains('ready') ? 'live' : 'loading' })
     let s, t0 = Date.now(), soon = /lost|trapped|frames a/.test(name); while (Date.now() - t0 < 50000) { s = await state(); if (want === 'any' ? /^(film|live)$/.test(s) : s === want) break; await p.waitForTimeout(200) }
     const took = Date.now() - t0; await p.waitForTimeout(700); const say_ = await p.evaluate(() => document.querySelector('.live [role=status]')?.textContent)
