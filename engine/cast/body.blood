@@ -45,12 +45,16 @@ pub struct Body {
     ring: u32 = 0
     ring_rows: u32 = 0
     ring_low: f32 = 0.0
+    /// How the outermost of it stands off the hips: ease, flare and depth of its pleats.
+    ring_out: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
     /// The clay of `look painted`; empty for others.
     form: Clay = Clay {}
 }
 /// Columns round a skirt, and the height it hangs from.
 const RING: u32 = 14
 const WAIST: f32 = 0.955
+/// Where a belt goes by itself: at the crest of the hips. Lower down a raised thigh would lift the lap of a tunic over it.
+const BELT: f32 = 1.040
 // Slots of `Body.id`.
 const J_HIPS: u64 = 0
 const J_SPINE: u64 = 1
@@ -222,7 +226,7 @@ fn Body.trunk(b: Body, a: f32, y: f32, ease: f32) -> math.Vec3 {
         // Cloth spans from one breast to the other and falls from there; it does not go into the dip.
         let cloth = anim.smooth(0.003, 0.010, ease)
         let (across, down) = (x.abs() - 0.066, y - 1.275)
-        z -= b.bust * 0.035 * bell(down, if down < 0.0 { 0.055 + 0.050 * cloth } else { 0.055 }) * bell(if across < 0.0 { across * (1.0 - 0.85 * cloth) } else { across }, 0.055) * std.f32.max(cs, 0.0)
+        z -= b.bust * 0.035 * bell(down, if down < 0.0 { 0.055 + 0.085 * cloth } else { 0.055 }) * bell(if across < 0.0 { across * (1.0 - 0.85 * cloth) } else { across }, 0.055) * std.f32.max(cs, 0.0)
     }
     // The collar bones and the spine's hollow.
     if cs < 0.0 { z -= 0.008 * bell(x, 0.03) * bell(y - 1.15, 0.18) }
@@ -249,7 +253,9 @@ pub fn Body.hid_leg(b: Body, y: f32, p: math.Vec3) -> bool {
     false
 }
 /// Joints for a point of the trunk or of clothes that lie on it.
-fn Body.trunk_bones(b: Body, p: math.Vec3) -> Bones {
+/// Whatever lies over a place of the trunk, near or far, gets the same shares: else layers would part or cross when a shoulder moves.
+fn Body.trunk_bones(b: Body, at: math.Vec3) -> Bones {
+    let p = b.laid_on(at)
     let y = p.y - b.up
     let r = Bones.one(b.j(J_HIPS))
     r = r.mix(Bones.one(b.j(J_SPINE)), anim.smooth(0.955, 1.09, y))
@@ -276,6 +282,16 @@ fn Body.leg_bones(b: Body, s: u64, y: f32) -> Bones {
     r = r.mix(Bones.one(b.j(J_SHIN + s)), anim.smooth(k + 0.065, k - 0.065, y))
     r.mix(Bones.one(b.j(J_FOOT + s)), anim.smooth(ANKLE + 0.035, ANKLE - 0.015, y))
 }
+/// The place on a close shirt below a point outside it, straight towards the spine.
+fn Body.laid_on(b: Body, p: math.Vec3) -> math.Vec3 {
+    let y = p.y - b.up
+    if b.form.skin.len() > 0 || y < 1.20 { return p }
+    let z = p.z - 0.006
+    let w = b.trunk(1.5708, y, 0.010).x.abs()
+    let d = (b.trunk(if z < 0.0 { 0.0 } else { 3.1416 }, y, 0.010).z - 0.006).abs()
+    let f = ((p.x / w).abs().pow(2.3) + (z / d).abs().pow(2.3)).pow(1.0 / 2.3)
+    if f <= 1.0 { p } else { v3(p.x / f, p.y, 0.006 + z / f) }
+}
 /// Joints for skirts, coat tails and robes and for what hangs before them: the ring of the skirt. Without one, the hips.
 fn Body.skirt_bones(b: Body, p: math.Vec3) -> Bones {
     let a = std.f32.atan2(p.x / 0.16, -(p.z - 0.006) / 0.11)
@@ -287,6 +303,16 @@ fn Body.ring_bones(b: Body, a: f32, y: f32) -> Bones {
     if b.ring_rows == 0 { return hips }
     let x = std.f32.rem_euclid(a / std.f32.TAU, 1.0) * RING.to_f32()
     hung(b.ring, RING, b.ring_rows, true, std.f32.min(x, RING.to_f32() - 0.0001), (WAIST - y) / (WAIST - b.ring_low) * b.ring_rows.to_f32(), hips)
+}
+
+/// A point `ease` off the skirt that hangs below the waist, for what lies on it: give it `ring_bones` of the same place and it goes along.
+fn Body.on_skirt(b: Body, a: f32, y: f32, ease: f32) -> math.Vec3 {
+    let k = b.ring_out
+    let p = b.trunk(a, std.f32.max(y, 0.93), k.x)
+    let below = std.f32.max(WAIST - y, 0.0)
+    let grow = anim.smooth(0.0, 0.30, below)
+    let out = below * k.y + 0.014 * anim.smooth(0.0, 0.08, below) + 0.60 * k.z * grow
+    v3(p.x, y + b.up, p.z).add(v3(p.x, 0.0, p.z - 0.006).normalize_or_zero().scale(out + ease))
 }
 
 /// Keeps cloth that hangs from the shoulders clear of arms that hang down, though it is made on arms held out: moves `p` until it is `ease`
@@ -306,7 +332,7 @@ pub fn Body.past_arms(b: Body, p: math.Vec3, ease: f32, inward: f32) -> math.Vec
         if l >= r || l < 0.0001 { continue }
         let way = v3(-side(s) * inward, 0.0, 1.0).normalize_or_zero()
         let more = (r - l) / std.f32.max(q.dot(way) / l, 0.45)
-        out = out.add(way.scale(more * anim.smooth(c.y + 0.03, c.y - 0.06, out.y)))
+        out = out.add(way.scale(more * anim.smooth(c.y + 0.045, c.y - 0.015, out.y)))
     }
     out
 }

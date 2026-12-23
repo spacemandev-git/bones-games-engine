@@ -189,10 +189,24 @@ fn clear_arms(r: anim.Rig, mut pose: [anim.Xf], mut world: [anim.Xf], limbs: [Co
         let j = arm.to_u64()
         let was = world[j].q
         let aside = anim.rot(world[chest.to_u64()].q, v3(side(s), 0.0, 0.0))
-        for _q in 0..6u32 {
+        for _q in 0..8u32 {
             // All that is touched pushes together, so that the arm never jumps from one thing to the next.
             let (deep, lever, way) = (0.0f32, math.Vec3.ZERO, math.Vec3.ZERO)
             for c in limbs {
+                if c.a.to_i32() == arm {
+                    // An upper arm may press into the side of a stout body, but not sink in.
+                    let (p, fat) = (world[fore.to_u64()].p.lerp(world[j].p, 0.30), anim.lerp(c.r1, c.r0, 0.30))
+                    for o in limbs {
+                        if !(o.give is .Over) || !trunk_joint(r, o.a) || !trunk_joint(r, o.b) { continue }
+                        let ab = world[o.b.to_u64()].point(o.q).sub(world[o.a.to_u64()].point(o.p))
+                        let (d, out) = inside(p, world[o.a.to_u64()].point(o.p), ab, 1.0 / std.f32.max(ab.length_sq(), 0.000001), o.r0 + 0.5 * fat, o.r1 + 0.5 * fat)
+                        if d <= 0.0 { continue }
+                        lever = lever.add(p.sub(world[j].p).scale(d))
+                        way = way.add(out.scale(d * 0.3)).add(aside.scale(d))
+                        deep = std.f32.max(deep, d)
+                    }
+                    continue
+                }
                 if c.a.to_i32() != fore { continue }
                 let (a, b) = (world[c.a.to_u64()].point(c.p), world[c.b.to_u64()].point(c.q))
                 for m in 0..4u32 {
@@ -200,8 +214,10 @@ fn clear_arms(r: anim.Rig, mut pose: [anim.Xf], mut world: [anim.Xf], limbs: [Co
                     let (p, fat) = (a.lerp(b, t), anim.lerp(c.r0, c.r1, t))
                     if skirt_cols > 0 && !fresh { for held in 0..(if m == 3 && lamp >= 0 && r.parent[lamp.to_u64()] == c.b.to_i32() { 2u32 } else { 1 }) {
                         // What hangs from the hand keeps clear as well.
-                        let (x, f) = if held == 0 { (p, fat) } else { (world[lamp.to_u64()].p.add(v3(0.0, -4.2 * fat, 0.0)), fat * 1.6) }
+                        let (x, f) = if held == 0 { (p, fat) } else { (world[lamp.to_u64()].p.add(v3(0.0, -4.2 * fat, 0.0)), fat * 3.2) }
                         let gap = within(skirt, skirt_cols, skirt_rows, x)
+                        // What dangles below the hem would be caught under it.
+                        if held == 1 { for h in 1..5u32 { gap = std.f32.max(gap, within(skirt, skirt_cols, skirt_rows, v3(x.x, anim.lerp(x.y, p.y, h.to_f32() * 0.25), x.z))) } }
                         let d = gap + f * 0.8 + pleat
                         // Far inside is not beside it: a hand on the belly, or one that reaches under the hem.
                         if d <= 0.0 || gap < -5.0 { continue }
@@ -229,12 +245,61 @@ fn clear_arms(r: anim.Rig, mut pose: [anim.Xf], mut world: [anim.Xf], limbs: [Co
             if deep < 0.0005 { break }
             let axis = lever.normalize_or_zero().cross(way.normalize_or_zero())
             let long = std.f32.max(world[fore.to_u64()].p.distance(world[j].p), 0.05)
-            anim.turn_to(r, mut pose, mut world, j, anim.unit(anim.quat_exp(axis.scale(std.f32.min(deep, 0.10) / (long * 1.5))).mul(world[j].q)))
+            anim.turn_to(r, mut pose, mut world, j, anim.unit(anim.quat_exp(axis.scale(std.f32.min(deep, 0.10) / (long * 1.2))).mul(world[j].q)))
         }
         let want = anim.quat_log(world[j].q.mul(was.conjugate()))
         let more = want.sub(eased[s])
-        eased[s] = eased[s].add(more.scale(if fresh { 1.0 } else if want.length_sq() > eased[s].length_sq() { 0.55 } else { 0.10 }))
+        eased[s] = eased[s].add(more.scale(if fresh { 1.0 } else if want.length_sq() > eased[s].length_sq() { 0.80 } else { 0.10 }))
         if want.length_sq() + eased[s].length_sq() > 0.0000001 { anim.turn_to(r, mut pose, mut world, j, anim.unit(anim.quat_exp(eased[s]).mul(was))) }
+    }
+}
+/// Keeps the calves of somebody who turns sharply from going through each other: each leg gives way at the hip, the lifted one more.
+fn clear_legs(r: anim.Rig, mut pose: [anim.Xf], mut world: [anim.Xf], limbs: [Cone]) {
+    // The shin and the foot of each.
+    let part: [Vec<Cone>; 2] = [[], []]
+    for s in 0..2u64 { for c in limbs { if c.a.to_i32() == r.of(anim.SHIN + s.to_u32() * anim.RIGHT) || c.a.to_i32() == r.of(anim.FOOT + s.to_u32() * anim.RIGHT) { part[s].push(c) } } }
+    for _q in 0..4u32 {
+        let (deep, way) = (0.0f32, math.Vec3.ZERO)
+        let at = [math.Vec3.ZERO, math.Vec3.ZERO]
+        for l in part[0] { for m in part[1] {
+            let (a0, a1) = (world[l.a.to_u64()].point(l.p), world[l.b.to_u64()].point(l.q))
+            let (b0, b1) = (world[m.a.to_u64()].point(m.p), world[m.b.to_u64()].point(m.q))
+            for i in 0..5u32 { for k in 0..5u32 {
+                let (t, u) = (i.to_f32() / 4.0, k.to_f32() / 4.0)
+                let (x, y) = (a0.lerp(a1, t), b0.lerp(b1, u))
+                let d = anim.lerp(l.r0, l.r1, t) + anim.lerp(m.r0, m.r1, u) - y.distance(x)
+                if d > deep {
+                    deep = d
+                    way = y.sub(x)
+                    at = [x, y]
+                }
+            } }
+        } }
+        // A heel does not kick into its own thigh.
+        for s in 0..2u64 { for f in part[s] { if f.a.to_i32() == r.of(anim.FOOT + s.to_u32() * anim.RIGHT) { for t in limbs {
+            let shin = r.of(anim.SHIN + s.to_u32() * anim.RIGHT)
+            if t.a.to_i32() != r.of(anim.THIGH + s.to_u32() * anim.RIGHT) { continue }
+            let (x, u) = (world[f.a.to_u64()].point(f.p), world[t.a.to_u64()].point(t.p))
+            let ab = world[t.b.to_u64()].point(t.q).sub(u)
+            let (d, out) = inside(x, u, ab, 1.0 / std.f32.max(ab.length_sq(), 0.000001), t.r0 + f.r0, t.r1 + f.r0)
+            if d <= 0.0 { continue }
+            let arm = x.sub(world[shin.to_u64()].p)
+            anim.turn_to(r, mut pose, mut world, shin.to_u64(), anim.unit(anim.quat_exp(arm.cross(out.scale(d)).scale(1.0 / std.f32.max(arm.length_sq(), 0.0001))).mul(world[shin.to_u64()].q)))
+        } } } }
+        if deep < 0.0005 { continue }
+        // The left leg goes to the left, even when they have crossed.
+        let hips = world[r.of(anim.HIPS).to_u64()].q
+        let aside = anim.rot(hips, v3(1.0, 0.0, 0.0))
+        way = way.normalize_or_zero().add(aside.scale(1.2)).normalize_or_zero()
+        let high = anim.smooth(-0.08, 0.08, world[r.of(anim.FOOT).to_u64()].p.y - world[r.of(anim.FOOT + anim.RIGHT).to_u64()].p.y)
+        for s in 0..2u64 {
+            let j = r.of(anim.THIGH + s.to_u32() * anim.RIGHT).to_u64()
+            let share = if s == 0 { 0.15 + 0.70 * high } else { 0.85 - 0.70 * high }
+            let push = way.scale(deep * share * (if s == 0 { -1.0 } else { 1.0 }))
+            let arm = at[s].sub(world[j].p)
+            let turn = arm.cross(push).scale(1.0 / std.f32.max(arm.length_sq(), 0.0001))
+            anim.turn_to(r, mut pose, mut world, j, anim.unit(anim.quat_exp(turn).mul(world[j].q)))
+        }
     }
 }
 fn trunk_joint(r: anim.Rig, j: u32) -> bool {
