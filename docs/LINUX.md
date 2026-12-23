@@ -40,6 +40,11 @@ In headless Chromium those 30 ran on the RTX 5090 and 28 of them on the GB10; th
 
 A finished game needs only glibc, a Vulkan driver and its loader (`libvulkan.so.1`). X11, Wayland and sound libraries are loaded when present.
 
+Playwright keeps its browsers in one folder for all projects (`~/.cache/ms-playwright`), and an install removes those that no project it knows of still uses.
+If other checkouts share the machine, install with `PLAYWRIGHT_SKIP_BROWSER_GC=1`. `CHROME=path` makes the tools use a browser of your own.
+
+At every start `TU: error: … VK_ERROR_INCOMPATIBLE_DRIVER` may appear: a Mesa driver for another chip saying it does not fit. It is harmless.
+
 ## Choosing the card
 
 A machine with two cards uses the fast one. To force one, name its driver file:

@@ -30,6 +30,8 @@ pub const CoatDesc.BLOOD: CoatDesc = CoatDesc {}
 @derive(Copy) struct Fall { at: math.Vec3, v: math.Vec3, r: f32, main: bool, live: bool = true }
 @derive(Copy) struct Pool { at: math.Vec3, r: f32, goal: f32 }
 @derive(Copy) struct Edge { x: u32, y: u32 }
+/// Triangles of one block of the map, BLOCK cells a side.
+@derive(Copy) struct Block { first: u32, count: u32 }
 
 /// A liquid that runs down over an upright mesh: caps on the upper sides, streams that join, drops that hang, stretch and
 /// fall, pools below. It sees the mesh from the front and from behind (along z), so it suits letters, statues, walls and
@@ -62,7 +64,11 @@ pub struct Coat {
     /// Stamps of the steps that wait for the GPU, 4 floats each, and how many each step has.
     stamps: Vec<f32> = []
     steps: Vec<u32> = []
+    blocks: Vec<Block> = []
+    /// When a stream last ran through a block.
+    fresh: Vec<f32> = []
     drops: u32 = 0
+    specks: u32 = 0
     cur: u64 = 0
     count: u32
     uniform: rhi.Buffer
@@ -78,12 +84,16 @@ pub struct Coat {
     step_pipe: rhi.Pipeline
     stamp_pipe: rhi.Pipeline
     draw_pipe: rhi.Pipeline
+    solid_pipe: rhi.Pipeline
     drop_pipe: rhi.Pipeline
     pool_pipe: rhi.Pipeline
     stain_pipe: rhi.Pipeline
 }
 
 const JUMP: f32 = 0.3
+const BLOCK: u32 = 32
+/// Seconds after the last stream in which a block may still hold liquid.
+const LASTS: f32 = 170.0
 const MOST_STAMPS: u64 = 1024
 const BATCH: u64 = 24
 const MOST_DROPS: u64 = 160
@@ -172,6 +182,33 @@ fn trace(mut shape: Vec<u8>, p: [f32], n: [f32], idx: [u32], w: u32, h: u32, x0:
 }
 
 fn coat_binds(u: rhi.Buffer, film: rhi.Texture, map: rhi.Texture, b: rhi.Buffer) -> Vec<rhi.Bind> { [rhi.Bind.buffer(0, u), rhi.Bind.texture(1, film), rhi.Bind.texture(2, map), rhi.Bind.buffer(3, b)] }
+/// Orders the triangles by the block their first corner lies in, so that dry blocks need not be drawn.
+fn sort_blocks(p: [f32], mut idx: Vec<u32>, w: u32, h: u32, x0: f32, y1: f32, cell: f32) -> Vec<Block> {
+    let across = w / BLOCK + 1
+    let blocks: Vec<Block> = Vec.filled((across * (h / BLOCK + 1)).to_u64(), Block { first: 0, count: 0 })
+    let of: Vec<u32> = []
+    for t in 0..idx.len() / 3 {
+        let i = idx[t * 3].to_u64() * 3
+        let b = ((y1 - p[i + 1]) / cell).to_u32() / BLOCK * across + ((p[i] - x0) / cell).to_u32() / BLOCK
+        of.push(b)
+        blocks[b.to_u64()].count += 3
+    }
+    let at: Vec<u32> = []
+    let sum: u32 = 0
+    for b in mut blocks {
+        b.first = sum
+        at.push(sum)
+        sum += b.count
+    }
+    let out: Vec<u32> = Vec.filled(idx.len(), 0)
+    for t in 0..of.len() {
+        let b = of[t].to_u64()
+        for k in 0..3u64 { out[at[b].to_u64() + k] = idx[t * 3 + k] }
+        at[b] += 3
+    }
+    idx = out
+    blocks
+}
 /// `at` places the model in the world, once and for all, with the same scale each way. `ground` is where drops land.
 pub fn Coat.new(f: gfx.Frame, model: geo.Model, at: math.Mat4, ground: geo.Heights, desc: CoatDesc) -> Coat needs { rhi.Host } {
     let p: Vec<f32> = []
@@ -201,6 +238,7 @@ pub fn Coat.new(f: gfx.Frame, model: geo.Model, at: math.Mat4, ground: geo.Heigh
     let cells = w.to_u64() * h.to_u64() * 2
     let shape: Vec<u8> = Vec.filled(cells * 4, 0)
     trace(mut shape, p, n, idx, w, h, x0, y1, lo.z, depth, cell)
+    let blocks = sort_blocks(p, mut idx, w, h, x0, y1, cell)
     let v: Vec<f32> = []
     for i in 0..p.len() / 3 { for k in [p[i * 3], p[i * 3 + 1], p[i * 3 + 2], n[i * 3], n[i * 3 + 1], n[i * 3 + 2]] { v.push(k) } }
 
@@ -222,6 +260,7 @@ pub fn Coat.new(f: gfx.Frame, model: geo.Model, at: math.Mat4, ground: geo.Heigh
     let c = Coat {
         w, h, x0, y1, z0: lo.z, depth, shape, seed: desc.seed * 7919 + 77, uniform, stamp_buf, drop_buf, pool_buf, count: idx.len().to_u32()
         wet: Vec.filled(cells, 0)
+        fresh: Vec.filled(blocks.len(), -LASTS * 2.0), blocks
         ground: [ground.height(x0 + i.to_f32() * cell * 8.0, (lo.z + hi.z) * 0.5) for i in 0..w / 8 + 2]
         vb: rhi.buffer_f32(v, rhi.BUF_VERTEX), ib: rhi.buffer_u32(idx, rhi.BUF_INDEX)
         views: [t.view() for t in film]
@@ -230,7 +269,8 @@ pub fn Coat.new(f: gfx.Frame, model: geo.Model, at: math.Mat4, ground: geo.Heigh
         pool_group: rhi.group(own, coat_binds(uniform, film[0], map, pool_buf))
         step_pipe: rhi.pipeline(rhi.PipelineDesc { vs: step, fs: step, layouts: [own], targets: [thin] })
         stamp_pipe: rhi.pipeline(rhi.PipelineDesc { vs: step, fs: step, vs_entry: "vs_stamp", fs_entry: "fs_stamp", layouts: [own], cull: .None, targets: [rhi.Target { blend: .Max, ..thin }] })
-        draw_pipe: rhi.pipeline(rhi.PipelineDesc { vs: look, fs: look, layouts: [f.layout, own], depth_format: gfx.DEPTH, samples: gfx.SAMPLES, targets: [over], buffers: mesh })
+        draw_pipe: rhi.pipeline(rhi.PipelineDesc { vs: look, fs: look, layouts: [f.layout, own], depth_format: gfx.DEPTH, depth_write: false, samples: gfx.SAMPLES, targets: [over], buffers: mesh.clone() })
+        solid_pipe: rhi.pipeline(rhi.PipelineDesc { vs: look, fs: look, fs_entry: "fs_solid", layouts: [f.layout, own], depth_format: gfx.DEPTH, samples: gfx.SAMPLES, targets: [rhi.Target { format: gfx.HDR }], buffers: mesh })
         drop_pipe: rhi.pipeline(rhi.PipelineDesc { vs: look, fs: look, vs_entry: "vs_drop", fs_entry: "fs_drop", layouts: [f.layout, own], cull: .None, depth_format: gfx.DEPTH, samples: gfx.SAMPLES, targets: [rhi.Target { format: gfx.HDR }] })
         pool_pipe: rhi.pipeline(rhi.PipelineDesc { vs: look, fs: look, vs_entry: "vs_pool", fs_entry: "fs_pool", layouts: [f.layout, own], cull: .None, depth_format: gfx.DEPTH, depth_write: false, samples: gfx.SAMPLES, targets: [over] })
         stain_pipe: rhi.pipeline(rhi.PipelineDesc { vs: look, fs: look, vs_entry: "vs_stain", fs_entry: "fs_stain", layouts: [f.layout, own], cull: .Front, depth_format: gfx.DEPTH, depth_write: false, depth_cmp: .Always, samples: gfx.SAMPLES, targets: [rhi.Target { format: gfx.HDR, blend: .Multiply }] })
@@ -391,6 +431,9 @@ fn Coat.damp(c: Coat, x: i32, y: i32, view: u32) -> f32 {
     c.wet[((y.to_u32() + view * c.h) * c.w + x.to_u32()).to_u64()].to_f32() / 255.0
 }
 fn Coat.mark(mut c: Coat, r: Run, fat: f32) {
+    let (bx, by) = ((r.x.to_u32() / BLOCK).to_u64(), (r.y.to_u32() / BLOCK).to_u64())
+    let b = by * (c.w / BLOCK + 1).to_u64() + bx
+    if b < c.fresh.len() { c.fresh[b] = c.time }
     let y = r.y.floor().to_i32()
     let x = (r.x - fat).floor().to_i32()
     while x.to_f32() <= r.x + fat {
@@ -540,6 +583,10 @@ pub fn Coat.tick(mut c: Coat) {
     if c.odd && c.steps.len() < 6 { c.step(1.0 / 30.0) }
     c.drip(1.0 / 60.0)
 }
+fn push_fall(mut d: Vec<f32>, f: Fall) {
+    let k = f.r * (if f.main { 1.7 } else { 0.9 }) / std.f32.max(f.v.length(), 0.01)
+    for v in [f.at.x - f.v.x * k, f.at.y - f.v.y * k, f.at.z - f.v.z * k, f.r, f.v.x * k, f.v.y * k, f.v.z * k, if f.main { -1.0 } else { -2.0 }] { d.push(v) }
+}
 /// Before the passes of a frame.
 pub fn Coat.upload(mut c: Coat) needs { rhi.Host } {
     rhi.write_f32(c.uniform, 44, [c.time])
@@ -550,12 +597,11 @@ pub fn Coat.upload(mut c: Coat) needs { rhi.Host } {
         let neck = 0.75 - 0.66 * h.t * h.t
         for v in [h.at.x, h.at.y + 0.05, h.at.z, h.r * (0.45 + 0.55 * h.t.sqrt()), 0.0, -string_of(h), 0.0, neck] { d.push(v) }
     }
-    for f in c.falls {
-        if d.len() >= MOST_DROPS * 8 { break }
-        let k = f.r * (if f.main { 1.7 } else { 0.9 }) / std.f32.max(f.v.length(), 0.01)
-        for v in [f.at.x - f.v.x * k, f.at.y - f.v.y * k, f.at.z - f.v.z * k, f.r, f.v.x * k, f.v.y * k, f.v.z * k, -1.0] { d.push(v) }
-    }
-    c.drops = (d.len() / 8).to_u32()
+    for f in c.falls { if f.main { push_fall(mut d, f) } }
+    c.drops = std.num.min(d.len() / 8, MOST_DROPS).to_u32()
+    for f in c.falls { if !f.main { push_fall(mut d, f) } }
+    d.truncate(MOST_DROPS * 8)
+    c.specks = (d.len() / 8).to_u32() - c.drops
     if d.len() > 0 { rhi.write_f32(c.drop_buf, 0, d) }
     let p: Vec<f32> = []
     for q in c.pools { for v in [q.at.x, q.at.y, q.at.z, q.r, (q.r * 8.0).clamp(0.0, 1.0), 0.0, 0.0, 0.0] { p.push(v) } }
@@ -579,17 +625,54 @@ pub fn Coat.compute(mut c: Coat, mut cmd: rhi.Cmd) {
     }
     c.steps.clear()
 }
+/// Whether a block can be wet: a stream ran through it or one beside or above it not long ago.
+fn Coat.damp_block(c: Coat, x: i32, y: i32) -> bool {
+    let (w, h) = ((c.w / BLOCK + 1).to_i32(), (c.h / BLOCK + 1).to_i32())
+    for j in [-1i32, 0i32, 1i32] {
+        for i in [-1i32, 0i32, 1i32] {
+            let (a, b) = (x + i, y + j)
+            if a >= 0 && b >= 0 && a < w && b < h && c.time - c.fresh[(b * w + a).to_u64()] < LASTS { return true }
+        }
+    }
+    false
+}
+/// In the opaque pass, before the mesh: the liquid where it hides the mesh, which then costs nothing there. `draw` adds the rest.
+pub fn Coat.draw_first(c: Coat, mut cmd: rhi.Cmd) {
+    cmd.group(1, c.draw_groups[c.cur])
+    c.film(mut cmd, c.solid_pipe)
+}
 /// In the opaque pass, after the mesh itself.
 pub fn Coat.draw(c: Coat, mut cmd: rhi.Cmd) {
     cmd.group(1, c.draw_groups[c.cur])
     if c.drops > 0 {
         cmd.pipeline(c.drop_pipe)
-        cmd.draw(14 * 16 * 6, c.drops)
+        cmd.draw(12 * 14 * 6, c.drops)
     }
-    cmd.pipeline(c.draw_pipe)
+    if c.specks > 0 {
+        cmd.pipeline(c.drop_pipe)
+        cmd.draw_range(5 * 4 * 6, c.specks, 0, c.drops)
+    }
+    c.film(mut cmd, c.draw_pipe)
+}
+fn Coat.film(c: Coat, mut cmd: rhi.Cmd, pipe: rhi.Pipeline) {
+    cmd.pipeline(pipe)
     cmd.vertices(0, c.vb, 0)
     cmd.indices(c.ib)
-    cmd.draw_indexed(c.count, 1, 0, 0, 0)
+    let first: u32 = 0
+    let count: u32 = 0
+    let across = (c.w / BLOCK + 1).to_u64()
+    for i in 0..c.blocks.len() {
+        let b = c.blocks[i]
+        if b.count == 0 { continue }
+        if c.damp_block((i % across).to_i32(), (i / across).to_i32()) {
+            if count == 0 { first = b.first }
+            count += b.count
+        } else if count > 0 {
+            cmd.draw_indexed(count, 1, first, 0, 0)
+            count = 0
+        }
+    }
+    if count > 0 { cmd.draw_indexed(count, 1, first, 0, 0) }
 }
 /// In the opaque pass, after the ground and what grows on it.
 pub fn Coat.draw_pools(c: Coat, mut cmd: rhi.Cmd) {
@@ -608,7 +691,7 @@ pub fn Coat.draw_late(c: Coat, mut cmd: rhi.Cmd) {
 /// Share of the front that is wet, 0 to 1.
 pub fn Coat.covered(c: Coat) -> f32 { c.share }
 /// What is there now, in one line.
-pub fn Coat.report(c: Coat) -> str { "coat: ${c.w} x ${c.h} cells twice, ${c.edges.len()} edges, ${c.runs.len()} running, ${c.hangs.len()} hanging, ${c.falls.len()} falling, ${c.pools.len()} pools, wet ${c.share}" }
+pub fn Coat.report(c: Coat) -> str { "coat: ${c.w} x ${c.h} cells twice, ${c.count / 3} triangles, ${c.edges.len()} edges, ${c.runs.len()} running, ${c.hangs.len()} hanging, ${c.falls.len()} falling, ${c.pools.len()} pools, wet ${c.share}" }
 
 test "a mesh is traced from the front and from behind" {
     let shape: Vec<u8> = Vec.filled(8 * 8 * 2 * 4, 0)
