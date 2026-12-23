@@ -10,6 +10,7 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 
 ### Changed
 - Five Beacons: the mountains behind the coast have gullies, ledges and scree, where one smooth orange wall stood.
+- Five Beacons: the five dots that count the beacons can be seen, and the touch hint fits on a phone.
 
 ## [0.1.0] - 2026-12-22
 
