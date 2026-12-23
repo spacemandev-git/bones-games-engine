@@ -1,5 +1,5 @@
 /// Decals at work. VIEW 0 a back street, 1 its corner, 2 a field path, 3 a turning crate and marks made in play, 4 a sheet of all pictures.
-/// Settings: LOOK a name of `sky.look_names()`, WET 0..1, MIRROR 0..1 for reflections of the picture and a neon tube, DECALS=0 to leave them out, STRESS how many more to strew, EYE and AIM="x y z", SIDE texels of a picture.
+/// Settings: LOOK a name of `sky.look_names()`, WET 0..1, MIRROR 0..1 for reflections of the picture and a neon tube, DECALS=0 to leave them out, STRESS how many more to strew, TURNS=1 to take them away and bring them back every 24 frames and compare the cost, EYE and AIM="x y z", SIDE texels of a picture.
 /// Keys: 1 to 5 change the view, D takes the decals away and brings them back, drag to look around.
 namespace decal_demo
 
@@ -37,6 +37,10 @@ pub struct Game {
     mirror: f32
     stress: u32
     side: u32
+    turns: bool
+    /// Opaque milliseconds without and with decals.
+    bare: Vec<f32> = []
+    worn: Vec<f32> = []
     best: Vec<f32>
     begin_ns: u64 = std.u64.MAX
 }
@@ -123,7 +127,7 @@ pub fn init() -> Game needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
     let steps = f.decals.ring(240)
     Game {
         app: a, frame: f, batch: b, sky: s, look, baker: k, inks: [.None for _ in NAMES], files: [rhi.Plat.file_open("${n}.mat") for n in NAMES], crate, steps, view: number("VIEW", 0.0).to_u32_sat() % VIEWS, wet: number("WET", 0.0), mirror: number("MIRROR", 0.0), stress: number("STRESS", 0.0).to_u32_sat()
-        shown: number("DECALS", 1.0) > 0.0, side: number("SIDE", 512.0).to_u32_sat(), best: Vec.filled(rhi.TIMER_FRAME.to_u64(), 999.0f32)
+        shown: number("DECALS", 1.0) > 0.0, side: number("SIDE", 512.0).to_u32_sat(), turns: number("TURNS", 0.0) > 0.0, best: Vec.filled(rhi.TIMER_FRAME.to_u64(), 999.0f32)
     }
 }
 /// Reads and bakes what is here by now. True once all are.
@@ -288,6 +292,13 @@ fn Game.lens(g: Game) -> gfx.Camera needs { rhi.Plat } {
     gfx.Camera { eye, target: eye.add(v3(e.x, e.y + g.pitch * d.length(), e.z)), fov, near: 0.05 }
 }
 
+fn Game.toggle(mut g: Game) {
+    g.shown = !g.shown
+    g.laid = false
+    g.riders.clear()
+    if g.field.len() > 0 { g.field[0].dressed = false }
+    g.frame.decals.clear()
+}
 pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
     if !g.app.begin() { return }
     let i = g.app.input
@@ -296,13 +307,8 @@ pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
         g.yaw -= i.mouse_dx * 0.004
         g.pitch = (g.pitch - i.mouse_dy * 0.004).clamp(-1.0, 1.0)
     }
-    if i.hit(app.KEY_D) {
-        g.shown = !g.shown
-        g.laid = false
-        g.riders.clear()
-        if g.field.len() > 0 { g.field[0].dressed = false }
-        g.frame.decals.clear()
-    }
+    let turn = g.app.frame % 24
+    if i.hit(app.KEY_D) || (g.turns && g.app.frame > 24 && turn == 0) { g.toggle() }
     if g.shown && !g.laid && g.read_inks() {
         g.laid = true
         g.lay_all()
@@ -347,9 +353,18 @@ pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
     g.frame.finish(mut c)
     let _ = c.submit()
     g.app.end()
+    // Times come a few frames late.
+    if g.app.frame > 48 && turn > 6 { if g.shown { g.worn.push(rhi.timing(gfx.TIMER_OPAQUE)) } else { g.bare.push(rhi.timing(gfx.TIMER_OPAQUE)) } }
     if g.app.frame > 10 { for t in 1..=rhi.TIMER_FRAME { if rhi.timing(t) > 0.0 { g.best[t.to_u64() - 1] = std.f32.min(g.best[t.to_u64() - 1], rhi.timing(t)) } } }
 }
+/// What the quickest fiftieth of them stays under, as other programs share the GPU.
+fn quick(v: [f32]) -> f32 {
+    let s = v.to_vec()
+    s.sort_by { a, b => if a < b { .Less } else if a > b { .Greater } else { .Equal } }
+    if s.is_empty() { 0.0 } else { s[s.len() / 50] }
+}
 fn Game.report(g: Game) needs { rhi.Plat } {
+    if g.turns { app.log("opaque pass, quickest fiftieth: ${quick(g.bare)} ms without decals, ${quick(g.worn)} with") }
     app.log("decals laid ${g.frame.decals.len()}, in view ${g.frame.decals.shown}, pictures ${g.frame.decals.bytes() / 1048576} MB; gpu least: opaque ${g.best[gfx.TIMER_OPAQUE.to_u64() - 1]}, cells ${g.best[gfx.TIMER_CLUSTERS.to_u64() - 1]} ms; begin ${g.begin_ns.to_f64() / 1000000.0} ms of cpu")
 }
 pub fn main() -> u8 {
