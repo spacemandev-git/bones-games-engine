@@ -219,6 +219,36 @@ const CAST: str = """
 const DEPTH: str = """
 @vertex fn vs(@builtin(vertex_index) id: u32) -> @builtin(position) vec4f { let e = seen[id >> 7u]; return bones.vp * vec4f(place(instances[e.who & 0xffffffu], e.base, id & 127u), 1); }
 """
+/// The sun's shadow on what `DEPTH` drew, once per pixel.
+const SHADE: str = """
+@group(1) @binding(0) var src: texture_2d<f32>;
+@group(1) @binding(1) var dst: texture_storage_2d<r32float, write>;
+fn bones_shadow(world: vec3f, n: vec3f) -> f32 { return shadow_of(world, n); }
+fn near(p: vec2i, top: vec2i) -> f32 { return select(textureLoad(src, clamp(p, vec2i(0), top), 0).r, 9.0, any(p < vec2i(0)) || any(p > top)); }
+fn spot(p: vec2i, z: f32) -> vec3f { return bones_world_from_depth((vec2f(p) + 0.5) * bones.screen.zw, z); }
+@compute @workgroup_size(8, 8) fn shade(@builtin(global_invocation_id) id: vec3u) {
+  let c = vec2i(id.xy); let top = vec2i(textureDimensions(dst)) - 1; if (any(c > top)) { return; } let z = textureLoad(src, c, 0).r; if (z <= 0.0 || bones.sun_dir.w <= 0.0) { return; }
+  // The surface goes on towards the neighbour that is closer in depth.
+  let l = c - vec2i(1, 0); let r = c + vec2i(1, 0); let u = c - vec2i(0, 1); let d = c + vec2i(0, 1);
+  let zl = near(l, top); let zr = near(r, top); let zu = near(u, top); let zd = near(d, top); let w = spot(c, z);
+  let left = abs(zl - z) < abs(zr - z); let up = abs(zu - z) < abs(zd - z); let x = select(spot(r, zr) - w, w - spot(l, zl), left); let y = select(spot(d, zd) - w, w - spot(u, zu), up);
+  bones_pixel = vec2f(c) + 0.5; textureStore(dst, c, vec4f(shadow_of(w, normalize(cross(y, x))), 0, 0, 0));
+}
+"""
+/// Takes the place of `bones_shadow`: the value `SHADE` found, from the pixel or the neighbour that shows this surface.
+const SHADOW: str = """
+@group(1) @binding(4) var shade: texture_2d<f32>;
+@group(1) @binding(5) var front: texture_2d<f32>;
+fn bones_shadow(world: vec3f, n: vec3f) -> f32 {
+  if (textureDimensions(shade).x == 1u) { return shadow_of(world, n); }
+  let c = vec2i(bones_pixel); let z = dot(bones.eye.xyz - world, vec3f(bones.view[0][2], bones.view[1][2], bones.view[2][2])); var at = c; var off = 1e9;
+  for (var i = 0; i < 5; i++) { let p = c + vec2i(select(0, i * 2 - 3, i == 1 || i == 2), select(0, i * 2 - 7, i > 2)); let e = abs(bones.proj[3][2] / max(textureLoad(front, p, 0).r, 1e-7) - z); if (e < off) { off = e; at = p; } if (i == 0 && e < z * 0.002) { break; } }
+  if (off < z * 0.02) { return textureLoad(shade, at, 0).r; }
+  // Too small for `DEPTH`: one filtered tap.
+  let k = bones_cascade(world); let l = u32(k.x); if (l == 4u) { return 1.0; } let texel = bones.cascade_size[l] / f32(textureDimensions(bones_shadow_map).x); let q = bones.cascade_vp[l] * vec4f(world + n * texel * 2.5, 1.0);
+  return textureSampleCompareLevel(bones_shadow_map, bones_shadow_cmp, q.xy * vec2f(0.5, -0.5) + 0.5, l, q.z - texel / bones.cascade_depth[l]);
+}
+"""
 const DRAW: str = """
 struct Material { a: vec4f, b: vec4f, e: vec4f, f: vec4f };
 @group(1) @binding(3) var<storage, read> materials: array<Material>;
