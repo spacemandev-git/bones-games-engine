@@ -24,6 +24,10 @@ Water of built land: `River { points: s.line(), width: s.widths(), flow: s.flow(
 `Weather` is wind, fetch, swell, choppiness, foam and rain; `Weather.mix` moves between two, `Weather.beaufort(8.0)` makes one.
 A simple spray is drawn already. For better close up, play an effect at the places `spray` lists (`SPRAY=1` in the demo), or read the
 buffer `w.drops` (position, life, velocity, size) in shaders of your own.
+
+**Tides.** The sea level may change while the game runs: set `w.sea.level`, then call `set_ground` again so that shores and breakers follow. That call costs by the size of its map, so
+give it a coarse one and only every few centimetres: 97 x 97 heights took 1.6 ms natively. The drawn ground can stay fine; `ground` here only tells the waves how deep it is.
+
 Demo: `SCENE=ocean|gale|beach|river|boat|under`, see `games/water_demo`.
 
 ## How far physics and picture differ

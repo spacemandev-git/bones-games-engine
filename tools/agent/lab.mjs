@@ -9,8 +9,8 @@ import { EV } from './script.mjs'
 export const EVERY = 6, SIZE = '320x180', KEEP = 10
 /// Gamepad input beside key codes: 1000 + button, 2000 + axis * 2 (towards -1) or + 1 (towards 1).
 export const PAD = 1000, AXIS = 2000
-const press = k => k >= AXIS ? { kind: EV.axis, code: k - AXIS >> 1, x: k & 1 ? 1 : -1 } : k >= PAD ? { kind: EV.pad, code: k - PAD, x: 1 } : { kind: EV.down, code: k }
-const release = k => k >= AXIS ? { kind: EV.axis, code: k - AXIS >> 1, x: 0 } : k >= PAD ? { kind: EV.pad, code: k - PAD, x: 0 } : { kind: EV.up, code: k }
+export const press = k => k >= AXIS ? { kind: EV.axis, code: k - AXIS >> 1, x: k & 1 ? 1 : -1 } : k >= PAD ? { kind: EV.pad, code: k - PAD, x: 1 } : { kind: EV.down, code: k }
+export const release = k => k >= AXIS ? { kind: EV.axis, code: k - AXIS >> 1, x: 0 } : k >= PAD ? { kind: EV.pad, code: k - PAD, x: 0 } : { kind: EV.up, code: k }
 /// Follows what is held down through a list of events.
 function hold(set, e) {
   if (e.kind === EV.down) set.add(e.code); else if (e.kind === EV.up) set.delete(e.code)

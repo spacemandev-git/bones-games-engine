@@ -36,6 +36,37 @@ Each frame: `paint.clear(); paint.push(mesh, stone, matrix); paint.upload()`, `f
 - **Effects**: `mat.effect_names()` film grain, chromatic aberration, crt, toon outline, pixelate, underwater, heat haze,
   colour blind (simulate or correct), vignette.
 
+## The ready materials
+
+brick, painted brick, cobbles, setts, flagstone, castle stone, rubble, rock, granite, marble, black marble, slate,
+concrete, asphalt, wet asphalt, gravel, plaster, roof tiles, terracotta, ceramic, mosaic, planks, old planks, timber,
+bark, birch, rust, painted metal, steel, iron, copper, gold, bronze, corrugated, tread plate, foil, car paint,
+carbon fibre, leather, black leather, denim, wool, silk, velvet, burlap, wicker, skin, scales, sand, snow, ice, mud,
+cracked earth, soil, grass, forest floor, moss, lava, obsidian, glass, frosted glass, paper, cardboard, plastic,
+rubber, circuit.
+`games/mat_demo` shows them.
+
+## Writing a surface shader
+
+```wgsl
+param tide: f32 = 0.0; // @range -6 1 where the sea stands
+fn surface(in: SurfaceIn) -> Look {
+  var s = standard(in);                                  // the material as baked, tinted and weathered
+  let wet = 1.0 - smoothstep(tide, tide + 1.0, in.world.y + fbm2(in.world.xz) * 0.3);
+  s.albedo *= mix(1.0, 0.5, wet); s.rough = mix(s.rough, 0.1, wet);
+  return s;
+}
+```
+
+- `SurfaceIn`: `world`, `local` (metres from the mesh's origin), `normal` (the mesh's, facing the eye), `view`, `uv` (counts tiles), `pixel`, `time`, `seed`, `tint`, `front`.
+- `Look`: `albedo` (linear), `rough`, `normal` (in the world), `metal`, `emissive`, `ao`, `clearcoat`, `sheen`, `translucency`, `ior`, `alpha`, `unlit` (1 shows
+  only `emissive`), `aniso`, `transmission`, `height`, `curve`.
+- Start with `standard(in)`, `base(uv)`, `base_box(in.local, in.normal)` (no texture coordinates needed), or `look(albedo, normal, rough, metal)` without textures.
+- Helpers: `hash21` `hash31` `noise2` `noise3` `fbm2` `fbm3` (0 to 1), `grain3(p, lumps_per_metre)` (does not sparkle far away), `turn2(p, angle)`,
+  `bump(normal_in_texture_space)`, `base_height(uv)`, `parallax(in, uv, metres)`, `weather(look, in)`, `sun_at(in, normal)`; in the late pass also `behind(in, offset)` and `gap_behind(in)`.
+- Optional: `fn displace(in: VertexIn) -> vec3f` (`local`, `normal`, `uv`, `time`, `wind`, `seed`) gives the moved `local`; `fn cutout(in: CutIn) -> f32` (`local`, `uv`, `time`, `seed`) cuts below 0.5.
+- Always look at `paint.problem(shader)` after `paint.shader`: "" or what is wrong, with its line.
+
 ## Numbers
 
 M4, taken while about 25 other builds shared the machine: the fastest of many runs, so upper bounds. Measure again when idle.

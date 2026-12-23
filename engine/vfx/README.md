@@ -52,7 +52,7 @@ A mistake is answered with its line, what is wrong and what to write. Metres, se
 
 - **When** `delay`, `burst N over S`, `every S times N`, `rate`, `until`, `from LAYER death|trail|hit N`
 - **Where** `shape point|sphere|cone|ring|disc|box|line|mesh X Y Z` (bolts in a `sphere` strike out in all directions), `shell`, `offset`, `surface`
-- **Motion** `dir`, `spread`, `speed`, `out`, `swirl`, `inherit`, `life`, `gravity`, `drag`, `wind`, `noise STRENGTH SIZE RATE`, `vortex`, `pull STRENGTH X Y Z`, `collide ground|scene bounce|stick|die 0.3`
+- **Motion** `dir`, `spread`, `speed`, `out`, `swirl`, `inherit`, `ride`, `life`, `gravity`, `drag`, `wind`, `noise STRENGTH SIZE RATE`, `vortex`, `pull STRENGTH X Y Z`, `collide ground|scene bounce|stick|die 0.3`
 - **Looks** `look` (glow smoke fireball flame spark star ring glyph rune leaf chip bubble drop snow wisp splash swirl heat shock orb rock shard petal scorch crack splat blade energy), `facing camera|motion|flat|upright`, `size`, `grow`, `aspect`, `stretch`, `angle`, `spin`, `color` (lit), `glow` (light), `alpha`, `cover` (0 additive, 1 opaque), `erode`, `lit`, `soft`, `detail`, `ramp`, `flicker`, `vary`, `front`, `trail`
 - **Others** `arc`, `width`, `chaos`, `branches`, `reach`, `shake`
 

@@ -3,7 +3,7 @@ import { readdirSync } from 'node:fs'
 import { rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { OPS, checked, pictureFor } from './ops.mjs'
-import { ROOT, Session, alive } from './core.mjs'
+import { ROOT, VERSION, Session, alive } from './core.mjs'
 import { Runs } from './link.mjs'
 
 const VERSIONS = ['2025-06-18', '2025-03-26', '2024-11-05'], LIMIT = 4 << 20
@@ -36,7 +36,7 @@ export async function serve(input, output) {
     const { id, method, params } = m; if (typeof method !== 'string') return fail(id ?? null, -32600, 'a request needs a method')
     if (id === undefined) { if (method === 'notifications/cancelled') running.get(params?.requestId)?.abort(); return }
     if (typeof id !== 'string' && typeof id !== 'number') return fail(null, -32600, 'the id must be a text or a number')
-    if (method === 'initialize') { ready = true; const v = params?.protocolVersion; return send({ id, result: { protocolVersion: VERSIONS.includes(v) ? v : VERSIONS[0], capabilities: { tools: {} }, serverInfo: { name: 'bones', version: '1.0.0' }, instructions: INSTRUCTIONS } }) }
+    if (method === 'initialize') { ready = true; const v = params?.protocolVersion; return send({ id, result: { protocolVersion: VERSIONS.includes(v) ? v : VERSIONS[0], capabilities: { tools: {} }, serverInfo: { name: 'bones', version: VERSION }, instructions: INSTRUCTIONS } }) }
     if (method === 'ping') return send({ id, result: {} })
     if (!ready) return fail(id, -32002, 'send initialize first')
     if (method === 'tools/list') return send({ id, result: { tools } })

@@ -13,6 +13,18 @@ to one is added to both. `tools/fetch-native.sh` gets the libraries, `tools/test
 
 wgpu-native 29.0.1.1 never names `CopyDst` in what a surface can do, though it works. Do not check for it.
 
+## When pipelines are compiled
+Games call `rhi.pipeline` and `rhi.compute` and get a handle at once; no call says when the compiler runs. Each host decides that alone:
+
+| | made | compiled | meanwhile |
+| --- | --- | --- | --- |
+| native | description checked | at once; with `BONES_LAZY=1`, which the tools set, when a pass first uses it (`pipe_of` in `gpu.c`) | that frame waits |
+| browser | by the browser, side by side in the background; at once when its layout comes from the shader | before the first submit that uses it; WebKit again at the first draw | that submit waits and all that follows it (`late` in `host.js`); the old picture stays and no frame starts until the GPU is done (`settle`) |
+
+The two are the same idea at the same places, where a handle is made and where a pass uses it (`PipeRec` and `pipe_of` in `gpu.c`, `pipeline` and `case 2` of `encode`
+in `host.js`), but answer different needs: tools that draw one thing want nothing compiled that is not used, a visitor wants everything soon. So `BONES_LAZY` does
+nothing in a browser, and natively nothing is compiled in the background. In a browser a tool's `link.hold` stops the frames too, apart from `settle`.
+
 ## Windows
 Nobody has run Bones on Windows, and Blood calls its own support for it experimental. What is known:
 

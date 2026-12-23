@@ -16,7 +16,7 @@ Every game builds natively and for the browser (WebGPU) from the same source. It
 
 Every picture is a frame from the engine. More pictures, sounds and eight scenes to play in the browser: [bloodandbones.dev](https://bloodandbones.dev/).
 
-**Contents:** [Quick start](#quick-start) · [Use it with your agent](#use-it-with-your-agent) · [The starter game](#the-starter-game) · [Features](#features) · [How agents work with it](#how-agents-work-with-it) · [Where it runs](#where-it-runs) · [Numbers](#numbers) · [Limits](#limits) · [Packages](#packages) · [Contributing](#contributing) · [Licence](#licence)
+**Contents:** [Quick start](#quick-start) · [Use it with your agent](#use-it-with-your-agent) · [The starter game](#the-starter-game) · [Features](#features) · [How agents work with it](#how-agents-work-with-it) · [Where it runs](#where-it-runs) · [Numbers](#numbers) · [Limits](#limits) · [Packages](#packages) · [Changelog](CHANGELOG.md) · [Contributing](#contributing) · [Licence](#licence)
 
 ## Quick start
 
@@ -32,7 +32,7 @@ export PATH="$HOME/.blood/bin:$PATH"
 git clone https://github.com/spacemandev-git/bones-games-engine bones && cd bones
 sh tools/fetch-native.sh              # downloads wgpu-native and SDL3, checks their checksums, builds SDL3
 npm ci                                # playwright-core, for browser pictures
-npx playwright-core install chromium
+npx playwright-core install chromium   # in this folder: elsewhere npx fetches another version
 blood pkg fetch                       # the libraries named in package.lock
 tools/blood check                     # type checks everything
 
@@ -216,7 +216,8 @@ From start to finish: [docs/AGENTS_GUIDE.md](docs/AGENTS_GUIDE.md). Rules of thi
 | Browser: Chromium | Works, through WebGPU. One thread. |
 | Linux, x86-64 and arm64 | Native: every demo runs on an NVIDIA GB10 (arm64) through Vulkan, most were also run on an RTX 5090 (x86-64). Tried without a window so far. Most run in Chromium there too: [docs/LINUX.md](docs/LINUX.md). |
 | Windows | No release yet. The sources build for it, and nobody has run them there: [engine/rhi/README.md](engine/rhi/README.md). |
-| Other browsers, phones | Never tried. |
+| Browser: Safari's engine | The eight demos of the web site ran in WebKit on macOS 27 (M4 Max) without a GPU error; Safari itself has not been tried. It compiles shaders one at a time, so the first start of a demo can take a minute. |
+| Firefox, phones | No demo has run live there yet. |
 | Consoles | No. |
 
 ## Numbers
