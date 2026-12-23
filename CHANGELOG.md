@@ -105,6 +105,7 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - `tools/bones playtest` looks for one goal by random moves for a minute at most, and says when a slow start of the game makes the test long.
 
 ### Fixed
+- Recipes: the pause menu opened and closed again within the same frame at Escape, so it never showed. It opens by Start and by a touch button as well now; take the recipe again if you copied it.
 - Browsers: Escape in a game that has caught the mouse opens its menu at once. The browser kept that key for itself, gave the mouse back, and the game ran on.
 - `ui`: the first tap on a touch screen no longer misses its button; the larger layout for fingers waits until the finger has lifted.
 - `ui`: Enter or gamepad A takes the main item of the title, pause and results screens at once; before, nothing happened until an arrow was pressed. The results screen takes no answer for its first 0.6 s, so the last jump of a game no longer closes it unread.
