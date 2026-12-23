@@ -33,6 +33,12 @@ pub struct Actor {
     playing: Vec<Playing> = []
     held: Vec<Held> = []
     mask: Vec<f32>
+    /// For each joint how late it follows when a looping move begins: the trunk and the head go first, the hands last.
+    late: Vec<f32>
+    /// Hands that trail their arms.
+    pub wrists: anim.Wrists = anim.Wrists {}
+    /// Nods and tilts of the moves being played, a rotation vector, on top of the gaze.
+    nod: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
     /// Head left and up, chest left, radians, and how fast they turn; how much of the gaze counts; and seconds since a blink that a large turn brought.
     turn: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
     turning: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
@@ -76,7 +82,12 @@ pub fn Actor.on(c: Cast, models: [u32]) -> Actor {
     for k in 0..10u64 { face[k] = r.find(names[k]) }
     let a = Actor {
         cast: c.clone(), pose: r.rest.clone(), world: r.world.clone(), skin: Vec.filled(r.skin.len(), math.Mat4.IDENTITY), models: models.to_vec()
-        mask: r.mask(["chest"], 1.0) catch { anim.Bad { .. } => Vec.filled(n, 1.0f32) }, hand, face_at: face, head: std.num.max(r.find("head"), 0).to_u32()
+        mask: r.mask(["chest"], 1.0) catch { anim.Bad { .. } => Vec.filled(n, 1.0f32) }, late: Vec.filled(n, 0.0f32), hand, face_at: face, head: std.num.max(r.find("head"), 0).to_u32()
+    }
+    for i in 0..n {
+        let job = r.job[i]
+        let own: f32 = if job < anim.CLAVICLE.to_i32() { 0.0 } else if job.to_u32() == anim.ARM || job.to_u32() == anim.ARM + anim.RIGHT { 0.18 } else if job.to_u32() == anim.FORE || job.to_u32() == anim.FORE + anim.RIGHT { 0.28 } else if job.to_u32() == anim.HAND || job.to_u32() == anim.HAND + anim.RIGHT { 0.38 } else { 0.0 }
+        a.late[i] = std.f32.max(own, if r.parent[i] < 0 { 0.0 } else { a.late[r.parent[i].to_u64()] })
     }
     a.lamp = r.find("lantern")
     a.time = anim.chance(c.seed, 40) * 5.0
@@ -101,7 +112,7 @@ pub fn Actor.play(mut a: Actor, name: str, upper: bool) fails { Bad } {
 pub fn Actor.play_clip(mut a: Actor, move c: anim.Anim, upper: bool) {
     for p in mut a.playing { p.ending = true }
     // Short moves come in quickly, long ones ease in.
-    let fade = if c.looped { 0.30 } else { (c.duration * 0.25).clamp(0.09, 0.30) }
+    let fade = if c.looped { 0.46 } else { (c.duration * 0.25).clamp(0.09, 0.30) }
     a.playing.push(Playing { clip: c, fade, upper })
 }
 /// Keeps a pose or a looping move over part of the body until `release`, under whatever `play` brings: a weapon in hand, a drawn bow, a tray.
@@ -142,6 +153,8 @@ pub fn Actor.tick(mut a: Actor, act: Act, dt: f32, ground: |f32, f32| -> f32 fro
     }
     let k: u64 = 0
     while k < a.held.len() { if a.held[k].ending && a.held[k].w <= 0.0 { let _ = a.held.remove(k) ?? break } else { k += 1 } }
+    let now = act
+    a.nod = math.Vec3.ZERO
     for p in mut a.playing {
         let t0 = p.t
         p.t += dt
@@ -149,8 +162,15 @@ pub fn Actor.tick(mut a: Actor, act: Act, dt: f32, ground: |f32, f32| -> f32 fro
         p.w = (p.w + (if p.ending { -dt } else { dt }) / p.fade).clamp(0.0, 1.0)
         p.clip.sample(p.t, mut spare)
         let w = anim.smooth(0.0, 1.0, p.w)
-        if p.upper { anim.overlay(r, mut a.pose, mut a.world, spare, a.mask, w, 0.8) } else {
-            anim.blend(mut a.pose, spare, w)
+        a.nod = a.nod.add(nod_of(r, spare).scale(w))
+        now.face = p.clip.on_face(p.t, now.face, w)
+        // The body begins a gesture, the arm follows and the hand comes last; and the hand is the first to leave it.
+        let share: Vec<f32> = if p.clip.looped { [anim.smooth(x, x + 0.62, p.w) for x in a.late] } else { Vec.filled(r.len(), w) }
+        if p.upper {
+            for i in 0..share.len() { share[i] = share[i] * a.mask[i] }
+            anim.overlay(r, mut a.pose, mut a.world, spare, share, 1.0, 0.8)
+        } else {
+            anim.blend_masked(mut a.pose, spare, share, 1.0)
             let go = p.clip.root_step(t0, p.t)
             a.walker.at = a.walker.at.add(anim.rot(math.Quat.from_rotation_y(a.walker.yaw), v3(go.x, 0.0, go.z)).scale(w))
             a.walker.yaw += go.yaw * w
@@ -159,7 +179,15 @@ pub fn Actor.tick(mut a: Actor, act: Act, dt: f32, ground: |f32, f32| -> f32 fro
     }
     let i: u64 = 0
     while i < a.playing.len() { if a.playing[i].ending && a.playing[i].w <= 0.0 { let _ = a.playing.remove(i) ?? break } else { i += 1 } }
-    a.finish(act, dt)
+    a.finish(now, dt)
+}
+/// How a pose bends the head against the chest, down and sideways: a rotation vector. Where it turns the head is left to the gaze.
+fn nod_of(r: anim.Rig, pose: [anim.Xf]) -> math.Vec3 {
+    if !r.is_humanoid() || r.of(anim.CHEST) < 0 { return math.Vec3.ZERO }
+    let (c, h) = (r.of(anim.CHEST).to_u64(), r.of(anim.HEAD).to_u64())
+    let q = r.stand[c].mul(r.at(pose, c).q.conjugate()).mul(r.at(pose, h).q).mul(r.stand[h].conjugate())
+    let v = anim.quat_log(q)
+    v3(v.x, 0.0, v.z)
 }
 /// What `tick` does once the body has its pose: gaze, fingers, face, cloak and hair. For games that move the joints
 /// themselves: set `walker.at`, `walker.yaw` and `pose`, then call this instead of `tick`.
@@ -179,6 +207,7 @@ pub fn Actor.finish(mut a: Actor, act: Act, dt: f32) {
         a.pose[c].q = anim.quat_exp(q.scale(1.05))
         a.pose[t].q = anim.quat_exp(q.scale(0.35))
     }
+    a.wrists.tick(r, mut a.pose, mut a.world, dt, [if a.cast.grip[0] >= 0.0 { 0.35 } else { 1.0 }, if a.cast.grip[1] >= 0.0 { 0.35 } else { 1.0 }])
     a.show_face(act.face, dt)
     anim.to_world(r, a.pose, mut a.world)
     a.swing(at, dt)
@@ -233,8 +262,18 @@ fn Actor.look(mut a: Actor, act: Act, at: anim.Xf, dt: f32) {
     a.shut += dt
     a.gaze_w += ((if given { 1.0f32 } else { 0.62f32 }) - a.gaze_w) * (1.0 - (-dt * 5.0).exp())
     let busy: f32 = 0.0
-    for p in a.playing { busy = std.f32.max(busy, p.w * (if p.clip.looped { 0.3 } else { 1.0 })) }
-    anim.gaze(r, mut a.pose, mut a.world, a.turn.z * (1.0 - a.aim.z), a.turn.x, a.turn.y, a.gaze_w * (1.0 - busy))
+    for p in a.playing { busy = std.f32.max(busy, p.w * (if p.clip.looped { if given { 0.05 } else { 0.3 } } else if given { 0.15 } else { 1.0 })) }
+    // Who greets somebody looks at them; who falls or lies does not.
+    let c = if r.of(anim.CHEST) >= 0 { r.of(anim.CHEST).to_u64() } else { a.head.to_u64() }
+    let upright = anim.smooth(0.55, 0.85, anim.rot(a.world[c].q.mul(r.stand[c].conjugate()), math.Vec3.Y).y)
+    let much = a.gaze_w * (1.0 - busy) * upright
+    anim.gaze(r, mut a.pose, mut a.world, a.turn.z * (1.0 - a.aim.z), a.turn.x, a.turn.y, much)
+    if a.nod.length_sq() > 1.0e-6 && much > 0.0 {
+        let j = a.head.to_u64()
+        let up = r.stand[j]
+        let q = anim.unit(a.world[j].q.mul(up.conjugate()).mul(anim.quat_exp(a.nod.scale(much))).mul(up))
+        anim.turn_to(r, mut a.pose, mut a.world, j, q)
+    }
     // The eyes go first and further than the head.
     let h = a.world[a.head.to_u64()]
     let e = h.inverse().point(want).sub(v3(0.0, 0.08, 0.0)).normalize_or_zero()
