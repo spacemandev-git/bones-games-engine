@@ -11,19 +11,25 @@ const DRAW: str = """
 @group(1) @binding(7) var galaxy: texture_2d<f32>;
 @group(1) @binding(8) var tiled: sampler;
 @group(1) @binding(9) var<storage, read> stars: array<vec4f>;  // pairs: direction, size; colour, twinkle
+@group(1) @binding(10) var tiles: texture_2d<f32>;
 struct O { @builtin(position) p: vec4f, @location(0) uv: vec2f };
 @vertex fn vs(@builtin(vertex_index) i: u32) -> O { let q = vec2f(f32((i << 1u) & 2u), f32(i & 2u)); return O(vec4f(q * 2.0 - 1.0, 0.0, 1.0), vec2f(q.x, 1.0 - q.y)); }
-@vertex fn vs_front(@builtin(vertex_index) i: u32) -> O { let q = vec2f(f32((i << 1u) & 2u), f32(i & 2u)); return O(vec4f(q * 2.0 - 1.0, 1e-8, 1.0), vec2f(q.x, 1.0 - q.y)); }
+/// One quad for every tile with cloud in it or beside it.
+@vertex fn vs_front(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> O {
+  let n = vec2i(textureDimensions(tiles)); let t = vec2i(i32(i) % n.x, i32(i) / n.x); var most = 0.0; for (var j = 0; j < 9; j++) { most = max(most, textureLoad(tiles, clamp(t + vec2i(j % 3, j / 3) - 1, vec2i(0), n - 1), 0).r); }
+  if (most == 0.0) { return O(vec4f(0, 0, -1, 1), vec2f(0)); } let uv = (vec2f(t) + vec2f(f32(v & 1u), f32(v >> 1u))) * 8.0 / k.size.zw; return O(vec4f(uv * vec2f(2.0, -2.0) + vec2f(-1.0, 1.0), 1e-8, 1.0), uv);
+}
 fn light_from(d: vec3f) -> vec3f { let g = hits_ground(bones.eye.y, d.y); if (g) { return vec3f(0); } let e = max(bones.eye.y, 1.0); if (e > RT - RG) { let s = shell(e, d.y, RT - RG); if (s.x > s.y || s.y < 0.0) { return vec3f(1); } let q = vec3f(d.x, d.y, d.z) * s.x + vec3f(0.0, e + RG, 0.0); return textureSampleLevel(trans, clamped, trans_uv(RT - RG, dot(normalize(q), d)), 0.0).rgb; }
   return textureSampleLevel(trans, clamped, trans_uv(e, d.y), 0.0).rgb; }
 /// Air and fog between the eye and a distance.
 fn air_to(uv: vec2f, dist: f32) -> vec4f { let n = f32(textureDimensions(bones_air).z); let z = log(1.0 + min(dist / k.vol.x, 1.0) * (exp(k.vol.y) - 1.0)) / k.vol.y; return mix(vec4f(0, 0, 0, 1), textureSampleLevel(bones_air, clamped, vec3f(uv, z - 0.5 / n), 0.0), min(z * n, 1.0)); }
 /// Smooth enlarging of the half-size cloud picture: a bicubic B-spline mixed with the plain one keeps edges soft and free of steps.
 fn clouds(uv: vec2f) -> vec4f {
+  let plain = textureSampleLevel(cloud_tex, clamped, uv, 0.0); if (plain.a > 0.9999) { return plain; }
   let n = vec2f(textureDimensions(cloud_tex)); let p = uv * n - 0.5; let i = floor(p); let f = p - i; let a = 0.5 * f * (1.0 - f) * 0.5; let w0 = (1.0 - f) * (1.0 - f) * (1.0 - f) / 6.0; let w1 = 2.0 / 3.0 - 0.5 * f * f * (2.0 - f); let w3 = f * f * f / 6.0; let w2 = 1.0 - w0 - w1 - w3;
   let g0 = w0 + w1; let g1 = w2 + w3; let h0 = (i - 0.5 + w1 / g0) / n; let h1 = (i + 1.5 + w3 / g1) / n;
   let s = (textureSampleLevel(cloud_tex, clamped, h0, 0.0) * g0.x + textureSampleLevel(cloud_tex, clamped, vec2f(h1.x, h0.y), 0.0) * g1.x) * g0.y + (textureSampleLevel(cloud_tex, clamped, vec2f(h0.x, h1.y), 0.0) * g0.x + textureSampleLevel(cloud_tex, clamped, h1, 0.0) * g1.x) * g1.y;
-  return max(mix(textureSampleLevel(cloud_tex, clamped, uv, 0.0), s, 0.35), vec4f(0));
+  return max(mix(plain, s, 0.35), vec4f(0));
 }
 fn moon_disc(d: vec3f) -> vec3f {
   let m = k.moon.xyz; let c = dot(d, m); let r = sqrt(1.0 - k.moon.w * k.moon.w); if (c < k.moon.w - 0.0005 || k.moon_e.w <= 0.0) { return vec3f(0); }
@@ -46,8 +52,9 @@ fn moon_disc(d: vec3f) -> vec3f {
 }
 /// Clouds between the eye and the scene: a mountain in a cloud, or the ground below one.
 @fragment fn front(i: O) -> @location(0) vec4f {
-  let q = clouds(i.uv); if (q.a > 0.999) { discard; } let z = textureLoad(bones_scene_depth, vec2i(i.p.xy), 0).r; let r = screen_ray(i.uv); let t = bones.proj[3][2] / max(z, 1e-7) * r.w; let d = textureSampleLevel(cloud_depth, clamped, i.uv, 0.0).rg * 1000.0;
-  let f = clamp((t - d.x) / max(2.0 * (d.y - d.x), 60.0), 0.0, 1.0); if (f <= 0.0) { discard; } let x = pow(max(q.a, 1e-4), f); let g = (1.0 - x) / max(1.0 - q.a, 1e-4); let a = air_to(i.uv, min(d.y, t)); return vec4f(q.rgb * g * a.a + a.rgb * (1.0 - x), 1.0 - x);
+  let z = textureLoad(bones_scene_depth, vec2i(i.p.xy), 0).r; let r = screen_ray(i.uv); let t = bones.proj[3][2] / max(z, 1e-7) * r.w; let d = textureSampleLevel(cloud_depth, clamped, i.uv, 0.0).rg * 1000.0;
+  let f = clamp((t - d.x) / max(2.0 * (d.y - d.x), 60.0), 0.0, 1.0); if (f <= 0.0) { discard; } let q = clouds(i.uv); if (q.a > 0.999) { discard; }
+  let x = pow(max(q.a, 1e-4), f); let g = (1.0 - x) / max(1.0 - q.a, 1e-4); let a = air_to(i.uv, min(d.y, t)); return vec4f(q.rgb * g * a.a + a.rgb * (1.0 - x), 1.0 - x);
 }
 struct S { @builtin(position) p: vec4f, @location(0) q: vec2f, @location(1) c: vec3f };
 @vertex fn vs_star(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> S {
