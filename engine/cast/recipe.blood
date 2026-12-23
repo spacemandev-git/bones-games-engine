@@ -137,7 +137,6 @@ pub fn from_text(name: str, text: str, o: Options) -> Job fails { Bad } {
         b.legs = l.num("legs", 1.0)?
         b.chest = l.num("chest", 1.0)?
         b.hips = l.num("hips", 1.0)?
-        b.waist = l.num("waist", 1.0)?
         b.limbs = l.num("limbs", 1.0)?
         b.belly = l.num("belly", 0.0)? + o.belly
         b.hands = l.num("hands", b.hands)?
@@ -145,7 +144,13 @@ pub fn from_text(name: str, text: str, o: Options) -> Job fails { Bad } {
         b.neck = l.num("neck", 1.0)?
         b.bust = l.num("bust", 0.0)?
         b.baby = l.num("baby", 0.0)?
-    } }
+        b.waist = l.num("waist", 1.0)?
+        b.shoulders = l.num("shoulders", 1.0)?
+        // How many heads tall, chin to crown without hair, instead of `head`.
+        b.up = 0.93 * b.legs - 0.93
+        let heads = l.num("heads", 0.0)?
+        if heads > 0.0 { b.head = b.neck_y() / (0.263 * std.f32.max(heads, 2.0) - 0.228) }
+    } else if l.part == "robot" { b.stiff = true } }
     j.joints = b.joints()
     j.body = b.clone()
     j.scale = b.height / b.tall()
@@ -214,6 +219,8 @@ pub struct Cast {
     pub springs: Vec<anim.Spring> = []
     /// Skirt and cloak, in the order they hang.
     pub drapes: Vec<Drape> = []
+    /// Places to hang things on, by the names in `SOCKETS`.
+    pub sockets: Vec<Socket> = []
     pub height: f32
     /// Eyes above the ground, for cameras.
     pub eyes: f32
@@ -243,7 +250,17 @@ pub fn Job.finish(move j: Job) -> Cast fails { Bad } {
     let springs: Vec<anim.Spring> = []
     for s in j.springs { springs.push(anim.Spring.new(rig, s.0, s.1 * j.scale, s.2) catch { anim.Bad { why } => { fail Bad { why } } }) }
     let b = j.body
-    Cast { name: j.name.clone(), rig, models, springs, drapes: [Drape.new(rig, h, j.scale) for h in j.hangs], height: b.height, eyes: (b.head_at().y + EYE_AT.y * b.head) * j.scale, pieces: j.pieces.clone(), parts: [l.part.clone() for l in j.lines], seed: j.seed, grip: j.grip }
+    let (ease, leg) = (0.0f32, 0.0f32)
+    for l in j.lines {
+        if is_gown(l.part) || l.part == "cuirass" || l.part == "belt" { ease = std.f32.max(ease, l.num("ease", if l.part == "cuirass" { 0.030 } else { 0.022 })?) }
+        if l.part == "trousers" { leg = l.num("ease", 0.012)? }
+    }
+    let sockets = b.sockets(ease, leg)
+    for q in mut sockets {
+        q.at.p = q.at.p.scale(j.scale)
+        q.at = rig.world[q.joint.to_u64()].inverse().mul(q.at)
+    }
+    Cast { name: j.name.clone(), sockets, rig, models, springs, drapes: [Drape.new(rig, h, j.scale) for h in j.hangs], height: b.height, eyes: (b.head_at().y + EYE_AT.y * b.head) * j.scale, pieces: j.pieces.clone(), parts: [l.part.clone() for l in j.lines], seed: j.seed, grip: j.grip }
 }
 /// A ready character by name.
 pub fn make(name: str, o: Options) -> Cast fails { Bad } {
@@ -320,7 +337,7 @@ fn Job.bones_below(j: Job, sort: Cloth, low: f32) -> Vec<Cone> fails { Bad } {
         let give: Way = if sort is .Packed { .Aside } else { .Arm }
         let (e, w) = (b.shoulder(s).add(arm_dir(s).scale(UPPER)), b.wrist(s))
         out.push(Cone { a: b.j(J_ARM + s), b: b.j(J_FORE + s), p: b.shoulder(s).add(arm_dir(s).scale(0.12)), q: e, r0: 0.048 * b.limbs + arm, r1: 0.044 * b.limbs + arm, give })
-        out.push(Cone { a: b.j(J_FORE + s), b: b.j(J_HAND + s), p: e, q: w.add(arm_dir(s).scale(0.07 * b.hands)), r0: 0.044 * b.limbs + arm, r1: 0.034 * b.limbs + arm, give })
+        out.push(Cone { a: b.j(J_FORE + s), b: b.j(J_HAND + s), p: e, q: w.add(arm_dir(s).scale(0.09 * b.hands)), r0: 0.044 * b.limbs + arm, r1: 0.044 * b.hands + arm, give })
     }
     out
 }
@@ -343,7 +360,8 @@ fn Job.plan_skirt(mut j: Job) fails { Bad } {
     }
     if at < 0 { return }
     let end = b.hip_y() * low - b.up
-    let rows = ((WAIST - end) / 0.15).round().clamp(2.0, 6.0).to_u32()
+    // Longer legs lengthen the rows, not their number.
+    let rows = ((WAIST - end) / (0.17 * std.f32.max(b.legs, 1.0))).round().clamp(2.0, 6.0).to_u32()
     let h = Hang { base: b.j(J_HIPS), first: j.joints.len().to_u32(), cols: RING, rows, ring: true, pad: depth * 0.55 + 0.010, hertz: 2.6, light: 0.40, under: j.bones_below(.Skirt, low)? }
     for c in 0..RING {
         let a = c.to_f32() / RING.to_f32() * std.f32.TAU
