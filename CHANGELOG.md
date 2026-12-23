@@ -159,6 +159,7 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - `sprite`: a light with a cone may turn on and on: past half a turn its `aim` lit the wrong places.
 - `fluid`: no more black specks and broken dark lines along the edges of liquids, lava, mud and other matter, nor on things in front of them.
 - A Mac game whose window can get no layer for Metal says so and ends, instead of crashing.
+- Browser games that need more than a minute to start on a slow or busy machine: `tools/bones … --web` waits up to four minutes while the page lives, gives up at once when it reports an error or dies, and says how busy the machine was.
 - `tools/play.sh` and `tools/dev.sh` end with an error and say what is missing when there is no screen or graphics card. A game that finds none leaves with status 69, and `dev.sh` no longer says that it has started.
 - Browser: games in which the mouse looks around can be played by finger. The first touch caught the mouse, and every later touch then counted in one place.
 - Touch screens on Linux and Windows: a finger no longer arrives as a mouse too, which clicked twice and hid the buttons for fingers, and a touch that the system cancels is lifted.
