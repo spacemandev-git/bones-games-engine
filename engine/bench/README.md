@@ -19,17 +19,20 @@ out(bench.table(task, game, build, engine, scores).text())
 | `tally.blood` | what a run is worth, from goals, probes, rewards and the end the game declares |
 | `table.blood` | averages, spreads, ties, as text and as JSON |
 
-`tools/bench` plays: it starts the games, the recorder's players, the roles of `tools/players` and outside programs, and lets a clean build count. `tools/bones bench proof` tries all of that in a minute or two: the same runs twice, a lie, a program that begins again to be paid twice, five broken ones. `tools/bench/solver` is an outside player that knows `start_tiles` by heart: a bench
-that does not put it first is broken.
+`tools/bench` plays: it starts the games, the recorder's players, the roles of `tools/players` and outside programs, and lets a clean build count. `tools/bones bench proof` tries all of that in a minute or two: the same runs twice, a lie, tricks, broken programs. `tools/bench/solver` is an outside player that knows `start_tiles` by heart: a bench that does not put it first is broken.
 
 ## Rules
-- **Only the clean build counts.** A score comes from a game built out of this folder that was given the episode's line from the task and the inputs of the run, and nothing else. `build` is a hash of the sources and assets of the game and of every engine package
-  it uses.
+- **Only the clean build counts.** A score comes from a game built out of this folder that was given the episode's line from the task and the inputs of the run, and nothing else. It is built anew each time, and its checksum is taken before and after every count; when it differs once, the whole table is dropped.
+- **Nobody plays while others count.** Rounds of an outside program come first. When its last one is over and the program is gone, its runs are counted out of memory, and only then do ours play. Scores are never kept in files: `bench table` counts the runs anew.
+- **`build`** is a hash of the folders of the game and of every package it uses, as `workspace.blood` resolves them, without documents, tests, tasks and `third_party`. A package that is in none of these folders is refused.
 - **Same looks for everybody.** Whether a task is done is looked at every 3 ticks, however the answers fell. A goal counts once it was reached, a probe only at a look.
-- **Who does not finish has used all the time.** Whoever leaves early, breaks or gives no answer lets go of every key and stands still for the rest: the world goes on without them.
+- **Who does not finish has used all the time.** Whoever leaves early, breaks or gives no answer lets go of every key and stands still for the rest: the world goes on without them. A run that cannot be counted at all is worth nothing, but it stays in the table.
+- **Nobody is asked before tick 24**, when a game stands; earlier inputs in a run are refused.
 - **One round.** A run ends when the player begins again in a menu: goals and rewards of an earlier round would else count twice.
-- **A tie** is a difference of averages below `(2.58 + 6 / (n + m - 2)) * sqrt(a² / n + b² / m)`, close to Student's t at one in a hundred, and anything with fewer than 3 runs. With the usual 2 standard errors, looking at four measures in turn called one of two equal
-  players better in 18 of 100 tables of 8 seeds; now it is 2 to 3. Players are compared by the first measure that is no tie, and each with the first of the place above, so that a chain of ties does not lift anybody.
+- **One run for each seed.** The first counts, and more are told. A row is one player with one program, one level of sight and one clock. The program is a hash of its command and of the files that names; for ours, of `tools/players` and `tools/record`.
+- **A tie** is a lead that is not beyond Welch's test with Student's t at `0.05 / tries`, where `tries` is the number of measures times the pairs of players: whoever looks twenty times finds something. Players are compared by the first measure that is no tie, each with the first of the place above, so that a
+  chain of ties does not lift anybody. Places go to rows with all seeds of the task, at least 5.
+  Simulated with equal players: a table names a wrong winner in at most 5.6 of 100 cases, for 2, 6 and 10 players with 5, 8 and 32 seeds, and in 3.4 when most runs are good and some very bad. Before, with a fixed factor, it was 18 with 8 seeds, and up to 61 with ten players.
 - **Limits.** Task: 16 KB, 200 lines, 1000 seeds, 4 hours. Run: 50 MB, 200 inputs in a tick. Answer of a program: 4096 bytes a line, 100 lines beside it, 16 MB on stderr, and its patience in seconds.
 
 ## Numbers (24 cores, Linux, beside a dozen other builds, load 50 to 100)
@@ -53,6 +56,7 @@ Averages of 8 seeds, each another world, paused clock; `still` gets 0 everywhere
 
 ## What it does not do
 - Windows has not been tried.
-- Ties are judged measure by measure and seed for seed independently; pairing the seeds would need fewer of them.
+- Seeds are not paired when players are compared. Pairing would need fewer of them where some seeds are hard for everybody.
+- It does not lock a player in, and does not catch every cheat: a player has your rights.
 - Raw inputs of an outside program are keys and mouse (kinds 1 to 6). Pad and touch only come from runs handed in.
 - [What a table does not prove](../../docs/BENCH.md#what-bench-cannot-promise).
