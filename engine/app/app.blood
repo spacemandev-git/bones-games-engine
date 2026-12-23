@@ -160,6 +160,8 @@ pub struct App {
     shot: str = ""
     film: str = ""
     script: Vec<Scripted> = []
+    next_event: u64 = 0
+    script_frame: u64 = 0
     /// 21 numbers for each of eight gamepads, once a script has touched one.
     pads: Vec<f32> = []
     /// Which of them it touched, a bit for each: the others are not there.
@@ -205,8 +207,8 @@ fn scripted(line: str) -> Option<Scripted> {
 }
 
 /// Opens the window (or a headless target) and the GPU. Settings, from the environment or the URL:
-/// BONES_HEADLESS=1, BONES_SIZE=1280x720, BONES_FRAMES=n (then quit), BONES_SHOT=out.png (last frame),
-/// BONES_SCRIPT=file of scripted input. Native only: BONES_FILM=dir writes every second frame there as 1.png, 2.png, …
+/// BONES_HEADLESS=1, BONES_SIZE=1280x720, BONES_FRAMES=n (then quit), BONES_SCRIPT=file of scripted input.
+/// Natively BONES_SHOT=out.png writes the last frame and BONES_FILM=dir writes every second frame there as 1.png, 2.png, …
 pub fn App.open(title: str, w: u32, h: u32) -> App needs { rhi.Plat } {
     let r = rhi.Plat.open(title, w, h, 0)
     let a = App { input: Input.new(), headless: rhi.Plat.headless() != 0, live: rhi.Plat.headless() == 0 }
@@ -215,12 +217,14 @@ pub fn App.open(title: str, w: u32, h: u32) -> App needs { rhi.Plat } {
         a.quit = true
     }
     if env("BONES_FRAMES") is .Some(s) { a.max_frames = std.num.parse_u64(s) ?? 0 }
-    if env("BONES_SHOT") is .Some(s) { a.shot = s }
-    if env("BONES_FILM") is .Some(s) { a.film = s }
+    if std.os.target() != .Wasm {
+        if env("BONES_SHOT") is .Some(s) { a.shot = s }
+        if env("BONES_FILM") is .Some(s) { a.film = s }
+    }
     if env("BONES_SCRIPT") is .Some(s) {
         if load_now(s) is .Some(b) {
             let t = std.text.from_utf8(b) ?? ""
-            a.script = parse_script(t)
+            a.set_script(t)
             if !script_problem(t).is_empty() { log("bones: ${s}, ${script_problem(t)}") }
         }
     }
@@ -233,7 +237,7 @@ pub fn load_now(path: str) -> Option<Vec<u8>> needs { rhi.Plat } {
     let n = rhi.Plat.file_size(t)
     if n < 0 {
         let none: Vec<u8> = []
-        if n == -2 { let _ = rhi.Plat.file_read(t, mut none) }
+        let _ = rhi.Plat.file_read(t, mut none)
         return .None
     }
     let v: Vec<u8> = Vec.filled(n.to_u64(), 0u8)
@@ -255,6 +259,7 @@ pub fn App.keyboard(mut a: App, on: bool) needs { rhi.Plat } {
 }
 /// Hands the game an event as if a device had sent it.
 pub fn App.feed(mut a: App, e: Event) needs { rhi.Plat } {
+    if e.kind == EV_QUIT { a.quit = true }
     if e.kind != EV_PAD_BUTTON && e.kind != EV_PAD_AXIS { return a.input.apply(e) }
     let (pad, k) = ((e.code / 256).to_u64(), (e.code % 256).to_u64() + if e.kind == EV_PAD_BUTTON { 6 } else { 0 })
     if pad > 7 || k > 20 { return }
@@ -274,18 +279,33 @@ pub fn App.begin(mut a: App) -> bool needs { rhi.Plat } {
     for i in 0..n {
         let k = i * 6
         let e = Event { kind: ev[k], code: ev[k + 1], x: std.f32.from_bits(ev[k + 2]), y: std.f32.from_bits(ev[k + 3]) }
-        if e.kind == EV_QUIT { a.quit = true }
-        a.input.apply(e)
+        a.feed(e)
     }
     // Ctrl or Command counts also when it was let go within this frame.
     let marked = [KEY_LCTRL, 228, 227, 231].any { k => a.input.held(k) || a.input.pressed[k.to_u64()] || a.input.released[k.to_u64()] }
     if marked && a.keyboard_on == .Some(true) && a.input.hit(KEY_V) { a.paste() }
     a.show_pads()
-    for i in 0..a.script.len() { if a.script[i].frame == a.frame { a.feed(a.script[i].event) } }
+    while a.next_scripted() is .Some(e) { a.feed(e) }
     a.refresh_size()
     a.dt = if a.headless { 1.0 / 60.0 } else { (a.pulse.step(rhi.Plat.frame_ms()) / 60.0).to_f32() }
     a.time += a.dt.to_f64()
     !a.quit
+}
+/// Sort once, keeping events of the same frame in the order written.
+fn App.set_script(mut a: App, t: str) {
+    a.script = parse_script(t)
+    a.script.sort_by { x, y => x.frame.cmp(y.frame) }
+    a.next_event = 0
+}
+fn App.next_scripted(mut a: App) -> Option<Event> {
+    if a.frame < a.script_frame { a.next_event = 0 }
+    a.script_frame = a.frame
+    while a.next_event < a.script.len() && a.script[a.next_event].frame <= a.frame {
+        let s = a.script[a.next_event]
+        a.next_event += 1
+        if s.frame == a.frame { return .Some(s.event) }
+    }
+    .None
 }
 /// The clipboard as typed text, line ends as spaces. In a browser a paste comes as typed text by itself.
 fn App.paste(mut a: App) needs { rhi.Plat } {
@@ -323,11 +343,25 @@ pub fn App.end(mut a: App) needs { rhi.Plat, rhi.Host } {
 }
 /// Writes the current frame as a PNG. Native only.
 pub fn screenshot(path: str, w: u32, h: u32) needs { rhi.Plat, rhi.Host } {
+    if std.os.target() is .Wasm { return }
     let px = rhi.read_pixels(rhi.SCREEN, w, h, true)
     let png = image.png_encode(image.Image { w, h, pixels: px }) catch { _ => return }
     if rhi.Plat.file_write(path, png) != 0 { log("bones: cannot write ${path}") }
 }
 
+test "scripts play each event once and keep the order within a frame" {
+    let a = App { input: Input.new() }
+    a.set_script("4 9\n0 1 26\n3 2 26\n0 2 26\n")
+    assert a.next_scripted() is .Some(down) && down.kind == EV_KEY_DOWN
+    assert a.next_scripted() is .Some(up) && up.kind == EV_KEY_UP
+    assert a.next_scripted().is_none()
+    a.frame = 4
+    assert a.next_scripted() is .Some(quit) && quit.kind == EV_QUIT
+    assert a.next_scripted().is_none()
+    a.frame = 3
+    assert a.next_scripted() is .Some(rewound) && rewound.kind == EV_KEY_UP
+    assert a.next_scripted().is_none()
+}
 test "a script line that makes no sense is left out and named" {
     let t = "3 1 26\nsoon 1 26\n"
     assert parse_script(t).len() == 1 && script_problem(t).starts_with("line 2") && script_problem("# hello\n\n3 1") == ""
