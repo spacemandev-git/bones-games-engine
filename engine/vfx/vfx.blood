@@ -193,7 +193,7 @@ pub fn Vfx.new(f: gfx.Frame, d: VfxDesc) -> Vfx needs { rhi.Host } {
     let offsets = rhi.buffer(65536 * 4, st)
     let counts = rhi.buffer(65536 * 4, st)
     let sums = rhi.buffer(257 * 4, st)
-    let bounds = rhi.buffer(2048, st)
+    let bounds = rhi.buffer(4096, st)
 
     let sim_l = rhi.layout([rhi.Slot.uniform_dynamic(0, c), rhi.Slot.storage(1, c), rhi.Slot.read(2, c), rhi.Slot.read(3, c), rhi.Slot.read(4, c), rhi.Slot.storage(5, c), rhi.Slot.read(6, c), rhi.Slot.texture(7, c, .D3), rhi.Slot.sampler(8, c)])
     let gather_l = rhi.layout([rhi.Slot.uniform(0, c), rhi.Slot.read(1, c), rhi.Slot.read(2, c), rhi.Slot.read(3, c), rhi.Slot.storage(4, c), rhi.Slot.storage(5, c), rhi.Slot.storage(6, c), rhi.Slot.read(7, c), rhi.Slot.texture(8, c, .D3), rhi.Slot.uniform(9, c)])
@@ -262,7 +262,6 @@ pub fn Vfx.new(f: gfx.Frame, d: VfxDesc) -> Vfx needs { rhi.Host } {
         veil: rhi.group(veil_l, [rhi.Bind.buffer(0, bounds), rhi.Bind.view(1, shade_view), rhi.Bind.sampler(2, tile)])
         flash: rhi.group(flash_l, [rhi.Bind.buffer(0, b.flash)])
     }
-    rhi.write_u32(b.small, 512, [0, n, 0, 0])
     Vfx {
         particles: n
         timer: d.timer
@@ -435,7 +434,7 @@ pub fn Vfx.play(mut v: Vfx, k: Known, place: Place) -> Playing {
         let r = it.runs[it.runs.len() - 1 - back]
         if r.parent >= 0 { it.runs[r.parent.to_u64()].ends = std.num.max(it.runs[r.parent.to_u64()].ends, r.ends) }
     }
-    if smoky && v.shade_free.len() > 0 { it.shade = v.shade_free.pop() ?? -1 }
+    if (smoky || e.shines()) && v.shade_free.len() > 0 { it.shade = v.shade_free.pop() ?? -1 }
     v.changed = true
     for i in 0..v.all.len() {
         if !v.all[i].live {
@@ -545,6 +544,21 @@ fn Vfx.relist(mut v: Vfx) {
     v.changed = false
 }
 /// Writes this tick's run records of one instance and moves its clock on.
+/// Particles that give off light worth lighting something with.
+fn glowing(l: Layer) -> bool {
+    let most: f32 = 0.0
+    for c in l.glow.c { most = std.f32.max(most, top(c)) }
+    l.on_gpu() && most > 0.3
+}
+/// Does it glow without a lamp of its own? Then its particles light the smoke of other effects.
+fn Effect.shines(e: Effect) -> bool {
+    let any = false
+    for l in e.layers {
+        if l.kind is .Light { return false }
+        any = any || glowing(l)
+    }
+    any
+}
 fn Vfx.emit(mut v: Vfx, i: u64, mut words: Vec<f32>) {
     let p = v.all[i].place
     let was = v.all[i].was
@@ -562,7 +576,8 @@ fn Vfx.emit(mut v: Vfx, i: u64, mut words: Vec<f32>) {
         let from = if born - r.born > r.cap { born - r.cap } else { r.born }
         let up: u32 = if r.parent >= 0 { v.all[i].runs[r.parent.to_u64()].slot + 1 } else { 0 }
         let seed = hash(p.seed ^ hash(r.slot_seed(k)))
-        let shown: f32 = if l.kind is .Sprites { 1.0 } else { -1.0 }
+        let glows = v.all[i].shade >= 0 && glowing(l) && v.known[known].effect.shines()
+        let shown = (if l.kind is .Sprites { 1.0f32 } else { -1.0f32 }) * (if glows { v.all[i].shade.to_f32() + 2.0 } else { 1.0 })
         let shade: f32 = if (l.kind is .Sprites) && l.lit > 0.0 && l.cover.peak() > 0.0 { v.all[i].shade.to_f32() } else { -1.0 }
         let dim: f32 = 1.0
         if l.life.hi >= FOREVER && v.all[i].stopped is .Some(q) { dim = std.f32.max(1.0 - (v.all[i].ticks - q).to_f32() / 60.0, 0.0) }
@@ -604,7 +619,11 @@ pub fn Vfx.upload(mut v: Vfx) needs { rhi.Host } {
             rhi.write_u32(v.b.steps, (i * LEVELS + level) * 256, w)
         }
     }
+    let slots: u32 = 0
+    if v.blocks.top > 0 { for i in v.all { if i.live && i.shade >= 0 { slots = std.num.max(slots, i.shade.to_u32() + 1) } } }
+    v.veils = slots
     rhi.write_u32(v.b.small, 0, [std.num.max(v.blocks.top, 1), v.particles, 0, 0])
+    rhi.write_u32(v.b.small, 512, [0, v.particles, slots, 0])
     v.records.clear()
     v.send_strips()
     v.send_marks()
@@ -659,9 +678,7 @@ pub fn Vfx.compute(mut v: Vfx, f: gfx.Frame, mut c: rhi.Cmd, draw: bool) {
     v.ticks.clear()
     let top = v.blocks.top
     if !draw { return }
-    let slots: u32 = 0
-    if top > 0 { for i in v.all { if i.live && i.shade >= 0 { slots = std.num.max(slots, i.shade.to_u32() + 1) } } }
-    v.veils = slots
+    let slots = if top > 0 { v.veils } else { 0 }
     if top == 0 { return }
     if slots > 0 { c.clear_buffer(v.b.grid) }
     c.compute(slot_of(v.timer, 1))
@@ -669,7 +686,7 @@ pub fn Vfx.compute(mut v: Vfx, f: gfx.Frame, mut c: rhi.Cmd, draw: bool) {
     if slots > 0 {
         c.group(1, v.g.shade)
         c.pipeline(v.p.clear)
-        c.dispatch(8, 1, 1)
+        c.dispatch(16, 1, 1)
         c.pipeline(v.p.extent)
         c.dispatch(top, 1, 1)
         c.pipeline(v.p.splat)
