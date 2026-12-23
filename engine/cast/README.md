@@ -330,16 +330,21 @@ walking and every move. The deepest today, in millimetres; 5 are wanted:
 | tunics of ferryman and courier | thighs, in a run | 86, 63 |
 | cloaks of knight, ranger, witch, fighter, mender | elbow plates, sleeves, trunk | 65, 63, 61, 46, 40 |
 
-**Limits of faults.** `cloth_tests`, `limb_tests`, `bounds_tests` and, in `anim`, `limit_tests` hold a number for every character and move: cloth, limbs
-that lose their section or crease, hands in the body, feet under the floor, joints that turn too fast, triangles, and the knees and arms of walk and run. Every table
-starts at the number of the day it was written, with the wanted value beside it, and may only go down (`ledger_tests.blood` says how). They are made for optimised builds:
+**Limits of faults.** `cloth_tests`, `drape_tests`, `pierce_tests`, `limb_tests`, `bounds_tests`, `shoulder_tests` and, in `anim`, `limit_tests` hold a number for every character and move:
+cloth, armour that comes out through a cloak or tunic, limbs that lose their section or crease, hands in the body, feet under the floor, joints that turn too fast, triangles, and the knees and arms of walk and run.
+Every table starts at the number of the day it was written, with the wanted value beside it, and may only go down (`ledger_tests.blood` says how). They are made for optimised builds:
 
-    tools/blood test --release engine/cast -k "inside the clothes" -k "in hard poses" -k "in bounds" -k "budgets of" -k "stays in shape" -k "inside the shoulders" -k "known fault" --show-output
+    tools/blood test --release engine/cast -k "inside the clothes" -k "stays under the clothes" -k "steel under the cloth" -k "in hard poses" -k "in bounds" -k "budgets of" -k "stays in shape" -k "inside the shoulders" -k "known fault" --show-output
 
-Faults that are over a limit and wait for a repair stand in one list, `known_tests.blood`: date, unit, who and what, and for each move how far it goes now and the limit.
-The tests are red for a fault that is not in it, for one that grows, and for one that is repaired and still listed: take it out then. Cloth is measured on the
-middle level and, as "near the camera", on the nearest. `shoulder_tests` looks at plates, fur, vest, coat and cape on the shoulders as built, standing and with raised arms, and
-forgives nothing that is inside the layer below already in the bind pose, as `Probe` does.
+Faults that are over a limit and wait for a repair stand in one list, `known_tests.blood`: date, unit, who and what, and for each move how far it goes now and the limit. Above each line stands its largest case and
+what a picture of it shows: "seen" at the distance of a film, "close up only", or "not seen". The tests are red for a fault that is not in the list, for one that grows, and for one that is repaired and still listed: take it out then.
+
+The largest that is seen: when the knight falls on the back, the breastplate comes up to 6 cm through the cloak.
+The largest that is not seen: when the giant gets up from the front, the vest lies up to 16 cm inside the chest, under the fur.
+Smaller ones that are seen: the heels of explorer and keeper come 3 cm through the hem of the coat in a fall on the front, and a boot of the witch 1 cm through the hem of the robe in getting up.
+
+Cloth is measured on the middle level and, as "near the camera", on the nearest. `shoulder_tests` looks at plates, fur, vest, coat and cape on the shoulders as built, standing and with raised arms, and
+forgives nothing that is inside the layer below already in the bind pose, as `Probe` does. What is worn over something else counts in `drape_tests`; `pierce_tests` adds up the steel that lies outside the cloth meant to cover it.
 Creases count where they can be seen: `limb_tests` tells those more than 5 mm inside other cloth in lines that begin with `HIDDEN`, and does not fail for them.
 
 A whole tick takes 47 µs for the ranger, 66 µs for the knight and 74 µs for the witch (native, best of three runs).
