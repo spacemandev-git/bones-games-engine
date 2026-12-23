@@ -8,10 +8,12 @@ cd "$(dirname "$0")/.."; here=$PWD
 demos=; [ "${1:-}" = --demos ] && { demos=1; shift; }
 out=${1:?usage: tools/build-site.sh [--demos] OUT}
 if [ -n "$demos" ]; then
-  # The meadow is no game of the engine's own, so it is built in a workspace of links with only the two demos.
+  # The meadow is no game of the engine's own, so both are built in a copy of the workspace that holds only the two demos.
   w=build/site-demos; rm -rf "$w"; mkdir -p "$w/games"
-  ln -s "$here/engine" "$here/tools" "$here/workspace.blood" "$w/"; ln -s "$here/site/scene/meadow" "$here/games/starter" "$w/games/"
+  git ls-files -z engine tools games/starter workspace.blood package.lock | xargs -0 tar cf - | tar xf - -C "$w"
+  cp -R site/scene/meadow "$w/games/"
   for g in meadow starter; do (cd "$w" && tools/build-web.sh "$g" "$here/site/demo/$g"); done
+  rm -rf "$w"
 fi
 if [ -e "$out" ] && [ -n "$(ls -A "$out")" ]; then echo "$out is not empty" >&2; exit 1; fi
 mkdir -p "$out"; cp -R site/. "$out/"; rm -rf "$out/address.txt" "$out/scene"; find "$out" -name .DS_Store -delete

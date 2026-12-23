@@ -20,6 +20,8 @@ Always use `tools/blood`, not `blood`: it caps how many compilers run at once on
 Games read settings from environment variables natively and URL parameters on the web: `BONES_HEADLESS=1`, `BONES_SIZE=WxH`, `BONES_FRAMES=n`,
 `BONES_SHOT=out.png`, `BONES_SCRIPT=file` (lines of `frame kind code x y`, played as input), `BONES_ASSETS=dir`, `BONES_SAVE=dir`. Use `app.env("NAME")` for your own.
 
+Making a game rather than changing the engine? Follow the skill in `skills/bones/SKILL.md`.
+
 ## Rules
 - Own your folders (`engine/NAME`, `games/NAME_demo`). Touch shared packages (`rhi`, `app`, `gfx`, `geo`, `par`, `tools`) only for a bug or a small missing
   piece you need: keep it additive, in its own commit, and say so in your report. Never change a public name others use.
