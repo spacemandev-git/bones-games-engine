@@ -16,7 +16,8 @@ build/swarm hostile key=KEY kind=replay
 ```
 **What makes a run fail** (exit 1): a neighbour who should be seen and is not, is shown where they never were, too far away or long gone; a wave counted
 twice, or lost although no tick was late; a word that is lost, doubled or out of order; a player who ends elsewhere than they believe; too few who get
-in; a dead server; memory above `most_mb=` or growing. Neighbours who jump back in time are counted in the report.
+in; a dead server; memory above `most_mb=` or growing. Who is missing, shown too long or late to come in goes by the clock: when more than a tenth of
+the ticks were late, or the bots themselves had no time, the tool says that the machine is too busy to judge, and does not fail for those. Neighbours who jump back in time are counted in the report.
 
 **macOS** has one address for the machine itself, 127.0.0.1, where Linux has 127.0.0.1 to 127.255.255.254: all players come from it, `foes` and `siege` are left
 out, and the server's time and memory are not measured. Written for it, not yet run there.
