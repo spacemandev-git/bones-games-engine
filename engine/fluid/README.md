@@ -12,6 +12,7 @@ frame.begin(.., pool.lights()); pool.upload(frame); pool.compute(frame, mut cmd)
 pool.cast(mut cmd)       // in the shadow passes
 pool.draw(mut cmd)       // in the opaque pass
 pool.draw_late(mut cmd)  // in the late pass
+let m = pool.mesh()      // the matter as a mesh, for a file or a frozen splash
 pool.push(i)             // force and torque on collider i, a few frames old
 ```
 
@@ -40,17 +41,17 @@ A cell of the map takes 16 bytes on the GPU and 10 in memory: together 10 MB on 
 
 ## Numbers
 
-M4, 1920x1080, `games/fluid_demo` (`SCENE=dam` ...), GPU ms, lowest of the last 120 of 360 frames over several runs. Other
-programs were using the GPU, so take these as upper bounds. "Surface" is the depth image and its smoothing, "draw" the whole
-gfx pass the matter is shaded in, with everything else in the scene.
+Apple M4 Max, 1920x1080, `games/fluid_demo` (`SCENE=dam` ...), GPU ms, least of several runs with other programs on the machine. A plain M4
+needs three to four times as much. "Surface" is the depth image and its smoothing; "draw" the gfx pass the matter is shaded in, with
+everything else in the scene.
 
 | scene | size | simulate | surface | draw |
 |---|---|---|---|---|
-| dam, low / medium / high / ultra | 61k / 132k / 257k / 410k particles | 2.9 / 5.9 / 11.0 / 18.1 | 2.3 / 3.9 / 5.9 / 10.1 | 4 to 9 |
-| sand / snow / slime (3 steps) | 106k+ / 260k / 74k | 5.9 / 11.0 / 7.5 | 3.8 / 7.2 / 2.5 | 3.7 / 6.1 / 1.5 |
-| honey / mud / lava, pouring | up to 200k / 260k / 220k | 5.2 / 4.7 / 2.2 | 3.3 / 3.9 / 2.0 | 3.2 / 3.7 / 3.5 |
-| campfire / crate / smoke | cells of 3 / 5.3 / 4 cm | 4.2 / 4.3 / 3.8 | light 0.4 / 0.4 / 0.2 | 3 to 9 |
-| creature / hair | 80k x 7 / 32k x 18 points | 1.2 / 0.6 | none | 8.5 / 5.2 |
+| dam, high (the default) | 257k particles | 2.3 calm, 3.5 while it splashes | 0.6 | 0.8 to 1.6 |
+| sand / snow | 106k+ / 260k | 1.2 / 1.8 | 0.5 / 1.0 | 1.7 / 2.7 |
+
+Splashing costs more than calm water: thin sheets fill twice as many blocks of the grid. `Quality` low has 61k particles, medium 132k, ultra 410k.
+Measured earlier on a busy plain M4: honey, mud and lava 4 to 9 ms with their surface, gas 3.8 to 4.3, fur 1.2 and hair 0.6 to simulate.
 
 CPU: 0.05 to 0.6 ms for the demo's whole frame.
 
@@ -58,7 +59,8 @@ CPU: 0.05 to 0.6 ms for the demo's whole frame.
 
 - One material per volume, and volumes do not mix. Matter leaves at the edge of its box. Gas grids are bounded, not sparse.
 - 8 emitters, 4 drains, 24 colliders, 8 signed-distance meshes of 40^3; 4 ticks per frame. Colliders thinner than two cells leak.
-- Films thinner than a cell break up. Each liquid volume keeps screen-sized textures. The surface is an image: no mesh to export.
+- Films thinner than a cell break up. Each liquid volume keeps screen-sized textures. The surface is an image;
+  `mesh()` makes a mesh of it on the CPU, natively only and too slowly for every frame.
 - Clear liquids cast no shadow; their light patterns are drawn, not traced. Volumes that overlap on screen are not sorted.
 - Same ticks, same result, on one machine. `push` and `lights` arrive late by an amount that varies, so whatever you move with
   them is not repeatable. Damp it: the demo's crates show how. Without a window, wait for the GPU or they lag by many frames.
