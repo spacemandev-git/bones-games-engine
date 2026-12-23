@@ -22,7 +22,8 @@ Built over several frames: `let job = cast.begin("ranger", …)?`, each frame `i
 
 **Recipes.** `cast.recipe("ranger")` is the text: one part a line, `part key=value`. `cast.from_text(name, text, options)`
 builds your own. `Options.extra` adds lines, `Options.without` leaves parts out, `cast.colours(name)` lists the colours to
-change. `games/cast_view` takes pictures: `WHO=ranger AT=face|chest|hands|feet TURN=30 MOVE=wave LEVEL=0`.
+change. `games/cast_view` takes pictures: `WHO=ranger AT=face|chest|hands|feet TURN=30 MOVE=wave LEVEL=0`,
+and tries lines: `WHO=wayfarer,wayfarer AT=face EXTRA="-hair;hair cut=bun|beard"`.
 
 `hero.repaint(mut batch, other)` dresses an actor in the colours of the same character made again, without new GPU memory.
 
@@ -41,7 +42,9 @@ Measured natively with all three levels together; `step` cuts it into small piec
 
 **Low-poly people.** The line `look facet` in a recipe builds body, face, hair, hands, clothes and boots from few large planes, on the
 same skeleton and with the same moves. `wayfarer` and `wanderer` are such people without gear, to start from. `body` then also reads `waist`,
-and `hair` a cut: `hair cut=crop|swept|ponytail|shaved color= tip= volume= length= parting= front= temple= side= nape=`.
+and `hair` a cut: `hair cut=crop|swept|parted|long|ponytail|braid|bun|curls|shaved color= tip= volume= length= parting= front= temple= side= nape=`.
+`beard full=0.008 length=0.02 droop=0.012 moustache=no jaw=no cheeks=no` lies on the jaw and moves with it. `face anger=1` draws the brows down, below 0 lifts
+them; `face smile=0.6` lifts the corners of the mouth.
 
 To make gear or a haircut in this look, write a function on `Sculpt` with these pieces (`facet.blood`, `facet_hair.blood`):
 

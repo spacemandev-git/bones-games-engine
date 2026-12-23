@@ -3,7 +3,9 @@
 ///   WHO=ranger,explorer  who stands there (default: everyone)    TURN=30  degrees they are turned
 ///   AT=face|hands|feet|back|all   what the camera frames         MOVE=wave  a move, walk, run, sprint,
 ///                                                              or walk_turn, run_turn: sharp turns to and fro
-///   LEVEL=0..2  forces a level of detail                         MOOD=happy
+///   LEVEL=0..2  forces a level of detail                         MOOD=happy|calm
+///   EXTRA="-hair;hair cut=bun|hat"  lines to leave out (-) and to add, `|` between the characters; one alone is for all of them
+///   GAP=0.4  metres between them
 namespace cast_view
 
 pub struct Game {
@@ -17,6 +19,7 @@ pub struct Game {
     at: str = "all"
     level: i32 = -1
     happy: bool = false
+    calm: bool = false
     ticks: u32 = 0
     /// Microseconds spent on moving the characters since the last word about it.
     spent: f32 = 0.0
@@ -43,17 +46,24 @@ pub fn init() -> Game needs { rhi.Host, rhi.Plat } {
         m.tri(j * 2, j * 2 + 1, j * 2 + 3)
         m.tri(j * 2, j * 2 + 3, j * 2 + 2)
     }
-    let g = Game { app: a, frame: f, batch: b, floor: 0, turn: number("TURN", 0.0), move_name: app.env("MOVE") ?? "", at: app.env("AT") ?? "all", level: number("LEVEL", -1.0).to_i32(), happy: (app.env("MOOD") ?? "") == "happy" }
+    let g = Game { app: a, frame: f, batch: b, floor: 0, turn: number("TURN", 0.0), move_name: app.env("MOVE") ?? "", at: app.env("AT") ?? "all", level: number("LEVEL", -1.0).to_i32(), happy: (app.env("MOOD") ?? "") == "happy", calm: (app.env("MOOD") ?? "") == "calm" }
     g.floor = g.batch.add_mesh(m, geo.Material { albedo: math.Vec3.new(0.20, 0.19, 0.18), rough: 0.9 })
     let names = if app.env("WHO") is .Some(w) { w.split(",") } else { cast.names() }
     let why = try {
         for i in 0..names.len() {
             let t = now()
-            let c = cast.make(names[i], cast.Options { seed: i.to_u32() + 1, extra: std.text.join((app.env("EXTRA") ?? "").split(";"), "\n") })?
+            let all = (app.env("EXTRA") ?? "").split("|")
+            let (extra, without): (Vec<str>, Vec<str>) = ([], [])
+            for l in all[if all.len() == 1 { 0 } else { std.num.min(i, all.len() - 1) }].split(";") { if l.starts_with("-") { without.push(l.replace("-", "")) } else { extra.push(l.clone()) } }
+            let lines: Vec<str> = []
+            for l in cast.recipe(names[i])?.split("\n") { if !without.contains(l.trim().split(" ")[0]) { lines.push(l.clone()) } }
+            let job = cast.from_text(names[i], std.text.join(lines, "\n"), cast.Options { seed: i.to_u32() + 1, extra: std.text.join(extra, "\n") })?
+            while !job.step()? {}
+            let c = job.finish()?
             let ms = (now() - t).to_f32() / 1000000.0
             app.log("${names[i]}: ${c.triangles(0)} / ${c.triangles(1)} / ${c.triangles(2)} triangles, ${c.rig.len()} joints, ${ms} ms")
             let x = cast.Actor.new(mut g.batch, move c)
-            x.walker.at.x = (i.to_f32() - (names.len() - 1).to_f32() * 0.5) * 1.15
+            x.walker.at.x = (i.to_f32() - (names.len() - 1).to_f32() * 0.5) * number("GAP", if g.at == "face" { 0.42 } else { 1.15 })
             x.walker.yaw = 3.14159 + g.turn * 0.0174533
             if !g.move_name.is_empty() && speed(g.move_name) == 0.0 { x.play(g.move_name, false)? }
             g.who.push(move x)
@@ -81,7 +91,8 @@ pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat } {
     if n < 1.5 { dist = 3.6 * big }
     if g.at == "face" {
         first.y = g.who[0].cast.eyes - 0.03
-        dist = 1.35 * big
+        // Several heads side by side.
+        dist = std.f32.max(1.35 * big, 0.42 * n / (0.364 * g.app.w.to_f32() / g.app.h.to_f32()))
         fov = 0.36
     }
     if g.at == "hands" {
@@ -102,7 +113,7 @@ pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat } {
     let eye = first.add(math.Vec3.new(0.0, if g.at == "all" { 0.35 } else { 0.05 }, dist))
     let start = now()
     for a in mut g.who {
-        a.tick(cast.Act { go, look: if g.turn.abs() < 50.0 && go.forward == 0.0 { .Some(eye) } else { .None }, face: if g.happy { anim.Face.of(.Happy) } else { anim.Face.of(.Proud).mix(anim.Face {}, 0.6) } }, 1.0 / 60.0) { _x, _z => 0.0 }
+        a.tick(cast.Act { go, look: if g.turn.abs() < 50.0 && go.forward == 0.0 { .Some(eye) } else { .None }, face: if g.happy { anim.Face.of(.Happy) } else if g.calm { anim.Face {} } else { anim.Face.of(.Proud).mix(anim.Face {}, 0.6) } }, 1.0 / 60.0) { _x, _z => 0.0 }
     }
     g.spent += (now() - start).to_f32() / 1000.0
     if g.app.headless && g.ticks % 60 == 0 { app.log("${g.spent / 60.0 / n} us a character and tick")
