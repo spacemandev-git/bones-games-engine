@@ -118,6 +118,8 @@ pub struct Server {
     pub crowded: u64 = 0
     /// Datagrams the system did not take.
     pub unsent: u64 = 0
+    /// Times nobody could be let in, most likely for want of file handles (`ulimit -n`).
+    pub starved: u64 = 0
 }
 
 fn now_ms() -> u64 needs { std.sys.Clock } { std.sys.Clock.now() / 1000000 }
@@ -225,6 +227,33 @@ fn Server.put(mut s: Server, id: u64, op: u8, data: [u8]) -> bool {
     s.weigh(i)
     true
 }
+/// For what many get alike: messages made once with `frame` go to a connection straight from `from` on in `all`, at once and without a copy.
+/// Returns how many bytes are done with, always whole messages; 0 when the connection takes nothing now or something waits for it.
+pub fn Server.pass(mut s: Server, id: u64, all: std.bytes.Bytes, from: u64) -> u64 needs { std.sys.Net } {
+    let .Some(i) = s.at(id) else { return 0 }
+    if !s.conns[i].tx.is_empty() || from >= all.len() { return 0 }
+    let f = std.os.from_raw(s.conns[i].fd)
+    // Who is gone is found by reading.
+    let n = std.sys.Net.send_from(f, all, from) ?? 0
+    let _ = std.os.into_raw(move f)
+    let at = from
+    while at < from + n { at += frame_len(all, at) }
+    if at > from + n {
+        s.conns[i].tx.push_bytes(all.view_range(from + n, at))
+        s.wake(i)
+        s.weigh(i)
+    }
+    at - from
+}
+/// Sets how much the system may hold unsent for one connection, see `ServerDesc.send_buffer`.
+pub fn Server.send_buffer(s: Server, id: u64, bytes: i32) needs { std.os.Libc } {
+    let .Some(i) = s.at(id) else { return }
+    let f = std.os.from_raw(s.conns[i].fd)
+    option(f, std.os.SOL_SOCKET, std.os.SO_SNDBUF, bytes)
+    let _ = std.os.into_raw(move f)
+}
+/// A small number for a connection, below `ServerDesc.connections`; no two have the same at one time.
+pub fn seat(id: u64) -> u64 { id % PLACES }
 /// Counts what a connection holds.
 fn Server.weigh(mut s: Server, i: u64) {
     let w = s.conns[i].tx.cap() + s.conns[i].read.part.cap()
@@ -420,6 +449,7 @@ fn Server.accept(mut s: Server, now: u64) needs { std.sys.Net, std.sys.Poll, std
             if kind != .WouldBlock && kind != .Invalid {
                 std.sys.Poll.deregister_fd(mut s.poll, l.borrow())?
                 s.shut_until = now + SWEEP_MS
+                s.starved += 1
             }
             return
         } }
