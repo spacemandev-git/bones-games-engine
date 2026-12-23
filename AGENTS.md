@@ -1,8 +1,8 @@
 # Bones: rules for agents
 
 Bones is a game engine written in Blood. No editor: people talk to agents, agents write code and look at pictures.
-Every game builds natively (through wgpu) and for browsers (WebGPU) from the same source. macOS (Metal) is what we run. The C also compiles for
-Linux x86-64 (Vulkan) but has not run there; Windows has no build yet.
+Every game builds natively (through wgpu) and for browsers (WebGPU) from the same source. It runs on macOS (Metal)
+and on Linux x86-64 and arm64 (Vulkan, tried on NVIDIA cards); Windows has no build yet.
 Read `docs/ARCHITECTURE.md` once. Learn Blood with `blood guide` and `blood guide std`; copy the shape of `games/starter` and `games/contract`.
 
 Not a maintainer's agent? Open no pull requests here: outside work comes in as issues only, see `CONTRIBUTING.md`.
@@ -29,6 +29,8 @@ Games read settings from environment variables natively and URL parameters on th
 `BONES_SHOT=out.png`, `BONES_SCRIPT=file` (lines of `frame kind code x y`, played as input), `BONES_ASSETS=dir`, `BONES_SAVE=dir`,
 `BONES_GPU=low` (only what WebGPU promises everywhere) or `none`. Native only: `BONES_RESIZE=30:400x300,60:1x1` (window sizes from those frames on) and
 `BONES_COUNT=n` (prints living GPU objects every n frames). Use `app.env("NAME")` for your own.
+
+Making a game rather than changing the engine? Follow the skill in `skills/bones/SKILL.md`.
 
 ## Rules
 - Own your folders (`engine/NAME`, `games/NAME_demo`). Touch shared packages (`rhi`, `app`, `gfx`, `geo`, `par`, `tools`) only for a bug or a small missing
@@ -71,6 +73,7 @@ Games read settings from environment variables natively and URL parameters on th
 - Integer overflow traps. Hashes and random numbers need `@overflow(wrap)` on the function.
 - `Vec` push in hot loops is slow: size with `Vec.filled` and index. Structs of arrays beat arrays of structs for thousands of items.
 - Browsers are stricter about WGSL than native: write `(a & b) << c` with its parentheses, and test shaders in both.
+- `var<workgroup>` memory does not start at zero natively (wgpu-native turns that off), though it does in browsers: clear it first, then `workgroupBarrier()`. `node tools/test/workgroup.mjs` finds shaders that forget.
 - A shader's own global must not carry the name of a WGSL function (`step`, `mix`, `sign`): the prelude uses them.
 - The `image` library's JPEG encoder and `image.resample` do not compile for wasm. Keep them out of code a browser build reaches.
 - Two builds in one worktree at once cancel each other. Run them one after the other.
