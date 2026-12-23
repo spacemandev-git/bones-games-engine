@@ -1,0 +1,120 @@
+namespace net
+
+// Attacks on rooms, all by somebody who has the code. "open: ..." passes as long as the hole is there: whoever closes it turns
+// its last assertion round.
+
+test "open: who was thrown out is back at once, and can close the room for the others" {
+    let p = party(3, Weather { latency: 20 }, 3)
+    p.run(60)
+    let foe = p.rooms[2].me
+    p.rooms[0].kick(foe)
+    p.run(60)
+    assert p.rooms[2].state == .Closed && p.rooms[0].present() == 2
+    p.enter(desc("nobody you know"))
+    p.run(60)
+    assert p.rooms[3].state == .Lobby && p.rooms[0].present() == 3
+    // And without coming back: a word in the host's name, with the key everybody has.
+    let w = note(LETTER_REFUSED)
+    w.text("The host removed you from the room.")
+    let key = p.rooms[2].key
+    let (host, ann) = (p.rooms[0].me, p.rooms[1].me)
+    p.rooms[1].receive(p.now, 3, letter(key, host, ann, w.finish()))
+    assert p.rooms[1].state == .Closed
+}
+test "open: any player can take the room from the machine that decides" {
+    let p = party(0, Weather { latency: 20 }, 3)
+    for name in ["server", "ann", "foe"] { p.enter(RoomDesc { authoritative: true, ..desc(name) }) }
+    p.run(60)
+    assert p.rooms[0].start(5)
+    p.run(20)
+    p.rooms[2].host = p.rooms[2].me
+    p.rooms[2].epoch += 1
+    p.rooms[2].publish()
+    p.run(20)
+    let foe = p.rooms[2].me
+    assert !p.rooms[0].is_host() && p.rooms[1].host == foe
+}
+test "open: any player can end the stay of any other, the host too" {
+    let p = party(3, Weather { latency: 20 }, 3)
+    p.run(60)
+    assert p.rooms[0].start(5)
+    p.run(200)
+    let last = p.rooms[2].roll.confirmed
+    p.rooms[2].roll.slots[0].now.cut = last
+    p.run(30)
+    assert p.rooms[0].roll.dropped()
+}
+test "open: a player who is there and says nothing about the match stops it for ever" {
+    let p = party(3, Weather { latency: 20 }, 3)
+    p.run(60)
+    assert p.rooms[0].start(5)
+    p.run(200)
+    let was = p.rooms[0].roll.tick
+    p.rooms[2].state = .Lobby
+    // Two minutes.
+    p.run(7500)
+    assert p.rooms[0].roll.tick < was + 30 && p.rooms[0].present() == 3
+}
+test "many greetings from one player do not keep the others at the door" {
+    let p = party(1, Weather { latency: 50 }, 3)
+    p.run(10)
+    let key = p.rooms[0].key
+    p.enter(desc("bob"))
+    for k in 0..600u32 {
+        for j in 0..4u32 {
+            let id = 5000 + k * 4 + j
+            let said = letter(key, id, 0, hello(key, id, person_of(id.to_u64(), key), 1, true, "x"))
+            p.rooms[0].receive(p.now, 50, said)
+        }
+        p.run(1)
+    }
+    assert p.rooms[1].state == .Lobby
+}
+test "open: for a member who never says what arrived, the host keeps everything" {
+    let p = party(2, Weather { latency: 20 }, 3)
+    p.run(60)
+    p.enter(desc("foe"))
+    p.run(60)
+    let (key, foe, host) = (p.rooms[2].key, p.rooms[2].me, p.rooms[0].me)
+    let at = p.rooms[2].find(host) ?? 0
+    let seq = p.rooms[2].members[at].link.seq + 1000
+    p.off[2] = true
+    for _ in 0..60u32 {
+        assert p.rooms[0].tell(0, 1, Vec.filled(100000, 7u8), true)
+        // Twice a second an empty packet that confirms nothing.
+        let b = header(foe, host, seq)
+        b.push_bytes(zeros_of(8))
+        p.rooms[0].receive(p.now, 3, seal(move b, key))
+        seq += 1
+        p.run(30)
+        p.rooms[1].mail.clear()
+    }
+    let kept: [u64; 2] = [0; 2]
+    for m in p.rooms[0].members { if m.uid == foe { kept[1] = m.link.pending() } else if m.uid != host { kept[0] = m.link.pending() } }
+    assert p.rooms[0].present() == 3 && kept[0] < 2000000 && kept[1] >= 6000000
+}
+fn zeros_of(n: u64) -> Vec<u8> { Vec.filled(n, 0u8) }
+test "open: a player who tells each of the others something else splits the match, and an honest one is named for it" {
+    let d = RollbackDesc { players: 3 }
+    let rolls = [Rollback.new(d, k) for k in 0..3u64]
+    let games = [toy(), toy(), toy()]
+    rolls[0].authority = true
+    for r in mut rolls { for s in 0..3u64 { r.seat(s) } }
+    let peers = [Peer.new(k % 3) for k in 0..9u64]
+    for t in 1..400u32 {
+        for i in 0..3u64 { let _ = rolls[i].advance(mut games[i], (t / 20 + i.to_u32()).to_u64() & 15) }
+        for i in 0..3u64 { for j in 0..3u64 {
+            if i == j { continue }
+            // To the second player the third says that other buttons were pressed.
+            let two = i == 2 && j == 1
+            if two { for k in 0..HISTORY { rolls[2].inputs[k * MAX_PLAYERS + 2] ^= 3 } }
+            let w = Writer.new()
+            rolls[i].write(mut peers[i * 3 + j], mut w)
+            if two { for k in 0..HISTORY { rolls[2].inputs[k * MAX_PLAYERS + 2] ^= 3 } }
+            let _ = rolls[j].read(mut peers[j * 3 + i], t, 0.0, w.finish())
+        } }
+        for i in 0..3u64 { for j in 0..3u64 { if i != j { rolls[i].compare(mut peers[i * 3 + j]) } } }
+    }
+    assert rolls[0].confirmed > 300 && rolls[1].confirmed > 300
+    assert peers[1].differs is .Some(_) && peers[2].differs is .None
+}
