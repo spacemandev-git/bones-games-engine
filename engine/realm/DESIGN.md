@@ -51,7 +51,7 @@ pub fn Session.newest(s: Session) -> bool         // the packet just received is
 pub fn Session.moved(mut s: Session)              // packets now go to another address: start gently there
 pub fn session_id(packet: [u8]) -> u32            // which session a packet is for; 0: none yet, ask the Porter
 // The server's first answer keeps no state and is no larger than the question (cookie), so forged senders cost nothing.
-pub struct PorterDesc { game, version, half_open = 4096, per_second = 1000, limits: Limits }
+pub struct PorterDesc { game, version, half_open = 4096, per_second = 1000, per_address = 50, limits: Limits }
 pub struct Porter { .. }                          // the server's door: secret key, cookies, versions
 pub fn Porter.new(d: PorterDesc, secret: [u8; 32], entropy: [u8; 32]) -> Porter
 pub fn Porter.answer(mut p: Porter, now: u64, from: u64, packet: [u8]) -> Answer    // .Reply(bytes) | .Welcome { session, hello } | .Drop
