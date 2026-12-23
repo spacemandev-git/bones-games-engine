@@ -23,15 +23,17 @@ const cache = process.env.PLAYWRIGHT_BROWSERS_PATH || join(homedir(), process.pl
 const exe = process.env.CHROME || (existsSync(cache) ? readdirSync(cache) : []).filter(d => /^chromium-\d+$/.test(d)).sort().reverse().flatMap(d => ['chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing', 'chrome-mac/Chromium.app/Contents/MacOS/Chromium', 'chrome-linux/chrome', 'chrome-linux64/chrome'].map(p => join(cache, d, p))).find(existsSync)
 if (!exe) { console.error(`no Chromium in ${cache}. Do: npx playwright-core install chromium, or set CHROME to a browser with WebGPU`); process.exit(1) }
 const browser = await chromium.launch({ executablePath: exe, args: ['--headless=new', '--enable-unsafe-webgpu', '--enable-gpu', '--use-angle=metal', '--enable-features=Vulkan'] })
-let client = null, errors = 0; const quit = async () => { await browser.close().catch(() => {}); process.exit(0) }
+let errors = 0; const quit = async () => { await browser.close().catch(() => {}); process.exit(0) }
 // Nobody asked anything for 15 minutes: whoever started this is gone.
 let idle = setTimeout(quit, 900000); const awake = () => { clearTimeout(idle); idle = setTimeout(quit, 900000) }
 process.on('SIGTERM', quit); browser.on('disconnected', () => process.exit(1))
 const page = await browser.newPage({ viewport: { width, height } })
 page.on('console', m => { if (m.text().includes('404')) return; if (m.type() === 'error') errors++; console.log(m.text()) }); page.on('pageerror', e => { errors++; console.log('page error: ' + e.message) })
-const send = o => client?.write(typeof o === 'string' ? o + '\n' : JSON.stringify(o) + '\n')
-const shots = new Map()
-await page.exposeFunction('bonesReply', async line => { const id = +/^\{"id":(\d+)/.exec(line)?.[1], file = shots.get(id); if (file) { shots.delete(id); if (line.includes('"ok":true')) await page.screenshot({ path: file }) } send(line) })
+// One client at a time, like a native game; the others wait their turn. Requests get numbers of our own, because every client
+// counts from 1 and may leave before its answer comes.
+let client = null, serial = 0; const queue = [], asked = new Map()
+const answer = (n, body) => { const a = asked.get(n); asked.delete(n); if (a && !a.c.destroyed) a.c.write(`{"id":${a.id},${body}\n`) }, say = (n, o) => answer(n, JSON.stringify(o).slice(1))
+await page.exposeFunction('bonesReply', async line => { const m = /^\{"id":(\d+),/.exec(line); if (!m) return; const file = asked.get(+m[1])?.file; if (file && line.includes('"ok":true')) await page.screenshot({ path: file }); answer(+m[1], line.slice(m[0].length)) })
 const query = new URLSearchParams(set); query.delete('BONES_SIZE'); if (script) query.set('BONES_SCRIPT', 'bones-script')
 await page.goto(`http://127.0.0.1:${srv.address().port}/?${query}`)
 await page.waitForFunction(() => window.bones || document.getElementById('m')?.textContent, null, { timeout: 60000 })
@@ -39,21 +41,20 @@ const failed = await page.evaluate(() => window.bones ? '' : document.getElement
 const linked = await page.evaluate(() => { const l = window.bones.link; if (!l) return false; l.send = t => { l.fast = false; window.bonesReply(t) }; return true })
 
 // Requests the page itself does not know: `frames N` waits, `picture FILE` films a game without a link.
-async function own(id, verb, arg) {
-  if (verb === 'frames') { await page.waitForFunction(n => window.bones.frames >= n, +arg, { timeout: 120000 }); return { id, ok: true, frames: await page.evaluate(() => window.bones.frames), gpuErrors: await page.evaluate(() => window.bones.errors()), errors } }
-  await page.screenshot({ path: arg }); return { id, ok: true, w: width, h: height }
+async function own(verb, arg) {
+  if (verb === 'frames') { await page.waitForFunction(n => window.bones.frames >= n, +arg, { timeout: 120000 }); return { ok: true, frames: await page.evaluate(() => window.bones.frames), gpuErrors: await page.evaluate(() => window.bones.errors()), errors } }
+  await page.screenshot({ path: arg }); return { ok: true, w: width, h: height }
+}
+async function request(c, line) {
+  const [, id, verb, arg] = /^(\d+) (\S+) ?(.*)$/.exec(line) || []; if (!id) return; const n = ++serial, no = e => say(n, { ok: false, error: e.message }); asked.set(n, { c, id, file: verb === 'shot' ? arg : '' })
+  if (verb === 'frames' || verb === 'picture') own(verb, arg).then(o => say(n, o), no)
+  else if (!linked) no({ message: 'this game has no link' })
+  else await page.evaluate(l => { const k = window.bones.link; k.in.push(l); if (/^\d+ step \d+ none/.test(l)) k.fast = true }, `${n} ${verb} ${arg}`).catch(no)
 }
 createServer(c => {
-  let buf = '', in_ = false; c.setEncoding('utf8'); c.on('error', () => {}); c.on('close', () => { if (client === c) client = null })
-  c.on('data', async d => {
-    awake(); buf += d; if (buf.length > 1 << 20) return c.destroy(); let i
-    while ((i = buf.indexOf('\n')) >= 0) {
-      const line = buf.slice(0, i); buf = buf.slice(i + 1)
-      if (!in_) { const t = Buffer.from(line); if (t.length !== token.length || !timingSafeEqual(t, token)) return c.destroy(); in_ = true; client = c; continue }
-      const [, id, verb, arg] = /^(\d+) (\S+) ?(.*)$/.exec(line) || []; if (!id) continue
-      if (verb === 'frames' || verb === 'picture') own(+id, verb, arg).then(send, e => send({ id: +id, ok: false, error: e.message }))
-      else if (!linked) send({ id: +id, ok: false, error: 'this game has no link' })
-      else { if (verb === 'shot') shots.set(+id, arg); await page.evaluate(l => { const k = window.bones.link; k.in.push(l); if (/^\d+ step \d+ none/.test(l)) k.fast = true }, line).catch(e => send({ id: +id, ok: false, error: e.message })) }
-    }
-  })
+  let buf = '', in_ = false; c.setEncoding('utf8'); c.on('error', () => {})
+  const lines = () => { let i; while ((i = buf.indexOf('\n')) >= 0 && (!in_ || client === c)) { const line = buf.slice(0, i); buf = buf.slice(i + 1); if (in_) request(c, line); else { const t = Buffer.from(line); if (t.length !== token.length || !timingSafeEqual(t, token)) return c.destroy(); in_ = true; if (client) queue.push(turn); else client = c } } }
+  const turn = () => { if (c.destroyed) return false; client = c; lines(); return true }
+  c.on('close', () => { if (client !== c) return; client = null; while (queue.length && !queue.shift()()); })
+  c.on('data', d => { awake(); buf += d; if (buf.length > 1 << 20) return c.destroy(); lines() })
 }).listen(process.env.BONES_LINK)
