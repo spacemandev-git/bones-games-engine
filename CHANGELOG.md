@@ -8,6 +8,8 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-12-23
+
 ### Fixed
 - Bones 0.2.0 stopped at the first step with Blood 0.0.20, for a compiler takes only a version of Bones that was locked with it. This version is made for Blood 0.0.20. In your checkout: `git pull`, then `blood pkg fetch`; `blood` 0.0.19 fetches 0.0.20 by itself. Games made by `tools/bones new` need nothing more. [Updating](README.md#updating-from-020) tells how to do it by hand, and what a project in a folder of its own needs.
 - Two spellings that Blood 0.0.19 took and 0.0.20 refuses, should your own code have them: a `view Vec<T>`, such as `map.get_view(k)` gives, where a generic function takes `[T]` (pass `v.view_of()`), and returning a part of a text that `??`, `if` or `match` picked (take the part inside each branch).
@@ -461,6 +463,7 @@ The first complete version, kept private: 0.2.0 is the first public one. Needs t
 - No Windows build. Browser games run on one thread. No hardware ray tracing.
 - In Safari the first visit to a large scene can take a minute, while Safari prepares the shaders.
 
-[Unreleased]: https://github.com/spacemandev-git/bones-games-engine/compare/v0.2.0...main
+[Unreleased]: https://github.com/spacemandev-git/bones-games-engine/compare/v0.2.1...main
+[0.2.1]: https://github.com/spacemandev-git/bones-games-engine/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/spacemandev-git/bones-games-engine/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/spacemandev-git/bones-games-engine/releases/tag/v0.1.0
