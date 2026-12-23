@@ -20,10 +20,8 @@ pub struct Keeper {
     actor: cast.Actor
     torch: u32
     pub walker: anim.Walker
-    cloak: cloth.World
+    cloak: Cloak
     drape: cloth.Drape
-    /// Where the limbs were a tick ago, for the cloth to know how fast they go.
-    limbs: Vec<math.Vec3> = []
     /// 0 carries the torch, 1 holds it out to the stone.
     raise: f32 = 0.0
     /// Where to look, in the world.
@@ -45,35 +43,47 @@ fn person() -> cast.Cast fails { cast.Bad } {
 }
 pub fn Keeper.new(f: gfx.Frame, mut b: gfx.Batch, move c: cast.Cast, at: math.Vec3, yaw: f32) -> Keeper needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
     let top = c.height
-    let k = Keeper {
-        actor: cast.Actor.new(mut b, move c), torch: made(mut b, TORCH, "", model.Bake { ao_rays: 12, texture: 128 })
-        walker: anim.Walker { at, yaw }, cloak: cloth.World { air: cloth.Air { wind: v3(5.8, 0.0, -2.0), gust: 0.6 } }, drape: cloth.Drape.new(f), gaze: at
-    }
-    // Arms down first, or they would sweep the new cloak up.
+    let who = cast.Actor.new(mut b, move c)
     // From the camera's five metres the second level looks the same and has a third of the triangles.
-    k.actor.levels = [2.0, 9.0]
-    k.actor.walker = k.walker
-    k.actor.tick(cast.Act {}, TICK) { _x, _z => at.y }
-    // Hood and cloak are one cloth, made round the resting body: the hood goes with the head, the collar with the chest.
-    let place = k.actor.at()
-    let neck = place.inverse().point(k.joint("neck"))
-    let sheet = cloth.Body.woven(ACROSS + 1, cloak(v3(0.0, top - 0.205, 0.0), neck, place), WOOL)
-    sheet.look = k.drape.look(cloth.Look { color: v3(0.105, 0.022, 0.016), lining: v3(0.05, 0.028, 0.018), rough: 0.95, sheen: 0.35, threads: 420.0, translucency: 0.12 })
-    let (rim, collar) = (place.p.y + neck.y + 0.03, place.p.y + neck.y - 0.075)
-    let bones = k.bones()
-    sheet.pin_bone_where(1, bones[1]) { p => p.y > rim }
-    sheet.pin_bone_where(0, bones[0]) { p => p.y <= rim && p.y > collar }
-    let _ = k.cloak.add(move sheet)
+    who.levels = [2.0, 9.0]
+    who.walker = anim.Walker { at, yaw }
+    let k = Keeper {
+        cloak: Cloak.new(mut who, top), walker: who.walker, actor: who, torch: made(mut b, TORCH, "", model.Bake { ao_rays: 12, texture: 128 }), drape: cloth.Drape.new(f), gaze: at
+    }
+    k.cloak.world.bodies[0].look = k.drape.look(cloth.Look { color: v3(0.105, 0.022, 0.016), lining: v3(0.05, 0.028, 0.018), rough: 0.95, sheen: 0.35, threads: 420.0, translucency: 0.12 })
     k
 }
-const WOOL: cloth.Fabric = cloth.Fabric { self_collide: false, damping: 0.7, density: 0.8, thickness: 0.02, bend: 0.03 }
-fn Keeper.bones(k: Keeper) -> [math.Mat4; 2] { [k.actor.joint("chest").to_mat4(), k.actor.joint("head").to_mat4()] }
+/// Hood and cloak are one cloth, made round the resting body: the hood goes with the head, the collar with the chest.
+struct Cloak {
+    world: cloth.World
+    /// Which way the wearer faced a tick ago.
+    yaw: f32 = 0.0
+    /// Where the limbs were a tick ago, for the cloth to know how fast they go.
+    limbs: Vec<math.Vec3> = []
+}
+fn Cloak.new(mut who: cast.Actor, top: f32) -> Cloak needs { std.tasks.Tasks } {
+    // Arms down first, or they would sweep the new cloak up.
+    let floor = who.walker.at.y
+    who.tick(cast.Act {}, TICK) { _x, _z => floor }
+    let place = who.at()
+    let neck = place.inverse().point(who.joint("neck").p)
+    let sheet = cloth.Body.woven(ACROSS + 1, cloak(v3(0.0, top - 0.205, 0.0), neck, place), WOOL)
+    let (rim, collar) = (place.p.y + neck.y + 0.03, place.p.y + neck.y - 0.075)
+    let bones = bones_of(who)
+    sheet.pin_bone_where(1, bones[1]) { p => p.y > rim }
+    sheet.pin_bone_where(0, bones[0]) { p => p.y <= rim && p.y > collar }
+    let c = Cloak { yaw: who.walker.yaw, world: cloth.World { air: cloth.Air { wind: v3(5.8, 0.0, -2.0), gust: 0.6 } } }
+    let _ = c.world.add(move sheet)
+    c
+}
+const WOOL: cloth.Fabric = cloth.Fabric { self_collide: false, damping: 0.7, calm: 0.3, drag: 0.6, lift: 0.3, density: 0.8, thickness: 0.02, bend: 0.03 }
+fn bones_of(a: cast.Actor) -> [math.Mat4; 2] { [a.joint("chest").to_mat4(), a.joint("head").to_mat4()] }
 /// Puts the keeper somewhere else, cloak and all.
 pub fn Keeper.jump(mut k: Keeper, at: math.Vec3) {
     let by = math.Mat4.from_translation(at.sub(k.walker.at))
     k.walker.at = at
-    k.limbs.clear()
-    for b in mut k.cloak.bodies { b.teleport(by) }
+    k.cloak.limbs.clear()
+    for b in mut k.cloak.world.bodies { b.teleport(by) }
 }
 const ACROSS: u32 = 26
 /// A hooded cloak in the world: rows from the crown to the hem, open at the front.
@@ -111,25 +121,44 @@ pub fn Keeper.tick(mut k: Keeper, go: anim.Move, touch: bool, land: terrain.Map)
     let sway = (k.walker.phase * 12.566).sin() * 0.03 * run
     let hold = v3(0.36, 1.24 + sway, -0.34).lerp(v3(0.20, 1.72, -0.52), k.raise)
     grasp(mut k.actor, hold)
+    k.cloak.tick(k.actor)
+}
+fn Cloak.tick(mut c: Cloak, who: cast.Actor) needs { std.tasks.Tasks } {
     let limbs: Vec<math.Vec3> = []
     for q in LIMBS {
-        limbs.push(k.joint(q.0))
-        limbs.push(k.joint(q.1))
+        limbs.push(who.joint(q.0).p)
+        limbs.push(who.joint(q.1).p)
     }
-    if k.limbs.len() == 0 { k.limbs = limbs.clone() }
+    if c.limbs.len() == 0 { c.limbs = limbs.clone() }
     let hits: Vec<cloth.Collider> = []
     for i in 0..LIMBS.len() {
         let (a, b) = (limbs[i * 2], limbs[i * 2 + 1])
-        hits.push(cloth.Collider.limb(a, b, LIMBS[i].2, a.sub(k.limbs[i * 2]).scale(60.0), b.sub(k.limbs[i * 2 + 1]).scale(60.0)))
+        hits.push(cloth.Collider.limb(a, b, LIMBS[i].2, a.sub(c.limbs[i * 2]).scale(60.0), b.sub(c.limbs[i * 2 + 1]).scale(60.0)))
     }
-    let (chest, hips) = (limbs[0], k.joint("hips"))
-    let speed = chest.sub(k.limbs[0]).scale(60.0)
+    let (chest, hips) = (limbs[0], who.joint("hips").p)
+    let speed = chest.sub(c.limbs[0]).scale(60.0)
     hits.push(cloth.Collider.limb(chest, hips.add(v3(0.0, -0.28, 0.0)), 0.215, speed, speed))
     for h in mut hits { h.friction = 0.0 }
-    k.limbs = limbs
-    let m = k.bones()
-    for b in mut k.cloak.bodies { b.pose_bones(m) }
-    k.cloak.tick(hits)
+    c.limbs = limbs
+    // Most of a turn carries the cloak along: left to itself it flies over the head in quick ones, and stays there.
+    let by = wrap(who.walker.yaw - c.yaw) * 0.7
+    c.yaw = who.walker.yaw
+    let at = who.walker.at
+    c.world.bodies[0].teleport(math.Mat4.from_translation(at).mul(math.Mat4.from_rotation_y(by)).mul(math.Mat4.from_translation(at.neg())))
+    let m = bones_of(who)
+    c.world.bodies[0].pose_bones(m)
+    c.world.tick(hits)
+    // No thread rises above a line that falls away from the collar, or a gust in a turn could throw the hem over the
+    // head, from where it finds no way back.
+    let neck = who.joint("neck").p.y - 0.045
+    let across = ACROSS.to_u64() + 1
+    for b in mut c.world.bodies { for i in 9 * across..b.x.len() {
+        let most = neck - 0.5 * 1.12 / 18.0 * (i / across - 7).to_f32()
+        if b.x[i].y > most {
+            b.x[i].y = most
+            b.v[i].y = std.f32.min(b.v[i].y, 0.0)
+        }
+    } }
 }
 /// Closes the right hand round something held at `hold`, seen from the body.
 fn grasp(mut a: cast.Actor, hold: math.Vec3) {
@@ -145,8 +174,8 @@ fn grasp(mut a: cast.Actor, hold: math.Vec3) {
 pub fn Keeper.show(mut k: Keeper, mut b: gfx.Batch, eye: math.Vec3) needs { rhi.Host, std.tasks.Tasks } {
     k.actor.draw(mut b, eye)
     b.push(k.torch, k.stick())
-    k.cloak.pose(1.0, eye)
+    k.cloak.world.pose(1.0, eye)
     k.drape.clear()
-    k.drape.push(k.cloak, 1.0)
+    k.drape.push(k.cloak.world, 1.0)
     k.drape.upload()
 }

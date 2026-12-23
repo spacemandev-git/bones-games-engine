@@ -91,7 +91,7 @@ The skill is [skills/bones](skills/bones/SKILL.md). It works as plain reading fo
 
 ![The starter: a traveller in a red cloak on a path through an autumn valley](site/img/starter.webp)
 
-[`games/starter/starter.blood`](games/starter/starter.blood) is one file of about 100 lines: someone in a cloak walks a path through a valley and wakes seven stone lanterns. It has three parts.
+[`games/starter/starter.blood`](games/starter/starter.blood) is one file of about 130 lines: someone in a cloak walks a path through a valley and wakes seven stone lanterns. It has three parts.
 
 ```blood
 pub fn init() -> Game needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
@@ -107,7 +107,7 @@ pub fn init() -> Game needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
 - **`frame`** moves the hero, wakes a lantern that the hero comes near, says what stands where, and draws. [`stage`](engine/stage/README.md) records the passes; read its `Stage.draw` when you want to do that yourself.
 - **`main`** loops over `frame`. Two small exports, `bones_start` and `bones_frame`, let a browser do the same.
 
-The lantern and its light are text in [`recipes.blood`](games/starter/recipes.blood). Change a word and `tools/dev.sh starter` shows it.
+What happens after the seventh lantern stands in [`feast.blood`](games/starter/feast.blood). The lantern and its lights are text in [`recipes.blood`](games/starter/recipes.blood). Change a word and `tools/dev.sh starter` shows it.
 
 A game made with `tools/bones new` is this one, wired to the tools: they can drive it, look at it and check its goals. As a game grows, separate rules from pictures: a `tick` that runs exactly 60 times a second decides everything, `frame` only draws. The same input then always gives the same game, which is what
 replays, playtests and rollback need. [A complete small game](skills/bones/references/frame.md) with physics, sky, a model, effects, sound and a HUD is in the skill.
