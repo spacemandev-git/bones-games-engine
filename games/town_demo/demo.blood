@@ -40,6 +40,8 @@ pub struct Game {
     fov: f32
     /// Shortest time one frame took to record, nanoseconds.
     record_ns: u64 = std.u64.MAX
+    /// GPU milliseconds of every frame, by timer slot.
+    gpu: Vec<Vec<f32>> = []
 }
 
 fn v3(x: f32, y: f32, z: f32) -> math.Vec3 { math.Vec3.new(x, y, z) }
@@ -138,16 +140,20 @@ pub fn init() -> Game needs { rhi.Host, rhi.Plat } {
     let b = gfx.Batch.new(f)
     let r = town.Town.describe(app.env("RECIPE") ?? "timber river village with a chapel, an inn, a smithy and a market")
     r.seed = number("SEED", r.seed.to_f32()).to_u32()
-    let worlds: Vec<World> = [load(mut b, r, land())]
     let view = number("VIEW", 1.0).to_u32()
-    if app.env("RECIPE").is_none() { worlds.push(load(mut b, town.Town.describe("floating islands with a palace"), geo.Heights.flat(2, 1.0))) }
+    let worlds: Vec<World> = []
+    // A picture needs only the world it shows.
+    if !a.headless || view != 3 || app.env("RECIPE").is_some() { worlds.push(load(mut b, r, land())) }
+    if app.env("RECIPE").is_none() && (!a.headless || view == 3) { worlds.push(load(mut b, town.Town.describe("floating islands with a palace"), geo.Heights.flat(2, 1.0))) }
     let g = Game { app: a, frame: f, batch: b, worlds, eye: math.Vec3.ZERO, yaw: 0.0, pitch: 0.0, fov: number("FOV", 0.95) }
     g.look(view)
+    // A look that repeats exactly, for comparing pictures.
+    if app.env("STILL").is_some() { g.frame.post = gfx.Post.STILL }
     let at = point("EYE", g.eye)
     if app.env("EYE").is_some() { g.aim(at, point("AIM", math.Vec3.ZERO)) }
     g
 }
-fn Game.world(g: Game) -> u64 { if g.view == 3 && g.worlds.len() > 1 { 1 } else { 0 } }
+fn Game.world(g: Game) -> u64 { if g.view == 3 { g.worlds.len() - 1 } else { 0 } }
 fn Game.aim(mut g: Game, eye: math.Vec3, at: math.Vec3) {
     let d = at.sub(eye).normalize_or_zero()
     g.eye = eye
@@ -251,14 +257,28 @@ pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat } {
     c.end()
     g.frame.finish(mut c)
     let _ = c.submit()
+    if g.app.headless { g.gpu.push([rhi.timing(k) for k in 1..=32u32]) }
     g.record_ns = std.num.min(g.record_ns, std.perf.now_ns() - start)
     g.app.end()
+}
+/// Least and tenth percentile over all frames of the sum of some timer slots.
+fn Game.gpu_of(g: Game, slots: [u64]) -> str {
+    let v: Vec<f32> = []
+    for i in 10..std.num.max(g.gpu.len(), 10) {
+        let f = g.gpu[i]
+        let sum: f32 = 0.0
+        for s in slots { sum += f[s - 1] }
+        if sum > 0.0 { v.push(sum) }
+    }
+    if v.len() == 0 { return "-" }
+    v.sort_by { a, b => if a < b { .Less } else if a > b { .Greater } else { .Equal } }
+    "${(v[0] * 100.0).round() / 100.0} ${(v[v.len() / 10] * 100.0).round() / 100.0}"
 }
 pub fn main() -> u8 {
     provide { rhi.Host, rhi.Plat } {
         let g = init()
         while !g.app.quit { frame(mut g) }
-        app.log("gpu ms: opaque ${rhi.timing(1)} late ${rhi.timing(2)} post ${rhi.timing(3)}; cpu ${g.record_ns / 1000} us a frame")
+        app.log("gpu ms, least and tenth percentile: shadows ${g.gpu_of([31, 32, 4, 5])} opaque ${g.gpu_of([1])} late ${g.gpu_of([2])} rest ${g.gpu_of([3, 25, 26, 27, 28, 29, 30])} all ${g.gpu_of([31, 32, 4, 5, 1, 2, 3, 25, 26, 27, 28, 29, 30])}; cpu ${g.record_ns / 1000} us a frame")
         0
     }
 }
