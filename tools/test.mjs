@@ -60,7 +60,7 @@ const suites = {
   world: { run: node('world'), of: ['tools/agent', 'start_world'], guess: 40 },
   // What a machine without a screen and a graphics card can do; then every kind of `bones new`, playtested as it is made.
   bare: { run: node('bare'), of: [...played, 'terrain_demo', 'town_demo', 'hotload', 'tools/dev.sh', 'tools/play.sh'], guess: 60 },
-  kinds: { run: node('kinds'), of: [...played, 'engine/kit', 'games/start_'], guess: 240 },
+  kinds: { run: node('kinds'), of: [...played, 'engine/kit', 'games/start_'], guess: 170, extra: true },
   library: { run: node('library'), of: [...played, 'library/', 'games/studio'], guess: 40, card: true },
   make: { run: node('make'), of: [...played, 'games/studio'], guess: 40, card: true },
   snippets: { run: ['node', 'tools/recipes.mjs', '--check'], of: ['recipes', 'docs/RECIPES.md', 'tools/recipes.mjs'], guess: 1 },
