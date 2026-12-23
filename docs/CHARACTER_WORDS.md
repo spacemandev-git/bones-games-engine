@@ -31,6 +31,7 @@ Lengths are metres on a person of 1.86.
 | `build` | slim, average, athletic, strong, stout, heavy, lanky, curvy |  |
 | `proportions` | natural, heroic, stylised, toy |  |
 | `height` | 0.2 to 12 | metres, soles to crown |
+| `crown` | 0.6 to 1.3 | height of the skull over the brows, 0.76 to 0.8 as in life, 1 as in painted people |
 | `heads` | 1.5 to 10 | how many heads tall, chin to crown without hair: 7 to 7.5 as in life, 6 stylised, 3.5 a toy |
 | `head` | 0.4 to 3 | the same as a size against 1, instead of `heads` |
 | `legs` | 0.4 to 1.6 | length of the legs |
@@ -109,6 +110,19 @@ Lengths are metres on a person of 1.86.
 | `freckles` | 0 to 1 | 0 to 1 |
 | `stubble` | 0 to 1 | 0 to 1 |
 | `point` | 0 to 1 | 0 round to 1 pointed ears |
+| `real` | 0 to 1 | 0 the larger eyes of painted people, 1 eyes as in life |
+| `open` | 0.3 to 1.5 | how far the lids stand open, against 1 |
+| `slant` | -4 to 4 | outer corners of the eyes higher, below 0 lower |
+| `wide` | 0.7 to 1.3 | width of the face at the cheekbones, against 1 |
+| `broad` | 0.4 to 2 | width of the nose, against 1 |
+| `hump` | -2 to 2 | a nose bent out, below 0 bent in |
+| `mouth` | 0.5 to 1.6 | width of the mouth, against 1 |
+| `corners` | -2 to 2 | corners of the mouth higher or lower at rest |
+| `odd` | 0 to 3 | how much the two sides differ, against 1 |
+| `grin` | 0 to 2.5 | how far a smile goes outwards, against 1 |
+| `curl` | 0 to 2.5 | how far a smile goes up, against 1 |
+| `bare` | 0 to 2.5 | how much of the teeth a smile shows, against 1 |
+| `joints` | all, few | of the face; few leaves out the wings of the nose, the finer lips and the tongue |
 | `ears` | yes, no |  |
 | `snout` | 0 to 0.2 | length of a muzzle, metres |
 | `snout_wide` | 0.01 to 0.08 | its width, metres |
@@ -1241,4 +1255,4 @@ skin `#d49a78`, eyes `#5a4630`, hair `#4a3020`, lips `#b0685a`, main `#4a6078`, 
 
 Moves: `jump`, `fall`, `land`, `crouch`, `turn_l`, `climb`, `swim`, `sit_down`, `sit`, `stand_up`, `wave`, `punch`, `jab`, `kick`, `throw`, `hit`, `death`, `death_front`, `get_up_back`, `get_up_front`, `cheer`, `dance_step`, `dance_disco`, `dance_bounce`, `dance_twist`, `bow`, `pick_up`, `talk`, `salute`, `block`, `guard`, `shiver`.
 
-Ready characters: `ranger`, `explorer`, `knight`, `witch`, `robot`, `fox`, `giant`, `keeper`, `wayfarer`, `wanderer`, `rambler`, `fighter`, `archer`, `mender`, `veteran`, `smith`, `courier`, `falconer`, `ferryman`. Creatures: `thornback`, `gustling`, `grumm`, `palemaw`.
+Ready characters: `ranger`, `explorer`, `knight`, `witch`, `robot`, `fox`, `giant`, `keeper`, `nora`, `tomas`, `wayfarer`, `wanderer`, `rambler`, `fighter`, `archer`, `mender`, `veteran`, `smith`, `courier`, `falconer`, `ferryman`. Creatures: `thornback`, `gustling`, `ashwarden`, `grumm`, `palemaw`.

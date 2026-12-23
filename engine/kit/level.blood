@@ -7,7 +7,7 @@ pub const BAKE: model.Bake = model.Bake { ao_rays: 12, refine: false, texture: 1
 /// One mesh of a thing. `body` carries it when physics does.
 @derive(Copy) struct Draw { model: u32, at: math.Mat4, tint: math.Vec4, prop: u32 = NONE }
 @derive(Copy) struct Lamp { light: gfx.Light, flicker: f32 }
-struct Leaf { door: town.Door, place: math.Mat4, body: u32, open: f32 = 0.0 }
+struct Leaf { door: town.Door, place: math.Mat4, body: u32, open: f32 = 0.0, was: f32 = 0.0 }
 /// What one entity of the scene became.
 struct Thing {
     id: str = ""
@@ -18,8 +18,11 @@ struct Thing {
     loose: u32 = NONE
     /// Takes the loose body's place back to the item's.
     loose_back: math.Mat4 = math.Mat4.IDENTITY
+    /// Where it was before the last tick.
+    loose_was: Option<math.Mat4> = Option.None
     effects: Vec<(vfx.Playing, f32)> = []
     voices: Vec<mixer.Voice> = []
+    decals: Vec<u32> = []
     leaves: Vec<Leaf> = []
     ride: Vec<Ride> = []
     folk: Vec<Npc> = []
@@ -39,6 +42,8 @@ pub struct Npc {
     pub pos: math.Vec3
     look: Actor
     walker: anim.Walker
+    /// Where it stood before the last tick.
+    was: Option<math.Mat4> = Option.None
     agent: u32 = NONE
     body: u32
     home: math.Vec3
@@ -75,6 +80,8 @@ pub struct Level {
     pub mesh: Option<nav.Mesh> = Option.None
     pub search: nav.Search
     pub ticks: u64 = 0
+    /// Goes up whenever the scene has been built anew.
+    pub builds: u64 = 0
     path: str
     file: scene.Watch
     libs: Vec<scene.Watch> = []
@@ -86,6 +93,8 @@ pub struct Level {
     props: Vec<Prop> = []
     skins: Vec<Skin> = []
     models: Map<str, u32> = Map.new()
+    /// Light profiles by file.
+    profiles: Map<str, u32> = Map.new()
     shapes: Map<str, u32> = Map.new()
     things: Vec<Thing> = []
     movers: Vec<Mover> = []
@@ -108,7 +117,7 @@ pub struct Level {
 pub fn Level.open(k: Kit, name: str) -> Level needs { rhi.Plat } {
     let path = k.path("$name.scene")
     let w = phys.World.new()
-    Level { world: w, schemas: schemas(), file: scene.Watch.new(path), path, places: nav.World.new(), crowd: nav.Crowd.new(), search: nav.Search.new() }
+    Level { world: w, schemas: k.words.clone() ?? schemas(), file: scene.Watch.new(path), path, places: nav.World.new(), crowd: nav.Crowd.new(), search: nav.Search.new() }
 }
 
 /// Files are on their way: until the level stands, tools do not count these frames.
@@ -179,7 +188,8 @@ pub fn Level.save(l: Level) -> str { if l.editor is .Some(e) { e.doc.text() } el
 /// True when every file the scene names is here, or known to be missing.
 fn Level.fetch(mut l: Level, k: Kit, d: scene.Doc) -> bool needs { rhi.Plat } {
     let want: Vec<str> = []
-    for i in d.flatten(l.schemas).items { for b in i.blocks { if b.word == "model" || b.word == "sound" || b.word == "material" { if b.has("file") { want.push(b.raw("file").to_owned()) } } } }
+    for i in d.flatten(l.schemas).items { for b in i.blocks { if b.word == "model" || b.word == "sound" || b.word == "material" || b.word == "decal" { if b.has("file") { want.push(b.raw("file").to_owned()) } } } }
+    for i in d.flatten(l.schemas).items { if i.block("building") is .Some(b) { if l.schemas.num(b, "worn") > 0.0 { for w in town.WEAR { want.push("$w.mat") } } } }
     for w in want { if !l.has(w) { l.assets.push(Asset { name: w.clone(), ticket: rhi.Plat.file_open(k.path(w)) }) } }
     for i in d.flatten(l.schemas).items { for b in i.blocks {
         let w = b.raw("file").to_owned()
@@ -260,6 +270,7 @@ fn Level.rebuild(mut l: Level, mut k: Kit) needs { rhi.Host, rhi.Plat, std.tasks
     l.world.refresh()
     if made > 0 || ground_moved { l.map_walks() }
     l.built = .Some(b)
+    l.builds += 1
     l.editor = .Some(e)
     app.log("level: ${kept.len()} things, $made built, ${(std.perf.now_ns() - t0) / 1000000} ms (ground ${(t1 - t0) / 1000000}, models ${(t2 - t1) / 1000000}, things ${(t3 - t2) / 1000000}, ways ${(std.perf.now_ns() - t3) / 1000000})")
 }
@@ -435,11 +446,11 @@ fn Level.solid_model(mut l: Level, mut k: Kit, kind: scene.Shape, b: scene.Block
     let s = l.schemas
     // Bevels depend on the size, so a size is a part of what a model is.
     let size = s.vec(b, "size")
-    let key = "${s.value(b, "kind")} ${scene.vec3_text(size)} ${s.value(b, "color")} ${s.value(b, "rough")} ${s.value(b, "metal")} ${s.value(b, "glow")} ${s.value(b, "alpha")}"
+    let key = "${s.value(b, "kind")} ${scene.vec3_text(size)} ${s.value(b, "color")} ${s.value(b, "rough")} ${s.value(b, "metal")} ${s.value(b, "glow")} ${s.value(b, "alpha")} ${s.value(b, "groups")}"
     if worn is .Some(n) { key.push(" skin $n") }
     if l.models.get_cloned(key) is .Some(m) { return m }
     let (c, alpha) = (s.color(b, "color"), s.num(b, "alpha"))
-    let m = geo.Material { albedo: c, rough: s.num(b, "rough"), metal: s.num(b, "metal"), emissive: c.scale(s.num(b, "glow")), opacity: alpha, alpha: if alpha < 1.0 { .Blend } else { .Opaque } }
+    let m = geo.Material { albedo: c, rough: s.num(b, "rough"), metal: s.num(b, "metal"), emissive: c.scale(s.num(b, "glow")), opacity: alpha, alpha: if alpha < 1.0 { .Blend } else { .Opaque }, groups: s.num(b, "groups").to_u32_sat() }
     let mesh = kind.mesh(size, if size.x.max(size.z) > 0.6 { 40 } else { 16 })
     let made = if worn is .Some(n) {
         let q = apart(mesh)
@@ -448,6 +459,34 @@ fn Level.solid_model(mut l: Level, mut k: Kit, kind: scene.Shape, b: scene.Block
     } else { k.batch.add_mesh(mesh, m) }
     l.models.insert(key, made)
     made
+}
+/// What a `light` block of the scene says.
+fn Level.lamp(mut l: Level, mut k: Kit, i: scene.Item, g: scene.Block) -> gfx.Light needs { rhi.Plat } {
+    let s = l.schemas
+    let kind = s.value(g, "kind")
+    let form: gfx.Form = match kind { "rect" => .Rect, "disc" => .Disc, "tube" => .Tube, _ => .Lamp }
+    let angle = s.num(g, "angle") * std.f32.PI / 180.0
+    let (lumen, u) = (s.num(g, "lumen"), gfx.Units { lux: 1.0 })
+    let power = if lumen <= 0.0 { s.num(g, "power") } else { match form {
+        .Lamp => if kind == "spot" { u.lumen_spot(lumen, angle) } else { u.lumen(lumen) }
+        .Tube => u.lumen_tube(lumen)
+        _ => u.lumen_flat(if s.yes(g, "both") { lumen * 0.5 } else { lumen })
+    } }
+    let color = if s.num(g, "kelvin") > 0.0 { gfx.kelvin(s.num(g, "kelvin")) } else { s.color(g, "color") }
+    let size = scene.parse_numbers(s.value(g, "size"), "m") ?? [1.0f32, 1.0]
+    let profile = k.frame.profile(s.value(g, "profile"))
+    let file = g.raw("ies").to_owned()
+    if !file.is_empty() {
+        if l.profiles.get_cloned(file) is .Some(id) { profile = id } else {
+            try { profile = k.frame.add_profile(gfx.Profile.from_ies(l.text_of(file))?) } catch { _ => app.log("level: $file is not an IES file of type C") }
+            l.profiles.insert(file.clone(), profile)
+        }
+    }
+    gfx.Light {
+        pos: i.world.transform_point3(s.vec(g, "offset")), range: s.num(g, "range"), color: color.scale(power), spot: kind == "spot", dir: i.world.transform_vector3(s.vec(g, "aim")).normalize_or_zero(), angle,
+        form, size: math.Vec2.new(size[0], size[1]), up: i.world.transform_vector3(s.vec(g, "up")).normalize_or_zero(), two_sided: s.yes(g, "both"), inner: s.num(g, "inner") * std.f32.PI / 180.0, shadow: s.yes(g, "shadow"),
+        contact: s.num(g, "contact"), profile, picture: k.frame.picture(s.value(g, "picture")), groups: s.num(g, "groups").to_u32_sat()
+    }
 }
 /// Makes one entity: what it looks like, what it bumps into, what it sounds like.
 fn Level.spawn(mut l: Level, mut k: Kit, b: scene.Built, n: u32, carried: bool) -> Thing needs { rhi.Host, rhi.Plat } {
@@ -495,7 +534,7 @@ fn Level.spawn(mut l: Level, mut k: Kit, b: scene.Built, n: u32, carried: bool) 
     l.give_body(mut t, i, parts, carried)
     for g in i.blocks { match g.word {
         "light" => {
-            let light = gfx.Light { pos: i.world.transform_point3(s.vec(g, "offset")), range: s.num(g, "range"), color: s.color(g, "color").scale(s.num(g, "power")), spot: s.value(g, "kind") == "spot", dir: i.world.transform_vector3(s.vec(g, "aim")).normalize_or_zero(), angle: s.num(g, "angle") * std.f32.PI / 180.0 }
+            let light = l.lamp(mut k, i, g)
             let flicker: f32 = 0.0
             for x in i.blocks { if x.word == "script" && x.raw("name") == "flicker" { flicker = s.num(x, "amount") } }
             t.lamps.push(Lamp { light, flicker })
@@ -518,6 +557,7 @@ fn Level.spawn(mut l: Level, mut k: Kit, b: scene.Built, n: u32, carried: bool) 
         }
         "vehicle" => if car_named(g.raw("name")) is .Some(d) { t.ride.push(Ride.new(mut k, d, s.color(g, "color"), i.pos(), -seq.yaw_of(i.forward()))) } else { app.log("level: no vehicle is called '${g.raw("name")}'; there are ${std.text.join([c.name.clone() for c in vehicle.garage()], ", ")}") }
         "npc" => t.folk.push(l.person(mut k, i, g))
+        "decal" => l.lay(mut k, mut t, g, i.world)
         _ => {}
     } }
     // Kept relative to the entity, so scripts and physics can carry them.
@@ -588,6 +628,13 @@ fn Level.build_house(mut l: Level, mut k: Kit, mut t: Thing, i: scene.Item, g: s
         t.fixed.push((id, at, turn))
         t.nav.push(l.places.add(geo.box(x.half.scale(2.0)), math.Mat4.from_rotation_translation(turn, at)))
     }
+    let worn = s.num(g, "worn")
+    if worn > 0.0 { for x in q.wear(worn, h.seed) {
+        let .Some(ink) = k.ink(x.kind, l.text_of("${x.kind}.mat"), "", 512) else { continue }
+        let id = k.frame.decals.add(gfx.Decal { at: x.at, facing: x.facing, turn: x.turn, size: ink.size.scale(x.scale), strength: x.strength, deep: 0.4, ..ink })
+        k.frame.decals.carry(id, i.world)
+        t.decals.push(id)
+    } }
     for x in q.lamps { t.lamps.push(Lamp { light: gfx.Light { pos: i.world.transform_point3(x.pos), color: x.color, range: x.range }, flicker: 0.0 }) }
     for d in q.doors {
         let x = d.solid(0.0)
@@ -619,6 +666,7 @@ fn Level.remove(mut l: Level, mut k: Kit, t: Thing) {
     }
     for e in t.effects { k.fx.stop(e.0) }
     for v in t.voices { k.mix.stop(v, 0.3) }
+    for d in t.decals { k.frame.decals.remove(d) }
     for n in t.nav { l.places.show_shape(n, false) }
 }
 
@@ -687,6 +735,7 @@ fn Level.weather(l: Level, mut k: Kit, f: scene.Flat) {
             let (x, y) = (a * std.f32.PI / 180.0, h * std.f32.PI / 180.0)
             k.env.sun_dir = math.Vec3.new(x.sin() * y.cos(), y.sin(), -x.cos() * y.cos())
             k.env.sun_color = s.color(b, "color").scale(s.num(b, "power"))
+            k.env.contact = s.num(b, "contact")
         }
         if i.block("sky") is .Some(b) {
             k.env.zenith = s.color(b, "zenith")
@@ -694,6 +743,7 @@ fn Level.weather(l: Level, mut k: Kit, f: scene.Flat) {
             k.env.ground = s.color(b, "ground")
             k.env.fog_density = s.num(b, "fog")
             k.env.exposure = s.num(b, "exposure")
+            k.env.mirror = s.num(b, "mirror")
         }
     }
 }
@@ -712,16 +762,21 @@ fn Level.map_walks(mut l: Level) needs { std.tasks.Tasks } {
     for t in mut l.things { for n in mut t.folk { if n.agent == NONE && n.wander { n.agent = l.crowd.add(m, n.pos, nav.Body { radius: 0.3 }) } } }
 }
 
+/// Where the scripts have moved things at `t` seconds.
+fn Level.carried(l: Level, t: f32) -> Vec<math.Mat4> {
+    let out: Vec<math.Mat4> = Vec.with_capacity(l.movers.len())
+    // Parents come first.
+    for m in l.movers {
+        let own = m.now(t)
+        out.push(if m.parent < 0 { own } else { out[m.parent.to_u64()].mul(own) })
+    }
+    out
+}
 /// One tick: scripts, doors, people, then physics. `who` is where the player stands. Call after `Hero.step`.
 pub fn Level.step(mut l: Level, mut k: Kit, who: math.Vec3) needs { std.tasks.Tasks } {
     l.ticks += 1
     let t = l.ticks.to_f32() * TICK
-    l.moved.clear()
-    // Parents come first.
-    for m in l.movers {
-        let own = m.now(t)
-        l.moved.push(if m.parent < 0 { own } else { l.moved[m.parent.to_u64()].mul(own) })
-    }
+    l.moved = l.carried(t)
     let folk = [l.crowd.pos(i) for i in 0..l.crowd.len()]
     for x in mut l.things {
         if x.mover >= 0 {
@@ -733,6 +788,7 @@ pub fn Level.step(mut l: Level, mut k: Kit, who: math.Vec3) needs { std.tasks.Ta
             let hinge = d.place.transform_point3(d.door.hinge)
             let near = hinge.distance(who) < 2.2
             for p in folk { near = near || hinge.distance(p) < 1.6 }
+            d.was = d.open
             d.open = (d.open + if near { TICK * 2.5 } else { -TICK * 1.5 }).clamp(0.0, 1.0)
             let s = d.door.solid(std.f32.smoothstep(0.0, 1.0, d.open))
             let (pos, rot, _) = split(d.place)
@@ -740,6 +796,7 @@ pub fn Level.step(mut l: Level, mut k: Kit, who: math.Vec3) needs { std.tasks.Ta
         }
     }
     l.people(who)
+    for x in mut l.things { if x.loose != NONE { x.loose_was = .Some(l.world.transform(x.loose)) } }
     l.world.step()
     l.entered.clear()
     for z in mut l.zones {
@@ -780,6 +837,7 @@ fn Level.people(mut l: Level, who: math.Vec3) needs { std.tasks.Tasks } {
 }
 
 fn Npc.pace(mut n: Npc, want: anim.Move) {
+    n.was = .Some(n.walker.place().to_mat4())
     let y = n.pos.y
     n.walker.at = n.pos
     n.walker.tick(n.look.rig, want, TICK, mut n.look.pose, mut n.look.world, { _x, _z => y })
@@ -790,14 +848,20 @@ fn Npc.pace(mut n: Npc, want: anim.Move) {
 /// Draws everything, and puts lamps, sounds and effects where they are now.
 pub fn Level.draw(mut l: Level, mut k: Kit) {
     if l.ground_model != NONE { k.batch.push(l.ground_model, math.Mat4.IDENTITY) }
-    let t = l.ticks.to_f32() * TICK
+    // Between the last two ticks, like the player and the camera.
+    let ease = k.ease()
+    let t = l.ticks.to_f32() * TICK - k.back()
+    let eased = if ease < 1.0 && l.moved.len() == l.movers.len() { l.carried(t) } else { l.moved.clone() }
     let .Some(b) = l.built else { return }
     for n in 0..l.things.len() {
         if l.things[n].gone { continue }
         let home = b.flat.items[n].world
         let carry = math.Mat4.IDENTITY
-        if l.things[n].mover >= 0 && l.things[n].mover.to_u64() < l.moved.len() { carry = l.moved[l.things[n].mover.to_u64()] }
-        let at = if l.things[n].loose != NONE { l.world.transform(l.things[n].loose).mul(l.things[n].loose_back) } else { carry.mul(home) }
+        if l.things[n].mover >= 0 && l.things[n].mover.to_u64() < eased.len() { carry = eased[l.things[n].mover.to_u64()] }
+        let at = if l.things[n].loose != NONE {
+            let now = l.world.transform(l.things[n].loose)
+            ease_matrix(l.things[n].loose_was ?? now, now, ease).mul(l.things[n].loose_back)
+        } else { carry.mul(home) }
         for d in l.things[n].draws {
             let (m, here) = (d.model, at.mul(d.at))
             if d.prop != NONE { for c in l.props[d.prop.to_u64()].coarse { if axis(here.w_axis).distance(k.view.eye) > c.from * axis(here.x_axis).length() { m = c.model } } }
@@ -812,15 +876,16 @@ pub fn Level.draw(mut l: Level, mut k: Kit) {
             }
             k.light(q)
         }
-        for d in l.things[n].leaves { k.batch.push(d.door.model, d.place.mul(d.door.at(std.f32.smoothstep(0.0, 1.0, d.open)))) }
+        for d in l.things[n].leaves { k.batch.push(d.door.model, d.place.mul(d.door.at(std.f32.smoothstep(0.0, 1.0, d.was + (d.open - d.was) * ease)))) }
         for r in l.things[n].ride { r.draw(mut k) }
         if l.things[n].mover >= 0 || l.things[n].loose != NONE {
             let p = axis(at.w_axis)
             for e in l.things[n].effects { k.fx.move_to(e.0, vfx.Place { pos: p, scale: e.1 }) }
             for v in l.things[n].voices { k.mix.move_to(v, p, math.Vec3.ZERO) }
+            for d in l.things[n].decals { k.frame.decals.carry(d, at) }
         }
         for i in 0..l.things[n].folk.len() {
-            let q = l.things[n].folk[i].walker.place().to_mat4()
+            let q = ease_matrix(l.things[n].folk[i].was ?? l.things[n].folk[i].walker.place().to_mat4(), l.things[n].folk[i].walker.place().to_mat4(), ease)
             l.things[n].folk[i].look.show(mut k, q)
         }
     }
