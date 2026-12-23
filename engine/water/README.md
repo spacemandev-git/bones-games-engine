@@ -18,6 +18,8 @@ w.compute(mut cmd)                    // outside passes
 w.draw_late(mut cmd)                  // first thing inside Frame.begin_late
 ```
 
+Water of built land: `River { points: s.line(), width: s.widths(), flow: s.flow() }` for `m.water.rivers` and `Lake { outline: p.ring(), level: p.level }` for `m.water.lakes` of a `terrain.Map`; see `games/together`.
+
 `Weather` is wind, fetch, swell, choppiness, foam and rain; `Weather.mix` moves between two, `Weather.beaufort(8.0)` makes one.
 `w.drops` holds spray (position, life, velocity, size) for your own particles; a simple spray is drawn already.
 Demo: `SCENE=ocean|gale|beach|river|boat|under`, see `games/water_demo`.
@@ -50,7 +52,7 @@ CPU: `tick` 0.45 ms, `height` 0.7 us, `surface` 1 us (2.7 us near a shore), `pus
 - CPU heights leave out waves shorter than 3.3 m, wakes, ripples, the tumbling of broken waves and bumps in rapids.
 - Shore waves, foam and wet sand reach 1 km from the camera. Their period is fixed by `set_ground`; call it again after big weather changes.
 - Breakers spill; they do not curl over into a tube. Ground is a height map: no caves, and waves do not feel other meshes.
-- One wake patch, 128 m around the camera. 8 hulls and 16 splashes a frame, 32 rivers and lakes together, 16384 drops.
+- One wake patch, 128 m around the camera. 8 hulls and 16 splashes a frame, 32 styles of rivers and lakes together, 16384 drops.
 - Rivers do not split or flood; the shape of the bed does not bend their flow. Falls are part of the river's sheet.
 - Spray is soft sprites: fine from a few metres, faded out right before the lens. Mirrored edges are hard and a little ragged.
 - Mirrored objects must be on screen. Water writes depth in the late pass, so draw other transparent things after it.
