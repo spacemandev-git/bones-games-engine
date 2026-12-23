@@ -32,6 +32,8 @@ struct Hang {
     swing: f32 = 0.35
     /// Whether the first joints turn with their own cloth only, so that a lap that falls over the knees leaves the belt alone.
     dips: bool = false
+    /// Whether a pack lies on this cloak.
+    packed: bool = false
     /// How thick what rides on the top of the skirt below is, such as the plates of a breastplate.
     over: f32 = 0.0
     /// How far a skirt opens at most, radians from hanging: 1.6 is level.
@@ -55,6 +57,10 @@ pub struct Drape {
     /// The air around it, metres per second in the world.
     air: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
     fresh: bool = true
+    /// 1 for the skirt of a giant, which his thick thighs and heels would throw up in a run.
+    heavy: f32 = 0.0
+    /// How fast it is carried along, in metres a second.
+    pace: f32 = 0.0
 }
 fn Drape.new(r: anim.Rig, h: Hang, scale: f32) -> Drape {
     let n = (h.cols * h.rows).to_u64()
@@ -63,6 +69,7 @@ fn Drape.new(r: anim.Rig, h: Hang, scale: f32) -> Drape {
     d.was = Vec.filled(h.cols.to_u64(), math.Vec3.ZERO)
     d.wind = Vec.filled(h.cols.to_u64(), math.Vec3.ZERO)
     d.h.pad = h.pad * scale
+    if h.ring { d.heavy = anim.smooth(1.15, 1.45, scale) }
     d.h.over = h.over * scale
     for p in mut d.h.top { p = p.scale(scale) }
     d.h.under = fasten(r, h.under, scale)
@@ -161,6 +168,9 @@ pub fn Drape.tick(mut d: Drape, r: anim.Rig, mut world: [anim.Xf], at: anim.Xf, 
     let hang = anim.mix_q(turn, upright(turn), 0.75 * anim.smooth(0.0, 0.7, up))
     // On somebody who lies every piece of it falls to the ground, or on what is below it.
     let lies = anim.smooth(0.80, 0.35, up)
+    // Under somebody who lies on the back it stays spread out: between back and ground no angle is free, and it would fold over past the head.
+    // Only under a pack, which presses it to the back: others would sink into what hangs at the belt.
+    let spread = if !d.h.packed { 0.0 } else { lies * anim.smooth(0.25, 0.75, -anim.rot(hang, math.Vec3.Z).y) }
     let solid: [Solid; 24] = [Solid { a: math.Vec3.ZERO, ab: math.Vec3.ZERO, k: 0.0, r0: 0.0, r1: 0.0, give: .Over }; 24]
     let n: u64 = 0
     let high = world[base].point(r.world[base].inverse().point(d.h.top[cols / 2])).y
@@ -178,6 +188,7 @@ pub fn Drape.tick(mut d: Drape, r: anim.Rig, mut world: [anim.Xf], at: anim.Xf, 
     let back = at.q.conjugate()
     let w = d.h.hertz * std.f32.TAU
     let slow = 1.0 - (-dt * 9.0).exp()
+    let pace: f32 = 0.0
     // A long step would throw the cloth further than it was.
     let step = std.f32.min(dt, 1.0 / w)
     let width = rows + 1
@@ -195,8 +206,11 @@ pub fn Drape.tick(mut d: Drape, r: anim.Rig, mut world: [anim.Xf], at: anim.Xf, 
         let here = at.point(p)
         let v = if d.fresh || here.distance(d.was[c]) > 0.6 { math.Vec3.ZERO } else { here.sub(d.was[c]).scale(1.0 / dt) }
         d.was[c] = here
+        pace += (v.x * v.x + v.z * v.z).sqrt() / cols.to_f32()
         d.wind[c] = d.wind[c].add(anim.rot(back, v.sub(d.air)).sub(d.wind[c]).scale(slow))
     }
+    d.pace += (pace - d.pace) * (1.0 - (-dt * 3.0).exp())
+    let fast = d.heavy * anim.smooth(1.8, 2.8, d.pace)
     let open: [f32; 16] = [0.0; 16]
     // How deep a skirt is squeezed into a raised thigh where it is fastened. It comes out of there along its first joint, not at once: to clear
     // the thigh right at the belt it would have to stand up in a peak.
@@ -215,6 +229,9 @@ pub fn Drape.tick(mut d: Drape, r: anim.Rig, mut world: [anim.Xf], at: anim.Xf, 
     for k in 0..rows {
         // How far it may open: the first rows of a cloak stay on the shoulders, unless the body bows or falls.
         let reach: f32 = if d.h.ring && k == 0 && d.h.dips { lap } else if d.h.ring { d.h.most } else { anim.lerp(2.6, 1.0 + 0.35 * k.to_f32(), anim.smooth(0.65, 0.90, up)) }
+        reach = anim.lerp(reach, 0.80, spread)
+        // Heavy cloth swings in a run, but it does not fly up below the thighs.
+        if k > 0 { reach = anim.lerp(reach, std.f32.min(reach, if k == 1 { 1.5 } else { 2.0 }), fast) }
         for c in 0..cols {
             let i = c * rows + k
             let out = anim.rot(hang, d.h.out[c])
@@ -246,7 +263,7 @@ pub fn Drape.tick(mut d: Drape, r: anim.Rig, mut world: [anim.Xf], at: anim.Xf, 
             d.sway[i] = d.sway[i] + d.sway_v[i] * step
             let from = d.at[c * width + k]
             let long = d.long[i]
-            let free = d.lift[i]
+            let free = if spread > 0.0 { std.f32.min(d.lift[i], reach) } else { d.lift[i] }
             let a = free
             // Opens outwards until its end and its middle are clear.
             // In the lap in small steps, for a step too far would stay as a peak there.
