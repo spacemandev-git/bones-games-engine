@@ -14,6 +14,9 @@ const setup = () => { const real = WebAssembly.instantiate; WebAssembly.instanti
   window.words = (at, w) => { new Uint32Array(M.buffer, at, w.length).set(w); return [at, w.length] }; window.text = (at, s) => { const e = new TextEncoder().encode(s); new Uint8Array(M.buffer, at, e.length).set(e); return [at, e.length] }
   window.errors = () => H.bones_gpu_error(60000, 0) || (window.was ??= 0, window.n = bones.errors() - was, window.was = bones.errors(), n); window.tick = ms => new Promise(r => setTimeout(r, ms))
   window.until = async f => { for (let i = 0; i < 6000; i++) { if (await f()) return true; await tick(10) } return false }
+  // Chromium without a window never gives a page the mouse on macOS (WrongDocumentError: it asks the system for an active window). After `lend()` the test plays that part of the browser there, and only there.
+  window.lend = () => { const c = document.getElementById('c'), real = c.requestPointerLock.bind(c); let held = null; const tell = e => setTimeout(() => { held = e; document.dispatchEvent(new Event('pointerlockchange')) })
+    c.requestPointerLock = () => real().catch(e => { if (e.name !== 'WrongDocumentError') throw e; window.lent = true; Object.defineProperty(document, 'pointerLockElement', { configurable: true, get: () => held }); document.exitPointerLock = () => { if (held) tell(null) }; tell(c) }) }
   window.poll = () => { const n = H.bones_plat_poll(4096, 1536), u = new Uint32Array(M.buffer, 4096, n * 6); return Array.from({ length: n }, (_, i) => [...u.slice(i * 6, i * 6 + 2)]) } }
 const cases = {
   'a rejected submit says so': async p => p.evaluate(() => { const cut = H.bones_gpu_submit(...words(0, [2, 99])), odd = H.bones_gpu_submit(...words(0, [77])), good = H.bones_gpu_submit(...words(0, [13, 0, 12])); return cut < 0 && odd < 0 && good === 0 }),
@@ -69,10 +72,8 @@ const cases = {
     await p.evaluate(() => { poll(); window.asked = 0; document.getElementById('c').requestPointerLock = () => { asked++; return Promise.resolve() } })
     const push = type => p.evaluate(type => { const c = document.getElementById('c'); for (const n of ['pointerdown', 'pointerup']) c.dispatchEvent(new PointerEvent(n, { pointerId: 7, pointerType: type, buttons: n === 'pointerdown' ? 1 : 0, clientX: 40, clientY: 40 })); H.bones_plat_capture_mouse(0); H.bones_plat_capture_mouse(1); return asked }, type)
     const one = await push('touch'), two = await push('mouse'); return one === 0 && two > 0 || [one, two] },
-  // Chromium without a window never gives a page the mouse on macOS (WrongDocumentError: it asks the system for an active window). There the test plays that part of the browser.
   'a mouse the browser took back is an Escape, once': async p => {
-    await p.evaluate(() => { const c = document.getElementById('c'), real = c.requestPointerLock.bind(c); let held = null; const tell = e => setTimeout(() => { held = e; document.dispatchEvent(new Event('pointerlockchange')) })
-      c.requestPointerLock = () => real().catch(e => { if (e.name !== 'WrongDocumentError') throw e; Object.defineProperty(document, 'pointerLockElement', { configurable: true, get: () => held }); document.exitPointerLock = () => { if (held) tell(null) }; tell(c) }) })
+    await p.evaluate(() => lend())
     const got = () => p.evaluate(async () => { await tick(100); return poll().filter(e => e[0] === 1 && e[1] === 41).length }), locked = on => p.evaluate(on => until(() => !!document.pointerLockElement === on), on)
     await p.evaluate(() => H.bones_plat_capture_mouse(1)); await p.mouse.move(50, 50); await p.mouse.down(); await p.mouse.up(); if (!await locked(true)) return 'the mouse was never caught'
     // Some browsers tell the page about the key as well, right after: that is the same Escape. One pressed later is another.
@@ -83,7 +84,7 @@ const cases = {
   'a finger does not catch the mouse, and lets go of a caught one without an Escape': async p => {
     const c = await p.context().newCDPSession(p), touch = async (x, y) => { await c.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y }] }); await c.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] }) }
     const locked = () => p.evaluate(async () => { await tick(200); return !!document.pointerLockElement }), got = () => p.evaluate(() => poll().map(e => e.join()))
-    await touch(20, 30); await p.evaluate(() => H.bones_plat_capture_mouse(1)); if (await locked()) return 'caught for a finger'
+    await p.evaluate(() => lend()); await touch(20, 30); await p.evaluate(() => H.bones_plat_capture_mouse(1)); if (await locked()) return 'caught for a finger'
     await p.mouse.move(50, 50); await p.mouse.down(); await p.mouse.up(); if (!await p.evaluate(() => until(() => !!document.pointerLockElement))) return 'not caught for the mouse'
     await got(); await touch(20, 30); if (await locked()) return 'still caught under a finger'; const e = await got(); return !e.includes('1,41') || e.join(' ') },
   'a phone types with its own keyboard while a text field waits, and only then': async p => {
@@ -105,11 +106,12 @@ const cases = {
     const show = d => p.evaluate(d => { document.getElementById('c').style.display = d }, d); await step(1, 1, '1x1', () => p.setViewportSize({ width: 1, height: 1 })); await step(0, 0, '1x1', () => show('none')); await step(1, 1, '1x1', () => show('')); await step(640, 480, '640x480', () => p.setViewportSize({ width: 640, height: 480 })); return !wrong.length && await p.evaluate(() => errors()) === 0 || wrong.join() },
   'a lost GPU stops the game and says so': async p => p.evaluate(async () => { bones.device.destroy(); const m = document.getElementById('m'); for (let i = 0; i < 300 && m.style.display !== 'grid'; i++) await tick(100); const n = bones.frames; await tick(200); return n === bones.frames && m.style.display === 'grid' && /GPU/.test(m.textContent) || m.textContent }) }
 const starts = { 'BONES_SIZE=0x0': 'size', 'BONES_SIZE=abc': 'size', 'BONES_SIZE=99999x4': 'size', 'BONES_GPU=low': 'low', 'BONES_GPU=none': 'none' }
-let bad = 0; const say = (name, r) => { if (r !== true) bad++; console.log(`${r === true ? 'ok  ' : 'FAIL'} ${name}${r === true ? '' : ': ' + r}`) }
-const visit = async (query, run) => { const p = await b.newPage({ viewport: { width: 320, height: 200 } }); await p.addInitScript(setup); try { await p.goto(`http://127.0.0.1:${srv.address().port}/?${query}`); await p.waitForFunction(() => window.bones?.frames > 1 || document.getElementById('m').textContent, null, { timeout: 60000 }); return await run(p) } catch (e) { return String(e.message).split('\n')[0] } finally { await p.close() } }
+let bad = 0, lent = false; const say = (name, r) => { if (r !== true) bad++; console.log(`${r === true ? 'ok  ' : 'FAIL'} ${name}${r === true ? '' : ': ' + r}`) }
+const visit = async (query, run) => { const p = await b.newPage({ viewport: { width: 320, height: 200 } }); await p.addInitScript(setup); try { await p.goto(`http://127.0.0.1:${srv.address().port}/?${query}`); await p.waitForFunction(() => window.bones?.frames > 1 || document.getElementById('m').textContent, null, { timeout: 60000 }); const r = await run(p); if (await p.evaluate(() => window.lent)) lent = true; return r } catch (e) { return String(e.message).split('\n')[0] } finally { await p.close() } }
 // Chromium on Linux may find the graphics card only when asked again; and four pages at once, for a driver opens one
 // device after the other, also for everybody else on this machine: a page may be long in starting.
 { const p = await b.newPage(); await p.goto(`http://127.0.0.1:${srv.address().port}/a.txt`); await p.evaluate(async () => { for (let i = 0; i < 20 && !await navigator.gpu?.requestAdapter(); i++) await new Promise(r => setTimeout(r, 200)) }); await p.close() }
 const only = process.argv[2] ?? '', todo = [...Object.entries(cases).filter(([n]) => n.includes(only)).map(([n, f]) => async () => say(n, await visit(n[0] === '?' ? 'loads' : '', f))), ...Object.entries(starts).filter(([n]) => n.includes(only)).map(([q, how]) => async () => say(q, await visit(q, p => p.evaluate(how => { if (how === 'none') return /GPU/.test(document.getElementById('m').textContent); H.bones_plat_size(0, 2); const [w, h] = new Uint32Array(M.buffer, 0, 2); H.bones_gpu_caps(0, 12); const c = new Uint32Array(M.buffer, 0, 12); H.bones_plat_present(); return w > 0 && h > 0 && w <= c[2] && bones.errors() === 0 && (how !== 'low' || c[10] === 16 && c[1] === 0 && c[7] === 0) || `${w}x${h}, ${bones.errors()} errors` }, how))))]
 await Promise.all(Array.from({ length: 4 }, async () => { while (todo.length) await todo.shift()() }))
+if (lent) console.log('note: this browser gives no page the mouse (WrongDocumentError, as Chromium without a window on macOS); the test played that part where a case needs the mouse caught')
 await b.close(); srv.close(); process.exit(bad ? 1 : 0)
