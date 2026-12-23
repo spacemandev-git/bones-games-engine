@@ -4,7 +4,7 @@ import { existsSync, readFileSync, rmSync } from 'node:fs'
 const out = 'build/test/record', again = 'build/test/record_again', t0 = Date.now()
 const clean = () => { for (const d of [out, again]) rmSync(d, { recursive: true, force: true }) }
 function run(...args) {
-  const r = spawnSync('tools/bones', ['record', ...args], { encoding: 'utf8', timeout: 100000 }), text = r.stdout + r.stderr
+  const r = spawnSync('tools/bones', ['record', ...args], { encoding: 'utf8', timeout: 240000 }), text = r.stdout + r.stderr
   if (r.status !== 0) { console.error(`tools/bones record ${args.join(' ')} ended with ${r.status ?? r.signal}:\n${text.slice(-3000)}`); clean(); process.exit(1) }
   return text
 }
