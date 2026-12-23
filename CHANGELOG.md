@@ -182,6 +182,7 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - `tools/bones playtest` looks for one goal by random moves for a minute at most, and says when a slow start of the game makes the test long.
 
 ### Fixed
+- Browser: games made with `kit` no longer show their title over an unbuilt world (sky, grey ground, the hero alone) for the 1.2 to 3.8 s in which the scene loads and is built. The page keeps its loading picture until the world stands; then the title fades in over it. Loops of your own can do the same: set `App.veiled` on every frame that nobody should see yet. `bones.frames` in the page now counts only frames that were shown.
 - `ui`: a line no longer ends behind a slash or a minus that begins a word, such as `/mute` or `-5`.
 - `tools/bones playtest` drives on winding roads, brakes before a bend when the game shows it the road with `agent.way`, sails to crates that lie still, and flies: up, down, with more power for climbing, and slow enough to land. It answers people who talk to the player.
 - `games/show_neon`: in a small window the rain was dark dashes; now it is light at every size.
