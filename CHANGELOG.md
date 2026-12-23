@@ -8,6 +8,9 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 
 ## [Unreleased]
 
+### Fixed
+- `Server.hurry` keeps a lone input even with zero spare inputs. The relay discards messages when nobody can receive them.
+
 ## [0.2.1] - 2026-12-23
 
 ### Fixed
