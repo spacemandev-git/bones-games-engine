@@ -184,7 +184,7 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - `cloth`: sails, tents and leather (`SAIL`, `CANVAS`, `LEATHER`) no longer tremble between their pins.
 - The Ruins: the picture no longer shakes when a pillar, a guardian or the oak stands between the camera and the hero.
 - Five Beacons: the keeper's hood closes above the forehead and frames the face, and the neck is shorter.
-- The isle: people have whites round their eyes, lids, solid brows, elbows and five fingers.
+- The isle: people have whites round their eyes, lids, solid brows, elbows and five fingers, and a beard no longer hides the mouth.
 
 ### Faster
 - `water`: a tick of the `Sea` that boats float on takes about a third less time on the processor, with the same waves to the last bit.
