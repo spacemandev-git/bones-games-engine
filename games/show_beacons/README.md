@@ -9,7 +9,10 @@ the right look. Walk up to a tower to light it. M or the button turns the sound 
 
 ## What it costs
 
-@@COST@@
+- 1.5 MB compressed, nothing else to load.
+- In Chromium the loading picture shows after 0.6 s and the world stands after 3.3 s, built in 13 steps, one a frame.
+- Script: 3 ms a frame at rest. GPU: about 1.6 ms at 1920x1080 on an RTX 5090; an M4 has not been measured. The resolution
+  gives way when a frame takes longer than 11 ms.
 
 ## Text recipes
 
