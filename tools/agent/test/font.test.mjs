@@ -1,0 +1,24 @@
+// node --test tools/agent/test/font.test.mjs: cuts a small font and reads the result; builds games/font_tool once.
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { mkdirSync, readFileSync, writeFileSync, existsSync } from 'node:fs'
+import { join } from 'node:path'
+import { ROOT, exec } from '../core.mjs'
+
+const dir = 'build/font-test', at = f => join(ROOT, dir, f), bones = (...a) => exec(join(ROOT, 'tools/bones'), ['font', ...a])
+mkdirSync(at(''), { recursive: true })
+const face = /pub const OUTLINES: str = """\n([^"]*)"""/.exec(readFileSync(join(ROOT, 'engine/letters/samples.blood'), 'utf8'))[1]
+writeFileSync(at('whole.ttf'), Buffer.from(face, 'base64')); writeFileSync(at('a.json'), '{"a":"a"}'); writeFileSync(at('b.txt'), '\u4e2d')
+
+test('a font is cut to the letters of several texts and says so', async () => {
+  const r = await bones('cut', `${dir}/whole.ttf`, `${dir}/cut.ttf`, '--text', `${dir}/a.json`, `${dir}/b.txt`, '--range', '20', '--name', 'My Text')
+  assert.equal(r.code, 0, r.all); assert.match(r.out, /cut\.ttf: [\d,]+ bytes instead of 2,240 bytes/); assert.match(r.out, /U\+4E2D/, 'the letter that no font of ours has'); assert.match(r.out, /Open Font License/)
+  assert.ok(readFileSync(at('cut.ttf')).length < 2240); const s = await bones('show', `${dir}/cut.ttf`); assert.match(s.out, /name: My Text/)
+})
+test('what cannot be cut is refused with what to do', async () => {
+  for (const [a, why] of [[['cut', `${dir}/a.json`, `${dir}/no.ttf`, '--range', '20'], /not a TrueType or OpenType file/], [['cut', `${dir}/whole.ttf`, '../no.ttf', '--range', '20'], /cannot be written/], [['cut', `${dir}/whole.ttf`, 'engine/no.ttf', '--range', '20'], /under games\/ or build\//],
+    [['cut', `${dir}/whole.ttf`, `${dir}/no.ttf`], /say what to keep/], [['cut', `${dir}/whole.ttf`, `${dir}/no.ttf`, '--script', 'Klingon'], /no such script/], [['cut', '/etc/passwd', `${dir}/no.ttf`, '--range', '20'], /outside/], [['cut', `${dir}/whole.ttf`, `${dir}/no.ttf`, '--text', '/etc/passwd'], /outside/]]) {
+    const r = await bones(...a); assert.notEqual(r.code, 0, a.join(' ')); assert.match(r.all, why)
+  }
+  assert.ok(!existsSync(at('no.ttf')))
+})
