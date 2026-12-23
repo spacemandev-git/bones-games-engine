@@ -52,6 +52,32 @@ fill('<!-- @PLAY@ -->', cards.length ? `<section class="play cut" id="play">
     </ul>
   </div>
 </section>` : '')
+// The trailer: site/trailer.txt holds the address of a YouTube video, or nothing. Nothing is asked of YouTube before the press (site.js).
+{
+  const line = readFileSync('site/trailer.txt', 'utf8').split('\n').map(l => l.trim()).find(l => l && !l.startsWith('#')) ?? '', id = /^(?:https:\/\/(?:(?:www\.|m\.)?youtube(?:-nocookie)?\.com\/(?:watch\?(?:[^#]*&)?v=|embed\/|shorts\/)|youtu\.be\/))?([\w-]{11})(?:[?&#].*)?$/.exec(line)?.[1]
+  if (line && !id) throw Error(`site/trailer.txt: "${line}" is no address of a YouTube video`)
+  const poster = existsSync('site/img/trailer.webp') ? 'trailer' : 'flight'
+  fill('<!-- @TRAILER@ -->', id ? `<section class="trailer cut" id="trailer">
+  <div class="wrap">
+    <h2>The trailer</h2>
+    <p class="lead">Two minutes, all of it filmed in the engine, the music too.</p>
+    <div class="reel"><img src="img/${poster}.webp" width="1600" height="900" loading="lazy" alt="The poster of the trailer"><a class="main" href="https://www.youtube.com/watch?v=${id}" data-video="${id}">Play the trailer</a></div>
+    <p class="after">It plays from YouTube, which hears of you only when you press Play. If nothing plays here: <a href="https://www.youtube.com/watch?v=${id}">watch it on YouTube</a>.</p>
+  </div>
+</section>` : '')
+  // For search engines and for previews of links. The picture that is shared stays the still.
+  fill('<!-- @TRAILER-META@ -->', id ? `<meta property="og:video" content="https://www.youtube.com/embed/${id}"><meta property="og:video:type" content="text/html"><meta property="og:video:width" content="1280"><meta property="og:video:height" content="720">
+<script type="application/ld+json">${JSON.stringify({ '@context': 'https://schema.org', '@type': 'VideoObject', name: 'Bones: the trailer', description: 'Two minutes from the Bones game engine. Every picture and every sound is made by it.', thumbnailUrl: /og:url" content="([^"]+)"/.exec(html)[1] + `img/${poster}.webp`, uploadDate: '2026-12-22', duration: 'PT2M14S', embedUrl: `https://www.youtube.com/embed/${id}`, url: `https://www.youtube.com/watch?v=${id}` })}</script>` : '')
+  if (id) fill('This page loads nothing from other sites and', 'This page loads nothing from other sites, but for the trailer when you press Play, and')
+}
+// What the page counts, it counts here. Every package has its vertebra.
+{
+  const packages = readdirSync('engine').filter(d => existsSync(`engine/${d}/package.blood`)), bones = [...html.matchAll(/<li data-img[^>]*>.*?<h4><a [^>]*>(\w+)<\/a>/g)].map(m => m[1]), odd = [...packages.filter(p => !bones.includes(p)), ...bones.filter(b => !packages.includes(b))]
+  if (odd.length) throw Error(`site/index.html: the spine and engine/ do not agree about ${odd.join(', ')}`)
+  const { entries } = JSON.parse(readFileSync('library/index.json', 'utf8')), n = k => entries.filter(e => e.kind === k).length
+  for (const [mark, v] of [['PACKAGES', packages.length], ['THINGS', entries.length], ['MODELS', n('models')], ['MATERIALS', n('materials')], ['EFFECTS', n('effects')], ['SOUNDS', n('sounds')]]) html = html.replaceAll(`@${mark}@`, v)
+}
+fill('@VERSION@', JSON.parse(readFileSync('package.json', 'utf8')).version)
 html = html.replace(/(<button[^>]* data-live="([^"]+)")/g, (all, tag, id) => {
   const d = demos.find(d => d.id === id); if (!d) throw Error(`the page has a button for ${id}, which has no build`)
   return `${tag} data-name="${esc(d.name)}" data-bytes="${d.n}" data-size="${size(d.n)}" data-keys="${esc(d.keys)}" data-touch="${esc(d.touch)}"${d.button ? ` data-button="${esc(d.button)}"` : ''}${d.film ? ` data-film="demo/${id}/film.mp4" data-film-size="${size(d.film)}" data-poster="demo/${id}/film.webp"` : d.still ? ` data-poster="demo/${id}/still.webp"` : ''}`
