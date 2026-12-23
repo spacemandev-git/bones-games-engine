@@ -2,7 +2,7 @@
 
 Bones is a game engine written in Blood. No editor: people talk to agents, agents write code and look at pictures.
 Every game builds natively (through wgpu) and for browsers (WebGPU) from the same source. It runs on macOS (Metal)
-and on Linux x86-64 and arm64 (Vulkan, tried on NVIDIA cards); Windows has no build yet.
+and on Linux x86-64 and arm64 (Vulkan, tried on NVIDIA cards); Windows compiles but has not run (`engine/rhi/README.md`).
 Read `docs/ARCHITECTURE.md` once. Learn Blood with `blood guide` and `blood guide std`; copy the shape of `games/starter` and `games/contract`.
 `docs/RECIPES.md` has short snippets for common wishes; they live in `games/recipes`, and `node tools/recipes.mjs` writes the document.
 

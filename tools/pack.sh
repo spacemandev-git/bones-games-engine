@@ -1,7 +1,11 @@
 #!/bin/sh
 # tools/pack.sh GAME ["Title"]: a release of games/GAME in build/release/GAME.
 #   macOS:  "Title.app" (binary and assets, signed ad hoc) and a zip of it.
-#   Linux:  Title-linux.tar.gz, when run on Linux after tools/fetch-native.sh.
+#   Linux:  Title-linux-MACHINE.tar.gz for the kind of machine it runs on, after tools/fetch-native.sh. Inside: the program, its
+#           assets, icon and .desktop file, install.sh (puts the game in a user's menu) and README.txt.
+#           It needs glibc 2.31 (Ubuntu 20.04, Debian 11, Fedora 32), a Vulkan driver, and nothing else: windows (Wayland, X11) and sound
+#           (PipeWire, PulseAudio, ALSA) are looked for when it starts. Blood compiles for x86-64-v3 (AVX2: Intel from 2013, AMD from
+#           2015) or ARMv8.2, so a Raspberry Pi 4 is too old.
 #   Web:    web/ and Title-web.zip with a loading bar; put it on any static host.
 #   size.txt says what every part weighs.
 # Games that load through engine/asset get their games/GAME/assets as one game.pack, following assets/pack.rules;
@@ -24,7 +28,19 @@ if [ -d "$src/assets" ]; then
 fi
 list() { (cd "$out/assets" && find . -type f ! -name '.*' | sed 's|^\./||' | sort); }
 
-tools/blood build "$g.main" -o "$out/$g" >&2
+if [ "$(uname -s)" = Linux ]; then
+  # Linked against the old C library in third_party/sysroot, or the game would ask players for one as new as this machine's. The packed
+  # relocations Blood likes need glibc 2.36, so they are off.
+  root=$PWD/engine/rhi/third_party/sysroot; [ -d "$root" ] || { echo "a release needs $root: run tools/fetch-native.sh" >&2; exit 1; }
+  gcc=$(clang --rtlib=libgcc -print-libgcc-file-name); cc=$PWD/build/cc-release.sh
+  printf '#!/bin/sh\nexec clang --sysroot="%s" --gcc-install-dir="%s" "$@"\n' "$root" "$(dirname "$gcc")" > "$cc"; chmod +x "$cc"
+  BLOOD_CC=$cc BLOOD_NO_RELR=1 tools/blood build "$g.main" -o "$out/$g" >&2
+  for lib in $(readelf -d "$out/$g" | sed -n 's/.*(NEEDED).*\[\(.*\)\]/\1/p'); do
+    case "$lib" in libc.so.6|libm.so.6|libdl.so.2|libpthread.so.0|librt.so.1|libgcc_s.so.1|ld-linux*) ;; *) echo "the game needs $lib, which a player may not have" >&2; exit 1 ;; esac
+  done
+  glibc=$(readelf -V "$out/$g" | grep -oE 'GLIBC_[A-Z0-9._]+' | sort -Vu | tail -1)
+  [ "$(printf '%s\n' "$glibc" GLIBC_2.31 | sort -V | tail -1)" = GLIBC_2.31 ] || { echo "the game asks for $glibc, newer than GLIBC_2.31" >&2; exit 1; }
+else tools/blood build "$g.main" -o "$out/$g" >&2; fi
 native=$(bytes "$out/$g")
 case "$(uname -s)" in
 Darwin)
@@ -55,8 +71,40 @@ PLIST
   codesign --force -s - "$out/$title.app"; codesign --verify --strict "$out/$title.app"
   (cd "$out" && ditto -c -k --keepParent "$title.app" "$file-mac.zip"); system="macOS $(uname -m)"; archive=$file-mac.zip ;;
 Linux)
-  mkdir "$out/$file"; mv "$out/$g" "$out/$file/$g"; cp -R "$out/assets/." "$out/$file/"; licences "$out/$file/licences"
-  tar -czf "$out/$file-linux.tar.gz" -C "$out" "$file"; system="Linux $(uname -m)"; archive=$file-linux.tar.gz ;;
+  dir=$out/$file; machine=$(uname -m); archive=$file-linux-$machine.tar.gz
+  mkdir "$dir"; mv "$out/$g" "$dir/$g"; cp -R "$out/assets/." "$dir/"; licences "$dir/licences"
+  if [ -f "$src/icon.png" ]; then cp "$src/icon.png" "$dir/$g.png"
+  else BONES_ASSETS="$out/assets" BONES_HEADLESS=1 BONES_FRAMES=30 BONES_SIZE=512x512 BONES_SHOT="$dir/$g.png" timeout 120 "$dir/$g" >/dev/null 2>&1 </dev/null || true; fi
+  [ -f "$dir/$g.png" ] || echo "no icon: there is no $src/icon.png, and no Vulkan here to take a picture of the game with" >&2
+  # As a distribution's package wants it. The name is the one SDL gives the window, so that a desktop puts the two together.
+  printf '[Desktop Entry]\nType=Application\nName=%s\nExec=%s\nIcon=%s\nStartupWMClass=%s\nCategories=Game;\nTerminal=false\n' "$title" "$g" "$g" "$g" > "$dir/$g.desktop"
+  sed "s/@GAME@/$g/g" > "$dir/install.sh" <<'INSTALL'
+#!/bin/sh
+# Puts the game in your menu; leave this folder where it is afterwards. ./install.sh remove takes it out again.
+set -eu
+here=$(cd "$(dirname "$0")" && pwd); to=${XDG_DATA_HOME:-$HOME/.local/share}/applications/@GAME@.desktop
+if [ "${1:-}" = remove ]; then rm -f "$to"; echo "removed $to"; exit; fi
+case "$here" in *[\\\"\`\$%\&\|]*) echo "move the game to a folder without any of \\ \" \` \$ % & | in its name" >&2; exit 1 ;; esac
+mkdir -p "$(dirname "$to")"
+sed -e "s|^Exec=.*|Exec=\"$here/@GAME@\"|" -e "s|^Icon=.*|Icon=$here/@GAME@.png|" "$here/@GAME@.desktop" > "$to"; echo "wrote $to"
+INSTALL
+  chmod +x "$dir/install.sh"
+  case "$machine" in x86_64) cpu="an x86-64 processor with AVX2 (Intel from 2013, AMD from 2015)" ;; *) cpu="a 64-bit ARM processor of version 8.2 or newer" ;; esac
+  cat > "$dir/README.txt" <<TEXT
+$title for Linux
+
+Start it with ./$g, or run ./install.sh once to have it in your menu.
+
+It needs $cpu, a system from 2020 or newer (glibc 2.31: Ubuntu 20.04,
+Debian 11, Fedora 32), and a graphics driver with Vulkan:
+  Ubuntu, Debian  sudo apt install mesa-vulkan-drivers
+  Fedora          sudo dnf install mesa-vulkan-drivers
+  Arch            sudo pacman -S vulkan-radeon (AMD) or vulkan-intel (Intel)
+  NVIDIA          the driver from NVIDIA, or your distribution's package of it
+
+Saves are in ~/.local/share/bones. The licences are in licences/.
+TEXT
+  tar -czf "$out/$archive" --owner=0 --group=0 -C "$out" "$file"; system="Linux $machine, glibc ${glibc#GLIBC_} or newer" ;;
 *) echo "no release is made for $(uname -s)" >&2; exit 1 ;;
 esac
 

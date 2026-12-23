@@ -12,7 +12,7 @@ the GB10; there `fluid_demo` and `vfx_demo` were too slow to be pictured on a bu
 
 ## From a fresh clone
 
-1. Tools: `git`, `curl`, `unzip`, `cmake`, Node with `npm`, Clang and LLD. Clang and LLD 23.1 from conda-forge are what we test with.
+1. Tools: `git`, `curl`, `unzip`, `xz`, `ar` (binutils), `cmake`, Node with `npm`, Clang and LLD. Clang and LLD 23.1 from conda-forge are what we test with.
    LLD 20 could not link browser builds on aarch64 (`undefined symbol: __truncsfhf2`); 23 can.
 2. Headers that decide what SDL can do. Without the first line there is no window, without the second no sound.
 
@@ -31,14 +31,14 @@ the GB10; there `fluid_demo` and `vfx_demo` were too slow to be pictured on a bu
    ```sh
    npm ci                                   # playwright-core
    npx playwright-core install chromium     # only for browser pictures
-   sh tools/fetch-native.sh                 # wgpu-native, and SDL3 built from source
+   sh tools/fetch-native.sh                 # wgpu-native, glibc 2.31 to link releases against, and SDL3 built from source
    blood pkg fetch                          # the libraries in package.lock
    tools/blood check
    tools/shot.sh starter build/s.png        # a native picture, no display needed
    tools/build-web.sh starter && node tools/web-shot.mjs starter build/w.png
    ```
 
-A finished game needs only glibc, a Vulkan driver and its loader (`libvulkan.so.1`). X11, Wayland and sound libraries are loaded when present.
+A game packed by `tools/pack.sh` needs only glibc 2.31 or newer, a Vulkan driver and its loader (`libvulkan.so.1`). X11, Wayland and sound libraries are loaded when present.
 
 ## Choosing the card
 

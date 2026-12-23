@@ -211,7 +211,7 @@ From start to finish: [docs/AGENTS_GUIDE.md](docs/AGENTS_GUIDE.md). Rules of thi
 | macOS, Apple silicon | Works. Everything here was made and measured on it. |
 | Browser: Chromium | Works, through WebGPU. One thread. |
 | Linux, x86-64 and arm64 | Native: all 30 demos run on two NVIDIA cards (Vulkan), tried without a window so far. Browser games on Linux are still being checked. |
-| Windows | No build yet. |
+| Windows | No release yet. The sources build for it, and nobody has run them there: [engine/rhi/README.md](engine/rhi/README.md). |
 | Other browsers, phones | Never tried. |
 | Consoles | No. |
 
