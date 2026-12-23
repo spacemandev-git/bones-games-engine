@@ -1,13 +1,12 @@
-/// `net_bench PLAYERS THINGS SIDE [CROWDED] [TICKS]`: a world SIDE metres wide where everybody walks and a third of the
+/// `net_bench PLAYERS THINGS SIDE [CROWDED] [TICKS] [BUDGET]`: a world SIDE metres wide where everybody walks and a third of the
 /// other things move each tick. CROWDED of the players share one square of 40 metres. Player 1 has a client; what the others say is made up.
 namespace net_bench
 
-const DELAY: u32 = 2
 @derive(Copy) struct Walk { x: f32, z: f32, a: f32 }
-struct World { s: net.Server, r: net.Rng, walks: Vec<Walk>, players: u32, crowded: u32, things: u32, c: net.Client, down: Vec<Vec<u8>> = [], up: Vec<Vec<u8>> = [] }
+struct World { s: net.Server, r: net.Rng, walks: Vec<Walk>, players: u32, crowded: u32, things: u32, c: net.Client, last: Vec<Vec<u32>> = [], down: Vec<Vec<Vec<u8>>> = [], up: Vec<Vec<u8>> = [] }
 
-fn World.new(players: u32, things: u32, side: f32, crowded: u32) -> World {
-    let w = World { s: net.Server.new(net.ServerDesc { fields: 8, radius: 60.0, budget: 1000 }), r: net.Rng { state: 77 }, walks: [], players, crowded, things, c: net.Client.new(net.ClientDesc {}) }
+fn World.new(players: u32, things: u32, side: f32, crowded: u32, budget: u64) -> World {
+    let w = World { s: net.Server.new(net.ServerDesc { fields: 8, radius: 60.0, budget }), r: net.Rng { state: 77 }, walks: [], players, crowded, things, c: net.Client.new(net.ClientDesc {}) }
     for id in 1..=things {
         let wide = if id <= crowded { 40.0f32 } else { side }
         w.walks.push(Walk { x: (w.r.unit() - 0.5) * wide, z: (w.r.unit() - 0.5) * wide, a: w.r.unit() * 6.28 })
@@ -43,15 +42,16 @@ fn World.walk(mut w: World) {
 fn now() -> i64 { std.perf.now_ns().to_i64() }
 fn arg(a: [str], i: u64, other: u64) -> u64 { if i < a.len() { std.num.parse_u64(a[i]) ?? other } else { other } }
 
-/// What a client says that got every snapshot up to two ticks ago.
-fn World.confirm(mut w: World) {
-    if w.s.tick <= DELAY { return }
-    let b = std.bytes.Bytes.new()
-    b.push_u32_le(w.s.tick - DELAY)
-    b.push_u32_le(std.u32.MAX)
-    b.push_u32_le(1)
-    b.push_byte(0)
-    for uid in 2..=w.players { let _ = w.s.hear(uid, b) }
+/// What clients say that got every packet up to two ticks ago: `last` holds the newest packet of each by then.
+fn World.confirm(mut w: World, last: [u32]) {
+    for uid in 2..=w.players {
+        let b = std.bytes.Bytes.new()
+        b.push_u32_le(last[uid.to_u64()])
+        b.push_u64_le(std.u64.MAX)
+        b.push_u32_le(1)
+        b.push_byte(0)
+        let _ = w.s.hear(uid, b)
+    }
 }
 @overflow(wrap) fn mix(h: u64, data: [u8]) -> u64 {
     let x = h
@@ -71,7 +71,7 @@ pub fn main() -> u8 {
         let side = arg(a, 2, 1700).to_f32()
         let crowded = arg(a, 3, 0).to_u32()
         let ticks = arg(a, 4, 40)
-        let w = World.new(players, things, side, crowded)
+        let w = World.new(players, things, side, crowded, arg(a, 5, 1000))
         let took: Vec<Vec<i64>> = Vec.filled(5, [])
         let (bytes, most, shown, hash): (u64, u64, u64, u64) = (0, 0, 0, 0)
         let seen = net.Seen {}
@@ -80,25 +80,32 @@ pub fn main() -> u8 {
             let t0 = now()
             w.walk()
             let t1 = now()
-            w.confirm()
-            if t >= 2 { let _ = w.s.hear(1, w.up[t - 2]) }
+            if t >= 2 {
+                w.confirm(w.last[t - 2])
+                let _ = w.s.hear(1, w.up[t - 2])
+            }
             let t2 = now()
+            w.s.ask_all()
             w.s.prepare()
             let t3 = now()
             let stage = w.s.stage
             par.chunks(mut w.s.viewers, 8) { _, mut some => net.write_all(stage, mut some) }
             let t4 = now()
             w.s.post()
-            for p in move std.mem.take(mut w.s.out) {
+            let (last, came): (Vec<u32>, Vec<Vec<u8>>) = (Vec.filled(w.players.to_u64() + 1, 0u32), [])
+            for p in move std.mem.take(mut w.s.outbox) {
                 if t >= warm {
                     bytes += p.data.len()
                     most = std.num.max(most, p.data.len())
                 }
                 hash = mix(hash, p.data)
-                if p.to == 1 { w.down.push(p.data.clone()) }
+                last[p.to.to_u64()] = std.bytes.load_u32_le(p.data, 0)
+                if p.to == 1 { came.push(p.data.clone()) }
             }
+            w.last.push(move last)
+            w.down.push(move came)
             let t5 = now()
-            if t >= 2 { let _ = w.c.read(w.down[t - 2]) }
+            if t >= 2 { for p in w.down[t - 2] { let _ = w.c.read(p) } }
             w.up.push(w.c.report())
             w.c.advance(1.0)
             let t6 = now()
@@ -109,7 +116,7 @@ pub fn main() -> u8 {
         }
         let share: u64 = 0
         for v in w.s.viewers { share += v.memory() }
-        std.sys.Stdio.eprintln("$players players ($crowded in a square), $things things, ${side.to_u64()} m, ${std.tasks.Tasks.width()} threads: walk and put ${middle(mut took[0], 50)} us, sort ${middle(mut took[1], 50)} us, snapshots ${middle(mut took[2], 50)} us (99 %: ${middle(mut took[2], 99)}); ${bytes / ticks / players.to_u64()} bytes each, at most $most; ${share / players.to_u64() / 1024} KB a player; a client has $shown, reads ${middle(mut took[3], 50)} us, shows ${middle(mut took[4], 50)} us; hash $hash")
+        std.sys.Stdio.eprintln("$players players ($crowded in a square), $things things, ${side.to_u64()} m, ${std.tasks.Tasks.width()} threads: walk and put ${middle(mut took[0], 50)} us, sort ${middle(mut took[1], 50)} us, snapshots ${middle(mut took[2], 50)} us (best tenth ${middle(mut took[2], 10)}, 99 % ${middle(mut took[2], 99)}); ${bytes / ticks / players.to_u64()} bytes each, at most $most; ${share / players.to_u64() / 1024} KB a player; a client has $shown, reads ${middle(mut took[3], 50)} us, shows ${middle(mut took[4], 50)} us; hash $hash")
         0
     }
 }
