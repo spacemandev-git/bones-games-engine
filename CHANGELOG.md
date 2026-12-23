@@ -9,6 +9,7 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 ## [Unreleased]
 
 ### Added
+- `ui`: text by finger. `Ui.code_field` takes the code of a room and opens a pad with just its letters under a finger or a gamepad (`net.CODE_LETTERS`, `net.CODE_LEN`); for a `Ui.field` phones show their own keyboard, once a game without `kit` calls `app.keyboard(ui.wants_keyboard())` after `finish`. A phone can join a friend's room in `start_coop` and `flight`.
 - `kit`: items of your own in the title (`KitDesc.more`, `Kit.picked`, `Kit.aside`). The `coop` starter has "Play together" there: open a room, or type a friend's code.
 - `ui.Pause`: a pause menu for games without `kit` in one call. Escape, Start, another window or a button on touch screens opens it. The starter and First Game (and its guide) use it.
 - Hints name what the player holds: `Kit.keys` answers the key, the gamepad's button or the label on the touch button, whichever was used last; `Kit.controls` is the line of the title; `Ui.control` and `Ui.pad` do the same without the kit. `Kit.rumble` shakes the gamepad, and voices follow their own volume.
