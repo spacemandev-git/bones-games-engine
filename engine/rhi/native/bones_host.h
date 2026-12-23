@@ -7,5 +7,11 @@
 void bones_fail(const char *fmt, ...);
 int32_t bones_gpu_start(WGPUInstance inst, WGPUSurface surf, uint32_t w, uint32_t h);
 void bones_gpu_resize(uint32_t w, uint32_t h);
+// What the picture measures now: never 0, never more than the GPU takes.
+void bones_gpu_size(uint32_t *w, uint32_t *h);
+// The GPU was reset or removed; nothing will be drawn any more.
+int bones_gpu_lost(void);
 void bones_gpu_present(void);
+// Tells a tool that waits for the link how far the start has come.
+void bones_link_start(uint32_t pipelines, int drawn);
 WGPUInstance bones_gpu_instance(void);

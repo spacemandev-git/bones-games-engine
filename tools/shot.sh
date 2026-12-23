@@ -1,6 +1,7 @@
 #!/bin/sh
 # tools/shot.sh GAME OUT.png [frames] [WxH]: builds a game natively and captures one frame without a window.
 set -eu
+case ${1:-} in "" | *[!a-z0-9_]*) echo "a game name has small letters, digits and _" >&2; exit 2 ;; esac
 cd "$(dirname "$0")/.."; mkdir -p build
 tools/blood build "$1.main" -o "build/$1" >&2
 [ -d "games/$1/assets" ] && : "${BONES_ASSETS:=games/$1/assets}" && export BONES_ASSETS

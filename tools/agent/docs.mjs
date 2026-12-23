@@ -17,7 +17,10 @@ export function items(text, file) {
     if (!m) { if (!/^@/.test(l)) doc = []; continue }
     const [, kind, name] = m; let sig = l.replace(/^(?:@\w+(?:\([^)]*\))? )*pub /, ''), body = ''
     if (kind === 'fn') { while (!/[{;]\s*$|\{.*\}\s*$/.test(sig) && i + 1 < lines.length && !/^\S/.test(lines[i + 1] || 'x')) sig += ' ' + lines[++i].trim(); if (/^\)/.test(lines[i + 1] || '') && !sig.includes(')')) sig += lines[++i]; sig = cut(sig) }
-    else if (kind === 'const') sig = sig.replace(/"""[\s\S]*$/, '"""…"""').slice(0, 200)
+    else if (kind === 'const') {
+      if (/\[\s*$/.test(l)) while (++i < lines.length) { sig += ' ' + lines[i].trim(); if (/^\]/.test(lines[i])) break }
+      sig = sig.replace(/"""[\s\S]*$/, '"""…"""').slice(0, 900)
+    }
     else if (!/\}\s*$/.test(l)) { const b = []; let note = []; while (++i < lines.length && !/^\}/.test(lines[i])) if (/^\s*\/\/\//.test(lines[i])) note.push(lines[i]); else { if (/^\s*(pub |fn |[A-Z]\w*[,({]?)/.test(lines[i])) b.push(...note, lines[i].replace(/^( *)pub /, '$1')); note = [] } body = b.join('\n'); sig = sig.replace(/\s*\{\s*$/, '') }
     out.push({ name: ns ? `${ns}.${name}` : name, kind, sig, doc: doc.join(' '), body, file, line: i + 1 }); doc = []
   }

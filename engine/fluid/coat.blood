@@ -1,0 +1,713 @@
+namespace fluid
+
+/// What is poured over a mesh, and how much of it.
+@derive(Copy) pub struct CoatDesc {
+    /// Edge of one cell of the film, in metres. Half the size costs four times as much.
+    pub cell: f32 = 0.034
+    /// The colour of the surface below, which shines through where the liquid is thin.
+    pub base: math.Vec3 = math.Vec3 { x: 0.74, y: 0.66, z: 0.52 }
+    /// The colour where it is thick.
+    pub thick: math.Vec3 = math.Vec3 { x: 0.034, y: 0.0008, z: 0.0012 }
+    /// What a metre of it takes from red, green and blue light.
+    pub absorb: math.Vec3 = math.Vec3 { x: 230.0, y: 1100.0, z: 950.0 }
+    pub rough: f32 = 0.07
+    /// Share of the upper edges that is poured over, 0 to 1.
+    pub pour: f32 = 0.74
+    /// No new streams start while more than this share of the mesh is wet.
+    pub most: f32 = 0.4
+    /// Seconds that have passed when it is first seen.
+    pub warm: f32 = 16.0
+    pub seed: u32 = 1
+    /// Stains on whatever stands around the pools. Costs a look at the depth of every pixel near them.
+    pub stains: bool = true
+}
+pub const CoatDesc.BLOOD: CoatDesc = CoatDesc {}
+
+/// A running end: it leaves a trail of its own width.
+@derive(Copy) struct Run { x: f32, y: f32, view: u32, r: f32, speed: f32, left: f32, long: f32, seed: f32 }
+/// A place at a lower edge where drops form, one after the other.
+@derive(Copy) struct Hang { at: math.Vec3, r: f32, t: f32, every: f32, more: f32, x: f32, y: f32 }
+@derive(Copy) struct Fall { at: math.Vec3, v: math.Vec3, r: f32, main: bool, live: bool = true }
+@derive(Copy) struct Pool { at: math.Vec3, r: f32, goal: f32 }
+@derive(Copy) struct Edge { x: u32, y: u32 }
+/// Triangles of one block of the map, BLOCK cells a side.
+@derive(Copy) struct Block { first: u32, count: u32 }
+
+/// A liquid that runs down over an upright mesh: caps on the upper sides, streams that join, drops that hang, stretch and
+/// fall, pools below. It sees the mesh from the front and from behind (along z), so it suits letters, statues, walls and
+/// pillars. The mesh stays where it was when the coat was made. The same seed always runs the same way.
+pub struct Coat {
+    desc: CoatDesc
+    w: u32
+    h: u32
+    x0: f32
+    y1: f32
+    z0: f32
+    depth: f32
+    /// Normal x and y, and 16 bits of depth, per cell; the view from behind follows the front view. All 0 beside the mesh.
+    shape: Vec<u8>
+    wet: Vec<u8>
+    sweep: u64 = 0
+    found: u32 = 0
+    solid: u32 = 1
+    share: f32 = 0.0
+    ground: Vec<f32>
+    edges: Vec<Edge> = []
+    runs: Vec<Run> = []
+    hangs: Vec<Hang> = []
+    falls: Vec<Fall> = []
+    pools: Vec<Pool> = []
+    seed: u32
+    time: f32 = 0.0
+    next: f32 = 0.0
+    odd: bool = false
+    /// Stamps of the steps that wait for the GPU, 4 floats each, and how many each step has.
+    stamps: Vec<f32> = []
+    steps: Vec<u32> = []
+    blocks: Vec<Block> = []
+    /// When a stream last ran through a block.
+    fresh: Vec<f32> = []
+    drops: u32 = 0
+    specks: u32 = 0
+    cur: u64 = 0
+    count: u32
+    uniform: rhi.Buffer
+    stamp_buf: rhi.Buffer
+    drop_buf: rhi.Buffer
+    pool_buf: rhi.Buffer
+    vb: rhi.Buffer
+    ib: rhi.Buffer
+    views: Vec<rhi.View>
+    step_groups: Vec<rhi.Group>
+    draw_groups: Vec<rhi.Group>
+    pool_group: rhi.Group
+    step_pipe: rhi.Pipeline
+    stamp_pipe: rhi.Pipeline
+    draw_pipe: rhi.Pipeline
+    solid_pipe: rhi.Pipeline
+    drop_pipe: rhi.Pipeline
+    pool_pipe: rhi.Pipeline
+    stain_pipe: rhi.Pipeline
+}
+
+const JUMP: f32 = 0.3
+const BLOCK: u32 = 32
+/// Seconds after the last stream in which a block may still hold liquid.
+const LASTS: f32 = 170.0
+const MOST_STAMPS: u64 = 1024
+const BATCH: u64 = 24
+const MOST_DROPS: u64 = 160
+const MOST_POOLS: u64 = 40
+
+fn Coat.rnd(mut c: Coat) -> f32 {
+    let x = c.seed
+    x = x ^ (x << 13)
+    x = x ^ (x >> 17)
+    x = x ^ (x << 5)
+    c.seed = x
+    (x >> 8).to_f32() / 16777216.0
+}
+fn Coat.between(mut c: Coat, a: f32, b: f32) -> f32 { a + (b - a) * c.rnd() }
+
+@overflow(wrap) fn wave_hash(i: i32, s: u32) -> f32 {
+    let x = (i + 100000).to_u32() * 374761393u32 + s * 668265263u32
+    x = (x ^ (x >> 13)) * 1274126177u32
+    ((x ^ (x >> 16)) & 0xffffu32).to_f32() / 65535.0
+}
+/// Smooth noise along a line, 0 to 1.
+fn wave(x: f32, s: u32) -> f32 {
+    let i = x.floor()
+    let f = x - i
+    let u = f * f * (3.0 - 2.0 * f)
+    let a = wave_hash(i.to_i32(), s)
+    a + (wave_hash(i.to_i32() + 1, s) - a) * u
+}
+
+fn Coat.deep(c: Coat, x: i32, y: i32, view: u32) -> f32 {
+    if x < 0 || y < 0 || x >= c.w.to_i32() || y >= c.h.to_i32() { return -1.0 }
+    let i = ((y.to_u32() + view * c.h) * c.w + x.to_u32()).to_u64() * 4
+    let k = c.shape[i + 2].to_u32() * 256 + c.shape[i + 3].to_u32()
+    if k == 0 { -1.0 } else { k.to_f32() / 65535.0 * c.depth }
+}
+/// Normal across and up at a cell of the mesh.
+fn Coat.lean(c: Coat, x: i32, y: i32, view: u32) -> (f32, f32) {
+    let i = ((y.to_u32() + view * c.h) * c.w + x.to_u32()).to_u64() * 4
+    ((c.shape[i].to_f32() - 128.0) / 127.0, (c.shape[i + 1].to_f32() - 128.0) / 127.0)
+}
+/// Whether a stream can go on from depth `d` to this cell.
+fn Coat.joins(c: Coat, x: i32, y: i32, view: u32, d: f32) -> bool {
+    let k = c.deep(x, y, view)
+    k >= 0.0 && d - k < JUMP
+}
+
+/// The mesh as seen from the front and from behind.
+fn trace(mut shape: Vec<u8>, p: [f32], n: [f32], idx: [u32], w: u32, h: u32, x0: f32, y1: f32, z0: f32, depth: f32, cell: f32) {
+    let k = 1.0 / cell
+    let t: u64 = 0
+    while t + 2 < idx.len() {
+        let (a, b, c) = (idx[t].to_u64() * 3, idx[t + 1].to_u64() * 3, idx[t + 2].to_u64() * 3)
+        t += 3
+        let (ax, ay) = ((p[a] - x0) * k - 0.5, (y1 - p[a + 1]) * k - 0.5)
+        let (bx, by) = ((p[b] - x0) * k - 0.5, (y1 - p[b + 1]) * k - 0.5)
+        let (cx, cy) = ((p[c] - x0) * k - 0.5, (y1 - p[c + 1]) * k - 0.5)
+        let area = (bx - ax) * (cy - ay) - (cx - ax) * (by - ay)
+        if area.abs() < 0.000001 { continue }
+        let view: u32 = if n[a + 2] + n[b + 2] + n[c + 2] >= 0.0 { 0 } else { 1 }
+        let (lx, hx) = (std.f32.max(std.f32.min(ax, std.f32.min(bx, cx)).ceil(), 0.0), std.f32.min(std.f32.max(ax, std.f32.max(bx, cx)).floor(), w.to_f32() - 1.0))
+        let (ly, hy) = (std.f32.max(std.f32.min(ay, std.f32.min(by, cy)).ceil(), 0.0), std.f32.min(std.f32.max(ay, std.f32.max(by, cy)).floor(), h.to_f32() - 1.0))
+        let y = ly
+        while y <= hy {
+            let x = lx
+            while x <= hx {
+                let u = ((x - ax) * (cy - ay) - (cx - ax) * (y - ay)) / area
+                let v = ((bx - ax) * (y - ay) - (x - ax) * (by - ay)) / area
+                let o = 1.0 - u - v
+                if u >= -0.001 && v >= -0.001 && o >= -0.001 {
+                    let z = ((p[a + 2] * o + p[b + 2] * u + p[c + 2] * v - z0) / depth).clamp(0.0, 1.0)
+                    let d = ((if view == 0 { z } else { 1.0 - z }) * 65534.0).to_u32() + 1
+                    let i = ((y.to_u32() + view * h) * w + x.to_u32()).to_u64() * 4
+                    if d > shape[i + 2].to_u32() * 256 + shape[i + 3].to_u32() {
+                        let (nx, ny) = (n[a] * o + n[b] * u + n[c] * v, n[a + 1] * o + n[b + 1] * u + n[c + 1] * v)
+                        shape[i] = (nx.clamp(-1.0, 1.0) * 127.0 + 128.0).to_u8()
+                        shape[i + 1] = (ny.clamp(-1.0, 1.0) * 127.0 + 128.0).to_u8()
+                        shape[i + 2] = (d / 256).to_u8()
+                        shape[i + 3] = (d % 256).to_u8()
+                    }
+                }
+                x += 1.0
+            }
+            y += 1.0
+        }
+    }
+}
+
+fn coat_binds(u: rhi.Buffer, film: rhi.Texture, map: rhi.Texture, b: rhi.Buffer) -> Vec<rhi.Bind> { [rhi.Bind.buffer(0, u), rhi.Bind.texture(1, film), rhi.Bind.texture(2, map), rhi.Bind.buffer(3, b)] }
+/// Orders the triangles by the block their first corner lies in, so that dry blocks need not be drawn.
+fn sort_blocks(p: [f32], mut idx: Vec<u32>, w: u32, h: u32, x0: f32, y1: f32, cell: f32) -> Vec<Block> {
+    let across = w / BLOCK + 1
+    let blocks: Vec<Block> = Vec.filled((across * (h / BLOCK + 1)).to_u64(), Block { first: 0, count: 0 })
+    let of: Vec<u32> = []
+    for t in 0..idx.len() / 3 {
+        let i = idx[t * 3].to_u64() * 3
+        let b = ((y1 - p[i + 1]) / cell).to_u32() / BLOCK * across + ((p[i] - x0) / cell).to_u32() / BLOCK
+        of.push(b)
+        blocks[b.to_u64()].count += 3
+    }
+    let at: Vec<u32> = []
+    let sum: u32 = 0
+    for b in mut blocks {
+        b.first = sum
+        at.push(sum)
+        sum += b.count
+    }
+    let out: Vec<u32> = Vec.filled(idx.len(), 0)
+    for t in 0..of.len() {
+        let b = of[t].to_u64()
+        for k in 0..3u64 { out[at[b].to_u64() + k] = idx[t * 3 + k] }
+        at[b] += 3
+    }
+    idx = out
+    blocks
+}
+/// `at` places the model in the world, once and for all, with the same scale each way. `ground` is where drops land.
+pub fn Coat.new(f: gfx.Frame, model: geo.Model, at: math.Mat4, ground: geo.Heights, desc: CoatDesc) -> Coat needs { rhi.Host } {
+    let p: Vec<f32> = []
+    let n: Vec<f32> = []
+    let idx: Vec<u32> = []
+    for m in model.meshes {
+        let base = (p.len() / 3).to_u32()
+        for i in 0..m.vertex_count() {
+            let q = at.transform_point3(m.at(i))
+            let k = at.transform_vector3(m.normal_at(i)).normalize_or_zero()
+            for v in [q.x, q.y, q.z] { p.push(v) }
+            for v in [k.x, k.y, k.z] { n.push(v) }
+        }
+        for i in m.idx { idx.push(base + i) }
+    }
+    let lo = math.Vec3.splat(1000000.0)
+    let hi = math.Vec3.splat(-1000000.0)
+    for i in 0..p.len() / 3 {
+        let q = math.Vec3.new(p[i * 3], p[i * 3 + 1], p[i * 3 + 2])
+        lo = lo.min(q)
+        hi = hi.max(q)
+    }
+    let cell = desc.cell
+    let w = std.f32.min((hi.x - lo.x) / cell + 9.0, 4096.0).to_u32()
+    let h = std.f32.min((hi.y - lo.y) / cell + 9.0, 2048.0).to_u32()
+    let (x0, y1, depth) = (lo.x - cell * 4.0, hi.y + cell * 4.0, hi.z - lo.z + 0.01)
+    let cells = w.to_u64() * h.to_u64() * 2
+    let shape: Vec<u8> = Vec.filled(cells * 4, 0)
+    trace(mut shape, p, n, idx, w, h, x0, y1, lo.z, depth, cell)
+    let blocks = sort_blocks(p, mut idx, w, h, x0, y1, cell)
+    let v: Vec<f32> = []
+    for i in 0..p.len() / 3 { for k in [p[i * 3], p[i * 3 + 1], p[i * 3 + 2], n[i * 3], n[i * 3 + 1], n[i * 3 + 2]] { v.push(k) } }
+
+    let map = rhi.texture(rhi.TextureDesc { w, h: h * 2, format: rhi.Format.RGBA8, usage: rhi.TEX_BIND | rhi.TEX_COPY_DST })
+    rhi.write_texture(map, rhi.Region { w, h: h * 2 }, w * 4, shape)
+    let film = [rhi.texture(rhi.TextureDesc { w, h: h * 2, format: rhi.Format.R16F, usage: rhi.TEX_BIND | rhi.TEX_RENDER }) for k in 0..2]
+    let uniform = rhi.buffer(96, rhi.BUF_UNIFORM | rhi.BUF_COPY_DST)
+    let stamp_buf = rhi.buffer(MOST_STAMPS * BATCH * 16, rhi.BUF_STORAGE | rhi.BUF_COPY_DST)
+    let drop_buf = rhi.buffer(MOST_DROPS * 32, rhi.BUF_STORAGE | rhi.BUF_COPY_DST)
+    let pool_buf = rhi.buffer(MOST_POOLS * 32, rhi.BUF_STORAGE | rhi.BUF_COPY_DST)
+    let both = rhi.VERTEX | rhi.FRAGMENT
+    let slots = [rhi.Slot.uniform(0, both), rhi.Slot.texture(1, both, .D2), rhi.Slot.texture(2, rhi.FRAGMENT, .D2), rhi.Slot.read(3, both)]
+    let own = rhi.layout(slots)
+    let step = rhi.shader("${COAT_COMMON}${COAT_STEP}")
+    let look = rhi.shader("${gfx.PRELUDE}${COAT_COMMON}${COAT_DRAW}")
+    let thin = rhi.Target { format: rhi.Format.R16F }
+    let over = rhi.Target { format: gfx.HDR, blend: .Premul }
+    let mesh: Vec<rhi.VertexBuffer> = [rhi.VertexBuffer { stride: 24, attrs: [rhi.Attr { format: rhi.VF_F32X3, offset: 0, location: 0 }, rhi.Attr { format: rhi.VF_F32X3, offset: 12, location: 1 }] }]
+    let c = Coat {
+        w, h, x0, y1, z0: lo.z, depth, shape, seed: desc.seed * 7919 + 77, uniform, stamp_buf, drop_buf, pool_buf, count: idx.len().to_u32()
+        wet: Vec.filled(cells, 0)
+        fresh: Vec.filled(blocks.len(), -LASTS * 2.0), blocks
+        ground: [ground.height(x0 + i.to_f32() * cell * 8.0, (lo.z + hi.z) * 0.5) for i in 0..w / 8 + 2]
+        vb: rhi.buffer_f32(v, rhi.BUF_VERTEX), ib: rhi.buffer_u32(idx, rhi.BUF_INDEX)
+        views: [t.view() for t in film]
+        step_groups: [rhi.group(own, coat_binds(uniform, t, map, stamp_buf)) for t in film]
+        draw_groups: [rhi.group(own, coat_binds(uniform, t, map, drop_buf)) for t in film]
+        pool_group: rhi.group(own, coat_binds(uniform, film[0], map, pool_buf))
+        step_pipe: rhi.pipeline(rhi.PipelineDesc { vs: step, fs: step, layouts: [own], targets: [thin] })
+        stamp_pipe: rhi.pipeline(rhi.PipelineDesc { vs: step, fs: step, vs_entry: "vs_stamp", fs_entry: "fs_stamp", layouts: [own], cull: .None, targets: [rhi.Target { blend: .Max, ..thin }] })
+        draw_pipe: rhi.pipeline(rhi.PipelineDesc { vs: look, fs: look, layouts: [f.layout, own], depth_format: gfx.DEPTH, depth_write: false, samples: gfx.SAMPLES, targets: [over], buffers: mesh.clone() })
+        solid_pipe: rhi.pipeline(rhi.PipelineDesc { vs: look, fs: look, fs_entry: "fs_solid", layouts: [f.layout, own], depth_format: gfx.DEPTH, samples: gfx.SAMPLES, targets: [rhi.Target { format: gfx.HDR }], buffers: mesh })
+        drop_pipe: rhi.pipeline(rhi.PipelineDesc { vs: look, fs: look, vs_entry: "vs_drop", fs_entry: "fs_drop", layouts: [f.layout, own], cull: .None, depth_format: gfx.DEPTH, samples: gfx.SAMPLES, targets: [rhi.Target { format: gfx.HDR }] })
+        pool_pipe: rhi.pipeline(rhi.PipelineDesc { vs: look, fs: look, vs_entry: "vs_pool", fs_entry: "fs_pool", layouts: [f.layout, own], cull: .None, depth_format: gfx.DEPTH, depth_write: false, samples: gfx.SAMPLES, targets: [over] })
+        stain_pipe: rhi.pipeline(rhi.PipelineDesc { vs: look, fs: look, vs_entry: "vs_stain", fs_entry: "fs_stain", layouts: [f.layout, own], cull: .Front, depth_format: gfx.DEPTH, depth_write: false, depth_cmp: .Always, samples: gfx.SAMPLES, targets: [rhi.Target { format: gfx.HDR, blend: .Multiply }] })
+        desc
+    }
+    c.start()
+    c
+}
+
+fn Coat.start(mut c: Coat) needs { rhi.Host } {
+    let solid: u32 = 0
+    for y in 0..c.h.to_i32() {
+        for x in 0..c.w.to_i32() {
+            let d = c.deep(x, y, 0)
+            if d < 0.0 { continue }
+            solid += 1
+            if !c.joins(x, y - 1, 0, d + 0.0) && c.lean(x, y, 0).1 > 0.2 { c.edges.push(Edge { x: x.to_u32(), y: y.to_u32() }) }
+        }
+    }
+    c.solid = if solid > 0 { solid } else { 1 }
+    // The pour: many short runs side by side make caps with a scalloped edge, a few long ones the first streams.
+    for i in 0..c.edges.len() {
+        let e = c.edges[i]
+        let k = c.poured(e)
+        if k <= 0.0 { continue }
+        if c.rnd() < 0.42 * k { c.cap(e, k) }
+        if c.rnd() < 0.085 * k { c.stream(e, 1.0) }
+    }
+    let t: f32 = 0.0
+    let slow: f32 = 0.1
+    c.write_uniform(slow)
+    while t < c.desc.warm {
+        c.step(slow)
+        c.drip(slow)
+        t += slow
+        if c.steps.len() == BATCH { c.warm_up() }
+    }
+    c.warm_up()
+    c.write_uniform(1.0 / 30.0)
+}
+fn Coat.warm_up(mut c: Coat) needs { rhi.Host } {
+    let cmd = rhi.Cmd.new()
+    c.upload()
+    c.compute(mut cmd)
+    let _ = cmd.submit()
+}
+fn Coat.write_uniform(c: Coat, dt: f32) needs { rhi.Host } {
+    let d = c.desc
+    rhi.write_f32(c.uniform, 0, [c.x0, c.y1, 1.0 / d.cell, c.h.to_f32(), c.z0, c.depth, c.w.to_f32(), dt, 2600.0 * 0.034 / d.cell, 0.00011, 1.0, 0.0
+        d.base.x, d.base.y, d.base.z, d.rough, d.thick.x, d.thick.y, d.thick.z, 220.0, d.absorb.x, d.absorb.y, d.absorb.z, 0.0])
+}
+
+/// How richly an upper edge is poured over: patches along the mesh, less on the lower edges.
+fn Coat.poured(c: Coat, e: Edge) -> f32 {
+    let x = e.x.to_f32() * c.desc.cell
+    let level = 1.0 - e.y.to_f32() / c.h.to_f32()
+    let n = wave(x * 0.9 + level * 9.0, c.desc.seed) * 0.65 + wave(x * 2.7 + level * 23.0, c.desc.seed + 9) * 0.35
+    let want = c.desc.pour * (0.45 + 0.75 * level * level)
+    ((want - n) * 5.0 + 0.5).clamp(0.0, 1.0)
+}
+fn Coat.cap(mut c: Coat, e: Edge, k: f32) {
+    let cell = c.desc.cell
+    let r = c.between(0.08, 0.17) * (0.6 + 0.4 * k) / cell
+    let long = (0.08 - 0.3 * std.f32.max(c.rnd(), 0.02).ln()) / cell * k
+    c.runs.push(Run { x: e.x.to_f32() + 0.5, y: e.y.to_f32() + 0.5, view: 0, r, speed: c.between(0.03, 0.09) / cell, left: long, long, seed: c.rnd() })
+    if c.deep(e.x.to_i32(), e.y.to_i32(), 1) >= 0.0 && c.deep(e.x.to_i32(), e.y.to_i32() - 1, 1) < 0.0 {
+        let back = (0.06 - 0.2 * std.f32.max(c.rnd(), 0.02).ln()) / cell * k
+        c.runs.push(Run { x: e.x.to_f32() + 0.5, y: e.y.to_f32() + 0.5, view: 1, r, speed: c.between(0.03, 0.09) / cell, left: back, long: back, seed: c.rnd() })
+    }
+}
+fn Coat.stream(mut c: Coat, e: Edge, k: f32) {
+    let cell = c.desc.cell
+    let r = c.between(0.06, 0.13) / cell
+    let long = c.between(1.2, 7.5) * k / cell
+    // A few run fast, most creep.
+    let speed = 0.09 * (c.rnd() * 1.9).exp() / cell
+    let view: u32 = if c.rnd() < 0.28 && c.deep(e.x.to_i32(), e.y.to_i32(), 1) >= 0.0 { 1 } else { 0 }
+    c.runs.push(Run { x: e.x.to_f32() + 0.5, y: e.y.to_f32() + 0.5, view, r, speed, left: long, long, seed: c.rnd() })
+}
+
+fn Coat.stamp(mut c: Coat, x: f32, y: f32, view: u32, r: f32, high: f32, mut n: u32) {
+    if n.to_u64() >= MOST_STAMPS { return }
+    for v in [x, y + (view * c.h).to_f32(), r, high] { c.stamps.push(v) }
+    n += 1
+}
+/// The film one step on: running ends move and leave stamps, new ones start.
+fn Coat.step(mut c: Coat, dt: f32) {
+    c.time += dt
+    // New blood comes about as fast as the old dries, in slow waves that wander along the mesh.
+    c.next += c.edges.len().to_f32() * dt / 230.0
+    let level = (1.0 - c.share / c.desc.most).clamp(0.0, 1.0)
+    while c.next >= 1.0 && c.edges.len() > 0 {
+        c.next -= 1.0
+        let e = c.edges[(c.rnd() * c.edges.len().to_f32()).to_u64() % c.edges.len()]
+        let rich = c.poured(e) * (0.35 + 1.3 * wave(e.x.to_f32() * c.desc.cell * 0.12 + c.time * 0.035, c.desc.seed + 21)) * std.f32.min(level * 3.0, 1.0)
+        if c.rnd() < rich { c.cap(e, std.f32.min(rich, 1.0)) }
+        if c.rnd() < rich * 0.42 { c.stream(e, 1.0) }
+    }
+    let n: u32 = 0
+    let cell = c.desc.cell
+    let stay: Vec<Run> = []
+    for r0 in c.runs {
+        let r = r0
+        let go = std.f32.max(r.speed * dt, 0.0)
+        let keep = true
+        // Steps shorter than a cell, so that no edge is jumped over.
+        while go > 0.0 && keep {
+            let s = std.f32.min(go, 0.8)
+            go -= s
+            keep = c.walk(mut r, s)
+        }
+        let part = (r.left / std.f32.max(r.long, 1.0)).clamp(0.0, 1.0)
+        let fat = r.r * (0.72 + 0.28 * part)
+        c.stamp(r.x, r.y, r.view, fat, fat * cell * (0.38 + 0.14 * part), mut n)
+        c.mark(r, fat)
+        if keep && r.left > 0.0 { stay.push(r) }
+    }
+    c.runs = stay
+    c.steps.push(n)
+    c.fade(dt)
+}
+/// Moves a running end by `s` cells. False when it has come to a lower edge.
+fn Coat.walk(mut c: Coat, mut r: Run, s: f32) -> bool {
+    let (x, y) = (r.x.floor().to_i32(), r.y.floor().to_i32())
+    let d = c.deep(x, y, r.view)
+    if d < 0.0 { return false }
+    let (nx, ny) = c.lean(x, y, r.view)
+    let down = std.f32.max(1.0 - ny * ny, 0.3)
+    let side = nx * ny
+    // It wanders a little, and turns towards what is wet already.
+    let sway = (wave(r.y * 0.11 + r.seed * 50.0, 3) - 0.5) * 0.9 + (wave(r.x * 0.16 + r.y * 0.05, 5) - 0.5) * 0.7
+    let (wl, wr) = (c.damp(x - 3, y + 3, r.view), c.damp(x + 3, y + 3, r.view))
+    side += (sway + (wr - wl) * 0.45) * down
+    // A stick and slip pace: thick blood gathers before it goes on.
+    let pace = 0.35 + 1.3 * wave(r.y * 0.21 + r.seed * 91.0, 7)
+    r.left -= s * pace
+    let (nx2, ny2) = (r.x + side * s * pace, r.y + down * s * pace)
+    let (qx, qy) = (nx2.floor().to_i32(), ny2.floor().to_i32())
+    if c.joins(qx, qy, r.view, d) {
+        r.x = nx2
+        r.y = ny2
+        return true
+    }
+    for k in [1i32, 2i32, 3i32] {
+        for m in [-k, k] {
+            if c.joins(x + m, qy, r.view, d) {
+                r.x += m.to_f32() * 0.7
+                if c.joins(r.x.floor().to_i32(), qy, r.view, d) { r.y = ny2 }
+                return true
+            }
+        }
+    }
+    c.gather(r, d)
+    false
+}
+fn Coat.damp(c: Coat, x: i32, y: i32, view: u32) -> f32 {
+    if x < 0 || y < 0 || x >= c.w.to_i32() || y >= c.h.to_i32() { return 0.0 }
+    c.wet[((y.to_u32() + view * c.h) * c.w + x.to_u32()).to_u64()].to_f32() / 255.0
+}
+fn Coat.mark(mut c: Coat, r: Run, fat: f32) {
+    let (bx, by) = ((r.x.to_u32() / BLOCK).to_u64(), (r.y.to_u32() / BLOCK).to_u64())
+    let b = by * (c.w / BLOCK + 1).to_u64() + bx
+    if b < c.fresh.len() { c.fresh[b] = c.time }
+    let y = r.y.floor().to_i32()
+    let x = (r.x - fat).floor().to_i32()
+    while x.to_f32() <= r.x + fat {
+        if x >= 0 && y >= 0 && x < c.w.to_i32() && y < c.h.to_i32() { c.wet[((y.to_u32() + r.view * c.h) * c.w + x.to_u32()).to_u64()] = 255 }
+        x += 1
+    }
+}
+/// Forgets old tracks, a few rows at a time, and counts how much of the front is wet.
+fn Coat.fade(mut c: Coat, dt: f32) {
+    let rows = (c.h.to_f32() * 2.0 * dt / 3.0).to_u32() + 1
+    for _ in 0..rows {
+        let from = c.sweep * c.w.to_u64()
+        for i in from..from + c.w.to_u64() {
+            if c.wet[i] > 0 {
+                c.wet[i] = if c.wet[i] > 9 { c.wet[i] - 9 } else { 0 }
+                if c.sweep < c.h.to_u64() && c.shape[i * 4 + 2].to_u32() + c.shape[i * 4 + 3].to_u32() > 0 { c.found += 1 }
+            }
+        }
+        c.sweep += 1
+        if c.sweep == c.h.to_u64() { c.share = c.found.to_f32() / c.solid.to_f32() }
+        if c.sweep == c.h.to_u64() * 2 {
+            c.sweep = 0
+            c.found = 0
+        }
+    }
+}
+
+fn Coat.floor(c: Coat, x: f32) -> f32 {
+    let k = ((x - c.x0) / (c.desc.cell * 8.0)).clamp(0.0, (c.ground.len() - 2).to_f32())
+    let i = k.floor().to_u64()
+    c.ground[i] + (c.ground[i + 1] - c.ground[i]) * (k - k.floor())
+}
+/// A stream has reached a lower edge: a drop starts to form there, or an old one gets more.
+fn Coat.gather(mut c: Coat, r: Run, d: f32) {
+    let cell = c.desc.cell
+    let z = if r.view == 0 { c.z0 + d } else { c.z0 + c.depth - d }
+    let (nx, ny) = c.lean(r.x.floor().to_i32(), r.y.floor().to_i32(), r.view)
+    // On round undersides the lowest place lies a little further in.
+    let out = std.f32.max(1.0 - nx * nx - ny * ny, 0.0).sqrt() * (if r.view == 0 { 1.0 } else { -1.0 })
+    let at = math.Vec3.new(c.x0 + r.x * cell, c.y1 - (r.y + 0.6) * cell, z - out * 0.3)
+    let floor = c.floor(at.x)
+    let size = r.r * cell
+    if at.y < floor + 0.35 {
+        c.soak(math.Vec3.new(at.x, floor, z + out * 0.1), size * 2.2)
+        return
+    }
+    for i in 0..c.hangs.len() {
+        let h = c.hangs[i]
+        if (h.at.x - at.x).abs() < 0.3 && (h.at.y - at.y).abs() < 0.5 {
+            h.more = std.f32.min(h.more + 2.0, 7.0)
+            c.hangs[i] = h
+            return
+        }
+    }
+    if c.hangs.len() < 40 { c.hangs.push(Hang { at, r: (size * 0.8).clamp(0.05, 0.1), t: 0.0, every: c.between(2.2, 4.5), more: c.between(2.0, 6.0).floor(), x: r.x, y: r.y }) }
+}
+fn Coat.soak(mut c: Coat, at: math.Vec3, size: f32) {
+    let near = c.pools.len()
+    for i in 0..c.pools.len() {
+        let p = c.pools[i]
+        if std.f32.hypot(p.at.x - at.x, p.at.z - at.z) < 0.55 {
+            p.goal = std.f32.min((p.goal * p.goal + size * size * 0.5).sqrt(), 0.85)
+            c.pools[i] = p
+            return
+        }
+    }
+    if near < MOST_POOLS { c.pools.push(Pool { at, r: 0.05, goal: std.f32.max(size, 0.16) }) }
+}
+/// Drops: they swell, stretch, let go, fall and burst.
+fn Coat.drip(mut c: Coat, dt: f32) {
+    for p in mut c.pools { p.r += (p.goal - p.r) * std.f32.min(dt * 0.6, 1.0) }
+    let stay: Vec<Hang> = []
+    for h0 in c.hangs {
+        let h = h0
+        h.t += dt / h.every
+        if h.t >= 1.0 {
+            c.falls.push(Fall { at: h.at.add(math.Vec3.new(0.0, -string_of(h) , 0.0)), v: math.Vec3.new(0.0, -0.5, 0.0), r: h.r * 0.95, main: true })
+            h.t = 0.0
+            h.more -= 1.0
+            h.every = std.f32.min(h.every * c.between(1.0, 1.45), 14.0)
+        }
+        if h.more > 0.0 { stay.push(h) }
+    }
+    c.hangs = stay
+    for k in 0..c.falls.len() {
+        let f = c.falls[k]
+        let from = f.at.y
+        f.v.y -= 9.81 * dt
+        f.at = f.at.add(f.v.scale(dt))
+        let floor = c.floor(f.at.x)
+        if f.main { c.meet(mut f, from) }
+        if f.live && f.at.y <= floor + f.r * 0.5 {
+            f.live = false
+            if f.main {
+                c.soak(math.Vec3.new(f.at.x, floor, f.at.z), f.r * 3.4)
+                c.burst(math.Vec3.new(f.at.x, floor + 0.03, f.at.z), f.r, 1.0)
+            }
+        }
+        c.falls[k] = f
+    }
+    c.falls = [f for f in c.falls if f.live]
+}
+/// A falling drop that meets a lower part of the mesh runs on from there.
+fn Coat.meet(mut c: Coat, mut f: Fall, from: f32) {
+    let cell = c.desc.cell
+    let x = ((f.at.x - c.x0) / cell).floor().to_i32()
+    let y = ((c.y1 - from) / cell).floor().to_i32() + 2
+    while y.to_f32() * cell <= c.y1 - f.at.y {
+        for view in [0u32, 1u32] {
+            let d = c.deep(x, y, view)
+            if d < 0.0 || c.deep(x, y - 1, view) >= 0.0 && f.v.y > -1.5 { continue }
+            let z = if view == 0 { c.z0 + d } else { c.z0 + c.depth - d }
+            // Inside the mesh here: in front of its back and behind its front.
+            let e = c.deep(x, y, 1 - view)
+            let far = if view == 0 { c.z0 + c.depth - e } else { c.z0 + e }
+            if e < 0.0 || (f.at.z - z) * (f.at.z - far) > 0.03 { continue }
+            f.live = false
+            let r = f.r * 1.35 / cell
+            c.runs.push(Run { x: x.to_f32() + 0.5, y: y.to_f32() + 0.5, view, r, speed: c.between(0.08, 0.3) / cell, left: c.between(0.4, 2.2) / cell, long: 1.6 / cell, seed: c.rnd() })
+            for k in 0..4 {
+                let small = c.between(1.0, 1.7)
+                c.runs.push(Run { x: x.to_f32() + c.between(-7.0, 7.0), y: y.to_f32() + c.between(1.0, 7.0), view, r: small, speed: 1.0, left: c.between(0.5, 3.0), long: 2.0, seed: c.rnd() })
+            }
+            c.burst(math.Vec3.new(f.at.x, c.y1 - y.to_f32() * cell + 0.03, f.at.z), f.r, 0.7)
+            return
+        }
+        y += 1
+    }
+}
+fn Coat.burst(mut c: Coat, at: math.Vec3, r: f32, k: f32) {
+    for i in 0..9 {
+        if c.falls.len() + c.hangs.len() + 1 >= MOST_DROPS { return }
+        let a = (i.to_f32() + c.rnd()) * 0.698
+        let go = c.between(0.4, 1.3) * k
+        c.falls.push(Fall { at, v: math.Vec3.new(a.cos() * go, c.between(1.0, 2.6) * k, a.sin() * go), r: r * c.between(0.13, 0.32), main: false })
+    }
+}
+/// Length of the string a drop hangs on: slow at first, then it gives way.
+fn string_of(h: Hang) -> f32 {
+    let t = h.t
+    h.r * (0.25 + 1.3 * t + 4.5 * t * t * t * t * t * t)
+}
+
+/// Once per 60 Hz step.
+pub fn Coat.tick(mut c: Coat) {
+    c.odd = !c.odd
+    if c.odd && c.steps.len() < 6 { c.step(1.0 / 30.0) }
+    c.drip(1.0 / 60.0)
+}
+fn push_fall(mut d: Vec<f32>, f: Fall) {
+    let k = f.r * (if f.main { 1.7 } else { 0.9 }) / std.f32.max(f.v.length(), 0.01)
+    for v in [f.at.x - f.v.x * k, f.at.y - f.v.y * k, f.at.z - f.v.z * k, f.r, f.v.x * k, f.v.y * k, f.v.z * k, if f.main { -1.0 } else { -2.0 }] { d.push(v) }
+}
+/// Before the passes of a frame.
+pub fn Coat.upload(mut c: Coat) needs { rhi.Host } {
+    rhi.write_f32(c.uniform, 44, [c.time])
+    if c.stamps.len() > 0 { rhi.write_f32(c.stamp_buf, 0, c.stamps) }
+    c.stamps.clear()
+    let d: Vec<f32> = []
+    for h in c.hangs {
+        let neck = 0.75 - 0.66 * h.t * h.t
+        for v in [h.at.x, h.at.y + 0.05, h.at.z, h.r * (0.45 + 0.55 * h.t.sqrt()), 0.0, -string_of(h), 0.0, neck] { d.push(v) }
+    }
+    for f in c.falls { if f.main { push_fall(mut d, f) } }
+    c.drops = std.num.min(d.len() / 8, MOST_DROPS).to_u32()
+    for f in c.falls { if !f.main { push_fall(mut d, f) } }
+    d.truncate(MOST_DROPS * 8)
+    c.specks = (d.len() / 8).to_u32() - c.drops
+    if d.len() > 0 { rhi.write_f32(c.drop_buf, 0, d) }
+    let p: Vec<f32> = []
+    for q in c.pools { for v in [q.at.x, q.at.y, q.at.z, q.r, (q.r * 8.0).clamp(0.0, 1.0), 0.0, 0.0, 0.0] { p.push(v) } }
+    if p.len() > 0 { rhi.write_f32(c.pool_buf, 0, p) }
+}
+/// Outside any pass, before drawing.
+pub fn Coat.compute(mut c: Coat, mut cmd: rhi.Cmd) {
+    let first: u32 = 0
+    for n in c.steps {
+        cmd.render([rhi.Color { view: c.views[1 - c.cur], clear: .Some((0.0, 0.0, 0.0, 0.0)) }], .None, 17)
+        cmd.group(0, c.step_groups[c.cur])
+        cmd.pipeline(c.step_pipe)
+        cmd.draw(3, 1)
+        if n > 0 {
+            cmd.pipeline(c.stamp_pipe)
+            cmd.draw_range(6, n, 0, first)
+        }
+        cmd.end()
+        first += n
+        c.cur = 1 - c.cur
+    }
+    c.steps.clear()
+}
+/// Whether a block can be wet: a stream ran through it or one beside or above it not long ago.
+fn Coat.damp_block(c: Coat, x: i32, y: i32) -> bool {
+    let (w, h) = ((c.w / BLOCK + 1).to_i32(), (c.h / BLOCK + 1).to_i32())
+    for j in [-1i32, 0i32, 1i32] {
+        for i in [-1i32, 0i32, 1i32] {
+            let (a, b) = (x + i, y + j)
+            if a >= 0 && b >= 0 && a < w && b < h && c.time - c.fresh[(b * w + a).to_u64()] < LASTS { return true }
+        }
+    }
+    false
+}
+/// In the opaque pass, before the mesh: the liquid where it hides the mesh, which then costs nothing there. `draw` adds the rest.
+pub fn Coat.draw_first(c: Coat, mut cmd: rhi.Cmd) {
+    cmd.group(1, c.draw_groups[c.cur])
+    c.film(mut cmd, c.solid_pipe)
+}
+/// In the opaque pass, after the mesh itself.
+pub fn Coat.draw(c: Coat, mut cmd: rhi.Cmd) {
+    cmd.group(1, c.draw_groups[c.cur])
+    if c.drops > 0 {
+        cmd.pipeline(c.drop_pipe)
+        cmd.draw(12 * 14 * 6, c.drops)
+    }
+    if c.specks > 0 {
+        cmd.pipeline(c.drop_pipe)
+        cmd.draw_range(5 * 4 * 6, c.specks, 0, c.drops)
+    }
+    c.film(mut cmd, c.draw_pipe)
+}
+fn Coat.film(c: Coat, mut cmd: rhi.Cmd, pipe: rhi.Pipeline) {
+    cmd.pipeline(pipe)
+    cmd.vertices(0, c.vb, 0)
+    cmd.indices(c.ib)
+    let first: u32 = 0
+    let count: u32 = 0
+    let across = (c.w / BLOCK + 1).to_u64()
+    for i in 0..c.blocks.len() {
+        let b = c.blocks[i]
+        if b.count == 0 { continue }
+        if c.damp_block((i % across).to_i32(), (i / across).to_i32()) {
+            if count == 0 { first = b.first }
+            count += b.count
+        } else if count > 0 {
+            cmd.draw_indexed(count, 1, first, 0, 0)
+            count = 0
+        }
+    }
+    if count > 0 { cmd.draw_indexed(count, 1, first, 0, 0) }
+}
+/// In the opaque pass, after the ground and what grows on it.
+pub fn Coat.draw_pools(c: Coat, mut cmd: rhi.Cmd) {
+    if c.pools.len() == 0 { return }
+    cmd.group(1, c.pool_group)
+    cmd.pipeline(c.pool_pipe)
+    cmd.draw(6, c.pools.len().to_u32())
+}
+/// In the late pass, before the sky's own part.
+pub fn Coat.draw_late(c: Coat, mut cmd: rhi.Cmd) {
+    if c.pools.len() == 0 || !c.desc.stains { return }
+    cmd.group(1, c.pool_group)
+    cmd.pipeline(c.stain_pipe)
+    cmd.draw(36, c.pools.len().to_u32())
+}
+/// Share of the front that is wet, 0 to 1.
+pub fn Coat.covered(c: Coat) -> f32 { c.share }
+/// What is there now, in one line.
+pub fn Coat.report(c: Coat) -> str { "coat: ${c.w} x ${c.h} cells twice, ${c.count / 3} triangles, ${c.edges.len()} edges, ${c.runs.len()} running, ${c.hangs.len()} hanging, ${c.falls.len()} falling, ${c.pools.len()} pools, wet ${c.share}" }
+
+test "a mesh is traced from the front and from behind" {
+    let shape: Vec<u8> = Vec.filled(8 * 8 * 2 * 4, 0)
+    let b = geo.box(math.Vec3.new(4.0, 4.0, 2.0))
+    trace(mut shape, b.pos, b.nrm, b.idx, 8, 8, -4.0, 4.0, -1.0, 2.0, 1.0)
+    // The middle is solid in both views with its near side at the far end of the range; the corner is empty.
+    for view in [0u64, 1u64] {
+        let i = ((view * 8 + 4) * 8 + 4) * 4
+        assert shape[i + 2] == 255 && shape[i + 3] == 255
+        assert shape[(view * 64) * 4 + 2] == 0
+    }
+}
+test "noise along a line is smooth and stays in range" {
+    for i in 0..200 {
+        let x = i.to_f32() * 0.05
+        let (a, b) = (wave(x, 4), wave(x + 0.01, 4))
+        assert a >= 0.0 && a <= 1.0 && (a - b).abs() < 0.03
+    }
+}

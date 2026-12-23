@@ -4,7 +4,7 @@ namespace terrain
 const GROUND_WGSL: str = """
 struct Land {
   base: vec4f,    // first sample x, z, metres per sample, samples per side
-  near: vec4f,    // metres per fine sample, 1 when fine tiles exist, metres of crags on rock, unused
+  near: vec4f,    // metres per fine sample, 1 when fine tiles exist, metres of crags on rock, most metres small bumps may lift
   look: vec4f,    // first range in metres, first spacing, reach of small bumps, mirror 1 or clamp 0
   sun: vec4f,     // towards the sun the far shadows were made for
   middle: vec4f,  // fine tiles: centre x, z, radius ready, sea level
@@ -16,19 +16,25 @@ struct Land {
 @group(1) @binding(2) var splat_a: texture_2d_array<f32>;
 @group(1) @binding(3) var splat_b: texture_2d_array<f32>;
 @group(1) @binding(4) var around: sampler;
+// Not `%`: natively a remainder of a negative number is wrong on NVIDIA.
+fn around_of(i: vec2i, n: i32) -> vec2i { let r = i - i / n * n; return select(r, r + n, r < vec2i(0)); }
 fn fold(i: vec2i, n: i32) -> vec2i {
   if (land.look.w < 0.5) { return clamp(i, vec2i(0), vec2i(n - 1)); }
-  let m = 2 * (n - 1); let k = ((i % m) + m) % m; return select(k, m - k, k >= vec2i(n));
+  let m = 2 * (n - 1); let k = around_of(i, m); return select(k, m - k, k >= vec2i(n));
 }
 fn load_base(i: vec2i) -> f32 { return textureLoad(heights, fold(i, i32(land.base.w)), 0, 0).r; }
-fn load_near(i: vec2i) -> f32 { let n = i32(land.base.w); return textureLoad(heights, ((i % n) + n) % n, 1, 0).r; }
+fn load_near(i: vec2i) -> f32 { let n = i32(land.base.w); return textureLoad(heights, around_of(i, n), 1, 0).r; }
 fn spline(t: f32) -> vec4f { let a = t * t; let b = a * t; return vec4f(-0.5 * b + a - 0.5 * t, 1.5 * b - 2.5 * a + 1.0, -1.5 * b + 2.0 * a + 0.5 * t, 0.5 * b - 0.5 * a); }
+// Samples up to 4 m apart are joined by straight lines, exactly as `geo.Heights` does; wider ones by a smooth surface.
+const STRAIGHT = 4.0;
 fn base_height(p: vec2f) -> f32 {
-  let u = (p - land.base.xy) / land.base.z; let f = floor(u); let i = vec2i(f); let a = spline(u.x - f.x); let b = spline(u.y - f.y); var s = 0.0;
+  let u = (p - land.base.xy) / land.base.z; let f = floor(u); let i = vec2i(f); let t = u - f;
+  if (land.base.z <= STRAIGHT) { return mix(mix(load_base(i), load_base(i + vec2i(1, 0)), t.x), mix(load_base(i + vec2i(0, 1)), load_base(i + vec2i(1, 1)), t.x), t.y); } let a = spline(u.x - f.x); let b = spline(u.y - f.y); var s = 0.0;
   for (var j = 0; j < 4; j++) { let r = vec4f(load_base(i + vec2i(-1, j - 1)), load_base(i + vec2i(0, j - 1)), load_base(i + vec2i(1, j - 1)), load_base(i + vec2i(2, j - 1))); s += dot(r, a) * b[j]; } return s;
 }
 fn near_height(p: vec2f) -> f32 {
-  let u = p / land.near.x; let f = floor(u); let i = vec2i(f); let a = spline(u.x - f.x); let b = spline(u.y - f.y); var s = 0.0;
+  let u = p / land.near.x; let f = floor(u); let i = vec2i(f); let t = u - f;
+  if (land.near.x <= STRAIGHT) { return mix(mix(load_near(i), load_near(i + vec2i(1, 0)), t.x), mix(load_near(i + vec2i(0, 1)), load_near(i + vec2i(1, 1)), t.x), t.y); } let a = spline(u.x - f.x); let b = spline(u.y - f.y); var s = 0.0;
   for (var j = 0; j < 4; j++) { let r = vec4f(load_near(i + vec2i(-1, j - 1)), load_near(i + vec2i(0, j - 1)), load_near(i + vec2i(1, j - 1)), load_near(i + vec2i(2, j - 1))); s += dot(r, a) * b[j]; } return s;
 }
 // How much the fine tiles decide here, 0..1.
@@ -49,33 +55,35 @@ fn bumps(p: vec2f) -> f32 { return noise(p / 6.1, 901u) * 0.5 + noise(p / 2.7, 9
 // Broken ribs of bare rock, too fine for the map and too coarse for a texture.
 fn crags(p: vec2f) -> f32 { let r = abs(noise(p / 29.0, 904u)); return (0.3 - r) * 1.1 + (0.25 - abs(noise(p / 12.3 + r, 905u))) * 0.5; }
 struct Spot { p: vec3f, slope: vec2f };
-// The ground at a place, with the small bumps that maps are too coarse to hold. `Map.surface` is the same on the CPU.
+// The ground at a place, with the small bumps that maps are too coarse to hold. They lift it by centimetres and tilt it in
+// full, so feet and wheels agree with what is seen. `Map.surface` is the same on the CPU.
 fn ground(p: vec2f, away: f32) -> Spot {
   let k = nearness(p); var h = 0.0; if (k < 1.0) { h = base_height(p); } if (k > 0.0) { h = mix(h, near_height(p), k); }
-  let wide = 1.0 - smoothstep(land.look.z * 1.5, land.look.z * 3.0, away); if (wide <= 0.0) { return Spot(vec3f(p.x, h, p.y), vec2f(0)); } let fade = 1.0 - smoothstep(land.look.z * 0.5, land.look.z, away);
+  let wide = 1.0 - smoothstep(land.look.z * 1.5, land.look.z * 3.0, away); if (wide <= 0.0 || (land.near.z <= 0.0 && away > land.look.z)) { return Spot(vec3f(p.x, h, p.y), vec2f(0)); } let fade = 1.0 - smoothstep(land.look.z * 0.5, land.look.z, away);
   var a = textureSampleLevel(splat_a, around, base_uv(p), 0, 0.0); var b = textureSampleLevel(splat_b, around, base_uv(p), 0, 0.0);
   let size = (dot(a, land.bump[0]) + dot(b, land.bump[1])) * fade; let e = 0.35; var s = vec2f(0);
-  if (size > 0.0) { let v = bumps(p); h += v * size; s = vec2f(bumps(p + vec2f(e, 0)) - v, bumps(p + vec2f(0, e)) - v) * size / e; }
+  if (size > 0.0) { let v = bumps(p); h += v * min(size, land.near.w); s = vec2f(bumps(p + vec2f(e, 0)) - v, bumps(p + vec2f(0, e)) - v) * size / e; }
   let tall = a.x * land.near.z * wide; if (tall > 0.01) { let v = crags(p); h += v * tall; s += vec2f(crags(p + vec2f(e, 0)) - v, crags(p + vec2f(0, e)) - v) * tall / e; }
   return Spot(vec3f(p.x, h, p.y), s);
 }
 struct Tile { @location(0) g: vec2f, @location(1) at: vec4f };  // grid corner; x, z, metres per step, range where the next size takes over
-fn away_from(p: vec2f, eye: vec3f) -> f32 { return distance(eye, vec3f(p.x, load_base(vec2i(round((p - land.base.xy) / land.base.z))), p.y)); }
-// Slides a corner of a grid of `step` metres onto the grid twice as coarse, as the distance nears `range`.
-fn settle(p: vec2f, step: f32, range: f32, d: f32) -> vec2f { let i = round(p / step); return p - (i - 2.0 * floor(i * 0.5)) * step * smoothstep(0.72, 0.97, d / range); }
+fn far_from(eye: vec3f, p: vec2f) -> f32 { return distance(eye, vec3f(p.x, load_base(vec2i(round((p - land.base.xy) / land.base.z))), p.y)); }
 fn tile_point(t: Tile, eye: vec3f) -> Spot {
-  let p = t.at.xy + t.g * t.at.z; var d = away_from(p, eye); var q = settle(p, t.at.z, t.at.w, d);
-  // The far corner of a tile can lie where the next size is already turning into the one after it.
-  if (d >= t.at.w * 0.97) { d = away_from(q, eye); q = settle(q, t.at.z * 2.0, t.at.w * 2.0, d); }
-  return ground(q, d);
+  var g = t.g; var step = t.at.z; var p = t.at.xy + g * step; let away = far_from(eye, p); var d = away; var range = t.at.w;
+  // The far side of a tile can lie where the next size is already turning into the one after it, so a point that has
+  // become part of the next size goes on as that would.
+  for (var i = 0; i < 2; i++) {
+    let k = smoothstep(0.72, 0.97, d / range); let odd = fract(g * 0.5) * 2.0; p -= odd * step * k; if (k < 1.0) { break; }
+    g = (g - odd) * 0.5; step *= 2.0; range *= 2.0; d = far_from(eye, p);
+  }
+  return ground(p, away);
 }
 """
 
 const DRAW_WGSL: str = """
 @group(1) @binding(5) var normals: texture_2d_array<f32>;  // slope x, slope z, hollow or crest, sky seen
 @group(1) @binding(6) var far_sun: texture_2d<f32>;
-@group(1) @binding(7) var paint: texture_2d_array<f32>;    // root of colour, height
-@group(1) @binding(8) var grain: texture_2d_array<f32>;    // slope, roughness, shade
+@group(1) @binding(7) var paint: texture_2d_array<f32>;    // 9 layers of root of colour, height; 9 of slope, roughness, shade
 @group(1) @binding(9) var tiled: sampler;
 struct O { @builtin(position) p: vec4f, @location(0) w: vec3f, @location(1) slope: vec2f };
 @vertex fn vs(t: Tile) -> O { let s = tile_point(t, bones.eye.xyz); return O(bones.vp * vec4f(s.p, 1), s.p, s.slope); }
@@ -90,13 +98,13 @@ fn level_of(dx: vec2f, dy: vec2f) -> f32 { let a = dot(dx, dx); let b = dot(dy, 
 // Two copies of a texture, shifted at random and traded along the lines of a slow noise, so no repeat shows.
 fn two(kind: i32, uv: vec2f, dx: vec2f, dy: vec2f, pick: f32) -> array<vec4f, 2> {
   let l = level_of(dx, dy); let k = pick * 9.0; let i = floor(k); let f = smoothstep(0.34, 0.66, k - i); let a = uv + fract(sin(vec2f(12.99, 78.23) * i) * 43.7); let b = uv + fract(sin(vec2f(12.99, 78.23) * (i + 1.0)) * 43.7);
-  let q = select(a, b, f >= 0.5); var c = textureSampleLevel(paint, tiled, q, kind, l); var g = textureSampleLevel(grain, tiled, q, kind, l + 0.75);
-  if (f > 0.0 && f < 1.0) { let r = select(b, a, f >= 0.5); let t = min(f, 1.0 - f); c = mix(c, textureSampleLevel(paint, tiled, r, kind, l), t); g = mix(g, textureSampleLevel(grain, tiled, r, kind, l + 0.75), t); } return array<vec4f, 2>(c, g);
+  let q = select(a, b, f >= 0.5); var c = textureSampleLevel(paint, tiled, q, kind, l); var g = textureSampleLevel(paint, tiled, q, kind + 9, l + 0.75);
+  if (f > 0.0 && f < 1.0) { let r = select(b, a, f >= 0.5); let t = min(f, 1.0 - f); c = mix(c, textureSampleLevel(paint, tiled, r, kind, l), t); g = mix(g, textureSampleLevel(paint, tiled, r, kind + 9, l + 0.75), t); } return array<vec4f, 2>(c, g);
 }
 // The noise page without its repeat: two shifted copies traded along a slower noise.
 fn calm(uv: vec2f, dx: vec2f, dy: vec2f) -> vec4f {
-  let l = level_of(dx, dy); let k = textureSampleLevel(paint, tiled, uv * 0.0873 + 0.31, 8, 0.0).a * 7.0; let i = floor(k); let f = smoothstep(0.3, 0.7, k - i);
-  return mix(textureSampleLevel(paint, tiled, uv + fract(sin(vec2f(41.3, 17.9) * i) * 91.7), 8, l), textureSampleLevel(paint, tiled, uv + fract(sin(vec2f(41.3, 17.9) * (i + 1.0)) * 91.7), 8, l), f);
+  let l = level_of(dx, dy); let k = textureSampleLevel(paint, tiled, uv * 0.0873 + 0.31, 8, max(l - 3.5, 0.0)).a * 7.0; let i = floor(k); let f = smoothstep(0.3, 0.7, k - i); let a = uv + fract(sin(vec2f(41.3, 17.9) * i) * 91.7); let b = uv + fract(sin(vec2f(41.3, 17.9) * (i + 1.0)) * 91.7);
+  let c = textureSampleLevel(paint, tiled, select(a, b, f >= 0.5), 8, l); if (f <= 0.0 || f >= 1.0) { return c; } return mix(c, textureSampleLevel(paint, tiled, select(b, a, f >= 0.5), 8, l), min(f, 1.0 - f));
 }
 fn skin_flat(kind: i32, p: vec3f, dx: vec3f, dy: vec3f, pick: f32, away: f32) -> Skin {
   let s = 1.0 / land.tint[kind].w; let m = mean(kind);
@@ -109,7 +117,7 @@ fn skin_flat(kind: i32, p: vec3f, dx: vec3f, dy: vec3f, pick: f32, away: f32) ->
 // Rock looks alike at every size, so its texture grows with distance and never turns to mush. Cliffs are seen from the side.
 fn skin_rock(kind: i32, p: vec3f, dx: vec3f, dy: vec3f, n: vec3f, pick: f32, away: f32) -> Skin {
   let l = max(log2(max(away, 1.0) / 26.0), 0.0) / 2.6; let f = floor(l); let t = smoothstep(0.35, 1.0, l - f); let s0 = exp2(-2.6 * f) / land.tint[kind].w; var o = Skin(vec3f(0), 0.0, vec3f(0), 0.0, 0.0); let m = mean(kind);
-  var w = pow(abs(n), vec3f(7.0)); w = max(w / (w.x + w.y + w.z) - 0.15, vec3f(0)); w /= w.x + w.y + w.z;
+  var w = pow(abs(n), vec3f(7.0)); w = max(w / (w.x + w.y + w.z) - mix(0.15, 0.3, smoothstep(40.0, 160.0, away)), vec3f(0)); w /= w.x + w.y + w.z;
   for (var a = 0; a < 3; a++) { if (w[a] <= 0.0) { continue; }
     var uv = p.zy; var ux = dx.zy; var uy = dy.zy; if (a == 1) { uv = p.xz; ux = dx.xz; uy = dy.xz; } else if (a == 2) { uv = p.xy; ux = dx.xy; uy = dy.xy; }
     let v = two(kind, uv * s0, ux * s0, uy * s0, pick); var c = v[0]; var g = v[1]; if (t > 0.0) { let s1 = s0 * 0.1649; let v1 = two(kind, uv * s1, ux * s1, uy * s1, pick); c = mix(c, v1[0], t); g = mix(g, v1[1], t); }
@@ -119,8 +127,8 @@ fn skin_rock(kind: i32, p: vec3f, dx: vec3f, dy: vec3f, n: vec3f, pick: f32, awa
 }
 // Colour, roughness and small relief from eight weights: rock, dirt, grass, sand; snow, mud, gravel, asphalt.
 fn cover(p: vec3f, n: vec3f, wa: vec4f, wb: vec4f, away: f32, crest: f32) -> BonesSurface {
-  let dx = dpdx(p); let dy = dpdy(p); let slow = textureSampleLevel(paint, tiled, p.xz / 710.0, 8, 0.0); let mid = calm(p.xz / 83.0, dx.xz / 83.0, dy.xz / 83.0); var fine = vec4f(0.5); let see = 1.0 - smoothstep(500.0, 900.0, away); if (see > 0.0) { fine = mix(fine, calm(p.xz / 11.3 + p.y * 0.05, dx.xz / 11.3, dy.xz / 11.3), see); }
-  let pick = textureSampleLevel(paint, tiled, (p.xz + p.y * 0.37) / 57.0, 8, 0.0).r;
+  let dx = dpdx(p); let dy = dpdy(p); let slow = textureSampleLevel(paint, tiled, p.xz / 710.0, 8, max(level_of(dx.xz / 710.0, dy.xz / 710.0), 0.0)); let mid = calm(p.xz / 83.0, dx.xz / 83.0, dy.xz / 83.0); var fine = vec4f(0.5); let see = 1.0 - smoothstep(500.0, 900.0, away); if (see > 0.0) { fine = mix(fine, calm(p.xz / 11.3 + p.y * 0.05, dx.xz / 11.3, dy.xz / 11.3), see); }
+  let pick = textureSampleLevel(paint, tiled, (p.xz + p.y * 0.37) / 57.0, 8, max(level_of(dx.xz / 57.0, dy.xz / 57.0), 0.0)).r;
   var w = array<f32, 8>(wa.x, wa.y, wa.z, wa.w, wb.x, wb.y, wb.z, wb.w); let ragged = (mid.g + fine.b) - 1.0;
   // The three strongest kinds, borders roughened by noise.
   var top = vec3i(0, 0, 0); var tw = vec3f(-1.0); for (var i = 0; i < 8; i++) { var v = w[i]; if (v < 0.004) { continue; } v = saturate(v + ragged * 1.5 * v * (1.0 - v) * select(-1.0, 1.0, (i & 1) == 0)); if (v > tw.x) { tw = vec3f(v, tw.xy); top = vec3i(i, top.xy); } else if (v > tw.y) { tw = vec3f(tw.x, v, tw.y); top = vec3i(top.x, i, top.y); } else if (v > tw.z) { tw.z = v; top.z = i; } }
@@ -139,10 +147,27 @@ fn cover(p: vec3f, n: vec3f, wa: vec4f, wb: vec4f, away: f32, crest: f32) -> Bon
   c *= 1.0 + clamp(crest, -1.0, 1.0) * 0.16;
   let turned = normalize(n - (g - n * dot(g, n)) * mix(1.0, 0.75, smoothstep(100.0, 1500.0, away))); var s = bones_surface(c, turned, clamp(rough, 0.05, 1.0), 0.0); s.ao = mix(1.0, shade, 0.85); return s;
 }
-fn lit(s: BonesSurface, w: vec3f, pixel: vec2f) -> vec3f {
-  // Mountains shade land far beyond the shadow maps: take the sun away where the far map says so.
-  var c = bones_light(s, w, pixel); let u = base_uv(w.xz); let seen = textureSampleLevel(far_sun, around, u, 0.0).r;
-  if (seen < 0.995 && bones.sun_dir.w > 0.0) { c = max(c - (1.0 - seen) * bones_brdf(s, normalize(bones.eye.xyz - w), bones.sun_dir.xyz) * bones.sun_color.rgb * bones_shadow(w, s.normal), vec3f(0)); } return bones_fog(c, w);
+// Sun left at a point some way off, with a third of the reads of `bones_shadow`: four look for what is in the way and how
+// far, six soften the edge to match.
+fn sun_at(c: u32, w: vec3f, n: vec3f, turn: f32) -> f32 {
+  let dim = f32(textureDimensions(bones_shadow_map).x); let size = bones.cascade_size[c]; let texel = size / dim; let deep = bones.cascade_depth[c]; let p = bones.cascade_vp[c] * vec4f(w + n * texel * 2.5, 1.0); let uv = p.xy * vec2f(0.5, -0.5) + 0.5; var r = 1.6 * texel;
+  if (c < 2u) { var gap = 0.0; var hit = 0.0; let wide = min(bones.look.y * 4.0, size * 0.02); for (var i = 0u; i < 4u; i++) { let z = textureLoad(bones_shadow_map, vec2i(clamp(uv + bones_disc(i, 4.0, turn) * wide / size, vec2f(0), vec2f(0.9999)) * dim), c, 0); let g = (p.z - z) * deep - texel * 3.0; if (g > 0.0) { gap += g; hit += 1.0; } } if (hit > 0.0) { r = clamp(gap / hit * bones.look.y * 0.5, r, wide); } }
+  var s = 0.0; for (var i = 0u; i < 6u; i++) { s += textureSampleCompareLevel(bones_shadow_map, bones_shadow_cmp, uv + bones_disc(i, 6.0, turn) * r / size, c, p.z - (texel + r * 0.35) / deep); } return s / 6.0;
+}
+fn far_shade(w: vec3f, n: vec3f, pixel: vec2f) -> f32 {
+  let k = bones_cascade(w); let c = u32(k.x); if (c == 4u) { return 1.0; } let turn = bones_noise(pixel) * 6.2831853;
+  // Neighbouring pixels choose a side of the seam between two maps rather than reading both.
+  if (k.y > bones_noise(pixel.yx + 17.0)) { if (c == 3u) { return 1.0; } return sun_at(c + 1u, w, n, turn); } return sun_at(c, w, n, turn);
+}
+const FULL = 24.0;  // metres of `bones_light`
+fn lit(dry: BonesSurface, w: vec3f, pixel: vec2f, away: f32) -> vec3f {
+  // Mountains shade land far beyond the shadow maps.
+  let seen = textureSampleLevel(far_sun, around, base_uv(w.xz), 0.0).r; if (away < FULL && seen > 0.995) { return bones_fog(bones_light(dry, w, pixel), w); }
+  bones_pixel = pixel; var s = dry; if (bones.look.x > 0.0) { s = bones_wet(s, w, bones.look.x); } let v = normalize(bones.eye.xyz - w); let sun = bones.sun_dir.xyz; var c = vec3f(0);
+  if (bones.sun_dir.w * seen > 0.004 && dot(s.normal, sun) > 0.0) { c = bones_brdf_front(s, v, sun) * bones.sun_color.rgb * (bones.sun_dir.w * seen * far_shade(w, bones_flat_normal, pixel) * bones_cloud_shadow(w)); } c += bones_lamps(s, v, w);
+  let o = s.ao; let bounce = max(vec3f(o), ((o * (2.0404 * s.albedo - 0.3324) - (4.7951 * s.albedo - 0.6417)) * o + (2.7552 * s.albedo + 0.6903)) * o); let f = (s.ior - 1.0) / (s.ior + 1.0);
+  c += (s.albedo * bounce + 0.5 * f * f * o) * bones_irradiance(s.normal, w); if (bones.look.x > 0.0) { let g = 1.0 - s.rough; c += bones_reflection(reflect(-v, s.normal), s.rough, w) * (f * f + (g * g - f * f * g) * pow(1.0 - saturate(dot(s.normal, v)), 5.0)) * g * o; }
+  return bones_fog(c, w);
 }
 struct Site { n: vec3f, a: vec4f, b: vec4f, crest: f32, sky: f32 };
 fn site(p: vec2f) -> Site {
@@ -156,8 +181,8 @@ fn site(p: vec2f) -> Site {
   let t = max(dot(a, vec4f(1)) + dot(b, vec4f(1)), 1e-3); return Site(vec3f(-g.x, 1.0, -g.y), a / t, b / t, q.z, q.w);
 }
 @fragment fn fs(i: O) -> @location(0) vec4f {
-  let q = site(i.w.xz); let n = normalize(q.n - vec3f(i.slope.x, 0, i.slope.y)); let away = distance(bones.eye.xyz, i.w); var s = cover(i.w, n, q.a, q.b, away, q.crest); s.ao *= q.sky;
-  return vec4f(lit(s, i.w, i.p.xy), 1);
+  let q = site(i.w.xz); bones_flat_normal = normalize(q.n); let n = normalize(q.n - vec3f(i.slope.x, 0, i.slope.y)); let away = distance(bones.eye.xyz, i.w); var s = cover(i.w, n, q.a, q.b, away, q.crest); s.ao *= q.sky;
+  return vec4f(lit(s, i.w, i.p.xy, away), 1);
 }
 """
 
@@ -167,9 +192,9 @@ struct Stone { @location(0) p: vec3f, @location(1) n: vec3f, @location(2) k: f32
 struct S { @builtin(position) p: vec4f, @location(0) w: vec3f, @location(1) n: vec3f, @location(2) k: f32 };
 @vertex fn rock_vs(v: Stone) -> S { let c = v.turn.x; let s = v.turn.y; let w = vec3f(c * v.p.x + s * v.p.z, v.p.y, c * v.p.z - s * v.p.x) * v.at.w + v.at.xyz; let n = vec3f(c * v.n.x + s * v.n.z, v.n.y, c * v.n.z - s * v.n.x); return S(bones.vp * vec4f(w, 1), w, n, v.k); }
 @fragment fn rock_fs(i: S) -> @location(0) vec4f {
-  let q = site(i.w.xz); let bare = i.k; let n = normalize(mix(normalize(q.n), normalize(i.n), bare)); let away = distance(bones.eye.xyz, i.w);
+  let q = site(i.w.xz); bones_flat_normal = normalize(i.n); let bare = i.k; let n = normalize(mix(normalize(q.n), normalize(i.n), bare)); let away = distance(bones.eye.xyz, i.w);
   let soft = vec4f(0, q.a.y * 0.4, q.a.z * 0.8, q.a.w); let hold = smoothstep(0.62, 0.9, n.y) * 0.85; var a = mix(q.a, vec4f(1, 0, 0, 0), bare); var b = mix(q.b, vec4f(0), bare); a = mix(a, soft, hold * bare * saturate(dot(soft, vec4f(1)))); b = max(b, vec4f(q.b.x * smoothstep(0.35, 0.7, n.y), 0, 0, 0)); let t = max(dot(a, vec4f(1)) + dot(b, vec4f(1)), 1e-3);
-  var s = cover(i.w, n, a / t, b / t, away, 0.0); s.ao *= q.sky * mix(1.0, mix(0.45, 1.0, saturate(i.n.y * 0.5 + 0.75)), bare); return vec4f(lit(s, i.w, i.p.xy), 1);
+  var s = cover(i.w, n, a / t, b / t, away, 0.0); s.ao *= q.sky * mix(1.0, mix(0.45, 1.0, saturate(i.n.y * 0.5 + 0.75)), bare); return vec4f(lit(s, i.w, i.p.xy, away), 1);
 }
 """
 const ROCK_CAST_WGSL: str = """
@@ -220,7 +245,7 @@ const BAKE_WGSL: str = """
 fn mixbits(x: i32, y: i32, s: u32) -> u32 { var h = (bitcast<u32>(x) * 0x8da6b343u) ^ (bitcast<u32>(y) * 0xd8163841u) ^ (s * 0xcb1ab31fu); h = (h ^ (h >> 15u)) * 0x2c1b3c6du; h = (h ^ (h >> 12u)) * 0x297a2d39u; return h ^ (h >> 15u); }
 fn r1(h: u32) -> f32 { return f32(h >> 8u) / 16777216.0; }
 fn r2(h: u32) -> vec2f { return vec2f(f32(h & 0xffffu), f32(h >> 16u)) / 65535.0; }
-fn wrap(i: vec2i, n: i32) -> vec2i { return ((i % n) + n) % n; }
+fn wrap(i: vec2i, n: i32) -> vec2i { let r = i - i / n * n; return select(r, r + n, r < vec2i(0)); }
 fn gn(p: vec2f, n: i32, s: u32) -> f32 {
   let f = floor(p); let i = vec2i(f); let u = p - f; let w = u * u * u * (u * (u * 6.0 - 15.0) + 10.0); var v: array<f32, 4>;
   for (var k = 0; k < 4; k++) { let o = vec2i(k & 1, k >> 1); let q = wrap(i + o, n); v[k] = dot(r2(mixbits(q.x, q.y, s)) * 2.0 - 1.0, u - vec2f(o)); } return mix(mix(v[0], v[1], w.x), mix(v[2], v[3], w.x), w.y) * 1.6;
@@ -262,7 +287,11 @@ fn page(k: u32, uv: vec2f) -> M { switch (k) { case 0u: { return rock(uv); } cas
   let size = vec2f(textureDimensions(paint)); let uv = (vec2f(id.xy) + 0.5) / size; let i = vec2i(id.xy); let l = i32(id.z);
   if (id.z == 8u) { textureStore(paint, i, l, saturate(vec4f(fb(uv, 3, 7, 1u), fb(uv + 0.25, 4, 7, 201u), fb(uv + 0.5, 5, 7, 401u), fb(uv, 16, 5, 601u)) * 0.85 + 0.5)); return; }
   // Metres of relief over metres per repeat.
-  let deep = array<f32, 8>(0.16, 0.034, 0.015, 0.018, 0.030, 0.022, 0.050, 0.008)[id.z]; let m = page(id.z, uv); let e = 1.0 / size.x; let gx = (page(id.z, uv + vec2f(e, 0)).h - page(id.z, uv - vec2f(e, 0)).h) * deep / (2.0 * e); let gy = (page(id.z, uv + vec2f(0, e)).h - page(id.z, uv - vec2f(0, e)).h) * deep / (2.0 * e);
+  let deep = array<f32, 8>(0.16, 0.034, 0.015, 0.018, 0.030, 0.022, 0.050, 0.008)[id.z]; let e = 1.0 / size.x; var m: M; var h: array<f32, 5>;
+  // One call in a loop of a length the compiler cannot know: written out five times, `page` took it over 5 s instead of 0.6.
+  let five = min(textureNumLayers(paint) + 4u, 5u);
+  for (var k = 0u; k < five; k++) { let r = page(id.z, uv + array<vec2f, 5>(vec2f(0), vec2f(e, 0), vec2f(-e, 0), vec2f(0, e), vec2f(0, -e))[k]); h[k] = r.h; if (k == 0u) { m = r; } }
+  let gx = (h[1] - h[2]) * deep / (2.0 * e); let gy = (h[3] - h[4]) * deep / (2.0 * e);
   textureStore(paint, i, l, vec4f(sqrt(saturate(m.c)), m.h)); textureStore(grain, i, l, vec4f(clamp(vec2f(gx, gy) * 0.25 + 0.5, vec2f(0), vec2f(1)), saturate(m.rough), mix(0.45, 1.0, smoothstep(0.0, 0.55, m.h))));
 }
 """

@@ -20,8 +20,12 @@ const STEPS: u32 = 64
 const LEVELS: u64 = 16
 /// Metres of small bumps for rock, dirt, grass, sand, snow, mud, gravel, asphalt.
 const BUMP: [f32; 8] = [0.85, 0.20, 0.09, 0.07, 0.12, 0.08, 0.16, 0.0]
-/// Metres of crags on bare rock, seen three times as far as the small bumps.
+/// Small bumps lift the ground by at most this much; beyond it they only turn the light.
+const LIFT: f32 = 0.07
+/// Metres of crags on bare rock. Maps whose samples are at most `HOLDS` metres apart carry them in their heights; on
+/// coarser ones the renderer adds them, three times as far as the small bumps.
 const CRAG: f32 = 2.8
+const HOLDS: f32 = 8.0
 /// Metres per repeat of each material page.
 const REPEAT: [f32; 8] = [5.0, 2.4, 1.6, 2.6, 4.0, 3.0, 2.2, 1.8]
 
@@ -115,8 +119,8 @@ pub struct View {
     splat_b: rhi.Texture
     slopes: rhi.Texture
     sun: rhi.Texture
+    /// A layer per material of colour and height, then as many of slope, roughness and shade.
     paint: rhi.Texture
-    grain: rhi.Texture
     pages: u32
     group: rhi.Group
     cast_group: rhi.Group
@@ -177,21 +181,20 @@ fn View.build(f: gfx.Frame, m: Map, d: ViewDesc, fine: bool) -> View needs { rhi
     let splat_b = rhi.texture(rhi.TextureDesc { w: n, h: n, layers, mips: mips(n), format: rhi.Format.RGBA8, usage: use_all })
     let slopes = rhi.texture(rhi.TextureDesc { w: n, h: n, layers, mips: mips(n), format: rhi.Format.RGBA16F, usage: use_all })
     let sun = rhi.texture(rhi.TextureDesc { w: n, h: n, format: rhi.Format.RGBA8, usage: use_all })
-    let paint = rhi.texture(rhi.TextureDesc { w: d.page, h: d.page, layers: 9, mips: mips(d.page), format: rhi.Format.RGBA8, usage: use_all })
-    let grain = rhi.texture(rhi.TextureDesc { w: d.page, h: d.page, layers: 9, mips: mips(d.page), format: rhi.Format.RGBA8, usage: use_all })
+    let paint = rhi.texture(rhi.TextureDesc { w: d.page, h: d.page, layers: PAGES * 2, mips: mips(d.page), format: rhi.Format.RGBA8, usage: use_all })
     let uni = rhi.buffer(256, rhi.BUF_UNIFORM | rhi.BUF_COPY_DST)
     let all = rhi.VERTEX | rhi.FRAGMENT | rhi.COMPUTE
-    // The splats are read while placing vertices, so every stage sees the first five.
-    let shared = [rhi.Slot.uniform(0, all), rhi.Slot.texture_raw(1, all, .D2Array), rhi.Slot.texture(2, all, .D2Array), rhi.Slot.texture(3, all, .D2Array), rhi.Slot.sampler(4, all)]
+    // The splats are read while placing vertices, so every stage sees them. The heights stay out of the fragment stage, which has 16 textures without them.
+    let shared = [rhi.Slot.uniform(0, all), rhi.Slot.texture_raw(1, rhi.VERTEX | rhi.COMPUTE, .D2Array), rhi.Slot.texture(2, all, .D2Array), rhi.Slot.texture(3, all, .D2Array), rhi.Slot.sampler(4, all)]
     let around = rhi.sampler(rhi.SamplerDesc { wrap: .Repeat, aniso: 4 })
     let tiled = rhi.sampler(rhi.SamplerDesc { wrap: .Repeat, aniso: 4 })
     let own: Vec<rhi.Slot> = [s for s in shared]
-    for s in [rhi.Slot.texture(5, rhi.FRAGMENT, .D2Array), rhi.Slot.texture(6, rhi.FRAGMENT, .D2), rhi.Slot.texture(7, rhi.FRAGMENT, .D2Array), rhi.Slot.texture(8, rhi.FRAGMENT, .D2Array), rhi.Slot.sampler(9, rhi.FRAGMENT)] { own.push(s) }
+    for s in [rhi.Slot.texture(5, rhi.FRAGMENT, .D2Array), rhi.Slot.texture(6, rhi.FRAGMENT, .D2), rhi.Slot.texture(7, rhi.FRAGMENT, .D2Array), rhi.Slot.sampler(9, rhi.FRAGMENT)] { own.push(s) }
     let layout = rhi.layout(own)
     let cast_layout = rhi.layout(shared)
     let binds: Vec<rhi.Bind> = [rhi.Bind.buffer(0, uni), rhi.Bind.view(1, pages_of(heights)), rhi.Bind.view(2, pages_of(splat_a)), rhi.Bind.view(3, pages_of(splat_b)), rhi.Bind.sampler(4, around)]
     let cast_group = rhi.group(cast_layout, binds)
-    for b in [rhi.Bind.view(5, pages_of(slopes)), rhi.Bind.texture(6, sun), rhi.Bind.view(7, pages_of(paint)), rhi.Bind.view(8, pages_of(grain)), rhi.Bind.sampler(9, tiled)] { binds.push(b) }
+    for b in [rhi.Bind.view(5, pages_of(slopes)), rhi.Bind.texture(6, sun), rhi.Bind.view(7, pages_of(paint)), rhi.Bind.sampler(9, tiled)] { binds.push(b) }
     let group = rhi.group(layout, binds)
     let draw = rhi.shader("${gfx.PRELUDE}${GROUND_WGSL}${DRAW_WGSL}")
     let cast = rhi.shader("${gfx.SHADOW_PRELUDE}${GROUND_WGSL}${CAST_WGSL}")
@@ -202,15 +205,14 @@ fn View.build(f: gfx.Frame, m: Map, d: ViewDesc, fine: bool) -> View needs { rhi
     let bake_layout = rhi.layout([rhi.Slot.image_write(0, rhi.COMPUTE, .D2Array, rhi.Format.RGBA8), rhi.Slot.image_write(1, rhi.COMPUTE, .D2Array, rhi.Format.RGBA8)])
     let one = rhi.ViewDesc { dim: .D2Array, mips: 1 }
     let halves: Vec<Half> = []
-    halving(paint, rhi.Format.RGBA8, "rgba8unorm", d.page, 9, true, mut halves)
-    halving(grain, rhi.Format.RGBA8, "rgba8unorm", d.page, 9, true, mut halves)
+    halving(paint, rhi.Format.RGBA8, "rgba8unorm", d.page, PAGES * 2, true, mut halves)
     halving(slopes, rhi.Format.RGBA16F, "rgba16float", n, layers, false, mut halves)
     halving(splat_a, rhi.Format.RGBA8, "rgba8unorm", n, layers, false, mut halves)
     halving(splat_b, rhi.Format.RGBA8, "rgba8unorm", n, layers, false, mut halves)
     let hdr = rhi.Target { format: gfx.HDR }
     let v = View {
         desc: d, n, cell: m.heights.cell, origin: m.heights.origin_x, bounds: Bounds.of(m.heights.h, n), tints: m.recipe.tints.clone(), sea: m.recipe.sea
-        uni, heights, splat_a, splat_b, slopes, sun, paint, grain, pages: d.page, group, cast_group
+        uni, heights, splat_a, splat_b, slopes, sun, paint, pages: d.page, group, cast_group
         draw_pipe: rhi.pipeline(rhi.PipelineDesc { vs: draw, fs: draw, layouts: [f.layout, layout], depth_format: gfx.DEPTH, samples: gfx.SAMPLES, targets: [hdr], buffers: tile_vertices() })
         cast_pipe: rhi.pipeline(rhi.PipelineDesc { vs: cast, layouts: [f.cast_layout, cast_layout], cull: .None, depth_format: gfx.DEPTH, depth_cmp: .Less, depth_bias: 2, depth_slope: 2.0, buffers: tile_vertices() })
         grid: rhi.buffer_f32(verts, rhi.BUF_VERTEX)
@@ -223,7 +225,7 @@ fn View.build(f: gfx.Frame, m: Map, d: ViewDesc, fine: bool) -> View needs { rhi
         relief_pipe: rhi.compute(relief, "relief", [job_layout, cast_layout])
         sun_pipe: rhi.compute(relief, "far_shadow", [job_layout, cast_layout])
         bake_pipe: rhi.compute(rhi.shader(BAKE_WGSL), "bake", [bake_layout])
-        bake_group: rhi.group(bake_layout, [rhi.Bind.view(0, rhi.view(paint, one)), rhi.Bind.view(1, rhi.view(grain, one))])
+        bake_group: rhi.group(bake_layout, [rhi.Bind.view(0, rhi.view(paint, rhi.ViewDesc { layers: PAGES, ..one })), rhi.Bind.view(1, rhi.view(paint, rhi.ViewDesc { layer: PAGES, layers: PAGES, ..one }))])
         halves
         rocks: Rocks.new(f, layout, cast_layout)
     }
@@ -232,6 +234,8 @@ fn View.build(f: gfx.Frame, m: Map, d: ViewDesc, fine: bool) -> View needs { rhi
 }
 fn pages_of(t: rhi.Texture) -> rhi.View needs { rhi.Host } { rhi.view(t, rhi.ViewDesc { dim: .D2Array }) }
 const MAX_TILES: u64 = 4096
+/// Materials, and one page of plain noise. As in `DRAW_WGSL`.
+const PAGES: u32 = 9
 /// Metres in front of a cascade from which land still throws shadows into it. A low sun behind a mountain needs them all.
 const CASTER_REACH: f32 = 8000.0
 /// Which way a cell is cut in two. Cuts alternate, so slopes facing any way keep their shape, and a grid settled onto
@@ -313,10 +317,11 @@ fn Eye.cascade(e: Eye, f: gfx.Frame, k: u32) -> Eye {
     let far = math.Vec2.new(k.to_f32(), (k + 1).to_f32()).scale(1.0 / gfx.CASCADES.to_f32())
     let (near, end) = (f.env.shadow_distance * (0.12 * far.x + 0.88 * far.x * far.x * far.x), f.env.shadow_distance * (0.12 * far.y + 0.88 * far.y * far.y * far.y))
     let aspect = f.w.to_f32() / f.h.to_f32()
-    let half = end * (f.camera.fov * 0.5).tan() * (1.0 + aspect * aspect).sqrt()
-    let middle = (near + end) * 0.5
+    let t = (f.camera.fov * 0.5).tan()
+    let half = end * t * (1.0 + aspect * aspect).sqrt()
+    let middle = std.f32.min((near + end) * 0.5 * (1.0 + t * t * (1.0 + aspect * aspect)), end)
     let fwd = f.camera.target.sub(f.camera.eye).normalize_or_zero()
-    Eye { shadow: true, mid: f.camera.eye.add(fwd.scale(middle)), wide: (half * half + (end - middle) * (end - middle)).sqrt() + 2.0, ..e.clone() }
+    Eye { shadow: true, mid: f.camera.eye.add(fwd.scale(middle)), wide: (half * half + (end - middle) * (end - middle)).sqrt() * 1.13 + 2.0, ..e.clone() }
 }
 /// True when a box may be seen, or may throw a shadow into view.
 fn Eye.sees(e: Eye, x: f32, z: f32, size: f32, lo: f32, hi: f32) -> bool {
@@ -387,7 +392,7 @@ pub fn View.update(mut v: View, mut m: Map, f: gfx.Frame) needs { rhi.Host } {
         v.dark = true
     }
     let first = first_range(v.desc)
-    let u: Vec<f32> = [v.origin, v.origin, v.cell, v.n.to_f32(), v.near.cell, if v.near.on { 1.0 } else { 0.0 }, if v.desc.bumps > 0.0 { CRAG } else { 0.0 }, 0.0, first, v.desc.spacing, v.desc.bumps, if v.desc.mirror { 1.0 } else { 0.0 }, sun.x, std.f32.max(sun.y, 0.001), sun.z, 0.0, v.near.x, v.near.z, v.near.ready, v.sea]
+    let u: Vec<f32> = [v.origin, v.origin, v.cell, v.n.to_f32(), v.near.cell, if v.near.on { 1.0 } else { 0.0 }, if v.desc.bumps > 0.0 && v.cell > HOLDS { CRAG } else { 0.0 }, LIFT, first, v.desc.spacing, v.desc.bumps, if v.desc.mirror { 1.0 } else { 0.0 }, sun.x, std.f32.max(sun.y, 0.001), sun.z, 0.0, v.near.x, v.near.z, v.near.ready, v.sea]
     for k in 0..8u32 {
         let c = math.Vec3.splat(0.2)
         for t in v.tints { if t.ground == k { c = t.color } }

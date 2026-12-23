@@ -1,0 +1,441 @@
+/// The shape of the gorge as formulas: river, banks, path, log bridge, cliffs. Metres; the river runs from the fall at
+/// z = -66 towards +z, and +x is the right bank when looking upstream.
+namespace show_jungle
+
+fn v3(x: f32, y: f32, z: f32) -> math.Vec3 { math.Vec3 { x, y, z } }
+fn sat(x: f32) -> f32 { x.clamp(0.0, 1.0) }
+fn mix(a: f32, b: f32, t: f32) -> f32 { a + (b - a) * t }
+fn step_to(a: f32, b: f32, x: f32) -> f32 {
+    let t = sat((x - a) / (b - a))
+    t * t * (3.0 - 2.0 * t)
+}
+@overflow(wrap) fn hash(x: u32) -> u32 {
+    let h = x * 747796405u32 + 2891336453u32
+    h = ((h >> ((h >> 28) + 4)) ^ h) * 277803737u32
+    (h >> 22) ^ h
+}
+@overflow(wrap) fn hash3(x: i32, y: i32, z: i32) -> f32 {
+    let h = hash(hash(hash((x + 100000).to_u32()) ^ ((y + 100000).to_u32() * 0x9e3779b9u32)) ^ ((z + 100000).to_u32() * 0x85ebca6bu32))
+    (h >> 8).to_f32() / 16777216.0
+}
+/// Seeded random numbers, the same everywhere.
+@derive(Copy) struct Dice { s: u32 }
+@overflow(wrap) fn Dice.next(mut d: Dice) -> f32 {
+    d.s = hash(d.s + 0x5bd1e995u32)
+    (d.s >> 8).to_f32() / 16777216.0
+}
+fn Dice.span(mut d: Dice, a: f32, b: f32) -> f32 { a + (b - a) * d.next() }
+
+/// Smooth noise in space, 0..1.
+fn noise(p: math.Vec3) -> f32 {
+    let (i, j, k) = (p.x.floor(), p.y.floor(), p.z.floor())
+    let (x, y, z) = (p.x - i, p.y - j, p.z - k)
+    let (u, v, w) = (x * x * (3.0 - 2.0 * x), y * y * (3.0 - 2.0 * y), z * z * (3.0 - 2.0 * z))
+    let (a, b, c) = (i.to_i32(), j.to_i32(), k.to_i32())
+    let f = mix(mix(hash3(a, b, c), hash3(a + 1, b, c), u), mix(hash3(a, b + 1, c), hash3(a + 1, b + 1, c), u), v)
+    let g = mix(mix(hash3(a, b, c + 1), hash3(a + 1, b, c + 1), u), mix(hash3(a, b + 1, c + 1), hash3(a + 1, b + 1, c + 1), u), v)
+    mix(f, g, w)
+}
+fn fbm(p: math.Vec3, octaves: u32) -> f32 {
+    let (s, a, q, t) = (0.0f32, 0.5f32, p, 0.0f32)
+    for _k in 0..octaves {
+        s += noise(q) * a
+        t += a
+        a *= 0.5
+        q = v3(q.x * 1.6 + q.z * 1.2 + 3.1, q.y * 2.0 + 7.3, q.z * 1.6 - q.x * 1.2 + 1.7)
+    }
+    s / t
+}
+fn flat_fbm(x: f32, z: f32, octaves: u32) -> f32 { fbm(v3(x, 0.5, z), octaves) }
+
+const FALL_X: f32 = 3.5
+const FALL_Z: f32 = -66.0
+const POOL_Z: f32 = -54.0
+/// Where the river's middle is.
+fn river_x(z: f32) -> f32 {
+    let k = step_to(-46.0, -22.0, z)
+    mix(2.0, (z * 0.052 + 0.9).sin() * 4.6 + (z * 0.117).sin() * 1.7, k)
+}
+fn river_half(z: f32) -> f32 { 5.4 + 1.3 * (z * 0.083 + 1.0).sin() + 7.5 * step_to(-38.0, -52.0, z) }
+/// Height of the water's face. The shaders hold the same formula.
+fn water_at(z: f32) -> f32 { -0.012 * z + 0.95 * step_to(-14.0, -21.0, z) + 0.28 * step_to(13.0, 9.0, z) }
+
+/// The climbing path: x, y, z of its middle. It leaves the river on the left bank and ends at the log.
+const PATH: [[f32; 3]; 9] = [[-7.0, 0.7, 16.0], [-10.5, 1.1, 9.0], [-13.0, 2.0, 1.0], [-14.2, 3.4, -8.0], [-14.4, 5.0, -16.0], [-13.4, 6.3, -24.0], [-12.2, 7.0, -30.0], [-10.6, 7.2, -34.0], [-9.4, 7.2, -36.5]]
+/// From the log's far end to the shrine over the pool.
+const LEDGE: [[f32; 3]; 5] = [[11.6, 7.2, -35.6], [13.4, 7.4, -38.0], [14.6, 7.9, -42.0], [14.9, 8.4, -46.0], [13.8, 8.6, -49.0]]
+const LOG_A: math.Vec3 = math.Vec3 { x: -10.8, y: 6.50, z: -36.8 }
+const LOG_B: math.Vec3 = math.Vec3 { x: 13.0, y: 6.62, z: -35.4 }
+const LOG_R: f32 = 0.86
+const SHRINE: math.Vec3 = math.Vec3 { x: 12.9, y: 8.6, z: -50.0 }
+
+/// Distance to a path in plan, and its height there.
+fn along(p: [[f32; 3]], x: f32, z: f32) -> (f32, f32) {
+    let (best, high) = (1000.0f32, 0.0f32)
+    for i in 1..p.len() {
+        let (a, b) = (p[i - 1], p[i])
+        let (dx, dz) = (b[0] - a[0], b[2] - a[2])
+        let t = sat(((x - a[0]) * dx + (z - a[2]) * dz) / (dx * dx + dz * dz))
+        let (ex, ez) = (x - a[0] - dx * t, z - a[2] - dz * t)
+        let d = (ex * ex + ez * ez).sqrt()
+        if d < best {
+            best = d
+            high = mix(a[1], b[1], t)
+        }
+    }
+    (best, high)
+}
+/// How far the walls stand from the middle line.
+fn wall_half(z: f32, side: f32) -> f32 { 19.5 + 2.6 * (z * 0.06 + side * 2.0).sin() + 1.4 * (z * 0.15 + side).sin() + 9.0 * step_to(20.0, 70.0, z) }
+
+/// Where a way runs at `z`, across the gorge, and how high.
+fn way_at(p: [[f32; 3]], z: f32) -> Option<(f32, f32)> {
+    for i in 1..p.len() {
+        let (a, b) = (p[i - 1], p[i])
+        if z <= a[2] && z >= b[2] {
+            let t = (a[2] - z) / (a[2] - b[2])
+            return .Some((mix(a[0], b[0], t), mix(a[1], b[1], t)))
+        }
+    }
+    .None
+}
+/// Height of the walkable ground, small bumps included.
+fn ground_at(x: f32, z: f32) -> f32 {
+    let w = water_at(z)
+    let d = (x - river_x(z)).abs() - river_half(z) + (flat_fbm(x * 0.3, z * 0.3, 2) - 0.5) * 2.2
+    let bump = flat_fbm(x * 0.42, z * 0.42, 4) - 0.5
+    let h = if d < 0.0 {
+        let deep = 0.62 + 1.1 * step_to(-42.0, -54.0, z) - 0.24 * step_to(-24.0, -12.0, z) * step_to(-4.0, -12.0, z)
+        w - deep * sat(-d / 2.6).pow(0.7) + bump * 0.34
+    } else {
+        // A strip of mud, then uneven forest floor rising to the foot of the walls.
+        let s = step_to(1.2, 13.0, d)
+        w + 0.05 + 0.34 * step_to(0.0, 2.2, d) + s * 1.5 + bump * (0.12 + 1.3 * step_to(1.0, 6.0, d))
+    }
+    let foot = x.abs() - wall_half(z, if x < 0.0 { -1.0 } else { 1.0 })
+    h += 3.2 * step_to(-6.0, 1.0, foot) * (0.6 + 0.8 * flat_fbm(x * 0.2 + 9.0, z * 0.2, 2))
+    // Benches carry the path and the ledge along the walls.
+    for q in [(0u32, 1.55f32, 4.2f32), (1, 1.9, 4.4)] {
+        let (e, y) = if q.0 == 0 { along(PATH, x, z) } else { along(LEDGE, x, z) }
+        // The edge is broken, never a ruler's line.
+        e += (flat_fbm(x * 0.9 + 5.0, z * 0.9, 3) - 0.5) * 2.4 * step_to(1.0, 1.8, e)
+        let up = y + bump * 0.16
+        let wall_side = if q.0 == 0 { x < river_x(z) - 6.0 } else { x > 8.0 }
+        let k = 1.0 - step_to(q.1, q.2, e)
+        if up > h { h = mix(h, up, k) } else { h = mix(h, up, 1.0 - step_to(q.1, q.1 + 1.6, e)) }
+        // Behind the path the bench runs on to the wall.
+        if wall_side && x.abs() > 13.0 && y > 1.5 && e < 9.0 && e > q.1 { h = std.f32.max(h, y + (e - q.1) * 0.35 + bump * 0.5) }
+    }
+    h
+}
+
+/// Point of the wall that follows the gorge round: `s` metres along it from the left mouth, `y` metres up.
+struct Wall { left: f32, turn: f32, total: f32 }
+const MOUTH: f32 = 96.0
+fn Wall.new() -> Wall {
+    let left = MOUTH - POOL_Z
+    let turn = 17.5 * std.f32.PI
+    Wall { left, turn, total: left * 2.0 + turn }
+}
+/// Foot of the wall in plan and the direction out of the gorge.
+fn Wall.plan(w: Wall, s: f32) -> (math.Vec3, math.Vec3) {
+    if s < w.left {
+        let z = MOUTH - s
+        let k = step_to(-30.0, POOL_Z, z)
+        return (v3(-mix(wall_half(z, -1.0), 17.5, k), 0.0, z), v3(-1.0, 0.0, 0.0))
+    }
+    if s > w.left + w.turn {
+        let z = POOL_Z + (s - w.left - w.turn)
+        let k = step_to(-30.0, POOL_Z, z)
+        return (v3(mix(wall_half(z, 1.0), 17.5, k), 0.0, z), v3(1.0, 0.0, 0.0))
+    }
+    let a = (s - w.left) / 17.5
+    let o = v3(-a.cos(), 0.0, -a.sin())
+    (v3(o.x * 17.5, 0.0, POOL_Z + o.z * 14.0), o)
+}
+/// Height of the rim. Low on the right near the mouth so that the sun gets in.
+fn Wall.top(w: Wall, s: f32) -> f32 {
+    let (p, o) = w.plan(s)
+    let right = step_to(0.0, 0.7, o.x)
+    let base = mix(44.0, mix(38.0, 21.0, step_to(-48.0, -6.0, p.z)), right)
+    let notch = step_to(6.5, 2.6, (p.x - FALL_X).abs()) * step_to(-0.6, -0.8, o.z)
+    base + (noise(v3(s * 0.09, 2.0, 0.0)) - 0.5) * 9.0 + (noise(v3(s * 0.31, 5.0, 0.0)) - 0.5) * 3.0 - notch * (base - 35.0 + (noise(v3(s * 0.09, 2.0, 0.0)) - 0.5) * 9.0 + (noise(v3(s * 0.31, 5.0, 0.0)) - 0.5) * 3.0)
+}
+/// The temple's face, in the turn left of the fall.
+const TEMPLE: math.Vec3 = math.Vec3 { x: -9.6, y: 17.0, z: -65.0 }
+const TEMPLE_YAW: f32 = 0.52
+fn Wall.at(w: Wall, s: f32, y: f32) -> math.Vec3 {
+    let (p, o) = w.plan(s)
+    let q = v3(p.x * 0.13, y * 0.05, p.z * 0.13)
+    // Beds of rock: each steps back from the one below and hangs over it a little.
+    let bend = y + (noise(v3(s * 0.045, 1.0, 3.0)) - 0.5) * 6.0 + (noise(v3(s * 0.2, 4.0, 3.0)) - 0.5) * 1.2
+    let bed = bend / 5.6
+    let k = bed - bed.floor()
+    let wide = 0.5 + 1.3 * hash3(bed.floor().to_i32(), (s * 0.06).floor().to_i32(), 7)
+    let back = bed.floor() * 0.75 + wide * step_to(0.86, 1.0, k) - 0.9 * step_to(0.55, 0.86, k) * (1.0 - step_to(0.9, 1.0, k))
+    // Buttresses and gullies running down, then rough breaks.
+    let ribs = (noise(v3(s * 0.11, y * 0.012, 9.0)) - 0.5) * 6.5 + (0.5 - (noise(v3(s * 0.34, y * 0.03, 2.0)) - 0.5).abs() * 2.0) * 1.5
+    let rough = (fbm(q.scale(3.0), 3) - 0.5) * 3.4 + (fbm(v3(p.x * 1.1, y * 0.9, p.z * 1.1), 2) - 0.5) * 0.9
+    let out = back + ribs + rough
+    let notch = step_to(7.5, 2.8, (p.x - FALL_X).abs()) * step_to(-0.6, -0.8, o.z)
+    // Behind the falling water the rock is hollowed and smooth.
+    out = mix(out, 0.8 + 1.6 * step_to(26.0, 4.0, y) + rough * 0.5, notch)
+    let r = p.add(o.scale(out))
+    // No bulge hangs over the ways: whoever walks there, and who looks on from behind, needs room.
+    if o.x.abs() > 0.9 { if (if r.x < 0.0 { way_at(PATH, r.z) } else { way_at(LEDGE, r.z) }) is .Some(q) {
+        let room = q.0.abs() + 2.3 + rough * 0.25
+        let short = room - r.x.abs()
+        if short > 0.0 { r.x += o.x.signum() * short * step_to(q.1 - 2.5, q.1 - 0.5, y) * step_to(q.1 + 9.0, q.1 + 5.5, y) }
+    } }
+    // A flat face is cut for the temple.
+    let across = (r.x - TEMPLE.x) * TEMPLE_YAW.cos() - (r.z - TEMPLE.z) * TEMPLE_YAW.sin()
+    let cut = step_to(10.5, 8.6, across.abs()) * step_to(TEMPLE.y - 1.8, TEMPLE.y - 0.2, y) * step_to(TEMPLE.y + 17.5, TEMPLE.y + 15.5, y)
+    let n = v3(TEMPLE_YAW.sin(), 0.0, TEMPLE_YAW.cos())
+    let deep = r.sub(TEMPLE).dot(n)
+    if cut > 0.0 && deep.abs() < 13.0 {
+        // Behind the doorway a passage goes on into the dark.
+        let back = -1.2 - 7.0 * step_to(2.6, 1.6, across.abs()) * step_to(TEMPLE.y + 8.5, TEMPLE.y + 7.0, y) * step_to(TEMPLE.y + 0.2, TEMPLE.y + 1.2, y)
+        r = r.add(n.scale((back - deep) * cut))
+    }
+    v3(r.x, y, r.z)
+}
+
+/// Metres from `p` to the rock along the way out of the gorge; negative inside the rock.
+fn Wall.room(w: Wall, p: math.Vec3) -> f32 {
+    let (dx, dz) = (p.x / 17.5, (p.z - POOL_Z) / 14.0)
+    let s = if p.z >= POOL_Z { if p.x < 0.0 { MOUTH - p.z } else { w.left + w.turn + p.z - POOL_Z } } else { w.left + (-dz).atan2(-dx) * 17.5 }
+    let (_, out) = w.plan(s)
+    let least: f32 = 1000.0
+    for along in [-0.6f32, 0.0, 0.6] { least = std.f32.min(least, w.at(s + along, p.y).sub(p).dot(out)) }
+    least
+}
+/// True where a body whose feet are at `p` stands clear of the rock.
+fn Wall.clear_of(w: Wall, p: math.Vec3) -> bool { w.room(p.add(v3(0.0, 0.5, 0.0))) >= 0.45 && w.room(p.add(v3(0.0, 1.5, 0.0))) >= 0.45 }
+/// How much of the way from `from` to `to`, 0..1, is free before it comes near the rock.
+fn Wall.free(w: Wall, from: math.Vec3, to: math.Vec3) -> f32 {
+    let before = w.room(from) - 0.3
+    if before < 0.0 { return 0.0 }
+    for k in 1..=14u32 {
+        let after = w.room(from.lerp(to, k.to_f32() / 14.0)) - 0.3
+        if after < 0.0 { return (k.to_f32() - 1.0 + before / (before - after)) / 14.0 }
+        before = after
+    }
+    1.0
+}
+/// The same for a boulder at `r`, `r.w` metres big. One that `from` touches does not count.
+fn past(r: math.Vec4, from: math.Vec3, to: math.Vec3) -> f32 {
+    // As if it were a ball: boulders are a little flat.
+    let (o, high) = (v3(r.x, r.y + r.w * 0.12, r.z), v3(1.0, 1.25, 1.0))
+    let (a, b) = (from.sub(o).mul(high), to.sub(o).mul(high))
+    let way = b.sub(a)
+    let (size, near, far) = (way.dot(way), a.dot(way), a.dot(a) - (r.w * 1.1 + 0.15) * (r.w * 1.1 + 0.15))
+    let root = near * near - size * far
+    if far <= 0.0 || near >= 0.0 || root <= 0.0 { return 1.0 }
+    std.f32.min((-near - root.sqrt()) / size, 1.0)
+}
+test "a boulder ends the view behind it" {
+    let r = math.Vec4 { x: 0.0, y: 1.0, z: 0.0, w: 1.0 }
+    assert (past(r, v3(-5.0, 1.0, 0.0), v3(5.0, 1.0, 0.0)) - 0.375).abs() < 0.02
+    assert past(r, v3(-5.0, 1.0, 0.0), v3(-2.0, 1.0, 0.0)) == 1.0
+    assert past(r, v3(-5.0, 4.0, 0.0), v3(5.0, 4.0, 0.0)) == 1.0
+    assert past(r, v3(5.0, 1.0, 0.0), v3(9.0, 1.0, 0.0)) == 1.0
+}
+test "the rock leaves the ways free and nobody can walk through it" {
+    let w = Wall.new()
+    for p in PATH { assert w.clear_of(v3(p[0], p[1], p[2])) }
+    for p in LEDGE { assert w.clear_of(v3(p[0], p[1], p[2])) }
+    assert w.clear_of(v3(SHRINE.x + 0.35, 8.6, SHRINE.z + 1.25))
+    // The land ends 33 metres from the middle.
+    let gaps: Vec<(f32, i32)> = []
+    for z in -61i32..34 { for x in [-32.0f32, 32.0] { if w.clear_of(v3(x, ground_at(x, z.to_f32()), z.to_f32())) { gaps.push((x, z)) } } }
+    assert gaps.len() == 0
+    // Wherever somebody stands on the way, the camera stays out of the rock on every side.
+    for p in PATH { for k in 0..12 {
+        let a = k.to_f32() / 12.0 * std.f32.TAU
+        let from = v3(p[0], p[1] + 1.45, p[2])
+        let to = from.add(v3(a.sin() * 7.0, 0.5, a.cos() * 7.0))
+        assert w.room(from.lerp(to, w.free(from, to))) > 0.1
+    } }
+}
+
+/// Vertices for the stone shader: position, normal, uv, four weights and four looks.
+pub struct Slab {
+    pub v: Vec<f32> = []
+    pub extra: Vec<u32> = []
+    pub ix: Vec<u32> = []
+}
+/// What the stone shader does with a vertex.
+const CLIFF: f32 = 0.0
+const FLOOR: f32 = 1.0
+const BOULDER: f32 = 2.0
+const CARVED: f32 = 3.0
+const TIMBER: f32 = 4.0
+fn byte4(a: f32, b: f32, c: f32, d: f32) -> u32 { (sat(a) * 255.0 + 0.5).to_u32() | (sat(b) * 255.0 + 0.5).to_u32() << 8 | (sat(c) * 255.0 + 0.5).to_u32() << 16 | (sat(d) * 255.0 + 0.5).to_u32() << 24 }
+/// `w` are weights the kind reads its own way, `look` is kind, shade, tint, wet.
+fn Slab.put(mut b: Slab, p: math.Vec3, n: math.Vec3, uv: (f32, f32), w: [f32; 4], kind: f32, shade: f32, tint: f32, wet: f32) -> u32 {
+    let i = (b.v.len() / 8).to_u32()
+    for f in [p.x, p.y, p.z, n.x, n.y, n.z, uv.0, uv.1] { b.v.push(f) }
+    b.extra.push(byte4(w[0], w[1], w[2], w[3]))
+    b.extra.push(byte4(kind / 255.0, shade, tint, wet))
+    i
+}
+fn Slab.tri(mut b: Slab, i: u32, j: u32, k: u32) {
+    b.ix.push(i)
+    b.ix.push(j)
+    b.ix.push(k)
+}
+fn Slab.pos(b: Slab, i: u32) -> math.Vec3 { v3(b.v[i.to_u64() * 8], b.v[i.to_u64() * 8 + 1], b.v[i.to_u64() * 8 + 2]) }
+/// Smooth normals for the vertices from `first` on, whose triangles start at `from`.
+fn Slab.smooth(mut b: Slab, first: u32, from: u64) {
+    let n = b.v.len() / 8 - first.to_u64()
+    let acc: Vec<math.Vec3> = Vec.filled(n, math.Vec3.ZERO)
+    let t = from
+    while t < b.ix.len() {
+        let (i, j, k) = (b.ix[t], b.ix[t + 1], b.ix[t + 2])
+        let f = b.pos(j).sub(b.pos(i)).cross(b.pos(k).sub(b.pos(i)))
+        for q in [i, j, k] { acc[(q - first).to_u64()] = acc[(q - first).to_u64()].add(f) }
+        t += 3
+    }
+    for q in 0..n {
+        let m = acc[q].normalize_or_zero()
+        let at = (first.to_u64() + q) * 8 + 3
+        b.v[at] = m.x
+        b.v[at + 1] = m.y
+        b.v[at + 2] = m.z
+    }
+}
+
+/// The floor of the gorge from `z0` to `z1`, `cell` metres fine. Weights: mud, moss, gravel, path.
+fn floor_slab(land: geo.Heights, z0: f32, z1: f32, cell: f32) -> Slab {
+    let b = Slab {}
+    let nx = (60.0 / cell).to_u32()
+    // One row more than its share, tucked under the next piece, closes the seam.
+    let nz = ((z1 - z0) / cell).ceil().to_u32() + 1
+    for j in 0..=nz { for i in 0..=nx {
+        let (x, z) = (-30.0 + i.to_f32() * cell, z0 + j.to_f32() * cell)
+        let y = land.height(x, z) - if j + 1 >= nz { 0.05 } else { 0.0 }
+        let e = 0.3f32
+        let n = v3(land.height(x - e, z) - land.height(x + e, z), 2.0 * e, land.height(x, z - e) - land.height(x, z + e)).normalize_or_zero()
+        let above = y - water_at(z)
+        let (pd, py) = along(PATH, x, z)
+        let (ld, ly) = along(LEDGE, x, z)
+        let trod = std.f32.max(step_to(1.5, 0.5, pd) * step_to(1.5, 0.5, (y - py).abs()), step_to(1.7, 0.6, ld) * step_to(1.5, 0.5, (y - ly).abs()))
+        let mud = step_to(0.75, 0.25, above) * step_to(-0.35, 0.02, above)
+        let moss = sat(flat_fbm(x * 0.5 + 40.0, z * 0.5, 3) * 2.6 - 0.9) * step_to(0.2, 0.9, above)
+        let gravel = step_to(0.06, -0.16, above)
+        let _ = b.put(v3(x, y, z), n, (x, z), [mud, moss, gravel, trod], FLOOR, 1.0, noise(v3(x * 0.2, 0.0, z * 0.2)), step_to(0.5, 0.0, above))
+    } }
+    let w = nx + 1
+    for j in 0..nz { for i in 0..nx {
+        let a = j * w + i
+        b.tri(a, a + w, a + 1)
+        b.tri(a + 1, a + w, a + w + 1)
+    } }
+    b
+}
+/// The wall between `s0` and `s1`, with the rim and a strip of the plateau behind it.
+fn wall_slab(w: Wall, s0: f32, s1: f32, cell: f32) -> Slab {
+    let b = Slab {}
+    let ns = ((s1 - s0) / cell).ceil().to_u32()
+    let rows = (50.0 / (cell * 1.05)).to_u32()
+    let over: [f32; 6] = [1.0, 2.6, 6.0, 12.0, 24.0, 44.0]
+    let width = rows + 1 + over.len().to_u32()
+    for i in 0..=ns {
+        let s = mix(s0, s1, i.to_f32() / ns.to_f32())
+        let top = w.top(s)
+        let (_, o) = w.plan(s)
+        let edge = w.at(s, top)
+        for j in 0..=rows {
+            let y = mix(-1.5, top, j.to_f32() / rows.to_f32())
+            let p = w.at(s, y)
+            let deep = sat(0.62 + 0.38 * step_to(-1.0, 10.0, y))
+            let _ = b.put(p, o, (s, y), [0.0, 0.0, 0.0, 0.0], CLIFF, deep, noise(v3(s * 0.05, y * 0.08, 1.0)), step_to(7.0, 2.0, (p.x - FALL_X).abs()) * step_to(-55.0, -60.0, p.z))
+        }
+        for d in over { 
+            let q = edge.add(o.scale(d))
+            let rise = d * 0.22 + (noise(v3(q.x * 0.12, 3.0, q.z * 0.12)) - 0.35) * std.f32.min(d, 8.0) * 0.7
+            let _ = b.put(v3(q.x, top + rise * (1.0 - 0.9 * step_to(6.0, 2.5, (edge.x - FALL_X).abs()) * step_to(-55.0, -60.0, edge.z)), q.z), math.Vec3.Y, (s, top + d), [0.0, 1.0, 0.0, 0.0], CLIFF, 1.0, 0.5, 0.0)
+        }
+    }
+    for i in 0..ns { for j in 0..width - 1 {
+        let a = i * width + j
+        b.tri(a, a + 1, a + width)
+        b.tri(a + 1, a + width + 1, a + width)
+    } }
+    // The triangles' own side decides which way is out: the normals must look into the gorge.
+    b.smooth(0, 0)
+    b
+}
+/// A weathered boulder about `r` metres across, half sunk where it stands.
+fn boulder(mut b: Slab, at: math.Vec3, r: math.Vec3, seed: u32, rings: u32) {
+    let first = (b.v.len() / 8).to_u32()
+    let from = b.ix.len()
+    let segs = rings * 2
+    let off = v3(seed.to_f32() * 3.7, seed.to_f32() * 1.3, 4.0)
+    for j in 0..=rings { for i in 0..=segs {
+        let (t, a) = (j.to_f32() / rings.to_f32() * std.f32.PI, (i % segs).to_f32() / segs.to_f32() * std.f32.TAU)
+        let d = v3(t.sin() * a.cos(), t.cos(), t.sin() * a.sin())
+        // Flat breaks: the ball is cut by a few planes.
+        let k = 1.0f32
+        for q in 0..9u32 {
+            let c = v3(hash3(q.to_i32(), seed.to_i32(), 1) - 0.5, hash3(q.to_i32(), seed.to_i32(), 2) - 0.4, hash3(q.to_i32(), seed.to_i32(), 3) - 0.5).normalize_or_zero()
+            let e = d.dot(c)
+            let cut = 0.62 + 0.3 * hash3(q.to_i32(), seed.to_i32(), 4)
+            if e > 0.01 { k = std.f32.min(k, cut / e) }
+        }
+        let rough = (fbm(d.scale(2.2).add(off), 3) - 0.5) * 0.35 + (fbm(d.scale(7.0).add(off), 2) - 0.5) * 0.09
+        let p = d.scale(k + rough)
+        let q = at.add(v3(p.x * r.x, p.y * r.y, p.z * r.z))
+        let _ = b.put(q, d, (i.to_f32() / segs.to_f32() * 3.0, j.to_f32() / rings.to_f32() * 2.0), [0.0, 0.0, 0.0, 0.0], BOULDER, sat(0.55 + 0.5 * (d.y + 0.4)), hash3(seed.to_i32(), 3, 9), 0.0)
+    } }
+    let w = segs + 1
+    for j in 0..rings { for i in 0..segs {
+        let a = first + j * w + i
+        b.tri(a, a + 1, a + w)
+        b.tri(a + 1, a + w + 1, a + w)
+    } }
+    b.smooth(first, from)
+    // The seam's two edges share their normals.
+    for j in 0..=rings {
+        let (p, q) = ((first + j * w).to_u64() * 8 + 3, (first + j * w + segs).to_u64() * 8 + 3)
+        let n = v3(b.v[p] + b.v[q], b.v[p + 1] + b.v[q + 1], b.v[p + 2] + b.v[q + 2]).normalize_or_zero()
+        for c in [p, q] {
+            b.v[c] = n.x
+            b.v[c + 1] = n.y
+            b.v[c + 2] = n.z
+        }
+    }
+}
+/// A trunk or root along points with radii. `knots` roughens it; `flat` makes mossy tops for walking on.
+fn timber(mut b: Slab, path: [math.Vec3], r: [f32], sides: u32, knots: f32, seed: u32, wet: f32) {
+    let first = (b.v.len() / 8).to_u32()
+    let from = b.ix.len()
+    let n = path.len()
+    let along = 0.0f32
+    let u0 = path[1].sub(path[0]).cross(if path[1].sub(path[0]).normalize_or_zero().y.abs() > 0.9 { math.Vec3.X } else { math.Vec3.Y }).normalize_or_zero()
+    for i in 0..n {
+        let d = path[std.num.min(i + 1, n - 1)].sub(path[if i == 0 { 0 } else { i - 1 }]).normalize_or_zero()
+        let u = u0.sub(d.scale(u0.dot(d))).normalize_or_zero()
+        let v = d.cross(u)
+        if i > 0 { along += path[i].distance(path[i - 1]) }
+        for k in 0..=sides {
+            let a = (k % sides).to_f32() / sides.to_f32() * std.f32.TAU
+            let o = u.scale(a.cos()).add(v.scale(a.sin()))
+            let bump = 1.0 + knots * (fbm(v3(a.cos() * 1.5 + seed.to_f32(), along * 0.55, a.sin() * 1.5), 3) - 0.5)
+            let _ = b.put(path[i].add(o.scale(r[i] * bump)), o, (k.to_f32() / sides.to_f32() * std.f32.max((r[0] * 4.0).round(), 1.0), along * 0.5), [0.0, 0.0, 0.0, 0.0], TIMBER, 1.0, hash3(seed.to_i32(), 1, 2), wet)
+        }
+    }
+    let w = sides + 1
+    for i in 0..(n - 1).to_u32() { for k in 0..sides {
+        let a = first + i * w + k
+        b.tri(a, a + w, a + 1)
+        b.tri(a + 1, a + w, a + w + 1)
+    } }
+    // Broken ends.
+    for e in [0u64, n - 1] {
+        let c = b.put(path[e], path[e].sub(path[if e == 0 { 1 } else { n - 2 }]).normalize_or_zero(), (0.5, 0.0), [1.0, 0.0, 0.0, 0.0], TIMBER, 0.45, 0.5, wet)
+        let at = first + e.to_u32() * w
+        for k in 0..sides { if e == 0 { b.tri(c, at + k, at + k + 1) } else { b.tri(c, at + k + 1, at + k) } }
+    }
+    b.smooth(first, from)
+}

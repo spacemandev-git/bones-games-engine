@@ -27,7 +27,7 @@ pub struct Game {
     editor: Option<scene.Editor> = Option.None
     built: Option<scene.Built> = Option.None
     land: Land = Land {}
-    /// Batch models by what they are made of; kept for the whole run.
+    /// Batch models by what they are made of. Those a rebuild has no use for are removed.
     models: Map<str, u32> = Map.new()
     ground: Option<u32> = Option.None
     ground_key: str = ""
@@ -56,6 +56,8 @@ fn file_of(name: str) -> str needs { rhi.Plat } {
 pub fn init() -> Game needs { rhi.Host, rhi.Plat } {
     let a = app.App.open("Bones scenes", 1280, 720)
     let f = gfx.Frame.new()
+    f.set_sky(gfx.Sky { wgsl: gfx.SKY_PAINTED })
+    f.post = gfx.Post { contrast: 1.12, saturation: 1.15, highlights: 0.85 }
     let name = app.env("SCENE") ?? "courtyard"
     let g = Game { app: a, batch: gfx.Batch.new(f), pools: Pools.new(f), frame: f, schemas: scene.Schemas.standard(), file: scene.Watch.new(file_of(name)) }
     for i in 0..SCENES.len() { if SCENES[i] == name { g.which = i } }
@@ -122,6 +124,7 @@ fn Game.rebuild(mut g: Game) needs { rhi.Host, rhi.Plat } {
     g.make_ground(b)
     g.draws.clear()
     let carried = g.find_movers(b.flat)
+    let had = std.mem.replace(mut g.models, Map.new())
     for i in 0..b.flat.items.len() {
         for q in b.solids.range(i.to_u32()).0..b.solids.range(i.to_u32()).1 {
             let s = b.solids.all[q]
@@ -129,20 +132,23 @@ fn Game.rebuild(mut g: Game) needs { rhi.Host, rhi.Plat } {
             // Bevels depend on the size, so a size is a part of what a model is.
             let size = g.schemas.vec(k, "size")
             let key = "${g.schemas.value(k, "kind")} ${scene.vec3_text(size)} ${g.schemas.value(k, "color")} ${g.schemas.value(k, "rough")} ${g.schemas.value(k, "metal")} ${g.schemas.value(k, "glow")} ${g.schemas.value(k, "alpha")}"
-            let model = g.models.get_cloned(key) ?? {
+            let model = g.models.get_cloned(key) ?? had.get_cloned(key) ?? {
                 let c = g.schemas.color(k, "color")
                 let alpha = g.schemas.num(k, "alpha")
                 let m = geo.Material { albedo: c, rough: g.schemas.num(k, "rough"), metal: g.schemas.num(k, "metal"), emissive: c.scale(g.schemas.num(k, "glow")), opacity: alpha, alpha: if alpha < 1.0 { .Blend } else { .Opaque } }
-                let made = g.batch.add_mesh(s.kind.mesh(size, if std.f32.max(size.x, size.z) > 0.6 { 40 } else { 16 }), m)
-                g.models.insert(key, made)
-                made
+                g.batch.add_mesh(s.kind.mesh(size, if std.f32.max(size.x, size.z) > 0.6 { 40 } else { 16 }), m)
             }
+            g.models.insert(key, model)
             // Neighbours never have quite the same colour.
             let v = 0.9 + 0.2 * scene.chance(i.to_u32(), s.block, 9)
             let warm = 0.97 + 0.06 * scene.chance(i.to_u32(), s.block, 10)
             g.draws.push(Draw { model, mover: carried[i], at: s.unit, tint: math.Vec4.new(v * warm, v, v / warm, 1.0) })
         }
     }
+    let unused: Vec<u32> = []
+    had.for_each { key, model => if !g.models.contains(key) { unused.push(model) } }
+    unused.sort()
+    for model in unused { g.batch.remove(model) }
     g.pools.load(b.flat, g.schemas)
     g.lens = lens_of(b, g.schemas)
     g.env = air_of(b.flat, g.schemas)
@@ -150,8 +156,8 @@ fn Game.rebuild(mut g: Game) needs { rhi.Host, rhi.Plat } {
     g.editor = .Some(e)
 }
 fn Game.make_ground(mut g: Game, b: scene.Built) needs { rhi.Host } {
-    if !g.land.on { 
-        g.ground = .None
+    if !g.land.on {
+        g.lose_ground()
         return
     }
     let paths: Vec<(math.Vec3, math.Vec3, f32)> = []
@@ -171,8 +177,13 @@ fn Game.make_ground(mut g: Game, b: scene.Built) needs { rhi.Host } {
         }
     }
     if key == g.ground_key { return }
+    g.lose_ground()
     g.ground_key = key
     g.ground = .Some(g.batch.add_mesh(g.land.mesh(a, c, paths), geo.Material { albedo: math.Vec3.ONE, rough: 0.95 }))
+}
+fn Game.lose_ground(mut g: Game) needs { rhi.Host } {
+    if g.ground.take() is .Some(m) { g.batch.remove(m) }
+    g.ground_key = ""
 }
 
 /// Collects scripts and lamps. Returns the mover of each item.

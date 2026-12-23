@@ -1,0 +1,207 @@
+/// Building flat-shaded shapes from triangles: every face keeps its own colour, a little different from its neighbours.
+namespace show_isle
+
+fn v3(x: f32, y: f32, z: f32) -> math.Vec3 { math.Vec3 { x, y, z } }
+const PI: f32 = 3.14159265
+fn mixf(a: f32, b: f32, t: f32) -> f32 { a + (b - a) * t }
+fn smooth(a: f32, b: f32, x: f32) -> f32 {
+    let t = ((x - a) / (b - a)).clamp(0.0, 1.0)
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// Seeded random numbers.
+struct Rand { s: u32 }
+@overflow(wrap) fn Rand.next(mut r: Rand) -> f32 {
+    r.s = r.s * 747796405 + 2891336453
+    let w = ((r.s >> ((r.s >> 28) + 4)) ^ r.s) * 277803737
+    ((w >> 22) ^ w).to_f32() / 4294967296.0
+}
+fn Rand.span(mut r: Rand, a: f32, b: f32) -> f32 { a + (b - a) * r.next() }
+fn Rand.pick(mut r: Rand, of: [u32]) -> u32 { of[std.num.min((r.next() * of.len().to_f32()).to_u64(), of.len() - 1)] }
+
+// What a face is made of; the shader knows these numbers.
+const CLOTH: u32 = 1
+const LEAF: u32 = 2
+const LAMP: u32 = 3
+const FLOWER: u32 = 6
+const CLOUD: u32 = 7
+const BRIGHT: u32 = 8
+
+struct Shape {
+    /// Six words a vertex: position, normal and occlusion, colour and weight, joints and kind.
+    v: Vec<u32> = []
+    m: math.Mat4 = math.Mat4.IDENTITY
+    stack: Vec<math.Mat4> = []
+    color: u32 = 0xffffff
+    /// How much the brightness and hue of faces differ.
+    vary: f32 = 0.05
+    kind: u32 = 0
+    /// Weight for wind, 0..1: a plane in finished space, `dot(xyz, p) + w`.
+    sway: math.Vec4 = math.Vec4 { x: 0.0, y: 0.0, z: 0.0, w: 0.0 }
+    /// Occlusion grows from `shade` at height `low` to open at `low + rise`.
+    low: f32 = -1000.0
+    rise: f32 = 1.0
+    shade: f32 = 0.45
+    ja: u32 = 0
+    jb: u32 = 0
+    /// Weight of the second joint: a plane like `sway`.
+    bend: math.Vec4 = math.Vec4 { x: 0.0, y: 0.0, z: 0.0, w: 0.0 }
+    rnd: Rand = Rand { s: 7 }
+}
+fn Shape.push(mut s: Shape, m: math.Mat4) {
+    s.stack.push(s.m)
+    s.m = s.m.mul(m)
+}
+fn Shape.pop(mut s: Shape) { if (try s.stack.pop()).ok() is .Some(m) { s.m = m } }
+fn Shape.shift(mut s: Shape, x: f32, y: f32, z: f32) { s.push(math.Mat4.from_translation(v3(x, y, z))) }
+fn Shape.stand(mut s: Shape, p: math.Vec3, yaw: f32) { s.push(math.Mat4.from_translation(p).mul(math.Mat4.from_rotation_y(yaw))) }
+/// Colour and kind of the faces that follow.
+fn Shape.ink(mut s: Shape, c: u32) {
+    s.color = c
+    s.kind = 0
+}
+fn Shape.ink_as(mut s: Shape, c: u32, kind: u32) {
+    s.color = c
+    s.kind = kind
+}
+fn byte(x: f32) -> u32 { (x.clamp(0.0, 1.0) * 255.0 + 0.5).to_u32() }
+fn snorm(x: f32) -> u32 {
+    let k = (x.clamp(-1.0, 1.0) * 127.0).round().to_i32()
+    if k < 0 { (k + 256).to_u32() } else { k.to_u32() }
+}
+fn plane(w: math.Vec4, p: math.Vec3) -> f32 { (w.x * p.x + w.y * p.y + w.z * p.z + w.w).clamp(0.0, 1.0) }
+fn Shape.tri(mut s: Shape, a: math.Vec3, b: math.Vec3, c: math.Vec3) {
+    let k = 1.0 + (s.rnd.next() - 0.5) * 2.0 * s.vary
+    let warm = (s.rnd.next() - 0.5) * s.vary
+    s.face(a, b, c, k, warm)
+}
+fn Shape.face(mut s: Shape, a: math.Vec3, b: math.Vec3, c: math.Vec3, k: f32, warm: f32) {
+    let q = [s.m.transform_point3(a), s.m.transform_point3(b), s.m.transform_point3(c)]
+    let n = q[1].sub(q[0]).cross(q[2].sub(q[0])).normalize_or_zero()
+    let nn = snorm(n.x) | (snorm(n.y) << 8) | (snorm(n.z) << 16)
+    let r = byte(((s.color >> 16) & 255).to_f32() / 255.0 * k * (1.0 + warm))
+    let g = byte(((s.color >> 8) & 255).to_f32() / 255.0 * k)
+    let bl = byte((s.color & 255).to_f32() / 255.0 * k * (1.0 - warm))
+    let rgb = r | (g << 8) | (bl << 16)
+    for p in q {
+        let ao = if s.low < -900.0 { 1.0 } else { mixf(s.shade, 1.0, smooth(0.0, 1.0, (p.y - s.low) / s.rise)) }
+        for w in [p.x.to_bits(), p.y.to_bits(), p.z.to_bits(), nn | (snorm(ao) << 24), rgb | (byte(plane(s.sway, p)) << 24), s.ja | (s.jb << 8) | (byte(plane(s.bend, p)) << 16) | (s.kind << 24)] { s.v.push(w) }
+    }
+}
+/// Four corners, counter-clockwise from outside; both halves share one tone.
+fn Shape.quad(mut s: Shape, a: math.Vec3, b: math.Vec3, c: math.Vec3, d: math.Vec3) {
+    let k = 1.0 + (s.rnd.next() - 0.5) * 2.0 * s.vary
+    let warm = (s.rnd.next() - 0.5) * s.vary
+    s.face(a, b, c, k, warm)
+    s.face(a, c, d, k * 1.012, warm)
+}
+/// A box around `c`; the top is `taper` times the size of the bottom.
+fn Shape.block(mut s: Shape, c: math.Vec3, size: math.Vec3, taper: f32) {
+    let (x, y, z) = (size.x * 0.5, size.y * 0.5, size.z * 0.5)
+    let (u, w) = (x * taper, z * taper)
+    let p = [v3(-x, -y, z), v3(x, -y, z), v3(x, -y, -z), v3(-x, -y, -z), v3(-u, y, w), v3(u, y, w), v3(u, y, -w), v3(-u, y, -w)]
+    let q = [c.add(e) for e in p]
+    for f in [(0u64, 1u64, 5u64, 4u64), (1, 2, 6, 5), (2, 3, 7, 6), (3, 0, 4, 7), (4, 5, 6, 7), (3, 2, 1, 0)] { s.quad(q[f.0], q[f.1], q[f.2], q[f.3]) }
+}
+fn Shape.box(mut s: Shape, x: f32, y: f32, z: f32, w: f32, h: f32, d: f32) { s.block(v3(x, y, z), v3(w, h, d), 1.0) }
+/// A skin over rings `(centre, radius x, radius z)` from bottom to top, with `n` sides; `turn` rotates the corners.
+fn Shape.loft(mut s: Shape, rings: [(math.Vec3, f32, f32)], n: u32, turn: f32) {
+    let at: Vec<math.Vec3> = []
+    for r in rings { for i in 0..n {
+        let a = turn - i.to_f32() / n.to_f32() * 2.0 * PI
+        at.push(v3(r.0.x + a.sin() * r.1, r.0.y, r.0.z + a.cos() * r.2))
+    } }
+    let k = n.to_u64()
+    for j in 0..rings.len() - 1 { for i in 0..k {
+        let (a, b) = (j * k + i, j * k + (i + 1) % k)
+        // Counter-clockwise seen from outside, since the corners run clockwise from above.
+        if rings[j + 1].1 + rings[j + 1].2 < 0.004 { s.tri(at[b], at[a], at[a + k]) } else if rings[j].1 + rings[j].2 < 0.004 { s.tri(at[a], at[a + k], at[b + k]) } else { s.quad(at[b], at[a], at[a + k], at[b + k]) }
+    } }
+    let last = rings.len() - 1
+    if rings[0].1 > 0.002 { for i in 0..k { s.tri(rings[0].0, at[i], at[(i + 1) % k]) } }
+    if rings[last].1 > 0.002 { for i in 0..k { s.tri(rings[last].0, at[last * k + (i + 1) % k], at[last * k + i]) } }
+}
+/// A matrix that turns +Y towards `d`.
+fn aim(from: math.Vec3, d: math.Vec3) -> math.Mat4 { math.Mat4.from_rotation_translation(math.Quat.from_rotation_arc(math.Vec3.Y, d.normalize_or_zero()), from) }
+/// A rod between two points.
+fn Shape.rod(mut s: Shape, a: math.Vec3, b: math.Vec3, r0: f32, r1: f32, n: u32) {
+    let d = b.sub(a)
+    s.push(aim(a, d))
+    s.loft([(v3(0.0, 0.0, 0.0), r0, r0), (v3(0.0, d.length(), 0.0), r1, r1)], n, 0.4)
+    s.pop()
+}
+/// A squashed, dented ball: 20 faces at level 0, 80 at level 1.
+fn Shape.ball(mut s: Shape, c: math.Vec3, r: math.Vec3, level: u32, dent: f32) {
+    let g: f32 = 1.618034
+    let q: Vec<math.Vec3> = []
+    for e in [(-1.0f32, g, 0.0f32), (1.0f32, g, 0.0f32), (-1.0f32, -g, 0.0f32), (1.0f32, -g, 0.0f32), (0.0f32, -1.0f32, g), (0.0f32, 1.0f32, g), (0.0f32, -1.0f32, -g), (0.0f32, 1.0f32, -g), (g, 0.0f32, -1.0f32), (g, 0.0f32, 1.0f32), (-g, 0.0f32, -1.0f32), (-g, 0.0f32, 1.0f32)] { q.push(v3(e.0, e.1, e.2).normalize_or_zero()) }
+    let f: Vec<u64> = [0u64, 11, 5, 0, 5, 1, 0, 1, 7, 0, 7, 10, 0, 10, 11, 1, 5, 9, 5, 11, 4, 11, 10, 2, 10, 7, 6, 7, 1, 8, 3, 9, 4, 3, 4, 2, 3, 2, 6, 3, 6, 8, 3, 8, 9, 4, 9, 5, 2, 4, 11, 6, 2, 10, 8, 6, 7, 9, 8, 1]
+    for _ in 0..level {
+        let next: Vec<u64> = []
+        let made: Map<u64, u64> = Map.new()
+        for t in 0..f.len() / 3 {
+            let mids: [u64; 3] = [0, 0, 0]
+            for e in 0u64..3 {
+                let (a, b) = (f[t * 3 + e], f[t * 3 + (e + 1) % 3])
+                let key = std.num.min(a, b) * 4096 + std.num.max(a, b)
+                if made.lookup(key) is .Some(m) { mids[e] = m } else {
+                    q.push(q[a].add(q[b]).normalize_or_zero())
+                    made.insert(key, q.len() - 1)
+                    mids[e] = q.len() - 1
+                }
+            }
+            for e in 0u64..3 { for i in [f[t * 3 + e], mids[e], mids[(e + 2) % 3]] { next.push(i) } }
+            for i in mids { next.push(i) }
+        }
+        f = next
+    }
+    let p: Vec<math.Vec3> = []
+    for e in q { p.push(c.add(e.mul(r).scale(1.0 + (s.rnd.next() - 0.5) * 2.0 * dent))) }
+    for t in 0..f.len() / 3 { s.tri(p[f[t * 3]], p[f[t * 3 + 1]], p[f[t * 3 + 2]]) }
+}
+/// Triangles over scattered points (Bowyer 1981, Watson 1981): three indices each, counter-clockwise from above.
+fn net(p: [math.Vec2]) -> Vec<u64> {
+    let q: Vec<math.Vec2> = [e for e in p]
+    let n = q.len()
+    for e in [(-900.0f32, -700.0f32), (900.0f32, -700.0f32), (0.0f32, 1300.0f32)] { q.push(math.Vec2.new(e.0, e.1)) }
+    // Triangle corners, then the centre and squared radius of the circle through them.
+    let t: Vec<(u64, u64, u64)> = [(n, n + 1, n + 2)]
+    let o: Vec<(f32, f32, f32)> = [circle(q[n], q[n + 1], q[n + 2])]
+    let edge: Vec<(u64, u64)> = []
+    for i in 0..n {
+        edge.clear()
+        let k: u64 = 0
+        while k < t.len() {
+            let (cx, cy, r) = o[k]
+            let (dx, dy) = (q[i].x - cx, q[i].y - cy)
+            if dx * dx + dy * dy < r {
+                let (a, b, c) = t[k]
+                for e in [(a, b), (b, c), (c, a)] {
+                    let twin = edge.len()
+                    for j in 0..edge.len() { if edge[j].0 == e.1 && edge[j].1 == e.0 { twin = j } }
+                    if twin < edge.len() { let _ = try edge.swap_remove(twin) } else { edge.push(e) }
+                }
+                let _ = try t.swap_remove(k)
+                let _ = try o.swap_remove(k)
+            } else { k += 1 }
+        }
+        for e in edge {
+            t.push((e.0, e.1, i))
+            o.push(circle(q[e.0], q[e.1], q[i]))
+        }
+    }
+    let out: Vec<u64> = []
+    for e in t { if e.0 < n && e.1 < n && e.2 < n {
+        let turn = (q[e.1].x - q[e.0].x) * (q[e.2].y - q[e.0].y) - (q[e.1].y - q[e.0].y) * (q[e.2].x - q[e.0].x)
+        if turn < 0.0 { for i in [e.0, e.1, e.2] { out.push(i) } } else { for i in [e.0, e.2, e.1] { out.push(i) } }
+    } }
+    out
+}
+fn circle(a: math.Vec2, b: math.Vec2, c: math.Vec2) -> (f32, f32, f32) {
+    let (bx, by, cx, cy) = (b.x - a.x, b.y - a.y, c.x - a.x, c.y - a.y)
+    let d = 2.0 * (bx * cy - by * cx)
+    if d.abs() < 1.0e-9 { return (0.0, 0.0, 1.0e12) }
+    let (bb, cc) = (bx * bx + by * by, cx * cx + cy * cy)
+    let (ux, uy) = ((cy * bb - by * cc) / d, (bx * cc - cx * bb) / d)
+    (a.x + ux, a.y + uy, ux * ux + uy * uy)
+}

@@ -1,0 +1,132 @@
+/// What wakes when the fires burn: gulls, a village, boats, ponies and answers from far away.
+namespace show_beacons
+
+struct Creature {
+    model: u32
+    rig: anim.Rig
+    pose: Vec<anim.Xf>
+    world: Vec<anim.Xf>
+    skin: Vec<math.Mat4>
+}
+fn Creature.new(model: u32, rig: anim.Rig) -> Creature {
+    Creature { model, rig: rig.clone(), pose: rig.rest.clone(), world: rig.rest.clone(), skin: Vec.filled(rig.skin.len(), math.Mat4.IDENTITY) }
+}
+fn Creature.show(mut a: Creature, mut b: gfx.Batch, at: anim.Xf) {
+    a.rig.palette(a.world, mut a.skin)
+    b.push_skinned(a.model, at.to_mat4(), a.skin)
+}
+struct Pony { body: Creature, phase: f32, angle: f32, radius: f32, speed: f32 = 0.0, tail: anim.Spring }
+
+pub struct Coast {
+    bird: anim.Bird
+    gulls: Vec<Creature>
+    beast: anim.Beast
+    ponies: Vec<Pony>
+    homes: Vec<math.Mat4>
+    m_home: u32
+    m_windows: u32
+    m_boat: u32
+    m_lantern: u32
+    /// Seconds since the first four fires were lit, and since the last; below 0 while they are dark.
+    since: [f32; 5] = [-1.0, -1.0, -1.0, -1.0, -1.0]
+    time: f32 = 0.0
+}
+const FIELD: (f32, f32) = (12.0, -92.0)
+/// Where others answer the last fire, nearest first.
+pub const ANSWERS: [(f32, f32); 7] = [(-285.0, -229.0), (96.0, 226.0), (232.0, 118.0), (168.0, 372.0), (350.0, 262.0), (-20.0, 470.0), (408.0, 440.0)]
+
+pub fn Coast.new(mut b: gfx.Batch, map: terrain.Map) -> Coast needs { rhi.Host, rhi.Plat, std.tasks.Tasks } fails { anim.Bad } {
+    let bird = anim.BirdDesc { span: 1.35, back: v3(0.34, 0.36, 0.40), belly: v3(0.80, 0.80, 0.78), beak_color: v3(0.75, 0.45, 0.05) }.make()
+    let gull = b.add(bird.body.model)
+    let beast = anim.BeastDesc { height: 1.12, coat: v3(0.10, 0.048, 0.022), belly: v3(0.15, 0.085, 0.048), dark: v3(0.035, 0.022, 0.016), bone: 1.35, ..anim.BeastDesc.horse() }.make()
+    let pony = b.add(beast.body.model)
+    let ponies: Vec<Pony> = []
+    for i in 0..4u32 { ponies.push(Pony {
+        body: Creature.new(pony, beast.body.rig), phase: i.to_f32() * 0.3, angle: i.to_f32() * 0.42 + 2.2, radius: 10.0 + (i % 2).to_f32() * 2.6
+        tail: anim.Spring.new(beast.body.rig, "tail1", 0.3, anim.SpringDesc { hertz: 3.0, damping: 0.5 })?
+    }) }
+    let homes: Vec<math.Mat4> = []
+    for i in 0..15u32 {
+        let (x, z) = (VILLAGE.0 - 92.0 + i.to_f32() * 12.5, VILLAGE.1 - 6.0 + chance(3, i) * 34.0)
+        let y = map.heights.height(x, z)
+        // Only where the ground is level enough for a floor.
+        let level = [map.heights.height(x + d.0, z + d.1) for d in [(6.0f32, 0.0f32), (-6.0, 0.0), (0.0, 6.0), (0.0, -6.0)]]
+        let low = y
+        for q in level { low = std.f32.min(low, q) }
+        if low > 2.5 && y - low < 3.0 { homes.push(math.Mat4.from_scale_rotation_translation(math.Vec3.splat(1.05 + chance(5, i) * 0.4), math.Quat.from_rotation_y(chance(4, i) * 1.4 + 2.2), v3(x, low + 0.35, z))) }
+    }
+    let bake = model.Bake { ao_rays: 8, texture: 128 }
+    Coast {
+        gulls: [Creature.new(gull, bird.body.rig) for _i in 0..9], bird, beast, ponies, homes
+        m_home: made(mut b, COTTAGE, "", bake), m_windows: made(mut b, WINDOWS, "", model.Bake { ao_rays: 0, texture: 0 })
+        m_boat: made(mut b, BOAT, "", bake), m_lantern: made(mut b, LANTERN, "", model.Bake { ao_rays: 0, texture: 0 })
+    }
+}
+pub fn Coast.tick(mut c: Coast, map: terrain.Map) {
+    c.time += TICK
+    for i in 0..5u64 { if c.since[i] >= 0.0 { c.since[i] += TICK } }
+    if c.since[0] >= 0.0 { for i in 0..c.gulls.len() {
+        let t = c.time + i.to_f32() * 1.7
+        let up = soft(0.0, 5.0, c.since[0])
+        let effort = (0.25 + 0.75 * soft(-0.1, 0.5, (t * 0.7).sin())) * up + 1.0 - up
+        c.bird.pose(t * c.bird.beat_rate(), effort, -16.0, mut c.gulls[i].pose, mut c.gulls[i].world)
+    } }
+    let awake = soft(0.5, 3.0, c.since[3])
+    for i in 0..c.ponies.len() {
+        let want = awake * (2.3 + i.to_f32() * 0.1)
+        let speed = c.ponies[i].speed + (want - c.ponies[i].speed).clamp(-0.03, 0.03)
+        let r = c.ponies[i].radius
+        c.ponies[i].speed = speed
+        c.ponies[i].angle += speed / r * TICK
+        let s = c.beast.plan(anim.Move { forward: speed, turn: speed / r })
+        c.ponies[i].phase = anim.wrap01(c.ponies[i].phase + TICK / s.period * soft(0.0, 0.3, speed))
+        let at = pony_place(map, c.ponies[i].angle, r)
+        if speed < 0.4 { c.beast.idle(c.time + i.to_f32() * 2.3, 0.2, mut c.ponies[i].body.pose, mut c.ponies[i].body.world) } else { c.beast.pose(s, c.ponies[i].phase, mut c.ponies[i].body.pose, mut c.ponies[i].body.world) }
+        c.beast.settle(mut c.ponies[i].body.pose, mut c.ponies[i].body.world, at) { x, z => map.surface(x, z) }
+        c.ponies[i].tail.tick(c.beast.body.rig, mut c.ponies[i].body.pose, mut c.ponies[i].body.world, at, TICK, [])
+    }
+}
+fn pony_place(map: terrain.Map, angle: f32, r: f32) -> anim.Xf {
+    let (x, z) = (FIELD.0 + angle.sin() * r, FIELD.1 + angle.cos() * r)
+    anim.Xf { p: v3(x, map.surface(x, z), z), q: math.Quat.from_rotation_y(angle - 1.5707964) }
+}
+/// Place and heading of a gull: up from under the cliff, then round and round over the first tower.
+fn Coast.gull(c: Coast, i: u64) -> anim.Xf {
+    let k = i.to_f32()
+    let up = soft(0.0, 6.0, c.since[0] - k * 0.35)
+    let r = 9.0 + 3.2 * (k * 1.9).sin() + 9.0 * up
+    let a = c.time * (0.62 - 0.03 * k) + k * 2.4
+    let mid = v3(TOWERS[0].0 - 14.0 * (1.0 - up) - 6.0, 0.0, TOWERS[0].1)
+    anim.Xf { p: v3(mid.x + a.sin() * r, mix(9.0, 33.0 + 3.0 * (k * 2.7).sin(), up) + (c.time * 0.8 + k).sin() * 0.8, mid.z + a.cos() * r), q: math.Quat.from_rotation_y(a - 1.5707964) }
+}
+fn Coast.boat(c: Coast, i: u32) -> (f32, f32, f32) {
+    let k = i.to_f32()
+    let out = c.since[2] * 1.5 / (1.0 + c.since[2] * 0.012)
+    let a = 0.55 + k * 0.16
+    (-206.0 + a.sin() * out + k * 9.0, -172.0 + a.cos() * out - k * 13.0, a)
+}
+pub fn Coast.show(mut c: Coast, mut b: gfx.Batch, sea: water.Water, clock: f64, mut lights: Vec<gfx.Light>) {
+    if c.since[0] >= 0.0 { for i in 0..c.gulls.len() { c.gulls[i].show(mut b, c.gull(i)) } }
+    for i in 0..c.homes.len() {
+        b.push(c.m_home, c.homes[i])
+        if c.since[1] > 0.6 + ((i * 7) % 15).to_f32() * 0.28 {
+            b.push(c.m_windows, c.homes[i])
+            lights.push(gfx.Light { pos: c.homes[i].transform_point3(v3(0.0, 1.6, -4.0)), range: 13.0, color: v3(5.0, 2.6, 0.9), shadow: false })
+        }
+    }
+    if c.since[2] >= 0.0 { for i in 0..6u32 {
+        let (x, z, a) = c.boat(i)
+        let s = sea.surface(x, z, clock)
+        let m = math.Mat4.from_rotation_translation(math.Quat.from_rotation_arc(math.Vec3.Y, s.normal).mul(math.Quat.from_rotation_y(a + 3.1416)), v3(x, s.height - 0.1, z))
+        b.push(c.m_boat, m)
+        b.push(c.m_lantern, m)
+        lights.push(gfx.Light { pos: m.transform_point3(v3(0.0, 2.7, 1.5)), range: 17.0, color: v3(9.0, 4.4, 1.4), shadow: false })
+    } }
+}
+/// The ponies need the ground, so they are shown apart.
+pub fn Coast.show_ponies(mut c: Coast, mut b: gfx.Batch, map: terrain.Map) {
+    for i in 0..c.ponies.len() {
+        let at = pony_place(map, c.ponies[i].angle, c.ponies[i].radius)
+        c.ponies[i].body.show(mut b, at)
+    }
+}

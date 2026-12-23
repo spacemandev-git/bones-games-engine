@@ -1,0 +1,157 @@
+---
+name: bones
+description: Make, change, test or ship a game with the Bones engine and the Blood language. Use when asked for a new Bones game or prototype, for a change to one, or for anything it needs (3D models, terrain, towns, characters, vehicles, effects, sounds, menus, cutscenes, multiplayer); when touching .blood files or package.blood in a Bones workspace; and when checking a Bones game with pictures, playtests, profiles or a browser build. Not for other game engines.
+license: MIT
+---
+
+# Bones
+
+Bones is a game engine written in Blood, a compiled language. There is no editor: you write code and text recipes, run commands, and look at the pictures. One source builds
+a native game and a browser game (WebGPU).
+
+## 1. Find or get the engine
+
+Games live inside an engine checkout, in `games/NAME`. The checkout is the folder that holds `tools/bones` and `engine/`. Look in this order:
+1. The current folder and its parents.
+2. This skill's own real path (follow links): in a checkout it is `CHECKOUT/skills/bones`. A copied skill names its checkout in the file `.installed-by-bones` beside this one.
+3. Ask the user where to put it, then:
+
+```sh
+git clone https://github.com/spacemandev-git/bones-games-engine bones && cd bones
+sh tools/fetch-native.sh        # graphics and window libraries, checksums verified
+npm ci                          # playwright-core, for browser pictures
+npx playwright-core install chromium   # in this folder: elsewhere npx fetches another version
+blood pkg fetch                 # the libraries named in package.lock
+```
+
+Needed: the Blood compiler (`blood --version`; to install it follow the README, "Quick start"), Node, cmake, and LLVM's `lld` for browser builds.
+Run every command below from the checkout. Read its `AGENTS.md` once: it holds the rules of the repository and the language traps.
+
+## 2. From an idea to a tested game
+
+```sh
+tools/bones new my_game                              # games/my_game: lit, driveable, observable
+tools/bones check                                    # after every edit: file, line, reason, fix
+tools/bones screenshot my_game --play "hold W 1s"    # then open the picture and judge it (section 5)
+tools/bones playtest my_game                         # plays to your goals; reports bugs with picture and replay
+tools/bones screenshot my_game --web                 # the browser build must look the same
+tools/bones profile my_game
+```
+
+Your first Bones game? The checkout's `docs/FIRST_GAME.md` builds a complete one in five steps, and `games/first_game` is the result: rules with tests, sky, effects, sound, HUD, a win and a loss, without threads.
+
+Work in this order, and keep the game running at every step:
+1. **One sentence**: who is the player, what do they want, what is in the way, how do they win. Unclear? Ask the user one question, not five.
+2. **Rules with boxes.** `tick` at 60 Hz, goals, markers and controls told to the agent link. Rules in their own file, without window or graphics, can be tested in a second: `tools/bones test my_game`. Playtest until every goal is reached.
+3. **The look.** Light and sky first, then ground, then models, then effects. One change, one picture.
+4. **Feel.** Camera, sound, particles, menus.
+5. **Both builds, a profile, a playtest.** Then show the user pictures and say what you did not check.
+
+The first start of a game can take minutes on a busy Mac, because the system compiles its shaders. The tools say so and wait; let them.
+
+**As MCP tools** (same names, pictures come back as images): `claude mcp add bones -- /path/to/checkout/tools/bones mcp`; for Codex `codex mcp add bones -- /path/to/checkout/tools/bones mcp`.
+
+## 3. How a game is built
+
+```
+games/NAME/package.blood    dependencies
+games/NAME/NAME.blood       struct Game, init, tick, frame, main, two exports for the browser
+games/NAME/assets/          files it loads, if any
+```
+
+- **Rules in `tick`, pictures in `frame`.** `tick` runs exactly 60 times a second and decides everything. `frame` draws the result and decides nothing.
+- **Deterministic**: no clocks, no unseeded randomness, no `Map` iteration order in rules. The same input then gives the same game natively, in a browser, in replays and over the network.
+- **Observable**: `agent.player`, `goal`, `marker`, `control`, `entity`, `probe` for everything worth checking. Without goals the playtester can only look for crashes.
+- **Fair to the playtester**: after a win or a loss a key that you declared with `control` must start again, or it reports a soft lock. It walks straight to its goals and cannot flee or fight: offer a setting that takes the danger away, `app.env("CALM") is .Some(_)`, and run `tools/bones playtest NAME --env CALM=1`.
+  It starts the game some 20 times, so let that setting shorten `init` too. `agent.player` wants the yaw in which "forward" walks: the camera's, when the keys follow the camera.
+- **Order of a frame**: tick → report → sky → `Frame.begin` → uploads → compute → shadows → opaque → late → `finish` → UI → submit.
+
+[references/frame.md](references/frame.md) has the exact order, how packages pass data to each other, and a whole small game with physics, sky, a model, effects, sound and a HUD. Start from that
+game when yours needs more than the starter.
+
+## 4. Which package
+
+| Need | Package |
+| --- | --- |
+| Meshes, light, shadows, materials, post effects | `gfx`, `geo` |
+| Any object, from a text recipe | `model` |
+| Surfaces from words | `mat` |
+| Sky, clouds, weather, fog, time of day | `sky` |
+| Bounce light and reflections | `gi` |
+| Scans with millions of triangles | `vgeo` |
+| Particle effects from words | `vfx` |
+| A finished valley to walk in, with a hero | `stage` |
+| Landscapes · forests and grass · villages · cities | `terrain` · `foliage` · `town` · `city` |
+| Sea, rivers, lakes, floating things | `water` |
+| Liquid, sand, smoke, fire you can pour | `fluid` |
+| Rigid bodies, joints, a walking character | `phys` |
+| Cars, boats, aircraft, tanks | `vehicle` |
+| Flags, ropes, soft and breaking things | `cloth` |
+| People, animals, walking, clips | `anim` |
+| Finished characters with faces, clothes and gear | `cast` |
+| Paths and crowds | `nav` |
+| Saves, replays, actions, guards, quests | `logic` |
+| Sounds from words, engines, music | `mixer` |
+| Menus, bars, text, touch controls | `ui` |
+| A 2D game | `sprite` |
+| Cameras, cutscenes, films | `seq` |
+| A level as text | `scene` |
+| Files: models, pictures, packs | `asset`, `gltf` |
+| Two or more players | `net` |
+
+[references/packages.md](references/packages.md) has the dependency line and the smallest working code for each. The package's `engine/NAME/README.md` has its numbers and limits, and `games/NAME_demo` a
+working scene. Never guess a signature: `tools/bones docs gfx.Batch`.
+
+## 5. Make it from text, then judge it
+
+Models, land, towns, surfaces, effects, sounds and shots all start as words or a short recipe: **describe → look → refine → look**. Commands for each: [references/recipes.md](references/recipes.md).
+
+**A picture that merely renders is not finished.** Open every picture you make and answer these before going on:
+- Could someone say in one second what this is and where to look? If not, change the camera or the light before adding things.
+- Light: is there one clear key light with visible shadows? Is anything black or burnt out that should not be?
+  With `sky`, judge clouds on `tools/shot.sh NAME build/a.png 60`: `tools/bones screenshot` films the first drawn frame, and clouds sharpen over the next ones.
+- Scale: is something of known size in view, a person, a door, a crate? Do the sizes agree?
+- Contact: does everything stand on the ground, with a shadow under it? Look for floating, sinking and flickering.
+- Repetition: does the eye find a tile, a grid, or the same tree five times?
+- Edges: a horizon with nothing on it, the end of the ground, a default grey material.
+- Motion: one picture cannot show it. Use `tools/bones sheet NAME --times 0.5,1,2`.
+
+Name the worst fault, fix that one, look again. Several rounds are normal. `tools/bones compare A B` says whether a change did anything.
+You cannot hear sounds or feel controls: say so, and ask the user to try them.
+
+## 6. Blood in brief
+
+`let` for every variable, all may change. Functions end with their result. `needs { rhi.Host }` names the services a function uses, `fails { model.Bad }` its errors, `?` passes errors on, `??` gives a default.
+No operators on vectors: `a.add(b)`, `v.scale(2.0)`. No casts: `n.to_f32()`. Free functions name `mut` and `move` at the call: `f(mut x)`. Integer overflow stops the program.
+More, with compiled examples, threads and common compiler messages: [references/blood.md](references/blood.md). Ask the compiler with `blood guide`, `blood guide std`.
+In a checkout use `tools/blood` instead of `blood`: it limits how many compilers run at once.
+
+## 7. Native and web
+
+```sh
+tools/blood build my_game.main -o build/my_game && build/my_game      # a window
+tools/build-web.sh my_game                                            # build/web/my_game
+node tools/web-shot.mjs my_game build/web.png                         # must report "gpuErrors":0
+tools/pack.sh my_game "My Game"                                       # an app, and a zip for any static host
+```
+
+The browser build runs on one thread, has no hardware ray tracing, no file system, and must be served over http or https to a browser with WebGPU. What takes 5 ms on eight cores can take 40 ms there:
+do heavy generation once at start, or bake it. Details and hosting: [references/web.md](references/web.md).
+
+## 8. What the engine cannot do
+
+Say this to the user early instead of working around it in silence:
+- Games run on macOS on Apple silicon, on Linux with NVIDIA cards (Vulkan, tried without a window so far) and in Chromium. Windows has no build yet. No consoles, no phone apps; phone browsers are untested.
+- No speech synthesis and no lip-sync from recordings. No hardware ray tracing. No visual editor.
+- `net` needs a relay you run yourself for play across the internet. There are no accounts, matchmaking or stores.
+- Generated people are stylised, not realistic. `describe` functions follow fixed rules and skip words they do not know: read what they say they understood.
+- Package limits are at the end of each README. Check them before promising a feature.
+
+## 9. An engine bug or a gap
+
+1. Reduce it to a few lines, and check it is not your code: does the package's own demo show it?
+2. Search the existing issues: https://github.com/spacemandev-git/bones-games-engine/issues
+3. Draft an issue: what you did, what you expected, what happened, engine commit, system and GPU. Leave out private code, names, file paths and keys.
+4. Show the draft to your user. **Open it only if they agree**, at https://github.com/spacemandev-git/bones-games-engine/issues/new/choose.
+
+The project takes issues, not pull requests: **never open a pull request**. Work around the problem in your game, and tell the user that you did.

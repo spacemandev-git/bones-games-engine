@@ -59,7 +59,7 @@ materials from elsewhere. Medium traces at most 1.1 million rays a frame at 1080
 
 ## The hook in gfx
 `gfx.GI_LIGHT` (`engine/gfx/gi.blood`) defines `bones_irradiance` and `bones_reflection` over `bones_sky_irradiance` and `bones_sky_reflection`. A rewrite of gfx must keep:
-the sky bodies under those names; `${GI_LIGHT}` in `PRELUDE` after them; group 0 bindings 8 to 12 filled from `f.gi_input ?? f.gi_none`; `Frame.set_gi`; last frame's colour and
+the sky bodies under those names; `${GI_LIGHT}` in `PRELUDE` after them; group 0 bindings 8, 12 and 13 filled from `f.gi_input ?? f.gi_none`; `Frame.set_gi`; last frame's colour and
 depth in `group(true)`; `bones.prev_vp`; infinite reverse Z. `gi_lamp` in `trace.blood` repeats the falloff of `bones_light`: change both together.
 
 ## Papers

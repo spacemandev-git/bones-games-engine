@@ -1,0 +1,294 @@
+/// The painter of this demo: flat facets with their own colour, lit per vertex, so that a pixel only needs a shadow and ambient occlusion.
+namespace show_isle
+
+const DAY: str = """
+struct Day {
+  sun: vec4f,       // light colour; w = night 0..1
+  up: vec4f,        // ambient from above; w = stars
+  side: vec4f,      // ambient from the side away from the sun; w = seconds
+  down: vec4f,      // light thrown back by the clouds; w = lamp strength
+  haze: vec4f,      // distance colour; w = density per metre
+  glow: vec4f,      // distance colour towards the sun; w = size of the sun's glow
+  zenith: vec4f, middle: vec4f, horizon: vec4f,
+  cloud_lit: vec4f, cloud_shade: vec4f,
+  rim: vec4f,
+  star: vec4f,      // direction of the sun or moon that is drawn; w = 1 for the moon
+  hero: vec4f,
+  isle: array<vec4f, 8>,   // centre xz, radius, how far the ring of colour has come in metres
+  lamp: array<vec4f, 48>,  // position and reach, colour
+  lamps: vec4u,
+};
+// After Hash without Sine, David Hoskins, MIT: see THIRD_PARTY.md.
+fn hash1(p: vec2f) -> f32 { let q = fract(p * vec2f(0.1031, 0.1137)); let r = q + dot(q, q.yx + 33.33); return fract((r.x + r.y) * r.x); }
+"""
+const SKY_WGSL: str = """
+@group(1) @binding(0) var<uniform> day: Day;
+fn soft(p: vec2f) -> f32 { let i = floor(p); let f = fract(p); let u = f * f * (3.0 - 2.0 * f); return mix(mix(hash1(i), hash1(i + vec2f(1, 0)), u.x), mix(hash1(i + vec2f(0, 1)), hash1(i + vec2f(1, 1)), u.x), u.y); }
+fn sky(d: vec3f) -> vec3f {
+  let y = max(d.y, 0.0); let s = day.star.xyz; let k = saturate(dot(d, s));
+  var c = mix(day.horizon.rgb, day.middle.rgb, smoothstep(0.0, 0.21, y)); c = mix(c, day.zenith.rgb, smoothstep(0.10, 0.62, y));
+  let low = exp(-y * 5.0); c = mix(c, day.glow.rgb, saturate(pow(k, 5.0) * 0.55 * low + pow(k, 24.0) * 0.55) * day.glow.w);
+  // Thin high clouds, drawn as long brush strokes.
+  let q = d.xz / (y + 0.16); let w = soft(q * vec2f(0.55, 2.3) + vec2f(day.side.w * 0.004, 0.0)) * 0.6 + soft(q * vec2f(1.7, 6.1) + 7.0) * 0.4;
+  let streak = smoothstep(0.56, 0.80, w) * smoothstep(0.05, 0.24, y) * (1.0 - smoothstep(0.55, 0.95, y)); c = mix(c, mix(day.cloud_shade.rgb, day.cloud_lit.rgb, 0.45 + 0.55 * pow(k, 3.0)), streak * 0.42);
+  if (day.up.w > 0.01) {
+    let a = abs(d); var uv = d.xz / a.y; var face = 0.0; if (a.x > a.y && a.x > a.z) { uv = d.yz / a.x; face = 17.0; } else if (a.z > a.y) { uv = d.xy / a.z; face = 41.0; }
+    for (var i = 0; i < 2; i++) { let g = uv * (34.0 + 37.0 * f32(i)) + face; let cell = floor(g); let h = hash1(cell + 3.1); let o = vec2f(hash1(cell + 11.7), hash1(cell + 23.3)) * 0.6 + 0.2; let r = length(fract(g) - o); let size = 0.045 + 0.13 * pow(fract(h * 57.0), 5.0);
+      let tw = 0.75 + 0.25 * sin(day.side.w * (1.5 + 3.0 * fract(h * 91.0)) + h * 60.0); c += mix(vec3f(0.65, 0.78, 1.0), vec3f(1.0, 0.86, 0.68), fract(h * 13.0)) * step(0.70, h) * smoothstep(size, 0.0, r) * tw * day.up.w * smoothstep(0.0, 0.2, y) * (1.0 - streak) * 1.5; }
+    let band = dot(d, normalize(vec3f(0.55, 0.45, 0.6))); c += vec3f(0.10, 0.09, 0.20) * exp(-band * band * 26.0) * (0.45 + 0.9 * soft(vec2f(d.x * 5.0 + d.y * 3.0, d.z * 5.0 - d.y * 4.0) + 9.0)) * day.up.w * y;
+  }
+  // The sun is a flat disc with a soft halo; the moon has a bite taken out.
+  let e = length(d - s); if (day.star.w < 0.5) { c = mix(c, day.sun.rgb * 3.2 + 0.3, smoothstep(0.054, 0.051, e)); c += day.sun.rgb * (0.30 * exp(-e * 15.0) + 0.10 * exp(-e * 4.0)) * day.glow.w; }
+  else { let bite = length(d - normalize(s + vec3f(0.028, 0.016, 0.0))); let m = smoothstep(0.047, 0.045, e) * smoothstep(0.042, 0.045, bite); c = mix(c, vec3f(1.5, 1.4, 1.15), m); c += vec3f(0.16, 0.20, 0.34) * exp(-e * 11.0); }
+  return c;
+}
+"""
+const PAINT: str = """
+struct Item { x: vec4f, y: vec4f, z: vec4f, k: vec4f, t: vec4f };   // matrix rows; k = palette base or -1, seed, unused; t = tint, glow
+@group(1) @binding(0) var<uniform> day: Day;
+@group(1) @binding(1) var<storage, read> items: array<Item>;
+@group(1) @binding(2) var<storage, read> joints: array<vec4f>;
+struct V { @location(0) p: vec3f, @location(1) n: vec4f, @location(2) c: vec4f, @location(3) t: vec4u, @builtin(instance_index) i: u32 };
+struct Placed { p: vec3f, n: vec3f };
+fn bone(at: u32, p: vec4f) -> vec3f { return vec3f(dot(joints[at], p), dot(joints[at + 1u], p), dot(joints[at + 2u], p)); }
+fn wave(k: u32, seconds: f32) -> f32 { return seconds * (1.7 + 0.13 * f32(k)); }
+fn bloom_at(p: vec2f) -> f32 { var b = 0.0; for (var i = 0; i < 8; i++) { let q = day.isle[i]; let d = distance(p, q.xy); if (d < q.z * 1.35) { b = max(b, smoothstep(0.0, 6.0, q.w - d)); } } return b; }
+fn place(v: V, seconds: f32) -> Placed {
+  let it = items[v.i]; var p = v.p; var n = v.n.xyz; let kind = v.t.w;
+  if (it.k.x >= 0.0) { let b = u32(it.k.x) * 3u; let a0 = b + v.t.x * 3u; let a1 = b + v.t.y * 3u; let w = f32(v.t.z) / 255.0; p = mix(bone(a0, vec4f(p, 1)), bone(a1, vec4f(p, 1)), w); n = mix(bone(a0, vec4f(n, 0)), bone(a1, vec4f(n, 0)), w); }
+  if (kind == 6u) { p *= smoothstep(0.0, 1.0, bloom_at(vec2f(it.x.w, it.z.w)) * 1.2 - 0.2 * it.k.y); }
+  var w = vec3f(dot(it.x, vec4f(p, 1)), dot(it.y, vec4f(p, 1)), dot(it.z, vec4f(p, 1))); n = normalize(vec3f(dot(it.x.xyz, n), dot(it.y.xyz, n), dot(it.z.xyz, n)));
+  let s = it.k.y * 6.0 + w.x * 0.35 + w.z * 0.22;
+  if (kind == 1u) { let a = v.c.a; let g = 0.75 + 0.25 * sin(seconds * 0.7 + w.x * 0.05); let f = sin(seconds * 3.4 - a * 3.2 + s) ; w += (vec3f(0.34, 0.10, -0.20) * (0.55 + 0.45 * f) + vec3f(0.0, 0.10, 0.0) * sin(seconds * 5.1 - a * 5.0 + s)) * a * g * 1.3; n = normalize(n + vec3f(0.35, 0.0, -0.2) * f * a); }
+  if (kind == 2u || kind == 6u) { let a = v.c.a; w += vec3f(0.09, 0.02, -0.05) * a * (sin(seconds * 1.6 + s) + 0.5 * sin(seconds * 3.7 + s * 2.3)); }
+  return Placed(w, n);
+}
+"""
+const PAINT_DRAW: str = """
+struct O { @builtin(position) p: vec4f, @location(0) w: vec3f, @location(1) @interpolate(flat) n: vec3f, @location(2) @interpolate(flat) sun: vec3f, @location(3) amb: vec3f, @location(4) fog: vec4f, @location(5) glow: vec3f };
+fn fog_at(w: vec3f) -> vec4f {
+  let d = w - bones.eye.xyz; let len = length(d); let e = d / max(len, 1e-3); let k = pow(saturate(dot(e, day.star.xyz) * 0.5 + 0.5), 5.0);
+  let deep = 1.0 - exp(-max(-13.0 - w.y, 0.0) * 0.030); let a = 1.0 - (1.0 - deep * 0.60) * exp(-len * day.haze.w); return vec4f(mix(day.haze.rgb, day.glow.rgb, k * 0.8 * day.glow.w), a);
+}
+fn lamps_at(p: vec3f, n: vec3f) -> vec3f { var c = vec3f(0); if (day.down.w < 0.01) { return c; } for (var i = 0u; i < day.lamps.x; i++) { let l = day.lamp[i * 2u]; let d = l.xyz - p; let r2 = dot(d, d); let q = r2 / (l.w * l.w); if (q < 1.0) { let u = d / sqrt(max(r2, 1e-3)); c += day.lamp[i * 2u + 1u].rgb * (1.0 - q) * (1.0 - q) / (0.6 + r2 * 0.35) * saturate(dot(n, u) * 0.75 + 0.25); } } return c * day.down.w; }
+@vertex fn vs(v: V) -> O {
+  let q = place(v, day.side.w); let it = items[v.i]; let kind = v.t.w; let n = q.n; let view = normalize(bones.eye.xyz - q.p); let sun = bones.sun_dir.xyz;
+  var c = pow(v.c.rgb * it.t.rgb, vec3f(2.2)); let l = dot(c, vec3f(0.25, 0.6, 0.15));
+  // The world is a little quieter until the bell of its island has rung; the ring of colour spreads out from the bell.
+  let b = bloom_at(q.p.xz); c = max(mix(vec3f(l), c, 0.90 + 0.22 * b), vec3f(0)) * (0.98 + 0.08 * b);
+  let lit = dot(n, sun); var o: O; o.w = q.p; o.n = n; o.p = bones.vp * vec4f(q.p, 1);
+  var wrap = saturate(lit); var through = 0.0;
+  if (kind == 2u || kind == 6u) { wrap = saturate(lit * 0.75 + 0.25); through = pow(saturate(dot(-view, sun)), 3.0) * 0.5; } if (kind == 1u) { wrap = max(saturate(lit), saturate(-lit) * 0.65); }
+  o.sun = c * day.sun.rgb * (wrap + through);
+  let across = saturate(0.5 - 0.5 * dot(n, normalize(vec3f(sun.x, 0.0, sun.z))));
+  var amb = mix(day.down.rgb, day.up.rgb, smoothstep(-0.9, 0.9, n.y)); amb = mix(amb, day.side.rgb, (1.0 - abs(n.y)) * across * 0.92);
+  let ao = v.n.w; let occ = mix(mix(vec3f(0.42, 0.34, 0.60), day.side.rgb / max(max(day.side.r, day.side.g), day.side.b), 0.45), vec3f(1), ao);
+  let edge = pow(1.0 - saturate(dot(n, view)), 3.0); let back = saturate(0.45 - 0.55 * dot(view, sun)); 
+  o.amb = c * (amb * occ + lamps_at(q.p, n)) + day.rim.rgb * edge * (0.2 + 0.8 * back) * (0.35 + 0.65 * ao) * (c * 0.8 + 0.12);
+  o.glow = vec3f(0);
+  if (kind == 3u) { let on = saturate(day.down.w * 1.4 - fract(it.k.y * 7.3 + v.c.a * 5.7) * 0.4); o.glow = c * mix(0.0, 2.6, on) + vec3f(0.9, 0.42, 0.12) * on * 0.6; } if (kind == 8u) { o.glow = c * 1.6; }
+  if (kind == 7u) { let t = saturate(lit * 0.55 + 0.5); o.sun = vec3f(0); o.amb = mix(day.cloud_shade.rgb, day.cloud_lit.rgb, t * t * (3.0 - 2.0 * t)) * mix(0.82, 1.0, ao) + day.cloud_lit.rgb * pow(saturate(dot(-view, sun)), 4.0) * edge * 0.5; }
+  o.glow += it.t.rgb * it.t.a; o.fog = fog_at(q.p); if (kind == 7u) { o.fog.a *= 0.75; } return o;
+}
+fn shade(w: vec3f, n: vec3f) -> f32 {
+  let k = bones_cascade(w); let c = u32(k.x); if (c == 4u) { return 1.0; } let size = bones.cascade_size[c]; let texel = size / 2048.0;
+  let p = bones.cascade_vp[c] * vec4f(w + n * (texel * 2.2 + 0.01) + bones.sun_dir.xyz * texel, 1.0); let uv = p.xy * vec2f(0.5, -0.5) + 0.5; let r = max(texel * 0.9, 0.022) / size;
+  var s = 0.0; for (var i = 0; i < 4; i++) { let a = f32(i) * 1.5707963 + 0.46; s += textureSampleCompareLevel(bones_shadow_map, bones_shadow_cmp, uv + vec2f(cos(a), sin(a)) * r, c, p.z); } s *= 0.25; return select(s, mix(s, 1.0, k.y), c == 3u);
+}
+@fragment fn fs(i: O) -> @location(0) vec4f {
+  let ao = bones_ao(i.w); let tint = mix(vec3f(0.40, 0.30, 0.62), vec3f(1), ao); var c = i.amb * tint + i.glow; if (dot(i.sun, i.sun) > 1e-6) { c += i.sun * shade(i.w, i.n) * mix(0.75, 1.0, ao); }
+  return vec4f(mix(c, i.fog.rgb, i.fog.a), 1);
+}
+@fragment fn water(i: O) -> @location(0) vec4f {
+  // Flat triangles of light that move: a triangle grid with a value per cell and step in time.
+  let falls = step(abs(i.n.y), 0.6); let t = day.side.w; let across = dot(i.w.xz, vec2f(-0.923, 0.385)) * 2.1; let lane = hash1(vec2f(floor(across + 0.3 * sin(i.w.y * 0.35)), 3.0)); let u = select(i.w.xz * 1.15 - vec2f(0.385, 0.923) * t * 0.7, vec2f(across, i.w.y * 0.17 + t * (0.9 + 0.35 * lane) + lane * 9.0), falls > 0.5); let s = u + dot(u, vec2f(0.366)); let cell = floor(s); let f = fract(s); let up = step(f.x, f.y);
+  let h = hash1(cell * 2.0 + up + 5.0); let beat = 0.5 + 0.5 * sin(t * (0.9 + h) + h * 40.0); let foam = step(0.83 - falls * 0.33, h * 0.55 + beat * 0.45);
+  let deep = mix(mix(vec3f(0.07, 0.36, 0.44), vec3f(0.16, 0.56, 0.60), beat), mix(vec3f(0.22, 0.55, 0.68), vec3f(0.42, 0.78, 0.84), h), falls); let view = normalize(bones.eye.xyz - i.w); let n = select(i.n, -i.n, dot(i.n, view) < 0.0); let s1 = shade(i.w, n);
+  let amb = mix(day.side.rgb, day.up.rgb, 0.7); var c = deep * (amb * 1.3 + day.sun.rgb * s1 * 0.45); let fres = pow(1.0 - saturate(dot(view, n)), 3.0); c = mix(c, mix(day.middle.rgb, day.zenith.rgb, 0.6), fres * 0.40 * (1.0 - falls));
+  c = mix(c, vec3f(0.95, 0.97, 1.0) * (amb * 0.9 + day.sun.rgb * s1 * 0.55), foam * (0.45 + 0.45 * falls)); return vec4f(mix(c, i.fog.rgb, i.fog.a), 1);
+}
+"""
+const PAINT_CAST: str = """
+@vertex fn vs(v: V) -> @builtin(position) vec4f { return bones_cast.vp * vec4f(place(v, day.side.w).p, 1); }
+"""
+// The sea: a wheel of triangles around the islands, finer in the middle, lifted into round billows with creases between them.
+const SEA: str = """
+@group(1) @binding(0) var<uniform> day: Day;
+const SPOKES: u32 = 168u;
+struct O { @builtin(position) p: vec4f, @location(0) @interpolate(flat) c: vec3f, @location(1) w: vec3f, @location(2) h: f32 };
+fn lift(q: vec2f) -> f32 {
+  let t = day.side.w; let p = q + vec2f(t * 1.3, t * 0.5); let a = p * 0.021 + vec2f(sin(p.y * 0.011) * 1.3, sin(p.x * 0.013 + 1.0) * 1.2); let b = vec2f(p.x * 0.8 - p.y * 0.6, p.x * 0.6 + p.y * 0.8) * 0.052 + vec2f(sin(p.y * 0.03 + t * 0.05), sin(p.x * 0.027)) * 0.9; let c = vec2f(p.x * 0.6 + p.y * 0.8, p.y * 0.6 - p.x * 0.8) * 0.11;
+  return sqrt(abs(sin(a.x) * sin(a.y))) * 15.0 + sqrt(abs(sin(b.x) * sin(b.y))) * 6.5 + abs(sin(c.x) * sin(c.y)) * 2.4 * smoothstep(420.0, 120.0, length(q));
+}
+fn corner(ring: u32, spoke: u32) -> vec3f { let r = 16.0 * pow(1.0445, f32(ring)) - 15.0; let a = (f32(spoke) + 0.5 * f32(ring & 1u)) / f32(SPOKES) * 6.2831853; let j = hash1(vec2f(f32(ring), f32(spoke % SPOKES))); let q = vec2f(cos(a), sin(a)) * r * (1.0 + 0.012 * j) + vec2f(j, 0.0) * 0.4; return vec3f(q.x, -46.0 + lift(q), q.y); }
+@vertex fn vs(@builtin(vertex_index) i: u32) -> O {
+  let tri = i / 3u; let ring = tri / (SPOKES * 2u); let s = (tri % (SPOKES * 2u)) / 2u; let odd = ring & 1u; var g: array<vec2u, 3>;
+  if ((tri & 1u) == 0u) { g = array<vec2u, 3>(vec2u(ring, s), vec2u(ring, s + 1u), vec2u(ring + 1u, s + odd)); } else { g = array<vec2u, 3>(vec2u(ring, s + 1u - odd), vec2u(ring + 1u, s + 1u), vec2u(ring + 1u, s)); }
+  let a = corner(g[0].x, g[0].y); let b = corner(g[1].x, g[1].y); let c = corner(g[2].x, g[2].y); var n = normalize(cross(b - a, c - a)); if (n.y < 0.0) { n = -n; } let m = (a + b + c) / 3.0; var p = array<vec3f, 3>(a, b, c)[i % 3u];
+  let sun = bones.sun_dir.xyz; let view = normalize(bones.eye.xyz - m); let h = saturate((m.y + 44.0) / 21.0); let lit = saturate(dot(n, sun) * 1.15 + 0.14); let t = saturate(lit * 0.85 + h * 0.42 - 0.16);
+  var col = mix(day.cloud_shade.rgb, day.cloud_lit.rgb, t * t * (3.0 - 2.0 * t)); col += day.cloud_lit.rgb * pow(saturate(dot(-view, sun)), 6.0) * 0.45 * h; let len = distance(bones.eye.xyz, m); let e = (m - bones.eye.xyz) / len; let k = pow(saturate(dot(e, day.star.xyz) * 0.5 + 0.5), 5.0);
+  col = mix(col, mix(day.horizon.rgb, day.glow.rgb, k * 0.8 * day.glow.w), 1.0 - exp(-len * len * 0.0000019 - len * 0.0004));
+  var o: O; o.p = bones.vp * vec4f(p, 1); o.c = col; o.w = p; o.h = h; return o;
+}
+
+@fragment fn fs(i: O) -> @location(0) vec4f { return vec4f(i.c, 1); }
+"""
+const GLOW: str = """
+@group(1) @binding(0) var<uniform> day: Day;
+@group(1) @binding(3) var<storage, read> dots: array<vec4f>;   // position and size, colour
+struct O { @builtin(position) p: vec4f, @location(0) uv: vec2f, @location(1) c: vec3f };
+@vertex fn vs(@builtin(vertex_index) i: u32, @builtin(instance_index) k: u32) -> O { let q = vec2f(f32(i & 1u), f32((i >> 1u) & 1u)) * 2.0 - 1.0; let a = dots[k * 2u]; let r = vec3f(bones.view[0].x, bones.view[1].x, bones.view[2].x); let u = vec3f(bones.view[0].y, bones.view[1].y, bones.view[2].y); return O(bones.vp * vec4f(a.xyz + (r * q.x + u * q.y) * a.w, 1), q, dots[k * 2u + 1u].rgb); }
+@fragment fn fs(i: O) -> @location(0) vec4f { let d = length(i.uv); if (d > 1.0) { discard; } let s = 1.0 - d; return vec4f(i.c * (s * s * s + 1.5 * smoothstep(0.16, 0.10, d)), 1); }
+"""
+
+const DAY_FLOATS: u64 = 480
+const MAX_ITEMS: u64 = 9000
+const MAX_JOINTS: u64 = 1200
+const MAX_DOTS: u64 = 400
+
+/// One shape on the GPU and where it stands: `count` items from `first`, set anew every frame for moving things.
+struct Form { buf: rhi.Buffer, verts: u32, radius: f32, at: Vec<f32> = [], n: u32 = 0, fixed: bool = false, water: bool = false, cast: bool = true, first: u32 = 0, middle: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }, reach: f32 = 1.0e9, spot: Option<(math.Vec3, f32)> = Option.None }
+struct Paint {
+    forms: Vec<Form> = []
+    draw: rhi.Pipeline
+    water: rhi.Pipeline
+    cast: rhi.Pipeline
+    sea: rhi.Pipeline
+    glow: rhi.Pipeline
+    day: rhi.Buffer
+    items: rhi.Buffer
+    joints: rhi.Buffer
+    dots: rhi.Buffer
+    group: rhi.Group
+    bones: Vec<f32> = []
+    lights: Vec<f32> = []
+    pool: Vec<f32> = []
+    /// Where the camera stands, for thinning what is far.
+    eye: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    fixed_end: u32 = 0
+    settled: bool = false
+}
+fn Paint.new(mut f: gfx.Frame) -> Paint needs { rhi.Host } {
+    let both = rhi.VERTEX | rhi.FRAGMENT
+    let layout = rhi.layout([rhi.Slot.uniform(0, both), rhi.Slot.read(1, rhi.VERTEX), rhi.Slot.read(2, rhi.VERTEX), rhi.Slot.read(3, rhi.VERTEX)])
+    let verts: Vec<rhi.VertexBuffer> = [rhi.VertexBuffer { stride: 24, attrs: [rhi.Attr { format: rhi.VF_F32X3, offset: 0, location: 0 }, rhi.Attr { format: rhi.VF_SNORM8X4, offset: 12, location: 1 }, rhi.Attr { format: rhi.VF_UNORM8X4, offset: 16, location: 2 }, rhi.Attr { format: rhi.VF_U8X4, offset: 20, location: 3 }] }]
+    let hdr = rhi.Target { format: gfx.HDR }
+    let d = rhi.shader("${gfx.PRELUDE}${DAY}${PAINT}${PAINT_DRAW}")
+    let k = rhi.shader("${gfx.SHADOW_PRELUDE}${DAY}${PAINT}${PAINT_CAST}")
+    let s = rhi.shader("${gfx.PRELUDE}${DAY}${SEA}")
+    let g = rhi.shader("${gfx.PRELUDE}${DAY}${GLOW}")
+    let day = rhi.buffer(DAY_FLOATS * 4, rhi.BUF_UNIFORM | rhi.BUF_COPY_DST)
+    let items = rhi.buffer(MAX_ITEMS * 80, rhi.BUF_STORAGE | rhi.BUF_COPY_DST)
+    let joints = rhi.buffer(MAX_JOINTS * 48, rhi.BUF_STORAGE | rhi.BUF_COPY_DST)
+    let dots = rhi.buffer(MAX_DOTS * 32, rhi.BUF_STORAGE | rhi.BUF_COPY_DST)
+    let own = rhi.layout([rhi.Slot.uniform(0, rhi.FRAGMENT | rhi.COMPUTE)])
+    f.set_sky(gfx.Sky { wgsl: "${DAY}${SKY_WGSL}", layout: own, group: rhi.group(own, [rhi.Bind.buffer(0, day)]), still: true })
+    Paint {
+        draw: rhi.pipeline(rhi.PipelineDesc { vs: d, fs: d, layouts: [f.layout, layout], cull: .None, depth_format: gfx.DEPTH, samples: gfx.SAMPLES, targets: [hdr], buffers: verts.clone() })
+        water: rhi.pipeline(rhi.PipelineDesc { vs: d, fs: d, fs_entry: "water", layouts: [f.layout, layout], cull: .None, depth_format: gfx.DEPTH, samples: gfx.SAMPLES, targets: [hdr], buffers: verts.clone() })
+        cast: rhi.pipeline(rhi.PipelineDesc { vs: k, layouts: [f.cast_layout, layout], cull: .None, depth_format: gfx.DEPTH, depth_cmp: .Less, depth_bias: 2, depth_slope: 2.0, buffers: verts })
+        sea: rhi.pipeline(rhi.PipelineDesc { vs: s, fs: s, layouts: [f.layout, layout], cull: .None, depth_format: gfx.DEPTH, samples: gfx.SAMPLES, targets: [hdr] })
+        glow: rhi.pipeline(rhi.PipelineDesc { vs: g, fs: g, layouts: [f.layout, layout], topology: .TriangleStrip, cull: .None, depth_format: gfx.DEPTH, depth_write: false, samples: gfx.SAMPLES, targets: [rhi.Target { format: gfx.HDR, blend: .Additive }] })
+        day
+        items
+        joints
+        dots
+        group: rhi.group(layout, [rhi.Bind.buffer(0, day), rhi.Bind.buffer(1, items), rhi.Bind.buffer(2, joints), rhi.Bind.buffer(3, dots)])
+    }
+}
+/// Sends a shape to the GPU. `fixed` shapes keep the places they are given while loading.
+fn Paint.add(mut p: Paint, s: Shape, fixed: bool) -> u64 needs { rhi.Host } {
+    let far: f32 = 0.0
+    let n = s.v.len() / 6
+    for i in 0..n {
+        let q = v3(std.f32.from_bits(s.v[i * 6]), std.f32.from_bits(s.v[i * 6 + 1]), std.f32.from_bits(s.v[i * 6 + 2]))
+        far = std.f32.max(far, q.length_sq())
+    }
+    p.forms.push(Form { buf: rhi.buffer_u32(s.v, rhi.BUF_VERTEX), verts: n.to_u32(), radius: far.sqrt(), fixed })
+    p.forms.len() - 1
+}
+fn Paint.put(mut p: Paint, form: u64, m: math.Mat4, seed: f32) { p.put_as(form, m, -1.0, seed, v3(1.0, 1.0, 1.0), 0.0) }
+fn Paint.put_as(mut p: Paint, form: u64, m: math.Mat4, palette: f32, seed: f32, tint: math.Vec3, glow: f32) {
+    for v in [m.x_axis.x, m.y_axis.x, m.z_axis.x, m.w_axis.x, m.x_axis.y, m.y_axis.y, m.z_axis.y, m.w_axis.y, m.x_axis.z, m.y_axis.z, m.z_axis.z, m.w_axis.z, palette, seed, 0.0, 0.0, tint.x, tint.y, tint.z, glow] { p.forms[form].at.push(v) }
+    p.forms[form].n += 1
+}
+/// Adds joint matrices and returns where they start.
+fn Paint.pose(mut p: Paint, ms: [math.Mat4]) -> f32 {
+    let at = p.bones.len() / 12
+    for m in ms { for v in [m.x_axis.x, m.y_axis.x, m.z_axis.x, m.w_axis.x, m.x_axis.y, m.y_axis.y, m.z_axis.y, m.w_axis.y, m.x_axis.z, m.y_axis.z, m.z_axis.z, m.w_axis.z] { p.bones.push(v) } }
+    at.to_f32()
+}
+fn Paint.dot(mut p: Paint, at: math.Vec3, size: f32, c: math.Vec3) { if p.lights.len() / 8 < MAX_DOTS { for v in [at.x, at.y, at.z, size, c.x, c.y, c.z, 0.0] { p.lights.push(v) } } }
+fn Paint.clear(mut p: Paint) {
+    p.bones.clear()
+    p.lights.clear()
+    for f in mut p.forms { if !f.fixed {
+        f.at.clear()
+        f.n = 0
+    } }
+}
+fn Paint.upload(mut p: Paint, day: [f32]) needs { rhi.Host } {
+    rhi.write_f32(p.day, 0, day)
+    if !p.settled {
+        // Fixed things come first and are sent only while the world is being built.
+        let at: u32 = 0
+        for f in mut p.forms { if f.fixed {
+            f.first = at
+            if f.n > 0 { rhi.write_f32(p.items, at.to_u64() * 80, f.at) }
+            at += f.n
+            let sum = v3(0.0, 0.0, 0.0)
+            for i in 0..f.n.to_u64() { sum = sum.add(v3(f.at[i * 20 + 3], f.at[i * 20 + 7], f.at[i * 20 + 11])) }
+            f.middle = sum.scale(1.0 / std.f32.max(f.n.to_f32(), 1.0))
+            f.reach = 0.0
+            for i in 0..f.n.to_u64() {
+                let k = i * 20
+                f.reach = std.f32.max(f.reach, v3(f.at[k + 3], f.at[k + 7], f.at[k + 11]).distance(f.middle) + f.radius * v3(f.at[k], f.at[k + 4], f.at[k + 8]).length())
+            }
+            if f.spot is .Some(e) {
+                f.middle = e.0
+                f.reach = e.1
+            }
+        } }
+        p.fixed_end = at
+    }
+    let at = p.fixed_end
+    p.pool.clear()
+    for f in mut p.forms { if !f.fixed {
+        f.first = at
+        at += f.n
+        for v in f.at { p.pool.push(v) }
+    } }
+    if p.pool.len() > 0 { rhi.write_f32(p.items, p.fixed_end.to_u64() * 80, p.pool) }
+    if p.bones.len() > 0 { rhi.write_f32(p.joints, 0, p.bones) }
+    if p.lights.len() > 0 { rhi.write_f32(p.dots, 0, p.lights) }
+}
+fn Paint.each(p: Paint, mut c: rhi.Cmd, water: bool, cast: bool) {
+    let view = gfx.view_of(c)
+    for f in p.forms {
+        if f.n == 0 || f.water != water || (cast && !f.cast) { continue }
+        if f.fixed && view is .Some(w) { if !w.sees(f.middle, f.reach) { continue } }
+        c.vertices(0, f.buf, 0)
+        // Grass on far islands thins out: it was sown in random order, so any first part of it is spread evenly.
+        let gap = p.eye.distance(f.middle) - f.reach
+        let n = if f.fixed && !f.cast && !f.water && f.n > 40 && gap > 16.0 { (f.n.to_f32() * 16.0 / gap).to_u32() + 1 } else { f.n }
+        c.draw_range(f.verts, n, 0, f.first)
+    }
+}
+fn Paint.cast(p: Paint, mut c: rhi.Cmd) {
+    c.pipeline(p.cast)
+    c.group(1, p.group)
+    p.each(mut c, false, true)
+}
+fn Paint.draw(p: Paint, mut c: rhi.Cmd) {
+    c.pipeline(p.draw)
+    c.group(1, p.group)
+    p.each(mut c, false, false)
+    c.pipeline(p.water)
+    p.each(mut c, true, false)
+    c.pipeline(p.sea)
+    c.draw(168 * 2 * 3 * 116, 1)
+    if p.lights.len() > 0 {
+        c.pipeline(p.glow)
+        c.draw(4, (p.lights.len() / 8).to_u32())
+    }
+}

@@ -3,7 +3,8 @@
 # Compile errors are printed and the running game goes on. After a trap the game waits for your next edit and comes back
 # where it was. Set FAST=0 for optimised code.
 set -u
-cd "$(dirname "$0")/.."; g=$1; d=$PWD/build/dev/$g; ext=dylib; [ "$(uname)" = Darwin ] || ext=so
+g=${1:-}; case $g in "" | *[!a-z0-9_]*) echo "a game name has small letters, digits and _" >&2; exit 2 ;; esac
+cd "$(dirname "$0")/.."; d=$PWD/build/dev/$g; ext=dylib; [ "$(uname)" = Darwin ] || ext=so
 rm -rf "$d"; mkdir -p "$d/save"; opt=--dev; [ "${FAST:-1}" = 0 ] && opt=--release
 export BONES_HOT="$d" BONES_SAVE="${BONES_SAVE:-$d/save}"
 clock() { perl -MTime::HiRes=time -e 'printf "%.2f\n", time'; }
@@ -15,8 +16,14 @@ make_version() {
   mv "$d/$1.$ext.state-abi.json" "$d/$1.layout"; echo "$1" >"$d/now.new"; mv "$d/now.new" "$d/now"
 }
 tools/blood build hotload.main --export-rt -o "$d/host" >&2 || exit 1
+host="$d/host"
+if [ "$ext" = dylib ]; then
+  # macOS keeps compiled shaders between runs only for programs with a bundle identity; this one is shared with tools/shot.sh.
+  app="$d/$g.app/Contents"; mkdir -p "$app/MacOS"; mv "$host" "$app/MacOS/$g"; host="$app/MacOS/$g"
+  printf '<?xml version="1.0" encoding="UTF-8"?>\n<plist version="1.0"><dict><key>CFBundleIdentifier</key><string>bones.dev.%s</string><key>CFBundleExecutable</key><string>%s</string><key>CFBundlePackageType</key><string>APPL</string></dict></plist>\n' "$(echo "$g" | tr _ -)" "$g" >"$app/Info.plist"
+fi
 touch "$d/seen"; n=1; until make_version 1; do echo "dev: fix that to begin"; while [ -z "$(find engine "games/$g" -name '*.blood' -newer "$d/seen")" ]; do sleep 0.2; done; touch "$d/seen"; done
-"$d/host" & pid=$!; trap '[ -z "$pid" ] || kill "$pid" 2>/dev/null' EXIT; echo "dev: playing $g; edit games/$g or engine/*"
+"$host" & pid=$!; trap '[ -z "$pid" ] || kill "$pid" 2>/dev/null' EXIT; echo "dev: starting $g (the first time, macOS may take minutes to compile its shaders); edit games/$g or engine/*"
 while :; do
   if [ -n "$pid" ] && ! kill -0 "$pid" 2>/dev/null; then
     wait "$pid"; r=$?; pid=; [ "$r" -eq 0 ] && exit 0; echo "dev: the game stopped (status $r); waiting for an edit"
@@ -25,7 +32,7 @@ while :; do
     t=$(clock); touch "$d/seen"; n=$((n + 1))
     if make_version "$n"; then
       echo "dev: version $n built in $(perl -e 'printf "%.2f", $ARGV[1]-$ARGV[0]' "$t" "$(clock)") s"
-      if [ -z "$pid" ]; then BONES_HOT_RESTORE=1 "$d/host" & pid=$!; fi
+      if [ -z "$pid" ]; then BONES_HOT_RESTORE=1 "$host" & pid=$!; fi
     else echo "dev: still at version $(cat "$d/now")"; fi
   fi
   sleep 0.05
