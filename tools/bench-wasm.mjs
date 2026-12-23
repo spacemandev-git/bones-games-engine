@@ -35,5 +35,5 @@ if (web) {
 for (const l of lines) {
   const [what, a, b, c, same] = l.split(' ')
   if (what === 'load') console.log(`read ${(a / 1e3).toFixed(0).padStart(6)} KB  ${(b / 1e6).toFixed(2).padStart(8)} ms  ${c} inner instructions`)
-  else console.log(`${what.padEnd(12)} ${(a / 1e3).toFixed(2).padStart(8)} µs  ${b.padStart(7)} instructions  ${(b / a).toFixed(2)} G/s  compiled ${(c / 1e3).toFixed(3).padStart(8)} µs, ${(a / c).toFixed(0)} times faster${same === 'true' ? '' : '  AND THE RESULT DIFFERS'}`)
+  else console.log(`${what.padEnd(12)} ${(a / 1e3).toFixed(2).padStart(8)} µs  ${b.padStart(7)} instructions  ${(b / a).toFixed(2)} G/s  compiled ${(c / 1e3).toFixed(3).padStart(8)} µs${+c ? `, ${(a / c).toFixed(0)} times faster` : ""}${same === 'true' ? '' : '  AND THE RESULT DIFFERS'}`)
 }
