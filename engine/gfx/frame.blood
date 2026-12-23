@@ -65,6 +65,10 @@ pub struct Frame {
     pub env: Environment = Environment {}
     pub camera: Camera = Camera {}
     pub post: Post = Post {}
+    /// Where `post.motion_blur` begins, instead of the camera of the last frame drawn: for films made of steps.
+    pub blur_from: Option<Camera> = Option.None
+    /// Turns the dither of soft shadows and occlusion, 0..1: another value in every subframe of a film averages it away.
+    pub turn: f32 = 0.0
     /// Size of the scene passes: the screen size times `scale`.
     pub w: u32 = 0
     pub h: u32 = 0
@@ -79,6 +83,8 @@ pub struct Frame {
     cast: rhi.Buffer
     lights: rhi.Buffer
     shadow: rhi.Texture
+    shadow_size: u32 = SHADOW_SIZE
+    lamp_size: u32 = LAMP_SIZE
     lamps: rhi.Texture
     /// Four cascades, then the lamp layers.
     shadow_views: Vec<rhi.View>
@@ -182,7 +188,7 @@ pub fn Frame.new() -> Frame needs { rhi.Host } {
         layout
         cast_layout
         lean_layout
-        lean: rhi.group(lean_layout, [rhi.Bind.buffer(0, uni), rhi.Bind.view(1, shadow.view()), rhi.Bind.sampler(2, cmp), rhi.Bind.buffer(3, lights), rhi.Bind.sampler(4, linear)])
+        lean: lean_of(lean_layout, uni, shadow, cmp, lights, linear)
         uni
         cast
         lights
@@ -209,10 +215,40 @@ pub fn Frame.new() -> Frame needs { rhi.Host } {
         cast_group: rhi.group(cast_layout, [rhi.Bind.range(0, cast, 0, 96)])
     }
 }
+fn lean_of(layout: rhi.Layout, uni: rhi.Buffer, shadow: rhi.Texture, cmp: rhi.Sampler, lights: rhi.Buffer, linear: rhi.Sampler) -> rhi.Group needs { rhi.Host } {
+    rhi.group(layout, [rhi.Bind.buffer(0, uni), rhi.Bind.view(1, shadow.view()), rhi.Bind.sampler(2, cmp), rhi.Bind.buffer(3, lights), rhi.Bind.sampler(4, linear)])
+}
 /// Replaces the sky everywhere: background, ambient light, reflections, fog. Any compile error is in `rhi.take_error()`.
 pub fn Frame.set_sky(mut f: Frame, move s: Sky) needs { rhi.Host } { f.sky.set(f.layout, move s) }
 /// Captures the sky again at the next `begin`. Call it when something your own sky reads has changed.
 pub fn Frame.refresh_sky(mut f: Frame) { f.sky_turn += 1.0 }
+/// Makes the sun's four shadow maps `size` texels square instead of `SHADOW_SIZE`, for films and strong GPUs; each takes
+/// 4 bytes a texel. Call it when the game starts.
+pub fn Frame.set_shadow_size(mut f: Frame, size: u32) needs { rhi.Host } {
+    if size == f.shadow_size { return }
+    let old = f.shadow
+    for i in 0..CASCADES.to_u64() { rhi.destroy_view(f.shadow_views[i]) }
+    f.shadow = rhi.texture(rhi.TextureDesc { w: size, h: size, layers: CASCADES, format: DEPTH, usage: rhi.TEX_RENDER | rhi.TEX_BIND })
+    for i in 0..CASCADES { f.shadow_views[i.to_u64()] = rhi.view(f.shadow, rhi.ViewDesc { dim: .D2, layer: i, layers: 1 }) }
+    f.shadow_size = size
+    f.cascades = Vec.filled(CASCADES.to_u64(), Cascade {})
+    rhi.destroy_group(f.lean)
+    f.lean = lean_of(f.lean_layout, f.uni, f.shadow, f.cmp, f.lights, f.linear)
+    if f.w != 0 { f.regroup() }
+    rhi.destroy_texture(old)
+}
+/// The same for the shadow maps of lamps, `LAMP_SIZE` unless set: 24 maps, 4 bytes a texel.
+pub fn Frame.set_lamp_size(mut f: Frame, size: u32) needs { rhi.Host } {
+    if size == f.lamp_size { return }
+    let old = f.lamps
+    let first = CASCADES.to_u64()
+    for i in 0..LAMP_LAYERS.to_u64() { rhi.destroy_view(f.shadow_views[first + i]) }
+    f.lamps = rhi.texture(rhi.TextureDesc { w: size, h: size, layers: LAMP_LAYERS, format: DEPTH, usage: rhi.TEX_RENDER | rhi.TEX_BIND })
+    for i in 0..LAMP_LAYERS { f.shadow_views[first + i.to_u64()] = rhi.view(f.lamps, rhi.ViewDesc { dim: .D2, layer: i, layers: 1 }) }
+    f.lamp_size = size
+    if f.w != 0 { f.regroup() }
+    rhi.destroy_texture(old)
+}
 /// Lends the frame the textures of a sky system: call once, when the game starts. `Sky` then draws the background itself.
 pub fn Frame.use_sky(mut f: Frame, v: SkyViews) needs { rhi.Host } {
     f.lent = .Some(v)
@@ -273,7 +309,7 @@ pub fn gpu_ms() -> f32 needs { rhi.Host } {
 }
 /// Moves the render scale one step when the GPU is too slow or has time to spare, at most twice a second.
 fn Frame.pick_scale(mut f: Frame) needs { rhi.Host } {
-    let top = f.post.scale.clamp(0.4, 1.0)
+    let top = f.post.scale.clamp(0.4, 2.0)
     if f.post.target_ms <= 0.0 || f.index == 0 {
         f.scale = top
         return
@@ -310,7 +346,7 @@ fn Frame.fit_cascade(mut f: Frame, i: u64, near: f32, end: f32, fwd: math.Vec3, 
         let fits = q.truncate().length() < radius - tight && q.z.abs() < 20.0 && old.size == radius * 2.0 && old.sun.dot(sun) > 0.99995
         if fits && (f.index + i.to_u32()) % every != 0 { return }
     }
-    let texel = radius * 2.0 / SHADOW_SIZE.to_f32()
+    let texel = radius * 2.0 / f.shadow_size.to_f32()
     let (cx, cy) = ((c.x / texel).floor() * texel, (c.y / texel).floor() * texel)
     let vp = math.Mat4.orthographic_rh_zo(cx - radius, cx + radius, cy - radius, cy + radius, -c.z - radius - CASTER_REACH, -c.z + radius).mul(basis)
     f.cascades[i] = Cascade { vp, centre: c, sun, size: radius * 2.0, depth: radius * 2.0 + CASTER_REACH, drawn: f.index + 1 }
@@ -363,6 +399,7 @@ pub fn Frame.begin(mut f: Frame, w: u32, h: u32, time: f64, camera: Camera, env:
     let rw = std.num.max((f.out_w.to_f32() * f.scale).round().to_u32(), 1)
     let rh = std.num.max((f.out_h.to_f32() * f.scale).round().to_u32(), 1)
     if rw != f.w || rh != f.h { f.resize(rw, rh) }
+    f.fit_lens()
     f.camera = camera
     f.env = env
     let aspect = f.out_w.to_f32() / f.out_h.to_f32()
@@ -398,7 +435,7 @@ pub fn Frame.begin(mut f: Frame, w: u32, h: u32, time: f64, camera: Camera, env:
     let scale = 23.0 / (CLUSTER_FAR / CLUSTER_NEAR).log2()
     for v in [env.fog_density, env.fog_falloff, env.fog_base, env.fog_max, env.wind.x, env.gust, env.wind.z, 1.0, rw.to_f32(), rh.to_f32(), 1.0 / rw.to_f32(), 1.0 / rh.to_f32()] { u.push(v) }
     for v in [n.to_u32(), f.index, lit.len().to_u32(), 0u32] { u.push(std.f32.from_bits(v)) }
-    for v in [env.wetness.clamp(0.0, 1.0), (env.sun_width * 0.01745329).tan(), if f.index == 0 { 0.0 } else { f.post.ao.clamp(0.0, 1.0) }, 0.0, scale, 1.0 - scale * CLUSTER_NEAR.log2(), 0.0, 0.0] { u.push(v) }
+    for v in [env.wetness.clamp(0.0, 1.0), (env.sun_width * 0.01745329).tan(), if f.index == 0 { 0.0 } else { f.post.ao.clamp(0.0, 1.0) }, f.turn, scale, 1.0 - scale * CLUSTER_NEAR.log2(), 0.0, 0.0] { u.push(v) }
     for c in f.cascades { u.push(c.size) }
     for c in f.cascades { u.push(c.depth) }
     rhi.write_f32(f.uni, 0, u)
@@ -412,7 +449,9 @@ pub fn Frame.begin(mut f: Frame, w: u32, h: u32, time: f64, camera: Camera, env:
         for j in 0..m.len() { casts[i * 64 + j] = m[j] }
     }
     rhi.write_f32(f.cast, 0, casts)
-    f.send_look(proj, prev.mul(inv), (time - f.time).clamp(0.0, 0.25).to_f32())
+    // Motion blur starts at the last frame's camera, or at the one it is given.
+    let from = if f.blur_from is .Some(o) { math.Mat4.perspective_infinite_reverse_rh(o.fov, aspect, o.near).mul(math.Mat4.look_at_rh(o.eye, o.target, o.up)) } else { prev }
+    f.send_look(proj, from.mul(inv), (time - f.time).clamp(0.0, 0.25).to_f32())
     f.time = time
     let c = rhi.Cmd.new()
     let key: Vec<f32> = [f.sky_turn]
@@ -438,7 +477,7 @@ fn Frame.send_lights(f: Frame, lights: [Light], n: u64, lit: [u64]) needs { rhi.
         let s = f.slots[i]
         first[s.index] = true
         push_light(mut l, lights[s.index])
-        for v in [slot_layer(i).to_f32(), 2.0 * (lamp_fov(s.light) * 0.5).tan() / LAMP_SIZE.to_f32(), 0.0, 0.0] { info.push(v) }
+        for v in [slot_layer(i).to_f32(), 2.0 * (lamp_fov(s.light) * 0.5).tan() / f.lamp_size.to_f32(), 0.0, 0.0] { info.push(v) }
     }
     for i in 0..n { if !first[i] { push_light(mut l, lights[i]) } }
     if n > 0 { rhi.write_f32(f.lights, 0, l) }
@@ -460,8 +499,8 @@ fn Frame.send_look(f: Frame, proj: math.Mat4, back: math.Mat4, dt: f32) needs { 
     push4(mut u, math.Vec3.new((t + g * 0.5).exp2(), (-g).exp2(), (g * 0.5 - t).exp2()), p.saturation)
     push4(mut u, p.lift, p.contrast)
     push4(mut u, p.gamma, p.sharpen.clamp(0.0, 1.0))
-    push4(mut u, p.gain, 0.0)
-    for v in [p.aperture, std.f32.max(p.focus, 0.05), 1.0 / proj.x_axis.x, 1.0 / proj.y_axis.y, p.ao_radius, f.env.exposure, if f.index == 0 { 1.0 } else { 0.0 }, f.camera.near] { u.push(v) }
+    push4(mut u, p.gain, p.lens)
+    for v in [p.aperture, std.f32.max(p.focus, 0.05), 1.0 / proj.x_axis.x, 1.0 / proj.y_axis.y, p.ao_radius, f.env.exposure, if f.index == 0 { 1.0 } else { std.f32.fract(f.turn) * 0.4 }, f.camera.near] { u.push(v) }
     push_mat(mut u, back)
     rhi.write_f32(f.chain.uni, 0, u)
 }

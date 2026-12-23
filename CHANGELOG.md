@@ -8,6 +8,10 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 
 ## [Unreleased]
 
+
+### Added
+- For films and stills, all off by default: `Post.lens` (depth of field that keeps sharp edges clean), `Frame.set_shadow_size` and `Frame.set_lamp_size`, `Post.scale` up to 2, `BONES_ANISO=16`, and `Batch.between`, `Drape.between` and `Vfx.look_back` for motion between ticks.
+
 ## [0.1.0] - 2026-12-22
 
 The first complete version, kept private: 0.2.0 is the first public one. Needs the Blood compiler 0.0.19.
