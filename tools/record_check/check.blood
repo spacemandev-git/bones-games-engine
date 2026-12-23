@@ -215,6 +215,10 @@ fn bytes_of(fd: std.os.Fd, h: Held) -> Vec<u8> needs { std.sys.Fs } {
     let none: Vec<u8> = []
     std.sys.Fs.read_exact_at(fd, h.at, h.len) catch { std.sys.IoError { .. } => none }
 }
+/// Keeps a file of a frame if it is one that is looked at.
+fn Raw.take(mut r: Raw, fd: std.os.Fd, h: Held) needs { std.sys.Fs } {
+    if h.tail == "json" { r.text = bytes_of(fd, h) } else if h.tail == "rgb.png" { r.rgb = bytes_of(fd, h) } else if h.tail == "labels.npz" { r.labels = bytes_of(fd, h) }
+}
 /// What only the whole episode can tell.
 struct Sums { edges: Vec<f64>, edge_n: u64 = 0, seen: Share = Share {}, hidden: Share = Share {}, axis: f64 = 0.0, ray: f64 = 0.0, asked: u64 = 0 }
 
@@ -267,29 +271,33 @@ fn check_episode(fd: std.os.Fd, files: [Held], s: Data, e: Episode, o: Options, 
             let raw = Raw {}
             for q in of[i] {
                 let f = files[q]
-                if f.tail == "json" { raw.text = bytes_of(fd, f) } else if look { for l in s.layers { if l.1 == f.tail { raw.layers.push((l.0.clone(), bytes_of(fd, f))) } } }
+                if f.tail == "json" { raw.text = bytes_of(fd, f) } else if look { raw.take(fd, f) }
             }
             if raw.text.is_empty() { r.at("files", e.id, i, "has no json") }
-            for l in s.layers { if l.0 != "sound" && !of[i].any({ q => files[q].tail == l.1 }) { r.at("files", e.id, i, "has no ${l.1}") } }
+            for t in s.tails() { if !of[i].any({ q => files[q].tail == t }) { r.at("files", e.id, i, "has no $t") } }
             raws.push(move raw)
         }
-        let (w, h) = (s.w, s.h)
+        let (w, h, asked) = (s.w, s.h, [l.0.clone() for l in s.layers])
         let frames = carry
         let first = frames.len()
         carry = []
-        let fresh = std.tasks.par_map(raws, { x => Frame.read(x, w, h) })
+        let fresh = std.tasks.par_map(raws, { x => Frame.read(x, asked, w, h) })
         frames.append_move(move fresh)
         for i in first..frames.len() {
             let at = k + i - first
             for t in frames[i].faults { r.at("form", e.id, at, t) }
             moments.push(frames[i].m.clone())
-            if look { classes_of(frames[i], s, table, has_table, e, at, mut class_of, mut odd, mut r) }
+            if look {
+                classes_of(frames[i], s, table, has_table, e, at, mut class_of, mut odd, mut r)
+                marks_of(frames[i], e, at, mut r)
+            }
             if look && moments.len() > 1 { stuck.look(moments[moments.len() - 2], frames[i], e.player_id) }
         }
         if look && frames.len() > 1 {
             let (who, every) = (e.player_id, s.every)
+            let water = if s.classes.find_index({ c => c == "water" }) is .Some(i) { i.to_u32() } else { 0xffffffffu32 }
             let order = [i for i in 1..frames.len()]
-            let pairs = std.tasks.par_map(order, { i => compare(frames[i - 1], frames[i], who, every) })
+            let pairs = std.tasks.par_map(order, { i => compare(frames[i - 1], frames[i], who, water, every) })
             for i in 0..pairs.len() { weigh(pairs[i], k + i + 1 - first, e, mut sums, mut r) }
         }
         if look && to < n && !o.quick { if (try frames.pop()).ok() is .Some(f) { carry.push(move f) } }
@@ -311,6 +319,17 @@ fn objects(text: [u8]) -> Vec<(u32, str)> fails { std.json.Bad } {
     let c = std.json.Cursor.new(text)
     while c.next_elem()? is .Some(x) { v.push((x.field("id")?.as_u64()?.to_u32(), x.field("class")?.as_str()?)) }
     v
+}
+/// Marks that say otherwise than the labels beside them.
+fn marks_of(f: Frame, e: Episode, at: u64, mut r: Report) {
+    if f.marks.is_empty() { return }
+    let (odd, named): (u64, u64) = (0, 0)
+    for i in 0..f.marks.len() {
+        if f.marks[i] > 3 { odd += 1 }
+        if f.marks[i] & 2 != 0 && (!f.classes.is_empty() && f.classes[i] != 1 || !f.flow.is_empty() && f.flow[i * 3 + 2] != 0.0) { named += 1 }
+    }
+    if odd > 0 { r.at("marks", e.id, at, "$odd marks are none of 0 to 3") }
+    if named > 0 { r.at("marks", e.id, at, "$named pixels are marked as a surface nobody described, but have a class or were seen before") }
 }
 fn classes_of(f: Frame, s: Data, table: [(u32, str)], has_table: bool, e: Episode, at: u64, mut class_of: Map<u32, u32>, mut odd: Set<u32>, mut r: Report) {
     if f.ids.is_empty() { return }

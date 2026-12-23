@@ -2,7 +2,7 @@
 
 Any game made with Bones can record itself as data for models that learn how a world looks and what actions do to it: pictures, the input
 that led from each to the next, exact labels, and the state behind them. Every episode can be made again from a few hundred bytes. The files
-are plain tar, PNG, NPY and JSON; nothing of ours is needed to read them.
+are plain tar, PNG, NumPy and JSON; nothing of ours is needed to read them.
 
 ## From a game to a data set
 ```
@@ -43,12 +43,14 @@ A shard is a tar file. An episode lies in one shard, its frames in order. Files 
 | `E000123.actions.npy` | float32, ticks x actions | the input of every tick: with seed and variant, the whole recipe |
 | `E000123.objects.json` | list | `id`, `name`, `class` of every object |
 | `E000123-000456.rgb.png` | 8 bits, sRGB | the picture, without interface |
-| `….depth.npy` | float16, h x w | metres **along the camera's axis**, not along the ray; `inf` where there is only sky |
-| `….ids.npy` | uint32, h x w | which object: 0 sky, 1 nobody said, 2 ground, 3 water, 4 plants, from 256 on single things |
-| `….classes.npy` | uint8, h x w | index into `classes`; 0 nothing, 1 nobody said, from 64 on a game's own |
-| `….normals.npy` | int8, h x w x 3 | direction of the surface in the world, times 127; 0 for sky |
-| `….flow.npy` | float16, h x w x 3 | `x, y`: pixels to where the same spot of the same thing was **in the frame before**, y down. `seen`: 1 when it was to be seen there, else 0 |
-| `….json` | object | `tick`, `camera`, `state`, `action`, `reward` |
+| `E000123-000456.labels.npz` | a zip file, for `numpy.load` | the arrays below, one for every label |
+| … `depth` | float16, h x w | metres **along the camera's axis**, not along the ray; `inf` where there is only sky |
+| … `ids` | uint32, h x w | which object: 0 sky, 1 nobody said, 2 ground, 3 water, 4 plants, from 256 on single things |
+| … `classes` | uint8, h x w | index into `classes`; 0 nothing, 1 nobody said, from 64 on a game's own |
+| … `normals` | int8, h x w x 3 | direction of the surface in the world, times 127; 0 for sky |
+| … `flow` | float16, h x w x 3 | `x, y`: pixels to where the same spot of the same thing was **in the frame before**, y down. `seen`: 1 when it was to be seen there, else 0 |
+| … `marks` | uint8, h x w | 0 as labelled; 1 something see-through lies in front of it; 2 nobody described this surface; 3 both |
+| `E000123-000456.json` | object | `tick`, `camera`, `state`, `action`, `reward` |
 
 Arrays have their first row at the top. A label belongs to the one point in the middle of its pixel and is never a mean, while the picture has smooth edges.
 
@@ -74,6 +76,14 @@ def to_world(camera, u, v, depth):
     p = turn(camera["rot"], ((u - cx) / fx * depth, (cy - v) / fy * depth, -depth))
     return tuple(a + b for a, b in zip(camera["pos"], p))
 ```
+```python
+def labels(data):
+    """All arrays of one labels.npz by their names: depth, ids, classes, normals, flow, marks."""
+    if np:
+        return dict(np.load(io.BytesIO(data)))
+    with zipfile.ZipFile(io.BytesIO(data)) as z:
+        return {name.removesuffix(".npy"): array(z.read(name)) for name in z.namelist()}
+```
 Clips to train on, never across two episodes:
 ```python
 def clips(folder, length, split="train"):
@@ -89,9 +99,9 @@ episodes of a small world of boxes whose labels are exact.
 ## What to rely on, and what not
 - **The same again.** The simulation repeats bit for bit on any machine with the same build of the game; `hash` holds its state once a second and `--again` compares. **Pictures do not**: another graphics card, driver or browser
   rounds otherwise, so colours may differ in their last bits and an edge by a pixel. On one card with one driver we got the same bytes. The hash covers the state, never the picture.
-- **What one can see through.** Labels show the first solid surface behind it. Glass, smoke, rain, sparks and light in the air have no depth, number or flow of their own; they are in the picture only. Leaves and fences are solid where they are drawn and open in their holes.
+- **What one can see through.** Labels show the first solid surface behind it. Glass, smoke, rain, sparks and light in the air have no depth, number or flow of their own; they are in the picture only, and `marks` has bit 1 where they change it. Leaves and fences are solid where they are drawn and open in their holes.
 - **Mirrors and water** carry the depth of their surface, not of what is reflected in it. Nobody knows how water moves: its flow has `seen` 0.
-- **What nobody described** (a shader of the game's own without labels) has number and class 1, true depth, normal 0 and `seen` 0. Leave it out of a loss instead of learning it as a thing.
+- **What nobody described** (a shader of the game's own without labels) has number and class 1, bit 2 in `marks`, true depth, normal 0 and `seen` 0. Leave it out of a loss instead of learning it as a thing.
 - **float16.** Depth comes in steps of 1 part in 1024 to 2048: 6 cm at 100 m, 1 mm at 2 m. Slopes taken from depth far away are stairs; use the normals.
 - **Shadows and light** have no flow: a shadow that moves over the ground is a change of colour on ground that stands still.
 - **It is a game.** Physics, light and people are as simple as the game made them. A model learns those, not nature.

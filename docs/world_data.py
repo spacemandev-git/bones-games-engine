@@ -2,7 +2,7 @@
 
 python3 docs/world_data.py data/my_game      tells what is in a set, and tries depth, camera and flow of one episode on each other
 """
-import ast, io, json, struct, sys, tarfile, zlib
+import ast, io, json, struct, sys, tarfile, zipfile, zlib
 from pathlib import Path
 
 try:
@@ -66,6 +66,14 @@ def array(data):
     return Plain(head["shape"], struct.unpack(f"<{(len(data) - end) // struct.calcsize(letter)}{letter}", data[end:]))
 
 
+def labels(data):
+    """All arrays of one labels.npz by their names: depth, ids, classes, normals, flow, marks."""
+    if np:
+        return dict(np.load(io.BytesIO(data)))
+    with zipfile.ZipFile(io.BytesIO(data)) as z:
+        return {name.removesuffix(".npy"): array(z.read(name)) for name in z.namelist()}
+
+
 def picture(data):
     """A .png file of 8 bits a channel, as (height, width, 3). Any image library does the same, faster."""
     at, packed = 8, b""
@@ -127,7 +135,8 @@ def try_geometry(frames, still):
     off, count = 0.0, 0
     for old, new in zip(frames, frames[1:]):
         then, now = json.loads(old["json"])["camera"], json.loads(new["json"])["camera"]
-        depth, flow, classes = array(new["depth.npy"]), array(new["flow.npy"]), array(new["classes.npy"])
+        seen_now = labels(new["labels.npz"])
+        depth, flow, classes = seen_now["depth"], seen_now["flow"], seen_now["classes"]
         high, wide = depth.shape
         for y in range(3, high, 7):
             for x in range(3, wide, 7):

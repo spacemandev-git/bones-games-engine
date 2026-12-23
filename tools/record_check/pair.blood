@@ -1,7 +1,8 @@
 /// One picture with its labels, and what two neighbours say about each other.
 namespace record_check
 
-pub struct Raw { pub text: Vec<u8> = [], pub layers: Vec<(str, Vec<u8>)> = [] }
+/// The files of one frame: its json, its picture, and `labels.npz` with an array for every label.
+pub struct Raw { pub text: Vec<u8> = [], pub rgb: Vec<u8> = [], pub labels: Vec<u8> = [] }
 pub struct Frame {
     pub w: u64 = 0
     pub h: u64 = 0
@@ -13,29 +14,36 @@ pub struct Frame {
     pub classes: Vec<u32> = []
     pub normals: Vec<f32> = []
     pub flow: Vec<f32> = []
+    /// 1 where something see-through lies in front, 2 where nobody described the surface.
+    pub marks: Vec<u32> = []
     /// What could not be read, or has the wrong form.
     pub faults: Vec<str> = []
 }
 fn shape_text(s: [u64]) -> str { std.text.join(["$n" for n in s], " x ") }
 
-/// Reads the files of one frame.
-pub fn Frame.read(r: Raw, w: u64, h: u64) -> Frame {
+/// Reads the files of one frame. `asked`: the layers it must have.
+pub fn Frame.read(r: Raw, asked: [str], w: u64, h: u64) -> Frame {
     let f = Frame { w, h, m: Moment {} }
     try { f.m = Moment.parse(r.text)? } catch { std.json.Bad { .. } => f.faults.push("its json lacks tick, camera (pos, rot, k), state or action, or cannot be read") }
-    for l in r.layers {
-        if l.0 == "rgb" {
-            let p = image.decode(l.1, image.Caps {}) catch { _ => {
-                f.faults.push("rgb cannot be read as a picture")
-                continue
-            } }
-            if p.w.to_u64() != w || p.h.to_u64() != h {
-                f.faults.push("rgb is ${p.w} x ${p.h}, not $w x $h")
-                continue
+    if !r.rgb.is_empty() {
+        if (try image.decode(r.rgb, image.Caps {})).ok() is .Some(p) {
+            if p.w.to_u64() != w || p.h.to_u64() != h { f.faults.push("rgb is ${p.w} x ${p.h}, not $w x $h") } else {
+                f.luma = Vec.filled(w * h, 0.0f32)
+                for i in 0..w * h { f.luma[i] = (p.pixels[i * 4].to_f32() * 0.299 + p.pixels[i * 4 + 1].to_f32() * 0.587 + p.pixels[i * 4 + 2].to_f32() * 0.114) / 255.0 }
             }
-            f.luma = Vec.filled(w * h, 0.0f32)
-            for i in 0..w * h { f.luma[i] = (p.pixels[i * 4].to_f32() * 0.299 + p.pixels[i * 4 + 1].to_f32() * 0.587 + p.pixels[i * 4 + 2].to_f32() * 0.114) / 255.0 }
-            continue
+        } else { f.faults.push("rgb cannot be read as a picture") }
+    }
+    let arrays: Vec<(str, Vec<u8>)> = []
+    if !r.labels.is_empty() {
+        match (try unzip(r.labels)) {
+            .Ok(a) => {
+                arrays = move a
+                for n in asked { if n != "rgb" && n != "sound" && !arrays.any({ x => x.0 == n }) { f.faults.push("labels.npz holds no $n") } }
+            }
+            .Err(e) => f.faults.push("labels.npz ${e.why}")
         }
+    }
+    for l in arrays {
         let a = Npy.parse(l.1) catch { Unreadable { why } => {
             f.faults.push("${l.0} $why")
             continue
@@ -43,7 +51,7 @@ pub fn Frame.read(r: Raw, w: u64, h: u64) -> Frame {
         let (want, types): (Vec<u64>, str) = match l.0 {
             "depth" => ([h, w], "float16 float32")
             "ids" => ([h, w], "uint32 uint16")
-            "classes" => ([h, w], "uint8")
+            "classes" | "marks" => ([h, w], "uint8")
             "normals" => ([h, w, 3u64], "int8")
             "flow" => ([h, w, 3u64], "float16 float32")
             _ => continue
@@ -56,6 +64,7 @@ pub fn Frame.read(r: Raw, w: u64, h: u64) -> Frame {
             "depth" => { f.depth = a.floats() }
             "ids" => { f.ids = a.whole() }
             "classes" => { f.classes = a.whole() }
+            "marks" => { f.marks = a.whole() }
             "normals" => { f.normals = a.floats() }
             _ => { f.flow = a.floats() }
         }
@@ -126,7 +135,8 @@ fn Frame.edge(f: Frame, i: u64, j: u64) -> bool {
     hi > lo * 1.15 + 0.05
 }
 /// Compares two neighbours. `player` is left out where things must stand still.
-pub fn compare(a: Frame, b: Frame, player: u32, every: u64) -> Pair {
+/// `water`: the class whose motion nobody knows, so that it never counts as seen before.
+pub fn compare(a: Frame, b: Frame, player: u32, water: u32, every: u64) -> Pair {
     let p = Pair { edges: Vec.filled(every * 2 + 1, 0.0f64) }
     let (w, h) = (b.w, b.h)
     let n = w * h
@@ -167,7 +177,8 @@ pub fn compare(a: Frame, b: Frame, player: u32, every: u64) -> Pair {
             off[i] = if qz > 0.0 { far } else { -1.0 }
             if far < 1.0 && id != player {
                 let outside = qx < -1.0 || qy < -1.0 || qx > w.to_f32() + 1.0 || qy > h.to_f32() + 1.0
-                if inside && fits && alone { p.seen.add(seen) } else if inside && behind || outside { p.hidden.add(!seen) }
+                let unknown = !b.classes.is_empty() && b.classes[i] == water || !b.marks.is_empty() && b.marks[i] & 2 != 0
+                if inside && fits && alone && !unknown { p.seen.add(seen) } else if inside && behind || outside { p.hidden.add(!seen) }
                 // Had the depth been measured along the ray, would it fit better?
                 let (ax, ay) = ((px - b.m.lens[2]) / b.m.lens[0], (py - b.m.lens[3]) / b.m.lens[1])
                 let (rx, ry, _) = a.m.project(b.m.unproject(px, py, d / (1.0 + ax * ax + ay * ay).sqrt()))
