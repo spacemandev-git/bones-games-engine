@@ -264,11 +264,29 @@ fn gdef(p: Pool, mut d: Dice) -> Vec<u8> {
     hang(mut b, 12, 0, s)
     b
 }
-/// An old table of pairs: some right, some with wrong sizes.
-fn pairs(p: Pool, mut d: Dice) -> Vec<u8> {
-    let n = d.under(9)
-    let b = words([0, 1 + d.under(3), 0, 14 + n * 6, 1 + d.under(2) * 512, n, 0, 0, 0])
-    for _ in 0..n { add(mut b, words([p.ids[d.under(p.ids.len())], p.ids[d.under(p.ids.len())], odd(mut d)])) }
+/// An old kern table, either header: lists of pairs, and classes with offsets.
+fn old_kern(p: Pool, mut d: Dice) -> Vec<u8> {
+    let new = d.under(3) == 0
+    let n = d.under(6)
+    let b = if new { words([1, 0, 0, n]) } else { words([0, n]) }
+    for _ in 0..n {
+        let two = d.under(2) == 0
+        let t: Vec<u8> = []
+        if two {
+            // Offsets count from the head of the table, which is 6 or 8 bytes long.
+            let h: u64 = if new { 8 } else { 6 }
+            t = words([4, h + 8, h + 20, h + 32, p.id(mut d), 4, 0, 2, 4, d.under(80), p.id(mut d), 4, h + 32, h + 34, h + 36, d.under(70000)])
+            for _ in 0..8u64 { put16(mut t, odd(mut d)) }
+        } else {
+            let pairs: Vec<u64> = [p.id(mut d) << 16 | p.id(mut d) for _ in 0..d.under(12)]
+            pairs.sort()
+            t = words([if d.under(6) == 0 { d.under(65536) } else { pairs.len() }, 0, 0, 0])
+            for q in pairs { add(mut t, words([q >> 16, q & 0xffff, odd(mut d)])) }
+        }
+        let kind: u64 = if two { 2 } else { 0 }
+        if new { add(mut b, words([0, t.len() + 8, kind, 0])) } else { add(mut b, words([0, t.len() + 6, kind << 8 | 1 | (if d.under(4) == 0 { 8 } else { 0 })])) }
+        add(mut b, t)
+    }
     b
 }
 fn font(p: Pool, mut d: Dice) -> Vec<u8> {
@@ -278,7 +296,17 @@ fn font(p: Pool, mut d: Dice) -> Vec<u8> {
     let hhea = Vec.filled(36, 0u8)
     hhea[35] = 1
     let cmap = words([0, 1, 3, 10, 0, 12, 12, 0, 0, 28, 0, 0, 0, 1, 0, 32, 0, 57344, 0, 1])
-    let parts: Vec<(str, Vec<u8>)> = [("head", move head), ("hhea", move hhea), ("maxp", words([1, 0, 57400])), ("cmap", move cmap), ("hmtx", words([odd(mut d), 0])), ("GSUB", table(p, mut d, false)), (if d.under(4) == 0 { "none" } else { "GPOS" }, table(p, mut d, true)), ("kern", pairs(p, mut d)), ("GDEF", if d.under(3) == 0 { [] } else { gdef(p, mut d) })]
+    // A font from before the rules: old kerning, and boxes of outlines to seat marks by.
+    let plain = d.under(3) == 0
+    let parts: Vec<(str, Vec<u8>)> = [("head", move head), ("hhea", move hhea), ("maxp", words([1, 0, 57400])), ("cmap", move cmap), ("hmtx", words([odd(mut d), 0])), ("GSUB", table(p, mut d, false)), (if plain { "none" } else { "GPOS" }, table(p, mut d, true)), ("kern", old_kern(p, mut d)), ("GDEF", if d.under(3) == 0 { [] } else { gdef(p, mut d) })]
+    if plain {
+        let (loca, glyf): (Vec<u8>, Vec<u8>) = ([], [])
+        for _ in 0..64u64 { for _ in 0..5u64 { put16(mut glyf, if d.under(9) == 0 { 32767 + d.under(2) } else { odd(mut d) }) } }
+        let step = 1 + d.under(9)
+        for i in 0..57401u64 { put16(mut loca, i * step % 64 * 5) }
+        parts.push(("loca", move loca))
+        parts.push(("glyf", move glyf))
+    }
     // Some bytes of the rules are wrong.
     if d.under(2) == 0 { for k in 5..9u64 { for _ in 0..d.under(6) { if parts[k].1.len() > 0 {
         let at = d.under(parts[k].1.len())
@@ -295,7 +323,7 @@ fn font(p: Pool, mut d: Dice) -> Vec<u8> {
     b
 }
 const SCRIPTS: [(str, u32, u32); 19] = [("Syrc", 0x700, 0x74f), ("Latn", 0x61, 0x7a), ("Latn", 0x2f, 0x39), ("Arab", 0x620, 0x65f), ("Hebr", 0x5b0, 0x5ea), ("Thai", 0xe01, 0xe4e), ("Hang", 0x1100, 0x11ff), ("Deva", 0x900, 0x97f), ("Beng", 0x980, 0x9fe), ("Telu", 0xc00, 0xc7f), ("Knda", 0xc80, 0xcf2), ("Mlym", 0xd00, 0xd7f), ("Taml", 0xb82, 0xbfa), ("Khmr", 0x1780, 0x17dd), ("Mymr", 0x1000, 0x109f), ("Tibt", 0xf40, 0xfbc), ("Java", 0xa980, 0xa9c0), ("Sinh", 0xd80, 0xddf), ("Mong", 0x1800, 0x18aa)]
-fn round(seed: u64) -> (u64, u64, u64) {
+fn round(mut keep: letters.Shaper, seed: u64) -> (u64, u64, u64) {
     let sum = 14695981039346656037u64
     let d = Dice { s: seed.wrapping_mul(0x9e3779b97f4a7c15u64) | 1 }
     for _ in 0..4u64 { let _ = d.next() }
@@ -320,6 +348,14 @@ fn round(seed: u64) -> (u64, u64, u64) {
                 let t = std.perf.now_ns()
                 letters.shape_with(f, text, 0, text.len(), o, mut out)
                 worst = std.num.max(worst, std.perf.now_ns() - t)
+                // The one with a memory gives the same, the first time and the second.
+                for _ in 0..2u64 {
+                    let again: Vec<letters.Shaped> = []
+                    keep.shape_with(f, text, 0, text.len(), o, mut again)
+                    let same = again.len() == out.len()
+                    if same { for i in 0..out.len() { same = same && out[i].glyph == again[i].glyph && out[i].cluster == again[i].cluster && out[i].x == again[i].x && out[i].y == again[i].y && out[i].advance == again[i].advance } }
+                    if !same { words.push("Shaper gives something else") }
+                }
                 glyphs = std.num.max(glyphs, out.len())
                 for g in out {
                     if g.glyph >= f.glyphs { words.push("glyph ${g.glyph} of ${f.glyphs}") }
@@ -341,17 +377,44 @@ pub fn main() -> u8 { provide { std.sys.Host } { go(std.os.args()) } }
 fn go(a: [str]) -> u8 needs { std.sys.Stdio } {
     let (from, to) = (std.num.parse_u64(a[0]) ?? 1, std.num.parse_u64(a[1]) ?? 2)
     let loud = a.len() > 2
+    let keep = letters.Shaper.new()
+    if a.len() > 2 && a[2] == "fill" { return fill(from, to) }
     let (worst, most, slow) = (0u64, 0u64, 0u64)
     for s in from..to {
         if !loud && s % 1000 == 0 { std.sys.Stdio.eprintln("$s") }
-        let (t, g, sum) = round(s)
+        let (t, g, sum) = round(mut keep, s)
         if loud { std.sys.Stdio.eprintln("$s $g $sum") }
-        if t == 9999999999 { std.sys.Stdio.eprintln("seed $s: a glyph the font lacks, or a cluster outside the text") } else if t > worst {
+        if t == 9999999999 { std.sys.Stdio.eprintln("seed $s: a glyph the font lacks, a cluster outside the text, or another answer from Shaper") } else if t > worst {
             worst = t
             slow = s
         }
         most = std.num.max(most, g)
     }
     std.sys.Stdio.eprintln("done $from..$to, slowest ${worst / 1000} us (seed $slow), most glyphs $most")
+    0
+}
+
+/// Ever new text for one Shaper: `scripts` kinds of plans, `n` texts of about 60 bytes. For whoever looks at the memory from outside.
+fn fill(n: u64, scripts: u64) -> u8 needs { std.sys.Stdio } {
+    let keep = letters.Shaper.new()
+    let d = Dice { s: 88172645463325252 }
+    let p = Pool { chars: [97, 98, 99], ids: [66, 67, 68] }
+    let data: Vec<u8> = []
+    let good = false
+    while !good {
+        data = font(p, mut d)
+        good = letters.Face.parse("fill", data) is .Ok(_)
+    }
+    if letters.Face.parse("fill", data) is .Ok(f) {
+        let out: Vec<letters.Shaped> = []
+        let t = std.perf.now_ns()
+        for i in 0..n {
+            out.clear()
+            let k = i % scripts
+            let text = "message number $i of a stranger who never says the same thing"
+            keep.shape(f, text, 0, text.len(), letters.script("Q${k / 10}${k % 10}a"), false, "", mut out)
+        }
+        std.sys.Stdio.eprintln("$n texts, $scripts scripts: ${(std.perf.now_ns() - t) / 1000 / n} us each, ${keep.worked} shaped")
+    }
     0
 }
