@@ -110,19 +110,65 @@ fn Skirt.pt(k: Skirt, b: Body, f: Form, n: u32, u: f32, y: f32, v: f32, rim: boo
 }
 /// A skirt from the waist to `low` (heights before `legs`). With a `gap`, half an angle, it is open in front: the tails of a coat.
 @derive(Copy) struct Skirt { color: math.Vec3, trim: math.Vec3, low: f32, flare: f32, ease: f32, gap: f32, folds: u32, hem: f32 }
-fn Sculpt.folk_skirt(mut s: Sculpt, b: Body, k: Skirt, level: u64) {
-    let f = b.form(.Trunk, 0, std.num.min(level, 1))
-    let n: u32 = if level == 0 { k.folds * 2 } else if level == 1 { 10 } else { 6 }
+/// Columns round a skirt and the heights of its rows.
+fn Skirt.cols(k: Skirt, level: u64) -> u32 { if level == 0 { k.folds * 2 } else if level == 1 { 10 } else { 6 } }
+fn Skirt.rows(k: Skirt, level: u64) -> Vec<f32> {
     let long = WAIST - k.low
     let rows: Vec<f32> = [WAIST + 0.030]
     let m = if level == 0 { std.num.max((long / 0.17).round().to_u32(), 1) } else if level == 1 && long > 0.4 { 3 } else { 1 }
     if long > 0.12 { rows.push(0.895) }
     for i in 1..=m { rows.push(anim.lerp(0.895, k.low, i.to_f32() / m.to_f32())) }
-    let rim = level == 0 && k.hem > 0.0
-    if rim {
+    if level == 0 && k.hem > 0.0 {
         rows[rows.len() - 1] = k.low + k.hem
         rows.push(k.low)
     }
+    rows
+}
+/// An apron on a closed skirt: it has the corners and the joints of the skirt below it, so that no stride brings one through the other.
+/// `bib` are rows (height, half angle, room) on the trunk above the waist, from the top down; `rows` those of the skirt that it covers.
+struct SkirtLap { k: Skirt, n: u32, mid: f32, side: f32, bib: Vec<(f32, f32, f32)>, rows: Vec<f32>, foot: f32, share: f32, c0: math.Vec3, c1: math.Vec3 }
+/// Down to `low` and about `half` an angle wide.
+fn Skirt.lap(k: Skirt, low: f32, half: f32, bib: [(f32, f32, f32)], c0: math.Vec3, c1: math.Vec3, level: u64) -> SkirtLap {
+    let n = k.cols(level)
+    // Near, one column stands in the middle; at the middle level two stand beside it.
+    let odd: f32 = if level == 0 { 0.0 } else { 0.5 }
+    let all = k.rows(level)
+    let rows = [y for y in all if y > low + 0.02]
+    let (y0, foot) = (rows[rows.len() - 1], all[std.num.min(rows.len(), all.len() - 1)])
+    // The large planes of the middle level end where a row of the skirt does, or a corner of it looks out above the hem.
+    let share = if y0 > foot { ((y0 - low) / (y0 - foot)).clamp(0.0, 1.0) } else { 0.0 }
+    if level > 0 { share = share.round() }
+    SkirtLap { k, n, mid: 0.5 * n.to_f32(), side: std.f32.max((half / std.f32.TAU * n.to_f32() - odd).round(), 1.0) + odd, bib: bib.to_vec(), rows, foot, share, c0, c1 }
+}
+/// The corner `x` of the row `j`, -1..1 across, `room` metres off what lies below.
+fn SkirtLap.pt(q: SkirtLap, b: Body, f: Form, x: f32, j: u64, room: f32) -> Pt {
+    let c = q.c0.lerp(q.c1, j.to_f32() / (q.bib.len() + q.rows.len()).to_f32())
+    if j < q.bib.len() {
+        let (y, half, ease) = q.bib[j]
+        return f.pt(x * half, y, ease + room - (if f.level == 0 { 0.010 } else { 0.004 }), c)
+    }
+    let r = j - q.bib.len()
+    let u = (q.mid + x * q.side) / q.n.to_f32()
+    let o = q.k.pt(b, f, q.n, u, q.rows[std.num.min(r, q.rows.len() - 1)], 0.0, false)
+    if r == q.rows.len() {
+        let below = q.k.pt(b, f, q.n, u, q.foot, 0.0, false)
+        o = Pt { p: o.p.lerp(below.p, q.share), b: o.b.mix(below.b, q.share), ..o }
+    }
+    Pt { p: o.p.add(v3(o.p.x, 0.0, o.p.z - 0.006).normalize_or_zero().scale(room)), c, ..o }
+}
+fn Sculpt.folk_lap(mut s: Sculpt, b: Body, q: SkirtLap, level: u64) {
+    let f = b.form(.Trunk, 0, std.num.min(level, 1))
+    let (m, last) = ((q.side * 2.0 + 0.5).to_u32(), (q.bib.len() + q.rows.len()).to_u32())
+    let room: f32 = if level == 0 { 0.016 } else { 0.020 }
+    s.sheet(LINEN, m, last, false, 0.006) { u, v => q.pt(b, f, u * 2.0 - 1.0, (v * last.to_f32() + 0.5).to_u32().to_u64(), room) }
+}
+/// A skirt from the waist to `low` (heights before `legs`). With a `gap`, half an angle, it is open in front: the tails of a coat.
+fn Sculpt.folk_skirt(mut s: Sculpt, b: Body, k: Skirt, level: u64) {
+    let f = b.form(.Trunk, 0, std.num.min(level, 1))
+    let n = k.cols(level)
+    let long = WAIST - k.low
+    let rows = k.rows(level)
+    let rim = level == 0 && k.hem > 0.0
     let last = rows.len() - 1
     if level == 0 {
         s.sheet(LINEN, n, last.to_u32(), k.gap <= 0.0, 0.008) { u, v =>
@@ -216,7 +262,7 @@ fn Shawl.pt(k: Shawl, b: Body, n: u32, level: u64, u: f32, j: u64) -> Pt {
     let wide = b.chest * b.shoulders * 0.182 + 0.07 * std.f32.max(b.limbs - 0.95, 0.0)
     let hem = if level == 0 { 0.034f32 } else { 0.026 }
     // Height, half width, half depth, how much of the point it has, and how deep the folds are.
-    let rows: [(f32, f32, f32, f32, f32); 6] = [(1.500, 0.072, 0.072, 0.0, 0.0), (1.478, 0.160, 0.118, 0.0, 0.0), (1.436, wide + 0.098, 0.156, 0.06, 0.02), (anim.lerp(1.405, k.low, 0.5), wide + 0.124, 0.184, 0.45, 0.10), (k.low + hem, wide + 0.132, 0.200, 0.90, 0.17), (k.low, wide + 0.134, 0.204, 1.0, 0.18)]
+    let rows: [(f32, f32, f32, f32, f32); 6] = [(1.500, 0.072, 0.072, 0.0, 0.0), (1.484, 0.166, 0.124, 0.0, 0.0), (1.442, wide + 0.104, 0.164, 0.06, 0.02), (anim.lerp(1.405, k.low, 0.5), wide + 0.124, 0.184, 0.45, 0.10), (k.low + hem, wide + 0.146, 0.212, 0.90, 0.17), (k.low, wide + 0.150, 0.218, 1.0, 0.18)]
     let (y, w, d, tip, deep) = rows[j]
     // Edges of a cape part from the brooch downward.
     let open = if k.gap > 0.0 { 0.10 + k.gap * anim.smooth(1.44, k.low, y) } else { 0.0 }
@@ -262,15 +308,23 @@ fn Sculpt.folk_shawl(mut s: Sculpt, b: Body, k: Shawl, brooch: math.Vec3, level:
         s.solid(WOOL, rings)
         if level > 1 { return }
     }
-    // The brooch lies where the edges meet.
+    // The brooch lies where the edges meet, leaning back as the cloth does there.
     let at = k.pt(b, n, 1, 0.0, 2)
-    let c = v3(0.0, at.p.y + 0.030, at.p.z - 0.002)
+    let up = k.pt(b, n, 1, 0.0, if level == 0 { 1 } else { 0 })
+    let lean = (up.p.z - at.p.z) / (up.p.y - at.p.y)
+    let c = v3(0.0, at.p.y + 0.018, at.p.z + 0.018 * lean - 0.004)
     let r = if level == 0 { 0.022f32 } else { 0.026 }
     let m: u32 = if level == 0 { 6 } else { 4 }
     let rings: Vec<Vec<Pt>> = []
     for q in [(0.012f32, 1.0f32, 0.7f32), (-0.008, 1.0, 1.0), (-0.014, 0.45, 1.25)] {
         if level > 0 && q.1 < 1.0 { continue }
-        rings.push([Pt { p: c.add(v3((i.to_f32() / m.to_f32() * std.f32.TAU).sin() * r * q.1, (i.to_f32() / m.to_f32() * std.f32.TAU).cos() * r * q.1, q.0)), c: brooch.scale(q.2), b: at.b } for i in 0..m]) }
+        let ring: Vec<Pt> = []
+        for i in 0..m {
+            let (sn, cs) = std.f32.sin_cos(i.to_f32() / m.to_f32() * std.f32.TAU)
+            ring.push(Pt { p: c.add(v3(sn * r * q.1, cs * r * q.1, q.0 + cs * r * q.1 * lean)), c: brooch.scale(q.2), b: at.b })
+        }
+        rings.push(ring)
+    }
     s.solid(if level == 0 { HORN } else { WOOL }, rings)
 }
 
@@ -406,11 +460,11 @@ fn Sculpt.folk_bag(mut s: Sculpt, b: Body, kind: str, o: f32, c: math.Vec3, stra
             s.solid(LINEN, ends)
         }
     }
-    if level == 0 { for o in [-1.0f32, 1.0] {
+    if level == 0 { for e in [-1.0f32, 1.0] {
         // From the foot of the load under the arm to the chest, and over the shoulder to its upper end.
-        let way: Vec<(f32, f32)> = [(o * 2.60, 1.04), (o * 1.80, 1.055), (o * 1.32, 1.09), (o * 1.00, 1.15), (o * 0.74, 1.25)]
-        for q in over_shoulder(o) { way.push(q) }
-        way.push((o * 2.70, 1.34))
+        let way: Vec<(f32, f32)> = [(e * 2.60, 1.04), (e * 1.80, 1.055), (e * 1.32, 1.09), (e * 1.00, 1.15), (e * 0.74, 1.25)]
+        for q in over_shoulder(e) { way.push(q) }
+        way.push((e * 2.70, 1.34))
         s.taut(LEATHER, f, way, 0.030, ease, 0.010, strap)
     } }
 }
@@ -592,6 +646,10 @@ fn Sculpt.folk_tool(mut s: Sculpt, b: Body, i: u64, kind: str, c: math.Vec3, met
     }
 }
 
+fn Job.skirt_of(j: Job, l: Line) -> Skirt fails { Bad } {
+    let b = j.body
+    Skirt { color: j.col(l, "color", "second")?, trim: j.col(l, "trim", "trim")?, low: b.hip_y() * l.num("low", 0.15)? - b.up, flare: l.num("flare", 0.20)?, ease: l.num("ease", 0.016)?, gap: l.num("gap", 0.0)?, folds: l.num("folds", 8.0)?.clamp(4.0, 12.0).to_u32(), hem: l.num("hem", 0.028)? }
+}
 /// Builds a line of what townspeople wear; false when it is something else.
 fn Job.build_folk(mut j: Job, l: Line) -> bool fails { Bad } {
     let b = j.body
@@ -614,7 +672,7 @@ fn Job.build_folk(mut j: Job, l: Line) -> bool fails { Bad } {
     } else if p == "waistcoat" {
         j.sculpt[g].folk_waistcoat(b, j.col(l, "color", "second")?, j.col(l, "trim", "trim")?, l.num("ease", 0.022)?, l.num("open", 0.32)?, l.num("low", 0.935)?, g)
     } else if p == "skirt" {
-        j.sculpt[g].folk_skirt(b, Skirt { color: j.col(l, "color", "second")?, trim: j.col(l, "trim", "trim")?, low: b.hip_y() * l.num("low", 0.15)? - b.up, flare: l.num("flare", 0.20)?, ease: l.num("ease", 0.016)?, gap: l.num("gap", 0.0)?, folds: l.num("folds", 8.0)?.clamp(4.0, 12.0).to_u32(), hem: l.num("hem", 0.028)? }, g)
+        j.sculpt[g].folk_skirt(b, j.skirt_of(l)?, g)
     } else if p == "pinafore" || p == "surcoat" {
         let c = j.col(l, "color", "light")?
         let (ease, low, wide, flare) = (l.num("ease", 0.030)?, b.hip_y() * l.num("low", 0.45)? - b.up, l.num("wide", 0.85)?, l.num("flare", 0.20)?)
@@ -622,21 +680,31 @@ fn Job.build_folk(mut j: Job, l: Line) -> bool fails { Bad } {
         let aside: f32 = if j.has("skirt") { 1.0 } else if p == "surcoat" { 0.3 } else { 0.0 }
         // Few planes from afar: the chest would come through.
         if p == "surcoat" && g > 1 { ease += 0.036 }
+        // Bib and straps lie on the shirt or the vest, however far the apron stands off the legs.
+        let worn: f32 = 0.0
+        for q in j.lines { if q.part == "bodice" { worn = std.f32.max(worn, q.num("ease", 0.011)?) } else if q.part == "waistcoat" { worn = std.f32.max(worn, q.num("ease", 0.022)? + 0.010) } }
+        let near = if p == "surcoat" || g > 1 { ease } else { std.f32.min(worn + (if g == 0 { 0.003 } else { 0.012 }), ease) }
         let down: Vec<(f32, f32, f32)> = []
         if p == "surcoat" || l.word("bib", "yes") == "yes" {
             let (top, half) = if p == "surcoat" { (1.440f32, wide * 0.90) } else { (1.315f32, wide * 0.58) }
-            down.push((top, half, ease - 0.004))
+            down.push((top, half, if p == "surcoat" { ease - 0.004 } else { near }))
             // Over the chest it bends where the chest does.
             if g < 2 && (g == 0 || p == "surcoat") {
                 let bends = if g == 0 { [y for y in b.form(.Trunk, 0, g).span(1.150, top) if y > 1.165 && y < top - 0.015] } else { [y for y in [1.31f32]] }
                 for i in 0..bends.len() { let y = bends[bends.len() - 1 - i]
-                    down.push((y, anim.lerp(wide * 0.84, half, (y - 1.150) / (top - 1.150)), ease)) }
+                    down.push((y, anim.lerp(wide * 0.84, half, (y - 1.150) / (top - 1.150)), near)) }
             }
-            down.push((1.150, wide * 0.84, ease))
+            down.push((1.150, wide * 0.84, near))
+            if g == 0 { for y in b.form(.Trunk, 0, g).span(1.150, 0.985) { if y > 1.0 && y < 1.135 { down.push((y, wide * 0.86, near)) } } }
         }
-        let rest: Vec<(f32, f32, f32)> = if g == 0 { [(0.985, wide * 0.88, ease), (0.895, wide, ease), (anim.lerp(0.895, low, 0.33), wide * 1.01, ease + 0.004), (anim.lerp(0.895, low, 0.67), wide * 1.03, ease + 0.006), (low, wide * 1.04, ease + 0.008)] } else { [(0.985, wide * 0.92, ease), (low, wide * 1.04, ease + 0.006)] }
+        let rest: Vec<(f32, f32, f32)> = if g == 0 { [(0.985, wide * 0.88, near), (0.950, wide * 0.94, ease + 0.010), (0.895, wide, ease + 0.016), (anim.lerp(0.895, low, 0.33), wide * 1.01, ease + 0.014), (anim.lerp(0.895, low, 0.67), wide * 1.03, ease + 0.012), (low, wide * 1.04, ease + 0.012)] } else { [(0.985, wide * 0.92, ease), (low, wide * 1.04, ease + 0.006)] }
+        let on_skirt = false
+        if p == "pinafore" && g < 2 { for q in j.lines { if q.part == "skirt" && q.num("gap", 0.0)? <= 0.0 {
+            on_skirt = true
+            j.sculpt[g].folk_lap(b, j.skirt_of(q)?.lap(low, wide, down, c, c.scale(0.84), g), g)
+        } } }
         for q in rest { down.push(q) }
-        j.sculpt[g].folk_panel(b, 0.0, down, flare, aside, 0.007, c, c.scale(0.84), g)
+        if !on_skirt { j.sculpt[g].folk_panel(b, 0.0, down, flare, aside, 0.007, c, c.scale(0.84), g) }
         if p == "surcoat" {
             // The back needs neither a chest nor a waist from afar.
             if g == 1 { for _i in 0..2u32 { let _ = down.remove(1) ?? (0.0, 0.0, 0.0) } }
@@ -648,12 +716,14 @@ fn Job.build_folk(mut j: Job, l: Line) -> bool fails { Bad } {
         } else if g == 0 {
             let f = b.form(.Trunk, 0, g)
             let tie = c.scale(0.80)
-            j.sculpt[g].wrap(LINEN, f, [(0.972, ease + 0.004), (1.000, ease + 0.004)], 0.010, tie, tie)
+            // Over a vest and the waist of a skirt it goes round both.
+            let band = if on_skirt { std.f32.max(near, 0.030) } else { near + 0.008 }
+            j.sculpt[g].wrap(LINEN, f, [(0.972, band), (1.000, band)], 0.010, tie, tie)
             if l.word("bib", "yes") == "yes" { for o in [-1.0f32, 1.0] {
                 let way: Vec<(f32, f32)> = [(o * wide * 0.52, 1.300)]
                 for q in over_shoulder(o) { way.push(q) }
                 for q in [(o * 2.70, 1.300f32), (o * 2.80, 1.150), (o * 2.80, 0.990)] { way.push(q) }
-                j.sculpt[g].sling(LINEN, f, way, 0.024, ease - 0.004, 0.006, tie)
+                j.sculpt[g].taut(LINEN, f, way, 0.024, worn + 0.002, 0.008, tie, false)
             } }
         }
     } else if p == "sleeves" && b.crowd && g > 0 {
