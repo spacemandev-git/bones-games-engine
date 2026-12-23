@@ -9,6 +9,10 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 ## [Unreleased]
 
 ### Added
+- `cast.adopt`: a rigged model made elsewhere, on the skeleton of our people: it walks, looks, talks, holds things and plays its own clips. Joints are found by name, by place or by a small table; rest pose, units, axes and proportions may be anything, missing fingers, toes and spines are added. `Cast.export` writes a character with skeleton and moves. In the tool: `bones character adopt hero.glb`, `bones character export ranger`.
+- [Characters](docs/CHARACTERS.md): a guide from the first figure to a finished hero in each look, with garments, haircuts, parts and creatures of your own, and [every word of a recipe](docs/CHARACTER_WORDS.md) with its range.
+- `tools/bones character`: people made of words without opening a game. `new` writes a recipe and a small viewer, `sheet` shows it from all sides in one picture, `film` a move, `check` names every fault with its place, `list` shows haircuts, clothes, gear and faces, `random` invents people. Also over MCP.
+- `cast`: people in words. `look facet|painted|real`, `body age=34 sex=female build=athletic`, `hair bob`, `wear jeans`, `gear staff at=grip_r`, `pose relaxed`, `mood happy`, and `seed 12` for a believable person by chance; 22 cuts, 38 garments, 14 things and 27 sockets, listed by `cast.ready` and `cast.sockets`. A game adds its own cut, garment, mesh or whole part through `Options.own`, `Options.meshes` and `cast.build_with`.
 - `cast`: creatures from recipes, built of clear flat planes on skeletons of their own: `cast.creature("thornback", …)`, an armoured beast with claws whose tail strikes a given point at a given moment, and `gustling`, a feathered young beast that folds and beats its wings. A `cast.Being` walks on any ground, looks, blinks, and plays moves; the game `creatures` shows them. See [the README](engine/cast/README.md).
 - `cast`: two more creatures: `grumm`, a heavy brute that walks on its knuckles, roars and slams both fists on a given point, and `palemaw`, a plant that creeps on its roots, winds its stem back, bites and swallows. `games/brute_view` shows any creature in a studio, as a turntable, a strip or a film.
 - `anim`: `Treads` keeps the feet of bodies with any number of legs planted on uneven ground, `Knobwork` reads moves for bodies that are not human from text, and `bend` is a quick two-bone reach for them.
@@ -114,6 +118,7 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - `tools/bones playtest` tells what it is doing without a terminal too, and what it has found when it is interrupted.
 
 ### Changed
+- `cast`: a recipe with a key nobody reads, or a number nobody can use (`face lenght=3`, `body height=0`, `hair locks=100000`), is refused with its line, what is allowed and the nearest word. They were taken in silence before.
 - `net`: one `Server` serves thousands: snapshots look only at what is near, can be written on many threads (`ask`, `prepare`, `write_all`, `take`), and send each thing as the difference from what the player surely has. A snapshot may be several packets, each readable alone. `Shape`, `Place`, `Kind`, `tell`, `publish`, `Client.show` are new.
 - `net` speaks protocol 3: old and new games cannot play together, and an old relay does not fit. Build the relay again, put it up, and give all players the new game.
 - `net`: room codes that the game makes have 16 letters instead of 6, so that nobody can guess them. Make room for them on your screens. Codes you choose yourself still work; under 13 letters the log warns.

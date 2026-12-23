@@ -1,5 +1,7 @@
 # cast
 
+New here? [docs/CHARACTERS.md](../../docs/CHARACTERS.md) goes from the first figure to a finished hero; [every word](../../docs/CHARACTER_WORDS.md) of a recipe.
+
 Finished characters from text recipes: bodies with faces that blink, hands with fingers, hair in fine strands, clothes with
 thickness and hems, gear that is worn at its edges. No files are loaded: every surface is a function of (u, v), and
 the skeleton is the one `anim` uses, so every move, gait and clip of `anim` works on them.
@@ -60,6 +62,40 @@ Fur (`fur on=beard|mane|brow|cheeks|trunk|arms|legs`) and plumes are bands of th
 | keeper | 56,294 / 19,418 / 7,242 | 14 ms |
 
 Measured natively with all three levels together (`curls` and `coils` take 5 ms more); `step` cuts it into small pieces. Levels change at `hero.levels`, in heights of the character.
+
+**People in words.** A recipe that begins with `look facet`, `look painted` or `look real` describes a person, and the engine adds what every
+person has: a head, hands, and skin wherever no garment lies.
+
+```
+look real
+body age=34 sex=female build=athletic height=1.72
+hair bob color=chestnut
+wear tshirt color=white
+wear jacket color=forest
+wear jeans
+wear trainers
+gear staff at=grip_r
+pose relaxed
+mood happy
+```
+
+Lines lie over each other in the order they are written: jeans before boots go into them, after boots over them. Words set numbers, and a number
+you write yourself wins: `body build=strong legs=1.05`. `seed 12 style=city` fills in a believable person by chance; `cast.random(n, look, style)`
+gives its text. Colours are `#a0522d`, a plain word such as `navy`, or a name of your own from the `colours` line, each with `*0.7` for darker.
+`cast.words()` is the whole language as a table, `cast.ready("cut" | "beard" | "garment" | "gear" | "pose")` the ready things, `cast.sockets()` the
+places for gear. A slip is answered with its line, what is allowed and the nearest word: `line 3, "hair bobb": no cut called "bobb"; did you mean "bob"?`
+
+**Of your own.** Three ways, all without a change in the engine:
+
+| what | how |
+| --- | --- |
+| a cut, garment, thing or pose made of existing parts | `Options { own: [cast.Ready { kind: "garment", name: "kilt", lines: "tunic top=1.0 sleeves=0 color=@color:main low=0.6" }] }`, then `wear kilt color=rust` |
+| a mesh | `Options { meshes: [("lamp", mesh)] }`, then the line `mesh lamp at=grip_l size=0.3` |
+| a part drawn by a function, or an engine part replaced | `cast.build_with(name, text, Options { words: [cast.Word { … }] }) { j, s, l => my_part(mut j, mut s, l)? }` |
+
+The function gets every line and answers true for those it has drawn: `s` takes surfaces, `j.color`, `l.num`, `j.socket`, `j.joint`, `j.spring`, `j.clasp`
+help. A look inside the engine has the same function in `looks.blood` (`Job.facet_part`, `painted_part`, `real_part`), and what it does not draw the common
+builder does. In the game, `actor.joint("grip_r")` is the place in the world.
 
 **What dangles.** Scarf ends, belt ends, pouches and flasks are chains of joints with weight (`dangle.blood`): they trail in the air, lie on
 the body and the skirt below them, and come to rest. A new one is `j.dangle(name, slot, pins, path, Swing { … })` in `Job.plan` and
@@ -193,6 +229,11 @@ and pack. `drape_tests.blood` skins cloth and body through every way of walking 
 | giant's kilt | 136 / 139 | 56 / 121 |
 
 A whole tick takes 47 µs for the ranger, 66 µs for the knight and 74 µs for the witch (native, best of three runs).
+
+**From elsewhere.** `cast.adopt(model, name, cast.Adopt { map })` hangs the skin of any rigged person on this skeleton (`adopt.blood`, `mapping.blood`, `hide.blood`): it finds the joints by a table, by
+name and by shape, turns limbs, palms and feet into the bind stance, adds the joints that are missing and shares the skin out to them, measures sockets, limbs and fists on the skin, drives the file's face shapes, and
+brings its clips along. `Adopted.map` is the table it used, `Adopted.notes` says what was missing. `Cast.export(moves)` is the way back. Its limits: one level of detail, skirts and capes on springs only, two arms and two legs.
+The [guide](../../docs/CHARACTERS.md#a-model-from-elsewhere) shows both with the tool.
 
 **Limits.** A thigh drawn up to the chest, as in getting up, still goes 12 cm into the giant's kilt under the belt, and in a sprint his hand dips into it. Cloth does not meet the ground, other characters or itself. Hair swings on springs
 and may pass through cloth. Colours are per vertex, so patterns finer than the mesh are not possible.
