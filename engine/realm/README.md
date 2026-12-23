@@ -172,6 +172,8 @@ How it works inside: [INSIDE.md](INSIDE.md). The sockets have limits of their ow
 - The encryption follows a published pattern, but nobody outside has reviewed this code.
 - No payment, matchmaking or tools for moderators beyond bans and roles. Nothing sends mail, so a forgotten password needs `realm-data password`.
 - One world is one process, and what it does in `tick` runs on one thread; receiving, snapshots and sealing use all cores. Several processes can share one world, which is experimental: [ZONES.md](ZONES.md).
+- A crowd on a bad line stutters. 1,000 players in one square, 29 % of the UDP packets lost on purpose, a busy machine: 3 % of the walking neighbours were shown where they
+  had been more than two ticks before with the usual `budget` of 1000 and the nearest 500, and 25 % with a `budget` of 2400 and all 1,000. Without loss: 0.0 and 0.9 %.
 - It does not catch up: ticks that a slow world misses are left out and counted.
 - The world is not in charge of cheating in your rules: check every wish in `mail` and `tick`.
 - No IPv6 and no `wss://` in the server; native games speak `ws://` and UDP only. The packets are encrypted anyway.
