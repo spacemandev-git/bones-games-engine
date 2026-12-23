@@ -15,6 +15,9 @@ export const readLog = (r, n = 12) => { try { return readFileSync(r.log, 'utf8')
 /// The lines of a log that explain why a game ended, else its last ones.
 export const reason = r => { const l = readLog(r, 400).split('\n'), hit = l.filter(x => /^\[bones|^bones: |^blood (trap|failure)|page error|no Chromium/.test(x)); return (hit.length ? [...new Set(hit)].slice(0, 5) : l.slice(-8)).join('\n') || '(it is empty)' }
 
+// Games of this process that nobody asked to keep: they end with it.
+const mine = new Set(); process.on('exit', () => { for (const r of mine) forget(r) })
+
 /// Starts a built game. Options: exe or web (folder), size, env, headless, paused, script, frames, shot, idle.
 /// The record it returns is plain data: any process that can read it can connect.
 export function start(session, game, o) {
@@ -28,19 +31,19 @@ export function start(session, game, o) {
   else { Object.assign(env, set, { BONES_SAVE: save, BONES_LINK_IDLE: String(o.idle ?? 900) }); if (existsSync(assets)) env.BONES_ASSETS = assets; if (o.script) env.BONES_SCRIPT = o.script; if (o.shot) env.BONES_SHOT = o.shot }
   const fd = openSync(log, 'w', 0o600), p = spawn(cmd, args, { cwd: ROOT, env, stdio: ['ignore', fd, fd], detached: true }); closeSync(fd)
   const r = { id, game, pid: p.pid, sock, token, log, dir, save, web: !!o.web, window: o.headless === false && !o.web, linked: !!o.web || hasAgent(game), started: Date.now(), env: o.env || {} }
-  const state = { r, code: undefined, sig: null, exited: null }
+  const state = { r, code: undefined, sig: null, exited: null }; mine.add(r)
   state.exited = new Promise(ok => { p.on('error', e => { state.code = 127; state.sig = e.message; ok(state) }); p.on('exit', (code, sig) => { state.code = code; state.sig = sig; ok(state) }) })
   return state
 }
 /// Native games turn SIGTERM into a quit event they may never read, so they are killed; the web host closes its browser first.
-export function discard(r) { killGroup(r.pid, r.web ? 'SIGTERM' : 'SIGKILL'); rmSync(r.dir, { recursive: true, force: true }); rmSync(r.save, { recursive: true, force: true }) }
+export function discard(r) { mine.delete(r); killGroup(r.pid, r.web ? 'SIGTERM' : 'SIGKILL'); rmSync(r.dir, { recursive: true, force: true }); rmSync(r.save, { recursive: true, force: true }) }
 /// Removes the logs of finished one-off runs.
 export const forget = r => { discard(r); rmSync(r.log, { force: true }) }
 
 /// Records of running games, so that later commands and other processes find them.
 export const Runs = {
   file: (s, id) => s.path('run', id + '.json'),
-  keep(s, r) { r.born = born(r.pid); writeFileSync(this.file(s, r.id), JSON.stringify(r), { mode: 0o600 }) },
+  keep(s, r) { mine.delete(r); r.born = born(r.pid); writeFileSync(this.file(s, r.id), JSON.stringify(r), { mode: 0o600 }) },
   list(s) {
     const d = join(s.dir, 'run'); if (!existsSync(d)) return []
     return readdirSync(d).filter(f => f.endsWith('.json')).flatMap(f => { try { const r = JSON.parse(readFileSync(join(d, f), 'utf8')); if (alive(r.pid) && (!r.born || born(r.pid) === r.born)) return [r]; rmSync(r.dir, { recursive: true, force: true }); rmSync(join(d, f), { force: true }) } catch {} return [] }).sort((a, b) => a.started - b.started)
@@ -53,7 +56,8 @@ export const Runs = {
 
 /// Speaks to one game. Requests may be sent without waiting; replies come back in order.
 export class Link {
-  static async open(r, { timeout = 30000, dead } = {}) {
+  /// The wait is long because macOS now and then holds up a game for 30 s while it compiles shaders.
+  static async open(r, { timeout = 90000, dead } = {}) {
     if (!r.linked) throw new Refusal(`${r.game} has no link, so it can only be started, filmed and stopped`, 'add engine/agent to it (docs/AGENTS_GUIDE.md, "Make it observable"): Dep "agent", Agent.open() in init, agent.begin after app.begin')
     for (const t0 = Date.now(); ;) {
       if (dead?.() || !alive(r.pid)) throw new Refusal(`${r.game} stopped before it could be reached`, `read its log:\n${reason(r)}`)

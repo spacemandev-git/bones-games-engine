@@ -6,6 +6,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <ifaddrs.h>
+#include <limits.h>
 #include <net/if.h>
 #include <netdb.h>
 #include <netinet/tcp.h>
@@ -20,7 +21,8 @@
 #endif
 
 enum { CONNECTING, OPEN_, CLOSED, MAX_FRAME = 65536, IN_CAP = 1 << 20, OUT_CAP = 1 << 20 };
-typedef struct { int fd, used, ws, state, greeted, connected; char host[256], path[512]; uint8_t *in, *out; size_t in_n, out_n; } Sock;
+// What came in and was not read yet is in[in_at..in_n]. `over`: the other side sends nothing more.
+typedef struct { int fd, used, ws, state, greeted, connected, over; char host[256], path[512]; uint8_t *in, *out; size_t in_at, in_n, out_n; } Sock;
 static Sock S[64];
 
 static Sock *get(int32_t h) { return h > 0 && h <= 64 && S[h - 1].used ? &S[h - 1] : NULL; }
@@ -41,17 +43,18 @@ int32_t bones_plat_net_udp(uint32_t port, uint32_t lan) {
   if (bind(fd, (struct sockaddr *)&a, sizeof a)) { close(fd); return -1; }
   setsockopt(fd, SOL_SOCKET, SO_BROADCAST, &on, sizeof on); setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &big, sizeof big); quick(fd); return take(fd, 0); }
 
+void bones_plat_net_close(int32_t h);
 int32_t bones_plat_net_ws(const uint8_t *u, size_t n) {
   char url[1024]; if (n >= sizeof url || n < 6 || memcmp(u, "ws://", 5)) return -1; memcpy(url, u, n); url[n] = 0; for (size_t i = 0; i < n; i++) if (url[i] <= ' ') return -1;
-  char *h = url + 5, *slash = strchr(h, '/'), path[512] = "/", port[8] = "80"; if (slash) { snprintf(path, sizeof path, "%s", slash); *slash = 0; }
-  char name[256]; snprintf(name, sizeof name, "%s", h); char *c = strrchr(h, ':'); if (c) { snprintf(port, sizeof port, "%s", c + 1); *c = 0; }
+  char *h = url + 5, *slash = strchr(h, '/'), path[512] = "/", port[8] = "80"; if (slash && strlen(slash) >= sizeof path) return -1; if (slash) { snprintf(path, sizeof path, "%s", slash); *slash = 0; }
+  char name[256]; if (strlen(h) >= sizeof name) return -1; snprintf(name, sizeof name, "%s", h); char *c = strrchr(h, ':'); if (c) { snprintf(port, sizeof port, "%s", c + 1); *c = 0; }
   struct addrinfo hint = { .ai_socktype = SOCK_STREAM, .ai_family = AF_UNSPEC }, *r = NULL; if (getaddrinfo(h, port, &hint, &r) || !r) return -1;
   int32_t k = -1; for (struct addrinfo *p = r; p && k < 0; p = p->ai_next) { if (p->ai_family != AF_INET && p->ai_next) continue; int fd = socket(p->ai_family, SOCK_STREAM, 0), on = 1; if (fd < 0) continue; quick(fd); setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &on, sizeof on);
 #if defined(SO_NOSIGPIPE)
     setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &on, sizeof on);
 #endif
     if (connect(fd, p->ai_addr, p->ai_addrlen) && errno != EINPROGRESS) { close(fd); continue; } k = take(fd, 1); }
-  freeaddrinfo(r); if (k < 0) return -1; Sock *s = get(k); s->in = malloc(IN_CAP); s->out = malloc(OUT_CAP); snprintf(s->host, sizeof s->host, "%s", name); snprintf(s->path, sizeof s->path, "%s", path); return k; }
+  freeaddrinfo(r); if (k < 0) return -1; Sock *s = get(k); s->in = malloc(IN_CAP); s->out = malloc(OUT_CAP); if (!s->in || !s->out) { bones_plat_net_close(k); return -1; } snprintf(s->host, sizeof s->host, "%s", name); snprintf(s->path, sizeof s->path, "%s", path); return k; }
 
 static void fail(Sock *s) { s->state = CLOSED; }
 static int put(Sock *s, const void *p, size_t n) { if (s->out_n + n > OUT_CAP) return 0; memcpy(s->out + s->out_n, p, n); s->out_n += n; return 1; }
@@ -70,8 +73,11 @@ static void turn(Sock *s) { // connect, greet, read, write
     for (int i = 0; i < 15; i += 3) { uint32_t v = (uint32_t)r[i] << 16 | (uint32_t)r[i + 1] << 8 | r[i + 2]; for (int j = 18; j >= 0; j -= 6) key[o++] = b64[v >> j & 63]; } key[o++] = b64[r[15] >> 2]; key[o++] = b64[(r[15] & 3) << 4]; key[o++] = '='; key[o++] = '='; key[o] = 0;
     int n = snprintf(req, sizeof req, "GET %s HTTP/1.1\r\nHost: %s\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: %s\r\nSec-WebSocket-Version: 13\r\n\r\n", s->path, s->host, key); put(s, req, (size_t)n); }
   drain(s);
-  while (s->in_n < IN_CAP) { ssize_t k = recv(s->fd, s->in + s->in_n, IN_CAP - s->in_n, 0); if (k > 0) s->in_n += (size_t)k; else { if (k == 0 || (errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR)) { if (!s->in_n) fail(s); } break; } }
-  if (!s->greeted) { for (size_t i = 3; i < s->in_n; i++) if (!memcmp(s->in + i - 3, "\r\n\r\n", 4)) { if (s->in_n < 12 || memcmp(s->in + 8, " 101", 4)) { fail(s); return; } s->greeted = 1; s->state = OPEN_; s->in_n -= i + 1; memmove(s->in, s->in + i + 1, s->in_n); return; } if (s->in_n > 16384) fail(s); } }
+  // Moving the rest down only now and then keeps a flood of tiny frames cheap.
+  if (s->in_at == s->in_n) s->in_at = s->in_n = 0; else if (s->in_at > IN_CAP / 2) { s->in_n -= s->in_at; memmove(s->in, s->in + s->in_at, s->in_n); s->in_at = 0; }
+  while (s->in_n < IN_CAP && !s->over) { ssize_t k = recv(s->fd, s->in + s->in_n, IN_CAP - s->in_n, 0); if (k > 0) s->in_n += (size_t)k; else { if (k == 0 || (errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR)) s->over = 1; break; } }
+  if (s->over && s->in_at == s->in_n) fail(s);
+  if (!s->greeted) { for (size_t i = 3; i < s->in_n; i++) if (!memcmp(s->in + i - 3, "\r\n\r\n", 4)) { if (s->in_n < 12 || memcmp(s->in + 8, " 101", 4)) { fail(s); return; } s->greeted = 1; if (s->state != CLOSED) s->state = OPEN_; s->in_at = i + 1; return; } if (s->in_n > 16384 || s->over) fail(s); } }
 
 // 0 connecting, 1 open, 2 closed.
 int32_t bones_plat_net_state(int32_t h) { Sock *s = get(h); if (!s) return 2; if (s->ws) turn(s); return s->state; }
@@ -83,10 +89,12 @@ int32_t bones_plat_net_send(int32_t h, uint32_t ip, uint32_t port, const uint8_t
 int32_t bones_plat_net_recv(int32_t h, uint32_t *from, size_t fn, uint8_t *o, size_t cap) { Sock *s = get(h); if (!s || fn < 2) return -1; from[0] = from[1] = 0;
   if (!s->ws) { struct sockaddr_in a; socklen_t l = sizeof a; ssize_t k = recvfrom(s->fd, o, cap, 0, (struct sockaddr *)&a, &l); if (k < 0) return -1; from[0] = ntohl(a.sin_addr.s_addr); from[1] = ntohs(a.sin_port); return (int32_t)k; }
   turn(s); if (!s->greeted) return -1;
-  for (;;) { if (s->in_n < 2) return -1; uint8_t op = s->in[0] & 15; size_t n = s->in[1] & 127, k = 2; if (n == 126) { if (s->in_n < 4) return -1; n = (size_t)s->in[2] << 8 | s->in[3]; k = 4; } else if (n == 127) { fail(s); s->in_n = 0; return -1; }
-    if (s->in[1] & 128) { fail(s); s->in_n = 0; return -1; } if (s->in_n < k + n) return -1; int32_t got = -1; if (op == 2 && n <= cap) { memcpy(o, s->in + k, n); got = (int32_t)n; } else if (op == 9) { if (n < 126) frame(s, 10, s->in + k, n); } else if (op == 8) fail(s);
-    s->in_n -= k + n; memmove(s->in, s->in + k + n, s->in_n); if (got >= 0) return got; } }
-void bones_plat_net_wait(uint32_t ms) { poll(NULL, 0, (int)ms); }
+  for (;;) { const uint8_t *p = s->in + s->in_at; size_t have = s->in_n - s->in_at, n = have > 1 ? p[1] & 127 : 0, k = n == 126 ? 4 : 2; if (have >= k && k == 4) n = (size_t)p[2] << 8 | p[3];
+    // Servers do not mask. Messages in pieces or over 64 KB are not ours: the relay sends every packet whole.
+    uint8_t op = have ? p[0] & 15 : 0; if (have > 1 && ((p[0] & 0xf0) != 0x80 || p[1] >= 127 || !op)) { fail(s); s->over = 1; s->in_at = s->in_n; return -1; }
+    if (have < k || have < k + n) { if (s->over) fail(s); return -1; }
+    s->in_at += k + n; if (op == 2 && n <= cap) { if (n) memcpy(o, p + k, n); return (int32_t)n; } if (op == 9 && n < 126) frame(s, 10, p + k, n); else if (op == 8) { fail(s); s->over = 1; s->in_at = s->in_n; return -1; } } }
+void bones_plat_net_wait(uint32_t ms) { poll(NULL, 0, ms > INT_MAX ? INT_MAX : (int)ms); }
 void bones_plat_net_close(int32_t h) { Sock *s = get(h); if (!s) return; if (s->ws && s->state == OPEN_) { frame(s, 8, NULL, 0); drain(s); } close(s->fd); free(s->in); free(s->out); *s = (Sock){ 0 }; }
 // Broadcast addresses of the networks this machine is on.
 uint32_t bones_plat_net_nearby(uint32_t *o, size_t n) { struct ifaddrs *l, *p; uint32_t k = 0; if (getifaddrs(&l)) return 0; for (p = l; p && k < n; p = p->ifa_next) if (p->ifa_addr && p->ifa_addr->sa_family == AF_INET && (p->ifa_flags & IFF_BROADCAST) && (p->ifa_flags & IFF_UP) && p->ifa_broadaddr) o[k++] = ntohl(((struct sockaddr_in *)p->ifa_broadaddr)->sin_addr.s_addr); freeifaddrs(l); return k; }

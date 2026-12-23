@@ -6,35 +6,45 @@ const CMP = [undefined, 'never', 'less', 'equal', 'less-equal', 'greater', 'not-
 const VD = [undefined, '1d', '2d', '2d-array', 'cube', 'cube-array', '3d'], WRAP = ['clamp-to-edge', 'repeat', 'mirror-repeat'], LN = ['nearest', 'linear']
 const bl = (c, a) => ({ color: { operation: c[0], srcFactor: c[1], dstFactor: c[2] }, alpha: { operation: a[0], srcFactor: a[1], dstFactor: a[2] } })
 const BLEND = [undefined, bl(['add', 'src-alpha', 'one-minus-src-alpha'], ['add', 'one', 'one-minus-src-alpha']), bl(['add', 'one', 'one-minus-src-alpha'], ['add', 'one', 'one-minus-src-alpha']), bl(['add', 'one', 'one'], ['add', 'one', 'one']), bl(['add', 'dst', 'zero'], ['add', 'dst-alpha', 'zero']), bl(['min', 'one', 'one'], ['min', 'one', 'one']), bl(['max', 'one', 'one'], ['max', 'one', 'one']), bl(['add', 'zero', 'one-minus-src'], ['add', 'zero', 'one-minus-src-alpha'])]
-const HID = { Enter: 40, Escape: 41, Backspace: 42, Tab: 43, Space: 44, Minus: 45, Equal: 46, BracketLeft: 47, BracketRight: 48, Backslash: 49, Semicolon: 51, Quote: 52, Backquote: 53, Comma: 54, Period: 55, Slash: 56, CapsLock: 57, Home: 74, PageUp: 75, Delete: 76, End: 77, PageDown: 78, ArrowRight: 79, ArrowLeft: 80, ArrowDown: 81, ArrowUp: 82, ControlLeft: 224, ShiftLeft: 225, AltLeft: 226, MetaLeft: 227, ControlRight: 228, ShiftRight: 229, AltRight: 230, MetaRight: 231 }
+const HID = { Enter: 40, Escape: 41, Backspace: 42, Tab: 43, Space: 44, Minus: 45, Equal: 46, BracketLeft: 47, BracketRight: 48, Backslash: 49, Semicolon: 51, Quote: 52, Backquote: 53, Comma: 54, Period: 55, Slash: 56, CapsLock: 57, PrintScreen: 70, ScrollLock: 71, Pause: 72, Insert: 73, Home: 74, PageUp: 75, Delete: 76, End: 77, PageDown: 78, ArrowRight: 79, ArrowLeft: 80, ArrowDown: 81, ArrowUp: 82, NumLock: 83, NumpadDivide: 84, NumpadMultiply: 85, NumpadSubtract: 86, NumpadAdd: 87, NumpadEnter: 88, NumpadDecimal: 99, IntlBackslash: 100, ContextMenu: 101, NumpadEqual: 103, ControlLeft: 224, ShiftLeft: 225, AltLeft: 226, MetaLeft: 227, ControlRight: 228, ShiftRight: 229, AltRight: 230, MetaRight: 231 }
 for (let i = 0; i < 26; i++) HID['Key' + String.fromCharCode(65 + i)] = 4 + i
 for (let i = 0; i < 10; i++) HID['Digit' + i] = i ? 29 + i : 39
+for (let i = 0; i < 10; i++) HID['Numpad' + i] = i ? 88 + i : 98
 for (let i = 1; i <= 12; i++) HID['F' + i] = 57 + i
 
-export async function boot(wasmUrl, canvas) {
-  if (!navigator.gpu) throw Error('This browser has no WebGPU')
-  const adapter = await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' }); if (!adapter) throw Error('No WebGPU adapter')
-  const want = ['timestamp-query', 'float32-filterable', 'rg11b10ufloat-renderable', 'indirect-first-instance', 'texture-compression-bc', 'bgra8unorm-storage'].filter(f => adapter.features.has(f))
+// `stopped` is told, in a sentence for the player, when the game cannot go on: it trapped, or the GPU was reset.
+export async function boot(wasmUrl, canvas, stopped = m => console.error(m)) {
+  const params = new URLSearchParams(location.search), mode = params.get('BONES_GPU') // low: only what every browser has. none: no GPU
+  if (!navigator.gpu || mode === 'none') throw Error('This browser has no WebGPU')
+  // Chrome on Linux with an NVIDIA card finds no adapter the first time it is asked, and finds it the next time.
+  let adapter = null; for (let i = 0; i < 10 && !(adapter = await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' })); i++) await new Promise(r => setTimeout(r, 50 * i))
+  if (!adapter) throw Error('No WebGPU adapter')
+  const want = ['timestamp-query', 'float32-filterable', 'rg11b10ufloat-renderable', 'indirect-first-instance', 'texture-compression-bc', 'bgra8unorm-storage'].filter(f => mode !== 'low' && adapter.features.has(f))
   const L = adapter.limits, requiredLimits = {}
-  for (const k of ['maxTextureDimension2D', 'maxStorageBuffersPerShaderStage', 'maxStorageBufferBindingSize', 'maxBufferSize', 'maxStorageTexturesPerShaderStage', 'maxSampledTexturesPerShaderStage', 'maxComputeInvocationsPerWorkgroup', 'maxComputeWorkgroupSizeX', 'maxComputeWorkgroupSizeY', 'maxComputeWorkgroupStorageSize', 'maxColorAttachmentBytesPerSample', 'maxBindGroupsPlusVertexBuffers', 'maxVertexAttributes', 'maxInterStageShaderVariables']) if (L[k] !== undefined) requiredLimits[k] = L[k]
+  for (const k of ['maxTextureDimension2D', 'maxStorageBuffersPerShaderStage', 'maxStorageBufferBindingSize', 'maxBufferSize', 'maxStorageTexturesPerShaderStage', 'maxSampledTexturesPerShaderStage', 'maxComputeInvocationsPerWorkgroup', 'maxComputeWorkgroupSizeX', 'maxComputeWorkgroupSizeY', 'maxComputeWorkgroupStorageSize', 'maxColorAttachmentBytesPerSample', 'maxBindGroupsPlusVertexBuffers', 'maxVertexAttributes', 'maxInterStageShaderVariables']) if (mode !== 'low' && L[k] !== undefined) requiredLimits[k] = L[k]
   const D = await adapter.requestDevice({ requiredFeatures: want, requiredLimits }), Q = D.queue
   let errs = '', errCount = 0, mem, X, quit = false
   const fail = m => { errCount++; if (errs.length < 4000) errs += m + '\n'; console.error('[bones gpu]', m) }
   D.addEventListener('uncapturederror', e => fail(e.error.message))
+  D.lost.then(e => { quit = true; fail('the GPU went away: ' + e.message); stopped('The GPU was reset. Reload the page to go on.') })
   const ctx = canvas.getContext('webgpu'); ctx.configure({ device: D, format: 'bgra8unorm', usage: GPUTextureUsage.COPY_DST | GPUTextureUsage.RENDER_ATTACHMENT, alphaMode: 'opaque' })
   const T = Array.from({ length: 9 }, () => [null]), free = Array.from({ length: 9 }, () => [])
   const [BUF, TEX, VIEW, SAMP, SHAD, LAY, GRP, PIPE] = [1, 2, 3, 4, 5, 6, 7, 8]
-  const put = (k, v) => { const i = free[k].length ? free[k].pop() : T[k].length; T[k][i] = v; return i }
-  const get = (k, i) => { const v = T[k][i >>> 0]; if (!v) { fail(`bad handle: kind ${k} id ${i >>> 0}`); throw 0 } return v }
-  const safe = f => (...a) => { try { return f(...a) } catch (e) { if (e !== 0) fail(String(e)); return 0 } }
+  // An id is a slot, and above it (bit 20 to 30) how often the slot was used before, so that a freed id does not reach what came after it.
+  const SLOT = 0xfffff, gen = Array.from({ length: 9 }, () => [])
+  const put = (k, v) => { const i = free[k].length ? free[k].pop() : T[k].length; if (i > SLOT) { fail('too many objects of kind ' + k); throw 0 } T[k][i] = v; return i | (gen[k][i] ??= 0) << 20 }
+  const get = (k, i) => { i >>>= 0; const s = i & SLOT, v = T[k][s]; if (!v || (gen[k][s] ?? 0) !== i >>> 20) { fail(`bad handle: kind ${k} id ${i}`); throw 0 } return v }
+  const safe = (f, bad = 0) => (...a) => { try { return f(...a) } catch (e) { if (e !== 0) fail(String(e)); return bad } }
+  const keep = (list, v) => { let i = list.indexOf(null, 1); if (i < 0) i = Math.max(1, list.length); list[i] = v; return i } // tickets start at 1 and are used again
   const u8 = (p, n) => new Uint8Array(mem.buffer, p >>> 0, n >>> 0), u32 = (p, n) => new Uint32Array(mem.buffer, p >>> 0, n >>> 0), f32 = (p, n) => new Float32Array(mem.buffer, p >>> 0, n >>> 0)
   const dec = new TextDecoder(), enc = new TextEncoder(), str = (p, n) => dec.decode(u8(p, n)), out = (s, p, n) => { const b = enc.encode(s).subarray(0, n >>> 0); u8(p, n).set(b); return b.length }
   const cvt = new DataView(new ArrayBuffer(4)), F = u => (cvt.setUint32(0, u), cvt.getFloat32(0)), U = f => (cvt.setFloat32(0, f), cvt.getUint32(0))
   let W = 0, H = 0
   const target = () => { const o = T[TEX][1]; if (o) o.t.destroy(); const t = D.createTexture({ size: [W, H], format: 'bgra8unorm', usage: 0x17 }); T[TEX][1] = { t, v: t.createView() } }
-  const params = new URLSearchParams(location.search), events = []
+  const events = [], size = /^([1-9]\d*)x([1-9]\d*)$/.exec(params.get('BONES_SIZE') || ''), most = v => Math.min(D.limits.maxTextureDimension2D, Math.max(1, Math.round(v)))
+  if (params.has('BONES_SIZE') && !size) console.warn('[bones] BONES_SIZE should look like 1280x720')
   const ev = (k, c = 0, x = 0, y = 0) => events.push([k, c, U(x), U(y), 0, performance.now() >>> 0])
-  const fit = () => { const s = params.get('BONES_SIZE')?.split('x').map(Number), d = devicePixelRatio || 1, w = s ? s[0] : Math.max(1, Math.round(canvas.clientWidth * d)), h = s ? s[1] : Math.max(1, Math.round(canvas.clientHeight * d)); if (w !== W || h !== H) { W = canvas.width = w; H = canvas.height = h; target(); events.push([8, 0, W, H, 0, 0]) } }
+  const fit = () => { const d = devicePixelRatio || 1, w = most(size ? +size[1] : canvas.clientWidth * d), h = most(size ? +size[2] : canvas.clientHeight * d); if (w !== W || h !== H) { W = canvas.width = w; H = canvas.height = h; target(); events.push([8, 0, W, H, 0, 0]) } }
   fit()
   const view = id => { id >>>= 0; if (!id) return undefined; if (id & 0x80000000) { const x = get(TEX, id & 0x7fffffff); return x.v ??= x.t.createView() } return get(VIEW, id) }
   // Timestamps, when the browser allows them.
@@ -46,7 +56,7 @@ export async function boot(wasmUrl, canvas) {
   const writeBuf = (id, off, bytes) => { const b = get(BUF, id), n = bytes.length & ~3; if (n) Q.writeBuffer(b, off >>> 0, bytes, 0, n); if (bytes.length > n) { const t = new Uint8Array(4); t.set(bytes.subarray(n)); Q.writeBuffer(b, (off >>> 0) + n, t) } }
   const writeTex = (id, r, bytes) => Q.writeTexture({ texture: get(TEX, id).t, mipLevel: r[0], origin: [r[1], r[2], r[3]] }, bytes, { bytesPerRow: r[7], rowsPerImage: r[8] }, [r[4], r[5], r[6]])
   const stage = (l) => l.length ? D.createPipelineLayout({ bindGroupLayouts: l.map(i => get(LAY, i)) }) : 'auto'
-  const reads = [null], files = [null], ready = new Map(), tried = new WeakMap(), link = params.has('BONES_LINK') ? { in: [], send: () => {}, fast: false } : null
+  const reads = [], files = [], ready = new Map(), tried = new WeakMap(), link = params.has('BONES_LINK') ? { in: [], send: () => {}, fast: false } : null
   const gpu = {
     caps: (p, n) => { const L = D.limits, v = [1, +ts, L.maxTextureDimension2D, L.maxStorageBuffersPerShaderStage, Math.min(L.maxStorageBufferBindingSize, 0xffffffff), L.minUniformBufferOffsetAlignment, L.maxComputeInvocationsPerWorkgroup, +D.features.has('float32-filterable'), +D.features.has('texture-compression-bc'), L.maxStorageTexturesPerShaderStage, L.maxSampledTexturesPerShaderStage, L.maxColorAttachments]; u32(p, n).set(v.slice(0, n)); return v.length },
     error: (p, n) => { const k = out(errs, p, n); errs = ''; return k }, error_count: () => errCount,
@@ -59,7 +69,7 @@ export async function boot(wasmUrl, canvas) {
     shader: (p, n) => put(SHAD, D.createShaderModule({ code: str(p, n) })),
     try_shader: (p, n) => { D.pushErrorScope('validation'); const m = D.createShaderModule({ code: str(p, n) }), s = { t: null }; tried.set(m, s); D.popErrorScope()
       m.getCompilationInfo().then(i => { s.t = i.messages.filter(x => x.type === 'error').map(x => `wgsl:${x.lineNum}:${x.linePos} ${x.message}`).join('\n') }, e => { s.t = String(e) }); return put(SHAD, m) },
-    shader_state: (id, p, n) => { const s = tried.get(get(SHAD, id)); return !s ? 0 : s.t === null ? -1 : out(s.t, p, n) },
+    shader_state: (id, p, n) => { const m = T[SHAD][id & SLOT], s = m && gen[SHAD][id & SLOT] === id >>> 20 ? tried.get(m) : { t: 'there is no such shader' }; return !s ? 0 : s.t === null ? -1 : out(s.t, p, n) },
     layout: (p, n) => { const e = u32(p, n), entries = []; for (let i = 0; i < e.length; i += 6) { const [binding, visibility, k, a, b, c] = e.subarray(i, i + 6), x = { binding, visibility }
       if (k < 3) x.buffer = { type: ['uniform', 'storage', 'read-only-storage'][k], hasDynamicOffset: !!a }; else if (k === 3) x.texture = { sampleType: ['float', 'unfilterable-float', 'depth', 'uint', 'sint'][a], viewDimension: VD[b], multisampled: !!c }; else if (k === 4) x.sampler = { type: ['filtering', 'non-filtering', 'comparison'][a] }; else x.storageTexture = { access: ['write-only', 'read-only', 'read-write'][a], viewDimension: VD[b], format: FMT[c] }; entries.push(x) } return put(LAY, D.createBindGroupLayout({ entries })) },
     pipeline_layout: (p, i) => put(LAY, get(PIPE, p).p.getBindGroupLayout(i)),
@@ -68,7 +78,7 @@ export async function boot(wasmUrl, canvas) {
       const targets = Array.from({ length: x() }, () => ({ format: FMT[x()], blend: BLEND[x()], writeMask: x() })), buffers = Array.from({ length: x() }, () => ({ arrayStride: x(), stepMode: x() ? 'instance' : 'vertex', attributes: Array.from({ length: x() }, () => ({ format: VF[x()], offset: x(), shaderLocation: x() })) })), [ve, fe] = str(sp, sn).split(' ')
       return put(PIPE, { p: D.createRenderPipeline({ layout: stage(ls), vertex: { module: get(SHAD, vs), entryPoint: ve, buffers }, fragment: fs ? { module: get(SHAD, fs), entryPoint: fe, targets } : undefined, primitive: { topology: ['triangle-list', 'triangle-strip', 'line-list', 'line-strip', 'point-list'][topo], cullMode: ['none', 'back', 'front'][cull], frontFace: front ? 'cw' : 'ccw' }, depthStencil: df ? { format: FMT[df], depthWriteEnabled: !!dw, depthCompare: CMP[dc] || 'always', depthBias: bias, depthBiasSlopeScale: slope } : undefined, multisample: { count, alphaToCoverageEnabled: !!a2c } }) }) },
     compute_pipeline: (s, lp, ln, p, n) => put(PIPE, { p: D.createComputePipeline({ layout: stage([...u32(lp, ln)]), compute: { module: get(SHAD, s), entryPoint: str(p, n) } }) }),
-    destroy: (k, id) => { if (k === TEX && id === 1) return; const v = get(k, id); if (k === BUF) v.destroy(); if (k === TEX) v.t.destroy(); T[k][id] = null; free[k].push(id) },
+    destroy: (k, id) => { if (k === TEX && id === 1) return; const v = get(k, id); if (k === BUF) v.destroy(); if (k === TEX) v.t.destroy(); const s = id & SLOT; T[k][s] = null; gen[k][s] = (gen[k][s] + 1) & 0x7ff; free[k].push(s) },
     submit: (ptr, len) => { const w = u32(ptr, len), before = errCount, E = D.createCommandEncoder(); let i = 0, P = null; const x = () => w[i++], tw = s => { if (!ts || !s || s > 32) return undefined; qused |= 1 << (s - 1); return { querySet: qs, beginningOfPassWriteIndex: s * 2 - 2, endOfPassWriteIndex: s * 2 - 1 } }
       while (i < w.length) { const op = x(); switch (op) {
         case 1: { const colorAttachments = Array.from({ length: x() }, () => ({ view: view(x()), resolveTarget: view(x()), loadOp: x() ? 'clear' : 'load', storeOp: x() ? 'store' : 'discard', clearValue: [F(x()), F(x()), F(x()), F(x())] })), dv = x(), dl = x(), ds = x(), dc = F(x()), ro = x(), t = x(); P = E.beginRenderPass({ colorAttachments, depthStencilAttachment: dv ? { view: view(dv), depthReadOnly: !!ro, ...(ro ? {} : { depthLoadOp: dl ? 'clear' : 'load', depthStoreOp: ds ? 'store' : 'discard', depthClearValue: dc }) } : undefined, timestampWrites: tw(t) }); break }
@@ -95,7 +105,7 @@ export async function boot(wasmUrl, canvas) {
       Q.submit([E.finish()])
       return errCount === before ? 0 : -1 },
     timings: (p, n) => { f32(p, n).set(ms.subarray(0, n)); return +ts },
-    read: (b, off, size) => { size = ((size >>> 0) + 3) & ~3; const m = D.createBuffer({ size, usage: 9 }), E = D.createCommandEncoder(); E.copyBufferToBuffer(get(BUF, b), off >>> 0, m, 0, size); Q.submit([E.finish()]); const r = { m, s: 0 }; m.mapAsync(1).then(() => r.s = 1, () => r.s = -1); return reads.push(r) - 1 },
+    read: (b, off, size) => { size = ((size >>> 0) + 3) & ~3; get(BUF, b); const m = D.createBuffer({ size, usage: 9 }), E = D.createCommandEncoder(); E.copyBufferToBuffer(get(BUF, b), off >>> 0, m, 0, size); Q.submit([E.finish()]); const r = { m, s: 0 }; m.mapAsync(1).then(() => r.s = 1, () => r.s = -1); return keep(reads, r) },
     read_poll: (t, _wait, p, n) => { const r = reads[t]; if (!r) return -1; if (!r.s) return 0; if (r.s === 1) { const b = new Uint8Array(r.m.getMappedRange()); u8(p, n).set(b.subarray(0, n >>> 0)) } r.m.destroy(); reads[t] = null; return r.s }
   }
   // Audio: a worklet ring fed by audio_push.
@@ -107,14 +117,14 @@ export async function boot(wasmUrl, canvas) {
     size: (p, n) => u32(p, n).set([W, H]), now_ms: () => performance.now(),
     present: () => { readTimers(); const E = D.createCommandEncoder(); E.copyTextureToTexture({ texture: T[TEX][1].t }, { texture: ctx.getCurrentTexture() }, [W, H]); Q.submit([E.finish()]) },
     capture_mouse: on => { if (on) canvas.requestPointerLock?.(); else document.exitPointerLock?.() },
-    gamepad: (i, p, n) => { const g = navigator.getGamepads?.()[i]; if (!g || n < 21) return 0; const b = k => g.buttons[k]?.value || 0; f32(p, 21).set([g.axes[0], g.axes[1], g.axes[2], g.axes[3], b(6), b(7), ...[0, 1, 2, 3, 8, 16, 9, 10, 11, 4, 5, 12, 13, 14, 15].map(b)]); return 1 },
-    rumble: (i, lo, hi, ms) => navigator.getGamepads?.()[i]?.vibrationActuator?.playEffect?.('dual-rumble', { duration: ms, strongMagnitude: lo, weakMagnitude: hi }),
+    gamepad: (i, p, n) => { const g = navigator.getGamepads?.()[i]; if (!g || n < 21) return 0; const b = k => g.buttons[k]?.value || 0; f32(p, 21).set([...[0, 1, 2, 3].map(k => g.axes[k] || 0), b(6), b(7), ...[0, 1, 2, 3, 8, 16, 9, 10, 11, 4, 5, 12, 13, 14, 15].map(b)]); return 1 },
+    rumble: (i, lo, hi, ms) => navigator.getGamepads?.()[i]?.vibrationActuator?.playEffect?.('dual-rumble', { duration: ms, strongMagnitude: lo, weakMagnitude: hi })?.catch(() => {}),
     audio_open: () => { if (AC) return 48000; AC = new AudioContext({ sampleRate: 48000 }); const src = `registerProcessor('bones',class extends AudioWorkletProcessor{constructor(){super();this.q=[];this.o=0;this.port.onmessage=e=>this.q.push(e.data)}process(_,[c]){let n=0;for(;n<c[0].length&&this.q.length;n++){const b=this.q[0];c[0][n]=b[this.o++];(c[1]||c[0])[n]=b[this.o++];if(this.o>=b.length){this.q.shift();this.o=0}}if(n)this.port.postMessage(n);return true}})`
       AC.audioWorklet.addModule(URL.createObjectURL(new Blob([src], { type: 'text/javascript' }))).then(() => { node = new AudioWorkletNode(AC, 'bones', { outputChannelCount: [2] }); node.port.onmessage = e => { queued = Math.max(0, queued - e.data) }; node.connect(AC.destination) }); return 48000 },
     // Until the page has had a gesture the queue reports full, so games do not build up a backlog.
     audio_queued: () => node && AC.state === 'running' ? queued : 48000, audio_push: (p, n) => { if (!node || AC.state !== 'running') return; const b = f32(p, n).slice(); queued += b.length / 2; node.port.postMessage(b, [b.buffer]) },
     log: (p, n) => console.log(str(p, n)),
-    file_open: (p, n) => { const f = { n: -1 }, r = ready.get(str(p, n)); if (r) return files.push({ n: r.length, b: r }) - 1; fetch(str(p, n)).then(r => r.ok ? r.arrayBuffer() : Promise.reject()).then(b => { f.b = new Uint8Array(b); f.n = f.b.length }).catch(() => f.n = -2); return files.push(f) - 1 },
+    file_open: (p, n) => { const f = { n: -1 }, r = ready.get(str(p, n)); if (r) return keep(files, { n: r.length, b: r }); fetch(str(p, n)).then(r => r.ok ? r.arrayBuffer() : Promise.reject()).then(b => { f.b = new Uint8Array(b); f.n = f.b.length }).catch(() => f.n = -2); return keep(files, f) },
     file_start: (p, n) => plat.file_open(p, n), file_time: () => -1,
     file_size: t => files[t]?.n ?? -2, file_read: (t, p, n) => { const f = files[t]; if (!f) return 0; files[t] = null; if (!f.b) return 0; const b = f.b.subarray(0, n >>> 0); u8(p, n).set(b); return b.length },
     file_write: (p, n, d, dn) => { const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([u8(d, dn).slice()])); a.download = str(p, n).split('/').pop(); a.click(); return 0 },
@@ -125,28 +135,30 @@ export async function boot(wasmUrl, canvas) {
     link_recv: (_wait, p, n) => { if (!link) return -1; if (!n) return 0; const l = link.in.shift(); return l === undefined ? 0 : out(l, p, n) }, link_send: (p, n) => link?.send(str(p, n))
   }
   // Sockets: only WebSocket exists here. Handles start at 1.
-  const socks = [], sock = h => socks[h - 1]
+  const socks = [], sock = h => socks[h]
   Object.assign(plat, {
     net_udp: () => -1, net_port: () => 0, net_wait: () => {}, net_nearby: () => 0, net_random: (p, n) => { crypto.getRandomValues(u8(p, n)) },
-    net_ws: (p, n) => { const s = { q: [], state: 0 }; try { s.w = new WebSocket(str(p, n)) } catch { return -1 } s.w.binaryType = 'arraybuffer'; s.w.onopen = () => s.state = 1; s.w.onclose = s.w.onerror = () => s.state = 2; s.w.onmessage = e => { if (typeof e.data !== 'string' && s.q.length < 4096) s.q.push(new Uint8Array(e.data)) }; return socks.push(s) },
-    net_state: h => sock(h)?.state ?? 2, net_close: h => { sock(h)?.w.close(); if (sock(h)) socks[h - 1] = null },
+    net_ws: (p, n) => { const s = { q: [], state: 0 }; try { s.w = new WebSocket(str(p, n)) } catch { return -1 } s.w.binaryType = 'arraybuffer'; s.w.onopen = () => s.state = 1; s.w.onclose = s.w.onerror = () => s.state = 2; s.w.onmessage = e => { if (typeof e.data !== 'string' && s.q.length < 4096) s.q.push(new Uint8Array(e.data)) }; return keep(socks, s) },
+    net_state: h => sock(h)?.state ?? 2, net_close: h => { sock(h)?.w.close(); if (sock(h)) socks[h] = null },
     net_send: (h, _ip, _port, p, n) => { const s = sock(h); if (s?.state !== 1 || s.w.bufferedAmount > 1 << 20) return -1; s.w.send(u8(p, n).slice()); return 0 },
     net_recv: (h, f, fn, p, n) => { const b = sock(h)?.q.shift(); if (!b) return -1; u32(f, fn).fill(0); const k = Math.min(b.length, n >>> 0); u8(p, n).set(b.subarray(0, k)); return k }
   })
   const at = e => { const r = canvas.getBoundingClientRect(); return [(e.clientX - r.left) * W / r.width, (e.clientY - r.top) * H / r.height] }
   addEventListener('keydown', e => { wake(); if (e.repeat) return; const k = HID[e.code]; if (k) { ev(1, k); if (k >= 40 && k < 83 && !e.metaKey) e.preventDefault() } if (e.key.length === 1 && !e.ctrlKey && !e.metaKey) ev(14, e.key.codePointAt(0)) })
-  addEventListener('keyup', e => { const k = HID[e.code]; if (k) ev(2, k) }); addEventListener('blur', () => ev(10))
-  canvas.addEventListener('pointermove', e => { const [x, y] = at(e); if (e.pointerType === 'touch') return ev(12, e.pointerId, x, y); ev(3, 0, x, y); ev(4, 0, e.movementX, e.movementY) })
-  canvas.addEventListener('pointerdown', e => { wake(); const [x, y] = at(e); canvas.setPointerCapture?.(e.pointerId); ev(e.pointerType === 'touch' ? 11 : 5, e.pointerType === 'touch' ? e.pointerId : e.button + 1, x, y) })
-  for (const n of ['pointerup', 'pointercancel']) canvas.addEventListener(n, e => { const [x, y] = at(e); ev(e.pointerType === 'touch' ? 13 : 6, e.pointerType === 'touch' ? e.pointerId : e.button + 1, x, y) })
+  addEventListener('keyup', e => { const k = HID[e.code]; if (k) ev(2, k) }); addEventListener('blur', () => { held = 0; ev(10) })
+  // Browsers report only the first button down and the last one up as such; the others come as moves with other `buttons`.
+  let held = 0; const press = (now, x, y) => { for (const [bit, code] of [[1, 1], [4, 2], [2, 3], [8, 4], [16, 5]]) if ((now ^ held) & bit) ev(now & bit ? 5 : 6, code, x, y); held = now }
+  canvas.addEventListener('pointermove', e => { const [x, y] = at(e); if (e.pointerType === 'touch') return ev(12, e.pointerId, x, y); ev(3, 0, x, y); ev(4, 0, e.movementX, e.movementY); press(e.buttons, x, y) })
+  canvas.addEventListener('pointerdown', e => { wake(); const [x, y] = at(e); canvas.setPointerCapture?.(e.pointerId); if (e.pointerType === 'touch') ev(11, e.pointerId, x, y); else press(e.buttons, x, y) })
+  for (const n of ['pointerup', 'pointercancel']) canvas.addEventListener(n, e => { const [x, y] = at(e); if (e.pointerType === 'touch') ev(13, e.pointerId, x, y); else press(n === 'pointerup' ? e.buttons : 0, x, y) })
   canvas.addEventListener('wheel', e => { ev(7, 0, -e.deltaX / 100, -e.deltaY / 100); e.preventDefault() }, { passive: false }); canvas.addEventListener('contextmenu', e => e.preventDefault())
-  const env = {}; for (const [k, f] of Object.entries(gpu)) env['bones_gpu_' + k] = safe(f); for (const [k, f] of Object.entries(plat)) env['bones_plat_' + k] = safe(f)
+  const env = {}; for (const [k, f] of Object.entries(gpu)) env['bones_gpu_' + k] = safe(f, k === 'submit' || k === 'read_poll' ? -1 : 0); for (const [k, f] of Object.entries(plat)) env['bones_plat_' + k] = safe(f)
   const mod = await WebAssembly.compileStreaming(fetch(wasmUrl))
   for (const i of WebAssembly.Module.imports(mod)) if (!env[i.name]) throw Error('The game imports an unknown host function: ' + i.name)
   X = (await WebAssembly.instantiate(mod, { env })).exports; mem = X.memory; X.__wasm_call_ctors?.()
   // The input script must be there before the first frame.
   const script = params.get('BONES_SCRIPT'); if (script) { const r = await fetch(script); if (r.ok) ready.set(script, new Uint8Array(await r.arrayBuffer())) }
   const game = X.bones_start(); const state = { frames: 0, errors: () => errCount, text: () => errs, device: D, link }
-  const loop = t0 => { if (quit) return; fit(); do { X.bones_frame(game); state.frames++ } while (link?.fast && performance.now() - t0 < 14); requestAnimationFrame(loop) }
+  const loop = t0 => { if (quit) return; fit(); do { try { X.bones_frame(game) } catch (e) { quit = true; stopped('The game stopped: ' + (e.message || e)); throw e } state.frames++ } while (link?.fast && performance.now() - t0 < 14); requestAnimationFrame(loop) }
   requestAnimationFrame(loop); return state
 }
