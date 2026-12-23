@@ -44,7 +44,7 @@ if [[ " $does " == *" cut "* ]]; then
   done < $list
   gap $((at - now))
   g+="${names}concat=n=$n:v=1[film];${words}concat=n=$n_words:v=1,split[m][s];[s]gblur=$((H / 90)),lut=y='min(val*1.6,205)'[shade];color=black:s=${W}x$H:r=$FPS[k];color=white:s=${W}x$H:r=$FPS[w];"
-  g+="[k][shade]alphamerge[under];[w][m]alphamerge[over];[film][under]overlay=format=$over:shortest=1[dim];[dim][over]overlay=format=$over:shortest=1"
+  g+="[k][shade]alphamerge[under];[w][m]alphamerge[over];[film][under]overlay=format=$over:shortest=1[dim];[dim][over]overlay=format=$over:shortest=1,setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv"
   while read -r word a b c; do [ "$word" != fade ] || g+=",fade=$a:s=$((b * BEAT)):n=$((c * BEAT))"; done < $list
   long=$(awk "BEGIN { print $at / $FPS }"); echo "$at frames, $long s"
   as="-c:v libx264 -preset ${PRESET:-slow} -crf 15 -profile:v high -pix_fmt yuv420p"
