@@ -10,6 +10,8 @@ fn truth_at(all: [std.sync.Atomic<u64>], uid: u32, tick: u32) -> Option<Spot> {
     if v == 0 || v >> 46 != (tick & 0x3ffff).to_u64() { return .None }
     .Some(Spot { x: (v >> 23 & 0x7fffff).to_i64() - 4194304, z: (v & 0x7fffff).to_i64() - 4194304 })
 }
+/// The same, or a tick earlier: half of them learn where they are in one tick, half in the next.
+fn truth_near(all: [std.sync.Atomic<u64>], uid: u32, tick: u32) -> Option<Spot> { if truth_at(all, uid, tick) is .Some(x) { .Some(x) } else { truth_at(all, uid, tick - 1) } }
 
 /// Whether they were in the world without a break for the second before `tick`. Everyone hears of themselves in every second tick.
 fn steady(all: [std.sync.Atomic<u64>], uid: u32, tick: u32) -> bool {
@@ -231,8 +233,7 @@ fn Bot.judge(mut b: Bot, p: Plan, now: u64, truth: [std.sync.Atomic<u64>], gone:
         let all: Vec<i64> = []
         for id in 1..=p.players.to_u32() {
             if id == b.uid { continue }
-            // Half of them learn where they are in one tick, half in the next.
-            if truth_at(truth, id, c.tick) is .Some(real) { all.push(far(real, c.at)) } else if truth_at(truth, id, c.tick - 1) is .Some(real) { all.push(far(real, c.at)) }
+            if truth_near(truth, id, c.tick) is .Some(real) { all.push(far(real, c.at)) }
         }
         all.sort()
         let crowd = net.ServerDesc {}.most * 8 / 10
@@ -253,7 +254,16 @@ fn Bot.judge(mut b: Bot, p: Plan, now: u64, truth: [std.sync.Atomic<u64>], gone:
                     continue
                 }
                 let away = far(real, c.at).to_f64().sqrt()
-                if away > edge - 300.0 {
+                // Two who walk towards each other are out of the crowd's reach one moment and close the next: all that time they have to have
+                // been among the nearest.
+                let crowded = away > edge - 300.0
+                for q in 1..=long / 10 {
+                    if crowded || edge == std.f64.INFINITY { break }
+                    let at = c.tick - q * 10
+                    let (they, we) = (truth_near(truth, id, at), truth_near(truth, b.uid, at))
+                    crowded = if they is .Some(x) && we is .Some(y) { far(x, y).to_f64().sqrt() > edge - 300.0 } else { true }
+                }
+                if crowded {
                     t.crowded_out += 1
                     continue
                 }
