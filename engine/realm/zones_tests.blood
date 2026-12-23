@@ -39,33 +39,36 @@ test "a ticket is for one zone and a short time, and cannot be changed" (seed: u
         assert Ticket.read(q, key, 2, 1100) is .None
     }
 }
+/// Zone `b` calls zone `a`. `at_a` and `at_b`: what each end has of its session; the same, unless somebody stands between them.
+fn meet(mut a: Zones, mut b: Zones, now: u64, at_a: [u8; 32], at_b: [u8; 32]) -> bool {
+    let (ma, mb) = (Meeting { bind: at_a, question: [21u8; 32] }, Meeting { bind: at_b, question: [22u8; 32] })
+    let letter = b.introduce(mb, a.me, ma.question)
+    let .Some(w) = a.welcome(now, ma, letter) else { return false }
+    assert w.0 == b.me
+    b.welcomed(now, mb, a.me, w.1)
+}
+/// Carries all letters between two zones until there are none.
+fn carry(mut a: Zones, mut b: Zones, now: u64) -> bool {
+    let good = true
+    for _ in 0..6u64 {
+        for o in move std.mem.take(mut a.out) { good = b.hear(now, a.me, o.1) && good }
+        for o in move std.mem.take(mut b.out) { good = a.hear(now, b.me, o.1) && good }
+    }
+    good
+}
 test "a road opens only for who has the key, the same map and the right name" (seed: u64) {
     let key = RealmKey.new([7u8; 32])
     let a = Zones.new(ZonesDesc {}, Chart.parse(MAP)?, 1, key)
     let b = Zones.new(ZonesDesc {}, Chart.parse(MAP)?, 2, key)
     let wrong = Zones.new(ZonesDesc {}, Chart.parse(MAP)?, 2, RealmKey.new([1u8; 32]))
     let other = Zones.new(ZonesDesc {}, Chart.parse("${MAP}\n# changed")?, 2, key)
-    let strangers: Vec<Zones> = []
-    strangers.push(move wrong)
-    strangers.push(move other)
-    for z in mut strangers {
-        a.connected(0, 2, [1u8; 32])
-        z.connected(0, 1, [2u8; 32])
-        for _ in 0..3u64 {
-            for o in move std.mem.take(mut a.out) { let _ = z.hear(0, 1, o.1) }
-            for o in move std.mem.take(mut z.out) { let _ = a.hear(0, 2, o.1) }
-        }
-        assert !a.is_open(2)
-    }
-    a.connected(0, 2, [3u8; 32])
-    b.connected(0, 1, [4u8; 32])
-    // What A itself said does not open it either.
-    let own = a.out[0].1.clone()
-    assert !a.hear(0, 2, own)
-    for _ in 0..3u64 {
-        for o in move std.mem.take(mut a.out) { assert b.hear(0, 1, o.1) }
-        for o in move std.mem.take(mut b.out) { assert a.hear(0, 2, o.1) }
-    }
+    let bind = [5u8; 32]
+    assert !meet(mut a, mut wrong, 0, bind, bind) && !meet(mut a, mut other, 0, bind, bind)
+    assert !a.stands(2) && a.out.is_empty()
+    assert !a.hear(0, 2, [SAY_WORD, 5, 1, 0, 0, 0, 1, 0, 0, 0])
+    assert meet(mut a, mut b, 0, bind, bind)
+    assert a.stands(2) && !a.is_open(2)
+    assert carry(mut a, mut b, 0)
     assert a.is_open(2) && b.is_open(1)
     // Nonsense from somebody with the key ends the session, or is ignored; it never stops the process.
     let g = net.Rng { state: seed }
@@ -74,6 +77,109 @@ test "a road opens only for who has the key, the same map and the right name" (s
         for _ in 0..g.below(60) { q.push((g.next() & 255).to_u8()) }
         let _ = a.hear(0, 2, q)
     }
+}
+test "a stranger who calls two zones and carries letters between them is nobody to either, and closes no road" (seed: u64) {
+    let key = RealmKey.new([7u8; 32])
+    let a = Zones.new(ZonesDesc {}, Chart.parse(MAP)?, 1, key)
+    let b = Zones.new(ZonesDesc {}, Chart.parse(MAP)?, 2, key)
+    let c = Zones.new(ZonesDesc {}, Chart.parse(MAP)?, 7, key)
+    let bind = [5u8; 32]
+    assert meet(mut a, mut b, 0, bind, bind) && carry(mut a, mut b, 0)
+    // The two ends have different sessions with the stranger: no letter fits, and the road that stands is not touched.
+    assert !meet(mut a, mut b, 5, [1u8; 32], [2u8; 32])
+    assert a.is_open(2) && b.is_open(1)
+    let mine = Meeting { bind: [1u8; 32], question: [3u8; 32] }
+    // Letters from every other place where they may be had: from another zone, from an earlier session, from A itself, with the names
+    // turned round, and nonsense.
+    let good = b.introduce(mine, 1, mine.question)
+    let from_c = c.introduce(mine, 1, mine.question)
+    from_c[0] = 2
+    let earlier = b.introduce(Meeting { bind, question: [3u8; 32] }, 1, mine.question)
+    let asked_before = b.introduce(mine, 1, [4u8; 32])
+    let to_c = b.introduce(mine, 7, mine.question)
+    let own: Vec<u8> = [2]
+    for x in a.vouch(1, 2, mine.bind, mine.question) { own.push(x) }
+    for x in mine.question { own.push(x) }
+    for d in [from_c, earlier, asked_before, to_c, own, [], good[..64].to_vec(), good[1..].to_vec()] { assert a.welcome(6, mine, d) is .None }
+    let g = net.Rng { state: seed }
+    for _ in 0..200u64 {
+        let d = good.clone()
+        // The question at the end is the caller's own affair; all before it is not.
+        d[g.below(33)] ^= (1 + g.below(255)).to_u8()
+        assert a.welcome(6, mine, d) is .None
+    }
+    assert a.is_open(2) && b.is_open(1)
+    // Only the zone with the higher number calls.
+    assert b.welcome(6, mine, a.introduce(mine, 2, mine.question)) is .None
+    assert !a.welcomed(6, mine, 2, b.vouch(2, 1, mine.bind, mine.question))
+    // The caller's answer is no answer to the caller.
+    assert !b.welcomed(6, mine, 1, b.vouch(2, 1, mine.bind, mine.question))
+    // The real one, over a new session, takes the place of the old road.
+    assert a.welcome(7, mine, good) is .Some(_)
+    assert a.stands(2) && !a.is_open(2)
+}
+test "a road stays open while nobody has anything to say, also to a zone that lies apart" {
+    let key = RealmKey.new([7u8; 32])
+    let a = Zones.new(ZonesDesc {}, Chart.parse(MAP)?, 1, key)
+    let c = Zones.new(ZonesDesc {}, Chart.parse(MAP)?, 7, key)
+    let s = net.Server.new(net.ServerDesc {})
+    assert meet(mut a, mut c, 0, [5u8; 32], [5u8; 32]) && carry(mut a, mut c, 0)
+    for t in 1..400u64 {
+        a.finish(t * 50, mut s)
+        c.finish(t * 50, mut s)
+        assert carry(mut a, mut c, t * 50)
+        assert a.is_open(7) && c.is_open(1)
+    }
+    // Once the other one says nothing at all, it closes.
+    for t in 400..500u64 { a.finish(t * 50, mut s) }
+    assert !a.is_open(7)
+}
+test "a zone that starts on an older copy of its store gets no road, and says so once" {
+    let key = RealmKey.new([7u8; 32])
+    let a = Zones.new(ZonesDesc {}, Chart.parse(MAP)?, 1, key)
+    let b = Zones.new(ZonesDesc {}, Chart.parse(MAP)?, 2, key)
+    // B took somebody whom A's store knows nothing of any more.
+    b.keeper.hear(1, Word { say: .Give, uid: 5, epoch: 2, record: packed(1.0, 1.0, 0, [1u8]) })
+    for n in 0..3u64 {
+        assert meet(mut a, mut b, n * 1000, [5u8; 32], [5u8; 32])
+        assert carry(mut a, mut b, n * 1000)
+        assert !a.is_open(2) && !b.is_open(1)
+        a.cut(2)
+        b.cut(1)
+    }
+    assert a.news.len() == 1 && a.news[0].contains("our store is an older copy")
+    assert b.news.len() == 1 && b.news[0].contains("their store is an older copy")
+}
+test "a crowd that stands about near a border does not close it for those who want over it" {
+    let key = RealmKey.new([7u8; 32])
+    let a = Zones.new(ZonesDesc {}, Chart.parse(MAP)?, 1, key)
+    let b = Zones.new(ZonesDesc {}, Chart.parse(MAP)?, 2, key)
+    assert meet(mut a, mut b, 0, [5u8; 32], [5u8; 32])
+    let s = net.Server.new(net.ServerDesc {})
+    let crossed: u64 = 0
+    for uid in 1..301u32 { assert a.keeper.born(uid, []) }
+    for t in 0..400u64 {
+        // 300 near the border, of whom nobody moves; from the third second on, ten walk against it.
+        for uid in 1..301u32 {
+            if !a.keeper.here(uid) { continue }
+            let walks = uid > 290 && t > 60
+            match a.walk(uid, if walks { 5.0 } else { -4.0 }, 0.0) {
+                .Go(to) => if a.give(uid, to, 5.0, 0.0, 0, []) { crossed += 1 }
+                _ => {}
+            }
+        }
+        let now = t * 50
+        // The clients of those who walk have opened their session next door.
+        if t == 60 { for uid in 291..301u32 { let _ = b.keeper.enter(uid, 0) } }
+        a.finish(now, mut s)
+        b.finish(now, mut s)
+        for q in move std.mem.take(mut a.keeper.writes) { a.keeper.on_disk(q.n) }
+        for q in move std.mem.take(mut b.keeper.writes) { b.keeper.on_disk(q.n) }
+        assert carry(mut a, mut b, now)
+        assert a.keeper.held(2) <= 256
+    }
+    assert crossed == 10
+    for uid in 291..301u32 { assert b.keeper.here(uid) }
 }
 
 /// A small game: people who run about and carry coins.
@@ -101,6 +207,7 @@ fn Proc.new(id: u8, chart: Chart) -> Proc {
     Proc { id, zones: Zones.new(ZonesDesc { fields: 3, sight: 60.0, early: 20.0 }, chart.clone(), id, RealmKey.new([9u8; 32])), server: net.Server.new(net.ServerDesc { fields: 3, radius: 50.0, margin: 5.0, budget: 4000 }), sessions: Set.new<u32>() }
 }
 fn Proc.find(p: Proc, uid: u32) -> Option<u64> { p.here.find_index({ w => w.uid == uid }) }
+fn Proc.due(mut p: Proc, uid: u32) -> u64 { p.zones.inputs_due(mut p.server, uid) }
 fn Proc.enter(mut p: Proc, t: Traveller) {
     if p.find(t.uid) is .Some(_) { return }
     p.here.push(Walker { uid: t.uid, x: t.x, z: t.z, coins: t.data[0].to_u32() })
@@ -119,25 +226,26 @@ fn Globe.new(map: str, seed: u64, ping: u64, loss: f32) -> Globe {
 }
 fn Globe.proc(w: Globe, id: u32) -> u64 { w.procs.find_index({ p => p.id.to_u32() == id }) ?? 0 }
 fn Globe.join_roads(mut w: Globe) {
-    for i in 0..w.procs.len() { for k in 0..w.procs.len() {
-        if i == k || !w.procs[i].up || !w.procs[k].up { continue }
-        let to = w.procs[k].id
-        let r = w.procs[i].zones.road(to) ?? 0
-        if !w.procs[i].zones.roads[r].connected {
-            let fresh: [u8; 32] = [(w.g.next() & 255).to_u8(); 32]
-            let now = w.now
-            w.procs[i].zones.connected(now, to, fresh)
-            // A session has two ends: both start anew.
-            let back = w.procs[i].id
-            w.procs[k].zones.connected(now, back, fresh)
-            w.post.retain({ l => !(l.from == to.to_u32() && l.to == back.to_u32() || l.from == back.to_u32() && l.to == to.to_u32()) })
+    for i in 0..w.procs.len() { for k in 0..i {
+        if !w.procs[i].up || !w.procs[k].up { continue }
+        let (me, to, now) = (w.procs[i].id, w.procs[k].id, w.now)
+        if w.procs[i].zones.stands(to) && w.procs[k].zones.stands(me) { continue }
+        let m = Meeting { bind: [(w.g.next() & 255).to_u8(); 32], question: [(w.g.next() & 255).to_u8(); 32] }
+        // A session has two ends: both start anew.
+        w.procs[i].zones.cut(to)
+        w.post.retain({ l => !(l.from == to.to_u32() && l.to == me.to_u32() || l.from == me.to_u32() && l.to == to.to_u32()) })
+        let letter = w.procs[i].zones.introduce(m, to, m.question)
+        let .Some(answer) = w.procs[k].zones.welcome(now, m, letter) else {
+            assert false
+            return
         }
+        assert w.procs[i].zones.welcomed(now, m, to, answer.1)
     } }
 }
 fn Globe.add(mut w: Globe, uid: u32, zone: u8, x: f32, z: f32) {
     let i = w.proc(zone.to_u32())
     assert w.procs[i].zones.keeper.born(uid, packed(x, z, 0, [1u8]))
-    w.players.push(Player { uid, tour: Tour.new(net.ClientDesc { delay: 4.0, jump: 100000 }) })
+    w.players.push(Player { uid, tour: Tour.new(net.ClientDesc {}) })
     w.knock(w.players.len() - 1, zone, w.procs[i].zones.ticket_for(uid, zone, 0)[1..1 + TICKET_LEN])
 }
 fn Globe.knock(mut w: Globe, player: u64, zone: u8, ticket: [u8]) {
@@ -222,8 +330,7 @@ fn Globe.tick(mut w: Globe, i: u64) {
     let gone: Vec<u32> = []
     for k in 0..w.procs[i].here.len() {
         let p = w.procs[i].here[k]
-        // One input a tick, and one more while they are behind.
-        for _ in 0..(if behind(mut w.procs[i].server, p.uid) > 2 { 2u64 } else { 1u64 }) { if w.procs[i].server.input(p.uid) is .Some(q) { p.step(q) } }
+        for _ in 0..w.procs[i].due(p.uid) { if w.procs[i].server.input(p.uid) is .Some(q) { p.step(q) } }
         match w.procs[i].zones.walk(p.uid, p.x, p.z) {
             .Stay => {}
             .Stop { x, z } => {
@@ -331,7 +438,8 @@ test "people walk over a border for minutes: nobody jumps, nobody is lost" (seed
     assert w.procs.fold(0u64) { n, p => n + p.crossings } > 20
     // The figure one steers never jumps. Others stand still for a tick or two between two zones and then catch up: three steps at most.
     assert w.worst_own < 0.001
-    // Far ones are told every third tick, so with one packet lost they stand still past the delay and then take two steps at once.
+    // Far ones are told every third tick: with a packet lost they stand still past the delay, then take two steps at once (0.62 m at most
+    // in 12 seeds; 0.32 with `far_every: 1`, and 0.32 without loss).
     assert calm.worst_other < 0.7
     assert w.worst_other < 0.95
     assert w.lost_sight == 0

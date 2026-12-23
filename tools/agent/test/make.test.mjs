@@ -59,3 +59,10 @@ test('nothing is written outside the places for assets, and refusals help', asyn
 })
 test('preflight lists each flickering model once', () => { const l = '[model] crate flickers: a and b lie in one plane'; assert.deepEqual(flickering(`fps 60\n${l}\n${l}`), ['crate flickers: a and b lie in one plane']); assert.equal(flickering(Array.from({ length: 20 }, (_, i) => `[model] m${i} flickers: x`).join('\n')).length, 13) })
 test('preflight finds what a game names', () => { const n = named('start_third'); assert.ok(n.files.includes('well.txt')); assert.ok(n.sounds.some(([k, w]) => k === 'step' && /gravel/.test(w))) })
+test('scenes may hold the blocks of the organs a game uses', async () => {
+  const r = await tool('scene', { do: 'check', what: 'games/lakeside/assets/lake.scene' }); assert.ok(!r.bad, r.text); assert.doesNotMatch(r.text, /not a block/); assert.match(r.text, /0 errors/)
+  assert.match((await tool('scene', { do: 'blocks', what: 'lakeside' })).text, /fishing_spot/); assert.doesNotMatch((await tool('scene', { do: 'blocks' })).text, /fishing_spot/)
+})
+test('organs are listed with what they may touch, and refusals say what to do', async () => {
+  assert.match((await tool('organ', { do: 'list' })).text, /weather[\s\S]*used by[\s\S]*may touch/); const r = await tool('organ', { do: 'remove', what: 'nothing_like_it' }); assert.ok(r.bad); assert.match(r.text, /Do: bones organ list/)
+})

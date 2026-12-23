@@ -3,7 +3,7 @@
 #   Needs curl, unzip and cmake, and says at once what is missing. Linux also needs a C compiler, ar, xz and the development packages listed in `packages` below; SDL
 #   finds the libraries themselves when a game starts, so a player needs none of them, and one with only X11 or only ALSA is fine.
 #   Linux also gets third_party/sysroot: the C library of Debian 11 (glibc 2.31), which tools/pack.sh links releases against.
-# tools/fetch-native.sh windows: the libraries for 64-bit Windows, all prebuilt, from any system. See engine/rhi/README.md.
+# tools/fetch-native.sh windows: the libraries for 64-bit Windows, all prebuilt, from any system. See docs/WINDOWS.md.
 set -eu
 sum() { if command -v shasum >/dev/null; then shasum -a 256 -c -; else sha256sum -c -; fi; }
 cd "$(dirname "$0")/../engine/rhi/third_party" 2>/dev/null || { mkdir -p "$(dirname "$0")/../engine/rhi/third_party"; cd "$(dirname "$0")/../engine/rhi/third_party"; }

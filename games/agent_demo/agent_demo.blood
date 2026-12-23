@@ -23,7 +23,9 @@ pub struct Game {
     course: Course
     keys: Keys = Keys {}
     pitch: f32 = -0.24
-    acc: f32 = 0.0
+    ticks: app.Ticks = app.Ticks {}
+    was: math.Vec3 = math.Vec3.ZERO
+    was_yaw: f32 = 0.0
     stride: f32 = 0.0
     eye: math.Vec3 = math.Vec3 { x: 0.0, y: 3.0, z: 7.0 }
     /// Sounding notes: frequency, seconds since the start, length.
@@ -79,9 +81,12 @@ fn Game.simulate(mut g: Game) needs { rhi.Plat } {
     if g.course.bug == .Web && rhi.Plat.is_web() != 0 { g.keys.dash = false }
     g.keys.jump = g.keys.jump || i.hit(app.KEY_SPACE) || pad[PAD_JUMP] > 0.5
     g.keys.use = g.keys.use || i.hit(app.KEY_E) || pad[PAD_USE] > 0.5
-    g.acc += g.app.dt
-    while g.acc >= TICK * 0.999 {
-        g.acc -= TICK
+    let due = g.ticks.due(g.app)
+    if due > 0 {
+        g.was = g.course.pos
+        g.was_yaw = g.course.yaw
+    }
+    for _ in 0..due {
         let noise = if g.course.bug == .Random { rhi.Plat.now_ms().to_f32() } else { 0.0 }
         let before = g.course.pos
         g.course.tick(g.keys, noise)
@@ -201,8 +206,10 @@ fn Game.scene(mut g: Game) {
 }
 fn Game.camera(mut g: Game) -> gfx.Camera {
     let (cp, sp) = (g.pitch.cos(), g.pitch.sin())
-    let back = math.Vec3.new(g.course.yaw.sin() * cp, -sp, g.course.yaw.cos() * cp)
-    let head = g.course.pos.add(math.Vec3.new(0.0, 0.7, 0.0))
+    // The camera shows the moment of the picture, like the models in the batch.
+    let yaw = g.ticks.mix_f(g.was_yaw, g.course.yaw)
+    let back = math.Vec3.new(yaw.sin() * cp, -sp, yaw.cos() * cp)
+    let head = g.ticks.mix(g.was, g.course.pos).add(math.Vec3.new(0.0, 0.7, 0.0))
     let want = head.add(back.scale(5.2))
     g.eye = g.eye.lerp(want, 1.0 - (-10.0 * g.app.dt).exp())
     gfx.Camera { eye: g.eye, target: head }
@@ -215,15 +222,17 @@ pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat } {
     g.simulate()
     g.agent.zone_end()
     g.tell()
-    let cam = g.camera()
+    let cam = g.agent.view(g.camera())
     if !g.agent.drawing() { return g.app.end() }
     g.agent.zone_start("scene")
     g.scene()
+    let (t, fresh) = g.ticks.between()
+    g.batch.between(t, fresh)
     g.batch.upload()
     g.agent.zone_end()
     g.agent.zone_start("record")
     let env = gfx.Environment { sun_dir: math.Vec3.new(0.50, 0.62, 0.25), sun_color: math.Vec3.new(8.0, 6.0, 4.0), zenith: math.Vec3.new(0.10, 0.34, 0.90), horizon: math.Vec3.new(0.92, 0.94, 0.96), ground: math.Vec3.new(0.30, 0.30, 0.34), fog_density: 0.004, exposure: 1.15, shadow_distance: 70.0 }
-    g.frame.begin(g.app.w, g.app.h, g.app.time, g.agent.view(cam), env, [gfx.Light { pos: lever_pos().add(math.Vec3.new(0.0, 1.5, 0.0)), range: 6.0, color: if g.course.lever { math.Vec3.new(1.0, 9.0, 3.0) } else { math.Vec3.new(12.0, 3.0, 1.0) } }])
+    g.frame.begin(g.app.w, g.app.h, g.app.time, cam, env, [gfx.Light { pos: lever_pos().add(math.Vec3.new(0.0, 1.5, 0.0)), range: 6.0, color: if g.course.lever { math.Vec3.new(1.0, 9.0, 3.0) } else { math.Vec3.new(12.0, 3.0, 1.0) } }])
     let c = rhi.Cmd.new()
     for k in g.frame.shadows() {
         g.frame.begin_shadow(mut c, k)

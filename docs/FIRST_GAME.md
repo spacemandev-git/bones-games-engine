@@ -234,7 +234,8 @@ pub struct Game {
     frame: gfx.Frame
     batch: gfx.Batch
     rules: Rules
-    carry: f32 = 0.0
+    ticks: app.Ticks = app.Ticks {}
+    was: math.Vec3 = math.Vec3.ZERO
     dash: bool = false
     look: Look
 }
@@ -355,18 +356,19 @@ pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat } {
     if !g.agent.begin(mut g.app) { return }
     if g.app.input.hit(app.KEY_SPACE) { g.dash = true }
     if g.agent.command("restart") { g.rules.restart() }
-    g.carry = std.f32.min(g.carry + g.app.dt, 0.1)
-    while g.carry > STEP * 0.99 {
-        g.tick()
-        g.carry -= STEP
-    }
+    let due = g.ticks.due(g.app)
+    if due > 0 { g.was = g.rules.hero }
+    for _ in 0..due { g.tick() }
     g.report()
+    // A picture may lie between two ticks. Camera and models show the same moment, or the hero would shiver.
+    let hero = g.ticks.mix(g.was, g.rules.hero)
+    let cam = g.agent.view(gfx.Camera { eye: hero.add(v3(0.0, 5.0, 9.5)), target: hero.add(v3(0.0, 1.6, -5.0)) })
     if !g.agent.drawing() { return g.app.end() }
 
-    let hero = g.rules.hero
-    let cam = g.agent.view(gfx.Camera { eye: hero.add(v3(0.0, 5.0, 9.5)), target: hero.add(v3(0.0, 1.6, -5.0)) })
     let lights: Vec<gfx.Light> = []
-    show(mut g.batch, g.rules, g.look, g.app.time.to_f32(), mut lights)
+    let (t, fresh) = g.ticks.between()
+    g.batch.between(t, fresh)
+    show(mut g.batch, g.rules, g.look, g.ticks.time(g.app).to_f32(), mut lights)
     g.frame.begin(g.app.w, g.app.h, g.app.time, cam, gfx.Environment {}, lights)
 
     let c = rhi.Cmd.new()
@@ -405,7 +407,7 @@ pub fn main() -> u8 {
 }
 ```
 
-`main` runs the game natively, the two exports in a browser. `frame` is always the same three parts: run the ticks that are due, `report` to the tools, draw. `show` takes `g.rules` as a parameter, which lends it. `let r = g.rules` would move the rules out of the game, and the compiler refuses.
+`main` runs the game natively, the two exports in a browser. `frame` is always the same three parts: run the ticks that are due, `report` to the tools, draw. A screen that shows more or less than 60 pictures a second falls between two ticks; `g.ticks` then draws everything on the way from one to the next, so that walking looks even. `show` takes `g.rules` as a parameter, which lends it. `let r = g.rules` would move the rules out of the game, and the compiler refuses.
 
 ```sh
 tools/bones check
@@ -433,7 +435,8 @@ pub struct Game {
     paint: ui.Painter
     pad: ui.Pad
     rules: Rules
-    carry: f32 = 0.0
+    ticks: app.Ticks = app.Ticks {}
+    was: math.Vec3 = math.Vec3.ZERO
     dash: bool = false
     again: bool = false
     pause: ui.Pause = ui.Pause {}
@@ -566,26 +569,28 @@ pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat } {
     // While the pause menu is open no time passes, and Space belongs to it.
     if !g.pause.on {
         if g.app.input.hit(app.KEY_SPACE) || g.pad.hit[ui.PAD_A.to_u64()] { g.dash = true }
-        g.carry = std.f32.min(g.carry + g.app.dt, 0.1)
-        while g.carry > STEP * 0.99 {
-            g.tick()
-            g.carry -= STEP
-        }
+        let due = g.ticks.due(g.app)
+        if due > 0 { g.was = g.rules.hero }
+        for _ in 0..due { g.tick() }
     }
     g.report()
+    // A picture may lie between two ticks. Camera and models show the same moment, or the hero would shiver.
+    let hero = g.ticks.mix(g.was, g.rules.hero)
+    let cam = g.agent.view(gfx.Camera { eye: hero.add(v3(0.0, 5.0, 9.5)), target: hero.add(v3(0.0, 1.6, -5.0)) })
     if !g.agent.drawing() { return g.app.end() }
 
-    let hero = g.rules.hero
-    let cam = g.agent.view(gfx.Camera { eye: hero.add(v3(0.0, 5.0, 9.5)), target: hero.add(v3(0.0, 1.6, -5.0)) })
     // The sun sinks as the time runs out.
     let sun = sky.Heavens.angles(2.0 + 9.0 * g.rules.left / DUSK, 335.0)
     let air = sky.Weather.FAIR
     air.fog = 0.002
     let env = g.sky.prepare(g.app.w, g.app.h, sky.View { time: g.app.time, eye: cam.eye, heavens: sun, weather: air })
     let lights: Vec<gfx.Light> = []
-    show(mut g.batch, g.rules, g.look, g.app.time.to_f32(), mut lights)
+    let (t, fresh) = g.ticks.between()
+    g.batch.between(t, fresh)
+    show(mut g.batch, g.rules, g.look, g.ticks.time(g.app).to_f32(), mut lights)
     g.fx.lights(mut lights)
     g.frame.begin(g.app.w, g.app.h, g.app.time, cam, env, lights)
+    g.fx.look_back(g.ticks.back())
     g.fx.upload()
 
     let c = rhi.Cmd.new()

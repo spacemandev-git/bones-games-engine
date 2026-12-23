@@ -126,4 +126,9 @@ test('every folder games/start_KIND is a kind of new game', () => {
     create(name, 'Third-Person'); assert.ok(existsSync(join(at, name + '.blood')) && existsSync(join(at, 'assets/village.scene')))
     for (const f of ['package.blood', name + '.blood']) { const t = readFileSync(join(at, f), 'utf8'); assert.ok(t.includes(name) && !t.includes('start_third'), f) }
   } finally { rmSync(at, { recursive: true, force: true }) }
+  // The shared world: its server knows it by the new name, and its README tells the new commands.
+  try {
+    create(name, 'world'); for (const f of ['package.blood', name + '.blood', 'server.blood', 'rules.blood', 'link.blood', 'hud.blood', name + '_tests.blood', 'README.md']) { const t = readFileSync(join(at, f), 'utf8'); assert.ok(t.includes(name) && !t.includes('start_world'), f) }
+    assert.match(readFileSync(join(at, 'server.blood'), 'utf8'), /REALM: str = "zz_new_test"/)
+  } finally { rmSync(at, { recursive: true, force: true }) }
 })

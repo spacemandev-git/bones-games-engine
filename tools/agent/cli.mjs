@@ -27,9 +27,11 @@ export async function main(words) {
   if (name === 'version' || name === '--version') { console.log(VERSION); return 0 }
   if (name === 'mcp') { const { serve } = await import('./mcp.mjs'); return serve(process.stdin, process.stdout) }
   // Recording episodes is a program of its own, written in Blood: tools/record.
-  if (name === 'record') { const { spawnSync } = await import('node:child_process'), b = spawnSync('tools/blood', ['build', 'record.main', '-o', 'build/record', '--release'], { cwd: ROOT, encoding: 'utf8' })
+  if (name === 'record') { const { spawn, spawnSync } = await import('node:child_process'), b = spawnSync('tools/blood', ['build', 'record.main', '-o', 'build/record', '--release'], { cwd: ROOT, encoding: 'utf8' })
     if (b.status !== 0) { console.error((b.stdout ?? '') + (b.stderr ?? b.error)); return 1 }
-    process.on('SIGINT', () => {}); return spawnSync('build/record', rest, { cwd: ROOT, stdio: 'inherit' }).status ?? 1 }
+    // Ctrl-C reaches the recorder by itself; other signals are passed on, or it would go on recording alone.
+    const p = spawn('build/record', rest, { cwd: ROOT, stdio: 'inherit' }); process.on('SIGINT', () => {}); for (const s of ['SIGTERM', 'SIGHUP']) process.on(s, () => p.kill(s))
+    return new Promise(done => { p.on('error', e => { console.error(e.message); done(1) }); p.on('close', code => done(code ?? 1)) }) }
   if (!Object.hasOwn(OPS, name)) { console.error(`there is no command "${name}"\nDo: pick one of ${Object.keys(OPS).join(', ')}, mcp`); return 2 }
   if (rest.includes('--help')) { console.log(help(name)); return 0 }
   let args, session; try { args = parse(name, rest); session = new Session() } catch (e) { if (!e.refusal) throw e; console.error(e.message); return 2 }

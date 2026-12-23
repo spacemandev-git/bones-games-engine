@@ -180,13 +180,20 @@ fn Site.lay_streets(mut s: Site, mid: math.Vec3, reach: f32) {
         let to = v3(mid.x + a.cos() * l, 0.0, mid.z + a.sin() * l)
         to.y = s.land.height(to.x, to.z)
         let path = smooth(trace(s.land, from, to, s.river, s.lines), 3, 2.0)
+        let ends = s.stop_at_kept(mut path)
+        if path.len() < 2 { continue }
         s.road(path, half, Way.Street)
+        if ends { continue }
         // Beyond the houses it goes on as a track.
         let end = path[path.len() - 1]
         let go = flat(end.sub(from)).normalize_or_zero().scale(70.0)
         let far = v3(end.x + go.x, 0.0, end.z + go.z)
         far.y = s.land.height(far.x, far.z)
-        if !s.off_land(far, 2.0) { s.road(smooth(trace(s.land, end, far, s.river, s.lines), 3, 2.0), 1.5, Way.Lane) }
+        if !s.off_land(far, 2.0) {
+            let track = smooth(trace(s.land, end, far, s.river, s.lines), 3, 2.0)
+            let _ = s.stop_at_kept(mut track)
+            if track.len() > 1 { s.road(track, 1.5, Way.Lane) }
+        }
     }
     // Lanes leave the streets sideways and follow the slope.
     let mains = s.lines.len()
@@ -225,7 +232,7 @@ fn Site.lane(mut s: Site, from: math.Vec3, dir0: math.Vec3, len: f32) {
         dir = next
         let q = p.add(dir.scale(4.0))
         gone += 4.0
-        if best > 2.2 || s.off_land(q, 6.0) || s.river.pts.len() > 1 && s.river.near(q.x, q.z).0 < s.river.half + 7.0 { break }
+        if best > 2.2 || s.off_land(q, 6.0) || s.kept(q) || s.river.pts.len() > 1 && s.river.near(q.x, q.z).0 < s.river.half + 7.0 { break }
         let close = false
         for i in 0..s.lines.len() { if gone > 6.0 && s.lines[i].near(q.x, q.z).0 < 12.0 && s.lines[i].near(from.x, from.z).0 > 1.0 { close = true } }
         if close { break }
@@ -234,6 +241,23 @@ fn Site.lane(mut s: Site, from: math.Vec3, dir0: math.Vec3, len: f32) {
         p = q
     }
     if v.len() >= 6 { s.road(smooth(v, 2, 2.0), 1.5, Way.Lane) }
+}
+/// On ground the recipe keeps for the game.
+fn Site.kept(s: Site, p: math.Vec3) -> bool { s.r.keep.any({ k => p.x > k.0 && p.z > k.1 && p.x < k.2 && p.z < k.3 }) }
+/// Ends a path just inside the kept ground it runs into. False when it stays clear.
+fn Site.stop_at_kept(s: Site, mut path: Vec<math.Vec3>) -> bool {
+    for k in 1..path.len() {
+        if !s.kept(path[k]) { continue }
+        let (out, inside) = (path[k - 1], path[k])
+        for _ in 0..8u32 {
+            let m = out.lerp(inside, 0.5)
+            if s.kept(m) { inside = m } else { out = m }
+        }
+        path[k] = inside
+        path.truncate(k + 1)
+        return true
+    }
+    false
 }
 fn Site.off_land(s: Site, p: math.Vec3, by: f32) -> bool {
     if s.isle > 0.0 { return (p.x * p.x + p.z * p.z).sqrt() + by * 0.75 > rim(s.isle, s.r.seed, p.x, p.z) - 0.6 }
@@ -430,6 +454,7 @@ fn Site.open(s: Site, p: Plot, gap: f32) -> bool {
         }
     } else if s.off_land(v3(p.x, 0.0, p.z), p.hx + p.hz) { return false }
     for q in s.taken { if (q.x - p.x).abs() + (q.z - p.z).abs() < 60.0 && q.overlap(p) > 0.0 { return false } }
+    for k in s.r.keep { if (Plot { x: (k.0 + k.2) * 0.5, z: (k.1 + k.3) * 0.5, hx: (k.2 - k.0) * 0.5, hz: (k.3 - k.1) * 0.5 }).overlap(p) > 0.0 { return false } }
     let wide = Plot { hx: p.hx + gap, hz: p.hz + gap, ..p }
     for l in s.lines { if l.meets(Plot { hx: p.hx - 0.55, hz: p.hz - 0.55, ..wide }) { return false } }
     match s.square {
@@ -622,6 +647,34 @@ fn Pen.sett(mut p: Pen, q0: [math.Vec3; 4], c: math.Vec3) {
         let n = q[i].add(q[j]).scale(0.5).sub(mid).normalize_or_zero().scale(0.55).add(y)
         p.soft(STONE, [q[i], q[j], top[j], top[i]], [n, n, n, n], [lo, lo, c, c])
     }
+    p.on = old
+}
+
+/// A level pavement of worn setts from corner to corner at height `y`, such as a quay or a yard: each stone near by, a
+/// picture of them further off. Rows run along X. Keep pieces to 10 metres or so, and give each its own model.
+pub fn Pen.paving(mut p: Pen, x0: f32, z0: f32, x1: f32, z1: f32, y: f32, c: math.Vec3) {
+    let old = p.on
+    let n = math.Vec3.Y
+    p.on = old & FULL
+    p.quad(EARTH, v3(x0, y, z1), v3(x1, y, z1), v3(x1, y, z0), v3(x0, y, z0), c.scale(0.42))
+    let rows = std.num.max(((z1 - z0) / SETT_ROW).round().to_u32(), 1)
+    let row = (z1 - z0) / rows.to_f32()
+    let (sx, sz) = ((x0 * 7.0).floor().to_i32() + 100000, (z0 * 7.0).floor().to_i32() + 100000)
+    for j in 0..rows {
+        let z = z0 + j.to_f32() * row
+        let x = x0
+        let i: u32 = 0
+        while x < x1 - 0.01 {
+            let w = 0.24 + 0.2 * rnd(j + sz.to_u32(), i + sx.to_u32(), 40)
+            let e = if x1 - x - w < 0.16 { x1 } else { x + w }
+            p.sett([v3(x + 0.012, y, z + row - 0.012), v3(e - 0.012, y, z + row - 0.012), v3(e - 0.012, y, z + 0.012), v3(x + 0.012, y, z + 0.012)], vary(c, 0.24, rnd(j + sz.to_u32(), i, 5), rnd(j, i + sx.to_u32(), 6)))
+            x = e
+            i += 1
+        }
+    }
+    p.on = old & (PLAIN | SHELL)
+    let k = SETT_ROW * SETT_ROWS.to_f32()
+    p.sheet(COBBLES, [v3(x0, y + 0.04, z1), v3(x1, y + 0.04, z1), v3(x1, y + 0.04, z0), v3(x0, y + 0.04, z0)], [n, n, n, n], [(x0 / SETT_WIDE, -z1 / k), (x1 / SETT_WIDE, -z1 / k), (x1 / SETT_WIDE, -z0 / k), (x0 / SETT_WIDE, -z0 / k)], [c, c, c, c])
     p.on = old
 }
 
