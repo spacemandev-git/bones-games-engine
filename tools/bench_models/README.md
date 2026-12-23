@@ -21,7 +21,7 @@ The guide with the way from the first recording to the report: [docs/BENCH.md](.
 | `worlds` | `drift` in new worlds as a share of `drift` in known ones, and both drifts | No number unless the model is 10 points better in known worlds than who knows nothing, beyond the spread: who is bad everywhere holds everywhere. A model that is bad at home *on purpose* still looks good, so read both drifts |
 
 Beside every number stands what those get who know nothing: the last shown picture, held, and the same blurred. Moments are drawn, questions in which nothing happens are among them, and no shown frame lies in the
-answer to another question. What the model gets says neither what is asked, nor which questions belong together, nor which world is known.
+answer to another question. What the model gets does not say what is asked.
 
 Measures from papers, written here anew: SSIM (Wang, Bovik, Sheikh and Simoncelli, 2004), PSNR, GMSD (Xue, Zhang, Mou and Bovik, 2014); the check by warping after Godard, Mac Aodha and Brostow (2017), with
 correlation in place of differences; distances after Eigen, Puhrsch and Fergus (2014); hits and false alarms in one number, van Rijsbergen (1979). None of them sees as people do.
