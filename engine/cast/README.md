@@ -73,19 +73,19 @@ The clay is skinned with surface nets (S. Gibson, 1998) and evened out after G. 
 
 | | triangles near / middle / far | made in |
 | --- | --- | --- |
-| ranger | 70,018 / 20,980 / 7,878 | 32 ms |
-| explorer | 57,756 / 15,706 / 5,812 | 24 ms |
-| knight | 77,160 / 25,010 / 9,456 | 30 ms |
-| witch | 75,444 / 21,334 / 7,740 | 29 ms |
+| ranger | 67,974 / 20,890 / 7,808 | 32 ms |
+| explorer | 55,028 / 15,616 / 5,742 | 24 ms |
+| knight | 77,162 / 25,012 / 9,456 | 30 ms |
+| witch | 74,436 / 21,336 / 7,742 | 29 ms |
 | robot | 20,340 / 7,162 / 3,050 | 7 ms |
-| fox | 66,096 / 18,834 / 7,924 | 28 ms |
+| fox | 66,192 / 18,866 / 7,956 | 28 ms |
 | giant | 65,888 / 16,350 / 7,232 | 28 ms |
-| keeper | 61,844 / 16,792 / 6,260 | 27 ms |
-| nora | 50,468 / 12,720 / 4,562 | 23 ms |
-| tomas | 51,364 / 12,604 / 4,562 | 23 ms |
-| courier | 48,458 / 18,822 / 9,010 | 44 ms |
-| falconer | 44,558 / 17,328 / 8,642 | 40 ms |
-| ferryman | 47,312 / 18,094 / 8,786 | 47 ms |
+| keeper | 61,532 / 16,792 / 6,260 | 27 ms |
+| nora | 48,568 / 12,640 / 4,492 | 23 ms |
+| tomas | 49,576 / 12,508 / 4,492 | 23 ms |
+| courier | 49,740 / 19,080 / 9,126 | 44 ms |
+| falconer | 45,918 / 17,594 / 8,754 | 40 ms |
+| ferryman | 48,662 / 18,308 / 8,954 | 47 ms |
 
 Measured natively with all three levels together, best of six runs while other work kept every core busy, so rather too high (`curls` and `coils` take 5 ms more); `step` cuts it into small pieces. Levels change at `hero.levels`, in heights of the character.
 
