@@ -1,4 +1,4 @@
-// node --test --test-force-exit tools/agent/test/playtest.test.mjs: every bug games/agent_demo can switch on is found, and the healthy game passes.
+// node --test --test-force-exit tools/agent/test/playtest.test.mjs (parts side by side: BONES_SESSION=a … --test-name-pattern="dead|fall"): every bug games/agent_demo can switch on is found, and the healthy game passes.
 import { test, before } from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
@@ -8,7 +8,7 @@ import { start, Link, forget } from '../link.mjs'
 import { fromFile } from '../script.mjs'
 import { playtest, signature } from '../playtest.mjs'
 
-const ctx = { session: new Session('test-play') }; let exe; before(async () => { exe = await build(ctx, 'agent_demo', false) })
+const ctx = { session: new Session(process.env.BONES_SESSION || 'test-play') }; let exe; before(async () => { exe = await build(ctx, 'agent_demo', false) })
 const run = async bug => { const r = await playtest(ctx, 'agent_demo', { exe, env: bug ? { BUG: bug } : {}, crowded: '' }); console.log(r.text.split('\n').slice(0, 3).join('\n')); return r }
 /// Replays the input file of a finding on a fresh game.
 async function replay(f, bug) { const p = start(ctx.session, 'agent_demo', { exe, size: '64x64', env: { BUG: bug }, paused: true }); try { const l = await Link.open(p.r), h = fromFile(readFileSync(f.script, 'utf8')); return await l.play(h.events, Math.max(1, f.history.t), { draw: 'none' }) } finally { forget(p.r) } }

@@ -215,7 +215,7 @@ async function film(w, h, ticks) {
 }
 
 export async function playtest(ctx, g, o = {}) {
-  const w = { session: ctx.session, signal: ctx.signal, game: g, exe: o.exe, env: o.env || {}, runs: new Set(), ticks: 0, cues: {}, findings: [], falls: 0, jams: 0, closest: { d: Infinity }, look: 0, starts: [], say: t => ctx.progress?.(t) }, t0 = Date.now(), limit = (o.seconds || 60) * 60, { say } = w, crowded = o.crowded ?? gpuBusy()
+  const w = { session: ctx.session, signal: ctx.signal, game: g, exe: o.exe, env: o.env || {}, runs: new Set(), ticks: 0, cues: {}, findings: [], falls: 0, jams: 0, closest: { d: Infinity }, look: 0, starts: [], say: t => ctx.progress?.(t) }, t0 = Date.now(), limit = (o.seconds || 60) * 60, { say } = w; let crowded = o.crowded ?? gpuBusy()
   w.report = (kind, text, h, hint) => { const same = w.findings.find(f => f.kind === kind && (kind !== 'goal not reached' || f.text === text)); if (same) { same.more = (same.more || 0) + 1; return } w.findings.push({ kind, text, hint, history: { events: [...h.events].filter(e => e.t < h.t), t: h.t } }) }
   const strategies = new Set(o.strategy && o.strategy !== 'all' ? [o.strategy] : ['seek', 'climb', 'monkey']), facts = []
   try {
@@ -263,6 +263,7 @@ export async function playtest(ctx, g, o = {}) {
       say('drawing the run'); const ticks = Math.min(Math.max(best.t, 300), 3600), gpu = await scan(w, best, best.t), one = await film(w, best, ticks), slow = new Map(crowded ? one : await film(w, best, ticks)), t = one.slice(30).map(f => f[1]).sort((x, y) => x - y), mid = t[t.length >> 1] || 0, line = Math.max(o.spike ?? 25, mid * 5); frames = t
       let spikes = one.filter(([k, ms]) => k > 30 && ms > line && slow.get(k) > line).map(([k, ms]) => [k, Math.min(ms, slow.get(k))])
       // While others use the GPU every frame may wait for them, however often it is drawn.
+      if (spikes.length && !crowded && o.crowded === undefined) { await new Promise(r => setTimeout(r, 1500)); crowded = gpuBusy() }   // others may have begun since; our own games are closed by now
       if (crowded && spikes.length) { facts.push(`${spikes.length} slow frame${spikes.length > 1 ? 's' : ''} not judged, because ${crowded.split(':')[0]}: test again when it is idle`); spikes = [] }
       // On a busy machine two hiccups can meet by chance; four do not.
       for (let i = 0; i < 2 && spikes.length; i++) { const again = new Map(await film(w, best, ticks)); spikes = spikes.filter(([k]) => again.get(k) > line).map(([k, ms]) => [k, Math.min(ms, again.get(k))]) }

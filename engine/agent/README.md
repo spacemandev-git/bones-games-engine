@@ -36,7 +36,9 @@ A headless game that is paused sleeps on the socket and ends after 15 minutes wi
 ## The playtester (`tools/agent/playtest.mjs`)
 It learns what each key does (moves, turns, jumps, in the frame of the player or of the world), walks to markers with A* over a grid it fills by bumping into things, jumps what it can, and tries every
 other key on arrival. If that fails it searches with random moves, keeping the best (hill climbing over replays). Random input runs beside it. Proofs are replays: a control is dead, and a game locked,
-only if two runs that differ in that input end in the same state everywhere tried. Slow frames count only when slow in four replays.
+only if two runs that differ in that input end in the same state everywhere tried. Slow frames count only when slow in four replays, and are only told, not judged,
+while other programs use the GPU (asked of macOS, and of `nvidia-smi` on Linux). Without a terminal it prints one line a phase to stderr. Interrupted, it tells the goals and findings it has.
+The random search for one goal ends after a minute.
 
 | `BUG=` in agent_demo | reported as |
 | --- | --- |
@@ -47,7 +49,7 @@ only if two runs that differ in that input end in the same state everywhere trie
 ## Limits
 - Steering is on the ground plane with keys (mouse look only in random input); no gamepad, no flying, no menus beyond one key that starts the game.
 - Playtests run natively; the web build is filmed, driven and profiled through the same link.
-- Frame time ends at the last zone, so waiting for the display is left out. The profiler says when other programs use the GPU or all cores. Browsers round clocks to 0.1 ms and report no memory.
+- Frame time ends at the last zone, so waiting for the display is left out. The profiler says when other programs use the GPU (macOS, NVIDIA on Linux) or all cores. Browsers round clocks to 0.1 ms and report no memory.
 - `bones` stops its games when it is interrupted; if it is killed outright, a filmed game runs to its last frame and a linked one up to 15 minutes. `mcp` games end with the next server.
 - macOS sometimes holds a game up for 30 to 40 s while it compiles shaders, so tools wait 90 s for one to open its link.
 - The link needs Unix sockets: macOS and Linux, not Windows.
