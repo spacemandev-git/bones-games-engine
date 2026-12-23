@@ -39,7 +39,8 @@ fn load(text: str) -> model.Kit needs { std.tasks.Tasks } fails { model.Bad } { 
 | `take(mut coins, p)`, but `world.step()` | free functions name `mut` and `move` at the call; methods do not |
 | `a.to_f32()`, `n.to_u64()` | no casts, no mixed arithmetic; indexes are `u64` |
 | `"${n} of 3"` | strings do not add; `s.push(t)` appends |
-| `Vec.filled(n, 0.0f32)` and index | `push` in a loop over thousands is slow |
+| `v.view_of()` for a `view Vec<T>` | a generic function that takes `[T]` refuses the view itself, such as one from `map.get_view(k)` |
+| `match x { .Some(t) => head(t), .None => head("ab") }` | `head(x ?? "ab")` may not be a function's result when `head` returns a part of its text |
 | `std.f32.min(a, b)`, `x.clamp(lo, hi)`, `x.sin()` | maths is on the value or in `std.f32` |
 | `let h = g.hero` … `g.hero = h` | when a call needs `mut` on two parts of the same struct, take one out, use it, put it back |
 
@@ -59,7 +60,7 @@ A game that uses a threaded package changes three things; [frame.md](frame.md#a-
 
 ## Reading compiler messages
 
-`tools/blood check` gives file, line, reason and a hint. Fix the first one of a function: later ones often follow from it. Common ones:
+`tools/blood check` gives file, line, reason and a hint. With a name, as in `tools/blood check my_game.main`, it looks only at what is called from there. Fix the first one of a function: later ones often follow from it. Common ones:
 
 | Message | Fix |
 | --- | --- |
@@ -69,4 +70,5 @@ A game that uses a threaded package changes three things; [frame.md](frame.md#a-
 | `missing_struct_field` | the struct has a field without a default; look for a `Type.new()` |
 | `hands 'vgeo' the capability 'Scheduler' it may not reach` | `caps` on the `Dep` line do not match the table in [packages.md](packages.md) |
 | `unsupported closure` | a closure can only stand in the call that takes it, not in a `let`; write a named `fn` |
+| `package.lock: … exceeds its package.blood edge: the ref pin` | this compiler belongs to another version of Bones: README, "Updating from 0.2.0" |
 | a `needs` service is not provided | add it to `needs` of the callers, up to `main` and the exports |

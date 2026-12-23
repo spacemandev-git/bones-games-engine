@@ -28,5 +28,5 @@ The game is an example of [organs](../../docs/ORGANS.md), modules that extend th
 ## Limits
 
 - In browsers the settings have no page for gamepads: pads the browser knows play as they come, and the feel or an unknown device is set up in the native game only. `k.pads_page()` would add it ([why not](../../docs/CONTROLLERS.md)).
-- The playtester cannot wait for a bite and strike in time. Give it `--env CALM=1`: it then reaches every goal.
+- The playtester cannot wait for a bite and strike in time. With `--env CALM=1` it reaches 2 of the 3 goals: it tries for the soup for only 6.8 s, too short for three kinds of fish, and reports it as not reached. The game can be finished; `DEMO=1` shows it.
 - The grass is a texture and tufts of a model, not `engine/foliage`.

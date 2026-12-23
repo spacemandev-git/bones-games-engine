@@ -40,8 +40,8 @@ evening down as keys for the playtester, `DRY=places` lists what stands where.
     TYPE=build/evening.txt BONES_HEADLESS=1 BONES_ASSETS=games/village/assets build/village
     tools/bones playtest village --script build/evening.txt --strategy scripted
 
-The evening has 17 goals. With the bot's keys the playtester reaches them all; playing by itself (`tools/bones playtest village`) it reaches 4: it meets
-Oda, pushes the crate home, gets the first lantern and asks the smith, then does not find its way out of the smithy. That run is therefore no sign of a broken game.
+The evening has 17 goals. With the bot's keys the playtester reaches them all; playing by itself (`tools/bones playtest village`) it reaches 7.
+That run is therefore no sign of a broken game.
 
 ## Numbers
 - The bot's evening is 11,701 ticks (3 minutes 15); a person who reads and looks about needs longer. A tape of it replays

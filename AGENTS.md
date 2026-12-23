@@ -81,10 +81,10 @@ Each has a guide in `docs/uses` that goes from nothing to a result.
 ## Releases
 Every update that reaches `main` for users is a version; maintainers only, when the user asks for it. `node tools/release.mjs check` first, then `patch` (only repairs and speed) or
 `minor` (anything added, changed or removed): it moves **Unreleased** under the new number, sets the version, commits and tags. Pushing the commit with its tag makes the release page.
-A new Blood compiler version is a `minor`, with a line under Changed. After merging an old branch, look that its lines stand under Unreleased; `check` finds those that do not.
+A new Blood compiler version is a `patch`, with a line under Fixed, when games need no change; else a `minor`, with a line under Changed. After merging an old branch, look that its lines stand under Unreleased; `check` finds those that do not.
 
 ## Blood, learned the hard way
-- One broken package blocks `check` for the whole workspace. Keep yours compiling.
+- One broken package blocks `check` for the whole workspace. Keep yours compiling. `tools/blood check GAME.main` looks only at what that `main` reaches: functions nobody calls yet stay unchecked, so the whole `check` is the one that counts.
 - Packages: `Dep { name: "geo" }`; first-party libraries: `Dep { name: "math", source: .Blood }`; `rhi` always as `Dep { name: "rhi", allow_ffi: true }`.
   Threads: `Dep { name: "par", caps: [.Scheduler] }` plus `caps: [.Scheduler]`. New libraries need `tools/blood pkg lock`.
 - Games need `ffi: Ffi { symbols: ["bones_start", "bones_frame"] }`.
@@ -92,16 +92,20 @@ A new Blood compiler version is a `minor`, with a line under Changed. After merg
 - Tests that use the GPU are refused in engine packages. Put them in a test package like `games/gputest` (`ffi: Ffi { symbols: [] }`).
 - Threads: `par.chunks(mut items, chunk, f) needs { std.tasks.Tasks }`. Native `main` and tests provide `std.tasks.PoolTasks`; `bones_start` and `bones_frame` provide `par.Web`. Browsers use up to four threads where the page may share memory, else one (`docs/WEB_THREADS.md`); `tools/dev.sh` uses one without a `GAME_dev` package.
 - `region` is a keyword. A test title and a function may not share a name. `///` must touch the item below it.
-- Closures are parameters only: they cannot be stored in variables or fields. Give the parameter an effect row: `f: |f32| -> f32 from {}`.
+- Closures are parameters only: they cannot be stored in variables or fields. A closure parameter that you hand on to `par.chunks` or `std.tasks` needs an effect row: `f: |u64, mut [f32]| -> () from {}`.
 - No operator overloading: `a.add(b)`, `v.scale(s)`. No `.R32F` shorthand for struct constants (`rhi.Format.R32F`); enum variants do have it (`.Alpha`).
 - Floats are `f32` in game code: `1.0f32` when inference needs help. `std.f32.from_bits`, `x.to_bits()`; use `rhi.i32_bits` for `i32`.
 - A method that takes `mut` is called as `x.f()`; a free function needs `f(mut x)`. A fresh `Vec` cannot be passed as `mut [T]`: bind it first.
 - Integer overflow traps. Hashes and random numbers need `@overflow(wrap)` on the function.
-- `Vec` push in hot loops is slow: size with `Vec.filled` and index. Structs of arrays beat arrays of structs for thousands of items.
+- `push` on a `Vec` costs about as much as writing by index (20,000 items of 16 bytes: 0.68 and 0.66 ns each natively on x86-64, 0.9 and 0.8 in wasm). Structs of arrays beat arrays of structs for thousands of items.
 - Browsers are stricter about WGSL than native: write `(a & b) << c` with its parentheses, and test shaders in both.
 - `var<workgroup>` memory does not start at zero natively (wgpu-native turns that off), though it does in browsers: clear it first, then `workgroupBarrier()`. `node tools/test/workgroup.mjs` finds shaders that forget.
 - `%` of a negative `i32` is wrong natively on NVIDIA (`-1 % 6` gives 3): wrap with `let r = a - a / n * n; select(r, r + n, r < 0)`.
 - A shader's own global must not carry the name of a WGSL function (`step`, `mix`, `sign`): the prelude uses them.
-- The `image` library's JPEG encoder and `image.resample` do not compile for wasm. Keep them out of code a browser build reaches.
-- Two builds in one worktree at once cancel each other. Run them one after the other, or give each its own store: `BLOOD_DB=$PWD/.blood/NAME`.
+- The `image` library's JPEG encoder and `image.resample` do not compile for wasm (`LLVM ERROR: Cannot select`, tried with LLD 23.1). Keep them out of code a browser build reaches.
+- Builds in one worktree at once used to cancel each other. With Blood 0.0.20 on Linux four native ones side by side all finished. If one is cancelled, give each its own store: `BLOOD_DB=$PWD/.blood/NAME`.
+- What `is` binds may be a copy: after `if g.o is .Some(v) { v.push(2) }` the `Vec` in `g.o` is as before, and the compiler says nothing. Take it out with `std.mem.take(mut g.o)`, change it and put it back.
+- Since 0.0.20 a `view Vec<T>`, such as `map.get_view(k)` gives, is refused where a generic function takes `[T]`: pass `v.view_of()`.
+- Returning part of a text that `??`, `if` or `match` picked is refused: `head(x ?? "ab")` as the result of a function, where `head` returns a part of its argument. Take the part inside each branch, or return a copy: `let s = x ?? "ab"`, then `s[0..1].clone()`.
+- The next version of Blood: change `toolchain` in `workspace.blood`, run `blood pkg lock`, change the version in README.md, `.github/workflows/check.yml` and `.github/actions/organ/action.yml` (with the checksums), try the claims of this section again, then run all tests. A compiler takes only a lock that names its own version.
 - zsh does not split `$VAR` into words, and macOS has no `timeout`.

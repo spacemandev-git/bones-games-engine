@@ -8,6 +8,11 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 
 ## [Unreleased]
 
+### Fixed
+- Bones 0.2.0 stopped at the first step with Blood 0.0.20, for a compiler takes only a version of Bones that was locked with it. This version is made for Blood 0.0.20. In your checkout: `git pull`, then `blood pkg fetch`; `blood` 0.0.19 fetches 0.0.20 by itself. Games made by `tools/bones new` need nothing more. [Updating](README.md#updating-from-020) tells how to do it by hand, and what a project in a folder of its own needs.
+- Two spellings that Blood 0.0.19 took and 0.0.20 refuses, should your own code have them: a `view Vec<T>`, such as `map.get_view(k)` gives, where a generic function takes `[T]` (pass `v.view_of()`), and returning a part of a text that `??`, `if` or `match` picked (take the part inside each branch).
+- Beacons (`show_beacons`): the rocks in the sea and the boulders on the shore are there again.
+
 ## [0.2.0] - 2026-12-23
 
 **In short**, for anyone who makes games and has two minutes:

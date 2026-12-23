@@ -108,7 +108,7 @@ it is given back; no program in a browser can prevent that. It is made rare by l
 sends slow places back to one thread. A helper that traps stops the game with the usual message, as the page itself would have.
 
 ## Tests
-- `node tools/test-threads.mjs`: 22 scenarios on 1, 2, 4 and 8 threads against one, tick by tick; a helper that traps; refusals of the link step;
+- `node tools/test-threads.mjs`: 23 scenarios on 1, 2, 4 and 8 threads against one, tick by tick; a helper that traps; refusals of the link step;
   `threads.o` against `threads.c`. With `tools/same.sh`, which compares native and wasm, that makes native = wasm = wasm with threads.
 - `node tools/test-web-threads.mjs`: every way back to one thread in Chromium, and the hashes in Chromium, Firefox and WebKit where
   Playwright has them. Tried: Chromium, Firefox 150 and WebKit 26.4 on Linux. Not tried: Safari on a Mac or a phone.

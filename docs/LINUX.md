@@ -25,7 +25,8 @@ In headless Chromium those 30 ran on the RTX 5090 and 28 of them on the GB10; th
    No administrator rights? Everything can come from conda-forge with `micromamba` (this is how we built):
    `clang clangxx lld cmake ninja zip unzip xorg-libx11 xorg-libxext xorg-libxrandr xorg-libxcursor xorg-libxi xorg-libxfixes xorg-libxrender xorg-libxscrnsaver xorg-libxtst xorg-xorgproto libxkbcommon alsa-lib pulseaudio-client`,
    then `export CMAKE_PREFIX_PATH=$PREFIX PKG_CONFIG_PATH=$PREFIX/lib/pkgconfig` before step 4.
-3. The Blood compiler, as in the README, and `export PATH="$HOME/.blood/bin:$PATH"`.
+3. The Blood compiler, as in the README, and `export PATH="$HOME/.blood/bin:$PATH"`. With another version there, from 0.0.19 on, `blood` fetches the one that `workspace.blood`
+   names. Tried on x86-64 and arm64.
 4. In the clone:
 
    ```sh

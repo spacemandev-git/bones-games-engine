@@ -160,6 +160,20 @@ tools/pack.sh my_game                  # an app, and a zip for any static web ho
 Twelve kinds are there to copy, each a small complete game: `first` and `third` person, `side`, `top`, `boat`, `flight`, `race`, `tiles` (2D), `click` (mouse), `split` (two to four at one screen), `coop` (two players over the network) and `world` (many, on a server).
 Without `--kind` you get the starter, below.
 
+### Updating from 0.2.0
+
+```sh
+git pull
+blood pkg fetch        # the libraries of the new version
+tools/blood check
+```
+
+- **The compiler comes by itself.** `workspace.blood` names Blood 0.0.20, and `blood` 0.0.19 fetches it at the first command, into `~/.blood/toolchains` (about 230 MB). It is used in this folder only; your default stays. Tried on macOS and on Linux, x86-64 and arm64.
+- **Without that download**, set `BLOOD_TOOLCHAIN_AUTO=0`. `blood` then stops and names the version it lacks, and `blood toolchain install 0.0.20` fetches it when you want.
+- **One compiler takes one version of Bones.** A checkout of 0.2.0 needs Blood 0.0.19: `BLOOD_TOOLCHAIN=0.0.19 tools/blood check`, if 0.0.20 is your default.
+- **Games made by `tools/bones new`** stand in `games/` and use the compiler and the lock of the checkout. Nothing to do.
+- **A project in a folder of its own** has a lock of its own: run `blood toolchain use 0.0.20` there, then `blood pkg lock`.
+
 ## Use it with your agent
 
 The Bones skill teaches a coding agent the way from an idea to a tested game: which package to use, how a frame is built, how to look at its own pictures, and what the engine cannot do.
