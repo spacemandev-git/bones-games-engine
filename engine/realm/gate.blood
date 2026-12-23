@@ -62,8 +62,8 @@ pub trait World {
     /// They are in. When the same id came in while an older connection of theirs still stood, `leave` was called first.
     fn enter(mut w: Self, mut s: net.Server, mut store: Store, uid: u32);
     fn leave(mut w: Self, mut s: net.Server, mut store: Store, uid: u32);
-    /// A message of theirs, as sent with `Visit.tell`. Believe nothing in it. Up to 16 come from one visitor in a tick: ration what is
-    /// passed on to others, as `games/realm_demo` does. Whoever's line is filled by reliable words is taken for too slow and has to leave.
+    /// A message of theirs, as sent with `Visit.tell`. Believe nothing in it. `RealmDesc.words` rations them, 20 a second for each visitor;
+    /// ration further what is passed on to many, as `games/realm_demo` does. Whoever's line is filled by reliable words is taken for too slow and has to leave.
     fn mail(mut w: Self, mut s: net.Server, mut store: Store, uid: u32, m: net.Mail);
     /// One step. Inputs from `s.input(uid)`, results with `s.put`, what each sees with `s.look`, words with `s.tell(uid, call, data, reliable)`.
     fn tick(mut w: Self, mut s: net.Server, mut store: Store, tick: u32);
@@ -88,6 +88,9 @@ struct Guest {
     inbox_bytes: u64 = 0
     strange: u64 = 0
     out: Vec<Vec<u8>> = []
+    /// Thousandths of messages, and bytes, that the world still hears from them.
+    words: u64 = 0
+    word_bytes: i64 = 0
     /// When the goodbye was said; 0 while they are welcome.
     parting: u64 = 0
 }
@@ -114,6 +117,9 @@ struct Gate {
     players: u64
     per_address: u64
     snapshot_every: u32
+    /// A tick's share of `RealmDesc.words`, in thousandths, and of its bytes.
+    words: u64
+    word_bytes: u64
     rate: u8
     welcomes: u64 = 0
     out: Vec<(u64, Vec<u8>)> = []
@@ -130,6 +136,7 @@ fn Gate.new(d: RealmDesc, secret: [u8; 32], entropy: [u8; 32], keys: (std.crypto
         porter: net.Porter.new(net.PorterDesc { game: d.game.clone(), version: d.version, per_address: std.num.max(d.per_address, 50), limits: d.limits }, secret, entropy), server: net.Server.new(net.ServerDesc { packet: std.num.min(d.server.packet, SNAPSHOT), ..d.server })
         where: std.SecureMap.with_key<u64, u64>(keys.0), homes: std.SecureMap.with_key<u64, u64>(keys.0), places: std.SecureMap.with_key<u64, u64>(keys.1)
         players: d.players, per_address: d.per_address, snapshot_every: std.num.max(d.snapshot_every, 1), rate: d.tick_rate.to_u8()
+        words: std.num.max(d.words.to_u64() * 1000 / d.tick_rate.to_u64(), 1), word_bytes: std.num.max(d.word_bytes.to_u64() / d.tick_rate.to_u64(), 1)
     }
 }
 /// A WebSocket opened, by somebody at `address`.
@@ -247,6 +254,8 @@ fn Gate.admit<W: World>(mut g: Gate, mut w: W, mut store: Store, i: u64, now: u6
                 g.send_off(k, now, GATE_TWICE, "You came in from somewhere else.")
             } }
             g.guests[i].uid = uid
+            g.guests[i].words = 2 * g.words * g.rate.to_u64()
+            g.guests[i].word_bytes = (g.word_bytes * g.rate.to_u64()).to_i64()
             g.inside += 1
             let note = std.bytes.Bytes.new()
             note.push_byte(GATE_IN)
@@ -350,12 +359,19 @@ fn Gate.attend<W: World>(mut g: Gate, mut w: W, mut store: Store, i: u64, now: u
     }
     if g.guests[i].uid == 0 && g.guests[i].session.state is .Open { g.admit(mut w, mut store, i, now) }
     let uid = g.guests[i].uid
-    if uid == 0 || g.guests[i].session.mail.is_empty() { return }
+    if uid == 0 { return }
+    let most = 2 * g.words * g.rate.to_u64()
+    g.guests[i].words = std.num.min(g.guests[i].words + g.words, most)
+    g.guests[i].word_bytes = std.num.min(g.guests[i].word_bytes + g.word_bytes.to_i64(), (g.word_bytes * g.rate.to_u64()).to_i64())
+    if g.guests[i].session.mail.is_empty() { return }
     let kept: Vec<net.Mail> = []
     let given: u64 = 0
     for m in move std.mem.take(mut g.guests[i].session.mail) {
-        if m.call == net.CALL_INPUTS { let _ = g.server.hear(uid, m.data) } else if m.call >= 65000 { continue } else if given < MAIL_A_TICK {
+        if m.call == net.CALL_INPUTS { let _ = g.server.hear(uid, m.data) } else if m.call >= 65000 { continue } else if kept.is_empty() && given < MAIL_A_TICK && g.guests[i].words >= std.num.min(1000, most) && g.guests[i].word_bytes > 0 {
             given += 1
+            g.guests[i].words -= std.num.min(1000, most)
+            // One long message may go into debt.
+            g.guests[i].word_bytes -= m.data.len().to_i64()
             W.mail(mut w, mut g.server, mut store, uid, net.Mail { from: uid, ..m })
         } else { kept.push(move m) }
     }
