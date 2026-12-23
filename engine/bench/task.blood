@@ -1,0 +1,307 @@
+/// Tasks as text beside a game, `games/NAME/bench/TASK.task`; see README.md.
+namespace bench
+
+/// The version of the bench: it goes up whenever the same run could get another score. Scores of two versions are never compared.
+pub const VERSION: u64 = 1
+pub const TICKS: u64 = 60
+const MAX_BYTES: u64 = 16384
+const MAX_LINES: u64 = 200
+const MAX_WORDS: u64 = 600
+const MAX_SEEDS: u64 = 1000
+/// A seed goes through numbers of 53 bits in JSON.
+const MAX_SEED: u64 = 4000000000
+const MAX_LIMIT: f64 = 14400.0
+const MAX_LIST: u64 = 16
+/// Fewer runs say little about anybody.
+pub const FEW: u64 = 5
+
+@derive(Copy, Eq) pub enum Clock { Paused, Live }
+/// What the player is told: what its figure could notice, that and a handbook, or the whole state.
+@derive(Copy, Eq) pub enum Sees { Near, Handbook, All }
+pub fn Sees.name(s: Sees) -> str { match s { .Near => "near", .Handbook => "handbook", .All => "all" } }
+pub fn Clock.name(c: Clock) -> str { match c { .Paused => "paused", .Live => "live" } }
+
+@derive(Copy, Eq) pub enum Is { Least, Most }
+/// What must be true for the task to be done.
+pub enum Aim {
+    /// This goal was reached.
+    Goal(str)
+    /// The game ended the round with words that hold these.
+    End(str)
+    /// This probe is at least, or at most, so much.
+    Probe { name: str, is: Is, value: f64 }
+}
+/// What a run is measured by. More is better, but for time and what stands after `least`.
+pub enum What { Finished, Time, Goals, Reward, Probe(str) }
+pub struct Measure { what: What, least: bool = false }
+pub fn Measure.name(m: Measure) -> str {
+    let n = match m.what { .Finished => "finished", .Time => "time", .Goals => "goals", .Reward => "reward", .Probe(p) => p.clone() }
+    if m.least { "least $n" } else { n }
+}
+/// Whether less of it is better.
+pub fn Measure.low(m: Measure) -> bool { m.least || m.what is .Time }
+
+pub struct Task {
+    name: str = ""
+    say: str = ""
+    seeds: Vec<u64> = []
+    /// Ticks after which a run is over.
+    limit: u64 = 0
+    clock: Clock = Clock.Paused
+    sees: Sees = Sees.Near
+    /// Values the game declares, set before the first tick.
+    start: Vec<(str, f64)> = []
+    /// The world every seed plays in; without it, each seed plays the variant of its own number.
+    variant: Option<u64> = Option.None
+    done: Vec<Aim> = []
+    score: Vec<Measure> = []
+}
+/// Something wrong in a task file: where, what, and what to write instead.
+pub struct Wrong { line: u64, why: str }
+pub fn Wrong.text(w: Wrong) -> str { "line ${w.line}: ${w.why}" }
+
+const KEYS: [str; 9] = ["say", "seeds", "limit", "clock", "sees", "start", "variant", "done", "score"]
+const HOW: [str; 9] = [
+    "say Gather the stars and light the beacon.", "seeds 1..8", "limit 180 s", "clock paused, or clock live", "sees near, handbook or all", "start hearts=3 sun=40", "variant 7", "done goal beacon", "score finished, time, probe stars",
+]
+/// Small letters, digits, - and _: a name that is safe as the name of a file.
+pub fn plain_name(t: str) -> bool {
+    if t.is_empty() || t.len() > 40 || t.byte(0) < 'a' || t.byte(0) > 'z' { return false }
+    for i in 0..t.len() {
+        let c = t.byte(i)
+        if !(c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '_' || c == '-') { return false }
+    }
+    true
+}
+/// Words of a stranger as they may stand in a message: short, on one line, nothing that steers a terminal.
+pub fn quoted(t: str) -> str {
+    let o = ""
+    let n: u64 = 0
+    for c in t.chars() {
+        if n >= 40 {
+            o.push("...")
+            break
+        }
+        if c < 32 || c == 127 || c >= 128 && c < 160 { o.push("?") } else { o.push(std.text.from_scalar(c)) }
+        n += 1
+    }
+    "\"$o\""
+}
+fn split_word(t: str) -> (str, str) {
+    let s = t.trim()
+    for i in 0..s.len() { if s.byte(i) == ' ' || s.byte(i) == '\t' { return (s[0..i].clone(), s[i + 1..s.len()].trim()) } }
+    (s, "")
+}
+fn number(t: str) -> Option<f64> {
+    let x = std.num.parse_f64(t) catch { std.Malformed { .. } => return .None }
+    if x.is_finite() && x.abs() < 1.0e12 { .Some(x) } else { .None }
+}
+fn whole(t: str) -> Option<u64> {
+    let x = std.num.parse_u64(t) catch { std.Malformed { .. } | std.Overflow => return .None }
+    if x <= MAX_SEED { .Some(x) } else { .None }
+}
+/// `1..8`, `3, 5, 9`, or both.
+pub fn read_seeds(t: str) -> Result<Vec<u64>, str> {
+    let out: Vec<u64> = []
+    for part in t.split(",") {
+        let q = part.trim()
+        let cut = q.find("..") catch { NotFound => q.len() }
+        let a = whole(q[0..cut].trim())
+        let b = if cut < q.len() { whole(q[cut + 2..q.len()].trim()) } else { a }
+        let (.Some(lo), .Some(hi)) = (a, b) else { return .Err("${quoted(q)} is no seed: write whole numbers from 0 to $MAX_SEED, as in 1..8 or 3, 5, 9") }
+        if hi < lo { return .Err("$lo..$hi runs backwards: write $hi..$lo") }
+        if hi - lo >= MAX_SEEDS || out.len() + (hi - lo) >= MAX_SEEDS { return .Err("these are more than $MAX_SEEDS seeds: 5 to 50 are plenty") }
+        for s in lo..hi + 1 {
+            if out.contains(s) { return .Err("seed $s stands there twice: name each once") }
+            out.push(s)
+        }
+    }
+    .Ok(out)
+}
+fn read_aim(t: str) -> Result<Aim, str> {
+    let (kind, rest) = split_word(t)
+    if kind == "goal" && !rest.is_empty() { return .Ok(.Goal(rest)) }
+    if kind == "end" && !rest.is_empty() { return .Ok(.End(rest)) }
+    if kind == "probe" {
+        for q in [(">=", Is.Least), ("<=", Is.Most)] {
+            let i = rest.find(q.0) catch { NotFound => continue }
+            let name = rest[0..i].trim()
+            let .Some(value) = number(rest[i + 2..rest.len()].trim()) else { return .Err("${quoted(rest[i + 2..rest.len()].trim())} is no number: write probe stars >= 6") }
+            if name.is_empty() { return .Err("the probe has no name: write probe stars >= 6") }
+            return .Ok(.Probe { name, is: q.1, value })
+        }
+        return .Err("a probe needs a number to reach: write probe stars >= 6, or probe damage <= 0")
+    }
+    .Err("${quoted(t)} is nothing that can be done: write goal NAME, end WORDS, or probe NAME >= NUMBER")
+}
+fn read_measure(t: str) -> Result<Measure, str> {
+    let (first, after) = split_word(t)
+    let least = first == "least"
+    let body = if least { after } else { t.trim() }
+    let (kind, rest) = split_word(body)
+    let what: What = if body == "finished" { .Finished } else if body == "time" { .Time } else if body == "goals" { .Goals } else if body == "reward" { .Reward } else if kind == "probe" && !rest.is_empty() { .Probe(rest) } else {
+        return .Err("${quoted(t)} is no measure: pick from finished, time, goals, reward, probe NAME, and put least before one of which less is better")
+    }
+    if least && (what is .Time || what is .Finished) { return .Err("least does not go with ${quoted(body)}: ${if what is .Time { "less time is better already" } else { "to finish is always better" }}") }
+    .Ok(Measure { what, least })
+}
+fn read_start(t: str) -> Result<(str, f64), str> {
+    let i = t.find("=") catch { NotFound => return .Err("${quoted(t)} sets nothing: write start hearts=3, with a comma between several") }
+    let name = t[0..i].trim()
+    if name.is_empty() || name.contains(" ") && name.len() > 60 { return .Err("${quoted(t)} sets nothing: write start hearts=3") }
+    let .Some(x) = number(t[i + 1..t.len()].trim()) else { return .Err("${quoted(t[i + 1..t.len()].trim())} is no number: write $name=3") }
+    .Ok((name, x))
+}
+/// Reads a task. What is wrong comes with its line; the task is of use only when nothing is.
+pub fn read(text: str) -> (Task, Vec<Wrong>) {
+    let t = Task {}
+    let bad: Vec<Wrong> = []
+    if text.len() > MAX_BYTES {
+        bad.push(Wrong { line: 1, why: "the file has ${text.len()} bytes, a task at most $MAX_BYTES: keep long texts in handbook.txt beside it" })
+        return (t, bad)
+    }
+    let lines = text.lines()
+    if lines.len() > MAX_LINES {
+        bad.push(Wrong { line: MAX_LINES + 1, why: "a task has at most $MAX_LINES lines: put another task into a file of its own" })
+        return (t, bad)
+    }
+    let seen: Vec<str> = []
+    let last: u64 = 1
+    for i in 0..lines.len() {
+        let line = lines[i].clone()
+        // A remark begins at # after a space, or at the start: "#1" inside a text stays.
+        let cut = if line.trim().starts_with("#") { 0 } else { line.find(" #") catch { NotFound => line.len() } }
+        let (key, rest) = split_word(line[0..cut])
+        if key.is_empty() { continue }
+        let n = i + 1
+        last = n
+        if bad.len() >= 20 { break }
+        if t.name.is_empty() {
+            if key != "task" || !plain_name(rest) {
+                bad.push(Wrong { line: n, why: if key == "task" { "${quoted(rest)} is no name for a task: use small letters, digits, - and _, as in task beacon" } else { "a task begins with its name: write task beacon as the first line" } })
+                return (t, bad)
+            }
+            t.name = rest
+            continue
+        }
+        let at = KEYS.len()
+        for k in 0..KEYS.len() { if KEYS[k] == key { at = k } }
+        if at == KEYS.len() {
+            bad.push(Wrong { line: n, why: if key == "task" { "one file holds one task: put ${quoted(rest)} into a file of its own" } else { "${quoted(key)} means nothing here: a line begins with ${std.text.join([k.clone() for k in KEYS], ", ")}" } })
+            continue
+        }
+        if seen.contains(key) {
+            bad.push(Wrong { line: n, why: "$key stands there twice: keep one of the lines" })
+            continue
+        }
+        seen.push(key.clone())
+        if rest.is_empty() {
+            bad.push(Wrong { line: n, why: "$key says nothing: write ${HOW[at]}" })
+            continue
+        }
+        if t.take(key, rest) is .Some(why) { bad.push(Wrong { line: n, why }) }
+    }
+    if t.name.is_empty() {
+        bad.push(Wrong { line: 1, why: "the file is empty: begin with task beacon" })
+        return (t, bad)
+    }
+    for k in ["say", "seeds", "limit", "done", "score"] { if !seen.contains(k) && bad.len() < 20 {
+        for j in 0..KEYS.len() { if KEYS[j] == k { bad.push(Wrong { line: last, why: "the task has no line $k: add ${HOW[j]}" }) } }
+    } }
+    (t, bad)
+}
+/// One line of a task; says what is wrong with it.
+fn Task.take(mut t: Task, key: str, rest: str) -> Option<str> {
+    if key == "say" {
+        if rest.len() > MAX_WORDS { return .Some("this is ${rest.len()} bytes long, at most $MAX_WORDS: one or two sentences do, the rest goes into handbook.txt") }
+        t.say = rest.clone()
+    } else if key == "seeds" {
+        match read_seeds(rest) {
+            .Ok(l) => t.seeds = l
+            .Err(why) => return .Some(why)
+        }
+    } else if key == "limit" {
+        let (n, unit) = split_word(rest)
+        let body = if unit.is_empty() && n.ends_with("s") { n[0..n.len() - 1].clone() } else { n }
+        if !unit.is_empty() && unit != "s" { return .Some("${quoted(unit)} is no unit: the limit is in seconds of play, as in limit 180 s") }
+        let .Some(x) = number(body) else { return .Some("${quoted(rest)} is no time: write limit 180 s") }
+        if x < 1.0 || x > MAX_LIMIT { return .Some("the limit goes from 1 s to ${MAX_LIMIT.to_u64()} s of play") }
+        t.limit = std.f64.round(x * TICKS.to_f64()).to_u64()
+    } else if key == "clock" {
+        t.clock = match rest { "paused" => .Paused, "live" => .Live, _ => return .Some("${quoted(rest)} is no clock: paused (the world waits for the player) or live (it goes on)") }
+    } else if key == "sees" {
+        t.sees = match rest { "near" => .Near, "handbook" => .Handbook, "all" => .All, _ => return .Some("${quoted(rest)} is no level of knowledge: near, handbook or all") }
+    } else if key == "variant" {
+        let .Some(v) = whole(rest) else { return .Some("${quoted(rest)} is no variant: write a whole number, as in variant 7") }
+        t.variant = .Some(v)
+    } else {
+        // Lists: `start hearts=3 sun=40` goes without commas too.
+        let list = if key == "start" && !rest.contains(",") { rest.split(" ") } else { rest.split(",") }
+        for q in list {
+            let one = q.trim()
+            if one.is_empty() && key == "start" { continue }
+            if t.start.len() + std.num.max(t.done.len(), t.score.len()) > MAX_LIST { return .Some("$key has more than $MAX_LIST parts: a task that needs more is two tasks") }
+            if key == "start" { match read_start(one) {
+                .Ok(v) => {
+                    if t.start.any({ s => s.0 == v.0 }) { return .Some("${quoted(v.0)} is set twice: keep one of them") }
+                    t.start.push(v)
+                }
+                .Err(why) => return .Some(why)
+            } } else if key == "done" { match read_aim(one) {
+                .Ok(a) => t.done.push(a)
+                .Err(why) => return .Some(why)
+            } } else { match read_measure(one) {
+                .Ok(m) => {
+                    if t.score.any({ s => s.name() == m.name() }) { return .Some("${quoted(m.name())} is measured twice: keep one of them") }
+                    t.score.push(m)
+                }
+                .Err(why) => return .Some(why)
+            } }
+        }
+    }
+    .None
+}
+/// A number as short as it can be written.
+pub fn short(x: f64) -> str { if x == std.f64.trunc(x) && x.abs() < 1.0e15 { "${x.to_i64()}" } else { "$x" } }
+/// Seeds as short as `read_seeds` takes them.
+pub fn seeds_text(l: [u64]) -> str {
+    let o: Vec<str> = []
+    let i: u64 = 0
+    while i < l.len() {
+        let j = i
+        while j + 1 < l.len() && l[j + 1] == l[j] + 1 { j += 1 }
+        o.push(if j > i { "${l[i]}..${l[j]}" } else { "${l[i]}" })
+        i = j + 1
+    }
+    std.text.join(o, ", ")
+}
+pub fn Aim.text(a: Aim) -> str { match a { .Goal(n) => "goal $n", .End(n) => "end $n", .Probe { name, is, value } => "probe $name ${if is == .Least { ">=" } else { "<=" }} ${short(value)}" } }
+/// The task as text again, always in the same form: two files that mean the same give the same text.
+pub fn Task.write(t: Task) -> str {
+    let o = "task ${t.name}\n  say     ${t.say}\n  seeds   ${seeds_text(t.seeds)}\n  limit   ${short(t.limit.to_f64() / TICKS.to_f64())} s\n  clock   ${t.clock.name()}\n  sees    ${t.sees.name()}\n"
+    if t.variant is .Some(v) { o.push("  variant $v\n") }
+    if !t.start.is_empty() { o.push("  start   ${std.text.join([ "${s.0}=${short(s.1)}" for s in t.start], ", ")}\n") }
+    o.push("  done    ${std.text.join([a.text() for a in t.done], ", ")}\n")
+    o.push("  score   ${std.text.join([m.text() for m in t.score], ", ")}\n")
+    o
+}
+fn Measure.text(m: Measure) -> str { "${if m.least { "least " } else { "" }}${if m.what is .Probe(_) { "probe " } else { "" }}${match m.what { .Probe(p) => p.clone(), _ => Measure { what: m.what.clone() }.name() }}" }
+
+fn holds(l: [str], name: str) -> bool { l.any({ x => x == name }) }
+fn have(l: [str]) -> str { if l.is_empty() { "none" } else { std.text.join([quoted(x) for x in l], ", ") } }
+/// Names the task uses that the game does not declare, one sentence each. `probes`, `goals` and `values` are what it declares.
+pub fn Task.unknown(t: Task, probes: [str], goals: [str], values: [str]) -> Vec<str> {
+    let out: Vec<str> = []
+    for a in t.done { match a {
+        .Goal(n) => if !holds(goals, n) { out.push("done: the game declares no goal ${quoted(n)}; it has ${have(goals)}") }
+        .Probe { name, .. } => if !holds(probes, name) { out.push("done: the game shows no probe ${quoted(name)}; it has ${have(probes)}") }
+        .End(_) => {}
+    } }
+    for m in t.score { match m.what {
+        .Probe(n) => if !holds(probes, n) { out.push("score: the game shows no probe ${quoted(n)}; it has ${have(probes)}") }
+        .Goals => if goals.is_empty() { out.push("score: the game declares no goals to count") }
+        _ => {}
+    } }
+    for s in t.start { if !holds(values, s.0) { out.push("start: the game declares no value ${quoted(s.0)}; it has ${have(values)}") } }
+    out
+}
