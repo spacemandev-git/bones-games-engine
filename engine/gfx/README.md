@@ -31,20 +31,25 @@ f.finish(mut c); let _ = c.submit()
 
 ## Numbers
 
-Apple M4 (10 cores), `render_demo` at 1920x1080. **Measured with the GPU 97 to 99 % busy with other programs**; each figure is the least of several runs.
+**Apple M4 Max** (GPU 3 to 4 times a plain M4), 1920x1080, `BONES_TIMES=1`, frames that do not overlap, least of 3 runs in turn with the version before. Other programs were running, so these are upper bounds.
 
-| GPU ms | | GPU ms | |
+| Whole frame, GPU ms | before | now | |
 |---|---|---|---|
-| near cascades | 0.13 + 0.23 | resolve | 0.52 |
-| light cells, 428 lights | 0.13 | bloom | 0.16 |
-| opaque, dusk, 428 lights | 12.9 | exposure | 0.19 |
-| opaque, noon | 5.0 | tone, final | 0.19 + 0.13 |
-| glass and blended | 1.3 | sky capture, only on change | 0.76 |
-| AO | 0.66 | | |
+| `render_demo`, dusk, 428 lights | 5.2 | 4.1 | now with lamp shadows from 14 lamps |
+| `gi_demo` | 4.5 | 4.4 | now with lamp shadows |
+| `net_demo` | 2.1 | 1.5 | |
+| `vfx_demo` | 1.9 | 1.8 | now with lamp shadows |
+| `logic_demo` | 2.9 | 3.3 | lamp shadows, about 0.4 |
+| `town_demo` | 7.1 | 8.3 | 10 lamps light and shade a street without coarser houses |
+| `model_demo` | 3.0 | 3.8 | now drawn by `Batch`, with lamp shadows |
+| `gltf_demo` | 2.1 | 2.2 | the same |
+| `mat_demo`, 66 materials at once | 6.9 | 6.9 | 4.0 of it the opaque pass |
 
-A pass of known arithmetic ran 4 to 5 times slower than an idle M4 should manage under the same load. By that yardstick opaque at dusk would take about 3 to 5 ms alone. That is an estimate: **measure again on an idle machine**.
+In `render_demo` the opaque pass takes 2.6 (3.3 before), light cells 0.13, a sun cascade 0.03 to 0.07 when drawn, a lamp view 0.02 to 0.07. The roof view of the village in `town_demo`, 1 frame in 8, took 2.6 on a loaded plain M4. Passes after the opaque one overlap on this GPU, so their timers include waiting: compare whole frames.
 
-Extra load: 300,000 placed instances cost 0.3 + 1.7 ms in the shadow passes. 100,000 instances pushed every frame cost 5.4 ms of CPU in all and 3.4 + 3.7 ms in the shadow passes. 4000 lights in one courtyard take 1.3 ms to sort and 32 ms (loaded) to shade. CPU without extras: about 1 ms a frame.
+On a plain M4 with yardstick passes in the same program, lighting a full screen (sun, 280 lamps, 8 of them shadowed, sky, AO) went from 5.4 to 3.7 ms: lamps 2.1, of which shadows 0.75; sun shadow 0.9; ambient 0.5. Cut-out bushes went from 2.4 to 1.6 ms by lighting each pixel once. Implicit instead of explicit texture gradients gained nothing.
+
+These older figures are from a loaded M4. Extra load: 300,000 placed instances cost 0.3 + 1.7 ms in the shadow passes. 100,000 instances pushed every frame cost 5.4 ms of CPU in all and 3.4 + 3.7 ms in the shadow passes. 4000 lights in one courtyard take 1.3 ms to sort and 32 ms (loaded) to shade. CPU without extras: about 1 ms a frame.
 
 ## Limits
 
