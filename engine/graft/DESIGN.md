@@ -1,83 +1,56 @@
-# Mods and modules: the plan
+# Grafts and organs: why they are as they are
 
-Two ways to extend, for two kinds of people.
+Two ways to extend a game, for two kinds of people. An **organ** is a module: built into the game by its author, it may do everything the author allows.
+A **graft** is a mod: added by a player afterwards, it runs in a closed box.
 
-| | Mod | Module |
+| | Graft | Organ |
 | --- | --- | --- |
 | Who | a player of a finished game | a developer of a game or of the engine |
 | When | loaded while the game runs, also in a browser | built into the game |
-| Trust | none: may only do what the game offers | that of a package: `caps` in package.blood say what it may touch |
+| Trust | none: it may only do what the game offers | that of a package: `caps` in package.blood say what it may touch |
 | Written in | Blood, the whole language | Blood, the whole language |
-| Speed | interpreted: rules, events, a few hundred things | compiled: everything |
-| Package | `engine/wasm`, `engine/mods` | `engine/module` |
+| Speed | interpreted, about 25 times slower: rules, events, a few hundred things | compiled: everything |
+| Packages | `engine/wasm`, `engine/nerve`, `engine/graft` | `engine/organ`, and `kit.Body` to host them |
+| Lives in | `grafts/NAME`, `NAME.graft` | `organs/NAME` |
 
-A good mod can become a module, or part of the game: it is the same language.
+## Grafts
+Three packages, each of which can be used without the next: `wasm` is the box and knows nothing of games. `nerve` is the graft's side, small enough that a graft stays under 40 KB. `graft` is the game's side.
 
-## Mods
+**Why WebAssembly between them.** The whole language works, not a part of it. A graft sees its own memory and nothing else, by construction. The meaning of every instruction is fixed,
+so a run is the same on every machine: replays, rollback, servers and recorded data stay right.
 
-A mod is a folder or one packed file: `mod.toml` (name, version, author, game, which api, what it asks for, what it must load after), scenes, recipes,
-textures and dialogue (they are data already), and perhaps `code.wasm`. Content alone needs no compiler. Code is ordinary Blood; `bones mod build` compiles
-it with `blood build --target wasm32-unknown-unknown --emit cdylib`. A small one is about 6 KB, takes a second and imports nothing.
-Players never need a compiler.
+**Why our own interpreter, in browsers too.** The same results and the same limits everywhere: a budget of instructions, a limit of memory, and a graft that never ends stops at the same
+instruction on every machine. The state between two calls is memory and globals, so it can be saved, sent, hashed and taken back.
 
-**Why WebAssembly between them.** The whole language works, not a part of it. A mod sees its own memory and nothing else, by construction. The meaning of every
-instruction is fixed, so a run is the same on every machine: replays, rollback, servers and recorded data stay right.
+**Asks are answers, not callbacks.** When a graft asks for something, the machine rests and the game gets a value, an enum of its own api. The game keeps hold of its state meanwhile, and `match` makes
+forgetting an ask an error when the game is built. `nerve.Answer` can only be made through the `to` that came with the ask, so its type always fits.
 
-**Why our own interpreter, in browsers too.** The same results and the same limits everywhere: a budget of instructions for a call, a limit of memory, and a mod
-that never ends stops at the same instruction on every machine. The state between two calls is memory and globals, so it can be saved, sent, hashed and taken back.
+**Fields by name.** What travels between game and graft carries names, a few bytes more than bare numbers. So a graft built for an older api goes on working while the fields it uses exist, and a missing one is
+named. Unknown events are passed over.
 
-### `wasm`: the machine (knows nothing of games)
+**A broken graft leaves; it is not mended.** After a fault its memory may be half way through a change. It is switched off for the round with a message, and nothing of it runs again. What it asked for
+before stays done, as it would for a player who stops in the middle.
 
+**Two states in a save.** The exact memory, for the same build of the graft; and its `Mine` by names, for a newer build. Rollback only takes the exact one: it holds just the memory that differs from the start.
+
+**Order** follows from `after` and the names, never from the folder or from what came first over the network.
+
+**Files are laid over the game's**, not merged by meaning. `NAME.add` covers the one case that everybody needs, more things in a scene. The list of who replaced what makes conflicts visible instead of clever.
+
+**Prints.** A graft is known by the BLAKE3 hash of its content; the same source gives the same print. Rooms compare prints; borrowed grafts are held against them.
+
+## Organs
+An organ implements `organ.Organ`, a trait whose moments are all optional: `bring`, `start`, `before`, `tick`, `after`, `show`, `draw`, `interface`, `end`. The game lists its organs in a struct with
+`@derive(organ.Set)`; the order of calls follows from what they need and is fixed when the game is built. They talk through types they export. What is not used costs nothing.
+
+## Where they meet
+An organ that knows something worth telling, such as the weather, can be told to grafts by the game with one line for each ask:
 ```blood
-let code = wasm.Code.load(bytes, wasm.Limits { pages: 256, depth: 1024 })     // read, checked and translated once; a Fault says what and where
-let m = wasm.Machine.new(code)                                                // memory, globals, table; cheap to copy
-let step = m.start("on_event", [a, b], fuel)                                  // or m.go_on(fuel), m.answer(values, fuel)
-match step { .Done(values) => …, .Ask(call) => …, .Tired => …, .Broken(fault) => … }
-m.read(at, n); m.write(at, bytes)                                             // checked
-m.save() / m.load(bytes); m.hash()                                            // only between calls
+.Raining { to } => to.give(g.organs.weather.wet > 0.5)
 ```
+The game decides, because the game answers for what strangers may see and do. An organ cannot offer itself to grafts, and that is on purpose: adding an organ must not quietly open a door. If many games come to
+write the same lines, the organ can export the event and answer types, and the lines stay in the game.
 
-A call into the game is an answer (`Ask`: which import, which values), not a callback, so the game keeps hold of its own state while the machine rests.
-Everything of the core specification 1.0 plus what Blood's compiler emits: sign extension, conversions that saturate, bulk memory, several results, mutable globals.
-No threads, no SIMD (refused with a clear word). NaNs are made canonical. Module names, memory growth, tables and depth are limited. No input may trap the host.
-
-### `mods`: what a game offers
-
-A game describes in a small package of its own what mods may see and do, as plain types; game and mods use the same package, so a wrong call is an error when the mod is built.
-
-```blood
-// games/mygame_api
-@derive(mods.Api) pub enum Event { Killed { who: Id, kind: str, at: math.Vec3 }, Tick { n: u64 }, … }   // the game tells
-@derive(mods.Api) pub enum Ask { Spawn { kind: str, at: math.Vec3 }, Give { who: Id, item: str, n: u32 }, … } // a mod asks; the game may refuse
-
-// the mod
-@mod.on fn event(e: api.Event) { match e { .Killed(k) => if k.kind == "wolf" { api.spawn("ghost_wolf", k.at) }, _ => {} } }
-
-// the game
-let set = mods.Mods.open(folder, mods.Rules { fuel: 200_000, pages: 64 })
-for ask in set.tell(.Killed { … }) { g.obey(ask) }                               // in load order, the same everywhere
-```
-
-Fields are found by name, so a mod built for an older api goes on working while its fields exist. A mod that breaks or runs out of budget is switched off for the session with
-a message that names it, its line of thought and what to do; the game goes on. Mods load in an order that follows from `after` and name, never from the folder.
-A server names its mods with hashes and sends them; saves name the mods they were made with. Mods cannot see files, network, clock, other mods' memory or the player's name unless the game offers it.
-
-Tools: `bones mod new|build|check|test|pack`, and while a game runs under `tools/dev.sh` a rebuilt mod is loaded again with its state.
-
-## Modules
-
-A module is a Blood package with one shape, so that a game adds it with one line and the engine runs it at the right moment.
-
-```blood
-@derive(module.Set) struct Modules { weather: weather.Weather, fishing: fishing.Fishing }
-```
-
-Moments, in this order: start, before the tick, tick, after the tick, draw, interface, end. A module implements those it needs; the order among modules follows from what they say they need,
-is the same on every machine, and can be printed. What it may bring: state that is saved and hashed, blocks for scenes, recipes, controls, goals and state for agents, docs that agents read, cards and settings in the menu.
-Modules talk through types they export, not through names in text. No cost for what is not used: calls are ordinary calls, chosen when the game is built.
-
-`bones module new NAME` makes one with a test and a demo; `bones add github:owner/repo@v1.0.0` adds it, prints what it may touch, and writes the lines.
-A module says which versions of the engine it knows. Extensions live in their owners' repositories; `docs/EXTENSIONS.md` lists them.
-
-## Who builds what
-`wasm` (branch `mods-wasm`), `mods` with the tools, an example and the joining of `mods` (branch `mods`), `module` (branch `modules`).
+## Large shared worlds
+A world with hundreds of players runs grafts on its server only. Players get what grafts do as ordinary state, need none themselves, and are asked nothing. Files of grafts are not sent to them:
+a server that wants other looks ships them with its game.
