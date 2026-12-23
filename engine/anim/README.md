@@ -71,7 +71,7 @@ Motion matching is left out: over 40000 generated frames, with random speeds and
 
 - Scale is uniform per joint. Compression only lowers the sample rate and packs values; it does not fit curves.
 - `Feet` is for two legs, `BeastWalker` for four; insects and birds only have `settle` or nothing.
-- A `Walker` that turns on the spot still drags a foot up to 16 cm before it steps. One that brakes hard bends its knees suddenly.
+- A `Walker` that starts running or stops from a run at once can skim a foot 11 cm, at worst 16 cm, along the ground, and bends its knees suddenly.
 - `Doll` gets up as if the ground were roughly level, and grabs nothing. No cloth, muscles or climbing on real holds.
 - Speech is guessed from spelling, not sound. Closed lids of generated faces bulge a little.
 
