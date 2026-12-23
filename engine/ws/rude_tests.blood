@@ -1,0 +1,266 @@
+namespace ws
+
+/// Chance for tests (splitmix64).
+struct Dice { s: u64 }
+@overflow(wrap) fn Dice.below(mut d: Dice, n: u64) -> u64 {
+    d.s += 0x9e3779b97f4a7c15
+    let z = d.s
+    z = (z ^ z >> 30) * 0xbf58476d1ce4e5b9
+    z = (z ^ z >> 27) * 0x94d049bb133111eb
+    (z ^ z >> 31) % n
+}
+/// Frames that are right, with some bytes changed, left out or put in.
+fn stream(mut d: Dice) -> Vec<u8> {
+    let b: Vec<u8> = []
+    for _ in 0..1 + d.below(8) {
+        let first = [0x82u8, 0x81, 0x02, 0x00, 0x80, 0x89, 0x8a, 0x88][d.below(8)]
+        let n = if first & 8 != 0 { d.below(126) } else { [0u64, 5, 125, 126, 300, 65535, 65536][d.below(7)] }
+        b.append_copy(raw(first, letters(n)))
+    }
+    for _ in 0..d.below(4) {
+        if b.is_empty() { break }
+        // Mostly near the start, where the heads are.
+        let at = d.below(if d.below(2) == 0 { std.num.min(b.len(), 16) } else { b.len() })
+        let what = d.below(3)
+        if what == 0 { b[at] = d.below(256).to_u8() } else if what == 1 { b.truncate(at) } else { b[at] = 0xff }
+    }
+    b
+}
+test "any bytes give the same events in any pieces, and never take more memory than a message may have" (seed: u64) {
+    let d = Dice { s: seed }
+    for _ in 0..40u32 {
+        let b = stream(mut d)
+        let whole = hear(b, std.u64.MAX)
+        let parts = hear(b, 1 + d.below(2000))
+        assert whole.events.len() == parts.events.len() && whole.phase == parts.phase && closed_with(whole) == closed_with(parts) && whole.tx == parts.tx
+        for i in 0..whole.events.len() { if whole.events[i] is .Message { data, .. } { if parts.events[i] is .Message { data: e, .. } { assert data == e } else { assert false } } }
+        let c = Conn { id: 7, stage: .Open, ..Conn.new(1200) }
+        let out: Vec<Event> = []
+        let at: u64 = 0
+        while at < b.len() && !c.deaf {
+            let g = std.bytes.Bytes.new()
+            g.push_bytes(c.rest)
+            let n = std.num.min(700, b.len() - at)
+            g.push_bytes(b[at..at + n])
+            at += n
+            c.feed(g, mut out, 1, false, 5000)
+            assert c.read.part.len() <= 1200 && c.rest.len() < REST && c.tx.len() <= 5200
+        }
+    }
+}
+const ODD: [u8; 7] = [13u8, 10, 58, 32, 44, 0, 9]
+test "a request with anything in it is answered or refused" (seed: u64) {
+    let d = Dice { s: seed }
+    let good = std.bytes.of_str("GET /a HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\nConnection: keep-alive, Upgrade\r\nX-Forwarded-For: 9.9.9.9, 1.2.3.4\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nOrigin: https://a.example\r\n\r\n")
+    assert greeting(good, "x-forwarded-for", ["https://a.example"], "", "") is .Welcome { .. }
+    for _ in 0..200u32 {
+        let b = good.clone()
+        for _ in 0..1 + d.below(4) {
+            let at = d.below(b.len())
+            let what = d.below(4)
+            if what == 0 { b[at] = d.below(256).to_u8() }
+            if what == 1 { b[at] = ODD[d.below(7)] }
+            if what == 2 { b.truncate(at) }
+            if what == 3 { b.append_copy(good.slice(at % good.len(), good.len())) }
+            if b.is_empty() { break }
+        }
+        match greeting(b, "x-forwarded-for", ["https://a.example"], "", "") {
+            .Welcome { named, .. } => { let _ = last_address(named) }
+            .Refuse { status, text, .. } => { assert status.len() > 5 && text.len() < 100 }
+        }
+        let _ = head_end(b, d.below(b.len() + 1))
+    }
+}
+test "what a stranger writes into a proxy's header is hearsay" {
+    assert last_address("6.6.6.6, 1.2.3.4") == .Some(of_v4(0x01020304)) && last_address("1.2.3.4, unknown") is .None && last_address("") is .None && last_address(",") is .None
+    assert last_address("::ffff:1.2.3.4") == .Some(of_v4(0x01020304)) && last_address("2001:db8:1:2:3::4") == last_address("2001:db8:1:2:ffff::9") && last_address("2001:db8:1:2::1") != last_address("2001:db8:1:3::1")
+}
+fn caller_fd(s: Server) -> std.os.Fd needs { std.sys.Net } fails { std.sys.IoError } {
+    let f = std.sys.Net.connect(std.sys.SocketAddr.localhost(s.port()), .None)?
+    std.sys.Net.set_nonblocking(f, true) ?? ()
+    f
+}
+test "the header of a proxy is believed only from the proxy, and nobody hides behind it" {
+    provide { std.sys.Host, std.tasks.PoolTasks, std.os.Libc } {
+        for trusted in [true, false] {
+            let s = Server.open(ServerDesc { per_address: 2, proxy: "x-forwarded-for", proxy_from: if trusted { LOOPBACK } else { of_v4(0x0a000001) } })?
+            let events: Vec<Event> = []
+            let socks: Vec<std.os.Fd> = []
+            for k in 0..4u64 {
+                let f = caller_fd(s) catch { std.sys.IoError { .. } => break }
+                let ask = "GET / HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nX-Forwarded-For: 6.6.6.$k, 1.2.3.4\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n"
+                let _ = std.sys.Net.send(f, std.bytes.of_str(ask)) ?? ()
+                socks.push(move f)
+            }
+            let open: Vec<u64> = []
+            for _ in 0..60u32 {
+                s.wait(2, mut events) ?? ()
+                for e in events { if e is .Opened(id) { open.push(id) } }
+            }
+            assert open.len() == 2
+            for id in open { assert s.address_of(id) == (if trusted { of_v4(0x01020304) } else { LOOPBACK }) }
+            for f in move socks { std.sys.Net.close_quiet(move f) }
+            s.stop()
+        }
+    }
+}
+test "a server outlives those who vanish while it writes to them" {
+    provide { std.sys.Host, std.tasks.PoolTasks, std.os.Libc } {
+        let t = stage(ServerDesc {}, 8)?
+        assert t.opened.len() == 8
+        for k in 0..8u64 { t.clients[k].stop() }
+        // The server does not know yet, and writes more than once.
+        for _ in 0..3u32 {
+            for id in t.opened { let _ = t.s.send(id, letters(60000)) }
+            t.s.flush()
+        }
+        for _ in 0..50u32 { t.s.wait(1, mut t.events)? }
+        assert t.s.count() == 0
+        t.s.stop()
+    }
+}
+test "who sends a byte now and then is not greeting for ever" {
+    provide { std.sys.Host, std.tasks.PoolTasks, std.os.Libc } {
+        let s = Server.open(ServerDesc { greet_ms: 400 })?
+        let f = caller_fd(s)?
+        let events: Vec<Event> = []
+        let begun = now_ms()
+        while now_ms() < begun + 1200 {
+            let _ = std.sys.Net.send(f, b"G") ?? ()
+            s.wait(20, mut events) ?? ()
+            if now_ms() > begun + 100 && s.count() == 0 { break }
+        }
+        assert s.count() == 0 && now_ms() < begun + 1000
+        std.sys.Net.close_quiet(move f)
+        s.stop()
+    }
+}
+/// Someone behind the proxy, calling from `address`, who has been let in.
+fn caller(mut s: Server, address: str, mut all: Vec<Event>) -> Stranger needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.tasks.Tasks, std.os.Libc } fails { std.sys.IoError } {
+    let t = stranger(s)?
+    let _ = t.tell(std.bytes.of_str("${ASK}X-Forwarded-For: ${address}\r\n\r\n"))
+    let n = all.len()
+    pass(mut s, 1000, mut all) { all => all.len() > n }
+    t
+}
+test "whoever comes many times makes room before someone with a long queue" {
+    provide { std.sys.Host, std.tasks.PoolTasks, std.os.Libc } {
+        let s = Server.open(ServerDesc { memory: 1000000, max_waiting: 150000, send_buffer: 8192, proxy: "x-forwarded-for" })?
+        let all: Vec<Event> = []
+        // One player whose line is stuck for a moment.
+        let honest = caller(mut s, "10.0.0.1", mut all)?
+        let id = if all[0] is .Opened(id) { id } else { 0 }
+        for _ in 0..2000u32 {
+            if s.waiting(id) > 120000 { break }
+            let _ = s.send(id, letters(20000))
+            s.flush()
+        }
+        assert s.waiting(id) > 120000
+        // One address with many messages that do not end, each smaller than that queue.
+        let rude: Vec<Stranger> = []
+        for _ in 0..24u32 {
+            let t = caller(mut s, "10.0.0.2", mut all)?
+            let _ = t.tell(raw(0x02, letters(50000)))
+            rude.push(t)
+        }
+        pass(mut s, 300, mut all) { _ => false }
+        assert codes(all).len() > 0 && s.held <= 1000000
+        assert s.is_open(id)
+        shut(honest.fd)
+        for t in rude { shut(t.fd) }
+        s.stop()
+        assert s.held == 0
+    }
+}
+test "on many threads everybody gets their own words, in order, also while others break off" (seed: u64) {
+    provide { std.sys.Host, std.tasks.PoolTasks, std.os.Libc } {
+        let d = Dice { s: seed }
+        let s = Server.open(ServerDesc { per_address: 1000, threads: 8, connections: 128 })?
+        let all: Vec<Event> = []
+        let who: Vec<Stranger> = []
+        for _ in 0..96u32 { who.push(member(mut s, mut all)?) }
+        let ids: Vec<u64> = []
+        for e in all { if e is .Opened(id) { ids.push(id) } }
+        assert ids.len() == 96
+        // What each says in all, sent in pieces cut anywhere, and what each should hear.
+        let say: Vec<Vec<u8>> = []
+        let hear: Vec<std.bytes.Bytes> = []
+        for k in 0..96u64 {
+            let b: Vec<u8> = []
+            let h = std.bytes.Bytes.new()
+            for n in 0..12u64 {
+                let text = letters([3u64, 90, 700, 5000][d.below(4)])
+                text[0] = k.to_u8()
+                text[1] = n.to_u8()
+                b.append_copy(raw(0x82, text))
+                put_frame(mut h, BINARY, text, .None)
+            }
+            say.push(b)
+            hear.push(h)
+        }
+        let at: Vec<u64> = Vec.filled(96, 0)
+        let some: Vec<Event> = []
+        let begun = now_ms()
+        while now_ms() < begun + 5000 {
+            let open = false
+            for k in 0..96u64 {
+                if who[k].gone { continue }
+                // Every eighth leaves in the middle.
+                if k % 8 == 7 && at[k] > say[k].len() / 2 {
+                    shut(who[k].fd)
+                    who[k].fd = -1
+                    who[k].gone = true
+                    continue
+                }
+                let n = std.num.min(say[k].len() - at[k], 1 + d.below(3000))
+                if n > 0 { at[k] += who[k].tell(say[k][at[k]..at[k] + n]) }
+                who[k].listen()
+                if at[k] < say[k].len() || who[k].got.len() < hear[k].len() + 100 { open = true }
+            }
+            s.wait(1, mut some)?
+            for e in some { if e is .Message { id, data } { assert ids[data[0].to_u64()] == id; let _ = s.send(id, data) } }
+            if !open { break }
+        }
+        for k in 0..96u64 {
+            if k % 8 == 7 { continue }
+            let g = who[k].got.view_of()
+            let start = head_end(who[k].got, 0) ?? 0
+            assert at[k] == say[k].len() && !who[k].gone
+            assert g.len() - start == hear[k].len()
+            assert std.bytes.eq(g[start..], hear[k].view_of())
+            shut(who[k].fd)
+        }
+        pass(mut s, 200, mut all) { _ => false }
+        assert s.count() == 0 && s.held == 0
+        s.stop()
+    }
+}
+test "a place given to somebody new in the middle of a round" {
+    provide { std.sys.Host, std.tasks.PoolTasks, std.os.Libc } {
+        let s = Server.open(ServerDesc { per_address: 1000, greeting: 3, connections: 5 })?
+        let all: Vec<Event> = []
+        let old: Vec<Stranger> = []
+        for _ in 0..30u32 {
+            // Those who are inside speak or leave in the same moment in which others take their places.
+            for t in mut old { let _ = t.tell(b"GET ") }
+            for k in 0..old.len() { if k % 2 == 0 { shut(old[k].fd) } }
+            let new: Vec<Stranger> = []
+            for _ in 0..6u32 {
+                let t = stranger(s)?
+                let _ = t.tell(b"GET / HT")
+                new.push(t)
+            }
+            pass(mut s, 3, mut all) { _ => false }
+            assert s.greeting <= 3 && s.count() <= 5
+            for k in 0..old.len() { if k % 2 == 1 { shut(old[k].fd) } }
+            old = move new
+        }
+        for t in old { shut(t.fd) }
+        pass(mut s, 100, mut all) { _ => false }
+        assert s.count() == 0 && s.greeting == 0 && s.held == 0 && all.is_empty()
+        let t = member(mut s, mut all)?
+        assert all.len() == 1
+        shut(t.fd)
+        s.stop()
+    }
+}

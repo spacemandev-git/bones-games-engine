@@ -1,0 +1,215 @@
+namespace net
+
+fn have(top: u64) -> Vec<u8> {
+    let b = std.bytes.Bytes.new()
+    b.push_byte(HAVE)
+    b.push_u32_le((top & 0xffffffff).to_u32())
+    b.push_byte(0)
+    b.push_byte(0)
+    b.push_u16_le(900)
+    std.bytes.Bytes.into_vec(move b)
+}
+test "a player cannot point the server at a stranger by confirming what they never heard" {
+    let (h, c, sea) = inside(3)
+    // From here on everything goes to a victim, and the player only guesses what was sent there.
+    let guess = c.seen + 1
+    let (sent, came) = (0u64, 0u64)
+    let now: u64 = 2000
+    for k in 0..200u64 {
+        now += 50
+        // Six packets go out in every tick.
+        if k > 1 { guess += 6 }
+        let p = forge(mut c, have(guess))
+        came += p.len()
+        h.take(now, 666, p, mut sea)
+        let _ = h.here[0].tell(3, zeros(6000), false)
+        let out: Vec<Vec<u8>> = []
+        h.here[0].flush(now, mut out)
+        for q in out { sent += q.len() }
+    }
+    assert h.route[0] == 666 && h.here[0].dare is .Some(_) && sent > 0 && sent <= came * 3
+}
+test "a new address gets no more than three times what came from it, also for long messages" {
+    let (h, c, sea) = inside(3)
+    let (sent, came) = (0u64, 0u64)
+    let now: u64 = 2000
+    for k in 0..400u64 {
+        now += 50
+        let step = k % 40
+        // One small packet moves the server to the next victim; when its question there counts as lost, two large ones follow at once.
+        let large: u64 = if step == 0 { 1 } else if step == 30 { 2 } else { 0 }
+        for _ in 0..large {
+            let p = forge(mut c, Vec.filled(if step == 0 { 1 } else { 1175 }, PING))
+            came += p.len()
+            h.take(now, 666 + k / 40, p, mut sea)
+        }
+        let _ = h.here[0].tell(3, zeros(60000), false)
+        let out: Vec<Vec<u8>> = []
+        h.here[0].flush(now, mut out)
+        for q in out { sent += q.len() }
+        assert sent <= came * 3
+    }
+    assert sent > 0
+}
+test "a long unreliable message gets through after a lot of mail was read" {
+    let (h, c, sea) = inside(3)
+    for _ in 0..4u64 { h.here[0].keep(1, true, zeros(62000)) }
+    assert std.mem.take(mut h.here[0].mail).len() == 4
+    assert c.tell(3, zeros(40000), false)
+    for i in 0..60u64 { play(mut h, mut c, 7, mut sea, 2000 + i * 16) }
+    assert h.here[0].mail.len() == 1
+}
+test "an address that is being tried proves itself with what was asked there, however late, and with nothing else" {
+    let (h, c, sea) = inside(3)
+    let first = h.here[0].asks(2000, 666)
+    assert first.len() <= 40
+    // To say that packets came, also ones that were never sent, proves nothing.
+    for k in 0..40u64 { assert h.here[0].receive(2000, forge(mut c, have(c.seen + k))) && h.here[0].proven(666) is .None }
+    // The answer for one address is none for another.
+    let _ = h.here[0].asks(2200, 777)
+    assert c.receive(2300, first)
+    let answer = one(mut c, 2300)
+    assert h.here[0].receive(2300, answer) && h.here[0].proven(777) is .None
+    // It is one for the address that it was asked at, also when that was asked again since, a long time ago.
+    let again = h.here[0].asks(2400, 666)
+    for k in 0..30u64 { let _ = h.here[0].asks(2600 + k * 200, 666) }
+    assert c.receive(9000, again) && h.here[0].receive(9000, one(mut c, 9000)) && h.here[0].proven(666) == .Some(true)
+    // Nothing is held back at the address that proved itself, and it does not hold for the next time.
+    h.here[0].moved(666)
+    assert h.here[0].proven(666) is .None && h.here[0].dare is .None
+    let last = h.here[0].asks(9100, 666)
+    assert h.here[0].receive(9100, forge(mut c, c.answer_to(first))) && h.here[0].proven(666) is .None
+    // An answer from elsewhere is worth nothing, not even when it comes once more from where it should.
+    assert h.here[0].receive(9100, forge(mut c, c.answer_to(last))) && h.here[0].proven(7) == .Some(false) && h.here[0].proven(666) is .None
+    let _ = h.here[0].asks(9200, 666)
+    assert h.here[0].receive(9200, forge(mut c, c.answer_to(last))) && h.here[0].proven(666) is .None
+    // Who proved one address and moves to another starts from nothing.
+    let more = h.here[0].asks(9300, 666)
+    assert h.here[0].receive(9300, forge(mut c, c.answer_to(more))) && h.here[0].proven(666) == .Some(true)
+    h.here[0].moved(777)
+    assert h.here[0].dare is .Some(_)
+}
+fn Session.asks(mut s: Session, now: u64, to: u64) -> Vec<u8> {
+    let out: Vec<Vec<u8>> = []
+    s.probe(now, to, mut out)
+    out[0].clone()
+}
+/// What the player says to a packet that dares them.
+fn Session.answer_to(c: Session, p: [u8]) -> Vec<u8> {
+    let b: Vec<u8> = zeros(p.len() - OUTER - SEAL)
+    let ok = open_into(if p[0] == if c.in_odd { ODD } else { EVEN } { c.in_key } else { c.old_key ?? c.in_key }, std.bytes.load_u32_le(p, 5).to_u64(), p[0..OUTER], p[OUTER..], mut b)
+    assert ok && b[0] == DARE
+    b[0] = DARED
+    b
+}
+/// Hears everything on the way, holds no key, and is always a moment quicker.
+test "a stranger who repeats every packet from elsewhere ends nobody's session, however long" {
+    let (h, c, sea) = inside(3)
+    let now: u64 = 2000
+    let out: Vec<Vec<u8>> = []
+    let start = h.here[0].seq
+    let got: u64 = 0
+    for k in 0..1200u64 {
+        now += 50
+        let _ = c.tell(1, words(40, k), true)
+        let _ = h.here[0].tell(3, zeros(300), false)
+        // Six packets a tick; each comes from the stranger first, and in between from the player.
+        for i in 0..6u64 {
+            let _ = c.tell(3, [1], false)
+            out.clear()
+            c.flush(now, mut out)
+            for p in out {
+                if i % 2 == 0 { h.take(now, 666, p, mut sea) }
+                h.take(now, 7, p, mut sea)
+            }
+        }
+        out.clear()
+        h.here[0].flush(now, mut out)
+        // The last word of a tick was the player's, so they hear the answer; for 15 s in between they do not.
+        if k < 400 || k > 700 { for p in out { let _ = c.receive(now, p) } }
+        c.mail.clear()
+        for m in std.mem.take(mut h.here[0].mail) { if m.reliable { got += 1 } }
+    }
+    assert h.here[0].state is .Open && c.state is .Open && got > 1190
+    // The two ends must never be half of 32 bits apart, or they no longer know which number is meant.
+    assert h.here[0].seq - start < (1u64 << 20) * 1300
+}
+
+test "what is asked at one address is no answer for another" {
+    let s = Session.serve(1, [1u8; 32], [2u8; 32], [3, 4], Limits {}, 0)
+    let out: Vec<Vec<u8>> = []
+    s.last_size = 40
+    s.moved(8)
+    s.probe(10, 7, mut out)
+    assert s.dare is .Some(_) && s.asked is .Some(_) && s.dare != s.asked
+}
+
+/// Somebody at `from` who has shown that packets reach them there, and what they ask with.
+fn asker(mut p: Porter, now: u64, from: u64, seed: u64) -> Vec<u8> {
+    let s = Session.dial(p.server_key(), "test", 3, [1], seed_of(seed), now)
+    let first = one(mut s, now)
+    if p.queue(now, from, 0, first) is .Some(.Reply(cookie)) { let _ = s.receive(now, cookie) }
+    one(mut s, now)
+}
+test "who asks for the first time does not stand behind a thousand who ask all the time" {
+    let p = Porter.new(PorterDesc { game: "test", version: 3, per_second: 5000 }, seed_of(1), seed_of(2))
+    // 200 addresses ask eight times each.
+    let (now, seed) = (1000u64, 100u64)
+    for k in 0..8u64 { for a in 0..200u64 {
+        seed += 1
+        let q = asker(mut p, now, (a + 5) << 16, seed)
+        assert p.queue(now, (a + 5) << 16, a, q) is .None
+        // Asked again before it was answered, as clients do: still once in the line.
+        if a % 50 == 0 { assert p.queue(now, (a + 5) << 16, a, q) is .None }
+    } }
+    assert p.waiting() == 1600
+    let served: Vec<u64> = Vec.filled(200, 0u64)
+    for _ in 0..200u64 { if p.next(now) is .Some(c) { served[c.0] += 1 } }
+    // Everybody once before anybody twice, but for the few addresses that are counted together.
+    assert served.filter({ n => n > 0 }).len() > 190
+    let mine = asker(mut p, now + 50, 9999 << 16 | 7, 7)
+    assert p.queue(now + 50, 9999 << 16 | 7, 4242, mine) is .None
+    let turns: u64 = 0
+    loop {
+        let .Some((back, answer)) = p.next(now + 50) else { break }
+        turns += 1
+        if back == 4242 {
+            assert answer is .Reply(_)
+            break
+        }
+    }
+    assert turns <= 20 && p.waiting() > 1300
+    // Whoever waited longer than anybody does gets nothing worked out, and the line empties.
+    now += 60000
+    for t in 0..70u64 { let _ = p.pace.tick(now - 60000 + t * 900) }
+    assert p.next(now + 5000) is .None && p.waiting() == 0
+}
+test "the line at the door is bounded, and those who ask most go first" {
+    let p = Porter.new(PorterDesc { game: "test", version: 3, per_second: 1000, per_address: 100000 }, seed_of(1), seed_of(2))
+    for k in 0..WAITING + 500 {
+        let q = asker(mut p, 1000, 5 << 16, 100 + k)
+        assert p.queue(1000, 5 << 16, 0, q) is .None && p.waiting() <= WAITING
+    }
+    let q = asker(mut p, 1000, 6 << 16, 7)
+    assert p.queue(1000, 6 << 16, 77, q) is .None && p.waiting() == WAITING
+    // Only the very first question of the others is before theirs.
+    let _ = p.next(1000)
+    let second = p.next(1000)
+    assert second is .Some(a) && a.0 == 77
+    // Strangers who come for the first time, more than are served, do not keep somebody waiting who has asked before.
+    let p = Porter.new(PorterDesc { game: "test", version: 3, per_second: 100000 }, seed_of(1), seed_of(2))
+    let old = asker(mut p, 1000, 5 << 16, 1)
+    let _ = p.queue(1000, 5 << 16, 1, old)
+    let _ = p.next(1000)
+    let again = asker(mut p, 1000, 5 << 16, 2)
+    let _ = p.queue(1000, 5 << 16, 2, again)
+    let turn: u64 = 0
+    for k in 0..400u64 {
+        for i in 0..2u64 {
+            let q = asker(mut p, 1001 + k, (100 + k * 2 + i) << 16, 1000 + k * 2 + i)
+            let _ = p.queue(1001 + k, (100 + k * 2 + i) << 16, 0, q)
+        }
+        if p.next(1001 + k) is .Some(c) { if c.0 == 2 { turn = k + 1 } }
+    }
+    assert turn > 0 && turn <= 8
+}

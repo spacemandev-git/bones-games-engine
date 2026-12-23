@@ -33,73 +33,128 @@ pub struct Map {
 pub fn build(r: Recipe) -> Map needs { std.tasks.Tasks } fails { Bad } { build_with(r, [])? }
 /// Builds a recipe; `files` are looked up by the names in its `Import` steps.
 pub fn build_with(r: Recipe, files: [File]) -> Map needs { std.tasks.Tasks } fails { Bad } {
+    let b = Builder.new(r, files)?
+    while !b.step()? {}
+    b.finish()?
+}
+
+/// A landscape in the making, for a loading picture that moves: call `step` once or more a frame until it is true, then
+/// `finish`. It gives the same `Map` as `build`. A step takes about as long as one simple recipe step over the whole map.
+pub struct Builder {
+    recipe: Recipe
+    files: Vec<File>
+    w: Work
+    /// Recipe steps done, then stages of what follows from the heights.
+    at: u64 = 0
+    rain: Vec<Erosion> = []
+    /// Rows covered so far.
+    row: u32 = 0
+    flow: Vec<Flow> = []
+    map: Vec<Map> = []
+}
+pub fn Builder.new(r: Recipe, files: [File]) -> Builder fails { Bad } {
     let why = r.problem()
     if !why.is_empty() { fail Bad { why } }
     let n = r.samples
-    let half = r.size * 0.5
-    let w = Work { n, cell: r.size / (n - 1).to_f32(), half, seed: r.seed, sea: r.sea, h: Vec.filled(n.to_u64() * n.to_u64(), 0.0f32) }
-    for s in r.steps {
-        match s {
-            .Level(k) => w.each(k, 0)
-            .Slope(k) => w.each(SlopeAt { rise: k.rise, along: turn(k.angle), size: half * 2.0 }, 0)
-            .Valley(k) => w.each(k, w.seed)
-            .Noise(k) => w.each(k, w.seed + k.seed * 131)
-            .Mountains(k) => w.each(k, w.seed + k.seed * 131)
-            .Island(k) => w.each(IslandAt { k, sea: if r.sea <= -9998.0 { 0.0 } else { r.sea } }, w.seed)
-            .Canyon(k) => {
-                let (sum, count): (f64, f64) = (0.0, 0.0)
-                for i in 0..w.h.len() {
-                    let (dx, dz) = ((i % n.to_u64()).to_f32() * w.cell - half - k.x, (i / n.to_u64()).to_f32() * w.cell - half - k.z)
-                    if k.reach > 0.0 && dx * dx + dz * dz > k.reach * k.reach { continue }
-                    sum += w.h[i].to_f64()
-                    count += 1.0
-                }
-                if count > 0.0 { w.each(CanyonAt { k, mean: (sum / count).to_f32() }, w.seed + k.seed * 131) }
-            }
-            .Dunes(k) => w.each(k, w.seed + k.seed * 131)
-            .Terraces(k) => w.each(k, w.seed)
-            .Crater(k) => w.each(k, w.seed)
-            .Volcano(k) => w.each(k, w.seed)
-            .Erode(k) => w.erode(k)
-            .Thermal(k) => w.thermal(k)
-            .Smooth(k) => w.blur(std.num.clamp((k.scale * k.scale / (w.cell * w.cell) * 0.5).to_u32(), 0, 200), k.amount)
-            .Flatten(k) => w.flatten(k)
-            .Road(k) => w.road(k)
-            .River(k) => w.river(k)
-            .Rivers(k) => w.carve_rivers(k, r.rain)
-            .Lake(k) => w.lake(k)
-            .Shore(k) => if r.sea > -9998.0 { w.each(ShoreAt { k, sea: r.sea }, w.seed) }
-            .Import(k) => w.load(k, files)?
-        }
-    }
-    let f = Flow.new(n)
-    f.route(w.h, w.sea, 0.0, 1)
-    let square = w.cell * w.cell
-    let water = Water { sea: r.sea }
-    if r.rain > 0.0 {
-        water.lakes = ponds(f, w.h, w.cell, half, r.sea, std.f32.max(300.0, square * 12.0))
-        water.rivers = if w.rivers.len() > 0 { w.rivers.clone() } else { trace(f, w.cell, half, r.sea, 400000.0, 6.0, r.rain) }
-    }
-    let flow: Vec<f32> = [a * square for a in f.area]
-    let c = w.h.len()
-    let m = Map {
-        recipe: r.clone()
-        heights: geo.Heights { n, cell: w.cell, origin_x: -half, origin_z: -half, h: w.h.clone(), ground: Vec.filled(c, 0u8) }
-        wet: moisture(f, w.h, w.cell, r.sea, r.rain)
-        pool: [if r.rain > 0.0 { std.f32.max(f.fill[i] - w.h[i], 0.0) } else { 0.0 } for i in 0..c]
-        flow
-        splat_a: Vec.filled(c * 4, 0u8)
-        splat_b: Vec.filled(c * 4, 0u8)
-        water
-        calm: std.mem.take(mut w.calm)
-    }
-    let all = Rect { x0: 0, z0: 0, x1: n, z1: n }
-    m.cover(all)
-    if w.cell <= HOLDS {
-        m.roughen()
-        m.cover(all)
-    }
+    Builder { recipe: r.clone(), files: [File { name: f.name.clone(), bytes: f.bytes.clone() } for f in files], w: Work { n, cell: r.size / (n - 1).to_f32(), half: r.size * 0.5, seed: r.seed, sea: r.sea, h: Vec.filled(n.to_u64() * n.to_u64(), 0.0f32) } }
+}
+/// The finished landscape; what is still missing is built first.
+pub fn Builder.finish(move b: Builder) -> Map needs { std.tasks.Tasks } fails { Bad } {
+    let it = b
+    while !it.step()? {}
+    let .Some(m) = (try it.map.pop()).ok() else { fail Bad { why: "nothing was built" } }
     m
+}
+/// Goes on by one step. True when the landscape is done.
+pub fn Builder.step(mut b: Builder) -> bool needs { std.tasks.Tasks } fails { Bad } {
+    if b.rain.len() > 0 {
+        if b.rain[0].step(mut b.w) { b.rain.clear() }
+        return false
+    }
+    if b.at < b.recipe.steps.len() {
+        let s = b.recipe.steps[b.at]
+        b.at += 1
+        b.carve(s)?
+        return false
+    }
+    let (n, sea, rain, half) = (b.w.n, b.recipe.sea, b.recipe.rain, b.w.half)
+    let square = b.w.cell * b.w.cell
+    match b.at - b.recipe.steps.len() {
+        0 => {
+            let f = Flow.new(n)
+            f.route(b.w.h, sea, 0.0, 1)
+            b.flow = [move f]
+        }
+        1 => {
+            let f = b.flow[0]
+            let water = Water { sea }
+            if rain > 0.0 {
+                water.lakes = ponds(f, b.w.h, b.w.cell, half, sea, std.f32.max(300.0, square * 12.0))
+                water.rivers = if b.w.rivers.len() > 0 { b.w.rivers.clone() } else { trace(f, b.w.cell, half, sea, 400000.0, 6.0, rain) }
+            }
+            let c = b.w.h.len()
+            b.map = [Map {
+                recipe: b.recipe.clone()
+                heights: geo.Heights { n, cell: b.w.cell, origin_x: -half, origin_z: -half, h: b.w.h.clone(), ground: Vec.filled(c, 0u8) }
+                wet: moisture(f, b.w.h, b.w.cell, sea, rain)
+                pool: [if rain > 0.0 { std.f32.max(f.fill[i] - b.w.h[i], 0.0) } else { 0.0 } for i in 0..c]
+                flow: [a * square for a in f.area]
+                splat_a: Vec.filled(c * 4, 0u8)
+                splat_b: Vec.filled(c * 4, 0u8)
+                water
+                calm: std.mem.take(mut b.w.calm)
+            }]
+            b.flow.clear()
+        }
+        3 if b.w.cell <= HOLDS => { b.map[0].roughen() }
+        2 | 4 => {
+            if b.at - b.recipe.steps.len() == 4 && b.w.cell > HOLDS { return true }
+            // A band of rows at a time.
+            let to = std.num.min(b.row + std.num.max(262144 / n, 1), n)
+            b.map[0].cover(Rect { x0: 0, z0: b.row, x1: n, z1: to })
+            b.row = if to == n { 0 } else { to }
+            if to < n { return false }
+        }
+        3 => {}
+        _ => { return true }
+    }
+    b.at += 1
+    false
+}
+/// One step of the recipe.
+fn Builder.carve(mut b: Builder, s: Step) needs { std.tasks.Tasks } fails { Bad } {
+    match s {
+        .Level(k) => b.w.each(k, 0)
+        .Slope(k) => b.w.each(SlopeAt { rise: k.rise, along: turn(k.angle), size: b.w.half * 2.0 }, 0)
+        .Valley(k) => b.w.each(k, b.w.seed)
+        .Noise(k) => b.w.each(k, b.w.seed + k.seed * 131)
+        .Mountains(k) => b.w.each(k, b.w.seed + k.seed * 131)
+        .Island(k) => b.w.each(IslandAt { k, sea: if b.recipe.sea <= -9998.0 { 0.0 } else { b.recipe.sea } }, b.w.seed)
+        .Canyon(k) => {
+            let (sum, count): (f64, f64) = (0.0, 0.0)
+            for i in 0..b.w.h.len() {
+                let (dx, dz) = ((i % b.w.n.to_u64()).to_f32() * b.w.cell - b.w.half - k.x, (i / b.w.n.to_u64()).to_f32() * b.w.cell - b.w.half - k.z)
+                if k.reach > 0.0 && dx * dx + dz * dz > k.reach * k.reach { continue }
+                sum += b.w.h[i].to_f64()
+                count += 1.0
+            }
+            if count > 0.0 { b.w.each(CanyonAt { k, mean: (sum / count).to_f32() }, b.w.seed + k.seed * 131) }
+        }
+        .Dunes(k) => b.w.each(k, b.w.seed + k.seed * 131)
+        .Terraces(k) => b.w.each(k, b.w.seed)
+        .Crater(k) => b.w.each(k, b.w.seed)
+        .Volcano(k) => b.w.each(k, b.w.seed)
+        .Erode(k) => if k.amount > 0.0 { b.rain = [Erosion.new(b.w, k)] }
+        .Thermal(k) => b.w.thermal(k)
+        .Smooth(k) => b.w.blur(std.num.clamp((k.scale * k.scale / (b.w.cell * b.w.cell) * 0.5).to_u32(), 0, 200), k.amount)
+        .Flatten(k) => b.w.flatten(k)
+        .Road(k) => b.w.road(k)
+        .River(k) => b.w.river(k)
+        .Rivers(k) => b.w.carve_rivers(k, b.recipe.rain)
+        .Lake(k) => b.w.lake(k)
+        .Shore(k) => if b.recipe.sea > -9998.0 { b.w.each(ShoreAt { k, sea: b.recipe.sea }, b.w.seed) }
+        .Import(k) => b.w.load(k, b.files)?
+    }
 }
 /// Breaks bare rock into ribs, except along water, whose ways stay open.
 fn Map.roughen(mut m: Map) needs { std.tasks.Tasks } {

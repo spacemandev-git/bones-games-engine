@@ -232,7 +232,7 @@ if o.files[0].done() { let why = g.shelf.borrow(o.files[0].got, [w.print.clone()
 g.shelf.give_back()                                                    // afterwards: the player's own are on again
 ```
 Borrowed grafts are gone when the round is over; nothing is written to the guest's disk. What came is compared with what was announced, and runs in the same closed box.
-At most 12 grafts can be lent, of 8 MB each. Shared worlds with many players run grafts on the server only: players see what they do and need none themselves.
+At most 12 grafts can be lent, of 8 MB each. Large shared worlds ([`realm`](../engine/realm/README.md)) run grafts on the server only, for now: players see what they do and need none themselves.
 
 ## Speed
 On an Apple M4 with other work going on, one core:

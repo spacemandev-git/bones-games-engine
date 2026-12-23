@@ -1,0 +1,352 @@
+/// Those who mean harm, one kind at a time, while honest players are in the world: `swarm hostile kind=NAME`.
+namespace swarm
+
+const KINDS: str = "  connects   connects and hangs up, as fast as it goes
+  halfopen   connections that never say a word, count= of them, called again when they are dropped
+  slow       asks for a WebSocket, one letter every half second
+  breaker    a good handshake, then random bytes, masks forgotten, frames against the rules
+  claims     frames that promise up to 2^63 bytes, and messages in pieces that never end
+  noise      UDP packets of random bytes and lengths
+  hellos     first packets of real sessions, each from another port, never followed by anything
+  begun      the same, but each goes on until the server keeps something for it, and stops there
+  replay     a real player whose packets are sent again, bent, cut short, and from another address
+  spam       real players who send inputs, words and nonsense far too often
+  deaf       real players who never read what they are sent
+  named      junk from a stranger that names the sessions of real players, a little sooner than their own packets
+  pointed    real players who send from a second address, which never answers, so that the server floods whoever lives there"
+
+struct Harm { did: u64 = 0, opened: u64 = 0, shut: u64 = 0, failed: u64 = 0, bytes: u64 = 0, shown: u64 = 0, wanted: u64 = 0, given: u64 = 0, came: u64 = 0, moves: u64 = 0, why: str = "" }
+struct Foe { port: u16, kind: str, count: u64, addresses: u32, rate: u64, end: u64, r: net.Rng, plan: Plan, harm: Harm = Harm {}, brake: Brake = Brake {} }
+
+fn noise(mut r: net.Rng, n: u64) -> Vec<u8> {
+    let d: Vec<u8> = Vec.filled(n, 0u8)
+    for i in 0..n { d[i] = (r.next() >> 33 & 255).to_u8() }
+    d
+}
+fn hostile(a: Asked) -> u8 needs { std.sys.Net, std.sys.Clock, std.sys.Stdio, std.sys.Fs } {
+    let seconds = a.number("seconds", 10)
+    let f = Foe {
+        port: a.number("port", 24700).to_u16(), kind: a.text("kind", ""), count: std.num.clamp(a.number("count", 100), 1, 60000), rate: std.num.clamp(a.number("rate", 5000), 1, 100000)
+        addresses: std.num.clamp(a.number("addresses", 4), 1, 200).to_u32()
+        end: now_us() / 1000 + seconds * 1000, r: net.Rng { state: a.number("seed", 1) * 7919 + 5 }
+        plan: Plan { key: a.text("key", ""), port: a.number("port", 24700).to_u16(), players: 20000, weather: net.Weather {} }
+    }
+    if f.kind.is_empty() || !KINDS.contains("  ${f.kind.clone()} ") {
+        say("kinds:\n$KINDS")
+        return 2
+    }
+    if f.kind == "noise" || f.kind == "hellos" { f.packets() } else if f.kind == "begun" { f.beginners() } else if f.kind == "replay" || f.kind == "spam" || f.kind == "deaf" || f.kind == "named" || f.kind == "pointed" { f.insiders() } else { f.strangers() }
+    let h = f.harm
+    print("  ${f.kind.clone()}: ${h.did} times in $seconds s, ${h.bytes / 1024} KB; ${h.opened} connections, ${h.shut} shut by the server, ${h.failed} not possible${if f.brake.held > 0 { "; for ${f.brake.held} ms none was opened, to leave this machine's connection table room" } else { "" }}${if h.why.is_empty() { "" } else { ": ${h.why}" }}")
+    // Ten a second is what everyone gets who is not under attack; one turn takes 20 ms or a little more.
+    let share = h.shown * 100 * 5 / std.num.max(h.wanted, 1)
+    if f.kind == "replay" || f.kind == "named" { print("  ${f.kind.clone()}: the players under attack got $share % of their snapshots") }
+    if (f.kind == "named" || f.kind == "replay") && (h.wanted == 0 || h.shut > 0 || share < 80) {
+        print("  THE ATTACK REACHED THE PLAYERS")
+        return 1
+    }
+    if f.kind == "pointed" {
+        print("  pointed: ${h.moves} times to the second address: ${h.given} bytes from there, ${h.came} to it")
+        // Three times what came from there, and a last packet that was begun below that.
+        if h.given == 0 || h.came > h.given * 3 + h.moves * 1300 {
+            print("  THE SERVER FLOODS A STRANGER")
+            return 1
+        }
+    }
+    if h.did == 0 { 1 } else { 0 }
+}
+/// How many of its deeds are due by now, at `rate` a second and at most a burst of 256.
+fn Foe.due(f: Foe, begun: u64) -> u64 { std.num.min((now_us() - begun) * f.rate / 1000000 - std.num.min(f.harm.did, (now_us() - begun) * f.rate / 1000000), 256) }
+
+/// UDP from strangers.
+fn Foe.packets(mut f: Foe) needs { std.sys.Net, std.sys.Clock } {
+    let fds: Vec<std.os.Fd> = Vec.new_linear<std.os.Fd>()
+    for i in 0..std.num.min(f.count, 512) { if dial(false, f.port, 40000 + (i % 250).to_u32()) is .Some(fd) { fds.push_linear(move fd) } }
+    let begun = now_us()
+    let out: Vec<Vec<u8>> = []
+    while now_us() / 1000 < f.end && !fds.is_empty() {
+        for _ in 0..f.due(begun) {
+            let d: Vec<u8> = []
+            if f.kind == "noise" {
+                let n = 1 + f.r.below(1400)
+                d = noise(mut f.r, n)
+            } else {
+                // Everyone claims to be another player.
+                let s = greet(f.plan, hello_of(10000 + f.r.below(9000).to_u32(), 0, 0), f.r.next(), now_us() / 1000)
+                out.clear()
+                s.flush(now_us() / 1000, mut out)
+                if !out.is_empty() { d = out[0].clone() }
+            }
+            let k = f.r.below(fds.len())
+            let _ = std.sys.Net.send_to(fds[k], std.sys.SocketAddr.localhost(f.port), d) catch { std.sys.IoError { .. } => {
+                f.harm.failed += 1
+                0u64
+            } }
+            f.harm.did += 1
+            f.harm.bytes += d.len()
+        }
+        std.sys.Clock.sleep(std.time.millis(1))
+    }
+    for fd in move fds { std.sys.Net.close_quiet(move fd) }
+}
+
+/// Handshakes that cost the server something and are then left alone.
+fn Foe.beginners(mut f: Foe) needs { std.sys.Net, std.sys.Clock, std.sys.Fs } {
+    let fds: Vec<std.os.Fd> = Vec.new_linear<std.os.Fd>()
+    let asked: Vec<net.Session> = []
+    for i in 0..f.count { if !f.brake.take(now_us() / 1000) { break } else if dial(false, f.port, 40001 + i.to_u32() % f.addresses) is .Some(fd) {
+        fds.push_linear(move fd)
+        asked.push(greet(f.plan, [], 1, 0))
+    } }
+    let until: Vec<u64> = Vec.filled(fds.len(), 0u64)
+    let into = std.bytes.Bytes.new()
+    let out: Vec<Vec<u8>> = []
+    let begun = now_us()
+    while now_us() / 1000 < f.end {
+        for i in 0..fds.len() {
+            let now = now_us() / 1000
+            into.clear()
+            let n = std.sys.Net.recv_upto(fds[i], mut into, 2048) catch { std.sys.IoError { .. } => 0 }
+            let done = false
+            if n > 0 {
+                let _ = asked[i].receive(now, into)
+                done = asked[i].state is .Open
+                if done { f.harm.did += 1 }
+            }
+            if (done || now >= until[i]) && f.harm.opened < 1 + (now_us() - begun) * f.rate / 1000000 {
+                asked[i] = greet(f.plan, hello_of(10000 + f.r.below(9000).to_u32(), 0, 0), f.r.next(), now)
+                until[i] = now + 400
+                f.harm.opened += 1
+            } else if done || n == 0 && now + 380 < until[i] { continue }
+            if asked[i].state is .Open { continue }
+            out.clear()
+            asked[i].flush(now, mut out)
+            for d in out {
+                f.harm.bytes += d.len()
+                std.sys.Net.send(fds[i], d) catch { std.sys.IoError { .. } => f.harm.failed += 1 }
+            }
+        }
+        std.sys.Clock.sleep(std.time.millis(1))
+    }
+    for fd in move fds { std.sys.Net.close_quiet(move fd) }
+}
+
+/// TCP from strangers: many connections, each with its own bad manners.
+fn Foe.strangers(mut f: Foe) needs { std.sys.Net, std.sys.Clock, std.sys.Fs } {
+    let fds: Vec<Option<std.os.Fd>> = Vec.new_linear<Option<std.os.Fd>>()
+    let at: Vec<u64> = Vec.filled(f.count, 0u64)
+    let next: Vec<u64> = Vec.filled(f.count, 0u64)
+    for _ in 0..f.count { fds.push_linear(Option<std.os.Fd>.None) }
+    let into = std.bytes.Bytes.new()
+    let begun = now_us()
+    while now_us() / 1000 < f.end {
+        let idle = true
+        for i in 0..f.count {
+            let now = now_us() / 1000
+            if now >= f.end { break }
+            if now < next[i] { continue }
+            idle = false
+            let shut = false
+            if fds[i] is .Some(fd) {
+                into.clear()
+                let n = std.sys.Net.recv_upto(fd, mut into, 65536) catch { std.sys.IoError { kind, .. } => if kind is .WouldBlock { 1 } else { 0 } }
+                shut = n == 0
+                if shut { f.harm.shut += 1 } else if f.kind == "connects" { shut = true } else {
+                    let d = f.manners(at[i])
+                    at[i] += 1
+                    if !d.is_empty() {
+                        let b = std.bytes.Bytes.new()
+                        b.push_bytes(d)
+                        f.harm.bytes += std.sys.Net.send_from(fd, b, 0) catch { std.sys.IoError { .. } => 0 }
+                        f.harm.did += 1
+                    }
+                    next[i] = now + (if f.kind == "slow" { 500 } else if f.kind == "halfopen" { 1000 } else { 20 })
+                }
+            } else {
+                // No faster than asked, over all of them.
+                if f.harm.opened >= 1 + (now_us() - begun) * f.rate / 1000000 || !f.brake.take(now) { continue }
+                match dial(true, f.port, 50000 + (i % 1000).to_u32()) {
+                    .Some(fd) => {
+                        f.harm.opened += 1
+                        f.harm.did += 1
+                        at[i] = 0
+                        next[i] = now + (if f.kind == "connects" { 0 } else { 20 })
+                        let old = std.mem.replace(mut fds[i], .Some(move fd))
+                        if move old is .Some(x) { std.sys.Net.close_quiet(move x) }
+                    }
+                    .None => {
+                        f.harm.failed += 1
+                        next[i] = now + 100
+                    }
+                }
+            }
+            if shut {
+                let old = std.mem.replace(mut fds[i], Option<std.os.Fd>.None)
+                if move old is .Some(x) { std.sys.Net.close_quiet(move x) }
+            }
+        }
+        if idle { std.sys.Clock.sleep(std.time.millis(1)) } else { std.sys.Clock.sleep(std.time.nanos(100000)) }
+    }
+    close_all(move fds)
+}
+/// The `n`th thing a stranger of this kind sends.
+fn Foe.manners(mut f: Foe, n: u64) -> Vec<u8> {
+    let ask: [u8] = std.bytes.of_str(ASK)
+    if f.kind == "halfopen" { return [] }
+    if f.kind == "slow" { return ask[n % ask.len()..n % ask.len() + 1].to_vec() }
+    if n == 0 { return ask.to_vec() }
+    let b = std.bytes.Bytes.new()
+    let what = f.r.below(6)
+    if f.kind == "claims" {
+        if n == 1 && what < 3 {
+            // A frame that promises more than there is in the world, and then drips.
+            b.push_byte(0x82)
+            b.push_byte(0xff)
+            b.push_u64_be(if what == 0 { 0x7fffffffffffffff } else if what == 1 { 0xffffffffffffffff } else { 1000000000 })
+            b.push_u32_le(1)
+        } else if n == 1 { frame(mut b, 2, noise(mut f.r, 1000), .Some(7)) } else {
+            b.push_byte(if n == 2 { 0x02 } else { 0x00 })
+            b.push_byte(0xfe)
+            b.push_u16_be(16000)
+            b.push_u32_le(9)
+            b.push_bytes(noise(mut f.r, 16000))
+        }
+    } else if what == 0 { b.push_bytes(noise(mut f.r, 300)) } else if what == 1 { frame(mut b, 2, noise(mut f.r, 100), .None) } else if what == 2 { frame(mut b, (f.r.below(16)).to_u8(), noise(mut f.r, 125), .Some(3)) } else if what == 3 { for _ in 0..200u32 { frame(mut b, 9, noise(mut f.r, 125), .Some(5)) } } else { frame(mut b, 2, noise(mut f.r, 1 + what * 211), .Some(1234567)) }
+    std.bytes.Bytes.into_vec(move b)
+}
+
+/// Those who are let in like anyone else, and then misbehave.
+fn Foe.insiders(mut f: Foe) needs { std.sys.Net, std.sys.Clock, std.sys.Fs } {
+    let fds: Vec<Option<std.os.Fd>> = Vec.new_linear<Option<std.os.Fd>>()
+    let others: Vec<Option<std.os.Fd>> = Vec.new_linear<Option<std.os.Fd>>()
+    let bots: Vec<Bot> = []
+    let pointing = Vec.filled(f.count, false)
+    let into = std.bytes.Bytes.new()
+    for i in 0..f.count {
+        let b = Bot.new(f.plan, 19000 + i + (if f.kind == "spam" { 300 } else if f.kind == "deaf" { 600 } else { 0 }))
+        b.line.web = if f.kind == "pointed" { false } else if f.kind == "deaf" { i % 4 != 0 } else { i % 2 == 0 }
+        fds.push_linear(Option<std.os.Fd>.None)
+        others.push_linear(if f.kind == "pointed" { dial(false, f.port, 60100 + (i % 100).to_u32()) } else { Option<std.os.Fd>.None })
+        bots.push(move b)
+    }
+    let stranger = dial(false, f.port, 60001)
+    let begun = now_us()
+    let (got, out): (Vec<Vec<u8>>, Vec<Vec<u8>>) = ([], [])
+    while now_us() / 1000 < f.end {
+        for i in 0..f.count {
+            let now = now_us() / 1000
+            if now < bots[i].next { continue }
+            let alive = true
+            if fds[i] is .Some(fd) {
+                bots[i].next = now + 20
+                got.clear()
+                let inside = bots[i].life is .In
+                if !inside || f.kind != "deaf" { alive = bots[i].line.receive(fd, now, mut got) }
+                for d in got { let _ = bots[i].session.receive(now, d) }
+                for m in move std.mem.take(mut bots[i].session.mail) {
+                    if m.call == CALL_SNAPSHOT { if bots[i].client.read(m.data) && inside { f.harm.shown += 1 } }
+                    if m.call == CALL_GATE && m.data.len() > 0 { if m.data[0] == 0 { bots[i].life = .In } else {
+                        bots[i].word = std.text.from_utf8_lossy(m.data[1..])
+                        alive = false
+                    } }
+                }
+                if bots[i].session.state is .Closed(_) { alive = false }
+                if inside {
+                    f.harm.wanted += 1
+                    f.misbehave(mut bots[i], now, begun)
+                }
+                out.clear()
+                bots[i].session.flush(now, mut out)
+                if f.kind == "named" && inside { if stranger is .Some(s) { for _ in 0..std.num.min(f.due(begun), 32) {
+                    // The outer part of a real packet: its first byte, and the number of the session.
+                    let d = noise(mut f.r, 26 + f.r.below(60))
+                    d[0] = if out.is_empty() { d[0] } else { out[0][0] }
+                    for k in 0..4u64 { d[1 + k] = (bots[i].session.id >> (k * 8).to_u32() & 255).to_u8() }
+                    std.sys.Net.send(s, d) catch { std.sys.IoError { .. } => f.harm.failed += 1 }
+                    f.harm.did += 1
+                } } }
+                if f.kind == "pointed" && inside { if others[i] is .Some(o) {
+                    // One second here and one there, and there with few packets, so that there is more to send than was asked for.
+                    let there = now / 1000 % 2 == 1
+                    if there && !pointing[i] { f.harm.moves += 1 }
+                    pointing[i] = there
+                    while true {
+                        into.clear()
+                        let n = std.sys.Net.recv_upto(o, mut into, 2048) catch { std.sys.IoError { .. } => 0 }
+                        if n == 0 { break }
+                        f.harm.came += n
+                    }
+                    if there {
+                        for d in out {
+                            f.harm.given += d.len()
+                            f.harm.did += 1
+                            std.sys.Net.send(o, d) catch { std.sys.IoError { .. } => f.harm.failed += 1 }
+                        }
+                        out.clear()
+                        bots[i].next = now + 200
+                    }
+                } }
+                if bots[i].line.stage is .Ready { for d in out {
+                    if !bots[i].line.put(fd, d) { alive = false }
+                    f.harm.bytes += d.len()
+                    if f.kind == "replay" && inside { for _ in 0..4u32 {
+                        let e = d.clone()
+                        let what = f.r.below(4)
+                        let n = std.num.max(e.len(), 1)
+                        if what == 1 { e[f.r.below(n)] = e[f.r.below(n)] ^ (1u8 << f.r.below(8).to_u8()) }
+                        if what == 2 { e.truncate(f.r.below(n)) }
+                        // The same again on the same way; or forged, or just a copy, from an address that is not the player's.
+                        if what > 0 { if stranger is .Some(s) { std.sys.Net.send(s, e) catch { std.sys.IoError { .. } => f.harm.failed += 1 } } } else { let _ = bots[i].line.put(fd, e) }
+                        f.harm.did += 1
+                    } }
+                } }
+            } else if !f.brake.take(now) { continue } else if dial(bots[i].line.web, f.port, 45000 + (i % 1000).to_u32()) is .Some(fd) {
+                let old = std.mem.replace(mut fds[i], .Some(move fd))
+                if move old is .Some(x) { std.sys.Net.close_quiet(move x) }
+                f.harm.opened += 1
+                bots[i].line.begin()
+                bots[i].life = .Coming
+                bots[i].session = greet(f.plan, hello_of(bots[i].uid, 0, 0), f.r.next(), now)
+                bots[i].client = net.Client.new(net.ClientDesc {})
+            }
+            if !alive {
+                f.harm.shut += 1
+                f.harm.why = if bots[i].session.state is .Closed(w) { w.clone() } else if !bots[i].word.is_empty() { bots[i].word.clone() } else { "the line broke: ${bots[i].line.why}" }
+                bots[i].life = .Away
+                bots[i].next = now + 500
+                let old = std.mem.replace(mut fds[i], Option<std.os.Fd>.None)
+                if move old is .Some(x) { std.sys.Net.close_quiet(move x) }
+            }
+        }
+        std.sys.Clock.sleep(std.time.millis(1))
+    }
+    if move stranger is .Some(s) { std.sys.Net.close_quiet(move s) }
+    close_all(move others)
+    close_all(move fds)
+}
+fn Foe.misbehave(mut f: Foe, mut b: Bot, now: u64, begun: u64) {
+    b.client.drive(mut b.me, b.uid, input_of(1 + now / 1000 % 16, .Some(now)))
+    if f.kind != "spam" {
+        let _ = b.session.tell(CALL_INPUTS, b.client.report(), false)
+        if f.kind == "deaf" { f.harm.did += 1 }
+        return
+    }
+    for _ in 0..std.num.min(f.due(begun), 64) {
+        f.harm.did += 1
+        let what = f.r.below(8)
+        if what < 3 {
+            b.client.drive(mut b.me, b.uid, f.r.next())
+            let _ = b.session.tell(CALL_INPUTS, b.client.report(), false)
+        } else if what < 5 {
+            b.said += 1
+            let _ = b.session.tell(CALL_SAY, Word { from: b.uid, count: b.said, stamp: 0 }.pack(), true)
+        } else if what == 5 {
+            // A report that claims inputs from the far future.
+            let w = net.Writer.new()
+            w.put(f.r.next() & 0xffffffff, 32)
+            w.put(f.r.next() & 0xffffffff, 32)
+            w.varint(f.r.below(200))
+            let _ = b.session.tell(CALL_INPUTS, w.finish(), false)
+        } else if what == 6 { let _ = b.session.tell(f.r.below(65536).to_u16(), noise(mut f.r, 900), f.r.below(2) == 0) } else { let _ = b.session.tell(CALL_SAY, noise(mut f.r, 20000), true) }
+    }
+}

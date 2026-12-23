@@ -1,0 +1,366 @@
+namespace realm
+
+// A small bank: players trade, and whatever happens to the disk, money is neither made nor lost.
+const PLAYERS: u64 = 8
+const EACH: u64 = 1000
+
+fn purse(n: u64) -> Vec<u8> {
+    let b = std.bytes.Bytes.new()
+    b.push_u64_le(n)
+    b.push_str(" gold")
+    b.into_vec()
+}
+fn gold(v: [u8]) -> u64 { std.bytes.load_u64_le(v, 0) }
+fn bank() -> Vec<Write> {
+    let out: Vec<Write> = []
+    for p in 0..PLAYERS { out.push(Write { key: "hero/$p", value: purse(EACH) }) }
+    out.push(Write { key: "trades", value: purse(0) })
+    out
+}
+/// Trade number `n` of a bank whose purses hold `have`: money from one to another, a letter written or removed, the count.
+fn trade(mut have: Vec<u64>, n: u64) -> Vec<Write> {
+    let (a, b) = (n * 7 % PLAYERS, (n * 7 + 1 + n % 3) % PLAYERS)
+    let sum = std.num.min(have[a], 1 + n * 13 % 90)
+    have[a] -= sum
+    have[b] += sum
+    [
+        Write { key: "hero/$a", value: purse(have[a]) },
+        Write { key: "letter/${n % 4}", gone: n % 3 == 0, value: if n % 3 == 0 { [] } else { purse(n) } },
+        Write { key: "hero/$b", value: purse(have[b]) },
+        Write { key: "trades", value: purse(n) },
+    ]
+}
+/// Opens a bank and looks that it is whole: the number of its last trade, or why it did not open.
+fn audit(folder: str) -> Result<u64, str> needs { std.sys.Fs } {
+    let disk = try { Disk.open(folder)? } catch { Trouble { why, .. } => return .Err(why) }
+    defer close_disk(move disk)
+    let sum: u64 = 0
+    let trades: u64 = 0
+    let heroes: u64 = 0
+    let read = try disk.each { k, v =>
+        if k.starts_with("hero/") {
+            sum += gold(v)
+            heroes += 1
+        }
+        if k == "trades" { trades = gold(v) }
+    }
+    if read is .Err(e) { return .Err(e.why.clone()) }
+    if heroes == 0 { return .Ok(0) }
+    if heroes != PLAYERS || sum != PLAYERS * EACH { return .Err("MONEY: $heroes purses hold $sum after trade $trades") }
+    .Ok(trades)
+}
+fn full_purses() -> Vec<u64> { Vec.filled(PLAYERS, EACH) }
+
+/// A bank after `n` trades, and the length of its log after every save.
+fn trading(folder: str, n: u64) -> Vec<u64> needs { std.sys.Fs } fails { Trouble, std.sys.IoError } {
+    let disk = Disk.open(folder)?
+    defer close_disk(move disk)
+    let have = full_purses()
+    let ends: Vec<u64> = []
+    disk.write(bank())?
+    ends.push(std.sys.Fs.stat("$folder/db/${log_of(folder)?}")?.len)
+    for i in 1..n + 1 {
+        disk.write(trade(mut have, i))?
+        ends.push(std.sys.Fs.stat("$folder/db/${log_of(folder)?}")?.len)
+    }
+    ends
+}
+fn log_of(folder: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    for f in std.sys.Fs.list("$folder/db")? { if f.name.starts_with("wal-") && f.name.ends_with(".log") { return f.name.clone() } }
+    ""
+}
+fn copy(from: str, to: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let _ = try std.sys.Fs.remove_tree(to)
+    std.sys.Fs.make_dir_all("$to/db")?
+    std.sys.Fs.write("$to/about", std.sys.Fs.read("$from/about")?)?
+    for f in std.sys.Fs.list("$from/db")? { std.sys.Fs.write("$to/db/${f.name}", std.sys.Fs.read("$from/db/${f.name}")?)? }
+}
+
+test "a log cut at any byte opens with every trade whole or absent" {
+    provide { std.sim.SimDisk, std.sys.SimFs } {
+        let ends = trading("/a", 24)?
+        let log = log_of("/a")?
+        let bytes = std.sys.Fs.read("/a/db/$log")?
+        copy("/a", "/b")?
+        let bad: Vec<str> = []
+        for cut in 0..bytes.len() + 1 {
+            copy("/a", "/b")?
+            std.sys.Fs.write("/b/db/$log", bytes[0..cut].to_vec())?
+            // Every save that is whole in what is left must be there, and nothing of the one behind it.
+            let want: u64 = 0
+            for i in 0..ends.len() { if ends[i] <= cut { want = i } }
+            match audit("/b") {
+                .Ok(n) => if n != want { bad.push("cut at $cut: trade $n instead of $want") }
+                // The first 32 bytes are written and synced before the log is used: without them everything would be missing.
+                .Err(why) => if cut >= 32 { bad.push("cut at $cut: $why") }
+            }
+        }
+        for b in bad { dbg(b.clone()) }
+        assert bad.is_empty()
+    }
+}
+
+test "damage inside the log is refused, never skipped" {
+    provide { std.sim.SimDisk, std.sys.SimFs } {
+        let _ = trading("/a", 6)?
+        let log = log_of("/a")?
+        let bytes = std.sys.Fs.read("/a/db/$log")?
+        copy("/a", "/b")?
+        let missed: Vec<u64> = []
+        for at in 0..bytes.len() {
+            copy("/a", "/b")?
+            let hurt = bytes.clone()
+            hurt[at] = hurt[at] ^ 16
+            std.sys.Fs.write("/b/db/$log", hurt)?
+            if audit("/b") is .Ok(_) { missed.push(at) }
+            // And it stays as it was for whoever has to repair it.
+            assert std.sys.Fs.read("/b/db/$log")? == hurt
+        }
+        assert missed.is_empty()
+    }
+}
+
+/// Trades until the simulated disk breaks at its `cut`-th operation, then the power goes. Gives the last trade reported safe.
+fn until_it_breaks(cut: u64) -> u64 needs { std.sys.Fs, std.sim.Disk } {
+    let safe: u64 = 0
+    let _ = (try break_it(cut, mut safe)).is_ok()
+    std.sim.Disk.faults(std.sim.SimFsFaults { eio_at: 0, space: 0 })
+    safe
+}
+fn break_it(cut: u64, mut safe: u64) needs { std.sys.Fs, std.sim.Disk } fails { Trouble } {
+    let disk = Disk.open("/a")?
+    defer close_disk(move disk)
+    let have = full_purses()
+    disk.write(bank())?
+    std.sim.Disk.faults(std.sim.SimFsFaults { eio_at: cut, space: 0 })
+    for i in 1..200u64 {
+        disk.write(trade(mut have, i))?
+        safe = i
+        // Now and then the log is turned into a table, as it is when it has grown.
+        if i % 5 == 0 { disk.compact()? }
+    }
+}
+test "power cuts lose nothing that was reported safe, and halve no trade" {
+    let wrong: Vec<str> = []
+    let deepest: u64 = 0
+    for cut in 1..220u64 {
+        provide { std.sim.SimDisk, std.sys.SimFs } {
+            let safe = until_it_breaks(cut)
+            deepest = std.num.max(deepest, safe)
+            std.sim.Disk.crash(cut * 7919)
+            match audit("/a") {
+                .Ok(n) => if n < safe || n > safe + 1 { wrong.push("cut $cut: safe $safe, found $n") }
+                .Err(why) => wrong.push("cut $cut: safe $safe, $why")
+            }
+        }
+    }
+    for w in wrong { dbg(w.clone()) }
+    assert wrong.is_empty()
+    assert deepest > 20
+}
+
+test "a full disk refuses, says so, and saving goes on when there is room again" {
+    provide { std.sim.SimDisk, std.sys.SimFs } {
+        let disk = Disk.open("/a")?
+        defer close_disk(move disk)
+        let have = full_purses()
+        disk.write(bank())?
+        std.sim.Disk.faults(std.sim.SimFsFaults { eio_at: 0, space: 1 })
+        let next = trade(mut have, 1)
+        for _ in 0..3u64 {
+            let r = try disk.write(next)
+            assert r is .Err(_)
+            if r is .Err(e) { assert e.why == "the disk is full" }
+        }
+        std.sim.Disk.faults(std.sim.SimFsFaults { eio_at: 0, space: 0 })
+        disk.write(next)?
+        disk.write(trade(mut have, 2))?
+        let trades: u64 = 0
+        disk.each { k, v => if k == "trades" { trades = gold(v) } }?
+        assert trades == 2
+    }
+}
+
+fn why_not(folder: str) -> str needs { std.sys.Fs } { match audit(folder) { .Ok(_) => "", .Err(w) => w } }
+test "folders that are not ours, newer, emptied or in use are refused" {
+    provide { std.sim.SimDisk, std.sys.SimFs } {
+        let _ = trading("/a", 3)?
+        assert why_not("/a") == ""
+        let one = Disk.open("/a")?
+        assert why_not("/a").contains("in use by another server")
+        close_disk(move one)
+        std.sys.Fs.write("/a/about", std.bytes.of_str("bones realm data, format 2\n"))?
+        assert why_not("/a").contains("newer server: format 2")
+        std.sys.Fs.write("/a/about", std.bytes.of_str("holiday photos"))?
+        assert why_not("/a").contains("not the label")
+        std.sys.Fs.remove("/a/about")?
+        assert why_not("/a").contains("holds records but no file 'about'")
+        copy_label("/a")?
+        std.sys.Fs.remove_tree("/a/db")?
+        assert why_not("/a").contains("is gone")
+        std.sys.Fs.make_dir_all("/home")?
+        std.sys.Fs.write("/home/letter.txt", b"dear")?
+        assert why_not("/home").contains("holds other things ('letter.txt')")
+    }
+}
+fn copy_label(folder: str) needs { std.sys.Fs } fails { std.sys.IoError } { std.sys.Fs.write("$folder/about", std.bytes.of_str("$ABOUT$FORMAT\n"))? }
+
+test "the world's side: values, counts, changes that cancel out" {
+    provide { std.sys.Random.Live } {
+        let s = Store.in_memory()?
+        assert s.set("a/1", b"one") && s.set("a/2", b"two") && s.set("b/1", b"three")
+        assert !s.set("", b"x") && !s.set("a/1", Vec.filled(VALUE_MAX + 1, 0u8))
+        assert s.len() == 3 && s.size() == 11
+        if s.get("a/1") is .Some(v) { assert v == b"one" } else { assert false }
+        let n: u64 = 0
+        s.each("a/") { _k, v => n += v.len() }
+        assert n == 6
+        assert s.remove("a/1") && !s.remove("a/1") && !s.has("a/1") && s.len() == 2 && s.size() == 8
+        assert s.is_clean()
+    }
+}
+
+test "a key changed over and over in one round waits once" {
+    provide { std.sys.Random.Live } {
+        let s = Store.in_memory()?
+        s.memory = false
+        for i in 0..1000u64 {
+            assert s.set("hero", purse(i))
+            if i % 10 == 3 { assert s.remove("hero") }
+            assert s.set("other", purse(i % 2))
+        }
+        assert s.out.len() == 2
+        assert gold(s.out[0].value) == 999 && !s.out[0].gone
+        assert s.remove("hero") && s.out.len() == 2 && s.out[0].gone
+        // What is there already is not written again.
+        s.out.clear()
+        s.round += 1
+        assert s.set("other", purse(1)) && s.out.is_empty()
+    }
+}
+
+test "a world on its saving thread comes back as it was" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let dir = std.r#test.TempDir.with_prefix("realm")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let d = StoreDesc { folder: dir.join("w")?, every_ms: 5 }
+        let line = Line.new()
+        defer Line.close(move line)
+        let desk = line.desk()
+        scope {
+            let saver = fork { save(d, desk) }
+            defer desk.close(move saver)
+            let s = Store.start(d, desk)?
+            assert s.len() == 0
+            for w in bank() { let _ = s.set(w.key, w.value) }
+            let have = full_purses()
+            for i in 1..301u64 {
+                for w in trade(mut have, i) { if w.gone { let _ = s.remove(w.key) } else { let _ = s.set(w.key, w.value) } }
+                std.sys.Clock.sleep(std.time.millis(1))
+                s.pump(desk, ms_now())
+            }
+            // However slow the machine is: the first save arrives while the world goes on.
+            while s.saved == 0 {
+                std.sys.Clock.sleep(std.time.millis(1))
+                s.pump(desk, ms_now())
+            }
+            let last = s.round
+            assert s.set("last", purse(1)) && !s.is_safe(last)
+            s.stop(d, desk)?
+            assert s.is_safe(last) && s.news.is_empty()
+        }
+        assert audit(d.folder) is .Ok(300)
+        let line2 = Line.new()
+        defer Line.close(move line2)
+        let desk2 = line2.desk()
+        let line3 = Line.new()
+        defer Line.close(move line3)
+        let desk3 = line3.desk()
+        scope {
+            let saver = fork { save(d, desk2) }
+            defer desk2.close(move saver)
+            let s = Store.start(d, desk2)?
+            if s.get("trades") is .Some(v) { assert gold(v) == 300 } else { assert false }
+            assert s.is_clean() && s.news.is_empty()
+            let second = fork { save(d, desk3) }
+            defer desk3.close(move second)
+            let refused = try Store.start(d, desk3)
+            assert refused is .Err(_)
+            if refused is .Err(e) { assert e.why.contains("in use by another server") }
+            s.stop(d, desk2)?
+        }
+    }
+}
+
+// A folder as the first version left it: a table, a log, a removed record. Later versions must go on reading it;
+// when the format changes, add a folder of that format and leave this one.
+const FORMAT_1: [(str, str); 5] = [
+    ("about", "Ym9uZXMgcmVhbG0gZGF0YSwgZm9ybWF0IDEK"),
+    ("db/CURRENT", "QjJDVVIwMDEBAAAABgAAAO//s2FwP3+m"),
+    ("db/MANIFEST-00000006", "QjJNQU4wMDEBAAAABgAAAAMAAAAAAAAAAgAAAAAAAAAFAAAABwAAAAAAAAABAAAABAAAAAFMBQAAAAAAAAIAAAAAAAAAAQAAAAAAAAACAAAAAAAAAAgAAABoZXJvL2FkYQgAAABoZXJvL2JvYhmzk0ccAcynncSD1aGh928OunBfpSWTqdD1Qd7tLb0dAAAAAAAAAAAAAAAAAAAAAIjHxBMvUk7kFUb6cTmoKaAqcRSjezDepeKhi4mwAt6c"),
+    ("db/sst-00000004.sst", "AgAAAAcABQADAAAABwAAAGhlcm8vAGFkYQBib2IB/v///////2xldmVsIDcB/f///////2xldmVsIDIAO3M9Qon/KosAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAIAIAAAAAAACQAAAAAEAIAAAAAABAABAAAAAAAAAAAAAgAAgAEAAIAAAAAAAAAAIAQAAAAAAAAEAAAAAQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABAAAAAQAAAAEAAAABAAAAAQAAAAEAAAABAAAAAQAAAAEAAAABAAAAAQAAAAEAAAABAAAAAQAAAAEAAAABAAAAAQAAAAEAAAABAAAAAQAAAAEAAAABAAAAAQAAAAEAAAABAAAAAQAAAAEAAAABAAAAAQAAAAEAAAABAAAAAQAAAAEAAAABAAAAAQAAAAEAAAABAAAAAQAAAAEAAAABAAAAAQAAAAEAAAABAAAAAQAAAAEAAAABAAAAAQAAAAEAAAABAAAAAQAAAAEAAAABAAAAAQAAAAEAAAABAAAAAQAAAAEAAAABAAAAAQAAAAEAAAABAAAAAQAAAAEAAAABAAAAAQAAAAEAAAABAAAAAQAAAAEAAAABAAAAAQAAAAEAAAABAAAAAQAAAAEAAAABAAAAAQAAAAEAAAABAAAAAQAAAAEAAAABAAAAAQAAAAEAAAABAAAAAQAAAAEAAAABAAAAAQAAAAEAAAABAAAAAQAAAAEAAAABAAAAAQAAAAEAAAABAAAAAQAAAAEAAAABAAAAAQAAAAEAAAABAAAAAQAAAAEAAAABAAAAAQAAAAEAAAABAAAAAQAAAAEAAAABAAAAAQAAAAEAAAABAAAAAQAAAAEAAAABAAAAAQAAAAEAAAABAAAAAQAAAAEAAAABAAAAAQAAAAEAAAABAAAAAQAAAAEAAAABAAAAAQAAAAEAAAABAAAAAQAAAAEAAAABAAAAAQAAAAEAAAABAAAAAQAAAAEAAAABAAAAAQAAAAEAAAABAAAAAQAAAAEAAAABAAAAAQAAAAEAAAABAAAAAQAAAGFkYS9vcmVoAAAAAAAAAABEAAAAAAAAAAgAAABoZXJvL2FkYUIyU1NUMDEAAwAAAAAAAACAAAAAAAAAAAIAAAAAAAAAAQAAAAAAAAACAAAAAAAAAAEAAAABAAAAFq1WyqLV106aDtlWnY29phmzk0ccAcynncSD1aGh928OunBfpSWTqdD1Qd7tLb0d"),
+    ("db/wal-00000005.log", "QjJXMgMA//8FAAAAAAAAAAMAAAAAAAAANStgthD94aFCMlcyAwAAASgAAAAAAAAAAwAAAAAAAAACAAAARud4rgIIAAAAAAAAAGhlcm8vYm9iAQcAAAAHAAAAaGVyby9jeWxldmVsIDEcqlOCKltqNw=="),
+]
+test "a folder written by the first version opens" {
+    provide { std.sim.SimDisk, std.sys.SimFs } {
+        std.sys.Fs.make_dir_all("/old/db")?
+        for f in FORMAT_1 { std.sys.Fs.write("/old/${f.0}", std.enc.base64_decode_vec(f.1, .Standard)?)? }
+        let disk = Disk.open("/old")?
+        defer close_disk(move disk)
+        let all: Vec<str> = []
+        disk.each { k, v => all.push("$k: ${std.text.from_utf8_lossy(v)}") }?
+        assert std.text.join(all, ", ") == "hero/ada: level 7, hero/cy: level 1"
+    }
+}
+
+test "a disk that never answers costs one waiting copy and no tick" {
+    provide { std.sys.Random.Live } {
+        let line = Line.new()
+        defer Line.close(move line)
+        let desk = line.desk()
+        let s = Store.in_memory()?
+        s.memory = false
+        for tick in 1..2001u64 {
+            for k in 0..50u64 { assert s.set("hero/$k", purse(tick + k)) }
+            s.pump(desk, tick * 50)
+        }
+        // One handover under way, one gathering; nothing else, however long it takes.
+        assert line.work.len() == 1 && s.out.len() == 50 && s.sent == 1
+        assert s.state is .Late { ms } && ms > 90_000
+        // Then it answers.
+        assert line.back.try_send(.Saved { round: 1, ms: 99_000 }) is .Ok(_)
+        assert line.work.try_recv() is .Ok(_)
+        s.pump(desk, 100_050)
+        assert s.state is .Fine && s.saved == 1 && s.sent == 2 && s.out.is_empty() && line.work.len() == 1
+        // Nothing changes in round 3: it is as safe as round 2, and no sooner.
+        assert s.round == 3 && s.set("hero/0", purse(2000)) && s.out.is_empty() && !s.is_safe(3)
+        assert line.back.try_send(.Saved { round: 2, ms: 1 }) is .Ok(_)
+        s.pump(desk, 100_100)
+        assert s.is_safe(2) && s.is_safe(3) && !s.is_safe(4)
+    }
+}
+
+test "a copy made while the folder is in use is a whole world" {
+    provide { std.sim.SimDisk, std.sys.SimFs, std.sys.Clock.Fixed } {
+        let disk = Disk.open("/a")?
+        defer close_disk(move disk)
+        let have = full_purses()
+        disk.write(bank())?
+        for i in 1..9u64 {
+            disk.write(trade(mut have, i))?
+            if i == 4 { disk.compact()? }
+            assert back_up("/a", "/copy$i")? == disk_len(disk)?
+            assert audit("/copy$i") is .Ok(n) && n == i
+        }
+        let twice = try back_up("/a", "/copy1")
+        assert twice is .Err(e) && e.why.contains("there already")
+        let nothing = try back_up("/nowhere", "/copy")
+        assert nothing is .Err(e) && e.why.contains("not a realm's folder")
+        assert !std.sys.Fs.exists("/copy.part")?
+    }
+}
+fn disk_len(d: Disk) -> u64 needs { std.sys.Fs } fails { Trouble } {
+    let n: u64 = 0
+    d.each { _k, _v => n += 1 }?
+    n
+}

@@ -22,8 +22,10 @@ Always use `tools/blood`, not `blood`: it caps how many compilers run at once on
 | Native picture, no window | `tools/shot.sh GAME build/out.png [frames] [WxH]` |
 | Build for the browser | `tools/build-web.sh GAME` |
 | Browser picture; fails on any GPU error | `node tools/web-shot.mjs GAME build/out.png [frames] [query]` |
+| The same in Safari's engine, on a Mac: a web build or a whole site; `--cold` as on a first visit | `swift tools/test/safari.swift build/web/GAME` |
 | Tests of the C and JavaScript hosts under `rhi` | `tools/test-host.sh` and `node tools/test-web-host.mjs` |
 | Threads in browsers: the same bits, and every way back to one thread | `tools/test.sh threads` |
+| Thousands of players, honest and hostile, against a world server | `tools/test/realm.sh short`, `foes` or `long`; [tools/swarm](tools/swarm/README.md) |
 | Long runs, bad treatment, sanitizers | `tools/soak.sh` (a minute), or `long`, `abuse`, `web`, `asan`, each with games to pick |
 | Optional: a native library that can trace rays in hardware (needs Rust) | `tools/build-wgpu-rays.sh`, see `docs/RAY_TRACING.md` |
 | Version and changelog agree | `node tools/release.mjs check` |

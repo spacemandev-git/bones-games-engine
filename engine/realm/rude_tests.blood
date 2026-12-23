@@ -1,0 +1,327 @@
+namespace realm
+
+test "junk with a player's number does not push the player out" {
+    provide { std.tasks.PoolTasks } {
+        let (g, w) = (town(10, 10), Diary {})
+        let bots: Vec<Bot> = [Bot.new(g, HOME + 1, 5, 1)]
+        for t in 0..5u64 { turn(mut g, mut w, mut bots, 1000 + t * 50) }
+        assert bots[0].how() == .Some(GATE_IN)
+        let id = bots[0].s.id
+        // Somebody else sends 64 worthless packets of 26 bytes a tick, 33 KB/s, always a little sooner. They hold no key.
+        for t in 0..500u64 {
+            for k in 0..64u64 { g.heard(2000 + t * 50, HOME + (9 << 16), junk_for(id, k)[0..26].to_vec()) }
+            let _ = bots[0].s.tell(7, [1], true)
+            turn(mut g, mut w, mut bots, 2000 + t * 50)
+        }
+        assert g.inside == 1 && w.heard.len() > 450
+    }
+}
+test "nobody can tell a stranger's number from their own" {
+    provide { std.tasks.PoolTasks } {
+        let (g, w) = (town(40, 40), Diary {})
+        let bots = crowd(g, 30)
+        for t in 0..5u64 { turn(mut g, mut w, mut bots, 1000 + t * 50) }
+        for a in bots { for b in bots { if a.from != b.from { assert a.s.id.to_u64() + 64 < b.s.id.to_u64() || b.s.id.to_u64() + 64 < a.s.id.to_u64() } } }
+    }
+}
+test "one address cannot keep everybody else from the door" {
+    provide { std.tasks.PoolTasks } {
+        let (g, w) = (town(100, 100), Diary {})
+        let bad = HOME + (9 << 16)
+        // One address begins 200 handshakes a tick and goes no further.
+        let rude: Vec<net.Session> = []
+        let far = crowd(g, 8)
+        let out: Vec<Vec<u8>> = []
+        for t in 0..36u64 {
+            let now = 1000 + t * 50
+            for r in 0..120u64 {
+                let b = Bot.new(g, bad + t * 120 + r, 1, 1)
+                for step in 0..2u32 {
+                    out.clear()
+                    b.s.flush(now, mut out)
+                    for p in out { if g.porter.answer(now, bad + r, p) is .Reply(q) { let _ = b.s.receive(now, q) } }
+                }
+            }
+            if t >= 16 { turn(mut g, mut w, mut far, now) }
+        }
+        assert g.inside == 8
+    }
+}
+test "a player on a very slow line takes a new address with them" {
+    provide { std.tasks.PoolTasks } {
+        let (g, w) = (town(10, 10), Diary {})
+        let b = Bot.new(g, HOME + 1, 5, 1)
+        // Up to 3.6 seconds there and back; getting in takes two of these.
+        let sea = net.SimNet.new(net.Weather { latency: 1700, jitter: 100, loss: 3.0 }, 4)
+        let late: u64 = 0
+        for t in 0..2400u64 {
+            let now = t * 50
+            if t == 800 || t == 1600 { b.from += 1 << 16 }
+            if t % 20 == 0 { let _ = b.s.tell(7, [1], true) }
+            let out: Vec<Vec<u8>> = []
+            b.s.flush(now, mut out)
+            for p in out { sea.send(now, b.from, 1, p) }
+            while sea.arrive(now) is .Some(p) { if p.to == 1 { g.heard(now, p.from, p.data) } else if p.to == b.from {
+                b.take(now, p.data)
+                late = now
+            } }
+            g.whole(mut w, now)
+            for p in std.mem.take(mut g.out) { sea.send(now, 1, p.0, p.1) }
+            for v in mut g.guests {
+                for p in std.mem.take(mut v.aside) { sea.send(now, 1, p.0, p.1) }
+                for p in std.mem.take(mut v.out) { sea.send(now, 1, v.from, p) }
+            }
+            // Three ways for the question, the answer and what follows, and a lost one now and then.
+            assert t < 200 || now - late < 12000
+        }
+        assert b.s.state is .Open && g.inside == 1 && w.log == ["+5"] && g.guests[0].from == b.from && w.heard.len() > 105
+    }
+}
+test "who has proven one address has not proven another" {
+    provide { std.tasks.PoolTasks } {
+        let (g, w) = (town(10, 10), Diary {})
+        let bots: Vec<Bot> = [Bot.new(g, SOCKET | 5, 5, 1)]
+        g.opened(1000, SOCKET | 5, 7)
+        for t in 0..20u64 { turn(mut g, mut w, mut bots, 1000 + t * 50) }
+        assert bots[0].how() == .Some(GATE_IN)
+        // They write from a second address of their own, and keep to themselves what is asked there until nobody waits for it.
+        let own = HOME + (8 << 16)
+        for p in move bots[0].say(2000) { g.heard(2000, own, move p) }
+        g.whole(mut w, 2000)
+        let asked = std.mem.take(mut g.guests[0].aside)
+        assert asked.len() == 1 && asked[0].0 == own
+        for t in 0..90u64 { turn(mut g, mut w, mut bots, 2050 + t * 50) }
+        bots[0].take(6600, asked[0].1)
+        turn(mut g, mut w, mut bots, 6600)
+        assert g.guests[0].from == SOCKET | 5
+        // Then they hang up and write once with the address of a stranger as the sender.
+        g.lost(SOCKET | 5)
+        let (stranger, came, sent) = (HOME + (9 << 16), 0u64, 0u64)
+        let _ = bots[0].s.tell(7, [1], true)
+        for p in move bots[0].say(6700) {
+            came += p.len()
+            g.heard(6700, stranger, move p)
+        }
+        w.loud = 20
+        for t in 0..40u64 {
+            g.whole(mut w, 6700 + t * 50)
+            if g.guests.is_empty() { break }
+            assert g.guests[0].from == stranger
+            for p in std.mem.take(mut g.guests[0].out) { sent += p.len() }
+        }
+        assert came > 0 && sent > 0 && sent <= came * 3
+    }
+}
+fn Bot.say(mut b: Bot, now: u64) -> Vec<Vec<u8>> {
+    let out: Vec<Vec<u8>> = []
+    let _ = b.s.tell(7, [1], true)
+    b.s.flush(now, mut out)
+    out
+}
+test "who comes by WebSocket and hangs up still counts for their address" {
+    provide { std.tasks.PoolTasks } {
+        let (g, w) = (town(200, 4), Diary {})
+        let at: u64 = 1
+        // One address: four sockets at a time, as many as `ws` allows it, closed again as soon as they are in.
+        for round in 0..20u64 {
+            let bots: Vec<Bot> = Vec.from_fn(4) { i => Bot.new(g, SOCKET | (at + i), (at + i).to_u32(), 1) }
+            for b in bots { g.opened(1000 + round * 300, b.from, 7) }
+            for t in 0..5u64 { turn(mut g, mut w, mut bots, 1000 + round * 300 + t * 50) }
+            for b in bots { g.lost(b.from) }
+            at += 4
+        }
+        assert g.inside <= 4
+    }
+}
+test "a player whose address changes in the middle of a rush of packets goes on, and says everything once" {
+    provide { std.tasks.PoolTasks } {
+        let (g, w) = (town(10, 10), Diary {})
+        g.words = 100000
+        let bots: Vec<Bot> = [Bot.new(g, HOME + 1, 5, 1)]
+        for t in 0..5u64 { turn(mut g, mut w, mut bots, 1000 + t * 50) }
+        let out: Vec<Vec<u8>> = []
+        let said: u64 = 0
+        for round in 0..20u64 {
+            // From Wi-Fi to mobile and back, each time with 30 packets before the server's next tick.
+            bots[0].from = HOME + (1 + round % 2 << 16) + round
+            for t in 0..10u64 {
+                let now = 2000 + round * 500 + t * 50
+                for k in 0..if t == 0 { 30u64 } else { 3 } {
+                    said += 1
+                    assert bots[0].s.tell(7, [1], true)
+                    out.clear()
+                    bots[0].s.flush(now, mut out)
+                    for p in out { g.heard(now, bots[0].from, p.clone()) }
+                }
+                turn(mut g, mut w, mut bots, now)
+                if t == 1 { assert g.guests[0].from == bots[0].from }
+            }
+        }
+        for t in 0..60u64 { turn(mut g, mut w, mut bots, 13000 + t * 50) }
+        assert g.inside == 1 && w.log.len() == 1 && w.heard.len() == said
+    }
+}
+
+test "a question that was passed on to the player does not vouch for whoever passed it on" {
+    provide { std.tasks.PoolTasks } {
+        let (g, w) = (town(20, 30), Diary {})
+        let bots = crowd(g, 1)
+        for t in 0..5u64 { turn(mut g, mut w, mut bots, 1000 + t * 50) }
+        let (home, thief) = (bots[0].from, HOME + 0x50000)
+        let asked: u64 = 0
+        for t in 0..100u64 {
+            let now = 1300 + t * 50
+            let out: Vec<Vec<u8>> = []
+            let _ = bots[0].s.tell(3, [1], true)
+            bots[0].s.flush(now, mut out)
+            // Now and then a copy is there first; what the server asks the thief goes on to the player, who answers it.
+            for p in out {
+                if t % 4 == 0 { g.heard(now, thief, p.clone()) }
+                g.heard(now, home, p.clone())
+            }
+            g.whole(mut w, now)
+            assert g.guests[0].from == home
+            for p in move std.mem.take(mut g.guests[0].out) { bots[0].take(now, p) }
+            for p in move std.mem.take(mut g.guests[0].aside) {
+                asked += 1
+                bots[0].take(now, p.1)
+            }
+        }
+        assert asked > 5 && bots[0].s.state is .Open
+    }
+}
+
+test "one bit or one end wrong in any file of the folder is refused, or nothing is missing" {
+    provide { std.sim.SimDisk, std.sys.SimFs } {
+        {
+            let disk = Disk.open("/a")?
+            defer close_disk(move disk)
+            let have = full_purses()
+            disk.write(bank())?
+            for i in 1..30u64 {
+                disk.write(trade(mut have, i))?
+                if i == 12 || i == 20 { disk.compact()? }
+            }
+        }
+        assert audit("/a") is .Ok(29)
+        let wrong: Vec<str> = []
+        let tried: u64 = 0
+        for f in std.sys.Fs.list("/a/db")? {
+            let bytes = std.sys.Fs.read("/a/db/${f.name}")?
+            let step = std.num.max(bytes.len() / 150, 1)
+            let at: u64 = 0
+            while at < bytes.len() {
+                for cut in [false, true] {
+                    // A log may end anywhere: that is what a crash leaves, and another test looks at it.
+                    if cut && f.name.starts_with("wal-") { continue }
+                    copy("/a", "/b")?
+                    let hurt = bytes.clone()
+                    if cut { hurt.truncate(at) } else { hurt[at] ^= (1u8 << (at % 8).to_u8()) }
+                    std.sys.Fs.write("/b/db/${f.name}", hurt)?
+                    tried += 1
+                    if audit("/b") is .Ok(n) { if n != 29 { wrong.push("${f.name} at $at of ${bytes.len()}, cut $cut: trade $n") } }
+                }
+                at += step
+            }
+        }
+        assert "$wrong" == "[]" && tried > 500
+    }
+}
+fn holds(s: Store, key: str, what: [u8]) -> bool { if s.get(key) is .Some(v) { std.bytes.eq(v, what) } else { false } }
+test "a trade with one half too large changes nothing" {
+    provide { std.sys.Host } {
+        let s = Store.in_memory()?
+        assert s.set("hero/1", b"sword") && s.set("hero/2", b"")
+        assert !s.set_all([("hero/1", []), ("hero/2", Vec.filled(VALUE_MAX + 1, 7u8))])
+        assert holds(s, "hero/1", b"sword") && holds(s, "hero/2", b"")
+        assert s.set_all([("hero/1", []), ("hero/2", b"sword".to_vec())])
+        assert holds(s, "hero/1", b"") && holds(s, "hero/2", b"sword")
+    }
+}
+test "a folder that others may read is no place for a world" {
+    provide { std.sys.Host } {
+        let at = "${std.sys.Env.var("TMPDIR") ?? "/tmp"}/realm-rude-${std.sys.Process.pid()}"
+        std.sys.Fs.create_dir_mode(at, 0o755)?
+        defer { let _ = (try std.sys.Fs.remove_tree(at)).is_ok() }
+        let went = try Disk.open(at)
+        match move went {
+            .Ok(disk) => {
+                close_disk(move disk)
+                assert "opened" == ""
+            }
+            .Err(e) => { assert e.why.contains("chmod 700") }
+        }
+    }
+}
+test "a number of moves that cannot be counted on is no word of a zone" {
+    let k = Keeper.new(1)
+    let w = (Word { say: .Give, uid: 5, epoch: 0xffffffff, record: [] }).write()
+    if Word.read(w) is .Some(x) { k.hear(2, x) }
+    k.ask(5, 2)
+    assert k.post(5, 2, []) || !k.here(5)
+}
+
+test "whoever talks without end is heard twenty times a second, and long words cost more" {
+    provide { std.tasks.PoolTasks } {
+        let (g, w) = (town(10, 10), Diary {})
+        let bots = crowd(g, 2)
+        for t in 0..5u64 { turn(mut g, mut w, mut bots, 1000 + t * 50) }
+        // Two words a tick for ten seconds: the first forty at once, then twenty a second. None is lost while they wait.
+        for t in 0..200u64 {
+            for _ in 0..2u32 { let _ = bots[0].s.tell(3, [1], true) }
+            turn(mut g, mut w, mut bots, 2000 + t * 50)
+        }
+        assert w.heard.len() >= 235 && w.heard.len() <= 245 && g.inside == 2
+        // Somebody else sends 8 KB ten times a second, five times what is allowed.
+        let was = w.heard.len()
+        for t in 0..100u64 {
+            if t % 2 == 0 { let _ = bots[1].s.tell(3, Vec.filled(8192, 1u8), true) }
+            turn(mut g, mut w, mut bots, 12000 + t * 50)
+        }
+        let long = w.heard.len() - was - 100
+        assert long >= 9 && long <= 14
+    }
+}
+
+test "a rush of strangers takes a little of each tick, and a player still comes in" {
+    provide { std.tasks.PoolTasks } {
+        let (g, w) = (town(5000, 5000), Diary {})
+        let strangers = Vec.from_fn(200) { i => Bot.new(g, HOME + (i + 20 << 16), i.to_u32() + 100, 1) }
+        let me = Bot.new(g, HOME + (9000 << 16), 1, 1)
+        let (out, most, came): (Vec<Vec<u8>>, u64, u64) = ([], 0, 0)
+        for t in 0..60u64 {
+            let now = 1000 + t * 50
+            for b in mut strangers {
+                // They ask again and again, each time as somebody else, and never come in.
+                if t % 4 == 0 {
+                    let dice: [u8; 32] = [0u8; 32]
+                    std.bytes.store_u64_le_slice(mut dice, 0, b.from + t)
+                    b.s = net.Session.dial(g.porter.server_key(), "test", 1, [1], dice, now)
+                }
+                out.clear()
+                b.s.flush(now, mut out)
+                for p in move out { g.heard(now, b.from, move p) }
+                out = []
+            }
+            if t >= 25 {
+                me.s.flush(now, mut out)
+                for p in move out { g.heard(now, me.from, move p) }
+                out = []
+            }
+            g.step(mut w, mut blank(), now)
+            g.look(now)
+            g.finish(now)
+            // As if the first few used up all the time there is.
+            let before = g.porter.waiting()
+            g.door_left = 1
+            g.door(now)
+            most = std.num.max(most, before - g.porter.waiting())
+            for p in move std.mem.take(mut g.out) {
+                if p.0 == me.from { me.take(now, p.1) } else { strangers[(p.0 - HOME >> 16) - 20].take(now, p.1) }
+            }
+            for v in mut g.guests { for p in move std.mem.take(mut v.out) { if v.from == me.from { me.take(now, p) } } }
+            if came == 0 && me.how() == .Some(GATE_IN) { came = t }
+        }
+        assert most == AT_THE_DOOR && g.porter.waiting() > 300 && came > 0 && came <= 25 + 8
+    }
+}

@@ -1,0 +1,104 @@
+namespace ws
+
+/// A frame as a client sends it, with any first byte.
+fn raw(first: u8, data: [u8]) -> Vec<u8> {
+    let b = std.bytes.Bytes.new()
+    put_frame(mut b, first & 15, data, .Some(0x2a19c4f7))
+    b.set(0, first)
+    b.into_vec()
+}
+fn letters(n: u64) -> Vec<u8> { Vec.from_fn(n) { i => (i * 7 + i / 256).to_u8() } }
+/// What a server's connection makes of `bytes` when they come in pieces of `cut`.
+struct Heard { events: Vec<Event> = [], tx: Vec<u8> = [], phase: Phase = .Open }
+fn hear(bytes: [u8], cut: u64) -> Heard {
+    let c = Conn { id: 7, stage: .Open, ..Conn.new(70000) }
+    let h = Heard {}
+    let at: u64 = 0
+    while at < bytes.len() {
+        let n = std.num.min(cut, bytes.len() - at)
+        let b = std.bytes.Bytes.new()
+        b.push_bytes(c.rest)
+        b.push_bytes(bytes[at..at + n])
+        at += n
+        if !c.deaf { c.feed(b, mut h.events, 1, true, 1000000) }
+        assert c.rest.len() < REST
+    }
+    h.tx = c.tx.view_of().to_vec()
+    h.phase = c.stage
+    h
+}
+fn closed_with(h: Heard) -> u16 {
+    let code: u16 = 0
+    for e in h.events { if e is .Closed { code: k, .. } { code = k } }
+    code
+}
+
+test "messages of every length arrive, whole and in any pieces" {
+    for n in [0u64, 1, 7, 8, 125, 126, 127, 65535, 65536, 70000] {
+        let sent = letters(n)
+        let bytes = raw(0x82, sent)
+        for cut in [std.u64.MAX, 1400, 3, 1] {
+            let h = hear(bytes, cut)
+            assert h.events.len() == 1
+            if h.events[0] is .Message { id, data } { assert id == 7 && data == sent } else { assert false }
+        }
+    }
+}
+test "the masked hello of the standard, and the plain one" {
+    let h = hear([0x81u8, 0x85, 0x37, 0xfa, 0x21, 0x3d, 0x7f, 0x9f, 0x4d, 0x51, 0x58], 100)
+    if h.events[0] is .Text { text, .. } { assert text == "Hello" } else { assert false }
+    let b = std.bytes.Bytes.new()
+    put_frame(mut b, TEXT, b"Hello", .None)
+    assert b.view_of().to_vec() == [0x81u8, 0x05, 0x48, 0x65, 0x6c, 0x6c, 0x6f]
+}
+test "a ping between the pieces of a message is answered first" {
+    let b = raw(0x02, b"one ")
+    b.append_copy(raw(0x89, b"are you there"))
+    b.append_copy(raw(0x00, b"two "))
+    b.append_copy(raw(0x80, b"three"))
+    for cut in 1..60u64 {
+        let h = hear(b, cut)
+        assert h.events.len() == 1 && h.tx.view_of()[2..] == b"are you there"
+        if h.events[0] is .Message { data, .. } { assert data == b"one two three" } else { assert false }
+    }
+}
+test "the example handshake of the standard" { assert accept_of("dGhlIHNhbXBsZSBub25jZQ==") == "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=" }
+test "whoever breaks the rules is closed with the right code" {
+    assert closed_with(hear(raw(0x84, []), 9)) == 1002
+    assert closed_with(hear(raw(0x88, [0x0fu8, 0xa1, 'x']), 9)) == 4001
+    assert closed_with(hear(raw(0x82, letters(70001)), 9999)) == 1009
+    assert closed_with(hear(raw(0x81, [0xc0u8, 0x80]), 9)) == 1007
+    assert closed_with(hear([0x82u8, 0x01, 0x00], 9)) == 1002
+}
+test "addresses of WebSockets" {
+    let none = Url { secure: false, host: "", port: 0, path: "" }
+    let u = Url.parse("ws://127.0.0.1:24700/a?b") ?? none.clone()
+    assert u.host == "127.0.0.1" && u.port == 24700 && u.path == "/a?b" && u.name() == "127.0.0.1:24700"
+    let v = Url.parse("wss://[::1]?x") ?? none
+    assert v.secure && v.host == "[::1]" && v.port == 443 && v.path == "/?x" && v.name() == "[::1]"
+    for bad in ["", "http://a", "ws://", "ws://a:0", "ws://a:65536", "ws://a b", "ws://a/#x", "ws://me@a", "ws://[::1"] { assert Url.parse(bad) is .None }
+}
+test "addresses of callers are read as networks" {
+    assert address("127.0.0.1") == .Some(LOOPBACK) && address(" ::ffff:127.0.0.1 ") == .Some(LOOPBACK)
+    assert address("2001:db8:1:2::1") == address("2001:db8:1:2:ffff::9") && address("2001:db8:1:2::1") != address("2001:db8:1:3::1")
+    assert address("") is .None && address("unknown") is .None && last_address("1.2.3.4, ") is .None && last_address("x, 1.2.3.4") == .Some(of_v4(0x01020304))
+}
+test "speed of reading frames" {
+    provide { std.sys.Host } {
+        for size in [32u64, 200, 1200, 65000] {
+            let b = std.bytes.Bytes.new()
+            for _ in 0..100u32 { put_frame(mut b, BINARY, letters(size), .Some(0x01020304)) }
+            let r = Reader { masked: true, max: 65536 }
+            let n: u64 = 0
+            let took: u64 = 0
+            for _ in 0..1000u32 {
+                let t = std.sys.Clock.now()
+                let at: u64 = 0
+                while r.next(b, mut at) is .Message { data, .. } { n += data.len() }
+                took += std.sys.Clock.now() - t
+            }
+            assert n == size * 100000
+            std.sys.Stdio.eprintln("${size} bytes: ${took / 100000} ns a frame")
+        }
+    }
+}

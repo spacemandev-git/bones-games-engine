@@ -1,0 +1,708 @@
+namespace net
+
+/// A stand-in for the realm's gate: does with packets what engine/realm/DESIGN.md says, and nothing else.
+struct Hall { porter: Porter, here: Vec<Session> = [], route: Vec<u64> = [], hellos: Vec<Vec<u8>> = [], sent: u64 = 0 }
+const SERVER: u64 = 1
+fn seed_of(n: u64) -> [u8; 32] {
+    let b: [u8; 32] = [0u8; 32]
+    std.bytes.store_u64_le_slice(mut b, 0, n)
+    b
+}
+fn hall(limits: Limits) -> Hall { Hall { porter: Porter.new(PorterDesc { game: "test", version: 3, limits }, seed_of(1), seed_of(2)) } }
+fn Hall.take(mut h: Hall, now: u64, from: u64, packet: [u8], mut sea: SimNet) {
+    let id = session_id(packet)
+    for i in 0..h.here.len() {
+        if h.here[i].id != id { continue }
+        if h.here[i].receive(now, packet) && h.here[i].newest() && h.route[i] != from {
+            h.route[i] = from
+            h.here[i].moved(from)
+        }
+        return
+    }
+    match h.porter.answer(now, from, packet) {
+        .Reply(b) => {
+            assert b.len() <= packet.len()
+            sea.send(now, SERVER, from, b)
+        }
+        .Welcome { session, hello } => {
+            h.here.push(session)
+            h.route.push(from)
+            h.hellos.push(hello)
+        }
+        .Drop => {}
+    }
+}
+fn Hall.flush(mut h: Hall, now: u64, mut sea: SimNet) {
+    let out: Vec<Vec<u8>> = []
+    for i in 0..h.here.len() {
+        out.clear()
+        h.here[i].flush(now, mut out)
+        for p in out {
+            assert p.len() <= MTU
+            sea.send(now, SERVER, h.route[i], p)
+        }
+    }
+}
+fn call(seed: u64, now: u64) -> Session { Session.dial(ServerKey.of(seed_of(1)), "test", 3, b"it is me", seed_of(100 + seed), now) }
+fn Session.send(mut s: Session, now: u64, from: u64, mut sea: SimNet) {
+    let out: Vec<Vec<u8>> = []
+    s.flush(now, mut out)
+    for p in out {
+        assert p.len() <= MTU
+        sea.send(now, from, SERVER, p)
+    }
+}
+/// One millisecond step of `step` for one client at address `from`, and the hall.
+fn play(mut h: Hall, mut c: Session, from: u64, mut sea: SimNet, now: u64) {
+    c.send(now, from, mut sea)
+    h.flush(now, mut sea)
+    while sea.arrive(now) is .Some(p) { if p.to == SERVER { h.take(now, p.from, p.data, mut sea) } else if p.to == from { let _ = c.receive(now, p.data) } }
+}
+fn words(n: u64, salt: u64) -> Vec<u8> { [((i * 7 + salt) & 255).to_u8() for i in 0..n] }
+fn reason(s: Session) -> str { if s.state is .Closed(why) { why.clone() } else { "" } }
+
+test "a player gets in, says who they are, and both talk" {
+    let (h, c, sea) = (hall(Limits {}), call(1, 5000), SimNet.new(Weather { latency: 30 }, 1))
+    assert c.tell(9, b"before the door", true)
+    for i in 0..60u64 { play(mut h, mut c, 7, mut sea, 5000 + i * 16) }
+    assert c.state is .Open && c.id != 0 && h.here.len() == 1 && h.here[0].id == c.id && h.hellos[0] == b"it is me"
+    assert h.here[0].mail.len() == 1 && h.here[0].mail[0].call == 9 && h.here[0].mail[0].data == b"before the door" && h.here[0].mail[0].reliable
+    assert h.here[0].tell(4, b"", true) && h.here[0].tell(5, b"hi", false)
+    for i in 60..80u64 { play(mut h, mut c, 7, mut sea, 5000 + i * 16) }
+    assert c.mail.len() == 2 && h.porter.welcomed == 1
+    c.close("bye\nbye")
+    for i in 80..160u64 { play(mut h, mut c, 7, mut sea, 5000 + i * 16) }
+    assert reason(h.here[0]) == "byebye" && h.here[0].gone() && c.gone() && !c.tell(1, b"x", true)
+}
+test "a session's messages survive a bad network, both ways at once" (seed: u64) {
+    let (h, c, sea) = (hall(Limits {}), call(seed, 0), SimNet.new(Weather { latency: 60, jitter: 40, loss: 15.0, repeat: 5.0 }, seed))
+    let r = Rng { state: seed + 5 }
+    let (up, down): (Vec<u64>, Vec<u64>) = ([], [])
+    let (got_up, got_down, loose): (u64, u64, u64) = (0, 0, 0)
+    for t in 0..2500u64 {
+        if t % 20 == 0 && up.len() < 40 {
+            let n = if up.len() == 11 { 60000 } else { r.below(3000) }
+            assert c.tell(1, words(n, up.len()), true)
+            up.push(n)
+        }
+        if h.here.len() > 0 {
+            if t % 20 == 5 && down.len() < 40 {
+                let n = if down.len() == 11 { 300000 } else { r.below(3000) }
+                assert h.here[0].tell(2, words(n, down.len()), true)
+                down.push(n)
+            }
+            if t % 7 == 0 { assert h.here[0].tell(3, words(2500, 9), false) }
+        }
+        play(mut h, mut c, 7, mut sea, t * 16)
+        if h.here.len() > 0 {
+            for m in std.mem.take(mut h.here[0].mail) {
+                assert m.reliable && m.data == words(up[got_up], got_up)
+                got_up += 1
+            }
+        }
+        for m in std.mem.take(mut c.mail) {
+            if m.reliable {
+                assert m.data == words(down[got_down], got_down)
+                got_down += 1
+            } else {
+                assert m.call == 3 && m.data == words(2500, 9)
+                loose += 1
+            }
+        }
+    }
+    assert h.here.len() == 1 && got_up == 40 && got_down == 40 && c.pending() == 0 && h.here[0].pending() == 0
+    assert loose > 60
+    assert c.rtt > 110.0 && c.rtt < 220.0 && c.loss > 0.02 && c.loss < 0.4
+}
+
+/// A hall with one player who is well inside, and everything quiet.
+fn inside(seed: u64) -> (Hall, Session, SimNet) {
+    let (h, c, sea) = (hall(Limits {}), call(seed, 0), SimNet.new(Weather { latency: 20 }, seed))
+    for i in 0..40u64 { play(mut h, mut c, 7, mut sea, i * 16) }
+    assert c.state is .Open && h.here.len() == 1
+    (h, c, sea)
+}
+fn one(mut s: Session, now: u64) -> Vec<u8> {
+    let out: Vec<Vec<u8>> = []
+    s.flush(now, mut out)
+    if out.is_empty() { [] } else { out[0].clone() }
+}
+/// What the door answered; the test stops when it said nothing.
+fn said(move a: Answer) -> Vec<u8> {
+    match a {
+        .Reply(b) => b
+        _ => {
+            assert false
+            []
+        }
+    }
+}
+fn flipped(p: [u8], bit: u64) -> Vec<u8> {
+    let q = p.to_vec()
+    q[bit / 8] = q[bit / 8] ^ (1u32 << (bit % 8).to_u32()).to_u8()
+    q
+}
+
+test "a question with any bit changed, or cut anywhere, opens no door" {
+    let (h, c) = (hall(Limits {}), call(1, 0))
+    let first = one(mut c, 0)
+    let cookie = said(h.porter.answer(0, 7, first))
+    assert first.len() == 256 && cookie.len() == 33 && cookie[0] == COOKIE
+    for bit in 0..cookie.len() * 8 {
+        // A wrong cookie only leads to another question and another cookie.
+        if bit < 72 { assert !c.receive(1, flipped(cookie, bit)) }
+    }
+    for n in 0..cookie.len() { assert !c.receive(1, cookie[0..n]) }
+    assert c.receive(1, cookie)
+    let asked = one(mut c, 1)
+    assert asked[0] == ASK && asked != first
+    for bit in 0..2048u64 {
+        // Those with a good cookie cost keys, and only so many are let in per second.
+        match h.porter.answer(2 + bit, 7, flipped(asked, bit)) {
+            .Reply(b) => { assert b.len() < 256 && (b[0] == COOKIE || b[0] == REFUSE) }
+            .Welcome { .. } => { assert false }
+            .Drop => {}
+        }
+    }
+    for n in 0..256u64 { assert h.porter.answer(2, 7, asked[0..n]) is .Drop }
+    // The address is part of the cookie, and so is the time.
+    for w in [(3000u64, 8u64), (20000, 7), (40000, 7)] {
+        let b = said(h.porter.answer(w.0, w.1, asked))
+        assert b[0] == COOKIE
+    }
+    let answer = said(h.porter.answer(3000, 7, asked))
+    assert answer[0] == ANSWER && answer.len() <= 256
+    for bit in 0..answer.len() * 8 { assert !c.receive(3, flipped(answer, bit)) && c.state is .Greeting && c.id == 0 }
+    for n in 0..answer.len() { assert !c.receive(3, answer[0..n]) }
+    assert c.receive(3, answer) && !c.receive(3, answer)
+    let hello = one(mut c, 4)
+    for bit in 0..hello.len() * 8 { assert h.porter.answer(3005, 7, flipped(hello, bit)) is .Drop }
+    for n in 0..hello.len() { assert h.porter.answer(3005, 7, hello[0..n]) is .Drop }
+    assert h.porter.answer(3005, 7, hello) is .Welcome { .. }
+    // Nobody gets in twice.
+    assert h.porter.answer(3006, 7, hello) is .Drop && h.porter.answer(3006, 7, asked) is .Drop && h.porter.welcomed == 1
+    // Nor with the keys that are left at the door afterwards: none.
+    let nobody = Session.serve(c.id, [0u8; 32], [0u8; 32], [0u64; 2], Limits {}, 0)
+    assert h.porter.answer(3007, 7, nobody.raw([HELLO, 1, 0, 65])) is .Drop
+}
+test "what was never said is not believed: changed, cut and repeated packets" (seed: u64) {
+    let (h, c, sea) = inside(seed)
+    assert c.tell(1, words(40, 1), true) && c.tell(2, words(30, 2), false)
+    let p = one(mut c, 700)
+    let bad = h.here[0].refused
+    for bit in 0..p.len() * 8 { assert !h.here[0].receive(701, flipped(p, bit)) }
+    for n in 0..p.len() { assert !h.here[0].receive(701, p[0..n]) }
+    let long = p.clone()
+    long.push(0)
+    assert !h.here[0].receive(701, long) && h.here[0].mail.is_empty() && h.here[0].refused == bad + p.len() * 9 + 1
+    assert h.here[0].receive(701, p) && h.here[0].newest() && !h.here[0].receive(702, p) && !h.here[0].newest() && h.here[0].mail.len() == 2
+    // Everything that was ever said, said again by a stranger.
+    let heard: Vec<Vec<u8>> = [p]
+    for i in 0..1500u64 {
+        let _ = c.tell(3, [(i & 255).to_u8()], false)
+        let q = one(mut c, 710 + i)
+        assert h.here[0].receive(710 + i, q)
+        heard.push(q)
+        if i % 100 == 0 { assert c.receive(710 + i, one(mut h.here[0], 710 + i)) }
+    }
+    h.here[0].mail.clear()
+    for q in heard { assert !h.here[0].receive(3000, q) }
+    assert h.here[0].mail.is_empty()
+    // What we say ourselves does not come back to us either.
+    for q in heard { assert !c.receive(3000, q) }
+    let _ = sea.sent
+}
+test "packets that overtake each other all count, each once" (seed: u64) {
+    let (h, c, _) = inside(seed)
+    let r = Rng { state: seed }
+    let bag: Vec<Vec<u8>> = []
+    for i in 0..500u64 {
+        let _ = c.tell(3, [(i & 255).to_u8(), (i >> 8).to_u8()], false)
+        bag.push(one(mut c, 700))
+    }
+    for i in 0..500u64 {
+        let k = i + r.below(500 - i)
+        let q = bag[k].clone()
+        bag[k] = bag[i].clone()
+        bag[i] = q
+    }
+    for q in bag { assert h.here[0].receive(1400, q) && !h.here[0].receive(1400, q) }
+    let seen: Vec<bool> = Vec.filled(500, false)
+    for m in h.here[0].mail { seen[m.data[0].to_u64() + m.data[1].to_u64() * 256] = true }
+    assert h.here[0].mail.len() == 500 && !seen.contains(false)
+}
+test "a player learns why the door stays shut" {
+    let sea = SimNet.new(Weather { latency: 20 }, 1)
+    let h = hall(Limits {})
+    let key = ServerKey.of(seed_of(1))
+    let e = seed_of(50)
+    let callers = [
+        Session.dial(key, "test", 2, b"", e, 0), Session.dial(key, "test", 4, b"", e, 0), Session.dial(key, "other", 3, b"", e, 0)
+        Session.dial(ServerKey.of(seed_of(9)), "test", 3, b"", e, 0), Session.dial(key, "test", 3, zeros(1025), e, 0)
+    ]
+    let why = [
+        "This server runs version 3 and you have version 2. Update the game."
+        "This server still runs version 3 and you have version 4. Try again later."
+        "This server runs test, another game."
+        "The server there is not the one this game knows: its key is another."
+        "The login is 1025 bytes long; up to 1024 can be sent."
+    ]
+    for k in 0..5u64 {
+        for i in 0..90u64 { play(mut h, mut callers[k], 7, mut sea, i * 16) }
+        assert reason(callers[k]) == why[k] && callers[k].gone()
+    }
+    assert h.here.is_empty() && h.porter.welcomed == 0
+    // A later version of the protocol may look different after byte 33.
+    let new = call(1, 0)
+    let q = one(mut new, 0)
+    q[1] = 2
+    let b = said(h.porter.answer(0, 7, q))
+    assert b.len() == 10
+    // One such word could be anyone's: it takes three.
+    let c = call(1, 0)
+    let _ = one(mut c, 0)
+    assert c.receive(1, b) && c.receive(2, b) && c.state is .Greeting && c.receive(3, b)
+    assert reason(c) == "The server speaks another version of the engine's protocol. Update the game."
+    // Nobody there at all.
+    let lone = call(2, 0)
+    let sent: u64 = 0
+    for i in 0..1100u64 { if !one(mut lone, i * 10).is_empty() { sent += 1 } }
+    assert reason(lone) == "The server does not answer." && sent > 4 && sent < 12
+    // A server that turns somebody away after reading the hello.
+    let c2 = call(3, 0)
+    for i in 0..80u64 {
+        play(mut h, mut c2, 7, mut sea, 9000 + i * 16)
+        if h.here.len() == 1 && !(h.here[0].state is .Closed(_)) { h.here[0].close("You are not on the list.") }
+    }
+    assert reason(c2) == "You are not on the list." && h.here[0].gone()
+}
+test "clocks may jump on either side" (seed: u64) {
+    let (h, c, sea) = inside(seed)
+    let r = Rng { state: seed + 1 }
+    let (a, b): (u64, u64) = (10000000, 90000000)
+    let told: u64 = 0
+    let got: u64 = 0
+    for i in 0..3000u64 {
+        a += 16
+        b += 16
+        if r.below(300) == 0 { a = r.below(200000000) }
+        if r.below(300) == 0 { b = r.below(200000000) }
+        if i % 10 == 0 && i < 2700 {
+            assert c.tell(1, words(100, told), true)
+            told += 1
+        }
+        let out: Vec<Vec<u8>> = []
+        c.flush(a, mut out)
+        for p in out { sea.send(i * 16, 7, SERVER, p) }
+        out.clear()
+        h.here[0].flush(b, mut out)
+        for p in out { sea.send(i * 16, SERVER, 7, p) }
+        while sea.arrive(i * 16) is .Some(p) { if p.to == SERVER { assert h.here[0].receive(b, p.data) } else { assert c.receive(a, p.data) } }
+        for m in std.mem.take(mut h.here[0].mail) {
+            assert m.data == words(100, got)
+            got += 1
+        }
+    }
+    assert c.state is .Open && h.here[0].state is .Open && got == told
+}
+test "whoever only knocks takes no room, and a player still gets in" {
+    // games/session_cost does the same with 10,000 and the usual limits.
+    let h = Hall { porter: Porter.new(PorterDesc { game: "test", version: 3, half_open: 64, per_second: 100 }, seed_of(1), seed_of(2)) }
+    // Forged senders: a cookie each, and nothing is kept.
+    for i in 0..10000u64 {
+        let q = zeros(256)
+        q[0] = ASK
+        q[1] = SESSION_PROTOCOL
+        std.bytes.store_u64_le_slice(mut q, 26, i)
+        let b = said(h.porter.answer(i / 10, (100 + i) << 16, q))
+        assert b[0] == COOKIE
+    }
+    for g in h.porter.guests { assert g is .None }
+    // Real addresses that go as far as they can and then say nothing more. So many a second are served, the rest is dropped.
+    let answers: u64 = 0
+    for i in 0..400u64 {
+        let c = call(1000 + i, 0)
+        let b = said(h.porter.answer(1000 + i * 2, (100 + i) << 16, one(mut c, 0)))
+        assert c.receive(0, b)
+        if h.porter.answer(1000 + i * 2, (100 + i) << 16, one(mut c, 1)) is .Reply(b2) { if b2[0] == ANSWER { answers += 1 } }
+    }
+    assert answers >= 170 && answers <= 185 && h.porter.guests.len() == 64 && h.here.is_empty()
+    for g in h.porter.guests { assert g is .Some(_) }
+    let (c, sea) = (call(1, 2000), SimNet.new(Weather { latency: 50 }, 1))
+    for i in 0..60u64 { play(mut h, mut c, 7, mut sea, 2000 + i * 16) }
+    assert c.state is .Open
+}
+test "keys are renewed on the way, also when packets get lost" (seed: u64) {
+    let (h, c, sea) = inside(seed)
+    sea.weather = Weather { latency: 30, jitter: 60, loss: 20.0, repeat: 10.0 }
+    let first = (c.out_key, c.in_key)
+    let (told, got, changes): (u64, u64, u64) = (0, 0, 0)
+    for i in 0..4000u64 {
+        // Each side's key grows old at once, so both go on as fast as they may.
+        c.out_born = 0
+        h.here[0].out_born = 0
+        if c.out_from > 0 && c.out_from == c.seq - 1 { changes += 1 }
+        if i % 5 == 0 && i < 3500 {
+            assert c.tell(1, words(200, told), true) && h.here[0].tell(1, words(200, told), true)
+            told += 1
+        }
+        play(mut h, mut c, 7, mut sea, 1000 + i * 16)
+        for m in std.mem.take(mut h.here[0].mail) {
+            assert m.data == words(200, got)
+            got += 1
+        }
+    }
+    assert got == told
+    assert changes > 100 && c.out_key != first.0 && c.in_key != first.1
+    for i in 0..told { assert c.mail[i].data == words(200, i) }
+    assert h.here[0].old_key is .None || h.here[0].pace.ms <= h.here[0].in_born + 5016
+}
+test "a packet sealed before the keys changed may still come late, for a while" {
+    let (h, c, _) = inside(4)
+    let _ = c.tell(1, b"late", false)
+    let late = one(mut c, 700)
+    let _ = c.tell(1, b"later", false)
+    let later = one(mut c, 700)
+    c.out_born = 0
+    let _ = c.tell(1, b"new", false)
+    let new = one(mut c, 700)
+    assert late[0] == EVEN && later[0] == EVEN && new[0] == ODD
+    // A forged change of keys changes nothing.
+    assert !h.here[0].receive(701, flipped(late, 0)) && !h.here[0].in_odd
+    assert h.here[0].receive(701, new) && h.here[0].in_odd && h.here[0].receive(702, late) && !h.here[0].receive(703, late)
+    for k in 0..8u64 { let _ = one(mut h.here[0], 710 + k * 1000) }
+    assert h.here[0].old_key is .None && !h.here[0].receive(9000, later)
+}
+test "numbers of packets and places in the line go on beyond 32 bits" (seed: u64) {
+    let (h, c, sea) = inside(seed)
+    sea.weather = Weather { latency: 30, jitter: 40, loss: 10.0, repeat: 5.0 }
+    let (n, at) = (0x100000000u64 - 300, 0x100000000u64 - 150000)
+    c.seq = n
+    h.here[0].seen = n - 1
+    h.here[0].floor = n - 1
+    c.base = at
+    c.next = at
+    h.here[0].want = at
+    let got: u64 = 0
+    for i in 0..2200u64 {
+        if i % 4 == 0 && i < 1600 { assert c.tell(1, words(1000, i / 4), true) }
+        play(mut h, mut c, 7, mut sea, 1000 + i * 16)
+        for m in std.mem.take(mut h.here[0].mail) {
+            assert m.data == words(1000, got)
+            got += 1
+        }
+    }
+    assert got == 400 && c.seq > 0x100000000 && c.base > 0x100000000 && c.pending() == 0
+}
+test "a player who drops out and comes back from another address loses nothing" (seed: u64) {
+    let (h, c, sea) = inside(seed)
+    sea.weather = Weather { latency: 40, jitter: 10, loss: 3.0 }
+    let (told, got_up, got_down): (u64, u64, u64) = (0, 0, 0)
+    let from: u64 = 7
+    let quiet: u64 = 0
+    for i in 0..3000u64 {
+        let now = 1000 + i * 16
+        // Eight seconds without a network, then a new address.
+        let cut = i >= 600 && i < 1100
+        if i == 1100 {
+            from = 99
+            c.moved()
+        }
+        if i % 6 == 0 && i < 2400 {
+            assert c.tell(1, words(300, told), true) && h.here[0].tell(2, words(300, told), true)
+            told += 1
+        }
+        let _ = h.here[0].tell(3, zeros(1500), false)
+        let before = h.here[0].bytes_out
+        if cut {
+            let lost: Vec<Vec<u8>> = []
+            c.flush(now, mut lost)
+            h.here[0].flush(now, mut lost)
+            while sea.arrive(now) is .Some(_) {}
+        } else { play(mut h, mut c, from, mut sea, now) }
+        if i >= 800 && i < 1100 { quiet += h.here[0].bytes_out - before }
+        for m in std.mem.take(mut h.here[0].mail) {
+            assert m.data == words(300, got_up)
+            got_up += 1
+        }
+        for m in std.mem.take(mut c.mail) {
+            if m.reliable {
+                assert m.data == words(300, got_down)
+                got_down += 1
+            }
+        }
+    }
+    assert h.here.len() == 1 && h.route[0] == 99 && h.porter.welcomed == 1 && got_up == told && got_down == told
+    // Hardly anything is sent to somebody who is not there.
+    assert quiet < 400
+    // Too long, and it is over, on both sides and with a reason.
+    for i in 0..2000u64 {
+        let _ = one(mut c, 60000 + i * 16)
+        let _ = one(mut h.here[0], 60000 + i * 16)
+    }
+    assert reason(c) == "Nothing was heard for 20 seconds: the connection is lost." && h.here[0].gone()
+}
+test "a copied packet cannot point the server at a stranger" {
+    let (h, c, sea) = inside(3)
+    let line = words(200000, 1)
+    // Somebody on the way is quicker than the player and sends their packet from the address of a victim.
+    let p = one(mut c, 2000)
+    assert p.len() > 0
+    h.take(2000, 666, p, mut sea)
+    assert h.route[0] == 666 && h.here[0].tell(1, line, true)
+    let (sent, now) = (0u64, 2000u64)
+    for _ in 0..60u64 {
+        now += 16
+        let out: Vec<Vec<u8>> = []
+        h.here[0].flush(now, mut out)
+        for q in out { sent += q.len() }
+    }
+    assert sent > 0 && sent <= p.len() * 3
+    // The player's next word brings everything back.
+    for i in 0..300u64 { play(mut h, mut c, 7, mut sea, now + i * 16) }
+    assert h.route[0] == 7 && h.here[0].dare is .None && c.mail.len() == 1 && c.mail[0].data == line
+}
+/// Seals `inside` as if `c` had said it.
+fn forge(mut c: Session, inside: [u8]) -> Vec<u8> {
+    let g = Page { b: [0u8; 1175] }
+    g.bytes(inside)
+    let out: Vec<Vec<u8>> = []
+    c.post(0, g, Trip { n: 0, at: 0, size: 0, from: 0, len: 0, told: 0 }, false, mut out)
+    out[0].clone()
+}
+test "a player with real keys and bad manners cannot stop the server or fill its memory" (seed: u64) {
+    let (h, c, _) = inside(seed)
+    let r = Rng { state: seed + 77 }
+    for k in 0..6000u64 {
+        let g: Vec<u8> = []
+        // Half noise, half items that look right.
+        while g.len() < 1100 && r.below(12) > 0 {
+            let kind = 1 + r.below(10)
+            g.push(kind.to_u8())
+            if kind == 2 {
+                g.push_u32_le(((h.here[0].want + r.below(70000)) & 0xffffffff).to_u32())
+                let n = r.below(200)
+                g.push_u16_le(n.to_u16())
+                for _ in 0..n { g.push((r.next() & 255).to_u8()) }
+            } else if kind == 4 {
+                g.push_u16_le(r.below(50).to_u16())
+                g.push(63)
+                g.push(64)
+                g.push_u16_le(1)
+                g.push_u16_le(1)
+                g.push(1)
+            } else { for _ in 0..r.below(20) { g.push((r.next() & 255).to_u8()) } }
+        }
+        g.truncate(1175)
+        let _ = h.here[0].receive(1000 + k, forge(mut c, g))
+        let s = h.here[0].build.len() + h.here[0].held + h.here[0].unread
+        assert s <= 262144 + 131072 && h.here[0].pieces.len() <= 256 && h.here[0].halves.len() <= 2
+        let _ = one(mut h.here[0], 1000 + k)
+        // Nobody reads the mail.
+        if h.here[0].state is .Closed(_) {
+            let n = inside(seed + k)
+            h = move n.0
+            c = move n.1
+        }
+    }
+}
+test "a message over the limit ends the session with a reason" {
+    let (h, c, sea) = inside(1)
+    assert !c.tell(1, zeros(65537), true) && c.tell(1, zeros(65536), true) && !c.tell(1, zeros(65537), false)
+    for i in 0..100u64 { play(mut h, mut c, 7, mut sea, 1000 + i * 16) }
+    assert h.here[0].mail.len() == 1
+    // A client that does not keep to it.
+    c.most = 1000000
+    assert c.tell(1, zeros(70000), true)
+    for i in 100..200u64 { play(mut h, mut c, 7, mut sea, 1000 + i * 16) }
+    assert reason(c) == "A message of 70000 bytes came; up to 65536 are allowed." && reason(c) == reason(h.here[0])
+}
+test "mail that nobody reads holds the sender up, and nothing is lost" {
+    let (h, c, sea) = inside(1)
+    for k in 0..40u64 { assert c.tell(1, words(20000, k), true) }
+    for i in 0..600u64 { play(mut h, mut c, 7, mut sea, 1000 + i * 16) }
+    let n = h.here[0].mail.len()
+    assert n >= 8 && n <= 13 && c.pending() > 500000 && c.state is .Open
+    let got: u64 = 0
+    for i in 600..3000u64 {
+        play(mut h, mut c, 7, mut sea, 1000 + i * 16)
+        for m in std.mem.take(mut h.here[0].mail) {
+            assert m.data == words(20000, got)
+            got += 1
+        }
+    }
+    assert got == 40 && c.pending() == 0
+}
+/// A line that carries `rate` bytes a millisecond, 40 ms long each way, with room for `room` waiting bytes; what comes on top is lost.
+struct Pipe { rate: u64, room: u64, free_at: u64 = 0, on_the_way: Vec<(u64, u64, Vec<u8>)> = [], lost: u64 = 0, sent: u64 = 0, longest: u64 = 0 }
+fn Pipe.put(mut l: Pipe, now: u64, who: u64, p: [u8]) {
+    let begins = std.num.max(l.free_at, now * 1000)
+    let waits = (begins - now * 1000) / 1000
+    l.sent += 1
+    if waits * l.rate > l.room {
+        l.lost += 1
+        return
+    }
+    l.longest = std.num.max(l.longest, waits)
+    l.free_at = begins + p.len() * 1000 / l.rate
+    l.on_the_way.push((l.free_at / 1000 + 40, who, p.to_vec()))
+}
+test "a narrow line is filled, shared, and not flooded" {
+    // 200 KB/s and a quarter of a second of queue, for two downloads at once. The way back is wide.
+    let l = Pipe { rate: 200, room: 50000 }
+    let (h, c, _) = inside(1)
+    let (h2, c2, _) = inside(2)
+    let got: [u64; 2] = [0u64, 0]
+    let out: Vec<Vec<u8>> = []
+    for i in 0..1250u64 {
+        let now = 1000 + i * 16
+        while h.here[0].pending() < 400000 { assert h.here[0].tell(1, zeros(50000), true) }
+        while h2.here[0].pending() < 400000 { assert h2.here[0].tell(1, zeros(50000), true) }
+        out.clear()
+        h.here[0].flush(now, mut out)
+        for p in out { l.put(now, 0, p) }
+        out.clear()
+        h2.here[0].flush(now, mut out)
+        for p in out { l.put(now, 1, p) }
+        let due: u64 = 0
+        while due < l.on_the_way.len() && l.on_the_way[due].0 <= now {
+            let a = l.on_the_way[due]
+            let _ = if a.1 == 0 { c.receive(now, a.2) } else { c2.receive(now, a.2) }
+            due += 1
+        }
+        l.on_the_way.drop_front(due)
+        got[0] += c.mail.len() * 50000
+        got[1] += c2.mail.len() * 50000
+        c.mail.clear()
+        c2.mail.clear()
+        out.clear()
+        c.flush(now, mut out)
+        for p in out { let _ = h.here[0].receive(now, p) }
+        out.clear()
+        c2.flush(now, mut out)
+        for p in out { let _ = h2.here[0].receive(now, p) }
+    }
+    // 20 seconds at 200 KB/s are 4 MB.
+    assert got[0] + got[1] > 3000000
+    assert got[0] * 3 > got[1] && got[1] * 3 > got[0]
+    assert l.lost * 20 < l.sent
+}
+test "a player cannot vouch for an address where they hear nothing" {
+    let (h, c, sea) = inside(5)
+    assert h.here[0].tell(1, zeros(500000), true)
+    // They write with a stranger's address and claim to have everything the server can have sent there.
+    let sent: u64 = 0
+    let came: u64 = 0
+    for i in 0..200u64 {
+        let now = 2000 + i * 16
+        let top = h.here[0].seq - 1
+        let g: Vec<u8> = [HAVE]
+        g.push_u32_le(top.to_u32())
+        g.push(0)
+        g.push(0)
+        g.push_u16_le(900)
+        let p = c.raw(g)
+        came += p.len()
+        h.take(now, 666, p, mut sea)
+        let out: Vec<Vec<u8>> = []
+        h.here[0].flush(now, mut out)
+        for q in out { sent += q.len() }
+    }
+    assert h.route[0] == 666 && sent > 0 && sent <= came * 3
+}
+test "hours on a slow line, with a new address every few minutes, lose nothing" (seed: u64) {
+    let (h, c, sea) = (hall(Limits {}), call(seed, 0), SimNet.new(Weather { latency: 500, jitter: 300, loss: 8.0 }, seed))
+    let r = Rng { state: seed + 5 }
+    let (up, down, got_up, got_down, loose): (u64, u64, u64, u64, u64) = (0, 0, 0, 0, 0)
+    let (from, until, moves, worst): (u64, u64, u64, u64) = (7, 60000, 0, 0)
+    // Four hours, in steps of 50 ms.
+    for k in 0..288000u64 {
+        let now = k * 50
+        if now >= until {
+            from += 1
+            moves += 1
+            until = now + 20000 + r.below(600000)
+        }
+        // For five seconds in every twenty minutes, two addresses take turns.
+        let here = if now % 1200000 > 1195000 && k % 2 == 0 { from + 1000000 } else { from }
+        if k % 40 == 0 && now < 14340000 {
+            assert c.tell(1, words(40, up), true)
+            up += 1
+            if h.here.len() > 0 {
+                assert h.here[0].tell(2, words(300, down), true)
+                down += 1
+            }
+        }
+        if h.here.len() > 0 && k % 2 == 0 { let _ = h.here[0].tell(3, words(400, 1), false) }
+        play(mut h, mut c, here, mut sea, now)
+        assert h.here.len() < 2 && reason(c).is_empty()
+        if h.here.is_empty() { continue }
+        for m in std.mem.take(mut h.here[0].mail) {
+            assert m.data == words(40, got_up)
+            got_up += 1
+        }
+        for m in std.mem.take(mut c.mail) {
+            if m.reliable {
+                assert m.data == words(300, got_down)
+                got_down += 1
+            } else { loose += 1 }
+        }
+        worst = std.num.max(worst, std.num.max(up - got_up, down - got_down))
+    }
+    assert moves > 25 && c.state is .Open && h.here[0].state is .Open && got_up == up && got_down == down
+    // Nothing waited longer than half a minute, and most of the 144,000 loose ones came.
+    assert worst <= 15 && loose > 100000
+}
+test "a line slower than our patience is measured all the same" (seed: u64) {
+    // Slow from the start, and slow all of a sudden.
+    for start in [20u32, 1500] {
+        let (h, c, sea) = (hall(Limits {}), call(seed, 0), SimNet.new(Weather { latency: start, jitter: 20 }, seed))
+        let (up, down): (u64, u64) = (0, 0)
+        // How much seems lost only falls once the way is known, for nothing really is.
+        let (ours, theirs): (f32, f32) = (1.0, 1.0)
+        for k in 0..2400u64 {
+            if k == 400 { sea.weather.latency = 1500 }
+            if k % 20 == 0 {
+                assert c.tell(1, words(100, 1), true)
+                if h.here.len() > 0 { assert h.here[0].tell(2, words(100, 1), true) }
+            }
+            play(mut h, mut c, 7, mut sea, k * 50)
+            up += std.mem.take(mut c.mail).len()
+            if h.here.len() > 0 { down += std.mem.take(mut h.here[0].mail).len() }
+            if k >= 1000 {
+                assert c.loss <= ours && h.here[0].loss <= theirs
+                ours = c.loss
+                theirs = h.here[0].loss
+            }
+        }
+        assert c.state is .Open && c.rtt > 2800.0 && c.rtt < 3400.0 && h.here[0].rtt > 2800.0 && h.here[0].rtt < 3400.0
+        // One a second, and those of the last seconds are still on the way.
+        assert up >= 105 && down >= 110
+    }
+}
+test "news waits for a packet that goes anyway, and nobody takes that for a loss" (seed: u64) {
+    // Up and down 40 ms each. The server speaks every second tick, the player in every one.
+    let (h, c) = (hall(Limits {}), call(seed, 0))
+    let sea = SimNet.new(Weather { latency: 40 }, seed)
+    let (from, begun): (u64, u64) = (0, 0)
+    for now in 0..12000u64 {
+        if now % 50 == seed % 50 {
+            if c.state is .Open { let _ = c.tell(7, b"inputs", false) }
+            c.send(now, 2, mut sea)
+        }
+        if now % 50 == 0 {
+            if now % 100 == 0 { for s in mut h.here { let _ = s.tell(8, b"a picture", false) } }
+            h.flush(now, mut sea)
+        }
+        while sea.arrive(now) is .Some(p) { if p.to == SERVER { h.take(now, p.from, p.data, mut sea) } else { let _ = c.receive(now, p.data) } }
+        if now == 2000 {
+            begun = h.here[0].packets_out
+            from = h.here[0].packets_in
+        }
+    }
+    let (told, heard) = (h.here[0].packets_out - begun, h.here[0].packets_in - from)
+    assert heard >= 198 && told >= 99 && told <= 105
+    assert h.here[0].loss == 0.0 && c.loss == 0.0
+    // Both know the way's 80 ms, and at most a tick on top until it is read.
+    assert c.rtt >= 75.0 && c.rtt <= 140.0 && h.here[0].rtt >= 75.0 && h.here[0].rtt <= 140.0
+}
