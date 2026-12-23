@@ -1,0 +1,95 @@
+namespace ui
+
+fn two_tables() -> (Vec<u8>, Vec<u8>) {
+    let d = base64(PICTURES)
+    let n = 4 + at32(d, 0)
+    (d[4..n].to_vec(), d[n..d.len()].to_vec())
+}
+fn set32(mut d: Vec<u8>, at: u64, v: u32) { for k in 0..4u64 { d[at + k] = (v >> (24 - k.to_u32() * 8) & 255).to_u8() } }
+
+test "pictures: every index format and picture format is found, with its place" {
+    let (list, all) = two_tables()
+    for (g, form, wide) in [(1u32, 17u32, 1u32), (2, 17, 2), (3, 19, 3), (4, 19, 3), (5, 18, 5), (6, 18, 6), (7, 17, 7), (9, 17, 9), (10, 19, 10), (12, 19, 10)] {
+        let .Some(s) = picture_spot(list, all.len(), g) else {
+            dbg("no place for glyph $g")
+            assert false
+            return
+        }
+        assert s.form == form && s.wide == 64.0 && s.high == 100.0
+        let .Some((png, left, top)) = picture_in(all[s.from..s.from + s.size], s) else {
+            dbg("no picture for glyph $g")
+            assert false
+            return
+        }
+        assert left == -1.0 && top == wide.to_f32()
+        assert b32(png, 16) == wide && b32(png, 20) == 2
+        assert plain_png(png) == .Some(png.clone())
+    }
+    for g in [0u32, 8, 11, 13, 70000] { assert picture_spot(list, all.len(), g).is_none() }
+}
+test "pictures: numbers that point outside find nothing" {
+    let (list, all) = two_tables()
+    // Cut anywhere, a table gives a picture that is whole or none.
+    let (found, outside) = (0u32, 0u32)
+    for g in 1..13u32 {
+        for n in 0..list.len() { if picture_spot(list[0..n], all.len(), g) is .Some(s) { if s.from + s.size <= all.len() { found += 1 } else { outside += 1 } } }
+        for n in 0..all.len() { if picture_spot(list, n, g) is .Some(s) { if s.from + s.size <= n { found += 1 } else { outside += 1 } } }
+    }
+    assert found > 0 && outside == 0
+    // Any four bytes of the list at their largest, and just above zero.
+    for v in [0xffffffffu32, 0x7fffffff, 1] {
+        for i in 0..list.len() - 3 {
+            let bad = list.clone()
+            set32(mut bad, i, v)
+            for g in 1..13u32 { let _ = picture_png(bad, all, g) }
+        }
+    }
+}
+test "pictures: a PNG goes on only when it is as large as it says" {
+    let (list, all) = two_tables()
+    let png = picture_png(list, all, 9) ?? []
+    assert png.len() > 60
+    for n in 0..png.len() { assert plain_png(png[0..n]).is_none() }
+    // Wider or higher than its pixels, or too large at all.
+    for (at, v) in [(16u64, 10u32), (20, 3), (16, 0), (20, 513), (16, 0x80000001)] {
+        let bad = png.clone()
+        set32(mut bad, at, v)
+        assert plain_png(bad).is_none()
+    }
+    // Pixels that unpack to far more than the header allows, a million bytes in one thousand.
+    let zeros: Vec<u8> = Vec.filled(1000000, 0u8)
+    let bomb = std.compress.deflate.deflate_zlib(zeros)
+    let bad = png[0..33 + 18 + 13].to_vec()
+    put32(mut bad, bomb.len().to_u32())
+    for b in b"IDAT" { bad.push(b) }
+    for b in bomb { bad.push(b) }
+    put32(mut bad, 0)
+    for b in png[png.len() - 12..png.len()] { bad.push(b) }
+    assert plain_png(bad).is_none()
+    // What the pixels do not need is left out: here a text.
+    let more = png[0..33].to_vec()
+    put32(mut more, 3)
+    for b in b"zTXtabc1234" { more.push(b) }
+    for b in png[33..png.len()] { more.push(b) }
+    assert plain_png(more) == .Some(png.clone())
+}
+test "pictures: a font without outlines is only good for its pictures" {
+    let f = write_sfnt(0x00010000, [(0x68656164u32, Vec.filled(54, 0u8)), (0x68686561, Vec.filled(36, 0u8)), (0x6d617870, [0u8, 1, 0, 0, 0, 20]), (0x686d7478, Vec.filled(80, 1u8)),
+        (0x636d6170, [0u8, 0, 0, 1, 0, 3, 0, 1, 0, 0, 0, 12, 0, 4, 0, 24, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0xff, 0xff, 0, 0, 0xff, 0xff, 0, 1, 0, 0]), (CBLC, two_tables().0)])
+    assert Font.parse("t", f.clone()).is_err()
+    match Font.read("t", f, true) {
+        .Ok(x) => {
+            assert x.spots_end - x.spots == two_tables().0.len() && x.cap == 0.7
+            for g in 0..80u32 { if g < 20 { assert x.outline(g).pts.is_empty() } }
+        }
+        .Err(e) => {
+            dbg(e)
+            assert false
+        }
+    }
+}
+test "pictures: at half size colours stay clean at the edge" {
+    // Red that covers beside green that does not, over three columns and one row.
+    let px: Vec<u8> = [200, 0, 0, 255, 0, 200, 0, 0, 10, 20, 30, 128]
+    assert halved(px, 3, 1) == [200u8, 0, 0, 128, 10, 20, 30, 128]
+}

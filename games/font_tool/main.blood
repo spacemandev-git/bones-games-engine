@@ -2,15 +2,17 @@
 namespace font_tool
 
 const HELP: str = """
-font show FONT.ttf
+font show FONT.ttf [--face N]
     what the font is, how large, and what it says about its licence
-font cut IN.ttf OUT.ttf --text FILE… --range A-B… --script NAME… [--feature TAG…] [--name NAME]
+font cut IN.ttf OUT.ttf --text FILE… --range A-B… --script NAME… [--feature TAG…] [--name NAME] [--face N] [--beside FONT…]
     OUT.ttf holds only what these characters can need. Any of the three may be given, more than once and together:
     --text     every character in these files: the texts of the game, in every language it speaks, as they are (.json, .txt, .blood …)
     --range    characters by number: 20-7e, U+0400-04FF, 20ac
     --script   whole scripts, by their four letters or their name: Latn, Arabic, Deva; digits and punctuation come with them
     --feature  features of the font that the game turns on by itself, such as smcp; those of normal shaping are always kept
     --name     a new name for the font, when its licence asks for one
+    --face     which font of a collection, a .ttc file: 0 is the first; "font show" lists them
+    --beside   the other fonts of the game: characters that one of them has are not reported as missing
 Letters that players may type have to be in it too: give --script for those. A letter outside comes from the next font that has it, or as a box.
 Give --range 20-7e as well: words put together in code and capitals made by TextStyle.upper stand in no text file. Digits are always kept.
 Japanese, Chinese, Korean: use --text. --script Jpan, Hans, Hant and Kore keep thousands of letters and save little.
@@ -26,7 +28,7 @@ pub fn main() -> u8 {
     provide { std.sys.Host } {
         let a = std.os.args()
         try {
-            if a.len() == 2 && a[0] == "show" { show(a[1])? } else if a.len() >= 3 && a[0] == "cut" { cut(a)? } else {
+            if a.len() >= 2 && a[0] == "show" { show(a[1..a.len()])? } else if a.len() >= 3 && a[0] == "cut" { cut(a)? } else {
                 say(HELP.trim())
                 return if a.len() == 0 || a[0] == "help" { 0 } else { 2 }
             }
@@ -39,18 +41,18 @@ pub fn main() -> u8 {
 }
 
 /// What `font cut` was asked for.
-struct Wish { texts: Vec<str> = [], ranges: Vec<str> = [], scripts: Vec<str> = [], features: Vec<str> = [], name: str = "" }
+struct Wish { texts: Vec<str> = [], ranges: Vec<str> = [], scripts: Vec<str> = [], features: Vec<str> = [], beside: Vec<str> = [], name: str = "", face: str = "" }
 fn wish(a: [str]) -> Wish fails { Stop } {
     let w = Wish {}
     let kind = ""
     for t in a {
         if t.starts_with("--") {
             kind = t.clone()
-            if !one_of(kind, "--text --range --script --feature --name") { fail Stop { why: "there is no $kind; there are --text, --range, --script, --feature and --name" } }
+            if !one_of(kind, "--text --range --script --feature --name --face --beside") { fail Stop { why: "there is no $kind; there are --text, --range, --script, --feature, --name, --face and --beside" } }
             continue
         }
         if kind == "--text" { w.texts.push(t.clone()) } else if kind == "--range" { w.ranges.push(t.clone()) } else if kind == "--script" { w.scripts.push(t.clone()) }
-            else if kind == "--feature" { w.features.push(t.clone()) } else if kind == "--name" { w.name = if w.name.is_empty() { t.clone() } else { "${w.name} $t" } } else { fail Stop { why: "\"$t\" is one word too many: font cut IN.ttf OUT.ttf, then what to keep" } }
+            else if kind == "--feature" { w.features.push(t.clone()) } else if kind == "--beside" { w.beside.push(t.clone()) } else if kind == "--face" && w.face.is_empty() { w.face = t.clone() } else if kind == "--name" { w.name = if w.name.is_empty() { t.clone() } else { "${w.name} $t" } } else { fail Stop { why: "\"$t\" is one word too many: font cut IN.ttf OUT.ttf, then what to keep" } }
     }
     if w.texts.is_empty() && w.ranges.is_empty() && w.scripts.is_empty() { fail Stop { why: "say what to keep: --text FILE for the texts of the game, --script NAME for what players type, or --range 20-7e" } }
     w
@@ -66,7 +68,7 @@ fn cut(a: [str]) needs { std.sys.Fs, std.sys.Stdio } fails { Stop } {
         for c in x..=y { chars.push(c) }
     }
     for s in w.scripts { if !add_script(s, mut chars) { fail Stop { why: "--script $s: there is no such script; write four letters or the English name, such as Latn, Arabic, Deva, Thai, Jpan, Hans, Hant, Kore. Known: ${script_names()}" } } }
-    let data = read(from)?
+    let data = one_font(from, w.face)?
     let made = match letters.cut(from, data, letters.Keep { chars, features: std.text.join(w.features, " "), name: w.name.clone() }) {
         .Ok(c) => c
         .Err(e) => fail Stop { why: e.clone() }
@@ -78,16 +80,36 @@ fn cut(a: [str]) needs { std.sys.Fs, std.sys.Stdio } fails { Stop } {
         let used: Vec<u32> = []
         for t in w.texts { add_text(std.text.from_utf8_lossy(read(t)?), mut used) }
         let lost = [c for c in made.missing if used.contains(c)]
+        for b in w.beside {
+            if lost.is_empty() { break }
+            // One that cannot be read here is no help to the game either.
+            if letters.Face.parse(b, read(b)?) is .Ok(f) { lost = [c for c in lost if f.glyph(c) == 0] }
+        }
         if lost.len() > 0 {
             let list = [named(c) for c in lost[0..std.num.min(lost.len(), 12)]]
-            say("the texts use ${lost.len()} characters that this font does not have, another font must: ${std.text.join(list, ", ")}${if lost.len() > 12 { " …" } else { "" }}")
+            say("the texts use ${lost.len()} characters that no font of the game has: ${std.text.join(list, ", ")}${if lost.len() > 12 { " …" } else { "" }}. They come from the player's own system or browser, as emoji do, or show as boxes.")
         }
     }
     if made.varied { say("this font could vary, in weight for example; the cut one has only its normal form") }
     licence(data, true, w.name)
 }
-fn show(path: str) needs { std.sys.Fs, std.sys.Stdio } fails { Stop } {
+/// The font in a file: with `face` that one of a collection.
+fn one_font(path: str, face: str) -> Vec<u8> needs { std.sys.Fs } fails { Stop } {
     let data = read(path)?
+    let names = letters.faces_in(data)
+    if names.is_empty() {
+        if !face.is_empty() && face != "0" { fail Stop { why: "$path holds one font; leave --face away" } }
+        return data
+    }
+    let k = std.num.parse_u64(face) ?? 64
+    if k >= names.len() { fail Stop { why: "$path is a collection: ${listed(names)}. Say which one, such as --face 0" } }
+    letters.one_face(data, k) ?? fail Stop { why: "font $k of $path is broken" }
+}
+fn listed(names: [str]) -> str { std.text.join([if names[i].is_empty() { "$i without a name" } else { "$i ${names[i]}" } for i in 0..names.len()], ", ") }
+fn show(a: [str]) needs { std.sys.Fs, std.sys.Stdio } fails { Stop } {
+    let path = a[0].clone()
+    if a.len() > 1 && (a.len() != 3 || a[1] != "--face") { fail Stop { why: "font show takes a font, and --face N for one of a collection" } }
+    let data = one_font(path, if a.len() == 3 { a[2] } else { "" })?
     match letters.Face.parse(path, data) {
         .Ok(f) => {
             let parts: Vec<str> = []
@@ -96,7 +118,8 @@ fn show(path: str) needs { std.sys.Fs, std.sys.Stdio } fails { Stop } {
                 for i in 0..(tags.len() + 1) / 5 { sum += letters.table_size(data, tags[i * 5..i * 5 + 4]) }
                 if sum > 0 { parts.push("$n ${size_text(sum)}") }
             }
-            say("$path: ${size_text(data.len())}, ${grouped(f.glyphs.to_u64())} glyphs; ${std.text.join(parts, ", ")}")
+            let there = letters.filled(f, data)
+            say("$path: ${size_text(data.len())}, ${if there == f.glyphs.to_u64() { "" } else { "${grouped(there)} of " }}${grouped(f.glyphs.to_u64())} glyphs; ${std.text.join(parts, ", ")}")
         }
         .Err(e) => fail Stop { why: e.clone() }
     }
@@ -109,7 +132,7 @@ fn licence(data: [u8], changed: bool, name: str) needs { std.sys.Stdio } {
     let words = low("${l.licence} ${l.url}")
     let open = words.contains("sil open font") || words.contains("openfontlicense") || words.contains("scripts.sil.org/ofl") || words.contains("ofl-1.1")
     if open {
-        say("licence: SIL Open Font License. It asks that its text and the copyright line go with every copy: put them with the licences of your game.")
+        say("licence: SIL Open Font License. It asks that its text and the copyright line go with every copy: put them beside the font as OFL.txt, and tools/pack.sh brings them with your game.")
         if l.reserved.is_empty() { say("The font itself names no Reserved Font Name; look into the OFL.txt that came with it, which may.") } else {
             say("It has a ${l.reserved}")
             say(if changed && !name.is_empty() { "A changed font must not use that name without permission; this one is called \"$name\" now." } else { "A changed font, and a cut one is changed, must not use that name without permission: give it another with --name." })

@@ -1,0 +1,178 @@
+namespace ui
+
+// Coloured pictures in fonts: where a glyph has its PNG in the tables CBLC and CBDT, and what of a PNG goes to the decoder. A font file
+// may come from anywhere, so every number is checked against the table it stands in before anything is read with it.
+
+/// The most bytes the PNG of one glyph may have, and the most pixels it may be wide or high.
+const PICTURE_MOST: u64 = 1000000
+const PICTURE_SIDE: u32 = 512
+
+/// Where the picture of a glyph is: `size` bytes at `from` of CBDT, in image format `form` (17, 18 or 19). For 19 the bearings, in pixels,
+/// stand in CBLC and so here. An em is `wide` and `high` pixels.
+@derive(Copy) priv struct PictAt { from: u64, size: u64, form: u32, left: f32 = 0.0, top: f32 = 0.0, wide: f32 = 1.0, high: f32 = 1.0 }
+
+fn within(d: [u8], at: u64, n: u64) -> bool { at <= d.len() && n <= d.len() - at }
+fn i8at(d: [u8], i: u64) -> f32 { b8(d, i).to_u8().to_i8().to_f32() }
+
+/// Looks a glyph up in CBLC, in the size nearest to 96 pixels that has it: sharp up to that, and small enough for the sheet.
+/// `most` is the length of CBDT.
+fn picture_spot(d: [u8], most: u64, glyph: u32) -> Option<PictAt> {
+    if b16(d, 0) != 3 { return .None }
+    let found: Option<PictAt> = .None
+    let best: f32 = 1.0e9
+    for k in 0..std.num.min(at32(d, 4), 64) {
+        let s = 8 + k * 48
+        if !within(d, s, 48) { break }
+        let (wide, high) = (b8(d, s + 44).to_f32(), b8(d, s + 45).to_f32())
+        let far = (high - 96.0).abs()
+        if wide == 0.0 || high == 0.0 || b8(d, s + 46) != 32 || far >= best { continue }
+        let list = at32(d, s)
+        for i in 0..std.num.min(at32(d, s + 8), 1024) {
+            let r = list + i * 8
+            if !within(d, r, 8) { break }
+            let (first, last) = (b16(d, r), b16(d, r + 2))
+            if glyph < first || glyph > last { continue }
+            if spot_in(d, list + at32(d, r + 4), first, glyph) is .Some(q) {
+                if q.size > PICTURE_MOST || q.from < 4 || q.from > most || q.size > most - q.from { continue }
+                found = .Some(PictAt { from: q.from, size: q.size, form: q.form, left: q.left, top: q.top, wide, high })
+                best = far
+                break
+            }
+        }
+    }
+    found
+}
+/// One index subtable, at `t` of CBLC, whose first glyph is `first`; `glyph` is not below it.
+fn spot_in(d: [u8], t: u64, first: u32, glyph: u32) -> Option<PictAt> {
+    if !within(d, t, 8) { return .None }
+    let (kind, form, base) = (b16(d, t), b16(d, t + 2), at32(d, t + 4))
+    if form < 17 || form > 19 { return .None }
+    let i = (glyph - first).to_u64()
+    let (a, b) = (0u64, 0u64)
+    match kind {
+        1 => {
+            if !within(d, t + 8 + i * 4, 8) { return .None }
+            a = at32(d, t + 8 + i * 4)
+            b = at32(d, t + 12 + i * 4)
+        }
+        3 => {
+            if !within(d, t + 8 + i * 2, 4) { return .None }
+            a = at16(d, t + 8 + i * 2)
+            b = at16(d, t + 10 + i * 2)
+        }
+        2 => {
+            if !within(d, t, 20) { return .None }
+            a = i * at32(d, t + 8)
+            b = a + at32(d, t + 8)
+        }
+        4 => {
+            // Pairs of glyph and offset, and one more for the end.
+            let n = at32(d, t + 8)
+            if !within(d, t + 12, (n + 1) * 4) { return .None }
+            let k = glyph_in(d, t + 12, n, 4, glyph)?
+            a = at16(d, t + 14 + k * 4)
+            b = at16(d, t + 18 + k * 4)
+        }
+        5 => {
+            let n = at32(d, t + 20)
+            if !within(d, t + 24, n * 2) { return .None }
+            let k = glyph_in(d, t + 24, n, 2, glyph)?
+            a = k * at32(d, t + 8)
+            b = a + at32(d, t + 8)
+        }
+        _ => return .None
+    }
+    if b <= a { return .None }
+    // Pictures of one size have their measures here. Those of format 19 have them nowhere else.
+    let shared = kind == 2 || kind == 5
+    if form == 19 && !shared { return .None }
+    .Some(PictAt { from: base + a, size: b - a, form, left: if shared { i8at(d, t + 14) } else { 0.0 }, top: if shared { i8at(d, t + 15) } else { 0.0 } })
+}
+/// The place of `glyph` in a sorted list of `n` entries of `step` bytes at `at`, each beginning with its glyph.
+fn glyph_in(d: [u8], at: u64, n: u64, step: u64, glyph: u32) -> Option<u64> {
+    let (lo, hi) = (0u64, n)
+    while lo < hi {
+        let m = (lo + hi) / 2
+        let g = b16(d, at + m * step)
+        if g == glyph { return .Some(m) }
+        if g < glyph { lo = m + 1 } else { hi = m }
+    }
+    .None
+}
+/// The PNG in the bytes that `picture_spot` found, and its left and top in pixels from the pen, y up.
+fn picture_in(d: [u8], s: PictAt) -> Option<(Vec<u8>, f32, f32)> {
+    // Small measures are five bytes, big ones eight; both begin with height, width, left, top. Then the length of the PNG.
+    let skip: u64 = if s.form == 17 { 5 } else if s.form == 18 { 8 } else { 0 }
+    if !within(d, skip, 4) { return .None }
+    let n = at32(d, skip)
+    if !within(d, skip + 4, n) { return .None }
+    let png = d[skip + 4..skip + 4 + n].to_vec()
+    .Some(if skip == 0 { (move png, s.left, s.top) } else { (move png, i8at(d, 2), i8at(d, 3)) })
+}
+
+const PNG_MARK: [u8; 8] = [137, 80, 78, 71, 13, 10, 26, 10]
+/// A PNG with only the chunks its pixels need, or nothing when it is damaged, larger than `PICTURE_SIDE`, or unpacks to more than its size says:
+/// a few bytes can hold gigabytes, and the decoder of the system would believe them.
+fn plain_png(d: [u8]) -> Option<Vec<u8>> {
+    if d.len() > PICTURE_MOST || !within(d, 0, 33) || d[0..8] != PNG_MARK[..] || b32(d, 8) != 13 || b32(d, 12) != 0x49484452 { return .None }
+    let (w, h, bits, kind, woven) = (b32(d, 16), b32(d, 20), at8(d, 24), b8(d, 25), b8(d, 28))
+    if w == 0 || h == 0 || w > PICTURE_SIDE || h > PICTURE_SIDE || woven > 1 || b8(d, 26) != 0 || b8(d, 27) != 0 { return .None }
+    let many: u64 = match kind {
+        0 | 3 => 1
+        2 => 3
+        4 => 2
+        6 => 4
+        _ => return .None
+    }
+    let whole = bits == 8 || bits == 16 && kind != 3
+    let small = (bits == 1 || bits == 2 || bits == 4) && many == 1
+    if !whole && !small { return .None }
+    let out = d[0..33].to_vec()
+    let packed: Vec<u8> = []
+    let at: u64 = 33
+    let (colours, ended) = (false, false)
+    while within(d, at, 12) && !ended {
+        let (n, name) = (at32(d, at), b32(d, at + 4))
+        if !within(d, at + 12, n) { return .None }
+        let keep = match name {
+            0x504c5445 => {
+                // PLTE: once, before the pixels, up to 256 colours.
+                if colours || packed.len() > 0 || n == 0 || n > 768 || n % 3 != 0 { return .None }
+                colours = true
+                true
+            }
+            // tRNS, before the pixels too.
+            0x74524e53 => n <= 256 && packed.len() == 0
+            0x49444154 => {
+                for b in d[at + 8..at + 8 + n] { packed.push(b) }
+                true
+            }
+            0x49454e44 => {
+                ended = true
+                n == 0
+            }
+            _ => false
+        }
+        if keep { for b in d[at..at + 12 + n] { out.push(b) } }
+        at += 12 + n
+    }
+    if !ended || kind == 3 && !colours { return .None }
+    let row = (w.to_u64() * many * bits + 7) / 8
+    let want = (row + 1) * h.to_u64()
+    // Woven rows, Adam7, are cut into seven passes: each may add a byte to a row, for its end and for its filter.
+    let most = if woven == 1 { want + 16 * h.to_u64() + 64 } else { want }
+    let raw = std.compress.deflate.inflate_zlib(packed, std.compress.deflate.Options { max_out: most }) catch { _ => return .None }
+    if raw.len() < want { return .None }
+    .Some(move out)
+}
+fn at8(d: [u8], i: u64) -> u64 { b8(d, i).to_u64() }
+/// The PNG of a glyph as the decoder gets it: `list` is the table CBLC, `pictures` CBDT. For tests; a font on disk is read piece by piece.
+pub fn picture_png(list: [u8], pictures: [u8], glyph: u32) -> Option<Vec<u8>> {
+    let s = picture_spot(list, pictures.len(), glyph)?
+    let (png, _, _) = picture_in(pictures[s.from..s.from + s.size], s)?
+    plain_png(png)
+}
+/// For tests, in base64: the length of CBLC in four bytes, CBLC, CBDT. One size, 64 by 100 pixels an em, with a subtable of each index format:
+/// 1 for glyphs 1 and 2, 2 for 3 and 4, 3 for 5 and 6, 4 for 7 and 9, 5 for 10 and 12. A picture is two pixels high and as wide as its glyph's
+/// number, 4 like 3 and 12 like 10.
+pub const PICTURES: str = "AAAAzAADAAAAAAABAAAAOAAAAJQAAAAFAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABAAxAZCABAAEAAgAAACgAAwAEAAAAPAAFAAYAAABQAAcACQAAAGAACgAMAAAAeAABABEAAAAEAAAAAAAAAG0AAADcAAIAEwAAAOAAAABqAgP/AwMAAAAAAwASAAABtAAAAHIA5AAAAAQAEQAAApgAAAACAAcAAAAJAG8AAADeAAUAEwAAA3YAAABqAgr/CgoAAAAAAAACAAoADAADAAACAf8BAQAAAGSJUE5HDQoaCgAAAA1JSERSAAAAAQAAAAIIAwAAAK5fRhUAAAAGUExURQAAAP+AACB8FWkAAAABdFJOUwBA5thmAAAADElEQVR42mNgZGAEAAAIAAMwJT9dAAAAAElFTkSuQmCCAgL/AgIAAABmiVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAMAAABFaP0WAAAABlBMVEUAAAD/gAAgfBVpAAAAAXRSTlMAQObYZgAAAA5JREFUeNpjYGRkYGQEAAASAAVIcY9aAAAAAElFTkSuQmCCAAAAZolQTkcNChoKAAAADUlIRFIAAAADAAAAAggDAAAAqqqWKAAAAAZQTFRFAAAA/4AAIHwVaQAAAAF0Uk5TAEDm2GYAAAAOSURBVHjaY2BkZGQAYgAAIAAHpI5VwwAAAABJRU5ErkJgggAAAGaJUE5HDQoaCgAAAA1JSERSAAAAAwAAAAIIAwAAAKqqligAAAAGUExURQAAAP+AACB8FWkAAAABdFJOUwBA5thmAAAADklEQVR42mNgZGRkAGIAACAAB6SOVcMAAAAASUVORK5CYIICBf8FBQAAAAAAAGaJUE5HDQoaCgAAAA1JSERSAAAABQAAAAIIAwAAAKe05m8AAAAGUExURQAAAP+AACB8FWkAAAABdFJOUwBA5thmAAAADklEQVR42mNgBAEGMAkAAEgAC3RxvuYAAAAASUVORK5CYIICBv8GBgAAAAAAAGaJUE5HDQoaCgAAAA1JSERSAAAABgAAAAIIAwAAAEyDXWwAAAAGUExURQAAAP+AACB8FWkAAAABdFJOUwBA5thmAAAADklEQVR42mNgBAMGCAUAAGIADWpw2y0AAAAASUVORK5CYIICB/8HBwAAAGaJUE5HDQoaCgAAAA1JSERSAAAABwAAAAIIAwAAAKNBNlIAAAAGUExURQAAAP+AACB8FWkAAAABdFJOUwBA5thmAAAADklEQVR42mNghAAGKA0AAIAAD9J+MPoAAAAASUVORK5CYIICCf8JCQAAAGaJUE5HDQoaCgAAAA1JSERSAAAACQAAAAIIAwAAAL2IBuEAAAAGUExURQAAAP+AACB8FWkAAAABdFJOUwBA5thmAAAADklEQVR42mNghAEGOAsAAMgAEx4K210AAAAASUVORK5CYIIAAABmiVBORw0KGgoAAAANSUhEUgAAAAoAAAACCAMAAABWv73iAAAABlBMVEUAAAD/gAAgfBVpAAAAAXRSTlMAQObYZgAAAA5JREFUeNpjYIQDBgQTAADyABVwJXl4AAAAAElFTkSuQmCCAAAAZolQTkcNChoKAAAADUlIRFIAAAAKAAAAAggDAAAAVr+94gAAAAZQTFRFAAAA/4AAIHwVaQAAAAF0Uk5TAEDm2GYAAAAOSURBVHjaY2CEAwYEEwAA8gAVcCV5eAAAAABJRU5ErkJggg=="

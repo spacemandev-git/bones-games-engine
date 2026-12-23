@@ -22,9 +22,13 @@ pub struct Font {
     /// Offsets of GPOS PairPos subtables that the `kern` feature uses.
     pairs: Vec<u64> = []
     cff: Option<Cff> = Option.None
-    /// A font of coloured pictures: its open file, and where in it they begin.
+    /// A font of coloured pictures: its open file, and where in it they begin, `sbix` or CBDT.
     file: u32 = 0
     pictures: u64 = 0
+    /// For CBDT: its length, and where in `data` CBLC begins and ends, which says where each picture is. See pictures.blood.
+    pictures_len: u64 = 0
+    spots: u64 = 0
+    spots_end: u64 = 0
 }
 @derive(Copy) priv struct Affine { a: f32 = 1.0, b: f32 = 0.0, c: f32 = 0.0, d: f32 = 1.0, x: f32 = 0.0, y: f32 = 0.0 }
 /// Closed contours as straight lines in em units, y up. Contour `i` ends before point `ends[i]`.
@@ -38,10 +42,12 @@ fn at16(d: [u8], i: u64) -> u64 { b16(d, i).to_u64() }
 fn at32(d: [u8], i: u64) -> u64 { b32(d, i).to_u64() }
 
 /// Reads a font file. The error says what is wrong with it.
-pub fn Font.parse(name: str, move data: Vec<u8>) -> Result<Font, str> {
+pub fn Font.parse(name: str, move data: Vec<u8>) -> Result<Font, str> { Font.read(name, move data, false) }
+/// With `pictures` it may also have coloured pictures and no outlines.
+fn Font.read(name: str, move data: Vec<u8>, pictures: bool) -> Result<Font, str> {
     let tag = b32(data, 0)
     if tag == 0x774f4646 || tag == 0x774f4632 { return .Err("font ${name}: WOFF is compressed; convert it to .ttf or .otf first") }
-    if tag == 0x74746366 { return .Err("font ${name}: a .ttc collection; extract one face first") }
+    if tag == 0x74746366 { return .Err("font ${name}: a .ttc collection of several fonts; take one out with tools/bones font cut and --face 0") }
     if tag != 0x00010000 && tag != 0x4f54544f && tag != 0x74727565 { return .Err("font ${name}: not a TrueType or OpenType file") }
     let f = Font { name: name.clone(), data }
     let head: u64 = 0
@@ -62,10 +68,14 @@ pub fn Font.parse(name: str, move data: Vec<u8>) -> Result<Font, str> {
         if t == 0x6b65726e { f.kern = o }
         if t == 0x47504f53 { gpos = o }
         if t == 0x43464620 { cff = o }
+        if t == CBLC && pictures && o <= f.data.len() {
+            f.spots = o
+            f.spots_end = o + std.num.min(at32(f.data, r + 12), f.data.len() - o)
+        }
         if t == 0x636d6170 { f.find_cmap(o) }
     }
     if head == 0 || hhea == 0 || maxp == 0 || f.hmtx == 0 || f.cmap == 0 { return .Err("font ${name}: head, hhea, maxp, hmtx or a Unicode cmap is missing") }
-    if f.glyf == 0 && cff == 0 { return .Err("font ${name}: no glyf or CFF outlines") }
+    if f.glyf == 0 && cff == 0 && f.spots_end == f.spots { return .Err("font ${name}: no glyf or CFF outlines") }
     f.units = std.f32.max(b16(f.data, head + 18).to_f32(), 16.0)
     f.long_loca = b16(f.data, head + 50) != 0
     f.ascent = i16at(f.data, hhea + 4) / f.units
@@ -282,7 +292,7 @@ pub fn Font.outline(f: Font, g: u32) -> Outline {
     let o = Outline {}
     if f.cff is .Some(c) {
         c.outline(f.data, g, 1.0 / f.units, mut o)
-    } else {
+    } else if f.glyf != 0 {
         let parts: u32 = 0
         f.trace(g, Affine {}, 0, mut parts, mut o)
     }
