@@ -104,7 +104,7 @@ mood happy
 
 Lines lie over each other in the order they are written: jeans before boots go into them, after boots over them. Words set numbers, and a number
 you write yourself wins: `body build=strong legs=1.05`. `seed 12 style=city` fills in a believable person by chance; `cast.random(n, look, style)`
-gives its text. Colours are `#a0522d`, a plain word such as `navy`, or a name of your own from the `colours` line, each with `*0.7` for darker.
+gives its text. With `look real` lips take their colour from the skin unless `colours lips=` names one. Colours are `#a0522d`, a plain word such as `navy`, or a name of your own from the `colours` line, each with `*0.7` for darker.
 `cast.words()` is the whole language as a table, `cast.ready("cut" | "beard" | "garment" | "gear" | "pose")` the ready things, `cast.sockets()` the
 places for gear. A slip is answered with its line, what is allowed and the nearest word: `line 3, "hair bobb": no cut called "bobb"; did you mean "bob"?`
 
