@@ -30,6 +30,9 @@ pub struct Game {
     /// What the thumb stick on the screen said in the picture before.
     fingers: [f32; 2] = [0.0, 0.0]
     walked: f32 = 0.0
+    /// Off, unless `FILM` names a shot of the trailer.
+    take: film.Film
+    called: bool = false
 }
 /// A townsperson's head on a player's shoulders.
 struct Pilot { mind: market_rules.Mind, tick: u32 = 0, stride: market_rules.Stride = market_rules.Stride {}, wish: market_rules.Wish = market_rules.Wish.None }
@@ -73,8 +76,9 @@ pub fn init() -> Game needs { rhi.Host, rhi.Plat, rhi.Net, std.tasks.Tasks } {
         papers.key = [std.bytes.load_u64_le(dice, 0) | 1, std.bytes.load_u64_le(dice, 8)]
         let d = net.Rng { state: papers.key[1] }
         papers.name = market_rules.folk_name(d.below(400).to_u32() + 1).split(" ")[0].clone()
-        papers.figure = d.below(market_rules.FIGURES.to_u64()).to_u8()
-        papers.dyes = [d.below(18).to_u8(), d.below(18).to_u8(), d.below(18).to_u8()]
+        // Whoever does not choose still looks like somebody of this town.
+        papers.figure = [2u8, 3, 6, 7, 8, 11][d.below(6)]
+        papers.dyes = [[0u8, 15, 12], [5, 3, 12], [7, 15, 12], [6, 3, 13], [1, 14, 8], [9, 15, 13], [4, 15, 12], [8, 3, 0]][d.below(8)]
     }
     let settings = ui.Settings { quality: match s.quality { .Low => 0, .Medium => 1, .High => 2 } }
     settings.load(kept("market.settings"))
@@ -87,9 +91,10 @@ pub fn init() -> Game needs { rhi.Host, rhi.Plat, rhi.Net, std.tasks.Tasks } {
     if !a.headless { sound.push(Sound.new(p)) }
     for q in mut sound { q.levels(hud.settings) }
     let t3 = rhi.Plat.now_ms()
+    let take = film.Film.open(mut a, mut f)
     let g = Game {
         app: a, frame: f, scene: s, views: views(), links: [Link.offline(folk, hello)], server: (app.env("MARKET_URL") ?? "", app.env("MARKET_KEY") ?? "")
-        shots: [std.num.parse_u64(q) ?? 0 for q in (app.env("SHOTS") ?? "").split(" ")], you: You.new(), hud: move hud, pad: ui.Pad.new(), actions, sound, place: p
+        shots: [std.num.parse_u64(q) ?? 0 for q in (app.env("SHOTS") ?? "").split(" ")], you: You.new(), hud: move hud, pad: ui.Pad.new(), actions, sound, place: p, take: move take
     }
     app.log("townspeople ${(rhi.Plat.now_ms() - t3).round()} ms")
     if app.env("PILOT") is .Some(_) { g.pilot.push(Pilot { mind: market_rules.Mind.new(77, number("PILOT", 1.0).to_u64()) })
@@ -164,6 +169,8 @@ fn Game.link_up(mut g: Game, now: u64) needs { rhi.Net } {
 
 pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat, rhi.Net, std.tasks.Tasks } {
     if !g.app.begin() { return }
+    g.take.begin(mut g.app)
+    if g.take.on { return g.shoot() }
     if g.views.len() > 0 { return g.film() }
     let (now, dt) = (g.now(), g.app.dt)
     g.link_up(now)
@@ -206,11 +213,31 @@ fn Game.film(mut g: Game) needs { rhi.Host, rhi.Plat, rhi.Net, std.tasks.Tasks }
     g.links[0].pump((g.app.time * 1000.0).to_u64() + 1)
     if app.env("LINEUP") is .Some(w) { g.line_up(w) } else { g.links[0].gather(mut g.scene.crowd, g.place, g.app.dt) }
     let shot = Shot { cam: gfx.Camera { eye: v.eye, target: v.aim, fov: 0.95 }, time: g.app.time, step: g.app.dt, dusk: v.dusk }
-    let _ = g.scene.draw(mut g.frame, mut g.place, shot, g.app.w, g.app.h).submit()
+    let _ = g.scene.draw(mut g.frame, mut g.place, shot, g.app.w, g.app.h, g.take).submit()
     if g.app.frame % hold == hold - 1 {
         app.screenshot("build/${v.name}.png", g.app.w, g.app.h)
         app.log("${v.name}: ${g.scene.crowd.shown} figures, ${g.scene.crowd.triangles / 1000} k triangles")
     }
+    g.app.end()
+}
+/// A shot of the trailer: the town goes on by itself, without a player or an interface. `DUSK=0.7` sets the hour of the
+/// evening, `GATHER=60` how many seconds after the start the lanterns rise.
+fn Game.shoot(mut g: Game) needs { rhi.Host, rhi.Plat, rhi.Net, std.tasks.Tasks } {
+    if app.env("GATHER") is .Some(_) && !g.called {
+        g.called = true
+        for v in mut g.links[0].home { v.town.market.call(number("GATHER", 60.0).to_u32() * market_rules.TICKS) }
+    }
+    g.links[0].pump((g.app.time * 1000.0).to_u64() + 1)
+    g.news.hear(g.links[0].mail())
+    if g.news.piles is .Some(p) { g.scene.goods.piles = p }
+    g.links[0].gather(mut g.scene.crowd, g.place, g.app.dt)
+    // Of the time before the film only the last moments are drawn.
+    if g.take.t > -2.0 {
+        let cam = g.take.camera(mut g.frame, g.app, gfx.Camera { eye: v3(0.0, 9.0, 12.0), target: v3(0.0, 3.0, -12.0), fov: 0.9 })
+        let shot = Shot { cam, time: g.app.time, step: g.app.dt, dusk: number("DUSK", 0.7).to_f32() }
+        let _ = g.scene.draw(mut g.frame, mut g.place, shot, g.app.w, g.app.h, g.take).submit()
+    }
+    g.take.end(mut g.app)
     g.app.end()
 }
 /// `LINEUP=z,act,goods,speed`: one of each figure in a row on the quay, `z` metres along, for looking at clothes and moves.
