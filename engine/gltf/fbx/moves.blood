@@ -1,0 +1,539 @@
+namespace gltf.fbx
+
+/// One curve: seconds, values, and for each key how it goes on to the next.
+struct Curve {
+    t: Vec<f64> = []
+    v: Vec<f32> = []
+    /// The format's own bits: 2 holds, 4 goes straight, else the tangents below; 0x100 with 2 holds the next value instead.
+    how: Vec<u32> = []
+    /// Slope after each key and before the next one, in units a second, and how far their handles reach, as a part of the way.
+    out: Vec<f32> = []
+    into: Vec<f32> = []
+    reach: Vec<(f32, f32)> = []
+}
+const HOLD: u32 = 2
+const LINE: u32 = 4
+const THIRD: f32 = 0.33333334
+
+fn Curve.push(mut c: Curve, t: f64, v: f32, how: u32, out: f32, into: f32, reach: (f32, f32)) {
+    c.t.push(t)
+    c.v.push(v)
+    c.how.push(how)
+    c.out.push(out)
+    c.into.push(into)
+    c.reach.push(reach)
+}
+/// Puts right what a file may have wrong, and works out the slopes that it leaves to the reader.
+fn Curve.settle(mut c: Curve) {
+    let n = c.t.len()
+    for i in 0..n {
+        if !c.v[i].is_finite() { c.v[i] = 0.0 }
+        if !c.out[i].is_finite() { c.out[i] = 0.0 }
+        if !c.into[i].is_finite() { c.into[i] = 0.0 }
+    }
+    let rising = true
+    for i in 1..n { if !(c.t[i] > c.t[i - 1]) { rising = false } }
+    if !rising {
+        // Later keys win over earlier ones at the same time.
+        let d = Curve {}
+        for i in 0..n { if d.t.len() == 0 || c.t[i] > d.t[d.t.len() - 1] { d.push(c.t[i], c.v[i], c.how[i], c.out[i], c.into[i], c.reach[i]) } }
+        c = d
+        n = c.t.len()
+    }
+    // Automatic tangents without numbers: smooth through the key, flat at the top of a hill.
+    for i in 0..n {
+        if c.how[i] & (HOLD | LINE) != 0 || c.how[i] & 0x300 == 0 || c.how[i] & 0x400 != 0 { continue }
+        if c.out[i] == 0.0 { c.out[i] = c.smooth(i) }
+        if c.into[i] == 0.0 && i + 1 < n { c.into[i] = c.smooth(i + 1) }
+    }
+}
+fn Curve.smooth(c: Curve, i: u64) -> f32 {
+    if i == 0 || i + 1 >= c.t.len() { return 0.0 }
+    let (a, b) = (c.v[i] - c.v[i - 1], c.v[i + 1] - c.v[i])
+    if a * b <= 0.0 { return 0.0 }
+    let (s, t) = ((c.t[i] - c.t[i - 1]).to_f32(), (c.t[i + 1] - c.t[i]).to_f32())
+    let k = (a + b) / (s + t)
+    let most = 3.0 * std.f32.min((a / s).abs(), (b / t).abs())
+    std.f32.clamp(k, -most, most)
+}
+/// The value at `t` seconds; before the first and after the last key it stays.
+fn Curve.at(c: Curve, t: f64) -> f64 {
+    let n = c.t.len()
+    if n == 0 { return 0.0 }
+    if t >= c.t[n - 1] { return c.v[n - 1].to_f64() }
+    if t < c.t[0] { return c.v[0].to_f64() }
+    let (lo, hi) = (0u64, n - 1)
+    while hi - lo > 1 {
+        let m = lo + (hi - lo) / 2
+        if c.t[m] <= t { lo = m } else { hi = m }
+    }
+    let (a, b) = (c.v[lo].to_f64(), c.v[hi].to_f64())
+    if c.how[lo] & HOLD != 0 { return if c.how[lo] & 0x100 != 0 { b } else { a } }
+    let dt = c.t[hi] - c.t[lo]
+    let s = (t - c.t[lo]) / dt
+    if c.how[lo] & LINE != 0 { return a + (b - a) * s }
+    let (p, q) = (c.reach[lo].0.to_f64(), 1.0 - c.reach[lo].1.to_f64())
+    let u = s
+    if c.reach[lo].0 != THIRD || c.reach[lo].1 != THIRD {
+        // The handles bend time too: find the place on the curve that is at this moment.
+        let (x, y) = (0.0f64, 1.0f64)
+        for _i in 0..40u32 {
+            u = (x + y) * 0.5
+            let w = 1.0 - u
+            if 3.0 * w * w * u * p + 3.0 * w * u * u * q + u * u * u < s { x = u } else { y = u }
+        }
+    }
+    let w = 1.0 - u
+    let (h, k) = (a + c.out[lo].to_f64() * p * dt, b - c.into[lo].to_f64() * (1.0 - q) * dt)
+    w * w * w * a + 3.0 * w * w * u * h + 3.0 * w * u * u * k + u * u * u * b
+}
+/// Two parts of 9999 in the bits of one number.
+fn reach_of(f: f32) -> (f32, f32) {
+    let bits = f.to_bits()
+    let (a, b) = ((bits & 0xFFFF).to_f32() / 9999.0, (bits >> 16).to_f32() / 9999.0)
+    (if a > 0.0 && a <= 1.0 { a } else { THIRD }, if b > 0.0 && b <= 1.0 { b } else { THIRD })
+}
+fn Scene.curve(s: Scene, i: u32, mut r: gltf.Reader) -> Curve fails { gltf.Error } {
+    let rec = s.objs[i.to_u64()].rec
+    let (t, v) = (s.t.i64s(s.t.child(rec, "KeyTime"), mut r)?, s.t.f32s(s.t.child(rec, "KeyValueFloat"), mut r)?)
+    if v.len() == 0 { v = s.t.f32s(s.t.child(rec, "KeyValueDouble"), mut r)? }
+    let (how, data, share) = (s.t.i64s(s.t.child(rec, "KeyAttrFlags"), mut r)?, s.t.bits(s.t.child(rec, "KeyAttrDataFloat"), mut r)?, s.t.i64s(s.t.child(rec, "KeyAttrRefCount"), mut r)?)
+    let n = std.num.min(t.len(), v.len())
+    r.charge(n * 40)?
+    let c = Curve {}
+    let (a, left) = (0u64, if share.len() > 0 { share[0] } else { 1i64 })
+    for k in 0..n {
+        // Keys in a row share their attributes.
+        while left <= 0 && a + 1 < share.len() {
+            a += 1
+            left = share[a]
+        }
+        let h = if a < how.len() { (how[a] & 0xFFFFFFFF).to_u32() } else { LINE }
+        let has = a * 4 + 3 < data.len()
+        let reach = (THIRD, THIRD)
+        if has && h & 0x3000000 != 0 {
+            let q = reach_of(data[a * 4 + 2])
+            reach = (if h & 0x1000000 != 0 { q.0 } else { THIRD }, if h & 0x2000000 != 0 { q.1 } else { THIRD })
+        }
+        c.push(t[k].to_f64() / s.tick, v[k], h, if has { data[a * 4] } else { 0.0 }, if has { data[a * 4 + 1] } else { 0.0 }, reach)
+        left -= 1
+    }
+    c.settle()
+    c
+}
+
+/// Curves for one of the three ways a node moves, on one layer. 0 place, 1 turn, 2 scale; a missing curve stands still at `rest`.
+@derive(Copy) struct Chan { node: u32, layer: u32, what: u32, curve: [u32; 3], rest: V }
+@derive(Copy) struct Slide { slider: u32, layer: u32, curve: u32 }
+@derive(Copy) struct Over { weight: f64 = 1.0, add: bool = true, by_channel: bool = false, sum: bool = false }
+/// One take of the file, before it is laid out in time.
+struct Take { name: str, from: f64 = 0.0, to: f64 = 0.0, curves: Vec<Curve> = [], chans: Vec<Chan> = [], slides: Vec<Slide> = [], layers: Vec<Over> = [] }
+
+fn Building.spend(mut u: Building, steps: u64) fails { gltf.Error } {
+    if steps > u.work.left { fail bad("the FBX uses the same things so often that reading it would take minutes; it is damaged, or needs to be simplified") }
+    u.work.left -= steps
+}
+fn Building.clips(mut u: Building, s: Scene) fails { gltf.Error } {
+    if s.old { u.old_takes(s)? } else {
+        for i in 0..s.objs.len() { if s.objs[i].kind is .Stack {
+            let t = u.take(s, i.to_u32())?
+            u.clip(s, t)?
+        } }
+    }
+}
+fn Building.take(mut u: Building, s: Scene, stack: u32) -> Take fails { gltf.Error } {
+    let t = Take { name: s.name(stack), from: s.num(stack, "LocalStart", 0.0) / s.tick, to: s.num(stack, "LocalStop", 0.0) / s.tick }
+    let known: Map<u32, u32> = Map.new()
+    for layer in s.owned(stack, .Layer) {
+        let l = t.layers.len().to_u32()
+        let (e, f) = s.under(layer)
+        u.spend(s.objs[layer.to_u64()].look + (f - e) * 2 + 100)?
+        u.r.charge(64)?
+        t.layers.push(Over { weight: std.f64.clamp(s.num(layer, "Weight", 100.0) * 0.01, 0.0, 1.0), add: s.num(layer, "BlendMode", 0.0) == 0.0, by_channel: s.num(layer, "RotationAccumulationMode", 0.0) == 1.0, sum: s.num(layer, "ScaleAccumulationMode", 0.0) == 1.0 })
+        if s.num(layer, "Mute", 0.0) != 0.0 { continue }
+        for n in s.owned(layer, .CurveNode) {
+            u.r.charge(256)?
+            let curve = [NOBODY, NOBODY, NOBODY]
+            let (a, b) = s.under(n)
+            u.spend(b - a + 100)?
+            for q in a..b {
+                let k = s.links[q]
+                if !(s.kind(k.child) is .Curve) { continue }
+                let word = s.link_word(k)
+                let axis: u64 = if word.ends_with("Y") { 1 } else if word.ends_with("Z") { 2 } else { 0 }
+                if curve[axis] != NOBODY { continue }
+                if known.lookup(k.child) is .Some(c) { curve[axis] = c } else {
+                    curve[axis] = t.curves.len().to_u32()
+                    known.insert(k.child, curve[axis])
+                    t.curves.push(s.curve(k.child, mut u.r)?)
+                }
+            }
+            if curve[0] == NOBODY && curve[1] == NOBODY && curve[2] == NOBODY { continue }
+            let (c, d) = s.over(n)
+            u.spend(d - c)?
+            for q in c..d {
+                let k = s.links[s.up[q].to_u64()]
+                let word = s.link_word(k)
+                if s.kind(k.parent) is .Channel {
+                    u.spend(u.sliders.len())?
+                    for i in 0..u.sliders.len() { if u.sliders[i].channel == k.parent && curve[0] != NOBODY {
+                        u.r.charge(24)?
+                        t.slides.push(Slide { slider: i.to_u32(), layer: l, curve: curve[0] })
+                    } }
+                    continue
+                }
+                if !(s.kind(k.parent) is .Model) || u.node[k.parent.to_u64()] == NOBODY { continue }
+                let what: u32 = if word == "Lcl Translation" { 0 } else if word == "Lcl Rotation" { 1 } else if word == "Lcl Scaling" { 2 } else {
+                    if !word.is_empty() && word != "Visibility" { u.r.warn("take \"${t.name}\" moves \"$word\", which is not read") }
+                    continue
+                }
+                let j = u.joint[u.node[k.parent.to_u64()].to_u64()]
+                let still = if what == 0 { j.t } else if what == 1 { j.r } else { j.s }
+                let rest = V { x: s.num(n, "d|X", still.x), y: s.num(n, "d|Y", still.y), z: s.num(n, "d|Z", still.z) }
+                u.r.charge(64)?
+                t.chans.push(Chan { node: u.node[k.parent.to_u64()], layer: l, what, curve, rest })
+            }
+        }
+    }
+    t
+}
+fn Take.value(t: Take, c: Chan, at: f64) -> V {
+    V {
+        x: if c.curve[0] == NOBODY { c.rest.x } else { t.curves[c.curve[0].to_u64()].at(at) }
+        y: if c.curve[1] == NOBODY { c.rest.y } else { t.curves[c.curve[1].to_u64()].at(at) }
+        z: if c.curve[2] == NOBODY { c.rest.z } else { t.curves[c.curve[2].to_u64()].at(at) }
+    }
+}
+/// Place, turn and scale of a node's own at one moment: the layers of `all` that belong to it, one over the other.
+fn Take.own(t: Take, all: [Chan], j: Joint, at: f64) -> (V, Q, V) {
+    let (place, angles, scale) = (j.t, j.r, j.s)
+    let q = euler(angles, j.order)
+    for c in all {
+        let v = t.value(c, at)
+        let o = t.layers[c.layer.to_u64()]
+        if c.layer == 0 {
+            if c.what == 0 { place = v } else if c.what == 2 { scale = v } else {
+                angles = v
+                q = euler(v, j.order)
+            }
+            continue
+        }
+        let w = o.weight
+        if c.what == 0 { place = if o.add { place.add(v.scale(w)) } else { place.scale(1.0 - w).add(v.scale(w)) } } else if c.what == 2 {
+            scale = if !o.add { scale.scale(1.0 - w).add(v.scale(w)) } else if o.sum { scale.add(v.scale(w)) } else { scale.mul(ONE.scale(1.0 - w).add(v.scale(w))) }
+        } else if o.by_channel {
+            angles = if o.add { angles.add(v.scale(w)) } else { angles.scale(1.0 - w).add(v.scale(w)) }
+            q = euler(angles, j.order)
+        } else {
+            let e = euler(v, j.order)
+            q = if o.add { q.mul(e.part(w)) } else { q.mul(q.back().mul(e).part(w)) }
+        }
+    }
+    (place, q.unit(), scale)
+}
+/// The moments at which some curves need a key, from the start of the clip on: their own keys and, where they bend, `rate` a second.
+/// Also whether all of them only hold.
+fn Building.moments(mut u: Building, s: Scene, t: Take, curves: [u32], bends: bool) -> (Vec<f64>, bool) fails { gltf.Error } {
+    let at: Vec<f64> = [t.from]
+    let (hold, line, held) = (true, true, 0u64)
+    for k in curves {
+        if k == NOBODY { continue }
+        let c = t.curves[k.to_u64()]
+        u.spend(c.t.len() * 4 + 16)?
+        // One curve may stand here many times over.
+        u.r.charge(c.t.len() * 16)?
+        held += c.t.len() * 16
+        for i in 0..c.t.len() {
+            let h = c.how[i]
+            if i + 1 < c.t.len() {
+                if h & HOLD == 0 { hold = false }
+                if h & (HOLD | LINE) == 0 { line = false }
+            }
+            if c.t[i] > t.from && c.t[i] <= t.to {
+                // A jump needs a key right before it.
+                if i > 0 && c.how[i - 1] & HOLD != 0 { at.push(std.f64.max(c.t[i] - 0.0005, t.from)) }
+                at.push(c.t[i])
+            }
+        }
+    }
+    if t.to > t.from { at.push(t.to) }
+    at.sort_by { a, b => if a < b { .Less } else if a > b { .Greater } else { .Equal } }
+    u.r.budget += held
+    let few: Vec<f64> = []
+    let rate = std.f64.clamp(u.o.sample_rate.to_f64(), 1.0, 240.0)
+    let whole = hold || line && !bends
+    for x in at {
+        if few.len() > 0 {
+            let last = few[few.len() - 1]
+            if x - last < 0.00001 || !((x - t.from).to_f32() > (last - t.from).to_f32()) { continue }
+            let gap = x - last
+            // Keys that lie as close as the rate asks stay as they are, and so do those that a program wrote for every picture: their
+            // angles may leap from 0 to 359 degrees, and a limb would spin once on the way.
+            if !whole && gap * rate > 1.05 && gap > 0.051 {
+                let n = std.f64.min((gap * rate - 0.05).ceil(), 20000.0)
+                u.spend(n.to_u64() * 20)?
+                u.r.charge(n.to_u64() * 8)?
+                for i in 1..n.to_u64() { few.push(last + gap * i.to_f64() / n) }
+            }
+        }
+        few.push(x)
+    }
+    u.spend(few.len() * 20)?
+    if hold {
+        // Nothing between the jumps.
+        let bare: Vec<f64> = []
+        for i in 0..few.len() { if i + 1 == few.len() || few[i + 1] - few[i] > 0.0006 || i == 0 { bare.push(few[i]) } }
+        return (bare, true)
+    }
+    (few, false)
+}
+fn Building.clip(mut u: Building, s: Scene, t0: Take) fails { gltf.Error } {
+    let t = t0.clone()
+    u.spend(u.m.nodes.len() * 4 + 1000)?
+    let (lo, hi) = (std.f64.INFINITY, -std.f64.INFINITY)
+    for c in t.curves { if c.t.len() > 0 {
+        lo = std.f64.min(lo, c.t[0])
+        hi = std.f64.max(hi, c.t[c.t.len() - 1])
+    } }
+    if t.chans.len() + t.slides.len() == 0 || !(hi >= lo) { return }
+    if !(t.to > t.from) || t.from > hi || t.to < lo || !t.from.is_finite() || !t.to.is_finite() {
+        t.from = lo
+        t.to = hi
+    }
+    // Keys far from the start of a take would fall together when counted from there.
+    if lo - t.from > 1000.0 { t.from = lo }
+    if t.to - t.from > 1.0e7 { fail bad("take \"${t.name}\" says it lasts ${(t.to - t.from).to_f32()} seconds; the file is damaged") }
+    let clip = geo.Clip { name: if t.name.is_empty() { "take ${u.m.clips.len()}" } else { t.name.clone() }, duration: (t.to - t.from).to_f32(), tracks: [] }
+    // By node, the layers in their order.
+    t.chans.sort_by { a, b => if a.node != b.node { a.node.cmp(b.node) } else if a.layer != b.layer { a.layer.cmp(b.layer) } else { a.what.cmp(b.what) } }
+    let from: Vec<(u32, u32)> = Vec.filled(u.m.nodes.len(), (0u32, 0u32))
+    let i: u64 = 0
+    while i < t.chans.len() {
+        let k = i
+        while k < t.chans.len() && t.chans[k].node == t.chans[i].node { k += 1 }
+        from[t.chans[i].node.to_u64()] = (i.to_u32(), k.to_u32())
+        i = k
+    }
+    for n in 0..u.obj.len() {
+        let mine = t.chans.view_of()[from[n].0.to_u64()..from[n].1.to_u64()]
+        let j = u.joint[n]
+        // A node that does not take its parent's scale moves when that does.
+        let up = u.m.nodes[n].parent
+        let theirs = if up >= 0 && j.inherit != 1 && up.to_u64() < u.obj.len() { t.chans.view_of()[from[up.to_u64()].0.to_u64()..from[up.to_u64()].1.to_u64()] } else { mine[0..0] }
+        let scaled = false
+        for c in theirs { if c.what == 2 { scaled = true } }
+        if mine.len() == 0 && !scaled { continue }
+        let over = if up >= 0 { u.joint[up.to_u64()] } else { Joint {} }
+        for what in 0..3u32 {
+            let use: Vec<u32> = []
+            for c in mine { if c.what == what || what == 0 && j.pivots { for k in c.curve { if k != NOBODY { use.push(k) } } } }
+            if what == 2 && scaled { for c in theirs { if c.what == 2 { for k in c.curve { if k != NOBODY { use.push(k) } } } } }
+            if use.len() == 0 { continue }
+            let (at, hold) = u.moments(s, t, use, what == 1 || what == 0 && j.pivots || t.layers.len() > 1)?
+            let width: u64 = if what == 1 { 4 } else { 3 }
+            u.r.charge(at.len() * (4 + width * 4) + 64)?
+            u.spend(at.len() * 20 * (mine.len() + if scaled { theirs.len() } else { 0 }))?
+            let k = geo.Track { node: n.to_u32(), path: if what == 0 { .Translation } else if what == 1 { .Rotation } else { .Scale }, times: Vec.filled(at.len(), 0.0f32), values: Vec.filled(at.len() * width, 0.0f32), step: hold }
+            let (still, steady) = (true, true)
+            let last = Q {}
+            let base = s.axes.trs(u.local[n])
+            for i in 0..at.len() {
+                let (p, q, big) = t.own(mine, j, at[i])
+                let theirs_now = if up < 0 { ONE } else if scaled { t.own(theirs, over, at[i]).2 } else { over.s }
+                let x = s.axes.trs(j.place(p, q, big, theirs_now))
+                k.times[i] = (at[i] - t.from).to_f32()
+                if what == 1 {
+                    let e = if i > 0 && x.q.dot(last) < 0.0 { Q { x: -x.q.x, y: -x.q.y, z: -x.q.z, w: -x.q.w } } else { x.q }
+                    last = e
+                    for (c, f) in [(0u64, e.x), (1, e.y), (2, e.z), (3, e.w)] { k.values[i * 4 + c] = f.to_f32() }
+                    if e.dot(base.q).abs() < 0.99999999 { still = false }
+                } else {
+                    let (v, b) = if what == 0 { (x.t, base.t) } else { (x.s, base.s) }
+                    for (c, f) in [(0u64, v.x), (1, v.y), (2, v.z)] { k.values[i * 3 + c] = f.to_f32() }
+                    if v.sub(b).length() > 0.000005 { still = false }
+                }
+                for c in 0..width {
+                    if !k.values[i * width + c].is_finite() { fail bad("take \"${t.name}\" moves \"${u.m.nodes[n].name}\" to nowhere: a number is not finite") }
+                    if (k.values[i * width + c] - k.values[c]).abs() > 0.000005 { steady = false }
+                }
+            }
+            if still { continue }
+            if steady {
+                k.times.truncate(1)
+                k.values.truncate(width)
+            }
+            clip.tracks.push(k)
+        }
+    }
+    u.faces(s, t, mut clip)?
+    if clip.tracks.len() + clip.morphs.len() > 0 { u.m.clips.push(clip) }
+}
+/// The moves of shapes: every mesh has one track for all of its shapes.
+fn Building.faces(mut u: Building, s: Scene, t: Take, mut clip: geo.Clip) fails { gltf.Error } {
+    if t.slides.len() == 0 { return }
+    for g in 0..u.m.meshes.len() {
+        let use: Vec<u32> = []
+        let which: Vec<Slide> = []
+        u.spend(t.slides.len())?
+        for q in t.slides {
+            let k = u.sliders[q.slider.to_u64()]
+            if g < k.meshes.0 || g >= k.meshes.1 { continue }
+            use.push(q.curve)
+            which.push(q)
+        }
+        if use.len() == 0 { continue }
+        // Shapes on the way to others need more than the keys.
+        let steps = false
+        for q in which { if u.sliders[q.slider.to_u64()].full.len() > 1 { steps = true } }
+        let (at, hold) = u.moments(s, t, use, steps)?
+        let n = u.m.meshes[g].morphs.len()
+        u.r.charge(at.len() * (4 + n * 4))?
+        let shapes: u64 = 0
+        for q in which { shapes += u.sliders[q.slider.to_u64()].full.len() * 3 }
+        u.spend(at.len() * (n + which.len() * 20 + shapes))?
+        let k = geo.MorphTrack { mesh: g.to_u32(), times: [(x - t.from).to_f32() for x in at], values: Vec.filled(at.len() * n, 0.0f32), step: hold }
+        for i in 0..at.len() {
+            for h in 0..n { k.values[i * n + h] = u.m.meshes[g].morphs[h].weight }
+            for q in which {
+                let d = u.sliders[q.slider.to_u64()]
+                let p = t.curves[q.curve.to_u64()].at(at[i])
+                let stops = d.around(p)
+                for h in 0..d.full.len() { if d.first + h < n { k.values[i * n + d.first + h] = std.f32.clamp(d.share(stops, p, h), -100.0, 100.0) } }
+            }
+        }
+        clip.morphs.push(k)
+    }
+}
+
+/// Takes of files before version 7: under each node its channels, under each channel a row of keys in one line.
+fn Building.old_takes(mut u: Building, s: Scene) fails { gltf.Error } {
+    let list = u.old_list(s)?
+    for t in list { u.clip(s, t)? }
+}
+fn Building.old_list(mut u: Building, s: Scene) -> Vec<Take> fails { gltf.Error } {
+    let list: Vec<Take> = []
+    let c = s.t.inner(s.t.path(["Takes"]))
+    if s.t.path(["Takes"]) == 0 { return list }
+    while c != 0 {
+        let rec = c
+        c = s.t.after(c)
+        if !s.t.is(rec, "Take") { continue }
+        let t = Take { name: s.t.word(rec), layers: [Over {}] }
+        let when = s.t.vals(s.t.child(rec, "LocalTime"))
+        if s.t.child(rec, "LocalTime") != 0 {
+            t.from = when.num(0.0) / s.tick
+            t.to = when.num(0.0) / s.tick
+        }
+        let m = s.t.inner(rec)
+        while m != 0 {
+            let at = m
+            m = s.t.after(m)
+            if !s.t.is(at, "Model") { continue }
+            let o = find(s.ids, id_of(s.t, s.t.first(at)))
+            if o == NOBODY || !(s.kind(o) is .Model) || u.node[o.to_u64()] == NOBODY { continue }
+            let node = u.node[o.to_u64()]
+            let whole = s.t.channel(at, "Transform")
+            for (what, key) in [(0u32, "T"), (1, "R"), (2, "S")] {
+                let q = s.t.channel(whole, key)
+                if q == 0 { continue }
+                let j = u.joint[node.to_u64()]
+                let ch = Chan { node, layer: 0, what, curve: [NOBODY, NOBODY, NOBODY], rest: if what == 0 { j.t } else if what == 1 { j.r } else { j.s } }
+                let any = false
+                for (i, axis) in [(0u64, "X"), (1, "Y"), (2, "Z")] {
+                    let a = s.t.channel(q, axis)
+                    if a == 0 { continue }
+                    u.r.charge(256)?
+                    let k = s.old_curve(s.t.child(a, "Key"), mut u.r)?
+                    if k.t.len() == 0 {
+                        let still = if s.t.first(s.t.child(a, "Default")) is .Some(v) { v.num(ch.rest.nth(i.to_u8())) } else { ch.rest.nth(i.to_u8()) }
+                        if i == 0 { ch.rest.x = still } else if i == 1 { ch.rest.y = still } else { ch.rest.z = still }
+                        continue
+                    }
+                    any = true
+                    ch.curve[i] = t.curves.len().to_u32()
+                    t.curves.push(k)
+                }
+                if any { t.chans.push(ch) }
+            }
+        }
+        u.r.charge(256)?
+        list.push(t)
+    }
+    list
+}
+/// The node `Channel: "name"` inside `i`.
+fn Tree.channel(t: Tree, i: u32, name: str) -> u32 {
+    if i == 0 { return 0 }
+    let c = t.inner(i)
+    let looked: u32 = 0
+    while c != 0 && looked < 4096 {
+        if t.is(c, "Channel") && (if t.first(c) is .Some(v) { v.is(t, name) } else { false }) { return c }
+        c = t.after(c)
+        looked += 1
+    }
+    0
+}
+/// `time,value,L` or `time,value,C,s` or `time,value,U,s,slope,next slope,n` and so on, all in one row.
+fn Scene.old_curve(s: Scene, rec: u32, mut r: gltf.Reader) -> Curve fails { gltf.Error } {
+    let c = Curve {}
+    if rec == 0 { return c }
+    let v = s.t.vals(rec)
+    let next = v.next()
+    loop {
+        // Whatever stands between two keys and was not understood is passed over up to the next number.
+        while next is .Some(x) && x is .Text { .. } { next = v.next() }
+        let .Some(time) = next else { break }
+        let value = v.num(0.0)
+        if c.t.len() % 256 == 0 { r.charge(256 * 40)? }
+        let (how, out, into, reach) = (LINE, 0.0f32, 0.0f32, (THIRD, THIRD))
+        next = v.next()
+        if next is .Some(x) && s.letter(x) != 0 {
+            let sort = s.letter(x)
+            next = v.next()
+            if sort == 'C' {
+                how = HOLD
+                if next is .Some(y) && s.letter(y) != 0 {
+                    if s.letter(y) == 'n' { how = HOLD | 0x100 }
+                    next = v.next()
+                }
+            } else if sort == 'U' {
+                how = 8
+                let user = false
+                if next is .Some(y) && s.letter(y) != 0 {
+                    user = s.letter(y) == 's' || s.letter(y) == 'b'
+                    next = v.next()
+                }
+                if user {
+                    if next is .Some(y) { out = y.num(0.0).to_f32() }
+                    into = v.num(0.0).to_f32()
+                    next = v.next()
+                } else {
+                    how = 8 | 0x100
+                    // Other sorts of tangents may have numbers of their own.
+                    for _i in 0..4u32 { if next is .Some(y) && s.letter(y) == 0 { next = v.next() } }
+                }
+                // The reach of the handles: `n` for a third each, `a` with two numbers, `r` or `l` with one for this side alone.
+                if next is .Some(y) && s.letter(y) != 0 {
+                    let wide = s.letter(y)
+                    next = v.next()
+                    if wide == 'r' || wide == 'l' {
+                        let a = if next is .Some(z) { z.num(0.0).to_f32() } else { 0.0 }
+                        if a > 0.0 && a <= 1.0 { if wide == 'r' { reach.0 = a } else { reach.1 = a } }
+                        next = v.next()
+                    }
+                    if wide == 'a' {
+                        let a = if next is .Some(z) { z.num(0.0).to_f32() } else { 0.0 }
+                        let b = v.num(0.0).to_f32()
+                        if a > 0.0 && a <= 1.0 && b > 0.0 && b <= 1.0 { reach = (a, b) }
+                        next = v.next()
+                    }
+                }
+            }
+        }
+        c.push(time.num(0.0) / s.tick, value.to_f32(), how, out, into, reach)
+    }
+    c.settle()
+    c
+}
+/// The letter a value is, or 0.
+fn Scene.letter(s: Scene, v: Val) -> u8 { if v is .Text { from, to } { if to > from { s.t.b[from] } else { 1 } } else if v is .Int(n) { 0 } else { 0 } }

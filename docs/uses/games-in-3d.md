@@ -50,6 +50,8 @@ scene file:
 Paste the two printed lines into the scene, with a place of your own: `entity bench at=-3,0,4`. `tools/bones scene undo my_game` takes the last edit back.
 The commands are few and exact: `make it night` is not one. `tools/bones scene guide` lists them; `tools/bones scene blocks` lists what a scene may contain, with all settings, such as the height of the sun.
 
+Models from other programs go in the same way: copy `hero.glb` or `chair.fbx` with its pictures into `games/my_game/assets` and write `model file=chair.fbx`. `tools/assets.sh info chair.fbx` says what is in it and what was left out.
+
 **4. Change the rules.** They are in `games/my_game/my_game.blood`, 120 lines. `Game.step` runs 60 times a second and decides everything; `Game.hud` writes on the screen.
 `tools/bones check` says in seconds whether it still compiles, with file, line and reason.
 A function has to name what it uses from outside. To read a setting with `app.env("NAME")` in `Game.step`, for example, write `rhi.Plat` into its `needs`: `needs { rhi.Plat, std.tasks.Tasks }`.
