@@ -25,7 +25,7 @@ Report what is measured, also when an aim is missed. Never state a number that w
 | sessions: handshake, encryption, messages | `engine/net/session.blood`, `porter.blood`, `seal.blood` + tests, `games/session_cost` | link |
 | gate: sockets for thousands, the server loop, the visitor's side | `engine/realm/gate.blood`, `serve.blood`, `visit.blood`, `package.blood` | gate |
 | interest and snapshots at scale | `engine/net/replicate.blood`, `crowd_tests.blood`, new `engine/net/grid.blood` | crowd |
-| accounts and saving | `engine/realm/store.blood`, `accounts.blood` | store |
+| accounts and saving | `engine/realm/store.blood`, `accounts.blood`, `names.blood`, `pass.blood`, `limits.blood`, `kept.blood` | store |
 | several processes | `engine/realm/zones.blood`, `tools/realm-zones.sh` | zones |
 | load: bots, hostile clients, measurements | `tools/swarm/` | swarm |
 | a world to walk in | `games/market` | market |
@@ -58,14 +58,18 @@ pub fn Porter.answer(mut p: Porter, now: u64, from: u64, packet: [u8]) -> Answer
 
 // realm/serve.blood
 pub trait World {
-    /// Someone wants in, and is who they say: `serve` has checked the login. Answer at once: their id (as a rule `who.uid`), or why not.
-    fn admit(mut w: Self, mut store: realm.Store, who: realm.Login) -> Result<u32, str>;
-    fn enter(mut w: Self, mut s: net.Server, mut store: realm.Store, uid: u32);
-    fn leave(mut w: Self, mut s: net.Server, mut store: realm.Store, uid: u32);
-    fn mail(mut w: Self, mut s: net.Server, mut store: realm.Store, uid: u32, m: net.Mail);
-    /// One step. Inputs from `s.input(uid)`, results with `s.put`, what each sees with `s.look`, words with `s.tell(uid, call, data, reliable)`,
-    /// what must survive with `store.set`. Everything one tick changes in the store is saved together.
-    fn tick(mut w: Self, mut s: net.Server, mut store: realm.Store, tick: u32);
+    /// Someone wants in. `hello` is what the game's client sent (a login, a name). Give their id (not 0), or say why not, in words for them.
+    fn admit(mut w: Self, hello: [u8]) -> Result<u32, str>;
+    fn enter(mut w: Self, mut s: net.Server, uid: u32);
+    fn leave(mut w: Self, mut s: net.Server, uid: u32);
+    fn mail(mut w: Self, mut s: net.Server, uid: u32, m: net.Mail);
+    /// One step. Inputs from `s.input(uid)`, results with `s.put`, what each sees with `s.look`, words with `s.tell(uid, call, data, reliable)`.
+    fn tick(mut w: Self, mut s: net.Server, tick: u32);
+    // The rest may be left out; it is asked of realms with `RealmDesc.accounts` or `RealmDesc.keep`.
+    fn login(mut w: Self, who: Login) -> Result<u32, str> { .Ok(who.uid) }   // instead of `admit`: they have shown who they are
+    fn begin(mut w: Self, mut store: Store) {}                               // once, before the first tick: read what was kept
+    fn keep(mut w: Self, mut store: Store) {}                                // after every tick: what is set here is saved together or not at all
+    fn wishes(mut w: Self) -> Vec<Wish> { [] }                               // after every tick: .Away, .Ban, .Role
 }
 pub struct RealmDesc { game, version, port, tick_rate = 20, players = 2000, server: net.ServerDesc, per_address, data = "realm-data", .. }
 pub fn serve<W: World>(d: RealmDesc, mut w: W) -> u8     // until told to stop (SIGTERM: closes the door, saves, says goodbye); the exit status
@@ -75,7 +79,7 @@ let v = realm.Visit.open("ws://127.0.0.1:47900", key, "market", 1, hello)   // u
 v.pump(now); v.client.drive(mut me, id, input); v.client.sample(id); v.tell(call, data, reliable); v.mail; v.flush(now); v.state()
 ```
 How it stands in `mmo` now (`games/realm_demo` is the smallest world, `games/realm_visitor` walks in it):
-- Blood's traits are pure, so a `World` reaches no files, clocks or threads: it hands out data, and `serve` or the program after `serve` does the rest.
+- Blood's traits are pure, so a `World` reaches no files, clocks or threads: it changes the `Store` that `keep` is given, and `serve` does the rest.
 - Only the `entry` of a package may `provide { std.sys.Host }`, and whoever uses `rhi` links the graphics library: a server is a package of its own, `provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks } { realm.serve(desc, mut world) }`.
 - `serve` reads `--port --lan --players --per-address --data --stats --json`, or `REALM_PORT` and so on. `--players` and `--per-address` go up to 60,000.
 - `--stats FILE` appends every second `tick players late sent received | µs of each tick | µs summed: receive and open, World.tick, snapshots, seal and send`. Late: begun more than 5 ms after its time.
@@ -126,16 +130,32 @@ pub fn Store.start(d, desk) -> Store fails { Trouble };  .get(key) -> Option<[u8
 pub fn Store.pump(mut s, desk, now)                        // `serve`: after every tick
 pub fn Store.stop(mut s, d, desk) fails { Trouble }        // `serve`: at the end
 
-// realm/accounts.blood: a password costs about 15 ms of Argon2id and waits behind others, so the answer comes later. `serve` holds the connection meanwhile,
-// and `World.admit` only ever hears of people who have passed. Nothing in a World waits.
-pub struct Login { uid: u32, name: str, fresh: bool, extra: Vec<u8> }     // fresh: the account was made just now. extra: the game's own hello
-pub fn check_logins(desk: LoginDesk)                       // a thread that hashes; `serve` forks one or two
-pub fn Accounts.ask(mut a, mut store, desk, now, conn: u64, from: str, hello: [u8])         // a session was welcomed. Never waits
-pub fn Accounts.answers(mut a, mut store, desk, now) -> Vec<Answered { conn: u64, result: Result<Login, str> }>   // every tick
-pub fn Accounts.forget(mut a, conn: u64)                   // the connection went away before its answer
+// realm/accounts.blood: who comes in. Pure: time comes in with `at`, chance from the threads. `serve` (kept.blood) runs it.
+pub struct Login { uid: u32, name: str, guest: bool, fresh: bool, role: Role, extra: Vec<u8> }   // extra: the game's own hello
+pub fn Accounts.at(mut a, now, wall);  .ask(mut a, mut store, desk, conn, address, mark, hello)  // a session was welcomed. Never waits
+fn Accounts.answers(mut a, mut store, desk) -> Vec<(conn, .In { who, ticket } | .No(why) | .Later(why))>
+pub fn check_passwords(d: AccountsDesc, desk: LoginDesk);  pub fn check_keys(desk: LoginDesk)      // threads
+
+// realm/pass.blood, visit.blood: the player's side
+pub enum Pass { Guest { name }, Password { name, password, fresh }, Change { name, password, wish }, Key { seed, name }, Ticket { ticket } }
+pub fn Visit.open_as(url, key, game, version, move pass: Pass, extra: [u8]) -> Visit    // then `v.name`, and `v.ticket` to keep for next time
 ```
-`serve`: a welcomed session goes to `ask` and is given 15 s. `.Err(why)`: `session.close(why)`. `.Ok(login)`: `admit`; a uid that is already in the
-world is taken over: `leave(uid)`, the old session is closed with "logged in elsewhere", then `enter(uid)`, all in one tick.
+**How a login and a tick stay apart.** A password costs about 15 ms of Argon2id, so its answer cannot be there when the session is welcomed. The
+gate keeps such a visitor (`Guest.asked`) without a place in the world. Every tick begins with `Gate.ask`: it hands new hellos to `Accounts.ask`,
+which answers guests and tickets at once and gives passwords and signatures to threads through two bounded queues, and takes the answers that are there. Who
+is let in gets a `Guest.login` and goes through `Gate.admit` like everybody, where `World.login` takes the place of `World.admit`. So a World never
+waits and never sees a password, a world without accounts notices nothing, and taking over from an older connection stays as it was.
+
+**One tick with a store:** answers and new hellos, mail and `tick`, `wishes`, `keep`, then `store.pump`. An account, what the world set for it and what was traded
+in that tick are one transaction.
+
+**What is signed.** `Session.caller` is the passing key of whoever called: the same at both ends, never the same twice. A key login signs it together with the
+server's key, so a server that a player visits can use the signature neither elsewhere nor later.
+
+**`GATE_IN`** carries after the id and the rate, for realms with accounts: the length of a new ticket (u8, may be 0), the ticket, the name.
+
+**Records:** `account/UID` (JSON, format of `Account`), `name/KEY` and `key/PUBLIC` hold a uid, `ban/ADDRESS`, `accounts/next`, `accounts/number`, `accounts/guests`. The
+world may read them and must not write them. A field called `secret` is never shown by `realm-data`.
 
 ## Rules
 - **Everything is written in Blood.** No new C, C++, JavaScript or foreign library, neither in the engine nor in tools and tests. Needed and missing: write
