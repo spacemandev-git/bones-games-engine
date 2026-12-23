@@ -9,7 +9,7 @@ replayable, testable by the playtester, and the same natively and in a browser.
 app.begin                         input and time; returns false when there is nothing to do
 agent.begin                       lets tools pause, step, film
 tick × n                          60 a second: characters, world.step, rules, fx.tick
-report                            agent.player, goal, marker, control…; then: if !agent.drawing() { return app.end() }
+report                            agent.player, goal, marker, control…; ease the camera; then: if !agent.drawing() { return app.end() }
 sky.prepare                       gives the Environment
 fx.lights(mut lights)             lights of the effects join yours
 Frame.begin(w, h, time, camera, environment, lights)
@@ -26,7 +26,7 @@ c.submit, app.end
 ```
 
 - `frame.shadows()` lists the views to draw this frame: sun cascades, some only now and then, and lamps. A package whose `cast` takes a cascade number, such as `foliage` or `vgeo`, needs `0..gfx.CASCADES` instead.
-- The order between water and `sky.draw_late` follows from each package's rule; no game in the repository uses both yet, so look at the picture.
+- `sky.draw_late` draws only the clouds between the eye and the scene; a game that stays under them can leave it out. With a sea, water goes first. That is tried from the ground, not yet from above the clouds.
 - Create GPU objects in `init`, never per frame.
 
 ## Joining systems without coupling them
@@ -203,6 +203,7 @@ pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
     if !g.agent.drawing() { return g.app.end() }
 
     let at = g.hero.pos
+    // Set anew each frame. A camera that eases with app.dt must move before `drawing`, or it lags when a tool runs ahead.
     let cam = g.agent.view(gfx.Camera { eye: at.add(v3(0.0, 2.6, 5.5)), target: at.add(v3(0.0, 1.3, -3.0)) })
     let env = g.sky.prepare(g.app.w, g.app.h, sky.View { time: g.app.time, eye: cam.eye, heavens: sky.Heavens.angles(7.0, 300.0), weather: sky.Weather.FAIR })
     let lights: Vec<gfx.Light> = []
