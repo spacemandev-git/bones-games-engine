@@ -16,8 +16,7 @@ fn Crowd.tick(mut c: Crowd) -> u64 {
     c.s.tick += 1
     for id in 1..=c.things {
         if id > c.viewers && (id + c.s.tick) % 3 != 0 { continue }
-        let i = id.to_u64() - 1
-        let p = c.s.places[i]
+        let p = c.s.stage.things[c.s.ids.find(id).to_u64()].at
         c.move_to(id, p.x + (c.r.unit() - 0.5) * 0.4, p.z + (c.r.unit() - 0.5) * 0.4)
     }
     let sum: u64 = 0
@@ -64,4 +63,171 @@ test "a tick for 1024 viewers in a crowd" {
     let t1 = std.perf.now_ns().to_i64()
     dbg("crowd: ${(t1 - t0) / 10000} us a tick, ${bytes / 10240} bytes a viewer")
     assert bytes / 10240 < 1040
+}
+
+/// The snapshots for everybody on at most `threads` threads.
+fn publish_on(mut s: Server, threads: u64) needs { std.tasks.Tasks } {
+    s.prepare()
+    let each = s.viewers.len() / threads + 1
+    let stage = s.stage
+    par.chunks(mut s.viewers, each) { _, mut some => write_all(stage, mut some) }
+    s.post()
+}
+
+const IDS: u64 = 160
+/// A world of things that wander, change clothes, come and go, over three layers and two heights, and what it was at every tick.
+struct Fair { s: Server, r: Rng, at: Vec<Place>, here: Vec<bool>, looks: Vec<i32>, eyes: Vec<Place>, past: Vec<Vec<i32>> = [] }
+fn Fair.new(seed: u64, budget: u64, players: u64) -> Fair {
+    let shape = Shape.of([Field { least: -20000, most: 20000 }, Field { rare: true }, Field {}, Field { least: 0, most: 3 }, Field { least: -5, most: 1000000, rare: true }, Field {}])
+    let f = Fair { s: Server.new(ServerDesc { shape, radius: 40.0, margin: 8.0, height: 5.0, budget, far_every: 4 }), r: Rng { state: seed }, at: Vec.filled(IDS, Place {}), here: Vec.filled(IDS, false), looks: Vec.filled(IDS, 0), eyes: Vec.filled(players, Place {}) }
+    f.s.kind(3, Kind { reach: 0.5 })
+    f.s.kind(2, Kind { weight: 0.3 })
+    for i in 0..IDS { f.at[i] = Place { x: f.r.unit() * 160.0 - 80.0, z: f.r.unit() * 160.0 - 80.0, layer: if i % 5 == 4 { 7 } else { 0 }, y: (i % 3).to_f32() * 3.0, group: if i % 40 == 39 { 5 } else { 0 } } }
+    f
+}
+fn Fair.numbers(f: Fair, i: u64) -> [i32; 6] { [quant(f.at[i].x, 0.01), f.looks[i], quant(f.at[i].z, 0.01), (f.looks[i] & 3), f.looks[i] * 7, quant(f.at[i].x + f.at[i].z, 0.5)] }
+fn Fair.tick(mut f: Fair, moving: bool) {
+    f.s.tick += 1
+    let now: Vec<i32> = Vec.filled(IDS * 7, 0)
+    for i in 0..IDS {
+        let id = i.to_u32() * 77 + 5
+        if moving {
+            if f.here[i] && f.r.below(90) == 0 {
+                f.s.remove(id)
+                f.here[i] = false
+            } else if !f.here[i] && f.r.below(20) == 0 { f.here[i] = true }
+            if i % 4 != 0 {
+                f.at[i].x += f.r.unit() - 0.5
+                f.at[i].z += f.r.unit() - 0.5
+            }
+            if f.r.below(200) == 0 { f.at[i].x = f.r.unit() * 160.0 - 80.0 }
+            if f.r.below(60) == 0 { f.looks[i] += 1 }
+        }
+        if !f.here[i] { continue }
+        let v = f.numbers(i)
+        f.s.put_at(id, (i & 3).to_u8(), if i < f.eyes.len() { i.to_u32() + 1 } else { 0 }, f.at[i], v)
+        now[i * 7] = 1
+        for k in 0..6u64 { now[i * 7 + 1 + k] = v[k] }
+    }
+    for k in 0..f.eyes.len() {
+        if moving {
+            f.eyes[k].x = (f.eyes[k].x + (f.r.unit() - 0.45) * 1.5).clamp(-90.0, 90.0)
+            f.eyes[k].z = (f.eyes[k].z + (f.r.unit() - 0.5) * 1.5).clamp(-90.0, 90.0)
+            if f.r.below(300) == 0 { f.eyes[k].x = -f.eyes[k].x }
+            if f.r.below(200) == 0 { f.eyes[k].layer = 7 - f.eyes[k].layer }
+            f.eyes[k].group = if k % 3 == 0 { 5 } else { 0 }
+            f.eyes[k].y = 3.0
+        }
+        f.s.look_from(k.to_u32() + 1, f.eyes[k], 1.0, 0.0)
+    }
+    f.past.push(now)
+}
+/// Every state a client holds is what the server had at that tick, and nothing it shows was gone by then.
+fn Fair.true_to(f: Fair, c: Client) -> bool {
+    for b in c.bodies {
+        if b.born == 0 || b.gone != 0 { continue }
+        let i = ((b.id - 5) / 77).to_u64()
+        let tick = b.ticks[b.place(b.count - 1)].to_u64()
+        let was = f.past[tick - 1]
+        if was[i * 7] != 1 || b.kind != (i & 3).to_u8() { return false }
+        let .Some(v) = c.latest(b.id) else { return false }
+        for k in [0u64, 2u64, 3u64, 5u64] { if v[k] != was[i * 7 + 1 + k] { return false } }
+        // The rare ones come when they come, but together, and never from the future.
+        if v[4] != v[1] * 7 || v[1] > f.looks[i] { return false }
+    }
+    true
+}
+test "over a bad network every client holds only what was true, and in the end all of it, on any number of threads" (seed: u64) {
+    provide { std.tasks.PoolTasks } {
+        let sums: Vec<u64> = []
+        for threads in [1u64, 4, 16] {
+            let players: u64 = 20
+            let f = Fair.new(seed, if seed % 2 == 0 { 250 } else { 900 }, players)
+            let sea = SimNet.new(Weather { latency: 90, jitter: 60, loss: 12.0, repeat: 4.0 }, seed)
+            let clients: Vec<Client> = []
+            for _ in 0..players { clients.push(Client.new(ClientDesc {})) }
+            let sum: u64 = 0
+            for t in 0..800u64 {
+                f.tick(t < 640)
+                publish_on(mut f.s, threads)
+                // For a while nothing gets through to two of them, longer than anybody remembers.
+                for p in move std.mem.take(mut f.s.out) {
+                    assert p.data.len() <= f.s.desc.budget
+                    for b in p.data { sum = sum.wrapping_mul(31).wrapping_add(b.to_u64()) }
+                    if p.to <= 2 && t > 200 && t < 300 { continue }
+                    sea.send(t * 50, 0, p.to.to_u64(), p.data)
+                }
+                while sea.arrive(t * 50) is .Some(p) {
+                    if p.to == 0 { assert f.s.hear(p.from.to_u32(), p.data) } else if clients[p.to - 1].read(p.data) { assert f.true_to(clients[p.to - 1]) }
+                }
+                // And for a while the server hears nothing of two others.
+                for k in 0..players { if t < 400 || t > 470 || k < 4 || k > 5 { sea.send(t * 50, k + 1, 0, clients[k].report()) } }
+            }
+            for k in 0..players { assert agree(f.s, clients[k], k.to_u32() + 1) }
+            sums.push(sum)
+        }
+        assert sums[0] == sums[1] && sums[1] == sums[2]
+    }
+}
+
+fn beside(q: u64) -> f32 { if q == 0 { 0.0 } else if q == 1 { 0.001 } else if q == 2 { -0.001 } else { 0.5 } }
+test "the edges of squares hide nothing" (seed: u64) {
+    let r = Rng { state: seed }
+    let s = Server.new(ServerDesc { fields: 1, radius: 30.0, margin: 0.0, budget: 60000 })
+    let cell = s.stage.grid.cell
+    // On the lines between squares, just beside them, where the table repeats, and beyond all measure.
+    for id in 1..=600u32 {
+        let (a, b) = ((r.below(25).to_f32() - 12.0) * cell, (r.below(25).to_f32() - 12.0) * cell)
+        let far = r.below(8) == 0
+        s.put(id, 0, 0, a + beside(r.below(4)) + if far { cell * 16.0 } else { 0.0 }, b + beside(r.below(4)) - if far { cell * 256.0 } else { 0.0 }, [id.to_i32()])
+    }
+    s.put(700, 0, 0, std.f32.INFINITY, 0.0, [1])
+    s.put(701, 0, 0, std.f32.NAN, 0.0, [1])
+    s.put(702, 0, 0, 1.0e30, -1.0e30, [1])
+    for k in 1..=60u32 { s.look(k, (r.below(20).to_f32() - 10.0) * cell + (if k % 2 == 0 { 0.0 } else { r.unit() }), (r.below(20).to_f32() - 10.0) * cell) }
+    s.tick = 1
+    s.publish()
+    for p in s.out {
+        let c = Client.new(ClientDesc {})
+        assert c.read(p.data) && agree(s, c, p.to)
+    }
+}
+
+test "with the budget full, over a bad network, nothing on a client ever goes back in time" (seed: u64) {
+    let r = Rng { state: seed }
+    let things: u64 = 120
+    let s = Server.new(ServerDesc { fields: 3, budget: 150 + r.below(200), far_every: 1 })
+    let c = Client.new(ClientDesc {})
+    let sea = SimNet.new(Weather { latency: 80, jitter: 70, loss: 15.0, repeat: 5.0 }, seed)
+    let (newest, shown): (Vec<i32>, Vec<f32>) = (Vec.filled(things + 1, 0), Vec.filled(things + 1, 0.0))
+    let seen = Seen {}
+    let (reads, oldest): (u64, i32) = (0, 0)
+    for t in 1..=600u32 {
+        s.tick = t
+        // Everything counts the ticks, so an older state is a smaller number.
+        for id in 1..=things.to_u32() { s.put(id, 0, 0, (id % 12).to_f32() * 5.0 - 30.0, (id / 12).to_f32() * 5.0 - 25.0, [t.to_i32() * 9, 1, t.to_i32()]) }
+        s.look(1, 0.0, 0.0)
+        s.publish()
+        for p in move std.mem.take(mut s.out) { sea.send(t.to_u64() * 50, 0, 1, p.data) }
+        while sea.arrive(t.to_u64() * 50) is .Some(p) {
+            if p.to == 0 { let _ = s.hear(1, p.data) } else if c.read(p.data) {
+                reads += 1
+                for q in c.present() {
+                    let v = c.latest(q.0) ?? []
+                    assert v[2] >= newest[q.0.to_u64()] && v[0] == v[2] * 9
+                    newest[q.0.to_u64()] = v[2]
+                }
+            }
+        }
+        sea.send(t.to_u64() * 50, 1, 0, c.report())
+        c.advance(1.0)
+        c.show(mut seen)
+        for i in 0..seen.ids.len() {
+            assert seen.of(i)[2] >= shown[seen.ids[i].to_u64()] - 0.01
+            shown[seen.ids[i].to_u64()] = seen.of(i)[2]
+        }
+        if t > 100 { for i in 1..=things { oldest = std.num.max(oldest, t.to_i32() - newest[i]) } }
+    }
+    // Everyone in turn: nobody waits long, though the budget holds only some.
+    assert reads > 200 && oldest < 60
 }

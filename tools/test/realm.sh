@@ -1,0 +1,47 @@
+#!/bin/sh
+# tools/test/realm.sh [short|foes|long]: real players against a real world server, both from tools/swarm, on this machine only.
+#   short   300 players who come, go, are cut off and move to other sockets, among hostile ones; under 20 s once it is built
+#   foes    every kind of hostile client in turn, each beside 100 honest players: two minutes
+#   long    500 players for 30 minutes (MINUTES=n), coming and going among hostile ones; fails when the server's memory keeps growing
+# SERVER_CPUS and BOT_CPUS (as taskset takes them, Linux) keep the players from taking the server's time.
+set -eu
+cd "$(dirname "$0")/../.."; mkdir -p build
+[ -n "${SWARM:-}" ] || { SWARM=build/swarm; tools/blood build swarm.main -o "$SWARM"; }
+ulimit -n "$(ulimit -Hn)" 2>/dev/null || true
+dir=$(mktemp -d); world=; crowd=
+cleanup() { for p in $crowd $world; do kill "$p" 2>/dev/null || true; done; rm -rf "$dir"; }
+trap cleanup EXIT; trap 'exit 130' INT TERM
+on() { cpus=$1; shift; if [ -n "$cpus" ]; then exec taskset -c "$cpus" "$@"; else exec "$@"; fi; }
+# A world of its own on a port below those that Linux gives to outgoing connections.
+open() {
+  tries=0
+  while :; do
+    port=$((20000 + ($$ + tries * 97 + ${turn:-0}) % 12000)); key=; : >"$dir/world"; rm -rf "$dir/data"
+    (on "${SERVER_CPUS:-}" "$SWARM" --port $port --players 2000 --per-address 40 --data "$dir/data" --stats "$dir/stats") 2>"$dir/world" & world=$!
+    i=0; while [ $i -lt 50 ] && [ -z "$key" ] && kill -0 $world 2>/dev/null; do sleep 0.1; key=$(sed -n 's/^key //p' "$dir/world"); i=$((i + 1)); done
+    [ -n "$key" ] && return
+    tries=$((tries + 1)); [ $tries -lt 5 ] || { cat "$dir/world" >&2; exit 1; }
+  done
+}
+# The server must still be there, and stop when it is told to.
+shut() { kill -TERM $world 2>/dev/null || true; r=0; wait $world || r=$?; world=; [ $r -eq 0 ] || { echo "the server ended with $r"; cat "$dir/world"; exit 1; }; }
+foe() { (on "${BOT_CPUS:-}" "$SWARM" hostile key="$key" port=$port "$@") & crowd="$crowd $!"; }
+players() { (on "${BOT_CPUS:-}" "$SWARM" bots key="$key" port=$port pid=$world stats="$dir/stats" "$@"); }
+# Honest players must not notice anything: `players` fails when one of them was shown something wrong.
+case "${1:-short}" in
+  short)
+    open; foe kind=replay seconds=9 count=6; foe kind=spam seconds=9 count=4 rate=2000; foe kind=begun seconds=9 rate=300; foe kind=breaker seconds=9 count=20; foe kind=claims seconds=9 count=20
+    players players=300 threads=4 settle=3 seconds=6 churn=6 most_mb=250; shut ;;
+  foes)
+    turn=0
+    for k in connects "halfopen count=10000 rate=20000" "slow count=2000" breaker "claims count=500 rate=20000" "noise rate=50000" "hellos rate=20000" "begun rate=5000 count=500" "replay count=20" "spam count=20 rate=20000" "deaf count=40"; do
+      turn=$((turn + 1)); crowd=; open; echo "== $k"
+      # shellcheck disable=SC2086
+      foe seconds=9 kind=$k; players players=100 threads=2 settle=3 seconds=6 churn=5 most_mb=400; shut
+    done ;;
+  long)
+    s=$((${MINUTES:-30} * 60)); open
+    foe kind=replay seconds=$s count=6; foe kind=spam seconds=$s count=4 rate=2000; foe kind=begun seconds=$s rate=300; foe kind=breaker seconds=$s count=20; foe kind=claims seconds=$s count=20; foe kind=slow seconds=$s count=200; foe kind=deaf seconds=$s count=20
+    players players=500 threads=4 seconds=$s churn=3 most_mb=600 watch=60; shut ;;
+  *) sed -n '2,6p' "$0"; exit 2 ;;
+esac

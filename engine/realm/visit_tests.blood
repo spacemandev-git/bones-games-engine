@@ -1,0 +1,117 @@
+namespace realm
+
+/// A visitor and what they are shown, beside a server in the same program, over real sockets of this machine.
+fn guest(r: Realm, scheme: str, uid: u32) -> Visit needs { rhi.Net } {
+    let hello = std.bytes.Bytes.new()
+    hello.push_u32_le(uid)
+    Visit.open("$scheme://127.0.0.1:${r.port()}", r.key(), "test", 1, hello)
+}
+fn desk(folder: str, port: u16, udp: bool) -> RealmDesc { RealmDesc { game: "test", port, udp, players: 3, tick_rate: 60, data: folder.clone(), server: net.ServerDesc { fields: 2 } } }
+/// Runs both sides for `ticks`, or until every visitor is in the state `until`.
+fn both(mut r: Realm, mut w: Diary, mut visits: Vec<Visit>, ticks: u64, until: VisitState) -> bool needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.os.Libc, std.tasks.Tasks, rhi.Net } fails { std.sys.IoError } {
+    for _ in 0..ticks {
+        let now = std.sys.Clock.now() / 1000000
+        for v in mut visits {
+            v.pump(now)
+            for _ in 0..v.steps() { v.client.advance(0.0) }
+            v.flush(now)
+        }
+        let _ = r.turn(mut w)?
+        if !visits.any({ v => v.state() != until }) { return true }
+    }
+    false
+}
+
+test "a visitor comes in over UDP, over a WebSocket, and by himself over a WebSocket where UDP is not heard" {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks, rhi.Net } {
+        let dir = std.r#test.TempDir.with_prefix("realm")?
+        defer std.r#test.TempDir.close(move dir)?
+        let (r, w) = (Realm.open(desk(dir.path(), 0, true))?, Diary {})
+        let visits: Vec<Visit> = [guest(r, "udp", 1), guest(r, "ws", 2)]
+        assert both(mut r, mut w, mut visits, 900, .In)?
+        assert visits[0].direct() && !visits[1].direct() && visits[0].uid == 1 && visits[0].words().is_empty()
+        assert visits[0].tell(5, [1, 2], true) && !visits[0].tell(65531, [1], true)
+        let _ = both(mut r, mut w, mut visits, 20, .Over)?
+        assert w.heard.len() == 1 && visits[1].client.present().len() == 2 && visits[0].mail.any({ m => m.call == ENTERED })
+        r.close(mut w)
+        while r.turn(mut w)? {}
+
+        let deaf = Realm.open(desk(dir.path(), 0, false))?
+        let late: Vec<Visit> = [guest(deaf, "udp", 3)]
+        assert both(mut deaf, mut w, mut late, 60 * 6, .In)?
+        assert !late[0].direct()
+        deaf.close(mut w)
+        while deaf.turn(mut w)? {}
+    }
+}
+test "a visitor whose WebSocket breaks goes on through another, and nobody in the world notices" {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks, rhi.Net } {
+        let dir = std.r#test.TempDir.with_prefix("realm")?
+        defer std.r#test.TempDir.close(move dir)?
+        let (r, w) = (Realm.open(desk(dir.path(), 0, true))?, Diary {})
+        let visits: Vec<Visit> = [guest(r, "ws", 7)]
+        assert both(mut r, mut w, mut visits, 900, .In)?
+        let first = r.gate.guests[0].from
+        r.sockets.close(first & ~SOCKET, 1001, "a cable was pulled")
+        assert visits[0].tell(5, [9], true)
+        let _ = both(mut r, mut w, mut visits, 150, .Over)?
+        assert r.gate.guests[0].from != first && r.gate.guests[0].from & SOCKET != 0
+        assert std.text.join(w.log, " ") == "+7" && w.heard.len() == 1 && visits[0].state() == .In
+        r.close(mut w)
+        while r.turn(mut w)? {}
+    }
+}
+test "when the server stops and begins again, visitors come back by themselves; a full world lets them wait" {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks, rhi.Net } {
+        let dir = std.r#test.TempDir.with_prefix("realm")?
+        defer std.r#test.TempDir.close(move dir)?
+        let (r, w) = (Realm.open(desk(dir.path(), 0, true))?, Diary {})
+        let visits: Vec<Visit> = [guest(r, "udp", 1), guest(r, "ws", 2), guest(r, "udp", 3), guest(r, "udp", 4)]
+        let port = r.port()
+        let _ = both(mut r, mut w, mut visits, 240, .In)?
+        assert r.players() == 3
+        let out = [v.words() for v in visits if v.state() == .Waiting]
+        assert out.len() == 1 && out[0].starts_with("The world is full. Trying again in ")
+        r.close(mut w)
+        let more = true
+        while more {
+            let now = std.sys.Clock.now() / 1000000
+            for v in mut visits { v.pump(now) }
+            for v in mut visits { v.flush(now) }
+            more = r.turn(mut w)?
+        }
+        assert r.key().len() == 52 && !visits.any({ v => v.state() == .In })
+        let _ = visits.pop()?
+        let again = Realm.open(desk(dir.path(), port, true))?
+        assert again.key() == r.key()
+        assert both(mut again, mut w, mut visits, 60 * 12, .In)?
+        again.close(mut w)
+        while again.turn(mut w)? {}
+    }
+}
+test "somebody turned away is told why and does not come back" {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks, rhi.Net } {
+        let dir = std.r#test.TempDir.with_prefix("realm")?
+        defer std.r#test.TempDir.close(move dir)?
+        let (r, w) = (Realm.open(desk(dir.path(), 0, true))?, Diary {})
+        let at = "udp://127.0.0.1:${r.port()}"
+        let visits: Vec<Visit> = [Visit.open(at, r.key(), "test", 1, [1]), Visit.open(at, r.key(), "test", 9, [1, 0, 0, 0]), Visit.open(at, "NOT A KEY", "test", 1, [1])]
+        assert !both(mut r, mut w, mut visits, 60, .Over)?
+        // The server's version may change, so that one goes on asking now and then.
+        assert visits[0].state() == .Over && visits[1].state() == .Waiting && visits[2].state() == .Over && w.log.is_empty()
+        assert visits[0].words() == "Who are you?" && visits[1].words().contains("version") && visits[2].words().contains("key")
+        r.close(mut w)
+        while r.turn(mut w)? {}
+    }
+}
+test "settings come from the environment and the command line, and nonsense is refused" {
+    provide { std.sys.Env.Test } {
+        std.sys.Env.Test.set("REALM_PLAYERS", "300")
+        std.sys.Env.Test.set("REALM_PORT", "4000")
+        let base = RealmDesc { game: "test" }
+        let args: Vec<str> = ["--port", "5000", "--lan", "--per-address", "4000"]
+        let good = base.clone().settle(args)
+        assert good is .Ok(d) && d.port == 5000 && d.players == 300 && d.lan && d.per_address == 4000
+        for bad in ["--port 0", "--port 70000", "--players", "--what 1", "hello", "--players x", "--proxy-from nowhere"] { assert base.clone().settle(bad.split(" ")) is .Err(_) }
+    }
+}
