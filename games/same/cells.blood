@@ -1,0 +1,92 @@
+/// Voxels: land that loads round a wanderer, is dug, runs as sand, and drops pieces that lie on it as bodies.
+namespace same
+
+pub struct Quarry { m: voxel.Map, w: phys.World, ground: Vec<([i32; 3], u32, u32)> = [], fallen: Vec<u32> = [], ticks: u64 = 0, sum: Sum = Sum {}, bytes: Vec<u8> = [], kept: Vec<Quarry> = [] }
+// Chunks are loaded far beyond where pieces fall: a world that was loaded anew has not the ones the wanderer left behind.
+const SPOT: [f32; 3] = [6.0, 20.0, 6.0]
+pub fn Quarry.new() -> Quarry needs { std.tasks.Tasks } {
+    let (r, _odd) = voxel.describe("small islands with caves and trees", 7)
+    let m = voxel.Map.new(voxel.MapDesc { recipe: .Some(r), balance: 20000 })
+    let _ = m.follow(v3(SPOT[0], SPOT[1], SPOT[2]), 4, 100000)
+    Quarry { m, w: phys.World.new() }
+}
+fn Quarry.eye(p: Quarry) -> math.Vec3 {
+    let t = p.ticks.to_f32()
+    v3(SPOT[0] + (t * 0.01).sin() * 40.0, SPOT[1], SPOT[2] + (t * 0.007).cos() * 40.0)
+}
+fn Quarry.tick(mut p: Quarry) needs { std.tasks.Tasks } {
+    let d = dice(77, p.ticks)
+    let eye = p.eye()
+    let _ = p.m.follow(eye, 4, 100000)
+    if p.ticks % 20 == 10 {
+        let (x, z) = (eye.x + d.span(-20.0, 20.0), eye.z + d.span(-20.0, 20.0))
+        if p.m.floor(x, z, 60.0) is .Some(y) {
+            let dug = p.m.dig(v3(x, y - 1.0, z), d.span(1.0, 5.0), d.span(1.0, 9.0))
+            p.sum.u(dug.count)
+            // Something on one leg, which the next hole may cut.
+            if p.ticks % 60 == 30 { p.sum.u(p.m.sketch("box stone at=0,0,0 size=1,3,1\nbox sand at=-2,3,-2 size=5,2,5\nball leaves at=0,8,0 size=5,5,5", v3(x.floor(), y, z.floor())) ?? 0) }
+        }
+    }
+    if p.ticks % 3 == 0 { p.sum.u(p.m.sink()) }
+    for q in p.m.loose() {
+        p.sum.u(q.count)
+        p.sum.bytes(q.cells)
+        if q.count < 4 || p.fallen.len() >= 24 { continue }
+        let parts: Vec<phys.Part> = [phys.Part { shape: p.w.box(b.hi.sub(b.lo).scale(0.96)), pos: b.lo.add(b.hi).scale(0.5) } for b in q.boxes(1.0, 12)]
+        let shape = p.w.compound(parts)
+        p.fallen.push(p.w.add(phys.BodyDesc { shape, pos: v3(q.at[0].to_f32(), q.at[1].to_f32(), q.at[2].to_f32()), mass: q.kilograms, rolling: 0.06 }))
+    }
+    p.lay()
+    p.w.step()
+    p.ticks += 1
+}
+/// The chunks under the fallen pieces are solid; each tick those that changed get their cells anew.
+fn Quarry.lay(mut p: Quarry) {
+    for k in 0..p.fallen.len() {
+        let c = p.w.center(p.fallen[k]).scale(1.0 / 32.0).floor()
+        for dy in -1..=0i32 {
+            let at = [c.x.to_i32(), c.y.to_i32() + dy, c.z.to_i32()]
+            let .Some(i) = p.m.chunk(at) else { continue }
+            let rev = p.m.chunks[i].rev
+            let .Some((rows, kinds)) = p.m.firm_rows(i) else { continue }
+            let have = false
+            for g in mut p.ground { if g.0 == at {
+                have = true
+                if g.2 != rev { p.w.set_cells(g.1, rows, kinds) }
+                g.2 = rev
+            } }
+            if !have {
+                let shape = p.w.grid(phys.GridDesc { cell: 1.0, rows: rows.clone(), ground: kinds.clone() })
+                p.ground.push((at, p.w.add(phys.BodyDesc { shape, kind: .Static, pos: v3(at[0].to_f32(), at[1].to_f32(), at[2].to_f32()).scale(32.0) }), rev))
+            }
+        }
+    }
+}
+impl Play for Quarry {
+    fn hash(mut p: Quarry) -> u64 {
+        let s = p.sum
+        s.bytes(p.m.save())
+        s.u(p.w.hash())
+        let (day, lamp) = p.m.light_at(v3(SPOT[0], SPOT[1], SPOT[2]))
+        s.f(day)
+        s.v(lamp)
+        s.h
+    }
+    /// The map has bytes of its own; grids do not go into the snapshots of `phys`, so the rest is a copy.
+    fn save(mut p: Quarry) {
+        p.kept = []
+        p.bytes = p.m.save()
+        p.kept = [p.clone()]
+    }
+    fn load(mut p: Quarry) {
+        let old = p.kept[0].clone()
+        p = move old
+    }
+    fn fresh(p: Quarry) -> Quarry {
+        let q = p.kept[0].clone()
+        let (r, _odd) = voxel.describe("small islands with caves and trees", 7)
+        q.m = voxel.Map.new(voxel.MapDesc { recipe: .Some(r), balance: 20000 })
+        q.m.load(p.bytes) catch { voxel.Bad { why } => assert why == "" }
+        q
+    }
+}

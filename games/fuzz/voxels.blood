@@ -1,0 +1,91 @@
+namespace fuzz
+
+// Worlds of cells: palettes, sketches, saved worlds and the .vox files of others.
+
+const VOXEL: [str; 4] = ["voxel/palette", "voxel/sketch", "voxel/save", "voxel/vox"]
+const SHED: str = "part leg\nbox log at=0,0,0 size=0.5,2,0.5\nend\nuse leg at=0,0,0\nuse leg at=3,0,0 turn=90\nbox planks at=-1,2,-1 size=5,0.5,4 hollow=0.25\nroof slate at=-1,2.5,-1 size=5,2,4 way=x hollow=0.5\ntube stone at=5,0,0 size=1,3,1 way=y\nball leaves at=0,5,0 size=3,3,3 n=2 step=4,0,0\nstairs planks at=1,0,3 size=2,2,1 way=-x\nbeam log at=0,3,0 to=4,5,0 size=0.3 under=yes\n"
+
+fn cells_of(sand: bool) -> voxel.Map {
+    let m = voxel.Map.new(voxel.MapDesc { cell: 0.5, balance: 2000 })
+    if sand { let _ = m.fill([0, 0, 0], [9, 3, 9], m.palette.find("sand") ?? 1) }
+    m
+}
+fn vox_words(mut b: std.bytes.Bytes, v: [i32]) { for x in v { b.push_u32_le(x.cast_unsigned()) } }
+fn vox_chunk(mut b: std.bytes.Bytes, id: str, body: std.bytes.Bytes) {
+    b.push_str(id)
+    vox_words(mut b, [body.len().to_i32(), 0])
+    b.push_bytes(body)
+}
+/// A bar of three cells, shown twice, once turned and ten cells up.
+fn vox_file() -> Vec<u8> {
+    let b = std.bytes.Bytes.new()
+    b.push_str("VOX ")
+    vox_words(mut b, [150])
+    vox_chunk(mut b, "MAIN", std.bytes.Bytes.new())
+    let s = std.bytes.Bytes.new()
+    vox_words(mut s, [3, 1, 1])
+    vox_chunk(mut b, "SIZE", s)
+    let c = std.bytes.Bytes.new()
+    vox_words(mut c, [3])
+    for x in 0..3u8 { for q in [x, 0u8, 0u8, x + 1] { c.push_byte(q) } }
+    vox_chunk(mut b, "XYZI", c)
+    let f = std.bytes.Bytes.new()
+    vox_words(mut f, [0, 0, 1, -1, -1, 1, 0])
+    vox_chunk(mut b, "nTRN", f)
+    let g = std.bytes.Bytes.new()
+    vox_words(mut g, [1, 0, 2, 2, 4])
+    vox_chunk(mut b, "nGRP", g)
+    for k in [2i32, 4] {
+        let t = std.bytes.Bytes.new()
+        vox_words(mut t, [k, 0, k + 1, -1, 0, 1, 2])
+        for w in ["_t", "0 0 ${k * 5 - 10}", "_r", if k == 4 { "1" } else { "4" }] {
+            vox_words(mut t, [w.len().to_i32()])
+            t.push_str(w)
+        }
+        vox_chunk(mut b, "nTRN", t)
+        let h = std.bytes.Bytes.new()
+        vox_words(mut h, [k + 1, 0, 1, 0, 0])
+        vox_chunk(mut b, "nSHP", h)
+    }
+    std.bytes.Bytes.into_vec(b)
+}
+fn voxel_samples(name: str) -> (bool, Vec<Vec<u8>>) {
+    match name {
+        "voxel/palette" => (true, of([voxel.BLOCKS, "block jade color=#2f8f5b second=#1b5a38 is=crystal hard=5 density=3300 on=rock light=#88ffcc:0.4\nblock ash color=#555555 is=speckled falls=yes\n"]))
+        "voxel/sketch" => (true, of([SHED, "box stone at=0,0,0 size=4,1,4\nbox sand at=0,1,0 size=4,2,4\n"]))
+        "voxel/save" => {
+            let m = cells_of(true)
+            let _ = m.sketch(SHED, math.Vec3.ZERO) ?? 0
+            (false, [m.save(), cells_of(true).save()])
+        }
+        _ => (false, [vox_file()])
+    }
+}
+fn voxel_call(name: str, b: [u8]) -> str needs { std.tasks.Tasks } {
+    if name == "voxel/palette" {
+        let p = voxel.Palette.parse(std.text.from_utf8_lossy(b)) catch { voxel.Bad { why } => return told(why) }
+        return if p.blocks.len() > 255 { "a palette of ${p.blocks.len()} blocks" } else { "" }
+    }
+    if name == "voxel/vox" {
+        let p = voxel.Palette.standard()
+        let all = voxel.read_vox(b, mut p) catch { voxel.Bad { why } => return told(why) }
+        for q in all { if q.count > q.cells.len() { return "a piece counts more cells than it has" } }
+        return ""
+    }
+    let m = cells_of(false)
+    if name == "voxel/sketch" { let _ = m.sketch(std.text.from_utf8_lossy(b), math.Vec3.ZERO) catch { voxel.Bad { why } => return told(why) } } else {
+        m.load(b) catch { voxel.Bad { why } => return told(why) }
+        let again = cells_of(false)
+        let kept = m.save()
+        again.load(kept) catch { voxel.Bad { why } => return "refuses its own save: $why" }
+        if again.save() != kept { return "a loaded world saves other bytes" }
+    }
+    // What was read has to bear being played with.
+    let _ = m.dig(at(1.0, 1.0, 1.0), 1.5, 5.0)
+    for _k in 0..4u32 {
+        let _ = m.sink()
+        for q in m.loose() { let _ = q.boxes(0.5, 20) }
+    }
+    let _ = m.ray(at(1.0, 9.0, 1.0), math.Vec3.NEG_Y, 20.0, true)
+    ""
+}
