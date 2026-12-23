@@ -9,6 +9,10 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 ## [Unreleased]
 
 ### Added
+- `cast`: people who stand are alive: they breathe, shift their weight from leg to leg with planted feet, and change between ways of resting their hands, each in an order of their own. Walking, no two people and no two steps are quite alike, and arms swing beside the body and its clothes.
+- `cast`: the line `gait` in a recipe says how somebody walks and stands: `gait tempo=0.9 weight=1.4 age=70`. Without it the body decides.
+- `cast`: `hero.hold("NAME", cast.Zone.ArmR, 0.9)` keeps a pose or a looping move over one part of the body until `release`, under whatever `play` brings.
+- `anim`: a recipe may say `stay`: its last pose lasts until the next move. `death` and `death_front` do, so the fallen lie where they fell until `get_up_back`, `get_up_front`, another move or `stop`.
 - `cast`: creatures from recipes, built of clear flat planes on skeletons of their own: `cast.creature("thornback", …)`, an armoured beast with claws whose tail strikes a given point at a given moment, and `gustling`, a feathered young beast that folds and beats its wings. A `cast.Being` walks on any ground, looks, blinks, and plays moves; the game `creatures` shows them. See [the README](engine/cast/README.md).
 - `cast`: two more creatures: `grumm`, a heavy brute that walks on its knuckles, roars and slams both fists on a given point, and `palemaw`, a plant that creeps on its roots, winds its stem back, bites and swallows. `games/brute_view` shows any creature in a studio, as a turntable, a strip or a film.
 - `anim`: `Treads` keeps the feet of bodies with any number of legs planted on uneven ground, `Knobwork` reads moves for bodies that are not human from text, and `bend` is a quick two-bone reach for them.
@@ -134,6 +138,9 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - Windmill Village: the child you play is low-poly, `rambler` of `cast`: a face you can read from afar, and a scarf that flies.
 
 ### Fixed
+- `cast`: bodies that kneel, fall, lie and get up rest on the ground with their own thickness, also a giant's; backs, hands and feet no longer sink into it, and it may be uneven.
+- `cast`: one move goes over into the next from the pose it finds: who gets up starts from the ground, not from standing, and arms no longer flip through the body.
+- `cast`: run, stop, turn and curves with less knee: legs swing low as people's do, feet land where they stay, and heavy bodies walk upright.
 - `town`: where a wing meets a higher house, its eaves no longer hang through the ceiling of the room behind the wall.
 - `water`: the shadow of a mountain on a lake or the sea fades out with distance as it does on the ground; it ended in a straight line across the water.
 - `tools/dev.sh`: on Linux the game no longer stays behind when the script is stopped from outside, and a game that finds no window or graphics card ends instead of running unseen.
@@ -192,6 +199,7 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - The isle: people have whites round their eyes, lids, solid brows, elbows and five fingers, and a beard no longer hides the mouth.
 
 ### Faster
+- `cast`: characters are ready about a quarter sooner: woven, quilted and knitted pictures take a third of the time, with the same bytes.
 - `water`: a tick of the `Sea` that boats float on takes about a third less time on the processor, with the same waves to the last bit.
 - `foliage`: a dense wood takes about 1 ms less of 20 on an M4 at 1080p: leaves beyond 25 m fill whole pixels, and only leaves within 8 m get the finest light.
 - `vgeo.build` takes about half the time for models of many small loose pieces, such as a village.

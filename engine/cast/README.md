@@ -11,7 +11,9 @@ let friend = cast.make("explorer", cast.Options { colours: [("main", red)], heig
 // Each 60th of a second. `go` walks, runs and turns; `look` is a point in the world; the rest happens by itself.
 hero.tick(cast.Act { go: anim.Move { forward: 1.4 }, look: .Some(there) }, 1.0 / 60.0) { x, z => ground(x, z) }
 hero.play("wave", true)?        // any of anim.move_names(); true: chest and arms only, the legs go on walking
-hero.stop()                     // ends a looping move
+hero.stop()                     // ends a looping move, and lets the fallen stand
+hero.play("death", false)?      // stays down; play("get_up_back", false) starts from the ground
+hero.hold("NAME", cast.Zone.ArmR, 0.9)?   // a pose for one part of the body, until hero.release(cast.Zone.ArmR)
 hero.walker.at, hero.walker.yaw // where it stands: set them to place it
 hero.joint("hand_r")            // a joint in the world
 hero.draw(mut batch, eye)       // between batch.clear() and batch.upload(); picks the level by distance
