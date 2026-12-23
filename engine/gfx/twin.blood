@@ -1,0 +1,238 @@
+namespace gfx
+
+// Labels and motion come from the scene passes of the same frame, recorded once more: `finish` walks through the commands of the
+// opaque and the late pass and repeats every draw whose pipeline has a twin, at one sample a pixel. A twin has the vertex stage
+// of the original and writes, instead of light, what is there and where it was. Whatever has no twin counts as unlabelled.
+
+/// Stands between `PRELUDE` and the WGSL of every twin.
+const TWIN_WGSL: str = """
+struct BonesBefore { vp: mat4x4f, eye: vec4f, wind: vec4f };
+@group(3) @binding(0) var<uniform> bones_before: BonesBefore;  // the picture before: camera, seconds in eye.w, wind as in `bones`
+const BONES_UNSAID = 1u; const BONES_GROUND = 2u; const BONES_WATER = 3u; const BONES_PLANT = 4u; const BONES_THING = 5u; const BONES_FIGURE = 6u; const BONES_VEHICLE = 7u; const BONES_BUILDING = 8u; const BONES_ROAD = 9u; const BONES_CLOTH = 10u;
+"""
+/// `was` is the place in the world this spot of the surface had in the picture before, and 1; or 0 when it was not there or nobody knows.
+/// Classes with one number for all of them, like the ground, give the class as the number too.
+const TWIN_LABEL: str = """
+struct BonesLabel { @location(0) what: vec4u, @location(1) was: vec4f };
+struct BonesDeepLabel { @location(0) what: vec4u, @location(1) was: vec4f, @builtin(frag_depth) depth: f32 };
+fn bones_what(z: f32, n: vec3f, id: u32, kind: u32) -> vec4u { let q = vec3u(vec3i(round(clamp(normalize(n), vec3f(-1), vec3f(1)) * 127.0)) & vec3i(255)); return vec4u(bitcast<u32>(z), id, q.x | (q.y << 8u) | (q.z << 16u) | (kind << 24u), 0u); }
+fn bones_label(p: vec4f, normal: vec3f, id: u32, kind: u32, was: vec4f) -> BonesLabel { return BonesLabel(bones_what(p.z, normal, id, kind), was); }
+fn bones_label_deep(z: f32, normal: vec3f, id: u32, kind: u32, was: vec4f) -> BonesDeepLabel { return BonesDeepLabel(bones_what(z, normal, id, kind), was, z); }
+"""
+const TWIN_MOTION: str = """
+struct BonesLabel { @location(0) was: vec4f };
+struct BonesDeepLabel { @location(0) was: vec4f, @builtin(frag_depth) depth: f32 };
+fn bones_label(p: vec4f, normal: vec3f, id: u32, kind: u32, was: vec4f) -> BonesLabel { return BonesLabel(vec4f(was.xyz, was.w * p.z)); }
+fn bones_label_deep(z: f32, normal: vec3f, id: u32, kind: u32, was: vec4f) -> BonesDeepLabel { return BonesDeepLabel(vec4f(was.xyz, was.w * z), z); }
+"""
+const WHAT: rhi.Format = rhi.Format.RGBA32U
+const WAS: rhi.Format = rhi.Format.RGBA32F
+
+/// The second drawing of a frame. Nothing here exists before somebody asks.
+struct Track {
+    on: bool = false
+    labels: bool = false
+    w: u32 = 0
+    h: u32 = 0
+    /// What is there, now and in the picture before: depth, number, normal and class.
+    what: [rhi.Texture; 2] = [rhi.Texture {}, rhi.Texture {}]
+    /// Which of them is now.
+    turn: u64 = 0
+    was: rhi.Texture = rhi.Texture {}
+    depth: rhi.Texture = rhi.Texture {}
+    layout: rhi.Layout = rhi.Layout {}
+    /// The same with the things of a batch.
+    things: rhi.Layout = rhi.Layout {}
+    empty: rhi.Layout = rhi.Layout {}
+    uni: rhi.Buffer = rhi.Buffer {}
+    group: rhi.Group = rhi.Group {}
+    /// By pipeline: its twin for labels and its twin for motion alone.
+    twins: Vec<Pair> = []
+    /// The picture before; `has` is false when there is none.
+    has: bool = false
+    vp: math.Mat4 = math.Mat4.IDENTITY
+    now: math.Mat4 = math.Mat4.IDENTITY
+    eye: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    wind: math.Vec4 = math.Vec4 { x: 0.0, y: 0.0, z: 0.0, w: 0.0 }
+    time: f64 = 0.0
+    dt: f32 = 0.0
+    /// How the world was moved since, see `Frame.rebase`.
+    shift: Option<math.Mat4> = Option.None
+    herds: Vec<Known> = []
+}
+@derive(Copy) struct Pair { pipe: u32, label: rhi.Pipeline = rhi.Pipeline {}, motion: rhi.Pipeline = rhi.Pipeline {} }
+
+/// Tells how to draw the same surface again with labels for colours. Call it right after `c.pipeline(p)`; it costs one comparison while nobody asks.
+/// `make` gives the WGSL that follows `PRELUDE`, and a pipeline description with entry points, layouts, buffers, topology, cull and depth test.
+/// Its fragment stage returns `bones_label(position, normal, id, class, was)`. Group 3 is taken by `bones_before`, unless the layouts name one of their own.
+pub fn twin(mut c: rhi.Cmd, p: rhi.Pipeline, make: || -> rhi.Twin from {}) {
+    if !c.noting { return }
+    c.notes.push(rhi.Note { at: c.words.len() - 2, pipe: p.id, twin: if c.known.contains(p.id) { .None } else { .Some(make()) } })
+}
+/// Where everything that can move was in the frame before, after a `finish` with `motion` or `post.taa` on: places in the world, and in w the depth it has
+/// now, by which to tell whether something else stands before it. Where w is 0 nothing was drawn that can tell, or it was not there: use the depth and
+/// `Frame.before`. Things put down with `Batch.place` stand still and are left out. As large as the scene passes, one sample a pixel, `rgba32float` for `textureLoad`.
+pub fn Frame.was_map(f: Frame) -> rhi.Texture { f.track.was }
+/// The camera of the frame before, for `was_map`; valid until the next `begin`. `None` in the first frame and after `cut`.
+pub fn Frame.before(f: Frame) -> Option<math.Mat4> { if f.track.has { .Some(f.track.vp) } else { .None } }
+/// Tells that the next frame has nothing to do with the last one: another place, another level. Nothing then counts as seen before.
+pub fn Frame.cut(mut f: Frame) { f.track.has = false }
+
+fn Track.moved(mut t: Track, m: math.Mat4) {
+    if !t.has { return }
+    t.vp = t.vp.mul(m.try_inverse() ?? math.Mat4.IDENTITY)
+    t.now = t.vp
+    t.eye = m.transform_point3(t.eye)
+    t.shift = .Some(if t.shift is .Some(s) { m.mul(s) } else { m })
+}
+fn Frame.ask_notes(f: Frame, mut c: rhi.Cmd) {
+    if !f.track.on { return }
+    c.noting = true
+    c.known = [p.pipe for p in f.track.twins if (if f.track.labels { p.label.id } else { p.motion.id }) != 0]
+}
+/// Farther than this in one frame, or turned by more than a right angle, is another place and not a movement.
+const CUT_METRES: f32 = 20.0
+
+fn Frame.start_track(mut f: Frame, vp: math.Mat4, time: f64) needs { rhi.Host } {
+    let labels = f.book.asked
+    f.track.on = f.motion || labels || f.chain.taa.on
+    f.track.labels = labels
+    if !f.track.on {
+        f.track.has = false
+        return
+    }
+    if f.track.uni.id == 0 {
+        let vf = rhi.VERTEX | rhi.FRAGMENT
+        f.track.layout = rhi.layout([rhi.Slot.uniform(0, vf)])
+        f.track.things = rhi.layout([rhi.Slot.uniform(0, vf), rhi.Slot.read(1, vf), rhi.Slot.read(2, rhi.VERTEX), rhi.Slot.uniform(3, vf)])
+        f.track.empty = rhi.layout([])
+        f.track.uni = rhi.buffer(96, rhi.BUF_UNIFORM | rhi.BUF_COPY_DST)
+        f.track.group = rhi.group(f.track.layout, [rhi.Bind.buffer(0, f.track.uni)])
+    }
+    let (w, h) = if labels { (f.book.w, f.book.h) } else { (f.w, f.h) }
+    if w != f.track.w || h != f.track.h || (labels && f.track.what[0].id == 0) {
+        for t in [f.track.what[0], f.track.what[1], f.track.was, f.track.depth] { if t.id != 0 { rhi.destroy_texture(t) } }
+        let to = rhi.TextureDesc { w, h, format: WHAT, usage: rhi.TEX_RENDER | rhi.TEX_BIND }
+        f.track.what = if labels { [rhi.texture(to), rhi.texture(to)] } else { [rhi.Texture {}, rhi.Texture {}] }
+        f.track.was = rhi.texture(rhi.TextureDesc { format: WAS, usage: to.usage | rhi.TEX_COPY_SRC, ..to })
+        f.track.depth = rhi.texture(rhi.TextureDesc { format: DEPTH, usage: rhi.TEX_RENDER, ..to })
+        f.track.w = w
+        f.track.h = h
+        f.book.stale = true
+        if labels { f.track.has = false }
+    }
+    f.track.turn = 1 - f.track.turn
+    let fwd = f.camera.target.sub(f.camera.eye).normalize_or_zero()
+    let past = math.Vec3.new(f.track.now.x_axis.w, f.track.now.y_axis.w, f.track.now.z_axis.w)
+    if f.camera.eye.distance(f.track.eye) > CUT_METRES || past.dot(fwd) < 0.0 { f.track.has = false }
+    f.book.before = f.track.has
+    if !f.track.has {
+        f.track.vp = vp
+        f.track.eye = f.camera.eye
+        f.track.time = time
+    } else { f.track.vp = f.track.now }
+    let wind = math.Vec4.new(f.env.wind.x, f.env.gust, f.env.wind.z, 1.0)
+    if !f.track.has { f.track.wind = wind }
+    f.track.dt = (time - f.track.time).clamp(0.0, 10.0).to_f32()
+    let u: Vec<f32> = Vec.with_capacity(24)
+    push_mat(mut u, f.track.vp)
+    push4(mut u, f.track.eye, shader_seconds(f.track.time))
+    for v in [f.track.wind.x, f.track.wind.y, f.track.wind.z, f.track.wind.w] { u.push(v) }
+    rhi.write_f32(f.track.uni, 0, u)
+    f.track.now = vp
+    f.track.eye = f.camera.eye
+    f.track.wind = wind
+    f.track.time = time
+}
+fn Frame.build_twin(mut f: Frame, pipe: u32, t: rhi.Twin, things: bool) needs { rhi.Host } {
+    let labels = f.track.labels
+    let s = rhi.shader(if labels { "${PRELUDE}${TWIN_WGSL}${TWIN_LABEL}${t.wgsl}" } else { "${PRELUDE}${TWIN_WGSL}${TWIN_MOTION}${t.wgsl}" })
+    let d = t.desc
+    let layouts = d.layouts.clone()
+    if layouts.len() < 4 {
+        while layouts.len() < 3 { layouts.push(f.track.empty) }
+        layouts.push(if things { f.track.things } else { f.track.layout })
+    }
+    let targets: Vec<rhi.Target> = if labels { [rhi.Target { format: WHAT }, rhi.Target { format: WAS }] } else { [rhi.Target { format: WAS }] }
+    let made = rhi.pipeline(rhi.PipelineDesc { vs: s, fs: s, vs_entry: d.vs_entry.clone(), fs_entry: d.fs_entry.clone(), layouts, topology: d.topology, cull: d.cull, depth_format: DEPTH, depth_cmp: d.depth_cmp, targets, buffers: [rhi.VertexBuffer { stride: b.stride, instance: b.instance, attrs: b.attrs.clone() } for b in d.buffers] })
+    rhi.destroy_shader(s)
+    let i: u64 = 0
+    while i < f.track.twins.len() && f.track.twins[i].pipe != pipe { i += 1 }
+    if i == f.track.twins.len() { f.track.twins.push(Pair { pipe }) }
+    if labels { f.track.twins[i].label = made } else { f.track.twins[i].motion = made }
+}
+/// How many words follow the first of a command, for those that always have as many. See `rhi.Cmd`.
+const LENGTHS: [u8; 21] = [0, 0, 1, 0, 4, 3, 6, 4, 4, 5, 2, 2, 0, 1, 3, 2, 5, 12, 12, 13, 3]
+fn command_end(w: [u32], at: u64) -> u64 {
+    let op = w[at]
+    if op == 1 { return at + 2 + w[at + 1].to_u64() * 8 + 6 }
+    if op == 3 { return at + 4 + w[at + 3].to_u64() }
+    if op == 21 {
+        let top = at + 3 + w[at + 2].to_u64() * 6
+        return top + 2 + w[top + 1].to_u64() * 15
+    }
+    if op < 21 { at + 1 + LENGTHS[op.to_u64()].to_u64() } else { w.len() }
+}
+/// Draws the scene passes in `c` once more with twins.
+fn Frame.draw_again(mut f: Frame, mut c: rhi.Cmd) needs { rhi.Host } {
+    for n in c.notes { if n.twin is .Some(t) {
+        let known = false
+        for p in f.track.twins { if p.pipe == n.pipe && (if f.track.labels { p.label.id } else { p.motion.id }) != 0 { known = true } }
+        if !known { f.build_twin(n.pipe, t, n.things != 0) }
+    } }
+    let casts = std.mem.take(mut c.casts)
+    let groups: Vec<(u32, Vec<rhi.Group>)> = []
+    while casts.len() > 0 {
+        let s = casts.pop() catch { _ => break }
+        let of = s.of
+        groups.push((of, f.know(move s)))
+    }
+    let notes = std.mem.take(mut c.notes)
+    let all = c.words.len()
+    let none = (0.0f32, 0.0f32, 0.0f32, 0.0f32)
+    let to: Vec<rhi.Color> = [rhi.Color { view: f.track.was.view(), clear: .Some(none) }]
+    if f.track.labels { to = [rhi.Color { view: f.track.what[f.track.turn].view(), clear: .Some(none) }, to[0]] }
+    c.render(to, .Some(rhi.Depth { view: f.track.depth.view(), clear: .Some(0.0f32) }), 0)
+    let scene = f.ms_color.view().id
+    let same = f.track.w == f.w && f.track.h == f.h
+    let (inside, drawn): (bool, bool) = (false, false)
+    // What was placed for good has no motion to tell.
+    let fixed = false
+    let at: u64 = 0
+    let next: u64 = 0
+    while at < all {
+        let end = command_end(c.words, at)
+        let op = c.words[at]
+        while next < notes.len() && notes[next].at < at { next += 1 }
+        let here = next < notes.len() && notes[next].at == at
+        if op == 1 {
+            inside = c.words[at + 1] == 1 && c.words[at + 2] == scene
+            drawn = false
+        } else if op == 12 { inside = false } else if inside {
+            if op == 2 {
+                drawn = false
+                fixed = false
+                if here { for p in f.track.twins { if p.pipe == c.words[at + 1] {
+                    c.pipeline(if f.track.labels { p.label } else { p.motion })
+                    if notes[next].things == 0 { c.group(3, f.track.group) }
+                    drawn = true
+                } } }
+            } else if op == 3 {
+                if c.words[at + 1] < 3 { for i in at..end {
+                    let w = c.words[i]
+                    c.words.push(w)
+                } }
+                // Which batch it is stands in the note before.
+                if here { fixed = !f.track.labels && notes[next].things > 1 }
+                if here { for g in groups { if g.0 == notes[next].pipe && notes[next].things.to_u64() <= g.1.len() { c.group(3, g.1[notes[next].things.to_u64() - 1]) } } }
+            } else if op == 4 || op == 5 || ((op == 6 || op == 7) && same) || (op >= 8 && op <= 11 && drawn && !fixed) { for i in at..end {
+                let w = c.words[i]
+                c.words.push(w)
+            } }
+        }
+        at = end
+    }
+    c.end()
+    f.track.has = true
+    f.track.shift = .None
+}

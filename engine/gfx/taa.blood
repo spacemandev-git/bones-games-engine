@@ -4,14 +4,14 @@ namespace gfx
 // which are first moved to where their surfaces are now and kept within the colours found around the pixel. What was hidden starts afresh.
 // The past is kept at the size of the screen, so a smaller `Post.scale` is filled up from it.
 const TAA_WGSL: str = """
-struct Taa { back: mat4x4f, scene: vec4f, out: vec4f, jitter: vec4f, near: vec4f };  // jitter: xy in scene pixels, 1 to forget the past, most frames kept
+struct Taa { back: mat4x4f, past: mat4x4f, scene: vec4f, out: vec4f, jitter: vec4f, near: vec4f };  // jitter: xy in scene pixels, 1 to forget the past, most frames kept
 @group(0) @binding(0) var<uniform> taa: Taa;
 @group(0) @binding(1) var lin: sampler;
 @group(0) @binding(2) var now: texture_2d<f32>;  // resolved scene; a = how much of it the late pass drew
 @group(0) @binding(3) var ms_depth: texture_depth_multisampled_2d;
 @group(0) @binding(4) var old: texture_2d<f32>;  // a = frames it holds
 @group(0) @binding(5) var old_depth: texture_2d<f32>;
-@group(0) @binding(6) var moved: texture_2d<f32>;  // where something moved by itself: how far on the screen, its depth before, 1
+@group(0) @binding(6) var moved: texture_2d<f32>;  // where something moved by itself: its place in the frame before, and its depth now
 @group(0) @binding(7) var<storage, read> meter: vec4f;
 struct O { @builtin(position) p: vec4f, @location(0) uv: vec2f };
 struct Out { @location(0) color: vec4f, @location(1) depth: vec4f };
@@ -37,7 +37,7 @@ fn past(uv: vec2f) -> vec4f {
   let fresh = sum / max(t, 1e-5); m1 /= 9.0; let dev = sqrt(max(m2 / 9.0 - m1 * m1, vec3f(0)));
   // Where the nearest surface around was in the last frame.
   let n = i.uv * vec2f(2, -2) + vec2f(-1, 1); let b = taa.back * vec4f(n, z, 1); var before = b.xy / max(b.w, 1e-6) * vec2f(0.5, -0.5) + 0.5; var far = min(taa.near.y * b.w / max(b.z, 1e-12), 1e5); if (b.w <= 0.0) { before = vec2f(-1); }
-  let own = textureLoad(moved, min(zp, vec2i(textureDimensions(moved)) - 1), 0); if (own.a > 0.5) { before = i.uv - own.xy; far = own.z; }
+  let own = textureLoad(moved, zp, 0); if (own.w > 0.0 && own.w > z * 0.98) { let q = taa.past * vec4f(own.xyz, 1); before = i.uv - (vec2f(zp) + 0.5 - taa.jitter.xy) * taa.scene.zw + q.xy / max(q.w, 1e-6) * vec2f(0.5, -0.5) + 0.5; far = q.w; }
   var keep = taa.jitter.z < 0.5 && all(before >= vec2f(0)) && all(before < vec2f(1));
   if (keep) {
     // It was hidden when nothing around that place was as far away as it is.
@@ -76,9 +76,8 @@ struct Taa {
     settle_io: rhi.Layout = rhi.Layout {}
     settle: rhi.Pipeline = rhi.Pipeline {}
     pipe: rhi.Pipeline = rhi.Pipeline {}
-    /// The scene as drawn, and where things moved by themselves: the size of the scene.
+    /// The scene as drawn, at its size.
     now: rhi.Texture = rhi.Texture {}
-    moved: rhi.Texture = rhi.Texture {}
     /// Two of each, the size of the screen, to swap between.
     color: Vec<rhi.Texture> = []
     depth: Vec<rhi.Texture> = []
@@ -86,6 +85,8 @@ struct Taa {
     h: u32 = 0
     settle_group: rhi.Group = rhi.Group {}
     groups: Vec<rhi.Group> = []
+    /// The map of moving things in `groups`.
+    moved: u32 = 0
     /// Which of the two this frame writes.
     turn: u64 = 0
     /// The camera of the last frame.
@@ -120,7 +121,7 @@ fn is_cut(a: Camera, b: Camera) -> bool {
 
 fn Taa.build(mut t: Taa) needs { rhi.Host } {
     let fs = rhi.FRAGMENT
-    t.uni = rhi.buffer(128, rhi.BUF_UNIFORM | rhi.BUF_COPY_DST)
+    t.uni = rhi.buffer(192, rhi.BUF_UNIFORM | rhi.BUF_COPY_DST)
     t.layout = rhi.layout([rhi.Slot.uniform(0, fs), rhi.Slot.sampler(1, fs), rhi.Slot.texture(2, fs, .D2), rhi.Slot.depth(3, fs, .D2).multisampled(), rhi.Slot.texture(4, fs, .D2), rhi.Slot.texture_raw(5, fs, .D2), rhi.Slot.texture_raw(6, fs, .D2), rhi.Slot.read(7, fs)])
     t.settle_io = rhi.layout([rhi.Slot.texture_raw(0, fs, .D2).multisampled(), rhi.Slot.texture_raw(1, fs, .D2), rhi.Slot.read(2, fs)])
     t.settle = post_pipe(rhi.shader(SETTLE_WGSL), "settle", t.settle_io, HDR, .None)
@@ -144,12 +145,12 @@ fn Taa.release(mut t: Taa) needs { rhi.Host } {
     for g in t.groups { rhi.destroy_group(g) }
     rhi.destroy_group(t.settle_group)
     rhi.destroy_texture(t.now)
-    rhi.destroy_texture(t.moved)
     t.groups.clear()
+    t.moved = 0
     t.now = rhi.Texture {}
 }
 /// Fits everything to a scene of `w` x `h` shown at `pw` x `ph`. The past survives when only the scene changes its size.
-fn Taa.resize(mut t: Taa, w: u32, h: u32, pw: u32, ph: u32, ms: rhi.Texture, ms_depth: rhi.Texture, solid: rhi.View, meter: rhi.Buffer, lin: rhi.Sampler) needs { rhi.Host } {
+fn Taa.resize(mut t: Taa, w: u32, h: u32, pw: u32, ph: u32, ms: rhi.Texture, solid: rhi.View, meter: rhi.Buffer) needs { rhi.Host } {
     if t.uni.id == 0 { t.build() }
     t.release()
     let both = rhi.TEX_RENDER | rhi.TEX_BIND
@@ -163,22 +164,29 @@ fn Taa.resize(mut t: Taa, w: u32, h: u32, pw: u32, ph: u32, ms: rhi.Texture, ms_
         t.fresh = true
     }
     t.now = rhi.texture(rhi.TextureDesc { w, h, format: HDR, usage: both })
-    t.moved = rhi.texture(rhi.TextureDesc { w, h, format: HDR, usage: both })
     t.settle_group = rhi.group(t.settle_io, [rhi.Bind.texture(0, ms), rhi.Bind.view(1, solid), rhi.Bind.buffer(2, meter)])
-    // Group k writes picture k and reads the other one.
-    for k in 0..2u64 { t.groups.push(rhi.group(t.layout, [rhi.Bind.buffer(0, t.uni), rhi.Bind.sampler(1, lin), rhi.Bind.texture(2, t.now), rhi.Bind.texture(3, ms_depth), rhi.Bind.texture(4, t.color[1 - k]), rhi.Bind.texture(5, t.depth[1 - k]), rhi.Bind.texture(6, t.moved), rhi.Bind.buffer(7, meter)])) }
 }
-/// Sends what the pass needs to know of this frame. `shift` is the jitter in pixels of the scene.
-fn Taa.send(mut t: Taa, camera: Camera, aspect: f32, w: u32, h: u32, shift: (f32, f32), first: bool) needs { rhi.Host } {
-    let past = if first { camera } else { t.was }
-    let u: Vec<f32> = Vec.with_capacity(32)
-    push_mat(mut u, between_views(camera, past, aspect))
-    for v in [(w, h), (t.w, t.h)] { for x in [v.0.to_f32(), v.1.to_f32(), 1.0 / v.0.to_f32(), 1.0 / v.1.to_f32()] { u.push(x) } }
-    for v in [shift.0, shift.1, if first || t.fresh || is_cut(camera, past) { 1.0 } else { 0.0 }, TAA_FRAMES, camera.near, past.near, 0.0, 0.0] { u.push(v) }
+/// Sends what the pass needs to know of this frame, after `start_track`. `shift` is the jitter in pixels of the scene.
+fn Frame.send_taa(mut f: Frame, aspect: f32, shift: (f32, f32)) needs { rhi.Host } {
+    let t = std.mem.replace(mut f.chain.taa, Taa {})
+    if t.moved != f.track.was.id {
+        for g in t.groups { rhi.destroy_group(g) }
+        // Group k writes picture k and reads the other one.
+        t.groups = [rhi.group(t.layout, [rhi.Bind.buffer(0, t.uni), rhi.Bind.sampler(1, f.chain.lin), rhi.Bind.texture(2, t.now), rhi.Bind.texture(3, f.ms_depth), rhi.Bind.texture(4, t.color[1 - k]), rhi.Bind.texture(5, t.depth[1 - k]), rhi.Bind.texture(6, f.track.was), rhi.Bind.buffer(7, f.chain.meter)]) for k in 0..2u64]
+        t.moved = f.track.was.id
+    }
+    let past = if f.track.has { t.was } else { f.camera }
+    let forget = !f.track.has || t.fresh || is_cut(f.camera, past)
+    let u: Vec<f32> = Vec.with_capacity(48)
+    push_mat(mut u, between_views(f.camera, past, aspect))
+    push_mat(mut u, f.track.vp)
+    for v in [(f.w, f.h), (t.w, t.h)] { for x in [v.0.to_f32(), v.1.to_f32(), 1.0 / v.0.to_f32(), 1.0 / v.1.to_f32()] { u.push(x) } }
+    for v in [shift.0, shift.1, if forget { 1.0 } else { 0.0 }, TAA_FRAMES, f.camera.near, past.near, 0.0, 0.0] { u.push(v) }
     rhi.write_f32(t.uni, 0, u)
     t.turn = 1 - t.turn
-    t.was = camera
+    t.was = f.camera
     t.fresh = false
+    f.chain.taa = t
 }
 fn Taa.record(t: Taa, mut c: rhi.Cmd) {
     draw_to(mut c, t.now.view(), false, t.settle, t.settle_group, 0)
