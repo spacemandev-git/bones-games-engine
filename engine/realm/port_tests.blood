@@ -1,0 +1,138 @@
+namespace realm
+
+// What strangers may try at the port where zones reach each other, and what a road carries.
+
+fn zone_post(port: u64, me: u8) -> Post needs { std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Dns, std.os.Libc } fails { std.sys.IoError, std.os.Errno, BadChart } { post_of(port, me, RealmKey.new([7u8; 32]))? }
+fn ms() -> u64 needs { std.sys.Clock } { std.sys.Clock.now() / 1000000 }
+
+test "sockets: a relay between two zones that repeats everything gets in nowhere" {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks } {
+        let port = some_port()
+        let all: Vec<Post> = [zone_post(port, 1)?, zone_post(port, 2)?]
+        // The way from 2 to 1 leads through a stranger.
+        let way = ws.Server.open(ws.ServerDesc { port: (port + 3).to_u16(), udp: false })?
+        all[1].l.dialled[0].url = "ws://127.0.0.1:${port + 3}"
+        let out = ws.Client.dial("ws://127.0.0.1:$port")
+        let copy = ws.Client.dial("ws://127.0.0.1:$port")
+        let (events, came, inner): (Vec<ws.Event>, Vec<Vec<u8>>, u64) = ([], [], 0)
+        let said: Vec<Vec<u8>> = []
+        let begun = ms()
+        let replayed = false
+        while ms() < begun + 4000 {
+            turn_all(mut all, 4)?
+            way.wait(0, mut events)?
+            for e in move std.mem.take(mut events) { match move e {
+                .Message { id, data } => {
+                    inner = id
+                    said.push(data.clone())
+                    let _ = out.send(data)
+                    let _ = out.send(data)
+                }
+                _ => ()
+            } }
+            came.clear()
+            out.poll(ms(), mut came)
+            for d in came {
+                let _ = way.send(inner, d)
+                let _ = way.send(inner, d)
+            }
+            way.flush()
+            // Later the same words once more, as a caller of its own.
+            came.clear()
+            copy.poll(ms(), mut came)
+            if !replayed && ms() > begun + 2000 {
+                for d in said { let _ = copy.send(d) }
+                replayed = true
+            }
+            std.sys.Clock.sleep(std.time.millis(2))
+        }
+        assert replayed && said.len() > 20
+        assert all[0].z.is_open(2) && all[1].z.is_open(1)
+        // Opened once, never closed.
+        assert all[0].z.news.len() == 1 && all[1].z.news.len() == 1
+        for p in mut all { p.l.stop() }
+        way.stop()
+    }
+}
+/// Zone 2 dies, `crowd` strangers sit on zone 1's link port and say `words` over and over; is zone 2 let in again, and how many still sit there?
+fn siege(crowd: u64, words: [u8], elsewhere: bool) -> (bool, u64, Post) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Dns, std.os.Libc, std.tasks.Tasks } fails { std.sys.IoError, std.os.Errno, BadChart, std.NotFound } {
+    let port = some_port()
+    let all: Vec<Post> = [zone_post(port, 1)?, zone_post(port, 2)?]
+    turn_all(mut all, 1500)?
+    assert all[0].z.is_open(2)
+    all[1].l.stop()
+    let _ = all.pop()?
+    // The map says that zones call from somewhere else.
+    if elsewhere { all[0].l.server.d.allow = [ws.address("10.9.9.9") ?? 0] }
+    let idle = Vec.from_fn(crowd) { _ => ws.Client.dial("ws://127.0.0.1:$port") }
+    let came: Vec<Vec<u8>> = []
+    let begun = ms()
+    while ms() < begun + 1000 {
+        turn_all(mut all, 5)?
+        for c in mut idle {
+            c.poll(ms(), mut came)
+            if !words.is_empty() && c.state() == .Open { let _ = c.send(words) }
+        }
+    }
+    all.push(zone_post(port, 2)?)
+    begun = ms()
+    while ms() < begun + 3500 {
+        turn_all(mut all, 10)?
+        for c in mut idle { c.poll(ms(), mut came) }
+    }
+    let held: u64 = 0
+    for c in idle { if c.state() == .Open { held += 1 } }
+    for c in mut idle { c.stop() }
+    let open = all[0].z.is_open(2)
+    for p in mut all { p.l.stop() }
+    (open, held, all.swap_remove(0)?)
+}
+test "silent strangers hold no place on a zone's link port" {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks } {
+        // More than may knock at once, and more than the places there are.
+        let r = siege(600, [], false)?
+        assert r.0 && r.1 == 0
+    }
+}
+test "strangers who talk nonsense use up nothing on a link port" {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks } {
+        let r = siege(100, Vec.filled(300, 9u8), false)?
+        assert r.0 && r.1 == 0
+    }
+}
+test "who connects from an address that is not in the map gets no handshake at all" {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks } {
+        let r = siege(100, Vec.filled(300, 9u8), true)?
+        // Zone 2 itself comes from the wrong place here, and has the key.
+        assert !r.0 && r.1 == 0 && r.2.l.strangers >= 100
+        assert r.2.l.knocks.is_empty() && r.2.l.callers.is_empty()
+    }
+}
+test "a map for real processes says where each zone is reached" {
+    for bad in ["zone 1 a apart", "zone 1 a apart link=127.0.0.1:0 play=udp://1.2.3.4:5", "zone 1 a apart link=host.example:24800 play=udp://1.2.3.4:5", "zone 1 a apart link=24800 play=udp://1.2.3.4:5", "zone 1 a apart link=10.0.0.2:24800"] {
+        let c = Chart.parse("desk 1\n$bad")?
+        let why = try {
+            c.check_links()?
+            ""
+        } catch { BadChart { why, .. } => why }
+        assert why.starts_with("a needs ")
+    }
+    Chart.parse("desk 1\nzone 1 a apart link=10.0.0.2:24800 play=udp://1.2.3.4:5\nzone 2 b apart link=localhost:24801 play=wss://x.example:443/b")?.check_links()?
+}
+/// Whether a player with a record of so many bytes gets from one zone into the other.
+fn cross(from: u8, size: u64) -> bool needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Dns, std.os.Libc, std.tasks.Tasks } fails { std.sys.IoError, std.os.Errno, BadChart } {
+    let port = some_port()
+    let all: Vec<Post> = [zone_post(port, 1)?, zone_post(port, 2)?]
+    turn_all(mut all, 1500)?
+    let (i, o) = (from.to_u64() - 1, 2 - from.to_u64())
+    assert all[0].z.is_open(2) && all[i].z.keeper.born(5, []) && all[i].z.keeper.post(5, 3 - from, Vec.filled(size, 7u8))
+    all[i].z.keeper.on_disk(2)
+    let begun = ms()
+    while ms() < begun + 5000 && !all[o].z.keeper.here(5) { turn_all(mut all, 50)? }
+    let there = all[o].z.keeper.here(5)
+    for p in mut all { p.l.stop() }
+    there
+}
+test "the largest record crosses, to the zone that calls and to the one that is called" {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks } { for from in [1u8, 2u8] { assert cross(from, 66000)? && cross(from, MAX_RECORD)? } }
+}

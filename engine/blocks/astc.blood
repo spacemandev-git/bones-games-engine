@@ -1,0 +1,351 @@
+namespace blocks
+
+// ASTC in two dimensions with 8 bits a channel (the LDR profile), after section 23 of the Khronos Data Format Specification 1.3.
+
+/// Why a block is refused, by the number `astc_block` returns.
+const FAULTS: [str; 12] = [
+    "it is fine", "its block mode is reserved", "its grid of weights is larger than the block", "it has more than 64 weights"
+    "its weights take fewer than 24 or more than 96 bits", "it has two planes of weights and four parts", "its endpoints need more than 18 numbers"
+    "too few bits are left for its endpoints", "it holds HDR colours, which this decoder does not know"
+    "a block of one colour has its reserved bits unset", "a block of one colour has an empty extent", "it holds an HDR colour, which this decoder does not know"
+]
+
+/// The ranges whole numbers are stored in, smallest first: how many values, and how many bits, trits and quints each takes.
+const LEVELS: [u32; 21] = [2, 3, 4, 5, 6, 8, 10, 12, 16, 20, 24, 32, 40, 48, 64, 80, 96, 128, 160, 192, 256]
+const BITS: [u32; 21] = [1, 0, 2, 0, 1, 3, 1, 2, 4, 2, 3, 5, 3, 4, 6, 4, 5, 7, 5, 6, 8]
+/// 0 for bits alone, 3 with a trit, 5 with a quint.
+const BASE: [u64; 21] = [0, 3, 0, 5, 3, 0, 5, 3, 0, 5, 3, 0, 5, 3, 0, 5, 3, 0, 5, 3, 0]
+
+/// Bits that `count` numbers of a range take.
+fn ise_size(count: u64, range: u64) -> u64 {
+    let n = count * BITS[range].to_u64()
+    if BASE[range] == 3 { n + (count * 8 + 4) / 5 } else if BASE[range] == 5 { n + (count * 7 + 2) / 3 } else { n }
+}
+/// The largest range in which `count` numbers take no more than `room` bits. 4 (0 to 5) is the smallest that endpoints may have; 0 when there is none.
+fn ise_best(count: u64, room: u64) -> u64 {
+    let r: u64 = 20
+    while r > 3 {
+        if ise_size(count, r) <= room { return r }
+        r -= 1
+    }
+    0
+}
+/// Five trits from the 8 bits they are packed in, as the digits of a number to base 4.
+fn trits(t: u32) -> u32 {
+    let (c, t3, t4) = if (t >> 2) & 7 == 7 { (((t >> 5) << 2) | (t & 3), 2u32, 2u32) } else if (t >> 5) & 3 == 3 { (t & 31, t >> 7, 2u32) } else { (t & 31, (t >> 5) & 3, t >> 7) }
+    let (t0, t1, t2) = if c & 3 == 3 {
+        (((c >> 3) & 1) << 1 | (((c >> 2) & 1) & (((c >> 3) & 1) ^ 1)), c >> 4, 2u32)
+    } else if (c >> 2) & 3 == 3 { (c & 3, 2u32, 2u32) } else {
+        (((c >> 1) & 1) << 1 | ((c & 1) & (((c >> 1) & 1) ^ 1)), (c >> 2) & 3, c >> 4)
+    }
+    t0 | (t1 << 2) | (t2 << 4) | (t3 << 6) | (t4 << 8)
+}
+/// Three quints from their 7 bits, as the digits of a number to base 8.
+fn quints(q: u32) -> u32 {
+    let not0 = (q & 1) ^ 1
+    if (q >> 1) & 3 == 3 && (q >> 5) & 3 == 0 { return 4 | (4 << 3) | ((((q & 1) << 2) | ((((q >> 4) & 1) & not0) << 1) | (((q >> 3) & 1) & not0)) << 6) }
+    let (c, q2) = if (q >> 1) & 3 == 3 { ((((q >> 3) & 3) << 3) | ((((q >> 5) & 3) ^ 3) << 1) | (q & 1), 4u32) } else { (q & 31, (q >> 5) & 3) }
+    let (q0, q1) = if c & 7 == 5 { ((c >> 3) & 3, 4u32) } else { (c & 7, (c >> 3) & 3) }
+    q0 | (q1 << 3) | (q2 << 6)
+}
+/// 128 bits, the lowest first.
+@derive(Copy) struct Wide { lo: u64, hi: u64 }
+fn Wide.load(b: [u8]) -> Wide { Wide { lo: std.bytes.load_u64_le(b, 0), hi: std.bytes.load_u64_le(b, 8) } }
+/// `n` bits (fewer than 32) from bit `at` up; those past `end` count as 0.
+@inline fn Wide.cut(w: Wide, at: u64, n: u64, end: u64) -> u32 {
+    if at >= end || n == 0 { return 0 }
+    let v = if at >= 64 { w.hi >> (at - 64) } else if at == 0 { w.lo } else { (w.lo >> at) | (w.hi << (64 - at)) }
+    (v & ((1u64 << std.num.min(n, end - at)) - 1)).to_u32()
+}
+fn flip64(x: u64) -> u64 {
+    let v = x
+    v = ((v >> 1) & 0x5555555555555555) | ((v & 0x5555555555555555) << 1)
+    v = ((v >> 2) & 0x3333333333333333) | ((v & 0x3333333333333333) << 2)
+    v = ((v >> 4) & 0x0f0f0f0f0f0f0f0f) | ((v & 0x0f0f0f0f0f0f0f0f) << 4)
+    v = ((v >> 8) & 0x00ff00ff00ff00ff) | ((v & 0x00ff00ff00ff00ff) << 8)
+    v = ((v >> 16) & 0x0000ffff0000ffff) | ((v & 0x0000ffff0000ffff) << 16)
+    (v >> 32) | (v << 32)
+}
+/// The same bits in the other order: weights are stored from the top down.
+fn Wide.flip(w: Wide) -> Wide { Wide { lo: flip64(w.hi), hi: flip64(w.lo) } }
+
+/// Reads `count` numbers of a range from bit `at` up.
+fn ise_read(w: Wide, at: u64, count: u64, range: u64, mut out: [u8]) {
+    let (n, end) = (BITS[range].to_u64(), at + ise_size(count, range))
+    let p = at
+    let i: u64 = 0
+    if BASE[range] == 0 {
+        while i < count {
+            out[i] = w.cut(p, n, end).to_u8()
+            p += n
+            i += 1
+        }
+        return
+    }
+    let three = BASE[range] == 3
+    let len: u64 = if three { 5 } else { 3 }
+    // How many bits of the packed digits follow each number's own bits.
+    let parts: [u64; 5] = if three { [2, 2, 1, 2, 1] } else { [3, 2, 2, 0, 0] }
+    while i < count {
+        let (low, packed, got): ([u32; 5], u32, u32) = ([0; 5], 0, 0)
+        for k in 0..len {
+            low[k] = w.cut(p, n, end)
+            p += n
+            packed = packed | (w.cut(p, parts[k], end) << got)
+            p += parts[k]
+            got += parts[k].to_u32()
+        }
+        let digits = if three { trits(packed) } else { quints(packed) }
+        for k in 0..std.num.min(len, count - i) {
+            let d = if three { (digits >> (k * 2).to_u32()) & 3 } else { (digits >> (k * 3).to_u32()) & 7 }
+            out[i + k] = ((d << n.to_u32()) | low[k]).to_u8()
+        }
+        i += len
+    }
+}
+
+/// A stored endpoint number as 0 to 255.
+fn wide_color(range: u64, v: u32) -> u32 {
+    let n = BITS[range]
+    if BASE[range] == 0 { return stretch(v, n, 8) }
+    let (low, d) = (v & ((1u32 << n) - 1), v >> n)
+    let (a, b, c, e, f) = ((low & 1) * 511, (low >> 1) & 1, (low >> 2) & 1, (low >> 3) & 1, (low >> 4) & 1)
+    let g = (low >> 5) & 1
+    let (add, times): (u32, u32) = match range {
+        4 => (0, 204)
+        6 => (0, 113)
+        7 => (b * 0b100010110, 93)
+        9 => (b * 0b100001100, 54)
+        10 => (c * 0b100001010 | b * 0b010000101, 44)
+        12 => (c * 0b100000101 | b * 0b010000010, 26)
+        13 => (e * 0b100000100 | c * 0b010000010 | b * 0b001000001, 22)
+        15 => (e * 0b100000010 | c * 0b010000001 | b * 0b001000000, 13)
+        16 => (f * 0b100000010 | e * 0b010000001 | c * 0b001000000 | b * 0b000100000, 11)
+        18 => (f * 0b100000001 | e * 0b010000000 | c * 0b001000000 | b * 0b000100000, 6)
+        _ => (g * 0b100000001 | f * 0b010000000 | e * 0b001000000 | c * 0b000100000 | b * 0b000010000, 5)
+    }
+    let t = (d * times + add) ^ a
+    (a & 0x80) | (t >> 2)
+}
+/// Repeats the `n` bits of `v` to fill `to` bits.
+fn stretch(v: u32, n: u32, to: u32) -> u32 {
+    let (r, have) = (v, n)
+    while have < to {
+        r = (r << n) | v
+        have += n
+    }
+    r >> (have - to)
+}
+/// A stored weight as 0 to 64.
+fn wide_weight(range: u64, v: u32) -> u32 {
+    let n = BITS[range]
+    let low = v & ((1u32 << n) - 1)
+    let d = v >> n
+    let x = if BASE[range] == 0 { stretch(v, n, 6) } else if range == 1 { [0u32, 32, 63][v.to_u64()] } else if range == 3 { [0u32, 16, 32, 47, 63][v.to_u64()] } else {
+        let (a, b, c) = ((low & 1) * 127, (low >> 1) & 1, (low >> 2) & 1)
+        let (add, times): (u32, u32) = match range { 4 => (0, 50), 6 => (0, 28), 7 => (b * 0b1000101, 23), 9 => (b * 0b1000010, 13), _ => (c * 0b1000010 | b * 0b0100001, 11) }
+        (a & 0x20) | (((d * times + add) ^ a) >> 2)
+    }
+    if x > 32 { x + 1 } else { x }
+}
+
+/// The number the partition patterns grow from.
+@overflow(wrap) fn hash52(x: u32) -> u32 {
+    let p = x
+    p = p ^ (p >> 15)
+    p = p - (p << 17)
+    p = p + (p << 7)
+    p = p + (p << 4)
+    p = p ^ (p >> 5)
+    p = p + (p << 16)
+    p = p ^ (p >> 7)
+    p = p ^ (p >> 3)
+    p = p ^ (p << 6)
+    p ^ (p >> 17)
+}
+/// Which part pixel `x`, `y` belongs to in pattern `seed` of `parts` parts. `small`: the block has fewer than 31 pixels.
+@overflow(wrap) fn part_of(seed: u32, x0: u32, y0: u32, parts: u32, small: bool) -> u32 {
+    let (x, y) = if small { (x0 * 2, y0 * 2) } else { (x0, y0) }
+    let s = seed + (parts - 1) * 1024
+    let r = hash52(s)
+    let wide: u32 = if parts == 3 { 6 } else { 5 }
+    let near: u32 = if s & 2 != 0 { 4 } else { 5 }
+    let (h1, h2) = if s & 1 != 0 { (near, wide) } else { (wide, near) }
+    let a = (step52(r, 0, h1) * x + step52(r, 4, h2) * y + (r >> 14)) & 63
+    let b = (step52(r, 8, h1) * x + step52(r, 12, h2) * y + (r >> 10)) & 63
+    let c = if parts < 3 { 0 } else { (step52(r, 16, h1) * x + step52(r, 20, h2) * y + (r >> 6)) & 63 }
+    let d = if parts < 4 { 0 } else { (step52(r, 24, h1) * x + step52(r, 28, h2) * y + (r >> 2)) & 63 }
+    if a >= b && a >= c && a >= d { 0 } else if b >= c && b >= d { 1 } else if c >= d { 2 } else { 3 }
+}
+fn step52(r: u32, at: u32, by: u32) -> u32 {
+    let v = (r >> at) & 15
+    (v * v) >> by
+}
+
+/// What the first bits of a block say about its weights.
+@derive(Copy) struct Mode { w: u64, h: u64, range: u64, dual: bool }
+/// `.None` for reserved modes.
+fn Mode.read(m: u32) -> Option<Mode> {
+    let (r, a) = (if m & 3 != 0 { ((m & 3) << 1) | ((m >> 4) & 1) } else { (((m >> 2) & 3) << 1) | ((m >> 4) & 1) }, ((m >> 5) & 3).to_u64())
+    if r < 2 { return .None }
+    let b = ((m >> 7) & 3).to_u64()
+    let (dual, high) = ((m >> 10) & 1 == 1, (m >> 9) & 1 == 1)
+    let (w, h, plain) = if m & 3 != 0 {
+        match (m >> 2) & 3 {
+            0 => (b + 4, a + 2, false)
+            1 => (b + 8, a + 2, false)
+            2 => (a + 2, b + 8, false)
+            _ => if b & 2 == 0 { (a + 2, (b & 1) + 6, false) } else { ((b & 1) + 2, a + 2, false) }
+        }
+    } else {
+        match b {
+            0 => (12u64, a + 2, false)
+            1 => (a + 2, 12u64, false)
+            2 => (a + 6, ((m >> 9) & 3).to_u64() + 6, true)
+            _ => if a == 0 { (6u64, 10u64, false) } else if a == 1 { (10u64, 6u64, false) } else { return .None }
+        }
+    }
+    .Some(Mode { w, h, range: r.to_u64() - 2 + (if high && !plain { 6 } else { 0 }), dual: dual && !plain })
+}
+
+/// Two colours, red, green, blue and alpha each, of an endpoint mode (0 to 15, not an HDR one) and its numbers.
+fn endpoints(mode: u32, v: [i32; 8]) -> [i32; 8] {
+    match mode {
+        0 => [v[0], v[0], v[0], 255, v[1], v[1], v[1], 255]
+        1 => {
+            let a = (v[0] >> 2) | (v[1] & 0xc0)
+            let b = byte(a + (v[1] & 0x3f))
+            [a, a, a, 255, b, b, b, 255]
+        }
+        4 => [v[0], v[0], v[0], v[2], v[1], v[1], v[1], v[3]]
+        5 => {
+            let (d, a) = lend(v[1], v[0])
+            let (e, b) = lend(v[3], v[2])
+            let (c, f) = (byte(a + d), byte(b + e))
+            [a, a, a, b, c, c, c, f]
+        }
+        6 => [(v[0] * v[3]) >> 8, (v[1] * v[3]) >> 8, (v[2] * v[3]) >> 8, 255, v[0], v[1], v[2], 255]
+        10 => [(v[0] * v[3]) >> 8, (v[1] * v[3]) >> 8, (v[2] * v[3]) >> 8, v[4], v[0], v[1], v[2], v[5]]
+        8 | 12 => {
+            let (a, b) = if mode == 12 { (v[6], v[7]) } else { (255i32, 255i32) }
+            if v[1] + v[3] + v[5] >= v[0] + v[2] + v[4] { [v[0], v[2], v[4], a, v[1], v[3], v[5], b] } else { gray([v[1], v[3], v[5], b, v[0], v[2], v[4], a]) }
+        }
+        _ => {
+            let (dr, r) = lend(v[1], v[0])
+            let (dg, g) = lend(v[3], v[2])
+            let (db, b) = lend(v[5], v[4])
+            let (da, a) = if mode == 13 { lend(v[7], v[6]) } else { (0i32, 255i32) }
+            let e = if dr + dg + db >= 0 { [r, g, b, a, r + dr, g + dg, b + db, a + da] } else { gray([r + dr, g + dg, b + db, a + da, r, g, b, a]) }
+            for i in 0..8u64 { e[i] = byte(e[i]) }
+            e
+        }
+    }
+}
+/// `bit_transfer_signed`: the difference `a` gives its top bit to `b`.
+fn lend(a: i32, b: i32) -> (i32, i32) {
+    let d = (a >> 1) & 0x3f
+    (if d & 0x20 != 0 { d - 0x40 } else { d }, (b >> 1) | (a & 0x80))
+}
+/// `blue_contract` on both colours.
+fn gray(e: [i32; 8]) -> [i32; 8] { [(e[0] + e[2]) >> 1, (e[1] + e[2]) >> 1, e[2], e[3], (e[4] + e[6]) >> 1, (e[5] + e[6]) >> 1, e[6], e[7]] }
+
+/// Fills `n` x `n` pixels with the colour of an error.
+fn magenta(n: u64, mut px: [u8]) { for i in 0..n * n * 4 { px[i] = if i % 4 == 1 { 0 } else { 255 } } }
+
+/// Decodes a block of `n` x `n` pixels. The answer is 0, or the number of a line in `FAULTS`; the pixels it speaks of are then magenta.
+fn astc_block(b: [u8], n: u64, srgb: bool, mut px: [u8]) -> u64 {
+    let w = Wide.load(b)
+    let fault = astc_open(w, n, srgb, mut px)
+    if fault != 0 && fault != 8 { magenta(n, mut px) }
+    fault
+}
+fn astc_open(w: Wide, n: u64, srgb: bool, mut px: [u8]) -> u64 {
+    let head = w.cut(0, 11, 128)
+    if head & 511 == 0x1fc {
+        if w.cut(9, 1, 128) == 1 { return 11 }
+        if w.cut(10, 2, 128) != 3 { return 9 }
+        let (s0, s1, t0, t1) = (w.cut(12, 13, 128), w.cut(25, 13, 128), w.cut(38, 13, 128), w.cut(51, 13, 128))
+        if !(s0 == 8191 && s1 == 8191 && t0 == 8191 && t1 == 8191) && (s0 >= s1 || t0 >= t1) { return 10 }
+        for i in 0..n * n * 4 { px[i] = ((w.hi >> (i % 4 * 16 + 8)) & 255).to_u8() }
+        return 0
+    }
+    let .Some(m) = Mode.read(head) else { return 1 }
+    if m.w > n || m.h > n { return 2 }
+    let planes: u64 = if m.dual { 2 } else { 1 }
+    let count = m.w * m.h * planes
+    if count > 64 { return 3 }
+    let used = ise_size(count, m.range)
+    if used < 24 || used > 96 { return 4 }
+    let parts = w.cut(11, 2, 128).to_u64() + 1
+    if m.dual && parts == 4 { return 5 }
+    // The endpoint mode of each part, and where the endpoints begin and end.
+    let modes: [u32; 4] = [0; 4]
+    let start: u64 = if parts == 1 { 17 } else { 29 }
+    let below = 128 - used
+    if parts == 1 { modes[0] = w.cut(13, 4, 128) } else {
+        let code = w.cut(23, 6, 128)
+        if code & 3 == 0 { for i in 0..parts { modes[i] = code >> 2 } } else {
+            let more = parts * 3 - 4
+            if below < 29 + more { return 7 }
+            below -= more
+            let all = (code >> 2) | (w.cut(below, more, 128) << 4u32)
+            for i in 0..parts { modes[i] = (((code & 3) - 1 + ((all >> i.to_u32()) & 1)) << 2) | ((all >> (parts + i * 2).to_u32()) & 3) }
+        }
+    }
+    if m.dual { below -= 2 }
+    let other = if m.dual { w.cut(below, 2, 128).to_u64() } else { 9 }
+    let values: u64 = 0
+    for i in 0..parts { values += (modes[i] >> 2).to_u64() * 2 + 2 }
+    if values > 18 { return 6 }
+    if below < start || below - start < (values * 13 + 4) / 5 { return 7 }
+    let range = ise_best(values, below - start)
+    let raw: [u8; 64] = [0; 64]
+    ise_read(w, start, values, range, mut raw)
+    let ends: [[i32; 8]; 4] = [[0; 8]; 4]
+    let (at, high): (u64, bool) = (0, false)
+    for i in 0..parts {
+        let v: [i32; 8] = [0; 8]
+        let len = (modes[i] >> 2).to_u64() * 2 + 2
+        for k in 0..len { v[k] = wide_color(range, raw[at + k].to_u32()).to_i32() }
+        at += len
+        if hdr(modes[i]) { high = true } else { ends[i] = endpoints(modes[i], v) }
+    }
+    ise_read(w.flip(), 0, count, m.range, mut raw)
+    let weights: [i32; 80] = [0; 80]
+    for i in 0..count { weights[i] = wide_weight(m.range, raw[i].to_u32()).to_i32() }
+    let seed = w.cut(13, 10, 128)
+    let scale = (1024 + n / 2) / (n - 1)
+    for y in 0..n {
+        for x in 0..n {
+            let i = (y * n + x) * 4
+            let p = if parts == 1 { 0u64 } else { part_of(seed, x.to_u32(), y.to_u32(), parts.to_u32(), n * n < 31).to_u64() }
+            if hdr(modes[p]) {
+                for c in 0..4u64 { px[i + c] = if c == 1 { 0 } else { 255 } }
+                continue
+            }
+            let (gx, gy) = ((scale * x * (m.w - 1) + 32) >> 6, (scale * y * (m.h - 1) + 32) >> 6)
+            let (fx, fy) = ((gx & 15).to_i32(), (gy & 15).to_i32())
+            let (g, both) = ((gx >> 4) + (gy >> 4) * m.w, (fx * fy + 8) >> 4)
+            let share = [16 - fx - fy + both, fx - both, fy - both, both]
+            let near = [g, g + 1, g + m.w, g + m.w + 1]
+            let sum: [i32; 2] = [8, 8]
+            for k in 0..4u64 { if share[k] != 0 { for q in 0..planes { sum[q] += weights[near[k] * planes + q] * share[k] } } }
+            let e = ends[p]
+            for c in 0..4u64 {
+                let t = if c == other { sum[1] >> 4 } else { sum[0] >> 4 }
+                // sRGB takes the upper 8 of 16 bits. The rest stays a fraction in the shader, and is rounded here.
+                px[i + c] = if srgb && c < 3 { (((e[c] * 256 + 128) * (64 - t) + (e[c + 4] * 256 + 128) * t + 32) >> 14).to_u8() } else { ((((e[c] * (64 - t) + e[c + 4] * t) * 257 + 32) >> 6) * 255 + 32768 >> 16).to_u8() }
+            }
+        }
+    }
+    if high { 8 } else { 0 }
+}
+fn hdr(mode: u32) -> bool { mode is 2 | 3 | 7 | 11 | 14 | 15 }
+
+/// How an ASTC block shares out its bits, for reports: "one colour", or grid, weights, planes and parts, as in "4x4 of 12, 1 plane, 2 parts".
+pub fn layout(block: [u8]) -> str {
+    let w = Wide.load(block)
+    if w.cut(0, 9, 128) == 0x1fc { return "one colour" }
+    let .Some(m) = Mode.read(w.cut(0, 11, 128)) else { return "reserved" }
+    "${m.w}x${m.h} of ${LEVELS[m.range]}, ${if m.dual { "2 planes" } else { "1 plane" }}, ${w.cut(11, 2, 128) + 1} parts"
+}

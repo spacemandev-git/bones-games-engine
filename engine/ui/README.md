@@ -20,7 +20,7 @@ paint.draw(mut u.canvas, mut cmd, .None)                       // after gfx.Fram
 ```
 
 - **Layout**: `Area` has `dir`, `columns`, `anchor`, `w`/`h` (`Fit Px Percent Grow`), `scroll`, `look`. Units are 1/720 of the height, or 1/430 of a phone's width.
-- **Widgets**: button, toggle, slider, choice, tabs, option, field, bar, progress, gauge, speedometer, minimap, slot, swatch, prompt, toast, hint, dialog. Mouse, touch, keys and gamepad all work; `u.busy` says the pointer belongs to the UI. `u.offer_last()` after a button lets Enter and gamepad A press it before anything has focus; the title, pause and results screens do so.
+- **Widgets**: button, toggle, slider, choice, tabs, option, field, code field, bar, progress, gauge, speedometer, minimap, slot, swatch, prompt, toast, hint, dialog. Mouse, touch, keys and gamepad all work, and `u.control(bindings, "jump")` names a control for the one used last; `u.busy` says the pointer belongs to the UI. `u.offer_last()` after a button lets Enter and gamepad A press it before anything has focus; the title, pause and results screens do so.
 - **Screens**: `title_screen pause_screen settings_screen results_screen loading_screen dialogue`. Settings has rebinding and saves with `Settings.text` / `load`.
 - **Text**: `<b> <accent> <good> <bad> <warn> <dim> <#ffcc00> </>`; outline, glow, `reveal` for typing out. `Fonts.add` appends a .ttf/.otf to the fallback chain; `Canvas.glyph_run` draws glyphs shaped elsewhere.
 - **Themes** are text (`Theme.parse`): Midnight, Parchment, Redline, Meadow, Relay. `Access` adds text scale, high contrast, reduced motion and colour-blind palettes.
@@ -43,7 +43,7 @@ One draw per layer; a dialog adds a blur and a second draw. A glyph costs about 
 
 - No shaping: Arabic, Hebrew and Indic text needs glyphs placed by you. No Chinese or Japanese font ships.
 - Fonts with overlapping contours show faint seams; flatten them first as `fonts/make.py` does.
-- Fields have no selection, clipboard or on-screen keyboard. Blur shows the scene and lower layers, not the same layer.
+- Fields have no selection or clipboard. Under a finger a `field` opens the phone's own keyboard when the game passes `Ui.wants_keyboard` to `App.keyboard` (`kit` does), and a `code_field` a pad with its letters, also for a gamepad; a gamepad alone cannot fill a plain `field`. Blur shows the scene and lower layers, not the same layer.
 
 Fonts: subsets of Inter, Overpass and STIX, renamed, SIL OFL 1.1 (`fonts/OFL.txt`).
 Sources: Bjorge, *Bandwidth-efficient rendering* (SIGGRAPH 2015) for the blur; Green, *Improved alpha-tested magnification* (2007) for distance-field text; Jimenez, interleaved gradient noise (2014); Okabe and Ito palette; WCAG 2 contrast; CLDR plural rules; Adobe TN 5176/5177 (CFF).

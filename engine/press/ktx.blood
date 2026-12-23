@@ -1,0 +1,89 @@
+namespace press
+
+// KTX2 files straight to the graphics card. `blocks` writes them, and reads them where the processor must have the pixels.
+
+/// What a KTX2 file holds, as its first bytes say.
+@derive(Copy) pub struct Ktx {
+    pub format: rhi.Format
+    pub w: u32
+    pub h: u32
+    pub mips: u32
+    /// Pictures in all: layers, times six for a cube.
+    pub layers: u32
+    pub cube: bool
+    /// A normal map whose y stands in alpha.
+    pub y_in_alpha: bool = false
+}
+/// What is wrong with a file, in words.
+pub struct Bad { pub message: str }
+
+fn u32_at(b: [u8], at: u64) -> u32 { std.bytes.load_u32_le(b, at) }
+/// Vulkan's number of every format that comes in blocks, plain and sRGB.
+fn known(vulkan: u32) -> rhi.Format {
+    match vulkan {
+        131 | 133 => rhi.Format.BC1, 132 | 134 => rhi.Format.BC1_SRGB, 137 => rhi.Format.BC3, 138 => rhi.Format.BC3_SRGB, 139 => rhi.Format.BC4, 141 => rhi.Format.BC5
+        143 => rhi.Format.BC6H, 145 => rhi.Format.BC7, 146 => rhi.Format.BC7_SRGB
+        147 => rhi.Format.ETC2_RGB, 148 => rhi.Format.ETC2_RGB_SRGB, 151 => rhi.Format.ETC2_RGBA, 152 => rhi.Format.ETC2_RGBA_SRGB, 153 => rhi.Format.EAC_R, 155 => rhi.Format.EAC_RG
+        157 => rhi.Format.ASTC4, 158 => rhi.Format.ASTC4_SRGB, 165 => rhi.Format.ASTC6, 166 => rhi.Format.ASTC6_SRGB, 171 => rhi.Format.ASTC8, 172 => rhi.Format.ASTC8_SRGB
+        _ => rhi.Format.NONE
+    }
+}
+/// Reads the head of a KTX2 file and makes sure that every mip is there. Files with supercompression, among them all of Basis Universal, are refused.
+pub fn peek_ktx2(b: [u8]) -> Ktx fails { Bad } {
+    if b.len() < 80 || u32_at(b, 0) != 0x58544bab || u32_at(b, 4) != 0xbb303220 { fail Bad { message: "this is not a KTX2 file" } }
+    let squeezed = u32_at(b, 44)
+    if squeezed != 0 || u32_at(b, 12) == 0 {
+        let how = match squeezed { 0 => "Basis Universal (UASTC)", 1 => "Basis Universal (ETC1S)", 2 => "Zstandard", 3 => "ZLIB", _ => "a scheme of its own" }
+        fail Bad { message: "the KTX2 file is packed with $how, which is not unpacked here: save it with plain BC7, ASTC or ETC2 blocks, for example with `tools/assets.sh texture picture.png picture.bc.ktx2 bc`" }
+    }
+    let f = known(u32_at(b, 12))
+    let (w, h, faces, mips) = (u32_at(b, 20), u32_at(b, 24), u32_at(b, 36), std.num.max(u32_at(b, 40), 1))
+    if f.code == 0 { fail Bad { message: "the KTX2 file has Vulkan format ${u32_at(b, 12)}: only BC, ETC2, EAC and ASTC 4x4, 6x6 and 8x8 are known" } }
+    if w == 0 || h == 0 || w > 65536 || h > 65536 || u32_at(b, 28) != 0 { fail Bad { message: "the KTX2 file holds no flat texture: $w x $h, ${u32_at(b, 28)} deep" } }
+    if faces != 1 && (faces != 6 || w != h) { fail Bad { message: "the KTX2 file has $faces sides of $w x $h; a texture has 1, and a cube 6 square ones" } }
+    if u32_at(b, 32) > 2048 || mips > 17 || std.num.max(w, h) >> (mips - 1) == 0 { fail Bad { message: "the KTX2 file has $mips mips and ${u32_at(b, 32)} layers for $w x $h pixels" } }
+    let k = Ktx { format: f, w, h, mips, layers: std.num.max(u32_at(b, 32), 1) * faces, cube: faces == 6 }
+    let (note, end) = (u32_at(b, 56).to_u64(), u32_at(b, 56).to_u64() + u32_at(b, 60).to_u64())
+    while note + 4 <= end && end <= b.len() {
+        let size = u32_at(b, note).to_u64()
+        if note + 4 + size > end { break }
+        if equal(b[note + 4..note + 4 + size], "KTXswizzle\0ra01\0") { k.y_in_alpha = true }
+        note += 4 + (size + 3) / 4 * 4
+    }
+    for i in 0..mips {
+        let (at, size) = k.level(b, i)
+        if size != k.size(i) || at > b.len() || size > b.len() - at { fail Bad { message: "mip $i of the KTX2 file is cut off" } }
+    }
+    k
+}
+fn Ktx.level(k: Ktx, b: [u8], i: u32) -> (u64, u64) {
+    let o = 80 + i.to_u64() * 24
+    if o + 24 > b.len() { (b.len() + 1, 0) } else { (std.bytes.load_u64_le(b, o), std.bytes.load_u64_le(b, o + 8)) }
+}
+fn Ktx.size(k: Ktx, mip: u32) -> u64 { k.format.bytes(std.num.max(k.w >> mip, 1), std.num.max(k.h >> mip, 1)) * k.layers.to_u64() }
+/// What keeps this card from holding the texture, or "".
+pub fn Ktx.trouble(k: Ktx, c: rhi.Caps) -> str {
+    let n = k.format.block()
+    if !c.holds(k.format) { return "this graphics card has no ${if k.format.code < 49 { "BC" } else if k.format.code < 55 { "ASTC" } else { "ETC2" }} blocks" }
+    if k.w % n != 0 || k.h % n != 0 { return "a texture of ${k.w} x ${k.h} pixels: WebGPU wants whole blocks, sides that are multiples of $n" }
+    if std.num.max(k.w, k.h) > c.max_texture { return "a texture of ${k.w} x ${k.h} pixels is too large for this graphics card" }
+    ""
+}
+/// Sends a KTX2 file to the card as it is. Where the card cannot hold it the message says why, and `blocks.read_ktx2` still gets at the pixels.
+pub fn open_ktx2(b: [u8]) -> (rhi.Texture, Ktx) needs { rhi.Host } fails { Bad } {
+    let k = peek_ktx2(b)?
+    let why = k.trouble(rhi.caps())
+    if !why.is_empty() { fail Bad { message: why } }
+    let t = rhi.texture(rhi.TextureDesc { w: k.w, h: k.h, layers: k.layers, mips: k.mips, format: k.format, usage: rhi.TEX_BIND | rhi.TEX_COPY_DST | rhi.TEX_COPY_SRC })
+    write_ktx2(b, k, t, 0)
+    (t, k)
+}
+/// Writes every mip of a KTX2 file, whose head `k` is, into a texture of the same format and size, from `layer` on.
+pub fn write_ktx2(b: [u8], k: Ktx, t: rhi.Texture, layer: u32) needs { rhi.Host } {
+    for i in 0..k.mips {
+        let one = k.size(i) / k.layers.to_u64()
+        let from = k.level(b, i).0
+        for l in 0..k.layers { rhi.write_blocks(t, k.format, i, layer + l, std.num.max(k.w >> i, 1), std.num.max(k.h >> i, 1), b[from + one * l.to_u64()..from + one * (l.to_u64() + 1)]) }
+    }
+}
+fn equal(a: [u8], b: [u8]) -> bool { a == b }

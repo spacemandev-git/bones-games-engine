@@ -1,0 +1,164 @@
+namespace organs
+
+/// A small checkout in a folder of its own: an engine with the two packages organs lean on, and a game that takes organs.
+fn checkout(root: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let files: [(str, str); 7] = [
+        ("workspace.blood", "Workspace { members: [\"engine/*\", \"games/*\", \"organs/*\"] }\n")
+        ("package.json", "{\n  \"name\": \"bones\",\n  \"version\": \"0.2.1\"\n}\n")
+        ("engine/organ/package.blood", "Package { name: \"organ\", caps: [.Scheduler] }\n")
+        ("engine/logic/package.blood", "Package { name: \"logic\", caps: [.Scheduler] }\n")
+        ("organs/own/package.blood", "/// `own`: mine.\nPackage { name: \"own\", caps: [] }\n")
+        ("games/small/package.blood", "Package {\n    name: \"small\"\n    caps: [.Scheduler]\n    deps: [\n        Dep { name: \"organ\", caps: [.Scheduler] }\n    ]\n}\n")
+        ("games/small/small.blood", "namespace small\n\n/// Organs.\n@derive(organ.Set, logic.State) pub struct Organs {}\n")
+    ]
+    for f in files { put("$root/${f.0}", f.1)? }
+}
+fn put(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(parent(path))?
+    std.sys.write_text(path, text)?
+}
+/// Somebody else's organ. `caps` is what it asks for.
+fn stranger(dir: str, name: str, version: str, caps: str, needs: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    put("$dir/package.blood", "/// `$name`: tides that come and go.\nPackage {\n    name: \"$name\"\n    caps: [$caps]\n    deps: [Dep { name: \"organ\", caps: [.Scheduler] }]\n}\n")?
+    put("$dir/organ.toml", "version = \"$version\"\nengine = \"0.2\"\nneeds = \"$needs\"\n")?
+    put("$dir/$name.blood", "namespace $name\nimpl organ.Organ for Sea {\n    fn bring(_s: Self, mut b: organ.Bring) {\n        b.control(\"wade\", \"Wade in\", 9, 3)\n    }\n}\n// block no doc\nconst B: str = \"\"\"\nblock ${name}_line doc=\"x\"\n\"\"\"\n")?
+}
+/// What a command says, also when it says no.
+fn say(root: str, words: str) -> str needs { std.sys.Fs, std.sys.Process } {
+    let all = [w.replace("+", " ") for w in words.split(" ")]
+    try { obey(root, all)? } catch {
+        No { why, todo } => "NO $why / $todo"
+        std.sys.IoError { kind, path } => "BROKEN $path $kind"
+    }
+}
+fn read(path: str) -> str needs { std.sys.Fs } { try { text_of(path)? } catch {
+        No { why, .. } => why
+        std.sys.IoError { kind, path } => "BROKEN $path $kind"
+    } }
+fn repository(dir: str, tag: str) needs { std.sys.Process } fails { No, std.sys.IoError } {
+    if !tag.is_empty() {
+        let _ = git(dir, ["init", "--quiet"])?
+        let _ = git(dir, ["add", "-A"])?
+        let _ = git(dir, ["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", "commit", "--quiet", "-m", tag.clone()])?
+        let _ = git(dir, ["-c", "tag.gpgsign=false", "tag", tag.clone()])?
+    }
+}
+test "a tagged repository is shown first, then added, renewed, taken out and undone" {
+    provide { std.sys.Host } {
+        let home = std.r#test.TempDir.with_prefix("organs")?.keep()
+        let root = "$home/bones"
+        checkout(root)?
+        let sea = "$home/sea"
+        stranger(sea, "sea", "0.1.0", ".Scheduler", "")?
+        repository(sea, "v0.1.0")?
+        let before = read("$root/games/small/package.blood")
+        // Looking changes nothing.
+        let look = say(root, "add $sea@v0.1.0 small")
+        assert look.contains("sea 0.1.0: tides that come and go.") && look.contains("controls: Wade in") && look.contains("blocks for scenes: sea_line")
+        assert look.contains("by itself nothing outside the game") && look.contains("tried with 0.2, and this is 0.2.1") && look.contains("Nothing has been changed") && look.contains("add $sea@v0.1.0 small --yes")
+        assert !std.sys.Fs.exists("$root/organs/sea")? && read("$root/games/small/package.blood") == before
+        let done = say(root, "add $sea@v0.1.0 small --yes")
+        assert done.contains("added organs/sea") && done.contains("sea: sea.Sea = sea.Sea {}")
+        assert read("$root/games/small/small.blood").contains("pub struct Organs {\n    sea: sea.Sea = sea.Sea {}\n}")
+        assert read("$root/games/small/package.blood").contains("Dep { name: \"sea\", source: .Path { path: \"../../organs/sea\" }, caps: [.Scheduler] }")
+        let origin = read("$root/organs/sea/origin.toml")
+        assert entry(origin, "from") == "$sea@v0.1.0" && entry(origin, "commit").len() == 40 && !std.sys.Fs.exists("$root/organs/sea/.git")?
+        assert say(root, "list").contains("used by     small")
+        assert say(root, "words games/small") == "block sea_line doc=\"x\"\n"
+        // Undo, and once more.
+        assert say(root, "undo").contains("organs/sea is gone") && read("$root/games/small/package.blood") == before && !std.sys.Fs.exists("$root/organs/sea")?
+        let _ = say(root, "add $sea@v0.1.0 small --yes")
+        // A new version takes the place of the old one, but never of a changed one.
+        stranger(sea, "sea", "0.2.0", ".Scheduler", "")?
+        repository(sea, "v0.2.0")?
+        let _ = say(root, "add $sea@v0.2.0")
+        assert say(root, "add $sea@v0.2.0 --yes").contains("0.1.0 from $sea@v0.1.0 makes room") && entry(read("$root/organs/sea/organ.toml"), "version") == "0.2.0"
+        assert say(root, "undo").contains("organs/sea is back") && entry(read("$root/organs/sea/organ.toml"), "version") == "0.1.0"
+        put("$root/organs/sea/mine.blood", "namespace sea\n")?
+        assert say(root, "add $sea@v0.2.0 --yes").starts_with("NO organs/sea was changed here") && say(root, "list").contains("CHANGED here since")
+        std.sys.Fs.remove("$root/organs/sea/mine.blood")?
+        // Out again: first of the game, then of the workspace.
+        assert say(root, "remove sea").starts_with("NO sea is still used by small")
+        assert say(root, "remove sea small").contains("the field sea is out") && read("$root/games/small/small.blood").contains("pub struct Organs {}")
+        assert !read("$root/games/small/package.blood").contains("sea")
+        assert say(root, "remove sea").contains("out of the workspace") && !std.sys.Fs.exists("$root/organs/sea")?
+        assert say(root, "remove own").starts_with("NO organs/own is your own")
+        std.sys.Fs.remove_tree(home)?
+    }
+}
+test "what an organ may touch is said, and has to be allowed by name" {
+    provide { std.sys.Host } {
+        let home = std.r#test.TempDir.with_prefix("organs")?.keep()
+        let root = "$home/bones"
+        checkout(root)?
+        let spy = "$home/spy"
+        stranger(spy, "spy", "0.1.0", ".Scheduler, .Net", "")?
+        assert say(root, "add $spy").contains("may use the NETWORK")
+        assert say(root, "add $spy --yes").contains("you have not allowed that: net") && !std.sys.Fs.exists("$root/organs/spy")?
+        assert say(root, "add $spy --allow net --yes").contains("added organs/spy")
+        // The game has a say of its own.
+        let _ = say(root, "add spy small")
+        assert say(root, "add spy small --yes").starts_with("NO spy asks for .Net, which small itself may not use")
+        // It is not what was shown.
+        let sly = "$home/sly"
+        stranger(sly, "sly", "0.1.0", ".Scheduler", "")?
+        let _ = say(root, "add $sly")
+        put("$sly/more.blood", "namespace sly\n")?
+        assert say(root, "add $sly --yes").starts_with("NO it is no longer what you were shown")
+        // No word about capabilities, no name, a name that is taken, no organ in it, a package nobody knows.
+        put("$sly/package.blood", "Package { name: \"sly\" }\n")?
+        assert say(root, "add $sly").contains("does not say what it may touch")
+        put("$sly/package.blood", "Package { name: \"logic\", caps: [] }\n")?
+        assert say(root, "add $sly").contains("taken by engine/logic")
+        put("$sly/package.blood", "Package { name: \"sly\", caps: [], deps: [Dep { name: \"moon\" }] }\n")?
+        assert say(root, "add $sly").contains("sly needs moon")
+        std.sys.Fs.remove("$sly/sly.blood")?
+        assert say(root, "add $sly").contains("holds no organ")
+        std.sys.Fs.remove_tree(home)?
+    }
+}
+test "an organ that is here already goes into a game only after a look, too" {
+    provide { std.sys.Host } {
+        let home = std.r#test.TempDir.with_prefix("organs")?.keep()
+        checkout(home)?
+        stranger("$home/organs/sea", "sea", "0.1.0", ".Scheduler", "")?
+        let before = read("$home/games/small/package.blood")
+        assert say(home, "add sea small --yes").contains("Nobody had looked at this yet")
+        let look = say(home, "add sea small")
+        assert look.contains("controls: Wade in") && look.contains("Nothing has been changed in small") && look.contains("bones organ add sea small --yes")
+        put("$home/organs/sea/more.blood", "namespace sea\n")?
+        assert say(home, "add sea small --yes").contains("It has changed since you looked") && read("$home/games/small/package.blood") == before
+        assert say(home, "add sea small --yes").contains("sea: sea.Sea = sea.Sea {}") && read("$home/games/small/package.blood") != before
+        std.sys.Fs.remove_tree(home)?
+    }
+}
+test "new makes a whole repository, and its demo goes to the games and back" {
+    provide { std.sys.Host } {
+        let home = std.r#test.TempDir.with_prefix("organs")?.keep()
+        checkout(home)?
+        assert say(home, "new bell_tower").starts_with("made organs/bell_tower")
+        let src = read("$home/organs/bell_tower/bell_tower.blood")
+        assert src.contains("impl organ.Organ for BellTower") && !src.contains("NAME") && !src.contains("TYPE")
+        assert entry(read("$home/organs/bell_tower/organ.toml"), "engine") == "0.2" && std.sys.Fs.exists("$home/organs/bell_tower/.github/workflows/test.yml")?
+        assert say(home, "new bell_tower").starts_with("NO") && say(home, "new Bell").starts_with("NO") && say(home, "new logic").starts_with("NO")
+        assert say(home, "demo bell_tower").contains("games/bell_tower_demo")
+        put("$home/games/bell_tower_demo/more.blood", "namespace bell_tower_demo\n")?
+        assert say(home, "demo bell_tower").starts_with("NO") && say(home, "demo bell_tower --keep").starts_with("organs/bell_tower/demo is now")
+        assert std.sys.Fs.exists("$home/organs/bell_tower/demo/more.blood")?
+        std.sys.Fs.remove_tree(home)?
+    }
+}
+fn address(s: str) -> str { try { "${Address.read(s, { _p => false })?.url}" } catch { No { .. } => "no" } }
+test "sources are read strictly" {
+    assert address("github:ann/tide@v0.1.0") == "https://github.com/ann/tide.git" && address("https://example.org/ann/tide@v1") == "https://example.org/ann/tide"
+    for bad in ["", "-x", "--upload-pack=x", "github:ann", "github:ann/../x@v1", "github:ann/tide@-x", "ext::sh -c x", "git@host:x/y", "http://a/b", "https://me:pw@host/x", "https://a/b c", "nowhere"] { assert address(bad) == "no" }
+}
+test "a field goes into every shape of struct, and out again" {
+    let empty = "@derive(organ.Set, logic.State) pub struct Organs {}\nfn f() {}\n"
+    let one = insert_field(empty, "sea: sea.Sea = sea.Sea {}") ?? ""
+    assert one == "@derive(organ.Set, logic.State) pub struct Organs {\n    sea: sea.Sea = sea.Sea {}\n}\nfn f() {}\n" && remove_field(one, "sea") == .Some(empty)
+    let flat = "@derive(organ.Set) struct O { a: x.X = x.X { n: 1 } }\n"
+    let two = insert_field(flat, "b: y.Y = y.Y {}") ?? ""
+    assert two == "@derive(organ.Set) struct O { a: x.X = x.X { n: 1 }, b: y.Y = y.Y {} }\n" && remove_field(two, "b") == .Some(flat)
+    assert insert_field("struct O { a: x.X }\n// @derive(organ.Set) struct P {}\n", "b: y.Y").is_none()
+}

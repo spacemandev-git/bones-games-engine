@@ -6,7 +6,7 @@ Copy a snippet into a file of your game under its own `namespace` line, and add 
 `games/recipes/package.blood` show how). The game around it has the shape of `games/starter`. "Every tick" means 60 times a second: `logic.Clock`
 counts ticks for you. For `needs { std.tasks.Tasks }`, `main` provides `std.tasks.PoolTasks` and the web exports `par.Web`. Look at one with `RECIPE=door tools/shot.sh recipes build/door.png 120`, or play with it: `RECIPE=car build/recipes`.
 
-**Things in the world:** [a door that opens when I come near](#a-door-that-opens-when-i-come-near), [a lamp that flickers and casts a shadow](#a-lamp-that-flickers-and-casts-a-shadow), [coins to collect, with a score](#coins-to-collect-with-a-score), [a flag in the wind](#a-flag-in-the-wind), [smoke from a chimney](#smoke-from-a-chimney), [crates that fall over when I throw something](#crates-that-fall-over-when-i-throw-something), [an explosion that throws things about](#an-explosion-that-throws-things-about).
+**Things in the world:** [a door that opens when I come near](#a-door-that-opens-when-i-come-near), [a lamp that flickers and casts a shadow](#a-lamp-that-flickers-and-casts-a-shadow), [coins to collect, with a score](#coins-to-collect-with-a-score), [a flag in the wind](#a-flag-in-the-wind), [smoke from a chimney](#smoke-from-a-chimney), [crates that fall over when I throw something](#crates-that-fall-over-when-i-throw-something), [an explosion that throws things about](#an-explosion-that-throws-things-about), [marks that stay where something hit](#marks-that-stay-where-something-hit).
 
 **Land, sky and weather:** [mountains made from a sentence](#mountains-made-from-a-sentence), [a forest with a clearing](#a-forest-with-a-clearing), [a village I can walk through](#a-village-i-can-walk-through), [day and night](#day-and-night), [rain that wets the ground](#rain-that-wets-the-ground).
 
@@ -169,6 +169,30 @@ pub fn Bang.go(b: Bang, at: math.Vec3, ear: math.Vec3, mut fx: vfx.Vfx, mut w: p
 }
 ```
 Change 8 for the reach in metres and 900 for the force. `fx.lights(mut lights)` lights the scene with it, `eye.add(fx.shake(eye))` shakes the camera.
+
+## Marks that stay where something hit
+Packages: `gfx` `mat` `math` `rhi`
+```blood
+const BURN: str = """
+size = 1.6
+r = pow((u-0.5)*(u-0.5) + (v-0.5)*(v-0.5), 0.5)*2
+burnt = 1 - smooth(r + (fbm(7, octaves=5)-0.5)*0.9, 0.2, 0.8)
+color = #0c0a09
+rough = 0.95
+opacity = burnt
+"""
+pub struct Marks { burn: gfx.Decal, ring: u32 }
+/// Bakes the picture and makes room for the last 100 marks; the oldest fade. Two dozen ready recipes are in `library/decals`.
+pub fn Marks.new(mut f: gfx.Frame) -> Marks needs { rhi.Host } fails { mat.Bad } {
+    let baker = mat.Baker.new()
+    Marks { burn: baker.decal(mut f, mat.compile(BURN, [], 1)?, 256), ring: f.decals.ring(100) }
+}
+/// `normal` is that of the ground or wall. Whatever stands in the box, 0.3 m to both sides of `at`, wears it, light and shadow included.
+pub fn Marks.leave(m: Marks, mut f: gfx.Frame, at: math.Vec3, normal: math.Vec3, size: f32) {
+    let _ = f.decals.mark(m.ring, gfx.Decal { at, facing: normal, turn: at.x * 7.0, size: m.burn.size.scale(size), ..m.burn })
+}
+```
+Change `life: 20.0` into the decal to let each mark fade after 20 seconds; `f.decals.add` lays one that stays, such as a poster or a puddle.
 
 ## Mountains made from a sentence
 Packages: `gfx` `math` `rhi` `terrain`
@@ -528,24 +552,13 @@ pub fn ready_words(mut u: ui.Ui) needs { rhi.Plat } { match ui.Strings.parse(ui.
     .Ok(w) => { u.strings = w }
     .Err(why) => app.log(why)
 } }
-pub struct Pause { pub on: bool = false }
-/// Between `Ui.begin` and `Ui.finish`. While `on`, run no ticks. Mouse, touch, arrow keys and gamepad all work.
-pub fn Pause.menu(mut p: Pause, mut u: ui.Ui) -> Asked {
-    if !p.on {
-        // Escape, Start on a gamepad, or the button that a touch screen shows. `pause_screen` answers from the next frame on.
-        p.on = u.keys.contains(app.KEY_ESCAPE) || u.buttons.contains(6) || u.touch_button("pause", .Pause, .TopRight, 20.0, 20.0, 48.0)
-        return .Nothing
+/// Between `Ui.begin` and `Ui.finish`, with a `ui.Pause` that your game keeps. While its `on` is true, run no ticks.
+/// It opens at Escape, at Start on a gamepad, from a button on touch screens, and when the player goes to another window.
+pub fn pause_menu(mut p: ui.Pause, mut u: ui.Ui) -> Asked needs { rhi.Plat } {
+    match p.step(mut u, ["Restart", "Quit"]) {
+        .None => .Nothing
+        .Some(n) => if n == 0 { .Restart } else { .Quit }
     }
-    match u.pause_screen() {
-        .Resume => { p.on = false }
-        .Restart => {
-            p.on = false
-            return .Restart
-        }
-        .Quit => return .Quit
-        _ => {}
-    }
-    .Nothing
 }
 ```
 Change the look with `u.set_look(ui.themes()[1], ui.Access {})`; build a menu of your own from `u.dialog(…)`, `u.button("Resume")` and `u.close()`.

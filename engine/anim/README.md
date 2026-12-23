@@ -47,11 +47,11 @@ c.rig.nodes(world, c.model)                                             // a mat
 | `brace` | `Brace`: leans on a crate or barrel and pushes it, palms held on its edge, short steps, the leg behind straightening; `Load.piled` says how far the edge is below the top of its box |
 | `wrist` | `Wrists`: hands lag a few frames behind their arms and swing out when the arm stops, fingers last |
 | `creature` | `BeastDesc.dog/horse/cat` (walk, trot, gallop by speed), `BirdDesc`, `BugDesc`; `settle` fits them to a slope; `BeastWalker` steers a beast live and keeps planted paws where they are |
-| `treads` | `Treads`: feet for bodies with any number of legs up to 12. `tick(move, dt, ground)` moves the body and keeps standing feet where they landed; `spot(i)` is foot `i` in the body's space, for `bend` |
+| `treads` | `Treads`: feet for bodies with any number of legs up to 12. `tick(move, dt, ground)` moves the body and keeps standing feet where they landed; `spot(i)` is foot `i` in the body's space, for `bend`; `pole_of` gives it a knee that turns with the leg |
 | `knobs` | `Knobwork.parse(name, knobs, "0; 0.3 low 1 jaw 20; 0.42! low -0.4; 0.42 mark thud; 1.2 rest")`: a move for a body of any shape turns the knobs that body names; `!` arrives at full speed |
 | `spring` | `Spring` for tails, ears, hair, feelers; `ragdoll`, `drives`, `from_bodies` hand over to any physics |
 | `doll` | `Doll`: a powered ragdoll as data: stagger, fall, brace, lie, get up. Physics glue to copy into a game: `games/anim_demo/doll_phys.blood` |
-| `face` | `Face.of(mood)`, `blinking`, `speak(text, 14.0)` |
+| `face` | `Face`: weights of `SHAPE_NAMES`. `Face.of(mood)`, `Face.named("happy+brow_up:0.4")`, `Face.of_move("punch")`, `blinking`, `saccade`, `speak(text, 14.0)` with lips that close on m, b, p and brows that rise on stressed words. `FaceRig.new(rig)` finds the joints of any face by name, `FaceRig.pose` puts a face and a gaze on them; a rig may lack what it does not need; `FaceRig.smile` gives each face a smile of its own |
 | `talk` | `Talk`: the body of who speaks a line: a nod or two on the words that matter, weight from leg to leg, one hand after the other |
 | `shapes` | `Shapes` (weight tracks), `Fit`, `morph_mesh` (places and normals), `Character.with_shapes` (a generated face as morph targets) |
 | `crowd` | `Crowd.tick` with `par`: members beyond `near` metres refresh every 2nd, 4th, 8th tick and move evenly in between |
@@ -102,3 +102,5 @@ Bollo, "Inertialization", GDC 2018. Johansen, "Automated Semi-Procedural Animati
 Locomotion", 2003. Aristidou and Lasenby, "FABRIK", 2011. Winter, "Biomechanics and Motor Control of Human Movement", 1990.
 Orendurff et al., "The effect of walking speed on center of mass displacement", J. Rehabil. Res. Dev. 41, 2004 (how much people
 rise and fall at which speed; `Stride` follows it). Zordan and Hodgins, "Motion capture-driven simulations that hit and react", 2002. Clavet, "Motion Matching", GDC 2016 (tried, see above).
+Ekman and Friesen, "Facial Action Coding System", 1978 (which muscles make which expression). Evinger, Manning and Sibony, "Eyelid movements", Invest. Ophthalmol. Vis. Sci. 32,
+1991 (lids fall faster than they rise, and go along with the gaze).

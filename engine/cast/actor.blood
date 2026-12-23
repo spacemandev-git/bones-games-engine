@@ -9,10 +9,10 @@ namespace cast
     pub look: Option<math.Vec3> = .None
     /// A point in the world at which the upper body aims what its pose points forwards: a drawn bow, a raised blade, a pointing arm.
     pub aim: Option<math.Vec3> = .None
-    /// The face; blinks and glances are added.
+    /// The face; blinks, glances and the strain of moves are added. For speech: `mood.over(speech.at(t))`.
     pub face: anim.Face = anim.Face {}
 }
-struct Playing { clip: anim.Anim, t: f32 = 0.0, w: f32 = 0.0, fade: f32 = 0.24, ending: bool = false, upper: bool = false, under: bool = false }
+struct Playing { clip: anim.Anim, t: f32 = 0.0, w: f32 = 0.0, fade: f32 = 0.24, ending: bool = false, upper: bool = false, under: bool = false, face: Option<anim.Face> = .None }
 /// What a held pose covers. The legs go on by themselves under all but `All`.
 @derive(Copy, Eq) pub enum Zone { All, Upper, Arms, ArmL, ArmR }
 struct Held { clip: anim.Anim, zone: Zone, mask: Vec<f32>, most: f32, t: f32 = 0.0, w: f32 = 0.0, ending: bool = false }
@@ -49,8 +49,10 @@ pub struct Actor {
     aim: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
     aiming: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
     glance: math.Vec2 = math.Vec2 { x: 0.0, y: 0.0 }
-    face_at: [i32; 12]
+    features: anim.FaceRig
     head: u32
+    /// The first of the five joints of a beast's tail, or -1.
+    tail: i32 = -1
     /// How far each arm is held off the clothes, as a turn at the shoulder.
     aside: [math.Vec3; 2] = [math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }; 2]
     /// How far each arm is turned away from the body in a move, and where the move alone had it a tick ago.
@@ -61,7 +63,7 @@ pub struct Actor {
     lean: f32 = 0.0
     lean_v: f32 = 0.0
     /// The face as last shown, for characters whose face is made of shapes.
-    shown: [f32; 13] = [0.0; 13]
+    shown: [f32; 22] = [0.0; 22]
     /// The lantern's joint, or -1, and how it swings.
     lamp: i32 = -1
     sway: math.Vec2 = math.Vec2 { x: 0.0, y: 0.0 }
@@ -119,12 +121,15 @@ pub fn Actor.share(a: Actor) -> Actor { Actor.on(a.cast, a.models) }
 pub fn Actor.on(c: Cast, models: [u32]) -> Actor {
     let r = c.rig
     let n = r.len()
-    let face: [i32; 12] = [-1; 12]
-    let names: [str; 12] = ["jaw", "lip_up", "eye_l", "eye_r", "lid_l", "lid_r", "brow_l", "brow_r", "lip_l", "lip_r", "", ""]
-    for k in 0..10u64 { face[k] = r.find(names[k]) }
+    let features = anim.FaceRig.new(r)
+    if c.lids.x > 0.0 {
+        features.shut = c.lids.x
+        features.shut_low = c.lids.y
+    }
+    features.smile = c.smile
     let a = Actor {
         cast: c.clone(), pose: r.rest.clone(), world: r.world.clone(), skin: Vec.filled(r.skin.len(), math.Mat4.IDENTITY), models: models.to_vec()
-        mask: r.mask(["chest"], 1.0) catch { anim.Bad { .. } => Vec.filled(n, 1.0f32) }, late: Vec.filled(n, 0.0f32), face_at: face, head: std.num.max(r.find("head"), 0).to_u32()
+        mask: r.mask(["chest"], 1.0) catch { anim.Bad { .. } => Vec.filled(n, 1.0f32) }, late: Vec.filled(n, 0.0f32), features, head: std.num.max(r.find("head"), 0).to_u32()
     }
     for i in 0..n {
         let job = r.job[i]
@@ -132,6 +137,7 @@ pub fn Actor.on(c: Cast, models: [u32]) -> Actor {
         a.late[i] = std.f32.max(own, if r.parent[i] < 0 { 0.0 } else { a.late[r.parent[i].to_u64()] })
     }
     a.lamp = r.find("lantern")
+    a.tail = if r.find("tail5") >= 0 && r.parent[r.find("tail1").to_u64()] == r.of(anim.HIPS) { r.find("tail1") } else { -1 }
     // Who carries it: up the arm from the lantern.
     let j = a.lamp
     while j >= 0 {
@@ -168,10 +174,12 @@ pub fn Actor.play(mut a: Actor, name: str, upper: bool) fails { Bad } {
 pub fn Actor.play_clip(mut a: Actor, move c: anim.Anim, upper: bool) {
     // A move of the whole body lies over the one before until it is there: who gets up starts from the ground.
     for p in mut a.playing { if upper || p.upper { p.ending = true } else { p.under = true } }
+    // A move that says what the face does knows best.
+    let face = if c.shapes.names.len() > 0 { Option<anim.Face>.None } else { anim.Face.of_move(c.name) }
     // Short moves come in quickly, long ones ease in.
     // Loops keep time for the body to begin and the hand to follow.
     let fade = if c.looped { 0.46 } else { (c.duration * 0.25).clamp(0.12, 0.30) }
-    a.playing.push(Playing { clip: c, fade, upper })
+    a.playing.push(Playing { clip: c, fade, upper, face })
 }
 /// Keeps a pose or a looping move over part of the body until `release`, under whatever `play` brings: a weapon in hand, a drawn bow, a tray.
 /// `weight` below 1 leaves some of the walk's swing in it; 0.9 looks alive. Holding something else over the same part fades across.
@@ -268,7 +276,7 @@ pub fn Actor.tick(mut a: Actor, act: Act, dt: f32, ground: |f32, f32| -> f32 fro
     }
     let k: u64 = 0
     while k < a.held.len() { if a.held[k].ending && a.held[k].w <= 0.0 { let _ = a.held.remove(k) ?? break } else { k += 1 } }
-    let now = act
+    let now = Act { face: a.mood(act), ..act }
     a.nod = math.Vec3.ZERO
     for i in 0..a.playing.len() {
         // What part of it the moves over it leave to be seen.
@@ -329,10 +337,10 @@ pub fn Actor.finish(mut a: Actor, act: Act, dt: f32) {
         if bend > 0.02 { anim.shape_hand(r, mut a.pose, s, anim.Hand { close: std.f32.min(bend, 1.0) }) }
     }
     a.wrists.tick(r, mut a.pose, mut a.world, dt, [if a.cast.grip[0] >= 0.0 { 0.35 } else { 1.0 }, if a.cast.grip[1] >= 0.0 { 0.35 } else { 1.0 }])
-    let face = act.face
-    let own = false
-    for w in face.w { if w != 0.0 { own = true } }
-    a.show_face(if own { face } else { a.cast.manner.face }, dt)
+    let face = a.mood(act)
+    for p in a.playing { if p.face is .Some(f) { face = face.mix(f, 0.9 * p.w) } }
+    a.show_face(face)
+    a.wag()
     anim.to_world(r, a.pose, mut a.world)
     clear_arms(r, mut a.pose, mut a.world, a.cast.limbs, mut a.aside, a.new)
     a.new = false
@@ -340,6 +348,26 @@ pub fn Actor.finish(mut a: Actor, act: Act, dt: f32) {
     a.carry(at)
     a.swing(at, dt)
     r.palette(a.world, mut a.skin)
+}
+/// The face that was asked for, or that of the recipe.
+fn Actor.mood(a: Actor, act: Act) -> anim.Face {
+    for w in act.face.w { if w != 0.0 { return act.face } }
+    a.cast.manner.face
+}
+/// The tail of a beast swings from side to side with the steps, its tip later than its root, and slowly when it stands.
+fn Actor.wag(mut a: Actor) {
+    if a.tail < 0 { return }
+    let go = anim.sat(std.f32.hypot(a.walker.go.forward, a.walker.go.right) / a.cast.rig.hip_height / 0.9)
+    let hips = a.pose[a.cast.rig.of(anim.HIPS).to_u64()].q
+    // The root keeps its height while the hips nod.
+    let nod = std.f32.asin(anim.rot(hips, math.Vec3.Z).y.clamp(-1.0, 1.0)) * 57.29578
+    for k in 0..5u64 {
+        let n = k.to_f32()
+        let walk = (if k == 0 { 12.0 } else { 6.0 }) * go * (a.walker.phase * std.f32.TAU - 0.55 * n).sin()
+        let rest = (if k == 0 { 5.0 } else { 3.0 }) * (1.0 - go) * (a.time * 1.1 - 0.5 * n).sin()
+        let i = a.tail.to_u64() + k
+        a.pose[i].q = a.cast.rig.rest[i].q.mul(anim.ry(walk + rest)).mul(anim.rx(if k == 0 { nod.clamp(-12.0, 12.0) } else { 0.0 }))
+    }
 }
 /// Moves `x` to `goal` without a jerk or a swing past it, `w` times a second.
 fn ease(mut x: f32, mut v: f32, goal: f32, w: f32, dt: f32) {
@@ -404,56 +432,31 @@ fn Actor.look(mut a: Actor, act: Act, at: anim.Xf, dt: f32) {
     }
     // The eyes go first and further than the head.
     let h = a.world[a.head.to_u64()]
-    let e = h.inverse().point(want).sub(v3(0.0, 0.08, 0.0)).normalize_or_zero()
-    let (x, y) = (std.f32.atan2(e.x, std.f32.max(-e.z, 0.05)).clamp(-0.55, 0.55), e.y.clamp(-0.35, 0.35))
-    // Living eyes never rest on one spot: small darts a few times a second.
-    let dart = (a.time * 1.7 + a.cast.seed.to_f32() * 0.37).floor().to_u32()
-    x += (anim.chance(a.cast.seed + 5, dart * 2) - 0.5) * 0.09
-    y += (anim.chance(a.cast.seed + 5, dart * 2 + 1) - 0.5) * 0.05
-    let fast = 1.0 - (-dt * 22.0).exp()
+    let d = h.inverse().point(want).sub(v3(0.0, 0.08, 0.0)).normalize_or_zero()
+    let (x, y) = (std.f32.atan2(d.x, std.f32.max(-d.z, 0.05)).clamp(-0.55, 0.55), d.y.clamp(-0.35, 0.35))
+    let dart = anim.saccade(a.cast.seed, a.time)
+    x += dart.x
+    y += dart.y
+    let fast = 1.0 - (-dt * 38.0).exp()
     a.glance.x += (x - a.glance.x) * fast
     a.glance.y += (y - a.glance.y) * fast
 }
-fn Actor.shift(mut a: Actor, k: u64, by: math.Vec3, q: math.Quat) {
-    if a.face_at[k] < 0 { return }
-    let i = a.face_at[k].to_u64()
-    let r = a.cast.rig.rest[i]
-    a.pose[i] = anim.Xf { p: r.p.add(by), q, s: r.s }
-}
-fn Actor.show_face(mut a: Actor, face: anim.Face, _dt: f32) {
+fn Actor.show_face(mut a: Actor, face: anim.Face) {
     let f = face.blinking(a.cast.seed, a.time)
     let lid = anim.smooth(0.0, 0.07, a.shut) * anim.smooth(0.24, 0.10, a.shut)
     for s in 0..2u64 { f.w[anim.BLINK_L + s] = std.f32.max(f.w[anim.BLINK_L + s], lid) }
-    let w = f.w
-    let k = a.cast.rig.hip_height / 0.93 * a.head_size()
+    // The nostrils widen a little with each breath in.
+    f.w[anim.FLARE] = std.f32.min(f.w[anim.FLARE] + 0.22 * anim.smooth(0.2, 1.0, (a.time * 1.55 + a.cast.seed.to_f32()).sin()), 1.0)
+    // Nobody smiles evenly.
+    f.w[anim.SMIRK] = (f.w[anim.SMIRK] + 0.30 * (anim.chance(a.cast.seed, 43) - 0.5) * f.w[anim.SMILE].abs()).clamp(-1.0, 1.0)
     if a.cast.fits.len() > 0 {
-        a.shown = w
+        a.shown = f.w
         // Eyes with joints turn by those.
-        a.shown[anim.LOOK_X] = if a.face_at[2] >= 0 { 0.0 } else { (w[anim.LOOK_X] + a.glance.x * 1.8).clamp(-1.0, 1.0) }
-        a.shown[anim.LOOK_Y] = if a.face_at[2] >= 0 { 0.0 } else { (w[anim.LOOK_Y] + a.glance.y * 2.4).clamp(-1.0, 1.0) }
+        let still = a.cast.rig.find("eye_l") >= 0
+        a.shown[anim.LOOK_X] = if still { 0.0 } else { (f.w[anim.LOOK_X] + a.glance.x * 1.8).clamp(-1.0, 1.0) }
+        a.shown[anim.LOOK_Y] = if still { 0.0 } else { (f.w[anim.LOOK_Y] + a.glance.y * 2.4).clamp(-1.0, 1.0) }
     }
-    let open = w[anim.JAW] * (1.0 - w[anim.PRESS])
-    let bow = w[anim.SMILE]
-    a.shift(0, v3(0.0, -0.002 * open * k, 0.0), anim.rx(-15.0 * open))
-    a.shift(1, v3(0.0, 0.0025 * open - 0.0012 * w[anim.PRESS], -0.004 * w[anim.ROUND]).scale(k), math.Quat.IDENTITY)
-    for s in 0..2u64 {
-        let o = side(s)
-        let blink = w[anim.BLINK_L + s]
-        let out = 0.005 * w[anim.WIDE] - 0.009 * w[anim.ROUND] + 0.0055 * std.f32.max(bow, 0.0)
-        a.shift(8 + s, v3(o * out, 0.0065 * bow - 0.004 * open, 0.003 * std.f32.max(bow, 0.0)).scale(k), math.Quat.IDENTITY)
-        a.shift(6 + s, v3(-o * 0.003 * w[anim.BROW_ANGRY], 0.008 * w[anim.BROW_UP] - 0.005 * w[anim.BROW_ANGRY] + 0.003 * w[anim.BROW_SAD], 0.0).scale(k), anim.rz(o * (16.0 * w[anim.BROW_ANGRY] - 15.0 * w[anim.BROW_SAD])))
-        // The lids follow the eyes up and down.
-        let follow = a.glance.y * 40.0 * (1.0 - blink)
-        a.shift(4 + s, math.Vec3.ZERO, anim.rx(-62.0 * blink + 10.0 * w[anim.STARE] - 6.0 * std.f32.max(bow, 0.0) - 8.0 * w[anim.BROW_ANGRY] + follow))
-        let look = v3(a.glance.x + w[anim.LOOK_X] * 0.4, a.glance.y + w[anim.LOOK_Y] * 0.3, 0.0)
-        a.shift(2 + s, math.Vec3.ZERO, math.Quat.from_rotation_y(-look.x * 0.85).mul(math.Quat.from_rotation_x(look.y * 0.8)))
-    }
-}
-/// How far apart the eyes are against an average head: scales what the face joints do.
-fn Actor.head_size(a: Actor) -> f32 {
-    if a.face_at[2] < 0 || a.face_at[3] < 0 { return 1.0 }
-    let r = a.cast.rig
-    (r.world[a.face_at[3].to_u64()].p.x - r.world[a.face_at[2].to_u64()].p.x) / (2.0 * EYE_AT.x) / (r.hip_height / 0.93)
+    a.features.pose(a.cast.rig, f, a.glance, mut a.pose)
 }
 fn Actor.swing(mut a: Actor, at: anim.Xf, dt: f32) {
     if a.lamp >= 0 {
