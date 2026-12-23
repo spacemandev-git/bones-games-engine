@@ -9,8 +9,11 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 ## [Unreleased]
 
 ### Added
+- `tools/bones character` takes `.fbx`: `adopt hero.fbx` puts a rigged person on our skeleton, `film ranger --move dance.fbx` lets a character of ours do its moves. In code `cast.learn(gltf.read_any("dance.fbx", bytes, gltf.Options {})?.model, "")`.
+- `ui`: `Area.yields`: a box that gives way to what others put on the screen; the plate of `Kit.invite` does, so it no longer covers a line of your game at the lower edge.
 - **FBX:** versions 6000 to 7700, with skeletons and moves. `tools/bones assets info FILE` says what was left out. Ship .glb: it is smaller and loads faster. Such files load wherever models do: `gltf.read_any`, `asset` with hot reload, `model file=chair.fbx` in scenes of `kit`, `tools/assets.sh` and `tools/bones assets`. Bytes or text, with materials, pictures and blend shapes. `gltf.fbx.write` writes them. What is not read stands in [engine/gltf](engine/gltf/README.md).
-- `games/fbx_demo`: a fox written as FBX, read back, from clay to colours to a walk in a meadow. A recipe puts a moving figure from an FBX file into a game.
+- `games/fbx_demo`: a fox written as FBX, read back, from clay to colours to a walk in a meadow. A recipe puts a moving figure from an FBX file into a game, natively and in browsers, with what hangs on its bones, a thing in its hand and a tint of its own; `tools/bones screenshot` says why such a figure is white or missing.
+- A model that cannot be read says why everywhere: in scenes (`level: chair.fbx cannot be read: …`), in `tools/bones screenshot`, `check` and `info`. Empty files and the notes that Git LFS leaves are named as such, files without polygons too (`gltf.unseen`); an FBX warns of subdivision, of moving materials and of old Blender files that are 100 times too small. `bones assets info` lists meshes, bones and nodes by name.
 - `tools/bones bench run my_game` says how well somebody plays: tasks as short texts in `games/GAME/bench/`, played over many seeds by the players that come with Bones and by a program of yours (`--yours`), such as an agent with a language model. The world waits for the player or goes on (`--clock live`). Every score comes from playing the inputs again in a clean build after the player's turn, which finds mistakes and simple tricks but not a program that hides itself, places need five seeds, a lead that may be chance is called a tie, and a player that does nothing stands in the table to show what nobody earns. Start with [docs/BENCH.md](docs/BENCH.md).
 - `agent`: the full state lists under `may_vary` the values a tool may give a game, such as `sun` and `wind`; `tools/bones bench check` names them when a task asks for another.
 - `kit`: the note `restarts` tells tools that the player began again in a menu. `tools/bones bench` ends the run there, so that nobody is paid twice for the same coins.
@@ -216,16 +219,20 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - `rhi`: `Plat.pad_info`, `pad_raw`, `pad_map`, `pad_motion`, `pad_rumble` (motors in the triggers too) and `pad_light`. `logic`: `PadL2` and `PadR2`, the triggers pressed.
 - `tools/bones playtest my_game --pad` plays to the goals on a gamepad instead of the keys.
 - `kit`: two to four players at one screen, natively and in browsers. `KitDesc { players: 4 }` shares the window, each with a camera, exposure, controls and display of their own; others join with A on a gamepad or Enter, leave with Back held, and an unplugged gamepad pauses for all. `Kit.turn_to(p)` makes `actions`, `follow`, `keys` and `rumble` those of a player.
+- `kit`: with several players at one screen, whoever plays on the left half of the keyboard leaves by holding Tab, and whoever has all of it by holding Backspace. The texts for joining and for a gamepad that is gone are `ui.join…` and `ui.seat_gone` in `ui.WORDS_EN`: translate them, or leave `ui.join` empty. `ui.Pause`, for games without the kit, takes its texts from there too.
+- [docs/CONTROLLERS.md](docs/CONTROLLERS.md) and the help of `tools/bones play` list the numbers of all buttons and axes for input files, and `pad3`, `pad4`, `stick3` and the like for further gamepads.
 - `tools/bones new NAME --kind split` copies Crown Hill, a cheerful game for two to four at one screen, with a monitor, a mirror and a map in it.
 - `kit`: further cameras. `Kit.add_camera` with `aim` or `mirror` draws the world once more into a small picture, for a monitor or a mirror (`camera_mesh`), or for a map, a scope or a portrait in the interface (`camera_image`). One of 480x270 in every frame costs 0.16 ms on an RTX 5090.
 - `gfx`: `Eye`, what a frame remembers of a camera, for games with passes of their own: `Frame.trade`, `expect` and `again`, `Wall` for pictures side by side, `Batch.add_live` for one on a model, `mirrored`. `sky.Eye` and `Water.look` do it for the sky and the sea. Games of one camera draw the same picture as before, to the bit.
 - `mixer`: `Mixer.others`, more ears for several players: each sound is heard by the nearest.
 - `rhi`: `BONES_TIMES=1` measures with `BONES_GPU=low` too, and up to 320 passes without a name.
 - [`letters`](engine/letters/README.md): text shaping in every script, without a graphics card. Arabic joins, Devanagari and its sisters reorder, Thai, Hebrew, Khmer, Myanmar and Tibetan place their signs; clusters say where a caret may stand, emoji sequences count as one, columns and language rules are options, and what was shaped once is remembered. On 100,000 real words it gives what HarfBuzz gives, but for one in one font; the README names what differs. A browser game grows by 70 KB (brotli) when it uses it.
-- `tools/bones font cut IN.ttf OUT.ttf --text FILE… --range A-B… --script NAME…` leaves in a font only what the texts of a game can need, with every form that shaping makes of them: Noto Sans goes from 607 to 136 KB, Noto Sans JP from 4.4 MB to 0.7 for 1,841 glyphs. `font show` tells what a font holds. Both say what its licence asks. In code it is `letters.cut`.
+- `tools/bones font cut IN.ttf OUT.ttf --text FILE… --range A-B… --script NAME…` leaves in a font only what the texts of a game can need, with every form that shaping makes of them: Noto Sans goes from 607 to 136 KB, Noto Sans JP from 4.4 MB to 0.7 for 1,841 glyphs. `font show` tells what a font holds. Both say what its licence asks. `--face 0` takes a font out of a `.ttc`, and only characters that no font of the game has are told. In code it is `letters.cut`. `tools/pack.sh` ships `assets/fonts` once, copies the licence beside a font into `licences/`, and names fonts that have none.
 - A recipe for a line in any script with a caret that never cuts a letter.
 - `ui`: text in every language. One call, `k.speak()` before `k.show()` (`u.canvas.speak()` without kit), and Arabic joins, Hindi reorders, Hebrew runs from the right, Thai and Japanese find their line ends, emoji have colours, and whole screens turn round for languages read from the right. Fonts for 20 scripts come with Bones and are only added when the words of a game need them; the others are the system's or the browser's. Games that do not call it look as before.
+- `ui`: fields select, copy, cut and paste, move by whole letters of any script, also through lines with both directions, and take input methods in browsers. Backspace takes the last sign of a Hindi or Thai syllable, Delete all of it.
 - `ui`: fields select, copy, cut and paste, move by whole letters of any script, and take input methods in browsers.
+- `ui`: coloured emoji on Linux from an installed `NotoColorEmoji.ttf` (CBDT), flags, families, skin colours and key caps too. They were boxes. Emoji fonts of coloured outlines (COLR) are not read in colour.
 - `ui.Strings`: plural forms of all languages of Unicode's list, `number` (`1.234.567`, `12,34,567`), `choose(app.languages())` for the language of the player, `pseudo_rtl`. `ui.check_languages` tries a screen in all languages of a game and names letters without a font and texts too long.
 - `lines`: Unicode's rules for direction, letters and line ends as a package of its own. `app.languages()` tells what the player's system or browser prefers.
 - `ui`: `Painter.draw_into` paints an interface into a texture, for a sign or a screen in the world; the board in `games/market` does so.
@@ -238,6 +245,9 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - The game `games/show_sprites`, Last Post: a courier gathers letters in a village at dusk. No picture, clip or level is in its code; `games/show_sprites_art` paints the files. A recipe, "A hero and a level from your own files".
 
 ### Changed
+- `cast`, `anim`: every ready character looks and moves better, and your recipes stay as they are. Bodies, sleeves and hands are one surface that bends without folds; armour is made of plates that slide over each other; clothes, straps and bags lie on the body and stay outside it in every move; hair, faces and skin have finer detail; walks, falls and blows have weight. What you have to do: take still pictures of your game again, and if you replay recorded input, record it anew, for a hit now moves whoever is hit by a step.
+- Guides: turning a game of kind `third` into one for two at one screen, with what `variant.blood` needs; code in the README of `kit` compiles when copied.
+- Models: names of pictures and parts that count from the root, name a drive or another machine, or go more than two folders up are not opened; put the files beside the model. `gltf.read_any` puts a "?" for control characters in names and messages.
 - `ui`: `scene_text` keeps off the edges of a narrow screen, and in a column in the middle of the screen its lines are centred.
 - `cast`: a recipe with a key nobody reads, or a number nobody can use (`face lenght=3`, `body height=0`, `hair locks=100000`), is refused with its line, what is allowed and the nearest word. They were taken in silence before.
 - `cast`, `anim`: gestures and moves take the whole person: weight, chest and head go first, the hand comes last, wrists follow late, and each move brings its face. `hit`, `get_up_back` and `get_up_front` now travel (a step back, a step forward): a game that places the body itself reads the way from the clip's root.
@@ -269,18 +279,36 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - Windmill Village: the child you play is low-poly, `rambler` of `cast`: a face you can read from afar, and a scarf that flies.
 
 ### Fixed
+- Crown Hill: behind the title the village screen shows the crown, and the camera stands at its place from the first picture.
+- Crown Hill: with three players side by side in a wide window the map hangs between the second and the third, not over a figure.
+- `tools/bones profile`: with several players or cameras in the window it says that the GPU times are those of the first view only, and how to get the time of all.
+- `kit`: a further camera may change its size with `camera_desc` in any frame, also while its picture is on a model or in the interface. Before, such a frame was thrown away and the window stood still.
+- `kit`: `camera_on(c, false)` lasts: `aim` and `mirror` no longer switch the camera on again.
+- `kit`: a camera of size 0, or larger than the graphics card can draw, gets the nearest size that works, and one sentence in the log says so.
+- Crown Hill: when the time is up, nobody wins a crown that nobody wore, and a player who has left does not win; the rival is named only where there is one.
 - `ui`: letters asked for before the first `speak` are no longer reported as missing from every font. `Strings` finds the English of the ready screens by itself: `${ui.WORDS_EN}` need not stand before your own table, and without it your own `ui.play` wins.
 - `kit`: a menu opened in a frame that a tool only simulates no longer ends the game (Escape under `tools/bones screenshot --play`), and the line of controls looks up `"@key"` labels.
 - `tools/bones`: `type` reaches a field of the running game, and two runs of the same game at once no longer share their input.
 - `kit`: on a narrow touch screen hearts and captions stand under the pause button, not behind it; so do the words of `start_world`. `Kit.corner` tells a game where the upper corners begin.
 - `kit`: Start on a gamepad closes the pause menu that it opened, whichever player presses it.
+- `ui`: a pause menu opened with a gamepad shows the focus on Resume at once, so the first Down goes to the next button; before, it only brought the focus up.
+- `kit`: the Enter with which a second player joins at the keyboard no longer also presses the first button of the right half, a jump in many games.
 - `kit`: who writes into a text field while the game runs no longer walks and acts with the letters; other players with gamepads play on. `Kit.writing` says so to games that read keys themselves.
 - Web: pictures and text are sharp on screens scaled to 125 or 150 %.
 - Browser: games made with `kit` no longer show their title over a world that is not built yet: the page keeps its loading picture until the world stands. Loops of your own can do the same with `App.veiled`. `bones.frames` in the page counts only frames that were shown.
 - `anim`, `cast`: a frame of no length, of a negative or unknown one, or of many seconds no longer breaks a figure: walkers, springs, cloaks, crowds and creatures stay as they were or go on calmly.
+- `cast`: aprons lie over what moves below them. The apron of townspeople with a skirt bends at the same corners as the skirt, so no stride tears a notch into it; bibs and straps of all aprons lie on the shirt; and thin leather no longer shows dark patches of its inner side when it is twisted.
+- `anim`: when a sprint stops the arms come down with elbows bent instead of pointing ahead.
+- `cast`: the cloak of somebody who fell on the back lies spread out below the body; its edge no longer stands up beside the neck with shoulder and arm in it.
+- `cast`: hair no longer comes through hats, caps, hoods and helmets, whatever the cut; the end of a scarf grows out of the ring round the neck, and a braid lies over it.
+- `cast`: in low sun the shine of parted hair turns away from the parting slowly, so no hard dark line runs along it.
+- `cast`: no level line from cheek to cheek under the eyes in a low sun: cheekbones climb towards the ears, and the blood in the cheeks goes with them.
+- `cast`: upper teeth end in a level edge, a little lower in the middle, and go back into shadow at the sides: seen from below, a laugh no longer shows fangs.
 - `cast`: clothes fit closer and keep apart in motion. Belts sit at the crest of the hips, pouches, swords and plates ride on the skirt below them, a lap rises over a lifted thigh without lifting the belt, sleeves close at the shoulder, and arms and calves give way instead of passing through. In the lap of who sits, crouches or gets up a skirt lies on the thighs and falls between them. Leather is dull, no longer as if wet. A hood thrown back starts at the nape, and the cloth round the neck is whole on all sides.
 - `cast`: skirts, kilts and cloaks of somebody who lies, sits on the ground or gets up fall to the ground or lie on the thighs, instead of standing off like a barrel, and stay above the ground.
 - `cast`: knee caps bend with the knee, greaves go over boots, a lap rounds over both thighs, and the folds of wide skirts no longer show dark patches like slits. Thick thighs stay under a kilt when a giant sits down or runs. A cloak keeps clear of the plates of a breastplate.
+- `cast`: a breastplate is cut out round the arms, so a raised arm keeps its armpit, and neither trousers nor tunic come through knee caps and hoops when somebody in armour bends.
+- `cast`: when somebody falls or gets up, heels and knees stay under coats and robes. A strap lies on the fur it crosses.
 - `cast`: the neckline of shirts, tunics and coats lies on the neck. Trousers no longer show through a shirt worn over them or end above the boots, and belts stay whole far away.
 - `cast`: `Probe` no longer reports cloth in the hollow of the back of somebody who lies down, and its rules can leave out parts that hang on given joints (`Rule.but`, `only`).
 - `anim`, `cast`: heavy builds no longer fold their knees flat or put their feet into the belly when they fall or get up, nobody bends a wrist past what a hand can do, the right hand leans on the raised knee in `get_up_back`, `throw` follows through across the body, and moves blend out before they end, so a jab no longer jerks.
@@ -381,6 +409,9 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - `ui`: brackets and quotes beside words of the other direction open and close the right way: `مرحبا Anna (أحمد)`, `Anna مرحبا (Bob)`. They turn with the direction of the text they stand in, no longer with the script beside them.
 - `ui`: a mark of another script behind a Latin name or a number, as in `Anna。`, `「Level」`, `7॥`, takes the font of that script. Natively it was a box.
 - `ui.check`: letters that had no font before the first `speak` are no longer reported once they have one.
+- `ui`: a font file of the game's own that is broken is named in one line, by the builds for browsers as well, and the engine's pack takes its place. Before, it could stop the game, or gave way to some font of the system without a word.
+- Web: after Ctrl or Command A with Caps Lock or a Russian or Arabic keyboard, text from an emoji picker or another helper of the browser no longer deletes what stands in the field.
+- `ui`: natively on a Mac, or without a font for emoji, a key cap shows its digit and a flag its two letters. They were a box and a blank.
 - `ui`: a session that meets thousands of letters only the browser can draw goes on showing new ones; after 8,000 they stayed empty and every frame took 50 ms.
 - `ui`: emoji no longer use up the sheet of images. They take at most half of it, from its far end, and give it back; after some hundred different ones new emoji stayed empty and `Canvas.add_image` had no room.
 

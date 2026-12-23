@@ -90,6 +90,13 @@ If Windows says that VCRUNTIME140.dll is missing, install https://aka.ms/vs/17/r
 | `split` | two to four players at one screen, with a monitor, a mirror and a map: catch the crown |
 | `coop` | two players over the network, see [Worlds for many](worlds-for-many.md) |
 
+**Your own `third` game for two at one screen?** Set `players: 2` in its `KitDesc` and turn `hero` into `heroes: Vec<kit.Hero>`, one for each seat; then
+`for p in g.k.players() { … }` with `g.k.turn_to(p)` around the steps, the camera and the display, as in [the kit's guide](../../engine/kit/README.md#several-players-at-one-screen).
+`variant.blood` needs it too: its last function, `Game.vary`, casts `g.hero` anew, and the game does not build until it casts `g.heroes`. Do you record no data? Then delete `variant.blood` and the line with `g.vary(v)`.
+The tester (`tools/bones playtest`) plays the first player and goes for the goals in the order in which your code names them with `agent.goal`: name first what must be done first.
+
+**More cameras**, such as a monitor, a mirror or a map: [a few lines each](../../engine/kit/README.md#further-cameras-a-monitor-a-mirror-a-map).
+
 Without `--kind` you get the bare starter: a landscape and a walking hero. To understand every line of a game instead, follow [Your first game](../FIRST_GAME.md).
 
 ## What else is possible

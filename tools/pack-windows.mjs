@@ -100,6 +100,7 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
   const files = [[`${title}.exe`, program], ['SDL3.dll', readFileSync(sdl)], ['README.txt', Buffer.from(README(title, exe.includes('VCRUNTIME140.dll')).replaceAll('\n', '\r\n'))]]
   const walk = (d, to) => { if (existsSync(d)) for (const e of readdirSync(d, { withFileTypes: true }).sort((a, b) => a.name < b.name ? -1 : 1)) if (!e.name.startsWith('.')) e.isDirectory() ? walk(join(d, e.name), `${to}${e.name}/`) : files.push([to + e.name, readFileSync(join(d, e.name))]) }
   if (assets !== '-') walk(assets, '')
+  if (assets !== '-') walk(join(out, 'licences'), 'licences/') // of the game's own fonts, from tools/pack-assets.sh
   for (const [from, to] of [['LICENSE', 'bones.txt'], ['THIRD_PARTY.md', 'third-party.txt'], ['engine/ui/fonts/OFL.txt', 'fonts-ofl.txt']]) files.push([`licences/${to}`, readFileSync(join(root, from))])
   mkdirSync(out, { recursive: true }); const to = join(out, `${name}-windows-x64.zip`), z = zip(files.map(([n, d]) => [`${title}/${n}`, d])); writeFileSync(to, z)
   console.log(`${basename(to)} ${(z.length / 1048576).toFixed(1)} MB, ${files.length} files${icon && existsSync(icon) ? '' : ', without an icon'}${exe.includes('VCRUNTIME140.dll') ? ', needs the Visual C++ runtime' : ''}`)

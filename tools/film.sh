@@ -17,7 +17,7 @@ for s in "$@"; do
   f="$PWD/games/trailer/shots/$s.shot"; [ -f "$f" ] || { echo "no such shot: $s"; bad=1; continue; }
   g=$(sed -n 's/^game //p' "$f"); fps=$(sed -n 's/^fps //p' "$f"); fps=${fps:-30}; start=$SECONDS
   # The meadow is no game of the engine's own: it is built in a small workspace, as tools/build-site.sh does.
-  ws=.; if [ ! -d "games/$g" ] && [ -d "site/scene/$g" ]; then ws=build/ws/$g; tools/small-ws.sh "$ws" "site/scene/$g"; fi
+  ws=.; if [ ! -d "games/$g" ] && [ -d "site/scene/$g" ]; then ws=build/small/$g; tools/small-ws.sh "$ws" "site/scene/$g"; fi
   [ -n "${BUILT:-}" ] && [ -x "build/$g" ] || (cd "$ws" && tools/blood build "$g.main" -o "$root/build/$g") >"$out/$s.log" 2>&1 || { tail -20 "$out/$s.log"; bad=1; continue; }
   set=(); while IFS= read -r l; do set+=("$l"); done < <(sed -n 's/^env //p' "$f")
   run="build/$g"

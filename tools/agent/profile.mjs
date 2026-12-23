@@ -16,18 +16,18 @@ export function digest(raw) {
   raw.names.forEach((n, k) => { own[n] = stats(f.map(x => x[9].reduce((s, z, i) => { if (z[0] !== k) return s; let t = z[2]; for (let j = i - 1; j >= 0 && x[9][j][3] > z[3]; j--) if (x[9][j][3] === z[3] + 1) t -= x[9][j][2]; return s + t }, 0) / 1000)) })
   slots.forEach((n, k) => { gpu[n] = stats(f.map(x => x[8][k])) })
   const col = k => stats(f.map(x => x[k]))
-  return { frames: f.length, frame: col(2), zones, own, gpu, gpuTotal: stats(f.map(x => x[8].reduce((s, y) => s + y, 0))), draws: col(3).p50, triangles: col(4).p50, passes: col(5).p50, dispatches: col(6).p50, allocs: col(7).p50, rss: raw.rss, slowest: f.reduce((a, b) => b[2] > a[2] ? b : a) }
+  return { frames: f.length, frame: col(2), zones, own, gpu, gpuTotal: stats(f.map(x => x[8].reduce((s, y) => s + y, 0))), draws: col(3).p50, triangles: col(4).p50, passes: col(5).p50, dispatches: col(6).p50, allocs: col(7).p50, rss: raw.rss, views: raw.views ?? 1, slowest: f.reduce((a, b) => b[2] > a[2] ? b : a) }
 }
 const ms = x => (x < 0.1 ? x.toFixed(3) : x.toFixed(2)).padStart(7), big = n => n >= 1e6 ? (n / 1e6).toFixed(2) + ' M' : n >= 1e4 ? (n / 1e3).toFixed(0) + ' k' : String(n)
 export function report(d, title, raw) {
   const cpu = Object.entries(d.own).toSorted((a, b) => b[1].avg - a[1].avg), gpu = Object.entries(d.gpu).toSorted((a, b) => b[1].avg - a[1].avg), top = [...cpu.map(([n, s]) => ['CPU zone', n, s.avg, d.frame.avg]), ...gpu.map(([n, s]) => ['GPU pass', n, s.avg, d.gpuTotal.avg])].sort((a, b) => b[2] - a[2])[0]
   const row = (n, s) => `  ${n.slice(0, 22).padEnd(22)}${ms(s.avg)}${ms(s.p50)}${ms(s.p95)}${ms(s.p99)}${ms(s.max)}`, worst = d.slowest, inWorst = worst[9].filter(z => !z[3]).toSorted((a, b) => b[2] - a[2])[0]
-  const over = Math.max(d.frame.p95, d.gpuTotal.p95)
-  return [`${title}: ${d.frames} frames; times in ms`, `${''.padEnd(24)}    avg    p50    p95    p99    max`, row('CPU frame', d.frame), ...cpu.slice(0, 12).map(([n, s]) => row('  ' + n, s)), row('GPU total', d.gpuTotal), ...gpu.slice(0, 12).map(([n, s]) => row('  ' + n, s)),
+  const over = Math.max(d.frame.p95, d.gpuTotal.p95), part = d.views > 1 ? `\nup to ${d.views} views in a frame, and the GPU times are those of the first one only; all together: "any pass" of a native run with BONES_TIMES=1` : ''
+  return [`${title}: ${d.frames} frames; times in ms`, `${''.padEnd(24)}    avg    p50    p95    p99    max`, row('CPU frame', d.frame), ...cpu.slice(0, 12).map(([n, s]) => row('  ' + n, s)), row(d.views > 1 ? `GPU, 1st of ${d.views} views` : 'GPU total', d.gpuTotal), ...gpu.slice(0, 12).map(([n, s]) => row('  ' + n, s)),
     `${d.draws} draws, ${big(d.triangles)} triangles, ${d.passes} passes, ${d.dispatches} dispatches, ${d.allocs} heap allocations a frame${d.rss ? `, ${Math.round(d.rss / 1048576)} MB` : ''}`,
     top ? `worst offender: ${top[0]} "${top[1]}", ${top[2].toFixed(2)} ms a frame, ${Math.round(100 * top[2] / (top[3] || 1))}% of its side` : 'no zones: add agent.zone_start and agent.zone_end to see where time goes',
     `slowest frame: tick ${worst[0]}, ${worst[2].toFixed(1)} ms${inWorst ? `, mostly "${raw.names[inWorst[0]]}" (${(inWorst[2] / 1000).toFixed(1)} ms)` : ''}`,
-    over > BUDGET ? `over the 60 Hz budget of 16.7 ms: p95 is ${over.toFixed(1)} ms` : `within the 60 Hz budget: ${Math.round(100 * over / BUDGET)}% used at p95`].join('\n')
+    over > BUDGET ? `over the 60 Hz budget of 16.7 ms: p95 is ${over.toFixed(1)} ms` : `within the 60 Hz budget: ${Math.round(100 * over / BUDGET)}% used at p95`].join('\n') + part
 }
 /// Chrome trace events: open the file in chrome://tracing or ui.perfetto.dev.
 export function trace(raw, title) {

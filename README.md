@@ -64,6 +64,8 @@ tools/bones new my_world --kind world  # a shared world, small enough to read
 tools/bones new my_game --kind coop    # or two players over the network
 ```
 
+**Residents** live in such a world while the players are away: a home, a wish, habits and a budget of thoughts, in a few lines of text. They wake when something concerns them, and go on with their habits when no program thinks for them. This is **experimental**: new in 0.2, and names and files may still change. A program that thinks for them runs with all the rights of your server, so use only one you trust ([engine/residents](engine/residents/README.md)).
+
 Step by step: [docs/uses/worlds-for-many.md](docs/uses/worlds-for-many.md)
 
 <br clear="right">
@@ -296,6 +298,9 @@ build/model_demo guide recipes      # teaches the language
 - **[net](engine/net/README.md)**: rollback for 2 to 8 players, or a host that sends each client what is near it. Rooms by code, late joining, a new host when the old one leaves, and a relay of your own for play across the internet.
 - **[realm](engine/realm/README.md)**: a world on a server of its own that hundreds or thousands share, for native games and browsers: encrypted, saved every second, with limits against strangers. [ws](engine/ws/README.md) has the sockets, [swarm](tools/swarm/README.md) the thousand test players.
 
+### Life in a world
+- **[residents](engine/residents/README.md)**: characters with a home, wishes, habits, a memory and a daily budget of thoughts, who live on while the players are away. Experimental: [docs/RESIDENTS.md](docs/RESIDENTS.md).
+
 ### Cinematics
 - **[seq](engine/seq/README.md)**: gameplay cameras, films written in film words (“slow dolly in from low angle, then orbit left”), a critic that checks framing and hidden subjects, and a recorder.
 - **[theatre](engine/theatre/README.md)**: plays a film's voices, sounds, effects and clips by name. Actors speak their subtitles with moving lips.
@@ -386,7 +391,7 @@ One Apple M4 with 10 cores, 1920 × 1080 unless a line says otherwise, **while m
 - Compressed textures are off by default, and not tried on a real phone yet. How much they save depends on the scene: at 1080p the jungle demo needs 404 instead of 756 MB of texture memory, the neon street as much as before. Details: [press](engine/press/README.md).
 - Audio has been checked by analysis, never by ear.
 - Play across the internet needs a relay that you run ([tools/relay](tools/relay)), whose packets are signed, not encrypted, or a world server ([realm](engine/realm/README.md)), whose packets are. Two physical machines have not been tried.
-- Generated people are stylised, not realistic. Their voices are babble with the melody of the sentence, not words.
+- Generated people can be low-poly, painted or realistic. Realistic faces are good at the distance of a conversation, not in a close-up. Voices are babble with the melody of the sentence, not words.
 - The `describe` functions know a fixed set of words and skip the others, and say so.
 - The first start of a game on a busy Mac can wait a minute or more while the system compiles shaders. The tools say what they wait for; later starts take seconds.
 - Gamepads were tried as devices made of software only, never with a real one: [Controllers](docs/CONTROLLERS.md) has ten minutes for whoever has a pad.

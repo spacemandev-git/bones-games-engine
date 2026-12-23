@@ -5,12 +5,12 @@ import { symlinkSync, mkdirSync, mkdtempSync, rmSync, writeFileSync, readFileSyn
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { ROOT, inside, output, settings, game, lock, Session, sleep, exec } from '../core.mjs'
-import { compile, toFile, fromFile, isFile, chunks, EV } from '../script.mjs'
+import { compile, toFile, fromFile, isFile, chunks, EV, PADS, PAD_NUMBERS, padName } from '../script.mjs'
 import { encode, decode, compare, sheet, suspicious, shrink } from '../png.mjs'
 import { items, search, signature } from '../docs.mjs'
 import { shorten, create, kinds } from '../build.mjs'
 import { digest, report, regressions, saveBaseline, trace } from '../profile.mjs'
-import { checked } from '../ops.mjs'
+import { checked, TROUBLE } from '../ops.mjs'
 import { difference } from '../browser.mjs'
 import { tables, lacks } from '../words.mjs'
 import { calm, checkpoints, lostText } from '../playtest.mjs'
@@ -38,6 +38,8 @@ test('bad input says what is wrong', () => {
 test('gamepad words become pad events', () => {
   const show = t => compile(t).events.map(e => [e.t, e.kind, e.code, e.x]); assert.deepEqual(show('pad A 0.5s'), [[0, EV.pad, 0, 1], [30, EV.pad, 0, 0]]); assert.deepEqual(show('pad down L1, wait 1s, pad up L1'), [[0, EV.pad, 9, 1], [60, EV.pad, 9, 0]])
   assert.deepEqual(show('stick left 0,1 1s').filter(e => e[3]), [[0, EV.axis, 1, -1]], 'ahead is up'); assert.deepEqual(show('pad2 A 0.5s')[0], [0, EV.pad, 256, 1]); no(() => compile('pad Q 1s'), /"Q"/)
+  assert.deepEqual([show('pad3 Start')[0], show('stick4 right 1,0 1s')[0], show('trigger3 left 1 1s')[0]], [[0, EV.pad, 518, 1], [0, EV.axis, 770, 1], [0, EV.axis, 516, 1]]); no(() => compile('pad5 A'), /not a step/)
+  const guide = readFileSync(new URL('../../../docs/CONTROLLERS.md', import.meta.url), 'utf8'); PADS.forEach((_, i) => { assert.ok(PAD_NUMBERS.includes(`${padName(i)} ${i}`)); assert.ok(guide.includes(`| ${padName(i)} | ${i} |`), `${padName(i)} is ${i} in docs/CONTROLLERS.md`) })
 })
 test('a browser and a native state are compared by meaning', () => {
   const s = { player: [0, 1, 2, 0], values: { coins: 1 }, notes: {}, markers: { gate: [1, 2, 3, ''] }, cues: { gate: [1, 60, 0.2] } }; assert.equal(difference({ ...s, cues: { gate: [1, 60, 0.4] }, notes: { extra: 'x' } }, s), null); assert.equal(difference({ ...s, values: { coins: 2 } }, s), 'the value "coins" is 2 in the browser and 1 natively')
@@ -159,8 +161,22 @@ test('every checkpoint reached gets as much time as the first', () => {
   const far = checkpoints(100), jump = (t, mark) => far({ t, state: { player: [0, 0, 0, 0] } }, [mark, 0, 0]); jump(0, 500); jump(50, 560); assert.ok(!jump(100, 500), 'a marker that jumps about far away buys no time')
 })
 test('the demos of the site type check in the small workspace they are built in', async () => {
-  const to = join(ROOT, 'build/test/small-ws'), demos = readFileSync(join(ROOT, 'site/demos.txt'), 'utf8').split('\n').filter(l => l.trim() && !l.startsWith('#')).map(l => l.split('|')[0].trim()); assert.ok(demos.length > 9)
+  const to = join(ROOT, 'build/test/site-ws'), demos = readFileSync(join(ROOT, 'site/demos.txt'), 'utf8').split('\n').filter(l => l.trim() && !l.startsWith('#')).map(l => l.split('|')[0].trim()); assert.ok(demos.length > 9)
   const made = await exec('tools/small-ws.sh', [to, ...demos]); assert.equal(made.code, 0, made.all)
   const r = await exec('tools/blood', ['check'], { cwd: to, env: { BLOOD_DB: join(to, '.blood/db') } }); assert.equal(r.code, 0, r.all)
   const web = await exec('tools/wgsl-wasm.sh', [], { cwd: to, env: { BLOOD_DB: join(to, '.blood/db') } }); assert.equal(web.code, 0, web.all)
+})
+test('the small workspace is never made over a folder with something in it', async () => {
+  // In a workspace of its own: were the script wrong, it would delete this one.
+  const at = mkdtempSync(join(tmpdir(), 'bones-ws-')), put = (...f) => { for (const x of f) { mkdirSync(join(at, x, '..'), { recursive: true }); writeFileSync(join(at, x), 'here') } }, all = ['ws/engine/a', 'ws/games/film/a', 'ws/games/wgsl_lab/a', 'ws/tools/a', 'ws/package.lock', 'other/engine/mine']; put(...all)
+  try {
+    writeFileSync(join(at, 'ws/tools/small-ws.sh'), readFileSync(join(ROOT, 'tools/small-ws.sh'))); const make = to => exec('sh', ['tools/small-ws.sh', to], { cwd: join(at, 'ws') })
+    symlinkSync(join(at, 'ws'), join(at, 'link'))
+    for (const [to, why] of [['.', /holds it/], ['..', /holds it/], ['/', /holds it/], ['../link', /holds it/], ['games', /to be copied/], ['engine/new', /to be copied/], ['../other', /not empty/]]) { const r = await make(to); assert.equal(r.code, 1, `${to}: ${r.all}`); assert.match(r.all, why); for (const f of all) assert.equal(readFileSync(join(at, f), 'utf8'), 'here', `${f} after ${to}`) }
+    for (let k = 0; k < 2; k++) { const r = await make('build/new'); assert.equal(r.code, 0, r.all); assert.ok(existsSync(join(at, 'ws/build/new/engine/a'))) }
+  } finally { rmSync(at, { recursive: true, force: true }) }
+})
+test('a model that is missing, white or without bones is a problem; a remark about one is not', () => {
+  for (const l of ['asset: hero.fbx: the FBX is cut short', 'asset: a/hero.FBX: "a/hero.FBX" was not found below the assets folder', 'asset: hero.fbx: warning: texture "skin.png" was not found beside the model', 'asset: crate.fbx: the model has no skeleton', 'level: a.fbx cannot be read: it is empty']) assert.match(l, TROUBLE)
+  for (const l of ['asset: textures/skin.png: "textures/skin.png" was not found below the assets folder', 'asset: hero.fbx: warning: some points follow more than 4 bones', 'level: a.fbx: mesh "x" is shown subdivided']) assert.doesNotMatch(l, TROUBLE)
 })

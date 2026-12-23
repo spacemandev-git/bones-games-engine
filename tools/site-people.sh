@@ -5,20 +5,21 @@
 #   kinds   the starter games with somebody in them (tools/site-kinds.sh)
 #   queen   the film whose actors speak        fall   people who are hit by balls        crowd   a thousand dancers
 #   market  the crowd with its lanterns, cut from two shots of the trailer: FILMS=folder says where market_in.mkv and market_up.mkv lie
+#   looks   three faces, flat, painted and real, by the three example recipes of docs/CHARACTERS.md
 #   pages   what is cut from the pictures above, and the small copies for phones
 # Old and new stand side by side in build/site-people/NAME.webp: look at each, for a changed walk can need another moment.
 # Not in it: the layers and the worlds of "Worlds to learn from", and the graft; each is one recording of its own.
 set -eu
 cd "$(dirname "$0")/.."; for t in ffmpeg cwebp; do command -v $t >/dev/null || { echo "$t is missing" >&2; exit 1; }; done
-w=$PWD/build/site-people; mkdir -p "$w"; [ $# != 0 ] || set -- scenes kinds queen fall crowd market pages
-scenes="show_cast village starter show_beacons show_neon show_isle show_jungle show_ruins low_tide start_side"
+w=$PWD/build/site-people; mkdir -p "$w"; [ $# != 0 ] || set -- scenes kinds queen fall crowd looks market pages
+scenes="show_cast village starter show_beacons show_neon show_isle show_jungle show_ruins low_tide start_side start_split"
 # before FILE… keeps the old pictures; after FILE… puts them beside the new ones.
 before() { for p in "$@"; do [ ! -f "$p" ] || cp "$p" "$w/$(echo "$p" | tr / _)"; done; }
 after() { for p in "$@"; do o="$w/$(echo "$p" | tr / _)"; [ ! -f "$o" ] || { ffmpeg -nostdin -v error -y -i "$o" -i "$p" -filter_complex '[0]scale=960:540[a];[1]scale=960:540[b];[a][b]hstack' -frames:v 1 "$w/pair.png"; cwebp -quiet -q 80 "$w/pair.png" -o "$o"; echo "look at $o"; }; done; }
 picture() { cwebp -quiet -q 76 -resize "$2" 0 "$1" -o "$3"; }  # PNG WIDTH OUT
 for n in "$@"; do case $n in
   scenes) "$0" $scenes ;;
-  kinds) k="third side top click coop"; f=$(for i in $k; do echo "site/img/kind-$i.webp"; done); before $f; tools/site-kinds.sh $k; after $f ;;
+  kinds) k="third side top click coop split"; f=$(for i in $k; do echo "site/img/kind-$i.webp"; done); before $f; tools/site-kinds.sh $k; after $f ;;
   queen)
     before site/img/home.webp; tools/blood build seq_demo.main --release -o build/seq_demo >&2
     BONES_HEADLESS=1 BONES_SIZE=1280x720 BONES_FPS=30 BONES_SUB=8 BONES_VIDEO="$w/home.avi" build/seq_demo >&2
@@ -32,6 +33,13 @@ for n in "$@"; do case $n in
   crowd)
     before site/img/crowd.webp; tools/blood build anim_demo.main --release -o build/anim_demo >&2
     SCENE=crowd BONES_HEADLESS=1 BONES_SIZE=1920x1080 BONES_FRAMES=240 BONES_SHOT="$w/crowd.png" build/anim_demo >&2; picture "$w/crowd.png" 1400 site/img/crowd.webp; after site/img/crowd.webp ;;
+  looks)
+    before site/img/looks.webp; rm -rf "$w/looks"; mkdir "$w/looks"; i=
+    awk -v d="$w/looks" '/^### .*look /{split($0,a,"look "); sub(/`.*/,"",a[2]); f=d "/" a[2] ".txt"} /^```recipe/{on=f!="";next} /^```/{if(on)f="";on=0} on{print >f}' docs/CHARACTERS.md
+    for l in facet painted real; do tools/bones character sheet "$w/looks/$l.txt" --view portrait --out "$w/looks/$l.png" >&2; i="$i -i $w/looks/$l.png"; done
+    # Sheets are 640 x 760, with a name in the corner.
+    ffmpeg -nostdin -v error -y $i -filter_complex '[0]crop=426:720:107:30[a];[1]crop=426:720:107:30[b];[2]crop=428:720:106:30[c];[a][b][c]hstack=3' -frames:v 1 "$w/looks/all.png"
+    picture "$w/looks/all.png" 1280 site/img/looks.webp; after site/img/looks.webp ;;
   market)
     f=${FILMS:-build/trailer/shots}; [ -f "$f/market_in.mkv" ] && [ -f "$f/market_up.mkv" ] || { echo "market: left as it is, no market_in.mkv and market_up.mkv in $f"; continue; }
     before site/img/market.webp site/img/use-many.webp

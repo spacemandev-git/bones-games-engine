@@ -12,7 +12,7 @@ counts ticks for you. For `needs { std.tasks.Tasks }`, `main` provides `std.task
 
 **Moving about:** [a character that walks on hills](#a-character-that-walks-on-hills), [a player that jumps and cannot walk through walls](#a-player-that-jumps-and-cannot-walk-through-walls), [a camera that follows me](#a-camera-that-follows-me), [a gamepad that shakes, turns the camera and shows its own signs](#a-gamepad-that-shakes-turns-the-camera-and-shows-its-own-signs), [a car that drives](#a-car-that-drives), [a boat on the sea](#a-boat-on-the-sea).
 
-**Others:** [a guard that notices me](#a-guard-that-notices-me), [enemies that find their way round walls](#enemies-that-find-their-way-round-walls), [somebody to talk to](#somebody-to-talk-to), [two players over the net](#two-players-over-the-net), [a world on a server that a thousand players share](#a-world-on-a-server-that-a-thousand-players-share), [a figure from an FBX file that moves](#a-figure-from-an-fbx-file-that-moves), [two to four players at one screen](#two-to-four-players-at-one-screen).
+**Others:** [a guard that notices me](#a-guard-that-notices-me), [enemies that find their way round walls](#enemies-that-find-their-way-round-walls), [somebody to talk to](#somebody-to-talk-to), [two players over the net](#two-players-over-the-net), [a world on a server that a thousand players share](#a-world-on-a-server-that-a-thousand-players-share), [a figure from an FBX file that moves and holds things](#a-figure-from-an-fbx-file-that-moves-and-holds-things), [two to four players at one screen](#two-to-four-players-at-one-screen).
 
 **Screen, sound and story:** [a platform game in pixels](#a-platform-game-in-pixels), [a 2D figure that walks and changes clothes](#a-2d-figure-that-walks-and-changes-clothes), [a health bar](#a-health-bar), [a pause menu](#a-pause-menu), [save the game](#save-the-game), [music that follows the danger](#music-that-follows-the-danger), [footsteps that fit the ground](#footsteps-that-fit-the-ground), [a cutscene](#a-cutscene), [a line in any script, with a caret that never cuts a letter](#a-line-in-any-script-with-a-caret-that-never-cuts-a-letter), [a menu in several languages, from right to left too](#a-menu-in-several-languages-from-right-to-left-too), [a hero and a level from your own files](#a-hero-and-a-level-from-your-own-files).
 
@@ -551,28 +551,36 @@ impl realm.World for Town {
 ```
 Change `step` and what `put` sends to have more than dots; `mail` gets their words, which go with `s.tell` to those near, never to all. The player's side, once a frame: `v.pump(now)`, `for _ in 0..v.steps() { v.client.drive(mut me, v.uid, keys) }`, `v.flush(now)`, with `v` from `realm.Visit.open`; draw the others where `v.client.sample(id)` says. The server is a package of its own, as `games/realm_demo`. [engine/realm](../engine/realm/README.md) says the rest.
 
-## A figure from an FBX file that moves
-Packages: `anim` `gfx` `gltf` `math` `rhi`
+## A figure from an FBX file that moves and holds things
+Packages: `anim` `app` `asset` `geo` `gfx` `gltf` `math` `rhi`
 ```blood
-pub struct Figure { pub moves: Vec<anim.Anim>, id: u32, rig: anim.Rig, pose: Vec<anim.Xf>, world: Vec<anim.Xf>, skin: Vec<math.Mat4> }
-/// Once at the start. `name` ends in .fbx, .glb or .gltf; `app.load_now(name)` reads the bytes of a file in the game's assets.
-pub fn Figure.load(name: str, bytes: [u8], mut b: gfx.Batch) -> Figure needs { rhi.Host } fails { gltf.Error, anim.Bad } {
-    let m = gltf.read_any(name, bytes, gltf.Options {})?.model
-    gltf.turn(mut m)    // Files look to +Z, the engine to -Z.
-    let rig = anim.Rig.from_model(m, 0)?
-    let f = Figure { moves: [], id: b.add(m), pose: rig.rest.clone(), world: rig.world.clone(), skin: rig.skinning(rig.rest), rig }
-    for i in 0..m.clips.len() { f.moves.push(anim.Anim.from_clip(m, i, f.rig, anim.Import {})?) }
-    f
+pub struct Figure { name: str, file: asset.Handle, tried: bool = false, pub moves: Vec<anim.Anim> = [], pub rig: anim.Rig = anim.Rig {}, id: u32 = 0, m: geo.Model = geo.Model { name: "" }, pose: Vec<anim.Xf> = [], world: Vec<anim.Xf> = [] }
+/// Every frame, until it is true. `files` is an `asset.Store`, `name` "hero.fbx" and `file` `files.load(name)`, with `kit` `files.load(k.path(name))`. `files.tick()` belongs right after `k.begin()`, before any `return`.
+pub fn Figure.ready(mut f: Figure, files: asset.Store, mut b: gfx.Batch) -> bool needs { rhi.Host, rhi.Plat } {
+    if f.tried || files.model(f.file) is .None { return f.pose.len() > 0 }
+    f.tried = true
+    if files.model(f.file) is .Some(m) { f.m = m.to_owned() }
+    for w in files.warnings(f.file) { app.log("asset: ${f.name}: warning: $w") }    // Such as a picture that is not beside the file: then the figure is white.
+    gltf.turn(mut f.m)    // Files look to +Z, the engine to -Z.
+    try {
+        f.rig = anim.Rig.from_model(f.m, 0)?
+        for i in 0..f.m.clips.len() { f.moves.push(anim.Anim.from_clip(f.m, i, f.rig, anim.Import {})?) }
+        f.id = b.add(f.m)
+        f.world = f.rig.world.clone()
+        f.pose = f.rig.rest.clone()
+    } catch { anim.Bad { why } => app.log("asset: ${f.name}: ${if gltf.unseen(f.m).is_empty() { why } else { "it ${gltf.unseen(f.m)}" }}") }
+    f.pose.len() > 0
 }
-/// Every frame: move `which` of the file at `t` seconds. `place` is where the figure stands.
-pub fn Figure.push(mut f: Figure, which: u64, t: f32, place: math.Mat4, mut b: gfx.Batch) {
+/// Every frame: move `which` at `t` seconds, standing at `place`. `tint` colours this one figure, `math.Vec4.splat(1.0)` leaves it as it is.
+pub fn Figure.push(mut f: Figure, which: u64, t: f32, place: math.Mat4, tint: math.Vec4, mut b: gfx.Batch) {
     f.moves[which].sample(t, mut f.pose)
     anim.to_world(f.rig, f.pose, mut f.world)
-    f.rig.palette(f.world, mut f.skin)
-    b.push_skinned(f.id, place, f.skin)
+    b.push_posed_tinted(f.id, place, f.rig.nodes(f.world, f.m), [], tint)    // `nodes` takes along what hangs on a bone.
 }
+/// Where a bone is after `push`: `b.push(sword, f.hold("hand_r", place))`. The name is the one in the file: `tools/bones assets info hero.fbx` lists them.
+pub fn Figure.hold(f: Figure, bone: str, place: math.Mat4) -> math.Mat4 { if f.rig.find(bone) < 0 { place } else { place.mul(anim.Xf { s: 1.0, ..f.world[f.rig.find(bone).to_u64()] }.to_mat4()) } }
 ```
-Change `which`: `moves[i].name` is what the take is called in the file. A file of moves alone, without a figure, has no skeleton to load here.
+Change `which`: `moves[i].name` is what the take is called in the file. A figure that is white or missing says why in the log, and in `tools/bones screenshot`. In `package.blood`, `anim` needs `Dep { name: "anim", caps: [.Scheduler] }` and `rhi` needs `allow_ffi: true`; for the others the name is enough. A thing held lies along the bone; turn it with one more matrix behind `hold`. For a hero who walks by himself, looks round and holds things, `bones character adopt hero.fbx` is the better way: see [characters](CHARACTERS.md). A file of moves alone has no figure to load here.
 
 ## Two to four players at one screen
 Packages: `geo` `kit` `math` `rhi` `seq`

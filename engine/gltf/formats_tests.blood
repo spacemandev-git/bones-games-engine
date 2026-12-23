@@ -63,3 +63,43 @@ test "damaged OBJ, STL, PLY and heights never trap" (seed: u64) {
     }
     assert bad > 0
 }
+test "a file that never came whole says what to do, and one without polygons what it holds" {
+    for (bytes, word) in [("", "is empty"), ("version https://git-lfs.github.com/spec/v1\noid sha256:00\nsize 9\n", "Git LFS")] {
+        for name in ["a.fbx", "a.glb", "a.obj"] {
+            for r in [try read_any(name, std.bytes.of_str(bytes), Options {})] { assert r is .Err(e) && e.message.contains(word) && e.message.contains("again") }
+            for r in [try depends_any(name, std.bytes.of_str(bytes))] { assert r is .Err(e) && e.message.contains(word) }
+        }
+    }
+    let m = walker()
+    assert unseen(m) == ""
+    m.meshes = []
+    assert unseen(m).contains("no polygons") && unseen(m).contains("2 takes")
+}
+test "a file leads only to its own neighbourhood" {
+    let far = ["/etc/a.png", "//host/share/a.png", "\\\\host\\share\\a.png", "C:\\a.png", "file:///etc/a.png", "../../../a.png", "a/../../../b/../a.png", "..\\..\\..\\a.png"]
+    let close = ["a.png", "tex/a.png", "../textures/a.png", "../../a b.png"]
+    for (list, want) in [(far[..].to_vec(), 0u64), (close[..].to_vec(), 1)] { for w in list {
+        let slashes = w.replace("\\", "\\\\")
+        let j = "{\"asset\":{\"version\":\"2.0\"},\"images\":[{\"uri\":\"$slashes\"}]}"
+        assert depends_any("a.gltf", std.bytes.of_str(j))?.len() == want
+        for x in mtl_depends(std.bytes.of_str("newmtl a\nmap_Kd $w\n")) { assert near(x) }
+        for x in depends_any("a.obj", std.bytes.of_str("mtllib $w\n"))? { assert near(x) }
+    } }
+}
+test "a line break in a name does not forge a line" {
+    assert one_line("a\nPROBLEM b\u{7f}\u{85}é") == "a?PROBLEM b??é"
+    let m = walker()
+    m.nodes[1].name = "body\nmap\thips"
+    m.clips[0].name = "walk\r\n"
+    m.meshes[0].name = "shell\n"
+    for (name, bytes) in [("a.glb", write(m)?), ("a.fbx", fbx.write(m, fbx.How {})?)] {
+        let r = read_any(name, bytes, Options {})?
+        let found = false
+        for n in r.model.nodes {
+            assert !n.name.contains("\n")
+            if n.name == "body?map?hips" { found = true }
+        }
+        assert found && r.model.clips[0].name == "walk??"
+        for g in r.model.meshes { assert !g.name.contains("\n") }
+    }
+}

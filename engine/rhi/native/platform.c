@@ -187,12 +187,13 @@ void bones_plat_typing_at(float x, float y, float w, float h) { if (!win) return
 int32_t bones_plat_languages(uint8_t *o, size_t n) { int k = 0; SDL_Locale **l = SDL_GetPreferredLocales(&k); if (!l) return -1; char t[512]; size_t m = 0;
   for (int i = 0; i < k && m < sizeof t - 32; i++) { int w = snprintf(t + m, sizeof t - m, "%s%.8s%s%.8s", i ? "," : "", l[i]->language, l[i]->country ? "-" : "", l[i]->country ? l[i]->country : ""); if (w > 0) m += (size_t)w; }
   SDL_free(l); if (m && m <= n) memcpy(o, t, m); return m ? (int32_t)m : -1; }
-// Fonts by their bare name: the game's own (fonts/NAME beside its assets), the engine's packs in a clone, then the system's. No fence: only
+// Fonts by their bare name: the game's own (fonts/NAME beside its assets), the engine's packs in a clone, then the system's; *NAME: the packs alone. No fence: only
 // these folders are looked into, and only font files are read.
 static int font_at(char *o, size_t cap, const char *dir, const char *sub, const char *name) { struct stat st; snprintf(o, cap, "%s%s%s", dir ? dir : "", sub, name); return dir && !stat(o, &st) && (st.st_mode & S_IFMT) == S_IFREG; }
 static int font_path(char *o, size_t cap, const char *name) {
-  const char *base = SDL_GetBasePath(), *r = getenv("BONES_ASSETS"); if (font_at(o, cap, r ? r : ".", "/fonts/", name) || font_at(o, cap, base, "fonts/", name)) return 1;
+  const char *base = SDL_GetBasePath(), *r = getenv("BONES_ASSETS"); int packs = *name == '*'; name += packs; if (!packs && (font_at(o, cap, r ? r : ".", "/fonts/", name) || font_at(o, cap, base, "fonts/", name))) return 1;
   if (font_at(o, cap, ".", "/engine/ui/packs/", name) || font_at(o, cap, base, "../engine/ui/packs/", name)) return 1;
+  if (packs) return 0;
 #if defined(__APPLE__)
   const char *home = getenv("HOME"); return font_at(o, cap, "/System/Library/Fonts/", "", name) || font_at(o, cap, "/System/Library/Fonts/Supplemental/", "", name) || font_at(o, cap, "/Library/Fonts/", "", name) || font_at(o, cap, home, "/Library/Fonts/", name);
 #elif defined(_WIN32)
