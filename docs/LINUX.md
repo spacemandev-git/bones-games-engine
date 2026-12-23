@@ -7,8 +7,8 @@ Native games run through Vulkan (wgpu-native) and SDL3, browser games in Chromiu
 | RTX 5090 | x86-64 | NVIDIA 620.85 | an Arch relative |
 | GB10 | aarch64 | NVIDIA 580.178 | Ubuntu 24.04 |
 
-Every demo runs natively on both cards, and its picture at frame 60 matches the Mac's. In headless Chromium all 30 run on the RTX 5090 and 28 on
-the GB10; there `fluid_demo` and `vfx_demo` were too slow to be pictured on a busy machine (see the limits).
+The first 30 demos ran natively on both cards, and their pictures at frame 60 matched the Mac's. The later ones have run natively on the GB10.
+In headless Chromium those 30 ran on the RTX 5090 and 28 of them on the GB10; there `fluid_demo` and `vfx_demo` were too slow to be pictured on a busy machine (see the limits).
 
 ## From a fresh clone
 
@@ -56,7 +56,7 @@ A machine with two cards uses the fast one. To force one, name its driver file:
 
 ## Four things Vulkan does not forgive
 
-Both looked fine on macOS. Keep them in mind when something works there and not here.
+All four looked fine on macOS. Keep them in mind when something works there and not here.
 
 - **Timers.** Resolving a timestamp query that was never written makes the GPU wait for ever: wgpu asks Vulkan to wait for each result.
   On NVIDIA the game stops after its first frames and the kernel log says `NVRM: Xid … 32`. The host resolves only the timers a frame wrote.

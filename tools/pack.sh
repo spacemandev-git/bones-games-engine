@@ -13,6 +13,7 @@
 set -eu
 cd "$(dirname "$0")/.."
 g=${1:?usage: tools/pack.sh GAME [\"Title\"]}; src=games/$g
+case $g in "" | *[!a-z0-9_]*) echo "a game name has small letters, digits and _" >&2; exit 2 ;; esac
 [ -f "$src/package.blood" ] || { echo "there is no $src/package.blood" >&2; exit 1; }
 title=${2:-$(echo "$g" | tr _ ' ' | awk '{ for (i = 1; i <= NF; i++) $i = toupper(substr($i, 1, 1)) substr($i, 2) } 1')}
 case "$title" in *[!A-Za-z0-9\ ._-]*) echo "a title may hold letters, digits, spaces, dots, dashes and underscores" >&2; exit 1 ;; esac

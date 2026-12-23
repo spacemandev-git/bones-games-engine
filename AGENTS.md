@@ -32,7 +32,8 @@ Always use `tools/blood`, not `blood`: it caps how many compilers run at once on
 Games read settings from environment variables natively and URL parameters on the web: `BONES_HEADLESS=1`, `BONES_SIZE=WxH`, `BONES_FRAMES=n`,
 `BONES_SHOT=out.png`, `BONES_SCRIPT=file` (lines of `frame kind code x y`, played as input), `BONES_ASSETS=dir`, `BONES_SAVE=dir`,
 `BONES_GPU=low` (only what WebGPU promises everywhere) or `none`. Native only: `BONES_RAYS=0` (no hardware rays), `BONES_RESIZE=30:400x300,60:1x1` (window sizes from those frames on),
-`BONES_COUNT=n` (prints living GPU objects every n frames) and `BONES_LOSE=n` (loses the GPU at frame n). Use `app.env("NAME")` for your own.
+`BONES_COUNT=n` (prints living GPU objects every n frames) and `BONES_LOSE=n` (loses the GPU at frame n). Without a window
+`BONES_SOUND=out.f32` keeps what was heard (48 kHz, stereo, 32-bit floats; `ffmpeg -f f32le -ar 48000 -ac 2 -i out.f32 out.wav`). Use `app.env("NAME")` for your own.
 
 Making a game rather than changing the engine? Follow the skill in `skills/bones/SKILL.md`.
 
@@ -43,7 +44,7 @@ Making a game rather than changing the engine? Follow the skill in `skills/bones
 - Simulation is deterministic: fixed 60 Hz ticks, seeded randomness, no clocks, no hash-map iteration order, results never depend on thread count. f32 maths is bit-identical native and in wasm.
 - Shaders are WGSL inside `const X: str = """…"""`, prefixed by `gfx.PRELUDE`. Browser limits apply: 8 storage buffers and 16 sampled textures per stage (the frame's group takes 11), 4 bind groups, no 64-bit, no subgroups, no hardware ray tracing.
 - Do not allocate GPU objects every frame. Do not read back from the GPU inside a frame except with `rhi.read_start`.
-- Everything here is original work. Use published papers and general knowledge, never another engine's source, shaders, assets or names. Record the paper in the package README.
+- Everything here is original work, but for the few parts named in `THIRD_PARTY.md`. Use published papers and general knowledge, never another engine's source, shaders, assets or names. Record the paper in the package README, and anything taken over, however short, in `THIRD_PARTY.md`.
 - Code is short and plain. Doc comments (`///`) say what a caller must know. No dead code, no TODO, no stubs that pretend: if something is missing, the README says so.
 
 ## Putting systems together in a game

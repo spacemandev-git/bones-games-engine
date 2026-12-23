@@ -66,4 +66,5 @@ A goal without a place can offer `probe("key distance", d)`: the tester then sea
 ## Reading a playtest
 `FAIL` lists each finding with its time, a hint, a picture and an input file. Replay it with the printed `bones play … --script FILE --frame N`, before and after your fix.
 The tester relies on determinism (fixed ticks, seeded randomness); it checks that first. It walks and jumps on the ground plane: puzzles, menus and combat need your own `--play "…"`, which it plays first.
-Everything stays local: games listen on a private socket with a one-time token, tools only read inside the workspace and write under `build/` (and `games/NEW`).
+Everything stays local: games listen on a private socket with a one-time token, tools only read inside the workspace and write under `build/` (and `games/NEW`), and a setting (`--env`) cannot name a file outside the workspace.
+A game itself is an ordinary program with your rights: run only games whose code you trust.

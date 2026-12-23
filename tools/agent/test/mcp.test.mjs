@@ -57,7 +57,8 @@ test('several assistants build and run the same game at once', async () => {
 const running = async path => (await exec('pgrep', ['-f', path])).out.split('\n').filter(Boolean).length
 const until = async (f, ms) => { for (const end = Date.now() + ms; Date.now() < end; await sleep(100)) if (await f()) return true; return false }
 test('an interrupted command takes its game with it', async () => {
-  const s = 'test-int', exe = join(new Session(s).dir, 'bin/starter'); await build({ session: new Session(s) }, 'starter', false)
+  // A Mac starts the game from an app bundle when there is one already.
+  const s = 'test-int', exe = join(new Session(s).dir, '(bin|apps/starter.app/Contents/MacOS)/starter'); await build({ session: new Session(s) }, 'starter', false)
   const p = spawn(join(ROOT, 'tools/bones'), ['screenshot', 'starter', '--frame', '20000'], { env: { ...process.env, BONES_SESSION: s }, stdio: 'ignore' }), gone = new Promise(ok => p.on('exit', ok))
   assert.ok(await until(async () => await running(exe) > 0, 60000)); p.kill('SIGTERM'); assert.ok(await Promise.race([gone.then(() => true), sleep(8000)]), 'the command ended'); assert.ok(await until(async () => await running(exe) === 0, 3000), 'the game ended')
 })

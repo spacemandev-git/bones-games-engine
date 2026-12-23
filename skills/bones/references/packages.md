@@ -9,8 +9,8 @@ package's own `engine/NAME/README.md` has the rest, with measured costs and limi
 | --- | --- |
 | `rhi` | `Dep { name: "rhi", allow_ffi: true }` |
 | `math` | `Dep { name: "math", source: .Blood }` |
-| threaded: `phys nav anim model terrain vgeo par` | `Dep { name: "phys", caps: [.Scheduler] }` |
-| threaded and with own GPU code: `foliage cloth logic` | `Dep { name: "foliage", caps: [.Scheduler], allow_ffi: true }` |
+| threaded: `phys nav anim cast model terrain vgeo par` | `Dep { name: "phys", caps: [.Scheduler] }` |
+| threaded and with own GPU code: `foliage cloth logic stage` | `Dep { name: "foliage", caps: [.Scheduler], allow_ffi: true }` |
 | `net` | `Dep { name: "net", allow_ffi: true }` |
 | all others | `Dep { name: "water" }` |
 
@@ -90,6 +90,16 @@ fn boom(mut fx: vfx.Vfx, boom: vfx.Known, at: math.Vec3) { let _ = fx.play(boom,
 ```
 
 ## Worlds
+
+### stage: a finished valley, and a hero to walk in it
+```blood
+fn valley(window: app.App) -> (stage.Stage, stage.Hero) needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
+    let world = stage.Stage.new(stage.Scene { path: [(0.0, 60.0), (4.0, 0.0), (-6.0, -80.0)], hills: 5.0 })
+    let hero = stage.Hero.new(mut world, "ranger", cast.Options {}, 0.0, 9.0, 0.0)
+    (world, hero)
+}   // each frame: world.begin(app); hero.play(mut world, app); hero.show(mut world); let c = world.draw(app, hero.camera(world)); c.submit()
+```
+The `starter` game is made with it. It draws the frame itself: use it instead of `terrain`, `foliage` and `sky`, not beside them.
 
 ### terrain: landscapes from words or steps
 ```blood
@@ -203,6 +213,13 @@ fn person(mut b: gfx.Batch) -> (u32, anim.Character) needs { rhi.Host } {
 fn walk(mut w: anim.Walker, rig: anim.Rig, speed: f32, mut pose: Vec<anim.Xf>, mut world: Vec<anim.Xf>, land: geo.Heights) {
     w.tick(rig, anim.Move { forward: speed }, 1.0 / 60.0, mut pose, mut world) { x, z => land.height(x, z) }
 }   // start pose and world from rig.rest.clone(); draw: rig.palette(world, mut skin); b.push_skinned(model, w.place().to_mat4(), skin)
+```
+
+### cast: finished characters with faces, clothes and gear
+```blood
+fn ranger(mut b: gfx.Batch, red: math.Vec3) -> cast.Actor needs { rhi.Host, std.tasks.Tasks } fails { cast.Bad } {
+    cast.Actor.new(mut b, cast.make("ranger", cast.Options { colours: [("cloak", red)] })?)        // cast.names() lists them
+}   // each tick: hero.tick(cast.Act { go: anim.Move { forward: 1.4 } }, 1.0 / 60.0) { x, z => land.height(x, z) }; draw: hero.draw(mut b, eye)
 ```
 
 ### nav: paths and crowds
