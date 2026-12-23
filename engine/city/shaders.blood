@@ -16,16 +16,16 @@ fn unpack(c: u32) -> vec3f { return vec3f(f32(c & 255u), f32((c >> 8u) & 255u), 
 fn grid_cell(g: vec4f, nz: f32, w: vec3f) -> i32 { let q = floor((w.xz - g.xy) / g.z); if (q.x < 0.0 || q.y < 0.0 || q.x >= g.w || q.y >= nz) { return -1; } return i32(q.y * g.w + q.x); }
 /// Light from street lamps and headlights.
 fn city_lamps(s: BonesSurface, w: vec3f) -> vec3f {
-  var c = vec3f(0); let night = city.misc.x; if (night * city.misc.z <= 0.0) { return c; } let v = normalize(bones.eye.xyz - w);
+  var c = vec3f(0); let night = city.misc.x; if (night * city.misc.z <= 0.0) { return c; } let v = normalize(bones.eye.xyz - w); let dark = select(0.0, -1.0, s.translucency > 0.0);
   let a = grid_cell(city.sg, city.sh.x, w);
   if (a >= 0) { for (var k = lamps[a]; k < lamps[a + 1]; k++) {
     let o = u32(city.sh.z) + lamps[u32(city.sh.y) + k] * 4u; let d = vec3f(bitcast<f32>(lamps[o]), bitcast<f32>(lamps[o + 1u]), bitcast<f32>(lamps[o + 2u])) - w; let r2 = dot(d, d); let q = r2 / 784.0; if (q >= 1.0) { continue; }
-    let l = d / sqrt(r2); let p = lamps[o + 3u]; let f = 1.0 - q * q; c += bones_brdf(s, v, l) * unpack(p) * (f32(p >> 24u) * 1.1 * f * f * smoothstep(-0.05, 0.55, l.y) / max(r2, 7.0));
+    let l = d / sqrt(r2); if (l.y <= -0.05 || dot(s.normal, l) <= dark) { continue; } let p = lamps[o + 3u]; let f = 1.0 - q * q; c += bones_brdf(s, v, l) * unpack(p) * (f32(p >> 24u) * 1.1 * f * f * smoothstep(-0.05, 0.55, l.y) / max(r2, 7.0));
   } }
   let b = grid_cell(city.dg, city.dh.x, w);
   if (b >= 0) { for (var k = beams[b]; k < beams[b + 1]; k++) {
     let o = u32(city.dh.z) + beams[u32(city.dh.y) + k] * 5u; let d = vec3f(bitcast<f32>(beams[o]), bitcast<f32>(beams[o + 1u]), bitcast<f32>(beams[o + 2u])) - w; let r2 = dot(d, d); let q = r2 / 1296.0; if (q >= 1.0) { continue; }
-    let l = d / sqrt(r2); let dir = vec3f(bitcast<f32>(beams[o + 3u]), 0.0, bitcast<f32>(beams[o + 4u])); let on = dot(-l, dir); let low = smoothstep(-0.10, 0.02, l.y);
+    let l = d / sqrt(r2); let dir = vec3f(bitcast<f32>(beams[o + 3u]), 0.0, bitcast<f32>(beams[o + 4u])); let on = dot(-l, dir); let low = smoothstep(-0.10, 0.02, l.y); if (on <= 0.80 || low <= 0.0 || dot(s.normal, l) <= dark) { continue; }
     let f = 1.0 - q; c += bones_brdf(s, v, l) * vec3f(1.0, 0.93, 0.80) * (260.0 * f * f * low * smoothstep(0.80, 0.985, on) / max(r2, 4.0));
   } }
   return c * night;
@@ -309,6 +309,7 @@ struct O { @builtin(position) p: vec4f, @location(0) q: vec2f, @location(1) @int
 fn quad(k: u32) -> vec2f { return array<vec2f, 6>(vec2f(-1, -1), vec2f(1, -1), vec2f(1, 1), vec2f(-1, -1), vec2f(1, 1), vec2f(-1, 1))[k]; }
 /// Never smaller than a pixel and a half, dimming instead, so distant streets stay strings of light.
 fn glow(w: vec3f, k: u32, size: f32, c: vec3f) -> O {
+  if (max(c.x, max(c.y, c.z)) < 0.004) { return O(vec4f(0, 0, -1, 1), vec2f(0), vec3f(0)); }
   let e = w - bones.eye.xyz; let d = length(e); let near = w - e / max(d, 0.1) * min(0.5, d * 0.5); let q = quad(k); let p = bones.vp * vec4f(near, 1); let least = 1.5 * bones.screen.w * 2.0 * p.w / bones.proj[1][1]; let r = max(size, least); let fade = min(size * size / (r * r) * 24.0, 1.0);
   let right = vec3f(bones.view[0][0], bones.view[1][0], bones.view[2][0]); let up = vec3f(bones.view[0][1], bones.view[1][1], bones.view[2][1]); let fog = exp(-d * bones.fog.x * 0.7);
   return O(bones.vp * vec4f(near + (right * q.x + up * q.y) * r, 1), q, c * fade * fog * city.misc.x);
@@ -321,5 +322,5 @@ fn glow(w: vec3f, k: u32, size: f32, c: vec3f) -> O {
   let to_eye = normalize(bones.eye.xyz - w); let facing = dot(to_eye, select(-ahead, ahead, front)); let brake = select(0.7, 2.0, (u32(state) & 1u) != 0u);
   return glow(w, k % 6u, select(0.30, 0.55, front), select(vec3f(1.0, 0.03, 0.015) * brake, vec3f(1.0, 0.93, 0.80) * 2.2, front) * smoothstep(0.05, 0.75, facing));
 }
-@fragment fn fs(i: O) -> @location(0) vec4f { let r = dot(i.q, i.q); if (r > 1.0) { discard; } let a = 1.0 - r; return vec4f(i.c * (0.10 * a * a + 0.9 * exp(-r * 14.0)) , 1.0); }
+@fragment fn fs(i: O) -> @location(0) vec4f { let r = dot(i.q, i.q); let a = max(1.0 - r, 0.0); return vec4f(i.c * a * (0.10 * a + 0.9 * exp(-r * 14.0)), 1.0); }
 """
