@@ -42,6 +42,10 @@ pub struct Game {
     least: Vec<f32> = []
     /// When the building began.
     began: f64 = 0.0
+    /// Seconds since the visitor took over, since the great window woke, and since everything did.
+    since: f32 = 0.0
+    woken: f32 = 0.0
+    whole: f32 = 0.0
     film: film.Film
 }
 
@@ -125,10 +129,15 @@ fn Game.act(mut g: Game, dt: f32) needs { rhi.Plat } {
         g.played = true
         // Stick directions are relative to the camera.
         let go = g.yaw + mx.atan2(mz)
+        // Along a wall, a pillar or the altar, or to a stop: nobody runs on the spot.
+        let at = g.standing().at
+        let free = clear_of(at.add(v3(go.sin(), 0.0, -go.cos()).scale(0.3)), g.stones).sub(at)
+        let way = std.f32.hypot(free.x, free.z) / 0.3
+        if way > 0.25 { go = free.x.atan2(-free.z) }
         let off = -go - g.standing().yaw
         off -= (off / TAU).round() * TAU
         let fast: f32 = if i.held(app.KEY_LSHIFT) || g.pad.rt > 0.4 { 4.8 } else { 2.3 }
-        want = anim.Move { forward: fast * std.f32.min(l, 1.0) * std.f32.max(1.0 - off.abs() * 0.45, 0.15), turn: std.f32.clamp(off * 6.0, -4.5, 4.5) }
+        want = anim.Move { forward: fast * std.f32.min(l, 1.0) * smooth(0.2, 0.6, way) * std.f32.max(1.0 - off.abs() * 0.45, 0.15), turn: std.f32.clamp(off * 6.0, -4.5, 4.5) }
     }
     let (dx, dy) = g.drag(i)
     if dx.abs() + dy.abs() > 0.0 {
@@ -167,11 +176,19 @@ fn Game.act(mut g: Game, dt: f32) needs { rhi.Plat } {
         if wet && fresh != 0 && l > 0.15 { g.ring(who, 1.0) }
         let heard: u32 = 0
         if g.life.len() > 0 {
+            g.life[0].met = g.played || g.film.on
             heard = g.life[0].tick(who, g.stones, dt)
             if g.life[0].rose { g.rose = std.f32.min(g.rose + dt * 0.28, 1.0) }
+            if g.rose == 1.0 {
+                g.woken += dt
+                let all = g.life[0].rung
+                for x in g.life[0].lit { if x == 0.0 { all = false } }
+                if all { g.whole += dt }
+            }
         }
         g.ears.tick(heard, g.hero[0].walker.contacts, was, who, wet, g.eye, g.look, g.clock, dt)
     }
+    if g.played { g.since += dt }
     for r in mut g.rings {
         r.z += dt
         if r.z > 4.0 { r.w = 0.0 }
@@ -204,7 +221,8 @@ fn Game.film(mut g: Game, dt: f32) -> gfx.Camera needs { rhi.Plat } {
     if g.played {
         let d = v3(g.yaw.sin() * g.pitch.cos(), -g.pitch.sin(), -(g.yaw.cos() * g.pitch.cos()))
         look = p.add(v3(0.0, 1.75, 0.0)).add(d.scale(3.0))
-        eye = p.add(v3(0.0, 1.70, 0.0)).sub(d.scale(3.4)).add(v3(g.yaw.cos(), 0.0, g.yaw.sin()).scale(0.45))
+        // An upright phone shows little beside the ranger: a step further back.
+        eye = p.add(v3(0.0, 1.70, 0.0)).sub(d.scale(if g.app.h > g.app.w { 4.5 } else { 3.4 })).add(v3(g.yaw.cos(), 0.0, g.yaw.sin()).scale(0.45))
         eye = v3(std.f32.clamp(eye.x, -9.0, 9.0), 0.0, std.f32.clamp(eye.z, -23.0, 23.0)).add(v3(0.0, eye.y, 0.0))
         eye.y = std.f32.max(eye.y, ground_at(eye.x, eye.z) + 0.3)
         // While the great window lights up, the camera steps back and lifts its gaze to it.
@@ -346,9 +364,9 @@ fn Game.panel(mut g: Game) needs { rhi.Plat } {
     let i = g.app.input
     let clusters = g.v.look == vgeo.Look.Clusters
     g.ui.open("tools", ui.Area { anchor: .TopRight, dx: 18.0, dy: 18.0, gap: 8.0, align: .Some(.End) })
-    g.ui.open("row", ui.Area { dir: .Row, gap: 8.0 })
-    if g.ui.button_as("Triangles", ui.Button { tone: if g.counts { .Accent } else { .Quiet }, size: 0.75 }) || i.hit(app.KEY_1) { g.counts = !g.counts }
-    if g.ui.button_as("Clusters", ui.Button { tone: if clusters { .Accent } else { .Quiet }, size: 0.75 }) || i.hit(app.KEY_1 + 1) { g.v.look = if clusters { .Shaded } else { .Clusters } }
+    g.ui.open("row", ui.Area { dir: .Row, gap: 8.0, pad: 6.0, look: .Panel })
+    if g.ui.button_as("Count triangles", ui.Button { tone: if g.counts { .Accent } else { .Quiet }, size: 0.75 }) || i.hit(app.KEY_1) { g.counts = !g.counts }
+    if g.ui.button_as("Show the pieces", ui.Button { tone: if clusters { .Accent } else { .Quiet }, size: 0.75 }) || i.hit(app.KEY_1 + 1) { g.v.look = if clusters { .Shaded } else { .Clusters } }
     if g.ui.button_as("##sound", ui.Button { icon: if g.ears.on { .Sound } else { .Mute }, tone: .Quiet, size: 0.75 }) || i.hit(app.KEY_1 + 2) { g.ears.on = !g.ears.on }
     g.ui.close()
     if g.counts || clusters {
@@ -357,21 +375,41 @@ fn Game.panel(mut g: Game) needs { rhi.Plat } {
         g.ui.heading("${grouped(s.source)}")
         g.ui.small("triangles in the stone of this scene")
         g.ui.heading("${grouped(s.triangles + s.late_triangles)}")
-        g.ui.small("chosen for this view, ${grouped(s.clusters)} clusters of up to 128")
-        g.ui.small("${grouped(s.shadow_triangles)} more for the sun's shadows; ${s.pages_loaded} of ${s.pages_total} pages loaded")
+        g.ui.small("drawn for this view")
+        g.ui.small(if clusters { "Each colour is one piece of up to 128 triangles." } else { "in ${grouped(s.clusters)} pieces of up to 128" })
+        g.ui.small("Near stone gets fine pieces, far stone coarse ones.")
         g.ui.close()
     }
     g.ui.close()
-    if !g.played && g.clock > 1.5 {
-        // Under a thumb nothing can be read, so on a touch screen the words stand above.
-        g.ui.open("keys", if g.ui.touch { ui.Area { anchor: .Top, dy: 70.0, gap: 6.0, pad: 12.0, look: .Panel, appear: true } } else { ui.Area { dir: .Row, anchor: .Bottom, dy: 26.0, gap: 18.0, appear: true } })
-        if g.ui.touch { g.ui.text("Left thumb walks, right thumb looks") } else {
+    // Under a thumb nothing can be read, so on a touch screen the words stand above, where the numbers go too.
+    if g.ui.touch && (g.counts || clusters) { return }
+    let place = if g.ui.touch { ui.Area { anchor: .Top, dy: 84.0, max_w: 372.0, gap: 6.0, pad: 12.0, look: .Panel, align: .Some(.Center), appear: true } } else { ui.Area { anchor: .Bottom, dy: 26.0, gap: 8.0, pad: 14.0, look: .Panel, align: .Some(.Center), appear: true } }
+    let news = g.news()
+    if news != "" {
+        g.ui.open("news", place)
+        g.ui.text(news)
+        g.ui.close()
+    } else if g.clock > 1.5 && g.since < 7.0 && g.rose == 0.0 {
+        g.ui.open("keys", place)
+        g.ui.text("Wake the candles, the bell, the great window")
+        if g.ui.touch { g.ui.small("Left thumb walks, right thumb looks") } else {
+            g.ui.open("hands", ui.Area { dir: .Row, gap: 18.0 })
             g.ui.prompt("WASD", "walk")
             g.ui.prompt("Drag", "look")
+            g.ui.close()
         }
-        g.ui.small("Wake the candles, the bell and the great window")
         g.ui.close()
     }
+}
+/// What is said once the great window is awake: what still sleeps, or that nothing does.
+fn Game.news(g: Game) -> str {
+    if g.whole > 0.0 { return if g.whole < 10.0 { "The whole ruin is awake. Stay as long as you like." } else { "" } }
+    if g.woken < 0.5 || g.woken > 10.0 || g.life.len() == 0 { return "" }
+    let dark: u32 = 0
+    for x in g.life[0].lit { if x == 0.0 { dark += 1 } }
+    let bell = if g.life[0].rung { "" } else { "the bell" }
+    let candles = if dark == 0 { "" } else { "the candles of ${if dark == 1 { "one guardian" } else { "$dark guardians" }}" }
+    "The great window is awake. Still asleep: $bell${if bell != "" && candles != "" { " and " } else { "" }}$candles."
 }
 /// The picture shown while the stones are laid: the great window, one pane of light after another.
 fn Game.curtain(mut g: Game) needs { rhi.Host, rhi.Plat } {
