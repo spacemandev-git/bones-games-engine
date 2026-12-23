@@ -4,7 +4,7 @@
 # In the browser only with what WebGPU promises everywhere, such as 16 sampled textures per stage; QUERY= asks for all the GPU has.
 # JOBS=n demos side by side (one for every six cores, at most four), each with its own store in .blood/all, so that builds do not cancel each other.
 cd "$(dirname "$0")/.." || exit 1; mkdir -p build/all; kind=${1:-native}; shift
-games=("$@"); [ $# -eq 0 ] && games=($(grep -l 'bones_start' games/*/package.blood | xargs -n1 dirname | xargs -n1 basename))
+games=("$@"); [ $# -eq 0 ] && games=($(grep -l 'bones_start' games/*/package.blood | xargs sed -n 's/^    name: "\(.*\)"/\1/p'))
 jobs=${JOBS:-$(($(getconf _NPROCESSORS_ONLN) / 6))}; [ "$jobs" -gt 4 ] && [ -z "$JOBS" ] && jobs=4; [ "$jobs" -lt 1 ] && jobs=1
 claim=$(mktemp -d); trap 'rm -rf "$claim"' EXIT; trap 'kill $(jobs -p) 2>/dev/null; exit 130' INT TERM
 one() {
