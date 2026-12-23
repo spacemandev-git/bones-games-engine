@@ -105,8 +105,10 @@ Lengths are metres on a person of 1.86.
 | `lash` | 0 to 1.5 | length; not in flat planes |
 | `anger` | -1 to 1.5 | brows drawn down, below 0 lifted; flat planes only |
 | `smile` | -1 to 1.5 | corners of the mouth lifted; flat planes only |
+| `round` | 0 to 2 | full cheeks and jaw; flat planes only |
+| `long` | 0.8 to 1.3 | length of the lower face; flat planes only |
 | `iris` | 0.4 to 1.8 | size, 1.4 for animals |
-| `age` | -1 to 1.2 | 0 smooth to 1 wrinkled; children below 0 |
+| `age` | -1 to 3 | 0 smooth to 1 wrinkled, above that deep furrows; children below 0 |
 | `freckles` | 0 to 1 | 0 to 1; not in flat planes |
 | `stubble` | 0 to 1 | 0 to 1 |
 | `point` | 0 to 1 | 0 round to 1 pointed ears |
@@ -114,9 +116,9 @@ Lengths are metres on a person of 1.86.
 | `open` | 0.3 to 1.5 | how far the lids stand open, against 1; natural faces only |
 | `slant` | -4 to 4 | outer corners of the eyes higher, below 0 lower; natural faces only |
 | `wide` | 0.7 to 1.3 | width of the face at the cheekbones, against 1; natural faces only |
-| `broad` | 0.4 to 2 | width of the nose, against 1; natural faces only |
-| `hump` | -2 to 2 | a nose bent out, below 0 bent in; natural faces only |
-| `mouth` | 0.5 to 1.6 | width of the mouth, against 1; natural faces only |
+| `broad` | 0.4 to 2 | width of the nose, against 1; not in painted people |
+| `hump` | -2 to 2 | a nose bent out, below 0 bent in; not in painted people |
+| `mouth` | 0.5 to 1.6 | width of the mouth, against 1; not in painted people |
 | `corners` | -2 to 2 | corners of the mouth higher or lower at rest; natural faces only |
 | `odd` | 0 to 3 | how much the two sides differ, against 1; natural faces only |
 | `grin` | 0 to 2.5 | how far a smile goes outwards, against 1 |
