@@ -41,6 +41,21 @@ So threads shorten loading, by up to a quarter, where a game makes its world wit
 games: their script takes a millisecond or a few. Heavy simulation gains: in `node tools/test-threads.mjs --time` cloth takes 110 ms
 instead of 252 on four threads, and the arena scenario 97 instead of 280.
 
+Scenes that are heavy in every frame gain most. `tools/bench-threads.mjs`, Chromium, 960x540, an M4 Mac with 10 cores and other work on it,
+the middle of three rounds taken in turns. "Code" is the median time of the game's own code in a frame:
+
+| | fps, 1 thread | 2 | 4 | code, 1 thread | 2 | 4 |
+| --- | --- | --- | --- | --- | --- | --- |
+| nav_demo, 25,000 walkers | 18 | 56 | 60 | 53.3 ms | 11.5 ms | 7.7 ms |
+| phys_demo, heap of 6,000 | 10 | 19 | 48 | 95.4 ms | 50.1 ms | 13.8 ms |
+| phys_demo, heap of 3,000 | 55 | 59 | 60 | 12.6 ms | 8.7 ms | 7.0 ms |
+| nav_demo, 10,000 walkers | 59 | 55 | 60 | 6.5 ms | 4.0 ms | 2.8 ms |
+| anim_demo, 4,000 dancers | 56 | 56 | 56 | 3.0 ms | 3.0 ms | 3.8 ms |
+| cloth_demo, curtain | 60 | 56 | 54 | 4.3 ms | 3.8 ms | 3.6 ms |
+
+The first two rows gain more than the work itself does, which is about two to two and a half times as fast: a game that falls behind does up
+to three ticks in one frame to catch up, and so falls behind further. With threads it no longer does. A few fps up or down at 60 are chance.
+
 ## Jobs too small to share
 Waking a helper costs some microseconds. A place in the code whose work took under 0.03 ms the last time is begun alone, and
 helpers are asked once it takes longer. A place where the page was slower with helpers four times running goes on alone for
