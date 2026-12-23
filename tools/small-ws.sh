@@ -12,5 +12,6 @@ case "$to/" in "$here/engine/"* | "$here/tools/"* | "$here/games/"*) echo "$to l
 [ -f "$to/.small-ws" ] || [ -z "$(ls -A "$to")" ] || { echo "$to is not empty, and tools/small-ws.sh did not make it" >&2; exit 1; }
 : > "$to/.small-ws"; mkdir -p "$to/build"; rm -rf "$to/engine" "$to/tools" "$to/games" "$to/.blood/pkgs"
 tar cf - --exclude '*_tests.blood' engine tools games/film games/wgsl_lab package.lock | tar xf - -C "$to"; for d in "$@"; do cp -R "$d" "$to/games/"; [ ! -d "${d}_api" ] || cp -R "${d}_api" "$to/games/"; done
-echo 'Workspace { members: ["engine/*", "games/*"] }' > "$to/workspace.blood"
+pin=$(sed -n 's/.*\(toolchain: "[0-9.]*", \).*/\1/p' workspace.blood)  # the same compiler
+echo "Workspace { ${pin}members: [\"engine/*\", \"games/*\"] }" > "$to/workspace.blood"
 [ ! -d .blood/pkgs ] || { mkdir -p "$to/.blood"; cp -R .blood/pkgs "$to/.blood/"; }
