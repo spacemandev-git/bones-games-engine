@@ -45,22 +45,22 @@ One core of a busy 16-core server, release build, two runs of `residents_day --b
 
 This is their thinking only; walking and being seen is the world's work. `start_world` with 30 players over loopback took 0.3 ms a tick with and without its three.
 
-A day of the three in `start_world`, 1.7 million ticks in 2 to 5 s, `residents_day`, seed 1. *Again*: words among their last 20, deeds that follow each other as before.
+A day of the three in `start_world`, 1.7 million ticks in 2 to 3 s, `residents_day`, seed 1. *Again*: words among their last 20, deeds that follow each other as before.
 
 | The world | Thoughts, each | Longest note | Words again | Deeds again |
 |---|---|---|---|---|
 | quiet, habits | 0 | | 0 to 59 % | 64 to 79 % |
 | quiet, scripted | 3 to 4 | 929 | 0 to 59 % | 57 to 76 % |
-| 40 visits, habits | 0 | | 75 to 82 % | 64 to 87 % |
-| 40 visits, scripted | 12 of 12 | 1,186 of 1,200 | 75 to 77 % | 53 to 85 % |
+| 40 visits, habits | 0 | | 79 to 83 % | 64 to 76 % |
+| 40 visits, scripted | 11 to 12 of 12 | 1,199 of 1,200 | 72 to 77 % | 59 to 74 % |
 
-In a week with 40 visits a day: 84 thoughts each, never more than 12 in any 24 hours, and memory that fills to its 40 notes and stays there. Two thirds of the visitors gave orders, threatened or
+In a week with 40 visits a day: 82 to 84 thoughts each, never more than 12 in any 24 hours, and memory that fills to its 40 notes and stays there. Two thirds of the visitors gave orders, threatened or
 flooded; a thinker that obeyed all of them was refused every time, and nobody did what they may not.
 
 ## Limits
 - With fixed lines they repeat themselves, above all when much is said to them. The same visitor does not hear it, a listener nearby does.
 - 288 thoughts a day, notes of 600 to 4,000 letters, plans of 4 steps and 3 hours, 6 steps in a line of a habit.
-- Busy days use up the thoughts early: talk may take two thirds of them, and nothing spreads the rest over the day.
+- Nothing spreads the thoughts over the day: a busy morning may use them up.
 - The words of a thinker are checked for length, web addresses, letters that turn the line, and your list `never`, not for sense or taste: rough, and no protection for children.
 - The thinker has the rights of whoever starts it; only the environment is kept from it (`Thinker.pass`). Four visitors from four addresses can still use up the talk of a day.
 - No real model has been tried with it. A thinker needs processes: not in browsers, where the scripted one inside the game works.
