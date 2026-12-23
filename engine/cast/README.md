@@ -50,7 +50,7 @@ thick edge, and light and shade are partly painted into the colours. Its own wor
 | `hands` `skin low=1.22` | five clay fingers; bare skin of trunk and arms from that height up (what clothes hide need not be there) |
 | `hair style=swept` | `swept` `bun` `crop`: a few big locks. `locks` `long` `wide` `full` `flick` `sweep` (-1, 1), hairline `front` `sides` `back`, `seed` |
 | `beard long=0.06` | follows the jaw, leaves the mouth free |
-| `tunic` `bodice from=1.1` | without sleeves. `neck` `vee` `cap` `hem` `loose` (folds) `ease` `seed`; a tunic also has a skirt to `low`, with `slits` (0 to 3), `gap` `folds` `depth` `flare` |
+| `tunic` `bodice from=1.1` | without sleeves. `neck` `vee` `cap` `hem` `loose` (folds) `blouse` (how far it hangs over the belt) `ease` `seed`; a tunic also has a skirt to `low`, with `slits` (0 to 3), `gap` `folds` `depth` `flare` |
 | `trousers` `boots` | gathered below the knee: `full` `low` `top`; `top` `cuff` `trim` `wrap=1` (bands wound round) |
 | `wraps on=both` `scarf` `sash` | `from` `to` `turns` `second` `thick`; `size` `drop`; `at` `wide` `side`, with a loose end that swings |
 | `belt` `pouch` | `at` `wide` `ease` `tilt` `buckle` (its angle); two belts are two lines |
@@ -71,9 +71,9 @@ The clay is skinned with surface nets (S. Gibson, 1998) and evened out after G. 
 | fox | 60,220 / 20,432 / 8,646 | 25 ms |
 | giant | 56,346 / 17,760 / 7,994 | 25 ms |
 | keeper | 56,306 / 19,362 / 7,158 | 22 ms |
-| courier | 47,390 / 18,606 / 7,738 | 43 ms |
-| falconer | 44,784 / 17,542 / 7,086 | 40 ms |
-| ferryman | 47,744 / 18,824 / 7,758 | 46 ms |
+| courier | 48,618 / 18,966 / 9,094 | 44 ms |
+| falconer | 44,774 / 17,564 / 8,710 | 40 ms |
+| ferryman | 49,032 / 19,252 / 9,362 | 47 ms |
 
 Measured natively with all three levels together; `step` cuts it into small pieces. Levels change at `hero.levels`, in heights of the character.
 
