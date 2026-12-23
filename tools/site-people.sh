@@ -11,14 +11,14 @@
 set -eu
 cd "$(dirname "$0")/.."; for t in ffmpeg cwebp; do command -v $t >/dev/null || { echo "$t is missing" >&2; exit 1; }; done
 w=$PWD/build/site-people; mkdir -p "$w"; [ $# != 0 ] || set -- scenes kinds queen fall crowd market pages
-scenes="show_cast village starter show_beacons show_neon show_isle show_jungle show_ruins low_tide start_side"
+scenes="show_cast village starter show_beacons show_neon show_isle show_jungle show_ruins low_tide start_side start_split"
 # before FILE… keeps the old pictures; after FILE… puts them beside the new ones.
 before() { for p in "$@"; do [ ! -f "$p" ] || cp "$p" "$w/$(echo "$p" | tr / _)"; done; }
 after() { for p in "$@"; do o="$w/$(echo "$p" | tr / _)"; [ ! -f "$o" ] || { ffmpeg -nostdin -v error -y -i "$o" -i "$p" -filter_complex '[0]scale=960:540[a];[1]scale=960:540[b];[a][b]hstack' -frames:v 1 "$w/pair.png"; cwebp -quiet -q 80 "$w/pair.png" -o "$o"; echo "look at $o"; }; done; }
 picture() { cwebp -quiet -q 76 -resize "$2" 0 "$1" -o "$3"; }  # PNG WIDTH OUT
 for n in "$@"; do case $n in
   scenes) "$0" $scenes ;;
-  kinds) k="third side top click coop"; f=$(for i in $k; do echo "site/img/kind-$i.webp"; done); before $f; tools/site-kinds.sh $k; after $f ;;
+  kinds) k="third side top click coop split"; f=$(for i in $k; do echo "site/img/kind-$i.webp"; done); before $f; tools/site-kinds.sh $k; after $f ;;
   queen)
     before site/img/home.webp; tools/blood build seq_demo.main --release -o build/seq_demo >&2
     BONES_HEADLESS=1 BONES_SIZE=1280x720 BONES_FPS=30 BONES_SUB=8 BONES_VIDEO="$w/home.avi" build/seq_demo >&2
