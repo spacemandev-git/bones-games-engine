@@ -17,7 +17,7 @@ pub fn Entity.is_none(e: Entity) -> bool { e.gen == 0 }
 @derive(Copy, State) struct Kin { parent: Entity = Entity {}, first: Entity = Entity {}, last: Entity = Entity {}, next: Entity = Entity {}, prev: Entity = Entity {} }
 
 /// Which entities exist, and who is whose child.
-@derive(State) pub struct Ids {
+pub struct Ids {
     /// Odd while the slot is in use.
     gen: Vec<u32> = []
     free: Vec<u32> = []
@@ -26,8 +26,85 @@ pub fn Entity.is_none(e: Entity) -> bool { e.gen == 0 }
     pub count: u32 = 0
 }
 pub fn Ids.new() -> Ids { Ids {} }
+/// Saved like a derived struct. Reading also checks who is whose child, since a wrong link would never let `children` end.
+impl State for Ids {
+    fn put(x: Self, mut o: Out) {
+        o.field("gen", x.gen)
+        o.field("free", x.free)
+        o.field("dying", x.dying)
+        o.field("kin", x.kin)
+        o.field("count", x.count)
+    }
+    fn get(mut x: Self, mut i: In) {
+        i.field("gen", mut x.gen)
+        i.field("free", mut x.free)
+        i.field("dying", mut x.dying)
+        i.field("kin", mut x.kin)
+        i.field("count", mut x.count)
+        if !x.sound() {
+            i.odd += 1
+            x.mend()
+        }
+    }
+    fn blank() -> Self { Ids {} }
+    fn fixed() -> u64 { 0 }
+}
+fn Out.field<T: State>(mut o: Out, name: str, x: T) {
+    o.key(name, name_id(name))
+    State.put(x, mut o)
+    o.end()
+}
+fn In.field<T: State>(mut i: In, name: str, mut x: T) {
+    if i.key(name_id(name)) {
+        State.get(mut x, mut i)
+        i.end()
+    }
+}
+/// Whether free slots are free, and every living entity hangs in exactly one place below a living root.
+fn Ids.sound(w: Ids) -> bool {
+    let n = w.gen.len()
+    if w.kin.len() != n { return false }
+    let free: Vec<bool> = Vec.filled(n, false)
+    for s in w.free {
+        let k = s.to_u64()
+        if k >= n || w.gen[k] & 1 == 1 || free[k] { return false }
+        free[k] = true
+    }
+    let (living, todo): (u64, Vec<Entity>) = (0, [])
+    for k in 0..n {
+        if w.gen[k] & 1 == 0 { continue }
+        living += 1
+        let q = w.kin[k]
+        if q.first.is_none() != q.last.is_none() { return false }
+        if q.parent.is_none() {
+            if !q.prev.is_none() || !q.next.is_none() { return false }
+            todo.push(Entity { slot: k.to_u32(), gen: w.gen[k] })
+        }
+    }
+    // Every child names the one before it, so a list cannot come back to itself.
+    let at: u64 = 0
+    while at < todo.len() {
+        let up = todo[at]
+        let (e, prev) = (w.kin[up.slot.to_u64()].first, Entity {})
+        while !e.is_none() {
+            if !w.alive(e) || w.kin[e.slot.to_u64()].parent != up || w.kin[e.slot.to_u64()].prev != prev { return false }
+            todo.push(e)
+            prev = e
+            e = w.kin[e.slot.to_u64()].next
+        }
+        if w.kin[up.slot.to_u64()].last != prev { return false }
+        at += 1
+    }
+    todo.len() == living && w.count.to_u64() == living
+}
+/// After damage: whoever is alive stays so, on their own.
+fn Ids.mend(mut w: Ids) {
+    w.kin = Vec.filled(w.gen.len(), Kin {})
+    w.free = [k.to_u32() for k in 0..w.gen.len() if w.gen[k] & 1 == 0]
+    w.count = (w.gen.len() - w.free.len()).to_u32()
+}
 /// A new entity, alive at once. Lists made by earlier queries do not hold it.
-pub fn Ids.spawn(mut w: Ids) -> Entity {
+@overflow(wrap) pub fn Ids.spawn(mut w: Ids) -> Entity {
     w.count += 1
     if w.free.len() > 0 {
         let slot = w.free.pop() ?? 0
@@ -57,7 +134,7 @@ pub fn Ids.flush(mut w: Ids) -> Vec<Entity> {
     }
     dead
 }
-fn Ids.bury(mut w: Ids, e: Entity, mut dead: Vec<Entity>) {
+@overflow(wrap) fn Ids.bury(mut w: Ids, e: Entity, mut dead: Vec<Entity>) {
     let from = dead.len()
     dead.push(e)
     let at = from
