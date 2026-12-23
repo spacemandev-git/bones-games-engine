@@ -1,6 +1,6 @@
 # Guides by topic
 
-`tools/bones guide TOPIC` prints one of these with the README of the package behind it. Each section is a loop: make, look, change one thing, look again.
+`tools/bones guide TOPIC` prints one of these with the README of the package behind it. `3d`, `2d` and `many` say where to begin; the others are about one thing. Each section is a loop: make, look, change one thing, look again.
 
 ## start
 packages: kit
@@ -11,6 +11,45 @@ input, sound, menus) and a `kit.Level` read from `assets/NAME.scene`.
 2. Change the rules in `NAME.blood`: `step` runs 60 times a second, `hud` draws the interface.
 3. `bones check`, `bones screenshot NAME`, `bones playtest NAME`, at the end `bones preflight NAME`.
 `bones docs WORDS` finds signatures, `bones docs gfx.Batch` explains one type.
+
+## 3d
+packages: kit
+about: games in 3D, from nothing to a game others can play
+`docs/uses/games-in-3d.md` is this path with what each step prints. Kinds: `third`, `first`, `boat`, `flight`, `race`; each is a small finished game, so start from the nearest one and change it.
+```
+bones new my_game --kind third
+bones screenshot my_game --play "hold W 1s"      open the picture and judge it
+bones scene edit my_game --say "move well by 2,0,0"
+bones assets search "something to sit on"
+bones playtest my_game
+```
+Land: `bones guide terrain`. Villages: `towns`. Your own objects: `models`. People: package `cast`. Cars, boats, planes: package `vehicle`.
+
+## 2d
+packages: sprite
+about: games in 2D: sprites, tile maps, lights, platform movement
+`docs/uses/games-in-2d.md` is this path with what each step prints. `tiles` is a finished pixel-art game with menus. A platform game to copy is `games/sprite_demo`. `side`, `top` and `click` are played flat, in a world modelled in 3D.
+```
+bones new my_tiles --kind tiles
+bones screenshot my_tiles --play "hold D 1s"
+bones check
+```
+The level is text in the code, a sign for each cell. Rules live in a struct without graphics: test them with `tools/blood test games/my_tiles`. `bones scene` is for 3D worlds only.
+
+## many
+packages: net
+about: worlds for many: two friends in a room, or strangers on a server
+`docs/uses/worlds-for-many.md` has both paths. First question: do the players trust each other?
+- **Friends, 2 to 8, for a match**: a room of `net`. Everybody's machine plays the same game and only keys travel, so a changed game can cheat.
+- **Strangers, or a world that goes on without them**: a server with `realm`. It decides everything and has accounts and a store. `bones guide realm` prints its README.
+```
+bones new my_coop --kind coop
+tools/net-two.sh my_coop "120 20 5"                                       two windows, 120 ms there and back, 5 % lost
+tools/blood build realm_demo.server.main -o build/plaza-server            a world on a server; it prints its key
+REALM_KEY=KEY tools/blood run realm_visitor.main                          a visitor
+tools/test/realm.sh short                                                 300 simulated players (Linux)
+```
+Say how many players it carries only with numbers you measured, and say how.
 
 ## scenes
 packages: scene
