@@ -31,7 +31,7 @@ for g in out {
 ## How right it is
 
 Compared with HarfBuzz 15, the shaper of most browsers, run as a program outside this repository: the same glyphs, the same clusters, the same
-places to the unit of the font. The fonts are 94, all but one of the Noto family. Words are from free spelling dictionaries, word counts of film
+places to the unit of the font. The fonts are 95, all but one of the Noto family. Words are from free spelling dictionaries, word counts of film
 subtitles, the Universal Declaration of Human Rights and the names in Unicode's CLDR. Random strings are 3,000 per font, of letters and signs of the
 script in any order, most of which nobody writes. Where fonts differ, each has its number.
 
@@ -59,7 +59,7 @@ script in any order, most of which nobody writes. Where fonts differ, each has i
 | Tibetan | 1 | 979 of 979 | 98.80 % |
 | Hangul | 1 | 3,000 of 3,000 | 100 % |
 | Kana and Han | 1 | 4,000 of 4,000 | 100 % |
-| Syriac | 2 | 544 of 554, 554 of 554 | 100 % |
+| Syriac | 3 | 554 of 554 | 100 % |
 | N'Ko | 1 | 684 of 684 | 99.80 % |
 | Thaana | 1 | 3,435 of 3,435 | 100 % |
 | Ethiopic | 1 | 1,393 of 1,393 | 100 % |
@@ -77,12 +77,12 @@ Philippine scripts and others) only random strings were compared: Balinese 97.67
 Nobody who reads these scripts has looked at the result yet.
 
 What differs, by kind:
-- **Syriac**: the abbreviation mark U+070F is not stretched over its letters. The 10 words that differ have it.
 - **Bengali**: one word, স্ক্ৰিপ্ট, an Assamese spelling: one part of a letter stands elsewhere, in one of two fonts, with the rules for `"as"` and without.
 - **Myanmar**: strings with the Khamti signs U+AA7C and U+AA7D, and vowels in an order nobody writes.
 - **Gurmukhi**: the sign udaat (U+0A51) together with other signs below.
 - **Telugu**: the length marks U+0C55 and U+0C56 behind Vedic signs. **Devanagari**: the sign U+20F0. **Tibetan**: signs behind a zero-width joiner.
 - **Balinese**: vowels written in two parts, for which the font also has a whole letter.
+- **Syriac**: two abbreviation marks (U+070F) before one word, or a plus sign in it.
 - **Arabic**: places of several marks on ligatures that Unicode has as one character.
 
 ## Numbers
