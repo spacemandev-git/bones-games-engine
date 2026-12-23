@@ -96,6 +96,8 @@ priv struct Node {
     goal: f32 = 0.0
     range: f32 = 0.0
     caret: u64 = 0
+    /// The other end of the selection.
+    mark: u64 = 0
 }
 @derive(Copy) priv struct Hit { id: u64, r: Rect, layer: u32, acts: bool, parent: u64 }
 priv struct Toast { text: str, icon: Icon, tone: Tone, age: f32, life: f32 }
@@ -168,6 +170,20 @@ pub struct Ui {
     /// What was typed this frame, in order: code points, and keys as `KEY_BIT` and their number.
     strokes: Vec<u32> = []
     editing: bool = false
+    /// Whether the interface runs from right to left this frame, and the switch for it: `None` asks the language of `strings`.
+    pub rtl: bool = false
+    pub mirror: Option<bool> = Option.None
+    /// In a turned interface, groups anchored to a corner or side of the screen stay there; only what is in them turns.
+    pub keep_corners: bool = false
+    /// Held keys that change what others mean in a field.
+    shift: bool = false
+    ctrl: bool = false
+    alt: bool = false
+    command: bool = false
+    press_x: f32 = 0.0
+    /// What an input method has composed so far, and the byte its caret stands at.
+    composing: str = ""
+    compose_at: u64 = 0
     /// A text field has the focus and takes what a keyboard types.
     typing: bool = false
     /// The field whose pad of letters is open, and the frame it was last there.
@@ -236,6 +252,18 @@ pub fn Ui.begin(mut u: Ui, i: app.Input, p: Pad, w: u32, h: u32, dt: f32) {
             }
         }
     }
+    u.shift = i.held(app.KEY_LSHIFT) || i.held(229)
+    u.ctrl = i.held(app.KEY_LCTRL) || i.held(228)
+    u.alt = i.held(226) || i.held(230)
+    u.command = i.held(227) || i.held(231)
+    u.compose(i.events)
+    let lang: str = if u.strings.langs.len() > 0 { u.strings.langs[u.strings.current].clone() } else { "" }
+    u.rtl = u.mirror ?? (leftward(lang) || u.strings.pseudo_rtl)
+    if u.canvas.fonts.rtl != u.rtl || u.canvas.fonts.lang != lang {
+        u.canvas.fonts.rtl = u.rtl
+        u.canvas.fonts.lang = lang
+        u.canvas.forget()
+    }
     for k in 0..15u32 { if p.hit[k.to_u64()] { u.buttons.push(k) } }
     if u.buttons.len() > 0 || std.f32.max(std.f32.hypot(p.lx, p.ly), std.f32.hypot(p.rx, p.ry)) > 0.6 || std.f32.max(p.lt, p.rt) > 0.6 {
         u.pad = true
@@ -282,6 +310,7 @@ pub fn Ui.begin(mut u: Ui, i: app.Input, p: Pad, w: u32, h: u32, dt: f32) {
     let (ox, oy) = (u.mx, u.my)
     u.mx = u.px / u.scale
     u.my = u.py / u.scale
+    if u.pressed { u.press_x = u.mx }
     u.dragged = if u.pressed { 0.0 } else { u.my - oy }
     let _ = ox
     u.wheel = i.wheel
@@ -322,6 +351,25 @@ pub fn Ui.begin(mut u: Ui, i: app.Input, p: Pad, w: u32, h: u32, dt: f32) {
     u.nodes.push(Node { id: 1, kind: .Group, name: "screen", area: Area { dir: .Stack, w: .Px(root.w), h: .Px(root.h) }, r: root, nw: root.w, nh: root.h, clip: rect(0.0, 0.0, u.w, u.h) })
     u.stack.push(0)
 }
+/// Follows an input method: what it composes replaces what it had.
+fn Ui.compose(mut u: Ui, events: [app.Event]) {
+    let at: u64 = 0
+    let n: u64 = 0
+    for e in events {
+        if e.kind == app.EV_COMPOSE {
+            u.composing = ""
+            at = std.f32.max(e.x, 0.0).to_u64()
+            n = 0
+            u.compose_at = 0
+        }
+        if e.kind == app.EV_COMPOSE_TEXT && e.code >= 32 && u.composing.len() < 1024 {
+            push_char(mut u.composing, e.code)
+            n += 1
+            if n <= at { u.compose_at = u.composing.len() }
+        }
+    }
+    if u.away { u.composing = "" }
+}
 /// Turns keys, stick and d-pad into one step of focus movement.
 fn Ui.steer(mut u: Ui, i: app.Input, p: Pad) {
     let step: u32 = 0
@@ -344,6 +392,7 @@ fn Ui.steer(mut u: Ui, i: app.Input, p: Pad) {
         u.keys.push(step)
         u.strokes.push(KEY_BIT + step)
     } }
+    if u.editing && (step == app.KEY_LEFT || step == app.KEY_RIGHT) && !u.keys.contains(step) && i.held(step) { u.strokes.push(KEY_BIT + step) }
     u.nav_x = if step == app.KEY_LEFT { -1 } else if step == app.KEY_RIGHT { 1 } else { 0 }
     u.nav_y = if step == app.KEY_UP { -1 } else if step == app.KEY_DOWN { 1 } else { 0 }
     u.tab = if step == app.KEY_TAB { if i.held(app.KEY_LSHIFT) { -1 } else { 1 } } else { 0 }
@@ -443,7 +492,7 @@ fn Ui.add(mut u: Ui, move n: Node, parent: u32) -> u64 {
         id = mix_id(id, "+")
         s = u.state(id)
     }
-    if u.states[s].seen + 1 < u.frame { u.states[s] = State { id, scroll: u.states[s].scroll, goal: u.states[s].goal, caret: u.states[s].caret } }
+    if u.states[s].seen + 1 < u.frame { u.states[s] = State { id, scroll: u.states[s].scroll, goal: u.states[s].goal, caret: u.states[s].caret, mark: u.states[s].mark } }
     u.states[s].seen = u.frame
     u.states[s].age += u.dt
     let i = u.nodes.len().to_u32()
