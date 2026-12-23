@@ -94,3 +94,98 @@ test "planes at shoulders, hips and fingers do not fold over" {
     assert too_folded("wayfarer", limits)? == ""
     assert too_folded("fighter", limits)? == ""
 }
+/// One cut across a limb at rest: pairs of points on edges, each as two corners and the share of the second.
+struct LimbCut { mesh: u64, at: Vec<(u64, u64, f32)> = [], area: f32 = 0.0, place: str }
+fn LimbCut.area_of(k: LimbCut, p: [math.Vec3]) -> f32 {
+    let o = p[k.at[0].0]
+    let sum = math.Vec3.ZERO
+    let i: u64 = 0
+    while i < k.at.len() {
+        let (a, b) = (k.at[i], k.at[i + 1])
+        sum = sum.add(p[a.0].lerp(p[a.1], a.2).sub(o).cross(p[b.0].lerp(p[b.1], b.2).sub(o)))
+        i += 2
+    }
+    sum.length() * 0.5
+}
+/// The cut of a piece by the plane through `o` with the normal `d`.
+fn cut_piece(m: geo.Mesh, mesh: u64, p: Piece, o: math.Vec3, d: math.Vec3, place: str) -> LimbCut {
+    let k = LimbCut { mesh, place: place.clone() }
+    let t = p.first.to_u64()
+    while t < (p.first + p.count).to_u64() {
+        let (enter, leave): (Vec<(u64, u64, f32)>, Vec<(u64, u64, f32)>) = ([], [])
+        for e in 0..3u64 {
+            let (i, j) = (m.idx[t + e].to_u64(), m.idx[t + (e + 1) % 3].to_u64())
+            let (x, y) = (m.at(i).sub(o).dot(d), m.at(j).sub(o).dot(d))
+            if x < 0.0 && y >= 0.0 { enter.push((i, j, x / (x - y))) }
+            if x >= 0.0 && y < 0.0 { leave.push((i, j, x / (x - y))) }
+        }
+        if enter.len() == 1 && leave.len() == 1 { for v in [enter[0], leave[0]] { k.at.push(v) } }
+        t += 3
+    }
+    if k.at.len() >= 8 {
+        let rest: Vec<math.Vec3> = [m.at(i) for i in 0..m.vertex_count()]
+        k.area = k.area_of(rest)
+    }
+    k
+}
+/// Cuts every 4 mm along the four fingers of both hands, from just outside the palm to the last joint, and every 18 mm round bare elbows.
+fn limb_cuts(c: Cast) -> Vec<LimbCut> {
+    let out: Vec<LimbCut> = []
+    for s in 0..2u64 { for p in c.pieces[0] {
+        let part = c.parts[p.line.to_u64()]
+        let mesh = mesh_of(c, 0, p.mat)
+        let m = c.models[0].meshes[mesh]
+        let mid = math.Vec3.ZERO
+        for i in p.first.to_u64()..(p.first + p.count).to_u64() { mid = mid.add(m.at(m.idx[i].to_u64()).scale(1.0 / p.count.to_f32())) }
+        if part == "arms" && mid.x * side(s) > 0.0 {
+            let (o, w) = (c.rig.world[c.rig.find(["fore_l", "fore_r"][s]).to_u64()].p, c.rig.world[c.rig.find(["hand_l", "hand_r"][s]).to_u64()].p)
+            let d = w.sub(o).normalize_or_zero()
+            for q in 0..7u32 {
+                let off = q.to_f32() * 18.0 - 54.0
+                let k = cut_piece(m, mesh, p, o.add(d.scale(off * 0.001)), d, "elbow at $off mm")
+                if k.area > 0.0 { out.push(move k) }
+            }
+        }
+        if (part == "hands" || part == "gloves") && p.count < 600 { for f in 1..5u64 {
+            let bone = [c.rig.world[c.rig.digits[s][f * 3 + k].to_u64()].p for k in 0..3u64]
+            let (root, tip) = (bone[0], bone[2].add(bone[2].sub(bone[1]).scale(0.8)))
+            // The piece round this finger: they lie 18 mm apart.
+            if mid.distance(root.lerp(tip, 0.5)) > 0.013 * c.height / 1.8 { continue }
+            let d = tip.sub(root).normalize_or_zero()
+            for q in 1..14u32 {
+                let k = cut_piece(m, mesh, p, root.add(d.scale(q.to_f32() * 0.004)), d, "finger $f at ${q * 4} mm")
+                if k.area > 0.0 { out.push(move k) }
+            }
+        } }
+    } }
+    out
+}
+/// The thinnest cut of any finger or bare elbow over all poses, as a share of what it is at rest, with place and pose.
+fn thinnest_cut(name: str, kind: str) -> (f32, str) fails { Bad } {
+    let c = make(name, Options { whole: true })?
+    let cuts = limb_cuts(c)
+    let least = (9.0f32, "no $kind")
+    let (world, skin) = (c.rig.world.clone(), [math.Mat4.IDENTITY for _j in 0..c.rig.len()])
+    for s in STRESS {
+        let clip = stress(c.rig, s.0) ?? continue
+        let pose = c.rig.rest.clone()
+        clip.sample(0.5, mut pose)
+        anim.to_world(c.rig, pose, mut world)
+        c.rig.palette(world, mut skin)
+        let turns = [turn_of(a) for a in skin]
+        let now: Vec<Vec<math.Vec3>> = [[skin_at(m, i, skin, turns) for i in 0..m.vertex_count()] for m in c.models[0].meshes]
+        for k in cuts {
+            if !k.place.starts_with(kind) { continue }
+            let left = k.area_of(now[k.mesh]) / k.area
+            if left < least.0 { least = (left, "${k.place} in ${s.0}") }
+        }
+    }
+    least
+}
+test "low-poly fingers and elbows stay thick when they bend" {
+    for q in [("wayfarer", "finger"), ("wayfarer", "elbow"), ("fighter", "finger"), ("rambler", "finger"), ("archer", "elbow"), ("veteran", "elbow")] {
+        let k = thinnest_cut(q.0, q.1)?
+        dbg("${q.0} ${(k.0 * 100.0).round()} % ${k.1}")
+        if k.0 < 0.80 || k.0 > 2.0 { fail Bad { why: "${q.0}: ${k.1} keeps ${(k.0 * 100.0).round()} %" } }
+    }
+}
