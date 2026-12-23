@@ -1,0 +1,355 @@
+namespace realm
+
+/// A game whose world is divided into zones. Every zone runs one of these; `serve_zone` moves the players between them.
+///
+/// Like a `World` it reaches no files, clocks or sockets. A player is in the game from `settle` to `unsettle`; whoever else is seen in
+/// `s` belongs to a neighbour and is only to be looked at. A player's own thing has the player's number as its id.
+pub trait Land {
+    /// Someone wants in, at the desk. `hello` is what the client sent. Give their number, 1 to 16,777,215, or say why not.
+    fn login(mut g: Self, hello: [u8]) -> Result<u32, str>;
+    /// A new player: where they begin, and what they have.
+    fn born(mut g: Self, uid: u32) -> Traveller;
+    /// Puts them into the world as they were packed: they came from another zone, or woke up. `s.put` them in the next `tick`.
+    fn settle(mut g: Self, mut s: net.Server, who: Traveller);
+    /// Everything about them that must survive, as they are now. Ends trades and rides first: what the record does not hold is gone at a border.
+    fn pack(mut g: Self, uid: u32) -> Traveller;
+    /// They are not here any more: forget them. They stay in `s`, where the next zone goes on showing them.
+    fn unsettle(mut g: Self, uid: u32);
+    /// The road is closed there: put them back to this place, in `s` too.
+    fn stop(mut g: Self, mut s: net.Server, uid: u32, x: f32, z: f32);
+    fn mail(mut g: Self, mut s: net.Server, mut z: Zones, uid: u32, m: net.Mail);
+    /// Somebody in another zone, or in this one, did something to `d.id`, with `Zones.send` or `say`.
+    fn deed(mut g: Self, mut s: net.Server, mut z: Zones, d: Deed);
+    /// One step, as `World.tick`. Take `z.inputs_due(s, uid)` inputs for each player: after a border they have some to catch up with.
+    fn tick(mut g: Self, mut s: net.Server, mut z: Zones, tick: u32);
+}
+/// Ticks from one saving of a player to the next: with the second in which the store gathers, what a crash can cost them.
+const SAVE_EVERY: u32 = 20
+/// Ticks somebody who came over a border stands there without a client before they go to sleep.
+const ALONE: u32 = 200
+
+const SENT_AWAY: str = "You were sent away. Try again later."
+
+/// A `World` made of a `Land` and its `Zones`.
+pub struct Province<G> {
+    pub game: G
+    pub zones: Zones
+    playing: Map<u32, u32>
+    /// Epochs of the tickets of those who are just coming in.
+    tickets: Map<u32, u32>
+    now: u64 = 0
+    drops: Vec<u32> = []
+    /// Who began and stopped to play here, with their epoch: for whoever checks that nobody does so twice.
+    moves: Vec<str> = []
+    pub crossed: u64 = 0
+    pub stopped: u64 = 0
+}
+pub fn Province.new<G>(move game: G, move zones: Zones) -> Province<G> { Province { game, zones, playing: Map.new<u32, u32>(), tickets: Map.new<u32, u32>() } }
+fn Province.begin<G: Land>(mut p: Province<G>, mut s: net.Server, t: Traveller, tick: u32) {
+    let (uid, used) = (t.uid, t.used)
+    G.settle(mut p.game, mut s, t)
+    p.playing.insert(uid, tick)
+    p.moves.push("+ $uid ${p.zones.keeper.epoch(uid)}")
+    if used != 0 { adopt(mut s, uid, used) }
+}
+fn Province.finish<G: Land>(mut p: Province<G>, uid: u32) {
+    p.moves.push("- $uid ${p.zones.keeper.epoch(uid)}")
+    let _ = p.playing.remove(uid)
+    G.unsettle(mut p.game, uid)
+    p.zones.rest(uid)
+}
+fn Province.save<G: Land>(mut p: Province<G>, uid: u32) {
+    let t = G.pack(mut p.game, uid)
+    let _ = p.zones.save(uid, t.x, t.z, t.data)
+}
+/// Where the game has put somebody.
+fn spot(s: net.Server, uid: u32) -> Option<(f32, f32)> {
+    let i = s.ids.find(uid).to_u64()
+    if i < s.stage.things.len() { .Some((s.stage.things[i].at.x, s.stage.things[i].at.z)) } else { .None }
+}
+/// `Server.tell` for the engine's own calls.
+fn tell_own(mut s: net.Server, to: u32, call: u16, data: [u8]) { s.outbox.push(net.Word { to, call, reliable: true, data: data.to_vec() }) }
+
+impl<G: Land> World for Province<G> {
+    fn admit(mut p: Province<G>, mut store: Store, who: Login) -> Result<u32, str> {
+        let hello: [u8] = who.extra
+        if Ticket.looks(hello) {
+            let .Some(t) = p.zones.admit(hello) else { return .Err("This ticket is no good any more.") }
+            p.tickets.insert(t.uid, t.epoch)
+            return .Ok(t.uid)
+        }
+        if p.zones.me != p.zones.chart.desk { return .Err("Please come in at the desk.") }
+        match G.login(mut p.game, hello) {
+            .Err(why) => .Err(why)
+            .Ok(uid) => {
+                if uid == 0 || uid >= FIRST_THING { return .Err("No such player.") }
+                if p.zones.is_away(uid) { return .Err(SENT_AWAY) }
+                if p.zones.keeper.place(uid) is .None {
+                    let t = G.born(mut p.game, uid)
+                    let record = packed(t.x, t.z, 0, t.data)
+                    if !p.zones.keeper.born(uid, record) { return .Err("This player cannot be kept.") }
+                    let home = p.zones.chart.at(t.x, t.z) ?? p.zones.me
+                    if home != p.zones.me { let _ = p.zones.keeper.post(uid, home, record) }
+                }
+                let _ = p.tickets.remove(uid)
+                .Ok(uid)
+            }
+        }
+    }
+    fn enter(mut p: Province<G>, mut s: net.Server, mut store: Store, uid: u32) {
+        match p.zones.keeper.enter(uid, p.tickets.remove(uid) ?? 0) {
+            .Yours => {
+                if !p.playing.contains(uid) { if p.zones.wake(uid) is .Some(t) { p.begin(mut s, Traveller { used: 0, ..t }, s.tick) } }
+                tell_own(mut s, uid, CALL_YOURS, p.zones.yours(uid, s.tick + 1))
+                p.zones.come_back(uid)
+            }
+            .Watch => {}
+            .Onwards { to, epoch } => p.zones.guide(uid, to, epoch)
+            .Refused => p.drops.push(uid)
+        }
+    }
+    fn leave(mut p: Province<G>, mut s: net.Server, mut store: Store, uid: u32) {
+        p.zones.keeper.exit(uid)
+        if !p.playing.contains(uid) { return }
+        p.save(uid)
+        p.finish(uid)
+        s.remove(uid)
+    }
+    fn mail(mut p: Province<G>, mut s: net.Server, mut store: Store, uid: u32, m: net.Mail) { if p.playing.contains(uid) { G.mail(mut p.game, mut s, mut p.zones, uid, m) } }
+    fn tick(mut p: Province<G>, mut s: net.Server, mut store: Store, tick: u32) {
+        for t in p.zones.arrivals() {
+            let uid = t.uid
+            p.begin(mut s, t, tick)
+            tell_own(mut s, uid, CALL_YOURS, p.zones.yours(uid, tick))
+            p.zones.come_back(uid)
+        }
+        for d in move std.mem.take(mut p.zones.deeds) { G.deed(mut p.game, mut s, mut p.zones, d) }
+        G.tick(mut p.game, mut s, mut p.zones, tick)
+        for uid in p.playing.keys() {
+            let (x, y) = spot(s, uid) ?? (0.0f32, 0.0f32)
+            if p.zones.keeper.clients.contains(uid) { p.playing.insert(uid, tick) } else if tick > (p.playing.lookup(uid) ?? 0) + ALONE {
+                p.save(uid)
+                p.finish(uid)
+                s.remove(uid)
+                s.forget(uid)
+                continue
+            }
+            match p.zones.walk(uid, x, y) {
+                .Stay => {}
+                .Stop { x, z } => {
+                    G.stop(mut p.game, mut s, uid, x, z)
+                    p.stopped += 1
+                }
+                .Go(to) => {
+                    let t = G.pack(mut p.game, uid)
+                    if p.zones.give(uid, to, t.x, t.z, used(mut s, uid), t.data) {
+                        p.finish(uid)
+                        p.crossed += 1
+                        continue
+                    }
+                    // Their record is too large to travel. They stay on this side, and the log says why.
+                    if t.data.len() + 12 > MAX_RECORD && (tick + uid) % 200 == 0 { p.zones.news.push("player $uid cannot cross: ${t.data.len()} bytes to carry, up to ${MAX_RECORD - 12} fit") }
+                    let at = p.zones.wall(x, y)
+                    G.stop(mut p.game, mut s, uid, at.0, at.1)
+                }
+            }
+            if (tick + uid) % SAVE_EVERY == 0 { p.save(uid) }
+        }
+        p.show_all(mut s)
+        p.zones.finish(p.now, mut s)
+        // Those who only watch look from where their player stands.
+        for uid in p.zones.keeper.clients.items() { if !p.playing.contains(uid) { if spot(s, uid) is .Some(at) { s.look(uid, at.0, at.1) } } }
+        for t in move std.mem.take(mut p.zones.tell) { tell_own(mut s, t.0, t.1, t.2) }
+        for uid in std.mem.take(mut p.zones.drops) {
+            // Whoever is dropped has left: the end of their session tells us nothing more.
+            World.leave(mut p, mut s, mut store, uid)
+            s.forget(uid)
+            p.drops.push(uid)
+        }
+    }
+}
+/// The neighbours see all that is put here and decided here.
+fn Province.show_all<G: Land>(mut p: Province<G>, mut s: net.Server) {
+    if p.zones.mirrors.is_empty() { return }
+    let shape = s.stage.shape
+    let n = shape.count.to_u64()
+    let fields: Vec<i32> = Vec.filled(n, 0i32)
+    for i in 0..s.stage.things.len() {
+        let t = s.stage.things[i]
+        if !t.live || t.id < FIRST_THING && !p.playing.contains(t.id) || t.id >= FIRST_THING && (t.id >> 24).to_u8() != p.zones.me { continue }
+        for f in 0..n { fields[shape.order[f].to_u64()] = s.stage.values[i * n + f] }
+        let k = if t.id < FIRST_THING { s.uids.find(t.id).to_u64() } else { s.viewers.len() }
+        p.zones.show(t.id, t.kind, t.at.x, t.at.z, if k < s.viewers.len() { s.viewers[k].used } else { 0 }, fields)
+    }
+}
+
+/// Runs one zone until told to stop, as `serve` runs a world. On the command line, before the settings of `serve`:
+/// `--map FILE --zone NAME`. Everything a zone keeps is in the folder of `data`; the key file of the map is looked for beside the map.
+pub fn serve_zone<G: Land>(move d: RealmDesc, zd: ZonesDesc, move game: G) -> u8 needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Random, std.sys.Env, std.sys.Fs, std.sys.Dns, std.sys.Signals, std.os.Libc, std.tasks.Tasks } {
+    let (map, name): (str, str) = ("", "")
+    let rest: Vec<str> = []
+    let args = std.os.args()
+    let k: u64 = 0
+    while k < args.len() {
+        if args[k] == "--map" && k + 1 < args.len() {
+            map = args[k + 1].clone()
+            k += 1
+        } else if args[k] == "--zone" && k + 1 < args.len() {
+            name = args[k + 1].clone()
+            k += 1
+        } else { rest.push(args[k].clone()) }
+        k += 1
+    }
+    match move d.settle(rest) {
+        .Err(why) => {
+            say("$why\n  --map FILE        the map of the zones\n  --zone NAME       which of them this is")
+            2
+        }
+        .Ok(ready) => {
+            if ready.accounts is .Some(_) {
+                say("zone $name: a world of several zones cannot have accounts yet. Leave out `accounts`, and let `Land.login` say who may come in.")
+                return 2
+            }
+            try {
+            run_zone(move ready, zd, map, name, move game)?
+            0
+        } catch {
+            std.sys.IoError { kind, path } => {
+                say("zone $name: ${kind.message()}: $path")
+                1
+            }
+            std.os.Errno { .. } => {
+                say("zone $name: this machine gives no random numbers")
+                1
+            }
+            BadChart { line, why } => {
+                say("$map, line $line: $why")
+                2
+            }
+            Trouble { why, .. } => {
+                say("zone $name: $why")
+                1
+            }
+        }
+        }
+    }
+}
+/// A file that others can read holds no secret.
+fn secret_in(path: str) -> [u8; 32] needs { std.sys.Fs } fails { std.sys.IoError } {
+    let at = std.path.OsPath.from_str(path)
+    if std.sys.Fs.stat_os(at)?.mode & 0o077 != 0 { fail std.sys.IoError { kind: .Denied, path: "$path can be read by others: chmod 600" } }
+    let raw = std.sys.Fs.read_os(at)?
+    if raw.len() != 32 { fail std.sys.IoError { kind: .Invalid, path: "$path is not a key of 32 bytes" } }
+    key_of(raw)
+}
+/// All zones answer clients with the same key, which comes from the realm's.
+fn hang_door(folder: str, door: [u8; 32]) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(folder)?
+    let path = std.path.OsPath.from_str("$folder/server.key")
+    if std.sys.Fs.exists_os(path)? { if same(std.sys.Fs.read_os(path)?, door) { return } else { fail std.sys.IoError { kind: .Invalid, path: "$folder belongs to a realm with another key" } } }
+    let fd = std.sys.Fs.open_mode_os(path, .CreateNew, 0o600)?
+    defer std.sys.Fs.close_quiet(move fd)
+    std.sys.Fs.write_all(fd, door)?
+    std.sys.Fs.sync(fd, .Stable)?
+}
+/// What waits for the store: the number of a keeper's write, and the round of the store it is in.
+struct Ledger { waiting: Vec<(u64, u64)> = [] }
+/// Puts the keeper's writes into the store and tells it which are safe.
+fn Ledger.keep(mut l: Ledger, mut k: Keeper, mut store: Store, desk: Desk, now: u64) {
+    for w in move std.mem.take(mut k.writes) {
+        for r in w.rows { let _ = store.set("zone/${r.0}", r.1) }
+        l.waiting.push((w.n, store.round))
+    }
+    // Once a second is enough, but not while somebody stands at a border.
+    store.every = if k.in_haste() { 0 } else { 1000 }
+    store.pump(desk, now)
+    let safe: u64 = 0
+    let done: u64 = 0
+    for w in l.waiting {
+        if !store.is_safe(w.1) { break }
+        safe = w.0
+        done += 1
+    }
+    l.waiting.drop_front(done)
+    if done > 0 { k.on_disk(safe) }
+}
+fn run_zone<G: Land>(move d: RealmDesc, zd: ZonesDesc, map: str, name: str, move game: G) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Random, std.sys.Env, std.sys.Fs, std.sys.Dns, std.sys.Signals, std.os.Libc, std.tasks.Tasks } fails { std.sys.IoError, std.os.Errno, BadChart, Trouble } {
+    let text = std.sys.Fs.read_text(map) catch { std.Malformed { .. } => fail BadChart { line: 0, why: "not text" }, _ => ? }
+    let chart = Chart.parse(text)?
+    chart.check_links()?
+    let .Some(i) = chart.zones.find_index({ z => z.name == name }) else { fail BadChart { line: 0, why: "no zone is called '$name'" } }
+    let me = chart.zones[i].id
+    let folder = std.path.parent(map) ?? "."
+    let key = RealmKey.new(secret_in(std.path.join(folder, chart.key_file))?)
+    d.port = port_of(chart.zones[i].play)
+    hang_door(d.data, key.doors)?
+    let world = Province.new<G>(move game, Zones.new(ZonesDesc { fields: d.server.fields, ..zd }, move chart, me, move key))
+    world.zones.began = seconds_now()
+    let trace = std.sys.Env.var("REALM_MOVES") is .Some(_)
+    let books = StoreDesc { folder: "${d.data}/world" }
+    let line = Line.new()
+    defer Line.close(move line)
+    let desk = line.desk()
+    let signals = std.sys.Signals.open([.Term, .Int, .Usr1])?
+    defer std.sys.Signals.close(move signals) catch { std.sys.IoError { .. } => say("realm: signals are still watched") }
+    scope {
+        let saver = fork { save(books, desk) }
+        defer desk.close(move saver)
+        let store = Store.start(books, desk)?
+        store.each("zone/") { k, v =>
+            let uid = std.num.parse_u64(k.replace("zone/", "")) ?? 0
+            if uid != 0 { let _ = world.zones.keeper.load(uid.to_u32(), v) }
+        }
+        let links = Links.open(world.zones)?
+        let r = Realm.open(move d)?
+        say("zone $name (${world.zones.me}), ${world.zones.keeper.rows.len()} players in the books, port ${r.port()}\nkey ${r.key()}")
+        let ledger = Ledger {}
+        let on = true
+        while on {
+            let now = std.sys.Clock.now()
+            // Between ticks: listen to players and neighbours in turn, a few milliseconds each.
+            while now < r.due {
+                r.listen(std.num.min((r.due - now + 999999) / 1000000, 3))?
+                now = std.sys.Clock.now()
+                links.pump(mut world.zones, now / 1000000)?
+                ledger.keep(mut world.zones.keeper, mut store, desk, now / 1000000)
+                links.flush(mut world.zones, now / 1000000)
+            }
+            world.now = now / 1000000
+            world.zones.seconds = seconds_now()
+            on = r.turn(mut world, mut store)?
+            now = std.sys.Clock.now()
+            if trace && !world.moves.is_empty() { note_moves(r.desc.data, world.moves, now)? }
+            world.moves.clear()
+            ledger.keep(mut world.zones.keeper, mut store, desk, now / 1000000)
+            links.flush(mut world.zones, now / 1000000)
+            r.saving(store.state)
+            for uid in std.mem.take(mut world.drops) { r.send_away(uid, now / 1000000, if world.zones.is_away(uid) { SENT_AWAY } else { "You are in another zone." }) }
+            for n in std.mem.take(mut store.news) { say("zone $name: $n") }
+            for n in std.mem.take(mut world.zones.news) { say("zone $name: $n") }
+            while std.sys.Signals.try_recv(signals)? is .Some(sig) { if sig is .Usr1 { r.report(true) } else { r.close(mut world, mut store) } }
+        }
+        ledger.keep(mut world.zones.keeper, mut store, desk, std.sys.Clock.now() / 1000000)
+        store.stop(books, desk)?
+        links.stop()
+        say("zone $name: goodbye, ${world.crossed} went over a border")
+    }
+}
+/// Seconds since 1970.
+fn seconds_now() -> u64 needs { std.sys.Clock } { std.num.max(std.sys.Clock.wall().ns, 0).to_u64() / 1000000000 }
+fn note_moves(folder: str, moves: [str], now: u64) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let t = ""
+    for m in moves { t.push("$now $m\n") }
+    let fd = std.sys.Fs.open("$folder/moves.txt", .Append)?
+    defer std.sys.Fs.close_quiet(move fd)
+    std.sys.Fs.write_all(fd, std.bytes.of_str(t))?
+}
+/// Ends the session of a client that has no business here any more.
+fn Realm.send_away(mut r: Realm, uid: u32, now: u64, why: str) {
+    for i in 0..r.gate.guests.len() { if r.gate.guests[i].uid == uid {
+        r.gate.guests[i].uid = 0
+        r.gate.inside -= 1
+        r.gate.server.forget(uid)
+        r.gate.send_off(i, now, GATE_NO, why)
+    } }
+}

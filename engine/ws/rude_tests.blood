@@ -264,3 +264,40 @@ test "a place given to somebody new in the middle of a round" {
         s.stop()
     }
 }
+test "only those in `allow` get in, and nothing is kept of others" {
+    provide { std.sys.Host, std.tasks.PoolTasks, std.os.Libc } {
+        let none: Vec<u64> = []
+        for (allow, inside) in [(none, true), ([LOOPBACK], true), ([of_v4(0x0a000001), LOOPBACK], true), ([of_v4(0x0a000001)], false)] {
+            let s = Server.open(ServerDesc { allow: allow.clone(), udp: false })?
+            let events: Vec<Event> = []
+            let socks: Vec<std.os.Fd> = []
+            for _ in 0..5u32 { socks.push(caller_fd(s) catch { std.sys.IoError { .. } => break }) }
+            for _ in 0..20u32 { s.wait(2, mut events) ?? () }
+            assert s.foreign == (if inside { 0 } else { 5 }) && s.greeting == (if inside { 5 } else { 0 })
+            assert s.full == 0 && s.crowded == 0 && s.places.len() == (if inside { 1 } else { 0 })
+            for f in move socks { std.sys.Net.close_quiet(move f) }
+            s.stop()
+        }
+    }
+}
+test "what somebody said before they went is heard, also when the server was just writing to them" {
+    provide { std.sys.Host, std.tasks.PoolTasks, std.os.Libc } {
+        let s = Server.open(ServerDesc {})?
+        let all: Vec<Event> = []
+        let t = member(mut s, mut all)?
+        let id: u64 = 0
+        for e in all { if e is .Opened(n) { id = n } }
+        // Unread words make the system break the connection off instead of closing it.
+        assert s.send(id, [1u8, 2, 3])
+        pass(mut s, 30, mut all) { _ => false }
+        let bye = std.bytes.Bytes.new()
+        put_frame(mut bye, BINARY, b"bye", .Some(77))
+        let _ = t.tell(bye.view_of())
+        shut(t.fd)
+        std.sys.Clock.sleep(std.time.millis(20))
+        assert s.send(id, [4u8])
+        pass(mut s, 1000, mut all) { all => codes(all).len() > 0 }
+        assert messages(all) == 1 && codes(all) == [1006u16] && s.count() == 0
+        s.stop()
+    }
+}

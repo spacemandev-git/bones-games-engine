@@ -24,20 +24,36 @@ fn Line.new(web: bool, w: net.Weather, seed: u64) -> Line {
     let weather = if web { net.Weather { latency: w.latency } } else { w }
     Line { web, rx: std.bytes.Bytes.new(), tx: std.bytes.Bytes.new(), sea: net.SimNet.new(weather, seed), weather, calm, mask: net.Rng { state: seed ^ 0x5bd1e995 } }
 }
-/// Calls the server from one of the many addresses of this machine, so that bots are not all one stranger.
+/// Calls the server from one of the many addresses of this machine, so that bots are not all one stranger. macOS has only 127.0.0.1 unless
+/// somebody adds others: there all come from that one.
 fn dial(web: bool, port: u16, from: u32) -> Option<std.os.Fd> needs { std.sys.Net } {
+    let why = ""
+    call_from(web, port, from, mut why)
+}
+/// The same, and why not.
+fn call_from(web: bool, port: u16, from: u32, mut why: str) -> Option<std.os.Fd> needs { std.sys.Net } {
     let kind: std.sys.SockKind = if web { .Stream } else { .Datagram }
-    let fd = std.sys.Net.socket(.V4, kind) catch { std.sys.IoError { .. } => return .None }
+    let fd = std.sys.Net.socket(.V4, kind) catch { std.sys.IoError { kind, .. } => {
+        why = "${kind.message()}; if files are meant, raise their limit (ulimit -n)"
+        return .None
+    } }
     let ok = try {
         std.sys.Net.set_nonblocking(fd, true)?
-        std.sys.Net.bind(fd, std.sys.SocketAddr.v4(std.sys.Ipv4Addr.from_bits(0x7f000000 | from), 0))?
+        std.sys.Net.bind(fd, std.sys.SocketAddr.v4(std.sys.Ipv4Addr.from_bits(0x7f000000 | from), 0)) catch { std.sys.IoError { .. } => std.sys.Net.bind(fd, std.sys.SocketAddr.localhost(0))? }
         std.sys.Net.connect_fd(fd, std.sys.SocketAddr.localhost(port))?
         true
-    } catch { std.sys.IoError { kind, .. } => kind is .Other(115) || kind is .WouldBlock }
+    } catch { std.sys.IoError { kind, .. } => {
+        why = kind.message()
+        begun(kind)
+    } }
     if ok { return .Some(move fd) }
     std.sys.Net.close_quiet(move fd)
     .None
 }
+/// A connection that is on its way: EINPROGRESS is 115 on Linux and 36 on macOS.
+fn begun(kind: std.sys.IoKind) -> bool { kind is .WouldBlock || kind is .Other(115) || kind is .Other(36) }
+/// macOS may say that a connection stands a moment before anything can be written to it: ENOTCONN is 57 there.
+fn Line.early(l: Line, kind: std.sys.IoKind) -> bool { l.stage is .Asking && kind is .Other(57) }
 fn Line.begin(mut l: Line) {
     l.rx.clear()
     l.tx.clear()
@@ -73,7 +89,7 @@ fn Line.put(mut l: Line, fd: std.os.Fd, data: [u8]) -> bool needs { std.sys.Net 
 fn Line.drain(mut l: Line, fd: std.os.Fd) -> bool needs { std.sys.Net } {
     if l.tx.is_empty() || l.stage is .Calling { return true }
     let n = std.sys.Net.send_from(fd, l.tx, 0) catch { std.sys.IoError { kind, .. } => {
-        if kind is .WouldBlock { return true }
+        if kind is .WouldBlock || l.early(kind) { return true }
         l.gone(kind.message())
         return false
     } }
@@ -106,7 +122,7 @@ fn Line.receive(mut l: Line, fd: std.os.Fd, now: u64, mut got: Vec<Vec<u8>>) -> 
     if l.web {
         if l.stage is .Calling {
             std.sys.Net.connect_finish(fd) catch { std.sys.IoError { kind, .. } => {
-                if kind is .WouldBlock || kind is .Other(115) { return true }
+                if begun(kind) { return true }
                 l.gone(kind.message())
                 return false
             } }
@@ -115,8 +131,8 @@ fn Line.receive(mut l: Line, fd: std.os.Fd, now: u64, mut got: Vec<Vec<u8>>) -> 
         }
         for _ in 0..8u32 {
             let n = std.sys.Net.recv_upto(fd, mut l.rx, 65536) catch { std.sys.IoError { kind, .. } => {
-                if !(kind is .WouldBlock) { l.gone(kind.message()) }
-                alive = kind is .WouldBlock
+                alive = kind is .WouldBlock || l.early(kind)
+                if !alive { l.gone(kind.message()) }
                 break
             } }
             if n == 0 {

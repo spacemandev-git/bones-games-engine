@@ -10,6 +10,8 @@ fn truth_at(all: [std.sync.Atomic<u64>], uid: u32, tick: u32) -> Option<Spot> {
     if v == 0 || v >> 46 != (tick & 0x3ffff).to_u64() { return .None }
     .Some(Spot { x: (v >> 23 & 0x7fffff).to_i64() - 4194304, z: (v & 0x7fffff).to_i64() - 4194304 })
 }
+/// The same, or a tick earlier: half of them learn where they are in one tick, half in the next.
+fn truth_near(all: [std.sync.Atomic<u64>], uid: u32, tick: u32) -> Option<Spot> { if truth_at(all, uid, tick) is .Some(x) { .Some(x) } else { truth_at(all, uid, tick - 1) } }
 
 /// Whether they were in the world without a break for the second before `tick`. Everyone hears of themselves in every second tick.
 fn steady(all: [std.sync.Atomic<u64>], uid: u32, tick: u32) -> bool {
@@ -68,6 +70,8 @@ struct Bot {
     called: u64 = 0
     /// The tick of the first snapshot.
     came: u32 = 0
+    /// When the last snapshot came; 0 before the first.
+    news_at: u64 = 0
     next: u64 = 0
     dir: u64 = 0
     dir_left: u64 = 0
@@ -138,6 +142,9 @@ fn metres(m: f32) -> i64 { (m * 100.0).to_i64() * (m * 100.0).to_i64() }
 /// A snapshot has come in: writes down the truth about oneself, looks for waves, and now and then for errors.
 fn Bot.look(mut b: Bot, p: Plan, now: u64, truth: [std.sync.Atomic<u64>], mut t: Tally) {
     t.snapshots += 1
+    if b.life is .Coming { b.news_at = 0 }
+    if b.news_at > 0 && now >= p.from && now < p.to { if b.line.web { t.web_gaps.add(now - b.news_at) } else { t.udp_gaps.add(now - b.news_at) } }
+    b.news_at = now
     let tick = b.client.tick
     let .Some(mine) = b.client.latest(b.uid) else { return }
     if mine.len() != FIELDS || mine[F_SEAL] != seal_of(b.uid) {
@@ -231,8 +238,7 @@ fn Bot.judge(mut b: Bot, p: Plan, now: u64, truth: [std.sync.Atomic<u64>], gone:
         let all: Vec<i64> = []
         for id in 1..=p.players.to_u32() {
             if id == b.uid { continue }
-            // Half of them learn where they are in one tick, half in the next.
-            if truth_at(truth, id, c.tick) is .Some(real) { all.push(far(real, c.at)) } else if truth_at(truth, id, c.tick - 1) is .Some(real) { all.push(far(real, c.at)) }
+            if truth_near(truth, id, c.tick) is .Some(real) { all.push(far(real, c.at)) }
         }
         all.sort()
         let crowd = net.ServerDesc {}.most * 8 / 10
@@ -253,7 +259,16 @@ fn Bot.judge(mut b: Bot, p: Plan, now: u64, truth: [std.sync.Atomic<u64>], gone:
                     continue
                 }
                 let away = far(real, c.at).to_f64().sqrt()
-                if away > edge - 300.0 {
+                // Two who walk towards each other are out of the crowd's reach one moment and close the next: all that time they have to have
+                // been among the nearest.
+                let crowded = away > edge - 300.0
+                for q in 1..=long / 10 {
+                    if crowded || edge == std.f64.INFINITY { break }
+                    let at = c.tick - q * 10
+                    let (they, we) = (truth_near(truth, id, at), truth_near(truth, b.uid, at))
+                    crowded = if they is .Some(x) && we is .Some(y) { far(x, y).to_f64().sqrt() > edge - 300.0 } else { true }
+                }
+                if crowded {
                     t.crowded_out += 1
                     continue
                 }
