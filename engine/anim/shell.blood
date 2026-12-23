@@ -13,6 +13,10 @@ pub struct Shell {
     /// Half the thickness of forearm and hand.
     pub fore: f32 = 0.04
     pub hand: f32 = 0.02
+    /// Half the width of a sleeve at the wrist.
+    pub cuff: f32 = 0.04
+    /// From the wrist to the finger tips.
+    pub long: f32 = 0.17
 }
 /// Joints that hang from one of `roots`, by the start of their names.
 fn hanging(r: Rig, roots: [str]) -> Vec<bool> {
@@ -33,6 +37,7 @@ pub fn Shell.of(r: Rig, meshes: [geo.Mesh], loose: [str]) -> Shell {
     for role in [CLAVICLE, CLAVICLE + RIGHT, ARM, ARM + RIGHT, NECK, HEAD] { if r.of(role) >= 0 { names.push(r.names[r.of(role).to_u64()].clone()) } }
     let off = hanging(r, names)
     let (fore, hand) = ((0.0f32, 0.0f32), (0.0f32, 0.0f32))
+    let cuff: f32 = 0.0
     let ends: [(math.Vec3, math.Vec3); 2] = [(r.world[r.of(FORE).to_u64()].p, r.world[r.of(HAND).to_u64()].p), (r.world[r.of(FORE + RIGHT).to_u64()].p, r.world[r.of(HAND + RIGHT).to_u64()].p)]
     for m in meshes {
         if m.joints.len() < m.vertex_count() * 4 { continue }
@@ -49,7 +54,10 @@ pub fn Shell.of(r: Rig, meshes: [geo.Mesh], loose: [str]) -> Shell {
                     let along = ends[e].1.sub(ends[e].0).normalize_or_zero()
                     let d = p.sub(ends[e].0)
                     let far = d.sub(along.scale(d.dot(along))).length()
-                    if job == (FORE + side).to_i32() { fore = (fore.0 + far, fore.1 + 1.0) } else { hand = (hand.0 + far, hand.1 + 1.0) }
+                    if job == (FORE + side).to_i32() {
+                        fore = (fore.0 + far, fore.1 + 1.0)
+                        if d.dot(along) > 0.6 * ends[e].0.distance(ends[e].1) { cuff = std.f32.max(cuff, far) }
+                    } else { hand = (hand.0 + far, hand.1 + 1.0) }
                 }
                 continue
             }
@@ -64,6 +72,11 @@ pub fn Shell.of(r: Rig, meshes: [geo.Mesh], loose: [str]) -> Shell {
         }
     }
     if fore.1 > 0.0 { s.fore = std.f32.min(fore.0 / fore.1, 0.09 * k) }
+    s.cuff = std.f32.max(s.fore, std.f32.min(cuff * 0.85, 0.12 * k))
+    // The last joint of a finger sits a good finger's breadth before its end.
+    let long: f32 = 0.0
+    for side in 0..2u64 { for d in r.digits[side] { if d >= 0 { long = std.f32.max(long, r.world[d.to_u64()].p.distance(ends[side].1)) } } }
+    s.long = if long > 0.0 { std.f32.min(long + 0.025 * k, 0.34 * k) } else { 0.19 * k }
     if hand.1 > 0.0 { s.hand = std.f32.min(hand.0 / hand.1, 0.05 * k) }
     s
 }
@@ -84,8 +97,9 @@ pub fn Shell.at(s: Shell, x: f32, y: f32, z: f32) -> f32 {
     sum
 }
 /// Moves the arms of a pose out of the body, from the elbow to the finger tips, by turning them at the shoulder.
-/// `free` says how much of each arm may be moved: 0 for one that touches the body on purpose.
-pub fn Shell.part(s: Shell, r: Rig, mut pose: [Xf], mut world: [Xf], free: [f32; 2]) {
+/// `free` says how much of each arm may be moved: 0 for one that touches the body on purpose. `cloth` says how deep a point
+/// of the character's space lies in what has moved since the rest pose, a swinging skirt, or something negative.
+pub fn Shell.part(s: Shell, r: Rig, mut pose: [Xf], mut world: [Xf], free: [f32; 2], cloth: |math.Vec3| -> f32 from {}) {
     if s.reach.len() == 0 { return }
     let k = r.hip_height
     let (hips, chest) = (r.of(HIPS).to_u64(), if r.of(CHEST) >= 0 { r.of(CHEST).to_u64() } else { r.of(HIPS).to_u64() })
@@ -100,15 +114,17 @@ pub fn Shell.part(s: Shell, r: Rig, mut pose: [Xf], mut world: [Xf], free: [f32;
         let root = world[arm].p
         let down = world[hand].q.mul(r.stand[hand].conjugate())
         let (e, w) = (world[fore].p, world[hand].p)
-        let tip = w.add(rot(down, v3(0.0, -0.17 * k, 0.0)))
+        // Fingers curl towards the body and the thumb lies in front.
+        let palm: f32 = if side == 0 { 1.0 } else { -1.0 }
+        let of_hand = [w.add(rot(down, v3(palm * 0.16, -0.40, -0.24).scale(s.long))), w.add(rot(down, v3(palm * 0.27, -0.60, 0.0).scale(s.long))), w.add(rot(down, v3(palm * 0.27, -0.88, 0.0).scale(s.long)))]
         let all = math.Quat.IDENTITY
-        for x in [(e, s.fore), (mix_v(e, w, 0.5), s.fore), (w, s.fore), (mix_v(w, tip, 0.55), s.hand), (tip, s.hand)] {
+        for x in [(e, s.fore), (mix_v(e, w, 0.5), s.fore), (w, s.cuff), (of_hand[0], s.hand), (of_hand[1], s.hand), (of_hand[2], s.hand)] {
             let p = root.add(rot(all, x.0.sub(root)))
             let (a, b) = (low.point(p), high.point(p))
             let t = smooth(waist, waist + 0.3 * k, a.y)
             let q = mix_v(a, b, t)
             let far = std.f32.max(std.f32.hypot(q.x, q.z), 0.01)
-            let deep = soft_plus(s.at(q.x, q.y, q.z) + x.1 + 0.004 * k - far, 0.012 * k) * free[side]
+            let deep = soft_plus(std.f32.max(s.at(q.x, q.y, q.z) - far, cloth(p)) + x.1 + 0.006 * k, 0.012 * k) * free[side]
             if deep <= 0.0 { continue }
             let n = v3(q.x / far, 0.0, q.z / far)
             let out = mix_v(rot(low_back, n), rot(high_back, n), t)
