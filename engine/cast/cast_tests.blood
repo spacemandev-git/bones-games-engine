@@ -1,0 +1,123 @@
+namespace cast
+
+/// Every edge of a closed surface is used once in each direction.
+fn open_edges(m: geo.Mesh, p: Piece) -> u64 {
+    // Corners at the same place count as one.
+    let ids: Map<(i32, i32, i32), u32> = Map.new()
+    let at: Vec<u32> = []
+    for i in p.first..p.first + p.count {
+        let q = m.at(m.idx[i.to_u64()].to_u64()).scale(200000.0)
+        let key = (q.x.round().to_i32(), q.y.round().to_i32(), q.z.round().to_i32())
+        match ids.get_cloned(key) {
+            .Some(v) => at.push(v)
+            .None => {
+                let n = ids.len().to_u32()
+                ids.insert(key, n)
+                at.push(n)
+            }
+        }
+    }
+    let edges: Map<(u32, u32), i32> = Map.new()
+    let t: u64 = 0
+    while t < at.len() {
+        for e in 0..3u64 {
+            let (a, b) = (at[t + e], at[t + (e + 1) % 3])
+            if a == b { continue }
+            let (key, d) = if a < b { ((a, b), 1i32) } else { ((b, a), -1i32) }
+            edges.insert(key, (edges.get_cloned(key) ?? 0) + d)
+        }
+        t += 3
+    }
+    let bad: u64 = 0
+    for k in edges.keys_view() { if (edges.get_cloned(k) ?? 0) != 0 { bad += 1 } }
+    bad
+}
+fn mesh_of(c: Cast, level: u64, mat: u32) -> u64 {
+    for i in 0..c.models[level].meshes.len() { if c.models[level].meshes[i].material == mat { return i } }
+    0
+}
+fn check_shape(name: str) fails { Bad } {
+    let c = make(name, Options {})?
+    for level in 0..3u64 {
+        for m in c.models[level].meshes {
+            assert m.pos.len() / 3 * 4 == m.weights.len()
+            for i in 0..m.vertex_count() {
+                let sum: f32 = 0.0
+                for k in 0..4u64 {
+                    sum += m.weights[i * 4 + k]
+                    assert m.weights[i * 4 + k] >= 0.0
+                    assert m.joints[i * 4 + k].to_u64() < c.rig.len()
+                }
+                assert (sum - 1.0).abs() < 0.001
+                assert m.pos[i * 3].is_finite() && m.pos[i * 3 + 1].is_finite() && m.pos[i * 3 + 2].is_finite()
+                assert (m.normal_at(i).length() - 1.0).abs() < 0.01
+            }
+        }
+        // Closed, and touching something else.
+        let boxes: Vec<math.Aabb> = []
+        for p in c.pieces[level] {
+            let m = c.models[level].meshes[mesh_of(c, level, p.mat)]
+            assert open_edges(m, p) == 0
+            let (lo, hi) = (math.Vec3.splat(1000.0), math.Vec3.splat(-1000.0))
+            for i in p.first..p.first + p.count {
+                let q = m.at(m.idx[i.to_u64()].to_u64())
+                lo = lo.min(q)
+                hi = hi.max(q)
+            }
+            boxes.push(math.Aabb { min: lo, max: hi })
+        }
+        for i in 0..boxes.len() {
+            let near = false
+            for j in 0..boxes.len() {
+                let (a, b) = (boxes[i], boxes[j])
+                if i != j && a.min.x < b.max.x + 0.004 && b.min.x < a.max.x + 0.004 && a.min.y < b.max.y + 0.004 && b.min.y < a.max.y + 0.004 && a.min.z < b.max.z + 0.004 && b.min.z < a.max.z + 0.004 { near = true }
+            }
+            if !near { fail Bad { why: "${name} level ${level}: piece ${i} of material ${c.pieces[level][i].mat} floats at ${boxes[i].min.x} ${boxes[i].min.y} ${boxes[i].min.z}" } }
+        }
+    }
+    assert c.triangles(0) < 90000
+    assert c.triangles(2) < 14000
+    assert c.rig.is_humanoid()
+}
+@overflow(wrap) fn digest(c: Cast) -> u32 {
+    let h: u32 = 2166136261
+    for m in c.models { for g in m.meshes {
+        for x in g.pos { h = (h ^ x.to_bits()) * 16777619 }
+        for x in g.weights { h = (h ^ x.to_bits()) * 16777619 }
+        for x in g.idx { h = (h ^ x) * 16777619 }
+    } }
+    h
+}
+test "ranger is whole" { check_shape("ranger")? }
+test "explorer is whole" { check_shape("explorer")? }
+test "knight is whole" { check_shape("knight")? }
+test "keeper is whole" { check_shape("keeper")? }
+test "witch is whole" { check_shape("witch")? }
+test "robot is whole" { check_shape("robot")? }
+test "fox is whole" { check_shape("fox")? }
+test "giant is whole" { check_shape("giant")? }
+test "every move keeps every character together" {
+    for name in names() {
+        let a = Actor.on(make(name, Options {})?, [])
+        for mv in anim.move_names() {
+            a.play(mv, false)?
+            for i in 0..40u32 { a.tick(Act { go: anim.Move { forward: if i < 20 { 4.0 } else { 0.0 } } }, 1.0 / 60.0) { _x, _z => 0.0 } }
+            for w in a.world { assert w.p.is_finite() && w.p.length() < 6.0 }
+        }
+    }
+}
+test "colours, parts and mistakes" {
+    let a = make("ranger", Options { colours: [("main", v3(0.5, 0.0, 0.0))], without: ["pack", "cloak"], height: 2.0 })?
+    assert a.triangles(0) < make("ranger", Options {})?.triangles(0)
+    assert (a.height - 2.0).abs() < 0.001
+    let why = try { make("ranger", Options { colours: [("wings", v3(0.5, 0.0, 0.0))] })?
+        "" } catch { Bad { why } => why }
+    assert why.contains("cloak")
+    let lost = try { make("nobody", Options {})?
+        "" } catch { Bad { why } => why }
+    assert lost.contains("ranger")
+    let odd = try { make("ranger", Options { extra: "wings size=2" })?
+        "" } catch { Bad { why } => why }
+    assert odd.contains("no part called")
+}
+test "the same recipe gives the same bits" { for n in names() { assert digest(make(n, Options {})?) == digest(make(n, Options {})?) } }

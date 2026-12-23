@@ -1,0 +1,910 @@
+/// `show_isle`: floating islands at golden hour. Run, jump, glide, ring the bells; the world answers.
+namespace show_isle
+
+const DAY_LENGTH: f32 = 270.0
+const GRAVITY: f32 = 17.0
+
+@derive(Copy, Eq) enum State { Walk, Air, Glide, Toss }
+struct Hero {
+    pos: math.Vec3
+    vel: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    yaw: f32 = 0.0
+    state: State = State.Walk
+    phase: f32 = 0.0
+    speed: f32 = 0.0
+    air: f32 = 0.0
+    bank: f32 = 0.0
+    open: f32 = 0.0
+    squash: f32 = 0.0
+    safe: math.Vec3
+    pose: Pose
+    scarf: Vec<math.Vec3> = []
+    scarf_v: Vec<math.Vec3> = []
+}
+/// A puff of dust, smoke or cloud: a small faceted ball that grows and vanishes.
+@derive(Copy) struct Puff { at: math.Vec3, vel: math.Vec3, age: f32 = 0.0, life: f32, size: f32, tint: math.Vec3 }
+
+struct Game {
+    app: app.App
+    frame: gfx.Frame
+    paint: Paint
+    world: World
+    hours: Vec<Hour>
+    hero: Hero
+    puffs: Vec<Puff> = []
+    canvas: ui.Canvas
+    painter: ui.Painter
+    pad: ui.Pad
+    sound: Sound
+    rnd: Rand
+    hour: f32 = GOLD
+    /// Where a key press sends the clock; negative when it runs by itself.
+    until: f32 = -1.0
+    frozen: bool = false
+    yaw: f32 = 0.0
+    pitch: f32 = 0.30
+    near: f32 = 6.4
+    eye: math.Vec3 = math.Vec3 { x: 0.0, y: 4.0, z: 40.0 }
+    look: math.Vec3 = math.Vec3 { x: 0.0, y: 1.0, z: 0.0 }
+    /// Seconds since the visitor took over; negative while the camera tours alone.
+    played: f32 = -1.0
+    idle: f32 = 0.0
+    blend: f32 = 1.0
+    born: f32 = 0.0
+    mill: f32 = 0.0
+    mill_speed: f32 = 0.25
+    got: u32 = 0
+    rung: u32 = 0
+    feast: f32 = -1.0
+    say: str = ""
+    say_t: f32 = 0.0
+    finger: u32 = 0
+    finger_on: bool = false
+    finger_x: f32 = 0.0
+    finger_y: f32 = 0.0
+    turner: u32 = 0
+    turner_on: bool = false
+    turner_x: f32 = 0.0
+    turner_y: f32 = 0.0
+    touch: bool = false
+    grown: f32 = 1.0
+    shot: Option<Vec<f32>> = Option.None
+    cost: f64 = 0.0
+}
+
+fn numbers(t: str) -> Vec<f32> { [(std.num.parse_f64(p) catch { _ => 0.0 }).to_f32() for p in t.split(",")] }
+
+pub fn init() -> Game needs { rhi.Host, rhi.Plat } {
+    let a = app.App.open("Isles", 1280, 720)
+    let f = gfx.Frame.new()
+    f.post = gfx.Post { auto_exposure: 0.0, highlights: 1.0, shadows: 1.0, contrast: 1.0, saturation: 1.0, bloom: 0.045, vignette: 0.10, ao: 0.9, ao_radius: 1.3, sharpen: 0.2, target_ms: 9.0 }
+    let p = Paint.new(mut f)
+    let w = World.new()
+    let start = v3(-15.0, 0.0, 19.2)
+    let g = Game { app: a, frame: f, paint: p, world: w, hours: hours(), hero: Hero { pos: start, safe: start, yaw: 0.25, pose: Pose.new() }, canvas: ui.Canvas.new(), painter: ui.Painter.new(), pad: ui.Pad.new(), sound: Sound.new(), rnd: Rand { s: 5 } }
+    g.hero.pos.y = g.world.isles[VILLAGE].height(start.x, start.z)
+    g.hero.safe = g.hero.pos
+    if app.env("HOUR") is .Some(t) {
+        g.hour = numbers(t)[0]
+        g.frozen = true
+    }
+    if app.env("CAM") is .Some(t) { g.shot = .Some(numbers(t)) }
+    if app.env("HERO") is .Some(t) {
+        let n = numbers(t)
+        g.hero.pos = v3(n[0], n[1], n[2])
+        if n.len() > 3 { g.hero.yaw = n[3] }
+        g.played = 0.0
+    }
+    if app.env("RUNG") is .Some(t) {
+        g.rung = 100
+        if t == "4" { g.feast = 0.0 }
+    }
+    if g.app.headless { g.frame.post.target_ms = 0.0 }
+    g
+}
+
+fn Game.puff(mut g: Game, at: math.Vec3, vel: math.Vec3, life: f32, size: f32, tint: math.Vec3) { if g.puffs.len() < 220 { g.puffs.push(Puff { at, vel, life, size, tint }) } }
+fn Game.tell(mut g: Game, move t: str) {
+    g.say = t
+    g.say_t = 5.0
+}
+fn Game.ring(mut g: Game, i: u64) needs { rhi.Plat } {
+    let b = g.world.bells[i]
+    let first = b.rung < 0.0
+    g.world.bells[i].speed = 5.5
+    if first {
+        g.world.bells[i].rung = 0.0
+        g.rung += 1
+        g.tell(["The village wakes to its bell.", "The orchard hums.", "The falls answer.", "The far light is awake."][std.num.min(i, 3)].clone())
+    }
+    g.sound.bell(b.at, i)
+    if first && g.rung == 4 {
+        g.feast = 0.0
+        g.until = 0.70
+        g.tell("All bells ring. Look up.")
+    }
+}
+
+struct Wish { x: f32, z: f32, jump: bool = false, hold: bool = false, use_: bool = false, any: bool = false }
+fn Game.wish(mut g: Game) -> Wish needs { rhi.Plat } {
+    g.pad.read()
+    let i = g.app.input
+    let w = Wish { x: i.axis(app.KEY_A, app.KEY_D) + i.axis(app.KEY_LEFT, app.KEY_RIGHT) + g.pad.lx, z: i.axis(app.KEY_W, app.KEY_S) + i.axis(app.KEY_UP, app.KEY_DOWN) + g.pad.ly }
+    if w.x.abs() + w.z.abs() < 0.18 {
+        w.x = 0.0
+        w.z = 0.0
+    }
+    w.jump = i.hit(app.KEY_SPACE) || g.pad.hit[0]
+    w.hold = i.held(app.KEY_SPACE) || g.pad.down[0]
+    w.use_ = i.hit(app.KEY_E) || g.pad.hit[2]
+    if i.hit(23) || g.pad.hit[3] { g.skip() }
+    if i.hit(16) { g.sound.toggle() }
+    let turn: f32 = 0.0045 * 720.0 / std.f32.max(g.app.h.to_f32(), 300.0)
+    if i.button[1] {
+        g.yaw -= i.mouse_dx * turn
+        g.pitch += i.mouse_dy * turn * 0.8
+        if i.mouse_dx.abs() + i.mouse_dy.abs() > 0.5 { g.idle = 0.0 }
+    }
+    g.near = (g.near * (1.0 - i.wheel * 0.08)).clamp(3.0, 14.0)
+    if g.pad.rx.abs() + g.pad.ry.abs() > 0.2 {
+        g.yaw -= g.pad.rx * 2.4 * g.app.dt
+        g.pitch += g.pad.ry * 1.6 * g.app.dt
+        g.idle = 0.0
+    }
+    // Touch: the left half steers, the right half looks; a tap there jumps, holding it glides.
+    let half = g.app.w.to_f32() * 0.45
+    let unit = std.f32.min(g.app.h.to_f32(), g.app.w.to_f32()) * 0.13
+    for e in i.events {
+        if e.kind == app.EV_TOUCH_DOWN {
+            g.touch = true
+            if e.x < half && !g.finger_on {
+                g.finger = e.code
+                g.finger_on = true
+                g.finger_x = e.x
+                g.finger_y = e.y
+            } else if !g.turner_on {
+                g.turner = e.code
+                g.turner_on = true
+                g.turner_x = e.x
+                g.turner_y = e.y
+                w.jump = true
+            }
+            if g.app.w.to_f32() - e.x < unit && e.y < unit { g.skip() }
+        }
+        if e.kind == app.EV_TOUCH_MOVE && g.turner_on && e.code == g.turner {
+            g.yaw -= (e.x - g.turner_x) * turn * 1.3
+            g.pitch += (e.y - g.turner_y) * turn
+            g.turner_x = e.x
+            g.turner_y = e.y
+            g.idle = 0.0
+        }
+        if e.kind == app.EV_TOUCH_UP {
+            if e.code == g.finger { g.finger_on = false }
+            if e.code == g.turner { g.turner_on = false }
+        }
+        if e.kind == app.EV_BUTTON_DOWN || e.kind == app.EV_KEY_DOWN || e.kind == app.EV_TOUCH_DOWN { w.any = true }
+    }
+    if g.finger_on { for t in i.touches { if t.id == g.finger {
+        w.x += ((t.x - g.finger_x) / unit).clamp(-1.0, 1.0)
+        w.z += ((t.y - g.finger_y) / unit).clamp(-1.0, 1.0)
+    } } }
+    if g.turner_on { w.hold = true }
+    if w.x != 0.0 || w.z != 0.0 || w.jump || w.use_ { w.any = true }
+    w
+}
+/// Sends the clock on to the next moment worth seeing.
+fn Game.skip(mut g: Game) {
+    g.frozen = false
+    let from = if g.until >= 0.0 { g.until } else { g.hour }
+    g.until = 1.03
+    for t in [0.05f32, NOON + 0.05, 0.48, DUSK - 0.005, NIGHT + 0.02] { if t > from + 0.02 && g.until > 1.0 { g.until = t } }
+    g.until = g.until.rem_euclid(1.0)
+}
+
+fn Game.move_hero(mut g: Game, w: Wish) needs { rhi.Plat } {
+    let dt = g.app.dt
+    let h = g.hero.pos
+    let len = (w.x * w.x + w.z * w.z).sqrt()
+    let k = if len > 1.0 { 1.0 / len } else { 1.0 }
+    let (sy, cy) = (g.yaw.sin(), g.yaw.cos())
+    let go = v3((w.x * cy + w.z * sy) * k, 0.0, (w.z * cy - w.x * sy) * k)
+    let push = std.f32.min(len, 1.0)
+    let floor = g.world.floor(h.x, h.z, h.y + 0.55)
+    let v = g.hero.vel
+    match g.hero.state {
+        .Walk => {
+            let want = go.scale(5.4)
+            let f = 1.0 - (-dt * if push > 0.1 { 9.0 } else { 12.0 }).exp()
+            v = v3(mixf(v.x, want.x, f), 0.0, mixf(v.z, want.z, f))
+            if floor is .Some(y) {
+                g.hero.pos.y = mixf(h.y, y, 1.0 - (-dt * 24.0).exp())
+                if h.y - y > 0.7 { g.hero.state = .Air }
+                g.hero.safe = if g.world.floor(h.x + v.x * 0.35, h.z + v.z * 0.35, h.y + 0.8) is .Some(_) { h } else { g.hero.safe }
+            } else { g.hero.state = .Air }
+            if w.jump {
+                v.y = 7.4
+                g.hero.state = .Air
+                g.hero.pos.y += 0.05
+                g.sound.play("jump")
+                for e in 0u32..5 { g.puff(h.add(v3((e.to_f32() * 1.3).cos() * 0.2, 0.08, (e.to_f32() * 1.3).sin() * 0.2)), v3((e.to_f32() * 1.3).cos() * 1.1, 0.5, (e.to_f32() * 1.3).sin() * 1.1), 0.4, 0.07, v3(1.0, 0.92, 0.8)) }
+            }
+        }
+        .Air | .Toss => {
+            let f = 1.0 - (-dt * 2.6).exp()
+            if g.hero.state == .Air { v = v3(mixf(v.x, go.x * 5.4, f), v.y, mixf(v.z, go.z * 5.4, f)) }
+            v.y -= GRAVITY * dt
+            g.hero.air += dt
+            let over = std.f32.hypot(h.x - g.hero.safe.x, h.z - g.hero.safe.z)
+            // Press again, or hold on past the top of the jump, to open the wing.
+            if (w.jump && g.hero.air > 0.12) || (w.hold && v.y < -1.0 && g.hero.air > 0.35) || (g.hero.state == .Toss && v.y < 0.0 && over < 3.0) {
+                // Thrown back, the wing opens over the island, not on the way.
+                if g.hero.state == .Toss { v = v3(v.x * 0.15, v.y * 0.3, v.z * 0.15) }
+                g.hero.state = .Glide
+                g.sound.play("open")
+            }
+        }
+        .Glide => {
+            let head = v3(-g.hero.yaw.sin(), 0.0, -g.hero.yaw.cos())
+            let turn: f32 = 0.0
+            if push > 0.1 {
+                let to = std.f32.atan2(-go.x, -go.z)
+                let d = (to - g.hero.yaw + PI).rem_euclid(2.0 * PI) - PI
+                turn = d.clamp(-1.0, 1.0)
+                g.hero.yaw += turn * 2.1 * dt
+            }
+            g.hero.bank = mixf(g.hero.bank, turn, 1.0 - (-dt * 5.0).exp())
+            let f = 1.0 - (-dt * 1.8).exp()
+            // Away from every island there is nothing to carry the wing: down into the clouds, which throw back.
+            let out = 100.0f32
+            for i in g.world.isles { out = std.f32.min(out, std.f32.hypot(h.x - i.x, h.z - i.z) - i.r) }
+            let sink = 1.35 + 0.35 * (out - 32.0).clamp(0.0, 32.0)
+            v = v3(mixf(v.x, head.x * 8.4, f), mixf(v.y, -sink, 1.0 - (-dt * 3.0).exp()), mixf(v.z, head.z * 8.4, f))
+            for l in g.world.lifts {
+                let d2 = (h.x - l.x) * (h.x - l.x) + (h.z - l.z) * (h.z - l.z)
+                if d2 < l.w * l.w * 1.7 && h.y < 34.0 { v.y += 30.0 * dt }
+            }
+            if v.y > 7.5 { v.y = 7.5 }
+            if w.jump { g.hero.state = .Air }
+        }
+    }
+    g.hero.vel = v
+    let q = g.hero.pos.add(v.scale(dt))
+    // Round obstacles push back; the wall of an island stops whoever flies against it.
+    if g.hero.state != .Toss {
+        for s in g.world.solids {
+            let (dx, dz) = (q.x - s.x, q.z - s.z)
+            let r = s.r + 0.26
+            let d2 = dx * dx + dz * dz
+            if d2 < r * r && d2 > 1.0e-6 && q.y < s.y + 3.4 && q.y > s.y - 1.5 {
+                let d = d2.sqrt()
+                q.x = s.x + dx / d * r
+                q.z = s.z + dz / d * r
+            }
+        }
+        for i in g.world.isles { if i.inside(q.x, q.z) > 0.0 && q.y < i.height(q.x, q.z) - 0.6 && q.y > i.y - i.r {
+            let out = v3(q.x - i.x, 0.0, q.z - i.z).normalize_or_zero()
+            q = q.add(out.scale(9.0 * dt)).add(v3(0.0, 4.0 * dt, 0.0))
+        } }
+    }
+    g.hero.pos = q
+    if g.hero.state != .Walk && v.y <= 0.0 {
+        if g.world.floor(q.x, q.z, std.f32.max(h.y, q.y) + 0.35) is .Some(y) { if q.y <= y + 0.03 {
+            g.hero.pos.y = y
+            g.hero.squash = (-v.y * 0.025).clamp(0.05, 0.22)
+            for e in 0u32..7 {
+                let a = e.to_f32() * 0.9
+                g.puff(v3(q.x + a.cos() * 0.2, y + 0.08, q.z + a.sin() * 0.2), v3(a.cos() * 1.9, 0.35, a.sin() * 1.9), 0.42, 0.075, v3(1.0, 0.92, 0.8))
+            }
+            g.hero.state = .Walk
+            g.hero.air = 0.0
+            g.sound.step(g.hero.pos)
+        } }
+    }
+    if q.y < -26.0 && g.hero.state != .Toss {
+        // The clouds are kind: they throw you back to where you last stood.
+        let t: f32 = 3.0
+        let to = g.hero.safe
+        g.hero.vel = v3((to.x - q.x) / t, (to.y + 3.0 - q.y) / t + GRAVITY * t * 0.5, (to.z - q.z) / t)
+        g.hero.state = .Toss
+        g.hero.air = 0.0
+        g.sound.play("cloud")
+        for e in 0u32..26 {
+            let a = e.to_f32() * 2.4
+            let r = 0.5 + e.to_f32() * 0.12
+            g.puff(v3(q.x + a.cos() * r, q.y - 1.0, q.z + a.sin() * r), v3(a.cos() * 3.0, 5.0 + (e % 5).to_f32() * 2.0, a.sin() * 3.0), 1.8, 0.9, v3(1.0, 1.0, 1.0))
+        }
+    }
+    let flat = (g.hero.vel.x * g.hero.vel.x + g.hero.vel.z * g.hero.vel.z).sqrt()
+    g.hero.speed = flat
+    if g.hero.state == .Walk {
+        if flat > 0.4 {
+            let to = std.f32.atan2(-g.hero.vel.x, -g.hero.vel.z)
+            let d = (to - g.hero.yaw + PI).rem_euclid(2.0 * PI) - PI
+            g.hero.yaw += d * (1.0 - (-dt * 11.0).exp())
+            let old = g.hero.phase
+            g.hero.phase = (g.hero.phase + dt / cycle(flat)).rem_euclid(1.0)
+            if (old * 2.0).floor() != (g.hero.phase * 2.0).floor() {
+                g.sound.step(g.hero.pos)
+                if flat > 3.0 { g.puff(g.hero.pos.add(v3(0.0, 0.06, 0.0)), v3(-g.hero.vel.x * 0.12, 0.5, -g.hero.vel.z * 0.12), 0.45, 0.10, v3(1.0, 0.9, 0.75)) }
+            }
+        }
+        g.hero.bank *= 0.9
+    }
+    let p = Pose.new()
+    let t = g.app.time.to_f32()
+    match g.hero.state {
+        .Walk => { if flat > 0.35 { p.stride(g.hero.phase, flat) } else { p.idle(t) } }
+        .Air | .Toss => p.air(g.hero.vel.y)
+        .Glide => p.glide(t, g.hero.bank)
+    }
+    g.hero.pose.toward(p, 1.0 - (-dt * if g.hero.state == .Walk { 16.0 } else { 9.0 }).exp())
+    g.hero.pose.blink = blink(t, 0.3)
+    g.hero.squash *= (-dt * 9.0).exp()
+    g.hero.open = mixf(g.hero.open, if g.hero.state == .Glide { 1.0 } else { 0.0 }, 1.0 - (-dt * 10.0).exp())
+}
+/// The scarf: six points on a string, pulled by wind and by how fast its owner moves.
+fn Game.fly_scarf(mut g: Game, body: math.Mat4) {
+    let dt = std.f32.min(g.app.dt, 0.033)
+    let t = g.app.time.to_f32()
+    let root = body.transform_point3(v3(0.0, 1.22, 0.10))
+    if g.hero.scarf.len() != 6 { for k in 0..6 {
+        g.hero.scarf.push(root.add(v3(0.1 * k.to_f32(), 0.0, 0.15 * k.to_f32())))
+        g.hero.scarf_v.push(math.Vec3.ZERO)
+    } }
+    g.hero.scarf[0] = root
+    for k in 1u64..6 {
+        let e = k.to_f32()
+        // Air passing by, with a ripple that runs down the cloth.
+        let air = v3(2.9, 0.35, -1.0).scale(1.0 + 0.35 * (t * 0.8).sin()).add(v3((t * 5.0 - e * 0.9).sin() * 0.5, (t * 6.5 - e * 1.1).sin() * 1.1, (t * 4.6 - e * 0.9).cos() * 0.7)).sub(g.hero.vel)
+        let v = g.hero.scarf_v[k].add(air.sub(g.hero.scarf_v[k]).scale(std.f32.min(dt * 5.0, 1.0))).add(v3(0.0, -4.5 * dt, 0.0))
+        let old = g.hero.scarf[k]
+        let p = old.add(v.scale(dt))
+        let from = g.hero.scarf[k - 1]
+        p = from.add(p.sub(from).normalize_or_zero().scale(0.17))
+        g.hero.scarf_v[k] = p.sub(old).scale(1.0 / std.f32.max(dt, 0.001))
+        g.hero.scarf[k] = p
+    }
+}
+
+/// The camera: a slow tour until the first key, then behind the hero.
+fn Game.film(mut g: Game, w: Wish) {
+    let dt = g.app.dt
+    if g.played < 0.0 && w.any && g.born > 0.5 {
+        g.played = 0.0
+        g.blend = 0.0
+        g.yaw = -0.35
+    }
+    let head = g.hero.pos.add(v3(0.0, 1.35, 0.0))
+    if g.played >= 0.0 {
+        g.played += dt
+        g.idle += dt
+        if g.hero.speed > 1.0 && g.idle > 1.2 {
+            let d = (g.hero.yaw - g.yaw + PI).rem_euclid(2.0 * PI) - PI
+            if d.abs() < 2.4 { g.yaw += d * (1.0 - (-dt * if g.hero.state == .Glide { 1.6 } else { 0.9 }).exp()) }
+            g.pitch = mixf(g.pitch, 0.24, 1.0 - (-dt * 0.7).exp())
+        }
+        g.pitch = g.pitch.clamp(-0.35, 1.25)
+        g.blend = std.f32.min(g.blend + dt / 1.4, 1.0)
+        let far = if g.hero.state == .Glide { g.near * 1.45 } else { g.near }
+        let back = v3(g.yaw.sin() * g.pitch.cos(), g.pitch.sin(), g.yaw.cos() * g.pitch.cos())
+        let side = v3(g.yaw.cos(), 0.0, -g.yaw.sin())
+        let want = head.add(back.scale(far)).add(side.scale(0.35))
+        // Never under the grass or inside a hill.
+        if g.world.floor(want.x, want.z, want.y + 4.0) is .Some(y) { if want.y < y + 0.5 { want.y = y + 0.5 } }
+        let look = head.add(v3(0.0, 0.15, 0.0)).add(side.scale(0.35)).sub(back.scale(2.0))
+        let f = (1.0 - (-dt * 14.0).exp()) * smooth(0.0, 1.0, g.blend) + if g.blend >= 1.0 { 0.0 } else { 0.0 }
+        g.eye = g.eye.lerp(want, f)
+        g.look = g.look.lerp(look, f)
+        return
+    }
+    // Shots: from, to, looking from, looking to, seconds.
+    let s: [(f32, f32, f32, f32, f32, f32, f32, f32, f32, f32, f32, f32, f32); 5] = [
+        (-15.0, 2.9, 28.4, -14.2, 2.6, 26.6, -16.0, 3.2, 0.0, -15.6, 3.2, 0.0, 14.0),
+        (-4.0, 2.4, 9.8, 2.8, 2.7, 10.2, 1.0, 1.7, 0.0, 0.0, 1.8, 0.0, 10.0),
+        (-26.0, 13.0, -4.0, -30.0, 15.0, -10.0, -55.0, 8.0, -34.0, -54.0, 7.0, -34.0, 11.0),
+        (52.0, 7.4, 2.0, 57.0, 7.0, 0.5, 60.0, 5.2, -8.0, 61.0, 5.2, -8.0, 11.0),
+        (36.0, 20.0, 34.0, 24.0, 24.0, 42.0, 0.0, 2.0, -12.0, 0.0, 2.0, -14.0, 14.0)]
+    let t = g.app.time.to_f32().rem_euclid(60.0)
+    for e in s {
+        if t <= e.12 {
+            let k = t / e.12
+            g.eye = v3(mixf(e.0, e.3, k), mixf(e.1, e.4, k), mixf(e.2, e.5, k))
+            g.look = v3(mixf(e.6, e.9, k), mixf(e.7, e.10, k), mixf(e.8, e.11, k))
+            return
+        }
+        t -= e.12
+    }
+}
+
+pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat } {
+    if !g.app.begin() { return }
+    let began = rhi.Plat.now_ms()
+    let dt = g.app.dt
+    let building = g.world.build(mut g.paint)
+    // Without a window there is no reason to spread the work.
+    while building && g.app.headless { building = g.world.build(mut g.paint) }
+    if !building && g.born == 0.0 { g.app.time = 0.0 }
+    let w = g.wish()
+    if !building {
+        g.born += dt
+        if g.rung == 100 {
+            g.rung = 0
+            for i in 0..g.world.bells.len() { g.world.bells[i].rung = 60.0 }
+        }
+        g.move_hero(w)
+        g.film(w)
+        g.live(w)
+    }
+    g.sound.tick(g.eye, g.look, dt, building)
+    if g.until >= 0.0 {
+        let left = (g.until - g.hour).rem_euclid(1.0)
+        let go = std.f32.min(left, dt * (0.05 + 0.16 * smooth(0.0, 0.08, left)))
+        g.hour = (g.hour + go).rem_euclid(1.0)
+        if left < 0.002 { g.until = -1.0 }
+    } else if !g.frozen { g.hour = (g.hour + dt / DAY_LENGTH).rem_euclid(1.0) }
+    let m = mood(g.hours, g.hour, g.app.time.to_f32())
+    g.paint.clear()
+    if !building { g.stage(m) }
+    g.send(m)
+    if g.shot is .Some(c) {
+        g.eye = v3(c[0], c[1], c[2])
+        g.look = v3(c[3], c[4], c[5])
+    }
+    let tall = g.app.w < g.app.h
+    let cam = gfx.Camera { eye: g.eye, target: g.look, fov: if tall { 1.15 } else { 0.86 }, near: 0.15 }
+    let env = gfx.Environment { sun_dir: m.dir, sun_color: v3(1.0e-5, 1.0e-5, 1.0e-5), shadow_distance: 125.0, exposure: 1.0 }
+    g.frame.begin(g.app.w, g.app.h, g.app.time, cam, env, [])
+    let c = rhi.Cmd.new()
+    for k in g.frame.shadows() {
+        g.frame.begin_shadow(mut c, k)
+        g.paint.cast(mut c)
+        c.end()
+    }
+    g.frame.begin_opaque(mut c)
+    g.paint.draw(mut c)
+    c.end()
+    g.frame.skip_late(mut c)
+    g.frame.finish(mut c)
+    g.signs(m, building)
+    g.painter.draw(mut g.canvas, mut c, .None)
+    let _ = c.submit()
+    g.cost = g.cost * 0.95 + (rhi.Plat.now_ms() - began) * 0.05
+    g.app.end()
+}
+
+/// The day's colours, the rings of the bells and the nearest lamps.
+fn Game.send(mut g: Game, m: Mood) needs { rhi.Host } {
+    let f = [x for x in m.floats]
+    for v in [g.hero.pos.x, g.hero.pos.y, g.hero.pos.z, 0.0] { f.push(v) }
+    for i in 0u64..8 {
+        let ring: f32 = -50.0
+        for b in g.world.bells { if b.isle == i && b.rung >= 0.0 { ring = b.rung * 13.0 } }
+        if i < g.world.isles.len() { for v in [g.world.isles[i].x, g.world.isles[i].z, g.world.isles[i].r, ring] { f.push(v) } } else { for v in [0.0f32, 0.0, 0.0, -50.0] { f.push(v) } }
+    }
+    let n: u32 = 0
+    let best: Vec<(f32, u64)> = [(g.world.lamps[i].distance_sq(g.eye), i) for i in 0..g.world.lamps.len()]
+    best.sort_by(|a, b| if a.0 < b.0 { .Less } else if a.0 > b.0 { .Greater } else { .Equal })
+    for e in best { if n < 24 {
+        let p = g.world.lamps[e.1]
+        for v in [p.x, p.y, p.z, 8.5, 2.3, 1.10, 0.36, 0.0] { f.push(v) }
+        n += 1
+    } }
+    while f.len() < 280 { f.push(0.0) }
+    f.push(std.f32.from_bits(n))
+    while f.len() < DAY_FLOATS { f.push(0.0) }
+    g.paint.eye = g.eye
+    g.paint.upload(f)
+    g.paint.settled = g.born > 0.5
+}
+
+/// Things that happen: bells, seeds, animals, people, smoke.
+fn Game.live(mut g: Game, w: Wish) needs { rhi.Plat } {
+    let dt = g.app.dt
+    let t = g.app.time.to_f32()
+    for i in 0..g.world.bells.len() {
+        let b = g.world.bells[i]
+        if b.rung >= 0.0 { b.rung += dt }
+        b.speed += (-b.swing * 22.0 - b.speed * 0.55) * dt
+        b.swing += b.speed * dt
+        g.world.bells[i] = b
+        let d = b.at.sub(v3(0.0, 1.9, 0.0)).distance(g.hero.pos)
+        if g.played >= 0.0 && d < 2.5 && (w.use_ || (b.rung < 0.0 && d < 1.7)) { g.ring(i) }
+    }
+    for i in 0..g.world.seeds.len() {
+        let s = g.world.seeds[i]
+        if s.got < 0.0 && g.played >= 0.0 && s.at.distance(g.hero.pos.add(v3(0.0, 0.9, 0.0))) < 1.35 {
+            g.world.seeds[i].got = 0.0
+            g.got += 1
+            g.sound.seed(g.got)
+            if g.got.to_u64() == g.world.seeds.len() { g.tell("Every light seed found. The night will be bright.") }
+        } else if s.got >= 0.0 { g.world.seeds[i].got += dt }
+    }
+    let joy = g.world.bells.len() > 0 && g.world.bells[0].rung >= 0.0
+    g.mill_speed = mixf(g.mill_speed, if joy { 1.5 } else { 0.28 }, 1.0 - (-dt * 0.35).exp())
+    g.mill += g.mill_speed * dt
+    if g.feast >= 0.0 { g.feast += dt }
+    // Smoke from the chimneys, spray where the water meets the stones and the clouds, a wind that can be seen.
+    if g.rnd.next() < dt * 13.0 {
+        let k = (g.rnd.next() * g.world.chimneys.len().to_f32()).to_u64()
+        g.puff(g.world.chimneys[std.num.min(k, g.world.chimneys.len() - 1)], v3(0.55, 0.75, -0.25), 3.4, 0.19, v3(1.0, 0.97, 0.97))
+    }
+    if g.rnd.next() < dt * 34.0 {
+        let e = v3(g.rnd.span(-1.0, 1.0), g.rnd.next(), g.rnd.span(-1.0, 1.0))
+        g.puff(v3(-56.0 + e.x * 1.3, 7.3, -36.2 + e.z * 1.3), v3(e.x * 0.8, 0.9 + e.y, e.z * 0.8), 0.9, 0.12, v3(1.0, 1.0, 1.0))
+    }
+    if g.rnd.next() < dt * 9.0 {
+        let e = v3(g.rnd.span(-1.0, 1.0), g.rnd.next(), g.rnd.span(-1.0, 1.0))
+        g.puff(v3(-43.6 + e.x * 4.0, -34.0, -7.0 + e.z * 4.0), v3(e.x * 1.6, 1.6 + e.y * 1.5, e.z * 1.6), 3.4, 2.1, v3(1.0, 1.0, 1.0))
+    }
+    for l in g.world.lifts { if g.rnd.next() < dt * 9.0 {
+        let a = g.rnd.next() * 6.28
+        g.puff(v3(l.x + a.cos() * l.w * 0.8, l.y + 4.0, l.z + a.sin() * l.w * 0.8), v3(-a.sin() * 2.4, 6.5, a.cos() * 2.4), 3.4, 0.065, v3(1.0, 1.0, 1.0))
+    } }
+    let k: u64 = 0
+    while k < g.puffs.len() {
+        let p = g.puffs[k]
+        p.age += dt
+        p.at = p.at.add(p.vel.scale(dt))
+        p.vel = p.vel.scale((-dt * 0.7).exp())
+        if p.age >= p.life { let _ = g.puffs.swap_remove(k) catch { _ => p } } else {
+            g.puffs[k] = p
+            k += 1
+        }
+    }
+    let hero = g.hero.pos
+    for s in mut g.world.flock {
+        s.goal -= dt
+        if s.goal <= 0.0 {
+            s.goal = 3.0 + 6.0 * s.seed
+            s.seed = (s.seed * 7.13 + 0.317).fract()
+            s.walk = if s.seed > 0.45 { 0.55 } else { 0.0 }
+            s.yaw += (s.seed - 0.5) * 2.4
+        }
+        let (dx, dz) = (s.x - hero.x, s.z - hero.z)
+        let scared = dx * dx + dz * dz < 9.0 && (hero.y - 4.0).abs() < 4.0
+        if scared {
+            s.walk = 2.6
+            s.goal = 0.8
+            s.yaw = std.f32.atan2(-dx, -dz)
+        }
+        // Home is the pasture in the south of the orchard.
+        let (hx, hz) = (61.0 - s.x, -6.0 - s.z)
+        if hx * hx + hz * hz > 30.0 { s.yaw += ((std.f32.atan2(-hx, -hz) - s.yaw + PI).rem_euclid(2.0 * PI) - PI) * std.f32.min(dt * 2.0, 1.0) }
+        s.x -= s.yaw.sin() * s.walk * dt
+        s.z -= s.yaw.cos() * s.walk * dt
+        s.phase += s.walk * dt * 1.6
+    }
+    for i in 0..g.world.folk.len() { g.act(i, t, dt) }
+}
+/// One villager's moment: what they do, and a wave for the hero or for a bell.
+fn Game.act(mut g: Game, i: u64, t0: f32, dt: f32) {
+    let p = Pose.new()
+    let (job, seed, size, along) = (g.world.folk[i].job, g.world.folk[i].seed, g.world.folk[i].size, g.world.folk[i].along)
+    let t = t0 + seed * 13.0
+    let at = g.world.folk[i].at
+    let yaw = g.world.folk[i].yaw
+    let to = g.hero.pos.sub(at)
+    let near = smooth(6.5, 4.0, to.length())
+    let rung: f32 = 99.0
+    for b in g.world.bells { if b.rung >= 0.0 && b.at.distance(at) < 32.0 { rung = b.rung } }
+    let glad = std.f32.max(near * smooth(0.2, 0.6, (t * 0.4).sin().abs()), smooth(1.0, 2.2, rung) * smooth(13.0, 10.0, rung))
+    match job {
+        .Sell => {
+            p.idle(t)
+            let k = smooth(0.1, 0.5, (t * 0.7).sin())
+            p.rot[ARM_L] = p.rot[ARM_L].lerp(v3(1.1, -0.5 + 0.3 * (t * 2.6).sin(), 0.0), k)
+            p.rot[ARM_L + 1].x = mixf(0.3, 0.9 + 0.3 * (t * 2.6).cos(), k)
+            p.rot[ARM_R] = v3(0.65, 0.1, 0.0)
+            p.rot[ARM_R + 1] = v3(0.9 + 0.1 * (t * 1.3).sin(), 0.0, 0.0)
+        }
+        .Sweep => {
+            p.idle(t)
+            let s = (t * 2.4).sin()
+            p.rot[0].x = -0.12
+            p.leg(LEG_L, 0.0, -0.14, 0.0)
+            p.leg(LEG_R, 0.0, 0.16, 0.1)
+            p.rot[1] = v3(-0.12, 0.0, 0.30 * s)
+            p.rot[HEAD] = v3(-0.25, 0.0, -0.1 * s)
+            p.rot[ARM_R] = v3(0.55 + 0.12 * s, -0.15, 0.0)
+            p.rot[ARM_R + 1] = v3(0.7, 0.0, 0.0)
+            p.rot[ARM_L] = v3(1.0 + 0.12 * s, 0.35, 0.0)
+            p.rot[ARM_L + 1] = v3(0.6, 0.0, 0.0)
+            p.rot[HAND] = v3(-1.0, 0.25 * s, 0.0)
+            at = at.add(v3((t * 0.21).sin() * 1.2, 0.0, (t * 0.13).sin() * 0.8))
+        }
+        .Hang | .Pick => {
+            p.idle(t)
+            let k = smooth(-0.3, 0.3, (t * 0.8).sin())
+            p.rot[1].x = mixf(-0.35, 0.10, k)
+            p.rot[HEAD].x = mixf(-0.3, 0.35, k)
+            p.rot[ARM_L] = v3(mixf(0.8, 2.75, k), 0.12, 0.0)
+            p.rot[ARM_L + 1] = v3(0.35 + 0.15 * (t * 5.0).sin() * k, 0.0, 0.0)
+            if job == .Hang {
+                p.rot[ARM_R] = v3(mixf(0.8, 2.75, k), -0.12, 0.0)
+                p.rot[ARM_R + 1] = v3(0.35 - 0.15 * (t * 5.0).sin() * k, 0.0, 0.0)
+            } else {
+                p.rot[ARM_R + 1].x = 0.5
+                p.rot[HAND].x = -0.5
+            }
+            p.hip.y += 0.02 * k
+        }
+        .Herd => {
+            p.idle(t)
+            p.rot[ARM_R] = v3(0.75, 0.25, 0.0)
+            p.rot[ARM_R + 1] = v3(0.55, 0.0, 0.0)
+            p.rot[HAND].x = -1.3
+        }
+        .Fish => {
+            p.sit(t, 1.0)
+            p.rot[ARM_R] = v3(0.85, -0.12, 0.0)
+            p.rot[ARM_R + 1] = v3(0.55 + 0.10 * (t * 1.1).sin(), 0.0, 0.0)
+            p.rot[ARM_L] = v3(0.8, 0.25, 0.0)
+            p.rot[ARM_L + 1] = v3(0.7, 0.0, 0.0)
+        }
+        .Rest => {
+            p.sit(t, 0.15)
+            p.rot[HEAD].x = -0.12 + 0.08 * (t * 0.5).sin()
+            p.rot[ARM_L] = v3(0.45, -0.1, 0.0)
+            p.rot[ARM_L + 1] = v3(0.8, 0.0, 0.0)
+            p.rot[ARM_R] = v3(0.45, 0.1, 0.0)
+            p.rot[ARM_R + 1] = v3(0.8, 0.0, 0.0)
+        }
+        .Fly => {
+            // Runs in wide circles on the meadow with the kite in tow.
+            let v = 2.6 + 0.8 * (t * 0.4).sin()
+            let a = along + v * dt / 3.0
+            g.world.folk[i].along = a
+            at = v3(3.6 + a.cos() * 3.0, 0.0, 15.6 + a.sin() * 2.4)
+            at.y = g.world.isles[VILLAGE].height(at.x, at.z)
+            yaw = std.f32.atan2(a.sin(), -a.cos())
+            p.stride((a * 3.0 / (v * cycle(v)) * 1.25).rem_euclid(1.0), v / size)
+            p.rot[ARM_R] = v3(2.5, 0.2, 0.0)
+            p.rot[ARM_R + 1] = v3(0.2, 0.0, 0.0)
+        }
+        .Carry => {
+            let path = [q for q in g.world.folk[i].path]
+            let n = path.len()
+            let total: f32 = 0.0
+            for k in 0..n { total += path[k].distance(path[(k + 1) % n]) }
+            let d = (along + dt * 1.15 * (1.0 - glad)).rem_euclid(total)
+            g.world.folk[i].along = d
+            let left = d
+            let dir = v3(0.0, 0.0, 1.0)
+            for k in 0..n {
+                let (q, r) = (path[k], path[(k + 1) % n])
+                let l = q.distance(r)
+                if left >= 0.0 && left < l {
+                    let u = left / l
+                    at = v3(mixf(q.x, r.x, u), 0.0, mixf(q.y, r.y, u))
+                    dir = v3(r.x - q.x, 0.0, r.y - q.y)
+                }
+                left -= l
+            }
+            at.y = g.world.isles[VILLAGE].height(at.x, at.z)
+            let want = std.f32.atan2(-dir.x, -dir.z)
+            yaw += ((want - yaw + PI).rem_euclid(2.0 * PI) - PI) * std.f32.min(dt * 4.0, 1.0)
+            if glad < 0.5 { p.stride((d / (1.15 * cycle(1.15))).rem_euclid(1.0), 1.15) } else { p.idle(t) }
+            p.rot[ARM_R] = v3(1.9, 0.5, 0.0)
+            p.rot[ARM_R + 1] = v3(1.9, 0.0, 0.0)
+            p.rot[1].x -= 0.10
+        }
+        .Greet => {
+            p.idle(t)
+            // Hops from foot to foot.
+            let k = smooth(0.2, 0.8, (t * 0.9).sin())
+            at.y += (t * 7.0).sin().abs() * 0.10 * k * (1.7 - size)
+        }
+    }
+    if near > 0.0 && job != .Fly && job != .Carry && job != .Fish {
+        // Heads follow the visitor.
+        let want = std.f32.atan2(-to.x, -to.z)
+        let d = ((want - yaw + PI).rem_euclid(2.0 * PI) - PI).clamp(-1.0, 1.0)
+        p.rot[HEAD].z = mixf(p.rot[HEAD].z, d, near)
+        if job == .Greet { yaw += d * dt * 2.0 }
+    }
+    if job != .Fly && job != .Carry { p.wave(t, glad) }
+    p.blink = blink(t0, seed)
+    g.world.folk[i].joy = glad
+    g.world.folk[i].pose.toward(p, 1.0 - (-dt * 9.0).exp())
+    g.world.folk[i].pose.blink = p.blink
+    g.world.folk[i].now = at
+    g.world.folk[i].yaw = yaw
+}
+
+/// Puts everything that moves into this frame's picture.
+fn Game.stage(mut g: Game, m: Mood) {
+    let t = g.app.time.to_f32()
+    let one = v3(1.0, 1.0, 1.0)
+    let night = m.lamps
+    // The hero.
+    let h = g.hero.pos
+    let body = math.Mat4.from_translation(h.add(v3(0.0, 0.0, 0.0))).mul(math.Mat4.from_rotation_y(g.hero.yaw)).mul(math.Mat4.from_rotation_z(-g.hero.bank * 0.35)).mul(math.Mat4.from_scale(v3(1.0 + g.hero.squash * 0.5, 1.0 - g.hero.squash, 1.0 + g.hero.squash * 0.5)))
+    g.fly_scarf(body)
+    let inv = body.try_inverse() ?? math.Mat4.IDENTITY
+    let local = [inv.transform_point3(p) for p in g.hero.scarf]
+    let at = g.paint.pose(g.hero.pose.solve(local))
+    g.paint.put_as(g.world.hero, body, at, 0.2, one, 0.0)
+    if g.hero.open > 0.03 {
+        let k = g.hero.open
+        g.paint.put(g.world.wing, body.mul(math.Mat4.from_translation(v3(0.0, 1.86, -0.62))).mul(math.Mat4.from_rotation_z(-g.hero.bank * 0.25)).mul(math.Mat4.from_scale(v3(k, 0.3 + 0.7 * k, k))), 0.3)
+    }
+    // Everyone else.
+    for i in 0..g.world.folk.len() {
+        let f = g.world.folk[i]
+        let at = f.now
+        let j = g.paint.pose(f.pose.solve([]))
+        g.paint.put_as(f.form, turned(at, f.yaw, f.size), j, f.seed, one, 0.0)
+        if f.job == .Fly {
+            let top = at.add(v3(2.6 + 0.7 * (t * 0.9).sin(), 7.4 + 0.6 * (t * 1.3).sin(), -2.2 + 0.7 * (t * 0.7).cos()))
+            g.paint.put(g.world.kite, turned(top, 0.6 + 0.3 * (t * 0.8).sin(), 0.8).mul(math.Mat4.from_rotation_x(-0.5)).mul(math.Mat4.from_rotation_z(0.25 * (t * 1.7).sin())), 0.6)
+        }
+    }
+    for s in g.world.flock {
+        let y = g.world.isles[ORCHARD].height(s.x, s.z)
+        let eat = if s.walk == 0.0 { 0.95 + 0.06 * (t * 5.0 + s.seed * 20.0).sin() } else { 0.0 }
+        let leg = (s.phase * 6.28).sin() * std.f32.min(s.walk, 1.0) * 0.55
+        let js: Vec<math.Mat4> = [math.Mat4.IDENTITY]
+        let neck = v3(0.0, 0.84, -0.36)
+        js.push(math.Mat4.from_translation(neck).mul(math.Mat4.from_rotation_x(-eat)).mul(math.Mat4.from_translation(neck.neg())))
+        for k in 0..4 {
+            let p = v3(0.0, 0.42, if k < 2 { -0.25 } else { 0.30 })
+            js.push(math.Mat4.from_translation(p).mul(math.Mat4.from_rotation_x(if k == 0 || k == 3 { leg } else { -leg })).mul(math.Mat4.from_translation(p.neg())))
+        }
+        let j = g.paint.pose(js)
+        let hop = if s.walk > 1.0 { (s.phase * 6.28).sin().abs() * 0.12 } else { 0.0 }
+        g.paint.put_as(g.world.sheep, turned(v3(s.x, y + hop, s.z), s.yaw, 0.9 + 0.2 * s.seed * 0.5), j, s.seed, one, 0.0)
+    }
+    // Two flocks of birds on wide circles.
+    for k in 0..16 {
+        let e = k.to_f32()
+        let (cx, cy, cz, r, v) = if k < 9 { (0.0f32, 16.0f32, -14.0f32, 30.0f32, 0.17f32) } else { (-48.0f32, 21.0f32, -36.0f32, 17.0f32, -0.24f32) }
+        let a = t * v + (e % 9.0) * 0.10 * if v > 0.0 { -1.0 } else { 1.0 } + (e * 1.7).sin() * 0.05
+        let rr = r + ((e * 2.3).sin()) * 2.6
+        let p = v3(cx + a.cos() * rr, cy + (e * 1.3).sin() * 1.5 + (t * 0.6 + e).sin() * 0.7, cz + a.sin() * rr)
+        let yaw = if v > 0.0 { -a + PI } else { -a }
+        let flap = (t * 7.5 + e * 1.9).sin() * smooth(-0.4, 0.5, (t * 0.7 + e * 0.8).sin()) * 0.75 + 0.12
+        let lay = math.Mat4.from_rotation_x(-PI * 0.5)
+        let j = g.paint.pose([lay, lay.mul(math.Mat4.from_rotation_y(-flap)), lay.mul(math.Mat4.from_rotation_y(flap))])
+        g.paint.put_as(g.world.bird, turned(p, yaw, 1.0).mul(math.Mat4.from_rotation_z(if v > 0.0 { 0.35 } else { -0.35 })), j, 0.0, one, 0.0)
+    }
+    g.paint.put(g.world.sails, math.Mat4.from_translation(g.world.mill).mul(math.Mat4.from_rotation_y(g.world.mill_yaw)).mul(math.Mat4.from_rotation_x(-0.06)).mul(math.Mat4.from_rotation_z(-g.mill)), 0.2)
+    for b in g.world.bells {
+        g.paint.put(g.world.bell, math.Mat4.from_translation(b.at).mul(math.Mat4.from_rotation_y(b.yaw)).mul(math.Mat4.from_rotation_x(b.swing)), 0.1)
+        if b.rung < 0.0 { g.paint.dot(b.at.sub(v3(0.0, 0.5, 0.0)), 1.1 + 0.15 * (t * 2.0).sin(), v3(0.35, 0.24, 0.08)) }
+    }
+    for s in g.world.seeds {
+        let k = if s.got < 0.0 { 1.0 } else { 1.0 - s.got * 2.2 }
+        if k <= 0.0 { continue }
+        let to = if s.got < 0.0 { s.at.add(v3(0.0, 0.12 * (t * 1.7 + s.at.x).sin(), 0.0)) } else { s.at.lerp(h.add(v3(0.0, 1.2, 0.0)), smooth(0.0, 0.45, s.got)) }
+        g.paint.put(g.world.seed, turned(to, t * 0.8 + s.at.x, k), 0.1)
+        g.paint.dot(to, 0.62 * k, v3(0.50, 0.32, 0.10).scale(0.55 + 0.45 * night))
+    }
+    for p in g.puffs {
+        let k = p.age / p.life
+        let s = p.size * smooth(0.0, 0.25, k) * (1.0 + k * 1.2) * (1.0 - smooth(0.6, 1.0, k))
+        // What rises fast is drawn long, as a streak of wind.
+        let m = turned(p.at, p.life * 40.0 + p.age * 0.4, s)
+        let shape = if p.size < 0.066 { m.mul(math.Mat4.from_scale(v3(0.35, 7.0, 0.35))) } else { m }
+        g.paint.put_as(g.world.puff, shape, -1.0, 0.0, p.tint, 0.22 * (1.0 - night * 0.85))
+    }
+    // Petals and leaves on the wind over the village.
+    for k in 0..90 {
+        let e = k.to_f32()
+        let along = (t * (0.9 + 0.5 * (e * 0.37).fract()) + e * 7.7).rem_euclid(56.0) - 28.0
+        let p = v3(along, 0.0, (e * 13.7).rem_euclid(50.0) - 25.0 + 1.5 * (t * 0.7 + e).sin())
+        p.y = 0.7 + 4.5 * (e * 0.618).fract() + 0.8 * (t * 1.1 + e * 2.0).sin() - along * 0.04
+        g.paint.put(g.world.petal, turned(p, t * 1.3 + e, 1.0 - smooth(23.0, 28.0, along.abs())).mul(math.Mat4.from_rotation_x(t * 2.1 + e * 1.3)), 0.5)
+    }
+    // Ships of the air on their rounds.
+    for k in 0u64..2 {
+        let e = k.to_f32()
+        let a = t * (0.020 - 0.006 * e) + 3.95 + e * 1.35
+        let r = 82.0 + e * 62.0
+        let p = v3(a.cos() * r + 6.0, 27.0 + e * 12.0 + (t * 0.4 + e).sin() * 0.8, a.sin() * r - 20.0)
+        let at = turned(p, -a + PI, 1.0 + e * 0.5).mul(math.Mat4.from_rotation_z(0.03 * (t * 0.5).sin()))
+        g.paint.put(g.world.ship[k], at, 0.5)
+        g.paint.put(g.world.prop, at.mul(math.Mat4.from_translation(v3(0.0, -3.9, 3.05))).mul(math.Mat4.from_rotation_z(t * 9.0)), 0.0)
+        if night > 0.1 { g.paint.dot(at.transform_point3(v3(0.0, -3.2, 0.4)), 4.0, v3(0.9, 0.5, 0.18).scale(night)) }
+        let q = v3(-70.0 + e * 150.0 + (t * 0.03 + e).sin() * 9.0, 24.0 + e * 9.0 + (t * 0.23 + e * 2.0).sin() * 2.0, -105.0 + e * 36.0)
+        g.paint.put(g.world.balloon[k], turned(q, t * 0.05, 1.5), 0.4)
+        if night > 0.1 { g.paint.dot(q.add(v3(0.0, -4.0, 0.0)), 5.5, v3(0.9, 0.45, 0.15).scale(night * (0.8 + 0.2 * (t * 9.0 + e).sin()))) }
+    }
+    if night > 0.05 {
+        for p in g.world.lamps { g.paint.dot(p, 0.95, v3(0.62, 0.32, 0.10).scale(night)) }
+        // Fireflies over the grass.
+        for k in 0..46 {
+            let e = k.to_f32()
+            let i = [VILLAGE, VILLAGE, ORCHARD, FALLS][k % 4]
+            let a = e * 2.4
+            let r = g.world.isles[i].r * 0.9 * ((e * 0.618).fract()).sqrt()
+            let (x, z) = (g.world.isles[i].x + a.cos() * r + (t * 0.31 + e).sin() * 1.4, g.world.isles[i].z + a.sin() * r + (t * 0.27 + e * 1.3).cos() * 1.4)
+            let blink = smooth(0.2, 0.9, (t * 1.1 + e * 2.1).sin())
+            g.paint.dot(v3(x, g.world.isles[i].height(x, z) + 0.8 + 0.5 * (t * 0.6 + e * 0.7).sin(), z), 0.15, v3(0.75, 1.0, 0.25).scale(blink * night * 1.3))
+        }
+        // The far light sweeps round.
+        let b = g.world.beacon.add(v3(0.25, 10.1, 0.0))
+        g.paint.dot(b, 7.0, v3(1.0, 0.62, 0.25).scale(night * (0.35 + 0.65 * smooth(0.6, 1.0, (t * 0.7).sin()))))
+    }
+    if g.feast >= 0.0 { for k in 0..70 {
+        // Paper lanterns rise from all over the village.
+        let e = k.to_f32()
+        let age = (g.feast - 2.0 - e * 0.35)
+        if age < 0.0 { continue }
+        let a = e * 2.4
+        let r = 3.0 + 21.0 * (e * 0.618).fract().sqrt()
+        let y = (age * (0.9 + 0.35 * (e * 0.37).fract())).rem_euclid(75.0)
+        let p = v3(a.cos() * r + y * 0.35 + (t * 0.5 + e).sin() * 0.6, 1.0 + y, a.sin() * r - y * 0.12 + (t * 0.4 + e * 2.0).cos() * 0.6)
+        let s = smooth(0.0, 2.0, y) * smooth(75.0, 60.0, y)
+        g.paint.put(g.world.glim, turned(p, e, s * 0.95), 0.0)
+        g.paint.dot(p, 1.6 * s, v3(0.75, 0.36, 0.10))
+    } }
+}
+
+/// The few words and signs on top of the picture.
+fn Game.signs(mut g: Game, m: Mood, building: bool) {
+    let (w, h) = (g.app.w.to_f32(), g.app.h.to_f32())
+    let u = std.f32.min(h / 720.0, w / 430.0)
+    g.canvas.begin(w, h)
+    let cream = ui.rgb(0xfff4e0)
+    let ink = ui.rgb(0x4a2f5a)
+    if g.shot is .Some(_) { return }
+    let veil = if building { 1.0 } else { 1.0 - smooth(0.0, 0.9, g.born) }
+    if veil > 0.0 && !g.app.headless {
+        // While the islands are being built: the sun rising over a ridge of flat clouds.
+        let done = g.world.step.to_f32() / PIECES.to_f32()
+        g.canvas.rect(ui.Rect { x: 0.0, y: 0.0, w, h }, ui.Paint { fill: ui.rgba(0xf3b9a4, veil), fill2: .Some(ui.rgba(0xffdfa8, veil)) })
+        g.canvas.circle(w * 0.5, h * (0.66 - 0.20 * done), h * 0.09, ui.Paint { fill: ui.rgba(0xfff3cf, veil) })
+        for l in [(0.66f32, 0xf2bfb0u32, 0.0f32), (0.77, 0xddaec6, 1.7), (0.89, 0xb993c8, 4.1)] {
+            for k in 0..13 {
+                let e = k.to_f32()
+                g.canvas.circle(w * ((e + (l.2 * 2.0).sin() * 0.5 + (l.0 - 0.6) * done) / 12.0), h * (l.0 + 0.018 * (e * 2.1 + l.2).sin()), h * (0.085 + 0.035 * (e * 1.9 + l.2).cos()), ui.Paint { fill: ui.rgba(l.1, veil) })
+            }
+            g.canvas.rect(ui.Rect { x: 0.0, y: h * (l.0 - 0.012), w, h: h * (1.02 - l.0) }, ui.Paint { fill: ui.rgba(l.1, veil) })
+        }
+    }
+    if building || g.born < 0.2 { return }
+    if g.played < 0.0 {
+        let k = smooth(0.8, 2.2, g.born)
+        let text = if g.touch { "Touch to play" } else { "W A S D to run     Space to jump, hold to glide     T for the next hour" }
+        g.canvas.text(text, w * 0.05, h - 54.0 * u, ui.TextStyle { size: 18.0 * u, color: cream.alpha(k), align: .Center, glow: 0.9, glow_color: ink.alpha(k) }, w * 0.9)
+        return
+    }
+    // Bells and seeds.
+    for i in 0u64..4 {
+        let (x, y) = (34.0 * u + i.to_f32() * 34.0 * u, 36.0 * u)
+        let on = i < g.world.bells.len() && g.world.bells[i].rung >= 0.0
+        let c = if on { ui.rgb(0xffcf5a) } else { cream.alpha(0.45) }
+        g.canvas.polygon([x - 10.0 * u, y + 8.0 * u, x - 6.5 * u, y + 2.0 * u, x - 5.5 * u, y - 6.0 * u, x, y - 10.0 * u, x + 5.5 * u, y - 6.0 * u, x + 6.5 * u, y + 2.0 * u, x + 10.0 * u, y + 8.0 * u], ui.Paint { fill: c })
+        g.canvas.circle(x, y + 10.5 * u, 2.6 * u, ui.Paint { fill: c })
+    }
+    g.canvas.text("${g.got}", 184.0 * u, 26.0 * u, ui.TextStyle { size: 17.0 * u, color: cream, glow: 0.5, glow_color: ink.alpha(0.6) }, 100.0 * u)
+    g.canvas.circle(172.0 * u, 37.0 * u, 4.5 * u, ui.Paint { fill: ui.rgb(0xffe08a) })
+    if g.say_t > 0.0 {
+        g.say_t -= g.app.dt
+        let k = smooth(0.0, 0.6, g.say_t) * smooth(5.0, 4.6, g.say_t)
+        g.canvas.text(g.say, w * 0.05, h * 0.80, ui.TextStyle { size: 23.0 * u, color: cream.alpha(k), align: .Center, glow: 0.6, glow_color: ink.alpha(0.75 * k) }, w * 0.9)
+    } else if g.played < 9.0 {
+        let k = smooth(9.0, 8.0, g.played)
+        let text = if g.touch { "Left thumb runs. Right thumb looks; tap to jump, hold to glide." } else { "Find the four bells. Hold Space in the air to glide. Drag to look around." }
+        g.canvas.text(text, w * 0.05, h - 54.0 * u, ui.TextStyle { size: 18.0 * u, color: cream.alpha(k), align: .Center, glow: 0.9, glow_color: ink.alpha(k) }, w * 0.9)
+    }
+}
+
+pub fn main() -> u8 {
+    provide { rhi.Host, rhi.Plat } {
+        let g = init()
+        while !g.app.quit { frame(mut g) }
+        let sum: u32 = 0
+        for f in g.paint.forms { sum += f.verts / 3 * f.n }
+        app.log("triangles ${sum}, joints ${g.paint.bones.len() / 12}, cpu ms ${g.cost}, gpu ms ${gfx.gpu_ms()}: opaque ${rhi.timing(1)} near shadows ${rhi.timing(31)} + ${rhi.timing(32)} ao ${rhi.timing(26)} bloom ${rhi.timing(28)}")
+        0
+    }
+}
+@export("bones_start") pub fn web_start() -> u64 { provide { rhi.Host, rhi.Plat } { std.hot.box_new(init()) } }
+@export("bones_frame") pub fn web_frame(h: u64) {
+    provide { rhi.Host, rhi.Plat } {
+        let g: Game = std.hot.box_take(h)
+        frame(mut g)
+        std.hot.box_put(h, move g)
+    }
+}

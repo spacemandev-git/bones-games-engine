@@ -7,6 +7,7 @@ let f = gfx.Frame.new()
 let b = gfx.Batch.new(f)
 let ball = b.add_mesh(geo.sphere(0.5, 48), geo.Material { metal: 0.8, rough: 0.4, clearcoat: 1.0 })  // car paint
 let crowd = b.place(tree, matrices, [])                       // stays on the GPU until b.unplace(crowd)
+b.remove(ball)                                               // gives its mesh, material and textures back; for models made while the game runs
 
 b.clear(); b.push(ball, m); b.push_skinned(who, m, joints); b.upload()
 f.begin(w, h, time, camera, env, lights)
@@ -20,11 +21,12 @@ f.finish(mut c); let _ = c.submit()
 - **Shadows**: loop over `f.shadows()`, which adds lamp shadows and redraws far cascades every 2nd and 4th frame. The older `0..gfx.CASCADES` still works, without lamp shadows.
 - **Lights**: up to 4096 point and spot lights in 32 x 18 x 24 cells; the 2 points and 12 spots that matter most cast shadows (`Light.shadow` opts out).
 - **Materials** (`geo.Material`): colour, normal, ORM and emissive maps, cut-outs, blending, clearcoat with flakes over metal, sheen, translucency, glass. Glass and blended parts are sorted. `env.wetness` wets everything.
-- **Sky**: `f.set_sky(gfx.Sky { wgsl: "fn sky(d: vec3f) -> vec3f {...}", layout, group, every })` replaces it. It is captured for reflections and ambient light when it changes; `f.refresh_sky()` forces that. `f.set_gi(view)` binds a volume at `bones_gi`.
+- **Sky**: `f.set_sky(gfx.Sky { wgsl: "fn sky(d: vec3f) -> vec3f {...}", layout, group, every })` replaces it. It is captured for reflections and ambient light when it changes; `f.refresh_sky()` forces that. `gfx.SKY_PAINTED` is a ready one with soft clouds, for games without a sky system. `f.set_gi(view)` binds a volume at `bones_gi`.
 - **Picture**: `f.post` has exposure, local exposure, bloom, grade, vignette, grain, AO, `aperture`/`focus`, `motion_blur`, FXAA, sharpen, `scale`, and `target_ms` for dynamic resolution. The defaults are meant to look good.
 - **Your own effect**: `f.add_effect("fn effect(uv: vec2f, color: vec3f) -> vec3f {...}", hdr)`, then `f.set_effect(id, on, params)`.
 - **Culling for your own draws**: `gfx.view_of(c)` in any pass gives a `View`; ask `view.sees(centre, radius)`.
 - Timer slots 1..3 and 24..32 are taken; 4..23 are free.
+- **Call `bones_light` once in a shader.** Branches should fill in the surface and meet at one call. A large shader with a second call ran ten times slower on Apple GPUs, for every pixel, even where the second was never reached.
 
 ## Numbers
 

@@ -1,0 +1,162 @@
+/// The shape of the land: a winding path, the valley it runs through, the mountains round it, and stones.
+namespace stage
+
+fn v3(x: f32, y: f32, z: f32) -> math.Vec3 { math.Vec3.new(x, y, z) }
+fn lerp(a: f32, b: f32, t: f32) -> f32 { a + (b - a) * t }
+fn smooth(a: f32, b: f32, x: f32) -> f32 { std.f32.smoothstep(a, b, x) }
+
+@overflow(wrap) fn hash(x: i32, z: i32, seed: u32) -> f32 {
+    let h = rhi.i32_bits(x) * 0x9E3779B1u32 ^ rhi.i32_bits(z) * 0x85EBCA77u32 ^ seed * 0xC2B2AE3Du32
+    h = (h ^ h >> 15) * 0x2C1B3C6Du32
+    h = (h ^ h >> 12) * 0x297A2D39u32
+    ((h ^ h >> 15) >> 8).to_f32() / 16777216.0
+}
+/// Smooth random heights, 0..1, one hill per unit.
+fn noise(x: f32, z: f32, seed: u32) -> f32 {
+    let (fx, fz) = (x.floor(), z.floor())
+    let (i, j) = (fx.to_i32(), fz.to_i32())
+    let (u, v) = (x - fx, z - fz)
+    let (s, t) = (u * u * (3.0 - 2.0 * u), v * v * (3.0 - 2.0 * v))
+    lerp(lerp(hash(i, j, seed), hash(i + 1, j, seed), s), lerp(hash(i, j + 1, seed), hash(i + 1, j + 1, seed), s), t)
+}
+
+/// A smooth curve through the points, as short straight pieces.
+fn curve(points: [(f32, f32)]) -> Vec<(f32, f32)> {
+    let out: Vec<(f32, f32)> = []
+    let n = points.len()
+    if n < 2 { return [p for p in points] }
+    for k in 0..n - 1 {
+        let (b, c) = (points[k], points[k + 1])
+        let a = if k > 0 { points[k - 1] } else { b }
+        let d = if k + 2 < n { points[k + 2] } else { c }
+        for s in 0..6u32 {
+            let t = s.to_f32() / 6.0
+            let (t2, t3) = (t * t, t * t * t)
+            let (wa, wb, wc, wd) = (-0.5 * t3 + t2 - 0.5 * t, 1.5 * t3 - 2.5 * t2 + 1.0, -1.5 * t3 + 2.0 * t2 + 0.5 * t, 0.5 * t3 - 0.5 * t2)
+            out.push((a.0 * wa + b.0 * wb + c.0 * wc + d.0 * wd, a.1 * wa + b.1 * wb + c.1 * wc + d.1 * wd))
+        }
+    }
+    out.push(points[n - 1])
+    out
+}
+/// The nearest place on the curve, and how far it is.
+fn nearest(way: [(f32, f32)], x: f32, z: f32) -> (f32, f32, f32) {
+    let best = (x, z, 1.0e12f32)
+    for k in 1..way.len() {
+        let (a, b) = (way[k - 1], way[k])
+        // Most pieces are further away along one axis alone.
+        let ez = std.f32.max(std.f32.min(a.1, b.1) - z, z - std.f32.max(a.1, b.1))
+        if ez > 0.0 && ez * ez >= best.2 { continue }
+        let (dx, dz) = (b.0 - a.0, b.1 - a.1)
+        let t = (((x - a.0) * dx + (z - a.1) * dz) / std.f32.max(dx * dx + dz * dz, 1.0e-6)).clamp(0.0, 1.0)
+        let (px, pz) = (a.0 + dx * t, a.1 + dz * t)
+        let d = (x - px) * (x - px) + (z - pz) * (z - pz)
+        if d < best.2 { best = (px, pz, d) }
+    }
+    (best.0, best.1, best.2.sqrt())
+}
+
+/// Rolling meadow before the path is cut into it.
+fn Scene.rolling(s: Scene, x: f32, z: f32) -> f32 {
+    s.hills * ((noise(x / 46.0, z / 46.0, s.seed) - 0.5) * 1.7 + (noise(x / 17.0, z / 17.0, s.seed + 1) - 0.5) * 0.42)
+}
+/// The ground at a place: level along the path, higher the further from it.
+fn Scene.shape(s: Scene, way: [(f32, f32)], x: f32, z: f32) -> f32 {
+    let (px, pz, d) = nearest(way, x, z)
+    let h = s.rolling(x, z)
+    if d < 9.0 { h = lerp(h, s.rolling(px, pz), smooth(9.0, 1.0, d)) }
+    let bank = if d < 16.0 { 0.0 } else { smooth(16.0, 150.0, d) * s.hills * 4.2 * (0.55 + 0.9 * noise(x / 70.0, z / 70.0, s.seed + 5)) }
+    h + bank - 0.10 * smooth(1.5, 0.5, d)
+}
+
+/// Height of the country beyond the meadow: foothills, then peaks, the tallest where -Z points.
+fn Scene.far_height(s: Scene, x: f32, z: f32) -> f32 {
+    let r = std.f32.hypot(x, z)
+    let front = 0.62 + 0.38 * -z / r
+    // Bend the pattern so that ridges wander.
+    let (wx, wz) = (x + (noise(x / 700.0, z / 700.0, s.seed + 11) - 0.5) * 520.0, z + (noise(x / 700.0, z / 700.0, s.seed + 12) - 0.5) * 520.0)
+    let (ridges, amp, size, keep) = (0.0f32, 0.56f32, 1900.0f32, 1.0f32)
+    for o in 0..6u32 {
+        let k = 1.0 - (noise(wx / size, wz / size, s.seed + 20 + o) * 2.0 - 1.0).abs()
+        ridges += k * k * amp * keep
+        keep = (k * 1.25).clamp(0.0, 1.0)
+        amp *= 0.5
+        size *= 0.47
+    }
+    let foot = smooth(260.0, 1500.0, r) * (10.0 + 130.0 * noise(x / 420.0, z / 420.0, s.seed + 13))
+    foot * front + smooth(1100.0, 4600.0, r) * ridges.pow(1.35) * 1250.0 * s.mountains * front
+}
+
+const RINGS: u32 = 88
+const SPOKES: u32 = 560
+/// The far country as one ring of triangles, finer near the meadow. `rim` is the meadow's own height.
+fn far_mesh(s: Scene, half: f32, rim: |f32, f32| -> f32 from {}) -> geo.Mesh {
+    let m = geo.Mesh {}
+    let first = half * 0.93
+    for j in 0..RINGS {
+        let r = first * (9000.0 / first).pow(j.to_f32() / (RINGS - 1).to_f32())
+        for i in 0..SPOKES {
+            let a = i.to_f32() / SPOKES.to_f32() * std.f32.TAU
+            let (x, z) = (a.sin() * r, -a.cos() * r)
+            let y = s.far_height(x, z) + rim(x, z) * smooth(first * 3.5, first, r) - 0.5
+            let _ = m.add(v3(x, y, z), math.Vec3.Y, 0.0, 0.0)
+        }
+    }
+    for j in 0..RINGS - 1 { for i in 0..SPOKES {
+        let (a, b) = (j * SPOKES + i, j * SPOKES + (i + 1) % SPOKES)
+        m.tri(a, b, a + SPOKES)
+        m.tri(b, b + SPOKES, a + SPOKES)
+    } }
+    m.smooth_normals()
+    m
+}
+
+/// A chiselled stone about two metres across, standing on y = 0, mossy on top.
+fn stone(seed: u32) -> geo.Mesh {
+    let ball = geo.sphere(1.0, 26)
+    let p: Vec<math.Vec3> = [ball.at(i) for i in 0..ball.vertex_count()]
+    let size = v3(1.0, 0.62 + 0.3 * hash(1, 0, seed), 0.72 + 0.2 * hash(2, 0, seed))
+    for i in 0..p.len() {
+        let q = p[i]
+        for k in 0..15i32 {
+            // Cut the ball with planes that face every way.
+            let y = 1.0 - (k.to_f32() + 0.5) / 7.5
+            let a = k.to_f32() * 2.39996 + hash(k, 3, seed) * 1.4
+            let r = (1.0 - y * y).sqrt()
+            let n = v3(a.cos() * r, y, a.sin() * r)
+            let over = q.dot(n) - (0.62 + 0.26 * hash(k, 4, seed))
+            if over > 0.0 { q = q.sub(n.scale(over)) }
+        }
+        p[i] = v3(q.x * size.x, q.y * size.y + 0.36, q.z * size.z)
+    }
+    let m = geo.Mesh {}
+    for t in 0..ball.triangle_count() {
+        let (a, b, c) = (p[ball.idx[t * 3].to_u64()], p[ball.idx[t * 3 + 1].to_u64()], p[ball.idx[t * 3 + 2].to_u64()])
+        let n = b.sub(a).cross(c.sub(a)).normalize_or_zero()
+        if n.dot(n) < 0.5 { continue }
+        let i = m.add(a, n, 0.0, 0.0)
+        let _ = m.add(b, n, 0.0, 0.0)
+        let _ = m.add(c, n, 0.0, 0.0)
+        m.tri(i, i + 1, i + 2)
+        for q in [a, b, c] {
+            let moss = smooth(0.45, 0.8, n.y + (noise(q.x * 3.0, q.z * 3.0, seed) - 0.5) * 0.7)
+            let shade = 0.55 + 0.45 * smooth(-0.1, 0.8, q.y)
+            for f in [lerp(1.0, 0.55, moss) * shade, lerp(0.97, 0.82, moss) * shade, lerp(0.93, 0.22, moss) * shade, 1.0f32] { m.color.push(f) }
+        }
+    }
+    m
+}
+test "the path is easy to walk and the land is the same every time" {
+    let s = Scene { path: [(-10.0, 60.0), (4.0, 10.0), (-6.0, -60.0)] }
+    let way = curve(s.path)
+    for i in 1..way.len() {
+        let (a, b) = (way[i - 1], way[i])
+        let (x, z) = (b.0 - a.0, b.1 - a.1)
+        let l = std.f32.max(std.f32.hypot(x, z), 0.01)
+        let h = s.shape(way, b.0, b.1)
+        assert (h - s.shape(way, a.0, a.1)).abs() < 0.5 * l + 0.05
+        // Level from side to side.
+        assert (h - s.shape(way, b.0 + z / l * 0.6, b.1 - x / l * 0.6)).abs() < 0.25
+        assert h == s.shape(way, b.0, b.1)
+    }
+}

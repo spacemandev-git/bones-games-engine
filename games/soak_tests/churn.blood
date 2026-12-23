@@ -1,0 +1,69 @@
+namespace soak_tests
+
+struct Dice { state: u32 = 7 }
+fn Dice.next(mut d: Dice) -> f32 {
+    d.state = mix(d.state)
+    (d.state >> 8).to_f32() / 16777216.0
+}
+@overflow(wrap) fn mix(x: u32) -> u32 {
+    let a = x * 1664525 + 1013904223
+    let b = (a ^ (a >> 15)) * 2246822519
+    b ^ (b >> 13)
+}
+
+test "boxes of every size fall, rest and vanish" {
+    provide { std.tasks.PoolTasks } {
+        let w = phys.World.new()
+        let floor = w.box(math.Vec3.new(60.0, 1.0, 60.0))
+        let _ = w.add(phys.BodyDesc { shape: floor, kind: .Static, pos: math.Vec3.new(0.0, -0.5, 0.0) })
+        let (live, d): (Vec<u32>, Dice) = ([], Dice {})
+        for _ in 0..600u32 {
+            for _ in 0..10u32 {
+                let shape = w.box(math.Vec3.new(0.2 + d.next(), 0.2 + d.next(), 0.2 + d.next()))
+                live.push(w.add(phys.BodyDesc { shape, pos: math.Vec3.new(d.next() * 20.0 - 10.0, 1.0 + d.next() * 6.0, d.next() * 20.0 - 10.0) }))
+            }
+            while live.len() > 200 { w.remove(live.swap_remove((d.next() * live.len().to_f32()).to_u64()) catch { NotFound {} => 0 }) }
+            w.step()
+        }
+        for b in live {
+            assert w.position(b).is_finite()
+            w.remove(b)
+        }
+        assert w.len() < 260
+        w.step()
+        assert w.stats.pairs == 0
+    }
+}
+test "thousands of sounds start and stop" {
+    let m = mixer.Mixer.new()
+    let shot = m.add_recipe(mixer.Sfx.preset("fire", 1) ?? mixer.Recipe {})
+    let (out, d): (Vec<f32>, Dice) = (Vec.filled(1600, 0.0f32), Dice {})
+    for _ in 0..400u32 {
+        for _ in 0..10u32 {
+            let v = m.play(shot, mixer.Play { looped: d.next() < 0.3, place: .Some(mixer.Place { pos: math.Vec3.new(d.next() * 40.0 - 20.0, 0.0, d.next() * 40.0) }) })
+            if d.next() < 0.5 { m.stop(v, d.next() * 0.3) }
+        }
+        m.render(mut out)
+        for x in out { assert x.is_finite() && x.abs() < 1.2 }
+    }
+    m.stop_all(0.05)
+    for _ in 0..60u32 { m.render(mut out) }
+    for x in out { assert x.abs() < 0.0001 }
+}
+test "a server forgets what was taken away" {
+    let s = net.Server.new(net.ServerDesc { fields: 4 })
+    let (live, d): (Vec<u32>, Dice) = ([], Dice {})
+    let largest: u64 = 0
+    for t in 1..=4000u32 {
+        s.tick = t
+        s.put(t, 0, 0, d.next() * 60.0, d.next() * 60.0, [t.to_i32(), 1, 2, 3])
+        live.push(t)
+        while live.len() > 50 { s.remove(live.swap_remove((d.next() * live.len().to_f32()).to_u64()) catch { NotFound {} => 0 }) }
+        assert s.count() == live.len()
+        s.look(1, 30.0, 30.0)
+        largest = std.num.max(largest, s.snapshot(1).len())
+    }
+    assert largest <= 1200
+    for id in live { s.remove(id) }
+    assert s.count() == 0
+}

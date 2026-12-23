@@ -39,6 +39,7 @@ pub struct Scene {
     node_cap: u64 = 0
     tri_cap: u64 = 0
     dirty: bool = true
+    moved: bool = true
     pub full: bool = false
 }
 
@@ -84,13 +85,12 @@ fn brightness(e: u32) -> f32 {
     if e == 0 { return 0.0 }
     ((e & 255).to_f32() * 0.3 + (e >> 8 & 255).to_f32() * 0.5 + (e >> 16 & 255).to_f32() * 0.2) / 255.0 * 2.0f32.pow((e >> 24).to_f32() - 128.0)
 }
-fn linear(x: f32) -> f32 { if x <= 0.04045 { x / 12.92 } else { ((x + 0.055) / 1.055).pow(2.4) } }
 fn texel(t: geo.Image, u: f32, v: f32) -> math.Vec3 {
     let x = ((u - u.floor()) * t.w.to_f32()).to_u64() % t.w.to_u64()
     let y = ((v - v.floor()) * t.h.to_f32()).to_u64() % t.h.to_u64()
     let i = (y * t.w.to_u64() + x) * 4
     let c = math.Vec3.new(t.pixels[i].to_f32() / 255.0, t.pixels[i + 1].to_f32() / 255.0, t.pixels[i + 2].to_f32() / 255.0)
-    if t.srgb { math.Vec3.new(linear(c.x), linear(c.y), linear(c.z)) } else { c }
+    if t.srgb { math.Vec3.new(geo.from_srgb(c.x), geo.from_srgb(c.y), geo.from_srgb(c.z)) } else { c }
 }
 
 /// Adds a model and builds its BVH; returns its handle. Blended materials are left out: rays pass through glass.
@@ -205,7 +205,10 @@ fn average(t: geo.Image, g: geo.Mesh, i: [u64]) -> math.Vec3 {
     sum.scale(1.0 / 16.0)
 }
 
-pub fn Scene.clear(mut s: Scene) { s.items.clear() }
+pub fn Scene.clear(mut s: Scene) {
+    s.items.clear()
+    s.moved = true
+}
 pub fn Scene.instances(s: Scene) -> u32 { s.items.len().to_u32() }
 /// `lamp` marks the visible body of a light: seen by rays, but it does not block light.
 pub fn Scene.push(mut s: Scene, model: u32, m: math.Mat4, tint: math.Vec3, lamp: bool) {
@@ -213,9 +216,12 @@ pub fn Scene.push(mut s: Scene, model: u32, m: math.Mat4, tint: math.Vec3, lamp:
     s.full = s.items.len() >= s.max_instances.to_u64()
     if s.full { return }
     if m.try_inverse() is .Some(inv) { s.items.push(Item { shape: model, m, inv, tint, lamp }) }
+    s.moved = true
 }
-/// Builds the instance tree and sends what changed to the GPU.
+/// Builds the instance tree and sends what changed to the GPU. Costs nothing when nothing was cleared, added or pushed since.
 pub fn Scene.upload(mut s: Scene) needs { rhi.Host } {
+    if !s.moved && !s.dirty { return }
+    s.moved = false
     let n = s.items.len()
     if s.words.len() < n * INST_FLOATS {
         let room = n * 3 / 2

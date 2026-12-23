@@ -1,0 +1,297 @@
+# Which package for what
+
+Each entry: what it is for, its dependency line, and the smallest code that works. The functions below compile as they stand; the
+package's own `engine/NAME/README.md` has the rest, with measured costs and limits. `tools/bones docs NAME.Symbol` gives exact signatures.
+
+**Dependency lines** go in `games/NAME/package.blood`. Most need only a name; these need more:
+
+| Package | Line |
+| --- | --- |
+| `rhi` | `Dep { name: "rhi", allow_ffi: true }` |
+| `math` | `Dep { name: "math", source: .Blood }` |
+| threaded: `phys nav anim cast model terrain vgeo par` | `Dep { name: "phys", caps: [.Scheduler] }` |
+| threaded and with own GPU code: `foliage cloth logic stage` | `Dep { name: "foliage", caps: [.Scheduler], allow_ffi: true }` |
+| `net` | `Dep { name: "net", allow_ffi: true }` |
+| all others | `Dep { name: "water" }` |
+
+A threaded package also needs `caps: [.Scheduler]` in your `Package`, `Dep { name: "par", caps: [.Scheduler] }`, and the service
+`std.tasks.Tasks`: see "Threads" in [blood.md](blood.md).
+
+**Contents:** [pictures](#pictures) · [worlds](#worlds) · [things that move](#things-that-move) · [people and minds](#people-and-minds) · [sound, text, 2D, film](#sound-text-2d-film) · [several players](#several-players)
+
+## Pictures
+
+### gfx, geo: meshes, light, materials
+Always there. The ready shapes are `geo.box` and `geo.sphere`, stretched by the matrix you push; any other shape is a `model` recipe or your own triangles (`Mesh.add`, `Mesh.tri`; see `spiky` in `games/first_game`). `Batch` draws models and meshes; `Frame.post` holds exposure, bloom, depth of field and `target_ms` for dynamic resolution.
+```blood
+fn red_ball(mut b: gfx.Batch) -> u32 needs { rhi.Host } {
+    b.add_mesh(geo.sphere(0.5, 48), geo.Material { albedo: math.Vec3.new(0.7, 0.05, 0.03), rough: 0.35, clearcoat: 1.0 })
+}
+fn lamp(at: math.Vec3) -> gfx.Light { gfx.Light { pos: at, range: 9.0, color: math.Vec3.new(30.0, 18.0, 8.0) } }   // give these to Frame.begin
+```
+
+### model: any object, from a text recipe
+The language: `build/model_demo guide TOPIC`. How to work with it: [recipes.md](recipes.md#models).
+```blood
+fn stool(mut b: gfx.Batch) -> u32 needs { rhi.Host, std.tasks.Tasks } fails { model.Bad } {
+    let k = model.build_text("""
+        model stool
+        seat: cylinder 0.2 0.04 at=(0,0.5,0) round=0.012 mat=oak
+        ring i 3 r=0.13
+          leg: cylinder 0.018 from=(0,0,0) to=(-0.03,0.49,0) mat=walnut
+        """, "")?
+    b.add(k.finish(model.Bake {}))
+}
+```
+
+### mat: surfaces from words, 66 ready ones, screen effects
+```blood
+fn wall_material(mut paint: mat.Painter) -> u32 needs { rhi.Host } fails { mat.Bad } {
+    let baker = mat.Baker.new()
+    let m = mat.Material.describe("old mossy brick, wet")?
+    paint.material(baker.bake(m.program()?, 1024, .Fine, 0), false)
+}
+```
+
+### sky: sun, moon, clouds, fog, weather
+Returns the `gfx.Environment` that matches, so everything lit by `gfx` follows it.
+```blood
+fn evening(mut s: sky.Sky, a: app.App, cam: gfx.Camera) -> gfx.Environment needs { rhi.Host } {
+    let sun = sky.Heavens.angles(12.0, 230.0)                          // degrees above the horizon, bearing
+    s.prepare(a.w, a.h, sky.View { time: a.time, eye: cam.eye, heavens: sun, weather: sky.Weather.FAIR })
+}   // once: sky.Sky.new(mut frame, sky.SkyDesc {}); each frame: compute after the shadows, draw last in opaque, draw_late first in late
+```
+
+### gi: bounce light and reflections
+For rooms and polished things. Medium costs about 5.6 ms at 1080p on an M4, Low 2.2 ms.
+```blood
+fn bounce(mut g: gi.Gi, mut f: gfx.Frame, room: u32, mut c: rhi.Cmd) needs { rhi.Host } {
+    g.clear()
+    g.push(room, math.Mat4.IDENTITY)                                   // room = g.add(model), once; push all that blocks or bounces light
+    g.upload(mut f)                                                    // after Frame.begin
+    g.compute(f, mut c)                                                // before begin_opaque
+}
+```
+
+### vgeo: scans and sculptures of millions of triangles
+```blood
+fn statue(mut v: vgeo.Vgeo, m: geo.Model) -> u32 needs { rhi.Host, std.tasks.Tasks } {
+    let kind = v.add(vgeo.build(m))
+    v.place(kind, vgeo.Place { pos: math.Vec3.new(0.0, 0.0, -8.0), scale: 2.0 })
+}   // each frame: upload, compute, cast(c, k) in each cascade, draw in opaque
+```
+
+### vfx: particle effects from words
+Ready ones for `vfx.preset(name)`: `fire campfire smoke_column explosion sparks dust_puff footstep_dust rain snow hit_flash muzzle_flash magic_charge magic_burst portal sword_slash lightning shockwave fireworks water_splash waterfall leaves fireflies healing_aura tyre_smoke jet_exhaust`.
+`describe` skips words it does not know, and then the colour or shape is wrong: “golden” gives purple, “gold” works. Log `said.unknown`, or list the words with `VFX_DO=list build/vfx_demo`.
+```blood
+fn load_boom(mut fx: vfx.Vfx) -> vfx.Known needs { rhi.Host } { fx.define(vfx.Effect.describe("blue ice explosion with lingering mist").effect) }
+fn boom(mut fx: vfx.Vfx, boom: vfx.Known, at: math.Vec3) { let _ = fx.play(boom, vfx.Place { pos: at, seed: 7 }) }   // then tick() once per 60 Hz step
+```
+
+## Worlds
+
+### stage: a finished valley, and a hero to walk in it
+```blood
+fn valley(window: app.App) -> (stage.Stage, stage.Hero) needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
+    let world = stage.Stage.new(stage.Scene { path: [(0.0, 60.0), (4.0, 0.0), (-6.0, -80.0)], hills: 5.0 })
+    let hero = stage.Hero.new(mut world, "ranger", cast.Options {}, 0.0, 9.0, 0.0)
+    (world, hero)
+}   // each frame: world.begin(app); hero.play(mut world, app); hero.show(mut world); let c = world.draw(app, hero.camera(world)); c.submit()
+```
+The `starter` game is made with it. It draws the frame itself: use it instead of `terrain`, `foliage` and `sky`, not beside them.
+
+### terrain: landscapes from words or steps
+```blood
+fn valley() -> terrain.Map needs { std.tasks.Tasks } fails { terrain.Bad } {
+    terrain.build(terrain.Recipe.describe("alpine valley with a lake and snowy peaks")?)?      // .heights is the ground for everything else
+}
+```
+
+### foliage: forests, grass, flowers
+```blood
+fn wood(f: gfx.Frame, land: geo.Heights) -> (foliage.Forest, foliage.Scatter) needs { rhi.Host, std.tasks.Tasks } {
+    let kinds = [foliage.oak(), foliage.birch(), foliage.fern()]
+    let plan = foliage.Planting { seed: 3, kinds: [r.kind() for r in kinds], rules: [
+        foliage.Rule { species: [foliage.Share { species: 0, weight: 1.0 }, foliage.Share { species: 1, weight: 0.7 }], spacing: 5.0 }
+        foliage.Rule { species: [foliage.Share { species: 2, weight: 1.0 }], spacing: 0.9, near: 0, near_max: 6.0 }
+    ] }
+    let scatter = foliage.Scatter.new(move plan, land)
+    let forest = foliage.Forest.new(f, kinds, foliage.ForestDesc {})
+    forest.place(mut scatter)
+    (forest, scatter)
+}
+```
+
+### town: houses to walk into, villages, floating islands
+```blood
+fn village(mut land: geo.Heights) -> town.Town {
+    let t = town.Town.describe("river village with a chapel").build(land)
+    t.terrace(mut land)                                                // then make the ground mesh
+    t
+}   // draw t.placed with t.models; collide with t.solids; t.doors open
+```
+
+### city: streets, blocks, traffic
+```blood
+fn downtown(ground: geo.Heights) -> (city.City, city.Traffic) {
+    let c = city.generate(city.Recipe { pattern: .Grid, radius: 600.0 }, ground)
+    let t = city.Traffic.new(c, city.TrafficDesc { cars: 400, people: 800 })
+    (c, t)
+}   // from now on the ground is c.ground
+```
+
+### water: sea, shores, rivers, lakes, floating
+```blood
+fn bay(f: gfx.Frame, land: geo.Heights) -> water.Water needs { rhi.Host } {
+    let w = water.Water.new(f, water.WaterDesc { weather: water.Weather.breeze() })
+    w.set_ground(land, .None)
+    w
+}
+fn wave_height(w: water.Water, x: f32, z: f32, t: f64) -> f32 { w.surface(x, z, t).height }
+```
+
+### scene: a level as text that agents edit
+```blood
+fn yard(text: str) -> scene.Doc { scene.parse(text, scene.Schemas.standard()) }       // .problems says what is wrong and how to fix it
+```
+
+## Things that move
+
+### phys: rigid bodies, joints, casts, a walking character
+```blood
+fn physics() -> (phys.World, phys.Character) {
+    let w = phys.World.new()
+    let _ = w.add(phys.BodyDesc { shape: w.box(math.Vec3.new(50.0, 1.0, 50.0)), kind: .Static, pos: math.Vec3.new(0.0, -0.5, 0.0) })
+    let _ = w.add(phys.BodyDesc { shape: w.box(math.Vec3.ONE), pos: math.Vec3.new(0.0, 4.0, 0.0), density: 400.0, events: true })
+    let hero = w.character(phys.CharacterDesc { pos: math.Vec3.new(0.0, 0.0, 8.0) })
+    (w, hero)
+}
+fn physics_tick(mut w: phys.World, mut hero: phys.Character, go: math.Vec3, jump: bool) needs { std.tasks.Tasks } {
+    hero.step(mut w, phys.Walk { go, jump })                           // characters first, then the world
+    w.step()                                                           // exactly 60 times a second
+}
+```
+
+### vehicle: cars, karts, boats, aircraft, tanks
+No physics engine needed; it returns a force and torque if you have one.
+```blood
+fn drive(mut car: vehicle.Car, mut body: vehicle.Body, i: app.Input, land: geo.Heights) {
+    let d = vehicle.Drive { throttle: if i.held(app.KEY_W) { 1.0 } else { 0.0 }, brake: if i.held(app.KEY_S) { 1.0 } else { 0.0 }, steer: i.axis(app.KEY_A, app.KEY_D) }
+    car.step(mut body, d, vehicle.TICK) { from, dir, max => land.ray(from, dir, max) }
+}   // vehicle.Car.new(vehicle.rally_car()), car.desc.body(position, heading)
+```
+
+### cloth: flags, ropes, soft bodies, things that shatter
+```blood
+fn flag(at: math.Vec3) -> cloth.World {
+    let w = cloth.World { air: cloth.Air { wind: math.Vec3.new(7.0, 0.0, 1.0), gust: 0.4 } }
+    let f = cloth.Body.grid(cloth.Sheet { w: 2.4, h: 1.5, at }, cloth.FLAG)
+    f.pin_where { p => p.x < at.x + 0.01 }
+    w.add(move f)
+    w
+}   // w.tick(colliders) each step; draw with cloth's `drape`
+```
+
+### fluid: liquid, sand, smoke, fire, fur
+```blood
+fn honey(f: gfx.Frame, solids: fluid.Solids) -> fluid.Liquid needs { rhi.Host } {
+    let pool = fluid.Liquid.new(f, solids, fluid.LiquidDesc { matter: fluid.Matter.honey(), cell: 0.02 })
+    pool.emitters = [fluid.Source { pos: math.Vec3.new(0.0, 1.0, 0.0), size: math.Vec3.splat(0.05), vel: math.Vec3.new(0.0, -1.0, 0.0), rate: 0.005 }]
+    pool
+}
+```
+
+## People and minds
+
+### anim: people, animals, walking, clips, IK
+```blood
+fn person(mut b: gfx.Batch) -> (u32, anim.Character) needs { rhi.Host } {
+    let c = anim.HumanDesc { height: 1.7, hair_style: .Ponytail }.make()
+    (b.add(c.model), c)
+}
+fn walk(mut w: anim.Walker, rig: anim.Rig, speed: f32, mut pose: Vec<anim.Xf>, mut world: Vec<anim.Xf>, land: geo.Heights) {
+    w.tick(rig, anim.Move { forward: speed }, 1.0 / 60.0, mut pose, mut world) { x, z => land.height(x, z) }
+}   // start pose and world from rig.rest.clone(); draw: rig.palette(world, mut skin); b.push_skinned(model, w.place().to_mat4(), skin)
+```
+
+### cast: finished characters with faces, clothes and gear
+```blood
+fn ranger(mut b: gfx.Batch, red: math.Vec3) -> cast.Actor needs { rhi.Host, std.tasks.Tasks } fails { cast.Bad } {
+    cast.Actor.new(mut b, cast.make("ranger", cast.Options { colours: [("cloak", red)] })?)        // cast.names() lists them
+}   // each tick: hero.tick(cast.Act { go: anim.Move { forward: 1.4 } }, 1.0 / 60.0) { x, z => land.height(x, z) }; draw: hero.draw(mut b, eye)
+```
+
+### nav: paths and crowds
+```blood
+fn walkable(land: geo.Heights, crate: geo.Mesh, at: math.Mat4) -> nav.Mesh needs { std.tasks.Tasks } {
+    let w = nav.World.new()
+    w.ground(land)
+    let _ = w.add(crate, at)
+    nav.Mesh.bake(w, nav.Bake {})
+}
+fn way(m: nav.Mesh, a: math.Vec3, b: math.Vec3) -> nav.Path {
+    let s = nav.Search.new()
+    m.path(mut s, a, b, nav.Filter {})
+}
+```
+
+### logic: state, input actions, saves, replays, guards, quests
+`@derive(logic.State)` on the game's state makes it savable, hashable and replayable. `games/logic_demo/sim.blood` uses every part.
+```blood
+fn actions() -> logic.Actions {
+    let a = logic.Actions.new()
+    a.add("jump", "Space PadA TouchR")
+    a
+}
+```
+
+## Sound, text, 2D, film
+
+### mixer: effects from words, engines, music, 3D sound
+52 ready sounds: `mixer.Sfx.preset("coin", 1)`, names from `tools/bones docs mixer.PRESETS`. `Sfx.explain(words)` tells how each word of a description was taken.
+```blood
+fn sounds(mut m: mixer.Mixer) -> mixer.Sound { m.add_recipe(mixer.Sfx.describe("heavy metal door slam with long echo")) }
+fn slam(mut m: mixer.Mixer, door: mixer.Sound, at: math.Vec3) { let _ = m.play_at(door, at) }
+fn hear(mut m: mixer.Mixer, cam: gfx.Camera, dt: f32) needs { rhi.Plat } {
+    m.listener = mixer.Listener { pos: cam.eye, forward: cam.target.sub(cam.eye).normalize_or_zero() }
+    m.pump(dt)                                                         // once a frame
+}
+```
+
+### ui: menus, bars, text, touch controls
+```blood
+fn hud(mut u: ui.Ui, a: app.App, pad: ui.Pad, health: f32) {
+    u.begin(a.input, pad, a.w, a.h, a.dt)
+    u.open("vitals", ui.Area { anchor: .TopLeft, dx: 24.0, dy: 24.0, gap: 10.0 })
+    u.bar("health", health, .Heart, .Danger, "", 260.0)
+    u.close()
+    u.finish()
+}   // pad: ui.Pad.new() once, pad.read() each frame; draw after Frame.finish: paint.draw(mut u.canvas, mut c, .None)
+```
+
+### sprite: whole 2D games
+Its own frame: no `gfx.Frame`. Start from `games/sprite_demo`.
+```blood
+fn hero(mut b: sprite.Batch) -> u32 { b.sheet.add(sprite.Art.from_text([".r.", "rrr"], [("r", 0xd04040)])) }
+```
+
+### seq: gameplay cameras, cutscenes, films
+```blood
+fn chase() -> Option<seq.Rig> {
+    let .Ok(desc) = seq.RigDesc.parse("chase distance 8 speed_fov 20") else { return .None }
+    .Some(seq.Rig.new(desc))
+}   // rig.tick([hero], input, dt, { from, dir, max => cast(from, dir, max) }) returns the view
+```
+
+### asset, gltf: files
+Models, pictures and level text by name, loaded in the background. Files live in `games/NAME/assets`.
+```blood
+fn rock(mut store: asset.Store) -> asset.Handle { store.load("rock.glb") }        // store.tick() each frame; store.model(h) when ready
+```
+
+## Several players
+
+### net: rollback for 2 to 8, or a host for more
+Rollback needs a deterministic tick and three functions, `save`, `load` and `tick`. Copy `games/net_demo/arena.blood`; try it with
+`tools/net-two.sh GAME "120 20 5"`. Play across the internet needs a relay you run yourself (`tools/relay`).

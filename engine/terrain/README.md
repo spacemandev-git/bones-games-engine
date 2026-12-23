@@ -16,6 +16,7 @@ v.cast(mut c, cascade)                         // inside begin_shadow(cascade)
 v.draw(mut c)                                  // inside begin_opaque
 
 let _ = m.brush(terrain.Brush { tool: .Raise, x, z, radius: 20.0, strength: 2.0 })    // Smooth, Flatten, Paint, Erase
+let _ = m.drain()                              // when a stroke ends: rivers, lakes, wet ground and cover follow
 
 let b = terrain.Rock { kind: .Arch, size: 60.0, height: 40.0 }.build(x, z, yaw) { a, b => m.surface(a, b) }
 v.add_rock(b.mesh, [terrain.Place { pos: math.Vec3.new(x, 0.0, z) }], 6000.0)          // b.collider is for physics
@@ -28,20 +29,22 @@ v.update_world(mut w, frame)                   // instead of update
 
 Steps: level slope valley noise mountains island canyon dunes terraces crater volcano erode thermal smooth flatten road
 river rivers lake shore import. Ground rules choose rock, dirt, grass, sand, snow, mud, gravel or asphalt by height,
-slope, moisture, flow, curvature and noise. `Map.surface` is the ground as drawn, small bumps included; `Map.heights`
-leaves them out, up to about 2 m on bare rock. `Map.patch` cuts a square of `surface` for physics.
+slope, moisture, flow, curvature and noise. `Map.heights` is the ground as drawn to 7 cm, and `Map.surface` adds those
+last small bumps, where samples are 4 m apart or closer. Between 4 and 8 m the drawn ground curves smoothly between
+samples; beyond 8 m bare rock gets crags of up to 2 m that only `surface` knows. `Map.patch` cuts a square of `surface`
+for physics.
 
 ## Numbers
 
-Apple M4, 1080p, 1024 x 1024 samples, 14 km of view. The machine and its GPU were shared with other work, so GPU times
-are the least over at least 640 frames; an unloaded machine was not available and typical frames were slower.
+1080p, 1024 x 1024 samples, 14 km of view. GPU times are from an M4 Max, the fastest tenth of about 120
+frames; CPU times are from a busy M4.
 
 | | |
 |---|---|
-| Visible pass, whole | 4 to 8 ms by land and run (dunes 4.1, alpine 5.1, canyon 5.2); 0.5 ms of it without terrain |
-| Alpine at 1280 x 720 | 3.3 ms |
-| Four shadow passes | 1.3 to 2.1 ms |
-| Fine tiles | up to 3 ms more |
+| Visible pass, whole | alpine 1.2 ms, canyon 1.2, dunes 0.9 (before the work on speed 1.6, 1.8, 1.6) |
+| Alpine at 1280 x 720 | 0.7 ms (1.0) |
+| Four shadow passes, average frame | 0.1 to 0.2 ms |
+| Fine tiles | up to 3 ms more on the M4, not measured again |
 | Materials, slopes, far shadows | about 0.45 s once at start |
 | CPU per frame | 0.13 to 0.35 ms |
 | Build | 0.2 s dunes, 1 s canyon, 1.6 to 3 s alpine; browser 0.6 to 3.4 s |
@@ -49,11 +52,14 @@ are the least over at least 640 frames; an unloaded machine was not available an
 | One brush dab, 16 m radius | 0.06 ms |
 | Triangles | 240 to 340 thousand seen, 0.1 to 1.2 million casting |
 
-`ViewDesc.detail` trades triangles for pixels: most of the cost is small triangles shading pixels more than once.
+`ViewDesc.detail` trades triangles for pixels. Full sunlight (`bones_light`) is worked out within 24 m, a cheaper one
+beyond. Flights of up to 300 consecutive frames over alpine, canyon and dunes were compared frame by frame: tiles change
+size and load without a jump; the most that was left is a few pixels on stones far off.
 
 ## Limits
 
-- Brushes do not change drainage, and fine tiles are cut from the map as it was when they loaded.
+- Drainage follows brushes only when `drain` is called, and it looks at the whole map (about 0.15 s). Fine tiles are cut
+  from the map as it was when they loaded.
 - When the sun moves by a quarter of a degree the far shadows follow it over eight frames, an eighth of the map in each.
 - A height edit works out far shadows and mip levels for the whole map again; its GPU time was not measured.
 - The coarse map of a world stays in memory; only the fine tiles come and go.

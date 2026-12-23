@@ -15,8 +15,8 @@ const tools = Object.entries(OPS).map(([name, o]) => ({ name, description: o.abo
 /// Serves until the input ends. Every server is its own session, so assistants do not disturb each other.
 export async function serve(input, output) {
   const session = new Session(process.env.BONES_SESSION || `mcp-${process.pid}`), running = new Map(); let ready = false
-  // Folders of servers that are gone.
-  try { for (const d of readdirSync(join(ROOT, 'build/agent'))) { const m = /^mcp-(\d+)$/.exec(d); if (m && !alive(+m[1])) rm(join(ROOT, 'build/agent', d), { recursive: true, force: true }).catch(() => {}) } } catch {}
+  // Folders and games of servers that are gone.
+  try { for (const d of readdirSync(join(ROOT, 'build/agent'))) { const m = /^mcp-(\d+)$/.exec(d); if (m && !alive(+m[1])) { const s = new Session(d); for (const r of Runs.list(s)) Runs.stop(s, r); rm(join(ROOT, 'build/agent', d), { recursive: true, force: true }).catch(() => {}) } } } catch {}
   const send = m => output.write(JSON.stringify({ jsonrpc: '2.0', ...m }) + '\n'), fail = (id, code, message) => send({ id, error: { code, message } })
   async function call(id, p) {
     const name = p?.name; if (typeof name !== 'string' || !Object.hasOwn(OPS, name)) return fail(id, -32602, `there is no tool "${name}". Tools: ${Object.keys(OPS).join(', ')}`)
@@ -50,6 +50,6 @@ export async function serve(input, output) {
       if (buf.length > LIMIT) { if (!skip) fail(null, -32600, `a message may be at most ${LIMIT} characters`); skip = true; buf = '' }
     })
     const end = () => { for (const s of running.values()) s.abort(); for (const r of Runs.list(session)) Runs.stop(session, r); done(0) }
-    input.on('end', end); output.on('error', end); for (const s of ['SIGINT', 'SIGTERM']) process.once(s, end)
+    input.on('end', end); output.on('error', end); for (const s of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.once(s, end)
   })
 }

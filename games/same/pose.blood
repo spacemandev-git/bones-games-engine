@@ -1,0 +1,114 @@
+/// People, animals and machines that move them.
+namespace same
+
+const PLAYS: str = """
+    param speed
+    param jump trigger
+    param waving
+    state move blend speed: idle 0, walk 1.4, run 4.0
+    state air clip jump
+    from move to air when jump fade 0.12
+    from air to move when done fade 0.2
+    layer arms mask chest
+    state rest empty
+    state wave clip wave
+    from rest to wave when waving = 1
+    from wave to rest when waving = 0
+    """
+struct Troupe {
+    walkers: Vec<anim.Walker>, poses: Vec<Vec<anim.Xf>>, worlds: Vec<Vec<anim.Xf>>
+    crowd: anim.Crowd, player: anim.Player, tail: anim.Spring, tail_pose: Vec<anim.Xf>, tail_world: Vec<anim.Xf>, dog_pose: Vec<anim.Xf>, dog_world: Vec<anim.Xf>, bones: Vec<anim.Drive> = [], ticks: u64 = 0
+}
+pub struct Stage { rigs: Vec<anim.Rig>, dog: anim.Beast, bird: anim.Bird, bug: anim.Bug, machine: anim.Machine, clips: Vec<anim.Anim>, built: u64, now: Troupe, kept: Vec<Troupe> = [] }
+
+pub fn Stage.new() -> Stage fails { anim.Bad } {
+    let s = Sum {}
+    let rigs: Vec<anim.Rig> = []
+    for k in 0..5u32 {
+        let c = anim.HumanDesc.random(k * 77 + 3).make()
+        s.xfs(c.rig.rest)
+        rigs.push(c.rig.clone())
+    }
+    let r = rigs[0].clone()
+    let clips: Vec<anim.Anim> = [anim.bake_idle(r, "idle", anim.Style {}), anim.bake_stride(r, "walk", anim.Move {}), anim.bake_stride(r, "run", anim.Move { forward: 4.0 }), anim.clip(r, "jump")?, anim.clip(r, "wave")?]
+    let m = anim.Machine.parse(PLAYS, clips, r)?
+    let dog = anim.BeastDesc.dog().make()
+    let crowd = anim.Crowd.new(r, anim.CrowdDesc {})
+    let d = Dice { s: 71 }
+    for i in 0..200u32 { let _ = crowd.add(anim.Member { at: v3(d.span(-60.0, 60.0), 0.0, d.span(-60.0, 60.0)), yaw: d.span(-3.0, 3.0), clip: i % 5, time: d.unit(), rate: d.span(0.8, 1.2), walks: i % 5 == 1 || i % 5 == 2 }) }
+    for c in clips { s.u(c.bytes()) }
+    let now = Troupe {
+        walkers: [anim.Walker { at: v3(i.to_f32() * 2.0, 0.0, 0.0), yaw: i.to_f32() } for i in 0..5u32]
+        poses: [x.rest.clone() for x in rigs], worlds: [x.rest.clone() for x in rigs], crowd: move crowd
+        player: anim.Player.new(m, r), tail: anim.Spring.new(dog.body.rig, "tail1", 0.1, anim.SpringDesc {})?
+        tail_pose: dog.body.rig.rest.clone(), tail_world: dog.body.rig.rest.clone(), dog_pose: dog.body.rig.rest.clone(), dog_world: dog.body.rig.rest.clone()
+    }
+    Stage { rigs: move rigs, dog: move dog, bird: anim.BirdDesc {}.make(), bug: anim.BugDesc {}.make(), machine: move m, clips: move clips, built: s.h, now: move now }
+}
+fn Stage.tick(mut p: Stage) needs { std.tasks.Tasks } {
+    let t = p.now.ticks
+    for i in 0..5u64 {
+        let d = dice(72 + i, t / 90)
+        let want = anim.Move { forward: d.span(-1.0, 5.0), right: d.span(-1.0, 1.0), turn: d.span(-1.5, 1.5) }
+        let (r, w) = (p.rigs[i].clone(), p.now.walkers[i])
+        w.tick(r, want, STEP, mut p.now.poses[i], mut p.now.worlds[i]) { x, z => hill(x, z) }
+        p.now.walkers[i] = w
+        // One reaches, one looks, one bends a chain.
+        let at = v3(d.span(-0.4, 0.4), d.span(0.8, 1.8), -0.4)
+        if i == 1 { anim.hand_to(r, mut p.now.poses[i], mut p.now.worlds[i], 1, at, .None, 0.8) }
+        if i == 2 { anim.look_at(r, mut p.now.poses[i], mut p.now.worlds[i], at.scale(3.0), 1.0, 70.0, 40.0) }
+    }
+    let d = dice(79, t)
+    if t % 7 == 0 { p.now.crowd.play(d.below(200).to_u64(), d.below(5), 0.25) }
+    p.now.crowd.tick(p.rigs[0], p.clips, v3((t.to_f32() * 0.01).sin() * 40.0, 1.7, 0.0), STEP)
+    let e = dice(80, t / 100)
+    let _ = p.now.player.set(p.machine, "speed", e.span(0.0, 4.5))
+    if t % 130 == 40 { let _ = p.now.player.set(p.machine, "jump", 1.0) }
+    let _ = p.now.player.set(p.machine, "waving", ((t / 170) % 2).to_f32())
+    p.now.player.tick(p.machine, p.clips, STEP)
+    // A dog that trots with a loose tail, a bird, and a beetle, on one pose each.
+    let rig = p.dog.body.rig.clone()
+    let a = t.to_f32() * STEP
+    let go = anim.Move { forward: 1.0 + 5.0 * (0.5 + 0.5 * (a * 0.2).sin()) }
+    let at = anim.Xf { p: v3((a * 0.5).cos() * 9.0, 0.0, (a * 0.5).sin() * 9.0), q: math.Quat.from_rotation_y(-a * 0.5) }
+    p.dog.pose(p.dog.plan(go), (a * 1.7) % 1.0, mut p.now.dog_pose, mut p.now.dog_world)
+    p.dog.settle(mut p.now.dog_pose, mut p.now.dog_world, at) { x, z => hill(x, z) }
+    p.now.tail.tick(rig, mut p.now.dog_pose, mut p.now.dog_world, at, STEP, [])
+    p.now.ticks += 1
+}
+fn Sum.xfs(mut s: Sum, v: [anim.Xf]) { for x in v {
+    s.v(x.p)
+    s.q(x.q)
+    s.f(x.s)
+} }
+impl Play for Stage {
+    fn hash(mut p: Self) -> u64 {
+        let s = Sum {}
+        s.u(p.built)
+        for w in p.now.walkers {
+            s.v(w.at)
+            for f in [w.yaw, w.phase, w.time] { s.f(f) }
+        }
+        for v in p.now.poses { s.xfs(v) }
+        for v in p.now.worlds { s.xfs(v) }
+        for m in p.now.crowd.palette { s.m(m) }
+        for m in p.now.crowd.members { s.v(m.at) }
+        s.xfs(p.now.player.pose)
+        s.xfs(p.now.dog_world)
+        // A bird and a beetle have no state but the phase.
+        let (a, b) = (p.bird.body.rig.rest.clone(), p.bird.body.rig.rest.clone())
+        p.bird.pose((p.now.ticks % 40).to_f32() / 40.0, 0.8, 0.2, mut a, mut b)
+        s.xfs(b)
+        let (c, e) = (p.bug.body.rig.rest.clone(), p.bug.body.rig.rest.clone())
+        p.bug.pose(anim.Move { forward: 0.1 }, (p.now.ticks % 30).to_f32() / 30.0, mut c, mut e)
+        s.xfs(e)
+        s.h
+    }
+    fn save(mut p: Self) { p.kept = [p.now.clone()] }
+    fn load(mut p: Self) { p.now = p.kept[0].clone() }
+    fn fresh(p: Self) -> Self {
+        let s = p.clone()
+        s.now = p.kept[0].clone()
+        s
+    }
+}

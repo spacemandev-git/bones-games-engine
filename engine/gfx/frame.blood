@@ -59,6 +59,9 @@ pub struct Frame {
     pub layout: rhi.Layout
     /// Use as layout 0 of every shadow pipeline.
     pub cast_layout: rhi.Layout
+    /// Bindings 0 to 4 of group 0 alone: the camera, the sun's shadow and the lamps. Use as layout 0 of compute pipelines that
+    /// bring many textures of their own, with `lean_group`. It takes 1 of the 16 textures a stage may see; `layout` takes 11.
+    pub lean_layout: rhi.Layout
     pub env: Environment = Environment {}
     pub camera: Camera = Camera {}
     pub post: Post = Post {}
@@ -103,6 +106,7 @@ pub struct Frame {
     cluster_group: rhi.Group
     chain: Chain
     cast_group: rhi.Group
+    lean: rhi.Group
     /// `build` is `early` without the cluster texture, for the pass that writes it.
     build: rhi.Group = rhi.Group {}
     early: rhi.Group = rhi.Group {}
@@ -131,12 +135,17 @@ fn push4(mut u: Vec<f32>, v: math.Vec3, w: f32) { for f in [v.x, v.y, v.z, w] { 
 pub fn Frame.new() -> Frame needs { rhi.Host } {
     let vf = rhi.VERTEX | rhi.FRAGMENT
     let all = vf | rhi.COMPUTE
-    let layout = rhi.layout([
+    let few = [
         rhi.Slot.uniform(0, all),
         rhi.Slot.depth(1, all, .D2Array),
         rhi.Slot.sampler_compare(2, all),
         rhi.Slot.read(3, rhi.FRAGMENT | rhi.COMPUTE),
         rhi.Slot.sampler(4, all),
+    ]
+    let lean_layout = rhi.layout(few)
+    // 11 textures of the 16 a stage may see, so 5 are left to everyone else. `tools/check-all.sh web` fails above 16.
+    let slots: Vec<rhi.Slot> = [s for s in few]
+    for s in [
         rhi.Slot.texture(5, all, .D2),
         rhi.Slot.texture_raw(6, all, .D2),
         rhi.Slot.texture(7, all, .Cube),
@@ -145,13 +154,12 @@ pub fn Frame.new() -> Frame needs { rhi.Host } {
         rhi.Slot.texture_uint(10, all, .D2),
         rhi.Slot.texture(11, all, .D2),
         rhi.Slot.uniform(12, all),
-        rhi.Slot.texture(13, all, .D2),
-        rhi.Slot.texture(14, all, .D2),
-        rhi.Slot.texture(15, all, .D2),
+        rhi.Slot.texture(13, all, .D2Array),
         rhi.Slot.texture(16, all, .D3),
         rhi.Slot.texture(17, all, .D2),
         rhi.Slot.uniform(18, all),
-    ])
+    ] { slots.push(s) }
+    let layout = rhi.layout(slots)
     let cast_layout = rhi.layout([rhi.Slot.uniform_dynamic(0, rhi.VERTEX)])
     let shadow = rhi.texture(rhi.TextureDesc { w: SHADOW_SIZE, h: SHADOW_SIZE, layers: CASCADES, format: DEPTH, usage: rhi.TEX_RENDER | rhi.TEX_BIND })
     let lamps = rhi.texture(rhi.TextureDesc { w: LAMP_SIZE, h: LAMP_SIZE, layers: LAMP_LAYERS, format: DEPTH, usage: rhi.TEX_RENDER | rhi.TEX_BIND })
@@ -166,26 +174,32 @@ pub fn Frame.new() -> Frame needs { rhi.Host } {
     let env_view = rhi.view(sky.cube, rhi.ViewDesc { dim: .Cube })
     let cells = rhi.texture(rhi.TextureDesc { w: CLUSTER_W, h: CLUSTER_H, format: rhi.Format.RGBA32U, usage: rhi.TEX_BIND | rhi.TEX_STORAGE })
     let own = rhi.layout([rhi.Slot.image_write(0, rhi.COMPUTE, .D2, rhi.Format.RGBA32U)])
+    let uni = rhi.buffer(UNIFORM_BYTES, rhi.BUF_UNIFORM | rhi.BUF_COPY_DST)
+    let lights = rhi.buffer(MAX_LIGHTS * 48, rhi.BUF_STORAGE | rhi.BUF_COPY_DST)
+    let cmp = rhi.sampler(rhi.SamplerDesc { compare: .LessEqual })
+    let linear = rhi.sampler(rhi.SamplerDesc {})
     Frame {
         layout
         cast_layout
-        uni: rhi.buffer(UNIFORM_BYTES, rhi.BUF_UNIFORM | rhi.BUF_COPY_DST)
+        lean_layout
+        lean: rhi.group(lean_layout, [rhi.Bind.buffer(0, uni), rhi.Bind.view(1, shadow.view()), rhi.Bind.sampler(2, cmp), rhi.Bind.buffer(3, lights), rhi.Bind.sampler(4, linear)])
+        uni
         cast
-        lights: rhi.buffer(MAX_LIGHTS * 48, rhi.BUF_STORAGE | rhi.BUF_COPY_DST)
+        lights
         shadow
         lamps
         shadow_views: views
         casts: Vec.filled(SHADOW_VIEWS.to_u64(), Cast {})
         cascades: Vec.filled(CASCADES.to_u64(), Cascade {})
         slots: Vec.filled((SHADOW_POINTS + SHADOW_SPOTS).to_u64(), Slot {})
-        cmp: rhi.sampler(rhi.SamplerDesc { compare: .LessEqual })
-        linear: rhi.sampler(rhi.SamplerDesc {})
+        cmp
+        linear
         blank
         blank_depth: rhi.texture(rhi.TextureDesc { w: 1, h: 1, format: rhi.Format.R32F, usage: rhi.TEX_BIND | rhi.TEX_COPY_DST })
         blank_cells: rhi.texture(rhi.TextureDesc { w: 1, h: 1, format: rhi.Format.RGBA32U, usage: rhi.TEX_BIND })
         env_view
         sky
-        gi_none: GiInput { probes: blank, info: rhi.buffer(256, rhi.BUF_UNIFORM), mirror: blank, diffuse: blank, shape: blank }
+        gi_none: GiInput { probes: blank, info: rhi.buffer(256, rhi.BUF_UNIFORM), maps: rhi.view(blank, rhi.ViewDesc { dim: .D2Array }) }
         no_sky: SkyViews { env: env_view, air: rhi.view(blank3, rhi.ViewDesc { dim: .D3 }), clouds: blank.view(), data: rhi.buffer(48, rhi.BUF_UNIFORM | rhi.BUF_COPY_DST) }
         lent_layout: rhi.layout([rhi.Slot.texture(0, all, .Cube)])
         cells
@@ -207,6 +221,8 @@ pub fn Frame.use_sky(mut f: Frame, v: SkyViews) needs { rhi.Host } {
 }
 /// Group 0 without the sky's own textures: for the compute passes that write them.
 pub fn Frame.group_for_sky(f: Frame) -> rhi.Group { f.build }
+/// The group for `lean_layout`. Set it yourself inside a compute pass.
+pub fn Frame.lean_group(f: Frame) -> rhi.Group { f.lean }
 fn Frame.regroup(mut f: Frame) needs { rhi.Host } {
     for g in [f.build, f.early, f.late] { if g.id != 0 { rhi.destroy_group(g) } }
     let sky = f.lent ?? f.no_sky
@@ -230,9 +246,7 @@ fn Frame.group0(f: Frame, color: rhi.Texture, depth: rhi.Texture, cells: rhi.Tex
         rhi.Bind.texture(10, cells),
         rhi.Bind.texture(11, f.chain.ao),
         rhi.Bind.buffer(12, gi.info),
-        rhi.Bind.texture(13, gi.mirror),
-        rhi.Bind.texture(14, gi.diffuse),
-        rhi.Bind.texture(15, gi.shape),
+        rhi.Bind.view(13, gi.maps),
         rhi.Bind.view(16, sky.air),
         rhi.Bind.view(17, sky.clouds),
         rhi.Bind.buffer(18, sky.data),
@@ -249,13 +263,13 @@ fn Frame.resize(mut f: Frame, w: u32, h: u32) needs { rhi.Host } {
     f.chain.resize(w, h, f.ms_color, f.ms_depth, f.scene_color, f.scene_depth)
     f.regroup()
 }
-/// GPU milliseconds of the passes `gfx` times, from a recent frame.
+/// GPU milliseconds of the passes `gfx` times, from a recent frame. Where passes overlap, no more than the whole frame took.
 pub fn gpu_ms() -> f32 needs { rhi.Host } {
-    let v: Vec<f32> = Vec.filled(32, 0.0f32)
+    let v: Vec<f32> = Vec.filled(33, 0.0f32)
     let _ = rhi.Host.timings(mut v)
     let sum: f32 = 0.0
     for t in [TIMER_OPAQUE, TIMER_LATE, TIMER_TONE, TIMER_CLUSTERS, TIMER_AO, TIMER_RESOLVE, TIMER_BLOOM, TIMER_EXPOSURE, TIMER_FINAL, TIMER_SHADOW, TIMER_SHADOW + 1] { sum += v[t.to_u64() - 1] }
-    sum
+    if v[32] > 0.0 { sum.min(v[32]) } else { sum }
 }
 /// Moves the render scale one step when the GPU is too slow or has time to spare, at most twice a second.
 fn Frame.pick_scale(mut f: Frame) needs { rhi.Host } {
@@ -337,6 +351,9 @@ fn Frame.draw_slot(mut f: Frame, i: u64, now: u32) {
         f.due.push(k)
     }
 }
+/// What shaders read as `bones.eye.w`. It starts over every 2.3 hours: an f32 that only grows makes wind and water stutter
+/// after a few hours. Everything it moves is a wave, so the seam is one small twitch.
+fn shader_seconds(time: f64) -> f32 { std.f64.rem_euclid(time, 8192.0).to_f32() }
 /// Uploads camera, sun, cascades and lights, updates the sky capture and light clusters. Call before recording passes.
 pub fn Frame.begin(mut f: Frame, w: u32, h: u32, time: f64, camera: Camera, env: Environment, lights: [Light]) needs { rhi.Host } {
     f.pick_scale()
@@ -372,7 +389,7 @@ pub fn Frame.begin(mut f: Frame, w: u32, h: u32, time: f64, camera: Camera, env:
     for m in [vp, inv, view, proj, prev] { push_mat(mut u, m) }
     for c in f.cascades { push_mat(mut u, c.vp) }
     for v in far { u.push(v) }
-    push4(mut u, camera.eye, time.to_f32())
+    push4(mut u, camera.eye, shader_seconds(time))
     push4(mut u, sun, std.f32.smoothstep(-0.07, 0.0, sun.y))
     push4(mut u, env.sun_color, 0.0)
     push4(mut u, env.zenith, 0.0)
@@ -391,7 +408,7 @@ pub fn Frame.begin(mut f: Frame, w: u32, h: u32, time: f64, camera: Camera, env:
         let m: Vec<f32> = Vec.with_capacity(24)
         push_mat(mut m, f.casts[i].vp)
         push4(mut m, env.wind, env.gust)
-        push4(mut m, camera.eye, time.to_f32())
+        push4(mut m, camera.eye, shader_seconds(time))
         for j in 0..m.len() { casts[i * 64 + j] = m[j] }
     }
     rhi.write_f32(f.cast, 0, casts)
@@ -463,6 +480,8 @@ pub fn Frame.begin_shadow(f: Frame, mut c: rhi.Cmd, view: u32) {
 }
 /// Starts the opaque pass with the sky already drawn and group 0 bound.
 pub fn Frame.begin_opaque(f: Frame, mut c: rhi.Cmd) {
+    // `begin` captured a lent sky before the first `compute` had filled it: without this the first picture has no ambient light.
+    if f.lent is .Some(_) && f.index == 1 { f.sky.record(mut c, f.build, f.uni, SH_AT) }
     c.render([rhi.Color { view: f.ms_color.view(), resolve: f.chain.haze[0], clear: .Some((0.0f32, 0.0f32, 0.0f32, 1.0f32)) }], .Some(rhi.Depth { view: f.ms_depth.view(), clear: .Some(0.0f32) }), TIMER_OPAQUE)
     c.group(0, f.early)
     if f.lent is .None {
@@ -476,12 +495,26 @@ fn Frame.watch(f: Frame, mut c: rhi.Cmd) { record_view(mut c, f.view_proj, f.cam
 /// Starts the pass for water, glass and particles. `bones_scene_color` and `bones_scene_depth` hold the opaque
 /// scene. Depth is still tested; do not write it. Draws go to the single-sample `scene_color`'s multisampled twin.
 pub fn Frame.begin_late(f: Frame, mut c: rhi.Cmd) {
-    f.chain.before_late(mut c, f.scene_depth)
-    c.render([rhi.Color { view: f.ms_color.view() }], .Some(rhi.Depth { view: f.ms_depth.view() }), TIMER_LATE)
+    f.resolve_scene(mut c)
+    f.resume_late(mut c)
+}
+/// The two halves of `begin_late`, for passes of your own that read `bones_scene_depth` (`group(true)`) and whose
+/// result the late pass draws: resolve, your passes, then resume.
+pub fn Frame.resolve_scene(f: Frame, mut c: rhi.Cmd) { f.chain.before_late(mut c, f.scene_depth) }
+pub fn Frame.resume_late(f: Frame, mut c: rhi.Cmd) {
+    c.render([rhi.Color { view: f.ms_color.view() }], .Some(rhi.Depth { view: f.ms_depth.view(), store: false }), TIMER_LATE)
     c.group(0, f.late)
     f.watch(mut c)
 }
+/// Instead of a late pass, for a game that blends inside its opaque pass: copies only the depth that ambient occlusion and effects read.
+pub fn Frame.skip_late(f: Frame, mut c: rhi.Cmd) { draw_to(mut c, f.scene_depth.view(), false, f.chain.depth, f.chain.resolve_group, 0) }
 /// Resolves the scene, then runs the post passes set in `post`, up to the screen.
 pub fn Frame.finish(f: Frame, mut c: rhi.Cmd) { f.chain.finish(mut c, f.post) }
 /// Group 0 for compute work that wants the frame data. Set it yourself inside a compute pass.
 pub fn Frame.group(f: Frame, late: bool) -> rhi.Group { if late { f.late } else { f.early } }
+
+test "shader time stays exact for days" {
+    let day: f64 = 86400.0 * 9.0
+    let step = shader_seconds(day + 1.0 / 60.0) - shader_seconds(day)
+    assert (step - 1.0 / 60.0).abs() < 0.001 && shader_seconds(12.5) == 12.5
+}
