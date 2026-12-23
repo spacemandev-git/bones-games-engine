@@ -2,7 +2,7 @@
 
 Use these as design choices. Select only the rows that explain the requested behaviour. Preserve explicit exclusions, accessibility settings, camera type and target hardware. Rephrase a request in familiar words when a literal search misses it. Run `tools/bones docs SYMBOL` for types and arguments. Each row ends with a way to test the result.
 
-The topics follow the [Game Development Cheat Sheet](https://gamedev-cheatsheet.com/). The examples, engine choices and checks below are specific to Bones. The middle column also drives `tools/bones guide --idea` and `tools/bones new --idea` offline. Separate phrases with commas.
+The first 39 techniques follow the [Game Development Cheat Sheet](https://gamedev-cheatsheet.com/). The examples, engine choices and checks below are specific to Bones. The middle column also drives `tools/bones guide --idea` and `tools/bones new --idea` offline. Separate phrases with commas.
 
 ## How it feels
 
@@ -67,3 +67,24 @@ The topics follow the [Game Development Cheat Sheet](https://gamedev-cheatsheet.
 | Overdraw | fill rate, overlapping particles, transparent layers, smoke, particle spam, too many effects | Limit transparent screen coverage and particle lifetimes. Keep opaque geometry first and use `gfx.Frame.begin_late` for blending. Measure with the camera inside the effect and outside. |
 | Frustum culling | offscreen, off screen, outside the camera, outside the view, visibility culling, huge map, open world | Let the batch cull its lots. For custom draws use `gfx.View.sees` with a conservative sphere or `sprite.View.sees` for a rectangle. Check every screen edge and keep offscreen rules running. |
 | Level of detail | lod, lods, distant objects, far away, distant trees, large world, open world, thousands of trees | Build levels with `vgeo.lods`, register via `gfx.Batch.add_levels` and tune `detail`. Move through thresholds in both directions and look for silhouette jumps. |
+
+## Lighting options
+
+These additional choices come from Bones. See `tools/bones guide lighting --short` for the asset workflow.
+
+| Technique | Player language | Implementation and check |
+| --- | --- | --- |
+| Baked lighting | baked light, baked lights, baked gi, bake the lighting, bake lighting, baked shadows, lightmaps, lightmap, precomputed lighting, static lighting, static bounce, baked bounce, baked indirect lighting | Run `tools/bones scene bake GAME --save games/GAME/assets/room.bgi` after the scene settles. Set `sky bake=room.bgi`. `gfx.Baked.open` loads a probe volume, so direct shadows remain live. Explain this distinction for lightmap requests. Check a moving receiver, the boundary and missing-file fallback. |
+| Mixed lighting | hybrid lighting, moving flashlight, moving torch, moving lamp, dynamic flashlight, carry a torch, carry a lantern, baked and dynamic lighting | Combine `gfx.Baked.apply` with live `gfx.Light` sources. Leave moving emitters out of the bake via `tags=no_bake`. Verify the beam and shadows follow the actor and indirect light stays steady. |
+| Dynamic global illumination | dynamic gi, real time gi, real time global illumination, live gi, live bounce, dynamic bounce, bouncing light, indirect light changes, light bouncing, changing bounce light | Use `gi.Gi.new`, `gi.Gi.upload` and `gi.Gi.compute`. Check bounce after opening a door and time the GPU passes. Use a fixed volume only where the bounce stays constant. |
+| Area lights | area light, softbox, soft box, neon tubes, neon tube, strip lights, panel lights, light panels, rectangular lights, studio lighting | Give `gfx.Light.form` a rectangle, disc or tube, for example `light rect size=2,0.5 aim=0,-1,0 up=0,0,1`. Check orientation and shadow softness on both sides. |
+| Point lights | point light, bare bulb, warm bulb, hanging lantern, moving lamp, candlelight, warm lamps, light bulb, carry a lantern, warm lighting | Start with `light point lumen=800 kelvin=2700 range=6`. For procedural lights use `gfx.kelvin` and `gfx.Light.range`. Check near and far surfaces for clipping. |
+| Lamp profiles | ies, ies profile, ies file, photometric lights, photometric lighting, lamp profile, downlight, downlights | Use `light spot ies=lamps/down.ies` or `profile=downlight`. `gfx.Profile.from_ies` reads type C distributions. Compare a wall wash with and without the profile and check the log for a rejected file. |
+| Spotlights | spot lights, spot light, spotlight, flashlight, searchlight, flashlight beam, headlights, flashlight cone, stage lights | Use `gfx.Light.spot` with `gfx.Light.dir`, a soft inner cone and a range. Try `light spot angle=30 inner=18 kelvin=3400`. Verify the beam stops at walls and fades at its edge. |
+| Soft sun shadows | soft shadows, soft sunlight, diffuse shadows, softer shadows, soft edged shadows | Widen `gfx.Environment.sun_width` with `sun width=3` degrees. For a local light, enlarge its emitting surface. Check a fence on a sunlit floor. |
+| Contact shadows | feet look floaty, grounded shadows, floating feet, small shadows, feet shadows | Set `gfx.Environment.contact` or `gfx.Light.contact` in metres with `contact=0.3` on sun or light. Check moving feet and thin posts from two angles. |
+| Ambient occlusion | ao, ssao, dark corners, darker corners, crevice shadows, occlusion shadows | Adjust `gfx.Post.ao` and `gfx.Post.ao_radius` with `sky ao=0.9 ao_radius=0.6`. Compare corners and silhouette halos against `ao=0`. |
+| Dark interiors | dark rooms, dark indoors, block skylight, darker interiors, dark inside, darker indoors, light leaking through roofs | For sky-only ambience, set `gfx.Environment.roofs` via `sky roofs=0.9`. Check under a ceiling and outside. Include overhead geometry in shadow passes. |
+| Screen reflections | wet streets, wet pavement, polished floors, shiny floors, screen space reflections, puddle reflections | Start with `gfx.Environment.mirror` via `sky mirror=0.6` on smooth materials. Move the reflected object off screen and verify the sky or probe fallback. |
+| Glowing objects | glowing signs, neon signs, glowing walls, emissive materials, self illuminated, emissive panels | Set `geo.Material.emissive` or `mesh box glow=4`. Bake or trace GI for light on the wall, or add a nearby lamp. Verify it remains visible when direct lights go out. |
+| Hardware ray tracing | ray traced shadows, ray traced reflections, hardware rays, ray tracing, path traced reflections | Check `rays.Rays.with_mode` and device support. Start with traced sun shadows on supported native builds, keep shadow maps on the web. Compare frame time in the busiest view before enabling reflections. |

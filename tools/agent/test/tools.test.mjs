@@ -24,7 +24,8 @@ const no = (f, re) => assert.throws(f, e => { assert.ok(e.refusal, `not a refusa
 
 test('each technique is searchable and the named APIs still exist', () => {
   const rows = techniques()
-  assert.equal(new Set(rows.map(t => t.name)).size, 39)
+  assert.equal(rows.findIndex(t => t.name === 'Baked lighting'), 39)
+  assert.equal(new Set(rows.map(t => t.name)).size, 39 + 14)
   const apis = new Map()
   for (const { name, how } of rows) {
     assert.ok(plan(name).hits.some(t => t.name === name), name)
@@ -44,6 +45,9 @@ test('each technique is searchable and the named APIs still exist', () => {
 test('ideas map player language to several techniques and respect exclusions', () => {
   const names = s => plan(s).hits.map(t => t.name)
   assert.deepEqual(names('a forgiving platformer with heavy hits but no camera shake'), ['Hit stop', 'Coyote time', 'Input buffering', 'Acceleration and friction'])
+  assert.deepEqual(names('baked lighting with a moving flashlight, no ambient occlusion'), ['Baked lighting', 'Mixed lighting', 'Spotlights'])
+  assert.deepEqual(names('a warm bulb with an IES profile'), ['Point lights', 'Lamp profiles'])
+  assert.deepEqual(names('soft shadows in dark rooms, wet streets'), ['Soft sun shadows', 'Dark interiors', 'Screen reflections'])
   assert.deepEqual(names('A* pathfinding'), ['A* pathfinding'])
   assert.deepEqual(names('shakespeare gardens'), [])
   assert.ok(names('bullets going through thin walls').includes('Tunneling'))
@@ -53,6 +57,19 @@ test('ideas map player language to several techniques and respect exclusions', (
   assert.ok(!names('no hit-stop or camera shake').length)
   no(() => plan('  '), /empty/)
   no(() => plan('x'.repeat(4097)), /too long/)
+})
+test('lighting settings in generated scenes leave a bake for the finished layout', () => {
+  const name = 'test_light_' + process.pid, dir = join(ROOT, 'games', name)
+  assert.ok(!existsSync(dir))
+  try {
+    const idea = 'first person, baked lighting, dark interiors, soft shadows, contact shadows, no ambient occlusion'
+    const result = spawnSync(join(ROOT, 'tools/bones'), ['new', name, '--idea', idea], { encoding: 'utf8' })
+    assert.equal(result.status, 0, result.stderr)
+    assert.match(result.stdout, /bones scene bake/)
+    const scene = readFileSync(join(dir, 'assets/ruin.scene'), 'utf8')
+    assert.match(scene, /sun azimuth=292 .* width=3 contact=0.3\n  sky ao=0\n/)
+    assert.doesNotMatch(scene, /bake=|roofs=/)
+  } finally { rmSync(dir, { recursive: true, force: true }) }
 })
 test('the tiles starter takes only known settings from an idea', () => {
   const name = 'test_idea_' + process.pid, dir = join(ROOT, 'games', name)

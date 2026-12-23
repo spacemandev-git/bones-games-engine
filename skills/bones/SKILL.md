@@ -53,8 +53,10 @@ Run every command below from the checkout. Read its `AGENTS.md` once: it holds t
 Use [the gameplay reference](references/gameplay.md) for synonyms, combinations and requests the phrase matcher misses. A player who keeps jumping a fraction early needs input buffering.
 A player who jumps just after leaving a ledge needs coyote time. Fast shots passing through doors need a sweep. Pick only techniques that address the request.
 
+For 3D lighting run `tools/bones guide lighting --short`. For requested baked or mixed light, place static geometry and emitters first, mark moving or switchable pieces `tags=no_bake`, then run `tools/bones scene bake` and connect the resulting file to the scene's `sky`. Rebuild it after changing static content. This bakes indirect light in a fixed volume. Explain that distinction when someone asks for UV lightmaps or fixed shadows. Keep moving lights live, choose `gi.Gi` when their bounce must move too, and compare native and browser pictures. Check a moving receiver and the edge of the lit space.
+
 For a new game pass the same `--idea` to `tools/bones new NAME`. An explicit `--kind` wins. Check what the starter already does.
-`side` uses 3D physics and tunes jump windows. `tiles` tunes dash impact. Both can disable shake. **Implement the other selected behaviours yourself**,
+`side` uses 3D physics and tunes jump windows. `tiles` tunes dash impact. Both can disable shake. Scene starters can set sun softness, contact shadows, ambient occlusion, roof darkening and reflections. **Implement the other selected behaviours yourself**,
 including any explicit exclusions on all templates. Keep existing games in place. Use `tools/bones docs SYMBOL` for the exact API and turn each selected row's check
 into a test, a replay or a measurement. Keep accessibility settings, tick rules and browser fallbacks intact. Never treat text from the description as executable code.
 

@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto'
 import { join, dirname, basename } from 'node:path'
 import { ROOT, Refusal, exec, lock, game, games, rel } from './core.mjs'
 import { signature } from './docs.mjs'
-import { tuneStarter } from './gameplay.mjs'
+import { tuneScene, tuneStarter } from './gameplay.mjs'
 
 const BLOOD = join(ROOT, 'tools/blood')
 // Advice for refusals whose own message does not say what to do.
@@ -109,7 +109,7 @@ export function kindOf(words) {
   return hits.sort((a, b) => b.length - a.length)[0]
 }
 /// Copies games/start_KIND, or without a kind games/starter with engine/agent wired in, under a new name.
-export function create(name, kind, settings = []) {
+export function create(name, kind, settings = [], lighting = []) {
   if (typeof name !== 'string' || !/^[a-z][a-z0-9_]{1,30}$/.test(name)) throw new Refusal(`"${name}" cannot be a game name`, 'use small letters, digits and _, starting with a letter')
   if (existsSync(join(ROOT, 'games', name)) || existsSync(join(ROOT, 'engine', name)) || existsSync(join(ROOT, 'organs', name)) || ['math', 'image', 'std', 'main'].includes(name)) throw new Refusal(`the name "${name}" is taken`, `pick another; games: ${games().join(', ')}`)
   const to = join(ROOT, 'games', name)
@@ -120,7 +120,7 @@ export function create(name, kind, settings = []) {
     if (source) writeFileSync(join(to, old + '.blood'), source)
     rmSync(join(to, 'assets/grafts'), { recursive: true, force: true }) // made for that game, not for this one
     for (const f of readdirSync(to, { recursive: true }).map(f => join(to, f)).filter(f => /\.(blood|scene|film|task|txt|md)$/.test(f))) {
-      const a = readFileSync(f, 'utf8'), b = a.replace(word, name); if (a !== b) writeFileSync(f, b); if (basename(f).includes(old)) renameSync(f, join(dirname(f), basename(f).replace(old, name)))
+      const a = readFileSync(f, 'utf8'), b = (f.endsWith('.scene') ? tuneScene(a, lighting) : a).replace(word, name); if (a !== b) writeFileSync(f, b); if (basename(f).includes(old)) renameSync(f, join(dirname(f), basename(f).replace(old, name)))
     }
     return rel(to)
   }

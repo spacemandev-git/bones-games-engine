@@ -19,6 +19,16 @@ Start with `bones guide --idea "a forgiving platformer with heavy hits but no sh
 Inspect signatures with `bones docs sprite.Feel`, implement the smallest playable rule, then `bones test NAME` and `bones playtest NAME`.
 The complete list follows. Use `bones guide gameplay --short` for names only.
 
+## lighting
+packages: gi, gfx
+about: bake a room, combine static bounce with live lamps or trace changes in real time
+For a fixed room, bake after placing the walls, lamps and emissive materials. Tag an entity `tags=no_bake` to keep it and its children out. Choose a centre at character height inside the playable space.
+```
+bones scene bake GAME --center 0,1.6,0 --spacing 0.75 --cascades 2 --save games/GAME/assets/room.bgi
+```
+Add `bake=room.bgi bounce=1` to the existing `sky` block, or put `sky bake=room.bgi bounce=1` under a lighting entity. Restart the game when replacing the bytes. Check `bones scene view GAME` and walk past the volume edge. A missing file falls back to sky. Native and WebGPU share the file. Each cascade adds 6 MiB.
+For moving lamps keep direct lights and shadows live. For changing indirect light choose `gi.Gi` and measure GPU time. Use `sun width=3 contact=0.3` for softer sunlight and fine contact shadows. Try `sky roofs=0.9 ao=0.9 ao_radius=0.6` for cheaper interiors with sky lighting. Use `light rect` for panels, `light spot` for a torch, `light point lumen=800 kelvin=2700` for a warm bulb. Supply a type C profile with `ies=lamps/down.ies`. For a sprite game see `bones guide 2d`.
+
 ## 3d
 packages: kit
 about: games in 3D, from nothing to a game others can play

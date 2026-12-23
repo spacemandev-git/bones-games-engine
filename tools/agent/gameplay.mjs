@@ -38,6 +38,9 @@ export function plan(idea) {
     if (row.phrases.some(p => has(no, p))) omit.push(row.name)
     else if (row.phrases.some(p => has(yes, p))) hits.push(row)
   }
+  // A moving beam alone needs a direct light. Add the mixed recipe only when the scene also uses a bake.
+  const mixed = hits.findIndex(row => row.name === 'Mixed lighting')
+  if (mixed >= 0 && (omit.includes('Baked lighting') || (!hits.some(row => row.name === 'Baked lighting') && !['mixed lighting', 'hybrid lighting'].some(p => has(yes, p))))) hits.splice(mixed, 1)
   const kind = genres.find(([, ...terms]) => terms.some(t => has(yes, t) && !has(no, t)))?.[0]
   return { kind, hits, omit }
 }
@@ -75,4 +78,35 @@ export function tuneStarter(source, values) {
     source = source.replace(line, 'const ' + name + ': ' + type + ' = ' + value)
   }
   return source
+}
+
+// These kit templates all have a sun in the main scene. A bake waits for the finished level.
+export function sceneSettings(kind, { hits, omit }) {
+  if (!['first', 'third', 'side', 'top', 'click', 'split', 'coop', 'world'].includes(kind)) return []
+  const wants = name => hits.some(t => t.name === name)
+  const values = []
+  for (const [name, block, field, value] of [
+    ['Soft sun shadows', 'sun', 'width', '3'], ['Contact shadows', 'sun', 'contact', '0.3'],
+    ['Ambient occlusion', 'sky', 'ao', '0.9'], ['Screen reflections', 'sky', 'mirror', '0.6'],
+    ['Dark interiors', 'sky', 'roofs', '0.9']
+  ]) {
+    if (omit.includes(name)) values.push([block, field, '0'])
+    else if (wants(name) && !(field === 'roofs' && ['Baked lighting', 'Mixed lighting', 'Dynamic global illumination'].some(wants))) values.push([block, field, value])
+  }
+  return values
+}
+export function tuneScene(source, values) {
+  if (!values.length || !/^ +sun(?: |$)/m.test(source)) return source
+  if (values.some(([block]) => block === 'sky') && !/^ +sky(?: |$)/m.test(source)) {
+    source = source.replace(/^( +)sun\b.*$/m, '$&\n$1sky')
+  }
+  return source.replace(/^( +)(sun|sky)\b([^/\r\n]*)/gm, (line, indent, block, fields) => {
+    for (const [which, name, value] of values) {
+      if (which !== block) continue
+      const key = new RegExp(' ' + name + '=[^ ]+')
+      const setting = ' ' + name + '=' + value
+      fields = key.test(fields) ? fields.replace(key, setting) : fields + setting
+    }
+    return indent + block + fields
+  })
 }

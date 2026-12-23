@@ -20,7 +20,7 @@ import { PUPPET } from './puppet.mjs'
 import { preflight } from './preflight.mjs'
 import { isWorld, serverOf, crowd } from './world.mjs'
 import { guide } from './guide.mjs'
-import { advice, ideaArg, plan, settingsFor } from './gameplay.mjs'
+import { advice, ideaArg, plan, sceneSettings, settingsFor } from './gameplay.mjs'
 import { digest, report, trace, regressions, saveBaseline } from './profile.mjs'
 
 const GAME = { type: 'string', pos: 0, required: true, about: 'game name, a folder in games/' }, LIVE = { type: 'string', pos: 0, about: 'running game; may be left out when only one runs' }
@@ -107,8 +107,9 @@ export const OPS = {
       const design = a.idea === undefined ? null : plan(a.idea)
       const kind = a.kind === undefined ? design?.kind : blood.kindOf(a.kind)
       const settings = design ? settingsFor(kind, design) : []
-      const to = blood.create(a.name, kind, settings)
-      const applied = settings.map(([key, , value]) => key + ' = ' + value).join(', ')
+      const lighting = design ? sceneSettings(kind, design) : []
+      const to = blood.create(a.name, kind, settings, lighting)
+      const applied = [...settings.map(([key, , value]) => key + ' = ' + value), ...lighting.map(([block, field, value]) => block + ' ' + field + '=' + value)].join(', ')
       const tips = design ? (applied ? '\nApplied  ' + applied : '') + '\n' + advice({ ...design, kind: undefined }) : ''
       return { text: `made ${to}${design && kind ? ' from ' + kind : ''}${tips}\nnext: edit ${to}/${a.name}.blood${kind === undefined ? '' : ` and ${to}/assets/`}, then: bones check, bones screenshot ${a.name}, bones playtest ${a.name}${kind === 'world' ? `\nshared: bones run ${a.name} starts its server and a player, again another player, with --crowd 100 simulated ones` : ''}${blood.flat(a.name) ? `\nyour own art: put hero.png, hero.aseprite or level.tmx (Tiled) into ${to}/assets/, see it with: bones sprite show FILE, and play it with art.Shelf: bones guide art` : ''}` } })
   },

@@ -20,6 +20,8 @@ The offline phrase list lives in [the Bones skill](../skills/bones/references/ga
 
 `tools/bones new NAME --idea "..."` picks a matching starter, falling back to the bare starter. An explicit `--kind` takes precedence.
 For `side`, the generator adjusts early and late jump windows independently. For `tiles`, it adjusts dash hit stop. Both recognise requests to disable shake.
+Starters with a sun can adjust shadow softness, contact shadows, ambient occlusion, roof darkening and screen reflections. For example, `tools/bones new museum --idea "first person, soft shadows, contact shadows, no ambient occlusion"`.
+For a baked room use `tools/bones guide lighting --short`. The `scene` tool accepts `do: "bake"` with `what`, `save` and optional `center`, `spacing`, `cascades`. Bake after building the actual level.
 The remaining suggestions are implementation and testing steps for the agent. The generator writes only known settings, never prompt text.
 
 ## The loop
