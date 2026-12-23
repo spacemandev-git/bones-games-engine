@@ -14,6 +14,23 @@ fn Gen.call(mut g: Gen, i: u32, name: str, line: u32) -> Val fails { Refused } {
         let ty = g.real(g.p.funcs[f].gives.ty.clone(), line)?
         return Val { code: "f_$name(${std.text.join(args, ", ")})", ty }
     }
+    if name == "arrayLength" {
+        // The array is the buffer itself, or the last field of the struct in it.
+        if kids.len() != 1 || g.kind(kids[0]) != .Unary { fail refuse(line, "`arrayLength` needs a pointer") }
+        let v = g.some(g.kid(kids[0], 0))?
+        if v.at is .Some(a) { if a.base == "0u" && is_array(v.ty) {
+            let (al, s) = g.layout(array_parts(v.ty).0, line)?
+            let own = a.buf[2..a.buf.len()].clone()
+            if g.global(own) is .Some(b) {
+                if g.fresh("length $own") {
+                    g.binds_text.push("uniform highp uint u_length_$own;\n")
+                    g.lines.push("length ${g.p.globals[b].group} ${g.p.globals[b].binding} ${a.add * 4} ${up(s, al)} u_length_$own")
+                }
+                return Val { code: "u_length_$own", ty: "u32" }
+            }
+        } }
+        fail refuse(line, "`arrayLength` is translated only for the array of a storage buffer")
+    }
     if name.starts_with("texture") { return g.texture(name, kids, line)? }
     let vs: Vec<Val> = []
     for k in kids { vs.push(g.val(k)?) }
@@ -189,6 +206,15 @@ fn Gen.texture(mut g: Gen, name: str, kids: [u32], line: u32) -> Val fails { Ref
     let multi = ty.contains("multisampled")
     let solid = ty.contains("_3d")
     let cube = ty.contains("_cube")
+    if name == "textureStore" { fail refuse(line, "a storage texture can only be written by a compute shader itself, not by a function that it calls or in a `for`") }
+    if name == "textureDimensions" && ty.starts_with("texture_storage_") {
+        let n = g.p.globals[t].name.clone()
+        if g.fresh("size $n") {
+            g.binds_text.push("uniform highp uvec3 u_size_$n;\n")
+            g.lines.push("size ${g.p.globals[t].group} ${g.p.globals[t].binding} u_size_$n")
+        }
+        return if solid { Val { code: "u_size_$n", ty: "vec3u" } } else { Val { code: "u_size_$n.xy", ty: "vec2u" } }
+    }
     if ty.starts_with("texture_storage") || ty.contains("_1d") || (cube && layered) { fail refuse(line, "`$ty` does not exist in WebGL2") }
     let gives = if depth { "f32" } else if ty.ends_with("<u32>") { "vec4u" } else if ty.ends_with("<i32>") { "vec4i" } else { "vec4f" }
     let end = if depth { ".r" } else { "" }
@@ -199,6 +225,14 @@ fn Gen.texture(mut g: Gen, name: str, kids: [u32], line: u32) -> Val fails { Ref
         } else { "0" }
         let n = g.pair(t, .None)
         return if solid { Val { code: "uvec3(textureSize($n, $level))", ty: "vec3u" } } else { Val { code: "uvec2(textureSize($n, $level)${if layered { ".xy" } else { "" }})", ty: "vec2u" } }
+    }
+    if name == "textureNumLevels" {
+        let n = g.p.globals[t].name.clone()
+        if g.fresh("levels $n") {
+            g.binds_text.push("uniform highp uint u_levels_$n;\n")
+            g.lines.push("levels ${g.p.globals[t].group} ${g.p.globals[t].binding} u_levels_$n")
+        }
+        return Val { code: "u_levels_$n", ty: "u32" }
     }
     let vs: Vec<Val> = []
     let from: u64 = if name == "textureLoad" { 1 } else { 2 }

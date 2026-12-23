@@ -36,18 +36,23 @@ c.rig.nodes(world, c.model)                                             // a mat
 | `machine` | State machines as text (format at the top of the file): blend spaces, triggers, masked and additive layers, `layer face shapes`. `Machine.parse`, `Player.set/tick/show` |
 | `blend`, `pose` | `Space` (1D and 2D), `blend`, `blend_masked`, `add`, `Inertia`; `cross_fade` goes from pose to pose of a person: feet take the straight way, arms never pass through the body |
 | `ik` | `reach` (two bones), `hand_to`, `chain_to` (CCD with `Limit`), `fabrik`, `look_at`, `Feet` |
-| `body` | `Controls`: about seventy numbers that describe any pose; `solve`. `Hand`, `HANDS`, `shape_hand`: relaxed, fist, point, spread, grasp, thumb_up |
+| `body` | `Controls`: about seventy numbers that describe any pose; `solve`. `Hand`, `HANDS`, `shape_hand`: relaxed, fist, point, spread, grasp, thumb_up; in a recipe also part of the way, `hand_r spread 0.4` |
 | `rig` | `Rig`: roles, the fifteen joints of a hand (`HAND_JOINTS`), and twist joints (`arm_twist_l`, `fore_twist_l`, `thigh_twist_l`), which `palette` places by itself so that shoulders, wrists and hips do not wring |
 | `gait`, `walker` | `Style`, `Mood`, `Stride`, `Walker`: `tick` moves it by itself, `follow` takes its place from physics or navigation and lifts it smoothly over steps. Planted soles follow the ground's path exactly; the hips go from foothold to foothold on one smooth curve, and a foot lands beside a step's edge, not on it. `steady` is the place a camera should follow, without the bumps of the ground |
 | `stand` | How somebody stands who does nothing: breath, weight that goes from leg to leg over planted feet, and hands that rest in changing ways; `Walker` uses it by itself |
-| `shell` | `Shell.of(rig, meshes, loose)`: the outline of a dressed body. `part` keeps swinging arms beside it, `rest_on` lays a kneeling, falling or lying body on the ground |
+| `shell` | `Shell.of(rig, meshes, loose)`: the outline of a dressed body. `part` keeps arms, fingers and what they carry beside it and beside the moving thighs, `rest_on` lays a kneeling, falling or lying body on the ground, shoes and all (`shod` measures them on finer meshes). On a slope it lies level |
 | `recipe`, `moves` | Pose words and 32 ready moves: jump, climb, swim, sit, throw, punch, death, getting up, dances. `loop` repeats, `stay` keeps the last pose |
+| `support` | `Rig.set_pads` learns from points of a finished model how thick trunk and head are. Clips compiled for that rig then lie on pack, belly or horns instead of sinking in: hips are raised, chest and head tipped, planted hands and feet stay. `cast` does it for every character |
+| `leap` | For a body that physics moves. `Leap`: the body leaves the ground at once, the picture crouches, pushes off, leads with a knee out of a run and gives as it lands. `Facing`: the body turns at once, the picture leans in with head and chest first |
+| `brace` | `Brace`: leans on a crate or barrel and pushes it, palms held on its edge, short steps, the leg behind straightening; `Load.piled` says how far the edge is below the top of its box |
+| `wrist` | `Wrists`: hands lag a few frames behind their arms and swing out when the arm stops, fingers last |
 | `creature` | `BeastDesc.dog/horse/cat` (walk, trot, gallop by speed), `BirdDesc`, `BugDesc`; `settle` fits them to a slope; `BeastWalker` steers a beast live and keeps planted paws where they are |
-| `treads` | `Treads`: feet for bodies with any number of legs up to 12. `tick(move, dt, ground)` moves the body and keeps standing feet where they landed; `spot(i)` is foot `i` in the body's space, for `bend`; `pole_of` gives it a knee that turns with the leg |
+| `treads` | `Treads`: feet for bodies with any number of legs up to 12. `tick(move, dt, ground)` moves the body and keeps standing feet where they landed; `spot(i)` is foot `i` in the body's space, for `bend`; `pole_of` gives it a knee that turns with the leg. `load()` is where the standing feet have their middle, `poise()` and `sway` the same and the bounce of the steps without jolts |
 | `knobs` | `Knobwork.parse(name, knobs, "0; 0.3 low 1 jaw 20; 0.42! low -0.4; 0.42 mark thud; 1.2 rest")`: a move for a body of any shape turns the knobs that body names; `!` arrives at full speed |
 | `spring` | `Spring` for tails, ears, hair, feelers; `ragdoll`, `drives`, `from_bodies` hand over to any physics |
 | `doll` | `Doll`: a powered ragdoll as data: stagger, fall, brace, lie, get up. Physics glue to copy into a game: `games/anim_demo/doll_phys.blood` |
 | `face` | `Face`: weights of `SHAPE_NAMES`. `Face.of(mood)`, `Face.named("happy+brow_up:0.4")`, `Face.of_move("punch")`, `blinking`, `saccade`, `speak(text, 14.0)` with lips that close on m, b, p and brows that rise on stressed words. `FaceRig.new(rig)` finds the joints of any face by name, `FaceRig.pose` puts a face and a gaze on them; a rig may lack what it does not need; `FaceRig.smile` gives each face a smile of its own |
+| `talk` | `Talk`: the body of who speaks a line: a nod or two on the words that matter, weight from leg to leg, one hand after the other |
 | `shapes` | `Shapes` (weight tracks), `Fit`, `morph_mesh` (places and normals), `Character.with_shapes` (a generated face as morph targets) |
 | `crowd` | `Crowd.tick` with `par`: members beyond `near` metres refresh every 2nd, 4th, 8th tick and move evenly in between |
 
@@ -65,8 +70,8 @@ Apple M4, busy with other work; best and typical. `SCENE=bench` prints the costs
 | `Walker.tick` / dog posed / `BeastWalker.tick`, on a slope | 10 us, 22 us / 3.9 us / 4.5 us |
 | Slide of a planted foot over a whole step, baked clips / `Walker`, inputs changing all the time | 1 to 3 mm, 8 mm on a tight turn / 5 mm |
 | Slide of a planted paw through speed-up, braking, turns and gaits on rough ground: dog, horse, cat | 0.5, 1.4, 0.2 mm on average (81, 250, 30 mm with `settle` alone); worst 13, 20, 7 mm |
-| Hips rise and fall in a step at 0.6, 1.0, 1.4, 1.9 m/s, running at 2.4, 4 and 6 | 1.8, 3.0, 4.2, 5.1 cm; 4.2, 5.1, 3.7 cm (height 1.75 m; `Style.bounce` scales it) |
-| How high the sole passes over level ground, walking at 1.4 and 1.9 m/s, jogging at 2.2, 2.8 and 3.2, running at 4 | 3.8, 4.4 cm; 4.7, 8.2, 11.3 cm; 14.7 cm |
+| Hips rise and fall in a step at 0.6, 1.0, 1.4, 1.9 m/s, running at 2.4, 4 and 6 | 1.4, 2.5, 3.8, 5.2 cm; 4.2, 5.1, 3.7 cm (height 1.75 m; `Style.bounce` scales it) |
+| How high the sole passes over level ground, walking at 1.4 and 1.9 m/s, jogging at 2.2, 2.8 and 3.2, running at 4 | 4.0, 4.6 cm; 5.0, 8.6, 11.7 cm; 15.0 cm |
 | Largest change of the hips' speed in a tick, walking: level, slope of 25 %, rough ground, stairs down | 0.06, 0.09, 0.07, 0.14 m/s |
 | `Doll`, 24 kg ball at 9 m/s, any side | down, up and steering again after 4.8 to 6 s; joints of the shown pose never step over 0.15 m a tick |
 | Three heads morphed and skinned on the CPU | 0.8 ms |

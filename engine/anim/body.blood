@@ -134,15 +134,17 @@ pub fn Rig.sole(r: Rig, side: u64) -> Sole {
     let reach = std.f32.hypot(toe.x - base.x, toe.z - base.z)
     Sole { ankle: base, heel: v3(base.x, 0.0, base.z + reach * 0.42), ball: v3(toe.x, 0.0, toe.z), hinge: if r.of(TOE + o) >= 0 { std.f32.max(toe.y, 0.0) } else { 0.0 } }
 }
+/// What stays where it is while the heel comes up: the joint of the toes, which lie flat on the ground.
+fn Sole.toes(s: Sole) -> math.Vec3 { v3(s.ball.x, s.hinge, s.ball.z) }
 /// Where the ankle goes, and how the foot is turned, for a sole set by FOOT_* channels.
 fn ankle_for(s: Sole, side: u64, c: Controls, k: f32) -> (math.Vec3, math.Quat, math.Quat) {
     let out: f32 = if side == 0 { -1.0 } else { 1.0 }
     let yaw = ry(-out * c.c[leg(side, FOOT_YAW)])
     let roll = c.c[leg(side, FOOT_ROLL)]
     let q = yaw.mul(rx(-roll))
-    // On the ground the foot turns about its heel or its ball. In the air one gives way to the other gently.
+    // On the ground the foot turns about its heel or the joint of its toes. In the air one gives way to the other gently.
     let ease = 14.0 * smooth(0.0, 0.03, c.c[leg(side, FOOT_Y)])
-    let pivot = if roll.abs() >= ease { if roll > 0.0 { s.ball } else { s.heel } } else { mix_v(s.heel, s.ball, smooth(-ease, ease, roll)) }
+    let pivot = if roll.abs() >= ease { if roll > 0.0 { s.toes() } else { s.heel } } else { mix_v(s.heel, s.toes(), smooth(-ease, ease, roll)) }
     let flat = v3(s.ankle.x + out * c.c[leg(side, FOOT_X)] * k, (c.c[leg(side, FOOT_Y)] + c.c[BODY_Y]) * k, s.ankle.z - c.c[leg(side, FOOT_Z)] * k)
     let centre = v3(s.ankle.x, 0.0, s.ankle.z)
     let at = flat.add(rot(yaw, pivot.sub(centre))).add(rot(q, s.ankle.sub(pivot)))
@@ -150,9 +152,7 @@ fn ankle_for(s: Sole, side: u64, c: Controls, k: f32) -> (math.Vec3, math.Quat, 
     let long = std.f32.hypot(s.ball.x - s.ankle.x, s.ball.z - s.ankle.z)
     let free = 75.0 * (1.0 - (-std.f32.max(c.c[leg(side, FOOT_Y)] - 0.010, 0.0) * k / long).exp())
     let bend = if roll > 0.0 { soft_top(soft_plus(roll - free, 6.0) - soft_plus(-free, 6.0), 62.0, 8.0) } else { 0.0 }
-    // The foot turns about the ball, the toes about a hinge above it, which sinks: they tip up as much as keeps their ends on the ground.
-    let tip = if bend > 0.0 { std.f32.atan(s.hinge * (1.0 - deg(roll).cos()) / (0.5 * long)) * 57.29578 * sat(bend / std.f32.max(roll, 1.0)) } else { 0.0 }
-    (at, q, q.mul(rx(bend + tip)))
+    (at, q, q.mul(rx(bend)))
 }
 
 /// Shoulder-elbow-wrist or hip-knee-ankle: rotations for both bones, as frames whose -Y runs along the bone and whose
@@ -190,6 +190,8 @@ pub fn hand_named(word: str) -> Option<Hand> {
     for h in HANDS { if h.0 == word { return .Some(h.1) } }
     .None
 }
+/// The hand `t` of the way to another.
+pub fn Hand.towards(h: Hand, to: Hand, t: f32) -> Hand { Hand { close: lerp(h.close, to.close, t), point: lerp(h.point, to.point, t), spread: lerp(h.spread, to.spread, t), thumb: lerp(h.thumb, to.thumb, t) } }
 // Ways the bones of a thumb point, base first: along the hand, away from the little finger, towards the palm. At rest, folded
 // over the fingers of a fist, and stretched out.
 const THUMB_REST: [math.Vec3; 3] = [math.Vec3 { x: 0.68, y: 0.66, z: 0.32 }, math.Vec3 { x: 0.82, y: 0.52, z: 0.24 }, math.Vec3 { x: 0.90, y: 0.42, z: 0.20 }]
@@ -240,6 +242,26 @@ pub fn Controls.set_hand(mut c: Controls, side: u64, h: Hand) {
     c.c[arm(side, POINT)] = h.point
     c.c[arm(side, SPREAD)] = h.spread
     c.c[arm(side, THUMB)] = h.thumb
+}
+
+/// How the shoulder goes along with the arm: degrees up and forward. Of a raised arm's way the collar bone takes about a
+/// quarter, beginning at 30 degrees; an arm held out in front draws the shoulder after it. `clavicle` is where it would be alone.
+fn Rig.shoulder_rise(r: Rig, c: Controls, s: u64, chest: math.Quat, clavicle: Xf, k: f32) -> (f32, f32) {
+    let v = c.c
+    let out: f32 = if s == 0 { -1.0 } else { 1.0 }
+    let way = rot(rx(v[arm(s, ARM_FWD)]).mul(rz(out * v[arm(s, ARM_OUT)])), math.Vec3.NEG_Y)
+    let w = v[arm(s, HAND_IK)]
+    if w > 0.0 {
+        let o = (s * 8).to_u32()
+        let root = clavicle.point(r.rest[r.of(ARM + o).to_u64()].p)
+        let (l1, l2) = (r.rest[r.of(FORE + o).to_u64()].p.length() * clavicle.s, r.rest[r.of(HAND + o).to_u64()].p.length() * clavicle.s)
+        let goal = v3(out * v[arm(s, HAND_X)], v[arm(s, HAND_Y)] + v[BODY_Y], -v[arm(s, HAND_Z)]).scale(k)
+        let (g, _) = two_bone(root, goal, l1, l2, rot(chest, v3(0.45 * out, -0.75, 0.5)))
+        way = mix_v(way, rot(chest.conjugate(), rot(g, math.Vec3.NEG_Y)), w).normalize_or_zero()
+    }
+    let high = (-way.y).clamp(-1.0, 1.0).acos() * 57.29578
+    let up = 34.0 * smooth(20.0, 185.0, high)
+    (up, 16.0 * std.f32.max(-way.z, 0.0) * smooth(20.0, 80.0, high) * (1.0 - up / 50.0))
 }
 
 /// Degrees a hand bends back so that its fingers lie on the ground instead of in it, with the wrist `high` above.
@@ -304,9 +326,9 @@ pub fn solve(r: Rig, c: Controls, mut pose: [Xf], mut world: [Xf]) {
                 let part = role - (s * 8).to_u32()
                 let out: f32 = if s == 0 { -1.0 } else { 1.0 }
                 if part == CLAVICLE {
-                    // Raising an arm past the shoulder lifts the shoulder with it.
-                    let lift = std.f32.max(v[arm(s, ARM_OUT)] - 60.0, 0.0) * 0.3 + std.f32.max(v[arm(s, ARM_FWD)] - 80.0, 0.0) * 0.2
-                    want = chest.mul(rz(out * (v[arm(s, SHRUG)] + lift))).mul(ry(out * v[arm(s, REACH)])).mul(want)
+                    let r0 = chest.mul(rz(out * v[arm(s, SHRUG)])).mul(ry(out * v[arm(s, REACH)]))
+                    let (up, ahead) = r.shoulder_rise(c, s, chest, base.mul(Xf { p: x.p, q: local_rot(base, r0.mul(want)), s: x.s }), k)
+                    want = chest.mul(rz(out * (v[arm(s, SHRUG)] + up))).mul(ry(out * (v[arm(s, REACH)] + ahead))).mul(want)
                 } else if part == ARM {
                     let a = chest.mul(rx(v[arm(s, ARM_FWD)])).mul(rz(out * v[arm(s, ARM_OUT)])).mul(ry(out * v[arm(s, ARM_ROLL)]))
                     let f = a.mul(rx(v[arm(s, ELBOW)]))
@@ -345,7 +367,8 @@ pub fn solve(r: Rig, c: Controls, mut pose: [Xf], mut world: [Xf]) {
                         a = mix_q(a, g, w)
                         b = mix_q(b, h, w)
                         f = mix_q(f, fq, w)
-                        t = mix_q(t, tq, w)
+                        // The toes bend against the foot: turned by themselves they would find another way round.
+                        t = f.mul(mix_q(math.Quat.IDENTITY, fq.conjugate().mul(tq), w))
                     }
                     shin[s] = b
                     foot[s] = f

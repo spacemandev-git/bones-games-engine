@@ -13,7 +13,7 @@ engine/par         threads natively, and on the web where the page may share mem
 engine/rhi         typed GPU API over one host ABI
   native/*.c       ABI over wgpu-native and SDL3
   web/host.js      the same ABI over WebGPU and the DOM
-  web/webgl.js     a device over WebGL2 for browsers without WebGPU, 2D only so far
+  web/webgl.js     a device over WebGL2 for browsers without WebGPU
 engine/wgsl        WGSL to GLSL, for that device
 ```
 

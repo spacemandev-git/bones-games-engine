@@ -47,7 +47,7 @@ test "what cannot be translated is refused, with its line" {
     let cases: [(str, str, str); 12] = [
         ("", "\n\nlet a = p.x + 1u;", "line 4"), ("", "let a = vec3f(p);", "`vec3f` is not made from 2 numbers"), ("", "let a = countOneBits(3u);", "`countOneBits` is not translated"),
         ("@group(0) @binding(0) var<storage, read_write> b: array<f32>;", "o.x = b[0];", "storage buffer that is written"), ("var<workgroup> w: u32;", "o.x = f32(w);", "do not exist in WebGL2"),
-        ("", "let a = nothing;", "`nothing` is not known"), ("", "if (1u) { }", "a bool belongs here"), ("fn f(a: ptr<function, f32>) { }", "f(&o.x);", "not translated"),
+        ("", "let a = nothing;", "`nothing` is not known"), ("", "if (1u) { }", "a bool belongs here"), ("fn f(a: ptr<function, f32>) { }", "f(&o.x);", "cannot be handed to a function"),
         ("", "loop { continuing { } }", "`continuing`"), ("", "let a = p.z;", "has no `z`"), ("", "o = vec4f(1, 2, 3);", "`vec4f` is not made from 3"), ("alias A = A;", "var a: A;", "holds itself")
     ]
     for c in cases { assert made(c.0, c.1).contains(c.2) }
@@ -82,4 +82,37 @@ test "what is nested without end is refused before the stack is full" {
     assert made(calls, "o.x = f60();").contains("w_o.x = f_f60();")
     assert made(calls, "o.x = f2000();").contains("nested too deep")
     assert made("struct S0 { v: f32 };\n${chain(2000, { k => "struct S$k { a: S${k - 1} };\n" })}", "var a: S2000;").contains("nested too deep")
+}
+test "a pointer to what is only read is the place itself" {
+    let more = "struct A { a: vec4f, b: array<vec4f, 2> };\n@group(0) @binding(0) var<uniform> u: A; @group(0) @binding(1) var<storage, read> all: array<A>;"
+    let t = made(more, "let k = u32(p.x); let g = &u; let h = &all[k]; o = (*g).a + (*h).b[1] + g.b[0];")
+    for s in ["w_o = ((g_u.w_a + uintBitsToFloat(d_4(b_all, w_k * 12u + 8u))) + g_u.w_b[0])"] { assert t.contains(s) }
+    assert made(more, "var k = u32(p.x); let h = &all[k];").contains("places that do not change")
+    assert made(more, "var k = p; let h = &k;").contains("only to uniforms and storage buffers")
+}
+test "what can never run is left out" {
+    let t = translate(around("const FULL = false; @group(0) @binding(1) var a: texture_2d<f32>;", "if (FULL) { o = textureLoad(a, vec2i(p), 0); } else { o.x = 2.0; } if (!FULL) { o.y = 3.0; }"), "main")?
+    assert t.binds.is_empty() && t.glsl.contains("w_o.x = 2.0") && t.glsl.contains("w_o.y = 3.0")
+    let u = translate(around("const WEBGL2 = false; @group(0) @binding(1) var a: texture_2d<f32>; fn far(p: vec2f) -> vec4f { if (WEBGL2 || p.x > 1.0) { return vec4f(1); } return textureLoad(a, vec2i(p), 0); }", "o = far(p); if (p.x > 0.0) { o.x = 1.0; }"), "main")?
+    assert u.binds.is_empty() && u.glsl.contains("w_o.x = 1.0")
+}
+fn painter(at: str, body: str) -> str {
+    let head = "@group(1) @binding(2) var a: texture_storage_2d_array<rgba16float, write>; @group(1) @binding(3) var b: texture_storage_2d_array<rgba8unorm, write>; @group(0) @binding(0) var c: texture_storage_3d<rgba32uint, write>; "
+    "$head@compute @workgroup_size($at) fn c1(@builtin(global_invocation_id) id: vec3u) { $body }"
+}
+test "a compute shader that paints its own texels becomes a picture" {
+    let t = translate(painter("8, 8", "if (id.x >= textureDimensions(a).x) { return; } textureStore(a, vec2i(id.xy), id.z, vec4f(1)); textureStore(b, id.xy, i32(id.z), vec4f(0));"), "c1")?
+    assert std.text.join(t.binds, "|") == "size 1 2 u_size_a|paint 1 2 0|paint 1 3 1|work 8 8 1"
+    for s in ["layout(location = 1) out vec4 p_b;", "p_a = vec4(1.0); p_done = true;", "if (!p_done) discard;", "f_c1(uvec3(uvec2(gl_FragCoord.xy), u_z))"] { assert t.glsl.contains(s) }
+    assert translate(painter("4, 4, 4", "textureStore(c, id, vec4u(id, 0u));"), "c1")?.glsl.contains("out uvec4 p_c;")
+    assert translate(painter("8", "let l = i32(id.z); let i = vec2i(id.xy); textureStore(a, i, l, vec4f(1));"), "c1")?.glsl.contains("p_a = vec4(1.0)")
+    for c in [("var l = id.z; textureStore(a, id.xy, l, vec4f(1));", "of its own number"), ("textureStore(a, id.xy + 1u, id.z, vec4f(1));", "of its own number"), ("textureStore(a, id.xy, id.z + 1u, vec4f(1));", "of its own number"), ("let i = id; { let id = vec3u(0); textureStore(c, id, vec4u(1)); }", "of its own number"), ("if (id.x > 2u) { textureStore(a, id.xy, id.z, vec4f(1)); } else { textureStore(b, id.xy, id.z, vec4f(1)); }", "not always all of them"), ("let x = id.x;", "writes no texture")] {
+        let why = try { translate(painter("1", c.0), "c1")?.glsl.clone() } catch { Refused { text, .. } => text }
+        assert why.contains(c.1)
+    }
+}
+test "sizes are told from outside" {
+    let more = "struct L { n: vec4u, all: array<vec3f> }; @group(1) @binding(3) var<storage, read> l: L; @group(0) @binding(0) var<storage, read> two: array<vec2f>; @group(0) @binding(1) var a: texture_2d<f32>;"
+    let t = translate(around(more, "o.x = f32(arrayLength(&l.all) + arrayLength(&two) + textureNumLevels(a));"), "main")?
+    assert std.text.join(t.binds, "|") == "data 1 3 b_l|length 1 3 16 16 u_length_l|data 0 0 b_two|length 0 0 0 8 u_length_two|levels 0 1 u_levels_a"
 }
