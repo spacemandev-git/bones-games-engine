@@ -41,7 +41,7 @@ are, who has hurt it.
 | **not proven** | it happened, and did not happen again. Never counts; the inputs are kept |
 | **opinion** | what a player says it thinks. Never checked, never counted |
 
-It ends with 1 when something was FOUND, else with 0. No finding does not mean there is no bug: it means these players did not meet one in this time. More `--minutes` and another `--seed` look elsewhere.
+It ends with 1 when something was FOUND, with 0 when not, and with 2 when it could not play. It needs no graphics card. No finding does not mean there is no bug: it means these players did not meet one in this time. More `--minutes` and another `--seed` look elsewhere.
 
 **Promises** let the players see what only you can know:
 ```
