@@ -21,9 +21,25 @@ Built over several frames: `let job = cast.begin("ranger", …)?`, each frame `i
 `job.progress()` for a loading picture. `Actor.share(a)` makes a second one with the same models.
 
 **Recipes.** `cast.recipe("ranger")` is the text: one part a line, `part key=value`. `cast.from_text(name, text, options)`
-builds your own. `Options.extra` adds lines, `Options.without` leaves parts out, `cast.colours(name)` lists the colours to
+builds your own. `Options.without` leaves parts of it out, `Options.extra` adds lines: both together put your own part in the place of one, `cast.colours(name)` lists the colours to
 change. `games/cast_view` takes pictures: `WHO=ranger AT=face|chest|hands|feet TURN=30 MOVE=wave LEVEL=0`;
-`MOVE=stress` goes through hard poses and `WHO=adult|woman|child|stout|thin` shows bodies without clothes over them.
+`MOVE=stress` goes through hard poses, `WHO=adult|woman|child|stout|thin` shows bodies without clothes over them, and
+`WHO=wayfarer,wayfarer AT=face EXTRA="-hair;hair cut=bun|beard"` tries lines.
+
+**Hair.** `hair cut=NAME`: `curtain` (parted in the middle, ears free), `side` (side parting), `crop` (short, rough top), `chin` (one edge at the
+chin), `layers` (to the shoulders), `back` (combed back) or `plain`. Every number of a cut can be changed, and so makes a new one:
+
+| | |
+| --- | --- |
+| `long` `full` `flick` | length, volume, how far tips stand off, in metres for a head of 0.26 |
+| `front` `sides` `back` | heights of the hairline over the jaw, `fringe`: the lowest hair over the brows |
+| `part` `sweep` `open` | the parting as an angle from the middle of the forehead, how clear it is (0 none, 1), how far aside hair is drawn from the face |
+| `over` `short` `layers` | 0 frees the ears, 1 covers them; what is left of length and volume at the sides; 0 cuts all to one edge |
+| `rough` `curl` `wisps` | tips that stand every way, waves, loose hairs |
+| `wide` `locks` `seed` | half the width of a lock, how many (120), another throw of the same cut |
+
+It is a cap that covers the whole scalp, broad locks in three rows, and narrow ones over them, all cut out of one computed
+picture of hairs (no file); the nearest level has 320 narrow ones and 120 single hairs, about 9,000 to 14,000 triangles, the farthest 480. Hats and helmets press it flat. Fur (`fur on=beard|mane|brow|cheeks|trunk|arms|legs`) and plumes are bands of the same picture; `Root.long` shortens a tuft of your own `tufts`.
 
 `hero.repaint(mut batch, other)` dresses an actor in the colours of the same character made again, without new GPU memory.
 
@@ -70,8 +86,10 @@ open and closed), or `anim.shape_hand(rig, mut pose, side, anim.Hand { close: 0.
 `hips`, `limbs`, `belly`, `hands`, `feet`, `neck`, `bust`, `baby`.
 
 **Low-poly people.** The line `look facet` in a recipe builds body, face, hair, hands, clothes and boots from few large planes, on the
-same skeleton and with the same moves. `wayfarer` and `wanderer` are such people without gear, to start from. `body` then also reads `waist`,
-and `hair` a cut: `hair cut=crop|swept|ponytail|shaved color= tip= volume= length= parting= front= temple= side= nape=`.
+same skeleton and with the same moves. `wayfarer` and `wanderer` are such people without gear, to start from.
+`hair` then reads a cut: `hair cut=crop|swept|parted|long|ponytail|braid|bun|curls|shaved color= tip= volume= length= parting= front= temple= side= nape=`.
+`beard full=0.008 length=0.02 droop=0.012 moustache=no jaw=no cheeks=no` lies on the jaw and moves with it. `face anger=1` draws the brows down, below 0 lifts
+them; `face smile=0.6` lifts the corners of the mouth.
 
 To make gear or a haircut in this look, write a function on `Sculpt` with these pieces (`facet.blood`, `facet_hair.blood`):
 
@@ -109,4 +127,5 @@ and may pass through cloth. Colours are per vertex, so patterns finer than the m
 Parts: body face hair hands torso arms legs feet; ears braids fur tail horns; shirt tunic vest coat robe cloak scarf cowl
 trousers boots gloves; belt strap pouch pack flask lantern hat sword; helmet cuirass pauldrons plates; robot.
 
-Source: S. Worley, "A Cellular Texture Basis Function" (1996), for the grain of leather and horn.
+Sources: S. Worley, "A Cellular Texture Basis Function" (1996), for the grain of leather and horn; J. Kajiya and T. Kay, "Rendering Fur with Three
+Dimensional Textures" (1989), and S. Marschner et al., "Light Scattering from Human Hair Fibers" (2003), for the light on hair.

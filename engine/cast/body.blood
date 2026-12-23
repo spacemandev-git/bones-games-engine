@@ -35,6 +35,8 @@ pub struct Body {
     ring_low: f32 = 0.0
     /// Width and depths of the upper trunk, for `trunk_gap`.
     cuts: Vec<(f32, f32, f32)> = []
+    /// The clay of `look painted`; empty for others.
+    form: Clay = Clay {}
 }
 /// Columns round a skirt, and the height it hangs from.
 const RING: u32 = 14
@@ -193,6 +195,7 @@ const TRUNK_B: [(f32, f32); 13] = [(0.79, 0.060), (0.83, 0.108), (0.90, 0.124), 
 /// A point round the trunk. `a` is the angle from the front (0), positive to the right, pi at the back; `y` in reference
 /// metres above the soles before `legs` moves it; `ease` metres of room for clothes.
 fn Body.trunk(b: Body, a: f32, y: f32, ease: f32) -> math.Vec3 {
+    if b.form.skin.len() > 0 { return b.form_trunk(a, y, ease) }
     let (w0, front0, back0) = b.girth(y)
     let (w, front, back) = (w0 + ease, front0 + ease, back0 + ease)
     let (sn, cs) = std.f32.sin_cos(a)
@@ -218,14 +221,21 @@ fn Body.held_bones(b: Body, p: math.Vec3, share: f32) -> Bones {
     let far = p.x.abs() / std.f32.max(b.chest, 0.5)
     r = r.mix(Bones.one(b.j(J_CLAV + s)), 0.8 * anim.smooth(0.05, 0.165, far) * anim.smooth(1.27, 1.42, y))
     let k = share * b.armness(s, p)
-    if k <= 0.0 { r } else { r.mix(b.root_bones(s, p), k) }
+    if k <= 0.0 { return r }
+    r = r.mix(b.root_bones(s, p), k)
+    // The armpit draws in when the arm rises; it does not swing out with it.
+    let q = p.sub(b.shoulder(s))
+    r.loose = 0.875 * anim.smooth(-0.01, 0.05, q.dot(palm_dir(s))) * std.f32.min(k * 5.0, 1.0) * anim.smooth(0.24, 0.14, q.dot(arm_dir(s)))
+    r
 }
 /// Joints at `t` metres along the arm from the shoulder.
-fn Body.arm_bones(b: Body, s: u64, t: f32) -> Bones {
+fn Body.arm_bones(b: Body, s: u64, t: f32) -> Bones { b.arm_skin(s, t, 0.09) }
+/// The same where the elbow bends over `long` metres.
+fn Body.arm_skin(b: Body, s: u64, t: f32, long: f32) -> Bones {
     let r = Bones.one(b.j(J_CHEST)).mix(Bones.one(b.j(J_CLAV + s)), anim.smooth(-0.16, -0.07, t))
-    r = r.mix(Bones.one(b.j(J_ARM_TWIST + s)), anim.smooth(-0.065, 0.075, t))
+    r = r.mix(Bones.one(b.j(J_ARM_TWIST + s)), ramp(t, -0.040, 0.250))
     r = r.mix(Bones.one(b.j(J_ARM + s)), anim.sat((t - 0.03) / (UPPER - 0.10)))
-    r = r.mix(Bones.one(b.j(J_FORE + s)), anim.smooth(UPPER - 0.055, UPPER + 0.055, t))
+    r = r.mix(Bones.one(b.j(J_FORE + s)), ramp(t, UPPER, long))
     r = r.mix(Bones.one(b.j(J_FORE_TWIST + s)), anim.sat((t - UPPER - 0.05) / (LOWER - 0.08)))
     r.mix(Bones.one(b.j(J_HAND + s)), anim.smooth(UPPER + LOWER - 0.030, UPPER + LOWER + 0.022, t))
 }
@@ -234,6 +244,22 @@ fn Body.leg_bones(b: Body, s: u64, y: f32) -> Bones {
     let r = Bones.one(b.j(J_HIPS)).mix(Bones.one(b.j(J_THIGH_TWIST + s)), anim.smooth(b.hip_y() + 0.07, b.hip_y() - 0.10, y))
     r = r.mix(Bones.one(b.j(J_THIGH + s)), anim.sat((b.hip_y() - 0.02 - y) / (b.hip_y() - k - 0.12)))
     r = r.mix(Bones.one(b.j(J_SHIN + s)), anim.smooth(k + 0.065, k - 0.065, y))
+    r.mix(Bones.one(b.j(J_FOOT + s)), anim.smooth(ANKLE + 0.035, ANKLE - 0.015, y))
+}
+/// From 0 to 1 over `long` metres about `mid`, evenly. Skin on the inside of a bend runs back over itself as soon as the angle
+/// times its distance from the joint is more than the way over which the joints change: there it needs length, outside none.
+fn ramp(t: f32, mid: f32, long: f32) -> f32 {
+    let k = anim.sat((t - mid) / long + 0.5)
+    anim.lerp(k, k * k * (3.0 - 2.0 * k), 0.35)
+}
+/// Joints for skin and cloth at the place `p` of a leg. Hips fold in front, knees behind.
+fn Body.leg_skin(b: Body, s: u64, p: math.Vec3) -> Bones {
+    let k = b.knee_y()
+    let y = p.y
+    let front = anim.sat(0.5 - (p.z - 0.004) / (0.11 * b.limbs))
+    let r = Bones.one(b.j(J_HIPS)).mix(Bones.one(b.j(J_THIGH_TWIST + s)), ramp(-y, 0.060 - b.hip_y(), anim.lerp(0.195, 0.310, front)))
+    r = r.mix(Bones.one(b.j(J_THIGH + s)), anim.sat((b.hip_y() - 0.02 - y) / (b.hip_y() - k - 0.12)))
+    r = r.mix(Bones.one(b.j(J_SHIN + s)), ramp(-y, -k, anim.lerp(0.233, 0.140, front)))
     r.mix(Bones.one(b.j(J_FOOT + s)), anim.smooth(ANKLE + 0.035, ANKLE - 0.015, y))
 }
 /// Joints for skirts, coat tails and robes and for what hangs before them: the ring of the skirt. Without one, the hips.
@@ -257,6 +283,7 @@ fn Body.arm_at(b: Body, s: u64, t: f32, a: f32, ease: f32) -> math.Vec3 {
     let d = arm_dir(s)
     let out = palm_dir(s).neg()
     let (sn, cs) = std.f32.sin_cos(a)
+    if b.form.arms.len() > 0 { return leaves(b.form.arms[s], b.shoulder(s).add(d.scale(t)), out.scale(sn).add(v3(0.0, 0.0, -cs)), ease, 0.2) }
     // Muscles: the upper arm swells in front, the forearm outward below the elbow.
     let swell = 0.005 * b.limbs * (bell(t - 0.14, 0.06) * std.f32.max(cs, 0.0) + bell(t - 0.34, 0.05) * std.f32.max(sn, 0.0))
     let (w0, h0) = b.arm_size(t)
@@ -269,6 +296,7 @@ const LEG_D: [(f32, f32); 12] = [(0.0, 0.040), (0.075, 0.040), (0.14, 0.042), (0
 fn Body.leg_at(b: Body, s: u64, y: f32, a: f32, ease: f32) -> math.Vec3 {
     let r = y / b.legs
     let (sn, cs) = std.f32.sin_cos(a)
+    if b.form.legs.len() > 0 { return leaves(b.form.legs[s], v3(side(s) * b.leg_x(), y, 0.004), v3(sn, 0.0, -cs), ease, 0.25) }
     let k = b.limbs * anim.lerp(1.0, b.hips / b.limbs, anim.smooth(0.55, 0.85, r))
     let (w, h) = (table(LEG_W, r) * k + ease, table(LEG_D, r) * k + ease)
     // Shin forward, calf back; the kneecap.

@@ -2,7 +2,7 @@
 namespace cast
 
 fn Sculpt.bones_of(s: Sculpt, mat: u32, of: u32) -> Bones {
-    let r = Bones {}
+    let r = Bones { loose: s.meshes[mat.to_u64()].loose[of.to_u64()] }
     for k in 0..4u64 {
         r.j[k] = s.meshes[mat.to_u64()].joints[of.to_u64() * 4 + k]
         r.w[k] = s.meshes[mat.to_u64()].weights[of.to_u64() * 4 + k]
@@ -20,8 +20,9 @@ fn Sculpt.twin(mut s: Sculpt, mat: u32, of: u32, u: f32, v: f32) -> u32 {
     k
 }
 /// A tube that begins at the corners `rim` of an opening, in the order in which the piece cut out had them, and goes on through
-/// `rows`, each with a point for every corner. `out` false turns its faces inwards. Gives the corners of the last row.
-fn Sculpt.grow(mut s: Sculpt, mat: u32, rim: [u32], rows: [Vec<Pt>], out: bool) -> Vec<u32> {
+/// `rows`, each with a point for every corner. `out` false turns its faces inwards;
+/// `turned` cuts its quads along the other diagonal, for the left side. Gives the corners of the last row.
+fn Sculpt.grow(mut s: Sculpt, mat: u32, rim: [u32], rows: [Vec<Pt>], out: bool, turned: bool) -> Vec<u32> {
     let g = mat.to_u64()
     let n = rim.len()
     let around: f32 = 0.0
@@ -36,7 +37,11 @@ fn Sculpt.grow(mut s: Sculpt, mat: u32, rim: [u32], rows: [Vec<Pt>], out: bool) 
             now.push(s.vertex(mat, rows[j][i % n], i.to_f32() / n.to_f32() * reps, long / tile))
             if i == n { s.same[g][now[n].to_u64()] = now[0] }
         }
-        for i in 0..n { if out { s.quad(mat, old[i], old[i + 1], now[i + 1], now[i]) } else { s.quad(mat, old[i], now[i], now[i + 1], old[i + 1]) } }
+        for i in 0..n {
+            let q = [old[i], old[i + 1], now[i + 1], now[i]]
+            let o: u64 = if turned { 1 } else { 0 }
+            if out { s.quad(mat, q[o], q[o + 1], q[o + 2], q[(o + 3) % 4]) } else { s.quad(mat, q[o], q[(o + 3) % 4], q[o + 2], q[o + 1]) }
+        }
         old = now
     }
     [old[i] for i in 0..n]
@@ -138,19 +143,41 @@ fn Sculpt.jacket(mut s: Sculpt, b: Body, mat: u32, nu0: u32, nv0: u32, k: Sleeve
     let reps = if k.ring { std.f32.max((around / tile).round(), 1.0) } else { around / tile }
     let faces: u64 = if k.thick > 0.0 { 2 } else { 1 }
     let ids: [Vec<u32>; 2] = [Vec.filled(pts.len(), 0u32), Vec.filled(pts.len(), 0u32)]
-    for side in 0..faces { for j in 0..=nv { for i in 0..=nu {
-        let n = (j * (nu + 1) + i).to_u64()
-        // Corners inside the openings are not needed.
-        if inside_of(cut[0], i, j) || inside_of(cut[1], i, j) { continue }
-        ids[side][n] = s.vertex(mat, if side == 0 { pts[n] } else { lining(pts[n], nrm[n], k.thick) }, i.to_f32() / nu.to_f32() * reps, j.to_f32() / nv.to_f32() * long / tile)
-        if k.ring && i == nu { s.same[g][ids[side][n].to_u64()] = ids[side][n - nu.to_u64()] }
-    } } }
-    for j in 0..nv { for i in 0..nu {
-        if cut[0].has(i, j) || cut[1].has(i, j) { continue }
-        let n = (j * (nu + 1) + i).to_u64()
-        s.quad(mat, ids[0][n], ids[0][n + w], ids[0][n + w + 1], ids[0][n + 1])
-        if faces == 2 { s.quad(mat, ids[1][n], ids[1][n + 1], ids[1][n + w + 1], ids[1][n + w]) }
-    } }
+    // Everything outside comes first and then the lining in the same order, as in `Sculpt.sheet`.
+    let ends: Vec<Vec<u32>> = []
+    for side in 0..faces {
+        for j in 0..=nv { for i in 0..=nu {
+            let n = (j * (nu + 1) + i).to_u64()
+            // Corners inside the openings are not needed.
+            if inside_of(cut[0], i, j) || inside_of(cut[1], i, j) { continue }
+            ids[side][n] = s.vertex(mat, if side == 0 { pts[n] } else { lining(pts[n], nrm[n], k.thick) }, i.to_f32() / nu.to_f32() * reps, j.to_f32() / nv.to_f32() * long / tile)
+            if k.ring && i == nu { s.same[g][ids[side][n].to_u64()] = ids[side][n - nu.to_u64()] }
+        } }
+        for j in 0..nv { for i in 0..nu {
+            if cut[0].has(i, j) || cut[1].has(i, j) { continue }
+            let n = (j * (nu + 1) + i).to_u64()
+            // Left and right are cut along mirrored diagonals.
+            let q = [ids[side][n], ids[side][n + w], ids[side][n + w + 1], ids[side][n + 1]]
+            let o: u64 = if i < nu / 2 { 1 } else { 0 }
+            if side == 0 { s.quad(mat, q[o], q[o + 1], q[o + 2], q[(o + 3) % 4]) } else { s.quad(mat, q[o], q[(o + 3) % 4], q[o + 2], q[o + 1]) }
+        } }
+        for q in 0..2u64 {
+            let at = [(c.1 * (nu + 1) + c.0).to_u64() for c in rims[q]]
+            let (seam, rim) = ([pts[i] for i in at], [ids[side][i] for i in at])
+            let nr = std.num.max((k.rows.to_f32() * s.fine).round().to_u32(), if k.cuff < 0.08 { 1 } else { 3 })
+            let who: u64 = if seam[0].p.x < 0.0 { 0 } else { 1 }
+            let rows = b.sleeve_rows(who, seam, k.cuff, nr, arm)
+            let end = s.grow(mat, rim, if side == 0 { rows } else { linings(seam, rows, k.thick) }, side == 0, who == 0)
+            if faces == 1 {
+                let mid = middle(rows[nr.to_u64() - 1])
+                // The end slips into the hand.
+                let tuck: Vec<Vec<Pt>> = [[Pt { p: q.p.lerp(mid, 0.03).add(arm_dir(who).scale(0.0006)), ..q } for q in rows[nr.to_u64() - 1]]]
+                let deep = s.grow(mat, end, tuck, true, false)
+                s.fan(mat, deep, Pt { p: mid, ..rows[nr.to_u64() - 1][0] })
+            }
+            ends.push(end)
+        }
+    }
     let bottom = nv.to_u64() * w
     if faces == 2 {
         for i in 0..nu.to_u64() {
@@ -162,6 +189,10 @@ fn Sculpt.jacket(mut s: Sculpt, b: Body, mat: u32, nu0: u32, nv0: u32, k: Sleeve
             s.quad(mat, ids[0][a], ids[1][a], ids[1][a + w], ids[0][a + w])
             s.quad(mat, ids[0][c], ids[0][c + w], ids[1][c + w], ids[1][c])
         } }
+        for q in 0..2u64 { for i in 0..ends[q].len() {
+            let e = (i + 1) % ends[q].len()
+            s.quad(mat, ends[q][i], ends[q][e], ends[q + 2][e], ends[q + 2][i])
+        } }
     } else {
         for row in [0u64, bottom] {
             let mid = math.Vec3.ZERO
@@ -170,44 +201,31 @@ fn Sculpt.jacket(mut s: Sculpt, b: Body, mat: u32, nu0: u32, nv0: u32, k: Sleeve
             for i in 0..nu.to_u64() { if row == 0 { s.meshes[g].tri(c, ids[0][row + i], ids[0][row + i + 1]) } else { s.meshes[g].tri(c, ids[0][row + i + 1], ids[0][row + i]) } }
         }
     }
-    for q in 0..2u64 {
-        let rim = rims[q]
-        let n = rim.len()
-        let at = [(c.1 * (nu + 1) + c.0).to_u64() for c in rim]
-        let nr = std.num.max((k.rows.to_f32() * s.fine).round().to_u32(), if k.cuff < 0.08 { 1 } else { 3 })
-        let who: u64 = if pts[at[0]].p.x < 0.0 { 0 } else { 1 }
-        let (seam, outer, inner) = ([pts[i] for i in at], [ids[0][i] for i in at], [ids[1][i] for i in at])
-        let rows = b.sleeve_rows(who, seam, k.cuff, nr, arm)
-        let end = s.grow(mat, outer, rows, true)
-        if faces == 1 {
-            let mid = math.Vec3.ZERO
-            for p in rows[nr.to_u64() - 1] { mid = mid.add(p.p.scale(1.0 / n.to_f32())) }
-            // The end slips into the hand.
-            let tuck: Vec<Vec<Pt>> = [[Pt { p: q.p.lerp(mid, 0.03).add(arm_dir(who).scale(0.0006)), ..q } for q in rows[nr.to_u64() - 1]]]
-            let deep = s.grow(mat, end, tuck, true)
-            s.fan(mat, deep, Pt { p: mid, ..rows[nr.to_u64() - 1][0] })
-            continue
-        }
-        // The lining: every row moved in along its normals.
-        let in_rows: Vec<Vec<Pt>> = []
-        for j in 0..rows.len() {
-            let row: Vec<Pt> = []
-            let mid = math.Vec3.ZERO
-            for q in rows[j] { mid = mid.add(q.p.scale(1.0 / n.to_f32())) }
-            for i in 0..n {
-                let up = if j == 0 { pts[at[i]].p } else { rows[j - 1][i].p }
-                let down = if j + 1 < rows.len() { rows[j + 1][i].p } else { rows[j][i].p }
-                let nn = rows[j][(i + 1) % n].p.sub(rows[j][(i + n - 1) % n].p).cross(down.sub(up)).normalize_or_zero()
-                row.push(lining(rows[j][i], if nn.dot(rows[j][i].p.sub(mid)) < 0.0 { nn.neg() } else { nn }, k.thick))
-            }
-            in_rows.push(move row)
-        }
-        let deep = s.grow(mat, inner, in_rows, false)
-        for i in 0..n { s.quad(mat, end[i], end[(i + 1) % n], deep[(i + 1) % n], deep[i]) }
-    }
     s.close(mat, first)
 }
 fn inside_of(g: Gapes, i: u32, j: u32) -> bool { i > 0 && j > 0 && g.has(i, j) && g.has(i - 1, j) && g.has(i, j - 1) && g.has(i - 1, j - 1) }
+fn middle(row: [Pt]) -> math.Vec3 {
+    let mid = math.Vec3.ZERO
+    for q in row { mid = mid.add(q.p.scale(1.0 / row.len().to_f32())) }
+    mid
+}
+/// The inner face of a sleeve that begins at `seam`: every row moved in along its normals.
+fn linings(seam: [Pt], rows: [Vec<Pt>], thick: f32) -> Vec<Vec<Pt>> {
+    let n = seam.len()
+    let out: Vec<Vec<Pt>> = []
+    for j in 0..rows.len() {
+        let mid = middle(rows[j])
+        let row: Vec<Pt> = []
+        for i in 0..n {
+            let up = if j == 0 { seam[i].p } else { rows[j - 1][i].p }
+            let down = if j + 1 < rows.len() { rows[j + 1][i].p } else { rows[j][i].p }
+            let m = rows[j][(i + 1) % n].p.sub(rows[j][(i + n - 1) % n].p).cross(down.sub(up)).normalize_or_zero()
+            row.push(lining(rows[j][i], if m.dot(rows[j][i].p.sub(mid)) < 0.0 { m.neg() } else { m }, thick))
+        }
+        out.push(move row)
+    }
+    out
+}
 /// The inner face of cloth: `n` points outwards.
 fn lining(q: Pt, n: math.Vec3, thick: f32) -> Pt { Pt { p: q.p.sub(n.scale(thick)), c: q.c.scale(0.6), b: q.b } }
 /// Outward normals of a grid of points whose rows go round something that is about upright.
@@ -244,13 +262,17 @@ fn Body.sleeve_rows(b: Body, s: u64, rim: [Pt], cuff: f32, nr: u32, arm: |u64, f
     let at = [b.round_arm(s, q.p) for q in rim]
     let angles = [q.1 for q in at]
     let (turn, mean, way) = unwind(angles)
+    let mid: f32 = 0.0
+    for q in at { mid += q.0 / n.to_f32() }
     let rows: Vec<Vec<Pt>> = []
     for j in 1..=nr {
         let v = j.to_f32() / nr.to_f32()
         // A bound armhole ends the same way from its line all round.
         let ends = [std.f32.max(cuff, q.0 + BOUND) for q in at]
         let even = anim.smooth(0.0, 0.10, (cuff - 0.03) * v)
-        rows.push([arm(s, anim.lerp(at[i].0, ends[i], v), anim.lerp(turn[i], mean + way * i.to_f32() / n.to_f32(), even), (ends[i] - at[i].0) * v) for i in 0..n])
+        // Long before the elbow a row stands square to the arm.
+        let level = if cuff > 0.12 { anim.smooth(0.0, (0.16 - mid) / (cuff - mid), v) } else { 0.0 }
+        rows.push([arm(s, anim.lerp(anim.lerp(at[i].0, ends[i], v), anim.lerp(mid, cuff, v), level), anim.lerp(turn[i], mean + way * i.to_f32() / n.to_f32(), even), (ends[i] - at[i].0) * v) for i in 0..n])
     }
     rows
 }

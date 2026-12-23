@@ -51,3 +51,116 @@ pub fn plain(name: str) -> Option<str> {
     }
     .Some("${body}\n${PLAIN}")
 }
+
+fn axis(a: math.Vec4) -> math.Vec3 { v3(a.x, a.y, a.z) }
+/// The place of corner `i` as the shader of `gfx.Batch` puts it.
+fn skin_point(m: geo.Mesh, i: u64, skin: [math.Mat4]) -> math.Vec3 {
+    let p = m.at(i)
+    let loose: f32 = if !m.firm { 1.0 } else if i < m.loose.len() { (m.loose[i].clamp(0.0, 0.875) * 8.0).round() / 8.0 } else { 0.0 }
+    let o = math.Vec3.ZERO
+    if loose > 0.0 { for k in 0..4u64 {
+        let w = m.weights[i * 4 + k]
+        if w > 0.0 { o = o.add(skin[m.joints[i * 4 + k].to_u64()].transform_point3(p).scale(w)) }
+    } }
+    if loose == 1.0 { return o }
+    let (real, dual, first) = (math.Vec4.ZERO, math.Vec4.ZERO, math.Quat.IDENTITY)
+    for k in 0..4u64 {
+        let w = m.weights[i * 4 + k]
+        if w <= 0.0 { continue }
+        let a = skin[m.joints[i * 4 + k].to_u64()]
+        let x = anim.Xf { p: axis(a.w_axis), q: anim.quat_of(axis(a.x_axis).normalize_or_zero(), axis(a.y_axis).normalize_or_zero(), axis(a.z_axis).normalize_or_zero()) }
+        let q = if k > 0 && x.q.dot(first) < 0.0 { x.q.neg() } else { x.q }
+        if k == 0 { first = q }
+        let d = math.Quat { x: x.p.x, y: x.p.y, z: x.p.z, w: 0.0 }.mul(q)
+        real = real.add(math.Vec4.new(q.x, q.y, q.z, q.w).scale(w))
+        dual = dual.add(math.Vec4.new(d.x, d.y, d.z, d.w).scale(w * 0.5))
+    }
+    let l = 1.0 / real.length()
+    let q = math.Quat { x: real.x * l, y: real.y * l, z: real.z * l, w: real.w * l }
+    let t = math.Quat { x: dual.x * l, y: dual.y * l, z: dual.z * l, w: dual.w * l }.mul(q.conjugate())
+    anim.rot(q, p).add(v3(t.x, t.y, t.z).scale(2.0)).lerp(o, loose)
+}
+/// Folds in the skin and clothes of one joint: millimetres of edge that a pose bends sharper than a right angle.
+pub struct Fold { pub joint: str, pub part: str, pub pose: str, pub mm: f32 }
+/// The most each joint folds in the poses of `STRESS`, worst first; what is as sharp at rest does not count. Steel is left out.
+pub fn folds(c: Cast, level: u64) -> Vec<Fold> {
+    let out: Vec<Fold> = []
+    let m = c.models[level]
+    let shown = [s.0.clone() for s in STRESS]
+    let places: Vec<Vec<math.Mat4>> = []
+    let world = c.rig.world.clone()
+    for s in STRESS {
+        let pose = c.rig.rest.clone()
+        if stress(c.rig, s.0) is .Some(clip) { clip.sample(0.5, mut pose) }
+        anim.to_world(c.rig, pose, mut world)
+        let skin = [math.Mat4.IDENTITY for _j in 0..c.rig.len()]
+        c.rig.palette(world, mut skin)
+        places.push(move skin)
+    }
+    for p in c.pieces[level] {
+        let part = c.parts[p.line.to_u64()].clone()
+        if p.mat == STEEL || p.mat == EYE || p.count < 300 || part == "face" || part == "hair" { continue }
+        let g: u64 = 0
+        for q in 0..m.meshes.len() { if m.meshes[q].material == p.mat { g = q } }
+        let mesh = m.meshes[g]
+        let folds = Edges.of(mesh, p)
+        let still = [mesh.at(v.to_u64()) for v in folds.corners]
+        let rest = folds.sharp(still, 0.25)
+        for s in 0..places.len() {
+            let at = [skin_point(mesh, v.to_u64(), places[s]) for v in folds.corners]
+            let now = folds.sharp(at, 0.0)
+            let sum: Vec<f32> = Vec.filled(c.rig.names.len(), 0.0f32)
+            for e in 0..now.len() { if now[e] && !rest[e] {
+                let k = folds.pairs[e]
+                // It counts for the lower of the two joints that hold it, the one that bends.
+                let v = folds.corners[k.0.to_u64()].to_u64()
+                let j: u32 = 0
+                for q in 0..4u64 { if mesh.weights[v * 4 + q] > 0.12 { j = std.num.max(j, mesh.joints[v * 4 + q]) } }
+                sum[j.to_u64()] = sum[j.to_u64()] + at[k.0.to_u64()].distance(at[k.1.to_u64()]) * 1000.0
+            } }
+            for j in 0..sum.len() { if sum[j] > 0.0 { note(mut out, c.rig.names[j], part, shown[s], sum[j]) } }
+        }
+    }
+    out.sort_by() { a, b => (b.mm * 100.0).to_i64().cmp((a.mm * 100.0).to_i64()) }
+    out
+}
+fn note(mut out: Vec<Fold>, joint: str, part: str, pose: str, mm: f32) {
+    for q in mut out { if q.joint == joint && q.part == part {
+        if mm > q.mm {
+            q.mm = mm
+            q.pose = pose.clone()
+        }
+        return
+    } }
+    out.push(Fold { joint: joint.clone(), part: part.clone(), pose: pose.clone(), mm })
+}
+/// The edges of a piece where two triangles meet, corners at one place taken together.
+struct Edges { corners: Vec<u32> = [], tris: Vec<[u32; 3]> = [], pairs: Vec<(u32, u32, u32, u32)> = [] }
+fn Edges.of(m: geo.Mesh, p: Piece) -> Edges {
+    let r = Edges {}
+    let order: Vec<u32> = [m.idx[i.to_u64()] for i in p.first..p.first + p.count]
+    // Hundredths of a millimetre, 21 bits each.
+    let key = [cent(m.pos[v.to_u64() * 3]) << 42 | cent(m.pos[v.to_u64() * 3 + 1]) << 21 | cent(m.pos[v.to_u64() * 3 + 2]) for v in order]
+    let by: Vec<u32> = [i.to_u32() for i in 0..order.len()]
+    by.sort_by() { a, b => key[a.to_u64()].cmp(key[b.to_u64()]) }
+    let name: Vec<u32> = Vec.filled(order.len(), 0u32)
+    for i in 0..by.len() {
+        if i == 0 || key[by[i].to_u64()] != key[by[i - 1].to_u64()] { r.corners.push(order[by[i].to_u64()]) }
+        name[by[i].to_u64()] = (r.corners.len() - 1).to_u32()
+    }
+    let edges: Vec<(u64, u32)> = []
+    for t in 0..order.len() / 3 {
+        let q = [name[t * 3], name[t * 3 + 1], name[t * 3 + 2]]
+        r.tris.push(q)
+        for e in 0..3u64 { edges.push((std.num.min(q[e], q[(e + 1) % 3]).to_u64() << 32 | std.num.max(q[e], q[(e + 1) % 3]).to_u64(), t.to_u32())) }
+    }
+    edges.sort_by() { a, b => a.0.cmp(b.0) }
+    for i in 1..edges.len() { if edges[i].0 == edges[i - 1].0 { r.pairs.push(((edges[i].0 >> 32).to_u32(), (edges[i].0 & 0xffffffff).to_u32(), edges[i - 1].1, edges[i].1)) } }
+    r
+}
+fn cent(x: f32) -> u64 { ((x + 10.0) * 100000.0).round().to_u64() }
+/// Which edges have faces whose normals meet at a cosine below `least`.
+fn Edges.sharp(e: Edges, at: [math.Vec3], least: f32) -> Vec<bool> {
+    let n = [at[t[1].to_u64()].sub(at[t[0].to_u64()]).cross(at[t[2].to_u64()].sub(at[t[0].to_u64()])).normalize_or_zero() for t in e.tris]
+    [n[q.2.to_u64()].dot(n[q.3.to_u64()]) < least for q in e.pairs]
+}
