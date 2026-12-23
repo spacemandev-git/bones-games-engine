@@ -1,84 +1,155 @@
 namespace mixer
 
-/// A compressed track read a few thousand samples at a time.
-struct Stream {
-    sound: u64 = 0
-    used: bool = true
-    wav: bool = false
-    /// Next byte to decode, where the samples begin and end, and bytes per WAV frame.
-    at: u64 = 0
-    first: u64 = 0
-    last: u64 = 0
+@derive(Copy, Eq) enum Coding { Qoa, Wav, Ima, MsAdpcm, Vorbis }
+/// What the headers of a compressed track say: enough to start at any sample of it.
+struct Track {
+    coding: Coding = Coding.Wav
+    rate: u32 = 48000
     ch: u64 = 1
     bits: u64 = 16
     float: bool = false
-    rate: u32 = 48000
+    /// Bytes of a block of ADPCM or a frame of QOA, and the samples per channel in it.
+    block: u64 = 0
+    per: u64 = 0
+    /// Where the samples begin and end in the file.
+    first: u64 = 0
+    last: u64 = 0
+    frames: u64 = 0
+    /// What a looping voice repeats; the whole track if the file does not say.
+    loop_start: u64 = 0
+    loop_end: u64 = 0
+    ogg: Vorbis = Vorbis {}
+}
+fn Track.open(name: str, b: [u8]) -> Result<Track, str> {
+    let t = Track {}
+    if tag(b, 0, "OggS") {
+        let v = Vorbis.open(name, b) catch { Fault { why } => return .Err(why) }
+        t.coding = .Vorbis
+        t.rate = v.rate
+        t.ch = v.ch
+        t.per = v.half[1]
+        t.frames = v.frames
+        t.loop_start = v.loop_start
+        t.loop_end = if v.loop_end > 0 { v.loop_end } else { v.frames }
+        t.ogg = move v
+        return .Ok(move t)
+    }
+    if tag(b, 0, "qoaf") && b.len() > 16 {
+        t.coding = .Qoa
+        t.first = 8
+        t.last = b.len()
+        t.ch = b[8].to_u64()
+        t.rate = be32(b, 8) & 0xffffff
+        t.per = QOA_FRAME
+        t.block = 8 + t.ch * 16 + QOA_FRAME / QOA_SLICE * t.ch * 8
+        // Every frame but the last is full.
+        let whole = (b.len() - 9) / t.block
+        let at = 8 + whole * t.block
+        if t.rate < 1000 || t.rate > 768000 || t.ch == 0 || t.ch > 2 || at + 8 > b.len() || be16(b, at + 4) == 0 || be16(b, at + 4).to_u64() > QOA_FRAME { return .Err("$name is a damaged QOA file") }
+        t.frames = whole * QOA_FRAME + be16(b, at + 4).to_u64()
+        t.loop_end = t.frames
+        return .Ok(move t)
+    }
+    if !tag(b, 0, "RIFF") || b.len() < 44 { return .Err("$name cannot be streamed; use Ogg Vorbis, QOA or WAV") }
+    let w = wav_open(name, b)
+    if w is .Err(e) { return .Err(e.clone()) }
+    if w is .Ok(x) {
+        if x.ch > 2 { return .Err("$name: a WAV of ${x.ch} channels cannot be streamed, only mono and stereo") }
+        if x.fmt == 6 || x.fmt == 7 || (x.fmt == 1 && x.bits < 16) || (x.fmt == 3 && x.bits != 32) { return .Err("$name: only 16-bit, 24-bit, float and ADPCM WAV can be streamed; use one of those or QOA") }
+        t.coding = if x.fmt == 17 { .Ima } else if x.fmt == 2 { .MsAdpcm } else { .Wav }
+        t.rate = x.rate
+        t.ch = x.ch
+        t.bits = x.bits.to_u64()
+        t.float = x.fmt == 3
+        t.block = x.align
+        t.per = if x.packed() { x.per() } else { 2048 }
+        t.first = x.from
+        t.last = x.from + x.size
+        t.frames = x.frames
+        t.loop_start = x.loop_start
+        t.loop_end = if x.loop_end > 0 { x.loop_end } else { x.frames }
+    }
+    if t.frames == 0 { return .Err("$name has no samples") }
+    .Ok(move t)
+}
+
+/// A track being played, decoded a few thousand samples at a time.
+struct Stream {
+    sound: u64 = 0
+    used: bool = true
+    rate: f32 = 48000.0
+    /// The next sample to hand out, and the stretch of the track that is decoded.
+    pos: u64 = 0
+    base: u64 = 0
+    have: u64 = 0
     l: Vec<f32> = []
     r: Vec<f32> = []
-    have: u64 = 0
-    next: u64 = 0
     /// The last four samples of each side, and how far between the middle two we are.
     hl: [f32; 4] = [0.0; 4]
     hr: [f32; 4] = [0.0; 4]
     frac: f32 = 3.0
     tail: u64 = 0
+    run: VorbisRun = VorbisRun {}
 }
-fn Stream.open(name: str, b: [u8]) -> Result<Stream, str> {
-    let s = Stream { l: Vec.filled(QOA_FRAME, 0.0f32), r: Vec.filled(QOA_FRAME, 0.0f32) }
-    if tag(b, 0, "qoaf") && b.len() > 16 {
-        s.first = 8
-        s.at = 8
-        s.last = b.len()
-        s.rate = be32(b, 8) & 0xffffff
-        if s.rate < 1000 || s.rate > 768000 || qoa_frame(b, 8, mut s.l, mut s.r).0 == 0 { return .Err("$name is a damaged QOA file") }
-        return .Ok(move s)
-    }
-    if !tag(b, 0, "RIFF") || b.len() < 44 { return .Err("$name cannot be streamed; use QOA or 16-bit, 24-bit or float WAV") }
-    s.wav = true
-    let at: u64 = 12
-    while at + 8 <= b.len() {
-        let n = std.num.min(le32(b, at + 4).to_u64(), b.len() - at - 8)
-        if tag(b, at, "fmt ") && n >= 16 {
-            let f = le16(b, at + 8)
-            s.float = f == 3
-            s.ch = le16(b, at + 10).to_u64()
-            s.rate = le32(b, at + 12)
-            s.bits = le16(b, at + 22).to_u64()
-            if (f != 1 && f != 3) || s.ch == 0 || s.ch > 2 || s.bits < 16 || s.bits > 32 || s.rate < 1000 || s.rate > 768000 { return .Err("$name: only mono or stereo 16-bit, 24-bit and float WAV can be streamed; use QOA") }
-        } else if tag(b, at, "data") {
-            s.first = at + 8
-            s.at = s.first
-            s.last = at + 8 + n
-        }
-        at += 8 + n + (n & 1)
-    }
-    if s.first == 0 || s.last <= s.first { return .Err("$name has no samples") }
-    .Ok(move s)
+/// Ready to play from sample `from`.
+fn Stream.new(t: Track, from: u64) -> Stream {
+    let s = Stream { rate: t.rate.to_f32(), pos: std.num.min(from, t.frames - 1), l: Vec.filled(t.per, 0.0f32), r: Vec.filled(t.per, 0.0f32) }
+    if t.coding == .Vorbis { s.run = VorbisRun.new(t.ogg) }
+    s
 }
-/// Decodes the next stretch; false at the end.
-fn Stream.refill(mut s: Stream, b: [u8]) -> bool {
-    s.next = 0
+/// Decodes the stretch that holds sample `pos`. Nothing is left of the past but the overlap of Vorbis, so any jump is exact.
+fn Stream.load(mut s: Stream, t: Track, b: [u8]) {
     s.have = 0
-    if s.at >= s.last { return false }
-    if !s.wav {
-        let (n, used) = qoa_frame(b, s.at, mut s.l, mut s.r)
-        s.have = n
-        s.at += used
-        return n > 0
+    if s.pos >= t.frames { return }
+    match t.coding {
+        .Wav => {
+            let w = t.bits / 8
+            s.base = s.pos
+            s.have = std.num.min(t.frames - s.pos, t.per)
+            let fmt: u32 = if t.float { 3 } else { 1 }
+            for i in 0..s.have {
+                let at = t.first + (s.pos + i) * w * t.ch
+                s.l[i] = sample(b, at, fmt, w)
+                s.r[i] = if t.ch == 2 { sample(b, at + w, fmt, w) } else { s.l[i] }
+            }
+        }
+        .Vorbis => {
+            // The packet to decode is the last that starts at or before `pos`; it needs the one before it to overlap with.
+            let (lo, hi) = (0u64, t.ogg.chunks.len())
+            while lo + 1 < hi {
+                let mid = (lo + hi) / 2
+                if t.ogg.chunks[mid].start <= s.pos.to_i64() { lo = mid } else { hi = mid }
+            }
+            if s.run.next != lo && lo > 0 { let _ = t.ogg.block(b, lo - 1, mut s.run, mut s.l, mut s.r) }
+            let n = t.ogg.block(b, lo, mut s.run, mut s.l, mut s.r)
+            let c = t.ogg.chunks[lo]
+            if c.start < 0 {
+                // The start of the track lies inside this packet.
+                let cut = (-c.start).to_u64()
+                for i in cut..n {
+                    s.l[i - cut] = s.l[i]
+                    s.r[i - cut] = s.r[i]
+                }
+                s.base = 0
+                s.have = n - std.num.min(cut, n)
+            } else {
+                s.base = c.start.to_u64()
+                s.have = n
+            }
+        }
+        _ => {
+            let k = s.pos / t.per
+            let at = t.first + k * t.block
+            let end = std.num.min(at + t.block, t.last)
+            s.base = k * t.per
+            s.have = if t.coding == .Qoa { qoa_frame(b, at, mut s.l, mut s.r).0 } else if t.coding == .Ima { ima_block(b[at..end], t.ch, t.per, mut s.l, mut s.r) } else { ms_block(b[at..end], t.ch, mut s.l, mut s.r) }
+        }
     }
-    let w = s.bits / 8
-    let n = std.num.min((s.last - s.at) / (w * s.ch), 2048u64)
-    for i in 0..n {
-        s.l[i] = sample(b, s.at + i * w * s.ch, if s.float { 3 } else { 1 }, w)
-        s.r[i] = if s.ch == 2 { sample(b, s.at + i * w * 2 + w, if s.float { 3 } else { 1 }, w) } else { s.l[i] }
-    }
-    s.have = n
-    s.at = if n == 0 { s.last } else { s.at + n * w * s.ch }
-    n > 0
+    s.have = std.num.min(s.have, t.frames - s.base)
 }
 /// Fills a block at a gliding rate; false once the track is over.
-fn Stream.read(mut s: Stream, b: [u8], rate0: f32, rate1: f32, looped: bool, lead: u64, mut l: [f32], mut r: [f32]) -> bool {
-    let k = s.rate.to_f32() / SR
+fn Stream.read(mut s: Stream, t: Track, b: [u8], rate0: f32, rate1: f32, looped: bool, lead: u64, mut l: [f32], mut r: [f32]) -> bool {
+    let k = s.rate / SR
     let step = rate0 * k
     let ds = (rate1 - rate0) * k / BLOCK.to_f32()
     for i in 0..lead {
@@ -88,15 +159,14 @@ fn Stream.read(mut s: Stream, b: [u8], rate0: f32, rate1: f32, looped: bool, lea
     for i in lead..l.len() {
         while s.frac >= 1.0 {
             s.frac -= 1.0
-            if s.next >= s.have && s.tail == 0 && !s.refill(b) {
-                if looped {
-                    s.at = s.first
-                    let _ = s.refill(b)
-                } else { s.tail = 1 }
+            if looped && s.pos >= t.loop_end { s.pos = t.loop_start }
+            if s.tail == 0 && (s.pos < s.base || s.pos >= s.base + s.have) {
+                s.load(t, b)
+                if s.pos < s.base || s.pos >= s.base + s.have { s.tail = 1 }
             }
-            let done = s.tail > 0 || s.next >= s.have
-            let (a, c) = if done { (0.0f32, 0.0f32) } else { (s.l[s.next], s.r[s.next]) }
-            if done { s.tail += 1 } else { s.next += 1 }
+            let done = s.tail > 0
+            let (a, c) = if done { (0.0f32, 0.0f32) } else { (s.l[s.pos - s.base], s.r[s.pos - s.base]) }
+            if done { s.tail += 1 } else { s.pos += 1 }
             s.hl = [s.hl[1], s.hl[2], s.hl[3], a]
             s.hr = [s.hr[1], s.hr[2], s.hr[3], c]
         }

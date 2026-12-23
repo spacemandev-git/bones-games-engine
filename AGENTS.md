@@ -2,8 +2,9 @@
 
 Bones is a game engine written in Blood. No editor: people talk to agents, agents write code and look at pictures.
 Every game builds natively (through wgpu) and for browsers (WebGPU) from the same source. It runs on macOS (Metal)
-and on Linux x86-64 and arm64 (Vulkan, tried on NVIDIA cards); Windows has no build yet.
+and on Linux x86-64 and arm64 (Vulkan, tried on NVIDIA cards); Windows compiles but has not run (`engine/rhi/README.md`).
 Read `docs/ARCHITECTURE.md` once. Learn Blood with `blood guide` and `blood guide std`; copy the shape of `games/starter` and `games/contract`.
+`docs/RECIPES.md` has short snippets for common wishes; they live in `games/recipes`, and `node tools/recipes.mjs` writes the document.
 
 Not a maintainer's agent? Open no pull requests here: outside work comes in as issues only, see `CONTRIBUTING.md`.
 
@@ -16,11 +17,13 @@ Always use `tools/blood`, not `blood`: it caps how many compilers run at once on
 | Lint | `tools/blood lint` (ignore lines from `.blood/pkgs`) |
 | Tests of one package | `tools/blood test engine/NAME` |
 | Broken input for every parser | `tools/blood test games/fuzz`; long runs: `node tools/fuzz.mjs NAME-PART COUNT` |
+| Every package's own tests, one line each | `tools/test-all.sh [--no-gpu] [--jobs N] [PACKAGE…]` |
 | Native picture, no window | `tools/shot.sh GAME build/out.png [frames] [WxH]` |
 | Build for the browser | `tools/build-web.sh GAME` |
 | Browser picture; fails on any GPU error | `node tools/web-shot.mjs GAME build/out.png [frames] [query]` |
 | Tests of the C and JavaScript hosts under `rhi` | `tools/test-host.sh` and `node tools/test-web-host.mjs` |
 | Long runs, bad treatment, sanitizers | `tools/soak.sh` (a minute), or `long`, `abuse`, `web`, `asan`, each with games to pick |
+| Optional: a native library that can trace rays in hardware (needs Rust) | `tools/build-wgpu-rays.sh`, see `docs/RAY_TRACING.md` |
 | Version and changelog agree | `node tools/release.mjs check` |
 | Everything as one tool or MCP server | `tools/bones help` (see `docs/AGENTS_GUIDE.md`) |
 | Picture every demo | `tools/check-all.sh native` or `web` (with `BONES_GPU=low`) |
@@ -30,7 +33,7 @@ Always use `tools/blood`, not `blood`: it caps how many compilers run at once on
 
 Games read settings from environment variables natively and URL parameters on the web: `BONES_HEADLESS=1`, `BONES_SIZE=WxH`, `BONES_FRAMES=n`,
 `BONES_SHOT=out.png`, `BONES_SCRIPT=file` (lines of `frame kind code x y`, played as input), `BONES_ASSETS=dir`, `BONES_SAVE=dir`,
-`BONES_GPU=low` (only what WebGPU promises everywhere) or `none`. Native only: `BONES_RESIZE=30:400x300,60:1x1` (window sizes from those frames on),
+`BONES_GPU=low` (only what WebGPU promises everywhere) or `none`. Native only: `BONES_RAYS=0` (no hardware rays), `BONES_RESIZE=30:400x300,60:1x1` (window sizes from those frames on),
 `BONES_COUNT=n` (prints living GPU objects every n frames) and `BONES_LOSE=n` (loses the GPU at frame n). Without a window
 `BONES_SOUND=out.f32` keeps what was heard (48 kHz, stereo, 32-bit floats; `ffmpeg -f f32le -ar 48000 -ac 2 -i out.f32 out.wav`). Use `app.env("NAME")` for your own.
 
@@ -50,7 +53,7 @@ Making a game rather than changing the engine? Follow the skill in `skills/bones
 - Shadows: `for k in g.frame.shadows() { begin_shadow(k) … cast … end }`. This also gives lamps shadows and skips cascades that did not change.
 - Sky: `sky.Sky.new(mut frame, …)`, `prepare` gives the `gfx.Environment`, `compute` after the shadow passes, `draw` last in the opaque pass, `draw_late` first in the late pass. Every lit surface then reads its light, air and cloud shadows.
 - Bounce light: `gi.Gi.new(mut frame, …)`. Look: `frame.post`; `gfx.Post.STILL` gives pictures that repeat exactly.
-- Late pass order: water (writes depth), `sky.draw_late`, glass (`batch.draw_late`), particles. Then `Frame.finish`, then interface.
+- Late pass order: water (writes depth), `sky.draw_late`, glass (`batch.draw_late`), particles. Between the clouds and the glass, `fx.draw_behind(mut frame, batch, mut c)` puts smoke behind the glass. Then `Frame.finish`, then interface.
 - Models face -Z; glTF files face +Z.
 
 ## Done means

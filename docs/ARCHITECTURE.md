@@ -2,6 +2,7 @@
 
 ```
 games/*            a game: init(), frame(), main, two web exports
+engine/kit         the wiring games share: window, sky, camera, input, menus, and a world from a scene file
 engine/<system>    one folder per system; plain data in, plain data or draw commands out
 engine/gfx         frame graph, shared WGSL, Batch mesh renderer
 engine/app         window, main loop, input, assets, capture
@@ -23,6 +24,7 @@ compute passes of your own (particles, culling, water)
 4 × begin_shadow … end        depth only, bind group 0 = bones_cast
 begin_opaque … end            HDR, group 0 = bones
 begin_late … end              HDR, blended; may read bones_scene_color and bones_scene_depth
+                              (begin_behind … end_behind inside it: what glass or water should cover)
 Frame.finish                  exposure, tone map, to the screen
 interface over the top
 ```

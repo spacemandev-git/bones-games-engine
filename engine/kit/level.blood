@@ -1,0 +1,937 @@
+namespace kit
+
+const NONE: u32 = 0xffffffff
+/// How levels finish model recipes: a tenth of the work of `model.Bake {}`, so that a browser opens a level in seconds.
+pub const BAKE: model.Bake = model.Bake { ao_rays: 12, refine: false, texture: 128 }
+
+/// One mesh of a thing. `body` carries it when physics does.
+@derive(Copy) struct Draw { model: u32, at: math.Mat4, tint: math.Vec4, prop: u32 = NONE }
+@derive(Copy) struct Lamp { light: gfx.Light, flicker: f32 }
+struct Leaf { door: town.Door, place: math.Mat4, body: u32, open: f32 = 0.0 }
+/// What one entity of the scene became.
+struct Thing {
+    id: str = ""
+    draws: Vec<Draw> = []
+    lamps: Vec<Lamp> = []
+    /// Fixed or carried bodies, each with its place relative to the item, and one the physics moves.
+    fixed: Vec<(u32, math.Vec3, math.Quat)> = []
+    loose: u32 = NONE
+    /// Takes the loose body's place back to the item's.
+    loose_back: math.Mat4 = math.Mat4.IDENTITY
+    effects: Vec<(vfx.Playing, f32)> = []
+    voices: Vec<mixer.Voice> = []
+    leaves: Vec<Leaf> = []
+    ride: Vec<Ride> = []
+    folk: Vec<Npc> = []
+    nav: Vec<u32> = []
+    /// Collected, or hidden by the game.
+    gone: bool = false
+    /// The script that carries it, or -1.
+    mover: i32 = -1
+}
+@derive(Copy, Eq) enum Way { Bob, Sway, Spin, Lift, Slide }
+/// A script that moves its item and everything that hangs on it, on top of where the scene puts it.
+@derive(Copy) struct Mover { how: Way, item: u32, parent: i32, at: math.Mat4, back: math.Mat4, period: f32, amount: f32, to: math.Vec3 }
+/// A person of the level.
+pub struct Npc {
+    pub name: str
+    pub say: str
+    pub pos: math.Vec3
+    look: Actor
+    walker: anim.Walker
+    agent: u32 = NONE
+    body: u32
+    home: math.Vec3
+    wander: bool
+    reach: f32
+    rest: u32 = 0
+    seed: u32
+}
+/// A box that something entered.
+struct Zone { event: str, back: math.Mat4, half: math.Vec3, inside: bool }
+pub struct Goal { pub name: str, pub pos: math.Vec3 }
+/// A file on its way: asked for once, kept when it arrives.
+struct Asset { name: str, ticket: u32, state: u32 = 0, bytes: Vec<u8> = [] }
+/// A model with the shape it has for physics.
+struct Prop { key: str, model: u32, hulls: Vec<geo.Mesh>, box: math.Aabb, coarse: Vec<Coarse> = [] }
+/// A model with fewer triangles, and how many metres away it takes over.
+@derive(Copy, Eq) struct Coarse { model: u32, from: f32 }
+/// Where a level with `share` of the triangles of a model `size` metres long looks the same: its surface is off by
+/// 0.4 % of the size for each halving, which there is about a pixel at 1080p.
+fn coarse_from(size: f32, share: f32) -> f32 { size * 3.6 / share.clamp(0.02, 1.0) }
+
+/// A scene file brought to life: solid ground, models, buildings, lamps, sounds, effects, cars and people.
+/// It follows its file while the game runs and rebuilds only what an edit changed.
+pub struct Level {
+    pub world: phys.World
+    pub schemas: scene.Schemas
+    /// Heights of the ground, or none when the scene has no `terrain`.
+    pub ground: Option<geo.Heights> = Option.None
+    /// True once everything stands.
+    pub ready: bool = false
+    /// Names of triggers entered during the last `step`.
+    pub entered: Vec<str> = []
+    pub goals: Vec<Goal> = []
+    pub mesh: Option<nav.Mesh> = Option.None
+    pub search: nav.Search
+    pub ticks: u64 = 0
+    path: str
+    file: scene.Watch
+    libs: Vec<scene.Watch> = []
+    lib_text: Vec<str> = []
+    text: str = ""
+    editor: Option<scene.Editor> = Option.None
+    built: Option<scene.Built> = Option.None
+    assets: Vec<Asset> = []
+    props: Vec<Prop> = []
+    skins: Vec<Skin> = []
+    models: Map<str, u32> = Map.new()
+    shapes: Map<str, u32> = Map.new()
+    things: Vec<Thing> = []
+    movers: Vec<Mover> = []
+    moved: Vec<math.Mat4> = []
+    /// How far the game has pushed each `script name=slide`, by entity name.
+    slid: Map<str, f32> = Map.new()
+    zones: Vec<Zone> = []
+    land: Land = Land {}
+    ground_key: str = ""
+    ground_model: u32 = NONE
+    ground_body: u32 = NONE
+    ground_shape: u32 = NONE
+    places: nav.World
+    crowd: nav.Crowd
+    waiting: bool = false
+    /// It has said that the scene file is not there.
+    told: bool = false
+}
+/// Opens `assets/NAME.scene` of the game.
+pub fn Level.open(k: Kit, name: str) -> Level needs { rhi.Plat } {
+    let path = k.path("$name.scene")
+    let w = phys.World.new()
+    Level { world: w, schemas: schemas(), file: scene.Watch.new(path), path, places: nav.World.new(), crowd: nav.Crowd.new(), search: nav.Search.new() }
+}
+
+/// Files are on their way: until the level stands, tools do not count these frames.
+fn Level.wait(l: Level, mut k: Kit) -> bool {
+    let lost = l.file.missing
+    for w in l.libs { if w.missing { lost = true } }
+    if !l.ready && !lost { k.agent.loading(mut k.app) }
+    false
+}
+/// Reads the files that changed and brings the running game in line. Call once a frame, before the ticks.
+/// True on the frame everything stands for the first time.
+pub fn Level.follow(mut l: Level, mut k: Kit) -> bool needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
+    let fresh = l.waiting
+    if l.file.poll() is .Some(t) {
+        l.text = t
+        fresh = true
+        let want = scene.parse(l.text, l.schemas).includes()
+        if want.len() != l.libs.len() {
+            l.libs = []
+            for w in want { l.libs.push(scene.Watch.new(k.path(w))) }
+            l.lib_text = Vec.filled(want.len(), "")
+        }
+    }
+    let reload = l.editor.is_none()
+    for i in 0..l.libs.len() { if l.libs[i].poll() is .Some(t) {
+        l.lib_text[i] = t
+        fresh = true
+        reload = true
+    } }
+    if l.file.missing && l.text.is_empty() && !l.told {
+        l.told = true
+        app.log("level: ${l.path} cannot be read")
+    }
+    if l.text.is_empty() || !fresh { return l.wait(mut k) }
+    l.waiting = true
+    for t in l.lib_text { if t.is_empty() { return l.wait(mut k) } }
+    let d = scene.parse(l.text, l.schemas)
+    for t in l.lib_text { d.link(scene.parse(t, l.schemas)) }
+    if !l.fetch(k, d) { return l.wait(mut k) }
+    l.waiting = false
+    for p in d.problems { app.log("${l.path}: ${p.text()}") }
+    let old = l.editor.take()
+    if !reload && old is .Some(e0) {
+        // The file moved on: take over what changed as one step of its author.
+        let e = e0.clone()
+        let o = e.apply("file", e.rev, scene.diff(e.doc, d))
+        if !o.ok { app.log(o.text) }
+        l.editor = .Some(e)
+    } else { l.editor = .Some(scene.Editor.new(d, l.schemas.clone())) }
+    let first = !l.ready
+    l.rebuild(mut k)
+    l.ready = true
+    first
+}
+/// Applies edits to the running scene, as lines such as `move crate by 1,0,0`. The answer says what happened.
+pub fn Level.edit(mut l: Level, mut k: Kit, who: str, ops: str) -> str needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
+    let old = l.editor.take() ?? { return "the scene is still loading" }
+    let e = old.clone()
+    let o = e.apply_text(who, e.rev, ops)
+    let done = l.fetch(k, e.doc)
+    l.editor = .Some(e)
+    if o.ok && done { l.rebuild(mut k) }
+    o.text
+}
+/// The scene as text again, edits included.
+pub fn Level.save(l: Level) -> str { if l.editor is .Some(e) { e.doc.text() } else { l.text.clone() } }
+
+/// True when every file the scene names is here, or known to be missing.
+fn Level.fetch(mut l: Level, k: Kit, d: scene.Doc) -> bool needs { rhi.Plat } {
+    let want: Vec<str> = []
+    for i in d.flatten(l.schemas).items { for b in i.blocks { if b.word == "model" || b.word == "sound" || b.word == "material" { if b.has("file") { want.push(b.raw("file").to_owned()) } } } }
+    for w in want { if !l.has(w) { l.assets.push(Asset { name: w.clone(), ticket: rhi.Plat.file_open(k.path(w)) }) } }
+    for i in d.flatten(l.schemas).items { for b in i.blocks {
+        let w = b.raw("file").to_owned()
+        if b.word == "effect" && !w.is_empty() && !l.has(w) { l.assets.push(Asset { name: w.clone(), ticket: rhi.Plat.file_open(k.path(w)) }) }
+    } }
+    let all = true
+    for a in mut l.assets {
+        if a.state != 0 { continue }
+        let n = rhi.Plat.file_size(a.ticket)
+        if n == -1 {
+            all = false
+            continue
+        }
+        a.bytes = Vec.filled(if n < 0 { 0 } else { n.to_u64() }, 0u8)
+        let _ = rhi.Plat.file_read(a.ticket, mut a.bytes)
+        a.state = if n < 0 { 2 } else { 1 }
+        if n < 0 { app.log("level: ${a.name} is missing") }
+    }
+    all
+}
+fn Level.has(l: Level, name: str) -> bool {
+    for a in l.assets { if a.name == name { return true } }
+    false
+}
+fn Level.bytes(l: Level, name: str) -> Vec<u8> {
+    for a in l.assets { if a.name == name { return a.bytes.clone() } }
+    []
+}
+
+/// Height of the ground.
+pub fn Level.height(l: Level, x: f32, z: f32) -> f32 { if l.ground is .Some(g) { g.height(x, z) } else { l.land.height(x, z) } }
+
+/// Works the scene out again and changes only what differs in the running game.
+fn Level.rebuild(mut l: Level, mut k: Kit) needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
+    let t0 = std.perf.now_ns()
+    let e = (l.editor.take() ?? { return }).clone()
+    let before = e.doc.flatten(l.schemas)
+    let ground_moved = l.shape_ground(mut k, before)
+    let t1 = std.perf.now_ns()
+    for i in before.items { for b in i.blocks { if b.word == "model" { l.load_prop(mut k, b) } } }
+    let t2 = std.perf.now_ns()
+    let (land, map) = (l.land, l.ground.clone())
+    let boxes: Vec<(str, math.Aabb)> = [(p.key.clone(), p.box) for p in l.props]
+    let bad: Vec<scene.Problem> = []
+    let _ = e.settle({ m => box_of(boxes, m) }, { x, z => height_of(map, land, x, z) }, mut bad)
+    for p in bad { app.log(p.text()) }
+    let b = e.doc.build(l.schemas, { m => box_of(boxes, m) }, { x, z => height_of(map, land, x, z) })
+    for p in b.flat.problems { app.log(p.text()) }
+    l.movers.clear()
+    let carried = l.find_movers(b.flat)
+    let kept: Vec<u32> = Vec.filled(b.flat.items.len(), NONE)
+    if l.built is .Some(old) {
+        let d = scene.delta(old.flat, b.flat)
+        let index: Vec<u32> = [i.to_u32() for i in 0..old.flat.items.len()]
+        kept = d.carry(index, { _i => NONE })
+        for c in d.changed { kept[c.new.to_u64()] = NONE }
+        for i in 0..kept.len() { if kept[i] != NONE && (l.things[kept[i].to_u64()].mover < 0) != (carried[i] < 0) { kept[i] = NONE } }
+        app.log("live: ${d.text(old.flat, b.flat)}")
+    }
+    // Things that stay are carried over whole; the others go, then come back new.
+    let old = std.mem.take(mut l.things)
+    let used: Vec<bool> = Vec.filled(old.len(), false)
+    for i in kept { if i != NONE { used[i.to_u64()] = true } }
+    for i in 0..old.len() { if !used[i] { l.remove(mut k, old[i]) } }
+    let made: u32 = 0
+    for i in 0..kept.len() {
+        if kept[i] != NONE { l.things.push(std.mem.replace(mut old[kept[i].to_u64()], Thing {})) } else {
+            let t = l.spawn(mut k, b, i.to_u32(), carried[i] >= 0)
+            l.things.push(t)
+            made += 1
+        }
+        l.things[i].mover = carried[i]
+    }
+    let t3 = std.perf.now_ns()
+    l.marks(b.flat)
+    l.waters(mut k, b.flat)
+    l.weather(mut k, b.flat)
+    l.world.refresh()
+    if made > 0 || ground_moved { l.map_walks() }
+    l.built = .Some(b)
+    l.editor = .Some(e)
+    app.log("level: ${kept.len()} things, $made built, ${(std.perf.now_ns() - t0) / 1000000} ms (ground ${(t1 - t0) / 1000000}, models ${(t2 - t1) / 1000000}, things ${(t3 - t2) / 1000000}, ways ${(std.perf.now_ns() - t3) / 1000000})")
+}
+fn height_of(map: Option<geo.Heights>, land: Land, x: f32, z: f32) -> f32 { if map is .Some(g) { g.height(x, z) } else { land.height(x, z) } }
+fn box_of(all: [(str, math.Aabb)], file: str) -> Option<math.Aabb> {
+    for a in all { if a.0 == file || a.0.starts_with("$file ") { return .Some(a.1) } }
+    .None
+}
+/// The ground for physics, for walking and for the eye. True when it changed.
+fn Level.shape_ground(mut l: Level, mut k: Kit, f: scene.Flat) -> bool needs { rhi.Host, rhi.Plat } {
+    let trails: Vec<Trail> = []
+    let basins: Vec<Basin> = []
+    let (a, b) = (math.Vec3.ONE, math.Vec3.ONE)
+    let key = ""
+    let worn: Option<u64> = .None
+    for i in f.items {
+        if i.block("terrain") is .Some(t) {
+            for x in t.args { key.push("${x.key}=${x.value} ") }
+            key.push(scene.vec3_text(i.pos()))
+            a = l.schemas.color(t, "color")
+            b = l.schemas.color(t, "second")
+            if i.block("material") is .Some(q) {
+                for x in q.args { key.push("${x.key}=${x.value} ") }
+                worn = l.skin(q)
+            }
+        }
+        if i.block("water") is .Some(w) {
+            for x in w.args { key.push("${x.key}=${x.value} ") }
+            key.push(scene.vec3_text(i.pos()))
+            let q = scene.parse_numbers(l.schemas.value(w, "size"), "m") ?? [10.0f32, 10.0f32]
+            basins.push(Basin { at: i.pos(), half: math.Vec2.new(q[0] * 0.5, q[1] * 0.5), depth: l.schemas.num(w, "depth") })
+        }
+        if i.block("path") is .Some(p) && !i.tags.contains("plan") {
+            key.push("${p.raw("points")} ${p.raw("width")}")
+            let pts = scene.parse_points(p.raw("points")) ?? []
+            for q in 1..std.num.max(pts.len(), 1) { trails.push(Trail { a: i.world.transform_point3(pts[q - 1]), b: i.world.transform_point3(pts[q]), width: l.schemas.num(p, "width") }) }
+        }
+    }
+    if key == l.ground_key { return false }
+    l.ground_key = key
+    l.land = land_of(f, l.schemas)
+    if l.ground_body != NONE { l.world.remove(l.ground_body) }
+    l.ground_body = NONE
+    l.ground_model = NONE
+    l.ground = .None
+    if !l.land.on { return true }
+    let g = l.land.map()
+    // A sea is wider than the land and only fills what lies low.
+    for b in basins { if b.half.x.max(b.half.y) < l.land.size * 0.4 { dig(mut g, b) } }
+    let land = ground_mesh(g, a, b, trails)
+    l.ground_model = if worn is .Some(n) {
+        // The texture gives the grain, the block's colours stay what they are.
+        let (grain, lift) = l.skins[n].grain()
+        for v in 0..land.vertex_count() {
+            let p = land.at(v)
+            land.uv[v * 2] = p.x
+            land.uv[v * 2 + 1] = p.z
+        }
+        k.batch.add(grain.on(land, math.Vec3.splat(lift)))
+    } else { k.batch.add_mesh(land, geo.Material { albedo: math.Vec3.ONE, rough: 0.95 }) }
+    l.ground_body = l.world.add(phys.BodyDesc { shape: l.world.heights(g), kind: .Static, ground: geo.GRASS, friction: 0.8 })
+    k.fx.set_ground(g)
+    l.ground = .Some(g)
+    true
+}
+
+/// Loads the model a block names, once for each set of parameters.
+fn Level.load_prop(mut l: Level, mut k: Kit, b: scene.Block) needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
+    let file = b.raw("file").to_owned()
+    let key = prop_key(b)
+    for p in l.props { if p.key == key { return } }
+    let bytes = l.bytes(file)
+    if bytes.is_empty() { return }
+    if file.ends_with(".txt") {
+        let made = try { model.build_text(std.text.from_utf8_slice(bytes) ?? "", b.raw("with").to_owned())? } catch { model.Bad { .. } => {
+            app.log("level: $file cannot be built; try: tools/bones model check $file")
+            return
+        } }
+        let m = made.finish(BAKE)
+        l.props.push(Prop { key, model: k.batch.add(still(m)), hulls: made.hulls(24), box: made.bounds() })
+        return
+    }
+    let m = (gltf.read_any(file, bytes, gltf.Options {}) catch { gltf.Error { .. } => {
+        app.log("level: $file cannot be read")
+        return
+    } }).model
+    // The files face +Z.
+    gltf.turn(mut m)
+    let parts = gltf.baked(m)
+    let lo = math.Vec3.splat(1.0e9)
+    let hi = lo.neg()
+    for q in parts {
+        let c = q.bounds()
+        lo = lo.min(c.min)
+        hi = hi.max(c.max)
+    }
+    let coarse: Vec<Coarse> = []
+    for i in 1..gltf.levels(bytes) ?? 1 {
+        let q = (gltf.read_any(file, bytes, gltf.Options { level: i }) ?? { break }).model
+        gltf.turn(mut q)
+        let from = coarse_from(hi.sub(lo).length(), triangles(q).to_f32() / std.num.max(triangles(m), 1).to_f32())
+        coarse.push(Coarse { model: k.batch.add(still(q)), from })
+    }
+    l.props.push(Prop { key, model: k.batch.add(still(m)), hulls: parts, box: math.Aabb { min: lo, max: hi }, coarse })
+}
+/// A rigged model as it stands at rest: without bones to move it, a skin would not be drawn.
+fn still(m: geo.Model) -> geo.Model {
+    let o = m.clone()
+    let rigged = false
+    for g in m.meshes { if !g.joints.is_empty() { rigged = true } }
+    if !rigged { return o }
+    o.meshes = gltf.baked(m)
+    o.nodes = []
+    for g in mut o.meshes {
+        g.joints = []
+        g.weights = []
+    }
+    o
+}
+fn triangles(m: geo.Model) -> u64 {
+    let n: u64 = 0
+    for g in m.meshes { n += g.idx.len() / 3 }
+    n
+}
+fn prop_key(b: scene.Block) -> str { if b.has("with") { "${b.raw("file")} ${b.raw("with")}" } else { b.raw("file").to_owned() } }
+
+/// Place, turn and size of a matrix without shear.
+fn split(m: math.Mat4) -> (math.Vec3, math.Quat, math.Vec3) {
+    let (a, b, c) = (axis(m.x_axis), axis(m.y_axis), axis(m.z_axis))
+    let s = math.Vec3.new(a.length(), b.length(), c.length())
+    let (x, y, z) = (a.scale(1.0 / s.x.max(1.0e-6)), b.scale(1.0 / s.y.max(1.0e-6)), c.scale(1.0 / s.z.max(1.0e-6)))
+    // Shepperd's method: divide by the largest of the four parts.
+    let t = x.x + y.y + z.z
+    let q = if t > 0.0 { math.Quat.from_xyzw(y.z - z.y, z.x - x.z, x.y - y.x, 1.0 + t) } else if x.x > y.y && x.x > z.z { math.Quat.from_xyzw(1.0 + x.x - y.y - z.z, x.y + y.x, z.x + x.z, y.z - z.y) } else if y.y > z.z { math.Quat.from_xyzw(x.y + y.x, 1.0 + y.y - x.x - z.z, y.z + z.y, z.x - x.z) } else { math.Quat.from_xyzw(z.x + x.z, y.z + z.y, 1.0 + z.z - x.x - y.y, x.y - y.x) }
+    (axis(m.w_axis), q.normalize_or_identity(), s)
+}
+fn axis(v: math.Vec4) -> math.Vec3 { math.Vec3.new(v.x, v.y, v.z) }
+fn scaled(m: geo.Mesh, s: math.Vec3) -> geo.Mesh {
+    let o = m.clone()
+    for i in 0..o.vertex_count() {
+        o.pos[i * 3] = o.pos[i * 3] * s.x
+        o.pos[i * 3 + 1] = o.pos[i * 3 + 1] * s.y
+        o.pos[i * 3 + 2] = o.pos[i * 3 + 2] * s.z
+    }
+    o
+}
+/// A physics shape for a unit solid at a scale, and how far its middle is above its base.
+fn Level.solid_shape(mut l: Level, kind: scene.Shape, s: math.Vec3) -> (u32, f32) {
+    let up = if kind == .Box || kind == .Cylinder || kind == .Sphere { s.y * 0.5 } else { 0.0f32 }
+    let key = "${shape_word(kind)} ${scene.vec3_text(s)}"
+    if l.shapes.get_cloned(key) is .Some(q) { return (q, up) }
+    let round = (s.x - s.z).abs() < 0.01
+    let ball = round && (s.x - s.y).abs() < 0.01
+    let q = match kind {
+        .Box => l.world.box(s)
+        .Cylinder if round => l.world.cylinder(s.x * 0.5, s.y)
+        .Sphere if ball => l.world.sphere(s.x * 0.5)
+        .Arch => l.world.mesh(scaled(kind.mesh(s, 12), s), [])
+        .Tube => l.world.mesh(scaled(kind.mesh(s, 16), s), [])
+        _ => {
+            let m = scaled(kind.mesh(s, 12), math.Vec3.new(s.x, s.y, s.z))
+            if up > 0.0 { for i in 0..m.vertex_count() { m.pos[i * 3 + 1] = m.pos[i * 3 + 1] - up } }
+            l.world.hull_of(m) ?? l.world.box(s)
+        }
+    }
+    l.shapes.insert(key, q)
+    (q, up)
+}
+fn shape_word(k: scene.Shape) -> str { match k { .Box => "box", .Sphere => "sphere", .Cylinder => "cylinder", .Cone => "cone", .Capsule => "capsule", .Dome => "dome", .Wedge => "wedge", .Roof => "roof", .Arch => "arch", .Tube => "tube", .Rock => "rock" } }
+/// The batch model of a `mesh` block, shared by all that look alike.
+fn Level.solid_model(mut l: Level, mut k: Kit, kind: scene.Shape, b: scene.Block, worn: Option<u64>) -> u32 needs { rhi.Host } {
+    let s = l.schemas
+    // Bevels depend on the size, so a size is a part of what a model is.
+    let size = s.vec(b, "size")
+    let key = "${s.value(b, "kind")} ${scene.vec3_text(size)} ${s.value(b, "color")} ${s.value(b, "rough")} ${s.value(b, "metal")} ${s.value(b, "glow")} ${s.value(b, "alpha")}"
+    if worn is .Some(n) { key.push(" skin $n") }
+    if l.models.get_cloned(key) is .Some(m) { return m }
+    let (c, alpha) = (s.color(b, "color"), s.num(b, "alpha"))
+    let m = geo.Material { albedo: c, rough: s.num(b, "rough"), metal: s.num(b, "metal"), emissive: c.scale(s.num(b, "glow")), opacity: alpha, alpha: if alpha < 1.0 { .Blend } else { .Opaque } }
+    let mesh = kind.mesh(size, if size.x.max(size.z) > 0.6 { 40 } else { 16 })
+    let made = if worn is .Some(n) {
+        let q = apart(mesh)
+        metre_uv(mut q, size)
+        k.batch.add(l.skins[n].on(q, if b.has("color") { c } else { math.Vec3.ONE }))
+    } else { k.batch.add_mesh(mesh, m) }
+    l.models.insert(key, made)
+    made
+}
+/// Makes one entity: what it looks like, what it bumps into, what it sounds like.
+fn Level.spawn(mut l: Level, mut k: Kit, b: scene.Built, n: u32, carried: bool) -> Thing needs { rhi.Host, rhi.Plat } {
+    let i = b.flat.items[n.to_u64()]
+    let t = Thing { id: i.id.clone() }
+    if b.flat.tagged(n, "stock") { return t }
+    let s = l.schemas.clone()
+    let home = i.world.try_inverse() ?? math.Mat4.IDENTITY
+    let parts: Vec<(u32, math.Vec3, math.Quat)> = []
+    let pickup = i.block("pickup").is_some()
+    let ghost = pickup || b.flat.tagged(n, "ghost")
+    let worn: Option<u64> = if i.block("material") is .Some(q) { l.skin(q) } else { .None }
+    let range = b.solids.range(n)
+    for q in range.0..range.1 {
+        let o = b.solids.all[q]
+        let g = i.blocks[o.block.to_u64()]
+        if g.word == "model" {
+            let key = prop_key(g)
+            for p in 0..l.props.len() {
+                if l.props[p].key != key { continue }
+                let at = i.world.mul(scene.trs(s.vec(g, "offset"), s.vec(g, "rot"), math.Vec3.ONE))
+                t.draws.push(Draw { model: l.props[p].model, at, tint: math.Vec4.ONE, prop: p.to_u32() })
+                if ghost { continue }
+                let (pos, rot, size) = split(at)
+                for h in 0..l.props[p].hulls.len() {
+                    let name = "$key#$h ${scene.vec3_text(size)}"
+                    let shape = l.shapes.get_cloned(name) ?? l.world.hull_of(scaled(l.props[p].hulls[h], size)) ?? NONE
+                    if shape == NONE { continue }
+                    l.shapes.insert(name, shape)
+                    parts.push((shape, pos, rot))
+                    if !carried && i.block("body").is_none() { t.nav.push(l.places.add(scaled(l.props[p].hulls[h], size), math.Mat4.from_rotation_translation(rot, pos))) }
+                }
+            }
+            continue
+        }
+        // Neighbours never have quite the same colour.
+        let (v, warm) = (0.9 + 0.2 * scene.chance(n, o.block, 9), 0.97 + 0.06 * scene.chance(n, o.block, 10))
+        t.draws.push(Draw { model: l.solid_model(mut k, o.kind, g, worn), at: o.unit, tint: math.Vec4.new(v * warm, v, v / warm, 1.0) })
+        if ghost { continue }
+        let (pos, rot, size) = split(o.unit)
+        let (shape, up) = l.solid_shape(o.kind, size)
+        parts.push((shape, pos.add(rot.mul_vec3(math.Vec3.new(0.0, up, 0.0))), rot))
+        if !carried && !b.flat.tagged(n, "soft") { t.nav.push(l.places.add(o.kind.mesh(size, 10), o.unit)) }
+    }
+    l.give_body(mut t, i, parts, carried)
+    for g in i.blocks { match g.word {
+        "light" => {
+            let light = gfx.Light { pos: i.world.transform_point3(s.vec(g, "offset")), range: s.num(g, "range"), color: s.color(g, "color").scale(s.num(g, "power")), spot: s.value(g, "kind") == "spot", dir: i.world.transform_vector3(s.vec(g, "aim")).normalize_or_zero(), angle: s.num(g, "angle") * std.f32.PI / 180.0 }
+            let flicker: f32 = 0.0
+            for x in i.blocks { if x.word == "script" && x.raw("name") == "flicker" { flicker = s.num(x, "amount") } }
+            t.lamps.push(Lamp { light, flicker })
+        }
+        "building" => l.build_house(mut k, mut t, i, g)
+        "effect" => {
+            let (name, say) = (g.raw("name").to_owned(), g.raw("say").to_owned())
+            let known = false
+            for x in k.bursts { if x.name == name { known = true } }
+            if !known { if g.has("file") { k.add_effect(name, l.recipe(g.raw("file"))) } else { k.effect(name, if say.is_empty() { name } else { say }) } }
+            let scale = s.num(g, "scale")
+            if s.yes(g, "play") { t.effects.push((k.burst_as(name, vfx.Place { pos: i.pos(), scale, seed: n }), scale)) }
+        }
+        "sound" => {
+            let file = g.raw("file").to_owned()
+            let words = if file.is_empty() { g.raw("say").to_owned() } else { file.clone() }
+            let name = if g.has("name") { g.raw("name").to_owned() } else { words }
+            if k.find_sound(name).is_none() { l.learn(mut k, name, file, words) }
+            if s.yes(g, "loop") { if k.find_sound(name) is .Some(q) { t.voices.push(k.mix.play(q, mixer.Play { bus: mixer.AMBIENCE, looped: true, gain: s.num(g, "gain"), fade_in: 0.5, place: .Some(mixer.Place { pos: i.pos(), far: s.num(g, "range") }) })) } }
+        }
+        "vehicle" => if car_named(g.raw("name")) is .Some(d) { t.ride.push(Ride.new(mut k, d, s.color(g, "color"), i.pos(), -seq.yaw_of(i.forward()))) } else { app.log("level: no vehicle is called '${g.raw("name")}'; there are ${std.text.join([c.name.clone() for c in vehicle.garage()], ", ")}") }
+        "npc" => t.folk.push(l.person(mut k, i, g))
+        _ => {}
+    } }
+    // Kept relative to the entity, so scripts and physics can carry them.
+    for d in mut t.draws { d.at = home.mul(d.at) }
+    t
+}
+/// A sound for `name`: from a recipe or a recording, or from words when there is no file.
+fn Level.learn(l: Level, mut k: Kit, name: str, file: str, words: str) needs { rhi.Plat } {
+    if file.is_empty() {
+        k.sound(name, words)
+    } else if file.ends_with(".sfx") {
+        match mixer.Recipe.parse(l.text_of(file)) {
+            .Ok(r) => k.add_sound(name, r)
+            .Err(why) => app.log("level: $file: $why")
+        }
+    } else if mixer.decode(file, l.bytes(file)) is .Ok(c) { k.sounds.push(Known { name: name.clone(), sound: k.mix.add(c) }) }
+}
+/// The effect of a `.vfx` file.
+fn Level.recipe(l: Level, file: view str) -> vfx.Effect needs { rhi.Plat } {
+    let p = vfx.parse(l.text_of(file.to_owned()))
+    if !p.errors.is_empty() { app.log("level: $file: ${p.errors}") }
+    p.effect
+}
+fn Level.text_of(l: Level, file: str) -> str { std.text.from_utf8(l.bytes(file)) ?? "" }
+fn Level.give_body(mut l: Level, mut t: Thing, i: scene.Item, parts: [(u32, math.Vec3, math.Quat)], carried: bool) {
+    if parts.is_empty() { return }
+    let kept = carried
+    let (friction, bounce) = (0.6f32, 0.0f32)
+    let loose = false
+    let mass: f32 = 10.0
+    if i.block("body") is .Some(g) {
+        friction = l.schemas.num(g, "friction")
+        bounce = l.schemas.num(g, "bounce")
+        mass = l.schemas.num(g, "mass")
+        loose = l.schemas.value(g, "kind") == "dynamic"
+        kept = kept || l.schemas.value(g, "kind") == "kinematic"
+    }
+    let (pos, rot, _) = split(i.world)
+    let back = rot.conjugate()
+    if loose {
+        let list: Vec<phys.Part> = [phys.Part { shape: p.0, pos: back.mul_vec3(p.1.sub(pos)), rot: back.mul(p.2) } for p in parts]
+        let shape = l.world.compound(list)
+        t.loose = l.world.add(phys.BodyDesc { shape, kind: .Dynamic, pos, rot, mass, friction, restitution: bounce, events: true })
+        t.loose_back = l.world.transform(t.loose).try_inverse() ?? math.Mat4.IDENTITY
+        t.loose_back = t.loose_back.mul(i.world)
+        return
+    }
+    for p in parts {
+        let id = l.world.add(phys.BodyDesc { shape: p.0, kind: if kept { .Kinematic } else { .Static }, pos: p.1, rot: p.2, friction, restitution: bounce, ground: geo.WOOD })
+        t.fixed.push((id, p.1, p.2))
+    }
+}
+/// A house: merged into a few models, solid, with doors that open for whoever comes near.
+fn Level.build_house(mut l: Level, mut k: Kit, mut t: Thing, i: scene.Item, g: scene.Block) needs { rhi.Host, rhi.Plat } {
+    let s = l.schemas
+    let h = town.House { kind: s.value(g, "kind"), style: s.value(g, "style"), seed: s.num(g, "seed").to_u32(), name: g.raw("name").to_owned(), storeys: s.num(g, "storeys").to_u32() }
+    let bad = h.problem()
+    if !bad.is_empty() { return app.log("level: ${i.name}: $bad") }
+    let q = h.build()
+    q.pack(48.0)
+    let ids: Vec<u32> = []
+    for m in q.models { ids.push(k.batch.add(m)) }
+    for p in q.placed { t.draws.push(Draw { model: ids[p.model.to_u64()], at: i.world.mul(p.at), tint: p.tint.extend(1.0) }) }
+    let (pos, rot, _) = split(i.world)
+    for x in q.solids {
+        let (at, turn) = (pos.add(rot.mul_vec3(x.pos)), rot.mul(x.rot))
+        let id = l.world.add(phys.BodyDesc { shape: l.world.box(x.half.scale(2.0)), kind: .Static, pos: at, rot: turn, ground: x.ground })
+        t.fixed.push((id, at, turn))
+        t.nav.push(l.places.add(geo.box(x.half.scale(2.0)), math.Mat4.from_rotation_translation(turn, at)))
+    }
+    for x in q.lamps { t.lamps.push(Lamp { light: gfx.Light { pos: i.world.transform_point3(x.pos), color: x.color, range: x.range }, flicker: 0.0 }) }
+    for d in q.doors {
+        let x = d.solid(0.0)
+        let id = l.world.add(phys.BodyDesc { shape: l.world.box(x.half.scale(2.0)), kind: .Kinematic, pos: pos.add(rot.mul_vec3(x.pos)), rot: rot.mul(x.rot), ground: geo.WOOD })
+        t.leaves.push(Leaf { door: town.Door { model: ids[d.model.to_u64()], ..d }, place: i.world, body: id })
+    }
+}
+fn Level.person(mut l: Level, mut k: Kit, i: scene.Item, g: scene.Block) -> Npc needs { rhi.Host } {
+    let s = l.schemas
+    let seed = s.num(g, "seed").to_u32()
+    let d = anim.HumanDesc.random(seed)
+    let (pos, yaw) = (i.pos(), seq.yaw_of(i.forward()))
+    let body = l.world.add(phys.BodyDesc { shape: l.world.capsule(0.3, d.height), kind: .Kinematic, pos: pos.add(math.Vec3.new(0.0, d.height * 0.5, 0.0)) })
+    Npc { name: i.name.clone(), say: g.raw("say").to_owned(), pos, look: Actor.new(mut k.batch, d), walker: anim.Walker { at: pos, yaw }, body, home: pos, wander: s.value(g, "does") == "wander", reach: s.num(g, "reach"), rest: 60 + seed % 90, seed }
+}
+fn Level.remove(mut l: Level, mut k: Kit, t: Thing) {
+    for b in t.fixed { l.world.remove(b.0) }
+    if t.loose != NONE { l.world.remove(t.loose) }
+    for d in t.leaves { l.world.remove(d.body) }
+    for n in t.folk {
+        l.world.remove(n.body)
+        if n.agent != NONE { l.crowd.remove(n.agent) }
+    }
+    for e in t.effects { k.fx.stop(e.0) }
+    for v in t.voices { k.mix.stop(v, 0.3) }
+    for n in t.nav { l.places.show_shape(n, false) }
+}
+
+/// Collects scripts that move things. Returns the mover of each item, or -1.
+fn Level.find_movers(mut l: Level, f: scene.Flat) -> Vec<i32> {
+    let s = l.schemas
+    let by: Vec<i32> = Vec.with_capacity(f.items.len())
+    for n in 0..f.items.len() {
+        let i = f.items[n]
+        let mover = if i.parent < 0 { -1 } else { by[i.parent.to_u64()] }
+        for b in i.blocks {
+            if b.word != "script" { continue }
+            let how: Option<Way> = match b.raw("name") { "bob" => .Some(.Bob), "sway" => .Some(.Sway), "spin" => .Some(.Spin), "lift" => .Some(.Lift), "slide" => .Some(.Slide), _ => .None }
+            let .Some(w) = how else { continue }
+            let period = if b.has("period") { s.num(b, "period") } else { 4.0 }
+            let amount = if w == .Slide { l.slid.get_cloned(i.name) ?? 0.0 } else if w == .Bob { if b.has("height") { s.num(b, "height") } else { 0.15 } } else { s.num(b, "angle") * std.f32.PI / 180.0 }
+            l.movers.push(Mover { how: w, item: n.to_u32(), parent: mover, at: i.world, back: i.world.try_inverse() ?? math.Mat4.IDENTITY, period: period.max(0.05), amount, to: if b.has("to") { s.vec(b, "to") } else { math.Vec3.ZERO } })
+            mover = (l.movers.len() - 1).to_i32()
+        }
+        by.push(mover)
+    }
+    by
+}
+fn Mover.now(m: Mover, t: f32) -> math.Mat4 {
+    let a = t / m.period * std.f32.TAU
+    let own = match m.how {
+        .Bob => math.Mat4.from_translation(math.Vec3.new(0.0, (a + m.at.w_axis.x * 1.7 + m.at.w_axis.z).sin() * m.amount, 0.0))
+        .Sway => math.Mat4.from_rotation_z((a + m.at.w_axis.x * 1.7 + m.at.w_axis.z).sin() * m.amount)
+        .Spin => math.Mat4.from_rotation_y(a)
+        .Slide => math.Mat4.from_translation(m.to.scale(m.amount))
+        // Rests a moment at both ends.
+        .Lift => math.Mat4.from_translation(m.to.scale(std.f32.smoothstep(0.12, 0.88, 0.5 - 0.5 * a.cos())))
+    }
+    m.at.mul(own).mul(m.back)
+}
+/// Spawns, goals and zones. Their state is kept by name.
+fn Level.marks(mut l: Level, f: scene.Flat) {
+    l.goals.clear()
+    let old = std.mem.take(mut l.zones)
+    for i in f.items {
+        if i.block("goal") is .Some(g) { l.goals.push(Goal { name: if g.has("name") { g.raw("name").to_owned() } else { i.name.clone() }, pos: i.pos() }) }
+        if i.block("trigger") is .Some(g) {
+            let z = Zone { event: g.raw("event").to_owned(), back: i.world.try_inverse() ?? math.Mat4.IDENTITY, half: l.schemas.vec(g, "size").scale(0.5), inside: false }
+            for o in old { if o.event == z.event && o.inside { z.inside = true } }
+            l.zones.push(z)
+        }
+    }
+}
+fn Level.waters(l: Level, mut k: Kit, f: scene.Flat) needs { rhi.Host } {
+    let all: Vec<Pool> = []
+    for i in f.items {
+        let .Some(b) = i.block("water") else { continue }
+        let size = scene.parse_numbers(l.schemas.value(b, "size"), "m") ?? [10.0f32, 10.0f32]
+        all.push(Pool { at: i.pos(), size: math.Vec2.new(size[0], size[1]), depth: l.schemas.num(b, "depth"), waves: l.schemas.num(b, "waves"), color: l.schemas.color(b, "color") })
+    }
+    k.pools.set(all)
+}
+/// The scene's `sun` and `sky` blocks set the kit's; without them the kit keeps its own.
+fn Level.weather(l: Level, mut k: Kit, f: scene.Flat) {
+    let s = l.schemas
+    for i in f.items {
+        if i.block("sun") is .Some(b) {
+            let (a, h) = (s.num(b, "azimuth"), s.num(b, "height"))
+            k.desc.bearing = a
+            k.desc.sun = h
+            let (x, y) = (a * std.f32.PI / 180.0, h * std.f32.PI / 180.0)
+            k.env.sun_dir = math.Vec3.new(x.sin() * y.cos(), y.sin(), -x.cos() * y.cos())
+            k.env.sun_color = s.color(b, "color").scale(s.num(b, "power"))
+        }
+        if i.block("sky") is .Some(b) {
+            k.env.zenith = s.color(b, "zenith")
+            k.env.horizon = s.color(b, "horizon")
+            k.env.ground = s.color(b, "ground")
+            k.env.fog_density = s.num(b, "fog")
+            k.env.exposure = s.num(b, "exposure")
+        }
+    }
+}
+/// Bakes or refreshes the walkable mesh.
+fn Level.map_walks(mut l: Level) needs { std.tasks.Tasks } {
+    let old = l.mesh.take()
+    if old is .Some(m0) {
+        let m = m0.clone()
+        let _ = m.update(l.places)
+        l.mesh = .Some(m)
+    } else {
+        if l.ground is .Some(g) { l.places.ground(g) }
+        l.mesh = .Some(nav.Mesh.bake(l.places, nav.Bake { cell: 0.25 }))
+    }
+    let .Some(m) = l.mesh else { return }
+    for t in mut l.things { for n in mut t.folk { if n.agent == NONE && n.wander { n.agent = l.crowd.add(m, n.pos, nav.Body { radius: 0.3 }) } } }
+}
+
+/// One tick: scripts, doors, people, then physics. `who` is where the player stands. Call after `Hero.step`.
+pub fn Level.step(mut l: Level, mut k: Kit, who: math.Vec3) needs { std.tasks.Tasks } {
+    l.ticks += 1
+    let t = l.ticks.to_f32() * TICK
+    l.moved.clear()
+    // Parents come first.
+    for m in l.movers {
+        let own = m.now(t)
+        l.moved.push(if m.parent < 0 { own } else { l.moved[m.parent.to_u64()].mul(own) })
+    }
+    let folk = [l.crowd.pos(i) for i in 0..l.crowd.len()]
+    for x in mut l.things {
+        if x.mover >= 0 {
+            let m = l.moved[x.mover.to_u64()]
+            let (_, turn, _) = split(m)
+            for b in x.fixed { l.world.move_to(b.0, m.transform_point3(b.1), turn.mul(b.2)) }
+        }
+        for d in mut x.leaves {
+            let hinge = d.place.transform_point3(d.door.hinge)
+            let near = hinge.distance(who) < 2.2
+            for p in folk { near = near || hinge.distance(p) < 1.6 }
+            d.open = (d.open + if near { TICK * 2.5 } else { -TICK * 1.5 }).clamp(0.0, 1.0)
+            let s = d.door.solid(std.f32.smoothstep(0.0, 1.0, d.open))
+            let (pos, rot, _) = split(d.place)
+            l.world.move_to(d.body, pos.add(rot.mul_vec3(s.pos)), rot.mul(s.rot))
+        }
+    }
+    l.people(who)
+    l.world.step()
+    l.entered.clear()
+    for z in mut l.zones {
+        let p = z.back.transform_point3(who.add(math.Vec3.new(0.0, 0.5, 0.0)))
+        let inside = p.x.abs() < z.half.x && p.z.abs() < z.half.z && p.y > -0.2 && p.y < z.half.y * 2.0 + 0.5
+        if inside && !z.inside { l.entered.push(z.event.clone()) }
+        z.inside = inside
+    }
+    k.agent.probe("things", l.things.len().to_f32())
+    l.tell(mut k, who)
+}
+fn Level.people(mut l: Level, who: math.Vec3) needs { std.tasks.Tasks } {
+    let .Some(mesh) = l.mesh else { return }
+    let walking = false
+    for x in mut l.things { for n in mut x.folk {
+        let want = anim.Move { forward: 0.0 }
+        let close = n.pos.distance(who) < 2.4
+        if n.agent != NONE {
+            walking = true
+            if close { l.crowd.stop(n.agent) } else if l.crowd.doing(n.agent) != .Walking {
+                if n.rest > 0 { n.rest -= 1 } else {
+                    n.seed = n.seed * 7 % 100003 + 13
+                    n.rest = 90 + n.seed % 240
+                    let from = mesh.nearest(n.home, 2.0)
+                    l.crowd.go(n.agent, mesh.random_near(mut l.search, from, n.reach, nav.Filter { links: false }, n.seed.to_u64()).pos)
+                }
+            }
+            n.pos = l.crowd.pos(n.agent)
+            want.forward = l.crowd.velocity(n.agent).length()
+        }
+        // People turn to whoever comes near, otherwise to where they go.
+        let face = if close { seq.yaw_of(who.sub(n.pos)) } else if want.forward > 0.2 { seq.yaw_of(l.crowd.facing(n.agent)) } else { n.walker.yaw }
+        want.turn = (seq.wrap(face - n.walker.yaw) * 5.0).clamp(-4.0, 4.0)
+        n.pace(want)
+        l.world.move_to(n.body, n.pos.add(math.Vec3.new(0.0, 0.88, 0.0)), math.Quat.IDENTITY)
+    } }
+    if walking { l.crowd.tick(mesh) }
+}
+
+fn Npc.pace(mut n: Npc, want: anim.Move) {
+    let y = n.pos.y
+    n.walker.at = n.pos
+    n.walker.tick(n.look.rig, want, TICK, mut n.look.pose, mut n.look.world, { _x, _z => y })
+    n.walker.at = n.pos
+}
+
+/// Draws everything, and puts lamps, sounds and effects where they are now.
+pub fn Level.draw(mut l: Level, mut k: Kit) {
+    if l.ground_model != NONE { k.batch.push(l.ground_model, math.Mat4.IDENTITY) }
+    let t = l.ticks.to_f32() * TICK
+    let .Some(b) = l.built else { return }
+    for n in 0..l.things.len() {
+        if l.things[n].gone { continue }
+        let home = b.flat.items[n].world
+        let carry = math.Mat4.IDENTITY
+        if l.things[n].mover >= 0 && l.things[n].mover.to_u64() < l.moved.len() { carry = l.moved[l.things[n].mover.to_u64()] }
+        let at = if l.things[n].loose != NONE { l.world.transform(l.things[n].loose).mul(l.things[n].loose_back) } else { carry.mul(home) }
+        for d in l.things[n].draws {
+            let (m, here) = (d.model, at.mul(d.at))
+            if d.prop != NONE { for c in l.props[d.prop.to_u64()].coarse { if axis(here.w_axis).distance(k.view.eye) > c.from * axis(here.x_axis).length() { m = c.model } } }
+            k.batch.push_tinted(m, here, d.tint)
+        }
+        for x in l.things[n].lamps {
+            let q = x.light
+            q.pos = carry.transform_point3(q.pos)
+            if x.flicker > 0.0 {
+                let a = t * 9.0 + q.pos.x * 5.0 + q.pos.z * 3.0
+                q.color = q.color.scale(1.0 + x.flicker * (a.sin() * 0.5 + (a * 2.3).sin() * 0.3 + (a * 0.37).sin() * 0.2))
+            }
+            k.light(q)
+        }
+        for d in l.things[n].leaves { k.batch.push(d.door.model, d.place.mul(d.door.at(std.f32.smoothstep(0.0, 1.0, d.open)))) }
+        for r in l.things[n].ride { r.draw(mut k) }
+        if l.things[n].mover >= 0 || l.things[n].loose != NONE {
+            let p = axis(at.w_axis)
+            for e in l.things[n].effects { k.fx.move_to(e.0, vfx.Place { pos: p, scale: e.1 }) }
+            for v in l.things[n].voices { k.mix.move_to(v, p, math.Vec3.ZERO) }
+        }
+        for i in 0..l.things[n].folk.len() {
+            let q = l.things[n].folk[i].walker.place().to_mat4()
+            l.things[n].folk[i].look.draw(mut k.batch, q)
+        }
+    }
+}
+/// Goals and what is left to collect, for the playtester.
+fn Level.tell(mut l: Level, mut k: Kit, who: math.Vec3) {
+    if !k.agent.on { return }
+    for g in l.goals { k.agent.marker(g.name, g.pos) }
+    if l.built is .Some(b) { for i in 0..l.things.len() { if b.flat.items[i].block("pickup").is_some() {
+        k.agent.marker(b.flat.items[i].name, b.flat.items[i].pos())
+        k.agent.goal(b.flat.items[i].name, l.things[i].gone)
+    } } }
+    if l.built is .Some(b) { k.agent.bounds(b.lo.sub(math.Vec3.splat(2.0)), b.hi.add(math.Vec3.splat(8.0))) }
+    // Without a map of its own the level leaves the question to the game.
+    if l.mesh.is_some() { if k.agent.wants_way() is .Some(m) { k.agent.way(m.0, l.way(who, m.1)) } }
+}
+
+/// The batch model of a recipe or glTF file the scene names, to draw it yourself. An entity with `tags=stock` loads its
+/// model and puts nothing into the level: for what a player holds, enemies, shots.
+pub fn Level.model(l: Level, file: str) -> Option<u32> {
+    for p in l.props { if p.key == file || p.key.starts_with("$file ") { return .Some(p.model) } }
+    .None
+}
+/// Where and which way `spawn who=NAME` puts somebody.
+pub fn Level.spawn_of(l: Level, who: str) -> (math.Vec3, f32) {
+    if l.built is .Some(b) { for i in b.flat.items { if i.block("spawn") is .Some(s) && l.schemas.value(s, "who") == who { return (i.pos(), seq.yaw_of(i.forward())) } } }
+    (math.Vec3.new(0.0, l.height(0.0, 0.0), 0.0), 0.0)
+}
+/// The place of an entity by name.
+pub fn Level.find(l: Level, name: str) -> Option<math.Vec3> {
+    let .Some(b) = l.built else { return .None }
+    let .Some(i) = b.flat.find(name) else { return .None }
+    .Some(b.flat.items[i.to_u64()].pos())
+}
+/// Where every entity tagged `tag` is now, scripts included, in the order of the file: swinging hazards, checkpoints, platforms.
+pub fn Level.tagged(l: Level, tag: str) -> Vec<math.Vec3> {
+    let .Some(b) = l.built else { return [] }
+    let out: Vec<math.Vec3> = []
+    for n in 0..b.flat.items.len() {
+        if !b.flat.items[n].tags.split(",").contains(tag) { continue }
+        let p = b.flat.items[n].pos()
+        let m = if n < l.things.len() { l.things[n].mover } else { -1 }
+        out.push(if m >= 0 && m.to_u64() < l.moved.len() { l.moved[m.to_u64()].transform_point3(p) } else { p })
+    }
+    out
+}
+/// The points of a `path` entity in the world.
+pub fn Level.route(l: Level, name: str) -> Vec<math.Vec3> {
+    let .Some(b) = l.built else { return [] }
+    let .Some(i) = b.flat.find(name) else { return [] }
+    let q = b.flat.items[i.to_u64()]
+    let .Some(p) = q.block("path") else { return [] }
+    [q.world.transform_point3(x) for x in scene.parse_points(p.raw("points")) ?? []]
+}
+/// True while `who` stands within `reach` metres of the goal.
+pub fn Level.at_goal(l: Level, name: str, who: math.Vec3, reach: f32) -> bool {
+    for g in l.goals { if g.name == name && g.pos.distance(who) < reach { return true } }
+    false
+}
+/// Collects every pickup within `reach` metres; answers what each was and what it is worth.
+pub fn Level.take(mut l: Level, who: math.Vec3, reach: f32) -> Vec<(str, u32, math.Vec3)> {
+    let out: Vec<(str, u32, math.Vec3)> = []
+    let .Some(b) = l.built else { return out }
+    let at = who.add(math.Vec3.new(0.0, 0.8, 0.0))
+    for n in 0..l.things.len() {
+        if l.things[n].gone { continue }
+        let .Some(p) = b.flat.items[n].block("pickup") else { continue }
+        let q = b.flat.items[n].pos()
+        if q.add(math.Vec3.new(0.0, 0.4, 0.0)).distance(at) > reach + 0.6 { continue }
+        l.things[n].gone = true
+        out.push((l.schemas.value(p, "what"), l.schemas.num(p, "worth").to_u32(), q))
+    }
+    out
+}
+/// Pushes the entity `name` with a `script name=slide to=x,y,z` along that way: 0 where the scene puts it, 1 all the way.
+/// Gates, bridges, platforms that a switch moves. Call it each tick for a smooth move; `reset` puts it back.
+pub fn Level.slide(mut l: Level, name: str, to: f32) {
+    l.slid.insert(name.clone(), to)
+    let .Some(b) = l.built else { return }
+    for m in mut l.movers { if m.how == .Slide && b.flat.items[m.item.to_u64()].name == name { m.amount = to } }
+}
+/// Pickups still there.
+pub fn Level.left(l: Level) -> u32 {
+    let n: u32 = 0
+    if l.built is .Some(b) { for i in 0..l.things.len() { if !l.things[i].gone && b.flat.items[i].block("pickup").is_some() { n += 1 } } }
+    n
+}
+/// Puts pickups, loose things and cars back for a new round.
+pub fn Level.reset(mut l: Level) {
+    l.ticks = 0
+    let .Some(b) = l.built else { return }
+    for n in 0..l.things.len() {
+        l.things[n].gone = false
+        if l.things[n].loose != NONE {
+            let (pos, rot, _) = split(b.flat.items[n].world)
+            l.world.teleport(l.things[n].loose, pos, rot)
+            l.world.set_velocity(l.things[n].loose, math.Vec3.ZERO)
+            l.world.set_spin(l.things[n].loose, math.Vec3.ZERO)
+        }
+        for i in 0..l.things[n].ride.len() { l.things[n].ride[i].reset() }
+    }
+    for z in mut l.zones { z.inside = false }
+    l.slid = Map.new()
+    for m in mut l.movers { if m.how == .Slide { m.amount = 0.0 } }
+}
+/// The person nearest to `who` within `reach` metres, as (name, what they say, where).
+pub fn Level.talker(l: Level, who: math.Vec3, reach: f32) -> Option<(str, str, math.Vec3)> {
+    let best: Option<(str, str, math.Vec3)> = .None
+    let far = reach
+    for t in l.things { for n in t.folk { if !n.say.is_empty() && n.pos.distance(who) < far {
+        far = n.pos.distance(who)
+        best = .Some((n.name.clone(), n.say.clone(), n.pos))
+    } } }
+    best
+}
+/// Corners of the way on foot between two points; empty when there is none.
+pub fn Level.way(mut l: Level, from: math.Vec3, to: math.Vec3) -> Vec<math.Vec3> {
+    let .Some(m) = l.mesh else { return [] }
+    let p = m.path(mut l.search, from, to, nav.Filter {})
+    if p.partial { return [] }
+    [t.pos for t in p.turns]
+}

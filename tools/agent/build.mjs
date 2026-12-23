@@ -1,7 +1,7 @@
 // Compiler front end: check, test, lint, build, with answers cut down to file, line, reason and fix.
-import { existsSync, readFileSync, rmSync, cpSync, writeFileSync, readdirSync, statSync, linkSync } from 'node:fs'
+import { existsSync, readFileSync, rmSync, cpSync, writeFileSync, readdirSync, statSync, linkSync, renameSync } from 'node:fs'
 import { createHash } from 'node:crypto'
-import { join, dirname } from 'node:path'
+import { join, dirname, basename } from 'node:path'
 import { ROOT, Refusal, exec, lock, game, games, rel } from './core.mjs'
 import { signature } from './docs.mjs'
 
@@ -92,11 +92,28 @@ export function build(ctx, g, web) {
   })
 }
 
-/// Copies games/starter under a new name and wires in engine/agent.
-export function create(name) {
+/// The complete small games to begin from: every folder games/start_KIND, with the line its package.blood begins with.
+export const kinds = () => Object.fromEntries(readdirSync(join(ROOT, 'games')).filter(g => /^start_[a-z0-9_]+$/.test(g) && existsSync(join(ROOT, 'games', g, 'package.blood'))).sort()
+  .map(g => [g.slice(6), readFileSync(join(ROOT, 'games', g, 'package.blood'), 'utf8').split('\n')[0].replace(/^\/\/\/\s*(`\w+`:\s*)?/, '')]))
+/// The kind somebody means by `first`, `first-person` or `First Person`.
+function kindOf(words) {
+  const all = Object.keys(kinds()), w = String(words).toLowerCase().replace(/[^a-z0-9]/g, ''), hits = w ? all.filter(k => k === w || w.startsWith(k)) : []
+  if (!hits.length) throw new Refusal(`there is no kind "${words}"`, `pick one of:\n${Object.entries(kinds()).map(([k, t]) => `  ${k}: ${t}`).join('\n')}`)
+  return hits.sort((a, b) => b.length - a.length)[0]
+}
+/// Copies games/start_KIND, or without a kind games/starter with engine/agent wired in, under a new name.
+export function create(name, kind) {
   if (typeof name !== 'string' || !/^[a-z][a-z0-9_]{1,30}$/.test(name)) throw new Refusal(`"${name}" cannot be a game name`, 'use small letters, digits and _, starting with a letter')
   if (existsSync(join(ROOT, 'games', name)) || existsSync(join(ROOT, 'engine', name)) || ['math', 'image', 'std', 'main'].includes(name)) throw new Refusal(`the name "${name}" is taken`, `pick another; games: ${games().join(', ')}`)
-  const from = join(ROOT, 'games/starter'), to = join(ROOT, 'games', name); cpSync(from, to, { recursive: true })
+  const to = join(ROOT, 'games', name)
+  if (kind !== undefined) {
+    const old = 'start_' + kindOf(kind), word = new RegExp(`\\b${old}\\b`, 'g'); cpSync(join(ROOT, 'games', old), to, { recursive: true })
+    for (const f of readdirSync(to, { recursive: true }).map(f => join(to, f)).filter(f => /\.(blood|scene|film|txt|md)$/.test(f))) {
+      const a = readFileSync(f, 'utf8'), b = a.replace(word, name); if (a !== b) writeFileSync(f, b); if (basename(f).includes(old)) renameSync(f, join(dirname(f), basename(f).replace(old, name)))
+    }
+    return rel(to)
+  }
+  const from = join(ROOT, 'games/starter'); cpSync(from, to, { recursive: true })
   const swap = (f, pairs) => { let s = readFileSync(f, 'utf8'); for (const [a, b] of pairs) { if (!s.includes(a)) throw new Refusal(`games/starter has changed: "${a}" is missing`, 'update create() in tools/agent/build.mjs'); s = s.replaceAll(a, b) } writeFileSync(f, s) }
   try {
     swap(join(to, 'package.blood'), [['/// `starter`: a small finished game to read first. Copy this folder to begin a new one.', `/// \`${name}\`: say here what the game is.`], ['"starter"', `"${name}"`], ['"starter.main"', `"${name}.main"`], ['deps: [', 'deps: [Dep { name: "agent" }, ']])

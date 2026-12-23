@@ -1,0 +1,204 @@
+/// The circuit: where the road runs, how it lies in the land, and what it looks like.
+namespace start_race
+
+/// The road's middle line from above, x and z in metres. The race starts at the first corner, towards the second.
+const CORNERS: [(f32, f32); 15] = [(0.0, 152.0), (90.0, 150.0), (175.0, 125.0), (208.0, 55.0), (168.0, -15.0), (98.0, -48.0), (72.0, -112.0), (18.0, -176.0), (-70.0, -190.0), (-134.0, -140.0), (-128.0, -60.0), (-186.0, -8.0), (-228.0, 60.0), (-182.0, 128.0), (-95.0, 152.0)]
+/// Half the road's width.
+pub const HALF: f32 = 5.6
+/// Metres between points of the line.
+const STEP: f32 = 3.0
+/// Hills all round, green below and bare on top.
+const LAND: str = """
+terrain name=circuit seed=21 size=1400 samples=1024 rain=0.6
+level height=0
+noise kind=smooth height=34 scale=420 octaves=6 gain=0.42 warp=0.3
+mountains height=95 scale=900 cover=0.55 sharp=0.35 seed=5
+ground kind=grass
+ground kind=dirt slope=22..91~9 cover=0.6 patch=60
+ground kind=dirt cover=0.14 patch=40 strength=0.6
+ground kind=rock slope=36..91~8
+tint kind=grass r=0.085 g=0.120 b=0.034
+tint kind=dirt r=0.150 g=0.105 b=0.062
+tint kind=gravel r=0.250 g=0.215 b=0.165
+"""
+
+fn v3(x: f32, y: f32, z: f32) -> math.Vec3 { math.Vec3.new(x, y, z) }
+
+pub struct Track {
+    pub road: vehicle.Path
+    /// The quickest way round, which opponents drive.
+    pub line: vehicle.Path
+    /// What wheels touch. The drawn ground lies a little lower under the road.
+    pub ground: geo.Heights
+    road_model: u32
+    gate: u32
+    /// Boards with an arrow: the model, and where it stands.
+    boards: Vec<(u32, math.Mat4)> = []
+}
+/// The way the road runs at point `i`, and to its right.
+pub fn Track.dir(t: Track, i: u64) -> (math.Vec3, math.Vec3) { way(t.road, i) }
+fn way(p: vehicle.Path, i: u64) -> (math.Vec3, math.Vec3) {
+    let n = p.points.len()
+    let d = p.points[(i + 1) % n].sub(p.points[(i + n - 1) % n]).normalize_or_zero()
+    (d, v3(-d.z, 0.0, d.x).normalize_or_zero())
+}
+
+/// Lays the road into the land: level across, smooth along, with a gravel verge and a clean edge for the meadow.
+pub fn Track.build(mut k: kit.Kit, mut m: terrain.Map) -> Track needs { rhi.Host } {
+    let corners: Vec<math.Vec3> = [v3(c.0, 0.0, c.1) for c in CORNERS]
+    let road = vehicle.Path.smooth(corners, HALF, STEP, true)
+    let n = road.points.len()
+    let high = [m.heights.height(p.x, p.z) for p in road.points]
+    for _r in 0..160 {
+        let last = high.clone()
+        for i in 0..n { high[i] = (last[(i + n - 1) % n] + last[i] * 2.0 + last[(i + 1) % n]) * 0.25 }
+    }
+    for i in 0..n { road.points[i].y = high[i] }
+    // Distance to the road and its height, for every sample near it.
+    let g = m.heights.clone()
+    let side = g.n.to_i32()
+    let near: Vec<f32> = Vec.filled(g.h.len(), 1000.0f32)
+    let level: Vec<f32> = Vec.filled(g.h.len(), 0.0f32)
+    let reach = (46.0 / g.cell).to_i32()
+    for i in 0..n {
+        let (a, b) = (road.points[i], road.points[(i + 1) % n])
+        let (dx, dz) = (b.x - a.x, b.z - a.z)
+        let (ci, cj) = (((a.x - g.origin_x) / g.cell).to_i32(), ((a.z - g.origin_z) / g.cell).to_i32())
+        for j in cj - reach..=cj + reach { for q in ci - reach..=ci + reach {
+            if j < 0 || q < 0 || j >= side || q >= side { continue }
+            let (x, z) = (g.origin_x + q.to_f32() * g.cell - a.x, g.origin_z + j.to_f32() * g.cell - a.z)
+            let t = ((x * dx + z * dz) / (dx * dx + dz * dz)).clamp(0.0, 1.0)
+            let d = (x - dx * t).hypot(z - dz * t)
+            let at = (j * side + q).to_u64()
+            if d < near[at] {
+                near[at] = d
+                level[at] = a.y + (b.y - a.y) * t
+            }
+        } }
+    }
+    g.ground = Vec.filled(g.h.len(), geo.GRASS.to_u8())
+    for at in 0..near.len() {
+        let d = near[at]
+        if d > 45.0 { continue }
+        g.h[at] += (level[at] - g.h[at]) * std.f32.smoothstep(44.0, HALF + 4.0, d)
+        g.ground[at] = (if d < HALF + 1.0 { geo.ASPHALT } else if d < HALF + 3.2 { geo.GRAVEL } else { geo.GRASS }).to_u8()
+        m.heights.h[at] = g.h[at] - 0.45 * std.f32.smoothstep(HALF + 2.6, HALF + 1.0, d)
+        if d < HALF + 3.6 { for c in 0..4u64 {
+            m.splat_a[at * 4 + c] = 0
+            m.splat_b[at * 4 + c] = if c == 2 { 255 } else { 0 }
+        } }
+    }
+    m.heights.ground = g.ground.clone()
+    let line = road.racing_line(1.7, 60)
+    line.plan(46.0, 8.0, 4.5, 7.0)
+    let t = Track { road_model: k.batch.add_textured(surface(road), geo.Material { albedo: math.Vec3.ONE, rough: 0.86, albedo_tex: 0 }, [grain()]), gate: k.batch.add(gate_model()), road, line, ground: g }
+    // Boards with arrows on the outside of the bends.
+    let (left_of, right_of) = (k.batch.add(board_model(-1.0)), k.batch.add(board_model(1.0)))
+    for i in 0..n {
+        let bend = t.road.bend(i)
+        if i % 4 != 0 || bend.abs() < 0.016 { continue }
+        let (d, right) = t.dir(i)
+        let p = t.road.points[i].add(right.scale(-std.f32.signum(bend) * (HALF + 5.0)))
+        let turn = math.Quat.from_rotation_y((-d.x).atan2(-d.z))
+        t.boards.push((if bend > 0.0 { right_of } else { left_of }, math.Mat4.from_rotation_translation(turn, v3(p.x, t.ground.height(p.x, p.z), p.z))))
+    }
+    t
+}
+pub fn Track.draw(t: Track, mut k: kit.Kit) {
+    k.batch.push(t.road_model, math.Mat4.IDENTITY)
+    let (d, _) = t.dir(0)
+    k.batch.push(t.gate, math.Mat4.from_rotation_translation(math.Quat.from_rotation_y((-d.x).atan2(-d.z)), t.road.points[0]))
+    for b in t.boards { k.batch.push(b.0, b.1) }
+}
+
+/// Asphalt with worn lanes, white edges, striped kerbs in the bends, gravel beside it, and the start line.
+fn surface(p: vehicle.Path) -> geo.Mesh {
+    let m = geo.Mesh {}
+    let n = p.points.len()
+    let run: f32 = 0.0
+    // Eleven strips of asphalt, a white line and the verge on each side.
+    let lane = (HALF - 0.3) / 5.5
+    for i in 0..n {
+        let j = (i + 1) % n
+        let long = p.points[i].distance(p.points[j])
+        let bend = (p.bend(i) + p.bend(j)) * 0.5
+        for s in -7..8i32 {
+            let e = s.abs()
+            let (a, b, ha, hb, c): (f32, f32, f32, f32, math.Vec3) = if e < 6 {
+                let tone = 0.8 + 0.25 * kit.noise(run * 0.05, s.to_f32() * 0.7 + 9.0, 5) - if e == 2 { 0.12 } else { 0.0 }
+                ((s.to_f32() - 0.5) * lane, (s.to_f32() + 0.5) * lane, 0.0, 0.0, v3(0.108, 0.103, 0.097).scale(tone))
+            } else if e == 6 { (5.5 * lane, 5.5 * lane + 0.16, 0.0, 0.0, v3(0.62, 0.62, 0.60)) } else { (5.5 * lane + 0.16, HALF + 3.0, 0.0, -0.32, v3(0.235, 0.205, 0.160)) }
+            let sign: f32 = if s < 0 { -1.0 } else { 1.0 }
+            let (a, b) = if e < 6 { (a, b) } else { (a * sign, b * sign) }
+            quad(mut m, p, i, j, a, b, ha, hb, run, long, 0.0, 1.0, c)
+        }
+        if bend.abs() > 0.009 { for s in [-1.0f32, 1.0f32] { for h in 0..2u32 {
+            let c = if h == 0 { v3(0.55, 0.03, 0.025) } else { v3(0.68, 0.67, 0.64) }
+            quad(mut m, p, i, j, s * (HALF - 0.1), s * (HALF + 0.75), 0.015, 0.075, run, long, h.to_f32() * 0.5, h.to_f32() * 0.5 + 0.5, c)
+            quad(mut m, p, i, j, s * (HALF + 0.75), s * (HALF + 1.0), 0.075, -0.08, run, long, h.to_f32() * 0.5, h.to_f32() * 0.5 + 0.5, c.scale(0.8))
+        } } }
+        if i == 0 { for u in 0..12i32 { for w in 0..3i32 {
+            let c = if (u + w) % 2 == 0 { v3(0.7, 0.7, 0.68) } else { v3(0.02, 0.02, 0.02) }
+            quad(mut m, p, 0, 1, (u.to_f32() - 6.0) * 0.88, (u.to_f32() - 5.0) * 0.88, 0.012, 0.012, run, long, w.to_f32() * 0.22, w.to_f32() * 0.22 + 0.22, c)
+        } } }
+        run += long
+    }
+    m
+}
+/// Part of the road from share `f` to `t` of the way between points `i` and `j`, from `a` to `b` metres right of the middle.
+fn quad(mut m: geo.Mesh, p: vehicle.Path, i: u64, j: u64, a: f32, b: f32, ha: f32, hb: f32, run: f32, long: f32, f: f32, t: f32, c: math.Vec3) {
+    let (di, ri) = way(p, i)
+    let (dj, rj) = way(p, j)
+    let ids: Vec<u32> = []
+    for e in [(f, a, ha), (f, b, hb), (t, b, hb), (t, a, ha)] {
+        let (r, d) = (ri.lerp(rj, e.0), di.lerp(dj, e.0))
+        let at = p.points[i].lerp(p.points[j], e.0).add(r.scale(e.1)).add(v3(0.0, e.2, 0.0))
+        ids.push(m.add(at, r.cross(d).normalize_or_zero(), e.1 * 0.4, (run + long * e.0) * 0.4))
+        for x in [c.x, c.y, c.z, 1.0] { m.color.push(x) }
+    }
+    if b > a {
+        m.tri(ids[0], ids[1], ids[2])
+        m.tri(ids[0], ids[2], ids[3])
+    } else {
+        m.tri(ids[0], ids[2], ids[1])
+        m.tri(ids[0], ids[3], ids[2])
+    }
+}
+/// Small stones in tar.
+fn grain() -> geo.Image {
+    let px: Vec<u8> = []
+    for y in 0..256i32 { for x in 0..256i32 {
+        let k = 0.80 + 0.20 * kit.noise(x.to_f32() * 0.5, y.to_f32() * 0.5, 3) - 0.2 * kit.noise(x.to_f32() * 0.9, y.to_f32() * 0.9, 4) * kit.noise(x.to_f32() * 0.06, y.to_f32() * 0.06, 8)
+        let v = (k * 255.0).clamp(0.0, 255.0).to_u8()
+        for q in [v, v, v, 255u8] { px.push(q) }
+    } }
+    geo.Image { w: 256, h: 256, pixels: px }
+}
+
+const RED: u32 = 0
+const WHITE: u32 = 1
+const STEEL: u32 = 2
+const DARK: u32 = 3
+fn paints() -> Vec<geo.Material> {
+    [geo.Material { albedo: v3(0.50, 0.03, 0.025), rough: 0.5 }, geo.Material { albedo: v3(0.72, 0.72, 0.70), rough: 0.55 }, geo.Material { albedo: v3(0.42, 0.43, 0.45), rough: 0.4, metal: 0.8 }, geo.Material { albedo: v3(0.03, 0.03, 0.035), rough: 0.6 }]
+}
+/// The start: two lattice towers and a chequered beam.
+fn gate_model() -> geo.Model {
+    let k = vehicle.Kit.new("start", paints(), math.Vec3.ZERO)
+    let w = HALF + 2.6
+    for s in [-1.0f32, 1.0f32] {
+        for z in [-0.3f32, 0.3f32] { for x in [-0.3f32, 0.3f32] { k.bar(STEEL, v3(s * w + x, -1.0, z), v3(s * w + x, 6.2, z), 0.05) } }
+        for i in 0..6u32 { for z in [-0.3f32, 0.3f32] { k.bar(STEEL, v3(s * w - 0.3, i.to_f32(), z), v3(s * w + 0.3, i.to_f32() + 1.0, z), 0.03) } }
+    }
+    k.box(RED, v3(0.0, 5.6, 0.0), v3(w * 2.0 + 0.9, 1.3, 0.7), 0.05)
+    for i in 0..32i32 { for j in 0..2i32 { for z in [-0.36f32, 0.36f32] { k.box(if (i + j) % 2 == 0 { WHITE } else { DARK }, v3(-7.75 + i.to_f32() * 0.5, 5.35 + j.to_f32() * 0.5, z), v3(0.5, 0.5, 0.03), 0.004) } } }
+    k.finish()
+}
+/// A board with an arrow to the left (-1) or right (1) as a driver sees it.
+fn board_model(to: f32) -> geo.Model {
+    let k = vehicle.Kit.new("board", paints(), math.Vec3.ZERO)
+    for s in [-0.6f32, 0.6f32] { k.bar(STEEL, v3(s, -0.4, 0.0), v3(s, 1.4, 0.0), 0.04) }
+    k.box(WHITE, v3(0.0, 1.05, 0.05), v3(1.9, 0.8, 0.05), 0.02)
+    for i in 0..2u32 { for s in [-1.0f32, 1.0f32] { k.box_turned(RED, v3(i.to_f32() * 0.75 - 0.375, 1.05 + s * 0.15, 0.085), v3(0.5, 0.17, 0.03), 0.01, math.Quat.from_rotation_z(-s * to * 0.7)) } }
+    k.finish()
+}

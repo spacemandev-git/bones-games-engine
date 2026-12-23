@@ -1,0 +1,200 @@
+namespace vfx
+
+// A light that travels: where new light appears from frame to frame is where the emitter is. Its path is fitted with a
+// thrown ball and with a screw, and becomes a head with a tail.
+
+/// What one frame adds to the picture before it, where it adds most: centre and spread in picture heights, how much, and
+/// what share of everything new.
+@derive(Copy) struct Birth { time: f32, x: f32, y: f32, spread: f32, power: f32, share: f32 = 1.0 }
+/// A path in picture heights. A thrown ball starts at `x`, `y` with speed `vx`, `vy` and falls by `fall`. A screw goes round
+/// (`x`, `y`) at `radius` with `turn` radians a second from `angle`, climbs with `vy`, and is seen from `tilt` above.
+@derive(Copy) struct Path { from: f32, to: f32, x: f32, y: f32, vx: f32 = 0.0, vy: f32 = 0.0, fall: f32 = 0.0, radius: f32 = 0.0, turn: f32 = 0.0, angle: f32 = 0.0, tilt: f32 = 0.22, size: f32 = 0.02, off: f32 = 0.0 }
+
+fn births(frames: [Small], empty: Small, times: [f32]) -> Vec<Birth> {
+    let n = empty.p.len() / 3
+    let before: Vec<f32> = Vec.filled(n, 0.0f32)
+    let out: Vec<Birth> = []
+    let high = empty.h.to_f32()
+    let wide = empty.w.to_u64()
+    for i in 0..frames.len() {
+        let now: Vec<f32> = Vec.filled(n, 0.0f32)
+        let new: Vec<f32> = Vec.filled(n, 0.0f32)
+        let all: f32 = 0.0
+        for k in 0..n {
+            let e = std.f32.max((frames[i].p[k * 3] - empty.p[k * 3]).abs(), std.f32.max((frames[i].p[k * 3 + 1] - empty.p[k * 3 + 1]).abs(), (frames[i].p[k * 3 + 2] - empty.p[k * 3 + 2]).abs()))
+            now[k] = e
+            new[k] = std.f32.max(e - before[k] - 0.05, 0.0)
+            all += new[k]
+        }
+        // Only around the strongest place, so that the shimmer of a tail does not count.
+        let soft = blur(new, empty.w, empty.h, 2)
+        let peak: u64 = 0
+        for k in 0..n { if soft[k] > soft[peak] { peak = k } }
+        let (s, x, y, xx): (f32, f32, f32, f32) = (0.0, 0.0, 0.0, 0.0)
+        for k in 0..n {
+            let (px, py) = (((k % wide).to_f32() + 0.5 - empty.w.to_f32() * 0.5) / high, 0.5 - ((k / wide).to_f32() + 0.5) / high)
+            let d = std.f32.hypot(((k % wide).to_f32() - (peak % wide).to_f32()) / high, ((k / wide).to_f32() - (peak / wide).to_f32()) / high)
+            if d > 0.08 { continue }
+            let w = new[k]
+            s += w
+            x += w * px
+            y += w * py
+            xx += w * (px * px + py * py)
+        }
+        if s > 0.0 { out.push(Birth { time: times[i], x: x / s, y: y / s, share: s / all, spread: std.f32.max(xx / s - (x / s) * (x / s) - (y / s) * (y / s), 0.0).sqrt(), power: s }) }
+        before = now
+    }
+    out
+}
+
+/// Solves `a` x = `b` for up to four unknowns; false when they cannot be told apart.
+fn solve(mut a: [[f32; 5]; 4], n: u64) -> Option<[f32; 4]> {
+    for i in 0..n {
+        let best = i
+        for r in i + 1..n { if a[r][i].abs() > a[best][i].abs() { best = r } }
+        if a[best][i].abs() < 0.000001 { return .None }
+        let t = a[i]
+        a[i] = a[best]
+        a[best] = t
+        for r in 0..n {
+            if r == i { continue }
+            let k = a[r][i] / a[i][i]
+            for c in i..5u64 { a[r][c] -= a[i][c] * k }
+        }
+    }
+    let out: [f32; 4] = [0.0, 0.0, 0.0, 0.0]
+    for i in 0..n { out[i] = a[i][4] / a[i][i] }
+    .Some(out)
+}
+/// Least squares of `of(birth)` on 1, t, and either t² or cos and sin of `turn` t. Returns the weights and the mean square error.
+fn fitted(b: [Birth], turn: f32, terms: u64, of: |Birth| -> f32 from {}) -> Option<([f32; 4], f32)> {
+    let m: [[f32; 5]; 4] = [[0.0; 5]; 4]
+    let t0 = b[0].time
+    for q in b {
+        let row = basis(q.time - t0, turn)
+        for i in 0..terms {
+            for j in 0..terms { m[i][j] += row[i] * row[j] }
+            m[i][4] += row[i] * of(q)
+        }
+    }
+    let .Some(w) = solve(mut m, terms) else { return .None }
+    let e: f32 = 0.0
+    for q in b {
+        let row = basis(q.time - t0, turn)
+        let d = of(q)
+        for i in 0..terms { d -= w[i] * row[i] }
+        e += d * d
+    }
+    .Some((w, e / b.len().to_f32()))
+}
+fn basis(t: f32, turn: f32) -> [f32; 4] { if turn == 0.0 { [1.0, t, t * t, 0.0] } else { [1.0, t, (turn * t).cos(), (turn * t).sin()] } }
+
+/// The path of a small light through the footage, if there is one.
+fn path_of(all: [Birth]) -> Option<Path> {
+    // The longest run in which what is new stays small.
+    let (first, last): (u64, u64) = (0, 0)
+    let i: u64 = 0
+    while i < all.len() {
+        let j = i
+        while j < all.len() && all[j].share > 0.22 && (j == i || std.f32.hypot(all[j].x - all[j - 1].x, all[j].y - all[j - 1].y) < 0.25) { j += 1 }
+        if j - i > last - first {
+            first = i
+            last = j
+        }
+        i = j + 1
+    }
+    // A light that goes out leaves drifting remains, so the end of the run may not belong to the path.
+    let best: Option<Path> = .None
+    for part in [10u64, 8, 7, 6, 5] {
+        let end = first + (last - first) * part / 10
+        if end - first < 4 { break }
+        let run: Vec<Birth> = [all[k] for k in first..end]
+        if path_in(run) is .Some(p) { if best is .Some(q) { if p.off < q.off * 0.6 { best = .Some(p) } } else { best = .Some(p) } }
+    }
+    best
+}
+fn path_in(b: [Birth]) -> Option<Path> {
+    let long: f32 = 0.0
+    let size: f32 = 0.0
+    for k in 0..b.len() {
+        if k > 0 { long += std.f32.hypot(b[k].x - b[k - 1].x, b[k].y - b[k - 1].y) }
+        size += b[k].spread / b.len().to_f32()
+    }
+    if long < 0.25 { return .None }
+    let (from, to) = (b[0].time, b[b.len() - 1].time)
+    let best: Option<Path> = .None
+    let least: f32 = 1.0
+    let (line_x, line_y) = (fitted(b, 0.0, 2) { q => q.x }, fitted(b, 0.0, 3) { q => q.y })
+    if line_x is .Some(x) && line_y is .Some(y) {
+        least = x.1 + y.1
+        best = .Some(Path { from, to, x: x.0[0], y: y.0[0], vx: x.0[1], vy: y.0[1], fall: -2.0 * y.0[2], size, off: least.sqrt() })
+    }
+    // A screw has more to turn, so it must fit much better, and go round far enough to be one.
+    if b.len() >= 8 { for k in 1..100u32 {
+        let turn = k.to_f32() * 0.25
+        if turn * (to - from) < 3.0 { continue }
+        let (round_x, round_y) = (fitted(b, turn, 4) { q => q.x }, fitted(b, turn, 4) { q => q.y })
+        let .Some(x) = round_x else { continue }
+        let .Some(y) = round_y else { continue }
+        let e = x.1 + y.1
+        if e * 3.0 > least { continue }
+        let radius = std.f32.hypot(x.0[2], x.0[3])
+        if radius < 0.04 || radius > 1.0 { continue }
+        // x = r cos(a + w t), and what is nearer to the camera is lower in the picture: y = -r sin(a + w t) sin(tilt).
+        let angle = std.f32.atan2(-x.0[3], x.0[2])
+        let deep = -(y.0[2] * angle.sin() + y.0[3] * angle.cos()) / radius
+        // The other way round, seen from the same side, looks the same mirrored in depth.
+        let back = deep < 0.0
+        least = e * 3.0
+        best = .Some(Path { from, to, x: x.0[0], y: y.0[0], vx: x.0[1], vy: y.0[1], radius, turn: if back { -turn } else { turn }, angle: if back { -angle } else { angle }, tilt: std.f32.min(deep.abs(), 0.95), size, off: e.sqrt() })
+    } }
+    if best is .Some(p) && p.off < 0.05 { .Some(p) } else { .None }
+}
+
+/// The two layers of a travelling light: a head on the path and a tail behind it, as a ribbon or as sparkles.
+/// `high` is the height of the picture in metres where the effect stands, `mid` the middle of the picture there.
+fn travellers(p: Path, high: f32, mid: math.Vec3, ribbon: bool) -> Vec<Layer> {
+    let life = std.f32.max(p.to - p.from, 0.1)
+    let size = std.f32.max(p.size * high, 0.02)
+    let v = math.Vec3.new(p.vx, p.vy, 0.0).scale(high)
+    let head = Layer { name: "head", burst: 1, delay: p.from, life: range(life, life), look: .Glow, size: range(size * 1.6, size * 1.6), cover: flat(0.0), glow: Gradient { t: [0.0], c: [math.Vec3.splat(8.0)] }, alpha: Curve { t: [0.0, 0.9, 1.0], v: [1.0, 1.0, 0.0] }, dir: if v.length() > 0.001 { v.scale(1.0 / v.length()) } else { math.Vec3.Y }, speed: range(v.length(), v.length()), gravity: p.fall * high }
+    head.offset = math.Vec3.new(p.x * high, p.y * high, 0.0).add(mid)
+    if p.radius > 0.0 {
+        head.offset = math.Vec3.new(p.angle.cos() * p.radius * high, head.offset.y, p.angle.sin() * p.radius * high)
+        head.vortex = -p.turn
+        head.gravity = 0.0
+    }
+    if ribbon {
+        head.kind = .Trails
+        head.trail = 0.3
+        head.size = range(size, size)
+        return [head]
+    }
+    let n = (life * 90.0).clamp(12.0, 240.0).to_u32()
+    [head, Layer { name: "tail", from: "head", on: .Trail, count: n, life: range(0.3, 0.5), look: .Glow, size: range(size * 0.5, size), cover: flat(0.0), glow: Gradient { t: [0.0, 1.0], c: [math.Vec3.splat(5.0), math.Vec3.splat(1.5)] }, alpha: Curve { t: [0.0, 1.0], v: [1.0, 0.0] } }]
+}
+
+test "a thrown light and a light on a screw are told apart and measured" {
+    let ball: Vec<Birth> = []
+    let screw: Vec<Birth> = []
+    for i in 0..20u32 {
+        let t = i.to_f32() * 0.05
+        let wobble = (rand(i, 5) - 0.5) * 0.01
+        ball.push(Birth { time: 0.2 + t, x: -0.4 + 0.8 * t + wobble, y: 0.3 - 0.5 * t * t, spread: 0.02, power: 1.0 })
+        let a = 0.7 + 6.0 * t
+        screw.push(Birth { time: 0.2 + t, x: 0.1 + 0.2 * a.cos() + wobble, y: -0.2 + 0.3 * t - 0.2 * a.sin() * 0.3, spread: 0.02, power: 1.0 })
+    }
+    let .Some(p) = path_of(ball) else {
+        assert false
+        return
+    }
+    assert p.radius == 0.0 && (p.vx - 0.8).abs() < 0.05 && (p.fall - 1.0).abs() < 0.1
+    let .Some(q) = path_of(screw) else {
+        assert false
+        return
+    }
+    assert (q.radius - 0.2).abs() < 0.02 && (q.turn - 6.0).abs() < 0.3 && (q.angle - 0.7).abs() < 0.2 && (q.tilt - 0.3).abs() < 0.06
+    // Something that glows in one place goes nowhere.
+    let calm: Vec<Birth> = [Birth { time: i.to_f32() * 0.1, x: 0.1, y: 0.0, spread: 0.03, power: 1.0 } for i in 0..12u32]
+    assert path_of(calm).is_none()
+}

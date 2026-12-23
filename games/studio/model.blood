@@ -1,0 +1,147 @@
+namespace studio
+
+/// `model thumb RECIPE OUT.png SIDE`: a small picture, of flat things from higher up, and `size X Y Z triangles N parts N` for the library's index.
+fn model_thumb(a: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } {
+    let k = model.build_text(read(a[2]), "") catch { model.Bad { text } => {
+        say("${a[2]}: $text")
+        return 1
+    } }
+    let m = k.finish(model.Bake {})
+    let b = k.bounds()
+    let d = b.max.sub(b.min)
+    let n: u64 = 0
+    for g in m.meshes { n += g.triangle_count() }
+    let side = number(a[4], 192.0).to_u32()
+    save(a[3], small_png(model.Scene.new(m, "", 0.0).render(model.View { yaw: 35.0, pitch: if d.y < 0.3 * std.f32.max(d.x, d.z) { 48.0 } else { 18.0 }, zoom: 0.96, fine: 3 }, side, side)))
+    say("size ${kit_number(d.x)} ${kit_number(d.y)} ${kit_number(d.z)} triangles $n parts ${k.parts.len()}")
+    0
+}
+/// `model export RECIPE OUT.glb "name=value …" "1,0.4,0.15" ATLAS PICTURE.png`: writes a model file, reads it back and says
+/// what changed on the way. Recipes face -Z and glTF files +Z, so the model is turned half round.
+fn models(a: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } {
+    if a[1] == "thumb" { return model_thumb(a) }
+    let text = read(a[2])
+    if a[1] != "export" || text.is_empty() {
+        say("cannot read ${a[2]}")
+        return 1
+    }
+    let k = model.build_text(text, a[4]) catch { model.Bad { text } => {
+        say(text)
+        return 1
+    } }
+    let m = k.finish(model.Bake {})
+    let side = number(a[6], 0.0).to_u32()
+    let ratios = [number(r.trim(), 1.0) for r in a[5].split(",") if !r.trim().is_empty()]
+    let few: Vec<geo.Model> = if ratios.is_empty() { Vec.filled(1, m.clone()) } else { model.lods(m, ratios) }
+    let sent: Vec<geo.Model> = []
+    for i in 0..few.len() {
+        let t = few[i].clone()
+        // Each level is unwrapped after it was thinned out: a coarser one needs, and gets, a smaller texture.
+        if side > 0 { t = model.atlas(t, std.num.max(std.num.clamp(side, 64, 4096) >> i.to_u32(), 64)) }
+        within_white(mut t)
+        gltf.turn(mut t)
+        sent.push(t)
+    }
+    let bytes = try { if sent.len() == 1 { gltf.write(sent[0])? } else { gltf.write_lods(sent)? } } catch { e => {
+        say("cannot be written: ${e.message}")
+        return 1
+    } }
+    let found = gltf.report(gltf.check(bytes, []))
+    if !found.is_empty() { say(found) }
+    save(a[3], bytes)
+    let bad = false
+    let back: Vec<geo.Model> = []
+    for i in 0..few.len() {
+        let r = gltf.read_any(a[3], bytes, gltf.Options { level: i.to_u32() }) catch { e => {
+            say("cannot be read again: ${e.message}")
+            return 1
+        } }
+        let q = r.model
+        let why = differs(sent[i], q)
+        gltf.turn(mut q)
+        let n: u64 = 0
+        for g in q.meshes { n += g.triangle_count() }
+        say("${if few.len() > 1 { "level $i: " } else { "" }}$n triangles, ${q.meshes.len()} meshes, ${q.materials.len()} materials, ${q.textures.len()} textures, ${q.clips.len()} clips; ${if why.is_empty() { "reads back the same" } else { "CHANGED on the way: $why" }}")
+        if !why.is_empty() { bad = true }
+        back.push(q)
+    }
+    say("${bytes.len() / 1024} KB")
+    if !a[7].is_empty() { save(a[7], model.png(side_by_side(m, back))) }
+    if bad { 1 } else { 0 }
+}
+
+/// Files keep no colour brighter than white. Bright vertex colours move into the material, and what is too much there
+/// into its texture, so that the product stays the same.
+fn within_white(mut m: geo.Model) {
+    for i in 0..m.materials.len() {
+        let v: f32 = 1.0
+        for g in m.meshes { if g.material.to_u64() == i { for x in g.color { v = std.f32.max(v, x) } } }
+        for g in 0..m.meshes.len() { if v > 1.0 && m.meshes[g].material.to_u64() == i { for x in 0..m.meshes[g].color.len() { if x % 4 != 3 { m.meshes[g].color[x] = m.meshes[g].color[x] / v } } } }
+        let c = m.materials[i].albedo.scale(v)
+        let peak = std.f32.max(c.x, std.f32.max(c.y, c.z))
+        if peak > 1.0 {
+            c = c.scale(1.0 / peak)
+            if m.materials[i].albedo_tex >= 0 {
+                let t = m.textures[m.materials[i].albedo_tex.to_u64()].clone()
+                let k = std.f32.pow(peak, 1.0 / 2.2)
+                for x in 0..t.pixels.len() { if x % 4 != 3 { t.pixels[x] = std.f32.min((t.pixels[x].to_f32() * k).round(), 255.0).to_u8() } }
+                m.materials[i].albedo_tex = m.textures.len().to_i32()
+                m.textures.push(t)
+            }
+        }
+        m.materials[i].albedo = c
+    }
+    gltf.prune(mut m)
+}
+
+/// The first thing that differs between a model and what its file gave back; empty when it is the same.
+fn differs(a: geo.Model, b: geo.Model) -> str {
+    if a.meshes.len() != b.meshes.len() || a.materials.len() != b.materials.len() || a.textures.len() != b.textures.len() || a.clips.len() != b.clips.len() { return "the number of meshes, materials, textures or clips" }
+    // Files list top nodes first; names tell which is which.
+    for n in a.nodes {
+        let found = false
+        for q in b.nodes { if q.name == n.name && (q.mesh >= 0) == (n.mesh >= 0) { found = true } }
+        if !found { return "node ${n.name} is gone" }
+    }
+    for i in 0..a.meshes.len() {
+        let p = a.meshes[i]
+        let q = b.meshes[i]
+        if p.name != q.name || p.material != q.material { return "mesh ${p.name}: name or material" }
+        if p.idx.view_of() != q.idx.view_of() || p.pos.view_of() != q.pos.view_of() || p.uv.view_of() != q.uv.view_of() { return "mesh ${p.name}: triangles or texture coordinates" }
+        if !alike(p.nrm, q.nrm, 0.001) { return "mesh ${p.name}: normals" }
+        if !alike(p.color, q.color, 0.0001) { return "mesh ${p.name}: vertex colours" }
+        if !alike(p.weights, q.weights, 0.001) { return "mesh ${p.name}: skin weights" }
+    }
+    for i in 0..a.materials.len() {
+        let (p, q) = (a.materials[i], b.materials[i])
+        let (x, y) = ([p.albedo.x, p.albedo.y, p.albedo.z, p.emissive.x, p.emissive.y, p.emissive.z, p.rough, p.metal, p.clearcoat, p.sheen, p.translucency, p.transmission, p.ior, p.opacity], [q.albedo.x, q.albedo.y, q.albedo.z, q.emissive.x, q.emissive.y, q.emissive.z, q.rough, q.metal, q.clearcoat, q.sheen, q.translucency, q.transmission, q.ior, q.opacity])
+        let names = "red green blue glow_red glow_green glow_blue rough metal clearcoat sheen translucency transmission ior opacity".split(" ")
+        for k in 0..x.len() { if (x[k] - y[k]).abs() > 0.0005 * std.f32.max(1.0, x[k]) { return "material $i: ${names[k]} ${x[k]} became ${y[k]}" } }
+        if p.alpha != q.alpha || p.double_sided != q.double_sided { return "material $i: transparency" }
+        for t in [(p.albedo_tex, q.albedo_tex, "colour"), (p.normal_tex, q.normal_tex, "normal"), (p.orm_tex, q.orm_tex, "orm"), (p.emissive_tex, q.emissive_tex, "glow")] {
+            if (t.0 < 0) != (t.1 < 0) { return "material $i: its ${t.2} texture" }
+            if t.0 >= 0 {
+                let s = a.textures[t.0.to_u64()]
+                let r = b.textures[t.1.to_u64()]
+                if s.w != r.w || s.h != r.h || s.srgb != r.srgb || s.pixels.view_of() != r.pixels.view_of() { return "material $i: the pixels of its ${t.2} texture" }
+            }
+        }
+    }
+    ""
+}
+fn alike(a: [f32], b: [f32], e: f32) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() { if (a[i] - b[i]).abs() > e { return false } }
+    true
+}
+/// The model as the recipe made it, then as every level of the file gives it back.
+fn side_by_side(m: geo.Model, back: [geo.Model]) -> geo.Image needs { std.tasks.Tasks } {
+    let c: u64 = 480
+    let n = back.len() + 1
+    let o = geo.Image { w: (c * n).to_u32(), h: c.to_u32(), pixels: Vec.filled(c * n * c * 4, 30u8) }
+    for i in 0..n {
+        paste(mut o, model.Scene.new(if i == 0 { m } else { back[i - 1] }, "", 0.0).render(model.View { yaw: 35.0, pitch: 18.0, fine: 2 }, c.to_u32(), c.to_u32()), i * c, 0, c)
+        let _ = model.write_text(mut o, if i == 0 { "recipe" } else if n == 2 { "file" } else { "file level ${i - 1}" }, (i * c).to_f32() + 8.0, 8.0, 16.0, math.Vec3.ONE)
+    }
+    o
+}

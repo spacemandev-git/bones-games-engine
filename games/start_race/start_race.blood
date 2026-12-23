@@ -1,0 +1,282 @@
+/// A racing game: three laps through the woods against two opponents who drive themselves. First over the line wins.
+/// The road is `CORNERS` in `track.blood`; change them and everything follows: land, kerbs, boards, opponents, gates.
+namespace start_race
+
+const LAPS: u32 = 3
+/// Ticks before the start, 60 to the second.
+const COUNTDOWN: u64 = 210
+/// Seconds left for the others once somebody has won.
+const PATIENCE: f32 = 20.0
+/// Cars at the start, the player first: colour, how brave the driver is (0.7 careful .. 1.0 quick), metres right of the best line.
+const FIELD: [(math.Vec3, f32, f32); 3] = [
+    (math.Vec3 { x: 0.62, y: 0.035, z: 0.02 }, 0.95, 0.0)
+    (math.Vec3 { x: 0.02, y: 0.10, z: 0.42 }, 0.88, 1.8)
+    (math.Vec3 { x: 0.72, y: 0.42, z: 0.02 }, 0.80, -1.8)
+]
+/// Places on the way round that every car must pass, so that nobody cuts across the woods.
+const GATES: u32 = 12
+/// Metres from the road's middle that still count.
+const GATE_REACH: f32 = 16.0
+/// Seconds off the road, or on its roof, before a car is put back.
+const LOST: f32 = 2.5
+const PLACES: [str; 3] = ["1st", "2nd", "3rd"]
+
+struct Racer {
+    ride: kit.Ride
+    driver: vehicle.Driver
+    motor: mixer.Voice
+    /// Gates passed since the start, and the tick the race was finished on.
+    gates: u32 = 0
+    done: Option<u64> = Option.None
+    /// Ticks spent off the road.
+    lost: u32 = 0
+}
+pub struct Game {
+    k: kit.Kit
+    land: kit.Country
+    track: Track
+    racers: Vec<Racer>
+    lap_start: u64 = 0
+    best: f32 = 0.0
+    /// 1 lets the player's car drive itself: for tools, and to watch. Set PILOT=1.
+    pilot: f32 = 0.0
+    /// What tools see of rounds already over: laps ever finished in one race, and how the last race went.
+    laps: u32 = 0
+    result: str = "none"
+}
+
+pub fn init() -> Game needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
+    let k = kit.Kit.open(kit.KitDesc {
+        title: "Pinewood Ring", tagline: "Three laps, two rivals", mouse_look: false, sun: 34.0, bearing: 262.0
+        camera: "chase distance 6.2 height 1.5", song: .Some(mixer.SongDesc { mood: .Action, key: 4, tempo: 138.0, seed: 21 })
+    })
+    k.bind("hand", "Handbrake", app.KEY_SPACE, kit.PAD_B)
+    k.bind("reset", "Back to the road", app.KEY_R, kit.PAD_Y)
+    k.ready()
+    let _ = k.actions.add("pedals", "-LT RT")
+    k.sound("tick", "blip")
+    k.sound("go", "horn")
+    k.sound("lap", "confirm")
+    k.sound("win", "powerup")
+    k.sound("lose", "error")
+    k.sound("hit", "heavy metal thud")
+    k.effect("smoke", "small puff of white smoke")
+    k.effect("dust", "small puff of brown dust")
+    let map = kit.land_from(LAND)
+    let track = Track.build(mut k, mut map)
+    let every: Vec<u32> = [geo.GRASS, geo.DIRT]
+    let land = kit.Country.new(mut k, move map, kit.CountryDesc {
+        plants: [foliage.spruce(), foliage.pine(), foliage.birch(), foliage.bush()], seed: 7, grass: 180.0, grass_reach: 80.0
+        rules: [
+            foliage.Rule { species: [foliage.Share { species: 0, weight: 1.0 }, foliage.Share { species: 1, weight: 0.5 }, foliage.Share { species: 2, weight: 0.3 }], spacing: 5.4, grounds: every.clone(), patch: 90.0, bare: 0.34 }
+            foliage.Rule { species: [foliage.Share { species: 3, weight: 1.0 }], spacing: 5.0, density: 0.4, grounds: every.clone(), patch: 24.0, bare: 0.5, scale_max: 1.0 }
+        ]
+        paths: [foliage.Path { points: [(p.x, p.z) for p in track.road.points], width: HALF * 2.0 + 17.0 }]
+    })
+    let racers: Vec<Racer> = []
+    let n = track.road.points.len()
+    for i in 0..FIELD.len() {
+        // The grid: the player last, so that there is somebody to catch.
+        let at = if i == 0 { n - 10 } else { n - 6 + i * 2 }
+        let (d, right) = track.dir(at)
+        let p = track.road.points[at].add(right.scale(if i % 2 == 0 { -2.0 } else { 2.0 }))
+        let ride = kit.Ride.new(mut k, vehicle.rally_car(), FIELD[i].0, v3(p.x, track.ground.height(p.x, p.z), p.z), d.x.atan2(-d.z))
+        let motor = k.mix.play_motor(mixer.MotorDesc.car(), mixer.Play { looped: true, gain: 0.0, priority: 90.0, place: if i == 0 { Option<mixer.Place>.None } else { .Some(mixer.Place { pos: p, near: 4.0, far: 160.0 }) } })
+        racers.push(Racer { ride, driver: vehicle.Driver {}, motor })
+    }
+    let g = Game { k, land, track, racers }
+    if app.env("PILOT") is .Some(_) { g.pilot = 1.0 }
+    g
+}
+fn Game.restart(mut g: Game) {
+    for i in 0..g.racers.len() {
+        g.racers[i].ride.reset()
+        g.racers[i].driver = vehicle.Driver { nerve: FIELD[i].1, lane: FIELD[i].2, at: g.track.line.nearest(g.racers[i].ride.body.pos) }
+        g.racers[i].gates = 0
+        g.racers[i].done = .None
+    }
+    g.lap_start = COUNTDOWN
+    g.best = 0.0
+}
+/// Where racer `i` must drive through next.
+fn Game.next_gate(g: Game, i: u64) -> u64 { ((g.racers[i].gates % GATES + 1).to_u64() * g.track.road.points.len() / GATES.to_u64()) % g.track.road.points.len() }
+/// How far racer `i` has come, for the order of the field.
+fn Game.progress(g: Game, i: u64) -> f32 { g.racers[i].gates.to_f32() * 1000.0 - g.racers[i].ride.body.pos.distance(g.track.road.points[g.next_gate(i)]) }
+/// 1 for the leader.
+fn Game.place(g: Game) -> u32 {
+    let ahead: u32 = 1
+    for i in 1..g.racers.len() { if (g.racers[i].done.is_some() && g.racers[0].done.is_none()) || (g.racers[i].done.is_none() && g.progress(i) > g.progress(0)) { ahead += 1 } }
+    ahead
+}
+fn Game.seconds(g: Game) -> f32 { (g.k.ticks.to_f32() - COUNTDOWN.to_f32()).max(0.0) / 60.0 }
+
+fn Game.step(mut g: Game) {
+    if g.k.ticks == 1 { g.restart() }
+    if g.k.ticks < COUNTDOWN && g.k.ticks % 60 == 30 { g.k.hear("tick") }
+    if g.k.ticks == COUNTDOWN { g.k.hear("go") }
+    let bodies = [r.ride.body for r in g.racers]
+    for i in 0..g.racers.len() {
+        let me = bodies[i]
+        let others: Vec<vehicle.Body> = [bodies[j] for j in 0..bodies.len() if j != i]
+        let (lock, base) = (g.racers[i].ride.car.steer_limit(me.speed()), g.racers[i].ride.car.desc.wheelbase())
+        let go = g.racers[i].driver.drive(g.track.line, me, lock, base, others, kit.TICK)
+        if i == 0 { go = g.hands(go) }
+        if g.k.ticks < COUNTDOWN { go = vehicle.Drive { brake: 1.0, hand: 1.0 } } else if g.racers[i].done.is_some() { go = vehicle.Drive { brake: 0.5, steer: go.steer } }
+        roll(mut g.racers[i], g.track, go)
+        if g.land.bump(mut g.racers[i].ride.body, 1.1) > 2.0 && i == 0 { g.k.hear("hit") }
+        g.gate(i)
+        let near = g.track.road.points[g.track.road.nearest(me.pos)]
+        g.racers[i].lost = if me.pos.distance(near) > HALF + 5.0 || me.up().y < 0.3 { g.racers[i].lost + 1 } else { 0 }
+        if g.racers[i].lost.to_f32() > LOST * 60.0 { g.back_on_road(i) }
+    }
+    g.rub()
+    g.skids()
+    if g.k.actions.pressed("reset") { g.back_on_road(0) }
+    g.laps = std.num.max(g.laps, g.racers[0].gates / GATES)
+    for lap in 1..=LAPS {
+        g.k.agent.goal("lap $lap", g.laps >= lap)
+        if lap == g.racers[0].gates / GATES + 1 { g.k.agent.marker("lap $lap", g.track.road.points[g.next_gate(0)]) }
+    }
+    g.k.agent.goal("win", g.result == "won")
+    let first: u64 = 1000000
+    for r in g.racers { if r.done is .Some(t) { first = std.num.min(first, t) } }
+    if g.racers[0].done.is_some() { g.finish(g.place() == 1) } else if g.k.ticks > first + (PATIENCE * 60.0).to_u64() { g.finish(false) }
+}
+fn roll(mut r: Racer, t: Track, go: vehicle.Drive) { r.ride.step_on(go) { from, dir, max => t.ground.ray(from, dir, max) } }
+/// The player's pedals and wheel, or the autopilot's while nobody touches them.
+fn Game.hands(mut g: Game, auto: vehicle.Drive) -> vehicle.Drive {
+    let m = g.k.move_stick()
+    let push = (m.y + g.k.actions.value("pedals")).clamp(-1.0, 1.0)
+    let hand: f32 = if g.k.actions.held("hand") { 1.0 } else { 0.0 }
+    if g.pilot > 0.5 && m.x == 0.0 && push == 0.0 && hand == 0.0 { return auto }
+    vehicle.Drive { throttle: push.max(0.0), brake: (-push).max(0.0), steer: m.x, hand }
+}
+/// Counts the gate racer `i` has reached: laps, best lap, the finish.
+fn Game.gate(mut g: Game, i: u64) {
+    if g.racers[i].done.is_some() || g.racers[i].ride.body.pos.distance(g.track.road.points[g.next_gate(i)]) > GATE_REACH { return }
+    let (d, _) = g.track.dir(g.next_gate(i))
+    if g.racers[i].ride.body.pos.sub(g.track.road.points[g.next_gate(i)]).dot(d) < 0.0 { return }
+    g.racers[i].gates += 1
+    if g.racers[i].gates % GATES != 0 { return }
+    if g.racers[i].gates == LAPS * GATES { g.racers[i].done = .Some(g.k.ticks) }
+    if i > 0 { return }
+    let lap = (g.k.ticks - g.lap_start).to_f32() / 60.0
+    g.lap_start = g.k.ticks
+    if g.best == 0.0 || lap < g.best { g.best = lap }
+    g.k.hear("lap")
+    if g.k.playing() && !g.k.agent.on { g.k.ui.toast("Lap ${ui.clock(lap)}", .Flag, .Good) }
+}
+/// Cars push each other aside.
+fn Game.rub(mut g: Game) {
+    for i in 0..g.racers.len() { for j in i + 1..g.racers.len() {
+        let (a, b) = (g.racers[i].ride.body, g.racers[j].ride.body)
+        let gap = b.pos.sub(a.pos)
+        // Longer than wide: measure along and across the first car.
+        let far = v3(gap.dot(a.right()) / 1.9, 0.0, gap.dot(a.forward()) / 4.2).length()
+        if far >= 1.0 || far < 0.001 { continue }
+        let n = v3(gap.x, 0.0, gap.z).normalize_or_zero()
+        let into = a.vel.sub(b.vel).dot(n).max(0.0)
+        let push = n.scale((1.0 - far) * 0.35)
+        a.pos = a.pos.sub(push)
+        b.pos = b.pos.add(push)
+        a.vel = a.vel.sub(n.scale(into * 0.6))
+        b.vel = b.vel.add(n.scale(into * 0.6))
+        g.racers[i].ride.body = a
+        g.racers[j].ride.body = b
+        if into > 1.5 { g.k.hear_at("hit", a.pos) }
+    } }
+}
+/// Smoke from sliding tyres, dust beside the road, and the engines' voices.
+fn Game.skids(mut g: Game) {
+    for i in 0..g.racers.len() {
+        let r = g.racers[i].ride
+        let (slip, ground) = (0.0f32, geo.ASPHALT)
+        for w in r.car.wheels {
+            if w.load <= 0.0 { continue }
+            slip = slip.max(w.slip.abs().max(w.side.abs()))
+            if w.ground != geo.ASPHALT { ground = w.ground }
+            let loose = w.ground != geo.ASPHALT && r.body.vel.length() > 6.0
+            if g.k.ticks % 5 == 0 && (loose || w.scrub > 4.0) { let _ = g.k.burst(if loose { "dust" } else { "smoke" }, w.contact) }
+        }
+        g.k.mix.drive(g.racers[i].motor, mixer.Drive { rpm: r.car.rpm, load: r.car.throttle, throttle: r.car.throttle, speed: r.body.speed(), slip: (slip * 0.7).min(1.0), surface: ground })
+        if i > 0 { g.k.mix.move_to(g.racers[i].motor, r.body.pos, r.body.vel) }
+    }
+    g.k.intensity(if g.racers[0].gates >= (LAPS - 1) * GATES { 1.0 } else { 0.6 })
+}
+/// Puts a car on the nearest piece of road, standing still.
+fn Game.back_on_road(mut g: Game, who: u64) {
+    let i = g.track.road.nearest(g.racers[who].ride.body.pos)
+    let (d, _) = g.track.dir(i)
+    let p = g.track.road.points[i]
+    g.racers[who].lost = 0
+    g.racers[who].ride.body = g.racers[who].ride.car.desc.body(v3(p.x, g.track.ground.height(p.x, p.z) + 0.3, p.z), d.x.atan2(-d.z))
+}
+fn Game.finish(mut g: Game, won: bool) {
+    let place = g.place()
+    g.result = if won { "won" } else { "lost" }
+    g.k.agent.goal("win", won)
+    g.k.hear(if won { "win" } else { "lose" })
+    let rows = [ui.Score { label: "Place", value: PLACES[(place - 1).to_u64()] }, ui.Score { label: "Time", value: ui.clock(g.seconds()) }, ui.Score { label: "Best lap", value: if g.best > 0.0 { ui.clock(g.best) } else { "-" }, best: won }]
+    g.k.over(if won { "You win the race" } else if g.racers[0].done.is_some() { "Beaten to the line" } else { "Too far behind" }, if won { 3 } else if place == 2 { 1 } else { 0 }, rows)
+}
+
+fn Game.hud(mut g: Game) {
+    let me = g.racers[0].ride.body
+    let (place, lap, time, best) = (g.place(), std.num.min(g.racers[0].gates / GATES + 1, LAPS), g.seconds(), g.best)
+    let left = (COUNTDOWN.to_f32() - g.k.ticks.to_f32()) / 60.0
+    let near = g.track.road.nearest(me.pos)
+    let lost = g.racers[0].lost > 30 || me.forward().dot(g.track.dir(near).0) < -0.3
+    let help = "${g.k.keys("reset")} puts you back on the road"
+    let u = g.k.ui
+    u.open("place", ui.Area { anchor: .TopLeft, dx: 24.0, dy: 18.0, gap: 2.0 })
+    u.scene_text(PLACES[(place - 1).to_u64()], 46.0)
+    u.scene_text("Lap $lap of $LAPS", 22.0)
+    u.close()
+    u.open("time", ui.Area { anchor: .TopRight, dx: 24.0, dy: 18.0, gap: 2.0, align: .Some(.End) })
+    u.scene_text(ui.clock(time), 30.0)
+    if best > 0.0 { u.scene_text("Best ${ui.clock(best)}", 18.0) }
+    u.close()
+    u.open("speed", ui.Area { anchor: .BottomRight, dx: 26.0, dy: 20.0, dir: .Row, gap: 8.0, align: .Some(.End) })
+    u.scene_text("${(me.speed().abs() * 3.6).round().to_u32()}", 52.0)
+    u.scene_text("km/h", 20.0)
+    u.close()
+    u.open("word", ui.Area { anchor: .Top, dy: 130.0 })
+    if left > 0.0 { u.scene_text("${left.ceil().min(3.0).to_u32()}", 96.0) } else if left > -1.0 { u.scene_text("Go!", 96.0) } else if lost { u.scene_text(help, 24.0) }
+    u.close()
+    g.k.ui = u
+}
+
+pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
+    if !g.k.begin() { return }
+    while g.k.tick() { g.step() }
+    g.k.follow_over(g.racers[0].ride.subject(g.k.alpha()), g.track.ground)
+    let me = g.racers[0].ride.body
+    g.k.agent.player(me.pos, -me.heading())
+    g.k.agent.tune("autopilot", mut g.pilot, 0.0, 1.0)
+    g.k.agent.probe("speed", me.speed())
+    g.k.agent.probe("place", g.place().to_f32())
+    g.k.agent.note("result", g.result)
+    for i in 1..g.racers.len() { g.k.agent.entity("rival $i", g.racers[i].ride.body.pos, "gate ${g.racers[i].gates}") }
+    for i in 0..g.racers.len() { g.k.mix.set_gain(g.racers[i].motor, if !g.k.playing() { 0.0 } else if i == 0 { 0.45 } else { 0.8 }, 0.2) }
+    if !g.k.drawing() { return }
+    g.track.draw(mut g.k)
+    for r in g.racers { r.ride.draw(mut g.k) }
+    if g.k.playing() { g.hud() }
+    let near: Vec<math.Vec4> = [r.ride.body.pos.extend(1.6) for r in g.racers]
+    g.land.show(mut g.k, near)
+}
+pub fn main() -> u8 {
+    provide { rhi.Host, rhi.Plat, std.tasks.PoolTasks } {
+        let g = init()
+        while !g.k.app.quit { frame(mut g) }
+        0
+    }
+}
+@export("bones_start") pub fn web_start() -> u64 { provide { rhi.Host, rhi.Plat, par.Web } { std.hot.box_new(init()) } }
+@export("bones_frame") pub fn web_frame(h: u64) {
+    provide { rhi.Host, rhi.Plat, par.Web } {
+        let g: Game = std.hot.box_take(h)
+        frame(mut g)
+        std.hot.box_put(h, move g)
+    }
+}

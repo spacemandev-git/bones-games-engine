@@ -7,6 +7,7 @@ The same recipe gives the same bits natively and in the browser (compared for ni
 let r = terrain.Recipe.describe("alpine valley with a lake and snowy peaks")?   // plain rules; r.print() is text to tune
 let r = terrain.Recipe.parse(text)?                                             // errors say what to change
 let m = terrain.build(r)?                      // m.heights is geo.Heights; m.water has rivers, lakes, sea as plain data
+                                               // for engine/water: river.line(), .widths(), .flow() and lake.ring()
 let m = terrain.build_with(r, [terrain.File { name: "alps.png", bytes }])?      // for `import`: 16-bit PNG or square raw
 
 let v = terrain.View.new(frame, m, terrain.ViewDesc {})

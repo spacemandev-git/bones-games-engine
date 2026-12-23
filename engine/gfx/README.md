@@ -23,9 +23,11 @@ f.finish(mut c); let _ = c.submit()
 - **Materials** (`geo.Material`): colour, normal, ORM and emissive maps, cut-outs, blending, clearcoat with flakes over metal, sheen, translucency, glass. Glass and blended parts are sorted. `env.wetness` wets everything.
 - **Sky**: `f.set_sky(gfx.Sky { wgsl: "fn sky(d: vec3f) -> vec3f {...}", layout, group, every })` replaces it. It is captured for reflections and ambient light when it changes; `f.refresh_sky()` forces that. `gfx.SKY_PAINTED` is a ready one with soft clouds, for games without a sky system. `f.set_gi(view)` binds a volume at `bones_gi`.
 - **Picture**: `f.post` has exposure, local exposure, bloom, grade, vignette, grain, AO, `aperture`/`focus`, `motion_blur`, FXAA, sharpen, `scale`, and `target_ms` for dynamic resolution. The defaults are meant to look good.
+- **Film focus**: `f.post.lens` (focal length over f-number, in metres) with `focus` blurs what lies before and behind the focus apart, so sharp things keep clean edges. At 1080p it makes a frame 1.1 to 2.2 ms longer on an M4 Max; on a busy M4 its passes add up to 2.2 ms (close-up) and 3.6 ms (large blurred foreground) at best. Blur stops at 6 % of the picture's height; nothing is built while it is 0. `f.blur_from` sets the camera that `motion_blur` starts at. Glass and particles blur with what is behind them.
 - **Your own effect**: `f.add_effect("fn effect(uv: vec2f, color: vec3f) -> vec3f {...}", hdr)`, then `f.set_effect(id, on, params)`.
 - **Culling for your own draws**: `gfx.view_of(c)` in any pass gives a `View`; ask `view.sees(centre, radius)`.
-- Timer slots 1..3 and 24..32 are taken; 4..23 are free.
+- **Behind glass**: inside the late pass and before `b.draw_late`, `if f.begin_behind(mut c, b) { …; f.end_behind(mut c) }` draws things that glass then tints, bends and blurs. Their shader keeps fragments with `p.z < bones_scene_depth.y`, the nearest glass; whatever you draw after the glass drops those. `begin_under(mut c, level)` is the same for water. `engine/vfx` does this for you.
+- Timer slots 1..3 and 24..32 are taken, 18 and 19 too once a late pass is split; the rest is free.
 - **Call `bones_light` once in a shader.** Branches should fill in the surface and meet at one call. A large shader with a second call ran ten times slower on Apple GPUs, for every pixel, even where the second was never reached.
 
 ## Numbers
@@ -48,7 +50,7 @@ Extra load: 300,000 placed instances cost 0.3 + 1.7 ms in the shadow passes. 100
 ## Limits
 
 - A cell holds 128 lights. With more, a fair share is kept and brightened, which shows as faint tiles when hundreds overlap.
-- Glass bends only the opaque picture on screen; it does not show other glass bent. Skinned glass is not supported.
+- Glass bends only the opaque picture on screen, and what was drawn with `begin_behind`; it does not show other glass bent. Skinned glass is not supported.
 - AO comes from the last frame. Motion blur follows the camera only, not moving objects.
 - Out-of-focus highlights are grainy (48 samples).
 - Sky light reaches interiors unless a GI volume blocks it.

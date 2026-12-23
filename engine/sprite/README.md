@@ -27,6 +27,7 @@ paint.draw(mut b, sprite.Sky {}, mut cmd)
 - **Walker**: late and early jumps, short hops, one-way planks, moving platforms, corner slip, extra jumps. `landed`, `jumped`, `wall` are for effects.
 - **World**: balls and boxes with stacking, friction and bounce, against square tiles. `knock` is for sounds.
 - **Light**: `Sprite.glow` 0 is lit, 1 keeps its own colours, above 1 blooms. `Sky.haze` shows lit air.
+- **Isometric art**: `Art.solids([sprite.Lump.box(..), sprite.Lump.ball(..)], w, h, foot, false)` paints houses, trees and people from small solids, all in one light. `games/start_tiles` shows it.
 - **Also**: `Anim`, `Batch.parallax`, `rect`, `blob`, `Camera.kick`, `View.to_world`, `noise`, `debug_text`, `debug_rect`, `debug_world`.
 
 Movement, physics and paths use no clock and no random numbers: the same input gives the same game.

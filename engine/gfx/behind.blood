@@ -1,0 +1,147 @@
+namespace gfx
+
+/// GPU timer slots of a late pass that was split: things behind rough glass or water, and glass with all that follows.
+pub const TIMER_BEHIND: u32 = 18
+pub const TIMER_FRONT: u32 = 19
+
+const COVER_WGSL: str = """
+struct F { @builtin(position) p: vec4f, @location(0) @interpolate(flat) k: f32 };
+@vertex fn screen(@builtin(vertex_index) i: u32, @builtin(instance_index) k: u32) -> F { return F(vec4f(vec2f(f32((i << 1u) & 2u), f32(i & 2u)) * 2.0 - 1.0, 0.0, 1.0), bitcast<f32>(k)); }
+fn opaque_at(p: vec4f) -> f32 { return textureLoad(bones_scene_depth, vec2i(p.xy), 0).x; }
+@fragment fn copy(i: F) -> @location(0) vec4f { return vec4f(opaque_at(i.p), i.k, 0, 1); }
+/// The level plane at height k, seen from above or below.
+@fragment fn plane(i: F) -> @location(0) vec4f {
+  let d = bones_world_from_depth(i.p.xy * bones.screen.zw, 0.5) - bones.eye.xyz; let t = (i.k - bones.eye.y) / select(d.y, 1e-6, abs(d.y) < 1e-6); let q = bones.vp * vec4f(bones.eye.xyz + d * t, 1); return vec4f(opaque_at(i.p), select(0.0, q.z / q.w, t > 0.0 && q.w > 0.0), 0, 1);
+}
+@vertex fn vs(v: V) -> @builtin(position) vec4f { return bones.vp * vec4f(place(items[v.i], v.p), 1); }
+@vertex fn vs_skin(v: V, s: Skin) -> @builtin(position) vec4f { let t = items[v.i]; return bones.vp * vec4f(place(t, vec4f(v.p, 1) * skin_of(t, s)), 1); }
+@fragment fn near(@builtin(position) p: vec4f) -> @location(0) vec4f { return vec4f(0, p.z, 0, 1); }
+"""
+
+/// The scene depth with the nearest glass beside it, and what draws them. Made when first asked for.
+struct Behind {
+    depths: rhi.Texture = rhi.Texture {}
+    near_test: rhi.Texture = rhi.Texture {}
+    /// `Frame.late` with `depths` as its scene depth.
+    group: rhi.Group = rhi.Group {}
+    /// Set by `regroup`: the textures in `group` are gone.
+    stale: bool = true
+    code: rhi.Shader = rhi.Shader {}
+    copy: rhi.Pipeline = rhi.Pipeline {}
+    plane: rhi.Pipeline = rhi.Pipeline {}
+    /// Rigid and skinned glass.
+    near: [rhi.Pipeline; 2] = [rhi.Pipeline {}, rhi.Pipeline {}]
+    /// Whether what follows reads the scene picture, and whether that is water.
+    picture: bool = false
+    water: bool = false
+    /// Which of the two timers ran since they were last read.
+    timed: [bool; 2] = [false, false]
+}
+
+/// Splits the late pass at the nearest glass and blended surface of `b`, so that particles can go behind it. Call it
+/// inside the late pass, after water and before `b.draw_late`. When it returns true, draw what may be behind glass with
+/// shaders that keep only fragments with `p.z < bones_scene_depth.y`, call `end_behind`, and go on with the late pass.
+/// Until its end `bones_scene_depth.y` holds the depth of that surface, so later draws leave out what is behind it.
+/// False when no such surface is in view: nothing was recorded, and `bones_scene_depth.y` is 0.
+pub fn Frame.begin_behind(mut f: Frame, mut c: rhi.Cmd, b: Batch) -> bool needs { rhi.Host } {
+    let panes: Vec<(u64, u64)> = []
+    // Beside the glass any depth may part the particles, since nothing is drawn between them. The depth of the nearest
+    // pane lets glass that bends or blurs find the smoke next to its outline.
+    let beside: f32 = 0.0
+    f.behind.picture = false
+    f.behind.water = false
+    let view = view_of(c)
+    for l in 0..b.lots.len() {
+        for g in 0..b.lots[l].glass.len() {
+            let p = b.lots[l].glass[g]
+            let q = b.parts[p.part.to_u64()]
+            if view is .Some(v) { if !v.sees(p.at, q.radius * 4.0) { continue } }
+            panes.push((l, g))
+            let at = f.view_proj.mul_vec4(math.Vec4.new(p.at.x, p.at.y, p.at.z, 1.0))
+            if at.w > f.camera.near { beside = std.f32.max(beside, at.z / at.w) }
+            // Clear panes only colour what is already on the target. Lenses and frost replace it with the scene picture.
+            if q.look == 3 && ((q.glass & 0x10000) != 0 || b.materials[q.material.to_u64() * 20 + 4] > 0.1) { f.behind.picture = true }
+        }
+    }
+    if panes.len() == 0 { return false }
+    f.prepare_behind()
+    for i in 0..2u64 {
+        if f.behind.near[i].id == 0 {
+            f.behind.near[i] = rhi.pipeline(rhi.PipelineDesc { vs: f.behind.code, fs: f.behind.code, vs_entry: if i == 0 { "vs" } else { "vs_skin" }, fs_entry: "near", layouts: b.scene.clone(), cull: .None, depth_format: DEPTH, targets: [rhi.Target { format: rhi.Format.RG32F, mask: 2 }], buffers: batch_vertices(i == 1) })
+        }
+    }
+    f.cover(mut c, f.behind.copy, beside)
+    for k in panes {
+        let g = b.lots[k.0].glass[k.1]
+        let p = b.parts[g.part.to_u64()]
+        c.pipeline(f.behind.near[if p.skin.id == 0 { 0u64 } else { 1u64 }])
+        c.group(1, b.lots[k.0].group)
+        b.bind(mut c, p)
+        c.draw_indexed(p.count, 1, 0, 0, g.slot)
+    }
+    c.end()
+    f.resume(mut c, f.behind.group, if f.behind.picture { TIMER_BEHIND } else { TIMER_FRONT })
+    true
+}
+/// The same for water with its surface near the height `level`: call it before the water is drawn, draw what may be on
+/// the far side of the surface, then `end_behind`. The water then bends and colours it like the ground below.
+pub fn Frame.begin_under(mut f: Frame, mut c: rhi.Cmd, level: f32) needs { rhi.Host } {
+    f.prepare_behind()
+    f.cover(mut c, f.behind.plane, level)
+    c.end()
+    f.behind.picture = true
+    f.behind.water = true
+    f.resume(mut c, f.behind.group, TIMER_BEHIND)
+}
+/// Ends what `begin_behind` or `begin_under` began. The late pass goes on; `bones_scene_color` shows what was drawn.
+pub fn Frame.end_behind(mut f: Frame, mut c: rhi.Cmd) {
+    if !f.behind.picture { return }
+    c.end()
+    c.render([rhi.Color { view: f.ms_color.view(), resolve: f.chain.haze[0] }], .None, 0)
+    c.end()
+    for i in 1..f.chain.haze.len() { draw_to(mut c, f.chain.haze[i], false, f.chain.shrink, f.chain.haze_read[i - 1], 0) }
+    // Water writes depth, which hides what is behind its waves better than a flat level can.
+    if f.behind.water { f.resume(mut c, f.late, TIMER_LATE) } else { f.resume(mut c, f.behind.group, TIMER_FRONT) }
+}
+/// GPU milliseconds of a split late pass that `gpu_ms` does not know of, since this was last asked.
+fn Frame.behind_ms(mut f: Frame) -> f32 needs { rhi.Host } {
+    let ms = (if f.behind.timed[0] { rhi.timing(TIMER_BEHIND) } else { 0.0 }) + (if f.behind.timed[1] { rhi.timing(TIMER_FRONT) } else { 0.0 })
+    f.behind.timed = [false, false]
+    ms
+}
+fn Frame.resume(mut f: Frame, mut c: rhi.Cmd, g: rhi.Group, timer: u32) {
+    if timer == TIMER_BEHIND { f.behind.timed[0] = true }
+    if timer == TIMER_FRONT { f.behind.timed[1] = true }
+    c.render([rhi.Color { view: f.ms_color.view() }], .Some(rhi.Depth { view: f.ms_depth.view() }), timer)
+    c.group(0, g)
+    f.watch(mut c)
+}
+/// Leaves the late pass and starts the one that fills `depths`.
+fn Frame.cover(f: Frame, mut c: rhi.Cmd, p: rhi.Pipeline, k: f32) {
+    c.end()
+    c.render([rhi.Color { view: f.behind.depths.view(), clear: .Some((0.0f32, 0.0f32, 0.0f32, 0.0f32)) }], .Some(rhi.Depth { view: f.behind.near_test.view(), clear: .Some(0.0f32), store: false }), 0)
+    c.group(0, f.late)
+    c.pipeline(p)
+    c.draw_range(3, 1, 0, k.to_bits())
+}
+fn Frame.prepare_behind(mut f: Frame) needs { rhi.Host } {
+    if f.behind.code.id == 0 {
+        let s = rhi.shader("${PRELUDE}${BATCH_IO}${COVER_WGSL}")
+        f.behind.code = s
+        f.behind.copy = cover_pipe(f, s, "copy")
+        f.behind.plane = cover_pipe(f, s, "plane")
+    }
+    if !f.behind.stale { return }
+    if f.behind.group.id != 0 {
+        rhi.destroy_group(f.behind.group)
+        rhi.destroy_texture(f.behind.depths)
+        rhi.destroy_texture(f.behind.near_test)
+    }
+    f.behind.depths = rhi.texture(rhi.TextureDesc { w: f.w, h: f.h, format: rhi.Format.RG32F, usage: rhi.TEX_RENDER | rhi.TEX_BIND })
+    f.behind.near_test = rhi.texture(rhi.TextureDesc { w: f.w, h: f.h, format: DEPTH, usage: rhi.TEX_RENDER })
+    f.behind.group = f.group0(f.scene_color, f.behind.depths, f.cells, f.lent ?? f.no_sky)
+    f.behind.stale = false
+}
+fn cover_pipe(f: Frame, s: rhi.Shader, entry: str) -> rhi.Pipeline needs { rhi.Host } {
+    rhi.pipeline(rhi.PipelineDesc { vs: s, fs: s, vs_entry: "screen", fs_entry: entry.clone(), layouts: [f.layout], cull: .None, depth_format: DEPTH, depth_write: false, depth_cmp: .Always, targets: [rhi.Target { format: rhi.Format.RG32F }] })
+}

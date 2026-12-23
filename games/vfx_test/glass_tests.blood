@@ -1,0 +1,136 @@
+namespace vfx_test
+
+// Glass and water over particles: one still puff, and a pane at z = 0 that covers the left half of the picture.
+
+struct Window { frame: gfx.Frame, batch: gfx.Batch, fx: vfx.Vfx, floor: u32, pane: Option<u32>, seas: Vec<water.Water> }
+fn window(pane: Option<geo.Material>, puff: str) -> Window needs { rhi.Host, rhi.Plat } {
+    assert rhi.Plat.open("vfx glass test", W, H, 1) == 0
+    let f = gfx.Frame.new()
+    // These carry the colour of a pane over to what is beside it.
+    f.post = gfx.Post { bloom: 0.0, fxaa: false, sharpen: 0.0, ..gfx.Post.STILL }
+    let b = gfx.Batch.new(f)
+    let id = if pane is .Some(k) { Option<u32>.Some(b.add_mesh(geo.box(math.Vec3.new(4.0, 6.0, 0.02)), k)) } else { Option<u32>.None }
+    let floor = b.add_mesh(geo.box(math.Vec3.new(40.0, 0.2, 40.0)), geo.Material { albedo: math.Vec3.splat(0.3) })
+    let fx = vfx.Vfx.new(f, vfx.VfxDesc { particles: 4096 })
+    let e = vfx.parse("effect one\nlayer a sprites\n burst 1\n look smoke\n lit 0\n life 9\n alpha 1\n$puff\n")
+    assert e.errors == ""
+    let k = fx.define(e.effect)
+    let _ = fx.play(k, vfx.Place {})
+    for _i in 0..4u32 { assert fx.tick() }
+    Window { frame: f, batch: b, fx, floor, pane: id, seas: [] }
+}
+/// One picture from `eye`. `split` sorts the puff and the pane, `seas` are drawn first, `aside` moves the pane out of view.
+fn Window.look(mut s: Window, eye: math.Vec3, split: bool, aside: bool) -> Vec<u8> needs { rhi.Host } {
+    let cam = gfx.Camera { eye, target: math.Vec3.ZERO, fov: 0.8 }
+    s.batch.clear()
+    if s.pane is .Some(p) { s.batch.push(p, math.Mat4.from_translation(math.Vec3.new(if aside { 400.0 } else { -2.0 }, 0.0, 0.0))) }
+    if s.seas.len() > 0 { s.batch.push(s.floor, math.Mat4.from_translation(math.Vec3.new(0.0, -1.6, 0.0))) }
+    s.batch.upload()
+    for w in mut s.seas {
+        w.tick(1.0)
+        w.upload(cam, W, H)
+    }
+    s.frame.begin(W, H, 1.0, cam, vfx.stage_env("day"), [])
+    s.fx.upload()
+    let c = rhi.Cmd.new()
+    for w in mut s.seas { w.compute(mut c) }
+    s.fx.compute(s.frame, mut c, true)
+    s.frame.begin_opaque(mut c)
+    s.batch.draw(mut c)
+    c.end()
+    s.frame.begin_late(mut c)
+    for w in s.seas {
+        if split { s.fx.draw_under(mut s.frame, 0.0, mut c) }
+        w.draw_late(mut c)
+    }
+    if split { s.fx.draw_behind(mut s.frame, s.batch, mut c) }
+    s.batch.draw_late(mut c)
+    s.fx.draw_late(mut c)
+    c.end()
+    s.frame.finish(mut c)
+    assert c.submit()
+    rhi.read_pixels(rhi.SCREEN, W, H, true)
+}
+fn dot(p: [u8], x: u32, y: u32) -> [i32; 3] {
+    let i = (y * W + x).to_u64() * 4
+    [p[i].to_i32(), p[i + 1].to_i32(), p[i + 2].to_i32()]
+}
+/// Red over green in the middle row.
+fn redness(p: [u8], x: u32) -> i32 {
+    let c = dot(p, x, H / 2)
+    c[0] - c[1]
+}
+const FRONT: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 5.0 }
+const BACK: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: -5.0 }
+
+test "a pane tints the smoke behind it from either side, and nothing else changes" {
+    provide { rhi.Host, rhi.Plat } {
+        for kind in 0..2u32 {
+            let green = math.Vec3.new(0.1, 0.9, 0.1)
+            // Clear glass, then a plain blended sheet.
+            let k = if kind == 0 { geo.Material { albedo: green, rough: 0.02, transmission: 1.0 } } else { geo.Material { albedo: green, alpha: .Blend, opacity: 0.7 } }
+            // White, wide enough for both halves, one metre towards +Z.
+            let s = window(.Some(k), " offset 0 0 1\n size 1.6\n color #ffffff")
+            // Seen from +Z the pane is left and behind the puff; from -Z it is right and before it.
+            let near = s.look(FRONT, true, false)
+            let far = s.look(BACK, true, false)
+            let old = s.look(BACK, false, false)
+            let (a, b, o) = (dot(near, W / 2 - 12, H / 2), dot(far, W / 2 + 12, H / 2), dot(old, W / 2 + 12, H / 2))
+            dbg("green over red: before the pane ${a[1] - a[0]}, behind it ${b[1] - b[0]}, unsorted ${o[1] - o[0]}")
+            assert (a[1] - a[0]).abs() < 30
+            assert b[1] - b[0] > 50
+            assert (o[1] - o[0]).abs() < 30
+            // Beside the pane, sorted or not, every pixel is the same.
+            let off: u32 = 0
+            for y in 0..H { for x in 0..W / 2 - 2 { if dot(far, x, y) != dot(old, x, y) { off += 1 } } }
+            assert off == 0
+        }
+        assert rhi.take_error() == ""
+    }
+}
+test "rough glass blurs the smoke behind it" {
+    provide { rhi.Host, rhi.Plat } {
+        let s = window(.Some(geo.Material { rough: 0.5, transmission: 1.0 }), " offset -1.6 0 1\n size 0.8\n color #ff0000")
+        let sharp = s.look(BACK, true, true)
+        let soft = s.look(BACK, true, false)
+        // Strongest red over the pane, and the steepest step of red between neighbours.
+        let (red, steep) = ([0i32, 0], [0i32, 0])
+        for x in W / 2 + 4..W - 4 { for k in 0..2u64 {
+            let a = if k == 0 { redness(sharp, x) } else { redness(soft, x) }
+            let b = if k == 0 { redness(sharp, x + 1) } else { redness(soft, x + 1) }
+            red[k] = std.num.max(red[k], a)
+            steep[k] = std.num.max(steep[k], (a - b).abs())
+        } }
+        dbg("red ${red[0]} to ${red[1]}, steepest ${steep[0]} to ${steep[1]}")
+        assert red[1] > 40 && steep[1] * 2 < steep[0]
+        assert rhi.take_error() == ""
+    }
+}
+test "what is under water shows through its surface" {
+    provide { rhi.Host, rhi.Plat } {
+        let s = window(.None, " offset 0 -0.7 0\n size 0.5\n color #ff0000")
+        let w = water.Water.new(s.frame, water.WaterDesc { weather: water.Weather.calm() })
+        w.set_ground(geo.Heights.from_fn(65, 1.0) { _x, _z => -1.5 }, .None)
+        s.seas.push(w)
+        let above = math.Vec3.new(0.0, 4.0, 3.0)
+        let (new, old) = (s.look(above, true, false), s.look(above, false, false))
+        let (a, b) = (0i32, 0i32)
+        for y in H / 4..H { for x in W / 4..W * 3 / 4 {
+            let (p, q) = (dot(new, x, y), dot(old, x, y))
+            a = std.num.max(a, p[0] - p[1])
+            b = std.num.max(b, q[0] - q[1])
+        } }
+        dbg("red under water $a, unsorted $b")
+        assert a > b + 30
+        assert rhi.take_error() == ""
+    }
+}
+test "without glass in view or without particles the call changes nothing" {
+    provide { rhi.Host, rhi.Plat } {
+        let s = window(.Some(geo.Material { rough: 0.5, transmission: 1.0 }), " size 1\n color #ff8000")
+        assert s.look(FRONT, true, true) == s.look(FRONT, false, true)
+        s.fx.forget()
+        assert s.look(FRONT, true, false) == s.look(FRONT, false, false)
+        assert rhi.take_error() == ""
+    }
+}

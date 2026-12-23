@@ -1,0 +1,299 @@
+/// Morph target weights that change over a clip: faces, muscles, anything a joint cannot do. Weights go by name, so one clip
+/// serves every mesh that has shapes of those names, or of the names other tools give the same shapes.
+namespace anim
+
+/// Weight tracks spread evenly over a clip, one byte per sample.
+pub struct Shapes {
+    pub names: Vec<str> = []
+    /// Largest error against the source.
+    pub error: f32 = 0.0
+    samples: u64 = 0
+    lo: Vec<f32> = []
+    size: Vec<f32> = []
+    val: Vec<u8> = []
+}
+/// Samples `f(seconds, weights)` sixty times a second and keeps as few samples as stay within 0.02 of it.
+/// `weights` arrives as zeros, one for each name.
+pub fn Shapes.record(names: [str], duration: f32, f: |f32, mut [f32]| -> () from {}) -> Shapes {
+    let n = names.len()
+    let steps = std.num.max((duration * 60.0 / 8.0).ceil().to_u32().to_u64(), 1) * 8
+    let raw: Vec<f32> = Vec.filled((steps + 1) * n, 0.0f32)
+    let w: Vec<f32> = Vec.filled(n, 0.0f32)
+    for s in 0..=steps {
+        for i in 0..n { w[i] = 0.0 }
+        f(duration * s.to_f32() / steps.to_f32(), mut w)
+        for i in 0..n { raw[s * n + i] = w[i] }
+    }
+    let (lo, size): (Vec<f32>, Vec<f32>) = ([], [])
+    for i in 0..n {
+        let (a, b) = (raw[i], raw[i])
+        for s in 0..=steps {
+            a = std.f32.min(a, raw[s * n + i])
+            b = std.f32.max(b, raw[s * n + i])
+        }
+        lo.push(a)
+        size.push(b - a)
+    }
+    for step in [8u64, 4u64, 2u64, 1u64] {
+        let x = Shapes { names: names.to_vec(), samples: steps / step + 1, lo: lo.clone(), size: size.clone() }
+        for s in 0..x.samples { for i in 0..n { x.val.push(if size[i] > 0.0 { ((raw[s * step * n + i] - lo[i]) / size[i] * 255.0 + 0.5).floor().to_u32().to_u8() } else { 0 }) } }
+        for s in 0..=steps {
+            let (f0, f1, k) = x.locate(s.to_f32() / steps.to_f32())
+            for i in 0..n { x.error = std.f32.max(x.error, (x.value(i, f0, f1, k) - raw[s * n + i]).abs()) }
+        }
+        if x.error <= 0.02 || step == 1 { return x }
+    }
+    Shapes {}
+}
+@inline fn Shapes.locate(s: Shapes, x: f32) -> (u64, u64, f32) {
+    let u = sat(x) * (s.samples - 1).to_f32()
+    let i = u.floor()
+    let f = i.to_u32().to_u64()
+    (f, std.num.min(f + 1, s.samples - 1), u - i)
+}
+@inline fn Shapes.value(s: Shapes, i: u64, f0: u64, f1: u64, k: f32) -> f32 {
+    let n = s.names.len()
+    s.lo[i] + s.size[i] / 255.0 * lerp(s.val[f0 * n + i].to_f32(), s.val[f1 * n + i].to_f32(), k)
+}
+/// The morph weights of a clip at `t` seconds. `to` says where each goes in `out`, from `bind(clip.shapes.names, …)`; what the
+/// clip does not mention stays as it is.
+pub fn Anim.shape_at(a: Anim, t: f32, to: [i32], mut out: [f32]) {
+    if a.shapes.names.len() == 0 { return }
+    let (f0, f1, k) = a.shapes.locate(if a.looped { wrap01(t / a.duration) } else { t / a.duration })
+    for i in 0..to.len() { if to[i] >= 0 { out[to[i].to_u64()] = a.shapes.value(i, f0, f1, k) } }
+}
+/// Where each of `names` is in `list`, or -1.
+pub fn bind(names: [str], list: [str]) -> Vec<i32> {
+    let out: Vec<i32> = []
+    for n in names {
+        let at: i32 = -1
+        for i in 0..list.len() { if at < 0 && list[i] == n { at = i.to_i32() } }
+        out.push(at)
+    }
+    out
+}
+/// Every shape that some clip moves, once.
+pub fn shape_names(clips: [Anim]) -> Vec<str> {
+    let out: Vec<str> = []
+    for c in clips { for n in c.shapes.names { if !out.contains(n) { out.push(n.clone()) } } }
+    out
+}
+/// The name of the same shape on the other side of the face: `blink_l` and `blink_r`, `eyeBlinkLeft` and `eyeBlinkRight`.
+pub fn other_side(name: str) -> str {
+    for p in [("Left", "Right"), ("left", "right"), ("LEFT", "RIGHT")] {
+        if name.contains(p.0) { return name.replace(p.0, p.1) }
+        if name.contains(p.1) { return name.replace(p.1, p.0) }
+    }
+    if name.len() < 2 || !(name.byte(name.len() - 2) == '_' || name.byte(name.len() - 2) == '.' || name.byte(name.len() - 2) == ' ') { return name.clone() }
+    let stem = name[0..name.len() - 1].clone()
+    let c = name.byte(name.len() - 1)
+    let end = if c == 'l' { "r" } else if c == 'r' { "l" } else if c == 'L' { "R" } else if c == 'R' { "L" } else { return name.clone() }
+    "${stem}${end}"
+}
+fn Shapes.mirrored(s: Shapes) -> Shapes {
+    let r = s.clone()
+    for i in 0..r.names.len() {
+        // Looking right becomes looking left.
+        if r.names[i] == SHAPE_NAMES[LOOK_X] {
+            r.lo[i] = -r.lo[i] - r.size[i]
+            for f in 0..r.samples { r.val[f * r.names.len() + i] = 255 - r.val[f * r.names.len() + i] }
+        }
+        r.names[i] = other_side(r.names[i])
+    }
+    r
+}
+
+/// What other face rigs call these shapes, and how much of theirs makes one of ours. Below zero: only the negative half counts.
+const ALIASES: [(u64, str, f32); 29] = [
+    (JAW, "jaw open", 1.0), (SMILE, "mouth smile left", 1.0), (SMILE, "mouth smile right", 1.0), (SMILE, "mouth frown left", -1.0), (SMILE, "mouth frown right", -1.0)
+    (WIDE, "mouth stretch left", 0.8), (WIDE, "mouth stretch right", 0.8), (ROUND, "mouth pucker", 0.9), (ROUND, "mouth funnel", 0.4), (PRESS, "mouth press left", 1.0), (PRESS, "mouth press right", 1.0)
+    (BLINK_L, "eye blink left", 1.0), (BLINK_R, "eye blink right", 1.0), (STARE, "eye wide left", 1.0), (STARE, "eye wide right", 1.0)
+    (BROW_UP, "brow inner up", 0.8), (BROW_UP, "brow outer up left", 1.0), (BROW_UP, "brow outer up right", 1.0), (BROW_ANGRY, "brow down left", 1.0), (BROW_ANGRY, "brow down right", 1.0), (BROW_SAD, "brow inner up", 1.0)
+    (LOOK_X, "eye look out right", 1.0), (LOOK_X, "eye look in left", 1.0), (LOOK_X, "eye look out left", -1.0), (LOOK_X, "eye look in right", -1.0)
+    (LOOK_Y, "eye look up left", 1.0), (LOOK_Y, "eye look up right", 1.0), (LOOK_Y, "eye look down left", -1.0), (LOOK_Y, "eye look down right", -1.0)
+]
+/// Carries named weights over to the morph targets of one mesh.
+pub struct Fit { base: Vec<f32> = [], from: Vec<u32> = [], to: Vec<u32> = [], k: Vec<f32> = [], how: Vec<Pull> = [] }
+/// Straight, only above zero, or strongest half way.
+@derive(Copy) enum Pull { All, Above, Middle }
+/// The shapes of a mesh by name; those without one are called after the mesh and their place.
+pub fn mesh_shapes(m: geo.Mesh) -> Vec<str> { [if m.morphs[i].name.is_empty() { "${m.name}.${i}" } else { m.morphs[i].name.clone() } for i in 0..m.morphs.len()] }
+/// Matches weights called `names` to a mesh: by the same name first; the thirteen face shapes then look for the usual names of
+/// face capture (`jawOpen`, `eyeBlinkLeft`, …). A target called `half_NAME` corrects NAME on its way: it peaks at weight 0.5 and
+/// is gone at 0 and 1. Targets nothing drives keep the weight the mesh came with.
+pub fn Fit.new(names: [str], m: geo.Mesh) -> Fit {
+    let have = mesh_shapes(m)
+    let low: Vec<str> = [lower(n) for n in have]
+    let all = names.to_vec()
+    let f = Fit { base: [k.weight for k in m.morphs] }
+    for i in 0..names.len() {
+        let same = have.contains(names[i])
+        for j in 0..have.len() {
+            if have[j] == names[i] { f.link(i, j, 1.0, .All) } else if have[j] == "half_${names[i]}" && !all.contains(have[j]) { f.link(i, j, 4.0, .Middle) }
+            if same { continue }
+            for a in ALIASES { if SHAPE_NAMES[a.0] == names[i] && a.1 == low[j] { f.link(i, j, a.2, .Above) } }
+        }
+    }
+    for t in f.to { f.base[t.to_u64()] = 0.0 }
+    f
+}
+fn Fit.link(mut f: Fit, from: u64, to: u64, k: f32, how: Pull) {
+    f.from.push(from.to_u32())
+    f.to.push(to.to_u32())
+    f.k.push(k)
+    f.how.push(how)
+}
+/// How many of the mesh's targets are driven.
+pub fn Fit.len(f: Fit) -> u64 { f.to.len() }
+/// Writes one weight per morph target of the mesh, in the mesh's order.
+pub fn Fit.apply(f: Fit, weights: [f32], mut out: [f32]) {
+    for i in 0..out.len() { out[i] = f.base[i] }
+    for l in 0..f.to.len() {
+        let v = weights[f.from[l].to_u64()]
+        let w = v * f.k[l]
+        let t = f.to[l].to_u64()
+        out[t] = out[t] + (match f.how[l] {
+            .All => w
+            .Above => std.f32.max(w, 0.0)
+            .Middle => std.f32.max(w * (1.0 - v), 0.0)
+        })
+    }
+}
+
+/// Gives every morph target without normals its own, by comparing the smooth normals of the base and the full shape. Once, at load.
+pub fn fill_morph_normals(mut m: geo.Mesh) {
+    let n = m.vertex_count()
+    // Vertices that share a place shade as one, or seams would open.
+    let first: Map<(i32, i32, i32), u32> = Map.new()
+    let group: Vec<u32> = []
+    for i in 0..n {
+        let p = m.at(i).scale(50000.0)
+        let key = ((p.x + 0.5).floor().to_i32(), (p.y + 0.5).floor().to_i32(), (p.z + 0.5).floor().to_i32())
+        match first.get_cloned(key) {
+            .Some(v) => group.push(v)
+            .None => {
+                first.insert(key, i.to_u32())
+                group.push(i.to_u32())
+            }
+        }
+    }
+    let base = soft_normals(m, group, [])
+    for k in 0..m.morphs.len() {
+        if m.morphs[k].nrm.len() > 0 { continue }
+        let bent = soft_normals(m, group, m.morphs[k].pos)
+        let nrm: Vec<f32> = Vec.filled(n * 3, 0.0f32)
+        for i in 0..n {
+            let (a, b) = (base[group[i].to_u64()], bent[group[i].to_u64()])
+            if a.dot(b) > 0.99999 || a.length() < 0.5 || b.length() < 0.5 { continue }
+            // Turn the authored normal the way the surface turned, so hard edges stay hard.
+            let was = m.normal_at(i)
+            let d = math.Quat.from_rotation_arc(a, b).mul_vec3(was).sub(was)
+            nrm[i * 3] = d.x
+            nrm[i * 3 + 1] = d.y
+            nrm[i * 3 + 2] = d.z
+        }
+        m.morphs[k].nrm = nrm
+    }
+}
+fn soft_normals(m: geo.Mesh, group: [u32], delta: [f32]) -> Vec<math.Vec3> {
+    let sum: Vec<math.Vec3> = Vec.filled(group.len(), math.Vec3.ZERO)
+    let moved = delta.len() > 0
+    let at: Vec<math.Vec3> = [if moved { m.at(i).add(v3(delta[i * 3], delta[i * 3 + 1], delta[i * 3 + 2])) } else { m.at(i) } for i in 0..group.len()]
+    for t in 0..m.triangle_count() {
+        let (a, b, c) = (m.idx[t * 3].to_u64(), m.idx[t * 3 + 1].to_u64(), m.idx[t * 3 + 2].to_u64())
+        let f = at[b].sub(at[a]).cross(at[c].sub(at[a]))
+        for i in [a, b, c] { sum[group[i].to_u64()] = sum[group[i].to_u64()].add(f) }
+    }
+    [s.normalize_or_zero() for s in sum]
+}
+/// The mesh with its own morph targets applied: positions, and normals where the targets carry them (`fill_morph_normals`).
+/// `out` starts as a clone of `m` and can be used again every frame.
+pub fn morph_mesh(m: geo.Mesh, weights: [f32], mut out: geo.Mesh) fails { Bad } {
+    if weights.len() != m.morphs.len() { fail Bad { why: "mesh \"${m.name}\" has ${m.morphs.len()} morph targets, so it needs that many weights, not ${weights.len()}" } }
+    if out.pos.len() != m.pos.len() || out.nrm.len() != m.nrm.len() { fail Bad { why: "\"out\" must be a clone of the mesh" } }
+    for i in 0..m.pos.len() { out.pos[i] = m.pos[i] }
+    for i in 0..m.nrm.len() { out.nrm[i] = m.nrm[i] }
+    let bent = false
+    for k in 0..weights.len() {
+        let w = weights[k]
+        if w == 0.0 { continue }
+        for i in 0..m.pos.len() { out.pos[i] = out.pos[i] + m.morphs[k].pos[i] * w }
+        if m.morphs[k].nrm.len() != m.nrm.len() { continue }
+        bent = true
+        for i in 0..m.nrm.len() { out.nrm[i] = out.nrm[i] + m.morphs[k].nrm[i] * w }
+    }
+    if !bent { return }
+    for i in 0..m.vertex_count() {
+        let u = out.normal_at(i).normalize_or_zero()
+        out.nrm[i * 3] = u.x
+        out.nrm[i * 3 + 1] = u.y
+        out.nrm[i * 3 + 2] = u.z
+    }
+}
+/// The thirteen face shapes of a generated human as morph targets of its meshes, for renderers and tools that prefer them to
+/// face joints. Leaves the joints in place; use one or the other. `half_blink_l` and `half_blink_r` carry the lids around the eyes.
+pub fn Character.with_shapes(c: Character) -> Character {
+    let r = c.clone()
+    for s in 0..SHAPES { r.bake_shape(SHAPE_NAMES[s], c.rig.face_skin(s, 1.0), []) }
+    for s in [BLINK_L, BLINK_R] { r.bake_shape("half_${SHAPE_NAMES[s]}", c.rig.face_skin(s, 0.5), c.rig.face_skin(s, 1.0)) }
+    r
+}
+fn Rig.face_skin(r: Rig, shape: u64, w: f32) -> Vec<math.Mat4> {
+    let p = r.rest.clone()
+    set_face(r, Face {}.with(shape, w), mut p)
+    r.skinning(p)
+}
+/// Adds what `skin` moves as a morph target, less half of what `full` moves, to every mesh it touches.
+fn Character.bake_shape(mut c: Character, name: str, skin: [math.Mat4], full: [math.Mat4]) {
+    for g in mut c.model.meshes {
+        let k = geo.Morph { name: name.clone(), pos: Vec.filled(g.pos.len(), 0.0f32), nrm: Vec.filled(g.pos.len(), 0.0f32) }
+        let moved = false
+        for i in 0..g.vertex_count() {
+            let (d, e) = skinned_by(g, skin, i)
+            if full.len() > 0 {
+                let (d1, e1) = skinned_by(g, full, i)
+                d = d.sub(d1.scale(0.5))
+                e = e.sub(e1.scale(0.5))
+            }
+            if d.length() < 0.00002 { continue }
+            moved = true
+            for j in [(0u64, d.x, e.x), (1u64, d.y, e.y), (2u64, d.z, e.z)] {
+                k.pos[i * 3 + j.0] = j.1
+                k.nrm[i * 3 + j.0] = j.2
+            }
+        }
+        if moved { g.morphs.push(k) }
+    }
+}
+/// How far matrices move a vertex and turn its normal.
+fn skinned_by(g: geo.Mesh, skin: [math.Mat4], i: u64) -> (math.Vec3, math.Vec3) {
+    let (p, q) = (g.at(i), g.normal_at(i))
+    let (d, e) = (p.neg(), math.Vec3.ZERO)
+    for b in 0..4u64 {
+        let m = skin[g.joints[i * 4 + b].to_u64()]
+        d = d.add(m.transform_point3(p).scale(g.weights[i * 4 + b]))
+        e = e.add(m.transform_vector3(q).scale(g.weights[i * 4 + b]))
+    }
+    (d, e.normalize_or_zero().sub(q))
+}
+
+/// The face among named weights, for `set_face`.
+pub fn Face.read(names: [str], weights: [f32]) -> Face {
+    let f = Face {}
+    for i in 0..names.len() { for s in 0..SHAPES { if names[i] == SHAPE_NAMES[s] { f.w[s] = weights[i] } } }
+    f
+}
+/// A clip that only moves the face: a line of speech over a mood, with blinks, or a steady expression when `s` is empty. Give it
+/// a layer of its own in a machine: `layer face shapes`.
+pub fn Speech.clip(s: Speech, rig: Rig, name: str, mood: Mood, seed: u32) -> Anim {
+    let d = std.f32.max(s.duration, 0.1)
+    let a = still(rig, name, d)
+    a.shapes = Shapes.record(SHAPE_NAMES, d) { t, mut w =>
+        let f = Face.of(mood).blinking(seed, t)
+        if s.keys.len() > 1 { f = f.over(s.at(t)) }
+        for i in 0..SHAPES { w[i] = f.w[i] }
+    }
+    a
+}
+/// A clip in which no joint moves.
+fn still(rig: Rig, name: str, duration: f32) -> Anim { Anim { name: name.clone(), duration, samples: 2, fixed: rig.rest.clone(), root: [Motion {}, Motion {}], contact: [0u8, 0u8] } }

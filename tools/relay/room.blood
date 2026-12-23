@@ -1,0 +1,118 @@
+namespace relay
+
+/// How much of the show a room keeps for viewers who are behind. It holds up to twice this for a moment.
+const SHOW: u64 = 65536
+
+/// One room. What players send to `VIEWERS` is kept once, as the bytes every viewer gets, and each viewer has a place
+/// in it: a thousand viewers cost no copies, and a slow one holds up nobody.
+struct Room {
+    /// Where viewers find it: a hash of the tag players know, so that viewers cannot come in as players.
+    place: u64
+    players: Vec<u64> = []
+    viewers: u64 = 0
+    crowd: Allowance
+    show: std.bytes.Bytes
+    /// Place of the first byte of `show`, counted from the beginning of the room.
+    base: u64 = 0
+}
+fn Room.end(r: Room) -> u64 { r.base + r.show.len() }
+/// Length of the whole message at `at`.
+fn frame_len(b: std.bytes.Bytes, at: u64) -> u64 {
+    let n = b.byte(at + 1).to_u64()
+    if n == 126 { 4 + std.bytes.load_u16_be(b, at + 2).to_u64() } else { 2 + n }
+}
+fn Room.show(mut r: Room, packet: [u8]) {
+    if r.show.len() + packet.len() + 4 > 2 * SHOW {
+        let cut: u64 = 0
+        while r.show.len() - cut > SHOW { cut += frame_len(r.show, cut) }
+        r.show.consume(cut)
+        r.base += cut
+    }
+    put_frame(mut r.show, 2, packet)
+}
+
+/// Lets someone who said hello into their room.
+fn Hub.admit(mut h: Hub, i: u64, data: [u8], now: u64) {
+    let watch = std.bytes.starts_with(data, b"BNW1")
+    if data.len() != 12 || !watch && !std.bytes.starts_with(data, b"BNR1") {
+        h.turn_away(i, "This relay speaks BNR1. Use the same version of the game and the relay.")
+        return
+    }
+    let place = std.bytes.load_u64_le(if watch { data[4..].to_vec() } else { std.crypto.sha256(data[4..].to_vec()).to_vec() }, 0)
+    let found = h.rooms.find_index { r => r.place == place && !r.empty() }
+    if watch && h.viewers >= h.limits.clients - h.limits.clients / 8 {
+        h.turn_away(i, "This relay has no more places for viewers.")
+        return
+    }
+    if found is .Some(r) { if watch && h.rooms[r].viewers >= h.limits.viewers || !watch && h.rooms[r].players.len() >= MAX_PLAYERS {
+        h.turn_away(i, if watch { "No more viewers fit in this room." } else { "The relay takes ${MAX_PLAYERS} players in a room." })
+        return
+    } }
+    let r = found ?? h.open(place, now)
+    h.clients[i].room = r
+    h.clients[i].id = h.next
+    h.next = if h.next >= VIEWERS - 1 { 1 } else { h.next + 1 }
+    h.clients[i].heard = now
+    if watch {
+        h.viewers += 1
+        h.rooms[r].viewers += 1
+        h.clients[i].stage = .Watching
+        h.clients[i].at = h.rooms[r].end()
+        h.clients[i].allowance = Allowance.new(VIEWER_RATE, now)
+    } else {
+        h.rooms[r].players.push(i)
+        h.clients[i].stage = .In
+    }
+    let b = std.bytes.Bytes.new()
+    b.push_u32_le(0)
+    b.push_u32_le(h.clients[i].id)
+    h.frame(i, 2, b)
+}
+fn Room.empty(r: Room) -> bool { r.players.is_empty() && r.viewers == 0 }
+fn Hub.open(mut h: Hub, place: u64, now: u64) -> u64 {
+    let room = Room { place, crowd: Allowance.new(CROWD_RATE, now), show: std.bytes.Bytes.new() }
+    let unused = h.rooms.find_index { r => r.empty() }
+    if unused is .Some(r) {
+        h.rooms[r] = room
+        return r
+    }
+    h.rooms.push(room)
+    h.rooms.len() - 1
+}
+/// Takes someone out of their room, if they are in one.
+fn Hub.part(mut h: Hub, i: u64) {
+    let r = h.clients[i].room
+    if h.clients[i].stage == .Watching {
+        h.viewers -= 1
+        h.rooms[r].viewers -= 1
+        if h.rooms[r].viewers == 0 {
+            h.rooms[r].base = h.rooms[r].end()
+            h.rooms[r].show = std.bytes.Bytes.new()
+        }
+    } else if h.clients[i].stage == .In {
+        let at = h.rooms[r].players.find_index { k => k == i }
+        if at is .Some(n) { let _ = h.rooms[r].players.try_remove(n) }
+    }
+}
+
+/// Whether viewer `i` has part of the show to get: then send from `rooms[room].show`, starting at the byte returned, and
+/// tell `shown`. One who fell too far behind goes on with what comes next.
+fn Hub.showing(mut h: Hub, i: u64) -> Option<u64> {
+    let r = h.clients[i].room
+    if h.clients[i].stage != .Watching || h.clients[i].at == h.rooms[r].end() { return .None }
+    if h.clients[i].at < h.rooms[r].base {
+        h.clients[i].at = h.rooms[r].end()
+        h.skipped += 1
+        return .None
+    }
+    .Some(h.clients[i].at - h.rooms[r].base)
+}
+/// The socket took `n` bytes. The rest of a message it took in part becomes the viewer's own, so that the show can move on.
+fn Hub.shown(mut h: Hub, i: u64, n: u64) {
+    let r = h.clients[i].room
+    let from = h.clients[i].at - h.rooms[r].base
+    let at = from
+    while at < from + n { at += frame_len(h.rooms[r].show, at) }
+    if at > from + n { h.clients[i].tx.push_bytes(h.rooms[r].show.view_range(from + n, at)) }
+    h.clients[i].at = h.rooms[r].base + at
+}

@@ -128,6 +128,7 @@ Each name links to a README with the API by example, and with measured costs and
 - **[foliage](engine/foliage/README.md)**: trees, bushes, grass and flowers grown from recipes and planted by rule.
 - **[stage](engine/stage/README.md)**: a finished landscape with path, trees, grass, mountains and sky from a few settings, and a hero in a cloak to walk in it.
 - **[town](engine/town/README.md)**: villages that follow the land, houses with rooms and stairs, floating islands.
+- **[floorplan](engine/floorplan/README.md)**: a drawing of a floor plan read into walls, doors and rooms, then built as a house to walk through.
 - **[city](engine/city/README.md)**: roads, bridges, blocks and traffic, generated or read from an OpenStreetMap extract.
 - **[water](engine/water/README.md)**: sea, breakers, rivers, lakes, wakes. Physics can ask for the height of the waves.
 - **[scene](engine/scene/README.md)**: a level as text, with prefabs and placement rules (“on top of table”). A running game follows edits.
@@ -214,7 +215,7 @@ From start to finish: [docs/AGENTS_GUIDE.md](docs/AGENTS_GUIDE.md). Rules of thi
 | macOS, Apple silicon | Works. Most of the engine was made on it, and the numbers below are from it. |
 | Browser: Chromium | Works, through WebGPU. One thread. |
 | Linux, x86-64 and arm64 | Native: every demo runs on an NVIDIA GB10 (arm64) through Vulkan, most were also run on an RTX 5090 (x86-64). Tried without a window so far. Most run in Chromium there too: [docs/LINUX.md](docs/LINUX.md). |
-| Windows | No build yet. |
+| Windows | No release yet. The sources build for it, and nobody has run them there: [engine/rhi/README.md](engine/rhi/README.md). |
 | Browser: Safari's engine | The eight demos of the web site ran in WebKit on macOS 27 (M4 Max) without a GPU error; Safari itself has not been tried. It compiles shaders one at a time, so the first start of a demo can take a minute. |
 | Firefox, phones | No demo has run live there yet. |
 | Consoles | No. |
@@ -251,16 +252,16 @@ The package READMEs name further limits.
 
 ## Packages
 
-35 packages under `engine/`. Most depend only on the foundation ones and take plain data from the others. `stage` and `cast` are built from several.
+40 packages under `engine/`. Most depend only on the foundation ones and take plain data from the others. `stage`, `cast`, `kit` and `theatre` are built from several.
 
 | Group | Packages |
 | --- | --- |
 | Foundation | `rhi` graphics card and platform · `app` window, loop, input · `geo` meshes, ground, rays · `par` threads · `gfx` renderer |
-| Look | `sky` `gi` `mat` `vgeo` `vfx` |
-| World | `terrain` `foliage` `town` `city` `water` `scene` `stage` |
+| Look | `sky` `gi` `rays` `mat` `vgeo` `vfx` |
+| World | `stage` `terrain` `foliage` `town` `plans` `floorplan` `city` `water` `scene` |
 | Motion | `phys` `vehicle` `cloth` `fluid` `anim` `cast` |
-| Play | `logic` `nav` `net` |
-| Senses | `mixer` `ui` `sprite` `seq` |
+| Play | `kit` `logic` `nav` `net` |
+| Senses | `mixer` `ui` `sprite` `seq` `theatre` |
 | Making | `model` `asset` `gltf` `agent` `hotload` |
 
 How they fit together: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). Commands for people: `tools/blood check`, `tools/blood test engine/NAME`, `tools/blood lint`.

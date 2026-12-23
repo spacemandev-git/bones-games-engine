@@ -46,6 +46,41 @@ for s in k.check() { app.log(s) }
 let t = k.build()
 ```
 
+Or draw the floor plan: a letter is a room, a dot is outside, north is up, a cell is 0.5 by 1 m. Doors, stairs, windows,
+roofs and furniture find their places; errors name the line. `PLAN="…"` shows it in `games/town_demo`.
+
+```blood
+let k = town.Kit.sketch(text)?      // then k.check() and k.build(), or change it by code first
+```
+```
+style stone
+floor
+|hhhhhhhhhhhkkkkkkk|
+|hhhhhhhhhhhkkkkkkk|
+|hhhhhhhhhhhkkkkkkk|
+|hhhhhhhhhhhkkkkkkk|
+|hhhhhhhhhhh.......|
+floor
+|bbbbbbbbbbb|
+|bbbbbbbbbbb|
+|bbbbbbbbbbb|
+|bbbbbbbbbbb|
+|bbbbbbbbbbb|
+room h hall
+room k kitchen
+room b bedroom "Miller's room"
+door h south
+door h k
+stairs h b
+```
+
+A storey is also a `plans.Plan`, the plan `floorplan` reads from pictures, so the two work on each other's houses:
+
+```blood
+let p = k.plan(0)                                         // for floorplan.critique, floorplan.build or your own map
+let k = town.Kit.from_plan("Lodge", drawing.plan, style, 7)?   // rooms, doors and windows from a drawing, furnished and roofed
+```
+
 ## Numbers
 
 `games/town_demo`, M4, 1920x1080, best of 8 runs while about 25 other builds shared the machine (load 30), so upper bounds:
@@ -62,6 +97,7 @@ Least times seen on the same scenes: opaque 6.0 ms, building the 25-house villag
 ## Limits
 
 - No textures and no levels of detail: a house is about 40 000 triangles, inside included, and every shadow cascade draws it.
+- Drawn rooms are rectangles; walls run along the two axes. `from_plan` makes one storey, and flat roofs when the outline is no rectangle.
 - Stairs are straight; attics, dormers and palace towers cannot be entered. Interiors have no light bounce.
 - Buildings that find no room on the land are left out: compare `t.buildings` with the recipe.
 - One river at most, on its own course; it does not join water the land already has.

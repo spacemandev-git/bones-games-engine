@@ -20,7 +20,7 @@ store.progress()                                     // 0..1 for a loading bar; 
 `tools/assets.sh pack FOLDER OUT.pack [MANIFEST.json]` stores positions in 15 bits an axis, normals octahedrally, indices and rows of pixels as differences, all under zstd. It is deterministic, and unchanged assets come from a cache by content hash.
 `FOLDER/pack.rules` tunes it, later lines winning: `skip raw/*`, `jpeg 85 props/*`, `texture 1024 *`, `bits 13 rock.glb`, `keep wood.png`.
 
-`tools/pack.sh GAME "Title"` makes the release: a signed (ad hoc) macOS app and zip, a web folder and zip with a loading bar, and `size.txt` by part. On Linux it makes a tar.gz instead of the app.
+`tools/pack.sh GAME "Title"` makes the release: a signed (ad hoc) macOS app and zip, a web folder and zip with a loading bar, and `size.txt` by part. On Linux it makes a tar.gz instead of the app, with a menu entry, an icon and `install.sh`.
 
 ## Shared library
 Models with tags, licence and origin in `$BONES_LIBRARY` or `~/BonesLibrary`: `tools/assets.sh add rock.obj CC0-1.0 "scanned by us" "stone,nature"`, then `find mossy stone`, `list`, and `thumbs`, which renders pictures and a sheet. `asset.Library` reads its `index.json`.
@@ -35,7 +35,7 @@ M4, best of five on a busy machine:
 | hill.glb, 1 M triangles, a smooth grid | 23,464 KB | 509 KB | | 37 ms | 26 ms |
 
 Decode times leave out unzipping. `gltf_demo` released: macOS 9.7 MB program, 5.6 MB zip; web 1.8 MB of wasm (674 KB gzip), 878 KB zip.
-Ran on macOS arm64 and Chromium. On Linux arm64 `starter` was released and the program from its folder started, without a window.
+Ran on macOS arm64 and Chromium. `pack.sh` ran on Linux ARM64; its tar.gz was unpacked and started in clean containers of Ubuntu 20.04, 22.04, Debian 12 and Fedora 43. It has not run on Linux x86-64.
 
 ## Limits
 - Decoding runs on the main thread, `slice_ms` a frame; one asset is never split, so a very large one can still drop a frame.
