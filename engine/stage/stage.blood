@@ -58,7 +58,8 @@ pub struct Stage {
     /// 60 Hz steps to run this frame, set by `begin`: move things by 1/60 second that often.
     pub steps: u32 = 0
     way: Vec<(f32, f32)>
-    sky: sky.Sky
+    /// One, or none where the graphics card allows too few textures for it. Then the sky is painted.
+    sky: Vec<sky.Sky>
     far: Far
     forest: foliage.Forest
     scatter: foliage.Scatter
@@ -108,12 +109,15 @@ fn meadow() -> foliage.GrassDesc {
     }
 }
 const CELLS: u32 = 449
+/// Textures that the largest shader of `sky` reads.
+const SKY_NEEDS: u32 = 20
 const LOOSE: u32 = 90
 
 pub fn Stage.new(move scene: Scene) -> Stage needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
     let t0 = std.perf.now_ns()
     let f = gfx.Frame.new()
-    let s = sky.Sky.new(mut f, sky.SkyDesc { sun_light: v3(9.6, 8.2, 6.4), steps: 72, air_w: 128, air_h: 72, air_d: 56 })
+    let s: Vec<sky.Sky> = []
+    if rhi.caps().sampled_textures >= SKY_NEEDS { s.push(sky.Sky.new(mut f, sky.SkyDesc { sun_light: v3(9.6, 8.2, 6.4), steps: 72, air_w: 128, air_h: 72, air_d: 56 })) } else { f.set_sky(gfx.Sky { wgsl: gfx.SKY_PAINTED }) }
     let b = gfx.Batch.new(f)
     let way = curve(scene.path)
     let land = geo.Heights.from_fn(CELLS, 1.0) { x, z => scene.shape(way, x, z) }
@@ -205,9 +209,18 @@ pub fn Stage.effect(mut s: Stage, text: str) -> vfx.Known needs { rhi.Plat } {
     s.fx.define(r.effect)
 }
 
+fn Stage.air(mut s: Stage, a: app.App, eye: math.Vec3) -> gfx.Environment needs { rhi.Host } {
+    let heavens = sky.Heavens.angles(s.scene.sun_height, s.scene.sun_side)
+    let w = s.scene.weather
+    for k in mut s.sky { return k.prepare(a.w, a.h, sky.View { time: a.time + 40.0, eye, heavens, weather: w.clone() }) }
+    gfx.Environment {
+        sun_dir: heavens.sun, sun_color: v3(8.6, 6.2, 3.7), zenith: v3(0.13, 0.27, 0.56), horizon: v3(0.86, 0.72, 0.56), ground: v3(0.16, 0.13, 0.08)
+        fog_density: w.fog * 1.6, fog_falloff: 0.012, fog_max: 0.75, wind: w.wind, gust: w.gust
+    }
+}
 /// Draws the whole picture: the land, and all that was shown since `begin`. Submit what it returns.
 pub fn Stage.draw(mut s: Stage, a: app.App, cam: gfx.Camera) -> rhi.Cmd needs { rhi.Host } {
-    let env = s.sky.prepare(a.w, a.h, sky.View { time: a.time + 40.0, eye: cam.eye, heavens: sky.Heavens.angles(s.scene.sun_height, s.scene.sun_side), weather: s.scene.weather.clone() })
+    let env = s.air(a, cam.eye)
     env.shadow_distance = 110.0
     for _ in 0..s.steps { let _ = s.fx.tick() }
     s.fx.lights(mut s.lights)
@@ -227,7 +240,7 @@ pub fn Stage.draw(mut s: Stage, a: app.App, cam: gfx.Camera) -> rhi.Cmd needs { 
         if k < gfx.CASCADES { s.forest.cast(mut c, k) }
         c.end()
     }
-    s.sky.compute(s.frame, mut c)
+    for k in mut s.sky { k.compute(s.frame, mut c) }
     s.frame.begin_opaque(mut c)
     s.batch.draw(mut c)
     s.forest.draw(mut c)
@@ -235,10 +248,10 @@ pub fn Stage.draw(mut s: Stage, a: app.App, cam: gfx.Camera) -> rhi.Cmd needs { 
     s.turf.draw(mut c)
     s.far.draw(mut c)
     s.fx.draw(mut c)
-    s.sky.draw(mut c)
+    for k in s.sky { k.draw(mut c) }
     c.end()
     s.frame.begin_late(mut c)
-    s.sky.draw_late(mut c)
+    for k in s.sky { k.draw_late(mut c) }
     s.batch.draw_late(mut c)
     s.fx.draw_late(mut c)
     c.end()
