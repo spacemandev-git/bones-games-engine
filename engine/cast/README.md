@@ -74,7 +74,7 @@ The clay is skinned with surface nets (S. Gibson, 1998) and evened out after G. 
 | --- | --- | --- |
 | ranger | 71,194 / 21,052 / 7,870 | 32 ms |
 | explorer | 58,440 / 15,706 / 5,812 | 24 ms |
-| knight | 86,240 / 25,092 / 9,512 | 30 ms |
+| knight | 84,592 / 24,564 / 9,312 | 30 ms |
 | witch | 75,852 / 21,510 / 7,916 | 29 ms |
 | robot | 20,340 / 7,162 / 3,050 | 7 ms |
 | fox | 66,192 / 18,866 / 7,956 | 28 ms |
@@ -82,9 +82,9 @@ The clay is skinned with surface nets (S. Gibson, 1998) and evened out after G. 
 | keeper | 62,908 / 16,968 / 6,308 | 27 ms |
 | nora | 50,452 / 12,720 / 4,562 | 23 ms |
 | tomas | 51,364 / 12,604 / 4,562 | 23 ms |
-| courier | 48,458 / 18,822 / 9,010 | 44 ms |
-| falconer | 44,558 / 17,328 / 8,642 | 40 ms |
-| ferryman | 47,312 / 18,094 / 8,786 | 47 ms |
+| courier | 49,740 / 19,080 / 9,126 | 44 ms |
+| falconer | 45,918 / 17,594 / 8,754 | 40 ms |
+| ferryman | 48,662 / 18,308 / 8,954 | 47 ms |
 
 Measured natively with all three levels together, best of six runs while other work kept every core busy, so rather too high (`curls` and `coils` take 5 ms more); `step` cuts it into small pieces. Levels change at `hero.levels`, in heights of the character.
 
