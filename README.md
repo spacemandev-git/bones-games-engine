@@ -24,8 +24,8 @@ You need macOS on Apple silicon with Xcode's command line tools, Node, `cmake`, 
 On Linux: Clang 16 or newer, Node, `cmake`, `unzip`, `lld` 23 for browser builds, a Vulkan driver, and the X11 or Wayland and audio development packages.
 
 ```sh
-# 1. The Blood compiler
-curl -fsSLO https://github.com/anomalyco/blood/raw/HEAD/tools/install/install.sh && sh install.sh
+# 1. The Blood compiler, in the version this engine is tested with
+curl -fsSLO https://github.com/anomalyco/blood/raw/HEAD/tools/install/install.sh && sh install.sh --version 0.0.19
 export PATH="$HOME/.blood/bin:$PATH"
 
 # 2. The engine
@@ -212,7 +212,7 @@ From start to finish: [docs/AGENTS_GUIDE.md](docs/AGENTS_GUIDE.md). Rules of thi
 | --- | --- |
 | macOS, Apple silicon | Works. Everything here was made and measured on it. |
 | Browser: Chromium | Works, through WebGPU. One thread. |
-| Linux, x86-64 and arm64 | Native: all 30 demos run on two NVIDIA cards (Vulkan), tried without a window so far. Browser games on Linux are still being checked. |
+| Linux, x86-64 and arm64 | Native: all 30 demos run on two NVIDIA cards (Vulkan), tried without a window so far. In Chromium, the ten heaviest demos ran three minutes each there without a GPU error. |
 | Windows | No build yet. |
 | Other browsers, phones | Never tried. |
 | Consoles | No. |
