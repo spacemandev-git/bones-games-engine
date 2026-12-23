@@ -1,0 +1,149 @@
+namespace realm
+
+// What players may try, against a whole zone without its sockets.
+
+/// The smallest game with borders: everybody is a dot that goes one metre for each input.
+struct Dots { who: Vec<(u32, f32, f32)> = [], big: u64 = 0 }
+impl Land for Dots {
+    fn login(mut g: Dots, hello: [u8]) -> Result<u32, str> { if hello.len() == 1 { .Ok(hello[0].to_u32()) } else { .Err("banned") } }
+    fn born(mut g: Dots, uid: u32) -> Traveller { Traveller { uid, x: -100.0, z: 0.0, used: 0, epoch: 0, data: [] } }
+    fn settle(mut g: Dots, mut s: net.Server, who: Traveller) { g.who.push((who.uid, who.x, who.z)) }
+    fn pack(mut g: Dots, uid: u32) -> Traveller {
+        for w in g.who { if w.0 == uid { return Traveller { uid, x: w.1, z: w.2, used: 0, epoch: 0, data: Vec.filled(g.big, 7u8) } } }
+        Traveller { uid, x: 0.0, z: 0.0, used: 0, epoch: 0, data: [] }
+    }
+    fn unsettle(mut g: Dots, uid: u32) { g.who.retain({ w => w.0 != uid }) }
+    fn stop(mut g: Dots, mut s: net.Server, uid: u32, x: f32, z: f32) { for w in mut g.who { if w.0 == uid { w = (uid, x, z) } } }
+    fn mail(mut g: Dots, mut s: net.Server, mut z: Zones, uid: u32, m: net.Mail) {}
+    fn deed(mut g: Dots, mut s: net.Server, mut z: Zones, d: Deed) {}
+    fn tick(mut g: Dots, mut s: net.Server, mut z: Zones, tick: u32) {
+        for w in mut g.who {
+            for _ in 0..z.inputs_due(mut s, w.0) { if s.input(w.0) is .Some(q) { w.1 += q.to_f32() } }
+            s.put(w.0, 1, w.0, w.1, w.2, [0])
+        }
+    }
+}
+struct Foot {}
+impl net.Mover for Foot {
+    fn step(mut m: Foot, input: u64) {}
+    fn correct(mut m: Foot, fields: [i32]) {}
+}
+const WIDE: str = "desk 1\nzone 1 west -5000 -200 0 200\nzone 2 east 0 -200 5000 200\n"
+fn shop() -> Store { Store { rows: std.SecureMap.with_key<str, Row>(std.crypto.SipKey.from_bytes([5u8; 16])), memory: true } }
+fn wide(id: u8) -> Province<Dots> fails { BadChart } { Province.new<Dots>(Dots {}, Zones.new(ZonesDesc { fields: 1 }, Chart.parse(WIDE)?, id, RealmKey.new([7u8; 32]))) }
+
+/// How many metres somebody gets in 45 ticks who sends `each` inputs a tick, far from any border.
+fn metres(each: u64) -> f32 fails { BadChart } {
+    let (p, s, store) = (wide(1)?, net.Server.new(net.ServerDesc { fields: 1 }), shop())
+    let c = net.Client.new(net.ClientDesc {})
+    let me = Foot {}
+    assert World.admit(mut p, mut store, Login { extra: [5] }) is .Ok(_)
+    s.look(5, 0.0, 0.0)
+    World.enter(mut p, mut s, mut store, 5)
+    for t in 1..46u32 {
+        s.tick = t
+        for _ in 0..each { c.drive(mut me, 5, 1) }
+        assert s.hear(5, c.report())
+        World.tick(mut p, mut s, mut store, t)
+        s.hurry(5, SPARE_INPUTS)
+        let _ = c.read(s.snapshot(5))
+    }
+    p.game.who[0].1 + 100.0
+}
+test "who sends twice as many inputs walks no faster" {
+    let (honest, cheat) = (metres(1)?, metres(2)?)
+    assert honest == 45.0 && cheat <= 45.0
+}
+test "after a border somebody catches up what they missed, and not a step more" {
+    for waited in [0u8, 1u8, 6u8, 200u8] {
+        let (p, s, store) = (wide(2)?, net.Server.new(net.ServerDesc { fields: 1 }), shop())
+        p.zones.keeper.hear(1, Word { say: .Give, uid: 5, epoch: 2, record: packed(10.0, 0.0, 1, []), waited })
+        let c = net.Client.new(net.ClientDesc {})
+        let me = Foot {}
+        World.tick(mut p, mut s, mut store, 1)
+        // A cheat, whose client has a hundred inputs ready and sends two more each tick.
+        for t in 2..62u32 {
+            s.tick = t
+            for _ in 0..(if t == 2 { 60u64 } else { 2u64 }) { c.drive(mut me, 5, 1) }
+            assert s.hear(5, c.report())
+            World.tick(mut p, mut s, mut store, t)
+            let _ = c.read(s.snapshot(5))
+        }
+        let went = p.game.who[0].1 - 10.0
+        assert went <= 60.0 + std.num.min(waited, 20).to_f32() && went >= 58.0 + std.num.min(waited, 20).to_f32()
+    }
+}
+fn read_by(p: Province<Dots>, d: [u8]) -> Option<Ticket> { Ticket.read(d, p.zones.key, p.zones.me, p.zones.seconds) }
+test "tickets: forged, for another zone, late" {
+    let (a, b) = (wide(1)?, wide(2)?)
+    a.zones.seconds = 1000
+    b.zones.seconds = 1000
+    let t = a.zones.ticket_for(5, 2, 3)[1..1 + TICKET_LEN].to_vec()
+    assert read_by(b, t) is .Some(_) && read_by(a, t) is .None
+    for i in 0..t.len() { for bit in 0..8u32 {
+        let f = t.clone()
+        f[i] = f[i] ^ ([1u8, 2u8, 4u8, 8u8, 16u8, 32u8, 64u8, 128u8][bit.to_u64()])
+        assert read_by(b, f) is .None
+    } }
+    for n in 0..t.len() { assert read_by(b, t[0..n]) is .None }
+    b.zones.seconds = 1120
+    assert read_by(b, t) is .Some(_)
+    b.zones.seconds = 1121
+    assert read_by(b, t) is .None
+    // The clock of the zone that made it goes two minutes ahead of ours: good for four.
+    b.zones.seconds = 880
+    assert read_by(b, t) is .Some(_)
+    b.zones.seconds = 879
+    assert read_by(b, t) is .None
+}
+test "a ticket works once, also after its player has left" {
+    let (a, b, s, store) = (wide(1)?, wide(2)?, net.Server.new(net.ServerDesc { fields: 1 }), shop())
+    let t = a.zones.ticket_for(5, 2, 2)[1..1 + TICKET_LEN].to_vec()
+    // Made in the same second for the same player, and yet another one.
+    let other = a.zones.ticket_for(5, 2, 2)[1..1 + TICKET_LEN].to_vec()
+    b.zones.keeper.hear(1, Word { say: .Give, uid: 5, epoch: 2, record: packed(10.0, 0.0, 0, b"gold") })
+    World.tick(mut b, mut s, mut store, 1)
+    assert World.admit(mut b, mut store, Login { extra: t.clone() }) is .Ok(_)
+    World.enter(mut b, mut s, mut store, 5)
+    assert b.playing.contains(5)
+    World.leave(mut b, mut s, mut store, 5)
+    // Anybody who has a copy of these 41 bytes, until they are void anyway; the list of used ones is emptied then.
+    for t2 in 0..300u64 {
+        assert World.admit(mut b, mut store, Login { extra: t.clone() }) is .Err(_)
+        if t2 == 5 { assert World.admit(mut b, mut store, Login { extra: other.clone() }) is .Ok(_) }
+        b.zones.seconds += 1
+        b.now += 1000
+        World.tick(mut b, mut s, mut store, (t2 + 2).to_u32())
+    }
+    assert b.zones.spent.len() == 0
+}
+test "who is sent away is out of every zone, and no ticket brings them back" {
+    let (a, b, s, z, store) = (wide(1)?, wide(2)?, net.Server.new(net.ServerDesc { fields: 1 }), net.Server.new(net.ServerDesc { fields: 1 }), shop())
+    assert meet(mut a.zones, mut b.zones, 0, [5u8; 32], [5u8; 32]) && carry(mut a.zones, mut b.zones, 0)
+    // They play in A and watch in B, from where the game sends them away.
+    assert World.admit(mut a, mut store, Login { extra: [5] }) is .Ok(_)
+    World.enter(mut a, mut s, mut store, 5)
+    let (t, back) = (a.zones.ticket_for(5, 2, 2)[1..1 + TICKET_LEN].to_vec(), a.zones.ticket_for(5, 1, 1)[1..1 + TICKET_LEN].to_vec())
+    assert World.admit(mut b, mut store, Login { extra: t }) is .Ok(_)
+    World.enter(mut b, mut z, mut store, 5)
+    let more = a.zones.ticket_for(5, 2, 2)[1..1 + TICKET_LEN].to_vec()
+    b.zones.send_away(5, 600)
+    for k in 1..3u32 {
+        World.tick(mut b, mut z, mut store, k)
+        World.tick(mut a, mut s, mut store, k)
+        assert carry(mut a.zones, mut b.zones, 0)
+    }
+    assert a.drops == [5u32] && b.drops == [5u32]
+    assert !a.playing.contains(5) && !a.zones.keeper.clients.contains(5) && !b.zones.keeper.clients.contains(5)
+    assert a.zones.keeper.here(5)
+    for p in [back, more] { assert World.admit(mut a, mut store, Login { extra: p.clone() }) is .Err(_) && World.admit(mut b, mut store, Login { extra: p.clone() }) is .Err(_) }
+    assert World.admit(mut a, mut store, Login { extra: [5] }) is .Err(_)
+    assert World.admit(mut a, mut store, Login { extra: [6] }) is .Ok(_)
+    // A zone that was down learns of it when it is back.
+    let again = wide(2)?
+    a.zones.cut(2)
+    assert meet(mut a.zones, mut again.zones, 0, [6u8; 32], [6u8; 32]) && carry(mut a.zones, mut again.zones, 0)
+    assert again.zones.is_away(5)
+    a.zones.seconds += 601
+    assert World.admit(mut a, mut store, Login { extra: [5] }) is .Ok(_)
+}

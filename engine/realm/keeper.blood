@@ -24,7 +24,8 @@ namespace realm
     Got
 }
 /// What zones say to each other about one player.
-pub struct Word { pub say: Say, pub uid: u32, pub epoch: u32, pub record: Vec<u8> = [] }
+/// `waited`: with `Give`, for how many ticks nobody has moved them.
+pub struct Word { pub say: Say, pub uid: u32, pub epoch: u32, pub record: Vec<u8> = [], pub waited: u8 = 0 }
 /// Largest record of a player.
 pub const MAX_RECORD: u64 = 262144
 /// Nobody moves this often. Beyond it a zone that talks nonsense could make another one count too far.
@@ -68,6 +69,8 @@ priv struct BookRow {
     record: Vec<u8>
     /// The write that brought this epoch and place.
     moved: u64 = 0
+    /// `Keeper.now` at that time; rows from the store have `moved` 0, and are older.
+    since: u64 = 0
 }
 @derive(Copy) priv struct Seat { uid: u32, to: u8, since: u64 = 0, ready: bool = false, refused: bool = false }
 @derive(Copy) priv struct Expected { uid: u32, epoch: u32, from: u8 }
@@ -100,7 +103,7 @@ pub struct Keeper {
     pub writes: Vec<BookWrite> = []
     pub out: Vec<(u8, Word)> = []
     /// Who has just come from another zone, to be put into the world.
-    pub arrived: Vec<u32> = []
+    pub arrived: Vec<(u32, u8)> = []
 }
 pub fn Keeper.new(me: u8) -> Keeper { Keeper { me, tallies: Map.new<u8, Passed>(), rows: Map.new<u32, BookRow>(), clients: Set.new<u32>() } }
 
@@ -137,7 +140,7 @@ fn Keeper.count_one(mut k: Keeper, zone: u8, more: Passed) -> (u32, Vec<u8>) {
 /// One write: the player's row and, when they moved, the tallies it changes. `from`: who gave them, for an arrival.
 fn Keeper.place_row(mut k: Keeper, uid: u32, epoch: u32, place: Place, record: [u8], from: u8) {
     k.count += 1
-    let r = BookRow { epoch, place, record: record.to_vec(), moved: k.count }
+    let r = BookRow { epoch, place, record: record.to_vec(), moved: k.count, since: k.now }
     let rows: Vec<(u32, Vec<u8>)> = [(uid, row_bytes(r))]
     // Whom we gave away has arrived there if they say so, and also if somebody hands them back to us first.
     if k.place(uid) is .Some(.Given(z)) { rows.push(k.count_one(z, Passed { sure: 1 })) }
@@ -218,7 +221,7 @@ pub fn Keeper.post(mut k: Keeper, uid: u32, to: u8, record: [u8]) -> bool {
 fn Keeper.offer(mut k: Keeper, uid: u32) {
     let .Some(r) = k.rows.get_view(uid) else { return }
     let .Given(to) = r.place else { return }
-    if r.moved <= k.disk { k.out.push((to, Word { say: .Give, uid, epoch: r.epoch, record: r.record.clone() })) }
+    if r.moved <= k.disk { k.out.push((to, Word { say: .Give, uid, epoch: r.epoch, record: r.record.clone(), waited: if r.moved == 0 { 255 } else { std.num.min(k.now - r.since, 255).to_u8() } })) }
 }
 /// Every write up to `n` is safe from now on.
 pub fn Keeper.on_disk(mut k: Keeper, n: u64) {
@@ -277,7 +280,7 @@ pub fn Keeper.hear(mut k: Keeper, from: u8, w: Word) {
             if have < w.epoch {
                 k.place_row(w.uid, w.epoch, .Here, w.record, from)
                 k.guests.retain({ g => g.uid != w.uid || g.epoch > w.epoch })
-                k.arrived.push(w.uid)
+                k.arrived.push((w.uid, w.waited))
             }
             // Answered even if they have moved on since. Our newest row covers what came before it.
             let n = if k.rows.get_view(w.uid) is .Some(r) { r.moved } else { 0 }
@@ -319,18 +322,20 @@ pub fn Keeper.exit(mut k: Keeper, uid: u32) {
 pub fn Keeper.expected(k: Keeper, uid: u32) -> bool { k.guests.any({ g => g.uid == uid }) }
 
 pub fn Word.write(w: Word) -> Vec<u8> {
-    let b = std.bytes.Bytes.with_capacity(w.record.len() + 9)
+    let b = std.bytes.Bytes.with_capacity(w.record.len() + 10)
     b.push_byte(match w.say { .Ask => 0, .Ready => 1, .No => 2, .Never => 3, .Give => 4, .Got => 5 })
     b.push_u32_le(w.uid)
     b.push_u32_le(w.epoch)
+    if w.say == .Give { b.push_byte(w.waited) }
     b.push_bytes(w.record)
     std.bytes.Bytes.into_vec(move b)
 }
 pub fn Word.read(d: [u8]) -> Option<Word> {
-    if d.len() < 9 || d[0] > 5 || d.len() > MAX_RECORD + 9 || d[0] != 4 && d.len() != 9 { return .None }
+    if d.len() < 9 || d[0] > 5 || d.len() > MAX_RECORD + 10 || (d[0] == 4) != (d.len() > 9) { return .None }
     let say: Say = match d[0] { 0 => .Ask, 1 => .Ready, 2 => .No, 3 => .Never, 4 => .Give, _ => .Got }
     let uid = std.bytes.load_u32_le(d, 1)
     let epoch = std.bytes.load_u32_le(d, 5)
     if uid == 0 || uid >= TALLIES || epoch == 0 || epoch > MAX_EPOCH { return .None }
-    .Some(Word { say, uid, epoch, record: d[9..].to_vec() })
+    if say != .Give { return .Some(Word { say, uid, epoch }) }
+    .Some(Word { say, uid, epoch, record: d[10..].to_vec(), waited: d[9] })
 }

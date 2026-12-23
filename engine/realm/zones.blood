@@ -29,8 +29,8 @@ pub struct Zone {
 ///
 ///   key  realm.key
 ///   desk 1
-///   zone 1 north  -512 -512 0 0  play=ws://127.0.0.1:47900 link=127.0.0.1:48900
-///   zone 7 cave   apart          play=ws://127.0.0.1:47906 link=127.0.0.1:48906
+///   zone 1 north  -512 -512 0 0  play=udp://127.0.0.1:24700 link=127.0.0.1:24800
+///   zone 7 cave   apart          play=udp://127.0.0.1:24706 link=127.0.0.1:24806
 pub struct Chart {
     pub zones: Vec<Zone> = []
     pub key_file: str = ""
@@ -81,6 +81,23 @@ pub fn Chart.parse(text: str) -> Chart fails { BadChart } {
     if c.find(c.desk) is .None { fail BadChart { line: n, why: "`desk` must name one of the zones" } }
     c
 }
+/// Where the other zones reach one: an address in numbers and a port. Only from there may a zone call.
+fn link_of(at: str) -> Option<(u64, u16)> {
+    let parts = at.split(":")
+    if parts.len() != 2 { return .None }
+    let port = std.num.parse_u64(parts[1]) ?? 0
+    if port == 0 || port > 65535 { return .None }
+    let host = if parts[0] == "localhost" || parts[0].starts_with("127.") { "127.0.0.1" } else { parts[0].clone() }
+    let .Some(a) = ws.address(host) else { return .None }
+    .Some((a, port.to_u16()))
+}
+/// Whether real processes can run by it.
+pub fn Chart.check_links(c: Chart) fails { BadChart } {
+    for z in c.zones {
+        if link_of(z.link) is .None { fail BadChart { line: 0, why: "${z.name} needs link=ADDRESS:PORT, where the other zones reach it, in numbers such as 10.0.0.2:24800" } }
+        if port_of(z.play) == 0 { fail BadChart { line: 0, why: "${z.name} needs play=udp://ADDRESS:PORT, where players reach it" } }
+    }
+}
 pub fn Chart.find(c: Chart, id: u8) -> Option<u64> { c.zones.find_index({ z => z.id == id }) }
 pub fn Chart.area(c: Chart, id: u8) -> Option<Area> { if c.find(id) is .Some(i) { c.zones[i].area } else { .None } }
 /// The zone a point lies in.
@@ -104,8 +121,8 @@ fn same(a: [u8], b: [u8]) -> bool {
     d == 0
 }
 
-/// Lets a client into a zone without a login. It is for one player, one zone and a short time.
-@derive(Copy) pub struct Ticket { pub uid: u32, pub epoch: u32, pub zone: u8, pub made: u64 }
+/// Lets a client into a zone without a login. It is for one player, one zone and a short time, and works once: no two have the same `serial`.
+@derive(Copy) pub struct Ticket { pub uid: u32, pub epoch: u32, pub zone: u8, pub made: u64, pub serial: u32 = 0 }
 pub const TICKET_LEN: u64 = 41
 /// Seconds a ticket is good, and by how much the clocks of two machines may differ.
 const TICKET_LIFE: u64 = 120
@@ -116,7 +133,7 @@ pub fn Ticket.write(t: Ticket, key: RealmKey) -> Vec<u8> {
     b.push_u32_le(t.uid)
     b.push_u32_le(t.epoch)
     b.push_u64_le(t.made)
-    b.push_bytes([0u8, 0u8, 0u8, 0u8])
+    b.push_u32_le(t.serial)
     let mac = std.hash.blake3_keyed(key.tickets, b)
     b.push_bytes(mac[0..16])
     std.bytes.Bytes.into_vec(move b)
@@ -128,7 +145,7 @@ pub fn Ticket.read(d: [u8], key: RealmKey, me: u8, now: u64) -> Option<Ticket> {
     if !Ticket.looks(d) { return .None }
     let mac = std.hash.blake3_keyed(key.tickets, d[0..25])
     if !same(mac[0..16], d[25..41]) { return .None }
-    let t = Ticket { zone: d[4], uid: std.bytes.load_u32_le(d, 5), epoch: std.bytes.load_u32_le(d, 9), made: std.bytes.load_u64_le(d, 13) }
+    let t = Ticket { zone: d[4], uid: std.bytes.load_u32_le(d, 5), epoch: std.bytes.load_u32_le(d, 9), made: std.bytes.load_u64_le(d, 13), serial: std.bytes.load_u32_le(d, 21) }
     if t.zone != me || t.uid == 0 || t.made > now + TICKET_LIFE || now > t.made && now - t.made > TICKET_LIFE { return .None }
     .Some(t)
 }
@@ -182,6 +199,10 @@ const SAY_WORD: u8 = 3
 const SAY_VIEW: u8 = 4
 const SAY_SEEN: u8 = 5
 const SAY_DEED: u8 = 6
+const SAY_AWAY: u8 = 7
+/// Ticks at most that somebody catches up after a border, for then their client stands still; and in which they have to do it.
+const CATCH_UP: u32 = 20
+const CATCH_UP_IN: u32 = 60
 /// Milliseconds without a sign of life after which a road counts as closed.
 pub const ROAD_SILENCE: u64 = 3000
 
@@ -246,6 +267,13 @@ pub struct Zones {
     pub drops: Vec<u32> = []
     /// Who wants over a border and was held up there, and when last: they come before those who only stand near it.
     pressing: Map<u32, u32>
+    /// Ticks that people who came over a border missed, and until when they may catch up.
+    missed: Map<u32, (u32, u32)>
+    /// Tickets that were used, with the second they were made in; and how many we made.
+    spent: Map<u64, u64>
+    tickets: u32 = 0
+    /// Who was sent away, and until which second.
+    away: Map<u32, u64>
     /// Who has been told to go where, wherever that is.
     travels: Vec<Travel> = []
     /// Seconds since 1970, for tickets. Set it before `finish`.
@@ -256,7 +284,7 @@ pub fn Zones.new(d: ZonesDesc, move chart: Chart, me: u8, move key: RealmKey) ->
     let desc = ZonesDesc { fields: std.num.clamp(d.fields, 1, 29), hold: d.hold.max(0.5), early: d.early.max(d.hold), ..d }
     let mine = chart.area(me)
     let others = chart.zones.clone()
-    let z = Zones { desc, chart, me, keeper: Keeper.new(me), key, strays: Map.new<u32, u32>(), pressing: Map.new<u32, u32>() }
+    let z = Zones { desc, chart, me, keeper: Keeper.new(me), key, strays: Map.new<u32, u32>(), pressing: Map.new<u32, u32>(), missed: Map.new<u32, (u32, u32)>(), spent: Map.new<u64, u64>(), away: Map.new<u32, u64>() }
     for o in others {
         if o.id == me { continue }
         z.roads.push(Road { them: o.id })
@@ -322,6 +350,7 @@ pub fn Zones.hear(mut z: Zones, now: u64, zone: u8, d: [u8]) -> bool {
         z.roads[i].heard = now
         z.news.push("the road to ${z.name_of(zone)} is open")
         z.keeper.retry()
+        for uid in z.away.keys() { if z.is_away(uid) { z.out.push((zone, away_word(uid, (z.away.lookup(uid) ?? 0) - z.seconds), true)) } }
         return true
     }
     // Views may overtake the tally.
@@ -330,7 +359,10 @@ pub fn Zones.hear(mut z: Zones, now: u64, zone: u8, d: [u8]) -> bool {
     if d[0] == SAY_WORD {
         let .Some(w) = Word.read(d[1..]) else { return false }
         z.keeper.hear(zone, w)
-    } else if d[0] == SAY_ALIVE { return d.len() == 1 } else if d[0] == SAY_VIEW {
+    } else if d[0] == SAY_ALIVE { return d.len() == 1 } else if d[0] == SAY_AWAY {
+        if d.len() != 9 { return false }
+        z.shut_out(std.bytes.load_u32_le(d, 1), std.bytes.load_u32_le(d, 5).to_u64())
+    } else if d[0] == SAY_VIEW {
         if z.mirrors.find_index({ m => m.zone == zone }) is .Some(k) { let _ = z.mirrors[k].theirs.read(d[1..]) }
     } else if d[0] == SAY_SEEN {
         if z.mirrors.find_index({ m => m.zone == zone }) is .Some(k) { let _ = z.mirrors[k].ours.hear(1, d[1..]) }
@@ -397,6 +429,8 @@ pub fn Zones.finish(mut z: Zones, now: u64, mut s: net.Server) {
     if now >= z.next_retry {
         z.next_retry = now + 1000
         for uid in z.pressing.keys() { if (z.pressing.lookup(uid) ?? 0) + 2 < z.tick { let _ = z.pressing.remove(uid) } }
+        for k in z.spent.keys() { if z.seconds > (z.spent.lookup(k) ?? 0) + TICKET_LIFE { let _ = z.spent.remove(k) } }
+        for uid in z.away.keys() { if !z.is_away(uid) { let _ = z.away.remove(uid) } }
         z.keeper.retry()
         // Clients of people near a border who have not arrived there yet get a new ticket.
         for q in z.keeper.waiting() { z.ticket(q.0, q.1) }
@@ -464,14 +498,54 @@ fn Zones.ticket(mut z: Zones, uid: u32, to: u8) {
 /// the desk may know only where they went long ago, and every zone on the way since then would have to be there to pass them on.
 pub fn Zones.come_back(mut z: Zones, uid: u32) { if z.keeper.here(uid) && z.keeper.clients.contains(uid) { z.tell.push((uid, CALL_TICKET, z.ticket_for(uid, z.me, z.keeper.epoch(uid)))) } }
 /// What `CALL_TICKET` carries: the zone, the ticket and where to go with it, natively and after a space from pages.
-pub fn Zones.ticket_for(z: Zones, uid: u32, to: u8, epoch: u32) -> Vec<u8> {
+pub fn Zones.ticket_for(mut z: Zones, uid: u32, to: u8, epoch: u32) -> Vec<u8> {
+    z.tickets += 1
     let b: Vec<u8> = [to]
-    for x in (Ticket { uid, epoch, zone: to, made: z.seconds }).write(z.key) { b.push(x) }
+    for x in (Ticket { uid, epoch, zone: to, made: z.seconds, serial: z.me.to_u32() << 24 | z.tickets & 0xffffff }).write(z.key) { b.push(x) }
     if z.chart.find(to) is .Some(i) { for x in std.bytes.of_str("${z.chart.zones[i].play} ${z.chart.zones[i].web}".trim()) { b.push(x) } }
     b
 }
-/// Reads a hello that is a ticket for us.
-pub fn Zones.admit(z: Zones, hello: [u8]) -> Option<Ticket> { Ticket.read(hello, z.key, z.me, z.seconds) }
+/// Reads a hello that is a ticket for us. It counts once.
+pub fn Zones.admit(mut z: Zones, hello: [u8]) -> Option<Ticket> {
+    let .Some(t) = Ticket.read(hello, z.key, z.me, z.seconds) else { return .None }
+    let mark = std.bytes.load_u64_le(hello, TICKET_LEN - 16)
+    if z.spent.contains(mark) || z.is_away(t.uid) { return .None }
+    z.spent.insert(mark, t.made)
+    .Some(t)
+}
+/// Sends somebody away from the whole world for so many seconds, and at least until every ticket they may have is void: their sessions end in
+/// all zones, their place and record stay. Zones that are down hear of it when they are back. Whom to keep out for longer, `Land.login` decides.
+pub fn Zones.send_away(mut z: Zones, uid: u32, seconds: u64) {
+    if uid == 0 || uid >= FIRST_THING { return }
+    let s = std.num.clamp(seconds, 2 * TICKET_LIFE, 0xffffffff)
+    z.shut_out(uid, s)
+    for r in z.roads { if r.open { z.out.push((r.them, away_word(uid, s), true)) } }
+}
+fn away_word(uid: u32, seconds: u64) -> Vec<u8> {
+    let b = std.bytes.Bytes.new()
+    b.push_byte(SAY_AWAY)
+    b.push_u32_le(uid)
+    b.push_u32_le(std.num.min(seconds, 0xffffffff).to_u32())
+    std.bytes.Bytes.into_vec(move b)
+}
+fn Zones.shut_out(mut z: Zones, uid: u32, seconds: u64) {
+    z.away.insert(uid, std.num.max(z.seconds + seconds, z.away.lookup(uid) ?? 0))
+    z.drops.push(uid)
+}
+/// Whether they have been sent away, and may not come back yet.
+pub fn Zones.is_away(z: Zones, uid: u32) -> bool { (z.away.lookup(uid) ?? 0) > z.seconds }
+/// How many of a player's inputs to take in this tick: one. After a border it is two while they catch up, for as many ticks as they were in
+/// nobody's hands and no more, so that sending more inputs makes nobody faster.
+pub fn Zones.inputs_due(mut z: Zones, mut s: net.Server, uid: u32) -> u64 {
+    let .Some(c) = z.missed.lookup(uid) else { return 1 }
+    if c.0 == 0 || z.tick > c.1 {
+        let _ = z.missed.remove(uid)
+        return 1
+    }
+    if behind(mut s, uid) < 2 { return 1 }
+    z.missed.insert(uid, (c.0 - 1, c.1))
+    2
+}
 
 /// Once a tick for everybody who plays here, with their new place. Prepares the way into the zones nearby and says when to take it.
 pub fn Zones.walk(mut z: Zones, uid: u32, x: f32, y: f32) -> Step {
@@ -574,7 +648,10 @@ pub fn Zones.save_both(mut z: Zones, a: Traveller, b: Traveller) -> bool { z.kee
 /// Who has come since the last call. Put them into the world; tell their client `yours`.
 pub fn Zones.arrivals(mut z: Zones) -> Vec<Traveller> {
     let out: Vec<Traveller> = []
-    for uid in std.mem.take(mut z.keeper.arrived) { if z.wake(uid) is .Some(t) { out.push(t) } }
+    for a in std.mem.take(mut z.keeper.arrived) { if z.wake(a.0) is .Some(t) {
+        z.missed.insert(a.0, (std.num.min(a.1.to_u32(), CATCH_UP), z.tick + CATCH_UP_IN))
+        out.push(t)
+    } }
     out
 }
 /// Somebody who is here, as last saved.
@@ -586,6 +663,7 @@ pub fn Zones.wake(mut z: Zones, uid: u32) -> Option<Traveller> {
 /// Who has stopped playing here: gives back the seats held for them elsewhere.
 pub fn Zones.rest(mut z: Zones, uid: u32) {
     z.travels.retain({ t => t.uid != uid })
+    let _ = z.missed.remove(uid)
     for s in z.keeper.asks.clone() { if s.uid == uid { z.keeper.withdraw(uid, s.to) } }
 }
 /// What `CALL_YOURS` carries: this zone decides about them since `tick` of its `net.Server`.
@@ -765,8 +843,8 @@ pub fn used(mut s: net.Server, uid: u32) -> u32 {
     let i = s.viewer(uid)
     s.viewers[i].used
 }
-/// How many of their inputs wait. More than one or two after they have come: do several in a tick until they have caught up.
-pub fn behind(mut s: net.Server, uid: u32) -> u64 {
+/// How many of their inputs wait.
+fn behind(mut s: net.Server, uid: u32) -> u64 {
     let i = s.viewer(uid)
     s.viewers[i].inputs.len()
 }

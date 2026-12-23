@@ -6,7 +6,13 @@ const CALL_ROAD: u16 = 2
 /// How long a caller may take to prove who they are, and how often a closed road is tried again.
 const PROVE_MS: u64 = 2000
 const DIAL_MS: u64 = 1000
+/// Connections that have not proven anything: when one more comes, the oldest goes. A zone is done within a moment.
+const KNOCKS: u64 = 64
+/// Messages a caller may need until they have a session.
+const SAYS: u32 = 8
 
+/// A connection that has not proven to be a zone, and how much it has said.
+@derive(Copy) priv struct Knock { id: u64, since: u64, said: u32 = 0 }
 /// Somebody who called us. `zone` is 0 until they have proven to be one.
 priv struct Caller { id: u64, session: net.Session, zone: u8 = 0, meeting: Meeting, since: u64 }
 /// A zone we call, again and again.
@@ -20,6 +26,9 @@ pub struct Links {
     porter: net.Porter
     key: RealmKey
     me: u8
+    /// Where zones may call from.
+    doors: Vec<u64> = []
+    knocks: Vec<Knock> = []
     callers: Vec<Caller> = []
     dialled: Vec<Dialled> = []
     events: Vec<ws.Event> = []
@@ -37,10 +46,13 @@ fn port_of(at: str) -> u16 {
 }
 pub fn Links.open(z: Zones) -> Links needs { std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Dns, std.os.Libc } fails { std.sys.IoError, std.os.Errno } {
     let at = if z.chart.find(z.me) is .Some(i) { z.chart.zones[i].link.clone() } else { "" }
-    let home = at.starts_with("127.") || at.starts_with("localhost")
-    let server = ws.Server.open(ws.ServerDesc { port: port_of(at), lan: !home, udp: false, connections: 512, per_address: 512, greeting: 64, max_waiting: 40 * MAX_RECORD })?
+    let .Some(place) = link_of(at) else { fail std.sys.IoError { kind: .Invalid, path: "link=$at" } }
+    // Only this machine can reach a zone whose link is 127.0.0.1.
+    let home = place.0 == ws.LOOPBACK
+    let server = ws.Server.open(ws.ServerDesc { port: place.1, lan: !home, udp: false, connections: 512, per_address: 512, greeting: KNOCKS, greet_ms: PROVE_MS, bye_ms: 500, max_waiting: 40 * MAX_RECORD })?
     let secret = z.key.links
     let l = Links { server, porter: net.Porter.new(net.PorterDesc { game: LINK_GAME, version: ROAD_VERSION.to_u32(), half_open: 64, limits: ROAD }, secret, dice()?), key: z.key, me: z.me }
+    for o in z.chart.zones { if o.id > z.me { if link_of(o.link) is .Some(p) { l.doors.push(p.0) } } }
     for o in z.chart.zones { if o.id < z.me {
         l.dialled.push(Dialled { zone: o.id, url: "ws://${o.link}", socket: ws.Client.dial("ws://127.0.0.1:0"), session: net.Session.dial(net.ServerKey.of(secret), LINK_GAME, 0, [], [0u8; 32], 0) })
     } }
@@ -62,13 +74,15 @@ pub fn Links.pump(mut l: Links, mut z: Zones, now: u64) needs { std.sys.Net, std
         match move e {
             .Message { id, data } => l.heard(mut z, now, id, data)?
             .Closed { id, .. } => l.lose(mut z, id)
+            .Opened(id) => l.knock(mut z, now, id)
             _ => ()
         }
     }
     // Who does not say who they are has no business here.
     let dead: Vec<u64> = []
+    for k in l.knocks { if now > k.since + PROVE_MS { dead.push(k.id) } }
     for c in l.callers {
-        if c.zone == 0 && now > c.since + PROVE_MS { dead.push(c.id) }
+        if c.zone == 0 && c.since == 0 { dead.push(c.id) }
         // Silent for so long that the road was closed: they call again.
         if c.zone != 0 && !z.stands(c.zone) { dead.push(c.id) }
     }
@@ -78,9 +92,34 @@ pub fn Links.pump(mut l: Links, mut z: Zones, now: u64) needs { std.sys.Net, std
     }
     for i in 0..l.dialled.len() { l.call(mut z, now, i)? }
 }
+/// Somebody has connected. Zones call from the addresses in the map; nobody else gets as far as a handshake.
+fn Links.knock(mut l: Links, mut z: Zones, now: u64, id: u64) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    if !l.doors.contains(l.server.address_of(id)) {
+        l.strangers += 1
+        l.server.close(id, 4002, "not one of us")
+        l.tell_of(mut z, now, "somebody connected from an address that is no zone's in the map")
+        return
+    }
+    if l.knocks.len() >= KNOCKS {
+        let old = l.knocks[0].id
+        l.strangers += 1
+        l.server.close(old, 4001, "call again")
+        l.lose(mut z, old)
+    }
+    l.knocks.push(Knock { id, since: now })
+}
 fn Links.caller(l: Links, id: u64) -> Option<u64> { l.callers.find_index({ c => c.id == id }) }
 fn Links.heard(mut l: Links, mut z: Zones, now: u64, id: u64, data: [u8]) needs { std.sys.Clock, std.sys.Random, std.os.Libc } fails { std.os.Errno } {
     let .Some(i) = l.caller(id) else {
+        // Closed a moment ago, and still talking.
+        let .Some(k) = l.knocks.find_index({ q => q.id == id }) else { return }
+        l.knocks[k].said += 1
+        if l.knocks[k].said > SAYS {
+            l.strangers += 1
+            l.server.close(id, 4002, "not one of us")
+            l.lose(mut z, id)
+            return
+        }
         match move l.porter.answer(now, id, data) {
             .Reply(b) => { let _ = l.server.send(id, b) }
             .Welcome { session, .. } => {
@@ -92,6 +131,7 @@ fn Links.heard(mut l: Links, mut z: Zones, now: u64, id: u64, data: [u8]) needs 
             .Drop => {
                 l.strangers += 1
                 l.server.close(id, 4002, "not one of us")
+                l.lose(mut z, id)
             }
         }
         return
@@ -114,6 +154,7 @@ fn Links.heard(mut l: Links, mut z: Zones, now: u64, id: u64, data: [u8]) needs 
                 c.since = 0
             } }
             l.callers[i].zone = w.0
+            l.knocks.retain({ k => k.id != id })
             let _ = l.callers[i].session.tell(CALL_LINK, w.1, true)
         }
     }
@@ -128,6 +169,7 @@ fn Links.tell_of(mut l: Links, mut z: Zones, now: u64, move what: str) {
     z.news.push(what)
 }
 fn Links.lose(mut l: Links, mut z: Zones, id: u64) {
+    l.knocks.retain({ k => k.id != id })
     let .Some(i) = l.caller(id) else { return }
     if l.callers[i].zone != 0 { z.cut(l.callers[i].zone) }
     let _ = l.callers.swap_remove(i) catch { std.NotFound { .. } => return }
