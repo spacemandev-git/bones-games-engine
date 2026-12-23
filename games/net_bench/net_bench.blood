@@ -1,0 +1,91 @@
+/// `net_bench PLAYERS THINGS SIDE [CROWDED] [TICKS]`: a world SIDE metres wide where everybody walks and a third of the
+/// other things move each tick. CROWDED of the players share one square of 40 metres. Packets take two ticks each way.
+namespace net_bench
+
+const DELAY: u64 = 2
+struct Walk { x: f32, z: f32, a: f32 }
+struct World { s: net.Server, r: net.Rng, walks: Vec<Walk>, players: u32, crowded: u32, things: u32, clients: Vec<net.Client>, down: Vec<Vec<Vec<u8>>> = [], up: Vec<Vec<Vec<u8>>> = [] }
+
+fn World.new(players: u32, things: u32, side: f32, crowded: u32) -> World {
+    let w = World { s: net.Server.new(net.ServerDesc { fields: 8, radius: 60.0, budget: 1000 }), r: net.Rng { state: 77 }, walks: [], players, crowded, things, clients: [] }
+    for id in 1..=things {
+        let wide = if id <= crowded { 40.0f32 } else { side }
+        w.walks.push(Walk { x: (w.r.unit() - 0.5) * wide, z: (w.r.unit() - 0.5) * wide, a: w.r.unit() * 6.28 })
+        w.put(id)
+    }
+    for _ in 0..players { w.clients.push(net.Client.new(net.ClientDesc {})) }
+    w
+}
+fn World.put(mut w: World, id: u32) {
+    let p = w.walks[id.to_u64() - 1]
+    let owner = if id <= w.players { id } else { 0 }
+    let n = id.to_i32()
+    w.s.put(id, (id & 3).to_u8(), owner, p.x, p.z, [net.quant(p.x, 0.01), 0, net.quant(p.z, 0.01), net.quant(p.a, 0.02), 100, 3, n * 79, n * 1047])
+    if owner != 0 { w.s.look(id, p.x, p.z) }
+}
+/// Everybody walks on at 4 m/s and 20 ticks a second.
+fn World.walk(mut w: World) {
+    w.s.tick += 1
+    for id in 1..=w.things {
+        if id > w.players && (id + w.s.tick) % 3 != 0 { continue }
+        let i = id.to_u64() - 1
+        w.walks[i].a += (w.r.unit() - 0.5) * 0.3
+        let (dx, dz) = (w.walks[i].a.cos() * 0.2, w.walks[i].a.sin() * 0.2)
+        w.walks[i].x += dx
+        w.walks[i].z += dz
+        if id <= w.crowded && (w.walks[i].x.abs() > 20.0 || w.walks[i].z.abs() > 20.0) {
+            w.walks[i].x -= dx * 2.0
+            w.walks[i].z -= dz * 2.0
+            w.walks[i].a += 3.0
+        }
+        w.put(id)
+    }
+}
+fn now() -> i64 { std.perf.now_ns().to_i64() }
+fn arg(a: [str], i: u64, other: u64) -> u64 { if i < a.len() { std.num.parse_u64(a[i]) ?? other } else { other } }
+
+fn main() {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let a = std.os.args()
+        let players = arg(a, 0, 1000).to_u32()
+        let things = arg(a, 1, 50000).to_u32()
+        let side = arg(a, 2, 3000).to_f32()
+        let crowded = arg(a, 3, 0).to_u32()
+        let ticks = arg(a, 4, 40)
+        let w = World.new(players, things, side, crowded)
+        let (walk, hear, snap, read, show, bytes, shown): (i64, i64, i64, i64, i64, u64, u64) = (0, 0, 0, 0, 0, 0, 0)
+        let warm: u64 = 20
+        for t in 0..warm + ticks {
+            let on = t >= warm
+            let t0 = now()
+            w.walk()
+            let t1 = now()
+            if w.up.len() >= DELAY { for i in 0..w.players.to_u64() { let _ = w.s.hear(i.to_u32() + 1, w.up[t - DELAY][i]) } }
+            let t2 = now()
+            let out: Vec<Vec<u8>> = []
+            for uid in 1..=w.players { out.push(w.s.snapshot(uid)) }
+            let t3 = now()
+            for d in out { if on { bytes += d.len() } }
+            w.down.push(move out)
+            // The players' side: one of them is timed, the last of the crowd or of all.
+            let reports: Vec<Vec<u8>> = []
+            if t >= DELAY { for i in 0..w.players.to_u64() { let _ = w.clients[i].read(w.down[t - DELAY][i]) } }
+            let t4 = now()
+            for c in w.clients { reports.push(c.report()) }
+            w.up.push(move reports)
+            let t5 = now()
+            w.clients[0].advance(1.0)
+            for p in w.clients[0].present() { if w.clients[0].sample(p.0) is .Some(_) { if on { shown += 1 } } }
+            let t6 = now()
+            if on {
+                walk += t1 - t0
+                hear += t2 - t1
+                snap += t3 - t2
+                read += t4 - t3
+                show += t6 - t5
+            }
+        }
+        let k = ticks.to_i64() * 1000
+        let _ = try { std.sys.Stdio.write_out(std.bytes.of_str("$players players ($crowded in a square), $things things, ${side.to_u64()} m: put ${walk / k} us, hear ${hear / k} us, snapshots ${snap / k} us a tick; ${bytes / ticks / players.to_u64()} bytes each; a client reads in ${read / k / players.to_i64()} us, shows ${shown / ticks} in ${show / k} us\n"))? } catch { std.sys.IoError { .. } => () }
+    }
+}
