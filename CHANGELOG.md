@@ -283,6 +283,7 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - Windmill Village: the child you play is low-poly, `rambler` of `cast`: a face you can read from afar, and a scarf that flies.
 
 ### Fixed
+- `cast`: a tank top, or a closed `vest` that reaches up to the neck, lies on the shoulders and closes at neck and armholes. It stood off like a board.
 - `fluid`: no more fine stripes in liquids along the edges of the picture.
 - Crown Hill: behind the title the village screen shows the crown, and the camera stands at its place from the first picture.
 - Crown Hill: with three players side by side in a wide window the map hangs between the second and the third, not over a figure.
@@ -451,6 +452,9 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - Scattering plants takes half the time in browsers.
 - Loading: models are shaded in half the time, plants are painted faster, and a browser game with sound no longer stands still for up to a second while the sound starts. On a first visit in Chromium the meadow is ready in 5.7 s instead of 10.0, the Jungle in 3.4 instead of 6.7.
 - A first visit in Safari, which prepares every shader then, is shorter in large scenes: on a fast 16-core Mac the starter stands complete after 9 seconds instead of 12, the beacons after 11 instead of 12.6. The shaders needed first are prepared first, a game goes on loading meanwhile, and grass and ground take three pipelines instead of eight. Small scenes gain nothing.
+
+### Known limits
+- `cast`: in the look `real` the collar of a tank top lies on an open coat worn over it.
 
 ## [0.1.0] - 2026-12-22
 

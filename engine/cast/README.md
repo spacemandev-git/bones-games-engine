@@ -368,7 +368,7 @@ The [guide](../../docs/CHARACTERS.md#a-model-from-elsewhere) shows both with the
 `c.learn(model, map)` takes only the moves of such a file, with or without a skin in it: `got.moves` are `anim.Anim` on the skeleton of `c`, for `Actor.play_clip` and `hold_clip`. Limits: shapes of the face in a clip stay behind,
 and scaling joints do nothing.
 
-**Limits.** A thigh drawn up to the chest, as in getting up, still goes 12 cm into the giant's kilt under the belt, and in a sprint his hand dips into it. Cloth does not meet the ground, other characters or itself. Hair swings on springs
+**Limits.** A thigh drawn up to the chest, as in getting up, still goes 12 cm into the giant's kilt under the belt, and in a sprint his hand dips into it. In the look `real` the collar of a tank top lies on an open coat worn over it. Cloth does not meet the ground, other characters or itself. Hair swings on springs
 and may pass through cloth. Colours are per vertex, so patterns finer than the mesh are not possible.
 
 Parts: body face hair hands torso arms legs feet; ears braids fur tail horns; shirt tunic vest coat robe cloak scarf cowl
