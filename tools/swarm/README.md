@@ -16,7 +16,11 @@ build/swarm hostile key=KEY kind=replay
 ```
 **What makes a run fail** (exit 1): a neighbour who should be seen and is not, is shown where they never were, too far away or long gone; a wave counted
 twice, or lost although no tick was late; a word that is lost, doubled or out of order; a player who ends elsewhere than they believe; too few who get
-in; a dead server; memory above `most_mb=` or growing. Neighbours who jump back in time are counted in the report.
+in; a dead server; memory above `most_mb=` or growing. Who is missing, shown too long or late to come in goes by the clock: when more than a tenth of
+the ticks were late, or the bots themselves had no time, the tool says that the machine is too busy to judge, and does not fail for those. Neighbours who jump back in time are counted in the report.
+
+**macOS** has one address for the machine itself, 127.0.0.1, where Linux has 127.0.0.1 to 127.255.255.254: all players come from it, `foes` and `siege` are left
+out, and the server's time and memory are not measured. Written for it, not yet run there.
 
 **Limits it sets itself.** Linux remembers every connection for up to two minutes, and when that table is full it drops the packets of every program on
 the machine (see [ws](../../engine/ws/README.md)). So no connection is opened while the table is a quarter full, whoever filled it; where it cannot be
@@ -39,6 +43,9 @@ memory and errors do not suffer from that. Server on 8 fast cores, players on 4 
 
 - A neighbour's action within 150 ms (99 %) is **missed** with a snapshot in every second tick, the default: 200 ms even with 100 players. With
   `snapshot_every: 1` it was 148 ms for 100 players, at 2.3 KB/s; 500 in a square then take 16 to 18 KB/s each and about 1.6 times the server's work.
+- **Memory still grows while players come and go**, by about 2 MB a minute with 500 players of whom 12 % leave each second (31 to 59 MB in 12 minutes),
+  0.4 MB a minute with 3 %; it is level at 32 MB when nobody leaves. What the server holds does not grow: the memory allocator of Blood 0.0.19 opens new
+  pages while old ones are half free, mostly for packets of up to 64 bytes. `long` fails until that is better.
 - 4,000 players cost the bots themselves 88 % of one slow core.
 - A server that stops for 0.15 to 0.5 s loses no press; when all inputs differ and it stops for 1.2 s, two presses of one button become one.
 

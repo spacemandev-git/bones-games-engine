@@ -1,0 +1,109 @@
+namespace organ
+
+pub struct Control { pub organ: u32, pub name: str, pub label: str, pub key: u32, pub pad: u32 }
+/// `text` holds the words or the recipe.
+pub struct Named { pub organ: u32, pub name: str, pub text: str }
+pub struct Made { pub organ: u32, pub name: str, pub model: geo.Model }
+pub struct Blocks { pub organ: u32, pub text: str }
+/// One line of the organ's card in the settings: a switch without `hi`, a choice when there are `choices`, else a slider.
+pub struct Setting { pub organ: u32, pub name: str, pub label: str, pub value: f32, pub lo: f32 = 0.0, pub hi: f32 = 0.0, pub step: f32 = 0.0, pub choices: Vec<str> = [] }
+
+/// What organs bring, for the host to carry out. Names belong to the organ that gives them: two organs may both have a sound `splash`.
+/// Only block words are shared, since people write them into scenes.
+pub struct Bring {
+    /// The organs in the order they are called, by the names of their fields.
+    pub organs: Vec<str> = []
+    pub controls: Vec<Control> = []
+    /// A preset of `engine/mixer`, or words such as `small splash of water`.
+    pub sounds: Vec<Named> = []
+    /// A preset of `engine/vfx`, words, or a whole recipe.
+    pub effects: Vec<Named> = []
+    /// Recipes of `engine/model`.
+    pub models: Vec<Named> = []
+    pub made: Vec<Made> = []
+    pub blocks: Vec<Blocks> = []
+    pub settings: Vec<Setting> = []
+    /// What went wrong so far, one sentence each.
+    pub wrong: Vec<str> = []
+}
+pub fn Bring.new() -> Bring { Bring {} }
+/// The derive says whose turn it is.
+pub fn Bring.enter(mut b: Bring, name: str) { b.organs.push(name.clone()) }
+fn Bring.who(b: Bring) -> u32 { (std.num.max(b.organs.len(), 1) - 1).to_u32() }
+fn Bring.name(b: Bring, organ: u32) -> str { b.organs.get_cloned(organ.to_u64()) ?? "the game" }
+fn Bring.once(mut b: Bring, kind: str, name: str, taken: bool) -> bool {
+    if taken { b.wrong.push("${b.name(b.who())} brings two ${kind}s called `$name`; the second is left out. Give it another name.") }
+    !taken
+}
+
+/// Something the player can press. `label` stands in the menus; `key` is an `app.KEY_*`, `pad` a gamepad button. The player may change both.
+pub fn Bring.control(mut b: Bring, name: str, label: str, key: u32, pad: u32) {
+    let m = b.who()
+    let twice = false
+    for c in b.controls { if c.organ == m && c.name == name { twice = true } }
+    if b.once("control", name, twice) { b.controls.push(Control { organ: m, name: name.clone(), label: label.clone(), key, pad }) }
+}
+fn has(all: [Named], m: u32, name: str) -> bool {
+    for n in all { if n.organ == m && n.name == name { return true } }
+    false
+}
+pub fn Bring.sound(mut b: Bring, name: str, words: str) {
+    let m = b.who()
+    let twice = has(b.sounds, m, name)
+    if b.once("sound", name, twice) { b.sounds.push(Named { organ: m, name: name.clone(), text: words.clone() }) }
+}
+pub fn Bring.effect(mut b: Bring, name: str, words: str) {
+    let m = b.who()
+    let twice = has(b.effects, m, name)
+    if b.once("effect", name, twice) { b.effects.push(Named { organ: m, name: name.clone(), text: words.clone() }) }
+}
+/// A model as a recipe, see `tools/bones model guide`.
+pub fn Bring.model(mut b: Bring, name: str, recipe: str) {
+    let m = b.who()
+    let twice = b.has_model(m, name)
+    if b.once("model", name, twice) { b.models.push(Named { organ: m, name: name.clone(), text: recipe.clone() }) }
+}
+/// A model made in code.
+pub fn Bring.shape(mut b: Bring, name: str, move model: geo.Model) {
+    let m = b.who()
+    let twice = b.has_model(m, name)
+    if b.once("model", name, twice) { b.made.push(Made { organ: m, name: name.clone(), model }) }
+}
+fn Bring.has_model(b: Bring, m: u32, name: str) -> bool {
+    for n in b.made { if n.organ == m && n.name == name { return true } }
+    has(b.models, m, name)
+}
+/// Blocks for scene files, in the language of `scene.Schemas.add_text`. Begin the word with the organ's name, such as `fishing_spot`.
+pub fn Bring.block(mut b: Bring, text: str) { b.blocks.push(Blocks { organ: b.who(), text: text.clone() }) }
+/// A switch on the organ's card in the settings. Read it with `World.setting(name) > 0.5`.
+pub fn Bring.toggle(mut b: Bring, name: str, label: str, on: bool) { b.setting(Setting { organ: 0, name: name.clone(), label: label.clone(), value: if on { 1.0 } else { 0.0 } }) }
+/// A slider from `lo` to `hi`; `step` 0 is smooth.
+pub fn Bring.slider(mut b: Bring, name: str, label: str, value: f32, lo: f32, hi: f32, step: f32) { b.setting(Setting { organ: 0, name: name.clone(), label: label.clone(), value: value.clamp(lo, hi), lo, hi, step }) }
+/// One of several words. The setting is its number, counted from 0.
+pub fn Bring.choice(mut b: Bring, name: str, label: str, choices: [str], first: u32) { b.setting(Setting { organ: 0, name: name.clone(), label: label.clone(), value: first.to_f32(), choices: [c.clone() for c in choices] }) }
+fn Bring.setting(mut b: Bring, move s: Setting) {
+    let m = b.who()
+    let twice = false
+    for x in b.settings { if x.organ == m && x.name == s.name { twice = true } }
+    if b.once("setting", s.name, twice) { b.settings.push(Setting { organ: m, ..s }) }
+}
+
+/// Adds every organ's blocks to the words a game's scenes may use. When two bring the same word the first keeps it. Returns what is wrong.
+pub fn Bring.add_blocks(b: Bring, mut to: scene.Schemas) -> Vec<str> {
+    let bad: Vec<str> = []
+    let owner: Vec<(str, u32)> = []
+    for x in b.blocks {
+        let own = scene.Schemas.new()
+        for p in own.add_text(x.text) { bad.push("the blocks of ${b.name(x.organ)}: ${p.text()}") }
+        for d in own.defs {
+            let whose = ""
+            for o in owner { if o.0 == d.word { whose = b.name(o.1) } }
+            if whose.is_empty() && to.find(d.word).is_some() { whose = "the engine" }
+            if whose.is_empty() {
+                owner.push((d.word.clone(), x.organ))
+                to.add(d.clone())
+            } else { bad.push("the block `${d.word}` comes from ${b.name(x.organ)} and from $whose, so a scene could not tell which it means. ${b.name(x.organ)}'s is left out. Its author can call it `${b.name(x.organ)}_${d.word}`.") }
+        }
+    }
+    bad
+}
