@@ -187,6 +187,22 @@ fn Film.mean(f: Film, of: |Reading| -> f32 from {}) -> f32 {
     }
     if b > 0.0 { a / b } else { 0.0 }
 }
+/// How far down the effect reaches, in picture heights from the middle (down is negative): all but a thirtieth of it is above.
+fn Film.lowest(f: Film) -> f32 {
+    let row: Vec<f32> = Vec.filled((GRID_H * 2).to_u64(), 0.0f32)
+    let sum: f32 = 0.0
+    for r in f.frames { for k in 0..r.map.len() {
+        row[k / 3 / (GRID_W * 2).to_u64()] += r.map[k].abs()
+        sum += r.map[k].abs()
+    } }
+    let below: f32 = 0.0
+    let i = row.len()
+    while i > 0 && below + row[i - 1] < sum / 30.0 {
+        i -= 1
+        below += row[i]
+    }
+    0.5 - i.to_f32() / row.len().to_f32()
+}
 fn srgb_hex(c: math.Vec3) -> str { show_color(math.Vec3.new(geo.from_srgb(c.x.clamp(0.0, 1.0)), geo.from_srgb(c.y.clamp(0.0, 1.0)), geo.from_srgb(c.z.clamp(0.0, 1.0)))) }
 fn two(x: f32) -> str { num((x * 100.0).round() / 100.0) }
 fn percent(x: f32) -> str { "${num((x * 100.0).round())} %" }
@@ -246,6 +262,15 @@ fn gap(a: Vec<f32>, b: Vec<f32>) -> (f32, f32) {
     }
     (d, s)
 }
+/// 0 when nothing is wrong, 0.5 when as much is wrong as showing nothing would be, 1 from twice as much on.
+fn missed(wrong: f32, wanted: f32) -> f32 { if wrong <= 0.0 { 0.0 } else { std.f32.min(wrong / std.f32.max(wanted, 0.0001), 2.0) * 0.5 } }
+/// A `Reading.grid` in blocks of 4 by 3 cells.
+fn pooled(g: Vec<f32>) -> Vec<f32> {
+    let (w, h) = ((GRID_W / 4).to_u64(), (GRID_H / 3).to_u64())
+    let out: Vec<f32> = Vec.filled(w * h * 3, 0.0f32)
+    for k in 0..g.len() { out[((k / 3 / GRID_W.to_u64() / 3) * w + k / 3 % GRID_W.to_u64() / 4) * 3 + k % 3] += g[k] / 12.0 }
+    out
+}
 /// Share of what film `a` shows that film `b` shows in the same place, time and colour: 1 all of it, 0 no better than
 /// showing nothing, below 0 worse than that. A twelfth of the picture's height counts as the same place.
 pub fn Film.explained(a: Film, b: Film) -> f32 {
@@ -259,9 +284,10 @@ pub fn Film.explained(a: Film, b: Film) -> f32 {
 /// Compares frame by frame: both films must have been read at the same times.
 pub fn Film.compare(a: Film, b: Film) -> Difference {
     let colour: f32 = 0.0
-    let layout: f32 = 0.0
-    let (cw, ls): (f32, f32) = (0.0, 0.0)
-    let (map, ms, rough, rs, off, ow): (f32, f32, f32, f32, f32, f32) = (0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
+    let cw: f32 = 0.0
+    // Wrong and wanted amounts of change on three maps, from coarse to fine.
+    let (wrong, wanted): ([f32; 3], [f32; 3]) = ([0.0, 0.0, 0.0], [0.0, 0.0, 0.0])
+    let (rough, rs, off, ow): (f32, f32, f32, f32) = (0.0, 0.0, 0.0, 0.0)
     for i in 0..std.num.min(a.frames.len(), b.frames.len()) {
         let p = a.frames[i].clone()
         let q = b.frames[i].clone()
@@ -274,12 +300,11 @@ pub fn Film.compare(a: Film, b: Film) -> Difference {
         d += (p.hues[12] - q.hues[12]).abs()
         colour += w * (d * 0.35 + p.color.distance(q.color) * 0.6)
         cw += w
-        let g = gap(p.grid, q.grid)
-        layout += g.0
-        ls += g.1
-        let m = gap(p.map, q.map)
-        map += m.0
-        ms += m.1
+        let maps = [(pooled(p.grid), pooled(q.grid)), (p.grid.clone(), q.grid.clone()), (p.map.clone(), q.map.clone())]
+        for k in 0..3u64 {
+            wrong[k] += gap(maps[k].0, maps[k].1).0
+            for v in maps[k].0 { wanted[k] += v.abs() }
+        }
         let r = gap(p.rough, q.rough)
         rough += r.0
         rs += r.1
@@ -294,16 +319,18 @@ pub fn Film.compare(a: Film, b: Film) -> Difference {
         ("brightness curve", apart(a, b) { r => r.power }),
         ("coverage curve", apart(a, b) { r => r.cover }),
         ("size curve", apart(a, b) { r => r.size }),
-        ("layout", if ls > 0.0 { layout / ls } else { 0.0 }),
+        ("region", missed(wrong[0], wanted[0])),
+        ("layout", missed(wrong[1], wanted[1])),
+        ("outline", missed(wrong[2], wanted[2])),
         ("colour", if cw > 0.0 { std.f32.min(colour / cw, 1.0) } else { 1.0 }),
         ("timing", ((ha - hb).abs() + (ea - eb).abs() * 0.5) / long),
         ("texture", apart(a, b) { r => r.fine }),
         ("specks", apart(a, b) { r => r.specks }),
-        ("outline", if ms > 0.0 { map / ms } else { 0.0 }),
         ("where the detail is", if rs > 0.0 { rough / rs } else { 0.0 }),
         ("place", if ow > 0.0 { off / ow } else { 0.0 }),
     ]
-    let weight: [f32; 11] = [1.3, 0.8, 0.8, 1.6, 2.0, 1.0, 0.5, 0.3, 1.6, 0.7, 0.8]
+    // Being right in the right place counts most; the rest shows the way there and tells looks apart.
+    let weight: [f32; 12] = [1.3, 0.8, 0.8, 2.0, 4.0, 4.0, 1.5, 0.5, 0.5, 0.3, 0.7, 0.8]
     let (sum, ws): (f32, f32) = (0.0, 0.0)
     for i in 0..parts.len() {
         sum += parts[i].1 * weight[i]
