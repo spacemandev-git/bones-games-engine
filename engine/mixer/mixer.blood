@@ -60,6 +60,11 @@ struct Stored { name: str, l: Vec<f32> = [], r: Vec<f32> = [], frames: u64 = 0, 
     placed: bool = false
     place: Place = Place {}
     block: f32 = 0.0
+    /// How far it has gone over to the way round corners, the samples it is late by that, and how fast that changes.
+    round: f32 = 0.0
+    lag: f32 = 0.0
+    slew0: f32 = 0.0
+    slew: f32 = 0.0
     ending: bool = false
     paused: bool = false
     /// 1 while it is among the audible voices, gliding to 0 when it is not.
@@ -124,6 +129,8 @@ pub struct Mixer {
     /// What surrounds the listener outside every zone.
     pub outside: Room
     pub zones: Vec<ReverbZone> = []
+    /// Settings of `bend`: sound round corners.
+    pub corners: Corners = Corners {}
     sounds: Vec<Stored> = []
     slots: Vec<Slot> = []
     past: Vec<f32> = []
@@ -564,10 +571,10 @@ fn Mixer.mix_voice(mut m: Mixer, i: u64) {
     if s.gain < s.gain_to { s.gain = std.f32.min(s.gain + s.gain_step, s.gain_to) } else { s.gain = std.f32.max(s.gain - s.gain_step, s.gain_to) }
     s.live = if s.chosen { std.f32.min(s.live + 0.5, 1.0) } else { std.f32.max(s.live - 0.5, 0.0) }
     let gain1 = s.gain * s.live
-    let rate0 = s.rate * s.pitch * s.was.pitch
+    let rate0 = s.rate * s.pitch * s.was.pitch * (1.0 - s.slew0)
     s.pitch += (s.pitch_to - s.pitch) * 0.15
     if (s.pitch - s.pitch_to).abs() < 0.0001 { s.pitch = s.pitch_to }
-    let rate1 = s.rate * s.pitch * s.now.pitch
+    let rate1 = s.rate * s.pitch * s.now.pitch * (1.0 - s.slew)
     if s.fresh { rate0 = rate1 }
     if s.paused && s.live == 0.0 && gain0 == 0.0 {
         m.slots[i] = s
@@ -682,22 +689,40 @@ fn Mixer.mix_voice(mut m: Mixer, i: u64) {
     s.cut = a1
 }
 /// What the ears get of a voice, smoothed so that 60 moves a second sound like one motion.
-fn Slot.listen(mut s: Slot, l: Listener, head: f32) {
+fn Slot.listen(mut s: Slot, l: Listener, head: f32, w: Way, shade: f32) {
     let q = if s.placed { s.place.hear(l, head, s.block) } else {
         let a = (s.pan.clamp(-1.0, 1.0) + 1.0) * 0.7853982
         Ears { gl: a.cos() * 1.41421356, gr: a.sin() * 1.41421356 }
     }
+    let (bent, late) = (s.placed && w.n > 0 && w.gen == s.gen, 0.0f32)
+    let round: f32 = 0.0
+    if bent {
+        // Whatever is louder wins: through the wall, or round it. The way round counts more, being the clearer one.
+        let r = s.place.hear_round(l, head, w, shade)
+        let loud = 3.0 * (r.gl + r.gr) / std.f32.max(q.gl + q.gr, 1.0e-6)
+        let share = loud * loud / (1.0 + loud * loud)
+        round = if s.fresh { share } else { s.round + (share - s.round) * (if w.slow { 0.008 } else { 0.06 }) }
+        late = (r.dist - q.dist) / SOUND_SPEED * SR * share
+        q = q.toward(r, round)
+    } else if s.round > 0.001 { round = s.round * 0.94 }
+    s.slew0 = s.slew
     if s.fresh {
+        s.slew = 0.0
         s.now = q
+        s.round = round
         return
     }
-    let e = s.now
-    let k: f32 = 0.2
-    s.now = Ears {
-        gl: e.gl + (q.gl - e.gl) * k, gr: e.gr + (q.gr - e.gr) * k, dl: e.dl + (q.dl - e.dl) * k, dr: e.dr + (q.dr - e.dr) * k,
-        al: e.al + (q.al - e.al) * k, ar: e.ar + (q.ar - e.ar) * k, cut: e.cut + (q.cut - e.cut) * k, pitch: e.pitch + (q.pitch - e.pitch) * k,
-        send: e.send + (q.send - e.send) * k, dist: q.dist, turn: q.turn, up: q.up, folds: q.folds,
-    }
+    // A way that grows longer or shorter stretches the sound a little until it is as late as it should be.
+    let step = if s.place.doppler > 0.0 { ((late - s.lag) * 0.02).clamp(-2.5, 2.5) } else { late - s.lag }
+    s.lag += step
+    s.slew = if s.place.doppler > 0.0 { step / BLOCK.to_f32() } else { 0.0 }
+    // From one way to another, or out into the open, it fades over a tenth of a second.
+    s.now = s.now.toward(q, if bent || round > 0.001 { 0.06 } else { 0.2 })
+    s.now.turn = q.turn
+    s.now.up = q.up
+    s.now.folds = q.folds
+    s.now.dist = q.dist
+    s.round = round
 }
 
 /// Mixes one block into the master bus.
@@ -707,8 +732,8 @@ fn Mixer.block(mut m: Mixer) {
         n.r[k] = 0.0
     } }
     m.mixed = 0
-    let (l, head) = (m.listener, m.head.clamp(0.0, 1.0))
-    for i in 0..SLOTS { if m.slots[i].on && m.slots[i].start < m.now + BLOCK { m.slots[i].listen(l, head) } }
+    let (l, head, ways) = (m.listener, m.head.clamp(0.0, 1.0), m.corners.ways.len() == SLOTS)
+    for i in 0..SLOTS { if m.slots[i].on && m.slots[i].start < m.now + BLOCK { m.slots[i].listen(l, head, if ways { m.corners.ways[i] } else { Way {} }, m.corners.shade) } }
     m.arrange()
     if m.room_age % 8 == 0 { m.choose_rooms(false) }
     m.room_age = (m.room_age + 1) % 8
