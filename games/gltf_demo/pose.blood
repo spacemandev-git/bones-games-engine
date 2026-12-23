@@ -1,0 +1,99 @@
+namespace gltf_demo
+
+@derive(Copy) pub struct Joint { t: math.Vec3, r: math.Quat, s: math.Vec3 }
+/// A model at one moment: a matrix per node and the morph weights of every mesh.
+pub struct Pose { world: Vec<math.Mat4> = [], morphs: Vec<Vec<f32>> = [] }
+
+/// Each node's own movement, rotation and scale, which clips replace one at a time.
+pub fn rest(m: geo.Model) -> Vec<Joint> {
+    [{
+        let (s, r, t, _) = gltf.decompose(n.local)
+        Joint { t, r, s }
+    } for n in m.nodes]
+}
+/// The key before `t` and how far `t` is towards the next one.
+priv fn key_at(times: [f32], t: f32, step: bool) -> (u64, f32) {
+    let (lo, hi): (u64, u64) = (0, times.len())
+    while hi - lo > 1 {
+        let mid = (lo + hi) / 2
+        if times[mid] <= t { lo = mid } else { hi = mid }
+    }
+    if step || lo + 1 >= times.len() || t <= times[lo] { return (lo, 0.0) }
+    (lo, (t - times[lo]) / std.f32.max(times[lo + 1] - times[lo], 0.000001))
+}
+/// The model at `t` seconds into `clip`, or standing still for clip -1.
+pub fn pose_at(m: geo.Model, still: [Joint], clip: i32, t: f32) -> Pose {
+    let p = Pose { morphs: [[k.weight for k in g.morphs] for g in m.meshes] }
+    let now = still.to_vec()
+    if clip >= 0 && clip.to_u64() < m.clips.len() {
+        let c = m.clips[clip.to_u64()]
+        for k in c.tracks {
+            if k.times.len() == 0 { continue }
+            let (a, f) = key_at(k.times, t, k.step)
+            let b = if f > 0.0 { a + 1 } else { a }
+            let j = now[k.node.to_u64()]
+            let v = k.values
+            if k.path is .Rotation {
+                j.r = math.Quat.from_xyzw(v[a * 4], v[a * 4 + 1], v[a * 4 + 2], v[a * 4 + 3]).slerp(math.Quat.from_xyzw(v[b * 4], v[b * 4 + 1], v[b * 4 + 2], v[b * 4 + 3]), f)
+            } else {
+                let x = math.Vec3.new(v[a * 3], v[a * 3 + 1], v[a * 3 + 2]).scale(1.0 - f).add(math.Vec3.new(v[b * 3], v[b * 3 + 1], v[b * 3 + 2]).scale(f))
+                if k.path is .Translation { j.t = x } else { j.s = x }
+            }
+            now[k.node.to_u64()] = j
+        }
+        for k in c.morphs {
+            let n = p.morphs[k.mesh.to_u64()].len()
+            if k.times.len() == 0 { continue }
+            let (a, f) = key_at(k.times, t, k.step)
+            for i in 0..n { p.morphs[k.mesh.to_u64()][i] = k.values[a * n + i] * (1.0 - f) + (if f > 0.0 { k.values[(a + 1) * n + i] * f } else { 0.0 }) }
+        }
+    }
+    for i in 0..m.nodes.len() {
+        let l = math.Mat4.from_scale_rotation_translation(now[i].s, now[i].r, now[i].t)
+        let up = m.nodes[i].parent
+        p.world.push(if up < 0 { l } else { p.world[up.to_u64()].mul(l) })
+    }
+    p
+}
+/// The skinning matrices of one skeleton.
+pub fn palette(m: geo.Model, p: Pose, skin: u64) -> Vec<math.Mat4> {
+    let s = m.skeletons[skin]
+    [p.world[s.joints[i].to_u64()].mul(s.inverse_bind[i]) for i in 0..s.joints.len()]
+}
+/// The box around every vertex as posed, for framing.
+pub fn bounds(m: geo.Model, p: Pose) -> math.Aabb {
+    let lo = math.Vec3.splat(1000000000.0)
+    let hi = lo.neg()
+    for i in 0..m.nodes.len() {
+        if m.nodes[i].mesh < 0 { continue }
+        let g = m.meshes[m.nodes[i].mesh.to_u64()]
+        let joints: Vec<math.Mat4> = if g.joints.len() > 0 && m.skeletons.len() > 0 { palette(m, p, std.num.max(m.nodes[i].skin, 0).to_u64()) } else { [] }
+        for v in 0..g.vertex_count() {
+            let q = p.world[i].transform_point3(g.at(v))
+            if joints.len() > 0 {
+                q = math.Vec3.ZERO
+                for k in 0..4u64 { q = q.add(joints[g.joints[v * 4 + k].to_u64()].transform_point3(g.at(v)).scale(g.weights[v * 4 + k])) }
+            }
+            lo = lo.min(q)
+            hi = hi.max(q)
+        }
+    }
+    if lo.x > hi.x { math.Aabb { min: math.Vec3.splat(-0.5), max: math.Vec3.splat(0.5) } } else { math.Aabb { min: lo, max: hi } }
+}
+
+test "a clip moves the walker, repeats, and leaves its feet near the ground" {
+    let m = gltf.walker()
+    let still = rest(m)
+    let a = pose_at(m, still, 0, 0.0)
+    let b = pose_at(m, still, 0, 0.35)
+    let c = pose_at(m, still, 0, m.clips[0].duration)
+    let (moved, seam): (f32, f32) = (0.0, 0.0)
+    for i in 0..m.nodes.len() {
+        let o = math.Vec3.new(0.3, 0.2, 0.1)
+        moved += a.world[i].transform_point3(o).sub(b.world[i].transform_point3(o)).length()
+        seam += a.world[i].transform_point3(o).sub(c.world[i].transform_point3(o)).length()
+    }
+    assert moved > 0.1 && seam < 0.001
+    let box = bounds(m, pose_at(m, still, -1, 0.0))
+    assert box.min.y > -0.05 && box.min.y < 0.05 && box.max.y > 1.4
+}

@@ -1,0 +1,245 @@
+namespace gltf
+
+@derive(Copy, Eq, Hash) priv struct Corner { v: u32, t: u32, n: u32 }
+
+/// `map_Kd -s 1 1 1 wood.png`: the file is what is left after the options.
+priv fn file_of(rest: str) -> str {
+    if !rest.starts_with("-") { return rest.clone() }
+    let parts = [p.clone() for p in rest.split(" ") if !p.is_empty()]
+    if parts.len() == 0 { "" } else { parts[parts.len() - 1].clone() }
+}
+const MAPS: [str; 9] = ["map_Kd", "map_Bump", "map_bump", "bump", "norm", "map_Ke", "map_Pr", "map_Pm", "map_ORM"]
+/// The textures an `.mtl` file names.
+pub fn mtl_depends(bytes: [u8]) -> Vec<str> { mentions(bytes, MAPS) }
+
+/// Reads an OBJ with its `.mtl` and textures from `Options.files`. Each object and material pair becomes one mesh;
+/// polygons are cut into fans, and missing normals are smoothed.
+pub fn read_obj(b: [u8], o: Options) -> Import fails { Error } {
+    let r = Reader { root: std.json.Value.Null, budget: o.max_bytes }
+    let m = geo.Model {}
+    let art = Art { files: [], rate: 30.0, textures: o.textures }
+    let names: Vec<str> = []
+    for lib in mentions(b, ["mtllib"]) {
+        let .Some(f) = find_file(o.files, lib) else {
+            r.warn("material file \"$lib\" was not supplied; pass it in Options.files")
+            continue
+        }
+        r.mtl(o.files[f].bytes, o, mut m, mut art, mut names)?
+    }
+    let (pos, uv, nrm, tint): (Vec<f32>, Vec<f32>, Vec<f32>, Vec<f32>) = ([], [], [], [])
+    let (object, material) = ("", 0u32)
+    let current: Option<u64> = .None
+    let tinted: Vec<bool> = []
+    let bare: Vec<bool> = []
+    let seen: Map<Corner, u32> = Map.new()
+    let w = Words {}
+    let line: u64 = 0
+    while w.at < b.len() {
+        line += 1
+        if w.word(b) is .Some(s) {
+            let k = b[s.0..s.1]
+            if k == b"v" {
+                r.charge(28)?
+                for _c in 0..3u64 { pos.push(w.number(b, 0.0)) }
+                let red = w.number(b, -1.0)
+                if red >= 0.0 {
+                    // Positions before the first coloured one are white.
+                    while tint.len() + 3 < pos.len() { tint.push(1.0) }
+                    tint.push(red)
+                    tint.push(w.number(b, 1.0))
+                    tint.push(w.number(b, 1.0))
+                }
+            } else if k == b"vt" {
+                r.charge(8)?
+                uv.push(w.number(b, 0.0))
+                uv.push(1.0 - w.number(b, 0.0))
+            } else if k == b"vn" {
+                r.charge(12)?
+                for _c in 0..3u64 { nrm.push(w.number(b, 0.0)) }
+            } else if k == b"o" || k == b"g" {
+                object = w.rest(b)
+                current = .None
+            } else if k == b"usemtl" {
+                let name = w.rest(b)
+                let at: Option<u64> = .None
+                for i in 0..names.len() { if names[i] == name { at = .Some(i) } }
+                if at is .None {
+                    r.charge(256)?
+                    names.push(name)
+                    m.materials.push(geo.Material {})
+                }
+                material = (at ?? (names.len() - 1)).to_u32()
+                current = .None
+            } else if k == b"f" {
+                if current is .None {
+                    r.charge(512)?
+                    m.meshes.push(geo.Mesh { name: if object.is_empty() { "mesh ${m.meshes.len()}" } else { object.clone() }, material })
+                    tinted.push(false)
+                    bare.push(false)
+                    seen.clear()
+                    current = .Some(m.meshes.len() - 1)
+                }
+                let g = current ?? 0
+                let (first, last, n): (u32, u32, u64) = (0, 0, 0)
+                while w.word(b) is .Some(c) {
+                    let q = corner(b[c.0..c.1], pos.len() / 3, uv.len() / 2, nrm.len() / 3) catch { e => fail Error { message: "line $line: ${e.message}" } }
+                    let known = seen.lookup(q)
+                    let i = known ?? m.meshes[g].vertex_count().to_u32()
+                    if known is .None {
+                        r.charge(112)?
+                        seen.insert(q, i)
+                        let v = q.v.to_u64() * 3
+                        for x in 0..3u64 { m.meshes[g].pos.push(pos[v + x]) }
+                        if q.n == NONE { bare[g] = true }
+                        for x in 0..3u64 { m.meshes[g].nrm.push(if q.n == NONE { 0.0 } else { nrm[q.n.to_u64() * 3 + x] }) }
+                        for x in 0..2u64 { m.meshes[g].uv.push(if q.t == NONE { 0.0 } else { uv[q.t.to_u64() * 2 + x] }) }
+                        if v + 2 < tint.len() { tinted[g] = true }
+                        for x in 0..3u64 { m.meshes[g].color.push(if v + x < tint.len() { tint[v + x] } else { 1.0 }) }
+                        m.meshes[g].color.push(1.0)
+                    }
+                    if n == 0 { first = i }
+                    if n >= 2 {
+                        r.charge(12)?
+                        m.meshes[g].tri(first, last, i)
+                    }
+                    last = i
+                    n += 1
+                }
+            }
+        }
+        w.skip_line(b)
+    }
+    for i in 0..m.meshes.len() {
+        if !tinted[i] { m.meshes[i].color = [] }
+        if bare[i] { m.meshes[i].smooth_normals() }
+        let why = m.meshes[i].problem()
+        if !why.is_empty() { fail Error { message: "mesh \"${m.meshes[i].name}\": $why" } }
+    }
+    m.meshes.retain({ g => g.idx.len() > 0 })
+    if m.meshes.len() == 0 { fail Error { message: "the OBJ holds no faces" } }
+    if m.materials.len() == 0 { m.materials.push(geo.Material {}) }
+    Import { model: move m, warnings: move r.warnings }
+}
+const NONE: u32 = 0xFFFFFFFF
+/// `v`, `v/t`, `v//n` or `v/t/n`; negative numbers count back from the end.
+priv fn corner(s: [u8], nv: u64, nt: u64, nn: u64) -> Corner fails { Error } {
+    let part: Vec<i64> = [0, 0, 0]
+    let (k, sign): (u64, i64) = (0, 1)
+    for c in s {
+        if c == '/' {
+            part[k] *= sign
+            k += 1
+            sign = 1
+            if k > 2 { fail Error { message: "a face corner has more than three parts" } }
+        } else if c == '-' { sign = -1 } else if c >= '0' && c <= '9' && part[k] < 1_000_000_000_000 { part[k] = part[k] * 10 + (c - '0').to_i64() } else { fail Error { message: "a face corner is not a number" } }
+    }
+    part[k] *= sign
+    let out: Vec<u32> = [NONE, NONE, NONE]
+    for (i, n) in [(0u64, nv), (1u64, nt), (2u64, nn)] {
+        if part[i] == 0 { continue }
+        let v = if part[i] < 0 { n.to_i64() + part[i] } else { part[i] - 1 }
+        if v < 0 || v >= n.to_i64() { fail Error { message: "a face uses entry ${part[i]} but there are only $n" } }
+        out[i] = v.to_u32()
+    }
+    if out[0] == NONE { fail Error { message: "a face corner has no position" } }
+    Corner { v: out[0], t: out[1], n: out[2] }
+}
+fn Reader.mtl(mut r: Reader, b: [u8], o: Options, mut m: geo.Model, mut art: Art, mut names: Vec<str>) fails { Error } {
+    let w = Words {}
+    while w.at < b.len() {
+        if w.word(b) is .Some(s) {
+            let k = std.text.from_utf8_lossy(b[s.0..s.1])
+            if k == "newmtl" {
+                r.charge(256)?
+                names.push(w.rest(b))
+                m.materials.push(geo.Material {})
+            } else if m.materials.len() > 0 {
+                let i = m.materials.len() - 1
+                let q = m.materials[i]
+                if k == "Kd" { q.albedo = math.Vec3.new(w.number(b, 0.8), w.number(b, 0.8), w.number(b, 0.8)) } else if k == "Ke" { q.emissive = math.Vec3.new(w.number(b, 0.0), w.number(b, 0.0), w.number(b, 0.0)) } else if k == "Ns" { q.rough = std.f32.clamp((2.0 / (std.f32.max(w.number(b, 30.0), 0.0) + 2.0)).sqrt(), 0.03, 1.0) } else if k == "Pr" { q.rough = unit(w.number(b, 0.6)) } else if k == "Pm" { q.metal = unit(w.number(b, 0.0)) } else if k == "Pc" { q.clearcoat = unit(w.number(b, 0.0)) } else if k == "Ps" { q.sheen = unit(w.number(b, 0.0)) } else if k == "Tf" { q.transmission = unit(w.number(b, 0.0)) } else if k == "Ni" { q.ior = std.f32.clamp(w.number(b, 1.5), 1.0, 10.0) } else if k == "d" || k == "Tr" {
+                    let v = unit(w.number(b, if k == "d" { 1.0 } else { 0.0 }))
+                    q.opacity = if k == "d" { v } else { 1.0 - v }
+                    q.alpha = if q.opacity < 1.0 { .Blend } else { .Opaque }
+                } else if o.textures && listed(MAPS, k) {
+                    let file = file_of(w.rest(b))
+                    let color = k == "map_Kd" || k == "map_Ke"
+                    let t = r.loose_texture(o.files, file, color, mut m, mut art)?
+                    if k == "map_Kd" { q.albedo_tex = t } else if k == "map_Ke" {
+                        q.emissive_tex = t
+                        if q.emissive == math.Vec3.ZERO { q.emissive = math.Vec3.ONE }
+                    } else if k == "map_ORM" {
+                        q.orm_tex = t
+                        if t >= 0 {
+                            q.rough = 1.0
+                            q.metal = 1.0
+                        }
+                    } else if k == "norm" { q.normal_tex = t } else { r.warn("$k \"$file\" was ignored; use norm for normal maps and map_ORM for occlusion, roughness and metalness") }
+                }
+                m.materials[i] = q
+            }
+        }
+        w.skip_line(b)
+    }
+}
+fn Reader.loose_texture(mut r: Reader, files: [File], name: str, srgb: bool, mut m: geo.Model, mut art: Art) -> i32 fails { Error } {
+    let key = "$name $srgb"
+    if art.made.lookup(key) is .Some(t) { return t }
+    let .Some(f) = find_file(files, name) else {
+        r.warn("texture \"$name\" was not supplied; pass it in Options.files")
+        return -1
+    }
+    let .Some(head) = (try image.inspect(files[f].bytes, image.Caps {})).ok() else {
+        r.warn("texture \"$name\" is not a picture that can be read")
+        return -1
+    }
+    r.charge(head.w.to_u64() * head.h.to_u64() * 4)?
+    let .Some(pic) = (try image.decode(files[f].bytes, image.Caps {})).ok() else {
+        r.warn("texture \"$name\" is damaged and was left out")
+        return -1
+    }
+    r.make(mut m, mut art, key, move pic, srgb)
+}
+
+/// Writes `name.obj`, `name.mtl` and its textures. Nodes are baked in; skins and clips have no place in the format.
+pub fn write_obj(m: geo.Model, name: str) -> Vec<File> fails { Error } {
+    let (t, l) = (std.bytes.Bytes.new(), std.bytes.Bytes.new())
+    let out: Vec<File> = []
+    for i in 0..m.materials.len() {
+        let k = m.materials[i]
+        l.push_str("newmtl material_$i\nKd ${k.albedo.x} ${k.albedo.y} ${k.albedo.z}\nKe ${k.emissive.x} ${k.emissive.y} ${k.emissive.z}\nPr ${k.rough}\nPm ${k.metal}\nPc ${k.clearcoat}\nPs ${k.sheen}\nTf ${k.transmission} ${k.transmission} ${k.transmission}\nNi ${k.ior}\nd ${if k.alpha is .Blend { k.opacity } else { 1.0 }}\n")
+        for (key, tex) in [("map_Kd", k.albedo_tex), ("map_Ke", k.emissive_tex), ("norm", k.normal_tex), ("map_ORM", k.orm_tex)] { if tex >= 0 { l.push_str("$key ${name}_$tex.png\n") } }
+    }
+    t.push_str("mtllib $name.mtl\n")
+    let base: u64 = 1
+    let meshes = baked(m)
+    for g in meshes {
+        t.push_str("o ${g.name.replace("\n", " ")}\n")
+        for i in 0..g.vertex_count() {
+            let p = g.at(i)
+            if g.color.len() > 0 { t.push_str("v ${p.x} ${p.y} ${p.z} ${g.color[i * 4]} ${g.color[i * 4 + 1]} ${g.color[i * 4 + 2]}\n") } else { t.push_str("v ${p.x} ${p.y} ${p.z}\n") }
+        }
+        // Every mesh writes coordinates, so one running number serves all three lists.
+        for i in 0..g.vertex_count() { if g.uv.len() > 0 { t.push_str("vt ${g.uv[i * 2]} ${1.0 - g.uv[i * 2 + 1]}\n") } else { t.push_str("vt 0 1\n") } }
+        for i in 0..g.vertex_count() {
+            let n = g.normal_at(i)
+            t.push_str("vn ${n.x} ${n.y} ${n.z}\n")
+        }
+        if m.materials.len() > 0 { t.push_str("usemtl material_${g.material}\n") }
+        for i in 0..g.triangle_count() {
+            t.push_str("f")
+            for c in 0..3u64 {
+                let v = base + g.idx[i * 3 + c].to_u64()
+                t.push_str(" $v/$v/$v")
+            }
+            t.push_str("\n")
+        }
+        base += g.vertex_count()
+    }
+    out.push(File { name: "$name.obj", bytes: t.into_vec() })
+    out.push(File { name: "$name.mtl", bytes: l.into_vec() })
+    for i in 0..m.textures.len() {
+        let png = image.png_encode(image.Image { w: m.textures[i].w, h: m.textures[i].h, pixels: m.textures[i].pixels.clone() }) catch { _ => fail Error { message: "texture $i must hold w * h * 4 bytes" } }
+        out.push(File { name: "${name}_$i.png", bytes: png })
+    }
+    out
+}

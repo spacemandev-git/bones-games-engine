@@ -1,0 +1,480 @@
+namespace asset
+
+// The compact model format: whole numbers instead of floats, stored as the difference from the neighbour before, split
+// into byte planes so the high bytes form long runs of zeros that the packer's compressor removes.
+
+/// How much precision to give up for size. The defaults lose nothing you can see.
+@derive(Copy) pub struct Compact {
+    /// Steps across the largest side of each mesh, as a power of two: 15 is 0.06 mm on a 2 m object. 8..22.
+    pub position_bits: u32 = 15
+    /// 0 keeps textures exact. 1..100 stores opaque colour textures as JPEG of that quality.
+    pub jpeg: u32 = 0
+    /// Halve textures until neither side is above this many pixels.
+    pub max_texture: u32 = 4096
+}
+const MODEL_MARK: u32 = 0x4C444D42
+
+@overflow(wrap) priv fn fold(v: i32) -> u32 { (v.to_u32() << 1) ^ (v >> 31).to_u32() }
+@overflow(wrap) priv fn unfold(v: u32) -> i32 { (v >> 1).to_i32() ^ -((v & 1).to_i32()) }
+@overflow(wrap) priv fn less(a: i32, b: i32) -> i32 { a - b }
+@overflow(wrap) priv fn plus(a: i32, b: i32) -> i32 { a + b }
+
+/// Whole numbers in `width` interleaved columns.
+priv fn put_ints(mut b: std.bytes.Bytes, v: [i32], width: u64) {
+    let codes: Vec<u32> = Vec.filled(v.len(), 0u32)
+    let all: u32 = 0
+    for i in 0..v.len() {
+        codes[i] = fold(if i < width { v[i] } else { less(v[i], v[i - width]) })
+        all |= codes[i]
+    }
+    let planes: u8 = if all == 0 { 0 } else if all < 256 { 1 } else if all < 65536 { 2 } else if all < 16777216 { 3 } else { 4 }
+    b.push_u32_le(v.len().to_u32())
+    b.push_byte(planes)
+    // Column by column inside each plane: x with x, y with y.
+    for p in 0..planes.to_u32() { for c in 0..width {
+        let i = c
+        while i < codes.len() {
+            b.push_byte((codes[i] >> (p * 8)).to_u8())
+            i += width
+        }
+    } }
+}
+fn In.ints(mut r: In, b: [u8], width: u64, want: u64) -> Vec<i32> fails { Error } {
+    let n = r.u32(b)?.to_u64()
+    let planes = r.u8(b)?.to_u64()
+    if n != want || planes > 4 { fail Error { message: "a packed model is damaged; make the pack again" } }
+    r.charge(n * 8)?
+    let at = r.need(b, n * planes)?
+    let codes: Vec<u32> = Vec.filled(n, 0u32)
+    for p in 0..planes { for c in 0..width {
+        let i = c
+        while i < n {
+            codes[i] |= b[at].to_u32() << (p * 8).to_u32()
+            at += 1
+            i += width
+        }
+    } }
+    let v: Vec<i32> = Vec.filled(n, 0i32)
+    for i in 0..n { v[i] = if i < width { unfold(codes[i]) } else { plus(unfold(codes[i]), v[i - width]) } }
+    v
+}
+/// The largest power of two not above `span / 2^bits`.
+priv fn step_for(span: f32, bits: u32) -> f32 {
+    let s = std.f32.max(span, 0.000001) / (1u32 << bits).to_f32()
+    std.f32.exp2(s.log2().floor())
+}
+priv fn put_floats(mut b: std.bytes.Bytes, v: [f32], width: u64, step: f32) {
+    b.push_u32_le(step.to_bits())
+    let whole: Vec<i32> = [(f / step).round().to_i32() for f in v]
+    put_ints(mut b, whole, width)
+}
+fn In.floats(mut r: In, b: [u8], width: u64, want: u64) -> Vec<f32> fails { Error } {
+    let step = r.f32(b)?
+    let v = r.ints(b, width, want)?
+    r.charge(want * 4)?
+    let out: Vec<f32> = Vec.filled(want, 0.0f32)
+    for i in 0..want {
+        let f = v[i].to_f32() * step
+        out[i] = if f.is_finite() { f } else { 0.0 }
+    }
+    out
+}
+priv fn span_of(v: [f32]) -> f32 {
+    let (lo, hi): (f32, f32) = (0.0, 0.0)
+    for f in v {
+        lo = std.f32.min(lo, f)
+        hi = std.f32.max(hi, f)
+    }
+    hi - lo
+}
+
+const NORMAL_STEPS: f32 = 1023.0
+priv fn sign(f: f32) -> f32 { if f >= 0.0 { 1.0 } else { -1.0 } }
+/// Unit vectors as two numbers on an unfolded octahedron (Meyer et al. 2010, "On Floating-Point Normal Vectors").
+priv fn put_normals(mut b: std.bytes.Bytes, n: [f32]) {
+    let v: Vec<i32> = Vec.filled(n.len() / 3 * 2, 0i32)
+    for i in 0..n.len() / 3 {
+        let (x, y, z) = (n[i * 3], n[i * 3 + 1], n[i * 3 + 2])
+        let l = x.abs() + y.abs() + z.abs()
+        if l == 0.0 { continue }
+        let (u, w) = (x / l, y / l)
+        if z < 0.0 {
+            let t = u
+            u = (1.0 - w.abs()) * sign(t)
+            w = (1.0 - t.abs()) * sign(w)
+        }
+        v[i * 2] = (u * NORMAL_STEPS).round().to_i32()
+        v[i * 2 + 1] = (w * NORMAL_STEPS).round().to_i32()
+    }
+    put_ints(mut b, v, 2)
+}
+fn In.normals(mut r: In, b: [u8], count: u64) -> Vec<f32> fails { Error } {
+    let v = r.ints(b, 2, count * 2)?
+    r.charge(count * 12)?
+    let out: Vec<f32> = Vec.filled(count * 3, 0.0f32)
+    for i in 0..count {
+        let (x, y) = (v[i * 2].to_f32() / NORMAL_STEPS, v[i * 2 + 1].to_f32() / NORMAL_STEPS)
+        let z = 1.0 - x.abs() - y.abs()
+        let t = std.f32.max(-z, 0.0)
+        let n = math.Vec3.new(x - sign(x) * t, y - sign(y) * t, z).normalize_or_zero()
+        out[i * 3] = n.x
+        out[i * 3 + 1] = n.y
+        out[i * 3 + 2] = n.z
+    }
+    out
+}
+
+priv fn picked(v: [f32], order: [u32], width: u64) -> Vec<f32> {
+    if v.len() == 0 { return [] }
+    let out: Vec<f32> = Vec.filled(order.len() * width, 0.0f32)
+    for i in 0..order.len() { for c in 0..width { out[i * width + c] = v[order[i].to_u64() * width + c] } }
+    out
+}
+priv fn put_mesh(mut b: std.bytes.Bytes, m: geo.Mesh, o: Compact) {
+    // Vertices in the order triangles first use them; ones that nothing uses are dropped.
+    let place: Vec<u32> = Vec.filled(m.vertex_count(), 0xFFFFFFFFu32)
+    let order: Vec<u32> = []
+    let codes: Vec<i32> = Vec.filled(m.idx.len(), 0i32)
+    for i in 0..m.idx.len() {
+        let k = m.idx[i].to_u64()
+        // An index is stored as its distance back from the newest vertex; 0 means the next new one.
+        if place[k] == 0xFFFFFFFFu32 {
+            place[k] = order.len().to_u32()
+            order.push(m.idx[i])
+        } else { codes[i] = (order.len().to_u32() - place[k]).to_i32() }
+    }
+    let n = order.len()
+    put_text(mut b, m.name)
+    b.push_u32_le(m.material)
+    b.push_u32_le(n.to_u32())
+    b.push_u32_le(m.idx.len().to_u32())
+    b.push_byte((if m.uv.len() > 0 { 1u8 } else { 0 }) | (if m.color.len() > 0 { 2u8 } else { 0 }) | (if m.joints.len() > 0 { 4u8 } else { 0 }))
+    b.push_u32_le(m.morphs.len().to_u32())
+    put_ints(mut b, codes, 3)
+    let pos = picked(m.pos, order, 3)
+    let box = m.bounds()
+    let size = box.max.sub(box.min)
+    let step = step_for(std.f32.max(size.x, std.f32.max(size.y, size.z)), std.num.clamp(o.position_bits, 8, 22))
+    put_floats(mut b, pos, 3, step)
+    put_normals(mut b, picked(m.nrm, order, 3))
+    if m.uv.len() > 0 { put_floats(mut b, picked(m.uv, order, 2), 2, std.f32.max(1.0 / 16384.0, step_for(span_of(m.uv), 20))) }
+    if m.color.len() > 0 { put_floats(mut b, picked(m.color, order, 4), 4, 1.0 / 255.0) }
+    if m.joints.len() > 0 {
+        let (j, w): (Vec<i32>, Vec<i32>) = (Vec.filled(n * 4, 0i32), Vec.filled(n * 4, 0i32))
+        for i in 0..n {
+            let from = order[i].to_u64() * 4
+            let (sum, top): (i32, u64) = (0, 0)
+            for c in 0..4u64 {
+                j[i * 4 + c] = m.joints[from + c].to_i32()
+                w[i * 4 + c] = (std.f32.clamp(m.weights[from + c], 0.0, 1.0) * 255.0).round().to_i32()
+                sum += w[i * 4 + c]
+                if w[i * 4 + c] > w[i * 4 + top] { top = c }
+            }
+            // The strongest weight takes the rounding error, so weights still sum to one.
+            w[i * 4 + top] += 255 - sum
+        }
+        put_ints(mut b, j, 4)
+        put_ints(mut b, w, 4)
+    }
+    for k in m.morphs {
+        put_text(mut b, k.name)
+        b.push_u32_le(k.weight.to_bits())
+        b.push_byte(if k.nrm.len() > 0 { 1 } else { 0 })
+        put_floats(mut b, picked(k.pos, order, 3), 3, step)
+        if k.nrm.len() > 0 { put_floats(mut b, picked(k.nrm, order, 3), 3, 1.0 / 1024.0) }
+    }
+}
+fn In.mesh(mut r: In, b: [u8]) -> geo.Mesh fails { Error } {
+    let m = geo.Mesh { name: r.text(b)?, material: r.u32(b)? }
+    let n = r.u32(b)?.to_u64()
+    let indices = r.u32(b)?.to_u64()
+    let has = r.u8(b)?
+    let morphs = r.u32(b)?
+    let codes = r.ints(b, 3, indices)?
+    r.charge(indices * 4)?
+    m.idx = Vec.filled(indices, 0u32)
+    let newest: u32 = 0
+    for i in 0..indices {
+        if codes[i] == 0 {
+            m.idx[i] = newest
+            newest += 1
+        } else if codes[i] > 0 && codes[i].to_u32() <= newest { m.idx[i] = newest - codes[i].to_u32() } else { fail Error { message: "a packed mesh is damaged; make the pack again" } }
+    }
+    m.pos = r.floats(b, 3, n * 3)?
+    m.nrm = r.normals(b, n)?
+    if (has & 1) != 0 { m.uv = r.floats(b, 2, n * 2)? }
+    if (has & 2) != 0 { m.color = r.floats(b, 4, n * 4)? }
+    if (has & 4) != 0 {
+        let (j, w) = (r.ints(b, 4, n * 4)?, r.ints(b, 4, n * 4)?)
+        r.charge(n * 32)?
+        m.joints = [x.to_u32() for x in j]
+        m.weights = [x.to_f32() / 255.0 for x in w]
+    }
+    for _k in 0..morphs {
+        let q = geo.Morph { name: r.text(b)?, pos: [], weight: r.f32(b)? }
+        let bent = r.u8(b)? == 1
+        q.pos = r.floats(b, 3, n * 3)?
+        if bent { q.nrm = r.floats(b, 3, n * 3)? }
+        m.morphs.push(q)
+    }
+    let why = m.problem()
+    if !why.is_empty() { fail Error { message: "a packed mesh is damaged: $why" } }
+    m
+}
+
+/// Halves a picture, averaging light rather than its display encoding. For mipmaps, and pictures too large.
+pub fn halved(p: geo.Image) -> geo.Image {
+    let (w, h) = (std.num.max(p.w / 2, 1u32), std.num.max(p.h / 2, 1u32))
+    let light = [if p.srgb { linear(i.to_f32() / 255.0) } else { i.to_f32() / 255.0 } for i in 0..256u32]
+    let code = [((if p.srgb { encoded(i.to_f32() / 4095.0) } else { i.to_f32() / 4095.0 }) * 255.0 + 0.5).to_u8() for i in 0..4096u32]
+    let out: Vec<u8> = Vec.filled(w.to_u64() * h.to_u64() * 4, 0u8)
+    let row = p.w.to_u64() * 4
+    for y in 0..h.to_u64() {
+        let y1 = std.num.min(y * 2 + 1, p.h.to_u64() - 1) * row
+        let y0 = std.num.min(y * 2, p.h.to_u64() - 1) * row
+        for x in 0..w.to_u64() {
+            let x0 = std.num.min(x * 2, p.w.to_u64() - 1) * 4
+            let x1 = std.num.min(x * 2 + 1, p.w.to_u64() - 1) * 4
+            let o = (y * w.to_u64() + x) * 4
+            for c in 0..3u64 {
+                let sum = light[p.pixels[y0 + x0 + c].to_u64()] + light[p.pixels[y0 + x1 + c].to_u64()] + light[p.pixels[y1 + x0 + c].to_u64()] + light[p.pixels[y1 + x1 + c].to_u64()]
+                out[o + c] = code[(sum * 1023.75 + 0.5).to_u64()]
+            }
+            out[o + 3] = ((p.pixels[y0 + x0 + 3].to_u32() + p.pixels[y0 + x1 + 3].to_u32() + p.pixels[y1 + x0 + 3].to_u32() + p.pixels[y1 + x1 + 3].to_u32() + 2) / 4).to_u8()
+        }
+    }
+    geo.Image { w, h, srgb: p.srgb, pixels: out }
+}
+priv fn linear(v: f32) -> f32 { if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).pow(2.4) } }
+priv fn encoded(v: f32) -> f32 { if v <= 0.0031308 { v * 12.92 } else { 1.055 * v.pow(1.0 / 2.4) - 0.055 } }
+priv fn fitted(t: geo.Image, max: u32) -> image.Image {
+    let p = t.clone()
+    while std.num.max(p.w, p.h) > std.num.max(max, 1) { p = halved(p) }
+    image.Image { w: p.w, h: p.h, pixels: move p.pixels }
+}
+/// One prediction out of left, up and up-left, per row, as PNG does; green is taken out of red and blue first.
+@overflow(wrap) priv fn put_exact(mut b: std.bytes.Bytes, p: image.Image, channels: u64) {
+    let (w, h) = (p.w.to_u64(), p.h.to_u64())
+    let stride = w * channels
+    let v: Vec<u8> = Vec.filled(stride * h, 0u8)
+    for i in 0..w * h {
+        let g = p.pixels[i * 4 + 1]
+        v[i * channels] = p.pixels[i * 4] - g
+        v[i * channels + 1] = g
+        v[i * channels + 2] = p.pixels[i * 4 + 2] - g
+        if channels == 4 { v[i * 4 + 3] = p.pixels[i * 4 + 3] }
+    }
+    let rows: Vec<Vec<u8>> = [Vec.filled(stride, 0u8) for _k in 0..4u64]
+    for y in 0..h {
+        let (best, cost): (u64, u64) = (0, 0xFFFFFFFFFF)
+        for mode in 0..4u64 {
+            let sum: u64 = 0
+            for x in 0..stride {
+                let d = v[y * stride + x] - guess(v, y, x, stride, channels, mode)
+                rows[mode][x] = d
+                sum += d.to_i8().to_i32().abs().to_u64()
+            }
+            if sum < cost {
+                cost = sum
+                best = mode
+            }
+        }
+        b.push_byte(best.to_u8())
+        b.push_bytes(rows[best])
+    }
+}
+@inline priv fn guess(v: [u8], y: u64, x: u64, stride: u64, channels: u64, mode: u64) -> u8 {
+    let a = if x >= channels { v[y * stride + x - channels] } else { 0u8 }
+    if mode == 0 { return a }
+    let u = if y > 0 { v[(y - 1) * stride + x] } else { 0u8 }
+    if mode == 1 { return u }
+    if mode == 2 { return ((a.to_u32() + u.to_u32()) / 2).to_u8() }
+    let c = if y > 0 && x >= channels { v[(y - 1) * stride + x - channels] } else { 0u8 }
+    let p = a.to_i32() + u.to_i32() - c.to_i32()
+    let (i, j, k) = ((p - a.to_i32()).abs(), (p - u.to_i32()).abs(), (p - c.to_i32()).abs())
+    if i <= j && i <= k { a } else if j <= k { u } else { c }
+}
+priv fn put_texture(mut b: std.bytes.Bytes, t: geo.Image, o: Compact) {
+    let p = fitted(t, o.max_texture)
+    let solid = true
+    for i in 0..p.pixels.len() / 4 { if p.pixels[i * 4 + 3] != 255 { solid = false } }
+    let photo: Vec<u8> = []
+    if o.jpeg > 0 && solid && t.srgb { photo = (try image.jpeg_encode(p, std.num.min(o.jpeg, 100))).ok() ?? [] }
+    b.push_u32_le(p.w)
+    b.push_u32_le(p.h)
+    b.push_byte(if t.srgb { 1 } else { 0 })
+    if photo.len() > 0 {
+        b.push_byte(2)
+        b.push_u32_le(photo.len().to_u32())
+        b.push_bytes(photo)
+    } else {
+        b.push_byte(if solid { 0 } else { 1 })
+        put_exact(mut b, p, if solid { 3 } else { 4 })
+    }
+}
+@overflow(wrap) fn In.texture(mut r: In, b: [u8]) -> geo.Image fails { Error } {
+    let (w, h) = (r.u32(b)?, r.u32(b)?)
+    let srgb = r.u8(b)? == 1
+    let form = r.u8(b)?
+    if w == 0 || h == 0 || w > 16384 || h > 16384 { fail Error { message: "a packed texture is damaged; make the pack again" } }
+    let n = w.to_u64() * h.to_u64()
+    r.charge(n * 8)?
+    if form == 2 {
+        let len = r.u32(b)?.to_u64()
+        let at = r.need(b, len)?
+        let p = image.decode(b[at..at + len], image.Caps {}) catch { _ => fail Error { message: "a packed texture is damaged; make the pack again" } }
+        if p.w != w || p.h != h { fail Error { message: "a packed texture is damaged; make the pack again" } }
+        return geo.Image { w, h, srgb, pixels: move p.pixels }
+    }
+    let channels: u64 = if form == 0 { 3 } else { 4 }
+    let stride = w.to_u64() * channels
+    let v: Vec<u8> = Vec.filled(stride * h.to_u64(), 0u8)
+    for y in 0..h.to_u64() {
+        let mode = r.u8(b)?.to_u64()
+        let at = r.need(b, stride)?
+        for x in 0..stride { v[y * stride + x] = b[at + x] + guess(v, y, x, stride, channels, mode) }
+    }
+    let out: Vec<u8> = Vec.filled(n * 4, 255u8)
+    for i in 0..n {
+        let g = v[i * channels + 1]
+        out[i * 4] = v[i * channels] + g
+        out[i * 4 + 1] = g
+        out[i * 4 + 2] = v[i * channels + 2] + g
+        if channels == 4 { out[i * 4 + 3] = v[i * 4 + 3] }
+    }
+    geo.Image { w, h, srgb, pixels: out }
+}
+
+/// The numbers of a material, in file order.
+priv fn material_floats(k: geo.Material) -> Vec<f32> {
+    [k.albedo.x, k.albedo.y, k.albedo.z, k.opacity, k.cutoff, k.rough, k.metal, k.emissive.x, k.emissive.y, k.emissive.z, k.clearcoat, k.sheen, k.translucency, k.transmission, k.ior]
+}
+/// A model as compact bytes. Pass them through a `Packer`, which does the compressing.
+pub fn encode_model(m: geo.Model, o: Compact) -> Vec<u8> {
+    let b = std.bytes.Bytes.new()
+    b.push_u32_le(MODEL_MARK)
+    put_text(mut b, m.name)
+    for n in [m.materials.len(), m.textures.len(), m.meshes.len(), m.nodes.len(), m.skeletons.len(), m.clips.len()] { b.push_u32_le(n.to_u32()) }
+    for k in m.materials {
+        for f in material_floats(k) { b.push_u32_le(f.to_bits()) }
+        b.push_byte(match k.alpha { .Opaque => 0, .Mask => 1, .Blend => 2 })
+        b.push_byte(if k.double_sided { 1 } else { 0 })
+        for t in [k.albedo_tex, k.normal_tex, k.orm_tex, k.emissive_tex] { b.push_u32_le(t.to_u32()) }
+    }
+    for t in m.textures { put_texture(mut b, t, o) }
+    for g in m.meshes { put_mesh(mut b, g, o) }
+    for n in m.nodes {
+        put_text(mut b, n.name)
+        for v in [n.parent, n.mesh, n.skin] { b.push_u32_le(v.to_u32()) }
+        for v in [n.local.x_axis, n.local.y_axis, n.local.z_axis, n.local.translation] { for f in [v.x, v.y, v.z] { b.push_u32_le(f.to_bits()) } }
+    }
+    for s in m.skeletons {
+        let joints: Vec<i32> = [j.to_i32() for j in s.joints]
+        put_ints(mut b, joints, 1)
+        for i in s.inverse_bind { for c in [i.x_axis, i.y_axis, i.z_axis, i.w_axis] { for f in [c.x, c.y, c.z, c.w] { b.push_u32_le(f.to_bits()) } } }
+    }
+    for c in m.clips {
+        put_text(mut b, c.name)
+        b.push_u32_le(c.duration.to_bits())
+        b.push_u32_le(c.tracks.len().to_u32())
+        b.push_u32_le(c.morphs.len().to_u32())
+        for t in c.tracks {
+            let (path, width): (u8, u64) = match t.path { .Translation => (0, 3), .Rotation => (1, 4), .Scale => (2, 3) }
+            b.push_byte(path)
+            put_keys(mut b, t.node, t.step, t.times, t.values, width)
+        }
+        for t in c.morphs { put_keys(mut b, t.mesh, t.step, t.times, t.values, std.num.max(t.values.len() / std.num.max(t.times.len(), 1), 1)) }
+    }
+    b.into_vec()
+}
+priv fn put_keys(mut b: std.bytes.Bytes, target: u32, step: bool, times: [f32], values: [f32], width: u64) {
+    b.push_u32_le(target)
+    b.push_byte(if step { 1 } else { 0 })
+    b.push_u32_le(times.len().to_u32())
+    b.push_u32_le(width.to_u32())
+    put_floats(mut b, times, 1, step_for(span_of(times), 20))
+    put_floats(mut b, values, width, step_for(span_of(values), 16))
+}
+fn In.keys(mut r: In, b: [u8]) -> (u32, bool, Vec<f32>, Vec<f32>, u64) fails { Error } {
+    let (target, step) = (r.u32(b)?, r.u8(b)? == 1)
+    let (n, width) = (r.u32(b)?.to_u64(), r.u32(b)?.to_u64())
+    if width == 0 { fail Error { message: "a packed clip is damaged; make the pack again" } }
+    if n > b.len() * 64 || width > 65536 { fail Error { message: "a packed clip is damaged; make the pack again" } }
+    (target, step, r.floats(b, 1, n)?, r.floats(b, width, n * width)?, width)
+}
+/// Reads what `encode_model` wrote. Safe on damaged data; `max_bytes` bounds the memory it may take.
+pub fn decode_model(b: [u8], max_bytes: u64) -> geo.Model fails { Error } {
+    let r = In { left: max_bytes }
+    if r.u32(b)? != MODEL_MARK { fail Error { message: "this is not a packed model" } }
+    let m = geo.Model { name: r.text(b)? }
+    let n: Vec<u32> = [r.u32(b)? for _i in 0..6u64]
+    for _i in 0..n[0] {
+        let f: Vec<f32> = [r.f32(b)? for _k in 0..15u64]
+        let (alpha, sides) = (r.u8(b)?, r.u8(b)?)
+        let t: Vec<i32> = [r.u32(b)?.to_i32() for _k in 0..4u64]
+        for x in mut t { if x < -1 || x >= n[1].to_i32() { x = -1 } }
+        m.materials.push(geo.Material {
+            albedo: math.Vec3.new(f[0], f[1], f[2]), opacity: f[3], cutoff: f[4], rough: f[5], metal: f[6], emissive: math.Vec3.new(f[7], f[8], f[9])
+            clearcoat: f[10], sheen: f[11], translucency: f[12], transmission: f[13], ior: f[14]
+            alpha: if alpha == 1 { .Mask } else if alpha == 2 { .Blend } else { .Opaque }, double_sided: sides == 1
+            albedo_tex: t[0], normal_tex: t[1], orm_tex: t[2], emissive_tex: t[3]
+        })
+    }
+    for _i in 0..n[1] { m.textures.push(r.texture(b)?) }
+    for _i in 0..n[2] {
+        let g = r.mesh(b)?
+        if m.materials.len() > 0 && g.material.to_u64() >= m.materials.len() { g.material = 0 }
+        m.meshes.push(g)
+    }
+    for i in 0..n[3] {
+        let name = r.text(b)?
+        let v: Vec<i32> = [r.u32(b)?.to_i32() for _k in 0..3u64]
+        let f: Vec<f32> = [r.f32(b)? for _k in 0..12u64]
+        if v[0] < -1 || v[0] >= i.to_i32() || v[1] < -1 || v[1] >= n[2].to_i32() || v[2] < -1 || v[2] >= n[4].to_i32() { fail Error { message: "a packed node is damaged; make the pack again" } }
+        m.nodes.push(geo.Node { name, parent: v[0], mesh: v[1], skin: v[2], local: math.Transform.from_cols(math.Vec3.new(f[0], f[1], f[2]), math.Vec3.new(f[3], f[4], f[5]), math.Vec3.new(f[6], f[7], f[8]), math.Vec3.new(f[9], f[10], f[11])) })
+    }
+    for _i in 0..n[4] {
+        let count = std.bytes.load_u32_le(b, r.need(b, 4)?).to_u64()
+        r.at -= 4
+        let s = geo.Skeleton { joints: [j.to_u32() for j in r.ints(b, 1, count)?] }
+        for j in s.joints {
+            if j >= n[3] { fail Error { message: "a packed skeleton is damaged; make the pack again" } }
+            r.charge(64)?
+            let f: Vec<f32> = [r.f32(b)? for _k in 0..16u64]
+            s.inverse_bind.push(math.Mat4.from_cols(math.Vec4.new(f[0], f[1], f[2], f[3]), math.Vec4.new(f[4], f[5], f[6], f[7]), math.Vec4.new(f[8], f[9], f[10], f[11]), math.Vec4.new(f[12], f[13], f[14], f[15])))
+        }
+        m.skeletons.push(s)
+    }
+    for q in m.nodes {
+        if q.mesh < 0 { continue }
+        let skin = std.num.max(q.skin, 0).to_u64()
+        for j in m.meshes[q.mesh.to_u64()].joints { if skin >= m.skeletons.len() || j.to_u64() >= m.skeletons[skin].joints.len() { fail Error { message: "a packed skeleton is damaged; make the pack again" } } }
+    }
+    for _i in 0..n[5] {
+        let c = geo.Clip { name: r.text(b)?, duration: r.f32(b)?, tracks: [] }
+        let (tracks, morphs) = (r.u32(b)?, r.u32(b)?)
+        for _k in 0..tracks {
+            let path = r.u8(b)?
+            let q = r.keys(b)?
+            if q.0 >= n[3] || q.4 != (if path == 1 { 4u64 } else { 3 }) { fail Error { message: "a packed clip is damaged; make the pack again" } }
+            c.tracks.push(geo.Track { node: q.0, path: if path == 0 { .Translation } else if path == 1 { .Rotation } else { .Scale }, times: q.2.clone(), values: q.3.clone(), step: q.1 })
+        }
+        for _k in 0..morphs {
+            let q = r.keys(b)?
+            if q.0 >= n[2] || q.4 != std.num.max(m.meshes[q.0.to_u64()].morphs.len(), 1) { fail Error { message: "a packed clip is damaged; make the pack again" } }
+            c.morphs.push(geo.MorphTrack { mesh: q.0, times: q.2.clone(), values: q.3.clone(), step: q.1 })
+        }
+        m.clips.push(c)
+    }
+    m
+}
+/// A picture on its own, stored the same way as a model's textures.
+pub fn encode_image(t: geo.Image, o: Compact) -> Vec<u8> {
+    let b = std.bytes.Bytes.new()
+    put_texture(mut b, t, o)
+    b.into_vec()
+}
+pub fn decode_image(b: [u8], max_bytes: u64) -> geo.Image fails { Error } {
+    let r = In { left: max_bytes }
+    r.texture(b)?
+}

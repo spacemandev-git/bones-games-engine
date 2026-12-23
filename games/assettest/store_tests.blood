@@ -1,0 +1,65 @@
+namespace assettest
+
+fn folder(name: str) -> str needs { std.sys.Fs } {
+    let d = "build/assettest/$name"
+    let _ = (try std.sys.Fs.make_dir_all(d)).is_ok()
+    d
+}
+fn settle(mut s: asset.Store) needs { rhi.Plat } {
+    s.wait()
+    assert s.progress() == 1.0
+}
+test "models arrive with their files, are shared, reload when edited and leave when the budget is spent" {
+    provide { rhi.Plat, std.sys.Host } {
+        let d = folder("store")
+        let m = gltf.swatches()
+        for f in gltf.write_obj(m, "thing")? { std.sys.Fs.write("$d/${f.name}", f.bytes)? }
+        std.sys.write_text("$d/all.list", "# everything\n$d/thing.obj\n$d/note.txt\n$d/missing.png\n")?
+        std.sys.write_text("$d/note.txt", "one")?
+        let s = asset.Store.new(asset.StoreDesc { pack: "", slice_ms: 1000.0 })
+        let all = s.load("$d/all.list")
+        assert s.state(all) == asset.State.Loading
+        settle(mut s)
+        let parts = s.members(all)
+        assert parts.len() == 3 && s.state(parts[2]) == asset.State.Failed && s.error(parts[2]).contains("not found")
+        assert s.model(parts[0]) is .Some(k) && k.textures.len() == 4 && k.meshes.len() == 10
+        assert s.warnings(parts[0]).len() == 0
+        assert s.text(parts[1]) == "one"
+        // Asking again shares the same asset.
+        let again = s.load("$d/note.txt")
+        assert again == parts[1]
+        s.release(again)
+
+        // Editing a file replaces the text under the same handle; editing a model's material file reloads the model.
+        let v = s.version(parts[0])
+        std.sys.write_text("$d/note.txt", "two")?
+        std.sys.write_text("$d/thing.mtl", "newmtl material_0\nKd 1 0 0\n")?
+        for _i in 0..200u32 { let _ = s.tick() }
+        settle(mut s)
+        assert s.text(parts[1]) == "two" && s.version(parts[1]) == 2
+        assert s.version(parts[0]) == v + 1
+        assert s.model(parts[0]) is .Some(k) && k.materials[0].albedo.x == 1.0 && k.materials[0].albedo.y == 0.0
+
+        // Released assets stay until room is needed, and a stale handle is harmless.
+        s.release(all)
+        let _ = s.tick()
+        assert s.state(parts[1]) == asset.State.Ready
+        s.desc.budget = 1
+        let _ = s.tick()
+        assert s.used == 0 && s.model(parts[0]) is .None && s.state(parts[1]) == asset.State.Failed
+    }
+}
+test "a pack is used before loose files" {
+    provide { rhi.Plat, std.sys.Host } {
+        let d = folder("pack")
+        let p = asset.Packer {}
+        p.add("walker.glb", .Model, asset.encode_model(gltf.walker(), asset.Compact {}), [])
+        p.add("skin.png", .Image, asset.encode_image(gltf.panel_maps(64)[0], asset.Compact {}), [])
+        std.sys.Fs.write("$d/game.pack", p.finish())?
+        let s = asset.Store.new(asset.StoreDesc { pack: "$d/game.pack", slice_ms: 1000.0 })
+        let (w, i) = (s.load("walker.glb"), s.load("skin.png"))
+        settle(mut s)
+        assert s.model(w) is .Some(k) && k.clips.len() == 2
+        assert s.image(i) is .Some(q) && q.w == 64 && q.pixels.view_of() == gltf.panel_maps(64)[0].pixels.view_of()
+    }
+}

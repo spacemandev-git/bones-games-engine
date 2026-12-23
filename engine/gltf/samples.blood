@@ -1,0 +1,236 @@
+namespace gltf
+
+// Small models made in code that between them use everything a `geo.Model` can hold. Tests round-trip them and the
+// viewer shows them when it is given no file.
+
+priv fn v3(x: f32, y: f32, z: f32) -> math.Vec3 { math.Vec3.new(x, y, z) }
+priv fn put_pixel(mut p: Vec<u8>, i: u64, r: f32, g: f32, b: f32) {
+    p[i * 4] = byte(r)
+    p[i * 4 + 1] = byte(g)
+    p[i * 4 + 2] = byte(b)
+}
+/// Distance to the nearest panel seam, 0 on the seam and 1 away from it.
+priv fn seam(u: f32, v: f32) -> f32 {
+    let a = ((u * 8.0).fract() - 0.5).abs() * 2.0
+    let row = v * 6.0
+    let b = (row.fract() - 0.5).abs() * 2.0
+    std.f32.clamp(std.f32.min(1.0 - a, 1.0 - b) * 14.0, 0.0, 1.0)
+}
+/// Colour, normal and occlusion-roughness-metal maps of painted panels with worn seams, `n` pixels wide.
+pub fn panel_maps(n: u32) -> Vec<geo.Image> {
+    let size = n.to_u64() * n.to_u64() * 4
+    let (color, normal, orm): (Vec<u8>, Vec<u8>, Vec<u8>) = (Vec.filled(size, 255u8), Vec.filled(size, 255u8), Vec.filled(size, 255u8))
+    for y in 0..n {
+        for x in 0..n {
+            let i = (y * n + x).to_u64()
+            let (u, v) = ((x.to_f32() + 0.5) / n.to_f32(), (y.to_f32() + 0.5) / n.to_f32())
+            let s = seam(u, v)
+            let e = 0.5 / n.to_f32()
+            let (dx, dy) = (seam(u + e, v) - seam(u - e, v), seam(u, v + e) - seam(u, v - e))
+            let grain = ((u * 157.0).sin() * (v * 211.0).cos() + (u * 61.0 + v * 83.0).sin()) * 0.02
+            let band = v > 0.44 && v < 0.56
+            let (r, g, b): (f32, f32, f32) = if band { (0.93, 0.92, 0.88) } else { (0.91, 0.40, 0.13) }
+            let k = (0.35 + 0.65 * s) * (1.0 + grain)
+            put_pixel(mut color, i, r * k, g * k, b * k)
+            let m = v3(-dx, dy, 1.4).normalize_or_zero()
+            put_pixel(mut normal, i, m.x * 0.5 + 0.5, m.y * 0.5 + 0.5, m.z * 0.5 + 0.5)
+            put_pixel(mut orm, i, 0.4 + 0.6 * s, 0.85 - 0.5 * s + grain, if s < 0.5 { 0.9 } else { 0.0 })
+        }
+    }
+    [geo.Image { w: n, h: n, pixels: move color }, geo.Image { w: n, h: n, srgb: false, pixels: move normal }, geo.Image { w: n, h: n, srgb: false, pixels: move orm }]
+}
+
+const LEGS: u64 = 4
+const RING: u32 = 14
+/// The bind-pose corners of a leg: hip, knee, ankle, toe.
+priv fn leg_points(k: u64) -> Vec<math.Vec3> {
+    let a = (k.to_f32() + 0.5) * std.f32.TAU / LEGS.to_f32()
+    let o = v3(a.cos(), 0.0, a.sin())
+    [o.scale(0.42).add(v3(0.0, 1.15, 0.0)), o.scale(1.05).add(v3(0.0, 1.62, 0.0)), o.scale(1.42).add(v3(0.0, 0.42, 0.0)), o.scale(1.55).add(v3(0.0, 0.04, 0.0))]
+}
+/// A bent tube around the four leg corners, softly bound to the three bones that start at `first`.
+priv fn leg_mesh(k: u64, first: u32) -> geo.Mesh {
+    let p = leg_points(k)
+    let m = geo.Mesh { name: "leg $k", material: 1 }
+    let steps: u32 = 48
+    let side = p[1].sub(p[0]).cross(math.Vec3.Y).normalize_or_zero()
+    for s in 0..=steps {
+        let t = s.to_f32() / steps.to_f32() * 3.0
+        let seg = std.f32.min(t.floor(), 2.0)
+        let i = seg.to_u64()
+        let f = t - seg
+        let at = p[i].lerp(p[i + 1], f)
+        // Directions blend near the corners, so the tube bends instead of folding.
+        let here = p[i + 1].sub(p[i]).normalize_or_zero()
+        let other = if f < 0.5 { if i > 0 { p[i].sub(p[i - 1]).normalize_or_zero() } else { here } } else if i < 2 { p[i + 2].sub(p[i + 1]).normalize_or_zero() } else { here }
+        let near = std.f32.max(0.0, (f - 0.5).abs() * 2.0 - 0.6) / 0.4
+        let dir = here.lerp(other, near * 0.5).normalize_or_zero()
+        let up = side.cross(dir).normalize_or_zero()
+        let knob = std.f32.exp(-std.f32.pow((t - 1.0) * 5.0, 2.0)) * 0.05 + std.f32.exp(-std.f32.pow((t - 2.0) * 6.0, 2.0)) * 0.03
+        let radius = 0.115 - t * 0.026 + knob + std.f32.exp(-std.f32.pow((t - 2.9) * 5.0, 2.0)) * 0.055 + (if s == steps { -0.03 } else { 0.0 })
+        let (a, b) = if f < 0.5 { (if i == 0 { 0 } else { i - 1 }, i) } else { (i, std.num.min(i + 1, 2)) }
+        let w = if f < 0.5 { std.f32.min(0.5 + f * 1.6, 1.0) } else { std.f32.min(0.5 + (1.0 - f) * 1.6, 1.0) }
+        let (w0, w1) = if f < 0.5 { (1.0 - w, w) } else { (w, 1.0 - w) }
+        for r in 0..=RING {
+            let q = r.to_f32() / RING.to_f32() * std.f32.TAU
+            let n = side.scale(q.cos()).add(up.scale(q.sin()))
+            let _ = m.add(at.add(n.scale(radius)), n, r.to_f32() / RING.to_f32(), t)
+            let shade: f32 = if (t - 1.0).abs() < 0.13 || (t - 2.0).abs() < 0.1 || t > 2.8 { 0.22 } else { 1.0 }
+            for c in [shade, shade, shade, 1.0] { m.color.push(c) }
+            for j in [first + a.to_u32(), first + b.to_u32(), 0, 0] { m.joints.push(j) }
+            for x in [w0, w1, 0.0, 0.0] { m.weights.push(x) }
+        }
+    }
+    for s in 0..steps {
+        for r in 0..RING {
+            let i = s * (RING + 1) + r
+            m.tri(i, i + RING + 1, i + 1)
+            m.tri(i + 1, i + RING + 1, i + RING + 2)
+        }
+    }
+    // The foot is closed so nothing shows from below.
+    let c = m.add(p[3], math.Vec3.Y.neg(), 0.5, 3.0)
+    for f in [1.0f32, 1.0, 1.0, 1.0] { m.color.push(f) }
+    for j in [first + 2, 0u32, 0, 0] { m.joints.push(j) }
+    for x in [1.0f32, 0.0, 0.0, 0.0] { m.weights.push(x) }
+    for r in 0..RING { m.tri(steps * (RING + 1) + r, c, steps * (RING + 1) + r + 1) }
+    m
+}
+priv fn scaled(m: geo.Mesh, s: math.Vec3) -> geo.Mesh {
+    let out = m.clone()
+    for i in 0..m.vertex_count() {
+        let (p, n) = (m.at(i).mul(s), m.normal_at(i).mul(v3(1.0 / s.x, 1.0 / s.y, 1.0 / s.z)).normalize_or_zero())
+        for (k, a, b) in [(0u64, p.x, n.x), (1u64, p.y, n.y), (2u64, p.z, n.z)] {
+            out.pos[i * 3 + k] = a
+            out.nrm[i * 3 + k] = b
+        }
+    }
+    out
+}
+priv fn moved(p: math.Vec3) -> math.Transform { math.Transform.from_translation(p) }
+priv fn push_quat(mut v: Vec<f32>, q: math.Quat) { for f in [q.x, q.y, q.z, q.w] { v.push(f) } }
+/// A four-legged walker: a textured shell that breathes (morph target), skinned legs, glowing eyes, and the clips
+/// `walk` and `idle`. 2 m across, standing on y = 0, facing +Z as glTF asks.
+pub fn walker() -> geo.Model {
+    let m = geo.Model { name: "walker", textures: panel_maps(256) }
+    m.materials = [
+        geo.Material { albedo: math.Vec3.ONE, rough: 1.0, metal: 1.0, clearcoat: 0.6, albedo_tex: 0, normal_tex: 1, orm_tex: 2 },
+        geo.Material { albedo: v3(0.50, 0.52, 0.55), rough: 0.38, metal: 0.9 },
+        geo.Material { albedo: v3(0.02, 0.02, 0.02), rough: 0.15, emissive: v3(0.1, 1.6, 2.2) },
+        geo.Material { albedo: v3(0.05, 0.05, 0.06), rough: 0.6, sheen: 0.4 },
+    ]
+    let shell = scaled(geo.sphere(0.56, 48), v3(1.0, 0.72, 1.12))
+    shell.name = "shell"
+    let breath = geo.Morph { name: "breathe", pos: Vec.filled(shell.pos.len(), 0.0f32), nrm: Vec.filled(shell.pos.len(), 0.0f32) }
+    for i in 0..shell.vertex_count() {
+        let p = shell.at(i)
+        breath.pos[i * 3] = p.x * 0.10
+        breath.pos[i * 3 + 1] = std.f32.max(p.y, 0.0) * 0.28
+        breath.pos[i * 3 + 2] = p.z * 0.10
+        breath.nrm[i * 3 + 1] = std.f32.max(p.y, 0.0) * 0.1
+    }
+    shell.morphs = [breath]
+    let belly = scaled(geo.sphere(0.5, 32), v3(1.0, 0.5, 1.1))
+    belly.name = "belly"
+    belly.material = 3
+    let eye = scaled(geo.sphere(0.085, 20), v3(1.0, 1.25, 0.6))
+    eye.name = "eye"
+    eye.material = 2
+    m.meshes = [shell, belly, eye]
+    m.nodes = [
+        geo.Node { name: "walker", local: math.Transform.IDENTITY },
+        geo.Node { name: "body", parent: 0, local: moved(v3(0.0, 1.15, 0.0)) },
+        geo.Node { name: "shell", parent: 1, local: moved(v3(0.0, 0.04, 0.0)), mesh: 0 },
+        geo.Node { name: "belly", parent: 1, local: moved(v3(0.0, -0.13, 0.0)), mesh: 1 },
+        geo.Node { name: "eye left", parent: 1, local: moved(v3(-0.2, 0.12, 0.625)), mesh: 2 },
+        geo.Node { name: "eye right", parent: 1, local: moved(v3(0.2, 0.12, 0.625)), mesh: 2 },
+    ]
+    let skeleton = geo.Skeleton {}
+    let (hips, knees, ankles): (Vec<u32>, Vec<u32>, Vec<u32>) = ([], [], [])
+    for k in 0..LEGS {
+        let p = leg_points(k)
+        let n = m.nodes.len().to_i32()
+        m.nodes.push(geo.Node { name: "hip $k", parent: 1, local: moved(p[0].sub(v3(0.0, 1.15, 0.0))) })
+        m.nodes.push(geo.Node { name: "knee $k", parent: n, local: moved(p[1].sub(p[0])) })
+        m.nodes.push(geo.Node { name: "ankle $k", parent: n + 1, local: moved(p[2].sub(p[1])) })
+        for j in 0..3u64 {
+            skeleton.joints.push(n.to_u32() + j.to_u32())
+            skeleton.inverse_bind.push(math.Mat4.from_translation(p[j].neg()))
+        }
+        hips.push(n.to_u32())
+        knees.push(n.to_u32() + 1)
+        ankles.push(n.to_u32() + 2)
+    }
+    for k in 0..LEGS {
+        m.meshes.push(leg_mesh(k, (k * 3).to_u32()))
+        m.nodes.push(geo.Node { name: "leg $k", parent: 0, local: math.Transform.IDENTITY, mesh: (m.meshes.len() - 1).to_i32(), skin: 0 })
+    }
+    m.skeletons = [skeleton]
+    for (name, duration, swing, lift, bob) in [("walk", 1.2f32, 0.30f32, 0.42f32, 0.035f32), ("idle", 3.0f32, 0.0f32, 0.05f32, 0.02f32)] {
+        let keys: u64 = 33
+        let times = [k.to_f32() / 32.0 * duration for k in 0..keys]
+        let clip = geo.Clip { name: name.clone(), duration, tracks: [] }
+        let (rise, breathe): (Vec<f32>, Vec<f32>) = ([], [])
+        for t in times {
+            let q = t / duration * std.f32.TAU
+            for f in [0.0f32, 1.15 + bob * (q * (if swing > 0.0 { 2.0 } else { 1.0 })).sin(), 0.0] { rise.push(f) }
+            breathe.push(0.5 - 0.5 * q.cos())
+        }
+        clip.tracks.push(geo.Track { node: 1, path: .Translation, times: times.clone(), values: rise })
+        clip.morphs.push(geo.MorphTrack { mesh: 0, times: times.clone(), values: breathe })
+        for k in 0..LEGS {
+            let a = (k.to_f32() + 0.5) * std.f32.TAU / LEGS.to_f32()
+            let axis = v3(a.sin(), 0.0, -a.cos())
+            let (hip, knee, ankle): (Vec<f32>, Vec<f32>, Vec<f32>) = ([], [], [])
+            for t in times {
+                let q = t / duration * std.f32.TAU + (if k % 2 == 0 { 0.0 } else { std.f32.PI })
+                let up = if swing > 0.0 { std.f32.max(q.sin(), 0.0) } else { 0.5 + 0.5 * q.sin() }
+                let turn = q.cos() * swing * (if a.cos() > 0.0 { 1.0 } else { -1.0 })
+                push_quat(mut hip, math.Quat.from_axis_angle(math.Vec3.Y, turn).mul(math.Quat.from_axis_angle(axis, up * lift)))
+                push_quat(mut knee, math.Quat.from_axis_angle(axis, -up * lift * 1.1))
+                push_quat(mut ankle, math.Quat.from_axis_angle(axis, up * lift * 0.5))
+            }
+            for (node, v) in [(hips[k], hip), (knees[k], knee), (ankles[k], ankle)] { clip.tracks.push(geo.Track { node, path: .Rotation, times: times.clone(), values: v.clone() }) }
+        }
+        m.clips.push(clip)
+    }
+    m
+}
+/// Nine spheres on a stand, one per material feature: metal, plastic, clearcoat, sheen, glass, wax, glow, cut-out and panels.
+pub fn swatches() -> geo.Model {
+    let m = geo.Model { name: "swatches", textures: panel_maps(256) }
+    let holes = geo.Image { w: 64, h: 64, pixels: Vec.filled(64 * 64 * 4, 255u8) }
+    for i in 0..4096u64 {
+        let (x, y) = ((i % 16).to_f32() - 7.5, (i / 64 % 16).to_f32() - 7.5)
+        if x * x + y * y < 22.0 { holes.pixels[i * 4 + 3] = 0 }
+    }
+    m.textures.push(holes)
+    m.materials = [
+        geo.Material { albedo: v3(0.95, 0.64, 0.30), metal: 1.0, rough: 0.18 },
+        geo.Material { albedo: v3(0.10, 0.35, 0.75), rough: 0.35 },
+        geo.Material { albedo: v3(0.55, 0.02, 0.03), rough: 0.6, clearcoat: 1.0 },
+        geo.Material { albedo: v3(0.25, 0.06, 0.30), rough: 0.95, sheen: 1.0 },
+        geo.Material { albedo: v3(0.85, 0.95, 0.95), rough: 0.02, transmission: 1.0, ior: 1.45, alpha: .Blend, opacity: 0.3 },
+        geo.Material { albedo: v3(0.90, 0.72, 0.45), rough: 0.45, translucency: 0.8 },
+        geo.Material { albedo: v3(0.02, 0.02, 0.02), emissive: v3(2.6, 0.55, 0.07) },
+        geo.Material { albedo: v3(0.75, 0.75, 0.78), metal: 1.0, rough: 0.3, alpha: .Mask, double_sided: true, albedo_tex: 3 },
+        geo.Material { albedo: math.Vec3.ONE, rough: 1.0, metal: 1.0, albedo_tex: 0, normal_tex: 1, orm_tex: 2 },
+        geo.Material { albedo: v3(0.30, 0.29, 0.27), rough: 0.7 },
+    ]
+    m.nodes = [geo.Node { name: "stand", local: math.Transform.IDENTITY }]
+    for i in 0..9u64 {
+        let ball = geo.sphere(0.45, 48)
+        ball.name = "swatch $i"
+        ball.material = i.to_u32()
+        if i == 7 { for k in 0..ball.uv.len() { ball.uv[k] *= if k % 2 == 0 { 4.0 } else { 2.0 } } }
+        m.meshes.push(ball)
+        let p = v3((i % 3).to_f32() * 1.1 - 1.1, 2.7 - (i / 3).to_f32() * 1.1, 0.0)
+        m.nodes.push(geo.Node { name: "swatch $i", parent: 0, local: math.Transform.from_translation(p), mesh: i.to_i32() })
+    }
+    let back = geo.box(v3(3.6, 3.6, 0.12))
+    back.name = "board"
+    back.material = 9
+    m.meshes.push(back)
+    m.nodes.push(geo.Node { name: "board", parent: 0, local: math.Transform.from_translation(v3(0.0, 1.62, -0.62)), mesh: 9 })
+    m
+}

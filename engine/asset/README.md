@@ -1,0 +1,45 @@
+# asset
+
+Loads models, pictures, text and bytes by name in the background, shares them, and packs them small for release. The same code runs natively and in browsers.
+
+```blood
+let store = asset.Store.new(asset.StoreDesc { budget: 256 * 1024 * 1024 })
+let rock = store.load("rock.glb")                    // returns at once; loading it twice shares it
+store.tick()                                         // once a frame
+if store.version(rock) != seen { upload(store.model(rock)) }   // ready, or changed on disk
+store.release(rock)                                  // may go once the budget is passed
+store.progress()                                     // 0..1 for a loading bar; store.describe() for a log
+```
+
+- **Files or a pack.** With `game.pack` beside the game, names come out of it; without one, loose files are read, so development needs no packing step.
+- **Dependencies** are found for you: a `.gltf` brings its buffers and pictures, an OBJ its MTL. `level.list` names one asset per line; `members` gives their handles.
+- **Hot reload** (native, loose files): save a file and its `version` goes up. A broken save keeps the last good one and logs why.
+- **Budget:** assets nobody holds stay cached until it is passed; then the least recently used go. Held assets are never dropped.
+
+## Packing and shipping
+`tools/assets.sh pack FOLDER OUT.pack [MANIFEST.json]` stores positions in 15 bits an axis, normals octahedrally, indices and rows of pixels as differences, all under zstd. It is deterministic, and unchanged assets come from a cache by content hash.
+`FOLDER/pack.rules` tunes it, later lines winning: `skip raw/*`, `jpeg 85 props/*`, `texture 1024 *`, `bits 13 rock.glb`, `keep wood.png`.
+
+`tools/pack.sh GAME "Title"` makes the release: a signed (ad hoc) macOS app and zip, a web folder and zip with a loading bar, and `size.txt` by part. On Linux it makes a tar.gz instead of the app.
+
+## Shared library
+Models with tags, licence and origin in `$BONES_LIBRARY` or `~/BonesLibrary`: `tools/assets.sh add rock.obj CC0-1.0 "scanned by us" "stone,nature"`, then `find mossy stone`, `list`, and `thumbs`, which renders pictures and a sheet. `asset.Library` reads its `index.json`.
+
+## Numbers
+M4, best of five on a busy machine:
+
+| Model | Source | In a pack | Pictures as JPEG 85 | Encode | Decode |
+| --- | --- | --- | --- | --- | --- |
+| walker.glb | 454 KB | 102 KB | 72 KB | 12 ms | 1.9 ms |
+| swatches.glb | 559 KB | 89 KB | 58 KB | 16 ms | 2.4 ms |
+| hill.glb, 1 M triangles, a smooth grid | 23,464 KB | 509 KB | | 37 ms | 26 ms |
+
+Decode times leave out unzipping. `gltf_demo` released: macOS 9.7 MB program, 5.6 MB zip; web 1.8 MB of wasm (674 KB gzip), 878 KB zip.
+Ran on macOS arm64 and Chromium. **The Linux branch of `pack.sh` has never been run.**
+
+## Limits
+- Decoding runs on the main thread, `slice_ms` a frame; one asset is never split, so a very large one can still drop a frame.
+- No block-compressed (BC, ASTC) textures: `rhi` has no formats for them. Pictures are RGBA8 on the GPU.
+- Files are read whole; nothing streams by detail level. Packs are not encrypted, and the macOS app is not notarised.
+
+Normals: Meyer et al., "On Floating-Point Normal Vectors", 2010.

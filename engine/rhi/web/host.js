@@ -115,6 +115,7 @@ export async function boot(wasmUrl, canvas) {
     audio_queued: () => node && AC.state === 'running' ? queued : 48000, audio_push: (p, n) => { if (!node || AC.state !== 'running') return; const b = f32(p, n).slice(); queued += b.length / 2; node.port.postMessage(b, [b.buffer]) },
     log: (p, n) => console.log(str(p, n)),
     file_open: (p, n) => { const f = { n: -1 }, r = ready.get(str(p, n)); if (r) return files.push({ n: r.length, b: r }) - 1; fetch(str(p, n)).then(r => r.ok ? r.arrayBuffer() : Promise.reject()).then(b => { f.b = new Uint8Array(b); f.n = f.b.length }).catch(() => f.n = -2); return files.push(f) - 1 },
+    file_start: (p, n) => plat.file_open(p, n), file_time: () => -1,
     file_size: t => files[t]?.n ?? -2, file_read: (t, p, n) => { const f = files[t]; if (!f) return 0; files[t] = null; if (!f.b) return 0; const b = f.b.subarray(0, n >>> 0); u8(p, n).set(b); return b.length },
     file_write: (p, n, d, dn) => { const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([u8(d, dn).slice()])); a.download = str(p, n).split('/').pop(); a.click(); return 0 },
     store_set: (k, kn, p, n) => { try { let s = ''; for (const b of u8(p, n)) s += String.fromCharCode(b); localStorage.setItem('bones:' + location.pathname + ':' + str(k, kn), btoa(s)); return 0 } catch { return -1 } },

@@ -1,0 +1,98 @@
+namespace gltf
+
+const PNG_MARK: [u8; 8] = [0x89, 'P', 'N', 'G', '\r', '\n', 0x1A, '\n']
+
+/// Reads a square height map. Black is `low` metres and white `high`; samples are `cell` metres apart, centred on the
+/// origin. 16-bit grey PNG keeps all its steps; any other picture is read as 8-bit from its red channel.
+pub fn read_heights(b: [u8], cell: f32, low: f32, high: f32) -> geo.Heights fails { Error } {
+    let (w, h, v) = grey(b)?
+    if w != h || w < 2 { fail Error { message: "a height map must be square and at least 2 pixels wide; this one is $w by $h" } }
+    if !(cell > 0.0) || !low.is_finite() || !high.is_finite() { fail Error { message: "cell must be above zero, low and high finite" } }
+    let g = geo.Heights.flat(w, cell)
+    for i in 0..v.len() { g.h[i] = low + (high - low) * v[i] }
+    g
+}
+/// Writes heights as 16-bit grey PNG, black at `low` metres and white at `high`; heights outside are clamped.
+pub fn write_heights(g: geo.Heights, low: f32, high: f32) -> Vec<u8> {
+    let n = g.n.to_u64()
+    let raw = std.bytes.Bytes.with_capacity(n * (n * 2 + 1))
+    let span = if high > low { high - low } else { 1.0 }
+    for y in 0..n {
+        // Every row but the first is stored as the difference from the row above, which packs smooth ground well.
+        raw.push_byte(if y == 0 { 0 } else { 2 })
+        for x in 0..n {
+            let (a, b) = (level(g.h[y * n + x], low, span), if y == 0 { 0u32 } else { level(g.h[(y - 1) * n + x], low, span) })
+            raw.push_byte(((a >> 8) + 256 - (b >> 8)).to_u8())
+            raw.push_byte(((a & 255) + 256 - (b & 255)).to_u8())
+        }
+    }
+    let out = std.bytes.Bytes.new()
+    out.push_bytes(PNG_MARK)
+    let head = std.bytes.Bytes.new()
+    head.push_u32_be(g.n)
+    head.push_u32_be(g.n)
+    for k in [16u8, 0, 0, 0, 0] { head.push_byte(k) }
+    png_chunk(mut out, "IHDR", head)
+    png_chunk(mut out, "IDAT", std.compress.deflate.deflate_zlib(raw))
+    png_chunk(mut out, "IEND", [])
+    out.into_vec()
+}
+priv fn level(h: f32, low: f32, span: f32) -> u32 { (std.f32.clamp((h - low) / span, 0.0, 1.0) * 65535.0 + 0.5).to_u32() }
+priv fn png_chunk(mut out: std.bytes.Bytes, kind: str, data: [u8]) {
+    out.push_u32_be(data.len().to_u32())
+    let at = out.len()
+    out.push_str(kind)
+    out.push_bytes(data)
+    out.push_u32_be(std.hash.crc32(out.view_range(at, out.len())))
+}
+/// Width, height and samples from 0 to 1.
+priv fn grey(b: [u8]) -> (u32, u32, Vec<f32>) fails { Error } {
+    if b.len() > 33 && b[0..8] == PNG_MARK[..] && b[24] == 16 && b[25] == 0 && b[28] == 0 {
+        let (w, h) = (std.bytes.load_u32_be(b, 16), std.bytes.load_u32_be(b, 20))
+        if w == 0 || h == 0 || w > 16384 || h > 16384 { fail Error { message: "a height map may be at most 16384 pixels wide" } }
+        let packed = std.bytes.Bytes.new()
+        let at: u64 = 8
+        while at + 12 <= b.len() {
+            let n = std.bytes.load_u32_be(b, at).to_u64()
+            if n > b.len() - at - 12 { fail Error { message: "the PNG is cut short" } }
+            if b[at + 4..at + 8] == b"IDAT" { packed.push_bytes(b[at + 8..at + 8 + n]) }
+            at += 12 + n
+        }
+        let stride = w.to_u64() * 2
+        let want = (stride + 1) * h.to_u64()
+        let raw = std.compress.deflate.inflate_zlib(packed, std.compress.deflate.Options { max_out: want }) catch { _ => fail Error { message: "the PNG's data is damaged" } }
+        if raw.len() != want { fail Error { message: "the PNG holds fewer rows than it says" } }
+        return (w, h, unfilter(move raw, stride, h.to_u64())?)
+    }
+    let pic = image.decode(b, image.Caps {}) catch { _ => fail Error { message: "this is not a picture Bones can read; save the height map as 16-bit grey PNG" } }
+    (pic.w, pic.h, [pic.pixels[i * 4].to_f32() / 255.0 for i in 0..pic.pixels.len() / 4])
+}
+/// Undoes the five PNG row filters for two-byte pixels.
+@overflow(wrap) priv fn unfilter(move raw: Vec<u8>, stride: u64, h: u64) -> Vec<f32> fails { Error } {
+    let out: Vec<f32> = Vec.filled(stride / 2 * h, 0.0f32)
+    for y in 0..h {
+        let row = y * (stride + 1) + 1
+        let f = raw[row - 1]
+        if f > 4 { fail Error { message: "the PNG uses a row filter that does not exist" } }
+        for x in 0..stride {
+            let a = if x >= 2 { raw[row + x - 2] } else { 0u8 }
+            let b = if y > 0 { raw[row + x - stride - 1] } else { 0u8 }
+            let c = if y > 0 && x >= 2 { raw[row + x - stride - 3] } else { 0u8 }
+            let p: u8 = match f {
+                0 => 0
+                1 => a
+                2 => b
+                3 => ((a.to_u32() + b.to_u32()) / 2).to_u8()
+                _ => paeth(a, b, c)
+            }
+            raw[row + x] = raw[row + x] + p
+        }
+        for x in 0..stride / 2 { out[y * (stride / 2) + x] = (raw[row + x * 2].to_u32() * 256 + raw[row + x * 2 + 1].to_u32()).to_f32() / 65535.0 }
+    }
+    out
+}
+priv fn paeth(a: u8, b: u8, c: u8) -> u8 {
+    let p = a.to_i32() + b.to_i32() - c.to_i32()
+    let (x, y, z) = ((p - a.to_i32()).abs(), (p - b.to_i32()).abs(), (p - c.to_i32()).abs())
+    if x <= y && x <= z { a } else if y <= z { b } else { c }
+}

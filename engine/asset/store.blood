@@ -1,0 +1,388 @@
+namespace asset
+
+/// Names one loaded asset. Copy it freely; every `load` and `retain` needs one `release`.
+@derive(Copy, Eq) pub struct Handle { pub id: u32 = 0, turn: u32 = 0 }
+@derive(Copy, Eq) pub enum State { Loading, Ready, Failed }
+
+pub struct StoreDesc {
+    /// The pack to look in first. Without one, loose files are read, so development needs no packing step.
+    pub pack: str = "game.pack"
+    /// Bytes kept in memory. Assets nobody holds stay cached until this is passed, then the least recently used go.
+    pub budget: u64 = 536_870_912
+    /// Milliseconds a `tick` may spend decoding. One asset is never split, so a large one can take longer. 1..16.
+    pub slice_ms: f64 = 4.0
+    /// Files read at once. 1..64.
+    pub in_flight: u32 = 16
+    /// Reload loose files that change on disk. Native only.
+    pub hot_reload: bool = true
+    /// Allow names outside the assets folder. For tools that open whatever they are pointed at, not for games.
+    pub anywhere: bool = false
+}
+@derive(Copy, Eq) priv enum Phase { Wait, Read, Parts, Done }
+/// Another asset this one is made from, under the name its file uses.
+priv struct Part { name: str, handle: Handle }
+priv struct Watch { path: str, time: f64 }
+struct Slot {
+    name: str = ""
+    /// Its place in `by_name`: the name, or the name marked as a part, since a texture may be both.
+    key: str = ""
+    kind: Kind = Kind.Bytes
+    turn: u32 = 1
+    refs: u32 = 0
+    phase: Phase = Phase.Wait
+    ticket: u32 = 0
+    raw: Vec<u8> = []
+    packed: bool = false
+    parts: Vec<Part> = []
+    /// How far the search for parts has come: 0 not started, 1 the file itself, 2 its material files too.
+    searched: u8 = 0
+    watch: Vec<Watch> = []
+    // Each holds the value once loaded: one item or none.
+    model: Vec<geo.Model> = []
+    picture: Vec<geo.Image> = []
+    bytes: Vec<Vec<u8>> = []
+    size: u64 = 0
+    used: u64 = 0
+    version: u32 = 0
+    error: str = ""
+    warnings: Vec<str> = []
+}
+/// Loads assets by name in the background and shares them between everyone who asks.
+///
+/// ```
+/// let rock = store.load("rock.glb")          // returns at once
+/// store.tick()                               // every frame
+/// if store.version(rock) != seen { ... }     // ready, or changed on disk: upload store.model(rock)
+/// store.release(rock)                        // when no longer needed
+/// ```
+pub struct Store {
+    pub desc: StoreDesc
+    slots: Vec<Slot> = []
+    by_name: Map<str, u32> = Map.new()
+    pack: Vec<Pack> = []
+    pack_ticket: u32 = 0
+    pack_known: bool = false
+    frame: u64 = 0
+    reading: u32 = 0
+    next_watch: u64 = 0
+    /// Bytes of every asset in memory.
+    pub used: u64 = 0
+}
+pub fn Store.new(move d: StoreDesc) -> Store needs { rhi.Plat } {
+    let t = if d.pack.is_empty() { 0 } else { rhi.Plat.file_start(d.pack) }
+    Store { pack_known: d.pack.is_empty(), pack_ticket: t, desc: move d }
+}
+/// Starts loading `name`, a path below the assets folder, or shares it when it is already there. The kind follows
+/// from the ending: models, images, text, `.list` (loads every asset it names) or bytes.
+pub fn Store.load(mut s: Store, name: str) -> Handle { s.open(name, false) }
+/// `part` keeps the file's own bytes: a model decodes its textures itself.
+fn Store.open(mut s: Store, name: str, part: bool) -> Handle {
+    let path = std.path.normalize(name)
+    let key = if part { "part $path" } else { path.clone() }
+    if s.by_name.lookup(key) is .Some(id) {
+        let i = id.to_u64()
+        s.slots[i].refs += 1
+        s.slots[i].used = s.frame
+        return Handle { id: id + 1, turn: s.slots[i].turn }
+    }
+    let at = s.slots.len()
+    for i in 0..s.slots.len() { if s.slots[i].name.is_empty() && at == s.slots.len() { at = i } }
+    if at == s.slots.len() { s.slots.push(Slot {}) }
+    let turn = s.slots[at].turn + 1
+    s.slots[at] = Slot { name: path.clone(), key: key.clone(), kind: if part { .Bytes } else { Kind.of(path) }, turn, refs: 1, used: s.frame }
+    if !s.desc.anywhere && (path.starts_with("/") || path.starts_with("..")) {
+        s.slots[at].phase = .Done
+        s.slots[at].error = "\"$name\" is outside the assets folder"
+    }
+    s.by_name.insert(key, at.to_u32())
+    Handle { id: at.to_u32() + 1, turn }
+}
+fn Store.at(s: Store, h: Handle) -> Option<u64> {
+    let i = h.id.to_u64()
+    if i == 0 || i > s.slots.len() || s.slots[i - 1].turn != h.turn { .None } else { .Some(i - 1) }
+}
+pub fn Store.retain(mut s: Store, h: Handle) { if s.at(h) is .Some(i) { s.slots[i].refs += 1 } }
+/// Gives a handle back. The asset stays cached until the budget needs its room.
+pub fn Store.release(mut s: Store, h: Handle) {
+    if s.at(h) is .Some(i) && s.slots[i].refs > 0 {
+        s.slots[i].refs -= 1
+        s.slots[i].used = s.frame
+    }
+}
+/// `Ready` stays true while a changed file is being read again.
+pub fn Store.state(s: Store, h: Handle) -> State {
+    let .Some(i) = s.at(h) else { return .Failed }
+    if s.slots[i].version > 0 { .Ready } else if s.slots[i].phase == Phase.Done { .Failed } else { .Loading }
+}
+/// 0 until the asset is ready; goes up by one each time its content is replaced. Upload again when it changes.
+pub fn Store.version(s: Store, h: Handle) -> u32 { if s.at(h) is .Some(i) { s.slots[i].version } else { 0 } }
+/// What went wrong, or "".
+pub fn Store.error(s: Store, h: Handle) -> str { if s.at(h) is .Some(i) { s.slots[i].error.clone() } else { "this handle was released and its asset is gone" } }
+pub fn Store.warnings(s: Store, h: Handle) -> Vec<str> { if s.at(h) is .Some(i) { s.slots[i].warnings.clone() } else { [] } }
+pub fn Store.model(s: Store, h: Handle) -> Option<view geo.Model> {
+    let .Some(i) = s.at(h) else { return .None }
+    s.slots[i].model.get_view(0)
+}
+pub fn Store.image(s: Store, h: Handle) -> Option<view geo.Image> {
+    let .Some(i) = s.at(h) else { return .None }
+    s.slots[i].picture.get_view(0)
+}
+pub fn Store.bytes(s: Store, h: Handle) -> Option<[u8]> {
+    let .Some(i) = s.at(h) else { return .None }
+    if s.slots[i].bytes.len() == 0 { .None } else { .Some(s.slots[i].bytes[0].view_of()) }
+}
+pub fn Store.text(s: Store, h: Handle) -> str { if s.bytes(h) is .Some(b) { std.text.from_utf8_lossy(b) } else { "" } }
+/// The assets a `.list` names, in order. They are held for as long as the list is.
+pub fn Store.members(s: Store, h: Handle) -> Vec<Handle> { if s.at(h) is .Some(i) { [p.handle for p in s.slots[i].parts] } else { [] } }
+/// From 0 to 1 over everything asked for so far: for a loading bar.
+pub fn Store.progress(s: Store) -> f32 {
+    let (n, done): (u32, u32) = (0, 0)
+    for x in s.slots {
+        if x.name.is_empty() { continue }
+        n += 1
+        if x.phase == Phase.Done { done += 1 }
+    }
+    if !s.pack_known { 0.0 } else if n == 0 { 1.0 } else { done.to_f32() / n.to_f32() }
+}
+/// One line per asset: name, state, holders, kilobytes. For logs.
+pub fn Store.describe(s: Store) -> str {
+    let t = "${s.used / 1024} of ${s.desc.budget / 1024} KB\n"
+    for x in s.slots {
+        if x.name.is_empty() { continue }
+        t.push("${x.name} ${x.kind.name()} ${if x.phase != Phase.Done { "loading" } else if x.version > 0 { "ready" } else { "failed: ${x.error}" }} held ${x.refs} ${x.size / 1024} KB\n")
+    }
+    t
+}
+
+/// Moves loading along: call once a frame. Returns true when any asset became ready, changed or failed.
+pub fn Store.tick(mut s: Store) -> bool needs { rhi.Plat } {
+    s.frame += 1
+    if !s.pack_known && !s.find_pack() { return false }
+    let start = rhi.Plat.now_ms()
+    let changed = false
+    let i: u64 = 0
+    while i < s.slots.len() {
+        if !s.slots[i].name.is_empty() && s.slots[i].phase != Phase.Done {
+            if s.slots[i].phase == Phase.Wait && s.reading < s.desc.in_flight { s.fetch(i) }
+            if s.slots[i].phase == Phase.Read { s.receive(i) }
+            if s.slots[i].phase == Phase.Parts && rhi.Plat.now_ms() - start < s.desc.slice_ms && s.gather(i) {
+                s.finish(i)
+                changed = true
+            }
+        }
+        i += 1
+    }
+    if s.desc.hot_reload && s.pack.len() == 0 { s.look_for_changes() }
+    s.make_room()
+    changed
+}
+/// Ticks until everything asked for is ready or failed. Native only: on the web, files arrive between frames.
+pub fn Store.wait(mut s: Store) needs { rhi.Plat } { while s.progress() < 1.0 && rhi.Plat.is_web() == 0 { let _ = s.tick() } }
+
+fn Store.find_pack(mut s: Store) -> bool needs { rhi.Plat } {
+    let n = rhi.Plat.file_size(s.pack_ticket)
+    if n == -1 { return false }
+    s.pack_known = true
+    let data = take_file(s.pack_ticket, n)
+    if n < 0 { return true }
+    let p = Pack.open(move data) catch { e => {
+        rhi.Plat.log("asset: ${s.desc.pack}: ${e.message}")
+        return true
+    } }
+    s.pack.push(p)
+    true
+}
+priv fn take_file(ticket: u32, n: i32) -> Vec<u8> needs { rhi.Plat } {
+    let v: Vec<u8> = Vec.filled(std.num.max(n, 0).to_u64(), 0u8)
+    if ticket != 0 { let _ = rhi.Plat.file_read(ticket, mut v) }
+    v
+}
+fn Store.fetch(mut s: Store, i: u64) needs { rhi.Plat } {
+    s.slots[i].searched = 0
+    let name = s.slots[i].name.clone()
+    if s.slots[i].key == name && s.pack.len() > 0 && s.pack[0].find(name) is .Some(k) {
+        s.slots[i].kind = s.pack[0].entries[k].kind
+        s.slots[i].packed = true
+        s.slots[i].raw = s.pack[0].read(name) catch { e => {
+            s.fail_slot(i, e.message)
+            return
+        } }
+        s.slots[i].phase = .Parts
+        return
+    }
+    let t = rhi.Plat.file_start(name)
+    if t == 0 { return }
+    s.slots[i].packed = false
+    s.slots[i].ticket = t
+    s.slots[i].watch = [Watch { path: name.clone(), time: rhi.Plat.file_time(name) }]
+    s.slots[i].phase = .Read
+    s.reading += 1
+}
+fn Store.receive(mut s: Store, i: u64) needs { rhi.Plat } {
+    let n = rhi.Plat.file_size(s.slots[i].ticket)
+    if n == -1 { return }
+    s.slots[i].raw = take_file(s.slots[i].ticket, n)
+    s.slots[i].ticket = 0
+    s.reading -= 1
+    if n < 0 { s.fail_slot(i, "\"${s.slots[i].name}\" was not found below the assets folder") } else { s.slots[i].phase = .Parts }
+}
+fn Store.fail_slot(mut s: Store, i: u64, why: str) needs { rhi.Plat } {
+    s.slots[i].error = why.clone()
+    s.slots[i].phase = .Done
+    s.slots[i].raw = []
+    rhi.Plat.log("asset: ${s.slots[i].name}: $why")
+}
+/// Asks for the parts asset `i` is made of. True when all of them have arrived or failed.
+fn Store.gather(mut s: Store, i: u64) -> bool needs { rhi.Plat } {
+    let (name, kind) = (s.slots[i].name.clone(), s.slots[i].kind)
+    let want: Vec<str> = []
+    if s.slots[i].searched == 0 {
+        if kind == Kind.List { want = list_names(s.slots[i].raw) } else if kind == Kind.Model && !s.slots[i].packed {
+            want = gltf.depends_any(name, s.slots[i].raw) catch { gltf.Error { .. } => [] }
+        }
+        s.slots[i].searched = 1
+    }
+    s.ask(i, want)
+    if !s.arrived(i) { return false }
+    if s.slots[i].searched == 1 {
+        // A material file names textures of its own.
+        want.clear()
+        for p in s.slots[i].parts { if kind == Kind.Model && std.text.ascii_lower_str(p.name).ends_with(".mtl") && s.bytes(p.handle) is .Some(b) { want.append_move(gltf.mtl_depends(b)) } }
+        s.slots[i].searched = 2
+        s.ask(i, want)
+    }
+    s.arrived(i)
+}
+/// The names in a `.list`, one per line; `#` starts a comment.
+pub fn list_names(b: [u8]) -> Vec<str> { [l.trim() for l in std.text.from_utf8_lossy(b).lines() if !l.trim().is_empty() && !l.trim().starts_with("#")] }
+fn Store.arrived(s: Store, i: u64) -> bool {
+    for p in s.slots[i].parts { if s.at(p.handle) is .Some(k) && k != i && s.slots[k].phase != Phase.Done { return false } }
+    true
+}
+fn Store.ask(mut s: Store, i: u64, want: [str]) needs { rhi.Plat } {
+    let whole = s.slots[i].kind != Kind.List
+    let folder = std.path.parent(s.slots[i].name) ?? ""
+    for w in want {
+        // A list names assets from the top; a model names its files from its own folder.
+        let h = s.open(if whole && !folder.is_empty() { std.path.join(folder, w) } else { w.clone() }, whole)
+        if s.at(h) is .Some(k) {
+            // A part someone else holds may be older than the file on disk.
+            for q in s.slots[k].watch { if s.slots[k].phase == Phase.Done && rhi.Plat.file_time(q.path) != q.time { s.slots[k].phase = .Wait } }
+        }
+        s.slots[i].parts.push(Part { name: w.clone(), handle: h })
+    }
+}
+priv struct Value { model: Vec<geo.Model> = [], picture: Vec<geo.Image> = [], bytes: Vec<Vec<u8>> = [], warnings: Vec<str> = [], size: u64 = 0 }
+fn Store.decode(s: Store, i: u64) -> Value fails { Error } {
+    let x = s.slots[i]
+    let v = Value {}
+    match x.kind {
+        .Model => {
+            if x.packed { v.model.push(decode_model(x.raw, s.desc.budget)?) } else {
+                let files: Vec<gltf.File> = []
+                for p in x.parts { if s.bytes(p.handle) is .Some(b) { files.push(gltf.File { name: p.name.clone(), bytes: b.to_vec() }) } }
+                let r = gltf.read_any(x.name, x.raw, gltf.Options { files: move files, max_bytes: s.desc.budget }) catch { e => fail Error { message: e.message } }
+                v.warnings = r.warnings.clone()
+                v.model.push(r.model.clone())
+            }
+            v.size = model_bytes(v.model[0])
+        }
+        .Image => {
+            // Packs keep a picture as it was when that is smaller.
+            if x.packed && image.probe(x.raw, image.Caps {}) is .None { v.picture.push(decode_image(x.raw, s.desc.budget)?) } else {
+                let p = image.decode(x.raw, image.Caps {}) catch { _ => fail Error { message: "\"${x.name}\" is not a PNG, JPEG, WebP, BMP or QOI that can be read" } }
+                v.picture.push(geo.Image { w: p.w, h: p.h, pixels: move p.pixels })
+            }
+            v.size = v.picture[0].pixels.len()
+        }
+        _ => {
+            v.bytes.push(x.raw.clone())
+            v.size = x.raw.len()
+        }
+    }
+    v
+}
+fn Store.finish(mut s: Store, i: u64) needs { rhi.Plat } {
+    let v = s.decode(i) catch { e => {
+        // A bad edit keeps the last good version on screen.
+        s.let_go(i)
+        s.fail_slot(i, e.message)
+        return
+    } }
+    s.used = s.used + v.size - s.slots[i].size
+    s.slots[i].size = v.size
+    s.slots[i].model = move v.model
+    s.slots[i].picture = move v.picture
+    s.slots[i].bytes = move v.bytes
+    s.slots[i].warnings = move v.warnings
+    s.slots[i].raw = []
+    s.slots[i].error = ""
+    s.slots[i].version += 1
+    s.slots[i].phase = .Done
+    s.let_go(i)
+}
+/// Releases a model's files once they are part of it, but goes on watching them. A list keeps its members.
+fn Store.let_go(mut s: Store, i: u64) needs { rhi.Plat } {
+    if s.slots[i].kind == Kind.List { return }
+    let parts = std.mem.take(mut s.slots[i].parts)
+    for p in parts {
+        if s.at(p.handle) is .Some(k) {
+            let path = s.slots[k].name.clone()
+            s.slots[i].watch.push(Watch { path: path.clone(), time: rhi.Plat.file_time(path) })
+            // Not worth keeping: the model holds the decoded form.
+            if s.slots[k].refs == 1 { s.drop_slot(k) } else { s.release(p.handle) }
+        }
+    }
+}
+fn Store.drop_slot(mut s: Store, i: u64) {
+    let _ = s.by_name.remove(s.slots[i].key)
+    s.used -= s.slots[i].size
+    let turn = s.slots[i].turn + 1
+    s.slots[i] = Slot { turn, phase: .Done }
+}
+/// Looks at one asset's files per tick, so watching costs the same however much is loaded.
+fn Store.look_for_changes(mut s: Store) needs { rhi.Plat } {
+    for _k in 0..s.slots.len() {
+        s.next_watch = (s.next_watch + 1) % s.slots.len()
+        let i = s.next_watch
+        if s.slots[i].watch.len() == 0 || s.slots[i].phase != Phase.Done { continue }
+        for w in s.slots[i].watch {
+            let t = rhi.Plat.file_time(w.path)
+            if t >= 0.0 && t != w.time {
+                s.release_parts(i)
+                s.slots[i].phase = .Wait
+                return
+            }
+        }
+        return
+    }
+}
+fn Store.release_parts(mut s: Store, i: u64) {
+    let parts = std.mem.take(mut s.slots[i].parts)
+    for p in parts { s.release(p.handle) }
+}
+/// Drops the least recently used assets nobody holds until the budget is met.
+fn Store.make_room(mut s: Store) {
+    while s.used > s.desc.budget {
+        let best: Option<u64> = .None
+        for i in 0..s.slots.len() {
+            if s.slots[i].name.is_empty() || s.slots[i].refs > 0 || s.slots[i].phase != Phase.Done { continue }
+            if best is .Some(b) && s.slots[b].used <= s.slots[i].used { continue }
+            best = .Some(i)
+        }
+        let .Some(i) = best else { return }
+        s.release_parts(i)
+        s.drop_slot(i)
+    }
+}
+/// Bytes a model takes in memory.
+pub fn model_bytes(m: geo.Model) -> u64 {
+    let n: u64 = 0
+    for t in m.textures { n += t.pixels.len() }
+    for g in m.meshes {
+        n += (g.pos.len() + g.nrm.len() + g.uv.len() + g.color.len() + g.joints.len() + g.weights.len() + g.idx.len()) * 4
+        for k in g.morphs { n += (k.pos.len() + k.nrm.len()) * 4 }
+    }
+    for c in m.clips { for t in c.tracks { n += (t.times.len() + t.values.len()) * 4 } }
+    n
+}

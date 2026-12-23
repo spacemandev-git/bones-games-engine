@@ -1,0 +1,151 @@
+namespace assets_tool
+
+struct Failed { why: str }
+const HELP: str = """
+tools/assets.sh check FILE...                       is a .glb or .gltf correct? says what to fix
+tools/assets.sh info FILE                           what a model holds
+tools/assets.sh time FILE                           how long reading, writing and packing it take
+tools/assets.sh convert IN OUT                      between glb, obj, stl and ply; reads gltf too
+tools/assets.sh samples FOLDER                      writes the built-in test models
+tools/assets.sh pack FOLDER OUT.pack [MANIFEST]     one compact file; unchanged assets come from build/cache
+tools/assets.sh add FILE LICENCE ORIGIN TAGS [NAME] puts a model in the library ($$BONES_LIBRARY or ~/BonesLibrary)
+tools/assets.sh find WORDS...                       searches the library
+tools/assets.sh list                                everything in the library
+tools/assets.sh thumbs                              renders missing pictures and the sheet library.png
+"""
+
+fn say(s: str) needs { std.sys.Stdio } { std.sys.Stdio.write_out("$s\n") catch { std.sys.IoError { .. } => std.sys.Stdio.eprintln("cannot write to the output") } }
+fn load(path: str) -> Vec<u8> needs { std.sys.Fs } fails { Failed } { std.sys.Fs.read(path) catch { std.sys.IoError { .. } => fail Failed { why: "cannot read $path" } } }
+/// The text of a file that need not exist. One that exists but cannot be read is an error, never taken for empty.
+fn load_text(path: str) -> str needs { std.sys.Fs } fails { Failed } {
+    if !(std.sys.Fs.exists(path) catch { std.sys.IoError { .. } => fail Failed { why: "cannot look at $path" } }) { return "" }
+    let bytes = load(path)?
+    std.text.from_utf8(bytes) catch { std.Malformed { .. } => fail Failed { why: "$path is not text" } }
+}
+fn save(path: str, bytes: [u8]) needs { std.sys.Fs } fails { Failed } {
+    let folder = std.path.parent(path) ?? ""
+    if !folder.is_empty() { std.sys.Fs.make_dir_all(folder) catch { std.sys.IoError { .. } => fail Failed { why: "cannot make the folder $folder" } } }
+    std.sys.Fs.write_atomic(path, bytes) catch { std.sys.IoError { .. } => fail Failed { why: "cannot write $path" } }
+}
+/// The side files of a model: what it names, and what its material files name. Missing ones are left out.
+fn side_files(path: str, bytes: [u8]) -> Vec<gltf.File> needs { std.sys.Fs } fails { Failed } {
+    let folder = std.path.parent(path) ?? ""
+    let out: Vec<gltf.File> = []
+    let want = gltf.depends_any(path, bytes) catch { e => fail Failed { why: "$path: ${e.message}" } }
+    let at: u64 = 0
+    while at < want.len() {
+        let name = want[at].clone()
+        at += 1
+        let data = std.sys.Fs.read(std.path.join(folder, name)) catch { std.sys.IoError { .. } => continue }
+        if std.text.ascii_lower_str(name).ends_with(".mtl") { for t in gltf.mtl_depends(data) { if !want.contains(t) { want.push(t.clone()) } } }
+        out.push(gltf.File { name, bytes: data })
+    }
+    out
+}
+fn read_model(path: str, bytes: [u8], files: [gltf.File]) -> gltf.Import fails { Failed } {
+    gltf.read_any(path, bytes, gltf.Options { files: [f.clone() for f in files] }) catch { e => fail Failed { why: "$path: ${e.message}" } }
+}
+
+fn check(paths: [str]) -> bool needs { std.sys.Fs, std.sys.Stdio } fails { Failed } {
+    let good = true
+    for p in paths {
+        let bytes = load(p)?
+        let found = gltf.check(bytes, side_files(p, bytes)?)
+        let errors: u64 = 0
+        for i in found { if i.error { errors += 1 } }
+        if errors > 0 { good = false }
+        say("$p: ${if errors == 0 { "correct" } else { "$errors errors" }}${if found.len() > errors { ", ${found.len() - errors} warnings" } else { "" }}\n${gltf.report(found)}")
+    }
+    good
+}
+fn triangles(m: geo.Model) -> u64 {
+    let n: u64 = 0
+    for g in gltf.baked(m) { n += g.triangle_count() }
+    n
+}
+fn size_of_model(m: geo.Model) -> Vec<f32> {
+    let (lo, hi) = (math.Vec3.splat(std.f32.INFINITY), math.Vec3.splat(std.f32.NEG_INFINITY))
+    for g in gltf.baked(m) {
+        let b = g.bounds()
+        lo = lo.min(b.min)
+        hi = hi.max(b.max)
+    }
+    let s = hi.sub(lo)
+    [s.x, s.y, s.z]
+}
+fn info(path: str) needs { std.sys.Fs, std.sys.Stdio } fails { Failed } {
+    let bytes = load(path)?
+    let r = read_model(path, bytes, side_files(path, bytes)?)?
+    let m = r.model
+    let s = size_of_model(m)
+    say("$path\n  ${triangles(m)} triangles, ${m.meshes.len()} meshes, ${m.materials.len()} materials, ${m.nodes.len()} nodes, ${m.skeletons.len()} skeletons")
+    say("  ${s[0]} x ${s[1]} x ${s[2]} m, ${asset.model_bytes(m) / 1024} KB in memory, ${bytes.len() / 1024} KB on disk")
+    for t in m.textures { say("  texture ${t.w} x ${t.h}") }
+    for c in m.clips { say("  clip \"${c.name}\" ${c.duration} s") }
+    for w in r.warnings { say("  warning: $w") }
+}
+/// The best of five, in milliseconds: the least disturbed by whatever else the machine does.
+fn time(path: str) needs { std.sys.Fs, std.sys.Stdio } fails { Failed } {
+    let bytes = load(path)?
+    let files = side_files(path, bytes)?
+    let m = read_model(path, bytes, files)?.model.clone()
+    let glb = gltf.write(m) catch { e => fail Failed { why: e.message } }
+    let small = asset.encode_model(m, asset.Compact {})
+    let best: Vec<u64> = Vec.filled(5, std.u64.MAX)
+    for _i in 0..5u32 {
+        let t: Vec<u64> = [std.perf.now_ns()]
+        let _ = read_model(path, bytes, files)?
+        t.push(std.perf.now_ns())
+        let _ = gltf.write(m) catch { e => fail Failed { why: e.message } }
+        t.push(std.perf.now_ns())
+        let _ = gltf.check(glb, [])
+        t.push(std.perf.now_ns())
+        let _ = asset.encode_model(m, asset.Compact {})
+        t.push(std.perf.now_ns())
+        let _ = asset.decode_model(small, 4_000_000_000) catch { e => fail Failed { why: e.message } }
+        t.push(std.perf.now_ns())
+        for k in 0..5u64 { best[k] = std.num.min(best[k], t[k + 1] - t[k]) }
+    }
+    say("$path: ${triangles(m)} triangles, ${bytes.len() / 1024} KB; as GLB ${glb.len() / 1024} KB, packed ${small.len() / 1024} KB before compression")
+    for (k, what) in [(0u64, "read"), (1u64, "write GLB"), (2u64, "check"), (3u64, "encode compact"), (4u64, "decode compact")] { say("  ${best[k].to_f64() / 1000000.0} ms $what") }
+}
+fn convert(from: str, to: str) needs { std.sys.Fs, std.sys.Stdio } fails { Failed } {
+    let bytes = load(from)?
+    let r = read_model(from, bytes, side_files(from, bytes)?)?
+    let end = std.text.ascii_lower_str(std.path.extension(to) ?? "")
+    if end == "glb" { save(to, gltf.write(r.model) catch { e => fail Failed { why: e.message } })? } else if end == "stl" { save(to, gltf.write_stl(r.model))? } else if end == "ply" { save(to, gltf.write_ply(r.model))? } else if end == "obj" {
+        let folder = std.path.parent(to) ?? ""
+        let name = (std.path.file_name(to) ?? "model.obj").replace(".obj", "")
+        for f in gltf.write_obj(r.model, name) catch { e => fail Failed { why: e.message } } { save(std.path.join(folder, f.name), f.bytes)? }
+    } else { fail Failed { why: "$to must end in .glb, .obj, .stl or .ply" } }
+    for w in r.warnings { say("warning: $w") }
+    say("wrote $to")
+}
+fn samples(folder: str) needs { std.sys.Fs, std.sys.Stdio } fails { Failed } {
+    for m in [gltf.walker(), gltf.swatches()] {
+        let to = std.path.join(folder, "${m.name}.glb")
+        save(to, gltf.write(m) catch { e => fail Failed { why: e.message } })?
+        say("wrote $to")
+    }
+}
+
+fn run() -> bool needs { std.sys.Host } fails { Failed } {
+    let a = std.os.args()
+    let n = a.len()
+    let verb = if n > 0 { a[0].clone() } else { "" }
+    if verb == "check" && n > 1 { return check(a.view_of()[1..])? }
+    if verb == "info" && n == 2 { info(a[1])? } else if verb == "time" && n == 2 { time(a[1])? } else if verb == "convert" && n == 3 { convert(a[1], a[2])? } else if verb == "samples" && n == 2 { samples(a[1])? } else if verb == "pack" && (n == 3 || n == 4) { pack(a[1], a[2], if n == 4 { a[3].clone() } else { "" })? } else if verb == "add" && (n == 5 || n == 6) { shelve(a[1], Label { licence: a[2].clone(), origin: a[3].clone(), tags: a[4].clone(), name: if n == 6 { a[5].clone() } else { "" } })? } else if verb == "find" && n > 1 { find(std.text.join(a.slice(1, n), " "))? } else if verb == "list" { find("")? } else if verb == "missing" { missing()? } else if verb == "sheet" && n == 2 { sheet(a[1])? } else {
+        say(HELP)
+        return verb.is_empty()
+    }
+    true
+}
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let good = run() catch { e => {
+            std.sys.Stdio.eprintln(e.why)
+            return 1
+        } }
+        if good { 0 } else { 1 }
+    }
+}

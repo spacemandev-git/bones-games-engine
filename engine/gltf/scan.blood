@@ -1,0 +1,205 @@
+namespace gltf
+
+/// Reads an STL, binary or text. The format has no units, materials or shared vertices: every triangle stays flat.
+pub fn read_stl(b: [u8], o: Options) -> Import fails { Error } {
+    let r = Reader { root: std.json.Value.Null, budget: o.max_bytes }
+    let g = geo.Mesh { name: "stl" }
+    if b.len() >= 84 && 84 + std.bytes.load_u32_le(b, 80).to_u64() * 50 == b.len() {
+        let n = (b.len() - 84) / 50
+        r.charge(n * 84)?
+        g.pos = Vec.filled(n * 9, 0.0f32)
+        for t in 0..n { for k in 0..9u64 { g.pos[t * 9 + k] = std.f32.from_bits(std.bytes.load_u32_le(b, 84 + t * 50 + 12 + k * 4)) } }
+    } else if b.len() >= 5 && b[0..5] == b"solid" {
+        let w = Words {}
+        while w.at < b.len() {
+            if w.word(b) is .Some(s) && b[s.0..s.1] == b"vertex" {
+                r.charge(28)?
+                for _k in 0..3u64 { g.pos.push(w.number(b, 0.0)) }
+            }
+            w.skip_line(b)
+        }
+        g.pos.truncate(g.pos.len() / 9 * 9)
+    } else { fail Error { message: "this is not an STL: its size does not match its triangle count and it does not start with \"solid\"" } }
+    let n = g.vertex_count()
+    if n == 0 { fail Error { message: "the STL holds no triangles" } }
+    g.nrm = Vec.filled(n * 3, 0.0f32)
+    g.idx = Vec.filled(n, 0u32)
+    for i in 0..n { g.idx[i] = i.to_u32() }
+    let f = faceted(g)
+    let why = f.problem()
+    if !why.is_empty() { fail Error { message: "the STL is damaged: $why" } }
+    Import { model: geo.Model { meshes: [f], materials: [geo.Material {}] }, warnings: move r.warnings }
+}
+/// Writes every triangle of the model as a binary STL, nodes baked in.
+pub fn write_stl(m: geo.Model) -> Vec<u8> {
+    let b = std.bytes.Bytes.new()
+    b.push_str("Bones binary STL")
+    while b.len() < 84 { b.push_byte(0) }
+    let n: u32 = 0
+    for g in baked(m) {
+        for t in 0..g.triangle_count() {
+            let (p, q, s) = (g.at(g.idx[t * 3].to_u64()), g.at(g.idx[t * 3 + 1].to_u64()), g.at(g.idx[t * 3 + 2].to_u64()))
+            for v in [q.sub(p).cross(s.sub(p)).normalize_or_zero(), p, q, s] { for f in [v.x, v.y, v.z] { b.push_u32_le(f.to_bits()) } }
+            b.push_u16_le(0)
+            n += 1
+        }
+    }
+    b.put_u32_le(80, n)
+    b.into_vec()
+}
+
+/// A property of a PLY element. `list` is the width of its length for a list, 0 for a single value.
+@derive(Copy) priv struct Prop { slot: u64, kind: u8, list: u8 }
+priv struct Element { name: str, count: u64, props: Vec<Prop> }
+// Slots 0..11 are the vertex columns below, 12 the vertex list of a face, 13 everything ignored.
+const COLUMNS: [str; 12] = ["x", "y", "z", "nx", "ny", "nz", "u", "v", "red", "green", "blue", "alpha"]
+/// Kind codes: 1 i8, 2 u8, 3 i16, 4 u16, 5 i32, 6 u32, 7 f32, 8 f64, 0 unknown.
+priv fn ply_kind(s: str) -> u8 {
+    if s == "char" || s == "int8" { 1 } else if s == "uchar" || s == "uint8" { 2 } else if s == "short" || s == "int16" { 3 } else if s == "ushort" || s == "uint16" { 4 } else if s == "int" || s == "int32" { 5 } else if s == "uint" || s == "uint32" { 6 } else if s == "float" || s == "float32" { 7 } else if s == "double" || s == "float64" { 8 } else { 0 }
+}
+priv fn ply_size(k: u8) -> u64 { match k { 1 => 1, 2 => 1, 3 => 2, 4 => 2, 8 => 8, _ => 4 } }
+priv fn ply_slot(s: str) -> u64 {
+    if s == "vertex_indices" || s == "vertex_index" { return 12 }
+    if s == "s" || s == "texture_u" { return 6 }
+    if s == "t" || s == "texture_v" { return 7 }
+    for i in 0..COLUMNS.len() { if COLUMNS[i] == s { return i } }
+    13
+}
+@derive(Copy) priv struct Ply { b: u64, text: bool, big: bool }
+/// One value, advancing `p`. Reading past the end is an error.
+priv fn ply_value(mut p: Ply, b: [u8], kind: u8) -> f64 fails { Error } {
+    if p.text {
+        let w = Words { at: p.b }
+        let s = w.token(b)
+        p.b = w.at
+        if s.0 == s.1 { fail Error { message: "the PLY ends before all its data; the file is cut short" } }
+        return std.num.parse_f64_bytes(b[s.0..s.1]) catch { _ => fail Error { message: "the PLY holds a word where a number belongs" } }
+    }
+    let n = ply_size(kind)
+    if p.b + n > b.len() { fail Error { message: "the PLY ends before all its data; the file is cut short" } }
+    let bits: u64 = 0
+    for i in 0..n { bits = (bits << 8) | b[p.b + (if p.big { i } else { n - 1 - i })].to_u64() }
+    p.b += n
+    match kind {
+        1 => bits.to_i8().to_f64()
+        3 => bits.to_i16().to_f64()
+        5 => bits.to_i32().to_f64()
+        7 => std.f32.from_bits(bits.to_u32()).to_f64()
+        8 => std.f64.from_bits(bits)
+        _ => bits.to_f64()
+    }
+}
+/// Reads a PLY: text or binary, either byte order, with normals, texture coordinates and vertex colours when present.
+pub fn read_ply(b: [u8], o: Options) -> Import fails { Error } {
+    let r = Reader { root: std.json.Value.Null, budget: o.max_bytes }
+    if b.len() < 4 || b[0..3] != b"ply" { fail Error { message: "this is not a PLY: it must start with \"ply\"" } }
+    let p = Ply { b: 0, text: true, big: false }
+    let elements: Vec<Element> = []
+    let w = Words {}
+    let ended = false
+    while w.at < b.len() && !ended {
+        let line = w.rest(b)
+        w.skip_line(b)
+        let f = [x.clone() for x in line.split(" ") if !x.is_empty()]
+        if f.len() == 0 { continue }
+        if f[0] == "end_header" { ended = true } else if f[0] == "format" && f.len() > 1 {
+            p.text = f[1] == "ascii"
+            p.big = f[1] == "binary_big_endian"
+        } else if f[0] == "element" && f.len() > 2 {
+            r.charge(128)?
+            elements.push(Element { name: f[1].clone(), count: std.num.min(std.num.parse_u64(f[2]) ?? 0, 0xFFFFFFFF), props: [] })
+        } else if f[0] == "property" && f.len() > 2 {
+            if elements.len() == 0 { fail Error { message: "the PLY header has a property before any element" } }
+            let listed = f[1] == "list" && f.len() > 4
+            let q = Prop { slot: ply_slot(f[f.len() - 1]), kind: ply_kind(if listed { f[3] } else { f[1] }), list: if listed { ply_kind(f[2]) } else { 0 } }
+            if q.kind == 0 || (listed && q.list == 0) { fail Error { message: "the PLY uses an unknown number type in \"$line\"" } }
+            let last = elements.len() - 1
+            elements[last].props.push(q)
+        }
+    }
+    if !ended { fail Error { message: "the PLY header has no end_header line" } }
+    p.b = w.at
+    let g = geo.Mesh { name: "ply" }
+    let has: Vec<bool> = Vec.filled(14, false)
+    let whole_color = false
+    for e in elements {
+        // Each entry takes at least one byte per property, so a count beyond the file is a lie.
+        if e.props.len() == 0 { continue }
+        if e.count * e.props.len() > b.len() { fail Error { message: "the PLY says it has ${e.count} of \"${e.name}\", more than the file can hold" } }
+        let vertex = e.name == "vertex"
+        if vertex {
+            r.charge(e.count * 48)?
+            for q in e.props { has[q.slot] = true }
+            for q in e.props { if q.slot >= 8 && q.slot < 12 && q.kind < 7 { whole_color = true } }
+        }
+        for _i in 0..e.count {
+            let row: Vec<f64> = if vertex { Vec.filled(12, 0.0f64) } else { [] }
+            for q in e.props {
+                let n: u64 = if q.list == 0 { 1 } else { ply_value(mut p, b, q.list)?.to_u64() }
+                if n > b.len() { fail Error { message: "a PLY list is longer than the file" } }
+                let (first, last): (u32, u32) = (0, 0)
+                for k in 0..n {
+                    let v = ply_value(mut p, b, q.kind)?
+                    if vertex && q.slot < 12 { row[q.slot] = v }
+                    if q.slot == 12 && e.name == "face" {
+                        let i = v.to_u32()
+                        if k == 0 { first = i }
+                        if k >= 2 {
+                            r.charge(12)?
+                            g.tri(first, last, i)
+                        }
+                        last = i
+                    }
+                }
+            }
+            if vertex {
+                for k in 0..3u64 { g.pos.push(row[k].to_f32()) }
+                if has[3] { for k in 3..6u64 { g.nrm.push(row[k].to_f32()) } }
+                if has[6] {
+                    g.uv.push(row[6].to_f32())
+                    g.uv.push(1.0 - row[7].to_f32())
+                }
+                if has[8] { for k in 8..12u64 { g.color.push(if k == 11 && !has[11] { 1.0 } else { row[k].to_f32() / (if whole_color { 255.0 } else { 1.0 }) }) } }
+            }
+        }
+    }
+    if g.idx.len() == 0 { fail Error { message: "the PLY holds no faces; point clouds are not models" } }
+    for i in g.idx { if i.to_u64() >= g.vertex_count() { fail Error { message: "a PLY face uses vertex $i but there are ${g.vertex_count()}" } } }
+    if !has[3] { g.smooth_normals() }
+    let why = g.problem()
+    if !why.is_empty() { fail Error { message: "the PLY is damaged: $why" } }
+    Import { model: geo.Model { meshes: [g], materials: [geo.Material {}] }, warnings: move r.warnings }
+}
+/// Writes the whole model as one binary PLY with normals, texture coordinates and 8-bit colours, nodes baked in.
+pub fn write_ply(m: geo.Model) -> Vec<u8> {
+    let meshes = baked(m)
+    let (nv, nf): (u64, u64) = (0, 0)
+    for g in meshes {
+        nv += g.vertex_count()
+        nf += g.triangle_count()
+    }
+    let b = std.bytes.Bytes.new()
+    b.push_str("ply\nformat binary_little_endian 1.0\ncomment Bones\nelement vertex $nv\n")
+    for k in ["x", "y", "z", "nx", "ny", "nz", "s", "t"] { b.push_str("property float $k\n") }
+    for k in ["red", "green", "blue", "alpha"] { b.push_str("property uchar $k\n") }
+    b.push_str("element face $nf\nproperty list uchar uint vertex_indices\nend_header\n")
+    for g in meshes {
+        for i in 0..g.vertex_count() {
+            for k in 0..3u64 { b.push_u32_le(g.pos[i * 3 + k].to_bits()) }
+            for k in 0..3u64 { b.push_u32_le(g.nrm[i * 3 + k].to_bits()) }
+            let (u, v) = if g.uv.len() > 0 { (g.uv[i * 2], g.uv[i * 2 + 1]) } else { (0.0f32, 0.0f32) }
+            b.push_u32_le(u.to_bits())
+            b.push_u32_le((1.0 - v).to_bits())
+            for k in 0..4u64 { b.push_byte(if g.color.len() > 0 { byte(g.color[i * 4 + k]) } else { 255 }) }
+        }
+    }
+    let base: u32 = 0
+    for g in meshes {
+        for t in 0..g.triangle_count() {
+            b.push_byte(3)
+            for c in 0..3u64 { b.push_u32_le(base + g.idx[t * 3 + c]) }
+        }
+        base += g.vertex_count().to_u32()
+    }
+    b.into_vec()
+}

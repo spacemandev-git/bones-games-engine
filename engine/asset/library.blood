@@ -1,0 +1,100 @@
+namespace asset
+
+/// One thing in a shared asset library, with where it came from and what it may be used for.
+@derive(std.Json) pub struct Listing {
+    /// Short and unique, letters, digits and dashes: also the file's name in the library.
+    pub id: str
+    pub name: str
+    /// Path below the library folder.
+    pub file: str
+    pub kind: str = "model"
+    pub tags: Vec<str> = []
+    /// A licence name such as "CC0-1.0". Required: nothing enters the library without one.
+    pub licence: str
+    /// Where it came from: a URL, a person, or the recipe that made it. Required.
+    pub origin: str
+    pub author: str = ""
+    pub bytes: u64 = 0
+    pub triangles: u64 = 0
+    pub clips: Vec<str> = []
+    /// Width, height and depth in metres.
+    pub size: Vec<f32> = []
+    pub hash: str = ""
+    /// Path of a picture below the library folder, or "".
+    pub thumb: str = ""
+}
+/// A folder of assets with an `index.json`, shared by every game on this machine.
+@derive(std.Json) pub struct Library { pub version: u32 = 1, pub items: Vec<Listing> = [] }
+@derive(Copy) pub struct Found { pub item: u64, pub score: u32 }
+
+/// Reads an `index.json`. An empty text is an empty library.
+pub fn Library.parse(text: str) -> Library fails { Error } {
+    if text.trim().is_empty() { return Library {} }
+    std.json.decode<Library>(text) catch { e => fail Error { message: "index.json cannot be read: ${e.format_in(text)}" } }
+}
+pub fn Library.text(l: Library) -> str { std.json.format_pretty(std.json.encode(l)) ?? "" }
+/// "Old Oak (dead)" becomes "old-oak-dead".
+pub fn slug(name: str) -> str {
+    let b = std.bytes.Bytes.new()
+    for c in std.bytes.of_str(std.text.ascii_lower_str(name)) {
+        if (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') { b.push_byte(c) } else if b.len() > 0 && b.view_of()[b.len() - 1] != '-' { b.push_byte('-') }
+    }
+    if b.len() > 0 && b.view_of()[b.len() - 1] == '-' { b.truncate(b.len() - 1) }
+    b.to_str() ?? ""
+}
+/// Adds or, for a known id, replaces. Refuses anything without a licence or an origin.
+pub fn Library.add(mut l: Library, move n: Listing) fails { Error } {
+    if n.id != slug(n.id) || n.id.is_empty() { fail Error { message: "the id \"${n.id}\" may only use small letters, digits and single dashes" } }
+    if n.licence.trim().is_empty() { fail Error { message: "say under which licence \"${n.id}\" may be used, for example CC0-1.0" } }
+    if n.origin.trim().is_empty() { fail Error { message: "say where \"${n.id}\" came from: a URL, a person or a recipe" } }
+    for i in 0..l.items.len() {
+        if l.items[i].id == n.id {
+            l.items[i] = move n
+            return
+        }
+    }
+    l.items.push(move n)
+    l.items.sort_by({ a, b => a.id.cmp(b.id) })
+}
+priv fn words_of(s: str) -> Vec<str> { [w.clone() for w in slug(s).split("-") if !w.is_empty()] }
+/// 4 for the same word, 2 for its beginning, 1 for a part of it.
+priv fn word_score(have: [str], want: str) -> u32 {
+    let best: u32 = 0
+    for w in have { best = std.num.max(best, if w == want { 4 } else if w.starts_with(want) { 2 } else if want.len() > 2 && w.contains(want) { 1 } else { 0 }) }
+    best
+}
+/// Finds items by words, best first: "dead tree", "crate cc0". An item must match every word somewhere in its name,
+/// tags, kind, clips, licence, author or origin; names count most.
+pub fn Library.search(l: Library, query: str) -> Vec<Found> {
+    let want = words_of(query)
+    let out: Vec<Found> = []
+    for i in 0..l.items.len() {
+        let n = l.items[i]
+        let fields: Vec<(Vec<str>, u32)> = [(words_of("${n.name} ${n.id}"), 3), (words_of(std.text.join(n.tags, " ")), 2), (words_of("${n.kind} ${n.licence} ${n.author} ${n.origin} ${std.text.join(n.clips, " ")}"), 1)]
+        let (score, all): (u32, bool) = (0, true)
+        for w in want {
+            let best: u32 = 0
+            for f in fields { best = std.num.max(best, word_score(f.0, w) * f.1) }
+            if best == 0 { all = false }
+            score += best
+        }
+        if all { out.push(Found { item: i, score }) }
+    }
+    out.sort_by({ a, b => if a.score != b.score { b.score.cmp(a.score) } else { a.item.cmp(b.item) } })
+    out
+}
+
+test "a library finds things by words and refuses what has no licence" {
+    let l = Library {}
+    l.add(Listing { id: "old-oak", name: "Old oak", file: "models/old-oak.glb", tags: ["tree", "dead", "forest"], licence: "CC0-1.0", origin: "made in Bones" })?
+    l.add(Listing { id: "crate", name: "Wooden crate", file: "models/crate.glb", tags: ["box", "wood"], licence: "CC-BY-4.0", origin: "https://example.com", author: "Ada" })?
+    assert (try l.add(Listing { id: "x", name: "x", file: "x", licence: "", origin: "y" })).is_err()
+    assert (try l.add(Listing { id: "Bad Id", name: "x", file: "x", licence: "CC0-1.0", origin: "y" })).is_err()
+    let again = Library.parse(l.text())?
+    assert again.items.len() == 2 && again.items[1].id == "old-oak" && again.items[1].tags[1] == "dead"
+    let q = again.search("dead tree")
+    assert q.len() == 1 && again.items[q[0].item].id == "old-oak"
+    assert again.search("wood").len() == 1 && again.search("ada cc by").len() == 1 && again.search("zebra").len() == 0
+    assert again.search("").len() == 2 && slug("Old Oak (dead)") == "old-oak-dead"
+    assert (try Library.parse("{")).is_err()
+}

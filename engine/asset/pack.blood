@@ -1,0 +1,151 @@
+namespace asset
+
+/// Why something could not be read, in a sentence that says what to do.
+@derive(Eq) pub struct Error { pub message: str }
+
+/// What an asset is. Packs store it, so converted files keep their names.
+@derive(Copy, Eq) pub enum Kind { Bytes, Text, Image, Model, List }
+/// The kind a file name stands for. `.list` files name other assets, one per line.
+pub fn Kind.of(name: str) -> Kind {
+    let e = std.text.ascii_lower_str(std.path.extension(name) ?? "")
+    match e {
+        "glb" => .Model, "gltf" => .Model, "obj" => .Model, "stl" => .Model, "ply" => .Model
+        "png" => .Image, "jpg" => .Image, "jpeg" => .Image, "webp" => .Image, "bmp" => .Image, "qoi" => .Image
+        "txt" => .Text, "json" => .Text, "md" => .Text, "csv" => .Text, "wgsl" => .Text
+        "list" => .List
+        _ => .Bytes
+    }
+}
+pub fn Kind.name(k: Kind) -> str { match k { .Bytes => "bytes", .Text => "text", .Image => "image", .Model => "model", .List => "list" } }
+priv fn kind_code(k: Kind) -> u8 { match k { .Bytes => 0, .Text => 1, .Image => 2, .Model => 3, .List => 4 } }
+priv fn kind_at(c: u8) -> Kind { match c { 1 => .Text, 2 => .Image, 3 => .Model, 4 => .List, _ => .Bytes } }
+
+/// One file inside a pack.
+pub struct Entry {
+    pub name: str
+    pub kind: Kind
+    /// Bytes in the pack, and once unpacked.
+    pub stored: u64
+    pub size: u64
+    /// Names of the assets this one needs.
+    pub depends: Vec<str>
+    offset: u64
+    squeezed: bool
+    hash: u64
+}
+/// A read-only bundle of assets: one file per game.
+pub struct Pack { data: Vec<u8>, pub entries: Vec<Entry>, names: Map<str, u64> }
+
+const PACK_MARK: u32 = 0x4B415042
+const PACK_VERSION: u32 = 1
+/// Refuses anything that would unpack to more than this.
+const MAX_UNPACKED: u64 = 1_073_741_824
+
+/// Opens a pack made by `Packer`. Only the table is unpacked; entries are unpacked when read.
+pub fn Pack.open(move data: Vec<u8>) -> Pack fails { Error } {
+    if data.len() < 20 || std.bytes.load_u32_le(data, 0) != PACK_MARK { fail Error { message: "this is not a Bones pack; make one with tools/pack.sh" } }
+    if std.bytes.load_u32_le(data, 4) != PACK_VERSION { fail Error { message: "the pack was made by another version of Bones; make it again with tools/pack.sh" } }
+    let (raw, stored) = (std.bytes.load_u32_le(data, 8).to_u64(), std.bytes.load_u32_le(data, 12).to_u64())
+    if stored > data.len() - 16 || raw > 64_000_000 { fail Error { message: "the pack is cut short; copy it again" } }
+    let table = unzip(data[16..16 + stored], raw)?
+    let base = 16 + stored
+    let r = In { left: 256_000_000 }
+    let n = r.u32(table)?.to_u64()
+    let p = Pack { data: [], entries: [], names: Map.new() }
+    for _i in 0..n {
+        let name = r.text(table)?
+        let kind = kind_at(r.u8(table)?)
+        let squeezed = r.u8(table)? == 1
+        let (offset, len, size, hash) = (r.u64(table)?, r.u64(table)?, r.u64(table)?, r.u64(table)?)
+        let depends: Vec<str> = []
+        for _k in 0..r.u32(table)? { depends.push(r.text(table)?) }
+        if offset > data.len() - base || len > data.len() - base - offset || size > MAX_UNPACKED || (!squeezed && size != len) { fail Error { message: "the pack is damaged at \"$name\"; copy it again" } }
+        p.names.insert(name.clone(), p.entries.len())
+        p.entries.push(Entry { name, kind, stored: len, size, depends, offset: base + offset, squeezed, hash })
+    }
+    p.data = data
+    p
+}
+pub fn Pack.find(p: Pack, name: str) -> Option<u64> { p.names.lookup(name) }
+/// Unpacks one entry and checks it against its hash.
+pub fn Pack.read(p: Pack, name: str) -> Vec<u8> fails { Error } {
+    let .Some(i) = p.find(name) else { fail Error { message: "\"$name\" is not in the pack" } }
+    let e = p.entries[i]
+    let part = p.data.view_of()[e.offset..e.offset + e.stored]
+    let out = if e.squeezed { unzip(part, e.size)? } else { part.to_vec() }
+    if std.hash.xxh64(out, 0) != e.hash { fail Error { message: "\"$name\" is damaged in the pack; copy the pack again" } }
+    out
+}
+priv fn unzip(b: [u8], size: u64) -> Vec<u8> fails { Error } {
+    let out = std.compress.zstd.decompress(b, size) catch { _ => fail Error { message: "the pack is damaged; copy it again" } }
+    if out.len() != size { fail Error { message: "the pack is damaged; copy it again" } }
+    out
+}
+
+/// Builds a pack. Add files in any order: they are written sorted by name, so the same input gives the same bytes.
+pub struct Packer { items: Vec<Item> = [] }
+struct Item { name: str, kind: Kind, depends: Vec<str>, size: u64, hash: u64, data: Vec<u8>, squeezed: bool }
+/// Compresses `bytes` and keeps whichever form is smaller.
+pub fn Packer.add(mut p: Packer, name: str, kind: Kind, bytes: [u8], depends: [str]) {
+    let z = std.compress.zstd.compress(bytes)
+    let squeezed = z.len() < bytes.len()
+    p.items.push(Item { name: name.clone(), kind, depends: [d.clone() for d in depends], size: bytes.len(), hash: std.hash.xxh64(bytes, 0), data: if squeezed { z } else { bytes.to_vec() }, squeezed })
+}
+/// Copies every entry of another pack without compressing it again.
+pub fn Packer.add_all(mut p: Packer, from: Pack) {
+    for e in from.entries { p.items.push(Item { name: e.name.clone(), kind: e.kind, depends: e.depends.clone(), size: e.size, hash: e.hash, data: from.data.view_of()[e.offset..e.offset + e.stored].to_vec(), squeezed: e.squeezed }) }
+}
+pub fn Packer.finish(mut p: Packer) -> Vec<u8> {
+    p.items.sort_by({ a, b => a.name.cmp(b.name) })
+    let t = std.bytes.Bytes.new()
+    t.push_u32_le(p.items.len().to_u32())
+    let at: u64 = 0
+    for i in p.items {
+        put_text(mut t, i.name)
+        t.push_byte(kind_code(i.kind))
+        t.push_byte(if i.squeezed { 1 } else { 0 })
+        for v in [at, i.data.len(), i.size, i.hash] { t.push_u64_le(v) }
+        t.push_u32_le(i.depends.len().to_u32())
+        for d in i.depends { put_text(mut t, d) }
+        at += i.data.len()
+    }
+    let z = std.compress.zstd.compress(t)
+    let out = std.bytes.Bytes.with_capacity(16 + z.len() + at)
+    for v in [PACK_MARK, PACK_VERSION, t.len().to_u32(), z.len().to_u32()] { out.push_u32_le(v) }
+    out.push_bytes(z)
+    for i in p.items { out.push_bytes(i.data) }
+    out.into_vec()
+}
+
+priv fn put_text(mut b: std.bytes.Bytes, s: str) {
+    b.push_u32_le(s.len().to_u32())
+    b.push_str(s)
+}
+/// Reads values from bytes nobody vouches for. `left` is how much memory decoding may still take.
+@derive(Copy) struct In { at: u64 = 0, left: u64 }
+fn In.need(mut r: In, b: [u8], n: u64) -> u64 fails { Error } {
+    if n > b.len() || r.at > b.len() - n { fail Error { message: "the data ends too early; make the pack again" } }
+    let at = r.at
+    r.at += n
+    at
+}
+fn In.charge(mut r: In, n: u64) fails { Error } {
+    if n > r.left { fail Error { message: "the asset needs more memory than allowed" } }
+    r.left -= n
+}
+fn In.u8(mut r: In, b: [u8]) -> u8 fails { Error } { b[r.need(b, 1)?] }
+fn In.u32(mut r: In, b: [u8]) -> u32 fails { Error } { std.bytes.load_u32_le(b, r.need(b, 4)?) }
+fn In.u64(mut r: In, b: [u8]) -> u64 fails { Error } {
+    let at = r.need(b, 8)?
+    std.bytes.load_u32_le(b, at).to_u64() | (std.bytes.load_u32_le(b, at + 4).to_u64() << 32)
+}
+fn In.f32(mut r: In, b: [u8]) -> f32 fails { Error } {
+    let f = std.f32.from_bits(r.u32(b)?)
+    if f.is_finite() { f } else { 0.0 }
+}
+fn In.text(mut r: In, b: [u8]) -> str fails { Error } {
+    let n = r.u32(b)?.to_u64()
+    r.charge(n + 32)?
+    let at = r.need(b, n)?
+    std.text.from_utf8_lossy(b[at..at + n])
+}
