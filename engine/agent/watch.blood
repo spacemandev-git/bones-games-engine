@@ -48,6 +48,10 @@ struct Roll {
     waits: u32 = 0
     lost: u64 = 0
     tar: std.bytes.Bytes
+    /// Pieces written so far and their bytes, and why one could not be.
+    parts: u64 = 0
+    bytes: u64 = 0
+    unwritten: str = ""
     heard: Vec<f32> = []
     hashes: Vec<u64> = []
     frames: u64 = 0
@@ -72,6 +76,7 @@ fn Agent.watch(mut s: Agent, id: str, arg: str, a: app.App) needs { rhi.Host, rh
         return
     }
     if s.play.watch { return refuse(id, "a recording is under way: watch off") }
+    if !s.play.done.is_empty() { return refuse(id, "this episode is over: ${s.play.done}") }
     if !s.play.on { return refuse(id, "no episode has begun: episode SEED VARIANT") }
     let f = [q.clone() for q in arg.split(" ") if !q.is_empty()]
     let size = if f.len() == 4 { f[1].split("x") } else { [] }
@@ -194,6 +199,10 @@ fn Agent.see(mut s: Agent, a: app.App) needs { rhi.Host, rhi.Plat } {
         s.play.roll.owed = false
     }
     s.play.roll.pass_on(s.play.roll.streams() && s.left == 0)
+    if !s.play.roll.unwritten.is_empty() && s.play.done.is_empty() {
+        s.play.done = "the recording cannot be written"
+        s.left = 0
+    }
 }
 /// The camera has gone farther since the last picture than anything flies: a cut, and with it the end of the episode.
 fn Agent.jumped(mut s: Agent) -> bool {
@@ -410,7 +419,21 @@ fn digits(n: u64) -> str {
     while t.len() < 6 { t = "0$t" }
     t
 }
-fn Roll.write_take(mut r: Roll, head: str, x: gfx.Shot) {
+/// Bytes after which a piece of the recording goes to the disk, so that a long one does not fill the memory.
+const PIECE: u64 = 67108864
+/// Writes what is there as an archive of its own, `PATH.1.tar` and so on. The last piece is `PATH.tar`, with what belongs to the whole episode at its beginning.
+fn Roll.put_piece(mut r: Roll) needs { rhi.Plat } {
+    let t = std.mem.replace(mut r.tar, std.bytes.Bytes.new())
+    r.bytes += t.len()
+    r.parts += 1
+    episode.tar_end(mut t)
+    if rhi.Plat.file_write("${r.path}.${r.parts}.tar", t) != 0 { r.unwritten = cannot("${r.path}.${r.parts}.tar") }
+}
+fn cannot(path: str) -> str { "cannot write $path: the disk is full, or one may not write there" }
+/// A game cannot delete files, but it can give back their room.
+fn Roll.empty_pieces(r: Roll) needs { rhi.Plat } { for i in 1..=r.parts { let _ = rhi.Plat.file_write("${r.path}.$i.tar", []) } }
+fn Roll.write_take(mut r: Roll, head: str, x: gfx.Shot) needs { rhi.Plat } {
+    if !r.unwritten.is_empty() { return }
     let name = "${r.name}-${digits((x.tick - r.base) / r.every)}"
     let (w, h) = (x.w.to_u64(), x.h.to_u64())
     if !x.rgb.is_empty() { episode.tar_add(mut r.tar, "$name.rgb.png", episode.png(x.w, x.h, x.rgb, 1)) }
@@ -423,6 +446,7 @@ fn Roll.write_take(mut r: Roll, head: str, x: gfx.Shot) {
     if !x.marks.is_empty() { l.push(("marks", episode.npy("|u1", [h, w], x.marks))) }
     if !l.is_empty() { episode.tar_add(mut r.tar, "$name.labels.npz", episode.npz(l, 1)) }
     episode.tar_add(mut r.tar, "$name.json", "{\"episode\":\"${r.name}\",$head}")
+    if r.tar.len() >= PIECE { r.put_piece() }
 }
 /// Every number of the pictures with its name and class.
 fn Roll.objects(r: Roll) -> str {
@@ -447,9 +471,10 @@ fn Roll.flush(mut r: Roll) needs { rhi.Host, rhi.Plat } {
     r.pass_on(true)
 }
 /// Why a recording is not worth keeping, or nothing. An error of the graphics card, whenever it was, can leave pictures black that look like any other from outside.
-fn spoiled(errors: u32, lost: u64) -> Option<str> {
-    if errors > 0 { return .Some("the graphics card reported $errors errors, so pictures may be wrong: nothing was written; the game's log names them") }
-    if lost > 0 { return .Some("$lost pictures never came back from the graphics card: nothing was written") }
+fn spoiled(errors: u32, lost: u64, unwritten: str) -> Option<str> {
+    if !unwritten.is_empty() { return .Some(unwritten.clone()) }
+    if errors > 0 { return .Some("the graphics card reported $errors errors, so pictures may be wrong: the recording was thrown away; the game's log names them") }
+    if lost > 0 { return .Some("$lost pictures never came back from the graphics card: the recording was thrown away") }
     .None
 }
 fn Agent.watch_off(mut s: Agent, id: str) needs { rhi.Host, rhi.Plat } {
@@ -457,7 +482,8 @@ fn Agent.watch_off(mut s: Agent, id: str) needs { rhi.Host, rhi.Plat } {
     s.play.roll.pass_on(true)
     s.play.watch = false
     let r = std.mem.replace(mut s.play.roll, Roll { tar: std.bytes.Bytes.new() })
-    if spoiled(rhi.Host.error_count(), r.lost) is .Some(why) {
+    if spoiled(rhi.Host.error_count(), r.lost, r.unwritten) is .Some(why) {
+        r.empty_pieces()
         let o = "{\"id\":$id,\"ok\":false,\"errors\":${rhi.Host.error_count()},\"lost\":${r.lost},\"error\":"
         quote(mut o, why)
         o.push("}")
@@ -489,6 +515,10 @@ fn Agent.watch_off(mut s: Agent, id: str) needs { rhi.Host, rhi.Plat } {
     if r.sound { episode.tar_add(mut all, "${r.name}.wav", episode.wav(r.heard)) }
     all.push_bytes(r.tar)
     episode.tar_end(mut all)
-    if rhi.Plat.file_write("${r.path}.tar", all) != 0 { return refuse(id, "cannot write ${r.path}.tar") }
-    send(id, "$o,\"bytes\":${all.len()}")
+    if rhi.Plat.file_write("${r.path}.tar", all) != 0 {
+        r.empty_pieces()
+        let _ = rhi.Plat.file_write("${r.path}.tar", [])
+        return refuse(id, cannot("${r.path}.tar"))
+    }
+    send(id, "$o,\"bytes\":${r.bytes + all.len()},\"parts\":${r.parts}")
 }

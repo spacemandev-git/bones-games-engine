@@ -227,7 +227,7 @@ fn check_episode(fd: std.os.Fd, files: [Held], s: Data, e: Episode, o: Options, 
     // Which file belongs to which frame.
     let of: Vec<Vec<u64>> = []
     let ticks: Option<Npy> = .None
-    let table: Vec<(u32, str, u32)> = []
+    let table: Vec<(u32, str)> = []
     let has_table = false
     for i in 0..files.len() {
         let f = files[i]
@@ -295,9 +295,9 @@ fn check_episode(fd: std.os.Fd, files: [Held], s: Data, e: Episode, o: Options, 
         }
         if look && frames.len() > 1 {
             let (who, every) = (e.player_id, s.every)
-            let loose: Vec<u32> = [c.0 for c in s.classes if c.1 == "water" || c.1 == "cloth"]
+            let kinds = Lenient { loose: [c.0 for c in s.classes if c.1 == "water" || c.1 == "cloth"], fine: [c.0 for c in s.classes if c.1 == "plant"] }
             let order = [i for i in 1..frames.len()]
-            let pairs = std.tasks.par_map(order, { i => compare(frames[i - 1], frames[i], who, loose, every) })
+            let pairs = std.tasks.par_map(order, { i => compare(frames[i - 1], frames[i], who, kinds, every) })
             for i in 0..pairs.len() { weigh(pairs[i], k + i + 1 - first, e, mut sums, mut r) }
         }
         if look && to < n && !o.quick { if (try frames.pop()).ok() is .Some(f) { carry.push(move f) } }
@@ -314,13 +314,14 @@ fn check_episode(fd: std.os.Fd, files: [Held], s: Data, e: Episode, o: Options, 
     if longest > s.fps * 12 { r.say("still", e.id, "nothing moves for ${longest / s.fps} s") }
     n
 }
-/// First number, class, and how many numbers in a row are things of that kind.
-fn objects(text: [u8]) -> Vec<(u32, str, u32)> fails { std.json.Bad } {
-    let v: Vec<(u32, str, u32)> = []
+fn objects(text: [u8]) -> Vec<(u32, str)> fails { std.json.Bad } {
+    let v: Vec<(u32, str)> = []
     let c = std.json.Cursor.new(text)
     while c.next_elem()? is .Some(x) {
-        let n: u32 = if x.opt_field("count")? is .Some(q) { q.as_u64()?.to_u32() } else { 1 }
-        v.push((x.field("id")?.as_u64()?.to_u32(), x.field("class")?.as_str()?, n))
+        // `count`: so many numbers from `id` on, things of one kind.
+        let n = x.f64_or("count", 1.0)?.max(1.0).min(1000000.0).to_u64()
+        let (id, class) = (x.field("id")?.as_u64()?, x.field("class")?.as_str()?)
+        for k in 0..n { v.push(((id + k).to_u32(), class.clone())) }
     }
     v
 }
@@ -335,7 +336,7 @@ fn marks_of(f: Frame, e: Episode, at: u64, mut r: Report) {
     if odd > 0 { r.at("marks", e.id, at, "$odd marks are none of 0 to 7") }
     if named > 0 { r.at("marks", e.id, at, "$named pixels are marked as a surface nobody described, but have a class or were seen before") }
 }
-fn classes_of(f: Frame, s: Data, table: [(u32, str, u32)], has_table: bool, e: Episode, at: u64, mut class_of: Map<u32, u32>, mut odd: Set<u32>, mut r: Report) {
+fn classes_of(f: Frame, s: Data, table: [(u32, str)], has_table: bool, e: Episode, at: u64, mut class_of: Map<u32, u32>, mut odd: Set<u32>, mut r: Report) {
     if f.ids.is_empty() { return }
     let last: u32 = 0xffffffff
     let was: u32 = 0
@@ -366,7 +367,7 @@ fn classes_of(f: Frame, s: Data, table: [(u32, str, u32)], has_table: bool, e: E
             } else {
                 class_of.insert(id, c)
                 if has_table && id != 0 {
-                    let known = table.find_index { t => id >= t.0 && id - t.0 < t.2 }
+                    let known = table.find_index { t => t.0 == id }
                     if known is .Some(q) { if table[q].1 != name {
                         let _ = odd.insert(id)
                         r.at("class", e.id, at, "id $id is '$name' in the picture and '${table[q].1}' in objects.json")
@@ -408,7 +409,8 @@ fn weigh(p: Pair, at: u64, e: Episode, mut sums: Sums, mut r: Report) {
     sums.axis += p.axis
     sums.ray += p.ray
     sums.asked += p.asked
-    let deep = p.depth.of < 300 || p.depth.part() > 0.85
+    // Without flow nothing tells what moved by itself, such as the player's car and its dust, so less has to fit.
+    let deep = p.depth.of < 300 || p.depth.part() > (if p.still.of > 0 { 0.85 } else { 0.6 })
     let still = p.still.of < 300 || p.still.part() > 0.5
     if !deep { r.at("depth", e.id, at, "seen from the picture before, only ${percent(p.depth.part())} of the depths are met there: camera and depth do not fit, or the camera went through something") }
     if !still { r.at("flow", e.id, at, "${percent(1.0 - p.still.part())} of the pixels move otherwise than camera and depth say${if deep { ": the flow is wrong" } else { "" }}") }

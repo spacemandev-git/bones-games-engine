@@ -32,7 +32,7 @@ tools/bones record --check data/my_game
 `dataset.json` (what, how, by which version, action space, layers with units, splits, counts, seeds), `episodes.jsonl` (one line each, with the recipe), and shards
 `train-00000.tar`…: plain tar, files of one frame share a name, as WebDataset readers expect:
 `E000123-000456.rgb.png  .labels.npz (depth float16, metres, inf for sky; ids uint32; classes uint16; normals; flow float16, 3: x, y, seen; marks)  .json (action, camera, state, reward)`.
-`--video` stores rgb per episode as lossless FFV1 instead. Everything opens without our tools.
+Everything opens without our tools. *Not made yet*: `--video`, which would store rgb per episode as lossless FFV1; PNG is lossless too, and takes about 135 kB at 256x256.
 
 ## What the data must keep to (added by `proof`: what spoils a data set, and the rule that prevents it)
 Two published interfaces are followed where they apply: **WebDataset** (files of one sample share the name up to the first dot and stand next to each other in the tar) and
@@ -83,7 +83,7 @@ means nothing happens.
 - `ids`: 0 is nothing (sky). An id belongs to one object for the whole episode and is never used again in it. `E000123.objects.json` lists `{"id", "name", "class"}`, and `episodes.jsonl` says
   which one is the player (`"player_id"`, 0 in first person). `"count": n` stands for the `n` numbers from `id` on, `kind` is the number in `classes`. Without that list the numbers mean nothing. *needed*
 - `classes`: `uint16`, 0 nothing, 1 not said, from 64 on a game's own: 64 + hash of the name % 65472. The table is `classes` in `dataset.json`, name to number (a list would have 65 thousand places), and is the same for all episodes, whatever the seed. `normals`: `int8` x 3, divided by 127, world axes, all 0 for sky.
-- `rgb`: 8 bits, sRGB, no alpha. `--video` must keep RGB: turned to YUV 4:2:0 it is no longer lossless.
+- `rgb`: 8 bits, sRGB, no alpha.
 - `sound`: `E000123.wav`, 48 kHz; its first sample is the tick of frame 0.
 
 **Files.**
@@ -173,7 +173,9 @@ if s.agent.begins() { s.sky.renew() }               // forget what the graphics 
 - `watch LAYERS WxH EVERY PATH`: from now on a picture every `EVERY` ticks, the first of this very moment; answers `tick` and `actions`. The game writes `PATH.tar` itself: `E….actions.npy`, `E….objects.json`, `E….wav`, then the frames,
   named after the last part of `PATH`. With `-` for PATH pictures come over the link: a JSON line without `id`, with `layers` and `bytes`, then that many bytes and a line break: the layers one after another, as they are in memory
   (rgb 3 bytes a pixel, depth `<f4`, ids `<u4`, classes `<u2`, normals 3, flow 3 `<f4`). An `act` answers after its last picture. Besides the layers there are the words `hud`, `sound` and `none` (states only, nothing is drawn).
-- `watch off`: writes the file, then answers what `episodes.jsonl` needs: `frames`, `first` (= `t0`), `every`, `ticks`, `hash` (a list), `player_id`, `idle`, `still`, `light`; `classes` (name and number of those seen), `bytes`. When the graphics card reported any error, or pictures never came back, it answers `ok: false` with `error`, `errors` and `lost`, and writes nothing: play the episode again in a new process.
+  After every 64 MB a piece goes to the disk as an archive of its own, `PATH.1.tar`, `PATH.2.tar` and so on, so that a long episode does not fill the memory. `PATH.tar` is written last, by `watch off`, with what belongs to the whole episode at its beginning; until it is
+  there the episode is not whole. `tools/record` puts all of it into the shard, the beginning first, so that a shard looks the same however many pieces there were. When a piece cannot be written the episode is `done` at once, and `watch off` says why.
+- `watch off`: writes the file, then answers what `episodes.jsonl` needs: `frames`, `first` (= `t0`), `every`, `ticks`, `hash` (a list), `player_id`, `idle`, `still`, `light`; `classes` (name and number of those seen), `bytes` and `parts` (pieces besides `PATH.tar`). When the graphics card reported any error, pictures never came back or the disk is full, it answers `ok: false` with `error`, `errors` and `lost`, writes no `PATH.tar` and empties the pieces: play the episode again in a new process.
   `step 24 all` before `watch` lets light and exposure settle.
 - `hash`: covers every value, note, goal, marker, cue and the player after every tick since the start, so one hash speaks for all ticks before it. Not the picture, and not the seed: two episodes that went alike have one hash.
 - `save K`, `load K` (from 0, without gaps), in games that call `agent.rewind`: for trying things out, not for recording. The state is exact, the picture nearly. Branches play the same undrawn beginning again, each in a process of its own.

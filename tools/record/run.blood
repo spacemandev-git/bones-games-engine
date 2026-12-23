@@ -95,6 +95,15 @@ fn put(path: str, bytes: [u8]) needs { std.sys.Fs } fails { std.sys.IoError } {
     defer std.sys.Fs.close_quiet(move fd)
     std.sys.Fs.write_all(fd, bytes)?
 }
+/// Takes away the archive of an episode with all its pieces.
+fn clear(path: str) needs { std.sys.Fs } {
+    std.sys.Fs.remove("$path.tar") catch { std.sys.IoError { .. } => {} }
+    let i: u64 = 1
+    while (std.sys.Fs.exists("$path.$i.tar") catch { std.sys.IoError { .. } => false }) {
+        std.sys.Fs.remove("$path.$i.tar") catch { std.sys.IoError { .. } => return }
+        i += 1
+    }
+}
 fn cut_to(path: str, len: u64) needs { std.sys.Fs } fails { std.sys.IoError } {
     if !(std.sys.Fs.exists(path)?) { return }
     let fd = std.sys.Fs.open(path, .ReadWrite)?
@@ -151,7 +160,7 @@ fn Board.take(mut b: Board, move o: Outcome) needs { std.sys.Fs } fails { std.sy
         if !b.waiting.contains(b.due) { return }
         let .Some(next) = b.waiting.remove(b.due) else { return }
         if !b.full() { b.settle(next)? }
-        std.sys.Fs.remove("${b.out}/.record/${next.task.name}.tar") catch { std.sys.IoError { .. } => {} }
+        clear("${b.out}/.record/${next.task.name}")
         b.due += 1
         continue
     }
@@ -236,11 +245,24 @@ fn Board.keep(mut b: Board, o: Outcome) -> str needs { std.sys.Fs } fails { std.
     let split = o.task.split
     let s = b.shard(split)
     if s.name.is_empty() { s.name = b.free_name(split)? }
-    let bytes = std.sys.Fs.read("${b.out}/.record/${o.task.name}.tar")?
-    let n = episode.tar_body(bytes)
-    if n == 0 { fail std.sys.IoError { kind: .Invalid, path: "${o.task.name}.tar" } }
-    put("${b.out}/${s.name}.part", bytes[0..n])?
-    s.bytes += n
+    // A long episode comes in pieces: PATH.1.tar and so on, and last PATH.tar, which begins with what belongs to all of it. In the shard that stands first.
+    let (path, to) = ("${b.out}/.record/${o.task.name}", "${b.out}/${s.name}.part")
+    let last = std.sys.Fs.read("$path.tar")?
+    let end = episode.tar_body(last)
+    if end == 0 { fail std.sys.IoError { kind: .Invalid, path: "${o.task.name}.tar" } }
+    let head = episode.tar_until(last, "${o.task.name}-")
+    put(to, last[0..head])?
+    s.bytes += end
+    let i: u64 = 1
+    while std.sys.Fs.exists("$path.$i.tar")? {
+        let piece = std.sys.Fs.read("$path.$i.tar")?
+        let n = episode.tar_body(piece)
+        if n == 0 { fail std.sys.IoError { kind: .Invalid, path: "${o.task.name}.$i.tar" } }
+        put(to, piece[0..n])?
+        s.bytes += n
+        i += 1
+    }
+    put(to, last[head..end])?
     s.frames += o.frames
     s.episodes += 1
     let name = s.name.clone()
@@ -402,6 +424,8 @@ fn Launch.one(l: Launch, m: std.sync.Mutex<Board>, t: Job, name: str, mut o: Out
     if !turn(m, mut g)? { return .Some("") }
     let (plan, model, world, out) = m.with { mut b => (b.plan.clone(), b.model.clone(), b.world(t.k), b.out.clone()) }
     let path = "$out/.record/${t.name}"
+    // What an earlier try left.
+    clear(path)
     let t0 = ms()
     let broke = try {
         if plan.yours.is_empty() { play(mut g, plan, model, t, world, path, mut o, || !over(m), |_| "")? } else {
@@ -570,4 +594,40 @@ test "a class with two numbers, or a number with two classes, stops the run" {
     let c = board_of("nowhere")
     c.learn_words(named(["lamp"], [9]))
     assert c.stop && c.why.contains("\"road\"")
+}
+test "an episode in pieces stands in the shard as one in a single file does" {
+    provide { std.sys.Host } {
+        let sums: Vec<str> = []
+        for pieces in [false, true] {
+            let d = std.r#test.TempDir.with_prefix("record")?
+            defer std.r#test.TempDir.close_quiet(move d)
+            std.sys.Fs.make_dir_all("${d.path()}/.record")?
+            let b = board_of(d.path())
+            let .Some(t) = b.give() else {
+                assert false
+                return
+            }
+            let path = "${d.path()}/.record/${t.name}"
+            let whole = std.bytes.Bytes.new()
+            episode.tar_add(mut whole, "${t.name}.actions.npy", [7u8])
+            for i in 0..5u32 {
+                if pieces && (i == 2 || i == 4) {
+                    // The first piece has no head, the last one has it.
+                    let own = std.bytes.Bytes.new()
+                    for k in i - 2..i { episode.tar_add(mut own, "${t.name}-00000$k.json", Vec.filled(700, k.to_u8())) }
+                    episode.tar_end(mut own)
+                    std.sys.Fs.write("$path.${i / 2}.tar", std.bytes.Bytes.into_vec(move own))?
+                }
+                if !pieces || i == 4 { episode.tar_add(mut whole, "${t.name}-00000$i.json", Vec.filled(700, i.to_u8())) }
+            }
+            episode.tar_end(mut whole)
+            std.sys.Fs.write("$path.tar", std.bytes.Bytes.into_vec(move whole))?
+            let shard = b.keep(Outcome { task: t, frames: 5, own: Atlas.new(1.0) })?
+            clear(path)
+            assert std.sys.Fs.list("${d.path()}/.record")?.len() == 0
+            assert b.shard(b.shards.keys()[0]).bytes == std.sys.Fs.read("${d.path()}/$shard.part")?.len()
+            sums.push(std.enc.hex_str(std.crypto.sha256(std.sys.Fs.read("${d.path()}/$shard.part")?)))
+        }
+        assert sums[0] == sums[1]
+    }
 }
