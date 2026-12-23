@@ -9,11 +9,15 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 ## [Unreleased]
 
 ### Added
+- `cast`: creatures from recipes, built of clear flat planes on skeletons of their own: `cast.creature("thornback", …)`, an armoured beast with claws whose tail strikes a given point at a given moment, and `gustling`, a feathered young beast that folds and beats its wings. A `cast.Being` walks on any ground, looks, blinks, and plays moves; the game `creatures` shows them. See [the README](engine/cast/README.md).
+- `anim`: `Treads` keeps the feet of bodies with any number of legs planted on uneven ground, `Knobwork` reads moves for bodies that are not human from text, and `bend` is a quick two-bone reach for them.
 - `geo.Mesh.firm`: a skinned mesh that keeps its thickness at bent elbows and twisted wrists. Characters of `cast` use it.
 - `cast`: hands with five separate fingers and a jointed thumb, shaped by one word in a move (`hand_r fist`, `relaxed`, `point`, `spread`, `grasp`, `thumb_up`) or by `anim.shape_hand`; joints that spread the turn of forearms, shoulders and thighs by themselves; sockets with fixed names for gear (`Actor.joint("grip_r")`, `"on_back"`); `body heads=7.3 waist= shoulders=`. Old joint names, moves and recipes keep working; whoever turned `fingers_l`, `curl_l` and `thumb_l` by hand calls `shape_hand` instead.
 - `cast`: hair looks like hair: it covers the whole head at every distance, falls in fine strands from a parting and shines along them. All ready characters have it, and beards, fur and the knight's plume are made the same way. `hair cut=curtain`, `side`, `crop`, `chin`, `layers` or `back` in a recipe picks a haircut, and its numbers make new ones.
 - `geo.Material.strands` lights any surface as hair.
 - `cast.Options`: a part left out with `without` can be put back in another form with `extra`; until now `without` removed the added line as well.
+- `cast`: five low-poly heroes, `fighter`, `archer`, `mender`, `veteran` and `smith`, and recipe words for their gear: belts with buckles, pouches, harness, shoulder plates, quilted panels, cloak, hood, scarf, apron, braid, scabbard, quiver and more
+- `cast`: `Fighter` moves a character with sword, axe, hammer, bow or staff: it draws and stows, stands ready, strikes, blocks, leaps, looses arrows that fly, casts, and tells the game when a blow lands. [`games/heroes`](games/heroes/README.md) shows all of it.
 - `cast`: people in clear flat planes. The line `look facet` in a recipe builds them on the same skeleton with the same moves; `wayfarer` and `wanderer` are two to start from, and [the README](engine/cast/README.md) lists the functions for gear and haircuts of your own.
 - `cast`: people that look painted by hand. The line `look painted` in a recipe gives smooth, strong shapes, big sculpted locks, cloth with thick edges and folds, and brushed light; `courier`, `falconer` and `ferryman` are three to start from, and [the README](engine/cast/README.md) lists the words.
 - `geo.Material.paint` shades any solid surface as if by hand, and `contour` gives it a thin dark outline.
@@ -128,6 +132,7 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - The isles: the help stands on a dark plate and is larger; the camera goes round houses and under trees instead of into them.
 - `tools/bones playtest` no longer fails a game for slow frames while other programs use the GPU, or for one lone slow frame while the machine is overloaded: it notes them. On Linux with an NVIDIA card it can now tell, and so can `profile`.
 - `tools/bones playtest` looks for one goal by random moves for a minute at most, and says when a slow start of the game makes the test long.
+- Windmill Village: the child you play is low-poly, `rambler` of `cast`: a face you can read from afar, and a scarf that flies.
 
 ### Fixed
 - `town`: where a wing meets a higher house, its eaves no longer hang through the ceiling of the room behind the wall.
@@ -184,6 +189,8 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - Surfaces that flickered as the camera moved: the kerb and shop fronts of Neon Rain, gables, thresholds and timber of generated houses, and the well of the Isle.
 - `cloth`: sails, tents and leather (`SAIL`, `CANVAS`, `LEATHER`) no longer tremble between their pins.
 - The Ruins: the picture no longer shakes when a pillar, a guardian or the oak stands between the camera and the hero.
+- Five Beacons: the keeper's hood closes above the forehead and frames the face, and the neck is shorter.
+- The isle: people have whites round their eyes, lids, solid brows, elbows and five fingers, and a beard no longer hides the mouth.
 
 ### Faster
 - `water`: a tick of the `Sea` that boats float on takes about a third less time on the processor, with the same waves to the last bit.

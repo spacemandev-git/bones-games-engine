@@ -1,6 +1,6 @@
 # cast
 
-Finished characters from text recipes: bodies with faces that blink, hands with fingers, hair in locks, clothes with
+Finished characters from text recipes: bodies with faces that blink, hands with fingers, hair in fine strands, clothes with
 thickness and hems, gear that is worn at its edges. No files are loaded: every surface is a function of (u, v), and
 the skeleton is the one `anim` uses, so every move, gait and clip of `anim` works on them.
 
@@ -63,19 +63,28 @@ The clay is skinned with surface nets (S. Gibson, 1998) and evened out after G. 
 
 | | triangles near / middle / far | made in |
 | --- | --- | --- |
-| ranger | 60,932 / 23,850 / 8,950 | 24 ms |
-| explorer | 43,102 / 16,516 / 6,144 | 17 ms |
-| knight | 72,110 / 27,950 / 10,474 | 27 ms |
-| witch | 57,922 / 22,674 / 8,662 | 27 ms |
+| ranger | 65,880 / 23,534 / 8,718 | 24 ms |
+| explorer | 48,362 / 16,212 / 5,888 | 17 ms |
+| knight | 73,060 / 27,822 / 10,502 | 27 ms |
+| witch | 61,366 / 22,512 / 8,534 | 27 ms |
 | robot | 19,832 / 7,110 / 2,612 | 14 ms |
-| fox | 48,068 / 20,560 / 9,422 | 25 ms |
-| giant | 40,354 / 17,904 / 9,026 | 25 ms |
-| keeper | 49,806 / 19,198 / 7,326 | 22 ms |
-| courier | 47,442 / 18,646 / 7,750 | COURIER ms |
-| falconer | 44,778 / 17,542 / 7,086 | FALCONER ms |
-| ferryman | 47,772 / 18,852 / 7,766 | FERRYMAN ms |
+| fox | 60,220 / 20,432 / 8,646 | 25 ms |
+| giant | 56,346 / 17,760 / 7,994 | 25 ms |
+| keeper | 56,306 / 19,362 / 7,158 | 22 ms |
+| courier | 47,390 / 18,606 / 7,738 | 43 ms |
+| falconer | 44,784 / 17,542 / 7,086 | 40 ms |
+| ferryman | 47,744 / 18,824 / 7,758 | 46 ms |
 
 Measured natively with all three levels together; `step` cuts it into small pieces. Levels change at `hero.levels`, in heights of the character.
+
+**What dangles.** Scarf ends, belt ends, pouches and flasks are chains of joints with weight (`dangle.blood`): they trail in the air, lie on
+the body and the skirt below them, and come to rest. A new one is `j.dangle(name, slot, pins, path, Swing { … })` in `Job.plan` and
+`chain_bones(…)` where its surface is made; it knows joints only, so it serves every look. Arms keep clear of trunk, thighs and pouches (`clear_arms`).
+
+**What comes through.** `Probe` skins any model whose parts are closed surfaces and measures how deep they cross, and which faces lie in one
+plane and flicker: `let p = Probe.of(c, 1)`, then `p.look(c.models[1], actor.skin, "run")` or `p.tour(…)` for every way of going and every move,
+then `p.worst()`. `Probe.new(model, joint names, surfaces, rules)` takes parts and rules of your own. All of it without a picture:
+`BONES_HEADLESS=1 BONES_DRAW=0 POKES=1 WHO=ranger build/cast_view`, two to ten seconds a character. `POKES=run,sit` looks at some moves only.
 
 **Joints.** Every character has these, whatever its look; more hang below them for skirts, cloaks, hair and tails. `_l` stands for `_r` too.
 
@@ -107,8 +116,10 @@ open and closed), or `anim.shape_hand(rig, mut pose, side, anim.Hand { close: 0.
 `hips`, `limbs`, `belly`, `hands`, `feet`, `neck`, `bust`, `baby`.
 
 **Low-poly people.** The line `look facet` in a recipe builds body, face, hair, hands, clothes and boots from few large planes, on the
-same skeleton and with the same moves. `wayfarer` and `wanderer` are such people without gear, to start from.
+same skeleton and with the same moves. `wayfarer` and `wanderer` are such people without gear, to start from. `rambler` is a child in coat and scarf, the hero of `games/start_third`.
 `hair` then reads a cut: `hair cut=crop|swept|parted|long|ponytail|braid|bun|curls|shaved color= tip= volume= length= parting= front= temple= side= nape=`.
+Brows take the colour of the hair line unless `face` gets its own `hair`. Children: `body baby=1 head=1.4 neck=0.1`; old people: `face age=1`, which hollows the cheeks
+and lets every plane of the skin show.
 `beard full=0.008 length=0.02 droop=0.012 moustache=no jaw=no cheeks=no` lies on the jaw and moves with it. `face anger=1` draws the brows down, below 0 lifts
 them; `face smile=0.6` lifts the corners of the mouth.
 
@@ -127,6 +138,55 @@ To make gear or a haircut in this look, write a function on `Sculpt` with these 
 | `s.hair_cap`, `s.hair_comb`, `s.lock` | the ground of a haircut, hair combed to one place, a broad lock through (degrees, height 0..1, lift) |
 
 `ease` is the distance from the skin in metres: shirt 0.010, belt 0.022, armour 0.030 and more. All surfaces are shaded flat at the end.
+
+**Creatures.** Bodies that are not human have recipes too. The first line names the kind of body; every part takes its colours and measures.
+
+```blood
+let c = cast.creature("thornback", cast.Options { height: 1.2, extra: "shell spikes=1", colours: [("shell", moss)] })?
+let beast = cast.Being.new(mut batch, move c)          // `share` makes more of them
+beast.walk.at = here                                   // `walk.yaw` turns it; then `walk.reset()`
+beast.strike(there, 0.6)                               // the tail touches this point of the world 0.6 s from now, to the tick
+beast.tick(cast.Act { go: anim.Move { forward: 1.0 }, look: .Some(hero) }, 1.0 / 60.0) { x, z => ground(x, z) }
+if beast.marks.contains("contact") { … }               // sounds, dust, damage
+beast.draw(mut batch, eye)
+```
+
+| creature | what its recipe reads | moves |
+| --- | --- | --- |
+| `thornback`, kind `crawler` | `crawler height= legs=4..12`, `shell plates= spikes=0..3 wide=`, `head horns=`, `claws size= big=`, `legs long=`, `tail joints= long= spikes=`; colours shell rim horn belly joint eye | notice attack strike hit threat die feast |
+| `gustling`, kind `fledgling` | `fledgling height=`, `body ruff=`, `head size= ears= muzzle= eyes=`, `crest plumes= long=`, `wings long= wide=`, `legs long=`, `tail long= feathers=`; colours coat breast tip dark eye | notice attack hit threat open flutter fly groom call die |
+
+`play("open")` plays a move, `play_text("bow", "0; 0.4 nod -20; 0.9 rest")` one of your own out of the knobs in `creature.knobs`; `hurt(push, quiet)` knocks it
+back; `joint("sting")` is a joint in the world. Moves with `loop` (`fly`, `die`, `feast`) last until `stop`.
+
+A new kind is one file: joints and `Facets` (`planes.blood`: `loft` through sections, `limb`, `horn`, `blade` for feathers, scales and leaves, `gem`, `eye`, `shade` for
+dark creases), a list of knobs, moves as text, and a function that turns knobs into a pose. `crawler.blood` is the one to copy.
+
+| | triangles near, middle, far | joints | one tick |
+| --- | --- | --- | --- |
+| thornback | 5106, 3042, 1158 | 58 | 13 µs |
+| gustling | 5376, 3260, 848 | 69 | 5 to 8 µs |
+
+Native, one thread of an arm64 desktop, walking on uneven ground; making one takes 10 to 20 ms. They meet neither walls nor each other, and their legs do not
+avoid their own claws and wings.
+
+**Gear and heroes.** With `look facet` a recipe also takes belts with buckles, `pouch`, `strap`, `harness`, `jerkin`, `shoulders`, `panels`, `bracers`,
+`gauntlets`, `cloak`, `hood`, `scarf`, `tabard`, `apron`, `braid`, `scar`, and things to hold: `sword`, `axe`, `hammer`, `bow` with `quiver`, `staff`, `shield`,
+`lantern`. The top of `armoury.blood` lists their settings. `fighter`, `archer`, `mender`, `veteran` and `smith` wear them; copy one and change it. They
+have 7,000 to 12,500 triangles near, 1,900 to 3,000 a dozen steps away and up to 900 far off.
+
+```blood
+let hero = cast.Fighter.new(cast.Actor.new(mut batch, cast.make("fighter", cast.Options {})?))?
+hero.play("draw")?                                  // hero.moves() names all
+hero.tick(act, dt) { x, z => ground(x, z) }         // instead of actor.tick
+for e in hero.said { if e == "hit" { … } }          // take, stow, hit, leap, block, fetch, nock, loose, gather, cast
+hero.actor.draw(mut batch, eye)
+```
+
+A weapon has a joint of its own, a place where it is stowed and a way it lies in the hand (`Cast.weapons`). Each move is a recipe of `anim.describe` for the
+body and a path for the weapon through space; the arms follow the weapon, so both hands stay on it. `hero.learn(name, body, path)` adds or replaces a
+move, and the top of `fight.blood` explains paths. `hero.tip()` is the point of the blade or the crystal of a staff, `hero.light()` how strongly it shines,
+`hero.arrow()` an arrow in the air, which `hero.stuck()` stops. Fingers do not avoid what they do not hold, and blades do not feel walls or each other.
 
 **Cloth.** Cloaks and the skirts of tunics, robes, vests and coats are grids of joints (`cloak_{column}_{row}`,
 `skirt_{column}_{row}`) that hang, trail in the wind of walking, and then open until they are clear of legs, trunk, arms, sword
