@@ -5,18 +5,19 @@ Bench lets players, scripted ones or a program of yours such as an agent with a 
 ```
 tools/bones bench run start_third
 ```
-That plays the task `mill` in 8 villages with four players that come with Bones, 4 games at once and without a window, and ends with this:
+That plays the task `mill` in 8 villages with five players that come with Bones, 4 games at once and without a window, and ends with this:
 ```
 start_third, task mill: Collect every coin in the village, then go to the windmill.
-180 s, clock paused, build f35f68c08c233617, bench 1, Bones 0.1.0
+180 s, clock paused, build 8b5de123fe0bb2d4, bench 1, Bones 0.1.0
 
    player    sees  runs  finished           time                         reward
-1  newcomer  near  8     1.00 ±0.00 (1, 1)  29.36 ±10.56 (13.72, 46.88)  11.00 ±0.00 (11, 11)
-2  goals     all   8     0.25 ±0.46 (1, 0)  143.37 ±68.44 (16.38, 180)   8.75 ±2.05 (11, 6)    behind by finished
-3  explore   all   8     0.00 ±0.00 (0, 0)  180.00 ±0.00 (180, 180)      0.75 ±2.12 (6, 0)     behind by reward
-3  random    all   8     0.00 ±0.00 (0, 0)  180.00 ±0.00 (180, 180)      0.50 ±0.93 (2, 0)     tie with explore
+1  newcomer  near  8     1.00 ±0.00 (1, 1)  31.95 ±17.66 (14.35, 73.02)  11.00 ±0.00 (11, 11)
+1  goals     all   8     0.75 ±0.46 (1, 0)  61.39 ±73.60 (11.73, 180)    10.75 ±0.46 (11, 10)  tie with newcomer
+3  random    all   8     0.00 ±0.00 (0, 0)  180.00 ±0.00 (180, 180)      0.50 ±0.93 (2, 0)     behind by finished
+3  explore   all   8     0.00 ±0.00 (0, 0)  180.00 ±0.00 (180, 180)      0.00 ±0.00 (0, 0)     tie with random
+3  still     all   8     0.00 ±0.00 (0, 0)  180.00 ±0.00 (180, 180)      0.00 ±0.00 (0, 0)     tie with random
 ```
-Every cell is the average, the spread of single runs, and the best and the worst run. `random` presses keys without looking: a player that does not beat it has learned nothing.
+Every cell is the average, the spread of single runs, and the best and the worst run. `still` does nothing: what it gets, nobody has earned. `random` presses keys without looking: a player that does not beat it has learned nothing.
 
 ## Let your own program play
 Your program is any command. It reads one line of JSON when it is its turn and prints one line of verbs. This one takes what it sees, one thing after another:
@@ -59,9 +60,9 @@ task beacon
   clock   paused            # the world waits for the player; live: it goes on
   sees    near              # what the hero could notice; or handbook, or all
   done    goal beacon
-  score   finished, time, probe stars, probe hearts
+  score   finished, time, probe stars, kept hearts
 ```
-`tools/bones bench check my_game` reads all tasks of a game, starts it, and says what does not fit, with the line and what to write instead:
+`tools/bones bench check my_game` reads all tasks of a game, starts it, and says what does not fit, with the line and what to write instead. It also lets the time run out with nobody playing: a task that comes true by itself is refused.
 ```
 bench: games/my_game/bench/first.task: done: the game declares no goal "becon"; it has "star 1", "star 2", "beacon"
 ```
@@ -75,11 +76,13 @@ bench: games/my_game/bench/first.task: done: the game declares no goal "becon"; 
 | `start` | values the game asks for with `tune` or `vary`, for every run: `start hearts=1`. Every game on `kit` with a sky has `sun`, `clouds`, `fog`, `haze` and `wind` |
 | `variant` | one world for all seeds. Left out: each seed plays the world of its own number |
 | `done` | what must be true: `goal NAME`, `probe stars >= 6`, `end WORDS` (the game ended the round with these words). All of them, when there are several |
-| `score` | what is compared, the most important first: `finished`, `time`, `goals`, `reward`, `probe NAME`; `least probe damage` when less is better |
+| `score` | what is compared, the most important first: `finished`, `time`, `goals`, `reward`, `probe NAME`; `least probe damage` when less is better. `kept hearts` is a probe that counts only for who finishes: whoever does nothing keeps all its hearts |
 
 Goals, probes and rewards are what the game tells tools anyway: `agent.goal("beacon", won)`, `agent.probe("stars", n)`, `agent.reward("coin", 1.0)`.
 
 **Make the seeds differ.** One question gives every seed a world of its own: `if g.agent.variant() is .Some(v) { … }`, as `start_tiles` does for its stars and `start_third` for its village. Without it all seeds begin alike, and the table says so.
+
+**A run is one round.** Whoever begins again in the menu ends the run there; else the same coins could be collected all day. Games on `kit` tell of it themselves. Without `kit`, say `agent.note("restarts", "$n")` when the player begins again, or `agent.done` when a round ends.
 
 ## Two clocks
 `paused`: the world stands still while the player thinks. It asks how well somebody decides. `--patience 60` limits one answer in seconds (120).
@@ -89,7 +92,7 @@ Thinking time stands in the table for both and is never part of `time`.
 
 ## Read the table
 - Players are compared by the first measure of `score` in which they are no tie, and the row says which one put them behind.
-- **A tie** means that the lead may be chance: it is smaller than twice its own uncertainty. More seeds decide it. As a rule, a lead twice as large as the spread shows with 5 seeds, one as large as the spread with 8, half as large with 32, a quarter with 128. `--seeds 101..132` plays others than the task names. Under 5 seeds the table warns.
+- **A tie** means that the lead may be chance: for one measure, equal players show such a lead less than about once in a hundred tables. With two measures and 8 seeds, one of two equal players was called better in fewer than 4 of 100 tables. More seeds decide it: a lead twice as large as the spread needs about 6 seeds, one as large as the spread 16, half as large 56. `--seeds 101..132` plays others than the task names. Under 5 seeds the table warns, and under 3 everything is a tie.
 - Two tables may be compared when `build` and `bench` are the same. `build` is a number made from the sources of the game and of the parts of the engine it uses: change one, and old scores are left out.
 - `--json table.json` writes the same for programs. On a terminal the table fills while the runs come in.
 
@@ -98,7 +101,7 @@ What a player's copy of the game says is never counted. A run is a seed and the 
 Of a copy changed so that the beacon burnt after one second, with 99 hearts, this was left: finished 0, time 180, hearts 0, and the remark that it had claimed otherwise.
 
 `bench run` and `bench table` show what was counted in `data/bench` on your machine; whoever can write there can write scores.
-`tools/bones bench proof` shows this on your machine: the same runs counted twice, a lie, and five programs that break.
+`tools/bones bench proof` shows this on your machine: the same runs counted twice, a lie, a program that begins again to be paid twice, and five that break.
 
 To judge runs somebody sent you: `tools/bones bench score their_folder`. It reads only seeds and inputs, builds the game from your folder and prints the table.
 
@@ -165,8 +168,9 @@ The baseline `random` is played beside them. What counts is how much of the way 
 
 ## What bench cannot promise
 - **That nobody read the source.** A player may know your game by heart; levels hide things from the lines, not from the internet. Use seeds you have not published: `--seeds 90210..90241`.
+- **That you did not try until it fitted.** Of twenty versions of a program one is the best by luck, and the table knows only what lies in it. Choose on some seeds, then tell the numbers of others.
 - **That `sees` was obeyed in runs sent to you.** Whoever plays at home can look at everything and send only the inputs. The same goes for who played, thinking time, tokens and money: they are what the sender says. Only what you play on your own machine is known.
-- **That your program is locked in.** `--yours` starts it with your rights. Run programs of strangers in a container of your own.
+- **That your program is locked in.** `--yours` starts it with your rights. It can read the seed, the game's files and even the scores beside it. Run programs of strangers in a container of your own.
 - **That a run was played by a machine or a person, or at human speed.** Any keys at any ticks are allowed, as fast as the game reads them.
 - **That a task measures what you care about.** Bench counts what the game declares. If a goal can be reached by a trick, the trick counts.
 - **The same score on every kind of computer.** 104 runs of the three starters gave the same scores to the last byte on macOS with an Apple chip, on Linux with x86-64 and on Linux with ARM, one of them without a graphics card. Windows has not been tried, and a game of yours may do what these do not; the table says when a run goes another way.

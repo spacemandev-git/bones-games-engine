@@ -7,7 +7,9 @@ const H: u32 = 720
 const KEEP: u64 = 30000
 
 /// The recorder's players press keys and see everything; the roles of tools/players play with verbs, as any program does.
-pub enum Who { Ours(record.Kind), Role(players.Kind), Yours(str) }
+pub enum Who { Still, Ours(record.Kind), Role(players.Kind), Yours(str) }
+/// These are told nothing of what a figure sees and hears.
+fn Who.plain(w: Who) -> bool { w is .Still || w is .Ours(_) }
 /// How a player is to be played.
 pub struct Way {
     who: Who
@@ -77,7 +79,14 @@ fn Round.take(mut r: Round, v: std.json.Value) {
         s.bounds = r.state.bounds.clone()
     }
     r.state = s
+    if r.state.tick > 0 { r.tally.count(r.state.note("restarts")) }
     if r.state.tick > 0 { r.tally.see(r.task, r.state.tick, r.state.values, r.state.goals, r.state.reward, r.state.done) }
+}
+/// Writes down how it went, by its own copy of the game.
+fn Round.kept(r: Round, mut o: bench.Run) {
+    o.ticks = r.tally.tick
+    o.hashes = r.hashes.clone()
+    o.claims = r.tally.score(r.task)
 }
 /// Plays on to a tick, or until the run is over. Gives the answer to the last step.
 fn Round.on(mut r: Round, mut g: record.Game, to: u64) -> std.json.Value needs { std.sys.Fs, std.sys.Clock, std.sys.Poll, std.os.Libc } fails { record.Gone } {
@@ -109,12 +118,18 @@ pub fn played(l: record.Launch, t: bench.Task, w: Way, m: record.Model, seed: u6
     let (g, full) = opened(l, t, seed, o.senses, name)?
     defer record.Game.end(move g)
     match w.who {
+        .Still => {
+            let r = Round { task: t.clone(), state: record.State.read(full) }
+            while !r.tally.over {
+                if !go_on() { fail record.Gone { why: "" } }
+                let _ = r.on(mut g, r.state.tick + 600)?
+            }
+            r.kept(mut o)
+        }
         .Ours(kind) => {
             let r = Round { task: t.clone(), state: record.State.read(full) }
             ours(mut r, mut g, kind, m, seed, mut o, go_on)?
-            o.ticks = r.tally.tick
-            o.hashes = r.hashes.clone()
-            o.claims = r.tally.score(t)
+            r.kept(mut o)
         }
         .Role(kind) => {
             let q = guest(mut g, t, w, m, seed, "")?
@@ -177,6 +192,7 @@ struct Guest {
 /// Looks whether the run is over, with what the game shows now.
 fn Guest.see(mut q: Guest) {
     let goals = [(x.0.clone(), true) for x in q.b.goals]
+    q.tally.count(q.b.state.note("restarts"))
     q.tally.see(q.task, q.b.tick, q.b.state.values, goals, q.b.state.reward, q.b.state.done)
     let last = if q.marks.is_empty() { 0 } else { q.marks[q.marks.len() - 1].tick }
     if q.b.tick >= last + bench.TICKS && q.b.tick <= q.task.limit { q.marks.push(bench.Mark { tick: q.b.tick, hash: q.b.state.hash.clone() }) }

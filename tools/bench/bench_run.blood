@@ -1,7 +1,7 @@
 namespace bench_run
 
 const HELP: str = "tools/bones bench run GAME [TASK]       plays a task over all its seeds, lets a clean build count, prints the table
-  --player P    random, explore, goals, newcomer, explorer, hurried, rule_breaker, or several with commas (the first four)
+  --player P    still, random, explore, goals, newcomer, explorer, hurried, rule_breaker, or several with commas (the first five)
   --yours CMD   your program plays; the baselines are played beside it        --name N   what the table calls it (yours)
   --seeds L     other seeds than the task's: 101..108                         --jobs N   games at once (4)
   --sees S      near, handbook or all instead of the task's                   --clock C  paused or live instead of the task's
@@ -179,6 +179,13 @@ fn suits(c: Clean, t: bench.Task) needs { std.sys.Fs, std.sys.Process, std.sys.C
     if !bad.is_empty() { return record.bad(std.text.join(bad, "\n"))? }
 }
 
+/// Lets nobody play until the time is up: a task that comes true by itself asks for nothing.
+fn idle(c: Clean, m: Meant) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Poll, std.os.Libc, std.sys.ProcSys } fails { record.Bad, record.Gone } {
+    let o = one(c, m, Way { who: .Still, name: bench.STILL.clone(), sees: .All, clock: .Paused }, record.Model { controls: [] }, if m.task.seeds.is_empty() { 1 } else { m.task.seeds[0] })?
+    let s = counted(c, m.task, o, "", "check")?
+    if s.why == "done" { return record.bad("done: this comes true after ${bench.short(record.round2(s.ticks.to_f64() / bench.TICKS.to_f64()))} s when nobody does anything")? }
+}
+
 fn put(file: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } { std.sys.Fs.write_atomic(file, std.bytes.of_str(text))? }
 fn sum(b: [u8]) -> str { std.enc.hex_str(std.crypto.sha256(b)) }
 
@@ -197,7 +204,7 @@ fn work(m: std.sync.Mutex<Work>, l: record.Launch, c: Clean, meant: Meant, model
         let mine = l.clone()
         if d.way.pictures { mine.env = [e.clone() for e in mine.env if e != "BONES_DRAW=0"] }
         let t = meant.task
-        let o = bench.Run { game: meant.game.clone(), task: t.name.clone(), task_is: is_of(t), build: own.clone(), engine: c.engine.clone(), player: d.way.name.clone(), sees: d.way.sees.name(), clock: d.way.clock.name(), seed: d.seed, senses: !(d.way.who is .Ours(_)) }
+        let o = bench.Run { game: meant.game.clone(), task: t.name.clone(), task_is: is_of(t), build: own.clone(), engine: c.engine.clone(), player: d.way.name.clone(), sees: d.way.sees.name(), clock: d.way.clock.name(), seed: d.seed, senses: !d.way.who.plain() }
         let done = try {
             played(mine, t, d.way, model, d.seed, "game-$place", mut o, || !m.with { mut w => w.stop })?
             let text = o.write()
@@ -262,7 +269,7 @@ fn run(a: record.Args) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Clock,
     if a.get("yours") is .Some(cmd) { ways.push(Way { who: .Yours(cmd), name, sees, clock, patience, pictures: a.get("pictures").is_some(), about: about(m.game) }) }
     for n in (a.get("player") ?? OURS).split(",") {
         let k = n.trim().clone()
-        if record.Kind.parse(k) is .Some(x) && k != "yours" { ways.push(Way { who: .Ours(x), name: k, sees: .All, clock: t.clock }) } else {
+        if k == bench.STILL { ways.push(Way { who: .Still, name: k, sees: .All, clock: t.clock }) } else if record.Kind.parse(k) is .Some(x) && k != "yours" { ways.push(Way { who: .Ours(x), name: k, sees: .All, clock: t.clock }) } else {
             let role = Option<players.Kind>.None
             for q in players.KINDS { if q.0 == k { role = .Some(q.1) } }
             let .Some(x) = role else { return record.bad("--player: ${bench.quoted(k)} is none of ours: ${std.text.join(known_players(), ", ")}; your own program goes with --yours CMD")? }
@@ -360,9 +367,9 @@ fn redrawn(b: bench.Table, lines: u64, below: str) -> u64 needs { std.sys.Stdio 
     rows.lines().len() + 2
 }
 /// The players that come with the bench, and those played when nobody says which.
-const OURS: str = "random,explore,goals,newcomer"
+const OURS: str = "still,random,explore,goals,newcomer"
 fn known_players() -> Vec<str> {
-    let l: Vec<str> = ["random", "explore", "goals"]
+    let l: Vec<str> = [bench.STILL.clone(), "random", "explore", "goals"]
     for q in players.KINDS { l.push(q.0.clone()) }
     l
 }
@@ -390,6 +397,8 @@ fn recount(m: std.sync.Mutex<Recount>, groups: Vec<(Meant, Clean, Kept)>, place:
         let score = Option<bench.Score>.None
         let why = try {
             let s = counted(groups[d.1.group].1, groups[d.1.group].0.task, d.1.run, d.1.sum, "again-$place")?
+            // Nobody can look better beside a weak player that borrowed the name of a strong one without this being told.
+            if known_players().contains(s.player) && !d.1.file.starts_with("data/bench/") { s.notes.push("handed in under the name of one of ours: tools/bones bench run plays the real ${s.player}") }
             put(score_of(d.1.file), std.json.encode(s))?
             score = .Some(s)
             ""
@@ -494,7 +503,10 @@ fn check(a: record.Args) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Cloc
     if l.is_empty() { l.push(meant(a.words[1..])?) }
     if a.get("text").is_none() {
         let c = cleaned(l[0].game, true)?
-        for m in l { suits(c, m.task) catch { record.Bad { why } => fail record.Bad { why: "${m.file}: $why" }, record.Gone { why } => fail record.Gone { why } } }
+        for m in l { try {
+            suits(c, m.task)?
+            idle(c, m)?
+        } catch { record.Bad { why } => fail record.Bad { why: "${m.file}: $why" }, record.Gone { why } => fail record.Gone { why } } }
     }
     for m in l {
         out("${m.file} is fine\n${m.task.write()}")
