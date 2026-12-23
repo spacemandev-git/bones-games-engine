@@ -20,6 +20,11 @@ const MAIL_A_TICK: u64 = 16
 const MAIL_MOST: u64 = 512
 /// Newcomers let in per tick, so that a rush does not make the world late.
 const WELCOMES_A_TICK: u64 = 64
+/// Handshakes done at once, before the clock is looked at again.
+const AT_THE_DOOR: u64 = 14
+/// Handshakes in a tick: a few less than are let in, so that whoever has keys does not wait again. The one place to wait is the porter's line, and
+/// there those who seldom ask go first.
+const HANDSHAKES_A_TICK: u64 = 56
 /// After this silence they get no snapshots until something is heard again. How long they stay in the world is up to the session.
 const QUIET_MS: u64 = 2000
 /// How long a word at parting may take to arrive before the session is closed, and the session to say so.
@@ -148,6 +153,11 @@ struct Gate {
     rate: u8
     /// People come in when `Guest.login` says who they are.
     accounts: bool
+    /// Nanoseconds that handshakes may take in each tick, a sixteenth of it, and what is left of them. The rest wait, so that a rush makes no
+    /// tick late.
+    door_ns: u64
+    door_left: u64
+    shaken: u64 = 0
     welcomes: u64 = 0
     out: Vec<(u64, Vec<u8>)> = []
     hang_up: Vec<(u64, str)> = []
@@ -160,9 +170,10 @@ struct Gate {
 }
 fn Gate.new(d: RealmDesc, secret: [u8; 32], entropy: [u8; 32], keys: (std.crypto.SipKey, std.crypto.SipKey)) -> Gate {
     Gate {
-        porter: net.Porter.new(net.PorterDesc { game: d.game.clone(), version: d.version, per_address: std.num.max(d.per_address, 50), limits: d.limits }, secret, entropy), server: net.Server.new(net.ServerDesc { packet: std.num.min(d.server.packet, SNAPSHOT), ..d.server })
+        porter: net.Porter.new(net.PorterDesc { game: d.game.clone(), version: d.version, per_second: HANDSHAKES_A_TICK * d.tick_rate.to_u64(), per_address: std.num.max(d.per_address, 50), limits: d.limits }, secret, entropy), server: net.Server.new(net.ServerDesc { packet: std.num.min(d.server.packet, SNAPSHOT), ..d.server })
         where: std.SecureMap.with_key<u64, u64>(keys.0), homes: std.SecureMap.with_key<u64, u64>(keys.0), places: std.SecureMap.with_key<u64, u64>(keys.1)
         players: d.players, per_address: d.per_address, snapshot_every: std.num.max(d.snapshot_every, 1), rate: d.tick_rate.to_u8(), accounts: d.accounts is .Some(_)
+        door_ns: 62500000 / d.tick_rate.to_u64(), door_left: 62500000 / d.tick_rate.to_u64()
         words: std.num.max(d.words.to_u64() * 1000 / d.tick_rate.to_u64(), 1), word_bytes: std.num.max(d.word_bytes.to_u64() / d.tick_rate.to_u64(), 1)
     }
 }
@@ -195,7 +206,8 @@ fn Gate.heard(mut g: Gate, now: u64, from: u64, move data: Vec<u8>) {
     let share = g.share_of(from)
     if share == 0 { return }
     // The porter counts by what is above the lowest 16 bits. All WebSockets from one address are one there.
-    match move g.porter.answer(now, if from & SOCKET == 0 { from } else { SOCKET | ((share ^ share >> 47) & 0x7fffffffffff) << 16 | (from & 0xffff) }, data) {
+    let .Some(answer) = g.porter.queue(now, if from & SOCKET == 0 { from } else { SOCKET | ((share ^ share >> 47) & 0x7fffffffffff) << 16 | (from & 0xffff) }, from, data) else { return }
+    match move answer {
         .Reply(bytes) => g.out.push((from, bytes))
         .Welcome { session, hello } => g.welcome(share, from, move session, hello)
         .Drop => {
@@ -203,6 +215,23 @@ fn Gate.heard(mut g: Gate, now: u64, from: u64, move data: Vec<u8>) {
             // Somebody from before the server began again, or no visitor at all. Over UDP nobody can be told so.
             if from & SOCKET != 0 && (id != 0 || data.len() != QUESTION) { g.hang_up.push((from, "nobody here knows you")) }
         }
+    }
+}
+/// Does the handshakes of those who wait at the door, on several threads, as long as this tick's time for it lasts.
+fn Gate.door(mut g: Gate, now: u64) needs { std.tasks.Tasks } {
+    let began = std.perf.now_ns()
+    while g.door_left > 0 && g.shaken < HANDSHAKES_A_TICK && !g.closed && g.porter.waiting() > 0 {
+        let some = g.porter.take(now, AT_THE_DOOR)
+        if some.is_empty() { return }
+        g.shaken += some.len()
+        par.chunks(mut some, 2) { _, mut few => for w in mut few { w.run() } }
+        for w in mut some {
+            let answer = g.porter.give(now, mut w)
+            if answer is .Reply(bytes) { g.out.push((w.back, bytes)) } else { g.refused.nonsense += 1 }
+        }
+        let t = std.perf.now_ns()
+        g.door_left = g.door_left.saturating_sub(std.num.max(t - began, 1))
+        began = t
     }
 }
 fn Gate.welcome(mut g: Gate, share: u64, from: u64, move session: net.Session, hello: [u8]) {
@@ -377,6 +406,8 @@ fn Gate.look(mut g: Gate, now: u64) needs { std.tasks.Tasks } {
 /// and seals it, and sees who goes.
 fn Gate.finish(mut g: Gate, now: u64) needs { std.tasks.Tasks } {
     let began = std.perf.now_ns()
+    g.door_left = g.door_ns
+    g.shaken = 0
     g.seal(now)
     g.spent.seal = (std.perf.now_ns() - began) / 1000
     // Backwards, because the last one takes the place of whoever goes.

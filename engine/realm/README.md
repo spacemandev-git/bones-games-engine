@@ -148,8 +148,9 @@ at the same time. Times are mostly waiting for a core; bytes and errors do not s
 |---|---|---|
 | people in the world | `players` 2,000 | told that it is full; their game asks again by itself |
 | visitors from one address, UDP and WebSocket together | `per_address` 32 | not let in, counted as `crowded` |
-| handshakes | 1,000 a second in all; an address first has to say back a number | no memory is kept for whoever does not, and the answer is no larger than the question |
-| newcomers let in | 64 a tick | they wait |
+| packets that ask for a handshake | an address first has to say back a number | no memory is kept for whoever does not, and the answer is no larger than the question |
+| handshakes | a sixteenth of each tick, 56 a tick at most, on all cores | they stand in a line of 4,096 (1.5 MB), whose address asked least lately first; every fourth place goes to whoever has waited longest |
+| newcomers let in | 64 a tick | they ask again |
 | packets of one visitor for one tick | 64, and 64 KB | dropped |
 | packets that name somebody's session from elsewhere | 8 a tick, a share of their own | dropped; the player loses nothing |
 | what is sent to an address that has not answered | three times what came from it | waits |
@@ -216,7 +217,7 @@ Every limit has a test that reaches it. "Address" is an IPv4 address or a /64 of
 | places in the world | *n* of `--players` for each address | guests need nothing to come in, so 16 addresses fill a world of 500 for everybody who is not inside. With `guests: false` they need accounts for it, see above |
 | messages before the login is answered | 256 KB, 512 of them | that memory for each connection, *n* connections an address |
 | a hello | 1,024 bytes, read once | up to 8 µs of the world's thread |
-| newcomers of any kind | the gate's: 1,000 handshakes a second, 64 a tick | see below: this is what a flood of logins really costs the ticks |
+| newcomers of any kind | the gate's: 56 handshakes a tick, see above | see below: this is what a flood of logins really costs the ticks |
 
 ## Saving: `store.blood`
 The game keeps its records in a `Store`, in memory: a key ("hero/42") and bytes. A thread of its own saves them, about every second.
