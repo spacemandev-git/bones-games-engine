@@ -131,6 +131,7 @@ For a sign that always faces the player, add one unit quad with `gfx.face(1.0, 1
 | the game in several languages, with a choice in the settings | `k.texts(TABLE)`, `tools/bones words my_game --lang ar`; `tools/bones guide interface` | [ui](../../engine/ui/README.md#every-language) |
 | land from a sentence | `tools/bones terrain look "alpine valley with a lake and snowy peaks"` | [terrain](../../engine/terrain/README.md) |
 | a village with houses to walk into | `tools/bones town look "timber river village with a chapel and a market"` | [town](../../engine/town/README.md) |
+| a ruin, a castle | `RECIPE="ruined stone village with a chapel" build/town_demo`, `HOUSES="castle style stone" build/town_demo` | [town](../../engine/town/README.md) |
 | a dungeon, mine, bunker or space station | `RECIPE="a small dark crypt with 3 locks" build/dungeon_demo` | [dungeon](../../engine/dungeon/README.md) |
 | your own objects | `tools/bones guide models` | [model](../../engine/model/README.md) |
 | sky, rain, snow, storm | a `sky.Look` by name, such as `rainy_dusk` | [sky](../../engine/sky/README.md) |

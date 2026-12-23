@@ -11,6 +11,20 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 ### Added
 - `dungeon` builds levels under a roof from a recipe or a sentence: crypt, sewer, mine, bunker or space station, one to six storeys, locked doors whose keys can always be had, foes, chests, lamps and furniture. Plain data, with meshes and collision on request.
 - `dungeon_demo` walks through one, keys and doors included, and shows each storey from above.
+- `town` has three more styles: `nordic` (logs, steep roofs, crossed gable boards), `colonial` (painted boards, sash windows) and `brick` (stepped gables to the street).
+- `ruined` 0 to 1 in a `town` recipe, for a village or one building: from missing tiles and doors to roofless walls with rubble and saplings. In a scene: `building kind=chapel ruined=0.6`. Rooms and doorways keep their places and colliders follow what stands.
+- `building castle`: a furnished keep, a yard, six towers, a gate of two doors that open and a wall walk to go all the way round.
+- `town.Kit.structure` gives walls, openings, floors, roofs and stairs of a house as plain numbers with thickness and material.
+- `HOUSES="house style nordic; inn ruined 0.5"` shows single buildings side by side in `town_demo`.
+- `city.City.solids` gives parked cars, posts, trunks, street furniture and roof plant as boxes to collide with.
+
+### Changed
+- Flat roofs in a `city` are gravel, pale sheet, felt, sedum, paving, painted concrete or metal, some with solar racks, roof lights or shrubs, so neighbours differ from the air. Positions stay. `city.MODELS` is 33, and `Look` has a `deck`.
+- `town.Town.describe` answers "castle" with a castle, where it used to give a palace. Write "palace" for the old building.
+- The arrow slits in rough stone towers of palaces are cut into the wall. Before, stones stuck out through them.
+
+### Fixed
+- Round tower roofs in `town` are closed at the eaves. Their underside was inside out, so the sky showed between wall and roof.
 
 ## [0.3.0] - 2026-12-23
 
