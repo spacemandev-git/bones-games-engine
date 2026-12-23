@@ -1,0 +1,130 @@
+namespace globe_demo
+
+fn number(key: str, other: f64) -> f64 needs { rhi.Plat } {
+    let .Some(s) = app.env(key) else { return other }
+    std.num.parse_f64(s) ?? other
+}
+fn v3(x: f32, y: f32, z: f32) -> math.Vec3 { math.Vec3.new(x, y, z) }
+
+/// Where the camera is and looks: degrees, metres over the sea, and the hour in universal time.
+@derive(Copy) struct Shot { at: globe.Place, yaw: f64, pitch: f64, hour: f64, fov: f64 = 0.9 }
+
+struct Game {
+    app: app.App
+    frame: gfx.Frame
+    planet: globe.Planet
+    origin: globe.Origin
+    view: globe.View
+    sky: sky.Sky
+    shots: Vec<Shot>
+    /// Frames since the present shot began.
+    held: u32 = 0
+    shot: u64 = 0
+}
+fn planet_of() -> globe.Planet needs { rhi.Plat } { globe.Planet.new(globe.PlanetDesc { seed: number("SEED", 1.0).to_u32() }) }
+
+fn init() -> Game needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
+    let a = app.App.open("Bones globe", 1920, 1080)
+    let t0 = std.perf.now_ns()
+    let p = planet_of()
+    let t1 = std.perf.now_ns()
+    let frame = gfx.Frame.new()
+    let air = sky.Sky.new(mut frame, sky.SkyDesc {})
+    let t2 = std.perf.now_ns()
+    let (trans, multi) = air.tables()
+    let view = globe.View.new(frame, p, globe.ViewDesc { detail: number("DETAIL", 4.5).to_f32() }, trans, multi)
+    app.log("planet ${(t1 - t0) / 1000} us, sky ${(t2 - t1) / 1000000} ms, globe ${(std.perf.now_ns() - t2) / 1000000} ms")
+    let shots = read_shots(app.env("SHOTS") ?? "18 101 12000000 0 -90 6")
+    Game { app: a, frame, origin: globe.Origin.new(p.desc.shape, shots[0].at), planet: p, view, sky: air, shots }
+}
+/// "lat lon height yaw pitch hour [fov]" for each picture, separated by semicolons.
+fn read_shots(s: str) -> Vec<Shot> {
+    let out: Vec<Shot> = []
+    for part in s.split(";") {
+        let n: Vec<f64> = [std.num.parse_f64(w) ?? 0.0 for w in part.trim().split(" ") if !w.is_empty()]
+        if n.len() >= 6 { out.push(Shot { at: globe.Place { lat: n[0], lon: n[1], height: n[2] }, yaw: n[3], pitch: n[4], hour: n[5], fov: if n.len() > 6 { n[6] } else { 0.9 } }) }
+    }
+    out
+}
+/// The direction for a yaw from north to the east and a pitch upwards, in degrees.
+fn dir_of(yaw: f64, pitch: f64) -> globe.Vec3d {
+    let ((sy, cy), (sp, cp)) = (std.f64.sin_cos(yaw * 0.017453292519943295), std.f64.sin_cos(pitch * 0.017453292519943295))
+    globe.Vec3d.new(sy * cp, sp, -cy * cp)
+}
+fn frame(mut g: Game) needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
+    if !g.app.begin() { return }
+    let s = g.shots[g.shot]
+    // A height below zero counts from the ground.
+    if s.at.height < 0.0 { s.at.height = std.f64.max(g.planet.height(s.at).to_f64(), 0.0) - s.at.height }
+    let time = g.app.time
+    g.draw(s, time, g.held == 0)
+    g.held += 1
+    // Several pictures in one run: $OUT/0.png, 1.png, …
+    if g.app.headless && app.env("OUT") is .Some(out) {
+        if g.held >= number("HOLD", 12.0).to_u32() {
+            app.screenshot("$out/${g.shot}.png", g.app.w, g.app.h)
+            let t = g.view.stats()
+            app.log("${g.shot}: ${t.drawn} tiles, deepest ${t.deepest}, waiting ${t.waiting}, ${t.ms} ms cpu, gpu opaque ${rhi.timing(gfx.TIMER_OPAQUE)} late ${rhi.timing(gfx.TIMER_LATE)} all ${gfx.gpu_ms()}")
+            g.held = 0
+            g.shot += 1
+            if g.shot >= g.shots.len() { g.app.quit = true }
+        }
+    }
+    g.app.end()
+}
+fn Game.draw(mut g: Game, s: Shot, time: f64, jump: bool) needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
+    let eye64 = g.planet.desc.shape.point(s.at)
+    if g.origin.follow(eye64) is .Some(m) { g.frame.rebase(m.mat()) }
+    let here = globe.Local.at(g.planet.desc.shape, globe.Place { height: 0.0, ..s.at })
+    let eye = g.origin.frame.into(eye64).small()
+    let turn = here.shift(g.origin.frame)
+    let look = turn.dir(dir_of(s.yaw, s.pitch).small())
+    let head = turn.dir(dir_of(s.yaw, s.pitch + 90.0).small())
+    let home = g.planet.desc.shape.place(g.origin.frame.origin)
+    let heavens = sky.Heavens.at(sky.When { hour: s.hour, latitude: home.lat, longitude: home.lon })
+    let k = std.f32.smoothstep(60000.0, 25000.0, s.at.height.to_f32())
+    let cover = std.f32.smoothstep(0.15, 0.95, g.view.cover(s.at, time)) * 0.75
+    let weather = sky.Weather { low: sky.CloudLayer { cover: cover * k, ..sky.Weather.FAIR.low }, high: sky.Cirrus { cover: 0.25 * k }, ..sky.Weather.CLEAR }
+    let haze = weather.haze
+    let env = g.sky.prepare(g.app.w, g.app.h, sky.View { time, eye, heavens, weather, east: g.origin.east, south: g.origin.south })
+    let cam = gfx.Camera { eye, target: eye.add(look), up: head, fov: s.fov.to_f32(), near: if s.at.height > 50000.0 { 100.0 } else { 0.3 } }
+    // Black space must not open the eye: the higher, the less the exposure follows the picture.
+    let far = std.f32.smoothstep(20000.0, 120000.0, s.at.height.to_f32())
+    g.frame.post = gfx.Post { auto_exposure: 0.65 * (1.0 - far), highlights: 0.7 + 0.3 * far, shadows: 0.65 + 0.35 * far, ao: 0.85 * (1.0 - far), ..gfx.Post {} }
+    g.frame.begin(g.app.w, g.app.h, time, cam, gfx.Environment { shadow_distance: 1200.0, ..env }, [])
+    let sun = globe.Look { time, sun: heavens.sun, haze }
+    if jump { g.view.settle(mut g.planet, g.origin, g.frame, sun) }
+    g.view.update(mut g.planet, g.origin, g.frame, sun)
+    let c = rhi.Cmd.new()
+    for i in g.frame.shadows() {
+        g.frame.begin_shadow(mut c, i)
+        c.end()
+    }
+    g.sky.compute(g.frame, mut c)
+    g.frame.begin_opaque(mut c)
+    g.view.draw(mut c)
+    g.sky.draw(mut c)
+    c.end()
+    g.frame.begin_late(mut c)
+    g.sky.draw_late(mut c)
+    g.view.draw_late(mut c, g.frame)
+    c.end()
+    g.frame.finish(mut c)
+    let _ = c.submit()
+}
+pub fn main() -> u8 {
+    provide { rhi.Host, rhi.Plat, std.tasks.PoolTasks } {
+        if app.env("MAP").is_some() { return draw_map(planet_of()) }
+        let g = init()
+        while !g.app.quit { frame(mut g) }
+        0
+    }
+}
+@export("bones_start") pub fn web_start() -> u64 { provide { rhi.Host, rhi.Plat, par.Web } { std.hot.box_new(init()) } }
+@export("bones_frame") pub fn web_frame(h: u64) {
+    provide { rhi.Host, rhi.Plat, par.Web } {
+        let g: Game = std.hot.box_take(h)
+        frame(mut g)
+        std.hot.box_put(h, move g)
+    }
+}

@@ -45,7 +45,10 @@ struct Flat { pad: Pad, frame: Local, far: f64, level: f32 }
 /// A whole planet as a pure function of the seed and the place, with pads and map data laid over it.
 pub struct Planet {
     pub desc: PlanetDesc
+    /// Measured heights and pictures laid over the land.
+    pub data: Data = Data {}
     pads: Vec<Flat> = []
+    decals: Vec<Laid> = []
     sea: f32 = 0.0
 }
 pub fn Planet.new(d: PlanetDesc) -> Planet {
@@ -111,9 +114,12 @@ fn Planet.broad(p: Planet, up: Vec3d, q: Vec3d, head: Span, all: Span) -> Broad 
 /// Ridges with side valleys, 0..1.3. Each layer is folded into crests, pushed downhill along the slopes of the layers above it and
 /// held back in the valleys, which draws branching spurs as water does (after Musgrave 1994 and de Carpentier 2012).
 fn ridges(q: Vec3d, size: f64, seed: u32, gain: f32, least: f32) -> f32 {
-    let (sum, a): (f32, f32) = (0.0, 0.5)
+    let (sum, a): (f32, f32) = (0.0, 0.34)
     let (dx, dy, dz): (f32, f32, f32) = (0.0, 0.0, 0.0)
-    let p = q.scale(1.0 / size)
+    // Bent space, so that crests wander instead of closing into rings.
+    let o = q.scale(1.0 / size)
+    let b = o.scale(0.63)
+    let p = o.add(Vec3d.new(noise(b, seed + 20).to_f64(), noise(b, seed + 21).to_f64(), noise(b, seed + 22).to_f64()).scale(0.75))
     let f = 1.0
     let wide = size.to_f32()
     let hold: f32 = 1.0
@@ -131,7 +137,7 @@ fn ridges(q: Vec3d, size: f64, seed: u32, gain: f32, least: f32) -> f32 {
         dy += push * n.dy * 0.3
         dz += push * n.dz * 0.3
         hold = (hold * (crest * 1.55 - 0.1)).clamp(0.12, 1.0)
-        a *= gain
+        a *= if i == 0 { 0.95 } else { gain }
         f *= 2.07
         wide /= 2.07
     }
@@ -168,6 +174,7 @@ fn Planet.finish(p: Planet, q: Vec3d, b: Broad, tail: Span) -> Ground {
     // Fjords and spits: detail on the shore itself, so that no coast is a smooth curve.
     let shore = smooth(140.0, 0.0, h.abs())
     if shore > 0.0 { h += layers(q, 26000.0, k + 170, 12, 0.56, all) * 60.0 * shore }
+    if p.data.has_heights { h = p.data.over(Place.under(q), h, all.least) }
     let g = p.climate(b, h, c, std.f32.max(rough, low * 0.22))
     for f in p.pads { g = f.press(g, q) }
     g
@@ -183,6 +190,56 @@ fn Planet.climate(p: Planet, b: Broad, h: f32, c: f32, rough: f32) -> Ground {
         lights = k * p.desc.people * (0.10 * smooth(-0.3, 0.6, b.towns) + 0.95 * std.f32.pow(smooth(0.22, 1.0, b.towns), 1.6))
     }
     Ground { height: h, warm, wet: wet.clamp(0.0, 1.0), rough, lights: lights.clamp(0.0, 1.0) }
+}
+/// A picture seen from straight above, laid over the ground: `image` has its north, before turning by `bearing`, at the top.
+/// Alpha is how much of it covers the land.
+pub struct Decal { pub at: Place, pub bearing: f64 = 0.0, pub width: f64, pub length: f64, pub image: geo.Image }
+struct Laid { decal: Decal, frame: Local, far: f64 }
+/// Lays a picture over the land, such as a town seen from above, for tiles made from now on. Later ones lie on top.
+pub fn Planet.add_decal(mut p: Planet, move d: Decal) {
+    let f = Local.turned(p.desc.shape, Place { height: 0.0, ..d.at }, d.bearing)
+    p.decals.push(Laid { frame: f, far: std.f64.hypot(d.width, d.length) * 0.5, decal: d })
+}
+/// Colours of a place from pictures, sRGB and cover, each 0..255; `pace` metres between samples.
+fn Planet.dye(p: Planet, q: Vec3d, pace: f32) -> [f32; 4] {
+    let c = if p.data.has_pictures { p.data.color(Place.under(q), pace) } else { [0.0f32, 0.0, 0.0, 0.0] }
+    for d in p.decals {
+        let v = q.sub(d.frame.origin)
+        if v.dot(v) > d.far * d.far { continue }
+        let l = d.frame.turn_in(v)
+        let (x, y) = (l.x / d.decal.width + 0.5, l.z / d.decal.length + 0.5)
+        if x < 0.0 || y < 0.0 || x >= 1.0 || y >= 1.0 { continue }
+        let o = area_mean(d.decal.image, x.to_f32(), y.to_f32(), pace / d.decal.width.to_f32())
+        let k = o[3] / 255.0
+        c = [blend(c[0], o[0], k), blend(c[1], o[1], k), blend(c[2], o[2], k), std.f32.max(c[3], o[3])]
+    }
+    c
+}
+/// The mean of a picture over a square `wide` across, as a share of its width.
+fn area_mean(m: geo.Image, x: f32, y: f32, wide: f32) -> [f32; 4] {
+    let (w, h) = (m.w.to_f32(), m.h.to_f32())
+    let half = std.f32.max(wide * w * 0.5, 0.5)
+    let (x0, x1) = ((x * w - half).clamp(0.0, w - 1.0).to_u64(), (x * w + half).clamp(0.0, w - 1.0).to_u64())
+    let (y0, y1) = ((y * h - half).clamp(0.0, h - 1.0).to_u64(), (y * h + half).clamp(0.0, h - 1.0).to_u64())
+    // At most eight by eight looks, however wide the square is.
+    let (sx, sy) = ((x1 - x0) / 8 + 1, (y1 - y0) / 8 + 1)
+    let sum = [0.0f32, 0.0, 0.0, 0.0]
+    let n: f32 = 0.0
+    let j = y0
+    while j <= y1 {
+        let i = x0
+        while i <= x1 {
+            let at = (j * m.w.to_u64() + i) * 4
+            let a = m.pixels[at + 3].to_f32()
+            for k in 0..3u64 { sum[k] += m.pixels[at + k].to_f32() * a }
+            sum[3] += a
+            n += 1.0
+            i += sx
+        }
+        j += sy
+    }
+    let a = std.f32.max(sum[3], 0.001)
+    [sum[0] / a, sum[1] / a, sum[2] / a, sum[3] / n]
 }
 /// Levels a piece of land. Later pads lie over earlier ones.
 pub fn Planet.add_pad(mut p: Planet, pad: Pad) {

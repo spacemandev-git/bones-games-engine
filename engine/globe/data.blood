@@ -1,0 +1,365 @@
+namespace globe
+
+// Measured heights, pictures from above and town maps from a folder. `globe.txt` in it says what there is, one thing a line:
+//
+//   heights tiles PATTERN terrarium|mapbox LOW HIGH [SOUTH WEST NORTH EAST]    web map tiles, levels LOW to HIGH
+//   heights hgt PATTERN SOUTH WEST NORTH EAST                                  SRTM files of one degree
+//   heights raw FILE WIDTH HEIGHT BLACK WHITE SOUTH WEST NORTH EAST            16 bits a sample, little end first, north at the top
+//   imagery tiles PATTERN LOW HIGH [SOUTH WEST NORTH EAST]
+//   city FILE LATITUDE LONGITUDE
+//   credit TEXT
+//
+// Patterns hold {z} {x} {y}, or {-y} for rows counted from the south, or {name} for hgt files such as N47E008.
+
+@derive(Copy, Eq) enum Coding { Terrarium, Mapbox, Hgt, Raw, Picture }
+/// Degrees.
+@derive(Copy, Eq) pub struct Area { pub south: f64 = -90.0, pub west: f64 = -180.0, pub north: f64 = 90.0, pub east: f64 = 180.0 }
+struct Layer { coding: Coding, path: str, low: u32 = 0, high: u32 = 0, area: Area = Area {}, w: u32 = 0, h: u32 = 0, black: f32 = 0.0, white: f32 = 0.0 }
+/// One file: asked for, there, or missing.
+struct Held { key: u64, ticket: u32 = 0, state: State = State.Asked, w: u64 = 0, h: u64 = 0, heights: Vec<f32> = [], pixels: Vec<u8> = [], used: u32 = 0 }
+@derive(Copy, Eq) enum State { Asked, Coming, There, Missing }
+/// A map of a town for `city.read_map`, and where its middle lies.
+pub struct TownFile { pub file: str, pub at: Place }
+/// Data laid over a planet. Files load as the camera needs them.
+pub struct Data {
+    pub towns: Vec<TownFile> = []
+    /// Whom to thank, to be shown with the picture.
+    pub credits: Vec<str> = []
+    /// Files kept in memory, 16..1000; a web map tile takes 256 KB.
+    pub keep: u32 = 200
+    /// Files unpacked in a frame at most; each takes a few milliseconds.
+    pub budget: u32 = 2
+    layers: Vec<Layer> = []
+    held: Vec<Held> = []
+    at: Map<u64, u64> = Map.new()
+    has_heights: bool = false
+    has_pictures: bool = false
+    tick: u32 = 0
+    folder: str = ""
+}
+/// Files on their way at once.
+const COMING: u32 = 6
+
+/// Reads the text of a folder's `globe.txt`. `folder` is where its files are, "" for the game's own assets.
+pub fn Data.read(text: str, folder: str) -> Data fails { Bad } {
+    let d = Data { folder: folder.clone() }
+    let n: u64 = 0
+    for line in text.lines() {
+        n += 1
+        let w = [x.clone() for x in line.trim().split(" ") if !x.is_empty()]
+        if w.len() == 0 || w[0].starts_with("#") { continue }
+        if w[0] == "credit" {
+            d.credits.push(line.trim()[6..line.trim().len()].trim())
+            continue
+        }
+        if w[0] == "city" {
+            if w.len() != 4 { fail Bad { line: n, why: "write: city FILE LATITUDE LONGITUDE" } }
+            d.towns.push(TownFile { file: d.path(w[1]), at: Place { lat: number(w, 2, n)?, lon: number(w, 3, n)? } })
+            continue
+        }
+        let kind = "${w[0]} ${if w.len() > 1 { w[1].clone() } else { "" }}"
+        let l = match kind {
+            "heights tiles" => {
+                if w.len() != 6 && w.len() != 10 { fail Bad { line: n, why: "write: heights tiles PATTERN terrarium|mapbox LOWEST HIGHEST, then SOUTH WEST NORTH EAST unless it covers the world" } }
+                let coding = match w[3] { "terrarium" => Coding.Terrarium, "mapbox" => Coding.Mapbox, _ => fail Bad { line: n, why: "\"${w[3]}\" is not a coding of heights; use terrarium or mapbox" } }
+                Layer { coding, path: d.path(w[2]), low: number(w, 4, n)?.to_u32(), high: number(w, 5, n)?.to_u32(), area: if w.len() == 10 { area_of(w, 6, n)? } else { Area {} } }
+            }
+            "heights hgt" => {
+                if w.len() != 7 { fail Bad { line: n, why: "write: heights hgt PATTERN SOUTH WEST NORTH EAST" } }
+                Layer { coding: .Hgt, path: d.path(w[2]), area: area_of(w, 3, n)? }
+            }
+            "heights raw" => {
+                if w.len() != 11 { fail Bad { line: n, why: "write: heights raw FILE WIDTH HEIGHT BLACK WHITE SOUTH WEST NORTH EAST" } }
+                Layer { coding: .Raw, path: d.path(w[2]), w: number(w, 3, n)?.to_u32(), h: number(w, 4, n)?.to_u32(), black: number(w, 5, n)?.to_f32(), white: number(w, 6, n)?.to_f32(), area: area_of(w, 7, n)? }
+            }
+            "imagery tiles" => {
+                if w.len() != 5 && w.len() != 9 { fail Bad { line: n, why: "write: imagery tiles PATTERN LOWEST HIGHEST, then SOUTH WEST NORTH EAST unless it covers the world" } }
+                Layer { coding: .Picture, path: d.path(w[2]), low: number(w, 3, n)?.to_u32(), high: number(w, 4, n)?.to_u32(), area: if w.len() == 9 { area_of(w, 5, n)? } else { Area {} } }
+            }
+            _ => fail Bad { line: n, why: "\"$kind\" is unknown; a line begins with heights tiles, heights hgt, heights raw, imagery tiles, city or credit" }
+        }
+        if l.high > 22 || l.low > l.high { fail Bad { line: n, why: "levels go from 0 to 22, the lowest first" } }
+        if l.coding is .Raw && (l.w < 2 || l.h < 2) { fail Bad { line: n, why: "a raw file needs at least 2 by 2 samples" } }
+        if l.coding is .Picture { d.has_pictures = true } else { d.has_heights = true }
+        d.layers.push(l)
+    }
+    d
+}
+/// What is wrong with a text, and where.
+pub struct Bad { pub line: u64, pub why: str }
+fn number(w: [str], i: u64, line: u64) -> f64 fails { Bad } {
+    if i >= w.len() { fail Bad { line, why: "a number is missing at the end" } }
+    std.num.parse_f64(w[i]) catch { std.Malformed { .. } => fail Bad { line, why: "\"${w[i]}\" should be a number" } }
+}
+fn area_of(w: [str], i: u64, line: u64) -> Area fails { Bad } {
+    let a = Area { south: number(w, i, line)?, west: number(w, i + 1, line)?, north: number(w, i + 2, line)?, east: number(w, i + 3, line)? }
+    if a.south >= a.north || a.west >= a.east || a.south < -90.0 || a.north > 90.0 || a.west < -180.0 || a.east > 180.0 { fail Bad { line, why: "an area is SOUTH WEST NORTH EAST in degrees, south below north and west before east" } }
+    a
+}
+fn Data.path(d: Data, file: str) -> str { if d.folder.is_empty() { file.clone() } else { "${d.folder}/$file" } }
+pub fn Data.busy(d: Data) -> bool {
+    for h in d.held { if h.state is .Asked || h.state is .Coming { return true } }
+    false
+}
+
+fn key_of(layer: u64, z: u32, x: u32, y: u32) -> u64 { (layer << 54) | (z.to_u64() << 48) | (x.to_u64() << 24) | y.to_u64() }
+/// Place in web map pixels at a level: tiles of 256, x from 180 W, y from the north (spherical Mercator).
+fn pixels_at(p: Place, z: u32) -> (f64, f64) {
+    let n = (1u32 << z).to_f64() * 256.0
+    let s = (p.lat.clamp(-85.0511, 85.0511) * RAD).sin()
+    ((p.lon + 180.0) / 360.0 * n, (0.5 - ((1.0 + s) / (1.0 - s)).ln() / 12.566370614359172) * n)
+}
+/// The level whose pixels are about `pace` metres wide.
+fn Layer.level(l: Layer, lat: f64, pace: f32) -> u32 { (156543.0 * (lat.clamp(-85.0, 85.0) * RAD).cos() / pace.to_f64()).log2().clamp(l.low.to_f64(), l.high.to_f64()).ceil().to_u32() }
+/// How much a layer counts at a place: 1 inside, fading out towards the rim of its area.
+fn Layer.weight(l: Layer, p: Place) -> f32 {
+    let a = l.area
+    if p.lat < a.south || p.lat > a.north || p.lon < a.west || p.lon > a.east { return 0.0 }
+    if a == (Area {}) { return 1.0 }
+    let rim = std.f64.min(std.f64.min(a.north - a.south, a.east - a.west) * 0.06, 0.2)
+    smooth(0.0, 1.0, (std.f64.min(std.f64.min(p.lat - a.south, a.north - p.lat), std.f64.min(p.lon - a.west, a.east - p.lon)) / rim).to_f32())
+}
+/// Whether tiles with this pace between samples look at files that hold one resolution only.
+fn Layer.fine_enough(l: Layer, pace: f32) -> bool { if l.coding is .Hgt { pace < 1500.0 } else { true } }
+fn Data.find(d: Data, key: u64) -> Option<u64> { d.at.lookup(key) }
+
+/// Heights with the measured ones laid over `h`.
+fn Data.over(d: Data, p: Place, h: f32, pace: f32) -> f32 {
+    let out = h
+    for i in 0..d.layers.len() {
+        if d.layers[i].coding is .Picture || !d.layers[i].fine_enough(pace) { continue }
+        let w = d.layers[i].weight(p)
+        if w > 0.0 { if d.measured(i, p, pace) is .Some(m) {
+            // Most files give the sea as 0: make it water.
+            out = blend(out, if m <= 0.0 && m > -1.0 { -12.0 } else { m }, w)
+        } }
+    }
+    out
+}
+fn Data.measured(d: Data, i: u64, p: Place, pace: f32) -> Option<f32> {
+    let l = d.layers[i]
+    match l.coding {
+        .Raw => {
+            let .Some(k) = d.find(key_of(i, 0, 0, 0)) else { return .None }
+            let (w, h) = (l.w.to_f64() - 1.0, l.h.to_f64() - 1.0)
+            d.held[k].between((p.lon - l.area.west) / (l.area.east - l.area.west) * w, (l.area.north - p.lat) / (l.area.north - l.area.south) * h)
+        }
+        .Hgt => {
+            let (x, y) = ((p.lon + 180.0).floor(), (p.lat + 90.0).floor())
+            let .Some(k) = d.find(key_of(i, 0, x.to_u32(), y.to_u32())) else { return .None }
+            let n = d.held[k].w.to_f64() - 1.0
+            d.held[k].between((p.lon + 180.0 - x) * n, (1.0 - (p.lat + 90.0 - y)) * n)
+        }
+        _ => {
+            let z = l.level(p.lat, pace)
+            // A missing tile is replaced by the ones above it.
+            while true {
+                let (x, y) = pixels_at(p, z)
+                if d.four(i, z, x - 0.5, y - 0.5) is .Some(q) { return .Some(blend(blend(q[0], q[1], q[4]), blend(q[2], q[3], q[4]), q[5])) }
+                if z == l.low { return .None }
+                z -= 1
+            }
+            .None
+        }
+    }
+}
+/// The four samples around a pixel of a level, which may lie in different files, and the place between them.
+fn Data.four(d: Data, i: u64, z: u32, x: f64, y: f64) -> Option<[f32; 6]> {
+    let n = 256u32 << z
+    let (fx, fy) = (x.floor(), y.floor())
+    let out = [0.0f32, 0.0, 0.0, 0.0, (x - fx).to_f32(), (y - fy).to_f32()]
+    for c in 0..4u64 {
+        let px = std.f64.rem_euclid(fx + (c & 1).to_f64(), n.to_f64()).to_u32()
+        let py = (fy + (c >> 1).to_f64()).clamp(0.0, n.to_f64() - 1.0).to_u32()
+        let .Some(k) = d.find(key_of(i, z, px >> 8, py >> 8)) else { return .None }
+        if !(d.held[k].state is .There) { return .None }
+        out[c] = d.held[k].heights[(py & 255).to_u64() * 256 + (px & 255).to_u64()]
+    }
+    .Some(out)
+}
+/// A height between the samples of one file, `None` next to a hole in the measurements.
+fn Held.between(h: Held, x: f64, y: f64) -> Option<f32> {
+    if !(h.state is .There) { return .None }
+    let (i, j) = (x.floor().clamp(0.0, h.w.to_f64() - 2.0).to_u64(), y.floor().clamp(0.0, h.h.to_f64() - 2.0).to_u64())
+    let at = j * h.w + i
+    let (a, b, c, e) = (h.heights[at], h.heights[at + 1], h.heights[at + h.w], h.heights[at + h.w + 1])
+    if std.f32.min(std.f32.min(a, b), std.f32.min(c, e)) < -32000.0 { return .None }
+    let u = (x - i.to_f64()).clamp(0.0, 1.0).to_f32()
+    .Some(blend(blend(a, b, u), blend(c, e, u), (y - j.to_f64()).clamp(0.0, 1.0).to_f32()))
+}
+/// Colour from the pictures, sRGB, and how much it covers, each 0..255.
+fn Data.color(d: Data, p: Place, pace: f32) -> [f32; 4] {
+    let out = [0.0f32, 0.0, 0.0, 0.0]
+    for i in 0..d.layers.len() {
+        if !(d.layers[i].coding is .Picture) { continue }
+        let w = d.layers[i].weight(p)
+        if w <= 0.0 { continue }
+        let z = d.layers[i].level(p.lat, pace)
+        while true {
+            let (x, y) = pixels_at(p, z)
+            if d.find(key_of(i, z, (x / 256.0).to_u32(), (y / 256.0).to_u32())) is .Some(k) { if d.held[k].state is .There {
+                let c = d.held[k].tint(x, y)
+                let a = w * c[3] / 255.0
+                out = [blend(out[0], c[0], a), blend(out[1], c[1], a), blend(out[2], c[2], a), std.f32.max(out[3], a * 255.0)]
+                break
+            } }
+            if z == d.layers[i].low { break }
+            z -= 1
+        }
+    }
+    out
+}
+fn Held.tint(h: Held, x: f64, y: f64) -> [f32; 4] {
+    let (px, py) = (std.f64.rem_euclid(x, 256.0) - 0.5, std.f64.rem_euclid(y, 256.0) - 0.5)
+    let (i, j) = (px.clamp(0.0, 254.0).to_u64(), py.clamp(0.0, 254.0).to_u64())
+    let (u, v) = ((px - i.to_f64()).clamp(0.0, 1.0).to_f32(), (py - j.to_f64()).clamp(0.0, 1.0).to_f32())
+    let at = (j * 256 + i) * 4
+    let out = [0.0f32, 0.0, 0.0, 0.0]
+    for k in 0..4u64 { out[k] = blend(blend(h.pixels[at + k].to_f32(), h.pixels[at + 4 + k].to_f32(), u), blend(h.pixels[at + 1024 + k].to_f32(), h.pixels[at + 1028 + k].to_f32(), u), v) }
+    out
+}
+
+/// Asks for the files under a tile; true once all of them are there or known to be missing.
+fn Data.ready(mut d: Data, id: TileId, shape: Shape) -> bool {
+    if d.layers.len() == 0 { return true }
+    let pace = (width_of(shape, id.level) / 64.0).to_f32()
+    let all = true
+    for i in 0..d.layers.len() {
+        if !d.layers[i].fine_enough(pace) { continue }
+        // Nine by nine places tell which files a tile touches; files are never smaller than an eighth of it.
+        for k in 0..81u64 {
+            let p = Place.under(id.up((k % 9).to_f64() / 8.0 * 1.04 - 0.02, (k / 9).to_f64() / 8.0 * 1.04 - 0.02))
+            let a = d.layers[i].area
+            // Off the area, the nearest place in it still belongs to the tile when the area is small.
+            let q = Place { lat: p.lat.clamp(a.south, a.north), lon: p.lon.clamp(a.west, a.east) }
+            if (q.lat - p.lat).abs() * 111000.0 > pace.to_f64() * 9.0 || (q.lon - p.lon).abs() * 111000.0 * (p.lat * RAD).cos() > pace.to_f64() * 9.0 { continue }
+            if !d.want(i, q, pace) { all = false }
+        }
+    }
+    all
+}
+fn Data.want(mut d: Data, i: u64, p: Place, pace: f32) -> bool {
+    match d.layers[i].coding {
+        .Raw => d.ask(key_of(i, 0, 0, 0))
+        .Hgt => d.ask(key_of(i, 0, (p.lon + 180.0).clamp(0.0, 359.0).to_u32(), (p.lat + 90.0).clamp(0.0, 179.0).to_u32()))
+        _ => {
+            let z = d.layers[i].level(p.lat, pace)
+            let last = (1u32 << z) - 1
+            while true {
+                let (x, y) = pixels_at(p, z)
+                let key = key_of(i, z, std.num.min((x / 256.0).to_u32(), last), std.num.min((y / 256.0).to_u32(), last))
+                if !d.ask(key) { return false }
+                // A hole in the finest level sends us to the next.
+                if d.find(key) is .Some(k) { if d.held[k].state is .There { return true } }
+                if z == d.layers[i].low { return true }
+                z -= 1
+                last = last >> 1
+            }
+            true
+        }
+    }
+}
+/// True when the file has been read, or cannot be.
+fn Data.ask(mut d: Data, key: u64) -> bool {
+    if d.find(key) is .Some(k) {
+        d.held[k].used = d.tick
+        return d.held[k].state is .There || d.held[k].state is .Missing
+    }
+    d.at.insert(key, d.held.len())
+    d.held.push(Held { key, used: d.tick })
+    false
+}
+fn Data.file_of(d: Data, key: u64) -> str {
+    let l = d.layers[key >> 54]
+    let (z, x, y) = ((key >> 48) & 63, (key >> 24) & 0xFFFFFF, key & 0xFFFFFF)
+    if l.coding is .Raw { return l.path.clone() }
+    if l.coding is .Hgt {
+        let (lat, lon) = (y.to_i64() - 90, x.to_i64() - 180)
+        let (a, b) = (if lat < 0 { "S" } else { "N" }, if lon < 0 { "W" } else { "E" })
+        return l.path.replace("{name}", "$a${pad(lat.abs().to_u64(), 2)}$b${pad(lon.abs().to_u64(), 3)}")
+    }
+    l.path.replace("{z}", "$z").replace("{x}", "$x").replace("{y}", "$y").replace("{-y}", "${(1u64 << z) - 1 - y}")
+}
+fn pad(v: u64, n: u64) -> str {
+    let s = "$v"
+    while s.len() < n { s = "0$s" }
+    s
+}
+/// Moves loading on: once a frame.
+fn Data.load(mut d: Data) needs { rhi.Plat } {
+    d.tick += 1
+    if d.layers.len() == 0 { return }
+    let (coming, opened): (u32, u32) = (0, 0)
+    for i in 0..d.held.len() {
+        if !(d.held[i].state is .Coming) { continue }
+        let n = rhi.Plat.file_size(d.held[i].ticket)
+        if n == -1 || (n >= 0 && opened >= d.budget) {
+            coming += 1
+            continue
+        }
+        let bytes: Vec<u8> = Vec.filled(std.num.max(n, 0).to_u64(), 0u8)
+        let _ = rhi.Plat.file_read(d.held[i].ticket, mut bytes)
+        d.held[i].state = .Missing
+        if n > 0 {
+            opened += 1
+            d.unpack(i, bytes)
+        }
+    }
+    for i in 0..d.held.len() {
+        if coming >= COMING { break }
+        if d.held[i].state is .Asked {
+            d.held[i].ticket = rhi.Plat.file_start(d.file_of(d.held[i].key))
+            d.held[i].state = .Coming
+            coming += 1
+        }
+    }
+    if d.held.len() > d.keep.to_u64() { d.forget() }
+}
+/// Drops the files that were not needed for the longest time.
+fn Data.forget(mut d: Data) {
+    let ages: Vec<u32> = [h.used for h in d.held]
+    ages.sort()
+    let old = ages[ages.len() - (d.keep * 3 / 4).to_u64()]
+    let left: Vec<Held> = []
+    d.at = Map.new()
+    for i in 0..d.held.len() {
+        if d.held[i].used < old && !(d.held[i].state is .Coming) { continue }
+        d.at.insert(d.held[i].key, left.len())
+        let (heights, pixels) = (std.mem.take(mut d.held[i].heights), std.mem.take(mut d.held[i].pixels))
+        left.push(Held { key: d.held[i].key, ticket: d.held[i].ticket, state: d.held[i].state, w: d.held[i].w, h: d.held[i].h, used: d.held[i].used, heights, pixels })
+    }
+    d.held = left
+}
+fn Data.unpack(mut d: Data, i: u64, b: Vec<u8>) {
+    let l = d.held[i].key >> 54
+    let coding = d.layers[l].coding
+    let (w, h): (u64, u64) = match coding { .Raw => (d.layers[l].w.to_u64(), d.layers[l].h.to_u64()), .Hgt => { let n = (b.len() / 2).to_f64().sqrt().to_u64(); (n, n) }, _ => (256, 256) }
+    if coding is .Raw || coding is .Hgt {
+        if b.len() < w * h * 2 || w < 2 { return }
+        let v: Vec<f32> = Vec.filled(w * h, 0.0f32)
+        let (black, step) = (d.layers[l].black, (d.layers[l].white - d.layers[l].black) / 65535.0)
+        for k in 0..w * h {
+            let (p, q) = (b[k * 2].to_u32(), b[k * 2 + 1].to_u32())
+            v[k] = if coding is .Raw { black + (p + q * 256).to_f32() * step } else if p >= 128 { (p * 256 + q).to_f32() - 65536.0 } else { (p * 256 + q).to_f32() }
+        }
+        d.held[i].heights = v
+    } else {
+        let m = image.decode(b, image.Caps {}) catch { _ => return }
+        if m.w % 256 != 0 || m.h != m.w { return }
+        // Tiles of 512 are read at every second pixel.
+        let k = (m.w / 256).to_u64()
+        let px: Vec<u8> = Vec.filled(256 * 256 * 4, 0u8)
+        for y in 0..256u64 { for x in 0..256u64 { for c in 0..4u64 { px[(y * 256 + x) * 4 + c] = m.pixels[(y * k * 256 * k + x * k) * 4 + c] } } }
+        if coding is .Picture { d.held[i].pixels = px } else {
+            let v: Vec<f32> = Vec.filled(65536, 0.0f32)
+            for j in 0..65536u64 {
+                let (r, g, bl) = (px[j * 4].to_f32(), px[j * 4 + 1].to_f32(), px[j * 4 + 2].to_f32())
+                v[j] = if coding is .Terrarium { r * 256.0 + g + bl / 256.0 - 32768.0 } else { (r * 65536.0 + g * 256.0 + bl) * 0.1 - 10000.0 }
+            }
+            d.held[i].heights = v
+        }
+    }
+    d.held[i].w = w
+    d.held[i].h = h
+    d.held[i].state = .There
+}
