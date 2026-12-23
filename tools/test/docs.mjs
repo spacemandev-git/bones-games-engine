@@ -1,4 +1,4 @@
-// node tools/test/docs.mjs [new|first|frame|packages|base|blood]: does the code in the guides compile? Makes each game as a reader would, in games/docs_*,
+// node tools/test/docs.mjs [new|first|frame|packages|base|blood|organ]: does the code in the guides compile? Makes each game as a reader would, in games/docs_*,
 // type checks it and takes it away again. FIRST_GAME.md is followed step by step, checked wherever the page says the game runs.
 import { execFileSync, spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
@@ -49,4 +49,16 @@ game('frame', (name, dir) => {
 game('packages', (name, dir) => { loose(name, dir, blocks(read(refs + 'packages.md')).map(b => b.code)); check('packages.md, every function') })
 game('base', (name, dir) => { loose(name, dir, ['app', 'geo', 'par'].flatMap(p => blocks(read(`engine/${p}/README.md`)).map(b => b.code))); check('the READMEs of app, geo and par') })
 game('blood', (name, dir) => { loose(name, dir, blocks(read(refs + 'blood.md')).map(b => b.code)); check('blood.md, the shapes') })
+// ORGANS.md: the first organ, made and changed as the page says. Each block goes below the line that the text before it names.
+if (!want.length || want.includes('organ')) {
+  const name = 'docs_organ', dir = join(root, 'organs', name); if (existsSync(dir)) throw new Error(`${dir} is in the way: look at it, then remove it`)
+  try {
+    execFileSync('tools/bones', ['organ', 'new', name], { cwd: root, stdio: 'pipe' }); let file
+    for (const { code, before } of blocks(read('docs/ORGANS.md').replaceAll('rain_bell', name).replaceAll('RainBell', 'DocsOrgan'))) {
+      file = before.match(/in `([\w/.]+\.blood)`/)?.[1] ?? file; const line = before.match(/below `([^`]+)`/)[1], old = read(file), at = old.indexOf(line); if (at < 0) throw new Error(`${file} has no line with "${line}"`)
+      const end = old.indexOf('\n', at) + 1; writeFileSync(join(root, file), old.slice(0, end) + code + old.slice(end))
+    }
+    check('ORGANS.md, the first organ'); const r = spawnSync('tools/blood', ['test', 'organs/' + name], { cwd: root, encoding: 'utf8' }); if (r.status) { bad++; console.log(`FAIL ORGANS.md, its tests\n${(r.stdout + r.stderr).slice(0, 2000)}`) } else console.log('ok   ORGANS.md, its tests')
+  } catch (e) { bad++; console.log(`FAIL organ: ${e.message}`) } finally { rmSync(dir, { recursive: true, force: true }) }
+}
 process.exit(bad ? 1 : 0)
