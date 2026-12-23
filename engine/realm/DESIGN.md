@@ -216,9 +216,14 @@ but every byte passes one more process and is sealed twice, its death throws eve
 the table above. **Chosen: the early session.** It costs each zone an address the client can reach, and gives a rule with no gap: *A hands nobody over whose client does not already
 stand in B* (`Ready` says so). A client that cannot reach B stays in A, whole. The switch itself is a choice between two open sessions: the client sends its inputs to all it has open, and
 believes the zone that says `Yours` with the highest epoch. Views of others change over within half a second, because two zones show them a moment apart.
-A client that is still connected where its player is gone is told every second where to go (that zone may have died before it could greet them), and dropped after ten. A **ticket** (uid, epoch, zone, time, keyed BLAKE3 with the realm's key) opens a session without a login, for two minutes.
+A client that is still connected where its player is gone is told every second where to go (that zone may have died before it could greet them), and dropped after ten. A **ticket** (uid, epoch, zone, time, keyed BLAKE3 with the realm's key) opens a session without a login, once, within two minutes; each zone remembers those that were used for as long as they would be good (not over a restart).
 Logging in is the same thing: the desk checks the password and gives a ticket for the zone of the last known place; a zone where they are `Gone` gives a ticket onwards, always
 to a higher epoch, so the chase ends. The zone one plays in also gives a ticket back to itself, renewed every 30 s: after a crash the client goes straight there, not by all the zones it has crossed since it logged in. All zones have the same `ServerKey`, so a client pins one.
+
+`zones.send_away(uid, seconds)` ends a player's sessions in all zones and keeps them out, for at least as long as a ticket of theirs could be good; a zone that is down hears of it when its road opens. For longer, `Land.login` says no.
+
+**One input a tick.** A zone takes one input of each player per tick, however many they send. After a border it takes two in some ticks, exactly as often as they missed one: `Give` says for how many ticks nobody moved them, and to those
+come the ticks in the three seconds after for which their input was still on its way, because two zones tick at different moments; 20 at most.
 
 **Standing on the line.** Hands over only `hold` (3 m) *outside* the old rectangle and inside another, so going back takes 6 m and a new decision. Seats are asked for within `early` (30 m) and given back 10 m
 further off. Where the neighbour is down, full or not ready, the player is stopped at `hold`: a closed road.
@@ -238,7 +243,9 @@ called -> caller   H(called, caller, map, session, the caller's question)
 ```
 H is BLAKE3 with a key made from the realm's; `session` is a hash over the first two keys of this session, which only its two ends have. So a letter fits one session, one direction and one pair, and whoever stands between two zones or
 calls both can carry letters as they like. A road that stands is given up only when a new caller has proven to be that zone; a stranger's call changes nothing. Whoever has `realm.key` *is* the realm: it opens sessions,
-makes tickets and proves zones. The link port still belongs behind a firewall, for a flood of calls costs time there as anywhere.
+makes tickets and proves zones. Only the addresses that the map gives for zones with a higher number are listened to: anybody else is closed as soon as they
+are connected, before the encrypted handshake. At most 64 connections that have proven nothing are kept, for at most two seconds; when one more comes the oldest goes. **The link port still belongs behind a firewall**: a flood of new
+connections costs time there as anywhere.
 A road carries the largest record (256 KB) in one piece; a larger one is refused before anything is written, the player stays, and the log says so. Each says once a second that it is there; after 3 s of silence the road is closed. It opens again by itself.
 
 **How sure this is.** `keeper_tests.blood` walks through *every* moment that can follow from any order, loss, repetition and delay of words, any writes not yet on disk, and either
@@ -250,4 +257,7 @@ differ by exactly those who are on the way, so no road stays closed for nothing;
 - `store`: is saved at once while somebody stands at a border and waits for it (one or two ticks), else once a second, as in a world of one zone: with 1,000 records changing in each tick, saving every tick writes 8.2 MB/s, once a second 0.2.
 - `crowd`: `Client.follow(mut next, old)`, `Server.used(uid)`, `Server.adopt(uid, used)`, `Server.behind(uid)`. They stand in `zones.blood` now and reach into fields; if those change, `zones_tests.blood` fails.
 - `net`: `Session.binding()`, a hash over the handshake. `links.blood` makes it from the first keys, which it takes the moment the session opens.
+- `ws`: `ServerDesc.allow: Vec<u64>`, addresses as `ws.address` gives them, empty for everybody, looked at in `Server.accept` right after `peer_addr` and before `make_room`. Then a stranger costs a link port no greeting and no place;
+  now they are closed one step later, in `links.blood`.
+- `accounts`: a zone refuses to start with them. The store of accounts would be the desk's, and names, bans and roles would have to reach the other zones.
 - `tools/test.mjs`: a line for `tools/test/zones.sh walk 48 25` and `kill 48 45`, about a minute with the builds.

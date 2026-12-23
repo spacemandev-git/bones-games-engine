@@ -1,7 +1,7 @@
 #!/bin/sh
 # tools/test/zones.sh [walk|stay|kill] [walkers] [seconds]: five real zones on this machine, players who cross their borders all the time,
 #   and go through doors to the one that lies apart; then an audit of the books.
-#   walk   nobody may jump, vanish or lose their zone (default: 96 walkers, 40 s)
+#   walk   nobody may jump, vanish or lose their zone (default: 96 walkers, 40 s); one's own figure may be put back by a step at 1 of 20 borders
 #   stay   the same away from the borders, to see what a busy machine does by itself
 #   kill   meanwhile one zone after the other is killed with -9, two seconds later it starts again; at the end everybody is there, once
 # WAY=ws: players come by WebSocket instead of UDP.

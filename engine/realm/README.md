@@ -93,6 +93,8 @@ players who crossed a border in between are there twice or not at all.
 to another version of Bones or Blood. `trial` kills a trading server over and over on your disk and audits what it leaves behind.
 
 ## A world larger than one process: `zones.blood`, `land.blood`, `journey.blood`
+**Experimental. The link ports must never be reachable from the internet.**
+
 The world is divided into rectangles, each run by a process of its own, on one machine or several; players walk from one into the next. Beside them there may be zones that lie `apart`, such as dungeons, reached by `z.travel`.
 `tools/realm-zones.sh` starts four zones of the example [`zones_demo`](../../games/zones_demo/plain.blood) on this machine and writes the map they share, `zones.map`:
 ```
@@ -101,7 +103,7 @@ desk 1                        # the zone where everybody logs in
 zone 1 west -200 -200   0 200 play=udp://127.0.0.1:24700 link=127.0.0.1:24800
 zone 2 east    0 -200 200 200 play=udp://127.0.0.1:24701 link=127.0.0.1:24801
 ```
-`play` is where players connect, `link` where the other zones do: keep that port away from the internet. For pages of `https://` add `web=wss://...`. All zones need the same map; after a change, start them all again.
+`play` is where players connect. `link` is where the other zones do, in numbers; a zone also has to call *from* the address in its `link`, all others are turned away. Keep these ports behind a firewall. For pages of `https://` add `web=wss://...`. All zones need the same map; after a change, start them all again.
 
 The server is a `Land`, much like a `World`, and `main` one call; run it with `--map zones.map --zone west --data FOLDER`:
 ```blood
@@ -109,7 +111,9 @@ realm.serve_zone(realm.RealmDesc { game: "plain", server: net.ServerDesc { field
 ```
 - `login` and `born` are asked at the desk. `pack` gives everything about a player that must survive, `settle` puts them into the world from that, `unsettle` forgets them. A record may have 256 KB.
 - `stop` puts a player back who cannot go on, because the next zone is down.
-- In `tick`, take `realm.inputs_due(s, uid)` inputs for each player.
+- In `tick`, take `z.inputs_due(s, uid)` inputs for each player: one, or two while somebody catches up what they missed at a border.
+- `z.send_away(uid, seconds)` ends a player's sessions in all zones, and keeps them out for so long, at least four minutes. Whom to refuse for good is up to `login`.
+- `accounts` do not work together with zones yet: a zone refuses to start with them. `login` gets what the client sent as its hello, and decides.
 - What neighbours show stands in `s` like your own things. Look at it, do not change it: to hit somebody, `z.send(id, call, data)`, which arrives as a `deed` in the zone that decides about them.
 
 The player's side is a `Journey` in place of a `Visit`: `pump`, `steps`, `drive`, `tell`, `flush`, and `j.tour.sample(id)` for others. It connects to the zones around by itself.
