@@ -1,0 +1,159 @@
+/// A round watchtower of loose stones with a shingled roof, on the shore of a fjord.
+namespace break_demo
+
+const COURSES: u32 = 22
+/// The first courses stand fast, with the door in them.
+const FAST: u32 = 5
+const HIGH: f32 = 0.41
+/// Metres to the middle of the wall, and its thickness.
+const RING: f32 = 1.95
+const THICK: f32 = 0.72
+
+fn Game.build_tower(mut g: Game) needs { rhi.Host, rhi.Plat } {
+    let o = g.site.add(v3(0.0, -0.35, 0.0))
+    let s: u32 = 41
+    let ground = g.w.heights(g.map.patch(o.x, o.z, 161, 0.5))
+    let _ = g.w.add(phys.BodyDesc { shape: ground, kind: .Static, friction: 0.9, restitution: 0.0 })
+    let shift: f32 = 0.0
+    for c in 0..COURSES {
+        // Joints never lie above each other: every course is turned by about half a stone.
+        let n: u32 = 15
+        let step = std.f32.TAU / n.to_f32()
+        shift += step * (0.42 + 0.16 * roll(mut s))
+        let joints = [shift + step * (i.to_f32() + 0.24 * (roll(mut s) - 0.5)) for i in 0..n]
+        // The wall leans in a little at the foot.
+        let ring = RING + 0.09 * std.f32.max(3.0 - c.to_f32(), 0.0)
+        for i in 0..n {
+            let (a, b) = (joints[i.to_u64()], if i + 1 < n { joints[(i + 1).to_u64()] } else { joints[0] + std.f32.TAU })
+            let mid = (a + b) * 0.5
+            // The door looks to the east.
+            let turn = mid - QUARTER - ((mid - QUARTER) / std.f32.TAU + 0.5).floor() * std.f32.TAU
+            if c > 0 && c < FAST && turn.abs() < 0.27 { continue }
+            let stone = Stone { size: v3((b - a) * ring - 0.012, HIGH - 0.002, THICK * (0.97 + 0.03 * roll(mut s))), radius: ring, cells: 14, seed: c * 100 + i }
+            let shape = g.w.hull(stone.corners()) ?? continue
+            let at = o.add(v3(mid.sin() * ring, (c.to_f32() + 0.5) * HIGH, mid.cos() * ring))
+            let fast = c < FAST
+            let id = g.w.add(phys.BodyDesc { shape, kind: if fast { .Static } else { .Dynamic }, pos: at, rot: math.Quat.from_rotation_y(mid), density: 2400.0, friction: 0.75, spin_damping: 0.2, ground: geo.ROCK })
+            g.show(id, stone.mesh(), if fast { g.skins.damp } else { g.skins.stone }, math.Mat4.IDENTITY, 0.80 + 0.34 * roll(mut s))
+        }
+    }
+    // Door: boards between the stones, set back, and two bands of iron.
+    let up = math.Quat { x: 0.5, y: 0.5, z: 0.5, w: 0.5 }
+    for i in 0..5u32 {
+        let b = Board { x0: 0.0, x1: 2.3, high: 0.25, thick: 0.06, seed: i + 3 }.mesh()
+        g.place(b, g.skins.wood, math.Mat4.from_rotation_translation(up, o.add(v3(1.90, 0.4, (i.to_f32() - 2.0) * 0.26))), 0.75 + 0.2 * roll(mut s))
+    }
+    g.roof(o.add(v3(0.0, COURSES.to_f32() * HIGH, 0.0)))
+    g.litter(o)
+    // The boulder waits far below the ground.
+    let shape = g.w.sphere(0.1)
+    let id = g.w.add(phys.BodyDesc { shape, kind: .Static, pos: o.add(v3(0.0, -500.0, 0.0)) })
+    g.show(id, Stone { size: math.Vec3.splat(1.56), bevel: 0.75, rough: 0.09, cells: 26, seed: 8 }.mesh(), g.skins.stone, math.Mat4.IDENTITY, 0.6)
+    g.shot = g.things.len() - 1
+}
+/// Twelve panels that lean on each other, each a slab of rafters and shingles.
+fn Game.roof(mut g: Game, top: math.Vec3) needs { rhi.Host } {
+    let sides: u32 = 12
+    let (reach, rise): (f32, f32) = (2.85, 3.3)
+    let long = std.f32.sqrt(reach * reach + rise * rise)
+    let wide = reach * (std.f32.PI / sides.to_f32()).tan()
+    let ids: Vec<u32> = []
+    let half: f32 = 0.07
+    // The underside meets the outer edge of the wall.
+    let lift = rise * ((RING + THICK * 0.5) / reach) + 0.10
+    // Each panel is cracked in three from the start; welds hold the pieces.
+    let cuts = [0.10f32, 1.55, 2.95, long]
+    for i in 0..sides {
+        let a = std.f32.TAU * i.to_f32() / sides.to_f32()
+        let out = v3(a.sin(), 0.0, a.cos())
+        let down = out.scale(reach).sub(v3(0.0, rise, 0.0)).scale(1.0 / long)
+        let face = out.scale(rise).add(v3(0.0, reach, 0.0)).scale(1.0 / long)
+        for k in 0..3u64 {
+            let (x0, x1) = (cuts[k], cuts[k + 1])
+            let (w0, w1) = (wide * x0 / long, wide * x1 / long)
+            let corners: Vec<math.Vec3> = []
+            for y in [-half, half] { for z in [-1.0f32, 1.0f32] {
+                corners.push(v3((x0 - x1) * 0.5, y, z * w0))
+                corners.push(v3((x1 - x0) * 0.5, y, z * (w1 - 0.01)))
+            } }
+            let shape = g.w.hull(corners) ?? continue
+            let mid = top.add(v3(0.0, lift, 0.0)).add(down.scale((x0 + x1) * 0.5 + 0.05))
+            let id = g.w.add(phys.BodyDesc { shape, pos: mid, rot: turned(down, face), mass: 14.0 + 40.0 * k.to_f32(), friction: 0.7, ground: geo.WOOD, layer: 2, mask: 0xfffffffdu32 })
+            g.show(id, panel(x1 - x0, w0, w1, i * 131 + 9 + k.to_u32()), g.skins.shingle, math.Mat4.IDENTITY, 0.92)
+            ids.push(id)
+        }
+    }
+    for i in 0..ids.len() {
+        // Around the roof, and down the slope.
+        let next = (i + 3) % ids.len()
+        for q in [(next, 9000.0f32), (i + 1, 14000.0f32)] {
+            if q.0 == i + 1 && i % 3 == 2 { continue }
+            let j = g.w.weld(ids[i], ids[q.0], g.w.position(ids[i]).add(g.w.position(ids[q.0])).scale(0.5))
+            g.w.set_break(j, q.1, q.1 * 0.5)
+        }
+    }
+}
+/// Broken rock around the foot, in the land's own colours.
+fn Game.litter(mut g: Game, o: math.Vec3) needs { rhi.Host } {
+    let s: u32 = 977
+    for kind in 0..6u32 {
+        let big = kind < 2
+        let r = terrain.Rock { seed: kind * 3 + 11, size: 4.0, height: 2.2 + 0.5 * (kind % 3).to_f32(), rough: 0.8, layers: 0.55, cells: if big { 110 } else { 72 }, foot: 0.0 }.build(0.0, 0.0, 0.0) { _x, _z => -0.7 }
+        let at: Vec<terrain.Place> = []
+        for _i in 0..(if big { 26u32 } else { 150u32 }) {
+            let (far, turn) = (roll(mut s), roll(mut s) * std.f32.TAU)
+            let d = (if big { 9.0f32 } else { 4.0f32 }) + 75.0 * far * std.f32.sqrt(far)
+            let (x, z, size) = (o.x + turn.cos() * d, o.z + turn.sin() * d, roll(mut s))
+            let y = g.map.surface(x, z)
+            let scale = if big { 0.25 + 0.8 * size * size } else { 0.05 + 0.2 * size * size }
+            // Nothing large stands before the tower.
+            if big && x > o.x && (z - o.z).abs() < 9.0 { continue }
+            if y > g.map.water.sea - 1.2 { at.push(terrain.Place { pos: v3(x, y + 0.05 * scale, z), yaw: turn * 7.0, scale }) }
+        }
+        g.view.add_rock(r.mesh, at, 900.0)
+    }
+}
+/// A boulder thrown from the hill.
+fn Game.strike(mut g: Game) {
+    let aim = g.site.add(v3(1.75, 3.0, -1.6))
+    let vel = v3(-3.0, 1.0, 42.0)
+    let from = aim.sub(vel.scale(0.35)).add(v3(0.0, 0.5 * 9.81 * 0.35 * 0.35, 0.0))
+    let shape = g.w.sphere(0.78)
+    let id = g.w.add(phys.BodyDesc { shape, pos: from, vel, spin: v3(6.0, 1.0, 2.0), density: 8000.0, friction: 0.7, bullet: true })
+    g.things[g.shot].body = id
+    g.thrown = g.tick
+}
+/// Dust where stones are knocked hard, snow where they land.
+fn Game.stir(mut g: Game) {
+    if !g.struck { return }
+    if g.tick == g.thrown + 22 { g.w.blast(g.site.add(v3(-0.3, 3.0, 0.3)), 4.0, 2600.0) }
+    if g.tick == g.thrown + 28 {
+        // With its foot gone on one side, what stands above leans over it.
+        for i in 2..g.w.len() {
+            let up = g.w.position(i).y - g.site.y - 3.6
+            // Not all of it at once, and outwards too, or it would stay whole.
+            let luck = i.to_f32() * 0.618 - (i.to_f32() * 0.618).floor()
+            let aside = g.w.position(i).z - g.site.z
+            up *= 0.6 + 0.8 * luck
+            if up > 0.0 && g.w.mass(i) > 0.0 && g.things[g.shot].body != i { g.w.set_velocity(i, g.w.velocity(i).add(v3(0.6 * up, 0.0, 0.10 * up + (0.12 + 0.4 * luck) * aside))) }
+        }
+    }
+    let left: u32 = 3
+    for i in 2..g.w.len() {
+        if left == 0 || g.puffs > 150 { return }
+        let k = i.to_u64()
+        if k >= g.speed.len() || !g.w.is_awake(i) || g.w.mass(i) < 60.0 { continue }
+        let jolt = g.w.velocity(i).sub(g.speed[k]).length()
+        if jolt < 3.2 || g.rest(i) { continue }
+        let p = g.w.position(i)
+        let low = p.y - g.map.surface(p.x, p.z) < 0.7
+        g.puff(if low { 1 } else { 0 }, p, if low { math.Vec3.Y } else { g.w.velocity(i).add(v3(0.0, 1.0, 0.0)) }, (0.5 + jolt * 0.08).clamp(0.6, 1.6))
+        g.calm[k] = g.tick + 24
+        left -= 1
+    }
+}
+/// True for a while after a body last made dust.
+fn Game.rest(mut g: Game, i: u32) -> bool {
+    while g.calm.len() <= i.to_u64() { g.calm.push(0) }
+    g.calm[i.to_u64()] > g.tick
+}

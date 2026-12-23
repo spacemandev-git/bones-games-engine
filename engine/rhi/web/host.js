@@ -147,7 +147,7 @@ export async function boot(wasmUrl, canvas, stopped = m => console.error(m)) {
       Q.submit([E.finish()]) }
   const gpu = {
     caps: (p, n) => { const L = D.limits, v = [1, +ts, L.maxTextureDimension2D, L.maxStorageBuffersPerShaderStage, Math.min(L.maxStorageBufferBindingSize, 0xffffffff), L.minUniformBufferOffsetAlignment, L.maxComputeInvocationsPerWorkgroup, +D.features.has('float32-filterable'), +D.features.has('texture-compression-bc'), L.maxStorageTexturesPerShaderStage, L.maxSampledTexturesPerShaderStage, L.maxColorAttachments]; u32(p, n).set(v.slice(0, n)); return v.length },
-    error: (p, n) => { const k = out(errs, p, n); errs = ''; return k }, error_count: () => errCount,
+    error: (p, n) => { const k = out(errs, p, n); errs = ''; return k }, error_count: () => errCount, note: () => 0,
     buffer: (size, usage) => put(BUF, born(D.createBuffer({ size: ((size >>> 0) + 3) & ~3, usage }))),
     write_buffer: (b, o, p, n) => writeBuf(b, o, u8(p, n)), write_buffer_f32: (b, o, p, n) => writeBuf(b, o, u8(p, n * 4)), write_buffer_u32: (b, o, p, n) => writeBuf(b, o, u8(p, n * 4)),
     texture: (p, n) => { const d = u32(p, n); return put(TEX, born({ t: D.createTexture({ dimension: d[0] === 3 ? '3d' : d[0] === 1 ? '1d' : '2d', size: [d[1], d[2], d[3]], mipLevelCount: d[4], sampleCount: d[5], format: FMT[d[6]], usage: d[7] }) })) },
@@ -177,6 +177,9 @@ export async function boot(wasmUrl, canvas, stopped = m => console.error(m)) {
   const wake = () => AC?.resume()
   // Browsers only give the mouse after a press on the page, and take it back at Escape: while the game wants it, every press asks again.
   let wanted = false; const grab = () => { if (wanted && document.pointerLockElement !== canvas) canvas.requestPointerLock?.()?.catch?.(() => {}) }
+  // Escape gives the mouse back and is mostly not told to the page. The game gets it as the key it was, unless the window went away.
+  let locked = false, told = -1e9; const recent = () => performance.now() - told < 300
+  document.addEventListener('pointerlockchange', () => { const was = locked; locked = document.pointerLockElement === canvas; if (was && !locked && wanted && document.hasFocus() && !recent()) { told = performance.now(); ev(1, 41); ev(2, 41) } })
   const scripted = []
   const plat = {
     open: (p, n) => { document.title = str(p, n); return 0 },
@@ -212,8 +215,8 @@ export async function boot(wasmUrl, canvas, stopped = m => console.error(m)) {
     net_recv: (h, f, fn, p, n) => { const b = sock(h)?.q.shift(); if (!b) return -1; u32(f, fn).fill(0); const k = Math.min(b.length, n >>> 0); u8(p, n).set(b.subarray(0, k)); return k }
   })
   const at = e => { const r = canvas.getBoundingClientRect(); return [(e.clientX - r.left) * W / r.width, (e.clientY - r.top) * H / r.height] }
-  addEventListener('keydown', e => { wake(); if (e.repeat) return; const k = HID[e.code]; if (k) { ev(1, k); if (k >= 40 && k < 83 && !e.metaKey) e.preventDefault() } if (e.key.length === 1 && !e.ctrlKey && !e.metaKey) ev(14, e.key.codePointAt(0)) })
-  addEventListener('keyup', e => { const k = HID[e.code]; if (k) ev(2, k) }); addEventListener('blur', () => { held = 0; ev(10) })
+  addEventListener('keydown', e => { wake(); if (e.repeat) return; const k = HID[e.code]; if (k === 41 && wanted) { if (recent()) return; told = performance.now() } if (k) { ev(1, k); if (k >= 40 && k < 83 && !e.metaKey) e.preventDefault() } if (e.key.length === 1 && !e.ctrlKey && !e.metaKey) ev(14, e.key.codePointAt(0)) })
+  addEventListener('keyup', e => { const k = HID[e.code]; if (k) ev(2, k) }); addEventListener('blur', () => { held = 0; told = performance.now(); ev(10) })
   // Browsers report only the first button down and the last one up as such; the others come as moves with other `buttons`.
   let held = 0; const press = (now, x, y) => { for (const [bit, code] of [[1, 1], [4, 2], [2, 3], [8, 4], [16, 5]]) if ((now ^ held) & bit) ev(now & bit ? 5 : 6, code, x, y); held = now }
   canvas.addEventListener('pointermove', e => { const [x, y] = at(e); if (e.pointerType === 'touch') return ev(12, e.pointerId, x, y); ev(3, 0, x, y); ev(4, 0, e.movementX, e.movementY); press(e.buttons, x, y) })

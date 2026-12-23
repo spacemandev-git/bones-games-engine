@@ -1,0 +1,245 @@
+/// The people: hooded, in robe and cloak, a lantern in the left hand. The nearest are living actors; for all others the
+/// walk is played once and kept as still figures, `PHASES` to a stride.
+namespace lantern_demo
+
+const PHASES: u64 = 32
+const KINDS: u64 = 8
+const PACE: f32 = 1.3
+const PILGRIM: str = """
+    colours skin=#b98562 eyes=#4f5a4a hair=#3a2a1e lips=#8f4c40 main=#4a4238 second=#2e2a26 trim=#5d5140 cloak=#3c4038 leather=#3a2618 metal=#6d6250 glow=#ffb347 shirt=#8a7f6a
+    body height=1.74 head=1.16 legs=1.0 chest=1.0
+    hair long=0.06 full=0.008 flick=0.004
+    gloves color=leather
+    robe of=wool color=main trim=trim low=0.09 ease=0.014 sleeves=0.96 wide=0.03 pleats=15 depth=0.034 flare=0.20
+    boots top=0.5 color=leather
+    cloak of=wool color=cloak trim=cloak*0.8 wrap=1.85 low=0.20 flare=0.20 depth=0.036
+    strap over=1 color=leather ease=0.030
+    pouch side=1.2 size=1.2 ease=0.034
+    cowl color=cloak
+    lantern metal=metal
+"""
+/// Cloak, robe, hair, skin, height, girth and face of each kind.
+@derive(Copy) struct Dress { cloak: u32, robe: u32, hair: u32, skin: u32, high: f32, belly: f32, face: u64, bare: bool = false }
+const DRESS: [Dress; 8] = [
+    Dress { cloak: 0x1e2f4c, robe: 0x33302c, hair: 0x2a1c12, skin: 0x9a6a4a, high: 1.80, belly: 0.0, face: 0 }
+    Dress { cloak: 0x5a1c22, robe: 0x4a3c30, hair: 0x6a3c1e, skin: 0xb98562, high: 1.66, belly: 0.05, face: 1 }
+    Dress { cloak: 0x4a3322, robe: 0x26364a, hair: 0x6a655c, skin: 0xa8795a, high: 1.72, belly: 0.25, face: 2 }
+    Dress { cloak: 0x22382a, robe: 0x4c4036, hair: 0x1c1712, skin: 0x5a3a28, high: 1.84, belly: 0.0, face: 3, bare: true }
+    Dress { cloak: 0x4c4c4e, robe: 0x3a2024, hair: 0x3a2616, skin: 0xb07a58, high: 1.70, belly: 0.1, face: 1 }
+    Dress { cloak: 0x2a2a30, robe: 0x40382c, hair: 0x8a5a2c, skin: 0xc09070, high: 1.63, belly: 0.0, face: 1, bare: true }
+    Dress { cloak: 0x3a2030, robe: 0x2c3a30, hair: 0x4a4038, skin: 0x7a5038, high: 1.76, belly: 0.15, face: 2 }
+    Dress { cloak: 0x6a5a40, robe: 0x2a3040, hair: 0x241a14, skin: 0x9c6c4c, high: 1.74, belly: 0.0, face: 0 }
+]
+/// Half angle of the hood's opening.
+const RIM: f32 = 0.92
+/// What tells the kinds apart, as lines of the recipe.
+const FACES: [str; 4] = ["face eye=0.96 brow=1.3 jaw=1.12 age=0.8 lash=0.1 stubble=0.8", "face eye=1.04 nose=0.95 lash=0.3 age=0.3", "face eye=0.92 nose=1.3 brow=1.7 cheeks=1.4 lash=0.1 age=1\nfur on=beard n=260 long=0.10 wide=0.0085 color=hair pale=hair*1.2", "face eye=0.98 nose=1.1 jaw=1.05 brow=1.1 lash=0.15 age=0.5 stubble=0.4"]
+/// How the lantern arm is held.
+const CARRY: str = "name carry; loop; 0 idle arm_l forward 24 out 20 elbow_l bend 74 hand_l grip; 2 hold"
+
+fn rgb(hex: u32) -> math.Vec3 {
+    let c = [((hex >> k) & 255).to_f32() / 255.0 for k in [16u8, 8u8, 0u8]]
+    v3(c[0].pow(2.2), c[1].pow(2.2), c[2].pow(2.2))
+}
+/// A figure at one moment of the walk: cloth and flame, for three distances.
+struct Kind {
+    cast: cast.Cast
+    /// Handles in the batch: the actor's own levels, the hood, and `PHASES` figures for each of the three distances.
+    models: Vec<u32>
+    hood: u32
+    bare: bool
+    still: Vec<u32> = []
+    /// Where the flame is at each phase, in the figure's own space, and metres walked in one stride.
+    flame: Vec<math.Vec3> = []
+    stride: f32 = 1.4
+}
+
+/// A hood drawn far over the face, around the origin of the head joint, with folds and a lining.
+fn hood(c: math.Vec3, big: f32, seed: f32, nu: u32, nv: u32) -> geo.Mesh {
+    let m = geo.Mesh { name: "hood" }
+    let o = v3(0.0, 0.088, 0.004).scale(big)
+    for j in 0..=nv { for i in 0..=nu {
+        let v = j.to_f32() / nv.to_f32() * 1.25 - 0.25
+        let a = i.to_f32() / nu.to_f32() * std.f32.TAU
+        let (side, up) = std.f32.sin_cos(a)
+        // From the lining over the rim to the back of the head.
+        let phi = if v < 0.0 { RIM + v * -2.8 } else { mix(RIM, std.f32.PI, v.pow(0.9)) }
+        let (sn, cs) = std.f32.sin_cos(phi)
+        let r = if v < 0.0 { 0.93 + v * 0.25 } else { 1.0 }
+        let fold = (a * 5.0 + phi * 2.6 + seed).sin() * 0.011 * sn + (a * 11.0 - phi * 3.0 + seed * 2.0).sin() * 0.005 * sn
+        let low = std.f32.max(-up * sn, 0.0)
+        // The opening looks down, so that the brow is covered and the throat is closed.
+        let tip = 0.52 * (1.0 - ((phi - RIM) / (std.f32.PI - RIM)).clamp(0.0, 1.0))
+        let (y, z) = (up * sn * tip.cos() - cs * tip.sin(), -cs * tip.cos() - up * sn * tip.sin())
+        let p = v3(side * sn * (0.134 + fold), y * (0.168 + fold), z * 0.150)
+        // It hangs forward over the brow, falls to the shoulders below, and ends in a soft point behind.
+        let front = (1.0 - v.abs()).clamp(0.0, 1.0)
+        p.z -= 0.052 * front * front * (0.6 + 0.4 * up)
+        p.y -= 0.075 * low * low
+        p.x *= 1.0 + 0.55 * low * std.f32.max(v, 0.0)
+        p.z += 0.03 * low * std.f32.max(v, 0.0)
+        let point = std.f32.max(v - 0.45, 0.0) * std.f32.max(up * 0.6 + 0.55, 0.0)
+        p.z += 0.085 * point
+        p.y += 0.025 * point
+        let shade = (if v < 0.0 { 0.35 + v } else { 0.86 + fold * 14.0 }) * (0.9 + 0.2 * (terrain.noise(p.x * 30.0, p.y * 30.0 + p.z * 21.0, 5) * 0.5 + 0.5))
+        for f in [c.x * shade, c.y * shade, c.z * shade, 1.0] { m.color.push(f) }
+        let _ = m.add(o.add(p.scale(r * big)), math.Vec3.Y, 0.0, 0.0)
+    } }
+    let w = nu + 1
+    for j in 0..nv { for i in 0..nu {
+        let (a, b) = (j * w + i, (j + 1) * w + i)
+        m.tri(a, a + 1, b)
+        m.tri(a + 1, b + 1, b)
+    } }
+    m.smooth_normals()
+    // The seam has one normal.
+    for j in 0..=nv {
+        let (a, b) = ((j * w).to_u64(), (j * w + nu).to_u64())
+        let n = m.normal_at(a).add(m.normal_at(b)).normalize_or_zero()
+        for q in [a, b] {
+            m.nrm[q * 3] = n.x
+            m.nrm[q * 3 + 1] = n.y
+            m.nrm[q * 3 + 2] = n.z
+        }
+    }
+    m
+}
+fn dot(mut m: geo.Mesh, p: math.Vec3, n: math.Vec3, c: math.Vec3) {
+    for f in [c.x, c.y, c.z, 1.0] { m.color.push(f) }
+    let _ = m.add(p, n, 0.0, 0.0)
+}
+/// The figure as the actor stands now, without joints: cloth, and what glows.
+fn frozen(a: cast.Actor, level: u64, hood: geo.Mesh) -> (geo.Mesh, geo.Mesh) {
+    let (cloth, glow) = (geo.Mesh { name: "figure" }, geo.Mesh { name: "flame" })
+    let c = a.cast.models[level]
+    for m in c.meshes {
+        let k = c.materials[m.material.to_u64()]
+        let hot = k.emissive.length_sq() > 0.0001
+        let first = (if hot { glow.vertex_count() } else { cloth.vertex_count() }).to_u32()
+        for i in 0..m.vertex_count() {
+            let (p, n) = (math.Vec3.ZERO, math.Vec3.ZERO)
+            for q in 0..4u64 {
+                let w = m.weights[i * 4 + q]
+                if w <= 0.0 { continue }
+                let j = a.skin[m.joints[i * 4 + q].to_u64()]
+                p = p.add(j.transform_point3(m.at(i)).scale(w))
+                n = n.add(j.transform_vector3(m.normal_at(i)).scale(w))
+            }
+            let tone = if m.color.len() > 0 { v3(m.color[i * 4], m.color[i * 4 + 1], m.color[i * 4 + 2]).mul(k.albedo) } else { k.albedo }
+            if hot { dot(mut glow, p, n.normalize_or_zero(), tone) } else { dot(mut cloth, p, n.normalize_or_zero(), tone) }
+        }
+        for i in m.idx { if hot { glow.idx.push(first + i) } else { cloth.idx.push(first + i) } }
+    }
+    let at = a.world[std.num.max(a.cast.rig.find("head"), 0).to_u64()]
+    let first = cloth.vertex_count().to_u32()
+    for i in 0..hood.vertex_count() { dot(mut cloth, at.point(hood.at(i)), anim.rot(at.q, hood.normal_at(i)), v3(hood.color[i * 4], hood.color[i * 4 + 1], hood.color[i * 4 + 2])) }
+    for i in hood.idx { cloth.idx.push(first + i) }
+    (cloth, glow)
+}
+/// Joins the corners inside every cube of `cell` metres.
+fn thin(m: geo.Mesh, cell: f32) -> geo.Mesh {
+    let out = geo.Mesh { name: "far" }
+    let seen: Map<u64, u32> = Map.new()
+    let to: Vec<u32> = []
+    let count: Vec<f32> = []
+    for i in 0..m.vertex_count() {
+        let p = m.at(i)
+        let key = (((p.x + 8.0) / cell).to_u64() << 32) | (((p.y + 8.0) / cell).to_u64() << 16) | ((p.z + 8.0) / cell).to_u64()
+        let k = seen.get(key) ?? 0xffffffff
+        if k == 0xffffffff {
+            k = out.vertex_count().to_u32()
+            seen.insert(key, k)
+            count.push(0.0)
+            dot(mut out, math.Vec3.ZERO, math.Vec3.ZERO, math.Vec3.ZERO)
+        }
+        let q = k.to_u64()
+        to.push(k)
+        count[q] += 1.0
+        for e in 0..3u64 {
+            out.pos[q * 3 + e] += m.pos[i * 3 + e]
+            out.nrm[q * 3 + e] += m.nrm[i * 3 + e]
+            out.color[q * 4 + e] += m.color[i * 4 + e]
+        }
+    }
+    for q in 0..out.vertex_count() {
+        let n = out.normal_at(q).normalize_or_zero()
+        for e in 0..3u64 {
+            out.pos[q * 3 + e] /= count[q]
+            out.color[q * 4 + e] /= count[q]
+        }
+        out.nrm[q * 3] = n.x
+        out.nrm[q * 3 + 1] = n.y
+        out.nrm[q * 3 + 2] = n.z
+    }
+    for t in 0..m.idx.len() / 3 {
+        let (a, b, c) = (to[m.idx[t * 3].to_u64()], to[m.idx[t * 3 + 1].to_u64()], to[m.idx[t * 3 + 2].to_u64()])
+        if a != b && b != c && a != c { out.tri(a, b, c) }
+    }
+    out
+}
+fn bead(o: math.Vec3, r: f32) -> geo.Mesh {
+    let m = geo.Mesh { name: "flame" }
+    for n in [math.Vec3.X, math.Vec3.Z, math.Vec3.NEG_X, math.Vec3.NEG_Z, math.Vec3.Y, math.Vec3.NEG_Y] { dot(mut m, o.add(n.scale(r)), n, math.Vec3.ONE) }
+    for i in 0..4u32 {
+        m.tri(i, (i + 1) % 4, 4)
+        m.tri((i + 1) % 4, i, 5)
+    }
+    m
+}
+fn carry(c: cast.Cast) -> Option<anim.Anim> {
+    let r = anim.Recipe.parse(CARRY) catch { anim.Bad { .. } => { return .None } }
+    let a = r.clip(c.rig) catch { anim.Bad { .. } => { return .None } }
+    .Some(a)
+}
+const FLAME: math.Vec3 = math.Vec3 { x: 26.0, y: 11.5, z: 3.2 }
+/// Makes one kind of pilgrim and keeps its walk.
+fn Kind.new(mut b: gfx.Batch, k: u64) -> Option<Kind> needs { rhi.Host, rhi.Plat } {
+    let d = DRESS[k]
+    let o = cast.Options { height: d.high, belly: d.belly, seed: k.to_u32() * 7 + 3, extra: FACES[d.face].clone(), colours: [("cloak", rgb(d.cloak)), ("main", rgb(d.robe)), ("hair", rgb(d.hair)), ("skin", rgb(d.skin))] }
+    let j = cast.from_text("pilgrim", PILGRIM, o) catch { cast.Bad { why } => {
+        app.log(why)
+        return .None
+    } }
+    loop { if j.step() catch { cast.Bad { why } => {
+        app.log(why)
+        return .None
+    } } { break } }
+    let c = j.finish() catch { cast.Bad { why } => {
+        app.log(why)
+        return .None
+    } }
+    let big = c.eyes / 1.60 * 1.10
+    let wool = geo.Material { albedo: math.Vec3.ONE, rough: 0.92, sheen: 0.25, double_sided: true }
+    let fine = hood(rgb(d.cloak), big, k.to_f32() * 1.7, 72, 40)
+    let rough = hood(rgb(d.cloak), big, k.to_f32() * 1.7, 22, 12)
+    let me = Kind { cast: c.clone(), models: [b.add(m) for m in c.models], hood: b.add_mesh(fine, wool), bare: d.bare }
+    let a = cast.Actor.on(c, [])
+    if carry(a.cast) is .Some(clip) { a.play_clip(clip, true) }
+    let go = cast.Act { go: anim.Move { forward: PACE } }
+    for _i in 0..240 { a.tick(go, 1.0 / 60.0) { _x, _z => 0.0 } }
+    let kept: Vec<Option<(geo.Mesh, geo.Mesh, math.Vec3)>> = [.None for _i in 0..PHASES]
+    let left = PHASES
+    for _i in 0..4000 {
+        if left == 0 { break }
+        let was = a.walker.phase
+        a.tick(go, 1.0 / 240.0) { _x, _z => 0.0 }
+        let step = a.walker.phase - was
+        if step > 0.0 { me.stride = PACE / 240.0 / step }
+        let q = (a.walker.phase * PHASES.to_f32()).to_u64() % PHASES
+        if kept[q].is_some() { continue }
+        let (cloth, glow) = frozen(a, 2, if d.bare { geo.Mesh {} } else { rough })
+        kept[q] = .Some((cloth, glow, a.world[std.num.max(a.cast.rig.find("lantern_low"), 0).to_u64()].p))
+        left -= 1
+    }
+    for far in 0..3u64 { for q in 0..PHASES {
+        let .Some(f) = kept[q] else { return .None }
+        if far == 0 { me.flame.push(f.2) }
+        let (cloth, glow) = if far == 0 { (f.0.clone(), f.1.clone()) } else { (thin(f.0, if far == 1 { 0.036 } else { 0.085 }), geo.Mesh {}) }
+        // From afar the flame would be thinner than a pixel: a little ball keeps it a point of light.
+        if far > 0 { glow = bead(f.2, if far == 1 { 0.045 } else { 0.10 }) }
+        glow.material = 1
+        if k == 0 && q == 0 { app.log("figure ${far}: ${cloth.triangle_count()} + ${glow.triangle_count()} triangles") }
+        me.still.push(b.add(geo.Model { name: "pilgrim", meshes: [cloth, glow], materials: [geo.Material { emissive: if far > 0 { WARM.scale(0.0007) } else { math.Vec3.ZERO }, ..wool }, geo.Material { albedo: v3(0.02, 0.02, 0.02), emissive: FLAME }] }))
+    } }
+    .Some(me)
+}

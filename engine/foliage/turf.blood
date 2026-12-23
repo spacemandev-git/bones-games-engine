@@ -87,6 +87,9 @@ pub struct TurfDesc {
     pub horizon: bool = true
     /// 1 makes bare earth a trodden path with loose stones and weeds; 0 leaves it plain soil.
     pub gravel: f32 = 0.0
+    /// Pixels a side of a painted forest floor with depth, a power of two; 0 leaves the ground plain. For films: 4096
+    /// takes 500 MB of GPU memory and follows every ray down to the leaves.
+    pub floor: u32 = 0
 }
 /// Ground data on the GPU: heights, masks and colours. `Grass` grows from it; `draw` shows plain ground beneath.
 pub struct Turf {
@@ -125,7 +128,9 @@ pub fn Turf.new(f: gfx.Frame, land: geo.Heights, d: TurfDesc, mask: |f32, f32| -
     let masks = rhi.texture(rhi.TextureDesc { w: MASK, h: MASK, format: rhi.Format.RGBA8, usage: use_ })
     rhi.write_texture(masks, rhi.Region { w: MASK, h: MASK }, MASK * 4, px)
     let all = rhi.VERTEX | rhi.FRAGMENT | rhi.COMPUTE
-    let layout = rhi.layout([rhi.Slot.uniform(0, all), rhi.Slot.texture_raw(1, all, .D2), rhi.Slot.texture(2, all, .D2), rhi.Slot.sampler(3, all)])
+    let slots: Vec<rhi.Slot> = [rhi.Slot.uniform(0, all), rhi.Slot.texture_raw(1, all, .D2), rhi.Slot.texture(2, all, .D2), rhi.Slot.sampler(3, all)]
+    if d.floor > 0 { for q in [rhi.Slot.texture(4, rhi.FRAGMENT, .D2Array), rhi.Slot.sampler(5, rhi.FRAGMENT)] { slots.push(q) } }
+    let layout = rhi.layout(slots)
     let u: Vec<f32> = [land.origin_x, land.origin_z, size, land.cell, land.n.to_f32(), (mean / land.h.len().to_f64()).to_f32(), grass * share, crowns * share]
     for (c, w) in [(d.grass, 0.0f32), (d.dry, 0.0), (d.dirt, d.gravel), (d.litter, 0.0), (d.moss, 0.0), (d.canopy, 0.0)] { for v in [c.x, c.y, c.z, w] { u.push(v) } }
     let ix: Vec<u32> = []
@@ -134,7 +139,10 @@ pub fn Turf.new(f: gfx.Frame, land: geo.Heights, d: TurfDesc, mask: |f32, f32| -
         let a = j * 65 + i * 8 + k
         for v in [a, a + 65, a + 1, a + 1, a + 65, a + 66] { ix.push(v) }
     } } }
-    let s = rhi.shader("${gfx.PRELUDE}${WIND}${FAR_LIGHT}${TURF}${GROUND}")
+    let deep = if d.floor > 0 { "${FLOOR_SCALE}${FLOOR}" } else { "" }
+    let s = rhi.shader("${gfx.PRELUDE}${WIND}${far_light(d.floor > 0)}${TURF}${GROUND}${deep}")
+    let binds: Vec<rhi.Bind> = [rhi.Bind.buffer(0, rhi.buffer_f32(u, rhi.BUF_UNIFORM)), rhi.Bind.texture(1, heights), rhi.Bind.texture(2, masks), rhi.Bind.sampler(3, rhi.sampler(rhi.SamplerDesc {}))]
+    if d.floor > 0 { for q in [rhi.Bind.view(4, rhi.view(paint_floor(d.floor), rhi.ViewDesc { dim: .D2Array })), rhi.Bind.sampler(5, rhi.sampler(rhi.SamplerDesc { wrap: .Repeat, aniso: 8 }))] { binds.push(q) } }
     let side = (land.n + 62) / 64
     let bounds: Vec<(f32, f32)> = []
     for tj in 0..side { for ti in 0..side {
@@ -149,10 +157,10 @@ pub fn Turf.new(f: gfx.Frame, land: geo.Heights, d: TurfDesc, mask: |f32, f32| -
     } }
     Turf {
         layout, desc: d.clone(), n: land.n, cell: land.cell, x0: land.origin_x, z0: land.origin_z, bounds, masks
-        group: rhi.group(layout, [rhi.Bind.buffer(0, rhi.buffer_f32(u, rhi.BUF_UNIFORM)), rhi.Bind.texture(1, heights), rhi.Bind.texture(2, masks), rhi.Bind.sampler(3, rhi.sampler(rhi.SamplerDesc {}))])
+        group: rhi.group(layout, binds)
         ib: rhi.buffer_u32(ix, rhi.BUF_INDEX)
         tiles: rhi.buffer((side * side).to_u64() * 4, rhi.BUF_VERTEX | rhi.BUF_COPY_DST)
-        pipe: rhi.pipeline(rhi.PipelineDesc { vs: s, fs: s, layouts: [f.layout, layout], depth_format: gfx.DEPTH, samples: gfx.SAMPLES, targets: [rhi.Target { format: gfx.HDR }], buffers: slot_layout() })
+        pipe: rhi.pipeline(rhi.PipelineDesc { vs: s, fs: s, fs_entry: if d.floor > 0 { "floor_fs" } else { "fs" }, layouts: [f.layout, layout], depth_format: gfx.DEPTH, samples: gfx.SAMPLES, targets: [rhi.Target { format: gfx.HDR }], buffers: slot_layout() })
         beyond: rhi.pipeline(rhi.PipelineDesc { vs: s, fs: s, vs_entry: "beyond", layouts: [f.layout, layout], cull: .None, depth_format: gfx.DEPTH, samples: gfx.SAMPLES, targets: [rhi.Target { format: gfx.HDR }] })
     }
 }
