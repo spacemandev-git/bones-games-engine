@@ -9,7 +9,7 @@ namespace blocks
     /// Three measures that have nothing to do with each other, such as occlusion, roughness and metal. Not sRGB.
     Data
     /// The x and y of a normal in red and green, 0.5 for zero. Work out z in the shader: `sqrt(1 - x * x - y * y)`.
-    /// EAC gives them back in red and green, ASTC in red and alpha: see `Format.normal_y_in_alpha`.
+    /// BC5 and EAC give them back in red and green, ASTC in red and alpha: see `Format.normal_y_in_alpha`.
     Normal
     /// One channel, taken from red.
     Mask
@@ -24,7 +24,7 @@ pub fn Kind.srgb(k: Kind) -> bool { k is .Color | .ColorAlpha }
     Fine
 }
 
-/// The formats a texture may have. BC formats can be put in KTX2 files; this package neither makes nor reads their blocks.
+/// The formats a texture may have.
 @derive(Copy, Eq) pub enum Format { Etc2Rgb, Etc2Rgba, EacR11, EacRg11, Astc4x4, Astc6x6, Astc8x8, Bc1, Bc3, Bc4, Bc5, Bc6h, Bc7 }
 pub const FORMATS: [Format; 13] = [.Etc2Rgb, .Etc2Rgba, .EacR11, .EacRg11, .Astc4x4, .Astc6x6, .Astc8x8, .Bc1, .Bc3, .Bc4, .Bc5, .Bc6h, .Bc7]
 /// Pixels on each side of a block.
@@ -74,14 +74,15 @@ pub fn Blocks.decode_strict(b: Blocks) -> Vec<u8> fails { Bad } { b.unpack(true)
 fn Blocks.unpack(b: Blocks, strict: bool) -> Vec<u8> fails { Bad } {
     let (f, w, h) = (b.format, b.w, b.h)
     if w == 0 || h == 0 || w > 65536 || h > 65536 { fail Bad { message: "a picture of $w x $h cannot be decoded: each side must be 1 to 65536 pixels" } }
-    if f.is_bc() { fail Bad { message: "${f.name()} blocks are not decoded here: this package knows ETC2, EAC and ASTC" } }
+    if f == .Bc6h { fail Bad { message: "BC6H holds light brighter than 1: use decode_light" } }
     if b.data.len() != f.size(w, h) { fail Bad { message: "$w x $h pixels of ${f.name()} take ${f.size(w, h)} bytes, but there are ${b.data.len()}" } }
     let (n, across, bytes) = (f.side(), f.across(w), f.bytes())
     let out: Vec<u8> = Vec.filled(w * h * 4, 0u8)
     let px: [u8; 256] = [0; 256]
     for i in 0..b.data.len() / bytes {
         let part = b.data.view_of()[i * bytes..(i + 1) * bytes]
-        let fault = if f.is_astc() { astc_block(part, n, b.srgb, mut px) } else { etc_block(part, f, mut px) }
+        if f.is_bc() { bc_block(part, f, mut px) }
+        let fault = if f.is_bc() { 0u64 } else if f.is_astc() { astc_block(part, n, b.srgb, mut px) } else { etc_block(part, f, mut px) }
         if fault != 0 && strict { fail Bad { message: "block $i of the ${f.name()} picture (at pixel ${i % across * n}, ${i / across * n}) is not allowed: ${FAULTS[fault]}" } }
         let (x0, y0) = (i % across * n, i / across * n)
         for y in 0..std.num.min(n, h - y0) {

@@ -1,0 +1,461 @@
+namespace blocks
+
+// BC1, 3, 4, 5, 6H and 7. The encoder on the graphics card, `press`, goes the same ways with less patience.
+
+/// Compresses RGBA pixels for desktops with the format that suits the kind: BC7 for colours and data, BC5 for normals, BC4 for a mask.
+pub fn encode_bc(pixels: [u8], w: u64, h: u64, kind: Kind, effort: Effort) -> Blocks needs { std.tasks.Tasks } fails { Bad } {
+    match kind { .Normal => encode_bc5(pixels, w, h, effort)?, .Mask => encode_bc4(pixels, w, h, effort)?, _ => encode_bc7(pixels, w, h, kind, effort)? }
+}
+/// Three or four channels, 8 bits a pixel. `kind` says whether alpha counts (`ColorAlpha`), and whether channels go their own ways (`Data`).
+pub fn encode_bc7(pixels: [u8], w: u64, h: u64, kind: Kind, effort: Effort) -> Blocks needs { std.tasks.Tasks } fails { Bad } { bc_rows(pixels, w, h, .Bc7, kind, effort)? }
+/// Opaque colour, 4 bits a pixel: for pictures of little weight. Slopes show steps.
+pub fn encode_bc1(pixels: [u8], w: u64, h: u64, kind: Kind, effort: Effort) -> Blocks needs { std.tasks.Tasks } fails { Bad } { bc_rows(pixels, w, h, .Bc1, kind, effort)? }
+/// Colour as in BC1 and opacity beside it, 8 bits a pixel.
+pub fn encode_bc3(pixels: [u8], w: u64, h: u64, kind: Kind, effort: Effort) -> Blocks needs { std.tasks.Tasks } fails { Bad } { bc_rows(pixels, w, h, .Bc3, kind, effort)? }
+/// Red alone, 4 bits a pixel.
+pub fn encode_bc4(pixels: [u8], w: u64, h: u64, effort: Effort) -> Blocks needs { std.tasks.Tasks } fails { Bad } { bc_rows(pixels, w, h, .Bc4, .Mask, effort)? }
+/// Red and green, each for itself, 8 bits a pixel: normals.
+pub fn encode_bc5(pixels: [u8], w: u64, h: u64, effort: Effort) -> Blocks needs { std.tasks.Tasks } fails { Bad } { bc_rows(pixels, w, h, .Bc5, .Normal, effort)? }
+
+fn bc_rows(pixels: [u8], w: u64, h: u64, format: Format, kind: Kind, effort: Effort) -> Blocks needs { std.tasks.Tasks } fails { Bad } {
+    check(pixels, w, h)?
+    let (bytes, fine) = (format.bytes(), effort == .Fine)
+    let data: Vec<u8> = Vec.filled(format.size(w, h), 0u8)
+    par.chunks(mut data, format.across(w) * bytes) { y, mut row =>
+        let t: [f32; 64] = [0.0; 64]
+        for x in 0..row.len() / bytes {
+            for i in 0..16u64 {
+                let from = (std.num.min(y * 4 + i / 4, h - 1) * w + std.num.min(x * 4 + i % 4, w - 1)) * 4
+                for c in 0..4u64 { t[i * 4 + c] = pixels[from + c].to_f32() }
+            }
+            let at = x * bytes
+            match format {
+                .Bc1 => put_low(mut row, at, small_bits(t, fine))
+                .Bc3 => {
+                    put_low(mut row, at, one_bits(t, 3, fine))
+                    put_low(mut row, at + 8, small_bits(t, fine))
+                }
+                .Bc4 => put_low(mut row, at, one_bits(t, 0, fine))
+                .Bc5 => {
+                    put_low(mut row, at, one_bits(t, 0, fine))
+                    put_low(mut row, at + 8, one_bits(t, 1, fine))
+                }
+                _ => {
+                    let b = seven_bits(mut t, kind, fine)
+                    put_low(mut row, at, b.lo)
+                    put_low(mut row, at + 8, b.hi)
+                }
+            }
+        }
+    }
+    Blocks { format, srgb: kind.srgb(), w, h, data }
+}
+/// The 8 bytes at `at` from one number, first byte lowest.
+@inline fn put_low(mut b: [u8], at: u64, v: u64) { for i in 0..8u64 { b[at + i] = ((v >> (i * 8)) & 255).to_u8() } }
+/// Writes bits one behind the other, the lowest first.
+@derive(Copy) struct Fill { lo: u64 = 0, hi: u64 = 0, at: u32 = 0 }
+fn Fill.put(mut b: Fill, v: u32, bits: u32) {
+    let x = v.to_u64()
+    if b.at < 64 { b.lo = b.lo | (x << b.at) }
+    if b.at >= 64 { b.hi = b.hi | (x << (b.at - 64)) } else if b.at + bits > 64 { b.hi = b.hi | (x >> (64 - b.at)) }
+    b.at += bits
+}
+
+/// Two ends of a line through colours.
+@derive(Copy) struct Ends { a: [f32; 4], b: [f32; 4] }
+/// Which texel lies on which step between them, how far along that is, and the square error.
+@derive(Copy) struct Fit { err: f32, k: [u32; 16], w: [f32; 16] }
+
+/// The ends of the line nearest to the texels in `own`, over the channels that `used` counts.
+fn line_of(t: [f32], own: u32, used: [f32; 4]) -> Ends {
+    let (m, c, n): ([f32; 4], [f32; 16], f32) = ([0.0; 4], [0.0; 16], 0.0)
+    for i in 0..16u64 { if (own >> i.to_u32()) & 1 == 1 {
+        n += 1.0
+        for k in 0..4u64 { m[k] += t[i * 4 + k] }
+    } }
+    for k in 0..4u64 { m[k] = m[k] / n }
+    for i in 0..16u64 { if (own >> i.to_u32()) & 1 == 1 { for k in 0..4u64 { for j in 0..4u64 { c[k * 4 + j] += (t[i * 4 + k] - m[k]) * used[k] * (t[i * 4 + j] - m[j]) * used[j] } } } }
+    let top: u64 = 0
+    for k in 1..4u64 { if c[k * 5] > c[top * 5] { top = k } }
+    if c[top * 5] < 0.01 { return Ends { a: m, b: m } }
+    let x = [c[top * 4], c[top * 4 + 1], c[top * 4 + 2], c[top * 4 + 3]]
+    for _i in 0..6u32 {
+        let (y, big): ([f32; 4], f32) = ([0.0; 4], 0.0)
+        for k in 0..4u64 {
+            y[k] = c[k * 4] * x[0] + c[k * 4 + 1] * x[1] + c[k * 4 + 2] * x[2] + c[k * 4 + 3] * x[3]
+            big = std.f32.max(big, y[k].abs())
+        }
+        for k in 0..4u64 { x[k] = y[k] / big }
+    }
+    let len = (x[0] * x[0] + x[1] * x[1] + x[2] * x[2] + x[3] * x[3]).sqrt()
+    let (lo, hi): (f32, f32) = (1.0e9, -1.0e9)
+    for i in 0..16u64 { if (own >> i.to_u32()) & 1 == 1 {
+        let d: f32 = 0.0
+        for k in 0..4u64 { d += (t[i * 4 + k] - m[k]) * x[k] / len }
+        lo = std.f32.min(lo, d)
+        hi = std.f32.max(hi, d)
+    } }
+    let e = Ends { a: m, b: m }
+    for k in 0..4u64 {
+        e.a[k] += x[k] / len * lo
+        e.b[k] += x[k] / len * hi
+    }
+    e
+}
+/// Puts each texel of `own` on the nearest of 2^bits steps between two ends.
+fn choose(t: [f32], own: u32, e: Ends, bits: u32, used: [f32; 4]) -> Fit {
+    let (d, len, top): ([f32; 4], f32, f32) = ([0.0; 4], 0.0, ((1u32 << bits) - 1).to_f32())
+    for k in 0..4u64 {
+        d[k] = (e.b[k] - e.a[k]) * used[k]
+        len += d[k] * d[k]
+    }
+    let f = Fit { err: 0.0, k: [0; 16], w: [0.0; 16] }
+    for i in 0..16u64 { if (own >> i.to_u32()) & 1 == 1 {
+        let s: f32 = 0.0
+        for k in 0..4u64 { s += (t[i * 4 + k] - e.a[k]) * d[k] }
+        let k = if len > 0.0 { std.f32.clamp((s / len * top).round(), 0.0, top).to_u32() } else { 0 }
+        let w = ((k * 64 + top.to_u32() / 2) / top.to_u32()).to_f32() / 64.0
+        f.k[i] = k
+        f.w[i] = w
+        for c in 0..4u64 {
+            let r = ((e.a[c] * (1.0 - w) + e.b[c] * w).round() - t[i * 4 + c]) * used[c]
+            f.err += r * r
+        }
+    } }
+    f
+}
+/// Better ends for texels that stay on their steps: least squares.
+fn better(t: [f32], own: u32, e: Ends, w: [f32; 16], most: f32) -> Ends {
+    let (a, b, c): (f32, f32, f32) = (0.0, 0.0, 0.0)
+    let (x, y): ([f32; 4], [f32; 4]) = ([0.0; 4], [0.0; 4])
+    for i in 0..16u64 { if (own >> i.to_u32()) & 1 == 1 {
+        let v = 1.0 - w[i]
+        a += v * v
+        b += v * w[i]
+        c += w[i] * w[i]
+        for k in 0..4u64 {
+            x[k] += t[i * 4 + k] * v
+            y[k] += t[i * 4 + k] * w[i]
+        }
+    } }
+    let det = a * c - b * b
+    if det < 0.01 { return e }
+    let o = e
+    for k in 0..4u64 {
+        o.a[k] = std.f32.clamp((x[k] * c - y[k] * b) / det, 0.0, most)
+        o.b[k] = std.f32.clamp((y[k] * a - x[k] * b) / det, 0.0, most)
+    }
+    o
+}
+const RGB: [f32; 4] = [1.0, 1.0, 1.0, 0.0]
+
+/// One channel in 64 bits: eight steps between two ends, or six and the numbers 0 and 255.
+fn one_bits(t: [f32], c: u64, fine: bool) -> u64 {
+    let (lo, hi): (f32, f32) = (255.0, 0.0)
+    for i in 0..16u64 {
+        lo = std.f32.min(lo, t[i * 4 + c])
+        hi = std.f32.max(hi, t[i * 4 + c])
+    }
+    if lo == hi { return hi.to_u64() | (lo.to_u64() << 8) }
+    let (err, bits): (f32, u64) = (1.0e9, 0)
+    let reach = std.f32.min(((hi - lo) / 12.0).floor(), if fine { 7.0 } else { 3.0 }).to_u32()
+    for x in 0..=reach { for y in 0..=reach {
+        let (a, b) = (hi - x.to_f32(), lo + y.to_f32())
+        let (e, v) = one_try(t, c, a, b, true)
+        if e < err {
+            err = e
+            bits = v
+        }
+    } }
+    if !fine || (lo > 0.0 && hi < 255.0) { return bits }
+    // With 0 and 255 for free, the ends need not reach them.
+    lo = 255.0
+    hi = 0.0
+    for i in 0..16u64 { if t[i * 4 + c] > 0.0 && t[i * 4 + c] < 255.0 {
+        lo = std.f32.min(lo, t[i * 4 + c])
+        hi = std.f32.max(hi, t[i * 4 + c])
+    } }
+    if lo > hi {
+        lo = 0.0
+        hi = 255.0
+    }
+    let (e, v) = one_try(t, c, lo, hi, false)
+    if e < err { v } else { bits }
+}
+fn one_try(t: [f32], c: u64, a: f32, b: f32, eight: bool) -> (f32, u64) {
+    let (err, bits): (f32, u64) = (0.0, a.to_u64() | (b.to_u64() << 8))
+    let n: f32 = if eight { 7.0 } else { 5.0 }
+    for i in 0..16u64 {
+        let x = t[i * 4 + c]
+        let s = if a == b { 0.0 } else { std.f32.clamp(((x - a) / (b - a) * n).round(), 0.0, n) }
+        let d = (a + (b - a) * s / n).round() - x
+        let k = if s == 0.0 { 0u64 } else if s == n { 1 } else { s.to_u64() + 1 }
+        let e = d * d
+        if !eight { for (v, at) in [(0.0f32, 6u64), (255.0, 7)] { if (x - v) * (x - v) < e {
+            e = (x - v) * (x - v)
+            k = at
+        } } }
+        err += e
+        bits = bits | (k << (16 + i * 3))
+    }
+    (err, bits)
+}
+/// Colour in 64 bits: four steps between two ends of 5, 6 and 5 bits, never a hole.
+fn small_bits(t: [f32], fine: bool) -> u64 {
+    let (e, err, bits): (Ends, f32, u64) = (line_of(t, 0xffff, RGB), 1.0e9, 0)
+    for _i in 0..(if fine { 8u32 } else { 3 }) {
+        let (x, y) = (to565(e.a), to565(e.b))
+        let (p, q) = if x < y { (y, x) } else { (x, y) }
+        let s = Ends { a: from565(p), b: from565(q) }
+        let f = choose(t, 0xffff, s, 2, RGB)
+        if f.err < err {
+            err = f.err
+            bits = p | (q << 16)
+            if p != q { for k in 0..16u64 { bits = bits | ([0u64, 2, 3, 1][f.k[k].to_u64()] << (32 + k * 2)) } }
+        }
+        e = better(t, 0xffff, s, f.w, 255.0)
+    }
+    bits
+}
+fn to565(c: [f32; 4]) -> u64 { ((c[0] * 31.0 / 255.0).round().to_u64() << 11) | ((c[1] * 63.0 / 255.0).round().to_u64() << 5) | (c[2] * 31.0 / 255.0).round().to_u64() }
+fn from565(v: u64) -> [f32; 4] {
+    let (r, g, b) = (v >> 11, (v >> 5) & 63, v & 31)
+    [((r << 3) | (r >> 2)).to_f32(), ((g << 2) | (g >> 4)).to_f32(), ((b << 3) | (b >> 2)).to_f32(), 0.0]
+}
+
+/// One part of a BC7 block: its ends as stored, their low bits, and the texels' steps.
+@derive(Copy) struct Part { a: [u32; 4], b: [u32; 4], low: [u32; 2], fit: Fit }
+const NO_PART: Part = Part { a: [0; 4], b: [0; 4], low: [0; 2], fit: Fit { err: 1.0e9, k: [0; 16], w: [0.0; 16] } }
+/// The nearest number of `n` bits, with a low bit `j` below them where `more` is 1; and what the card makes of it.
+fn stored(v: f32, n: u32, more: u32, j: u32) -> (u32, f32) {
+    let top = ((1u32 << (n + more)) - 1).to_f32()
+    let q = std.f32.clamp(((v * top / 255.0 - j.to_f32()) / (1 + more).to_f32()).round(), 0.0, ((1u32 << n) - 1).to_f32()).to_u32()
+    let m = n + more
+    let x = ((q << more) | j) << (8 - m)
+    (q, (x | (x >> m)).to_f32())
+}
+/// Ends of `n` bits, with low bits: 0 none, 1 one for both ends, 2 one each; and 2^bits steps.
+fn solve(t: [f32], own: u32, used: [f32; 4], n: u32, low: u32, bits: u32, turns: u32) -> Part {
+    let (e, o, more) = (line_of(t, own, used), NO_PART, std.num.min(low, 1u32))
+    for _i in 0..turns {
+        let p = NO_PART
+        let s = e
+        let far: [f32; 2] = [1.0e9, 1.0e9]
+        for j in 0..=more {
+            let (x, y): (Part, Ends) = (NO_PART, e)
+            let d: [f32; 2] = [0.0, 0.0]
+            for c in 0..4u64 {
+                let (qa, va) = stored(e.a[c], n, more, j)
+                let (qb, vb) = stored(e.b[c], n, more, j)
+                x.a[c] = qa
+                x.b[c] = qb
+                y.a[c] = va
+                y.b[c] = vb
+                d[0] += (va - e.a[c]) * (va - e.a[c]) * used[c]
+                d[1] += (vb - e.b[c]) * (vb - e.b[c]) * used[c]
+            }
+            if low == 1 { d = [d[0] + d[1], d[0] + d[1]] }
+            if d[0] < far[0] {
+                far[0] = d[0]
+                p.a = x.a
+                p.low[0] = j
+                s.a = y.a
+            }
+            if d[1] < far[1] {
+                far[1] = d[1]
+                p.b = x.b
+                p.low[1] = j
+                s.b = y.b
+            }
+        }
+        p.fit = choose(t, own, s, bits, used)
+        if p.fit.err >= o.fit.err { break }
+        o = p
+        e = better(t, own, s, p.fit.w, 255.0)
+    }
+    o
+}
+/// What stays beside a line through some colours: the sum of the variances less that along the line.
+fn beside(t: [f32], own: u32) -> f32 {
+    let (n, m, s): (f32, [f32; 3], [f32; 6]) = (0.0, [0.0; 3], [0.0; 6])
+    for i in 0..16u64 { if (own >> i.to_u32()) & 1 == 1 {
+        let (r, g, b) = (t[i * 4], t[i * 4 + 1], t[i * 4 + 2])
+        n += 1.0
+        m = [m[0] + r, m[1] + g, m[2] + b]
+        s = [s[0] + r * r, s[1] + g * g, s[2] + b * b, s[3] + r * g, s[4] + r * b, s[5] + g * b]
+    } }
+    if n < 2.0 { return 0.0 }
+    let (a, b, c, x, y, z) = (s[0] - m[0] * m[0] / n, s[1] - m[1] * m[1] / n, s[2] - m[2] * m[2] / n, s[3] - m[0] * m[1] / n, s[4] - m[0] * m[2] / n, s[5] - m[1] * m[2] / n)
+    let d = if a >= b && a >= c { [a, x, y] } else if b >= c { [x, b, z] } else { [y, z, c] }
+    let along: f32 = 0.0
+    for _i in 0..4u32 {
+        let e = [a * d[0] + x * d[1] + y * d[2], x * d[0] + b * d[1] + z * d[2], y * d[0] + z * d[1] + c * d[2]]
+        let l = (e[0] * e[0] + e[1] * e[1] + e[2] * e[2]).sqrt()
+        if l < 1.0e-4 { return std.f32.max(a + b + c, 0.0) }
+        d = [e[0] / l, e[1] / l, e[2] / l]
+        along = l
+    }
+    std.f32.max(a + b + c - along, 0.0)
+}
+fn trade(mut t: [f32], c: u64) { for i in 0..16u64 {
+    let v = t[i * 4 + c]
+    t[i * 4 + c] = t[i * 4 + 3]
+    t[i * 4 + 3] = v
+} }
+/// Three modes of the eight. 6: one line through all four channels, 7 bits and a low bit an end, 16 steps. 1: two lines through colour for two
+/// halves of the block, 6 bits, a low bit a half, 8 steps. 5: one channel apart from the others, 7 and 8 bits, 4 steps each.
+fn seven_bits(mut t: [f32], kind: Kind, fine: bool) -> Fill {
+    let used: [f32; 4] = [1.0, 1.0, 1.0, if kind == .ColorAlpha { 1.0 } else { 0.0 }]
+    let clear = false
+    for i in 0..16u64 { if used[3] > 0.0 && t[i * 4 + 3] < 255.0 { clear = true } }
+    if used[3] == 0.0 { for i in 0..16u64 { t[i * 4 + 3] = 255.0 } }
+    let turns: u32 = if fine { 6 } else { 3 }
+    let one = solve(t, 0xffff, [1.0, 1.0, 1.0, 1.0], 7, 2, 4, turns)
+    let (two, err, mode, cut, turn): (Part, f32, u32, u64, u32) = (NO_PART, one.fit.err, 6, 0, 0)
+    // Below this nobody sees a difference, and most blocks of most textures stop here.
+    let enough: f32 = if fine { 4.0 } else { 100.0 }
+    if err > enough && !clear {
+        let list: Vec<(f32, u64)> = [(beside(t, HALVES[i]) + beside(t, HALVES[i] ^ 0xffff), i) for i in 0..64u64]
+        for _i in 0..(if fine { 6u32 } else { 1 }) {
+            let at: u64 = 0
+            for i in 1..64u64 { if list[i].0 < list[at].0 { at = i } }
+            list[at].0 = 1.0e9
+            let (p, q) = (solve(t, HALVES[at] ^ 0xffff, RGB, 6, 1, 3, turns), solve(t, HALVES[at], RGB, 6, 1, 3, turns))
+            if p.fit.err + q.fit.err < err {
+                err = p.fit.err + q.fit.err
+                one = p
+                two = q
+                mode = 1
+                cut = at
+            }
+        }
+    }
+    if err > enough { for c in 0..4u32 {
+        if (c == 0 && !clear) || (c > 0 && kind == .Color && !fine) { continue }
+        if c > 0 { trade(mut t, (c - 1).to_u64()) }
+        let (p, q) = (solve(t, 0xffff, RGB, 7, 0, 2, turns), solve(t, 0xffff, [0.0, 0.0, 0.0, 1.0], 8, 0, 2, turns))
+        if p.fit.err + q.fit.err < err {
+            err = p.fit.err + q.fit.err
+            one = p
+            two = q
+            mode = 5
+            turn = c
+        }
+        if c > 0 { trade(mut t, (c - 1).to_u64()) }
+    } }
+    // The first index of each part is one bit short, so its ends trade places where the top bit would be set.
+    let anchor = if mode == 1 { HALF_ANCHOR[cut].to_u64() } else { 0 }
+    let bits: u32 = match mode { 6 => 4, 1 => 3, _ => 2 }
+    flip(mut one, 0, bits)
+    flip(mut two, anchor, bits)
+    let b = Fill {}
+    match mode {
+        6 => b.put(64, 7)
+        1 => {
+            b.put(2, 2)
+            b.put(cut.to_u32(), 6)
+        }
+        _ => {
+            b.put(32, 6)
+            b.put(turn, 2)
+        }
+    }
+    let n: u32 = if mode == 1 { 6 } else { 7 }
+    for c in 0..(if mode == 6 { 4u64 } else { 3 }) {
+        b.put(one.a[c], n)
+        b.put(one.b[c], n)
+        if mode == 1 {
+            b.put(two.a[c], n)
+            b.put(two.b[c], n)
+        }
+    }
+    if mode == 5 {
+        b.put(two.a[3], 8)
+        b.put(two.b[3], 8)
+    } else {
+        b.put(one.low[0], 1)
+        b.put(if mode == 1 { two.low[0] } else { one.low[1] }, 1)
+    }
+    for i in 0..16u64 {
+        let second = mode == 1 && (HALVES[cut] >> i.to_u32()) & 1 == 1
+        b.put(if second { two.fit.k[i] } else { one.fit.k[i] }, bits - if i == 0 || (mode == 1 && i == anchor) { 1 } else { 0 })
+    }
+    if mode == 5 { for i in 0..16u64 { b.put(two.fit.k[i], if i == 0 { 1 } else { 2 }) } }
+    b
+}
+fn flip(mut p: Part, anchor: u64, bits: u32) {
+    if p.fit.k[anchor] >> (bits - 1) == 0 { return }
+    let a = p.a
+    p.a = p.b
+    p.b = a
+    p.low = [p.low[1], p.low[0]]
+    for i in 0..16u64 { p.fit.k[i] = (1u32 << bits) - 1 - p.fit.k[i] }
+}
+
+/// Light from 0 to 65000, four numbers a pixel of which the last does not count: skies. 8 bits a pixel. Read it back with `decode_light`.
+pub fn encode_bc6h(light: [f32], w: u64, h: u64, effort: Effort) -> Blocks needs { std.tasks.Tasks } fails { Bad } {
+    if w == 0 || h == 0 || w > 65536 || h > 65536 || light.len() != w * h * 4 { fail Bad { message: "a picture of $w x $h needs ${w * h * 4} numbers and sides of 1 to 65536 pixels, but there are ${light.len()}" } }
+    let data: Vec<u8> = Vec.filled(Format.Bc6h.size(w, h), 0u8)
+    par.chunks(mut data, Format.Bc6h.across(w) * 16) { y, mut row =>
+        let t: [f32; 64] = [0.0; 64]
+        for x in 0..row.len() / 16 {
+            for i in 0..16u64 {
+                let from = (std.num.min(y * 4 + i / 4, h - 1) * w + std.num.min(x * 4 + i % 4, w - 1)) * 4
+                // The bits of a half float: steps between them are close to steps of its logarithm.
+                for c in 0..3u64 { t[i * 4 + c] = to_half(light[from + c]).to_f32() * 64.0 / 31.0 }
+            }
+            let b = light_bits(t, effort == .Fine)
+            put_low(mut row, x * 16, b.lo)
+            put_low(mut row, x * 16 + 8, b.hi)
+        }
+    }
+    Blocks { format: .Bc6h, srgb: false, w, h, data }
+}
+/// The bits of the nearest half float. What is no number, or below 0, counts as 0.
+fn to_half(x: f32) -> u32 {
+    if !(x > 0.0) { return 0 }
+    let v = std.f32.min(x, 65000.0)
+    if v < 0.00006103515625 { return (v * 16777216.0).round().to_u32() }
+    let b = v.to_bits() + 4096
+    (((b >> 23) - 112) << 10) | ((b >> 13) & 1023)
+}
+/// Blocks of one part. The first end has 16, 12, 11 or 10 bits: the finest whose step still reaches the second.
+fn light_bits(t: [f32], fine: bool) -> Fill {
+    let e = line_of(t, 0xffff, RGB)
+    let f = choose(t, 0xffff, e, 4, RGB)
+    for _i in 0..(if fine { 4u32 } else { 1 }) {
+        let s = better(t, 0xffff, e, f.w, 65535.0)
+        let g = choose(t, 0xffff, s, 4, RGB)
+        if g.err >= f.err { break }
+        e = s
+        f = g
+    }
+    if f.k[0] > 7 {
+        e = Ends { a: e.b, b: e.a }
+        for i in 0..16u64 { f.k[i] = 15 - f.k[i] }
+    }
+    let (p, q): ([i64; 3], [i64; 3]) = ([0; 3], [0; 3])
+    let (mode, step): (u32, u32) = (3, 10)
+    for (m, bits, s) in [(15u32, 16u32, 4u32), (11, 12, 8), (7, 11, 9), (3, 10, 10)] {
+        let near = true
+        for c in 0..3u64 {
+            let unit = (1u32 << (16 - bits)).to_f32()
+            p[c] = (std.f32.clamp(e.a[c], 0.0, 65535.0) / unit).floor().to_i64()
+            q[c] = (std.f32.clamp(e.b[c], 0.0, 65535.0) / unit).floor().to_i64()
+            let far = (1u32 << (s - 1)).to_i64()
+            if q[c] - p[c] < -far || q[c] - p[c] >= far { near = false }
+        }
+        mode = m
+        step = s
+        if near || s == 10 { break }
+    }
+    let b = Fill {}
+    b.put(mode, 5)
+    for c in 0..3u64 { b.put((p[c] & 1023).to_u32(), 10) }
+    for c in 0..3u64 {
+        b.put((if step == 10 { q[c] } else { (q[c] - p[c]) & ((1u32 << step) - 1).to_i64() }).to_u32(), step)
+        for k in 0..10 - step { b.put((p[c].to_u32() >> (19 - step - k)) & 1, 1) }
+    }
+    for i in 0..16u64 { b.put(f.k[i], if i == 0 { 3 } else { 4 }) }
+    b
+}
