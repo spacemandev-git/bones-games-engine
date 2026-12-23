@@ -49,7 +49,7 @@ const suites = {
   'web-host': { run: ['node', 'tools/test-web-host.mjs'], of: ['engine/rhi', 'tools/browser.mjs', 'tools/test-web-host.mjs'], guess: 13, card: true },
   // It makes games and takes them away again, so it works in a copy, out of sight of the other compilers.
   docs: { run: ['sh', '-c', `d=build/test/copy; rm -rf $d; mkdir -p $d; { git ls-files -coz --exclude-standard -- . ':!site' ':!*/assets/*'; printf '.blood/pkgs\\0'; } | tar cf - --null -T - | tar xf - -C $d &&
-    node $d/tools/test/docs.mjs; r=$?; rm -rf $d; exit $r`], of: ['*', 'docs/', 'skills/'], guess: 30 },
+    { cp -cR engine/rhi/third_party $d/engine/rhi/ 2>/dev/null || cp -Rl engine/rhi/third_party $d/engine/rhi/; } && node $d/tools/test/docs.mjs; r=$?; rm -rf $d; exit $r`], of: ['*', 'docs/', 'skills/'], guess: 30 },
   tools: { run: node('tools'), of: ['*'], guess: 1 },
   mcp: { run: node('mcp'), of: [...played, 'games/starter', 'tools/bones', 'tools/browser.mjs', 'tools/build-web.sh'], guess: 45, card: true },
   library: { run: node('library'), of: [...played, 'library/', 'games/studio'], guess: 40, card: true },
