@@ -26,6 +26,7 @@ f.finish(mut c); let _ = c.submit()
 - **Levels of detail**: `b.add_levels([Level { model: fine }, Level { model: coarse, error: 0.02 }], Far {})` gives a handle like any other. Every instance in every pass, sun and lamp shadows included, takes the coarsest level whose `error` in metres stays under `b.detail` pixels. `Far` adds pictures from 64 directions for the far end (11 MB per model at 128 pixels a picture, `Far.NONE` for none); they are lit, fogged, tinted and shadowed like the model. Take `error` from `vgeo.lods`. Without one it is guessed from the triangle count, which suits levels made on purpose (`foliage.Plant.model(0..2)`). Things built from many separate slabs, such as `town` houses, do not survive edge merging: give one level and let the pictures follow. `games/detail_demo` shows both.
 - **Sky**: `f.set_sky(gfx.Sky { wgsl: "fn sky(d: vec3f) -> vec3f {...}", layout, group, every })` replaces it. It is captured for reflections and ambient light when it changes, easing from one capture to the next when `every` is set; `f.refresh_sky()` forces that at once. `gfx.SKY_PAINTED` is a ready one with soft clouds, for games without a sky system. `f.set_gi(view)` binds a volume at `bones_gi`.
 - **Picture**: `f.post` has exposure, local exposure, bloom, grade, vignette, grain, AO, `aperture`/`focus`, `motion_blur`, FXAA, sharpen, `scale`, and `target_ms` with `least_scale` for dynamic resolution. The defaults are meant to look good.
+- **Edges in motion**: `f.post.taa = true`, see below. FXAA is for games without it.
 - **Film focus**: `f.post.lens` (focal length over f-number, in metres) with `focus` blurs what lies before and behind the focus apart, so sharp things keep clean edges. At 1080p it makes a frame 1.1 to 2.2 ms longer on an M4 Max; on a busy M4 its passes add up to 2.2 ms (close-up) and 3.6 ms (large blurred foreground) at best. Blur stops at 6 % of the picture's height; nothing is built while it is 0. `f.blur_from` sets the camera that `motion_blur` starts at. Glass and particles blur with what is behind them.
 - **Your own effect**: `f.add_effect("fn effect(uv: vec2f, color: vec3f) -> vec3f {...}", hdr)`, then `f.set_effect(id, on, params)`.
 - **Culling for your own draws**: `gfx.view_of(c)` in any pass gives a `View`; ask `view.sees(centre, radius)`.
@@ -69,9 +70,22 @@ while g.frame.take_labels(false) is .Some(shot) { save(shot) }
 - With labels: everything in a `Batch` (so `cast`, `vehicle`, most of `kit`), `terrain`, `foliage`, `water`, `town`, `cloth`, `kit`'s pools, the far country of `stage`. Without, so far: `city`, `globe`, `vgeo`, `fluid`, painted meshes of `mat`, solid meshes of `vfx`, and pipelines of a game's own.
 - Bit 1 is set too often rather than too seldom: outlines against a sky drawn late have it as well.
 - `flow` leads to the same spot in the last labelled frame. Its third number is 1 if the spot was visible there. Water and cloth count as never seen: where a spot of them was is not known.
-- While labels are asked for, render scale is 1 and motion blur, depth of field, lens faults and grain are off.
+- While labels are asked for, render scale is 1 and `taa`, motion blur, depth of field, lens faults and grain are off.
 - `Frame.motion = true` gives motion alone at the size of the scene, see `Frame.was_map` and `Frame.before`.
 - A pipeline of your own joins in with `gfx.twin(mut c, pipeline) { … }` right after `c.pipeline(pipeline)`; `terrain/stones.blood` is a short example. Without it its surface is "nobody said".
+
+## Antialiasing over time
+
+`f.post.taa = true` moves the camera by part of a pixel every frame and adds each picture to the ones before it, moved to where every surface is now. Railings, cables, leaves, hair, highlights, dither and soft shadows stop flickering in motion.
+
+- **How**: 4x MSAA stays (WebGPU knows 1 and 4 samples only) with half a pixel of shift. The past is moved by the camera and depth, and by `Frame.was_map` where pushed models, joints, morphs, grass and trees moved by themselves; kept within the colours around the pixel; and dropped where a surface was hidden. Smoke, rain, sparks and glass have no depth: where they come or go, only the present frame counts. Motion blur, depth of field, bloom and your effects work on the result. `taa` takes the place of FXAA, reads the textures of a `Batch` finer, and `finish` sharpens what moving has softened.
+- **Smaller scenes**: the past has the size of the screen, so `post.scale` below 1, or `target_ms`, gets filled up instead of blurred, and a change of scale does not show as a jump. **That is the setting for weak machines**: 0.7 with `taa` costs less than today's picture. Drawing without MSAA at full size costs more than that (0.98 against 0.89 ms in `show_neon`, 0.72 against 0.58 in `foliage_demo`).
+- **What to do**: `f.cut()` where the picture jumps to another place (jumps over 12 m or 37 degrees are noticed). `f.rebase` as always. A pipeline of your own whose surface moves by itself needs a `gfx.twin`; without one it is followed as if it stood still. A twin with `still: true` is left out.
+- **Films** that average subframes set `blur_from`; `taa` is then off by itself, as it is for labels. Switched off it costs nothing: no pass, no memory, the same bits.
+
+TABLES
+
+What is left: cloth, water and scrolling signs are followed as if they stood still, so their finest detail is softer in motion; ripples in puddles, too. The ground close under a fast camera is a little soft. The first frame in which something comes out from behind something else has MSAA alone. Leaves cut from a coarse picture keep their steps. Moving shadows lag by a frame or two where they are faint.
 
 ## Limits
 
@@ -88,4 +102,4 @@ while g.frame.take_labels(false) is .Some(shot) { save(shot) }
 
 ## Papers
 
-Karis 2013 (split-sum), Ramamoorthi and Hanrahan 2001 (SH irradiance), Krivanek and Colbert 2008 (filtered sampling), Walter 2007 and Heitz 2014 (GGX), Olsson 2012 (clustered shading), Fernando 2005 (PCSS), Jimenez 2016 (GTAO), Bjorge 2015 (dual filter), Chen, Paris and Durand 2007 (bilateral grid), Tokuyoshi and Kaplanyan 2019 (specular antialiasing), Lottes 2009 (FXAA), Estevez and Kulla 2017 (sheen), Brucks 2018 (octahedral impostors).
+Karis 2013 (split-sum), Ramamoorthi and Hanrahan 2001 (SH irradiance), Krivanek and Colbert 2008 (filtered sampling), Walter 2007 and Heitz 2014 (GGX), Olsson 2012 (clustered shading), Fernando 2005 (PCSS), Jimenez 2016 (GTAO), Bjorge 2015 (dual filter), Chen, Paris and Durand 2007 (bilateral grid), Tokuyoshi and Kaplanyan 2019 (specular antialiasing), Lottes 2009 (FXAA), Estevez and Kulla 2017 (sheen), Brucks 2018 (octahedral impostors). For `taa`: Yang, Liu and Salvi 2020 (a survey of temporal antialiasing), Karis 2014 (high-quality temporal supersampling), Salvi 2016 (variance clipping), Halton 1960 (the shifts), Catmull and Rom 1974 with Jimenez 2016 (reading the past with five samples).

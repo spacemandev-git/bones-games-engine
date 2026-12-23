@@ -4,7 +4,7 @@ namespace gfx
 // which are first moved to where their surfaces are now and kept within the colours found around the pixel. What was hidden starts afresh.
 // The past is kept at the size of the screen, so a smaller `Post.scale` is filled up from it.
 const TAA_WGSL: str = """
-const CUBIC = 0.7; const STILL_BOX = 2.0; const MOVE_BOX = 1.0; const STILL_FRAMES = 32.0;
+const LIGHT_LOW = 0.35; const LIGHT_HIGH = 0.8; const CUBIC = 0.7; const STILL_BOX = 2.0; const MOVE_BOX = 1.0; const STILL_FRAMES = 32.0;
 struct Taa { back: mat4x4f, past: mat4x4f, scene: vec4f, out: vec4f, jitter: vec4f, near: vec4f };  // jitter: xy in scene pixels, 1 to forget the past; near: near plane now and before, how narrow the filter is, frames kept in motion
 @group(0) @binding(0) var<uniform> taa: Taa;
 @group(0) @binding(1) var lin: sampler;
@@ -30,10 +30,10 @@ fn past(uv: vec2f) -> vec4f {
 }
 @fragment fn taa_fs(i: O) -> Out {
   let at = i.uv * taa.scene.xy + taa.jitter.xy; let c = vec2i(floor(at)); let last = vec2i(taa.scene.xy) - 1; let ratio = taa.out.xy * taa.scene.zw;
-  var sum = vec3f(0); var t = 0.0; var m1 = vec3f(0); var m2 = vec3f(0); var lo = vec3f(1e9); var hi = vec3f(-1e9); var z = 0.0; var zc = 0.0; var zp = c; var late = 0.0; var thin = vec2f(1, 0); var was_thin = vec2f(1, 0); var best = 0.0;
+  var sum = vec3f(0); var t = 0.0; var near_: array<f32, 9>; var m1 = vec3f(0); var m2 = vec3f(0); var lo = vec3f(1e9); var hi = vec3f(-1e9); var z = 0.0; var zc = 0.0; var zp = c; var late = 0.0; var thin = vec2f(1, 0); var was_thin = vec2f(1, 0); var best = 0.0;
   for (var k = 0; k < 9; k++) {
     let q = clamp(c + vec2i(k % 3 - 1, k / 3 - 1), vec2i(0), last); let s = textureLoad(now, q, 0); let v = squeeze(s.rgb); let d = (vec2f(q) + 0.5 - at) * ratio; let w = exp(-taa.near.z * dot(d, d));
-    sum += v * w; t += w; best = max(best, w); m1 += v; m2 += v * v; lo = min(lo, v); hi = max(hi, v); late += s.a * w; thin = vec2f(min(thin.x, s.a), max(thin.y, s.a)); let e = textureLoad(ms_depth, q, 0); if (k == 4) { zc = e; } if (e > z) { z = e; zp = q; }
+    sum += v * w; t += w; best = max(best, w); m1 += v; m2 += v * v; near_[k] = v.x; lo = min(lo, v); hi = max(hi, v); late += s.a * w; thin = vec2f(min(thin.x, s.a), max(thin.y, s.a)); let e = textureLoad(ms_depth, q, 0); if (k == 4) { zc = e; } if (e > z) { z = e; zp = q; }
   }
   let fresh = sum / max(t, 1e-5); late /= max(t, 1e-5); m1 /= 9.0; let dev = sqrt(max(m2 / 9.0 - m1 * m1, vec3f(0)));
   // Where the nearest surface around was in the last frame.
@@ -50,6 +50,13 @@ fn past(uv: vec2f) -> vec4f {
     let speed = length((i.uv - before) * taa.out.xy); let going = saturate(speed * 4.0); let h = past(before); let p = vec2i(before * taa.out.xy); var n_ = floor(textureLoad(old, p, 0).a) * 0.125;
     // What has no depth cannot be followed: where it comes or goes, only this frame counts. At an outline it does neither, so look around, too.
     let gone = textureLoad(old_depth, p, 0).y; n_ *= 1.0 - smoothstep(0.01, 0.05, max(max(late - was_thin.y, was_thin.x - late), max(gone - thin.y, thin.x - gone)));
+    // A shadow that moves over speckled ground stays within its colours, and so would its ghost. The brightness of the whole place tells, when most
+    // neighbours go along: what is thin and slips between pixels changes only a few of them.
+    var change = 0.0; var votes = 0.0; for (var k = 0; k < 9; k++) {
+      if (k == 4) { continue; } let o = old_at(before + vec2f(f32(k % 3) - 1.0, f32(k / 3) - 1.0) * taa.scene.zw).x; near_[k] -= o; change += near_[k] * 0.125;
+    }
+    for (var k = 0; k < 9; k++) { let q = c + vec2i(k % 3 - 1, k / 3 - 1); if (k != 4 && all(q >= vec2i(0)) && all(q <= last) && near_[k] * change > 0.25 * change * change) { votes += 1.0; } }
+    if (votes > 5.5) { n_ *= 1.0 - smoothstep(LIGHT_LOW, LIGHT_HIGH, abs(change) / (dev.x + 0.01)); }
     let wide = mix(STILL_BOX, MOVE_BOX, going); let a = max(m1 - dev * wide, lo); let e = min(m1 + dev * wide, hi);
     let mid = (a + e) * 0.5; let half = max((e - a) * 0.5, vec3f(1e-4)); let o = h.xyz - mid; let over = max(abs(o.x / half.x), max(abs(o.y / half.y), abs(o.z / half.z))); let was = select(h.xyz, mid + o / over, over > 1.0);
     held = min(n_, mix(STILL_FRAMES, taa.near.w, going)); color = mix(was, fresh, best / (held + best)); soft = going * saturate(held * 0.25);
