@@ -1,0 +1,62 @@
+/// Hewn stones as meshes without texture coordinates: materials are mapped by axis.
+namespace lantern_demo
+
+fn v3(x: f32, y: f32, z: f32) -> math.Vec3 { math.Vec3.new(x, y, z) }
+/// The next of a fixed row of random numbers, 0..1.
+@overflow(wrap)
+fn roll(mut s: u32) -> f32 {
+    s = s * 1664525u32 + 1013904223u32
+    (s >> 8u32).to_f32() / 16777216.0
+}
+fn mix(a: f32, b: f32, t: f32) -> f32 { a + (b - a) * t }
+/// Smooth noise in space, about -1..1.
+fn lumps(p: math.Vec3, seed: u32) -> f32 { (terrain.noise(p.x + p.y * 0.31, p.z - p.y * 0.17, seed) + terrain.noise(p.y + p.z * 0.23, p.x - p.z * 0.29, seed + 7) + terrain.noise(p.z + p.x * 0.27, p.y + p.x * 0.19, seed + 13)) * 0.62 }
+
+/// A block of stone: x along the wall, y up, z out of it. With a radius it is a piece of a ring around -z.
+@derive(Copy) struct Stone { size: math.Vec3, radius: f32 = 0.0, cells: u32 = 12, bevel: f32 = 0.035, rough: f32 = 0.014, seed: u32 = 1 }
+fn Stone.bend(s: Stone, p: math.Vec3) -> math.Vec3 {
+    if s.radius <= 0.0 { return p }
+    let (a, r) = (p.x / s.radius, s.radius + p.z)
+    v3(a.sin() * r, p.y, a.cos() * r - s.radius)
+}
+/// Grid lines from -1 to 1, closer together near the edges.
+fn along(i: u32, n: u32) -> f32 { ((i.to_f32() / n.to_f32() - 0.5) * std.f32.PI).sin() }
+fn Stone.mesh(s: Stone) -> geo.Mesh {
+    let m = geo.Mesh { name: "stone" }
+    let n = s.cells
+    let w = n + 1
+    let half = s.size.scale(0.5)
+    let place: Vec<u32> = Vec.filled((w * w * w).to_u64(), 0xffffffffu32)
+    for k in 0..w { for j in 0..w { for i in 0..w {
+        if i != 0 && i != n && j != 0 && j != n && k != 0 && k != n { continue }
+        let p = v3(along(i, n), along(j, n), along(k, n)).mul(half)
+        let b = std.f32.min(s.bevel * (1.0 + 0.7 * lumps(p.scale(5.0), s.seed + 40)), half.x.min(half.y).min(half.z) * 0.96)
+        let core = v3(p.x.clamp(b - half.x, half.x - b), p.y.clamp(b - half.y, half.y - b), p.z.clamp(b - half.z, half.z - b))
+        let out = p.sub(core).normalize_or_zero()
+        // Only ever cut away, so that neighbours never touch.
+        let dent = s.rough * mix(0.2, 1.0, out.z.abs()) * (0.55 + 0.45 * lumps(p.scale(3.1), s.seed) + 0.35 * lumps(p.scale(11.0), s.seed + 20))
+        let q = core.add(out.scale(b - std.f32.max(dent, 0.0)))
+        place[((k * w + j) * w + i).to_u64()] = m.add(s.bend(q), out, 0.0, 0.0)
+    } } }
+    for a in 0..n { for b in 0..n {
+        for q in [
+            (place[(b * w + a) * w + n], place[(b * w + a + 1) * w + n], place[((b + 1) * w + a + 1) * w + n], place[((b + 1) * w + a) * w + n])
+            (place[(b * w + a) * w + 0], place[((b + 1) * w + a) * w + 0], place[((b + 1) * w + a + 1) * w + 0], place[(b * w + a + 1) * w + 0])
+            (place[(a * w + n) * w + b], place[((a + 1) * w + n) * w + b], place[((a + 1) * w + n) * w + b + 1], place[(a * w + n) * w + b + 1])
+            (place[(a * w + 0) * w + b], place[(a * w + 0) * w + b + 1], place[((a + 1) * w + 0) * w + b + 1], place[((a + 1) * w + 0) * w + b])
+            (place[(n * w + b) * w + a], place[(n * w + b) * w + a + 1], place[(n * w + b + 1) * w + a + 1], place[(n * w + b + 1) * w + a])
+            (place[(0 * w + b) * w + a], place[(0 * w + b + 1) * w + a], place[(0 * w + b + 1) * w + a + 1], place[(0 * w + b) * w + a + 1])
+        ] {
+            m.tri(q.0, q.1, q.2)
+            m.tri(q.0, q.2, q.3)
+        }
+    } }
+    m.smooth_normals()
+    m
+}
+/// Joins `b`, moved by `t`, to a mesh.
+fn join(mut m: geo.Mesh, b: geo.Mesh, t: math.Mat4) {
+    let first = m.vertex_count().to_u32()
+    for i in 0..b.vertex_count() { let _ = m.add(t.transform_point3(b.at(i)), t.transform_vector3(b.normal_at(i)).normalize_or_zero(), 0.0, 0.0) }
+    for i in b.idx { m.idx.push(first + i) }
+}
