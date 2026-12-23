@@ -17,6 +17,8 @@ pub struct RealmDesc {
     pub snapshot_every: u32 = 2
     /// Visitors from one address.
     pub per_address: u64 = 32
+    /// What one visitor may take up in memory.
+    pub limits: net.Limits = net.Limits { waiting: 524288 }
     /// Folder of the server's key and whatever the world keeps.
     pub data: str = "realm-data"
     /// File that gets a line of plain numbers every second (see the README); empty: none.
@@ -106,8 +108,8 @@ pub fn serve<W: World>(move d: RealmDesc, mut w: W) -> u8 needs { std.sys.Net, s
         run(ready, mut w)?
         0
     } catch {
-        std.sys.IoError { path, .. } => {
-            say("realm: cannot start on port ${ready.port} with the folder ${ready.data} ($path). Is another server running?")
+        std.sys.IoError { kind, path } => {
+            say("realm: stopped, port ${ready.port}, folder ${ready.data}: ${kind.message()} $path")
             1
         }
         std.os.Errno { .. } => {
@@ -119,16 +121,30 @@ pub fn serve<W: World>(move d: RealmDesc, mut w: W) -> u8 needs { std.sys.Net, s
 /// Numbers since the last line of statistics.
 struct Tally { times: Vec<u64> = [], sum: Phases = Phases {}, late: u64 = 0, sent: u64 = 0, got: u64 = 0 }
 
+/// The server before us may still be saying goodbye, and somebody's outgoing connection may hold the port for a moment.
+fn open_sockets(d: RealmDesc) -> ws.Server needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Random, std.os.Libc } fails { std.sys.IoError } {
+    let tries: u32 = 0
+    loop {
+        let desc = ws.ServerDesc { port: d.port, lan: d.lan, connections: d.players + 256, per_address: d.per_address, proxy: d.proxy.clone(), proxy_from: ws.address(d.proxy_from) ?? ws.LOOPBACK, page: "${d.game} ${d.version}\n" }
+        return ws.Server.open(move desc) catch { std.sys.IoError { kind, .. } => {
+            if tries >= 20 { fail std.sys.IoError { kind, path: "port ${d.port}" } }
+            if tries == 0 { say("realm: port ${d.port}: ${kind.message()}; trying for ten seconds") }
+            tries += 1
+            std.sys.Clock.sleep(std.time.millis(500))
+            continue
+        } }
+    }
+}
+
 fn run<W: World>(d: RealmDesc, mut w: W) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Random, std.sys.Fs, std.sys.Signals, std.os.Libc, std.tasks.Tasks } fails { std.sys.IoError, std.os.Errno } {
     let secret = secret_of(d.data)?
     let g = Gate.new(d, secret, key_of(std.sys.Random.bytes(32)?), (std.crypto.SipKey.random()?, std.crypto.SipKey.random()?))
-    if d.lan && STAND_IN { say("realm: sessions are not encrypted yet, so it listens on this machine only.") }
-    let sockets = ws.Server.open(ws.ServerDesc { port: d.port, lan: d.lan && !STAND_IN, connections: d.players + 256, per_address: d.per_address, proxy: d.proxy.clone(), proxy_from: ws.address(d.proxy_from) ?? ws.LOOPBACK, page: "${d.game} ${d.version}\n" })?
+    let sockets = open_sockets(d)?
     sockets.cork()
     let traffic = Traffic {}
     let signals = std.sys.Signals.open([.Term, .Int, .Usr1])?
     defer std.sys.Signals.close(move signals) catch { std.sys.IoError { .. } => () }
-    say("${d.game} ${d.version} on port ${d.port} of ${if d.lan && !STAND_IN { "every network" } else { "this machine" }}, ${d.tick_rate} ticks a second, up to ${d.players} players\nkey ${g.porter.key.text()}")
+    say("${d.game} ${d.version} on port ${d.port} of ${if d.lan { "every network" } else { "this machine" }}, ${d.tick_rate} ticks a second, up to ${d.players} players\nkey ${g.porter.server_key().text()}")
     let period = 1000000000 / d.tick_rate.to_u64()
     let due = std.sys.Clock.now() + period
     let events: Vec<ws.Event> = []
