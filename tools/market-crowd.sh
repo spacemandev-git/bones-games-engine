@@ -11,6 +11,7 @@
 cd "$(dirname "$0")/.." || exit 1
 n=$1 file=$2 bell=${BELL:-150} from=${FROM:-${BELL:-150}} long=${SECONDS_:-40} at=${AT:-0,-20} port=${PORT:-24741}
 [ -n "$file" ] || { sed -n '2,10p' "$0"; exit 2; }
+: >"$file.server.log"; : >"$file.crowd.log"
 work=$(mktemp -d); trap 'kill $server 2>/dev/null; rm -rf "$work"' EXIT
 MARKET_FOLK=0 MARKET_BELL=$bell build/market_server --port $port --data "$work/data" --players $((n + 8)) --per-address $((n + 8)) --snapshot-every ${EVERY:-1} --stats "$file.stats" >"$file.server.log" 2>&1 & server=$!
 for _ in $(seq 100); do key=$(awk '/^key /{print $2; exit}' "$file.server.log"); [ -n "$key" ] && break; sleep 0.1; done

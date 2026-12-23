@@ -63,4 +63,5 @@ stop the server and look again.
 ## Settings
 `QUALITY=low|medium|high`, `MARKET_FOLK=200` townspeople without a server, `MARKET_BELL=20` seconds until the first bell (server and
 offline), `OFFLINE_WEATHER="120 20 5"` a bad line without a server (milliseconds, jitter, per cent lost), `START=1` goes ashore at once, `PILOT=1` walks by itself.
-`BAKE=1` writes the map of the town anew for the rules after the town was changed. `VIEWS`, `LINEUP`, `RECORD` and `FILM` are for pictures.
+`BAKE=1` writes the map of the town anew for the rules after the town was changed. `VIEWS`, `LINEUP`, `RECORD`, `MAIL` and `FILM` are for pictures:
+how a film of 1,020 players and of two who trade is recorded from the real server stands in `tools/market-crowd.sh`.
