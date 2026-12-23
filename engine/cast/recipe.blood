@@ -101,6 +101,8 @@ pub struct Job {
     seed: u32
     grip: [f32; 2] = [-1.0; 2]
     glows: Vec<math.Vec3> = []
+    /// `look painted`: shapes of clay and shading as if by hand, see painted.blood.
+    painted: bool = false
     /// `look facet`: flat planes.
     facet: bool = false
     weapons: Vec<Weapon> = []
@@ -135,8 +137,9 @@ pub fn from_text(name: str, text: str, o: Options) -> Job fails { Bad } {
     }
     for l in j.lines { if l.part == "look" {
         let w = l.word("as", "")
-        if w != "facet" { fail Bad { why: "look ${w}: there is only facet" } }
-        j.facet = true
+        if w != "facet" && w != "painted" { fail Bad { why: "look ${w}: there are facet and painted" } }
+        j.facet = w == "facet"
+        j.painted = w == "painted"
     } }
     let b = Body {}
     for l in j.lines { if l.part == "body" {
@@ -160,6 +163,7 @@ pub fn from_text(name: str, text: str, o: Options) -> Job fails { Bad } {
         if heads > 0.0 { b.head = b.neck_y() / (0.263 * std.f32.max(heads, 2.0) - 0.228) }
     } else if l.part == "robot" { b.stiff = true } }
     j.joints = b.joints()
+    if j.painted { b.shape() }
     j.body = b.clone()
     j.scale = b.height / b.tall()
     j.plan_skirt()?
@@ -210,6 +214,7 @@ pub fn Job.step(mut j: Job) -> bool fails { Bad } {
         j.done.push(meshes)
     } else {
         j.pieces.push(s.pieces.clone())
+        if j.painted { s.glaze() }
         j.done.push(s.finish(j.scale))
     }
     j.level += 1
@@ -253,11 +258,11 @@ pub fn Job.finish(move j: Job) -> Cast fails { Bad } {
     let models: Vec<geo.Model> = []
     let strands: Vec<geo.Image> = if hairy(j.done) { strand_maps() } else { [] }
     // The two nearer levels wear the same weaves, which a batch keeps only once. Far away none would show.
-    let woven = materials(!j.facet, j.glows, strands)
+    let woven = materials(!j.facet && !j.painted, j.glows, strands)
     for k in 0..j.done.len() {
-        let rich = !j.facet && k < 2
+        let rich = !j.facet && !j.painted && k < 2
         let plain: Vec<geo.Image> = []
-        let (mats, tex) = if j.facet { (flat_materials(j.glows), plain) } else if rich { (woven.0.clone(), woven.1.clone()) } else { materials(false, j.glows, strands) }
+        let (mats, tex) = if j.facet { (flat_materials(j.glows), plain) } else if j.painted { painted_materials(j.glows, strands) } else if rich { (woven.0.clone(), woven.1.clone()) } else { materials(false, j.glows, strands) }
         let meshes = std.mem.take(mut j.done[k])
         let c = anim.Character.new(j.name, rig, move meshes, move mats)
         let m = c.model.clone()
@@ -314,7 +319,7 @@ fn Job.bones_below(j: Job, sort: Cloth, low: f32) -> Vec<Cone> fails { Bad } {
     let (leg, shin, arm, trunk, cop, tip) = (0.004f32, 0.004f32, 0.004f32, 0.004f32, 0.0f32, 0.0f32)
     for l in j.lines {
         if l.part == "trousers" {
-            leg = std.f32.max(leg, l.num("ease", 0.012)? + 0.008)
+            leg = std.f32.max(leg, l.num("ease", 0.012)? + (if j.painted { 0.022 } else { 0.008 }))
             shin = std.f32.max(shin, leg)
         } else if l.part == "boots" {
             shin = std.f32.max(shin, 0.026 + (if l.num("cuff", 0.0)? > 0.0 { 0.014 } else { 0.0 }))
@@ -372,7 +377,7 @@ fn Job.plan_skirt(mut j: Job) fails { Bad } {
             low = y
             at = i.to_i32()
             depth = l.num("depth", 0.022)?
-            flare = l.num("flare", 0.22)?
+            flare = l.num("flare", if j.painted { 0.05 } else { 0.22 })?
         }
     }
     if at < 0 { return }
@@ -400,6 +405,7 @@ fn Job.plan_skirt(mut j: Job) fails { Bad } {
 /// Joints a part needs beyond the common ones.
 fn Job.plan(mut j: Job, l: Line) fails { Bad } {
     let b = j.body
+    if j.painted { j.plan_wear(l)? }
     if j.facet && j.plan_gear(l)? { return }
     if l.part == "cloak" {
         let k = j.cloak_of(l)?
@@ -462,6 +468,7 @@ fn Job.build(mut j: Job, l: Line) fails { Bad } {
     let g = j.level
     let p = l.part
     if p == "body" || p == "look" { return }
+    if j.painted && j.wear(l)? { return }
     if j.facet && (j.build_gear(l)? || j.build_facet(l)?) { return }
     if p == "face" {
         let k = Looks {
@@ -471,7 +478,7 @@ fn Job.build(mut j: Job, l: Line) fails { Bad } {
             snout: l.num("snout", 0.0)?, snout_wide: l.num("snout_wide", 0.026)?, pale: j.col(l, "pale", "skin")?, mat: cloth_of(l.word("of", "skin"))?
         }
         j.looks = k.clone()
-        j.sculpt[g].head(b, k, l.word("ears", "yes") == "yes")
+        if j.painted { j.sculpt[g].portrait(b, k, l.word("ears", "yes") == "yes") } else { j.sculpt[g].head(b, k, l.word("ears", "yes") == "yes") }
     } else if p == "hands" { j.sculpt[g].hands(b, cloth_of(l.word("of", "skin"))?, j.col(l, "color", "skin")?, 0.0) } else if p == "arms" { j.sculpt[g].arms(b, cloth_of(l.word("of", "skin"))?, j.col(l, "color", "skin")?, l.num("from", -0.06)?) } else if p == "gloves" {
         let c = j.col(l, "color", "leather")?
         j.sculpt[g].hands(b, LEATHER, c, 0.0022)
