@@ -51,7 +51,7 @@ A shard is a tar file. An episode lies in one shard, its frames in order. Files 
 | `E000123-000456.rgb.png` | 8 bits, sRGB | the picture, without interface |
 | `E000123-000456.labels.npz` | a zip file, for `numpy.load` | the arrays below, one for every label |
 | … `depth` | float16, h x w | metres **along the camera's axis**, not along the ray; `inf` where there is only sky |
-| … `ids` | uint32, h x w | which object: 0 sky, 1 nobody said, others up to 10 all of a kind (2 ground, 3 water, 4 plants, 9 road, 10 cloth), from 256 on single things |
+| … `ids` | uint32, h x w | which object: 0 sky, 1 nobody said, 2 ground, 3 water, 4 plants, 5 to 9 things, people, cars, buildings and road that have one number for all of a kind, 10 cloth, from 256 on single things |
 | … `classes` | uint16, h x w | the number of a class, by name in `classes` of `dataset.json`; 0 nothing, 1 nobody said, from 64 on a game's own |
 | … `normals` | int8, h x w x 3 | direction of the surface in the world, times 127; 0 for sky |
 | … `flow` | float16, h x w x 3 | `x, y`: pixels to where the same spot of the same thing was **in the frame before**, y down. `seen`: 1 when it was to be seen there, else 0 |

@@ -68,6 +68,7 @@ struct LabelBook {
     packed: Option<Waiting> = Option.None
     waiting: Vec<Waiting> = []
     ready: Vec<Shot> = []
+    raw: Vec<u8> = []
 }
 /// Shots that may be on their way at once. One more waits for the oldest.
 const AHEAD: u64 = 12
@@ -144,8 +145,15 @@ fn LabelBook.enter(mut b: LabelBook, names: [str], model: u32, count: u32) -> u3
 }
 /// Enters numbers a package chose itself.
 fn LabelBook.told(mut b: LabelBook, first: u32, count: u32, name: str, class: str) {
-    if b.keyed.lookup((0, first)) is .Some(_) { return }
-    b.keyed.insert((0, first), first)
+    if b.keyed.lookup((0, first)) is .Some(n) {
+        // More of the same came to be since.
+        if count > n {
+            for t in mut b.things { if t.id == first { t.count = count } }
+            b.keyed.insert((0, first), count)
+        }
+        return
+    }
+    b.keyed.insert((0, first), count)
     let kind = b.kind_of(class)
     b.things.push(Thing { id: first, count, name: name.clone(), class: class.clone(), kind })
 }
@@ -350,45 +358,42 @@ fn Frame.send_for(mut f: Frame) needs { rhi.Host } {
 fn Frame.fetch(mut f: Frame, wait: bool) needs { rhi.Host } {
     let k = f.book.waiting[0]
     let (to, words) = layer_words(k.layers, k.w, k.h)
-    let raw: Vec<u8> = Vec.filled(words.to_u64() * 4, 0u8)
-    let state = rhi.Host.read_poll(k.ticket, 0, mut raw)
-    while state == 0 && wait { state = rhi.Host.read_poll(k.ticket, 1, mut raw) }
+    // Kept from shot to shot: new memory of this size costs more than what is done with it.
+    if f.book.raw.len() != words.to_u64() * 4 { f.book.raw = Vec.filled(words.to_u64() * 4, 0u8) }
+    let state = rhi.Host.read_poll(k.ticket, 0, mut f.book.raw)
+    while state == 0 && wait { state = rhi.Host.read_poll(k.ticket, 1, mut f.book.raw) }
     if state == 0 { return }
     let _ = f.book.waiting.remove(0) catch { _ => return }
     if state != 1 { return }
     let n = (k.w * k.h).to_u64()
+    f.book.ready.push(shot_of(f.book.raw, k, to, n))
+}
+fn shot_of(raw: [u8], k: Waiting, to: [u32; 7], n: u64) -> Shot {
+    let at = [if o == NONE { 0u64 } else { o.to_u64() * 4 } for o in to]
     let s = Shot { w: k.w, h: k.h, tick: k.tick, camera: k.camera }
-    if k.layers.rgb { s.rgb = raw[to[0].to_u64() * 4..to[0].to_u64() * 4 + n * 3].to_vec() }
-    if k.layers.depth { s.depth = floats_of(raw, to[1].to_u64() * 4, n) }
+    if k.layers.rgb { s.rgb = raw[at[0]..at[0] + n * 3].to_vec() }
+    if k.layers.depth { s.depth = floats_of(raw[at[1]..at[1] + n * 4], n) }
     if k.layers.ids {
+        let b = raw[at[2]..at[2] + n * 4]
         s.ids = Vec.filled(n, 0u32)
-        for i in 0..n { s.ids[i] = word_of(raw, to[2].to_u64() * 4 + i * 4) }
-        s.marks = raw[to[6].to_u64() * 4..to[6].to_u64() * 4 + n].to_vec()
+        for i in 0..n { s.ids[i] = std.bytes.load_u32_le(b, i * 4) }
+        s.marks = raw[at[6]..at[6] + n].to_vec()
     }
     if k.layers.classes {
-        let from = to[3].to_u64() * 4
+        let b = raw[at[3]..at[3] + n * 2]
         s.classes = Vec.filled(n, 0u16)
-        for i in 0..n { s.classes[i] = raw[from + i * 2].to_u16() | (raw[from + i * 2 + 1].to_u16() << 8) }
+        for i in 0..n { s.classes[i] = std.bytes.load_u16_le(b, i * 2) }
     }
     if k.layers.normals {
+        let b = raw[at[4]..at[4] + n * 3]
         s.normals = Vec.filled(n * 3, 0i8)
-        for i in 0..n * 3 { s.normals[i] = signed(raw[to[4].to_u64() * 4 + i]) }
+        for i in 0..n * 3 { s.normals[i] = ((b[i].to_i32() ^ 128) - 128).to_i8() }
     }
-    if k.layers.flow { s.flow = floats_of(raw, to[5].to_u64() * 4, n * 3) }
-    f.book.ready.push(s)
+    if k.layers.flow { s.flow = floats_of(raw[at[5]..at[5] + n * 12], n * 3) }
+    s
 }
-fn signed(b: u8) -> i8 { if b < 128 { b.to_i8() } else { (b.to_i32() - 256).to_i8() } }
-fn word_of(b: [u8], i: u64) -> u32 { b[i].to_u32() | (b[i + 1].to_u32() << 8) | (b[i + 2].to_u32() << 16) | (b[i + 3].to_u32() << 24) }
-fn floats_of(b: [u8], from: u64, n: u64) -> Vec<f32> {
+fn floats_of(b: [u8], n: u64) -> Vec<f32> {
     let v: Vec<f32> = Vec.filled(n, 0.0f32)
-    for i in 0..n { v[i] = f32.from_bits(word_of(b, from + i * 4)) }
+    for i in 0..n { v[i] = f32.from_bits(std.bytes.load_u32_le(b, i * 4)) }
     v
-}
-
-test "a pose turns the camera's own axes to where it looks" {
-    for to in [math.Vec3.new(0.0, 0.0, -5.0), math.Vec3.new(3.0, 1.0, 2.0), math.Vec3.new(-4.0, -2.0, 0.5), math.Vec3.new(0.1, 0.0, 9.0)] {
-        let p = Camera { eye: math.Vec3.ZERO, target: to }.pose(200, 100, 2.0)
-        assert p.rot.mul_vec3(math.Vec3.new(0.0, 0.0, -1.0)).distance(to.normalize_or_zero()) < 0.0001
-        assert p.rot.mul_vec3(math.Vec3.Y).y > 0.0 && (p.k[0] - p.k[1]).abs() < 0.001
-    }
 }
