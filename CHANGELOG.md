@@ -105,6 +105,7 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - `tools/bones playtest` looks for one goal by random moves for a minute at most, and says when a slow start of the game makes the test long.
 
 ### Fixed
+- The Last Lamps: Escape opens the menu, which it never did; on a gamepad B only heaves to; there is a pause button for fingers; the voyage waits while you are in another window; and the key that chose "Resume" casts nothing off.
 - `ui`: the Escape that opens `pause_screen` no longer closes it in the same frame. Games that set their pause from `Ui.back` could not be paused by keyboard at all.
 - Recipes: the pause menu opened and closed again within the same frame at Escape, so it never showed. It opens by Start and by a touch button as well now; take the recipe again if you copied it.
 - Browsers: Escape in a game that has caught the mouse opens its menu at once. The browser kept that key for itself, gave the mouse back, and the game ran on.
