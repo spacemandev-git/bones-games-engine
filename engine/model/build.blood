@@ -15,6 +15,8 @@ struct Args { no: u32, shape: str, items: Vec<(str, Value)>, used: Vec<bool>, as
 /// Limits that keep a slip such as `repeat i 1000000` from running for hours.
 const MAX_PARTS: u64 = 6000
 const MAX_FACES: u64 = 400000
+const MAX_RUN: u32 = 200000
+const MAX_COPIED: u64 = 5000000
 
 struct Builder {
     kit: Kit = Kit {}
@@ -46,8 +48,17 @@ struct Builder {
     clay_blend: f32 = 0.0
     clay_base: math.Vec3 = math.Vec3 { x: 1.0, y: 1.0, z: 1.0 }
     depth: u32 = 0
+    /// Lines run so far.
+    ran: u32 = 0
+    /// Values copied out of variables so far.
+    copied: u64 = 0
 }
 
+fn Value.size(v: Value) -> u64 {
+    let n: u64 = 1
+    if v is .List { items } { for i in items { n += i.size() } }
+    n
+}
 fn numbers(v: Value) -> Option<Vec<f32>> {
     match v {
         Value.Num { v: x } => .Some([x])
@@ -172,7 +183,7 @@ fn Args.finish(a: Args) fails { Bad } {
         if k.is_empty() { fail fault(a.no, "${a.shape} does not know what to do with ${describe(a.items[i].1)}") }
         let known: Vec<str> = []
         for q in a.asked { if !known.contains(q) { known.push(q.clone()) } }
-        fail fault(a.no, "${a.shape} has no setting `${k}`${meant(k, known)}")
+        fail fault(a.no, "${a.shape} has no setting `${brief(k)}`${meant(k, known)}")
     }
 }
 
@@ -185,7 +196,10 @@ fn Builder.eval(mut b: Builder, e: Expr, no: u32) -> Value fails { Bad } {
             let i = b.vars.len()
             while i > 0 {
                 i -= 1
-                if b.vars[i].0 == v { return b.vars[i].1.clone() }
+                if b.vars[i].0 != v { continue }
+                b.copied += b.vars[i].1.size()
+                if b.copied > MAX_COPIED { fail fault(no, "lists hold more than ${MAX_COPIED} values in all; a list made of itself doubles every time") }
+                return b.vars[i].1.clone()
             }
             if v == "pi" { return .Num { v: std.f32.PI } }
             .Word { v: v.clone() }
@@ -251,12 +265,12 @@ fn Builder.random(mut b: Builder) -> f32 {
     hash3(b.draws.to_i32(), 17, 3, b.seed) * 0.5 + 0.5
 }
 fn Builder.call(mut b: Builder, name: str, v: [Value], no: u32) -> Value fails { Bad } {
-    if name == "at" && v.len() == 2 { if v[0] is .List { items } { if v[1] is .Num { v: i } { if items.len() > 0 { return items[std.f32.rem_euclid(i, items.len().to_f32()).to_u64()].clone() } } } }
+    if name == "at" && v.len() == 2 { if v[0] is .List { items } { if v[1] is .Num { v: i } { if items.len() > 0 { return items[std.num.min(std.f32.rem_euclid(i, items.len().to_f32()).to_u64(), items.len() - 1)].clone() } } } }
     if name == "len" && v.len() == 1 { if v[0] is .List { items } { return .Num { v: items.len().to_f32() } } }
     if name == "if" && v.len() == 3 { if v[0] is .Num { v: c } { return if c != 0.0 { v[1].clone() } else { v[2].clone() } } }
     let known = false
     for f in FUNCTIONS.split(" ") { if f == name { known = true } }
-    if !known { fail fault(no, "there is no function `${name}`${meant(name, FUNCTIONS.split(" "))}") }
+    if !known { fail fault(no, "there is no function `${brief(name)}`${meant(name, FUNCTIONS.split(" "))}") }
     let n: Vec<f32> = []
     for q in v { if q is .Num { v: x } { n.push(x) } else { fail fault(no, "${name}() needs numbers, not ${describe(q)}") } }
     let need: u64 = if name == "rand" { n.len() } else if name == "min" || name == "max" { std.num.max(n.len(), 1) } else if name == "lerp" || name == "clamp" { 3 } else if name == "mod" || name == "at" { 2 } else if name == "if" { 3 } else if name == "noise" { std.num.max(n.len(), 1) } else { 1 }
@@ -311,8 +325,8 @@ fn Builder.named(b: Builder, name: str) -> Vec<u32> {
 fn Builder.missing(b: Builder, name: str, no: u32) -> Bad {
     let known: Vec<str> = []
     for q in b.base { if !q.is_empty() && !known.contains(q) { known.push(q.clone()) } }
-    if known.len() == 0 { return fault(no, "there is no part `${name}` yet; parts must come before the lines that use them") }
-    fault(no, "there is no part `${name}`${meant(name, known)}")
+    if known.len() == 0 { return fault(no, "there is no part `${brief(name)}` yet; parts must come before the lines that use them") }
+    fault(no, "there is no part `${brief(name)}`${meant(name, known)}")
 }
 /// The latest part of that name: inside a loop, the one of this round.
 fn Builder.latest(b: Builder, name: str, no: u32) -> u64 fails { Bad } {
