@@ -30,6 +30,8 @@ let _ = fx.tick()              // once per 60 Hz step, at most 8 a frame
 fx.lights(mut lights)          // before Frame.begin; fx.shake(eye) moves the camera
 fx.upload(); fx.compute(frame, mut cmd, true)
 fx.cast(mut cmd)               // in shadow passes; draw in the opaque pass; draw_late in the late pass
+fx.draw_behind(mut frame, batch, mut cmd)   // late pass, just before batch.draw_late: glass covers the smoke behind it
+fx.draw_under(mut frame, 0.0, mut cmd)      // late pass, just before water.draw_late, with the height of still water
 ```
 
 `set_ground`, `set_floor` give it the ground, `add_surface` a mesh to be born on. `Studio.render` is a complete frame to copy.
@@ -66,6 +68,16 @@ A mistake is answered with its line, what is wrong and what to write. Metres, se
 | explosion | 0.01 | 0.03 | 0.06 | 1.0 | 1.5 | 0.3 |
 | 1,000,000 sparks | 1.1 | 0.6 | 0.35 | 2.2 | 2.5 | 0.4 |
 
+Smoke with glass (`glass_demo`, `TURN=20`, whole late pass in ms, 1920x1080, NVIDIA GB10 with other programs at 80 to 90 % of it; one or two runs each, so read them to a tenth):
+
+| | without the call | with it |
+|---|---|---|
+| smoke, no glass in view; or glass, no smoke | 0.4 | 0.4, nothing is recorded |
+| smoke on both sides of three panes and a ball | 0.67 | 1.10 |
+| smoke over water, `draw_under` | 1.71 | 2.04 |
+
+About 0.2 ms of that is fixed: the depth of the glass, and the picture resolved and blurred again. Only frost, lenses and water need the second part. The rest is sprites going through the GPU twice.
+
 `fit`, with 0 the same and 1 nothing in common, choosing the preset itself, about 430 tries in 2 to 2.5 minutes:
 
 - An explosion with six hidden changes, frame times, camera and empty view given: 0.40 to **0.03**. Speed came back as 0.72 (hidden 0.70), size 0.74 (0.75), hue +197 (+200). This is the easy case: the changes are ones `fit` can make, and the random seed is the same.
@@ -74,6 +86,8 @@ A mistake is answered with its line, what is wrong and what to write. Metres, se
 ## Limits
 
 - 1,048,576 particles, 1024 playing layers. Particles are sorted by 16-bit depth.
+- Particles are parted at the nearest glass only: smoke between two panes is drawn behind both. Glass drawn by `mat.Paint` or `cloth.Drape` does not count, only that of the `gfx.Batch` given.
+- `draw_under` takes the water as flat and as deep as the ground below the particle: bubbles over deep sea fade out with the sea floor, and the far side is not seen from below.
 - `collide scene` uses the depth of the last frame: what the camera does not see is not hit, and it is not repeatable if the camera moves differently.
 - Smoke shadows itself through a coarse 16³ grid per effect (64 effects at once), not other effects, and casts no shadow on the scene. Only mesh particles do.
 - Words are matched by rule, not understood; look at `not understood`.
