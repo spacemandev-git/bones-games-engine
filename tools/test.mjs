@@ -1,6 +1,6 @@
 // tools/test.sh [NAME…] [--changed[=REF]] [--no-gpu] [--jobs=N] [--list] [-v]: every test to run before a commit, side by side in one checkout.
 //   NAME       a package (geo, engine/geo, games/fuzz) or a suite (check, lint, host, net, relay, workgroup, web-host, graft, docs, tools, mcp, library, make, playtest, …); all of
-//              them without one. Only by name: same (one simulation natively and in wasm), threads (several in a browser), native and web (tools/check-all.sh), and `all` for really everything
+//              them without one. Only by name: same (one simulation natively and in wasm), threads (several in a browser), graft-room (a guest gets the host's graft), native and web (tools/check-all.sh), and `all` for really everything
 //   --changed  only what differs from main (or REF), committed or not, and the packages that depend on it
 //   --no-gpu   leaves out what opens a graphics card or a browser          --jobs=N  compilers at once; without it as many as cores and memory allow
 //   --list     says what would run                                         -v        one line for every job, and the slowest tests
@@ -61,6 +61,9 @@ const suites = {
   same: { run: ['tools/same.sh'], of: ['same', 'tools/same.sh'], guess: 60, extra: true },
   // Games on several threads in browsers: the same bits, and every way back to one thread.
   threads: { run: ['sh', '-c', 'for g in same phys_demo; do tools/build-web.sh $g || exit 1; done; node tools/test-threads.mjs && exec node tools/test-web-threads.mjs'], of: ['par', 'engine/rhi/web', 'tools/wasm'], guess: 60, extra: true, card: true, alone: true },
+  // A guest in Chromium without the host's graft: turned away, gets it through the relay, and plays the same bits.
+  'graft-room': { run: ['sh', '-c', `tools/blood build relay.main -o build/relay && tools/blood build start_coop.main -o build/start_coop && BONES_THREADS=0 tools/build-web.sh start_coop && tools/graft.sh build gusty_night &&
+    BONES_GRAFTS=$PWD/build/grafts/gusty_night.graft BONES_ASSETS=$PWD/games/start_coop/assets exec node tools/net-web.mjs start_coop 600 "80 10 2 1"`], of: ['start_coop', 'graft', 'net'], guess: 90, extra: true, card: true },
   native: { run: ['tools/check-all.sh', 'native'], of: [], guess: 200, extra: true, card: true, alone: true },
   web: { run: ['tools/check-all.sh', 'web'], of: [], guess: 201, extra: true, card: true, alone: true }
 }
