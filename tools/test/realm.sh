@@ -1,7 +1,8 @@
 #!/bin/sh
 # tools/test/realm.sh [short|foes|long]: real players against a real world server, both from tools/swarm, on this machine only.
 #   short   300 players who come, go, are cut off and move to other sockets, among hostile ones; under 20 s once it is built
-#   foes    every kind of hostile client in turn, each beside 100 honest players: two minutes
+#   foes    every kind of hostile client in turn, each beside 100 honest players: three minutes (KINDS="replay named" for some of them).
+#           Few connections a second, because Linux remembers each for two minutes and the table is shared with every other program
 #   long    500 players for 30 minutes (MINUTES=n), coming and going among hostile ones; fails when the server's memory keeps growing
 # SERVER_CPUS and BOT_CPUS (as taskset takes them, Linux) keep the players from taking the server's time.
 set -eu
@@ -26,22 +27,25 @@ open() {
 # The server must still be there, and stop when it is told to.
 shut() { kill -TERM $world 2>/dev/null || true; r=0; wait $world || r=$?; world=; [ $r -eq 0 ] || { echo "the server ended with $r"; cat "$dir/world"; exit 1; }; }
 foe() { (on "${BOT_CPUS:-}" "$SWARM" hostile key="$key" port=$port "$@") & crowd="$crowd $!"; }
+# Those attackers that can tell whether they did harm say so when they end.
+calm() { for p in $crowd; do wait "$p" || { echo "an attack did harm"; exit 1; }; done; crowd=; }
 players() { (on "${BOT_CPUS:-}" "$SWARM" bots key="$key" port=$port pid=$world stats="$dir/stats" "$@"); }
 # Honest players must not notice anything: `players` fails when one of them was shown something wrong.
 case "${1:-short}" in
   short)
-    open; foe kind=replay seconds=9 count=6; foe kind=spam seconds=9 count=4 rate=2000; foe kind=begun seconds=9 rate=300; foe kind=breaker seconds=9 count=20; foe kind=claims seconds=9 count=20
-    players players=300 threads=4 settle=3 seconds=6 churn=6 most_mb=250; shut ;;
+    open; foe kind=replay seconds=9 count=6; foe kind=spam seconds=9 count=4 rate=2000; foe kind=begun seconds=9 rate=300; foe kind=breaker seconds=9 count=20 rate=100; foe kind=claims seconds=9 count=20 rate=100
+    players players=300 threads=4 settle=3 seconds=6 churn=6 most_mb=250; calm; shut ;;
   foes)
     turn=0
-    for k in "connects rate=1500" "halfopen count=2000 rate=2000" "slow count=1500 rate=1500" "breaker rate=1500" "claims count=500 rate=1500" "noise rate=50000" "hellos rate=20000" "begun rate=5000 count=500" "replay count=20" "spam count=20 rate=20000" "deaf count=40"; do
+    for k in "connects rate=500" "halfopen count=1200 rate=1200" "slow count=1200 rate=600" "breaker rate=300" "claims count=300 rate=300" "noise rate=50000" "hellos rate=20000" "begun rate=5000 count=500" "replay count=20" "spam count=20 rate=20000" "deaf count=40" "named count=4 rate=5000" "pointed count=20"; do
+      case " ${KINDS:-${k%% *}} " in *" ${k%% *} "*) ;; *) continue ;; esac
       turn=$((turn + 1)); crowd=; open; echo "== $k"
       # shellcheck disable=SC2086
-      foe seconds=9 kind=$k; players players=100 threads=2 settle=3 seconds=6 churn=5 most_mb=400; shut
+      foe seconds=9 kind=$k; players players=100 threads=2 settle=3 seconds=6 churn=5 most_mb=400; calm; shut
     done ;;
   long)
     s=$((${MINUTES:-30} * 60)); open
-    foe kind=replay seconds=$s count=6; foe kind=spam seconds=$s count=4 rate=2000; foe kind=begun seconds=$s rate=300; foe kind=breaker seconds=$s count=20; foe kind=claims seconds=$s count=20; foe kind=slow seconds=$s count=200; foe kind=deaf seconds=$s count=20
-    players players=500 threads=4 seconds=$s churn=3 most_mb=600 watch=60; shut ;;
+    foe kind=replay seconds=$s count=6; foe kind=spam seconds=$s count=4 rate=2000; foe kind=begun seconds=$s rate=300; foe kind=breaker seconds=$s count=20 rate=40; foe kind=claims seconds=$s count=20 rate=40; foe kind=slow seconds=$s count=200; foe kind=deaf seconds=$s count=20
+    players players=500 threads=4 seconds=$s churn=3 most_mb=600 watch=60; calm; shut ;;
   *) sed -n '2,6p' "$0"; exit 2 ;;
 esac
