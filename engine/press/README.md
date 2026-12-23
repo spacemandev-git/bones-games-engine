@@ -38,14 +38,14 @@ ASTC 6x6 is smaller still, but WebGPU wants sides that are multiples of 6, which
 
 ## Numbers
 
-Measured on an integrated graphics card with 20 processor cores, both busy with other work (load 20 to 70), so times are the least of 2 to 8 runs, with the
+Measured on an integrated graphics card with 20 processor cores, both busy with other work (load 20 to 105), so times are the least of 2 to 13 runs, with the
 median behind it. "Before" is the engine without this package. ASTC saves the same as BC7, to the byte.
 
 | Demo | Texture memory at 1920x1080 before, off, on | First frame before, off, on, in s | Scene on the card at 960x540, in ms | Picture on against off |
 | --- | --- | --- | --- | --- |
 | `show_neon` | 325, 325, 325 MB | 8.2 (8.5), 5.8 (8.9), 8.6 (9.7) | 1.15, 1.27, 1.21 | the same |
 | `show_ruins` | 444, 444, 371 MB | 3.3 (12.5), 6.2 (8.5), 2.7 (9.4) | 1.33, 1.33, 1.34 | 51.7 dB, ASTC 51.4 |
-| `show_jungle` | 756, 756, 404 MB | 2.8 (4.2), 2.8 (3.7), 1.6 (6.9) until built | 0.79, 0.79, 0.73 | 36 to 38 dB, ASTC 35 to 37 |
+| `show_jungle` | 756, 756, 404 MB | 2.8 (4.2), 1.7 (3.0), 1.6 (4.4) until built | 0.79, 0.79, 0.73 | 36 to 38 dB, ASTC 35 to 37 |
 | `town_demo` | 308, 308, 288 MB | 1.3 (4.9), 3.0 (4.5), 1.6 (3.5) | 0.98, 0.99, 0.97 | 50.9 dB, ASTC 50.3 |
 | `mat_demo` | 735, 735, 395 MB | 1.0 (7.2), 1.1 (7.0), 1.2 (7.5) | 1.31, 1.31, 1.29 | 43.3 dB, ASTC 41.7 |
 | `start_third` | 406, 406, 406 MB | 7.6 (8.9), 9.8 (11.7), 11.5 (13.7) | 1.64, 1.64, 1.65 | the same |
@@ -63,7 +63,8 @@ Closeness over the 66 materials of `mat` at 256 texels a side, in decibels, `Eff
 
 Eight squares of 1024 with all mips take 30 ms or less in BC7, 80 in ASTC, 5 in BC5 or BC1. Compiling the encoder takes 0.1 s, on a busy computer up to 0.7.
 
-**It is off by default**, because of that compiling and because under load the jungle took longer to build. Turn it on wherever textures count, on phones above all:
+**It is off by default**, because of that compiling and because a start then waits for the card: the jungle's own steps take as long as
+before, but its loading screen stood 0.2 to 0.5 s longer on a card that was busy with other work. Turn it on wherever textures count, on phones above all:
 no difference was found by eye, and a frame costs the same.
 
 ## How it is known to be right
