@@ -349,7 +349,7 @@ The largest that is seen: when the keeper gets up from the back, a whole thigh l
 The same shows less on the courier, the ferryman, the ranger, the smith, the giant and the knight; on the middle level most of it lies within the old limits, so only the list for near the camera names it.
 The largest that is not seen: when the giant stands up from a seat, the belt lies up to 11 cm inside the kilt, hidden in the lap.
 Others that are seen: when the knight falls on the back, the breastplate comes 3 cm through the cloak, over a patch of 45 square centimetres; a boot of the witch comes through the hem of the robe in getting up; the heels of the keeper come through the hem of the coat in a run that turns.
-One is seen that no test measures yet: in the first steps from standing, a boot of the first elder comes through the back of the long skirt.
+One is seen that no test measures yet: in the first steps from standing, a boot of the first townswoman comes 2.6 cm through the back of the long skirt.
 
 Cloth is measured on the middle level and, as "near the camera", on the nearest. `shoulder_tests` looks at plates, fur, vest, coat and cape on the shoulders as built, standing and with raised arms, and
 forgives nothing that is inside the layer below already in the bind pose, as `Probe` does. What is worn over something else counts in `drape_tests`; `pierce_tests` adds up the steel that lies outside the cloth meant to cover it.
