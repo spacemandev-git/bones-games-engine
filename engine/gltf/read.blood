@@ -16,9 +16,9 @@ pub struct Options {
 /// A model, plus what was left out or changed on the way in.
 pub struct Import { pub model: geo.Model, pub warnings: Vec<str> }
 
-const KNOWN: [str; 15] = [
+const KNOWN: [str; 16] = [
     "KHR_materials_clearcoat", "KHR_materials_transmission", "KHR_materials_sheen", "KHR_materials_ior", "KHR_materials_emissive_strength", "KHR_materials_unlit",
-    "KHR_materials_diffuse_transmission", "KHR_materials_volume", "KHR_materials_specular", "KHR_texture_transform", "KHR_mesh_quantization", "KHR_lights_punctual", "EXT_texture_webp", "KHR_materials_variants", "MSFT_lod",
+    "KHR_materials_diffuse_transmission", "KHR_materials_volume", "KHR_materials_specular", "KHR_texture_transform", "KHR_mesh_quantization", "KHR_lights_punctual", "EXT_texture_webp", "KHR_texture_basisu", "KHR_materials_variants", "MSFT_lod",
 ]
 
 /// Reads a `.glb` or `.gltf`. Any input is safe: broken files give an `Error`, never a trap.
@@ -78,12 +78,27 @@ fn Reader.load_buffers(mut r: Reader, files: [File], bin: [u8]) fails { Error } 
     }
 }
 
+fn is_ktx(b: [u8]) -> bool { b.len() >= 80 && ktx_word(b, 0) == 0x58544bab && ktx_word(b, 4) == 0xbb303220 }
+fn ktx_word(b: [u8], at: u64) -> u32 { std.bytes.load_u32_le(b, at) }
+/// Why a KTX2 file cannot go to a graphics card as it is, or "". The blocks themselves are looked at when they get there.
+fn ktx_trouble(b: [u8]) -> str {
+    let how = ktx_word(b, 44)
+    if how != 0 || ktx_word(b, 12) == 0 {
+        let name = match how { 0 => "Basis Universal (UASTC)", 1 => "Basis Universal (ETC1S)", 2 => "Zstandard", _ => "a scheme of its own" }
+        return "is a KTX2 file packed with $name, which is not unpacked here; make it again with plain BC7, ASTC or ETC2 blocks (`tools/assets.sh texture IN OUT bc`) or as PNG"
+    }
+    let (w, h) = (ktx_word(b, 20), ktx_word(b, 24))
+    if w == 0 || h == 0 || w > 16384 || h > 16384 || ktx_word(b, 28) != 0 || ktx_word(b, 32) > 1 || ktx_word(b, 36) != 1 { return "is a KTX2 file that is no single flat picture" }
+    ""
+}
 /// Decoded pictures and the textures already made from them.
 priv struct Art {
     files: Vec<File>
     rate: f32
     textures: bool
     pictures: Vec<image.Image> = []
+    /// For each picture its KTX2 file, or nothing. Such a picture has no pixels.
+    files_of: Vec<Vec<u8>> = []
     picture_of: Map<u64, i64> = Map.new()
     made: Map<str, i32> = Map.new()
 }
@@ -110,8 +125,19 @@ fn Reader.picture(mut r: Reader, mut art: Art, i: u64) -> Option<u64> fails { Er
         r.charge(art.files[f].bytes.len())?
         data = art.files[f].bytes.clone()
     }
+    if is_ktx(data) {
+        let why = ktx_trouble(data)
+        if !why.is_empty() {
+            r.warn("image $i $why")
+            return .None
+        }
+        art.pictures.push(image.Image { w: ktx_word(data, 20), h: ktx_word(data, 24), pixels: [] })
+        art.files_of.push(data)
+        art.picture_of.insert(i, art.pictures.len().to_i64() - 1)
+        return .Some(art.pictures.len() - 1)
+    }
     let .Some(head) = (try image.inspect(data, image.Caps {})).ok() else {
-        r.warn("image $i is not a PNG, JPEG or WebP that can be read")
+        r.warn("image $i is not a PNG, JPEG, WebP or KTX2 that can be read")
         return .None
     }
     r.charge(head.w.to_u64() * head.h.to_u64() * 4)?
@@ -120,6 +146,7 @@ fn Reader.picture(mut r: Reader, mut art: Art, i: u64) -> Option<u64> fails { Er
         return .None
     }
     art.pictures.push(pic)
+    art.files_of.push([])
     let k = art.pictures.len() - 1
     art.picture_of.insert(i, k.to_i64())
     .Some(k)
@@ -128,6 +155,19 @@ fn Reader.picture(mut r: Reader, mut art: Art, i: u64) -> Option<u64> fails { Er
 fn Reader.texture(mut r: Reader, mut art: Art, info: Option<u64>) -> Option<u64> fails { Error } {
     let .Some(t) = info else { return .None }
     let .Some(tex) = item(r.root, "textures", t) else { fail Error { message: "texture $t does not exist" } }
+    // KTX2 comes first; a file made well has a PNG beside it for whoever cannot read that.
+    let ready: Option<u64> = if extension(tex, "KHR_texture_basisu") is .Some(k) { index(k, "source")? } else { .None }
+    let plain = index(tex, "source")?
+    if ready is .Some(s) {
+        let got = r.picture(mut art, s)?
+        let .Some(p) = plain else { return got }
+        if got is .Some(g) {
+            let .Some(q) = r.picture(mut art, p)? else { return got }
+            if art.pictures[g].pixels.is_empty() && q != g { art.files_of[q] = art.files_of[g].clone() }
+            return .Some(q)
+        }
+    }
+    let .Some(tex) = item(r.root, "textures", t) else { return .None }
     let source = if extension(tex, "EXT_texture_webp") is .Some(w) { index(w, "source")? } else { index(tex, "source")? }
     let .Some(s) = source else {
         r.warn("texture $t has no image Bones can read")
@@ -135,8 +175,8 @@ fn Reader.texture(mut r: Reader, mut art: Art, info: Option<u64>) -> Option<u64>
     }
     r.picture(mut art, s)?
 }
-fn Reader.make(mut r: Reader, mut m: geo.Model, mut art: Art, key: str, move pic: image.Image, srgb: bool) -> i32 {
-    m.textures.push(geo.Image { w: pic.w, h: pic.h, srgb, pixels: move pic.pixels })
+fn Reader.make(mut r: Reader, mut m: geo.Model, mut art: Art, key: str, move pic: image.Image, srgb: bool, move ktx: Vec<u8>) -> i32 {
+    m.textures.push(geo.Image { w: pic.w, h: pic.h, srgb, pixels: move pic.pixels, ktx })
     let t = (m.textures.len() - 1).to_i32()
     art.made.insert(key.clone(), t)
     t
@@ -145,17 +185,22 @@ fn Reader.color_texture(mut r: Reader, mut m: geo.Model, mut art: Art, info: Opt
     let .Some(p) = r.texture(mut art, info)? else { return -1 }
     let key = "colour $p"
     if art.made.lookup(key) is .Some(t) { return t }
-    r.charge(art.pictures[p].pixels.len())?
-    r.make(mut m, mut art, key, art.pictures[p].clone(), true)
+    r.charge(art.pictures[p].pixels.len() + art.files_of[p].len())?
+    r.make(mut m, mut art, key, art.pictures[p].clone(), true, art.files_of[p].clone())
 }
+/// Whether the pixels are only a small copy of the KTX2 file, or not there at all.
+fn stands_in(pic: image.Image, ktx: [u8]) -> bool { ktx.len() > 0 && (pic.pixels.is_empty() || pic.w < ktx_word(ktx, 20)) }
 /// A normal map with its strength baked in.
 fn Reader.normal_texture(mut r: Reader, mut m: geo.Model, mut art: Art, info: Option<u64>, scale: f32) -> i32 fails { Error } {
     let .Some(p) = r.texture(mut art, info)? else { return -1 }
     let key = "normal $p $scale"
     if art.made.lookup(key) is .Some(t) { return t }
-    r.charge(art.pictures[p].pixels.len())?
+    r.charge(art.pictures[p].pixels.len() + art.files_of[p].len())?
     let pic = art.pictures[p].clone()
-    if scale != 1.0 {
+    let ktx = art.files_of[p].clone()
+    if scale != 1.0 && stands_in(pic, ktx) { r.warn("a normal map in KTX2 keeps its own strength; $scale was left out") }
+    if scale != 1.0 && !stands_in(pic, ktx) {
+        ktx = []
         for i in 0..pic.pixels.len() / 4 {
             let n = math.Vec3.new((pic.pixels[i * 4].to_f32() / 127.5 - 1.0) * scale, (pic.pixels[i * 4 + 1].to_f32() / 127.5 - 1.0) * scale, pic.pixels[i * 4 + 2].to_f32() / 127.5 - 1.0).normalize_or_zero()
             pic.pixels[i * 4] = byte(n.x * 0.5 + 0.5)
@@ -163,7 +208,7 @@ fn Reader.normal_texture(mut r: Reader, mut m: geo.Model, mut art: Art, info: Op
             pic.pixels[i * 4 + 2] = byte(n.z * 0.5 + 0.5)
         }
     }
-    r.make(mut m, mut art, key, move pic, false)
+    r.make(mut m, mut art, key, move pic, false, move ktx)
 }
 /// 0..1 to 0..255, rounded.
 priv fn byte(f: f32) -> u8 { (std.f32.clamp(f, 0.0, 1.0) * 255.0 + 0.5).to_u8() }
@@ -174,14 +219,23 @@ fn Reader.orm_texture(mut r: Reader, mut m: geo.Model, mut art: Art, occlusion: 
     let .Some(main) = (if b is .Some(_) { b } else { a }) else { return -1 }
     let key = "orm ${a ?? 999999} $strength ${b ?? 999999}"
     if art.made.lookup(key) is .Some(t) { return t }
-    r.charge(art.pictures[main].pixels.len())?
+    r.charge(art.pictures[main].pixels.len() + art.files_of[main].len())?
     let pic = art.pictures[main].clone()
+    if pic.pixels.is_empty() {
+        if a is .Some(k) && k != main { r.warn("occlusion beside roughness in KTX2 was left out; put both into one picture, occlusion in red") }
+        return r.make(mut m, mut art, key, move pic, false, art.files_of[main].clone())
+    }
+    // The blocks stay true only where nothing below changes a number.
+    let same = strength == 1.0 && a is .Some(x) && b is .Some(y) && x == y
+    let ktx = if same || stands_in(pic, art.files_of[main]) { art.files_of[main].clone() } else { [] }
+    if !same && ktx.len() > 0 { r.warn("a KTX2 file of roughness and metal is taken with occlusion in red, at full strength") }
+    let shade: Option<u64> = if a is .Some(k) && !art.pictures[k].pixels.is_empty() { a } else { .None }
     let (w, h) = (pic.w.to_u64(), pic.h.to_u64())
     for y in 0..h {
         for x in 0..w {
             let o = (y * w + x) * 4
             let ao: u8 = 255
-            if a is .Some(k) {
+            if shade is .Some(k) {
                 let (aw, ah) = (art.pictures[k].w.to_u64(), art.pictures[k].h.to_u64())
                 let v = art.pictures[k].pixels[(y * ah / h * aw + x * aw / w) * 4]
                 ao = byte(1.0 + strength * (v.to_f32() / 255.0 - 1.0))
@@ -194,7 +248,7 @@ fn Reader.orm_texture(mut r: Reader, mut m: geo.Model, mut art: Art, occlusion: 
             pic.pixels[o + 3] = 255
         }
     }
-    r.make(mut m, mut art, key, move pic, false)
+    r.make(mut m, mut art, key, move pic, false, move ktx)
 }
 
 fn Reader.materials(mut r: Reader, mut m: geo.Model, mut art: Art) fails { Error } {

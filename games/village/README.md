@@ -31,7 +31,7 @@ replayed. `Live` holds physics (phys) and paths (nav), and is always built again
 
 Edit `assets/village.scene` while the game runs: things move at once and the story goes on. `EDIT=1` allows it on the web.
 
-Settings, in the environment or the page's address: `QUALITY=low|medium|high`, `LANG_=de`, `BOT=1` plays by itself, `FAST=n` runs
+Settings, in the environment or the page's address: `QUALITY=low|medium|high`, `LANG_=de`, `TOUCH=1` shows the stick and the buttons before the first touch, `BOT=1` plays by itself, `FAST=n` runs
 n ticks a frame, `SKIP=n` starts n seconds in (-1: at the film), `REEL=n` keeps a picture every n seconds, `SCREENS=1` checks and
 films every screen in both languages at nine sizes, `HEAR=1` measures the sound of an evening, `TYPE=file` writes the bot's
 evening down as keys for the playtester, `DRY=places` lists what stands where.
@@ -52,7 +52,8 @@ evening down as keys for the playtester, `DRY=places` lists what stands where.
 | high | 7.7-12.8 | 3.5-7.3 | 2.9-8.3 | 0.3-2.6 | 0.2-0.6 | 1.5-3.5 | 0.7-2.1 | 3.0-8.4 |
 
   Passes overlap on this GPU, so slots add up to more than the frame. Slot 4, the ground's own shadow, takes about 2 ms when the sun has moved.
-- In a window the picture's size follows the load to stay near 13 ms. Low draws at 0.6 of the size, medium at 0.8.
+  Measured when low drew at 0.6 of the size and medium at 0.8.
+- In a window the picture's size follows the load to stay near 13 ms. Low and medium draw at 0.9 of the size at most.
 - CPU on arm64: a tick 0.56 ms, drawing 2.7 ms. Loading takes 2 to 3 s, in a browser 5 to 6 s.
 - Browser: 6.0 MB of wasm, 0 GPU errors, 50 frames a second in low (it starts there), 28 in medium, on a busy machine.
 - Town 1.07 million triangles; about 1,250 draws a frame in low, 2,150 in high.

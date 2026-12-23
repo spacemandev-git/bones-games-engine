@@ -1,0 +1,114 @@
+namespace kit
+
+/// Decals of a game: pictures by name, marks made in play, and what feet and wheels leave. Nothing is laid unless a game asks.
+struct Ink { name: str, ink: gfx.Decal }
+/// Marks of `Kit.mark`, footprints and tyre marks kept at once; the oldest fade.
+const MARKS: u32 = 300
+const PRINTS: u32 = 300
+const RUTS: u32 = 600
+struct Inks {
+    all: Vec<Ink> = []
+    baker: Vec<mat.Baker> = []
+    marks: Option<u32> = Option.None
+    prints: Option<u32> = Option.None
+}
+
+/// Makes a decal from the text of a recipe such as those of `library/decals`, for `mark`, `Hero.track` and `Ride.track`. A scene does the same
+/// with `decal name=hit file=bullet_hole.mat lay=no`.
+pub fn Kit.add_decal(mut k: Kit, name: str, recipe: str) needs { rhi.Host, rhi.Plat } { let _ = k.ink(name, recipe, "", 512) }
+/// The same with fields of the recipe set, as `digit=3 worn=0.5`.
+fn Kit.ink(mut k: Kit, name: str, recipe: str, with: str, side: u32) -> Option<gfx.Decal> needs { rhi.Host, rhi.Plat } {
+    for i in k.inks.all { if i.name == name { return .Some(i.ink) } }
+    let sets: Vec<mat.Set> = []
+    for w in with.split(" ") {
+        let part = w.split("=")
+        if part.len() == 2 { sets.push(mat.Set { name: part[0].clone(), value: (std.num.parse_f64(part[1]) ?? 0.0).to_f32() }) }
+    }
+    let p = mat.compile(recipe, sets, 1) catch { b => {
+        app.log("decal $name: ${b.text()}")
+        return .None
+    } }
+    if k.inks.baker.is_empty() { k.inks.baker.push(mat.Baker.new()) }
+    let ink = k.inks.baker[0].decal(mut k.frame, p, side)
+    k.inks.all.push(Ink { name: name.clone(), ink })
+    .Some(ink)
+}
+/// A decal the game has learned, to lay with `k.frame.decals.add(gfx.Decal { at, facing, ..it })`.
+pub fn Kit.decal(k: Kit, name: str) -> Option<gfx.Decal> {
+    for i in k.inks.all { if i.name == name { return .Some(i.ink) } }
+    .None
+}
+/// Leaves a mark of something that happened: a hit, a splash. `facing` is the normal of what was hit, `turn` in radians. The last 300 stay.
+/// Unknown names do nothing.
+pub fn Kit.mark(mut k: Kit, name: str, at: math.Vec3, facing: math.Vec3, turn: f32) {
+    let .Some(d) = k.decal(name) else { return }
+    let ring = k.inks.marks ?? k.frame.decals.ring(MARKS)
+    k.inks.marks = .Some(ring)
+    let _ = k.frame.decals.mark(ring, gfx.Decal { at, facing, turn, ..d })
+}
+
+/// How well a ground keeps a footprint.
+fn takes_print(ground: u32) -> f32 {
+    match ground { geo.SNOW => 1.0, geo.MUD => 1.0, geo.SAND => 0.9, geo.DIRT => 0.9, geo.GRASS => 0.85, geo.GRAVEL => 0.5, geo.WATER => 0.0, geo.ICE => 0.0, _ => 0.4 }
+}
+/// Leaves a print of the decal `name`, such as `footprint`, wherever a foot has just come down. Call it after every `step`; the ground says how
+/// clear it is. Unknown names do nothing.
+pub fn Hero.track(mut h: Hero, mut k: Kit, name: str) {
+    let now = if h.body.grounded { h.walker.contacts } else { 0u8 }
+    let fresh = now & ~h.trod
+    h.trod = now
+    if fresh == 0 || !h.body.grounded { return }
+    let .Some(d) = k.decal(name) else { return }
+    let ring = k.inks.prints ?? k.frame.decals.ring(PRINTS)
+    k.inks.prints = .Some(ring)
+    let clear = takes_print(h.body.ground_kind)
+    let place = math.Mat4.from_rotation_translation(math.Quat.from_rotation_y(h.yaw), h.body.pos)
+    for (bit, right, side) in [(1u8, 0u32, 1.0f32), (2u8, anim.RIGHT, -1.0f32)] {
+        let i = if h.look.rig.of(anim.TOE + right) >= 0 { h.look.rig.of(anim.TOE + right) } else { h.look.rig.of(anim.FOOT + right) }
+        if fresh & bit == 0 || i < 0 || clear <= 0.0 { continue }
+        // The ball of the foot is under the toe joint, a third of the way down the print.
+        let toe = place.transform_point3(h.look.world[i.to_u64()].p)
+        let at = toe.sub(seq.heading(h.yaw, 0.0).scale(d.size.y * 0.14))
+        let y = h.body.pos.y - (at.x - h.body.pos.x) * h.body.ground_nrm.x / h.body.ground_nrm.y.max(0.3) - (at.z - h.body.pos.z) * h.body.ground_nrm.z / h.body.ground_nrm.y.max(0.3)
+        let _ = k.frame.decals.mark(ring, gfx.Decal { at: math.Vec3.new(at.x, y, at.z), facing: h.body.ground_nrm, turn: h.yaw, size: math.Vec2 { x: d.size.x * side, y: d.size.y }, deep: 0.2, strength: clear, ..d })
+    }
+}
+/// Leaves tyre marks of the decal `name`, such as `tyre_track`: skids on a road, ruts on loose ground. Call it after every `step`.
+/// Unknown names do nothing.
+pub fn Ride.track(mut r: Ride, mut k: Kit, name: str) {
+    if r.tread.is_empty() {
+        let .Some(d) = k.decal(name) else { return }
+        r.tread.push(vehicle.Tread.new(mut k.frame.decals, d, RUTS, r.car.wheels.len().to_u32()))
+    }
+    for i in 0..r.car.wheels.len() { r.tread[0].add(mut k.frame.decals, i.to_u32(), r.car.wheels[i], r.car.specs[i].width, r.body, r.car.desc.surfaces) }
+}
+
+/// The decal a block of a scene names, made once for all blocks that ask for the same. Pictures (.png) are taken as they are.
+fn Level.ink(l: Level, mut k: Kit, b: scene.Block) -> Option<gfx.Decal> needs { rhi.Host, rhi.Plat } {
+    let s = l.schemas
+    let (file, with, side) = (b.raw("file").to_owned(), b.raw("with").to_owned(), s.num(b, "grain").to_u32_sat())
+    let name = if b.has("name") { b.raw("name").to_owned() } else if with.is_empty() && side == 512 { file.replace(".mat", "").replace(".png", "") } else { "$file $with $side" }
+    if k.decal(name) is .Some(d) { return .Some(d) }
+    if file.is_empty() { return .None }
+    if !file.ends_with(".png") { return k.ink(name, l.text_of(file), with, side) }
+    let m = image.decode(l.bytes(file), image.Caps {}) catch { _ => {
+        app.log("level: decal $file cannot be read")
+        return .None
+    } }
+    let (w, h) = (m.w, m.h)
+    let d = gfx.Decal { picture: k.frame.decals.picture([geo.Image { w, h, pixels: m.pixels }], side), size: math.Vec2 { x: 1.0, y: h.to_f32() / std.num.max(w, 1).to_f32() } }
+    k.inks.all.push(Ink { name, ink: d })
+    .Some(d)
+}
+/// Lays what a `decal` block asks for, in the space of its entity.
+fn Level.lay(l: Level, mut k: Kit, mut t: Thing, b: scene.Block, at: math.Mat4) needs { rhi.Host, rhi.Plat } {
+    let s = l.schemas
+    let .Some(d) = l.ink(mut k, b) else { return }
+    if !s.yes(b, "lay") { return }
+    let (wide, deep) = (s.num(b, "size"), s.num(b, "deep"))
+    let size = if wide > 0.0 { d.size.scale(wide / d.size.x) } else { d.size }
+    let facing = if s.value(b, "lies") == "front" { math.Vec3.NEG_Z } else { math.Vec3.Y }
+    let id = k.frame.decals.add(gfx.Decal { at: s.vec(b, "offset"), facing, turn: s.num(b, "turn") * std.f32.PI / 180.0, size, deep: if deep > 0.0 { deep } else { d.deep }, tint: s.color(b, "color"), strength: s.num(b, "strength"), order: s.num(b, "order").to_i32(), ..d })
+    k.frame.decals.carry(id, at)
+    t.decals.push(id)
+}

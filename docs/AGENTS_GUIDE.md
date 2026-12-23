@@ -20,6 +20,7 @@ bones sheet sheep_run --orbit 6              or --times 0.5,1,2,4: motion and sh
 bones playtest sheep_run                     plays to the goals, reports bugs with picture and replay
 bones profile sheep_run --save               worst offender; later runs compare with the saved one
 bones screenshot sheep_run --web             the browser build must look the same: bones compare A.png B.png
+bones graft new my_first start_top           a graft: a mod for a finished game (docs/GRAFTS.md)
 bones preflight sheep_run                    everything at once before others play it: code, scenes, assets, sounds, both builds, every screen at five sizes, weight
 ```
 Look at every picture critically: a picture that merely renders is not finished. Fix one thing, repeat.
@@ -30,7 +31,7 @@ report; `--save FILE` keeps the result. `bones guide TOPIC` shows each loop.
 **Keep it open** to poke at it: `bones run GAME` starts headless and paused; then `play "…"`, `time step 60`, `state`, `set "jump speed" 8`, `call restart`,
 `look --camera 8,5,8,0,1,0`, `log`, `stop`. `run GAME --window` shows it to a person in real time; the same commands work on it.
 
-**Before you make a thing, look whether it exists.** `library/` holds ready models, materials, effects and sounds, all small text you may change:
+**Before you make a thing, look whether it exists.** `library/` holds ready models, materials, decals, effects and sounds, all small text you may change:
 ```
 bones assets search something to sit on      plain words; "rain sound", "wall texture" keep to one kind
 bones assets show crate                      size, triangles, picture, and how to use it

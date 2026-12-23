@@ -1,0 +1,158 @@
+namespace blocks
+
+/// What a family of graphics cards has. A game ships one file for each it wants to reach; `press.family` says which one the card at hand takes.
+@derive(Copy, Eq) pub enum Family {
+    /// Windows, Linux and Macs.
+    Bc
+    /// Apple devices and phones since about 2015.
+    Astc
+    /// Older phones.
+    Etc2
+}
+/// The word for a family in file names: "bc", "astc" or "etc2", as `press.family` gives it.
+pub fn Family.name(f: Family) -> str { match f { .Bc => "bc", .Astc => "astc", .Etc2 => "etc2" } }
+/// The format of a family for a kind of texture. ASTC is 4x4, the only size that divides pictures of 256, 512 or 1024 and is fine enough for thin bright lines.
+pub fn Family.format(f: Family, kind: Kind) -> Format {
+    match f {
+        .Astc => .Astc4x4
+        .Etc2 => match kind { .Color | .Data => .Etc2Rgb, .ColorAlpha => .Etc2Rgba, .Normal => .EacRg11, .Mask => .EacR11 }
+        .Bc => match kind { .Color | .ColorAlpha | .Data => .Bc7, .Normal => .Bc5, .Mask => .Bc4 }
+    }
+}
+/// Encodes into a given format. BC6H takes light, not bytes: see `encode_bc6h`.
+pub fn encode(pixels: [u8], w: u64, h: u64, format: Format, kind: Kind, effort: Effort) -> Blocks needs { std.tasks.Tasks } fails { Bad } {
+    match format {
+        .Bc1 => encode_bc1(pixels, w, h, kind, effort)?, .Bc3 => encode_bc3(pixels, w, h, kind, effort)?, .Bc4 => encode_bc4(pixels, w, h, effort)?, .Bc5 => encode_bc5(pixels, w, h, effort)?, .Bc7 => encode_bc7(pixels, w, h, kind, effort)?
+        .Bc6h => fail Bad { message: "BC6H holds light, not 8-bit pictures: use encode_bc6h" }
+        .Astc4x4 => encode_astc(pixels, w, h, 4, kind, effort)?, .Astc6x6 => encode_astc(pixels, w, h, 6, kind, effort)?, .Astc8x8 => encode_astc(pixels, w, h, 8, kind, effort)?
+        _ => encode_etc2(pixels, w, h, kind, effort)?
+    }
+}
+
+/// A picture made ready for the graphics card.
+pub struct Cooked {
+    pub texture: Ktx
+    /// How close the largest level comes to the picture, in decibels over the channels its kind uses. 40 is hard to tell apart, below 32 shows.
+    pub closeness: f32
+}
+/// Makes a whole texture out of RGBA: sides rounded up to whole blocks, as WebGPU wants them, and every smaller level down to one pixel.
+/// Colours shrink in linear light, those with opacity by how much of each pixel there is, and cut-outs keep their share; normals stay one long.
+pub fn cook(pixels: [u8], w: u64, h: u64, format: Format, kind: Kind, effort: Effort) -> Cooked needs { std.tasks.Tasks } fails { Bad } {
+    check(pixels, w, h)?
+    let n = format.side()
+    let (cw, ch) = ((w + n - 1) / n * n, (h + n - 1) / n * n)
+    let lin: Vec<f32> = [to_linear(i.to_f32() / 255.0) for i in 0..256u32]
+    let now: Vec<f32> = Vec.with_capacity(cw * ch * 4)
+    for y in 0..ch { for x in 0..cw {
+        if cw == w && ch == h {
+            for c in 0..4u64 {
+                let v = pixels[(y * w + x) * 4 + c]
+                now.push(if c < 3 && kind.srgb() { lin[v.to_u64()] } else { v.to_f32() / 255.0 })
+            }
+        } else {
+            let (u, v) = (std.f32.max((x.to_f32() + 0.5) * w.to_f32() / cw.to_f32() - 0.5, 0.0), std.f32.max((y.to_f32() + 0.5) * h.to_f32() / ch.to_f32() - 0.5, 0.0))
+            let (x0, y0) = (std.num.min(u.to_u64(), w - 1), std.num.min(v.to_u64(), h - 1))
+            let (x1, y1) = (std.num.min(x0 + 1, w - 1), std.num.min(y0 + 1, h - 1))
+            let (fx, fy) = (std.f32.clamp(u - x0.to_f32(), 0.0, 1.0), std.f32.clamp(v - y0.to_f32(), 0.0, 1.0))
+            for c in 0..4u64 {
+                let sum: f32 = 0.0
+                for (px, py, part) in [(x0, y0, (1.0 - fx) * (1.0 - fy)), (x1, y0, fx * (1.0 - fy)), (x0, y1, (1.0 - fx) * fy), (x1, y1, fx * fy)] {
+                    let b = pixels[(py * w + px) * 4 + c]
+                    sum += part * (if c < 3 && kind.srgb() { lin[b.to_u64()] } else { b.to_f32() / 255.0 })
+                }
+                now.push(sum)
+            }
+        }
+    } }
+    let (levels, lw, lh): (Vec<Blocks>, u64, u64) = ([], cw, ch)
+    let closeness: f32 = 0.0
+    loop {
+        let bytes = if levels.len() == 0 && cw == w && ch == h { pixels.to_vec() } else { to_bytes(now, kind.srgb()) }
+        let b = encode(bytes, lw, lh, format, kind, effort)?
+        if levels.len() == 0 { closeness = nearness(bytes, b.decode()?, format, kind) }
+        levels.push(b)
+        if lw == 1 && lh == 1 { break }
+        let (nw, nh) = (std.num.max(lw / 2, 1), std.num.max(lh / 2, 1))
+        now = halved(now, lw, lh, nw, nh, kind)
+        lw = nw
+        lh = nh
+    }
+    let t = Ktx.new(move levels)?
+    t.y_in_alpha = kind is .Normal && format.normal_y_in_alpha()
+    Cooked { texture: t, closeness }
+}
+fn to_linear(v: f32) -> f32 { if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).pow(2.4) } }
+fn to_bytes(v: [f32], srgb: bool) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(v.len())
+    for i in 0..v.len() {
+        let x = std.f32.clamp(v[i], 0.0, 1.0)
+        if srgb && i % 4 != 3 { x = if x <= 0.0031308 { x * 12.92 } else { 1.055 * x.pow(1.0 / 2.4) - 0.055 } }
+        out.push((x * 255.0 + 0.5).to_u8())
+    }
+    out
+}
+fn halved(v: [f32], w: u64, h: u64, nw: u64, nh: u64, kind: Kind) -> Vec<f32> {
+    let out: Vec<f32> = Vec.with_capacity(nw * nh * 4)
+    for y in 0..nh { for x in 0..nw {
+        // An odd side has one row left over; the last pixel takes it in.
+        let (x0, y0) = (x * 2, y * 2)
+        let (x1, y1) = (if x + 1 == nw { w } else { x0 + 2 }, if y + 1 == nh { h } else { y0 + 2 })
+        let (sum, thick, many, most): ([f32; 4], [f32; 3], f32, f32) = ([0.0, 0.0, 0.0, 0.0], [0.0, 0.0, 0.0], 0.0, 0.0)
+        for j in y0..y1 { for i in x0..x1 {
+            let a = v[(j * w + i) * 4 + 3]
+            for c in 0..4u64 { sum[c] += v[(j * w + i) * 4 + c] }
+            for c in 0..3u64 { thick[c] += v[(j * w + i) * 4 + c] * a }
+            many += 1.0
+            most = std.f32.max(most, a)
+        } }
+        let one: [f32; 4] = [sum[0] / many, sum[1] / many, sum[2] / many, sum[3] / many]
+        if kind is .ColorAlpha {
+            if sum[3] > 0.0 { for c in 0..3u64 { one[c] = thick[c] / sum[3] } }
+            one[3] += (most - one[3]) * 0.35
+        }
+        if kind is .Normal {
+            let (p, q, r) = (one[0] * 2.0 - 1.0, one[1] * 2.0 - 1.0, std.f32.max(one[2] * 2.0 - 1.0, 0.0))
+            let len = std.f32.max((p * p + q * q + r * r).sqrt(), 0.0001)
+            one = [p / len * 0.5 + 0.5, q / len * 0.5 + 0.5, r / len * 0.5 + 0.5, 1.0]
+        }
+        for c in 0..4u64 { out.push(one[c]) }
+    } }
+    out
+}
+fn nearness(was: [u8], now: [u8], format: Format, kind: Kind) -> f32 {
+    let used: Vec<(u64, u64)> = match kind { .Normal => [(0, 0), (1, if format.normal_y_in_alpha() { 3 } else { 1 })], .Mask => [(0, 0)], .ColorAlpha => [(0, 0), (1, 1), (2, 2), (3, 3)], _ => [(0, 0), (1, 1), (2, 2)] }
+    let sum: f64 = 0.0
+    for i in 0..was.len() / 4 { for (p, q) in used {
+        // Nobody sees the colour of what is not there.
+        if kind is .ColorAlpha && p < 3 && was[i * 4 + 3] == 0 { continue }
+        let d = was[i * 4 + p].to_f64() - now[i * 4 + q].to_f64()
+        sum += d * d
+    } }
+    (10.0 * (65025.0 / std.f64.max(sum / (was.len() / 4 * used.len()).to_f64(), 0.0001)).log10()).to_f32()
+}
+
+test "cooking makes every level, whole blocks and right means" {
+    provide { std.tasks.PoolTasks } {
+        // Black and white stripes, one pixel wide: half the light is 188 in sRGB, not 128. As data it is 128.
+        let px: Vec<u8> = []
+        for i in 0..30 * 32u32 { for c in 0..4u32 { px.push(if c == 3 || i % 30 % 2 == 0 { 255 } else { 0 }) } }
+        for kind in [Kind.Color, .Data] { for family in [Family.Bc, .Astc, .Etc2] {
+            let k = (cook(px, 30, 32, family.format(kind), kind, .Quick) catch { Bad { .. } => {
+                assert false
+                return
+            } }).texture
+            assert k.w == 32 && k.h == 32 && k.levels.len() == 6 && k.srgb == kind.srgb()
+        } }
+        let sixteen: Vec<u8> = []
+        for i in 0..256u32 { for c in 0..4u32 { sixteen.push(if c == 3 || i % 2 == 0 { 255 } else { 0 }) } }
+        for (kind, want) in [(Kind.Color, 188.0f32), (.Data, 128.0)] {
+            let small: Vec<u8> = try { cook(sixteen, 16, 16, .Bc7, kind, .Quick)?.texture.picture(1, 0, 0)?.decode()? } catch { Bad { .. } => [0] }
+            assert (small[0].to_f32() - want).abs() < 2.0
+        }
+        // Clear pixels do not darken the edge of a leaf.
+        let leaf: Vec<u8> = []
+        for i in 0..256u32 { for v in (if i % 2 == 0 { [40u8, 200, 60, 255] } else { [0u8, 0, 0, 0] }) { leaf.push(v) } }
+        let small: Vec<u8> = try { cook(leaf, 16, 16, .Bc7, .ColorAlpha, .Quick)?.texture.picture(1, 0, 0)?.decode()? } catch { Bad { .. } => [0, 0, 0, 0] }
+        assert small[1] > 195 && small[3] > 150 && small[3] < 200
+    }
+}
