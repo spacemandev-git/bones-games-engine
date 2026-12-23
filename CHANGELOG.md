@@ -9,7 +9,7 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 ## [Unreleased]
 
 ### Added
-- A small game, [Crag](games/crag/README.md): fight the thornback in a ring of stones. It shows choreography written as text, with feet that stay where they stand and a blade that lands to the frame, and one walk by six characters whose recipes differ in a few words.
+- A small game, [Crag](games/crag/README.md): fight the thornback in a ring of stones. It shows choreography written as text, with feet that stay where they stand and a blade that lands to the frame, and one walk by four characters whose recipes differ in a few words.
 - cast: `Actor.wind`: wind in the world lifts cloaks, skirts and hair, also of somebody who stands still. `anim.Spring.push` does the same for a single chain.
 - `cast`: creatures from recipes, built of clear flat planes on skeletons of their own: `cast.creature("thornback", …)`, an armoured beast with claws whose tail strikes a given point at a given moment, and `gustling`, a feathered young beast that folds and beats its wings. A `cast.Being` walks on any ground, looks, blinks, and plays moves; the game `creatures` shows them. See [the README](engine/cast/README.md).
 - `anim`: `Treads` keeps the feet of bodies with any number of legs planted on uneven ground, `Knobwork` reads moves for bodies that are not human from text, and `bend` is a quick two-bone reach for them.
