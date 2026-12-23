@@ -1,0 +1,190 @@
+/// RFC 6455 without sockets: bytes come in cut anywhere, messages come out; and the frames that go the other way.
+namespace ws
+
+const TEXT: u8 = 1
+const BINARY: u8 = 2
+const CLOSE: u8 = 8
+const PING: u8 = 9
+const PONG: u8 = 10
+
+/// What `Reader.next` found.
+enum Found {
+    /// Nothing complete. Keep the bytes that were not used and give them again with those that follow; they are less than `REST`.
+    More
+    Message { text: bool, data: Vec<u8> }
+    Ping(Vec<u8>)
+    Pong
+    /// The other side says goodbye. 1005: it gave no code.
+    Close { code: u16, why: str }
+    /// The other side breaks the rules: close with this code (7.4.1).
+    Bad { code: u16, why: str }
+}
+/// The longest frame that is not used in pieces: a control frame with its head.
+const REST: u64 = 131
+
+/// Reads the frames of one connection. Data goes into the message as it comes, so nothing is copied twice and the memory it
+/// takes follows what was really sent, not what a frame claims.
+struct Reader {
+    /// Clients mask, servers do not (5.1): what the other side is.
+    masked: bool
+    /// Longest message.
+    max: u64
+    /// Inside a message: its kind, and what came of it before the present frame's end.
+    begun: bool = false
+    text: bool = false
+    part: Vec<u8> = []
+    /// Inside a data frame: how much is missing, and the key turned to the next byte.
+    inside: bool = false
+    last: bool = false
+    left: u64 = 0
+    key: u32 = 0
+}
+
+/// Appends `b` with the mask on it, or taken off (5.3). `key` as its four bytes lie in memory, turned to the first byte of `b`.
+fn put_masked(mut w: std.bytes.SpareWriter, b: [u8], key: u32) {
+    let pad: [u8; 256] = [0u8; 256]
+    let wide = key.to_u64() | key.to_u64() << 32
+    let n = b.len()
+    let k: u64 = 0
+    while k < 256 && k < n {
+        std.bytes.store_u64_le_slice(mut pad, k, wide)
+        k += 8
+    }
+    let at: u64 = 0
+    while at < n {
+        let m = std.num.min(n - at, 256)
+        w.push_xor(b[at..at + m], pad[0..m])
+        at += m
+    }
+}
+fn unmasked(b: [u8], key: u32) -> Vec<u8> {
+    let v = par.room(b.len())
+    if key == 0 { v.push_bytes(b) } else { let _ = v.write_spare_u8(b.len()) { mut w => put_masked(mut w, b, key) } }
+    v
+}
+
+/// The next complete thing in `data` from `used` on, which moves past what is done with. Call again until `More`.
+fn Reader.next(mut r: Reader, data: [u8], mut used: u64) -> Found {
+    while true {
+        let have = data.len() - used
+        if r.inside {
+            let n = std.num.min(have, r.left)
+            if n > 0 {
+                let key = r.key
+                let _ = r.part.write_spare_u8(n) { mut w => put_masked(mut w, data[used..used + n], key) }
+                r.key = r.key.rotate_right((n & 3).to_u32() * 8)
+                used += n
+                r.left -= n
+            }
+            if r.left > 0 { return .More }
+            r.inside = false
+            if !r.last { continue }
+            r.begun = false
+            return whole(r.text, std.mem.take(mut r.part))
+        }
+        if have < 2 { return .More }
+        let b0 = data[used]
+        let b1 = data[used + 1]
+        let last = b0 & 0x80 != 0
+        let op = b0 & 15
+        if b0 & 0x70 != 0 { return .Bad { code: 1002, why: "reserved bits are set" } }
+        if (b1 & 0x80 != 0) != r.masked { return .Bad { code: 1002, why: if r.masked { "a client must mask" } else { "a server must not mask" } } }
+        let size = (b1 & 127).to_u64()
+        let control = op & 8 != 0
+        if control {
+            if op > PONG { return .Bad { code: 1002, why: "unknown kind of frame" } }
+            if !last || size > 125 { return .Bad { code: 1002, why: "a control frame is long or in pieces" } }
+        } else {
+            if op > BINARY { return .Bad { code: 1002, why: "unknown kind of frame" } }
+            if (op == 0) != r.begun { return .Bad { code: 1002, why: if op == 0 { "nothing to continue" } else { "the last message is not finished" } } }
+        }
+        let head: u64 = 2
+        if size == 126 {
+            if have < 4 { return .More }
+            size = std.bytes.load_u16_be(data, used + 2).to_u64()
+            head = 4
+            if size < 126 { return .Bad { code: 1002, why: "a length is not in its shortest form" } }
+        } else if size == 127 {
+            if have < 10 { return .More }
+            size = std.bytes.load_u64_be(data, used + 2)
+            head = 10
+            if size < 65536 || size >> 63 != 0 { return .Bad { code: 1002, why: "a length is not in its shortest form" } }
+        }
+        if !control && size > r.max - r.part.len() { return .Bad { code: 1009, why: "the message is too long" } }
+        let key: u32 = 0
+        if r.masked {
+            head += 4
+            if have < head { return .More }
+            key = std.bytes.load_u32_le(data, used + head - 4)
+        }
+        let from = used + head
+        if control {
+            if have < head + size { return .More }
+            used = from + size
+            if op == PONG { return .Pong }
+            let word = unmasked(data[from..used], key)
+            return if op == PING { .Ping(word) } else { goodbye(word) }
+        }
+        if op != 0 { r.text = op == TEXT }
+        if op != 0 && last && have >= head + size {
+            // The usual case: a whole message in one piece.
+            used = from + size
+            return whole(r.text, unmasked(data[from..used], key))
+        }
+        used = from
+        r.begun = true
+        r.inside = true
+        r.last = last
+        r.left = size
+        r.key = key
+    }
+    .More
+}
+fn whole(text: bool, move data: Vec<u8>) -> Found {
+    if text && !std.bytes.is_valid_utf8(data) { return .Bad { code: 1007, why: "a text is not UTF-8" } }
+    .Message { text, data }
+}
+fn goodbye(b: [u8]) -> Found {
+    if b.len() == 0 { return .Close { code: 1005, why: "" } }
+    if b.len() == 1 { return .Bad { code: 1002, why: "a closing code is cut off" } }
+    let code = std.bytes.load_u16_be(b, 0)
+    if !may_send(code) { return .Bad { code: 1002, why: "a closing code that must not be sent" } }
+    let why = std.text.from_utf8_slice(b[2..]) catch { std.Malformed { .. } => return .Bad { code: 1007, why: "a reason is not UTF-8" } }
+    .Close { code, why }
+}
+/// Codes that may stand in a frame: those of 7.4.1 and the registry, and the ranges for libraries and programs.
+pub fn may_send(code: u16) -> bool { code >= 1000 && code <= 1003 || code >= 1007 && code <= 1014 || code >= 3000 && code <= 4999 }
+
+/// Appends one whole message. Clients give a new, unforeseeable `key` for every frame, servers none.
+fn put_frame(mut to: std.bytes.Bytes, op: u8, data: [u8], key: Option<u32>) {
+    let n = data.len()
+    let m: u8 = if key is .Some(_) { 0x80 } else { 0 }
+    to.push_byte(0x80 | op)
+    if n < 126 { to.push_byte(m | n.to_u8()) } else if n < 65536 {
+        to.push_byte(m | 126)
+        to.push_u16_be(n.to_u16())
+    } else {
+        to.push_byte(m | 127)
+        to.push_u64_be(n)
+    }
+    if key is .Some(k) {
+        to.push_u32_le(k)
+        let _ = to.write_spare(n) { mut w => put_masked(mut w, data, k) }
+    } else { to.push_bytes(data) }
+}
+/// Appends a binary message as a server sends it, for `Server.pass`.
+pub fn frame(mut to: std.bytes.Bytes, data: [u8]) { put_frame(mut to, BINARY, data, .None) }
+/// Length of the whole message at `at`, as `frame` made it.
+pub fn frame_len(b: std.bytes.Bytes, at: u64) -> u64 {
+    let n = b.byte(at + 1).to_u64()
+    if n == 126 { 4 + std.bytes.load_u16_be(b, at + 2).to_u64() } else if n == 127 { 10 + std.bytes.load_u64_be(b, at + 2) } else { 2 + n }
+}
+/// Appends a closing frame. Codes that must not be sent give one without a code; a long reason is cut between two letters.
+fn put_close(mut to: std.bytes.Bytes, code: u16, why: str, key: Option<u32>) {
+    let b = std.bytes.Bytes.new()
+    if may_send(code) {
+        b.push_u16_be(code)
+        b.push_str(why[0..why.floor_char_boundary(std.num.min(why.len(), 123))])
+    }
+    put_frame(mut to, CLOSE, b, key)
+}

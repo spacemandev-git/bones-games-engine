@@ -22,8 +22,10 @@ Always use `tools/blood`, not `blood`: it caps how many compilers run at once on
 | Native picture, no window | `tools/shot.sh GAME build/out.png [frames] [WxH]` |
 | Build for the browser | `tools/build-web.sh GAME` |
 | Browser picture; fails on any GPU error | `node tools/web-shot.mjs GAME build/out.png [frames] [query]` |
+| The same in Safari's engine, on a Mac: a web build or a whole site; `--cold` as on a first visit | `swift tools/test/safari.swift build/web/GAME` |
 | Tests of the C and JavaScript hosts under `rhi` | `tools/test-host.sh` and `node tools/test-web-host.mjs` |
 | Threads in browsers: the same bits, and every way back to one thread | `tools/test.sh threads` |
+| Thousands of players, honest and hostile, against a world server | `tools/test/realm.sh short`, `foes` or `long`; [tools/swarm](tools/swarm/README.md) |
 | Long runs, bad treatment, sanitizers | `tools/soak.sh` (a minute), or `long`, `abuse`, `web`, `asan`, each with games to pick |
 | Optional: a native library that can trace rays in hardware (needs Rust) | `tools/build-wgpu-rays.sh`, see `docs/RAY_TRACING.md` |
 | Version and changelog agree | `node tools/release.mjs check` |
@@ -36,6 +38,8 @@ Always use `tools/blood`, not `blood`: it caps how many compilers run at once on
 Games read settings from environment variables natively and URL parameters on the web: `BONES_HEADLESS=1`, `BONES_SIZE=WxH`, `BONES_FRAMES=n`,
 `BONES_SHOT=out.png`, `BONES_SCRIPT=file` (lines of `frame kind code x y`, played as input), `BONES_ASSETS=dir`, `BONES_SAVE=dir`,
 `BONES_GPU=low` (only what WebGPU promises everywhere) or `none`. Native only: `BONES_RAYS=0` (no hardware rays), `BONES_RESIZE=30:400x300,60:1x1` (window sizes from those frames on),
+`BONES_MODELS=1` (names the models that have two colours in one plane, which flickers),
+`BONES_DRAW=0` with `BONES_HEADLESS=1` (no graphics card or driver needed: the game runs, nothing is drawn, and nothing it reads back from the GPU ever comes),
 `BONES_COUNT=n` (prints living GPU objects every n frames) and `BONES_LOSE=n` (loses the GPU at frame n). Without a window
 `BONES_SOUND=out.f32` keeps what was heard (48 kHz, stereo, 32-bit floats; `ffmpeg -f f32le -ar 48000 -ac 2 -i out.f32 out.wav`). Use `app.env("NAME")` for your own.
 

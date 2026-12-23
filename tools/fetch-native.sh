@@ -1,14 +1,14 @@
 #!/bin/sh
 # tools/fetch-native.sh: fetches pinned wgpu-native and builds pinned SDL3 as static libraries under engine/rhi/third_party.
-#   Needs curl, unzip and cmake. Linux also needs a C compiler, ar, xz and the development packages listed in `packages` below; SDL
+#   Needs curl, unzip and cmake, and says at once what is missing. Linux also needs a C compiler, ar, xz and the development packages listed in `packages` below; SDL
 #   finds the libraries themselves when a game starts, so a player needs none of them, and one with only X11 or only ALSA is fine.
 #   Linux also gets third_party/sysroot: the C library of Debian 11 (glibc 2.31), which tools/pack.sh links releases against.
 # tools/fetch-native.sh windows: the libraries for 64-bit Windows, all prebuilt, from any system. See engine/rhi/README.md.
 set -eu
 sum() { if command -v shasum >/dev/null; then shasum -a 256 -c -; else sha256sum -c -; fi; }
 cd "$(dirname "$0")/../engine/rhi/third_party" 2>/dev/null || { mkdir -p "$(dirname "$0")/../engine/rhi/third_party"; cd "$(dirname "$0")/../engine/rhi/third_party"; }
-packages() { cat >&2 <<'TEXT'
-SDL found no way to open a window, or none to make sound. Install the development packages and run this again:
+packages() { echo "$1" >&2; cat >&2 <<'TEXT'
+Install these development packages and run this again:
   Debian, Ubuntu  sudo apt install clang cmake unzip xz-utils pkg-config libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxfixes-dev libxi-dev libxss-dev libxtst-dev libxkbcommon-dev libwayland-dev wayland-protocols libdecor-0-dev libegl-dev libpipewire-0.3-dev libpulse-dev libasound2-dev libudev-dev libdbus-1-dev
   Fedora          sudo dnf install clang cmake unzip xz pkgconf libX11-devel libXext-devel libXrandr-devel libXcursor-devel libXfixes-devel libXi-devel libXScrnSaver-devel libXtst-devel libxkbcommon-devel wayland-devel wayland-protocols-devel libdecor-devel mesa-libEGL-devel pipewire-devel pulseaudio-libs-devel alsa-lib-devel systemd-devel dbus-devel
   Arch            sudo pacman -S --needed clang cmake unzip xz pkgconf libx11 libxext libxrandr libxcursor libxfixes libxi libxss libxtst libxkbcommon wayland wayland-protocols libdecor mesa pipewire libpulse alsa-lib systemd-libs dbus
@@ -22,6 +22,21 @@ case "${1:-$(uname -sm)}" in
   "Linux aarch64") a=wgpu-linux-aarch64-release.zip; d=linux; h=015fcdf1dbae82e614a783cc38017e5399ae0927a889fe9b69c9b664bc61b47a ;;
   *) echo "no pinned wgpu-native for ${1:-$(uname -sm)}" >&2; exit 1 ;;
 esac
+# What is missing is said before anything is fetched. SDL looks closer at the headers later.
+miss=; need() { for p in "$@"; do command -v "$p" >/dev/null || miss="$miss, $p"; done; }
+header() { for p in $(echo "${CMAKE_PREFIX_PATH:-}" | tr ':;' '  '); do set -- "$1" "$2" "${3:-} -I$p/include"; done; echo "#include <$1>" | $cc ${3:-} -E - >/dev/null 2>&1 || pkg-config --exists "$2" 2>/dev/null; }
+need curl unzip; [ "$d" = windows ] || need cmake
+if [ "$d" = linux ]; then
+  need ar xz; cc=${CC:-$(command -v cc || command -v gcc || command -v clang || true)}
+  if [ -z "$cc" ]; then miss="$miss, a C compiler"; else
+    header X11/Xlib.h x11 || header wayland-client.h wayland-client || miss="$miss, the headers of X11 or Wayland (windows)"
+    header alsa/asoundlib.h alsa || header pulse/pulseaudio.h libpulse || header pipewire/pipewire.h libpipewire-0.3 || miss="$miss, the headers of ALSA, PulseAudio or PipeWire (sound)"
+  fi
+fi
+if [ -n "$miss" ]; then
+  miss="missing: ${miss#, }"
+  case "$d" in linux) packages "$miss" ;; macos*) echo "$miss. Run: brew install cmake" >&2 ;; *) echo "$miss. Install it and run this again." >&2 ;; esac; exit 1
+fi
 tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
 curl -fsSL "https://github.com/gfx-rs/wgpu-native/releases/download/$ver/$a" -o "$tmp/$a"
 echo "$h  $tmp/$a" | sum
@@ -61,13 +76,13 @@ old=; if [ "$d" = linux ]; then
   old="-DCMAKE_C_FLAGS=-D_GNU_SOURCE=1\ -include\ $tmp/old.h -DLIBC_HAS_STRLCPY=0 -DLIBC_HAS_STRLCAT=0 -DLIBC_HAS_WCSLCPY=0 -DLIBC_HAS_WCSLCAT=0"
 fi
 eval "set -- $old"
-cmake -S "$tmp/SDL3-$v" -B "$tmp/b" -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_DEPLOYMENT_TARGET=15.0 -DSDL_STATIC=ON -DSDL_SHARED=OFF -DSDL_TESTS=OFF -DSDL_EXAMPLES=OFF -DSDL_CAMERA=OFF -DSDL_RENDER=OFF -DCMAKE_INSTALL_LIBDIR=lib -DCMAKE_INSTALL_PREFIX="$PWD/sdl3/$d" "$@" > "$tmp/cmake.txt" 2>&1 || { cat "$tmp/cmake.txt" >&2; [ "$d" != linux ] || packages; exit 1; }
+cmake -S "$tmp/SDL3-$v" -B "$tmp/b" -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_DEPLOYMENT_TARGET=15.0 -DSDL_STATIC=ON -DSDL_SHARED=OFF -DSDL_TESTS=OFF -DSDL_EXAMPLES=OFF -DSDL_CAMERA=OFF -DSDL_RENDER=OFF -DCMAKE_INSTALL_LIBDIR=lib -DCMAKE_INSTALL_PREFIX="$PWD/sdl3/$d" "$@" > "$tmp/cmake.txt" 2>&1 || { cat "$tmp/cmake.txt" >&2; [ "$d" != linux ] || packages "SDL could not be set up; its reasons are above."; exit 1; }
 if [ "$d" = linux ]; then
   # Built for the libxkbcommon that is here, SDL would refuse Wayland wherever it is older than 1.10. So it takes the way it has for 1.0.
   h=$(echo "$tmp"/b/include-config-*/build_config/SDL_build_config.h); sed 's/^\(#define SDL_XKBCOMMON_VERSION_MINOR\) .*/\1 0/' "$h" > "$tmp/h"; cat "$tmp/h" > "$h"
   has() { for n in "$@"; do ! grep -q "^#define SDL_$n 1" "$h" || printf ' %s' "${n##*DRIVER_}"; done; }
   video=$(has VIDEO_DRIVER_WAYLAND VIDEO_DRIVER_X11); audio=$(has AUDIO_DRIVER_PIPEWIRE AUDIO_DRIVER_PULSEAUDIO AUDIO_DRIVER_ALSA)
-  [ -n "$video" ] && [ -n "$audio" ] || { packages; exit 1; }
+  [ -n "$video" ] && [ -n "$audio" ] || { packages "SDL found no way to open a window, or none to make sound."; exit 1; }
   echo "SDL gets windows from:$video; sound from:$audio"
   case "$video" in *WAYLAND*) ;; *) echo "without Wayland: on a Wayland desktop games run through XWayland" ;; esac
 fi

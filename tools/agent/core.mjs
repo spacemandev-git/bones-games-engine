@@ -66,7 +66,7 @@ export const hasAgent = g => /name:\s*"(agent|kit)"/.test(readFileSync(join(ROOT
 /// The file names a value may hold: all of it, and its parts, since a game may split a list where it likes ("a.vfx,b.vfx").
 const names = s => [s, ...s.replaceAll(ROOT + sep, '').split(/[\s,;|=]+|:(?!\/\/)/).filter(p => p && !/^[/\\]+$/.test(p))]
 /// Settings a caller may pass to a game: only names some source file asks for, so a typo is caught and nothing else gets through.
-const OURS = /^(BONES_LINK|BONES_LINK_TOKEN|BONES_LINK_IDLE|BONES_PAUSED|BONES_SHOT|BONES_SCRIPT|BONES_FRAMES|BONES_HEADLESS|BONES_SAVE|BONES_ASSETS|BONES_LAZY)$/
+const OURS = /^(BONES_LINK|BONES_LINK_TOKEN|BONES_LINK_IDLE|BONES_PAUSED|BONES_SHOT|BONES_SCRIPT|BONES_FRAMES|BONES_HEADLESS|BONES_SAVE|BONES_ASSETS|BONES_LAZY|BONES_DRAW)$/
 export function settings(g, env = {}) {
   if (typeof env !== 'object' || env === null || Array.isArray(env)) throw new Refusal('env must be an object of names and texts')
   const known = new Set(['BONES_SIZE'])
@@ -106,10 +106,11 @@ export function exec(cmd, args, { env = {}, timeout = 600000, limit = 400000, si
   })
 }
 
-/// Holds build/agent/locks/NAME while `f` runs. Waits for another live holder; takes over from a dead one.
-export async function lock(name, f, { wait = 600000 } = {}) {
+/// Holds build/agent/locks/NAME while `f` runs. Waits for another live holder, until `signal` cancels; takes over from a dead one.
+export async function lock(name, f, { wait = 600000, signal } = {}) {
   const file = join(ROOT, 'build/agent/locks', name.replace(/[^A-Za-z0-9_.-]/g, '_')); mkdirSync(dirname(file), { recursive: true })
   for (const t0 = Date.now(); ;) {
+    if (signal?.aborted) throw new Refusal('cancelled')
     try { const fd = openSync(file, 'wx'); writeFileSync(fd, String(process.pid)); closeSync(fd); break } catch (e) { if (e.code !== 'EEXIST') throw e }
     let pid = 0, age = 0; try { pid = +readFileSync(file, 'utf8'); age = Date.now() - statSync(file).mtimeMs } catch {}
     // An empty file is a holder that has not written its number yet, unless it is old.

@@ -1,0 +1,93 @@
+/// How a player says who they are. The player's side makes a `Pass`, `Visit.open_as` sends it inside the encrypted handshake, and the
+/// server's `Accounts` reads it. Builds for browsers.
+namespace realm
+
+pub enum Pass {
+    /// Nobody in particular: a new one each time, and nothing is kept. `name` is a wish and may be empty.
+    Guest { name: str }
+    /// `fresh`: make the account.
+    Password { name: str, password: str, fresh: bool = false }
+    /// Comes in and changes the password. All tickets of this account end.
+    Change { name: str, password: str, wish: str }
+    /// A key of 32 random bytes that the game keeps for its player, instead of a password. It never leaves the player's side. Whoever
+    /// comes with a key that nobody has gets an account called `name`; without a name they are told that there is none.
+    Key { seed: [u8; 32], name: str }
+    /// What the server gave at the last login: `Visit.ticket`. As good as the password for 30 days after
+    /// each use, up to 180 days after the login that gave it, and cheap for the server.
+    Ticket { ticket: Vec<u8> }
+}
+
+const PASS_VERSION: u8 = 1
+const KIND_GUEST: u8 = 0
+const KIND_PASSWORD: u8 = 1
+const KIND_FRESH: u8 = 2
+const KIND_CHANGE: u8 = 3
+const KIND_KEY: u8 = 4
+const KIND_TICKET: u8 = 5
+/// Bytes of a password.
+const PASSWORD_MOST: u64 = 128
+/// Whose ticket (4) and 32 random bytes.
+const TICKET: u64 = 36
+
+/// What a server reads of a pass.
+struct Hello {
+    kind: u8
+    /// Name, or for a key and a ticket the public key or the ticket.
+    who: Vec<u8>
+    /// Password, or signature.
+    proof: Vec<u8> = []
+    /// The new password, or the name for a new key.
+    wish: Vec<u8> = []
+    /// What the game added.
+    extra: Vec<u8> = []
+}
+
+/// The hello for one call; `Visit` does this by itself. `mark` is `net.caller_key` of this call: a signature is good for it alone, and only at this server.
+pub fn Pass.hello(p: Pass, server: net.ServerKey, mark: [u8; 32], extra: [u8]) -> Vec<u8> {
+    let b: Vec<u8> = [PASS_VERSION]
+    match p {
+        .Guest { name } => fields(mut b, KIND_GUEST, std.bytes.of_str(name), [], [])
+        .Password { name, password, fresh } => fields(mut b, if fresh { KIND_FRESH } else { KIND_PASSWORD }, std.bytes.of_str(name), std.bytes.of_str(password), [])
+        .Change { name, password, wish } => fields(mut b, KIND_CHANGE, std.bytes.of_str(name), std.bytes.of_str(password), std.bytes.of_str(wish))
+        .Key { seed, name } => fields(mut b, KIND_KEY, std.crypto.ed25519_public(seed), std.crypto.ed25519_sign_bytes(seed, to_sign(server, mark)), std.bytes.of_str(name))
+        .Ticket { ticket } => fields(mut b, KIND_TICKET, ticket, [], [])
+    }
+    b.push_bytes(extra)
+    b
+}
+fn fields(mut b: Vec<u8>, kind: u8, who: [u8], proof: [u8], wish: [u8]) {
+    b.push(kind)
+    field(mut b, who)
+    field(mut b, proof)
+    field(mut b, wish)
+}
+/// Longer than 255 bytes is cut, and then refused by the server as too long.
+fn field(mut b: Vec<u8>, data: [u8]) {
+    let n = std.num.min(data.len(), 255)
+    b.push(n.to_u8())
+    b.push_bytes(data[0..n])
+}
+fn to_sign(server: net.ServerKey, mark: [u8; 32]) -> Vec<u8> {
+    let b = std.bytes.of_str("bones realm login 1 ").clone()
+    b.push_bytes(std.bytes.of_str(server.text()))
+    b.push_bytes(mark)
+    b
+}
+/// None when it is no pass of this version.
+fn read_hello(data: [u8]) -> Option<Hello> {
+    if data.len() < 5 || data[0] != PASS_VERSION || data[1] > KIND_TICKET { return .None }
+    let at: u64 = 2
+    let parts: Vec<Vec<u8>> = []
+    for _ in 0..3u32 {
+        if at >= data.len() { return .None }
+        let n = data[at].to_u64()
+        at += 1
+        if at + n > data.len() { return .None }
+        parts.push(data[at..at + n].to_vec())
+        at += n
+    }
+    let wish = parts.pop() ?? []
+    let proof = parts.pop() ?? []
+    let who = parts.pop() ?? []
+    .Some(Hello { kind: data[1], who, proof, wish, extra: data[at..].to_vec() })
+}

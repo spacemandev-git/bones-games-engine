@@ -292,6 +292,10 @@ struct Chain {
     ldr: Vec<rhi.Texture> = []
     ao: rhi.Texture = rhi.Texture {}
     ao_raw: rhi.Texture = rhi.Texture {}
+    /// The occlusion of the frame before a resize. Shaders read it until the new one is drawn, or corners flash for a frame.
+    ao_was: rhi.Texture = rhi.Texture {}
+    /// The scene of the last frame at its old size, kept for one frame like `ao_was` when `bones_mirror` reads it.
+    seen_was: rhi.Texture = rhi.Texture {}
     bloom: Vec<rhi.View> = []
     haze: Vec<rhi.View> = []
     resolve_group: rhi.Group = rhi.Group {}
@@ -368,6 +372,11 @@ fn Chain.reader(mut p: Chain, src: rhi.View, depth: rhi.Texture, bloom: rhi.Text
     p.groups.push(g)
     g
 }
+fn Chain.drop_old_ao(mut p: Chain) needs { rhi.Host } {
+    for t in [p.ao_was, p.seen_was] { if t.id != 0 { rhi.destroy_texture(t) } }
+    p.ao_was = rhi.Texture {}
+    p.seen_was = rhi.Texture {}
+}
 /// A set for `read`: of these pictures 4, 5 and 7 come with bloom and the exposure grid.
 fn Chain.readers(mut p: Chain, inputs: [rhi.Texture], depth: rhi.Texture, bloom: rhi.Texture) needs { rhi.Host } {
     for i in 0..inputs.len() {
@@ -376,17 +385,21 @@ fn Chain.readers(mut p: Chain, inputs: [rhi.Texture], depth: rhi.Texture, bloom:
     }
 }
 /// `scene` needs 5 mips: the first is the resolved opaque pass, the rest are blurred here for rough glass. The scene is `sw` x `sh`, the
-/// picture `w` x `h`: only `taa` makes them differ.
-fn Chain.resize(mut p: Chain, w: u32, h: u32, sw: u32, sh: u32, ms: rhi.Texture, ms_depth: rhi.Texture, scene: rhi.Texture, depth: rhi.Texture) needs { rhi.Host } {
+/// picture `w` x `h`: only `taa` makes them differ. `mirrors`: the next frame still reads the last scene.
+fn Chain.resize(mut p: Chain, mirrors: bool, w: u32, h: u32, sw: u32, sh: u32, ms: rhi.Texture, ms_depth: rhi.Texture, scene: rhi.Texture, depth: rhi.Texture) needs { rhi.Host } {
     for g in p.groups { rhi.destroy_group(g) }
     for v in p.views { rhi.destroy_view(v) }
-    for t in p.sized { rhi.destroy_texture(t) }
+    let seen = if !mirrors || p.hdr.len() == 0 { rhi.Texture {} } else if p.taa.now.id != 0 { p.taa.lend() } else { p.hdr[0] }
+    for t in p.sized { if t.id != seen.id { rhi.destroy_texture(t) } }
     p.groups.clear()
     p.views.clear()
     p.sized.clear()
     p.hdr = [p.target(w, h, 1, HDR), p.target(w, h, 1, HDR)]
     p.ldr = [p.target(w, h, 1, rhi.Format.RGBA8), p.target(w, h, 1, rhi.Format.RGBA8)]
-    p.ao = p.target(sw / 2, sh / 2, 1, RG16F)
+    p.drop_old_ao()
+    p.ao_was = p.ao
+    p.seen_was = seen
+    p.ao = rhi.texture(rhi.TextureDesc { w: std.num.max(sw / 2, 1), h: std.num.max(sh / 2, 1), format: RG16F, usage: rhi.TEX_RENDER | rhi.TEX_BIND })
     p.ao_raw = p.target(sw / 2, sh / 2, 1, RG16F)
     let levels: u32 = 1
     while levels < BLOOM_MIPS.to_u32() && (std.num.min(w, h) / 2) >> levels >= 2 { levels += 1 }

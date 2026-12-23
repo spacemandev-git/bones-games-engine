@@ -1,0 +1,228 @@
+/// One thread and its bots: their sockets, whose turn it is, and coming and going.
+namespace swarm
+
+fn close_all(move fds: Vec<Option<std.os.Fd>>) needs { std.sys.Net } {
+    for slot in move fds { if move slot is .Some(f) { std.sys.Net.close_quiet(move f) } }
+}
+/// Hangs up without a word.
+fn hang_up(i: u64, mut fds: Vec<Option<std.os.Fd>>, mut poll: std.sys.Poller) needs { std.sys.Net, std.sys.Poll } {
+    let fd = std.mem.replace(mut fds[i], Option<std.os.Fd>.None)
+    if move fd is .Some(f) {
+        std.sys.Poll.deregister_fd(mut poll, std.os.Fd.borrow(f)) ?? ()
+        std.sys.Net.close_quiet(move f)
+    }
+}
+/// Plays the bots `first`, `first + step` and so on until the plan ends.
+fn crew(p: Plan, first: u64, step: u64, truth: [std.sync.Atomic<u64>], gone: [std.sync.Atomic<u64>]) -> Tally needs { std.sys.Fs, std.sys.Net, std.sys.Poll } {
+    let t = Tally.new()
+    let bots: Vec<Bot> = []
+    let fds: Vec<Option<std.os.Fd>> = Vec.new_linear<Option<std.os.Fd>>()
+    let i = first
+    while i < p.players {
+        let b = Bot.new(p, i)
+        b.heard = Vec.filled(p.players + 1, 0u32)
+        if b.witness {
+            b.stamps = Vec.filled(p.players + 1, 0i32)
+            b.seen = Vec.filled(p.players + 1, 0u32)
+        }
+        bots.push(move b)
+        fds.push_linear(Option<std.os.Fd>.None)
+        i += step
+    }
+    let poll = std.sys.Poll.open() catch { std.sys.IoError { .. } => {
+        close_all(move fds)
+        t.note("no poller")
+        return t
+    } }
+    let events: Vec<std.sys.PollEvent> = []
+    let got: Vec<Vec<u8>> = []
+    let out: Vec<Vec<u8>> = []
+    let (counting, counted) = (false, false)
+    let last = now_us()
+    while true {
+        let now = now_us() / 1000
+        if now >= p.end { break }
+        if !counting && !counted && now >= p.from {
+            counting = true
+            for b in mut bots {
+                b.down0 = b.line.down
+                b.up0 = b.line.up
+            }
+        }
+        if counting && now >= p.to {
+            counting = false
+            counted = true
+            let secs = std.num.max(p.to - p.from, 1)
+            for b in bots { if b.life is .In {
+                t.down.add((b.line.down - b.down0) * 1000 / secs)
+                t.up.add((b.line.up - b.up0) * 1000 / secs)
+            } }
+            // From here on only what is left open is settled.
+            p_quiet(mut bots)
+        }
+        let soon = now + 10
+        for k in 0..bots.len() {
+            let due = match bots[k].life { .Away => bots[k].call_at, _ => bots[k].next }
+            if due <= now { turn(p, now, k, mut bots, mut fds, mut poll, truth, gone, mut out, mut t) } else if due < soon { soon = due }
+            if !bots[k].line.calm { arrivals(p, now, k, mut bots, mut fds, mut poll, truth, gone, mut got, mut out, mut t) }
+        }
+        let after = now_us()
+        if counting { t.round.add(after - last) }
+        let at = after / 1000
+        let wait: u64 = if soon > at { soon - at } else { 0 }
+        if p.weather.latency + p.weather.jitter > 0 { wait = std.num.min(wait, 2) }
+        let _ = std.sys.Poll.wait(mut poll, mut events, .Some(wait * 1000000)) catch { std.sys.IoError { .. } => 0 }
+        last = now_us()
+        for e in events { arrivals(p, last / 1000, e.token.raw, mut bots, mut fds, mut poll, truth, gone, mut got, mut out, mut t) }
+    }
+    for k in 0..bots.len() {
+        bots[k].settle(mut t)
+        if fds[k] is .Some(fd) {
+            bots[k].session.close("the end")
+            out.clear()
+            bots[k].session.flush(p.end, mut out)
+            for d in out { let _ = bots[k].line.put(fd, d) }
+        }
+    }
+    close_all(move fds)
+    t
+}
+fn p_quiet(mut bots: Vec<Bot>) { for b in mut bots { b.dir_left = 0 } }
+
+/// Someone's time has come: to call, to give up calling, or to act.
+fn turn(p: Plan, now: u64, k: u64, mut bots: Vec<Bot>, mut fds: Vec<Option<std.os.Fd>>, mut poll: std.sys.Poller, truth: [std.sync.Atomic<u64>], gone: [std.sync.Atomic<u64>], mut out: Vec<Vec<u8>>, mut t: Tally) needs { std.sys.Fs, std.sys.Net, std.sys.Poll } {
+    if bots[k].life is .Away {
+        if now >= p.to { bots[k].call_at = p.end } else { call(p, now, k, mut bots, mut fds, mut poll, gone, mut t) }
+        return
+    }
+    if bots[k].life is .Coming {
+        if now > bots[k].called + 15000 {
+            t.lost += 1
+            t.note("player ${bots[k].uid} was not let in within 15 s ${bots[k].line.why}")
+            away(now, 500, k, mut bots, mut fds, mut poll)
+            return
+        }
+        bots[k].next = now + 50
+        let got: Vec<Vec<u8>> = []
+        if bots[k].line.stage is .Calling | .Asking { arrivals(p, now, k, mut bots, mut fds, mut poll, truth, gone, mut got, mut out, mut t) }
+        if bots[k].life is .Away { return }
+    } else {
+        // Behind by more than a few ticks: these are not played after the fact.
+        if now > bots[k].next + 4 * STEP_MS {
+            t.behind += (now - bots[k].next) / STEP_MS
+            bots[k].next = now
+        }
+        bots[k].next += STEP_MS
+        if bots[k].line.stage is .Calling | .Asking {
+            let got: Vec<Vec<u8>> = []
+            arrivals(p, now, k, mut bots, mut fds, mut poll, truth, gone, mut got, mut out, mut t)
+            if bots[k].life is .Away { return }
+        }
+        bots[k].act(p, now, mut t)
+        bots[k].judge(p, now, truth, gone, mut t)
+        if p.churn > 0.0 && now >= p.from && now < p.to && bots[k].r.unit() * 100.0 * RATE.to_f32() < p.churn && t.brake.take(now) {
+            // A third say goodbye; a third are cut off and begin anew, some before the server can have noticed; and for a third
+            // the way breaks and the same session goes on through another socket.
+            let how = bots[k].r.below(3)
+            if how == 2 {
+                move_on(p, now, k, mut bots, mut fds, mut poll, mut t)
+                return
+            }
+            // In bad weather, or while a new socket is still connecting, the goodbye does not get out, so for the server that is a cut as well.
+            let polite = how == 0 && bots[k].line.calm && bots[k].line.stage is .Ready
+            // From when nobody may be shown them any more: who was cut off is noticed by their silence only.
+            gone[bots[k].uid.to_u64()].store(now + (if polite { 2000 } else { SILENCE_MS + 2000 }), .Relaxed)
+            if polite {
+                bots[k].session.close("bye")
+                t.left += 1
+            } else { t.dropped += 1 }
+            send(now, k, mut bots, fds, mut out)
+            let pause: u64 = if bots[k].r.below(3) == 0 { 50 } else { 1000 + bots[k].r.below(4000) }
+            away(now, pause, k, mut bots, mut fds, mut poll)
+            return
+        }
+    }
+    if !send(now, k, mut bots, fds, mut out) { broken(now, k, mut bots, mut fds, mut poll, mut t) }
+}
+fn call(p: Plan, now: u64, k: u64, mut bots: Vec<Bot>, mut fds: Vec<Option<std.os.Fd>>, mut poll: std.sys.Poller, gone: [std.sync.Atomic<u64>], mut t: Tally) needs { std.sys.Fs, std.sys.Net, std.sys.Poll } {
+    if !t.brake.take(now) {
+        bots[k].call_at = now + 200
+        return
+    }
+    // Thirty bots share an address, 127.0.1.1 and up.
+    let from = 256 + bots[k].uid / 30 + 1
+    let why = ""
+    let .Some(fd) = call_from(bots[k].line.web, p.port, from, mut why) else {
+        t.lost += 1
+        t.note("no socket: ${why}")
+        bots[k].call_at = now + 1000
+        return
+    }
+    std.sys.Poll.register_fd(mut poll, std.os.Fd.borrow(fd), std.sys.Token { raw: k }, std.sys.Interest.of(.Readable)) catch { std.sys.IoError { .. } => t.note("the poller takes no more") }
+    let old = std.mem.replace(mut fds[k], .Some(move fd))
+    if move old is .Some(f) { std.sys.Net.close_quiet(move f) }
+    let at = bots[k].start()
+    bots[k].line.begin()
+    bots[k].session = greet(p, hello_of(bots[k].uid, at.x, at.z), bots[k].r.next(), now)
+    bots[k].word = ""
+    bots[k].client = net.Client.new(net.ClientDesc { delay: 3.0 })
+    bots[k].life = .Coming
+    gone[bots[k].uid.to_u64()].store(0, .Relaxed)
+    if bots[k].called == 0 || bots[k].ever { t.joined += 1 }
+    bots[k].called = now
+    bots[k].next = now
+    bots[k].said_before = bots[k].said
+    bots[k].echoed = 0
+    bots[k].claims.clear()
+}
+/// The same player and session through a new socket, from another port.
+fn move_on(p: Plan, now: u64, k: u64, mut bots: Vec<Bot>, mut fds: Vec<Option<std.os.Fd>>, mut poll: std.sys.Poller, mut t: Tally) needs { std.sys.Net, std.sys.Poll } {
+    hang_up(k, mut fds, mut poll)
+    let .Some(fd) = dial(bots[k].line.web, p.port, 256 + bots[k].uid / 30 + 1) else {
+        t.lost += 1
+        away(now, 1000, k, mut bots, mut fds, mut poll)
+        return
+    }
+    std.sys.Poll.register_fd(mut poll, std.os.Fd.borrow(fd), std.sys.Token { raw: k }, std.sys.Interest.of(.Readable)) catch { std.sys.IoError { .. } => t.note("the poller takes no more") }
+    let old = std.mem.replace(mut fds[k], .Some(move fd))
+    if move old is .Some(f) { std.sys.Net.close_quiet(move f) }
+    bots[k].line.begin()
+    bots[k].session.moved()
+    t.moved += 1
+}
+fn away(now: u64, pause: u64, k: u64, mut bots: Vec<Bot>, mut fds: Vec<Option<std.os.Fd>>, mut poll: std.sys.Poller) needs { std.sys.Net, std.sys.Poll } {
+    hang_up(k, mut fds, mut poll)
+    bots[k].life = .Away
+    bots[k].call_at = now + pause
+}
+fn broken(now: u64, k: u64, mut bots: Vec<Bot>, mut fds: Vec<Option<std.os.Fd>>, mut poll: std.sys.Poller, mut t: Tally) needs { std.sys.Net, std.sys.Poll } {
+    if bots[k].life is .Coming { t.refused += 1 } else { t.lost += 1 }
+    let why = if !bots[k].word.is_empty() { bots[k].word.clone() } else if bots[k].session.state is .Closed(w) { w.clone() } else { bots[k].line.why.clone() }
+    t.note("${if bots[k].life is .Coming { "refused" } else { "cut off" }}: ${why}")
+    away(now, 1000, k, mut bots, mut fds, mut poll)
+}
+/// Sends what the session has to say. False when the connection is gone.
+fn send(now: u64, k: u64, mut bots: Vec<Bot>, fds: Vec<Option<std.os.Fd>>, mut out: Vec<Vec<u8>>) -> bool needs { std.sys.Net } {
+    if !(bots[k].line.stage is .Ready) { return true }
+    out.clear()
+    bots[k].session.flush(now, mut out)
+    if fds[k] is .Some(fd) {
+        for d in out { if !bots[k].line.send(fd, now, d) { return false } }
+        return true
+    }
+    false
+}
+/// Takes what has come in for one bot.
+fn arrivals(p: Plan, now: u64, k: u64, mut bots: Vec<Bot>, mut fds: Vec<Option<std.os.Fd>>, mut poll: std.sys.Poller, truth: [std.sync.Atomic<u64>], gone: [std.sync.Atomic<u64>], mut got: Vec<Vec<u8>>, mut out: Vec<Vec<u8>>, mut t: Tally) needs { std.sys.Net, std.sys.Poll } {
+    got.clear()
+    let alive = false
+    if fds[k] is .Some(fd) { alive = bots[k].line.receive(fd, now, mut got) } else { return }
+    for d in got { let _ = bots[k].session.receive(now, d) }
+    for m in move std.mem.take(mut bots[k].session.mail) {
+        if m.call == CALL_SNAPSHOT { if bots[k].client.read(m.data) { bots[k].look(p, now, truth, mut t) } else { t.unread += 1 } } else if m.call == CALL_HEARD { bots[k].hear(now, m.data, p, mut t) } else if m.call == CALL_GATE && m.data.len() > 1 && m.data[0] != 0 {
+            bots[k].word = std.text.from_utf8_lossy(m.data[1..])
+            alive = false
+        }
+    }
+    if !alive || bots[k].session.state is .Closed(_) { broken(now, k, mut bots, mut fds, mut poll, mut t) }
+}
