@@ -30,6 +30,51 @@ struct Moves {
     marks: [u64; 4] = [0, 0, 0, 0]
     /// Degrees that the arms keep away from the body.
     open: f32 = 0.0
+    /// The clothes at the hip, where a lantern hangs.
+    hip: Vec<Stitch> = []
+}
+/// One vertex of the clothes, with its joints and their shares.
+@derive(Copy) struct Stitch { p: math.Vec3, joints: [u32; 4], shares: [f32; 4] }
+/// A lantern at the belt hangs in front of the left hip, this far round from straight ahead: clear of the arm that swings beside it.
+const HOOK_TURN: f32 = 0.52
+/// How far below the joint of the hips its hook is, and the middle and the half width and height of the lantern below the hook, in metres.
+const HOOK_LOW: f32 = 0.06
+const PAPER: (f32, f32, f32) = (0.122, 0.088, 0.115)
+/// Straight out from the hip towards the lantern, and along the belt.
+fn hook_ways(r: anim.Rig, hips: u64, now: math.Quat) -> (math.Vec3, math.Vec3) {
+    let was = r.world[hips].q
+    let out = anim.rot(now.mul(math.Quat { x: -was.x, y: -was.y, z: -was.z, w: was.w }), v3(-HOOK_TURN.sin(), 0.0, -HOOK_TURN.cos()))
+    let out = v3(out.x, 0.0, out.z).normalize_or_zero()
+    (out, v3(-out.z, 0.0, out.x))
+}
+/// Finds the outermost vertices of the clothes around the place of the lantern: enough of them to know how far a robe reaches in any pose.
+/// Nine rows of nine cells, 4 cm each, with one vertex for each.
+fn Moves.dress(mut m: Moves, r: anim.Rig, meshes: [geo.Mesh]) {
+    let hip = r.world[m.marks[2]]
+    let (out, along) = hook_ways(r, m.marks[2], hip.q)
+    let best: [f32; 81] = [0.0; 81]
+    let found: [Option<Stitch>; 81] = [.None; 81]
+    for g in meshes {
+        for i in 0..g.vertex_count() {
+            let p = v3(g.pos[i * 3], g.pos[i * 3 + 1], g.pos[i * 3 + 2])
+            let q = p.sub(hip.p)
+            let (u, t, h) = (q.dot(out), q.dot(along), -q.y - HOOK_LOW)
+            if u <= 0.0 || u > 0.6 || t.abs() >= 0.2 || h <= -0.04 || h >= 0.32 { continue }
+            let joints: [u32; 4] = [g.joints[i * 4], g.joints[i * 4 + 1], g.joints[i * 4 + 2], g.joints[i * 4 + 3]]
+            let shares: [f32; 4] = [g.weights[i * 4], g.weights[i * 4 + 1], g.weights[i * 4 + 2], g.weights[i * 4 + 3]]
+            // Arms and hands go their own ways.
+            let arm: f32 = 0.0
+            for k in 0..4u64 { arm += shares[k] * m.arms[r.skin[joints[k].to_u64()].to_u64()] }
+            if arm > 0.3 { continue }
+            let cell = ((h + 0.04) / 0.36 * 9.0).to_u64() * 9 + ((t + 0.2) / 0.4 * 9.0).to_u64()
+            if u > best[cell] {
+                best[cell] = u
+                found[cell] = .Some(Stitch { p, joints, shares })
+            }
+        }
+    }
+    m.hip = []
+    for q in found { if q is .Some(s) { m.hip.push(s) } }
 }
 fn Moves.new(r: anim.Rig, open: f32) -> Moves fails { anim.Bad } {
     let m = Moves { open, carry: r.rest.clone(), aloft: r.rest.clone(), arms: r.mask(["arm_l", "arm_r"], 1.0)?, right: r.mask(["arm_r"], 1.0)?, upper: r.mask(["chest"], 1.0)? }
@@ -48,26 +93,44 @@ fn Puppet.new(c: cast.Cast) -> Puppet { Puppet { actor: cast.Actor.on(c, []), sp
 fn Puppet.tick(mut p: Puppet, m: Moves, to: math.Vec3, yaw: f32, q: Mix, look: Option<math.Vec3>, dt: f32, ground: |f32, f32| -> f32 from {}) {
     let r = p.actor.cast.rig
     p.actor.walker.follow(r, to, yaw, anim.Style { swing: 1.0 - 0.4 * q.laden, open: m.open, ..anim.Style {} }, dt, mut p.actor.pose, mut p.actor.world, ground)
-    if q.laden > 0.0 { anim.blend_masked(mut p.actor.pose, m.carry, m.arms, q.laden) }
-    if q.aloft > 0.0 { anim.blend_masked(mut p.actor.pose, m.aloft, m.right, q.aloft) }
     if q.shown > 0.0 {
         m.moves[q.move_.to_u64()].sample(q.t, mut p.spare)
         // Legs that walk go on walking.
         let still = 1.0 - soft(0.1, 0.7, p.actor.walker.go.forward)
         if q.move_ == 0 || q.move_ == 3 { anim.blend_masked(mut p.actor.pose, p.spare, m.upper, q.shown) } else { anim.blend(mut p.actor.pose, p.spare, q.shown * still) }
     }
+    // Whoever bows or waves keeps hold of what they carry.
+    if q.laden > 0.0 { anim.blend_masked(mut p.actor.pose, m.carry, m.arms, q.laden) }
+    if q.aloft > 0.0 { anim.blend_masked(mut p.actor.pose, m.aloft, m.right, q.aloft) }
     let mood = if q.move_ != 3 { q.shown } else { 0.0 }
     let face = anim.Face {}
     face.w[anim.SMILE] = 0.12 + 0.6 * mood
     if q.move_ == 3 && q.shown > 0.0 { face.w[anim.JAW] = q.shown * (0.18 + 0.18 * (q.t * 13.0).sin() * (q.t * 5.3).sin()) }
     p.actor.finish(cast.Act { look, face }, dt)
 }
-/// The middle between the hands, the right hand, the left hip, and the head, in the body's own space.
+/// How far a paper lantern has unfolded, 0..1, when the arm is this far up: it opens as the hand leaves the clothes.
+fn unfolded(aloft: f32) -> f32 { soft(0.45, 0.95, aloft) }
+/// The middle between the hands, the right hand, the hook of a lantern at the belt, and the head, in the body's own space.
 fn Puppet.marks(p: Puppet, m: Moves) -> [math.Vec3; 4] {
     let at: [math.Vec3; 4] = [math.Vec3.ZERO; 4]
     for k in 0..4u64 { at[k] = p.actor.world[m.marks[k]].p }
-    let hip = p.actor.world[m.marks[2]].point(v3(-0.19, -0.06, -0.02))
-    [at[0].add(at[1]).scale(0.5), at[1], hip, at[3]]
+    [at[0].add(at[1]).scale(0.5), at[1], p.hook(m), at[3]]
+}
+/// Where the hook of a lantern is, so that the lantern touches the clothes as they hang now and does not go into them.
+fn Puppet.hook(p: Puppet, m: Moves) -> math.Vec3 {
+    let hip = p.actor.world[m.marks[2]]
+    let (out, along) = hook_ways(p.actor.cast.rig, m.marks[2], hip.q)
+    let far: f32 = 0.12
+    for s in m.hip {
+        let at = math.Vec3.ZERO
+        for k in 0..4u64 { if s.shares[k] > 0.0 { at = at.add(p.actor.skin[s.joints[k].to_u64()].transform_point3(s.p).scale(s.shares[k])) } }
+        let q = at.sub(hip.p)
+        let (t, h) = (q.dot(along) / PAPER.1, (-q.y - HOOK_LOW - PAPER.0) / PAPER.2)
+        // The lantern is as good as an egg. Past its rim a point counts less and less, so nothing jumps.
+        let k = 1.0 - t * t - h * h
+        far = far.max(q.dot(out) + (if k > 0.0 { PAPER.1 * k.sqrt() } else { 0.06 * k }))
+    }
+    hip.p.add(out.scale(far)).sub(v3(0.0, HOOK_LOW, 0.0))
 }
 
 /// A filmed movement: skinning matrices of every joint for `frames` moments.
