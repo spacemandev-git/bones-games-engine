@@ -27,6 +27,9 @@ tools/net-two.sh flight                    # two pilots on this machine; or Form
 Touch shows a stick and buttons. The stick asks for a bank and a climb and the flaps look after themselves; "Direct controls" in the
 hangar moves the surfaces instead. Keys, volumes and quality are in the settings.
 
+Quality starts on Automatic: High natively, Medium in a browser, Low with `BONES_LIGHT=1` (phones: also fewer pixels, less smoke and
+plainer villages); it goes down a level when frames stay late. On an upright phone the dials stand below the mission card.
+
 ## How it is put together
 `Sim.step` (sim) turns one word of input per craft into the next state, 60 times a second. Tapes, rollback and the autopilot use only that.
 
@@ -37,17 +40,28 @@ hangar moves the surfaces instead. Keys, volumes and quality are in the settings
 | scene | sky, water, foliage, vgeo (crags and hamlets), gfx, and the quality levels |
 | actors | cloth (parachutes, windsocks, wreckage), vfx (trails, exhaust, dust, rotor wash) |
 | views, sound, hud | seq (cameras), mixer (engine, wind, music), ui |
+| loading | the start in 200 short steps (`terrain.Builder`, `foliage.Planter`, villages house by house) behind a moving picture |
 | flight, tools | menus, the race for two, agent (probes, goals, markers); flights and pictures for tests |
 
-For tests: `MISSION=canyon`, `SKIP=ticks`, `BONES_BOT=1` (autopilot), `QUALITY=0..2`, `PAGE=hangar`, `TRIAL=all` (every mission without
+For tests: `MISSION=canyon`, `SKIP=ticks`, `BONES_BOT=1` (autopilot), `QUALITY=0..2`, `PAGE=hangar`, `BONES_TIMES=1` (each step of the start), `TRIAL=all` (every mission without
 pictures), `MOTION=mission:tick:pictures:step` (pictures for finding pops), `TOUR=x,z,height,yaw,pitch;…`.
 
 ## Numbers
 - Autopilot: mail 396 s, canyon 139 s, rescue 413 s, short strips 644 s, race 276 s, no crash; the same hashes on x86 Linux and an M4.
 - Race for two with 120 ms, 20 ms jitter, 5 % loss: 3600 ticks, same hash, 270 rollbacks, deepest 10, 900 bytes of state. Also native against browser.
 - A tape of a mail flight, 23,800 ticks, replays the same natively and in Chromium.
-GPU_TABLE
-- Browser: 5.9 MB of wasm (2.2 MB compressed). Loading screen after 0.1 s, the mountains after 6 to 10 s. 57 to 60 frames a second at 960 x 540 on an M4.
+- GPU on an M4 at 1920 x 1080, least and middle of 160 frames, while other programs kept its processors busy:
+
+  | ms | canyon | mail | race | rescue |
+  |---|---|---|---|---|
+  | High | 10.8, 11.9 | 10.4, 20.6 | 10.9, 11.4 | 10.0, 12.3 |
+  | Medium, least | 10.6 | 10.1 | 10.9 | 10.1 |
+  | Low, least | 9.2 | 8.5 | 9.1 | 8.3 |
+
+  High in the canyon by timer slot, least: opaque 4.9, late (water, clouds) 1.5, ambient shade 1.3, copies 3.7 (they overlap the others), sky 0.8,
+  terrain 0.9, vgeo 0.7, resolve 0.6, clouds 0.6, tone 0.5. At 3840 x 2160 High takes 33 and Low 25: there scaling up costs most of what fewer pixels save.
+- Browser: 6.0 MB of wasm (2.2 MB compressed). The loading picture stands after 0.25 s and moves; the title comes after 6.7 s on one thread, 4.4 to 5.4 s
+  on four, the longest step 0.12 to 0.23 s, all on an M4 with 25 other programs' work waiting. 59 frames a second at 960 x 540.
 - Popping: 0.01 to 0.26 blocks of 16 pixels jump per picture along the mail and strip flights, at two ticks between pictures.
 
 ## Limits
