@@ -12,6 +12,6 @@ A target fails when it traps, hangs, needs more than 4 GB, takes far more time f
 sentence that is empty or endless, or gives something that prints and reads back differently. The driver shortens what
 trapped and keeps it in `build/fuzz/`.
 
-A new parser needs three lines in the file of its group (`assets`, `scenes`, `lands`, `forms`, `minds`, `worlds`): its
+A new parser needs three lines in the file of its group (`assets`, `scenes`, `lands`, `forms`, `minds`, `worlds`, `machines`): its
 name in the list, its samples in `*_samples`, and in `*_call` a use of the result that ends in `""`, `told(error)` for a
 refusal, or what is wrong. Use the result, not only the parser: most defects sit in the code that trusts it.
