@@ -209,17 +209,18 @@ async function climb(w, goal, find, distance, m, seed) {
 }
 
 /// Plays a run once more in a new process and draws it: every tick for `seconds`, then every sixth for as long again.
-/// Returns the time of the ticks drawn in a row [[tick, ms]], the GPU errors [{ t, n }], the log and the last state.
-async function film(w, h, ticks, seconds = 12) {
-  const r = await Run.open(w, { events: [], t: 0 }, { fresh: true }), errors = [], t0 = Date.now(); let last = 0, times = null, state
-  const stop = async () => { times = (await r.link.ask('profile stop')).frames.map(f => [f[0], f[2]]) }
+/// Returns the time of each tick [[tick, ms]], how many were drawn in a row, the GPU errors [{ t, n }], the log and the last state.
+async function film(w, h, ticks, seconds = 8) {
+  const r = await Run.open(w, { events: [], t: 0 }, { fresh: true }), errors = []; let t0 = Date.now(), last = 0, row = 0, state
   try {
     await r.link.ask('profile start')
     for (const [n, e] of chunks(h.events, ticks)) for (let left = n, ev = e; left > 0; left -= EVERY, ev = '') {
-      const age = (Date.now() - t0) / 1000; if (age > seconds && !times) await stop()
-      state = await r.link.ask(`step ${Math.min(left, EVERY)} ${w.blind ? 'none' : age < seconds ? 'all' : age < seconds * 2 ? 'last' : 'none'} ${ev}`); if (state.gpuErrors > last) { errors.push({ t: state.tick, n: state.gpuErrors - last }); last = state.gpuErrors }
+      const age = (Date.now() - t0) / 1000, how = w.blind ? 'none' : age < seconds ? 'all' : age < seconds * 2 ? 'last' : 'none'
+      state = await r.link.ask(`step ${Math.min(left, EVERY)} ${how} ${ev}`); if (how === 'all') row = state.tick; if (state.gpuErrors > last) { errors.push({ t: state.tick, n: state.gpuErrors - last }); last = state.gpuErrors }
+      // The first picture waits for shaders: that is not play.
+      if (state.tick <= EVERY) t0 = Date.now()
     }
-    if (!times) await stop(); return { times, errors, state, log: readLog(r.p.r, 400) }
+    return { times: (await r.link.ask('profile stop')).frames.map(f => [f[0], f[2]]), row, errors, state, log: readLog(r.p.r, 400) }
   } finally { r.close() }
 }
 
@@ -284,17 +285,20 @@ export async function playtest(ctx, g, o = {}) {
     // Draw the best run in a new process: it must end in the same state, and a slow frame counts only when it is slow every time.
     let frames = []; w.lab.finish()
     if (!broken) {
-      say(w.blind ? 'repeating the run' : 'drawing the run'); const one = await film(w, best, best.t), t = w.blind ? [] : one.times.slice(30).map(f => f[1]).sort((x, y) => x - y), mid = t[t.length >> 1] || 0, line = Math.max(o.spike ?? 25, mid * 5); frames = t
+      say(w.blind ? 'repeating the run' : 'drawing the run')
+      // Undisplayed frames run ahead of the graphics chip, which then holds up every fourth or so: a slow frame counts only when its neighbours cannot make up for it.
+      const even = l => l.map(([k, ms], i) => [k, ms, l.slice(Math.max(0, i - 3), i + 1).reduce((s, f) => s + f[1], 0) / Math.min(4, i + 1)])
+      const one = await film(w, best, best.t), t = even(one.times.slice(30, one.row)).map(f => f[2]).sort((x, y) => x - y), mid = t[t.length >> 1] || 0, line = Math.max(o.spike ?? 25, mid * 5), slow = l => even(l).filter(([k, ms, near]) => k > 30 && ms > line && near > mid * 3); frames = t
       if (sure && w.copies && ended && proof(one.state) !== ended) { for (const r of w.runs) forget(r); return await playtest(ctx, g, { ...o, copies: false }) }
-      let spikes = w.blind ? [] : one.times.filter(([k, ms]) => k > 30 && ms > line)
+      let spikes = w.blind ? [] : slow(one.times)
       // On a busy machine hiccups can meet by chance, but not four times.
-      for (let i = 0; i < 3 && spikes.length; i++) { const again = new Map((await film(w, best, Math.min(best.t, spikes.at(-1)[0] + EVERY))).times); spikes = spikes.filter(([k]) => again.get(k) > line).map(([k, ms]) => [k, Math.min(ms, again.get(k))]) }
+      for (let i = 0; i < 3 && spikes.length; i++) { const again = new Map(slow((await film(w, best, Math.min(best.t, spikes.at(-1)[0] + EVERY))).times)); spikes = spikes.filter(([k]) => again.has(k)).map(([k, ms]) => [k, Math.min(ms, again.get(k))]) }
       if (spikes.length) { const [k, ms] = spikes.toSorted((x, y) => y[1] - x[1])[0]; w.report('frame spike', `${spikes.length} slow frame${spikes.length > 1 ? 's' : ''}, every time the run was drawn; worst ${ms.toFixed(0)} ms at ${secs(k)}, usual ${mid.toFixed(1)} ms`, { events: best.events, t: k }, `profile it: bones profile ${g}`) }
       if (one.errors.length) w.report('GPU error', `${one.errors.reduce((s, e) => s + e.n, 0)} errors, first at ${secs(one.errors[0].t)}: ${/\[bones gpu\] (.*)/.exec(one.log)?.[1]?.slice(0, 200) || 'see the log'}`, { events: best.events, t: one.errors[0].t }, 'the message names the call; look for bad handles, sizes and layouts')
     }
     // Each finding is replayed from the start in a new process, which also takes its picture.
     if (w.blind) facts.push('nothing was drawn: no pictures, frame times or GPU errors')
-    say('proving findings'); const images = [], env = Object.entries(w.env).map(([k, v]) => ` --env ${k}=${v}`).join('')
+    say(w.findings.length ? 'proving findings' : 'done'); const images = [], env = Object.entries(w.env).map(([k, v]) => ` --env ${k}=${v}`).join('')
     await pool(w.findings, Math.min(2, w.lab.size), async (f, i) => {
       const n = `${g}-${i + 1}-${f.kind.replace(/\W+/g, '-').toLowerCase()}`; f.script = ctx.session.path('playtest', n + '.txt'); writeFileSync(f.script, toFile(f.history.events, `${f.kind}: ${f.text}`))
       const p = start(w.session, g, { exe: w.exe, size: '960x540', env: w.env, paused: true, idle: 60 }); w.runs.add(p.r); try { const l = await Link.open(p.r, { dead: () => p.code !== undefined }), file = ctx.session.path('playtest', n + '.png'), s = await l.play(f.history.events, Math.max(1, f.history.t), { draw: w.blind ? 'none' : 'settle' }); f.gone = sure && f.proof && proof(s) !== f.proof; if (w.blind) return; await l.ask('shot ' + file); l.close(); f.picture = file; const odd = suspicious(load(file)); if (odd) f.text += `; ${odd}`; images[i] = file } catch (e) { if (!e.refusal) throw e } finally { w.runs.delete(p.r); forget(p.r) }
