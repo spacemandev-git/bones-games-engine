@@ -1,76 +1,16 @@
 namespace gltf_demo
 
-const IO: str = """
-struct Draw { m: mat4x4f, k: vec4u, d: vec4u };  // k: palette row + 1 or 0, morphs, vertices, first weight; d: first delta
-struct Mat { a: vec4f, b: vec4f, e: vec4f, f: vec4f, g: vec4f };
-@group(1) @binding(0) var<uniform> draw: Draw;
-@group(1) @binding(1) var<storage, read> pose: array<vec4f>;    // palettes, four rows a matrix, then morph weights in x
-@group(1) @binding(2) var<storage, read> deltas: array<f32>;    // six floats a vertex, morph after morph
-@group(2) @binding(0) var<uniform> mat: Mat;
-@group(2) @binding(1) var albedo_tex: texture_2d<f32>;
-@group(2) @binding(2) var normal_tex: texture_2d<f32>;
-@group(2) @binding(3) var orm_tex: texture_2d<f32>;
-@group(2) @binding(4) var glow_tex: texture_2d<f32>;
-@group(2) @binding(5) var smp: sampler;
-struct V { @location(0) p: vec3f, @location(1) n: vec3f, @location(2) uv: vec2f, @location(3) c: vec4f, @location(4) j: vec4f, @location(5) w: vec4f, @builtin(vertex_index) i: u32 };
-struct Placed { p: vec3f, n: vec3f };
-fn bone(j: f32) -> mat4x4f { let b = draw.k.x - 1u + u32(j) * 4u; return mat4x4f(pose[b], pose[b + 1u], pose[b + 2u], pose[b + 3u]); }
-fn place(v: V) -> Placed {
-  var p = v.p; var n = v.n;
-  for (var k = 0u; k < draw.k.y; k++) {
-    let w = pose[draw.k.w + k].x; if (w == 0.0) { continue; }
-    let d = draw.d.x + (k * draw.k.z + v.i) * 6u; p += w * vec3f(deltas[d], deltas[d + 1u], deltas[d + 2u]); n += w * vec3f(deltas[d + 3u], deltas[d + 4u], deltas[d + 5u]);
-  }
-  var m = draw.m; if (draw.k.x != 0u) { m = m * (bone(v.j.x) * v.w.x + bone(v.j.y) * v.w.y + bone(v.j.z) * v.w.z + bone(v.j.w) * v.w.w); }
-  let c = mat3x3f(cross(m[1].xyz, m[2].xyz), cross(m[2].xyz, m[0].xyz), cross(m[0].xyz, m[1].xyz));
-  return Placed((m * vec4f(p, 1)).xyz, c * n * sign(dot(m[0].xyz, c[0])));
-}
-"""
-const DRAW: str = """
-struct O { @builtin(position) p: vec4f, @location(0) w: vec3f, @location(1) n: vec3f, @location(2) uv: vec2f, @location(3) c: vec4f };
-@vertex fn vs(v: V) -> O { let q = place(v); return O(bones.vp * vec4f(q.p, 1), q.p, q.n, v.uv, v.c); }
-/// The mapped normal, with the tangent frame found from screen derivatives.
-fn mapped(n: vec3f, w: vec3f, uv: vec2f, t: vec3f) -> vec3f {
-  let px = dpdx(w); let py = dpdy(w); let ux = dpdx(uv); let uy = dpdy(uv); let a = cross(py, n); let b = cross(n, px);
-  let u = a * ux.x + b * uy.x; let v = a * ux.y + b * uy.y; let len = max(dot(u, u), dot(v, v)); if (len < 1e-20) { return n; }
-  let q = t * 2.0 - 1.0; let k = inverseSqrt(len); let s = sign(dot(px, a)); return normalize(u * (q.x * k * s) - v * (q.y * k * s) + n * q.z);
-}
-/// What lies behind clear material, bent and blurred by its roughness.
-fn behind(w: vec3f, v: vec3f, n: vec3f, rough: f32, ior: f32) -> vec3f {
-  let q = bones.vp * vec4f(w + refract(-v, n, 1.0 / ior) * 0.45, 1.0); let uv = q.xy / q.w * vec2f(0.5, -0.5) + 0.5; var c = vec3f(0);
-  for (var i = 0; i < 12; i++) { let a = f32(i) * 2.39996; let r = sqrt((f32(i) + 0.5) / 12.0) * (rough * 0.06 + 0.0006); c += textureSampleLevel(bones_scene_color, bones_linear, clamp(uv + vec2f(cos(a) * bones.screen.y * bones.screen.z, sin(a)) * r, vec2f(0.001), vec2f(0.999)), 0.0).rgb; }
-  return c / 12.0;
-}
-/// Two soft lamps seen in shiny things: a wide one ahead and above, a tall narrow one to the side.
-fn softbox(r: vec3f, to: vec3f, half: vec2f, soft: f32) -> f32 {
+/// The sky of a photo studio: the plain gradient with two soft lamps for shiny things to show, a wide one ahead and above,
+/// a tall narrow one to the side.
+const STUDIO: str = """
+fn softbox(r: vec3f, to: vec3f, half: vec2f) -> f32 {
   let z = normalize(to); let x = normalize(cross(vec3f(0, 1, 0), z)); let t = dot(r, z); if (t < 0.05) { return 0.0; }
-  let p = half - abs(vec2f(dot(r, x), dot(r, cross(z, x))) / t); return smoothstep(-soft, soft, p.x) * smoothstep(-soft, soft, p.y) * smoothstep(0.05, 0.3, t);
+  let p = half - abs(vec2f(dot(r, x), dot(r, cross(z, x))) / t); return smoothstep(-0.05, 0.05, p.x) * smoothstep(-0.05, 0.05, p.y) * smoothstep(0.05, 0.3, t);
 }
-fn studio(r: vec3f, rough: f32) -> vec3f {
-  let soft = 0.03 + rough * 0.9; let dim = 1.0 / (1.0 + 5.0 * rough * rough);
-  return dim * (vec3f(2.6, 2.5, 2.35) * softbox(r, vec3f(-0.45, 0.75, 0.6), vec2f(0.75, 0.40), soft) + vec3f(1.1, 1.45, 1.9) * softbox(r, vec3f(1.0, 0.25, 0.1), vec2f(0.16, 0.75), soft));
+fn sky(d: vec3f) -> vec3f {
+  let base = mix(mix(bones.sky_horizon.rgb, bones.sky_zenith.rgb, 1.0 - exp(-max(d.y, 0.0) * 3.2)), bones.ground.rgb, 1.0 - exp(min(d.y, 0.0) * 14.0));
+  return base + vec3f(2.6, 2.5, 2.35) * softbox(d, vec3f(-0.45, 0.75, 0.6), vec2f(0.75, 0.40)) + vec3f(1.1, 1.45, 1.9) * softbox(d, vec3f(1.0, 0.25, 0.1), vec2f(0.16, 0.75));
 }
-fn shade(i: O, late: bool) -> vec4f {
-  let t = textureSample(albedo_tex, smp, i.uv); let o = textureSample(orm_tex, smp, i.uv).rgb; let v = normalize(bones.eye.xyz - i.w); let glow = textureSample(glow_tex, smp, i.uv).rgb;
-  let bump = textureSample(normal_tex, smp, i.uv).xyz; var n = normalize(i.n); if (mat.g.x > 0.5 && dot(n, v) < 0.0) { n = -n; } if (mat.g.y > 0.5) { n = mapped(n, i.w, i.uv, bump); }
-  // Roughness widens where the normal changes faster than the pixels, which stops sparkle (Tokuyoshi and Kaplanyan 2019).
-  let nx = dpdx(n); let ny = dpdy(n); let rough = sqrt(sqrt(saturate(pow(saturate(mat.b.x * o.g), 4.0) + min(0.5 * (dot(nx, nx) + dot(ny, ny)), 0.18))));
-  var s = bones_surface(mat.a.rgb * t.rgb * i.c.rgb, n, max(rough, 0.03), mat.b.y * o.b); s.ao = o.r;
-  let e0 = pow((mat.f.x - 1.0) / (mat.f.x + 1.0), 2.0); let edge = pow(1.0 - saturate(dot(n, v)), 5.0); let r = reflect(-v, n);
-  let shine = mix(vec3f(e0), s.albedo, s.metal) * (1.0 - edge) + edge * (1.0 - s.rough); let coat = mat.b.z * (0.04 + 0.96 * edge);
-  s.emissive = mat.e.rgb * glow + (studio(r, s.rough) * shine + studio(r, 0.03) * coat) * o.r; s.clearcoat = mat.b.z; s.sheen = mat.b.w; s.translucency = mat.e.w; s.ior = mat.f.x;
-  var alpha = mat.a.a * t.a * i.c.a; if (mat.f.y > 0.0) { alpha = saturate((alpha - mat.f.y) / max(fwidth(alpha), 1e-4) + 0.5); if (alpha <= 0.0) { discard; } }
-  let clear = mat.f.z * (1.0 - s.metal); if (!late || clear <= 0.0) { return vec4f(bones_light(s, i.w, i.p.xy), alpha); }
-  let tint = s.albedo; s.albedo *= 1.0 - clear; let f0 = pow((s.ior - 1.0) / (s.ior + 1.0), 2.0); let f = f0 + (1.0 - f0) * pow(1.0 - saturate(dot(n, v)), 5.0);
-  return vec4f(bones_light(s, i.w, i.p.xy) + behind(i.w, v, n, s.rough, s.ior) * tint * clear * (1.0 - f), 1.0);
-}
-@fragment fn solid(i: O) -> @location(0) vec4f { return shade(i, false); }
-@fragment fn glass(i: O) -> @location(0) vec4f { return shade(i, true); }
-"""
-const CAST: str = """
-struct O { @builtin(position) p: vec4f, @location(0) uv: vec2f, @location(1) a: f32 };
-@vertex fn vs(v: V) -> O { return O(bones_cast.vp * vec4f(place(v).p, 1), v.uv, v.c.a); }
-@fragment fn holes(i: O) { if (textureSample(albedo_tex, smp, i.uv).a * mat.a.a * i.a < mat.f.y) { discard; } }
 """
 const FLOOR: str = """
 @group(1) @binding(0) var<uniform> look: vec4f;  // line step, half width of the model, lines on
@@ -84,216 +24,20 @@ fn rule(p: vec2f, step: f32, wide: f32) -> f32 { let q = p / step; let d = fwidt
 }
 """
 
-@derive(Copy) priv struct Part { vb: rhi.Buffer, ib: rhi.Buffer, count: u32, vertices: u32, morphs: u32, delta: u32, material: u64, middle: math.Vec3 }
-@derive(Copy) priv struct Paint { group: rhi.Group, buf: rhi.Buffer, mask: bool, late: bool, both: bool }
-/// Everything of one model that lives on the GPU.
-struct Gpu {
-    parts: Vec<Part> = []
-    paints: Vec<Paint> = []
-    textures: Vec<rhi.Texture> = []
-    deltas: rhi.Buffer = rhi.Buffer {}
-    draws: rhi.Buffer = rhi.Buffer {}
-    pose: rhi.Buffer = rhi.Buffer {}
-    group: rhi.Group = rhi.Group {}
-    /// One per node that shows a mesh: node, part, and which way round it is.
-    items: Vec<(u64, u64, bool)> = []
-    /// Items a mirroring node turns inside out this frame.
-    turned: Vec<bool> = []
-    /// Late items from far to near.
-    order: Vec<u64> = []
-    bytes: u64 = 0
-}
-/// Draws one model with all its textures, skinned and morphed on the GPU, over a studio floor.
-struct Drawer {
-    own: rhi.Layout
-    skin: rhi.Layout
-    solid: Vec<rhi.Pipeline>
-    glass: Vec<rhi.Pipeline>
-    cast: rhi.Pipeline
-    holes: rhi.Pipeline
-    floor: rhi.Pipeline
-    look: rhi.Buffer
-    look_group: rhi.Group
-    smp: rhi.Sampler
-    white: rhi.Texture
-}
-
-fn solid_colour(r: u8, g: u8, b: u8) -> rhi.Texture needs { rhi.Host } {
-    let t = rhi.texture(rhi.TextureDesc { w: 1, h: 1, format: rhi.Format.RGBA8, usage: rhi.TEX_BIND | rhi.TEX_COPY_DST })
-    rhi.write_texture(t, rhi.Region { w: 1, h: 1 }, 4, [r, g, b, 255u8])
-    t
-}
-fn Drawer.new(f: gfx.Frame) -> Drawer needs { rhi.Host } {
-    let vf = rhi.VERTEX | rhi.FRAGMENT
-    let own = rhi.layout([rhi.Slot.uniform_dynamic(0, vf), rhi.Slot.read(1, rhi.VERTEX), rhi.Slot.read(2, rhi.VERTEX)])
-    let skin = rhi.layout([rhi.Slot.uniform(0, rhi.FRAGMENT), rhi.Slot.texture(1, rhi.FRAGMENT, .D2), rhi.Slot.texture(2, rhi.FRAGMENT, .D2), rhi.Slot.texture(3, rhi.FRAGMENT, .D2), rhi.Slot.texture(4, rhi.FRAGMENT, .D2), rhi.Slot.sampler(5, rhi.FRAGMENT)])
-    let look_layout = rhi.layout([rhi.Slot.uniform(0, rhi.FRAGMENT)])
-    let s = rhi.shader("${gfx.PRELUDE}${IO}${DRAW}")
-    let k = rhi.shader("${gfx.SHADOW_PRELUDE}${IO}${CAST}")
+/// The studio floor: soft contact shade under the model and lines to judge its size by.
+struct Floor { pipe: rhi.Pipeline, look: rhi.Buffer, group: rhi.Group }
+fn Floor.new(f: gfx.Frame) -> Floor needs { rhi.Host } {
+    let layout = rhi.layout([rhi.Slot.uniform(0, rhi.FRAGMENT)])
     let g = rhi.shader("${gfx.PRELUDE}${FLOOR}")
     let look = rhi.buffer(16, rhi.BUF_UNIFORM | rhi.BUF_COPY_DST)
-    let (solid, glass): (Vec<rhi.Pipeline>, Vec<rhi.Pipeline>) = ([], [])
-    for cull in [rhi.Cull.Back, rhi.Cull.None] {
-        solid.push(rhi.pipeline(rhi.PipelineDesc { vs: s, fs: s, fs_entry: "solid", layouts: [f.layout, own, skin], cull, depth_format: gfx.DEPTH, samples: gfx.SAMPLES, alpha_to_coverage: true, targets: [rhi.Target { format: gfx.HDR }], buffers: vertices() }))
-        glass.push(rhi.pipeline(rhi.PipelineDesc { vs: s, fs: s, fs_entry: "glass", layouts: [f.layout, own, skin], cull, depth_format: gfx.DEPTH, depth_write: false, samples: gfx.SAMPLES, targets: [rhi.Target { format: gfx.HDR, blend: .Alpha }], buffers: vertices() }))
-    }
-    Drawer {
-        own
-        skin
-        solid
-        glass
-        cast: rhi.pipeline(rhi.PipelineDesc { vs: k, layouts: [f.cast_layout, own, skin], cull: .None, depth_format: gfx.DEPTH, depth_cmp: .Less, depth_bias: 2, depth_slope: 2.0, buffers: vertices() })
-        holes: rhi.pipeline(rhi.PipelineDesc { vs: k, fs: k, fs_entry: "holes", layouts: [f.cast_layout, own, skin], cull: .None, depth_format: gfx.DEPTH, depth_cmp: .Less, depth_bias: 2, depth_slope: 2.0, buffers: vertices() })
-        floor: rhi.pipeline(rhi.PipelineDesc { vs: g, fs: g, layouts: [f.layout, look_layout], cull: .None, depth_format: gfx.DEPTH, samples: gfx.SAMPLES, targets: [rhi.Target { format: gfx.HDR }] })
+    Floor {
         look
-        look_group: rhi.group(look_layout, [rhi.Bind.buffer(0, look)])
-        smp: rhi.sampler(rhi.SamplerDesc { wrap: .Repeat, aniso: 8 })
-        white: solid_colour(255, 255, 255)
+        group: rhi.group(layout, [rhi.Bind.buffer(0, look)])
+        pipe: rhi.pipeline(rhi.PipelineDesc { vs: g, fs: g, layouts: [f.layout, layout], cull: .None, depth_format: gfx.DEPTH, samples: gfx.SAMPLES, targets: [rhi.Target { format: gfx.HDR }] })
     }
 }
-fn vertices() -> Vec<rhi.VertexBuffer> {
-    let at = [(rhi.VF_F32X3, 0u32), (rhi.VF_F32X3, 12u32), (rhi.VF_F32X2, 24u32), (rhi.VF_F32X4, 32u32), (rhi.VF_F32X4, 48u32), (rhi.VF_F32X4, 64u32)]
-    [rhi.VertexBuffer { stride: 80, attrs: [rhi.Attr { format: at[i].0, offset: at[i].1, location: i.to_u32() } for i in 0..6u64] }]
-}
-
-fn upload_texture(p: geo.Image) -> rhi.Texture needs { rhi.Host } {
-    let most = rhi.caps().max_texture
-    let level = p.clone()
-    while level.w > most || level.h > most { level = asset.halved(level) }
-    let mips: u32 = 1
-    while (std.num.max(level.w, level.h) >> mips) > 0 { mips += 1 }
-    let t = rhi.texture(rhi.TextureDesc { w: level.w, h: level.h, mips, format: if p.srgb { rhi.Format.RGBA8_SRGB } else { rhi.Format.RGBA8 }, usage: rhi.TEX_BIND | rhi.TEX_COPY_DST })
-    for mip in 0..mips {
-        if mip > 0 { level = asset.halved(level) }
-        rhi.write_texture(t, rhi.Region { mip, w: level.w, h: level.h }, level.w * 4, level.pixels)
-    }
-    t
-}
-fn Drawer.upload(d: Drawer, m: geo.Model) -> Gpu needs { rhi.Host } {
-    let g = Gpu {}
-    for p in m.textures {
-        g.textures.push(upload_texture(p))
-        g.bytes += p.pixels.len() * 4 / 3
-    }
-    for k in m.materials {
-        let cut: f32 = if k.alpha is .Mask { std.f32.max(k.cutoff, 0.001) } else { 0.0 }
-        let data: Vec<f32> = [
-            k.albedo.x, k.albedo.y, k.albedo.z, if k.alpha is .Opaque { 1.0 } else { k.opacity }, k.rough, k.metal, k.clearcoat, k.sheen, k.emissive.x, k.emissive.y, k.emissive.z, k.translucency
-            k.ior, cut, k.transmission, 0.0, if k.double_sided { 1.0 } else { 0.0 }, if k.normal_tex >= 0 { 1.0 } else { 0.0 }, 0.0, 0.0
-        ]
-        let buf = rhi.buffer_f32(data, rhi.BUF_UNIFORM)
-        let binds: Vec<rhi.Bind> = [rhi.Bind.buffer(0, buf), rhi.Bind.sampler(5, d.smp)]
-        for (slot, i) in [(1u32, k.albedo_tex), (2u32, k.normal_tex), (3u32, k.orm_tex), (4u32, k.emissive_tex)] { binds.push(rhi.Bind.texture(slot, if i >= 0 && i.to_u64() < g.textures.len() { g.textures[i.to_u64()] } else { d.white })) }
-        g.paints.push(Paint { group: rhi.group(d.skin, binds), buf, mask: k.alpha is .Mask, late: k.alpha is .Blend || k.transmission > 0.0, both: k.double_sided })
-    }
-    let deltas: Vec<f32> = []
-    for a in m.meshes {
-        let v: Vec<f32> = Vec.with_capacity(a.vertex_count() * 20)
-        for i in 0..a.vertex_count() {
-            for k in 0..3u64 { v.push(a.pos[i * 3 + k]) }
-            for k in 0..3u64 { v.push(a.nrm[i * 3 + k]) }
-            for k in 0..2u64 { v.push(if a.uv.len() > 0 { a.uv[i * 2 + k] } else { 0.0 }) }
-            for k in 0..4u64 { v.push(if a.color.len() > 0 { a.color[i * 4 + k] } else { 1.0 }) }
-            for k in 0..4u64 { v.push(if a.joints.len() > 0 { a.joints[i * 4 + k].to_f32() } else { 0.0 }) }
-            for k in 0..4u64 { v.push(if a.weights.len() > 0 { a.weights[i * 4 + k] } else { 0.0 }) }
-        }
-        let b = a.bounds()
-        g.parts.push(Part { vb: rhi.buffer_f32(v, rhi.BUF_VERTEX), ib: rhi.buffer_u32(a.idx, rhi.BUF_INDEX), count: a.idx.len().to_u32(), vertices: a.vertex_count().to_u32(), morphs: a.morphs.len().to_u32(), delta: deltas.len().to_u32(), material: a.material.to_u64(), middle: b.min.add(b.max).scale(0.5) })
-        g.bytes += v.len() * 4 + a.idx.len() * 4
-        for q in a.morphs {
-            for i in 0..a.vertex_count() {
-                for k in 0..3u64 { deltas.push(q.pos[i * 3 + k]) }
-                for k in 0..3u64 { deltas.push(if q.nrm.len() > 0 { q.nrm[i * 3 + k] } else { 0.0 }) }
-            }
-        }
-    }
-    let rows: u64 = 1
-    for i in 0..m.nodes.len() {
-        if m.nodes[i].mesh < 0 { continue }
-        let a = m.nodes[i].mesh.to_u64()
-        g.items.push((i, a, m.meshes[a].joints.len() > 0 && m.skeletons.len() > 0))
-        rows += m.meshes[a].morphs.len()
-    }
-    for s in m.skeletons { rows += s.joints.len() * 4 }
-    if deltas.len() == 0 { deltas.push(0.0) }
-    g.deltas = rhi.buffer_f32(deltas, rhi.BUF_STORAGE)
-    g.draws = rhi.buffer(std.num.max(g.items.len(), 1) * 256, rhi.BUF_UNIFORM | rhi.BUF_COPY_DST)
-    g.pose = rhi.buffer(rows * 16, rhi.BUF_STORAGE | rhi.BUF_COPY_DST)
-    g.bytes += deltas.len() * 4 + rows * 16
-    g.group = rhi.group(d.own, [rhi.Bind.range(0, g.draws, 0, 96), rhi.Bind.buffer(1, g.pose), rhi.Bind.buffer(2, g.deltas)])
-    g
-}
-fn Gpu.free(g: Gpu) needs { rhi.Host } {
-    for p in g.parts { for b in [p.vb, p.ib] { rhi.destroy_buffer(b) } }
-    for p in g.paints {
-        rhi.destroy_group(p.group)
-        rhi.destroy_buffer(p.buf)
-    }
-    for t in g.textures { rhi.destroy_texture(t) }
-    if g.group.id == 0 { return }
-    rhi.destroy_group(g.group)
-    for b in [g.deltas, g.draws, g.pose] { rhi.destroy_buffer(b) }
-}
-/// Sends one frame's pose. `root` places the model in the world.
-fn Gpu.set(mut g: Gpu, m: geo.Model, p: Pose, root: math.Mat4, eye: math.Vec3) needs { rhi.Host } {
-    let rows: Vec<f32> = []
-    let first: Vec<u32> = []
-    for s in 0..m.skeletons.len() {
-        first.push((rows.len() / 4).to_u32() + 1)
-        for j in palette(m, p, s) { gfx.push_mat(mut rows, j) }
-    }
-    let data: Vec<f32> = []
-    let far: Vec<(f32, u64)> = []
-    g.turned.clear()
-    for i in 0..g.items.len() {
-        let (node, part, skinned) = g.items[i]
-        let at = root.mul(if skinned { math.Mat4.IDENTITY } else { p.world[node] })
-        gfx.push_mat(mut data, at)
-        g.turned.push(at.determinant() < 0.0)
-        let q = g.parts[part]
-        let bone = if skinned { first[std.num.max(m.nodes[node].skin, 0).to_u64()] } else { 0u32 }
-        for w in [bone, q.morphs, q.vertices, (rows.len() / 4).to_u32(), q.delta, 0, 0, 0] { data.push(std.f32.from_bits(w)) }
-        for _pad in 24..64u32 { data.push(0.0) }
-        for w in p.morphs[part] { for f in [w, 0.0f32, 0.0f32, 0.0f32] { rows.push(f) } }
-        if g.paints[q.material].late { far.push((root.mul(p.world[node]).transform_point3(q.middle).sub(eye).length(), i)) }
-    }
-    far.sort_by { a, b => if a.0 > b.0 { .Less } else if a.0 < b.0 { .Greater } else { .Equal } }
-    g.order = [x.1 for x in far]
-    if data.len() > 0 { rhi.write_f32(g.draws, 0, data) }
-    if rows.len() > 0 { rhi.write_f32(g.pose, 0, rows) }
-}
-fn Gpu.one(g: Gpu, mut c: rhi.Cmd, i: u64) {
-    let q = g.parts[g.items[i].1]
-    c.group_at(1, g.group, (i * 256).to_u32())
-    c.group(2, g.paints[q.material].group)
-    c.vertices(0, q.vb, 0)
-    c.indices(q.ib)
-    c.draw_indexed(q.count, 1, 0, 0, 0)
-}
-fn Drawer.cast(d: Drawer, mut c: rhi.Cmd, g: Gpu) {
-    for i in 0..g.items.len() {
-        let k = g.paints[g.parts[g.items[i].1].material]
-        if k.late { continue }
-        c.pipeline(if k.mask { d.holes } else { d.cast })
-        g.one(mut c, i)
-    }
-}
-fn Drawer.solid_parts(d: Drawer, mut c: rhi.Cmd, g: Gpu) {
-    for i in 0..g.items.len() {
-        let k = g.paints[g.parts[g.items[i].1].material]
-        if k.late { continue }
-        c.pipeline(d.solid[if k.both || g.turned[i] { 1u64 } else { 0u64 }])
-        g.one(mut c, i)
-    }
-}
-fn Drawer.late_parts(d: Drawer, mut c: rhi.Cmd, g: Gpu) {
-    for i in g.order {
-        c.pipeline(d.glass[if g.paints[g.parts[g.items[i].1].material].both || g.turned[i] { 1u64 } else { 0u64 }])
-        g.one(mut c, i)
-    }
-}
-fn Drawer.ground(d: Drawer, mut c: rhi.Cmd) {
-    c.pipeline(d.floor)
-    c.group(1, d.look_group)
+fn Floor.draw(d: Floor, mut c: rhi.Cmd) {
+    c.pipeline(d.pipe)
+    c.group(1, d.group)
     c.draw(3, 1)
 }
