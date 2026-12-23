@@ -1,0 +1,197 @@
+/// Everything of rock, earth and wood that stands still: one shader, eight baked materials in two texture arrays.
+namespace show_jungle
+
+const LAYERS: [(str, f32); 8] = [("rock", 1.0), ("moss", 1.0), ("mud", 1.0), ("forest floor", 1.0), ("gravel", 1.0), ("castle stone", 1.0), ("bark", 1.0), ("cobbles", 1.0)]
+const GRAIN: u32 = 1024
+const GRAIN_MIPS: u32 = 11
+
+/// Shared by the water and stone shaders: noise, the river's level, where the sun's ripples fall.
+const COMMON: str = """
+fn jh(p: vec2f) -> f32 { var h = (bitcast<u32>(i32(p.x)) * 0x9E3779B1u) ^ (bitcast<u32>(i32(p.y)) * 0x85EBCA77u); h = (h ^ (h >> 15u)) * 0x2C1B3C6Du; h = (h ^ (h >> 12u)) * 0x297A2D39u; return f32((h ^ (h >> 15u)) >> 8u) / 16777216.0; }
+fn jn(p: vec2f) -> f32 { let i = floor(p); let f = p - i; let u = f * f * (3.0 - 2.0 * f); return mix(mix(jh(i), jh(i + vec2f(1, 0)), u.x), mix(jh(i + vec2f(0, 1)), jh(i + vec2f(1, 1)), u.x), u.y); }
+fn jf(p: vec2f) -> f32 { return jn(p) * 0.55 + jn(vec2f(p.x * 1.6 + p.y * 1.2, p.y * 1.6 - p.x * 1.2) + 3.7) * 0.29 + jn(vec2f(p.x * 1.12 + p.y * 3.84, p.y * 1.12 - p.x * 3.84) + 9.1) * 0.16; }
+fn j_water(z: f32) -> f32 { return -0.012 * z + 0.95 * (1.0 - smoothstep(-21.0, -14.0, z)) + 0.28 * (1.0 - smoothstep(9.0, 13.0, z)); }
+fn j_ridge(p: vec2f) -> f32 { return 1.0 - abs(2.0 * jn(p) - 1.0); }
+fn j_caustic(p: vec2f, t: f32) -> f32 {
+  let w = vec2f(jn(p * 0.9 + t * 0.35), jn(p * 0.9 + 17.0 - t * 0.31)) * 0.9; let a = j_ridge(p * 1.9 + w + vec2f(t * 0.32, t * 0.2)); let b = j_ridge(p * 2.3 - w - vec2f(t * 0.24, -t * 0.27) + 5.0);
+  return pow(a * b, 5.0) * 3.4 + pow(a, 14.0) * 0.5;
+}
+"""
+const STONE_VS: str = """
+struct V { @location(0) p: vec3f, @location(1) n: vec3f, @location(2) uv: vec2f, @location(3) w: vec4f, @location(4) l: vec4f };
+"""
+const STONE: str = """
+@group(1) @binding(0) var grain_a: texture_2d_array<f32>;
+@group(1) @binding(1) var grain_b: texture_2d_array<f32>;
+@group(1) @binding(2) var grain_s: sampler;
+struct Extra { flow: vec4f };  // x: how far the temple's water has come, 0..1
+@group(1) @binding(3) var<uniform> extra: Extra;
+struct O { @builtin(position) p: vec4f, @location(0) w: vec3f, @location(1) n: vec3f, @location(2) uv: vec2f, @location(3) m: vec4f, @location(4) l: vec4f };
+@vertex fn vs(v: V) -> O { return O(bones.vp * vec4f(v.p, 1), v.p, v.n, v.uv, v.w, v.l); }
+struct T { c: vec3f, h: f32, n: vec3f, r: f32, ao: f32 };
+fn t_mix(a: T, b: T, k: f32) -> T { return T(mix(a.c, b.c, k), mix(a.h, b.h, k), mix(a.n, b.n, k), mix(a.r, b.r, k), mix(a.ao, b.ao, k)); }
+/// `b` lies over `a` where `k` says so, and its high parts come first.
+fn t_over(a: T, b: T, k: f32) -> T { return t_mix(a, b, smoothstep(0.35, 0.65, k + (b.h - a.h) * 0.35 * (1.0 - abs(2.0 * k - 1.0)))); }
+fn t_one(uv: vec2f, l: i32, dx: vec2f, dy: vec2f, ax: vec3f, ay: vec3f) -> T {
+  let a = textureSampleGrad(grain_a, grain_s, uv, l, dx, dy); let b = textureSampleGrad(grain_b, grain_s, uv, l, dx, dy); let q = b.xy * 2.0 - 1.0; return T(a.rgb * a.rgb * (a.rgb * 0.3 + 0.7), a.a, ax * q.x - ay * q.y, b.z, b.w);
+}
+fn t_flat(p: vec3f, l: i32, s: f32) -> T {
+  // Two turned copies take turns by slow noise, so no tile shows.
+  let u = p.xz * s; let v = vec2f(p.x * 0.803 - p.z * 0.596, p.x * 0.596 + p.z * 0.803) * s * 0.77 + 0.37; let k = smoothstep(0.35, 0.65, jn(p.xz * s * 0.9)); let dx = dpdx(p.xz) * s; let dy = dpdy(p.xz) * s;
+  if (k <= 0.01) { return t_one(u, l, dx, dy, vec3f(1, 0, 0), vec3f(0, 0, -1)); } let b = t_one(v, l, dx, dy, vec3f(0.803, 0, 0.596), vec3f(0.596, 0, -0.803)); if (k >= 0.99) { return b; } return t_mix(t_one(u, l, dx, dy, vec3f(1, 0, 0), vec3f(0, 0, -1)), b, k);
+}
+fn t_tri(p0: vec3f, n: vec3f, l: i32, s: f32) -> T {
+  let p = p0 * s; let dx = dpdx(p); let dy = dpdy(p); var w = pow(abs(n), vec3f(5.0)); w = w / (w.x + w.y + w.z); w = max(w - 0.08, vec3f(0)); w = w / (w.x + w.y + w.z); var t = T(vec3f(0), 0, vec3f(0), 0, 0);
+  if (w.x > 0.0) { let q = t_one(p.zy * vec2f(1, -1), l, dx.zy * vec2f(1, -1), dy.zy * vec2f(1, -1), vec3f(0, 0, 1), vec3f(0, -1, 0)); t = T(q.c * w.x, q.h * w.x, q.n * w.x, q.r * w.x, q.ao * w.x); }
+  if (w.y > 0.0) { let q = t_one(p.xz, l, dx.xz, dy.xz, vec3f(1, 0, 0), vec3f(0, 0, -1)); t = T(t.c + q.c * w.y, t.h + q.h * w.y, t.n + q.n * w.y, t.r + q.r * w.y, t.ao + q.ao * w.y); }
+  if (w.z > 0.0) { let q = t_one(p.xy * vec2f(1, -1) + 0.5, l, dx.xy * vec2f(1, -1), dy.xy * vec2f(1, -1), vec3f(1, 0, 0), vec3f(0, -1, 0)); t = T(t.c + q.c * w.z, t.h + q.h * w.z, t.n + q.n * w.z, t.r + q.r * w.z, t.ao + q.ao * w.z); }
+  return t;
+}
+fn lum(c: vec3f) -> f32 { return dot(c, vec3f(0.3, 0.6, 0.1)); }
+@fragment fn fs(i: O) -> @location(0) vec4f {
+  var n = normalize(i.n); let p = i.w; let kind = i32(i.l.x * 255.0 + 0.5); let away = distance(p, bones.eye.xyz); let level = j_water(p.z); let under = level - p.y; var t: T; var wet = 0.0; var shade = i.l.y; var fuzz = 0.0; bones_flat_normal = n;
+  let slow = jf(vec2f(p.x * 0.21 + p.z * 0.13, p.y * 0.21 + p.z * 0.17)); let mid = jf(vec2f(p.x * 0.9 + p.z * 0.7, p.y * 0.8 - p.x * 0.31));
+  if (kind == 0) {
+    let fine = t_tri(p, n, 0, 0.42); let broad = t_tri(p + 7.0, n, 0, 0.11); t = T(fine.c * (0.45 + 1.1 * lum(broad.c) / 0.16), fine.h, fine.n * 0.9 + broad.n * 1.1, fine.r, fine.ao * mix(1.0, broad.ao, 0.8));
+    // Beds of ochre, grey and dark rock.
+    let bend = p.y + jn(vec2f(i.uv.x * 0.045, 3.0)) * 6.0 + mid * 1.1; let bed = jn(vec2f(bend * 0.55, 1.5)); let thin = jn(vec2f(bend * 3.1, 7.5)); let tone = mix(mix(vec3f(0.86, 0.80, 0.70), vec3f(1.28, 1.00, 0.66), smoothstep(0.45, 0.8, bed)), vec3f(0.62, 0.66, 0.66), smoothstep(0.4, 0.15, bed)); t.c = mix(vec3f(lum(t.c)), t.c, 0.45) * tone * (0.72 + 0.5 * thin);
+    // Water runs down in dark, shining streaks, with green growing along them.
+    let run = jf(vec2f(i.uv.x * 0.55 + mid * 0.35, p.y * 0.035)); let streak = max(smoothstep(0.52, 0.68, run), i.m.w); wet = max(streak * 0.95, i.l.w); t.c *= mix(1.0, 0.42, streak); t.c = mix(t.c, t.c * vec3f(0.62, 1.0, 0.45) + vec3f(0.004, 0.010, 0.001), smoothstep(0.42, 0.6, run) * 0.75);
+    let grow = saturate(n.y * 1.5 + (slow - 0.42) * 1.8 + (mid - 0.5) * 0.9 + (0.5 - t.ao) * 0.4 + i.m.y); let m = t_tri(p, n, 1, 0.5); let k = smoothstep(0.32, 0.72, grow) * (1.0 - i.l.w * 0.6); fuzz = k; t = t_over(t, T(m.c * mix(vec3f(0.55, 0.62, 0.40), vec3f(1.05, 1.1, 0.5), slow), m.h, m.n, m.r, m.ao), k);
+  } else if (kind == 1) {
+    let litter = t_flat(p, 3, 0.55); t = litter; t.c *= 0.75 + 0.5 * slow; let moss = t_flat(p + 3.0, 1, 0.6); let k = saturate(i.m.y * 1.25 + (mid - 0.5) * 0.6) * (1.0 - i.m.w); fuzz = smoothstep(0.35, 0.65, k); t = t_over(t, T(moss.c * vec3f(0.85, 1.0, 0.6), moss.h, moss.n, moss.r, moss.ao), k);
+    // Steep banks are bare rock, whatever lies above and below.
+    let steep = smoothstep(0.80, 0.62, n.y + (mid - 0.5) * 0.12); if (steep > 0.0) { let r = t_tri(p, n, 0, 0.45); t = t_over(t, T(mix(vec3f(lum(r.c)), r.c, 0.45) * (0.7 + 0.5 * slow), r.h, r.n, r.r, r.ao), steep); fuzz *= 1.0 - steep; }
+    let earth = t_flat(p, 2, 0.5); t = t_over(t, T(earth.c * 0.62, earth.h, earth.n * 0.8, earth.r, earth.ao), saturate(max(i.m.x * 1.2, i.m.w) + (mid - 0.5) * 0.7)); wet = max(i.m.x * 0.55, i.m.w * 0.25);
+    if (i.m.z > 0.0) { let c = t_flat(p, 7, 0.62); let g = t_flat(p + 5.0, 4, 0.8); var bed = t_mix(g, T(c.c, c.h, c.n * 1.6, c.r, c.ao), smoothstep(0.36, 0.5, slow + (c.h - 0.5) * 0.3)); let id = jh(floor(p.xz * 2.4 + mid)); bed.c = bed.c * mix(vec3f(1.15, 0.98, 0.75), vec3f(0.75, 0.88, 0.95), id) * 1.15; t = t_over(t, bed, saturate(i.m.z * 1.3)); }
+  } else if (kind == 2) {
+    let q = p + i.l.z * 9.0; t = t_tri(q, n, 0, 0.62); let broad = t_tri(q * 0.31, n, 0, 0.62); t.c = mix(vec3f(lum(t.c)), t.c, 0.4) * mix(vec3f(0.9, 0.95, 1.0), vec3f(1.2, 1.04, 0.82), i.l.z) * (0.5 + 1.0 * lum(broad.c) / 0.16); t.n += broad.n * 0.6;
+    let line = p.y - level - 0.18 - mid * 0.3; wet = 1.0 - smoothstep(-0.05, 0.12, line); t.c *= mix(1.0, 0.45, wet); t.c = mix(t.c, vec3f(0.028, 0.044, 0.010), 0.55 * (1.0 - smoothstep(-0.35, 0.02, line)) * smoothstep(0.35, 0.7, mid));
+    let m = t_tri(q, n, 1, 0.7); let k = saturate(n.y * 1.35 + (mid - 0.55) * 1.5 + (slow - 0.5)) * smoothstep(0.0, 0.35, line); fuzz = smoothstep(0.35, 0.65, k); t = t_over(t, T(m.c * mix(vec3f(0.6, 0.7, 0.4), vec3f(1.15, 1.15, 0.5), mid), m.h, m.n, m.r, m.ao), k);
+  } else if (kind == 3) {
+    t = t_tri(p, n, 0, 0.55); let joint = t_tri(p * vec3f(1.0, 1.0, 1.0), n, 5, 0.38); t.c = mix(t.c, joint.c, i.m.x) * vec3f(1.12, 1.02, 0.84); t.n = mix(t.n * 0.6, joint.n, i.m.x); t.r = mix(t.r, joint.r, i.m.x); t.c = mix(vec3f(lum(t.c)), t.c, 0.6) * (0.6 + 0.8 * slow);
+    let run = jf(vec2f((p.x + p.z) * 0.9, p.y * 0.06)); let streak = smoothstep(0.5, 0.72, run); t.c *= mix(1.0, 0.4, streak); wet = streak * 0.7; let m = t_tri(p, n, 1, 0.7); let k = saturate(n.y * 0.95 + (mid - 0.5) * 1.6 + (0.72 - shade) * 1.1 - 0.12); fuzz = smoothstep(0.35, 0.65, k); t = t_over(t, T(m.c * vec3f(0.8, 0.95, 0.5), m.h, m.n, m.r, m.ao), k);
+    if (i.m.y > 0.0) { let on = smoothstep(i.m.z - 0.02, i.m.z + 0.06, extra.flow.x * 1.1); t.c = mix(t.c, vec3f(0.02, 0.10, 0.10), i.m.y); shade = mix(shade, 1.0, i.m.y); let g = 0.7 + 0.3 * sin(bones.eye.w * 1.7 + p.y * 2.0); t.c += vec3f(0.0); wet = max(wet, i.m.y); let s0 = bones_surface(t.c, n, 0.3, 0.0); var s = s0; s.emissive = vec3f(0.10, 1.05, 0.85) * 5.0 * on * g * i.m.y; return vec4f(bones_fog(bones_light(s, p, i.p.xy), p), 1); }
+  } else {
+    let dx = dpdx(i.uv); let dy = dpdy(i.uv); let q1 = dpdx(p); let q2 = dpdy(p); let r1 = cross(q2, n); let r2 = cross(n, q1); let tx = r1 * dx.x + r2 * dy.x; let ty = r1 * dx.y + r2 * dy.y; let inv = inverseSqrt(max(max(dot(tx, tx), dot(ty, ty)), 1e-20));
+    t = t_one(i.uv, 6, dx, dy, tx * inv, ty * inv); t.c = mix(vec3f(lum(t.c)), t.c, 0.7) * vec3f(0.8, 0.74, 0.62); t.n *= 1.5; if (i.m.x > 0.5) { t.c = vec3f(0.12, 0.075, 0.04) * (0.6 + 0.5 * mid); }
+    let line = p.y - level - 0.15 - mid * 0.2; wet = max(1.0 - smoothstep(-0.05, 0.12, line), 0.25); t.c *= mix(1.0, 0.5, wet); let m = t_tri(p, n, 1, 0.8); let k = saturate(n.y * 1.1 + (mid - 0.5) * 1.9 + (slow - 0.5) * 0.9 + 0.05) * smoothstep(0.0, 0.3, line); fuzz = smoothstep(0.35, 0.65, k); t = t_over(t, T(m.c * mix(vec3f(0.6, 0.75, 0.4), vec3f(1.2, 1.2, 0.5), slow), m.h, m.n * 1.2, m.r, m.ao), k);
+  }
+  let bump = mix(1.15, 0.55, smoothstep(8.0, 70.0, away)) * mix(1.0, 0.55, wet); n = normalize(n + t.n * bump); var rough = mix(t.r, 0.95, fuzz); rough = mix(rough, 0.30, wet * (1.0 - fuzz * 0.7)); rough = max(rough, 0.24 + 0.012 * min(away, 30.0) * wet); var c = t.c;
+  if (under > 0.0 && kind != 0) { c *= 0.72; rough = 0.6; }
+  var s = bones_surface(c, n, clamp(rough, 0.16, 1.0), 0.0); s.ao = t.ao * shade; s.sheen = fuzz * 0.35;
+  var lit = bones_light(s, p, i.p.xy);
+  if (under > 0.02 && kind != 0 && away < 70.0) {
+    // Ripples gather sunlight on the bed.
+    let up = bones.sun_dir.xz / max(bones.sun_dir.y, 0.2) * under; let g = j_caustic((p.xz + up) * 1.15, bones.eye.w) * smoothstep(0.02, 0.3, under) * exp(-under * 0.7) * (1.0 - smoothstep(35.0, 70.0, away)); lit += c * bones.sun_color.rgb * max(bones.sun_dir.y, 0.0) * 0.55 * g * max(n.y, 0.0) * bones_shadow(p, bones_flat_normal);
+  }
+  return vec4f(bones_fog(lit, p), 1);
+}
+"""
+const STONE_CAST: str = "@vertex fn vs(v: V) -> @builtin(position) vec4f { return bones_cast.vp * vec4f(v.p, 1); }\n"
+/// Copies one baked material into a layer of both arrays, one mip at a time.
+const LAY: str = """
+@group(0) @binding(0) var a: texture_2d<f32>; @group(0) @binding(1) var n: texture_2d<f32>; @group(0) @binding(2) var o: texture_2d<f32>; @group(0) @binding(3) var r: texture_2d<f32>; @group(0) @binding(4) var s: sampler;
+struct O { @builtin(position) p: vec4f, @location(0) uv: vec2f }; struct Out { @location(0) a: vec4f, @location(1) b: vec4f };
+@vertex fn vs(@builtin(vertex_index) i: u32) -> O { let q = vec2f(f32((i << 1u) & 2u), f32(i & 2u)); return O(vec4f(q * 2.0 - 1.0, 0, 1), vec2f(q.x, 1.0 - q.y)); }
+@fragment fn fs(i: O) -> Out { let c = textureSample(a, s, i.uv).rgb; let q = textureSample(o, s, i.uv); return Out(vec4f(c, textureSample(r, s, i.uv).r), vec4f(textureSample(n, s, i.uv).xy, q.g, q.r)); }
+"""
+
+@derive(Copy) struct Chunk { vb: rhi.Buffer, eb: rhi.Buffer, ib: rhi.Buffer, count: u32, centre: math.Vec3, radius: f32, casts: bool }
+pub struct Stone {
+    layout: rhi.Layout
+    draw: rhi.Pipeline
+    cast: rhi.Pipeline
+    group: rhi.Group = rhi.Group {}
+    a: rhi.Texture
+    b: rhi.Texture
+    lay_layout: rhi.Layout
+    lay: rhi.Pipeline
+    smp: rhi.Sampler
+    pub extra: rhi.Buffer
+    chunks: Vec<Chunk> = []
+    pub triangles: u64 = 0
+}
+fn stone_buffers() -> Vec<rhi.VertexBuffer> {
+    [rhi.VertexBuffer { stride: 32, attrs: [rhi.Attr { format: rhi.VF_F32X3, offset: 0, location: 0 }, rhi.Attr { format: rhi.VF_F32X3, offset: 12, location: 1 }, rhi.Attr { format: rhi.VF_F32X2, offset: 24, location: 2 }] }
+     rhi.VertexBuffer { stride: 8, attrs: [rhi.Attr { format: rhi.VF_UNORM8X4, offset: 0, location: 3 }, rhi.Attr { format: rhi.VF_UNORM8X4, offset: 4, location: 4 }] }]
+}
+pub fn Stone.new(f: gfx.Frame) -> Stone needs { rhi.Host } {
+    let layout = rhi.layout([rhi.Slot.texture(0, rhi.FRAGMENT, .D2Array), rhi.Slot.texture(1, rhi.FRAGMENT, .D2Array), rhi.Slot.sampler(2, rhi.FRAGMENT), rhi.Slot.uniform(3, rhi.FRAGMENT)])
+    let lay_layout = rhi.layout([rhi.Slot.texture(0, rhi.FRAGMENT, .D2), rhi.Slot.texture(1, rhi.FRAGMENT, .D2), rhi.Slot.texture(2, rhi.FRAGMENT, .D2), rhi.Slot.texture(3, rhi.FRAGMENT, .D2), rhi.Slot.sampler(4, rhi.FRAGMENT)])
+    let s = rhi.shader("${gfx.PRELUDE}${COMMON}${STONE_VS}${STONE}")
+    let k = rhi.shader("${gfx.SHADOW_PRELUDE}${STONE_VS}${STONE_CAST}")
+    let l = rhi.shader(LAY)
+    let t = rhi.TextureDesc { w: GRAIN, h: GRAIN, layers: LAYERS.len().to_u32(), mips: GRAIN_MIPS, format: rhi.Format.RGBA8, usage: rhi.TEX_BIND | rhi.TEX_RENDER }
+    Stone {
+        layout, lay_layout, a: rhi.texture(t), b: rhi.texture(t)
+        draw: rhi.pipeline(rhi.PipelineDesc { vs: s, fs: s, layouts: [f.layout, layout], cull: .None, depth_format: gfx.DEPTH, samples: gfx.SAMPLES, targets: [rhi.Target { format: gfx.HDR }], buffers: stone_buffers() })
+        cast: rhi.pipeline(rhi.PipelineDesc { vs: k, layouts: [f.cast_layout], cull: .None, depth_format: gfx.DEPTH, depth_cmp: .Less, depth_bias: 2, depth_slope: 2.0, buffers: stone_buffers() })
+        lay: rhi.pipeline(rhi.PipelineDesc { vs: l, fs: l, layouts: [lay_layout], targets: [rhi.Target { format: rhi.Format.RGBA8 }, rhi.Target { format: rhi.Format.RGBA8 }] })
+        smp: rhi.sampler(rhi.SamplerDesc { wrap: .Repeat, aniso: 8 })
+        extra: rhi.buffer(16, rhi.BUF_UNIFORM | rhi.BUF_COPY_DST)
+    }
+}
+/// Bakes material `k` into its layer.
+pub fn Stone.bake(mut o: Stone, mut baker: mat.Baker, k: u64) needs { rhi.Host, rhi.Plat } {
+    let p = mat.library(LAYERS[k].0, [], 1) catch { mat.Bad { why, .. } => {
+        app.log(why)
+        return
+    } }
+    let m = baker.bake(p, GRAIN, .Raw, 0)
+    let g = rhi.group(o.lay_layout, [rhi.Bind.texture(0, m.albedo), rhi.Bind.texture(1, m.normal), rhi.Bind.texture(2, m.orm), rhi.Bind.texture(3, m.relief), rhi.Bind.sampler(4, o.smp)])
+    let c = rhi.Cmd.new()
+    let views: Vec<rhi.View> = []
+    for mip in 0..GRAIN_MIPS {
+        let d = rhi.ViewDesc { dim: .D2, mip, mips: 1, layer: k.to_u32(), layers: 1 }
+        let (a, b) = (rhi.view(o.a, d), rhi.view(o.b, d))
+        views.push(a)
+        views.push(b)
+        let clear: Option<(f32, f32, f32, f32)> = .Some((0.0f32, 0.0f32, 0.0f32, 0.0f32))
+        c.render([rhi.Color { view: a, clear }, rhi.Color { view: b, clear }], .None, 0)
+        c.pipeline(o.lay)
+        c.group(0, g)
+        c.draw(3, 1)
+        c.end()
+    }
+    let _ = c.submit()
+    for v in views { rhi.destroy_view(v) }
+    rhi.destroy_group(g)
+    m.destroy()
+}
+pub fn Stone.bind(mut o: Stone) needs { rhi.Host } {
+    let d = rhi.ViewDesc { dim: .D2Array }
+    o.group = rhi.group(o.layout, [rhi.Bind.view(0, rhi.view(o.a, d)), rhi.Bind.view(1, rhi.view(o.b, d)), rhi.Bind.sampler(2, o.smp), rhi.Bind.buffer(3, o.extra)])
+}
+pub fn Stone.add(mut o: Stone, b: Slab, casts: bool) needs { rhi.Host } {
+    if b.ix.len() == 0 { return }
+    let lo = math.Vec3.splat(100000.0)
+    let hi = math.Vec3.splat(-100000.0)
+    for i in 0..b.v.len() / 8 {
+        let p = b.pos(i.to_u32())
+        lo = lo.min(p)
+        hi = hi.max(p)
+    }
+    o.triangles += b.ix.len() / 3
+    o.chunks.push(Chunk { vb: rhi.buffer_f32(b.v, rhi.BUF_VERTEX), eb: rhi.buffer_u32(b.extra, rhi.BUF_VERTEX), ib: rhi.buffer_u32(b.ix, rhi.BUF_INDEX), count: b.ix.len().to_u32(), centre: lo.add(hi).scale(0.5), radius: hi.distance(lo) * 0.5, casts })
+}
+fn Stone.record(o: Stone, mut c: rhi.Cmd, shadow: bool) {
+    let view = gfx.view_of(c)
+    for k in o.chunks {
+        if shadow && !k.casts { continue }
+        if view is .Some(v) { if !v.sees(k.centre, k.radius) { continue } }
+        c.vertices(0, k.vb, 0)
+        c.vertices(1, k.eb, 0)
+        c.indices(k.ib)
+        c.draw_indexed(k.count, 1, 0, 0, 0)
+    }
+}
+pub fn Stone.draw(o: Stone, mut c: rhi.Cmd) {
+    c.pipeline(o.draw)
+    c.group(1, o.group)
+    o.record(mut c, false)
+}
+pub fn Stone.cast(o: Stone, mut c: rhi.Cmd) {
+    c.pipeline(o.cast)
+    o.record(mut c, true)
+}
