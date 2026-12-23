@@ -30,7 +30,7 @@ Measured on an M-series laptop (10 cores) that was busy with other builds, so th
 
 | | |
 |---|---|
-| Recipe to solids | 1–20 ms; with metaballs or many cuts 60–300 ms |
+| Recipe to solids | 1–20 ms; with metaballs or many cuts 60–300 ms; the same blob again costs nothing |
 | Full bake (40 rays, 256² patterns) | 0.06–1.5 s for 3k–48k triangles |
 | Light bake (12 rays, 128²) | 20–390 ms; all 31 models 14 s in a browser on one thread, room included |
 | Boolean fuzz | 120 odd pairs, 3 operations each: no open edge, no wrong volume |
