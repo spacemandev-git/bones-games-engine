@@ -21,6 +21,23 @@ description. `to_text()` and `parse()` turn descriptions into lines such as `mat
 `fill box at 0 1 0 size .2 .2 .2`. `Quality` scales cells, iterations and strand counts.
 Materials: water, honey, mud, lava, slime, sand, snow, or any `Matter` with your own fields.
 
+## Liquid that runs down a mesh
+
+`Coat` pours a thick liquid over an upright mesh: caps on the upper sides, streams that join, drops that hang, stretch and
+fall, pools and stains below. See it on the letters of `site/scene/meadow`.
+
+```
+let coat = fluid.Coat.new(frame, model, place, heights, fluid.CoatDesc {})   // blood; set the colours for paint, honey, slime
+coat.tick()                     // per 60 Hz step
+coat.upload(); coat.compute(mut cmd)
+coat.draw(mut cmd)              // in the opaque pass, after the mesh; draw_pools(mut cmd) after the ground
+coat.draw_late(mut cmd)         // in the late pass: stains on grass and whatever stands near a pool
+```
+
+It keeps two height maps, seen along z from the front and from behind, so the mesh must stand still, and parts hidden from
+both sides stay dry. `cell` sets how fine it is, `pour` and `most` how much, `warm` how long it has run when first seen.
+A cell of the map takes 16 bytes on the GPU and 10 in memory: together 10 MB on 38 m of letters at 3.4 cm, 2.5 MB at 6.8 cm.
+
 ## Numbers
 
 M4, 1920x1080, `games/fluid_demo` (`SCENE=dam` ...), GPU ms, lowest of the last 120 of 360 frames over several runs. Other

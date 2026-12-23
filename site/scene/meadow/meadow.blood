@@ -1,5 +1,5 @@
 /// The word BONES, nine metres tall, in a meadow. Someone walks a dog past it: WASD or the arrow keys, Shift runs, drag to look round.
-/// EYE and LOOK = "x,y,z" (y from the ground), FOV in radians, SUN = "height,bearing" in degrees, WALK = "x,z,yaw" place things for a picture.
+/// EYE and LOOK = "x,y,z" (y from the ground), FOV in radians, SUN = "height,bearing" in degrees, WALK = "x,z,yaw", WARM = seconds the blood has run already: these place things for a picture. BLOOD = low takes a quarter of the memory, off leaves it out.
 namespace meadow
 
 pub struct Actor { model: u32, rig: anim.Rig, pose: Vec<anim.Xf>, world: Vec<anim.Xf>, skin: Vec<math.Mat4> }
@@ -22,6 +22,8 @@ pub struct Game {
     forest: foliage.Forest
     scatter: foliage.Scatter
     word: u32
+    /// What runs down the letters: one coat, or none.
+    blood: Vec<fluid.Coat>
     who: Actor
     walker: anim.Walker
     dog: anim.Beast
@@ -86,7 +88,14 @@ pub fn init() -> Game needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
     }
     let grass = foliage.Grass.new(f, turf, foliage.GrassDesc {})
     // Without letters the rest still shows; the log says which line of the recipe is wrong.
-    let word: u32 = try { b.add(model.build_text(RECIPE, "")?.finish(model.Bake {})) } catch { model.Bad { text } => {
+    let blood: Vec<fluid.Coat> = []
+    let word: u32 = try {
+        let letters = model.build_text(RECIPE, "")?.finish(model.Bake {})
+        let warm = numbers("WARM")
+        let how = app.env("BLOOD") ?? (if (app.env("BONES_LIGHT") ?? "") == "1" { "low" } else { "on" })
+        if how != "off" { blood.push(fluid.Coat.new(f, letters, stand(land), land, fluid.CoatDesc { cell: if how == "low" { 0.068 } else { 0.034 }, stains: how != "low", warm: if warm.len() == 1 { warm[0] } else { 16.0 } })) }
+        b.add(letters)
+    } catch { model.Bad { text } => {
         app.log("recipe: ${text}")
         b.add_mesh(geo.box(math.Vec3.ONE), geo.Material {})
     } }
@@ -100,11 +109,14 @@ pub fn init() -> Game needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
     let yaw = if w.len() == 3 { w[2] } else { -1.62f32 }
     let view = numbers("SUN")
     let fov = numbers("FOV")
-    Game { app: a, frame: f, sky: s, batch: b, turf, grass, forest, scatter, word, who, dog, pet
+    Game { app: a, frame: f, sky: s, batch: b, turf, grass, forest, scatter, word, blood, who, dog, pet
         walker: anim.Walker { at: start, yaw }, dog_at: start.add(v3(1.5, 0.0, 0.9)), dog_yaw: yaw
         eye: over(land, numbers("EYE"), v3(4.0, 2.0, 40.0)), look: over(land, numbers("LOOK"), v3(0.0, 5.0, 0.0)), fov: if fov.len() == 1 { fov[0] } else { 0.7 }
         sun: v3(if view.len() == 2 { view[0] } else { 17.0 }, if view.len() == 2 { view[1] } else { 118.0 }, 0.0), land }
 }
+
+/// Where the letters stand.
+fn stand(land: geo.Heights) -> math.Mat4 { math.Mat4.from_translation(v3(0.0, land.height(0.0, 0.0) - 0.12, 0.0)).mul(math.Mat4.from_scale(math.Vec3.splat(3.0))) }
 
 fn turn_to(from: f32, to: f32) -> f32 {
     let d = to - from
@@ -160,6 +172,7 @@ pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat } {
     g.carry = std.f32.min(g.carry + g.app.dt, 0.1)
     while g.carry > 0.0166 {
         g.tick(1.0 / 60.0)
+        for k in 0..g.blood.len() { g.blood[k].tick() }
         g.carry -= 1.0 / 60.0
     }
     let (eye, look) = (g.eye, g.look)
@@ -179,11 +192,15 @@ pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat } {
     let (p, q) = (g.walker.at, g.dog_at)
     g.grass.upload(g.frame, g.land, [math.Vec4.new(p.x, p.y + 0.3, p.z, 0.6), math.Vec4.new(q.x, q.y + 0.2, q.z, 0.5)])
     g.batch.clear()
-    g.batch.push(g.word, math.Mat4.from_translation(v3(0.0, g.land.height(0.0, 0.0) - 0.12, 0.0)).mul(math.Mat4.from_scale(math.Vec3.splat(3.0))))
+    g.batch.push(g.word, stand(g.land))
     g.who.draw(mut g.batch, g.walker.place())
     g.pet.draw(mut g.batch, anim.Xf { p: g.dog_at, q: math.Quat.from_rotation_y(g.dog_yaw) })
     g.batch.upload()
     let c = rhi.Cmd.new()
+    for k in 0..g.blood.len() {
+        g.blood[k].upload()
+        g.blood[k].compute(mut c)
+    }
     g.forest.compute(g.frame, mut c)
     g.grass.compute(g.frame, g.turf, mut c)
     for k in 0..gfx.CASCADES {
@@ -195,12 +212,15 @@ pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat } {
     g.sky.compute(g.frame, mut c)
     g.frame.begin_opaque(mut c)
     g.batch.draw(mut c)
+    for b in g.blood { b.draw(mut c) }
     g.forest.draw(mut c)
     g.grass.draw(g.turf, mut c)
     g.turf.draw(mut c)
+    for b in g.blood { b.draw_pools(mut c) }
     g.sky.draw(mut c)
     c.end()
     g.frame.begin_late(mut c)
+    for b in g.blood { b.draw_late(mut c) }
     g.sky.draw_late(mut c)
     g.batch.draw_late(mut c)
     c.end()
@@ -212,7 +232,8 @@ pub fn main() -> u8 {
     provide { rhi.Host, rhi.Plat, std.tasks.PoolTasks } {
         let g = init()
         while !g.app.quit { frame(mut g) }
-        app.log("gpu ms: opaque ${rhi.timing(1)} late ${rhi.timing(2)} post ${rhi.timing(3)}")
+        app.log("gpu ms: opaque ${rhi.timing(1)} late ${rhi.timing(2)} post ${rhi.timing(3)} blood ${rhi.timing(17)}")
+        for b in g.blood { app.log(b.report()) }
         0
     }
 }
