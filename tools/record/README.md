@@ -44,7 +44,8 @@ for line in sys.stdin:                                   # W is key 26; 1 presse
     state = json.loads(line)
     print("1:26:0:0 4:0:3:0" if state["tick"] < 60 else "2:26:0:0", flush=True)
 ```
-It has 10 seconds for an answer, and is started anew for each episode.
+It is started anew for each episode, and has 10 seconds to read a line and answer it. If it takes longer, the episode counts as broken; when the first four break, the recorder stops and says why.
+A program that ends early is no fault: the game goes on without inputs.
 
 ## Variety
 `--variants 100` is the number of worlds. A game that asks `agent.variant()` builds each itself. In any other `kit` game the program changes sun, clouds, haze, fog, wind and exposure;

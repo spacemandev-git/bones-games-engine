@@ -49,7 +49,7 @@ fn flakes(n: vec3f, p: vec3f, foot: f32, amount: f32) -> vec3f {
 }
 struct Shade { s: BonesSurface, alpha: f32 };
 fn shade(i: O, front: bool) -> Shade {
-  let m = materials[i.k.x]; let base = normalize(select(-i.n, i.n, front)); let dx = dpdx(i.uv); let dy = dpdy(i.uv); let px = dpdx(i.w); let py = dpdy(i.w);
+  let m = materials[i.k.x]; let base = normalize(select(-i.n, i.n, front)); let dx = dpdx(i.uv) * bones.ground.w; let dy = dpdy(i.uv) * bones.ground.w; let px = dpdx(i.w); let py = dpdy(i.w);
   var c = vec4f(m.a.rgb, 1.0) * i.c; var n = base; var orm = vec3f(1, m.b.x, m.b.y); var glow = m.e.rgb; var spread = 0.0;
   if (m.t.x >= 0.0) { c *= textureSampleGrad(colours, wrap, i.uv, i32(m.t.x), dx, dy); }
   if (m.t.z >= 0.0) { let o = textureSampleGrad(data, wrap, i.uv, i32(m.t.z), dx, dy).rgb; orm = vec3f(o.r, o.g * m.b.x, o.b * m.b.y); }
@@ -60,14 +60,14 @@ fn shade(i: O, front: bool) -> Shade {
   }
   // Roughness grows where the normal turns within a pixel, which stops highlights from sparkling (Tokuyoshi and Kaplanyan 2019).
   let nx = dpdx(n); let ny = dpdy(n); let a = orm.g * orm.g; let r = sqrt(sqrt(saturate(a * a + min(0.5 * (dot(nx, nx) + dot(ny, ny)) + spread, 0.18))));
-  var s = bones_surface(c.rgb, n, clamp(r, 0.03, 1.0), saturate(orm.b)); s.ao = orm.r; s.emissive = glow; s.clearcoat = m.b.z; s.sheen = m.b.w; s.translucency = m.e.w; s.ior = m.f.x;
+  var s = bones_surface(c.rgb, n, clamp(r, 0.03, 1.0), saturate(orm.b)); s.ao = orm.r; s.emissive = glow; s.clearcoat = m.b.z; s.sheen = m.b.w; s.translucency = m.e.w; s.ior = m.f.x; bones_groups = u32(abs(m.f.w)); bones_decal_groups = select(bones_groups, (bones_groups & ~1u) | ((bones_groups & 1u) << 1u), m.f.w < 0.0);
   bones_flat_normal = base; if (m.b.z > 0.0) { bones_coat_normal = base; if (s.metal > 0.05) { s.normal = flakes(n, i.local, max(length(px), length(py)), s.metal); } }
   return Shade(s, c.a * m.a.a);
 }
 @fragment fn fs(i: O, @builtin(front_facing) front: bool) -> @location(0) vec4f { let q = shade(i, front); return vec4f(bones_fog(bones_light(q.s, i.w, i.p.xy), i.w), 1); }
 /// Cut-outs come twice: first only their shape, as depth and coverage; then `fs` lights what is still in front, once a pixel.
 @fragment fn fs_shape(i: O) -> @location(0) vec4f {
-  let m = materials[i.k.x]; let dx = dpdx(i.uv); let dy = dpdy(i.uv); var a = i.c.a * m.a.a; if (m.t.x >= 0.0) { a *= textureSampleGrad(colours, wrap, i.uv, i32(m.t.x), dx, dy).a; }
+  let m = materials[i.k.x]; let dx = dpdx(i.uv) * bones.ground.w; let dy = dpdy(i.uv) * bones.ground.w; var a = i.c.a * m.a.a; if (m.t.x >= 0.0) { a *= textureSampleGrad(colours, wrap, i.uv, i32(m.t.x), dx, dy).a; }
   let edge = (a - m.f.y) / max(fwidth(a), 1e-3) + 0.5; if (edge <= 0.0) { discard; } return vec4f(0, 0, 0, saturate(edge));
 }
 /// Blended over what is already there, premultiplied.
@@ -236,6 +236,8 @@ pub struct Batch {
     prelude: str = ""
     extra: Option<BatchGroup> = Option.None
     changed: u32 = 0
+    /// Why a KTX2 texture of a model could not go to this card, or "". Its stand-in is shown then, if it has one.
+    pub trouble: str = ""
     /// Placed instances stay in memory too, for whoever builds a ray scene of them.
     traced: bool
     /// What labels call each model: a name and a class. See `name`.
@@ -254,7 +256,7 @@ fn batch_vertices(skinned: bool) -> Vec<rhi.VertexBuffer> {
 pub fn Batch.new(f: Frame) -> Batch needs { rhi.Host } {
     let vf = rhi.VERTEX | rhi.FRAGMENT
     let own = rhi.layout([rhi.Slot.read(0, vf), rhi.Slot.read(1, rhi.VERTEX), rhi.Slot.read(2, vf), rhi.Slot.read(3, rhi.VERTEX)])
-    let shelf = Shelf.new()
+    let shelf = Shelf.new(f.press)
     let maps = shelf.layout
     Batch { shelf, layout: own, scene: [f.layout, own, maps], shadow: [f.cast_layout, own, maps], pipes: Vec.filled(PIPES * 3, rhi.Pipeline {}), lots: [Lot {}], shot: rhi.layout([rhi.Slot.uniform_dynamic(0, vf)]), traced: rhi.has_rays() }
 }
@@ -270,6 +272,7 @@ pub fn Batch.free(move b: Batch) needs { rhi.Host } {
     for p in [b.far_bake, b.far_draw, b.far_cast] { if p.id != 0 { rhi.destroy_pipeline(p) } }
     for g in b.shelf.groups { rhi.destroy_group(g) }
     for p in b.shelf.pages { if p.tex.id != 0 { rhi.destroy_texture(p.tex) } }
+    for t in b.shelf.desks { if t.id != 0 { rhi.destroy_texture(t) } }
     for p in b.shelf.fill { rhi.destroy_pipeline(p) }
     for p in b.shelf.halve { rhi.destroy_pipeline(p) }
     for s in [b.lit, b.dark] { if s.id != 0 { rhi.destroy_shader(s) } }
@@ -330,21 +333,21 @@ pub fn Batch.add(mut b: Batch, m: geo.Model) -> u32 needs { rhi.Host } {
     let kept: Vec<(i32, u64, bool, u32)> = []
     for k in mats {
         let edge: u32 = 0
-        for t in [k.albedo_tex, k.normal_tex, k.orm_tex, k.emissive_tex] { if usable(m, t) { edge = std.num.max(edge, std.num.max(m.textures[t.to_u64()].w, m.textures[t.to_u64()].h)) } }
-        let size = size_for(edge)
+        for t in [k.albedo_tex, k.normal_tex, k.orm_tex, k.emissive_tex] { edge = std.num.max(edge, b.edge(m, t)) }
+        let size = size_for(edge) + b.ready(m, k, size_for(edge))
         shelves.push(if edge == 0 { 0 } else { size })
         let cut: f32 = if k.alpha is .Mask { k.cutoff } else { 0.0 }
         let blend = k.alpha is .Blend || k.transmission > 0.0
-        for f in [k.albedo.x, k.albedo.y, k.albedo.z, if blend { k.opacity } else { 1.0 }, k.rough, k.metal, k.clearcoat, k.sheen, k.emissive.x, k.emissive.y, k.emissive.z, k.translucency, k.ior, cut, k.transmission, 0.0] {
+        for f in [k.albedo.x, k.albedo.y, k.albedo.z, if blend { k.opacity } else { 1.0 }, k.rough, k.metal, k.clearcoat, k.sheen, k.emissive.x, k.emissive.y, k.emissive.z, k.translucency, k.ior, cut, k.transmission, (k.groups & 0xffffff).to_f32() * if m.skeletons.len() > 0 { -1.0 } else { 1.0 }] {
             b.materials[row] = f
             row += 1
         }
         for want in [(k.albedo_tex, true), (k.normal_tex, false), (k.orm_tex, false), (k.emissive_tex, true)] {
             let layer: f32 = -1.0
-            if usable(m, want.0) {
+            if b.edge(m, want.0) > 0 {
                 for q in kept { if q.0 == want.0 && q.1 == size && q.2 == want.1 { layer = q.3.to_f32() } }
                 if layer < 0.0 {
-                    let l = b.shelf.add(m.textures[want.0.to_u64()], size, want.1)
+                    let l = b.shelf.add(m.textures[want.0.to_u64()], size, want.1, want.0 == k.normal_tex)
                     kept.push((want.0, size, want.1, l))
                     own.layers.push((size, want.1, l))
                     layer = l.to_f32()
@@ -486,10 +489,35 @@ pub fn Batch.remove(mut b: Batch, model: u32) needs { rhi.Host } {
     for x in own.levels { b.remove(x) }
     b.changed += 1
 }
-fn usable(m: geo.Model, tex: i32) -> bool {
-    if tex < 0 || tex.to_u64() >= m.textures.len() { return false }
+/// `COOKED` when every map of a material can go to the card as it is, else 0. Rays read the first shelves only.
+fn Batch.ready(mut b: Batch, m: geo.Model, k: geo.Material, size: u64) -> u64 needs { rhi.Host } {
+    if b.traced || b.shelf.press is .Some(_) { return 0 }
+    let some = false
+    for (t, colour) in [(k.albedo_tex, true), (k.normal_tex, false), (k.orm_tex, false), (k.emissive_tex, true)] {
+        if t < 0 { continue }
+        if t.to_u64() >= m.textures.len() || m.textures[t.to_u64()].ktx.is_empty() { return 0 }
+        let f = press.peek_ktx2(m.textures[t.to_u64()].ktx) catch { press.Bad { .. } => return 0 }
+        let empty = true
+        for i in 10..20u64 { if b.shelf.pages[i].tex.id != 0 { empty = false } }
+        if empty && !some { b.shelf.astc = f.format == rhi.Format.ASTC4 || f.format == rhi.Format.ASTC4_SRGB }
+        if f.layers != 1 || !f.trouble(rhi.caps()).is_empty() || !b.shelf.fits(f, size + COOKED, colour) { return 0 }
+        some = true
+    }
+    if some { COOKED } else { 0 }
+}
+/// The longer side of a picture of a model as it will be shown, or 0 if it cannot be: its material then goes without.
+fn Batch.edge(mut b: Batch, m: geo.Model, tex: i32) -> u32 needs { rhi.Host } {
+    if tex < 0 || tex.to_u64() >= m.textures.len() { return 0 }
     let t = m.textures[tex.to_u64()]
-    t.w > 0 && t.h > 0 && t.pixels.len() == (t.w * t.h * 4).to_u64()
+    if t.ktx.len() > 0 {
+        let why = ktx_trouble(t)
+        if why.is_empty() {
+            let k = press.peek_ktx2(t.ktx) catch { press.Bad { .. } => return 0 }
+            return std.num.max(k.w, k.h)
+        }
+        b.trouble = "a KTX2 texture of \"${m.name}\" cannot be shown: $why"
+    }
+    if t.pixels.len() == t.w.to_u64() * t.h.to_u64() * 4 { std.num.max(t.w, t.h) } else { 0 }
 }
 pub fn Batch.add_mesh(mut b: Batch, m: geo.Mesh, k: geo.Material) -> u32 needs { rhi.Host } {
     b.add(geo.Model { meshes: [geo.Mesh { material: 0, ..m.clone() }], materials: [k] })

@@ -429,10 +429,10 @@ fn Launch.one(l: Launch, m: std.sync.Mutex<Board>, t: Job, name: str, mut o: Out
     clear(path)
     let t0 = ms()
     let broke = try {
-        if plan.yours.is_empty() { play(mut g, plan, model, t, world, path, mut o, || !over(m), |_| "")? } else {
+        if plan.yours.is_empty() { play(mut g, plan, model, t, world, path, mut o, || !over(m), |_| .Ok(""))? } else {
             let c = Outside.start(plan.yours, "${l.logs}/yours-$name.log")?
             defer Outside.end(move c)
-            play(mut g, plan, model, t, world, path, mut o, || !over(m), |s| c.answer(s))?
+            play(mut g, plan, model, t, world, path, mut o, || !over(m), |s| try c.answer(s, 10000))?
         }
         Option<str>.None
     } catch { Gone { why } => .Some(why) }
@@ -464,9 +464,17 @@ fn Outside.start(cmd: str, log: str) -> Outside needs { std.sys.Process } fails 
     let child = std.sys.spawn_io(c, std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .File { path: log.clone() }, own_group: true, reset_sigpipe: true }) catch { std.sys.IoError { .. } => fail Gone { why: "cannot start $cmd" } }
     Outside { child: move child, rx: std.bytes.Bytes.new() }
 }
-/// Its answer; nothing once it has ended, or when it thinks for longer than 10 s.
-fn Outside.answer(mut c: Outside, state: str) -> str {
-    c.child.write_all(std.bytes.of_str("$state\n")) catch { std.sys.IoError { .. } => return "" }
+/// Its answer; nothing once it has ended. One that does not read or does not answer within `within` milliseconds breaks the episode.
+fn Outside.answer(mut c: Outside, state: str, within: u64) -> str needs { std.sys.Clock } fails { Gone } {
+    let (line, sent, t0) = ("$state\n", 0u64, ms())
+    while sent < line.len() {
+        // A pipe holds little: whoever never reads would stop a plain `write_all` for good.
+        let n = c.child.write_some(std.bytes.of_str(line)[sent..line.len()]) catch { std.sys.IoError { kind, .. } => if kind == .WouldBlock { 0 } else { return "" } }
+        sent += n
+        if n > 0 { continue }
+        if ms() - t0 >= within { fail Gone { why: "your program did not read what the game told it within ${within / 1000} s" } }
+        nap(2)
+    }
     loop {
         let end = std.bytes.find_byte(c.rx, 0, c.rx.len(), '\n')
         if end < c.rx.len() {
@@ -474,7 +482,9 @@ fn Outside.answer(mut c: Outside, state: str) -> str {
             c.rx.consume(end + 1)
             return t
         }
-        let n = c.child.read_stdout_within(mut c.rx, 10000000000) catch { std.sys.IoError { .. } => 0 }
+        let gone = ms() - t0
+        if gone >= within { fail Gone { why: "your program did not answer within ${within / 1000} s; does it write a whole line, and send it at once (flush)?" } }
+        let n = c.child.read_stdout_within(mut c.rx, (within - gone) * 1000000) catch { std.sys.IoError { kind, .. } => if kind == .TimedOut { continue } else { 0 } }
         if n == 0 { return "" }
         continue
     }
@@ -570,6 +580,22 @@ test "a run that is stopped and one with many games at once give the same data a
         // Whole, and nothing left over.
         let list = all_of(one.path())?
         assert !list.contains(".part") && list.contains("train-00001.tar") && list.contains("findings.jsonl")
+    }
+}
+/// What an outside player says to one line, or why it is of no use.
+fn said(cmd: str, state: str) -> str needs { std.sys.Process, std.sys.Clock } {
+    let c = Outside.start(cmd, "/dev/null") catch { Gone { why } => return why }
+    defer Outside.end(move c)
+    c.answer(state, 1000) catch { Gone { why } => why }
+}
+test "a program that plays and never reads, or never answers, ends its episode instead of holding up the recorder" {
+    provide { std.sys.Host } {
+        assert said("read x; echo 1:26:0:0", "{}") == "1:26:0:0"
+        // Far more than a pipe holds.
+        let much = "x".repeat(4000000)
+        assert said("sleep 60", much).contains("did not read")
+        assert said("cat > /dev/null", much).contains("did not answer")
+        assert said("true", "{}") == ""
     }
 }
 test "another --seed is another data set, not the same one in another order" {

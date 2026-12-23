@@ -27,13 +27,13 @@ Every block at work: `games/scene_view/assets/yard.scene`. `bones scene guide` p
 
 ## library
 packages: asset
-about: ready models, materials, effects and sounds, found by words
+about: ready models, materials, decals, effects and sounds, found by words
 Look here before you make something. Everything is small text you may change after copying.
 ```
 bones assets search "something to sit on"       names, sizes and a picture
 bones assets show chair                         one entry closely
 bones assets use chair GAME                     copies it into games/GAME/assets, with the line for a scene
-bones assets sheet models                       everything of a kind; also materials, effects, sounds
+bones assets sheet models                       everything of a kind; also materials, decals, effects, sounds
 ```
 For files from elsewhere: `bones assets check|info|convert FILE.glb`. To add your own: the file under `library/KIND/`, a line in `library/words/KIND.txt`, `bones assets index`.
 

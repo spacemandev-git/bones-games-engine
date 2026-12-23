@@ -1,0 +1,351 @@
+/// Lights that are more than points. Four scenes: 1 a dark hall with a window light, a disc and a neon tube over floors from polished to
+/// matt, 2 a room lit by its window, 3 a wet street with signs of real tubes, 4 lamps with pictures and profiles. Keys 1 to 4 change the scene. REFERENCE=1 shows what the first should look like.
+/// Settings: VIEW 1..4, REFERENCE=1 (each shape as 2304 small lamps), SHADOWS=0, CONTACT=0, MIRROR=0, GI=0, WET 0..1, STILL=1 (no adaptation), TAA=0 (reflections and soft shadows then keep their grain), SCALE 0.4..1, BONES_PACK=1 (textures in blocks), ONE=1 (build no other scene, which starts sooner), X Y Z YAW PITCH for the camera.
+namespace light_demo
+
+@derive(Copy) struct Thing { drawn: u32, traced: u32, at: math.Mat4, lamp: bool }
+struct Scene {
+    name: str
+    things: Vec<Thing> = []
+    lights: Vec<gfx.Light> = []
+    env: gfx.Environment = gfx.Environment {}
+    eye: math.Vec3
+    target: math.Vec3
+    fov: f32 = 0.9
+    gi: bool = false
+    ev: f32 = 1.0
+}
+pub struct Game {
+    app: app.App
+    frame: gfx.Frame
+    batch: gfx.Batch
+    baker: mat.Baker
+    gi: gi.Gi
+    scenes: Vec<Scene> = []
+    view: u64
+    yaw: f32 = 0.0
+    pitch: f32 = 0.0
+    use_gi: bool
+}
+
+fn number(key: str, or: f32) -> f32 needs { rhi.Plat } {
+    if app.env(key) is .Some(s) { (std.num.parse_f64(s) catch { std.Malformed { .. } => or.to_f64() }).to_f32() } else { or }
+}
+fn v3(x: f32, y: f32, z: f32) -> math.Vec3 { math.Vec3.new(x, y, z) }
+fn at(x: f32, y: f32, z: f32) -> math.Mat4 { math.Mat4.from_translation(v3(x, y, z)) }
+/// Stands with x, y and z along the given ways.
+fn stand(x: math.Vec3, y: math.Vec3, z: math.Vec3, p: math.Vec3) -> math.Mat4 { math.Mat4.from_cols(x.extend(0.0), y.extend(0.0), z.extend(0.0), p.extend(1.0)) }
+fn facing(d: math.Vec3, p: math.Vec3) -> math.Mat4 {
+    let z = d.normalize_or_zero()
+    let y0 = if z.y.abs() < 0.95 { math.Vec3.Y } else { math.Vec3.X }
+    let x = y0.cross(z).normalize_or_zero()
+    stand(x, z.cross(x), z, p)
+}
+/// A round bar along z from -0.5 to 0.5 with round ends.
+fn bar(radius: f32, length: f32) -> geo.Mesh {
+    let m = geo.Mesh { name: "bar" }
+    let n: u32 = 14
+    let rings: Vec<(f32, f32, f32)> = []
+    for i in 0..5u32 { let a = i.to_f32() / 4.0 * std.f32.HALF_PI; rings.push((-length * 0.5 + radius - radius * a.cos(), a.sin(), -a.cos())) }
+    for i in 0..5u32 { let a = i.to_f32() / 4.0 * std.f32.HALF_PI; rings.push((length * 0.5 - radius + radius * a.sin(), a.cos(), a.sin())) }
+    for r in rings { for j in 0..=n {
+        let a = j.to_f32() / n.to_f32() * std.f32.TAU
+        let _ = m.add(v3(a.cos() * r.1 * radius, a.sin() * r.1 * radius, r.0), v3(a.cos() * r.1, a.sin() * r.1, r.2), 0.0, 0.0)
+    } }
+    for i in 0..rings.len().to_u32() - 1 { for j in 0..n {
+        let k = i * (n + 1) + j
+        m.tri(k, k + 1, k + n + 2)
+        m.tri(k, k + n + 2, k + n + 1)
+    } }
+    m
+}
+fn disc(radius: f32) -> geo.Mesh {
+    let m = geo.Mesh { name: "disc" }
+    let _ = m.add(math.Vec3.ZERO, math.Vec3.Z, 0.5, 0.5)
+    for j in 0..=64u32 { let a = j.to_f32() / 64.0 * std.f32.TAU; let _ = m.add(v3(a.cos() * radius, a.sin() * radius, 0.0), math.Vec3.Z, 0.5, 0.5) }
+    for j in 0..64u32 { m.tri(0, j + 1, j + 2) }
+    m
+}
+fn plain(c: math.Vec3, rough: f32) -> geo.Material { geo.Material { albedo: c, rough } }
+
+fn Game.put(mut g: Game, mut s: Scene, m: geo.Mesh, k: geo.Material, w: math.Mat4) needs { rhi.Host } {
+    s.things.push(Thing { drawn: g.batch.add_mesh(m, k), traced: if s.gi { g.gi.add_mesh(m, k) } else { 0 }, at: w, lamp: false })
+}
+/// The same with a material of the library: `scale` repeats per metre are in the mesh's own uv already.
+fn Game.put_rich(mut g: Game, mut s: Scene, m: geo.Mesh, name: str, tint: math.Vec3, w: math.Mat4) needs { rhi.Host, rhi.Plat } {
+    let b = g.baker.bake(mat.library(name, [], 1) catch { mat.Bad { why, .. } => {
+        app.log(why)
+        return
+    } }, 512, .Fine, 0)
+    let k = b.material()
+    k.albedo = k.albedo.mul(tint)
+    s.things.push(Thing { drawn: g.batch.add_maps(m, k, b.maps()), traced: if s.gi { g.gi.add_mesh(m, geo.Material { albedo: tint.scale(0.4), rough: 0.9 }) } else { 0 }, at: w, lamp: false })
+    b.destroy()
+}
+/// A light and the glowing thing it comes from, as bright as the light says.
+fn Game.shine(mut g: Game, mut s: Scene, l: gfx.Light) needs { rhi.Host } { g.shine_from(mut s, l, l.pos) }
+/// The same with the glowing thing at another place, as a pane behind its bars.
+fn Game.shine_from(mut g: Game, mut s: Scene, l: gfx.Light, body: math.Vec3) needs { rhi.Host } {
+    let z = l.dir.normalize_or_zero()
+    let (m, area) = match l.form {
+        .Rect => (geo.box(v3(l.size.x, l.size.y, 0.01)), l.size.x * l.size.y)
+        .Disc => (disc(l.size.x * 0.5), l.size.x * l.size.x * std.f32.PI * 0.25)
+        .Tube => (bar(l.size.y * 0.5, l.size.x), l.size.x * l.size.y)
+        .Lamp => (geo.sphere(0.04, 16), 0.02f32)
+    }
+    let k = geo.Material { albedo: math.Vec3.ZERO, emissive: l.color.scale(1.0 / area), rough: 0.6 }
+    let w = facing(z, body.sub(z.scale(if l.form == .Rect { 0.006 } else { 0.0 })))
+    s.things.push(Thing { drawn: g.batch.add_mesh(m, k), traced: if s.gi { g.gi.add_mesh(m, k) } else { 0 }, at: w, lamp: true })
+    s.lights.push(l)
+}
+/// A slab whose uv runs in metres times `per`.
+fn slab(size: math.Vec3, per: f32) -> geo.Mesh {
+    let m = geo.box(size)
+    for i in 0..m.vertex_count() {
+        let (p, n) = (m.at(i), m.normal_at(i))
+        let (u, v) = if n.y.abs() > 0.5 { (p.x, p.z) } else if n.x.abs() > 0.5 { (p.z, -p.y) } else { (p.x, -p.y) }
+        m.uv[i * 2] = u * per
+        m.uv[i * 2 + 1] = v * per
+    }
+    m
+}
+
+pub fn init() -> Game needs { rhi.Host, rhi.Plat } {
+    let a = app.App.open("Bones light demo", 1280, 720)
+    let f = gfx.Frame.new()
+    if app.packs() { f.pack_textures() }
+    let b = gfx.Batch.new(f)
+    if number("REFERENCE", 0.0) > 0.0 {
+        let l = rhi.layout([rhi.Slot.uniform(0, rhi.FRAGMENT)])
+        b.extend(slow_prelude(), .Some(gfx.BatchGroup { layout: l, group: rhi.group(l, [rhi.Bind.buffer(0, rhi.buffer(16, rhi.BUF_UNIFORM))]) }))
+    }
+    let light = gi.Gi.new(mut f, gi.GiDesc { quality: .Medium, spacing: 0.6 })
+    let g = Game { app: a, frame: f, batch: b, baker: mat.Baker.new(), gi: light, view: (number("VIEW", 1.0).to_u32_sat().to_u64() + 3) % 4, use_gi: number("GI", 1.0) > 0.0 }
+    for k in 0..4u64 { g.scenes.push(if k == g.view || number("ONE", 0.0) == 0.0 { match k { 0 => make_hall(mut g), 1 => make_room(mut g), 2 => make_street(mut g), _ => make_stage(mut g) } } else { Scene { name: "", eye: math.Vec3.ZERO, target: math.Vec3.X } }) }
+    if number("STILL", 0.0) > 0.0 { g.frame.post = gfx.Post { ..gfx.Post.STILL } }
+    g.frame.post.taa = number("TAA", 1.0) > 0.0
+    g.frame.post.scale = number("SCALE", 1.0)
+    let wrong = rhi.take_error()
+    if wrong != "" { app.log(wrong) }
+    g
+}
+
+fn make_hall(mut g: Game) -> Scene needs { rhi.Host, rhi.Plat } {
+    let s = Scene { name: "hall", eye: v3(0.0, 2.1, 7.2), target: v3(0.0, 1.05, 0.0), fov: 0.75 }
+    s.env = gfx.Environment { sun_color: math.Vec3.ZERO, zenith: math.Vec3.splat(0.006), horizon: math.Vec3.splat(0.006), ground: math.Vec3.splat(0.004), fog_density: 0.0 }
+    // Floors from polished to matt, in strips.
+    for i in 0..5u32 {
+        let rough = [0.06f32, 0.16, 0.30, 0.50, 0.80][i.to_u64()]
+        g.put(mut s, geo.box(v3(1.96, 0.1, 9.0)), plain(math.Vec3.splat(0.22), rough), at(-4.0 + i.to_f32() * 2.0, -0.05, 0.5))
+    }
+    g.put(mut s, geo.box(v3(40.0, 12.0, 0.2)), plain(v3(0.42, 0.40, 0.38), 0.7), at(0.0, 6.0, -4.1))
+    for x in [-1.0f32, 1.0] { g.put(mut s, geo.box(v3(12.0, 0.1, 9.0)), plain(math.Vec3.splat(0.10), 0.7), at(x * 11.0, -0.05, 0.5)) }
+    for i in 0..5u32 {
+        let k = [geo.Material { albedo: v3(0.9, 0.72, 0.4), metal: 1.0, rough: 0.12 }, geo.Material { albedo: v3(0.9, 0.9, 0.92), metal: 1.0, rough: 0.35 }, plain(v3(0.65, 0.08, 0.06), 0.25), geo.Material { albedo: v3(0.03, 0.10, 0.45), metal: 0.8, rough: 0.45, clearcoat: 1.0 }, plain(v3(0.7, 0.7, 0.68), 0.9)][i.to_u64()]
+        g.put(mut s, geo.sphere(0.5, 64), k, at(-4.0 + i.to_f32() * 2.0, 0.5, 0.4))
+    }
+    let dark = number("SHADOWS", 1.0) > 0.0 && number("REFERENCE", 0.0) == 0.0
+    g.shine(mut s, gfx.Light { pos: v3(-3.0, 1.7, -2.6), range: 14.0, color: v3(1.0, 0.86, 0.68).scale(9.0), form: .Rect, size: math.Vec2.new(1.4, 2.2), dir: v3(0.25, -0.1, 1.0), shadow: dark })
+    g.shine(mut s, gfx.Light { pos: v3(0.4, 2.2, -2.8), range: 12.0, color: v3(0.55, 0.75, 1.0).scale(5.0), form: .Disc, size: math.Vec2.new(1.1, 0.0), dir: v3(0.0, -0.35, 1.0), shadow: dark })
+    g.shine(mut s, gfx.Light { pos: v3(3.3, 1.25, -2.2), range: 10.0, color: v3(1.0, 0.10, 0.32).scale(5.0), form: .Tube, size: math.Vec2.new(2.4, 0.05), dir: v3(1.0, 0.45, 0.0), shadow: dark })
+    s
+}
+fn make_room(mut g: Game) -> Scene needs { rhi.Host, rhi.Plat } {
+    let s = Scene { name: "room", eye: v3(2.7, 1.55, 2.9), target: v3(-1.1, 1.0, -0.9), fov: 0.95, gi: true, ev: 1.0 }
+    s.env = gfx.Environment { sun_color: math.Vec3.ZERO, zenith: math.Vec3.splat(0.02), horizon: math.Vec3.splat(0.02), ground: math.Vec3.splat(0.01), fog_density: 0.0, contact: number("CONTACT", 0.25), mirror: number("MIRROR", 0.0) }
+    let wall = v3(0.78, 0.74, 0.66)
+    let white = v3(0.85, 0.84, 0.80)
+    g.put_rich(mut s, slab(v3(7.0, 0.2, 7.0), 0.45), "planks", v3(1.0, 0.95, 0.9), at(0.0, -0.1, 0.0))
+    g.put(mut s, geo.box(v3(7.0, 0.2, 7.0)), plain(white, 0.95), at(0.0, 2.9, 0.0))
+    g.put(mut s, geo.box(v3(7.0, 3.0, 0.2)), plain(wall, 0.9), at(0.0, 1.4, -3.1))
+    g.put(mut s, geo.box(v3(7.0, 3.0, 0.2)), plain(wall, 0.9), at(0.0, 1.4, 3.6))
+    g.put(mut s, geo.box(v3(0.2, 3.0, 7.0)), plain(v3(0.30, 0.42, 0.44), 0.9), at(3.4, 1.4, 0.0))
+    // The wall with the window: 1.6 wide, 1.5 high, sill at 0.85.
+    g.put(mut s, geo.box(v3(0.3, 0.85, 7.0)), plain(wall, 0.9), at(-3.3, 0.425, 0.0))
+    g.put(mut s, geo.box(v3(0.3, 0.45, 7.0)), plain(wall, 0.9), at(-3.3, 2.575, 0.0))
+    g.put(mut s, geo.box(v3(0.3, 1.5, 2.1)), plain(wall, 0.9), at(-3.3, 1.6, -2.25))
+    g.put(mut s, geo.box(v3(0.3, 1.5, 3.2)), plain(wall, 0.9), at(-3.3, 1.6, 2.0))
+    for q in [(-1.17f32, 0.06f32, 1.5f32), (0.37, 0.06, 1.5), (-0.4, 0.05, 1.5)] { g.put(mut s, geo.box(v3(0.06, q.2, q.1)), plain(white, 0.5), at(-3.24, 1.6, q.0)) }
+    for y in [0.88f32, 1.75, 2.32] { g.put(mut s, geo.box(v3(0.06, 0.05, 1.6)), plain(white, 0.5), at(-3.24, y, -0.4)) }
+    g.put(mut s, geo.box(v3(0.14, 0.04, 1.8)), plain(white, 0.4), at(-3.16, 0.81, -0.4))
+    // A table with things on it, a chair-high block, a rug.
+    let wood = plain(v3(0.34, 0.19, 0.09), 0.38)
+    g.put(mut s, geo.box(v3(1.5, 0.05, 0.9)), wood, at(-1.1, 0.74, -0.5))
+    for q in [(-1.78f32, -0.88f32), (-0.42, -0.88), (-1.78, -0.12), (-0.42, -0.12)] { g.put(mut s, geo.box(v3(0.06, 0.72, 0.06)), wood, at(q.0, 0.36, q.1)) }
+    g.put(mut s, geo.sphere(0.13, 48), geo.Material { albedo: v3(0.95, 0.93, 0.88), metal: 1.0, rough: 0.12 }, at(-1.45, 0.895, -0.65))
+    g.put(mut s, geo.sphere(0.09, 48), plain(v3(0.85, 0.32, 0.05), 0.45), at(-0.95, 0.855, -0.35))
+    g.put(mut s, geo.sphere(0.085, 48), plain(v3(0.50, 0.58, 0.08), 0.35), at(-0.75, 0.85, -0.48))
+    g.put(mut s, geo.box(v3(0.32, 0.05, 0.23)), plain(v3(0.12, 0.16, 0.38), 0.6), at(-1.05, 0.79, -0.75))
+    g.put(mut s, geo.box(v3(0.29, 0.04, 0.20)), plain(v3(0.60, 0.12, 0.10), 0.6), at(-1.04, 0.835, -0.74).mul(math.Mat4.from_rotation_y(0.3)))
+    g.put(mut s, geo.box(v3(0.46, 0.44, 0.46)), plain(v3(0.62, 0.50, 0.34), 0.9), at(0.35, 0.22, -0.3).mul(math.Mat4.from_rotation_y(0.4)))
+    g.put(mut s, geo.box(v3(2.6, 0.012, 1.9)), plain(v3(0.45, 0.10, 0.08), 0.95), at(-1.0, 0.006, -0.4))
+    g.put(mut s, geo.box(v3(1.1, 0.8, 0.03)), plain(v3(0.10, 0.22, 0.30), 0.5), at(0.6, 1.7, -2.98))
+    g.put(mut s, geo.box(v3(1.2, 1.9, 0.4)), wood, at(-2.3, 0.95, -2.75))
+    let u = gfx.Units {}
+    let day = gfx.kelvin(6800.0).scale(u.nit(1800.0, 1.6 * 1.5))
+    g.shine_from(mut s, gfx.Light { pos: v3(-3.19, 1.6, -0.4), range: 14.0, color: day, form: .Rect, size: math.Vec2.new(1.6, 1.5), dir: v3(1.0, 0.0, 0.0), contact: number("CONTACT", 0.25), shadow: number("SHADOWS", 1.0) > 0.0 }, v3(-3.36, 1.6, -0.4))
+    s
+}
+/// Letters of strokes on a grid 0..2 wide and 0..4 high: x y x y, each a tube.
+fn strokes(c: str) -> Vec<(f32, f32, f32, f32)> {
+    match c {
+        "B" => [(0.0f32, 0.0f32, 0.0f32, 4.0f32), (0.0, 4.0, 1.7, 3.6), (1.7, 3.6, 1.7, 2.5), (1.7, 2.5, 0.0, 2.1), (0.0, 2.1, 2.0, 1.6), (2.0, 1.6, 2.0, 0.5), (2.0, 0.5, 0.0, 0.0)]
+        "A" => [(0.0f32, 0.0f32, 1.0f32, 4.0f32), (1.0, 4.0, 2.0, 0.0), (0.4, 1.5, 1.6, 1.5)]
+        "R" => [(0.0f32, 0.0f32, 0.0f32, 4.0f32), (0.0, 4.0, 1.9, 3.5), (1.9, 3.5, 1.9, 2.5), (1.9, 2.5, 0.0, 2.0), (0.6, 2.0, 2.0, 0.0)]
+        "N" => [(0.0f32, 0.0f32, 0.0f32, 4.0f32), (0.0, 4.0, 2.0, 0.0), (2.0, 0.0, 2.0, 4.0)]
+        "O" => [(0.0f32, 0.6f32, 0.0f32, 3.4f32), (0.0, 3.4, 1.0, 4.0), (1.0, 4.0, 2.0, 3.4), (2.0, 3.4, 2.0, 0.6), (2.0, 0.6, 1.0, 0.0), (1.0, 0.0, 0.0, 0.6)]
+        "E" => [(0.0f32, 0.0f32, 0.0f32, 4.0f32), (0.0, 4.0, 1.9, 4.0), (0.0, 2.1, 1.6, 2.1), (0.0, 0.0, 1.9, 0.0)]
+        "S" => [(2.0f32, 3.6f32, 0.6f32, 4.0f32), (0.6, 4.0, 0.0, 3.0), (0.0, 3.0, 2.0, 1.4), (2.0, 1.4, 1.5, 0.0), (1.5, 0.0, 0.0, 0.4)]
+        "H" => [(0.0f32, 0.0f32, 0.0f32, 4.0f32), (2.0, 0.0, 2.0, 4.0), (0.0, 2.0, 2.0, 2.0)]
+        "T" => [(0.0f32, 4.0f32, 2.0f32, 4.0f32), (1.0, 0.0, 1.0, 4.0)]
+        "L" => [(0.0f32, 0.0f32, 0.0f32, 4.0f32), (0.0, 0.0, 1.9, 0.0)]
+        _ => []
+    }
+}
+/// A sign: every stroke a tube of its own. `x` runs along the word, `power` per metre of tube.
+fn Game.sign(mut g: Game, mut s: Scene, word: str, from: math.Vec3, x: math.Vec3, unit: f32, color: math.Vec3, power: f32, down: bool) needs { rhi.Host } {
+    let pen: f32 = 0.0
+    for i in 0..word.len() {
+        for q in strokes(word[i..i + 1]) {
+            let up = if down { from.y - i.to_f32() * unit * 5.2 } else { from.y }
+            let along = if down { 0.0f32 } else { pen }
+            let a = v3(from.x, up, from.z).add(x.scale((q.0 + along) * unit)).add(v3(0.0, q.1 * unit, 0.0))
+            let b = v3(from.x, up, from.z).add(x.scale((q.2 + along) * unit)).add(v3(0.0, q.3 * unit, 0.0))
+            let d = b.sub(a)
+            g.shine(mut s, gfx.Light { pos: a.add(b).scale(0.5), range: 9.0, color: color.scale(power * d.length()), form: .Tube, size: math.Vec2.new(d.length(), 0.035), dir: d, shadow: false })
+        }
+        pen += 2.9
+    }
+}
+fn make_street(mut g: Game) -> Scene needs { rhi.Host, rhi.Plat } {
+    let s = Scene { name: "street", eye: v3(-0.7, 1.55, 8.4), target: v3(0.15, 1.75, -3.0), fov: 0.95 }
+    s.env = gfx.Environment { sun_dir: v3(0.3, 0.8, 0.4), sun_color: v3(0.010, 0.014, 0.024), zenith: v3(0.003, 0.004, 0.010), horizon: v3(0.012, 0.012, 0.022), ground: v3(0.004, 0.004, 0.005), fog_density: 0.010, fog_falloff: 0.12, wetness: number("WET", 0.75), mirror: number("MIRROR", 1.0), contact: 0.0 }
+    g.put_rich(mut s, slab(v3(6.4, 0.2, 40.0), 0.35), "asphalt", math.Vec3.ONE, at(0.0, -0.1, -8.0))
+    for x in [-1.0f32, 1.0] {
+        g.put_rich(mut s, slab(v3(1.9, 0.24, 40.0), 0.5), "flagstone", math.Vec3.splat(0.8), at(x * 4.15, 0.0, -8.0))
+        g.put(mut s, geo.box(v3(0.14, 0.26, 40.0)), plain(math.Vec3.splat(0.35), 0.7), at(x * 3.18, 0.0, -8.0))
+    }
+    // Houses on both sides: brick, plaster, shop fronts.
+    for i in 0..5u32 { for side in 0..2u32 {
+        let x: f32 = if side == 0 { -1.0 } else { 1.0 }
+        let z = 5.0 - i.to_f32() * 6.2
+        let high = 7.0 + ((i * 7 + side * 5) % 4).to_f32() * 1.3
+        let name = ["brick", "painted brick", "concrete"][((i + side * 2) % 3).to_u64()]
+        g.put_rich(mut s, slab(v3(1.0, high, 6.0), 0.42), name, v3(0.75, 0.70, 0.68), at(x * 5.55, high * 0.5, z))
+        // Shop window, door, sill and an awning.
+        g.put(mut s, geo.box(v3(0.05, 1.7, 3.0)), geo.Material { albedo: math.Vec3.splat(0.02), rough: 0.06, metal: 0.0 }, at(x * 5.05, 1.35, z + 0.9))
+        for q in [(-0.65f32, 0.08f32, 1.8f32), (2.45, 0.08, 1.8), (0.9, 0.05, 1.7)] { g.put(mut s, geo.box(v3(0.10, q.2, q.1)), plain(v3(0.05, 0.05, 0.055), 0.4), at(x * 5.02, 1.35, z + q.0)) }
+        for y in [0.48f32, 2.24] { g.put(mut s, geo.box(v3(0.12, 0.08, 3.2)), plain(v3(0.05, 0.05, 0.055), 0.4), at(x * 5.02, y, z + 0.9)) }
+        g.put(mut s, geo.box(v3(0.06, 2.1, 0.95)), plain([v3(0.20, 0.05, 0.04), v3(0.04, 0.10, 0.12), v3(0.10, 0.08, 0.05)][((i + side) % 3).to_u64()], 0.45), at(x * 5.04, 1.15, z - 1.6))
+        for f in 0..2u32 { for q in [-1.6f32, 0.2, 2.0] {
+            let lit = (i * 5 + side * 3 + f * 7 + (q * 10.0).abs().to_u32()) % 4 == 0
+            let k = geo.Material { albedo: math.Vec3.splat(0.02), rough: 0.08, emissive: if lit { v3(0.55, 0.36, 0.16) } else { math.Vec3.ZERO } }
+            g.put(mut s, geo.box(v3(0.04, 1.3, 0.9)), k, at(x * 5.05, 3.9 + f.to_f32() * 2.4, z + q))
+            g.put(mut s, geo.box(v3(0.14, 0.08, 1.05)), plain(math.Vec3.splat(0.3), 0.8), at(x * 5.03, 3.2 + f.to_f32() * 2.4, z + q))
+        } }
+    } }
+    g.put_rich(mut s, slab(v3(14.0, 11.0, 1.0), 0.42), "brick", v3(0.6, 0.55, 0.55), at(0.0, 5.5, -24.0))
+    let (pink, cyan, amber, green, violet) = (v3(1.0, 0.06, 0.28), v3(0.05, 0.75, 1.0), v3(1.0, 0.42, 0.05), v3(0.10, 1.0, 0.25), v3(0.55, 0.12, 1.0))
+    let toward = v3(0.0, 0.0, -1.0)
+    g.sign(mut s, "BONES", v3(-4.92, 2.75, 3.2), toward, 0.21, pink, 1.7, false)
+    g.sign(mut s, "BAR", v3(4.92, 2.75, -1.6).add(toward.scale(0.0)), v3(0.0, 0.0, 1.0), 0.24, cyan, 1.6, false)
+    g.sign(mut s, "HOTEL", v3(4.15, 6.3, -6.0), v3(1.0, 0.0, 0.0).scale(0.8), 0.17, amber, 1.5, true)
+    g.sign(mut s, "NOTE", v3(-4.92, 2.75, -5.0), toward, 0.20, green, 1.2, false)
+    g.sign(mut s, "SOLO", v3(-4.1, 6.0, -9.0), v3(0.8, 0.0, 0.0), 0.17, violet, 1.7, true)
+    // Long tubes under the sills light the pavement, and a lit shop front.
+    for q in [(-4.88f32, 0.42f32, -1.6f32, cyan), (4.88, 0.42, 4.6, violet), (-4.88, 2.32, -8.2, amber)] { g.shine(mut s, gfx.Light { pos: v3(q.0, q.1, q.2), range: 8.0, color: q.3.scale(3.4), form: .Tube, size: math.Vec2.new(3.0, 0.03), dir: math.Vec3.Z, shadow: false }) }
+    g.shine(mut s, gfx.Light { pos: v3(4.96, 1.35, -0.3 + 5.3), range: 10.0, color: gfx.kelvin(3200.0).scale(4.0), form: .Rect, size: math.Vec2.new(2.9, 1.6), dir: v3(-1.0, 0.0, 0.0) })
+    g.shine(mut s, gfx.Light { pos: v3(-4.96, 1.35, -12.7), range: 10.0, color: gfx.kelvin(4200.0).scale(4.5), form: .Rect, size: math.Vec2.new(2.9, 1.6), dir: v3(1.0, 0.0, 0.0) })
+    // Things to stand about: bins, a bench, bollards.
+    for q in [(-3.8f32, 0.9f32), (3.75, -4.4)] { g.put(mut s, geo.box(v3(0.5, 0.95, 0.5)), plain(v3(0.05, 0.08, 0.06), 0.4), at(q.0, 0.59, q.1)) }
+    for i in 0..6u32 { g.put(mut s, bar(0.07, 0.9), geo.Material { albedo: v3(0.35, 0.35, 0.37), metal: 1.0, rough: 0.3 }, facing(math.Vec3.Y, v3(if i % 2 == 0 { -3.45 } else { 3.45 }, 0.55, 3.5 - (i / 2).to_f32() * 4.0))) }
+    s
+}
+fn make_stage(mut g: Game) -> Scene needs { rhi.Host, rhi.Plat } {
+    let s = Scene { name: "stage", eye: v3(0.0, 2.5, 9.0), target: v3(0.0, 1.7, -1.0), fov: 0.85 }
+    s.env = gfx.Environment { sun_color: math.Vec3.ZERO, zenith: math.Vec3.splat(0.012), horizon: math.Vec3.splat(0.012), ground: math.Vec3.splat(0.008), fog_density: 0.0 }
+    g.put(mut s, geo.box(v3(40.0, 0.2, 30.0)), plain(v3(0.42, 0.40, 0.37), 0.55), at(0.0, -0.1, 1.0))
+    g.put(mut s, geo.box(v3(40.0, 12.0, 0.2)), plain(v3(0.62, 0.58, 0.52), 0.85), at(0.0, 6.0, -3.1))
+    for i in 0..3u32 { g.put(mut s, geo.box(v3(0.5, 0.9, 0.5)), plain(v3(0.7, 0.68, 0.64), 0.6), at(-4.2 + i.to_f32() * 4.2, 0.45, 0.9)) }
+    for i in 0..3u32 { g.put(mut s, geo.sphere(0.32, 48), plain(v3(0.75, 0.73, 0.70), 0.35), at(-4.2 + i.to_f32() * 4.2, 1.22, 0.9)) }
+    let shadow = number("SHADOWS", 1.0) > 0.0
+    let slides = ["window", "leaves", "glass"]
+    for i in 0..3u64 {
+        let x = -4.2 + i.to_f32() * 4.2
+        if gfx.picture_named(slides[i]) is .Some(p) {
+            let id = g.frame.add_picture(p)
+            let from = v3(x - 1.6, 4.6, 5.0)
+            s.lights.push(gfx.Light { pos: from, range: 16.0, color: [v3(1.0, 0.86, 0.64), v3(1.0, 0.93, 0.75), v3(1.0, 1.0, 1.0)][i].scale(70.0), spot: true, dir: v3(x, 0.4, 0.2).sub(from), angle: 0.30, picture: id, contact: 0.3, shadow })
+        }
+    }
+    for i in 0..5u64 {
+        let x = -5.0 + i.to_f32() * 2.5
+        if gfx.Profile.named(gfx.PROFILES[i]) is .Some(p) {
+            let id = g.frame.add_profile(p)
+            g.put(mut s, geo.sphere(0.05, 16), geo.Material { emissive: v3(8.0, 6.5, 4.0) }, at(x, 3.6, -2.75))
+            s.lights.push(gfx.Light { pos: v3(x, 3.6, -2.72), range: 7.0, color: gfx.kelvin(2900.0).scale(1.6), profile: id, shadow: false })
+        }
+    }
+    s
+}
+
+pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat } {
+    if !g.app.begin() { return }
+    let i = g.app.input
+    for k in 0..4u64 { if i.hit(app.KEY_1 + k.to_u32()) { g.view = k } }
+    if i.button[1] {
+        g.yaw -= i.mouse_dx * 0.004
+        g.pitch = (g.pitch - i.mouse_dy * 0.004).clamp(-1.4, 1.4)
+    }
+    let s = g.view
+    g.batch.clear()
+    let traced = g.scenes[s].gi && g.use_gi
+    if traced { g.gi.clear() }
+    for t in g.scenes[s].things {
+        g.batch.push(t.drawn, t.at)
+        if traced { if t.lamp { g.gi.push_lamp(t.traced, t.at) } else { g.gi.push(t.traced, t.at) } }
+    }
+    g.batch.upload()
+    g.gi.desc.quality = if traced { .Medium } else { .Off }
+    let d = g.scenes[s].target.sub(g.scenes[s].eye)
+    let turn = math.Mat4.from_rotation_y(g.yaw + number("YAW", 0.0))
+    let e = turn.transform_vector3(d)
+    let eye = g.scenes[s].eye.add(v3(number("X", 0.0), number("Y", 0.0), number("Z", 0.0)))
+    let lens = gfx.Camera { eye, target: eye.add(v3(e.x, e.y + (g.pitch + number("PITCH", 0.0)) * d.length(), e.z)), fov: g.scenes[s].fov, near: 0.05 }
+    g.scenes[s].env.exposure = g.scenes[s].ev
+    g.frame.begin(g.app.w, g.app.h, g.app.time, lens, g.scenes[s].env, g.scenes[s].lights)
+    g.gi.upload(mut g.frame)
+    let c = rhi.Cmd.new()
+    for k in g.frame.shadows() {
+        g.frame.begin_shadow(mut c, k)
+        g.batch.cast(mut c)
+        c.end()
+    }
+    g.gi.compute(g.frame, mut c)
+    g.frame.begin_opaque(mut c)
+    g.batch.draw(mut c)
+    c.end()
+    g.frame.begin_late(mut c)
+    g.batch.draw_late(mut c)
+    c.end()
+    g.frame.finish(mut c)
+    let _ = c.submit()
+    g.app.end()
+}
+pub fn main() -> u8 {
+    provide { rhi.Host, rhi.Plat } {
+        let g = init()
+        while !g.app.quit { frame(mut g) }
+        let wrong = rhi.take_error()
+        if wrong != "" { app.log("gpu error: ${wrong}") }
+        0
+    }
+}
+@export("bones_start") pub fn web_start() -> u64 { provide { rhi.Host, rhi.Plat } { std.hot.box_new(init()) } }
+@export("bones_frame") pub fn web_frame(h: u64) {
+    provide { rhi.Host, rhi.Plat } {
+        let g: Game = std.hot.box_take(h)
+        frame(mut g)
+        std.hot.box_put(h, move g)
+    }
+}
