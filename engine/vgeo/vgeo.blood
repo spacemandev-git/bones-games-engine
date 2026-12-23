@@ -77,6 +77,10 @@ pub struct Vgeo {
     b: Buffers
     p: Pipes
     g: Groups = Groups {}
+    /// One pipeline per `Look`, then the same with `COATED` materials. `dress` is the one in use.
+    looks: Vec<rhi.Pipeline> = Vec.filled(6, rhi.Pipeline {})
+    dress: u64 = 0
+    coated: bool = false
     depth_tex: rhi.Texture = rhi.Texture {}
     hzb: rhi.Texture = rhi.Texture {}
     hzb_views: Vec<rhi.View> = []
@@ -87,7 +91,7 @@ pub struct Vgeo {
 priv struct Pipes {
     l_setup: rhi.Layout, l_cull: rhi.Layout, l_step: rhi.Layout, l_tris: rhi.Layout, l_cast: rhi.Layout, l_draw: rhi.Layout, l_down: rhi.Layout
     setup: rhi.Pipeline, start: rhi.Pipeline, walk: rhi.Pipeline, walk_late: rhi.Pipeline, retry: rhi.Pipeline, next_walk: rhi.Pipeline, next_draw: rhi.Pipeline, triangles: rhi.Pipeline, seal: rhi.Pipeline, down: rhi.Pipeline
-    cast: rhi.Pipeline, depth: rhi.Pipeline, draw: rhi.Pipeline, clusters: rhi.Pipeline, levels: rhi.Pipeline
+    cast: rhi.Pipeline, depth: rhi.Pipeline
 }
 
 fn Pipes.new(f: gfx.Frame) -> Pipes needs { rhi.Host } {
@@ -105,8 +109,6 @@ fn Pipes.new(f: gfx.Frame) -> Pipes needs { rhi.Host } {
     let tris = rhi.shader("${COMMON}${TRIANGLES}")
     let cast = rhi.shader("${gfx.SHADOW_PRELUDE}${COMMON}${FETCH}${CAST}")
     let depth = rhi.shader("${gfx.PRELUDE}${COMMON}${FETCH}${DEPTH}")
-    let draw = rhi.shader("${gfx.PRELUDE}${COMMON}${FETCH}${DRAW}")
-    let hdr = rhi.Target { format: gfx.HDR }
     Pipes {
         l_setup, l_cull, l_step, l_tris, l_cast, l_draw, l_down
         setup: rhi.compute(setup, "setup", [f.layout, l_setup])
@@ -121,10 +123,16 @@ fn Pipes.new(f: gfx.Frame) -> Pipes needs { rhi.Host } {
         down: rhi.compute(rhi.shader(PYRAMID), "reduce", [l_down])
         cast: rhi.pipeline(rhi.PipelineDesc { vs: cast, layouts: [f.cast_layout, l_cast], cull: .None, depth_format: gfx.DEPTH, depth_cmp: .Less, depth_bias: 2, depth_slope: 2.0 })
         depth: rhi.pipeline(rhi.PipelineDesc { vs: depth, layouts: [f.layout, l_draw], cull: .None, depth_format: gfx.DEPTH })
-        draw: rhi.pipeline(rhi.PipelineDesc { vs: draw, fs: draw, layouts: [f.layout, l_draw], cull: .None, depth_format: gfx.DEPTH, samples: gfx.SAMPLES, targets: [hdr] })
-        clusters: rhi.pipeline(rhi.PipelineDesc { vs: draw, fs: draw, fs_entry: "fs_clusters", layouts: [f.layout, l_draw], cull: .None, depth_format: gfx.DEPTH, samples: gfx.SAMPLES, targets: [hdr] })
-        levels: rhi.pipeline(rhi.PipelineDesc { vs: draw, fs: draw, fs_entry: "fs_levels", layouts: [f.layout, l_draw], cull: .None, depth_format: gfx.DEPTH, samples: gfx.SAMPLES, targets: [hdr] })
     }
+}
+
+/// The pipeline for the look, made when first asked for.
+fn Vgeo.dress(mut v: Vgeo, f: gfx.Frame) needs { rhi.Host } {
+    let (k, entry) = match v.look { .Shaded => (0u64, "fs"), .Clusters => (1u64, "fs_clusters"), .Levels => (2u64, "fs_levels") }
+    v.dress = if v.coated { k + 3 } else { k }
+    if v.looks[v.dress].id != 0 { return }
+    let s = rhi.shader("${gfx.PRELUDE}${COMMON}${FETCH}${DRAW}${if v.coated { COATED } else { PLAIN }}")
+    v.looks[v.dress] = rhi.pipeline(rhi.PipelineDesc { vs: s, fs: s, fs_entry: entry, layouts: [f.layout, v.p.l_draw], cull: .None, depth_format: gfx.DEPTH, samples: gfx.SAMPLES, targets: [rhi.Target { format: gfx.HDR }] })
 }
 
 pub fn Vgeo.new(f: gfx.Frame, d: Desc) -> Vgeo needs { rhi.Host } {
@@ -233,6 +241,7 @@ fn Vgeo.tables(mut v: Vgeo) needs { rhi.Host } {
                 for w in [c.cone, if c.child == NONE { NONE } else { c.child + base }, c.base | (i.to_u32() + p.first_page) << 15, c.tris - 1 | (c.verts - 1) << 7 | c.material << 14 | c.level << 24 | (if two { 1u32 << 30 } else { 0u32 })] { clusters.push(w) }
             }
         }
+        for k in p.asset.materials { if k.clearcoat + k.sheen + k.translucency > 0.0 { v.coated = true } }
         for k in p.asset.materials { for f in [k.albedo.x, k.albedo.y, k.albedo.z, 1.0, k.rough, k.metal, k.clearcoat, k.sheen, k.emissive.x, k.emissive.y, k.emissive.z, k.translucency, k.ior, 0.0, 0.0, 0.0] { mats.push(f) } }
     }
     let s = rhi.BUF_STORAGE | rhi.BUF_COPY_SRC
@@ -305,14 +314,18 @@ pub fn Vgeo.upload(mut v: Vgeo, f: gfx.Frame) needs { rhi.Host } {
     if v.dirty_to > 0 { rhi.write_u32(v.b.items, v.dirty_from * ITEM * 4, v.items[v.dirty_from * ITEM..v.dirty_to * ITEM]) }
     v.dirty_to = 0
     if bind { v.bind() }
+    v.dress(f)
     v.frame += 1
     v.stream(v.listen(false))
     let d = v.desc
+    // The camera, and the shadow cascades that this frame draws again.
+    let views: u32 = 1
+    for i in 0..gfx.CASCADES { if !f.managed || f.due.contains(i) { views |= 2 << i } }
     let main = d.triangles * 3
     let shade = d.shadow_triangles * 3
     let w: Vec<u32> = [v.owner.len().to_u32(), under(v.w), under(v.h), v.mips, (d.pixels * v.stats.pressure).to_bits(), (d.shadow_texels * v.stats.pressure).to_bits(), d.nodes, d.clusters]
     for r in 0..6u32 { for x in [if r == 0 { 0u32 } else if r == 5 { main + shade * 4 } else { main + shade * (r - 1) }, if r == 0 { main } else if r == 5 { d.triangles } else { shade }, 0u32, 0u32] { w.push(x) } }
-    for x in [if bind { 1u32 } else { 0u32 }, v.w, v.h, 0u32] { w.push(x) }
+    for x in [if bind { 1u32 } else { 0u32 }, v.w, v.h, views] { w.push(x) }
     rhi.write_u32(v.b.params, 0, w)
 }
 
@@ -499,9 +512,9 @@ pub fn Vgeo.compute(v: Vgeo, f: gfx.Frame, mut c: rhi.Cmd) {
     v.descend(mut c, v.p.walk_late)
     c.end()
 }
-/// Inside `Frame.begin_shadow(cascade)`.
+/// Inside `Frame.begin_shadow(cascade)`. Lamps get no shadow from these meshes.
 pub fn Vgeo.cast(v: Vgeo, mut c: rhi.Cmd, cascade: u32) {
-    if v.parts.len() == 0 { return }
+    if v.parts.len() == 0 || cascade >= gfx.CASCADES { return }
     c.pipeline(v.p.cast)
     c.group(1, v.g.cast)
     c.indices(v.b.index)
@@ -510,7 +523,7 @@ pub fn Vgeo.cast(v: Vgeo, mut c: rhi.Cmd, cascade: u32) {
 /// Inside `Frame.begin_opaque`.
 pub fn Vgeo.draw(v: Vgeo, mut c: rhi.Cmd) {
     if v.parts.len() == 0 { return }
-    c.pipeline(match v.look { .Shaded => v.p.draw, .Clusters => v.p.clusters, .Levels => v.p.levels })
+    c.pipeline(v.looks[v.dress])
     c.group(1, v.g.draw)
     c.indices(v.b.index)
     c.draw_indexed_indirect(v.b.draws, 0)
