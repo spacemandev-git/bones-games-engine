@@ -12,7 +12,7 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - Organs: modules that extend the engine. A package with one shape (`engine/organ`) that a game takes in with one line; the build calls all of them in an order that follows from what they declare.
 - `kit.Body` hosts the organs of a game: their controls and settings in the menus, their blocks in scenes, their goals before the playtester, their state in saves. `games/start_third` shows it.
 - The organ [`weather`](organs/weather): rain, storm, mist and snow that come and go by themselves, wet ground, wind, thunder, and a report for other organs.
-- The organ [`fishing`](organs/fishing): rods at the water, seven fish, a line that can break, and a book of catches that is saved. With `weather` in the game, rain brings the fish up.
+- The organ [`fishing`](organs/fishing): rods at the water, seven fish, a line that can break, and a book of catches that is saved. A game can put the rod into the hero's hands (`Fishing.fist`). With `weather` in the game, rain brings the fish up.
 - The game [`lakeside`](games/lakeside): both organs together, a soup of three kinds of fish and a stone that calls the rain.
 - `tools/bones organ`: `new` makes an organ with tests, a demo and a workflow that tests it; `add` takes one from a Git repository into your game. It shows first what the organ, its tests and its demo bring and may touch, changes nothing before you have seen that and say `--yes`, refuses what it cannot read for certain, and never runs its code. `remove`, `list`, `demo` and `undo` do the rest.
 - `tools/bones scene` and `preflight` know the blocks that the organs of a game bring; `scene blocks GAME` prints them too.

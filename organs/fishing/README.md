@@ -33,7 +33,7 @@ entity jetty_end at=0.4,0.14,-1.7
 ## Limits
 
 - One angler: the first player.
-- The hero's hands do not hold the rod; it stands in its rest beside them.
+- The rod stands in its rest until the game says where a hand is: `fist` (`hero.grip(k.alpha())`) puts it there, `toward` is where to look. The arms are the game's; `games/lakeside` has a gesture of three lines for them.
 - All fish share one model in different colours and sizes.
 
 Tests: `tools/blood test organs/fishing`.
