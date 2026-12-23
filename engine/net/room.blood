@@ -118,6 +118,8 @@ const MSG_MATCH: u64 = 9
 const MSG_READ: u64 = 10
 /// Who was thrown out, for whoever is host after us.
 const MSG_BANNED: u64 = 11
+/// Whether the room is locked.
+const MSG_LOCK: u64 = 12
 /// Mail that waits for the game to read it: reliable messages of one sender, or all others together. More reliable ones stay with their
 /// sender, more others are dropped.
 const MAX_MAILS: u64 = 4096
@@ -154,8 +156,12 @@ pub struct Room {
     pub seed: u64 = 0
     /// Counts matches; 0 before the first.
     pub round: u32 = 0
-    /// Host: nobody new comes in. Who is in the room, or left less than `reserve` ago, still can. A new host has to set it again.
+    /// Host: nobody new comes in. Who is in the room, or left less than `reserve` ago, still can. The others hear
+    /// of it, and a new host keeps it as it was; a game can set it anew at `.Hosting`.
     pub locked: bool = false
+    /// What the room last heard about it, from us or from the host.
+    lock_told: bool = false
+    lock_due: bool = false
     /// Reliable messages thrown away because several members' unread mail filled 128 MB. 0 as long as the game reads `mail`.
     pub mail_lost: u64 = 0
     rng: Rng
@@ -380,6 +386,7 @@ pub fn Room.set_ready(mut r: Room, on: bool) {
 }
 /// Says goodbye, so the others need not wait for the timeout. Flush once more after it.
 pub fn Room.leave(mut r: Room) {
+    r.tell_lock()
     r.post(0, note(MSG_LEAVE).finish(), true)
     r.flush(r.now)
     r.state = .Closed
@@ -398,6 +405,18 @@ pub fn Room.kick(mut r: Room, id: u32) {
     r.post(0, banned_note(who, place), true)
     r.refuse(id, addr, "The host removed you from the room.")
     r.lose(i)
+}
+fn lock_note(on: bool) -> Vec<u8> {
+    let w = note(MSG_LOCK)
+    w.flag(on)
+    w.finish()
+}
+/// Host: the others hear when `locked` has changed, because one of them may be host next.
+fn Room.tell_lock(mut r: Room) {
+    if !r.is_host() || r.locked == r.lock_told && !r.lock_due { return }
+    r.lock_due = false
+    r.lock_told = r.locked
+    r.post(0, lock_note(r.locked), true)
 }
 fn banned_note(who: u64, place: u64) -> Vec<u8> {
     let w = note(MSG_BANNED)
@@ -674,6 +693,7 @@ fn Room.welcome(mut r: Room, i: u64) {
     r.publish()
     // After the roster, which tells them who is host.
     for k in 0..r.banned.len() { r.post(id, banned_note(r.banned[k], r.barred[k]), true) }
+    if r.lock_told { r.post(id, lock_note(true), true) }
 }
 /// Host: a longer roster would be refused by everybody, so whoever left first loses the place that was kept for them.
 fn Room.forget(mut r: Room) {
@@ -733,6 +753,9 @@ fn Room.dropped(mut r: Room) {
     r.epoch = 0
     r.edition = 0
     r.round = 0
+    // It was the host's word; whoever is host now says it again.
+    if r.lock_told { r.locked = false }
+    r.lock_told = false
     r.members.clear()
     r.retired.clear()
     r.joining_since = r.now
@@ -797,6 +820,11 @@ fn Room.take_message(mut r: Room, from: u32, m: Message) {
         let who = d.get(64)
         let addr = d.get(64)
         if !d.bad { r.ban(who, addr) }
+    } else if kind == MSG_LOCK && from == r.host {
+        let on = d.flag()
+        if d.bad { return }
+        r.locked = on
+        r.lock_told = on
     } else if kind == MSG_CHAT {
         let text = d.text(400)
         if !d.bad { r.events.push(.Chat { from: r.members[i].name.clone(), text }) }
@@ -853,6 +881,8 @@ fn Room.succeed(mut r: Room) {
         r.edition = 0
         r.roll.authority = true
         r.was = r.roll.confirmed
+        // The old host's word may not have reached everybody: `flush` says it again.
+        r.lock_due = r.lock_told
         r.events.push(.Hosting)
         for m in mut r.members {
             m.held = 0
@@ -1034,6 +1064,7 @@ pub fn Room.fraction(r: Room) -> f32 { r.credit.clamp(0.0, 1.0) }
 pub fn Room.flush(mut r: Room, now: u64) {
     r.now = std.num.max(r.now, now)
     if r.state == .Closed { return }
+    r.tell_lock()
     let relay = r.find(r.host)
     let host_addr = if relay is .Some(h) { r.members[h].addr } else { 0 }
     let idle: u64 = if r.state == .Playing { 100 } else { 250 }
