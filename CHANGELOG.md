@@ -20,7 +20,7 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - Windows, new and tried on one PC only (Windows 10, an RTX 5080, Vulkan): games run there, and `tools/pack.sh GAME "Title" windows` makes a zip for players. Games are built for it on Linux; Bones itself is not made for Windows yet. [docs/WINDOWS.md](docs/WINDOWS.md) says what was tried and what was not.
 - Native games run without a graphics card or driver when nothing is drawn: `BONES_HEADLESS=1 BONES_DRAW=0`, for tests of the game itself on a server. So does `tools/bones playtest --draw=false`.
 - `ui`: text by finger. `Ui.code_field` takes the code of a room and opens a pad with just its letters under a finger or a gamepad (`net.CODE_LETTERS`, `net.CODE_LEN`); for a `Ui.field` phones show their own keyboard, once a game without `kit` calls `app.keyboard(ui.wants_keyboard())` after `finish`. A phone can join a friend's room in `start_coop` and `flight`.
-- `kit`: items of your own in the title (`KitDesc.more`, `Kit.picked`, `Kit.aside`). The `coop` starter has "Play together" there: open a room, or type a friend's code.
+- `kit`: items of your own in the title (`KitDesc.more`, `Kit.picked`, `Kit.aside`). The `coop` starter has "Play together" there: open a room, or type a friend's code; a host stands alone in the garden until the friend arrives.
 - `ui.Pause`: a pause menu for games without `kit` in one call. Escape, Start, another window or a button on touch screens opens it. The starter and First Game (and its guide) use it.
 - Hints name what the player holds: `Kit.keys` answers the key, the gamepad's button or the label on the touch button, whichever was used last; `Kit.controls` is the line of the title; `Ui.control` and `Ui.pad` do the same without the kit. `Kit.rumble` shakes the gamepad, and voices follow their own volume.
 - Organs: modules that extend the engine. A package with one shape (`engine/organ`) that a game takes in with one line; the build calls all of them in an order that follows from what they declare.
@@ -127,6 +127,7 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - `stage`: `exposure`, `shadows` and your own `lights`.
 - Films of a running game with real motion blur, camera keys and colour: `games/film` for any demo, `tools/film.sh` to run it, and [the trailer](docs/trailer.md) as an example.
 - `tools/bones playtest` tells what it is doing without a terminal too, and what it has found when it is interrupted.
+- `kit.Reel`: whoever films a kit game sets `Kit.reel` before each frame and gives it the clock, the input and the camera; the interface stays away, unless `interface` is set, and `finger` draws a dot where one rests.
 
 ### Changed
 - Browser: a phone or tablet is known as one from the first frame, so the title is large and names no keys before the first touch (`Ui.touch`).
