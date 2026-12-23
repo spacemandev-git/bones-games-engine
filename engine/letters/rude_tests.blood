@@ -1,0 +1,144 @@
+/// Fonts and texts that somebody made to do harm. Every font here is built by hand, a few hundred bytes of rules each.
+namespace letters
+
+fn put16(mut b: Vec<u8>, v: u64) {
+    b.push((v >> 8 & 255).to_u8())
+    b.push((v & 255).to_u8())
+}
+fn words(list: [u64]) -> Vec<u8> {
+    let b: Vec<u8> = []
+    for v in list { put16(mut b, v) }
+    b
+}
+fn add(mut b: Vec<u8>, more: [u8]) { for x in more { b.push(x) } }
+/// The glyph of a character: the fonts here have every character from the space to U+3000.
+fn gid(c: u32) -> u64 { (c - 31).to_u64() }
+const GLYPHS: u64 = 12258
+
+/// One lookup with one subtable.
+fn rule_of(kind: u64, flags: u64, sub: [u8]) -> Vec<u8> {
+    let b = words([kind, flags, 1, 8])
+    add(mut b, sub)
+    b
+}
+/// A GSUB or GPOS table: the feature `t` for every script, with the lookups `order` names, out of `list`. Many places of the font's list may share one.
+fn rules(t: str, list: [Vec<u8>], order: [u64]) -> Vec<u8> {
+    // Header, one script with one language, one feature that names every lookup.
+    let feature = 10 + 2 + 6 + 4 + 8
+    let looks = feature + 2 + 6 + 4 + order.len() * 2
+    let b = words([1, 0, 10, feature, looks, 1])
+    for c in ["DFLT"] { for i in 0..4u64 { b.push(c.byte(i)) } }
+    add(mut b, words([8, 4, 0, 0, 0xffff, 1, 0, 1]))
+    for i in 0..4u64 { b.push(t.byte(i)) }
+    add(mut b, words([8, 0, order.len()]))
+    for i in 0..order.len() { put16(mut b, i) }
+    let at: Vec<u64> = []
+    let from = 2 + order.len() * 2
+    for l in list {
+        at.push(from)
+        from += l.len()
+    }
+    put16(mut b, order.len())
+    for k in order { put16(mut b, at[k]) }
+    for l in list { add(mut b, l) }
+    b
+}
+fn font(gsub: [u8], gpos: [u8], gdef: [u8]) -> Vec<u8> {
+    let head = Vec.filled(54, 0u8)
+    head[18] = 3
+    head[19] = 232
+    let hhea = Vec.filled(36, 0u8)
+    hhea[35] = 1
+    let maxp = words([1, 0, GLYPHS])
+    // Format 12: one group, U+0020 to U+3000.
+    let cmap = words([0, 1, 3, 10, 0, 12, 12, 0, 0, 28, 0, 0, 0, 1, 0, 32, 0, 12288, 0, 1])
+    let parts: Vec<(str, Vec<u8>)> = [("head", head), ("hhea", hhea), ("maxp", maxp), ("cmap", cmap), ("hmtx", words([500, 0])), ("GSUB", gsub.to_vec()), ("GPOS", gpos.to_vec()), ("GDEF", gdef.to_vec())]
+    let b = words([1, 0, parts.len(), 0, 0, 0])
+    let at = 12 + parts.len() * 16
+    for p in parts {
+        for i in 0..4u64 { b.push(p.0.byte(i)) }
+        add(mut b, words([0, 0, at >> 16, at & 0xffff, p.1.len() >> 16, p.1.len() & 0xffff]))
+        at += p.1.len()
+    }
+    for p in parts { add(mut b, p.1) }
+    b
+}
+fn draw(data: [u8], s: str, text: str) -> Vec<Shaped> {
+    let out: Vec<Shaped> = []
+    match Face.parse("rude", data) {
+        .Ok(f) => shape(f, text, 0, text.len(), script(s), false, "", mut out)
+        .Err(e) => { assert e == "" }
+    }
+    out
+}
+fn list_of(n: u64, v: u64) -> Vec<u64> { Vec.filled(n, v) }
+/// a becomes `to`, one glyph into many.
+fn split_rule(from: u64, to: [u64]) -> Vec<u8> {
+    let b = words([1, 8, 1, 14, 1, 1, from, to.len()])
+    add(mut b, words(to))
+    rule_of(2, 0, b)
+}
+/// `n` times `from` becomes `to`.
+fn join_rule(from: u64, n: u64, to: u64) -> Vec<u8> {
+    let b = words([1, 8, 1, 14, 1, 1, from, 1, 4, to, n])
+    add(mut b, words(list_of(n - 1, from)))
+    rule_of(4, 0, b)
+}
+
+test "rude: a font as these tests build it is read and its rules work" {
+    let a = gid(97)
+    let v = draw(font(rules("liga", [split_rule(a, [a, a, a]), join_rule(a, 2, a + 1)], [0, 1]), [], []), "Latn", "a")
+    assert v.len() == 2 && v[0].glyph.to_u64() == a + 1 && v[1].glyph.to_u64() == a
+}
+test "rude: a ligature split and joined again and again" {
+    let a = gid(97)
+    let order: Vec<u64> = [0, 1]
+    for _ in 0..8u64 {
+        order.push(2)
+        order.push(3)
+    }
+    let v = draw(font(rules("liga", [split_rule(a, [a, a]), join_rule(a, 2, a + 1), split_rule(a + 1, list_of(64, a + 1)), join_rule(a + 1, 64, a + 1)], order), [], []), "Latn", "a")
+    assert v.len() == 1
+}
+/// A rule for `g` alone that applies lookup `next` to it 64 times.
+fn again(kind: u64, g: u64, next: u64) -> Vec<u8> {
+    let b = words([3, 1, 64, 8 + 64 * 4])
+    for _ in 0..64u64 { add(mut b, words([0, next])) }
+    add(mut b, words([1, 1, g]))
+    rule_of(kind, 0, b)
+}
+test "rude: a glyph moved a quarter of a million times" {
+    let a = gid(97)
+    let push = rule_of(1, 0, words([1, 8, 1, 32767, 1, 1, a]))
+    let v = draw(font([], rules("kern", [again(7, a, 1), again(7, a, 2), again(7, a, 3), push], [0, 1, 2, 3]), []), "Latn", "a")
+    assert v.len() == 1
+}
+test "rude: glyphs that the font does not have" {
+    let a = gid(97)
+    let v = draw(font(rules("liga", [split_rule(a, [65535, 12258])], [0]), [], []), "Latn", "a")
+    assert v.all({ g => g.glyph.to_u64() < GLYPHS })
+}
+/// `n` subtables that are all the same one.
+fn many_subs(kind: u64, n: u64, sub: [u8]) -> Vec<u8> {
+    let b = words([kind, 0, n])
+    for _ in 0..n { put16(mut b, 6 + n * 2) }
+    add(mut b, sub)
+    b
+}
+test "rude: one Devanagari letter and a font with more rules than anybody can ask" {
+    let (h, g) = (gid(0x94d), gid(0x915))
+    // 8000 times the same lookup, 20000 times the same subtable in it, which claims 65535 ligatures and holds none: hours, if nobody counted.
+    let never = many_subs(4, 20000, words([1, 10, 2, 18, 18, 1, 2, g, h, 65535]))
+    assert draw(font(rules("blwf", [never], list_of(8000, 0)), [], []), "Deva", "क").len() == 1
+}
+test "rude: a lookup that calls itself, and tables that claim more than they hold" {
+    let a = gid(97)
+    assert draw(font(rules("liga", [again(5, a, 0)], [0]), rules("kern", [again(7, a, 0)], [0]), []), "Latn", "aaaa").len() == 4
+    let whole = font(rules("liga", [split_rule(a, [a, a, a]), join_rule(a, 2, a + 1)], [0, 1]), rules("kern", [again(7, a, 0)], [0]), [])
+    // Cut anywhere: an error or some glyphs, never a stop.
+    for n in 0..whole.len() { if Face.parse("cut", whole[0..n]) is .Ok(f) {
+        let out: Vec<Shaped> = []
+        shape(f, "aab", 0, 3, script("Latn"), false, "", mut out)
+        assert out.all({ g => g.cluster < 3 && g.glyph.to_u64() < GLYPHS })
+    } }
+}
