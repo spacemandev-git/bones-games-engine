@@ -62,6 +62,7 @@ M4, least of 30, other builds running. Reading and placing in the sheet:
 - One picture is at most 2046 x 2046; a sheet has up to 8 pages of that size (`sheet.most`), 16 MB each.
 - Animated WebP and PNG files give their first picture. Take `.gif` or `.aseprite`.
 - Files are watched natively only, not in browsers. Files inside an `asset` pack are not found: leave them loose in `assets`.
+- A file may name others beside it, below it and up to two folders above. Anything further away, or an address, is not read.
 - LDtk and oblique maps are not read. Hexagons in columns are drawn, but have no rules. Whole cells are solid or not: slopes and small shapes come from `map.shapes()`, for you to use.
 - Tile maps inside `.aseprite` files become pictures, not maps.
 
