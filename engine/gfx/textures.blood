@@ -14,6 +14,8 @@ struct O { @builtin(position) p: vec4f, @location(0) uv: vec2f };
 @fragment fn fs(i: O) -> @location(0) vec4f { return textureSampleLevel(src, lin, i.uv, 0.0); }
 /// Normal maps kept in two channels get their third back.
 @fragment fn dent(i: O) -> @location(0) vec4f { let q = textureSampleLevel(src, lin, i.uv, 0.0).xy * 2.0 - 1.0; return vec4f(vec3f(q, sqrt(max(1.0 - dot(q, q), 0.0))) * 0.5 + 0.5, 1.0); }
+/// The same where ASTC keeps x in colour and y in opacity. If all three numbers are there, opacity is 1.
+@fragment fn dent_astc(i: O) -> @location(0) vec4f { let t = textureSampleLevel(src, lin, i.uv, 0.0); let q = select(t.ra, t.rg, t.a > 0.998 && abs(t.r - t.g) + abs(t.r - t.b) > 0.004) * 2.0 - 1.0; return vec4f(vec3f(q, sqrt(max(1.0 - dot(q, q), 0.0))) * 0.5 + 0.5, 1.0); }
 /// Keeps the opaque share of cut-outs as they shrink, so leaves do not thin out with distance.
 @fragment fn halve(i: O) -> @location(0) vec4f { let c = textureSampleLevel(src, lin, i.uv, 0.0); let h = 0.5 / vec2f(textureDimensions(src)); let a = max(max(textureSampleLevel(src, lin, i.uv + h, 0.0).a, textureSampleLevel(src, lin, i.uv - h, 0.0).a), max(textureSampleLevel(src, lin, i.uv + vec2f(h.x, -h.y), 0.0).a, textureSampleLevel(src, lin, i.uv + vec2f(-h.x, h.y), 0.0).a)); return vec4f(c.rgb, mix(c.a, a, 0.35)); }
 """
@@ -151,8 +153,13 @@ fn Shelf.layer(s: Shelf, size: u64, colour: bool, layer: u32, mip: u32) -> rhi.V
     if s.press is .Some(_) { return rhi.view(s.desks[size * 2 + if colour { 0 } else { 1 }], rhi.ViewDesc { mip, mips: 1, layers: 1 }) }
     rhi.view(s.pages[size * 2 + if colour { 0 } else { 1 }].tex, rhi.ViewDesc { mip, mips: 1, layer, layers: 1 })
 }
+/// What keeps the card from taking the KTX2 file of a picture as it is, or "".
+fn ktx_trouble(img: geo.Image) -> str needs { rhi.Host } {
+    let k = press.peek_ktx2(img.ktx) catch { press.Bad { message } => return message }
+    if k.layers != 1 { "the KTX2 file holds ${k.layers} pictures" } else { k.trouble(rhi.caps()) }
+}
 /// Copies an image into the array for `size` and returns its layer.
-fn Shelf.add(mut s: Shelf, img: geo.Image, size: u64, colour: bool) -> u32 needs { rhi.Host } {
+fn Shelf.add(mut s: Shelf, img: geo.Image, size: u64, colour: bool, normal: bool) -> u32 needs { rhi.Host } {
     let print = fingerprint(img, size, colour)
     for i in 0..s.prints.len() { if s.prints[i].print == print {
         s.prints[i].users += 1
@@ -161,16 +168,35 @@ fn Shelf.add(mut s: Shelf, img: geo.Image, size: u64, colour: bool) -> u32 needs
     let layer = s.reserve(size, colour)
     s.prints.push(Print { print, size, colour, layer, users: 1 })
     let kind: u64 = if colour { 0 } else { 1 }
-    let own = rhi.texture(rhi.TextureDesc { w: img.w, h: img.h, format: page_format(colour), usage: rhi.TEX_BIND | rhi.TEX_COPY_DST })
-    rhi.write_texture(own, rhi.Region { w: img.w, h: img.h }, img.w * 4, img.pixels)
+    let own = rhi.Texture {}
+    let pipe = s.fill[kind]
+    let once = false
+    if img.ktx.len() > 0 && ktx_trouble(img).is_empty() {
+        let k = press.peek_ktx2(img.ktx) catch { press.Bad { .. } => return layer }
+        if s.press is .Some(_) && k.format == block_format(colour) && k.w == SIZES[size] && k.h == k.w && k.mips == mips_of(k.w) {
+            // Ready to the last bit.
+            press.write_ktx2(img.ktx, k, s.pages[size * 2 + kind].tex, layer)
+            return layer
+        }
+        own = (press.open_ktx2(img.ktx) catch { press.Bad { .. } => return layer }).0
+        let astc = k.format.code >= rhi.Format.ASTC4.code && k.format.code <= rhi.Format.ASTC8_SRGB.code
+        if normal && (astc || k.format == rhi.Format.BC5 || k.format == rhi.Format.EAC_RG) {
+            pipe = post_pipe(rhi.shader(BLIT_WGSL), if astc { "dent_astc" } else { "dent" }, s.blit_layout, page_format(colour), .None)
+            once = true
+        }
+    } else {
+        own = rhi.texture(rhi.TextureDesc { w: img.w, h: img.h, format: page_format(colour), usage: rhi.TEX_BIND | rhi.TEX_COPY_DST })
+        rhi.write_texture(own, rhi.Region { w: img.w, h: img.h }, img.w * 4, img.pixels)
+    }
     let g = rhi.group(s.blit_layout, [rhi.Bind.texture(0, own), rhi.Bind.sampler(1, s.lin)])
     let to = s.layer(size, colour, layer, 0)
     let c = rhi.Cmd.new()
-    draw_to(mut c, to, false, s.fill[kind], g, 0)
+    draw_to(mut c, to, false, pipe, g, 0)
     let _ = c.submit()
     rhi.destroy_group(g)
     rhi.destroy_view(to)
     rhi.destroy_texture(own)
+    if once { rhi.destroy_pipeline(pipe) }
     s.shrink(size, colour, layer, true)
     layer
 }
@@ -229,6 +255,7 @@ fn Shelf.shrink(s: Shelf, size: u64, colour: bool, layer: u32, leaves: bool) nee
 /// Tells pictures apart, so that models which share one store it once.
 @overflow(wrap) fn fingerprint(img: geo.Image, size: u64, colour: bool) -> u64 {
     let h = (14695981039346656037 ^ size ^ (if colour { 256 } else { 0 }) ^ (img.w.to_u64() << 32)) * 1099511628211
+    for x in img.ktx { h = (h ^ x.to_u64()) * 1099511628211 }
     for x in img.pixels { h = (h ^ x.to_u64()) * 1099511628211 }
     h
 }
