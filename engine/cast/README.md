@@ -30,16 +30,18 @@ change. `games/cast_view` takes pictures: `WHO=ranger AT=face|chest|hands|feet T
 
 | | triangles near / middle / far | made in |
 | --- | --- | --- |
-| ranger | 60,932 / 23,850 / 8,950 | 24 ms |
-| explorer | 43,102 / 16,516 / 6,144 | 17 ms |
-| knight | 72,110 / 27,950 / 10,474 | 27 ms |
-| witch | 57,922 / 22,674 / 8,662 | 27 ms |
-| robot | 19,832 / 7,110 / 2,612 | 14 ms |
-| fox | 48,068 / 20,560 / 9,422 | 25 ms |
-| giant | 40,354 / 17,904 / 9,026 | 25 ms |
-| keeper | 49,806 / 19,198 / 7,326 | 22 ms |
+| ranger | 69,782 / 22,892 / 8,392 | 18 ms |
+| explorer | 51,924 / 15,546 / 5,558 | 15 ms |
+| knight | 82,756 / 26,992 / 10,068 | 20 ms |
+| witch | 67,060 / 21,780 / 8,120 | 18 ms |
+| robot | 19,124 / 6,610 / 2,786 | 6 ms |
+| fox | 54,642 / 19,378 / 8,816 | 17 ms |
+| giant | 50,536 / 16,962 / 8,532 | 17 ms |
+| keeper | 60,492 / 18,396 / 6,752 | 16 ms |
+| nora | 46,220 / 13,132 / 4,572 | 14 ms |
+| tomas | 47,552 / 13,132 / 4,572 | 14 ms |
 
-Measured natively with all three levels together; `step` cuts it into small pieces. Levels change at `hero.levels`, in heights of the character.
+Measured natively with all three levels together, best of twelve runs; `step` cuts it into small pieces. Levels change at `hero.levels`, in heights of the character.
 
 **Joints.** Every character has these, whatever its look; more hang below them for skirts, cloaks, hair and tails. `_l` stands for `_r` too.
 
@@ -53,12 +55,36 @@ Measured natively with all three levels together; `step` cuts it into small piec
 | `fingers_l` `curl_l` `fingers_tip_l` | `hand_l`, … | the middle finger: its first two joints once moved all four |
 | `arm_twist_l` `thigh_twist_l` | `arm_l`, `thigh_l` | top of the limb: swings with it, does not turn about its length |
 | `fore_twist_l` | `fore_l` | the forearm at the wrist: turned as far as the hand |
-| `jaw` `lip_up` `lip_l` `brow_l` `eye_l` `lid_l` | `head` | the face |
+| `jaw` `eye_l` `lid_l` `lid_fold_l` `lid_low_l` | `head` | jaw, eyeballs, upper lid, the skin that folds over it, lower lid |
+| `brow_l` `brow_tail_l` `cheek_l` `nose_l` | `head` | inner and outer half of a brow, cheek, wing of the nose |
+| `lip_up` `lip_high_l` `lip_l` | `head` | upper lip: middle, beside it, corner of the mouth |
+| `lip_down` `lip_deep_l` `tongue` | `jaw` | lower lip: middle and beside it, the tongue |
 
 Nobody poses the twist joints: `Rig.palette` works them out from the pose, so old moves need no change, and `Rig.place` says where one
 is. Skin of a limb runs from one end to the other: `arm_twist` to `arm`, `fore` to `fore_twist`, `thigh_twist` to `thigh`; `Body.arm_bones`,
-`leg_bones` and `trunk_bones` give the shares of any point. That makes 67 joints instead of 37 before clothes. A robot has 58: no twist joints,
+`leg_bones` and `trunk_bones` give the shares of any point. That makes 83 joints before clothes, 76 with `face joints=few`. A robot has 58: no twist joints,
 lips or brows. An upper chest and a second neck joint are left out: bends spread well over the joints there are.
+
+**Faces.** `cast.make("person:12", …)` is a believable stranger, always the same one for a number; `"person:12:woman age=70 tone=0.8"` narrows it down:
+`woman`, `man`, `age=` in years from 4, `tone=` from 0 pale to 1 dark. `cast.person(12, "man")` gives the recipe without clothes. `nora` and `tomas` are two
+finished by hand. The `face` line of a recipe, everything 1 unless told otherwise:
+
+| words | what |
+| --- | --- |
+| `real=1` | eyes, iris and lids as large as in life; 0 (default) the larger ones of painted people. With it go `heads=7.3 crown=0.8` on the `body` line: `crown` is how much skull lies above the brows |
+| `eye` `open` `slant` `iris` `lash` | size of the eyes, how far they stand open, outer corners raised, size of the iris, lashes (0.5) |
+| `nose` `broad` `hump` | length and height of the nose, width of its wings, a bridge that bulges, below 0 hollow (0) |
+| `mouth` `lip` `jaw` `chin` `cheeks` `wide` `brow` | width of the mouth, fullness of the lips, width of jaw, chin and cheekbones, weight of the brows |
+| `age` `freckles` `stubble` `point` `odd` | 0 to 1.2 wrinkles and loose skin, freckles, stubble, pointed ears (all 0), how uneven the halves are |
+| `joints=few` | leaves out the joints of nostrils, tongue and half the lips: seven less for whoever stands at the back |
+
+Skin and eyes are shaded by `geo.Material.skin`: pores, blotches, stubble and freckles come from the shader and fade with distance; light goes on under
+the skin at the edge of a shadow; the iris lies behind its cornea. `cast.Act { face: anim.Face.named("happy+brow_up:0.4") ?? … }` sets an expression, `actor.play`
+brings the face of its move, and blinks, glances and lids that follow the gaze come by themselves. For other rigs see `anim.FaceRig`.
+
+Look at faces before you trust them. This writes one picture, a row for each of `WHO`, a column for each view:
+`SHEET=build/faces.png WHO=nora,person:3 VIEWS=quarter,profile,below+shade,front+laugh,mouth+say:o BONES_SIZE=600x600 build/cast_view`.
+`VIEWS=looks`, `moods` and `talk` are ready lists; `games/cast_view/sheet.blood` names all words.
 
 **Hands** take one word in a move, `hand_r fist` (also `relaxed`, `point`, `spread`, `grasp`, `thumb_up`; `grip 0.6` is anything between
 open and closed), or `anim.shape_hand(rig, mut pose, side, anim.Hand { close: 0.7 })` before `finish`.
