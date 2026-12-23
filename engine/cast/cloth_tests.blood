@@ -28,6 +28,39 @@ fn depth_of(o: Husk, v: [math.Vec3], q: math.Vec3) -> f32 {
     }
     near
 }
+/// Solid angle of all faces seen from a point, in whole turns: 1 inside a closed body, near 0 outside, about a half in the mouth of a
+/// sleeve. Slower than the rays of `holders`, but nothing slips out through an open cuff: it has the last word on what they found.
+fn winding(o: Husk, v: [math.Vec3], q: math.Vec3) -> f32 {
+    let sum: f32 = 0.0
+    let t: u64 = 0
+    while t < o.idx.len() {
+        let (a, b, c) = (v[o.idx[t].to_u64()].sub(q), v[o.idx[t + 1].to_u64()].sub(q), v[o.idx[t + 2].to_u64()].sub(q))
+        t += 3
+        let (x, y, z) = (a.length(), b.length(), c.length())
+        sum += 2.0 * std.f32.atan2(a.dot(b.cross(c)), x * y * z + a.dot(b) * z + b.dot(c) * x + c.dot(a) * y)
+    }
+    sum / 12.566371
+}
+/// Makes the solids of a probe anew, each surface whole: trunk and sleeves in one piece are one body, cut apart they would be open at the
+/// seam. With `trunk` such a garment counts without its sleeves, for a hand is always in its own cuff.
+fn Probe.close_solids(mut p: Probe, m: geo.Model, names: [str], tall: f32, trunk: bool) {
+    let rest: Vec<Vec<math.Vec3>> = [[g.at(i) for i in 0..g.vertex_count()] for g in m.meshes]
+    for n in 0..p.checks.len() {
+        let solid: Vec<Husk> = []
+        for u in p.checks[n].under.clone() {
+            let h = husk_of(m, u, rest, tall)
+            let parts = trunk_and_arms(h, m.meshes[u.mesh], names)
+            // Both arms on it: it is trunk and sleeves in one piece.
+            solid.push(if trunk && parts.len() == 3 { parts[0].clone() } else { h.clone() })
+        }
+        let here: Vec<math.Vec3> = [place(d, rest) for d in p.checks[n].points]
+        let found = holders(solid, rest, here, Sieve.new(here))
+        p.checks[n].tucked = [[s for s in found[i] if winding(solid[s.to_u64()], rest[solid[s.to_u64()].mesh], here[i]).abs() > MOUTH] for i in 0..here.len()]
+        p.checks[n].solid = solid
+    }
+}
+/// Less than this share of a turn is outside: in the very mouth of a sleeve, a leg or a collar it is a half.
+const MOUTH: f32 = 0.5
 /// Like `Probe.look`, but keeps the deepest crossing of every part under a rule, not only of the worst: millimetres, by "who over, part".
 fn Probe.note(p: Probe, m: geo.Model, skin: [math.Mat4], who: str, during: str, mut l: Ledger) {
     let at: Vec<Vec<math.Vec3>> = [skinned(m.meshes[q], p.used[q], skin) for q in 0..m.meshes.len()]
@@ -40,7 +73,8 @@ fn Probe.note(p: Probe, m: geo.Model, skin: [math.Mat4], who: str, during: str, 
         for i in 0..points.len() { for s in now[i] {
             if k.tucked[i * step].contains(s) || k.points[i * step].own == s { continue }
             let q = s.to_u64()
-            deep[q] = std.f32.max(deep[q], depth_of(k.solid[q], at[k.solid[q].mesh], points[i]))
+            let d = depth_of(k.solid[q], at[k.solid[q].mesh], points[i])
+            if d > deep[q] && winding(k.solid[q], at[k.solid[q].mesh], points[i]).abs() > MOUTH { deep[q] = d }
         } }
         for q in 0..deep.len() { l.note("${who} ${k.worst.over}, ${k.solid[q].name}", during, deep[q] * 1000.0) }
     }
@@ -49,6 +83,7 @@ fn Probe.note(p: Probe, m: geo.Model, skin: [math.Mat4], who: str, during: str, 
 fn worn_well(name: str, part: u64, level: u64) needs { std.sys.Stdio } fails { Bad } {
     let c = make(name, Options { whole: true })?
     let p = Probe.new(c.models[level], c.rig.names, c.surfaces(level), hanging(c.parts))
+    p.close_solids(c.models[level], c.rig.names, c.height, false)
     let l = Ledger {}
     if part == 0 { for way in WAYS {
         let a = Actor.on(c, [])
