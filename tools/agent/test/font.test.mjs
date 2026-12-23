@@ -15,6 +15,18 @@ test('a font is cut to the letters of several texts and says so', async () => {
   assert.equal(r.code, 0, r.all); assert.match(r.out, /cut\.ttf: [\d,]+ bytes instead of 2,756 bytes/); assert.match(r.out, /U\+4E2D/, 'the letter that no font of ours has'); assert.match(r.out, /Open Font License/)
   assert.equal(statSync(at('cut.ttf')).mode & 0o777, 0o644, 'a web server is another user'); assert.ok(readFileSync(at('cut.ttf')).length < 2756); const s = await bones('show', `${dir}/cut.ttf`); assert.match(s.out, /name: My Text/)
 })
+test('only characters that no font of the game has are told', async () => {
+  const d = 'build/font-test/lands'; mkdirSync(at('lands'), { recursive: true }); writeFileSync(at('lands/a.txt'), 'aП\u0628\u4e2d')
+  const r = await bones('cut', `${dir}/whole.ttf`, `${dir}/lands.ttf`, '--text', `${d}/a.txt`); assert.equal(r.code, 0, r.all); assert.match(r.out, /use 1 characters that no font of the game has: U\+4E2D\./, 'the built-in font has П, a pack has the Arabic letter')
+})
+test('a font of a collection is taken by its number', async () => {
+  const one = readFileSync(at('whole.ttf')), head = Buffer.alloc(20), fonts = [Buffer.from(one), Buffer.from(one)]; head.write('ttcf'); [0x10000, 2, 20, 20 + one.length].forEach((v, i) => head.writeUInt32BE(v, 4 + i * 4))
+  fonts.forEach((f, k) => { for (let i = 0; i < f.readUInt16BE(4); i++) f.writeUInt32BE(f.readUInt32BE(20 + i * 16) + 20 + k * one.length, 20 + i * 16) }); writeFileSync(at('two.ttc'), Buffer.concat([head, ...fonts]))
+  const cut = (...a) => bones('cut', `${dir}/two.ttc`, `${dir}/second.ttf`, '--range', '61', ...a), no = await cut(); assert.notEqual(no.code, 0); assert.match(no.all, /two\.ttc is a collection: 0 .+, 1 .+ --face 0/); assert.match((await bones('show', `${dir}/two.ttc`)).all, /--face 0/)
+  for (const f of ['2', '-1', 'x', '99999999999999999999']) assert.notEqual((await cut('--face', f)).code, 0, f)
+  const r = await cut('--face', '1'), whole = await bones('cut', `${dir}/whole.ttf`, `${dir}/alone.ttf`, '--range', '61'); assert.equal(r.code, 0, r.all); assert.equal(whole.code, 0); assert.deepEqual(readFileSync(at('second.ttf')), readFileSync(at('alone.ttf')))
+  assert.match((await bones('show', `${dir}/two.ttc`, '--face', '0')).out, /glyphs/); assert.notEqual((await bones('show', `${dir}/whole.ttf`, '--face', '1')).code, 0)
+})
 test('folders are made, and groups of scripts have names', async () => {
   rmSync(at('new'), { recursive: true, force: true })
   for (const s of ['Jpan', 'hans', 'Kore', 'Japanese']) { const r = await bones('cut', `${dir}/whole.ttf`, `${dir}/new/fonts/ja.ttf`, '--script', s); assert.equal(r.code, 0, r.all) }
