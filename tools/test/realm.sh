@@ -5,11 +5,15 @@
 #           Few connections a second, because Linux remembers each for two minutes and the table is shared with every other program
 #   long    500 players for 30 minutes (MINUTES=n, 10 or more to judge memory), coming and going; fails when the server's memory keeps growing
 #   siege   the same among seven kinds of hostile clients. `foes` and `siege` wait for each other; run them when no other network test runs
+# On macOS only `short` and `long` run, without a look at the server's memory: it has one address for this machine, so hostile clients and honest
+# players would be the same stranger to the server.
 # SERVER_CPUS and BOT_CPUS (as taskset takes them, Linux) keep the players from taking the server's time.
 set -eu
 cd "$(dirname "$0")/../.."; mkdir -p build
 [ -n "${SWARM:-}" ] || { SWARM=build/swarm; tools/blood build swarm.main -o "$SWARM"; }
-ulimit -n "$(ulimit -Hn)" 2>/dev/null || true
+ulimit -n "$(ulimit -Hn)" 2>/dev/null || ulimit -n 10240 2>/dev/null || true
+each=40
+[ "$(uname)" = Linux ] || { each=2000; case "${1:-short}" in foes|siege) echo "realm.sh $1: only on Linux, left out. Here everybody has the same address, and the limits for each address are what it tests"; exit 0 ;; esac; }
 dir=$(mktemp -d); world=; crowd=
 cleanup() { for p in $crowd $world; do kill "$p" 2>/dev/null || true; done; rm -rf "$dir"; }
 trap cleanup EXIT; trap 'exit 130' INT TERM
@@ -19,7 +23,7 @@ open() {
   tries=0
   while :; do
     port=$((20000 + ($$ + tries * 97 + ${turn:-0}) % 12000)); key=; : >"$dir/world"; rm -rf "$dir/data"
-    (on "${SERVER_CPUS:-}" "$SWARM" --port $port --players 2000 --per-address 40 --data "$dir/data" --stats "$dir/stats") 2>"$dir/world" & world=$!
+    (on "${SERVER_CPUS:-}" "$SWARM" --port $port --players 2000 --per-address $each --data "$dir/data" --stats "$dir/stats") 2>"$dir/world" & world=$!
     i=0; while [ $i -lt 50 ] && [ -z "$key" ] && kill -0 $world 2>/dev/null; do sleep 0.1; key=$(sed -n 's/^key //p' "$dir/world"); i=$((i + 1)); done
     [ -n "$key" ] && return
     tries=$((tries + 1)); [ $tries -lt 5 ] || { cat "$dir/world" >&2; exit 1; }

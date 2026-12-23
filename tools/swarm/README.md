@@ -18,6 +18,9 @@ build/swarm hostile key=KEY kind=replay
 twice, or lost although no tick was late; a word that is lost, doubled or out of order; a player who ends elsewhere than they believe; too few who get
 in; a dead server; memory above `most_mb=` or growing. Neighbours who jump back in time are counted in the report.
 
+**macOS** has one address for the machine itself, 127.0.0.1, where Linux has 127.0.0.1 to 127.255.255.254: all players come from it, `foes` and `siege` are left
+out, and the server's time and memory are not measured. Written for it, not yet run there.
+
 **Limits it sets itself.** Linux remembers every connection for up to two minutes, and when that table is full it drops the packets of every program on
 the machine (see [ws](../../engine/ws/README.md)). So no connection is opened while the table is a quarter full, whoever filled it; where it cannot be
 read, each thread opens 5,000 at most. Players and hostile clients go to 127.0.0.1 only. Run floods alone: they disturb other network tests.
