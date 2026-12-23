@@ -182,7 +182,7 @@ Tell it what matters with `agent.goal`, `agent.marker`, `agent.probe`; `docs/AGE
 packages: graft, nerve
 about: mods for a finished game: write one, or let a game take them
 A graft is a mod: a player adds it to a finished game, and it runs in a closed box with only what the game offers.
-Nobody independent has checked that box yet: switch on only grafts from authors you trust. `docs/uses/worlds-that-others-change.md` is the walk from nothing, `docs/GRAFTS.md` has both sides step by step.
+Grafts run in a closed box that nobody independent has checked yet. Switch on only grafts from authors you trust. `docs/uses/worlds-that-others-change.md` is the walk from nothing, `docs/GRAFTS.md` has both sides step by step.
 ```
 bones graft new my_first start_top              grafts/my_first, which already does something
 bones graft build my_first                      build/grafts/my_first.graft

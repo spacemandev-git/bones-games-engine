@@ -7,7 +7,7 @@ A finished game can go on growing in the hands of other people. There are two wa
 | For | players: they change a game that somebody has finished | makers of games: they add a finished part to their own |
 | How | one file, dropped on the game's window, also in a browser | a command, and the part is built in |
 | May do | only what the game offers; no files, no network, no clock | everything the game may, at full speed |
-| Trust | it runs in a closed box with a limit on work and memory. Nobody independent has checked the box, so for now **switch on only grafts from authors you trust** | it is code in your game like any other: read it, and **add only organs from authors you trust** |
+| Trust | **Grafts run in a closed box that nobody independent has checked yet. Switch on only grafts from authors you trust.** The box has a limit on work and memory | it is code in your game like any other: read it, and **add only organs from authors you trust** |
 | Example | a wolf made of moonlight, a winter, another way to play | rain that comes by itself, a fishing rod |
 | All about it | [GRAFTS.md](../GRAFTS.md) | [ORGANS.md](../ORGANS.md) |
 

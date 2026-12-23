@@ -1,7 +1,7 @@
 # Mods: grafts and organs
 
 Ask who will add the change.
-- **A player, to a finished game**: a **graft**. One file, runs in a closed box, does only what the game offers. Nobody independent has checked the box: advise only grafts from authors one trusts. `docs/GRAFTS.md`.
+- **A player, to a finished game**: a **graft**. One file, does only what the game offers. Grafts run in a closed box that nobody independent has checked yet. Switch on only grafts from authors you trust. `docs/GRAFTS.md`.
 - **A maker, to a game they build**: an **organ**. Source code, built in, may do everything. `docs/ORGANS.md`.
 - **You, to your user's own game, once**: neither. Change the game.
 
