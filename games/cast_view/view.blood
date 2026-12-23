@@ -11,6 +11,7 @@
 ///   AT=hand_r   any joint, from FAR=0.6 metres, UP=30 degrees above it
 ///   EXTRA="-hair;hair cut=bun|hat"  lines to leave out (-) and to add, `|` between the characters; one alone is for all of them
 ///   GAP=0.4  metres between them                                SAY="Good morning"  words they speak, again and again
+///   PLACE=wood  a sunlit clearing instead of the studio
 namespace cast_view
 
 pub struct Game {
@@ -19,6 +20,8 @@ pub struct Game {
     batch: gfx.Batch
     floor: u32
     who: Vec<cast.Actor> = []
+    /// The clearing, if asked for.
+    wood: Vec<Wood> = []
     turn: f32 = 0.0
     move_name: str = ""
     at: str = "all"
@@ -37,7 +40,7 @@ fn number(name: str, d: f32) -> f32 needs { rhi.Plat } {
     d
 }
 fn now() -> u64 { if std.os.target() is .Wasm { 0 } else { std.perf.now_ns() } }
-pub fn init() -> Game needs { rhi.Host, rhi.Plat } {
+pub fn init() -> Game needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
     let a = app.App.open("Bones cast", 1280, 720)
     let f = gfx.Frame.new()
     let b = gfx.Batch.new(f)
@@ -57,6 +60,7 @@ pub fn init() -> Game needs { rhi.Host, rhi.Plat } {
     let g = Game { app: a, frame: f, batch: b, floor: 0, turn: number("TURN", 0.0), move_name: app.env("MOVE") ?? "", at: app.env("AT") ?? "all", far: number("FAR", 0.0), up: number("UP", 0.0), level: number("LEVEL", -1.0).to_i32(), happy: (app.env("MOOD") ?? "") == "happy", calm: (app.env("MOOD") ?? "") == "calm" }
     g.floor = g.batch.add_mesh(m, geo.Material { albedo: math.Vec3.new(0.20, 0.19, 0.18), rough: 0.9 })
     if app.env("SAY") is .Some(w) { g.words = anim.speak(w, 14.0) }
+    if (app.env("PLACE") ?? "") == "wood" { g.wood.push(Wood.new(g.frame, mut g.batch)) }
     let names = if app.env("WHO") is .Some(w) { w.split(",") } else { cast.names() }
     let why = try {
         for i in 0..names.len() {
@@ -90,9 +94,17 @@ pub fn init() -> Game needs { rhi.Host, rhi.Plat } {
 }
 /// The words on top of an expression.
 fn Game.said(g: Game, mood: anim.Face) -> anim.Face { if g.words.keys.is_empty() { mood } else { mood.over(g.words.at(std.f32.rem_euclid(g.ticks.to_f32() / 60.0, g.words.duration + 0.5))) } }
-fn whole(name: str, text: str, o: cast.Options) -> cast.Cast fails { cast.Bad } {
+fn whole(name: str, text: str, o: cast.Options) -> cast.Cast needs { rhi.Plat } fails { cast.Bad } {
+    let start = now()
     let j = cast.from_text(name, text, o)?
-    while !j.step()? {}
+    let words = "begin ${(now() - start) / 1000}"
+    let done = false
+    while !done {
+        let (t, at) = (now(), j.progress())
+        done = j.step()?
+        words = "${words}; ${at} ${(now() - t) / 1000}"
+    }
+    if app.env("PARTS") is .Some(_) { app.log("us from progress on: ${words}") }
     j.finish()?
 }
 /// Metres per second of the ways of going; 0 for moves.
@@ -145,9 +157,11 @@ pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat } {
     }
     let start = now()
     let face = g.said(if g.happy { anim.Face.of(.Happy) } else if g.calm { anim.Face {} } else { anim.Face.of(.Proud).mix(anim.Face {}, 0.6) })
-    for a in mut g.who {
-        a.tick(cast.Act { go, look: if g.turn.abs() < 50.0 && go.forward == 0.0 { .Some(eye) } else { .None }, face }, 1.0 / 60.0) { _x, _z => 0.0 }
+    let who = std.mem.take(mut g.who)
+    for a in mut who {
+        a.tick(cast.Act { go, look: if g.turn.abs() < 50.0 && go.forward == 0.0 { .Some(eye) } else { .None }, face }, 1.0 / 60.0) { x, z => if g.wood.len() > 0 { g.wood[0].land.height(x, z) } else { 0.0 } }
     }
+    g.who = who
     g.spent += (now() - start).to_f32() / 1000.0
     if g.app.headless && g.ticks % 60 == 0 { app.log("${g.spent / 60.0 / n} us a character and tick")
         g.spent = 0.0 }
@@ -157,39 +171,46 @@ pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat } {
     first = on.add(anim.rot(q, first))
     eye = on.add(anim.rot(q, eye))
     g.batch.clear()
-    g.batch.push(g.floor, anim.Xf { p: on, q }.to_mat4())
+    if g.wood.len() == 0 { g.batch.push(g.floor, anim.Xf { p: on, q }.to_mat4()) } else { for m in g.wood[0].stones { g.batch.push(g.wood[0].stone, m) } }
     for a in g.who { if g.level >= 0 { a.draw_level(mut g.batch, g.level.to_u64()) } else { a.draw(mut g.batch, eye) } }
     g.batch.upload()
     let env = gfx.Environment { sun_dir: anim.rot(q, math.Vec3.new(-0.55, 0.75, 0.62)), sun_color: math.Vec3.new(4.6, 4.0, 3.3), zenith: math.Vec3.new(0.30, 0.36, 0.48), horizon: math.Vec3.new(0.50, 0.50, 0.52), ground: math.Vec3.new(0.20, 0.17, 0.15), fog_density: 0.0, shadow_distance: 16.0 }
-    let lights = [
+    if g.wood.len() > 0 { env = g.wood[0].air() }
+    let lights: Vec<gfx.Light> = [
         gfx.Light { pos: on.add(anim.rot(q, math.Vec3.new(2.6, 2.6, -2.4))), range: 9.0, color: math.Vec3.new(26.0, 34.0, 46.0) }
         gfx.Light { pos: on.add(anim.rot(q, math.Vec3.new(-3.0, 2.2, -2.2))), range: 9.0, color: math.Vec3.new(34.0, 22.0, 12.0) }
     ]
+    if g.wood.len() > 0 { lights.clear() }
     g.frame.begin(g.app.w, g.app.h, g.app.time, gfx.Camera { eye, target: first, fov }, env, lights)
     let c = rhi.Cmd.new()
+    let feet = [math.Vec4.new(a.walker.at.x, a.walker.at.y + 0.1, a.walker.at.z, 0.42) for a in g.who]
+    for w in mut g.wood { w.prepare(g.frame, mut c, feet) }
     for k in g.frame.shadows() {
         g.frame.begin_shadow(mut c, k)
         g.batch.cast(mut c)
+        for w in g.wood { w.cast(mut c, k) }
         c.end()
     }
     g.frame.begin_opaque(mut c)
     g.batch.draw(mut c)
+    for w in g.wood { w.draw(mut c) }
     c.end()
     g.frame.begin_late(mut c)
     g.batch.draw_late(mut c)
+    for w in g.wood { w.draw_late(mut c) }
     c.end()
     g.frame.finish(mut c)
     let _ = c.submit()
     g.app.end()
 }
 pub fn main() -> u8 {
-    provide { rhi.Host, rhi.Plat } {
+    provide { rhi.Host, rhi.Plat, std.tasks.PoolTasks } {
         let g = init()
         while !g.app.quit { frame(mut g) }
         0
     }
 }
-@export("bones_start") pub fn web_start() -> u64 { provide { rhi.Host, rhi.Plat } { std.hot.box_new(init()) } }
+@export("bones_start") pub fn web_start() -> u64 { provide { rhi.Host, rhi.Plat, par.Web } { std.hot.box_new(init()) } }
 @export("bones_frame") pub fn web_frame(h: u64) {
     provide { rhi.Host, rhi.Plat } {
         let g: Game = std.hot.box_take(h)
