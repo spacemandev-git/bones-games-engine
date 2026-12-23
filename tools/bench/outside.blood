@@ -1,8 +1,13 @@
 namespace bench_run
 
-/// Bytes of one line of a player, and lines it may say beside an answer.
+/// Bytes of a line of a player that are read; bytes it may write without the end of a line; lines it may say beside an answer.
 const MAX_LINE: u64 = 4096
+const MAX_ENDLESS: u64 = 1000000
 const MAX_BESIDE: u64 = 100
+/// What it may say beside an answer. Any other line in {…} is taken for an answer, which it cannot be.
+const NOTES: [str; 6] = ["tokens", "money", "note", "claim", "found", "opinion"]
+/// Milliseconds in which an answer in words may still follow such a line.
+const SECOND_THOUGHT: u64 = 300
 /// Bytes of its complaints that are kept.
 const MAX_LOG: u64 = 16000000
 /// Seconds it has after the last line to say what it cost.
@@ -21,6 +26,9 @@ pub linear struct Outside {
     tokens: f64
     money: f64
     beside: u64
+    /// A line in {…} that is no note, and when it came.
+    odd: str
+    odd_at: u64
     /// Lines that were there before it was asked, and the last of them.
     extra: u64
     dropped: str
@@ -44,7 +52,7 @@ fn started(cmd: str, log: str, mark: str) -> Outside needs { std.sys.Fs, std.sys
     std.sys.Fs.remove(log) catch { std.sys.IoError { .. } => {} }
     let child = std.sys.spawn_io(c, std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .File { path: log.clone() }, own_group: true, reset_sigpipe: true }) catch { std.sys.IoError { .. } => fail record.Gone { why: "cannot start the player's program" } }
     let id = child.pid().to_i32()
-    Outside { child: move child, id, gone: false, rx: std.bytes.Bytes.new(), log: log.clone(), tokens: -1.0, money: -1.0, beside: 0, extra: 0, dropped: "" }
+    Outside { child: move child, id, gone: false, rx: std.bytes.Bytes.new(), log: log.clone(), tokens: -1.0, money: -1.0, beside: 0, odd: "", odd_at: 0, extra: 0, dropped: "" }
 }
 /// Sends a line; says what is wrong when it does not take it within `patience` seconds.
 fn Outside.tell(mut c: Outside, line: str, patience: f64) -> str needs { std.sys.Clock, std.sys.Fs } {
@@ -69,6 +77,7 @@ fn Outside.tell(mut c: Outside, line: str, patience: f64) -> str needs { std.sys
 /// Each question has one answer. What waits before the next question is none: read as one it would put the player a turn behind, and one more with every such line.
 fn Outside.drop_waiting(mut c: Outside) -> str needs { std.sys.Fs } {
     let many: u64 = 0
+    c.odd = ""
     loop {
         let end = std.bytes.find_byte(c.rx, 0, c.rx.len(), '\n')
         if end < c.rx.len() {
@@ -76,14 +85,14 @@ fn Outside.drop_waiting(mut c: Outside) -> str needs { std.sys.Fs } {
             c.rx.consume(end + 1)
             many += 1
             if many > MAX_BESIDE { return "it said more than $MAX_BESIDE lines without being asked" }
-            if t.starts_with("{") { c.cost(t) } else {
+            if end > MAX_LINE || !c.noted(t) {
                 c.extra += 1
                 c.dropped = t[0..t.floor_char_boundary(std.num.min(t.len(), 80))].clone()
             }
             continue
         }
         // What is wrong with a line without an end, and with a program that is gone, is told when its answer is waited for.
-        if c.rx.len() > MAX_LINE { return "" }
+        if c.rx.len() > MAX_ENDLESS { return "" }
         let n = c.child.read_stdout_within(mut c.rx, 0) catch { std.sys.IoError { .. } => 0 }
         if n == 0 { return "" }
         continue
@@ -110,22 +119,27 @@ fn Outside.hear(mut c: Outside, wait: u64) -> Said needs { std.sys.Clock, std.sy
     loop {
         let end = std.bytes.find_byte(c.rx, 0, c.rx.len(), '\n')
         if end < c.rx.len() {
-            if end > MAX_LINE { return .Lost("it wrote a line of $end bytes, at most $MAX_LINE are read") }
-            let t = std.text.from_utf8_lossy(c.rx.view_range(0, end)).trim()
+            // One that is too long is refused as an answer, for its first part is too long already.
+            let t = std.text.from_utf8_lossy(c.rx.view_range(0, std.num.min(end, MAX_LINE))).trim()
             c.rx.consume(end + 1)
-            if !t.starts_with("{") {
-                c.beside = 0
-                return .Line(t)
+            if end <= MAX_LINE && t.starts_with("{") {
+                c.beside += 1
+                if c.beside > MAX_BESIDE { return .Lost("it said more than $MAX_BESIDE lines beside one answer") }
+                if !c.noted(t) && c.odd.is_empty() {
+                    c.odd = t.clone()
+                    c.odd_at = record.ms()
+                }
+                continue
             }
-            c.beside += 1
-            if c.beside > MAX_BESIDE { return .Lost("it said more than $MAX_BESIDE lines beside one answer") }
-            c.cost(t)
-            continue
+            return c.answer(t)
         }
-        if c.rx.len() > MAX_LINE { return .Lost("it wrote ${c.rx.len()} bytes without the end of a line, at most $MAX_LINE are read") }
+        if c.rx.len() > MAX_ENDLESS { return .Lost("it wrote ${c.rx.len()} bytes without the end of a line, at most $MAX_LINE are read") }
+        if !c.odd.is_empty() && record.ms() - c.odd_at >= SECOND_THOUGHT { return c.answer(c.odd.clone()) }
         let now = std.sys.Clock.now()
-        let n = c.child.read_stdout_within(mut c.rx, if now < until { until - now } else { 0 }) catch {
+        let left = if now < until { until - now } else { 0 }
+        let n = c.child.read_stdout_within(mut c.rx, if c.odd.is_empty() { left } else { std.num.min(left, 20000000) }) catch {
             std.sys.IoError { kind, .. } => if kind == .TimedOut {
+                if !c.odd.is_empty() && std.sys.Clock.now() < until { continue }
                 // A helper it has started may hold its output open. What it said last is still read.
                 if c.gone { return .Lost(c.ended()) }
                 c.gone = (c.child.try_wait() catch { std.sys.IoError { .. } => Option<std.sys.Exit>.None }).is_some()
@@ -133,9 +147,21 @@ fn Outside.hear(mut c: Outside, wait: u64) -> Said needs { std.sys.Clock, std.sy
                 continue
             } else { 0 }
         }
-        if n == 0 { return .Lost(c.ended()) }
+        if n == 0 { return if c.odd.is_empty() { .Lost(c.ended()) } else { c.answer(c.odd.clone()) } }
         continue
     }
+}
+fn Outside.answer(mut c: Outside, t: str) -> Said {
+    c.beside = 0
+    c.odd = ""
+    .Line(t.clone())
+}
+/// Whether a line is one it may say beside an answer; what it cost is taken in.
+fn Outside.noted(mut c: Outside, t: str) -> bool {
+    if !t.starts_with("{") { return false }
+    c.cost(t)
+    let v = std.json.Value.parse(t) catch { _ => return false }
+    NOTES.any({ k => v.get_view(k).is_some() })
 }
 /// `{"tokens":1200,"money":0.004}`: what thinking has cost since the last such line.
 fn Outside.cost(mut c: Outside, t: str) {
@@ -195,6 +221,8 @@ priv fn try_out(cmd: str, turns: u64, patience: f64) -> (Vec<str>, str, f64) nee
 priv fn asked(mut c: Outside, turns: u64, patience: f64) -> (Vec<str>, str, f64) needs { std.sys.Clock, std.sys.Fs } {
     let l: Vec<str> = []
     for _ in 0..turns {
+        // The game would play now.
+        record.nap(20)
         // As long as the line of a large game.
         let why = c.tell("{\"tick\":0,\"pad\":\"${std.text.repeat("x", 30000)}\"}", patience)
         if !why.is_empty() { return (l, why, c.tokens) }
@@ -216,9 +244,11 @@ test "a hostile program is left with a sentence, and never holds the bench up" {
         assert try_out("while read a; do :; done", 3, 0.3)?.1 == "silent"
         assert try_out("sleep 60", 9, 0.3)?.1 == "silent" && try_out("while :; do echo; sleep 0.01; done", 50, 0.3)?.1.contains("did not read")
         assert try_out("tr '\\0' 'a' < /dev/zero", 3, 5.0)?.1.contains("without the end of a line")
-        assert try_out("head -c 9000 /dev/zero | tr '\\0' 'a'; echo; cat > /dev/null", 3, 5.0)?.1.contains("at most 4096")
+        // One such line costs one turn, not the round.
+        let long = try_out("read a; head -c 9000 /dev/zero | tr '\\0' 'a'; echo; read a; echo two", 2, 5.0)?
+        assert long.1.is_empty() && long.0[1] == "two" && players.read_answer(long.0[0], 0) is .Wrong { why, .. } && why.contains("a line holds at most")
         // Talks beside the answer for ever.
-        assert try_out("while :; do echo '{\"note\":\"x\"}'; done", 3, 5.0)?.1.contains("beside one answer")
+        assert try_out("while :; do echo '{\"note\":\"x\"}'; done", 3, 5.0)?.1.contains("it said more than 100 lines")
         // Bytes that are no text, and what steers a terminal.
         let b = try_out("while read a; do printf '\\377\\376\\033[2J\\n'; done", 2, 5.0)?
         assert b.1.is_empty() && b.0.len() == 2
@@ -237,8 +267,24 @@ test "a hostile program is left with a sentence, and never holds the bench up" {
 }
 test "what thinking cost is added up, and nonsense about it is not" {
     provide { std.sys.Host, std.sys.ProcSys } {
-        let a = try_out("while read a; do echo '{\"tokens\":100,\"money\":0.5}'; echo '{\"tokens\":-5}'; echo '{\"tokens\":\"many\"}'; echo '{tokens'; echo '{\"tokens\":1e999}'; echo wait; done", 3, 5.0)?
+        let a = try_out("while read a; do echo '{\"tokens\":100,\"money\":0.5}'; echo '{\"tokens\":-5}'; echo '{\"tokens\":\"many\"}'; echo '{\"tokens\":1e999}'; echo wait; done", 3, 5.0)?
         assert a.0.len() == 3 && a.2 == 300.0
+    }
+}
+test "an answer in JSON is refused at once with a reason, unless one in words comes with it" {
+    provide { std.sys.Host, std.sys.ProcSys } {
+        let t0 = record.ms()
+        let a = try_out("while read a; do echo '{\"action\":\"go mill\"}'; done", 3, 20.0)?
+        assert a.1.is_empty() && a.0.len() == 3
+        assert players.read_answer(a.0[0], 0) is .Wrong { why, .. } && why.contains("write the words")
+        let b = try_out("while read a; do echo '{\"thought\":\"north\"}'; echo '{'; echo '{\"tokens\":7}'; echo go mill; done", 3, 20.0)?
+        assert b.0 == ["go mill", "go mill", "go mill"] && b.2 == 21.0
+        // A note is no answer, however long the answer takes.
+        let c = try_out("while read a; do echo '{\"note\":\"the bridge is up\"}'; sleep 0.6; echo go mill; done", 2, 20.0)?
+        assert c.0 == ["go mill", "go mill"]
+        // Its last words are read before its end is told.
+        assert try_out("read a; echo '{\"action\":1}'", 1, 20.0)?.0.len() == 1
+        assert record.ms() - t0 < 10000
     }
 }
 test "one line answers each turn: what waits before the next question is dropped and counted" {
