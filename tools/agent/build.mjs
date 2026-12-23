@@ -1,7 +1,7 @@
 // Compiler front end: check, test, lint, build, with answers cut down to file, line, reason and fix.
-import { existsSync, readFileSync, rmSync, cpSync, writeFileSync, readdirSync, statSync } from 'node:fs'
+import { existsSync, readFileSync, rmSync, cpSync, writeFileSync, readdirSync, statSync, linkSync } from 'node:fs'
 import { createHash } from 'node:crypto'
-import { join } from 'node:path'
+import { join, dirname } from 'node:path'
 import { ROOT, Refusal, exec, lock, game, games, rel } from './core.mjs'
 import { signature } from './docs.mjs'
 
@@ -14,12 +14,13 @@ const FIX = {
   untyped_literal: 'write the type: `let x: u64 = 5` or `5u64`',
   unbound_name: 'check the spelling with: bones docs NAME; a new package also needs a Dep in package.blood',
   argument_arity_mismatch: 'match the signature',
+  closure: 'a closure can only be written inside a call: name a function with fn instead, or write the result with a comprehension',
   integer_overflow: 'use wider types, or @overflow(wrap) for hashes'
 }
 /// One diagnostic of the compiler as "file:line:col code: reason", the source line, and the fix.
 export function shorten(d) {
-  const head = d.split('\n')[0], m = /^(?:\[\w+\] )?rejected (\w+): ([\s\S]*?)(?: \(([^()]*)\))? at ([^\s:]+):(\d+):(\d+)/.exec(head); if (!m) return head.slice(0, 400)
-  const [, code, why, , file, line, col] = m, src = d.split('\n').find(l => l.startsWith(line + ' |'))?.replace(/^\d+ \|\s?/, '').trim(), hint = /did you mean ([\w.]+)/.exec(why)?.[1]
+  const head = d.split('\n')[0], m = /^(?:\[\w+\] )?(?:rejected|unsupported) (\w+): ([\s\S]*?)(?: \(([^()]*)\))? at ([^\s:]+):(\d+):(\d+)/.exec(head); if (!m) return head.slice(0, 400)
+  const [, code, long, , file, line, col] = m, why = code === 'closure' ? 'closures cannot be stored' : long, src = d.split('\n').find(l => l.startsWith(line + ' |'))?.replace(/^\d+ \|\s?/, '').trim(), hint = /did you mean ([\w.]+)/.exec(why)?.[1]
   // The call being made: the signature is what the reader needs next.
   const called = src && [...src.matchAll(/([A-Za-z_][\w.]*)\s*\(/g)].map(x => x[1]).find(n => signature(hint || n)), sig = signature(hint || called || '')
   const more = d.split('\n').slice(1).filter(l => /^ at .*: `/.test(l)).map(l => l.trim().replace(/ \(expr \d+\)/, ''))
@@ -27,7 +28,7 @@ export function shorten(d) {
 }
 /// Pulls the compiler's refusals out of its plain output.
 export function refusals(text) {
-  const out = []; for (const l of text.split('\n')) if (/^(\[\w+\] )?rejected /.test(l)) out.push(l); else if (out.length) out[out.length - 1] += '\n' + l
+  const out = []; for (const l of text.split('\n')) if (/^(\[\w+\] )?(rejected|unsupported) /.test(l)) out.push(l); else if (out.length) out[out.length - 1] += '\n' + l
   return out.length ? out.map(shorten) : [text.trim().split('\n').slice(-12).join('\n')]
 }
 const json = t => { try { return JSON.parse(t.slice(t.indexOf('{'))) } catch { return null } }
@@ -42,6 +43,7 @@ export async function check(ctx) {
 }
 export async function test(ctx, pkg, name) {
   const r = await exec(BLOOD, ['--json', 'test', ...(pkg ? [pkg] : []), ...(name ? ['-k', name] : [])], { ...ctx, timeout: 900000, limit: 8 << 20 }), j = json(r.out)
+  if (j?.refusals?.length) throw new Refusal(`${pkg || 'the workspace'} does not compile, so no test ran\n${refusals(j.refusals.map(x => x.why).join('\n')).slice(0, 12).join('\n')}`)
   if (!j?.choices?.length) { if (j && !j.diagnostics?.length && r.code !== 1) return `no tests${pkg ? ` in ${pkg}` : ''}`; throw new Refusal(refusals(j?.diagnostics?.join('\n') || r.all).slice(0, 12).join('\n')) }
   const bad = j.choices.filter(c => !c.cached && !c.replay_passed && c.observation?.stop !== 'Complete'), ok = j.choices.length - bad.length
   if (r.code === 0 && !bad.length) return `ok: ${j.choices.length} tests pass${pkg ? ` in ${pkg}` : ''}`
@@ -62,18 +64,27 @@ function stamp(g) {
   const walk = d => { for (const e of readdirSync(d, { withFileTypes: true }).sort((a, b) => a.name < b.name ? -1 : 1)) if (e.isDirectory()) { if (e.name !== 'third_party') walk(join(d, e.name)) } else if (e.isFile()) add(join(d, e.name)) }
   walk(join(ROOT, 'engine')); walk(join(ROOT, 'games', g)); for (const f of ['package.lock', 'workspace.blood', 'tools/build-web.sh']) add(join(ROOT, f)); return h.digest('hex')
 }
+/// Where a program is started from. macOS keeps compiled shaders between runs only for programs with a bundle identity;
+/// all sessions share one name for a game, so they share its shaders.
+function home(ctx, g, exe) {
+  if (process.platform !== 'darwin') return exe
+  const app = ctx.session.path('apps', `${g}.app`, 'Contents', 'MacOS', g); if (existsSync(app) && statSync(app).ino === statSync(exe).ino) return app
+  rmSync(app, { force: true }); linkSync(exe, app)
+  writeFileSync(join(dirname(app), '../Info.plist'), `<?xml version="1.0" encoding="UTF-8"?>\n<plist version="1.0"><dict><key>CFBundleIdentifier</key><string>bones.dev.${g.replaceAll('_', '-')}</string><key>CFBundleExecutable</key><string>${g}</string><key>CFBundlePackageType</key><string>APPL</string></dict></plist>\n`)
+  return app
+}
 /// Builds into the session's own folder and returns the program, or the folder of the web build. Does nothing when no
 /// source has changed since, so an unchanged game starts at once even when every compiler slot is taken.
 export function build(ctx, g, web) {
   game(g)
   return lock(`${ctx.session.name}-${g}-${web ? 'web' : 'native'}`, async () => {
     const mark = ctx.session.path('stamps', `${g}-${web ? 'web' : 'native'}`), now = stamp(g), exe = ctx.session.path('bin', g), dir = ctx.session.path('web', g, 'game.wasm').slice(0, -10)
-    if (existsSync(mark) && readFileSync(mark, 'utf8') === now && existsSync(web ? join(dir, 'game.wasm') : exe)) return web ? dir : exe
+    if (existsSync(mark) && readFileSync(mark, 'utf8') === now && existsSync(web ? join(dir, 'game.wasm') : exe)) return web ? dir : home(ctx, g, exe)
     rmSync(mark, { force: true })
     if (!web) {
       const r = await exec(BLOOD, ['build', `${g}.main`, '-o', exe], ctx)
       if (r.code) throw new Refusal(`${g} does not build\n${refusals(r.all).slice(0, 8).join('\n')}`)
-      writeFileSync(mark, now); return exe
+      writeFileSync(mark, now); return home(ctx, g, exe)
     }
     const r = await exec(join(ROOT, 'tools/build-web.sh'), [g, dir], ctx)
     if (r.code) throw new Refusal(`${g} does not build for the web\n${refusals(r.all).slice(0, 8).join('\n')}`)
@@ -88,23 +99,27 @@ export function create(name) {
   const from = join(ROOT, 'games/starter'), to = join(ROOT, 'games', name); cpSync(from, to, { recursive: true })
   const swap = (f, pairs) => { let s = readFileSync(f, 'utf8'); for (const [a, b] of pairs) { if (!s.includes(a)) throw new Refusal(`games/starter has changed: "${a}" is missing`, 'update create() in tools/agent/build.mjs'); s = s.replaceAll(a, b) } writeFileSync(f, s) }
   try {
-    swap(join(to, 'package.blood'), [['/// `starter`: the smallest lit game. Copy this folder to begin a new one.', `/// \`${name}\`: say here what the game is.`], ['"starter"', `"${name}"`], ['"starter.main"', `"${name}.main"`], ['deps: [', 'deps: [Dep { name: "agent" }, ']])
+    swap(join(to, 'package.blood'), [['/// `starter`: a small finished game to read first. Copy this folder to begin a new one.', `/// \`${name}\`: say here what the game is.`], ['"starter"', `"${name}"`], ['"starter.main"', `"${name}.main"`], ['deps: [', 'deps: [Dep { name: "agent" }, ']])
+    swap(join(to, 'recipes.blood'), [['namespace starter', `namespace ${name}`], ['What the starter makes from text', 'What the game makes from text']])
+    writeFileSync(join(to, 'README.md'), `# ${name}\n\nSay here what the game is, how it is played and what it costs.\n`)
     const src = join(to, name + '.blood'); cpSync(join(to, 'starter.blood'), src); rmSync(join(to, 'starter.blood'))
-    swap(src, [['namespace starter', `namespace ${name}`], ['/// The smallest lit game: hills, a crate you drive with WASD, a glass ball. Copy it to begin a new one.', `/// ${name}: hills, a crate you drive with WASD, a glass ball. Change it into your game.`], ['"Bones starter"', `"${name}"`],
-      ['    app: app.App\n', '    app: app.App\n    agent: agent.Agent\n'], ['Game { app: a,', 'Game { agent: agent.Agent.open(), app: a,'],
+    swap(src, [['namespace starter', `namespace ${name}`], ['/// The starter: an evening walk along a path, waking stone lanterns. Copy it to begin a new game.', `/// ${name}: an evening walk along a path, waking stone lanterns. Change it into your game.`], ['"Bones starter"', `"${name}"`],
+      ['    app: app.App\n', '    app: app.App\n    agent: agent.Agent\n'], ['Game { app: window,', 'Game { agent: agent.Agent.open(), app: window,'],
       ['    if !g.app.begin() { return }\n', '    if !g.app.begin() { return }\n    if !g.agent.begin(mut g.app) { return }\n'],
-      ['    g.batch.clear()\n', `    // What tools and the playtester may see. Add a line for everything worth checking.
-    g.agent.player(g.pos, 0.0)
+      ['    let camera = g.hero.camera(g.world)\n', `    // What tools and the playtester may see. Add a line for everything worth checking.
+    g.agent.player(me, g.hero.actor.walker.yaw)
     g.agent.control("left", app.KEY_A)
     g.agent.control("right", app.KEY_D)
     g.agent.control("forward", app.KEY_W)
     g.agent.control("back", app.KEY_S)
-    g.agent.marker("ball", math.Vec3.new(3.0, g.ground.height(3.0, 0.0), 0.0))
-    g.agent.goal("ball", (g.pos.x - 3.0).abs() + g.pos.z.abs() < 2.0)
+    for k in 0..LANTERNS.len() {
+        g.agent.marker("lantern \${k + 1}", g.world.ground(LANTERNS[k].0, LANTERNS[k].1))
+        g.agent.goal("lantern \${k + 1}", g.lit[k])
+    }
     if !g.agent.drawing() { return g.app.end() }
     g.agent.zone_start("draw")
-    g.batch.clear()\n`],
-      ['g.app.time, cam,', 'g.app.time, g.agent.view(cam),'], ['    let _ = c.submit()\n', '    g.agent.count(c)\n    let _ = c.submit()\n    g.agent.zone_end()\n']])
+    let camera = g.agent.view(g.hero.camera(g.world))\n`],
+      ['    let _ = c.submit()\n', '    g.agent.count(c)\n    let _ = c.submit()\n    g.agent.zone_end()\n']])
   } catch (e) { rmSync(to, { recursive: true, force: true }); throw e }
   return rel(to)
 }
