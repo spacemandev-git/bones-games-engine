@@ -345,9 +345,10 @@ Every table starts at the number of the day it was written, with the wanted valu
 Faults that are over a limit and wait for a repair stand in one list, `known_tests.blood`: date, unit, who and what, and for each move how far it goes now and the limit. Above each line stands its largest case and
 what a picture of it shows: "seen" at the distance of a film, "close up only", or "not seen". The tests are red for a fault that is not in the list, for one that grows, and for one that is repaired and still listed: take it out then.
 
-The largest that is seen: when the knight falls on the back, the breastplate comes 3 cm through the cloak.
-The largest that is not seen: when the giant gets up from the front, the vest lies up to 16 cm inside the chest, under the fur.
-Others that are seen: the knight's tunic lies over the lowest two hoops at both hips in the crouch and in sitting down and getting up; the heels of explorer and keeper come 3 cm through the hem of the coat in a fall on the front, and a boot of the witch comes as far through the hem of the robe in getting up.
+The largest that is seen: when the knight falls on the back, the breastplate comes 3 cm through the cloak, over a patch of 45 square centimetres.
+The largest that is not seen: when the giant gets up from the back, the vest lies up to 14 cm inside the chest, under the fur.
+Others that are seen: a boot of the witch comes through the hem of the robe in getting up, and the heels of the keeper come through the hem of the coat in a run that turns.
+One is seen that no test measures yet: in the first steps from standing, a boot of the first elder comes through the back of the long skirt.
 
 Cloth is measured on the middle level and, as "near the camera", on the nearest. `shoulder_tests` looks at plates, fur, vest, coat and cape on the shoulders as built, standing and with raised arms, and
 forgives nothing that is inside the layer below already in the bind pose, as `Probe` does. What is worn over something else counts in `drape_tests`; `pierce_tests` adds up the steel that lies outside the cloth meant to cover it.
