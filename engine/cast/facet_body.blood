@@ -295,18 +295,20 @@ fn Sculpt.facet_hands(mut s: Sculpt, b: Body, mat: u32, c: math.Vec3, c1: math.V
             let chain = [b.j(j + i), b.j(j + 2 + i), b.j(j + 4 + i)]
             let (root, tip) = (b.digit(i, f, 0), b.digit(i, f, 3))
             let rings: Vec<Vec<Pt>> = []
-            for q in 0..5u64 {
-                if level > 0 && (q == 1 || q == 3) { continue }
+            // One ring at each joint, turned half, and one between that goes with its bone, or a bent finger would grow thin.
+            for q in 0..7u64 {
+                if level > 0 && q != 0 && q != 4 && q != 6 { continue }
+                let bit = [0u64, 0, 1, 1, 2, 2, 2][q]
+                let (a, z1) = (b.digit(i, f, bit), if bit < 2 { b.digit(i, f, bit + 1) } else { tip })
                 // Its root sits in the palm.
-                let end = b.digit(i, f, 2)
-                let p = if q == 0 { root.sub(d.scale(0.010 * h)) } else if q < 3 { b.digit(i, f, q) } else { end.lerp(tip, if q == 3 { 0.72 } else { 1.0 }) }
-                let go = b.digit(i, f, std.num.min(q + 1, 3)).sub(b.digit(i, f, std.num.min(q, 2))).normalize_or_zero()
+                let p = if q == 0 { root.sub(d.scale(0.010 * h)) } else { a.lerp(z1, [0.0f32, 0.5, 0.0, 0.5, 0.0, 0.72, 1.0][q]) }
+                let go = b.digit(i, f, bit + 1).sub(a).normalize_or_zero()
                 let x = if f == 0 { go.cross(n).normalize_or_zero().neg() } else { z.sub(go.scale(z.dot(go))).normalize_or_zero() }
                 let up = n.sub(go.scale(n.dot(go))).normalize_or_zero()
-                let k = [1.0f32, 1.06, 0.98, 0.84, 0.42][q]
-                let bone = [Bones.two(b.j(J_HAND + i), chain[0], 0.4), Bones.two(chain[0], chain[1], 0.5), Bones.two(chain[1], chain[2], 0.5), Bones.one(chain[2]), Bones.one(chain[2])][q]
+                let k = [0.88f32, 1.03, 1.06, 1.02, 0.98, 0.84, 0.42][q]
+                let bone = [Bones.two(b.j(J_HAND + i), chain[0], 0.4), Bones.one(chain[0]), Bones.two(chain[0], chain[1], 0.5), Bones.one(chain[1]), Bones.two(chain[1], chain[2], 0.5), Bones.one(chain[2]), Bones.one(chain[2])][q]
                 // Five corners: a flat inside and a ridge along the back.
-                rings.push([Pt { p: p.add(x.scale(e.0 * r * k)).add(up.scale(e.1 * r * k)), c: if f == 0 && q < 2 { c } else if e.1 > 0.0 { c1.scale(0.86) } else { c1 }, b: bone } for e in [(-1.0f32, -0.25f32), (0.0, -1.05), (1.0, -0.25), (0.66, 0.85), (-0.66, 0.85)]])
+                rings.push([Pt { p: p.add(x.scale(e.0 * r * k)).add(up.scale(e.1 * r * k)), c: if f == 0 && q < 3 { c } else if e.1 > 0.0 { c1.scale(0.86) } else { c1 }, b: bone } for e in [(-1.0f32, -0.25f32), (0.0, -1.05), (1.0, -0.25), (0.66, 0.85), (-0.66, 0.85)]])
             }
             s.solid(mat, rings)
         }
@@ -355,6 +357,8 @@ fn Sculpt.facet_robe(mut s: Sculpt, b: Body, g: Garment, level: u64) {
 /// A sleeve down to `cuff` metres along the arm.
 fn Sculpt.facet_sleeve(mut s: Sculpt, b: Body, g: Garment, i: u64, cuff: f32, wide: f32, level: u64) {
     let f = b.form(.Arm, i, level)
+    // Cloth turns with the elbow but not with the hand.
+    f.reach = UPPER + 0.055
     let span = f.span(-0.115, cuff)
     let full = cuff > 0.40
     let rows: Vec<(f32, f32)> = []
@@ -369,7 +373,8 @@ fn Sculpt.facet_sleeve(mut s: Sculpt, b: Body, g: Garment, i: u64, cuff: f32, wi
     let rings: Vec<Vec<Pt>> = []
     if level == 0 { rings.push(f.ring(rows[0].0, -0.012, g.color)) }
     // From afar its few corners start inside the trunk, or the seam would gape.
-    for k in 0..=last { rings.push(f.ring(rows[k].0, if level > 0 && k == 0 { -0.016 } else { rows[k].1 }, g.color.lerp(c1, k.to_f32() / last.to_f32()))) }
+    if level > 0 { rows[0].1 = -0.016 }
+    for k in 0..=last { rings.push(f.bent(rows, k, g.color.lerp(c1, k.to_f32() / last.to_f32()))) }
     if level == 0 {
         rings.push(f.ring(rows[last].0, rows[last].1 - 0.008, c1.scale(0.6)))
         rings.push(f.ring(rows[last].0 - 0.022, rows[last].1 - 0.008, c1.scale(0.35)))
@@ -640,7 +645,9 @@ fn Job.build_facet(mut j: Job, l: Line) -> bool fails { Bad } {
     } else if p == "arms" {
         let c = j.col(l, "color", "skin")?
         // Nothing is made that a sleeve covers.
-        let from = std.f32.max(l.num("from", -0.06)?, j.sleeve()? - 0.05)
+        let long = j.sleeve()?
+        // A bare elbow keeps the whole strip that bends, also what is under a short sleeve.
+        let from = std.f32.max(l.num("from", -0.06)?, if long < UPPER { std.f32.min(long - 0.05, UPPER - 0.135) } else { long - 0.05 })
         for i in 0..2u64 {
             if from > UPPER + LOWER - 0.06 { break }
             j.sculpt[g].bare(SKIN, b.form(.Arm, i, g), from, UPPER + LOWER - 0.006, 0.0, c, c)
