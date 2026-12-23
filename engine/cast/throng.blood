@@ -1,0 +1,155 @@
+/// People in the streets: they walk along lines, stand together and talk, and look at whoever comes close.
+///
+///   let t = cast.Throng {}
+///   t.fill(mut batch, streets, 4.0, 40, 0)?            // forty people along these lines, on streets four metres wide
+///   t.stand(mut batch, "baker-3", stall, yaw)?         // somebody who stays where they work
+///   t.tick(eye, dt) { x, z => ground.height(x, z) }
+///   t.draw(mut batch, eye)
+///
+/// People far from the eye move every second or third tick only, and are drawn with 1,500 or 400 triangles.
+namespace cast
+
+/// Somebody in the street.
+pub struct Passer {
+    pub actor: Actor
+    /// The line they walk along, or -1 for those who stand.
+    line: i32 = -1
+    /// Metres along the line of the point they walk towards, and whether that grows (1) or shrinks (-1).
+    along: f32 = 0.0
+    way: f32 = 1.0
+    /// Metres right of the line as they walk.
+    side: f32 = 0.0
+    pace: f32 = 1.2
+    /// Who they talk to: a number in `Throng.people`, or -1.
+    with: i32 = -1
+    /// Seconds not moved yet.
+    owed: f32 = 0.0
+}
+pub struct Throng { pub people: Vec<Passer> = [], lines: Vec<Vec<math.Vec3>> = [], ticks: u32 = 0 }
+
+/// A point `s` metres along a line, and its direction there.
+fn line_at(line: [math.Vec3], s: f32) -> (math.Vec3, math.Vec3) {
+    let left = s
+    for i in 1..line.len() {
+        let d = line[i].sub(line[i - 1])
+        let l = d.length()
+        if (left <= l || i + 1 == line.len()) && l > 0.0 { return (line[i - 1].add(d.scale((left / l).clamp(0.0, 1.0))), d.scale(1.0 / l)) }
+        left -= l
+    }
+    (line[0], v3(0.0, 0.0, -1.0))
+}
+fn line_length(line: [math.Vec3]) -> f32 {
+    let l: f32 = 0.0
+    for i in 1..line.len() { l += line[i].distance(line[i - 1]) }
+    l
+}
+/// `side` metres to the right of somebody who goes `way` along a line.
+fn beside(line: [math.Vec3], s: f32, way: f32, side: f32) -> math.Vec3 {
+    let (p, d) = line_at(line, s)
+    p.add(v3(-d.z, 0.0, d.x).scale(side * way))
+}
+fn yaw_to(d: math.Vec3) -> f32 { std.f32.atan2(-d.x, -d.z) }
+/// An angle between -pi and pi.
+fn half_turn(a: f32) -> f32 { a - (a / (2.0 * std.f32.PI)).round() * 2.0 * std.f32.PI }
+
+/// Puts `n` people of `townsfolk` along lines, spread evenly over all of them: `wide` is the width of the streets, `seed` the number of
+/// the first person. Four of seven walk, keeping to the right; two talk; one waits.
+pub fn Throng.fill(mut t: Throng, mut batch: gfx.Batch, lines: [Vec<math.Vec3>], wide: f32, n: u32, seed: u32) needs { rhi.Host } fails { Bad } {
+    let first = t.lines.len()
+    let total: f32 = 0.0
+    for l in lines { if l.len() > 1 {
+        total += line_length(l)
+        t.lines.push(l.clone())
+    } }
+    if total <= 0.0 { fail Bad { why: "a throng needs lines to walk along, each of two points or more" } }
+    let share = total / n.to_f32()
+    for i in 0..n {
+        // Those who talk share a place.
+        let kind = i % 7
+        let pair = kind == 5
+        let s = ((if pair { i - 1 } else { i }).to_f32() + 0.1 + 0.8 * anim.chance(seed + 11, if pair { i - 1 } else { i })) * share
+        let k = first
+        while k + 1 < t.lines.len() && s > line_length(t.lines[k]) {
+            s -= line_length(t.lines[k])
+            k += 1
+        }
+        let who = person(seed + i)
+        let c = build_person(who)?
+        let way: f32 = if anim.chance(seed + 12, i) < 0.5 { 1.0 } else { -1.0 }
+        let q = Passer { actor: Actor.new(mut batch, move c), along: s, way, side: wide * (0.05 + 0.25 * anim.chance(seed + 13, i)), pace: (1.0 + 0.35 * anim.chance(seed + 14, i)) * (if who.age == "old" { 0.65 } else if who.age == "child" { 1.15 } else { 1.0 }) }
+        if kind < 4 {
+            q.line = k.to_i32()
+            q.actor.walker.at = beside(t.lines[k], s, way, q.side)
+            q.actor.walker.yaw = yaw_to(line_at(t.lines[k], s).1.scale(way))
+        } else {
+            let shore: f32 = if anim.chance(seed + 15, if pair { i - 1 } else { i }) < 0.5 { 1.0 } else { -1.0 }
+            q.actor.walker.at = beside(t.lines[k], if pair { s + 0.85 } else { s }, 1.0, shore * wide * 0.42)
+            let (_, d) = line_at(t.lines[k], s)
+            q.actor.walker.yaw = if kind == 6 { yaw_to(v3(d.z, 0.0, -d.x).scale(shore)) } else { yaw_to(if pair { d.scale(-1.0) } else { d }) }
+            if kind == 4 && i + 1 < n || pair {
+                q.with = t.people.len().to_i32() + (if pair { -1 } else { 1 })
+                q.actor.play("talk", true)?
+            }
+        }
+        t.people.push(move q)
+    }
+}
+/// Somebody who stays at one place: any name `make` knows, such as "baker-3" or "folk-12".
+pub fn Throng.stand(mut t: Throng, mut batch: gfx.Batch, name: str, at: math.Vec3, yaw: f32) needs { rhi.Host } fails { Bad } {
+    let q = Passer { actor: Actor.new(mut batch, make(name, Options {})?) }
+    q.actor.walker.at = at
+    q.actor.walker.yaw = yaw
+    t.people.push(move q)
+}
+/// Where somebody going along a line should turn and how fast to go, and the point they walk towards moved on.
+fn Passer.steer(mut q: Passer, line: [math.Vec3], slow: f32) -> anim.Move {
+    let long = line_length(line)
+    let at = q.actor.walker.at
+    let goal = beside(line, q.along, q.way, q.side)
+    for _k in 0..40u32 {
+        if v3(goal.x - at.x, 0.0, goal.z - at.z).length() > 1.2 { break }
+        q.along += 0.15 * q.way
+        if q.along < 0.0 || q.along > long {
+            q.along = q.along.clamp(0.0, long)
+            q.way = -q.way
+        }
+        goal = beside(line, q.along, q.way, q.side)
+    }
+    let off = half_turn(yaw_to(goal.sub(at)) - q.actor.walker.yaw)
+    anim.Move { forward: q.pace * slow * (1.0 - off.abs() / 1.6).clamp(0.15, 1.0), turn: (off * 3.0).clamp(-2.4, 2.4) }
+}
+/// Moves everybody by `dt` seconds, best 1/60. `eye` is the camera, or whoever plays; `ground` gives the height at a world x, z.
+pub fn Throng.tick(mut t: Throng, eye: math.Vec3, dt: f32, ground: |f32, f32| -> f32 from {}) {
+    t.ticks += 1
+    for i in 0..t.people.len() {
+        let at = t.people[i].actor.walker.at
+        let far = at.distance(eye)
+        t.people[i].owed += dt
+        if (t.ticks + i.to_u32()) % (if far < 25.0 { 1u32 } else if far < 60.0 { 2 } else { 3 }) != 0 { continue }
+        let step = t.people[i].owed
+        t.people[i].owed = 0.0
+        let act = Act {}
+        if t.people[i].line >= 0 {
+            // Nobody walks into the back of somebody who goes the same way more slowly.
+            let f = anim.rot(math.Quat.from_rotation_y(t.people[i].actor.walker.yaw), v3(0.0, 0.0, -1.0))
+            let slow: f32 = 1.0
+            for k in 0..t.people.len() {
+                let d = t.people[k].actor.walker.at.sub(at)
+                let ahead = d.dot(f)
+                if k != i && ahead > 0.0 && ahead < 1.3 && d.sub(f.scale(ahead)).length() < 0.55 { slow = std.f32.min(slow, if t.people[k].line >= 0 { 0.45 } else { 0.7 }) }
+            }
+            act.go = t.people[i].steer(t.lines[t.people[i].line.to_u64()], slow)
+        }
+        let with = t.people[i].with
+        if with >= 0 {
+            let q = t.people[with.to_u64()].actor
+            act.look = .Some(q.walker.at.add(v3(0.0, q.cast.eyes, 0.0)))
+            act.face = anim.Face.of(if anim.chance(q.cast.seed, 3) < 0.7 { anim.Mood.Happy } else { anim.Mood.Neutral })
+        } else if far < 5.0 { act.look = .Some(eye) }
+        t.people[i].actor.tick(act, step, ground)
+    }
+}
+/// Queues everybody within 220 metres for this frame.
+pub fn Throng.draw(t: Throng, mut batch: gfx.Batch, eye: math.Vec3) {
+    for q in t.people { if q.actor.walker.at.distance(eye) < 220.0 { q.actor.draw(mut batch, eye) } }
+}
