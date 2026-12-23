@@ -56,6 +56,15 @@ picture of hairs (no file); the nearest level has 320 narrow ones and 120 single
 
 Measured natively with all three levels together; `step` cuts it into small pieces. Levels change at `hero.levels`, in heights of the character.
 
+**What dangles.** Scarf ends, belt ends, pouches and flasks are chains of joints with weight (`dangle.blood`): they trail in the air, lie on
+the body and the skirt below them, and come to rest. A new one is `j.dangle(name, slot, pins, path, Swing { … })` in `Job.plan` and
+`chain_bones(…)` where its surface is made; it knows joints only, so it serves every look. Arms keep clear of trunk, thighs and pouches (`clear_arms`).
+
+**What comes through.** `Probe` skins any model whose parts are closed surfaces and measures how deep they cross, and which faces lie in one
+plane and flicker: `let p = Probe.of(c, 1)`, then `p.look(c.models[1], actor.skin, "run")` or `p.tour(…)` for every way of going and every move,
+then `p.worst()`. `Probe.new(model, joint names, surfaces, rules)` takes parts and rules of your own. All of it without a picture:
+`BONES_HEADLESS=1 BONES_DRAW=0 POKES=1 WHO=ranger build/cast_view`, two to ten seconds a character. `POKES=run,sit` looks at some moves only.
+
 **Joints.** Every character has these, whatever its look; more hang below them for skirts, cloaks, hair and tails. `_l` stands for `_r` too.
 
 | joint | parent | what it does |
