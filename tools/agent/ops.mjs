@@ -13,6 +13,7 @@ import { MAKE } from './make.mjs'
 import { LIBRARY } from './library.mjs'
 import { ORGAN } from './organ.mjs'
 import { GRAFT } from './graft.mjs'
+import { FONT } from './font.mjs'
 import { preflight } from './preflight.mjs'
 import { isWorld, serverOf, crowd } from './world.mjs'
 import { guide } from './guide.mjs'
@@ -206,7 +207,7 @@ export const OPS = {
       const r = await exec('build/record', words, { signal: ctx.signal, timeout: 86400000 }); return { ok: r.code === 0, text: r.all.trim().split('\n').slice(-40).join('\n') }
     }
   },
-  ...MAKE, ...LIBRARY, ...ORGAN, ...GRAFT,
+  ...MAKE, ...LIBRARY, ...ORGAN, ...GRAFT, ...FONT,
   ...preflight({ session, target, complaints, shotFile }),
   guide
 }

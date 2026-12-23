@@ -1,0 +1,154 @@
+/// Fonts cut down: what is kept is shaped and drawn as before, what is not is gone.
+namespace letters
+
+fn chars_of(t: str) -> Vec<u32> {
+    let out: Vec<u32> = []
+    let i = 0u64
+    while i < t.len() {
+        let d = std.text.decode_char(t, i)
+        let c: u32 = d.c
+        out.push(c)
+        i += d.len
+    }
+    out
+}
+fn cut_ok(data: [u8], keep: Keep) -> Cut {
+    match cut("small", data, keep) {
+        .Ok(c) => c
+        .Err(e) => {
+            assert e == ""
+            Cut { data: [], kept: 0, glyphs: 0, missing: [], varied: false }
+        }
+    }
+}
+fn line_of(data: [u8], text: str, s: str, rtl: bool) -> Vec<Shaped> {
+    let out: Vec<Shaped> = []
+    match Face.parse("cut", data) {
+        .Ok(f) => shape(f, text, 0, text.len(), script(s), rtl, "", mut out)
+        .Err(e) => { assert e == "" }
+    }
+    out
+}
+/// The bytes of the outline of a glyph in a font with TrueType outlines.
+fn outline_of(data: [u8], g: u64) -> Vec<u8> {
+    let (l, _) = table(data, 0x6c6f6361)
+    let at = table(data, 0x676c7966).0
+    let long = b16(data, table(data, 0x68656164).0 + 50) != 0
+    let (a, b) = if long { (at32(data, l + g * 4), at32(data, l + g * 4 + 4)) } else { (at16(data, l + g * 2) * 2, at16(data, l + g * 2 + 2) * 2) }
+    data[at + a..at + b].to_vec()
+}
+
+test "cut: each script gives the same glyphs for the texts it was cut for" {
+    for (face, words, s, rtl) in [(LATIN, LATIN_WORDS, "Latn", false), (ARABIC, ARABIC_WORDS, "Arab", true), (HEBREW, HEBREW_WORDS, "Hebr", true), (DEVANAGARI, DEVANAGARI_WORDS, "Deva", false),
+        (THAI, THAI_WORDS, "Thai", false), (KHMER, KHMER_WORDS, "Khmr", false), (MYANMAR, MYANMAR_WORDS, "Mymr", false), (JAVANESE, JAVANESE_WORDS, "Java", false)] {
+        let data = sample(face)
+        let n = 0u64
+        for l in words.trim().lines() {
+            // Cut for this one word only.
+            let w = l.split("=")[0]
+            let c = cut_ok(data, Keep { chars: chars_of(w) })
+            let (a, b) = (line_of(data, w, s, rtl), line_of(c.data, w, s, rtl))
+            assert a.len() > 0 && a.len() == b.len() && c.kept < c.glyphs
+            for i in 0..a.len() { assert a[i].glyph == b[i].glyph && a[i].cluster == b[i].cluster && a[i].x == b[i].x && a[i].y == b[i].y && a[i].advance == b[i].advance }
+            n += 1
+            if n == 6 { break }
+        }
+    }
+}
+test "cut: outlines stay, with the parts they are made of, and the others are empty" {
+    let data = sample(OUTLINES)
+    let c = cut_ok(data, Keep { chars: chars_of("á") })
+    let whole = Face.parse("whole", data)
+    let small = Face.parse("small", c.data)
+    assert whole is .Ok && small is .Ok
+    let .Ok(f) = whole else { return }
+    let .Ok(q) = small else { return }
+    assert c.data.len() < data.len() && c.missing.is_empty() && !c.varied
+    // The letter is made of a and an accent; the accent by itself is kept too, for shaping takes the letter apart.
+    let (both, a, e) = (f.glyph(0xe1), f.glyph(97), f.glyph(101))
+    assert q.glyph(0xe1) == both && q.glyph(97) == a && q.glyph(101) == 0
+    let (old, new) = (outline_of(data, both.to_u64()), outline_of(c.data, both.to_u64()))
+    assert s16(old, 0) == -1 && s16(new, 0) == -1 && new.len() < old.len() && b16(new, 10) & 0x100 == 0
+    assert outline_of(c.data, a.to_u64()).len() > 20 && outline_of(c.data, 0).len() > 0
+    assert outline_of(data, e.to_u64()).len() > 20 && outline_of(c.data, e.to_u64()).is_empty()
+    // Without its instructions, 3 bytes here, an outline is the same: ends of its lines, flags, places.
+    let (x, y) = (outline_of(data, a.to_u64()), outline_of(c.data, a.to_u64()))
+    let at = 12 + s16(x, 0).to_u64() * 2
+    assert at16(x, at - 2) == 3 && at16(y, at - 2) == 0
+    for i in 0..at - 2 { assert x[i] == y[i] }
+    for i in at..y.len() - 1 { assert x[i + 3] == y[i] }
+    // Cut again for the same letters it stays as it is.
+    assert cut_ok(c.data, Keep { chars: chars_of("á") }).data == c.data
+}
+test "cut: ligatures are kept when all their letters are" {
+    let data = sample(OUTLINES)
+    let g = line_of(data, "fi", "Latn", false)
+    let c = cut_ok(data, Keep { chars: chars_of("fi") })
+    assert line_of(c.data, "fi", "Latn", false).len() == g.len()
+    for x in g { assert !outline_of(c.data, x.glyph.to_u64()).is_empty() }
+    assert cut_ok(data, Keep { chars: chars_of("f") }).kept < c.kept
+}
+test "cut: PostScript outlines keep their bytes and what stands behind them is found again" {
+    let data = sample(POSTSCRIPT)
+    let c = cut_ok(data, Keep { chars: chars_of("日") })
+    let .Ok(f) = Face.parse("cut", c.data) else { return }
+    let g = f.glyph(0x65e5).to_u64()
+    assert g != 0 && f.glyph(0x3042) == 0 && c.data.len() < data.len()
+    let (o0, o1) = table(data, 0x43464620)
+    let (n0, n1) = table(c.data, 0x43464620)
+    let (old, new) = (data[o0..o1].to_vec(), c.data[n0..n1].to_vec())
+    let (a, b) = (cff_parts(old), cff_parts(new))
+    assert a.0.n == b.0.n && b.0.n == c.glyphs
+    let .Some((x, y)) = a.0.item(old, g) else { return }
+    let .Some((p, q)) = b.0.item(new, g) else { return }
+    assert y - x > 10 && old[x..y].to_vec() == new[p..q].to_vec()
+    // The fonts inside the font, and the first one's private part, hold the same bytes at their new places.
+    assert a.1 != b.1 && a.2.len() > 0 && a.2 == b.2
+}
+/// The outlines of a CFF table, where its inner fonts are listed, and the private bytes of the first.
+fn cff_parts(d: [u8]) -> (Index, i64, Vec<u8>) {
+    let nothing: Vec<u8> = []
+    let none = (Index {}, 0i64, nothing)
+    let .Some(names) = Index.at(d, b8(d, 2).to_u64()) else { return none }
+    let .Some(tops) = Index.at(d, names.end) else { return none }
+    let .Some((a, b)) = tops.item(d, 0) else { return none }
+    let .Some(top) = dict_of(d, a, b) else { return none }
+    let .Some(at) = op_of(top, 17) else { return none }
+    let .Some(shapes) = Index.at(d, at.v.to_u64()) else { return none }
+    let .Some(list) = op_of(top, 1236) else { return none }
+    let .Some(fonts) = Index.at(d, list.v.to_u64()) else { return none }
+    let .Some((x, y)) = fonts.item(d, 0) else { return none }
+    let .Some(one) = dict_of(d, x, y) else { return none }
+    let .Some(p) = op_of(one, 18) else { return none }
+    (shapes, list.v, d[p.v.to_u64()..p.v.to_u64() + 8].to_vec())
+}
+test "cut: what the font lacks is told, and what cannot be cut is refused" {
+    let data = sample(OUTLINES)
+    assert cut_ok(data, Keep { chars: chars_of("aж\u{200d}") }).missing == [0x436u32]
+    assert cut("x", [1, 2, 3], Keep {}) is .Err
+    // An outline that points outside the file.
+    let bad = data.clone()
+    let l = table(data, 0x6c6f6361).0
+    for i in 2..12u64 { bad[l + i] = 0xff }
+    let r = cut("bad", bad, Keep { chars: chars_of("aefi") })
+    assert r is .Err
+    // Cut anywhere: an error or a font, never a stop.
+    for face in [OUTLINES, POSTSCRIPT] {
+        let whole = sample(face)
+        for n in 0..whole.len() / 7 { let _ = cut("part", whole[0..n * 7], Keep { chars: chars_of("aá日あ") }) }
+    }
+}
+test "cut: a new name, and what the licence says" {
+    let data = sample(OUTLINES)
+    let c = cut_ok(data, Keep { chars: chars_of("a"), name: "Tövi Sans" })
+    let l = licence_of(c.data)
+    assert l.family == "Tövi Sans" && l.licence == "OFL-1.1" && l.reserved == "" && licence_of(data).family == "Bones Letters Outlines"
+    let t = new_names(data, "x")
+    // One text, for number 0: the copyright with a reserved name.
+    let words_: Vec<u8> = []
+    for x in std.bytes.of_str("(c) A, with Reserved Font Name Kiwi.") { out16(mut words_, x.to_u64()) }
+    let names = words([0, 1, 18, 3, 1, 0x409, 0, words_.len(), 0])
+    append(mut names, words_)
+    let f = whole_file([("", []), ("head", Vec.filled(54, 0u8)), ("name", names)])
+    assert licence_of(f).reserved == "Reserved Font Name Kiwi." && t.len() > 20
+}

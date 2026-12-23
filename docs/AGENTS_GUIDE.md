@@ -23,6 +23,7 @@ bones playtest sheep_run                     plays to the goals, reports bugs wi
 bones profile sheep_run --save               worst offender; later runs compare with the saved one
 bones screenshot sheep_run --web             the browser build must look the same: bones compare A.png B.png
 bones graft new my_first start_top           a graft: a mod for a finished game (docs/GRAFTS.md)
+bones font cut IN.ttf OUT.ttf --text FILE    a font with only the letters the texts need, for a small download
 bones preflight sheep_run                    everything at once before others play it: code, scenes, assets, sounds, both builds, every screen at five sizes, weight
 ```
 Look at every picture critically: a picture that merely renders is not finished. Fix one thing, repeat.
