@@ -30,14 +30,63 @@ fn limit_of(table: [(str, str)], what: str, case: str, wanted: f32) -> f32 fails
     } }
     wanted
 }
-/// Prints every number with its limit and the table as it would be today, and fails if one is over its limit.
-fn Ledger.close(l: Ledger, table: [(str, str)], wanted: f32, unit: str) needs { std.sys.Stdio } fails { Bad } {
+/// Faults that are known, over their limits, and wait for a repair: date, unit, what is measured, "case now/limit case now/limit …".
+/// A limit stays where it is; `now` is as far as the fault may go until then.
+/// The cases of one line: "case now/limit …".
+fn open_cases(o: (str, str, str, str)) -> Vec<(str, f32, f32)> fails { Bad } {
+    let out: Vec<(str, f32, f32)> = []
+    let w = [x.clone() for x in o.3.split(" ") if !x.is_empty()]
+    if w.len() % 2 != 0 { fail Bad { why: "${o.2}: a case and its numbers belong together in \"${o.3}\"" } }
+    for i in 0..w.len() / 2 {
+        let n = [std.num.parse_f64(x) catch { std.Malformed { .. } => { fail Bad { why: "${o.2}: ${w[i * 2]} ${w[i * 2 + 1]} should be now/limit" } } } for x in w[i * 2 + 1].split("/")]
+        if n.len() != 2 { fail Bad { why: "${o.2}: ${w[i * 2]} ${w[i * 2 + 1]} should be now/limit" } }
+        out.push((w[i * 2].clone(), n[0].to_f32(), n[1].to_f32()))
+    }
+    out
+}
+fn is_in(list: [str], one: str) -> bool {
+    for x in list { if x == one { return true } }
+    false
+}
+/// The part of a name before the first space: whom it is about.
+fn whose(what: str) -> str { what.split(" ")[0].clone() }
+/// What is wrong with the numbers: over the limit and not listed in `open`, over what is listed there, or listed and no longer so.
+fn Ledger.judge(l: Ledger, table: [(str, str)], wanted: f32, unit: str, open: [(str, str, str, str)]) -> Vec<str> fails { Bad } {
     let bad: Vec<str> = []
+    let known: Vec<(str, str, f32, f32)> = []
+    for o in open { if o.1 == unit { for q in open_cases(o)? { known.push((o.2.clone(), q.0.clone(), q.1, q.2)) } } }
+    for r in l.rows {
+        let most = limit_of(table, r.0, r.1, wanted)?
+        if r.2 <= most { continue }
+        let found = false
+        for k in known { if k.0 == r.0 && k.1 == r.1 {
+            found = true
+            if !(r.2 <= k.2) { bad.push("${r.0}, ${r.1}: ${r.2} ${unit}, a known fault that grew from ${k.2}") }
+        } }
+        if !found { bad.push("${r.0}, ${r.1}: ${r.2} ${unit}, allowed ${most}") }
+    }
+    for k in known {
+        // Another test may measure this case.
+        let (seen, value) = (false, 0.0f32)
+        for r in l.rows { if r.1 == k.1 && whose(r.0) == whose(k.0) {
+            seen = true
+            if r.0 == k.0 { value = r.2 }
+        } }
+        if !seen { continue }
+        let most = limit_of(table, k.0, k.1, wanted)?
+        if most != k.3 { bad.push("${k.0}, ${k.1}: the limit is ${most} ${unit}, not ${k.3} as the list of known faults says") }
+        // Machines differ in the last digits: a hair under the limit is not yet a repair.
+        if value <= most - 0.25 { bad.push("${k.0}, ${k.1}: ${value} ${unit}, repaired: take it out of the list of known faults") }
+    }
+    bad
+}
+/// Prints every number with its limit, the table as it would be today and what is over it as a line for `KNOWN`; fails as `judge` says.
+fn Ledger.close(l: Ledger, table: [(str, str)], wanted: f32, unit: str) needs { std.sys.Stdio } fails { Bad } {
     let all: Vec<(str, str)> = []
     for r in l.rows {
         let most = limit_of(table, r.0, r.1, wanted)?
-        if !(r.2 <= most) { bad.push("${r.0}, ${r.1}: ${r.2} ${unit}, allowed ${most}") }
         if r.2 > wanted || most > wanted { say("${r.0} | ${r.1} | ${r.2} ${unit} | limit ${most} | wanted ${wanted}") }
+        if r.2 > most { say("KNOWN     (\"DATE\", \"${unit}\", \"${r.0}\", \"${r.1} ${(r.2 + 0.2).ceil().to_i32()}/${most}\")") }
         if r.2 <= wanted { continue }
         let word = "${r.1} ${r.2.ceil().to_i32()}"
         let found = false
@@ -48,6 +97,7 @@ fn Ledger.close(l: Ledger, table: [(str, str)], wanted: f32, unit: str) needs { 
         if !found { all.push((r.0.clone(), word)) }
     }
     for a in all { say("TABLE in ${unit}:     (\"${a.0}\", \"${a.1}\")") }
+    let bad = l.judge(table, wanted, unit, KNOWN)?
     for b in bad { say("OVER ${b}") }
     if bad.len() > 0 { fail Bad { why: std.text.join(bad, "; ") } }
 }
@@ -64,3 +114,46 @@ test "a ledger holds each case to its own limit and the rest to the wanted value
         "" } catch { Bad { why } => why }
     assert more.contains("allowed 5")
 } }
+fn judged(l: Ledger, table: [(str, str)], now: str) -> str {
+    let bad = l.judge(table, 5.0, "mm", [("2026-12-23", "mm", "leg shin", now.clone())]) catch { Bad { why } => { return why } }
+    std.text.join(bad, "; ")
+}
+test "a known fault may stay but not grow, and must leave the list once it is repaired" {
+    let l = Ledger {}
+    l.note("leg shin", "walk", 41.2)
+    l.note("leg shin", "run", 4.0)
+    let table = [("leg shin", "walk 35")]
+    assert judged(l, table, "walk 42/35") == ""
+    assert judged(l, table, "walk 41/35").contains("grew")
+    assert judged(l, table, "walk 42/36").contains("the limit is 35")
+    assert judged(l, table, "walk 42").contains("now/limit")
+    assert judged(l, table, "run 9/5").contains("allowed 35") && judged(l, table, "walk 42/35 run 9/5").contains("repaired")
+    // Of a case that this ledger did not measure it says nothing; a part that is no longer there is repaired.
+    assert judged(l, table, "walk 42/35 swim 9/5") == ""
+    let gone = std.text.join(l.judge(table, 5.0, "mm", [("2026-12-23", "mm", "leg shin", "walk 42/35"), ("2026-12-23", "mm", "leg foot", "walk 9/5")])?, "; ")
+    assert gone.contains("leg foot") && gone.contains("repaired")
+}
+/// Every line of the list is about somebody and something that the tests measure: one with a slip of the pen would protect nothing.
+test "the list of known faults names what is measured" {
+    let who = names()
+    for n in creature_names() { who.push(n.clone()) }
+    let cases: Vec<str> = ["near", "middle", "far", "joints"]
+    for g in GOING { cases.push(g.0.clone()) }
+    for g in WAYS { cases.push(std.text.join(g.0.split(" "), "_")) }
+    for g in HARD { cases.push(g.0.clone()) }
+    for m in anim.move_names() { cases.push(std.text.join(m.split(" "), "_")) }
+    let seen: Vec<str> = []
+    for o in KNOWN {
+        if o.0.len() != 10 || !one_of(o.1.split(" ")[0], "mm % degrees too") { fail Bad { why: "${o.0} ${o.1}: a date and a unit come first" } }
+        if !is_in(who, whose(o.2)) { fail Bad { why: "nobody is called ${whose(o.2)}" } }
+        let own = cases.clone()
+        if is_in(creature_names(), whose(o.2)) { for m in creature(whose(o.2), Options {})?.move_names() { own.push(m.clone()) } }
+        for q in open_cases(o)? {
+            if !is_in(own, q.0) { fail Bad { why: "${o.2}: no test measures ${q.0}" } }
+            if q.1 <= q.2 { fail Bad { why: "${o.2}, ${q.0}: ${q.1} is not over ${q.2}" } }
+            let id = "${o.1} ${o.2} ${q.0}"
+            if is_in(seen, id) { fail Bad { why: "${id} is there twice" } }
+            seen.push(id)
+        }
+    }
+}
