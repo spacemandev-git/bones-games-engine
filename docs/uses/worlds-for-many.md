@@ -86,7 +86,7 @@ tools/bones test my_world
 ```
 ok: 6 tests pass in games/my_world
 ```
-Change `WORK`, how heavy a stone is, and two of these tests fail: they count on it. That is what they are for; say there what must be true now.
+These tests hold with other numbers too, `WORK` for example, how heavy a stone is. When you add a rule, add a test that says what must always be true of it.
 A world that is kept remembers the old rules too: stones that lay half raised still do. To begin again, use another `--data` folder in step 5.
 
 **4. Understand the parts.** `README.md` in the folder of the game names every file. These are the moments that every world has, in `server.blood`:
