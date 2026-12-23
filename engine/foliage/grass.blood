@@ -142,13 +142,10 @@ fn blade(v: u32, i: u32, last: u32) -> O {
   let hue = mix(vec3f(0.82, 0.90, 0.85), vec3f(1.28, 1.10, 0.90), d.w); var col = mix(k.base.rgb, k.tip.rgb, t * (0.55 + 0.45 * t)) * hue * (0.85 + 0.3 * r); col = mix(col, mix(turf.grass.rgb, turf.dry.rgb, f32(b.k >> 24u) / 255.0) * mix(0.75, 1.25, t), d.y * 0.9) * (0.85 + 0.70 * d.z * t);
   return grown(w, n, ground, col, mix(0.28 + 0.2 * d.y, 1.0, t) * mix(1.0, 0.5, d.x), 0.65 * (0.3 + 0.7 * t), mix(0.72, 0.95, d.y));
 }
-@vertex fn vs0(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> O { return blade(v, i, 6u); }
-@vertex fn vs1(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> O { return blade(v, i, 3u); }
-@vertex fn vs2(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> O { return blade(v, i, 2u); }
-@vertex fn vs3(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> O { return blade(v, i, 1u); }
+// One pipeline for all distances, because each takes a browser a second or two to make: the first vertex of a draw says how fine its blades are.
+@vertex fn vs(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> O { return blade(v & 15u, i, array<u32, 4>(6u, 3u, 2u, 1u)[v >> 4u]); }
 @vertex fn flower(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> O { return bloom(v, i); }
-// Farther off: a stem of one triangle and three petals of one each.
-@vertex fn flower_far(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> O { return bloom(v + 100u, i); }
+// From vertex 100 on, for those farther off: a stem of one triangle and three petals of one each.
 fn bloom(v: u32, i: u32) -> O {
   let b = blades[i]; let k = G.flowers[b.k & 255u]; let fh = unpack2x16float(b.a); let wl = unpack2x16float(b.b); let d = unpack4x8unorm(b.d); let r = fract(fh.x * 97.0); let f = vec2f(cos(fh.x), sin(fh.x)); let q = bones.eye.w * (3.0 + 2.0 * r) + r * 40.0; let over = f * wl.y + unpack2x16float(b.c) + (0.03 + 0.05 * d.z) * vec2f(sin(q), cos(q * 0.8));
   let away = normalize(b.p - bones.eye.xyz); let side = normalize(cross(away, vec3f(0, 1, 0))); let px = distance(b.p, bones.eye.xyz) * 2.0 / (bones.proj[1][1] * bones.screen.y); var w: vec3f; var n: vec3f; var col: vec3f; var x = vec3f(1, 0.6, 0.7);
@@ -226,13 +223,12 @@ pub fn Grass.new(f: gfx.Frame, t: Turf, d: GrassDesc) -> Grass needs { rhi.Host 
     let caps: [(u64, u64); 6] = [(0u64, 32768u64), (32768u64, 196608u64), (229376u64, 196608u64), (425984u64, 131072u64), (557056u64, 8192u64), (565248u64, 24576u64)]
     let cell = 1.0 / d.density.sqrt()
     let draws: Vec<rhi.Pipeline> = []
-    let entries = ["vs0", "vs1", "vs2", "vs3", "flower", "flower_far"]
-    for k in 0..6u64 {
-        draws.push(rhi.pipeline(rhi.PipelineDesc { vs: draw, fs: draw, vs_entry: entries[k].clone(), layouts: [f.layout, t.layout, draw_layout], topology: if k >= 4 { .Triangles } else { .TriangleStrip }, cull: .None, depth_format: gfx.DEPTH, samples: gfx.SAMPLES, targets: [rhi.Target { format: gfx.HDR }] }))
+    for k in 0..2u64 {
+        draws.push(rhi.pipeline(rhi.PipelineDesc { vs: draw, fs: draw, vs_entry: if k == 1 { "flower" } else { "vs" }, layouts: [f.layout, t.layout, draw_layout], topology: if k == 1 { .Triangles } else { .TriangleStrip }, cull: .None, depth_format: gfx.DEPTH, samples: gfx.SAMPLES, targets: [rhi.Target { format: gfx.HDR }] }))
     }
     Grass {
         params, tiles, args, draws
-        args_zero: rhi.buffer_u32([13, 0, 0, 0, 7, 0, 0, 0, 5, 0, 0, 0, 3, 0, 0, 0, 66, 0, 0, 0, 12, 0, 0, 0, 5, 0, 0, 0, 5, 0, 0, 0], rhi.BUF_COPY_SRC)
+        args_zero: rhi.buffer_u32([13, 0, 0, 0, 7, 0, 16, 0, 5, 0, 32, 0, 3, 0, 48, 0, 66, 0, 0, 0, 12, 0, 100, 0, 5, 0, 0, 0, 5, 0, 0, 0], rhi.BUF_COPY_SRC)
         grow: rhi.compute(grow, "cs", [f.layout, t.layout, grow_layout])
         tread: rhi.compute(grow, "tread", [f.layout, t.layout, grow_layout])
         tick: rhi.compute(grow, "tick", [f.layout, t.layout, grow_layout])
@@ -317,7 +313,7 @@ pub fn Grass.cast(g: Grass, t: Turf, mut c: rhi.Cmd, view: u32) {
 pub fn Grass.draw(g: Grass, t: Turf, mut c: rhi.Cmd) {
     c.group(1, t.group)
     for i in 0..6u64 {
-        c.pipeline(g.draws[i])
+        if i == 0 || i == 4 { c.pipeline(g.draws[i / 4]) }
         c.group(2, g.groups[i])
         c.draw_indirect(g.args, i * 16)
     }
