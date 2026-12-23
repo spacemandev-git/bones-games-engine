@@ -13,11 +13,15 @@ What happens depends on what is done. Four recordings of `show_neon` begin with 
 ## From a game to a data set
 ```
 tools/bones new sheep_run --kind third                       or a game you have
-tools/bones record sheep_run --hours 0.1 --size 256x256 --fps 20 --out data/sheep_run
+tools/bones record sheep_run --hours 0.1 --size 256x256 --fps 20 --layers rgb,depth,ids,classes,normals,flow --out data/sheep_run
 tools/bones record --check data/sheep_run                    does everything fit together?
+tools/bones record --again data/sheep_run                    is it the same when played once more?
 python3 docs/world_data.py data/sheep_run                    what is in it, read from outside
 ```
+Without `--layers` it records the pictures alone, a quarter of the size. `--again` needs the game as it was: after a change to it, record anew.
 [tools/record](../tools/record/README.md) explains the players, how to let your own program play, how a run goes on after a stop, and what is left out.
+
+To train an agent that acts by itself, hold the games and step them one by one: [engine/episode](../engine/episode/README.md) has a class for Python that does it.
 
 Look at the pictures before you record for days. A set in which every episode shows the same hill teaches one hill.
 
