@@ -9,6 +9,7 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 ## [Unreleased]
 
 ### Added
+- [`wasm`](engine/wasm/README.md): a small, safe machine that runs WebAssembly inside a game, natively and in browsers with the same bits: a budget of instructions, calls into the game as answers, marks to go back to, states to save and hash. It is what grafts (mods) run on.
 - The game `games/flight`: fly a small plane and a helicopter from a mountain airfield. Mail drops, a canyon run, a rescue above the clouds, short strips, and a formation race for two over the network. It uses 21 engine packages at once.
 - `gfx`: `Post.least_scale` sets how far dynamic resolution may go down.
 - `terrain`: `canyon x= z= reach=` keeps a canyon in one part of a large map, a `road` with `grade=0` is one level strip, for a runway, and levelled or painted ground stays so in fine tiles (`Map.calm`, `Map.painted`).
