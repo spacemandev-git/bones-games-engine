@@ -3,7 +3,7 @@ namespace sprite_tool
 struct Failed { why: str }
 const HELP: str = """
 sprite show FILE OUT.png [WORDS]     a picture of all frames under the names of their clips, with pivots and events; of a map: the map
-sprite check FILE...                 is it readable, and what does it hold? says what to fix
+sprite check FILE... [-- MORE...]    is it readable, and what does it hold? says what to fix; of MORE only what is wrong
 sprite pack OUT.png IN...            many pictures and .aseprite files into one sheet, with OUT.json beside it
 WORDS say how to read: 32x32, gap=1, margin=1, whole, pivot=0.5,1, only=LAYER, without=LAYER, split
 """
@@ -124,9 +124,40 @@ fn tell_map(path: str, m: art.Map) -> str {
     if full + top == 0 { t.push("  note: nothing is solid; write solid or plank as a property (true) on tiles or on a layer\n") }
     t
 }
-fn check(paths: [str]) -> bool needs { std.sys.Fs, std.sys.Stdio } {
+/// What is wrong with a file that others name, or that lies about: nothing for a whole one.
+fn wrong(p: str) -> str needs { std.sys.Fs, std.sys.Stdio } {
+    let bytes = load(p) catch { e => return e.why.clone() }
+    let low = std.text.ascii_lower_str(p)
+    if low.ends_with(".tsx") || low.ends_with(".tsj") {
+        // A tile set is read as part of a small map that names it.
+        let name = std.path.normalize(p).split("/")
+        let map = std.bytes.of_str("{ \"width\": 1, \"height\": 1, \"tilewidth\": 16, \"tileheight\": 16, \"layers\": [], \"tilesets\": [{ \"firstgid\": 1, \"source\": ${std.json.encode<str>(name[name.len() - 1].clone())} }] }")
+        let from = "${p[0..p.len() - name[name.len() - 1].len()]}check.tmj"
+        let _ = art.read_map(from, map, art.Options { files: beside(from, map) }) catch { e => return e.message.clone() }
+        return ""
+    }
+    if low.ends_with(".json") {
+        let v = std.json.Value.parse_bytes(bytes) catch { e => return "$p cannot be read as JSON: ${e.format_in(bytes)}" }
+        // Settings and other data of a game are no business of this tool.
+        if v.get_view("frames") is .None && v.get_view("textures") is .None && v.get_view("tilewidth") is .None { return "" }
+    }
+    let _ = art.read(p, bytes, art.Options { files: beside(p, bytes), whole: true }) catch { e => return e.message.clone() }
+    ""
+}
+fn check(all: [str]) -> bool needs { std.sys.Fs, std.sys.Stdio } {
     let good = true
-    for p in paths {
+    let end: u64 = 0
+    while end < all.len() && all[end] != "--" { end += 1 }
+    if end < all.len() {
+        for p in all[end + 1..all.len()] {
+            let t = wrong(p)
+            if t.is_empty() { continue }
+            say("error: $t")
+            good = false
+        }
+        say("${all.len() - end - 1} more files looked at")
+    }
+    for p in all[0..end] {
         if is_map(p) {
             let m = open_map(p) catch { e => {
                 say("error: ${e.why}")
@@ -166,11 +197,20 @@ fn sheet_of(s: art.Set) -> sprite.Art {
     let most: u64 = 1
     for c in clips { most = std.num.max(most, c.1.len()) }
     let across = std.num.min(most, std.num.max((1600 / std.num.max(s.w, 1)).to_u64(), 4)).to_i32()
-    // As large as fits into about 1600 pixels.
+    // As large as fits into about 1600 pixels; of very many or very large pictures only every second or third pixel.
     let k = std.num.clamp(1600 / (across * (s.w + 4)), 1, std.num.clamp(320 / std.num.max(s.h, 1), 1, 8))
-    let (cw, ch) = (s.w * k + 8, s.h * k + 18)
-    let rows: i32 = 0
-    for c in clips { rows += (c.1.len().to_i32() + across - 1) / across }
+    let every: i32 = 1
+    let (cw, ch, rows): (i32, i32, i32) = (0, 0, 0)
+    loop {
+        cw = s.w * k / every + 8
+        ch = s.h * k / every + 18
+        if every > 1 { across = std.num.clamp(1600 / cw, 1, most.to_i32()) }
+        rows = 0
+        for c in clips { rows += (c.1.len().to_i32() + across - 1) / across }
+        let high = clips.len().to_i64() * 26 + rows.to_i64() * ch.to_i64()
+        if high <= 8000 || every >= 64 || s.w / every < 24 || s.h / every < 24 { break }
+        every += 1
+    }
     let a = sprite.Art.new(std.num.max(across * cw + 16, 480), clips.len().to_i32() * 26 + rows * ch + 16)
     a.rect(0, 0, a.w, a.h, ui.rgb(PAPER))
     let y: i32 = 8
@@ -192,14 +232,15 @@ fn sheet_of(s: art.Set) -> sprite.Art {
             let f = s.frames[poses[n.to_u64()].to_u64()]
             let (left, top) = (8 + n % across * cw, y + n / across * ch)
             // Squares behind show what is clear.
-            for v in 0..(s.h * k + 7) / 8 { for u in 0..(s.w * k + 7) / 8 { a.rect(left + u * 8, top + v * 8, std.num.min(8, s.w * k - u * 8), std.num.min(8, s.h * k - v * 8), ui.rgb(if (u + v) & 1 == 0 { 0x3a3546 } else { 0x433e50 })) } }
-            for v in 0..f.picture.h { for u in 0..f.picture.w { if f.picture.get(u, v).a > 0.0 && f.x + u >= 0 && f.y + v >= 0 && f.x + u < s.w && f.y + v < s.h { a.rect(left + (f.x + u) * k, top + (f.y + v) * k, k, k, f.picture.get(u, v)) } } }
+            for v in 0..(ch - 11) / 8 { for u in 0..(cw - 1) / 8 { a.rect(left + u * 8, top + v * 8, std.num.min(8, cw - 8 - u * 8), std.num.min(8, ch - 18 - v * 8), ui.rgb(if (u + v) & 1 == 0 { 0x3a3546 } else { 0x433e50 })) } }
+            for v in 0..f.picture.h { for u in 0..f.picture.w { if f.picture.get(u, v).a > 0.0 && f.x + u >= 0 && f.y + v >= 0 && f.x + u < s.w && f.y + v < s.h && (f.x + u) % every == 0 && (f.y + v) % every == 0 { a.rect(left + (f.x + u) * k / every, top + (f.y + v) * k / every, k, k, f.picture.get(u, v)) } } }
             // The point it stands on.
-            let (px, py) = (left + (f.px * k.to_f32()).round().to_i32(), top + (f.py * k.to_f32()).round().to_i32())
+            let scale = k.to_f32() / every.to_f32()
+            let (px, py) = (left + (f.px * scale).round().to_i32(), top + (f.py * scale).round().to_i32())
             a.rect(px - 6, py - 1, 13, 1, ui.rgb(WARM))
             a.rect(px, py - 6, 1, 10, ui.rgb(WARM))
-            let end = write(mut a, left, top + s.h * k + 5, 2, if s.clips.len() > 0 && poses.len() > 1 { "$n" } else { f.name }, ui.rgb(FAINT))
-            if i < s.clips.len() { for q in s.clips[i].cues { if q.at.to_i32() == n { end = write(mut a, end + 4, top + s.h * k + 5, 2, q.name, ui.rgb(WARM)) } } }
+            let end = write(mut a, left, top + ch - 13, 2, if s.clips.len() > 0 && poses.len() > 1 { "$n" } else { f.name }, ui.rgb(FAINT))
+            if i < s.clips.len() { for q in s.clips[i].cues { if q.at.to_i32() == n { end = write(mut a, end + 4, top + ch - 13, 2, q.name, ui.rgb(WARM)) } } }
         }
         y += (poses.len().to_i32() + across - 1) / across * ch
     }
