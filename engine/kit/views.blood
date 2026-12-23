@@ -1,0 +1,412 @@
+/// Several views of one world in one frame: a split screen, one part for each player, and more cameras whose pictures are used in the world or the interface.
+///
+///     let door = k.add_camera(kit.CameraDesc { w: 480, h: 270 })        // a security camera …
+///     let screen = k.camera_mesh(door, kit.monitor(1.6, 0.9), 1.0)      // … and the monitor that shows it
+///     k.aim(door, gfx.Camera { eye, target, fov: 0.9 })
+///     k.batch.push(screen, place)
+///
+/// `Kit.show` draws them all. A game with passes of its own goes through them: `for v in k.views() { let c = k.open_view(v) … k.close_scene(mut c) }`.
+namespace kit
+
+/// How the window is shared out between players. All of it may change while the game runs; the lines then slide.
+@derive(Copy, Eq) pub enum SplitKind {
+    /// Side by side in a wide window, one above the other in one held upright; three get two halves and a wide one below, four get quarters.
+    Auto
+    Columns
+    Rows
+}
+@derive(Copy) pub struct Split {
+    pub kind: SplitKind = SplitKind.Auto
+    /// Where the lines stand, from the left and from the top: 0.5 shares evenly.
+    pub across: f32 = 0.5
+    pub down: f32 = 0.5
+    /// Width of the lines, in 1/720 of the window's height, and their colour.
+    pub gap: f32 = 4.0
+    pub color: math.Vec3 = math.Vec3 { x: 0.02, y: 0.02, z: 0.025 }
+    /// Seconds the lines take when somebody joins or leaves.
+    pub slide: f32 = 0.6
+}
+/// Left, top, right and bottom edge, 0..1 of the window.
+@derive(Copy, Eq) pub struct Part { pub l: f32 = 0.0, pub t: f32 = 0.0, pub r: f32 = 1.0, pub b: f32 = 1.0 }
+/// The parts of a window of `w` x `h` for `n` players, 1 to 4.
+pub fn Split.parts(s: Split, n: u64, w: f32, h: f32) -> Vec<Part> {
+    let (x, y) = (s.across.clamp(0.1, 0.9), s.down.clamp(0.1, 0.9))
+    let upright = w < h
+    if n <= 1 { return [Part {}] }
+    if s.kind == .Columns || s.kind == .Auto && !upright && (n == 2 || n == 3 && w > h * 2.4) { return [Part { l: line_at(i, n, x), r: line_at(i + 1, n, x) } for i in 0..n] }
+    if s.kind == .Rows || s.kind == .Auto && upright && n < 4 { return [Part { t: line_at(i, n, y), b: line_at(i + 1, n, y) } for i in 0..n] }
+    if n == 3 { return [Part { r: x, b: y }, Part { l: x, b: y }, Part { t: y }] }
+    [Part { r: x, b: y }, Part { l: x, b: y }, Part { r: x, t: y }, Part { l: x, t: y }]
+}
+/// Line `i` of `n` parts in a row: one stands at `at`, more are even.
+fn line_at(i: u64, n: u64, at: f32) -> f32 { if i == 0 { 0.0 } else if i >= n { 1.0 } else if n == 2 { at } else { i.to_f32() / n.to_f32() } }
+/// Where a new part comes in from: the right or the lower edge of the window.
+fn Part.born(p: Part) -> Part { Part { l: if p.l > 0.0 { 1.0 } else { 0.0 }, t: if p.t > 0.0 { 1.0 } else { 0.0 }, r: 1.0, b: 1.0 } }
+fn Part.lerp(a: Part, b: Part, t: f32) -> Part { Part { l: std.f32.lerp(a.l, b.l, t), t: std.f32.lerp(a.t, b.t, t), r: std.f32.lerp(a.r, b.r, t), b: std.f32.lerp(a.b, b.b, t) } }
+fn edge(at: f32, size: u32, by: f32) -> f32 { if at <= 0.0 { 0.0 } else if at >= 1.0 { size.to_f32() } else { (at * size.to_f32()).round() + by } }
+/// In pixels: left, top, width, height, without half a line on every inner edge.
+fn Part.pixels(p: Part, w: u32, h: u32, gap: f32) -> (u32, u32, u32, u32) {
+    let half = (gap * 0.5).round()
+    let (l, t) = (edge(p.l, w, half), edge(p.t, h, half))
+    let (r, b) = (edge(p.r, w, -half), edge(p.b, h, -half))
+    (l.to_u32(), t.to_u32(), (r - l).max(0.0).to_u32(), (b - t).max(0.0).to_u32())
+}
+/// The middle of a picture of `w` x `h` that fills `pw` x `ph` without stretching. Two views of one height and one lens show the same there, so a line can slide over a
+/// picture that is drawn at one size.
+fn cover(w: f32, h: f32, pw: f32, ph: f32) -> (math.Vec2, math.Vec2) {
+    if w <= 0.0 || h <= 0.0 || pw <= 0.0 || ph <= 0.0 { return (math.Vec2.ZERO, math.Vec2.new(1.0, 1.0)) }
+    let k = (pw / w).max(ph / h)
+    let (x, y) = (pw / (w * k) * 0.5, ph / (h * k) * 0.5)
+    (math.Vec2.new(0.5 - x, 0.5 - y), math.Vec2.new(0.5 + x, 0.5 + y))
+}
+/// One part of the window and what is remembered of the camera behind it. The first uses the frame's own memory, and its `eye` only for the picture.
+struct Room {
+    eye: gfx.Eye
+    air: sky.Eye = sky.Eye {}
+    from: Part = Part {}
+    goal: Part = Part {}
+    now: Part = Part {}
+    whose: u64 = 0
+}
+
+/// How a further camera draws. As it comes it is cheap: a small picture in every second frame, with the shadows of the main view.
+@derive(Copy) pub struct CameraDesc {
+    pub w: u32 = 480
+    pub h: u32 = 270
+    /// Draws in every n-th frame; 0 only after `Kit.refresh`.
+    pub every: u32 = 2
+    /// Texels of sun shadow maps of its own. 0 takes those of the main view: what lies beyond them stands in full sun. Set 1024 or so for a camera far from the players.
+    pub shadows: u32 = 0
+    /// Occlusion in corners, and antialiasing over time.
+    pub ao: bool = false
+    pub taa: bool = false
+    /// Its picture lies on things in the world (`camera_mesh`). False for one that only the interface shows, which saves the mips.
+    pub on_things: bool = true
+}
+/// A further camera, see `add_camera`.
+struct Extra {
+    desc: CameraDesc
+    at: gfx.Camera = gfx.Camera {}
+    on: bool = true
+    asked: bool = true
+    age: u32 = 0
+    /// Centre, and from there to the middle of the right and of the upper edge, for a mirror.
+    glass: Option<(math.Vec3, math.Vec3, math.Vec3)> = Option.None
+    /// One; for a mirror one for every part of the window.
+    eyes: Vec<gfx.Eye> = []
+    airs: Vec<sky.Eye> = []
+    models: Vec<u32> = []
+    /// The texture the models show, and the slot of the interface's painter.
+    hung: u32 = 0
+    slot: u32 = 0
+}
+/// One of the pictures `views` asks for. `camera` is one of `add_camera`; without it, it is the view of a player.
+@derive(Copy) pub struct Shown { pub player: u64 = 0, pub camera: Option<u64> = Option.None, room: u64 = 0 }
+
+/// Adds a camera and returns its number. It draws once it has been aimed with `aim` or `mirror`.
+pub fn Kit.add_camera(mut k: Kit, d: CameraDesc) -> u64 {
+    k.cameras.push(Extra { desc: d, on: false })
+    k.cameras.len() - 1
+}
+/// Points a camera. Call it whenever it moves; `target` far away or near makes no difference.
+pub fn Kit.aim(mut k: Kit, camera: u64, at: gfx.Camera) {
+    k.cameras[camera].at = at
+    k.cameras[camera].on = true
+}
+/// Makes a camera a mirror: `centre` of its face, and from there to the middle of its right and of its upper edge, as somebody before it sees them. Its picture follows
+/// the eye of whoever looks, each player's their own, and is left out while nobody can see it. Its mesh is `camera_mesh(…, kit.mirror_face(w, h), 1.0)`.
+pub fn Kit.mirror(mut k: Kit, camera: u64, centre: math.Vec3, right: math.Vec3, up: math.Vec3) {
+    k.cameras[camera].glass = .Some((centre, right, up))
+    k.cameras[camera].on = true
+}
+/// Switches a camera off, so that it costs nothing and keeps its last picture, or on again.
+pub fn Kit.camera_on(mut k: Kit, camera: u64, on: bool) { k.cameras[camera].on = on }
+/// Draws a camera once more in the next frame, whatever its `every`.
+pub fn Kit.refresh(mut k: Kit, camera: u64) { k.cameras[camera].asked = true }
+/// Other sizes, rates and quality for a camera, from the next frame on.
+pub fn Kit.camera_desc(mut k: Kit, camera: u64, d: CameraDesc) { k.cameras[camera].desc = d }
+/// A flat screen of `w` x `h` metres that faces +Z, for `camera_mesh`.
+pub fn monitor(w: f32, h: f32) -> geo.Mesh { gfx.face(w, h, false) }
+/// The same the other way round, for a mirror.
+pub fn mirror_face(w: f32, h: f32) -> geo.Mesh { gfx.face(w, h, true) }
+/// A model for `Kit.batch` whose surface shows what the camera sees: `glow` 1 shines like a screen or a mirror, 0 is lit like a painted wall. Any mesh does; its picture lies
+/// at 0..1 of the texture coordinates.
+pub fn Kit.camera_mesh(mut k: Kit, camera: u64, mesh: geo.Mesh, glow: f32) -> u32 needs { rhi.Host } {
+    let id = k.batch.add_live(mesh, geo.Material { rough: 0.35 }, glow)
+    k.cameras[camera].models.push(id)
+    k.cameras[camera].hung = 0
+    id
+}
+/// The picture of a camera for `Ui.picture` and `Canvas.image`; `None` until it has drawn for the first time, and for a fourth one: the interface has room for three.
+pub fn Kit.camera_image(mut k: Kit, camera: u64) -> Option<ui.Image> {
+    if k.cameras[camera].eyes.is_empty() { return .None }
+    if k.cameras[camera].slot == 0 {
+        let n = (k.cameras.count { c => c.slot > 0 }).to_u32()
+        if n >= 3 { return .None }
+        k.cameras[camera].slot = n + 1
+    }
+    let e = k.cameras[camera].eyes[0]
+    if e.picture.id == 0 { return .None }
+    .Some(k.paint.set_texture(k.cameras[camera].slot, e.picture.view(), e.w, e.h))
+}
+/// Leaves a model out of a player's own view; everybody else, every mirror and every further camera still show it, and it still casts its shadow. For the body in a game seen
+/// through the eyes of its hero.
+pub fn Kit.hide_from(mut k: Kit, player: u64, model: u32) { if !k.hidden.contains((player, model)) { k.hidden.push((player, model)) } }
+
+/// Everything this frame has to draw, further cameras first. Ask once a frame, after the cameras of all players are set, and draw each: `open_view` to `close_scene`.
+pub fn Kit.views(mut k: Kit) -> Vec<Shown> needs { rhi.Host, rhi.Plat } {
+    k.turn_to(k.first())
+    k.seen = k.lens()
+    if k.reel is .Some(r) { k.seen = r.camera }
+    k.lone = false
+    k.arrange()
+    let out: Vec<Shown> = []
+    let who = k.players()
+    let (w, h) = (k.app.w.to_f32().max(1.0), k.app.h.to_f32().max(1.0))
+    for i in 0..k.cameras.len() {
+        let every = k.cameras[i].desc.every
+        k.cameras[i].age += 1
+        let due = k.cameras[i].asked || every > 0 && k.cameras[i].age >= every
+        if !k.cameras[i].on || !due { continue }
+        if k.cameras[i].glass is .Some(g) {
+            // A mirror that is not drawn in this frame waits for the next: nobody could tell why it hangs behind.
+            for r in 0..who.len() { if in_sight(k.camera_of(who[r]), k.aspect_of(r, w / h), g.0, g.1.length() + g.2.length()) && gfx.mirrored(k.camera_of(who[r]).eye, g.0, g.1, g.2).is_some() { out.push(Shown { player: who[r], camera: .Some(i), room: r }) } }
+        } else { out.push(Shown { player: who[0], camera: .Some(i) }) }
+        k.cameras[i].asked = false
+        k.cameras[i].age = 0
+    }
+    for r in 0..who.len() { out.push(Shown { player: who[r], room: r }) }
+    k.due = [v for v in out]
+    k.opened = 0
+    out
+}
+/// Whether a ball could be in the picture.
+fn in_sight(c: gfx.Camera, aspect: f32, at: math.Vec3, radius: f32) -> bool {
+    let d = at.sub(c.eye)
+    let far = d.length()
+    if far <= radius { return true }
+    let t = (c.fov * 0.5).tan()
+    let half = (t * (1.0 + aspect * aspect).sqrt()).atan()
+    let off = (d.dot(c.target.sub(c.eye).normalize_or_zero()) / far).clamp(-1.0, 1.0).acos()
+    off < half + (radius / far).min(1.0).asin()
+}
+/// The lens of a player in this frame, shaken by what happens near it.
+fn Kit.camera_of(k: Kit, player: u64) -> gfx.Camera {
+    if player == k.me || k.seats.is_empty() { return k.seen }
+    let v = k.seats[player].view
+    v.eye = v.eye.add(k.fx.shake(v.eye))
+    v.camera()
+}
+fn Kit.gap(k: Kit) -> f32 { (k.split.gap * k.app.h.to_f32() / 720.0).max(2.0) }
+/// Width over height of a player's part of the window.
+fn Kit.aspect_of(k: Kit, room: u64, whole: f32) -> f32 {
+    if room >= k.rooms.len() || k.shares <= 1 { return whole }
+    let (_, _, w, h) = k.rooms[room].now.pixels(k.app.w, k.app.h, k.gap())
+    if w == 0 || h == 0 { whole } else { w.to_f32() / h.to_f32() }
+}
+/// Moves the lines towards where they belong for those who play.
+fn Kit.arrange(mut k: Kit) {
+    let who = k.players()
+    let n = who.len()
+    if n == 1 && k.shares <= 1 && k.rooms.is_empty() {
+        k.shares = 1
+        return
+    }
+    let goals = k.split.parts(n, k.app.w.to_f32(), k.app.h.to_f32())
+    while k.rooms.len() < n { k.rooms.push(Room { eye: gfx.Eye.new(1, 1) }) }
+    let anew = n != k.shares
+    let still = k.shares == 0 || k.split.slide <= 0.0
+    if anew {
+        for i in 0..n {
+            k.rooms[i].from = if still { goals[i] } else if i < k.shares { k.rooms[i].now } else { goals[i].born() }
+            k.rooms[i].goal = goals[i]
+        }
+        k.sliding = if still { 1.0 } else { 0.0 }
+    }
+    k.shares = n
+    k.sliding = (k.sliding + k.app.dt / k.split.slide.max(0.001)).min(1.0)
+    let t = k.sliding * k.sliding * (3.0 - 2.0 * k.sliding)
+    for i in 0..n {
+        // A line the game moves, or a window that is turned, takes the parts along at once.
+        k.rooms[i].goal = goals[i]
+        k.rooms[i].now = if k.sliding >= 1.0 { goals[i] } else { k.rooms[i].from.lerp(goals[i], t) }
+        let (_, _, w, h) = goals[i].pixels(k.app.w, k.app.h, k.gap())
+        if k.sliding < 1.0 {
+            let (_, _, a, b) = k.rooms[i].from.pixels(k.app.w, k.app.h, k.gap())
+            w = std.num.max(w, a)
+            h = std.num.max(h, b)
+        }
+        k.rooms[i].eye.w = std.num.max(w, 1)
+        k.rooms[i].eye.h = std.num.max(h, 1)
+    }
+}
+/// True while the window shows more than one picture, or still did a moment ago.
+fn Kit.shared(k: Kit) -> bool { !k.lone && (k.shares > 1 || (!k.rooms.is_empty() && k.sliding < 1.0)) }
+/// Texels of the sun's shadow maps for a part of the window: all together about as many as one view has.
+fn shadow_for(w: u32, h: u32, whole: u32, base: u32) -> u32 {
+    let share = (w * h).to_f32() / std.num.max(whole, 1).to_f32()
+    std.num.max(((base.to_f32() * share.sqrt() / 64.0).round() * 64.0).to_u32(), 512)
+}
+
+/// Sets the camera, sky and lights for one of `views`. Afterwards shadows: `cast_shadows`, or your own loop over `k.frame.shadows()`.
+pub fn Kit.open_view(mut k: Kit, v: Shown) -> rhi.Cmd needs { rhi.Host, rhi.Plat } {
+    if k.opened == 0 {
+        k.agent.zone_end()
+        k.agent.zone_start("record")
+        k.set_scale()
+        if k.agent.begins() { k.fx.renew() }
+        k.budget = k.frame.post.target_ms
+        k.fx.lights(mut k.lights)
+        k.batch.upload()
+        k.fx.look_back(k.back())
+        k.fx.upload()
+        if k.due.len() > 1 { 
+            let all: Vec<gfx.Camera> = [k.look_of(q) for q in k.due]
+            k.frame.expect(all)
+         }
+    }
+    k.shown = v
+    let cam = k.look_of(v)
+    let (w, h) = (k.app.w, k.app.h)
+    let again = k.opened > 0
+    if k.air.len() > 0 { k.air[0].again = again }
+    let hides: Vec<u32> = if v.camera is .None { [q.1 for q in k.hidden if q.0 == v.player] } else { [] }
+    for q in k.hidden { k.batch.hide(q.1, hides.contains(q.1)) }
+    if v.camera is .Some(i) {
+        let d = k.cameras[i].desc
+        let mirror = k.cameras[i].glass.is_some()
+        while k.cameras[i].eyes.len() <= v.room {
+            k.cameras[i].eyes.push(gfx.Eye.new(d.w, d.h))
+            k.cameras[i].airs.push(sky.Eye {})
+        }
+        let own = k.frame.post
+        k.cameras[i].eyes[v.room].w = d.w
+        k.cameras[i].eyes[v.room].h = d.h
+        k.cameras[i].eyes[v.room].shadow = d.shadows
+        k.cameras[i].eyes[v.room].mapped = d.on_things
+        k.cameras[i].eyes[v.room].light = mirror
+        k.cameras[i].eyes[v.room].post = gfx.Post { ao: if d.ao { own.ao } else { 0.0 }, taa: d.taa, scale: 1.0, target_ms: 0.0, motion_blur: 0.0, aperture: 0.0, lens: 0.0, ..own }
+        w = d.w
+        h = d.h
+        k.frame.trade(mut k.cameras[i].eyes[v.room])
+        if k.air.len() > 0 { k.air[0].trade(mut k.frame, mut k.cameras[i].airs[v.room], again) }
+    } else if k.shared() {
+        let r = v.room
+        w = k.rooms[r].eye.w
+        h = k.rooms[r].eye.h
+        let whole = k.app.w * k.app.h
+        // Every view aims at its share of the time, by what the first one takes.
+        let budget = k.budget * ((w * h).to_f32() / std.num.max(whole, 1).to_f32()).min(1.0)
+        if r == 0 {
+            k.frame.post.target_ms = budget
+            k.frame.set_shadow_size(shadow_for(w, h, whole, gfx.SHADOW_SIZE))
+            k.frame.onto(mut k.rooms[0].eye)
+        } else {
+            k.rooms[r].eye.post = k.frame.post
+            k.rooms[r].eye.post.target_ms = budget
+            k.rooms[r].eye.shadow = shadow_for(w, h, whole, gfx.SHADOW_SIZE)
+            k.frame.trade(mut k.rooms[r].eye)
+            if k.rooms[r].whose != v.player { k.frame.cut() }
+            if k.air.len() > 0 { k.air[0].trade(mut k.frame, mut k.rooms[r].air, again) }
+        }
+        k.rooms[r].whose = v.player
+    } else if !k.rooms.is_empty() { k.frame.set_shadow_size(gfx.SHADOW_SIZE) }
+    k.hang(v)
+    let e = k.weather_for(w, h, cam)
+    // Labels are of one view: with several there are none.
+    if k.due.len() == 1 { k.agent.label(mut k.frame) }
+    k.frame.begin(w, h, k.app.time, cam, e, k.lights)
+    k.opened += 1
+    // The slots of the timers show the first player's view.
+    let c = rhi.Cmd { untimed: k.due.len() > 1 && (v.camera.is_some() || v.room > 0) }
+    // Before the shadows: smoke casts one.
+    k.fx.compute(k.frame, mut c, true)
+    c
+}
+/// What a view is seen through.
+fn Kit.look_of(k: Kit, v: Shown) -> gfx.Camera {
+    let own = k.camera_of(v.player)
+    let .Some(i) = v.camera else { return own }
+    let .Some(g) = k.cameras[i].glass else { return k.cameras[i].at }
+    gfx.mirrored(own.eye, g.0, g.1, g.2) ?? own
+}
+/// Puts the pictures of the cameras on their models, those of mirrors by who looks.
+fn Kit.hang(mut k: Kit, v: Shown) needs { rhi.Host } {
+    for i in 0..k.cameras.len() {
+        if k.cameras[i].models.is_empty() { continue }
+        let mirror = k.cameras[i].glass.is_some()
+        let map = rhi.Texture {}
+        let at = if mirror { v.room } else { 0 }
+        // Another camera sees no picture in a mirror but a dull glass: that of a player would be wrong from there.
+        if (!mirror || v.camera.is_none()) && at < k.cameras[i].eyes.len() { map = k.cameras[i].eyes[at].map }
+        if map.id == 0 {
+            if k.dull.id == 0 {
+                k.dull = rhi.texture(rhi.TextureDesc { w: 1, h: 1, format: rhi.Format.RGBA8_SRGB, usage: rhi.TEX_BIND | rhi.TEX_COPY_DST })
+                rhi.write_texture(k.dull, rhi.Region { w: 1, h: 1 }, 256, [40u8, 46, 52, 255])
+            }
+            map = k.dull
+        }
+        if k.cameras[i].hung == map.id { continue }
+        for m in k.cameras[i].models { k.batch.show_live(m, map) }
+        k.cameras[i].hung = map.id
+    }
+}
+/// Ends a view in `c` that was not the last: sends it off, and gives the camera's memory back.
+fn Kit.leave_view(mut k: Kit) needs { rhi.Host } {
+    let v = k.shown
+    if v.camera is .Some(i) {
+        k.frame.trade(mut k.cameras[i].eyes[v.room])
+        if k.air.len() > 0 { k.air[0].trade(mut k.frame, mut k.cameras[i].airs[v.room], false) }
+    } else if k.shared() {
+        if v.room == 0 {
+            k.frame.post.target_ms = k.budget
+            return k.frame.onto_window()
+        }
+        k.frame.trade(mut k.rooms[v.room].eye)
+        if k.air.len() > 0 { k.air[0].trade(mut k.frame, mut k.rooms[v.room].air, false) }
+    }
+}
+/// The players' pictures side by side.
+fn Kit.compose(mut k: Kit, mut c: rhi.Cmd) needs { rhi.Host } {
+    let panes: Vec<gfx.Hang> = []
+    for r in 0..k.shares {
+        let (x, y, w, h) = k.rooms[r].now.pixels(k.app.w, k.app.h, k.gap())
+        let e = k.rooms[r].eye
+        let (from, to) = cover(e.w.to_f32(), e.h.to_f32(), w.to_f32(), h.to_f32())
+        panes.push(gfx.Hang { picture: e.picture, x: x.to_f32(), y: y.to_f32(), w: w.to_f32(), h: h.to_f32(), from, to })
+    }
+    k.wall.draw(mut c, k.app.w, k.app.h, panes, .Some(k.split.color))
+}
+/// Where a player's part of the window lies, in pixels: left, top, width, height.
+pub fn Kit.area(k: Kit, player: u64) -> (f32, f32, f32, f32) {
+    let who = k.players()
+    let r = who.find_index() { p => p == player } ?? 0
+    if r >= k.rooms.len() || !k.shared() { return (0.0, 0.0, k.app.w.to_f32(), k.app.h.to_f32()) }
+    let (x, y, w, h) = k.rooms[r].now.pixels(k.app.w, k.app.h, k.gap())
+    (x.to_f32(), y.to_f32(), w.to_f32(), h.to_f32())
+}
+/// Width over height of what the one the kit is turned to looks at.
+fn Kit.own_aspect(k: Kit) -> f32 {
+    let who = k.players()
+    let r: u64 = 0
+    for i in 0..who.len() { if who[i] == k.me { r = i } }
+    k.aspect_of(r, k.app.w.to_f32() / k.app.h.to_f32().max(1.0))
+}
+fn Kit.has_mouse(k: Kit) -> bool { k.seats.is_empty() || k.seats[k.me].hands == .Keys || k.seats[k.me].hands == .LeftKeys }
+/// Draws the HUD of a player: until `hud_end`, widgets lie in that player's part of the window, clear of its edges, and `actions`, `view` and `keys` are that player's.
+pub fn Kit.hud(mut k: Kit, player: u64) {
+    k.turn_to(player)
+    let (x, y, w, h) = k.area(player)
+    let safe = k.ui.safe
+    let s = k.ui.scale
+    // The window's own unsafe edges count only where the part touches them.
+    let l = if x <= 0.0 { safe.left * s } else { 0.0 }
+    let t = if y <= 0.0 { safe.top * s } else { 0.0 }
+    let r = if x + w >= k.app.w.to_f32() - 0.5 { safe.right * s } else { 0.0 }
+    let b = if y + h >= k.app.h.to_f32() - 0.5 { safe.bottom * s } else { 0.0 }
+    k.ui.within("view $player", x + l, y + t, (w - l - r).max(1.0), (h - t - b).max(1.0))
+}
+pub fn Kit.hud_end(mut k: Kit) {
+    k.ui.whole()
+    k.turn_to(k.first())
+}
