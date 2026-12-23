@@ -1,8 +1,8 @@
 # Bones: rules for agents
 
 Bones is a game engine written in Blood. No editor: people talk to agents, agents write code and look at pictures.
-Every game builds natively (through wgpu) and for browsers (WebGPU) from the same source. macOS (Metal) is what we run. The C also compiles for
-Linux x86-64 (Vulkan) but has not run there; Windows has no build yet.
+Every game builds natively (through wgpu) and for browsers (WebGPU) from the same source. It runs on macOS (Metal)
+and on Linux x86-64 and arm64 (Vulkan, tried on NVIDIA cards); Windows has no build yet.
 Read `docs/ARCHITECTURE.md` once. Learn Blood with `blood guide` and `blood guide std`; copy the shape of `games/starter` and `games/contract`.
 
 Not a maintainer's agent? Open no pull requests here: outside work comes in as issues only, see `CONTRIBUTING.md`.
@@ -28,6 +28,8 @@ Games read settings from environment variables natively and URL parameters on th
 `BONES_SHOT=out.png`, `BONES_SCRIPT=file` (lines of `frame kind code x y`, played as input), `BONES_ASSETS=dir`, `BONES_SAVE=dir`,
 `BONES_GPU=low` (only what WebGPU promises everywhere) or `none`. Native only: `BONES_RESIZE=30:400x300,60:1x1` (window sizes from those frames on) and
 `BONES_COUNT=n` (prints living GPU objects every n frames). Use `app.env("NAME")` for your own.
+
+Making a game rather than changing the engine? Follow the skill in `skills/bones/SKILL.md`.
 
 ## Rules
 - Own your folders (`engine/NAME`, `games/NAME_demo`). Touch shared packages (`rhi`, `app`, `gfx`, `geo`, `par`, `tools`) only for a bug or a small missing
