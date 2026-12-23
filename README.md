@@ -304,7 +304,7 @@ build/model_demo guide recipes      # teaches the language
 - **[blocks](engine/blocks/README.md)**: compresses textures into BC, ASTC, ETC2 and EAC, decodes them, and reads and writes KTX2 files.
 - **[press](engine/press/README.md)**: keeps textures compressed on the graphics card: packs them while a game starts, or takes KTX2 files as they are.
 - **[asset](engine/asset/README.md)**: loads files by name in the background, reloads them when they change, packs them for release.
-- **[gltf](engine/gltf/README.md)**: reads and writes glTF, OBJ, STL and PLY. FBX, experimental: versions 6000 to 7700, with skeletons and moves. `tools/bones assets info FILE` says what was left out. Convert what you ship to .glb.
+- **[gltf](engine/gltf/README.md)**: reads and writes glTF, OBJ, STL and PLY. **FBX:** versions 6000 to 7700, with skeletons and moves. `tools/bones assets info FILE` says what was left out. Ship .glb: it is smaller and loads faster.
 
 ### Foundation
 - **[app](engine/app/README.md)**: window, main loop and input. **[geo](engine/geo/README.md)**: meshes, materials, ground. **[par](engine/par/README.md)**: work for all cores, in browsers too. **[rhi](engine/rhi/README.md)**: graphics card and platform.
@@ -390,7 +390,7 @@ One Apple M4 with 10 cores, 1920 × 1080 unless a line says otherwise, **while m
 - The `describe` functions know a fixed set of words and skip the others, and say so.
 - The first start of a game on a busy Mac can wait a minute or more while the system compiles shaders. The tools say what they wait for; later starts take seconds.
 - Gamepads were tried as devices made of software only, never with a real one: [Controllers](docs/CONTROLLERS.md) has ten minutes for whoever has a pad.
-- Residents, zones, FBX files, WebGL2 and traced rays are experimental: they work in the tests named in their documents, and may still change.
+- Residents, zones, WebGL2 and traced rays are experimental: they work in the tests named in their documents, and may still change.
 - Text in scripts other than Latin, Greek and Cyrillic needs one call, `k.speak()`. Nobody who reads them has looked at the result yet, and there is no vertical text.
 - Never make shaders from text that came from a player, a graft or a room. [Why](engine/rhi/README.md#browsers-without-webgpu)
 - Grafts (mods) run about 25 times slower than the game itself, and their closed box has had no outside audit.

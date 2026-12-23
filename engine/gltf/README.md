@@ -22,7 +22,7 @@ morph targets; step, linear and cubic clips (cubic ones are resampled at `Option
 Occlusion, roughness and metalness are merged into one texture, texture transforms are baked into the coordinates.
 A KTX2 file goes to the card as it is (`geo.Image.ktx`), a PNG beside it stays for cards that lack its blocks. Nothing can be merged into blocks: occlusion must be in red of the roughness file, and `normalTexture.scale` is left out.
 
-FBX, experimental: versions 6000 to 7700, with skeletons and moves. `tools/bones assets info FILE` says what was left out. Convert what you ship to .glb.
+**FBX:** versions 6000 to 7700, with skeletons and moves. `tools/bones assets info FILE` says what was left out. Ship .glb: it is smaller and loads faster.
 
 **It covers** files as bytes or as text, written by Blender, Maya, 3ds Max, MotionBuilder and others:
 - polygons of any size, hollow ones too; normals, coordinates and colours by corner, point or face; several materials per mesh; units, axes, pivots, rotation orders, ways of inheriting scale, mirrored parts.
