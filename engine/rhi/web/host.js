@@ -113,7 +113,13 @@ export async function boot(wasmUrl, canvas, stopped = m => console.error(m)) {
   let fresh = false, behind = false, due = false, calm
   const settle = () => { fresh = false; behind = true; calm = new Promise(r => { const go = () => { qnow = new Set(); if (!quit) show(); requestAnimationFrame(() => { behind = false; r() }) }; flush().then(() => { fresh = false; return Q.onSubmittedWorkDone() }).then(go, go) }) }
   // A pipeline that cannot be made is made once more in the plain way, which reports why. A layout taken from the shader is asked for at once: no waiting there.
-  const pipeline = (d, make, soon) => { fresh = true; const q = { now: () => q.p ??= D[make](d) }; if (d.layout === 'auto') q.now(); else q.wait = D[soon](d).then(p => { q.p ??= p }, () => { q.now() }); return put(PIPE, q) }
+  // The parts of a shader between //#more and //#end are left out until `more`; then a pipeline of such shaders is made again when it is next used.
+  let more = false; const wholes = new WeakMap(), marked = /\/\/#more[^]*?(?=\/\/#end|$)/g
+  const module = code => { if (more || !code.includes('//#more')) return D.createShaderModule({ code }); const m = D.createShaderModule({ code: code.replace(marked, t => t.replace(/[^\n]/g, ' ')) }); wholes.set(m, { code }); return m }
+  const whole = s => { const w = s && wholes.get(s.module); return w ? { ...s, module: w.module ??= D.createShaderModule({ code: w.code }) } : s }
+  const build = (q, d, make, soon) => { fresh = true; q.p = undefined; q.now = () => q.p ??= D[make](d); if (d.layout === 'auto') q.now(); else q.wait = D[soon](d).then(p => { q.p ??= p }, () => { q.now() }) }
+  const pipeline = (d, make, soon) => { const q = {}, parts = ['vertex', 'fragment', 'compute'].filter(k => d[k] && wholes.has(d[k].module)), all = () => build(q, { ...d, ...Object.fromEntries(parts.map(k => [k, whole(d[k])])) }, make, soon)
+    if (more) all(); else { build(q, d, make, soon); if (parts.length) q.more = all } return put(PIPE, q) }
   // The content of a mapped buffer would make the page wait in the same way.
   const mapped = b => b.mapAsync(1).then(() => calm)
   const show = () => { if (!due) return; due = false; const E = D.createCommandEncoder(); E.copyTextureToTexture({ texture: T[TEX][1].t }, { texture: ctx.getCurrentTexture() }, [W, H]); Q.submit([E.finish()]) }
@@ -123,7 +129,7 @@ export async function boot(wasmUrl, canvas, stopped = m => console.error(m)) {
   const encode = w => { const wait = [], E = D.createCommandEncoder(); let i = 0, P = null; const x = () => w[i++], tw = s => { if (!ts || !s || s > 64) return undefined; qused.add(s - 1); qnow.add(s - 1); return { querySet: qs, beginningOfPassWriteIndex: s * 2 - 2, endOfPassWriteIndex: s * 2 - 1 } }
       while (i < w.length) { const op = x(); switch (op) {
         case 1: { const colorAttachments = Array.from({ length: x() }, () => ({ view: view(x()), resolveTarget: view(x()), loadOp: x() ? 'clear' : 'load', storeOp: x() ? 'store' : 'discard', clearValue: [F(x()), F(x()), F(x()), F(x())] })), dv = x(), dl = x(), ds = x(), dc = F(x()), ro = x(), t = x(); P = E.beginRenderPass({ colorAttachments, depthStencilAttachment: dv ? { view: view(dv), depthReadOnly: !!ro, ...(ro ? {} : { depthLoadOp: dl ? 'clear' : 'load', depthStoreOp: ds ? 'store' : 'discard', depthClearValue: dc }) } : undefined, timestampWrites: tw(t) }); break }
-        case 2: { const q = get(PIPE, x()); if (!q.used) q.used = fresh = true; if (q.p) P.setPipeline(q.p); else wait.push(q.wait); break }
+        case 2: { const q = get(PIPE, x()); if (more && q.more) { q.more(); q.more = null } if (!q.used) q.used = fresh = true; if (q.p) P.setPipeline(q.p); else wait.push(q.wait); break }
         case 3: { const s = x(), g = get(GRP, x()), n = x(); P.setBindGroup(s, g, Array.from({ length: n }, x)); break }
         case 4: { const s = x(), b = get(BUF, x()), o = x(), n = x(); P.setVertexBuffer(s, b, o, n || undefined); break }
         case 5: { const b = get(BUF, x()), f = x(); P.setIndexBuffer(b, f ? 'uint32' : 'uint16', x()); break }
@@ -154,8 +160,8 @@ export async function boot(wasmUrl, canvas, stopped = m => console.error(m)) {
     write_texture: (t, r, rn, p, n) => writeTex(t, [...u32(r, rn)], u8(p, n)), write_texture_f32: (t, r, rn, p, n) => writeTex(t, [...u32(r, rn)], u8(p, n * 4)),
     view: (p, n) => { const d = u32(p, n); return put(VIEW, get(TEX, d[0]).t.createView({ dimension: VD[d[1]], baseMipLevel: d[2], mipLevelCount: d[3] || undefined, baseArrayLayer: d[4], arrayLayerCount: d[5] || undefined, aspect: ['all', 'stencil-only', 'depth-only'][d[6]], format: FMT[d[7]] })) },
     sampler: (p, n) => { const d = u32(p, n); return put(SAMP, D.createSampler({ addressModeU: WRAP[d[0]], addressModeV: WRAP[d[1]], addressModeW: WRAP[d[2]], magFilter: LN[d[3]], minFilter: LN[d[4]], mipmapFilter: LN[d[5]], compare: CMP[d[6]], maxAnisotropy: d[7] || 1, lodMinClamp: F(d[8]), lodMaxClamp: F(d[9]) })) },
-    shader: (p, n) => (fresh = true, put(SHAD, D.createShaderModule({ code: str(p, n) }))),
-    try_shader: (p, n) => { D.pushErrorScope('validation'); const m = D.createShaderModule({ code: str(p, n) }), s = { t: null }; tried.set(m, s); D.popErrorScope()
+    shader: (p, n) => (fresh = true, put(SHAD, module(str(p, n)))), more: () => { more = true },
+    try_shader: (p, n) => { D.pushErrorScope('validation'); const m = module(str(p, n)), s = { t: null }; tried.set(m, s); D.popErrorScope()
       m.getCompilationInfo().then(i => { s.t = i.messages.filter(x => x.type === 'error').map(x => `wgsl:${x.lineNum}:${x.linePos} ${x.message}`).join('\n') }, e => { s.t = String(e) }); return put(SHAD, m) },
     shader_state: (id, p, n) => { const m = T[SHAD][id & SLOT], s = m && gen[SHAD][id & SLOT] === id >>> 20 ? tried.get(m) : { t: 'there is no such shader' }; return !s ? 0 : s.t === null ? -1 : out(s.t, p, n) },
     layout: (p, n) => { const e = u32(p, n), entries = []; for (let i = 0; i < e.length; i += 6) { const [binding, visibility, k, a, b, c] = e.subarray(i, i + 6), x = { binding, visibility }

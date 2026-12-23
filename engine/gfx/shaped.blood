@@ -24,6 +24,10 @@ pub const MAX_PICTURES: u64 = 16
     Tube,
 }
 
+const LIGHT_GROUPS: str = """
+/// Which groups the thing being drawn belongs to, a sum of powers of two below 2^24; 0 counts as 1. Lights with `Light.groups` light only things that share one.
+var<private> bones_groups: u32;
+"""
 pub const SHAPED_LIGHT: str = """
 const BONES_STORE = 432;  // the row of `bones_clusters` where the tables of lights begin
 /// Light left after what stands close to a surface on the way to a lamp, 0..1, from the depth of the last picture: `reach` metres towards `l`.
@@ -53,8 +57,6 @@ fn bones_mirror(r: vec3f, rough: f32, world: vec3f, n: vec3f, was: vec3f) -> vec
     } near = far;
   } return was;
 }
-/// Which groups the thing being drawn belongs to, a sum of powers of two below 2^24; 0 counts as 1. Lights with `Light.groups` light only things that share one.
-var<private> bones_groups: u32;
 /// theta / sin(theta) for the cosine between two directions, by a polynomial within 3e-5.
 fn bones_bow(c: f32) -> f32 { let x = abs(c); let f = 1.5707675 + x * (-0.9978972 + x * (0.7592518 + x * (-0.5393959 + x * (0.2731272 - x * 0.0658685)))); return select(3.14159265 * inverseSqrt(max(1.0 - c * c, 1e-7)) - f, f, c > 0.0); }
 /// What the edge from p to q = p + e adds to the light on a level surface (Lambert 1760).
@@ -131,25 +133,26 @@ fn bones_shaped_tap(k: vec4f, p: vec3f, at: vec3f, n: vec3f) -> vec4f {
   let along = dot(n, p); var t = dot(n, at) / select(along, -1e-6, along > -1e-6); if (t <= 0.0) { t = 4.0; } let straight = length(at) / length(p); return vec4f(uv, max(h.w * min(t, straight * 1.6), 0.0501), f32(layer + 1u));
 }
 
-struct BonesShade { lit: BonesLit, lobe: BonesLobe, coat: BonesLobe, flat_n: vec3f };
+struct BonesShade { lit: BonesLit, lobe: BonesLobe, flat_n: vec3f, coat: bool };  // `coat`: the lobe is that of the clear coat, and only it is wanted
 fn bones_shaped_light(i: u32, s: BonesSurface, m: BonesShade, world: vec3f) -> vec3f {
   let d = bones_lights[i].pos - world; let reach = bones_lights[i].range; let r2 = max(dot(d, d), 1e-6); let far = r2 / (reach * reach); if (far >= 1.0) { return vec3f(0.0); }
   let g = bones_lights[i]; let h = bones_lights[i + bones.counts.w]; if (h.kind > 0.0 && (u32(h.kind) & max(bones_groups, 1u)) == 0u) { return vec3f(0.0); }
   let l = d * inverseSqrt(r2); let v = m.lit.v; var light = g.color * ((1.0 - far * far) * (1.0 - far * far)); var c = vec3f(0.0); var x = vec3f(0.0); var y = vec3f(0.0);
   if (g.kind > 4.5) {
-    light /= max(r2, 0.01); let q = vec3f(-dot(l, h.pos), -dot(l, h.color), -dot(l, g.dir));
+    if (m.coat) { return vec3f(0.0); } light /= max(r2, 0.01); let q = vec3f(-dot(l, h.pos), -dot(l, h.color), -dot(l, g.dir));
     if (g.kind > 5.5) { if (q.z <= g.cone) { return vec3f(0.0); } if (h.dir.y > 0.0) { light *= bones_picture(u32(h.dir.y) - 1u, vec2f(q.x, -q.y) / q.z * h.dir.z * 0.5 + 0.5); } else { light *= smoothstep(g.cone, h.dir.z, q.z); } }
     if (h.dir.x > 0.0) { light *= bones_profile(u32(h.dir.x) - 1u, q); } if (max(light.r, max(light.g, light.b)) <= 0.0) { return vec3f(0.0); } c = bones_brdf(s, v, l);
   } else {
     if (g.kind > 3.5) { let u = cross(h.pos, d); let len = dot(u, u); if (len < 1e-12) { return vec3f(0.0); } x = h.pos; y = u * (h.color.x * inverseSqrt(len)); } else { if (g.cone < 0.5 && dot(g.dir, d) >= 0.0) { return vec3f(0.0); } x = h.pos; y = h.color; }
     let oval = g.kind > 2.5 && g.kind < 3.5; let o = m.lobe; let lc = bones_lobe_in(o, d); let lx = bones_lobe_in(o, x); let ly = bones_lobe_in(o, y); let form = bones_form(lc, lx, ly, oval);
     let half = normalize(v + l + vec3f(1e-6)); let b = 1.0 - saturate(dot(v, half)); let F = m.lit.f0 + (1.0 - m.lit.f0) * (b * b * b * b * b);
+    if (m.coat) { c = vec3f(s.clearcoat * (0.04 * (o.whole - o.edge) + o.edge) * bones_form(bones_lobe_bend(o, lc), bones_lobe_bend(o, lx), bones_lobe_bend(o, ly), oval)); } else {
     if (form > 0.0) {
       let gloss = bones_form(bones_lobe_bend(o, lc), bones_lobe_bend(o, lx), bones_lobe_bend(o, ly), oval); c = s.albedo * (1.0 - s.metal) * (1.0 - F) * form + (m.lit.f0 * (o.whole - o.edge) + o.edge) * gloss;
       if (s.sheen > 0.0) { let nh = saturate(dot(s.normal, half)); let nl = max(dot(s.normal, l), 0.05); let nv = m.lit.nv; c = c * (1.0 - 0.3 * s.sheen) + s.sheen * mix(vec3f(1), s.albedo, 0.5) * (5.0 * pow(1.0 - nh * nh, 1.5) / 8.0) / (nl + nv - nl * nv) * form; }
     }
-    if (s.clearcoat > 0.0) { let e = m.coat; let gloss = bones_form(bones_lobe_bend(e, bones_lobe_in(e, d)), bones_lobe_bend(e, bones_lobe_in(e, x)), bones_lobe_bend(e, bones_lobe_in(e, y)), oval); c = c * (1.0 - s.clearcoat * (0.04 + 0.96 * b * b * b * b * b)) + s.clearcoat * (0.04 * (e.whole - e.edge) + e.edge) * gloss; }
-    if (s.translucency > 0.0) { let behind = bones_form(vec3f(lc.xy, -lc.z), vec3f(lx.xy, -lx.z), vec3f(ly.xy, -ly.z), oval); c += s.albedo * sqrt(max(s.albedo, vec3f(0))) * s.translucency * (1.0 - s.metal) * (0.75 * behind + pow(saturate(dot(v, -l)), 6.0) * max(behind, 0.0)); }
+    c *= 1.0 - s.clearcoat * (0.04 + 0.96 * b * b * b * b * b);
+    if (s.translucency > 0.0) { let behind = bones_form(vec3f(lc.xy, -lc.z), vec3f(lx.xy, -lx.z), vec3f(ly.xy, -ly.z), oval); c += s.albedo * sqrt(max(s.albedo, vec3f(0))) * s.translucency * (1.0 - s.metal) * (0.75 * behind + pow(saturate(dot(v, -l)), 6.0) * max(behind, 0.0)); } }
   }
   if (h.range > 0.0) { c *= bones_shaped_shadow(bones.lamp_shadow[u32(h.range) - 1u], world, select(-m.flat_n, m.flat_n, dot(m.flat_n, l) > 0.0), g.pos, x, y); }
   if (h.cone > 0.0) { c *= bones_contact(world, m.flat_n, l, min(h.cone, sqrt(r2))); } return c * light;
@@ -158,8 +161,10 @@ fn bones_shaped_light(i: u32, s: BonesSurface, m: BonesShade, world: vec3f) -> v
 fn bones_shaped(s: BonesSurface, v: vec3f, flat_n: vec3f, world: vec3f) -> vec3f {
   let p = bones.vp * vec4f(world, 1.0); let whole = p.w <= 0.0 || max(abs(p.x), abs(p.y)) > p.w * 1.01; var first = bones.counts.x; var n = first + bones.counts.w; var at = vec2i(0);
   if (!whole) { let t = vec2i(clamp((p.xy / p.w * 0.5 + 0.5) * vec2f(32, 18), vec2f(0), vec2f(31, 17))); at = vec2i(t.x * 17, i32(clamp(log2(p.w) * bones.slices.x + bones.slices.y, 0.0, 23.0)) * 18 + t.y); let head = textureLoad(bones_clusters, at, 0); first = head.x; n = head.z; }
-  var c = vec3f(0.0); if (first >= n) { return c; } var m = BonesShade(bones_lit(s, v), bones_lobe(s.normal, v, s.rough), BonesLobe(), flat_n); if (s.clearcoat > 0.0) { m.coat = bones_lobe(bones_coat_n(s), v, 0.06); }
-  for (var j = first; j < n; j++) { var i = j; if (!whole) { let b = textureLoad(bones_clusters, vec2i(at.x + 1 + i32(j >> 3u), at.y), 0); let e = j & 7u; i = (b[e >> 1u] >> ((e & 1u) * 16u)) & 0xffffu; } c += bones_shaped_light(i, s, m, world); }
+  var c = vec3f(0.0); if (first >= n) { return c; } var m = BonesShade(bones_lit(s, v), bones_lobe(s.normal, v, s.rough), flat_n, false);
+  // A coat has a round of its own: to carry a second lobe through the loop costs every surface, even where no such light is.
+  for (var round = 0; round < 2; round++) { if (round == 1) { if (s.clearcoat <= 0.0) { break; } m.coat = true; m.lobe = bones_lobe(bones_coat_n(s), v, 0.06); }
+  for (var j = first; j < n; j++) { var i = j; if (!whole) { let b = textureLoad(bones_clusters, vec2i(at.x + 1 + i32(j >> 3u), at.y), 0); let e = j & 7u; i = (b[e >> 1u] >> ((e & 1u) * 16u)) & 0xffffu; } c += bones_shaped_light(i, s, m, world); } }
   return c;
 }
 """
