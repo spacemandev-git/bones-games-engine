@@ -145,6 +145,8 @@ struct Part {
     skeleton: u32 = NONE
     /// Index into `Batch.morphs` when BENT.
     morph: u32 = NONE
+    /// Glows evenly, like a bulb or a lamp's glass: a lamp inside it shines out, so it throws no shadow from lamps.
+    lit: bool = false
 }
 const RIGID: u64 = 0
 const SKINNED: u64 = 1
@@ -340,6 +342,34 @@ pub fn Batch.add_mesh(mut b: Batch, m: geo.Mesh, k: geo.Material) -> u32 needs {
 pub fn Batch.add_textured(mut b: Batch, m: geo.Mesh, k: geo.Material, textures: [geo.Image]) -> u32 needs { rhi.Host } {
     b.add(geo.Model { meshes: [geo.Mesh { material: 0, ..m.clone() }], materials: [k], textures: [t.clone() for t in textures] })
 }
+/// Adds a mesh whose textures are on the GPU already, such as `mat`'s baked materials, without reading them back.
+/// `k` gives the rest; its texture numbers are ignored. The batch keeps copies: destroy the originals when you like.
+pub fn Batch.add_maps(mut b: Batch, m: geo.Mesh, k: geo.Material, maps: Maps) -> u32 needs { rhi.Host } {
+    b.add_mapped(geo.Model { meshes: [geo.Mesh { material: 0, ..m.clone() }], materials: [k] }, [maps])
+}
+/// The same for a whole model: material `i` takes `maps[i]`, and materials beyond them keep the model's own textures.
+pub fn Batch.add_mapped(mut b: Batch, m: geo.Model, maps: [Maps]) -> u32 needs { rhi.Host } {
+    let at = b.materials.len()
+    let first = b.parts.len()
+    let own = m.clone()
+    if own.materials.len() == 0 { own.materials.push(geo.Material {}) }
+    for i in 0..own.materials.len() {
+        if i < maps.len() { own.materials[i] = geo.Material { albedo_tex: -1, normal_tex: -1, orm_tex: -1, emissive_tex: -1, ..own.materials[i] } }
+    }
+    let id = b.add(own)
+    for i in 0..maps.len() {
+        if i >= own.materials.len() { break }
+        let t = maps[i]
+        let size = size_for(t.size)
+        let none = rhi.Texture {}
+        let ways: Vec<(u64, rhi.Texture, rhi.Texture, bool, bool)> = [(16, t.albedo, none, true, false), (17, t.normal, none, false, true), (18, t.orm, none, false, false), (19, if t.glow.id != 0 { t.albedo } else { none }, t.glow, true, false)]
+        for w in ways {
+            if w.1.id != 0 { b.materials[at + i * 20 + w.0] = b.shelf.take(w.1, w.2, size, w.3, w.4).to_f32() }
+        }
+        for p in first..b.parts.len() { if b.parts[p].material.to_u64() == at / 20 + i { b.parts[p].shelf = size } }
+    }
+    id
+}
 fn half2(a: f32, b: f32) -> u32 { a.to_f16().to_bits().to_u32() | (b.to_f16().to_bits().to_u32() << 16) }
 fn snorm(x: f32) -> u32 { ((x.clamp(-1.0, 1.0) * 32767.0).round() + 65536.0).to_u32() & 0xffff }
 /// Octahedral normal in two 16-bit numbers.
@@ -394,7 +424,7 @@ fn Batch.part(mut b: Batch, m: geo.Mesh, mats: [geo.Material], shelves: [u64], b
     let morph = if kind == BENT { b.keep_morphs(m) } else { NONE }
     let scale = largest_scale(local)
     let glass = if n == 0 { 0 } else if k.alpha is .Blend { half2(0.03 * scale * std.f32.min(box.max.x - box.min.x, std.f32.min(box.max.y - box.min.y, box.max.z - box.min.z)) + 0.0001, 0.0) } else { glass_bits(box.max.sub(box.min).scale(scale)) }
-    b.parts.push(Part { vb: rhi.buffer_u32(v, rhi.BUF_VERTEX), skin, ib, count: m.idx.len().to_u32(), short, look, material: base + which.to_u32(), shelf: shelves[which], local, centre, radius, glass, kind, morph })
+    b.parts.push(Part { vb: rhi.buffer_u32(v, rhi.BUF_VERTEX), skin, ib, count: m.idx.len().to_u32(), short, look, material: base + which.to_u32(), shelf: shelves[which], local, centre, radius, glass, kind, morph, lit: k.emissive_tex < 0 && std.num.max(k.emissive.x, std.num.max(k.emissive.y, k.emissive.z)) >= 0.5 })
     (b.parts.len() - 1).to_u32()
 }
 fn eleven(x: f32, most: f32) -> u32 { ((x.clamp(-2.0, 2.0) + 2.0) * 0.25 * most).round().to_u32() }
@@ -812,6 +842,7 @@ fn Batch.record(b: Batch, mut c: rhi.Cmd, work: [(u32, u64)], far: rhi.Pipeline)
     let view = view_of(c)
     let chosen = b.choose(view)
     let pen = Pen {}
+    let lamp = if view is .Some(v) { v.lamp } else { false }
     for q in work {
         let (look, pipe) = q
         for l in 0..b.lots.len() {
@@ -819,7 +850,7 @@ fn Batch.record(b: Batch, mut c: rhi.Cmd, work: [(u32, u64)], far: rhi.Pipeline)
             for r in 0..b.lots[l].runs.len() {
                 let run = b.lots[l].runs[r]
                 let part = b.parts[run.part.to_u64()]
-                if part.look != look { continue }
+                if part.look != look || (lamp && part.lit) { continue }
                 let i: u32 = 0
                 while i < run.count {
                     // Neighbouring chunks in view make one call.
@@ -846,7 +877,7 @@ fn Batch.record(b: Batch, mut c: rhi.Cmd, work: [(u32, u64)], far: rhi.Pipeline)
                     for p in b.ladders[herd.ladder.to_u64()].steps[s].parts {
                         let part = b.parts[p.to_u64()]
                         k += 1
-                        if part.look != look { continue }
+                        if part.look != look || (lamp && part.lit) { continue }
                         let i: u64 = 0
                         while i < steps.len() {
                             let from = i
