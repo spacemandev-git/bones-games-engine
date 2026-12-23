@@ -15,6 +15,9 @@ Always use `tools/blood`, not `blood`: it caps how many compilers run at once on
 | Native picture, no window | `tools/shot.sh GAME build/out.png [frames] [WxH]` |
 | Build for the browser | `tools/build-web.sh GAME` |
 | Browser picture; fails on any GPU error | `node tools/web-shot.mjs GAME build/out.png [frames] [query]` |
+| Everything as one tool or MCP server | `tools/bones help` (see `docs/AGENTS_GUIDE.md`) |
+| Picture every demo | `tools/check-all.sh native` or `web` |
+| Edit while it runs | `tools/dev.sh GAME` |
 | Play in a window | `build/GAME` after `tools/shot.sh` or `tools/blood build GAME.main -o build/GAME` |
 
 Games read settings from environment variables natively and URL parameters on the web: `BONES_HEADLESS=1`, `BONES_SIZE=WxH`, `BONES_FRAMES=n`,
@@ -23,12 +26,19 @@ Games read settings from environment variables natively and URL parameters on th
 ## Rules
 - Own your folders (`engine/NAME`, `games/NAME_demo`). Touch shared packages (`rhi`, `app`, `gfx`, `geo`, `par`, `tools`) only for a bug or a small missing
   piece you need: keep it additive, in its own commit, and say so in your report. Never change a public name others use.
-- Depend on foundation packages only. Need another system? Take plain data or a function: `|x, z| -> f32` for ground, `geo.Hit` for casts, `geo.Heights`, `geo.Mesh`, `geo.Model`.
+- Engine packages depend on foundation packages only; games combine them. An engine package that needs another system takes plain data or a function: `|x, z| -> f32` for ground, `geo.Hit` for casts, `geo.Heights`, `geo.Mesh`, `geo.Model`.
 - Simulation is deterministic: fixed 60 Hz ticks, seeded randomness, no clocks, no hash-map iteration order, results never depend on thread count. f32 maths is bit-identical native and in wasm.
 - Shaders are WGSL inside `const X: str = """…"""`, prefixed by `gfx.PRELUDE`. Browser limits apply: 8 storage buffers per stage, 4 bind groups, no 64-bit, no subgroups, no hardware ray tracing.
 - Do not allocate GPU objects every frame. Do not read back from the GPU inside a frame except with `rhi.read_start`.
 - Everything here is original work. Use published papers and general knowledge, never another engine's source, shaders, assets or names. Record the paper in the package README.
 - Code is short and plain. Doc comments (`///`) say what a caller must know. No dead code, no TODO, no stubs that pretend: if something is missing, the README says so.
+
+## Putting systems together in a game
+- Shadows: `for k in g.frame.shadows() { begin_shadow(k) … cast … end }`. This also gives lamps shadows and skips cascades that did not change.
+- Sky: `sky.Sky.new(mut frame, …)`, `prepare` gives the `gfx.Environment`, `compute` after the shadow passes, `draw` last in the opaque pass, `draw_late` first in the late pass. Every lit surface then reads its light, air and cloud shadows.
+- Bounce light: `gi.Gi.new(mut frame, …)`. Look: `frame.post`; `gfx.Post.STILL` gives pictures that repeat exactly.
+- Late pass order: `sky.draw_late`, water (writes depth), glass (`batch.draw_late`), particles. Then `Frame.finish`, then interface.
+- Models face -Z; glTF files face +Z.
 
 ## Done means
 1. `tools/blood check` and your tests pass; `lint` shows nothing new from your files.
@@ -53,4 +63,8 @@ Games read settings from environment variables natively and URL parameters on th
 - A method that takes `mut` is called as `x.f()`; a free function needs `f(mut x)`. A fresh `Vec` cannot be passed as `mut [T]`: bind it first.
 - Integer overflow traps. Hashes and random numbers need `@overflow(wrap)` on the function.
 - `Vec` push in hot loops is slow: size with `Vec.filled` and index. Structs of arrays beat arrays of structs for thousands of items.
+- Browsers are stricter about WGSL than native: write `(a & b) << c` with its parentheses, and test shaders in both.
+- A shader's own global must not carry the name of a WGSL function (`step`, `mix`, `sign`): the prelude uses them.
+- The `image` library's JPEG encoder and `image.resample` do not compile for wasm. Keep them out of code a browser build reaches.
+- Two builds in one worktree at once cancel each other. Run them one after the other.
 - zsh does not split `$VAR` into words, and macOS has no `timeout`.
