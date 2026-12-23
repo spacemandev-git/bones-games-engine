@@ -4,9 +4,9 @@ Two minutes and fourteen seconds, 1920x1080, 30 frames a second. Every picture i
 
 ## Treatment
 
-**World.** Blind in cloud, climbing. On the sixth beat we break out above a sea of cloud with a thunderhead against the sun, and the first chord lands. From here the camera only moves forward, and each cut keeps its speed: a fjord with the sun on the water, a forest from the air, then inside it, a meadow, a beach, a storm. People have been here: a timber street, then a palace that floats. Light goes from gold through storm to clear.
+**World.** Low over the tops of the clouds, then blind inside one. On the sixth beat we break out above a sea of cloud with a thunderhead against the sun, and the first chord lands. From here the camera only moves forward, and each cut keeps its speed: a fjord with the sun on the water, a forest from the air, then inside it, a meadow, a beach, a storm. People have been here: a timber street, then a palace that floats. Light goes from gold through storm to clear.
 
-**Words.** Everything stops. Black, a caret, somebody types a sentence: *alpine valley with a lake and snowy peaks*. On the beat, that valley. Again for a village. Then a recipe runs down the screen and a windmill grows beside it line by line; the doors open on a room of thirty things made the same way. The last sentence is an explosion, and it starts the third act.
+**Words.** Everything stops. Black, a caret, somebody types a sentence: *alpine valley with a lake and snowy peaks*. On the beat, that valley. The next sentence is typed over it: a village. Then a recipe runs down the screen and a windmill grows beside it line by line; the doors open on a room of thirty things made the same way. The last sentence is an explosion, and it starts the third act.
 
 **Life and motion.** Full drums, a cut a bar, motion that runs across the frame: a runner and a dog, horses, a dance, a market, ten thousand walkers, a city, a race, a boat, a plane. Then things break: the ball hits on the beat. Cloth, water, honey, lava, fire.
 
@@ -17,7 +17,7 @@ Two minutes and fourteen seconds, 1920x1080, 30 frames a second. Every picture i
 ## Rules
 
 - 100 beats a minute: a beat is 18 frames, a bar 72. Every cut is on a beat; acts start on bars. `games/trailer/cut.txt` is the list, `games/trailer/shots` holds a file for each picture.
-- A shot is filmed at a fixed step, eight pictures averaged into each frame with the shutter open for half of it. Nothing depends on the clock.
+- A shot is filmed at a fixed step, eight pictures averaged into each frame with the shutter open for half of it. Nothing depends on the clock. `games/film/film.blood` does this for any demo, `tools/film.sh NAME` runs it, `tools/film-web.mjs` does the same in a browser.
 - Neighbouring shots differ in scale, and keep the direction of motion or answer it.
 - Words are few and true. No claim that a package README does not make.
 

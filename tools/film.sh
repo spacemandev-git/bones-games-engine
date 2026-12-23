@@ -1,6 +1,7 @@
 #!/bin/bash
 # tools/film.sh [draft] SHOT…: films games/trailer/shots/SHOT.shot into build/trailer/shots/SHOT.mkv, and a strip of its frames beside it.
 # A draft is 960x540 without subframes, into build/trailer/drafts. BUILT=1 skips the build.
+# One film is made at a time on a machine: others wait their turn at build/film.lock.
 # Two lines of a shot file are for this script: `game NAME`, and any number of `env NAME=VALUE`.
 cd "$(dirname "$0")/.." || exit 1
 kind=shots; size=1920x1080; export FILM_SUB; if [ "$1" = draft ]; then kind=drafts; size=960x540; FILM_SUB=1; shift; else unset FILM_SUB; fi
@@ -10,14 +11,23 @@ for s in "$@"; do
   g=$(sed -n 's/^game //p' "$f"); fps=$(sed -n 's/^fps //p' "$f"); fps=${fps:-30}; start=$SECONDS
   [ -n "${BUILT:-}" ] && [ -x "build/$g" ] || tools/blood build "$g.main" -o "build/$g" >"$out/$s.log" 2>&1 || { tail -20 "$out/$s.log"; bad=1; continue; }
   set=(); while IFS= read -r l; do set+=("$l"); done < <(sed -n 's/^env //p' "$f")
-  pipe="$out/$s.pipe"; rm -f "$pipe"; mkfifo "$pipe"
+  run="build/$g"
+  if [ "$(uname)" = Darwin ]; then
+    # macOS keeps compiled shaders between runs only for programs with a bundle identity.
+    app="build/dev/$g.app/Contents"; mkdir -p "$app/MacOS"; ln -f "build/$g" "$app/MacOS/$g"; run="$app/MacOS/$g"
+    printf '<?xml version="1.0" encoding="UTF-8"?>\n<plist version="1.0"><dict><key>CFBundleIdentifier</key><string>bones.dev.%s</string><key>CFBundleExecutable</key><string>%s</string><key>CFBundlePackageType</key><string>APPL</string></dict></plist>\n' "$(echo "$g" | tr _ -)" "$g" > "$app/Info.plist"
+  fi
+  until ln -s $$ build/film.lock 2>/dev/null; do kill -0 "$(readlink build/film.lock)" 2>/dev/null || rm -f build/film.lock; sleep 1; done
+  trap 'rm -f build/film.lock' EXIT
+  pipe="$out/$s.$$.pipe"; rm -f "$pipe"; mkfifo "$pipe"
   ffmpeg -v error -y -f rawvideo -pixel_format rgba -video_size "$size" -framerate "$fps" -i "$pipe" -vf scale=out_color_matrix=bt709:out_range=tv,format=yuv420p \
-    -c:v libx264 -preset veryfast -crf 7 -color_primaries bt709 -color_trc bt709 -colorspace bt709 "$out/$s.mkv" 9>&- & enc=$!
+    -c:v libx264 -preset veryfast -crf 7 -color_primaries bt709 -color_trc bt709 -colorspace bt709 "$out/$s.part.mkv" 9>&- & enc=$!
   exec 9<>"$pipe"
-  env "${set[@]}" BONES_HEADLESS=1 BONES_SIZE="$size" FILM="$f" FILM_OUT="$pipe" "./build/$g" >"$out/$s.log" 2>&1; r=$?
-  exec 9>&-; wait $enc; rm -f "$pipe"
+  env "${set[@]}" BONES_HEADLESS=1 BONES_SIZE="$size" FILM="$f" FILM_OUT="$pipe" "./$run" >"$out/$s.log" 2>&1; r=$?
+  exec 9>&-; wait $enc; mv "$out/$s.part.mkv" "$out/$s.mkv"; rm -f "$pipe" build/film.lock
   n=$(ffprobe -v error -count_packets -select_streams v -show_entries stream=nb_read_packets -of csv=p=0 "$out/$s.mkv" 2>/dev/null)
-  if [ $r -ne 0 ] || grep -qiE 'gpu error|panic|trap' "$out/$s.log" || [ -z "$n" ]; then echo "FAIL $s ($r)"; tail -5 "$out/$s.log" | cut -c1-400; bad=1; continue; fi
+  want=$(awk -v f="$fps" '$1=="seconds"{s=$2} END{n=s*f-0.001; print int(n)+(n>int(n))}' "$f")
+  if [ $r -ne 0 ] || [ "$n" != "$want" ] || grep -qiE 'gpu error|panic|trap' "$out/$s.log" || [ -z "$n" ]; then echo "FAIL $s ($r, ${n:-no} frames of $want)"; tail -5 "$out/$s.log" | cut -c1-400; bad=1; continue; fi
   step=$(( n > 12 ? n / 12 : 1 ))
   ffmpeg -v error -y -i "$out/$s.mkv" -vf "select='not(mod(n,$step))',scale=640:-2,tile=4x3:padding=4" -frames:v 1 "$out/$s.jpg"
   echo "ok   $s: $n frames in $((SECONDS - start)) s"
