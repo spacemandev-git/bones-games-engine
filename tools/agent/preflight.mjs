@@ -60,7 +60,7 @@ export const preflight = ({ session, target, complaints, shotFile }) => ({
           for (const [size, label] of SIZES) await session(ctx, g, { ...t, size, env: {} }, async l => {
             await l.play([], 40); const menus = Object.keys((await l.ask('state')).commands ?? {}).filter(c => c.startsWith('menu ') && c !== 'menu play')
             for (const m of ['', ...menus]) {
-              if (m) { await l.ask('call ' + m); await l.ask('step 40 settle') } const f = shotFile(ctx, g + '-screen'); await l.ask('shot ' + f); pics.push(shrink(load(f), 480)); labels.push(`${m.slice(5) || 'play'} ${size}`)
+              if (m) { await l.ask('call ' + m); await l.ask('step 40 settle') } const f = shotFile(ctx, g + '-screen'); await l.ask('shot ' + f); const im = load(f); pics.push(shrink(im, Math.min(480, Math.round(300 * im.w / im.h)))); labels.push(`${m.slice(5) || 'play'} ${size}`)
               for (const p of ((await l.ask('state')).notes.interface ?? '').split('; ').filter(Boolean)) { const at = `${m.slice(5) || 'play'} on ${label}`; found.set(p, [...(found.get(p) ?? []), at]) }
             }
           })
