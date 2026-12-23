@@ -1,16 +1,69 @@
 /// SCENE = ocean, gale, beach, river, boat, under. START = seconds to skip. EYE = "x y z tx ty tz" overrides the camera.
 /// RAIN = 0..1, MIRROR = 0, BITS = 1 logs a hash of the waves, CALM = 1 shelters a part of the beach,
-/// STYLE = muddy, STONES = 1 throws stones in.
+/// STYLE = muddy, STONES = 1 throws stones in, SPRAY = 1 plays an effect of engine/vfx where water flies.
 namespace water_demo
 
 /// A floating thing moved by nothing but gravity, water and its propeller.
 struct Floater { model: u32, hull: water.Hull, body: water.Body, mass: f32, inertia: math.Vec3 }
+
+/// A handful of water thrown along +Y, one metre high.
+const SURF: str = """
+effect surf
+duration 0.2
+layer sheets sprites
+  burst 5
+  shape disc 0.3
+  look splash
+  facing motion
+  spread 24
+  speed 1.5..3.4
+  gravity 9.8
+  life 0.45..0.8
+  size 0.16..0.34
+  grow 0:0.5 0.4:1 1:1.4
+  stretch 0.08
+  color #ffffff
+  glow #dce8ee*0.25
+  alpha 0:0 0.1:0.8 0.5:0.6 1:0
+  erode 0:0.1 0.5:0.4 1:1
+  detail 1.4
+  soft 0.3
+layer beads sprites
+  burst 40 over 0.1
+  shape disc 0.3
+  look drop
+  facing motion
+  spread 30
+  speed 1.5..5
+  gravity 9.8
+  life 0.5..1.0
+  size 0.008..0.022
+  stretch 0.02
+  color #ffffff
+  glow #e6f0f4*0.4
+  alpha 0:1 0.8:0.8 1:0
+layer mist sprites
+  burst 2 over 0.1
+  shape sphere 0.3
+  look smoke
+  speed 0.4..1.2
+  drag 1.5
+  life 0.9..1.7
+  size 0.5..0.9
+  grow 0:0.5 1:1.6
+  color #ffffff
+  alpha 0:0 0.2:0.2 1:0
+  soft 0.6
+"""
 
 pub struct Game {
     app: app.App
     frame: gfx.Frame
     batch: gfx.Batch
     water: water.Water
+    /// With SPRAY: one player of effects, and the effect.
+    fx: Vec<vfx.Vfx>
+    surf: vfx.Known
     scene: str
     env: gfx.Environment
     cam: gfx.Camera
@@ -293,6 +346,13 @@ pub fn init() -> Game needs { rhi.Host, rhi.Plat } {
     if app.env("RAIN") is .Some(r) { d.weather.rain = (std.num.parse_f64(r) ?? 0.0).to_f32() }
     if app.env("MIRROR") == .Some("0") { d.mirror = false }
     let w = water.Water.new(f, d)
+    let fx: Vec<vfx.Vfx> = []
+    let surf = vfx.Known { id: 0 }
+    if app.env("SPRAY") is .Some(_) {
+        let v = vfx.Vfx.new(f, vfx.VfxDesc {})
+        surf = v.define(vfx.parse(SURF).effect)
+        fx.push(move v)
+    }
     let props: Vec<u32> = []
     let still: Vec<(u32, math.Mat4)> = []
     let floats: Vec<Floater> = []
@@ -367,7 +427,7 @@ pub fn init() -> Game needs { rhi.Host, rhi.Plat } {
         let n = [(std.num.parse_f64(p) ?? 0.0).to_f32() for p in s.replace(",", " ").split(" ")]
         if n.len() >= 6 { cam = gfx.Camera { eye: v3(n[0], n[1], n[2]), target: v3(n[3], n[4], n[5]) } }
     }
-    Game { app: a, frame: f, batch: b, water: w, scene, env: e, cam, clock: start, props, still, floats, aft, fixed, stones: app.env("STONES") is .Some(_) }
+    Game { app: a, frame: f, batch: b, water: w, fx, surf, scene, env: e, cam, clock: start, props, still, floats, aft, fixed, stones: app.env("STONES") is .Some(_) }
 }
 
 pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat } {
@@ -407,11 +467,25 @@ pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat } {
             cam = gfx.Camera { eye: v3(f.body.pos.x, 3.4, f.body.pos.z).add(ahead.scale(7.5)).add(side.scale(8.5)), target: v3(f.body.pos.x, 0.4, f.body.pos.z).sub(ahead.scale(3.0)) }
         }
     }
+    for i in 0..g.fx.len() {
+        let spray: Vec<water.Spray> = []
+        for _s in 0..steps {
+            spray.clear()
+            g.water.spray(cam.eye, 40.0, 300, mut spray)
+            for n in 0..spray.len() {
+                let q = spray[n]
+                let _ = g.fx[i].play(g.surf, vfx.Place { pos: q.pos, dir: q.velocity, scale: q.size, seed: (g.app.frame * 16 + n).to_u32() })
+            }
+            let _ = g.fx[i].tick()
+        }
+        g.fx[i].upload()
+    }
     g.batch.upload()
     g.water.upload(cam, g.app.w, g.app.h)
     g.frame.begin(g.app.w, g.app.h, g.clock, cam, g.env, [])
     let c = rhi.Cmd.new()
     g.water.compute(mut c)
+    for i in 0..g.fx.len() { g.fx[i].compute(g.frame, mut c, true) }
     for k in 0..gfx.CASCADES {
         g.frame.begin_shadow(mut c, k)
         g.batch.cast(mut c)
@@ -423,6 +497,7 @@ pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat } {
     g.frame.begin_late(mut c)
     g.water.draw_late(mut c)
     g.batch.draw_late(mut c)
+    for v in g.fx { v.draw_late(mut c) }
     c.end()
     g.frame.finish(mut c)
     let _ = c.submit()
