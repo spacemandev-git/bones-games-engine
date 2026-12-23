@@ -60,6 +60,7 @@ pub fn Porter.answer(mut p: Porter, now: u64, from: u64, packet: [u8]) -> Answer
 
 // realm/serve.blood
 pub trait World {
+    fn open(mut w: Self, mut store: realm.Store) {}      // once, before the first visitor
     /// Someone wants in, and is who they say: `serve` has checked the login. Answer at once: their id (as a rule `who.uid`), or why not.
     fn admit(mut w: Self, mut store: realm.Store, who: realm.Login) -> Result<u32, str>;
     fn enter(mut w: Self, mut s: net.Server, mut store: realm.Store, uid: u32);
@@ -83,7 +84,7 @@ How it stands in `mmo` now (`games/realm_demo` is the smallest world, `games/rea
 - `--stats FILE` appends every second `tick players late sent received | µs of each tick | µs summed: receive and open, World.tick, snapshots, seal and send`. Late: begun more than 5 ms after its time.
 - The same id admitted twice: the new one wins; the world sees `leave`, then `enter`; the old one is told so.
 - One session packet is one UDP packet, or one binary WebSocket message. Calls from 65000 are ours: 65530 snapshot, 65531 inputs (`Client.report`), and
-  65529, the gate's word to a visitor, reliable: byte 0 how (0 in, 1 no, 2 not now, 3 the server stops, 4 came in elsewhere), then for 0 the id (u32) and ticks a second (u8), else words. The hello goes with the handshake.
+  65529, the gate's word to a visitor, reliable: byte 0 how (0 in, 1 no, 2 not now, 3 the server stops, 4 came in elsewhere), then for 0 the id (u32), ticks a second (u8) and ticks from one snapshot to the next (u8), else words. The hello goes with the handshake.
 - A visitor's program: `v.pump(now)`, then `for _ in 0..v.steps() { v.client.drive(mut me, v.uid, input) }`, `v.flush(now)`. `v.uid` is who we are, `v.words()` the state for the player.
 
 ### A packet arrives at the server
@@ -222,3 +223,7 @@ from each, when the trouble ends, everybody arrives. Of twelve deliberate mistak
   elsewhere in the store does not travel, only what `pack` gives. `BookWrite.n` is matched to `store.round`, and `is_safe` answers `on_disk`.
 - `gate`: `Realm.turn` is enough for the server's loop. Still wanted: a session for a tour of zones in `Visit`; until then `Tour` holds several.
 - `crowd`: `Client.follow(mut next, old)`, `Server.used(uid)`, `Server.adopt(uid, used)`, `Server.behind(uid)`. They stand in `zones.blood` now and reach into fields; if those change, `zones_tests.blood` fails.
+
+## Next, after 0.2
+- `Visit` in a package of its own. Today `realm` depends on `rhi` for it, so a server links the graphics frameworks on macOS, and a client that uses
+  nothing but `Visit` has to grant the server's whole list of capabilities. The zones' player side has to move with it.
