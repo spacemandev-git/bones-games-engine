@@ -8,11 +8,8 @@ struct Scene {
     t: f32 = 0.0
     crew: Vec<Figure> = []
     parade: Parade = Parade {}
-    beast: Beast
-    bird: Bird
+    beast: Vec<cast.Being> = []
     spirit: Spirit
-    plan: Track = Track {}
-    steps: Vec<Stance> = []
     /// How hard the lens shakes, and since when.
     shake: f32 = 0.0
     lit: f32 = 0.0
@@ -36,13 +33,25 @@ fn Scene.join(mut s: Scene, mut b: gfx.Batch, name: str, role: Role, arms: str, 
     } catch { cast.Bad { why } => app.log("cast: ${why}") }
 }
 fn Scene.new(mut b: gfx.Batch, take: Take, from: f32, land: Land) -> Scene needs { rhi.Host, rhi.Plat } {
-    let s = Scene { take, t: -from, beast: Beast { parts: BeastParts.new(mut b) }, bird: Bird.new(mut b), spirit: Spirit.new(mut b), land_at: land.at(0.6, -0.4) }
+    let s = Scene { take, t: -from, spirit: Spirit.new(mut b), land_at: land.at(0.6, -0.4) }
     if take == .Fight {
         let role = Role.new(FIGHT_PATH, [(0.0f32, FIGHT_BODY)], fight_steps())
         s.join(mut b, "fighter", role, FIGHT_ARMS, FIGHT_GAZE)
-        s.plan = Track.read(BEAST_WORDS, FIGHT_BEAST)
-        s.steps = beast_steps()
+        s.beast = thornback(mut b)
+        for q in mut s.beast {
+            q.walk.at = land.at(4.2, -1.05)
+            q.walk.yaw = 112.0 * DEG
+            q.walk.reset()
+        }
         s.meet(land)
+    }
+    if take == .Wings {
+        s.beast = beast_of(mut b, "gustling", 1.8, "wings long=1.5 wide=1.2")
+        for q in mut s.beast {
+            q.walk.at = s.land_at
+            q.walk.yaw = 160.0 * DEG
+            q.walk.reset()
+        }
     }
     if take == .Looks { s.parade = Parade.new(mut b, land) }
     if take == .Heroes {
@@ -57,8 +66,7 @@ fn Scene.new(mut b: gfx.Batch, take: Take, from: f32, land: Land) -> Scene needs
     }
     s
 }
-/// The place on the neck that the blade hits, in the world.
-fn Beast.mark(b: Beast) -> math.Vec3 { b.neck[1].point(v3(-0.27, 0.30, -0.22)) }
+const OPENS: str = "0; 0.40 up -0.10 nod -16 lids 0.5 ears -0.4 pitch -6 open 0.1; 0.80! open 1 raise 1 show 1 crest 1 fan 1 front 0.35 up 0.06 pitch 10 nod -8 ears 0.6 lids -0.3 jaw 24; 1.0 beat 0; 1.2 beat 0.35; 2.4 hold; 2.6 rest"
 /// The part of the blade that lands, in the sword's own frame.
 const SWEET: math.Vec3 = math.Vec3 { x: 0.0, y: 0.70, z: 0.0 }
 /// The frame of the weapon in the world: +Y up its blade or shaft, the hand at the origin.
@@ -69,13 +77,22 @@ fn Figure.grip(f: Figure) -> anim.Xf {
 }
 /// Moves the leap a little so that the edge of the blade lies on the plate at the second of the blow.
 fn Scene.meet(mut s: Scene, land: Land) needs { rhi.Plat } {
-    s.beast.pose(s.plan, s.steps, BLOW, land)
+    if s.beast.is_empty() { return }
     let f = s.crew.pop() ?? return
+    // The beast does not wait for the hero, so a twin can show beforehand where the plate will be.
+    let twin = cast.Being.share(s.beast[0])
+    twin.walk = s.beast[0].walk.clone()
+    let t = s.t
+    while t < BLOW - 0.001 {
+        t += 1.0 / 60.0
+        act_fight(mut twin, t, land)
+    }
+    let mark = mark_of(twin)
     f.role.window = v3(1.88, BLOW, 2.64)
     // Eyes and head follow with a delay and move the shoulders, so the way there is rehearsed.
     for _ in 0..3u32 {
         for i in 0..145u32 { let _ = f.play(i.to_f32() / 60.0, land) }
-        f.role.nudge = f.role.nudge.add(s.beast.mark().sub(f.grip().point(SWEET)))
+        f.role.nudge = f.role.nudge.add(mark.sub(f.grip().point(SWEET)))
     }
     app.log("blow: leap moved by ${f.role.nudge.x} ${f.role.nudge.y} ${f.role.nudge.z}")
     s.crew.push(move f)
@@ -109,7 +126,7 @@ fn Figure.play(mut f: Figure, t: f32, land: Land) -> f32 {
     miss
 }
 fn passed(t: f32, dt: f32, at: f32) -> bool { t >= at - 0.0005 && t - dt < at - 0.0005 }
-fn Scene.tick(mut s: Scene, mut fx: Fx, land: Land) {
+fn Scene.tick(mut s: Scene, mut fx: Fx, land: Land) needs { rhi.Plat } {
     let dt: f32 = 1.0 / 60.0
     s.t += dt
     let t = s.t
@@ -122,23 +139,30 @@ fn Scene.tick(mut s: Scene, mut fx: Fx, land: Land) {
         }
     }
     if s.take == .Looks { s.parade.tick(t, land) }
-    if s.take == .Fight {
-        s.beast.pose(s.plan, s.steps, t, land)
+    if s.take == .Fight && !s.beast.is_empty() {
+        act_fight(mut s.beast[0], t, land)
         if passed(t, dt, SLAM + dt) {
-            let at = land.at(-0.72, 0.02)
+            let at = land.at(SMASH.x, SMASH.z)
             fx.puff(at, 46, 4.8, 0.23, math.Vec3.ZERO)
             fx.puff(at, 26, 2.4, 0.27, v3(0.0, 1.6, 0.0))
             fx.stones(at, 34, 3.4, 0.13)
             s.shake = 1.0
         }
-        if passed(t, dt, BLOW) { s.off = s.crew[0].grip().point(SWEET).distance(s.beast.mark()) }
+        if passed(t, dt, BLOW) { s.off = s.crew[0].grip().point(SWEET).distance(mark_of(s.beast[0])) }
         // A film frame shows the way from its tick to the next, so what a blow throws up begins one tick after it.
         if passed(t, dt, BLOW + dt) {
-            fx.sparks(s.beast.mark(), v3(-0.35, 0.65, 0.65), 90, 11.0)
+            fx.sparks(mark_of(s.beast[0]), v3(-0.35, 0.65, 0.65), 90, 11.0)
             s.shake = 0.8
         }
         // Feet that push off, land and slide.
-        for q in s.steps { if q.from > 0.0 && passed(t, dt, q.from) { fx.puff(land.at(q.x, q.z), 7, 1.7, 0.16, math.Vec3.ZERO) } }
+        for i in 0..s.beast[0].walk.legs.len() { if t > 0.0 && (s.beast[0].walk.landed >> i.to_u32() & 1) != 0 {
+            let p = s.beast[0].at().point(s.beast[0].walk.spot(i))
+            fx.puff(land.at(p.x, p.z), 2, 1.0, 0.09, math.Vec3.ZERO)
+        } }
+        if s.beast[0].marks.contains("land") {
+            fx.puff(land.at(s.beast[0].walk.at.x - 1.6, s.beast[0].walk.at.z + 0.4), 22, 3.0, 0.17, math.Vec3.ZERO)
+            s.shake = 0.5
+        }
         for q in s.crew[0].role.steps {
             if q.from > 0.0 && passed(t, dt, q.from) { fx.puff(land.at(q.x, q.z), 4, 1.0, 0.07, math.Vec3.ZERO) }
             if q.rest > 0.0 && t > q.from && t < q.rest - 0.12 {
@@ -156,6 +180,11 @@ fn Scene.tick(mut s: Scene, mut fx: Fx, land: Land) {
             fx.mote(at, v3(s.rnd.span(-0.4, 0.6), s.rnd.span(0.2, 1.1), s.rnd.span(-0.4, 0.4)))
         }
     }
+    if s.take == .Wings { for q in mut s.beast {
+        // Its wings are wide open at 0.4 s.
+        if passed(t, dt, -0.4 + dt) { q.play_text("throw open", OPENS) catch { cast.Bad { why } => app.log(why) } }
+        q.tick(cast.Act { look: .Some(v3(0.3, 0.9, 3.4)) }, dt) { x, z => land.height(x, z) }
+    } }
     if s.take == .Wings && passed(t, dt, 0.22) {
         // The air under the wings throws up dust.
         for x in [-1.6f32, 1.6] { fx.puff(land.at(s.land_at.x + x, s.land_at.z + 0.3), 22, 4.2, 0.13, v3(0.0, 0.3, 1.2)) }
@@ -169,8 +198,7 @@ fn Scene.tick(mut s: Scene, mut fx: Fx, land: Land) {
 fn Scene.draw(mut s: Scene, mut b: gfx.Batch) {
     for f in mut s.crew { f.actor.draw_level(mut b, 0) }
     if s.take == .Looks && s.parade.shown < s.parade.crew.len() { s.parade.crew[s.parade.shown].draw_level(mut b, 0) }
-    if s.take == .Fight { s.beast.draw(mut b) }
-    if s.take == .Wings { s.bird.draw(mut b, s.t, s.land_at, 176.0) }
+    for q in s.beast { q.draw_level(mut b, 0) }
     if s.take == .Spirit { s.spirit.draw(mut b, s.t, s.land_at, 176.0) }
 }
 fn Scene.lamps(s: Scene, mut out: Vec<gfx.Light>) {
