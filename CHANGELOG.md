@@ -9,6 +9,9 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 ## [Unreleased]
 
 ### Added
+- Plants for close 4K pictures, off by default: `ForestDesc.picture`, `TurfDesc.floor`, `GrassDesc.fine`, `bark_pictures` and `fallen_leaf`.
+- `terrain.ViewDesc.fine`: snow drifts, glitter and cracked rock close to the lens. Off by default.
+- `water.WaterDesc.shore_detail` draws a beach down to bubbles and wet ripples, `fine_drops` in `fluid` drops that fill the picture. Off by default.
 - The game `games/flight`: fly a small plane and a helicopter from a mountain airfield. Mail drops, a canyon run, a rescue above the clouds, short strips, and a formation race for two over the network. It uses 21 engine packages at once.
 - `gfx`: `Post.least_scale` sets how far dynamic resolution may go down.
 - `terrain`: `canyon x= z= reach=` keeps a canyon in one part of a large map, a `road` with `grade=0` is one level strip, for a runway, and levelled or painted ground stays so in fine tiles (`Map.calm`, `Map.painted`).
@@ -76,7 +79,7 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - [`globe`](engine/globe/README.md): a whole planet, from orbit down to the grass, from a seed or from map data in files.
 - Worlds without a border: `Frame.rebase` and `sky.View.east`/`south` let a game move its origin while light, shadows and clouds stay where they are.
 - `gi`: light settles in about 8 frames after a start or a cut; `Gi.stir` says that much has changed at once.
-- For films: movement between ticks (`Batch.between`, `Drape.between`, `Vfx.look_back`), sharper shadow maps (`set_shadow_size`, `set_lamp_size`), pictures drawn up to twice as large (`Post.scale`), and `Stage.steady`, which keeps the quality.
+- For films: movement between ticks (`Batch.between`, `Drape.between`, `Vfx.look_back`), sharper shadow maps (`set_shadow_size`, `set_lamp_size`), pictures drawn up to twice as large (`Post.scale`), and `Stage.steady`, which keeps the quality. `BONES_ANISO=16` sharpens slanted textures.
 - `stage`: `exposure`, `shadows` and your own `lights`.
 - Films of a running game with real motion blur, camera keys and colour: `games/film` for any demo, `tools/film.sh` to run it, and [the trailer](docs/trailer.md) as an example.
 - `tools/bones playtest` tells what it is doing without a terminal too, and what it has found when it is interrupted.
