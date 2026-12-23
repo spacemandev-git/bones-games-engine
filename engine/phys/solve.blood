@@ -1,0 +1,632 @@
+namespace phys
+
+/// Below this many metres per second, for this many seconds, an island goes to sleep.
+const SLEEP_PACE: f32 = 0.05
+const SLEEP_TIME: f32 = 0.5
+/// The solver's own copy of a body for one tick. Slot 0 is everything fixed.
+@derive(Copy) struct Slot {
+    at: u32 = 0
+    body: u32 = 0
+    im: f32 = 0.0
+    /// Inverse inertia in the world, and inertia in the body.
+    ii: Sym = Sym {}
+    inertia: Sym = Sym {}
+    x: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    q: math.Quat = math.Quat { x: 0.0, y: 0.0, z: 0.0, w: 1.0 }
+    m: math.Mat3 = math.Mat3 { x_axis: math.Vec3 { x: 1.0, y: 0.0, z: 0.0 }, y_axis: math.Vec3 { x: 0.0, y: 1.0, z: 0.0 }, z_axis: math.Vec3 { x: 0.0, y: 0.0, z: 1.0 } }
+    v: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    w: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    /// Speed gained per second.
+    dv: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    dw: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    damp: f32 = 0.0
+    spin_damp: f32 = 0.0
+    /// Spin lost per second to rolling resistance.
+    drag: f32 = 0.0
+    gyro: bool = false
+}
+/// Motion of a body as it stands in the shared state.
+@derive(Copy) struct Motion { v: math.Vec3, w: math.Vec3, d: math.Vec3, q: math.Quat }
+/// Where a body ends the tick.
+@derive(Copy) struct Landing { x: math.Vec3, q: math.Quat, m: math.Mat3, v: math.Vec3, w: math.Vec3, still: f32, stray: bool }
+const LANDING0: Landing = Landing { x: math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }, q: math.Quat { x: 0.0, y: 0.0, z: 0.0, w: 1.0 }, m: math.Mat3 { x_axis: math.Vec3 { x: 1.0, y: 0.0, z: 0.0 }, y_axis: math.Vec3 { x: 0.0, y: 1.0, z: 0.0 }, z_axis: math.Vec3 { x: 0.0, y: 0.0, z: 1.0 } }, v: math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }, w: math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }, still: 0.0, stray: false }
+
+@derive(Copy, Eq) enum Op { Speed, WarmJoints, Warm, Joints, Contacts, Move, LooseJoints, Loose, Bounce }
+/// A step every thread helps with: units `lo..hi`, taken `grain` at a time. The next stage starts when all are done.
+@derive(Copy) struct Stage { op: Op, lo: u32, hi: u32, grain: u32 }
+
+/// Everything the solver keeps between ticks to save allocations. None of it is state.
+struct Solver {
+    woken: Narrow = Narrow {}
+    slots: Vec<Slot> = []
+    /// Solver slot of each body; 0 when fixed or asleep.
+    slot: Vec<u32> = []
+    st: Vec<Atomic<u64>> = []
+    imp: Vec<Atomic<u64>> = []
+    jimp: Vec<Atomic<u64>> = []
+    data: Vec<f32> = []
+    lanes: Vec<Lanes> = []
+    stages: Vec<Stage> = []
+    next: Vec<Atomic<u32>> = []
+    done: Vec<Atomic<u32>> = []
+}
+const COLORS: u64 = 48
+/// Looks at a counter before a helper gives up, some tens of microseconds.
+const PATIENCE: u32 = 20000
+
+@inline fn read_state(st: [Atomic<u64>], at: u32) -> Motion {
+    let o = at.to_u64() * STATE
+    let (a, b, c, d, e, f) = (st[o].load(.Relaxed), st[o + 1].load(.Relaxed), st[o + 2].load(.Relaxed), st[o + 3].load(.Relaxed), st[o + 4].load(.Relaxed), st[o + 5].load(.Relaxed))
+    let (x, y, z) = (high(e), low(f), high(f))
+    Motion { v: v3(low(a), high(a), low(b)), w: v3(high(b), low(c), high(c)), d: v3(low(d), high(d), low(e)), q: math.Quat { x, y, z, w: fmax(1.0 - x * x - y * y - z * z, 0.0).sqrt() } }
+}
+@inline fn write_speed(st: [Atomic<u64>], at: u32, v: math.Vec3, w: math.Vec3) {
+    let o = at.to_u64() * STATE
+    st[o].store(pack(v.x, v.y), .Relaxed)
+    st[o + 1].store(pack(v.z, w.x), .Relaxed)
+    st[o + 2].store(pack(w.y, w.z), .Relaxed)
+}
+@inline fn write_shift(st: [Atomic<u64>], at: u32, d: math.Vec3, q: math.Quat) {
+    let o = at.to_u64() * STATE
+    let s: f32 = if q.w < 0.0 { -1.0 } else { 1.0 }
+    st[o + 3].store(pack(d.x, d.y), .Relaxed)
+    st[o + 4].store(pack(d.z, q.x * s), .Relaxed)
+    st[o + 5].store(pack(q.y * s, q.z * s), .Relaxed)
+}
+fn fit_u64(mut v: Vec<Atomic<u64>>, n: u64) { while v.len() < n { v.push(Atomic.new(0u64)) } }
+fn fit_u32(mut v: Vec<Atomic<u32>>, n: u64) { while v.len() < n { v.push(Atomic.new(0u32)) } }
+
+fn reset(v: [Atomic<u32>], n: u64) { for k in 0..n { v[k].store(0, .Relaxed) } }
+
+/// Advances the world by one tick of 1/60 s.
+pub fn World.step(mut w: World) needs { std.tasks.Tasks } {
+    w.events.clear()
+    w.broken.clear()
+    w.relink()
+    let awake = w.awake_list()
+    w.broad(awake)
+    if w.rouse() { awake = w.awake_list() }
+    w.narrow()
+    w.solve(awake)
+    w.tick += 1
+}
+/// Kinematic bodies count as awake: they may move at any time.
+fn World.awake_list(w: World) -> Vec<u32> {
+    let out: Vec<u32> = []
+    for i in 0..w.kind.len() { if w.up(i) && w.shape[i] != NONE { out.push(i.to_u32()) } }
+    out
+}
+
+/// Splits edges into colours: no two in a colour share a body that can move. Edges on fixed things come last.
+struct Coloring { list: Vec<u32> = [], start: Vec<u32> = [], spare: u32 = 0 }
+fn color(a: [u32], b: [u32], moves: [bool]) -> Coloring {
+    let n = a.len()
+    let used: Vec<u64> = Vec.filled(moves.len(), 0u64)
+    let edge: Vec<u8> = Vec.filled(n, 0u8)
+    let count: Vec<u32> = Vec.filled(2 * COLORS + 1, 0u32)
+    let last = 2 * COLORS
+    let mask = (1u64 << COLORS) - 1
+    let pinned: Vec<u64> = Vec.filled(moves.len(), 0u64)
+    for i in 0..n {
+        let (x, y) = (a[i].to_u64(), b[i].to_u64())
+        let c = last
+        if moves[x] && moves[y] {
+            let free = ~(used[x] | used[y]) & mask
+            if free != 0 {
+                c = free.trailing_zeros()
+                used[x] |= 1u64 << c
+                used[y] |= 1u64 << c
+            }
+        } else {
+            let z = if moves[x] { x } else { y }
+            let free = ~pinned[z] & mask
+            if free != 0 {
+                let k = free.trailing_zeros()
+                pinned[z] |= 1u64 << k
+                c = COLORS + k
+            }
+        }
+        edge[i] = c.to_u8()
+        count[c] += 1
+    }
+    let out = Coloring { spare: count[last] }
+    let at: Vec<u32> = Vec.filled(2 * COLORS + 2, 0u32)
+    let sum: u32 = 0
+    for c in 0..last + 1 {
+        at[c] = sum
+        sum += count[c]
+    }
+    out.list = Vec.filled(n, 0u32)
+    for c in 0..last { if count[c] > 0 { out.start.push(at[c]) } }
+    out.start.push(at[last])
+    for i in 0..n {
+        let c = edge[i].to_u64()
+        out.list[at[c].to_u64()] = i.to_u32()
+        at[c] += 1
+    }
+    out
+}
+
+/// A manifold's address: narrow chunk and place in it.
+@inline fn World.manifold(w: World, r: u64) -> Manifold { w.now[r >> 32].m[r & 0xffffffff] }
+
+fn World.solve(mut w: World, awake: [u32]) needs { std.tasks.Tasks } {
+    let sub = std.num.clamp(w.substeps, 1, 8)
+    let h = TICK / sub.to_f32()
+    let inv_h = 1.0 / h
+    let s = std.mem.replace(mut w.s, Solver {})
+    // Bodies.
+    fit(mut s.slot, w.kind.len(), 0)
+    for x in mut s.slot { x = 0 }
+    fit(mut s.slots, awake.len() + 1, Slot {})
+    s.slots[0] = Slot {}
+    let moves: Vec<bool> = Vec.filled(awake.len() + 1, false)
+    for k in 0..awake.len() {
+        s.slot[awake[k].to_u64()] = k.to_u32() + 1
+        moves[k + 1] = w.im[awake[k].to_u64()] > 0.0
+    }
+    let gravity = w.gravity
+    par.chunks(mut s.slots, 256) { c, mut out => for k in 0..out.len() { if c * 256 + k > 0 { out[k] = w.slot_of(awake[c * 256 + k - 1], c * 256 + k, gravity) } } }
+    fit_u64(mut s.st, s.slots.len() * STATE)
+    for k in 0..s.slots.len() {
+        write_speed(s.st, k.to_u32(), s.slots[k].v, s.slots[k].w)
+        write_shift(s.st, k.to_u32(), V0, QI)
+    }
+    // Contacts, in pair order.
+    let refs: Vec<u64> = []
+    let (ea, eb): (Vec<u32>, Vec<u32>) = ([], [])
+    for c in 0..w.now.len() {
+        for k in 0..w.now[c].m.len() {
+            let (a, b) = (s.slot[w.now[c].m[k].a.to_u64()], s.slot[w.now[c].m[k].b.to_u64()])
+            if !moves[a.to_u64()] && !moves[b.to_u64()] { continue }
+            for z in [a.to_u64(), b.to_u64()] { if moves[z] { s.slots[z].drag = w.drag(s.slots[z].body.to_u64()) } }
+            refs.push((c << 32) | k)
+            ea.push(a)
+            eb.push(b)
+        }
+    }
+    let cc = color(ea, eb, moves)
+    // Blocks of four from one colour; leftovers that fit no colour go one to a block.
+    s.lanes.clear()
+    let edges: Vec<u32> = [0]
+    for k in 0..cc.start.len() - 1 {
+        let (lo, hi) = (cc.start[k], cc.start[k + 1])
+        let i = lo
+        while i < hi {
+            let q = LANES0
+            for l in 0..4u32 { if i + l < hi { q.at[l.to_u64()] = cc.list[(i + l).to_u64()] } }
+            s.lanes.push(q)
+            i += 4
+        }
+        edges.push(s.lanes.len().to_u32())
+    }
+    let spare_from = cc.start[cc.start.len() - 1].to_u64()
+    for i in spare_from..cc.list.len() {
+        let q = LANES0
+        q.at[0] = cc.list[i]
+        s.lanes.push(q)
+    }
+    let blocks = s.lanes.len()
+    fit(mut s.data, blocks * BLOCK, 0.0f32)
+    fit_u64(mut s.imp, blocks * WORDS)
+    let rate = inv_h
+    let gentle = soft(fmin(30.0, 0.25 * rate), 10.0, h)
+    let firm = soft(fmin(60.0, 0.5 * rate), 10.0, h)
+    {
+        let (slots, imp) = (s.slots.view_of(), s.imp.view_of())
+        // Lane tables first, then their numbers, each from read-only data.
+        par.chunks(mut s.lanes, 64) { _c, mut out =>
+            for q in mut out {
+                for l in 0..4u64 {
+                    if q.at[l] == NONE { continue }
+                    let e = q.at[l].to_u64()
+                    q.a[l] = ea[e]
+                    q.b[l] = eb[e]
+                    if moves[ea[e].to_u64()] { q.wa |= 1u32 << l.to_u32() }
+                    if moves[eb[e].to_u64()] { q.wb |= 1u32 << l.to_u32() }
+                    q.points = std.num.max(q.points, w.manifold(refs[e]).count)
+                }
+            }
+        }
+        let lanes = s.lanes.view_of()
+        par.chunks(mut s.data, BLOCK * 16) { c, mut out =>
+            for k in 0..out.len() / BLOCK {
+                let i = c * 16 + k
+                let q = lanes[i]
+                let push = [[0.0f32; 4]; 8]
+                for l in 0..4u64 {
+                    if q.at[l] == NONE {
+                        for f in 0..F_COUNT { out[k * BLOCK + f * 4 + l] = 0.0 }
+                        continue
+                    }
+                    let m = w.manifold(refs[q.at[l].to_u64()])
+                    let (a, b) = (slots[q.a[l].to_u64()], slots[q.b[l].to_u64()])
+                    fill_lane(mut out[k * BLOCK..(k + 1) * BLOCK], l, m, a, b, w.m[m.a.to_u64()], w.m[m.b.to_u64()], if a.im == 0.0 || b.im == 0.0 { firm } else { gentle })
+                    let t = perp(m.n)
+                    for z in 0..4u64 { push[z][l] = m.jn[z] }
+                    push[4][l] = m.jt.dot(t)
+                    push[5][l] = m.jt.dot(m.n.cross(t))
+                    push[6][l] = m.jw
+                }
+                for z in 0..8u64 { save_push(imp, i * WORDS + z * 2, std.simd.f32x4.from_array(push[z])) }
+            }
+        }
+    }
+    // Joints.
+    let live: Vec<u32> = []
+    let (ja, jb): (Vec<u32>, Vec<u32>) = ([], [])
+    for j in 0..w.joints.len() {
+        let d = w.joints[j]
+        if !d.live { continue }
+        let (a, b) = (s.slot[d.a.to_u64()], s.slot[d.b.to_u64()])
+        if !moves[a.to_u64()] && !moves[b.to_u64()] { continue }
+        live.push(j.to_u32())
+        ja.push(a)
+        jb.push(b)
+    }
+    let jc = color(ja, jb, moves)
+    fit_u64(mut s.jimp, live.len() * J_WORDS)
+    let ends: Vec<(Slot, Slot)> = []
+    for k in 0..live.len() {
+        let e = jc.list[k].to_u64()
+        let d = w.joints[live[e].to_u64()]
+        let (a, b) = (s.slots[ja[e].to_u64()], s.slots[jb[e].to_u64()])
+        // A joint may end at a body without a slot: the world, or something asleep.
+        if ja[e] == 0 { a = Slot { x: w.pos[d.a.to_u64()], q: w.rot[d.a.to_u64()] } }
+        if jb[e] == 0 { b = Slot { x: w.pos[d.b.to_u64()], q: w.rot[d.b.to_u64()] } }
+        ends.push((a, b))
+        keep_joint(s.jimp, k, d.j)
+    }
+    let hard = soft(fmin(60.0, 0.25 * rate), 2.0, h)
+
+    // The plan every thread follows.
+    s.stages.clear()
+    let bodies = s.slots.len().to_u32()
+    for _i in 0..sub {
+        s.stages.push(Stage { op: .Speed, lo: 1, hi: bodies, grain: 64 })
+        plan(mut s.stages, .WarmJoints, jc.start, live.len(), 4)
+        plan(mut s.stages, .Warm, edges, blocks, 8)
+        plan(mut s.stages, .Joints, jc.start, live.len(), 4)
+        plan(mut s.stages, .Contacts, edges, blocks, 8)
+        s.stages.push(Stage { op: .Move, lo: 1, hi: bodies, grain: 64 })
+        plan(mut s.stages, .LooseJoints, jc.start, live.len(), 4)
+        plan(mut s.stages, .Loose, edges, blocks, 8)
+    }
+    plan(mut s.stages, .Bounce, edges, blocks, 8)
+    fit_u32(mut s.next, s.stages.len())
+    fit_u32(mut s.done, s.stages.len())
+    reset(s.next, s.stages.len())
+    reset(s.done, s.stages.len())
+    let work = Work { h, inv_h, hard, which: [live[e.to_u64()] for e in jc.list] }
+    let hands = std.num.min(std.tasks.Tasks.width(), 1 + (blocks + live.len() * 2 + awake.len() / 8) / 24)
+    let team: Vec<u32> = Vec.filled(hands, 0u32)
+    let joints = w.joints.view_of()
+    par.chunks(mut team, 1) { c, mut _me => s.work_through(work, ends, joints, c > 0) }
+
+    // Results back into the world.
+    {
+        let (lanes, imp, data) = (s.lanes.view_of(), s.imp.view_of(), s.data.view_of())
+        let home: Vec<u32> = Vec.filled(refs.len(), 0u32)
+        for i in 0..lanes.len() { for l in 0..4u64 { if lanes[i].at[l] != NONE { home[lanes[i].at[l].to_u64()] = (i * 4 + l).to_u32() } } }
+        // Edges of one chunk are neighbours in `refs`.
+        let from: Vec<u32> = Vec.filled(w.now.len() + 1, 0u32)
+        for r in refs { from[(r >> 32) + 1] += 1 }
+        for c in 0..w.now.len() { from[c + 1] += from[c] }
+        par.chunks(mut w.now, 1) { c, mut o =>
+            for e in from[c].to_u64()..from[c + 1].to_u64() {
+                let k = refs[e] & 0xffffffff
+                let (i, l) = (home[e].to_u64() / 4, home[e].to_u64() % 4)
+                for z in 0..4u64 { o[0].m[k].jn[z] = std.simd.f32x4.to_array(load_push(imp, i * WORDS + z * 2))[l] }
+                let (a, b, t) = (std.simd.f32x4.to_array(load_push(imp, i * WORDS + 8))[l], std.simd.f32x4.to_array(load_push(imp, i * WORDS + 10))[l], std.simd.f32x4.to_array(load_push(imp, i * WORDS + 12))[l])
+                let d = i * BLOCK
+                o[0].m[k].jt = v3(data[d + F_T * 4 + l], data[d + F_T * 4 + 4 + l], data[d + F_T * 4 + 8 + l]).scale(a).add(v3(data[d + F_U * 4 + l], data[d + F_U * 4 + 4 + l], data[d + F_U * 4 + 8 + l]).scale(b))
+                o[0].m[k].jw = t
+                o[0].m[k].hit = std.simd.f32x4.to_array(load_push(imp, i * WORDS + 14))[l]
+            }
+        }
+    }
+    let jimp = s.jimp.view_of()
+    for k in 0..live.len() {
+        let j = work.which[k].to_u64()
+        for z in 0..J_WORDS {
+            let u = jimp[k * J_WORDS + z].load(.Relaxed)
+            w.joints[j].j[z * 2] = low(u)
+            w.joints[j].j[z * 2 + 1] = high(u)
+        }
+        let (f, t) = joint_effort(w.joints[j].d, w.joints[j].j, h)
+        w.joints[j].force = f
+        w.joints[j].torque = t
+        let d = w.joints[j].d
+        if (d.break_force > 0.0 && f > d.break_force) || (d.break_torque > 0.0 && t > d.break_torque) { w.broken.push(j.to_u32()) }
+    }
+    let land: Vec<Landing> = Vec.filled(awake.len(), LANDING0)
+    par.chunks(mut land, 64) { c, mut out => for k in 0..out.len() { out[k] = w.land(s.slots[c * 64 + k + 1], read_state(s.st, (c * 64 + k + 1).to_u32())) } }
+    for k in 0..awake.len() {
+        let i = awake[k].to_u64()
+        w.pos[i] = land[k].x
+        w.rot[i] = land[k].q
+        w.m[i] = land[k].m
+        w.vel[i] = land[k].v
+        w.spin[i] = land[k].w
+        w.still[i] = land[k].still
+        w.force[i] = V0
+        w.torque[i] = V0
+        // Knocked out of the box the trees hold: casts must find it all the same.
+        if land[k].stray { w.place(i) }
+    }
+    w.sync()
+    for j in w.broken.clone() { w.remove_joint(j) }
+    w.stats = Stats { bodies: (w.kind.len() - w.free.len()).to_u32(), awake: awake.len().to_u32(), pairs: w.pairs.len().to_u32(), contacts: refs.len().to_u32(), colors: (cc.start.len() - 1).to_u32(), joints: live.len().to_u32() }
+    w.s = s
+    w.report()
+    w.settle(awake, refs)
+}
+fn keep_joint(imp: [Atomic<u64>], k: u64, j: [f32; 26]) { for z in 0..J_WORDS { imp[k * J_WORDS + z].store(pack(j[z * 2], j[z * 2 + 1]), .Relaxed) } }
+/// Adds one stage per colour, and one single unit for what fits no colour.
+fn plan(mut out: Vec<Stage>, op: Op, edges: [u32], total: u64, grain: u32) {
+    for k in 0..edges.len() - 1 { if edges[k + 1] > edges[k] { out.push(Stage { op, lo: edges[k], hi: edges[k + 1], grain }) } }
+    let last = edges[edges.len() - 1]
+    let n = total.to_u32()
+    if n > last { out.push(Stage { op, lo: last, hi: n, grain: n - last }) }
+}
+
+/// `which`: the joint each unit of a joint stage works on.
+struct Work { h: f32, inv_h: f32, hard: Soft, which: Vec<u32> }
+/// Takes units off each stage in turn. A thread waits only for units another has already begun, so any number of threads will do.
+fn Solver.work_through(s: Solver, k: Work, ends: [(Slot, Slot)], joints: [Joint], helper: bool) {
+    let next = s.next.view_of()
+    let done = s.done.view_of()
+    for i in 0..s.stages.len() {
+        let g = s.stages[i]
+        let units = (g.hi - g.lo + g.grain - 1) / g.grain
+        while true {
+            let u = next[i].fetch_add(1, .Relaxed)
+            if u >= units { break }
+            let lo = g.lo + u * g.grain
+            s.unit(g.op, lo.to_u64(), std.num.min(lo + g.grain, g.hi).to_u64(), k, ends, joints)
+            let _ = done[i].fetch_add(1, .AcqRel)
+        }
+        // The others are nearly done, unless the machine took one off its core. Then helpers go home and free theirs; the first
+        // thread stays and waits.
+        let spins: u32 = 0
+        while done[i].load(.Acquire) < units {
+            if helper {
+                spins += 1
+                if spins > PATIENCE { return }
+            }
+        }
+    }
+}
+fn Solver.unit(s: Solver, op: Op, lo: u64, hi: u64, k: Work, ends: [(Slot, Slot)], joints: [Joint]) {
+    match op {
+        .Speed => for i in lo..hi { gain_speed(s.slots[i], s.st, k.h) }
+        .Move => for i in lo..hi { move_on(s.slots[i], s.st, k.h) }
+        .Warm => for i in lo..hi { contacts_warm(s.data[i * BLOCK..(i + 1) * BLOCK], s.lanes[i], s.st, s.imp, i * WORDS) }
+        .Contacts | .Loose => for i in lo..hi { contacts_solve(s.data[i * BLOCK..(i + 1) * BLOCK], s.lanes[i], s.st, s.imp, i * WORDS, op is .Contacts, k.inv_h) }
+        .Bounce => for i in lo..hi { contacts_bounce(s.data[i * BLOCK..(i + 1) * BLOCK], s.lanes[i], s.st, s.imp, i * WORDS) }
+        .WarmJoints | .Joints | .LooseJoints => for i in lo..hi {
+            joint_pass(joints[k.which[i].to_u64()], ends[i].0, ends[i].1, s.st, s.jimp, i * J_WORDS, op, k.h, k.hard)
+        }
+    }
+}
+
+fn World.slot_of(w: World, id: u32, at: u64, gravity: math.Vec3) -> Slot {
+    let i = id.to_u64()
+    let s = Slot { at: at.to_u32(), body: id, im: w.im[i], x: w.pos[i], q: w.rot[i], m: w.m[i], v: w.vel[i], w: w.spin[i] }
+    if s.im == 0.0 { return s }
+    s.inertia = w.inertia[i]
+    s.ii = sturn(w.ii[i], w.m[i])
+    s.dv = mad(gravity.scale(w.grav[i]), w.force[i], s.im)
+    s.dw = sv(s.ii, w.torque[i])
+    s.damp = w.damp[i]
+    s.spin_damp = w.spin_damp[i]
+    // Bodies as heavy about every axis need no gyroscopic step.
+    let (n, t) = (w.inertia[i], fmax(w.inertia[i].xx, fmax(w.inertia[i].yy, w.inertia[i].zz)))
+    s.gyro = w.flags[i] & UPRIGHT == 0 && (fmin(n.xx, fmin(n.yy, n.zz)) < 0.95 * t)
+    s
+}
+fn World.drag(w: World, i: u64) -> f32 { w.rolling[i] * w.gravity.length() * w.grav[i].abs() / w.pool.shapes[w.shape[i].to_u64()].inner }
+fn gain_speed(b: Slot, st: [Atomic<u64>], h: f32) {
+    if b.im == 0.0 { return }
+    let s = read_state(st, b.at)
+    let v = mad(s.v, b.dv, h).scale(1.0 / (1.0 + h * b.damp))
+    let w = mad(s.w, b.dw, h).scale(1.0 / (1.0 + h * b.spin_damp))
+    if b.gyro && w.dot(w) > 0.04 {
+        // One Newton step of the implicit gyroscopic torque, in the body's own axes.
+        let q = qq(s.q, b.q)
+        let o = qtv(q, w)
+        let l = sv(b.inertia, o)
+        let f = o.cross(l).scale(h)
+        let i = b.inertia
+        let (c0, c1, c2) = (v3(i.xx, i.xy, i.xz), v3(i.xy, i.yy, i.yz), v3(i.xz, i.yz, i.zz))
+        let e = [v3(1.0, 0.0, 0.0), UP, v3(0.0, 0.0, 1.0)]
+        let j0 = mad(c0, o.cross(c0).add(e[0].cross(l)), h)
+        let j1 = mad(c1, o.cross(c1).add(e[1].cross(l)), h)
+        let j2 = mad(c2, o.cross(c2).add(e[2].cross(l)), h)
+        let det = j0.dot(j1.cross(j2))
+        if det.abs() > 1.0e-20 {
+            let x = v3(f.dot(j1.cross(j2)), j0.dot(f.cross(j2)), j0.dot(j1.cross(f))).scale(1.0 / det)
+            w = qv(q, o.sub(x))
+        }
+    }
+    if b.drag > 0.0 { w = w.scale(fmax(0.0, 1.0 - b.drag * h / fmax(w.length(), 1.0e-6))) }
+    let (lv, lw) = (v.dot(v), w.dot(w))
+    if lv > 250000.0 { v = v.scale(500.0 / lv.sqrt()) }
+    if lw > 6400.0 { w = w.scale(80.0 / lw.sqrt()) }
+    write_speed(st, b.at, v, w)
+}
+fn move_on(b: Slot, st: [Atomic<u64>], h: f32) {
+    let s = read_state(st, b.at)
+    write_shift(st, b.at, mad(s.d, s.v, h), turn(s.q, s.w.scale(h)))
+}
+/// Ends a body's tick: its new place, stopped short of anything it would have flown through.
+fn World.land(w: World, b: Slot, s: Motion) -> Landing {
+    let i = b.body.to_u64()
+    let q = qunit(qq(s.q, b.q))
+    let l = Landing { x: b.x.add(s.d), q, m: mat(q), v: s.v, w: s.w, still: 0.0, stray: false }
+    if b.im == 0.0 { return l }
+    let sh = w.pool.shapes[w.shape[i].to_u64()]
+    let d = s.d.length()
+    if d > 0.5 * sh.inner { l.x = mad(b.x, s.d, w.travel(b, s.d.scale(1.0 / d), d) / d) }
+    let off = l.x.sub(b.x).sub(w.vel[i].scale(TICK))
+    l.stray = off.dot(off) > 0.0025
+    let pace = s.v.length() + s.w.length() * sh.reach
+    if w.flags[i] & NO_SLEEP == 0 {
+        // A twitch inside a big heap costs some rest, not all of it.
+        if pace < SLEEP_PACE { l.still = w.still[i] + TICK } else if pace < 5.0 * SLEEP_PACE { l.still = fmax(fmin(w.still[i], 2.0 * SLEEP_TIME) - 4.0 * TICK, 0.001) }
+    }
+    l
+}
+/// How far body `b` gets along `dir` before its core meets something solid.
+fn World.travel(w: World, b: Slot, dir: math.Vec3, far: f32) -> f32 {
+    let i = b.body.to_u64()
+    let bullet = w.flags[i] & BULLET != 0
+    let max = far
+    let ids: Vec<u32> = []
+    for k in w.pool.shapes[w.shape[i].to_u64()].pieces {
+        let c = b.x.add(mv(b.m, k.pos))
+        let r = if k.square { b.m } else { mm(b.m, k.m) }
+        let core = ball(0.5 * w.pool.shapes[w.shape[i].to_u64()].inner)
+        let from = Box3 { lo: c, hi: c }
+        let to = Box3 { lo: vmin(c, mad(c, dir, max)), hi: vmax(c, mad(c, dir, max)) }
+        ids.clear()
+        let q = grow(join_box(from, to), core.r)
+        w.statics.find(q, mut ids)
+        w.movers.find(q, mut ids)
+        ids.sort()
+        for o in ids {
+            let z = o.to_u64()
+            if z == i || w.flags[z] & TRIGGER != 0 || (w.im[z] > 0.0 && !bullet) || !w.may_meet(i, z) { continue }
+            match w.sweep_body(core, c, math.Mat3.IDENTITY, dir, max, z) {
+                .Some(h) => {
+                    if h.t <= 0.0 { continue }
+                    // The core would pass the surface: stop the whole piece there instead, if it was clear before.
+                    let t = h.t
+                    match w.sweep_body(k.c, c, r, dir, max, z) { .Some(g) => if g.t > 0.0 { t = g.t }, .None => {} }
+                    max = fmin(max, t + 0.002)
+                }
+                .None => {}
+            }
+        }
+    }
+    max
+}
+
+/// Turns touching pairs into events.
+fn World.report(mut w: World) {
+    for i in 0..w.pairs.len() {
+        let key = w.pairs[i]
+        let (a, b) = (key >> 32, key & 0xffffffff)
+        let (c, k) = (i / CHUNK, i % CHUNK)
+        let (lo, hi) = (w.now[c].first[k].to_u64(), w.now[c].first[k + 1].to_u64())
+        let (was, is_) = (w.touch[i] != 0, w.now[c].touch[k] != 0)
+        // They were apart when the tick began and met during it.
+        if !is_ { for z in lo..hi { if w.now[c].m[z].hit > 0.0 { is_ = true } } }
+        w.touch[i] = if is_ { 1 } else { 0 }
+        let f = w.flags[a] | w.flags[b]
+        if f & (TRIGGER | EVENTS) == 0 || (!was && !is_) { continue }
+        let e = Event { phase: if !was { .Enter } else if is_ { .Stay } else { .Exit }, a: a.to_u32(), b: b.to_u32(), trigger: f & TRIGGER != 0, pos: w.pos[b] }
+        let (p, count) = (V0, 0.0f32)
+        for z in lo..hi {
+            let m = w.now[c].m[z]
+            e.nrm = if m.a.to_u64() == a { m.n } else { m.n.neg() }
+            e.impulse += m.hit
+            for q in 0..m.count.to_u64() {
+                p = p.add(mv(w.m[m.a.to_u64()], m.la[q]).add(w.pos[m.a.to_u64()]))
+                count += 1.0
+            }
+        }
+        if count > 0.0 { e.pos = p.scale(1.0 / count) }
+        w.events.push(e)
+    }
+}
+
+/// Puts islands that have been still long enough to sleep.
+fn World.settle(mut w: World, awake: [u32], refs: [u64]) {
+    let ready = false
+    for i in awake { if w.still[i.to_u64()] >= SLEEP_TIME { ready = true } }
+    if !ready { return }
+    let up: Vec<u32> = Vec.filled(w.kind.len(), 0u32)
+    for i in 0..up.len() { up[i] = i.to_u32() }
+    for r in refs {
+        let m = w.manifold(r)
+        let (a, b) = (m.a.to_u64(), m.b.to_u64())
+        if w.im[a] > 0.0 && w.im[b] > 0.0 { unite(mut up, m.a, m.b) } else {
+            // On something that carries it along there is no sleep.
+            let (o, d) = if w.im[a] > 0.0 { (b, a) } else { (a, b) }
+            if w.kind[o] == K_KINEMATIC && w.pace(o) > 0.0 { w.still[d] = 0.0 }
+        }
+    }
+    for j in w.joints {
+        if !j.live { continue }
+        let (a, b) = (j.a.to_u64(), j.b.to_u64())
+        if w.im[a] > 0.0 && w.im[b] > 0.0 { unite(mut up, j.a, j.b) } else {
+            let (o, d) = if w.im[a] > 0.0 { (b, a) } else { (a, b) }
+            if w.kind[o] == K_KINEMATIC && w.vel[o].length_sq() + w.spin[o].length_sq() > 0.0 { w.still[d] = 0.0 }
+        }
+    }
+    // How many are in each island, and how many of them are not ready. A few twitching ones do not keep a big heap up.
+    let (size, busy): (Vec<u64>, Vec<u64>) = (Vec.filled(w.kind.len(), 0u64), Vec.filled(w.kind.len(), 0u64))
+    for i in awake {
+        if w.im[i.to_u64()] == 0.0 { continue }
+        let r = root(mut up, i).to_u64()
+        size[r] += 1
+        if w.still[i.to_u64()] < SLEEP_TIME { busy[r] += if w.still[i.to_u64()] > 0.0 { 1 } else { 1000000 } }
+    }
+    let slept = false
+    let last: Vec<u32> = Vec.filled(w.kind.len(), NONE)
+    for i in awake {
+        let k = i.to_u64()
+        if w.im[k] == 0.0 { continue }
+        let r = root(mut up, i).to_u64()
+        if busy[r] * 100 > size[r] { continue }
+        slept = true
+        w.asleep[k] = true
+        w.vel[k] = V0
+        w.spin[k] = V0
+        w.tight[k] = grow(w.pool.shape_box(w.shape[k], w.pos[k], w.m[k]), SPECULATE)
+        // Join the ring behind the island's root.
+        if last[r] == NONE { w.ring[k] = i } else {
+            w.ring[k] = w.ring[last[r].to_u64()]
+            w.ring[last[r].to_u64()] = i
+        }
+        last[r] = i
+    }
+    if !slept { return }
+    // Pairs with nobody awake are set aside with their contacts. The rest stay, and remember where theirs are.
+    let kept: Vec<u64> = []
+    let touch: Vec<u8> = []
+    let now: Vec<Narrow> = []
+    for i in 0..w.pairs.len() {
+        let key = w.pairs[i]
+        let (c, k) = (i / CHUNK, i % CHUNK)
+        let (lo, hi) = (w.now[c].first[k], w.now[c].first[k + 1])
+        if w.up(key >> 32) || w.up(key & 0xffffffff) {
+            if kept.len() % CHUNK == 0 { now.push(Narrow {}) }
+            let n = now.len() - 1
+            now[n].first.push(now[n].m.len().to_u32())
+            for z in lo..hi { now[n].m.push(w.now[c].m[z.to_u64()]) }
+            kept.push(key)
+            touch.push(w.touch[i])
+        } else {
+            w.rest.push(Rest { key, touch: w.touch[i], first: w.rest_m.len().to_u32(), count: hi - lo })
+            for z in lo..hi { w.rest_m.push(w.now[c].m[z.to_u64()]) }
+        }
+    }
+    for n in mut now { n.first.push(n.m.len().to_u32()) }
+    w.pairs = kept
+    w.touch = touch
+    w.now = now
+}
+fn root(mut up: Vec<u32>, x: u32) -> u32 {
+    let i = x
+    while up[i.to_u64()] != i {
+        up[i.to_u64()] = up[up[i.to_u64()].to_u64()]
+        i = up[i.to_u64()]
+    }
+    i
+}
+fn unite(mut up: Vec<u32>, a: u32, b: u32) {
+    let (x, y) = (root(mut up, a), root(mut up, b))
+    if x < y { up[y.to_u64()] = x } else { up[x.to_u64()] = y }
+}

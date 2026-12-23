@@ -1,0 +1,240 @@
+namespace phys
+
+fn floor_world() -> World {
+    let w = World.new()
+    let s = w.box(v3(100.0, 1.0, 100.0))
+    let _ = w.add(BodyDesc { shape: s, kind: .Static, pos: v3(0.0, -0.5, 0.0) })
+    w
+}
+fn run(mut w: World, ticks: u32) needs { std.tasks.Tasks } { for _t in 0..ticks { w.step() } }
+
+test "every shape comes to rest on the floor, on a mesh and on a height field, and sleeps" {
+    for ground in 0..3u32 {
+        let w = World.new()
+        let g = geo.Mesh { name: "ground" }
+        if ground == 1 {
+            for (x, z) in [(-20.0f32, -20.0f32), (-20.0, 20.0), (20.0, 20.0), (20.0, -20.0)] { let _ = g.add(v3(x, 0.0, z), UP, 0.0, 0.0) }
+            g.tri(0, 1, 2)
+            g.tri(0, 2, 3)
+        }
+        let s = if ground == 0 { w.box(v3(100.0, 1.0, 100.0)) } else if ground == 1 { w.mesh(g, []) } else { w.heights(geo.Heights.from_fn(33, 1.0) { _x, _z => 0.0 }) }
+        let _ = w.add(BodyDesc { shape: s, kind: .Static, pos: v3(0.0, if ground == 0 { -0.5 } else { 0.0 }, 0.0) })
+        let bx = w.box(v3(1.0, 1.0, 1.0))
+        let ball = w.sphere(0.5)
+        let gem = w.hull([v3(0.5, 0.0, 0.0), v3(-0.5, 0.0, 0.0), v3(0.0, 0.0, 0.5), v3(0.0, 0.0, -0.5), v3(0.0, 0.7, 0.0), v3(0.3, -0.5, 0.3), v3(-0.3, -0.5, 0.3), v3(0.3, -0.5, -0.3), v3(-0.3, -0.5, -0.3)]) ?? NONE
+        let bell = w.compound([Part { shape: ball, pos: v3(-0.8, 0.0, 0.0) }, Part { shape: ball, pos: v3(0.8, 0.0, 0.0) }, Part { shape: bx }])
+        let kinds = [bx, ball, w.capsule(0.3, 1.4), w.cylinder(0.5, 1.0), gem, bell]
+        let ids: Vec<u32> = []
+        for i in 0..kinds.len() { ids.push(w.add(BodyDesc { shape: kinds[i], pos: v3(i.to_f32() * 3.0 - 7.3, 1.5, 0.4), density: 800.0 })) }
+        provide { std.tasks.PoolTasks } { run(mut w, 500) }
+        for i in 0..ids.len() {
+            assert !w.is_awake(ids[i])
+            // Nothing sank in and nothing hovers.
+            let low = w.closest(v3(w.position(ids[i]).x, 0.0, w.position(ids[i]).z), 1.0, Filter { statics: false }) ?? geo.Hit { t: 9.0, pos: V0, nrm: V0 }
+            assert low.t.abs() < 0.02
+        }
+        assert (w.position(ids[0]).y - 0.5).abs() < 0.01 && (w.position(ids[1]).y - 0.5).abs() < 0.01 && (w.position(ids[3]).y - 0.5).abs() < 0.01
+    }
+}
+test "a tower of 20 boxes stands still" {
+    let w = floor_world()
+    let s = w.box(v3(1.0, 1.0, 1.0))
+    let ids = [w.add(BodyDesc { shape: s, pos: v3(0.0, 0.5 + i.to_f32(), 0.0) }) for i in 0..20u32]
+    provide { std.tasks.PoolTasks } { run(mut w, 600) }
+    for i in 0..20u64 {
+        let p = w.position(ids[i])
+        assert p.x.abs() < 0.02 && p.z.abs() < 0.02 && (p.y - 0.5 - i.to_f32()).abs() < 0.15
+        assert !w.is_awake(ids[i])
+    }
+}
+test "friction holds on a gentle slope and lets go on a steep one, and ice is slippery" {
+    for (angle, ground, holds_) in [(0.4f32, geo.ROCK, true), (0.8, geo.ROCK, false), (0.4, geo.ICE, false)] {
+        let w = World.new()
+        let m = geo.Mesh { name: "slope" }
+        for (x, z) in [(-40.0f32, -5.0f32), (-40.0, 5.0), (40.0, 5.0), (40.0, -5.0)] { let _ = m.add(v3(x, -x * angle.tan(), z), UP, 0.0, 0.0) }
+        m.tri(0, 1, 2)
+        m.tri(0, 2, 3)
+        let s = w.mesh(m, [ground.to_u8()])
+        let _ = w.add(BodyDesc { shape: s, kind: .Static })
+        let bx = w.box(v3(1.0, 0.5, 1.0))
+        let b = w.add(BodyDesc { shape: bx, pos: v3(angle.sin() * 0.26, angle.cos() * 0.26, 0.0), rot: math.Quat.from_rotation_z(-angle) })
+        provide { std.tasks.PoolTasks } { run(mut w, 120) }
+        let far = w.position(b).x
+        if holds_ { assert far < 0.2 } else { assert far > 2.0 }
+    }
+}
+test "nothing fast flies through a thin wall, a mesh or a height field" {
+    for wall in 0..3u32 {
+        let w = World.new()
+        let s = if wall == 0 { w.box(v3(0.05, 20.0, 20.0)) } else if wall == 1 {
+            let m = geo.Mesh { name: "wall" }
+            for (y, z) in [(-10.0f32, -10.0f32), (-10.0, 10.0), (10.0, 10.0), (10.0, -10.0)] { let _ = m.add(v3(0.0, y, z), v3(-1.0, 0.0, 0.0), 0.0, 0.0) }
+            m.tri(0, 1, 2)
+            m.tri(0, 2, 3)
+            w.mesh(m, [])
+        } else { w.heights(geo.Heights.from_fn(33, 1.0) { _x, _z => 0.0 }) }
+        let _ = w.add(BodyDesc { shape: s, kind: .Static })
+        let shapes = [w.sphere(0.05), w.box(v3(0.2, 0.1, 0.1)), w.capsule(0.04, 0.3), w.cylinder(0.05, 0.1)]
+        let ids: Vec<u32> = []
+        for i in 0..12u32 {
+            let speed = 80.0 + i.to_f32() * 35.0
+            let side = i.to_f32() * 0.7 - 4.0
+            ids.push(w.add(BodyDesc { shape: shapes[(i % 4).to_u64()], pos: if wall < 2 { v3(-5.0 - i.to_f32() * 0.13, 0.0, side) } else { v3(side, 5.0 + i.to_f32() * 0.13, 0.0) }, vel: if wall < 2 { v3(speed, 0.0, 0.0) } else { v3(0.0, -speed, 0.0) }, gravity: 0.0, spin: v3(3.0, 7.0, 1.0) }))
+        }
+        provide { std.tasks.PoolTasks } { run(mut w, 60) }
+        for i in ids { assert if wall < 2 { w.position(i).x < 0.0 } else { w.position(i).y > 0.0 } }
+    }
+}
+test "a bullet stops at a thin moving board" {
+    let w = World.new()
+    let board = w.box(v3(0.04, 2.0, 2.0))
+    let b = w.add(BodyDesc { shape: board, gravity: 0.0, density: 7800.0 })
+    let s = w.sphere(0.03)
+    let shot = w.add(BodyDesc { shape: s, pos: v3(-6.0, 0.0, 0.0), vel: v3(300.0, 0.0, 0.0), gravity: 0.0, bullet: true })
+    provide { std.tasks.PoolTasks } { run(mut w, 30) }
+    assert w.position(shot).x < w.position(b).x && w.velocity(b).x > 0.0
+}
+test "a ball bounces to the height its restitution says, and momentum is kept" {
+    let w = floor_world()
+    let s = w.sphere(0.25)
+    let b = w.add(BodyDesc { shape: s, pos: v3(0.0, 2.25, 0.0), restitution: 0.8, damping: 0.0 })
+    let (top, hit) = (0.0f32, false)
+    provide { std.tasks.PoolTasks } {
+        for _t in 0..100 {
+            w.step()
+            if w.velocity(b).y > 0.0 { hit = true }
+            if hit { top = fmax(top, w.position(b).y - 0.25) }
+        }
+    }
+    assert (top - 1.28).abs() < 0.12
+    let v = World.new()
+    let (p, q) = (v.add(BodyDesc { shape: v.sphere(0.5), pos: v3(-2.0, 0.0, 0.0), vel: v3(4.0, 0.0, 0.0), mass: 3.0, gravity: 0.0, damping: 0.0, restitution: 0.5 }), v.add(BodyDesc { shape: v.sphere(0.5), mass: 1.0, gravity: 0.0, damping: 0.0 }))
+    provide { std.tasks.PoolTasks } { run(mut v, 90) }
+    assert (v.velocity(p).x * 3.0 + v.velocity(q).x - 12.0).abs() < 0.01 && v.velocity(q).x > v.velocity(p).x
+}
+test "events come once on entering, every tick while touching and once on leaving" {
+    let w = World.new()
+    let zone = w.box(v3(2.0, 2.0, 2.0))
+    let t = w.add(BodyDesc { shape: zone, kind: .Static, trigger: true })
+    let s = w.sphere(0.2)
+    let b = w.add(BodyDesc { shape: s, pos: v3(-3.0, 0.0, 0.0), vel: v3(6.0, 0.0, 0.0), gravity: 0.0, damping: 0.0 })
+    let (enter, stay, exit) = (0u32, 0u32, 0u32)
+    provide { std.tasks.PoolTasks } {
+        for _t in 0..90 {
+            w.step()
+            for e in w.events {
+                assert e.trigger && ((e.a == t && e.b == b) || (e.a == b && e.b == t))
+                match e.phase { .Enter => enter += 1, .Stay => stay += 1, .Exit => exit += 1 }
+            }
+        }
+    }
+    assert enter == 1 && exit == 1 && stay > 18 && stay < 28
+    assert (w.velocity(b).x - 6.0).abs() < 1.0e-4
+}
+test "removing or carrying off a body ends its touch, and a hit tells its strength" {
+    let w = floor_world()
+    let s = w.box(v3(1.0, 1.0, 1.0))
+    let b = w.add(BodyDesc { shape: s, pos: v3(0.0, 1.0, 0.0), mass: 10.0, events: true })
+    let (most, out) = (0.0f32, 0u32)
+    provide { std.tasks.PoolTasks } {
+        for t in 0..60 {
+            if t == 50 { w.teleport(b, v3(0.0, 9.0, 0.0), QI) }
+            w.step()
+            for e in w.events {
+                most = fmax(most, e.impulse)
+                if e.phase is .Exit { out += 1 }
+            }
+        }
+    }
+    // It fell half a metre: 10 kg at 3.1 m/s.
+    assert out == 1 && most > 24.0 && most < 45.0
+}
+test "layers and masks decide who meets" {
+    let w = floor_world()
+    let s = w.box(v3(1.0, 1.0, 1.0))
+    let shelf = w.add(BodyDesc { shape: s, kind: .Static, pos: v3(0.0, 2.0, 0.0), layer: 4 })
+    let (a, b) = (w.add(BodyDesc { shape: s, pos: v3(0.0, 4.0, 0.0) }), w.add(BodyDesc { shape: s, pos: v3(0.0, 6.0, 0.0), mask: 3 }))
+    provide { std.tasks.PoolTasks } { run(mut w, 180) }
+    assert (w.position(a).y - 3.0).abs() < 0.02 && w.position(b).y < 5.0
+    w.set_layer(a, 1, 3)
+    provide { std.tasks.PoolTasks } { run(mut w, 120) }
+    assert w.position(a).y < 2.0 && w.alive(shelf)
+}
+test "a moving platform carries a box, and a lift wakes what sleeps on it" {
+    let w = World.new()
+    let deck = w.box(v3(4.0, 0.4, 4.0))
+    let lift = w.add(BodyDesc { shape: deck, kind: .Kinematic })
+    let s = w.box(v3(1.0, 1.0, 1.0))
+    let b = w.add(BodyDesc { shape: s, pos: v3(0.5, 0.7, 0.0) })
+    provide { std.tasks.PoolTasks } { run(mut w, 120) }
+    assert !w.is_awake(b)
+    provide { std.tasks.PoolTasks } {
+        for t in 0..180u32 {
+            let s = (t + 1).to_f32() / 180.0
+            let x = s * s * (3.0 - 2.0 * s)
+            w.move_to(lift, v3(4.0 * x, x, 0.0), math.Quat.from_rotation_y(x * 0.3))
+            w.step()
+        }
+    }
+    assert w.position(lift).sub(v3(4.0, 1.0, 0.0)).length() < 0.001
+    let p = w.to_local(lift, w.position(b))
+    assert (p.x - 0.5).abs() < 0.1 && p.z.abs() < 0.1 && (p.y - 0.7).abs() < 0.02
+}
+test "forces, impulses and blasts move bodies as Newton says" {
+    let w = World.new()
+    w.gravity = V0
+    let s = w.box(v3(1.0, 1.0, 1.0))
+    let d = BodyDesc { shape: s, mass: 2.0, damping: 0.0, spin_damping: 0.0 }
+    let (a, b, c) = (w.add(d), w.add(BodyDesc { pos: v3(10.0, 0.0, 0.0), ..d }), w.add(BodyDesc { pos: v3(20.0, 0.0, 0.0), ..d }))
+    w.kick_at(b, v3(0.0, 0.0, 4.0), v3(10.5, 0.0, 0.0))
+    provide { std.tasks.PoolTasks } {
+        for _t in 0..60 {
+            w.push(a, v3(6.0, 0.0, 0.0))
+            w.step()
+        }
+    }
+    assert (w.velocity(a).x - 3.0).abs() < 0.001
+    // Inertia of a 2 kg unit cube: 1/3.
+    assert (w.velocity(b).z - 2.0).abs() < 0.001 && (w.spin_of(b).y + 6.0).abs() < 0.01
+    w.blast(v3(20.0, -2.0, 0.0), 5.0, 100.0)
+    assert w.velocity(c).y > 1.0 && w.velocity(a).y == 0.0
+}
+test "a body asleep wakes when hit and when its support goes" {
+    let w = floor_world()
+    let s = w.box(v3(1.0, 1.0, 1.0))
+    let (a, b) = (w.add(BodyDesc { shape: s, pos: v3(0.0, 0.5, 0.0) }), w.add(BodyDesc { shape: s, pos: v3(0.0, 1.5, 0.0) }))
+    provide { std.tasks.PoolTasks } { run(mut w, 120) }
+    assert !w.is_awake(a) && !w.is_awake(b)
+    w.remove(a)
+    provide { std.tasks.PoolTasks } { run(mut w, 60) }
+    assert (w.position(b).y - 0.5).abs() < 0.02
+    provide { std.tasks.PoolTasks } { run(mut w, 60) }
+    assert !w.is_awake(b)
+    let ball = w.sphere(0.3)
+    let _ = w.add(BodyDesc { shape: ball, pos: v3(-3.0, 0.5, 0.0), vel: v3(12.0, 0.0, 0.0) })
+    provide { std.tasks.PoolTasks } { run(mut w, 20) }
+    assert w.position(b).x > 0.01
+}
+test "a restored world goes on bit for bit, and threads change nothing" {
+    let w = floor_world()
+    let shapes = [w.box(v3(0.8, 0.8, 0.8)), w.sphere(0.4), w.capsule(0.3, 1.2), w.cylinder(0.4, 0.8)]
+    let first = NONE
+    for i in 0..400u32 {
+        let f = i.to_f32()
+        let b = w.add(BodyDesc { shape: shapes[(i % 4).to_u64()], pos: v3((f * 1.7).sin() * 3.0, 1.0 + f * 0.12, (f * 2.3).cos() * 3.0), rot: qunit(math.Quat { x: f.sin(), y: f.cos(), z: 0.3, w: 0.5 }) })
+        if i % 10 == 1 { let _ = w.ball_joint(first, b, w.position(b)) }
+        first = b
+    }
+    provide { std.tasks.PoolTasks } { run(mut w, 90) }
+    let saved = w.snapshot()
+    let start = w.hash()
+    let v = World.new()
+    let _ = v.box(v3(100.0, 1.0, 100.0))
+    let _s = [v.box(v3(0.8, 0.8, 0.8)), v.sphere(0.4), v.capsule(0.3, 1.2), v.cylinder(0.4, 0.8)]
+    assert v.restore(saved) == "" && v.hash() == start
+    provide { std.tasks.PoolTasks } { run(mut w, 60) }
+    provide { std.tasks.Tasks.Deterministic } { run(mut v, 60) }
+    assert v.hash() == w.hash() && w.hash() != start
+    // A torn tape is refused.
+    assert w.restore(saved[0..saved.len() / 2]) != ""
+}

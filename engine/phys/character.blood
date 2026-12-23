@@ -1,0 +1,305 @@
+namespace phys
+
+/// The size and strength of a walking capsule.
+@derive(Copy) pub struct CharacterDesc {
+    /// Where the feet are.
+    pub pos: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    pub radius: f32 = 0.35
+    /// Whole height, standing and crouched.
+    pub height: f32 = 1.8
+    pub crouch_height: f32 = 1.1
+    /// The highest step it walks up, and how far down it keeps its feet on the ground.
+    pub step: f32 = 0.35
+    /// The steepest ground it stands on, in radians.
+    pub max_slope: f32 = 0.85
+    /// Metres.
+    pub jump_height: f32 = 1.1
+    /// How fast it reaches the wanted speed, in m/s², on good ground and in the air.
+    pub accel: f32 = 45.0
+    pub air_accel: f32 = 10.0
+    /// Kilograms it presses on what it stands on.
+    pub mass: f32 = 80.0
+    /// Newtons it pushes things aside with.
+    pub push: f32 = 500.0
+    pub gravity: f32 = 1.0
+    pub layer: u32 = 1
+    pub mask: u32 = 0xffffffff
+    pub user: u32 = 0
+}
+/// What the player wants in one tick.
+@derive(Copy) pub struct Walk {
+    /// Metres per second over the ground. `y` is not used.
+    pub go: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    /// True in the tick the button goes down. A press just before landing or just after a ledge still counts.
+    pub jump: bool = false
+    pub crouch: bool = false
+}
+/// A capsule that walks: steps, slopes, ledges, lifts, crates. A plain value: to roll back, copy it beside `World.snapshot`.
+@derive(Copy) pub struct Character {
+    pub d: CharacterDesc
+    /// Its kinematic body. Other bodies bounce off it.
+    pub body: u32
+    /// The feet, where they will be after the next `World.step`.
+    pub pos: math.Vec3
+    /// Own speed, without that of what it stands on.
+    pub vel: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    /// Speed of the thing it stands on or last left.
+    pub carry: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    /// How far the ground turned it this tick, in radians about y. Add it to the facing.
+    pub turned: f32 = 0.0
+    pub grounded: bool = false
+    /// Body, surface normal and surface kind under the feet, while grounded.
+    pub ground: u32 = 0xffffffff
+    pub ground_nrm: math.Vec3 = math.Vec3 { x: 0.0, y: 1.0, z: 0.0 }
+    pub ground_kind: u32 = 0
+    pub crouching: bool = false
+    /// Speed of the landing in the tick it lands, else 0.
+    pub landed: f32 = 0.0
+    /// Caught between solid things that leave no room.
+    pub crushed: bool = false
+    /// Seconds since it stood, and since jump was pressed.
+    air: f32 = 0.0
+    asked: f32 = 1.0
+}
+/// Kept free around a character.
+const SKIN: f32 = 0.015
+/// Seconds a jump may come late or early.
+const GRACE: f32 = 0.1
+
+/// Puts a character into the world.
+pub fn World.character(mut w: World, d: CharacterDesc) -> Character {
+    let shape = w.capsule(d.radius, d.height)
+    let body = w.add(BodyDesc { shape, kind: .Kinematic, pos: d.pos.add(v3(0.0, d.height * 0.5, 0.0)), layer: d.layer, mask: d.mask, friction: 0.3, upright: true, user: d.user })
+    Character { d, body, pos: d.pos }
+}
+/// Puts it somewhere else at once, standing still.
+pub fn Character.teleport(mut c: Character, mut w: World, pos: math.Vec3) {
+    c.pos = pos
+    c.vel = V0
+    c.carry = V0
+    c.grounded = false
+    w.teleport(c.body, c.middle(), QI)
+}
+fn Character.tall(c: Character) -> f32 { if c.crouching { c.d.crouch_height } else { c.d.height } }
+fn Character.middle(c: Character) -> math.Vec3 { c.pos.add(v3(0.0, c.tall() * 0.5, 0.0)) }
+fn Character.filter(c: Character) -> Filter { Filter { mask: c.d.mask, skip: c.body } }
+/// Moves the capsule against the world as it stands. `but`: a body that does not count.
+fn Character.cast(c: Character, w: World, dir: math.Vec3, max: f32, but: u32) -> Option<geo.Hit> {
+    let layer = c.d.layer
+    w.sweep_if(Convex.capsule(c.d.radius, c.tall()), c.middle(), QI, dir, max, c.filter()) { id => id != but && w.mask[id.to_u64()] & layer != 0 }
+}
+/// Goes as far as it can along `d`, and says whether nothing was in the way.
+fn Character.go(mut c: Character, w: World, d: math.Vec3, but: u32) -> bool {
+    let l = d.length()
+    if l < 1.0e-6 { return true }
+    let dir = d.scale(1.0 / l)
+    let (far, free) = match c.cast(w, dir, l + 2.0 * SKIN, but) {
+        .Some(h) => {
+            let t = h.t - SKIN / fmax(-h.nrm.dot(dir), 0.2)
+            (clamp(t, 0.0, l), t >= l)
+        }
+        .None => (l, true)
+    }
+    c.pos = mad(c.pos, dir, far)
+    free
+}
+
+/// One tick. Call it after moving the platforms and before `World.step`.
+pub fn Character.step(mut c: Character, mut w: World, k: Walk) {
+    let d = c.d
+    let steep = d.max_slope.cos()
+    c.landed = 0.0
+    c.turned = 0.0
+    c.asked = if k.jump { 0.0 } else { fmin(c.asked + TICK, 1.0) }
+    c.pose(mut w, k.crouch)
+    c.make_room(w)
+
+    // Speed over the ground. Slippery ground gives less of a foothold.
+    let hold = if c.grounded { clamp(w.friction[c.ground.to_u64()] * grip_of(w, c.ground_kind) * 2.5, 0.03, 1.0) * d.accel } else { d.air_accel }
+    let want = v3(k.go.x, 0.0, k.go.z)
+    let flat = v3(c.vel.x, 0.0, c.vel.z)
+    let miss = want.sub(flat)
+    let gain = hold * TICK
+    if miss.length() > gain { flat = flat.add(unit(miss).scale(gain)) } else if c.grounded || want.dot(want) > 0.0 { flat = want }
+    c.vel = v3(flat.x, c.vel.y, flat.z)
+
+    if c.asked <= GRACE && (c.grounded || c.air < GRACE) && !c.crouching {
+        c.vel = v3(flat.x + c.carry.x, (2.0 * d.jump_height * d.gravity * w.gravity.length()).sqrt() + fmax(c.carry.y, 0.0), flat.z + c.carry.z)
+        c.carry = V0
+        c.grounded = false
+        c.asked = 1.0
+        c.air = GRACE
+    }
+    if c.grounded { c.walk(mut w, flat, steep) } else { c.fly(mut w, steep) }
+    if c.grounded { c.ride(mut w) }
+    w.move_to(c.body, c.middle(), QI)
+}
+fn grip_of(w: World, kind: u32) -> f32 { if kind.to_u64() < w.grip.len() { w.grip[kind.to_u64()] } else { 1.0 } }
+
+/// Crouches at once; stands up when there is room.
+fn Character.pose(mut c: Character, mut w: World, down: bool) {
+    if down == c.crouching { return }
+    if !down {
+        let tall = Convex.capsule(c.d.radius, c.d.height)
+        for h in w.touches(tall, c.pos.add(v3(0.0, c.d.height * 0.5 + SKIN, 0.0)), math.Mat3.IDENTITY, 0.0, c.filter()) { if h.nrm.y < 0.5 { return } }
+    }
+    c.crouching = down
+    let shape = w.capsule(c.d.radius, c.tall())
+    w.set_shape(c.body, shape)
+    w.teleport(c.body, c.middle(), QI)
+}
+/// Steps out of solid things that moved into it. The solver pushes dynamic bodies away instead, but for those it stands on.
+fn Character.make_room(mut c: Character, w: World) {
+    let body = Convex.capsule(c.d.radius, c.tall())
+    let deep: f32 = 0.0
+    for _i in 0..4 {
+        let (out, n) = (0.0f32, V0)
+        for h in w.touches(body, c.middle(), math.Mat3.IDENTITY, 0.0, c.filter()) {
+            let i = h.id.to_u64()
+            if (w.im[i] > 0.0 && h.nrm.y < 0.7) || w.mask[i] & c.d.layer == 0 { continue }
+            if -h.t > out {
+                out = -h.t
+                n = h.nrm
+            }
+        }
+        deep = out
+        if out < 0.0005 { break }
+        c.pos = mad(c.pos, n, out + 0.5 * SKIN)
+    }
+    c.crushed = deep > 0.05
+}
+
+/// Whether a surface carries the character, and its true normal. On an edge no higher than a step above `base` the flat ground
+/// behind it counts.
+fn Character.footing(c: Character, w: World, h: geo.Hit, base: f32, steep: f32) -> Option<math.Vec3> {
+    if h.nrm.y >= steep { return .Some(h.nrm) }
+    if h.nrm.y < 0.02 || h.pos.y - base > c.d.step + SKIN { return .None }
+    let from = h.pos.add(unit(v3(-h.nrm.x, 0.0, -h.nrm.z)).scale(0.02)).add(v3(0.0, 0.05, 0.0))
+    match w.ray(from, v3(0.0, -1.0, 0.0), 0.09, c.filter()) {
+        .Some(g) => if g.nrm.y >= steep && g.t > 0.0 { .Some(g.nrm) } else { .None }
+        .None => .None
+    }
+}
+/// Slides along whatever is in the way for one tick's worth of `move_`. Returns whether something steep stopped it.
+fn Character.slide(mut c: Character, mut w: World, move_: math.Vec3, steep: f32, shove: bool) -> bool {
+    let rest = move_
+    let walls: Vec<math.Vec3> = []
+    let stopped = false
+    for _i in 0..5 {
+        let l = rest.length()
+        if l < 1.0e-5 { break }
+        let dir = rest.scale(1.0 / l)
+        let .Some(h) = c.cast(w, dir, l + 2.0 * SKIN, NONE) else {
+            c.pos = c.pos.add(rest)
+            break
+        }
+        let far = clamp(h.t - SKIN / fmax(-h.nrm.dot(dir), 0.2), 0.0, l)
+        c.pos = mad(c.pos, dir, far)
+        rest = dir.scale(l - far)
+        if shove { c.shove(mut w, h, dir) }
+        let n = h.nrm
+        // To someone on foot, a slope too steep to stand on is a wall.
+        if c.grounded && n.y.abs() < steep { n = unit_or(v3(n.x, 0.0, n.z), n) }
+        if n.y < steep { stopped = true }
+        walls.push(n)
+        rest = along(rest, walls)
+        c.vel = along(c.vel, walls)
+    }
+    stopped
+}
+/// The part of `v` that goes into none of the walls.
+fn along(v: math.Vec3, walls: [math.Vec3]) -> math.Vec3 {
+    for i in 0..walls.len() {
+        if v.dot(walls[i]) >= 0.0 { continue }
+        let u = mad(v, walls[i], -v.dot(walls[i]))
+        for j in 0..walls.len() {
+            if j == i || u.dot(walls[j]) >= -1.0e-5 { continue }
+            // Into a corner: only along the line where both walls meet.
+            let e = unit_or(walls[i].cross(walls[j]), V0)
+            u = e.scale(v.dot(e))
+            for q in 0..walls.len() { if u.dot(walls[q]) < -1.0e-5 { return V0 } }
+            return u
+        }
+        return u
+    }
+    v
+}
+/// Pushes a loose thing in the way, up to its strength and up to its own speed.
+fn Character.shove(c: Character, mut w: World, h: geo.Hit, dir: math.Vec3) {
+    let i = h.id.to_u64()
+    if w.im[i] == 0.0 || h.nrm.y > 0.7 { return }
+    let n = unit_or(v3(-h.nrm.x, 0.0, -h.nrm.z), dir)
+    let lack = fmax(c.vel.dot(n), 0.0) - w.velocity_at(h.id, h.pos).dot(n)
+    if lack <= 0.0 { return }
+    w.kick_at(h.id, n.scale(fmin(c.d.push * TICK, lack / w.im[i])), v3(h.pos.x, 0.5 * (h.pos.y + w.pos[i].y), h.pos.z))
+}
+/// A tick on the ground: along the slope, up steps, and down again onto what is under the feet.
+fn Character.walk(mut c: Character, mut w: World, flat: math.Vec3, steep: f32) {
+    c.vel = flat
+    let n = c.ground_nrm
+    // The same speed over the map uphill and downhill.
+    let move_ = v3(flat.x, -(flat.x * n.x + flat.z * n.z) / fmax(n.y, 0.2), flat.z).scale(TICK)
+    let from = c
+    let hit = c.slide(mut w, move_, steep, true)
+    if hit && flat.dot(flat) > 0.0 {
+        // Up, over and down: worth it only when that gets farther and ends on good ground.
+        let up = from
+        let _ = up.go(w, v3(0.0, c.d.step + SKIN, 0.0), NONE)
+        let rise = up.pos.y - from.pos.y
+        if rise > 2.0 * SKIN {
+            let _ = up.slide(mut w, v3(move_.x, 0.0, move_.z), steep, false)
+            let ahead = unit(flat)
+            if up.pos.sub(c.pos).dot(ahead) > 0.002 && up.settle(w, rise + 2.0 * SKIN, from.pos.y, steep) { c = up }
+        }
+    }
+    if !c.settle(w, c.d.step + 2.0 * SKIN, c.pos.y, steep) {
+        // Off a ledge: it keeps the speed of the ground.
+        c.grounded = false
+        c.vel = c.vel.add(c.carry)
+        c.air = 0.0
+    }
+}
+/// Feet down onto ground at most `down` below, stepping from height `base`.
+fn Character.settle(mut c: Character, w: World, down: f32, base: f32, steep: f32) -> bool {
+    let .Some(h) = c.cast(w, v3(0.0, -1.0, 0.0), down + SKIN, NONE) else { return false }
+    let far = clamp(h.t - SKIN, 0.0, down)
+    c.pos = v3(c.pos.x, c.pos.y - far, c.pos.z)
+    let .Some(n) = c.footing(w, h, base, steep) else {
+        c.pos = v3(c.pos.x, c.pos.y + far, c.pos.z)
+        return false
+    }
+    c.grounded = true
+    c.air = 0.0
+    c.ground = h.id
+    c.ground_nrm = n
+    c.ground_kind = h.ground
+    true
+}
+fn Character.fly(mut c: Character, mut w: World, steep: f32) {
+    c.air = fmin(c.air + TICK, 10.0)
+    c.vel = mad(c.vel, w.gravity, TICK * c.d.gravity)
+    let fall = -c.vel.y
+    let _ = c.slide(mut w, c.vel.scale(TICK), steep, true)
+    if fall <= 0.0 { return }
+    if c.settle(w, 2.0 * SKIN, c.pos.y, steep) {
+        c.landed = fall
+        c.carry = w.velocity_at(c.ground, c.pos)
+        c.vel = v3(c.vel.x - c.carry.x, 0.0, c.vel.z - c.carry.z)
+        if w.im[c.ground.to_u64()] > 0.0 { w.kick_at(c.ground, v3(0.0, -fmin(fall, 10.0) * fmin(c.d.mass, 1.0 / w.im[c.ground.to_u64()]), 0.0), c.pos) }
+    }
+}
+/// Goes along with the ground, and weighs on it.
+fn Character.ride(mut c: Character, mut w: World) {
+    let i = c.ground.to_u64()
+    if w.kind[i] < K_KINEMATIC {
+        c.carry = V0
+        return
+    }
+    let arm = c.pos.sub(w.pos[i])
+    let next = w.pos[i].add(w.vel[i].scale(TICK)).add(qv(turn(QI, w.spin[i].scale(TICK)), arm))
+    let shift = next.sub(c.pos)
+    c.carry = shift.scale(60.0)
+    c.turned = w.spin[i].y * TICK
+    if w.im[i] > 0.0 { w.push_at(c.ground, w.gravity.scale(c.d.mass), c.pos) }
+    let _ = c.go(w, shift, c.ground)
+}

@@ -1,0 +1,483 @@
+namespace phys
+
+/// Which bodies a cast sees.
+@derive(Copy) pub struct Filter {
+    /// Groups it can hit.
+    pub mask: u32 = 0xffffffff
+    /// One body it goes through, such as the one that asks.
+    pub skip: u32 = 0xffffffff
+    pub statics: bool = true
+    /// Dynamic and kinematic bodies.
+    pub movers: bool = true
+    pub triggers: bool = false
+}
+
+pub fn Convex.ball(r: f32) -> Convex { phys.ball(r) }
+/// `size` is the full size.
+pub fn Convex.box(size: math.Vec3) -> Convex { Convex { core: Core.Box, h: size.scale(0.5) } }
+/// `height` counts both caps.
+pub fn Convex.capsule(r: f32, height: f32) -> Convex { phys.capsule(r, fmax(height * 0.5 - r, 0.0)) }
+pub fn Convex.cylinder(r: f32, height: f32) -> Convex { phys.cylinder(r, height * 0.5) }
+/// The first piece of a shape made with `World.hull`, `World.box` and so on, for casting it.
+pub fn World.convex(w: World, shape: u32) -> Option<Convex> {
+    let s = w.pool.shapes[shape.to_u64()]
+    if s.pieces.len() == 0 { return .None }
+    .Some(s.pieces[0].c)
+}
+
+fn World.seen(w: World, i: u64, f: Filter) -> bool {
+    if w.shape[i] == NONE || i.to_u32() == f.skip || w.layer[i] & f.mask == 0 { return false }
+    if w.flags[i] & TRIGGER != 0 && !f.triggers { return false }
+    if w.kind[i] == K_STATIC { f.statics } else { w.kind[i] != K_FREE && f.movers }
+}
+
+/// The nearest thing a ray meets within `max` metres. `dir` must be a unit vector.
+///
+/// Bodies added, removed or teleported since the last step are seen after `World.refresh` or the next step.
+pub fn World.ray(w: World, from: math.Vec3, dir: math.Vec3, max: f32, f: Filter) -> Option<geo.Hit> { w.ray_if(from, dir, max, f) { _id => true } }
+/// Like `ray`, and skips every body for which `keep(id)` is false.
+pub fn World.ray_if(w: World, from: math.Vec3, dir: math.Vec3, max: f32, f: Filter, keep: |u32| -> bool) -> Option<geo.Hit> {
+    let best: Option<geo.Hit> = .None
+    let far = w.statics.ray(from, dir, V0, max) { id, far =>
+        if !w.seen(id.to_u64(), f) || !keep(id) { far } else {
+            match w.ray_body(from, dir, far, id.to_u64()) {
+                .Some(h) => {
+                    best = .Some(h)
+                    h.t
+                }
+                .None => far
+            }
+        }
+    }
+    let _ = w.movers.ray(from, dir, V0, far) { id, far =>
+        if !w.seen(id.to_u64(), f) || !keep(id) { far } else {
+            match w.ray_body(from, dir, far, id.to_u64()) {
+                .Some(h) => {
+                    best = .Some(h)
+                    h.t
+                }
+                .None => far
+            }
+        }
+    }
+    best
+}
+/// The first hit on every body along the ray, nearest first.
+pub fn World.ray_all(w: World, from: math.Vec3, dir: math.Vec3, max: f32, f: Filter) -> Vec<geo.Hit> {
+    let out: Vec<geo.Hit> = []
+    for t in [0u32, 1] {
+        let tree = if t == 0 { w.statics } else { w.movers }
+        let _ = tree.ray(from, dir, V0, max) { id, far =>
+            if w.seen(id.to_u64(), f) { match w.ray_body(from, dir, max, id.to_u64()) { .Some(h) => out.push(h), .None => {} } }
+            far
+        }
+    }
+    in_order(mut out)
+    out
+}
+fn in_order(mut v: Vec<geo.Hit>) { v.sort_by { a, b => if a.t < b.t { Ordering.Less } else if a.t > b.t { Ordering.Greater } else { a.id.cmp(b.id) } } }
+
+/// The nearest thing a convex shape touches when moved from `pos` along unit `dir`, without turning. `t` is 0 when it starts in contact.
+pub fn World.sweep(w: World, c: Convex, pos: math.Vec3, rot: math.Quat, dir: math.Vec3, max: f32, f: Filter) -> Option<geo.Hit> { w.sweep_if(c, pos, rot, dir, max, f) { _id => true } }
+/// Like `sweep`, and skips every body for which `keep(id)` is false.
+pub fn World.sweep_if(w: World, c: Convex, pos: math.Vec3, rot: math.Quat, dir: math.Vec3, max: f32, f: Filter, keep: |u32| -> bool) -> Option<geo.Hit> {
+    let r = mat(qunit(rot))
+    let b = w.pool.convex_box(c, V0, r)
+    let (mid, half) = (pos.add(b.lo.add(b.hi).scale(0.5)), b.hi.sub(b.lo).scale(0.5))
+    let best: Option<geo.Hit> = .None
+    let far = w.statics.ray(mid, dir, half, max) { id, far =>
+        if !w.seen(id.to_u64(), f) || !keep(id) { far } else {
+            match w.sweep_body(c, pos, r, dir, far, id.to_u64()) {
+                .Some(h) => if h.t < far || best is .None {
+                    best = .Some(h)
+                    h.t
+                } else { far }
+                .None => far
+            }
+        }
+    }
+    let _ = w.movers.ray(mid, dir, half, far) { id, far =>
+        if !w.seen(id.to_u64(), f) || !keep(id) { far } else {
+            match w.sweep_body(c, pos, r, dir, far, id.to_u64()) {
+                .Some(h) => if h.t < far || best is .None {
+                    best = .Some(h)
+                    h.t
+                } else { far }
+                .None => far
+            }
+        }
+    }
+    best
+}
+/// The first touch of every body on the way, nearest first.
+pub fn World.sweep_all(w: World, c: Convex, pos: math.Vec3, rot: math.Quat, dir: math.Vec3, max: f32, f: Filter) -> Vec<geo.Hit> {
+    let r = mat(qunit(rot))
+    let b = w.pool.convex_box(c, V0, r)
+    let (mid, half) = (pos.add(b.lo.add(b.hi).scale(0.5)), b.hi.sub(b.lo).scale(0.5))
+    let out: Vec<geo.Hit> = []
+    for t in [0u32, 1] {
+        let tree = if t == 0 { w.statics } else { w.movers }
+        let _ = tree.ray(mid, dir, half, max) { id, far =>
+            if w.seen(id.to_u64(), f) { match w.sweep_body(c, pos, r, dir, max, id.to_u64()) { .Some(h) => out.push(h), .None => {} } }
+            far
+        }
+    }
+    in_order(mut out)
+    out
+}
+/// Ids of all bodies a convex shape overlaps, in order.
+pub fn World.overlap(w: World, c: Convex, pos: math.Vec3, rot: math.Quat, f: Filter) -> Vec<u32> {
+    let out: Vec<u32> = []
+    for h in w.touches(c, pos, mat(qunit(rot)), 0.0, f) { if !out.contains(h.id) { out.push(h.id) } }
+    out.sort()
+    out
+}
+/// The nearest surface point within `max` metres of `p`. `t` is the distance, below 0 inside a solid.
+pub fn World.closest(w: World, p: math.Vec3, max: f32, f: Filter) -> Option<geo.Hit> {
+    let best: Option<geo.Hit> = .None
+    let t = max
+    for h in w.touches(ball(0.0), p, math.Mat3.IDENTITY, max, f) {
+        if h.t <= t {
+            t = h.t
+            best = .Some(h)
+        }
+    }
+    best
+}
+/// Everything within `margin` of a shape: `t` is the gap, `nrm` points at the shape. Several per body when it is a mesh or compound.
+fn World.touches(w: World, c: Convex, pos: math.Vec3, r: math.Mat3, margin: f32, f: Filter) -> Vec<geo.Hit> {
+    let q = grow(w.pool.convex_box(c, pos, r), margin)
+    let ids: Vec<u32> = []
+    w.statics.find(q, mut ids)
+    w.movers.find(q, mut ids)
+    ids.sort()
+    let out: Vec<geo.Hit> = []
+    let cands: Vec<Cand> = []
+    let tris: Vec<u32> = []
+    for id in ids {
+        let i = id.to_u64()
+        if !w.seen(i, f) { continue }
+        let s = w.pool.shapes[w.shape[i].to_u64()]
+        let (m, t) = (tmm(r, w.m[i]), tmv(r, w.pos[i].sub(pos)))
+        cands.clear()
+        match s.kind {
+            .Convex | .Compound => for k in s.pieces {
+                let g = near(w.pool, c, k.c, if k.square { m } else { mm(m, k.m) }, t.add(mv(m, k.pos)), margin, true)
+                if g.dist <= margin { cands.push(one_point(g.n, g.pb, g.dist)) }
+            }
+            .Mesh => {
+                let e = w.pool.meshes[s.at.to_u64()]
+                tris.clear()
+                e.tree.find(grow(w.pool.convex_box(c, tmv(m, t).neg(), tmm(m, math.Mat3.IDENTITY)), margin), mut tris)
+                tris.sort()
+                for z in tris { touch_tri(w.pool, c, e.tri(z).t, m, t, e.sharp[z.to_u64()], false, margin, if e.ground.len() > 0 { e.ground[z.to_u64()].to_u32() } else { 255 }, mut cands) }
+            }
+            .Heights => {
+                let g = w.pool.fields[s.at.to_u64()]
+                let b = grow(w.pool.convex_box(c, tmv(m, t).neg(), tmm(m, math.Mat3.IDENTITY)), margin)
+                let (i0, j0, i1, j1) = field_cells(g, b)
+                for y in j0..j1 { for x in i0..i1 { for h in 0..2u32 {
+                    let (z, sharp) = field_tri(g, x, y, h)
+                    touch_tri(w.pool, c, z.t, m, t, sharp, true, margin, g.kind(z.t[0].x, z.t[0].z), mut cands)
+                } } }
+            }
+        }
+        for k in cands { out.push(geo.Hit { t: k.s[0], pos: pos.add(mv(r, k.p[0])), nrm: mv(r, k.n).neg(), id, ground: if k.ground == 255 { w.surface[i] } else { k.ground } }) }
+    }
+    out
+}
+fn touch_tri(p: Pool, c: Convex, t0: [math.Vec3; 3], m: math.Mat3, t: math.Vec3, sharp: u8, solid: bool, margin: f32, ground: u32, mut out: Vec<Cand>) {
+    let t1 = [mv(m, t0[0]).add(t), mv(m, t0[1]).add(t), mv(m, t0[2]).add(t)]
+    let n = unit(t1[1].sub(t1[0]).cross(t1[2].sub(t1[0])))
+    let h = n.dot(t1[0].neg())
+    if h < 0.0 && !solid { return }
+    let g = near(p, c, triangle(t1[0], t1[1], t1[2]), math.Mat3.IDENTITY, V0, margin, true)
+    if g.dist > margin { return }
+    let bits = on_triangle(g.pb, t1).1
+    let e = one_point(g.n, g.pb, g.dist)
+    if g.n.dot(n) > -0.999 && bits & sharp == 0 {
+        // Pushed out through an inner edge: leave through the face instead.
+        if g.dist > 0.0 && g.n.dot(n) > -0.7 { return }
+        e.n = n.neg()
+        e.s[0] = support(p, c, n.neg()).dot(n) - n.dot(t1[0]) - c.r
+        if e.s[0] > margin { return }
+    }
+    e.ground = ground
+    out.push(e)
+}
+/// Lets casts see bodies added, removed or teleported since the last step.
+pub fn World.refresh(mut w: World) { w.sync() }
+
+fn World.ray_body(w: World, from: math.Vec3, dir: math.Vec3, max: f32, i: u64) -> Option<geo.Hit> {
+    let s = w.pool.shapes[w.shape[i].to_u64()]
+    let (o, d) = (tmv(w.m[i], from.sub(w.pos[i])), tmv(w.m[i], dir))
+    let (t, n, ground) = (max, V0, w.surface[i])
+    let hit = false
+    match s.kind {
+        .Convex | .Compound => for k in s.pieces {
+            let (po, pd) = if k.square { (o.sub(k.pos), d) } else { (tmv(k.m, o.sub(k.pos)), tmv(k.m, d)) }
+            match ray_convex(w.pool, k.c, po, pd, t) {
+                .Some(h) => {
+                    t = h.0
+                    n = if k.square { h.1 } else { mv(k.m, h.1) }
+                    hit = true
+                }
+                .None => {}
+            }
+        }
+        .Mesh => {
+            let e = w.pool.meshes[s.at.to_u64()]
+            let _ = e.tree.ray(o, d, V0, max) { id, far =>
+                match ray_tri(e.tri(id).t, o, d, far) {
+                    .Some(h) => {
+                        t = h.0
+                        n = h.1
+                        hit = true
+                        if e.ground.len() > 0 { ground = e.ground[id.to_u64()].to_u32() }
+                        h.0
+                    }
+                    .None => far
+                }
+            }
+        }
+        .Heights => {
+            let g = w.pool.fields[s.at.to_u64()]
+            match ray_field(g, o, d, max) {
+                .Some(h) => {
+                    t = h.0
+                    n = h.1
+                    hit = true
+                    let p = mad(o, d, t)
+                    ground = if g.ground.len() > 0 { g.kind(p.x, p.z) } else { w.surface[i] }
+                }
+                .None => {}
+            }
+        }
+    }
+    if !hit { return .None }
+    .Some(geo.Hit { t, pos: mad(from, dir, t), nrm: mv(w.m[i], n), id: i.to_u32(), ground })
+}
+/// Distance and outward normal, in the piece's space. A ray that starts inside answers 0 and looks back.
+fn ray_convex(p: Pool, c: Convex, o: math.Vec3, d: math.Vec3, max: f32) -> Option<(f32, math.Vec3)> {
+    match c.core {
+        .Ball => ray_ball(V0, c.r, o, d, max)
+        .Box => ray_planes([v3(1.0, 0.0, 0.0), v3(-1.0, 0.0, 0.0), UP, v3(0.0, -1.0, 0.0), v3(0.0, 0.0, 1.0), v3(0.0, 0.0, -1.0)], [c.h.x, c.h.x, c.h.y, c.h.y, c.h.z, c.h.z], o, d, max)
+        .Hull => ray_planes(p.hulls[c.hull.to_u64()].normals, p.hulls[c.hull.to_u64()].offs, o, d, max)
+        .Tri => ray_tri(c.t, o, d, max)
+        .Capsule | .Cylinder => {
+            let round = c.core is .Capsule
+            let (r, h) = if round { (c.r, c.h.y) } else { (c.h.x + c.r, c.h.y + c.r) }
+            let (a, b, k) = (d.x * d.x + d.z * d.z, o.x * d.x + o.z * d.z, o.x * o.x + o.z * o.z - r * r)
+            let inside = k <= 0.0 && o.y.abs() <= h
+            if inside { return .Some((0.0, d.neg())) }
+            let best: Option<(f32, math.Vec3)> = .None
+            let t = max
+            if a > 1.0e-12 && k > 0.0 {
+                let q = b * b - a * k
+                if q >= 0.0 {
+                    let x = (-b - q.sqrt()) / a
+                    let y = o.y + d.y * x
+                    if x >= 0.0 && x <= t && y.abs() <= h {
+                        t = x
+                        best = .Some((x, v3((o.x + d.x * x) / r, 0.0, (o.z + d.z * x) / r)))
+                    }
+                }
+            }
+            for s in [-1.0f32, 1.0] {
+                if round {
+                    match ray_ball(v3(0.0, s * h, 0.0), r, o, d, t) {
+                        .Some(e) => {
+                            t = e.0
+                            best = .Some(e)
+                        }
+                        .None => {}
+                    }
+                } else if d.y * s < 0.0 {
+                    let x = (s * h - o.y) / d.y
+                    let (px, pz) = (o.x + d.x * x, o.z + d.z * x)
+                    if x >= 0.0 && x <= t && px * px + pz * pz <= r * r {
+                        t = x
+                        best = .Some((x, v3(0.0, s, 0.0)))
+                    }
+                }
+            }
+            best
+        }
+    }
+}
+fn ray_ball(c: math.Vec3, r: f32, o: math.Vec3, d: math.Vec3, max: f32) -> Option<(f32, math.Vec3)> {
+    let m = o.sub(c)
+    let k = m.dot(m) - r * r
+    if k <= 0.0 { return .Some((0.0, d.neg())) }
+    let b = m.dot(d)
+    // Measured from the point of nearest approach, which stays exact far away.
+    let e = mad(m, d, -b)
+    let q = r * r - e.dot(e)
+    if b >= 0.0 || q < 0.0 { return .None }
+    let t = -b - q.sqrt()
+    if t > max { return .None }
+    .Some((fmax(t, 0.0), unit(mad(m, d, t))))
+}
+fn ray_planes(n: [math.Vec3], off: [f32], o: math.Vec3, d: math.Vec3, max: f32) -> Option<(f32, math.Vec3)> {
+    let (enter, leave, at) = (0.0f32, max, V0)
+    let outside = false
+    for i in 0..n.len() {
+        let (h, s) = (n[i].dot(o) - off[i], n[i].dot(d))
+        if h > 0.0 { outside = true }
+        if s.abs() < 1.0e-9 {
+            if h > 0.0 { return .None }
+            continue
+        }
+        let t = -h / s
+        if s < 0.0 {
+            if t >= enter && h > 0.0 {
+                enter = t
+                at = n[i]
+            }
+        } else { leave = fmin(leave, t) }
+        if enter > leave { return .None }
+    }
+    if !outside { return .Some((0.0, d.neg())) }
+    .Some((enter, at))
+}
+/// Front faces only.
+fn ray_tri(t: [math.Vec3; 3], o: math.Vec3, d: math.Vec3, max: f32) -> Option<(f32, math.Vec3)> {
+    let (e1, e2) = (t[1].sub(t[0]), t[2].sub(t[0]))
+    let n = e1.cross(e2)
+    let k = -n.dot(d)
+    if k <= 0.0 { return .None }
+    let s = o.sub(t[0])
+    let x = s.dot(n)
+    if x < 0.0 || x > max * k { return .None }
+    let q = s.cross(d)
+    let (u, v) = (e2.dot(q), -e1.dot(q))
+    let lax = -1.0e-6 * k
+    if u < lax || v < lax || u + v > k - lax { return .None }
+    .Some((x / k, unit(n)))
+}
+fn ray_field(g: geo.Heights, o: math.Vec3, d: math.Vec3, max: f32) -> Option<(f32, math.Vec3)> {
+    let size = (g.n - 1).to_f32() * g.cell
+    let (ix, iz) = (safe_inv(d.x), safe_inv(d.z))
+    let (ax, bx) = ((g.origin_x - o.x) * ix, (g.origin_x + size - o.x) * ix)
+    let (az, bz) = ((g.origin_z - o.z) * iz, (g.origin_z + size - o.z) * iz)
+    let t = fmax(0.0, fmax(fmin(ax, bx), fmin(az, bz)))
+    let end = fmin(max, fmin(fmax(ax, bx), fmax(az, bz)))
+    if t > end { return .None }
+    let m = (g.n - 2).to_i32()
+    let i = std.num.clamp(((o.x + d.x * t - g.origin_x) / g.cell).floor().to_i32(), 0, m)
+    let j = std.num.clamp(((o.z + d.z * t - g.origin_z) / g.cell).floor().to_i32(), 0, m)
+    let (si, sj) = (if d.x < 0.0 { -1i32 } else { 1 }, if d.z < 0.0 { -1i32 } else { 1 })
+    while true {
+        let (x, z) = (g.origin_x + (if si > 0 { i + 1 } else { i }).to_f32() * g.cell, g.origin_z + (if sj > 0 { j + 1 } else { j }).to_f32() * g.cell)
+        let (tx, tz) = ((x - o.x) * ix, (z - o.z) * iz)
+        let out = fmin(fmin(tx, tz), end)
+        let k = (j * g.n.to_i32() + i).to_u64()
+        let n = g.n.to_u64()
+        let top = fmax(fmax(g.h[k], g.h[k + 1]), fmax(g.h[k + n], g.h[k + n + 1]))
+        if fmin(o.y + d.y * t, o.y + d.y * out) <= top + 0.001 {
+            let best: Option<(f32, math.Vec3)> = .None
+            let far = max
+            for h in 0..2u32 {
+                match ray_tri(field_tri(g, i.to_u32(), j.to_u32(), h).0.t, o, d, far) {
+                    .Some(e) => {
+                        far = e.0
+                        best = .Some(e)
+                    }
+                    .None => {}
+                }
+            }
+            if best is .Some(_e) { return best }
+        }
+        if out >= end { return .None }
+        t = out
+        if tx < tz { i += si } else { j += sj }
+        if i < 0 || j < 0 || i > m || j > m { return .None }
+    }
+    .None
+}
+
+/// Moves a piece at `pos`, turned by `r`, against body `i`.
+fn World.sweep_body(w: World, c: Convex, pos: math.Vec3, r: math.Mat3, dir: math.Vec3, max: f32, i: u64) -> Option<geo.Hit> {
+    let s = w.pool.shapes[w.shape[i].to_u64()]
+    // Everything in the moving piece's space.
+    let (m, t0, d) = (tmm(r, w.m[i]), tmv(r, w.pos[i].sub(pos)), tmv(r, dir))
+    let (t, at, n, ground) = (max, V0, V0, w.surface[i])
+    let hit = false
+    match s.kind {
+        .Convex | .Compound => for k in s.pieces {
+            match sweep(w.pool, c, k.c, if k.square { m } else { mm(m, k.m) }, t0.add(mv(m, k.pos)), d, t) {
+                .Some(h) => if !hit || h.0 < t {
+                    t = h.0
+                    at = h.1
+                    n = h.2
+                    hit = true
+                }
+                .None => {}
+            }
+        }
+        .Mesh => {
+            let e = w.pool.meshes[s.at.to_u64()]
+            let b = w.pool.convex_box(c, tmv(m, t0).neg(), tmm(m, math.Mat3.IDENTITY))
+            let _ = e.tree.ray(b.lo.add(b.hi).scale(0.5), tmv(m, d), b.hi.sub(b.lo).scale(0.5), max) { id, far =>
+                match sweep_tri(w.pool, c, e.tri(id).t, m, t0, e.sharp[id.to_u64()], d, far) {
+                    .Some(h) => if !hit || h.0 < t {
+                        t = h.0
+                        at = h.1
+                        n = h.2
+                        hit = true
+                        if e.ground.len() > 0 { ground = e.ground[id.to_u64()].to_u32() }
+                        h.0
+                    } else { far }
+                    .None => far
+                }
+            }
+        }
+        .Heights => {
+            let g = w.pool.fields[s.at.to_u64()]
+            let b = w.pool.convex_box(c, tmv(m, t0).neg(), tmm(m, math.Mat3.IDENTITY))
+            let ld = tmv(m, d)
+            let leg = fmax(2.0 * g.cell, b.hi.x - b.lo.x)
+            let x: f32 = 0.0
+            while x < max && !hit {
+                let y = fmin(x + leg, max)
+                let (p, q) = (ld.scale(x), ld.scale(y))
+                let area = Box3 { lo: b.lo.add(vmin(p, q)), hi: b.hi.add(vmax(p, q)) }
+                let (i0, j0, i1, j1) = field_cells(g, area)
+                for cz in j0..j1 { for cx in i0..i1 {
+                    let k = (cz * g.n + cx).to_u64()
+                    let z = g.n.to_u64()
+                    if fmax(fmax(g.h[k], g.h[k + 1]), fmax(g.h[k + z], g.h[k + z + 1])) < area.lo.y { continue }
+                    for half in 0..2u32 {
+                        let (v, sharp) = field_tri(g, cx, cz, half)
+                        match sweep_tri(w.pool, c, v.t, m, t0, sharp, d, t) {
+                            .Some(h) => if !hit || h.0 < t {
+                                t = h.0
+                                at = h.1
+                                n = h.2
+                                hit = true
+                                if g.ground.len() > 0 { ground = g.ground[k].to_u32() }
+                            }
+                            .None => {}
+                        }
+                    }
+                } }
+                x = y
+            }
+        }
+    }
+    if !hit { return .None }
+    .Some(geo.Hit { t, pos: pos.add(mv(r, at)), nrm: mv(r, n), id: i.to_u32(), ground })
+}
+fn sweep_tri(p: Pool, c: Convex, v: [math.Vec3; 3], m: math.Mat3, t: math.Vec3, sharp: u8, d: math.Vec3, max: f32) -> Option<(f32, math.Vec3, math.Vec3)> {
+    let k = [mv(m, v[0]).add(t), mv(m, v[1]).add(t), mv(m, v[2]).add(t)]
+    let n = unit(k[1].sub(k[0]).cross(k[2].sub(k[0])))
+    // From behind there is nothing to meet.
+    if n.dot(d) >= 0.0 || n.dot(k[0]) > 0.0 { return .None }
+    match sweep(p, c, triangle(k[0], k[1], k[2]), math.Mat3.IDENTITY, V0, d, max) {
+        .Some(h) => {
+            let bits = on_triangle(h.1, k).1
+            .Some((h.0, h.1, if bits == 0 || bits & sharp == 0 { n } else { h.2 }))
+        }
+        .None => .None
+    }
+}

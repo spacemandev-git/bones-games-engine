@@ -1,0 +1,358 @@
+namespace phys
+
+/// Reads or writes a row of 32-bit words. One walk over the state serves both ways, so they cannot disagree.
+struct Tape { w: Vec<u32> = [], at: u64 = 0, reading: bool = false, bad: bool = false }
+
+@inline fn Tape.u(mut t: Tape, mut x: u32) {
+    if !t.reading {
+        t.w.push(x)
+        return
+    }
+    if t.at >= t.w.len() {
+        t.bad = true
+        x = 0
+        return
+    }
+    x = t.w[t.at]
+    t.at += 1
+}
+@inline fn Tape.f(mut t: Tape, mut x: f32) {
+    let u = x.to_bits()
+    t.u(mut u)
+    x = std.f32.from_bits(u)
+}
+@inline fn Tape.v(mut t: Tape, mut x: math.Vec3) {
+    t.f(mut x.x)
+    t.f(mut x.y)
+    t.f(mut x.z)
+}
+@inline fn Tape.q(mut t: Tape, mut x: math.Quat) {
+    t.f(mut x.x)
+    t.f(mut x.y)
+    t.f(mut x.z)
+    t.f(mut x.w)
+}
+fn Tape.sym(mut t: Tape, mut x: Sym) {
+    t.f(mut x.xx)
+    t.f(mut x.yy)
+    t.f(mut x.zz)
+    t.f(mut x.xy)
+    t.f(mut x.xz)
+    t.f(mut x.yz)
+}
+fn Tape.l(mut t: Tape, mut x: u64) {
+    let (a, b) = ((x & 0xffffffff).to_u32(), (x >> 32).to_u32())
+    t.u(mut a)
+    t.u(mut b)
+    x = a.to_u64() | (b.to_u64() << 32)
+}
+/// A length; when reading, one that the tape cannot hold is refused.
+fn Tape.n(mut t: Tape, n: u64) -> u64 {
+    let u = n.to_u32()
+    t.u(mut u)
+    if t.reading && u.to_u64() > t.w.len() - t.at {
+        t.bad = true
+        return 0
+    }
+    u.to_u64()
+}
+fn Tape.manifold(mut t: Tape, mut m: Manifold) {
+    // Friction and gaps are worked out afresh every tick; only what is carried over goes on the tape.
+    let head = m.count | (m.a << 3)
+    t.u(mut head)
+    m.count = head & 7
+    if m.count > 4 {
+        t.bad = true
+        m.count = 0
+    }
+    m.a = head >> 3
+    t.v(mut m.n)
+    t.v(mut m.jt)
+    t.f(mut m.jw)
+    for k in 0..m.count.to_u64() {
+        t.v(mut m.la[k])
+        t.v(mut m.lb[k])
+        t.f(mut m.jn[k])
+    }
+}
+fn Tape.drive(mut t: Tape, mut d: Drive) {
+    let k: u32 = match d.mode { .Off => 0, .Speed => 1, .Spring => 2 }
+    t.u(mut k)
+    d.mode = if k == 0 { .Off } else if k == 1 { .Speed } else { .Spring }
+    t.f(mut d.target)
+    t.f(mut d.hertz)
+    t.f(mut d.damping)
+    t.f(mut d.most)
+}
+fn Tape.joint(mut t: Tape, mut j: Joint) {
+    let bits: u32 = (if j.live { 1 } else { 0 }) | (if j.d.distance { 2 } else { 0 }) | (if j.d.collide { 4 } else { 0 })
+    t.u(mut bits)
+    j.live = bits & 1 != 0
+    if !j.live { return }
+    j.d.distance = bits & 2 != 0
+    j.d.collide = bits & 4 != 0
+    t.u(mut j.a)
+    t.u(mut j.b)
+    t.v(mut j.pa)
+    t.v(mut j.pb)
+    t.q(mut j.qa)
+    t.q(mut j.qb)
+    t.v(mut j.d.lin_lo)
+    t.v(mut j.d.lin_hi)
+    t.v(mut j.d.ang_lo)
+    t.v(mut j.d.ang_hi)
+    t.f(mut j.d.cone)
+    t.f(mut j.d.break_force)
+    t.f(mut j.d.break_torque)
+    let on: u32 = 0
+    for k in 0..6u64 { if !(j.d.drives[k].mode is .Off) { on |= 1u32 << k.to_u32() } }
+    t.u(mut on)
+    for k in 0..6u64 { if on & (1u32 << k.to_u32()) != 0 { t.drive(mut j.d.drives[k]) } else { j.d.drives[k] = Drive {} } }
+    for k in 0..25u64 { t.f(mut j.j[k]) }
+    t.f(mut j.force)
+    t.f(mut j.torque)
+}
+const TAPE_MARK: u32 = 0x504e4f42
+
+fn World.walk(mut w: World, mut t: Tape) {
+    let mark = TAPE_MARK
+    t.u(mut mark)
+    let shapes = w.pool.shapes.len().to_u32()
+    t.u(mut shapes)
+    if mark != TAPE_MARK || shapes.to_u64() > w.pool.shapes.len() {
+        t.bad = true
+        return
+    }
+    w.pool.shapes.truncate(shapes.to_u64())
+    t.l(mut w.tick)
+    t.v(mut w.gravity)
+    t.u(mut w.substeps)
+    let g = t.n(w.grip.len())
+    fit(mut w.grip, g, 1.0f32)
+    for i in 0..g { t.f(mut w.grip[i]) }
+    let n = t.n(w.kind.len())
+    if t.reading { w.resize(n) }
+    for i in 0..n { t.body(mut w, i) }
+    let f = t.n(w.free.len())
+    fit(mut w.free, f, 0u32)
+    for i in 0..f { t.u(mut w.free[i]) }
+    let links = if w.links_dirty { 1u32 } else { 0 }
+    t.u(mut links)
+    w.links_dirty = links != 0
+    let k = t.n(w.linked.len())
+    fit(mut w.linked, k, 0u64)
+    for i in 0..k { t.l(mut w.linked[i]) }
+    let j = t.n(w.joints.len())
+    fit(mut w.joints, j, Joint { live: false, a: 0, b: 0, pa: V0, pb: V0, qa: QI, qb: QI, d: JointDesc { a: 0, b: 0, at: V0 }, j: [0.0; 26], force: 0.0, torque: 0.0 })
+    for i in 0..j {
+        t.joint(mut w.joints[i])
+        if w.joints[i].a.to_u64() >= n || w.joints[i].b.to_u64() >= n { t.bad = true }
+    }
+    let jf = t.n(w.joint_free.len())
+    fit(mut w.joint_free, jf, 0u32)
+    for i in 0..jf { t.u(mut w.joint_free[i]) }
+    if t.bad { return }
+    // Awake pairs with their contacts.
+    let p = t.n(w.pairs.len())
+    fit(mut w.pairs, p, 0u64)
+    fit(mut w.touch, p, 0u8)
+    let blank = Manifold { a: 0, b: 0, n: V0, count: 0, friction: 0.0, bounce: 0.0, la: [V0; 4], lb: [V0; 4], s: [0.0; 4], jn: [0.0; 4], jt: V0, jw: 0.0, hit: 0.0 }
+    if t.reading {
+        w.now.clear()
+        for _i in 0..(p + CHUNK - 1) / CHUNK { w.now.push(Narrow {}) }
+    }
+    for i in 0..p {
+        t.l(mut w.pairs[i])
+        let (c, q) = (i / CHUNK, i % CHUNK)
+        let count: u32 = if t.reading { 0 } else { w.now[c].first[q + 1] - w.now[c].first[q] }
+        let head = (count << 1) | w.touch[i].to_u32()
+        t.u(mut head)
+        w.touch[i] = (head & 1).to_u8()
+        if t.reading { w.now[c].first.push(w.now[c].m.len().to_u32()) }
+        for z in 0..(head >> 1).to_u64() {
+            if t.bad { break }
+            if t.reading {
+                let m = blank
+                t.manifold(mut m)
+                m.b = other_end(w.pairs[i], m.a)
+                w.now[c].m.push(m)
+            } else {
+                let m = w.now[c].m[w.now[c].first[q].to_u64() + z]
+                t.manifold(mut m)
+            }
+        }
+    }
+    if t.reading { for c in mut w.now { c.first.push(c.m.len().to_u32()) } }
+    let r = t.n(w.rest.len())
+    fit(mut w.rest, r, Rest { key: 0, touch: 0, first: 0, count: 0 })
+    if t.reading { w.rest_m.clear() }
+    for i in 0..r {
+        t.l(mut w.rest[i].key)
+        let head = (w.rest[i].count << 1) | w.rest[i].touch.to_u32()
+        t.u(mut head)
+        w.rest[i].touch = (head & 1).to_u8()
+        w.rest[i].count = head >> 1
+        if t.reading { w.rest[i].first = w.rest_m.len().to_u32() }
+        for z in 0..w.rest[i].count.to_u64() {
+            if t.bad { break }
+            if t.reading {
+                let m = blank
+                t.manifold(mut m)
+                m.b = other_end(w.rest[i].key, m.a)
+                w.rest_m.push(m)
+            } else {
+                let m = w.rest_m[w.rest[i].first.to_u64() + z]
+                t.manifold(mut m)
+            }
+        }
+    }
+    for k in w.pairs { if (k >> 32) >= n || (k & 0xffffffff) >= n { t.bad = true } }
+    for k in w.rest { if (k.key >> 32) >= n || (k.key & 0xffffffff) >= n { t.bad = true } }
+}
+fn other_end(key: u64, a: u32) -> u32 { if (key >> 32).to_u32() == a { (key & 0xffffffff).to_u32() } else { (key >> 32).to_u32() } }
+
+fn Tape.body(mut t: Tape, mut w: World, i: u64) {
+    let head = w.kind[i].to_u32() | (if w.asleep[i] { 4 } else { 0 }) | (if w.moved[i] { 8 } else { 0 }) | (w.flags[i] << 4)
+    t.u(mut head)
+    w.kind[i] = (head & 3).to_u8()
+    w.asleep[i] = head & 4 != 0
+    w.moved[i] = head & 8 != 0
+    w.flags[i] = head >> 4
+    if w.kind[i] == K_FREE {
+        w.shape[i] = NONE
+        return
+    }
+    t.u(mut w.shape[i])
+    if w.shape[i] != NONE && w.shape[i].to_u64() >= w.pool.shapes.len() {
+        t.bad = true
+        w.shape[i] = NONE
+    }
+    t.v(mut w.pos[i])
+    t.q(mut w.rot[i])
+    t.f(mut w.friction[i])
+    t.f(mut w.bounce[i])
+    t.u(mut w.surface[i])
+    t.u(mut w.layer[i])
+    t.u(mut w.mask[i])
+    t.u(mut w.user[i])
+    if w.kind[i] == K_STATIC { return }
+    t.f(mut w.still[i])
+    t.u(mut w.ring[i])
+    if w.ring[i].to_u64() >= w.kind.len() { t.bad = true }
+    if !w.asleep[i] {
+        t.v(mut w.vel[i])
+        t.v(mut w.spin[i])
+    } else if t.reading {
+        w.vel[i] = V0
+        w.spin[i] = V0
+    }
+    t.v(mut w.fat[i].lo)
+    t.v(mut w.fat[i].hi)
+    if w.kind[i] != K_DYNAMIC { return }
+    let pushed: u32 = if w.force[i].length_sq() + w.torque[i].length_sq() > 0.0 { 1 } else { 0 }
+    t.u(mut pushed)
+    if pushed != 0 {
+        t.v(mut w.force[i])
+        t.v(mut w.torque[i])
+    }
+    t.f(mut w.im[i])
+    t.sym(mut w.inertia[i])
+    t.f(mut w.grav[i])
+    t.f(mut w.damp[i])
+    t.f(mut w.spin_damp[i])
+    t.f(mut w.rolling[i])
+}
+/// Makes room for exactly `n` blank bodies.
+fn World.resize(mut w: World, n: u64) {
+    fit(mut w.kind, n, K_FREE)
+    fit(mut w.flags, n, 0u32)
+    fit(mut w.shape, n, NONE)
+    fit(mut w.pos, n, V0)
+    fit(mut w.rot, n, QI)
+    fit(mut w.vel, n, V0)
+    fit(mut w.spin, n, V0)
+    fit(mut w.force, n, V0)
+    fit(mut w.torque, n, V0)
+    fit(mut w.im, n, 0.0f32)
+    fit(mut w.inertia, n, Sym {})
+    fit(mut w.ii, n, Sym {})
+    fit(mut w.friction, n, 0.0f32)
+    fit(mut w.bounce, n, 0.0f32)
+    fit(mut w.surface, n, 0u32)
+    fit(mut w.layer, n, 0u32)
+    fit(mut w.mask, n, 0u32)
+    fit(mut w.grav, n, 0.0f32)
+    fit(mut w.damp, n, 0.0f32)
+    fit(mut w.spin_damp, n, 0.0f32)
+    fit(mut w.rolling, n, 0.0f32)
+    fit(mut w.user, n, 0u32)
+    fit(mut w.asleep, n, false)
+    fit(mut w.still, n, 0.0f32)
+    fit(mut w.ring, n, 0u32)
+    fit(mut w.m, n, math.Mat3.IDENTITY)
+    fit(mut w.tight, n, NOBOX)
+    fit(mut w.fat, n, NOBOX)
+    fit(mut w.moved, n, false)
+    for i in 0..n {
+        w.vel[i] = V0
+        w.spin[i] = V0
+        w.force[i] = V0
+        w.torque[i] = V0
+        w.im[i] = 0.0
+        w.inertia[i] = Sym {}
+        w.ii[i] = Sym {}
+        w.still[i] = 0.0
+        w.ring[i] = i.to_u32()
+        w.tight[i] = NOBOX
+        w.fat[i] = NOBOX
+    }
+}
+
+/// The whole state as bytes, for rollback, saves and replays. Shapes are not inside: only how many there were.
+pub fn World.snapshot(mut w: World) -> Vec<u8> {
+    let t = Tape {}
+    t.w.reserve(w.kind.len() * 48 + w.pairs.len() * 40)
+    w.walk(mut t)
+    let out: Vec<u8> = Vec.filled(t.w.len() * 4, 0u8)
+    for i in 0..t.w.len() {
+        let x = t.w[i]
+        out[i * 4] = (x & 255).to_u8()
+        out[i * 4 + 1] = ((x >> 8) & 255).to_u8()
+        out[i * 4 + 2] = ((x >> 16) & 255).to_u8()
+        out[i * 4 + 3] = (x >> 24).to_u8()
+    }
+    out
+}
+/// Goes back to a snapshot taken from this world, or from one that made the same shapes in the same order. Shapes made since are
+/// forgotten. Returns "" or what is wrong; after a problem the world must be restored again or thrown away.
+pub fn World.restore(mut w: World, bytes: [u8]) -> str {
+    if bytes.len() % 4 != 0 || bytes.len() < 16 { return "this is not a physics snapshot: ${bytes.len()} bytes" }
+    let t = Tape { reading: true, w: Vec.filled(bytes.len() / 4, 0u32) }
+    for i in 0..t.w.len() { t.w[i] = bytes[i * 4].to_u32() | (bytes[i * 4 + 1].to_u32() << 8) | (bytes[i * 4 + 2].to_u32() << 16) | (bytes[i * 4 + 3].to_u32() << 24) }
+    w.walk(mut t)
+    if t.bad || t.at != t.w.len() { return "the snapshot does not fit this world: make the same shapes in the same order first" }
+    for i in 0..w.kind.len() {
+        if w.kind[i] == K_FREE || w.shape[i] == NONE { continue }
+        w.m[i] = mat(w.rot[i])
+        if w.kind[i] == K_DYNAMIC && w.flags[i] & UPRIGHT == 0 { w.ii[i] = sinv(w.inertia[i]) }
+        w.tight[i] = grow(w.pool.shape_box(w.shape[i], w.pos[i], w.m[i]), SPECULATE)
+        if w.kind[i] == K_STATIC { w.fat[i] = w.tight[i] }
+    }
+    w.events.clear()
+    w.broken.clear()
+    w.statics_dirty = true
+    w.movers_dirty = true
+    ""
+}
+/// A number that differs whenever the state differs in any bit. Compare it between machines to catch drift.
+@overflow(wrap) pub fn World.hash(mut w: World) -> u64 {
+    let t = Tape {}
+    t.w.reserve(w.kind.len() * 48 + w.pairs.len() * 40)
+    w.walk(mut t)
+    let h: u64 = 0xcbf29ce484222325
+    for x in t.w {
+        h = (h ^ x.to_u64()) * 0x100000001b3
+        h = h ^ (h >> 29)
+    }
+    h
+}

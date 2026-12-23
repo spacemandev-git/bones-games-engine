@@ -1,0 +1,158 @@
+/// Worlds shared by the demo, the timings and the determinism check. No GPU here.
+namespace phys_bench
+
+fn v(x: f32, y: f32, z: f32) -> math.Vec3 { math.Vec3.new(x, y, z) }
+/// A small deterministic random number generator.
+@derive(Copy) pub struct Rng { s: u64 }
+@overflow(wrap) pub fn Rng.next(mut r: Rng) -> f32 {
+    r.s = r.s * 6364136223846793005 + 1442695040888963407
+    ((r.s >> 40) & 0xffffff).to_f32() / 16777216.0
+}
+pub fn Rng.span(mut r: Rng, lo: f32, hi: f32) -> f32 { lo + (hi - lo) * r.next() }
+
+pub fn floor(mut w: phys.World, size: f32) {
+    let s = w.box(v(size, 2.0, size))
+    let _ = w.add(phys.BodyDesc { shape: s, kind: .Static, pos: v(0.0, -1.0, 0.0), ground: geo.ASPHALT })
+}
+/// `count` pyramids, `base` boxes wide at the bottom.
+pub fn pyramids(mut w: phys.World, count: u32, base: u32) {
+    let s = w.box(v(1.0, 1.0, 1.0))
+    let side = count.to_f32().sqrt().ceil().to_u32()
+    for p in 0..count {
+        let (cx, cz) = (((p % side).to_f32() - (side - 1).to_f32() * 0.5) * (base.to_f32() * 1.05 + 3.0), ((p / side).to_f32() - (side - 1).to_f32() * 0.5) * 4.0)
+        for row in 0..base { for i in 0..base - row {
+            let x = (i.to_f32() - (base - row - 1).to_f32() * 0.5) * 1.04
+            let _ = w.add(phys.BodyDesc { shape: s, pos: v(cx + x, 0.5 + row.to_f32(), cz), ground: geo.WOOD })
+        } }
+    }
+}
+/// `n` mixed bodies dropped in a square column inside a low wall.
+pub fn heap(mut w: phys.World, n: u32, seed: u64) {
+    let r = Rng { s: seed }
+    let side = (n.to_f32() / 12.0).sqrt().ceil().to_u32()
+    let shapes = [w.box(v(0.8, 0.8, 0.8)), w.sphere(0.45), w.capsule(0.28, 1.1), w.cylinder(0.4, 0.8), w.box(v(1.3, 0.35, 0.7)), rock(mut w, 0.55, 7)]
+    let half = side.to_f32() * 0.65 + 1.0
+    let wall = w.box(v(half * 2.0 + 1.0, 3.0, 0.5))
+    let side_wall = w.box(v(0.5, 3.0, half * 2.0 + 1.0))
+    for k in [-1.0f32, 1.0] {
+        let _ = w.add(phys.BodyDesc { shape: wall, kind: .Static, pos: v(0.0, 1.5, half * k), ground: geo.ROCK })
+        let _ = w.add(phys.BodyDesc { shape: side_wall, kind: .Static, pos: v(half * k, 1.5, 0.0), ground: geo.ROCK })
+    }
+    for i in 0..n {
+        let (x, z, y) = (i % side, i / side % side, i / (side * side))
+        let k = (r.next() * 5.99).to_u64()
+        let q = math.Quat.from_xyzw(r.span(-1.0, 1.0), r.span(-1.0, 1.0), r.span(-1.0, 1.0), r.span(0.1, 1.0)).normalize_or_identity()
+        let _ = w.add(phys.BodyDesc { shape: shapes[k], pos: v((x.to_f32() - (side - 1).to_f32() * 0.5) * 1.3 + r.span(-0.1, 0.1), 0.9 + y.to_f32() * 1.3, (z.to_f32() - (side - 1).to_f32() * 0.5) * 1.3 + r.span(-0.1, 0.1)), rot: q, ground: if k == 5 { geo.ROCK } else { geo.WOOD } })
+    }
+}
+pub fn rock(mut w: phys.World, size: f32, seed: u64) -> u32 {
+    let r = Rng { s: seed }
+    let p: Vec<math.Vec3> = []
+    for _i in 0..18 { p.push(v(r.span(-1.0, 1.0), r.span(-1.0, 1.0), r.span(-1.0, 1.0)).normalize_or_zero().mul(v(size, size * 0.75, size * 0.9))) }
+    w.hull(p) ?? w.sphere(size)
+}
+/// A curling row of dominoes. The first one is pushed.
+pub fn dominoes(mut w: phys.World, n: u32) {
+    let s = w.box(v(0.18, 1.2, 0.6))
+    let first = phys.NONE
+    let a: f32 = 0.0
+    let r: f32 = 3.0
+    for _i in 0..n {
+        let p = v(r * a.cos(), 0.6, r * a.sin())
+        // Each one stands across the spiral.
+        let id = w.add(phys.BodyDesc { shape: s, pos: p, rot: math.Quat.from_rotation_y(-a - std.f32.HALF_PI), friction: 0.4, ground: geo.WOOD, can_sleep: true })
+        if first == phys.NONE { first = id }
+        a += 0.52 / r
+        r += 0.52 * 1.5 / (std.f32.TAU * r)
+    }
+    w.kick_at(first, w.transform(first).transform_vector3(v(1.0, 0.0, 0.0)).scale(70.0), w.position(first).add(v(0.0, 0.5, 0.0)))
+}
+/// Planks on hinges between two posts, with things dropped on them.
+pub fn bridge(mut w: phys.World, planks: u32, at: math.Vec3) {
+    let s = w.box(v(0.9, 0.12, 2.4))
+    let post = w.box(v(1.0, at.y, 3.0))
+    let len = planks.to_f32() * 1.0
+    let ends: Vec<u32> = []
+    for k in [-1.0f32, 1.0] { ends.push(w.add(phys.BodyDesc { shape: post, kind: .Static, pos: v(at.x + k * (len * 0.5 + 0.55), at.y * 0.5, at.z), ground: geo.ROCK })) }
+    let last = ends[0]
+    for i in 0..planks + 1 {
+        let x = at.x - len * 0.5 + i.to_f32()
+        let b = if i < planks { w.add(phys.BodyDesc { shape: s, pos: v(x + 0.5, at.y - 0.06, at.z), density: 500.0, ground: geo.WOOD, damping: 0.1 }) } else { ends[1] }
+        let _ = w.hinge(last, b, v(x, at.y - 0.06, at.z), v(0.0, 0.0, 1.0), 1.0, -1.0)
+        last = b
+    }
+}
+/// `n` limp people falling in a column over `at`, 11 bodies each.
+pub fn dolls(mut w: phys.World, n: u32, at: math.Vec3, seed: u64) {
+    let r = Rng { s: seed }
+    for i in 0..n {
+        let q = math.Quat.from_xyzw(r.span(-1.0, 1.0), r.span(-1.0, 1.0), r.span(-1.0, 1.0), r.span(-1.0, 1.0)).normalize_or_identity()
+        let p = at.add(v(r.span(-1.2, 1.2), 1.0 + i.to_f32() * 0.75, r.span(-1.2, 1.2)))
+        let _ = w.ragdoll(phys.person(p, q, 1.8), phys.RagdollDesc { user: i + 1 })
+    }
+}
+/// Hills with a strip of ice.
+pub fn hills() -> geo.Heights {
+    let g = geo.Heights.from_fn(65, 1.0) { x, z => (x * 0.21).sin() * (z * 0.17).cos() * 1.6 + (x * 0.05).cos() }
+    g.ground = Vec.filled(65 * 65, geo.GRASS.to_u8())
+    for j in 0..65u64 { for i in 40..46u64 { g.ground[j * 65 + i] = geo.ICE.to_u8() } }
+    g
+}
+/// A half pipe with a step, to try triangle meshes.
+pub fn chute() -> geo.Mesh {
+    let m = geo.Mesh { name: "chute" }
+    let (n, k) = (12u32, 10u32)
+    for j in 0..k + 1 { for i in 0..n + 1 {
+        let a = std.f32.PI * (i.to_f32() / n.to_f32())
+        let _ = m.add(v(-a.cos() * 2.0, 2.0 - a.sin() * 2.0 - j.to_f32() * 0.35, j.to_f32()), v(0.0, 1.0, 0.0), 0.0, 0.0)
+    } }
+    for j in 0..k { for i in 0..n {
+        let a = j * (n + 1) + i
+        m.tri(a, a + n + 1, a + 1)
+        m.tri(a + 1, a + n + 1, a + n + 2)
+    } }
+    m.smooth_normals()
+    m
+}
+
+/// Everything at once: hills, a mesh, every shape, joints that break, ragdolls, a lift, a character, a trigger, bullets.
+pub fn mixed(mut w: phys.World) -> Mixed {
+    let g = w.heights(hills())
+    let _ = w.add(phys.BodyDesc { shape: g, kind: .Static, friction: 0.8 })
+    let c = w.mesh(chute(), [geo.METAL.to_u8()])
+    let _ = w.add(phys.BodyDesc { shape: c, kind: .Static, pos: v(-12.0, 6.0, -6.0) })
+    let r = Rng { s: 5 }
+    let shapes: Vec<u32> = [w.box(v(0.8, 0.8, 0.8)), w.sphere(0.4), w.capsule(0.3, 1.2), w.cylinder(0.4, 0.7), rock(mut w, 0.6, 3)]
+    shapes.push(w.compound([phys.Part { shape: shapes[0], pos: v(-0.6, 0.0, 0.0) }, phys.Part { shape: shapes[1], pos: v(0.6, 0.0, 0.0) }, phys.Part { shape: shapes[2], pos: v(0.0, 0.3, 0.0), rot: math.Quat.from_rotation_z(1.5707964) }]))
+    for i in 0..420u32 {
+        let q = math.Quat.from_xyzw(r.span(-1.0, 1.0), r.span(-1.0, 1.0), r.span(-1.0, 1.0), r.span(0.1, 1.0)).normalize_or_identity()
+        let _ = w.add(phys.BodyDesc { shape: shapes[(i % 6).to_u64()], pos: v(r.span(-9.0, 9.0) - (i % 7 / 6).to_f32() * 12.0, 6.0 + i.to_f32() * 0.09, r.span(-6.0, 6.0)), rot: q, restitution: if i % 5 == 0 { 0.5 } else { 0.0 }, bullet: i % 11 == 0, events: i % 9 == 0 })
+    }
+    dolls(mut w, 6, v(10.0, 5.0, 8.0), 99)
+    let plank = w.box(v(1.0, 0.1, 1.6))
+    let last = phys.WORLD
+    for i in 0..10u32 {
+        let b = w.add(phys.BodyDesc { shape: plank, pos: v(12.5 + i.to_f32(), 8.0, -10.0) })
+        let j = w.hinge(last, b, v(12.0 + i.to_f32(), 8.0, -10.0), v(0.0, 0.0, 1.0), 1.0, -1.0)
+        w.set_break(j, 30000.0, 0.0)
+        last = b
+    }
+    let _ = w.ball_joint(last, phys.WORLD, v(22.0, 8.0, -10.0))
+    let deck = w.box(v(5.0, 0.4, 5.0))
+    let lift = w.add(phys.BodyDesc { shape: deck, kind: .Kinematic, pos: v(3.0, 3.0, 12.0) })
+    let zone = w.box(v(8.0, 8.0, 8.0))
+    let _ = w.add(phys.BodyDesc { shape: zone, kind: .Static, pos: v(0.0, 2.0, 0.0), trigger: true })
+    Mixed { lift, ball: shapes[1], rng: r, who: w.character(phys.CharacterDesc { pos: v(3.0, 3.2, 12.0) }) }
+}
+@derive(Copy) pub struct Mixed { lift: u32, ball: u32, rng: Rng, who: phys.Character }
+/// What a player and a script would do between ticks.
+pub fn Mixed.act(mut m: Mixed, mut w: phys.World) {
+    let t = w.tick.to_f32() / 60.0
+    w.move_to(m.lift, v(3.0 + (t * 0.8).sin() * 3.0, 3.0 + (t * 0.5).cos() * 1.5, 12.0), math.Quat.from_rotation_y(t * 0.3))
+    m.who.step(mut w, phys.Walk { go: v((t * 0.4).cos() * 4.0, 0.0, (t * 0.4).sin() * 4.0), jump: w.tick % 130 == 0, crouch: w.tick % 500 > 420 })
+    if w.tick % 40 == 0 {
+        let b = w.add(phys.BodyDesc { shape: m.ball, pos: v(-25.0, 5.0, m.rng.span(-5.0, 5.0)), vel: v(m.rng.span(60.0, 180.0), 0.0, 0.0), density: 4000.0 })
+        if b % 3 == 0 { w.remove(b - 1) }
+    }
+    if w.tick % 300 == 299 { w.blast(v(m.rng.span(-4.0, 4.0), 1.0, m.rng.span(-4.0, 4.0)), 7.0, 400.0) }
+}

@@ -1,0 +1,520 @@
+/// Deterministic rigid bodies at a fixed 60 Hz.
+///
+/// Make shapes, add bodies, call `World.step` once per tick. The same calls give the same bits on every machine and with any
+/// number of threads. Ids are plain numbers; a removed body's id is used again.
+namespace phys
+
+/// Seconds per tick.
+pub const TICK: f32 = 1.0 / 60.0
+/// "No shape", "no body".
+pub const NONE: u32 = 0xffffffff
+/// Body 0 is always there: fixed, without a shape. Joints use it as the world.
+pub const WORLD: u32 = 0
+
+@derive(Copy, Eq) pub enum Kind {
+    /// Never moves by itself.
+    Static
+    /// Moves as told (`World.move_to`, `World.set_velocity`), pushes others, is pushed by none.
+    Kinematic
+    Dynamic
+}
+@derive(Copy) pub struct BodyDesc {
+    pub shape: u32 = 0xffffffff
+    pub kind: Kind = Kind.Dynamic
+    pub pos: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    pub rot: math.Quat = math.Quat { x: 0.0, y: 0.0, z: 0.0, w: 1.0 }
+    pub vel: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    /// Radians per second about each world axis.
+    pub spin: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    /// Kilograms per cubic metre: wood 600, water 1000, stone 2500, steel 7800.
+    pub density: f32 = 600.0
+    /// Kilograms. Above 0 it replaces `density`.
+    pub mass: f32 = 0.0
+    /// 0 (ice) to about 1.2 (rubber). A contact uses the geometric mean of both sides.
+    pub friction: f32 = 0.6
+    /// 0 (dead) to 1 (bounces back fully). A contact uses the larger side.
+    pub restitution: f32 = 0.0
+    /// Surface kind for hits and events: `geo.WOOD`, `geo.METAL` and so on.
+    pub ground: u32 = 0
+    /// Bits of the groups this body is in.
+    pub layer: u32 = 1
+    /// Bits of the groups it touches. Two bodies meet when each one's mask has the other's layer.
+    pub mask: u32 = 0xffffffff
+    /// Times the world's gravity.
+    pub gravity: f32 = 1.0
+    /// Share of speed lost per second, 0 and up.
+    pub damping: f32 = 0.01
+    pub spin_damping: f32 = 0.05
+    /// How hard it is to roll while it touches something, as a share of its weight. Lets balls and barrels come to rest.
+    pub rolling: f32 = 0.03
+    /// Reports what overlaps it (see `World.events`) but never pushes.
+    pub trigger: bool = false
+    /// Also swept against moving bodies. Everything is swept against fixed ones already.
+    pub bullet: bool = false
+    pub can_sleep: bool = true
+    /// Reports its contacts in `World.events`. Triggers always do.
+    pub events: bool = false
+    /// Never turns: for characters and signs.
+    pub upright: bool = false
+    /// Yours; never read here.
+    pub user: u32 = 0
+}
+@derive(Copy, Eq) pub enum Phase { Enter, Stay, Exit }
+/// Two bodies that began, kept on or stopped touching during the last step.
+@derive(Copy) pub struct Event {
+    pub phase: Phase
+    pub a: u32
+    pub b: u32
+    pub trigger: bool = false
+    pub pos: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    /// From `a` to `b`.
+    pub nrm: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    /// Newton seconds this tick, for damage and loudness.
+    pub impulse: f32 = 0.0
+}
+/// Counts from the last step.
+@derive(Copy) pub struct Stats { pub bodies: u32 = 0, pub awake: u32 = 0, pub pairs: u32 = 0, pub contacts: u32 = 0, pub colors: u32 = 0, pub joints: u32 = 0 }
+
+const TRIGGER: u32 = 1
+const BULLET: u32 = 2
+const NO_SLEEP: u32 = 4
+const EVENTS: u32 = 8
+const UPRIGHT: u32 = 16
+const JOINTED: u32 = 32
+/// How far apart things may be and still be prepared for, and how deep they rest.
+const SPECULATE: f32 = 0.02
+const SLOP: f32 = 0.002
+
+const K_FREE: u8 = 0
+const K_STATIC: u8 = 1
+const K_KINEMATIC: u8 = 2
+const K_DYNAMIC: u8 = 3
+
+pub struct World {
+    pub gravity: math.Vec3 = math.Vec3 { x: 0.0, y: -9.81, z: 0.0 }
+    /// Solver steps per tick, 1 to 8. More makes tall stacks and long chains stiffer.
+    pub substeps: u32 = 4
+    /// Ticks since the start.
+    pub tick: u64 = 0
+    /// Friction multiplier per surface kind of a mesh or height field (`geo.ICE` and so on).
+    pub grip: Vec<f32> = [1.0, 0.9, 0.8, 0.8, 0.4, 0.5, 0.8, 1.2, 0.9, 0.7, 0.08, 0.3]
+    /// What touched during the last step, in a fixed order.
+    pub events: Vec<Event> = []
+    /// Joints that broke during the last step.
+    pub broken: Vec<u32> = []
+    pub stats: Stats = Stats {}
+    pool: Pool = Pool {}
+
+    kind: Vec<u8> = []
+    flags: Vec<u32> = []
+    shape: Vec<u32> = []
+    /// Centre of mass, not the shape's origin.
+    pos: Vec<math.Vec3> = []
+    rot: Vec<math.Quat> = []
+    vel: Vec<math.Vec3> = []
+    spin: Vec<math.Vec3> = []
+    force: Vec<math.Vec3> = []
+    torque: Vec<math.Vec3> = []
+    /// One over the mass.
+    im: Vec<f32> = []
+    /// Inertia about the body's own axes, and its inverse.
+    inertia: Vec<Sym> = []
+    ii: Vec<Sym> = []
+    friction: Vec<f32> = []
+    bounce: Vec<f32> = []
+    surface: Vec<u32> = []
+    layer: Vec<u32> = []
+    mask: Vec<u32> = []
+    grav: Vec<f32> = []
+    damp: Vec<f32> = []
+    spin_damp: Vec<f32> = []
+    rolling: Vec<f32> = []
+    user: Vec<u32> = []
+    asleep: Vec<bool> = []
+    /// Seconds without moving.
+    still: Vec<f32> = []
+    /// The next body of a sleeping island, in a ring.
+    ring: Vec<u32> = []
+    /// Rotation matrices, kept beside `rot`.
+    m: Vec<math.Mat3> = []
+    /// The box each body needs, and the roomier one the trees hold.
+    tight: Vec<Box3> = []
+    fat: Vec<Box3> = []
+    moved: Vec<bool> = []
+    free: Vec<u32> = []
+
+    statics: Bvh = Bvh {}
+    movers: Bvh = Bvh {}
+    statics_dirty: bool = true
+    movers_dirty: bool = true
+
+    /// Pairs whose boxes meet, sorted; `src` says where last tick's contacts are; `touch` whether they touch.
+    pairs: Vec<u64> = []
+    src: Vec<u32> = []
+    touch: Vec<u8> = []
+    now: Vec<Narrow> = []
+    old: Vec<Narrow> = []
+    /// Pairs of sleeping bodies, set aside with their contacts.
+    rest: Vec<Rest> = []
+    rest_m: Vec<Manifold> = []
+
+    joints: Vec<Joint> = []
+    joint_free: Vec<u32> = []
+    /// Pairs that a joint keeps from colliding, sorted.
+    linked: Vec<u64> = []
+    links_dirty: bool = false
+
+    s: Solver = Solver {}
+}
+
+pub fn World.new() -> World {
+    let w = World {}
+    let _ = w.add(BodyDesc { kind: .Static })
+    w
+}
+
+// Shapes
+
+// The same ball, box, capsule or cylinder is made once: asking again gives the same id.
+
+/// A ball of the given radius in metres.
+pub fn World.sphere(mut w: World, radius: f32) -> u32 {
+    let r = fmax(radius, 0.001)
+    let key = [1u32, r.to_bits(), 0u32, 0u32]
+    if w.pool.known(key) is .Some(id) { return id }
+    let id = w.pool.add_ball(r)
+    w.pool.name(id, key)
+}
+/// A box of full size `size`.
+pub fn World.box(mut w: World, size: math.Vec3) -> u32 {
+    let h = vmax(size.abs().scale(0.5), v3(0.001, 0.001, 0.001))
+    let key = [2u32, h.x.to_bits(), h.y.to_bits(), h.z.to_bits()]
+    if w.pool.known(key) is .Some(id) { return id }
+    let id = w.pool.add_box(h)
+    w.pool.name(id, key)
+}
+/// Upright capsule; `height` is the whole height, caps included.
+pub fn World.capsule(mut w: World, radius: f32, height: f32) -> u32 {
+    let (r, h) = (fmax(radius, 0.001), fmax(height * 0.5 - radius, 0.001))
+    let key = [3u32, r.to_bits(), h.to_bits(), 0u32]
+    if w.pool.known(key) is .Some(id) { return id }
+    let id = w.pool.add_capsule(r, h)
+    w.pool.name(id, key)
+}
+/// Upright cylinder.
+pub fn World.cylinder(mut w: World, radius: f32, height: f32) -> u32 {
+    let (r, h) = (fmax(radius, 0.002), fmax(height * 0.5, 0.002))
+    let key = [4u32, r.to_bits(), h.to_bits(), 0u32]
+    if w.pool.known(key) is .Some(id) { return id }
+    let id = w.pool.add_cylinder(r, h)
+    w.pool.name(id, key)
+}
+/// The convex hull of points, with at most 48 corners. `None` when they are flat or too few.
+pub fn World.hull(mut w: World, points: [math.Vec3]) -> Option<u32> {
+    match Hull.from_points(points, 48) {
+        .Some(h) => .Some(w.pool.add_hull(h.clone()))
+        .None => .None
+    }
+}
+/// The hull of a mesh.
+pub fn World.hull_of(mut w: World, m: geo.Mesh) -> Option<u32> {
+    let p: Vec<math.Vec3> = []
+    for i in 0..m.vertex_count() { p.push(m.at(i)) }
+    w.hull(p)
+}
+/// Several convex shapes as one. The parts may be compounds, not meshes or height fields.
+pub fn World.compound(mut w: World, parts: [Part]) -> u32 { w.pool.add_compound(parts) }
+/// Triangles, for static and kinematic bodies. `ground` holds a surface kind per triangle, one for all, or nothing.
+pub fn World.mesh(mut w: World, m: geo.Mesh, ground: [u8]) -> u32 { w.pool.add_mesh(m, ground) }
+/// A height field, for a static body that is neither moved nor turned. Its surface kinds are used.
+pub fn World.heights(mut w: World, g: geo.Heights) -> u32 { w.pool.add_heights(g) }
+
+// Bodies
+
+/// Adds a body and returns its id.
+pub fn World.add(mut w: World, d: BodyDesc) -> u32 {
+    let id = w.kind.len().to_u32()
+    if w.free.len() > 0 {
+        id = w.free[w.free.len() - 1]
+        w.free.truncate(w.free.len() - 1)
+    } else {
+        w.kind.push(K_FREE)
+        w.flags.push(0)
+        w.shape.push(NONE)
+        w.pos.push(V0)
+        w.rot.push(QI)
+        w.vel.push(V0)
+        w.spin.push(V0)
+        w.force.push(V0)
+        w.torque.push(V0)
+        w.im.push(0.0)
+        w.inertia.push(Sym {})
+        w.ii.push(Sym {})
+        w.friction.push(0.0)
+        w.bounce.push(0.0)
+        w.surface.push(0)
+        w.layer.push(0)
+        w.mask.push(0)
+        w.grav.push(0.0)
+        w.damp.push(0.0)
+        w.spin_damp.push(0.0)
+        w.rolling.push(0.0)
+        w.user.push(0)
+        w.asleep.push(false)
+        w.still.push(0.0)
+        w.ring.push(0)
+        w.m.push(math.Mat3.IDENTITY)
+        w.tight.push(NOBOX)
+        w.fat.push(NOBOX)
+        w.moved.push(false)
+    }
+    let i = id.to_u64()
+    let rot = qunit(d.rot)
+    let kind = d.kind
+    let com = V0
+    if d.shape != NONE {
+        let s = w.pool.shapes[d.shape.to_u64()]
+        com = s.com
+        if (s.kind is .Mesh | .Heights) && kind is .Dynamic { kind = .Static }
+    } else if kind is .Dynamic { kind = .Static }
+    w.kind[i] = match kind { .Static => K_STATIC, .Kinematic => K_KINEMATIC, .Dynamic => K_DYNAMIC }
+    w.flags[i] = (if d.trigger { TRIGGER } else { 0 }) | (if d.bullet { BULLET } else { 0 }) | (if d.can_sleep { 0 } else { NO_SLEEP }) | (if d.events { EVENTS } else { 0 }) | (if d.upright { UPRIGHT } else { 0 })
+    w.shape[i] = d.shape
+    w.rot[i] = rot
+    w.m[i] = mat(rot)
+    w.pos[i] = d.pos.add(mv(w.m[i], com))
+    w.vel[i] = if kind is .Static { V0 } else { d.vel }
+    w.spin[i] = if kind is .Static { V0 } else { d.spin }
+    w.force[i] = V0
+    w.torque[i] = V0
+    w.im[i] = 0.0
+    w.ii[i] = Sym {}
+    w.inertia[i] = Sym {}
+    if kind is .Dynamic {
+        let s = w.pool.shapes[d.shape.to_u64()]
+        let mass = fmax(if d.mass > 0.0 { d.mass } else { d.density * s.volume }, 1.0e-6)
+        w.im[i] = 1.0 / mass
+        w.inertia[i] = sscale(s.inertia, mass / fmax(s.volume, 1.0e-12))
+        if !d.upright { w.ii[i] = sinv(w.inertia[i]) }
+    }
+    w.friction[i] = d.friction
+    w.bounce[i] = d.restitution
+    w.surface[i] = d.ground
+    w.layer[i] = d.layer
+    w.mask[i] = d.mask
+    w.grav[i] = d.gravity
+    w.damp[i] = d.damping
+    w.spin_damp[i] = d.spin_damping
+    w.rolling[i] = d.rolling
+    w.user[i] = d.user
+    w.asleep[i] = false
+    w.still[i] = 0.0
+    w.ring[i] = id
+    w.place(i)
+    id
+}
+/// Gives body `i` fresh boxes where it stands and marks it for a new search.
+fn World.place(mut w: World, i: u64) {
+    w.moved[i] = true
+    if w.shape[i] == NONE {
+        w.tight[i] = NOBOX
+        w.fat[i] = NOBOX
+        return
+    }
+    let b = w.pool.shape_box(w.shape[i], w.pos[i], w.m[i])
+    w.tight[i] = grow(b, SPECULATE)
+    if w.kind[i] == K_STATIC {
+        w.fat[i] = w.tight[i]
+        w.statics_dirty = true
+    } else {
+        w.fat[i] = grow(b, 0.1)
+        w.movers_dirty = true
+    }
+}
+/// Takes a body out, with its joints.
+pub fn World.remove(mut w: World, id: u32) {
+    let i = id.to_u64()
+    if id == WORLD || !w.alive(id) { return }
+    w.wake(id)
+    // Whatever leaned on it must notice.
+    for k in w.neighbours(id) { w.wake(k) }
+    for j in 0..w.joints.len() { if w.joints[j].live && (w.joints[j].a == id || w.joints[j].b == id) { w.remove_joint(j.to_u32()) } }
+    if w.kind[i] == K_STATIC { w.statics_dirty = true } else { w.movers_dirty = true }
+    w.kind[i] = K_FREE
+    w.shape[i] = NONE
+    w.moved[i] = true
+    w.free.push(id)
+}
+/// Bodies whose pairs with `id` are known, awake or not.
+fn World.neighbours(w: World, id: u32) -> Vec<u32> {
+    let out: Vec<u32> = []
+    for k in w.pairs {
+        let (a, b) = ((k >> 32).to_u32(), (k & 0xffffffff).to_u32())
+        if a == id { out.push(b) } else if b == id { out.push(a) }
+    }
+    for r in w.rest {
+        let (a, b) = ((r.key >> 32).to_u32(), (r.key & 0xffffffff).to_u32())
+        if a == id { out.push(b) } else if b == id { out.push(a) }
+    }
+    out
+}
+pub fn World.alive(w: World, id: u32) -> bool { id.to_u64() < w.kind.len() && w.kind[id.to_u64()] != K_FREE }
+/// One more than the largest id ever used.
+pub fn World.len(w: World) -> u32 { w.kind.len().to_u32() }
+pub fn World.is_awake(w: World, id: u32) -> bool { w.kind[id.to_u64()] >= K_KINEMATIC && !w.asleep[id.to_u64()] }
+pub fn World.kind_of(w: World, id: u32) -> Kind { if w.kind[id.to_u64()] == K_DYNAMIC { .Dynamic } else if w.kind[id.to_u64()] == K_KINEMATIC { .Kinematic } else { .Static } }
+pub fn World.shape_of(w: World, id: u32) -> u32 { w.shape[id.to_u64()] }
+pub fn World.user_of(w: World, id: u32) -> u32 { w.user[id.to_u64()] }
+pub fn World.layer_of(w: World, id: u32) -> u32 { w.layer[id.to_u64()] }
+pub fn World.mass(w: World, id: u32) -> f32 { if w.im[id.to_u64()] > 0.0 { 1.0 / w.im[id.to_u64()] } else { 0.0 } }
+fn World.com(w: World, i: u64) -> math.Vec3 { if w.shape[i] == NONE { V0 } else { w.pool.shapes[w.shape[i].to_u64()].com } }
+/// Where the shape's origin is.
+pub fn World.position(w: World, id: u32) -> math.Vec3 {
+    let i = id.to_u64()
+    w.pos[i].sub(mv(w.m[i], w.com(i)))
+}
+pub fn World.rotation(w: World, id: u32) -> math.Quat { w.rot[id.to_u64()] }
+pub fn World.center(w: World, id: u32) -> math.Vec3 { w.pos[id.to_u64()] }
+/// For drawing.
+pub fn World.transform(w: World, id: u32) -> math.Mat4 { math.Mat4.from_mat3_translation(w.m[id.to_u64()], w.position(id)) }
+pub fn World.velocity(w: World, id: u32) -> math.Vec3 { w.vel[id.to_u64()] }
+pub fn World.spin_of(w: World, id: u32) -> math.Vec3 { w.spin[id.to_u64()] }
+/// Speed of the material point of a body that is at `p` now.
+pub fn World.velocity_at(w: World, id: u32, p: math.Vec3) -> math.Vec3 {
+    let i = id.to_u64()
+    w.vel[i].add(w.spin[i].cross(p.sub(w.pos[i])))
+}
+/// A world point in the body's space, and back.
+pub fn World.to_local(w: World, id: u32, p: math.Vec3) -> math.Vec3 { tmv(w.m[id.to_u64()], p.sub(w.position(id))) }
+pub fn World.to_world(w: World, id: u32, p: math.Vec3) -> math.Vec3 { mv(w.m[id.to_u64()], p).add(w.position(id)) }
+
+/// Wakes a body and everything asleep with it.
+pub fn World.wake(mut w: World, id: u32) {
+    let i = id.to_u64()
+    if i >= w.kind.len() { return }
+    w.still[i] = 0.0
+    if !w.asleep[i] { return }
+    let k = i
+    loop {
+        w.asleep[k] = false
+        w.still[k] = 0.0
+        let next = w.ring[k].to_u64()
+        w.ring[k] = k.to_u32()
+        k = next
+        if k == i || !w.asleep[k] { break }
+    }
+}
+pub fn World.set_velocity(mut w: World, id: u32, v: math.Vec3) {
+    if w.kind[id.to_u64()] < K_KINEMATIC || !finite(v) { return }
+    w.wake(id)
+    w.vel[id.to_u64()] = v
+}
+pub fn World.set_spin(mut w: World, id: u32, v: math.Vec3) {
+    if w.kind[id.to_u64()] < K_KINEMATIC || !finite(v) { return }
+    w.wake(id)
+    w.spin[id.to_u64()] = v
+}
+/// Puts a body somewhere else at once. For motion that pushes others use `move_to`.
+pub fn World.teleport(mut w: World, id: u32, pos: math.Vec3, rot: math.Quat) {
+    let i = id.to_u64()
+    if !finite(pos) { return }
+    w.wake(id)
+    w.rot[i] = qunit(rot)
+    w.m[i] = mat(w.rot[i])
+    w.pos[i] = pos.add(mv(w.m[i], w.com(i)))
+    w.place(i)
+}
+/// Gives a kinematic body the velocity that takes it to this place in the next tick. Call it every tick while it moves.
+pub fn World.move_to(mut w: World, id: u32, pos: math.Vec3, rot: math.Quat) {
+    let i = id.to_u64()
+    if w.kind[i] != K_KINEMATIC || !finite(pos) { return }
+    let q = qunit(rot)
+    w.vel[i] = pos.add(qv(q, w.com(i))).sub(w.pos[i]).scale(60.0)
+    w.spin[i] = turn_between(w.rot[i], q).scale(60.0)
+}
+/// Gives a static or kinematic body another shape, about the same origin.
+pub fn World.set_shape(mut w: World, id: u32, shape: u32) {
+    let i = id.to_u64()
+    if w.im[i] > 0.0 || shape == NONE { return }
+    let at = w.position(id)
+    w.shape[i] = shape
+    w.pos[i] = at.add(mv(w.m[i], w.com(i)))
+    w.place(i)
+}
+/// Changes a body's collision groups.
+pub fn World.set_layer(mut w: World, id: u32, layer: u32, mask: u32) {
+    let i = id.to_u64()
+    w.wake(id)
+    w.layer[i] = layer
+    w.mask[i] = mask
+    w.moved[i] = true
+}
+pub fn World.set_gravity_scale(mut w: World, id: u32, k: f32) {
+    w.wake(id)
+    w.grav[id.to_u64()] = k
+}
+/// Newtons through the centre of mass, for the next tick only.
+pub fn World.push(mut w: World, id: u32, f: math.Vec3) {
+    if w.im[id.to_u64()] == 0.0 || !finite(f) { return }
+    w.wake(id)
+    w.force[id.to_u64()] = w.force[id.to_u64()].add(f)
+}
+/// Newtons at a world point, for the next tick only.
+pub fn World.push_at(mut w: World, id: u32, f: math.Vec3, p: math.Vec3) {
+    w.push(id, f)
+    w.twist(id, p.sub(w.pos[id.to_u64()]).cross(f))
+}
+/// Newton metres, for the next tick only.
+pub fn World.twist(mut w: World, id: u32, t: math.Vec3) {
+    if w.im[id.to_u64()] == 0.0 || !finite(t) { return }
+    w.wake(id)
+    w.torque[id.to_u64()] = w.torque[id.to_u64()].add(t)
+}
+/// Newton seconds through the centre of mass: an instant change of speed.
+pub fn World.kick(mut w: World, id: u32, p: math.Vec3) {
+    let i = id.to_u64()
+    if w.im[i] == 0.0 || !finite(p) { return }
+    w.wake(id)
+    w.vel[i] = mad(w.vel[i], p, w.im[i])
+}
+/// Newton seconds at a world point.
+pub fn World.kick_at(mut w: World, id: u32, p: math.Vec3, at: math.Vec3) {
+    let i = id.to_u64()
+    if w.im[i] == 0.0 || !finite(p) || !finite(at) { return }
+    w.kick(id, p)
+    w.spin[i] = w.spin[i].add(sv(sturn(w.ii[i], w.m[i]), at.sub(w.pos[i]).cross(p)))
+}
+/// Kicks everything within `radius` away from `center`, less with distance, `power` newton seconds per square metre of cross-section at the centre.
+pub fn World.blast(mut w: World, center: math.Vec3, radius: f32, power: f32) {
+    let ids: Vec<u32> = []
+    w.sync()
+    w.movers.find(Box3 { lo: center.sub(v3(radius, radius, radius)), hi: center.add(v3(radius, radius, radius)) }, mut ids)
+    ids.sort()
+    for id in ids {
+        let i = id.to_u64()
+        if w.im[i] == 0.0 { continue }
+        let d = w.pos[i].sub(center)
+        let l = d.length()
+        if l >= radius { continue }
+        let r = fmin(w.pool.shapes[w.shape[i].to_u64()].reach, 3.0)
+        let k = power * (1.0 - l / radius) * r * r
+        w.kick_at(id, unit(d.add(v3(0.0, 0.3 * l, 0.0))).scale(k), w.pos[i].sub(v3(0.0, 0.3 * r, 0.0)))
+    }
+}
+/// Whether two bodies are touching, as of the last step. Slow: for tests and tools; games read `events`.
+pub fn World.touching(w: World, a: u32, b: u32) -> bool {
+    let key = pair_key(a, b)
+    for i in 0..w.pairs.len() { if w.pairs[i] == key { return w.touch[i] != 0 } }
+    for r in w.rest { if r.key == key { return r.touch != 0 } }
+    false
+}
+@inline fn pair_key(a: u32, b: u32) -> u64 { if a < b { (a.to_u64() << 32) | b.to_u64() } else { (b.to_u64() << 32) | a.to_u64() } }
+
+/// One line about a body, for logs.
+pub fn World.describe(w: World, id: u32) -> str {
+    let i = id.to_u64()
+    if !w.alive(id) { return "body ${id}: gone" }
+    let (p, v, s) = (w.position(id), w.vel[i], w.spin[i])
+    let k = if w.kind[i] == K_STATIC { "static" } else if w.kind[i] == K_KINEMATIC { "kinematic" } else if w.asleep[i] { "asleep" } else { "awake" }
+    "body ${id} ${k} at ${p.x} ${p.y} ${p.z} speed ${v.x} ${v.y} ${v.z} spin ${s.x} ${s.y} ${s.z}"
+}

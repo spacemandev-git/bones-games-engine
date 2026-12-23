@@ -1,0 +1,219 @@
+namespace phys
+
+/// A pair of sleeping bodies and where its contacts are kept.
+@derive(Copy) struct Rest { key: u64, touch: u8, first: u32, count: u32 }
+
+/// Whether two bodies may meet at all.
+fn World.may_meet(w: World, a: u64, b: u64) -> bool {
+    if w.layer[a] & w.mask[b] == 0 || w.layer[b] & w.mask[a] == 0 { return false }
+    if w.im[a] == 0.0 && w.im[b] == 0.0 {
+        // Two bodies nothing can push matter only to triggers, and only if one can move.
+        if (w.flags[a] | w.flags[b]) & TRIGGER == 0 || (w.kind[a] == K_STATIC && w.kind[b] == K_STATIC) { return false }
+    }
+    if w.flags[a] & w.flags[b] & TRIGGER != 0 { return false }
+    w.flags[a] & w.flags[b] & JOINTED == 0 || !has(w.linked, pair_key(a.to_u32(), b.to_u32()))
+}
+/// Binary search in a sorted list.
+fn has(v: [u64], x: u64) -> bool {
+    let (lo, hi) = (0u64, v.len())
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        if v[mid] < x { lo = mid + 1 } else { hi = mid }
+    }
+    lo < v.len() && v[lo] == x
+}
+
+/// Brings the trees up to date with bodies added, removed or put elsewhere since the last step.
+fn World.sync(mut w: World) {
+    if w.statics_dirty {
+        w.statics_dirty = false
+        let ids: Vec<u32> = []
+        for i in 0..w.kind.len() { if w.kind[i] == K_STATIC && w.shape[i] != NONE { ids.push(i.to_u32()) } }
+        w.statics.build(ids, w.fat)
+    }
+    if w.movers_dirty {
+        w.movers_dirty = false
+        let ids: Vec<u32> = []
+        for i in 0..w.kind.len() { if w.kind[i] >= K_KINEMATIC && w.shape[i] != NONE { ids.push(i.to_u32()) } }
+        w.movers.build(ids, w.fat)
+    }
+}
+
+/// The box a body needs this tick: where it is, where it is going, and a little more.
+fn World.reach_box(w: World, i: u64) -> Box3 {
+    let b = grow(w.pool.shape_box(w.shape[i], w.pos[i], w.m[i]), SPECULATE)
+    let d = w.vel[i].scale(TICK)
+    // A turning body sweeps out more than its box.
+    let s = w.spin[i].length() * TICK
+    let r = w.pool.shapes[w.shape[i].to_u64()].reach
+    if s * r > 0.01 { b = grow(b, fmin(s, 1.0) * fmin(r, 10.0) * 0.5) }
+    Box3 { lo: b.lo.add(vmin(d, V0)), hi: b.hi.add(vmax(d, V0)) }
+}
+
+struct Found { out: Vec<u64> = [], ids: Vec<u32> = [] }
+
+/// Finds every pair whose boxes meet, keeping what is known about old ones.
+fn World.broad(mut w: World, awake: [u32]) needs { std.tasks.Tasks } {
+    let n = awake.len()
+    let boxes: Vec<Box3> = Vec.filled(n, NOBOX)
+    par.chunks(mut boxes, 128) { c, mut out => for k in 0..out.len() { out[k] = w.reach_box(awake[c * 128 + k].to_u64()) } }
+    for k in 0..n {
+        let i = awake[k].to_u64()
+        let b = boxes[k]
+        w.tight[i] = b
+        let f = w.fat[i]
+        let slack = (f.hi.x - f.lo.x - b.hi.x + b.lo.x) + (f.hi.y - f.lo.y - b.hi.y + b.lo.y) + (f.hi.z - f.lo.z - b.hi.z + b.lo.z)
+        if !holds(f, b) || slack > 1.5 {
+            // Room for a few ticks of the same motion.
+            let d = w.vel[i].scale(3.0 * TICK)
+            d = v3(clamp(d.x, -2.0, 2.0), clamp(d.y, -2.0, 2.0), clamp(d.z, -2.0, 2.0))
+            let g = grow(b, 0.06)
+            w.fat[i] = Box3 { lo: g.lo.add(vmin(d, V0)), hi: g.hi.add(vmax(d, V0)) }
+            w.moved[i] = true
+            w.movers_dirty = true
+        }
+    }
+    let seekers: Vec<u32> = []
+    for i in 0..w.kind.len() { if w.moved[i] && w.kind[i] != K_FREE && w.shape[i] != NONE { seekers.push(i.to_u32()) } }
+    w.sync()
+    let found: Vec<Found> = Vec.from_fn((seekers.len() + 31) / 32) { _i => Found {} }
+    par.chunks(mut found, 1) { c, mut f =>
+        let end = std.num.min(c * 32 + 32, seekers.len())
+        for k in c * 32..end { w.seek(seekers[k], mut f[0]) }
+    }
+    let fresh: Vec<u64> = []
+    for f in found { fresh.append_copy(f.out) }
+    radix(mut fresh, mut w.movers.tmp)
+
+    // Merge: old pairs whose bodies stayed in their boxes, with what the search found.
+    let pairs: Vec<u64> = Vec.with_capacity(w.pairs.len() + fresh.len())
+    let src: Vec<u32> = Vec.with_capacity(w.pairs.len() + fresh.len())
+    let touch: Vec<u8> = Vec.with_capacity(w.pairs.len() + fresh.len())
+    let j: u64 = 0
+    for i in 0..w.pairs.len() {
+        let key = w.pairs[i]
+        while j < fresh.len() && fresh[j] < key {
+            pairs.push(fresh[j])
+            src.push(NONE)
+            touch.push(0)
+            j += 1
+        }
+        let again = j < fresh.len() && fresh[j] == key
+        if again { j += 1 }
+        let (a, b) = (key >> 32, key & 0xffffffff)
+        if again || (!w.moved[a] && !w.moved[b]) {
+            pairs.push(key)
+            src.push(i.to_u32())
+            touch.push(w.touch[i])
+        } else if w.touch[i] != 0 { w.report_exit(key) }
+    }
+    while j < fresh.len() {
+        pairs.push(fresh[j])
+        src.push(NONE)
+        touch.push(0)
+        j += 1
+    }
+    // Sleeping pairs of bodies that were removed or moved by hand.
+    let gone = false
+    for r in w.rest { if w.moved[r.key >> 32] || w.moved[r.key & 0xffffffff] { gone = true } }
+    if gone {
+        let kept: Vec<Rest> = []
+        for r in w.rest.clone() {
+            if w.moved[r.key >> 32] || w.moved[r.key & 0xffffffff] {
+                if r.touch != 0 && !has(pairs, r.key) { w.report_exit(r.key) }
+            } else { kept.push(r) }
+        }
+        w.rest = kept
+    }
+    w.pairs = pairs
+    w.src = src
+    w.touch = touch
+    for i in seekers { w.moved[i.to_u64()] = false }
+    for i in 0..w.kind.len() { if w.kind[i] == K_FREE { w.moved[i] = false } }
+}
+fn World.seek(w: World, id: u32, mut f: Found) {
+    let i = id.to_u64()
+    let q = w.fat[i]
+    f.ids.clear()
+    w.movers.find(q, mut f.ids)
+    if w.kind[i] != K_STATIC || w.flags[i] & TRIGGER != 0 { w.statics.find(q, mut f.ids) }
+    for o in f.ids {
+        let k = o.to_u64()
+        // When both look, the smaller id reports.
+        if k == i || (w.moved[k] && k < i) || !w.may_meet(i, k) { continue }
+        f.out.push(pair_key(id, o))
+    }
+}
+fn World.report_exit(mut w: World, key: u64) {
+    let (a, b) = ((key >> 32).to_u32(), (key & 0xffffffff).to_u32())
+    let f = w.flags[a.to_u64()] | w.flags[b.to_u64()]
+    if f & (TRIGGER | EVENTS) != 0 { w.events.push(Event { phase: .Exit, a, b, trigger: f & TRIGGER != 0 }) }
+}
+
+/// Wakes sleepers that something is about to reach, and brings their pairs back.
+fn World.rouse(mut w: World) -> bool {
+    let hit = false
+    for key in w.pairs.clone() {
+        let (a, b) = (key >> 32, key & 0xffffffff)
+        if w.asleep[a] == w.asleep[b] { continue }
+        let (s, o) = if w.asleep[a] { (a, b) } else { (b, a) }
+        if w.kind[o] == K_STATIC || (w.flags[a] | w.flags[b]) & TRIGGER != 0 { continue }
+        // Something as good as still is no reason, or neighbours would keep each other up for ever.
+        if w.pace(o) <= (if w.kind[o] == K_KINEMATIC { 0.0 } else { SLEEP_PACE }) { continue }
+        if !meets(w.tight[s], w.tight[o]) { continue }
+        w.wake(s.to_u32())
+        hit = true
+    }
+    if w.rest.len() == 0 { return hit }
+    // Pairs set aside come back as soon as either body is awake.
+    let back: Vec<Rest> = []
+    let kept: Vec<Rest> = []
+    for r in w.rest { if w.up(r.key >> 32) || w.up(r.key & 0xffffffff) { back.push(r) } else { kept.push(r) } }
+    if back.len() == 0 { return hit }
+    w.rest = kept
+    back.sort_by { x, y => x.key.cmp(y.key) }
+    let pairs: Vec<u64> = Vec.with_capacity(w.pairs.len() + back.len())
+    let src: Vec<u32> = Vec.with_capacity(w.pairs.len() + back.len())
+    let touch: Vec<u8> = Vec.with_capacity(w.pairs.len() + back.len())
+    let i: u64 = 0
+    let old = Narrow {}
+    for r in back {
+        while i < w.pairs.len() && w.pairs[i] < r.key {
+            pairs.push(w.pairs[i])
+            src.push(w.src[i])
+            touch.push(w.touch[i])
+            i += 1
+        }
+        // A fresh search may have found it already.
+        if i < w.pairs.len() && w.pairs[i] == r.key { i += 1 }
+        pairs.push(r.key)
+        src.push(0x80000000 | old.first.len().to_u32())
+        touch.push(r.touch)
+        old.first.push(old.m.len().to_u32())
+        for k in 0..r.count { old.m.push(w.rest_m[(r.first + k).to_u64()]) }
+    }
+    while i < w.pairs.len() {
+        pairs.push(w.pairs[i])
+        src.push(w.src[i])
+        touch.push(w.touch[i])
+        i += 1
+    }
+    old.first.push(old.m.len().to_u32())
+    w.pairs = pairs
+    w.src = src
+    w.touch = touch
+    w.s.woken = old
+    // Close the gaps in the store.
+    let m: Vec<Manifold> = []
+    for r in mut w.rest {
+        let first = r.first
+        r.first = m.len().to_u32()
+        for c in 0..r.count { m.push(w.rest_m[(first + c).to_u64()]) }
+    }
+    w.rest_m = m
+    true
+}
+/// The fastest any point of a body moves, in metres per second.
+@inline fn World.pace(w: World, i: u64) -> f32 { w.vel[i].length() + w.spin[i].length() * w.pool.shapes[w.shape[i].to_u64()].reach }
+/// Awake and able to move.
+@inline fn World.up(w: World, i: u64) -> bool { w.kind[i] >= K_KINEMATIC && !w.asleep[i] }
