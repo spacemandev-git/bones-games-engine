@@ -8,7 +8,6 @@ voy.tag = Two dark lighthouses, one small ship, and a storm on its way
 voy.new_cutter = Sail the cutter
 voy.new_launch = Take the motor launch
 voy.go_on = Continue the voyage
-voy.foot = WASD or arrows  ·  gamepad  ·  touch
 voy.tip = Ease off before you turn: what stands on deck slides.
 voy.rudder = Rudder
 voy.sheets = Sails
@@ -94,7 +93,7 @@ pub struct Glance {
 fn on_chart(p: math.Vec3) -> math.Vec2 { math.Vec2.new(0.5 + p.x / (HALF * 2.0), 0.5 + p.z / (HALF * 2.0)) }
 pub fn Glance.of(s: Sim, i: Isles, t: Story) -> Glance {
     let v = s.v
-    let (wind, d) = (if v.moored() { wind_now(v.clock).scale(0.35) } else { wind_now(v.clock) }, i.dock(v.port()))
+    let (wind, d) = (v.wind(i), i.dock(v.port()))
     let to = d.berth.sub(v.pos)
     let (near, slow) = v.may_moor(i)
     let g = Glance {
@@ -107,7 +106,11 @@ pub fn Glance.of(s: Sim, i: Isles, t: Story) -> Glance {
         over: v.phase == .Over && v.since > 150, sunk: v.hull <= 0.0, stars: v.stars(), sailed: v.sailed, delivered: v.delivered
     }
     let goals = v.journey.open(t.quests)
-    if goals.len() > 0 { g.goal = goals[0].clone() }
+    if goals.len() > 0 {
+        // "The last lamps: come home" without the quest's name.
+        let from = (goals[0].find(": ") catch { _ => 0 }) + 2
+        g.goal = if from > 2 { goals[0][from..].clone() } else { goals[0].clone() }
+    }
     if v.talk.open {
         g.who = v.talk.who.clone()
         g.words = v.talk.text.clone()
@@ -130,8 +133,6 @@ pub struct Screens {
     pub saved: bool = false
     chart: ui.Image = ui.Image {}
     look: str = ""
-    /// The last note shown as a toast.
-    said: str = ""
     /// From the thumb stick and buttons of a touch screen.
     pub thumb: math.Vec2 = math.Vec2 { x: 0.0, y: 0.0 }
     pub tap: bool = false
@@ -234,8 +235,7 @@ fn Screens.lay(mut s: Screens, mut u: ui.Ui, g: Glance) -> Wish {
 fn Screens.title(mut s: Screens, mut u: ui.Ui) -> Wish {
     let items: Vec<str> = if s.saved { ["@voy.go_on"] } else { [] }
     for t in ["@voy.new_cutter", "@voy.new_launch", "@ui.settings"] { items.push(t.clone()) }
-    let foot: str = if u.narrow() { "" } else { "@voy.foot" }
-    let .Some(k) = u.title_screen("@voy.name", "@voy.tag", items, foot) else { return .None }
+    let .Some(k) = u.title_screen("@voy.name", "@voy.tag", items, "") else { return .None }
     let n = if s.saved { k } else { k + 1 }
     if n == 0 { return .Resume }
     if n == 3 {
@@ -258,8 +258,6 @@ fn Screens.sail(mut s: Screens, mut u: ui.Ui, g: Glance, modal: bool) -> Wish {
     let narrow = u.narrow()
     let m: f32 = if narrow { 14.0 } else { 22.0 }
     let talk = !g.who.is_empty()
-    if !g.note.is_empty() && g.note != s.said { u.toast(g.note, .Info, .Accent) }
-    s.said = g.note.clone()
 
     u.open("ship", ui.Area { anchor: .TopLeft, dx: m, dy: m, gap: 8.0 })
     u.bar("hull", g.hull, .Shield, if g.hull < 0.35 { ui.Tone.Danger } else { ui.Tone.Good }, "${(g.hull * 100.0).round().to_u32()}", if narrow { 140.0 } else { 200.0 })
@@ -270,11 +268,15 @@ fn Screens.sail(mut s: Screens, mut u: ui.Ui, g: Glance, modal: bool) -> Wish {
         u.space(6.0)
     }
     u.close()
-    if narrow { s.goal(mut u, g) }
+    if narrow {
+        s.goal(mut u, g)
+        note(mut u, g.note)
+    }
     u.close()
     if !narrow {
-        u.open("task", ui.Area { anchor: .Top, dy: m, gap: 4.0, align: .Some(.Center) })
+        u.open("task", ui.Area { anchor: .Top, dy: m, gap: 10.0, align: .Some(.Center) })
         s.goal(mut u, g)
+        note(mut u, g.note)
         u.close()
     }
     u.open("sea chart", ui.Area { anchor: .TopRight, dx: m, dy: m, gap: 6.0, align: .Some(.Center) })
@@ -290,7 +292,7 @@ fn Screens.sail(mut s: Screens, mut u: ui.Ui, g: Glance, modal: bool) -> Wish {
         u.reserve("dial", .Px(DIAL * 2.0), .Px(DIAL * 2.0))
         u.close()
         let act = s.key(u, "act", "A")
-        u.open("now", ui.Area { anchor: .Bottom, dy: if narrow && u.touch { 330.0 } else { m + 22.0 }, dir: .Row, gap: 14.0 })
+        u.open("now", ui.Area { anchor: .Bottom, dy: if narrow && u.touch { 330.0 } else { m + 6.0 }, dir: .Row, gap: 14.0 })
         if g.ready { u.prompt(act, "@voy.leave") } else if g.near && g.slow { u.prompt(act, "@voy.line") } else if g.near { u.scene_text("@voy.fast", 18.0) } else if g.hook { u.prompt(act, "@voy.hook") }
         u.close()
         // The keys, until the player has used them for a while.
@@ -316,6 +318,13 @@ fn Screens.sail(mut s: Screens, mut u: ui.Ui, g: Glance, modal: bool) -> Wish {
     }
     if u.back && !modal { if s.chart_open { s.chart_open = false } else { s.paused = true } }
     wish
+}
+/// What has just happened, under the goal.
+fn note(mut u: ui.Ui, text: str) {
+    if text.is_empty() { return }
+    u.open("note", ui.Area { look: .Panel, pad: 16.0, pad_y: .Some(8.0), max_w: if u.narrow() { 230.0 } else { 560.0 }, appear: true })
+    u.text(text)
+    u.close()
 }
 fn minutes(s: f32) -> str {
     let n = std.f32.max(s, 0.0).to_u32()
