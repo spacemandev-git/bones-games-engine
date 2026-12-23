@@ -126,9 +126,9 @@ Lengths are metres on a person of 1.86.
 | `bare` | 0 to 2.5 | how much of the teeth a smile shows, against 1 |
 | `joints` | all, few | of the face; few leaves out the wings of the nose, the finer lips and the tongue |
 | `ears` | yes, no |  |
-| `snout` | 0 to 0.2 | length of a muzzle, metres |
-| `snout_wide` | 0.01 to 0.08 | its width, metres |
-| `pale` | colour | under the muzzle |
+| `snout` | 0 to 0.2 | length of a muzzle, metres; natural faces only |
+| `snout_wide` | 0.01 to 0.08 | its width, metres; natural faces only |
+| `pale` | colour | under the muzzle; natural faces only |
 | `of` | stuff |  |
 
 **`hands`** Bare hands.
