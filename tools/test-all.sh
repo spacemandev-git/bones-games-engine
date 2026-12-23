@@ -1,15 +1,18 @@
 #!/bin/bash
-# tools/test-all.sh [--no-gpu] [--jobs N] [PACKAGE…]: runs every package's own tests, one line per package; full logs in build/test. Exit 1 if any failed.
+# tools/test-all.sh [--no-gpu] [--jobs N] [--part K/N] [PACKAGE…]: runs every package's own tests, one line per package; full logs in build/test. Exit 1 if any failed.
 # --jobs N tests in N copies of this checkout (made in build/test, removed afterwards), because two builds in one checkout cancel each other.
+# --part K/N tests every Nth package from the Kth on, so that N machines share the work.
 # --no-gpu leaves out the tests in the files listed at `draws`: they open a GPU.
 cd "$(dirname "$0")/.." || exit 1
-draws="games/vfx_test/* games/vgeo_test/* games/gi_test/* games/gputest/* games/fluid_tests/* games/mat_demo/gpu_tests.blood games/water_demo/a_tests.blood"
-long=" village voyage " # Whole games played by a bot: optimised builds, or they pass the 30 s a test has.
-gpu=1; jobs=1; only=" "
+draws="games/vfx_test/* games/vgeo_test/* games/gi_test/* games/gputest/* games/fluid_tests/* games/mat_demo/gpu_tests.blood games/water_demo/a_tests.blood games/light_demo/gpu_tests.blood games/press_test/decode_tests.blood games/press_test/file_tests.blood games/press_test/press_tests.blood"
+long=" village voyage cast fuzz record_check show_beacons rally flight " # Much work in one test: optimised builds, or they pass the 30 s a test has.
+gpu=1; jobs=1; part=1; parts=1; only=" "
 while [ $# -gt 0 ]; do
   case "$1" in
     --no-gpu) gpu=0 ;;
     --jobs) shift; jobs=${1:-}; case "$jobs" in ''|*[!0-9]*|0) echo "--jobs needs a number from 1" >&2; exit 2 ;; esac ;;
+    --part) shift; part=${1%%/*}; parts=${1##*/}
+      [[ ${1:-} =~ ^[1-9][0-9]?/[1-9][0-9]?$ && $part -le $parts ]] || { echo "--part needs K/N, as in 1/3" >&2; exit 2; } ;;
     -*) echo "unknown option $1; see the top of tools/test-all.sh" >&2; exit 2 ;;
     *) only="$only$(basename "$1") " ;;
   esac; shift
@@ -32,6 +35,10 @@ for n in $(cut -d. -f1 "$out/names.txt" | sort | uniq -c | sort -rn | awk '{prin
   todo+=("$n")
 done
 for n in $only; do [[ " ${todo[*]} " == *" $n "* ]] || { echo "FAIL $n: no tests to run"; touch "$out/failed"; }; done
+if [ "$parts" -gt 1 ]; then
+  all=("${todo[@]}"); todo=()
+  for ((i = part - 1; i < ${#all[@]}; i += parts)); do todo+=("${all[$i]}"); done
+fi
 [ ${#todo[@]} -gt 0 ] || { echo "nothing to test" >&2; exit 1; }
 
 one() { # one PACKAGE: its own tests, in the current folder
