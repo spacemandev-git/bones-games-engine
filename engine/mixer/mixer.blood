@@ -39,7 +39,7 @@ const RECENT: u64 = 4096
 }
 
 @derive(Copy, Eq) enum Source { Clip, Stream, Motor, Music }
-struct Stored { name: str, l: Vec<f32> = [], r: Vec<f32> = [], frames: u64 = 0, rate: u32 = 48000, loop_start: u64 = 0, loop_end: u64 = 0, loud: f32 = 0.2, stream: bool = false, bytes: Vec<u8> = [], origin: Origin = Origin {} }
+struct Stored { name: str, l: Vec<f32> = [], r: Vec<f32> = [], frames: u64 = 0, rate: u32 = 48000, loop_start: u64 = 0, loop_end: u64 = 0, loud: f32 = 0.2, stream: bool = false, bytes: Vec<u8> = [], track: Track = Track {}, origin: Origin = Origin {} }
 
 @derive(Copy) struct Slot {
     on: bool = false
@@ -277,11 +277,14 @@ pub fn Mixer.add(mut m: Mixer, move c: Clip) -> Sound {
 }
 /// Renders a recipe and keeps it.
 pub fn Mixer.add_recipe(mut m: Mixer, r: Recipe) -> Sound { m.add(r.render()) }
-/// Keeps a compressed file (QOA or WAV) and decodes it only as it plays: for music and long ambience.
+/// Keeps a compressed file (Ogg Vorbis, QOA, or WAV with 16 bits and more or ADPCM) and decodes it only as it plays, for
+/// music and long ambience. Loop points in the file are kept to the sample; without them a looping voice repeats it all.
 pub fn Mixer.add_stream(mut m: Mixer, name: str, move bytes: Vec<u8>) -> Result<Sound, str> {
-    let s = Stream.open(name, bytes)
-    if s is .Err(e) { return .Err(e.clone()) }
-    m.sounds.push(Stored { name: name.clone(), stream: true, bytes, loud: 0.15, origin: Origin { kind: "file", source: name.clone() } })
+    let q = Track.open(name, bytes)
+    if q is .Err(e) { return .Err(e.clone()) }
+    let .Ok(t) = move q else { return .Err(name.clone()) }
+    let origin = Origin { kind: "file", source: name.clone(), author: t.ogg.origin.author.clone(), license: t.ogg.origin.license.clone() }
+    m.sounds.push(Stored { name: name.clone(), stream: true, bytes, frames: t.frames, rate: t.rate, loop_start: t.loop_start, loop_end: t.loop_end, track: move t, loud: 0.15, origin })
     .Ok(Sound { id: (m.sounds.len() - 1).to_u32() })
 }
 /// Where every sound came from, one line each.
@@ -296,17 +299,16 @@ pub fn Mixer.play(mut m: Mixer, s: Sound, p: Play) -> Voice {
     let i = s.id.to_u64()
     if i == 0 || i >= m.sounds.len() { return Voice {} }
     let q = Slot { bus: p.bus.id.to_u64(), looped: p.looped, loud: m.sounds[i].loud, index: i }
+    let from = std.num.min((std.f32.max(p.from, 0.0) * m.sounds[i].rate.to_f32()).to_u64(), m.sounds[i].frames - 1)
     if m.sounds[i].stream {
-        let .Ok(st) = Stream.open(m.sounds[i].name, m.sounds[i].bytes) else { return Voice {} }
+        let st = Stream.new(m.sounds[i].track, from)
         st.sound = i
         q.source = .Stream
         let free = m.streams.len()
         for k in 0..m.streams.len() { if !m.streams[k].used { free = k } }
-        if free == m.streams.len() { m.streams.push(st.clone()) } else { m.streams[free] = st.clone() }
+        if free == m.streams.len() { m.streams.push(move st) } else { m.streams[free] = move st }
         q.index = free
     } else {
-        // A negative-free start position, one sample of padding in.
-        let from = std.num.min((std.f32.max(p.from, 0.0) * m.sounds[i].rate.to_f32()).to_u64(), m.sounds[i].frames - 1)
         q.pos = (from.to_i64()) << 32
         q.rate = m.sounds[i].rate.to_f32() / SR
     }
@@ -601,7 +603,7 @@ fn Mixer.mix_voice(mut m: Mixer, i: u64) {
     } else if s.source == .Stream {
         wide = true
         let c = m.streams[s.index].sound
-        if !silent || !s.looped { alive = m.streams[s.index].read(m.sounds[c].bytes, rate0, rate1, s.looped, lead, mut m.xl[HISTORY..HISTORY + BLOCK], mut m.xr[HISTORY..HISTORY + BLOCK]) }
+        if !silent || !s.looped { alive = m.streams[s.index].read(m.sounds[c].track, m.sounds[c].bytes, rate0, rate1, s.looped, lead, mut m.xl[HISTORY..HISTORY + BLOCK], mut m.xr[HISTORY..HISTORY + BLOCK]) }
     } else if s.source == .Motor {
         if !silent {
             m.motors[s.index].run(mut m.xl[HISTORY..HISTORY + BLOCK])
