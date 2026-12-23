@@ -117,10 +117,11 @@ export function create(name, kind) {
   const swap = (f, pairs) => { let s = readFileSync(f, 'utf8'); for (const [a, b] of pairs) { if (!s.includes(a)) throw new Refusal(`games/starter has changed: "${a}" is missing`, 'update create() in tools/agent/build.mjs'); s = s.replaceAll(a, b) } writeFileSync(f, s) }
   try {
     swap(join(to, 'package.blood'), [['/// `starter`: a small finished game to read first. Copy this folder to begin a new one.', `/// \`${name}\`: say here what the game is.`], ['"starter"', `"${name}"`], ['"starter.main"', `"${name}.main"`], ['deps: [', 'deps: [Dep { name: "agent" }, ']])
-    swap(join(to, 'recipes.blood'), [['namespace starter', `namespace ${name}`], ['What the starter makes from text', 'What the game makes from text']])
+    swap(join(to, 'recipes.blood'), [['What the starter makes from text', 'What the game makes from text']])
     rmSync(join(to, 'still.webp'), { force: true }); writeFileSync(join(to, 'README.md'), `# ${name}\n\nSay here what the game is, how it is played and what it costs.\n`)
     const src = join(to, name + '.blood'); cpSync(join(to, 'starter.blood'), src); rmSync(join(to, 'starter.blood'))
-    swap(src, [['namespace starter', `namespace ${name}`], ['/// The starter: an evening walk along a path, waking stone lanterns. Copy it to begin a new game.', `/// ${name}: an evening walk along a path, waking stone lanterns. Change it into your game.`], ['"Bones starter"', `"${name}"`],
+    for (const f of readdirSync(to).filter(f => f.endsWith('.blood') && f !== 'package.blood')) swap(join(to, f), [['namespace starter', `namespace ${name}`]])
+    swap(src, [['/// The starter: an evening walk along a path, waking stone lanterns. Copy it to begin a new game.', `/// ${name}: an evening walk along a path, waking stone lanterns. Change it into your game.`], ['"Bones starter"', `"${name}"`],
       ['    app: app.App\n', '    app: app.App\n    agent: agent.Agent\n'], ['Game { app: window,', 'Game { agent: agent.Agent.open(), app: window,'],
       ['    if !g.app.begin() { return }\n', '    if !g.app.begin() { return }\n    if !g.agent.begin(mut g.app) { return }\n'],
       ['    let camera = g.hero.camera(g.world)\n', `    // What tools and the playtester may see. Add a line for everything worth checking.

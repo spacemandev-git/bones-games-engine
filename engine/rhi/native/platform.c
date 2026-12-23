@@ -11,7 +11,7 @@
 int bones_quit; // engine/hotload stops on it
 static SDL_Window *win; static int headless, opened; static SDL_AudioStream *au; static SDL_Gamepad *pad[4]; static char title_[256];
 // n: bytes, -1 while a thread reads, -2 when there is no such file, -3 when nobody wants it any more.
-static struct { uint8_t *p; int64_t n; int used; char path[2048]; } files[256];
+static struct { uint8_t *p; int64_t n; int used, go; char path[2048]; } files[256];
 #define PUT(x, v) __atomic_store_n(&(x), v, __ATOMIC_RELEASE)
 #define GET(x) __atomic_load_n(&(x), __ATOMIC_ACQUIRE)
 
@@ -98,9 +98,11 @@ static int64_t slurp(int i) { struct stat st; if (stat(files[i].path, &st) || (s
   size_t m = (size_t)st.st_size, got = 0; if ((files[i].p = malloc(m ? m : 1))) got = fread(files[i].p, 1, m, h); int ok = files[i].p && !ferror(h); fclose(h); if (!ok) { free(files[i].p); files[i].p = NULL; } return ok ? (int64_t)got : -2; }
 static void drop(uint32_t t) { free(files[t].p); files[t].p = NULL; PUT(files[t].used, 0); }
 static int SDLCALL file_fill(void *arg) { uint32_t i = (uint32_t)(uintptr_t)arg; int64_t got = slurp((int)i), was = -1; if (!__atomic_compare_exchange_n(&files[i].n, &was, got, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) drop(i); return 0; }
-static uint32_t file_slot(const uint8_t *p, size_t n) { uint32_t i = 1; while (i < 256 && GET(files[i].used)) i++; if (i == 256) { fprintf(stderr, "[bones] 255 files are being read at once; the next one is refused\n"); return 0; } files[i].p = NULL; files[i].n = -1; files[i].used = 1; asset_path(files[i].path, sizeof files[i].path, p, n); return i; }
+// SDL frees a detached thread as it ends, and SDL_DetachThread still reads it then: so the thread waits until it has been let go.
+static int SDLCALL file_thread(void *arg) { while (!GET(files[(uintptr_t)arg].go)) SDL_DelayNS(20000); return file_fill(arg); }
+static uint32_t file_slot(const uint8_t *p, size_t n) { uint32_t i = 1; while (i < 256 && GET(files[i].used)) i++; if (i == 256) { fprintf(stderr, "[bones] 255 files are being read at once; the next one is refused\n"); return 0; } files[i].p = NULL; files[i].n = -1; files[i].go = 0; files[i].used = 1; asset_path(files[i].path, sizeof files[i].path, p, n); return i; }
 uint32_t bones_plat_file_open(const uint8_t *p, size_t n) { uint32_t i = file_slot(p, n); if (i) file_fill((void *)(uintptr_t)i); return i; }
-uint32_t bones_plat_file_start(const uint8_t *p, size_t n) { uint32_t i = file_slot(p, n); if (i) { SDL_Thread *t = SDL_CreateThread(file_fill, "bones file", (void *)(uintptr_t)i); if (t) SDL_DetachThread(t); else file_fill((void *)(uintptr_t)i); } return i; }
+uint32_t bones_plat_file_start(const uint8_t *p, size_t n) { uint32_t i = file_slot(p, n); if (i) { SDL_Thread *t = SDL_CreateThread(file_thread, "bones file", (void *)(uintptr_t)i); if (t) { SDL_DetachThread(t); PUT(files[i].go, 1); } else file_fill((void *)(uintptr_t)i); } return i; }
 double bones_plat_file_time(const uint8_t *p, size_t n) { char f[2048]; struct stat st; asset_path(f, sizeof f, p, n); if (stat(f, &st)) return -1;
 #if defined(_WIN32)
   return st.st_mtime * 1e3; }

@@ -48,7 +48,7 @@ Every line costs under a nanosecond when no tool listens. A game on `engine/kit`
 ```
 agent: agent.Agent.open()                              in init
 if !g.agent.begin(mut g.app) { return }                first line after app.begin; pausing sets app.dt to 0
-g.agent.player(feet, yaw)                              what the player steers
+g.agent.player(feet, yaw)                              what the player steers; yaw: where W leads (below)
 g.agent.control("jump", app.KEY_SPACE)                 keys the tester presses, and reports when they do nothing
 g.agent.goal("key", g.has_key)                         to be reached in this order…
 g.agent.marker("key", key_pos)                         …by walking to the marker of the same name
@@ -57,10 +57,16 @@ g.agent.bounds(lo, hi)                                 outside is "fell out of t
 g.agent.probe("speed", v); g.agent.tune("jump speed", mut g.jump, 0.0, 20.0)
 if g.agent.command("restart") { … }
 g.agent.cue("jump"); g.agent.audio(mix)                finds silent sounds
+let cam = g.camera()                                   anything eased with app.dt comes before the next line, or it lags in tools
 if !g.agent.drawing() { return g.app.end() }           before drawing: the tester then runs a minute in milliseconds
 g.frame.begin(…, g.agent.view(cam), …)                 lets tools move the camera
 g.agent.zone_start("ai") … g.agent.zone_end(); g.agent.count(c)      what the profiler shows
 ```
+- **`yaw` is the direction in which "forward" walks**, 0 along -Z, positive to the left. When the keys follow a camera that turns freely, that is the camera's yaw, not the way the figure faces.
+  The tester learns the keys against it; with the wrong one it walks past its markers.
+- **A playtest starts the game about 20 times**, more when a goal is hard to reach, so a start of 4 s costs over a minute. Offer a setting that does less in `init` (no baked shade, smaller textures)
+  and give it with `--env`; `CALM`, which takes the danger away, is a good place for it.
+
 A goal without a place can offer `probe("key distance", d)`: the tester then searches for input that makes it smaller.
 
 ## Reading a playtest
