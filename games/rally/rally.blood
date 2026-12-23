@@ -1,0 +1,685 @@
+/// Tarn Valley: the game that puts the parts together. `sim.blood` holds the rules; here they are played, drawn, heard,
+/// recorded and shown to tools.
+namespace rally
+
+/// The number in a setting of the environment, or `other`.
+fn number(text: Option<str>, other: f32) -> f32 { if text is .Some(s) { (std.num.parse_f64(s) ?? other.to_f64()).to_f32() } else { other } }
+
+/// Everything that takes time to make.
+pub struct World {
+    pub stage: Stage
+    pub layout: Layout
+    pub scene: Scene
+    pub props: Props
+    pub garage: Garage
+    pub fx: Effects
+}
+/// Half-made parts while the loading screen shows.
+struct Loading {
+    step: u64 = 0
+    stage: Vec<Stage> = []
+    layout: Layout = Layout {}
+    houses: Vec<town.Town> = []
+    scatter: Vec<foliage.Scatter> = []
+    scene: Vec<Scene> = []
+    began: f64 = 0.0
+}
+@derive(Copy, Eq) pub enum Mode { Loading, Menu, Drive, Results, Replay }
+
+pub struct Game {
+    app: app.App
+    ui: ui.Ui
+    paint: ui.Painter
+    pad: ui.Pad
+    /// What drives the car, and is recorded; and what only the player's screen cares about.
+    hands: logic.Actions
+    keys: logic.Actions
+    clock: logic.Clock
+    sounds: Sounds
+    agent: agent.Agent
+    web: bool
+    load: Loading = Loading {}
+    world: Vec<World> = []
+    mode: Mode = Mode.Loading
+    page: Page = Page.Title
+    settings: ui.Settings
+    book: Book
+    setup: Setup
+    /// The race on the road, or the one behind the menu.
+    race: Vec<Race> = []
+    pacer: Vec<Pacer> = []
+    /// The run to follow, and the run being driven.
+    ghost: Option<Ghost> = Option.None
+    mine: Ghost
+    tape: logic.Recorder
+    last_tape: Option<logic.Tape> = Option.None
+    cams: Cams
+    view: seq.View = seq.View {}
+    record: bool = false
+    settle: f32 = 0.0
+    split: Option<f32> = Option.None
+    split_age: f32 = 100.0
+    splits: u64 = 0
+    said: u64 = 0
+    was_air: f32 = 0.0
+    hot: bool = false
+    dash: Dash = Dash {}
+    touch: Touches = Touches {}
+    touched: Touches = Touches {}
+    idle: f32 = 0.0
+    /// Tools: ticks per frame, a race without the menu, pictures along the stage.
+    fast: u32 = 0
+    quick: bool = false
+    sheet: str = ""
+    from: f32 = START
+    most: u32 = 1000
+    /// A page to open at once: setup, times, settings, pause, results or replay; `hold` stops the race on the road, to measure.
+    open: str = ""
+    fixed: bool = false
+    shots: u32 = 0
+    late: u32 = 0
+    best: Vec<f32>
+    /// The same slots in the cheapest whole frame: the honest number while other programs use the GPU.
+    frame: Vec<f32>
+    /// Sums over all frames: GPU milliseconds and render scale.
+    gpu: f64 = 0.0
+    millis: Vec<f32> = []
+    scales: f64 = 0.0
+    cpu: f64 = 0.0
+    cpu_n: u32 = 0
+}
+fn hands_of() -> logic.Actions {
+    let a = logic.Actions.new()
+    for b in [("throttle", "W Up RT PadA"), ("brake", "S Down LT PadX"), ("steer", "-A +D -Left +Right LX"), ("hand", "Space PadB PadR1"), ("reset", "R PadY")] { let _ = a.add(b.0, b.1) }
+    a
+}
+fn keys_of() -> logic.Actions {
+    let a = logic.Actions.new()
+    for b in [("pause", "Escape P PadStart"), ("camera", "C PadL1"), ("back", "B PadR3"), ("hud", "H")] { let _ = a.add(b.0, b.1) }
+    a
+}
+pub fn init(web: bool) -> Game needs { rhi.Host, rhi.Plat } {
+    let a = app.App.open("Tarn Valley", 1280, 720)
+    let u = ui.Ui.new()
+    if ui.Strings.parse(ui.WORDS_EN) is .Ok(s) { u.strings = s }
+    let book = Book { records: [], setup: Setup { car: 0, weather: 0, help: 1, rivals: 2 }, follow: 0, settings: "", runs: 0 }
+    let link = agent.Agent.open()
+    link.loading(mut a)
+    let quick = app.env("BONES_LINK").is_some() || app.env("RALLY_BOT").is_some()
+    // Tools start from the same page every time.
+    if !quick && app.env("RALLY_PAGE").is_none() && app.env("BONES_RECORD").is_none() && app.env("BONES_REPLAY").is_none() { let _ = logic.load("rally", mut book) }
+    let set = ui.Settings { quality: if web { 1 } else { 2 }, theme: 2 }
+    set.load(book.settings)
+    let setup = book.setup
+    if quick { setup = Setup { car: 0, weather: 0, help: 2, rivals: 1 } }
+    setup = Setup { car: number(app.env("CAR"), setup.car.to_f32()).to_u32(), weather: number(app.env("WEATHER"), setup.weather.to_f32()).to_u32(), help: number(app.env("HELP"), setup.help.to_f32()).to_u32(), rivals: number(app.env("RIVALS"), setup.rivals.to_f32()).to_u32() }
+    if app.env("QUALITY").is_some() { set.quality = number(app.env("QUALITY"), 2.0).to_u64() }
+    let g = Game {
+        app: a, ui: u, paint: ui.Painter.new(), pad: ui.Pad.new(), hands: hands_of(), keys: keys_of(), clock: logic.Clock {}, sounds: Sounds.new(), agent: link, web, settings: set, book, setup
+        mine: Ghost { model: 0, time: 0.0, splits: [], poses: [] }, tape: logic.Recorder.open(), cams: Cams.new(), fast: number(app.env("BONES_FAST"), 0.0).to_u32(), quick, sheet: app.env("SHEET") ?? "", from: number(app.env("RALLY_FROM"), START), open: app.env("RALLY_PAGE") ?? "", fixed: app.env("RALLY_FIXED").is_some(), most: number(app.env("SHEET_MAX"), 1000.0).to_u32(), best: Vec.filled(rhi.TIMER_FRAME.to_u64() + 1, 1000.0f32), frame: Vec.filled(rhi.TIMER_FRAME.to_u64() + 1, 1000.0f32)
+    }
+    if app.env("RALLY_BOT").is_some() { g.setup.help = 3 }
+    if app.env("RALLY_CAM") is .Some(c) { g.cams.seat = match c { "bonnet" => .Bonnet, "far" => .Far, "side" => .Trackside, _ => .Chase } }
+    g.look()
+    g.load.began = rhi.Plat.now_ms()
+    g
+}
+/// Applies the settings screen.
+fn Game.look(mut g: Game) {
+    let all = ui.themes()
+    let i = std.num.min(g.settings.theme, all.len() - 1)
+    g.ui.set_look(all[i], g.settings.access)
+    g.sounds.volumes(g.settings)
+    if g.world.len() > 0 {
+        let q = quality(std.num.min(g.settings.quality, 2).to_u32())
+        // Measurements want the same pixels every time.
+        if g.fixed { q.target = 0.0 }
+        g.world[0].scene.apply(q)
+        g.world[0].scene.frame.post.gain = math.Vec3.splat(0.7 + 0.6 * g.settings.brightness)
+    }
+}
+fn Game.keep(mut g: Game) needs { rhi.Plat } {
+    g.book.settings = g.settings.text()
+    if g.quick || !g.open.is_empty() { return }
+    let bad = logic.save("rally", g.book, VERSION)
+    if !bad.is_empty() { g.ui.toast(bad, .Info, .Danger) }
+}
+
+const STEPS: u64 = 6 + LOADS
+/// One part a frame, with the loading screen between.
+fn Game.build(mut g: Game) needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
+    let k = g.load.step
+    g.load.step += 1
+    match k {
+        0 => {}
+        1 => { g.load.stage = [Stage.build(plots())] }
+        2 => {
+            g.load.houses = [house_recipe(i).build() for i in 0..HOUSES]
+            g.load.layout.furnish(g.load.stage[0], g.load.houses)
+        }
+        3 => { g.load.scatter = [plant(g.load.stage[0], mut g.load.layout)] }
+        4 => {
+            let q = quality(std.num.min(g.settings.quality, 2).to_u32())
+            q.forest = number(app.env("FOREST"), q.forest)
+            if (try g.load.scatter.pop()).ok() is .Some(s) { g.load.scene = [Scene.new(g.load.stage[0], move s, q)] }
+        }
+        5 => {
+            if (try g.load.scene.pop()).ok() is .Some(scene) { if (try g.load.stage.pop()).ok() is .Some(stage) {
+                let sc = scene
+                let layout = std.mem.replace(mut g.load.layout, Layout {})
+                let props = Props.new(mut sc.batch, layout, g.load.houses)
+                let garage = Garage.new(mut sc.batch)
+                let fx = Effects.new(sc.frame, stage)
+                g.load.houses = []
+                g.world = [World { stage: move stage, layout: move layout, scene: move sc, props: move props, garage: move garage, fx: move fx }]
+            } }
+        }
+        _ => {
+            if !(g.app.headless && g.quick) { g.sounds.load(k - 6) }
+        }
+    }
+    if g.load.step >= STEPS && g.tape.ready() {
+        app.log("ready after ${((rhi.Plat.now_ms() - g.load.began) / 100.0).round() / 10.0} s: ${g.world[0].layout.trunks.len()} trunks, ${g.world[0].layout.solids.len()} solids, ${g.world[0].layout.loose.len()} loose, ${g.world[0].layout.people.len()} people")
+        g.look()
+        if g.tape.mode is .Play {
+            g.begin(.Drive)
+        } else if g.quick || g.tape.mode is .Record { g.begin(.Drive) } else { g.open_page() }
+    }
+}
+/// The menu, or the page a tool asked for.
+fn Game.open_page(mut g: Game) needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
+    match g.open {
+        "pause" | "hold" => {
+            g.begin(.Drive)
+            g.race[0].tick = COUNT
+            g.pause(true)
+        }
+        "results" | "replay" => {
+            g.setup.help = 3
+            g.begin(.Drive)
+        }
+        _ => {
+            g.menu()
+            g.page = match g.open { "setup" => .Setup, "times" => .Times, "settings" => .Settings, _ => .Title }
+            if g.page is .Setup { g.show() }
+        }
+    }
+}
+/// The menu, with a drive going on behind it.
+fn Game.menu(mut g: Game) needs { rhi.Host, rhi.Plat } {
+    g.mode = .Menu
+    g.page = .Title
+    g.clock.paused = false
+    g.pacer.clear()
+    g.demo()
+    g.sounds.rest()
+}
+fn Game.demo(mut g: Game) needs { rhi.Host, rhi.Plat } {
+    g.world[0].fx.clear()
+    let r = Race.new(g.world[0].stage, g.world[0].layout, Setup { help: 3, rivals: 2, ..g.setup })
+    r.tick = COUNT - 30
+    g.world[0].garage.ready(mut g.world[0].scene.batch, r)
+    g.race = [move r]
+    g.cams.sit(.Trackside, true)
+}
+/// The chosen car on the start line, for the setup page.
+fn Game.show(mut g: Game) needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
+    g.world[0].fx.clear()
+    let r = Race.new(g.world[0].stage, g.world[0].layout, Setup { rivals: 0, ..g.setup })
+    for _ in 0..40u32 { r.step(g.world[0].stage, Hands { brake: 1.0 }) }
+    r.tick = 0
+    g.world[0].garage.ready(mut g.world[0].scene.batch, r)
+    g.race = [move r]
+}
+/// To the start line, or a replay of the last tape.
+fn Game.begin(mut g: Game, how: Mode) needs { rhi.Host, rhi.Plat } {
+    g.world[0].fx.clear()
+    g.world[0].scene.marks = vehicle.Marks.new(6000, 20)
+    let first = Trace { setup: g.setup, run: g.from }
+    // Tools do not wait for the lights.
+    if g.quick { first.tick = COUNT - 6 }
+    if how is .Replay {
+        if g.last_tape is .Some(t) { g.tape = logic.Recorder.play(t.clone()) }
+    } else if g.tape.mode is .Off { g.tape = logic.Recorder.record() } else if g.tape.mode is .Record && g.book.runs > 0 && !g.quick { g.tape = logic.Recorder.record() }
+    g.tape.begin(mut first, mut g.hands)
+    let setup = first.setup
+    let r = Race.new(g.world[0].stage, g.world[0].layout, setup)
+    r.tick = first.tick
+    if first.run > START { r.jump(g.world[0].stage, first.run, 20.0) }
+    g.world[0].garage.ready(mut g.world[0].scene.batch, r)
+    if how is .Drive {
+        g.mine = Ghost { model: setup.car, time: 0.0, splits: [], poses: [] }
+        g.ghost = if g.book.follow == 0 { g.book.best(setup) } else { .None }
+        g.pacer.clear()
+        if g.ghost.is_none() && g.book.follow < 2 && !g.quick { g.pacer.push(Pacer.new(g.world[0].stage, g.world[0].layout, setup)) }
+    }
+    g.sounds.start(r, setup.weather, how is .Replay)
+    g.race = [move r]
+    g.mode = how
+    g.clock.paused = false
+    g.settle = 0.0
+    g.split = .None
+    g.splits = 0
+    g.said = 0
+    g.record = false
+    g.cams.sit(if how is .Replay { Seat.Trackside } else if g.cams.seat is .Trackside && !g.quick { Seat.Chase } else { g.cams.seat }, true)
+}
+fn hands_now(a: logic.Actions) -> Hands { Hands { throttle: std.f32.max(a.value("throttle"), 0.0), brake: std.f32.max(a.value("brake"), 0.0), steer: a.value("steer"), hand: std.f32.max(a.value("hand"), 0.0), reset: a.pressed("reset") } }
+
+/// One sixtieth of a second of the race on the road, with all that is heard and seen of it.
+fn Game.tick(mut g: Game) needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
+    let racing = g.mode is .Drive || g.mode is .Results || g.mode is .Replay
+    let hands = Hands {}
+    let taped = racing && !(g.tape.mode is .Off) && !g.tape.done
+    if racing {
+        if taped { g.tape.step(mut g.hands) } else { g.hands.step() }
+        if !(g.mode is .Results) { hands = hands_now(g.hands) }
+    }
+    g.race[0].step(g.world[0].stage, hands)
+    if taped { g.tape.check(g.race[0].trace()) }
+    if g.mode is .Drive { g.mine.note(g.race[0]) }
+    let t = g.race[0].tick
+    let c = g.race[0].racers[0].clone()
+    let quiet = !g.agent.drawing() || g.fast > 8
+    for i in 0..g.race[0].racers.len() {
+        let q = g.race[0].racers[i]
+        for w in 0..q.car.wheels.len() { g.world[0].scene.marks.add((i * 4 + w).to_u32(), q.car.wheels[w], q.car.specs[w].width, q.body, q.car.desc.surfaces) }
+    }
+    if g.mode is .Drive || g.mode is .Replay {
+        // Lights, notes, splits.
+        if t < COUNT && t >= COUNT - 180 && t % 60 == 0 { g.sounds.light(false) }
+        if t == COUNT { g.sounds.light(true) }
+        if g.mode is .Drive { g.notes(c.run, c.body.speed()) }
+        if c.splits.len() > g.splits {
+            g.splits = c.splits.len()
+            g.split = .None
+            let led = if g.pacer.len() > 0 { g.pacer[0].ghost.splits.clone() } else if g.ghost is .Some(b) { b.splits.clone() } else { [] }
+            if g.splits <= led.len() && !(g.mode is .Replay) {
+                let gap = c.splits[g.splits - 1] - led[g.splits - 1]
+                g.split = .Some(gap)
+                g.split_age = 0.0
+                g.sounds.split(gap < 0.0)
+            }
+            if c.done { g.finished() }
+        }
+    }
+    if c.knock > 0.6 { g.cams.knock(c.knock) }
+    if g.was_air > 0.28 && c.air == 0.0 {
+        g.cams.knock(2.0 + g.was_air * 5.0)
+        g.world[0].fx.land(c.car.wheels[2].contact, c.car.wheels[2].ground, g.was_air)
+    }
+    g.was_air = c.air
+    g.split_age += vehicle.TICK
+    if quiet { return }
+    let rain_ = rain(g.race[0].setup.weather, g.race[0].seconds())
+    let drift = if g.cams.seat is .Trackside || g.mode is .Menu { math.Vec3.ZERO } else { c.body.vel }
+    g.world[0].fx.tick(g.race[0], g.view.eye, drift, rain_)
+    if !(g.mode is .Menu) { g.sounds.tick(g.race[0], g.world[0].layout, g.view.eye, g.view.forward(), drift, g.cams.seat is .Bonnet, rain_) }
+}
+/// Reads the notes out in time: a call needs about four seconds of road.
+fn Game.notes(mut g: Game, run: f32, speed: f32) {
+    let all = g.world[0].stage.notes
+    if !g.race[0].started() { return }
+    if g.said < all.len() {
+        let n = all[g.said]
+        if n.at < run - 12.0 { g.said += 1 } else if n.at - run < std.f32.max(speed * 3.4, 45.0) {
+            g.sounds.call(n)
+            g.said += 1
+        }
+    }
+}
+fn Game.finished(mut g: Game) needs { rhi.Plat } {
+    if !(g.mode is .Drive) { return }
+    g.sounds.finish()
+    g.mine.time = g.race[0].racers[0].time
+    g.mine.splits = g.race[0].racers[0].splits.clone()
+    let setup = g.race[0].setup
+    if setup.help < 3 {
+        g.record = g.book.keep(setup, g.mine)
+        g.book.runs += 1
+        g.keep()
+    }
+}
+
+/// The numbers on the screen.
+fn Game.read_dash(mut g: Game) {
+    let r = g.race[0]
+    let c = r.racers[0]
+    let s = g.world[0].stage
+    let slip = false
+    let ground = geo.ASPHALT
+    for w in c.car.wheels { if w.load > 0.0 {
+        ground = w.ground
+        if w.scrub > 4.0 && c.car.throttle > 0.3 { slip = true }
+    } }
+    let d = Dash {
+        kmh: c.body.speed() * 3.6, revs: (c.car.rpm / c.car.desc.redline).clamp(0.0, 1.0), gear: c.car.gear, clock: r.seconds(), time: c.time, penalty: c.penalty, run: c.run, finish: s.finish, place: r.place(0), field: r.racers.len().to_u32()
+        split: g.split, split_age: g.split_age, split_name: if c.done { "Finish" } else { "Split ${g.splits}" }, seat: seat_name(g.cams.seat), ground: ground_name(ground), upside: c.lost > 0.8, abs_on: c.car.abs_on, slip_on: slip, hand: g.hands.value("hand") > 0.4
+    }
+    for i in 1..r.racers.len() { d.others.push(r.racers[i].run) }
+    if g.ghost_pose() is .Some(p) { d.ghost = p.run }
+    d.best = g.book.best_time(r.setup)
+    for n in s.notes { if n.at > c.run - 6.0 && n.at < c.run + 420.0 && d.calls.len() < 3 { d.calls.push((n, std.f32.max(n.at - c.run, 0.0))) } }
+    if g.mode is .Replay { d.replay = "Replay   ${minutes(c.time)}   C camera: ${d.seat}   Escape ends" }
+    g.dash = d
+}
+fn Game.ghost_pose(g: Game) -> Option<Pose> {
+    if g.mode is .Menu || g.race.len() == 0 { return .None }
+    let t = g.race[0].seconds() - (1.0 - g.clock.alpha) * vehicle.TICK
+    if g.pacer.len() > 0 { g.pacer[0].ghost.pose(t) } else if g.ghost is .Some(b) { b.pose(t) } else { .None }
+}
+
+/// Menus and instruments. Returns nothing: they change the game.
+fn Game.screens(mut g: Game) needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
+    g.touch = Touches {}
+    let paused = g.clock.paused
+    match g.mode {
+        .Loading => {
+            let tips = ["The bell falls on the left for a left bend and rises on the right for a right one. Low is tight.", "Lift before the crest, not on it.", "Mud pulls the wheel. Point the car early and keep the power on.", "The hand brake turns the car on loose ground. In the tight ones, use it."]
+            g.ui.loading_screen(g.load.step.to_f32() / STEPS.to_f32(), tips[((g.app.time / 6.0).to_u64()) % 4])
+        }
+        .Menu => {
+            let pick = match g.page {
+                .Title => title(mut g.ui, g.web)
+                .Setup => {
+                    let follow = g.book.follow
+                    let best = g.book.best_time(g.setup)
+                    let p = setup_page(mut g.ui, mut g.setup, mut follow, best, medals_of(g.setup))
+                    g.book.follow = follow
+                    p
+                }
+                .Times => times_page(mut g.ui, g.book)
+                .Settings => if g.settings_page() { Pick.Page(.Title) } else { Pick.None }
+            }
+            match pick {
+                .Go => {
+                    g.book.setup = g.setup
+                    g.keep()
+                    g.begin(.Drive)
+                }
+                .Page(p) => {
+                    if p == .Setup { g.show() } else if g.page == .Setup { g.demo() }
+                    g.page = p
+                }
+                .Changed => g.show()
+                .Quit => { g.app.quit = true }
+                _ => {}
+            }
+        }
+        .Drive => {
+            if !paused || g.open == "hold" { g.touch = hud(mut g.ui, g.dash) } else if g.page is .Settings {
+                if g.settings_page() { g.page = .Title }
+            } else {
+                match g.ui.pause_screen() {
+                    .Resume => g.pause(false)
+                    .Restart => g.begin(.Drive)
+                    .Settings => { g.page = .Settings }
+                    .Quit => g.menu()
+                    .None => {}
+                }
+            }
+            if g.settle > 2.6 && !g.quick {
+                if g.tape.mode is .Record { g.last_tape = .Some(g.tape.tape.clone()) }
+                g.mode = .Results
+                if g.open == "replay" { g.begin(.Replay) }
+            }
+        }
+        .Results => {
+            let led = if g.pacer.len() > 0 { if g.pacer[0].done { Option.Some(g.pacer[0].ghost.clone()) } else { Option<Ghost>.None } } else { g.ghost.clone() }
+            match results(mut g.ui, g.race[0].setup, g.race[0], led, g.record) { .Some(0) => g.begin(.Drive), .Some(1) => g.begin(.Replay), .Some(_) => g.menu(), .None => {} }
+        }
+        .Replay => {
+            let _ = hud(mut g.ui, g.dash)
+            if g.tape.done || g.keys.pressed("pause") || g.ui.back {
+                let same = g.tape.diverged.is_empty()
+                if g.tape.done { g.ui.toast(if same { "The replay matched the run, bit for bit" } else { g.tape.diverged }, if same { ui.Icon.Check } else { ui.Icon.Info }, if same { ui.Tone.Good } else { ui.Tone.Danger }) }
+                app.log(g.tape.report())
+                g.tape = logic.Recorder {}
+                g.menu()
+            }
+        }
+    }
+}
+fn Game.settings_page(mut g: Game) -> bool needs { rhi.Plat } {
+    let names: Vec<str> = [t.name.clone() for t in ui.themes()]
+    let back = g.ui.settings_screen(mut g.settings, names, ["English"], ["Low", "Medium", "High"])
+    g.look()
+    if back { g.keep() }
+    back
+}
+fn Game.pause(mut g: Game, on: bool) {
+    g.clock.paused = on
+    g.page = .Title
+    g.sounds.pause(on)
+}
+
+pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
+    if !g.app.begin() { return }
+    if !g.agent.begin(mut g.app) { return }
+    let t0 = rhi.Plat.now_ms()
+    g.pad.read()
+    let pad = logic.read_pad(0)
+    g.ui.begin(g.app.input, g.pad, g.app.w, g.app.h, g.app.dt)
+    if g.mode is .Loading {
+        g.agent.loading(mut g.app)
+        g.build()
+        g.screens()
+        g.present_flat()
+        return
+    }
+    // The pointer works the menus only; the keys drive.
+    g.hands.read(g.app.input, pad, g.app.w, g.app.h)
+    g.keys.read(g.app.input, pad, g.app.w, g.app.h)
+    g.keys.step()
+    if g.touch.on {
+        // A finger steers; the gas stays down unless one brakes.
+        g.hands.feed("steer", g.touch.steer)
+        g.hands.feed("throttle", if g.touch.brake { 0.0 } else { 1.0 })
+        g.hands.feed("brake", if g.touch.brake { 1.0 } else { 0.0 })
+        g.hands.feed("hand", if g.touch.hand { 1.0 } else { 0.0 })
+    }
+    g.agent.zone_start("race")
+    let still = g.mode is .Menu && g.page is .Setup
+    let ticks = if still { 0 } else if g.fast > 0 && !g.clock.paused { g.fast } else { g.clock.advance(g.app.dt) }
+    for _ in 0..ticks { if !(g.mode is .Replay && g.tape.done) { g.tick() } }
+    if g.pacer.len() > 0 && !g.clock.paused { g.pacer[0].step(g.world[0].stage, if g.race[0].started() { 4 } else { 6 }) }
+    if g.race[0].racers[0].done && !g.clock.paused { g.settle += g.app.dt }
+    // The drive behind the menu starts over at its end.
+    if g.mode is .Menu && g.race[0].over { g.demo() }
+    g.agent.zone_end()
+    if g.mode is .Drive || g.mode is .Replay {
+        if g.keys.pressed("camera") || g.touch.seat && !g.touched.seat { g.cams.sit(next_seat(g.cams.seat), false) }
+        if g.mode is .Drive && !g.quick {
+            let ask = g.keys.pressed("pause") || g.touch.pause && !g.touched.pause
+            if ask && !g.clock.paused {
+                g.pause(true)
+                g.ui.back = false
+            }
+        }
+    }
+    g.touched = g.touch
+    g.read_dash()
+    g.tell()
+    g.screens()
+    if g.mode is .Loading || g.race.len() == 0 { return g.present_flat() }
+    if !g.agent.drawing() { return g.app.end() }
+    g.sounds.m.pump(g.app.dt)
+    g.picture(t0)
+}
+/// The interface alone, before there is a world.
+fn Game.present_flat(mut g: Game) needs { rhi.Host, rhi.Plat } {
+    g.ui.finish()
+    let c = rhi.Cmd.new()
+    g.paint.draw(mut g.ui.canvas, mut c, .Some(ui.rgb(0x10141c)))
+    let _ = c.submit()
+    g.app.end()
+}
+/// How brown the car is by now.
+fn dirt(run: f32, wet: f32) -> f32 { (smooth(760.0, 3400.0, run) * 0.55 + smooth(1880.0, 2130.0, run) * 0.3) * (1.0 - wet * 0.25) }
+
+fn Game.picture(mut g: Game, t0: f64) needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
+    let alpha = if g.fast > 0 || g.clock.paused { 1.0 } else { g.clock.alpha }
+    let t = g.race[0].seconds()
+    let weather = g.race[0].setup.weather
+    let body = g.race[0].racers[0].between(alpha)
+    let still = g.mode is .Menu && g.page is .Setup
+    let dt = if g.clock.paused { 0.0 } else if g.fast > 1 { std.f32.min(g.fast.to_f32() / 60.0, 0.25) } else { g.app.dt }
+    // The menu's demo cuts between the road side and the chase.
+    if g.mode is .Menu && !still {
+        let want = if (t / 9.0).floor().to_i32() % 3 == 1 { Seat.Chase } else { Seat.Trackside }
+        if want != g.cams.seat { g.cams.sit(want, true) }
+    }
+    let d = g.race[0].racers[0].car.desc.clone()
+    let v = if still { orbit(g.world[0].stage, body.pos, seq.yaw_of(body.forward()), g.app.time.to_f32(), if d.size.z > 4.4 { 1.12 } else { 1.0 }) } else { g.cams.tick(g.world[0].stage, g.world[0].layout, body, d, g.race[0].racers[0].air == 0.0, dt) }
+    // Before the start the camera comes round from the front.
+    if g.mode is .Drive && t < -1.2 && g.cams.seat != .Trackside {
+        let k = seq.smooth(((t + 3.6) / 2.4).clamp(0.0, 1.0))
+        let o = orbit(g.world[0].stage, body.pos, seq.yaw_of(body.forward()), 0.0, 1.25)
+        v = seq.View { rot: o.rot.slerp(v.rot, k), eye: o.eye.lerp(v.eye, k).add(v3(0.0, (k * std.f32.PI).sin() * 2.2, 0.0)), fov: mix(o.fov, v.fov, k), ..v }
+    }
+    g.view = v
+    let cam = g.agent.view(gfx.Camera { near: 0.12, ..v.camera() })
+    let c = rhi.Cmd.new()
+    let wet = g.race[0].wet
+    let dark = weather == 2 || (weather == 1 && t > 60.0)
+    let lights: Vec<gfx.Light> = []
+    let pose = g.ghost_pose()
+    let hidden = g.cams.seat is .Bonnet && !still && !(g.mode is .Menu)
+    let .Some(w) = (try g.world.pop()).ok() else { return }
+    {
+        w.scene.batch.clear()
+        w.props.push(mut w.scene.batch, w.layout, g.race[0], cam.eye, g.app.time.to_f32())
+        let movers: Vec<math.Vec4> = []
+        for i in 0..g.race[0].racers.len() {
+            let q = g.race[0].racers[i]
+            movers.push(math.Vec4.new(q.body.pos.x, q.body.pos.y - 0.4, q.body.pos.z, 1.3))
+            if q.body.pos.distance(cam.eye) > 420.0 { continue }
+            if i > 0 || !hidden { w.garage.push(mut w.scene.batch, q, alpha, dirt(q.run, wet), dark || weather == 0) }
+            if dark && q.body.pos.distance(cam.eye) < 160.0 { lights.push(q.beam(alpha, if weather == 2 { mix(110.0, 260.0, smooth(28.0, 60.0, t) * (1.0 - smooth(125.0, 160.0, t))) } else { 110.0 }, i == 0)) }
+        }
+        if pose is .Some(p) {
+            let gap = p.pos.distance(body.pos)
+            // Thin when it is in the way, gone when it sits inside the car.
+            if g.race[0].started() && gap > 2.5 && p.run < w.stage.finish - 5.0 { w.garage.push_ghost(mut w.scene.batch, if g.pacer.len() > 0 { g.pacer[0].ghost.model } else if g.ghost is .Some(b) { b.model } else { 0 }, p.pos, p.rot, smooth(2.5, 14.0, gap)) }
+        }
+        if dark { for l in w.layout.lamps { if l.pos.distance(cam.eye) < 70.0 && lights.len() < 24 { lights.push(gfx.Light { pos: l.pos, range: l.range, color: l.color.scale(0.6), shadow: false }) } } }
+        w.fx.v.lights(mut lights)
+        w.fx.v.upload()
+        // Blur from speed, a little more behind the wheel.
+        w.scene.frame.post.motion_blur = if g.settings.access.reduced_motion || g.clock.paused && g.open != "hold" || still { 0.0 } else { 0.38 / std.num.max(g.fast, 1).to_f32() }
+        w.draw(g.app, cam, g.app.time, weather, t, movers, lights, mut c)
+    }
+    g.world.push(move w)
+    // The interface last.
+    g.ui.finish()
+    if (g.mode is .Drive && !g.clock.paused) || g.mode is .Replay { paint_hud(mut g.ui, g.dash, g.app.w.to_f32(), g.app.h.to_f32()) }
+    g.paint.draw(mut g.ui.canvas, mut c, .None)
+    g.agent.count(c)
+    g.cpu += rhi.Plat.now_ms() - t0
+    g.cpu_n += 1
+    let _ = c.submit()
+    if g.cpu_n > 20 { g.weigh() }
+    g.pictures()
+    g.app.end()
+}
+fn World.draw(mut w: World, a: app.App, cam: gfx.Camera, time: f64, weather: u32, t: f32, movers: [math.Vec4], lights: [gfx.Light], mut c: rhi.Cmd) needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
+    w.scene.draw(mut w.stage, mut w.fx.v, a, cam, time, weather, t, movers, lights, mut c)
+}
+/// SHEET=folder/ takes a picture every SHEET_STEP metres and ends after the finish.
+fn Game.pictures(mut g: Game) needs { rhi.Host, rhi.Plat } {
+    if g.sheet.is_empty() || !(g.mode is .Drive) { return }
+    let run = g.race[0].racers[0].run
+    let gap = number(app.env("SHEET_STEP"), 170.0)
+    if run >= g.from + 2.0 + g.shots.to_f32() * gap || (g.race[0].racers[0].done && g.late == 0) {
+        app.screenshot("${g.sheet}${1000 + g.shots}.png", g.app.w, g.app.h)
+        g.shots += 1
+    }
+    if g.race[0].racers[0].done || g.shots >= g.most {
+        g.late += 1
+        if g.late > 3 { g.app.quit = true }
+    }
+}
+/// What tools see: `docs/AGENTS_GUIDE.md`.
+fn Game.tell(mut g: Game) needs { rhi.Host, rhi.Plat } {
+    let r = g.race[0]
+    let c = r.racers[0]
+    g.agent.probe("speed_kmh", c.body.speed() * 3.6)
+    g.agent.probe("run", c.run)
+    g.agent.probe("across", c.across)
+    g.agent.probe("time", c.time)
+    g.agent.probe("rpm", c.car.rpm)
+    g.agent.probe("resets", c.resets.to_f32())
+    g.agent.note("mode", match g.mode { .Loading => "loading", .Menu => "menu", .Drive => "drive", .Results => "results", .Replay => "replay" })
+    g.agent.note("camera", seat_name(g.cams.seat))
+    g.agent.note("ground", ground_name(c.car.wheels[2].ground))
+    g.agent.player(c.body.pos.sub(v3(0.0, c.car.desc.cg, 0.0)), seq.yaw_of(c.body.forward()))
+    for i in 1..r.racers.len() { g.agent.entity("rival ${i}", r.racers[i].body.pos, "at ${r.racers[i].run.round()} m") }
+    // Goals along the road, each with a marker a little ahead of the car on the way to it.
+    let s = g.world[0].stage
+    for k in 1..=GOALS {
+        let at = s.finish * k.to_f32() / GOALS.to_f32()
+        let name = if k == GOALS { "finish" } else { "km ${ui.number(at / 1000.0, 1)}" }
+        g.agent.goal(name, c.best >= at || c.done)
+        g.agent.marker(name, s.place(std.f32.min(c.run + 14.0 + c.body.speed() * 0.6, std.f32.min(at + 12.0, s.finish + 20.0)), 0.0))
+    }
+    for k in [("throttle", app.KEY_W), ("brake", app.KEY_S), ("left", app.KEY_A), ("right", app.KEY_D), ("hand brake", app.KEY_SPACE), ("reset", app.KEY_R), ("camera", app.KEY_C)] { g.agent.control(k.0, k.1) }
+    for z in [(1u32, "opaque"), (2, "late"), (3, "tone"), (4, "land and forest"), (12, "particles"), (20, "clouds"), (21, "fog"), (25, "clusters"), (26, "ambient occlusion"), (27, "resolve"), (28, "bloom"), (29, "exposure"), (30, "final"), (31, "shadow, near"), (32, "shadow, middle")] { g.agent.gpu_zone(z.0, z.1) }
+}
+/// Keeps the least GPU time of every slot, and the slots of the cheapest frame.
+fn Game.weigh(mut g: Game) needs { rhi.Host } {
+    let now: Vec<f32> = [rhi.timing(k) for k in 0..=rhi.TIMER_FRAME]
+    g.gpu += now[rhi.TIMER_FRAME.to_u64()].to_f64()
+    g.millis.push(now[rhi.TIMER_FRAME.to_u64()])
+    g.scales += g.world[0].scene.frame.scale.to_f64()
+    for k in 1..=rhi.TIMER_FRAME.to_u64() { if now[k] > 0.005 { g.best[k] = std.f32.min(g.best[k], now[k]) } }
+    if now[rhi.TIMER_FRAME.to_u64()] > 0.005 && now[rhi.TIMER_FRAME.to_u64()] < g.frame[rhi.TIMER_FRAME.to_u64()] { g.frame = now }
+}
+const GOALS: u32 = 12
+
+pub fn Game.report(mut g: Game) needs { rhi.Plat } {
+    if g.race.len() == 0 { return }
+    let c = g.race[0].racers[0]
+    app.log("race: ${if c.done { "finished" } else { "at ${c.run.round()} m" }} in ${minutes(c.time)}, resets ${c.resets}, ticks ${g.race[0].tick}, hash ${g.race[0].print()}")
+    if !(g.tape.mode is .Off) { g.tape.close() }
+    let text = "gpu:"
+    for k in 1..rhi.TIMER_FRAME.to_u64() { if g.best[k] < 999.0 { text.push(" $k:${ui.number(g.best[k], 2)}") } }
+    let long: u64 = 1
+    for k in 1..rhi.TIMER_FRAME.to_u64() { if k != 4 && g.frame[k] > g.frame[long] { long = k } }
+    text.push("; cheapest frame ${ui.number(g.frame[rhi.TIMER_FRAME.to_u64()], 2)} ms, longest pass $long:")
+    for k in 1..rhi.TIMER_FRAME.to_u64() { if g.frame[k] > 0.005 && g.frame[k] < 999.0 { text.push(" $k:${ui.number(g.frame[k], 2)}") } }
+    if g.cpu_n > 20 {
+        let n = (g.cpu_n - 20).to_f64()
+        g.millis.sort_by { a, b => a.cmp(b) }
+        text.push("; fastest tenth ${ui.number(g.millis[g.millis.len() / 10], 2)} ms, median ${ui.number(g.millis[g.millis.len() / 2], 2)} ms")
+        text.push("; mean frame ${ui.number((g.gpu / n).to_f32(), 2)} ms at ${(g.scales / n * 100.0).round()} % of the resolution")
+    }
+    if g.cpu_n > 0 { app.log("$text; cpu ${ui.number((g.cpu / g.cpu_n.to_f64()).to_f32(), 2)} ms a frame over ${g.cpu_n}") }
+}
+pub fn main() -> u8 {
+    provide { rhi.Host, rhi.Plat, std.tasks.PoolTasks } {
+        if app.env("RALLY_TRACE") is .Some(what) {
+            trace(what)
+            return 0
+        }
+        let g = init(false)
+        while !g.app.quit {
+            frame(mut g)
+            if g.fast > 0 && g.mode is .Drive && g.race.len() > 0 && (g.tape.done || (g.race[0].over && g.sheet.is_empty())) { g.app.quit = true }
+        }
+        g.report()
+        0
+    }
+}
+@export("bones_start") pub fn web_start() -> u64 { provide { rhi.Host, rhi.Plat, par.Web } { std.hot.box_new(init(true)) } }
+@export("bones_frame") pub fn web_frame(h: u64) {
+    provide { rhi.Host, rhi.Plat, par.Web } {
+        let g: Game = std.hot.box_take(h)
+        let was = g.app.quit
+        frame(mut g)
+        if g.fast > 0 && !was && g.mode is .Drive && g.race.len() > 0 && (g.tape.done || g.race[0].over) {
+            g.report()
+            g.app.quit = true
+        }
+        std.hot.box_put(h, move g)
+    }
+}

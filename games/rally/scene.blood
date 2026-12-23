@@ -1,0 +1,136 @@
+/// The world as drawn: land, road, wood, grass, lake and sky, and one batch for everything built from models.
+namespace rally
+
+/// What the picture may cost.
+@derive(Copy) pub struct Quality {
+    pub name: u32
+    /// Share of the window's size to render at, and the GPU milliseconds to hold by lowering it further.
+    pub scale: f32
+    pub target: f32
+    pub forest: f32
+    pub shade: f32
+    pub land: f32
+    pub blades: f32
+    pub meadow: f32
+    pub shadow: f32
+    pub steps: u32
+    pub mirror: bool
+}
+pub const QUALITIES: u32 = 3
+pub fn quality(i: u32) -> Quality {
+    match i {
+        0 => Quality { name: 0, scale: 0.66, target: 11.0, forest: 0.45, shade: 0.4, land: 0.40, blades: 90.0, meadow: 55.0, shadow: 90.0, steps: 48, mirror: false }
+        1 => Quality { name: 1, scale: 0.85, target: 13.0, forest: 0.62, shade: 0.4, land: 0.48, blades: 170.0, meadow: 75.0, shadow: 130.0, steps: 64, mirror: false }
+        _ => Quality { name: 2, scale: 1.0, target: 14.5, forest: 0.85, shade: 0.4, land: 0.55, blades: 280.0, meadow: 95.0, shadow: 170.0, steps: 80, mirror: true }
+    }
+}
+pub fn quality_name(i: u32) -> str { match i { 0 => "Low", 1 => "Medium", _ => "High" } }
+
+pub struct Scene {
+    pub frame: gfx.Frame
+    /// Things that move or are few: cars, gates, crowds. Cleared every frame.
+    pub batch: gfx.Batch
+    pub scatter: foliage.Scatter
+    pub env: gfx.Environment = gfx.Environment {}
+    pub q: Quality
+    view: terrain.View
+    road: RoadView
+    forest: foliage.Forest
+    turf: foliage.Turf
+    grass: foliage.Grass
+    lake: water.Water
+    sky: sky.Sky
+    pub marks: vehicle.Marks
+    marks_view: vehicle.MarksView
+}
+/// Grass, woods overhead, bare earth and flowers for the meadow.
+fn meadow(s: Stage, x: f32, z: f32) -> (f32, f32) {
+    let kind = s.ground.kind(x, z)
+    let k: f32 = if kind == geo.GRASS { 1.0 } else if kind == geo.DIRT { 0.42 } else { 0.0 }
+    if s.find(x, z) is .Some(p) {
+        let out = p.across.abs() - p.half
+        return (k * smooth(0.7, 2.4, out), 1.0 - smooth(0.4, 2.2, out))
+    }
+    (k, 0.0)
+}
+pub fn Scene.new(s: Stage, move scatter: foliage.Scatter, q: Quality) -> Scene needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
+    let f = gfx.Frame.new()
+    let sky_ = sky.Sky.new(mut f, sky.SkyDesc { steps: q.steps, air_w: if q.name == 0 { 96 } else { 128 }, air_h: if q.name == 0 { 54 } else { 72 }, air_d: if q.name == 0 { 48 } else { 64 }, shadow_size: 256 })
+    let view = terrain.View.new(f, s.map, terrain.ViewDesc { reach: 9000.0, detail: q.land, spacing: 0.6, bumps: 320.0 })
+    let road = RoadView.new(f, s)
+    let forest = foliage.Forest.new(f, plants(), foliage.ForestDesc { detail: q.forest, shade: q.shade, spare: 64 })
+    let turf = foliage.Turf.new(f, s.ground, foliage.TurfDesc { grass: v3(0.075, 0.105, 0.030), dry: v3(0.150, 0.140, 0.052) }) { x, z =>
+        let (grass, bare) = meadow(s, x, z)
+        let cover = scatter.cover_at(x, z)
+        let high = smooth(105.0, 150.0, s.ground.height(x, z))
+        (grass * (1.0 - 0.75 * smooth(0.45, 0.95, cover)), cover, bare, 0.5 - 0.3 * high)
+    }
+    let grass = foliage.Grass.new(f, turf, foliage.GrassDesc { density: q.blades, distance: q.meadow })
+    let lake = water.Water.new(f, water.WaterDesc { ocean: false, mirror: q.mirror, weather: water.Weather.breeze() })
+    let lakes: Vec<water.Lake> = []
+    for l in s.map.water.lakes { if l.area > 2500.0 && lakes.len() < 12 {
+        lakes.push(water.Lake { outline: [math.Vec2.new(l.outline[i * 2], l.outline[i * 2 + 1]) for i in 0..l.outline.len() / 2], level: l.level, style: water.Style.still() })
+    } }
+    lake.set_inland([], lakes, .Some(s.ground.clone()))
+    let marks = vehicle.Marks.new(6000, 20)
+    let marks_view = vehicle.MarksView.new(f, marks)
+    let batch = gfx.Batch.new(f)
+    let out = Scene { frame: move f, batch, scatter: move scatter, q, view, road, forest, turf, grass, lake, sky: move sky_, marks, marks_view }
+    out.forest.place(mut out.scatter)
+    out.apply(q)
+    out
+}
+/// The settings that can change while playing.
+pub fn Scene.apply(mut s: Scene, q: Quality) {
+    s.q = q
+    s.frame.post.scale = q.scale
+    s.frame.post.target_ms = q.target
+}
+/// Draws one picture. Fill `batch` before.
+pub fn Scene.draw(mut s: Scene, mut stage: Stage, mut fx: vfx.Vfx, a: app.App, cam: gfx.Camera, time: f64, weather: u32, t: f32, movers: [math.Vec4], lights: [gfx.Light], mut c: rhi.Cmd) needs { rhi.Host, rhi.Plat } {
+    let (h, w) = heaven(weather, t)
+    let e = s.sky.prepare(a.w, a.h, sky.View { time, eye: cam.eye, heavens: h, weather: w })
+    e.shadow_distance = s.q.shadow
+    e.wetness = wetness(weather, t)
+    s.env = e
+    s.batch.upload()
+    s.lake.tick(time)
+    s.lake.upload(cam, a.w, a.h)
+    s.frame.begin(a.w, a.h, time, cam, e, lights)
+    s.view.update(mut stage.map, s.frame)
+    s.forest.sync(mut s.scatter)
+    s.turf.upload(s.frame)
+    s.grass.upload(s.frame, stage.ground, movers)
+    s.marks_view.upload(s.marks)
+    s.view.compute(mut c, 4)
+    s.forest.compute(s.frame, mut c)
+    s.grass.compute(s.frame, s.turf, mut c)
+    s.lake.compute(mut c)
+    fx.compute(s.frame, mut c, true)
+    for k in s.frame.shadows() {
+        s.frame.begin_shadow(mut c, k)
+        s.batch.cast(mut c)
+        s.forest.cast(mut c, k)
+        s.view.cast(mut c, k)
+        c.end()
+    }
+    s.sky.compute(s.frame, mut c)
+    s.frame.begin_opaque(mut c)
+    s.batch.draw(mut c)
+    s.road.draw(mut c)
+    s.forest.draw(mut c)
+    s.grass.draw(s.turf, mut c)
+    // The land comes last: what stands on it hides most of it.
+    s.view.draw(mut c)
+    s.road.draw_rims(mut c)
+    s.sky.draw(mut c)
+    c.end()
+    s.frame.begin_late(mut c)
+    s.sky.draw_late(mut c)
+    s.lake.draw_late(mut c)
+    s.marks_view.draw_late(mut c)
+    s.batch.draw_late(mut c)
+    fx.draw_late(mut c)
+    c.end()
+    s.frame.finish(mut c)
+}
