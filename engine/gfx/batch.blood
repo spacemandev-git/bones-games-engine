@@ -43,9 +43,42 @@ fn flakes(n: vec3f, p: vec3f, foot: f32, amount: f32) -> vec3f {
   let level = max(log2(max(foot * 1.2, 1e-5) / 0.0005), 0.0); let a = floor(level); var t = vec3f(0);
   for (var k = 0; k < 2; k++) { let cell = floor(p / (0.0005 * exp2(a + f32(k)))) + 7.0; t += (hash3(cell) * 2.0 - 1.0) * select(1.0 - fract(level), fract(level), k == 1); } return normalize(n + t * amount * 0.35 / (1.0 + level * 0.25));
 }
+/// Smooth noise 0..1 in w, about a hill per unit, and its slope.
+fn hills(p: vec3f) -> vec4f {
+  let i = floor(p); let f = p - i; let u = f * f * (3.0 - 2.0 * f); let d = 6.0 * f * (1.0 - f); var h = array<f32, 8>(); for (var k = 0; k < 8; k++) { h[k] = hash3(i + vec3f(f32(k & 1), f32((k >> 1u) & 1), f32(k >> 2u)) + 91.0).x; }
+  let a = mix(vec4f(h[0], h[2], h[4], h[6]), vec4f(h[1], h[3], h[5], h[7]), u.x); let dx = vec4f(h[1] - h[0], h[3] - h[2], h[5] - h[4], h[7] - h[6]);
+  let b = mix(a.xz, a.yw, u.y); let ex = mix(dx.xz, dx.yw, u.y); let ey = a.yw - a.xz; return vec4f(mix(ex.x, ex.y, u.z) * d.x, mix(ey.x, ey.y, u.z) * d.y, (b.y - b.x) * d.z, mix(b.x, b.y, u.z));
+}
+/// Skin near by: pores, blotches of colour, stubble or freckles. `foot` is the width of a pixel in metres.
+struct Flesh { colour: vec3f, slope: vec3f, rough: f32 };
+fn flesh(c: vec4f, p: vec3f, foot: f32) -> Flesh {
+  let q = mat3x3f(0.61, -0.52, 0.60, 0.77, 0.55, -0.31, -0.17, 0.65, 0.74) * p * 1000.0; let near = saturate(1.6 - foot / 0.00030); let wide = hills(q / 11.0); let mid = hills(q / 3.1 + 7.0); let a0 = hills(q / 1.1 + 40.0); var o = Flesh(c.rgb, vec3f(0), mix(0.92, 1.10, mid.w));
+  o.colour *= mix(vec3f(1.05, 0.96, 0.95), vec3f(0.96, 1.03, 1.03), smoothstep(0.25, 0.75, wide.w * 0.65 + mid.w * 0.35));
+  if (near > 0.0) { let a = hills(q / 0.62); let b = hills(q / 0.31 + 3.0); let pit = smoothstep(0.42, 0.14, a.w); o.slope = mat3x3f(0.61, 0.77, -0.17, -0.52, 0.55, 0.65, 0.60, -0.31, 0.74) * (a.xyz * (0.045 + 0.13 * pit) + b.xyz * 0.035 + mid.xyz * 0.030) * near; o.colour *= 1.0 - 0.045 * pit * near; o.rough *= 1.0 + (0.16 * b.w + 0.18 * pit - 0.10) * near; }
+  if (c.a < 0.995) {
+    // Each hair is a dark speck of its own; from further away they are a cool shade.
+    let beard = saturate(1.0 - c.a); let cell = q / 0.95; let i = floor(cell); let r = hash3(i + 31.0); let d = length(cell - i - 0.25 - 0.5 * r); let grown = step(hash3(i + 57.0).y, 0.35 + 0.65 * beard);
+    let speck = grown * smoothstep(0.34, 0.16, d); o.colour *= mix(vec3f(1), vec3f(0.62, 0.66, 0.72), 0.62 * beard); o.colour *= 1.0 - 0.62 * speck * beard * near; o.rough *= 1.0 + 0.12 * beard;
+  } else if (c.a > 1.005) { let cell = q / 2.7; let i = floor(cell); let r = hash3(i + 31.0); let d = length(cell - i - 0.3 - 0.4 * r) + 0.12 * a0.w; o.colour *= mix(vec3f(1), vec3f(0.70, 0.50, 0.40), smoothstep(0.16 + 0.22 * r.x, 0.06 + 0.10 * r.x, d) * step(hash3(i + 57.0).y, 0.55) * saturate(c.a - 1.0)); }
+  return o;
+}
+/// An eyeball: an iris that lies behind the cornea, its dark rim, the white with a few veins. `across` and `down` are the ways of uv
+/// in the world, a unit long at the rim of the iris.
+struct Ball { colour: vec3f, rough: f32, inner: vec3f };
+fn eyeball(c: vec4f, uv: vec2f, n: vec3f, v: vec3f, across: vec3f, down: vec3f) -> Ball {
+  // What one sees of the iris is moved by the light bending in the cornea.
+  let into = refract(-v, n, 0.75); let deep = 0.26 * sqrt(saturate(1.0 - dot(uv, uv))); let k = max(dot(across, across), 1e-9); let run = into * (deep * sqrt(k) / max(-dot(into, n), 0.3)); let q = uv + vec2f(dot(run, across), dot(run, down)) / k; let r = length(q); let d = q / max(r, 1e-4);
+  let fibre = hills(vec3f(d * 9.0, r * 1.3)).w * 0.55 + hills(vec3f(d * 21.0, r * 2.6 + 5.0)).w * 0.45; let frill = 0.52 + 0.10 * hills(vec3f(d * 5.0, 3.0)).w;
+  var iris = c.rgb * mix(0.45, 1.75, fibre) * mix(1.25, 0.85, smoothstep(frill - 0.06, frill + 0.10, r)); iris = mix(iris, iris * vec3f(1.5, 1.05, 0.55), 0.5 * smoothstep(0.62, 0.36, r));
+  // Light from above gathers in the lower half.
+  iris *= 0.80 + 0.75 * smoothstep(0.5, -0.8, q.y); iris *= 1.0 - 0.82 * smoothstep(0.74, 1.0, r); iris *= smoothstep(0.34, 0.40, r);
+  iris = mix(vec3f(dot(iris, vec3f(0.3, 0.6, 0.1))), iris, 0.78);
+  let out = length(uv); let vein = smoothstep(0.66, 0.80, hills(vec3f(uv * 3.2, 1.0)).w) * smoothstep(1.3, 2.6, out); let white = mix(mix(vec3f(0.70, 0.67, 0.63), vec3f(0.62, 0.42, 0.37), smoothstep(1.5, 2.9, out) * 0.65), vec3f(0.55, 0.14, 0.11), vein * 0.35);
+  let edge = smoothstep(0.93, 1.09, out); return Ball(mix(iris, white, edge) * c.a, mix(0.30, 0.42, edge), mix(-into * 0.35 + n * 0.65 - normalize(across) * uv.x * 0.5 - normalize(down) * uv.y * 0.5, n, edge));
+}
 struct Shade { s: BonesSurface, alpha: f32 };
 fn shade(i: O, front: bool) -> Shade {
-  let m = materials[i.k.x]; let base = normalize(select(-i.n, i.n, front)); let dx = dpdx(i.uv); let dy = dpdy(i.uv); let px = dpdx(i.w); let py = dpdy(i.w);
+  let m = materials[i.k.x]; let base = normalize(select(-i.n, i.n, front)); let dx = dpdx(i.uv); let dy = dpdy(i.uv); let px = dpdx(i.w); let py = dpdy(i.w); let lx = dpdx(i.local); let ly = dpdy(i.local);
   var c = vec4f(m.a.rgb, 1.0) * i.c; var n = base; var orm = vec3f(1, m.b.x, m.b.y); var glow = m.e.rgb; var spread = 0.0;
   if (m.t.x >= 0.0) { c *= textureSampleGrad(colours, wrap, i.uv, i32(m.t.x), dx, dy); }
   if (m.t.z >= 0.0) { let o = textureSampleGrad(data, wrap, i.uv, i32(m.t.z), dx, dy).rgb; orm = vec3f(o.r, o.g * m.b.x, o.b * m.b.y); }
@@ -57,7 +90,19 @@ fn shade(i: O, front: bool) -> Shade {
   // Roughness grows where the normal turns within a pixel, which stops highlights from sparkling (Tokuyoshi and Kaplanyan 2019).
   let nx = dpdx(n); let ny = dpdy(n); let a = orm.g * orm.g; let r = sqrt(sqrt(saturate(a * a + min(0.5 * (dot(nx, nx) + dot(ny, ny)) + spread, 0.18))));
   var s = bones_surface(c.rgb, n, clamp(r, 0.03, 1.0), saturate(orm.b)); s.ao = orm.r; s.emissive = glow; s.clearcoat = m.b.z; s.sheen = m.b.w; s.translucency = m.e.w; s.ior = m.f.x;
-  bones_flat_normal = base; if (m.b.z > 0.0) { bones_coat_normal = base; if (s.metal > 0.05) { s.normal = flakes(n, i.local, max(length(px), length(py)), s.metal); } }
+  bones_flat_normal = base; bones_skin = 0.0;
+  if (m.f.w > 0.0) {
+    let f = flesh(i.c, i.local, max(length(px), length(py))); s.albedo = m.a.rgb * f.colour; bones_skin = 1.0; var shine = 0.35; if (m.f.w > 1.5) { shine = i.uv.x; s.ao *= i.uv.y; }
+    let g = cross(py, base); let h = cross(base, px); let det = dot(px, g); let slope = (g * dot(f.slope, lx) + h * dot(f.slope, ly)) * sign(det) / max(abs(det), 1e-12); let steep = min(length(slope), 0.6) / max(length(slope), 1e-4);
+    s.normal = normalize(base - slope * steep); s.rough = clamp(s.rough * f.rough * mix(1.20, 0.62, shine), 0.2, 1.0);
+  } else if (m.f.w < 0.0) {
+    let det = dx.x * dy.y - dy.x * dx.y; let turn = sign(det) / max(abs(det), 1e-12); let b = eyeball(i.c, i.uv, base, normalize(bones.eye.xyz - i.w), (px * dy.y - py * dx.y) * turn, (py * dx.x - px * dy.x) * turn);
+    s.albedo = b.colour; s.rough = b.rough; s.normal = normalize(b.inner);
+    // The light every painter puts into an eye: a window high to the left, as bright as the day around.
+    let v = normalize(bones.eye.xyz - i.w); let left = normalize(cross(v, vec3f(0, 1, 0)) + vec3f(1e-5)); let window = normalize(v + vec3f(0, 0.62, 0) + left * 0.42); let q = dot(reflect(-v, base), window);
+    s.emissive += bones_irradiance(window, i.w) * 2.2 * smoothstep(0.965, 0.985, q) * i.c.a;
+  }
+  if (m.b.z > 0.0) { bones_coat_normal = base; if (s.metal > 0.05) { s.normal = flakes(n, i.local, max(length(px), length(py)), s.metal); } }
   return Shade(s, c.a * m.a.a);
 }
 @fragment fn fs(i: O, @builtin(front_facing) front: bool) -> @location(0) vec4f { let q = shade(i, front); return vec4f(bones_fog(bones_light(q.s, i.w, i.p.xy), i.w), 1); }
@@ -327,7 +372,7 @@ pub fn Batch.add(mut b: Batch, m: geo.Model) -> u32 needs { rhi.Host } {
         shelves.push(if edge == 0 { 0 } else { size })
         let cut: f32 = if k.alpha is .Mask { k.cutoff } else { 0.0 }
         let blend = k.alpha is .Blend || k.transmission > 0.0
-        for f in [k.albedo.x, k.albedo.y, k.albedo.z, if blend { k.opacity } else { 1.0 }, k.rough, k.metal, k.clearcoat, k.sheen, k.emissive.x, k.emissive.y, k.emissive.z, k.translucency, k.ior, cut, k.transmission, 0.0] {
+        for f in [k.albedo.x, k.albedo.y, k.albedo.z, if blend { k.opacity } else { 1.0 }, k.rough, k.metal, k.clearcoat, k.sheen, k.emissive.x, k.emissive.y, k.emissive.z, k.translucency, k.ior, cut, k.transmission, k.skin] {
             b.materials[row] = f
             row += 1
         }
