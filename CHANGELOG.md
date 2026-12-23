@@ -130,6 +130,7 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - The isles: the help stands on a dark plate and is larger; the camera goes round houses and under trees instead of into them.
 - `tools/bones playtest` no longer fails a game for slow frames while other programs use the GPU, or for one lone slow frame while the machine is overloaded: it notes them. On Linux with an NVIDIA card it can now tell, and so can `profile`.
 - `tools/bones playtest` looks for one goal by random moves for a minute at most, and says when a slow start of the game makes the test long.
+- Windmill Village: the child you play is low-poly, `rambler` of `cast`: a face you can read from afar, and a scarf that flies.
 
 ### Fixed
 - `town`: where a wing meets a higher house, its eaves no longer hang through the ceiling of the room behind the wall.
@@ -186,6 +187,8 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - Surfaces that flickered as the camera moved: the kerb and shop fronts of Neon Rain, gables, thresholds and timber of generated houses, and the well of the Isle.
 - `cloth`: sails, tents and leather (`SAIL`, `CANVAS`, `LEATHER`) no longer tremble between their pins.
 - The Ruins: the picture no longer shakes when a pillar, a guardian or the oak stands between the camera and the hero.
+- Five Beacons: the keeper's hood closes above the forehead and frames the face, and the neck is shorter.
+- The isle: people have whites round their eyes, lids, solid brows, elbows and five fingers, and a beard no longer hides the mouth.
 
 ### Faster
 - `water`: a tick of the `Sea` that boats float on takes about a third less time on the processor, with the same waves to the last bit.

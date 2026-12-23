@@ -86,8 +86,10 @@ open and closed), or `anim.shape_hand(rig, mut pose, side, anim.Hand { close: 0.
 `hips`, `limbs`, `belly`, `hands`, `feet`, `neck`, `bust`, `baby`.
 
 **Low-poly people.** The line `look facet` in a recipe builds body, face, hair, hands, clothes and boots from few large planes, on the
-same skeleton and with the same moves. `wayfarer` and `wanderer` are such people without gear, to start from.
+same skeleton and with the same moves. `wayfarer` and `wanderer` are such people without gear, to start from. `rambler` is a child in coat and scarf, the hero of `games/start_third`.
 `hair` then reads a cut: `hair cut=crop|swept|parted|long|ponytail|braid|bun|curls|shaved color= tip= volume= length= parting= front= temple= side= nape=`.
+Brows take the colour of the hair line unless `face` gets its own `hair`. Children: `body baby=1 head=1.4 neck=0.1`; old people: `face age=1`, which hollows the cheeks
+and lets every plane of the skin show.
 `beard full=0.008 length=0.02 droop=0.012 moustache=no jaw=no cheeks=no` lies on the jaw and moves with it. `face anger=1` draws the brows down, below 0 lifts
 them; `face smile=0.6` lifts the corners of the mouth.
 
