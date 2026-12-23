@@ -26,7 +26,9 @@ pub struct Game {
     /// Colours being changed: person and job.
     dyeing: Option<(u64, cast.Job)> = .None
     time: f32 = 0.0
-    left: f32 = 0.0
+    ticks: app.Ticks = app.Ticks {}
+    /// How far the last ticks moved the chosen one.
+    moved: math.Vec3 = math.Vec3.ZERO
     /// The chosen one, or -1 for everybody; and whether a visitor or the slow tour chose.
     who: i32 = -1
     tour: bool = true
@@ -126,6 +128,7 @@ fn Game.choose(mut g: Game, i: i32, by_tour: bool) {
     g.who = i
     g.tour = by_tour
     g.tour_at = g.time
+    g.moved = math.Vec3.ZERO
     if i < 0 {
         g.turn = turn_near(g.turn, 0.07)
         g.pitch = 0.075
@@ -183,6 +186,7 @@ fn Game.move_it(mut g: Game, name: str) fails { cast.Bad } {
     g.people[i].seated = false
 }
 /// One step of 1/60 s.
+fn Game.chosen_at(g: Game) -> math.Vec3 { if g.who < 0 { math.Vec3.ZERO } else { g.people[g.who.to_u64()].actor.walker.at } }
 fn Game.tick(mut g: Game) fails { cast.Bad } {
     g.time += 1.0 / 60.0
     let at: Vec<math.Vec3> = [p.actor.walker.at.add(v3(0.0, p.actor.cast.eyes, 0.0)) for p in g.people]
@@ -252,7 +256,7 @@ fn Game.aim(mut g: Game, k: f32) {
         let size = (tall / 1.8).clamp(0.78, 1.45)
         let z = smooth(0.0, 0.80, g.zoom_v)
         let eyes = if p.doing() == "sit" { p.cast.eyes * 0.72 } else { p.cast.eyes }
-        (p.walker.at.add(v3(0.0, anim.lerp(eyes - 0.035 * size, tall * 0.53, z), 0.0)), reach(tall, g.zoom_v) * (1.0 + (slim - 1.0) * 0.5 * g.zoom_v))
+        (g.ticks.mix(p.walker.at.sub(g.moved), p.walker.at).add(v3(0.0, anim.lerp(eyes - 0.035 * size, tall * 0.53, z), 0.0)), reach(tall, g.zoom_v) * (1.0 + (slim - 1.0) * 0.5 * g.zoom_v))
     }
     g.focus = g.focus.add(to.sub(g.focus).scale(k))
     g.dist += (dist - g.dist) * k
@@ -534,8 +538,13 @@ fn Game.draw(mut g: Game, mut c: rhi.Cmd) needs { rhi.Host } {
         if far > 0.0 && g.who != i.to_i32() && (at.x - g.eye.x) * way.x + (at.z - g.eye.z) * way.z < far - 0.25 && apart(g.eye, way, far, at) < 0.16 + 0.16 * g.people[i].actor.cast.height { continue }
         g.people[i].actor.draw(mut g.batch, g.eye)
     }
+    if g.app.live {
+        let (t, fresh) = g.ticks.between()
+        g.batch.between(t, fresh)
+        g.fx.look_back(g.ticks.back())
+    }
     g.batch.upload()
-    let t = g.time
+    let t = g.time - g.ticks.back()
     let flick = 1.0 + 0.10 * (t * 9.1).sin() + 0.07 * (t * 14.7 + 1.0).sin() + 0.05 * (t * 23.3).sin()
     let lights: Vec<gfx.Light> = [
         gfx.Light { pos: FIRE.add(v3(0.03 * (t * 7.0).sin(), 0.62, 0.02 * (t * 9.0).cos())), range: 9.0, color: v3(1.0, 0.40, 0.11).scale(15.0 * flick), shadow: !g.light }
@@ -619,14 +628,10 @@ fn Game.play(mut g: Game) needs { rhi.Host, rhi.Plat } fails { cast.Bad } {
     g.read(dt)?
     g.words()?
     g.wander()
-    g.left += dt
-    let n: u32 = 0
-    while g.left >= 1.0 / 60.0 - 0.0005 && n < 4 {
-        g.tick()?
-        g.left -= 1.0 / 60.0
-        n += 1
-    }
-    if n == 4 { g.left = 0.0 }
+    let due = g.ticks.due(g.app)
+    let was = g.chosen_at()
+    for _ in 0..due { g.tick()? }
+    if due > 0 { g.moved = g.chosen_at().sub(was) }
     g.dip()?
     if g.who >= 0 && !g.tour && g.people[g.who.to_u64()].round > 0 && g.quiet > 1.5 {
         // On a lap the camera goes along outside, so that the others and the fire stay in the picture.
