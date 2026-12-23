@@ -35,13 +35,14 @@ struct Haze { l: vec3f, t: vec3f };
 /// Distance to the true sphere at height `h` for a point that lies on a flat triangle under it.
 fn on_sphere(d: vec3f, far: f32, h: f32) -> f32 { let b = (RG + g.up.w) * dot(d, g.up.xyz); let q = b * b - (g.up.w - h) * (2.0 * RG + g.up.w + h); if (b >= 0.0 || q <= 0.0) { return far; } let t = -b - sqrt(q); return select(far, min(t, far), t > 0.0); }
 /// Air between the eye and a point: what the engine's own air volume leaves out, which ends after some kilometres.
-fn air_to(d: vec3f, far: f32, pixel: vec2f) -> Haze {
+/// `jitter`, 0..1, is where in each step to look.
+fn air_to(d: vec3f, far: f32, jitter: f32) -> Haze {
   var o = Haze(vec3f(0), vec3f(1)); var a = 0.0; if (bones_sky_k.air.x > 0.0) { a = bones_sky_k.air.y; }
   // From space, begin where the air does.
   let e = g.up.w; let b = (RG + e) * dot(d, g.up.xyz); let c = (e - (RT - RG)) * (RG + e + RT); if (c > 0.0) { let q = b * b - c; if (q <= 0.0) { return o; } a = max(a, -b - sqrt(q)); }
   if (far <= a) { return o; }
   let cs = dot(d, g.sun.xyz); let ray = 3.0 / (16.0 * PI) * (1.0 + cs * cs); let k = 1.64 - 1.6 * cs; let mie = 0.9 * 0.36 / (4.0 * PI * k * sqrt(k)) + 0.1 / (4.0 * PI);
-  let n = 10; let span = far - a; var t0 = 0.0; let jitter = 0.35 + 0.3 * bones_noise(pixel); let from_space = c > 0.0;
+  let n = 10; let span = far - a; var t0 = 0.0; let from_space = c > 0.0;
   for (var i = 0; i < n; i++) {
     // Steps grow shorter towards the ground when looking down from space, and towards the eye from within the air.
     let u = (f32(i) + 1.0) / f32(n); let t1 = span * select(u * u, 1.0 - (1.0 - u) * (1.0 - u), from_space); let t = a + mix(t0, t1, jitter); let h = height_of(d, t);
@@ -64,21 +65,24 @@ struct Tile { at: vec4f, look: vec4f, uv: vec4f, up: vec4f, phase: array<vec4f, 
 @group(1) @binding(7) var form: texture_2d<f32>;    // normal in planet axes, height
 @group(1) @binding(8) var kind: texture_2d<f32>;    // warmth, wetness, ruggedness, lights
 @group(1) @binding(9) var paint: texture_2d<f32>;   // pictures from above times w, how much of them there is
-struct O { @builtin(position) p: vec4f, @location(0) w: vec3f, @location(1) q: vec3f, @location(2) uv: vec2f, @location(3) @interpolate(flat) id: u32 };
+struct O { @builtin(position) p: vec4f, @location(0) w: vec3f, @location(1) q: vec3f, @location(2) uv: vec2f, @location(3) @interpolate(flat) id: u32, @location(4) air_l: vec3f, @location(5) air_t: vec3f };
 /// 0 near .. 1 where the parent tile takes over.
 fn morph(t: Tile, far: f32) -> f32 { return max(smoothstep(0.8, 0.98, far / t.look.x), t.at.w); }
 @vertex fn vs(@location(0) pos: vec3f, @location(1) next: vec3f, @builtin(vertex_index) v: u32, @builtin(instance_index) id: u32) -> O {
   let t = tiles[id]; let k = v % 1221u; var c = vec2f(f32(k % 33u), f32(k / 33u));
   if (k >= 1089u) { let e = (k - 1089u) / 33u; let i = f32((k - 1089u) % 33u); c = select(vec2f(select(0.0, 32.0, e == 3u), i), vec2f(i, select(0.0, 32.0, e == 1u)), e < 2u); }
   let far = length(t.at.xyz + (g.turn * vec4f(pos, 0.0)).xyz - bones.eye.xyz);
-  let q = mix(pos, next, morph(t, far)); let w = t.at.xyz + (g.turn * vec4f(q, 0.0)).xyz; return O(bones.vp * vec4f(w, 1.0), w, q, c / 32.0, id);
+  let q = mix(pos, next, morph(t, far)); let w = t.at.xyz + (g.turn * vec4f(q, 0.0)).xyz;
+  // Air changes little between two points of the mesh. Points behind the horizon take the air in front of it.
+  let to = w - bones.eye.xyz; let away = max(length(to), 0.001); let air = air_to(to / away, on_sphere(to / away, away, 0.0), 0.5);
+  return O(bones.vp * vec4f(w, 1.0), w, q, c / 32.0, id, air.l, air.t);
 }
 /// Texel of a cell of the atlas: 65 samples from edge to edge, one more around. A pixel on a tile's edge may ask for a point beyond it.
 fn cell(slot: f32, uv: vec2f) -> vec2f { let n = floor(f32(textureDimensions(form).x) / 67.0); return (vec2f(slot % n, floor(slot / n)) * 67.0 + 1.5 + clamp(uv, vec2f(0), vec2f(1)) * 64.0) / vec2f(textureDimensions(form)); }
 /// Noise and its slope at every scale the picture can show: four of thirteen bands, each four times as wide as the last, from 20 cm.
 struct Grain { v: f32, d: vec3f, big: f32 };
 fn grain_at(t: Tile, q: vec3f, foot: f32, coarse: f32) -> Grain {
-  let l = clamp(log2(max(foot, 0.004) * 24.0 / 12.5) * 0.5, -3.0, 6.0); let first = i32(floor(l)); let f = l - floor(l); var o = Grain(0.0, vec3f(0), 0.0); var w = vec4f(1.0 - f, 1.0, 1.0, f);
+  let l = clamp(log2(max(foot, 0.002) * 44.0 / 12.5) * 0.5, -3.0, 6.0); let first = i32(floor(l)); let f = l - floor(l); var o = Grain(0.0, vec3f(0), 0.0); var w = vec4f(1.0 - f, 1.0, 1.0, f);
   for (var i = 0; i < 4; i++) {
     let b = first + i; let wide = 12.5 * exp2(f32(b) * 2.0); let s = textureSampleLevel(grain, tiled, t.phase[max(b, 0)].xyz * exp2(f32(max(-b, 0)) * 2.0) + q / wide, 0.0);
     // The slope of hills that the tile's own samples hold is already there.
@@ -102,10 +106,10 @@ fn ground_color(warm: f32, wet: f32, rough: f32) -> vec3f {
 }
 @fragment fn fs(i: O) -> @location(0) vec4f {
   let t = tiles[i.id]; let to = i.w - bones.eye.xyz; let far = length(to); let d = to / far; let foot = max(length(dpdx(i.w)), length(dpdy(i.w))); let step_uv = max(length(dpdx(i.uv)), length(dpdy(i.uv)));
-  let m = morph(t, far); let a = cell(t.uv.x, i.uv); let b = cell(t.uv.y, t.uv.zw + i.uv * 0.5); let f = mix(textureSampleLevel(form, bones_linear, a, 0.0), textureSampleLevel(form, bones_linear, b, 0.0), m);
-  // Under a town or a runway only the sea is left.
-  if (f.w > 0.0) { for (var h = 0; h < i32(g.misc.z); h++) { let o = i.w - g.holes[h].at.xyz; let l = dot(o, g.holes[h].along.xyz); let s = o - l * g.holes[h].along.xyz; if (abs(l) < g.holes[h].at.w && length(s.xz) < g.holes[h].along.w && abs(o.y) < 3000.0) { discard; } } }
-  let k = mix(textureSampleLevel(kind, bones_linear, a, 0.0), textureSampleLevel(kind, bones_linear, b, 0.0), m); let dye = mix(textureSampleLevel(paint, bones_linear, a, 0.0), textureSampleLevel(paint, bones_linear, b, 0.0), m);
+  let m = morph(t, far); var f = vec4f(0); var k = vec4f(0); var dye = vec4f(0);
+  if (m < 1.0) { let a = cell(t.uv.x, i.uv); f = textureSampleLevel(form, bones_linear, a, 0.0) * (1.0 - m); k = textureSampleLevel(kind, bones_linear, a, 0.0) * (1.0 - m); if (t.look.w > 0.0) { dye = textureSampleLevel(paint, bones_linear, a, 0.0) * (1.0 - m); } }
+  if (m > 0.0) { let b = cell(t.uv.y, t.uv.zw + i.uv * 0.5); f += textureSampleLevel(form, bones_linear, b, 0.0) * m; k += textureSampleLevel(kind, bones_linear, b, 0.0) * m; if (t.look.w > 0.0) { dye += textureSampleLevel(paint, bones_linear, b, 0.0) * m; } }
+  CUT;
   let up = normalize((g.turn * vec4f(t.up.xyz * RG + i.q, 0.0)).xyz); let coarse = t.look.y * (1.0 + m); let n = grain_at(t, i.q, foot, coarse); let mu = dot(up, g.sun.xyz);
   // Coasts keep their detail between the samples.
   let h = f.w + n.v * min(coarse * 0.05, 60.0) * smoothstep(400.0, 0.0, abs(f.w)); let edge = clamp(h / max(fwidth(h), 0.05) + 0.5, 0.0, 1.0); let warm = k.r * 90.0 - 50.0 + n.v * 5.0; let wet = k.g + n.v * 0.20; let rough = k.b;
@@ -122,7 +126,9 @@ fn ground_color(warm: f32, wet: f32, rough: f32) -> vec3f {
   let near = 1.0 - smoothstep(g.misc.x, g.misc.y, far); var lit = vec3f(0);
   if (near < 1.0) {
     let high = max(f.w, 0.0); let sun = sun_at(high, mu) * g.light.rgb; let nl = saturate(dot(normal, g.sun.xyz)); let half = normalize(g.sun.xyz - d); let nh = saturate(dot(normal, half)); let nv = saturate(-dot(normal, d)) + 0.02;
-    let cover = textureSampleLevel(cloud_map, bones_linear, drifted(normalize(t.up.xyz * RG + i.q + normalize(transpose(mat3x3f(g.turn[0].xyz, g.turn[1].xyz, g.turn[2].xyz)) * g.sun.xyz) * min(7000.0 / max(mu, 0.12), 60000.0))), 0.0).r * g.sky.z; let shade = 1.0 - 0.72 * cover;
+    // Clouds throw shade: from space those of the shell, from the air those of the sky.
+    var cover = 0.0; if (g.sky.z > 0.0) { cover = textureSampleLevel(cloud_map, bones_linear, drifted(normalize(t.up.xyz * RG + i.q + normalize(transpose(mat3x3f(g.turn[0].xyz, g.turn[1].xyz, g.turn[2].xyz)) * g.sun.xyz) * min(7000.0 / max(mu, 0.12), 60000.0))), 0.0).r * g.sky.z; }
+    let shade = (1.0 - 0.72 * cover) * bones_cloud_shadow(i.w);
     let amb = multi_at(high, mu) * g.light.rgb + sun * (0.01 + 0.035 * saturate(mu)) * vec3f(0.55, 0.85, 1.4); lit = c * (sun * nl * shade / PI + amb * (0.6 + 0.4 * dot(normal, up)) * (1.0 - 0.3 * cover));
     if (gloss < 0.95) { let fr = 0.02 + 0.98 * pow(1.0 - saturate(dot(half, -d)), 5.0); lit += sun * shade * bones_ggx(nh, max(nl, 0.02), nv, gloss * gloss * 1.6) * fr * nl; let sky = 0.02 + 0.6 * pow(1.0 - nv, 5.0); lit += (multi_at(high, mu) * 3.0 * g.light.rgb + sun * 0.05 * vec3f(0.4, 0.7, 1.3)) * sky; }
   }
@@ -137,7 +143,7 @@ fn ground_color(warm: f32, wet: f32, rough: f32) -> vec3f {
       lit += mix(vec3f(1.0, 0.52, 0.19), vec3f(1.0, 0.80, 0.55), k.a) * glow * edge * dark * away;
     }
   }
-  let air = air_to(d, on_sphere(d, far, max(f.w, 0.0)), i.p.xy); return vec4f(bones_fog(lit * air.t + air.l, i.w), 1.0);
+  return vec4f(bones_fog(lit * i.air_t + i.air_l, i.w), 1.0);
 }
 """
 const SHELL: str = """
@@ -162,6 +168,11 @@ fn cover_at(b: vec3f, foot: f32) -> Cover {
   // Tops facing the sun shine; clouds towards the sun throw shade, longer as it sinks.
   let side = normalize(s - b * dot(s, b) + vec3f(1e-5)); let reach = min(5000.0 / max(mu, 0.08), 45000.0); let ahead = cover_at(normalize(b + side * reach / RG), foot * 1.5).a; let turnd = vec3f(s.x * g.sky.y + s.y * g.sky.x, s.y * g.sky.y - s.x * g.sky.x, s.z);
   let relief = clamp(0.80 - dot(k.d, turnd) * 0.9 * sqrt(max(1.0 - mu * mu, 0.0)) - max(ahead - k.a * 0.6, 0.0) * 0.45, 0.25, 1.15); let lit = sun * saturate(mu * 1.1 + 0.04) * relief * 0.27 * (0.75 + 0.25 * k.a) + multi_at(g.sky.w, mu) * g.light.rgb * 0.9;
-  let air = air_to(d, far, i.p.xy); return vec4f((lit * air.t) * a + air.l * a, a);
+  let air = air_to(d, far, 0.35 + 0.3 * bones_noise(i.p.xy)); return vec4f((lit * air.t) * a + air.l * a, a);
 }
+"""
+/// Stands for `CUT` in the tiles that touch a hole: under a town or a runway only the sea is left. A shader that can drop
+/// pixels is slower, so the others go without.
+const HOLES: str = """
+  if (f.w > 0.0) { for (var h = 0; h < i32(g.misc.z); h++) { let o = i.w - g.holes[h].at.xyz; let l = dot(o, g.holes[h].along.xyz); let s = o - l * g.holes[h].along.xyz; if (abs(l) < g.holes[h].at.w && length(s.xz) < g.holes[h].along.w && abs(o.y) < 3000.0) { discard; } } }
 """

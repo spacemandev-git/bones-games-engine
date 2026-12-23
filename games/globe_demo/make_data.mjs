@@ -48,6 +48,8 @@ function color(x, y) {
     const d = Math.hypot(x - tx, y - ty), u = (x * 0.9 + y * 0.42) / 170, v = (y * 0.9 - x * 0.42) / 260
     const crop = [[120, 116, 58], [84, 104, 46], [148, 132, 84], [110, 92, 70], [72, 98, 44]][Math.floor(hash(Math.floor(u), Math.floor(v), 90) * 4.99)]
     if (d < 2900 + 500 * hash(Math.floor(u), Math.floor(v), 91) && h > 5 && s < 0.12) over(Math.min(u - Math.floor(u), v - Math.floor(v)) < 0.05 ? [46, 64, 34] : crop, 0.9)
+    // Meadow like the town's own ground, well past its edge.
+    if (h > 5 && s < 0.12 && d < 1050 + 700 * hash(Math.floor(u), Math.floor(v), 92)) over([90, 99, 58], 1)
     over([206, 192, 158], smooth(4.5, 1.8, h + n))
   }
   // Two tones less for every step keep the files small.

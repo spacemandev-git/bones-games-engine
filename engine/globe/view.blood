@@ -2,8 +2,8 @@ namespace globe
 
 /// Quality and look, fixed at start.
 @derive(Copy) pub struct ViewDesc {
-    /// A tile splits once it is nearer than this many of its own widths. 3 fast .. 6 sharp.
-    pub detail: f32 = 4.5
+    /// A tile splits once it is nearer than this many of its own widths. 2.5 fast .. 5 sharp.
+    pub detail: f32 = 3.2
     /// Deepest level of tiles: 14 has a sample every 10 m, 16 every 2.4 m.
     pub deepest: u32 = 14
     /// Tiles kept in memory, 300..3600. 900 take 57 MB on the GPU.
@@ -17,7 +17,7 @@ namespace globe
     /// How much of the air's blue light is left between space and the ground straight below, 0..1. 1 is what a camera sees.
     pub veil: f32 = 0.6
     /// Metres from the eye where the engine's own lights and shadows begin to give way to the light of the whole planet.
-    pub near: f32 = 15000.0
+    pub near: f32 = 2500.0
 }
 /// Level ground left out of the globe because a city, a terrain or a building covers it. In world coordinates.
 @derive(Copy) pub struct Hole { pub at: math.Vec3, pub along: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: -1.0 }, pub length: f32, pub width: f32 }
@@ -64,6 +64,9 @@ pub struct View {
     paint: rhi.Texture
     group: rhi.Group
     pipe: rhi.Pipeline
+    /// For the tiles of `draw` that touch a hole, as `torn` tells.
+    cut: rhi.Pipeline
+    torn: Vec<bool> = []
     clouds: Clouds
     stats: Stats = Stats {}
 }
@@ -97,20 +100,23 @@ pub fn View.new(f: gfx.Frame, p: Planet, d: ViewDesc, trans: rhi.Texture, multi:
     rhi.write_texture(grain, rhi.Region { w: GRAIN, h: GRAIN, d: GRAIN }, GRAIN * 4, make_grain())
     let clouds = Clouds.new(p.desc)
     let vf = rhi.VERTEX | rhi.FRAGMENT
-    let shared: Vec<rhi.Slot> = [rhi.Slot.uniform(0, vf), rhi.Slot.texture(1, rhi.FRAGMENT, .D2), rhi.Slot.texture(2, rhi.FRAGMENT, .D2), rhi.Slot.texture(3, rhi.FRAGMENT, .Cube), rhi.Slot.texture(4, rhi.FRAGMENT, .D3), rhi.Slot.sampler(5, rhi.FRAGMENT)]
+    let shared: Vec<rhi.Slot> = [rhi.Slot.uniform(0, vf), rhi.Slot.texture(1, vf, .D2), rhi.Slot.texture(2, vf, .D2), rhi.Slot.texture(3, rhi.FRAGMENT, .Cube), rhi.Slot.texture(4, rhi.FRAGMENT, .D3), rhi.Slot.sampler(5, rhi.FRAGMENT)]
     let binds: Vec<rhi.Bind> = [rhi.Bind.buffer(0, uni), rhi.Bind.texture(1, trans), rhi.Bind.texture(2, multi), rhi.Bind.view(3, clouds.cube), rhi.Bind.view(4, rhi.view(grain, rhi.ViewDesc { dim: .D3 })), rhi.Bind.sampler(5, rhi.sampler(rhi.SamplerDesc { wrap: .Repeat }))]
     clouds.pipes(f, shared, binds)
     for s in [rhi.Slot.read(6, vf), rhi.Slot.texture(7, rhi.FRAGMENT, .D2), rhi.Slot.texture(8, rhi.FRAGMENT, .D2), rhi.Slot.texture(9, rhi.FRAGMENT, .D2)] { shared.push(s) }
     for b in [rhi.Bind.buffer(6, data), rhi.Bind.texture(7, form), rhi.Bind.texture(8, kind), rhi.Bind.texture(9, paint)] { binds.push(b) }
     let layout = rhi.layout(shared)
-    let s = rhi.shader("${gfx.PRELUDE}${COMMON}${TILE}")
+    let made: Vec<rhi.Pipeline> = []
+    for cut in ["", HOLES] {
+        let s = rhi.shader("${gfx.PRELUDE}${COMMON}${TILE.replace("CUT;", cut)}")
+        made.push(rhi.pipeline(rhi.PipelineDesc { vs: s, fs: s, layouts: [f.layout, layout], cull: .None, depth_format: gfx.DEPTH, samples: gfx.SAMPLES, targets: [rhi.Target { format: gfx.HDR }], buffers: [rhi.VertexBuffer { stride: 24, attrs: [rhi.Attr { format: rhi.VF_F32X3, offset: 0, location: 0 }, rhi.Attr { format: rhi.VF_F32X3, offset: 12, location: 1 }] }] }))
+    }
     let idx = tile_index()
-    let attrs: Vec<rhi.Attr> = [rhi.Attr { format: rhi.VF_F32X3, offset: 0, location: 0 }, rhi.Attr { format: rhi.VF_F32X3, offset: 12, location: 1 }]
     let v = View {
         desc: d, nodes: [Node.blank() for _ in 0..slots], across, free: [slots - 4 - i * 4 for i in 0..slots / 4 - 2], uni, data
         verts: rhi.buffer(slots.to_u64() * SKIRT * 24, rhi.BUF_VERTEX | rhi.BUF_COPY_DST)
         index: rhi.buffer_u32(idx, rhi.BUF_INDEX), count: idx.len().to_u32(), form, kind, paint, group: rhi.group(layout, binds)
-        pipe: rhi.pipeline(rhi.PipelineDesc { vs: s, fs: s, layouts: [f.layout, layout], cull: .None, depth_format: gfx.DEPTH, samples: gfx.SAMPLES, targets: [rhi.Target { format: gfx.HDR }], buffers: [rhi.VertexBuffer { stride: 24, attrs }] })
+        pipe: made[0], cut: made[1]
         clouds
     }
     // The six sides of the cube are always there, in the first two fours.
@@ -339,6 +345,7 @@ fn View.send_frame(mut v: View, p: Planet, o: Origin, f: gfx.Frame, e: Eye, look
     put4(mut u, up, h.to_f32())
     put4(mut u, look.sun, look.haze)
     put4(mut u, v.desc.sun_light, v.desc.lights * p.desc.people)
+    v.clouds.seen = v.clouds.shown(h) > 0.0
     let (s, c) = std.f64.sin_cos(v.clouds.drift(look.time))
     for x in [s.to_f32(), c.to_f32(), v.clouds.shown(h), v.clouds.height, v.desc.near, v.desc.near * 3.0, std.num.min(v.holes.len(), 8).to_f32(), v.desc.veil] { u.push(x) }
     for i in 0..8u64 { if i < v.holes.len() {
@@ -348,18 +355,26 @@ fn View.send_frame(mut v: View, p: Planet, o: Origin, f: gfx.Frame, e: Eye, look
     } else { for _ in 0..8u32 { u.push(0.0) } } }
     rhi.write_f32(v.uni, 0, u)
     let t: Vec<f32> = Vec.filled(v.draw.len() * TILE_WORDS, 0.0f32)
-    for i in 0..v.draw.len() { v.nodes[v.draw[i].to_u64()].record(v.draw[i], v.desc.detail, fr, look.time, mut t[i * TILE_WORDS..(i + 1) * TILE_WORDS]) }
+    v.torn.clear()
+    for i in 0..v.draw.len() {
+        let n = v.draw[i].to_u64()
+        let (at, wide) = (fr.into(v.nodes[n].middle).small(), v.nodes[n].radius)
+        v.torn.push(v.holes.any({ h => h.at.distance(at) < wide + h.length.hypot(h.width) * 0.5 }))
+        let up = v.nodes[n].parent
+        let dyed = v.nodes[n].dyed || (up != EMPTY && v.nodes[up.to_u64()].dyed)
+        v.nodes[n].record(dyed, v.draw[i], v.desc.detail, fr, look.time, mut t[i * TILE_WORDS..(i + 1) * TILE_WORDS])
+    }
     if t.len() > 0 { rhi.write_f32(v.data, 0, t) }
     v.stats.drawn = v.draw.len().to_u32()
 }
 /// What the shader knows of a tile, 56 numbers.
-fn Node.record(n: Node, slot: u32, detail: f32, fr: Local, time: f64, mut t: [f32]) {
+fn Node.record(n: Node, dyed: bool, slot: u32, detail: f32, fr: Local, time: f64, mut t: [f32]) {
     let at = fr.into(n.middle).small()
     let root = n.id.level == 0
     let fade = if root { 0.0 } else { 1.0 - smooth(0.0, 0.7, (time - n.born).to_f32()) }
     let wide = width_of(Shape.BALL, n.id.level)
     let m = n.up.small()
-    let w = [at.x, at.y, at.z, fade, if root { 1.0e12f32 } else { wide.to_f32() * detail }, (wide / 64.0).to_f32(), n.id.level.to_f32(), 0.0, slot.to_f32(), if root { slot.to_f32() } else { n.parent.to_f32() }, (n.id.x & 1).to_f32() * 0.5, (n.id.y & 1).to_f32() * 0.5, m.x, m.y, m.z, 0.0]
+    let w = [at.x, at.y, at.z, fade, if root { 1.0e12f32 } else { wide.to_f32() * detail }, (wide / 64.0).to_f32(), n.id.level.to_f32(), if dyed { 1.0 } else { 0.0 }, slot.to_f32(), if root { slot.to_f32() } else { n.parent.to_f32() }, (n.id.x & 1).to_f32() * 0.5, (n.id.y & 1).to_f32() * 0.5, m.x, m.y, m.z, 0.0]
     for k in 0..16u64 { t[k] = w[k] }
     let band: f64 = 12.5
     for b in 0..10u64 {
@@ -368,12 +383,14 @@ fn Node.record(n: Node, slot: u32, detail: f32, fr: Local, time: f64, mut t: [f3
     }
 }
 fn put4(mut u: Vec<f32>, v: math.Vec3, w: f32) { for f in [v.x, v.y, v.z, w] { u.push(f) } }
-/// Draws the ground and the sea in the opaque pass.
+/// Draws the ground and the sea in the opaque pass: after buildings and terrain, which hide much of it, and before `sky.draw`.
 pub fn View.draw(v: View, mut c: rhi.Cmd) {
-    c.pipeline(v.pipe)
-    c.group(1, v.group)
-    c.vertices(0, v.verts, 0)
-    c.indices(v.index)
-    for i in 0..v.draw.len() { c.draw_indexed(v.count, 1, 0, (v.draw[i] * SKIRT.to_u32()).to_i32(), i.to_u32()) }
+    for cut in [false, true] {
+        c.pipeline(if cut { v.cut } else { v.pipe })
+        c.group(1, v.group)
+        c.vertices(0, v.verts, 0)
+        c.indices(v.index)
+        for i in 0..v.draw.len() { if v.torn[i] == cut { c.draw_indexed(v.count, 1, 0, (v.draw[i] * SKIRT.to_u32()).to_i32(), i.to_u32()) } }
+    }
 }
 pub fn View.stats(v: View) -> Stats { v.stats }

@@ -1,6 +1,6 @@
 namespace globe
 
-// Measured heights, pictures from above and town maps from a folder. `globe.txt` in it says what there is, one thing a line:
+// Measured heights, pictures from above and town maps from a folder. `globe.txt` in it says what there is, one thing a line, notes after a #:
 //
 //   heights tiles PATTERN terrarium|mapbox LOW HIGH [SOUTH WEST NORTH EAST]    web map tiles, levels LOW to HIGH
 //   heights hgt PATTERN SOUTH WEST NORTH EAST                                  SRTM files of one degree
@@ -29,6 +29,8 @@ pub struct Data {
     pub keep: u32 = 200
     /// Files unpacked in a frame at most; each takes a few milliseconds.
     pub budget: u32 = 2
+    /// Files that came but could not be used, each a sentence. Empty it once shown.
+    pub faults: Vec<str> = []
     layers: Vec<Layer> = []
     held: Vec<Held> = []
     at: Map<u64, u64> = Map.new()
@@ -46,8 +48,8 @@ pub fn Data.read(text: str, folder: str) -> Data fails { Bad } {
     let n: u64 = 0
     for line in text.lines() {
         n += 1
-        let w = [x.clone() for x in line.trim().split(" ") if !x.is_empty()]
-        if w.len() == 0 || w[0].starts_with("#") { continue }
+        let w = [x.clone() for x in line.split("#")[0].trim().split(" ") if !x.is_empty()]
+        if w.len() == 0 { continue }
         if w[0] == "credit" {
             d.credits.push(line.trim()[6..line.trim().len()].trim())
             continue
@@ -349,7 +351,10 @@ fn Data.unpack(mut d: Data, i: u64, b: Vec<u8>) {
     let coding = d.layers[l].coding
     let (w, h): (u64, u64) = match coding { .Raw => (d.layers[l].w.to_u64(), d.layers[l].h.to_u64()), .Hgt => { let n = (b.len() / 2).to_f64().sqrt().to_u64(); (n, n) }, _ => (256, 256) }
     if coding is .Raw || coding is .Hgt {
-        if b.len() < w * h * 2 || w < 2 { return }
+        if b.len() < w * h * 2 || w < 2 {
+            d.faults.push("${d.file_of(d.held[i].key)} has ${b.len()} bytes; $w by $h heights of 16 bits need ${w * h * 2}")
+            return
+        }
         let v: Vec<f32> = Vec.filled(w * h, 0.0f32)
         let (black, step) = (d.layers[l].black, (d.layers[l].white - d.layers[l].black) / 65535.0)
         for k in 0..w * h {
@@ -358,8 +363,11 @@ fn Data.unpack(mut d: Data, i: u64, b: Vec<u8>) {
         }
         d.held[i].heights = v
     } else {
-        let m = image.decode(b, image.Caps {}) catch { _ => return }
-        if m.w % 256 != 0 || m.h != m.w { return }
+        let (m, why) = try { (image.decode(b, image.Caps {})?, "") } catch { e => (image.Image { w: 0, h: 0, pixels: [] }, "$e") }
+        if m.w == 0 || m.w % 256 != 0 || m.h != m.w {
+            d.faults.push("${d.file_of(d.held[i].key)} is not a square picture of 256 or 512 pixels in PNG or JPEG${if why.is_empty() { "" } else { ": $why" }}")
+            return
+        }
         // Tiles of 512 are read at every second pixel.
         let k = (m.w / 256).to_u64()
         let px: Vec<u8> = Vec.filled(256 * 256 * 4, 0u8)
