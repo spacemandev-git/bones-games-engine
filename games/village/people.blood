@@ -17,6 +17,7 @@ struct Actor {
     mood: anim.Mood = anim.Mood.Neutral
     /// How far the head is turned to someone, 0..1.
     care: f32 = 0.0
+    brace: anim.Brace = anim.Brace {}
 }
 fn Actor.new(mut b: gfx.Batch, c: anim.Character, seed: u32) -> Actor needs { rhi.Host } {
     Actor { model: b.add(c.model), rig: c.rig.clone(), pose: c.rig.rest.clone(), world: c.rig.rest.clone(), skin: Vec.filled(c.rig.skin.len(), math.Mat4.IDENTITY), walk: anim.Walker {}, seed }
@@ -125,8 +126,10 @@ fn Live.under(l: Live, y: f32, x: f32, z: f32) -> f32 {
 }
 fn wise(q: Folk) -> bool { flat(q.vel).length() > 0.3 }
 
-fn Actor.step(mut a: Actor, l: Live, pos: math.Vec3, yaw: f32, style: anim.Style, dt: f32, near: bool, goal: math.Vec3, want: f32, face: Option<anim.Face>) {
-    a.walk.follow(a.rig, pos, yaw, style, dt, mut a.pose, mut a.world) { x, z => if near { l.under(pos.y, x, z) } else { pos.y } }
+fn Actor.step(mut a: Actor, l: Live, pos: math.Vec3, yaw: f32, style: anim.Style, dt: f32, near: bool, goal: math.Vec3, want: f32, face: Option<anim.Face>, shove: math.Vec3, load: Option<anim.Load>) {
+    let to = a.brace.follow(a.rig, pos, shove, load, dt)
+    a.walk.follow(a.rig, to, yaw, a.brace.style(style), dt, mut a.pose, mut a.world) { x, z => if near { l.under(pos.y, x, z) } else { pos.y } }
+    a.brace.pose(a.rig, mut a.pose, mut a.world, a.walk.place())
     a.care += (want - a.care).clamp(-2.5 * dt, 2.5 * dt)
     if a.care > 0.01 { anim.look_at(a.rig, mut a.pose, mut a.world, a.walk.place().inverse().point(goal), a.care * 0.85, 65.0, 35.0) }
     if face is .Some(f) {
@@ -145,6 +148,7 @@ pub fn People.tick(mut p: People, s: Sim, b: Book, l: Live) needs { std.tasks.Ta
         p.speech = anim.speak(text, 13.0)
     }
     let eyes = s.pos.add(v3(0.0, 1.42, 0.0))
+    let (shove, load) = s.shoving(b)
     for i in 0..=HERO {
         let me = i == HERO
         let (pos, yaw) = if me { (s.pos, s.yaw) } else { (s.folk[i].pos, s.folk[i].yaw) }
@@ -174,10 +178,31 @@ pub fn People.tick(mut p: People, s: Sim, b: Book, l: Live) needs { std.tasks.Ta
             if speaks { f = f.over(p.speech.at(s.talk.age.to_f32() * dt)) }
             face = .Some(f)
         }
-        p.folk[i].step(l, pos, yaw, anim.Style.of(mood), dt * every.to_f32(), far < 28.0, goal, want, face)
+        p.folk[i].step(l, pos, yaw, anim.Style.of(mood), dt * every.to_f32(), far < 28.0, goal, want, face, if me { shove } else { math.Vec3.ZERO }, if me { load } else { .None })
     }
     p.trot(s, l)
     p.drape(s)
+}
+/// Which way the player pushes, level and one long or zero, and the crate or barrel in front of them.
+fn Sim.shoving(s: Sim, b: Book) -> (math.Vec3, Option<anim.Load>) {
+    let f = ahead(s.yaw)
+    let (near, load): (f32, Option<anim.Load>) = (0.55, .None)
+    for i in 0..s.props.len() {
+        let q = b.props[i]
+        if !q.push || q.size.y < 0.5 || s.props[i].pos.distance(s.pos) > 2.0 { continue }
+        let half = q.size.scale(0.5)
+        // Fallen barrels are kicked along.
+        if anim.rot(s.props[i].rot, math.Vec3.Y).y < 0.95 { continue }
+        let p = s.props[i].rot.conjugate().mul_vec3(s.pos.sub(s.props[i].pos))
+        let round = q.kind == "barrel"
+        let gap = if round { std.f32.hypot(p.x, p.z) - half.x } else { std.f32.hypot(std.f32.max(p.x.abs() - half.x, 0.0), std.f32.max(p.z.abs() - half.z, 0.0)) }
+        if gap < near && f.dot(flat(s.props[i].pos.sub(s.pos))) > 0.0 {
+            near = gap
+            // The cakes stand above the rim of their crate: 13 of 69 parts of the model.
+            load = .Some(anim.Load { at: anim.Xf { p: s.props[i].pos, q: s.props[i].rot }, half, round, piled: if q.kind == "crate of cakes" { q.size.y * 0.19 } else { 0.0 } })
+        }
+    }
+    (if load.is_some() && s.grounded && flat(s.vel).length() > 0.12 { f } else { math.Vec3.ZERO }, load)
 }
 /// Biscuit's legs, tail and ears.
 fn People.trot(mut p: People, s: Sim, l: Live) {
