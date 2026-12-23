@@ -1,0 +1,99 @@
+namespace mixer
+
+fn man(text: str) -> Line { Talker { seed: 2 }.say(text) }
+/// Pitch of the voice around a moment.
+fn sung(l: Line, t: f32) -> f32 {
+    let i = (t * SR).to_u64()
+    pitch_of(l.clip.l[i - 2048..i + 2048], SR)
+}
+/// Level of a clip between two moments, through a filter.
+fn part(c: Clip, t0: f32, t1: f32, b: Biquad) -> f32 {
+    let f = b
+    let s: f32 = 0.0
+    let (a, z) = ((t0 * SR).to_u64(), std.num.min((t1 * SR).to_u64(), c.l.len()))
+    for i in a..z {
+        let y = f.run(c.l[i])
+        s += y * y
+    }
+    to_db((s / (z - a).to_f32()).sqrt())
+}
+
+test "spelling becomes sounds" {
+    for (w, s) in [("hello", "helO"), ("make", "mEk"), ("ship", "SIp"), ("knight", "nYt"), ("the", "D@"), ("thing", "TIN"), ("queen", "kwin"), ("yes", "yes"), ("fire", "fYr"), ("stone", "stOn"), ("happy", "hApi"), ("dogs", "dagz"), ("face", "fEs"), ("bird", "bRd")] { assert spell(w) == s }
+}
+test "marks end phrases, digits and foreign letters are spoken, other signs are not" {
+    let w = read_out("Go, 42 men... STOP! Où? 你好 ** (ok)")
+    assert w.len() == 7
+    assert w[0].end == .Comma && w[1].sounds == "fortU" && w[2].end == .Trail && w[3].end == .Shout && w[3].loud && w[4].end == .Ask && w[4].sounds == "W" && w[5].sounds.len() == 4 && w[6].sounds == "ak"
+    for t in ["", "   ", "...", "\u{1F600}!", "'", "\n\n"] { assert Talker {}.say(t).words.len() == 0 }
+}
+test "words and syllables follow the text in time" {
+    let text = "Hello, old friend. Remember me?"
+    let l = man(text)
+    assert l.words.len() == 5 && l.beats.len() == 8
+    let last: f32 = 0.0
+    for w in l.words {
+        assert w.t >= last && w.end > w.t
+        last = w.end
+        // Something is heard in every word.
+        assert part(l.clip, w.t, w.end, Biquad {}) > -32.0
+    }
+    assert text[l.words[3].from..l.words[3].to] == "Remember"
+    assert last < l.clip.seconds() && l.clip.seconds() < 3.5
+    // Silence at the full stop.
+    assert part(l.clip, l.words[2].end + 0.1, l.words[3].t - 0.03, Biquad {}) < -60.0
+    assert l.shown(0.0) == 0 && l.shown(l.words[3].t + 0.01) == l.words[4].from && l.shown(99.0) == text.len()
+    assert l.word(l.words[1].t + 0.01) is .Some(_) && l.word(l.words[2].end + 0.1) is .None
+}
+test "questions rise, statements fall, shouts are louder and higher" {
+    let (say, ask, shout) = (man("You will come with me."), man("You will come with me?"), man("You will come with me!"))
+    let end = say.beats[4]
+    assert sung(say, end.end - 0.05) < sung(say, say.beats[2].t + 0.05) * 0.85
+    assert sung(ask, ask.beats[4].end - 0.05) > sung(ask, ask.beats[3].t + 0.04) * 1.15
+    assert sung(shout, shout.beats[2].t + 0.05) > sung(say, say.beats[2].t + 0.05) * 1.08
+    assert loudness(shout.clip) > loudness(say.clip) + 1.5
+}
+test "letters shape the sound" {
+    // The second resonance of ee lies near 2250 Hz, that of oo near 900.
+    let (ee, oo, s) = (man("eee"), man("ooo"), man("sss"))
+    let (high, low) = (Biquad.new(.BandPass, 2300.0, 6.0, 0.0), Biquad.new(.BandPass, 900.0, 6.0, 0.0))
+    let of = [part(c, 0.06, 0.16, high) - part(c, 0.06, 0.16, low) for c in [ee.clip.to_mono(), oo.clip.to_mono()]]
+    assert of[0] > of[1] + 12.0
+    let top = Biquad.new(.HighPass, 5000.0, 0.7, 0.0)
+    assert part(s.clip, 0.05, 0.1, top) > part(ee.clip, 0.06, 0.16, top) + 10.0
+}
+test "a small throat sounds small" {
+    let centre = [analyse(Talker { size, pitch: 120.0 }.say("Come and have a look at that").clip).centroid for size in [0.7f32, 1.0, 1.4]]
+    assert centre[0] > centre[1] * 1.15 && centre[1] > centre[2] * 1.15
+}
+test "lips close for m, b and p and open for a" {
+    let l = man("mama")
+    let shut = l.mouth(0.03 + 0.03)
+    let wide = l.mouth(l.beats[0].t + 0.05)
+    assert shut.press > 0.6 && wide.open > 0.5 && wide.press < 0.3 && l.mouth(99.0).open == 0.0
+}
+test "every kind of voice is clean, and the same each time" {
+    for n in TALKERS {
+        let t = Talker.preset(n, 3) ?? Talker {}
+        let a = t.say("Who goes there? It is me, Bob!").clip
+        assert analyse(a).problems() == "" && loudness(a) > -24.0 && loudness(a) < -14.0
+        let b = t.say("Who goes there? It is me, Bob!").clip
+        assert a.l.len() == b.l.len() && a.l[20000] == b.l[20000]
+    }
+    assert Talker.preset("nobody", 1) is .None
+    // Words without a vowel, and a shout of one letter.
+    for t in ["shh", "Hmm...", "x!", "7"] { assert man(t).clip.peak() > 0.05 }
+}
+test "a clip played once gives its place back" {
+    let m = Mixer.new()
+    let keep = m.add(sine_clip(300.0, 0.4, 48000))
+    let x: Vec<f32> = Vec.filled(9600, 0.0f32)
+    for _ in 0..5u64 {
+        let v = m.play_once(sine_clip(500.0, 0.4, 2400), Play {})
+        assert m.playing(v)
+        m.render(mut x)
+        m.render(mut x)
+        assert !m.playing(v)
+    }
+    assert m.sounds.len() == 3 && m.sounds[keep.id.to_u64()].frames == 48000
+}

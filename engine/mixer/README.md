@@ -1,6 +1,6 @@
 # mixer
 
-All sound of a game, made in Blood: synthesised effects, engines and music, placed in a world, mixed, and described in words and pictures for agents that cannot hear.
+All sound of a game, made in Blood: synthesised effects, engines, voices and music, placed in a world, mixed, and described in words and pictures for agents that cannot hear.
 
 ```blood
 let m = mixer.Mixer.new()
@@ -11,37 +11,50 @@ let car = m.play_motor(mixer.MotorDesc.muscle(), Play { place: .Some(Place { pos
 m.drive(car, mixer.Drive { rpm: 4200.0, throttle: 0.8, load: 0.6, speed: 30.0, slip: 0.1, surface: geo.ASPHALT })
 let song = m.play_music(mixer.Player.new(mixer.compose(mixer.SongDesc { mood: .Epic, key: 2, seed: 7 })))
 m.intensity(song, 0.9)                                                                // layers and sections follow at bar lines
-m.listener = mixer.Listener { pos, forward }
+if mixer.Stinger.preset("win") is .Some(s) { let _ = m.sting(song, s, .Bar) }           // in the song's key, on its bar; returns the wait in seconds
+song = m.change_music(song, move next, mixer.Change { when: .Section, how: .Rise })     // Cut, Fade, Fill or Rise; tempos glide into each other
+let line = mixer.Talker { pitch: 180.0, feeling: .Happy }.say("Hello, stranger!")       // or Talker.preset("witch", seed)
+let clip = std.mem.replace(mut line.clip, mixer.Clip {})
+let voice = m.play_once(move clip, Play { bus: mixer.SPEECH, place: .Some(Place { pos }) })
+let face = line.mouth(seconds)                                                        // open, wide, round, press; line.shown(t) and line.word(t) for subtitles
+m.listener = mixer.Listener { pos, forward }                                          // head: 0.06 hears like a child
 m.zones = [mixer.ReverbZone { pos, half, room: mixer.Room { size, walls: geo.ROCK } }]  // rooms blend by distance
-m.occlude { ear, source => if wall_between(ear, source) { 0.8 } else { 0.0 } }        // your ray cast
+m.bend { a, b => if wall_between(a, b) { 0.8 } else { 0.0 } }                         // your ray cast; or `occlude`: one ray a voice, straight through
 m.pump(app.dt)                                                                        // once a frame; or m.record("name", seconds) offline
 ```
 
 - **Buses**: `MASTER > MUSIC, EFFECTS, SPEECH, AMBIENCE` and your own with `bus`; `set_bus`, `mute`, `solo`, `send`, `duck`, `add_fx` (EQ, compressor, limiter, reverb, delay, chorus, distortion). Speech ducks music. A limiter at -1 dB ends the chain. Every change glides; loops crossfade; starts are exact to the sample.
-- **Files**: `decode` reads WAV (8 to 32 bit, float, A-law, mu-law, IMA and MS ADPCM, loop points) and QOA; `wav_encode`, `qoa_encode` write. `add_stream` decodes QOA and plain WAV while playing. `credits()` lists where every sound came from.
+- **Files**: `decode` and `add_stream` (which decodes while playing) read Ogg Vorbis, QOA and WAV (16 and 24 bit, float, IMA and MS ADPCM; `decode` also 8 bit, A-law, mu-law). Loop points are kept, in Ogg as LOOPSTART and LOOPLENGTH; up to 8 Vorbis channels fold to two. `wav_encode`, `qoa_encode` write; `credits()` lists where sounds came from.
+- **Corners**: `bend` learns the openings around the ears from your ray cast, a few rays a frame, and moves a hidden sound to the last corner before the ears: later, duller, from there. `m.way(voice)` is the path, `m.corners` its settings (height of the grid, rays, loss).
+- **Head**: delay, shadow, shoulder and outer ear per direction, so above, below, front and back differ. `m.folds` 0 turns the outer ear off, for loudspeakers.
+- **Voices**: 12 `TALKERS` (man to monster), 6 feelings, English spelling rules; questions rise, `!` and CAPITALS are louder. Babble: the melody and mouth of the text, not clear words.
+- **Music**: 19 `MOODS` in 4/4, 3/4 and 6/8; 7 `STINGERS`; `m.until(song, .Beat)` keeps a game in time.
 - **Recipes** are text: `recipe.text()`, `Recipe.parse`. `Sfx.explain(words)` tells how each word was understood. 52 presets in `PRESETS`.
 - **For agents**: `analyse(clip).text()` gives LUFS, peaks, bands, pitch, onsets and faults (silence, clipping, clicks); `spectrogram`, `sheet`, `png` draw; `m.text()`, `m.level(voice)`, `m.spectrum(n)`, `m.meter(bus)` show a running mix.
-- **Demo**: `MIXER_OFFLINE=dir build/mixer_demo` writes all sounds, sheets and `report.txt` (`MIXER_ONLY=sfx|steps|words|motors|space|music`); `MIXER_FILE=x.wav` describes a file; `MIXER_BENCH=1` prints the table below.
+- **Demo**: `MIXER_OFFLINE=dir build/mixer_demo` writes all sounds, sheets and `report.txt` (`MIXER_ONLY=sfx|steps|words|voices|motors|space|music|changes`); `MIXER_FILE=x.wav` describes a file; `MIXER_BENCH=1` prints the table below. On screen: T storyteller, M song, N stinger, G record, B corners, H ears.
 
 ## Numbers
-M4, one thread, best of many runs on a busy machine; a 60 Hz frame carries 16.7 ms of sound.
+One thread, both machines busy; a 60 Hz frame carries 16.7 ms of sound.
 
-| | per frame |
-| --- | --- |
-| 64 placed voices, resampled, head model, room reverb | 0.46 ms |
-| 64 flat voices | 0.11 ms |
-| 8 engines | 0.14 ms |
-| full music | 0.09 ms |
-| empty mixer | 0.06 ms |
+| per frame | M4 | Linux x86-64 |
+| --- | --- | --- |
+| empty mixer | 0.06 ms | 0.08 ms |
+| 64 placed voices, resampled, head model, room reverb | 0.60 ms | 0.61 ms |
+| `bend` with all 64 behind a wall: median, worst tenth | 0.07, 0.4 ms | 0.04, 0.2 ms |
+| 64 flat voices | 0.12 ms | 0.13 ms |
+| 8 engines | 0.14 ms | 0.32 ms |
+| 8 streams, Vorbis or ADPCM | | 0.30 ms |
+| full music | 0.09 ms | 0.27 ms |
 
-Making a band takes 0.1 to 0.5 s (`Player.prepare` spreads it over frames), an effect 30 ms on average, the crowd 0.6 s: make them while loading. The mixer uses no GPU; the demo draws at 1080p in 2.5 ms opaque, 2.0 ms late, 0.5 ms CPU. Loudness and peak agree with ffmpeg's `ebur128` to 0.1 dB, also for ten files in different encodings.
+A line of speech takes 2 to 4 ms per second of it, on the calling thread; a band 0.1 to 0.6 s (`Player.prepare` spreads it over frames); an effect 10 to 80 ms, the crowd 0.2 to 0.6 s. No GPU.
+Against ffmpeg: 56 Vorbis files within 4e-7 of full scale, 3 to 8 channels folded within 3e-7, ADPCM bit for bit, loudness and peak to 0.1 dB. Ears 0.81 ms apart at 90°, 22 dB at 5 kHz. Stingers and new songs start within 4 ms of the beat.
 
 ## Limits
-- No OGG Vorbis or MP3: convert to QOA. ADPCM files are decoded whole, not streamed.
-- The head model is one formula for everybody; height barely changes the sound. No measured HRTFs.
-- Occlusion is one number per voice; sound does not find its way round corners.
-- Speech is not synthesised. `Sfx.describe` knows about 150 words and skips the rest.
+- No MP3, no Vorbis floor 0 (encoders before 2002); of chained Ogg files only the first link plays.
+- The head is modelled, not measured: one shape for everybody, only its size changes. Height is a hint.
+- One way per voice, at ear height or 2.5 m above, on a grid of 1.25 m within 17 m; name doors that are narrower or farther in `corners.openings`.
+- Voices are babble, not speech; other scripts get a syllable per letter. `Sfx.describe` knows about 150 words and skips the rest.
 - Browsers keep silent until the first click or key; after that 60 to 160 ms of delay hide slow frames. All mixing runs on the calling thread.
 
 ## Papers
-Bristow-Johnson, Audio EQ Cookbook. Zavalishin, The Art of VA Filter Design. Välimäki and Huovilainen 2007 (PolyBLEP). Karplus and Strong 1983. van den Doel and Pai 1998 (modal sound). Fletcher and Rossing, The Physics of Musical Instruments. Roads, Microsound. Peterson and Barney 1952 (vowels). Schroeder 1962, Jot and Chaigne 1991 (reverb). Brown and Duda 1998 (head model). Sabine, Eyring (rooms). Baldan et al. 2015 (engines). Bello et al. 2005 (onsets). McLeod and Wyvill 2005 (pitch). ITU-R BS.1770-4 (loudness). QOA format specification 2023. Kellet's pink noise filter.
+Bristow-Johnson, Audio EQ Cookbook. Zavalishin, The Art of VA Filter Design. Välimäki and Huovilainen 2007 (PolyBLEP). Karplus and Strong 1983. van den Doel and Pai 1998 (modal sound). Fletcher and Rossing, The Physics of Musical Instruments. Roads, Microsound. Peterson and Barney 1952 (vowels). Schroeder 1962, Jot and Chaigne 1991 (reverb). Brown and Duda 1998, Algazi et al. 2001, Raykar et al. 2005 (head, shoulder, outer ear). Hebrank and Wright 1974, Blauert 1969 (height). Maekawa 1968 (sound round edges). Klatt 1980, Klatt and Klatt 1990 (voices). Xiph Vorbis I specification, RFC 3533 (Ogg). Sabine, Eyring (rooms). Baldan et al. 2015 (engines). Bello et al. 2005 (onsets). McLeod and Wyvill 2005 (pitch). ITU-R BS.1770-4 (loudness). QOA format specification 2023. Kellet's pink noise filter.

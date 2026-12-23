@@ -1,0 +1,305 @@
+/// A body that gives way: muscles for a ragdoll in any physics engine. It staggers from a light hit, falls from a hard one,
+/// braces for the ground, lies, gathers itself and gets up. Only data and decisions; an adapter owns the bodies, as
+/// `games/anim_demo/doll_phys.blood` does for engine/phys.
+///
+/// Every tick: animate as usual, `World.step`, then `tick` with where the bodies are; draw the pose it leaves, under the
+/// transform it returns. Before the next step drive every joint towards `goal` with `strength`.
+namespace anim
+
+@derive(Copy, Eq) pub enum Poise {
+    /// Animation alone; bodies only follow, to be hit.
+    Up
+    /// Still on its feet, the upper body physical.
+    Shaken
+    Falling
+    Lying
+    /// On the ground, pulling itself into the pose it gets up from.
+    Gathering
+    /// Animation again.
+    Rising
+}
+/// How a bone turns against its parent, measured from `Doll.middle`, where every joint is half way through its range.
+@derive(Copy) pub struct Socket {
+    /// In the character's frame, in that pose. The third axis is `axis` x `side`.
+    pub axis: math.Vec3 = math.Vec3 { x: 1.0, y: 0.0, z: 0.0 }
+    pub side: math.Vec3 = math.Vec3 { x: 0.0, y: 1.0, z: 0.0 }
+    /// Radians about axis, side and the third.
+    pub lo: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    pub hi: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    /// Above 0: `axis` stays within this angle instead, and only `lo.x` and `hi.x` count.
+    pub cone: f32 = 0.0
+    /// What the muscles manage at full strength, newton metres.
+    pub torque: f32 = 0.0
+}
+pub struct Doll {
+    pub bones: Vec<Bone>
+    /// One per bone; the first is not used.
+    pub sockets: Vec<Socket>
+    /// The bones' joints in the character's frame when the physics joints are made.
+    pub middle: Vec<Xf>
+    pub poise: Poise = Poise.Up
+    /// Seconds in it.
+    pub time: f32 = 0.0
+    /// The change of speed, in metres per second, that a hit must give the whole body to knock it over. Hits on a leg need less.
+    pub balance: f32 = 1.7
+    /// Seconds it stays down.
+    pub rest: f32 = 0.5
+    /// Speed for `Walker.shove`. Take it and set it to zero.
+    pub shove: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    /// Speed each bone gains when it comes loose. Set them to zero once used.
+    pub kick: Vec<math.Vec3>
+    /// What the muscles pull towards, relative to the parent bone, and how hard, 0 to 1.
+    pub goal: Vec<math.Quat>
+    pub strength: Vec<f32>
+    kilos: f32 = 0.0
+    /// Role of each bone, as if all were on the left.
+    part: Vec<u32>
+    up: Vec<Anim>
+    /// What a body does on the way down: backwards, forwards.
+    brace: Vec<Vec<Xf>>
+    from: Vec<Xf>
+    tip: Vec<Xf>
+    spare: Vec<Xf>
+    world: Vec<Xf>
+    was: Vec<math.Vec3>
+    place: Xf = Xf {}
+    /// Hits of the last moments, metres per second.
+    load: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    /// 0 falls backwards, 1 forwards.
+    ahead: f32 = 0.0
+    calm: f32 = 0.0
+    down: f32 = 0.0
+    which: u64 = 0
+    /// Where the get-up clip ends, against where it begins.
+    drift: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+}
+
+/// Half way through every joint's range.
+const MIDDLE: str = "idle spine lean 8 head nod 4 arms forward 48 out 42 roll_in 0 elbows bend 72 hands roll_in 0 legs forward 46 out 10 knees bend 70 feet point 14"
+const BRACE_BACK: str = "idle hips lean 0 spine lean 26 head nod 30 arms back 26 out 34 elbows bend 42 hands open legs forward 56 knees bend 82 feet point 4"
+const BRACE_FRONT: str = "idle spine lean 4 head up 22 arms forward 92 out 14 elbows bend 46 hands open legs forward 22 knees bend 48 feet point 10"
+fn held(r: Rig, text: str) -> Vec<Xf> fails { Bad } {
+    let k = Pose { t: 0.0, body: Controls.stand() }
+    apply_pose(mut k, text)?
+    let (p, w) = (r.rest.clone(), r.rest.clone())
+    solve(r, k.body, mut p, mut w)
+    p
+}
+fn span(x: f32, y: f32, z: f32) -> math.Vec3 { v3(deg(x), deg(y), deg(z)) }
+/// For any humanoid rig; `weight` in kilograms.
+pub fn Doll.new(r: Rig, weight: f32) -> Doll fails { Bad } {
+    let bones = ragdoll(r, weight)?
+    let n = bones.len()
+    let mid = held(r, MIDDLE)?
+    let w = r.rest.clone()
+    to_world(r, mid, mut w)
+    let k = weight / 75.0
+    let sockets: Vec<Socket> = []
+    let middle: Vec<Xf> = []
+    let parts: Vec<u32> = []
+    for b in bones {
+        let j = b.joint.to_u64()
+        middle.push(w[j])
+        // The bone's frame if it stood upright: X to the side, Y up along the limb, Z back.
+        let f = w[j].q.mul(r.stand[j].conjugate())
+        let role = r.job[j].to_u32()
+        let part = if role >= CLAVICLE + RIGHT && role < FINGERS { role - RIGHT } else { role }
+        parts.push(part)
+        let (x, y) = (rot(f, math.Vec3.X), rot(f, math.Vec3.Y))
+        let s = if part == ARM { Socket { axis: y, side: x, lo: span(-60.0, 0.0, 0.0), hi: span(60.0, 0.0, 0.0), cone: deg(98.0), torque: 80.0 } } else {
+            let (a, t): (math.Vec3, f32) = match part {
+                FORE => (span(76.0, 45.0, 3.0), 60.0)
+                HAND => (span(22.0, 25.0, 60.0), 12.0)
+                THIGH => (span(68.0, 32.0, 30.0), 240.0)
+                SHIN => (span(74.0, 7.0, 2.0), 210.0)
+                FOOT => (span(34.0, 14.0, 12.0), 120.0)
+                HEAD => (span(38.0, 50.0, 28.0), 40.0)
+                _ => (span(20.0, 18.0, 14.0), 260.0)
+            }
+            Socket { axis: x, side: y, lo: a.neg(), hi: a, torque: t }
+        }
+        s.torque *= k
+        sockets.push(s)
+    }
+    let d = Doll { bones, sockets, middle, part: parts, kick: Vec.filled(n, math.Vec3.ZERO), goal: Vec.filled(n, math.Quat.IDENTITY), strength: Vec.filled(n, 0.0f32), up: [clip(r, "get_up_back")?, clip(r, "get_up_front")?], brace: [held(r, BRACE_BACK)?, held(r, BRACE_FRONT)?], from: r.rest.clone(), tip: r.rest.clone(), spare: r.rest.clone(), world: r.rest.clone(), was: Vec.filled(n, math.Vec3.ZERO) }
+    for b in d.bones { d.kilos += b.mass }
+    d
+}
+/// Whether physics moves this bone now; the others follow the animation.
+pub fn Doll.loose(d: Doll, bone: u64) -> bool {
+    match d.poise {
+        .Up | .Rising => false
+        .Shaken => bone > 0 && !d.is_leg(bone)
+        .Falling | .Lying | .Gathering => true
+    }
+}
+fn Doll.is_leg(d: Doll, i: u64) -> bool { d.part[i] == THIGH || d.part[i] == SHIN || d.part[i] == FOOT }
+/// Forearms, hands, shins and feet: what may touch the trunk.
+pub fn Doll.is_limb(d: Doll, i: u64) -> bool { d.part[i] == FORE || d.part[i] == HAND || d.part[i] == SHIN || d.part[i] == FOOT }
+/// Whether the character itself steers: walking is allowed, and `tick` leaves its place alone.
+pub fn Doll.steady(d: Doll) -> bool { d.poise is .Up || d.poise is .Shaken }
+fn Doll.turn(mut d: Doll, p: Poise) {
+    d.poise = p
+    d.time = 0.0
+    d.calm = 0.0
+}
+/// A blow of `push` newton seconds on one bone, `going` being the character's velocity. Decides whether it staggers or falls.
+pub fn Doll.hit(mut d: Doll, bone: u64, push: math.Vec3, going: math.Vec3) {
+    let dv = push.scale(1.0 / d.kilos)
+    if !d.steady() && !(d.poise is .Rising) { return }
+    d.load = d.load.add(dv)
+    let need = d.balance * (if d.is_leg(bone) { 0.55 } else { 1.0 }) * (if d.poise is .Rising { 0.6 } else { 1.0 })
+    let fall = d.load.length() > need
+    // Physics already moved a loose bone.
+    if !d.loose(bone) {
+        for i in 0..d.bones.len() { d.kick[i] = d.kick[i].add(dv.scale(0.55)) }
+        // The struck bone and its neighbours take the rest, within what flesh allows.
+        let near: Vec<u64> = [i for i in 0..d.bones.len() if i == bone || d.bones[i].parent == bone.to_i32() || d.bones[bone].parent == i.to_i32()]
+        let m: f32 = 0.0
+        for i in near { m += d.bones[i].mass }
+        let extra = push.scale(0.45 / m)
+        let l = extra.length()
+        if l > 4.0 { extra = extra.scale(4.0 / l) }
+        for i in near { d.kick[i] = d.kick[i].add(extra.scale(if i == bone { 1.4 } else { 0.8 })) }
+    }
+    if fall {
+        let way = d.load.add(going)
+        d.ahead = sat(0.5 + 0.7 * rot(d.place.q.conjugate(), way.normalize_or_zero()).dot(math.Vec3.NEG_Z))
+        for i in 0..d.from.len() { d.from[i] = d.tip[i] }
+        d.turn(.Falling)
+        d.down = 0.0
+        d.load = math.Vec3.ZERO
+    } else if d.steady() {
+        d.shove = d.shove.add(dv)
+        // What keeps leaning on a shaken body does not shake it anew.
+        if dv.length() > (if d.poise is .Up { 0.12 } else { 0.35 }) { d.turn(.Shaken) }
+    }
+}
+fn Doll.aim(mut d: Doll, r: Rig, pose: [Xf]) {
+    to_world(r, pose, mut d.world)
+    for i in 0..d.bones.len() {
+        let q = d.world[d.bones[i].joint.to_u64()].q
+        d.goal[i] = if d.bones[i].parent < 0 { q } else { unit(d.world[d.bones[d.bones[i].parent.to_u64()].joint.to_u64()].q.conjugate().mul(q)) }
+    }
+}
+/// Sets legs, trunk, head and arms.
+fn Doll.tense(mut d: Doll, leg: f32, trunk: f32, head: f32, arm: f32) {
+    for i in 0..d.bones.len() { d.strength[i] = if d.is_leg(i) { leg } else if d.part[i] == HEAD { head } else if d.part[i] == ARM || d.part[i] == FORE || d.part[i] == HAND { arm } else { trunk } }
+}
+/// Moves on by `dt`. `pose` comes in as the animation for this tick, standing at `place`, and leaves as the one to show;
+/// `bodies` are the joints of all bones in the world. Returns the transform under the pose: while `steady` is false put the
+/// character there. `ground` gives the height at a world x, z.
+pub fn Doll.tick(mut d: Doll, r: Rig, bodies: [Xf], place: Xf, dt: f32, mut pose: [Xf], ground: |f32, f32| -> f32 from {}) -> Xf {
+    let n = d.bones.len()
+    let speed: f32 = 0.0
+    for i in 0..n {
+        speed += d.bones[i].mass / d.kilos * bodies[i].p.distance(d.was[i]) / dt
+        d.was[i] = bodies[i].p
+    }
+    d.time += dt
+    d.load = d.load.scale((-dt * 5.0).exp())
+    if d.steady() { d.place = place }
+    let t = d.time
+    match d.poise {
+        .Up => {}
+        .Shaken => {
+            d.aim(r, pose)
+            let firm = smooth(0.04, 0.5, t)
+            d.tense(0.0, lerp(0.40, 1.0, firm), lerp(0.5, 1.0, firm), lerp(0.12, 0.9, firm))
+            let show = 1.0 - smooth(0.75, 1.15, t)
+            let w = [if d.loose(i) { show } else { 0.0 } for i in 0..n]
+            mix_bodies(r, d.bones, bodies, place, mut pose, w)
+            if show <= 0.0 { d.turn(.Up) }
+        }
+        .Falling => {
+            // Arms are quicker than legs, which first try to stand.
+            let (quick, slow) = (smooth(0.0, 0.2, t), smooth(0.05, 0.6, t))
+            for j in 0..r.len() { d.spare[j] = mix_x(d.from[j], mix_x(d.brace[0][j], d.brace[1][j], d.ahead), if r.leg_side(j) { slow } else { quick }) }
+            let goal = d.spare.clone()
+            d.aim(r, goal)
+            let hips = bodies[0].p
+            if hips.y - ground(hips.x, hips.z) < 0.35 * r.hip_height { d.down += dt }
+            // Limp once down, but not at once.
+            let tired = 1.0 - smooth(0.05, 0.6, d.down)
+            d.tense(lerp(0.6, 0.36, slow) * tired + 0.012, 0.4 * tired + 0.02, 0.7 * tired + 0.05, 0.9 * tired + 0.012)
+            d.calm = if speed < 0.25 { d.calm + dt } else { 0.0 }
+            from_bodies(r, d.bones, bodies, d.place, mut pose, 1.0)
+            if d.calm > 0.2 && d.down > 0.0 || t > 5.0 { d.turn(.Lying) }
+        }
+        .Lying => {
+            d.tense(0.012, 0.02, 0.05, 0.012)
+            from_bodies(r, d.bones, bodies, d.place, mut pose, 1.0)
+            if t > d.rest {
+                let chest: u64 = 0
+                for i in 0..n { if d.part[i] == HEAD { chest = d.bones[i].parent.to_u64() } }
+                let front = rot(bodies[chest].q.mul(r.stand[d.bones[chest].joint.to_u64()].conjugate()), math.Vec3.NEG_Z)
+                d.which = if front.y > 0.0 { 0 } else { 1 }
+                d.turn(.Gathering)
+            }
+        }
+        .Gathering => {
+            let c = d.up[d.which]
+            c.sample(0.0, mut d.spare)
+            let goal = d.spare.clone()
+            d.aim(r, goal)
+            let k = 0.55 * smooth(0.0, 0.45, t)
+            d.tense(k, k, k, k)
+            from_bodies(r, d.bones, bodies, d.place, mut pose, 1.0)
+            if t > 0.7 {
+                d.rise(r, pose, ground(bodies[0].p.x, bodies[0].p.z))
+                for j in 0..r.len() { pose[j] = d.from[j] }
+            }
+        }
+        .Rising => {
+            let c = d.up[d.which]
+            c.sample(t, mut d.spare)
+            d.spare[0].p = d.spare[0].p.sub(d.drift)
+            let (a, b) = (smooth(0.0, 0.5, t), smooth(c.duration - 0.35, c.duration, t))
+            for j in 0..r.len() { pose[j] = mix_x(mix_x(d.from[j], d.spare[j], a), pose[j], b) }
+            if a < 1.0 { d.above(r, mut pose) { x, z => ground(x, z) } }
+            if t >= c.duration { d.turn(.Up) }
+        }
+    }
+    for j in 0..r.len() { d.tip[j] = pose[j] }
+    d.place
+}
+fn Rig.leg_side(r: Rig, j: u64) -> bool {
+    let role = if r.job[j] >= CLAVICLE.to_i32() + RIGHT.to_i32() { r.job[j] - RIGHT.to_i32() } else { r.job[j] }
+    role >= THIGH.to_i32() && role <= TOE.to_i32()
+}
+fn mix_x(a: Xf, b: Xf, t: f32) -> Xf { Xf { p: mix_v(a.p, b.p, t), q: mix_q(a.q, b.q, t), s: a.s } }
+/// Keeps hands and feet out of the floor while the body rolls from the way it fell into its clip.
+fn Doll.above(mut d: Doll, r: Rig, mut pose: [Xf], ground: |f32, f32| -> f32 from {}) {
+    to_world(r, pose, mut d.world)
+    let k = r.hip_height
+    for o in [0u32, RIGHT] { for l in [(ARM, FORE, HAND, 0.05f32), (THIGH, SHIN, FOOT, 0.08)] {
+        let (a, b, c) = (r.of(l.0 + o).to_u64(), r.of(l.1 + o).to_u64(), r.of(l.2 + o).to_u64())
+        let (tip, mid) = (d.place.point(d.world[c].p), d.place.point(d.world[b].p))
+        let low = std.f32.max(ground(tip.x, tip.z) + l.3 * k - tip.y, ground(mid.x, mid.z) + 0.05 * k - mid.y)
+        if low <= 0.0 { continue }
+        // The middle joint swings up and over, the more the deeper it was.
+        let (root, wrist) = (d.world[a].p, d.world[c].p)
+        let line = wrist.sub(root)
+        let out = d.world[b].p.sub(root.add(line.scale(d.world[b].p.sub(root).dot(line) / std.f32.max(line.length_sq(), 1.0e-6)))).normalize_or_zero()
+        let goal = wrist.add(v3(0.0, std.f32.max(ground(tip.x, tip.z) + l.3 * k - tip.y, 0.0), 0.0))
+        reach(r, mut pose, mut d.world, a, b, c, goal, mix_v(out, math.Vec3.Y, sat(low / (0.12 * k))), 1.0)
+    } }
+}
+/// Turns the place so that the get-up clip begins where the body lies, and stands where it will end.
+fn Doll.rise(mut d: Doll, r: Rig, pose: [Xf], floor: f32) {
+    to_world(r, pose, mut d.world)
+    let (hips, head) = (d.place.mul(d.world[r.of(HIPS).to_u64()]), d.place.mul(d.world[r.of(HEAD).to_u64()]))
+    let h = v3(head.p.x - hips.p.x, 0.0, head.p.z - hips.p.z)
+    let f = if d.which == 0 { h.neg() } else { h }
+    let q = math.Quat.from_rotation_y(std.f32.atan2(-f.x, -f.z))
+    let c = d.up[d.which]
+    c.sample(0.0, mut d.spare)
+    let first = d.spare[0].p
+    c.sample(c.duration, mut d.spare)
+    d.drift = v3(d.spare[0].p.x - r.rest[0].p.x, 0.0, d.spare[0].p.z - r.rest[0].p.z)
+    let to = Xf { p: v3(hips.p.x, floor, hips.p.z).add(rot(q, v3(d.drift.x - first.x, 0.0, d.drift.z - first.z))), q }
+    for j in 0..r.len() { d.from[j] = pose[j] }
+    d.from[0] = to.inverse().mul(d.place.mul(pose[0]))
+    d.place = to
+    d.turn(.Rising)
+}

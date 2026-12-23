@@ -1,0 +1,170 @@
+namespace mixer
+
+fn band_of(mood: Mood, key: u32, tempo: f32) -> Player {
+    let p = Player.new(compose(SongDesc { mood, key, tempo, seed: 2 }))
+    while p.prepare() > 0 {}
+    p
+}
+fn close(a: f32, b: f32, by: f32) -> bool { (a - b).abs() < by }
+/// How strongly each pitch class sounds, C first: energy at the notes of four octaves (Goertzel).
+fn chroma(x: [f32]) -> [f32; 12] {
+    let out = [0.0f32; 12]
+    for key in 48..96u32 {
+        let c = 2.0 * (TAU * 440.0 * std.f32.exp2((key.to_f32() - 69.0) / 12.0) / SR).cos()
+        let (a, b) = (0.0f32, 0.0f32)
+        for i in 0..x.len() {
+            let w = 0.5 - 0.5 * fast_sin(i.to_f32() / x.len().to_f32() + 0.25)
+            let y = x[i] * w + c * a - b
+            b = a
+            a = y
+        }
+        out[(key % 12).to_u64()] += a * a + b * b - c * a * b
+    }
+    out
+}
+/// A mix with nothing but the stinger in it: the song's own notes are taken out.
+fn alone(mood: Mood, name: str, skip: f32, w: When) -> (Clip, f32, [bool; 12]) {
+    let m = Mixer.new()
+    let p = band_of(mood, 3, 0.0)
+    for s in mut p.song.sections { s.notes.clear() }
+    p.song.hall = 0.1
+    let v = m.play_music(move p)
+    let _ = m.record("before", skip)
+    let wait = m.sting(v, Stinger.preset(name) ?? Stinger { notes: [] }, w)
+    let q = m.slots[v.slot.to_u64()].index
+    let h = m.players[q].chord((wait * SR).to_u64())
+    let tones = [false; 12]
+    for k in [0i32, 2, 4] { tones[(h.note(h.degree.to_i32() + k, 48) % 12).to_u64()] = true }
+    (m.record("after", wait + 2.0).to_mono(), wait, tones)
+}
+
+test "every stinger lands on the beat or bar asked for" {
+    let m = Mixer.new()
+    let v = m.play_music(band_of(.Happy, 0, 120.0))
+    let _ = m.record("a", 1.3)
+    // At 120 the beats fall every half second and the bars every two.
+    assert close(m.until(v, .Beat), 0.2, 0.004) && close(m.until(v, .Bar), 0.7, 0.004) && close(m.until(v, .Section), 14.7, 0.004) && m.until(v, .Now) == 0.0
+    let jig = m.play_music(band_of(.Tavern, 0, 120.0))
+    let _ = m.record("b", 0.4)
+    assert close(m.until(jig, .Beat), 0.35, 0.004) && close(m.until(jig, .Bar), 1.1, 0.004)
+    assert m.sting(Voice {}, Stinger { notes: [] }, .Beat) == -1.0 && m.until(Voice {}, .Bar) == 0.0
+    for n in STINGERS {
+        let (c, wait, _) = alone(.Happy, n, 1.3, .Beat)
+        let first = c.l.len()
+        for i in 0..c.l.len() { if c.l[i].abs() > 0.003 {
+            first = i
+            break
+        } }
+        assert close(first.to_f32() / SR, wait, 0.025)
+    }
+}
+test "stingers use the notes of the chord that sounds" {
+    for mood in [Mood.Happy, Mood.Sad, Mood.Epic, Mood.Tavern, Mood.Noir] { for n in ["win", "found", "levelup"] {
+        let (c, wait, tones) = alone(mood, n, 2.1, .Bar)
+        let from = ((wait + 0.75) * SR).to_u64()
+        let e = chroma(c.l[from..from + 24000])
+        let (own, other) = (0.0f32, 0.0f32)
+        for k in 0..12u64 { if tones[k] { own += e[k] } else { other += e[k] } }
+        // Drums and overtones account for the rest.
+        assert own > other * 3.0
+    } }
+}
+test "the song goes down for a stinger and comes back" {
+    let m = Mixer.new()
+    let v = m.play_music(band_of(.Calm, 0, 0.0))
+    let _ = m.record("a", 3.0)
+    let k = m.slots[v.slot.to_u64()].index
+    let _ = m.sting(v, Stinger { notes: [note_of(0.0, 1.0, 0, 0.8, .Lead)], duck_db: 12.0 }, .Now)
+    let _ = m.record("b", 0.4)
+    assert close(to_db(m.players[k].duck), -12.0, 0.5)
+    let _ = m.record("c", 3.0)
+    assert m.players[k].duck == 1.0 && m.players[k].cues.is_empty()
+}
+/// Onsets of the kick in a mix, seconds.
+fn kicks(c: Clip) -> Vec<f32> {
+    let f = Biquad.new(.LowPass, 90.0, 0.7, 0.0)
+    let e: Vec<f32> = [0.0f32]
+    for i in 0..c.l.len() / 480 {
+        let s: f32 = 0.0
+        for j in 0..480u64 {
+            let y = f.run(c.l[i * 480 + j])
+            s += y * y
+        }
+        e.push((s / 480.0).sqrt())
+    }
+    let out: Vec<f32> = []
+    for i in 3..e.len() - 1 { if e[i] > 0.03 && e[i] > e[i - 3] * 2.5 && (out.is_empty() || i.to_f32() * 0.01 - out[out.len() - 1] > 0.12) { out.push(i.to_f32() * 0.01) } }
+    out
+}
+test "a new song starts on the old one's bar line" {
+    for how in [How.Cut, How.Fill, How.Rise] {
+        let m = Mixer.new()
+        let v = m.play_music(band_of(.Happy, 0, 120.0))
+        m.intensity(v, 0.8)
+        let _ = m.record("a", 1.3)
+        let w = m.change_music(v, band_of(.Action, 5, 150.0), Change { how })
+        assert m.playing(v) && m.playing(w) && w != v
+        let i = w.slot.to_u64()
+        assert close((m.slots[i].start - m.now).to_f32() / SR, 0.7, 0.004)
+        assert m.players[m.slots[i].index].intensity == 0.8
+        // A bar of 150 lasts 1.6 seconds.
+        let _ = m.record("b", 0.71)
+        assert (m.players[m.slots[i].index].bridge) == (how != .Cut)
+        let _ = m.record("c", 1.6)
+        assert !m.players[m.slots[i].index].bridge && m.players[m.slots[i].index].section == 4
+        let _ = m.record("d", 4.0)
+        // The old one has rung out and is gone.
+        assert !m.playing(v) && m.playing(w)
+        let c = m.record("e", 6.0)
+        c.fade(0.01, 0.01)
+        assert analyse(c).problems() == ""
+    }
+}
+test "a crossfade brings both songs onto one beat" {
+    let m = Mixer.new()
+    let v = m.play_music(band_of(.Happy, 0, 120.0))
+    let _ = m.record("a", 0.5)
+    let w = m.change_music(v, band_of(.Funk, 0, 108.0), Change { how: .Fade, bars: 4 })
+    let (old, new) = (m.slots[v.slot.to_u64()].index, m.slots[w.slot.to_u64()].index)
+    let wait = (m.slots[w.slot.to_u64()].start - m.now).to_f32() / SR
+    // 1.5 seconds are left of the bar, a little more as it slows down.
+    assert wait > 1.5 && wait < 1.65
+    let _ = m.record("b", wait + 3.0)
+    assert close(m.players[old].rate.to_f32(), 0.9, 0.0001)
+    let (a, b) = (m.until(v, .Bar), m.until(w, .Bar))
+    let bar = 4.0 * 60.0 / 108.0
+    let gap = (a - b).abs()
+    assert std.f32.min(gap, (bar - gap).abs()) < 0.005
+    let _ = m.record("c", 12.0)
+    assert !m.playing(v) && m.playing(w)
+    // 3/4 does not go into 4/4: that change is a fill.
+    let x = m.change_music(w, band_of(.Waltz, 0, 0.0), Change { how: .Fade })
+    let _ = m.record("d", 3.0)
+    assert m.players[m.slots[x.slot.to_u64()].index].fade.len == 0
+    // Changing one's mind before it has begun.
+    let y = m.change_music(x, band_of(.Calm, 0, 0.0), Change {})
+    let z = m.change_music(y, band_of(.Sad, 0, 0.0), Change {})
+    let _ = m.record("e", 8.0)
+    assert m.playing(z) && !m.playing(y) && !m.playing(x)
+}
+test "three beats are three beats" {
+    for (mood, bar, pulse) in [(Mood.Waltz, 3.0f32, 1.0f32), (Mood.Tavern, 3.0f32, 1.5f32), (Mood.Lullaby, 3.0f32, 1.5f32), (Mood.March, 4.0f32, 1.0f32)] {
+        let s = compose(SongDesc { mood })
+        assert s.bar == bar && s.pulse == pulse && s.text().contains(if bar == 4.0 { "bpm, seed" } else if pulse == 1.0 { "3/4" } else { "6/8" })
+        // The bass marks every bar.
+        for x in s.sections { for b in 0..x.bars {
+            let hit = false
+            for n in x.notes { if n.part == .Bass && close(n.at, b.to_f32() * bar, 0.02) { hit = true } }
+            assert hit
+        } }
+    }
+    let drums = compose(SongDesc { mood: .Tavern, tempo: 180.0 })
+    drums.enter = [2.0, 2.0, 2.0, 2.0, 2.0, 0.0, 2.0]
+    let m = Mixer.new()
+    let v = m.play_music(Player.new(move drums))
+    m.intensity(v, 0.5)
+    // Two taps a bar: every 1.5 beats, half a second at 180.
+    let k = kicks(m.record("k", 6.0).to_mono())
+    assert k.len() >= 10
+    for i in 1..k.len() { assert close(k[i] - k[i - 1], 0.5, 0.03) }
+}

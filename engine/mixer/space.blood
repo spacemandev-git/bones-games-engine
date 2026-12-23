@@ -43,12 +43,13 @@ namespace mixer
     pub forward: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: -1.0 }
     pub up: math.Vec3 = math.Vec3 { x: 0.0, y: 1.0, z: 0.0 }
     pub vel: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    /// Radius of the head in metres, 0.05..0.15: a mouse and a giant hear the same sound come in differently far apart.
+    pub head: f32 = 0.0875
 }
 
 const SOUND_SPEED: f32 = 343.0
-const HEAD: f32 = 0.0875
-/// What reaches each ear.
-@derive(Copy) struct Ears { gl: f32 = 0.0, gr: f32 = 0.0, dl: f32 = 0.0, dr: f32 = 0.0, al: f32 = 1.0, ar: f32 = 1.0, cut: f32 = 20000.0, pitch: f32 = 1.0, send: f32 = 0.0, dist: f32 = 0.0 }
+/// What reaches each ear. `turn` and `up` are the direction the sound comes from, `folds` how much of the outer ear it gets.
+@derive(Copy) struct Ears { turn: f32 = 0.0, up: f32 = 0.0, folds: f32 = 0.0, gl: f32 = 0.0, gr: f32 = 0.0, dl: f32 = 0.0, dr: f32 = 0.0, al: f32 = 1.0, ar: f32 = 1.0, cut: f32 = 20000.0, pitch: f32 = 1.0, send: f32 = 0.0, dist: f32 = 0.0 }
 
 fn safe(v: math.Vec3, other: math.Vec3) -> math.Vec3 {
     let l = v.length()
@@ -96,11 +97,18 @@ fn Curve.at(c: Curve, d: f32, near: f32, far: f32) -> f32 {
 }
 /// Head shadow and delay for one ear at angle cosine `c` from the source: Brown and Duda's structural model (1998)
 /// with Woodworth's delay formula.
-fn ear(c: f32) -> (f32, f32) {
+fn ear(c: f32, radius: f32) -> (f32, f32) {
     let th = std.f32.acos(c.clamp(-1.0, 1.0))
     let alpha = 1.05 + 0.95 * (th * 1.2).cos()
-    let delay = HEAD / SOUND_SPEED * SR * (if th < 1.5707964 { 1.0 - c } else { 1.0 + th - 1.5707964 })
-    (alpha, std.f32.min(delay, 31.9))
+    let delay = radius / SOUND_SPEED * SR * (if th < 1.5707964 { 1.0 - c } else { 1.0 + th - 1.5707964 })
+    (alpha, std.f32.min(delay, 62.0))
+}
+/// How much of the sound goes in a direction, a unit vector away from the source.
+fn Place.cone(p: Place, way: math.Vec3) -> f32 {
+    if p.dir.dot(p.dir) <= 1.0e-6 { return 1.0 }
+    let a = std.f32.acos(way.dot(safe(p.dir, way)).clamp(-1.0, 1.0))
+    let t = ((a - p.cone_inner) / std.f32.max(p.cone_outer - p.cone_inner, 0.01)).clamp(0.0, 1.0)
+    1.0 + (p.cone_gain - 1.0) * t * t * (3.0 - 2.0 * t)
 }
 /// `head` 0 pans for loudspeakers, 1 models a head for headphones. `block` is 0 open .. 1 fully occluded.
 fn Place.hear(p: Place, l: Listener, head: f32, block: f32) -> Ears {
@@ -118,19 +126,18 @@ fn Place.hear(p: Place, l: Listener, head: f32, block: f32) -> Ears {
     let over = dir.dot(up).abs() * 0.3
     let g = p.curve.at(dist, p.near, p.far)
     let q = Ears { dist }
-    let cone: f32 = 1.0
-    if p.dir.dot(p.dir) > 1.0e-6 && dist > 0.05 {
-        let a = std.f32.acos(dir.scale(-1.0).dot(safe(p.dir, fwd)).clamp(-1.0, 1.0))
-        let t = ((a - p.cone_inner) / std.f32.max(p.cone_outer - p.cone_inner, 0.01)).clamp(0.0, 1.0)
-        cone = 1.0 + (p.cone_gain - 1.0) * t * t * (3.0 - 2.0 * t)
-    }
+    let cone = if dist > 0.05 { p.cone(dir.scale(-1.0)) } else { 1.0 }
     let shut = block.clamp(0.0, 1.0)
     let direct = g * cone * (1.0 - 0.78 * shut)
     let lean = x * (0.92 - 0.42 * head)
     q.gl = direct * (0.5 * (1.0 - lean)).sqrt()
     q.gr = direct * (0.5 * (1.0 + lean)).sqrt()
-    let (al, dl) = ear(-x)
-    let (ar, dr) = ear(x)
+    let radius = l.head.clamp(0.05, 0.15)
+    let (al, dl) = ear(-x, radius)
+    let (ar, dr) = ear(x, radius)
+    q.turn = dir.dot(right).atan2(dir.dot(fwd))
+    q.up = std.f32.asin(dir.dot(up).clamp(-1.0, 1.0))
+    q.folds = 1.0 - spread
     q.al = 1.0 + (al - 1.0) * head
     q.ar = 1.0 + (ar - 1.0) * head
     q.dl = dl * head

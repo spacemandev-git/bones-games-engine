@@ -1,0 +1,80 @@
+# Making things from text
+
+Models, land, towns, surfaces, effects, sounds and shots are text. The loop is always: **describe → look → refine → look**, and with a reference picture **compare** as well.
+`describe` turns words into a first version by fixed rules, not by a language model: it says which words it understood. You then improve the text it wrote.
+
+Build a demo once, then use it as a tool: `tools/blood build model_demo.main -o build/model_demo`. The names are `model_demo terrain_demo town_demo vfx_demo mixer_demo anim_demo seq_demo`.
+
+| Thing | From words | Text you edit | Look | Compare with a reference |
+| --- | --- | --- | --- | --- |
+| Model | write the recipe yourself | recipe | `model_demo look` | `model_demo compare` |
+| Land | `terrain.Recipe.describe` | `r.print()` | `MAP=out.png` | |
+| Town | `town.Town.describe` | `r.text()` | a screenshot | |
+| Surface | `mat.Material.describe`, `.refine` | `m.recipe()` | a screenshot | |
+| Effect | `VFX_DO=describe`, `refine` | `.vfx` file | contact sheet | `VFX_DO=compare`, `fit` |
+| Sound | `mixer.Sfx.describe` | code | spectrogram and words | |
+| Shot | `seq.RigDesc.parse` | film words | film sheet | |
+
+## Models
+
+```sh
+build/model_demo guide recipes                # the language; topics: recipes shapes changes place materials blobs rig drawing quality example
+build/model_demo look stool.txt               # checks it and writes build/look.png: four or more sides
+build/model_demo look stool.txt out.png size=2   # with a parameter changed
+build/model_demo compare stool.txt photo.png  # says where the picture differs, in words
+build/model_demo print stool.txt              # the recipe as the parser understood it
+```
+```
+model stool
+seat: cylinder 0.2 0.04 at=(0,0.5,0) round=0.012 mat=oak
+ring i 3 r=0.13
+  leg: cylinder 0.018 from=(0,0,0) to=(-0.03,0.49,0) mat=walnut
+```
+`look` also checks: `sound: closed, facing out, nothing floating`. Metres and degrees, +Y up, front is -Z. Read `guide example` before the first model. Work in this order:
+big shapes and proportions, silhouette from every side, second shapes, edges and materials, small detail. Look after each. 31 finished recipes are in `games/model_demo/assets`.
+
+## Land
+
+```sh
+BONES_HEADLESS=1 LAND="alpine valley with a lake and snowy peaks" MAP=build/map.png PRINT=1 build/terrain_demo
+```
+Prints the recipe and draws a relief map. Edit the printed text, then `RECIPE=file`. `SAMPLES=512` builds faster while you try things.
+
+## Towns
+
+```sh
+BONES_HEADLESS=1 RECIPE="river village with a chapel" BONES_ASSETS=games/town_demo/assets BONES_FRAMES=30 BONES_SHOT=build/town.png build/town_demo
+```
+
+## Effects
+
+```sh
+export BONES_HEADLESS=1 BONES_SIZE=480x270
+VFX_DO=describe VFX_SAY="blue ice explosion with lingering mist" build/vfx_demo      # writes a .vfx file and a contact sheet
+VFX_DO=refine VFX=explosion VFX_SAY="slower, more sparks, warmer" build/vfx_demo
+VFX_DO=review VFX=fire build/vfx_demo                                                # sheet, timing, colours, coverage in numbers
+VFX_DO=compare VFX=fire VFX_REF=reference.png build/vfx_demo                         # differences in words, and a sentence to refine with
+```
+For a reference, `VFX_DO=fit VFX_REF=…` searches for settings first (2 to 2.5 minutes), then `refine` what is left.
+
+## Sounds
+
+```sh
+mkdir -p build/snd; MIXER_OFFLINE=build/snd MIXER_ONLY=words build/mixer_demo       # every described sound as .wav, one picture of them, and report.txt
+MIXER_FILE=some.wav build/mixer_demo                            # describes a file in words and numbers
+```
+You cannot hear it: read the description (length, loudness, brightness, attack) and look at the spectrogram. Ask the user to listen before you call a sound finished.
+
+## Shots
+
+```sh
+BONES_HEADLESS=1 BONES_SIZE=640x360 BONES_SUB=2 BONES_SHEET=build/film.png build/seq_demo
+```
+One picture with a moment of each shot. `engine/seq/README.md` lists the film words (`orbit`, `dolly`, `push in`, `cut`, lens lengths, focus).
+
+## Animation
+
+```sh
+BONES_HEADLESS=1 SCENE=sheet SHEET=walk BONES_FRAMES=30 BONES_SHOT=build/walk.png build/anim_demo
+```
+Judge a walk by the sheet, not by one frame: feet planted, weight over the standing leg, no knee bending backwards.

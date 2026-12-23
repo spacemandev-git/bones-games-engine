@@ -13,9 +13,10 @@ VFX_DO=frames   VFX=name                        single frames build/NAME_00.png 
 VFX_DO=compare  VFX=name VFX_REF=...            how far from the reference, in words
 VFX_DO=fit      [VFX=name] VFX_REF=...          searches settings; saved to build/fit.vfx
 VFX is a preset or the path of a .vfx file; several with commas. VFX_OUT is another path to save to.
-VFX_REF is a.png,b.png or frame_#.png (# counts up) or one sheet; VFX_GRID=4x3 for a sheet that is not from review.
-VFX_TIMES="0.1 0.3 0.8" gives the reference's times in seconds, otherwise VFX_FPS=30. VFX_EMPTY is the view without the effect.
-VFX_CAMERA="5 1.2" is the reference's camera distance and height when known. VFX_TRIES=300 limits a fit.
+VFX_REF is a.png,b.png or frame_#.png (# counts up), an .avi, or one sheet; VFX_GRID=4x3 for a sheet that is not from review.
+VFX_TIMES="0.1 0.3 0.8" gives the reference's times in seconds, or VFX_FPS its frame rate. VFX_EMPTY is the view without the effect.
+VFX_CAMERA="5 1.2" is the camera distance and height of frames made in this studio. VFX_TRIES=800 limits a fit.
+Both give the reference above and the effect below it in one picture.
 """
 
 fn save(path: str, m: image.Image) needs { rhi.Plat } {
@@ -49,11 +50,20 @@ fn picture(path: str) -> Option<image.Image> needs { rhi.Plat } {
 }
 fn numbers(text: str) -> Vec<f32> { [(std.num.parse_f64(w) catch { std.Malformed { .. } => 0.0 }).to_f32() for w in text.replace(",", " ").replace("x", " ").split(" ") if !w.is_empty()] }
 
-/// The reference named by VFX_REF as a film.
-fn reference() -> Option<vfx.Goal> needs { rhi.Plat } {
+/// The reference named by VFX_REF, ready to fit.
+fn reference(w: u32, h: u32) -> Option<vfx.Goal> needs { rhi.Plat } {
     let path = app.env("VFX_REF") ?? ""
     let frames: Vec<image.Image> = []
-    if path.contains("#") {
+    let own: f32 = 0.0
+    if path.ends_with(".avi") {
+        match vfx.avi_frames(app.load_now(path) ?? [], 60) {
+            .Ok(got) => {
+                own = got.1
+                frames = got.0.clone()
+            }
+            .Err(why) => { app.log("vfx: `$path`: $why") }
+        }
+    } else if path.contains("#") {
         let cut = path.split("#")
         let misses: u32 = 0
         for i in 0..1000u32 {
@@ -75,23 +85,29 @@ fn reference() -> Option<vfx.Goal> needs { rhi.Plat } {
         if cut.len() > 0 { frames = cut }
     }
     if frames.len() == 0 {
-        app.log("vfx: no reference pictures at `$path`; set VFX_REF to PNG files")
+        app.log("vfx: no reference pictures at `$path`; set VFX_REF to PNG or JPEG files or an .avi")
         return .None
     }
-    for f in frames { if f.w != frames[0].w || f.h != frames[0].h {
-        app.log("vfx: reference frames must all have one size")
-        return .None
-    } }
     let times = numbers(app.env("VFX_TIMES") ?? "")
-    if times.len() != frames.len() {
-        if times.len() > 0 { app.log("vfx: VFX_TIMES has ${times.len()} times for ${frames.len()} frames; using VFX_FPS") }
-        let fps = numbers(app.env("VFX_FPS") ?? "30")[0]
-        times = [(i + 1).to_f32() / fps for i in 0..frames.len()]
-    }
-    let empty = if picture(app.env("VFX_EMPTY") ?? "") is .Some(m) { m } else { vfx.guess_empty(frames) }
+    if times.len() > 0 && times.len() != frames.len() { app.log("vfx: VFX_TIMES has ${times.len()} times for ${frames.len()} frames; using VFX_FPS") }
+    let fps = numbers(app.env("VFX_FPS") ?? "0")
     let c = numbers(app.env("VFX_CAMERA") ?? "")
-    let film = vfx.Shots { times: times.clone(), frames, empty, camera: gfx.Camera {} }.measure()
-    .Some(vfx.Goal { film, times, camera: if c.len() == 2 { .Some(vfx.aimed(c[0], c[1])) } else { .None } })
+    let notes: Vec<str> = []
+    let count = frames.len()
+    let camera: Option<gfx.Camera> = if c.len() == 2 { .Some(vfx.aimed(c[0], c[1])) } else { .None }
+    let goal = vfx.Goal.of(vfx.Footage { frames, times, fps: if own > 0.0 { own } else if fps.len() > 0 { fps[0] } else { 0.0 }, empty: picture(app.env("VFX_EMPTY") ?? ""), camera }, w, h, mut notes)
+    app.log("reference: $count frames, looking at ${goal.times.len()} of them. ${std.text.join(notes, "; ")}")
+    .Some(goal)
+}
+/// The reference above, the effect below, at the same moments.
+fn side_by_side(title: str, goal: vfx.Goal, shots: vfx.Shots) -> image.Image {
+    let n = goal.pictures.len()
+    let (all, labels): (Vec<image.Image>, Vec<str>) = ([], [])
+    for m in goal.pictures { all.push(m.clone()) }
+    for m in shots.frames { all.push(m.clone()) }
+    for t in goal.times { labels.push("${vfx.num((t * 100.0).round() / 100.0)} S REFERENCE") }
+    for t in shots.times { labels.push("${vfx.num((t * 100.0).round() / 100.0)} S EFFECT") }
+    vfx.sheet(title, all, labels, n.to_u32())
 }
 
 fn captions(times: Vec<f32>) -> Vec<str> { ["${vfx.num((t * 100.0).round() / 100.0)} S" for t in times] }
@@ -154,29 +170,35 @@ fn run_tool(a: app.App, what: str) needs { rhi.Host, rhi.Plat } {
             app.log("VFX_TIMES=\"${std.text.join([vfx.num(t) for t in times], " ")}\" VFX_CAMERA=\"${vfx.num(cam.eye.z)} ${vfx.num(cam.target.y)}\" VFX_EMPTY=build/${e.name}_empty.png")
         }
         "compare" => {
-            if reference() is .Some(goal) {
+            if reference(a.w, a.h) is .Some(goal) {
                 let e = load(names[0])
-                let cam = goal.camera ?? s.aim(e, goal.times)
-                let shots = s.shoot(e, goal.times, cam)
+                let shots = s.match_view(e, goal)
                 let film = shots.measure()
-                app.log("reference\n${goal.film.report()}\n${e.name}\n${film.report()}\n${goal.film.compare(film).report()}")
-                save("build/vfx_${e.name}.png", vfx.sheet(e.name, shots.frames, captions(goal.times), 4))
+                app.log("reference\n${goal.film.report()}\n${e.name}\n${film.report()}\n${goal.film.compare(film).report()}\nexplained ${vfx.num((goal.film.explained(film) * 100.0).round())} %")
+                save("build/vfx_${e.name}.png", side_by_side(e.name, goal, shots))
             }
         }
         "fit" => {
-            if reference() is .Some(goal) {
+            if reference(a.w, a.h) is .Some(goal) {
                 let told: Vec<str> = []
                 let start: Option<vfx.Effect> = if app.env("VFX") is .Some(n) { .Some(load(n)) } else { .None }
-                let tries = numbers(app.env("VFX_TRIES") ?? "300")[0].to_u32()
+                let tries = numbers(app.env("VFX_TRIES") ?? "800")[0].to_u32()
                 let r = s.fit(start, goal, tries, mut told)
                 app.log(std.text.join(told, "\n"))
-                app.log("fit: from ${r.start}, difference ${vfx.num(r.before)} -> ${vfx.num(r.after)} in ${r.tries} tries\nrefine ${r.start} with: ${std.text.join(r.recipe, ", ")}")
+                app.log("fit: from ${r.start}, difference ${vfx.num(r.before)} -> ${vfx.num(r.after)} in ${r.tries} tries")
+                if r.recipe.len() > 0 { app.log("knobs turned: ${std.text.join(r.recipe, ", ")}") }
                 let e = r.effect.clone()
                 e.name = "fit"
                 keep(e, "build/fit.vfx")
-                let shots = s.shoot(e, goal.times, r.camera)
+                let out = app.env("VFX_OUT") ?? "build/fit.vfx"
+                let key: Vec<f32> = [std.f32.max(t + r.shift, 0.0167) for t in goal.times]
+                let shots = s.shoot(e, key, r.camera)
                 app.log(goal.film.compare(shots.measure()).report())
-                save("build/vfx_fit.png", vfx.sheet("fit", shots.frames, captions(goal.times), 4))
+                // Every frame of the footage, most of which the search never saw.
+                let each: Vec<f32> = [std.f32.max(q.time + r.shift, 0.0167) for q in goal.whole.frames]
+                let all = s.shoot(e, each, r.camera).measure()
+                app.log("every frame: difference ${vfx.num(goal.whole.compare(all).total)}, explained ${vfx.num((goal.whole.explained(all) * 100.0).round())} %")
+                save(if out.ends_with(".vfx") { out.replace(".vfx", ".png") } else { "build/vfx_fit.png" }, side_by_side("fit", goal, shots))
             }
         }
         _ => { app.log(HELP) }

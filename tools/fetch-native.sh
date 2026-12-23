@@ -1,5 +1,6 @@
 #!/bin/sh
-# Fetches pinned wgpu-native and builds pinned SDL3 as static libraries under engine/rhi/third_party. Needs cmake.
+# Fetches pinned wgpu-native and builds pinned SDL3 as static libraries under engine/rhi/third_party. Needs cmake, and on Linux
+# also unzip and the development packages of X11 or Wayland and of PulseAudio, PipeWire or ALSA, or the game gets no window or sound.
 set -eu
 sum() { if command -v shasum >/dev/null; then shasum -a 256 -c -; else sha256sum -c -; fi; }
 cd "$(dirname "$0")/../engine/rhi/third_party" 2>/dev/null || { mkdir -p "$(dirname "$0")/../engine/rhi/third_party"; cd "$(dirname "$0")/../engine/rhi/third_party"; }
