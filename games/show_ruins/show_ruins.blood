@@ -18,7 +18,12 @@ pub struct Game {
     fine: f32
     unique: u64 = 0
     step: u32 = 0
-    hero: Hero
+    /// The ranger and all that lives here: empty until the last steps of loading.
+    hero: Vec<cast.Actor> = []
+    start: anim.Walker
+    life: Vec<Life> = []
+    ears: Ears
+    still: f32 = 0.0
     eye: math.Vec3 = math.Vec3 { x: 0.0, y: 2.0, z: 15.0 }
     look: math.Vec3 = math.Vec3 { x: 0.0, y: 3.0, z: 0.0 }
     yaw: f32 = 0.0
@@ -31,7 +36,6 @@ pub struct Game {
     counts: bool = false
     cpu: f64 = 0.0
 }
-struct Hero { model: u32, rig: anim.Rig, pose: Vec<anim.Xf>, world: Vec<anim.Xf>, skin: Vec<math.Mat4>, walker: anim.Walker }
 
 fn number(key: str, fallback: f32) -> f32 needs { rhi.Plat } { if app.env(key) is .Some(s) { (std.num.parse_f64(s) ?? fallback.to_f64()).to_f32() } else { fallback } }
 fn numbers(key: str) -> Vec<f32> needs { rhi.Plat } { if app.env(key) is .Some(s) { [(std.num.parse_f64(p.trim()) ?? 0.0).to_f32() for p in s.split(",")] } else { [] } }
@@ -47,11 +51,9 @@ pub fn init() -> Game needs { rhi.Host, rhi.Plat } {
     if (app.env("VIEW") ?? "") == "clusters" { v.look = .Clusters }
     let batch = gfx.Batch.new(f)
     let light = gi.Gi.new(mut f, gi.GiDesc { quality: match app.env("GI") ?? "low" { "off" => gi.Quality.Off, "medium" => gi.Quality.Medium, _ => gi.Quality.Low }, spacing: 1.5, max_instances: 1024 })
-    let who = anim.HumanDesc { height: 1.82, muscle: 0.4, detail: 2, shirt: math.Vec3.new(0.10, 0.03, 0.025), trousers: math.Vec3.new(0.05, 0.04, 0.032), shoes: math.Vec3.new(0.04, 0.025, 0.015), sleeves: 1.0 }.make()
     let at = numbers("AT")
     let start = if at.len() == 3 { anim.Walker { at: v3(at[0], 0.0, at[1]), yaw: at[2] } } else { anim.Walker { at: v3(0.55, 0.0, 8.0) } }
-    let hero = Hero { model: batch.add(who.model), pose: who.rig.rest.clone(), world: who.rig.rest.clone(), skin: Vec.filled(who.rig.skin.len(), math.Mat4.IDENTITY), rig: who.rig.clone(), walker: start }
-    Game { app: a, frame: f, v, light, batch, paint, ui: ui.Ui.new(), pen: ui.Painter.new(), pad: ui.Pad.new(), hero, fine: number("DETAIL", 1.0), rings: Vec.filled(8, math.Vec4.ZERO), rose: number("WAKE", 0.0) }
+    Game { app: a, frame: f, v, light, batch, paint, ui: ui.Ui.new(), pen: ui.Painter.new(), pad: ui.Pad.new(), start, ears: Ears { m: mixer.Mixer.new() }, fine: number("DETAIL", 1.0), rings: Vec.filled(8, math.Vec4.ZERO), rose: number("WAKE", 0.0) }
 }
 
 /// Moves a place out of a circle.
@@ -67,7 +69,7 @@ fn clear_of(p: math.Vec3) -> math.Vec3 {
     for s in STATUES { q = push_out(q, s.0, s.1, 0.85) }
     push_out(q, TREE.x, TREE.z, 1.2)
 }
-fn Game.act(mut g: Game, dt: f32) {
+fn Game.act(mut g: Game, dt: f32) needs { rhi.Plat } {
     let i = g.app.input
     let stick = g.ui.stick("walk", .BottomLeft, 26.0, 26.0, 130.0)
     let mx = i.axis(app.KEY_A, app.KEY_D) + i.axis(app.KEY_LEFT, app.KEY_RIGHT) + g.pad.lx + stick.0
@@ -79,7 +81,7 @@ fn Game.act(mut g: Game, dt: f32) {
         g.played = true
         // Stick directions are relative to the camera.
         let go = g.yaw + mx.atan2(mz)
-        let off = -go - g.hero.walker.yaw
+        let off = -go - g.standing().yaw
         off -= (off / TAU).round() * TAU
         let fast: f32 = if i.held(app.KEY_LSHIFT) || g.pad.rt > 0.4 { 4.2 } else { 1.7 }
         want = anim.Move { forward: fast * std.f32.min(l, 1.0) * std.f32.max(1.0 - off.abs() * 0.45, 0.15), turn: std.f32.clamp(off * 6.0, -4.5, 4.5) }
@@ -92,13 +94,38 @@ fn Game.act(mut g: Game, dt: f32) {
     }
     g.yaw += g.pad.rx * dt * 2.0
     g.pitch = std.f32.clamp(g.pitch + g.pad.ry * dt * 1.4, -0.75, 0.9)
-    let h = g.hero
-    h.walker.tick(h.rig, want, dt, mut h.pose, mut h.world) { x, z => ground_at(x, z) }
-    h.walker.at = clear_of(h.walker.at)
-    g.hero = h
+    if i.button_pressed[1] || l > 0.15 { g.ears.awake = true }
+    if g.hero.len() > 0 {
+        let was = g.hero[0].walker.contacts
+        // Left alone, the ranger looks at the light, the birds and the great window.
+        g.still = if l > 0.15 { 0.0 } else { g.still + dt }
+        let t = g.clock * 0.22
+        let sights = [v3(0.0, ROSE_Y, -24.0), v3(-3.0, 9.0, -9.0), v3(1.0, 0.2, 2.0), v3(5.0, 11.0, 3.0)]
+        let look: Option<math.Vec3> = if g.still > 1.2 { .Some(sights[(t.floor().to_i32() % 4).to_u64()]) } else { .None }
+        g.hero[0].tick(cast.Act { go: want, look }, dt) { x, z => ground_at(x, z) }
+        g.hero[0].walker.at = clear_of(g.hero[0].walker.at)
+        let who = g.hero[0].walker.at
+        let floor = ground_at(who.x, who.z)
+        let wet = floor < 0.0
+        let fresh = g.hero[0].walker.contacts & ~was
+        if wet && fresh != 0 && l > 0.15 { g.ring(who, 1.0) }
+        let heard: u32 = 0
+        if g.life.len() > 0 {
+            heard = g.life[0].tick(who, dt)
+            if g.life[0].rose { g.rose = std.f32.min(g.rose + dt * 0.28, 1.0) }
+        }
+        g.ears.tick(heard, g.hero[0].walker.contacts, was, who, wet, g.eye, g.look, g.clock, dt)
+    }
+    for k in 0..g.rings.len() { g.rings[k].z += dt; if g.rings[k].z > 4.0 { g.rings[k].w = 0.0 } }
 }
+/// A ring on the water.
+fn Game.ring(mut g: Game, at: math.Vec3, strength: f32) {
+    g.rings[g.next_ring] = math.Vec4.new(at.x, at.z, 0.0, strength)
+    g.next_ring = (g.next_ring + 1) % g.rings.len()
+}
+fn Game.standing(g: Game) -> anim.Walker { if g.hero.len() > 0 { g.hero[0].walker } else { g.start } }
 fn Game.film(mut g: Game, dt: f32) -> gfx.Camera needs { rhi.Plat } {
-    let p = g.hero.walker.at
+    let p = g.standing().at
     let eye = math.Vec3.ZERO
     let look = math.Vec3.ZERO
     if g.played {
@@ -106,6 +133,7 @@ fn Game.film(mut g: Game, dt: f32) -> gfx.Camera needs { rhi.Plat } {
         look = p.add(v3(0.0, 1.75, 0.0)).add(d.scale(3.0))
         eye = p.add(v3(0.0, 1.70, 0.0)).sub(d.scale(3.4)).add(v3(g.yaw.cos(), 0.0, g.yaw.sin()).scale(0.45))
         eye = v3(std.f32.clamp(eye.x, -9.0, 9.0), 0.0, std.f32.clamp(eye.z, -23.0, 23.0)).add(v3(0.0, eye.y, 0.0))
+        for j in 0..9i32 { for side in [-1.0f32, 1.0f32] { eye = push_out(eye, side * NAVE, line(j), 0.95) } }
         eye.y = std.f32.max(eye.y, ground_at(eye.x, eye.z) + 0.3)
     } else {
         let s = g.clock * 0.06
@@ -140,14 +168,14 @@ pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
     g.act(dt)
     let cam = g.film(dt)
     g.clock += dt
-    let env = gfx.Environment { sun_dir: v3(0.60, 0.60, -0.53).normalize_or_zero(), sun_color: v3(19.0, 14.0, 8.6), zenith: v3(0.20, 0.36, 0.62), horizon: v3(0.85, 0.88, 0.78), ground: v3(0.05, 0.06, 0.025), fog_density: 0.0022, fog_falloff: 0.02, wind: v3(1.6, 0.0, 0.8), gust: 0.3, exposure: number("EXPOSURE", 1.0), shadow_distance: 70.0, sun_width: 1.0 }
+    let env = gfx.Environment { sun_dir: v3(0.60, 0.60, -0.53).normalize_or_zero(), sun_color: v3(19.0, 14.8, 9.8), zenith: v3(0.20, 0.40, 0.72), horizon: v3(0.74, 0.88, 0.86), ground: v3(0.05, 0.06, 0.025), fog_density: 0.0022, fog_falloff: 0.02, wind: v3(1.6, 0.0, 0.8), gust: 0.3, exposure: number("EXPOSURE", 1.0), shadow_distance: 70.0, sun_width: 1.0 }
     g.frame.post = gfx.Post { bloom: 0.07, saturation: 1.12, contrast: 1.12, vignette: 0.26, ao: 1.0, ao_radius: 0.8, shadows: 0.85, temperature: -0.10, auto_exposure: 0.55, max_ev: 2.0 }
     let lamps: Vec<gfx.Light> = []
     g.batch.clear()
-    let h = g.hero
-    h.rig.palette(h.world, mut h.skin)
-    g.batch.push_skinned(h.model, h.walker.place().to_mat4(), h.skin)
-    g.hero = h
+    if g.hero.len() > 0 { g.hero[0].draw(mut g.batch, cam.eye) }
+    if g.life.len() > 0 { g.life[0].draw(mut g.batch, g.clock, mut lamps) }
+    // What the woken window throws on whoever stands in its beam.
+    if g.rose > 0.0 { lamps.push(gfx.Light { pos: v3(0.0, ROSE_Y + 1.0, -26.5), range: 60.0, color: rgb(900.0, 480.0, 760.0).scale(g.rose), spot: true, dir: v3(0.0, -0.3987, 0.9171), angle: 0.20 }) }
     g.batch.upload()
     g.frame.begin(g.app.w, g.app.h, g.app.time, cam, env, lamps)
     if g.app.headless && !is_web() { g.v.wait() }
@@ -199,12 +227,48 @@ pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
     c.draw(3, 700)
     c.end()
     g.frame.finish(mut c)
+    g.panel()
     g.ui.finish()
     g.pen.draw(mut g.ui.canvas, mut c, .None)
     let _ = c.submit()
     g.cpu = (std.perf.now_ns() - t0).to_f64() / 1000000.0
     g.app.end()
     if g.app.frame % 60 == 0 { g.report() }
+}
+fn grouped(n: u64) -> str {
+    if n < 1000 { return "${n}" }
+    let rest = n % 1000
+    "${grouped(n / 1000)},${if rest < 100 { "0" } else { "" }}${if rest < 10 { "0" } else { "" }}${rest}"
+}
+/// The small switches at the corner, and what they show.
+fn Game.panel(mut g: Game) needs { rhi.Plat } {
+    if app.env("PLAIN") is .Some(_) { return }
+    let i = g.app.input
+    let clusters = g.v.look == vgeo.Look.Clusters
+    g.ui.open("tools", ui.Area { anchor: .TopRight, dx: 18.0, dy: 18.0, gap: 8.0, align: .Some(.End) })
+    g.ui.open("row", ui.Area { dir: .Row, gap: 8.0 })
+    if g.ui.button_as("Triangles", ui.Button { tone: if g.counts { .Accent } else { .Quiet }, size: 0.75 }) || i.hit(app.KEY_1) { g.counts = !g.counts }
+    if g.ui.button_as("Clusters", ui.Button { tone: if clusters { .Accent } else { .Quiet }, size: 0.75 }) || i.hit(app.KEY_1 + 1) { g.v.look = if clusters { .Shaded } else { .Clusters } }
+    if g.ui.button_as("##sound", ui.Button { icon: if g.ears.on { .Sound } else { .Mute }, tone: .Quiet, size: 0.75 }) || i.hit(app.KEY_1 + 2) { g.ears.on = !g.ears.on }
+    g.ui.close()
+    if g.counts || clusters {
+        let s = g.v.stats
+        g.ui.open("numbers", ui.Area { look: .Panel, pad: 14.0, gap: 4.0 })
+        g.ui.heading("${grouped(s.source)}")
+        g.ui.small("triangles in the stone of this scene")
+        g.ui.heading("${grouped(s.triangles + s.late_triangles)}")
+        g.ui.small("chosen for this view, ${grouped(s.clusters)} clusters of up to 128")
+        g.ui.small("${grouped(s.shadow_triangles)} more for the sun's shadows; ${s.pages_loaded} of ${s.pages_total} pages loaded")
+        g.ui.close()
+    }
+    g.ui.close()
+    if !g.played && g.clock > 1.5 {
+        g.ui.open("keys", ui.Area { dir: .Row, anchor: .Bottom, dy: 26.0, gap: 18.0, appear: true })
+        g.ui.prompt("WASD", "walk")
+        g.ui.prompt("Drag", "look")
+        g.ui.small("Wake the candles, the bell and the great window")
+        g.ui.close()
+    }
 }
 /// The picture shown while the stones are laid.
 fn Game.curtain(mut g: Game) needs { rhi.Host, rhi.Plat } {
