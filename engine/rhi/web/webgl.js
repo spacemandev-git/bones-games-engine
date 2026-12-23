@@ -12,11 +12,29 @@ const translator = async url => {
 }
 // Fetched as soon as this file is, so that a page which expects to need both has them early.
 const translating = translator(new URL('./wgsl.wasm', import.meta.url)); translating.catch(() => {})
+// In Safari each call is a message to another process, and a frame has about a thousand draws that share nearly everything: a call that would change nothing is
+// left out. What is bound is known here, so nothing may reach the context around this; deleted things need no care, as they are never bound again.
+const quiet = (gl, G) => {
+  const real = n => gl[n].bind(gl)
+  for (const n of ['useProgram', 'depthMask', 'frontFace', 'cullFace', 'depthFunc']) { const f = real(n); let was; gl[n] = x => { if (x !== was) f(was = x) } }
+  for (const n of ['colorMask', 'blendEquationSeparate', 'blendFuncSeparate', 'polygonOffset']) { const f = real(n); let p, q, r, s; gl[n] = (a, b, c, d) => { if (a !== p || b !== q || c !== r || d !== s) f(p = a, q = b, r = c, s = d) } }
+  for (const n of ['bindSampler', 'vertexAttribDivisor']) { const f = real(n), was = []; gl[n] = (i, x) => { if (was[i] !== x) f(i, was[i] = x) } }
+  for (const [yes, no] of [['enable', 'disable'], ['enableVertexAttribArray', 'disableVertexAttribArray']]) { const on = real(yes), off = real(no), is = new Map(); gl[yes] = k => { if (is.get(k) !== true) { is.set(k, true); on(k) } }; gl[no] = k => { if (is.get(k) !== false) { is.set(k, false); off(k) } } }
+  const buffer = real('bindBuffer'), range = real('bindBufferRange'), held = new Map(), parts = []
+  gl.bindBuffer = (t, b) => { if (held.get(t) !== b) { held.set(t, b); buffer(t, b) } }
+  gl.bindBufferRange = (t, i, b, o, n) => { const p = parts[i] ??= {}; if (p.b === b && p.o === o && p.n === n) return; p.b = b; p.o = o; p.n = n; held.set(t, b); range(t, i, b, o, n) }
+  const inputs = []; for (const n of ['vertexAttribPointer', 'vertexAttribIPointer']) { const f = real(n), whole = n === 'vertexAttribIPointer'; gl[n] = (i, k, t, ...r) => { const b = held.get(G.ARRAY_BUFFER), p = inputs[i] ??= {}, [norm, stride, from] = whole ? [false, ...r] : r
+    if (p.b === b && p.k === k && p.t === t && p.norm === norm && p.stride === stride && p.from === from && p.whole === whole) return; Object.assign(p, { b, k, t, norm, stride, from, whole }); f(i, k, t, ...r) } }
+  // The place for textures moves when something is really done there.
+  const move = real('activeTexture'), tie = real('bindTexture'), places = []; let want = G.TEXTURE0, at = want; const go = () => { if (at !== want) move(at = want) }
+  gl.activeTexture = u => { want = u }; gl.bindTexture = (k, t) => { const m = places[want - G.TEXTURE0] ??= new Map(); if (m.get(k) !== t) { m.set(k, t); go(); tie(k, t) } }
+  for (const n of ['texParameteri', 'texStorage2D', 'texStorage3D', 'texSubImage2D', 'texSubImage3D', 'copyTexSubImage2D']) { const f = real(n); gl[n] = (...a) => { go(); f(...a) } }
+}
 export async function open(canvas) {
   const gl = canvas.getContext('webgl2', { alpha: false, antialias: false, depth: false, stencil: false, powerPreference: 'high-performance', preserveDrawingBuffer: false })
   if (!gl) throw Error('there is no WebGL2'); if (!gl.getExtension('EXT_color_buffer_float') && !gl.getExtension('EXT_color_buffer_half_float')) throw Error('WebGL2 is there but cannot draw into pictures of fractions')
   const translate = await translating, G = WebGL2RenderingContext
-  const wide = !!gl.getExtension('OES_texture_float_linear'), aniso = gl.getExtension('EXT_texture_filter_anisotropic')
+  quiet(gl, G); const wide = !!gl.getExtension('OES_texture_float_linear'), aniso = gl.getExtension('EXT_texture_filter_anisotropic')
   // Name: how it is kept, what is written to it, bytes a texel, and whether it can be smoothed (s), is only read by texel (t) or is a depth (d).
   const F = { r8unorm: [G.R8, G.RED, G.UNSIGNED_BYTE, 1, 's'], rg8unorm: [G.RG8, G.RG, G.UNSIGNED_BYTE, 2, 's'], rgba8unorm: [G.RGBA8, G.RGBA, G.UNSIGNED_BYTE, 4, 's'], 'rgba8unorm-srgb': [G.SRGB8_ALPHA8, G.RGBA, G.UNSIGNED_BYTE, 4, 's'], bgra8unorm: [G.RGBA8, G.RGBA, G.UNSIGNED_BYTE, 4, 's'], 'bgra8unorm-srgb': [G.SRGB8_ALPHA8, G.RGBA, G.UNSIGNED_BYTE, 4, 's'], rgba8snorm: [G.RGBA8_SNORM, G.RGBA, G.BYTE, 4, 's'],
     r16float: [G.R16F, G.RED, G.HALF_FLOAT, 2, 's'], rg16float: [G.RG16F, G.RG, G.HALF_FLOAT, 4, 's'], rgba16float: [G.RGBA16F, G.RGBA, G.HALF_FLOAT, 8, 's'], r32float: [G.R32F, G.RED, G.FLOAT, 4, wide ? 's' : 't'], rg32float: [G.RG32F, G.RG, G.FLOAT, 8, wide ? 's' : 't'], rgba32float: [G.RGBA32F, G.RGBA, G.FLOAT, 16, wide ? 's' : 't'],
@@ -72,7 +90,7 @@ export async function open(canvas) {
   const blit = (from, to, [x0, y0, x1, y1], [u0, v0, u1, v1], depth) => { gl.bindFramebuffer(G.READ_FRAMEBUFFER, from); gl.bindFramebuffer(G.DRAW_FRAMEBUFFER, to); gl.disable(G.SCISSOR_TEST); gl.blitFramebuffer(x0, y0, x1, y1, u0, v0, u1, v1, depth ? G.DEPTH_BUFFER_BIT : G.COLOR_BUFFER_BIT, G.NEAREST) }
   const only = v => v.t.f[4] === 'd' ? frame([], v) : frame([v], null)
   // The view as a texture of the kind a shader reads. One layer of an array, or a picture of several samples, is copied first, again whenever it has changed.
-  const fit = (v, kind, back) => { const t = v.t; if (!t.many && (bind(t) === kind || (kind === G.TEXTURE_CUBE_MAP && t.cube)) && !(v.layer && kind === G.TEXTURE_2D)) return v
+  const fit = (v, kind, back) => { const t = v.t; if (!t.many && ((t.t ? t.kind : bind(t)) === kind || (kind === G.TEXTURE_CUBE_MAP && t.cube)) && !(v.layer && kind === G.TEXTURE_2D)) return v
     const key = [v.mip, v.mips, v.layer, kind].join(); let x = t.twins[key]; if (!x) { x = t.twins[key] = texture({ size: [Math.max(1, t.w >> v.mip), Math.max(1, t.h >> v.mip), 1], format: t.format, mipLevelCount: v.mips }); x.kind = kind; x.v = -1 }
     if (kind !== G.TEXTURE_2D && kind !== G.TEXTURE_2D_ARRAY || kind === G.TEXTURE_2D_ARRAY && t.n > 1) throw { owed: `a texture of ${t.w} x ${t.h} x ${t.n} ${t.format} is read as another kind, which is not translated` }
     if (x.v !== t.v) { x.v = t.v; for (let m = 0; m < v.mips; m++) { const w = Math.max(1, x.w >> m), h = Math.max(1, x.h >> m), from = only({ t, mip: v.mip + m, layer: v.layer }), to = only({ t: x, mip: m, layer: 0 }); blit(from, to, [0, 0, w, h], [0, 0, w, h], t.f[4] === 'd') } back() }
@@ -117,14 +135,14 @@ export async function open(canvas) {
         if (s && z) { gl.enable(G.DEPTH_TEST); gl.depthFunc(CMP[s.depthCompare]); gl.depthMask(s.depthWriteEnabled) } else gl.disable(G.DEPTH_TEST); if (s?.depthBias || s?.depthBiasSlopeScale) { gl.enable(G.POLYGON_OFFSET_FILL); gl.polygonOffset(s.depthBiasSlopeScale, s.depthBias) } else gl.disable(G.POLYGON_OFFSET_FILL)
         gl.colorMask(!!(m & 1), !!(m & 2), !!(m & 4), !!(m & 8)); if (D.multisample?.alphaToCoverageEnabled && MANY) gl.enable(G.SAMPLE_ALPHA_TO_COVERAGE); else gl.disable(G.SAMPLE_ALPHA_TO_COVERAGE); if (b) { gl.enable(G.BLEND); gl.blendEquationSeparate(EQ[b.color.operation], EQ[b.alpha.operation]); gl.blendFuncSeparate(FACTOR[b.color.srcFactor], FACTOR[b.color.dstFactor], FACTOR[b.alpha.srcFactor], FACTOR[b.alpha.dstFactor]) } else gl.disable(G.BLEND)
         const found = ([g, n]) => { const e = groups[g]?.at.get(n); if (!e) throw Error(`nothing is bound at group ${g}, binding ${n} for ${on.name}`); return owes(e.buffer ?? e.view?.t), e }, owes = x => { if (x?.owed) throw { owed: `${on.name} reads what a compute shader writes, and WebGL2 has none: ${x.owed}` } }
-        for (const [g, n, at, before, stride] of go.told) { const e = found([g, n]); gl.uniform1ui(at, e.view ? e.view.mips : Math.floor((e.buffer.size - e.offset - before) / stride)) }
+        for (const u of go.told) { const [g, n, at, before, stride] = u, e = found(u), x = e.view ? e.view.mips : Math.floor((e.buffer.size - e.offset - before) / stride); if (u.was !== x) gl.uniform1ui(at, u.was = x) }
         go.blocks.forEach(([g, n, size], i) => { const e = found([g, n]), at = e.offset + (offsets[g]?.[e.turn] ?? 0), b = as(e.buffer, G.UNIFORM_BUFFER); if (at + size > e.buffer.m.length) throw Error(`a uniform buffer is shorter than the ${size} bytes a shader reads`); gl.bindBufferRange(G.UNIFORM_BUFFER, i, b, at, size) })
         gl.activeTexture(G.TEXTURE0); const views = go.units.map(u => u.data ? null : fit(found(u.of).view, u.kind, () => { gl.bindFramebuffer(G.FRAMEBUFFER, mine); gl.activeTexture(G.TEXTURE0) }))
         go.units.forEach((u, i) => { gl.activeTexture(G.TEXTURE0 + i); if (u.data) { const e = found(u.data); if (e.offset) throw { owed: 'a storage buffer is bound from its middle, which is not translated' }; data(e.buffer); gl.bindSampler(i, texel.s); return }
           const v = views[i], x = v.t; bind(x); range(x, v.mip, v.mip + v.mips - 1); const s = u.by ? found(u.by).sampler : texel; gl.bindSampler(i, x.f[4] === 's' || s.compare ? s.s : texel.s) }) }
-      const key = base + ',' + first; if (dirty || on.key !== key) { on.key = key; for (let i = 0; i < 16; i++) gl.disableVertexAttribArray(i)
+      const key = base + ',' + first; if (dirty || on.key !== key) { on.key = key; let used = 0
         D.vertex.buffers?.forEach((l, k) => { const v = verts[k]; if (!v) throw Error('a vertex buffer is missing'); as(v.b, G.ARRAY_BUFFER); const from = v.o + l.arrayStride * (l.stepMode === 'instance' ? first : base)
-          for (const a of l.attributes) { if (!(a.shaderLocation in go.inputs)) continue; const [n, type, norm] = V[a.format], i = a.shaderLocation; gl.enableVertexAttribArray(i); if (go.inputs[i]) gl.vertexAttribIPointer(i, n, type, l.arrayStride, from + a.offset); else gl.vertexAttribPointer(i, n, type, !!norm, l.arrayStride, from + a.offset); gl.vertexAttribDivisor(i, l.stepMode === 'instance' ? 1 : 0) } }) }
+          for (const a of l.attributes) { if (!(a.shaderLocation in go.inputs)) continue; const [n, type, norm] = V[a.format], i = a.shaderLocation; used |= 1 << i; gl.enableVertexAttribArray(i); if (go.inputs[i]) gl.vertexAttribIPointer(i, n, type, l.arrayStride, from + a.offset); else gl.vertexAttribPointer(i, n, type, !!norm, l.arrayStride, from + a.offset); gl.vertexAttribDivisor(i, l.stepMode === 'instance' ? 1 : 0) } }); for (let i = 0; i < 16; i++) if (!(used >> i & 1)) gl.disableVertexAttribArray(i) }
       if (go.first && go.was !== first) gl.uniform1ui(go.first, go.was = first); dirty = false; return true }
     const mode = () => TOPO[on.d.primitive.topology], draw = (n, many, v, first, z) => { if (n && many && ready(0, first)) { if (z !== undefined) { const go = on.go, at = ([g, k]) => groups[g].at.get(k).view; gl.uniform1ui(go.z, z); for (const [g, k, u] of go.sizes) { const { t, mip } = at([g, k]); gl.uniform3ui(u, Math.max(1, t.w >> mip), Math.max(1, t.h >> mip), t.solid ? Math.max(1, t.n >> mip) : t.n) } } gl.drawArraysInstanced(mode(), v, n, many) } }
     const indexed = (n, many, from, base, first) => { if (n && many && ready(base, first)) { as(index.b, G.ELEMENT_ARRAY_BUFFER); const big = index.f === 'uint32'; gl.drawElementsInstanced(mode(), n, big ? G.UNSIGNED_INT : G.UNSIGNED_SHORT, index.o + from * (big ? 4 : 2), many) } }

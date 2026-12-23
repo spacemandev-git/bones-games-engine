@@ -15,7 +15,7 @@ wgpu-native 29.0.1.1 never names `CopyDst` in what a surface can do, though it w
 
 ## Browsers without WebGPU
 `host.js` then fetches `webgl.js`, a device shaped like WebGPU's over WebGL2, and `wgsl.wasm`, which turns the shaders into its language
-([wgsl](../wgsl/README.md)). Experimental. Nobody else loads them: 35 KB and 0.52 MB, together 211 KB with gzip. `?gpu=webgl2` in the address takes this way anywhere.
+([wgsl](../wgsl/README.md)). Experimental. Nobody else loads them: 37 KB and 0.52 MB, together 211 KB with gzip. `?gpu=webgl2` in the address takes this way anywhere.
 **Never make shaders from text that came from a player, a graft or a room.**
 
 | | |
@@ -23,7 +23,7 @@ wgpu-native 29.0.1.1 never names `CopyDst` in what a surface can do, though it w
 | Works, and looks the same: at most 1 step of 255 apart in the pictures compared | `sprite`, `ui`, and what a `kit` game draws without a 3D scene: `sprite_demo`, `start_tiles`, every widget of `ui_demo` |
 | Works, and looks nearly the same: 0.4 to 2 steps of 255 apart on average, from the list below | `gfx`, `sky`, `cast`, and still or gently moving `water`: `start_third`, `start_click`, `start_top`, `start_first`, `start_side`, `start_world` |
 | Says that it needs WebGPU, while it loads | forests and grass (`foliage`), clusters of triangles (`vgeo`), `fluid`: `start_race`, `start_boat`, `start_flight` |
-| Tried in | Chromium 1248 on Linux, x86-64, NVIDIA, with keys, fingers and sound; Chromium 148 and the WebKit of Safari 27.3 on macOS, Apple GPU, the latter with keys, made-up fingers and sound; Safari in the simulator of iOS 27.2, without sound. **Not yet in Firefox or on a real phone** |
+| Tried in | Chromium 1248 on Linux, x86-64, NVIDIA, with keys, fingers and sound; Chromium 148 and the WebKit of Safari 27.3 on macOS, Apple GPU, the latter with keys, made-up fingers and sound; Safari in the simulator of iOS 27.2, without sound; the six 3D starters in both, too. **Not yet in Firefox or on a real phone** |
 
 - **Left out in 3D**: particles (fire, smoke, sparks; their lights stay), light that bounces (`Gi`), soft edges of the four samples in very bright places, some
   steps of fog and clouds. Lamps, shadows, clouds, fog, exposure and bloom are there.
