@@ -1,0 +1,81 @@
+/// What players of the test world may do, the same on both sides: they walk on whole centimetres, wave and chat.
+namespace swarm
+
+const RATE: u64 = 20
+const STEP_MS: u64 = 1000 / RATE
+/// Numbers per player: x, z, facing, when they last waved, how often they waved, and a number made from their id.
+const FIELDS: u64 = 6
+const F_X: u64 = 0
+const F_Z: u64 = 1
+const F_STAMP: u64 = 3
+const F_WAVES: u64 = 4
+const F_SEAL: u64 = 5
+const RADIUS: f32 = 80.0
+const MARGIN: f32 = 10.0
+/// Calls: a word from a player, and the same word to everyone near.
+const CALL_SAY: u16 = 1
+const CALL_HEARD: u16 = 2
+const HEARING_CM: i64 = 4000
+const EDGE: i32 = 3000000
+const STAMPS: u64 = 1048576
+/// 25 cm a tick (5 m/s) in sixteen directions.
+const DX: [i32; 16] = [25, 23, 18, 10, 0, -10, -18, -23, -25, -23, -18, -10, 0, 10, 18, 23]
+const DZ: [i32; 16] = [0, 10, 18, 23, 25, 23, 18, 10, 0, -10, -18, -23, -25, -23, -18, -10]
+
+/// A step: 0 stands still, 1 to 16 walk. A wave carries the millisecond it was made, so whoever sees it knows how old it is.
+fn input_of(dir: u64, wave: Option<u64>) -> u64 { dir | match wave { .Some(ms) => 32 | (ms % STAMPS) << 8, .None => 0 } }
+
+@derive(Copy) struct Walker { x: i32 = 0, z: i32 = 0, facing: i32 = 0, stamp: i32 = 0, waves: i32 = 0 }
+impl net.Mover for Walker {
+    fn step(mut m: Walker, input: u64) {
+        let d = input & 31
+        if d >= 1 && d <= 16 {
+            m.x = std.num.clamp(m.x + DX[d - 1], -EDGE, EDGE)
+            m.z = std.num.clamp(m.z + DZ[d - 1], -EDGE, EDGE)
+            m.facing = d.to_i32()
+        }
+        if input & 32 != 0 {
+            m.stamp = (input >> 8 & (STAMPS - 1)).to_i32()
+            m.waves += 1
+        }
+    }
+    fn correct(mut m: Walker, f: [i32]) {
+        if f.len() < FIELDS { return }
+        m = Walker { x: f[0], z: f[1], facing: f[2], stamp: f[3], waves: f[4] }
+    }
+}
+@overflow(wrap) fn seal_of(uid: u32) -> i32 { ((uid * 2654435761) >> 12).to_i32() }
+
+/// What a player says at the door: who they are, and where they would like to begin.
+fn hello_of(uid: u32, x: i32, z: i32) -> Vec<u8> {
+    let b = std.bytes.Bytes.new()
+    b.push_str("SWRM")
+    b.push_u32_le(uid)
+    b.push_u32_le((x + EDGE).to_u32())
+    b.push_u32_le((z + EDGE).to_u32())
+    std.bytes.Bytes.into_vec(move b)
+}
+@derive(Copy) struct Word { from: u32, count: u32, stamp: u32 }
+fn Word.pack(w: Word) -> Vec<u8> {
+    let b = std.bytes.Bytes.new()
+    b.push_u32_le(w.from)
+    b.push_u32_le(w.count)
+    b.push_u32_le(w.stamp)
+    b.push_str("good morning, how much is the fish?")
+    std.bytes.Bytes.into_vec(move b)
+}
+fn Word.unpack(d: [u8]) -> Option<Word> {
+    if d.len() < 12 || d.len() > 200 { return .None }
+    .Some(Word { from: std.bytes.load_u32_le(d, 0), count: std.bytes.load_u32_le(d, 4), stamp: std.bytes.load_u32_le(d, 8) })
+}
+
+/// Where players are: `square` 0 spreads them so that about twenty are within sight of each, else they gather in squares
+/// of 40 m, that many in each, too far apart to see from one to the next.
+@derive(Copy) struct Ground { players: u64, square: u64 }
+@derive(Copy) struct Home { x: i32, z: i32, half: i32 }
+fn Ground.home(g: Ground, i: u64) -> Home {
+    if g.square == 0 { return Home { x: 0, z: 0, half: ((g.players.to_f64() * 1000.0).sqrt() * 50.0).to_i32() } }
+    let k = i / g.square
+    let side = ((g.players / g.square + 1).to_f64().sqrt().to_u64() + 1).to_i64()
+    Home { x: ((k.to_i64() % side - side / 2) * 30000).to_i32(), z: ((k.to_i64() / side - side / 2) * 30000).to_i32(), half: 2000 }
+}
