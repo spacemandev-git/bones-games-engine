@@ -37,12 +37,13 @@ namespace vgeo
     pub pressure: f32 = 1.0
 }
 
-/// A placed mesh. Rotation is a unit quaternion.
-@derive(Copy) pub struct Place { pub pos: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }, pub rot: math.Quat = math.Quat { x: 0.0, y: 0.0, z: 0.0, w: 1.0 }, pub scale: f32 = 1.0, pub tint: math.Vec3 = math.Vec3 { x: 1.0, y: 1.0, z: 1.0 } }
+/// A placed mesh. Rotation is a unit quaternion. `stretch` scales the mesh along its own axes before `scale`; above 0, and
+/// no axis less than a thousandth of the largest.
+@derive(Copy) pub struct Place { pub pos: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }, pub rot: math.Quat = math.Quat { x: 0.0, y: 0.0, z: 0.0, w: 1.0 }, pub scale: f32 = 1.0, pub stretch: math.Vec3 = math.Vec3 { x: 1.0, y: 1.0, z: 1.0 }, pub tint: math.Vec3 = math.Vec3 { x: 1.0, y: 1.0, z: 1.0 } }
 
 /// Where one page is and who needs it. `kids` counts loaded pages that must leave before this one.
 @derive(Copy) priv struct Shelf { asset: u32, page: u32, slot: u32 = 0, kids: u32 = 0, used: u32 = 0, pinned: bool }
-priv struct Part { asset: Asset, first_page: u32, root: u32, material: u32 }
+priv struct Part { asset: Asset, live: bool = true, fresh: bool = true, first_page: u32 = 0, root: u32 = 0, material: u32 = 0 }
 
 priv const ITEM: u64 = 12
 /// Mirrors `region`s in the shaders: camera, four cascades, camera again after the second look.
@@ -154,28 +155,70 @@ pub fn Vgeo.new(f: gfx.Frame, d: Desc) -> Vgeo needs { rhi.Host } {
 
 /// Takes a mesh in and returns its handle. Add meshes while loading: it rebuilds shared tables on the next `upload`.
 pub fn Vgeo.add(mut v: Vgeo, move a: Asset) -> u32 {
-    let first_page = v.shelves.len().to_u32()
-    let root: u32 = 0
-    let material: u32 = 0
-    for p in v.parts {
-        root += p.asset.nodes.len().to_u32()
-        material += p.asset.materials.len().to_u32()
+    let k: u64 = 0
+    while k < v.parts.len() && v.parts[k].live { k += 1 }
+    if k < v.parts.len() { v.parts[k] = Part { asset: a } } else { v.parts.push(Part { asset: a }) }
+    v.lay_out()
+    k.to_u32()
+}
+/// Takes a mesh out with everything placed of it, and frees its memory here and its pages on the GPU. A later `add` may
+/// return the same handle. Rebuilds the shared tables like `add`.
+pub fn Vgeo.drop(mut v: Vgeo, mesh: u32) {
+    let k = mesh.to_u64()
+    if k >= v.parts.len() || !v.parts[k].live { return }
+    for i in 0..v.owner.len() { if v.owner[i] == mesh { v.remove(i.to_u32()) } }
+    for i in 0..v.slots.len() {
+        if v.slots[i] != NONE && v.shelves[v.slots[i].to_u64()].asset == mesh {
+            v.slots[i] = NONE
+            v.stats.pages_loaded -= 1
+        }
     }
-    let part = v.parts.len().to_u32()
-    for i in 0..a.pages.len() { v.shelves.push(Shelf { asset: part, page: i.to_u32(), pinned: false }) }
-    for n in a.nodes { if n.leaf && n.err >= ROOT_ERROR { v.shelves[(first_page + n.page).to_u64()].pinned = true } }
-    v.depth = std.num.max(v.depth, a.depth)
-    v.parts.push(Part { root: root + a.nodes.len().to_u32() - 1, first_page, material, asset: a })
+    v.parts[k] = Part { asset: Asset { name: "", origin: math.Vec3.ZERO, step: 1.0, source_triangles: 0, levels: 0, depth: 1, materials: [], groups: 0, nodes: [], clusters: [], pages: [], deps: [], data: [] }, live: false }
+    v.lay_out()
+}
+/// Gives every mesh its place in the shared tables. Pages that are loaded stay loaded.
+fn Vgeo.lay_out(mut v: Vgeo) {
+    let old = std.mem.take(mut v.shelves)
+    let (page, root, material) = (0u32, 0u32, 0u32)
+    v.depth = 1
+    for k in 0..v.parts.len() {
+        let known = v.parts[k].first_page
+        v.parts[k].first_page = page
+        let asset = k.to_u32()
+        for i in 0..v.parts[k].asset.pages.len() {
+            let at = known.to_u64() + i
+            // A mesh that was here before finds its pages; a new one starts with none.
+            if !v.parts[k].fresh {
+                v.shelves.push(old[at])
+                if old[at].slot != 0 { v.slots[old[at].slot.to_u64() - 1] = page + i.to_u32() }
+            } else { v.shelves.push(Shelf { asset, page: i.to_u32(), pinned: false }) }
+        }
+        for n in v.parts[k].asset.nodes { if n.leaf && n.err >= ROOT_ERROR { v.shelves[(page + n.page).to_u64()].pinned = true } }
+        v.parts[k].fresh = false
+        page += v.parts[k].asset.pages.len().to_u32()
+        root += v.parts[k].asset.nodes.len().to_u32()
+        v.parts[k].root = std.num.max(root, 1) - 1
+        v.parts[k].material = material
+        material += v.parts[k].asset.materials.len().to_u32()
+        v.depth = std.num.max(v.depth, v.parts[k].asset.depth)
+    }
+    for i in 0..v.owner.len() {
+        if v.owner[i] == NONE { continue }
+        v.items[i * ITEM + 8] = v.parts[v.owner[i].to_u64()].root
+        v.items[i * ITEM + 11] = v.parts[v.owner[i].to_u64()].material
+        v.touch(i.to_u32())
+    }
     v.stale = true
-    part
 }
 
 fn Vgeo.fill(mut v: Vgeo, id: u32, mesh: u32, p: Place) {
     let a = v.parts[mesh.to_u64()]
-    let o = p.pos.add(p.rot.mul_vec3(a.asset.origin.scale(p.scale)))
+    let most = std.f32.max(p.stretch.x, std.f32.max(p.stretch.y, p.stretch.z))
+    let s = p.stretch.scale(1023.0 / most).add(math.Vec3.splat(0.5)).max(math.Vec3.ONE)
+    let o = p.pos.add(p.rot.mul_vec3(a.asset.origin.mul(s.floor()).scale(p.scale * most / 1023.0)))
     let q = p.rot.normalize_or_identity()
     let t = p.tint.clamp(math.Vec3.ZERO, math.Vec3.ONE).scale(255.0)
-    let words = [o.x.to_bits(), o.y.to_bits(), o.z.to_bits(), (a.asset.step * p.scale).to_bits(), q.x.to_bits(), q.y.to_bits(), q.z.to_bits(), q.w.to_bits(), a.root, t.x.to_u32() | t.y.to_u32() << 8 | t.z.to_u32() << 16, 1u32, a.material]
+    let words = [o.x.to_bits(), o.y.to_bits(), o.z.to_bits(), (a.asset.step * p.scale * most).to_bits(), q.x.to_bits(), q.y.to_bits(), q.z.to_bits(), q.w.to_bits(), a.root, t.x.to_u32() | t.y.to_u32() << 8 | t.z.to_u32() << 16, s.x.to_u32() | s.y.to_u32() << 10 | s.z.to_u32() << 20 | 1u32 << 30, a.material]
     let i = id.to_u64() * ITEM
     for k in 0..ITEM { v.items[i + k] = words[k] }
     v.touch(id)
@@ -292,7 +335,7 @@ fn Vgeo.bind(mut v: Vgeo) needs { rhi.Host } {
 
 /// Sends changes, moves pages in and out, and reads what the GPU asked for. Call once a frame, after `Frame.begin`.
 pub fn Vgeo.upload(mut v: Vgeo, f: gfx.Frame) needs { rhi.Host } {
-    if v.parts.len() == 0 { return }
+    if v.shelves.len() == 0 { return }
     let bind = v.stale
     if v.stale {
         v.listen(true)
@@ -481,7 +524,7 @@ fn Vgeo.descend(v: Vgeo, mut c: rhi.Cmd, walk: rhi.Pipeline) {
 }
 /// Selects what to draw, for the camera and all shadow cascades. Record it outside any pass, before the shadow passes.
 pub fn Vgeo.compute(v: Vgeo, f: gfx.Frame, mut c: rhi.Cmd) {
-    if v.frozen || v.parts.len() == 0 { return }
+    if v.frozen || v.shelves.len() == 0 { return }
     c.clear_buffer(v.b.ctl)
     c.clear_buffer(v.b.uses)
     // First look: against the depth of the last frame, from where the camera was then.
@@ -514,7 +557,7 @@ pub fn Vgeo.compute(v: Vgeo, f: gfx.Frame, mut c: rhi.Cmd) {
 }
 /// Inside `Frame.begin_shadow(cascade)`. Lamps get no shadow from these meshes.
 pub fn Vgeo.cast(v: Vgeo, mut c: rhi.Cmd, cascade: u32) {
-    if v.parts.len() == 0 || cascade >= gfx.CASCADES { return }
+    if v.shelves.len() == 0 || cascade >= gfx.CASCADES { return }
     c.pipeline(v.p.cast)
     c.group(1, v.g.cast)
     c.indices(v.b.index)
@@ -522,7 +565,7 @@ pub fn Vgeo.cast(v: Vgeo, mut c: rhi.Cmd, cascade: u32) {
 }
 /// Inside `Frame.begin_opaque`.
 pub fn Vgeo.draw(v: Vgeo, mut c: rhi.Cmd) {
-    if v.parts.len() == 0 { return }
+    if v.shelves.len() == 0 { return }
     c.pipeline(v.looks[v.dress])
     c.group(1, v.g.draw)
     c.indices(v.b.index)
