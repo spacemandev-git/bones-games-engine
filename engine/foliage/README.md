@@ -45,7 +45,7 @@ programs still used the GPU now and then, which moves single numbers by up to a 
 |---|---|---|---|---|---|
 | whole opaque pass (timer 1) | 5.8 -> 3.2 | 6.9 -> 2.0 | 8.7 -> 3.5 | 10.7 -> 3.6 | 3.1 -> 2.0 |
 | four shadow passes, as an average frame pays them | 2.5 -> 0.3 | 2.8 -> 0.4 | 4.7 -> 3.5 | 3.0 -> 0.4 | 0.1 |
-| cull (timer 10) / grass growth (timer 11) | 0.15 / 0.19 | 0.19 / 0.17 | 0.12 / 0.15 | 0.16 / - | 0.08 / 0.16 |
+| cull (`TIMER_FOREST`) / grass growth (`TIMER_GRASS`) | 0.15 / 0.19 | 0.19 / 0.17 | 0.12 / 0.15 | 0.16 / - | 0.08 / 0.16 |
 
 Shadow passes overlap on Apple chips, so their sum overstates: drawn one at a time, those of the forest take about 1.9 ms.
 Earlier in the work, on a busy plain M4, the opaque pass of the edge went from about 24 ms to 8.3.
