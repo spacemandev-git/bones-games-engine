@@ -40,6 +40,8 @@ c.rig.nodes(world, c.model)                                             // a mat
 | `rig` | `Rig`: roles, the fifteen joints of a hand (`HAND_JOINTS`), and twist joints (`arm_twist_l`, `fore_twist_l`, `thigh_twist_l`), which `palette` places by itself so that shoulders, wrists and hips do not wring |
 | `gait`, `walker` | `Style`, `Mood`, `Stride`, `Walker`: `tick` moves it by itself, `follow` takes its place from physics or navigation and lifts it smoothly over steps. Planted soles follow the ground's path exactly; the hips go from foothold to foothold on one smooth curve, and a foot lands beside a step's edge, not on it. `steady` is the place a camera should follow, without the bumps of the ground |
 | `recipe`, `moves` | Pose words and 32 ready moves: jump, climb, swim, sit, throw, punch, death, getting up, dances |
+| `leap` | For a body that physics moves. `Leap`: the body leaves the ground at once, the picture crouches, pushes off, leads with a knee out of a run and gives as it lands. `Facing`: the body turns at once, the picture leans in with head and chest first |
+| `wrist` | `Wrists`: hands lag a few frames behind their arms, and swing out when the arm stops |
 | `creature` | `BeastDesc.dog/horse/cat` (walk, trot, gallop by speed), `BirdDesc`, `BugDesc`; `settle` fits them to a slope; `BeastWalker` steers a beast live and keeps planted paws where they are |
 | `spring` | `Spring` for tails, ears, hair, feelers; `ragdoll`, `drives`, `from_bodies` hand over to any physics |
 | `doll` | `Doll`: a powered ragdoll as data: stagger, fall, brace, lie, get up. Physics glue to copy into a game: `games/anim_demo/doll_phys.blood` |
