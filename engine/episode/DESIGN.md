@@ -125,6 +125,17 @@ pub struct Shot { w, h, tick, rgb: Vec<u8>, depth: Vec<f32>, ids: Vec<u32>, clas
 // agent link verbs: `episode seed variant`, `act …`, `watch layers w h every`, `hash`
 ```
 
+### The optional calls, as built in `engine/agent/episode.blood` (by `proof`; the recorder takes them over)
+```blood
+if g.agent.variant() is .Some(v) { g.build(v) }     // once, on the first frame of an episode; the world comes from this number alone
+agent.between(v, "sun height", 8.0, 60.0)           // also chance, choose: each choice has a name and does not disturb the others
+g.agent.varied("weather", "rain")                   // for `varied` in episodes.jsonl
+g.agent.reward("coin", 1.0)   g.agent.done("fell")   if !g.agent.recording() { g.hud() }
+// recorder: agent.begin_episode(variant), then after every tick agent.heard() -> Told { rewards, over, varied }
+```
+`class` is not needed as a call: the layers name things by model (`gfx.Batch`). At the start of an episode `App.time` must be 0, for wind, clouds and lamps read it: otherwise the
+second episode of a process looks different from the same one played alone. `BONES_VARIANT=7` shows a variant without a recorder.
+
 ## Rules
 - Everything in Blood, no new C, no foreign library; new tools are Blood programs (`tools/bones` only starts them). One exception, to be kept tiny: an example of
   how to read the files in Python, because that is where people train; it uses only the standard library and numpy.

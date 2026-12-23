@@ -1,0 +1,89 @@
+/// What a game may tell those who record it as data for training; see `engine/episode/DESIGN.md`. All of it is optional, and costs nothing while nobody records.
+namespace agent
+
+/// What the game said about the present episode, for the recorder.
+pub struct Told {
+    /// Earned since the last frame, by name.
+    pub rewards: Vec<(str, f32)> = []
+    /// Why the game is over, or "".
+    pub over: str = ""
+    /// What the variant chose, in words: ("weather", "rain").
+    pub varied: Vec<(str, str)> = []
+}
+
+/// True while pictures are recorded as data: leave out the interface, help that steers for the player, and everything that plays by itself.
+pub fn Agent.recording(s: Agent) -> bool { s.episode }
+/// The number of the variant to play, once, on the frame a new episode begins; ask for it every frame. Build the world anew from this number alone, so that the same
+/// number gives the same world, whatever was played before: layout, light, weather, figures, camera.
+pub fn Agent.variant(mut s: Agent) -> Option<u64> { s.fresh_variant.take() }
+/// Writes down what the variant chose, in words a person would search for: `varied("weather", "rain")`.
+pub fn Agent.varied(mut s: Agent, name: str, value: str) {
+    if !s.episode { return }
+    for v in mut s.told.varied { if v.0 == name {
+        v.1 = value.clone()
+        return
+    } }
+    s.told.varied.push((name.clone(), value.clone()))
+}
+/// Something good or bad happened: rewards of one name within a frame add up.
+pub fn Agent.reward(mut s: Agent, name: str, value: f32) {
+    if !s.episode || value == 0.0 { return }
+    for r in mut s.told.rewards { if r.0 == name {
+        r.1 += value
+        return
+    } }
+    s.told.rewards.push((name.clone(), value))
+}
+/// The game is over, or the player was put somewhere else: the episode ends with this picture. The first reason counts.
+pub fn Agent.done(mut s: Agent, why: str) { if s.episode && s.told.over.is_empty() { s.told.over = why.clone() } }
+/// For the recorder: begins an episode with this variant.
+pub fn Agent.begin_episode(mut s: Agent, variant: u64) {
+    s.episode = true
+    s.fresh_variant = .Some(variant)
+    s.told = Told {}
+}
+/// For the recorder: what was told since the last call. Words about the variant stay until the next episode.
+pub fn Agent.heard(mut s: Agent) -> Told {
+    let t = Told { rewards: std.mem.take(mut s.told.rewards), over: s.told.over.clone(), varied: s.told.varied.clone() }
+    t
+}
+
+/// A number from 0 to 1 that depends on the variant and on `what` alone, so that a new choice in a game changes none of the others.
+@overflow(wrap) pub fn chance(variant: u64, what: str) -> f32 {
+    let h: u64 = 14695981039346656037 ^ (variant * 0x9e3779b97f4a7c15)
+    for i in 0..what.len() { h = (h ^ what.byte(i).to_u64()) * 1099511628211 }
+    h = (h ^ (h >> 30)) * 0xbf58476d1ce4e5b9
+    h = (h ^ (h >> 27)) * 0x94d049bb133111eb
+    ((h ^ (h >> 31)) >> 40).to_f32() / 16777216.0
+}
+/// A number between `lo` and `hi`.
+pub fn between(variant: u64, what: str, lo: f32, hi: f32) -> f32 { lo + (hi - lo) * chance(variant, what) }
+/// One of `n`, as an index.
+pub fn choose(variant: u64, what: str, n: u64) -> u64 { std.num.min((chance(variant, what) * n.to_f32()).to_u64(), n - 1) }
+
+test "a variant is given once, and rewards add up" {
+    let a = Agent { prof: Profile.new() }
+    a.reward("coin", 1.0)
+    assert !a.recording() && a.variant().is_none() && a.heard().rewards.is_empty()
+    a.begin_episode(7)
+    assert a.variant() == .Some(7) && a.variant().is_none() && a.recording()
+    a.varied("weather", "rain")
+    a.varied("weather", "fog")
+    a.reward("coin", 1.0)
+    a.reward("coin", 0.5)
+    a.done("fell")
+    a.done("later")
+    let t = a.heard()
+    assert t.rewards[0].1 == 1.5 && t.over == "fell" && t.varied.len() == 1 && t.varied[0].1 == "fog"
+    assert a.heard().rewards.is_empty() && a.heard().varied.len() == 1
+}
+test "choices are even, and independent of each other" {
+    let count: [u32; 4] = [0; 4]
+    let both: u32 = 0
+    for v in 0..4000u64 {
+        count[choose(v, "weather", 4)] += 1
+        if chance(v, "weather") < 0.5 && chance(v, "place") < 0.5 { both += 1 }
+    }
+    for c in count { assert c > 900 && c < 1100 }
+    assert both > 900 && both < 1100
+}
