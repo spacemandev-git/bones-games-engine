@@ -267,6 +267,7 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - Windmill Village: the child you play is low-poly, `rambler` of `cast`: a face you can read from afar, and a scarf that flies.
 
 ### Fixed
+- `show_cast`: on upright phones the line about a character no longer runs into the hint below it.
 - `kit`: on a narrow touch screen hearts and captions stand under the pause button, not behind it; so do the words of `start_world`. `Kit.corner` tells a game where the upper corners begin.
 - `kit`: Start on a gamepad closes the pause menu that it opened, whichever player presses it.
 - `kit`: who writes into a text field while the game runs no longer walks and acts with the letters; other players with gamepads play on. `Kit.writing` says so to games that read keys themselves.
