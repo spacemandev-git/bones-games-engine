@@ -98,6 +98,8 @@ static void leave(int status, void *u) { (void)u; fflush(NULL); _exit(status); }
 #endif
 int32_t bones_gpu_start(WGPUInstance inst, WGPUSurface surf, uint32_t w, uint32_t h) {
   if (D) return 0; I = inst; S = surf; SF = WGPUTextureFormat_BGRA8Unorm;
+  // A game that is only simulated needs no graphics card, nor a driver: every call then answers quietly with nothing.
+  const char *draw = getenv("BONES_DRAW"); if (!S && draw && !strcmp(draw, "0")) { W = w; H = h; return 0; }
   WGPURequestAdapterOptions o = { .compatibleSurface = S, .powerPreference = WGPUPowerPreference_HighPerformance, .featureLevel = WGPUFeatureLevel_Core };
   wgpuInstanceRequestAdapter(I, &o, (WGPURequestAdapterCallbackInfo){ .mode = WGPUCallbackMode_AllowSpontaneous, .callback = on_adapter }); if (!A || (getenv("BONES_GPU") && !strcmp(getenv("BONES_GPU"), "none"))) return -1;
   WGPUFeatureName want[] = { WGPUFeatureName_TimestampQuery, WGPUFeatureName_Float32Filterable, WGPUFeatureName_RG11B10UfloatRenderable, WGPUFeatureName_IndirectFirstInstance, WGPUFeatureName_TextureCompressionBC, WGPUFeatureName_BGRA8UnormStorage }, f[10]; size_t nf = 0;
