@@ -64,6 +64,16 @@ test('a character comes from words, is drawn, checked, and a slip is named with 
   const r = await c({ do: 'random', what: '2', look: 'facet', seed: 5, save: 'build/make-test/folk.txt' }); assert.ok(!r.bad, r.text); assert.equal(r.pictures, 1); assert.match(readFileSync(join(dir, 'folk.txt'), 'utf8'), /=== [\s\S]*look facet[\s\S]*=== /)
   assert.match((await c({ do: 'text', what: 'ranger' })).text, /cloak/); assert.ok((await c({ do: 'film', what: 'nobody_here' })).bad)
 })
+test('a character leaves as a file and is taken in again under other names', async () => {
+  const c = args => tool('character', args), glb = 'build/make-test/guest.glb', e = await c({ do: 'export', what: 'look facet\nhair crop\nwear tshirt\nwear jeans', move: 'wave', save: glb }); assert.ok(!e.bad, e.text); assert.match(e.text, /1 clips/)
+  // As another program would name and scale it.
+  const f = join(dir, 'guest.glb'), b = readFileSync(f), n = b.readUInt32LE(12), j = JSON.parse(b.subarray(20, 20 + n)), other = { arm: 'Arm', fore: 'ForeArm', hand: 'Hand', thigh: 'UpLeg', shin: 'Leg', foot: 'Foot', clavicle: 'Shoulder' }
+  for (const q of j.nodes) { const m = /^(.*)_([lr])$/.exec(q.name); if (m) q.name = `rig:${m[2] === 'l' ? 'Left' : 'Right'}${other[m[1]] ?? m[1]}` } const s = j.scenes[0]; j.nodes.push({ name: 'Armature', scale: [100, 100, 100], children: s.nodes }); s.nodes = [j.nodes.length - 1]
+  const t = Buffer.from(JSON.stringify(j).padEnd(Math.ceil(Buffer.byteLength(JSON.stringify(j)) / 4) * 4)), h = Buffer.from(b.subarray(0, 20)); h.writeUInt32LE(b.length - n + t.length, 8); h.writeUInt32LE(t.length, 12); writeFileSync(f, Buffer.concat([h, t, b.subarray(20 + n)]))
+  const a = await c({ do: 'adopt', what: glb, save: 'build/make-test/guest.map', out: 'build/make-test/guest.png' }); assert.ok(!a.bad, a.text); assert.equal(a.pictures, 1); assert.match(a.text, /centimetres/); assert.match(a.text, /its own clips: wave/)
+  const map = join(dir, 'guest.map'); assert.match(readFileSync(map, 'utf8'), /^arm_l = rig:LeftArm$/m); writeFileSync(map, 'arm_l = rig:LeftArmm\n')
+  const wrong = await c({ do: 'sheet', what: glb, view: 'three' }); assert.ok(wrong.bad); assert.match(wrong.text, /line 1 of the table.*did you mean "rig:LeftArm"/)
+})
 test('a new character is a game that compiles', async () => {
   const g = 'make_test_hero', d = join(ROOT, 'games', g); assert.ok(!existsSync(d)); try {
     const n = await tool('character', { do: 'new', what: g, look: 'painted' }); assert.ok(!n.bad, n.text); assert.match(readFileSync(join(d, 'hero.blood'), 'utf8'), /look painted/); assert.ok(!(await tool('check', {})).bad)

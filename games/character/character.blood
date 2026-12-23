@@ -2,6 +2,8 @@
 ///
 ///   RECIPE=file    recipes: one, or several with a line `=== name` before each. In a .blood file the text between """ counts
 ///   WHO=ranger     a ready character instead
+///   FILE=a.glb     a rigged model from elsewhere instead; MAP=file says which joint is which, HEIGHT=1.8 how tall it is
+///   EXPORT=a.glb   writes the first character as glTF, with the clips in MOVES
 ///   OUT=file.png   draws every view of CELLS side by side, each as large as BONES_SIZE, and quits
 ///   CELLS=front:0:walk:0.5,back   view : level : move : seconds; `portrait` alone will do. `N/front` is the Nth recipe
 ///   COLS=4         cells in a row
@@ -16,6 +18,8 @@ pub struct Game {
     batch: gfx.Batch
     floor: u32
     names: Vec<str> = []
+    /// Moves that came with a model from elsewhere.
+    clips: Vec<anim.Anim> = []
     casts: Vec<cast.Cast> = []
     models: Vec<Vec<u32>> = []
     cells: Vec<Cell> = []
@@ -75,6 +79,45 @@ fn Game.load(mut g: Game, list: [(str, str)]) -> str needs { rhi.Host } {
         if !why.is_empty() { return why }
     }
     ""
+}
+/// Takes in a model from elsewhere and tells what became of its joints.
+fn Game.take_in(mut g: Game, path: str) needs { rhi.Host, rhi.Plat } {
+    let name = ""
+    for w in path.split("/") { name = w.clone() }
+    let why = try {
+        let .Some(bytes) = app.load_now(path) else { fail cast.Bad { why: "cannot read ${name}" } }
+        let m = gltf.read(bytes, gltf.Options {})?.model
+        let got = cast.adopt(m, name, cast.Adopt { map: file(setting("MAP", "")), height: number(setting("HEIGHT", "0"), 0.0) })?
+        for l in got.map.lines() { app.log("map\t${l}") }
+        for n in got.notes { app.log("note\t${n}") }
+        for a in got.moves { app.log("clip\t${a.name}\t${a.duration}") }
+        let c = got.cast
+        app.log("size\t${c.height}\t${c.rig.len()}\t${c.triangles(0)}")
+        g.models.push([g.batch.add(k) for k in c.models])
+        g.casts.push(c.clone())
+        g.names.push(name.clone())
+        g.clips = got.moves.clone()
+        ""
+    } catch {
+        cast.Bad { why } => why
+        gltf.Error { message } => "${name}: ${message}"
+    }
+    if !why.is_empty() { give_up(why) }
+}
+/// Writes the first character as glTF.
+fn Game.send_out(mut g: Game, path: str) needs { rhi.Plat } {
+    let moves = [n.trim().clone() for n in setting("MOVES", "").split(",") if !n.trim().is_empty()]
+    let why = try {
+        let m = g.casts[0].export(moves)?
+        let bytes = gltf.write(m)?
+        if rhi.Plat.file_write(path, bytes) != 0 { fail cast.Bad { why: "cannot write ${path}" } }
+        app.log("wrote\t${g.casts[0].triangles(0)}\t${m.skeletons[0].joints.len()}\t${m.clips.len()}\t${bytes.len()}")
+        ""
+    } catch {
+        cast.Bad { why } => why
+        gltf.Error { message } => message
+    }
+    if !why.is_empty() { give_up(why) }
 }
 fn backdrop() -> geo.Mesh {
     let m = geo.Mesh {}
@@ -144,7 +187,8 @@ pub fn init() -> Game needs { rhi.Host, rhi.Plat } {
         return g
     }
     let list: Vec<(str, str)> = []
-    if app.env("RECIPE") is .Some(path) {
+    let from = setting("FILE", "")
+    if !from.is_empty() { g.take_in(from) } else if app.env("RECIPE") is .Some(path) {
         g.text = file(path)
         list = recipes(g.text, "it")
         if list.is_empty() { give_up("no recipe in ${path}") }
@@ -157,8 +201,14 @@ pub fn init() -> Game needs { rhi.Host, rhi.Plat } {
             list.push((n.clone(), t))
         }
     }
-    let why = g.load(list)
+    let why = if from.is_empty() { g.load(list) } else { "" }
     if !why.is_empty() { give_up(why) }
+    let to = setting("EXPORT", "")
+    if !to.is_empty() && !g.casts.is_empty() {
+        g.send_out(to)
+        g.app.quit = true
+        return g
+    }
     if g.casts.is_empty() || (!why.is_empty() && !g.out.is_empty()) {
         g.app.quit = true
         return g
@@ -183,7 +233,12 @@ fn Game.begin_cell(mut g: Game, c: Cell) needs { rhi.Plat } {
     let a = cast.Actor.on(g.casts[i], g.models[i])
     a.walker.yaw = 3.14159
     let v = speed(c.move_name)
-    if !c.move_name.is_empty() && v == 0.0 { a.play(c.move_name, false) catch { cast.Bad { why } => give_up(why) } }
+    let own = false
+    for k in g.clips { if k.name == c.move_name {
+        a.play_clip(k.clone(), false)
+        own = true
+    } }
+    if !c.move_name.is_empty() && v == 0.0 && !own { a.play(c.move_name, false) catch { cast.Bad { why } => give_up(why) } }
     // Cloth and hair settle, and nobody blinks for the picture.
     let ahead = anim.rot(math.Quat.from_rotation_y(a.walker.yaw), math.Vec3.new(0.0, a.cast.eyes, -4.0))
     let n = (c.t * 60.0).to_u32()

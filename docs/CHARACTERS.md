@@ -322,6 +322,38 @@ fn prowl(mut b: cast.Being, prey: math.Vec3) fails { cast.Bad } {
 
 A new kind of body is one file; [the README of cast](../engine/cast/README.md) names the pieces, and `engine/cast/crawler.blood` is the one to copy.
 
+## A model from elsewhere
+
+A figure made in another program walks, looks, talks and holds things like ours once its skin hangs on our skeleton. It needs joints and weights, and comes as `.glb`.
+
+```sh
+bones character adopt games/mine/assets/hero.glb            # which joint is which, what is missing, and a picture in ten poses
+bones character sheet games/mine/assets/hero.glb            # as any other; film too, with its own clips by their names
+```
+
+Joints are found by their names in the usual spellings, then by where they are. Rest pose, joint axes, centimetres, front and proportions do not matter: the skin is moved once
+into the stance of our people. What is missing (spine, neck, toes, fingers, joints that spread a turn) is added and gets its share of the skin. Look at hands, elbows and feet in the picture, and
+read the notes. A joint in the wrong place is a line in a table beside the model, `hero.map`; `adopt … --save games/mine/assets/hero.map` writes it whole:
+
+```text
+arm_l = LeftUpperArm
+toe_l = none                 # not there: ours is used
+shape blink_l = Wink_Left    # shapes of the face: jaw smile wide round press blink_l blink_r stare brow_up brow_angry brow_sad look_x look_y
+```
+
+```blood
+fn guest(bytes: [u8], map: str) -> cast.Adopted fails { cast.Bad, gltf.Error } {
+    cast.adopt(gltf.read(bytes, gltf.Options {})?.model, "guest", cast.Adopt { map: map.clone(), height: 1.75 })?
+}
+fn dance(mut a: cast.Actor, g: cast.Adopted) { if g.moves.len() > 0 { a.play_clip(g.moves[0].clone(), false) } }    // the clips of the file
+```
+
+`cast.Actor.new(mut batch, g.cast)` makes it live. It has every [socket](CHARACTER_WORDS.md#names), measured on its own skin. Hair, tails, ears and capes swing if their joints are
+called so. It has one level of detail, its skirt swings but does not feel the legs, and recipes cannot dress it.
+
+The other way, `bones character export ranger --move wave,jump --save build/ranger.glb` writes skin, skeleton and clips for other programs; in code `Cast.export`. Cloaks and hair hang still there,
+and the paint of `painted` and the shine of hair are the engine's own.
+
 ## What it cannot do
 
 Colours belong to corners of the mesh: no printed patterns, no text on shirts. Fingers do not feel what they touch, cloth does not meet the

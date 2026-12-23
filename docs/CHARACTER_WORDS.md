@@ -1208,4 +1208,4 @@ skin `#d49a78`, eyes `#5a4630`, hair `#4a3020`, lips `#b0685a`, main `#4a6078`, 
 
 Moves: `jump`, `fall`, `land`, `crouch`, `turn_l`, `climb`, `swim`, `sit_down`, `sit`, `stand_up`, `wave`, `punch`, `jab`, `kick`, `throw`, `hit`, `death`, `death_front`, `get_up_back`, `get_up_front`, `cheer`, `dance_step`, `dance_disco`, `dance_bounce`, `dance_twist`, `bow`, `pick_up`, `talk`, `salute`, `block`, `guard`, `shiver`.
 
-Ready characters: `ranger`, `explorer`, `knight`, `witch`, `robot`, `fox`, `giant`, `keeper`, `wayfarer`, `wanderer`, `rambler`, `fighter`, `archer`, `mender`, `veteran`, `smith`, `courier`, `falconer`, `ferryman`. Creatures: `thornback`, `gustling`, `grumm`.
+Ready characters: `ranger`, `explorer`, `knight`, `witch`, `robot`, `fox`, `giant`, `keeper`, `wayfarer`, `wanderer`, `rambler`, `fighter`, `archer`, `mender`, `veteran`, `smith`, `courier`, `falconer`, `ferryman`. Creatures: `thornback`, `gustling`, `grumm`, `palemaw`.
