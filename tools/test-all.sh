@@ -1,0 +1,59 @@
+#!/bin/bash
+# tools/test-all.sh [--no-gpu] [--jobs N] [PACKAGE…]: runs every package's own tests, one line per package; full logs in build/test. Exit 1 if any failed.
+# --jobs N tests in N copies of this checkout (made in build/test, removed afterwards), because two builds in one checkout cancel each other.
+# --no-gpu leaves out the tests in the files listed at `draws`: they open a GPU.
+cd "$(dirname "$0")/.." || exit 1
+draws="games/vfx_test/* games/vgeo_test/* games/gi_test/* games/gputest/* games/fluid_tests/* games/mat_demo/gpu_tests.blood games/water_demo/a_tests.blood"
+long=" village voyage " # Whole games played by a bot: optimised builds, or they pass the 30 s a test has.
+gpu=1; jobs=1; only=" "
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --no-gpu) gpu=0 ;;
+    --jobs) shift; jobs=${1:-}; case "$jobs" in ''|*[!0-9]*|0) echo "--jobs needs a number from 1" >&2; exit 2 ;; esac ;;
+    -*) echo "unknown option $1; see the top of tools/test-all.sh" >&2; exit 2 ;;
+    *) only="$only$(basename "$1") " ;;
+  esac; shift
+done
+out=$PWD/build/test; rm -rf "$out"; mkdir -p "$out/claim"
+trap 'rm -rf "$out"/copy* "$out/claim"' EXIT; trap 'kill $(jobs -p) 2>/dev/null; exit 130' INT TERM
+
+# `blood test PACKAGE` also runs tests of packages that depend on it. So list all tests once and ask for each package's own by their full names.
+tools/blood test --list > "$out/list.txt" 2> "$out/list.err" || { cat "$out/list.txt" "$out/list.err"; exit 1; }
+sed -n 's/ (depth [0-9]*, [A-Za-z]*) [a-z]*$//p' "$out/list.txt" > "$out/names.txt"
+if [ $gpu = 0 ]; then
+  for f in $draws; do
+    sed -n "s/^ *test \"\(.*\)\".*{.*/$(basename "$(dirname "$f")").\1/p" "$f"
+  done > "$out/skip.txt"
+  grep -vxFf "$out/skip.txt" "$out/names.txt" > "$out/kept.txt"; mv "$out/kept.txt" "$out/names.txt"
+fi
+todo=()
+for n in $(cut -d. -f1 "$out/names.txt" | sort | uniq -c | sort -rn | awk '{print $2}'); do
+  [ "$only" = " " ] || [[ $only == *" $n "* ]] || continue
+  todo+=("$n")
+done
+for n in $only; do [[ " ${todo[*]} " == *" $n "* ]] || { echo "FAIL $n: no tests to run"; touch "$out/failed"; }; done
+[ ${#todo[@]} -gt 0 ] || { echo "nothing to test" >&2; exit 1; }
+
+one() { # one PACKAGE: its own tests, in the current folder
+  local args=() t log="$out/$1.log" start=$SECONDS r
+  while IFS= read -r t; do args+=(-k "$t"); done < <(grep "^$1\." "$out/names.txt")
+  local n=$((${#args[@]} / 2)); [[ $long == *" $1 "* ]] && args+=(--release)
+  tools/blood test --exact "${args[@]}" > "$log" 2>&1 < /dev/null; r=$?
+  # Fewer tests than asked for is a failure too.
+  if [ $r -eq 0 ] && grep -qE "^ok .*picked=$n .* failed=0 skipped=0 refused=0" "$log"; then echo "ok   $1: $n tests, $((SECONDS - start)) s"
+  else touch "$out/failed"; printf '%s\n%s\n' "FAIL $1 (exit $r), all of it in build/test/$1.log" "$(tail -15 "$log" | cut -c1-400)"; fi
+}
+work() { local n; for n in "${todo[@]}"; do mkdir "$out/claim/$n" 2>/dev/null && one "$n"; done; }
+
+[ "$jobs" -le ${#todo[@]} ] || jobs=${#todo[@]}
+if [ "$jobs" -eq 1 ]; then work
+else
+  c="cp -R"; [ "$(uname)" = Darwin ] && c="cp -Rc"
+  for i in $(seq "$jobs"); do
+    d=$out/copy$i; mkdir -p "$d/.blood" "$d/engine/rhi"
+    git ls-files -co --exclude-standard | while IFS= read -r f; do [ -f "$f" ] && echo "$f"; done | tar -cf - -T - | tar -xf - -C "$d" &&
+      $c .blood/pkgs "$d/.blood/pkgs" && $c engine/rhi/third_party "$d/engine/rhi/third_party" || { echo "could not copy the checkout to $d" >&2; exit 1; }
+    (cd "$d" && work) &
+  done; wait
+fi
+[ ! -e "$out/failed" ]

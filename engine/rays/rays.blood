@@ -1,0 +1,479 @@
+namespace rays
+
+@derive(Copy) pub struct RaysDesc {
+    pub shadows: bool = true
+    /// Costs far more than shadows, most of all among many lamps, so ask for it. Left out of the shaders when false at `Rays.new`; when true there,
+    /// it can be turned off and on.
+    pub reflections: bool = false
+    /// Rays to the sun per pixel. One is smooth where a surface goes on for a few pixels; more help leaves and fine edges.
+    pub sun_rays: u32 = 1
+    /// Rays per pixel of surfaces that are neither polished nor above `rough`. Polished ones take 1.
+    pub mirror_rays: u32 = 4
+    /// Reflections are traced up to this roughness and fade out over its last quarter. Rougher surfaces keep what they had.
+    pub rough: f32 = 0.35
+    /// Metres that rays go, and around the camera from which meshes are in the scene.
+    pub reach: f32 = 150.0
+    /// Triangles built per frame, new meshes and new poses together. At least one mesh is built however large it is.
+    pub triangles: u32 = 500000
+    /// Instances in the scene, the ones that look largest from the camera first. While anything moves,
+    /// each costs 0.8 us of CPU time a frame, inside wgpu.
+    pub instances: u32 = 10000
+    /// Timer slots for posing, building and the sun with the lamp lists; 0 does not measure.
+    pub pose_timer: u32 = 0
+    pub build_timer: u32 = 0
+    pub sun_timer: u32 = 0
+}
+/// Where a mesh lies in the pool, in words, and the structure over it.
+@derive(Copy) struct Mesh { vertices: u32 = 0, indices: u32 = 0, skin: u32 = 0, trace: rhi.TraceMesh = rhi.TraceMesh {}, stored: bool = false, built: bool = false, stamp: u32 = 0, room: u32 = 0 }
+/// A skinned instance's own vertices and structure. `drawn` is the frame it was last posed, 0 never.
+@derive(Copy) struct Pose { part: u32, vertices: u32, room: u32, trace: rhi.TraceMesh, drawn: u32 = 0, joint: u32 = 0, used: bool = false }
+/// Instances as shaders and structures want them.
+struct Scene { items: Vec<u32> = [], words: Vec<u32> = [], count: u64 = 0 }
+
+const ITEM: u64 = 20
+const POSES: u64 = 512
+/// Words of the lamp lists: RAY_CELLS cells of RAY_LAMPS, a count and a gain.
+const LAMPS: u64 = 32 * 16 * 32 * 32
+
+/// Hardware rays for one batch. Make it right after the batch, call `update` each frame after `Batch.upload` and `Frame.begin`
+/// and before the first pass.
+/// Where `rhi.has_rays()` is false it does nothing, and the batch draws as ever.
+pub struct Rays {
+    pub desc: RaysDesc
+    has: bool
+    active: bool = false
+    layout: rhi.Layout = rhi.Layout {}
+    group: rhi.Group = rhi.Group {}
+    /// Like `group`, with stand-ins for what the first pass makes: for that pass.
+    early: rhi.Group = rhi.Group {}
+    views: Vec<rhi.View> = []
+    sun_layout: rhi.Layout = rhi.Layout {}
+    look: rhi.Pipeline = rhi.Pipeline {}
+    soften: rhi.Pipeline = rhi.Pipeline {}
+    /// As traced, and smoothed.
+    sun_maps: Vec<rhi.Texture> = []
+    sun_groups: Vec<rhi.Group> = []
+    blank: rhi.Texture = rhi.Texture {}
+    /// Lamps by place, for what reflections show.
+    sort: rhi.Pipeline = rhi.Pipeline {}
+    sort_group: rhi.Group = rhi.Group {}
+    lamps: rhi.Buffer = rhi.Buffer {}
+    w: u32 = 0
+    h: u32 = 0
+    info: rhi.Buffer = rhi.Buffer {}
+    pool: rhi.Buffer = rhi.Buffer {}
+    pool_used: u32 = 0
+    pool_room: u32 = 0
+    /// Room in the pool of meshes that are gone: where, and how many words.
+    spare: Vec<(u32, u32)> = []
+    meshes: Vec<Mesh> = []
+    poses: Vec<Pose> = []
+    pose: rhi.Pipeline = rhi.Pipeline {}
+    pose_layout: rhi.Layout = rhi.Layout {}
+    pose_group: rhi.Group = rhi.Group {}
+    pose_joints: rhi.Buffer = rhi.Buffer {}
+    jobs: rhi.Buffer = rhi.Buffer {}
+    /// Placed instances near `centre`, chosen again when that is far off or the batch changed.
+    still: Scene = Scene {}
+    centre: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    seen: u32 = 0
+    top: rhi.TraceScene = rhi.TraceScene {}
+    items: rhi.Buffer = rhi.Buffer {}
+    room: u32 = 0
+    /// Instances in the scene now, and moving ones among them.
+    count: u32 = 0
+    moving: u32 = 0
+    resend: bool = false
+    frame: u32 = 0
+    built: u32 = 0
+}
+
+pub fn Rays.new(f: gfx.Frame, mut b: gfx.Batch, d: RaysDesc) -> Rays needs { rhi.Host } {
+    if !rhi.has_rays() { return Rays { desc: d, has: false } }
+    let all = rhi.FRAGMENT | rhi.COMPUTE
+    let slots: Vec<rhi.Slot> = [rhi.Slot.trace_scene(0, all), rhi.Slot.read(1, all), rhi.Slot.read(2, all), rhi.Slot.uniform(3, all), rhi.Slot.sampler(4, all)]
+    for i in 5..15u32 { slots.push(rhi.Slot.texture(i, all, .D2Array)) }
+    slots.push(rhi.Slot.read(15, all))
+    slots.push(rhi.Slot.texture_raw(16, all, .D2))
+    slots.push(rhi.Slot.read(17, all))
+    let layout = rhi.layout(slots)
+    let sun_layout = rhi.layout([rhi.Slot.image_write(0, rhi.COMPUTE, .D2, gfx.HDR), rhi.Slot.texture_raw(1, rhi.COMPUTE, .D2)])
+    let sort_layout = rhi.layout([rhi.Slot.storage(2, rhi.COMPUTE)])
+    let lamps = rhi.buffer(LAMPS * 4, rhi.BUF_STORAGE)
+    let sun = rhi.shader("${prelude(gfx.PRELUDE, false).replace("@group(3)", "@group(2)")}${SUN}")
+    let pose_layout = rhi.layout([rhi.Slot.storage(0, rhi.COMPUTE), rhi.Slot.read(1, rhi.COMPUTE), rhi.Slot.uniform_dynamic(2, rhi.COMPUTE)])
+    let r = Rays {
+        desc: d
+        has: true
+        layout
+        sun_layout
+        look: rhi.compute(sun, "look", [f.layout, sun_layout, layout])
+        soften: rhi.compute(sun, "soften", [f.layout, sun_layout, layout])
+        sort: rhi.compute(sun, "sort", [f.layout, sort_layout])
+        lamps
+        sort_group: rhi.group(sort_layout, [rhi.Bind.buffer(2, lamps)])
+        blank: rhi.texture(rhi.TextureDesc { w: 1, h: 1, format: gfx.HDR, usage: rhi.TEX_BIND })
+        info: rhi.buffer(32, rhi.BUF_UNIFORM | rhi.BUF_COPY_DST)
+        pose_layout
+        pose: rhi.compute(rhi.shader(POSE), "pose", [pose_layout])
+        jobs: rhi.buffer(POSES * 256, rhi.BUF_UNIFORM | rhi.BUF_COPY_DST)
+    }
+    r.grow_scene(1024)
+    r.grow_pool(1 << 16)
+    r.regroup(mut b)
+    b.extend(prelude(gfx.PRELUDE, d.reflections), .Some(gfx.BatchGroup { layout: r.layout, group: r.group }))
+    r.send(0.0, 0.0)
+    r
+}
+/// Whether this frame's sun shadows are traced. A game whose casters and receivers all are in the batch can then leave out the sun's shadow
+/// maps: `if view >= gfx.CASCADES || !rays.sun() { … cast … }`.
+pub fn Rays.sun(r: Rays) -> bool { r.active && r.desc.shadows }
+/// Instances in the ray scene, triangles built this frame.
+pub fn Rays.stats(r: Rays) -> (u32, u32) { (r.count, r.built) }
+
+fn Rays.grow_scene(mut r: Rays, room: u32) needs { rhi.Host } {
+    if r.top.id != 0 {
+        rhi.destroy_trace_scene(r.top)
+        rhi.destroy_buffer(r.items)
+    }
+    r.room = room
+    r.top = rhi.trace_scene(room)
+    r.items = rhi.buffer(room.to_u64() * ITEM * 4, rhi.BUF_STORAGE | rhi.BUF_COPY_DST)
+}
+/// Makes the pool hold `words` in all and keeps what is in it.
+fn Rays.grow_pool(mut r: Rays, words: u32) needs { rhi.Host } {
+    let room = std.num.max(words, r.pool_room * 2)
+    let fresh = rhi.buffer(room.to_u64() * 4, rhi.BUF_STORAGE | rhi.BUF_VERTEX | rhi.BUF_INDEX | rhi.BUF_COPY_DST)
+    if r.pool.id != 0 {
+        let c = rhi.Cmd.new()
+        c.copy_buffer(r.pool, 0, fresh, 0, std.num.min(r.pool_used, r.pool_room).to_u64() * 4)
+        let _ = c.submit()
+        rhi.destroy_buffer(r.pool)
+    }
+    r.pool = fresh
+    r.pool_room = room
+    r.pose_joints = rhi.Buffer {}
+}
+/// Words for something new. Vertices are 8 words and must start at a multiple of that.
+fn Rays.take(mut r: Rays, words: u32) -> u32 {
+    let need = (words + 7) / 8 * 8
+    for i in 0..r.spare.len() {
+        let (from, room) = r.spare[i]
+        if room < need { continue }
+        r.spare[i] = (from + need, room - need)
+        return from
+    }
+    let at = (r.pool_used + 7) / 8 * 8
+    r.pool_used = at + need
+    at
+}
+/// Gives room back, joined with the free room beside it.
+fn Rays.give(mut r: Rays, at: u32, words: u32) {
+    if words == 0 { return }
+    let (from, to) = (at, at + words)
+    let rest: Vec<(u32, u32)> = []
+    for s in r.spare {
+        if s.1 == 0 { continue }
+        if s.0 + s.1 == from { from = s.0 } else if s.0 == to { to = s.0 + s.1 } else { rest.push(s) }
+    }
+    rest.push((from, to - from))
+    r.spare = rest
+}
+/// Drops what was made for a part whose mesh is gone or another one now.
+fn Rays.forget(mut r: Rays, part: u64) needs { rhi.Host } {
+    let m = r.meshes[part]
+    if m.built { rhi.destroy_trace_mesh(m.trace) }
+    r.give(m.vertices, m.room)
+    r.meshes[part] = Mesh {}
+    let kept: Vec<Pose> = []
+    for p in std.mem.take(mut r.poses) {
+        if p.part.to_u64() != part {
+            kept.push(p)
+            continue
+        }
+        rhi.destroy_trace_mesh(p.trace)
+        r.give(p.vertices, p.room)
+    }
+    r.poses = kept
+}
+fn Rays.regroup(mut r: Rays, mut b: gfx.Batch) needs { rhi.Host } {
+    for g in [r.group, r.early] { if g.id != 0 { rhi.destroy_group(g) } }
+    for v in r.views { rhi.destroy_view(v) }
+    r.views = []
+    for t in b.texture_arrays() { r.views.push(rhi.view(t, rhi.ViewDesc { dim: .D2Array })) }
+    let binds: Vec<rhi.Bind> = [rhi.Bind.trace_scene(0, r.top), rhi.Bind.buffer(1, r.items), rhi.Bind.buffer(2, r.pool), rhi.Bind.buffer(3, r.info), rhi.Bind.sampler(4, b.texture_sampler())]
+    for i in 0..r.views.len() { binds.push(rhi.Bind.view(i.to_u32() + 5, r.views[i])) }
+    // A batch has no materials before its first `upload`, and nothing is drawn before that.
+    let materials = b.material_buffer()
+    binds.push(rhi.Bind.buffer(15, if materials.id != 0 { materials } else { r.items }))
+    let last = binds.len()
+    binds.push(rhi.Bind.texture(16, r.blank))
+    binds.push(rhi.Bind.buffer(17, r.items))
+    r.early = rhi.group(r.layout, binds)
+    binds[last + 1] = rhi.Bind.buffer(17, r.lamps)
+    if r.sun_maps.len() > 0 { binds[last] = rhi.Bind.texture(16, r.sun_maps[1]) }
+    r.group = rhi.group(r.layout, binds)
+    b.extend_group(r.group)
+}
+fn Rays.send(r: Rays, cone: f32, coarse: f32) needs { rhi.Host } {
+    let sun = if r.active && r.desc.shadows { std.num.min(std.num.max(r.desc.sun_rays, 1), 32) } else { 0 }
+    let mirror = if r.active && r.desc.reflections { std.num.min(std.num.max(r.desc.mirror_rays, 1), 16) } else { 0 }
+    rhi.write_u32(r.info, 0, [sun, mirror, r.desc.rough.to_bits(), r.desc.reach.to_bits(), cone.to_bits(), coarse.to_bits()])
+}
+
+/// Brings the scene up to date with the batch: copies and builds new meshes, poses and builds skinned ones, then the scene over all. Work goes into
+/// `c`, outside passes. While something in view is not built yet, all of the picture keeps the shadows and reflections it had without rays.
+pub fn Rays.update(mut r: Rays, mut b: gfx.Batch, f: gfx.Frame, mut c: rhi.Cmd) needs { rhi.Host } {
+    if !r.has { return }
+    let camera = f.camera
+    r.frame += 1
+    r.built = 0
+    let was = (r.pool, r.items, r.seen)
+    let fresh = b.changes() != r.seen
+    if fresh { r.store(b) }
+    let builds: Vec<rhi.TraceBuild> = []
+    if fresh || r.frame == 1 || camera.eye.distance(r.centre) > r.desc.reach * 0.05 {
+        r.centre = camera.eye
+        r.still = r.gather(b, 1, b.lot_count(), camera.eye, r.desc.instances.to_u64())
+        r.resend = true
+    }
+    r.seen = b.changes()
+    let now = r.gather(b, 0, 1, camera.eye, std.num.max(r.desc.instances.to_u64(), r.still.count) - r.still.count)
+    let ready = r.build_meshes(b, now, mut builds)
+    if !r.pose_all(b, mut now, mut builds, mut c) { ready = false }
+    // The pool may have moved since they were queued.
+    for t in mut builds {
+        t.vertices = r.pool
+        t.indices = r.pool
+    }
+    let n = r.still.count + now.count
+    if n.to_u32() > r.room { r.grow_scene(std.num.max(n.to_u32(), r.room * 2)) }
+    let sized = r.resize(f.w, f.h)
+    if was.0 != r.pool || was.1 != r.items || fresh || sized { r.regroup(mut b) }
+    // A scene in which nothing moved is still good.
+    if ready && (now.count > 0 || r.moving > 0 || r.resend || builds.len() > 0 || !r.active) {
+        r.top_words(mut now)
+        if n > 0 {
+            if r.still.count > 0 && (r.resend || was.1 != r.items) { rhi.write_u32(r.items, 0, r.still.items[0..r.still.count * ITEM]) }
+            if now.count > 0 { rhi.write_u32(r.items, r.still.count * ITEM * 4, now.items[0..now.count * ITEM]) }
+        }
+        let all: Vec<u32> = Vec.with_capacity(n * rhi.TRACE_INSTANCE)
+        for w in r.still.words { all.push(w) }
+        for w in now.words { all.push(w) }
+        c.build(builds, r.top, all, r.desc.build_timer)
+        r.count = n.to_u32()
+        r.moving = now.count.to_u32()
+        r.resend = false
+    } else if builds.len() > 0 {
+        c.build(builds, rhi.TraceScene {}, [], r.desc.build_timer)
+    }
+    r.active = ready
+    let pixel = (camera.fov * 0.5).tan() * 2.0 / std.num.max(f.h, 1).to_f32()
+    r.send(pixel, if b.has_levels() { pixel * b.detail } else { 0.0 })
+    if !r.active || !(r.desc.shadows || r.desc.reflections) { return }
+    c.compute(r.desc.sun_timer)
+    c.group(0, f.group(false))
+    if r.desc.reflections {
+        c.pipeline(r.sort)
+        c.group(1, r.sort_group)
+        c.dispatch(8, 4, 8)
+    }
+    if !r.sun() {
+        c.end()
+        return
+    }
+    c.group(2, r.early)
+    for i in 0..2u64 {
+        c.pipeline(if i == 0 { r.look } else { r.soften })
+        c.group(1, r.sun_groups[i])
+        c.dispatch((f.w + 7) / 8, (f.h + 7) / 8, 1)
+    }
+    c.end()
+}
+fn Rays.resize(mut r: Rays, w: u32, h: u32) -> bool needs { rhi.Host } {
+    if w == r.w && h == r.h { return false }
+    for g in r.sun_groups { rhi.destroy_group(g) }
+    for t in r.sun_maps { rhi.destroy_texture(t) }
+    r.w = w
+    r.h = h
+    r.sun_maps = [rhi.texture(rhi.TextureDesc { w, h, format: gfx.HDR, usage: rhi.TEX_BIND | rhi.TEX_STORAGE }) for _i in 0..2u32]
+    r.sun_groups = [rhi.group(r.sun_layout, [rhi.Bind.texture(0, r.sun_maps[i]), rhi.Bind.texture(1, if i == 0 { r.blank } else { r.sun_maps[0] })]) for i in 0..2u64]
+    true
+}
+/// Copies the meshes of new and changed parts into the pool.
+fn Rays.store(mut r: Rays, b: gfx.Batch) needs { rhi.Host } {
+    let fresh: Vec<u64> = []
+    for i in 0..b.part_count() {
+        let p = b.part_info(i)
+        if i == r.meshes.len() { r.meshes.push(Mesh {}) } else if r.meshes[i].stamp == p.stamp { continue } else { r.forget(i) }
+        let m = Mesh { stamp: p.stamp }
+        if p.stamp != 0 && p.look < 2 && p.index_count >= 3 {
+            // One piece, each part of it from a multiple of 8 words on.
+            let (v, x) = (p.vertex_count * 8, (index_words(p) + 7) / 8 * 8)
+            m.room = v + x + (if p.skin.id != 0 { (p.vertex_count * 3 + 7) / 8 * 8 } else { 0 })
+            m.vertices = r.take(m.room)
+            m.indices = m.vertices + v
+            m.skin = m.indices + x
+            m.stored = true
+            fresh.push(i)
+        }
+        r.meshes[i] = m
+    }
+    if fresh.is_empty() { return }
+    if r.pool_used > r.pool_room { r.grow_pool(r.pool_used) }
+    let c = rhi.Cmd.new()
+    for i in fresh {
+        let (m, p) = (r.meshes[i], b.part_info(i))
+        c.copy_buffer(p.vertices, 0, r.pool, m.vertices.to_u64() * 4, p.vertex_count.to_u64() * 32)
+        c.copy_buffer(p.indices, 0, r.pool, m.indices.to_u64() * 4, index_words(p).to_u64() * 4)
+        if p.skin.id != 0 { c.copy_buffer(p.skin, 0, r.pool, m.skin.to_u64() * 4, p.vertex_count.to_u64() * 12) }
+    }
+    let _ = c.submit()
+}
+fn index_words(p: gfx.BatchPart) -> u32 { if p.short { (p.index_count + 1) / 2 } else { p.index_count } }
+/// The instances of some lots that lie within reach, at most `most`: the ones that look largest.
+fn Rays.gather(r: Rays, b: gfx.Batch, from: u64, to: u64, eye: math.Vec3, most: u64) -> Scene {
+    let s = Scene {}
+    let raw: Vec<u32> = []
+    let size: Vec<f32> = []
+    for l in from..to {
+        for run in b.lot_runs(l) {
+            let part = run.part.to_u64()
+            if part >= r.meshes.len() || !r.meshes[part].stored { continue }
+            let p = b.part_info(part)
+            let n = run.count.to_u64()
+            raw = Vec.filled(n * 16, 0u32)
+            b.lot_words(l, run, mut raw, 0)
+            for i in 0..n {
+                let o = i * 16
+                let f = [std.f32.from_bits(raw[o + k]) for k in 0..12u64]
+                let c = p.centre
+                let at = math.Vec3.new(f[0] * c.x + f[1] * c.y + f[2] * c.z + f[3], f[4] * c.x + f[5] * c.y + f[6] * c.z + f[7], f[8] * c.x + f[9] * c.y + f[10] * c.z + f[11])
+                let scale = std.f32.max(f[0] * f[0] + f[4] * f[4] + f[8] * f[8], std.f32.max(f[1] * f[1] + f[5] * f[5] + f[9] * f[9], f[2] * f[2] + f[6] * f[6] + f[10] * f[10])).sqrt()
+                let (far, wide) = (at.distance(eye), p.radius * scale)
+                if far - wide > r.desc.reach { continue }
+                size.push(wide / std.f32.max(far - wide, 0.1))
+                for k in 0..16u64 { s.items.push(raw[o + k]) }
+                let m = r.meshes[part]
+                for w in [m.vertices, m.indices, if p.short { 1u32 } else { 0u32 } | if p.look == 1 { 2u32 } else { 0u32 } | (run.part << 8), p.shelf] { s.items.push(w) }
+                s.count += 1
+            }
+        }
+    }
+    if s.count <= most { return s }
+    let order: Vec<u32> = [i.to_u32() for i in 0..s.count]
+    order.sort_by() { x, y => if size[x.to_u64()] > size[y.to_u64()] { .Less } else if size[x.to_u64()] < size[y.to_u64()] { .Greater } else { x.cmp(y) } }
+    let kept = Scene { count: most }
+    for i in 0..most { for k in 0..ITEM { kept.items.push(s.items[order[i].to_u64() * ITEM + k]) } }
+    kept
+}
+fn part_of(s: Scene, i: u64) -> u64 { (s.items[i * ITEM + 18] >> 8).to_u64() }
+/// Queues meshes in use that have no structure yet, while the budget lasts. True when none is left.
+fn Rays.build_meshes(mut r: Rays, b: gfx.Batch, now: Scene, mut builds: Vec<rhi.TraceBuild>) -> bool needs { rhi.Host } {
+    let done = true
+    for which in 0..2u32 {
+        let n = if which == 0 { r.still.count } else { now.count }
+        for i in 0..n {
+            let part = if which == 0 { part_of(r.still, i) } else { part_of(now, i) }
+            if r.meshes[part].built { continue }
+            let p = b.part_info(part)
+            // Those with joints get their mesh from `pose_all`.
+            let joint = if which == 0 { r.still.items[i * ITEM + 12] } else { now.items[i * ITEM + 12] }
+            if joint != 0 { continue }
+            if r.built > 0 && r.built + p.index_count / 3 > r.desc.triangles {
+                done = false
+                continue
+            }
+            let m = r.meshes[part]
+            m.trace = rhi.trace_mesh(rhi.TraceMeshDesc { vertices: p.vertex_count, indices: p.index_count, short: p.short })
+            m.built = true
+            r.meshes[part] = m
+            r.built += p.index_count / 3
+            builds.push(r.source(m, p, m.vertices, m.trace))
+        }
+    }
+    done
+}
+fn Rays.source(r: Rays, m: Mesh, p: gfx.BatchPart, vertices: u32, trace: rhi.TraceMesh) -> rhi.TraceBuild {
+    rhi.TraceBuild { mesh: trace, vertices: r.pool, stride: 32, first_vertex: vertices / 8, indices: r.pool, first_index: if p.short { m.indices * 2 } else { m.indices } }
+}
+/// Gives every skinned instance vertices of its own, and new ones first, then those posed longest ago, their pose of this frame.
+fn Rays.pose_all(mut r: Rays, b: gfx.Batch, mut now: Scene, mut builds: Vec<rhi.TraceBuild>, mut c: rhi.Cmd) -> bool needs { rhi.Host } {
+    for p in mut r.poses { p.used = false }
+    let kept: u64 = 0
+    let any = false
+    for i in 0..now.count {
+        let (joint, part) = (now.items[i * ITEM + 12], part_of(now, i))
+        let p = b.part_info(part)
+        if p.skin.id != 0 && joint != 0 {
+            any = true
+            let at = r.poses.len()
+            for k in 0..r.poses.len() { if at == r.poses.len() && !r.poses[k].used && r.poses[k].part == part.to_u32() { at = k } }
+            if at == r.poses.len() {
+                // Beyond POSES they are left out: no shadow is better than one that stands still.
+                if at == POSES { continue }
+                let v = r.take(p.vertex_count * 8)
+                r.poses.push(Pose { part: part.to_u32(), vertices: v, room: p.vertex_count * 8, trace: rhi.trace_mesh(rhi.TraceMeshDesc { vertices: p.vertex_count, indices: p.index_count, short: p.short, often: true }) })
+            }
+            r.poses[at].used = true
+            r.poses[at].joint = joint - 1
+            now.items[i * ITEM + 16] = r.poses[at].vertices
+            now.items[i * ITEM + 12] = at.to_u32() + 1
+        }
+        if kept != i { for k in 0..ITEM { now.items[kept * ITEM + k] = now.items[i * ITEM + k] } }
+        kept += 1
+    }
+    now.count = kept
+    if !any { return true }
+    if r.pool_used > r.pool_room { r.grow_pool(r.pool_used) }
+    if r.pose_joints != b.joints() {
+        r.pose_joints = b.joints()
+        if r.pose_group.id != 0 { rhi.destroy_group(r.pose_group) }
+        r.pose_group = rhi.group(r.pose_layout, [rhi.Bind.buffer(0, r.pool), rhi.Bind.buffer(1, r.pose_joints), rhi.Bind.range(2, r.jobs, 0, 32)])
+    }
+    let order: Vec<(u32, u32)> = []
+    for i in 0..r.poses.len() { if r.poses[i].used { order.push((r.poses[i].drawn, i.to_u32())) } }
+    order.sort()
+    let jobs: Vec<u32> = Vec.filled(order.len() * 64, 0u32)
+    let n: u32 = 0
+    let done = true
+    c.compute(r.desc.pose_timer)
+    c.pipeline(r.pose)
+    for o in order {
+        let q = r.poses[o.1.to_u64()]
+        let (p, m) = (b.part_info(q.part.to_u64()), r.meshes[q.part.to_u64()])
+        if r.built > 0 && r.built + p.index_count / 3 > r.desc.triangles {
+            if q.drawn == 0 { done = false }
+            continue
+        }
+        let w = [m.vertices, m.skin, q.vertices, p.vertex_count, q.joint]
+        for k in 0..5u64 { jobs[n.to_u64() * 64 + k] = w[k] }
+        c.group_at(0, r.pose_group, n * 256)
+        let groups = (p.vertex_count + 63) / 64
+        c.dispatch(std.num.min(groups, 65535), (groups + 65534) / 65535, 1)
+        n += 1
+        r.poses[o.1.to_u64()].drawn = r.frame
+        r.built += p.index_count / 3
+        builds.push(r.source(m, p, q.vertices, q.trace))
+    }
+    c.end()
+    if n > 0 { rhi.write_u32(r.jobs, 0, jobs[0..n.to_u64() * 64]) }
+    done
+}
+/// The instance list of the structure, from the items.
+fn Rays.top_words(mut r: Rays, mut now: Scene) {
+    if r.still.words.len() == 0 { r.still.words = r.words_of(r.still, 0) }
+    now.words = r.words_of(now, r.still.count.to_u32())
+}
+fn Rays.words_of(r: Rays, s: Scene, base: u32) -> Vec<u32> {
+    let w: Vec<u32> = Vec.filled(s.count * rhi.TRACE_INSTANCE, 0u32)
+    for i in 0..s.count {
+        let (o, q) = (i * rhi.TRACE_INSTANCE, i * ITEM)
+        let posed = s.items[q + 12]
+        w[o] = if posed != 0 { r.poses[posed.to_u64() - 1].trace.id } else { r.meshes[part_of(s, i)].trace.id }
+        w[o + 1] = base + i.to_u32()
+        w[o + 2] = if (s.items[q + 18] & 2) != 0 { 2 } else { 1 }
+        for k in 0..12u64 { w[o + 3 + k] = s.items[q + k] }
+    }
+    w
+}

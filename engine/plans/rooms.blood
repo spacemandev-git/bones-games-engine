@@ -1,0 +1,235 @@
+namespace plans
+
+/// A stretch of wall between two junctions; `wall` is `NONE` for the step where a wall's thickness changes.
+@derive(Copy) priv struct Edge { a: u32, b: u32, wall: u32 }
+priv struct Net { at: Vec<math.Vec2>, edges: Vec<Edge> }
+
+fn Net.node(mut n: Net, p: math.Vec2) -> u32 {
+    for i in 0..n.at.len() { if n.at[i].distance(p) < 0.004 { return i.to_u32() } }
+    n.at.push(p)
+    (n.at.len() - 1).to_u32()
+}
+/// Where the centre lines of two walls meet, as metres along each. `None` when they run side by side.
+pub fn meet(a: Wall, b: Wall) -> Option<(f32, f32)> {
+    let (d, e) = (a.dir(), b.dir())
+    let k = cross(d, e)
+    if k.abs() < 0.06 { return .None }
+    let q = b.a.sub(a.a)
+    .Some((cross(q, e) / k, cross(q, d) / k))
+}
+/// Cuts the walls where they meet.
+priv fn weave(walls: [Wall]) -> Net {
+    let n = Net { at: [], edges: [] }
+    let cuts: Vec<Vec<(f32, u32)>> = [[] for _ in walls]
+    for i in 0..walls.len() {
+        let w = walls[i]
+        for end in [0.0f32, w.length()] {
+            let p = w.point(end)
+            // An end inside another wall's body belongs on its centre line.
+            let least: f32 = 1.0e9
+            for j in 0..walls.len() {
+                if j == i { continue }
+                let Option.Some(m) = meet(w, walls[j]) else { continue }
+                let reach = (w.thick + walls[j].thick) * 0.5 + 0.02
+                if (m.0 - end).abs() < reach.min(least) && m.1 > -reach && m.1 < walls[j].length() + reach {
+                    least = (m.0 - end).abs()
+                    p = w.point(m.0)
+                }
+            }
+            cuts[i].push((w.local(p).x, n.node(p)))
+        }
+    }
+    for i in 0..walls.len() {
+        for j in 0..i {
+            let Option.Some(m) = meet(walls[i], walls[j]) else { continue }
+            let (r, s) = ((walls[j].thick * 0.5 + 0.01).max(0.03), (walls[i].thick * 0.5 + 0.01).max(0.03))
+            if m.0 < -r || m.0 > walls[i].length() + r || m.1 < -s || m.1 > walls[j].length() + s { continue }
+            let k = n.node(walls[i].point(m.0))
+            cuts[i].push((m.0, k))
+            cuts[j].push((m.1, k))
+        }
+    }
+    for i in 0..walls.len() {
+        cuts[i].sort_by { p, q => if p.0 < q.0 { .Less } else if p.0 > q.0 { .Greater } else { .Equal } }
+        for k in 1..cuts[i].len() { if cuts[i][k].1 != cuts[i][k - 1].1 { n.edges.push(Edge { a: cuts[i][k - 1].1, b: cuts[i][k].1, wall: i.to_u32() }) } }
+    }
+    // Walls in one line, or with one flush face, that follow each other.
+    for i in 0..walls.len() {
+        for j in 0..walls.len() {
+            if i == j || meet(walls[i], walls[j]).is_some() { continue }
+            for e in [walls[j].a, walls[j].b] {
+                for f in [walls[i].a, walls[i].b] {
+                    let q = walls[i].local(e).sub(walls[i].local(f))
+                    if q.x.abs() > 0.03 || q.y.abs() > (walls[i].thick + walls[j].thick) * 0.5 { continue }
+                    let (u, v) = (n.node(e), n.node(f))
+                    if u < v { n.edges.push(Edge { a: u, b: v, wall: NONE }) }
+                }
+            }
+        }
+    }
+    // One edge between two junctions is enough.
+    let kept: Vec<Edge> = []
+    for e in n.edges {
+        let twin = false
+        for k in kept { if (k.a == e.a && k.b == e.b) || (k.a == e.b && k.b == e.a) { twin = true } }
+        if !twin { kept.push(e) }
+    }
+    n.edges = kept
+    n
+}
+/// The face line of a wall as seen from the side it is walked along: a point on it, and its direction.
+priv fn face(n: Net, walls: [Wall], half: u32) -> (math.Vec2, math.Vec2) {
+    let e = n.edges[(half / 2).to_u64()]
+    let (a, b) = if half % 2 == 0 { (e.a, e.b) } else { (e.b, e.a) }
+    let (p, q) = (n.at[a.to_u64()], n.at[b.to_u64()])
+    if e.wall == NONE { return (p, q.sub(p).normalize_or_zero()) }
+    let w = walls[e.wall.to_u64()]
+    let d = w.dir()
+    if d.dot(q.sub(p)) < 0.0 { d = d.neg() }
+    (w.a.add(right(d).scale(w.thick * 0.5)), d)
+}
+/// Walks a loop of half edges along the faces of its walls.
+priv fn trace_loop(n: Net, walls: [Wall], halves: [u32]) -> Loop {
+    let out = Loop { corners: [], sides: [] }
+    for i in 0..halves.len() {
+        let (h, k) = (halves[i], halves[(i + 1) % halves.len()])
+        let ((p, d), (q, e)) = (face(n, walls, h), face(n, walls, k))
+        let side = n.edges[(k / 2).to_u64()].wall
+        let x = cross(d, e)
+        if x.abs() > 0.05 {
+            out.corners.push(p.add(d.scale(cross(q.sub(p), e) / x)))
+            out.sides.push(side)
+            continue
+        }
+        let step = cross(d, q.sub(p)).abs()
+        if side == n.edges[(h / 2).to_u64()].wall && step < 0.002 { continue }
+        let g = n.edges[(k / 2).to_u64()]
+        let node = n.at[(if k % 2 == 0 { g.a } else { g.b }).to_u64()]
+        let c = p.add(d.scale(node.sub(p).dot(d)))
+        if step > 0.002 {
+            out.corners.push(c)
+            out.sides.push(NONE)
+        }
+        out.corners.push(q.add(e.scale(node.sub(q).dot(e))))
+        out.sides.push(side)
+    }
+    // Begin at the upper left.
+    let first: u64 = 0
+    let count = out.corners.len()
+    for i in 0..count { if out.corners[i].x + out.corners[i].y < out.corners[first].x + out.corners[first].y - 0.001 { first = i } }
+    Loop { corners: [out.corners[(first + i) % count] for i in 0..count], sides: [out.sides[(first + i) % count] for i in 0..count] }
+}
+/// Finds the closed rooms between the walls and the outline around them, and names the rooms by their shape: `corridor`
+/// or `room`, numbered in reading order. Returns the walls that belong to no closed loop.
+pub fn Plan.find_rooms(mut p: Plan) -> Vec<u32> {
+    p.rooms = []
+    p.stubs = []
+    p.outline = Loop { corners: [], sides: [] }
+    let n = weave(p.walls)
+    let live: Vec<bool> = Vec.filled(n.edges.len(), true)
+    // Loose ends close nothing: strip them until none is left.
+    let busy = true
+    while busy {
+        busy = false
+        let degree: Vec<u32> = Vec.filled(n.at.len(), 0u32)
+        for i in 0..n.edges.len() { if live[i] {
+            degree[n.edges[i].a.to_u64()] += 1
+            degree[n.edges[i].b.to_u64()] += 1
+        } }
+        for i in 0..n.edges.len() { if live[i] && (degree[n.edges[i].a.to_u64()] == 1 || degree[n.edges[i].b.to_u64()] == 1) {
+            live[i] = false
+            busy = true
+        } }
+    }
+    // Half edge 2i runs a to b, 2i+1 back. The next one around the room on the right hand is the sharpest right turn.
+    let count = n.edges.len() * 2
+    let next: Vec<u32> = Vec.filled(count, NONE)
+    for h in 0..count {
+        if !live[h / 2] { continue }
+        let e = n.edges[h / 2]
+        let (from, to) = if h % 2 == 0 { (e.a, e.b) } else { (e.b, e.a) }
+        let back = n.at[from.to_u64()].sub(n.at[to.to_u64()])
+        let (best, least) = (NONE, 1.0e9f32)
+        for k in 0..count {
+            if !live[k / 2] || k == (h ^ 1) { continue }
+            let f = n.edges[k / 2]
+            let (s, t) = if k % 2 == 0 { (f.a, f.b) } else { (f.b, f.a) }
+            if s != to { continue }
+            let d = n.at[t.to_u64()].sub(n.at[to.to_u64()])
+            // Angle from the way back, against the clock of the sheet.
+            let a = std.f32.atan2(-cross(back, d), back.dot(d))
+            if a <= 0.0 { a += std.f32.TAU }
+            if a < least {
+                least = a
+                best = k.to_u32()
+            }
+        }
+        next[h] = if best == NONE { (h ^ 1).to_u32() } else { best }
+    }
+    let seen: Vec<bool> = Vec.filled(count, false)
+    let outer: Vec<Loop> = []
+    for h in 0..count {
+        if seen[h] || !live[h / 2] { continue }
+        let halves: Vec<u32> = []
+        let area: f32 = 0.0
+        let k = h
+        while !seen[k] {
+            seen[k] = true
+            halves.push(k.to_u32())
+            let e = n.edges[k / 2]
+            let (a, b) = if k % 2 == 0 { (e.a, e.b) } else { (e.b, e.a) }
+            area += cross(n.at[a.to_u64()], n.at[b.to_u64()])
+            k = next[k].to_u64()
+        }
+        let l = trace_loop(n, p.walls, halves)
+        if l.corners.len() < 3 { continue }
+        if area < 0.0 {
+            outer.push(l)
+        } else if twice_area(l.corners) > 0.6 {
+            p.rooms.push(Room { name: "", corners: l.corners.clone(), sides: l.sides.clone() })
+        }
+    }
+    let (main, most) = (0u64, 0.0f32)
+    for i in 0..outer.len() {
+        let a = -twice_area(outer[i].corners)
+        if a > most {
+            most = a
+            main = i
+        }
+    }
+    for i in 0..outer.len() {
+        if i == main {
+            p.outline = outer[i].clone()
+            continue
+        }
+        let at = p.room_at(outer[i].corners[0])
+        if at >= 0 { p.rooms[at.to_u64()].holes.push(outer[i].clone()) }
+    }
+    // Rooms of a second building are not part of this plan.
+    let all: Vec<Room> = []
+    std.mem.swap(mut all, mut p.rooms)
+    for r in all { if inside(p.outline.corners, r.corners[0]) { p.rooms.push(r.clone()) } }
+    p.rooms.sort_by { a, b =>
+        let (q, r) = (a.heart().0, b.heart().0)
+        let (i, j) = ((q.y / 1.5).floor(), (r.y / 1.5).floor())
+        if i < j || (i == j && q.x < r.x) { .Less } else { .Greater }
+    }
+    let (rooms, corridors) = (0u32, 0u32)
+    for i in 0..p.rooms.len() {
+        let wide = p.rooms[i].heart().1 * 2.0
+        if wide < 1.7 && p.rooms[i].area() > wide * wide * 2.4 {
+            corridors += 1
+            p.rooms[i].name = "corridor $corridors"
+        } else {
+            rooms += 1
+            p.rooms[i].name = "room $rooms"
+        }
+    }
+    let used: Vec<bool> = Vec.filled(p.walls.len(), false)
+    for i in 0..n.edges.len() {
+        let e = n.edges[i]
+        if e.wall == NONE { continue }
+        if live[i] { used[e.wall.to_u64()] = true } else { p.stubs.push(Wall { a: n.at[e.a.to_u64()], b: n.at[e.b.to_u64()], thick: p.walls[e.wall.to_u64()].thick }) }
+    }
+    [i.to_u32() for i in 0..p.walls.len() if !used[i]]
+}

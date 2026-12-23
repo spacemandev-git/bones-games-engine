@@ -1,0 +1,122 @@
+namespace mixer
+
+/// A flat wall from x = -20 to 0 at z = -4, as tall as told, 20 cm thick; or two rooms joined by a door.
+fn box_between(lo: math.Vec3, hi: math.Vec3, a: math.Vec3, b: math.Vec3) -> bool {
+    let (t0, t1) = (0.0f32, 1.0f32)
+    for (o, d, l, h) in [(a.x, b.x - a.x, lo.x, hi.x), (a.y, b.y - a.y, lo.y, hi.y), (a.z, b.z - a.z, lo.z, hi.z)] {
+        let inv = 1.0 / (if d.abs() < 1.0e-6 { 1.0e-6f32 } else { d })
+        let (u, v) = ((l - o) * inv, (h - o) * inv)
+        t0 = std.f32.max(t0, std.f32.min(u, v))
+        t1 = std.f32.min(t1, std.f32.max(u, v))
+    }
+    t1 > t0
+}
+fn long_wall(a: math.Vec3, b: math.Vec3) -> f32 { if box_between(math.Vec3.new(-20.0, -1.0, -4.1), math.Vec3.new(0.0, 30.0, -3.9), a, b) { 0.9 } else { 0.0 } }
+fn low_wall(a: math.Vec3, b: math.Vec3) -> f32 { if box_between(math.Vec3.new(-60.0, -1.0, -4.1), math.Vec3.new(60.0, 3.0, -3.9), a, b) { 0.9 } else { 0.0 } }
+/// A wall right across the world with a door 90 cm wide at x = 7.3.
+fn with_door(a: math.Vec3, b: math.Vec3) -> f32 {
+    if box_between(math.Vec3.new(-60.0, -1.0, -4.1), math.Vec3.new(6.85, 30.0, -3.9), a, b) || box_between(math.Vec3.new(7.75, -1.0, -4.1), math.Vec3.new(60.0, 30.0, -3.9), a, b) { 0.9 } else { 0.0 }
+}
+fn metres(v: [math.Vec3], ear: math.Vec3, src: math.Vec3) -> f32 {
+    let (p, s) = (ear, 0.0f32)
+    for q in v {
+        s += q.sub(p).length()
+        p = q
+    }
+    s + src.sub(p).length()
+}
+const EAR: math.Vec3 = math.Vec3 { x: -3.0, y: 1.7, z: 0.0 }
+const SOURCE: math.Vec3 = math.Vec3 { x: -3.0, y: 1.7, z: -8.0 }
+fn noise_mixer() -> (Mixer, Voice) {
+    let m = Mixer.new()
+    m.listener.pos = EAR
+    let s = m.add_recipe(Recipe { loops: true, seconds: 2.0, layers: [Layer { kind: .Noise, sustain: 1.0 }] })
+    let v = m.play(s, Play { looped: true, place: .Some(Place { pos: SOURCE, near: 2.0, reverb: 0.0 }) })
+    (m, v)
+}
+test "sound takes the shortest way round a wall, comes from its corner and loses highs" {
+    let (m, v) = noise_mixer()
+    let x: Vec<f32> = Vec.filled(1600, 0.0f32)
+    let most: u32 = 0
+    for t in 0..90u64 {
+        m.bend({ a, b => long_wall(a, b) })
+        if t > 60 { most = std.num.max(most, m.corners.used) }
+        m.render(mut x)
+    }
+    let w = m.way(v)
+    assert w.len() >= 1 && w.len() <= 2
+    // Round the end at x = 0: two times the root of 3 squared and 4 squared, within the wall's thickness.
+    let len = metres(w, EAR, SOURCE)
+    assert len >= 9.99 && len < 10.35
+    assert w[0].x > -0.05 && w[0].x < 0.3
+    // From the right now, though the source is straight ahead.
+    let c = m.record("round", 0.5)
+    assert rms_of(c.r) > rms_of(c.l) * 1.15
+    // A way costs few rays once it is known.
+    assert most < 400
+    let bent = analyse(c)
+    let open = Mixer.new()
+    open.listener.pos = EAR
+    let s = open.add_recipe(Recipe { loops: true, seconds: 2.0, layers: [Layer { kind: .Noise, sustain: 1.0 }] })
+    let _ = open.play(s, Play { looped: true, place: .Some(Place { pos: SOURCE, near: 2.0, reverb: 0.0 }) })
+    let straight = analyse(open.record("open", 0.5))
+    assert bent.centroid < straight.centroid * 0.75 && bent.rms_db < straight.rms_db - 6.0 && bent.rms_db > straight.rms_db - 25.0
+}
+test "sound goes over a low wall and through a door that is only listed" {
+    let (m, v) = noise_mixer()
+    for _ in 0..90u64 { m.bend({ a, b => low_wall(a, b) }) }
+    let up = m.way(v)
+    assert up.len() >= 1 && up[0].y > 2.9 && metres(up, EAR, SOURCE) < 8.8
+    let (n, u) = noise_mixer()
+    n.corners.openings = [math.Vec3.new(7.3, 1.5, -4.0)]
+    n.corners.size = 10
+    for _ in 0..30u64 { n.bend({ a, b => with_door(a, b) }) }
+    let door = n.way(u)
+    // The grid ends six metres off; the door lies ten metres away.
+    assert door.len() >= 1 && (door[0].x - 7.0).abs() < 0.3 && metres(door, EAR, SOURCE) < 22.2
+}
+test "a click behind a corner is late by its detour" {
+    let clicks = [0.0f32; 2]
+    for k in 0..2u64 {
+        let m = Mixer.new()
+        m.listener.pos = EAR
+        m.head = 0.0
+        for _ in 0..60u64 { m.bend({ a, b => if k == 1 { long_wall(a, b) } else { 0.0 } }) }
+        let v: Vec<f32> = Vec.filled(64, 0.0f32)
+        for i in 0..64u64 { v[i] = 0.8 }
+        let s = m.add(Clip.mono("click", move v))
+        let _ = m.play(s, Play { at: 1024, place: .Some(Place { pos: SOURCE, reverb: 0.0 }) })
+        for _ in 0..3u64 { m.bend({ a, b => if k == 1 { long_wall(a, b) } else { 0.0 } }) }
+        let c = m.record("click", 0.1)
+        let top: f32 = 0.0
+        for x in c.l { top = std.f32.max(top, x.abs()) }
+        for i in 0..c.l.len() { if c.l[i].abs() > top * 0.05 {
+            clicks[k] = i.to_f32()
+            break
+        } }
+    }
+    // 10.0 to 10.3 metres instead of 8: 5.8 to 6.7 ms.
+    let late = (clicks[1] - clicks[0]) / SR
+    assert late > 0.0056 && late < 0.0070
+}
+test "walking round a corner makes no jumps" {
+    let (m, v) = noise_mixer()
+    let s = m.add(sine_clip(300.0, 0.4, 48000))
+    m.stop(v, 0.0)
+    let _ = m.play(s, Play { looped: true, fade_in: 0.1, place: .Some(Place { pos: SOURCE, near: 3.0 }) })
+    let (out, x): (Vec<f32>, Vec<f32>) = ([], Vec.filled(1600, 0.0f32))
+    let (last, jump) = (0.0f32, 0.0f32)
+    for t in 0..360u64 {
+        // Out into the open and back, with the wall's end in between.
+        m.listener.pos = math.Vec3.new(-6.0 + 9.0 * (t.to_f32() * 0.0174).sin().abs(), 1.7, 0.0)
+        m.bend({ a, b => long_wall(a, b) })
+        m.render(mut x)
+        for y in x { out.push(y) }
+        let e = rms_of(x)
+        if t > 90 { jump = std.f32.max(jump, (to_db(e) - to_db(last)).abs()) }
+        last = e
+    }
+    let c = Clip.from_interleaved("walk", out)
+    c.fade(0.01, 0.01)
+    assert analyse(c).problems() == "" && jump < 2.5
+}

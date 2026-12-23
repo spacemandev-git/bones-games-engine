@@ -41,12 +41,15 @@ struct Solver {
     slots: Vec<Slot> = []
     /// Solver slot of each body; 0 when fixed or asleep.
     slot: Vec<u32> = []
-    st: Vec<Atomic<u64>> = []
-    imp: Vec<Atomic<u64>> = []
-    jimp: Vec<Atomic<u64>> = []
     data: Vec<f32> = []
     lanes: Vec<Lanes> = []
     stages: Vec<Stage> = []
+}
+/// What the threads of one tick share. Made anew each tick, so that a `World` is plain data and can be cloned.
+struct Cells {
+    st: Vec<Atomic<u64>>
+    imp: Vec<Atomic<u64>>
+    jimp: Vec<Atomic<u64>> = []
     next: Vec<Atomic<u32>> = []
     done: Vec<Atomic<u32>> = []
 }
@@ -73,11 +76,6 @@ const PATIENCE: u32 = 20000
     st[o + 4].store(pack(d.z, q.x * s), .Relaxed)
     st[o + 5].store(pack(q.y * s, q.z * s), .Relaxed)
 }
-fn fit_u64(mut v: Vec<Atomic<u64>>, n: u64) { while v.len() < n { v.push(Atomic.new(0u64)) } }
-fn fit_u32(mut v: Vec<Atomic<u32>>, n: u64) { while v.len() < n { v.push(Atomic.new(0u32)) } }
-
-fn reset(v: [Atomic<u32>], n: u64) { for k in 0..n { v[k].store(0, .Relaxed) } }
-
 /// Advances the world by one tick of 1/60 s.
 pub fn World.step(mut w: World) needs { std.tasks.Tasks } {
     w.events.clear()
@@ -167,10 +165,10 @@ fn World.solve(mut w: World, awake: [u32]) needs { std.tasks.Tasks } {
     }
     let gravity = w.gravity
     par.chunks(mut s.slots, 256) { c, mut out => for k in 0..out.len() { if c * 256 + k > 0 { out[k] = w.slot_of(awake[c * 256 + k - 1], c * 256 + k, gravity) } } }
-    fit_u64(mut s.st, s.slots.len() * STATE)
+    let st = Vec.zeroed_atomic_u64(s.slots.len() * STATE)
     for k in 0..s.slots.len() {
-        write_speed(s.st, k.to_u32(), s.slots[k].v, s.slots[k].w)
-        write_shift(s.st, k.to_u32(), V0, QI)
+        write_speed(st, k.to_u32(), s.slots[k].v, s.slots[k].w)
+        write_shift(st, k.to_u32(), V0, QI)
     }
     // Contacts, in pair order.
     let refs: Vec<u64> = []
@@ -179,7 +177,10 @@ fn World.solve(mut w: World, awake: [u32]) needs { std.tasks.Tasks } {
         for k in 0..w.now[c].m.len() {
             let (a, b) = (s.slot[w.now[c].m[k].a.to_u64()], s.slot[w.now[c].m[k].b.to_u64()])
             if !moves[a.to_u64()] && !moves[b.to_u64()] { continue }
-            for z in [a.to_u64(), b.to_u64()] { if moves[z] { s.slots[z].drag = w.drag(s.slots[z].body.to_u64()) } }
+            // What carries or stops a body resists its rolling, as far as its weight goes; what stands on top does not.
+            let down = w.now[c].m[k].n.dot(gravity) / fmax(gravity.length(), 1.0e-6)
+            if down > -0.5 { s.brake(w, a, b) }
+            if down < 0.5 { s.brake(w, b, a) }
             refs.push((c << 32) | k)
             ea.push(a)
             eb.push(b)
@@ -208,12 +209,12 @@ fn World.solve(mut w: World, awake: [u32]) needs { std.tasks.Tasks } {
     }
     let blocks = s.lanes.len()
     fit(mut s.data, blocks * BLOCK, 0.0f32)
-    fit_u64(mut s.imp, blocks * WORDS)
+    let x = Cells { st, imp: Vec.zeroed_atomic_u64(blocks * WORDS) }
     let rate = inv_h
     let gentle = soft(fmin(30.0, 0.25 * rate), 10.0, h)
     let firm = soft(fmin(60.0, 0.5 * rate), 10.0, h)
     {
-        let (slots, imp) = (s.slots.view_of(), s.imp.view_of())
+        let (slots, imp) = (s.slots.view_of(), x.imp.view_of())
         // Lane tables first, then their numbers, each from read-only data.
         par.chunks(mut s.lanes, 64) { _c, mut out =>
             for q in mut out {
@@ -265,7 +266,7 @@ fn World.solve(mut w: World, awake: [u32]) needs { std.tasks.Tasks } {
         jb.push(b)
     }
     let jc = color(ja, jb, moves)
-    fit_u64(mut s.jimp, live.len() * J_WORDS)
+    x.jimp = Vec.zeroed_atomic_u64(live.len() * J_WORDS)
     let ends: Vec<(Slot, Slot)> = []
     for k in 0..live.len() {
         let e = jc.list[k].to_u64()
@@ -275,7 +276,7 @@ fn World.solve(mut w: World, awake: [u32]) needs { std.tasks.Tasks } {
         if ja[e] == 0 { a = Slot { x: w.pos[d.a.to_u64()], q: w.rot[d.a.to_u64()] } }
         if jb[e] == 0 { b = Slot { x: w.pos[d.b.to_u64()], q: w.rot[d.b.to_u64()] } }
         ends.push((a, b))
-        keep_joint(s.jimp, k, d.j)
+        keep_joint(x.jimp, k, d.j)
     }
     let hard = soft(fmin(60.0, 0.25 * rate), 2.0, h)
 
@@ -293,19 +294,17 @@ fn World.solve(mut w: World, awake: [u32]) needs { std.tasks.Tasks } {
         plan(mut s.stages, .Loose, edges, blocks, 8)
     }
     plan(mut s.stages, .Bounce, edges, blocks, 8)
-    fit_u32(mut s.next, s.stages.len())
-    fit_u32(mut s.done, s.stages.len())
-    reset(s.next, s.stages.len())
-    reset(s.done, s.stages.len())
+    x.next = Vec.zeroed_atomic_u32(s.stages.len())
+    x.done = Vec.zeroed_atomic_u32(s.stages.len())
     let work = Work { h, inv_h, hard, which: [live[e.to_u64()] for e in jc.list] }
     let hands = std.num.min(std.tasks.Tasks.width(), 1 + (blocks + live.len() * 2 + awake.len() / 8) / 24)
     let team: Vec<u32> = Vec.filled(hands, 0u32)
     let joints = w.joints.view_of()
-    par.chunks(mut team, 1) { c, mut _me => s.work_through(work, ends, joints, c > 0) }
+    par.chunks(mut team, 1) { c, mut _me => s.work_through(x, work, ends, joints, c > 0) }
 
     // Results back into the world.
     {
-        let (lanes, imp, data) = (s.lanes.view_of(), s.imp.view_of(), s.data.view_of())
+        let (lanes, imp, data) = (s.lanes.view_of(), x.imp.view_of(), s.data.view_of())
         let home: Vec<u32> = Vec.filled(refs.len(), 0u32)
         for i in 0..lanes.len() { for l in 0..4u64 { if lanes[i].at[l] != NONE { home[lanes[i].at[l].to_u64()] = (i * 4 + l).to_u32() } } }
         // Edges of one chunk are neighbours in `refs`.
@@ -325,7 +324,7 @@ fn World.solve(mut w: World, awake: [u32]) needs { std.tasks.Tasks } {
             }
         }
     }
-    let jimp = s.jimp.view_of()
+    let jimp = x.jimp.view_of()
     for k in 0..live.len() {
         let j = work.which[k].to_u64()
         for z in 0..J_WORDS {
@@ -340,7 +339,7 @@ fn World.solve(mut w: World, awake: [u32]) needs { std.tasks.Tasks } {
         if (d.break_force > 0.0 && f > d.break_force) || (d.break_torque > 0.0 && t > d.break_torque) { w.broken.push(j.to_u32()) }
     }
     let land: Vec<Landing> = Vec.filled(awake.len(), LANDING0)
-    par.chunks(mut land, 64) { c, mut out => for k in 0..out.len() { out[k] = w.land(s.slots[c * 64 + k + 1], read_state(s.st, (c * 64 + k + 1).to_u32())) } }
+    par.chunks(mut land, 64) { c, mut out => for k in 0..out.len() { out[k] = w.land(s.slots[c * 64 + k + 1], read_state(x.st, (c * 64 + k + 1).to_u32())) } }
     for k in 0..awake.len() {
         let i = awake[k].to_u64()
         w.pos[i] = land[k].x
@@ -373,9 +372,9 @@ fn plan(mut out: Vec<Stage>, op: Op, edges: [u32], total: u64, grain: u32) {
 /// `which`: the joint each unit of a joint stage works on.
 struct Work { h: f32, inv_h: f32, hard: Soft, which: Vec<u32> }
 /// Takes units off each stage in turn. A thread waits only for units another has already begun, so any number of threads will do.
-fn Solver.work_through(s: Solver, k: Work, ends: [(Slot, Slot)], joints: [Joint], helper: bool) {
-    let next = s.next.view_of()
-    let done = s.done.view_of()
+fn Solver.work_through(s: Solver, x: Cells, k: Work, ends: [(Slot, Slot)], joints: [Joint], helper: bool) {
+    let next = x.next.view_of()
+    let done = x.done.view_of()
     for i in 0..s.stages.len() {
         let g = s.stages[i]
         let units = (g.hi - g.lo + g.grain - 1) / g.grain
@@ -383,7 +382,7 @@ fn Solver.work_through(s: Solver, k: Work, ends: [(Slot, Slot)], joints: [Joint]
             let u = next[i].fetch_add(1, .Relaxed)
             if u >= units { break }
             let lo = g.lo + u * g.grain
-            s.unit(g.op, lo.to_u64(), std.num.min(lo + g.grain, g.hi).to_u64(), k, ends, joints)
+            s.unit(x, g.op, lo.to_u64(), std.num.min(lo + g.grain, g.hi).to_u64(), k, ends, joints)
             let _ = done[i].fetch_add(1, .AcqRel)
         }
         // The others are nearly done, unless the machine took one off its core. Then helpers go home and free theirs; the first
@@ -397,15 +396,15 @@ fn Solver.work_through(s: Solver, k: Work, ends: [(Slot, Slot)], joints: [Joint]
         }
     }
 }
-fn Solver.unit(s: Solver, op: Op, lo: u64, hi: u64, k: Work, ends: [(Slot, Slot)], joints: [Joint]) {
+fn Solver.unit(s: Solver, x: Cells, op: Op, lo: u64, hi: u64, k: Work, ends: [(Slot, Slot)], joints: [Joint]) {
     match op {
-        .Speed => for i in lo..hi { gain_speed(s.slots[i], s.st, k.h) }
-        .Move => for i in lo..hi { move_on(s.slots[i], s.st, k.h) }
-        .Warm => for i in lo..hi { contacts_warm(s.data[i * BLOCK..(i + 1) * BLOCK], s.lanes[i], s.st, s.imp, i * WORDS) }
-        .Contacts | .Loose => for i in lo..hi { contacts_solve(s.data[i * BLOCK..(i + 1) * BLOCK], s.lanes[i], s.st, s.imp, i * WORDS, op is .Contacts, k.inv_h) }
-        .Bounce => for i in lo..hi { contacts_bounce(s.data[i * BLOCK..(i + 1) * BLOCK], s.lanes[i], s.st, s.imp, i * WORDS) }
+        .Speed => for i in lo..hi { gain_speed(s.slots[i], x.st, k.h) }
+        .Move => for i in lo..hi { move_on(s.slots[i], x.st, k.h) }
+        .Warm => for i in lo..hi { contacts_warm(s.data[i * BLOCK..(i + 1) * BLOCK], s.lanes[i], x.st, x.imp, i * WORDS) }
+        .Contacts | .Loose => for i in lo..hi { contacts_solve(s.data[i * BLOCK..(i + 1) * BLOCK], s.lanes[i], x.st, x.imp, i * WORDS, op is .Contacts, k.inv_h) }
+        .Bounce => for i in lo..hi { contacts_bounce(s.data[i * BLOCK..(i + 1) * BLOCK], s.lanes[i], x.st, x.imp, i * WORDS) }
         .WarmJoints | .Joints | .LooseJoints => for i in lo..hi {
-            joint_pass(joints[k.which[i].to_u64()], ends[i].0, ends[i].1, s.st, s.jimp, i * J_WORDS, op, k.h, k.hard)
+            joint_pass(joints[k.which[i].to_u64()], ends[i].0, ends[i].1, x.st, x.jimp, i * J_WORDS, op, k.h, k.hard)
         }
     }
 }
@@ -424,6 +423,13 @@ fn World.slot_of(w: World, id: u32, at: u64, gravity: math.Vec3) -> Slot {
     let (n, t) = (w.inertia[i], fmax(w.inertia[i].xx, fmax(w.inertia[i].yy, w.inertia[i].zz)))
     s.gyro = w.flags[i] & UPRIGHT == 0 && (fmin(n.xx, fmin(n.yy, n.zz)) < 0.95 * t)
     s
+}
+/// Rolling resistance on slot `a` from touching slot `by`. The strongest touch counts.
+fn Solver.brake(mut s: Solver, w: World, a: u32, by: u32) {
+    let (x, y) = (s.slots[a.to_u64()], s.slots[by.to_u64()])
+    if x.im == 0.0 { return }
+    let share = if y.im > x.im { x.im / y.im } else { 1.0 }
+    s.slots[a.to_u64()].drag = fmax(x.drag, w.drag(x.body.to_u64()) * share)
 }
 fn World.drag(w: World, i: u64) -> f32 { w.rolling[i] * w.gravity.length() * w.grav[i].abs() / w.pool.shapes[w.shape[i].to_u64()].inner }
 fn gain_speed(b: Slot, st: [Atomic<u64>], h: f32) {

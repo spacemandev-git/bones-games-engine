@@ -1,0 +1,148 @@
+/// What the recipes promise, without a GPU. That the rest compiles is a test as well: `docs/RECIPES.md` is made from these files.
+namespace recipes
+
+fn keys(k: [u32]) -> app.Input {
+    let i = app.Input.new()
+    for c in k { i.apply(app.Event { kind: 1, code: c }) }
+    i
+}
+fn valley() -> geo.Heights { geo.Heights.from_fn(65, 1.0) { x, z => (x * 0.13).sin() * (z * 0.11).cos() * 2.0 } }
+
+test "the door opens for somebody near and shuts behind them" {
+    let d = Door { at: math.Vec3.ZERO }
+    for _ in 0..60 { assert !d.tick(v3(0.0, 0.0, 5.0)) }
+    for _ in 0..60 { let _ = d.tick(v3(0.0, 0.0, 1.0)) }
+    assert d.open == 1.0
+    for _ in 0..60 { let _ = d.tick(v3(0.0, 0.0, 5.0)) }
+    assert d.open == 0.0
+}
+test "the car drives off over the hills" {
+    let car = vehicle.Car.new(vehicle.rally_car())
+    let land = valley()
+    let r = Ride { body: car.desc.body(v3(0.0, land.height(0.0, 0.0), 0.0), 0.0), car, shell: 0, wheel: 0 }
+    for _ in 0..180 { r.tick(keys([app.KEY_W]), land) }
+    assert r.body.pos.z < -8.0 && r.body.up().y > 0.8
+}
+test "the lamp flickers and never goes dark" {
+    let (lo, hi) = (1.0e9f32, 0.0f32)
+    for k in 0..1200u32 {
+        let c = flicker_lamp(math.Vec3.ZERO, k.to_f64() / 60.0, 0.0).color.x
+        lo = lo.min(c)
+        hi = hi.max(c)
+    }
+    assert lo > 3.0 && hi < 50.0 && lo < hi * 0.3
+}
+test "progress survives a save" {
+    let p = Progress { level: 3, gold: 12, pos: v3(1.0, 2.0, 3.0), bag: ["rope"] }
+    let q = Progress {}
+    assert logic.from_bytes(mut q, logic.to_bytes(p)) == 0
+    assert q.level == 3 && q.gold == 12 && q.pos.z == 3.0 && q.bag == ["rope"]
+}
+test "the music warms up near a foe and cools down slowly" {
+    let m = mixer.Mixer.new()
+    let t = Tension.new(mut m)
+    for _ in 0..180 { t.tick(mut m, math.Vec3.ZERO, [v3(1.0, 0.0, 0.0)]) }
+    assert t.heat > 0.9
+    for _ in 0..180 { t.tick(mut m, math.Vec3.ZERO, []) }
+    assert t.heat > 0.5 && t.heat < 0.8
+}
+test "the smoke is an effect without mistakes" { assert vfx.parse(CHIMNEY).errors.is_empty() }
+test "both players see the same duel, also after going back" {
+    let d = Duel {}
+    let run = [net.Input { bits: 2, here: true }, net.Input { bits: 1 | 4, here: true }]
+    for _ in 0..60 { net.Game.tick(mut d, run) }
+    assert (d.at[0].x - 2.0).abs() < 0.01 && (d.at[1].x + 2.0).abs() < 0.01 && (d.at[1].z + 5.0).abs() < 0.01
+}
+test "the hiker's hips stay over the ground" {
+    let c = anim.HumanDesc {}.make()
+    let n = c.rig.len()
+    let h = Hiker { model: 0, pose: Vec.filled(n, anim.Xf {}), world: Vec.filled(n, anim.Xf {}), skin: Vec.filled(c.rig.skin.len(), math.Mat4.IDENTITY), rig: c.rig.clone() }
+    let land = valley()
+    for _ in 0..300 { h.tick(keys([app.KEY_W]), land) }
+    assert h.walker.at.z < -6.0 && (h.walker.at.y - land.height(h.walker.at.x, h.walker.at.z)).abs() < 0.3
+}
+test "the cutscene runs and gives the controls back" {
+    let cast = [seq.Subject { name: "hero", pos: v3(-0.7, 0.0, 0.0) }, seq.Subject { name: "friend", pos: v3(0.7, 0.0, 0.0) }]
+    let made = Cutscene.new(cast)
+    assert made is .Ok(_)
+    if made is .Ok(c) {
+        let shown = 0u32
+        for _ in 0..700 { if c.camera(1.0f32 / 60.0, cast, geo.Heights.flat(3, 10.0)) is .Some(_) { shown += 1u32 } }
+        assert shown > 530 && shown < 550
+    }
+}
+test "a thrown ball brings the crates down" {
+    provide { std.tasks.PoolTasks } {
+        let y = Yard.new()
+        for _ in 0..60 { y.tick() }
+        let top = y.crates[14]
+        assert y.world.position(top).y > 4.3
+        y.throw(v3(0.0, 3.5, 6.0), v3(0.0, 0.0, -1.0))
+        for _ in 0..240 { y.tick() }
+        assert y.world.position(top).y < 4.0
+    }
+}
+test "the guard sees what is in front, not what is behind a wall" {
+    let w = phys.World.new()
+    let g = Guard { pos: math.Vec3.ZERO, facing: v3(0.0, 0.0, -1.0) }
+    for _ in 0..120 { g.tick(v3(0.0, 0.0, 6.0), 1.0, w) }
+    assert g.alert.mood == .Calm
+    let wall = w.add(phys.BodyDesc { shape: w.box(v3(6.0, 4.0, 0.3)), kind: .Static, pos: v3(0.0, 2.0, -3.0) })
+    w.refresh()
+    for _ in 0..120 { g.tick(v3(0.0, 0.0, -6.0), 1.0, w) }
+    assert g.alert.mood == .Calm
+    w.remove(wall)
+    w.refresh()
+    for _ in 0..120 { g.tick(v3(0.0, 0.0, -6.0), 1.0, w) }
+    assert g.alert.mood == .Alarmed && g.pos.z < -0.5
+}
+test "the pack finds its way round the wall" {
+    provide { std.tasks.PoolTasks } {
+        let p = Pack.new(geo.Heights.flat(41, 1.0), [(v3(0.0, 1.0, 0.0), v3(10.0, 2.0, 0.5))], [v3(0.0, 0.0, 5.0), v3(1.0, 0.0, 5.0)])
+        for _ in 0..600 { p.tick(v3(0.0, 0.0, -5.0)) }
+        for id in p.ids { assert p.crowd.pos(id).distance(v3(0.0, p.crowd.pos(id).y, -5.0)) < 2.0 }
+    }
+}
+test "Mira's lines are sound" {
+    let c = Chat {}
+    let f = logic.Facts {}
+    c.start(mut f)
+    assert c.lines.problem == "" && c.lines.unreached().is_empty() && c.talk.who == "Mira" && f.get("met") == 1.0
+}
+test "steps sound once a foot" {
+    let m = mixer.Mixer.new()
+    let s = Steps.new(mut m)
+    let w = anim.Walker { go: anim.Move { forward: 1.4 } }
+    for k in 0..60u8 {
+        w.contacts = if k / 10 % 2 == 0 { 1 } else { 2 }
+        s.tick(mut m, w, geo.Heights.flat(3, 10.0))
+    }
+    assert s.count >= 5 && s.count <= 6
+}
+test "coins in a row are worth more" {
+    let c = Coins { left: [v3(0.0, 0.0, 0.0), v3(3.0, 0.0, 0.0), v3(9.0, 0.0, 0.0)] }
+    assert c.tick(v3(0.2, 0.0, 0.0)) == 1 && c.tick(v3(3.0, 0.0, 0.0)) == 1 && c.tick(v3(3.0, 0.0, 0.0)) == 0
+    assert c.left.len() == 1 && c.score.points == 30
+}
+test "the hero runs, jumps and stops at a wall" {
+    provide { std.tasks.PoolTasks } {
+        let w = phys.World.new()
+        let _ = w.add(phys.BodyDesc { shape: w.box(v3(40.0, 1.0, 40.0)), kind: .Static, pos: v3(0.0, -0.5, 0.0) })
+        let _ = w.add(phys.BodyDesc { shape: w.box(v3(10.0, 6.0, 1.0)), kind: .Static, pos: v3(0.0, 3.0, -5.0) })
+        let h = Hero.new(mut w, math.Vec3.ZERO)
+        let top = 0.0f32
+        for k in 0..240 {
+            h.tick(keys([app.KEY_W]), k == 20, 0.0, mut w)
+            w.step()
+            top = top.max(h.body.pos.y)
+        }
+        assert top > 1.0 && top < 1.4 && h.body.pos.z > -4.4 && h.body.pos.z < -3.8
+    }
+}
+test "the interface recipes fit every screen" {
+    let f = logic.Facts {}
+    let c = Chat {}
+    c.start(mut f)
+    let bad = ui.check_screen(mut ui.Ui.new(), ui.check_sizes()) { u => health_bar(mut u, logic.Health {}) }
+    assert bad.is_empty()
+}

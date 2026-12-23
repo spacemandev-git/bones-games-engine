@@ -37,6 +37,9 @@ pub const MAX_LIGHTS: u64 = 4096
     pub wetness: f32 = 0.0
     /// Apparent width of the sun in degrees. Wider means softer shadows; the real sun is 0.53.
     pub sun_width: f32 = 1.2
+    /// How much of the sky's light roofs keep out of rooms, 0..1, for games without a GI volume; 0.9 suits houses.
+    /// Everything within 32 m that is drawn into the views of `Frame.shadows` counts as a roof.
+    pub roofs: f32 = 0.0
 }
 @derive(Copy) pub struct Light {
     pub pos: math.Vec3
@@ -48,7 +51,21 @@ pub const MAX_LIGHTS: u64 = 4096
     pub angle: f32 = 0.6
     /// May cast shadows. The most important lights do, in games that draw the views in `Frame.shadows`.
     pub shadow: bool = true
+    /// Keeps a point light inside a box, so a lamp in a house does not shine through its walls. No box when `half` is zero.
+    pub room: Room = Room {}
 }
+/// An upright box turned by `yaw` about +Y: at most 60 m wide, its middle at most 15 m from the light on each axis.
+@derive(Copy) pub struct Room { pub centre: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }, pub half: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }, pub yaw: f32 = 0.0 }
+/// A light's room as shaders read it, in the fields a point light does not use: `BonesLight.dir` holds half size and offset
+/// in 1/32 m, `cone` 8 plus the turn. See `bones_in_room`.
+fn pack_room(g: Light) -> (math.Vec3, f32) {
+    let r = g.room
+    if r.half.x <= 0.0 { return (math.Vec3.ZERO, 0.0) }
+    let turn = r.yaw - (r.yaw / std.f32.TAU).round() * std.f32.TAU
+    let d = r.centre.sub(g.pos)
+    (math.Vec3.new(pack_side(r.half.x, d.x), pack_side(r.half.y, d.y), pack_side(r.half.z, d.z)), 8.0 + turn)
+}
+fn pack_side(half: f32, off: f32) -> f32 { std.f32.min((half * 32.0).round(), 960.0) * 1024.0 + std.f32.clamp((off * 32.0).round() + 512.0, 0.0, 1023.0) }
 
 /// Owns the render targets and group 0. One frame, in this order:
 ///   begin -> for i in shadows() { begin_shadow(i), draw casters, end } -> begin_opaque, draw, end
@@ -65,6 +82,10 @@ pub struct Frame {
     pub env: Environment = Environment {}
     pub camera: Camera = Camera {}
     pub post: Post = Post {}
+    /// Where `post.motion_blur` begins, instead of the camera of the last frame drawn: for films made of steps.
+    pub blur_from: Option<Camera> = Option.None
+    /// Turns the dither of soft shadows and occlusion, 0..1: another value in every subframe of a film averages it away.
+    pub turn: f32 = 0.0
     /// Size of the scene passes: the screen size times `scale`.
     pub w: u32 = 0
     pub h: u32 = 0
@@ -73,18 +94,28 @@ pub struct Frame {
     pub scene_color: rhi.Texture = rhi.Texture {}
     pub scene_depth: rhi.Texture = rhi.Texture {}
     pub view_proj: math.Mat4 = math.Mat4.IDENTITY
+    /// The lights given to `begin`, for packages that follow their changes.
+    pub lit: Vec<Light> = []
     out_w: u32 = 0
     out_h: u32 = 0
     uni: rhi.Buffer
     cast: rhi.Buffer
     lights: rhi.Buffer
     shadow: rhi.Texture
+    shadow_size: u32 = SHADOW_SIZE
+    lamp_size: u32 = LAMP_SIZE
     lamps: rhi.Texture
     /// Four cascades, then the lamp layers.
     shadow_views: Vec<rhi.View>
     casts: Vec<Cast>
     cascades: Vec<Cascade>
     slots: Vec<Slot>
+    /// By lamp layer: the frame that drew it last, and whether its lamp is new or has moved since.
+    lamp_drawn: Vec<u32>
+    lamp_stale: Vec<bool>
+    /// Middle of the view from above, and the frame that drew it.
+    roof: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    roof_drawn: u32 = 0
     /// Views to draw this frame. `managed` once the game asks for them.
     due: Vec<u32> = [0, 1, 2, 3]
     managed: bool = false
@@ -117,15 +148,17 @@ pub struct Frame {
     index: u32 = 0
     time: f64 = 0.0
     calm: u32 = 0
+    behind: Behind = Behind {}
 }
 /// What a shadow view needs to cull.
 @derive(Copy) struct Cast { vp: math.Mat4 = math.Mat4.IDENTITY, eye: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }, least: f32 = 0.0 }
 /// A sun cascade as last drawn. `centre` is in light space.
 @derive(Copy) struct Cascade { vp: math.Mat4 = math.Mat4.IDENTITY, centre: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }, sun: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }, size: f32 = 1.0, depth: f32 = 1.0, drawn: u32 = 0 }
 
-const UNIFORM_BYTES: u64 = 2752
+const UNIFORM_BYTES: u64 = 2784
 const SH_AT: u64 = 816
 const LAMPS_AT: u64 = 960
+const ROOF_AT: u64 = 2752
 /// The sun's shadow reaches casters this far above a cascade.
 const CASTER_REACH: f32 = 300.0
 
@@ -160,12 +193,12 @@ pub fn Frame.new() -> Frame needs { rhi.Host } {
         rhi.Slot.uniform(18, all),
     ] { slots.push(s) }
     let layout = rhi.layout(slots)
-    let cast_layout = rhi.layout([rhi.Slot.uniform_dynamic(0, rhi.VERTEX)])
+    let cast_layout = rhi.layout([rhi.Slot.uniform_dynamic(0, vf)])
     let shadow = rhi.texture(rhi.TextureDesc { w: SHADOW_SIZE, h: SHADOW_SIZE, layers: CASCADES, format: DEPTH, usage: rhi.TEX_RENDER | rhi.TEX_BIND })
-    let lamps = rhi.texture(rhi.TextureDesc { w: LAMP_SIZE, h: LAMP_SIZE, layers: LAMP_LAYERS, format: DEPTH, usage: rhi.TEX_RENDER | rhi.TEX_BIND })
+    let lamps = rhi.texture(rhi.TextureDesc { w: LAMP_SIZE, h: LAMP_SIZE, layers: LAMP_LAYERS + 1, format: DEPTH, usage: rhi.TEX_RENDER | rhi.TEX_BIND })
     let views: Vec<rhi.View> = []
     for i in 0..CASCADES { views.push(rhi.view(shadow, rhi.ViewDesc { dim: .D2, layer: i, layers: 1 })) }
-    for i in 0..LAMP_LAYERS { views.push(rhi.view(lamps, rhi.ViewDesc { dim: .D2, layer: i, layers: 1 })) }
+    for i in 0..=LAMP_LAYERS { views.push(rhi.view(lamps, rhi.ViewDesc { dim: .D2, layer: i, layers: 1 })) }
     let cast = rhi.buffer(256 * SHADOW_VIEWS.to_u64(), rhi.BUF_UNIFORM | rhi.BUF_COPY_DST)
     let blank = rhi.texture(rhi.TextureDesc { w: 1, h: 1, format: HDR, usage: rhi.TEX_BIND | rhi.TEX_COPY_DST })
     let blank3 = rhi.texture(rhi.TextureDesc { w: 1, h: 1, d3: true, format: HDR, usage: rhi.TEX_BIND | rhi.TEX_COPY_DST })
@@ -182,7 +215,7 @@ pub fn Frame.new() -> Frame needs { rhi.Host } {
         layout
         cast_layout
         lean_layout
-        lean: rhi.group(lean_layout, [rhi.Bind.buffer(0, uni), rhi.Bind.view(1, shadow.view()), rhi.Bind.sampler(2, cmp), rhi.Bind.buffer(3, lights), rhi.Bind.sampler(4, linear)])
+        lean: lean_of(lean_layout, uni, shadow, cmp, lights, linear)
         uni
         cast
         lights
@@ -192,6 +225,8 @@ pub fn Frame.new() -> Frame needs { rhi.Host } {
         casts: Vec.filled(SHADOW_VIEWS.to_u64(), Cast {})
         cascades: Vec.filled(CASCADES.to_u64(), Cascade {})
         slots: Vec.filled((SHADOW_POINTS + SHADOW_SPOTS).to_u64(), Slot {})
+        lamp_drawn: Vec.filled(LAMP_LAYERS.to_u64(), 0u32)
+        lamp_stale: Vec.filled(LAMP_LAYERS.to_u64(), true)
         cmp
         linear
         blank
@@ -209,10 +244,43 @@ pub fn Frame.new() -> Frame needs { rhi.Host } {
         cast_group: rhi.group(cast_layout, [rhi.Bind.range(0, cast, 0, 96)])
     }
 }
+fn lean_of(layout: rhi.Layout, uni: rhi.Buffer, shadow: rhi.Texture, cmp: rhi.Sampler, lights: rhi.Buffer, linear: rhi.Sampler) -> rhi.Group needs { rhi.Host } {
+    rhi.group(layout, [rhi.Bind.buffer(0, uni), rhi.Bind.view(1, shadow.view()), rhi.Bind.sampler(2, cmp), rhi.Bind.buffer(3, lights), rhi.Bind.sampler(4, linear)])
+}
 /// Replaces the sky everywhere: background, ambient light, reflections, fog. Any compile error is in `rhi.take_error()`.
 pub fn Frame.set_sky(mut f: Frame, move s: Sky) needs { rhi.Host } { f.sky.set(f.layout, move s) }
 /// Captures the sky again at the next `begin`. Call it when something your own sky reads has changed.
 pub fn Frame.refresh_sky(mut f: Frame) { f.sky_turn += 1.0 }
+/// Makes the sun's four shadow maps `size` texels square instead of `SHADOW_SIZE`, for films and strong GPUs; each takes
+/// 4 bytes a texel. Call it when the game starts.
+pub fn Frame.set_shadow_size(mut f: Frame, size: u32) needs { rhi.Host } {
+    if size == f.shadow_size { return }
+    let old = f.shadow
+    for i in 0..CASCADES.to_u64() { rhi.destroy_view(f.shadow_views[i]) }
+    f.shadow = rhi.texture(rhi.TextureDesc { w: size, h: size, layers: CASCADES, format: DEPTH, usage: rhi.TEX_RENDER | rhi.TEX_BIND })
+    for i in 0..CASCADES { f.shadow_views[i.to_u64()] = rhi.view(f.shadow, rhi.ViewDesc { dim: .D2, layer: i, layers: 1 }) }
+    f.shadow_size = size
+    f.cascades = Vec.filled(CASCADES.to_u64(), Cascade {})
+    rhi.destroy_group(f.lean)
+    f.lean = lean_of(f.lean_layout, f.uni, f.shadow, f.cmp, f.lights, f.linear)
+    if f.w != 0 { f.regroup() }
+    rhi.destroy_texture(old)
+}
+/// The same for the shadow maps of lamps, `LAMP_SIZE` unless set: 24 maps, 4 bytes a texel.
+pub fn Frame.set_lamp_size(mut f: Frame, size: u32) needs { rhi.Host } {
+    if size == f.lamp_size { return }
+    let old = f.lamps
+    let first = CASCADES.to_u64()
+    let layers = f.shadow_views.len().to_u32() - CASCADES
+    for i in 0..layers.to_u64() { rhi.destroy_view(f.shadow_views[first + i]) }
+    f.lamps = rhi.texture(rhi.TextureDesc { w: size, h: size, layers, format: DEPTH, usage: rhi.TEX_RENDER | rhi.TEX_BIND })
+    for i in 0..layers { f.shadow_views[first + i.to_u64()] = rhi.view(f.lamps, rhi.ViewDesc { dim: .D2, layer: i, layers: 1 }) }
+    f.lamp_size = size
+    for i in 0..f.slots.len() { f.slots[i].drawn = 0 }
+    f.roof_drawn = 0
+    if f.w != 0 { f.regroup() }
+    rhi.destroy_texture(old)
+}
 /// Lends the frame the textures of a sky system: call once, when the game starts. `Sky` then draws the background itself.
 pub fn Frame.use_sky(mut f: Frame, v: SkyViews) needs { rhi.Host } {
     f.lent = .Some(v)
@@ -229,6 +297,7 @@ fn Frame.regroup(mut f: Frame) needs { rhi.Host } {
     f.build = f.group0(f.blank, f.blank_depth, f.blank_cells, f.no_sky)
     f.early = f.group0(f.blank, f.blank_depth, f.cells, sky)
     f.late = f.group0(f.scene_color, f.scene_depth, f.cells, sky)
+    f.behind.stale = true
 }
 fn Frame.group0(f: Frame, color: rhi.Texture, depth: rhi.Texture, cells: rhi.Texture, sky: SkyViews) -> rhi.Group needs { rhi.Host } {
     let gi = f.gi_input ?? f.gi_none
@@ -265,15 +334,17 @@ fn Frame.resize(mut f: Frame, w: u32, h: u32) needs { rhi.Host } {
 }
 /// GPU milliseconds of the passes `gfx` times, from a recent frame. Where passes overlap, no more than the whole frame took.
 pub fn gpu_ms() -> f32 needs { rhi.Host } {
-    let v: Vec<f32> = Vec.filled(33, 0.0f32)
+    let v: Vec<f32> = Vec.filled(rhi.TIMER_FRAME.to_u64(), 0.0f32)
     let _ = rhi.Host.timings(mut v)
     let sum: f32 = 0.0
-    for t in [TIMER_OPAQUE, TIMER_LATE, TIMER_TONE, TIMER_CLUSTERS, TIMER_AO, TIMER_RESOLVE, TIMER_BLOOM, TIMER_EXPOSURE, TIMER_FINAL, TIMER_SHADOW, TIMER_SHADOW + 1] { sum += v[t.to_u64() - 1] }
-    if v[32] > 0.0 { sum.min(v[32]) } else { sum }
+    for t in [TIMER_OPAQUE, TIMER_LATE, TIMER_TONE, TIMER_CLUSTERS, TIMER_AO, TIMER_RESOLVE, TIMER_BLOOM, TIMER_EXPOSURE, TIMER_FINAL, TIMER_COPY, TIMER_ROOF] { sum += v[t.to_u64() - 1] }
+    for t in TIMER_SHADOW..TIMER_COPY { sum += v[t.to_u64() - 1] }
+    let whole = v[rhi.TIMER_FRAME.to_u64() - 1]
+    if whole > 0.0 { std.f32.min(sum, whole) } else { sum }
 }
 /// Moves the render scale one step when the GPU is too slow or has time to spare, at most twice a second.
 fn Frame.pick_scale(mut f: Frame) needs { rhi.Host } {
-    let top = f.post.scale.clamp(0.4, 1.0)
+    let top = f.post.scale.clamp(0.4, 2.0)
     if f.post.target_ms <= 0.0 || f.index == 0 {
         f.scale = top
         return
@@ -282,15 +353,19 @@ fn Frame.pick_scale(mut f: Frame) needs { rhi.Host } {
     if f.scale > top { f.scale = top }
     if f.calm < 30 { return }
     let low = std.f32.min(f.post.least_scale.clamp(0.4, 1.0), top)
-    let ms = gpu_ms()
-    let up = std.f32.min(f.scale + 0.1, top)
-    if ms > f.post.target_ms * 1.03 && f.scale > low + 0.05 {
-        f.scale = std.f32.max(f.scale - 0.1, low)
-        f.calm = 0
-    } else if up > f.scale + 0.01 && ms * (up / f.scale) * (up / f.scale) < f.post.target_ms * 0.9 {
-        f.scale = up
+    // Slots of passes that ran at once add up to more than the frame took, so they are only for hosts without the whole.
+    let whole = rhi.timing(rhi.TIMER_FRAME)
+    let next = next_scale(f.scale, low, top, if whole > 0.0 { whole } else { gpu_ms() + f.behind_ms() }, f.post.target_ms)
+    if next != f.scale {
+        f.scale = next
         f.calm = 0
     }
+}
+/// The render scale after one that took `ms`: a step down when that is too long, a step up when even then there is time to spare.
+fn next_scale(scale: f32, low: f32, top: f32, ms: f32, target: f32) -> f32 {
+    let up = std.f32.min(scale + 0.1, top)
+    if ms > target * 1.03 && scale > low + 0.05 { return std.f32.max(scale - 0.1, low) }
+    if up > scale + 0.01 && ms * (up / scale) * (up / scale) < target * 0.9 { up } else { scale }
 }
 /// Fits a cascade around its slice of the view, unless the last one still serves.
 fn Frame.fit_cascade(mut f: Frame, i: u64, near: f32, end: f32, fwd: math.Vec3, aspect: f32, sun: math.Vec3) {
@@ -311,7 +386,7 @@ fn Frame.fit_cascade(mut f: Frame, i: u64, near: f32, end: f32, fwd: math.Vec3, 
         let fits = q.truncate().length() < radius - tight && q.z.abs() < 20.0 && old.size == radius * 2.0 && old.sun.dot(sun) > 0.99995
         if fits && (f.index + i.to_u32()) % every != 0 { return }
     }
-    let texel = radius * 2.0 / SHADOW_SIZE.to_f32()
+    let texel = radius * 2.0 / f.shadow_size.to_f32()
     let (cx, cy) = ((c.x / texel).floor() * texel, (c.y / texel).floor() * texel)
     let vp = math.Mat4.orthographic_rh_zo(cx - radius, cx + radius, cy - radius, cy + radius, -c.z - radius - CASTER_REACH, -c.z + radius).mul(basis)
     f.cascades[i] = Cascade { vp, centre: c, sun, size: radius * 2.0, depth: radius * 2.0 + CASTER_REACH, drawn: f.index + 1 }
@@ -319,42 +394,69 @@ fn Frame.fit_cascade(mut f: Frame, i: u64, near: f32, end: f32, fwd: math.Vec3, 
     f.due.push(i.to_u32())
 }
 /// Chooses the lamps that cast shadows and the lamp views to draw now. Returns the shadowed slots.
-fn Frame.plan_lamps(mut f: Frame, lights: [Light], n: u64, fwd: math.Vec3) -> Vec<u64> {
+fn Frame.plan_lamps(mut f: Frame, lights: [Light], n: u64, fwd: math.Vec3, eye: View) -> Vec<u64> {
     let ready: Vec<u64> = []
     if !f.managed { return ready }
     pick_slots(mut f.slots, lights, n, f.camera.eye, fwd)
     let now = f.index + 1
     let left = LAMP_BUDGET
-    // New and moving lamps first, all of them; then the ones drawn longest ago while the budget lasts.
-    for i in 0..f.slots.len() { if f.slots[i].used && f.slots[i].drawn == 0 { f.draw_slot(i, now) } }
-    while left > 0 {
-        let oldest = now
-        let at: u64 = 0
-        for i in 0..f.slots.len() {
-            if f.slots[i].used && f.slots[i].drawn < oldest && slot_views(i) <= left {
-                oldest = f.slots[i].drawn
-                at = i
+    // What new and moved lamps light on screen is drawn at once.
+    for i in 0..f.slots.len() {
+        if !f.slots[i].used { continue }
+        for v in 0..slot_views(i) {
+            let k = (slot_layer(i) + v).to_u64()
+            if f.slots[i].drawn == 0 { f.lamp_stale[k] = true }
+            if f.lamp_stale[k] && eye.sees(lit_centre(f.slots[i].light, v), lit_radius(f.slots[i].light)) {
+                f.draw_lamp(i, v, now)
+                left = left.saturating_sub(1)
             }
         }
-        if oldest == now { break }
-        f.draw_slot(at, now)
-        left -= slot_views(at)
+        f.slots[i].drawn = now
+    }
+    // Then the rest in turn, as something near may have moved: views that matter come round more often.
+    while left > 0 {
+        let best: f32 = 0.0
+        let who: (u64, u32) = (0, 0)
+        for i in 0..f.slots.len() {
+            if !f.slots[i].used { continue }
+            let l = f.slots[i].light
+            let worth = weight(l, f.camera.eye, fwd).sqrt() + 0.01
+            for v in 0..slot_views(i) {
+                let age = now - f.lamp_drawn[(slot_layer(i) + v).to_u64()]
+                if age == 0 { continue }
+                let p = age.to_f32() * worth * if eye.sees(lit_centre(l, v), lit_radius(l)) { 1.0 } else { 0.05 }
+                if p > best {
+                    best = p
+                    who = (i, v)
+                }
+            }
+        }
+        if best <= 0.0 { break }
+        f.draw_lamp(who.0, who.1, now)
+        left -= 1
     }
     for i in 0..f.slots.len() { if f.slots[i].used { ready.push(i) } }
     ready
 }
-fn Frame.draw_slot(mut f: Frame, i: u64, now: u32) {
-    f.slots[i].drawn = now
+fn Frame.draw_lamp(mut f: Frame, i: u64, v: u32, now: u32) {
     let l = f.slots[i].light
-    for v in 0..slot_views(i) {
-        let k = CASCADES + slot_layer(i) + v
-        f.casts[k.to_u64()] = Cast { vp: lamp_view(l, v), eye: l.pos, least: 0.004 }
-        f.due.push(k)
-    }
+    let k = slot_layer(i) + v
+    f.lamp_drawn[k.to_u64()] = now
+    f.lamp_stale[k.to_u64()] = false
+    f.casts[(CASCADES + k).to_u64()] = Cast { vp: lamp_view(l, v), eye: l.pos, least: 0.004 }
+    f.due.push(CASCADES + k)
 }
 /// What shaders read as `bones.eye.w`. It starts over every 2.3 hours: an f32 that only grows makes wind and water stutter
 /// after a few hours. Everything it moves is a wave, so the seam is one small twitch.
 fn shader_seconds(time: f64) -> f32 { std.f64.rem_euclid(time, 8192.0).to_f32() }
+/// Tells the frame that the whole world has just been moved by `m`, as a floating origin does: motion, shadows and everything
+/// else that is remembered from the last frame stays right. Call it before `begin`.
+pub fn Frame.rebase(mut f: Frame, m: math.Mat4) {
+    f.prev = f.prev.mul(m.try_inverse() ?? math.Mat4.IDENTITY)
+    for i in 0..f.cascades.len() { f.cascades[i].drawn = 0 }
+    for i in 0..f.slots.len() { f.slots[i].used = false }
+    f.roof_drawn = 0
+}
 /// Uploads camera, sun, cascades and lights, updates the sky capture and light clusters. Call before recording passes.
 pub fn Frame.begin(mut f: Frame, w: u32, h: u32, time: f64, camera: Camera, env: Environment, lights: [Light]) needs { rhi.Host } {
     f.pick_scale()
@@ -364,6 +466,7 @@ pub fn Frame.begin(mut f: Frame, w: u32, h: u32, time: f64, camera: Camera, env:
     let rw = std.num.max((f.out_w.to_f32() * f.scale).round().to_u32(), 1)
     let rh = std.num.max((f.out_h.to_f32() * f.scale).round().to_u32(), 1)
     if rw != f.w || rh != f.h { f.resize(rw, rh) }
+    f.fit_lens()
     f.camera = camera
     f.env = env
     let aspect = f.out_w.to_f32() / f.out_h.to_f32()
@@ -385,7 +488,8 @@ pub fn Frame.begin(mut f: Frame, w: u32, h: u32, time: f64, camera: Camera, env:
         far.push(end)
         near = end
     }
-    let lit = f.plan_lamps(lights, n, fwd)
+    let lit = f.plan_lamps(lights, n, fwd, View.from(vp, camera.eye, 0.0, OF_CAMERA))
+    f.plan_roof(fwd)
     let u: Vec<f32> = Vec.with_capacity(256)
     for m in [vp, inv, view, proj, prev] { push_mat(mut u, m) }
     for c in f.cascades { push_mat(mut u, c.vp) }
@@ -399,11 +503,13 @@ pub fn Frame.begin(mut f: Frame, w: u32, h: u32, time: f64, camera: Camera, env:
     let scale = 23.0 / (CLUSTER_FAR / CLUSTER_NEAR).log2()
     for v in [env.fog_density, env.fog_falloff, env.fog_base, env.fog_max, env.wind.x, env.gust, env.wind.z, 1.0, rw.to_f32(), rh.to_f32(), 1.0 / rw.to_f32(), 1.0 / rh.to_f32()] { u.push(v) }
     for v in [n.to_u32(), f.index, lit.len().to_u32(), 0u32] { u.push(std.f32.from_bits(v)) }
-    for v in [env.wetness.clamp(0.0, 1.0), (env.sun_width * 0.01745329).tan(), if f.index == 0 { 0.0 } else { f.post.ao.clamp(0.0, 1.0) }, 0.0, scale, 1.0 - scale * CLUSTER_NEAR.log2(), 0.0, 0.0] { u.push(v) }
+    for v in [env.wetness.clamp(0.0, 1.0), (env.sun_width * 0.01745329).tan(), if f.index == 0 { 0.0 } else { f.post.ao.clamp(0.0, 1.0) }, f.turn, scale, 1.0 - scale * CLUSTER_NEAR.log2(), 0.0, 0.0] { u.push(v) }
     for c in f.cascades { u.push(c.size) }
     for c in f.cascades { u.push(c.depth) }
     rhi.write_f32(f.uni, 0, u)
     f.send_lights(lights, n, lit)
+    f.lit.clear()
+    for i in 0..n { f.lit.push(lights[i]) }
     let casts: Vec<f32> = Vec.filled(64 * SHADOW_VIEWS.to_u64(), 0.0f32)
     for i in 0..f.casts.len() {
         let m: Vec<f32> = Vec.with_capacity(24)
@@ -413,7 +519,9 @@ pub fn Frame.begin(mut f: Frame, w: u32, h: u32, time: f64, camera: Camera, env:
         for j in 0..m.len() { casts[i * 64 + j] = m[j] }
     }
     rhi.write_f32(f.cast, 0, casts)
-    f.send_look(proj, prev.mul(inv), (time - f.time).clamp(0.0, 0.25).to_f32())
+    // Motion blur starts at the last frame's camera, or at the one it is given.
+    let from = if f.blur_from is .Some(o) { math.Mat4.perspective_infinite_reverse_rh(o.fov, aspect, o.near).mul(math.Mat4.look_at_rh(o.eye, o.target, o.up)) } else { prev }
+    f.send_look(proj, from.mul(inv), (time - f.time).clamp(0.0, 0.25).to_f32())
     f.time = time
     let c = rhi.Cmd.new()
     let key: Vec<f32> = [f.sky_turn]
@@ -430,6 +538,24 @@ pub fn Frame.begin(mut f: Frame, w: u32, h: u32, time: f64, camera: Camera, env:
     f.prev = vp
     f.index += 1
 }
+/// The view from above: drawn again every 8 frames, and when the eye has moved on.
+fn Frame.plan_roof(mut f: Frame, fwd: math.Vec3) needs { rhi.Host } {
+    let on = f.managed && f.env.roofs > 0.0
+    if on {
+        let step: f32 = 4.0
+        let at = f.camera.eye.add(fwd.scale(12.0)).scale(1.0 / step).round().scale(step)
+        if at != f.roof || f.roof_drawn == 0 || f.index % 8 == 0 {
+            f.roof = at
+            f.roof_drawn = f.index + 1
+            let (r, h) = (ROOF_SIZE * 0.5, ROOF_REACH)
+            let vp = math.Mat4.orthographic_rh_zo(-r, r, -r, r, 0.0, h * 2.0).mul(math.Mat4.look_to_rh(at.add(math.Vec3.new(0.0, h, 0.0)), math.Vec3.NEG_Y, math.Vec3.NEG_Z))
+            f.casts[ROOF_VIEW.to_u64()] = Cast { vp, eye: at, least: ROOF_SIZE / f.lamp_size.to_f32() }
+            f.due.push(ROOF_VIEW)
+        }
+    }
+    let shown = on && f.roof_drawn != 0
+    rhi.write_f32(f.uni, ROOF_AT, [f.roof.x, f.roof.z, 1.0 / ROOF_SIZE, f.roof.y + ROOF_REACH, 0.5 / ROOF_REACH, if shown { f.env.roofs.clamp(0.0, 1.0) } else { 0.0 }, 0.0, 0.0])
+}
 /// Shadowed lights go first, in slot order, so a shader finds a light's shadow by its index.
 fn Frame.send_lights(f: Frame, lights: [Light], n: u64, lit: [u64]) needs { rhi.Host } {
     let l: Vec<f32> = Vec.with_capacity(n * 12)
@@ -439,19 +565,20 @@ fn Frame.send_lights(f: Frame, lights: [Light], n: u64, lit: [u64]) needs { rhi.
         let s = f.slots[i]
         first[s.index] = true
         push_light(mut l, lights[s.index])
-        for v in [slot_layer(i).to_f32(), 2.0 * (lamp_fov(s.light) * 0.5).tan() / LAMP_SIZE.to_f32(), 0.0, 0.0] { info.push(v) }
+        for v in [slot_layer(i).to_f32(), 2.0 * (lamp_fov(s.light) * 0.5).tan() / f.lamp_size.to_f32(), 0.0, 0.0] { info.push(v) }
     }
     for i in 0..n { if !first[i] { push_light(mut l, lights[i]) } }
     if n > 0 { rhi.write_f32(f.lights, 0, l) }
     if lit.len() == 0 { return }
     for _ in info.len()..64 { info.push(0.0) }
-    for i in CASCADES.to_u64()..SHADOW_VIEWS.to_u64() { push_mat(mut info, f.casts[i].vp) }
+    for i in CASCADES.to_u64()..ROOF_VIEW.to_u64() { push_mat(mut info, f.casts[i].vp) }
     rhi.write_f32(f.uni, LAMPS_AT, info)
 }
 fn push_light(mut l: Vec<f32>, g: Light) {
     push4(mut l, g.pos, std.f32.max(g.range, 0.01))
     push4(mut l, g.color, if g.spot { 1.0 } else { 0.0 })
-    push4(mut l, g.dir.normalize_or_zero(), g.angle.cos())
+    let (dir, cone) = if g.spot { (g.dir.normalize_or_zero(), g.angle.cos()) } else { pack_room(g) }
+    push4(mut l, dir, cone)
 }
 fn Frame.send_look(f: Frame, proj: math.Mat4, back: math.Mat4, dt: f32) needs { rhi.Host } {
     let p = f.post
@@ -461,13 +588,13 @@ fn Frame.send_look(f: Frame, proj: math.Mat4, back: math.Mat4, dt: f32) needs { 
     push4(mut u, math.Vec3.new((t + g * 0.5).exp2(), (-g).exp2(), (g * 0.5 - t).exp2()), p.saturation)
     push4(mut u, p.lift, p.contrast)
     push4(mut u, p.gamma, p.sharpen.clamp(0.0, 1.0))
-    push4(mut u, p.gain, 0.0)
-    for v in [p.aperture, std.f32.max(p.focus, 0.05), 1.0 / proj.x_axis.x, 1.0 / proj.y_axis.y, p.ao_radius, f.env.exposure, if f.index == 0 { 1.0 } else { 0.0 }, f.camera.near] { u.push(v) }
+    push4(mut u, p.gain, p.lens)
+    for v in [p.aperture, std.f32.max(p.focus, 0.05), 1.0 / proj.x_axis.x, 1.0 / proj.y_axis.y, p.ao_radius, f.env.exposure, if f.index == 0 { 1.0 } else { std.f32.fract(f.turn) * 0.4 }, f.camera.near] { u.push(v) }
     push_mat(mut u, back)
     rhi.write_f32(f.chain.uni, 0, u)
 }
 /// The shadow views to draw this frame: sun cascades, some of them only now and then, and views of the lamps that
-/// matter most. Pass each to `begin_shadow` and draw every caster. Lamp shadows start one frame after the first call.
+/// matter most, and with `Environment.roofs` a view from above. Pass each to `begin_shadow` and draw every caster. Lamp shadows start one frame after the first call.
 pub fn Frame.shadows(mut f: Frame) -> Vec<u32> {
     f.managed = true
     f.due.clone()
@@ -475,9 +602,9 @@ pub fn Frame.shadows(mut f: Frame) -> Vec<u32> {
 /// Starts a depth-only shadow pass for one cascade or lamp view. Shadow depth is standard (near 0, `Less`).
 pub fn Frame.begin_shadow(f: Frame, mut c: rhi.Cmd, view: u32) {
     let i = view.to_u64()
-    c.render([], .Some(rhi.Depth { view: f.shadow_views[i], clear: .Some(1.0f32) }), if view < 2 { TIMER_SHADOW + view } else { 0 })
+    c.render([], .Some(rhi.Depth { view: f.shadow_views[i], clear: .Some(1.0f32) }), if view == ROOF_VIEW { TIMER_ROOF } else { TIMER_SHADOW + view })
     c.group_at(0, f.cast_group, view * 256)
-    record_view(mut c, f.casts[i].vp, f.casts[i].eye, f.casts[i].least, view < CASCADES)
+    record_view(mut c, f.casts[i].vp, f.casts[i].eye, f.casts[i].least, if view < CASCADES || view == ROOF_VIEW { OF_SUN } else { OF_LAMP })
 }
 /// Starts the opaque pass with the sky already drawn and group 0 bound.
 pub fn Frame.begin_opaque(f: Frame, mut c: rhi.Cmd) {
@@ -492,7 +619,7 @@ pub fn Frame.begin_opaque(f: Frame, mut c: rhi.Cmd) {
     }
     f.watch(mut c)
 }
-fn Frame.watch(f: Frame, mut c: rhi.Cmd) { record_view(mut c, f.view_proj, f.camera.eye, (f.camera.fov * 0.5).tan() / f.h.to_f32(), false) }
+fn Frame.watch(f: Frame, mut c: rhi.Cmd) { record_view(mut c, f.view_proj, f.camera.eye, (f.camera.fov * 0.5).tan() / f.h.to_f32(), OF_CAMERA) }
 /// Starts the pass for water, glass and particles. `bones_scene_color` and `bones_scene_depth` hold the opaque
 /// scene. Depth is still tested; do not write it. Draws go to the single-sample `scene_color`'s multisampled twin.
 pub fn Frame.begin_late(f: Frame, mut c: rhi.Cmd) {
@@ -514,6 +641,16 @@ pub fn Frame.finish(f: Frame, mut c: rhi.Cmd) { f.chain.finish(mut c, f.post) }
 /// Group 0 for compute work that wants the frame data. Set it yourself inside a compute pass.
 pub fn Frame.group(f: Frame, late: bool) -> rhi.Group { if late { f.late } else { f.early } }
 
+test "the picture gets coarser when a frame takes too long, and finer when there is time" {
+    assert next_scale(1.0, 0.4, 1.0, 20.0, 12.0) == 0.9
+    assert next_scale(1.0, 0.4, 1.0, 12.2, 12.0) == 1.0
+    assert next_scale(0.4, 0.4, 1.0, 50.0, 12.0) == 0.4
+    // One step up from 0.8 costs a quarter more: only when that fits.
+    assert next_scale(0.7, 0.7, 1.0, 50.0, 12.0) == 0.7
+    assert next_scale(0.8, 0.4, 1.0, 8.0, 12.0) == 0.8 + 0.1
+    assert next_scale(0.8, 0.4, 1.0, 9.0, 12.0) == 0.8
+    assert next_scale(0.8, 0.4, 0.8, 1.0, 12.0) == 0.8
+}
 test "shader time stays exact for days" {
     let day: f64 = 86400.0 * 9.0
     let step = shader_seconds(day + 1.0 / 60.0) - shader_seconds(day)

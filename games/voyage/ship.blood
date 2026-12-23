@@ -1,0 +1,125 @@
+namespace voyage
+
+// Two ships on one hull: the cutter goes by sail with a small engine to help, the launch by engine alone. The hull is a
+// rigid body of `phys` with loose cargo on its deck; `vehicle.Boat` turns helm, wind and waves into its forces.
+// Ship space: origin at the centre of mass, bow towards -z, +x to starboard.
+
+pub const CUTTER: u32 = 0
+pub const LAUNCH: u32 = 1
+/// Beam, depth from keel to rail, length.
+pub const HULL: math.Vec3 = math.Vec3 { x: 3.8, y: 1.75, z: 12.0 }
+/// Centre of mass above the keel.
+pub const BALLAST: f32 = 0.50
+/// Planks above the centre of mass.
+pub const DECK: f32 = 0.72
+/// Rail above the planks: low enough for a crate to go over.
+pub const RAIL: f32 = 0.42
+pub const MAST_Z: f32 = -1.15
+/// Where the helmsman stands, feet on the planks.
+pub const HELM: math.Vec3 = math.Vec3 { x: 0.0, y: DECK, z: 4.35 }
+
+const GROUND: u32 = 1
+const SHIP: u32 = 2
+const CARGO: u32 = 4
+
+pub const CRATE: u32 = 0
+pub const OIL: u32 = 1
+/// Something worth fishing out of the sea.
+pub const CHEST: u32 = 2
+pub const CRATE_SIZE: math.Vec3 = math.Vec3 { x: 0.86, y: 0.86, z: 0.86 }
+pub const CHEST_SIZE: math.Vec3 = math.Vec3 { x: 0.8, y: 0.5, z: 0.5 }
+pub const BARREL_R: f32 = 0.33
+pub const BARREL_H: f32 = 0.96
+
+/// Places on deck for cargo: six crates, two barrels, then whatever is fished out.
+pub const SLOTS: [math.Vec3; 11] = [
+    math.Vec3 { x: -0.5, y: DECK, z: -3.35 }, math.Vec3 { x: 0.5, y: DECK, z: -3.35 }, math.Vec3 { x: -0.52, y: DECK, z: -2.35 }
+    math.Vec3 { x: 0.52, y: DECK, z: -2.35 }, math.Vec3 { x: -0.72, y: DECK, z: -0.2 }, math.Vec3 { x: 0.72, y: DECK, z: -0.2 }
+    math.Vec3 { x: -1.05, y: DECK, z: 0.85 }, math.Vec3 { x: 1.05, y: DECK, z: 0.85 }
+    math.Vec3 { x: -0.1, y: DECK, z: 0.95 }, math.Vec3 { x: -1.2, y: DECK, z: 2.2 }, math.Vec3 { x: 1.2, y: DECK, z: 2.2 }
+]
+
+pub fn ship_desc(vessel: u32) -> vehicle.BoatDesc {
+    let d = vehicle.BoatDesc {
+        name: "launch", mass: 15000.0, size: HULL, cg: BALLAST, deadrise: 0.30, across: 4, along: 9, power: 210000.0, prop_radius: 0.42, prop: v3(0.0, -0.62, 4.9)
+        outboard: false, wave: 0.030, windage: 5.0, lock: 0.62, steer_help: 0.35
+        rudder: vehicle.Foil { pos: v3(0.0, -0.55, 5.6), area: 0.85, flap: 1.0, up: math.Vec3.X, aspect: 1.5, stall: 0.5 }
+        keel: vehicle.Foil { pos: v3(0.0, -0.75, 0.3), area: 6.5, up: math.Vec3.X, aspect: 0.35, stall: 0.5, drag: 0.004 }
+    }
+    if vessel == CUTTER {
+        d.name = "cutter"
+        d.power = 130000.0
+        d.sail = .Some(vehicle.Sail { area: 165.0, pos: v3(0.0, 4.3, -0.1), aspect: 2.4, trim: 0.28 })
+    }
+    d
+}
+/// Half the beam at `z`, at the rail.
+pub fn half_beam(z: f32) -> f32 { HULL.x * 0.5 * vehicle.hull_width(std.f32.max(z / HULL.z + 0.5, 0.004)) }
+
+/// Shapes shared by everything that is added later.
+@derive(Copy) pub struct Shapes { crate_: u32, barrel: u32, chest: u32 }
+/// The hull up to the planks, rails round it and the deckhouse, with the weight where `vehicle` wants it.
+fn ship_shape(mut w: phys.World, vessel: u32) -> u32 {
+    let points: Vec<math.Vec3> = []
+    for t in [0.01f32, 0.1, 0.25, 0.45, 0.7, 1.0] {
+        let (z, half) = ((t - 0.5) * HULL.z, HULL.x * 0.5 * vehicle.hull_width(t))
+        let keel = vehicle.hull_rise(t) * HULL.y - BALLAST
+        for s in [-1.0f32, 1.0f32] {
+            points.push(v3(s * half * 0.12, std.f32.min(keel, DECK - 0.1), z))
+            points.push(v3(s * half * 0.9, std.f32.min(keel + 0.34, DECK - 0.05), z))
+            points.push(v3(s * half, DECK, z))
+        }
+    }
+    let parts: Vec<phys.Part> = []
+    if w.hull(points) is .Some(h) { parts.push(phys.Part { shape: h }) }
+    // Rails follow the beam in straight pieces.
+    let cuts = [-5.9f32, -5.0, -3.8, -2.2, 0.0, 3.0, 6.0]
+    for i in 1..cuts.len() {
+        let (z0, z1) = (cuts[i - 1], cuts[i])
+        let (x0, x1) = (half_beam(z0), half_beam(z1))
+        let long = (z1 - z0).hypot(x1 - x0)
+        let b = w.box(v3(0.14, RAIL + 0.2, long + 0.1))
+        for s in [-1.0f32, 1.0f32] {
+            parts.push(phys.Part { shape: b, pos: v3(s * ((x0 + x1) * 0.5 - 0.05), DECK + RAIL * 0.5 - 0.1, (z0 + z1) * 0.5), rot: math.Quat.from_rotation_y(s * (x1 - x0).atan2(z1 - z0)) })
+        }
+    }
+    let stern = w.box(v3(half_beam(6.0) * 2.0, RAIL + 0.2, 0.14))
+    parts.push(phys.Part { shape: stern, pos: v3(0.0, DECK + RAIL * 0.5 - 0.1, 5.95) })
+    let house = w.box(v3(1.7, 1.1, 1.35))
+    parts.push(phys.Part { shape: house, pos: v3(0.0, DECK + 0.55, 2.75) })
+    if vessel == CUTTER {
+        let mast = w.cylinder(0.14, 5.0)
+        parts.push(phys.Part { shape: mast, pos: v3(0.0, DECK + 2.5, MAST_Z) })
+    }
+    let all = w.compound(parts)
+    w.balanced(all, math.Vec3.ZERO)
+}
+/// Land, rocks and piers: everything that never moves.
+fn add_land(mut w: phys.World, i: Isles) {
+    let ground = w.heights(i.map.heights)
+    let _ = w.add(phys.BodyDesc { shape: ground, kind: .Static, layer: GROUND, friction: 0.05 })
+    for r in i.rocks {
+        let m = w.mesh(r.collider, [])
+        let _ = w.add(phys.BodyDesc { shape: m, kind: .Static, pos: r.at, layer: GROUND })
+    }
+    let head = w.box(v3(HEAD, 5.0, PIER_WIDE))
+    for d in i.docks {
+        let turn = math.Quat.from_rotation_y(-(d.side.z.atan2(d.side.x)))
+        let _ = w.add(phys.BodyDesc { shape: head, kind: .Static, pos: v3(d.tip.x, PIER - 2.5, d.tip.z), rot: turn, layer: GROUND, friction: 0.12 })
+        let long = far(d.root, d.tip)
+        let walk = w.box(v3(PIER_WIDE * 0.8, 5.0, long))
+        let mid = d.root.add(d.tip).scale(0.5)
+        let _ = w.add(phys.BodyDesc { shape: walk, kind: .Static, pos: v3(mid.x, PIER - 2.5, mid.z), rot: turn, layer: GROUND, friction: 0.12 })
+    }
+}
+fn shapes(mut w: phys.World) -> Shapes { Shapes { crate_: w.box(CRATE_SIZE), barrel: w.cylinder(BARREL_R, BARREL_H), chest: w.box(CHEST_SIZE) } }
+/// A piece of cargo as a body.
+fn add_load(mut w: phys.World, s: Shapes, kind: u32, pos: math.Vec3, rot: math.Quat, vel: math.Vec3) -> u32 {
+    w.add(phys.BodyDesc {
+        shape: if kind == CRATE { s.crate_ } else if kind == OIL { s.barrel } else { s.chest }
+        pos, rot, vel, mass: load_mass(kind), friction: 0.62, restitution: 0.05, layer: CARGO, rolling: 0.05, damping: 0.02, user: kind + 1, can_sleep: false
+    })
+}
+fn load_mass(kind: u32) -> f32 { if kind == CRATE { 230.0 } else if kind == OIL { 180.0 } else { 70.0 } }
+/// What keeps a piece of cargo afloat.
+fn load_hull(kind: u32) -> water.Hull { if kind == CRATE { water.Hull.block(CRATE_SIZE, 2, 2, 2) } else if kind == OIL { water.Hull.block(v3(0.58, BARREL_H, 0.58), 2, 2, 2) } else { water.Hull.block(CHEST_SIZE, 2, 1, 2) } }

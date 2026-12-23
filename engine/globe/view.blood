@@ -1,0 +1,397 @@
+namespace globe
+
+/// Quality and look, fixed at start.
+@derive(Copy) pub struct ViewDesc {
+    /// A tile splits once it is nearer than this many of its own widths. 2.5 fast .. 5 sharp.
+    pub detail: f32 = 3.2
+    /// Deepest level of tiles: 14 has a sample every 10 m, 16 every 2.4 m.
+    pub deepest: u32 = 14
+    /// Tiles kept in memory, 300..3600. 900 take 57 MB on the GPU.
+    pub tiles: u32 = 900
+    /// Tiles made in a frame at most. Each takes about 2 ms of one core; native games spread them over threads.
+    pub budget: u32 = 4
+    /// Sunlight above the air, as `sky.SkyDesc.sun_light`.
+    pub sun_light: math.Vec3 = math.Vec3 { x: 7.6, y: 7.2, z: 6.9 }
+    /// How bright nights are, cities and moonlit ground alike: 1 by eye from the air, 4..8 like a picture taken from space.
+    pub lights: f32 = 1.0
+    /// How much of the air's blue light is left between space and the ground straight below, 0..1. 1 is what a camera sees.
+    pub veil: f32 = 0.6
+    /// Metres from the eye where the engine's own lights and shadows begin to give way to the light of the whole planet.
+    pub near: f32 = 2500.0
+}
+/// Level ground left out of the globe because a city, a terrain or a building covers it. In world coordinates.
+@derive(Copy) pub struct Hole { pub at: math.Vec3, pub along: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: -1.0 }, pub length: f32, pub width: f32 }
+
+const EMPTY: u32 = 0xFFFFFFFFu32
+struct Node {
+    id: TileId
+    middle: Vec3d
+    up: Vec3d
+    low: f32
+    high: f32
+    radius: f32
+    /// The mesh's own points relative to `middle`: its children fold back onto them.
+    mesh: Vec<math.Vec3>
+    parent: u32
+    /// Its cell of the pictures' atlas is not empty.
+    dyed: bool = false
+    kids: u32 = EMPTY
+    /// When it was first drawn, and the last frame that needed it.
+    born: f64 = -1.0
+    used: u32 = 0
+}
+fn Node.blank() -> Node { Node { id: TileId { face: 0, level: 0, x: 0, y: 0 }, middle: Vec3d.new(0.0, 0.0, 0.0), up: Vec3d.new(0.0, 0.0, 0.0), low: 0.0, high: 0.0, radius: 0.0, mesh: [], parent: EMPTY } }
+/// Draws a planet. Slots come in fours, one for each child, so a tile splits all at once or not at all.
+pub struct View {
+    pub desc: ViewDesc
+    pub holes: Vec<Hole> = []
+    nodes: Vec<Node>
+    /// Cells along an edge of the atlases.
+    across: u32
+    /// Fours of slots not in use.
+    free: Vec<u32>
+    /// Slots to draw, and tiles that would like children, with how badly.
+    draw: Vec<u32> = []
+    wish: Vec<Wish> = []
+    frame: u32 = 0
+    uni: rhi.Buffer
+    data: rhi.Buffer
+    verts: rhi.Buffer
+    index: rhi.Buffer
+    count: u32
+    form: rhi.Texture
+    skin: rhi.Texture
+    group: rhi.Group
+    pipe: rhi.Pipeline
+    /// For the tiles of `draw` that touch a hole, as `torn` tells.
+    cut: rhi.Pipeline
+    torn: Vec<bool> = []
+    clouds: Clouds
+    stats: Stats = Stats {}
+}
+@derive(Copy) struct Wish { slot: u32, need: f32 }
+/// What the last frame did.
+@derive(Copy) pub struct Stats { pub drawn: u32 = 0, pub made: u32 = 0, pub waiting: u32 = 0, pub deepest: u32 = 0, pub ms: f32 = 0.0 }
+/// The light and the moment to draw with.
+@derive(Copy) pub struct Look {
+    /// Seconds: tiles fade in and clouds drift by it.
+    pub time: f64
+    /// Towards the sun in the world, even at night: `sky.Heavens.sun`.
+    pub sun: math.Vec3
+    /// As `sky.Weather.haze`.
+    pub haze: f32 = 1.0
+}
+const TILE_WORDS: u64 = 56
+const MAX_DRAWN: u64 = 1024
+
+/// `trans` and `multi` are the air's tables, from `sky.Sky.tables`.
+pub fn View.new(f: gfx.Frame, p: Planet, d: ViewDesc, trans: rhi.Texture, multi: rhi.Texture) -> View needs { rhi.Host, std.tasks.Tasks } {
+    let across = std.f32.ceil((d.tiles.to_f32() + 8.0).sqrt()).to_u32()
+    let slots = across * across / 4 * 4
+    let size = across * PIXELS.to_u32()
+    let keep = rhi.TEX_BIND | rhi.TEX_COPY_DST
+    let form = rhi.texture(rhi.TextureDesc { w: size, h: size, format: rhi.Format.RGBA16F, usage: keep })
+    let skin = rhi.texture(rhi.TextureDesc { w: size, h: size, layers: 2, format: rhi.Format.RGBA8, usage: keep })
+    let uni = rhi.buffer(400, rhi.BUF_UNIFORM | rhi.BUF_COPY_DST)
+    let data = rhi.buffer(MAX_DRAWN * TILE_WORDS * 4, rhi.BUF_STORAGE | rhi.BUF_COPY_DST)
+    let grain = rhi.texture(rhi.TextureDesc { w: GRAIN, h: GRAIN, layers: GRAIN, d3: true, format: rhi.Format.RGBA8, usage: keep })
+    rhi.write_texture(grain, rhi.Region { w: GRAIN, h: GRAIN, d: GRAIN }, GRAIN * 4, make_grain())
+    let clouds = Clouds.new(p.desc)
+    let vf = rhi.VERTEX | rhi.FRAGMENT
+    let shared: Vec<rhi.Slot> = [rhi.Slot.uniform(0, vf), rhi.Slot.texture(1, vf, .D2), rhi.Slot.texture(2, vf, .D2), rhi.Slot.texture(3, rhi.FRAGMENT, .Cube), rhi.Slot.texture(4, rhi.FRAGMENT, .D3), rhi.Slot.sampler(5, rhi.FRAGMENT)]
+    let binds: Vec<rhi.Bind> = [rhi.Bind.buffer(0, uni), rhi.Bind.texture(1, trans), rhi.Bind.texture(2, multi), rhi.Bind.view(3, clouds.cube), rhi.Bind.view(4, rhi.view(grain, rhi.ViewDesc { dim: .D3 })), rhi.Bind.sampler(5, rhi.sampler(rhi.SamplerDesc { wrap: .Repeat }))]
+    clouds.pipes(f, shared, binds)
+    // With the frame's 11 the fragment stage sees 16 textures, as many as browsers promise.
+    shared[2] = rhi.Slot.texture(2, rhi.VERTEX, .D2)
+    for s in [rhi.Slot.read(6, vf), rhi.Slot.texture(7, rhi.FRAGMENT, .D2), rhi.Slot.texture(8, rhi.FRAGMENT, .D2Array)] { shared.push(s) }
+    for b in [rhi.Bind.buffer(6, data), rhi.Bind.texture(7, form), rhi.Bind.view(8, rhi.view(skin, rhi.ViewDesc { dim: .D2Array }))] { binds.push(b) }
+    let layout = rhi.layout(shared)
+    let made: Vec<rhi.Pipeline> = []
+    for cut in ["", HOLES] {
+        let s = rhi.shader("${gfx.PRELUDE}${COMMON}${TILE.replace("CUT;", cut)}")
+        made.push(rhi.pipeline(rhi.PipelineDesc { vs: s, fs: s, layouts: [f.layout, layout], cull: .None, depth_format: gfx.DEPTH, samples: gfx.SAMPLES, targets: [rhi.Target { format: gfx.HDR }], buffers: [rhi.VertexBuffer { stride: 24, attrs: [rhi.Attr { format: rhi.VF_F32X3, offset: 0, location: 0 }, rhi.Attr { format: rhi.VF_F32X3, offset: 12, location: 1 }] }] }))
+    }
+    let idx = tile_index()
+    let v = View {
+        desc: d, nodes: [Node.blank() for _ in 0..slots], across, free: [slots - 4 - i * 4 for i in 0..slots / 4 - 2], uni, data
+        verts: rhi.buffer(slots.to_u64() * SKIRT * 24, rhi.BUF_VERTEX | rhi.BUF_COPY_DST)
+        index: rhi.buffer_u32(idx, rhi.BUF_INDEX), count: idx.len().to_u32(), form, skin, group: rhi.group(layout, binds)
+        pipe: made[0], cut: made[1]
+        clouds
+    }
+    // The six sides of the cube are always there, in the first two fours.
+    let first: Vec<Skin> = [Skin.blank(TileId { face: i, level: 0, x: 0, y: 0 }) for i in 0..6u32]
+    p.fill(mut first)
+    for i in 0..6u32 { v.place(first[i.to_u64()], i, EMPTY) }
+    v
+}
+/// Works tiles out, side by side where there are threads.
+fn Planet.fill(p: Planet, mut s: Vec<Skin>) needs { std.tasks.Tasks } { par.chunks(mut s, 1) { _, mut c => c[0] = p.skin(c[0].id) } }
+/// The mesh: 32 by 32 cells whose diagonals meet the parent's, and a skirt that hides the seams of neighbours still loading.
+fn tile_index() -> Vec<u32> {
+    let out: Vec<u32> = []
+    for j in 0..32u32 { for i in 0..32u32 {
+        let a = j * 33 + i
+        let list = if (i + j) % 2 == 0 { [a, a + 1, a + 34, a, a + 34, a + 33] } else { [a, a + 1, a + 33, a + 1, a + 34, a + 33] }
+        for k in list { out.push(k) }
+    } }
+    for e in 0..4u32 { for i in 0..32u32 {
+        let (a, b) = (rim(e, i), rim(e, i + 1))
+        let s = 1089 + e * 33 + i
+        for k in [a, b, s, b, s + 1, s] { out.push(k) }
+    } }
+    out
+}
+/// Point `i` along edge `e`: the first row, the last, the first column, the last.
+fn rim(e: u32, i: u32) -> u32 { match e { 0 => i, 1 => 32 * 33 + i, 2 => i * 33, _ => i * 33 + 32 } }
+
+/// A point of the mesh, which has every second sample: the mean around it, or sharp crests would turn into rows of teeth.
+/// Neighbour tiles find the same mean, because each knows one sample of the other.
+fn Skin.corner(s: Skin, i: u64) -> math.Vec3 {
+    let p = s.points
+    let side = p[i - 1].add(p[i + 1]).add(p[i - PIXELS]).add(p[i + PIXELS])
+    let far = p[i - PIXELS - 1].add(p[i - PIXELS + 1]).add(p[i + PIXELS - 1]).add(p[i + PIXELS + 1])
+    p[i].scale(0.25).add(side.scale(0.125)).add(far.scale(0.0625))
+}
+/// Puts a finished tile into a slot.
+fn View.place(mut v: View, s: Skin, slot: u32, parent: u32) needs { rhi.Host } {
+    let mesh: Vec<math.Vec3> = [s.corner(((i / POINTS) * 2 + 1) * PIXELS + (i % POINTS) * 2 + 1) for i in 0..POINTS * POINTS]
+    // Where each point goes as the parent takes over: onto the parent's mesh, whose cells are twice as wide.
+    let next = mesh.clone()
+    let up = s.id.up(0.5, 0.5)
+    if parent != EMPTY {
+        let q = parent.to_u64()
+        let shift = v.nodes[q].middle.sub(s.middle).small()
+        let (ox, oy) = ((s.id.x & 1).to_u64() * 16, (s.id.y & 1).to_u64() * 16)
+        for i in 0..POINTS * POINTS {
+            let (x, y) = (i % POINTS, i / POINTS)
+            let (px, py) = (ox + x / 2, oy + y / 2)
+            next[i] = v.nodes[q].on_mesh(px, py, x % 2, y % 2).add(shift)
+        }
+    }
+    let drop = up.small().scale(-(width_of(Shape.BALL, s.id.level) * 0.02).to_f32() - 2.0)
+    let w: Vec<f32> = Vec.with_capacity(SKIRT * 6)
+    for i in 0..POINTS * POINTS { for q in [mesh[i], next[i]] { for c in [q.x, q.y, q.z] { w.push(c) } } }
+    for e in 0..4u32 { for i in 0..33u32 {
+        let k = rim(e, i).to_u64()
+        for q in [mesh[k].add(drop), next[k].add(drop)] { for c in [q.x, q.y, q.z] { w.push(c) } }
+    } }
+    rhi.write_f32(v.verts, slot.to_u64() * SKIRT * 24, w)
+    v.send(s, slot)
+    v.nodes[slot.to_u64()] = Node { id: s.id, middle: s.middle, up, low: s.low, high: s.high, radius: s.radius, mesh, parent, dyed: s.paint.len() > 0, used: v.frame }
+}
+/// A point of the parent's mesh for a child: on a corner, halfway along an edge, or on the diagonal that crosses the cell.
+fn Node.on_mesh(n: Node, x: u64, y: u64, hx: u64, hy: u64) -> math.Vec3 {
+    let at = y * POINTS + x
+    if hx == 0 && hy == 0 { return n.mesh[at] }
+    if hy == 0 { return n.mesh[at].lerp(n.mesh[at + 1], 0.5) }
+    if hx == 0 { return n.mesh[at].lerp(n.mesh[at + POINTS], 0.5) }
+    if (x + y) % 2 == 0 { n.mesh[at].lerp(n.mesh[at + POINTS + 1], 0.5) } else { n.mesh[at + 1].lerp(n.mesh[at + POINTS], 0.5) }
+}
+/// Writes a tile's samples into its cell of the three atlases.
+fn View.send(v: View, s: Skin, slot: u32) needs { rhi.Host } {
+    let n = PIXELS * PIXELS
+    let form: Vec<u8> = Vec.filled(n * 8, 0u8)
+    let kind: Vec<u8> = Vec.filled(n * 4, 0u8)
+    let up = s.id.up(0.5, 0.5).small()
+    for i in 0..n {
+        let (x, y) = (i % PIXELS, i / PIXELS)
+        let (x0, x1, y0, y1) = (if x > 0 { i - 1 } else { i }, if x + 1 < PIXELS { i + 1 } else { i }, if y > 0 { i - PIXELS } else { i }, if y + 1 < PIXELS { i + PIXELS } else { i })
+        let c = s.points[x1].sub(s.points[x0]).cross(s.points[y1].sub(s.points[y0])).normalize_or_zero()
+        let q = if c.dot(up) < 0.0 { c.scale(-1.0) } else { c }
+        let g = s.ground[i]
+        for (k, f) in [(0u64, q.x), (1u64, q.y), (2u64, q.z), (3u64, g.height)] {
+            let b = std.f16.to_bits(f.to_f16())
+            form[i * 8 + k * 2] = (b & 255).to_u8()
+            form[i * 8 + k * 2 + 1] = (b >> 8).to_u8()
+        }
+        for (k, f) in [(0u64, (g.warm + 50.0) / 90.0), (1u64, g.wet), (2u64, g.rough), (3u64, g.lights)] { kind[i * 4 + k] = (f.clamp(0.0, 1.0) * 255.0 + 0.5).to_u8() }
+    }
+    let (side, a) = (PIXELS.to_u32(), v.across)
+    let r = rhi.Region { x: slot % a * side, y: slot / a * side, w: side, h: side }
+    rhi.write_texture(v.form, r, side * 8, form)
+    rhi.write_texture(v.skin, r, side * 4, kind)
+    let over = rhi.Region { z: 1, ..r }
+    if s.paint.len() > 0 { rhi.write_texture(v.skin, over, side * 4, s.paint) } else if v.nodes[slot.to_u64()].dyed { rhi.write_texture(v.skin, over, side * 4, Vec.filled(n * 4, 0u8)) }
+}
+
+/// What the tiles are chosen by.
+struct Eye { at: Vec3d, dir: Vec3d, far: f64, planes: Vec<math.Vec4>, frame: Local, reach: f32, deepest: u32 }
+/// Chooses the tiles for the camera of `f` and makes some of those that are missing. Call it after `Frame.begin`.
+pub fn View.update(mut v: View, mut p: Planet, o: Origin, f: gfx.Frame, look: Look) needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
+    let t0 = std.perf.now_ns()
+    v.frame += 1
+    let e = v.eye_of(o, f)
+    v.choose(e, look.time)
+    p.data.load()
+    let made = v.make(mut p, v.desc.budget)
+    v.stats = Stats { made, waiting: v.wish.len().to_u32(), ..v.stats }
+    v.send_frame(p, o, f, e, look)
+    v.stats.ms = (std.perf.now_ns() - t0).to_f32() / 1000000.0
+}
+/// Makes every tile the camera needs at once, for the first picture or after a jump. Up to a second natively, a few in a browser.
+pub fn View.settle(mut v: View, mut p: Planet, o: Origin, f: gfx.Frame, look: Look) needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
+    let e = v.eye_of(o, f)
+    // Files arrive in their own time; wait for them for ten seconds at most, and not at all in a browser.
+    let t0 = std.perf.now_ns()
+    for _ in 0..100000u32 {
+        v.frame += 1
+        v.choose(e, look.time - 100.0)
+        p.data.load()
+        let made = v.make(mut p, 64)
+        if made == 0 && (!p.data.busy() || std.os.target() is .Wasm || std.perf.now_ns() - t0 > 10000000000) { break }
+    }
+    v.choose(e, look.time - 100.0)
+}
+fn View.eye_of(v: View, o: Origin, f: gfx.Frame) -> Eye {
+    let at = o.frame.out(Vec3d.of(f.camera.eye))
+    let t = f.view_proj.transpose()
+    let planes: Vec<math.Vec4> = []
+    for q in [t.w_axis.add(t.x_axis), t.w_axis.sub(t.x_axis), t.w_axis.add(t.y_axis), t.w_axis.sub(t.y_axis), t.w_axis] { planes.push(q.scale(1.0 / std.f32.max(q.truncate().length(), 0.000001))) }
+    Eye { at, dir: at.unit(), far: at.length(), planes, frame: o.frame, reach: v.desc.detail, deepest: v.desc.deepest }
+}
+fn View.choose(mut v: View, e: Eye, now: f64) {
+    v.draw.clear()
+    v.wish.clear()
+    v.stats.deepest = 0
+    for i in 0..6u32 { v.visit(e, i, now) }
+    v.wish.sort_by { a, b => if a.need > b.need { .Less } else if a.need < b.need { .Greater } else if a.slot < b.slot { .Less } else { .Greater } }
+}
+fn View.visit(mut v: View, e: Eye, slot: u32, now: f64) {
+    let i = slot.to_u64()
+    v.nodes[i].used = v.frame
+    if !v.nodes[i].seen(e) { return }
+    let level = v.nodes[i].id.level
+    let away = v.nodes[i].away(e)
+    let next = width_of(Shape.BALL, level + 1).to_f32() * e.reach
+    let kids = v.nodes[i].kids
+    if away < next && level < e.deepest {
+        if kids != EMPTY {
+            for k in 0..4u32 { v.nodes[(kids + k).to_u64()].used = v.frame }
+            for k in 0..4u32 { v.visit(e, kids + k, now) }
+            return
+        }
+        v.wish.push(Wish { slot, need: next / std.f32.max(away, 1.0) + (20 - level).to_f32() * 1000.0 })
+    }
+    if v.nodes[i].born < 0.0 { v.nodes[i].born = now }
+    v.stats.deepest = std.num.max(v.stats.deepest, level)
+    if v.draw.len() < MAX_DRAWN { v.draw.push(slot) }
+}
+/// Metres from the eye to the nearest that the tile could be.
+fn Node.away(n: Node, e: Eye) -> f32 { std.f64.max(n.middle.add(n.up.scale(n.low.to_f64())).sub(e.at).length() - n.radius.to_f64(), 0.0).to_f32() }
+/// In front of the horizon and inside the picture.
+fn Node.seen(n: Node, e: Eye) -> bool {
+    let r = Shape.BALL.equator
+    let high = n.high.to_f64()
+    let limit = std.f64.acos(std.f64.min(r / std.f64.max(e.far, r + 0.5), 1.0)) + std.f64.acos(r / (r + high + 1.0)) + n.radius.to_f64() / r * 1.02
+    if std.f64.acos(n.up.dot(e.dir).clamp(-1.0, 1.0)) > limit { return false }
+    let c = e.frame.into(n.middle).small()
+    for q in e.planes { if q.x * c.x + q.y * c.y + q.z * c.z + q.w < -n.radius { return false } }
+    true
+}
+/// Makes the children of the tiles that need them most: fours of tiles, `budget` tiles at most. Returns how many.
+fn View.make(mut v: View, mut p: Planet, budget: u32) -> u32 needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
+    let jobs: Vec<Skin> = []
+    let homes: Vec<(u32, u32)> = []
+    for w in v.wish {
+        if jobs.len().to_u32() + 4 > std.num.max(budget, 4) { break }
+        // A tile waits for the files it is made from.
+        let id = v.nodes[w.slot.to_u64()].id
+        let ready = true
+        for i in 0..4u32 { if !p.data.ready(id.child(i), p.desc.shape) { ready = false } }
+        if !ready { continue }
+        let .Some(at) = room(mut v.nodes, mut v.free, v.frame) else { break }
+        homes.push((w.slot, at))
+        for i in 0..4u32 { jobs.push(Skin.blank(id.child(i))) }
+    }
+    p.fill(mut jobs)
+    for i in 0..jobs.len() {
+        let (parent, at) = homes[i / 4]
+        v.place(jobs[i], at + (i % 4).to_u32(), parent)
+        v.nodes[parent.to_u64()].kids = at
+    }
+    jobs.len().to_u32()
+}
+/// Four free slots, if need be those that were not needed for the longest time. They count as needed from now on, or the next to ask in this frame would get them too.
+fn room(mut nodes: Vec<Node>, mut free: Vec<u32>, frame: u32) -> Option<u32> {
+    let best = EMPTY
+    if free.len() > 0 { best = free.pop() ?? EMPTY } else {
+        let oldest = frame
+        let k: u32 = 8
+        while k.to_u64() + 3 < nodes.len() {
+            let (last, leaf): (u32, bool) = (0, true)
+            for i in 0..4u32 {
+                last = std.num.max(last, nodes[(k + i).to_u64()].used)
+                if nodes[(k + i).to_u64()].kids != EMPTY { leaf = false }
+            }
+            if leaf && last + 1 < oldest {
+                oldest = last
+                best = k
+            }
+            k += 4
+        }
+        if best == EMPTY { return .None }
+        let up = nodes[best.to_u64()].parent
+        if up != EMPTY { nodes[up.to_u64()].kids = EMPTY }
+    }
+    for i in 0..4u32 { nodes[(best + i).to_u64()].used = frame }
+    .Some(best)
+}
+fn View.send_frame(mut v: View, p: Planet, o: Origin, f: gfx.Frame, e: Eye, look: Look) needs { rhi.Host } {
+    let fr = o.frame
+    let h = o.shape.place(e.at).height
+    let up = fr.turn_in(e.dir).small()
+    let u: Vec<f32> = Vec.with_capacity(96)
+    for a in [Vec3d.new(1.0, 0.0, 0.0), Vec3d.new(0.0, 1.0, 0.0), Vec3d.new(0.0, 0.0, 1.0), Vec3d.new(0.0, 0.0, 0.0)] { put4(mut u, fr.turn_in(a).small(), 0.0) }
+    put4(mut u, up, h.to_f32())
+    put4(mut u, look.sun, look.haze)
+    put4(mut u, v.desc.sun_light, v.desc.lights * p.desc.people)
+    v.clouds.seen = v.clouds.shown(h) > 0.0
+    let (s, c) = std.f64.sin_cos(v.clouds.drift(look.time))
+    for x in [s.to_f32(), c.to_f32(), v.clouds.shown(h), v.clouds.height, v.desc.near, v.desc.near * 3.0, std.num.min(v.holes.len(), 8).to_f32(), v.desc.veil] { u.push(x) }
+    for i in 0..8u64 { if i < v.holes.len() {
+        let k = v.holes[i]
+        put4(mut u, k.at, k.length * 0.5)
+        put4(mut u, k.along, k.width * 0.5)
+    } else { for _ in 0..8u32 { u.push(0.0) } } }
+    rhi.write_f32(v.uni, 0, u)
+    let t: Vec<f32> = Vec.filled(v.draw.len() * TILE_WORDS, 0.0f32)
+    v.torn.clear()
+    for i in 0..v.draw.len() {
+        let n = v.draw[i].to_u64()
+        let (at, wide) = (fr.into(v.nodes[n].middle).small(), v.nodes[n].radius)
+        v.torn.push(v.holes.any({ h => h.at.distance(at) < wide + h.length.hypot(h.width) * 0.5 }))
+        let up = v.nodes[n].parent
+        let dyed = v.nodes[n].dyed || (up != EMPTY && v.nodes[up.to_u64()].dyed)
+        v.nodes[n].record(dyed, v.draw[i], v.desc.detail, fr, look.time, mut t[i * TILE_WORDS..(i + 1) * TILE_WORDS])
+    }
+    if t.len() > 0 { rhi.write_f32(v.data, 0, t) }
+    v.stats.drawn = v.draw.len().to_u32()
+}
+/// What the shader knows of a tile, 56 numbers.
+fn Node.record(n: Node, dyed: bool, slot: u32, detail: f32, fr: Local, time: f64, mut t: [f32]) {
+    let at = fr.into(n.middle).small()
+    let root = n.id.level == 0
+    let fade = if root { 0.0 } else { 1.0 - smooth(0.0, 0.7, (time - n.born).to_f32()) }
+    let wide = width_of(Shape.BALL, n.id.level)
+    let m = n.up.small()
+    let w = [at.x, at.y, at.z, fade, if root { 1.0e12f32 } else { wide.to_f32() * detail }, (wide / 64.0).to_f32(), n.id.level.to_f32(), if dyed { 1.0 } else { 0.0 }, slot.to_f32(), if root { slot.to_f32() } else { n.parent.to_f32() }, (n.id.x & 1).to_f32() * 0.5, (n.id.y & 1).to_f32() * 0.5, m.x, m.y, m.z, 0.0]
+    for k in 0..16u64 { t[k] = w[k] }
+    let band: f64 = 12.5
+    for b in 0..10u64 {
+        for (k, q) in [(0u64, n.middle.x), (1u64, n.middle.y), (2u64, n.middle.z)] { t[16 + b * 4 + k] = (q / band - (q / band).floor()).to_f32() }
+        band *= 4.0
+    }
+}
+fn put4(mut u: Vec<f32>, v: math.Vec3, w: f32) { for f in [v.x, v.y, v.z, w] { u.push(f) } }
+/// Draws the ground and the sea in the opaque pass: after buildings and terrain, which hide much of it, and before `sky.draw`.
+pub fn View.draw(v: View, mut c: rhi.Cmd) {
+    for cut in [false, true] {
+        c.pipeline(if cut { v.cut } else { v.pipe })
+        c.group(1, v.group)
+        c.vertices(0, v.verts, 0)
+        c.indices(v.index)
+        for i in 0..v.draw.len() { if v.torn[i] == cut { c.draw_indexed(v.count, 1, 0, (v.draw[i] * SKIRT.to_u32()).to_i32(), i.to_u32()) } }
+    }
+}
+pub fn View.stats(v: View) -> Stats { v.stats }

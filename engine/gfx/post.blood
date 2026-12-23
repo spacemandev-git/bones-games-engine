@@ -35,13 +35,19 @@ namespace gfx
     /// Depth of field: lens opening in metres, 0 off, 0.02..0.2 visible; and the distance in focus.
     pub aperture: f32 = 0.0
     pub focus: f32 = 5.0
+    /// Depth of field with clean edges, for film and close views: the lens opening in metres, which is the focal length
+    /// over the f-number, 0 off. A 50 mm lens at f/2 is 0.025. Uses `focus`, and `aperture` no longer counts.
+    pub lens: f32 = 0.0
+    /// First of four GPU timer slots for its passes: half size, gather, fill, blend. 0 leaves them untimed.
+    pub lens_timer: u32 = 0
     /// Camera motion blur: share of the frame the shutter stays open, 0 off, 0.5 film.
     pub motion_blur: f32 = 0.0
     /// Smooths edges that multisampling misses: alpha cut-outs, highlights, shader detail.
     pub fxaa: bool = true
     /// 0..1
     pub sharpen: f32 = 0.35
-    /// Render size as a share of the screen, 0.4..1. The picture is scaled up again at the end.
+    /// Render size as a share of the screen, 0.4..1. The picture is scaled up again at the end. Films may draw larger
+    /// than the screen, up to 2: textures, geometry and edges get finer and the picture is averaged down.
     pub scale: f32 = 1.0
     /// Above 0: `scale` becomes the upper limit and the renderer lowers it, in steps, to hold this many GPU
     /// milliseconds over the passes that `gfx` times. Needs GPU timers.
@@ -54,6 +60,7 @@ namespace gfx
 pub const Post.STILL: Post = Post { auto_exposure: 0.0, highlights: 1.0, shadows: 1.0, ao: 0.0 }
 
 /// GPU timer slots used by `gfx`: `rhi.timing(TIMER_LATE)`. Slots 4..23 are free for games and systems.
+/// `BONES_TIMES=1` prints all of them when a native game ends.
 pub const TIMER_OPAQUE: u32 = 1
 pub const TIMER_LATE: u32 = 2
 pub const TIMER_TONE: u32 = 3
@@ -64,8 +71,14 @@ pub const TIMER_RESOLVE: u32 = 27
 pub const TIMER_BLOOM: u32 = 28
 pub const TIMER_EXPOSURE: u32 = 29
 pub const TIMER_FINAL: u32 = 30
-/// The first sun cascade, and the second.
+/// The first of the four sun cascades: they take 31 to 34.
 pub const TIMER_SHADOW: u32 = 31
+/// The first lamp shadow view: they take 35 to 58, one per layer.
+pub const TIMER_LAMPS: u32 = 35
+/// The copy of the depth that late surfaces read, and the first of its blurred colours.
+pub const TIMER_COPY: u32 = 59
+/// The view from above for `Environment.roofs`.
+pub const TIMER_ROOF: u32 = 60
 
 const BLOOM_MIPS: u64 = 6
 const GRID_W: u32 = 32
@@ -117,7 +130,7 @@ fn view_of(p: vec2f) -> vec3f { let d = vec2f(textureDimensions(depth_map)); let
   let at = floor(i.p.xy) * 2.0 + 0.5; let p = view_of(at); let z = -p.z; if (z > 300.0) { return vec4f(1, z, 0, 0); }
   let r = view_of(at + vec2f(1, 0)); let l = view_of(at - vec2f(1, 0)); let u = view_of(at - vec2f(0, 1)); let d = view_of(at + vec2f(0, 1));
   let dx = select(p - l, r - p, abs(r.z - p.z) < abs(l.z - p.z)); let dy = select(p - d, u - p, abs(u.z - p.z) < abs(d.z - p.z)); let n = normalize(cross(dx, dy)); let v = normalize(-p);
-  let reach = min(look.ao.x / (z * look.lens.w * 2.0), 0.15) * look.size.y; let turn = noise(i.p.xy); let jitter = fract(noise(i.p.yx + 37.0) + 0.5); var open = 0.0;
+  let reach = min(look.ao.x / (z * look.lens.w * 2.0), 0.15) * look.size.y; let turn = fract(noise(i.p.xy) + look.ao.z * 2.5); let jitter = fract(noise(i.p.yx + 37.0) + 0.5 + look.ao.z * 4.045); var open = 0.0;
   for (var s = 0; s < 2; s++) {
     let a = (f32(s) + turn) * 1.5707963; let dir = vec3f(cos(a), sin(a), 0); let step = vec2f(dir.x, -dir.y); let across = normalize(cross(dir, v)); let flat_n = n - across * dot(n, across); let len = max(length(flat_n), 1e-4);
     let tangent = dir - v * dot(dir, v); let g = sign(dot(tangent, flat_n)) * acos(clamp(dot(flat_n, v) / len, -1.0, 1.0)); var h = vec2f(cos(g - 1.5707963), cos(g + 1.5707963));
@@ -184,7 +197,7 @@ fn enlarge(uv: vec2f) -> vec3f {
 @fragment fn finish(i: O) -> @location(0) vec4f {
   let same = all(look.size.xy == look.out.xy); let t = 1.0 / look.out.xy; var m: vec3f; var a: array<vec3f, 4>;
   if (same) { let p = vec2i(i.p.xy); m = load(p); a = array<vec3f, 4>(load(p + vec2i(1, 0)), load(p - vec2i(1, 0)), load(p + vec2i(0, 1)), load(p - vec2i(0, 1))); }
-  else { m = enlarge(i.uv); a = array<vec3f, 4>(px(i.uv + vec2f(t.x, 0)), px(i.uv - vec2f(t.x, 0)), px(i.uv + vec2f(0, t.y)), px(i.uv - vec2f(0, t.y))); }
+  else { if (look.size.x > look.out.x) { m = px(i.uv); } else { m = enlarge(i.uv); } a = array<vec3f, 4>(px(i.uv + vec2f(t.x, 0)), px(i.uv - vec2f(t.x, 0)), px(i.uv + vec2f(0, t.y)), px(i.uv - vec2f(0, t.y))); }
   // Contrast-adaptive: the negative lobe is limited by the headroom to black and white.
   let lo = min(m, min(min(a[0], a[1]), min(a[2], a[3]))); let hi = max(m, max(max(a[0], a[1]), max(a[2], a[3]))); let room = saturate(min(lo, 1.0 - hi) / max(hi, vec3f(1e-3))); let w = -sqrt(room) * look.gamma.w * 0.2;
   return vec4f(clamp((m + (a[0] + a[1] + a[2] + a[3]) * w) / (1.0 + 4.0 * w), vec3f(0), vec3f(1)), 1);
@@ -248,6 +261,7 @@ struct Chain {
     /// Built when first used.
     defocus: rhi.Pipeline = rhi.Pipeline {}
     streak: rhi.Pipeline = rhi.Pipeline {}
+    lens: Lens = Lens {}
     tone: rhi.Pipeline
     edges: rhi.Pipeline
     last: rhi.Pipeline
@@ -406,7 +420,7 @@ fn Chain.prepare(mut p: Chain, s: Post) needs { rhi.Host } {
 }
 /// Depth copy, and blurred mips of the opaque picture for rough glass.
 fn Chain.before_late(p: Chain, mut c: rhi.Cmd, depth: rhi.Texture) {
-    draw_to(mut c, depth.view(), false, p.depth, p.resolve_group, 0)
+    draw_to(mut c, depth.view(), false, p.depth, p.resolve_group, TIMER_COPY)
     for i in 1..p.haze.len() { draw_to(mut c, p.haze[i], false, p.shrink, p.haze_read[i - 1], 0) }
 }
 fn Chain.finish(p: Chain, mut c: rhi.Cmd, s: Post) {
@@ -420,7 +434,10 @@ fn Chain.finish(p: Chain, mut c: rhi.Cmd, s: Post) {
         p.effect(mut c, e, p.hdr[1 - at], p.read[at])
         at = 1 - at
     } }
-    if s.aperture > 0.0 && p.defocus.id != 0 {
+    if s.lens > 0.0 && p.lens.of == p.hdr[0].id {
+        p.focus(mut c, at, s.lens_timer)
+        at = 1 - at
+    } else if s.aperture > 0.0 && p.defocus.id != 0 {
         draw_to(mut c, p.hdr[1 - at].view(), false, p.defocus, p.read[at], 0)
         at = 1 - at
     }

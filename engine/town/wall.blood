@@ -16,6 +16,7 @@ pub fn Face.at(f: Face, u: f32, v: f32, d: f32) -> math.Vec3 { f.o.add(f.u.scale
 pub fn rect(u0: f32, v0: f32, u1: f32, v1: f32) -> Trap { Trap { v0, v1, l0: u0, r0: u1, l1: u0, r1: u1 } }
 fn Trap.l(t: Trap, v: f32) -> f32 { t.l0 + (t.l1 - t.l0) * (v - t.v0) / (t.v1 - t.v0) }
 fn Trap.r(t: Trap, v: f32) -> f32 { t.r0 + (t.r1 - t.r0) * (v - t.v0) / (t.v1 - t.v0) }
+fn Trap.cut(t: Trap, a: f32, b: f32) -> Trap { Trap { v0: a, v1: b, l0: t.l(a), r0: t.r(a), l1: t.l(b), r1: t.r(b) } }
 
 @derive(Copy, Eq) pub enum Arch { Square, Round, Pointed }
 /// An opening in a wall, in the wall's own (u, v) metres.
@@ -64,23 +65,64 @@ priv fn panels(t: Trap, gaps: Vec<Gap>) -> Vec<Trap> {
     out
 }
 
+/// How a wall of stones, bricks or boards repeats: the picture that plain walls carry shows `cols` by `rows` of them.
+@derive(Copy) struct Bond { len: f32, row: f32, out: f32, cols: u32, rows: u32 }
+priv fn bond(f: Finish) -> Bond {
+    match f {
+        .Rubble => Bond { len: 0.40, row: 0.25, out: 0.034, cols: 10, rows: 16 }
+        .Ashlar => Bond { len: 0.85, row: 0.42, out: 0.018, cols: 4, rows: 8 }
+        .Brick => Bond { len: 0.30, row: 0.115, out: 0.012, cols: 12, rows: 32 }
+        .Planks => Bond { len: 1.0, row: 0.19, out: 0.035, cols: 4, rows: 16 }
+        _ => Bond { len: 1.0, row: 0.27, out: 0.075, cols: 4, rows: 12 }
+    }
+}
+/// Where in the repeat a wall starts: columns and rows. Neighbouring houses differ.
+fn Bond.start(b: Bond, seed: u32) -> (u32, u32) { (hash(seed, 3, 1) % b.cols, hash(seed, 4, 1) % b.rows / 2 * 2) }
+
 /// Covers a piece of a face with a finish.
 pub fn Pen.paint(mut p: Pen, f: Face, t: Trap, c: Coat) {
     if t.v1 - t.v0 < 0.005 { return }
-    match c.finish {
-        .Plaster => p.plaster(f, t, c, 0.035)
-        .Adobe => p.plaster(f, t, c, 0.11)
-        .Rubble => p.stones(STONE, f, t, c, v3(0.40, 0.25, 0.034), 0.22)
-        .Ashlar => p.stones(STONE, f, t, c, v3(0.85, 0.42, 0.018), 0.09)
-        .Brick => p.stones(STONE, f, t, c, v3(0.30, 0.115, 0.012), 0.20)
-        .Planks => p.planks(f, t, c)
-        .Logs => p.logs(f, t, c)
+    let old = p.only(FULL)
+    if p.on != 0 {
+        match c.finish {
+            .Plaster => p.plaster(f, t, c, 0.035, 0.55)
+            .Adobe => p.plaster(f, t, c, 0.11, 0.55)
+            .Rubble => p.stones(STONE, f, t, c, bond(c.finish), 0.22)
+            .Ashlar => p.stones(STONE, f, t, c, bond(c.finish), 0.09)
+            .Brick => p.stones(STONE, f, t, c, bond(c.finish), 0.20)
+            .Planks => p.planks(f, t, c)
+            .Logs => p.logs(f, t, c)
+        }
+    }
+    p.on = old
+    if c.finish is .Plaster || c.finish is .Adobe {
+        for q in [(PLAIN, 1.1f32), (SHELL, 99.0f32)] {
+            p.on = old & q.0
+            if p.on != 0 { p.plaster(f, t, c, 0.0, q.1) }
+        }
+    } else {
+        p.on = old & (PLAIN | SHELL)
+        if p.on != 0 { p.clad(f, t, c) }
+    }
+    p.on = old
+}
+/// One face with the picture of a finish on it.
+fn Pen.clad(mut p: Pen, f: Face, t: Trap, c: Coat) {
+    let k = match c.finish { .Ashlar => ASHLAR, .Brick => BRICK, .Planks => PLANKS, .Logs => LOGS, _ => RUBBLE }
+    let b = bond(c.finish)
+    let (i, j) = b.start(c.seed)
+    let (du, dv) = (1.0 / (b.len * b.cols.to_f32()), 1.0 / (b.row * b.rows.to_f32()))
+    let parts: Vec<Trap> = if c.dirt > 0.0 && t.v0 < 0.8 && t.v1 > 1.0 { [t.cut(t.v0, 0.9), t.cut(0.9, t.v1)] } else { [t] }
+    for q in parts {
+        let (lo, hi) = (c.color.scale(grime(c, q.v0)), c.color.scale(grime(c, q.v1)))
+        let (u, v) = (i.to_f32() * b.len, j.to_f32() * b.row)
+        p.sheet(k, [f.at(q.l0, q.v0, 0.0), f.at(q.r0, q.v0, 0.0), f.at(q.r1, q.v1, 0.0), f.at(q.l1, q.v1, 0.0)], [f.n, f.n, f.n, f.n], [((q.l0 + u) * du, (q.v0 + v) * dv), ((q.r0 + u) * du, (q.v0 + v) * dv), ((q.r1 + u) * du, (q.v1 + v) * dv), ((q.l1 + u) * du, (q.v1 + v) * dv)], [lo, lo, hi, hi])
     }
 }
 priv fn grime(c: Coat, v: f32) -> f32 { 1.0 - c.dirt * (1.0 - (v / 0.9).clamp(0.0, 1.0)) }
-fn Pen.plaster(mut p: Pen, f: Face, t: Trap, c: Coat, rough: f32) {
-    let rows = ((t.v1 - t.v0) / 0.55).ceil().max(1.0).to_u32()
-    let cols = (((t.r0 - t.l0).max(t.r1 - t.l1)) / 0.55).ceil().max(1.0).to_u32()
+fn Pen.plaster(mut p: Pen, f: Face, t: Trap, c: Coat, rough: f32, step: f32) {
+    let rows = ((t.v1 - t.v0) / step).ceil().max(if c.dirt > 0.0 { 2.0 } else { 1.0 }).to_u32()
+    let cols = (((t.r0 - t.l0).max(t.r1 - t.l1)) / step).ceil().max(1.0).to_u32()
     let pts: Vec<math.Vec3> = []
     let nrm: Vec<math.Vec3> = []
     let col: Vec<math.Vec3> = []
@@ -103,45 +145,57 @@ fn Pen.plaster(mut p: Pen, f: Face, t: Trap, c: Coat, rough: f32) {
         }
     }
 }
-/// Courses of stones or bricks standing `size.z` proud of the mortar; `size.x` long and `size.y` high on average.
-fn Pen.stones(mut p: Pen, k: u32, f: Face, t: Trap, c: Coat, size: math.Vec3, wild: f32) {
+/// Courses of stones or bricks standing proud of the mortar.
+fn Pen.stones(mut p: Pen, k: u32, f: Face, t: Trap, c: Coat, b: Bond, wild: f32) {
     p.quad(k, f.at(t.l0, t.v0, 0.0), f.at(t.r0, t.v0, 0.0), f.at(t.r1, t.v1, 0.0), f.at(t.l1, t.v1, 0.0), c.joint)
-    let (len, row, out) = (size.x, size.y, size.z)
+    let (len, row) = (b.len, b.row)
     let rough = c.finish is .Rubble
     let gap: f32 = if rough { 0.014 } else { 0.007 }
+    let shake: f32 = if rough { row * 0.34 } else { 0.0 }
+    let (first, lift) = b.start(c.seed)
+    let turn = first.to_f32() * len
+    let wide = len * b.cols.to_f32()
     let j = (t.v0 / row).floor().to_i32() - 1
     while j.to_f32() * row < t.v1 {
-        let jj = (j + 1000).to_u32()
-        let shake: f32 = if rough { row * 0.34 } else { 0.0 }
-        let a = (j.to_f32() * row + shake * (rnd(jj, 1, c.seed) - 0.5)).max(t.v0)
-        let b = ((j + 1).to_f32() * row + shake * (rnd(jj + 1, 1, c.seed) - 0.5)).min(t.v1)
+        let jj = (j + 4096 + lift.to_i32()).to_u32() % b.rows
+        let v0 = (j.to_f32() * row + shake * (rnd(jj, 1, 0) - 0.5)).max(t.v0)
+        let v1 = ((j + 1).to_f32() * row + shake * (rnd((jj + 1) % b.rows, 1, 0) - 0.5)).min(t.v1)
         j += 1
-        if b - a < 0.035 { continue }
-        let (la, ra, lb, rb) = (t.l(a), t.r(a), t.l(b), t.r(b))
+        if v1 - v0 < 0.035 { continue }
+        let (la, ra, lb, rb) = (t.l(v0), t.r(v0), t.l(v1), t.r(v1))
+        // Rough stones differ in length; dressed ones and bricks run in a half bond. Either way a row repeats.
+        let cuts: Vec<f32> = []
+        let sum: f32 = 0.0
+        if rough {
+            while sum < b.cols.to_f32() - 0.5 {
+                cuts.push(0.5 + 1.05 * rnd(jj, cuts.len().to_u32() + 10, 0))
+                sum += cuts[cuts.len() - 1]
+            }
+        } else {
+            cuts = Vec.filled(b.cols.to_u64(), 1.0f32)
+            sum = b.cols.to_f32()
+        }
+        let from = (if rough { rnd(jj, 2, 0) * wide } else if jj % 2 == 0 { len * 0.5 } else { 0.0 }) - turn
+        let u = ((la.min(lb) - from) / wide).floor() * wide + from
         let end = ra.max(rb)
-        let base = la.min(lb)
-        // Rough stones differ in length; dressed ones and bricks run in a half bond.
-        let u = (base / len).floor() * len - len
         let i: u32 = 0
-        if rough { u = (base / 4.0).floor() * 4.0 - rnd(jj, 2, c.seed) * len } else if jj % 2 == 0 { u += len * 0.5 }
-        let block = (u.floor().to_i32() + 5000).to_u32()
         while u < end {
-            let w = if rough { len * (0.5 + 1.05 * rnd(jj, i + 10, c.seed ^ block)) } else { len }
+            let w = cuts[i.to_u64()] * wide / sum
             let (s0, s1) = (u, u + w)
             u += w
-            i += 1
+            let n = i
+            i = (i + 1) % cuts.len().to_u32()
             let (q0, q1, q2, q3) = (s0.max(la) + gap, s1.min(ra) - gap, s1.min(rb) - gap, s0.max(lb) + gap)
             if q1 - q0 < 0.03 && q2 - q3 < 0.03 { continue }
-            let (v0, v1) = (a + gap, b - gap)
-            let r = rnd(jj * 7 + i, block, c.seed + 3)
-            let d = out * (0.45 + 0.55 * rnd(jj * 5 + i, block, c.seed + 4))
-            let e = (d * 0.7).min((v1 - v0) * 0.3)
-            let tint = vary(c.color, wild, r, rnd(jj * 3 + i, block, 9)).scale(grime(c, (a + b) * 0.5))
+            let (y0, y1) = (v0 + gap, v1 - gap)
+            let x = hash(jj, n, 5)
+            let d = b.out * (0.45 + 0.55 * rnd(jj, n, 4))
+            let e = (d * 0.7).min((y1 - y0) * 0.3)
+            let tint = vary(c.color, wild, rnd(jj, n, 3), rnd(jj, n, 9)).scale(grime(c, (v0 + v1) * 0.5))
             // Rough stones have no true corners.
-            let j4: f32 = if rough { ((v1 - v0).min(q1 - q0).max(0.0) * 0.16).min(0.035) } else { 0.0 }
-            let x = hash(jj * 11 + i, block, c.seed + 5)
+            let j4: f32 = if rough { ((y1 - y0).min(q1 - q0).max(0.0) * 0.16).min(0.035) } else { 0.0 }
             let c4 = [(x & 255).to_f32() / 255.0 * j4, (x >> 8 & 255).to_f32() / 255.0 * j4, (x >> 16 & 255).to_f32() / 255.0 * j4, (x >> 24).to_f32() / 255.0 * j4]
-            p.stone(k, f, [(q0 + c4[0], v0 + c4[1]), ((q1 - c4[1]).max(q0), v0 + c4[2]), ((q2 - c4[2]).max(q3), v1 - c4[3]), (q3 + c4[3], v1 - c4[0])], d, e, tint)
+            p.stone(k, f, [(q0 + c4[0], y0 + c4[1]), ((q1 - c4[1]).max(q0), y0 + c4[2]), ((q2 - c4[2]).max(q3), y1 - c4[3]), (q3 + c4[3], y1 - c4[0])], d, e, tint)
         }
     }
 }
@@ -150,6 +204,7 @@ fn Pen.stone(mut p: Pen, k: u32, f: Face, q: [(f32, f32); 4], d: f32, e: f32, c:
     let a = [f.at(q[0].0, q[0].1, 0.0), f.at(q[1].0, q[1].1, 0.0), f.at(q[2].0, q[2].1, 0.0), f.at(q[3].0, q[3].1, 0.0)]
     let b = [f.at(q[0].0 + e, q[0].1 + e, d), f.at((q[1].0 - e).max(q[0].0 + e), q[1].1 + e, d), f.at((q[2].0 - e).max(q[3].0 + e), q[2].1 - e, d), f.at(q[3].0 + e, q[3].1 - e, d)]
     p.soft(k, b, [f.n, f.n, f.n, f.n], [c, c, c, c])
+    let old = p.only(FULL)
     let lo = c.scale(0.72)
     let side = [f.v.neg(), f.u, f.v, f.u.neg()]
     for i in 0..4u64 {
@@ -157,31 +212,36 @@ fn Pen.stone(mut p: Pen, k: u32, f: Face, q: [(f32, f32); 4], d: f32, e: f32, c:
         let n = side[i].add(f.n)
         p.soft(k, [a[i], a[j], b[j], b[i]], [n, n, n, n], [lo, lo, c, c])
     }
+    p.on = old
 }
 fn Pen.planks(mut p: Pen, f: Face, t: Trap, c: Coat) {
     p.quad(TIMBER, f.at(t.l0, t.v0, 0.0), f.at(t.r0, t.v0, 0.0), f.at(t.r1, t.v1, 0.0), f.at(t.l1, t.v1, 0.0), c.joint)
-    let row: f32 = 0.19
+    let g = bond(.Planks)
+    let row = g.row
+    let lift = g.start(c.seed).1
     let j = (t.v0 / row).floor().to_i32()
     while j.to_f32() * row < t.v1 {
         let a = (j.to_f32() * row).max(t.v0)
         let b = ((j + 1).to_f32() * row).min(t.v1)
-        let jj = (j + 1000).to_u32()
+        let jj = (j + 4096 + lift.to_i32()).to_u32() % g.rows
         j += 1
         if b - a < 0.02 { continue }
-        let tint = vary(c.color, 0.2, rnd(jj, 5, c.seed), rnd(jj, 6, c.seed)).scale(grime(c, a))
+        let tint = vary(c.color, 0.2, rnd(jj, 5, 0), rnd(jj, 6, 0)).scale(grime(c, a))
         p.quad(TIMBER, f.at(t.l(a), a, 0.035), f.at(t.r(a), a, 0.035), f.at(t.r(b), b, 0.012), f.at(t.l(b), b, 0.012), tint)
         p.quad(TIMBER, f.at(t.l(a), a, 0.0), f.at(t.r(a), a, 0.0), f.at(t.r(a), a, 0.035), f.at(t.l(a), a, 0.035), tint.scale(0.5))
     }
 }
 fn Pen.logs(mut p: Pen, f: Face, t: Trap, c: Coat) {
-    let row: f32 = 0.27
+    let g = bond(.Logs)
+    let row = g.row
+    let lift = g.start(c.seed).1
     let j = (t.v0 / row).floor().to_i32()
     while j.to_f32() * row < t.v1 {
         let (a0, b0) = (j.to_f32() * row, (j + 1).to_f32() * row)
-        let jj = (j + 1000).to_u32()
+        let jj = (j + 4096 + lift.to_i32()).to_u32() % g.rows
         j += 1
         if b0 <= t.v0 { continue }
-        let tint = vary(c.color, 0.16, rnd(jj, 5, c.seed), rnd(jj, 6, c.seed)).scale(grime(c, a0))
+        let tint = vary(c.color, 0.16, rnd(jj, 5, 0), rnd(jj, 6, 0)).scale(grime(c, a0))
         for s in 0..5u32 {
             let (x, y) = (s.to_f32() / 5.0, (s + 1).to_f32() / 5.0)
             let (a, b) = ((a0 + row * x).max(t.v0), (a0 + row * y).min(t.v1))
@@ -199,7 +259,13 @@ fn Pen.logs(mut p: Pen, f: Face, t: Trap, c: Coat) {
 pub fn Pen.batten(mut p: Pen, f: Face, a: (f32, f32), b: (f32, f32), w: f32, out: f32, c: math.Vec3) {
     let r = rnd(cell(a.0 * 13.0 + b.0 * 3.0), cell(a.1 * 11.0 + b.1 * 5.0), 77)
     let d = out * (0.8 + 0.3 * r)
-    p.beam(TIMBER, f.at(a.0, a.1, (d - 0.05) * 0.5), f.at(b.0, b.1, (d - 0.05) * 0.5), w * (0.92 + 0.16 * r), d + 0.05, f.n, vary(c, 0.18, r, 0.5))
+    let old = p.on
+    // Its back lies in the wall; from afar only its face shows.
+    for q in [(FULL, EVERY), (PLAIN, 3 + FRONT), (SHELL, FRONT)] {
+        p.on = old & q.0
+        if p.on != 0 { p.bar(TIMBER, f.at(a.0, a.1, (d - 0.05) * 0.5), f.at(b.0, b.1, (d - 0.05) * 0.5), (w * (0.92 + 0.16 * r), d + 0.05), f.n, vary(c, 0.18, r, 0.5), q.1) }
+    }
+    p.on = old
 }
 
 /// The curved head of an arched opening: the wall above the curve on both faces, its underside, and a ring of cut stones.

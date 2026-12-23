@@ -1,0 +1,193 @@
+namespace village
+
+// What hangs, stands and glows because of the story: posts, lanterns, garlands, props, wishes, the great lantern.
+
+/// A flame to be shown: where, how large, and how bright now.
+@derive(Copy) pub struct Flame { pub pos: math.Vec3, pub scale: f32 = 1.0, pub power: f32 = 1.0 }
+pub struct Things {
+    /// Lantern dark and lit, great lantern dark and lit, wish.
+    lantern: [u32; 2]
+    great: [u32; 2]
+    wish: u32
+    stake: u32
+    /// Model of each prop of the scene file and what fits it to its size.
+    props: Vec<(u32, math.Vec3)> = []
+    kinds: Vec<(str, u32, math.Vec3, f32)> = []
+    /// Which way each post faces.
+    turn: Vec<f32> = []
+    /// Garlands from post to post: cord with pennants, dark bulbs, lit bulbs.
+    cord: Vec<[u32; 3]> = []
+    pub flames: Vec<Flame> = []
+}
+fn size_of(m: geo.Model) -> (math.Vec3, f32) {
+    let (lo, hi) = (math.Vec3.splat(1.0e9), math.Vec3.splat(-1.0e9))
+    for q in m.meshes {
+        let b = q.bounds()
+        lo = lo.min(b.min)
+        hi = hi.max(b.max)
+    }
+    if hi.x < lo.x { (math.Vec3.ONE, 0.0) } else { (hi.sub(lo), lo.y) }
+}
+pub fn Things.new(mut b: gfx.Batch, k: Book, mut problems: Vec<str>) -> Things needs { rhi.Host, std.tasks.Tasks } {
+    let t = Things {
+        lantern: [b.add(shape("lantern", "lit=0", mut problems)), b.add(shape("lantern", "lit=1", mut problems))]
+        great: [b.add(shape("great lantern", "lit=0", mut problems)), b.add(shape("great lantern", "lit=1", mut problems))]
+        wish: b.add(shape("wish", "", mut problems)), stake: b.add(shape("stake", "", mut problems))
+    }
+    let post = b.add(shape("post", "", mut problems))
+    let at: Vec<math.Mat4> = []
+    for p in k.posts {
+        let yaw = heading(k.square.sub(p))
+        t.turn.push(yaw)
+        at.push(math.Mat4.from_rotation_translation(math.Quat.from_rotation_y(yaw), p))
+    }
+    let _ = b.place(post, at, [])
+    for i in 0..k.posts.len() {
+        let (p, q) = (k.posts[i].add(v3(0.0, 3.05, 0.0)), k.posts[(i + 1) % k.posts.len()].add(v3(0.0, 3.05, 0.0)))
+        let (line, bulbs) = garland(p, q, i.to_u32())
+        t.cord.push([b.add_mesh(line, geo.Material { albedo: math.Vec3.ONE, rough: 0.9, translucency: 0.4 }), b.add_mesh(bulbs, geo.Material { albedo: v3(0.55, 0.42, 0.26), rough: 0.5 }), b.add_mesh(bulbs, geo.Material { albedo: v3(0.9, 0.6, 0.3), rough: 0.5, emissive: v3(7.0, 3.6, 1.1) })])
+    }
+    t.furnish(mut b, k.props, mut problems)
+    t
+}
+/// Finds a model for every prop. Called again when the scene file changes.
+pub fn Things.furnish(mut t: Things, mut b: gfx.Batch, props: Vec<Prop>, mut problems: Vec<str>) needs { rhi.Host, std.tasks.Tasks } {
+    t.props.clear()
+    for q in props {
+        let k: u64 = 0
+        while k < t.kinds.len() && t.kinds[k].0 != q.kind { k += 1 }
+        if k == t.kinds.len() {
+            let m = shape(q.kind, "", mut problems)
+            let s = size_of(m)
+            t.kinds.push((q.kind.clone(), b.add(m), s.0, s.1))
+        }
+        let s = t.kinds[k].2
+        t.props.push((t.kinds[k].1, v3(q.size.x / s.x.max(0.05), q.size.y / s.y.max(0.02), q.size.z / s.z.max(0.05))))
+    }
+}
+/// A cord that sags between two points, with pennants and a row of small paper bulbs.
+fn garland(p: math.Vec3, q: math.Vec3, seed: u32) -> (geo.Mesh, geo.Mesh) {
+    let (cord, bulbs) = (geo.Mesh { name: "garland" }, geo.Mesh { name: "bulbs" })
+    let n: u32 = 28
+    let across = flat(q.sub(p)).normalize_or_zero()
+    let side = v3(-across.z, 0.0, across.x)
+    let last = p
+    for i in 0..=n {
+        let u = i.to_f32() / n.to_f32()
+        let at = sag(p, q, u)
+        if i > 0 { ribbon(mut cord, last, at, 0.012, side, hue(0x5a4630)) }
+        if i > 0 && i < n {
+            if i % 4 == 2 {
+                let b = geo.sphere(0.075, 10)
+                let from = bulbs.vertex_count().to_u32()
+                for k in 0..b.vertex_count() {
+                    let v = b.at(k)
+                    let _ = bulbs.add(v3(v.x, v.y * 1.25 - 0.13, v.z).add(at), b.normal_at(k), 0.0, 0.0)
+                }
+                for k in b.idx { bulbs.idx.push(k + from) }
+            } else {
+                let c = [hue(0xb03028), hue(0xe0a030), hue(0xe8dcc0), hue(0x2f6a6a)][((i + seed) % 4).to_u64()]
+                let (a, d, e) = (at.sub(across.scale(0.105)), at.add(across.scale(0.105)), at.add(v3(0.0, -0.27, 0.0)).add(side.scale(0.02)))
+                for f in [1.0f32, -1.0] {
+                    let v = cord.vertex_count().to_u32()
+                    for w in [a, d, e] {
+                        let _ = cord.add(w, side.scale(f), 0.0, 0.0)
+                        for x in [c.x, c.y, c.z, 1.0f32] { cord.color.push(x) }
+                    }
+                    if f > 0.0 { cord.tri(v, v + 2, v + 1) } else { cord.tri(v, v + 1, v + 2) }
+                }
+            }
+        }
+        last = at
+    }
+    (cord, bulbs)
+}
+fn sag(p: math.Vec3, q: math.Vec3, u: f32) -> math.Vec3 { p.lerp(q, u).sub(v3(0.0, 4.0 * u * (1.0 - u) * 0.55, 0.0)) }
+/// A four-sided cord between two points.
+fn ribbon(mut m: geo.Mesh, a: math.Vec3, b: math.Vec3, r: f32, side: math.Vec3, c: math.Vec3) {
+    for o in [side, math.Vec3.Y, side.scale(-1.0), v3(0.0, -1.0, 0.0)] {
+        let along = b.sub(a).normalize_or_zero()
+        let w = along.cross(o).scale(r)
+        let v = m.vertex_count().to_u32()
+        for p in [a.sub(w), a.add(w), b.add(w), b.sub(w)] {
+            let _ = m.add(p.add(o.scale(r)), o, 0.0, 0.0)
+            for x in [c.x, c.y, c.z, 1.0f32] { m.color.push(x) }
+        }
+        m.tri(v, v + 2, v + 1)
+        m.tri(v, v + 3, v + 2)
+    }
+}
+/// A flame's light wavers a little, each one in its own way.
+fn waver(time: f32, seed: f32) -> f32 { 1.0 + 0.07 * (time * 9.0 + seed * 5.1).sin() * (time * 5.3 + seed).sin() + 0.04 * (time * 17.0 + seed * 2.0).sin() }
+/// Where the lantern on post `k` hangs.
+pub fn Things.hook(t: Things, b: Book, k: u64) -> math.Vec3 { b.posts[k].add(math.Quat.from_rotation_y(t.turn[k]).mul_vec3(v3(0.0, 2.36, -0.57))) }
+
+const WARM: math.Vec3 = math.Vec3 { x: 14.0, y: 8.4, z: 3.9 }
+/// Pushes everything and gathers its lights. `sway` moves what hangs.
+pub fn Things.draw(mut t: Things, mut b: gfx.Batch, mut g: Bounce, s: Sim, k: Book, p: People, time: f32, mut lights: Vec<gfx.Light>) {
+    t.flames.clear()
+    for i in 0..k.props.len() {
+        let q = k.props[i]
+        let fit = t.props[i].1
+        if q.push { b.push(t.props[i].0, math.Mat4.from_rotation_translation(s.props[i].rot, s.props[i].pos).mul(math.Mat4.from_scale_rotation_translation(fit, math.Quat.IDENTITY, v3(0.0, -q.size.y * 0.5, 0.0)))) } else { b.push(t.props[i].0, math.Mat4.from_scale_rotation_translation(fit, math.Quat.from_rotation_y(q.yaw), q.pos)) }
+    }
+    for i in 0..6u64 {
+        let lit = s.hung[i] != NO
+        let grown = std.f32.smoothstep(0.0, 70.0, s.lit_for[i].to_f32())
+        let next = s.hung[(i + 1) % 6] != NO
+        b.push(t.cord[i][0], math.Mat4.IDENTITY)
+        let bright: u64 = if lit && next && s.lit_for[i] > 40 && s.lit_for[(i + 1) % 6] > 40 { 2 } else { 1 }
+        b.push(t.cord[i][bright], math.Mat4.IDENTITY)
+        if !lit { continue }
+        let hook = t.hook(k, i)
+        let swing = turned(0.05 * (time * 1.3 + i.to_f32()).sin(), t.turn[i], 0.06 * (time * 1.7 + i.to_f32() * 2.0).sin())
+        let at = math.Mat4.from_rotation_translation(swing, hook.add(v3(0.0, 0.56, 0.0))).mul(math.Mat4.from_translation(v3(0.0, -0.56, 0.0)))
+        b.push(t.lantern[1], at)
+        let heart = hook.add(v3(0.0, 0.19, 0.0))
+        t.flames.push(Flame { pos: heart, power: grown })
+        g.gi.push_lamp(g.lamp, math.Mat4.from_translation(heart))
+        lights.push(gfx.Light { pos: heart, range: 11.0, color: WARM.scale(1.25 * grown * waver(time, i.to_f32())) })
+    }
+    // The one in the river bobs, the one upstairs lies by the bed. Both are easier to find because they still glow.
+    if s.facts.get("got_river") == 0.0 {
+        let at = k.float.add(v3(0.0, 0.02 + 0.05 * (time * 1.6).sin(), 0.0))
+        b.push(t.lantern[1], math.Mat4.from_rotation_translation(turned(0.16 * (time * 1.1).sin(), time * 0.1, 0.35 + 0.1 * (time * 0.9).sin()), at))
+        lights.push(gfx.Light { pos: at.add(v3(0.0, 0.35, 0.0)), range: 7.0, color: WARM.scale(0.6 * waver(time, 7.0)), shadow: false })
+    }
+    if s.facts.get("got_maren") == 0.0 {
+        b.push(t.lantern[1], math.Mat4.from_rotation_translation(turned(0.0, 0.7, 1.35), k.upstairs.add(v3(0.1, 0.17, 0.0))))
+        lights.push(gfx.Light { pos: k.upstairs.add(v3(0.0, 0.3, 0.0)), range: 5.0, color: WARM.scale(0.45 * waver(time, 8.0)), shadow: false })
+    }
+    for i in 0..k.wishes.len() {
+        let w = k.wishes[i]
+        let yaw = heading(k.square.sub(w)) + 0.4
+        b.push(t.stake, math.Mat4.from_rotation_translation(math.Quat.from_rotation_y(yaw), w))
+        let read = (s.wishes >> i.to_u32()) & 1 == 1
+        let flap = if read { 0.0 } else { 0.22 * (time * 2.3 + i.to_f32()).sin().max(-0.3) }
+        b.push_tinted(t.wish, math.Mat4.from_rotation_translation(math.Quat.from_rotation_y(yaw), w.add(math.Quat.from_rotation_y(yaw).mul_vec3(v3(0.0, 1.23, -0.05)))).mul(math.Mat4.from_rotation_x(flap)).mul(math.Mat4.from_translation(v3(0.0, -0.1, 0.0))), math.Vec4.splat(if read { 0.75 } else { 1.0 }))
+    }
+    let burns = s.facts.get("lit") > 0.0
+    let since = if s.finale > 0 { s.finale.to_f32() / 60.0 } else { 100.0 }
+    let blaze = if burns { std.f32.smoothstep(0.4, 3.0, since) } else { 0.0 }
+    let on: u64 = if blaze > 0.0 { 1 } else { 0 }
+    b.push(t.great[on], math.Mat4.from_translation(k.great))
+    if blaze > 0.0 {
+        t.flames.push(Flame { pos: k.great.sub(v3(0.0, 0.2, 0.0)), scale: 2.6, power: blaze })
+        lights.push(gfx.Light { pos: k.great, range: 60.0, color: v3(100.0, 61.0, 30.0).scale(blaze * waver(time, 3.0)) })
+    }
+    if s.bears_light() {
+        let m = p.carried()
+        b.push(t.lantern[1], m)
+        let at = m.transform_point3(v3(0.0, 0.19, 0.0))
+        t.flames.push(Flame { pos: at, scale: 0.6 })
+        g.gi.push_lamp(g.lamp, math.Mat4.from_scale_rotation_translation(math.Vec3.splat(0.6), math.Quat.IDENTITY, at))
+        lights.push(gfx.Light { pos: at, range: 8.0, color: WARM.scale((if s.facts.get("has_flame") > 0.0 { 0.75f32 } else { 0.34 }) * waver(time, 1.0)) })
+    }
+    if s.bears_light() {
+        // What walls and clothes throw back of it: without this a stair is black wherever the body is in the way.
+        lights.push(gfx.Light { pos: s.pos.sub(ahead(s.yaw).scale(0.6)).add(v3(0.0, 1.7, 0.0)), range: 4.5, color: WARM.scale(if s.facts.get("has_flame") > 0.0 { 0.09f32 } else { 0.04 }), shadow: false })
+    }
+    // People throw back light in their own colour.
+    for f in s.folk { g.gi.push(g.figure, math.Mat4.from_rotation_translation(math.Quat.from_rotation_y(f.yaw), f.pos.add(v3(0.0, 0.8, 0.0)))) }
+    g.gi.push(g.figure, math.Mat4.from_rotation_translation(math.Quat.from_rotation_y(s.yaw), s.pos.add(v3(0.0, 0.8, 0.0))))
+}

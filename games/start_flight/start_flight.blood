@@ -1,0 +1,275 @@
+/// A flying game: through nine rings round an island, then down on the runway before the fuel is gone.
+/// `EASY` lets the stick ask for a bank and a climb and an autopilot do the rest; without it the stick moves the rudders.
+namespace start_flight
+
+const EASY: bool = true
+/// Bank in radians and climb in metres per second at full stick.
+const BANK: f32 = 0.95
+const CLIMB: f32 = 11.0
+/// Throttle without a finger on it, with the boost held, and with the brake held.
+const CRUISE: f32 = 0.62
+const BOOST: f32 = 1.0
+/// How hard the wheels brake, 0 to 1.
+const BRAKE: f32 = 0.6
+/// Seconds of fuel at full throttle.
+const FUEL: f32 = 150.0
+/// The hardest touch of the ground the aeroplane survives, metres per second.
+const HARD: f32 = 5.0
+/// Metres per second at which a landing is over.
+const STOPPED: f32 = 6.0
+/// Metres from the middle of the island at which one is lost.
+const AWAY: f32 = 2600.0
+const WIND: math.Vec3 = math.Vec3 { x: -2.5, y: 0.0, z: 1.0 }
+
+pub struct Game {
+    k: kit.Kit
+    land: kit.Country
+    plane: vehicle.Plane
+    body: vehicle.Body
+    was: vehicle.Body
+    /// Where each ring hangs, and which way it faces.
+    rings: Vec<(math.Vec3, math.Vec3)>
+    next: u64 = 0
+    fuel: f32 = 1.0
+    /// Radians the propeller has turned.
+    turn: f32 = 0.0
+    motor: mixer.Voice
+    air: mixer.Voice
+    plane_model: u32
+    prop: u32
+    wheels: Vec<u32> = []
+    field: u32
+    gold: u32
+    pale: u32
+    /// 1 lets the aeroplane fly itself: for tools, and to watch. Set PILOT=1.
+    pilot: f32 = 0.0
+    /// What tools see of rounds already over.
+    most: u64 = 0
+    result: str = "none"
+}
+
+pub fn init() -> Game needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
+    let k = kit.Kit.open(kit.KitDesc {
+        title: "Island Rings", tagline: "Nine rings, one landing", mouse_look: false, sun: 30.0, bearing: 215.0
+        camera: "chase distance 13 height 2.6 pitch -10", song: .Some(mixer.SongDesc { mood: .Playful, key: 5, seed: 12 })
+    })
+    k.bind("boost", "Full power", app.KEY_SPACE, kit.PAD_A)
+    k.bind("brake", "Slow down and brake", app.KEY_LSHIFT, kit.PAD_B)
+    k.ready()
+    k.shadows = 420.0
+    k.sound("ring", "confirm")
+    k.sound("touch", "slide")
+    k.sound("crash", "explosion")
+    k.sound("win", "powerup")
+    k.sound("lose", "error")
+    k.sound("air", "wind")
+    k.effect("sparkle", "burst of golden sparks")
+    k.effect("crash", "explosion")
+    let map = kit.land_from(LAND)
+    airfield(mut map)
+    let every: Vec<u32> = [geo.GRASS, geo.DIRT]
+    let land = kit.Country.new(mut k, move map, kit.CountryDesc {
+        plants: [foliage.spruce(), foliage.pine(), foliage.oak(), foliage.birch()], seed: 5, mirror: false, reach: 14000.0, sea: .Some(water.WaterDesc { weather: water.Weather.breeze(), mirror: false })
+        clearings: [foliage.Clearing { x: RUNWAY.x - 110.0, z: RUNWAY.z - 55.0, radius: 95.0 }]
+        paths: [foliage.Path { points: [(RUNWAY.x - 700.0, RUNWAY.z), (RUNWAY.x + 700.0, RUNWAY.z)], width: 110.0 }]
+        rules: [
+            foliage.Rule { species: [foliage.Share { species: 0, weight: 1.0 }, foliage.Share { species: 1, weight: 0.6 }], spacing: 8.0, grounds: every.clone(), height_min: 30.0, height_max: 260.0, slope_max: 0.75, patch: 160.0, bare: 0.3 }
+            foliage.Rule { species: [foliage.Share { species: 2, weight: 1.0 }, foliage.Share { species: 3, weight: 0.7 }], spacing: 10.0, grounds: every.clone(), height_min: 4.5, height_max: 60.0, patch: 90.0, bare: 0.5 }
+        ]
+    })
+    let plane = vehicle.Plane.new(vehicle.trainer_plane())
+    let motor = k.mix.play_motor(mixer.MotorDesc.propeller(), mixer.Play { looped: true, gain: 0.0, priority: 95.0 })
+    let air = k.mix.play(k.find_sound("air") ?? mixer.Sound {}, mixer.Play { looped: true, gain: 0.0, priority: 80.0, bus: mixer.AMBIENCE })
+    let wheels: Vec<u32> = [k.batch.add(vehicle.wheel_model(w.radius, w.width, 0)) for w in plane.desc.gear]
+    let g = Game {
+        plane_model: k.batch.add(vehicle.plane_model(plane.desc, vehicle.Paint { body: v3(0.74, 0.74, 0.70), second: v3(0.62, 0.05, 0.03) })), prop: k.batch.add(vehicle.prop_model(plane.desc.prop_radius, 2, 0.16)), wheels, field: k.batch.add(field_model())
+        gold: k.batch.add_mesh(ring_mesh(), geo.Material { albedo: v3(0.9, 0.6, 0.1), rough: 0.3, emissive: v3(5.0, 2.7, 0.5) }), pale: k.batch.add_mesh(ring_mesh(), geo.Material { albedo: v3(0.8, 0.8, 0.8), rough: 0.4, emissive: v3(0.25, 0.28, 0.32) })
+        rings: rings(land.map.heights), body: plane.desc.body(math.Vec3.ZERO, 0.0), was: plane.desc.body(math.Vec3.ZERO, 0.0), k, land, plane, motor, air
+    }
+    if app.env("PILOT") is .Some(_) { g.pilot = 1.0 }
+    g.restart()
+    g
+}
+fn Game.restart(mut g: Game) {
+    let first = g.rings[0].0
+    let to = v3(first.x - START.0, 0.0, first.z - START.1).normalize_or_zero()
+    g.plane = vehicle.Plane.new(vehicle.trainer_plane())
+    g.plane.throttle = CRUISE
+    g.body = g.plane.desc.body(v3(START.0, first.y + 10.0, START.1), to.x.atan2(-to.z))
+    g.body.vel = to.scale(44.0)
+    g.was = g.body
+    g.next = 0
+    g.fuel = 1.0
+}
+/// Where to go next: a ring, or the runway's near end.
+fn Game.target(g: Game) -> math.Vec3 { if g.next < g.rings.len() { g.rings[g.next].0 } else { RUNWAY.add(v3(LONG * 0.34, 0.0, 0.0)) } }
+fn Game.height(g: Game) -> f32 { g.body.pos.y - ground_at(g.land, g.body.pos.x, g.body.pos.z) }
+/// Land, runway or sea, whichever is on top.
+fn ground_at(l: kit.Country, x: f32, z: f32) -> f32 { if on_runway(x, z) { RUNWAY.y } else { l.height(x, z).max(0.0) } }
+fn on_runway(x: f32, z: f32) -> bool { (x - RUNWAY.x).abs() < LONG * 0.5 && (z - RUNWAY.z).abs() < WIDE * 0.5 }
+
+fn Game.step(mut g: Game) {
+    if g.k.ticks == 1 { g.restart() }
+    g.land.tick(g.k.ticks.to_f64() / 60.0)
+    g.was = g.body
+    let stick = g.hands()
+    if g.fuel <= 0.0 { stick.throttle = 0.0 }
+    g.fuel = (g.fuel - stick.throttle * kit.TICK / FUEL).max(0.0)
+    let falling = -g.body.vel.y
+    fly(mut g.plane, mut g.body, stick, g.land)
+    g.turn += (6.0 + 34.0 * g.plane.throttle) * kit.TICK
+    let rolling = false
+    for w in g.plane.wheels { if w.load > 0.0 { rolling = true } }
+    if rolling && falling > 0.7 { g.k.hear_at("touch", g.body.pos) }
+    // Through the ring: from one side of it to the other, inside the rim.
+    if g.next < g.rings.len() {
+        let (at, way) = g.rings[g.next]
+        let (a, b) = (g.was.pos.sub(at).dot(way), g.body.pos.sub(at).dot(way))
+        if a <= 0.0 && b > 0.0 && g.body.pos.sub(at).sub(way.scale(b)).length() < RING {
+            g.next += 1
+            g.k.hear("ring")
+            let _ = g.k.burst("sparkle", at)
+        }
+    }
+    let p = g.body.pos
+    g.most = std.num.max(g.most, g.next)
+    for i in 1..=g.rings.len() {
+        g.k.agent.goal("ring $i", g.most >= i)
+        if g.next + 1 == i { g.k.agent.marker("ring $i", g.target()) }
+    }
+    if g.next == g.rings.len() { g.k.agent.marker("landing", RUNWAY) }
+    g.k.agent.goal("landing", g.result == "won")
+    let still = rolling && g.body.vel.length() < STOPPED
+    if g.plane.impact > HARD || (rolling && falling > HARD) || g.land.bump(mut g.body, 1.6) > 3.0 { g.crash("Crashed"); return }
+    if g.land.height(p.x, p.z) < 0.0 && p.y < 1.0 { g.crash("Down in the sea"); return }
+    if p.x.hypot(p.z) > AWAY { g.finish(false, "Lost over the sea") } else if still && !on_runway(p.x, p.z) { g.finish(false, "Down, but not on the runway") } else if still { g.finish(g.next == g.rings.len(), if g.next < g.rings.len() { "Landed before the last ring" } else { "Welcome back" }) }
+}
+fn fly(mut p: vehicle.Plane, mut b: vehicle.Body, s: vehicle.Stick, l: kit.Country) {
+    p.step(mut b, s, WIND, kit.TICK) { from, dir, max =>
+        // The runway is level and lies just above the land.
+        let t = (from.y - RUNWAY.y) / (-dir.y).max(0.0001)
+        if t >= 0.0 && t < max && dir.y < 0.0 && on_runway(from.x + dir.x * t, from.z + dir.z * t) { Option.Some(geo.Hit { t, pos: from.add(dir.scale(t)), nrm: math.Vec3.Y, ground: geo.ASPHALT }) } else { l.ray(from, dir, max) }
+    }
+}
+/// The player's stick, or the autopilot's while nobody touches it.
+fn Game.hands(mut g: Game) -> vehicle.Stick {
+    let m = g.k.move_stick()
+    let up = if g.k.settings.invert_y { -m.y } else { m.y }
+    let (boost, brake) = (g.k.actions.held("boost"), g.k.actions.held("brake"))
+    let high = g.height()
+    if g.pilot > 0.5 && m.x == 0.0 && m.y == 0.0 && !boost && !brake { return g.auto(high) }
+    let throttle: f32 = if boost { BOOST } else if brake { 0.0 } else { CRUISE }
+    let flaps: f32 = if brake { 1.0 } else { 0.0 }
+    let hold: f32 = if brake { BRAKE } else { 0.0 }
+    if !EASY { return vehicle.Stick { pitch: -up, roll: m.x, yaw: m.x * 0.4, throttle, flaps, brake: hold } }
+    // Close to the ground it sinks slowly by itself, and turns with its wheels.
+    let sink = -(0.7 + (high - 1.0).max(0.0) * 0.35)
+    let s = g.plane.guide(g.body, m.x * BANK * std.f32.smoothstep(1.0, 12.0, high), (up * CLIMB).max(sink), kit.TICK)
+    vehicle.Stick { throttle, flaps, brake: hold, yaw: if high < 2.0 { taxi(g.body, m.x * 0.5) } else { s.yaw }, ..s }
+}
+/// The front wheel that turns the aeroplane at `rate` radians per second, to the right, and stops it swinging round.
+fn taxi(b: vehicle.Body, rate: f32) -> f32 { ((rate + b.spin.y) * 2.5).clamp(-1.0, 1.0) }
+/// Flies from ring to ring, over what stands between, then down the glide to the runway.
+fn Game.auto(mut g: Game, high: f32) -> vehicle.Stick {
+    let p = g.body.pos
+    let to = g.target().sub(p)
+    let far = to.x.hypot(to.z)
+    if g.next < g.rings.len() {
+        // Straight at the ring; the last one squarely, as the runway follows. It leads the turn, for an aeroplane answers late.
+        let back: f32 = if g.next + 1 == g.rings.len() { (far * 0.35).min(250.0) } else { 0.0 }
+        let aim = to.sub(g.rings[g.next].1.scale(back))
+        let ahead = g.body.vel.x.atan2(-g.body.vel.z)
+        let off = vehicle.turn_to(ahead, aim.x.atan2(-aim.z))
+        // Past a missed ring it flies on until there is room to turn.
+        let heading = if far < 380.0 && off.abs() > 1.3 { ahead } else { ahead + (off * 2.5).clamp(-1.5, 1.5) }
+        let floor: f32 = 0.0
+        for i in 1..7u32 { floor = floor.max(g.land.height(p.x + g.body.vel.x * i.to_f32(), p.z + g.body.vel.z * i.to_f32()) + 28.0) }
+        return g.plane.fly(g.body, vehicle.Hold { heading, altitude: g.target().y.max(floor), speed: 44.0, climb: 9.0, bank: 0.9 }, kit.TICK)
+    }
+    // Down the middle line: the runway runs to the west.
+    let across = p.z - RUNWAY.z
+    let want = RUNWAY.y + ((p.x - RUNWAY.x - LONG * 0.36) * GLIDE).max(0.0) + 1.0
+    let climb = if high < 7.0 { -(0.6 + (high - 1.2).max(0.0) * 0.4) } else { ((want - p.y) * 0.6 - 3.2).clamp(-7.0, 4.0) }
+    let off = vehicle.turn_to(g.body.vel.x.atan2(-g.body.vel.z), -std.f32.HALF_PI + (across * 0.012).clamp(-0.5, 0.5))
+    let s = g.plane.guide(g.body, if high < 2.5 { 0.0 } else { (off * 1.4).clamp(-0.5, 0.5) }, climb, kit.TICK)
+    vehicle.Stick { throttle: if high < 6.0 { 0.0 } else { ((33.0 - g.plane.airspeed) * 0.12 + 0.25).clamp(0.0, 1.0) }, flaps: 1.0, brake: if high < 1.6 { BRAKE } else { 0.0 }, yaw: if high < 2.0 { taxi(g.body, vehicle.turn_to(g.body.heading(), -std.f32.HALF_PI + across * 0.01)) } else { s.yaw }, ..s }
+}
+fn Game.crash(mut g: Game, why: str) {
+    let _ = g.k.burst("crash", g.body.pos)
+    g.k.hear("crash")
+    g.finish(false, why)
+}
+fn Game.finish(mut g: Game, won: bool, why: str) {
+    g.result = if won { "won" } else { "lost: $why" }
+    g.k.agent.goal("landing", won)
+    g.k.hear(if won { "win" } else { "lose" })
+    let time = g.k.ticks.to_f32() / 60.0
+    g.k.over(why, if !won { 0 } else if g.fuel > 0.35 { 3 } else if g.fuel > 0.2 { 2 } else { 1 }, [ui.Score { label: "Rings", value: "${g.next} of ${g.rings.len()}" }, ui.Score { label: "Time", value: ui.clock(time) }, ui.Score { label: "Fuel left", value: "${(g.fuel * 100.0).round().to_u32()} %" }])
+}
+
+fn Game.hud(mut g: Game) {
+    let to = g.target().sub(g.body.pos)
+    let turn = vehicle.turn_to(g.body.heading(), to.x.atan2(-to.z))
+    let side = if turn.abs() < 0.3 { "ahead" } else if turn.abs() > 2.4 { "behind you" } else if turn > 0.0 { "to the right" } else { "to the left" }
+    let rings = g.next < g.rings.len()
+    let line = if rings { "Ring ${to.length().round().to_u32()} m $side" } else if g.height() < 2.5 { "Hold ${g.k.keys("brake")} to brake" } else { "Runway ${to.length().round().to_u32()} m $side: ${g.k.keys("brake")} slows you down" }
+    let (next, all, fuel, speed, high) = (g.next, g.rings.len(), (g.fuel * 100.0).ceil().to_u32(), (g.plane.airspeed * 3.6).round().to_u32(), g.height().max(0.0).round().to_u32())
+    let u = g.k.ui
+    u.open("rings", ui.Area { anchor: .TopLeft, dx: 24.0, dy: 18.0, gap: 2.0 })
+    u.scene_text("$next of $all", 40.0)
+    u.scene_text("Fuel $fuel %", 20.0)
+    u.close()
+    u.open("speed", ui.Area { anchor: .BottomRight, dx: 26.0, dy: 20.0, gap: 0.0, align: .Some(.End) })
+    u.scene_text("$speed km/h", 30.0)
+    u.scene_text("$high m up", 30.0)
+    u.close()
+    u.open("line", ui.Area { anchor: .Bottom, dy: 26.0 })
+    u.scene_text(line, 26.0)
+    u.close()
+    g.k.ui = u
+}
+
+pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
+    if !g.k.begin() { return }
+    while g.k.tick() { g.step() }
+    let at = kit.between(g.was, g.body, g.k.alpha())
+    g.k.follow_over(seq.Subject { pos: at.w_axis.truncate().sub(v3(0.0, 0.6, 0.0)), yaw: -g.body.heading(), size: v3(11.0, 2.6, 8.2), vel: g.body.vel, grounded: false }, g.land.map.heights)
+    let on: f32 = if g.k.playing() { 1.0 } else { 0.0 }
+    g.k.mix.drive(g.motor, mixer.Drive { rpm: 900.0 + 1700.0 * g.plane.throttle, load: g.plane.throttle, throttle: g.plane.throttle, speed: g.plane.airspeed })
+    g.k.mix.set_gain(g.motor, 0.35 * on, 0.2)
+    g.k.mix.set_gain(g.air, (g.plane.airspeed * 0.006).min(0.5) * on, 0.3)
+    g.k.agent.player(g.body.pos, -g.body.heading())
+    g.k.agent.tune("autopilot", mut g.pilot, 0.0, 1.0)
+    g.k.agent.probe("speed", g.plane.airspeed)
+    g.k.agent.probe("height", g.height())
+    g.k.agent.probe("fuel", g.fuel)
+    g.k.agent.note("result", g.result)
+    if !g.k.drawing() { return }
+    g.k.batch.push(g.plane_model, at)
+    let spin = math.Quat.from_rotation_y(std.f32.HALF_PI).mul(math.Quat.from_rotation_x(g.turn))
+    g.k.batch.push(g.prop, at.mul(math.Mat4.from_rotation_translation(spin, g.plane.desc.engine)))
+    let home = at.mul(g.body.matrix().try_inverse() ?? math.Mat4.IDENTITY)
+    for i in 0..g.wheels.len() { g.k.batch.push(g.wheels[i], home.mul(g.plane.wheels[i].matrix(g.plane.desc.gear[i], g.body))) }
+    g.k.batch.push(g.field, math.Mat4.from_translation(RUNWAY))
+    for i in g.next..g.rings.len() {
+        let swell = if i == g.next { 1.0 + 0.04 * (g.k.app.time.to_f32() * 4.0).sin() } else { 0.8f32 }
+        g.k.batch.push(if i == g.next { g.gold } else { g.pale }, math.Mat4.from_scale_rotation_translation(v3(1.0, swell, swell), math.Quat.from_rotation_arc(math.Vec3.X, g.rings[i].1), g.rings[i].0))
+    }
+    if g.k.playing() { g.hud() }
+    g.land.show(mut g.k, [])
+}
+pub fn main() -> u8 {
+    provide { rhi.Host, rhi.Plat, std.tasks.PoolTasks } {
+        let g = init()
+        while !g.k.app.quit { frame(mut g) }
+        0
+    }
+}
+@export("bones_start") pub fn web_start() -> u64 { provide { rhi.Host, rhi.Plat, par.Web } { std.hot.box_new(init()) } }
+@export("bones_frame") pub fn web_frame(h: u64) {
+    provide { rhi.Host, rhi.Plat, par.Web } {
+        let g: Game = std.hot.box_take(h)
+        frame(mut g)
+        std.hot.box_put(h, move g)
+    }
+}

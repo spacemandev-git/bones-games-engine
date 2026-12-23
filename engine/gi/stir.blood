@@ -1,0 +1,74 @@
+namespace gi
+
+/// Something that gives or blocks light, as it was last frame.
+@derive(Copy) struct Mark { kind: u32, at: math.Vec3, reach: f32, look: math.Vec3, turn: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 } }
+
+/// Finds sudden changes of light from one frame to the next and grants a few busy frames, in which more probes are updated.
+/// Small steps, like those of a lamp that is carried or flickers, get none: the probes follow them by themselves.
+struct Stir {
+    lights: Vec<Mark> = []
+    things: Vec<Mark> = []
+    env: gfx.Environment = gfx.Environment {}
+    /// Busy frames still to come.
+    busy: u32 = 0
+    /// What busy frames cost: each takes `REST`, each frame brings 1. So a light that blinks for ever keeps one frame in `REST` busy.
+    purse: u32 = PURSE
+    /// Where the change was: probes there go first.
+    at: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    reach: f32 = 0.0
+}
+const BUSY: u32 = 8
+const REST: u32 = 4
+const PURSE: u32 = 128
+/// In the first few of them news of the change spreads; in the others the probes gather samples of the new light.
+const SPREAD: u32 = 5
+/// The least step that counts as sudden; 1 is a light switched on.
+const SUDDEN: f32 = 0.25
+const EVERYWHERE: f32 = 1e9
+
+fn part(a: math.Vec3, b: math.Vec3) -> f32 { a.sub(b).length() / std.f32.max(std.f32.max(a.length(), b.length()), 1e-6) }
+fn step_between(a: Mark, b: Mark) -> f32 {
+    if a.kind != b.kind { 1.0 } else { part(a.look, b.look) + a.at.sub(b.at).length() * 8.0 / b.reach + a.turn.sub(b.turn).length() }
+}
+/// Grants busy frames for a change in the ball around `at`.
+fn Stir.mark(mut s: Stir, at: math.Vec3, reach: f32) {
+    if s.busy < BUSY || s.reach == 0.0 {
+        s.at = at
+        s.reach = reach
+    } else { s.reach = std.f32.max(s.reach, s.at.sub(at).length() + reach) }
+    s.busy = BUSY
+}
+/// Compares two lists, of which one may have gained or lost a few entries anywhere, within `far` of the eye.
+fn Stir.compare(mut s: Stir, old: [Mark], now: [Mark], eye: math.Vec3, far: f32) {
+    let least = std.num.min(old.len(), now.len())
+    let (a, b) = (0u64, 0u64)
+    while a < least && step_between(old[a], now[a]) < SUDDEN { a += 1 }
+    while b < least - a && step_between(old[old.len() - 1 - b], now[now.len() - 1 - b]) < SUDDEN { b += 1 }
+    for list in [old, now] { for m in list[a..list.len() - b] { if m.at.sub(eye).length() < m.reach + far { s.mark(m.at, m.reach) } } }
+}
+fn Stir.sky(mut s: Stir, e: gfx.Environment) {
+    let was = s.env
+    s.env = e
+    let turned = was.sun_dir.normalize_or_zero().sub(e.sun_dir.normalize_or_zero()).length() * 8.0
+    if turned + part(was.sun_color, e.sun_color) + part(was.zenith.add(was.horizon), e.zenith.add(e.horizon)) > SUDDEN { s.mark(e.sun_dir, EVERYWHERE) }
+}
+/// Whether this frame is a busy one.
+fn Stir.next(mut s: Stir) -> bool {
+    s.purse = std.num.min(s.purse + 1, PURSE)
+    if s.busy == 0 { return false }
+    s.busy -= 1
+    if s.purse < REST { return false }
+    s.purse -= REST
+    true
+}
+fn lamp_mark(l: gfx.Light) -> Mark { Mark { kind: if l.spot { 1 } else { 0 }, at: l.pos, reach: std.f32.max(l.range, 0.1), look: l.color, turn: if l.spot { l.dir } else { math.Vec3.ZERO } } }
+/// The instances big enough to open or close a way for light, and those that glow.
+fn Scene.marks(s: Scene, least: f32) -> Vec<Mark> {
+    let out: Vec<Mark> = []
+    for i in 0..s.items.len() {
+        let (lo, hi) = (math.Vec3.new(s.lo[i * 3], s.lo[i * 3 + 1], s.lo[i * 3 + 2]), math.Vec3.new(s.hi[i * 3], s.hi[i * 3 + 1], s.hi[i * 3 + 2]))
+        let size = hi.sub(lo).length() * 0.5
+        if !s.items[i].lamp && (size > least || s.shapes[s.items[i].shape.to_u64()].glows > 0) { out.push(Mark { kind: s.items[i].shape, at: lo.add(hi).scale(0.5), reach: std.f32.max(size * 8.0, 0.1), look: s.items[i].tint }) }
+    }
+    out
+}

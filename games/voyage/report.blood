@@ -1,0 +1,107 @@
+namespace voyage
+
+// The voyage without a window, as fast as it goes: for tests and for `REPORT`.
+
+/// A simulation with the sea it sails on, for running without a GPU.
+pub struct Dry { pub sim: Sim, pub sea: water.Sea, pub actions: logic.Actions, pub sea_ns: u64 = 0, pub sim_ns: u64 = 0 }
+pub fn Dry.new(i: Isles, vessel: u32) -> Dry {
+    let sea = water.Sea.new(sea_weather(0), 3, 0.0)
+    sea.shore = water.Shore.trace(i.map.heights, .Some(i.calm.clone()), 0.0, shore_weather())
+    Dry { sim: Sim.new(i, vessel), sea, actions: actions() }
+}
+/// One tick with whatever `actions` holds.
+pub fn Dry.step(mut d: Dry, i: Isles, t: Story) needs { std.tasks.Tasks } {
+    let t0 = std.perf.now_ns()
+    if d.sim.v.sea_due() { d.sea.set_weather(sea_weather(d.sim.v.clock)) }
+    d.sea.tick(d.sim.v.tick.to_f64() / 60.0)
+    let t1 = std.perf.now_ns()
+    d.sim.tick(i, t, d.sea, mut d.actions)
+    d.sea_ns += t1 - t0
+    d.sim_ns += std.perf.now_ns() - t1
+}
+/// The bot plays for a while.
+pub fn Dry.play(mut d: Dry, i: Isles, t: Story, ticks: u32) needs { std.tasks.Tasks } {
+    for _ in 0..ticks {
+        if d.sim.v.phase == .Over { return }
+        bot(d.sim.v, i, mut d.actions)
+        d.actions.step()
+        d.step(i, t)
+    }
+}
+/// Where the voyage stands, in one line.
+pub fn Voyage.line(v: Voyage) -> str {
+    let up = v.rot.mul_vec3(math.Vec3.Y).y
+    "clock ${v.seconds().round()} stop ${v.stop} mark ${v.mark} at ${v.pos.x.round()} ${v.pos.z.round()} speed ${(v.speed() * 10.0).round() / 10.0} heading ${(v.heading() * 57.3).round()} up ${(up * 100.0).round() / 100.0} order ${(v.order * 100.0).round() / 100.0} hull ${v.hull.round()} crates ${v.aboard(CRATE)} oil ${v.aboard(OIL)} lamps ${v.lamps[0]} ${v.lamps[1]}"
+}
+/// `REPORT=0` or `1`: the mate sails the cutter or the launch home. `LEG=n` starts at the n-th port instead, `CLOCK=s` at that hour.
+pub fn report(vessel: u32, leg: u32, clock: Option<f64>) needs { rhi.Plat, std.tasks.Tasks } {
+    let t0 = std.perf.now_ns()
+    let i = Isles.new() catch { terrain.Bad { why } => {
+        app.log(why)
+        return
+    } }
+    app.log("islands ${(std.perf.now_ns() - t0) / 1000000} ms")
+    for d in i.docks { app.log("berth ${d.berth.x} ${d.berth.z}, pier from ${d.root.x} ${d.root.z}, ${i.map.heights.height(d.berth.x, d.berth.z)} m deep") }
+    let (t, d) = (Story.new(), Dry.new(i, vessel))
+    if leg > 0 { d.sim.skip_to(i, leg) }
+    if clock is .Some(s) { d.sim.v.clock = (s * 60.0).to_u64() }
+    let (last, stuck) = (d.sim.v.pos, 0u32)
+    for _ in 0..120u32 {
+        d.play(i, t, 600)
+        app.log(d.sim.v.line())
+        stuck = if far(last, d.sim.v.pos) < 2.0 { stuck + 1 } else { 0 }
+        last = d.sim.v.pos
+        if d.sim.v.phase == .Over || stuck > 5 { break }
+    }
+    let (v, n) = (d.sim.v.clone(), std.num.max(d.sim.v.tick, 1))
+    app.log("${n} ticks: sea ${d.sea_ns / 1000 / n} us, rest ${d.sim_ns / 1000 / n} us; over ${v.phase == .Over}, ${v.stars()} stars, ${v.delivered} crates, ${v.coins} coins, ${v.sailed} m, hash ${logic.hash(v)}")
+}
+
+fn named(c: Cue) -> Option<str> {
+    match c {
+        .Hoist => .Some("hoist")
+        .Drop => .Some("drop")
+        .Moored => .Some("moored")
+        .CastOff => .Some("cast-off")
+        .Bump { .. } => .Some("bump")
+        .Lit { .. } => .Some("lit")
+        .Line => .Some("line")
+        .Home => .Some("home")
+        .Overboard => .Some("overboard")
+        _ => .None
+    }
+}
+/// `REPORT=0 SOUND=1`: the mate's voyage as sound, described half a minute at a time for whoever cannot hear it.
+pub fn listen(vessel: u32, leg: u32) needs { rhi.Plat, std.tasks.Tasks } {
+    let i = Isles.new() catch { terrain.Bad { .. } => return }
+    let (t, d, s) = (Story.new(), Dry.new(i, vessel), Sound.new(i))
+    if leg > 0 { d.sim.skip_to(i, leg) }
+    s.board(vessel)
+    s.levels(ui.Settings {})
+    let (l, r): (Vec<f32>, Vec<f32>) = ([], [])
+    let (heard, ns) = ("", 0u64)
+    while d.sim.v.phase != .Over && d.sim.v.tick < 60000 {
+        d.play(i, t, 1)
+        let v = d.sim.v.clone()
+        let from = std.perf.now_ns()
+        for c in d.sim.cues {
+            s.cue(c, v, i)
+            if named(c) is .Some(n) { heard.push(" $n") }
+        }
+        let cam = gfx.Camera { eye: v.pos.sub(v.forward().scale(18.0)).add(v3(0.0, 7.0, 0.0)), target: v.pos }
+        s.follow(v, i, cam, sky_weather(v.clock).flash(v.tick.to_f64() / 60.0, math.Vec3.ZERO), math.Vec3.ZERO, 1.0 / 60.0)
+        let c = s.mix.record("voyage", 1.0 / 60.0)
+        for x in c.l { l.push(x) }
+        for x in c.r { r.push(x) }
+        ns += std.perf.now_ns() - from
+        if v.tick % 1800 == 0 || v.phase == .Over {
+            let q = mixer.analyse(mixer.Clip.stereo("voyage", l.clone(), r.clone()))
+            app.log("${v.seconds().round()} s, storm ${(storm_at(v.clock) * 100.0).round()}%: ${q.lufs.round()} LUFS, loudest ${q.loudest.round()}, peak ${q.true_peak_db.round()} dB, centre ${q.centroid.round()} Hz, ${q.clicks.len()} clicks, ${q.clipped.len()} clipped, ${q.silences.len()} silences;$heard")
+            app.log("  music ${s.mix.meter(mixer.MUSIC).rms_db.round()} dB, effects ${s.mix.meter(mixer.EFFECTS).rms_db.round()}, water and weather ${s.mix.meter(mixer.AMBIENCE).rms_db.round()}, ${s.mix.counts().0} voices")
+            l.clear()
+            r.clear()
+            heard = ""
+        }
+    }
+    app.log("sound costs ${ns / 1000 / std.num.max(d.sim.v.tick, 1)} us a tick")
+}

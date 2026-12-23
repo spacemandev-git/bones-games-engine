@@ -14,17 +14,113 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - `terrain`: `canyon x= z= reach=` keeps a canyon in one part of a large map, a `road` with `grade=0` is one level strip, for a runway, and levelled or painted ground stays so in fine tiles (`Map.calm`, `Map.painted`).
 - `net`: `Online.enter` opens or joins a room from inside a game, not only from the settings at its start.
 - `vehicle`: `Plane.state`, `Plane.set_state`, `Copter.state` and `Copter.set_state` give and take everything about a craft, for rollback and replays.
+- Threads in the browser: `par.chunks` runs on up to four threads there, with no change to your game and with the same bits. Build again with `tools/build-web.sh` or `tools/pack.sh` and publish the whole folder: it holds a second game file and `isolate.js`. A static host needs no settings, and threads start with a player's second visit; on itch.io switch on "SharedArrayBuffer support". Without them the game runs on one thread as before. [How it works](docs/WEB_THREADS.md).
+
+  What it gives, in Chromium on an M4 Mac at 960x540:
+
+  | Scene | Frames per second, 1 thread | 4 threads | Game code per frame, 1 thread | 4 threads |
+  | --- | --- | --- | --- | --- |
+  | 25,000 walkers finding their way | 18 | 60 | 53.3 ms | 7.7 ms |
+  | 6,000 falling bodies | 10 | 48 | 95.4 ms | 13.8 ms |
+  | 3,000 falling bodies | 55 | 60 | 12.6 ms | 7.0 ms |
+  | 10,000 walkers | 59 | 60 | 6.5 ms | 2.8 ms |
+  | A cloth curtain; 4,000 dancers | 56 to 60 | 54 to 56 | 3 to 4 ms | no gain |
+
+  Big crowds, much physics and the making of large worlds gain. Light scenes do not, nor do those that wait for the graphics card.
+- `foliage.grow_in` grows a plant in a bark that you made yourself, and `geo.Steps` is an exact, quick table for a rising function from 0..1 to a byte, such as a colour curve.
+- `tools/test.sh`: every test side by side; `--changed` runs only those your changes touch.
+- Ten small complete games to start from: `tools/bones new NAME --kind first`, or `third`, `side`, `top`, `boat`, `flight`, `race`, `tiles`, `click`, `coop`. Six of them keep their world in a scene file that the running game follows.
+- [`kit`](engine/kit/README.md): the wiring every game shares, so that a small game fits in 200 lines: window, sky, camera, keys and gamepad, menus, settings, heroes, vehicles, creatures that chase, levels with pickups, goals, gates and people, films, and `kit.Country` for landscapes.
+- A shared library in `library/`: 87 models, 70 materials, 46 effects and 124 sounds. `tools/bones assets search "something to sit on"` finds them by words.
+- `tools/bones` makes content as well: `model`, `mat`, `sound`, `vfx`, `terrain`, `town`, `scene` and `seq` describe, change, draw and check without a game. `preflight` checks a whole game before you show it, `guide` explains one topic.
+- `tools/bones playtest`: goes back in time instead of starting anew, leaps gaps, fights what takes many blows, checks the gamepad, and with `--web` repeats its best run in the browser.
+- Input scripts and tools can press and move a gamepad, natively and in browsers.
+- [`theatre`](engine/theatre/README.md) plays a film's sounds, effects, clips and voices by name; actors speak their subtitles with moving lips.
+- `seq`: recorded films hold stereo sound; accents, folded subtitles, and framing for narrow pictures.
+- `mixer`: babble voices from text, sound that comes round corners and through doorways, hearing by direction for headphones, Ogg Vorbis files, more musical styles, stingers and changes of song in time.
+- `anim`: faces in clips, from recipes, speech and glTF; people who stagger, fall and get up (`Walker.shove`, `Doll`); dogs, horses and cats steered live (`BeastWalker`); two moves for getting up.
+- `gfx`: `Post.lens`, a depth of field that keeps sharp edges clean; `Frame.blur_from` chooses the camera that motion blur starts at.
+- `sky`: looks, a whole mood under one name (`sky.Look.named("rainy_dusk")`) or in a few lines of text.
+- `vfx`: smoke goes behind glass and under water. Call `fx.draw_behind(mut frame, batch, mut cmd)` just before `batch.draw_late`.
+- `vfx`: `fit` takes a reference film apart into layers, reads AVI, and says how far off the effect was and is.
+- [`floorplan`](engine/floorplan/README.md) and `plans`: a drawing of a floor plan, or a plan written in letters, becomes a house with doors, stairs, windows, roofs and furniture.
+- `water`: any number of rivers and lakes, as long as they share 32 styles; the rivers of `terrain` flow in it.
+- `gltf`: levels of detail in one file, export of models with a texture atlas. `sprite`: isometric pictures from solids (`Lump`).
+- `phys`: `World.drive_to` turns a joint towards a rotation; a `World` can be cloned.
+- `net`: up to 1,024 viewers watch a match through the relay with a watch code that does not lead back to the room (`Online.present`, `net.Watch`). The [README](engine/net/README.md) tells how to run a relay.
+- [27 short recipes](docs/RECIPES.md) for common wishes, each taken from code that is built and tested.
+- Experimental, native only: sun shadows and reflections traced by the graphics card, with [`rays`](engine/rays/README.md) and a wgpu-native you build yourself: [docs/RAY_TRACING.md](docs/RAY_TRACING.md).
+- Lantern Eve (`games/village`): a village game with a story, dialogue in two languages, lamps to light and a finale.
+- The Last Lamps (`games/voyage`): a sailing game with cargo, islands, two lighthouses and a storm.
+- Levels of detail in `gfx.Batch`: `add_levels` takes models from fine to coarse, picks one per copy and pass, and can end in pictures.
+- `gfx.Batch.push_posed` draws whole animated models: moving nodes, several skeletons and morph targets at once, glass included.
+- `gfx.Environment.roofs` keeps the light of the sky out of rooms, and a point light can be kept inside one room.
+- `geo.Material.casts`: a material may throw no shadow, so a lamp shines out of its shade. The `glow` material does so by itself.
+- Falling rain and snow (`Sky.draw_rain`, `Weather.SNOW`) and lightning with a visible bolt.
+- `town` buildings have three levels of detail and a `town.View` that draws them; attics, stairs in towers and a great tower to climb.
+- `city` cars drive to places you name and obey turn restrictions; courtyards, and shops you can walk into.
+- `water`: breakers throw a lip that curls over, wakes reach 256 m, and `Water.spray` lists where water flies for effects of your own.
+- `fluid`: `Liquid.mesh` turns the particles into a mesh.
+- `anim.Walker.follow` animates a person that physics or navigation moves, stairs included; `nav.Crowd.place` sets one down elsewhere.
+- `terrain.over` makes a map from heights made elsewhere; islands can join; `View.floor` leaves out ground deep under water.
+- `phys.World.balanced` puts a body's centre of mass where ballast would.
+- `vgeo` copies can be stretched along each axis, and meshes can be dropped again.
+- `BONES_TIMES=1` prints what every GPU pass of a native game cost.
+- [`globe`](engine/globe/README.md): a whole planet, from orbit down to the grass, from a seed or from map data in files.
+- Worlds without a border: `Frame.rebase` and `sky.View.east`/`south` let a game move its origin while light, shadows and clouds stay where they are.
+- `gi`: light settles in about 8 frames after a start or a cut; `Gi.stir` says that much has changed at once.
+- For films: movement between ticks (`Batch.between`, `Drape.between`, `Vfx.look_back`), sharper shadow maps (`set_shadow_size`, `set_lamp_size`), pictures drawn up to twice as large (`Post.scale`), and `Stage.steady`, which keeps the quality.
+- `stage`: `exposure`, `shadows` and your own `lights`.
+- Films of a running game with real motion blur, camera keys and colour: `games/film` for any demo, `tools/film.sh` to run it, and [the trailer](docs/trailer.md) as an example.
+- `tools/bones playtest` tells what it is doing without a terminal too, and what it has found when it is interrupted.
+
+### Changed
+- `net` speaks protocol 2: old and new games cannot play together, and an old relay does not fit. Build the relay again, put it up, and give all players the new game.
+- `net`: room codes that the game makes have 16 letters instead of 6, so that nobody can guess them. Make room for them on your screens. Codes you choose yourself still work; under 13 letters the log warns.
+- `tools/relay` allows 32 connections from one address. Behind a proxy start it with `--proxy X-Forwarded-For`, for a school or an event raise `--per-address`.
+- Linux releases from `tools/pack.sh` start on every system with glibc 2.31 or newer, not only on ones as new as yours. Run `tools/fetch-native.sh` once more before you pack: it fetches what this needs.
+- `vfx`: smoke throws a soft shadow of the sun on the scene and is lit by the glow of other effects. Look at your effects again: scenes with much smoke become darker below it.
+- Errors about a wrong buffer, texture or pipeline name the kind of thing that was expected.
+- GPU timer slots: `ui` now times in 61 and 62, `sprite` in 63 and 64, `gfx` in 1 to 3 and 24 to 60. If you read a slot by its number, use the name instead, such as `gfx.TIMER_FINAL`.
+- Glass whose material has `alpha: .Blend` is drawn as a thin wall. Leave `alpha` as it is for solid glass that acts as a lens.
+- `gfx`: lamps cast shadows in every demo now. If your game loops over `0..gfx.CASCADES`, loop over `frame.shadows()` instead to get them; give lamps that only tint `shadow: false`.
+- Model recipes: a `loft` with a negative size, or with an empty section in the middle, is refused; it used to give a wrong shape. For a line of points use `pipe`.
+- Five Beacons: the mountains behind the coast have gullies, ledges and scree, where one smooth orange wall stood.
+- Five Beacons: the five dots that count the beacons can be seen, and the touch hint fits on a phone.
+- `tools/bones playtest` no longer fails a game for slow frames while other programs use the GPU, or for one lone slow frame while the machine is overloaded: it notes them. On Linux with an NVIDIA card it can now tell, and so can `profile`.
+- `tools/bones playtest` looks for one goal by random moves for a minute at most, and says when a slow start of the game makes the test long.
 
 ### Fixed
-- Lamps that cast shadows no longer stop a game that draws `terrain`, `foliage` or `vgeo`, and those three now cast in their light.
 - `terrain`: tiles change their level of detail without a visible jump, steep slopes show no saw teeth, and far mountains keep their shadows.
 - `foliage`: distant trees no longer flash or get holes when they turn into images, and their shadows fade instead of jumping.
 - `vgeo`: no cracks where simplified vertices left the packing grid.
 - `sky`: clouds stand in front of water where they are nearer, and the light of the sky follows the hour smoothly instead of in steps.
 - `gfx`: the last shadow cascade fades out at its end.
+- `anim`: held feet roll over heel and ball instead of sliding (5 mm a step, was 56), feet no longer jump between walk and run, paws no longer drag in fast gaits, and distant people in crowds move evenly.
+- `sky`: far clouds no longer flicker in front of trees at dusk, and puddles mirror whole clouds.
+- `seq`: a `Group` shot no longer drifts to its default distance.
+- Native games: writing a file makes its missing folders.
+- Clouds of `sky` hide glass, smoke and other see-through things behind them.
+- No tiles show where more than 128 lamps light one place.
+- Light things leaning on a heavy body no longer slow its spin.
+- `logic`: a button on the screen no longer blocks the key for the same action. Press it with `Actions.tap`.
+- A refused mouse capture in a browser is no error.
+- Model recipes: `ground=no` means no. A `param` or loop variable that hides a material (`param paint=0.3`, then `mat=paint`) is named in the error, as is a length given beside `from` and `to`.
+- `mixer`: the report on a sound names only tones that are really in it.
+- `foliage`: flowers keep their shape further away on large pictures.
+- Demos: no slit of sky under the islands of Isle, no holes in the mist of Jungle, no sky in the puddles beside the walls of Ruins.
+- Five Beacons: the keeper's thighs no longer come through the tunic; the cloak makes room for the swinging hem.
 
 ### Faster
 - `vgeo.build` takes about half the time for models of many small loose pieces, such as a village.
+- `net`: snapshots for players in a crowd take less than half the time.
+- Pictures and tests of native games compile only the shaders they use, and keep them between runs on macOS.
+- Light, shadows and cut-out leaves cost a quarter to a third less on the GPU, and far shadows of the sun are redrawn less often.
+- Cities take about half the GPU time, towns about two thirds: far shapes for everything, cheaper lamps, cars and shadows culled in blocks.
+- `vgeo` scenes take about a third less GPU time. Call `v.light(frame, mut cmd)` after the shadow passes and before `begin_opaque` to get all of it.
+- Water takes about a sixth less GPU time; particle fluids skip empty blocks and hidden drops.
+- Scattering plants takes half the time in browsers.
+- Loading: models are shaded in half the time, plants are painted faster, and a browser game with sound no longer stands still for up to a second while the sound starts.
 
 ## [0.1.0] - 2026-12-22
 

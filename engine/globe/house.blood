@@ -1,0 +1,414 @@
+namespace globe
+
+/// Metres of floor and ceiling between two storeys.
+const SLAB: f32 = 0.3
+/// Metres between the cells that rooms are found on.
+const CELL: f32 = 0.1
+const SOLID: u32 = 0xFFFFu32
+/// Stands for the open air where a room's number is expected.
+pub const OUTSIDE: u32 = 0xFFFFFFFFu32
+
+/// A building made from a plan. Its frame is the plan's: x east, z south, metres; y is up from the lowest floor.
+pub struct House {
+    pub name: str
+    pub rooms: Vec<Room> = []
+    /// What is wrong with the plan, in sentences. The rest of the building is there all the same.
+    pub faults: Vec<str> = []
+    /// To draw, or to save: a node for each room and one for the outside, a mesh for each material in it.
+    pub model: geo.Model = geo.Model {}
+    /// To walk into: walls, doors' leaves, rails and furniture.
+    pub blocks: Vec<Block> = []
+    /// The middle of each ceiling lamp.
+    pub lamps: Vec<math.Vec3> = []
+    /// What it was built from, in metres.
+    pub plan: Plan
+    grids: Vec<Grid> = []
+}
+pub struct Room {
+    pub name: str
+    pub storey: u32
+    /// Square metres between the walls.
+    pub area: f32
+    /// The roomiest spot at the height of the eyes: put the name there.
+    pub label: math.Vec3
+    pub ways: Vec<Way> = []
+    pub windows: u32 = 0
+}
+/// A door, an arch or stairs from one room to another, or to `OUTSIDE`.
+@derive(Copy) pub struct Way { pub to: u32, pub at: math.Vec3, pub width: f32 }
+/// An upright box: `along` is its length's direction on the ground, `half` its half length, height and depth.
+@derive(Copy) pub struct Block { pub at: math.Vec3, pub along: math.Vec2, pub half: math.Vec3 }
+/// Which space each cell of a storey belongs to: 0 outside, then 1 more than the space's number; `SOLID` in a wall.
+struct Grid { x: f32, z: f32, w: u32, h: u32, own: Vec<u32>, under: Vec<u32>, hole: Vec<bool>, y: f32 }
+
+fn v2(x: f32, y: f32) -> math.Vec2 { math.Vec2.new(x, y) }
+fn at3(p: math.Vec2, y: f32) -> math.Vec3 { math.Vec3.new(p.x, y, p.y) }
+fn Grid.cell(g: Grid, p: math.Vec2) -> Option<u64> {
+    let (i, j) = ((p.x - g.x) / CELL, (p.y - g.z) / CELL)
+    if i < 0.0 || j < 0.0 || i >= g.w.to_f32() || j >= g.h.to_f32() { return .None }
+    .Some(j.to_u64() * g.w.to_u64() + i.to_u64())
+}
+fn Grid.middle(g: Grid, i: u64) -> math.Vec2 { v2(g.x + ((i % g.w.to_u64()).to_f32() + 0.5) * CELL, g.z + ((i / g.w.to_u64()).to_f32() + 0.5) * CELL) }
+/// The space at a point, 0 outside.
+fn Grid.at(g: Grid, p: math.Vec2) -> u32 { if g.cell(p) is .Some(i) { g.own[i] } else { 0 } }
+/// The four cells beside one; the rim of a grid is always outside, so none of its other cells lacks any.
+fn Grid.beside(g: Grid, i: u64) -> [u64; 4] { [i - 1, i + 1, i - g.w.to_u64(), i + g.w.to_u64()] }
+/// Metres from a point to the nearest of a segment, and how far along it that is.
+fn reach_of(p: math.Vec2, a: math.Vec2, b: math.Vec2) -> (f32, f32) {
+    let d = b.sub(a)
+    let t = (p.sub(a).dot(d) / d.dot(d)).clamp(0.0, 1.0)
+    (p.distance(a.add(d.scale(t))), t * d.length())
+}
+fn Stairs.dir(s: Stairs) -> math.Vec2 { s.b.sub(s.a).normalize_or_zero() }
+fn Stairs.holds(s: Stairs, p: math.Vec2) -> bool {
+    let (d, v) = (s.dir(), p.sub(s.a))
+    let u = v.dot(d)
+    u >= 0.0 && u <= s.a.distance(s.b) && (v.x * d.y - v.y * d.x).abs() <= s.width * 0.5
+}
+
+/// Finds the spaces between the walls: doors and windows count as closed.
+fn Storey.grid(s: Storey, lo: math.Vec2, hi: math.Vec2) -> Grid {
+    let (w, h) = (((hi.x - lo.x) / CELL).to_u32() + 1, ((hi.y - lo.y) / CELL).to_u32() + 1)
+    let n = w.to_u64() * h.to_u64()
+    let g = Grid { x: lo.x, z: lo.y, w, h, own: Vec.filled(n, 0xFFFFFFFEu32), under: [], hole: Vec.filled(n, false), y: s.y }
+    for q in s.walls {
+        let r = std.f32.max(q.thick * 0.5, CELL * 0.75)
+        let (x0, x1) = (std.f32.min(q.a.x, q.b.x) - r - lo.x, std.f32.max(q.a.x, q.b.x) + r - lo.x)
+        let (z0, z1) = (std.f32.min(q.a.y, q.b.y) - r - lo.y, std.f32.max(q.a.y, q.b.y) + r - lo.y)
+        for j in (z0 / CELL).to_u64()..(z1 / CELL).to_u64() + 1 { for i in (x0 / CELL).to_u64()..(x1 / CELL).to_u64() + 1 {
+            let k = j * w.to_u64() + i
+            // Ends are round, which closes the corners where two walls meet.
+            if reach_of(g.middle(k), q.a, q.b).0 <= r { g.own[k] = SOLID }
+        } }
+    }
+    let next: u32 = 0
+    for start in 0..n {
+        if g.own[start] != 0xFFFFFFFEu32 { continue }
+        g.own[start] = next
+        let todo: Vec<u64> = [start]
+        while todo.len() > 0 {
+            let i = todo.pop() ?? 0
+            let (x, z) = (i % w.to_u64(), i / w.to_u64())
+            for (ok, k) in [(x > 0, if i > 0 { i - 1 } else { 0 }), (x + 1 < w.to_u64(), i + 1), (z > 0, if z > 0 { i - w.to_u64() } else { 0 }), (z + 1 < h.to_u64(), i + w.to_u64())] {
+                if ok && g.own[k] == 0xFFFFFFFEu32 {
+                    g.own[k] = next
+                    todo.push(k)
+                }
+            }
+        }
+        next += 1
+    }
+    // Floors run on under the walls, each up to the middle.
+    g.under = g.own.clone()
+    let edge: Vec<u64> = [i for i in 0..n if g.own[i] != SOLID && g.own[i] != 0]
+    while edge.len() > 0 {
+        let more: Vec<u64> = []
+        for i in edge { for k in g.beside(i) { if g.under[k] == SOLID {
+            g.under[k] = g.under[i]
+            more.push(k)
+        } } }
+        edge = more
+    }
+    g
+}
+
+/// Builds a house from its plan and says what is wrong with it.
+pub fn Plan.build(move p: Plan) -> House {
+    let (lo, hi) = (v2(1.0e9, 1.0e9), v2(-1.0e9, -1.0e9))
+    for s in p.storeys { for w in s.walls { for q in [w.a, w.b] {
+        lo = v2(std.f32.min(lo.x, q.x), std.f32.min(lo.y, q.y))
+        hi = v2(std.f32.max(hi.x, q.x), std.f32.max(hi.y, q.y))
+    } } }
+    let h = House { name: p.name.clone(), plan: Plan {} }
+    if lo.x > hi.x {
+        h.faults.push("The plan has no walls.")
+        return h
+    }
+    if hi.x - lo.x > 300.0 || hi.y - lo.y > 300.0 {
+        h.faults.push("The plan is ${(hi.x - lo.x).round()} by ${(hi.y - lo.y).round()} metres, more than 300: set scale to the metres in one of its units.")
+        return h
+    }
+    for s in p.storeys { h.grids.push(s.grid(lo.sub(v2(1.5, 1.5)), hi.add(v2(1.5, 1.5)))) }
+    // The first space of each storey in `rooms`; space k of the storey is room first + k - 1.
+    let first: Vec<u32> = []
+    for i in 0..p.storeys.len() {
+        first.push(h.rooms.len().to_u32())
+        h.find_rooms(p.storeys[i], i.to_u32())
+        if i > 0 { for t in p.storeys[i - 1].stairs { for k in 0..h.grids[i].own.len() { if t.holds(h.grids[i].middle(k)) { h.grids[i].hole[k] = true } } } }
+    }
+    for i in 0..p.storeys.len() { h.find_ways(p, i, first) }
+    h.check_ways()
+    let b = Builder {}
+    for i in 0..p.storeys.len() { b.storey(mut h, p, i, first) }
+    h.model = b.finish(h)
+    h.plan = p
+    h
+}
+/// Names the spaces of a storey.
+fn House.find_rooms(mut h: House, s: Storey, storey: u32) {
+    let g = h.grids[storey.to_u64()].own.clone()
+    let grid = h.grids[storey.to_u64()].bare()
+    let base = h.rooms.len()
+    let count: u32 = 0
+    for k in g { if k != SOLID { count = std.num.max(count, k) } }
+    let cells: Vec<u32> = Vec.filled(count.to_u64() + 1, 0u32)
+    for k in g { if k != SOLID { cells[k.to_u64()] += 1 } }
+    let spot = roomiest(g, grid.w.to_u64(), count)
+    for k in 1..count + 1 { h.rooms.push(Room { name: "", storey, area: cells[k.to_u64()].to_f32() * CELL * CELL, label: at3(grid.middle(spot[k.to_u64()]), s.y + 1.5) }) }
+    for q in s.names {
+        let k = if grid.cell(q.at) is .Some(i) { g[i] } else { 0 }
+        if k == SOLID { h.faults.push("Line ${q.line}: the name ${q.name} lies in a wall; move its point into the room.") } else if k == 0 {
+            let end = if s.loose(q.at) is .Some(e) { " A wall ends in the open at ${show(e)}." } else { "" }
+            h.faults.push("${q.name} is open to the outside: its walls leave a gap.$end")
+        } else {
+            let r = base + k.to_u64() - 1
+            if h.rooms[r].name.is_empty() { h.rooms[r].name = q.name.clone() } else {
+                h.faults.push("${h.rooms[r].name} and ${q.name} are one space: a wall between them is missing.")
+                h.rooms[r].name = "${h.rooms[r].name} / ${q.name}"
+            }
+        }
+    }
+    for i in base..h.rooms.len() { if h.rooms[i].name.is_empty() {
+        h.rooms[i].name = "Room ${i + 1}"
+        if h.rooms[i].area > 0.3 { h.faults.push("A space of ${one(h.rooms[i].area)} square metres at ${show(v2(h.rooms[i].label.x, h.rooms[i].label.z))} on ${s.name} has no name.") }
+    } }
+}
+/// Where its cells are, without what is in them.
+fn Grid.bare(g: Grid) -> Grid { Grid { x: g.x, z: g.z, w: g.w, h: g.h, own: [], under: [], hole: [], y: g.y } }
+fn one(x: f32) -> f32 { (x * 10.0).round() / 10.0 }
+fn show(p: math.Vec2) -> str { "${one(p.x)},${one(p.y)} m" }
+/// For each space the cell farthest from any wall, by two sweeps of a distance map.
+fn roomiest(g: Vec<u32>, w: u64, count: u32) -> Vec<u64> {
+    let d: Vec<u32> = [if k == SOLID { 0 } else { 100000 } for k in g]
+    for i in w + 1..g.len() { d[i] = std.num.min(d[i], std.num.min(d[i - 1], std.num.min(d[i - w], d[i - w - 1])) + 1) }
+    let i = g.len() - w - 1
+    while i > 0 {
+        i -= 1
+        d[i] = std.num.min(d[i], std.num.min(d[i + 1], std.num.min(d[i + w], d[i + w + 1])) + 1)
+    }
+    let best: Vec<u64> = Vec.filled(count.to_u64() + 1, 0u64)
+    for k in 0..g.len() { if g[k] != SOLID && d[k] > d[best[g[k].to_u64()]] || g[k] != SOLID && g[best[g[k].to_u64()]] != g[k] { best[g[k].to_u64()] = k } }
+    best
+}
+/// The nearest end of a wall that touches no other.
+fn Storey.loose(s: Storey, near: math.Vec2) -> Option<math.Vec2> {
+    let best: Option<math.Vec2> = .None
+    let far: f32 = 1.0e9
+    for i in 0..s.walls.len() { for e in [s.walls[i].a, s.walls[i].b] {
+        let free = true
+        for k in 0..s.walls.len() { if k != i && reach_of(e, s.walls[k].a, s.walls[k].b).0 < (s.walls[i].thick + s.walls[k].thick) * 0.5 + 0.02 { free = false } }
+        if free && e.distance(near) < far {
+            far = e.distance(near)
+            best = .Some(e)
+        }
+    } }
+    best
+}
+/// The wall that an opening lies on, and how far along.
+fn Storey.wall_of(s: Storey, at: math.Vec2) -> Option<(u64, f32)> {
+    let best: Option<(u64, f32)> = .None
+    let near: f32 = 1.0e9
+    for i in 0..s.walls.len() {
+        let (d, u) = reach_of(at, s.walls[i].a, s.walls[i].b)
+        if d < near && d <= s.walls[i].thick * 0.5 + 0.02 {
+            near = d
+            best = .Some((i, u))
+        }
+    }
+    best
+}
+fn Wall.dir(w: Wall) -> math.Vec2 { w.b.sub(w.a).normalize_or_zero() }
+fn side_of(d: math.Vec2) -> math.Vec2 { v2(-d.y, d.x) }
+
+fn House.find_ways(mut h: House, p: Plan, i: u64, first: Vec<u32>) {
+    let s = p.storeys[i].openings.clone()
+    for k in 0..s.len() {
+        let o = s[k]
+        let what = match o.kind { .Door => "door", .Arch => "arch", .Window => "window" }
+        let .Some((wi, u)) = p.storeys[i].wall_of(o.at) else {
+            h.faults.push("Line ${o.line}: the $what at ${show(o.at)} is not on a wall; its point must lie on a wall's centre line.")
+            continue
+        }
+        let w = p.storeys[i].walls[wi]
+        let long = w.a.distance(w.b)
+        if u - o.width * 0.5 < -0.01 || u + o.width * 0.5 > long + 0.01 { h.faults.push("Line ${o.line}: the $what at ${show(o.at)} reaches past the end of its wall, which is ${one(long)} metres long.") }
+        for m in 0..k { if p.storeys[i].wall_of(s[m].at) is .Some((wj, v)) { if wj == wi && (u - v).abs() < (o.width + s[m].width) * 0.5 - 0.01 && o.low < s[m].high && s[m].low < o.high { h.faults.push("Lines ${s[m].line} and ${o.line}: two openings overlap at ${show(o.at)}.") } } }
+        let off = side_of(w.dir()).scale(w.thick * 0.5 + CELL * 1.5)
+        let on = w.a.add(w.dir().scale(u))
+        let (a, b) = (h.grids[i].at(on.add(off)), h.grids[i].at(on.sub(off)))
+        if a == SOLID || b == SOLID {
+            h.faults.push("Line ${o.line}: another wall stands in the way of the $what at ${show(o.at)}.")
+            continue
+        }
+        if o.kind is .Window {
+            for q in [a, b] { if q > 0 { h.rooms[(first[i] + q - 1).to_u64()].windows += 1 } }
+            continue
+        }
+        if a == b { h.faults.push("Line ${o.line}: the $what at ${show(o.at)} has ${if a == 0 { "the outside" } else { h.rooms[(first[i] + a - 1).to_u64()].name }} on both sides.") }
+        h.join(if a == 0 { OUTSIDE } else { first[i] + a - 1 }, if b == 0 { OUTSIDE } else { first[i] + b - 1 }, at3(on, p.storeys[i].y), o.width)
+    }
+    for t in p.storeys[i].stairs {
+        if i + 1 >= p.storeys.len() {
+            h.faults.push("Line ${t.line}: the stairs lead up to a storey that is not there.")
+            continue
+        }
+        let (a, b) = (h.grids[i].at(t.a.sub(t.dir().scale(0.3))), h.grids[i + 1].at(t.b.add(t.dir().scale(0.3))))
+        if a == SOLID || a == 0 || b == SOLID || b == 0 {
+            h.faults.push("Line ${t.line}: the stairs ${if a == SOLID || a == 0 { "begin" } else { "end" }} ${if a == SOLID || b == SOLID { "in a wall" } else { "outside" }}; leave 30 cm of floor before the foot and after the head.")
+            continue
+        }
+        h.join(first[i] + a - 1, first[i + 1] + b - 1, at3(t.a, p.storeys[i].y), t.width)
+    }
+}
+fn House.join(mut h: House, a: u32, b: u32, at: math.Vec3, width: f32) {
+    if a != OUTSIDE { h.rooms[a.to_u64()].ways.push(Way { to: b, at, width }) }
+    if b != OUTSIDE && a != b { h.rooms[b.to_u64()].ways.push(Way { to: a, at, width }) }
+}
+/// Every room needs a door, and a way out.
+fn House.check_ways(mut h: House) {
+    let out: Vec<bool> = [r.ways.any({ w => w.to == OUTSIDE }) for r in h.rooms]
+    if h.rooms.len() > 0 && !out.any({ x => x }) { h.faults.push("The building has no door to the outside.") }
+    for _ in 0..h.rooms.len() { for i in 0..h.rooms.len() { for w in h.rooms[i].ways { if w.to != OUTSIDE && out[w.to.to_u64()] { out[i] = true } } } }
+    let some = out.any({ x => x })
+    for i in 0..h.rooms.len() {
+        if h.rooms[i].area < 0.3 { continue }
+        if h.rooms[i].ways.len() == 0 { h.faults.push("${h.rooms[i].name} has no door.") } else if some && !out[i] { h.faults.push("${h.rooms[i].name} cannot be reached from outside: a door on the way is missing.") }
+    }
+}
+
+/// The room at a point, by its number in `rooms`, or `OUTSIDE`.
+pub fn House.room_at(h: House, p: math.Vec3) -> u32 {
+    let base: u32 = 0
+    for i in 0..h.grids.len() {
+        let top = if i + 1 < h.grids.len() { h.grids[i + 1].y } else { 1.0e9 }
+        if p.y >= h.grids[i].y - 0.3 && p.y < top - 0.3 {
+            let k = if h.grids[i].cell(v2(p.x, p.z)) is .Some(c) { h.grids[i].under[c] } else { 0 }
+            return if k == 0 || k == SOLID { OUTSIDE } else { base + k - 1 }
+        }
+        for r in h.rooms { if r.storey == i.to_u32() { base += 1 } }
+    }
+    OUTSIDE
+}
+/// Height of the floor or the step under feet at `p`: the highest that they could step onto. 0 outside.
+pub fn House.floor_at(h: House, p: math.Vec3) -> f32 {
+    let q = v2(p.x, p.z)
+    let best: f32 = 0.0
+    for i in 0..h.grids.len() {
+        let g = h.grids[i]
+        if g.cell(q) is .Some(c) { if g.under[c] != 0 && !g.hole[c] && g.y <= p.y + 0.5 { best = std.f32.max(best, g.y) } }
+        for t in h.plan.storeys[i].stairs { if t.holds(q) {
+            let y = g.y + h.plan.storeys[i].height * std.f32.min(q.sub(t.a).dot(t.dir()) / t.a.distance(t.b) + 0.03, 1.0)
+            if y <= p.y + 0.5 { best = std.f32.max(best, y) }
+        } }
+    }
+    best
+}
+/// Moves feet by `step`, sliding along whatever is in the way, up and down stairs. `radius` is half a person's width, 0.25.
+pub fn House.walk(h: House, feet: math.Vec3, step: math.Vec3, radius: f32) -> math.Vec3 {
+    let p = v2(feet.x + step.x, feet.z + step.z)
+    for _ in 0..4u32 { for b in h.blocks {
+        if b.at.y - b.half.y > feet.y + 1.7 || b.at.y + b.half.y < feet.y + 0.45 { continue }
+        let v = p.sub(v2(b.at.x, b.at.z))
+        let n = side_of(b.along)
+        let (x, z) = (v.dot(b.along), v.dot(n))
+        let (cx, cz) = (x.clamp(-b.half.x, b.half.x), z.clamp(-b.half.z, b.half.z))
+        let (dx, dz) = (x - cx, z - cz)
+        let far = (dx * dx + dz * dz).sqrt()
+        if far >= radius { continue }
+        // From inside, out by the shorter way.
+        let push = if far > 0.0001 { b.along.scale(dx / far).add(n.scale(dz / far)).scale(radius - far) } else if b.half.x - x.abs() < b.half.z - z.abs() { b.along.scale((b.half.x - x.abs() + radius) * if x < 0.0 { -1.0f32 } else { 1.0f32 }) } else { n.scale((b.half.z - z.abs() + radius) * if z < 0.0 { -1.0f32 } else { 1.0f32 }) }
+        p = p.add(push)
+    } }
+    let q = math.Vec3.new(p.x, feet.y, p.y)
+    math.Vec3.new(p.x, h.floor_at(q), p.y)
+}
+/// A walk from one place to another through doors and stairs, as the corners of its path, or nothing when there is none.
+/// Ends far outside are joined to it by a straight line.
+pub fn House.route(h: House, from: math.Vec3, to: math.Vec3, radius: f32) -> Vec<math.Vec3> {
+    if h.grids.len() == 0 { return [] }
+    let n = h.grids[0].own.len()
+    let w = h.grids[0].w.to_u64()
+    let shut = h.closed(radius)
+    let (.Some(a), .Some(b)) = (h.spot(from), h.spot(to)) else { return [] }
+    // Breadth first from the goal, so that the path can be read off from the start.
+    let next: Vec<u64> = Vec.filled(n * h.grids.len(), n * h.grids.len())
+    next[b] = b
+    let todo: Vec<u64> = [b]
+    let head: u64 = 0
+    while head < todo.len() && next[a] >= next.len() {
+        let i = todo[head]
+        head += 1
+        let (x, z) = (i % n % w, i % n / w)
+        if x == 0 || z == 0 || x + 1 == w || z + 1 == n / w { continue }
+        for k in [i - 1, i + 1, i - w, i + w] { if next[k] >= next.len() && !shut[k] {
+            next[k] = i
+            todo.push(k)
+        } }
+        for s in 0..h.grids.len() - 1 { for t in h.plan.storeys[s].stairs {
+            let (.Some(lo), .Some(hi)) = (h.grids[s].cell(t.a.sub(t.dir().scale(radius + 0.1))), h.grids[s].cell(t.b.add(t.dir().scale(radius + 0.1)))) else { continue }
+            for (p, q) in [(lo + s * n, hi + (s + 1) * n), (hi + (s + 1) * n, lo + s * n)] { if p == i && next[q] >= next.len() {
+                next[q] = i
+                todo.push(q)
+            } }
+        } }
+    }
+    if next[a] >= next.len() { return [] }
+    // Straight lines as far as nothing is in the way.
+    let out: Vec<math.Vec3> = [from, h.stand_on(a, n)]
+    let (here, last) = (a, a)
+    while last != b {
+        let k = next[last]
+        if k / n != here / n || !h.clear(here, k, n, shut) {
+            if last != here { out.push(h.stand_on(last, n)) }
+            here = last
+            if k / n != here / n {
+                out.push(h.stand_on(k, n))
+                here = k
+                last = k
+                continue
+            }
+        }
+        last = k
+    }
+    out.push(h.stand_on(b, n))
+    out.push(to)
+    out
+}
+fn House.stand_on(h: House, i: u64, n: u64) -> math.Vec3 { at3(h.grids[i / n].middle(i % n), h.grids[i / n].y) }
+fn House.spot(h: House, p: math.Vec3) -> Option<u64> {
+    let s: u64 = 0
+    while s + 1 < h.grids.len() && p.y > h.grids[s + 1].y - 0.3 { s += 1 }
+    let g = h.grids[s]
+    let (wide, deep) = (g.w.to_f32() * CELL, g.h.to_f32() * CELL)
+    if s > 0 && g.at(v2(p.x, p.z)) == 0 { return .None }
+    if g.cell(v2(p.x.clamp(g.x + CELL * 1.5, g.x + wide - CELL * 1.5), p.z.clamp(g.z + CELL * 1.5, g.z + deep - CELL * 1.5))) is .Some(c) { .Some(s * h.grids[0].own.len() + c) } else { .None }
+}
+/// Cells that a person of this half width cannot stand on.
+fn House.closed(h: House, radius: f32) -> Vec<bool> {
+    let n = h.grids[0].own.len()
+    let shut: Vec<bool> = Vec.filled(n * h.grids.len(), false)
+    for s in 0..h.grids.len() {
+        let g = h.grids[s]
+        for i in 0..n { if g.hole[i] || h.plan.storeys[s].stairs.any({ t => t.holds(g.middle(i)) }) || (s > 0 && g.under[i] == 0) { shut[s * n + i] = true } }
+        for b in h.blocks {
+            if b.at.y - b.half.y > g.y + 1.7 || b.at.y + b.half.y < g.y + 0.45 { continue }
+            let r = b.half.x + b.half.z + radius
+            let (x0, z0) = (((b.at.x - r - g.x) / CELL).clamp(0.0, g.w.to_f32() - 1.0).to_u64(), ((b.at.z - r - g.z) / CELL).clamp(0.0, g.h.to_f32() - 1.0).to_u64())
+            let (x1, z1) = (((b.at.x + r - g.x) / CELL).clamp(0.0, g.w.to_f32() - 1.0).to_u64(), ((b.at.z + r - g.z) / CELL).clamp(0.0, g.h.to_f32() - 1.0).to_u64())
+            for z in z0..z1 + 1 { for x in x0..x1 + 1 {
+                let i = z * g.w.to_u64() + x
+                let v = g.middle(i).sub(v2(b.at.x, b.at.z))
+                let (dx, dz) = (std.f32.max(v.dot(b.along).abs() - b.half.x, 0.0), std.f32.max(v.dot(side_of(b.along)).abs() - b.half.z, 0.0))
+                if dx * dx + dz * dz < radius * radius { shut[s * n + i] = true }
+            } }
+        }
+    }
+    shut
+}
+fn House.clear(h: House, a: u64, b: u64, n: u64, shut: Vec<bool>) -> bool {
+    let g = h.grids[a / n]
+    let (p, q) = (g.middle(a % n), g.middle(b % n))
+    let steps = (p.distance(q) / (CELL * 0.5)).to_u32() + 1
+    for i in 0..steps + 1 { if g.cell(p.lerp(q, i.to_f32() / steps.to_f32())) is .Some(c) { if shut[a / n * n + c] { return false } } }
+    true
+}

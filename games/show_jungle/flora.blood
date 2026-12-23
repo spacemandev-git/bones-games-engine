@@ -28,23 +28,28 @@ const CANE: u32 = 23
 pub const KINDS: u32 = 24
 
 @derive(Copy) struct Texel { c: math.Vec3, a: f32, nx: f32 = 0.0, ny: f32 = 0.0 }
-/// Paints a picture from a formula over u, v in 0..1.
-fn picture(f: |f32, f32| -> Texel from {}) -> (geo.Image, geo.Image) {
+/// Paints a picture from a formula over u, v in 0..1. The formula is also given the row at v of each leaf in `arts`.
+fn picture(arts: [LeafArt], f: |[Row], f32, f32| -> Texel from {}) -> (geo.Image, geo.Image) {
     let n = foliage.PICTURE.to_u64()
     let a: Vec<u8> = Vec.filled(n * n * 4, 255u8)
     let b: Vec<u8> = Vec.filled(n * n * 4, 255u8)
-    for y in 0..n { for x in 0..n {
-        let t = f((x.to_f32() + 0.5) / n.to_f32(), (y.to_f32() + 0.5) / n.to_f32())
-        let i = (y * n + x) * 4
-        // Close to sRGB and much cheaper.
-        a[i] = (sat(t.c.x).sqrt().pow(0.909) * 255.0).to_u8()
-        a[i + 1] = (sat(t.c.y).sqrt().pow(0.909) * 255.0).to_u8()
-        a[i + 2] = (sat(t.c.z).sqrt().pow(0.909) * 255.0).to_u8()
-        a[i + 3] = (sat(t.a) * 255.0).to_u8()
-        b[i] = (sat(t.nx * 0.5 + 0.5) * 255.0).to_u8()
-        b[i + 1] = (sat(t.ny * 0.5 + 0.5) * 255.0).to_u8()
-        b[i + 2] = (std.f32.max(1.0 - t.nx * t.nx - t.ny * t.ny, 0.1).sqrt() * 127.0 + 128.0).to_u8()
-    } }
+    // Close to sRGB.
+    let light = geo.Steps.new { x => (sat(x).sqrt().pow(0.909) * 255.0).to_u8() }
+    for y in 0..n {
+        let v = (y.to_f32() + 0.5) / n.to_f32()
+        let rows = [l.row(v) for l in arts]
+        for x in 0..n {
+            let t = f(rows, (x.to_f32() + 0.5) / n.to_f32(), v)
+            let i = (y * n + x) * 4
+            a[i] = light.of(t.c.x)
+            a[i + 1] = light.of(t.c.y)
+            a[i + 2] = light.of(t.c.z)
+            a[i + 3] = (sat(t.a) * 255.0).to_u8()
+            b[i] = (sat(t.nx * 0.5 + 0.5) * 255.0).to_u8()
+            b[i + 1] = (sat(t.ny * 0.5 + 0.5) * 255.0).to_u8()
+            b[i + 2] = (std.f32.max(1.0 - t.nx * t.nx - t.ny * t.ny, 0.1).sqrt() * 127.0 + 128.0).to_u8()
+        }
+    }
     (geo.Image { w: foliage.PICTURE, h: foliage.PICTURE, pixels: a }, geo.Image { w: foliage.PICTURE, h: foliage.PICTURE, srgb: false, pixels: b })
 }
 @derive(Copy, Eq) enum Outline { Paddle, Heart, Strap, Round, Petal }
@@ -59,12 +64,20 @@ fn half_width(s: Outline, t: f32) -> f32 {
         .Petal => std.f32.max((t.pow(1.3) * std.f32.PI).sin(), 0.0).pow(0.5) * 0.92
     }
 }
-fn LeafArt.at(l: LeafArt, u: f32, t: f32) -> Texel {
+/// What is the same along one row of a leaf's picture: its half width and the waver of its edge, left and right.
+struct Row { art: LeafArt, t: f32, w: [f32; 2], wave: [f32; 2] }
+fn LeafArt.row(l: LeafArt, t: f32) -> Row {
+    let half = half_width(l.shape, t)
+    let (a, b) = (noise(v3(t * 9.0, -3.0, l.seed.to_f32())) - 0.5, noise(v3(t * 9.0, 3.0, l.seed.to_f32())) - 0.5)
+    Row { art: l, t, w: [half * (1.0 + a * 0.10), half * (1.0 + b * 0.10)], wave: [a, b] }
+}
+fn Row.at(r: Row, u: f32) -> Texel {
+    let (l, t) = (r.art, r.t)
     let x = u * 2.0 - 1.0
     let ax = x.abs()
     let side: f32 = if x < 0.0 { -1.0 } else { 1.0 }
-    let wave = noise(v3(t * 9.0, side * 3.0, l.seed.to_f32())) - 0.5
-    let w = half_width(l.shape, t) * (1.0 + wave * 0.10)
+    let hand: u64 = if x < 0.0 { 0 } else { 1 }
+    let (w, wave) = (r.w[hand], r.wave[hand])
     let a = sat((w - ax) * 60.0)
     if l.shape == .Heart {
         // The notch where the stalk meets the blade.
@@ -107,7 +120,7 @@ fn bark_high(u: f32, v: f32, seed: f32) -> f32 {
 }
 /// Old bark with ridges and moss, for everything that has a trunk.
 fn bark_art(seed: f32, a: math.Vec3, b: math.Vec3, moss: f32) -> (geo.Image, geo.Image) {
-    picture { u, v =>
+    picture([]) { _rows, u, v =>
         let (x, y) = (1.0 - (u * 2.0 - 1.0).abs(), 1.0 - (v * 2.0 - 1.0).abs())
         let h = bark_high(u, v, seed)
         let e = 0.003f32
@@ -273,16 +286,13 @@ fn buttress(mut p: foliage.Plant, r: f32, seed: u32) {
 
 /// Grown by its recipe; `moss` above 0 also gives it old bark.
 fn plain(r: foliage.Recipe, moss: f32) -> foliage.Plant {
-    let p = foliage.grow(r)
-    if moss > 0.0 {
-        let (a, b) = bark_art(r.seed.to_f32() * 3.0, r.bark.color, r.bark.color2, moss)
-        p.textures[0] = a
-        p.textures[1] = b
-    }
-    p
+    if moss <= 0.0 { return foliage.grow(r) }
+    foliage.grow_in(r, .Some(bark_art(r.seed.to_f32() * 3.0, r.bark.color, r.bark.color2, moss)))
 }
 fn stem(c: math.Vec3, through: f32, gloss: f32, stiff: f32) -> foliage.Recipe { foliage.Recipe { leaf: foliage.Leaf { color: c, through }, gloss, stiff, height: 1.0, reach: 0.8 } }
-fn one(l: LeafArt) -> (geo.Image, geo.Image) { picture { u, v => l.at(u, v) } }
+fn one(l: LeafArt) -> (geo.Image, geo.Image) { picture([l]) { rows, u, _v => rows[0].at(u) } }
+/// Two leaves side by side.
+fn two(a: LeafArt, b: LeafArt) -> (geo.Image, geo.Image) { picture([a, b]) { rows, u, _v => if u < 0.5 { rows[0].at(u * 2.0) } else { rows[1].at(u * 2.0 - 1.0) } } }
 /// Everything that grows, one kind per call, so that a loading screen can breathe between them.
 pub fn plant_kind(k: u32) -> foliage.Plant {
     let old = foliage.Bark { style: .Smooth, color: green(0.17, 0.145, 0.105), color2: green(0.065, 0.058, 0.036), scale: 2.0 }
@@ -337,7 +347,8 @@ pub fn plant_kind(k: u32) -> foliage.Plant {
 fn Hang.at(h: Hang, t: f32) -> math.Vec3 { v3(h.x + h.bow * (t * 3.1).sin() * 0.5 + 0.08 * (t * 13.0 + h.x * 9.0).sin(), h.tall - h.len * t, 0.10 + h.z * (t * 2.0).min(1.0) + 0.06 * (t * 9.0 + h.x).cos()) }
 /// The kinds whose leaves are shaped one by one.
 fn broad(k: u32, dark: math.Vec3, fresh: math.Vec3) -> foliage.Plant {
-    let bark = bark_art(k.to_f32(), green(0.13, 0.12, 0.05), green(0.05, 0.05, 0.02), 0.4)
+    // Leaves and stems only.
+    let bark = foliage.blank()
     match k {
         BANANA => finish(stem(green(0.12, 0.19, 0.045), 0.85, 0.75, 0.45), shaped({ b, d =>
             b.stalk(foliage.STEM, [v3(0.0, -0.3, 0.0), v3(0.02, 0.8, 0.0), v3(0.05, 1.9, 0.03)], [0.13, 0.10, 0.05], 9, (0.0, 0.15), 0.1, 0.7)
@@ -367,7 +378,7 @@ fn broad(k: u32, dark: math.Vec3, fresh: math.Vec3) -> foliage.Plant {
                     }
                 } else { b.leaf(Blade { from: top, out: o, elev: d.span(0.7, 1.3), arch: d.span(1.0, 1.6), len: d.span(0.8, 1.25), width: d.span(0.24, 0.33), fold: 0.4, roll: d.span(-0.4, 0.4), rows: 7, uv: [0.01, 0.0, 0.49, 1.0], sway: 0.35, phase: d.next(), wavy: 0.03 }) }
             }
-        }, 42), bark, picture { u, v => if u < 0.5 { LeafArt { shape: .Paddle, veins: 22.0, slant: 0.35, base: dark.scale(1.2), tip: fresh, rib: green(0.20, 0.30, 0.07), seed: 3 }.at(u * 2.0, v) } else { LeafArt { shape: .Petal, veins: 3.0, base: v3(0.75, 0.035, 0.012), tip: v3(0.85, 0.30, 0.02), rib: v3(0.9, 0.5, 0.05), seed: 8 }.at(u * 2.0 - 1.0, v) } })
+        }, 42), bark, two(LeafArt { shape: .Paddle, veins: 22.0, slant: 0.35, base: dark.scale(1.2), tip: fresh, rib: green(0.20, 0.30, 0.07), seed: 3 }, LeafArt { shape: .Petal, veins: 3.0, base: v3(0.75, 0.035, 0.012), tip: v3(0.85, 0.30, 0.02), rib: v3(0.9, 0.5, 0.05), seed: 8 }))
         EAR => finish(stem(green(0.095, 0.15, 0.05), 0.85, 0.85, 0.35), shaped({ b, d =>
             for i in 0..11u32 {
                 let o = around(i.to_f32() * GOLD + d.span(-0.35, 0.35))
@@ -405,7 +416,7 @@ fn broad(k: u32, dark: math.Vec3, fresh: math.Vec3) -> foliage.Plant {
                     let len = if red { d.span(0.34, 0.5) * mix(0.62, 1.0, t) } else { d.span(0.8, 1.25) * mix(0.7, 1.0, t) }
                     b.leaf(Blade { from: around(i.to_f32() * GOLD).scale(0.03), out: around(i.to_f32() * GOLD + d.span(-0.2, 0.2)), elev: mix(1.45, if red { 0.35 } else { 0.5 }, t), arch: if red { 0.7 } else { 0.95 }, len, width: len * if red { 0.13 } else { 0.17 }, fold: 0.5, roll: d.span(-0.2, 0.2), rows: 7, uv: if red && t < 0.42 { [0.51, 0.0, 0.99, 1.0] } else { [0.01, 0.0, 0.49, 1.0] }, sway: 0.1, phase: d.next(), open: 0.6 + 0.4 * t, wavy: if red { 0.0 } else { 0.10 } })
                 }
-            }, 45 + k), bark, picture { u, v => if u < 0.5 { LeafArt { shape: .Strap, veins: if red { 3.0 } else { 26.0 }, slant: 0.2, base: if red { dark.scale(1.4) } else { fresh }, tip: if red { fresh } else { green(0.14, 0.26, 0.03) }, rib: green(0.10, 0.12, 0.03), seed: 9, blush: v3(0.5, 0.03, 0.05), blush_at: if red { 0.25 } else { 0.0 } }.at(u * 2.0, v) } else { LeafArt { shape: .Strap, veins: 2.0, base: v3(0.72, 0.03, 0.05), tip: v3(0.62, 0.05, 0.03), rib: v3(0.8, 0.12, 0.08), seed: 9 }.at(u * 2.0 - 1.0, v) } })
+            }, 45 + k), bark, two(LeafArt { shape: .Strap, veins: if red { 3.0 } else { 26.0 }, slant: 0.2, base: if red { dark.scale(1.4) } else { fresh }, tip: if red { fresh } else { green(0.14, 0.26, 0.03) }, rib: green(0.10, 0.12, 0.03), seed: 9, blush: v3(0.5, 0.03, 0.05), blush_at: if red { 0.25 } else { 0.0 } }, LeafArt { shape: .Strap, veins: 2.0, base: v3(0.72, 0.03, 0.05), tip: v3(0.62, 0.05, 0.03), rib: v3(0.8, 0.12, 0.08), seed: 9 }))
         }
         ORCHID => finish(stem(green(0.085, 0.14, 0.035), 0.9, 0.5, 0.3), shaped({ b, d =>
             for i in 0..6u32 { b.leaf(Blade { from: math.Vec3.ZERO, out: around(i.to_f32() * GOLD), elev: d.span(0.35, 0.9), arch: 0.9, len: d.span(0.24, 0.36), width: 0.075, fold: 0.6, rows: 4, uv: [0.01, 0.0, 0.49, 1.0], sway: 0.05 }) }
@@ -429,7 +440,7 @@ fn broad(k: u32, dark: math.Vec3, fresh: math.Vec3) -> foliage.Plant {
                     }
                 }
             }
-        }, 47), bark, picture { u, v => if u < 0.5 { LeafArt { shape: .Strap, veins: 2.0, base: dark.scale(1.3), tip: fresh, rib: fresh, seed: 4 }.at(u * 2.0, v) } else { LeafArt { shape: .Petal, veins: 5.0, slant: -0.6, base: v3(0.62, 0.10, 0.42), tip: v3(0.88, 0.62, 0.82), rib: v3(0.6, 0.05, 0.38), seed: 7, blush: v3(0.85, 0.55, 0.05), blush_at: 0.16 }.at(u * 2.0 - 1.0, v) } })
+        }, 47), bark, two(LeafArt { shape: .Strap, veins: 2.0, base: dark.scale(1.3), tip: fresh, rib: fresh, seed: 4 }, LeafArt { shape: .Petal, veins: 5.0, slant: -0.6, base: v3(0.62, 0.10, 0.42), tip: v3(0.88, 0.62, 0.82), rib: v3(0.6, 0.05, 0.38), seed: 7, blush: v3(0.85, 0.55, 0.05), blush_at: 0.16 }))
         VINE | LIANA => {
             let long = k == LIANA
             finish(stem(green(0.07, 0.10, 0.03), 0.8, 0.6, 8.0), shaped({ b, d =>
@@ -485,7 +496,7 @@ fn broad(k: u32, dark: math.Vec3, fresh: math.Vec3) -> foliage.Plant {
                         }
                     }
                 }
-            }, 70 + k), bark, picture { u, v => if u < 0.5 { LeafArt { shape: .Round, veins: 8.0, base: dark.scale(1.3), tip: fresh, rib: green(0.16, 0.25, 0.06), seed: 4 }.at(u * 2.0, v) } else if blue { LeafArt { shape: .Petal, veins: 4.0, slant: -0.7, base: v3(0.10, 0.22, 0.85), tip: v3(0.30, 0.52, 0.95), rib: v3(0.65, 0.75, 0.98), seed: 15, blush: v3(0.95, 0.85, 0.35), blush_at: 0.18 }.at(u * 2.0 - 1.0, v) } else { LeafArt { shape: .Petal, veins: 5.0, slant: -0.6, base: v3(0.90, 0.42, 0.40), tip: v3(0.92, 0.10, 0.20), rib: v3(0.95, 0.35, 0.35), seed: 16, blush: v3(0.98, 0.72, 0.15), blush_at: 0.2 }.at(u * 2.0 - 1.0, v) } })
+            }, 70 + k), bark, two(LeafArt { shape: .Round, veins: 8.0, base: dark.scale(1.3), tip: fresh, rib: green(0.16, 0.25, 0.06), seed: 4 }, if blue { LeafArt { shape: .Petal, veins: 4.0, slant: -0.7, base: v3(0.10, 0.22, 0.85), tip: v3(0.30, 0.52, 0.95), rib: v3(0.65, 0.75, 0.98), seed: 15, blush: v3(0.95, 0.85, 0.35), blush_at: 0.18 } } else { LeafArt { shape: .Petal, veins: 5.0, slant: -0.6, base: v3(0.90, 0.42, 0.40), tip: v3(0.92, 0.10, 0.20), rib: v3(0.95, 0.35, 0.35), seed: 16, blush: v3(0.98, 0.72, 0.15), blush_at: 0.2 } }))
         }
     }
 }
@@ -505,5 +516,11 @@ fn petal(mut b: Sprig, from: math.Vec3, along: math.Vec3, face: math.Vec3, len: 
         let a = base + i * 2
         b.lod.parts[1].tri(a, a + 1, a + 2)
         b.lod.parts[1].tri(a + 1, a + 3, a + 2)
+    }
+}
+
+test "the kinds given a blank bark have none to show" {
+    for k in [BANANA, HELICONIA, EAR, NEST, BROMELIAD, ORCHID, VINE, CARPET, STAR] {
+        for l in plant_kind(k).lods { assert l.parts[foliage.BARK.to_u64()].idx.len() == 0 && l.parts[foliage.LEAF.to_u64()].idx.len() > 0 }
     }
 }

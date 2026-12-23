@@ -10,6 +10,10 @@ print(gltf.report(gltf.check(glb, [])))                        // "" when it fol
 let hills = gltf.read_heights(png, 2.0, 0.0, 300.0)?           // cell size, height of black, height of white
 ```
 
+**Levels of detail** share one file the way the extension MSFT_lod has them: `gltf.write_lods([fine, coarse, far])` puts the finest into the scene and names the others from it (top nodes `NAME_LOD0`, `NAME_LOD1`, …), so other programs show the finest.
+`gltf.levels(bytes)` counts them, `gltf.Options { level: 2 }` reads one alone, with only its own meshes, materials and textures. `gltf.turn(mut m)` turns a model half round, between recipes (-Z) and files (+Z).
+`tools/bones model export NAME --save x.glb --lods "1,0.4,0.15" --atlas` does all of it for a recipe, reads the file back and compares.
+
 `write_obj`, `write_stl` and `write_ply` export too; `walker()` (skinned, morphing, two clips) and `swatches()` (every material feature) are models to test with.
 Load through `engine/asset` in a game. From a terminal: `tools/assets.sh check|info|time|convert`.
 
@@ -33,10 +37,10 @@ M4, best of five on a busy machine (`tools/assets.sh time`):
 | hill.obj, 91 MB | 999,698 | 676 ms | | |
 
 `games/gltf_demo` shows any of these files: `BONES_MODEL=path build/gltf_demo`, or `BONES_SHEET=out.png` for a sheet of angles and clip times.
-It draws with its own textured renderer, because `gfx.Batch` has no textures. Quickest frames at 1080p with other programs using the GPU: opaque 1.0 ms, late 0.9 ms, CPU 0.03 ms before the submit; shadow passes are not timed.
+It draws with `gfx.Batch`: `batch.add(import.model)` is all a file needs.
 
 ## Limits
-- glTF models face +Z and are kept so; the engine's forward is -Z. Turn them half round when placing them.
+- glTF models face +Z and are kept so; the engine's forward is -Z. `gltf.turn` changes that; scenes of `engine/kit` do it for you.
 - Not read: Draco, meshopt and KTX2 data, cameras, lights, points, lines, animated materials. `Import.warnings` says what was left out.
 - One set of texture coordinates per mesh, always repeating. Tangents are not kept: shaders derive them.
 - An unlit material becomes a purely emissive one. Sheen and transmission keep their strength, not their colour or volume.

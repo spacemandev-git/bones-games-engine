@@ -1,0 +1,85 @@
+namespace globe
+
+fn near(a: f64, b: f64, by: f64) -> bool { (a - b).abs() <= by }
+/// Places all over the planet and at all heights.
+fn spread(n: u32) -> Vec<Place> { [Place { lat: ((i * 37) % 181).to_f64() - 90.0 + 0.123, lon: ((i * 101) % 360).to_f64() - 179.7, height: [-10000.0f64, 0.0, 8848.0, 400000.0, 35786000.0, 384400000.0][(i % 6).to_u64()] }.held() for i in 0..n] }
+fn Place.held(p: Place) -> Place { Place { lat: std.f64.min(p.lat, 90.0), ..p } }
+
+test "the centred position of a known place" {
+    // Worked by hand from the definition: N = a / sqrt(1 - e2 sin2) at 45 N is 6388838.290, at 45 E.
+    let v = Shape.WGS84.point(Place { lat: 45.0, lon: 45.0 })
+    assert near(v.x, 3194419.145, 0.001) && near(v.y, 3194419.145, 0.001) && near(v.z, 4487348.409, 0.001)
+    let top = Shape.WGS84.point(Place { lat: 90.0, height: 12.0 })
+    assert near(top.z, 6356764.314245, 0.000001) && near(std.f64.hypot(top.x, top.y), 0.0, 0.000001)
+}
+test "places survive the way to the centre and back" {
+    for s in [Shape.WGS84, Shape.BALL] { for p in spread(400) {
+        let v = s.point(p)
+        let q = s.place(v)
+        // A double holds the distance to the moon to 0.06 micrometres.
+        assert s.point(q).sub(v).length() < 0.000002
+        assert near(q.lat, p.lat, 0.0000000001) && near(q.height, p.height, 0.000001)
+    } }
+}
+test "a frame far from anywhere keeps a tenth of a millimetre" {
+    for p in spread(100) {
+        let ground = Place { height: 120.0, ..p }
+        let f = Local.at(Shape.WGS84, ground)
+        assert near(f.east.dot(f.up), 0.0, 0.000000000001) && near(f.south.cross(f.east).dot(f.up), 1.0, 0.000000000001)
+        for v in [math.Vec3.new(3.25, 1.75, -8.5), math.Vec3.new(-912.0625, 14.5, 733.125)] {
+            let back = f.see(Shape.WGS84, f.place(Shape.WGS84, v))
+            assert back.sub(v).length() < 0.0001
+        }
+        // North is -Z, east is +X, and up is up.
+        assert f.see(Shape.WGS84, ground.up_by(5.0)).sub(math.Vec3.new(0.0, 5.0, 0.0)).length() < 0.00001
+        if p.lat.abs() < 80.0 {
+            assert f.see(Shape.WGS84, Place { lat: ground.lat + 0.001, ..ground }).z < -110.0
+            assert f.see(Shape.WGS84, Place { lon: ground.lon + 0.001, ..ground }).x > 18.0
+        }
+    }
+}
+test "walking away and measuring agree" {
+    for p in spread(60) {
+        if p.lat.abs() > 85.0 { continue }
+        for b in [0.0f64, 77.0, 190.0, 300.0] {
+            let q = Shape.BALL.away(p, b, 250000.0)
+            assert near(Shape.BALL.distance(p, q), 250000.0, 0.001) && near(p.bearing(q), b, 0.0001) || b == 0.0 && p.bearing(q) > 359.999
+        }
+    }
+    let half = Place { lat: 0.0, lon: 170.0 }.lerp(Place { lat: 0.0, lon: -170.0 }, 0.5)
+    assert near(half.lon.abs(), 180.0, 0.000001)
+}
+test "moving the world moves nothing in it" {
+    let s = Shape.BALL
+    let o = Origin.new(s, Place { lat: 47.0, lon: 8.0 })
+    let stone = s.point(Place { lat: 47.01, lon: 8.013, height: 431.0 })
+    let kept = o.frame.into(stone).small()
+    let moves: u32 = 0
+    // Eighty kilometres east at car height; the stone's f32 position is carried through every move.
+    for i in 0..800u32 {
+        let eye = s.point(s.away(Place { lat: 47.0, lon: 8.0, height: 440.0 }, 90.0, i.to_f64() * 100.0))
+        if o.follow(eye) is .Some(m) {
+            kept = m.point(kept)
+            moves += 1
+        }
+        let e = o.frame.into(eye)
+        assert std.f64.hypot(e.x, e.z) <= o.slack + 100.0
+    }
+    assert moves > 30 && moves < 45
+    assert o.frame.out(Vec3d.of(kept)).sub(stone).length() < 0.2
+    // Something close by, carried through one move, stays within what f32 can hold at 2 km.
+    let near_by = o.frame.out(Vec3d { x: 1.5, y: 2.0, z: -3.0 })
+    let before = Vec3d { x: 1.5, y: 2.0, z: -3.0 }.small()
+    if o.follow(near_by.add(o.frame.east.scale(2500.0))) is .Some(m) { assert o.frame.into(near_by).small().sub(m.point(before)).length() < 0.0003 } else { assert false }
+}
+test "the world settles on a home and stays there" {
+    let s = Shape.BALL
+    let town = Place { lat: 30.0, lon: 30.0 }
+    let o = Origin.new(s, Place { lat: 20.0, lon: 30.0 })
+    o.homes = [Local.at(s, town)]
+    assert o.follow(s.point(Place { height: 900000.0, ..town })) is .Some(_)
+    assert o.frame.origin.sub(o.homes[0].origin).length() < 0.001
+    assert o.follow(s.point(s.away(town, 40.0, 9000.0))) is .Some(_) || o.frame == o.homes[0]
+    assert o.frame == o.homes[0] && o.follow(s.point(s.away(town, 40.0, 11000.0))) is .None
+    assert o.follow(s.point(s.away(town, 40.0, 30000.0))) is .Some(_) && o.frame != o.homes[0]
+}

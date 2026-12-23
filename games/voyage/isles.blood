@@ -1,0 +1,159 @@
+namespace voyage
+
+// Where everything is. The same numbers build the land, the colliders, the chart and the mate's route.
+
+/// Metres from the middle of the map to its edge.
+pub const HALF: f32 = 1024.0
+pub const HOME: u32 = 0
+pub const GULL: u32 = 1
+pub const AMARA: u32 = 2
+pub const WIDOW: u32 = 3
+pub const PORTS: u64 = 4
+/// Height of a pier's planks above still water.
+pub const PIER: f32 = 1.5
+pub const PIER_WIDE: f32 = 3.0
+
+/// An island. `out` is the way its pier runs, as an angle from +x towards +z.
+pub struct Isle { pub name: str, pub x: f32, pub z: f32, pub radius: f32, pub height: f32, pub rough: f32, pub out: f32 = 0.0 }
+/// The four ports come first, in the order of the voyage.
+pub const ISLES: [Isle; 8] = [
+    Isle { name: "Saltmere", x: -610.0, z: 420.0, radius: 250.0, height: 46.0, rough: 0.55, out: -0.30 }
+    Isle { name: "Gull Rock", x: -40.0, z: 290.0, radius: 74.0, height: 15.0, rough: 0.5, out: 1.45 }
+    Isle { name: "Port Amara", x: 590.0, z: 60.0, radius: 270.0, height: 74.0, rough: 0.6, out: 2.75 }
+    Isle { name: "The Widow", x: 70.0, z: -470.0, radius: 82.0, height: 27.0, rough: 0.7, out: 0.55 }
+    Isle { name: "Tortoise", x: -600.0, z: -350.0, radius: 190.0, height: 62.0, rough: 0.6 }
+    Isle { name: "", x: 330.0, z: 500.0, radius: 66.0, height: 18.0, rough: 0.8 }
+    Isle { name: "", x: 480.0, z: -560.0, radius: 120.0, height: 40.0, rough: 0.8 }
+    Isle { name: "", x: -250.0, z: 790.0, radius: 90.0, height: 24.0, rough: 0.8 }
+]
+
+/// Sea stacks and skerries: x, z, metres across, metres high above the water.
+pub const STACKS: [(f32, f32, f32, f32); 9] = [
+    (190.0, 330.0, 13.0, 9.0), (232.0, 312.0, 8.0, 4.5), (205.0, 352.0, 6.0, 2.6)
+    (300.0, -260.0, 16.0, 13.0), (322.0, -292.0, 9.0, 6.0), (-10.0, -396.0, 10.0, 6.5)
+    (-330.0, 60.0, 15.0, 12.0), (-352.0, 92.0, 8.0, 3.8), (-318.0, 98.0, 6.0, 2.4)
+]
+
+/// Length of the pier's head, which runs along the shore so that ships come and go bow first.
+pub const HEAD: f32 = 15.0
+
+/// A pier shaped like a T, and the place where a ship lies outside its head.
+@derive(Copy) pub struct Dock { pub root: math.Vec3, pub tip: math.Vec3, pub berth: math.Vec3, pub out: math.Vec3, pub side: math.Vec3 }
+/// The way along the head that a ship going `way` should lie.
+pub fn Dock.along(d: Dock, way: math.Vec3) -> math.Vec3 { if d.side.dot(way) >= 0.0 { d.side } else { d.side.neg() } }
+
+pub struct Rocky { pub mesh: geo.Mesh, pub collider: geo.Mesh, pub at: math.Vec3 }
+/// The world that never changes while playing.
+pub struct Isles {
+    pub map: terrain.Map
+    pub docks: Vec<Dock>
+    pub villages: Vec<town.Town>
+    /// Foot of the tower on Gull Rock and on the Widow.
+    pub towers: Vec<math.Vec3>
+    pub rocks: Vec<Rocky>
+    /// 1 where waves run free, 0 where the water is sheltered.
+    pub calm: geo.Heights
+}
+
+fn v3(x: f32, y: f32, z: f32) -> math.Vec3 { math.Vec3.new(x, y, z) }
+/// 0 .. 1 with soft ends.
+fn ramp(a: f32, b: f32, x: f32) -> f32 {
+    let t = ((x - a) / (b - a)).clamp(0.0, 1.0)
+    t * t * (3.0 - 2.0 * t)
+}
+fn mix(a: f32, b: f32, t: f32) -> f32 { a + (b - a) * t }
+fn flat(v: math.Vec3) -> math.Vec3 { v3(v.x, 0.0, v.z) }
+/// Metres between two places seen from above.
+fn far(a: math.Vec3, b: math.Vec3) -> f32 { (a.x - b.x).hypot(a.z - b.z) }
+fn turned(a: f32) -> f32 {
+    let full = std.f32.PI * 2.0
+    a - (a / full).round() * full
+}
+fn out_of(i: Isle) -> math.Vec3 { v3(i.out.cos(), 0.0, i.out.sin()) }
+/// Middle of the village on an island, on the pier's side.
+fn village_at(i: Isle) -> math.Vec3 { v3(i.x, 0.0, i.z).add(out_of(i).scale(i.radius * 0.62)) }
+
+fn recipe() -> terrain.Recipe {
+    let r = terrain.Recipe { name: "isles", seed: 11, size: HALF * 2.0, samples: 1025, sea: 0.0, rain: 0.0, steps: [] }
+    for k in 0..ISLES.len() {
+        let i = ISLES[k]
+        r.steps.push(.Island(terrain.Island { x: i.x, z: i.z, radius: i.radius, height: i.height, depth: 34.0, rough: i.rough, join: k > 0 }))
+    }
+    r.steps.push(.Erode(terrain.Erode { amount: 0.42, talus: 46.0, rock: 0.7 }))
+    for k in [HOME, AMARA] {
+        let (i, c) = (ISLES[k.to_u64()], village_at(ISLES[k.to_u64()]))
+        r.steps.push(.Flatten(terrain.Flatten { x: c.x, z: c.z, radius: 58.0, blend: 60.0, height: if i.height > 50.0 { 5.5 } else { 4.2 } }))
+    }
+    r.steps.push(.Shore(terrain.Shore { width: 26.0, amount: 0.75 }))
+    for k in [GULL, WIDOW] {
+        let i = ISLES[k.to_u64()]
+        r.steps.push(.Flatten(terrain.Flatten { x: i.x, z: i.z, radius: 9.0, blend: 16.0, height: i.height * 0.92 }))
+    }
+    r.dress(.Tropical, 0.0)
+    r
+}
+/// Finds the shore along `out` and lays a pier from dry land to deep water.
+fn dock_of(g: geo.Heights, i: Isle) -> Dock {
+    let (out, c) = (out_of(i), v3(i.x, 0.0, i.z))
+    let d = i.radius * 1.6
+    while d > 4.0 && g.height(c.x + out.x * d, c.z + out.z * d) < 0.7 { d -= 1.0 }
+    let end = d
+    while end < d + 60.0 && g.height(c.x + out.x * end, c.z + out.z * end) > -4.2 { end += 1.0 }
+    let side = v3(-out.z, 0.0, out.x)
+    let tip = c.add(out.scale(std.f32.max(end + 4.0, d + 20.0)))
+    let berth = tip.add(out.scale(PIER_WIDE * 0.5 + 2.6))
+    Dock { root: c.add(out.scale(d - 5.0)), tip, berth, out, side }
+}
+/// Deepens the water a ship needs at a berth and to both sides of it.
+fn dredge(mut g: geo.Heights, d: Dock) {
+    let (a, b) = (d.berth.sub(d.side.scale(45.0)).add(d.out.scale(4.0)), d.berth.add(d.side.scale(45.0)).add(d.out.scale(4.0)))
+    let n = g.n.to_i32()
+    let (cx, cz) = (((d.berth.x - g.origin_x) / g.cell).to_i32(), ((d.berth.z - g.origin_z) / g.cell).to_i32())
+    for j in std.num.max(cz - 36, 0)..std.num.min(cz + 36, n) { for i in std.num.max(cx - 36, 0)..std.num.min(cx + 36, n) {
+        let p = v3(g.origin_x + i.to_f32() * g.cell, 0.0, g.origin_z + j.to_f32() * g.cell)
+        let along = b.sub(a)
+        let t = (p.sub(a).dot(along) / along.dot(along)).clamp(0.0, 1.0)
+        let floor = -4.6 + ramp(6.0, 20.0, far(p, a.add(along.scale(t)))) * 60.0
+        let q = (j * n + i).to_u64()
+        g.h[q] = std.f32.min(g.h[q], floor)
+    } }
+}
+fn village(k: u32, g: geo.Heights) -> town.Town {
+    let c = village_at(ISLES[k.to_u64()])
+    let home = k == HOME
+    let light = "furniture"
+    let r = town.Recipe {
+        name: ISLES[k.to_u64()].name, seed: if home { 7 } else { 21 }, style: if home { "stone" } else { "mediterranean" }, houses: if home { 7 } else { 9 }
+        x: c.x, z: c.z, ways: 3, square: true, well: true, stalls: 2, gardens: 0.35, trees: 0, fields: 0, lamps: 15.0
+        buildings: [town.House { kind: "inn", style: "", seed: 3, without: [light] }]
+    }
+    r.build(g)
+}
+pub fn Isles.new() -> Isles needs { std.tasks.Tasks } fails { terrain.Bad } {
+    let m = terrain.build(recipe())?
+    let docks: Vec<Dock> = [dock_of(m.heights, ISLES[k]) for k in 0..PORTS]
+    for d in docks { dredge(mut m.heights, d) }
+    let villages: Vec<town.Town> = []
+    for k in [HOME, AMARA] {
+        let t = village(k, m.heights)
+        t.terrace(mut m.heights)
+        villages.push(move t)
+    }
+    let g = m.heights
+    let rocks: Vec<Rocky> = []
+    for k in 0..STACKS.len() {
+        let s = STACKS[k]
+        // Built around zero, its foot well under water; it stands where it is placed.
+        let deep: f32 = 9.0
+        let r = terrain.Rock { kind: if s.3 > 8.0 { .Stack } else { .Boulder }, seed: k.to_u32() + 3, size: s.2, height: s.3 + deep, cells: if s.2 > 12.0 { 56 } else { 40 } }.build(0.0, 0.0, k.to_f32(), { _x, _z => -deep })
+        rocks.push(Rocky { mesh: r.mesh, collider: r.collider, at: v3(s.0, 0.0, s.1) })
+    }
+    let calm = geo.Heights.from_fn(257, HALF * 2.0 / 256.0) { x, z =>
+        let c: f32 = 1.0
+        for d in docks { c = std.f32.min(c, 0.16 + 0.84 * ramp(30.0, 120.0, (x - d.berth.x).hypot(z - d.berth.z))) }
+        c
+    }
+    let towers: Vec<math.Vec3> = [v3(ISLES[k].x, g.height(ISLES[k].x, ISLES[k].z), ISLES[k].z) for k in [1u64, 3u64]]
+    Isles { map: move m, docks, villages: move villages, towers, rocks: move rocks, calm }
+}
+pub fn Isles.dock(w: Isles, port: u32) -> Dock { w.docks[port.to_u64()] }

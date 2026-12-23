@@ -1,0 +1,290 @@
+namespace gfx
+
+/// One level of detail of a model for `Batch.add_levels`.
+pub struct Level {
+    pub model: geo.Model
+    /// How far its surface may lie from the finest one, in metres: `vgeo.lods` says so for every level. The level is drawn
+    /// where that is under a pixel. 0 works it out from the number of triangles.
+    pub error: f32 = 0.0
+}
+/// Pictures of a model from all around, drawn on one card instead of the model once it is as small as a picture.
+@derive(Copy) pub struct Far {
+    /// Pixels across one picture: 64, 128 or 256. 0 for no pictures. 128 takes 11 MB of GPU memory, others in proportion to the square.
+    pub tile: u32 = 128
+    /// Only seen from above the horizon: right for whatever stands on the ground.
+    pub upper: bool = true
+}
+pub const Far.NONE: Far = Far { tile: 0 }
+
+/// Views along each side of the map of directions.
+const FAR_VIEWS: u32 = 8
+
+/// A model's levels, finest first. The last may be the pictures. `centre` and `radius` hold the finest.
+struct Ladder { steps: Vec<Step> = [], centre: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }, radius: f32 = 0.0 }
+struct Step { parts: Vec<u32>, error: f32, flat: bool = false }
+/// Instances of one ladder. `first[k]` is the slot of instance 0 for the k-th part, counted over all steps.
+struct Herd { ladder: u32, count: u32, ball: u64, chunk: u64, first: Vec<u32> }
+const UNSEEN: u8 = 255
+
+/// The coarsest step whose error stays under `detail` pixels. Only the sun and the camera get the pictures.
+fn Ladder.pick(l: Ladder, v: View, ball: Ball, detail: f32) -> u8 {
+    let most = v.pixel(ball.at, ball.radius) * detail * l.radius / std.f32.max(ball.radius, 0.000001)
+    let k: u64 = 0
+    while k + 1 < l.steps.len() && l.steps[k + 1].error <= most && (!l.steps[k + 1].flat || !v.lamp) { k += 1 }
+    k.to_u8()
+}
+fn Ladder.ball(l: Ladder, m: math.Mat4) -> Ball { Ball { at: m.transform_point3(l.centre), radius: l.radius * largest_scale(m) } }
+/// The step every instance of a herd shows in a view; UNSEEN when it is out of sight.
+fn Lot.levels(l: Lot, h: Herd, g: Ladder, view: Option<View>, detail: f32) -> Vec<u8> {
+    let n = h.count.to_u64()
+    let out: Vec<u8> = Vec.filled(n, 0u8)
+    let .Some(v) = view else { return out }
+    for c in 0..(n + CHUNK - 1) / CHUNK {
+        let (from, to) = (c * CHUNK, std.num.min((c + 1) * CHUNK, n))
+        let whole = l.chunks[h.chunk + c]
+        let near = v.sees(whole.at, whole.radius)
+        for i in from..to {
+            let b = l.balls[h.ball + i]
+            out[i] = if near && v.sees(b.at, b.radius) { g.pick(v, b, detail) } else { UNSEEN }
+        }
+    }
+    // One coarser instance between two finer ones joins them: a draw call costs more than its triangles.
+    if n > 2 { for i in 1..n - 1 { if out[i] != UNSEEN && out[i] > out[i - 1] && out[i + 1] == out[i - 1] { out[i] = out[i - 1] } } }
+    out
+}
+
+/// Adds a model that is drawn with less detail the smaller it is on screen, or on a shadow map: `levels` run from fine to
+/// coarse, `far` adds pictures at the end. Every instance and every pass chooses for itself. Use the handle like any other.
+/// `model.lods` and `vgeo.lods` make levels. `Batch.detail` sets how much is given up.
+pub fn Batch.add_levels(mut b: Batch, levels: [Level], far: Far) -> u32 needs { rhi.Host } {
+    let g = Ladder {}
+    let all: Vec<u32> = []
+    let own = Own { live: true }
+    for i in 0..levels.len() {
+        let id = b.add(levels[i].model)
+        own.levels.push(id)
+        let (first, mine) = (b.owned[own.levels[0].to_u64()].bones, b.owned[id.to_u64()].bones)
+        let parts = b.models[id.to_u64()].clone()
+        // All levels follow the skeletons of the finest, so that a pose is sent once.
+        for p in parts { if b.parts[p.to_u64()].skeleton != NONE { b.parts[p.to_u64()].skeleton = b.parts[p.to_u64()].skeleton - mine + first } }
+        if i == 0 {
+            let ball = b.ball_of(parts)
+            g.centre = ball.at
+            g.radius = std.f32.max(ball.radius, 0.000001)
+        }
+        let triangles: u32 = 1
+        for p in parts { triangles += b.parts[p.to_u64()].count / 3 }
+        // Where nothing better is known: fine while triangles are about four pixels across.
+        let error = if i == 0 { 0.0 } else if levels[i].error > 0.0 { levels[i].error } else { g.radius * 0.5 / triangles.to_f32().sqrt() }
+        for p in parts { all.push(p) }
+        g.steps.push(Step { parts, error })
+    }
+    if far.tile > 0 && g.steps.len() > 0 {
+        let p = b.photograph(g.steps[0].parts, g.centre, g.radius * 1.04, far, mut own)
+        all.push(p)
+        g.steps.push(Step { parts: [p], error: g.radius * 2.0 / far.tile.to_f32(), flat: true })
+    }
+    let again = b.spare_ladders.len() > 0
+    let id = if again { b.spare_ladders.pop() ?? 0 } else { b.ladders.len().to_u32() }
+    for p in all { b.parts[p.to_u64()].ladder = id }
+    if again { b.ladders[id.to_u64()] = g } else {
+        b.ladders.push(g)
+        b.herds.push([])
+    }
+    b.keep_model(all, own, id)
+}
+/// Holds all the parts in their places.
+fn Batch.ball_of(b: Batch, parts: [u32]) -> Ball {
+    let (lo, hi) = (math.Vec3.splat(1.0e30), math.Vec3.splat(-1.0e30))
+    for p in parts {
+        let q = b.parts[p.to_u64()]
+        let c = q.local.transform_point3(q.centre)
+        let r = math.Vec3.splat(q.radius * largest_scale(q.local))
+        lo = lo.min(c.sub(r))
+        hi = hi.max(c.add(r))
+    }
+    let at = lo.add(hi).scale(0.5)
+    let radius: f32 = 0.0
+    for p in parts {
+        let q = b.parts[p.to_u64()]
+        radius = std.f32.max(radius, q.local.transform_point3(q.centre).distance(at) + q.radius * largest_scale(q.local))
+    }
+    Ball { at, radius }
+}
+
+/// Directions to a square and back, and the axes of each picture: right, up and towards the viewer.
+const FAR_MAP: str = """
+fn far_dir(e: vec2f, upper: f32) -> vec3f {
+  let q = e * 2.0 - 1.0; if (upper > 0.5) { let p = vec2f(q.x + q.y, q.x - q.y) * 0.5; return normalize(vec3f(p.x, 1.0 - abs(p.x) - abs(p.y), p.y)); }
+  let y = 1.0 - abs(q.x) - abs(q.y); let t = max(-y, 0.0); return normalize(vec3f(q.x + select(t, -t, q.x >= 0.0), y, q.y + select(t, -t, q.y >= 0.0)));
+}
+fn far_axes(d: vec3f) -> mat3x3f { let r = normalize(cross(select(vec3f(0, 1, 0), vec3f(0, 0, -1), abs(d.y) > 0.999), d)); return mat3x3f(r, cross(d, r), d); }
+"""
+const FAR_BAKE: str = """
+struct Shot { cell: vec4f, ball: vec4f, k: vec4f };  // direction on the map, upper half only; k: brightest glow, 1 when any part glows
+@group(0) @binding(0) var<uniform> shot: Shot;
+struct O { @builtin(position) p: vec4f, @location(0) n: vec3f, @location(1) uv: vec2f, @location(2) c: vec4f, @location(3) h: f32, @location(4) @interpolate(flat) m: u32 };
+fn unfold(e: vec2f) -> vec3f { var n = vec3f(e, 1.0 - abs(e.x) - abs(e.y)); let t = max(-n.z, 0.0); n.x += select(t, -t, n.x >= 0.0); n.y += select(t, -t, n.y >= 0.0); return normalize(n); }
+@vertex fn vs(v: V) -> O {
+  let t = items[v.i]; let n = unfold(v.n); let q = (place(t, v.p) - shot.ball.xyz) / shot.ball.w * far_axes(far_dir(shot.cell.xy, shot.cell.z));
+  return O(vec4f(q.xy, q.z * 0.5 + 0.5, 1), vec3f(dot(cross(t.y.xyz, t.z.xyz), n), dot(cross(t.z.xyz, t.x.xyz), n), dot(cross(t.x.xyz, t.y.xyz), n)), v.uv, v.c, q.z, t.k.y & 0xffffu);
+}
+struct T { @location(0) colour: vec4f, @location(1) shape: vec4f };
+@fragment fn fs(i: O, @builtin(front_facing) front: bool) -> T {
+  let m = materials[i.m]; let dx = dpdx(i.uv); let dy = dpdy(i.uv); var c = m.a * i.c; if (m.t.x >= 0.0) { c *= textureSampleGrad(colours, wrap, i.uv, i32(m.t.x), dx, dy); }
+  if (c.a < select(m.f.y, 0.5, m.f.y == 0.0 && m.f.z == 0.0)) { discard; }
+  var glow = m.e.rgb; if (m.t.w >= 0.0) { glow *= textureSampleGrad(colours, wrap, i.uv, i32(m.t.w), dx, dy).rgb; } let most = max(glow.r, max(glow.g, glow.b)); var base = c.rgb * (1.0 - 0.85 * m.f.z); var extra = m.e.w;
+  if (shot.k.y > 0.5) { extra = most / shot.k.x; if (extra > 0.02) { base = glow / most; } }
+  // x and y say all about the normal, since what is visible faces the viewer; they blend without seams.
+  let n = normalize(select(-i.n, i.n, front)) * far_axes(far_dir(shot.cell.xy, shot.cell.z)); let e = select(n.xy, normalize(n.xy + 1e-6), n.z < 0.0);
+  return T(vec4f(saturate(base), 1), vec4f(e * 0.5 + 0.5, i.h * 0.5 + 0.5, saturate(extra)));
+}
+"""
+/// A material of pictures: a = centre and radius; b = roughness, metal, views a side, upper half only; e = brightest glow,
+/// 1 when any part glows, pixels across a picture; t = the two layers.
+const FAR_IO: str = """
+fn far_cell(d: vec3f, upper: f32) -> vec2f {
+  if (upper > 0.5) { let v = vec3f(d.x, max(d.y, 0.0), d.z); let p = v.xz / (abs(v.x) + v.y + abs(v.z)); return vec2f(p.x + p.y, p.x - p.y) * 0.5 + 0.5; }
+  var p = d.xz / (abs(d.x) + abs(d.y) + abs(d.z)); if (d.y < 0.0) { p = (1.0 - abs(p.yx)) * select(vec2f(-1), vec2f(1), p >= vec2f(0)); } return p * 0.5 + 0.5;
+}
+const CORNER = array<vec2f, 6>(vec2f(-1, -1), vec2f(1, -1), vec2f(1, 1), vec2f(-1, -1), vec2f(1, 1), vec2f(-1, 1));
+/// A world direction or offset in the space of the model.
+fn unplace(t: BonesItem, d: vec3f) -> vec3f { let a = cross(t.y.xyz, t.z.xyz); return (a * d.x + cross(t.z.xyz, t.x.xyz) * d.y + cross(t.x.xyz, t.y.xyz) * d.z) / dot(t.x.xyz, a); }
+struct Look { colour: vec4f, extra: f32, at: vec3f, n: vec3f };  // all weighted by coverage; space is in radii around the centre
+/// Follows a ray into one picture and corrects for the depth it finds there.
+fn picture(m: BonesMaterial, cell: vec2f, eye: vec3f, ray: vec3f, foot: f32) -> Look {
+  let axes = far_axes(far_dir(cell / (m.b.z - 1.0), m.b.w)); let e = eye * axes; let v = ray * axes; let slope = v.xy / select(min(v.z, -0.05), max(v.z, 0.05), v.z > 0.0); var q = e.xy - slope * e.z; let level = q; let dx = vec2f(foot, 0); let dy = vec2f(0, foot); let a = i32(m.t.x); let b = i32(m.t.y);
+  for (var i = 0; i < 2; i++) { let uv = (cell + clamp(q * vec2f(0.5, -0.5) + 0.5, vec2f(0.004), vec2f(0.996))) / m.b.z; let c = textureSampleGrad(colours, wrap, uv, a, dx, dy).a; let z = textureSampleGrad(data, wrap, uv, b, dx, dy).z; q = level + slope * select(0.0, clamp(z / max(c, 0.01), 0.0, 1.0) * 2.0 - 1.0, c > 0.1); }
+  let s = q * vec2f(0.5, -0.5) + 0.5; let inside = f32(all(s > vec2f(0.004)) && all(s < vec2f(0.996))); let uv = (cell + clamp(s, vec2f(0.004), vec2f(0.996))) / m.b.z; let c = textureSampleGrad(colours, wrap, uv, a, dx, dy) * inside; let d = textureSampleGrad(data, wrap, uv, b, dx, dy) * inside;
+  let k = d.xyz / max(c.a, 0.01) * 2.0 - 1.0; return Look(c, d.w, axes * vec3f(q, k.z) * c.a, axes * vec3f(k.xy, sqrt(max(1.0 - dot(k.xy, k.xy), 0.0))) * c.a);
+}
+"""
+/// Every pixel looks along its own ray into the three nearest pictures and blends them.
+const FAR_DRAW: str = """
+struct F { @builtin(position) p: vec4f, @location(0) at: vec3f, @location(1) @interpolate(flat) eye: vec3f, @location(2) @interpolate(flat) a: vec4f, @location(3) @interpolate(flat) b: vec2f, @location(4) @interpolate(flat) w: vec3f, @location(5) @interpolate(flat) id: u32 };
+@vertex fn vs(@builtin(vertex_index) k: u32, @builtin(instance_index) id: u32) -> F {
+  let t = items[id]; let m = materials[t.k.y & 0xffffu]; let eye = (unplace(t, bones.eye.xyz - vec3f(t.x.w, t.y.w, t.z.w)) - m.a.xyz) / m.a.w; let far = length(eye); let d = eye / far;
+  let g = far_cell(d, m.b.w) * (m.b.z - 1.0); let f = min(floor(g), vec2f(m.b.z - 2.0)); let r = g - f; let flip = r.x + r.y > 1.0;
+  let w = select(vec3f(1.0 - r.x - r.y, r.x, r.y), vec3f(r.x + r.y - 1.0, 1.0 - r.y, 1.0 - r.x), flip); let axes = far_axes(d); let q = CORNER[k] * min(far / sqrt(max(far * far - 1.0, 0.05)), 2.0); let at = axes[0] * q.x + axes[1] * q.y;
+  return F(bones.vp * vec4f(place(t, m.a.xyz + at * m.a.w), 1), at, eye, vec4f(f + select(vec2f(0), vec2f(1), flip), f + vec2f(1, 0)), f + vec2f(0, 1), w, id);
+}
+struct T { @location(0) colour: vec4f, @builtin(frag_depth) depth: f32 };
+@fragment fn fs(i: F) -> T {
+  let t = items[i.id]; let m = materials[t.k.y & 0xffffu]; let ray = normalize(i.at - i.eye); let wide = length(fwidth(i.at)) * 0.7071 * 0.5; let foot = min(wide, 0.125) / m.b.z;
+  let p = picture(m, i.a.xy, i.eye, ray, foot); let q = picture(m, i.a.zw, i.eye, ray, foot); let r = picture(m, i.b, i.eye, ray, foot); let c = p.colour * i.w.x + q.colour * i.w.y + r.colour * i.w.z;
+  // Far things are thinner than their pixels: let coverage through as it is instead of cutting at half.
+  let sharp = saturate((c.a - 0.5) / max(fwidth(c.a), 0.05) + 0.5); let alpha = mix(sharp, saturate(c.a * 1.3), saturate(wide * m.e.z * 0.25 - 0.5)); if (alpha < 0.02) { discard; }
+  let k = 1.0 / max(c.a, 0.01); let n = p.n * i.w.x + q.n * i.w.y + r.n * i.w.z; let world = place(t, m.a.xyz + (p.at * i.w.x + q.at * i.w.y + r.at * i.w.z) * k * m.a.w); let extra = (p.extra * i.w.x + q.extra * i.w.y + r.extra * i.w.z) * k; let base = c.rgb * k * tint_of(t).rgb;
+  var s = bones_surface(base, normalize(vec3f(dot(cross(t.y.xyz, t.z.xyz), n), dot(cross(t.z.xyz, t.x.xyz), n), dot(cross(t.x.xyz, t.y.xyz), n)) + vec3f(0, 1e-6, 0)), m.b.x, m.b.y);
+  if (m.e.y > 0.5) { s.emissive = base * extra * m.e.x; s.albedo *= 1.0 - saturate(extra * 20.0); } else { s.translucency = extra; }
+  let z = bones.vp * vec4f(world, 1); return T(vec4f(bones_fog(bones_light(s, world, i.p.xy), world), alpha), saturate(z.z / z.w));
+}
+"""
+const FAR_CAST: str = """
+struct F { @builtin(position) p: vec4f, @location(0) at: vec3f, @location(1) @interpolate(flat) sun: vec3f, @location(2) @interpolate(flat) cell: vec2f, @location(3) @interpolate(flat) id: u32 };
+@vertex fn vs(@builtin(vertex_index) k: u32, @builtin(instance_index) id: u32) -> F {
+  let t = items[id]; let m = materials[t.k.y & 0xffffu]; let v = bones_cast.vp; let sun = normalize(unplace(t, -vec3f(v[0].z, v[1].z, v[2].z))); let axes = far_axes(sun); let at = axes[0] * CORNER[k].x + axes[1] * CORNER[k].y;
+  return F(v * vec4f(place(t, m.a.xyz + at * m.a.w), 1), at, sun, round(far_cell(sun, m.b.w) * (m.b.z - 1.0)), id);
+}
+@fragment fn fs(i: F) -> @builtin(frag_depth) f32 {
+  let t = items[i.id]; let m = materials[t.k.y & 0xffffu]; let look = picture(m, i.cell, i.at + i.sun * 4.0, -i.sun, min(length(fwidth(i.at)) * 0.35, 0.125) / m.b.z); if (look.colour.a < 0.4) { discard; }
+  // The pipeline's bias does not reach a depth written here, so the surface steps back by about a pixel of the picture.
+  let world = place(t, m.a.xyz + (look.at / look.colour.a - i.sun * 2.5 / m.e.z) * m.a.w); return saturate((bones_cast.vp * vec4f(world, 1)).z);
+}
+"""
+
+/// Makes the pictures of some parts and a part that shows them, for the model that owns `own`. Submits its own work.
+fn Batch.photograph(mut b: Batch, parts: [u32], centre: math.Vec3, radius: f32, far: Far, mut own: Own) -> u32 needs { rhi.Host } {
+    b.prepare_far()
+    let size = size_for(far.tile * FAR_VIEWS)
+    let edge = SIZES[size]
+    let tile = edge / FAR_VIEWS
+    let (colour, shape) = (b.shelf.reserve(size, true), b.shelf.reserve(size, false))
+    own.layers.push((size, true, colour))
+    own.layers.push((size, false, shape))
+    // What a picture cannot say per pixel comes from the parts by weight of their triangles.
+    let (rough, metal, all, glow): (f32, f32, f32, f32) = (0.0, 0.0, 0.0, 0.0)
+    for p in parts {
+        let q = b.parts[p.to_u64()]
+        let k = q.material.to_u64() * 20
+        let n = q.count.to_f32()
+        rough += b.materials[k + 4] * n
+        metal += b.materials[k + 5] * n
+        all += n
+        for i in 8..11u64 { glow = std.f32.max(glow, b.materials[k + i]) }
+    }
+    let shots: Vec<f32> = Vec.filled((FAR_VIEWS * FAR_VIEWS).to_u64() * 64, 0.0f32)
+    let last = (FAR_VIEWS - 1).to_f32()
+    for i in 0..FAR_VIEWS * FAR_VIEWS {
+        let o = i.to_u64() * 64
+        let v = [(i % FAR_VIEWS).to_f32() / last, (i / FAR_VIEWS).to_f32() / last, if far.upper { 1.0 } else { 0.0 }, 0.0, centre.x, centre.y, centre.z, radius, std.f32.max(glow, 0.0001), if glow > 0.0 { 1.0 } else { 0.0 }]
+        for k in 0..v.len() { shots[o + k] = v[k] }
+    }
+    let shot_buf = rhi.buffer_f32(shots, rhi.BUF_UNIFORM)
+    let shot = rhi.group(b.shot, [rhi.Bind.range(0, shot_buf, 0, 48)])
+    let words: Vec<u32> = Vec.filled(parts.len() * 16, 0u32)
+    let white = (half2(1.0, 1.0), half2(1.0, 1.0))
+    for i in 0..parts.len() { pack_item(mut words, i * 16, b.parts[parts[i].to_u64()].local, 0, b.parts[parts[i].to_u64()].material, white) }
+    b.sync()
+    let items = rhi.buffer_u32(words, rhi.BUF_STORAGE)
+    let group = rhi.group(b.layout, [rhi.Bind.buffer(0, items), rhi.Bind.buffer(1, b.pal_buf), rhi.Bind.buffer(2, b.mat_buf), rhi.Bind.buffer(3, b.shift_buf)])
+    let temp = [rhi.texture(rhi.TextureDesc { w: edge, h: edge, samples: 4, format: f, usage: rhi.TEX_RENDER }) for f in [page_format(true), page_format(false), DEPTH]]
+    let to = [b.shelf.layer(size, true, colour, 0), b.shelf.layer(size, false, shape, 0)]
+    let none = (0.0f32, 0.0f32, 0.0f32, 0.0f32)
+    let c = rhi.Cmd.new()
+    c.render([rhi.Color { view: temp[0].view(), resolve: to[0], clear: .Some(none), store: false }, rhi.Color { view: temp[1].view(), resolve: to[1], clear: .Some(none), store: false }], .Some(rhi.Depth { view: temp[2].view(), clear: .Some(0.0f32), store: false }), 0)
+    c.pipeline(b.far_bake)
+    c.group(1, group)
+    for i in 0..FAR_VIEWS * FAR_VIEWS {
+        c.viewport((i % FAR_VIEWS * tile).to_f32(), (i / FAR_VIEWS * tile).to_f32(), tile.to_f32(), tile.to_f32())
+        c.group_at(0, shot, i * 256)
+        for k in 0..parts.len() {
+            let q = b.parts[parts[k].to_u64()]
+            b.bind(mut c, Part { skin: rhi.Buffer {}, ..q })
+            c.draw_indexed(q.count, 1, 0, 0, k.to_u32())
+        }
+    }
+    c.end()
+    let _ = c.submit()
+    b.shelf.shrink(size, true, colour, false)
+    b.shelf.shrink(size, false, shape, false)
+    for t in temp { rhi.destroy_texture(t) }
+    for v in to { rhi.destroy_view(v) }
+    for g in [shot, group] { rhi.destroy_group(g) }
+    for x in [shot_buf, items] { rhi.destroy_buffer(x) }
+    let material = b.rows_for(1)
+    own.first = material
+    own.rows = 1
+    let row = [
+        centre.x, centre.y, centre.z, radius, rough / std.f32.max(all, 1.0), metal / std.f32.max(all, 1.0), FAR_VIEWS.to_f32(), if far.upper { 1.0 } else { 0.0 }
+        glow, if glow > 0.0 { 1.0 } else { 0.0 }, tile.to_f32(), 0.0, 0.0, 0.0, 0.0, 0.0, colour.to_f32(), shape.to_f32(), -1.0, -1.0
+    ]
+    for i in 0..row.len() { b.materials[material.to_u64() * 20 + i] = row[i] }
+    b.keep_part(Part { vb: rhi.Buffer {}, words: 0, ib: rhi.Buffer {}, count: 6, short: false, look: LOOK_FAR, casts: [p for p in parts if b.parts[p.to_u64()].casts].len() > 0, material, shelf: size, local: math.Mat4.IDENTITY, centre, radius, glass: 0, vertices: 0, stamp: 0 })
+}
+fn Batch.prepare_far(mut b: Batch) needs { rhi.Host } {
+    if b.far_draw.id != 0 { return }
+    let bake = rhi.shader("${BATCH_IO}${FAR_MAP}${FAR_BAKE}")
+    let cast = rhi.shader("${SHADOW_PRELUDE}${BATCH_IO}${FAR_MAP}${FAR_IO}${FAR_CAST}")
+    let layouts: Vec<rhi.Layout> = [b.shot, b.layout, b.shelf.layout]
+    b.far_bake = rhi.pipeline(rhi.PipelineDesc { vs: bake, fs: bake, layouts, cull: .None, depth_format: DEPTH, samples: 4, targets: [rhi.Target { format: page_format(true) }, rhi.Target { format: page_format(false) }], buffers: batch_vertices(false) })
+    b.far_cast = rhi.pipeline(rhi.PipelineDesc { vs: cast, fs: cast, layouts: b.shadow.clone(), cull: .None, depth_format: DEPTH, depth_cmp: .Less })
+    b.prepare_far_draw()
+}
+fn Batch.prepare_far_draw(mut b: Batch) needs { rhi.Host } {
+    let prelude = if b.extra.is_some() { b.prelude } else { PRELUDE }
+    let draw = rhi.shader("${prelude}${BATCH_IO}${FAR_MAP}${FAR_IO}${FAR_DRAW}")
+    b.far_draw = rhi.pipeline(rhi.PipelineDesc { vs: draw, fs: draw, layouts: b.scene.clone(), cull: .None, depth_format: DEPTH, samples: SAMPLES, alpha_to_coverage: true, targets: [rhi.Target { format: HDR }] })
+}
+
+test "coarser levels are taken as things get smaller" {
+    let l = Ladder { steps: [Step { parts: [], error: 0.0 }, Step { parts: [], error: 0.01 }, Step { parts: [], error: 0.1 }, Step { parts: [], error: 0.2, flat: true }], radius: 1.0 }
+    let m = math.Mat4.perspective_infinite_reverse_rh(1.0, 1.5, 0.1)
+    let v = View.from(m, math.Vec3.ZERO, 0.0005, OF_CAMERA)
+    assert l.pick(v, Ball { at: math.Vec3.new(0.0, 0.0, -5.0), radius: 1.0 }, 1.0) == 0
+    assert l.pick(v, Ball { at: math.Vec3.new(0.0, 0.0, -20.0), radius: 1.0 }, 1.0) == 1
+    assert l.pick(v, Ball { at: math.Vec3.new(0.0, 0.0, -150.0), radius: 1.0 }, 1.0) == 2
+    assert l.pick(v, Ball { at: math.Vec3.new(0.0, 0.0, -150.0), radius: 1.0 }, 4.0) == 3
+    // A copy twice the size makes twice the error.
+    assert l.pick(v, Ball { at: math.Vec3.new(0.0, 0.0, -20.0), radius: 2.0 }, 1.0) == 0
+}
