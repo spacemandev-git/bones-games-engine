@@ -59,6 +59,9 @@ pub struct Frame {
     pub layout: rhi.Layout
     /// Use as layout 0 of every shadow pipeline.
     pub cast_layout: rhi.Layout
+    /// Bindings 0 to 4 of group 0 alone: the camera, the sun's shadow and the lamps. Use as layout 0 of compute pipelines that
+    /// bring many textures of their own, with `lean_group`. It takes 1 of the 16 textures a stage may see; `layout` takes 11.
+    pub lean_layout: rhi.Layout
     pub env: Environment = Environment {}
     pub camera: Camera = Camera {}
     pub post: Post = Post {}
@@ -106,6 +109,7 @@ pub struct Frame {
     cluster_group: rhi.Group
     chain: Chain
     cast_group: rhi.Group
+    lean: rhi.Group
     /// `build` is `early` without the cluster texture, for the pass that writes it.
     build: rhi.Group = rhi.Group {}
     early: rhi.Group = rhi.Group {}
@@ -134,12 +138,17 @@ fn push4(mut u: Vec<f32>, v: math.Vec3, w: f32) { for f in [v.x, v.y, v.z, w] { 
 pub fn Frame.new() -> Frame needs { rhi.Host } {
     let vf = rhi.VERTEX | rhi.FRAGMENT
     let all = vf | rhi.COMPUTE
-    let layout = rhi.layout([
+    let few = [
         rhi.Slot.uniform(0, all),
         rhi.Slot.depth(1, all, .D2Array),
         rhi.Slot.sampler_compare(2, all),
         rhi.Slot.read(3, rhi.FRAGMENT | rhi.COMPUTE),
         rhi.Slot.sampler(4, all),
+    ]
+    let lean_layout = rhi.layout(few)
+    // 11 textures of the 16 a stage may see, so 5 are left to everyone else. `tools/check-all.sh web` fails above 16.
+    let slots: Vec<rhi.Slot> = [s for s in few]
+    for s in [
         rhi.Slot.texture(5, all, .D2),
         rhi.Slot.texture_raw(6, all, .D2),
         rhi.Slot.texture(7, all, .Cube),
@@ -148,13 +157,12 @@ pub fn Frame.new() -> Frame needs { rhi.Host } {
         rhi.Slot.texture_uint(10, all, .D2),
         rhi.Slot.texture(11, all, .D2),
         rhi.Slot.uniform(12, all),
-        rhi.Slot.texture(13, all, .D2),
-        rhi.Slot.texture(14, all, .D2),
-        rhi.Slot.texture(15, all, .D2),
+        rhi.Slot.texture(13, all, .D2Array),
         rhi.Slot.texture(16, all, .D3),
         rhi.Slot.texture(17, all, .D2),
         rhi.Slot.uniform(18, all),
-    ])
+    ] { slots.push(s) }
+    let layout = rhi.layout(slots)
     let cast_layout = rhi.layout([rhi.Slot.uniform_dynamic(0, rhi.VERTEX)])
     let shadow = rhi.texture(rhi.TextureDesc { w: SHADOW_SIZE, h: SHADOW_SIZE, layers: CASCADES, format: DEPTH, usage: rhi.TEX_RENDER | rhi.TEX_BIND })
     let lamps = rhi.texture(rhi.TextureDesc { w: LAMP_SIZE, h: LAMP_SIZE, layers: LAMP_LAYERS, format: DEPTH, usage: rhi.TEX_RENDER | rhi.TEX_BIND })
@@ -169,26 +177,32 @@ pub fn Frame.new() -> Frame needs { rhi.Host } {
     let env_view = rhi.view(sky.cube, rhi.ViewDesc { dim: .Cube })
     let cells = rhi.texture(rhi.TextureDesc { w: CLUSTER_W, h: CLUSTER_H, format: rhi.Format.RGBA32U, usage: rhi.TEX_BIND | rhi.TEX_STORAGE })
     let own = rhi.layout([rhi.Slot.image_write(0, rhi.COMPUTE, .D2, rhi.Format.RGBA32U)])
+    let uni = rhi.buffer(UNIFORM_BYTES, rhi.BUF_UNIFORM | rhi.BUF_COPY_DST)
+    let lights = rhi.buffer(MAX_LIGHTS * 48, rhi.BUF_STORAGE | rhi.BUF_COPY_DST)
+    let cmp = rhi.sampler(rhi.SamplerDesc { compare: .LessEqual })
+    let linear = rhi.sampler(rhi.SamplerDesc {})
     Frame {
         layout
         cast_layout
-        uni: rhi.buffer(UNIFORM_BYTES, rhi.BUF_UNIFORM | rhi.BUF_COPY_DST)
+        lean_layout
+        lean: rhi.group(lean_layout, [rhi.Bind.buffer(0, uni), rhi.Bind.view(1, shadow.view()), rhi.Bind.sampler(2, cmp), rhi.Bind.buffer(3, lights), rhi.Bind.sampler(4, linear)])
+        uni
         cast
-        lights: rhi.buffer(MAX_LIGHTS * 48, rhi.BUF_STORAGE | rhi.BUF_COPY_DST)
+        lights
         shadow
         lamps
         shadow_views: views
         casts: Vec.filled(SHADOW_VIEWS.to_u64(), Cast {})
         cascades: Vec.filled(CASCADES.to_u64(), Cascade {})
         slots: Vec.filled((SHADOW_POINTS + SHADOW_SPOTS).to_u64(), Slot {})
-        cmp: rhi.sampler(rhi.SamplerDesc { compare: .LessEqual })
-        linear: rhi.sampler(rhi.SamplerDesc {})
+        cmp
+        linear
         blank
         blank_depth: rhi.texture(rhi.TextureDesc { w: 1, h: 1, format: rhi.Format.R32F, usage: rhi.TEX_BIND | rhi.TEX_COPY_DST })
         blank_cells: rhi.texture(rhi.TextureDesc { w: 1, h: 1, format: rhi.Format.RGBA32U, usage: rhi.TEX_BIND })
         env_view
         sky
-        gi_none: GiInput { probes: blank, info: rhi.buffer(256, rhi.BUF_UNIFORM), mirror: blank, diffuse: blank, shape: blank }
+        gi_none: GiInput { probes: blank, info: rhi.buffer(256, rhi.BUF_UNIFORM), maps: rhi.view(blank, rhi.ViewDesc { dim: .D2Array }) }
         no_sky: SkyViews { env: env_view, air: rhi.view(blank3, rhi.ViewDesc { dim: .D3 }), clouds: blank.view(), data: rhi.buffer(48, rhi.BUF_UNIFORM | rhi.BUF_COPY_DST) }
         lent_layout: rhi.layout([rhi.Slot.texture(0, all, .Cube)])
         cells
@@ -223,6 +237,8 @@ pub fn Frame.use_sky(mut f: Frame, v: SkyViews) needs { rhi.Host } {
 }
 /// Group 0 without the sky's own textures: for the compute passes that write them.
 pub fn Frame.group_for_sky(f: Frame) -> rhi.Group { f.build }
+/// The group for `lean_layout`. Set it yourself inside a compute pass.
+pub fn Frame.lean_group(f: Frame) -> rhi.Group { f.lean }
 fn Frame.regroup(mut f: Frame) needs { rhi.Host } {
     for g in [f.build, f.early, f.late] { if g.id != 0 { rhi.destroy_group(g) } }
     let sky = f.lent ?? f.no_sky
@@ -246,9 +262,7 @@ fn Frame.group0(f: Frame, color: rhi.Texture, depth: rhi.Texture, cells: rhi.Tex
         rhi.Bind.texture(10, cells),
         rhi.Bind.texture(11, f.chain.ao),
         rhi.Bind.buffer(12, gi.info),
-        rhi.Bind.texture(13, gi.mirror),
-        rhi.Bind.texture(14, gi.diffuse),
-        rhi.Bind.texture(15, gi.shape),
+        rhi.Bind.view(13, gi.maps),
         rhi.Bind.view(16, sky.air),
         rhi.Bind.view(17, sky.clouds),
         rhi.Bind.buffer(18, sky.data),
