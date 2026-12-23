@@ -1,0 +1,282 @@
+/// Cloth that hangs: cloaks and skirts are a grid of joints that swing behind the body and end every step outside it.
+///
+/// Each joint has one angle outwards and one sideways against the way it hangs at rest. Springs move the angles, the wind
+/// of walking lifts them, and last of all they open as far as the legs, the trunk and the arms below them ask for.
+namespace cast
+
+/// What a cloth does about a limb: it opens over it, opens but keeps its fastening, or swings aside.
+@derive(Copy) enum Way { Over, Arm, Aside }
+/// What hangs: a skirt, a cloak, or a cloak held by a pack.
+@derive(Copy) enum Cloth { Skirt, Cloak, Packed }
+/// A limb with what is worn on it: round ends of two sizes, each fixed to a joint.
+@derive(Copy) struct Cone { a: u32, b: u32, p: math.Vec3, q: math.Vec3, r0: f32, r1: f32, give: Way = .Over }
+/// How a cloth hangs. Lengths are reference metres until `Drape.new`.
+struct Hang {
+    /// The joint it goes along with, and its own joints: `rows` for each of `cols` columns, from the top down.
+    base: u32
+    first: u32
+    cols: u32
+    rows: u32
+    ring: bool
+    /// For every column: where it is fastened, to which joints, and which way is off the body.
+    top: Vec<math.Vec3> = []
+    pins: Vec<Bones> = []
+    out: Vec<math.Vec3> = []
+    under: Vec<Cone> = []
+    /// Room for pleats and the thickness of the cloth.
+    pad: f32
+    hertz: f32
+    /// How much the wind of walking lifts it.
+    light: f32
+    /// The largest swing sideways, radians.
+    swing: f32 = 0.35
+}
+pub struct Drape {
+    h: Hang
+    long: Vec<f32> = []
+    way: Vec<math.Vec3> = []
+    // Angles from rest, outwards and sideways, and their speeds.
+    lift: Vec<f32> = []
+    lift_v: Vec<f32> = []
+    sway: Vec<f32> = []
+    sway_v: Vec<f32> = []
+    // The outward angle that is shown.
+    shown: Vec<f32> = []
+    /// Joints now, in the character's space, with the fastening as row 0.
+    at: Vec<math.Vec3> = []
+    was: Vec<math.Vec3> = []
+    wind: Vec<math.Vec3> = []
+    fresh: bool = true
+}
+fn Drape.new(r: anim.Rig, h: Hang, scale: f32) -> Drape {
+    let n = (h.cols * h.rows).to_u64()
+    let d = Drape { h: h.clone(), lift: Vec.filled(n, 0.0f32), lift_v: Vec.filled(n, 0.0f32), sway: Vec.filled(n, 0.0f32), sway_v: Vec.filled(n, 0.0f32), shown: Vec.filled(n, 0.0f32) }
+    d.at = Vec.filled((h.cols * (h.rows + 1)).to_u64(), math.Vec3.ZERO)
+    d.was = Vec.filled(h.cols.to_u64(), math.Vec3.ZERO)
+    d.wind = Vec.filled(h.cols.to_u64(), math.Vec3.ZERO)
+    d.h.pad = h.pad * scale
+    for p in mut d.h.top { p = p.scale(scale) }
+    for c in mut d.h.under {
+        c.p = r.world[c.a.to_u64()].inverse().point(c.p.scale(scale))
+        c.q = r.world[c.b.to_u64()].inverse().point(c.q.scale(scale))
+        c.r0 *= scale
+        c.r1 *= scale
+    }
+    for c in 0..h.cols { for k in 0..h.rows {
+        let here = r.world[(h.first + c * h.rows + k).to_u64()].p
+        let above = if k == 0 { d.h.top[c.to_u64()] } else { r.world[(h.first + c * h.rows + k - 1).to_u64()].p }
+        d.long.push(here.distance(above))
+        d.way.push(here.sub(above).normalize_or_zero())
+    } }
+    d
+}
+/// The shares of a point `x` columns across and `t` rows down.
+fn hung(first: u32, cols: u32, rows: u32, ring: bool, x: f32, t: f32, top: Bones) -> Bones {
+    let c = std.num.min(x.clamp(0.0, 1000.0).to_u32(), cols - 1)
+    let next = if c + 1 < cols { c + 1 } else if ring { 0 } else { c }
+    let k = (x - c.to_f32()).clamp(0.0, 1.0)
+    let r = std.num.min(t.clamp(0.0, 1000.0).to_u32(), rows - 1)
+    let low = Bones.two(first + c * rows + r, first + next * rows + r, k)
+    if r == 0 { return top.mix(low, t.clamp(0.0, 1.0)) }
+    Bones.two(first + c * rows + r - 1, first + next * rows + r - 1, k).mix(low, (t - r.to_f32()).clamp(0.0, 1.0))
+}
+/// How deep `p` is inside a cone with `pad` around it (negative outside), and the way out.
+@inline fn inside(p: math.Vec3, a: math.Vec3, ab: math.Vec3, k: f32, r0: f32, r1: f32) -> (f32, math.Vec3) {
+    let ap = p.sub(a)
+    let t = (ap.dot(ab) * k).clamp(0.0, 1.0)
+    let d = ap.sub(ab.scale(t))
+    let l = d.length()
+    (r0 + (r1 - r0) * t - l, d.scale(1.0 / std.f32.max(l, 0.0001)))
+}
+@derive(Copy) struct Solid { a: math.Vec3, ab: math.Vec3, k: f32, r0: f32, r1: f32, give: Way }
+/// How deep `p` is inside a skirt that has been hung, seen from its middle.
+fn within(at: [math.Vec3], n: u64, rows: u64, p: math.Vec3) -> f32 {
+    let mid = at[0].add(at[n / 2 * (rows + 1)]).scale(0.5)
+    let (x, z) = (p.x - mid.x, p.z - mid.z)
+    let far = std.f32.hypot(x, z)
+    // The two columns to either side, by angle.
+    let best: f32 = -9.0
+    for c in 0..n {
+        let e = (c + 1) % n
+        for r in 0..rows {
+            let (a, b) = (at[c * (rows + 1) + r], at[e * (rows + 1) + r])
+            let (a2, b2) = (at[c * (rows + 1) + r + 1], at[e * (rows + 1) + r + 1])
+            if p.y > std.f32.max(a.y, b.y) || p.y < std.f32.min(a2.y, b2.y) { continue }
+            let (ta, tb) = (((a.y - p.y) / std.f32.max(a.y - a2.y, 0.001)).clamp(0.0, 1.0), ((b.y - p.y) / std.f32.max(b.y - b2.y, 0.001)).clamp(0.0, 1.0))
+            let (u, v) = (a.lerp(a2, ta), b.lerp(b2, tb))
+            let (ux, uz, vx, vz) = (u.x - mid.x, u.z - mid.z, v.x - mid.x, v.z - mid.z)
+            // Where the line from the middle through p leaves the edge u-v.
+            let den = x * (vz - uz) - z * (vx - ux)
+            if den.abs() < 0.000001 { continue }
+            let t = (ux * (vz - uz) - uz * (vx - ux)) / den
+            let s = (ux * z - uz * x) / den
+            if t > 0.0 && s >= 0.0 && s <= 1.0 { best = std.f32.max(best, (t - 1.0) * far) }
+        }
+    }
+    best
+}
+/// Keeps only the turn about the vertical.
+fn upright(q: math.Quat) -> math.Quat {
+    let l = std.f32.hypot(q.y, q.w)
+    if l < 0.0001 { return math.Quat.IDENTITY }
+    math.Quat { x: 0.0, y: q.y / l, z: 0.0, w: q.w / l }
+}
+/// Places joint `k` of column `c` at the angle `a` outwards.
+fn Drape.put(mut d: Drape, c: u64, k: u64, a: f32, hang: math.Quat) {
+    let (rows, width) = (d.h.rows.to_u64(), d.h.rows.to_u64() + 1)
+    let i = c * rows + k
+    let way = anim.rot(hang, d.way[i])
+    let side = way.cross(anim.rot(hang, d.h.out[c])).normalize_or_zero()
+    let dir = way.scale(a.cos()).add(side.cross(way).scale(a.sin())).add(side.scale(d.sway[i])).normalize_or_zero()
+    d.at[c * width + k + 1] = d.at[c * width + k].add(dir.scale(d.long[i]))
+}
+/// Hangs the cloth on the pose in `world` and writes its joints there. `at` places the character; `skirt` lies below it: its joints, columns and rows.
+pub fn Drape.tick(mut d: Drape, r: anim.Rig, mut world: [anim.Xf], at: anim.Xf, time: f32, dt: f32, skirt: [math.Vec3], skirt_cols: u64, skirt_rows: u64) {
+    let (cols, rows) = (d.h.cols.to_u64(), d.h.rows.to_u64())
+    let base = d.h.base.to_u64()
+    let turn = anim.unit(world[base].q.mul(r.world[base].q.conjugate()))
+    // Cloth hangs straight down from a body that leans, and goes along with one that lies.
+    let up = anim.rot(turn, math.Vec3.Y).y
+    let hang = anim.mix_q(turn, upright(turn), 0.75 * anim.smooth(0.0, 0.7, up))
+    let solid: [Solid; 18] = [Solid { a: math.Vec3.ZERO, ab: math.Vec3.ZERO, k: 0.0, r0: 0.0, r1: 0.0, give: .Over }; 18]
+    let n: u64 = 0
+    for c in d.h.under {
+        let (a, b) = (world[c.a.to_u64()].point(c.p), world[c.b.to_u64()].point(c.q))
+        let ab = b.sub(a)
+        solid[n] = Solid { a, ab, k: 1.0 / std.f32.max(ab.length_sq(), 0.000001), r0: c.r0 + d.h.pad, r1: c.r1 + d.h.pad, give: c.give }
+        n += 1
+    }
+    let back = at.q.conjugate()
+    let w = d.h.hertz * std.f32.TAU
+    let slow = 1.0 - (-dt * 9.0).exp()
+    let width = rows + 1
+    for c in 0..cols {
+        // Fastened here.
+        let pin = d.h.pins[c]
+        let p = math.Vec3.ZERO
+        for k in 0..4u64 { if pin.w[k] > 0.0 {
+            let j = pin.j[k].to_u64()
+            p = p.add(world[j].point(r.world[j].inverse().point(d.h.top[c])).scale(pin.w[k]))
+        } }
+        let out = anim.rot(hang, d.h.out[c])
+        for i in 0..n {
+            let q = solid[i]
+            if !(q.give is .Over) { continue }
+            let (deep, way) = inside(p, q.a, q.ab, q.k, q.r0, q.r1)
+            if deep > 0.0 { p = p.add(way.add(out).normalize_or_zero().scale(std.f32.min(deep, d.h.pad))) }
+        }
+        d.at[c * width] = p
+        let here = at.point(p)
+        let v = if d.fresh || here.distance(d.was[c]) > 0.6 { math.Vec3.ZERO } else { here.sub(d.was[c]).scale(1.0 / dt) }
+        d.was[c] = here
+        d.wind[c] = d.wind[c].add(anim.rot(back, v).sub(d.wind[c]).scale(slow))
+    }
+    let open: [f32; 16] = [0.0; 16]
+    for k in 0..rows {
+        for c in 0..cols {
+            let i = c * rows + k
+            let out = anim.rot(hang, d.h.out[c])
+            let way = anim.rot(hang, d.way[i])
+            let side = way.cross(out).normalize_or_zero()
+            let off = side.cross(way)
+            // The wind lifts what trails behind and presses what leads against the body.
+            let blow = -d.wind[c].dot(off)
+            let across = -d.wind[c].dot(side)
+            let gale = 1.0 - (-(blow.abs() / 5.5).pow(1.3)).exp()
+            let flap = gale * 0.07 * (time * 8.0 + c.to_f32() * 1.1 - k.to_f32() * 1.4).sin()
+            let bow = anim.lerp(1.15, 0.65, k.to_f32() / std.f32.max(rows.to_f32() - 1.0, 1.0))
+            let lift = bow * d.h.light * (if blow > 0.0 { gale + flap } else { -0.15 * gale })
+            let sway = d.h.light * (across * 0.10).clamp(-d.h.swing, d.h.swing)
+            if d.fresh {
+                d.lift[i] = lift
+                d.sway[i] = sway
+            }
+            // Lower down the cloth answers later.
+            let f = w / (1.0 + 0.16 * k.to_f32())
+            d.lift_v[i] = d.lift_v[i] + ((lift - d.lift[i]) * f * f - d.lift_v[i] * 1.3 * f) * dt
+            d.sway_v[i] = d.sway_v[i] + ((sway - d.sway[i]) * f * f - d.sway_v[i] * 1.3 * f) * dt
+            d.lift[i] = d.lift[i] + d.lift_v[i] * dt
+            d.sway[i] = d.sway[i] + d.sway_v[i] * dt
+            let from = d.at[c * width + k]
+            let long = d.long[i]
+            let free = d.lift[i]
+            let a = free
+            // Opens outwards until its end and its middle are clear.
+            for _q in 0..9u32 {
+                let dir = way.scale(a.cos()).add(off.scale(a.sin())).add(side.scale(d.sway[i])).normalize_or_zero()
+                let go = off.scale(a.cos()).sub(way.scale(a.sin()))
+                let (more, past) = (0.0f32, 0.0f32)
+                for m in 0..2u32 {
+                    let l = if m == 0 { long } else { long * 0.5 }
+                    let p = from.add(dir.scale(l))
+                    for s in 0..n {
+                        let q = solid[s]
+                        let (deep, n) = inside(p, q.a, q.ab, q.k, q.r0, q.r1)
+                        if deep <= 0.0001 { continue }
+                        if q.give is .Aside {
+                            if deep / l > past.abs() { past = std.f32.copysign(deep / l, n.dot(side)) }
+                        } else { more = std.f32.max(more, deep / (l * std.f32.max(n.dot(go), 0.4))) }
+                    }
+                    if skirt_cols > 0 {
+                        let deep = within(skirt, skirt_cols, skirt_rows, p) + d.h.pad
+                        if deep > 0.0001 { more = std.f32.max(more, deep / l) }
+                    }
+                }
+                if more <= 0.0 && past == 0.0 { break }
+                d.sway[i] = (d.sway[i] + past).clamp(-0.7, 0.7)
+                a = std.f32.min(a + std.f32.min(more, 0.5), 2.6)
+            }
+            d.lift[i] = a
+            if a > free { d.lift_v[i] = std.f32.max(d.lift_v[i], 0.0) }
+        }
+        // A joint pushed out takes its neighbours along, so that cloth spans and does not spike.
+        for c in 0..cols {
+            let (l, m) = (if c > 0 { c - 1 } else if d.h.ring { cols - 1 } else { c }, if c + 1 < cols { c + 1 } else if d.h.ring { 0 } else { c })
+            open[c] = std.f32.max(d.lift[c * rows + k], (d.lift[l * rows + k] + d.lift[m * rows + k]) * 0.5 - 0.10)
+        }
+        for c in 0..cols { d.put(c, k, open[c], hang) }
+        // Between two joints the cloth must be clear as well.
+        for _q in 0..6u32 {
+            let clear = true
+            for c in 0..(if d.h.ring { cols } else { cols - 1 }) {
+                let e = (c + 1) % cols
+                let low = d.at[c * width + k + 1].lerp(d.at[e * width + k + 1], 0.5)
+                let high = d.at[c * width + k].lerp(d.at[e * width + k], 0.5)
+                let more: f32 = 0.0
+                for p in [low, low.lerp(high, 0.4)] { for s in 0..n {
+                    let q = solid[s]
+                    if q.give is .Aside { continue }
+                    let (deep, _) = inside(p, q.a, q.ab, q.k, q.r0, q.r1)
+                    more = std.f32.max(more, deep)
+                } }
+                if more <= 0.0002 { continue }
+                clear = false
+                for z in [c, e] {
+                    open[z] = std.f32.min(open[z] + std.f32.min(more / d.long[z * rows + k], 0.4), 2.6)
+                    d.put(z, k, open[z], hang)
+                }
+            }
+            if clear { break }
+        }
+        // Falling cloth settles softly. Small pushes are followed softly too, inside the room it keeps; large ones at once.
+        for c in 0..cols {
+            let i = c * rows + k
+            let more = open[c] - d.shown[i]
+            let room = d.h.pad / d.long[i]
+            let g = if d.fresh { 1.0 } else if more < 0.0 { 0.16 } else { anim.lerp(0.10, 1.0, anim.smooth(0.2 * room, 1.2 * room, more)) }
+            d.shown[i] = d.shown[i] + more * g
+            d.put(c, k, d.shown[i], hang)
+        }
+    }
+    // Each joint turns with the cloth above and below it.
+    for c in 0..cols { for k in 0..rows {
+        let here = d.at[c * width + k + 1]
+        let i = c * rows + k
+        let last = if k + 1 < rows { k + 1 } else { k }
+        let now = here.sub(d.at[c * width + k]).normalize_or_zero().add(d.at[c * width + last + 1].sub(d.at[c * width + last]).normalize_or_zero())
+        let rest = anim.rot(hang, d.way[i].add(d.way[c * rows + last]))
+        let j = d.h.first.to_u64() + i
+        world[j] = anim.Xf { p: here, q: anim.unit(math.Quat.from_rotation_arc(rest.normalize_or_zero(), now.normalize_or_zero()).mul(hang).mul(r.world[j].q)), s: world[j].s }
+    } }
+    d.fresh = false
+}
