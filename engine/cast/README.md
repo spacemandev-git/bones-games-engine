@@ -70,19 +70,21 @@ The clay is skinned with surface nets (S. Gibson, 1998) and evened out after G. 
 
 | | triangles near / middle / far | made in |
 | --- | --- | --- |
-| ranger | 65,840 / 23,638 / 8,908 | 16 ms |
-| explorer | 48,386 / 16,316 / 6,078 | 13 ms |
-| knight | 73,084 / 27,926 / 10,454 | 18 ms |
-| witch | 71,314 / 24,044 / 8,890 | 17 ms |
-| robot | 19,124 / 6,610 / 2,786 | 6 ms |
-| fox | 60,244 / 20,264 / 8,474 | 16 ms |
-| giant | 56,370 / 17,508 / 7,758 | 15 ms |
-| keeper | 56,294 / 19,418 / 7,242 | 14 ms |
+| ranger | 69,854 / 20,980 / 7,878 | 32 ms |
+| explorer | 57,760 / 15,706 / 5,812 | 24 ms |
+| knight | 77,910 / 25,200 / 9,504 | 30 ms |
+| witch | 75,856 / 21,510 / 7,916 | 29 ms |
+| robot | 20,340 / 7,162 / 3,050 | 7 ms |
+| fox | 66,096 / 18,834 / 7,924 | 28 ms |
+| giant | 65,888 / 16,350 / 7,232 | 28 ms |
+| keeper | 61,796 / 16,792 / 6,260 | 27 ms |
+| nora | 50,452 / 12,720 / 4,562 | 23 ms |
+| tomas | 51,364 / 12,604 / 4,562 | 23 ms |
 | courier | 48,458 / 18,822 / 9,010 | 44 ms |
 | falconer | 44,558 / 17,328 / 8,642 | 40 ms |
 | ferryman | 47,312 / 18,094 / 8,786 | 47 ms |
 
-Measured natively with all three levels together (`curls` and `coils` take 5 ms more); `step` cuts it into small pieces. Levels change at `hero.levels`, in heights of the character.
+Measured natively with all three levels together, best of six runs while other work kept every core busy, so rather too high (`curls` and `coils` take 5 ms more); `step` cuts it into small pieces. Levels change at `hero.levels`, in heights of the character.
 
 **People in words.** A recipe that begins with `look facet`, `look painted` or `look real` describes a person, and the engine adds what every
 person has: a head, hands, and skin wherever no garment lies.
@@ -139,12 +141,37 @@ then `p.worst()`. `Probe.new(model, joint names, surfaces, rules)` takes parts a
 | `fingers_l` `curl_l` `fingers_tip_l` | `hand_l`, … | the middle finger: its first two joints once moved all four |
 | `arm_twist_l` `thigh_twist_l` | `arm_l`, `thigh_l` | top of the limb: swings with it, does not turn about its length |
 | `fore_twist_l` | `fore_l` | the forearm at the wrist: turned as far as the hand |
-| `jaw` `lip_up` `lip_l` `brow_l` `eye_l` `lid_l` | `head` | the face |
+| `jaw` `eye_l` `lid_l` `lid_fold_l` `lid_low_l` | `head` | jaw, eyeballs, upper lid, the skin that folds over it, lower lid |
+| `brow_l` `brow_tail_l` `cheek_l` `nose_l` | `head` | inner and outer half of a brow, cheek, wing of the nose |
+| `lip_up` `lip_high_l` `lip_l` | `head` | upper lip: middle, beside it, corner of the mouth |
+| `lip_down` `lip_deep_l` `tongue` | `jaw` | lower lip: middle and beside it, the tongue |
 
 Nobody poses the twist joints: `Rig.palette` works them out from the pose, so old moves need no change, and `Rig.place` says where one
 is. Skin of a limb runs from one end to the other: `arm_twist` to `arm`, `fore` to `fore_twist`, `thigh_twist` to `thigh`; `Body.arm_bones`,
-`leg_bones` and `trunk_bones` give the shares of any point. That makes 67 joints instead of 37 before clothes. A robot has 58: no twist joints,
+`leg_bones` and `trunk_bones` give the shares of any point. That makes 83 joints before clothes, 76 with `face joints=few`. A robot has 58: no twist joints,
 lips or brows. An upper chest and a second neck joint are left out: bends spread well over the joints there are.
+
+**Faces.** `cast.make("person:12", …)` is a believable stranger, always the same one for a number; `"person:12:woman age=70 tone=0.8"` narrows it down:
+`woman`, `man`, `age=` in years from 4, `tone=` from 0 pale to 1 dark. `cast.person(12, "man")` gives the recipe without clothes. `nora` and `tomas` are two
+finished by hand. The `face` line of a recipe, everything 1 unless told otherwise:
+
+| words | what |
+| --- | --- |
+| `real=1` | eyes, iris and lids as large as in life; 0 (default) the larger ones of painted people. With it go `heads=7.3 crown=0.8` on the `body` line: `crown` is how much skull lies above the brows |
+| `eye` `open` `slant` `iris` `lash` | size of the eyes, how far they stand open, outer corners raised, size of the iris, lashes (0.5) |
+| `nose` `broad` `hump` | length and height of the nose, width of its wings, a bridge that bulges, below 0 hollow (0) |
+| `mouth` `lip` `jaw` `chin` `cheeks` `wide` `brow` | width of the mouth, fullness of the lips, width of jaw, chin and cheekbones, weight of the brows |
+| `corners` `grin` `curl` `bare` | corners of the mouth at rest, -1 hanging to 1 lifted (0); how wide this one smiles, how far the corners go up, how much the upper lip bares |
+| `age` `freckles` `stubble` `point` `odd` | 0 to 1.2 wrinkles and loose skin, freckles, stubble, pointed ears (all 0), how uneven the halves are |
+| `joints=few` | leaves out the joints of nostrils, tongue and half the lips: seven less for whoever stands at the back |
+
+Skin and eyes are shaded by `geo.Material.skin`: pores, blotches, stubble and freckles come from the shader and fade with distance; light goes on under
+the skin at the edge of a shadow; the iris lies behind its cornea. `cast.Act { face: anim.Face.named("happy+brow_up:0.4") ?? … }` sets an expression, `actor.play`
+brings the face of its move, and blinks, glances and lids that follow the gaze come by themselves. For other rigs see `anim.FaceRig`.
+
+Look at faces before you trust them. This writes one picture, a row for each of `WHO`, a column for each view:
+`SHEET=build/faces.png WHO=nora,person:3 VIEWS=quarter,profile,below+shade,front+laugh,mouth+say:o BONES_SIZE=600x600 build/cast_view`.
+`VIEWS=looks`, `moods` and `talk` are ready lists; `games/cast_view/sheet.blood` names all words.
 
 **Hands** take one word in a move, `hand_r fist` (also `relaxed`, `point`, `spread`, `grasp`, `thumb_up`; `grip 0.6` is anything between
 open and closed), or `anim.shape_hand(rig, mut pose, side, anim.Hand { close: 0.7 })` before `finish`.
