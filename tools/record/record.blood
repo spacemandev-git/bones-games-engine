@@ -1,20 +1,282 @@
 namespace record
 
+const HELP: str = "tools/bones record GAME [options]: many episodes of a game, played by varied players in varied worlds.
+  --hours N | --episodes N    how much play (0.1 h)        --length S    seconds of an episode (60)
+  --fps N       60, 30, 20, 15, 12 or 10 (20)              --size WxH    of the pictures (256x256)
+  --layers L    rgb,depth,ids,classes,normals,flow or none, and hud, sound (rgb)
+  --players P   random, explore, goals, mix, with shares: explore=2,goals=1 (explore=2,goals=2,mix=1,random=1)
+  --script F    a file player: the lines TICK KIND CODE X Y of F      --yours CMD   your program plays (see the README)
+  --jobs N      games at once                              --seed N      another data set (1)
+  --variants N  worlds (100)                               --hold-out N  how many of them, N%, or which (4,8-12) only test (10%)
+  --plain       light and weather stay as the game has them      --camera     varies the lens and height of the camera
+  --out DIR     where to (data/GAME). The same command goes on where a stopped one ended.
+  --again DIR, --branches N, --check DIR   see docs/WORLD_DATA.md"
+
+/// The options as given.
+struct Args { words: Vec<str>, named: Vec<(str, str)> }
+fn read_args(a: [str]) -> Args {
+    let o = Args { words: [], named: [] }
+    let i: u64 = 0
+    while i < a.len() {
+        if a[i].starts_with("--") {
+            let name = a[i][2..a[i].len()].clone()
+            let cut = name.find("=") catch { std.NotFound => 0 }
+            if cut > 0 { o.named.push((name[0..cut].clone(), name[cut + 1..name.len()].clone())) } else if name == "plain" || name == "camera" || name == "help" || i + 1 >= a.len() { o.named.push((name, "")) } else {
+                o.named.push((name, a[i + 1].clone()))
+                i += 1
+            }
+        } else { o.words.push(a[i].clone()) }
+        i += 1
+    }
+    o
+}
+fn Args.get(a: Args, name: str) -> Option<str> {
+    for n in a.named { if n.0 == name { return .Some(n.1.clone()) } }
+    .None
+}
+pub struct Bad { why: str }
+fn bad<T>(why: str) -> T fails { Bad } { fail Bad { why: why.clone() } }
+fn Args.num(a: Args, name: str, or: f64, lo: f64, hi: f64) -> f64 fails { Bad } {
+    let .Some(t) = a.get(name) else { return or }
+    let x = std.num.parse_f64(t) catch { std.Malformed { .. } => return bad("--$name needs a number, not '$t'")? }
+    if !(x >= lo && x <= hi) { return bad("--$name goes from ${plain(lo)} to ${plain(hi)}")? }
+    x
+}
+/// `explore=2,goals`: players and their shares, which sum to 1 afterwards.
+fn read_players(t: str) -> (Vec<Kind>, Vec<f64>) fails { Bad } {
+    let (kinds, shares): (Vec<Kind>, Vec<f64>) = ([], [])
+    let sum: f64 = 0.0
+    for q in t.split(",") {
+        let f = q.trim().replace(":", "=").split("=")
+        let .Some(k) = Kind.parse(f[0]) else { return bad("'${f[0]}' is no player: random, explore, goals, mix")? }
+        let x = if f.len() > 1 { std.num.parse_f64(f[1]) catch { std.Malformed { .. } => return bad("the share '${f[1]}' is no number")? } } else { 1.0 }
+        if !(x > 0.0) || kinds.contains(k) { return bad("--players needs each player once, with a share above 0")? }
+        kinds.push(k)
+        shares.push(x)
+        sum += x
+    }
+    for i in 0..shares.len() { shares[i] /= sum }
+    (kinds, shares)
+}
+/// `4,8-12`, `10%` or `10` out of variants 1 to `n`.
+fn read_hold_out(t: str, n: u64, seed: u64) -> Vec<u64> fails { Bad } {
+    let out: Vec<u64> = []
+    if t.contains(",") || t.contains("-") {
+        for q in t.split(",") {
+            let f = q.trim().split("-")
+            let lo = std.num.parse_u64(f[0]) catch { std.Malformed { .. } | std.Overflow => return bad("--hold-out: '$q' is no variant")? }
+            let hi = if f.len() > 1 { std.num.parse_u64(f[1]) catch { std.Malformed { .. } | std.Overflow => return bad("--hold-out: '$q' is no variant")? } } else { lo }
+            for v in lo..hi + 1 { if v >= 1 && v <= n && !out.contains(v) { out.push(v) } }
+        }
+        return out
+    }
+    let part = t.ends_with("%")
+    let x = std.num.parse_f64(if part { t[0..t.len() - 1].clone() } else { t.clone() }) catch { std.Malformed { .. } => return bad("--hold-out needs a number, a share such as 10%, or variants such as 4,8-12")? }
+    let many = std.f64.ceil(if part { x / 100.0 * n.to_f64() } else { x })
+    if many < 0.0 || many >= n.to_f64() { return bad("--hold-out leaves no variant to train on")? }
+    let d = Dice.new(seed, 0x686f6c)
+    while out.len() < many.to_u64() {
+        let v = 1 + d.below(n)
+        if !out.contains(v) { out.push(v) }
+    }
+    out.sort()
+    out
+}
+fn say(t: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln(t) }
+fn span_text(s: f64) -> str { if s < 90.0 { "${std.f64.round(s)} s" } else if s < 5400.0 { "${std.f64.round(s / 60.0)} min" } else { "${std.f64.round(s / 360.0) / 10.0} h" } }
+fn size_text(b: f64) -> str { if b < 1.0e9 { "${std.f64.round(b / 1.0e5) / 10.0} MB" } else { "${std.f64.round(b / 1.0e8) / 10.0} GB" } }
+
+fn env(name: str) -> Option<str> needs { std.sys.ProcSys } {
+    for e in std.sys.inherited_env() { if e.starts_with("$name=") { return .Some(e[name.len() + 1..e.len()].clone()) } }
+    .None
+}
+/// Free bytes where the data go.
+fn room(dir: str) -> Option<f64> needs { std.sys.Process } {
+    let c = std.sys.command("df")
+    c.args = ["-Pk", dir.clone()]
+    let o = try { Option<std.sys.Output>.Some(std.sys.Process.run(c)?) } catch { _ => Option<std.sys.Output>.None }
+    let .Some(r) = o else { return .None }
+    let l = [x.clone() for x in r.stdout.lines()]
+    if l.len() < 2 { return .None }
+    let f = [q.clone() for q in l[1].split(" ") if !q.is_empty()]
+    if f.len() < 4 { return .None }
+    .Some((std.num.parse_f64(f[3]) ?? 0.0) * 1024.0)
+}
+/// Bytes of a frame and milliseconds for it, from two seconds of play.
+fn trial(l: Launch, p: Plan, out: str) -> (f64, f64) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Poll, std.os.Libc } fails { Gone } {
+    let t = p.task(0, .Random)
+    let mine = l.clone()
+    mine.env.push("BONES_EPISODE=${t.seed} ${t.variant} ${t.given}")
+    let g = mine.start("trial")?
+    defer Game.end(move g)
+    let v = g.begin(t)? ?? fail Gone { why: "the game cannot start an episode, not even in a new process" }
+    let s = State.read(v)
+    let have: Vec<str> = []
+    if v.get_view("layers") is .Some(x) { for i in 0..x.len() { have.push(text(x.at_view(i))) } }
+    for w in p.layers.split(",") { if w != "none" && w != "hud" && w != "sound" && !have.contains(w) { fail Gone { why: "this version of the engine cannot record '$w'; it has ${std.text.join(have, ", ")}" } } }
+    let _ = g.need("step $WARM all")?
+    let _ = g.need("watch ${p.layers} ${p.w}x${p.h} ${p.every} $out/.record/trial")?
+    let t0 = ms()
+    let n = 120 / p.every
+    let key = if s.controls.is_empty() { 26 } else { s.controls[0].1 }
+    for i in 0..n { let _ = g.ask("act ${p.every} ${if i == 0 { "1:$key:0:0" } else { "" }}")? }
+    let e = g.need("watch off")?
+    let each = (ms() - t0).to_f64() / n.to_f64()
+    std.sys.Fs.remove("$out/.record/trial.tar") catch { std.sys.IoError { .. } => {} }
+    let f = number(e.get_view("frames"), 1.0)
+    (number(e.get_view("bytes"), 0.0) / std.num.max(f, 1.0), each)
+}
+
+fn run(a: Args) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Poll, std.os.Libc, std.sys.Stdio, std.sys.ProcSys, std.sys.Signals, std.tasks.Tasks } fails { Bad, Gone, std.sys.IoError } {
+    let game = a.words[0].clone()
+    if !(std.sys.Fs.exists("games/$game")?) { return bad("there is no game '$game' under games/")? }
+    let out = a.get("out") ?? "data/$game"
+    let fps = a.num("fps", 20.0, 1.0, 60.0)?.to_u64()
+    if fps < 10 || 60 % fps != 0 { return bad("--fps must be 60, 30, 20, 15, 12 or 10, so that every picture is a whole number of ticks after the last")? }
+    let size = (a.get("size") ?? "256x256").split("x")
+    let (w, h) = if size.len() == 2 { ((std.num.parse_u64(size[0]) ?? 0).to_u32(), (std.num.parse_u64(size[1]) ?? 0).to_u32()) } else { (0u32, 0u32) }
+    if w < 16 || h < 16 || w > 4096 || h > 4096 { return bad("--size needs WIDTHxHEIGHT, from 16x16 to 4096x4096")? }
+    let seed = a.num("seed", 1.0, 0.0, 4.0e9)?.to_u64()
+    let length = a.num("length", 60.0, 1.0, 3600.0)?
+    let jobs = a.num("jobs", 4.0, 1.0, 64.0)?.to_u64()
+    let variants = a.num("variants", 100.0, 1.0, 1.0e6)?.to_u64()
+    let (kinds, shares) = read_players(if a.get("script").is_some() { "file" } else if a.get("yours").is_some() { "yours" } else { a.get("players") ?? "explore=2,goals=2,mix=1,random=1" })?
+    let episodes = a.num("episodes", 0.0, 0.0, 1.0e9)?.to_u64()
+    let hours = a.num("hours", if episodes > 0 { 0.0 } else { 0.1 }, 0.0, 1.0e6)?
+    let hold = if variants < 3 { [] } else { read_hold_out(a.get("hold-out") ?? "10%", variants, seed)? }
+    let left: Vec<u64> = [v for v in 1..variants + 1 if !hold.contains(v)]
+    let val: Vec<u64> = []
+    let d = Dice.new(seed, 0x76616c)
+    // One in twenty of the rest, to watch training with.
+    if left.len() >= 10 { while val.len() < left.len() / 20 + 1 {
+        let v = left[d.below(left.len())]
+        if !val.contains(v) { val.push(v) }
+    } }
+
+    say("building $game")
+    let c = std.sys.command("tools/blood")
+    c.args = ["build", "$game.main", "-o", "build/record-$game", "--release"]
+    if a.get("exe").is_none() { let _ = std.sys.Process.run(c) catch {
+        std.sys.Nonzero { output } => return bad("the game does not build:\n${output.stderr}")?
+        std.sys.IoError { .. } => return bad("cannot run tools/blood: start this from the folder of the engine")?
+    } }
+    let exe = a.get("exe") ?? "build/record-$game"
+    let sum = sum_of(exe, std.sys.Fs.stat(exe)?.len)?
+    let about = std.json.Value.parse(std.sys.Fs.read_text("package.json") ?? "{}") ?? std.json.Value.Null
+    let plan = Plan {
+        game: game.clone(), build: sum[0..16].clone(), engine: text(about.get_view("version")), seed, every: 60 / fps, frames: std.num.max((length * fps.to_f64()).to_u64(), 2), want_frames: (hours * 3600.0 * fps.to_f64()).to_u64(), want_episodes: episodes, w, h,
+        layers: a.get("layers") ?? "rgb", kinds, shares, variants, hold_out: hold, val, light: a.get("plain").is_none(), camera: a.get("camera").is_some(), lag: std.num.max(jobs * 2, 4), cut: 3.0, file: a.get("script") ?? "", yours: a.get("yours") ?? "",
+    }
+    std.sys.Fs.make_dir_all("$out/.record/logs")?
+    let old = "$out/.record/plan.json"
+    if std.sys.Fs.exists(old)? {
+        let was = std.json.decode<Plan>(std.sys.Fs.read_text(old) ?? "") catch { _ => return bad("$old cannot be read: record into another folder with --out")? }
+        // More hours and other jobs are welcome; everything else must stay what it was.
+        plan.lag = was.lag
+        let same = Plan { want_frames: was.want_frames, want_episodes: was.want_episodes, ..plan.clone() }
+        if std.json.encode(same) != std.json.encode(was) { return bad("$out was begun with other options${if was.build != plan.build { " (the game has changed since)" } else { "" }}: use another --out")? }
+    }
+    std.sys.Fs.write_atomic(old, std.bytes.of_str(std.json.encode(plan)))?
+    let assets = "games/$game/assets"
+    let short = env("TMPDIR") ?? "/tmp"
+    let l = Launch { exe, assets: if std.sys.Fs.exists(assets)? { assets } else { "" }, w, h, logs: "$out/.record/logs", tmp: if short.len() > 60 { "/tmp" } else { short }, env: clean_env() }
+
+    // Two games at once: one shows what the keys do, the other how large and how quick the pictures are.
+    say("trying the keys, and a first recording")
+    let kept = "$out/.record/controls.json"
+    let (learned, tried) = scope {
+        let one = fork { if std.sys.Fs.exists(kept) ?? false { (try { std.json.decode<Model>(std.sys.Fs.read_text(kept) ?? "") catch { _ => fail Gone { why: "$kept cannot be read" } } }) } else { try study(l) } }
+        let two = fork { try trial(l, plan, out) }
+        (std.tasks.Task.join_ok(move one), std.tasks.Task.join_ok(move two))
+    }
+    let model = learned?
+    let (bytes, each) = tried?
+    std.sys.Fs.write_atomic(kept, std.bytes.of_str(std.json.encode(model)))?
+    let cell = model.cell()
+    let script = if plan.file.is_empty() { [] } else { read_script(std.sys.Fs.read_text(plan.file) catch { _ => return bad("cannot read ${plan.file}")? }) }
+    let b = Board { plan: plan.clone(), model: model.clone(), out: out.clone(), script, counts: Vec.filled(plan.kinds.len(), 0u64), waiting: Map.new<u64, Outcome>(), base: Atlas.new(cell), shards: Map.new<str, Shard>(), shard_limit: 500000000 }
+    b.resume()?
+    let want = if plan.want_frames > 0 { plan.want_frames } else { plan.want_episodes * plan.frames }
+    let more = if want > b.frames { want - b.frames } else { 0 }
+    let need = more.to_f64() * bytes
+    say("$game is ${match model.style { .Free => "walked", .Steer => if model.flies { "flown" } else { "driven" }, .Still => if model.points { "played by pointing" } else { "played with keys" } }}: ${std.text.join([ "${c.name}" for c in model.controls if usable(c)], ", ")}")
+    say("${round2(want.to_f64() / fps.to_f64() / 3600.0)} h of play are $want pictures${if b.notes.len() > 0 { ", ${b.frames} of them are there already" } else { "" }}; about ${size_text(need)} more, and ${span_text(more.to_f64() * each / 1000.0 / jobs.to_f64())} or longer with $jobs games at once")
+    if room(out) is .Some(free) {
+        if free < need * 1.1 + 1.0e9 { return bad("only ${size_text(free)} are free in $out: ask for less, or use a smaller --size")? }
+        say("${size_text(free)} are free")
+    }
+    let before = b.frames
+    let watch = std.sys.Signals.open([.Int, .Term])?
+    let m = std.sync.Mutex.new(move b)
+    let t0 = ms()
+    let tty = std.sys.Stdio.is_tty(2)
+    let stopped = false
+    scope {
+        let tasks: Vec<std.tasks.Task<(), std.tasks.NoError>> = []
+        for j in 0..jobs { tasks.push(fork { work(m, l, j) }) }
+        let told = ms()
+        loop {
+            let sig = std.sys.Signals.wait(watch, .Some(500000000)) catch { std.sys.IoError { .. } => Option<std.sys.Signal>.None }
+            if sig.is_some() {
+                m.with { mut b => b.stop = true }
+                stopped = true
+            }
+            if over(m) { break }
+            if ms() - told < if tty { 1000 } else { 30000 } { continue }
+            told = ms()
+            let line = m.with { mut b => b.line(want, before, ms() - t0) }
+            if tty { std.sys.Stdio.write_err_bytes(std.bytes.of_str("\r\x1b[K$line")) catch { std.sys.IoError { .. } => {} } } else { say(line) }
+            continue
+        }
+        if tty { say("") }
+        if stopped { say("stopping; the same command goes on from here") }
+        for t in move tasks { std.tasks.Task.join_ok(move t) }
+    }
+    std.sys.Signals.close(move watch) catch { std.sys.IoError { .. } => {} }
+    let spent = (ms() - t0).to_f64() / 1000.0
+    let b = std.sync.Mutex.into_inner(move m)
+    if !b.why.is_empty() && b.kept == 0 { return bad(b.why)? }
+    let q = quality(b.notes, b.plan, b.model, cell)
+    b.finish(q)?
+    let played = (b.frames - before).to_f64() / fps.to_f64()
+    say("$out: ${b.kept} episodes, ${b.frames} pictures, ${round2(b.frames.to_f64() / fps.to_f64() / 3600.0)} h, ${size_text(b.bytes.to_f64())}; ${b.dropped} dropped, ${b.broke} broke${if b.broke > 0 { " (findings.jsonl)" } else { "" }}")
+    say("${round2(played / std.num.max(spent, 0.001))} h of play per hour of clock with $jobs games at once")
+    std.sys.Stdio.write_err_bytes(std.bytes.of_str(q.text())) catch { std.sys.IoError { .. } => {} }
+    if !b.why.is_empty() {
+        say(b.why)
+        return 1
+    }
+    0
+}
+fn study(l: Launch) -> Model needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Poll, std.os.Libc } fails { Gone } {
+    let g = l.start("keys")?
+    defer Game.end(move g)
+    learn(mut g)?
+}
+fn Board.line(b: Board, want: u64, before: u64, spent: u64) -> str {
+    let fps = (60 / b.plan.every).to_f64()
+    let s = spent.to_f64() / 1000.0
+    let rate = (b.frames - before).to_f64() / std.num.max(s, 0.001)
+    let left = if b.new_frames == 0 { "" } else { ", ${span_text((want - std.num.min(want, b.frames)).to_f64() / rate)} left" }
+    "${round2(b.frames.to_f64() / fps / 3600.0)} of ${round2(want.to_f64() / fps / 3600.0)} h, ${b.kept} episodes, ${b.playing} playing, ${round2(rate / fps)}× real time, ${size_text(b.bytes.to_f64())}${if b.dropped + b.broke > 0 { ", ${b.dropped} dropped, ${b.broke} broke" } else { "" }}$left"
+}
+
 pub fn main() -> u8 {
     provide { std.sys.Host, std.os.Libc, std.sys.ProcSys, std.tasks.PoolTasks } {
-        let a = std.os.args()
-        let l = Launch { exe: a[0].clone(), assets: a[1].clone(), w: 256, h: 256, logs: "build", tmp: "/tmp", env: clean_env() }
-        try {
-            let t = ms()
-            let g = l.start("try-${a[2]}")?
-            defer Game.end(move g)
-            let m = learn(mut g)?
-            for c in m.controls { std.sys.Stdio.eprintln("${a[2]} ${std.json.encode(c)}") }
-            std.sys.Stdio.eprintln("${a[2]} ${ms() - t} ms speed ${m.speed} mouse ${m.mouse} looks ${m.looks} flies ${m.flies} ${std.json.encode(m.style)} ${std.json.encode(m.follow)}")
-            0
-        } catch { Gone { why } => {
-            std.sys.Stdio.eprintln(why)
-            1
-        } }
+        let a = read_args(std.os.args())
+        if a.words.is_empty() || a.get("help").is_some() {
+            say(HELP)
+            return if a.words.is_empty() { 2 } else { 0 }
+        }
+        run(a) catch {
+            Bad { why } | Gone { why } => {
+                say("record: $why")
+                1
+            }
+            std.sys.IoError { path, .. } => {
+                say("record: cannot use $path")
+                1
+            }
+        }
     }
 }

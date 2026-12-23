@@ -1,0 +1,383 @@
+namespace record
+
+/// What stays known of an episode that is dealt with, one line each in `.record/notes.jsonl`: enough to go on after a stop, to
+/// know a repetition, and to tell how good the data are.
+@derive(std.Json) pub struct Note {
+    k: u64
+    kind: Kind
+    split: str
+    /// Empty for an episode in the data set.
+    dropped: str = ""
+    /// Its archive, and how long archive, `episodes.jsonl` and `findings.jsonl` are with it.
+    shard: str = ""
+    shard_end: u64 = 0
+    lines_end: u64 = 0
+    finds_end: u64 = 0
+    frames: u64 = 0
+    ticks: u64 = 0
+    hash: str = ""
+    still: f64 = 0.0
+    idle: f64 = 0.0
+    metres: f64 = 0.0
+    held: Vec<u64> = []
+    path: Vec<f64> = []
+    squares: Vec<u64> = []
+    visits: Vec<u32> = []
+    keys: Vec<u64> = []
+    pressed: Vec<u32> = []
+    goals: Vec<str> = []
+    offered: Vec<str> = []
+}
+fn Note.atlas(n: Note, cell: f64) -> Atlas {
+    let a = Atlas.new(cell)
+    for i in 0..n.squares.len() { a.count(n.squares[i], n.visits[i]) }
+    for i in 0..n.keys.len() { a.press(n.keys[i], n.pressed[i]) }
+    for g in n.goals { a.met(g, 1) }
+    a
+}
+pub struct Shard { name: str = "", bytes: u64 = 0, frames: u64 = 0, episodes: u64 = 0 }
+/// Everything the workers share, under one lock.
+pub struct Board {
+    plan: Plan
+    model: Model
+    out: str
+    script: Vec<Event>
+    /// The next number to give out, players given out so far, and the next number to deal with.
+    next: u64 = 0
+    counts: Vec<u64>
+    due: u64 = 0
+    waiting: Map<u64, Outcome>
+    notes: Vec<Note> = []
+    /// Everything seen up to and with `base_to` episodes.
+    base: Atlas
+    base_to: u64 = 0
+    shards: Map<str, Shard>
+    shard_limit: u64
+    lines_end: u64 = 0
+    finds_end: u64 = 0
+    kept: u64 = 0
+    dropped: u64 = 0
+    broke: u64 = 0
+    frames: u64 = 0
+    bytes: u64 = 0
+    /// Of this run only, for the speed; and what is being played now.
+    new_frames: u64 = 0
+    playing: u64 = 0
+    stop: bool = false
+    why: str = ""
+    space: str = ""
+    layers: Vec<str> = []
+}
+
+fn put(path: str, bytes: [u8]) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(path, .Append)?
+    defer std.sys.Fs.close_quiet(move fd)
+    std.sys.Fs.write_all(fd, bytes)?
+}
+fn cut_to(path: str, len: u64) needs { std.sys.Fs } fails { std.sys.IoError } {
+    if !(std.sys.Fs.exists(path)?) { return }
+    let fd = std.sys.Fs.open(path, .ReadWrite)?
+    defer std.sys.Fs.close_quiet(move fd)
+    std.sys.Fs.truncate(fd, len)?
+}
+/// Two episodes are nearly equal when they end in the same state, or when in more than 95 of 100 seconds the same keys were
+/// held within half a square of the same place.
+pub fn near_equal(a: Note, b: Note, cell: f64) -> bool {
+    if a.hash == b.hash { return true }
+    let n = std.num.min(a.held.len(), b.held.len())
+    if n < 5 || std.num.max(a.held.len(), b.held.len()) - n > n / 20 { return false }
+    let same: u64 = 0
+    for i in 0..n {
+        if a.held[i] == b.held[i] && size(a.path[i * 2] - b.path[i * 2], a.path[i * 2 + 1] - b.path[i * 2 + 1]) < cell * 0.5 { same += 1 }
+        // Early out: it can no longer reach 95 of 100.
+        if (i + 1 - same) * 20 > n { return false }
+    }
+    same * 20 > n * 19
+}
+const COMPARE: u64 = 2000
+
+pub fn Board.full(b: Board) -> bool { b.stop || b.plan.want_frames > 0 && b.frames >= b.plan.want_frames || b.plan.want_episodes > 0 && b.kept >= b.plan.want_episodes }
+
+/// Gives out the next episode, with what the players may know. None yet when too few of the earlier ones are done.
+fn Board.give(mut b: Board) -> Option<Job> {
+    if b.full() || b.next > b.due + b.plan.lag { return .None }
+    let i = b.plan.kind(b.counts, b.next)
+    let t = b.plan.task(b.next, b.plan.kinds[i])
+    b.counts[i] += 1
+    b.next += 1
+    b.playing += 1
+    .Some(t)
+}
+/// What is known up to episode `k - lag`: the same however many games run at once.
+fn Board.world(mut b: Board, k: u64) -> Atlas {
+    let to = if k > b.plan.lag { k - b.plan.lag } else { 0 }
+    let a = b.base.clone()
+    for i in b.base_to..std.num.min(to, b.notes.len()) { a.add(b.notes[i].atlas(b.base.cell)) }
+    // Nobody asks for less than this any more.
+    let low = if b.due > b.plan.lag { b.due - b.plan.lag } else { 0 }
+    while b.base_to < low {
+        b.base.add(b.notes[b.base_to].atlas(b.base.cell))
+        b.base_to += 1
+    }
+    a
+}
+/// Takes an episode in and deals with all whose turn it is, strictly in order.
+fn Board.take(mut b: Board, move o: Outcome) needs { std.sys.Fs } fails { std.sys.IoError } {
+    b.playing -= 1
+    b.waiting.insert(o.task.k, move o)
+    loop {
+        if !b.waiting.contains(b.due) { return }
+        let .Some(next) = b.waiting.remove(b.due) else { return }
+        if !b.full() { b.settle(next)? }
+        std.sys.Fs.remove("${b.out}/.record/${name_of(next.task.k)}.tar") catch { std.sys.IoError { .. } => {} }
+        b.due += 1
+        continue
+    }
+}
+fn Board.settle(mut b: Board, o: Outcome) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let t = o.task
+    let ks: Vec<u64> = o.own.seen.keys_view().to_vec()
+    let hs: Vec<u64> = o.own.keys.keys_view().to_vec()
+    let n = Note {
+        k: t.k, kind: t.kind, split: t.split.clone(), frames: o.frames, ticks: o.ticks, hash: o.last.clone(),
+        still: o.still, idle: o.idle, metres: round2(o.metres), held: o.held.clone(), path: [round2(x) for x in o.path],
+        squares: ks.clone(), visits: [o.own.seen.lookup(q) ?? 0 for q in ks], keys: hs.clone(), pressed: [o.own.keys.lookup(q) ?? 0 for q in hs],
+        goals: o.goals.clone(), offered: o.offered.clone(),
+    }
+    if !o.space.is_empty() { b.space = o.space.clone() }
+    if !o.layers.is_empty() { b.layers = o.layers.clone() }
+    if !o.broke.is_empty() {
+        n.dropped = "broke"
+        b.broke += 1
+        let log = std.text.join(o.log, "\n")
+        let line = "${b.recipe(o, "")[0..b.recipe(o, "").len() - 1]},\"broke\":${std.json.encode(o.broke)},\"log\":${std.json.encode(log)}}\n"
+        put("${b.out}/findings.jsonl", std.bytes.of_str(line))?
+        b.finds_end += line.len()
+        if b.kept == 0 && b.broke >= 4 {
+            b.stop = true
+            b.why = "the first ${b.broke} episodes all broke: ${o.broke}"
+        }
+    } else if o.frames < 2 { n.dropped = "too short" } else {
+        let from = if b.notes.len() > COMPARE { b.notes.len() - COMPARE } else { 0 }
+        for i in from..b.notes.len() { if b.notes[i].dropped.is_empty() && near_equal(b.notes[i], n, b.base.cell) {
+            n.dropped = "nearly the same as ${name_of(b.notes[i].k)}"
+            break
+        } }
+    }
+    if n.dropped.is_empty() {
+        n.shard = b.keep(o)?
+        n.shard_end = b.shard(t.split).bytes
+        let line = "${b.recipe(o, n.shard)}\n"
+        put("${b.out}/episodes.jsonl", std.bytes.of_str(line))?
+        b.lines_end += line.len()
+        b.kept += 1
+        b.frames += o.frames
+        b.new_frames += o.frames
+        b.bytes += o.bytes
+    } else if n.dropped != "broke" { b.dropped += 1 }
+    n.lines_end = b.lines_end
+    n.finds_end = b.finds_end
+    put("${b.out}/.record/notes.jsonl", std.bytes.of_str("${std.json.encode(n)}\n"))?
+    b.notes.push(n)
+    if b.shard(t.split).bytes > b.shard_limit { b.close_shard(t.split)? }
+}
+/// The archive a split is being written to; nameless when none is.
+fn Board.shard(b: Board, split: str) -> Shard { b.shards.lookup(split) ?? Shard {} }
+/// Puts the files of an episode into the archive of its split. Gives the archive's name.
+fn Board.keep(mut b: Board, o: Outcome) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let split = o.task.split
+    let s = b.shard(split)
+    if s.name.is_empty() { s.name = b.free_name(split)? }
+    let bytes = std.sys.Fs.read("${b.out}/.record/${name_of(o.task.k)}.tar")?
+    let n = episode.tar_body(bytes)
+    if n == 0 { fail std.sys.IoError { kind: .Invalid, path: "${name_of(o.task.k)}.tar" } }
+    put("${b.out}/${s.name}.part", bytes[0..n])?
+    s.bytes += n
+    s.frames += o.frames
+    s.episodes += 1
+    let name = s.name.clone()
+    b.shards.insert(split.clone(), s)
+    name
+}
+fn Board.free_name(b: Board, split: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let i: u64 = 0
+    loop {
+        let t = "$i"
+        while t.len() < 5 { t = "0$t" }
+        let name = "$split-$t.tar"
+        if !(std.sys.Fs.exists("${b.out}/$name")?) { return name }
+        i += 1
+        continue
+    }
+}
+fn Board.close_shard(mut b: Board, split: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let s = b.shard(split)
+    if s.name.is_empty() { return }
+    let end = std.bytes.Bytes.new()
+    episode.tar_end(mut end)
+    put("${b.out}/${s.name}.part", end)?
+    std.sys.Fs.rename("${b.out}/${s.name}.part", "${b.out}/${s.name}")?
+    b.shards.insert(split.clone(), Shard {})
+}
+fn quoted(l: [str]) -> str {
+    let o = "["
+    for i in 0..l.len() { o.push("${if i > 0 { "," } else { "" }}${std.json.encode(l[i])}") }
+    "$o]"
+}
+/// The line of an episode: all that is needed to play it again, and what it was like.
+fn Board.recipe(b: Board, o: Outcome, shard: str) -> str {
+    let p = b.plan
+    let t = o.task
+    let l = "{\"id\":\"${name_of(t.k)}\",\"split\":\"${t.split}\",\"shard\":\"$shard\",\"game\":${std.json.encode(p.game)},\"build\":\"${p.build}\",\"engine\":\"${p.engine}\",\"seed\":${t.seed},\"variant\":${t.variant},\"given\":\"${t.given}\",\"varied\":{"
+    for i in 0..o.varied.len() { l.push("${if i > 0 { "," } else { "" }}${std.json.encode(o.varied[i].0)}:${o.varied[i].1}") }
+    l.push("},\"player\":\"${t.kind.name()}\",\"frames\":${o.frames},\"t0\":${WARM},\"moment\":null,\"every\":${p.every},\"fps\":${60 / p.every},\"ticks\":${o.ticks},\"size\":[${p.w},${p.h}],\"layers\":\"${p.layers}\"")
+    l.push(",\"end\":{\"terminated\":${o.terminated},\"truncated\":${!o.terminated},\"why\":${std.json.encode(o.why)}},\"goals\":${quoted(o.goals)},\"reward\":${round2(o.reward)},\"still\":${round2(o.still)},\"idle\":${round2(o.idle)},\"metres\":${round2(o.metres)}")
+    l.push(",\"hash\":${quoted(o.hashes)},\"last\":\"${o.last}\",\"actions\":[")
+    for i in 0..o.actions.len() {
+        let e = o.actions[i]
+        l.push("${if i > 0 { "," } else { "" }}[${e.tick},${e.kind},${e.code},${plain(e.x)},${plain(e.y)}]")
+    }
+    l.push("]}")
+    l
+}
+
+/// Goes on where an earlier run stopped: reads the notes, and cuts off what was written after the last whole one.
+pub fn Board.resume(mut b: Board) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let path = "${b.out}/.record/notes.jsonl"
+    if !(std.sys.Fs.exists(path)?) { return }
+    let whole = std.text.from_utf8_lossy(std.sys.Fs.read(path)?)
+    let used: u64 = 0
+    for l in whole.split("\n") {
+        // The last line has no end when the machine stopped while it was written.
+        if used + l.len() + 1 > whole.len() || l.is_empty() { break }
+        let n = std.json.decode<Note>(l) catch { _ => break }
+        used += l.len() + 1
+        let i: u64 = 0
+        while i < b.plan.kinds.len() && b.plan.kinds[i] != n.kind { i += 1 }
+        b.counts[i] += 1
+        if n.dropped.is_empty() {
+            b.kept += 1
+            b.frames += n.frames
+            let s = b.shard(n.split)
+            if s.name != n.shard { s = Shard { name: n.shard.clone() } }
+            b.bytes += n.shard_end - s.bytes
+            s.bytes = n.shard_end
+            s.frames += n.frames
+            s.episodes += 1
+            b.shards.insert(n.split.clone(), s)
+        } else if n.dropped == "broke" { b.broke += 1 } else { b.dropped += 1 }
+        b.lines_end = n.lines_end
+        b.finds_end = n.finds_end
+        b.notes.push(n)
+    }
+    b.next = b.notes.len()
+    b.due = b.next
+    cut_to(path, used)?
+    cut_to("${b.out}/episodes.jsonl", b.lines_end)?
+    cut_to("${b.out}/findings.jsonl", b.finds_end)?
+    for split in ["train", "val", "test"] {
+        let s = b.shard(split)
+        if s.name.is_empty() { continue }
+        // An archive that is whole is not touched again.
+        if std.sys.Fs.exists("${b.out}/${s.name}")? { b.shards.insert(split.clone(), Shard {}) } else { cut_to("${b.out}/${s.name}.part", s.bytes)? }
+    }
+    // An archive begun by an episode that was never noted.
+    for e in std.sys.Fs.list(b.out)? { if e.name.ends_with(".part") && !["train", "val", "test"].any({ q => "${b.shard(q).name}.part" == e.name }) { std.sys.Fs.remove("${b.out}/${e.name}")? } }
+    for e in std.sys.Fs.list("${b.out}/.record")? { if e.name.ends_with(".tar") { std.sys.Fs.remove("${b.out}/.record/${e.name}")? } }
+}
+
+fn over(m: std.sync.Mutex<Board>) -> bool { m.with { mut b => b.full() } }
+/// Waits for the next episode to play; none when the run is over.
+fn given(m: std.sync.Mutex<Board>) -> Option<Job> needs { std.sys.Clock } {
+    loop {
+        let t = m.with { mut b => b.give() }
+        if t.is_some() { return t }
+        if over(m) { return .None }
+        nap(50)
+        continue
+    }
+}
+/// One job: plays episode after episode, in one game as long as that lets itself be put back.
+pub fn work(m: std.sync.Mutex<Board>, l: Launch, job: u64) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Poll, std.os.Libc, std.sys.Stdio } {
+    let again = Option<Job>.None
+    let failed: u64 = 0
+    loop {
+        let t = if again is .Some(x) { x.clone() } else {
+            let .Some(x) = given(m) else { return }
+            x
+        }
+        again = .None
+        let mine = Launch { exe: l.exe.clone(), assets: l.assets.clone(), logs: l.logs.clone(), tmp: l.tmp.clone(), env: l.env.clone(), ..l }
+        mine.env.push("BONES_EPISODE=${t.seed} ${t.variant} ${t.given}")
+        let name = "job-$job"
+        let log = "${l.logs}/$name.log"
+        // Until this process breaks or cannot play the next one.
+        try {
+            let g = mine.start(name)?
+            defer Game.end(move g)
+            let now = Option<Job>.Some(t.clone())
+            let played: u64 = 0
+            loop {
+                let q = if now is .Some(x) { x.clone() } else {
+                    let .Some(x) = given(m) else { return }
+                    x
+                }
+                now = .None
+                let o = Outcome { task: q.clone(), own: Atlas.new(m.with { mut b => b.base.cell }) }
+                let t0 = ms()
+                let broke = try {
+                    if g.begin(q)? is .None {
+                        if played == 0 { fail Gone { why: "the game cannot start this episode, not even in a new process" } }
+                        again = .Some(q.clone())
+                    } else {
+                        let (plan, model, script, world, out) = m.with { mut b => (b.plan.clone(), b.model.clone(), b.script.clone(), b.world(q.k), b.out.clone()) }
+                        play(mut g, plan, model, q, script, world, "$out/.record/${name_of(q.k)}", mut o, || !over(m))?
+                    }
+                    Option<str>.None
+                } catch { Gone { why } => Option<str>.Some(why) }
+                if again.is_some() { break }
+                o.ms = ms() - t0
+                played += 1
+                if broke is .Some(why) {
+                    // Stopped from outside: no fault of the game, and the episode is played again another time.
+                    if over(m) { return }
+                    o.broke = why.clone()
+                    o.log = tail(log)
+                    // The hour of the clock and the like must not reach the data; paths neither.
+                    o.log = [clean(x) for x in o.log]
+                    o.broke = clean(why)
+                }
+                let bad = broke.is_some()
+                m.with { mut b => b.take(move o) catch { std.sys.IoError { path, .. } => {
+                    b.stop = true
+                    b.why = "cannot write ${path}: is the disk full?"
+                } } }
+                if bad || played >= 200 { break }
+                continue
+            }
+        } catch { Gone { why } => {
+            // It did not even start.
+            failed += 1
+            if failed > 3 { m.with { mut b =>
+                b.stop = true
+                b.why = why.clone()
+            } }
+            again = .Some(t.clone())
+        } }
+        continue
+    }
+}
+fn tail(log: str) -> Vec<str> needs { std.sys.Fs } {
+    let l: Vec<str> = [x.clone() for x in std.text.from_utf8_lossy(std.sys.Fs.read(log) ?? []).lines()]
+    let from = if l.len() > 30 { l.len() - 30 } else { 0 }
+    [l[i].clone() for i in from..l.len()]
+}
+/// Without paths: only the last part of each stays.
+fn clean(t: str) -> str {
+    let l = [w.clone() for w in t.split(" ")]
+    for i in 0..l.len() { if l[i].contains("/home/") || l[i].contains("/tmp/") || l[i].contains("/Users/") {
+        let q = l[i].split("/")
+        l[i] = q[q.len() - 1].clone()
+    } }
+    std.text.join(l, " ")
+}

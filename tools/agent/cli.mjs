@@ -26,6 +26,9 @@ export async function main(words) {
   if (!name || name === 'help' || name === '--help' || name === '-h') { console.log(help(rest[0])); return 0 }
   if (name === 'version' || name === '--version') { console.log(VERSION); return 0 }
   if (name === 'mcp') { const { serve } = await import('./mcp.mjs'); return serve(process.stdin, process.stdout) }
+  // Recording episodes is a program of its own, written in Blood: tools/record.
+  if (name === 'record') { const { spawnSync } = await import('node:child_process'), run = (f, a) => spawnSync(f, a, { cwd: ROOT, stdio: 'inherit' }).status ?? 1
+    process.on('SIGINT', () => {}); return run('tools/blood', ['build', '--quiet', 'record.main', '-o', 'build/record', '--release']) || run('build/record', rest) }
   if (!Object.hasOwn(OPS, name)) { console.error(`there is no command "${name}"\nDo: pick one of ${Object.keys(OPS).join(', ')}, mcp`); return 2 }
   if (rest.includes('--help')) { console.log(help(name)); return 0 }
   let args, session; try { args = parse(name, rest); session = new Session() } catch (e) { if (!e.refusal) throw e; console.error(e.message); return 2 }
