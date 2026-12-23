@@ -28,7 +28,7 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 
 ### Faster
 - Loading: models are shaded in half the time, plants are painted faster, and a browser game with sound no longer stands still for up to a second while the sound starts.
-- The first visit in Safari is shorter: a game that loads goes on while its shaders are prepared, those of the first picture come first, and grass takes two pipelines instead of six.
+- The first visit in Safari is shorter: a game that loads goes on while its shaders are prepared, those of the first picture come first, grass takes two pipelines instead of six, and the ground one instead of two.
 
 ## [0.1.0] - 2026-12-22
 
