@@ -4,7 +4,7 @@ For servers with thousands of connections and for native clients. RFC 6455 on TC
 Knows nothing of games: `net`, `realm` and `tools/relay` build on it.
 
 ```blood
-let s = ws.Server.open(ws.ServerDesc { port: 47900, lan: true })?
+let s = ws.Server.open(ws.ServerDesc { port: 24700, lan: true })?
 let events: Vec<ws.Event> = []
 while running {
     s.wait(5, mut events)?                       // empties `events`; returns as soon as something happened, at the latest after 5 ms
@@ -20,7 +20,7 @@ while running {
 }
 s.stop()
 
-let c = ws.Client.dial("ws://127.0.0.1:47900")   // waits for the name lookup, for nothing else
+let c = ws.Client.dial("ws://127.0.0.1:24700")   // waits for the name lookup, for nothing else
 c.poll(now, mut messages)                        // every frame
 if c.state() == .Open { let _ = c.send(data) }
 ```
@@ -39,7 +39,8 @@ if c.state() == .Open { let _ = c.send(data) }
   sealed before it is sent, as `net.Session` does.
 - Compression (`permessage-deflate`): an offer of it is left unanswered, as the standard allows.
 - IPv6 on the server's side. The client takes both.
-- Many UDP packets in one call to the system: Blood's `std` has no `sendmmsg`. They go out one by one, on several threads.
+- Many UDP packets in one call to the system. Tried with Linux's `sendmmsg` and `recvmmsg`, 64 at a time over loopback, load average 50 to 60: 1,046 ns
+  a packet instead of 1,078 to send, 174 instead of 179 to receive. The system's work for each packet is what costs, so they go out one by one on several threads.
 - Windows compiles and is untried, macOS as well.
 
 ## Limits

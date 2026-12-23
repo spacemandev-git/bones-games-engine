@@ -181,6 +181,9 @@ test "a question with any bit changed, or cut anywhere, opens no door" {
     assert h.porter.answer(3005, 7, hello) is .Welcome { .. }
     // Nobody gets in twice.
     assert h.porter.answer(3006, 7, hello) is .Drop && h.porter.answer(3006, 7, asked) is .Drop && h.porter.welcomed == 1
+    // Nor with the keys that are left at the door afterwards: none.
+    let nobody = Session.serve(c.id, [0u8; 32], [0u8; 32], [0u64; 2], Limits {}, 0)
+    assert h.porter.answer(3007, 7, nobody.raw([HELLO, 1, 0, 65])) is .Drop
 }
 test "what was never said is not believed: changed, cut and repeated packets" (seed: u64) {
     let (h, c, sea) = inside(seed)
@@ -370,6 +373,27 @@ test "a packet sealed before the keys changed may still come late, for a while" 
     for k in 0..8u64 { let _ = one(mut h.here[0], 710 + k * 1000) }
     assert h.here[0].old_key is .None && !h.here[0].receive(9000, later)
 }
+test "numbers of packets and places in the line go on beyond 32 bits" (seed: u64) {
+    let (h, c, sea) = inside(seed)
+    sea.weather = Weather { latency: 30, jitter: 40, loss: 10.0, repeat: 5.0 }
+    let (n, at) = (0x100000000u64 - 300, 0x100000000u64 - 150000)
+    c.seq = n
+    h.here[0].seen = n - 1
+    h.here[0].floor = n - 1
+    c.base = at
+    c.next = at
+    h.here[0].want = at
+    let got: u64 = 0
+    for i in 0..2200u64 {
+        if i % 4 == 0 && i < 1600 { assert c.tell(1, words(1000, i / 4), true) }
+        play(mut h, mut c, 7, mut sea, 1000 + i * 16)
+        for m in std.mem.take(mut h.here[0].mail) {
+            assert m.data == words(1000, got)
+            got += 1
+        }
+    }
+    assert got == 400 && c.seq > 0x100000000 && c.base > 0x100000000 && c.pending() == 0
+}
 test "a player who drops out and comes back from another address loses nothing" (seed: u64) {
     let (h, c, sea) = inside(seed)
     sea.weather = Weather { latency: 40, jitter: 10, loss: 3.0 }
@@ -433,11 +457,10 @@ test "a copied packet cannot point the server at a stranger" {
         h.here[0].flush(now, mut out)
         for q in out { sent += q.len() }
     }
-    // Three times the size of what came from there, and the small question whether anyone is there.
-    assert sent <= p.len() * 3 + 60
+    assert sent > 0 && sent <= p.len() * 3
     // The player's next word brings everything back.
     for i in 0..300u64 { play(mut h, mut c, 7, mut sea, now + i * 16) }
-    assert h.route[0] == 7 && h.here[0].proving == 0 && c.mail.len() == 1 && c.mail[0].data == line
+    assert h.route[0] == 7 && h.here[0].dare is .None && c.mail.len() == 1 && c.mail[0].data == line
 }
 /// Seals `inside` as if `c` had said it.
 fn forge(mut c: Session, inside: [u8]) -> Vec<u8> {
@@ -454,7 +477,7 @@ test "a player with real keys and bad manners cannot stop the server or fill its
         let g: Vec<u8> = []
         // Half noise, half items that look right.
         while g.len() < 1100 && r.below(12) > 0 {
-            let kind = 1 + r.below(8)
+            let kind = 1 + r.below(10)
             g.push(kind.to_u8())
             if kind == 2 {
                 g.push_u32_le(((h.here[0].want + r.below(70000)) & 0xffffffff).to_u32())
@@ -563,4 +586,27 @@ test "a narrow line is filled, shared, and not flooded" {
     assert got[0] + got[1] > 3000000
     assert got[0] * 3 > got[1] && got[1] * 3 > got[0]
     assert l.lost * 20 < l.sent
+}
+test "a player cannot vouch for an address where they hear nothing" {
+    let (h, c, sea) = inside(5)
+    assert h.here[0].tell(1, zeros(500000), true)
+    // They write with a stranger's address and claim to have everything the server can have sent there.
+    let sent: u64 = 0
+    let came: u64 = 0
+    for i in 0..200u64 {
+        let now = 2000 + i * 16
+        let top = h.here[0].seq - 1
+        let g: Vec<u8> = [HAVE]
+        g.push_u32_le(top.to_u32())
+        g.push(0)
+        g.push(0)
+        g.push_u16_le(900)
+        let p = c.raw(g)
+        came += p.len()
+        h.take(now, 666, p, mut sea)
+        let out: Vec<Vec<u8>> = []
+        h.here[0].flush(now, mut out)
+        for q in out { sent += q.len() }
+    }
+    assert h.route[0] == 666 && sent > 0 && sent <= came * 3
 }

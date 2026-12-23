@@ -96,8 +96,8 @@ Every packet carries the number, and only who holds the keys can seal one. So a 
 dialled again, just goes on sending the same `Session` through the new way. The gate finds it by `session_id`, sees that the packet is real and the
 newest, and answers there from now on. Nothing that was told reliably is lost or comes twice.
 - A session stays for `Limits.patience` (20 s) of silence. While the other end is silent it sends about one small packet a second, not the world.
-- `moved` starts the speed anew and sends at most three times what came from the new address until that address has confirmed something sent
-  there: nobody can point a server's stream at a stranger with a copied packet.
+- `moved` starts the speed anew and sends at most three times what came from the new address until somebody there has said back a number that
+  only went to that address: neither a copied packet nor a player who forges a sender can point the server's stream at a stranger.
 - `visit.blood` keeps the `Session` when a socket breaks and dials the socket again; it must not call `Session.dial` for that.
 - A program that was closed, or a browser page loaded anew, has lost the keys: it dials again, and `World.admit` gives the same person the same
   uid (and closes the older session). Keys are never written to disk.
@@ -161,11 +161,12 @@ one zone that is the `desk` (accounts and logins). Each zone is one process with
 ```
 key   realm.key                                  # 32 random bytes in a file that only its owner may read
 desk  north
-zone  north  -512 -512    0    0   play=ws://127.0.0.1:47900  link=127.0.0.1:48900
+zone  north  -512 -512    0    0   play=ws://127.0.0.1:24700  link=127.0.0.1:48900
 zone  cave   apart                 play=ws://127.0.0.1:47904  link=127.0.0.1:48904
 ```
 **Seeing over the border.** Every tick a zone gives each neighbour what stands within `radius + margin + hold` of the neighbour's rectangle: a `net.Server` per
-neighbour, read there by a `net.Client`. These *mirrored* things are read-only; the neighbour `put`s them beside its own. Ids are the same everywhere:
+neighbour, read there by a `net.Client`. With people goes the number of their newest input that counts, so what any zone shows of a player is true at every
+moment, and it does not matter when their client changes over. These *mirrored* things are read-only; the neighbour `put`s them beside its own. Ids are the same everywhere:
 people are 1 to 2^24-1, what a zone makes itself is `zone << 24 | n`. When the link breaks, its mirrored things go.
 
 **Handing over.** A player is a row in a store, `uid -> (epoch, place, record)`, with place `Here`, `Given(to)` or `Gone(to)`. The epoch grows by one at each move.
@@ -190,7 +191,8 @@ processes to return, and is neither lost nor doubled; that wait is the price of 
 but every byte passes one more process and is sealed twice, its death throws everybody out, and it has to learn of each handover at the right moment: a third party in
 the table above. **Chosen: the early session.** It costs each zone an address the client can reach, and gives a rule with no gap: *A hands nobody over whose client does not already
 stand in B* (`Ready` says so). A client that cannot reach B stays in A, whole. The switch itself is a choice between two open sessions: the client sends its inputs to all it has open, and
-believes the zone that says `Yours` with the highest epoch. A **ticket** (uid, epoch, zone, time, keyed BLAKE3 with the realm's key) opens a session without a login, for two minutes.
+believes the zone that says `Yours` with the highest epoch. Views of others change over within half a second, because two zones show them a moment apart.
+A client that is still connected where its player is gone is told every second where to go (that zone may have died before it could greet them), and dropped after ten. A **ticket** (uid, epoch, zone, time, keyed BLAKE3 with the realm's key) opens a session without a login, for two minutes.
 Logging in is the same thing: the desk checks the password and gives a ticket for the zone of the last known place; a zone where they are `Gone` gives a ticket onwards, always
 to a higher epoch, so the chase ends. All zones have the same `ServerKey`, so a client pins one.
 
@@ -206,7 +208,12 @@ while a player leaves (`pack` must close it: what a record does not hold is gone
 **Between processes.** A `net.Session` for each pair, dialled by the zone later in the file, again every second while it is down; each side proves with a keyed hash over the other's fresh number that it has the realm's key, before anything else is read.
 Silent for 3 s: the road is closed. It opens again by itself.
 
-**Needed from the others.** Nothing in the rest changes for a game with one process.
-- `store`: ordered writes of rows, several in one atomic write (a trade), a number for each write and "on disk up to number n" without waiting; all rows at the start. Player rows go through `Keeper.save`, which adds the epoch and refuses who is not `Here`.
-- `gate`: the loop of `serve` as a value (`Realm.open(d)`, `step(mut w)` until it is false), because links run between ticks; `drop(uid, why)`; a hello up to 256 bytes given to `admit` unread; in `Visit` a list of sessions instead of one.
-- `crowd`: `Client.follow(mut next, old)`: numbering of inputs, waiting inputs and corrections go on where `old` was; `Server.used(uid)` and `Server.adopt(uid, used)`: the same on the server's side.
+**How sure this is.** `keeper_tests.blood` walks through *every* moment that can follow from any order, loss, repetition and delay of words, any writes not yet on disk, and either
+side dying anywhere: one player and two zones with two deaths, or with three moves; three zones; two players who trade and cross. In each moment: one place per player, all coins there, nobody playing twice; and
+from each, when the trouble ends, everybody arrives. Of twelve deliberate mistakes in the protocol it finds eleven; the twelfth does no harm. `zones_tests.blood` plays the whole with simulated sessions.
+
+**Needed from the others.** Nothing changes for a game with one process.
+- `store`: as it stands, with `every_ms: 0` for zones: a player waits at the border until a save is on disk, so a save must follow each tick. A row per player, `zone/UID`; what a game keeps
+  elsewhere in the store does not travel, only what `pack` gives. `BookWrite.n` is matched to `store.round`, and `is_safe` answers `on_disk`.
+- `gate`: `Realm.turn` is enough for the server's loop. Still wanted: a session for a tour of zones in `Visit`; until then `Tour` holds several.
+- `crowd`: `Client.follow(mut next, old)`, `Server.used(uid)`, `Server.adopt(uid, used)`, `Server.behind(uid)`. They stand in `zones.blood` now and reach into fields; if those change, `zones_tests.blood` fails.
