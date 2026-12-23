@@ -3,6 +3,8 @@
 Bones is a game engine you talk to. There is no editor: you say what you want, an AI agent writes code and short text recipes, and the engine renders, plays and tests the result.
 Every game builds natively and for the browser (WebGPU) from the same source. It is written in [Blood](https://github.com/anomalyco/blood), a compiled language.
 
+[![Sponsor Bones on GitHub](.github/sponsor.svg)](https://github.com/sponsors/spacemandev-git)
+
 | | | |
 | --- | --- | --- |
 | ![The word BONES built from bones in a meadow](site/img/hero-1280.webp) | ![A village street](site/img/street.webp) | ![A city street at dusk](site/img/city.webp) |
@@ -266,6 +268,8 @@ Use `tools/blood` instead of `blood`: it limits how many compilers run at once.
 
 Bones takes issues, not pull requests. Describe what is broken, missing, slow or unclear, and the maintainers write the change: [open an issue](https://github.com/spacemandev-git/bones-games-engine/issues/new/choose).
 What helps in one is in [CONTRIBUTING.md](CONTRIBUTING.md).
+
+If Bones is useful to you, you can [sponsor its development](https://github.com/sponsors/spacemandev-git).
 
 ## Licence
 
