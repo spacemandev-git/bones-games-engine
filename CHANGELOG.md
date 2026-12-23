@@ -289,6 +289,7 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - `ui`: letters asked for before the first `speak` are no longer reported as missing from every font. `Strings` finds the English of the ready screens by itself: `${ui.WORDS_EN}` need not stand before your own table, and without it your own `ui.play` wins.
 - `kit`: a menu opened in a frame that a tool only simulates no longer ends the game (Escape under `tools/bones screenshot --play`), and the line of controls looks up `"@key"` labels.
 - `tools/bones`: `type` reaches a field of the running game, and two runs of the same game at once no longer share their input.
+- `sprite`: the first lamp of a 2D game that goes on in the middle of play no longer holds the picture in a browser for a moment.
 - `show_cast`: on upright phones the line about a character no longer runs into the hint below it.
 - `kit`: on a narrow touch screen hearts and captions stand under the pause button, not behind it; so do the words of `start_world`. `Kit.corner` tells a game where the upper corners begin.
 - `kit`: Start on a gamepad closes the pause menu that it opened, whichever player presses it.

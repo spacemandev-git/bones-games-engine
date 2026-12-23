@@ -74,9 +74,9 @@ k.batch.push(screen, place)
 let glass = k.add_camera(kit.CameraDesc { w: 512, h: 768, every: 1 }) // a mirror: right for each player who looks into it
 k.mirror(glass, centre, right, up)
 let face = k.camera_mesh(glass, kit.mirror_face(1.0, 1.5), 1.0)
-if k.camera_image(map) is .Some(i) { k.ui.picture(i, 160.0, 160.0) }  // the same in the interface
+if k.camera_image(map) is .Some(i) { k.ui.picture(i, 160.0, 160.0) }  // the same in the interface; ask before a `let u = g.k.ui`, which borrows the kit
 ```
-`every: 0` draws only after `k.refresh(camera)`: a portrait. `camera_on(c, false)` costs nothing, keeps the last picture and lasts until `camera_on(c, true)`, whatever `aim` and `mirror` do; `camera_desc` changes size, rate and quality while it runs, in every frame if you like (`games/cameras_demo`). Sides go from 1 to 8192 pixels or what the card can do; other sizes are clamped, and the log says so. A game with passes of its own takes `for v in k.views() { let c = k.open_view(v) … k.close_scene(mut c) }` instead of `show`.
+`every: 0` is for a portrait: it takes one picture at once, in the first frame after `aim`, and then only after `k.refresh(camera)`. If the level is not built yet, as in a browser, where its files arrive later, that first picture shows sky over grey, so ask again when it stands: `if g.level.follow(mut g.k) { g.k.refresh(portrait) }`. `camera_on(c, false)` costs nothing, keeps the last picture and lasts until `camera_on(c, true)`, whatever `aim` and `mirror` do; `camera_desc` changes size, rate and quality while it runs, in every frame if you like (`games/cameras_demo`). Sides go from 1 to 8192 pixels or what the card can do; other sizes are clamped, and the log says so. A game with passes of its own takes `for v in k.views() { let c = k.open_view(v) … k.close_scene(mut c) }` instead of `show`.
 
 **Who can serve several cameras**
 

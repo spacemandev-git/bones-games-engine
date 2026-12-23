@@ -138,7 +138,7 @@ game when yours needs more than the starter.
 | Modules that a game takes in: weather, fishing, your own | `organ`, and the folder `organs/` |
 | Experimental, native only: shadows and reflections traced by the graphics card | `rays` |
 | Figures of bones for a 2D game, from text or from DragonBones files: [references/figures.md](references/figures.md) | `puppet` (over `sprite`) |
-| Figures, moves and models from other programs: `.glb`, `.obj`. **FBX:** versions 6000 to 7700, with skeletons and moves. `tools/bones assets info FILE` says what was left out. Ship .glb: it is smaller and loads faster. | `gltf`, `asset`; "A figure from an FBX file that moves" in `docs/RECIPES.md` |
+| Figures, moves and models from other programs: `.glb`, `.obj`. **FBX:** versions 6000 to 7700, with skeletons and moves. `tools/bones assets info FILE` says what was left out. Ship .glb: it is smaller and loads faster. | `gltf`, `asset`; "A figure from an FBX file that moves and holds things" in `docs/RECIPES.md` |
 | Your own 2D art from files: `.png`, `.gif`, `.webp`, `.jpg`, `.aseprite`, packed sheets, Tiled maps; one picture at most 2046 x 2046; look at it with `tools/bones sprite show FILE` | `art` |
 
 [references/packages.md](references/packages.md) has the dependency line and the smallest working code for each. The package's `engine/NAME/README.md` has its numbers and limits, and `games/NAME_demo` a
@@ -198,7 +198,7 @@ Say this to the user early instead of working around it in silence:
 - Residents are experimental. Players must be told that they talk to a machine (`docs/RESIDENTS.md`).
 - Recorded pictures may differ in their last bits on another graphics card; the play does not.
 - A graft can do only what the game's author offers. **Grafts run in a closed box that nobody independent has checked yet. Switch on only grafts from authors you trust.**
-- Generated people are stylised, not realistic. `describe` functions follow fixed rules and skip words they do not know: read what they say they understood.
+- Generated people can be low-poly, painted or realistic. Realistic faces are good at the distance of a conversation, not in a close-up. `describe` functions follow fixed rules and skip words they do not know: read what they say they understood.
 - `letters` shapes a run of one script, one direction and one font; it does not split mixed text, break lines or draw. Give it a font that has the letters: a missing one becomes glyph 0. A font of megabytes shrinks with `tools/bones font cut`; cut it again when the texts grow.
 - Text of `ui` in Arabic, Hindi, Thai, Japanese … needs one call, `k.speak()` before `k.show()` (without kit `u.canvas.speak()` after `u.finish()`); without it only Latin, Greek and Cyrillic are drawn. `k.texts(TABLE)` takes the texts in all languages. The menus are translated by the game's table only (`tools/bones words GAME --lang ar` lists what is missing); call your own translations drafts. A sign in the world is `k.ui.canvas.text` at `k.view.project(place, aspect)`, before `k.speak()`. There is no vertical text, no hyphenation, and breaking Lao, Khmer or Burmese lines can part a word.
 - Package limits are at the end of each README. Check them before promising a feature.
