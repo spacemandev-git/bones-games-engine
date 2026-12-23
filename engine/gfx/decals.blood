@@ -1,0 +1,290 @@
+namespace gfx
+
+/// Groups of things that decals touch, a bit each. Six more are free for a game, see `Batch.takes_decals`.
+pub const ON_WORLD: u32 = 1
+/// Models with a skeleton are in this group unless told otherwise.
+pub const ON_ACTORS: u32 = 2
+pub const ON_ALL: u32 = 255
+/// Decals in view at once; of more, the ones on top are kept. A cell of the view holds 64.
+pub const MAX_DECALS: u64 = 4096
+
+/// A picture laid onto what is already there: a box, `size` wide and tall and `deep` both ways, whose picture falls along `facing`.
+/// Whatever is drawn in the opaque pass inside the box wears it, and is then lit, shadowed, wetted and fogged as one surface.
+@derive(Copy) pub struct Decal {
+    /// From `Decals.picture`, or a ready one from `mat.decal`.
+    pub picture: u32 = 0
+    /// On the surface.
+    pub at: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    /// Away from the surface: up for the ground, out of the wall for a poster.
+    pub facing: math.Vec3 = math.Vec3 { x: 0.0, y: 1.0, z: 0.0 }
+    /// Radians, counterclockwise. At 0 the picture's top points up a wall and north (-Z) on the ground, as `Mat4.from_rotation_y` turns a model.
+    pub turn: f32 = 0.0
+    /// Metres, wide and tall.
+    pub size: math.Vec2 = math.Vec2 { x: 1.0, y: 1.0 }
+    /// Metres it reaches before and behind `at`, fading over the last quarter. Large enough for the bumps of the ground, too small for the next floor.
+    pub deep: f32 = 0.3
+    /// Times the picture's colour.
+    pub tint: math.Vec3 = math.Vec3 { x: 1.0, y: 1.0, z: 1.0 }
+    pub strength: f32 = 1.0
+    /// 0 covers what is below, 1 only darkens and tints it, as water, oil and soot do.
+    pub stain: f32 = 0.0
+    /// 1 lies flat over the bumps below, as a puddle does.
+    pub level: f32 = 0.0
+    /// How deep the picture's own bumps look, 0..4.
+    pub relief: f32 = 1.0
+    /// Times the picture's roughness, 0..2, and metal added to it.
+    pub rough: f32 = 1.0
+    pub metal: f32 = 0.0
+    /// Light given off where the picture glows, as a multiple of its colour.
+    pub glow: f32 = 1.0
+    /// Radians between `facing` and a surface at which it is gone, so that nothing is stretched down the sides of things. At most a right angle.
+    pub steep: f32 = 1.05
+    /// Groups of things it touches.
+    pub on: u32 = ON_WORLD
+    /// Higher ones lie on top; of equal ones the later.
+    pub order: i32 = 0
+    /// Seconds until it is gone, 0 for never, and how many of the last ones it fades.
+    pub life: f32 = 0.0
+    pub fade: f32 = 3.0
+}
+@derive(Copy) struct Picture { x: u32 = 0, y: u32 = 0, side: u32 = 0 }
+@derive(Copy) struct Ring { first: u32 = 0, room: u32 = 0, laid: u64 = 0 }
+/// Where a decal is in time: when it was laid, which it was of all, and its ring and place in it.
+@derive(Copy) struct Laid { live: bool = false, born: f64 = 0.0, serial: u32 = 0, ring: u32 = NONE, turn: u64 = 0 }
+
+/// All decals of a frame, at `Frame.decals`.
+pub struct Decals {
+    /// How many were in view at the last `Frame.begin`.
+    pub shown: u32 = 0
+    kept: Vec<Decal> = []
+    laid: Vec<Laid> = []
+    balls: Vec<Ball> = []
+    /// 20 words each, as shaders read them.
+    words: Vec<u32> = []
+    spare: Vec<u32> = []
+    rings: Vec<Ring> = []
+    once: Vec<Decal> = []
+    count: u32 = 0
+    now: f64 = 0.0
+    pictures: Vec<Picture> = []
+    atlas: rhi.Texture = rhi.Texture {}
+    w: u32 = 0
+    h: u32 = 0
+    /// Which blocks of the atlas are taken.
+    taken: Vec<bool> = []
+    /// Group 0 has to be made again.
+    stale: bool = false
+    print: Printer = Printer {}
+    marks: rhi.Buffer = rhi.Buffer {}
+    layout: rhi.Layout = rhi.Layout {}
+    group: rhi.Group = rhi.Group {}
+    store: rhi.Pipeline = rhi.Pipeline {}
+    sorter: rhi.Pipeline = rhi.Pipeline {}
+}
+@derive(Copy) struct Printer { layout: rhi.Layout = rhi.Layout {}, first: rhi.Pipeline = rhi.Pipeline {}, halve: rhi.Pipeline = rhi.Pipeline {}, lin: rhi.Sampler = rhi.Sampler {}, flat: rhi.Texture = rhi.Texture {}, plain: rhi.Texture = rhi.Texture {}, none: rhi.Texture = rhi.Texture {} }
+
+/// Lays a decal that stays until `remove`, or for its `life`. The number is for `set`, `carry` and `remove`.
+pub fn Decals.add(mut s: Decals, d: Decal) -> u32 {
+    let id = s.spare.pop() ?? s.kept.len().to_u32()
+    if id.to_u64() == s.kept.len() {
+        s.kept.push(d)
+        s.laid.push(Laid {})
+        s.balls.push(Ball { at: d.at, radius: 0.0 })
+        for _ in 0..20u64 { s.words.push(0) }
+    }
+    s.lay(id, d, NONE, 0)
+    id
+}
+fn Decals.lay(mut s: Decals, id: u32, d: Decal, ring: u32, turn: u64) {
+    s.count += 1
+    s.laid[id.to_u64()] = Laid { live: true, born: s.now, serial: s.count, ring, turn }
+    s.set(id, d)
+}
+/// Changes a decal. It keeps its age and its place among the others.
+pub fn Decals.set(mut s: Decals, id: u32, d: Decal) { s.pack(id, d, math.Mat4.IDENTITY) }
+/// Moves a decal with an object: `m` is the object's matrix, and the decal's own place is then in the object's space. Call it whenever the object has moved.
+/// Turns, shifts and even scales are followed exactly.
+pub fn Decals.carry(mut s: Decals, id: u32, m: math.Mat4) { s.pack(id, s.kept[id.to_u64()], m) }
+fn Decals.pack(mut s: Decals, id: u32, d: Decal, m: math.Mat4) {
+    let i = id.to_u64()
+    if i >= s.kept.len() || !s.laid[i].live { return }
+    s.kept[i] = d
+    let p = if d.picture.to_u64() < s.pictures.len() { s.pictures[d.picture.to_u64()] } else { Picture {} }
+    s.balls[i] = words_of(d, p, m, mut s.words, i * 20)
+}
+/// What was laid, or `None` for a number that is not in use.
+pub fn Decals.get(s: Decals, id: u32) -> Option<Decal> { if id.to_u64() < s.kept.len() && s.laid[id.to_u64()].live { .Some(s.kept[id.to_u64()]) } else { .None } }
+pub fn Decals.remove(mut s: Decals, id: u32) {
+    let i = id.to_u64()
+    if i >= s.kept.len() || !s.laid[i].live || s.laid[i].ring != NONE { return }
+    s.laid[i].live = false
+    s.spare.push(id)
+}
+/// Takes all decals away. Pictures and rings stay.
+pub fn Decals.clear(mut s: Decals) {
+    for i in 0..s.kept.len() {
+        if s.laid[i].live && s.laid[i].ring == NONE { s.spare.push(i.to_u32()) }
+        s.laid[i].live = false
+    }
+    s.once.clear()
+}
+/// Lays a decal for the next frame only.
+pub fn Decals.push(mut s: Decals, d: Decal) { s.once.push(d) }
+/// Room for the last `room` marks of a kind made in play: footprints, tracks, hits. Lay them with `mark`.
+pub fn Decals.ring(mut s: Decals, room: u32) -> u32 {
+    let n = std.num.max(room, 1)
+    s.rings.push(Ring { first: s.kept.len().to_u32(), room: n })
+    for _ in 0..n {
+        s.kept.push(Decal {})
+        s.laid.push(Laid { ring: s.rings.len().to_u32() - 1 })
+        s.balls.push(Ball { at: math.Vec3.ZERO, radius: 0.0 })
+        for _ in 0..20u64 { s.words.push(0) }
+    }
+    s.rings.len().to_u32() - 1
+}
+/// Lays a decal in a ring, where it takes the place of the oldest. The last quarter of a full ring fades, so none vanishes at once.
+pub fn Decals.mark(mut s: Decals, ring: u32, d: Decal) {
+    let r = ring.to_u64()
+    if r >= s.rings.len() { return }
+    let q = s.rings[r]
+    s.rings[r].laid = q.laid + 1
+    s.lay(q.first + (q.laid % q.room.to_u64()).to_u32(), d, ring, q.laid)
+}
+/// How many decals are laid, in view or not.
+pub fn Decals.len(s: Decals) -> u64 { [l for l in s.laid if l.live].len() }
+
+/// Right, away from the surface, and down the picture, a unit long each.
+fn axes_of(d: Decal) -> (math.Vec3, math.Vec3, math.Vec3) {
+    let y = if d.facing.length_sq() > 0.000001 { d.facing.normalize_or_zero() } else { math.Vec3.Y }
+    let to = if y.y.abs() < 0.9 { math.Vec3.Y } else { math.Vec3.NEG_Z }
+    let top = to.sub(y.scale(to.dot(y))).normalize_or_zero()
+    let right = top.cross(y)
+    let (c, k) = (d.turn.cos(), d.turn.sin())
+    (right.scale(c).add(top.scale(k)), y, right.scale(k).sub(top.scale(c)))
+}
+fn cosine(a: f32) -> u32 { (a.cos().clamp(0.0, 1.0) * 65535.0 + 0.5).to_u32() }
+fn byte_of(x: f32) -> u32 { (x.clamp(0.0, 1.0) * 255.0 + 0.5).to_u32() }
+/// Writes a decal as shaders read it, and gives the ball around it.
+fn words_of(d: Decal, p: Picture, m: math.Mat4, mut out: Vec<u32>, to: u64) -> Ball {
+    let (x, y, z) = axes_of(d)
+    let c = m.transform_point3(d.at)
+    let arms = [m.transform_vector3(x.scale(std.f32.max(d.size.x, 0.0001) * 0.5)), m.transform_vector3(y.scale(std.f32.max(d.deep, 0.0001))), m.transform_vector3(z.scale(std.f32.max(d.size.y, 0.0001) * 0.5))]
+    let r: f32 = 0.0
+    for a in arms { r += a.length_sq() }
+    let end = d.steep.clamp(0.02, std.f32.HALF_PI)
+    let tail = [p.x / 32 | (p.y / 32 << 8) | (p.side.trailing_zeros() << 16) | ((d.on & 255) << 24), cosine(end) | (cosine(end * 0.7) << 16), byte_of(d.relief * 0.25) | (byte_of(d.stain) << 8) | (byte_of(d.level) << 16)]
+    out[to] = c.x.to_bits()
+    out[to + 1] = c.y.to_bits()
+    out[to + 2] = c.z.to_bits()
+    out[to + 3] = d.strength.to_bits()
+    for i in 0..3u64 {
+        let a = arms[i].scale(1.0 / std.f32.max(arms[i].length_sq(), 1.0e-12))
+        out[to + 4 + i * 4] = a.x.to_bits()
+        out[to + 5 + i * 4] = a.y.to_bits()
+        out[to + 6 + i * 4] = a.z.to_bits()
+        out[to + 7 + i * 4] = tail[i]
+    }
+    out[to + 16] = half2(d.tint.x, d.tint.y)
+    out[to + 17] = half2(d.tint.z, d.glow)
+    out[to + 18] = byte_of(d.rough * 0.5) | (byte_of(d.metal) << 8)
+    out[to + 19] = 0
+    Ball { at: c, radius: r.sqrt() }
+}
+
+/// How much of a decal is left by its age and by the marks laid after it, 0..1.
+fn left_of(l: Laid, d: Decal, rings: [Ring], now: f64) -> f32 {
+    let k: f32 = 1.0
+    if d.life > 0.0 { k = ((l.born + d.life.to_f64() - now).to_f32() / std.f32.max(d.fade, 0.001)).clamp(0.0, 1.0) }
+    if l.ring != NONE {
+        let r = rings[l.ring.to_u64()]
+        k *= 1.0 - std.f32.smoothstep(0.75, 1.0, (r.laid - l.turn).to_f32() / r.room.to_f32())
+    }
+    k
+}
+/// Of the decals in view, their places in `kept` or behind it in `once`, bottom first, with what is left of each.
+fn Decals.gather(mut s: Decals, eye: View) -> Vec<(u64, u64, f32)> {
+    let seen: Vec<(u64, u64, f32)> = []
+    for i in 0..s.kept.len() {
+        if !s.laid[i].live { continue }
+        let b = s.balls[i]
+        let d = s.kept[i]
+        if d.life > 0.0 && s.now > s.laid[i].born + d.life.to_f64() {
+            s.laid[i].live = false
+            if s.laid[i].ring == NONE { s.spare.push(i.to_u32()) }
+            continue
+        }
+        if !eye.sees(b.at, b.radius) { continue }
+        let k = d.strength * left_of(s.laid[i], d, s.rings, s.now) * clear_of(eye, b)
+        if k > 0.003 { seen.push((rank(d.order, s.laid[i].serial), i, k)) }
+    }
+    for i in 0..s.once.len() {
+        let d = s.once[i]
+        // Only its ball for now: most are out of view.
+        let b = Ball { at: d.at, radius: math.Vec3.new(d.size.x * 0.5, d.deep, d.size.y * 0.5).length() }
+        let k = d.strength * clear_of(eye, b)
+        if eye.sees(b.at, b.radius) && k > 0.003 { seen.push((rank(d.order, s.count + 1 + i.to_u32()), s.kept.len() + i, k)) }
+    }
+    seen.sort_by { a, b => if a.0 < b.0 { .Less } else if a.0 > b.0 { .Greater } else { .Equal } }
+    seen
+}
+fn rank(order: i32, serial: u32) -> u64 { ((order.to_i64() + 2147483648).to_u64() << 32) | serial.to_u64() }
+/// Fades what is only a few pixels wide.
+fn clear_of(eye: View, b: Ball) -> f32 { std.f32.smoothstep(1.0, 3.5, b.radius * 2.0 / std.f32.max(eye.pixel(b.at, b.radius), 1.0e-6)) }
+
+/// Sends the decals in view to the GPU and gives their number. Called by `begin`.
+fn Frame.lay_decals(mut f: Frame, eye: View, time: f64) -> u32 needs { rhi.Host } {
+    f.decals.now = time
+    f.decals.shown = 0
+    let any = f.decals.atlas.id != 0 && (f.decals.once.len() > 0 || f.decals.kept.len() > 0)
+    let seen = if any { f.decals.gather(eye) } else { [] }
+    if seen.len() > 0 {
+        let first = seen.len() - std.num.min(seen.len(), MAX_DECALS)
+        let n = seen.len() - first
+        if f.decals.marks.id == 0 { f.open_decals() }
+        let out: Vec<u32> = Vec.filled(n * 20, 0u32)
+        for k in 0..n {
+            let (_, i, left) = seen[first + k]
+            if i < f.decals.kept.len() { for j in 0..20u64 { out[k * 20 + j] = f.decals.words[i * 20 + j] } } else {
+                let d = f.decals.once[i - f.decals.kept.len()]
+                let _ = words_of(d, if d.picture.to_u64() < f.decals.pictures.len() { f.decals.pictures[d.picture.to_u64()] } else { Picture {} }, math.Mat4.IDENTITY, mut out, k * 20)
+            }
+            out[k * 20 + 3] = left.to_bits()
+        }
+        rhi.write_u32(f.decals.marks, 0, out)
+        f.decals.shown = n.to_u32()
+    }
+    f.decals.once.clear()
+    if f.decals.stale {
+        f.decals.stale = false
+        f.regroup()
+    }
+    f.decals.shown
+}
+/// Makes room below the light clusters and the pipelines that fill it, when the first decal comes into view.
+fn Frame.open_decals(mut f: Frame) needs { rhi.Host } {
+    let old = f.cells
+    let rows = std.num.max(CLUSTER_H, (MAX_DECALS.to_u32() + DECALS_PER_ROW - 1) / DECALS_PER_ROW)
+    f.cells = rhi.texture(rhi.TextureDesc { w: CLUSTER_W, h: DECAL_ROWS + rows, format: rhi.Format.RGBA32U, usage: rhi.TEX_BIND | rhi.TEX_STORAGE })
+    let own = rhi.layout([rhi.Slot.image_write(0, rhi.COMPUTE, .D2, rhi.Format.RGBA32U)])
+    rhi.destroy_group(f.cluster_group)
+    f.cluster_group = rhi.group(own, [rhi.Bind.texture(0, f.cells)])
+    let marks = rhi.buffer(MAX_DECALS * 80, rhi.BUF_STORAGE | rhi.BUF_COPY_DST)
+    let layout = rhi.layout([rhi.Slot.image_write(0, rhi.COMPUTE, .D2, rhi.Format.RGBA32U), rhi.Slot.read(1, rhi.COMPUTE)])
+    f.decals.marks = marks
+    f.decals.layout = layout
+    f.decals.group = rhi.group(layout, [rhi.Bind.texture(0, f.cells), rhi.Bind.buffer(1, marks)])
+    let s = rhi.shader("${PRELUDE}${DECAL_SORT}")
+    f.decals.store = rhi.compute(s, "store", [f.layout, layout])
+    f.decals.sorter = rhi.compute(s, "sort", [f.layout, layout])
+    f.regroup()
+    rhi.destroy_texture(old)
+}
+/// Sorts them into the cells of the view, inside the compute pass that sorts the lights and with its group 0.
+fn Decals.sort(s: Decals, mut c: rhi.Cmd, count: u32) {
+    if count == 0 { return }
+    c.group(1, s.group)
+    c.pipeline(s.store)
+    c.dispatch((count + 63) / 64, 1, 1)
+    c.pipeline(s.sorter)
+    c.dispatch(2, 2, CLUSTER_H / 18)
+}

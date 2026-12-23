@@ -149,6 +149,8 @@ pub struct Frame {
     time: f64 = 0.0
     calm: u32 = 0
     behind: Behind = Behind {}
+    /// Cracks, dirt, puddles, posters, tracks: pictures laid onto whatever is drawn in the opaque pass. See `Decal`.
+    pub decals: Decals = Decals {}
 }
 /// What a shadow view needs to cull.
 @derive(Copy) struct Cast { vp: math.Mat4 = math.Mat4.IDENTITY, eye: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }, least: f32 = 0.0 }
@@ -295,7 +297,7 @@ fn Frame.regroup(mut f: Frame) needs { rhi.Host } {
     for g in [f.build, f.early, f.late] { if g.id != 0 { rhi.destroy_group(g) } }
     let sky = f.lent ?? f.no_sky
     f.build = f.group0(f.blank, f.blank_depth, f.blank_cells, f.no_sky)
-    f.early = f.group0(f.blank, f.blank_depth, f.cells, sky)
+    f.early = f.group0(if f.decals.atlas.id != 0 { f.decals.atlas } else { f.blank }, f.blank_depth, f.cells, sky)
     f.late = f.group0(f.scene_color, f.scene_depth, f.cells, sky)
     f.behind.stale = true
 }
@@ -490,6 +492,7 @@ pub fn Frame.begin(mut f: Frame, w: u32, h: u32, time: f64, camera: Camera, env:
     }
     let lit = f.plan_lamps(lights, n, fwd, View.from(vp, camera.eye, 0.0, OF_CAMERA))
     f.plan_roof(fwd)
+    let marks = f.lay_decals(View.from(vp, camera.eye, (camera.fov * 0.5).tan() / rh.to_f32(), OF_CAMERA), time)
     let u: Vec<f32> = Vec.with_capacity(256)
     for m in [vp, inv, view, proj, prev] { push_mat(mut u, m) }
     for c in f.cascades { push_mat(mut u, c.vp) }
@@ -502,7 +505,7 @@ pub fn Frame.begin(mut f: Frame, w: u32, h: u32, time: f64, camera: Camera, env:
     push4(mut u, env.ground, 0.0)
     let scale = 23.0 / (CLUSTER_FAR / CLUSTER_NEAR).log2()
     for v in [env.fog_density, env.fog_falloff, env.fog_base, env.fog_max, env.wind.x, env.gust, env.wind.z, 1.0, rw.to_f32(), rh.to_f32(), 1.0 / rw.to_f32(), 1.0 / rh.to_f32()] { u.push(v) }
-    for v in [n.to_u32(), f.index, lit.len().to_u32(), 0u32] { u.push(std.f32.from_bits(v)) }
+    for v in [n.to_u32(), f.index, lit.len().to_u32(), marks] { u.push(std.f32.from_bits(v)) }
     for v in [env.wetness.clamp(0.0, 1.0), (env.sun_width * 0.01745329).tan(), if f.index == 0 { 0.0 } else { f.post.ao.clamp(0.0, 1.0) }, f.turn, scale, 1.0 - scale * CLUSTER_NEAR.log2(), 0.0, 0.0] { u.push(v) }
     for c in f.cascades { u.push(c.size) }
     for c in f.cascades { u.push(c.depth) }
@@ -532,6 +535,7 @@ pub fn Frame.begin(mut f: Frame, w: u32, h: u32, time: f64, camera: Camera, env:
     c.group(0, f.build)
     c.group(1, f.cluster_group)
     c.dispatch(2, 2, CLUSTER_H / 18)
+    f.decals.sort(mut c, marks)
     c.end()
     let _ = c.submit()
     f.view_proj = vp
