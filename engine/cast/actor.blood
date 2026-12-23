@@ -38,6 +38,9 @@ pub struct Actor {
     sway_v: math.Vec2 = math.Vec2 { x: 0.0, y: 0.0 }
     lamp_at: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
     lamp_v: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    /// The pose of the recipe, shown while standing still, and how far it has faded in.
+    stance: Vec<anim.Anim> = []
+    stance_w: f32 = 0.0
     /// What the hands do with weapons; `Fighter` fills it in.
     pub grasp: Grasp = Grasp {}
 }
@@ -66,11 +69,15 @@ pub fn Actor.on(c: Cast, models: [u32]) -> Actor {
     a.lamp = r.find("lantern")
     a.time = anim.chance(c.seed, 40) * 5.0
     a.walker.time = anim.chance(c.seed, 41) * anim.IDLE
+    if !c.manner.stance.is_empty() {
+        a.stance = try { [anim.Recipe.parse(c.manner.stance)?.clip(r)?] } catch { anim.Bad { .. } => [] }
+        a.stance_w = 1.0
+    }
     a
 }
 /// Where the character stands.
 pub fn Actor.at(a: Actor) -> anim.Xf { a.walker.place() }
-/// A joint or a socket in the world, for things held or worn and for cameras: "head", "grip_r", "on_back". `SOCKETS` lists the latter.
+/// A joint or a socket in the world, for things held or worn and for cameras: "head", "grip_r", "on_back". `sockets()` lists the latter.
 pub fn Actor.joint(a: Actor, name: str) -> anim.Xf {
     for s in a.cast.sockets { if s.name == name { return a.at().mul(a.cast.rig.place(a.world, s.joint)).mul(s.at) } }
     let j = a.cast.rig.find(name)
@@ -96,8 +103,18 @@ const FADE: f32 = 0.22
 /// One step of `dt` seconds, best 1/60. `ground` is the height at a world x, z.
 pub fn Actor.tick(mut a: Actor, act: Act, dt: f32, ground: |f32, f32| -> f32 from {}) {
     let r = a.cast.rig
-    a.walker.tick(r, act.go, dt, mut a.pose, mut a.world, ground)
+    let go = act.go
+    if untouched(go.style) { go.style = a.cast.manner.style }
+    a.walker.tick(r, go, dt, mut a.pose, mut a.world, ground)
     let spare: Vec<anim.Xf> = r.rest.clone()
+    if a.stance.len() > 0 {
+        let still = go.forward.abs() + go.right.abs() + go.turn.abs() < 0.05 && a.walker.go.forward.abs() < 0.25
+        a.stance_w = (a.stance_w + (if still { dt * 2.0 } else { -dt * 4.0 })).clamp(0.0, 1.0)
+        if a.stance_w > 0.0 {
+            a.stance[0].sample(a.time, mut spare)
+            anim.blend(mut a.pose, spare, anim.smooth(0.0, 1.0, a.stance_w))
+        }
+    }
     for p in mut a.playing {
         let t0 = p.t
         p.t += dt
@@ -116,6 +133,8 @@ pub fn Actor.tick(mut a: Actor, act: Act, dt: f32, ground: |f32, f32| -> f32 fro
     while i < a.playing.len() { if a.playing[i].ending && a.playing[i].w <= 0.0 { let _ = a.playing.remove(i) ?? break } else { i += 1 } }
     a.finish(act, dt)
 }
+/// True for the style nobody changed: then the mood of the recipe counts.
+fn untouched(s: anim.Style) -> bool { s.bounce == 1.0 && s.swing == 1.0 && s.stride == 1.0 && s.slump == 0.0 && s.nod == 0.0 && s.open == 0.0 && s.elbow == 0.0 && s.crouch == 0.0 && s.weight == 1.0 }
 /// What `tick` does once the body has its pose: gaze, fingers, face, cloak and hair. For games that move the joints
 /// themselves: set `walker.at`, `walker.yaw` and `pose`, then call this instead of `tick`.
 pub fn Actor.finish(mut a: Actor, act: Act, dt: f32) {
@@ -135,7 +154,10 @@ pub fn Actor.finish(mut a: Actor, act: Act, dt: f32) {
         let bend = anim.quat_log(a.pose[f.to_u64()].q).length() / 1.5
         if bend > 0.02 { anim.shape_hand(r, mut a.pose, s, anim.Hand { close: std.f32.min(bend, 1.0) }) }
     }
-    a.show_face(act.face, dt)
+    let face = act.face
+    let own = false
+    for w in face.w { if w != 0.0 { own = true } }
+    a.show_face(if own { face } else { a.cast.manner.face }, dt)
     anim.to_world(r, a.pose, mut a.world)
     a.carry(at)
     a.swing(at, dt)

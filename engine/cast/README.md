@@ -41,6 +41,40 @@ change. `games/cast_view` takes pictures: `WHO=ranger AT=face|chest|hands|feet T
 
 Measured natively with all three levels together; `step` cuts it into small pieces. Levels change at `hero.levels`, in heights of the character.
 
+**People in words.** A recipe that begins with `look facet`, `look painted` or `look real` describes a person, and the engine adds what every
+person has: a head, hands, and skin wherever no garment lies.
+
+```
+look real
+body age=34 sex=female build=athletic height=1.72
+hair bob color=chestnut
+wear tshirt color=white
+wear jacket color=forest
+wear jeans
+wear trainers
+gear staff at=grip_r
+pose relaxed
+mood happy
+```
+
+Lines lie over each other in the order they are written: jeans before boots go into them, after boots over them. Words set numbers, and a number
+you write yourself wins: `body build=strong legs=1.05`. `seed 12 style=city` fills in a believable person by chance; `cast.random(n, look, style)`
+gives its text. Colours are `#a0522d`, a plain word such as `navy`, or a name of your own from the `colours` line, each with `*0.7` for darker.
+`cast.words()` is the whole language as a table, `cast.ready("cut" | "beard" | "garment" | "gear" | "pose")` the ready things, `cast.sockets()` the
+places for gear. A slip is answered with its line, what is allowed and the nearest word: `line 3, "hair bobb": no cut called "bobb"; did you mean "bob"?`
+
+**Of your own.** Three ways, all without a change in the engine:
+
+| what | how |
+| --- | --- |
+| a cut, garment, thing or pose made of existing parts | `Options { own: [cast.Ready { kind: "garment", name: "kilt", lines: "tunic top=1.0 sleeves=0 color=@color:main low=0.6" }] }`, then `wear kilt color=rust` |
+| a mesh | `Options { meshes: [("lamp", mesh)] }`, then the line `mesh lamp at=grip_l size=0.3` |
+| a part drawn by a function, or an engine part replaced | `cast.build_with(name, text, Options { words: [cast.Word { … }] }) { j, s, l => my_part(mut j, mut s, l)? }` |
+
+The function gets every line and answers true for those it has drawn: `s` takes surfaces, `j.color`, `l.num`, `j.socket`, `j.joint`, `j.spring`, `j.clasp`
+help. A look inside the engine has the same function in `looks.blood` (`Job.facet_part`, `painted_part`, `real_part`), and what it does not draw the common
+builder does. In the game, `actor.joint("grip_r")` is the place in the world.
+
 **Joints.** Every character has these, whatever its look; more hang below them for skirts, cloaks, hair and tails. `_l` stands for `_r` too.
 
 | joint | parent | what it does |
