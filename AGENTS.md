@@ -29,6 +29,8 @@ Games read settings from environment variables natively and URL parameters on th
 `BONES_GPU=low` (only what WebGPU promises everywhere) or `none`. Native only: `BONES_RESIZE=30:400x300,60:1x1` (window sizes from those frames on) and
 `BONES_COUNT=n` (prints living GPU objects every n frames). Use `app.env("NAME")` for your own.
 
+Making a game rather than changing the engine? Follow the skill in `skills/bones/SKILL.md`.
+
 ## Rules
 - Own your folders (`engine/NAME`, `games/NAME_demo`). Touch shared packages (`rhi`, `app`, `gfx`, `geo`, `par`, `tools`) only for a bug or a small missing
   piece you need: keep it additive, in its own commit, and say so in your report. Never change a public name others use.
