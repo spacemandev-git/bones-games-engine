@@ -52,6 +52,7 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - `phys`: rolling resistance grew with the size of a body's box, so tall things froze at a lean. A pole falls now, a ball rolls as before.
 - `phys`: after `restore`, casts and characters saw bodies where they had been until the next step, so a rolled back game could play differently.
 - `phys`: a character sees lifts and walls added since the last step, also in its first tick.
+- `phys`: a character that brushed past a sharp corner at a shallow angle could hang there for as long as it kept walking. It slides past now.
 - `kit.Hero.steps` is true once for every footfall. It was true in every tick on one foot, so steps sounded about fifty times a second.
 - Chips in effects are splinters, no longer three round lobes.
 - Round tower roofs in `town` are closed at the eaves. Their underside was inside out, so the sky showed between wall and roof.
