@@ -161,6 +161,7 @@ uint32_t bones_gpu_caps(uint32_t *o, size_t n) { if (!D) lim = (WGPULimits){ .ma
   uint32_t k = sizeof v / 4; for (uint32_t i = 0; i < k && i < n; i++) o[i] = v[i]; return k; }
 uint32_t bones_gpu_error(uint8_t *o, size_t n) { uint32_t k = errn < n ? errn : (uint32_t)n; memcpy(o, err, k); errn = 0; return k; }
 uint32_t bones_gpu_error_count(void) { return errcount; }
+uint32_t bones_gpu_note(const uint8_t *p, size_t n) { const char *e = getenv("BONES_MODELS"); if (!e || *e != '1') return 0; if (n) fprintf(stderr, "[model] %.*s\n", (int)(n > 4000 ? 4000 : n), (const char *)p); return 1; }
 uint32_t bones_gpu_buffer(uint32_t size, uint32_t usage) { if (!D) return 0; if (size > 0xfffffffcu || !usage || usage >> 10) { bones_fail("buffer: %u bytes with usage %u make no sense", size, usage); return 0; } WGPUBufferDescriptor d = { .usage = usage, .size = (size + 3u) & ~3u }; uint32_t e = errcount;
 #ifdef RAYS
   if (has_rays && usage & (WGPUBufferUsage_Vertex | WGPUBufferUsage_Index)) d.usage |= WGPUBufferUsage_BlasInput | WGPUBufferUsage_CopySrc; // any mesh may be traced

@@ -37,6 +37,7 @@ Always use `tools/blood`, not `blood`: it caps how many compilers run at once on
 Games read settings from environment variables natively and URL parameters on the web: `BONES_HEADLESS=1`, `BONES_SIZE=WxH`, `BONES_FRAMES=n`,
 `BONES_SHOT=out.png`, `BONES_SCRIPT=file` (lines of `frame kind code x y`, played as input), `BONES_ASSETS=dir`, `BONES_SAVE=dir`,
 `BONES_GPU=low` (only what WebGPU promises everywhere) or `none`. Native only: `BONES_RAYS=0` (no hardware rays), `BONES_RESIZE=30:400x300,60:1x1` (window sizes from those frames on),
+`BONES_MODELS=1` (names the models that have two colours in one plane, which flickers),
 `BONES_COUNT=n` (prints living GPU objects every n frames) and `BONES_LOSE=n` (loses the GPU at frame n). Without a window
 `BONES_SOUND=out.f32` keeps what was heard (48 kHz, stereo, 32-bit floats; `ffmpeg -f f32le -ar 48000 -ac 2 -i out.f32 out.wav`). Use `app.env("NAME")` for your own.
 

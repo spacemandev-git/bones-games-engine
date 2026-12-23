@@ -166,7 +166,7 @@ export async function boot(wasmUrl, canvas, stopped = m => console.error(m)) {
       Q.submit([E.finish()]) }
   const gpu = {
     caps: (p, n) => { const L = D.limits, v = [1, +ts, L.maxTextureDimension2D, L.maxStorageBuffersPerShaderStage, Math.min(L.maxStorageBufferBindingSize, 0xffffffff), L.minUniformBufferOffsetAlignment, L.maxComputeInvocationsPerWorkgroup, +D.features.has('float32-filterable'), +D.features.has('texture-compression-bc'), L.maxStorageTexturesPerShaderStage, L.maxSampledTexturesPerShaderStage, L.maxColorAttachments]; u32(p, n).set(v.slice(0, n)); return v.length },
-    error: (p, n) => { const k = out(errs, p, n); errs = ''; return k }, error_count: () => errCount,
+    error: (p, n) => { const k = out(errs, p, n); errs = ''; return k }, error_count: () => errCount, note: () => 0,
     buffer: (size, usage) => (made = true, fill(), put(BUF, born(D.createBuffer({ size: ((size >>> 0) + 3) & ~3, usage })))),
     write_buffer: (b, o, p, n) => writeBuf(b, o, u8(p, n)), write_buffer_f32: (b, o, p, n) => writeBuf(b, o, u8(p, n * 4)), write_buffer_u32: (b, o, p, n) => writeBuf(b, o, u8(p, n * 4)),
     texture: (p, n) => { made = true; fill(); const d = u32(p, n); return put(TEX, born({ t: D.createTexture({ dimension: d[0] === 3 ? '3d' : d[0] === 1 ? '1d' : '2d', size: [d[1], d[2], d[3]], mipLevelCount: d[4], sampleCount: d[5], format: FMT[d[6]], usage: d[7] }) })) },
