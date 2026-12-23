@@ -158,6 +158,10 @@ pub struct Session {
     probed: bool = false
     credit: u64 = 0
     last_size: u64 = 0
+    /// Of a server: where the numbers left out at a new address come from, and which were left out last.
+    dice: [u8; 32] = [0u8; 32]
+    gap_from: u64 = 0
+    gap_to: u64 = 0
 
     /// The line: all reliable messages one after the other, each with length (3) and call (2). Kept from `base` on, which is at `head`.
     line: Vec<u8> = []
@@ -294,7 +298,8 @@ pub fn Session.probe(mut s: Session, now: u64, anew: bool, mut out: Vec<Vec<u8>>
     // It is not among the `trips`: when it gets lost, that says nothing about the way in use.
     s.post(t, g, Trip { n: 0, at: t, size: 0, from: 0, len: 0, told: 0 }, false, mut out)
 }
-/// Whether a packet of `probe` arrived. Then route there and call `moved`.
+/// Whether the other end says that a packet of `probe` arrived: a copier cannot. Then route there and call `moved`, which has its own
+/// proof before much is sent, for the other end itself may lie about where it is.
 pub fn Session.proven(s: Session) -> bool { s.probed }
 /// Packets now go to another address, or through another socket. The new way is tried gently, and a server sends little until the
 /// new address has shown that it hears us.
@@ -305,11 +310,16 @@ pub fn Session.moved(mut s: Session) {
     s.said = 0
     s.lose_until(std.u64.MAX)
     s.calmed = s.seq
-    if s.probed {
-        s.proving = 0
-        s.probed = false
-        s.probes = [0u64; 8]
-    } else if s.server {
+    s.probed = false
+    s.probes = [0u64; 8]
+    if s.server {
+        // Up to a million numbers are left out, so that only who hears us there can say which one arrived.
+        s.dice = std.hash.blake3_derive_key("bones net session gap 1", s.dice)
+        let from = s.seq
+        s.seq += 1 + (std.bytes.load_u32_le(s.dice, 0) & 0xfffff).to_u64()
+        s.gap_from = from
+        s.gap_to = s.seq
+        s.calmed = s.seq
         s.proving = s.seq
         s.credit = s.last_size * 3
     }
@@ -553,6 +563,7 @@ fn Session.read_line(mut s: Session) {
     }
 }
 fn Session.take_split(mut s: Session, i: Item) {
+    if s.mail.is_empty() { s.unread = 0 }
     let k = s.halves.len()
     for j in 0..s.halves.len() { if s.halves[j].id == i.a { k = j } }
     if k == s.halves.len() {
@@ -573,7 +584,6 @@ fn Session.take_split(mut s: Session, i: Item) {
     whole.truncate(s.halves[k].len)
     let call = s.halves[k].call
     s.drop_half(k)
-    if s.mail.is_empty() { s.unread = 0 }
     s.unread += whole.len() + 64
     s.mail.push(Mail { from: 0, call, reliable: false, data: whole })
 }
@@ -598,7 +608,12 @@ fn Item.has(i: Item, n: u64, top: u64) -> bool {
 /// The other end says what it has: the newest, how many without a gap before it, then gaps and runs in turn.
 fn Session.heed(mut s: Session, t: u64, i: Item) {
     let top = whole(i.a, s.seq)
-    if top >= s.seq || top == 0 { return }
+    if top == 0 { return }
+    if top >= s.seq || top >= s.gap_from && top < s.gap_to {
+        // A guess. Whoever may guess again could have us send to somebody who never asked.
+        s.close("Something was confirmed that was never sent.")
+        return
+    }
     let busy = s.in_air * 2 >= s.window
     let kept: u64 = 0
     for n in s.probes { if n != 0 && i.has(n, top) { s.probed = true } }
@@ -776,7 +791,7 @@ fn Session.speak(mut s: Session, t: u64, mut out: Vec<Vec<u8>>) {
             let call = std.bytes.load_u16_le(loose, li + 4).to_u64()
             let from = li + 6
             // A long one goes when nothing else is on the way, or it would never go.
-            if part == 0 && n + 64 > loosely && (s.in_air > 0 || away || budget < LEAST_WINDOW) {
+            if part == 0 && n + 64 > loosely && (s.in_air > 0 || away || budget < LEAST_WINDOW || s.proving > 0 && n + n / 16 + 64 > budget) {
                 s.skipped += 1
                 li = from + n
                 continue
