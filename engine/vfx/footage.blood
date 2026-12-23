@@ -96,25 +96,32 @@ pub fn guess_empty(frames: [image.Image]) -> image.Image {
     if n < 2 { return out }
     let sure: Vec<f32> = Vec.filled(w * h, 0.0f32)
     let weight: Vec<f32> = Vec.filled(n, 1.0f32)
+    let swing = Vec.filled(w * h, 0.0f32)
+    for i in 0..w * h { for a in 0..n { for b in a + 1..n { swing[i] = std.f32.max(swing[i], far_apart(frames[a], frames[b], i)) } } }
+    // What the parts the effect never touches would look like if they went on behind it.
     let guess = out.clone()
-    for pass in 0..3u32 {
+    fill(mut guess, [s >= 36.0 for s in swing])
+    let around = guess.clone()
+    let still: Vec<f32> = []
+    for _pass in 0..4u32 {
         let total: f32 = 0.0
         for v in weight { total += v }
-        // Where the frames cannot agree, the colour that continues the surroundings gets a few votes more.
-        let open = [pass > 0 && s < UNSURE for s in sure]
         for i in 0..w * h {
             let best: f32 = -1.0
             let who: u64 = 0
             for a in 0..n {
                 let votes: f32 = 0.0
                 for b in 0..n { votes += weight[b] * std.f32.max(1.0 - far_apart(frames[a], frames[b], i) / 26.0, 0.0) }
-                if open[i] { votes += 0.2 * total * std.f32.max(1.0 - far_apart(frames[a], guess, i) / 80.0, 0.0) }
+                // Effects begin and end with nothing: what the first and the last frame agree on is the background.
+                let (one, two) = (std.f32.max(1.0 - far_apart(frames[a], frames[0], i) / 26.0, 0.0), std.f32.max(1.0 - far_apart(frames[a], frames[n - 1], i) / 26.0, 0.0))
+                votes += total * (0.15 * (one + two) + 0.6 * one * two)
+                if swing[i] >= 36.0 { votes += 0.35 * total * std.f32.max(1.0 - far_apart(frames[a], around, i) / 90.0, 0.0) }
                 if votes > best {
                     best = votes
                     who = a
                 }
             }
-            sure[i] = best / total
+            sure[i] = std.f32.min(best / total, 1.0)
             for c in 0..3u64 { out.pixels[i * 4 + c] = frames[who].pixels[i * 4 + c] }
         }
         guess = out.clone()
@@ -127,9 +134,49 @@ pub fn guess_empty(frames: [image.Image]) -> image.Image {
             weight[a] = off / (w * h).to_f32()
             most = std.f32.max(most, weight[a])
         }
+        still = [w / std.f32.max(most, 0.001) for w in weight]
         for a in 0..n { weight[a] = (0.0 - 5.0 * weight[a] / std.f32.max(most, 0.5)).exp() + 0.01 }
     }
+    let calm: f32 = 1.0
+    for v in still { calm = std.f32.min(calm, v) }
+    if calm > 0.3 { unveil(mut guess, frames, swing) }
     guess
+}
+/// When no frame is without the effect, the commonest colour is that of the effect itself. What moves in front of a pixel
+/// has the colour the pixels around it turn to; the frame farthest from that colour shows most of the background.
+fn unveil(mut m: image.Image, frames: [image.Image], swing: [f32]) {
+    let n = (m.w * m.h).to_u64()
+    let least = m.clone()
+    let veil: Vec<Vec<f32>> = [Vec.filled(n, 0.0f32) for _c in 0..4u32]
+    for i in 0..n {
+        if swing[i] < 36.0 { continue }
+        for f in frames { for c in 0..3u64 { veil[c][i] += f.pixels[i * 4 + c].to_f32() / frames.len().to_f32() } }
+        veil[3][i] = 1.0
+    }
+    let r = std.num.max(m.h / 6, 1)
+    let near = [blur(v, m.w, m.h, r) for v in veil]
+    // Next to what moves, a pixel that always has its colour was never uncovered.
+    let buried: Vec<bool> = Vec.filled(n, false)
+    for i in 0..n {
+        if near[3][i] < 0.08 { continue }
+        let d: f32 = 0.0
+        for c in 0..3u64 { d += (m.pixels[i * 4 + c].to_f32() - near[c][i] / near[3][i]).abs() }
+        buried[i] = swing[i] < 36.0 && d < 60.0
+    }
+    for i in 0..n {
+        if swing[i] < 36.0 { continue }
+        let best: f32 = -1.0
+        for f in frames {
+            let d: f32 = 0.0
+            for c in 0..3u64 { d += (f.pixels[i * 4 + c].to_f32() - near[c][i] / near[3][i]).abs() }
+            if d > best {
+                best = d
+                for c in 0..3u64 { least.pixels[i * 4 + c] = f.pixels[i * 4 + c] }
+            }
+        }
+    }
+    fill(mut least, buried)
+    m = least
 }
 fn far_apart(a: image.Image, b: image.Image, i: u64) -> f32 {
     let d: f32 = 0.0
@@ -203,7 +250,7 @@ pub fn Goal.of(f: Footage, w: u32, h: u32, mut notes: Vec<str>) -> Goal {
         for t in mut times { t += shift }
         notes.push("the effect fills every frame: taken for a loop that has been running")
     } else if f.camera.is_none() {
-        while first + 1 < n && power[first] < most * 0.015 { first += 1 }
+        while first + 1 < n && power[first] < std.f32.min(most * 0.015, 0.001) { first += 1 }
         if first > 0 {
             let start = (times[first] + times[first - 1]) * 0.5
             loose = (times[first] - times[first - 1]) * 0.5
@@ -231,7 +278,15 @@ pub fn Goal.of(f: Footage, w: u32, h: u32, mut notes: Vec<str>) -> Goal {
         while keys.contains(first + i) && i > 0 { i -= 1 }
         if !keys.contains(first + i) { keys.push(first + i) }
     }
+    // Late ones that found their place taken get the earliest one left.
+    for i in first..n { if keys.len() < want && !keys.contains(i) { keys.push(i) } }
     keys.sort()
+    let track: Option<Path> = .None
+    if !looping && n - first > 4 {
+        let (views, moments): (Vec<Small>, Vec<f32>) = ([small(all[i]) for i in first..n], [times[i] for i in first..n])
+        track = path_of(births(views, small(empty), moments))
+    }
+    if track is .Some(p) { notes.push("a light travels through it${if p.radius > 0.0 { " in circles" } else { "" }}, ${two(p.from)} to ${two(p.to)} s") }
     let later = [std.num.max((times[i] * 60.0).round().to_i64(), 1).to_f32() / 60.0 for i in 0..n if i >= first]
     Goal {
         film: Film { frames: [Reading { time: later[i - first], ..whole.frames[i].clone() } for i in keys] }
@@ -240,7 +295,7 @@ pub fn Goal.of(f: Footage, w: u32, h: u32, mut notes: Vec<str>) -> Goal {
         plate: if f.camera.is_none() { .Some(empty) } else { .None }
         pictures: [all[i].clone() for i in keys]
         whole: Film { frames: [Reading { time: later[i - first], ..whole.frames[i].clone() } for i in first..n] }
-        looping, loose
+        looping, loose, track
     }
 }
 
@@ -257,8 +312,17 @@ test "footage finds its start, its background and its loops" {
     let g = Goal.of(Footage { frames: film.clone(), fps: 10.0 }, 64, 36, mut notes)
     assert g.plate is .Some(p) && p.pixels == back.pixels
     assert !g.looping && g.times.len() == 5 && (g.times[0] - 0.05).abs() < 0.01 && notes.len() == 1
-    // What never leaves its place looks like background, so a loop needs the empty view.
-    let run = Goal.of(Footage { frames: [film[4].clone(), film[5].clone(), film[4].clone(), film[5].clone()], empty: .Some(back.clone()) }, 64, 36, mut notes)
+    // What stands still in every frame looks like background, so it needs the empty view.
+    let still = Goal.of(Footage { frames: [film[4].clone(), film[5].clone(), film[4].clone(), film[5].clone()], empty: .Some(back.clone()) }, 64, 36, mut notes)
+    assert still.looping
+    // A fire that never goes out: another pattern in the same place in every frame.
+    let fire: Vec<image.Image> = []
+    for i in 0..8u32 {
+        let m = back.clone()
+        for y in 8..28u32 { for x in 20..40u32 { if rand(y * 64 + x, i) > 0.25 { dot(mut m, x, y, (255, 120 + (rand(x * 40 + y, i + 50) * 130.0).to_u8(), 30)) } } }
+        fire.push(m)
+    }
+    let run = Goal.of(Footage { frames: fire }, 64, 36, mut notes)
     assert run.looping && run.times[0] >= 2.0
 }
 fn chunk(mut b: Vec<u8>, tag: str, data: Vec<u8>) {

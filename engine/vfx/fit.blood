@@ -1,8 +1,8 @@
 namespace vfx
 
 // Recreating a look: play an effect, measure it against the reference, change one thing, keep what helps.
-// Three beginnings compete: the two presets that come closest once aligned, and nothing at all. Each then goes round
-// the same loop: drop layers that hurt, plant ingredients where the reference shows more, take colours off the picture,
+// Two beginnings compete: the preset that comes closest once aligned, and nothing at all. Each then goes round the same loop: drop layers that hurt, plant ingredients where the reference shows
+// more, take colours off the picture,
 // swap sprites for others, turn every knob. The best one gets the rest of the tries. No randomness: the same reference
 // gives the same answer.
 
@@ -20,6 +20,8 @@ pub struct Goal {
     pub looping: bool = false
     /// The start of the effect may lie this many seconds earlier or later.
     pub loose: f32 = 0.0
+    /// The path of a travelling light, when the footage shows one.
+    track: Option<Path> = .None
 }
 /// The closest effect found.
 pub struct Fitted {
@@ -47,10 +49,10 @@ fn Aim.high(a: Aim) -> f32 { a.far * 0.85 }
 
 /// One candidate, and how it was made.
 struct Try { e: Effect, aim: Aim = Aim {}, shift: f32 = 0.0, off: f32 = 1.0, raw: f32 = 1.0, film: Film = Film {}, recipe: Vec<(str, str, f32)> = [], from: str = "" }
-struct Search { goal: Goal, used: u32 = 0, limit: u32 = 0, seeds: Vec<Layer> = [] }
+struct Search { goal: Goal, used: u32 = 0, limit: u32 = 0, seeds: Vec<Layer> = [], back: Vec<f32> = [] }
 
 /// Tunes that add their amount instead of multiplying by it.
-fn adds(tune: str) -> bool { tune == "hue" || tune == "warm" || tune == "up" || tune == "right" || tune == "wait" }
+fn adds(tune: str) -> bool { tune == "hue" || tune == "warm" || tune == "up" || tune == "right" || tune == "wait" || tune == "lean" }
 /// Something the search may turn: `on` is `all`, `view` or a layer; `won` is what it last brought.
 struct Knob { on: str, tune: str, step: f32, won: f32 = 1.0 }
 fn add(mut out: Vec<Knob>, on: str, tune: str, step: f32) { out.push(Knob { on: on.clone(), tune: tune.clone(), step }) }
@@ -75,6 +77,8 @@ fn knobs_for(t: Try, g: Goal) -> Vec<Knob> {
         if l.on_gpu() { for q in [("life", 1.35f32), ("spread", 1.35), ("rise", 1.4), ("weight", 1.6), ("noise", 1.6)] { add(mut out, l.name, q.0, q.1) } }
         if l.burst > 2 || l.rate > 0.0 { add(mut out, l.name, "count", 1.5) }
         if !g.looping && l.from.is_empty() { add(mut out, l.name, "wait", std.f32.max(g.times[g.times.len() - 1] * 0.06, 0.03)) }
+        if l.from.is_empty() && (l.shape is .Line || l.on_gpu() && l.spread < 60.0 && l.speed.hi > 0.0) { add(mut out, l.name, "lean", 14.0) }
+        if l.kind is .Sprites && l.burst == 1 && l.facing is .Camera | .Upright { add(mut out, l.name, "tall", 1.35) }
         if l.kind is .Trails || l.stretch > 0.0 { add(mut out, l.name, "trail", 1.4) }
     }
     out
@@ -158,7 +162,7 @@ fn Studio.align(mut s: Studio, mut q: Search, move t: Try, rounds: u32) -> Try n
 /// Plays an effect as it is, at the goal's times, over its background, from where it lines up best.
 pub fn Studio.match_view(mut s: Studio, e: Effect, goal: Goal) -> Shots needs { rhi.Host } {
     if goal.camera is .Some(c) { return s.shoot(e, goal.times, c) }
-    s.set_plate(goal.plate.clone())
+    s.set_plate(goal.plate)
     let cam = Aim { far: if e.view > 0.0 { e.view } else { 5.0 }, up: e.view_height }
     for _k in 0..3u32 {
         let f = s.shoot(e, goal.times, cam.camera()).measure()
@@ -186,11 +190,11 @@ fn Studio.prune(mut s: Studio, mut q: Search, move t: Try, mut told: Vec<str>) -
 }
 fn three(x: f32) -> str { num((x * 1000.0).round() / 1000.0) }
 
-/// Turns knobs, the ones that brought most first. `only` limits it to one layer.
-fn Studio.polish(mut s: Studio, mut q: Search, move t: Try, mut knobs: Vec<Knob>, only: str, tries: u32, mut told: Vec<str>) -> Try needs { rhi.Host } {
+/// Turns knobs, the ones that brought most first.
+fn Studio.polish(mut s: Studio, mut q: Search, move t: Try, mut knobs: Vec<Knob>, tries: u32, mut told: Vec<str>) -> Try needs { rhi.Host } {
     let stop = std.num.min(q.used + tries, q.limit)
     while q.used < stop {
-        let order = [i for i in 0..knobs.len() if (only.is_empty() || knobs[i].on == only) && knobs[i].won > 0.0]
+        let order = [i for i in 0..knobs.len() if knobs[i].won > 0.0]
         if order.len() == 0 { break }
         order.sort_by { a, b => knobs[b].won.cmp(knobs[a].won) }
         for i in order {
@@ -219,42 +223,132 @@ fn Studio.polish(mut s: Studio, mut q: Search, move t: Try, mut knobs: Vec<Knob>
     t
 }
 
-/// Adds the ingredient that closes most of what is missing, polished a little.
-fn Studio.grow(mut s: Studio, mut q: Search, t: Try, mut told: Vec<str>) -> Option<Try> needs { rhi.Host } {
-    if t.e.layers.len() >= 9 { return .None }
-    let found: Vec<Try> = []
-    for bright in [true, false] {
-        let k = lack_of(q.goal.film, t.film, bright)
-        if k.amount < 0.0008 { continue }
-        for seed in q.seeds {
+/// A candidate with layers just planted.
+struct Sprout { t: Try, names: Vec<str> }
+fn Try.mid(t: Try) -> math.Vec3 { math.Vec3.new(t.aim.side, t.aim.up, 0.0) }
+/// The same picture with the effect's origin moved by `x` and `y` metres: the camera and all layers go along.
+fn Try.moved(t: Try, x: f32, y: f32) -> Try {
+    let r = t.clone()
+    r.aim.side += x
+    r.aim.up += y
+    for l in mut r.e.layers { if l.from.is_empty() { l.offset = l.offset.add(math.Vec3.new(x, if l.kind is .Decal { 0.0 } else { y }, 0.0)) } }
+    r
+}
+/// Plants every ingredient for one lack, corrects the best by what they turn out to show, and polishes the best two.
+fn Studio.sprout(mut s: Studio, mut q: Search, t: Try, k: Lack, mut told: Vec<str>) -> Option<Try> needs { rhi.Host } {
+    let found: Vec<Sprout> = []
+    let high = t.aim.high()
+    for seed in q.seeds {
+        if q.used >= q.limit { break }
+        if !suits(seed, k.side) { continue }
+        // What lies on the ground needs the floor where the picture shows it.
+        let n = if seed.kind is .Decal && t.aim.given.is_none() && t.e.layers.len() == 0 { t.moved(0.0, -k.y * high - t.aim.up) } else { t.clone() }
+        let l = plant(seed, k, high, q.goal.looping)
+        l.offset = l.offset.add(n.mid())
+        let names = n.e.take([l])
+        if !q.goal.looping { n.e.duration = std.f32.max(n.e.duration, k.to) }
+        found.push(Sprout { t: s.score(mut q, n), names })
+    }
+    found.sort_by { a, b => a.t.off.cmp(b.t.off) }
+    found.truncate(6)
+    for f in mut found { if f.t.e.find(f.names[0]) is .Some(i) {
+        let now = f.t.clone()
+        for _k in 0..2u32 {
             if q.used >= q.limit { break }
-            if !suits(seed, bright) { continue }
-            let n = t.clone()
-            let l = plant(seed, k, t.aim.high(), q.goal.looping)
-            // The picture says where things are; the effect's own zero is where the camera thinks it is.
-            l.offset = l.offset.add(math.Vec3.new(t.aim.side, t.aim.up, 0.0))
-            let _ = n.e.take([l])
-            if !q.goal.looping { n.e.duration = std.f32.max(n.e.duration, k.to) }
-            found.push(s.score(mut q, n))
+            let got = lack_of(now.film, t.film, q.back, k.side, [])
+            let next = now.clone()
+            if got.amount < 0.0002 { next.e.layers[i].tune("bright", 4.0) } else { next.e.layers[i] = corrected(now.e.layers[i], k, got, high, now.mid(), q.goal.looping) }
+            now = s.score(mut q, next)
+            if better(now, f.t, 0.0) { f.t = now.clone() }
+        }
+    } }
+    s.best_of(mut q, t, move found, mut told)
+}
+/// Plants the light that travels through the reference, as a head with a tail or as a ribbon.
+fn Studio.follow(mut s: Studio, mut q: Search, t: Try, mut told: Vec<str>) -> Option<Try> needs { rhi.Host } {
+    let .Some(p) = q.goal.track else { return .None }
+    if t.e.find("head").is_some() { return .None }
+    let high = t.aim.high()
+    let found: Vec<Sprout> = []
+    for ribbon in [true, false] {
+        let n = t.clone()
+        let mid = t.mid()
+        if p.radius > 0.0 {
+            // A screw turns about the effect's own axis.
+            n = t.moved(-p.x * high - t.aim.side, 0.0)
+            n.aim.tilt = p.tilt
+            mid = n.mid()
+        }
+        let names = n.e.take(travellers(p, high, mid, ribbon))
+        n.e.duration = std.f32.max(n.e.duration, p.to)
+        found.push(Sprout { t: s.score(mut q, n), names })
+    }
+    s.best_of(mut q, t, move found, mut told)
+}
+/// Recolours and polishes the two best sprouts and returns the better one, if it beats `t`.
+fn Studio.best_of(mut s: Studio, mut q: Search, t: Try, move found: Vec<Sprout>, mut told: Vec<str>) -> Option<Try> needs { rhi.Host } {
+    found.sort_by { a, b => a.t.off.cmp(b.t.off) }
+    let best: Option<Try> = .None
+    let who = ""
+    for i in 0..std.num.min(found.len(), 2u64) {
+        let quiet: Vec<str> = []
+        let start = s.recolour(mut q, found[i].t.clone(), found[i].names, mut quiet)
+        let knobs = [k.clone() for k in knobs_for(start, q.goal) if found[i].names.contains(k.on) && k.tune != "noise" && k.tune != "weight"]
+        let n = s.polish(mut q, start, mut knobs, 18, mut quiet)
+        let wins = if best is .Some(b) { n.off < b.off } else { true }
+        if wins {
+            best = .Some(n)
+            who = std.text.join(found[i].names, " and ")
         }
     }
-    found.sort_by { a, b => a.off.cmp(b.off) }
-    let best: Option<Try> = .None
-    for i in 0..std.num.min(found.len(), 3u64) {
-        let name = found[i].e.layers[found[i].e.layers.len() - 1].name.clone()
-        let quiet: Vec<str> = []
-        let knobs = [k.clone() for k in knobs_for(found[i], q.goal) if k.on == name && k.tune != "noise" && k.tune != "weight"]
-        let n = s.polish(mut q, found[i].clone(), mut knobs, name, 26, mut quiet)
-        if best is .Some(b) { if n.off < b.off { best = .Some(n) } } else { best = .Some(n) }
-    }
-    if best is .Some(b) && better(b, t, 0.012) {
-        told.push("add ${b.e.layers[b.e.layers.len() - 1].name}  ${three(t.off)} -> ${three(b.off)}")
+    if best is .Some(b) && better(b, t, 0.01) {
+        told.push("add $who  ${three(t.off)} -> ${three(b.off)}")
         return .Some(b)
     }
     .None
 }
+/// Adds ingredients where the reference shows more or less than the effect: one for each part. The first ones planted
+/// may also stand for all of it at once.
+fn Studio.grow(mut s: Studio, mut q: Search, move t: Try, mut told: Vec<str>) -> Try needs { rhi.Host } {
+    let list = parts_of(q.goal.film, t.film, q.back)
+    // A light on its way is one more thing that may be missing; the first thing planted has to beat it.
+    let seen: Vec<str> = []
+    let way = s.follow(mut q, t, mut seen)
+    if t.e.layers.len() == 0 {
+        let best: Option<Try> = .None
+        let lines: Vec<str> = []
+        for k in lacks(q.goal.film, t.film, q.back) { if s.sprout(mut q, t, k, mut lines) is .Some(n) {
+            let wins = if best is .Some(b) { n.off < b.off } else { if way is .Some(w) { n.off < w.off } else { true } }
+            if wins { best = .Some(n) }
+        } }
+        if list.len() > 0 { if s.sprout(mut q, t, list[0], mut lines) is .Some(n) {
+            let wins = if best is .Some(b) { n.off < b.off * 1.03 } else { if way is .Some(w) { n.off < w.off } else { true } }
+            if wins { best = .Some(n) }
+        } }
+        if best is .Some(b) {
+            t = b
+            way = .None
+            told.push("first ${std.text.join([l.name.clone() for l in t.e.layers], " and ")}  ${three(t.off)}")
+            list = parts_of(q.goal.film, t.film, q.back)
+        }
+    }
+    for k in list {
+        if t.e.layers.len() >= 9 || q.used >= q.limit { break }
+        let lines: Vec<str> = []
+        let .Some(n) = s.sprout(mut q, t, k, mut lines) else { continue }
+        if way is .Some(w) && w.off < n.off { break }
+        way = .None
+        for l in lines { told.push(l.clone()) }
+        t = n
+    }
+    if way is .Some(w) {
+        for l in seen { told.push(l.clone()) }
+        t = w
+    }
+    t
+}
 
-fn Small.light(s: Small, k: u64) -> math.Vec3 { math.Vec3.new(geo.from_srgb(s.p[k]), geo.from_srgb(s.p[k + 1]), geo.from_srgb(s.p[k + 2])) }
+fn Small.light(s: Small, k: u64) -> math.Vec3 { light_of(math.Vec3.new(s.p[k], s.p[k + 1], s.p[k + 2])) }
 /// Colours of the reference and of the effect where layer `i` shows, frame by frame, in linear light.
 struct Seen { theirs: math.Vec3, ours: math.Vec3, back: math.Vec3, weight: f32 }
 fn seen_by(theirs: Small, with: Small, without: Small, back: Small) -> Seen {
@@ -280,15 +374,15 @@ fn seen_by(theirs: Small, with: Small, without: Small, back: Small) -> Seen {
     r
 }
 fn over(a: f32, b: f32) -> f32 { ((a + 0.004) / (b + 0.004)).clamp(0.12, 8.0) }
-/// Gives layer after layer the colours the reference has in its place, over its life.
-fn Studio.recolour(mut s: Studio, mut q: Search, move t: Try, mut told: Vec<str>) -> Try needs { rhi.Host } {
+/// Gives layer after layer the colours the reference has in its place, over its life. `only` names the layers; empty is all.
+fn Studio.recolour(mut s: Studio, mut q: Search, move t: Try, only: Vec<str>, mut told: Vec<str>) -> Try needs { rhi.Host } {
     if q.goal.pictures.len() == 0 { return t }
     let theirs = [small(p) for p in q.goal.pictures]
     let i: u64 = 0
     while i < t.e.layers.len() && q.used + 4 < q.limit {
         let l = t.e.layers[i].clone()
         i += 1
-        if l.kind is .Light | .Flash | .Shake { continue }
+        if l.kind is .Light | .Flash | .Shake || (only.len() > 0 && !only.contains(l.name)) { continue }
         let times = times_of(q.goal, t.shift)
         let full = s.shoot(t.e, times, t.aim.camera())
         let less = t.e.clone()
@@ -374,6 +468,8 @@ fn Studio.swap(mut s: Studio, mut q: Search, move t: Try, mut told: Vec<str>) ->
             let n = t.clone()
             n.e.layers[i].look = o.0
             n.e.layers[i].facing = o.1
+            // A glow fades towards its rim: as large as a disc it looks smaller.
+            if (o.0 is .Glow) != (l.look is .Glow) { n.e.layers[i].tune("grain", if o.0 is .Glow { 1.7 } else { 0.6 }) }
             if o.1 is .Motion && n.e.layers[i].stretch == 0.0 { n.e.layers[i].stretch = 0.04 }
             n = s.score(mut q, n)
             if better(n, t, 0.006) {
@@ -398,6 +494,11 @@ fn timed(e: Effect, g: Goal) -> Effect {
     }
     r
 }
+/// A picture on the coarse map of a `Reading`.
+fn backdrop(m: image.Image) -> Vec<f32> {
+    let dark = blank(m.w, m.h, (0, 0, 0))
+    read(small(m), small(dark), 0.0).map
+}
 /// The set whose brightness is closest to the picture's.
 fn stage_for(m: image.Image) -> str {
     let sum: f32 = 0.0
@@ -407,7 +508,7 @@ fn stage_for(m: image.Image) -> str {
 }
 
 /// Searches for an effect that looks like the goal, from `start` or, without one, from the closest presets and from
-/// nothing. `tries` is how many times an effect may be played; 800 is a good number, 300 the least that finds much.
+/// nothing. An effect without layers starts from nothing only. `tries` is how many times an effect may be played; 1000 is a good number, 300 the least that finds much.
 /// `told` gets a line for every improvement.
 pub fn Studio.fit(mut s: Studio, start: Option<Effect>, goal: Goal, tries: u32, mut told: Vec<str>) -> Fitted needs { rhi.Host } {
     let q = Search { goal: goal.clone(), limit: tries, seeds: parse(SEEDS).effect.layers.clone() }
@@ -415,34 +516,42 @@ pub fn Studio.fit(mut s: Studio, start: Option<Effect>, goal: Goal, tries: u32, 
     if goal.plate is .Some(m) {
         s.set_plate(.Some(m.clone()))
         stage = stage_for(m)
+        q.back = backdrop(m)
     }
     let first = 1.0f32
     let ways: Vec<Try> = []
     let options: Vec<Effect> = if start is .Some(e) { [e.clone()] } else { [preset(n) ?? Effect {} for n in preset_names()] }
     for e in options {
+        if e.layers.len() == 0 { continue }
         let own = timed(e, goal)
         if !stage.is_empty() && start.is_none() { own.stage = stage.clone() }
         let cam = if goal.camera is .Some(c) { Aim { given: .Some(c), far: c.eye.distance(c.target), up: c.target.y } } else { Aim {} }
         ways.push(s.align(mut q, Try { e: own, aim: cam, from: e.name.clone() }, if start.is_some() { 3 } else { 2 }))
     }
     ways.sort_by { a, b => a.off.cmp(b.off) }
-    first = ways[0].raw
+    if ways.len() > 0 { first = ways[0].raw }
     told.push("closest: ${std.text.join(["${ways[i].from} ${three(ways[i].off)}" for i in 0..std.num.min(ways.len(), 4u64)], ", ")}")
-    ways.truncate(2)
-    if start.is_none() {
+    ways.truncate(1)
+    let bare = if start is .Some(e) { e.layers.len() == 0 } else { true }
+    if bare {
+        let near = if goal.camera is .Some(c) { Aim { far: c.eye.distance(c.target), up: c.target.y } } else { Aim {} }
+        // The floor goes under the lowest thing seen, so that it cuts nothing off.
+        if goal.camera.is_none() { near.up = -goal.film.lowest() * near.high() }
         let e = Effect { name: "nothing", looping: goal.looping, duration: if goal.looping { 3.0 } else { 0.1 }, stage: if stage.is_empty() { "dusk" } else { stage.clone() } }
-        ways.push(Try { e, aim: Aim { given: goal.camera, up: ways[0].aim.up, far: ways[0].aim.far }, film: Film { frames: [Reading { map: Vec.filled(r.map.len(), 0.0f32), ..Reading {} } for r in goal.film.frames] }, off: 1.1, from: "nothing" })
+        ways.push(Try { e, aim: Aim { given: goal.camera, up: near.up, far: near.far }, film: Film { frames: [Reading { map: Vec.filled(r.map.len(), 0.0f32), ..Reading {} } for r in goal.film.frames] }, off: 1.1, from: "nothing" })
     }
-    // Each beginning gets a share of the tries, the best one all that is left.
-    let share = std.num.max((tries - std.num.min(q.used, tries)) / (ways.len().to_u32() + 1), 20)
+    // Each beginning gets a share of the tries, the better one all that is left. Nothing has the longer way to go, and
+    // more to gain once it is close.
+    let left = tries - std.num.min(q.used, tries)
     let best: Option<Try> = .None
     let story: Vec<str> = []
     for w in ways {
         let lines: Vec<str> = ["from ${w.from}, difference ${three(w.off)}"]
-        q.limit = std.num.min(q.used + share, tries)
+        let empty = w.e.layers.len() == 0
+        q.limit = std.num.min(q.used + std.num.max(left * (if empty { 40 } else { 18 }) / 100, 20), tries)
         let t = s.improve(mut q, w.clone(), mut lines)
         lines.push("so far ${three(t.off)}")
-        let wins = if best is .Some(b) { t.off < b.off } else { true }
+        let wins = if best is .Some(b) { t.off < b.off * (if empty { 1.08 } else { 1.0 }) } else { true }
         if wins {
             best = .Some(t)
             story = lines
@@ -453,6 +562,8 @@ pub fn Studio.fit(mut s: Studio, start: Option<Effect>, goal: Goal, tries: u32, 
     let t = s.improve(mut q, top_one, mut story)
     for l in story { told.push(l.clone()) }
     let e = t.e.clone()
+    // The name of a preset stays in front: `stage_place` goes by it.
+    e.name = if t.from == "nothing" { "fit" } else { "${t.from}_fit" }
     let cam = t.aim.camera()
     e.view = cam.eye.distance(cam.target)
     e.view_height = cam.target.y
@@ -466,11 +577,13 @@ fn Studio.improve(mut s: Studio, mut q: Search, move t: Try, mut told: Vec<str>)
         let start = t.off
         if t.e.layers.len() > 0 { t = s.prune(mut q, t, mut told) }
         // An effect that has layers is first brought as close as it gets; what is missing shows better then.
-        for _k in 0..(if t.e.layers.len() == 0 { 3u32 } else if round > 0 { 1u32 } else { 0u32 }) { if s.grow(mut q, t, mut told) is .Some(n) { t = n } else { break } }
+        if t.e.layers.len() == 0 || round > 0 {
+            t = s.grow(mut q, t, mut told)
+        }
         if t.e.layers.len() == 0 { break }
-        t = s.recolour(mut q, t, mut told)
+        t = s.recolour(mut q, t, [], mut told)
         let knobs = knobs_for(t, q.goal)
-        t = s.polish(mut q, t, mut knobs, "", (knobs.len() * 2).to_u32() + 10, mut told)
+        t = s.polish(mut q, t, mut knobs, (knobs.len() * 2).to_u32() + 10, mut told)
         if round % 2 == 0 { t = s.swap(mut q, t, mut told) }
         if round > 0 && t.off > start * 0.985 { break }
     }
