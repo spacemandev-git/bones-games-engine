@@ -17,7 +17,7 @@ test('a game runs, plays and tells its state without drawing', async () => {
 })
 test('a window and a browser always draw', async () => { for (const how of ['window', 'web']) await assert.rejects(OPS.run.run(ctx, { game: G, draw: false, [how]: true }), /always draw/) })
 for (const script of ['play', 'dev']) test(`${script}.sh fails with a plain sentence when there is no screen`, async () => {
-  const r = await sh([`tools/${script}.sh`, G], { SDL_VIDEO_DRIVER: 'nothing' }), said = r.out + r.err; assert.notEqual(r.code, 0); assert.match(said, /needs a screen to open its window on/); assert.match(said, new RegExp(`${G} needs a screen and a graphics card\\. To test its rules without them: tools/bones playtest ${G} --draw=false`)); assert.doesNotMatch(said, /has started/)
+  const r = await sh([`tools/${script}.sh`, G], { BONES_HEADLESS: '0', SDL_VIDEO_DRIVER: 'nothing' }), said = r.out + r.err; assert.notEqual(r.code, 0); assert.match(said, /needs a screen to open its window on/); assert.match(said, new RegExp(`${G} needs a screen and a graphics card\\. To test its rules without them: tools/bones playtest ${G} --draw=false`)); assert.doesNotMatch(said, /has started/)
 })
 for (const demo of ['terrain_demo', 'town_demo']) test(`${demo} tells no times when nothing was drawn`, async () => {
   const exe = await build(ctx, demo, false), look = env => sh([exe], { BONES_HEADLESS: '1', BONES_FRAMES: '3', ...env }), none = await look({ BONES_GPU: 'none' }), blind = await look({ BONES_DRAW: '0' })
