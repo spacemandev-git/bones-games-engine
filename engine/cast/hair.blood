@@ -46,6 +46,8 @@ namespace cast
     at: f32 = 0.16
     /// Radius of ringlets, and depth of tight coils; 0 has none.
     ring: f32 = 0.0
+    /// How thick the cap is at the hairline of hair that is drawn back. Coarse levels need more, or skin shows through.
+    edge_thick: f32 = 0.0004
     puff: f32 = 0.0
     /// Only a shadow of hair on the skin, and hairs `long` that stand on it.
     shaved: bool = false
@@ -125,7 +127,7 @@ fn Cut.flow(k: Cut, a: f32) -> Flow {
         // Side by side from the hairline between the ears, over the top, to the neck.
         let s = a / std.f32.PI * 1.74
         let e = std.f32.copysign(std.f32.PI - s.abs() * 0.72, s)
-        let from = flat_at(s, way_to(hairline(s, k.line)) * 0.985)
+        let from = flat_at(s, k.brow_way(s))
         let end = flat_at(e, way_to(k.edge(e)))
         let mid = from.lerp(end, 0.5).add(flat_at(s, 0.018))
         return Flow { p: [from, mid, end], way: std.f32.max(0.5 * end.distance(from) + 0.5 * (mid.distance(from) + end.distance(mid)), 0.02), on: 0.7 }
@@ -292,11 +294,16 @@ fn Cut.left(k: Cut, q: math.Vec2) -> f32 {
 /// Gives the place and the metres left to the ends.
 fn Cut.cap(k: Cut, x: f32, t: f32) -> (math.Vec3, f32) {
     let f = k.flow((x * 2.0 - 1.0) * std.f32.PI)
-    let to = k.reach(f, 0.0, 0.0, 9.0)
+    k.cap_on(f, k.reach(f, 0.0, 0.0, 9.0), t)
+}
+/// The same for hair `f` whose cap is `to` long.
+fn Cut.cap_on(k: Cut, f: Flow, to: f32, t: f32) -> (math.Vec3, f32) {
     let d = to * t
     let rise = anim.lerp(anim.lerp(0.75, 0.25, f.on), 1.0, anim.smooth(0.0, 0.04, d)) * anim.smooth(0.0, 0.050, to - d)
     let q = f.at(d).0
-    let p = k.on(q, 0.0070 + k.full * 0.62 * rise * k.left(q))
+    // Drawn back, it grows out of the skin at the hairline and leaves no ledge there.
+    let ledge = if k.back || k.tied() { anim.lerp(1.0, anim.smooth(-0.006, 0.026, d), k.brow(f.p[0])) } else { 1.0 }
+    let p = k.on(q, k.edge_thick + (0.0070 - k.edge_thick + k.full * 0.62 * rise * k.left(q)) * ledge)
     if k.puff > 0.0 { return (k.on(q, 0.0050 + k.depth(p, to - d)), to - d) }
     (p, to - d)
 }
@@ -399,6 +406,12 @@ fn Sculpt.hair(mut s: Sculpt, b: Body, c: math.Vec3, k: Cut) {
     let (near, far) = (s.fine > 0.5, s.fine < 0.3)
     // Columns and rows of the cap; wedges to a row, their columns and rows; finer locks and their rows.
     let n: [u32; 7] = if near { [44, 16, 22, 4, 7, 320, if k.long < 0.08 { 6 } else { 8 }] } else if s.fine > 0.3 { [24, 8, 10, 3, if k.long < 0.08 { 4 } else { 5 }, 36, if k.long < 0.08 { 4 } else { 5 }] } else { [if k.under is .Helmet { 12 } else { 16 }, if k.under is .Helmet { 5 } else { 6 }, 8, 2, 5, 0, 5] }
+    // Drawn tight, far hair is its cap, finer than others.
+    if far && k.tied() {
+        n[0] = 22
+        n[1] = 8
+        n[2] = 0
+    }
     if k.puff > 0.0 {
         s.coily = true
         s.strand_cap(b, c, k, if near { 60 } else { n[0] }, if near { 22 } else { n[1] })
@@ -437,38 +450,41 @@ fn Sculpt.hair(mut s: Sculpt, b: Body, c: math.Vec3, k: Cut) {
 fn Sculpt.strand_cap(mut s: Sculpt, b: Body, c: math.Vec3, k: Cut, cols: u32, rows: u32) {
     // Between two braids the parting divides it.
     if k.tie is .Braids {
-        let (half, down) = (std.num.max(cols * 2 / 3, 18), std.num.max(rows, 9))
+        let (half, down) = (std.num.max(cols * 2 / 3, 20), std.num.max(rows, 11))
         s.cap_part(b, c, k, half, down, 0.0001, 0.4999)
         s.cap_part(b, c, k, half, down, 0.5001, 0.9999)
     } else { s.cap_part(b, c, k, cols, rows, 0.0, 1.0) }
 }
 fn Sculpt.cap_part(mut s: Sculpt, b: Body, c: math.Vec3, k: Cut, cols: u32, rows: u32, x0: f32, x1: f32) {
     let base = s.same[STRANDS.to_u64()].len().to_u32()
+    // Under puffs the ground is only depth; far away it is most of what one sees.
+    let dark = if k.puff > 0.0 && s.fine > 0.3 { 0.5f32 } else { 1.0 }
     for i in 0..=cols {
         let x = anim.lerp(x0, x1, i.to_f32() / cols.to_f32())
         let a = (x * 2.0 - 1.0) * std.f32.PI
         let clump = noise(v3(a.sin() * 7.0, a.cos() * 7.0, k.seed.to_f32()))
         // Folded to and fro, the picture meets itself without a seam.
         let u = (x * 5.0 % 2.0 - 1.0).abs() * 0.96 + 0.02
+        let f = k.flow(a)
+        let to = k.reach(f, 0.0, 0.0, 9.0)
         for j in 0..=rows {
             let t = j.to_f32() / rows.to_f32()
-            let (p, left) = k.cap(x, t)
-            let (q, on) = if j < rows { (k.cap(x, t + 0.02).0, 1.0f32) } else { (k.cap(x, t - 0.02).0, -1.0f32) }
+            let (p, left) = k.cap_on(f, to, t)
+            let (q, on) = if j < rows { (k.cap_on(f, to, t + 0.02).0, 1.0f32) } else { (k.cap_on(f, to, t - 0.02).0, -1.0f32) }
             // Fine roots stand in the parting and along the forehead; elsewhere the ends of the picture lie on the last
             // centimetres.
-            let f = k.flow(a)
             let brow = if k.back || k.tied() { 0.0 } else { 1.0 - anim.smooth(0.9, 1.25, std.f32.atan2(p.x, -p.z).abs()) }
             let ends = 0.98 - left / 0.022 * 0.38
             let roots = 0.02 + std.f32.min(left / 0.014, 1.0) * 0.58
             let start = if k.back || k.tied() { 0.01 } else { 0.14 - 0.13 * f.on * f.on }
             let v = if left > 0.022 || k.tied() { anim.lerp(start, 0.14 + 0.46 * t, anim.smooth(0.0, 0.07, t)) } else { anim.lerp(ends, roots, brow) }
             // It is dark in a hat.
-            let shade = (0.60 + 0.24 * clump) * anim.lerp(0.8 - 0.3 * f.on, 1.0, anim.smooth(0.0, 0.16 + 0.84 * (1.0 - f.on), t)) * anim.lerp(0.10, 1.0, anim.smooth(-0.012, 0.0, k.brim(std.f32.atan2(p.x, -p.z)) - p.y))
+            let shade = (0.60 + 0.24 * clump) * anim.lerp(if k.back || k.tied() { 0.86 } else { 0.8 - 0.3 * f.on }, 1.0, anim.smooth(0.0, 0.16 + 0.84 * (1.0 - f.on), t)) * anim.lerp(0.10, 1.0, anim.smooth(-0.012, 0.0, k.brim(std.f32.atan2(p.x, -p.z)) - p.y))
             if k.puff > 0.0 || k.ring > 0.0 {
                 // The field of coils lies on the flat map, folded to and fro; its frayed side runs along the hairline.
-                let m = f.at(k.reach(f, 0.0, 0.0, 9.0) * t).0
+                let m = f.at(to * t).0
                 let field = 0.40 + 0.55 * fold(m.y / 0.055)
-                let _ = s.hair_vertex(b, k, p, p.sub(HEART).normalize_or_zero(), v3(1.0, 0.2, 0.0), 0.004 + 0.49 * fold(m.x / 0.11), 1.0 + if left > 0.012 { field } else { 0.02 + 0.38 * left / 0.012 }, c.scale(0.42 + 0.35 * clump))
+                let _ = s.hair_vertex(b, k, p, p.sub(HEART).normalize_or_zero(), COILS_LIE, 0.004 + 0.49 * fold(m.x / 0.11), 1.0 + if left > 0.012 { field } else { 0.02 + 0.38 * left / 0.012 }, c.scale((0.42 + 0.35 * clump) * dark))
                 continue
             }
             let _ = s.hair_vertex(b, k, p, p.sub(HEART).normalize_or_zero(), q.sub(p).scale(on), u, v, c.scale(shade))
