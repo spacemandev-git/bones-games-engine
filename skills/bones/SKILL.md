@@ -45,7 +45,7 @@ Work in this order, and keep the game running at every step:
 4. **Feel.** Camera, sound, particles, menus.
 5. **Both builds, a profile, a playtest.** Then show the user pictures and say what you did not check.
 
-If a tool says a game `did not open its link within 30 s`, see [tools.md](references/tools.md#when-something-fails): on a busy machine that is usually the graphics driver, not your game.
+The first start of a game can take minutes on a busy Mac, because the system compiles its shaders. The tools say so and wait; let them.
 
 **As MCP tools** (same names, pictures come back as images): `claude mcp add bones -- /path/to/checkout/tools/bones mcp`; for Codex `codex mcp add bones -- /path/to/checkout/tools/bones mcp`.
 
@@ -103,7 +103,7 @@ Models, land, towns, surfaces, effects, sounds and shots all start as words or a
 **A picture that merely renders is not finished.** Open every picture you make and answer these before going on:
 - Could someone say in one second what this is and where to look? If not, change the camera or the light before adding things.
 - Light: is there one clear key light with visible shadows? Is anything black or burnt out that should not be?
-  With `sky`, judge light on `tools/shot.sh NAME build/a.png 60`: `tools/bones screenshot` films the first drawn frame, which has no light from the sky yet, so its shadows are black.
+  With `sky`, judge clouds on `tools/shot.sh NAME build/a.png 60`: `tools/bones screenshot` films the first drawn frame, and clouds sharpen over the next ones.
 - Scale: is something of known size in view, a person, a door, a crate? Do the sizes agree?
 - Contact: does everything stand on the ground, with a shadow under it? Look for floating, sinking and flickering.
 - Repetition: does the eye find a tile, a grid, or the same tree five times?
