@@ -14,8 +14,9 @@ Leaves bend away from whoever walks and from the camera; prints stay in the mud;
 ## Cost
 The browser build is 2.1 MB, 776 KB compressed, and loads nothing else. At 1920x1080 the opening view takes about 6.6 ms of
 GPU time on a shared NVIDIA GB10, where `foliage_demo` took about 7.3 ms in the same minute: opaque 3.7, late 0.9, haze 0.5,
-shadows 0.6, the rest post. Not yet measured on an M4. The renderer lowers the resolution to hold 11 ms, and once more when
-frames come late. `BONES_LIGHT=1` starts smaller, with coarser plants.
+shadows 0.6, the rest post. On an M4 Max the largest timer slot is 3.3 to 5.4 ms over the opening, river, temple and basin
+views; passes overlap there, so slots do not add up. A plain M4 has not been measured.
+The renderer lowers the resolution to hold 11 ms, and once more when frames come late. `BONES_LIGHT=1` starts smaller, with coarser plants.
 
 ## How it is made
 Code only, with the engine's packages: `foliage` draws the plants, whose leaves are shaped in `flora.blood`; `mat` bakes the

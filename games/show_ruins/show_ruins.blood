@@ -14,6 +14,10 @@ pub struct Game {
     pad: ui.Pad
     forest: Option<foliage.Forest> = .None
     scatter: Option<foliage.Scatter> = .None
+    grown: Vec<foliage.Plant> = []
+    stones: Vec<Stone> = []
+    /// The finger that turns the view, and where it was; the other thumb may walk meanwhile.
+    finger: Option<app.Touch> = .None
     fine: f32
     unique: u64 = 0
     step: u32 = 0
@@ -34,6 +38,7 @@ pub struct Game {
     next_ring: u64 = 0
     counts: bool = false
     cpu: f64 = 0.0
+    /// The least time of each GPU timer slot so far, in ms: what a pass costs when no other program is in the way.
     least: Vec<f32> = []
     /// When the building began.
     began: f64 = 0.0
@@ -53,29 +58,58 @@ pub fn init() -> Game needs { rhi.Host, rhi.Plat } {
     if (app.env("VIEW") ?? "") == "clusters" { v.look = .Clusters }
     let batch = gfx.Batch.new(f)
     let light = gi.Gi.new(mut f, gi.GiDesc { quality: match app.env("GI") ?? "low" { "off" => gi.Quality.Off, "medium" => gi.Quality.Medium, _ => gi.Quality.Low }, spacing: 1.5, max_instances: 1024 })
+    let words = ui.Ui.new()
+    match ui.Strings.parse(ui.WORDS_EN) {
+        .Ok(s) => words.strings = s
+        .Err(_) => app.log("the words of the interface do not parse")
+    }
     let at = numbers("AT")
     let start = if at.len() == 3 { anim.Walker { at: v3(at[0], 0.0, at[1]), yaw: at[2] } } else { anim.Walker { at: v3(0.35, 0.0, 12.4) } }
-    Game { app: a, frame: f, v, light, batch, paint, ui: ui.Ui.new(), pen: ui.Painter { timer: 0, blur_timer: 0, ..ui.Painter.new() }, pad: ui.Pad.new(), start, ears: Ears { m: mixer.Mixer.new() }, fine: number("DETAIL", 0.65), rings: Vec.filled(8, math.Vec4.ZERO), rose: number("WAKE", 0.0) }
+    Game { app: a, frame: f, v, light, batch, paint, ui: words, pen: ui.Painter { timer: 0, blur_timer: 0, ..ui.Painter.new() }, pad: ui.Pad.new(), start, ears: Ears { m: mixer.Mixer.new() }, fine: number("DETAIL", if is_web() { 0.4 } else { 0.65 }), rings: Vec.filled(8, math.Vec4.ZERO), rose: number("WAKE", 0.0) }
 }
 
 /// Moves a place out of a circle.
 fn push_out(p: math.Vec3, cx: f32, cz: f32, r: f32) -> math.Vec3 {
     let (dx, dz) = (p.x - cx, p.z - cz)
-    let d = std.f32.max((dx * dx + dz * dz).sqrt(), 0.001)
-    if d < r { v3(cx + dx / d * r, p.y, cz + dz / d * r) } else { p }
+    let l = dx * dx + dz * dz
+    if l >= r * r { return p }
+    let d = std.f32.max(l.sqrt(), 0.001)
+    v3(cx + dx / d * r, p.y, cz + dz / d * r)
 }
-/// Keeps the hero out of pillars, statues and walls.
-fn clear_of(p: math.Vec3) -> math.Vec3 {
+/// Keeps the hero out of pillars, statues, walls and fallen stones.
+fn clear_of(p: math.Vec3, stones: [Stone]) -> math.Vec3 {
     let q = v3(std.f32.clamp(p.x, -8.6, 8.6), p.y, std.f32.clamp(p.z, -22.6, 22.8))
-    for j in 0..9i32 { for side in [-1.0f32, 1.0f32] { q = push_out(q, side * NAVE, line(j), 1.05) } }
-    for s in STATUES { q = push_out(q, s.0, s.1, 0.85) }
-    q = push_out(q, TREE.x, TREE.z, 1.2)
+    // Twice, for a stone may lean on a pillar.
+    for _turn in 0..2u32 {
+        for s in stones { q = push_out(q, s.at.x, s.at.z, s.size * 0.45 + 0.18) }
+        for j in 0..9i32 { for side in [-1.0f32, 1.0f32] { q = push_out(q, side * NAVE, line(j), 1.05) } }
+        for s in STATUES { q = push_out(q, s.0, s.1, 0.85) }
+        q = push_out(q, TREE.x, TREE.z, 1.2)
+    }
     // The altar is a box: leave it by the nearest side.
     let (w, d) = (1.6 - (q.x - ALTAR.x).abs(), 0.95 - (q.z - ALTAR.z).abs())
     if w > 0.0 && d > 0.0 {
         if w < d { q.x += if q.x < ALTAR.x { -w } else { w } } else { q.z += if q.z < ALTAR.z { -d } else { d } }
     }
     q
+}
+/// How far the view turns this frame, in radians: by the mouse with its button down, or by a finger that landed right of the stick.
+fn Game.drag(mut g: Game, i: app.Input) -> (f32, f32) {
+    let old = g.finger
+    g.finger = .None
+    if old is .Some(f) {
+        for t in i.touches {
+            if t.id != f.id { continue }
+            g.finger = .Some(t)
+            let tall = g.app.h.to_f32()
+            return ((t.x - f.x) / tall * 3.0, (t.y - f.y) / tall * 2.2)
+        }
+    }
+    if !g.ui.busy {
+        for e in i.events { if e.kind == app.EV_TOUCH_DOWN && e.x > g.app.w.to_f32() * 0.4 { g.finger = .Some(app.Touch { id: e.code, x: e.x, y: e.y }) } }
+        if i.button[1] { return (i.mouse_dx * 0.004, i.mouse_dy * 0.003) }
+    }
+    (0.0, 0.0)
 }
 fn Game.act(mut g: Game, dt: f32) needs { rhi.Plat } {
     let i = g.app.input
@@ -94,15 +128,16 @@ fn Game.act(mut g: Game, dt: f32) needs { rhi.Plat } {
         let fast: f32 = if i.held(app.KEY_LSHIFT) || g.pad.rt > 0.4 { 4.8 } else { 2.3 }
         want = anim.Move { forward: fast * std.f32.min(l, 1.0) * std.f32.max(1.0 - off.abs() * 0.45, 0.15), turn: std.f32.clamp(off * 6.0, -4.5, 4.5) }
     }
-    if i.button[1] && !g.ui.busy && (i.mouse_dx.abs() + i.mouse_dy.abs()) > 0.0 {
+    let (dx, dy) = g.drag(i)
+    if dx.abs() + dy.abs() > 0.0 {
         if !g.played { g.yaw = (g.look.x - g.eye.x).atan2(-(g.look.z - g.eye.z)) }
         g.played = true
-        g.yaw += i.mouse_dx * 0.004
-        g.pitch += i.mouse_dy * 0.003
+        g.yaw += dx
+        g.pitch += dy
     }
     g.yaw += g.pad.rx * dt * 2.0
     g.pitch = std.f32.clamp(g.pitch + g.pad.ry * dt * 1.4, -0.75, 0.9)
-    if i.button_pressed[1] || l > 0.15 { g.ears.awake = true }
+    if i.button_pressed[1] || i.touches.len() > 0 || l > 0.15 { g.ears.awake = true }
     if g.hero.len() > 0 {
         let was = g.hero[0].walker.contacts
         // Left alone, the ranger looks at the light, the birds and the great window.
@@ -111,7 +146,7 @@ fn Game.act(mut g: Game, dt: f32) needs { rhi.Plat } {
         let sights = [v3(0.0, ROSE_Y, -24.0), v3(-3.0, 9.0, -9.0), v3(1.0, 0.2, 2.0), v3(5.0, 11.0, 3.0)]
         let look: Option<math.Vec3> = if g.still > 1.2 { .Some(sights[(t.floor().to_i32() % 4).to_u64()]) } else { .None }
         g.hero[0].tick(cast.Act { go: want, look }, dt) { x, z => ground_at(x, z) }
-        g.hero[0].walker.at = clear_of(g.hero[0].walker.at)
+        g.hero[0].walker.at = clear_of(g.hero[0].walker.at, g.stones)
         let who = g.hero[0].walker.at
         let floor = ground_at(who.x, who.z)
         let wet = floor < 0.0
@@ -119,7 +154,7 @@ fn Game.act(mut g: Game, dt: f32) needs { rhi.Plat } {
         if wet && fresh != 0 && l > 0.15 { g.ring(who, 1.0) }
         let heard: u32 = 0
         if g.life.len() > 0 {
-            heard = g.life[0].tick(who, dt)
+            heard = g.life[0].tick(who, g.stones, dt)
             if g.life[0].rose { g.rose = std.f32.min(g.rose + dt * 0.28, 1.0) }
         }
         g.ears.tick(heard, g.hero[0].walker.contacts, was, who, wet, g.eye, g.look, g.clock, dt)
@@ -135,6 +170,20 @@ fn Game.ring(mut g: Game, at: math.Vec3, strength: f32) {
     g.next_ring = (g.next_ring + 1) % g.rings.len()
 }
 fn Game.standing(g: Game) -> anim.Walker { if g.hero.len() > 0 { g.hero[0].walker } else { g.start } }
+/// How much of the way from `a` to `b` is free of things that would fill the picture, from 0.2 to 1.
+fn free_way(a: math.Vec3, b: math.Vec3) -> f32 {
+    let last: f32 = 0.2
+    for i in 5..=24u32 {
+        let k = i.to_f32() / 24.0
+        let q = a.lerp(b, k)
+        let hit = std.f32.hypot(q.x - TREE.x, q.z - TREE.z) < 1.1
+        for j in 0..9i32 { for side in [-1.0f32, 1.0f32] { if std.f32.hypot(q.x - side * NAVE, q.z - line(j)) < 1.0 { hit = true } } }
+        for s in STATUES { if q.y < 3.4 && std.f32.hypot(q.x - s.0, q.z - s.1) < 0.7 { hit = true } }
+        if hit { return last }
+        last = k
+    }
+    1.0
+}
 fn Game.film(mut g: Game, dt: f32) -> gfx.Camera needs { rhi.Plat } {
     let p = g.standing().at
     let eye = math.Vec3.ZERO
@@ -144,7 +193,6 @@ fn Game.film(mut g: Game, dt: f32) -> gfx.Camera needs { rhi.Plat } {
         look = p.add(v3(0.0, 1.75, 0.0)).add(d.scale(3.0))
         eye = p.add(v3(0.0, 1.70, 0.0)).sub(d.scale(3.4)).add(v3(g.yaw.cos(), 0.0, g.yaw.sin()).scale(0.45))
         eye = v3(std.f32.clamp(eye.x, -9.0, 9.0), 0.0, std.f32.clamp(eye.z, -23.0, 23.0)).add(v3(0.0, eye.y, 0.0))
-        for j in 0..9i32 { for side in [-1.0f32, 1.0f32] { eye = push_out(eye, side * NAVE, line(j), 0.95) } }
         eye.y = std.f32.max(eye.y, ground_at(eye.x, eye.z) + 0.3)
         // While the great window lights up, the camera steps back and lifts its gaze to it.
         let lift = smooth(0.0, 0.2, g.rose) * smooth(1.0, 0.8, g.rose)
@@ -158,6 +206,12 @@ fn Game.film(mut g: Game, dt: f32) -> gfx.Camera needs { rhi.Plat } {
     let k = if g.clock == 0.0 { 1.0 } else { 1.0 - (-dt * 5.0).exp() }
     g.eye = g.eye.add(eye.sub(g.eye).scale(k))
     g.look = g.look.add(look.sub(g.look).scale(k))
+    if g.played {
+        // Round the hero, not through; and nearer when a pillar, a guardian or the oak would come between.
+        let head = p.add(v3(0.0, 1.70, 0.0))
+        g.eye = push_out(g.eye, p.x, p.z, 1.0)
+        g.eye = head.lerp(g.eye, free_way(head, g.eye))
+    }
     let (a, b) = (numbers("EYE"), numbers("LOOK"))
     if a.len() == 3 { g.eye = v3(a[0], a[1], a[2]) }
     if b.len() == 3 { g.look = v3(b[0], b[1], b[2]) }
@@ -169,10 +223,12 @@ pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
     let t0 = rhi.Plat.now_ms()
     let dt = std.f32.min(g.app.dt, 0.05)
     if g.step < STEPS {
-        // Natively all at once, in a page one piece a frame.
-        let n: u32 = if is_web() { 1 } else { STEPS }
         if g.step == 0 { g.began = t0 }
-        for _i in 0..n { if g.step < STEPS { g.raise(g.step); g.step += 1 } }
+        // Natively all at once; in a page a few pieces a frame, so that it stays awake and the bar moves.
+        while g.step < STEPS && (!is_web() || rhi.Plat.now_ms() - t0 < 25.0) {
+            g.raise(g.step)
+            g.step += 1
+        }
         if g.step == STEPS { app.log("built ${g.unique} triangles in ${(rhi.Plat.now_ms() - g.began).round()} ms; ${g.v.stats.source} in the scene") }
         if g.step < STEPS || is_web() {
             g.curtain()
@@ -185,10 +241,11 @@ pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
     let cam = g.film(dt)
     g.clock += dt
     let env = gfx.Environment { sun_dir: v3(0.60, 0.60, -0.53).normalize_or_zero(), sun_color: v3(19.0, 14.8, 9.8), zenith: v3(0.20, 0.40, 0.72), horizon: v3(0.74, 0.88, 0.86), ground: v3(0.05, 0.06, 0.025), fog_density: 0.0022, fog_falloff: 0.02, wind: v3(1.6, 0.0, 0.8), gust: 0.3, exposure: number("EXPOSURE", 1.0), shadow_distance: 70.0, sun_width: 1.0 }
-    g.frame.post = gfx.Post { bloom: 0.07, saturation: 1.12, contrast: 1.12, vignette: 0.26, ao: 1.0, ao_radius: 0.8, shadows: 0.85, temperature: -0.10, auto_exposure: 0.55, max_ev: 2.0, scale: number("SCALE", 0.67), target_ms: number("TARGET_MS", if g.app.headless { 0.0 } else { 11.0 }) }
+    g.frame.post = gfx.Post { bloom: 0.07, saturation: 1.12, contrast: 1.12, vignette: 0.26, ao: 1.0, ao_radius: 0.8, shadows: 0.85, temperature: -0.10, auto_exposure: 0.55, max_ev: 2.0, scale: number("SCALE", if app.env("BONES_LIGHT") is .Some(_) { 0.67 } else { 0.85 }), target_ms: number("TARGET_MS", if g.app.headless { 0.0 } else { 11.0 }) }
     let lamps: Vec<gfx.Light> = []
     g.batch.clear()
-    if g.hero.len() > 0 { g.hero[0].draw(mut g.batch, cam.eye) }
+    // With the lens almost at the head there is nothing to see but hair.
+    if g.hero.len() > 0 && cam.eye.distance(g.standing().at.add(v3(0.0, 1.6, 0.0))) > 1.1 { g.hero[0].draw(mut g.batch, cam.eye) }
     if g.life.len() > 0 { g.life[0].draw(mut g.batch, g.clock, mut lamps) }
     // What the woken window throws on whoever stands in its beam.
     if g.rose > 0.0 { lamps.push(gfx.Light { pos: v3(0.0, ROSE_Y + 1.0, -26.5), range: 60.0, color: rgb(900.0, 480.0, 760.0).scale(g.rose), spot: true, dir: v3(0.0, -0.3987, 0.9171), angle: 0.20 }) }
@@ -283,18 +340,45 @@ fn Game.panel(mut g: Game) needs { rhi.Plat } {
     }
     g.ui.close()
     if !g.played && g.clock > 1.5 {
-        g.ui.open("keys", ui.Area { dir: .Row, anchor: .Bottom, dy: 26.0, gap: 18.0, appear: true })
-        g.ui.prompt("WASD", "walk")
-        g.ui.prompt("Drag", "look")
+        // Under a thumb nothing can be read, so on a touch screen the words stand above.
+        g.ui.open("keys", if g.ui.touch { ui.Area { anchor: .Top, dy: 70.0, gap: 6.0, pad: 12.0, look: .Panel, appear: true } } else { ui.Area { dir: .Row, anchor: .Bottom, dy: 26.0, gap: 18.0, appear: true } })
+        if g.ui.touch { g.ui.text("Left thumb walks, right thumb looks") } else {
+            g.ui.prompt("WASD", "walk")
+            g.ui.prompt("Drag", "look")
+        }
         g.ui.small("Wake the candles, the bell and the great window")
         g.ui.close()
     }
 }
-/// The picture shown while the stones are laid.
+/// The picture shown while the stones are laid: the great window, one pane of light after another.
 fn Game.curtain(mut g: Game) needs { rhi.Host, rhi.Plat } {
     g.ui.begin(g.app.input, g.pad, g.app.w, g.app.h, 0.016)
-    g.ui.loading_screen(g.step.to_f32() / STEPS.to_f32(), "Laying stones: ${g.unique / 1000} thousand triangles carved")
+    let (w, h, share) = (g.app.w.to_f32(), g.app.h.to_f32(), g.step.to_f32() / STEPS.to_f32())
+    let (x, y, r) = (w * 0.5, h * 0.42, std.f32.min(w, h) * 0.27)
     g.ui.finish()
+    g.ui.canvas.rect(ui.rect(0.0, 0.0, w, h), ui.Paint { fill: ui.rgb(0x0b0e0b), fill2: .Some(ui.rgb(0x2b3526)), angle: 1.5708 })
+    g.ui.canvas.shadow(ui.rect(x - r, y - r, r * 2.0, r * 2.0), r, r * 1.3, ui.rgba(0xe8c27a, 0.10 + 0.40 * share))
+    g.ui.canvas.circle(x, y, r * 1.10, ui.Paint { fill: ui.rgb(0x14170f), border: r * 0.05, border_color: ui.rgb(0x6d6650) })
+    let glass: [u32; 4] = [0x2f62c9, 0xc8323a, 0xe3a32c, 0x2f8f5b]
+    for i in 0..24u32 {
+        // Twelve long panes inside, twelve small round ones between them at the rim.
+        let on = smooth(0.0, 1.0, share * 24.0 - i.to_f32() + 1.0)
+        let tone = ui.rgb(0x23271d).mix(ui.rgb(glass[(i % 4).to_u64()]), on)
+        let a = (i % 12).to_f32() / 12.0 * TAU + (if i < 12 { 0.0 } else { TAU / 24.0 })
+        let (s, c) = std.f32.sin_cos(a)
+        if i < 12 {
+            let pts: Vec<f32> = []
+            for q in [(0.27f32, 0.0f32), (0.52, 0.085), (0.76, 0.105), (0.90, 0.06), (0.95, 0.0), (0.90, -0.06), (0.76, -0.105), (0.52, -0.085)] {
+                pts.push(x + (s * q.0 + c * q.1) * r)
+                pts.push(y - (c * q.0 - s * q.1) * r)
+            }
+            g.ui.canvas.polygon(pts, ui.Paint { fill: tone })
+        } else { g.ui.canvas.circle(x + s * r * 0.90, y - c * r * 0.90, r * 0.07, ui.Paint { fill: tone }) }
+    }
+    g.ui.canvas.circle(x, y, r * 0.20, ui.Paint { fill: ui.rgb(0x23271d).mix(ui.rgb(0xf3d48a), share), border: r * 0.03, border_color: ui.rgb(0x6d6650) })
+    let size = std.f32.min(w * 0.075, h * 0.06)
+    g.ui.canvas.text("Raising the ruin", 0.0, y + r * 1.35, ui.TextStyle { font: ui.SERIF, size, color: ui.rgb(0xeee4c8), align: .Center }, w)
+    g.ui.canvas.text("${g.unique / 1000} thousand triangles carved", 0.0, y + r * 1.35 + size * 1.5, ui.TextStyle { size: size * 0.42, color: ui.rgba(0xeee4c8, 0.75), align: .Center }, w)
     let c = rhi.Cmd.new()
     g.pen.draw(mut g.ui.canvas, mut c, .Some(ui.rgb(0x0c0f0c)))
     let _ = c.submit()
