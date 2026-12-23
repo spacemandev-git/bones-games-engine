@@ -18,8 +18,9 @@ pub const MORNING: f32 = 6.0
 /// Seconds of real time: after so many a thinker's answer is too late, and after so many a habit answers somebody who waits.
 const LATE_S: u64 = 20
 const PATIENCE_S: u64 = 5
-/// A habit answers the same person again after so many seconds, then after twice as many, and so on up to 64 times as many; after ten quiet minutes
-/// they begin anew. So nobody is made a parrot by somebody who never stops.
+/// A habit gives the same person so many different answers, then one about `enough` if the file has some, and then goes on with its work. Ten minutes
+/// after the last answer it begins anew. So nobody is made a parrot by somebody who never stops.
+const ANSWERS: u32 = 4
 const POLITE_S: u64 = 4
 const FORGIVEN_S: u64 = 600
 /// What a thinker sends them to do ends after this long, seconds of world time.
@@ -29,8 +30,8 @@ const PLAN_SECS: u64 = 10800
 /// What somebody does now: `step.verb` and `step.to` are places in `Known`. `since`: tick at which it began.
 @derive(Copy, Eq, logic.State) pub struct Deed { pub step: Step = Step {}, pub since: u64 = 0, began: u64 = 0, went: Went = .Done, pub busy: bool = false }
 @derive(Copy, logic.State) struct Thought { at: u64 = 0, talk: bool = false }
-/// Whom a habit has answered lately, how often, and at which tick.
-@derive(logic.State, std.Default) struct Greeted { by: str = "", times: u32 = 0, at: u64 = 0 }
+/// Whom a habit has answered lately, how often, at which tick, and with which lines.
+@derive(logic.State, std.Default) struct Greeted { by: str = "", times: u32 = 0, at: u64 = 0, lines: Vec<u32> = [] }
 /// Why somebody is awake.
 @derive(logic.State, std.Default) struct Wake { event: u32 = 0, by: str = "", text: str = "", rank: u32 = 0 }
 
@@ -202,12 +203,19 @@ fn Life.greets(mut l: Life, by: str, tick: u64, rate: u64) -> bool {
         l.greeted.push(Greeted { by: by.clone(), times: 1, at: tick })
         return true
     }
-    let g = l.greeted[k].clone()
-    let since = tick - std.num.min(g.at, tick)
-    if since < rate * (POLITE_S << std.num.min(g.times - std.num.min(g.times, 1), 6).to_u64()) { return false }
-    l.greeted[k].times = if since > rate * FORGIVEN_S { 1 } else { std.num.min(g.times, 100) + 1 }
+    let since = tick - std.num.min(l.greeted[k].at, tick)
+    if since > rate * FORGIVEN_S { l.greeted[k] = Greeted { by: by.clone() } } else if l.greeted[k].times > ANSWERS || since < rate * POLITE_S { return false }
+    l.greeted[k].times += 1
     l.greeted[k].at = tick
     true
+}
+/// A habit's answer to somebody who spoke: nothing they have heard lately.
+fn Village.reply(mut v: Village, i: u64, who: str) {
+    let g = v.folk[i].greeted.find_index({ g => g.by == who })
+    let tired = if g is .Some(k) { v.folk[i].greeted[k].times > ANSWERS } else { false }
+    let t = v.sheets[i].topics.find_index({ t => t.name == if tired { "enough" } else { "spoken_to" } }) ?? return
+    let told: Vec<u32> = if g is .Some(k) { v.folk[i].greeted[k].lines.clone() } else { [] }
+    if v.say_line(i, t, who, told) is .Some(n) { if g is .Some(k) { v.folk[i].greeted[k].lines.push(n) } }
 }
 fn one_line(s: str) -> str {
     if clean(s) { return s.clone() }
@@ -222,12 +230,14 @@ pub fn Village.note(mut v: Village, i: u64, key: str, text: str, from: Source, w
     v.folk[i].changed = true
 }
 /// A line of their own about a topic, if they have one: seldom the one they said last.
-fn Village.say_about(mut v: Village, i: u64, topic: str, who: str) { if v.sheets[i].topics.find_index({ t => t.name == topic }) is .Some(k) { v.say_line(i, k, who) } }
-fn Village.say_line(mut v: Village, i: u64, k: u64, who: str) {
-    let many = v.sheets[i].topics[k].lines.len()
+fn Village.say_about(mut v: Village, i: u64, topic: str, who: str) { if v.sheets[i].topics.find_index({ t => t.name == topic }) is .Some(k) { let _ = v.say_line(i, k, who, []) } }
+/// Says a line of a topic, but none of `not`. Gives its number, or nothing when none is left.
+fn Village.say_line(mut v: Village, i: u64, k: u64, who: str, not: [u32]) -> Option<u32> {
     let first = v.sheets[i].topics[k].first
     // Of those that were not said for the longest time, half of all, any.
-    let old: Vec<(u64, u64)> = [(v.folk[i].lines[first + n], n) for n in 0..many]
+    let old: Vec<(u64, u64)> = [(v.folk[i].lines[first + n], n) for n in 0..v.sheets[i].topics[k].lines.len() if !not.any({ x => x.to_u64() == first + n })]
+    if old.is_empty() { return .None }
+    let many = old.len()
     old.sort_by { a, b => if a.0 != b.0 { if a.0 < b.0 { .Less } else { .Greater } } else if a.1 < b.1 { .Less } else { .Greater } }
     let n = old[v.folk[i].rng.below(((many + 1) / 2).to_u32()).to_u64()].1
     v.folk[i].lines[first + n] = v.hours.tick
@@ -235,6 +245,7 @@ fn Village.say_line(mut v: Village, i: u64, k: u64, who: str) {
     // The same line to two people is the same line.
     v.folk[i].same.speaks(line)
     v.words.push(Word { who: i, text: cut(line.replace("{who}", if who.is_empty() { "you" } else { who }), v.known.letters), habit: true })
+    .Some((first + n).to_u32())
 }
 
 fn Village.may_think(v: Village, i: u64, talk: bool) -> bool {
@@ -270,7 +281,7 @@ pub fn Village.turn(mut v: Village, i: u64) {
     if v.folk[i].owes_at != 0 && tick >= v.folk[i].owes_at {
         let who = std.mem.take(mut v.folk[i].owes)
         v.folk[i].owes_at = 0
-        v.say_about(i, EVENTS[0], who)
+        v.reply(i, who)
     }
     if v.folk[i].asked != 0 && tick > v.folk[i].asked_at + LATE_S * v.rate {
         v.folk[i].asked = 0
@@ -330,7 +341,7 @@ fn Village.talk_step(mut v: Village, i: u64) {
     let d = v.folk[i].deed
     if !d.busy || d.went != .Busy || v.known.verbs[d.step.verb.to_u64()].to != .Topic { return }
     v.folk[i].deed.went = .Done
-    if d.step.to.to_u64() < v.sheets[i].topics.len() { v.say_line(i, d.step.to.to_u64(), "") }
+    if d.step.to.to_u64() < v.sheets[i].topics.len() { let _ = v.say_line(i, d.step.to.to_u64(), "", []) }
 }
 fn Village.drop_plan(mut v: Village, i: u64) {
     if v.folk[i].plan.is_empty() { return }
