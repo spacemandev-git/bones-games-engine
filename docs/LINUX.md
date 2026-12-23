@@ -65,7 +65,7 @@ Both looked fine on macOS. Keep them in mind when something works there and not 
 
 ## When something is wrong
 
-- `[bones gpu] the GPU has finished nothing for 20 seconds`: the driver stopped. `journalctl -k | grep -E 'Xid|amdgpu|i915'` often says why.
+- `[bones gpu] the GPU has finished nothing for 120 seconds`: the driver stopped. `journalctl -k | grep -E 'Xid|amdgpu|i915'` often says why.
 - The Vulkan validation layer names most mistakes: install `vulkan-validation-layers` (Ubuntu: `vulkan-validationlayers`), then `VK_INSTANCE_LAYERS=VK_LAYER_KHRONOS_validation build/starter`.
   It always reports `VUID-StandaloneSpirv-None-10684` for shaders made by wgpu; that one does no harm we know of.
 
