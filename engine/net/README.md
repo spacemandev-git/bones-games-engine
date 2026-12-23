@@ -86,17 +86,19 @@ How a server sorts packets to its sessions, and how a player comes back after a 
 Getting in takes three questions and answers: a cookie, the keys, then `login` inside the first sealed packet. Long messages are split, lost parts of
 reliable ones are sent again, and the speed follows what the line carries (a 200 KB/s line with two downloads was 96 % used, 3 % of its packets lost).
 
-**What it protects against.** The handshake is the Noise protocol framework's NK (revision 34) with X25519, ChaCha20-Poly1305 and SHA-256, and gives its published test vectors byte for byte.
-- Listening: names, logins, chat and inputs are sealed, and so are the game's name and version. Recorded traffic stays closed even if the server's secret is stolen later, but for that name and version: every session has keys of its own, and they are replaced, one way only, every 10 minutes or 1,048,576 packets.
-- Changing, forging or replaying packets. Another server posing as yours: the login goes out only after the server has proven to hold the secret behind the key in the game.
-- Forged senders: the first answer costs one hash (0.15 us), keeps nothing, and no answer is longer than its question. Neither a copied packet nor a player who writes with a stranger's address can point the server's stream at that stranger: a new address first has to say back a number that was sent there.
+**What it is built to do.** The handshake is NK of the Noise framework, revision 34: X25519, ChaCha20-Poly1305, SHA-256. It gives the published test vectors byte for byte.
+- Only the holder of the server's secret can answer a client that carries the server's public key. The hello (a login, a name) leaves the client only after that.
+- Nobody on the way can read or change what is inside a packet, or have an old one count again. Names, logins, chat, inputs, the game's name and version are all inside.
+- A question from a forged address costs the server one hash (0.15 us), keeps nothing, and gets no more bytes back than it had. One address may begin 50 handshakes a second.
+- Neither a copied packet nor a player who writes with a stranger's address can point the server's stream at that stranger: a new address first has to say back a number that was sent there. Until then at most three times the bytes that came from it go there, or a small question now and then.
 
-**What it does not.**
-- Blood's cryptography calls itself early and unaudited, and nobody has audited this either. Do not trust it with what must stay secret.
-- It does not know who a player is. The login is yours to check, and to make worthless elsewhere: a signature should cover the server's key.
-- Somebody on the way can still see addresses, sizes and times, drop packets, and so keep a player out. They can also delay a refusal or invent one ("the server's key is another"), but not let anyone in.
-- Who takes the server's secret can pose as the server from then on. Who reads a running program's memory can read that session. Copies of keys may stay in memory after use.
-- Many real addresses at once can use up the handshakes per second. Limits per address are the gate's work.
+**What it does not do.**
+- **Nobody outside this project has examined it. The cryptography library below it, Blood's `std.crypto`, calls itself early and unaudited, and so are these sessions.** Do not trust them with more than a game.
+- **The server's secret.** Whoever has it (`server.key` in a realm's folder) can pose as the server to every client that carries its public key, until the game ships another. What was recorded before cannot be read with it, but for the game's name and version. Who reads the memory of a running program can read its sessions; copies of keys may stay there after use.
+- **Somebody on the way** sees who talks to whom, when and how much, and the number of each session. They can hold packets back and so end any connection, invent a refusal ("the server's key is another"), and keep a player from changing their address. Whoever sees a player's packets and is faster than they are can also lead what the server sends astray for a moment, still sealed.
+- **Who the player is.** The server knows only that packets come from whoever said the hello. The login is the game's to check, and to make worthless elsewhere: a signature should cover the server's key.
+- **Renewing keys.** After ten minutes or a million packets the next key is due, but it is taken only once the other end has confirmed something sealed with the present one. Towards somebody who confirms nothing a key stays in use until the session ends. No key ever seals two packets with the same number.
+- **Floods.** More packets than the line or the processor takes keep everybody out, as with any server; many real addresses at once can use up the handshakes per second. Behind one address (a school, a phone network) all share its 50 a second.
 - A session does not outlive its program: a page loaded anew dials again.
 
 | Measured, one thread of an Ultra 9 285K under a load of 54 | |
@@ -147,23 +149,6 @@ Pretended players, without sockets: `tools/blood build session_cost.main -o buil
 Memory: an idle connection under 1 KB. A player who does not read: up to 256 KB of packets in the relay and 256 KB in the system; packets over that are dropped and `net` repairs them.
 A viewer: up to 10 KB and 64 KB. The show is kept once per room, up to 128 KB; a viewer further behind skips to what is new, and one who gives no sign of life for 30 s is dropped.
 Whoever is turned away is told why: the log of the game, the WebSocket's close reason, or HTTP 429 say it.
-
-## How safe a `Session` is
-`Session` and `Porter` (one encrypted line between a player and a dedicated server; rooms do not use them) follow the handshake NK of the Noise framework, revision 34: X25519, ChaCha20-Poly1305, SHA-256.
-The tests hold them against the published vectors. **Nobody outside this project has examined them. The cryptography library below them, Blood's `std.crypto`, calls itself early and unaudited, and so are these sessions.** Do not trust them with more than a game.
-
-What they are built to do:
-- Only the holder of the server's secret can answer a client that carries the server's public key. The hello (a login, a name) leaves the client only after that.
-- Nobody on the way can read or change what is inside a packet, or have an old one count again.
-- A question from a forged address costs the server one hash, keeps nothing, and gets no more bytes back than it had. One address may begin 50 handshakes a second.
-- To an address that has not answered yet go at most three times the bytes that came from it, and a small question whether anyone is there now and then.
-
-What they do not do:
-- **The server's secret.** Whoever has it (`server.key` in a realm's folder) can pose as the server to every client that carries its public key, until the game ships another. What was recorded before cannot be read with it.
-- **Somebody on the way** sees who talks to whom, when and how much, and the number of each session. They can hold packets back and so end any connection; with the number, they can also keep a player from changing their address.
-- **Who the player is.** The server knows only that packets come from whoever said the hello. Accounts and passwords are the game's.
-- **Renewing keys.** After ten minutes or a million packets the next key is due, but it is taken only once the other end has confirmed something sealed with the present one. Towards somebody who confirms nothing a key stays in use until the session ends. No key ever seals two packets with the same number.
-- **Floods.** More packets than the line or the processor takes keep everybody out, as with any server. Behind one address (a school, a phone network) all share its 50 handshakes a second.
 
 ## What it does not do
 - **Secrecy in rooms.** Packets of a `Room` are signed with a key made from the room code (Argon2id, BLAKE3, 8-byte tags), not encrypted. The signature stops people without the code from forging or altering packets; sequence numbers, and visits that count once, stop them from playing back old ones. Anyone with the code can join, and can pose as others in the room.
