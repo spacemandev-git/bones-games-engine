@@ -1,0 +1,735 @@
+/// The street itself: house fronts, shops with rooms behind them, signs, cables, the railway, the towers, and every lamp.
+namespace show_neon
+
+const SAFFRON: math.Vec3 = math.Vec3 { x: 1.0, y: 0.50, z: 0.13 }
+const PERSIMMON: math.Vec3 = math.Vec3 { x: 1.0, y: 0.25, z: 0.05 }
+const JADE: math.Vec3 = math.Vec3 { x: 0.10, y: 0.86, z: 0.42 }
+const CELADON: math.Vec3 = math.Vec3 { x: 0.42, y: 0.95, z: 0.66 }
+const BONE: math.Vec3 = math.Vec3 { x: 1.0, y: 0.80, z: 0.52 }
+const VERMILION: math.Vec3 = math.Vec3 { x: 1.0, y: 0.085, z: 0.035 }
+
+/// Half the width between the house fronts, and the height of the pavement.
+const HALF: f32 = 4.6
+const KERB: f32 = 0.12
+const FAR_END: f32 = -56.0
+
+@derive(Copy) struct Lamp { pos: math.Vec3, range: f32, color: math.Vec3, group: u32 = 0, spot: bool = false, dir: math.Vec3 = math.Vec3 { x: 0.0, y: -1.0, z: 0.0 }, angle: f32 = 0.7, shadow: bool = false }
+/// A paper lantern on a cable; it swings.
+@derive(Copy) struct Lantern { pos: math.Vec3, color: math.Vec3, size: f32, phase: f32 }
+/// Where a parcel goes: the spot to stand on, and the middle of the dark sign above.
+@derive(Copy) struct Goal { at: math.Vec3, sign: math.Vec3, door: math.Vec3, color: math.Vec3, side: f32 }
+
+struct Town {
+    lamps: Vec<Lamp> = []
+    lanterns: Vec<Lantern> = []
+    /// Awning edges that drip: two ends each.
+    edges: Vec<(math.Vec3, math.Vec3)> = []
+    /// Places that steam: position and strength.
+    steam: Vec<math.Vec4> = []
+    goals: Vec<Goal> = []
+    cook: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    next_group: u32 = 8
+    /// Vertices, indices and lamps come plot by plot.
+    plots: Vec<(f32, f32, f32, u32)> = []
+}
+
+fn hue(mut d: Dice) -> math.Vec3 {
+    let r = d.next()
+    if r < 0.32 { SAFFRON } else if r < 0.54 { BONE } else if r < 0.76 { JADE } else if r < 0.84 { CELADON } else if r < 0.94 { PERSIMMON } else { VERMILION }
+}
+fn wall_color(mut d: Dice) -> math.Vec3 {
+    let c = [v3(0.16, 0.13, 0.085), v3(0.085, 0.10, 0.078), v3(0.13, 0.065, 0.040), v3(0.055, 0.085, 0.085), v3(0.20, 0.17, 0.12), v3(0.09, 0.075, 0.06)]
+    c[d.pick(6).to_u64()].scale(d.span(0.8, 1.2))
+}
+fn Town.lamp(mut t: Town, k: Kit, u: f32, y: f32, d: f32, c: math.Vec3, power: f32, range: f32, group: u32) {
+    t.lamps.push(Lamp { pos: k.world(u, y, d), color: c.scale(power), range, group })
+}
+fn Town.group(mut t: Town) -> u32 {
+    t.next_group = if t.next_group >= 47 { 8 } else { t.next_group + 1 }
+    t.next_group
+}
+/// One lit or painted cell of writing on a plane given by two edges. `mode`: 0 tubes on dark, 1 dark on light, 2 light on colour.
+fn Kit.glyph(mut k: Kit, a: math.Vec3, b: math.Vec3, c: math.Vec3, e: math.Vec3, color: math.Vec3, group: u32, power: f32, mode: u32, which: u32) {
+    k.ink = Ink { color, mat: SIGN, group, par: (mode.to_f32() * 0.25 + (power / 16.0).clamp(0.0, 0.99) * 0.25) }
+    let (gx, gy) = ((which % 8).to_f32() / 8.0, (which / 8 % 8).to_f32() / 8.0)
+    let i: f32 = 0.004
+    k.face(a, b, c, e, [gx + i, gy + 0.125 - i, gx + 0.125 - i, gy + i])
+}
+/// A board across the front with `n` signs, `h` tall.
+fn Town.board(mut t: Town, mut k: Kit, u0: f32, u1: f32, y: f32, h: f32, out: f32, c: math.Vec3, group: u32, power: f32, mode: u32, mut d: Dice) {
+    k.color(v3(0.03, 0.032, 0.03), METAL)
+    k.block(u0, y, out - 0.16, u1, y + h, out, 0.02)
+    let n = std.f32.max(((u1 - u0) / h).floor(), 1.0)
+    let w = (u1 - u0 - 0.08) / n
+    for i in 0..n.to_u32() {
+        let (a, b) = (u0 + 0.04 + w * i.to_f32(), u0 + 0.04 + w * (i + 1).to_f32())
+        // Keep signs square and centred in their cell.
+        k.glyph(k.at(a, y + 0.04, out + 0.012), k.at(b, y + 0.04, out + 0.012), k.at(b, y + h - 0.04, out + 0.012), k.at(a, y + h - 0.04, out + 0.012), c, group, power, mode, d.pick(64))
+    }
+    if mode == 0 {
+        k.lit(c, power * 0.8, group)
+        for q in [y - 0.03, y + h + 0.03] { k.bar((u0, q, out + 0.03), (u1, q, out + 0.03), 0.012, 5) }
+    }
+    let spots = std.f32.max(((u1 - u0) / 1.6).round(), 1.0)
+    for i in 0..spots.to_u32() { t.lamp(k, u0 + (u1 - u0) * (i.to_f32() + 0.5) / spots, y + h * 0.4, out + 0.45, c, power * h * 0.9, 4.2 + h, group) }
+}
+/// A tall sign that sticks out over the street and is read from both ways.
+fn Town.blade(mut t: Town, mut k: Kit, u: f32, y0: f32, y1: f32, wide: f32, c: math.Vec3, group: u32, power: f32, mode: u32, mut d: Dice) {
+    let (d0, d1) = (0.18f32, 0.18 + wide)
+    k.color(v3(0.03, 0.032, 0.03), METAL)
+    k.block(u - 0.07, y0, d0, u + 0.07, y1, d1, 0.02)
+    for q in [y0 + 0.3, y1 - 0.3] { k.bar((u, q, 0.0), (u, q, d0), 0.025, 5) }
+    let n = std.f32.max(((y1 - y0) / wide).round(), 1.0)
+    let h = (y1 - y0 - 0.06) / n
+    for i in 0..n.to_u32() {
+        let (a, b) = (y0 + 0.03 + h * i.to_f32(), y0 + 0.03 + h * (i + 1).to_f32())
+        let g = d.pick(64)
+        let m = d0 + 0.03
+        k.glyph(k.at(u + 0.082, a, d1 - 0.03), k.at(u + 0.082, a, m), k.at(u + 0.082, b, m), k.at(u + 0.082, b, d1 - 0.03), c, group, power, mode, g)
+        k.glyph(k.at(u - 0.082, a, m), k.at(u - 0.082, a, d1 - 0.03), k.at(u - 0.082, b, d1 - 0.03), k.at(u - 0.082, b, m), c, group, power, mode, g)
+    }
+    if mode != 1 {
+        k.lit(c, power * 0.9, group)
+        k.tube([k.at(u, y0 - 0.02, d0), k.at(u, y0 - 0.02, d1 + 0.02), k.at(u, y1 + 0.02, d1 + 0.02), k.at(u, y1 + 0.02, d0)], 0.013, 5)
+    }
+    let spots = std.f32.max(((y1 - y0) / 1.5).round(), 1.0)
+    for i in 0..spots.to_u32() {
+        let y = y0 + (y1 - y0) * (i.to_f32() + 0.5) / spots
+        for s in [-0.5f32, 0.5f32] { t.lamp(k, u + s, y, d1 * 0.7, c, power * wide * 0.7, 5.0, group) }
+    }
+}
+/// A cloth roof over a shop front, with a scalloped hem.
+fn Town.awning(mut t: Town, mut k: Kit, u0: f32, u1: f32, y: f32, out: f32, drop: f32, c: math.Vec3) {
+    k.color(c, FABRIC)
+    let n = ((u1 - u0) / 0.35).ceil().to_u32()
+    let prev: u32 = 0
+    for i in 0..=n {
+        let t0 = i.to_f32() / n.to_f32()
+        let u = u0 + (u1 - u0) * t0
+        // The stripe number travels in `par`; the cloth sags between its ribs.
+        let sag = 0.03 * (t0 * 6.0 * std.f32.PI).sin().abs()
+        k.ink.par = (i % 2).to_f32()
+        let first: u32 = 0
+        let rows: [(f32, f32); 5] = [(0.0, 0.0), (0.5, 0.42), (1.0, 1.0), (1.02, 1.0), (1.02, 1.0)]
+        for j in 0..5u64 {
+            let hem: f32 = if j < 3 { 0.0 } else if j == 3 { 0.08 } else { 0.17 }
+            let p = k.at(u, y - drop * rows[j].1 - sag * (rows[j].0 * 3.1).sin() - hem, out * rows[j].0)
+            let nn = if j < 3 { k.dir(0.0, 0.9, 0.35) } else { k.dir(0.0, 0.1, 1.0) }
+            let v = k.put(p, nn.normalize_or_zero(), u, rows[j].0 * out + hem)
+            if j == 0 { first = v }
+        }
+        if i > 0 { for j in 0..4u32 {
+            k.tri(prev + j, first + j, first + j + 1)
+            k.tri(prev + j, first + j + 1, prev + j + 1)
+        } }
+        prev = first
+    }
+    k.color(v3(0.10, 0.10, 0.09), METAL)
+    for u in [u0 + 0.05, u1 - 0.05] { k.bar((u, y - 0.75, 0.02), (u, y - drop, out), 0.014, 5) }
+    k.bar((u0, y - drop, out), (u1, y - drop, out), 0.014, 5)
+    t.edges.push((k.world(u0, y - drop - 0.17, out * 1.02), k.world(u1, y - drop - 0.17, out * 1.02)))
+}
+fn Kit.bottle(mut k: Kit, u: f32, y: f32, d: f32, s: f32, c: math.Vec3) {
+    k.color(c, JAR)
+    k.lathe(u, y, d, [(0.0, 0.0), (0.045 * s, 0.0), (0.047 * s, 0.13 * s), (0.036 * s, 0.17 * s), (0.014 * s, 0.20 * s), (0.014 * s, 0.26 * s), (0.0, 0.26 * s)], 8)
+}
+fn Kit.pot(mut k: Kit, u: f32, y: f32, d: f32, r: f32, h: f32, c: math.Vec3) {
+    k.color(c, TILE)
+    k.ink.par = 0.0
+    k.ink.mat = PAINT
+    k.lathe(u, y, d, [(0.0, 0.0), (r * 0.7, 0.0), (r, h * 0.85), (r * 1.08, h * 0.88), (r * 1.08, h), (r * 0.92, h), (r * 0.85, h * 0.8), (0.0, h * 0.8)], 12)
+}
+fn Kit.stool(mut k: Kit, u: f32, d: f32, c: math.Vec3) {
+    k.color(c, PAINT)
+    k.lathe(u, 0.44, d, [(0.0, 0.0), (0.15, 0.0), (0.165, 0.02), (0.165, 0.045), (0.15, 0.06), (0.0, 0.055)], 14)
+    k.color(v3(0.2, 0.2, 0.19), METAL)
+    for i in 0..4u32 {
+        let a = i.to_f32() * 1.5708 + 0.78
+        k.bar((u + a.cos() * 0.17, 0.0, d + a.sin() * 0.17), (u + a.cos() * 0.11, 0.45, d + a.sin() * 0.11), 0.012, 5)
+    }
+}
+fn Kit.crate(mut k: Kit, u: f32, y: f32, d: f32, w: f32, h: f32, c: math.Vec3) {
+    k.color(c, WOOD)
+    k.block(u - w * 0.5, y, d - w * 0.35, u + w * 0.5, y + 0.02, d + w * 0.35, 0.0)
+    for i in 0..3u32 {
+        let q = y + 0.02 + h * i.to_f32() / 3.0
+        k.block(u - w * 0.5, q, d - w * 0.35, u + w * 0.5, q + h * 0.24, d - w * 0.35 + 0.015, 0.003)
+        k.block(u - w * 0.5, q, d + w * 0.35 - 0.015, u + w * 0.5, q + h * 0.24, d + w * 0.35, 0.003)
+        k.block(u - w * 0.5, q, d - w * 0.35, u - w * 0.5 + 0.015, q + h * 0.24, d + w * 0.35, 0.003)
+        k.block(u + w * 0.5 - 0.015, q, d - w * 0.35, u + w * 0.5, q + h * 0.24, d + w * 0.35, 0.003)
+    }
+}
+/// Fruit and roots heaped in a crate.
+fn Kit.heap(mut k: Kit, u: f32, y: f32, d: f32, w: f32, c: math.Vec3, mut dice: Dice) {
+    for i in 0..14u32 {
+        let r = dice.span(0.035, 0.055)
+        k.color(c.scale(dice.span(0.7, 1.2)), JAR)
+        k.ink.par = 0.5
+        let (pu, pd) = (u + dice.span(-0.42, 0.42) * w, d + dice.span(-0.28, 0.28) * w)
+        k.lathe(pu, y + 0.02 * (i % 3).to_f32(), pd, [(0.0, 0.0), (r * 0.7, r * 0.25), (r, r * 0.9), (r * 0.75, r * 1.6), (0.0, r * 1.85)], 7)
+    }
+}
+/// A drinks machine with a lit face.
+fn Town.machine(mut t: Town, mut k: Kit, u: f32, d: f32, c: math.Vec3, body: math.Vec3, mut dice: Dice) {
+    k.color(body, PAINT)
+    k.block(u - 0.42, 0.0, d - 0.35, u + 0.42, 1.82, d + 0.32, 0.03)
+    k.lit(c, 1.1, 0)
+    k.pane(u - 0.36, 0.95, u + 0.36, 1.62, d + 0.325)
+    for r in 0..3u32 { for i in 0..6u32 {
+        k.bottle(u - 0.3 + i.to_f32() * 0.12, 0.97 + r.to_f32() * 0.215, d + 0.36, 0.72, hue(mut dice).scale(0.5))
+    } }
+    k.color(v3(0.02, 0.02, 0.02), PAINT)
+    k.block(u - 0.28, 0.25, d + 0.30, u + 0.28, 0.48, d + 0.335, 0.01)
+    k.glyph(k.at(u - 0.36, 0.55, d + 0.33), k.at(u - 0.04, 0.55, d + 0.33), k.at(u - 0.04, 0.87, d + 0.33), k.at(u - 0.36, 0.87, d + 0.33), c, 0, 1.6, 0, dice.pick(64))
+    t.lamp(k, u, 1.2, d + 0.75, c, 1.1, 3.2, 0)
+}
+/// The room behind a front. Kinds: 0 noodles, 1 lamps, 2 bottles, 3 plants, 4 repairs, 5 shutter, 6 tanks.
+fn Town.shop(mut t: Town, mut k: Kit, w: f32, kind: u32, group: u32, c: math.Vec3, mut d: Dice) {
+    let (h, deep) = (2.85f32, 3.0f32)
+    let (a, b) = (0.32f32, w - 0.32)
+    let wall = if kind == 3 { v3(0.10, 0.16, 0.11) } else if kind == 6 { v3(0.05, 0.10, 0.09) } else if kind == 0 { v3(0.34, 0.20, 0.10) } else { v3(0.24, 0.20, 0.14) }
+    // Pillars and lintel.
+    k.color(v3(0.10, 0.10, 0.085), if d.next() < 0.5 { TILE } else { CONCRETE })
+    k.block(0.0, 0.0, -0.3, a, h + 0.4, 0.06, 0.02)
+    k.block(b, 0.0, -0.3, w, h + 0.4, 0.06, 0.02)
+    k.block(a, h - 0.05, -0.3, b, h + 0.4, 0.0, 0.0)
+    if kind == 5 {
+        k.color(v3(0.17, 0.18, 0.15), SHUTTER)
+        k.pane(a, 0.0, b, h, -0.12)
+        k.color(v3(0.12, 0.12, 0.11), METAL)
+        k.block(a, h - 0.32, -0.2, b, h, 0.02, 0.02)
+        return
+    }
+    // The room: floor, back, sides, ceiling.
+    k.color(v3(0.10, 0.09, 0.075), TILE)
+    k.face(k.at(a, 0.02, 0.0), k.at(b, 0.02, 0.0), k.at(b, 0.02, -deep), k.at(a, 0.02, -deep), [0.0, 0.0, b - a, deep])
+    k.color(wall, if kind == 0 || kind == 6 { TILE } else { CONCRETE })
+    k.pane(a, 0.0, b, h, -deep)
+    k.face(k.at(a, 0.0, 0.0), k.at(a, 0.0, -deep), k.at(a, h, -deep), k.at(a, h, 0.0), [0.0, 0.0, deep, h])
+    k.face(k.at(b, 0.0, -deep), k.at(b, 0.0, 0.0), k.at(b, h, 0.0), k.at(b, h, -deep), [0.0, 0.0, deep, h])
+    k.color(wall.scale(0.5), CONCRETE)
+    k.face(k.at(a, h - 0.02, -deep), k.at(b, h - 0.02, -deep), k.at(b, h - 0.02, 0.0), k.at(a, h - 0.02, 0.0), [0.0, 0.0, b - a, deep])
+    // Shelves along the back and one side.
+    let light = if kind == 3 { CELADON } else if kind == 6 { v3(0.25, 0.9, 0.62) } else if kind == 4 { BONE } else { v3(1.0, 0.62, 0.27) }
+    if kind != 0 {
+        let rows = 4u32
+        for r in 0..rows {
+            let y = 0.45 + r.to_f32() * 0.55
+            k.color(if kind == 4 { v3(0.16, 0.17, 0.16) } else { v3(0.20, 0.11, 0.05) }, if kind == 4 { METAL } else { WOOD })
+            k.block(a + 0.05, y, -deep + 0.02, b - 0.05, y + 0.035, -deep + 0.42, 0.006)
+            k.block(b - 0.42, y, -deep + 0.42, b - 0.02, y + 0.035, -0.55, 0.006)
+            // A glowing strip under each board.
+            k.lit(light, 1.6, group)
+            k.block(a + 0.1, y - 0.015, -deep + 0.38, b - 0.1, y, -deep + 0.40, 0.0)
+            let u = a + 0.16
+            while u < b - 0.2 {
+                let (gu, gd) = (u, -deep + 0.22)
+                if kind == 2 { k.bottle(gu, y + 0.035, gd, d.span(0.9, 1.5), hue(mut d).scale(d.span(0.15, 0.5))) } else if kind == 1 {
+                    let s = d.span(0.6, 1.0)
+                    k.table_lamp(gu, y + 0.035, gd, s, d.span(1.0, 2.6), group, mut d)
+                } else if kind == 3 {
+                    k.pot(gu, y + 0.035, gd, 0.07, 0.10, v3(0.30, 0.12, 0.05))
+                    k.color(v3(0.06, 0.20, 0.05), LEAF)
+                    k.plant(gu, y + 0.12, gd, d.span(0.18, 0.32), 9, d.span(0.2, 1.3), mut d)
+                } else if kind == 6 {
+                    // Water, lit from above, in a thin frame.
+                    k.color(v3(0.03, 0.03, 0.03), METAL)
+                    k.block(gu - 0.17, y + 0.035, gd - 0.16, gu + 0.17, y + 0.06, gd + 0.17, 0.0)
+                    k.ink = Ink { color: v3(0.10, 0.62, 0.42), mat: SCREEN, group, par: 0.6 + d.next() * 0.3 }
+                    k.pane(gu - 0.165, y + 0.06, gu + 0.165, y + 0.42, gd + 0.165)
+                    u += 0.12
+                } else {
+                    k.color(v3(0.12, 0.12, 0.10).scale(d.span(0.5, 2.0)), PAINT)
+                    let s = d.span(0.10, 0.17)
+                    let tall = d.span(0.12, 0.34)
+                    k.block(gu - s, y + 0.035, gd - 0.14, gu + s, y + 0.035 + tall, gd + 0.12, 0.012)
+                    if d.next() < 0.6 {
+                        k.ink = Ink { color: hue(mut d), mat: SCREEN, group, par: d.next() * 0.5 }
+                        k.pane(gu - s * 0.8, y + 0.06, gu + s * 0.8, y + 0.02 + tall, gd + 0.125)
+                    }
+                    u += 0.1
+                }
+                u += d.span(0.17, 0.27)
+            }
+        }
+        // Goods on the side shelf as well.
+        for r in 0..rows { for i in 0..7u32 {
+            let (y, z) = (0.485 + r.to_f32() * 0.55, -deep + 0.62 + i.to_f32() * 0.26)
+            if z > -0.65 || d.next() < 0.12 { continue }
+            if kind == 1 {
+                let s = d.span(0.6, 1.0)
+                k.table_lamp(b - 0.22, y, z, s, d.span(0.8, 2.2), group, mut d)
+            } else if kind == 3 {
+                k.pot(b - 0.22, y, z, 0.07, 0.10, v3(0.30, 0.12, 0.05))
+                k.color(v3(0.06, 0.20, 0.05), LEAF)
+                k.plant(b - 0.22, y + 0.09, z, d.span(0.18, 0.32), 9, d.span(0.2, 1.3), mut d)
+            } else if kind == 2 { k.bottle(b - 0.22, y, z, d.span(0.9, 1.5), hue(mut d).scale(d.span(0.15, 0.5))) } else {
+                k.color(v3(0.20, 0.15, 0.09).scale(d.span(0.4, 1.6)), PAINT)
+                k.block(b - 0.34, y, z - 0.1, b - 0.10, y + d.span(0.1, 0.3), z + 0.1, 0.01)
+            }
+        } }
+        // A counter near the front with a few things on it.
+        let c0 = a + 0.1
+        let c1 = c0 + (b - a) * 0.55
+        k.color(v3(0.16, 0.085, 0.035), WOOD)
+        k.block(c0, 0.0, -1.35, c1, 0.92, -0.85, 0.02)
+        k.color(v3(0.22, 0.20, 0.16), TILE)
+        k.block(c0 - 0.04, 0.92, -1.39, c1 + 0.04, 0.97, -0.80, 0.01)
+        if kind == 3 { for i in 0..4u32 {
+            let u = c0 + 0.2 + i.to_f32() * 0.42
+            k.pot(u, 0.97, -1.08, 0.10, 0.15, v3(0.07, 0.10, 0.10))
+            k.color(v3(0.05, 0.22, 0.07), LEAF)
+            k.plant(u, 1.1, -1.08, 0.42, 14, 0.7, mut d)
+        } } else { for i in 0..3u32 { k.bottle(c0 + 0.25 + i.to_f32() * 0.13, 0.97, -1.0, 1.3, hue(mut d).scale(0.35)) } }
+    }
+    // Hanging lights.
+    let n = if kind == 1 { 9u32 } else { 3u32 }
+    for i in 0..n {
+        let u = a + (b - a) * (i.to_f32() + 0.5) / n.to_f32()
+        let (z, y) = (-0.9 - 0.9 * d.next(), h - d.span(0.45, 0.95))
+        k.color(v3(0.02, 0.02, 0.02), PAINT)
+        k.bar((u, y + 0.2, z), (u, h, z), 0.005, 4)
+        let q = if kind == 1 { hue(mut d) } else { light }
+        if kind == 1 {
+            k.lit(q, 4.0, group)
+            k.blown(u, y - 0.12, z, 1.25, i % 3, 16)
+            k.color(v3(0.16, 0.10, 0.04), METAL)
+            k.lathe(u, y + 0.20, z, [(0.05, 0.0), (0.045, 0.03), (0.012, 0.07), (0.006, 0.12)], 10)
+            if i % 2 == 0 { t.lamp(k, u, y, z + 0.2, q, 1.6, 4.0, group) }
+        } else {
+            k.color(v3(0.05, 0.09, 0.07), PAINT)
+            k.lathe(u, y, z, [(0.20, 0.0), (0.18, 0.03), (0.06, 0.13), (0.03, 0.2)], 14)
+            k.lit(q, 7.0, group)
+            k.lathe(u, y - 0.03, z, [(0.0, 0.0), (0.05, 0.01), (0.06, 0.05), (0.03, 0.09)], 10)
+            t.lamp(k, u, y - 0.1, z, q, 3.4, 5.5, group)
+        }
+    }
+    t.lamp(k, w * 0.5, 1.6, -2.2, light, 2.0, 4.0, group)
+}
+/// Blown glass, 0 onion, 1 drop, 2 stacked rings, about 0.27 * s high.
+fn Kit.blown(mut k: Kit, u: f32, y: f32, z: f32, s: f32, kind: u32, sides: u32) {
+    let shape: Vec<(f32, f32)> = []
+    for i in 0..=9u32 {
+        let t = i.to_f32() / 9.0
+        let r = match kind {
+            0 => 0.105 * (t * std.f32.PI).sin().max(0.0).pow(0.7) * (1.05 - 0.45 * t) + 0.015
+            1 => 0.100 * ((1.0 - t) * 2.2).sin().max(0.0) * (0.35 + 0.65 * (t * 6.0).min(1.0)) + 0.014
+            _ => 0.050 + 0.040 * (t * std.f32.PI * 3.0).sin().abs().sqrt()
+        }
+        shape.push((r * s, t * 0.27 * s))
+    }
+    k.lathe(u, y, z, shape, sides)
+}
+/// A small lamp for sale: brass foot, blown shade.
+fn Kit.table_lamp(mut k: Kit, u: f32, y: f32, z: f32, s: f32, power: f32, group: u32, mut d: Dice) {
+    k.color(v3(0.20, 0.12, 0.05), METAL)
+    k.lathe(u, y, z, [(0.0, 0.0), (0.055 * s, 0.0), (0.05 * s, 0.012), (0.012, 0.03), (0.010, 0.09 * s)], 9)
+    k.lit(hue(mut d), power, group)
+    k.blown(u, y + 0.08 * s, z, s, d.pick(3), 12)
+}
+/// The noodle stall: a counter towards the street, pots, bowls, stools, a menu of paper strips.
+fn Town.stall(mut t: Town, mut k: Kit, w: f32, mut d: Dice) {
+    let (a, b) = (0.45f32, w - 0.45)
+    k.color(v3(0.20, 0.10, 0.04), WOOD)
+    k.block(a, 0.0, 0.25, b, 0.95, 0.55, 0.015)
+    k.color(v3(0.30, 0.17, 0.07), WOOD)
+    k.block(a - 0.06, 0.95, 0.12, b + 0.06, 1.0, 0.80, 0.012)
+    k.color(v3(0.30, 0.30, 0.28), METAL)
+    k.block(a, 0.0, -0.75, b - 0.9, 0.86, -0.15, 0.015)
+    // Two big pots and a wok ring.
+    for i in 0..2u32 {
+        let u = a + 0.6 + i.to_f32() * 0.75
+        k.color(v3(0.45, 0.44, 0.42), METAL)
+        k.lathe(u, 0.86, -0.45, [(0.25, 0.0), (0.26, 0.02), (0.26, 0.30), (0.275, 0.31), (0.275, 0.325), (0.245, 0.325), (0.24, 0.26), (0.0, 0.26)], 20)
+        t.steam.push(k.world(u, 1.25, -0.45).extend(1.0))
+        k.lit(PERSIMMON, 3.0, 0)
+        k.lathe(u, 0.862, -0.45, [(0.27, 0.0), (0.29, 0.01), (0.27, 0.02)], 16)
+    }
+    // Bowls, sauce bottles and chopstick cups along the counter.
+    for i in 0..7u32 {
+        let u = a + 0.25 + i.to_f32() * (b - a - 0.5) / 6.0 + d.span(-0.08, 0.08)
+        if i % 2 == 0 {
+            k.color(if i == 2 { v3(0.45, 0.06, 0.03) } else { v3(0.10, 0.24, 0.19) }, PAINT)
+            k.lathe(u, 1.0, 0.46, [(0.0, 0.0), (0.045, 0.0), (0.05, 0.015), (0.10, 0.06), (0.112, 0.085), (0.104, 0.085), (0.09, 0.062), (0.0, 0.058)], 16)
+            k.color(v3(0.75, 0.50, 0.22), JAR)
+            k.lathe(u, 1.06, 0.46, [(0.092, 0.0), (0.06, 0.012), (0.0, 0.018)], 10)
+        } else {
+            k.bottle(u, 1.0, 0.30, 0.8, v3(0.30, 0.03, 0.01))
+            k.bottle(u + 0.09, 1.0, 0.31, 0.7, v3(0.05, 0.03, 0.01))
+            k.color(v3(0.30, 0.18, 0.08), WOOD)
+            k.lathe(u + 0.2, 1.0, 0.3, [(0.0, 0.0), (0.035, 0.0), (0.04, 0.10), (0.034, 0.10), (0.0, 0.03)], 9)
+            for s in 0..5u32 { k.bar((u + 0.19 + 0.006 * s.to_f32(), 1.02, 0.3), (u + 0.16 + 0.018 * s.to_f32(), 1.24, 0.28 + 0.01 * s.to_f32()), 0.003, 4) }
+        }
+    }
+    for i in 0..4u32 { k.stool(a + 0.5 + i.to_f32() * (b - a - 1.0) / 3.0, 1.05, if i % 2 == 0 { v3(0.38, 0.07, 0.03) } else { v3(0.07, 0.17, 0.13) }) }
+    // Paper strips with dishes, lit from inside the stall.
+    for i in 0..9u32 {
+        let u = a + 0.18 + i.to_f32() * (b - a - 0.4) / 8.5
+        let l = d.span(0.42, 0.62)
+        for j in 0..2u32 {
+            let y = 2.42 - l * (j + 1).to_f32() * 0.5
+            k.glyph(k.at(u, y, 0.02), k.at(u + 0.24, y, 0.02), k.at(u + 0.24, y + l * 0.5, 0.02), k.at(u, y + l * 0.5, 0.02), if i % 4 == 1 { VERMILION } else { BONE }, 0, 0.7, 1, d.pick(64))
+        }
+    }
+    // Shelves with stacked bowls behind the cook.
+    for r in 0..3u32 {
+        let y = 1.35 + r.to_f32() * 0.42
+        k.color(v3(0.20, 0.10, 0.045), WOOD)
+        k.block(a + 0.1, y, -2.95, b - 0.1, y + 0.03, -2.6, 0.005)
+        for i in 0..9u32 {
+            let u = a + 0.35 + i.to_f32() * (b - a - 0.7) / 8.0
+            if (i + r) % 3 == 0 { k.bottle(u, y + 0.03, -2.78, 1.2, hue(mut d).scale(0.3)) } else { for s in 0..3u32 {
+                k.color(if (i + s) % 2 == 0 { v3(0.45, 0.40, 0.30) } else { v3(0.08, 0.22, 0.18) }, PAINT)
+                k.lathe(u, y + 0.03 + s.to_f32() * 0.035, -2.78, [(0.045, 0.0), (0.10, 0.055), (0.112, 0.08), (0.10, 0.08), (0.0, 0.04)], 10)
+            } }
+        }
+    }
+    // Round red lanterns at the front.
+    for i in 0..5u32 {
+        let u = a + 0.2 + i.to_f32() * (b - a - 0.4) / 4.0
+        let c = if i == 2 { SAFFRON } else { PERSIMMON }
+        k.ink = Ink { color: c, mat: PAPER, group: 0, par: 0.055 }
+        k.lathe(u, 2.02, 1.12, [(0.05, 0.0), (0.12, 0.05), (0.155, 0.15), (0.12, 0.25), (0.05, 0.30)], 16)
+        k.color(v3(0.03, 0.03, 0.03), PAINT)
+        k.lathe(u, 1.99, 1.12, [(0.0, 0.0), (0.052, 0.0), (0.052, 0.035), (0.0, 0.035)], 10)
+        k.lathe(u, 2.31, 1.12, [(0.0, 0.0), (0.052, 0.0), (0.052, 0.03), (0.0, 0.05)], 10)
+        k.bar((u, 2.34, 1.12), (u, 2.6, 1.12), 0.005, 4)
+        t.lamp(k, u, 2.05, 1.35, c, 1.5, 3.6, 0)
+    }
+    t.lamps.push(Lamp { pos: k.world(w * 0.5, 2.62, 0.35), color: v3(1.0, 0.60, 0.26).scale(30.0), range: 9.0, spot: true, dir: k.dir(0.0, -1.0, 0.42).normalize_or_zero(), angle: 1.05, shadow: true })
+    t.lamp(k, w * 0.35, 2.2, -0.9, v3(1.0, 0.62, 0.28), 5.0, 5.0, 0)
+    t.lamp(k, w * 0.75, 2.2, -1.2, v3(1.0, 0.62, 0.28), 5.0, 5.0, 0)
+    t.cook = k.world(a + 0.98, KERB - 0.10, -1.05)
+}
+/// Everything above the shop.
+fn Town.upper(mut t: Town, mut k: Kit, w: f32, floors: u32, wall: math.Vec3, stuff: u32, mut d: Dice) {
+    let y0 = 3.25
+    let top = y0 + floors.to_f32() * 2.9
+    let deep = -5.0
+    k.color(wall, stuff)
+    // The front is cut into strips round the windows so that they sit in reveals.
+    let cols = std.f32.max((w / 1.9).round(), 2.0)
+    let cw = w / cols
+    let balcony = d.pick(3)
+    for f in 0..floors {
+        let y = y0 + f.to_f32() * 2.9
+        for c in 0..cols.to_u32() {
+            let u = c.to_f32() * cw
+            let (a, b) = (u + cw * 0.18, u + cw * 0.82)
+            let (s, e) = if (c + balcony) % 3 == 0 { (y + 0.12, y + 2.25) } else { (y + 0.85, y + 2.25) }
+            k.color(wall, stuff)
+            k.pane(u, y, a, y + 2.9, 0.0)
+            k.pane(b, y, u + cw, y + 2.9, 0.0)
+            k.pane(a, y, b, s, 0.0)
+            k.pane(a, e, b, y + 2.9, 0.0)
+            let r: f32 = 0.14
+            k.color(wall.scale(0.7), stuff)
+            k.face(k.at(a, s, 0.0), k.at(a, s, -r), k.at(a, e, -r), k.at(a, e, 0.0), [0.0, s, r, e])
+            k.face(k.at(b, s, -r), k.at(b, s, 0.0), k.at(b, e, 0.0), k.at(b, e, -r), [0.0, s, r, e])
+            k.face(k.at(a, s, 0.0), k.at(b, s, 0.0), k.at(b, s, -r), k.at(a, s, -r), [a, 0.0, b, r])
+            k.face(k.at(a, e, -r), k.at(b, e, -r), k.at(b, e, 0.0), k.at(a, e, 0.0), [a, 0.0, b, r])
+            // Lit rooms are the exception.
+            let on = d.next() < 0.36
+            let tone = if d.next() < 0.72 { v3(1.0, 0.62, 0.28) } else { CELADON }
+            k.ink = Ink { color: if on { tone.scale(d.span(0.5, 1.0)) } else { v3(0.02, 0.025, 0.022) }, mat: WINDOW, group: if on { 0 } else { 63 }, par: d.next() }
+            k.face(k.at(a, s, -r), k.at(b, s, -r), k.at(b, e, -r), k.at(a, e, -r), [0.0, 0.0, 1.0, 1.0])
+            if on && d.next() < 0.6 { t.lamp(k, (a + b) * 0.5, (s + e) * 0.5, 0.35, tone, 0.45, 2.6, 0) }
+            k.color(v3(0.07, 0.07, 0.06), METAL)
+            k.block(a, s, -r, a + 0.04, e, -r + 0.05, 0.0)
+            k.block(b - 0.04, s, -r, b, e, -r + 0.05, 0.0)
+            k.block((a + b) * 0.5 - 0.02, s, -r, (a + b) * 0.5 + 0.02, e, -r + 0.04, 0.0)
+            k.block(a, e - 0.04, -r, b, e, -r + 0.05, 0.0)
+            k.color(wall.scale(1.3), CONCRETE)
+            k.block(a - 0.06, s - 0.07, -0.02, b + 0.06, s, 0.09, 0.012)
+            if (c + balcony) % 3 == 0 && f < 4 {
+                // Balcony: slab, rail, plants, sometimes washing.
+                let (p, q, out) = (u + 0.05, u + cw - 0.05, 0.85f32)
+                k.color(wall.scale(0.8), CONCRETE)
+                k.block(p, y - 0.02, 0.0, q, y + 0.10, out, 0.015)
+                k.color(v3(0.06, 0.09, 0.08), METAL)
+                k.tube([k.at(p + 0.03, y + 1.05, 0.0), k.at(p + 0.03, y + 1.05, out - 0.04), k.at(q - 0.03, y + 1.05, out - 0.04), k.at(q - 0.03, y + 1.05, 0.0)], 0.02, 5)
+                let bars = ((q - p) / 0.13).to_u32()
+                for i in 0..=bars { k.block(p + 0.03 + (q - p - 0.06) * i.to_f32() / bars.to_f32() - 0.006, y + 0.1, out - 0.046, p + 0.03 + (q - p - 0.06) * i.to_f32() / bars.to_f32() + 0.006, y + 1.04, out - 0.034, 0.0) }
+                for _ in 0..1 + d.pick(3) {
+                    let pu = d.span(p + 0.2, q - 0.2)
+                    k.pot(pu, y + 0.1, out - 0.2, 0.12, 0.22, v3(0.24, 0.10, 0.05).scale(d.span(0.5, 1.2)))
+                    k.color(v3(0.05, 0.13, 0.04), LEAF)
+                    k.plant(pu, y + 0.3, out - 0.2, d.span(0.45, 0.95), 16, d.span(0.3, 1.8), mut d)
+                }
+                if d.next() < 0.5 {
+                    k.color(v3(0.1, 0.1, 0.1), METAL)
+                    k.bar((p, y + 2.0, 0.6), (q, y + 2.0, 0.6), 0.008, 4)
+                    let x = p + 0.12
+                    while x < q - 0.4 {
+                        let (cw2, l) = (d.span(0.22, 0.42), d.span(0.45, 0.85))
+                        k.color([v3(0.30, 0.27, 0.20), v3(0.22, 0.07, 0.03), v3(0.05, 0.13, 0.11), v3(0.14, 0.14, 0.12)][d.pick(4).to_u64()], FABRIC)
+                        k.pane(x, y + 2.0 - l, x + cw2, y + 2.0, 0.6)
+                        x += cw2 + 0.06
+                    }
+                }
+            } else if d.next() < 0.45 {
+                // Cooling unit with its fan, on brackets, and a pipe down.
+                let (x, q) = ((a + b) * 0.5 - 0.38 + d.span(-0.1, 0.1), s - 0.72)
+                k.color(v3(0.30, 0.30, 0.26).scale(d.span(0.5, 1.0)), PAINT)
+                k.block(x, q, 0.06, x + 0.78, q + 0.55, 0.36, 0.025)
+                k.color(v3(0.03, 0.03, 0.03), METAL)
+                k.lathe_out(x + 0.28, q + 0.275, 0.365, 0.21)
+                k.block(x + 0.55, q + 0.08, 0.36, x + 0.72, q + 0.47, 0.37, 0.0)
+                k.color(v3(0.12, 0.12, 0.11), METAL)
+                k.block(x + 0.08, q - 0.05, 0.0, x + 0.12, q, 0.36, 0.0)
+                k.block(x + 0.66, q - 0.05, 0.0, x + 0.70, q, 0.36, 0.0)
+                k.color(v3(0.16, 0.15, 0.13), PAINT)
+                k.bar((x + 0.74, q + 0.1, 0.05), (x + 0.74, q - 1.2, 0.05), 0.018, 5)
+            }
+        }
+        // A ledge between floors.
+        k.color(wall.scale(1.15), CONCRETE)
+        k.block(0.0, y - 0.09, -0.02, w, y + 0.03, 0.07, 0.015)
+    }
+    // Parapet, roof edge, side walls.
+    k.color(wall.scale(0.9), stuff)
+    k.block(0.0, top, -0.3, w, top + 0.7, 0.05, 0.02)
+    k.face(k.at(0.0, 0.0, 0.0), k.at(0.0, 0.0, deep), k.at(0.0, top, deep), k.at(0.0, top, 0.0), [0.0, 0.0, 5.0, top])
+    k.face(k.at(w, 0.0, deep), k.at(w, 0.0, 0.0), k.at(w, top, 0.0), k.at(w, top, deep), [0.0, 0.0, 5.0, top])
+    // Pipes the whole way down.
+    for i in 0..1 + d.pick(2) {
+        let u = if i == 0 { 0.12 } else { w - 0.14 }
+        let r = d.span(0.035, 0.06)
+        k.color(v3(0.13, 0.10, 0.07).scale(d.span(0.6, 1.4)), PAINT)
+        k.bar((u, 0.0, 0.12), (u, top + 0.4, 0.12), r, 8)
+        for j in 0..floors + 1 { k.lathe(u, 1.4 + j.to_f32() * 2.7, 0.12, [(r + 0.012, 0.0), (r + 0.015, 0.02), (r + 0.015, 0.06), (r + 0.012, 0.08)], 8) }
+    }
+    // Things on the roof: a tank, masts.
+    k.color(v3(0.10, 0.09, 0.08), METAL)
+    if d.next() < 0.6 { k.lathe(w * d.span(0.3, 0.7), top + 0.6, -1.6, [(0.0, 0.5), (0.7, 0.5), (0.72, 0.55), (0.72, 1.9), (0.6, 2.0), (0.0, 2.25)], 14) }
+    for _ in 0..2 {
+        let u = d.span(0.4, w - 0.4)
+        k.bar((u, top, -0.8), (u, top + d.span(1.5, 3.2), -0.8), 0.02, 5)
+    }
+}
+/// A round grille facing the street.
+fn Kit.lathe_out(mut k: Kit, u: f32, y: f32, d: f32, r: f32) {
+    let n = k.dir(0.0, 0.0, 1.0)
+    for ring in 0..4u32 {
+        let (a, b) = (r * (ring.to_f32() + 0.35) / 4.0, r * (ring.to_f32() + 0.8) / 4.0)
+        let prev: u32 = 0
+        for s in 0..=16u32 {
+            let (sn, cs) = std.f32.sin_cos(s.to_f32() / 16.0 * std.f32.TAU)
+            let i = k.put(k.at(u + cs * a, y + sn * a, d), n, 0.0, 0.0)
+            let _ = k.put(k.at(u + cs * b, y + sn * b, d + 0.012), n, 1.0, 0.0)
+            if s > 0 {
+                k.tri(prev, prev + 1, i + 1)
+                k.tri(prev, i + 1, i)
+            }
+            prev = i
+        }
+    }
+}
+fn frame_of(mut k: Kit, side: f32, z0: f32, w: f32) {
+    // Right along the wall as seen from the street.
+    if side < 0.0 {
+        k.o = v3(-HALF, KERB, z0)
+        k.u = v3(0.0, 0.0, -1.0)
+        k.d = v3(1.0, 0.0, 0.0)
+    } else {
+        k.o = v3(HALF, KERB, z0 - w)
+        k.u = v3(0.0, 0.0, 1.0)
+        k.d = v3(-1.0, 0.0, 0.0)
+    }
+}
+/// Which house stands where: side, near end, width, seed.
+fn plan() -> Vec<(f32, f32, f32, u32)> {
+    let out: Vec<(f32, f32, f32, u32)> = []
+    for side in [-1.0f32, 1.0f32] {
+        let d = Dice { s: if side < 0.0 { 77 } else { 4242 } }
+        let z: f32 = if side < 0.0 { 13.0 } else { 11.4 }
+        let i: u32 = 0
+        while z > FAR_END {
+            let w = d.span(5.0, 6.9)
+            out.push((side, z, w, i))
+            z -= w
+            i += 1
+        }
+    }
+    out
+}
+/// Builds house number `n` of the plan. False when all are done.
+fn Town.house(mut t: Town, mut k: Kit, n: u64) -> bool {
+    if t.plots.len() == 0 { t.plots = plan() }
+    if n >= t.plots.len() { return false }
+    let (side, z0, w, i) = t.plots[n]
+    let left = side < 0.0
+    let d = Dice { s: n.to_u32() * 9176 + 31 }
+    frame_of(mut k, side, z0, w)
+    // The three dark shops, the stall, and a mixed row otherwise.
+    let goal: u32 = if left && i == 3 { 1 } else if !left && i == 4 { 2 } else if left && i == 7 { 3 } else { 0 }
+    let stall = !left && i == 2
+    let kinds: [u32; 10] = if left { [5, 2, 1, 3, 5, 4, 2, 1, 6, 5] } else { [4, 5, 0, 6, 2, 5, 3, 1, 4, 2] }
+    let kind = kinds[(i % 10).to_u64()]
+    let group = if goal > 0 { goal } else { 0 }
+    let c = if goal == 1 { SAFFRON } else if goal == 2 { JADE } else if goal == 3 { VERMILION } else { hue(mut d) }
+    t.shop(mut k, w, kind, group, c, mut d)
+    let floors = 3 + d.pick(3)
+    let stuffs: [u32; 3] = [CONCRETE, TILE, CONCRETE]
+    let stuff = stuffs[d.pick(3).to_u64()]
+    let wall = wall_color(mut d)
+    t.upper(mut k, w, floors, wall, stuff, mut d)
+    if stall {
+        t.stall(mut k, w, mut d)
+        t.awning(mut k, 0.2, w - 0.2, 2.95, 1.45, 0.42, v3(0.42, 0.10, 0.035))
+        t.board(mut k, 0.5, w - 0.5, 3.12, 0.72, 0.30, SAFFRON, 5, 3.4, 2, mut d)
+        t.blade(mut k, w - 0.6, 4.3, 7.6, 0.82, PERSIMMON, 6, 3.0, 0, mut d)
+        return true
+    }
+    if goal > 0 {
+        t.board(mut k, 0.4, w - 0.4, 3.05, 1.05, 0.34, c, goal, 4.4, 0, mut d)
+        t.blade(mut k, if left { 0.9 } else { w - 0.9 }, 4.7, 9.1, 1.1, c, goal, 4.0, 2, mut d)
+        t.goals.push(Goal { at: k.world(w * 0.5, 0.0, 1.0), sign: k.world(w * 0.5, 3.6, 0.5), door: k.world(w * 0.5, 1.2, 0.0), color: c, side })
+        t.awning(mut k, 0.3, w - 0.3, 2.9, 0.9, 0.3, mix3(c, v3(0.1, 0.1, 0.08), 0.6).scale(0.35))
+        return true
+    }
+    let r = d.next()
+    let own = t.group()
+    if kind != 5 || r < 0.5 { t.board(mut k, 0.35, w * d.span(0.55, 0.95), 3.02, d.span(0.45, 0.75), 0.22, c, own, d.span(1.4, 2.8), d.pick(3), mut d) }
+    if kind != 5 && d.next() < 0.75 { t.awning(mut k, 0.2, w - 0.2, 2.85, d.span(0.9, 1.35), d.span(0.25, 0.42), wall_color(mut d).scale(1.8)) }
+    if d.next() < 0.78 {
+        let y = d.span(4.1, 5.2)
+        let g2 = t.group()
+        let b = hue(mut d)
+        t.blade(mut k, d.span(0.7, w - 0.7), y, y + d.span(1.8, 4.6), d.span(0.5, 0.95), b, g2, d.span(1.3, 2.8), d.pick(3), mut d)
+    }
+    if d.next() < 0.4 {
+        let g3 = t.group()
+        let b = hue(mut d)
+        t.blade(mut k, d.span(0.7, w - 0.7), 9.0, 9.0 + d.span(1.5, 3.0), 0.7, b, g3, 2.0, 0, mut d)
+    }
+    // Clutter on the pavement.
+    if kind == 5 {
+        t.machine(mut k, w * 0.35, 0.42, if d.next() < 0.5 { BONE } else { CELADON }, wall_color(mut d).scale(1.5), mut d)
+        if d.next() < 0.6 { t.machine(mut k, w * 0.35 + 0.92, 0.42, hue(mut d), v3(0.35, 0.33, 0.27), mut d) }
+    }
+    for j in 0..3u32 {
+        let u = if j == 0 { 0.5 } else if j == 1 { w - 0.55 } else { w * 0.72 }
+        let what = d.pick(4)
+        if what == 0 {
+            k.crate(u, 0.0, 0.5, 0.52, 0.28, v3(0.22, 0.13, 0.06))
+            k.heap(u, 0.2, 0.5, 0.45, [v3(0.7, 0.22, 0.03), v3(0.15, 0.35, 0.06), v3(0.55, 0.05, 0.03)][d.pick(3).to_u64()], mut d)
+            k.crate(u + 0.05, 0.3, 0.35, 0.48, 0.26, v3(0.16, 0.10, 0.05))
+        } else if what == 1 {
+            k.pot(u, 0.0, 0.42, 0.2, 0.36, v3(0.08, 0.10, 0.09))
+            k.color(v3(0.05, 0.15, 0.05), LEAF)
+            k.plant(u, 0.32, 0.42, 1.15, 22, 0.7, mut d)
+        } else if what == 2 {
+            k.stool(u, 0.6, v3(0.10, 0.18, 0.13))
+            k.stool(u + 0.45, 0.75, v3(0.36, 0.12, 0.04))
+        }
+    }
+    true
+}
+/// Kerbs, cables, lanterns, street lamps, the railway and the far towers.
+fn Town.rest(mut t: Town, mut k: Kit) {
+    let d = Dice { s: 991 }
+    k.o = math.Vec3.ZERO
+    k.u = v3(1.0, 0.0, 0.0)
+    k.d = v3(0.0, 0.0, 1.0)
+    // Cables from wall to wall; every third one carries lanterns.
+    for i in 0..26u32 {
+        let z = 9.0 - i.to_f32() * 2.5 + d.span(-0.8, 0.8)
+        let y = d.span(4.6, 9.5)
+        let a = v3(-HALF + 0.1, y, z)
+        let b = v3(HALF - 0.1, y + d.span(-0.9, 0.9), z + d.span(-2.2, 2.2))
+        let sag = d.span(0.3, 0.8)
+        k.color(v3(0.015, 0.015, 0.015), PAINT)
+        k.cable(a, b, sag, 0.012)
+        if d.next() < 0.6 { k.cable(a.add(v3(0.0, 0.12, 0.05)), b.add(v3(0.0, 0.2, 0.3)), sag * 1.3, 0.008) }
+        if i % 3 == 1 {
+            let c = if i % 2 == 0 { SAFFRON } else if i % 9 == 1 { CELADON } else { BONE }
+            for j in 1..6u32 {
+                let q = j.to_f32() / 6.0
+                let p = mix3(a, b, q)
+                p.y -= sag * 4.0 * q * (1.0 - q) + 0.05
+                p.x += bend(p.z)
+                t.lanterns.push(Lantern { pos: p, color: c, size: d.span(0.85, 1.15), phase: d.next() * 6.28 })
+            }
+        }
+    }
+    k.close()
+    // Kerb stones, drains and iron covers.
+    for s in [-1.0f32, 1.0f32] {
+        let z: f32 = 14.0
+        while z > FAR_END - 6.0 {
+            k.color(v3(0.10, 0.10, 0.092).scale(d.span(0.8, 1.15)), CONCRETE)
+            k.block(s * 3.05 - 0.09, -0.1, z - 0.99, s * 3.05 + 0.09, KERB, z, 0.018)
+            z -= 1.0
+            if (14.0 - z).round().to_u32() % 12 == 0 { k.close() }
+        }
+        k.close()
+    }
+    for i in 0..5u32 {
+        let (x, z) = ([1.3f32, -1.7, 1.9, -0.9, 1.0][i.to_u64()], 1.2 - i.to_f32() * 10.5)
+        k.color(v3(0.06, 0.06, 0.055), METAL)
+        for j in 0..12u32 { k.block(x - 0.43, -0.02, z - 0.42 + j.to_f32() * 0.072, x + 0.43, 0.007, z - 0.382 + j.to_f32() * 0.072, 0.003) }
+        k.block(x - 0.50, -0.02, z - 0.49, x - 0.43, 0.009, z + 0.49, 0.003)
+        k.block(x + 0.43, -0.02, z - 0.49, x + 0.50, 0.009, z + 0.49, 0.003)
+        k.block(x - 0.43, -0.02, z - 0.49, x + 0.43, 0.009, z - 0.42, 0.003)
+        k.block(x - 0.43, -0.02, z + 0.42, x + 0.43, 0.009, z + 0.49, 0.003)
+        k.color(v3(0.004, 0.004, 0.004), CONCRETE)
+        k.block(x - 0.44, -0.03, z - 0.43, x + 0.44, 0.003, z + 0.43, 0.0)
+        t.steam.push(v3(x + bend(z), 0.1, z).extend(0.7))
+    }
+    k.close()
+    // Lamp posts leaning over the street.
+    for i in 0..5u32 {
+        let s: f32 = if i % 2 == 0 { -1.0 } else { 1.0 }
+        let (x, z) = (s * 3.25, 4.6 - i.to_f32() * 12.0)
+        k.color(v3(0.05, 0.065, 0.055), METAL)
+        k.lathe(x, KERB, z, [(0.0, 0.0), (0.11, 0.0), (0.11, 0.25), (0.06, 0.32), (0.05, 1.0)], 10)
+        k.tube([v3(x, 0.9, z), v3(x, 4.4, z), v3(x - s * 0.25, 5.0, z), v3(x - s * 0.9, 5.25, z)], 0.045, 8)
+        k.block(x - s * 1.0 - 0.32, 5.17, z - 0.11, x - s * 1.0 + 0.32, 5.27, z + 0.11, 0.03)
+        k.lit(BONE, 14.0, if i == 3 { 7 } else { 0 })
+        k.block(x - s * 1.0 - 0.26, 5.155, z - 0.07, x - s * 1.0 + 0.26, 5.172, z + 0.07, 0.0)
+        t.lamps.push(Lamp { pos: v3(x - s * 1.0 + bend(z), 5.1, z), color: v3(1.0, 0.76, 0.44).scale(34.0), range: 11.0, spot: true, dir: v3(-s * 0.12, -1.0, 0.0), angle: 0.80, group: if i == 3 { 7 } else { 0 }, shadow: i < 3 })
+        k.close()
+    }
+    // The railway crosses at the far end on tall piers.
+    let zr: f32 = -47.0
+    let y: f32 = 11.2
+    k.curved = false
+    k.color(v3(0.07, 0.075, 0.065), CONCRETE)
+    k.block(-60.0, y - 1.1, zr - 2.4, 60.0, y - 0.2, zr + 2.4, 0.08)
+    k.block(-60.0, y - 0.2, zr + 2.1, 60.0, y + 0.55, zr + 2.4, 0.03)
+    k.block(-60.0, y - 0.2, zr - 2.4, 60.0, y + 0.55, zr - 2.1, 0.03)
+    for i in 0..9u32 {
+        let x = -48.0 + i.to_f32() * 12.0 + 5.0
+        k.block(x - 0.7, 0.0, zr - 0.9, x + 0.7, y - 1.1, zr + 0.9, 0.12)
+    }
+    k.lit(BONE, 1.2, 0)
+    for i in 0..40u32 { k.block(-60.0 + i.to_f32() * 3.0, y + 0.2, zr + 2.4, -59.2 + i.to_f32() * 3.0, y + 0.28, zr + 2.42, 0.0) }
+    k.close()
+    // Towers in the haze.
+    for i in 0..46u32 {
+        let z = -66.0 - d.next() * 190.0
+        let spread = 24.0 + (-z - 60.0) * 0.75
+        let x = 4.0 + d.span(-1.0, 1.0) * spread
+        let (w, l) = (d.span(5.0, 13.0), d.span(5.0, 13.0))
+        let h = d.span(22.0, 60.0) + (-z - 60.0) * 0.28 * d.next()
+        if (x - 6.0).abs() < 9.0 { h *= 0.55 + 0.45 * d.next() }
+        k.ink = Ink { color: v3(0.030, 0.036, 0.032), mat: TOWER, group: 0, par: d.next() }
+        k.block(x - w, 0.0, z - l, x + w, h, z + l, 0.0)
+        k.block(x - w * 0.6, h, z - l * 0.6, x + w * 0.6, h * 1.18, z + l * 0.6, 0.0)
+        k.color(v3(0.02, 0.02, 0.02), METAL)
+        k.block(x - 0.2, h * 1.18, z - 0.2, x + 0.2, h * 1.18 + 9.0, z + 0.2, 0.0)
+        k.lit(VERMILION, 24.0, 48)
+        k.block(x - 0.35, h * 1.18 + 9.0, z - 0.35, x + 0.35, h * 1.18 + 9.7, z + 0.35, 0.0)
+        if d.next() < 0.45 {
+            // A huge quiet sign on its side.
+            let g = hue(mut d)
+            let q = d.span(2.0, 4.0)
+            let m = 1 + d.pick(4)
+            for j in 0..m { k.glyph(v3(x - q, h - 4.0 - q * 2.0 * (j + 1).to_f32(), z + l + 0.2), v3(x + q, h - 4.0 - q * 2.0 * (j + 1).to_f32(), z + l + 0.2), v3(x + q, h - 4.0 - q * 2.0 * j.to_f32(), z + l + 0.2), v3(x - q, h - 4.0 - q * 2.0 * j.to_f32(), z + l + 0.2), g, 0, 2.0, 0, d.pick(64)) }
+        }
+        if i % 6 == 5 { k.close() }
+    }
+    k.close()
+    k.curved = true
+}

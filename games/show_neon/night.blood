@@ -1,0 +1,282 @@
+/// Everything the street needs on the GPU, and the order it is drawn in.
+namespace show_neon
+
+const NIGHT_WORDS: u64 = 12 + 48 + 256
+const AIR_FAR: f32 = 90.0
+
+struct Night {
+    uni: rhi.Buffer
+    layout: rhi.Layout
+    group: rhi.Group = rhi.Group {}
+    ground_group: rhi.Group = rhi.Group {}
+    fill_group: rhi.Group
+    noise: rhi.Texture
+    script: rhi.Texture
+    glow: rhi.Texture
+    air: rhi.Texture
+    air_work: rhi.Texture
+    mirror: rhi.Texture = rhi.Texture {}
+    mirror_depth: rhi.Texture = rhi.Texture {}
+    wide: u32 = 0
+    high: u32 = 0
+    tile: rhi.Sampler
+    street: rhi.Pipeline = rhi.Pipeline {}
+    street_mirror: rhi.Pipeline = rhi.Pipeline {}
+    street_cast: rhi.Pipeline = rhi.Pipeline {}
+    back: rhi.Pipeline = rhi.Pipeline {}
+    back_mirror: rhi.Pipeline = rhi.Pipeline {}
+    ground: rhi.Pipeline = rhi.Pipeline {}
+    rain: rhi.Pipeline = rhi.Pipeline {}
+    drip: rhi.Pipeline = rhi.Pipeline {}
+    splash: rhi.Pipeline = rhi.Pipeline {}
+    holo: rhi.Pipeline = rhi.Pipeline {}
+    fill_glow: rhi.Pipeline = rhi.Pipeline {}
+    fill_air: rhi.Pipeline = rhi.Pipeline {}
+    fill_layout: rhi.Layout
+    vb: rhi.Buffer = rhi.Buffer {}
+    ib: rhi.Buffer = rhi.Buffer {}
+    chunks: Vec<Chunk> = []
+    fish_vb: rhi.Buffer = rhi.Buffer {}
+    fish_ib: rhi.Buffer = rhi.Buffer {}
+    fish_count: u32 = 0
+    figures: rhi.Buffer
+    figure_count: u32 = 0
+    edges: rhi.Buffer = rhi.Buffer {}
+    drips: u32 = 0
+    /// Rain drops drawn; fewer on weak machines.
+    drops: u32 = 6500
+    wait_uni: rhi.Buffer
+    wait_group: rhi.Group
+    wait_pipe: rhi.Pipeline
+}
+fn street_vertices() -> Vec<rhi.VertexBuffer> {
+    [rhi.VertexBuffer { stride: 32, attrs: [rhi.Attr { format: rhi.VF_F32X3, offset: 0, location: 0 }, rhi.Attr { format: rhi.VF_SNORM8X4, offset: 12, location: 1 }, rhi.Attr { format: rhi.VF_F32X2, offset: 16, location: 2 }, rhi.Attr { format: rhi.VF_UNORM8X4, offset: 24, location: 3 }, rhi.Attr { format: rhi.VF_U32, offset: 28, location: 4 }] }]
+}
+fn Night.new() -> Night needs { rhi.Host } {
+    let vf = rhi.VERTEX | rhi.FRAGMENT
+    let layout = rhi.layout([rhi.Slot.uniform(0, vf), rhi.Slot.texture(1, rhi.FRAGMENT, .D2), rhi.Slot.texture(2, vf, .D3), rhi.Slot.sampler(3, rhi.FRAGMENT), rhi.Slot.texture(4, rhi.FRAGMENT, .D2), rhi.Slot.read(5, vf)])
+    let fill_layout = rhi.layout([rhi.Slot.uniform(0, rhi.COMPUTE), rhi.Slot.texture(1, rhi.COMPUTE, .D2), rhi.Slot.sampler(3, rhi.COMPUTE), rhi.Slot.image_write(6, rhi.COMPUTE, .D3, gfx.HDR), rhi.Slot.image_write(7, rhi.COMPUTE, .D3, gfx.HDR)])
+    let noise = upload_mips(noise_sheet(), NOISE, 4, rhi.Format.RGBA8)
+    let script = upload_mips(glyph_sheet(), GLYPH * 8, 1, rhi.Format.R8)
+    let glow = rhi.texture(rhi.TextureDesc { w: 20, h: 12, layers: 96, d3: true, format: gfx.HDR, usage: rhi.TEX_BIND | rhi.TEX_STORAGE })
+    let volume = rhi.TextureDesc { w: 96, h: 54, layers: 32, d3: true, format: gfx.HDR, usage: rhi.TEX_BIND | rhi.TEX_COPY_DST }
+    let air_work = rhi.texture(rhi.TextureDesc { usage: rhi.TEX_STORAGE | rhi.TEX_COPY_SRC, ..volume })
+    let uni = rhi.buffer(NIGHT_WORDS * 4, rhi.BUF_UNIFORM | rhi.BUF_COPY_DST)
+    let tile = rhi.sampler(rhi.SamplerDesc { wrap: .Repeat, aniso: 4 })
+    let wait_uni = rhi.buffer(16, rhi.BUF_UNIFORM | rhi.BUF_COPY_DST)
+    let wait_layout = rhi.layout([rhi.Slot.uniform(0, rhi.FRAGMENT), rhi.Slot.texture(1, rhi.FRAGMENT, .D2), rhi.Slot.sampler(2, rhi.FRAGMENT)])
+    let w = rhi.shader(LOADING)
+    Night {
+        uni, layout, fill_layout, noise, script, glow, air_work, tile, wait_uni
+        air: rhi.texture(volume)
+        fill_group: rhi.group(fill_layout, [rhi.Bind.buffer(0, uni), rhi.Bind.texture(1, noise), rhi.Bind.sampler(3, tile), rhi.Bind.texture(6, glow), rhi.Bind.texture(7, air_work)])
+        figures: rhi.buffer(96 * 8, rhi.BUF_STORAGE | rhi.BUF_COPY_DST)
+        wait_group: rhi.group(wait_layout, [rhi.Bind.buffer(0, wait_uni), rhi.Bind.texture(1, script), rhi.Bind.sampler(2, tile)])
+        wait_pipe: rhi.pipeline(rhi.PipelineDesc { vs: w, fs: w, layouts: [wait_layout], targets: [rhi.Target { format: rhi.Format.BGRA8 }] })
+    }
+}
+/// Hands the lit air to every shader of the engine, and the night sky with it.
+fn Night.lend(n: Night, mut f: gfx.Frame) needs { rhi.Host } {
+    let blank = rhi.texture(rhi.TextureDesc { w: 1, h: 1, layers: 6, format: gfx.HDR, usage: rhi.TEX_BIND | rhi.TEX_COPY_DST })
+    let flat = rhi.texture(rhi.TextureDesc { w: 1, h: 1, format: gfx.HDR, usage: rhi.TEX_BIND | rhi.TEX_COPY_DST })
+    let data = rhi.buffer_f32([0.5, AIR_FAR, 3.6, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0], rhi.BUF_UNIFORM)
+    f.use_sky(gfx.SkyViews { env: rhi.view(blank, rhi.ViewDesc { dim: .Cube }), air: n.air.view(), clouds: flat.view(), data })
+    f.set_sky(gfx.Sky { wgsl: NIGHT_SKY })
+}
+/// Builds pipelines in small steps, one call a frame. True when there are no more.
+fn Night.build(mut n: Night, f: gfx.Frame, step: u32) -> bool needs { rhi.Host } {
+    let layouts = [f.layout, n.layout]
+    let hdr = rhi.Target { format: gfx.HDR }
+    let light = rhi.Target { format: gfx.HDR, blend: .Additive }
+    match step {
+        0 => {
+            let s = rhi.shader("${gfx.PRELUDE}${COMMON}${STREET}")
+            n.street = rhi.pipeline(rhi.PipelineDesc { vs: s, fs: s, layouts: layouts.to_vec(), cull: .None, depth_format: gfx.DEPTH, samples: gfx.SAMPLES, targets: [hdr], buffers: street_vertices() })
+            n.back = rhi.pipeline(rhi.PipelineDesc { vs: s, fs: s, vs_entry: "back", fs_entry: "fs_back", layouts: layouts.to_vec(), cull: .None, depth_format: gfx.DEPTH, depth_write: false, depth_cmp: .Always, samples: gfx.SAMPLES, targets: [hdr] })
+            n.street_mirror = rhi.pipeline(rhi.PipelineDesc { vs: s, fs: s, vs_entry: "vs_mirror", fs_entry: "fs_mirror", layouts: layouts.to_vec(), cull: .None, depth_format: gfx.DEPTH, targets: [hdr], buffers: street_vertices() })
+            n.back_mirror = rhi.pipeline(rhi.PipelineDesc { vs: s, fs: s, vs_entry: "back", fs_entry: "fs_back_mirror", layouts: layouts.to_vec(), cull: .None, depth_format: gfx.DEPTH, depth_write: false, depth_cmp: .Always, targets: [hdr] })
+        }
+        1 => {
+            let s = rhi.shader("${gfx.SHADOW_PRELUDE}${STREET_CAST}")
+            n.street_cast = rhi.pipeline(rhi.PipelineDesc { vs: s, layouts: [f.cast_layout], cull: .None, depth_format: gfx.DEPTH, depth_cmp: .Less, depth_bias: 2, depth_slope: 2.0, buffers: street_vertices() })
+            let g = rhi.shader("${gfx.PRELUDE}${COMMON}${GROUND}")
+            n.ground = rhi.pipeline(rhi.PipelineDesc { vs: g, fs: g, layouts: layouts.to_vec(), cull: .None, depth_format: gfx.DEPTH, samples: gfx.SAMPLES, targets: [hdr] })
+        }
+        2 => {
+            let s = rhi.shader("${gfx.PRELUDE}${COMMON}${RAIN}")
+            n.rain = rhi.pipeline(rhi.PipelineDesc { vs: s, fs: s, vs_entry: "rain", layouts: layouts.to_vec(), cull: .None, depth_format: gfx.DEPTH, depth_write: false, samples: gfx.SAMPLES, targets: [light] })
+            n.drip = rhi.pipeline(rhi.PipelineDesc { vs: s, fs: s, vs_entry: "drip", layouts: layouts.to_vec(), cull: .None, depth_format: gfx.DEPTH, depth_write: false, samples: gfx.SAMPLES, targets: [light] })
+            n.splash = rhi.pipeline(rhi.PipelineDesc { vs: s, fs: s, vs_entry: "splash", fs_entry: "fs_splash", layouts: layouts.to_vec(), cull: .None, depth_format: gfx.DEPTH, depth_write: false, samples: gfx.SAMPLES, targets: [light] })
+            let h = rhi.shader("${gfx.PRELUDE}${COMMON}${HOLO}")
+            n.holo = rhi.pipeline(rhi.PipelineDesc { vs: h, fs: h, layouts: layouts.to_vec(), cull: .None, depth_format: gfx.DEPTH, depth_write: false, samples: gfx.SAMPLES, targets: [light], buffers: street_vertices() })
+        }
+        3 => {
+            let s = rhi.shader("${gfx.PRELUDE}${AIR}")
+            n.fill_glow = rhi.compute(s, "glow", [f.layout, n.fill_layout])
+            n.fill_air = rhi.compute(s, "air", [f.layout, n.fill_layout])
+        }
+        _ => return true
+    }
+    false
+}
+/// Sends the finished street to the GPU.
+fn Night.take(mut n: Night, k: Kit, t: Town) needs { rhi.Host } {
+    n.vb = rhi.buffer(k.n * 32, rhi.BUF_VERTEX | rhi.BUF_COPY_DST)
+    n.ib = rhi.buffer(k.m * 4, rhi.BUF_INDEX | rhi.BUF_COPY_DST)
+    rhi.write_u32(n.vb, 0, k.words[0..k.n * 8])
+    rhi.write_u32(n.ib, 0, k.idx[0..k.m])
+    n.chunks = k.chunks.clone()
+    let e: Vec<f32> = []
+    for q in t.edges { for p in [q.0, q.1] { for v in [p.x, p.y, p.z, 0.0] { e.push(v) } } }
+    n.edges = rhi.buffer_f32(e, rhi.BUF_STORAGE)
+    n.drips = t.edges.len().to_u32() * 40
+}
+/// A long-finned fish, about five metres from nose to tail, built once and drawn as light.
+fn Night.make_fish(mut n: Night) needs { rhi.Host } {
+    let k = Kit.new(6000)
+    k.curved = false
+    k.color(math.Vec3.ONE, PAINT)
+    let rows: u32 = 40
+    let sides: u32 = 20
+    for i in 0..=rows {
+        let t = i.to_f32() / rows.to_f32()
+        let z = -2.2 + t * 3.6
+        let r = (t * 3.0).min(1.0).sqrt() * (1.0 - t).max(0.0).pow(0.75) * 0.62 + 0.05
+        for s in 0..=sides {
+            let (sn, cs) = std.f32.sin_cos(s.to_f32() / sides.to_f32() * std.f32.TAU)
+            let _ = k.put(v3(cs * r * 0.72, sn * r, z), v3(cs, sn * 0.7, (t - 0.3) * 0.8).normalize_or_zero(), s.to_f32() / sides.to_f32(), t)
+        }
+    }
+    for i in 0..rows { for s in 0..sides {
+        let a = i * (sides + 1) + s
+        k.tri(a, a + 1, a + sides + 2)
+        k.tri(a, a + sides + 2, a + sides + 1)
+    } }
+    // Fins: root, direction, length, spread, ripple.
+    let fins: [(math.Vec3, math.Vec3, math.Vec3, f32, f32); 6] = [
+        (v3(0.38, -0.1, -1.2), v3(0.75, -0.25, 0.62), v3(0.0, 0.0, 1.0), 2.1, 1.1)
+        (v3(-0.38, -0.1, -1.2), v3(-0.75, -0.25, 0.62), v3(0.0, 0.0, 1.0), 2.1, 1.1)
+        (v3(0.0, 0.52, -0.8), v3(0.0, 0.62, 0.80), v3(0.0, 0.0, 1.0), 1.5, 1.5)
+        (v3(0.0, 0.0, 1.3), v3(0.12, 0.45, 0.9), v3(0.0, 0.8, -0.3), 2.4, 1.2)
+        (v3(0.0, 0.0, 1.3), v3(-0.12, -0.45, 0.9), v3(0.0, -0.8, -0.3), 2.4, 1.2)
+        (v3(0.0, -0.45, 0.2), v3(0.0, -0.5, 0.85), v3(0.0, 0.0, 1.0), 1.0, 0.7)
+    ]
+    for f in fins {
+        let first = k.n.to_u32()
+        let dir = f.1.normalize_or_zero()
+        let nn = dir.cross(f.2).normalize_or_zero()
+        for i in 0..=16u32 { for j in 0..=8u32 {
+            let (a, b) = (i.to_f32() / 16.0, j.to_f32() / 8.0 - 0.2)
+            let p = f.0.add(dir.scale(a * f.3 * (1.0 - 0.25 * b * b))).add(f.2.scale(b * f.4 * (0.25 + 0.75 * a))).add(nn.scale((b * 9.0 + a * 4.0).sin() * 0.10 * a))
+            let _ = k.put(p, nn, b, a)
+        } }
+        for i in 0..16u32 { for j in 0..8u32 {
+            let a = first + i * 9 + j
+            k.tri(a, a + 1, a + 10)
+            k.tri(a, a + 10, a + 9)
+        } }
+    }
+    n.fish_vb = rhi.buffer_u32(k.words[0..k.n * 8], rhi.BUF_VERTEX)
+    n.fish_ib = rhi.buffer_u32(k.idx[0..k.m], rhi.BUF_INDEX)
+    n.fish_count = k.m.to_u32()
+}
+/// The mirror target follows the size of the picture.
+fn Night.fit(mut n: Night, f: gfx.Frame) needs { rhi.Host } {
+    let (w, h) = (std.num.max(f.w / 2, 1), std.num.max(f.h / 2, 1))
+    if n.wide == w && n.high == h { return }
+    if n.wide != 0 {
+        rhi.destroy_texture(n.mirror)
+        rhi.destroy_texture(n.mirror_depth)
+        rhi.destroy_group(n.ground_group)
+    }
+    n.wide = w
+    n.high = h
+    n.mirror = rhi.texture(rhi.TextureDesc { w, h, format: gfx.HDR, usage: rhi.TEX_RENDER | rhi.TEX_BIND })
+    n.mirror_depth = rhi.texture(rhi.TextureDesc { w, h, format: gfx.DEPTH, usage: rhi.TEX_RENDER })
+    n.ground_group = n.bind(n.mirror, n.edges)
+    if n.group.id == 0 { n.group = n.bind(n.script, n.edges) }
+}
+fn Night.bind(n: Night, t: rhi.Texture, b: rhi.Buffer) -> rhi.Group needs { rhi.Host } { rhi.group(n.layout, [rhi.Bind.buffer(0, n.uni), rhi.Bind.texture(1, n.noise), rhi.Bind.texture(2, n.glow), rhi.Bind.sampler(3, n.tile), rhi.Bind.texture(4, t), rhi.Bind.buffer(5, b)]) }
+
+fn Night.chunks_in(n: Night, mut c: rhi.Cmd, v: gfx.View, reach: f32) {
+    c.vertices(0, n.vb, 0)
+    c.indices(n.ib)
+    for q in n.chunks { if q.centre.sub(v.eye).length() - q.radius < reach && v.sees(q.centre, q.radius) { c.draw_indexed(q.count, 1, q.first, 0, 0) } }
+}
+fn Night.cast(n: Night, mut c: rhi.Cmd) {
+    if gfx.view_of(c) is .Some(v) {
+        c.pipeline(n.street_cast)
+        n.chunks_in(mut c, v, 12.0)
+    }
+}
+/// Light volumes; before the opaque pass.
+fn Night.fill(n: Night, f: gfx.Frame, mut c: rhi.Cmd, all: bool) {
+    c.compute(10)
+    c.group(0, f.group(false))
+    c.group(1, n.fill_group)
+    c.pipeline(n.fill_glow)
+    c.dispatch(5, 3, 6)
+    let _ = all
+    c.pipeline(n.fill_air)
+    c.dispatch(12, 7, 1)
+    c.end()
+    c.copy_texture(n.air_work, n.air, rhi.Region { w: 96, h: 54, d: 32 })
+}
+fn Night.draw_mirror(n: Night, f: gfx.Frame, mut c: rhi.Cmd) {
+    c.render([rhi.Color { view: n.mirror.view(), clear: .Some((0.0f32, 0.0f32, 0.0f32, 1.0f32)) }], .Some(rhi.Depth { view: n.mirror_depth.view(), clear: .Some(0.0f32), store: false }), 11)
+    c.group(0, f.group(false))
+    c.group(1, n.group)
+    c.pipeline(n.back_mirror)
+    c.draw(3, 1)
+    c.pipeline(n.street_mirror)
+    c.vertices(0, n.vb, 0)
+    c.indices(n.ib)
+    // Culled as if seen from below the street.
+    let e = f.camera.eye
+    let fwd = f.camera.target.sub(e).normalize_or_zero()
+    for q in n.chunks {
+        let d = v3(q.centre.x, -q.centre.y, q.centre.z).sub(e)
+        let along = d.dot(fwd)
+        if along > -q.radius && d.sub(fwd.scale(along)).length() - q.radius < std.f32.max(along + q.radius, 0.0) * 1.25 { c.draw_indexed(q.count, 1, q.first, 0, 0) }
+    }
+    c.end()
+}
+fn Night.draw(n: Night, mut c: rhi.Cmd) {
+    c.group(1, n.group)
+    c.pipeline(n.back)
+    c.draw(3, 1)
+    if gfx.view_of(c) is .Some(v) {
+        c.pipeline(n.street)
+        n.chunks_in(mut c, v, 10000.0)
+    }
+}
+fn Night.draw_late(n: Night, mut c: rhi.Cmd, holo: rhi.Group) {
+    c.group(1, n.ground_group)
+    c.pipeline(n.ground)
+    c.draw(77 * 18, 1)
+    if n.figure_count > 0 {
+        c.group(1, holo)
+        c.pipeline(n.holo)
+        c.vertices(0, n.fish_vb, 0)
+        c.indices(n.fish_ib)
+        c.draw_indexed(n.fish_count, n.figure_count, 0, 0, 0)
+    }
+    c.group(1, n.group)
+    c.pipeline(n.splash)
+    c.draw(6, n.drops / 5)
+    c.pipeline(n.drip)
+    c.draw(6, n.drips)
+    c.pipeline(n.rain)
+    c.draw(6, n.drops)
+}
+/// The picture shown while the street is being built.
+fn Night.wait(n: Night, w: u32, h: u32, done: f32, time: f32) needs { rhi.Host } {
+    rhi.write_f32(n.wait_uni, 0, [w.to_f32(), h.to_f32(), done, time])
+    let c = rhi.Cmd.new()
+    c.render([rhi.Color { view: rhi.SCREEN_VIEW, clear: .Some((0.0f32, 0.0f32, 0.0f32, 1.0f32)) }], .None, 0)
+    c.pipeline(n.wait_pipe)
+    c.group(0, n.wait_group)
+    c.draw(3, 1)
+    c.end()
+    let _ = c.submit()
+}

@@ -1,0 +1,184 @@
+/// A night market in the rain. WASD, arrows, a touch or a gamepad walk; a held mouse button looks round; Shift runs; M is silence.
+namespace show_neon
+
+struct Loading { step: u32 = 0, kit: Kit, town: Town, sounds: u32 = 0 }
+pub struct Game {
+    app: app.App
+    frame: gfx.Frame
+    batch: gfx.Batch
+    night: Night
+    load: Option<Loading>
+    play: Option<Play> = Option.None
+    holo: rhi.Group = rhi.Group {}
+    warm: u32 = 0
+    /// Hundredths of a millisecond, for the numbers in the README.
+    slow: f32 = 0.0
+}
+
+pub fn init() -> Game needs { rhi.Host, rhi.Plat } {
+    let a = app.App.open("Night market", 1280, 720)
+    let f = gfx.Frame.new()
+    let n = Night.new()
+    f.post = gfx.Post { auto_exposure: 0.25, min_ev: -1.0, max_ev: 1.2, bloom: 0.085, bloom_spread: 0.72, contrast: 1.10, saturation: 1.04, highlights: 0.62, shadows: 0.80, lift: v3(0.0, 0.0015, 0.001), vignette: 0.30, ao: 0.8, ao_radius: 0.7, sharpen: 0.25, grain: 0.012 }
+    if app.env("SCALE") is .Some(s) { f.post.scale = (std.num.parse_f64(s) catch { std.Malformed { .. } => 1.0f64 }).to_f32() } else if !a.headless { f.post.target_ms = 11.0 }
+    let b = gfx.Batch.new(f)
+    Game { app: a, frame: f, batch: b, night: n, load: .Some(Loading { kit: Kit.new(420000), town: Town {} }) }
+}
+/// One piece of the world. True when the street stands.
+fn build(mut g: Game, mut l: Loading) -> bool needs { rhi.Host, rhi.Plat } {
+    let i = l.step
+    l.step += 1
+    if i == 0 {
+        g.night.lend(mut g.frame)
+        return false
+    }
+    if i < 5 {
+        let _ = g.night.build(g.frame, i - 1)
+        return false
+    }
+    if i < 60 {
+        if l.town.house(mut l.kit, (i - 5).to_u64()) {
+            l.kit.close()
+            return false
+        }
+        l.town.rest(mut l.kit)
+        l.kit.close()
+        g.night.take(l.kit, l.town)
+        g.night.make_fish()
+        l.step = 60
+        return false
+    }
+    if g.play is .None {
+        let t = move l.town
+        l.town = Town {}
+        app.log("street: ${l.kit.n} vertices, ${l.kit.m / 3} triangles, ${t.lamps.len() + t.lanterns.len()} lamps")
+        g.play = .Some(Play.new(mut g.batch, g.frame, move t))
+        return false
+    }
+    l.sounds += 1
+    if g.app.headless { return true }
+    let p = g.play.take() ?? { return true }
+    let done = p.sounds.prepare(l.sounds - 1)
+    g.play = .Some(move p)
+    done
+}
+pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat } {
+    if !g.app.begin() { return }
+    if g.load.take() is .Some(l) {
+        // Headless runs build everything at once, so that a picture needs few frames.
+        let done = build(mut g, mut l)
+        while g.app.headless && !done && app.env("WAIT") is .None { done = build(mut g, mut l) }
+        if !done {
+            let part = if l.step < 60 { l.step.to_f32() * 0.028 } else { 0.86 + 0.015 * l.sounds.to_f32() }
+            g.night.wait(g.app.w, g.app.h, part, g.app.time.to_f32())
+            g.load = .Some(move l)
+            g.app.end()
+            return
+        }
+    }
+    if g.play.take() is .Some(p) {
+        draw(mut g, mut p)
+        g.play = .Some(move p)
+    }
+    let e = rhi.take_error()
+    if e.len() > 0 { app.log("GPU: ${e}") }
+    g.app.end()
+}
+fn draw(mut g: Game, mut p: Play) needs { rhi.Host, rhi.Plat } {
+    let from = std.perf.now_ns()
+    let dt = std.f32.min(g.app.dt, 0.1)
+    if g.warm == 0 { if app.env("AT") is .Some(s) {
+        // Start later in the story, for pictures.
+        let to = (std.num.parse_f64(s) catch { std.Malformed { .. } => 0.0f64 }).to_f32()
+        while p.time < to {
+            let w = p.lead()
+            p.step(w, false, 1.0 / 60.0)
+            let _ = p.look(1.0 / 60.0)
+        }
+    } }
+    p.quiet += dt
+    let (wish, run) = p.wish(g.app)
+    if p.quiet > 25.0 { wish = p.lead() }
+    p.owed = std.f32.min(p.owed + dt, 0.07)
+    while p.owed >= 1.0 / 60.0 - 0.0005 {
+        p.owed -= 1.0 / 60.0
+        p.step(wish, run, 1.0 / 60.0)
+    }
+    let cam = p.look(dt)
+    if app.env("EYE") is .Some(s) {
+        let v: Vec<f32> = [(std.num.parse_f64(x) catch { std.Malformed { .. } => 0.0f64 }).to_f32() for x in s.split(",")]
+        if v.len() >= 6 { cam = gfx.Camera { eye: v3(v[0], v[1], v[2]), target: v3(v[3], v[4], v[5]), fov: if v.len() > 6 { v[6] } else { 0.8 }, near: 0.05 } }
+    }
+    p.set_levels()
+    p.collect()
+    let figures: Vec<f32> = []
+    p.figures(mut figures)
+    p.fx.lights(mut p.lights)
+    g.batch.clear()
+    p.show(mut g.batch)
+    g.batch.upload()
+    let env = gfx.Environment { sun_dir: v3(0.1, -1.0, 0.1), sun_color: math.Vec3.ZERO, wetness: 0.0, shadow_distance: 30.0, wind: v3(0.6, 0.0, 0.3), exposure: 1.0 }
+    g.frame.begin(g.app.w, g.app.h, p.time.to_f64(), cam, env, p.lights)
+    g.night.fit(g.frame)
+    g.night.figure_count = figures.len().to_u32() / 24
+    if figures.len() > 0 { rhi.write_f32(g.night.figures, 0, figures) }
+    if g.holo.id == 0 { g.holo = g.night.bind(g.night.script, g.night.figures) }
+    // Numbers for the shaders.
+    let u: Vec<f32> = [p.time, 1.0, (g.warm % 4).to_f32(), 1.0, p.pulse_at.x, p.pulse_at.y, p.pulse_at.z, p.pulse_age, p.pulse_color.x, p.pulse_color.y, p.pulse_color.z, 2.2 * (1.0 - anim.smooth(1.5, 4.5, p.pulse_age))]
+    for i in 0..12u64 { if i < p.town.steam.len() { for v in [p.town.steam[i].x, p.town.steam[i].y, p.town.steam[i].z, p.town.steam[i].w] { u.push(v) } } else { for _ in 0..4 { u.push(0.0) } } }
+    for v in p.levels { for _ in 0..4 { u.push(v) } }
+    rhi.write_f32(g.night.uni, 0, u)
+    let f = g.frame
+    let c = rhi.Cmd.new()
+    for k in f.shadows() {
+        // No sun tonight: only lamps throw shadows.
+        if k < gfx.CASCADES { continue }
+        f.begin_shadow(mut c, k)
+        g.night.cast(mut c)
+        g.batch.cast(mut c)
+        c.end()
+    }
+    p.fx.upload()
+    p.fx.compute(f, mut c, true)
+    g.night.fill(f, mut c, g.warm < 4)
+    g.night.draw_mirror(f, mut c)
+    f.begin_opaque(mut c)
+    g.night.draw(mut c)
+    g.batch.draw(mut c)
+    p.fx.draw(mut c)
+    c.end()
+    f.begin_late(mut c)
+    g.night.draw_late(mut c, g.holo)
+    g.batch.draw_late(mut c)
+    p.fx.draw_late(mut c)
+    c.end()
+    f.finish(mut c)
+    let _ = c.submit()
+    g.frame = f
+    g.warm += 1
+    if p.sounds.ready {
+        let fwd = cam.target.sub(cam.eye).normalize_or_zero()
+        p.sounds.mix.listener = mixer.Listener { pos: cam.eye, forward: fwd }
+        p.sounds.mix.pump(g.app.dt)
+    }
+    let ms = (std.perf.now_ns() - from).to_f32() / 1000000.0
+    g.slow = if g.warm < 5 { ms } else { g.slow * 0.95 + ms * 0.05 }
+    if app.env("TIMES") is .Some(_) { if g.warm % 60 == 0 {
+        app.log("cpu ${g.slow} ms, ${p.lights.len()} lights, air ${rhi.timing(10)} mirror ${rhi.timing(11)} opaque ${rhi.timing(1)} late ${rhi.timing(2)} tone ${rhi.timing(3)} cells ${rhi.timing(25)} ao ${rhi.timing(26)} resolve ${rhi.timing(27)} bloom ${rhi.timing(28)} exposure ${rhi.timing(29)} final ${rhi.timing(30)} fx ${rhi.timing(8)}")
+    } }
+}
+pub fn main() -> u8 {
+    provide { rhi.Host, rhi.Plat } {
+        let g = init()
+        while !g.app.quit { frame(mut g) }
+        0
+    }
+}
+@export("bones_start") pub fn web_start() -> u64 { provide { rhi.Host, rhi.Plat } { std.hot.box_new(init()) } }
+@export("bones_frame") pub fn web_frame(h: u64) {
+    provide { rhi.Host, rhi.Plat } {
+        let g: Game = std.hot.box_take(h)
+        frame(mut g)
+        std.hot.box_put(h, move g)
+    }
+}

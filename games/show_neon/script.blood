@@ -1,0 +1,124 @@
+/// An invented script: 64 signs built from hooks, bars, bows and dots on a small lattice. It says nothing.
+namespace show_neon
+
+const GLYPH: u32 = 64
+
+fn seg(px: f32, py: f32, a: (f32, f32), b: (f32, f32)) -> f32 {
+    let (dx, dy) = (b.0 - a.0, b.1 - a.1)
+    let l = std.f32.max(dx * dx + dy * dy, 0.000001)
+    let t = (((px - a.0) * dx + (py - a.1) * dy) / l).clamp(0.0, 1.0)
+    std.f32.hypot(px - a.0 - dx * t, py - a.1 - dy * t)
+}
+/// Strokes of sign `g` as short segments in a 0..1 square, y down.
+fn strokes(g: u32) -> Vec<((f32, f32), (f32, f32))> {
+    let d = Dice { s: g * 7919 + 13 }
+    let out: Vec<((f32, f32), (f32, f32))> = []
+    let xs: [f32; 3] = [0.24, 0.5, 0.76]
+    let ys: [f32; 4] = [0.18, 0.40, 0.62, 0.83]
+    // A spine or a roof holds every sign together.
+    if g % 3 == 0 { out.push(((xs[1], ys[0]), (xs[1], ys[3]))) } else if g % 3 == 1 { out.push(((xs[0], ys[0]), (xs[2], ys[0]))) } else { out.push(((xs[0], ys[0]), (xs[0], ys[3]))) }
+    for _ in 0..3 + d.pick(2) {
+        let kind = d.pick(4)
+        let y = ys[d.pick(4).to_u64()]
+        if kind == 0 { out.push(((xs[0], y), (xs[2], y))) } else if kind == 1 {
+            // A bow.
+            let cy = ys[1 + d.pick(2).to_u64()]
+            let r: f32 = 0.2 + 0.06 * d.next()
+            let turn = d.pick(4).to_f32() * 1.5708
+            let last = (0.5 + r * turn.cos(), cy + r * turn.sin())
+            for i in 1..=8u32 {
+                let a = turn + i.to_f32() / 8.0 * 4.2
+                let p = (0.5 + r * a.cos(), cy + r * a.sin())
+                out.push((last, p))
+                last = p
+            }
+        } else if kind == 2 {
+            let x = xs[(d.pick(2) * 2).to_u64()]
+            out.push(((x, y), (xs[1], ys[3])))
+        } else {
+            let x = xs[d.pick(3).to_u64()]
+            out.push(((x, ys[1]), (x, ys[3])))
+            out.push(((x, ys[3]), (x + 0.12, ys[3] - 0.07)))
+        }
+    }
+    // A tail under the spine and a dot beside it set the hand apart from any real one.
+    out.push(((xs[1] - 0.10, 0.90), (xs[1] + 0.02, 0.96)))
+    out.push(((xs[1] + 0.02, 0.96), (xs[1] + 0.16, 0.88)))
+    if d.next() < 0.5 {
+        let x = 0.12 + 0.76 * (d.next() - 0.5)
+        out.push(((x, 0.08), (x + 0.02, 0.08)))
+    }
+    out
+}
+/// Distance fields of all signs on one 512 square sheet, 8 x 8. 0.5 is the middle of a stroke's edge.
+fn glyph_sheet() -> Vec<u8> {
+    let n: u32 = GLYPH * 8
+    let px: Vec<u8> = Vec.filled((n * n).to_u64(), 0u8)
+    for g in 0..64u32 {
+        let s = strokes(g)
+        let (ox, oy) = ((g % 8) * GLYPH, (g / 8) * GLYPH)
+        for y in 0..GLYPH { for x in 0..GLYPH {
+            let (fx, fy) = ((x.to_f32() + 0.5) / 64.0, (y.to_f32() + 0.5) / 64.0)
+            let d: f32 = 9.0
+            for q in s { d = std.f32.min(d, seg(fx, fy, q.0, q.1)) }
+            px[((oy + y) * n + ox + x).to_u64()] = ((1.0 - d / 0.24).clamp(0.0, 1.0) * 255.0).to_u32().to_u8()
+        } }
+    }
+    px
+}
+/// A square of tiling noise. r: clouds, g: grain, b: blotches with hard rims, a: streaks that run down.
+@overflow(wrap) fn spot(x: u32, y: u32, s: u32) -> f32 {
+    let h = (x * 374761393u32 + y * 668265263u32 + s * 2147483647u32)
+    let k = (h ^ (h >> 13)) * 1274126177u32
+    ((k ^ (k >> 16)) & 65535).to_f32() / 65535.0
+}
+fn tiled(x: f32, y: f32, nx: u32, ny: u32, s: u32) -> f32 {
+    let (u, v) = (x * nx.to_f32(), y * ny.to_f32())
+    let (i, j) = (u.to_u32(), v.to_u32())
+    let (a, b) = (u - i.to_f32(), v - j.to_f32())
+    let (p, q) = (a * a * (3.0 - 2.0 * a), b * b * (3.0 - 2.0 * b))
+    let (i1, j1) = ((i + 1) % nx, (j + 1) % ny)
+    let t = spot(i, j, s) + (spot(i1, j, s) - spot(i, j, s)) * p
+    let w = spot(i, j1, s) + (spot(i1, j1, s) - spot(i, j1, s)) * p
+    t + (w - t) * q
+}
+const NOISE: u32 = 256
+fn noise_sheet() -> Vec<u8> {
+    let out: Vec<u8> = Vec.filled((NOISE * NOISE * 4).to_u64(), 0u8)
+    for y in 0..NOISE { for x in 0..NOISE {
+        let (u, v) = (x.to_f32() / 256.0, y.to_f32() / 256.0)
+        let cloud = tiled(u, v, 4, 4, 1) * 0.5 + tiled(u, v, 9, 9, 2) * 0.27 + tiled(u, v, 21, 21, 3) * 0.15 + tiled(u, v, 48, 48, 4) * 0.08
+        let grain = tiled(u, v, 64, 64, 5) * 0.4 + spot(x, y, 6) * 0.6
+        let b = tiled(u, v, 7, 7, 7) * 0.6 + tiled(u, v, 17, 17, 8) * 0.4
+        let blot = ((b - 0.5) * 7.0 + 0.5).clamp(0.0, 1.0)
+        let run = tiled(u, v, 40, 3, 9) * 0.6 + tiled(u, v, 90, 5, 10) * 0.4
+        let i = ((y * NOISE + x) * 4).to_u64()
+        out[i] = (cloud * 255.0).to_u32().to_u8()
+        out[i + 1] = (grain * 255.0).to_u32().to_u8()
+        out[i + 2] = (blot * 255.0).to_u32().to_u8()
+        out[i + 3] = (run * 255.0).to_u32().to_u8()
+    } }
+    out
+}
+/// Uploads a square picture with `ch` bytes a texel and all its smaller copies.
+fn upload_mips(px0: [u8], n0: u32, ch: u32, format: rhi.Format) -> rhi.Texture needs { rhi.Host } {
+    let mips: u32 = 1
+    while (n0 >> mips) > 1 { mips += 1 }
+    let t = rhi.texture(rhi.TextureDesc { w: n0, h: n0, mips, format, usage: rhi.TEX_BIND | rhi.TEX_COPY_DST })
+    let px = px0.to_vec()
+    let n = n0
+    for m in 0..mips {
+        rhi.write_texture(t, rhi.Region { mip: m, w: n, h: n }, n * ch, px)
+        let h = n / 2
+        let next: Vec<u8> = Vec.filled((h * h * ch).to_u64(), 0u8)
+        for y in 0..h { for x in 0..h { for c in 0..ch {
+            let i = ((y * 2 * n + x * 2) * ch + c).to_u64()
+            let row = (n * ch).to_u64()
+            let sum = px[i].to_u32() + px[i + ch.to_u64()].to_u32() + px[i + row].to_u32() + px[i + row + ch.to_u64()].to_u32()
+            next[((y * h + x) * ch + c).to_u64()] = ((sum + 2) / 4).to_u8()
+        } } }
+        px = move next
+        n = h
+    }
+    t
+}

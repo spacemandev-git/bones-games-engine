@@ -1,0 +1,279 @@
+/// Building parts for the street: one growing mesh, written in the frame of a house front.
+namespace show_neon
+
+// What a surface is made of; the street shader decides how it looks.
+const PAINT: u32 = 0
+const CONCRETE: u32 = 1
+const TILE: u32 = 2
+const METAL: u32 = 3
+const SHUTTER: u32 = 4
+const FABRIC: u32 = 5
+const LEAF: u32 = 6
+const GLOW: u32 = 7
+const WOOD: u32 = 8
+const SIGN: u32 = 9
+const WINDOW: u32 = 10
+const TOWER: u32 = 11
+const JAR: u32 = 12
+const SCREEN: u32 = 13
+const PAPER: u32 = 14
+const SLAB: u32 = 15
+
+fn v3(x: f32, y: f32, z: f32) -> math.Vec3 { math.Vec3.new(x, y, z) }
+fn mix3(a: math.Vec3, b: math.Vec3, t: f32) -> math.Vec3 { a.add(b.sub(a).scale(t)) }
+/// The street bends to the right as it goes.
+fn bend(z: f32) -> f32 {
+    let t = std.f32.max(-z - 4.0, 0.0)
+    3.4 * (1.0 - (std.f32.min(t, 70.0) * 0.045).cos())
+}
+/// Small seeded dice.
+@derive(Copy) struct Dice { s: u32 }
+@overflow(wrap) fn Dice.next(mut d: Dice) -> f32 {
+    d.s = d.s * 1664525u32 + 1013904223u32
+    let h = (d.s ^ (d.s >> 15)) * 0x2c1b3c6du32
+    ((h ^ (h >> 12)) >> 8).to_f32() / 16777216.0
+}
+fn Dice.span(mut d: Dice, a: f32, b: f32) -> f32 { a + (b - a) * d.next() }
+fn Dice.pick(mut d: Dice, n: u32) -> u32 { std.num.min((d.next() * n.to_f32()).to_u32(), n - 1) }
+
+/// Current colour, stuff, light group and spare number of what is being built.
+@derive(Copy) struct Ink { color: math.Vec3, mat: u32 = 0, group: u32 = 0, par: f32 = 0.0 }
+
+/// A run of triangles drawn and culled together.
+@derive(Copy) struct Chunk { first: u32, count: u32, centre: math.Vec3, radius: f32 }
+
+struct Kit {
+    words: Vec<u32>
+    n: u64 = 0
+    idx: Vec<u32>
+    m: u64 = 0
+    // Frame: origin, right along the wall, out towards the street.
+    o: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    u: math.Vec3 = math.Vec3 { x: 1.0, y: 0.0, z: 0.0 }
+    d: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 1.0 }
+    ink: Ink = Ink { color: math.Vec3 { x: 0.5, y: 0.5, z: 0.5 } }
+    curved: bool = true
+    chunks: Vec<Chunk> = []
+    from: u64 = 0
+    lo: math.Vec3 = math.Vec3 { x: 1000000.0, y: 1000000.0, z: 1000000.0 }
+    hi: math.Vec3 = math.Vec3 { x: -1000000.0, y: -1000000.0, z: -1000000.0 }
+}
+fn Kit.new(vertices: u64) -> Kit { Kit { words: Vec.filled(vertices * 8, 0u32), idx: Vec.filled(vertices * 3, 0u32) } }
+fn snorm(x: f32) -> u32 { rhi.i32_bits((x.clamp(-1.0, 1.0) * 127.0).round().to_i32()) & 255 }
+fn unorm(x: f32) -> u32 { (x.clamp(0.0, 1.0) * 255.0 + 0.5).to_u32() }
+/// Local to world.
+fn Kit.at(k: Kit, u: f32, y: f32, d: f32) -> math.Vec3 { v3(k.o.x + k.u.x * u + k.d.x * d, k.o.y + y, k.o.z + k.u.z * u + k.d.z * d) }
+fn Kit.dir(k: Kit, u: f32, y: f32, d: f32) -> math.Vec3 { v3(k.u.x * u + k.d.x * d, y, k.u.z * u + k.d.z * d) }
+/// World place including the bend, for lamps.
+fn Kit.world(k: Kit, u: f32, y: f32, d: f32) -> math.Vec3 {
+    let p = k.at(u, y, d)
+    if k.curved { p.x += bend(p.z) }
+    p
+}
+fn Kit.color(mut k: Kit, c: math.Vec3, mat: u32) { k.ink = Ink { color: c, mat } }
+fn Kit.lit(mut k: Kit, c: math.Vec3, power: f32, group: u32) { k.ink = Ink { color: c, mat: GLOW, group, par: power / 64.0 } }
+/// A vertex at a world place before bending.
+fn Kit.put(mut k: Kit, p0: math.Vec3, n: math.Vec3, s: f32, t: f32) -> u32 {
+    let p = p0
+    if k.curved { p.x += bend(p.z) }
+    if (k.n + 1) * 8 > k.words.len() { for _ in 0..k.words.len() { k.words.push(0) } }
+    let i = k.n * 8
+    let c = k.ink.color
+    k.words[i] = p.x.to_bits()
+    k.words[i + 1] = p.y.to_bits()
+    k.words[i + 2] = p.z.to_bits()
+    k.words[i + 3] = snorm(n.x) | (snorm(n.y) << 8) | (snorm(n.z) << 16)
+    k.words[i + 4] = s.to_bits()
+    k.words[i + 5] = t.to_bits()
+    k.words[i + 6] = unorm(std.f32.max(c.x, 0.0).sqrt()) | (unorm(std.f32.max(c.y, 0.0).sqrt()) << 8) | (unorm(std.f32.max(c.z, 0.0).sqrt()) << 16) | (255u32 << 24)
+    k.words[i + 7] = k.ink.mat | (k.ink.group << 8) | ((k.ink.par.clamp(0.0, 1.0) * 65535.0).to_u32() << 16)
+    k.lo = v3(std.f32.min(k.lo.x, p.x), std.f32.min(k.lo.y, p.y), std.f32.min(k.lo.z, p.z))
+    k.hi = v3(std.f32.max(k.hi.x, p.x), std.f32.max(k.hi.y, p.y), std.f32.max(k.hi.z, p.z))
+    k.n += 1
+    (k.n - 1).to_u32()
+}
+fn Kit.tri(mut k: Kit, a: u32, b: u32, c: u32) {
+    if k.m + 3 > k.idx.len() { for _ in 0..k.idx.len() { k.idx.push(0) } }
+    k.idx[k.m] = a
+    k.idx[k.m + 1] = b
+    k.idx[k.m + 2] = c
+    k.m += 3
+}
+/// Closes the current run.
+fn Kit.close(mut k: Kit) {
+    if k.m == k.from { return }
+    k.chunks.push(Chunk { first: k.from.to_u32(), count: (k.m - k.from).to_u32(), centre: k.lo.add(k.hi).scale(0.5), radius: k.hi.sub(k.lo).length() * 0.5 })
+    k.from = k.m
+    k.lo = math.Vec3.splat(1000000.0)
+    k.hi = math.Vec3.splat(-1000000.0)
+}
+/// Four world corners, counter-clockwise from outside.
+fn Kit.face(mut k: Kit, a: math.Vec3, b: math.Vec3, c: math.Vec3, d: math.Vec3, uv: [f32; 4]) {
+    let n = b.sub(a).cross(d.sub(a)).normalize_or_zero()
+    let i = k.put(a, n, uv[0], uv[1])
+    let _ = k.put(b, n, uv[2], uv[1])
+    let _ = k.put(c, n, uv[2], uv[3])
+    let _ = k.put(d, n, uv[0], uv[3])
+    k.tri(i, i + 1, i + 2)
+    k.tri(i, i + 2, i + 3)
+}
+/// A flat piece on the front: from (u0, y0) to (u1, y1), `d` metres out, facing the street. uv in metres.
+fn Kit.pane(mut k: Kit, u0: f32, y0: f32, u1: f32, y1: f32, d: f32) {
+    let (a, b, c, e) = (k.at(u0, y0, d), k.at(u1, y0, d), k.at(u1, y1, d), k.at(u0, y1, d))
+    k.face(a, b, c, e, [u0, y0, u1, y1])
+}
+/// A box with softened edges, given by its corners in the frame.
+fn Kit.block(mut k: Kit, u0: f32, y0: f32, d0: f32, u1: f32, y1: f32, d1: f32, soft: f32) {
+    let half = [(u1 - u0) * 0.5, (y1 - y0) * 0.5, (d1 - d0) * 0.5]
+    let mid = [(u0 + u1) * 0.5, (y0 + y1) * 0.5, (d0 + d1) * 0.5]
+    let r = std.f32.min(soft, std.f32.min(half[0], std.f32.min(half[1], half[2])) * 0.9)
+    // Each face, then strips along the 12 edges.
+    for f in 0..6u64 {
+        let ax = f / 2
+        let s: f32 = if f % 2 == 0 { 1.0 } else { -1.0 }
+        let (bx, cx) = ((ax + 1) % 3, (ax + 2) % 3)
+        let q: Vec<math.Vec3> = []
+        let nn = [0.0f32, 0.0f32, 0.0f32]
+        nn[ax] = s
+        let n = k.dir(nn[0], nn[1], nn[2])
+        let first: u32 = 0
+        for c in 0..4u64 {
+            let (sb, sc): (f32, f32) = if c == 0 { (-1.0, -1.0) } else if c == 1 { (1.0, -1.0) } else if c == 2 { (1.0, 1.0) } else { (-1.0, 1.0) }
+            let e = [0.0f32, 0.0f32, 0.0f32]
+            e[ax] = mid[ax] + s * half[ax]
+            e[bx] = mid[bx] + sb * (half[bx] - r)
+            e[cx] = mid[cx] + sc * (half[cx] - r)
+            let (tu, tv) = if ax == 0 { (e[2], e[1]) } else if ax == 1 { (e[0], e[2]) } else { (e[0], e[1]) }
+            let i = k.put(k.at(e[0], e[1], e[2]), n, tu, tv)
+            if c == 0 { first = i }
+        }
+        if s > 0.0 {
+            k.tri(first, first + 1, first + 2)
+            k.tri(first, first + 2, first + 3)
+        } else {
+            k.tri(first, first + 2, first + 1)
+            k.tri(first, first + 3, first + 2)
+        }
+        let _ = q
+    }
+    if r <= 0.0 { return }
+    for ax in 0..3u64 {
+        let (bx, cx) = ((ax + 1) % 3, (ax + 2) % 3)
+        for c in 0..4u64 {
+            let sb: f32 = if c % 2 == 0 { 1.0 } else { -1.0 }
+            let sc: f32 = if c / 2 == 0 { 1.0 } else { -1.0 }
+            let first: u32 = 0
+            for j in 0..4u64 {
+                let end: f32 = if j == 0 || j == 3 { -1.0 } else { 1.0 }
+                let on_b = j < 2
+                let e = [0.0f32, 0.0f32, 0.0f32]
+                let nn = [0.0f32, 0.0f32, 0.0f32]
+                e[ax] = mid[ax] + end * (half[ax] - r)
+                e[bx] = mid[bx] + sb * (if on_b { half[bx] } else { half[bx] - r })
+                e[cx] = mid[cx] + sc * (if on_b { half[cx] - r } else { half[cx] })
+                nn[bx] = if on_b { sb } else { 0.0 }
+                nn[cx] = if on_b { 0.0 } else { sc }
+                let i = k.put(k.at(e[0], e[1], e[2]), k.dir(nn[0], nn[1], nn[2]), e[0] + e[2], e[1])
+                if j == 0 { first = i }
+            }
+            k.tri(first, first + 1, first + 2)
+            k.tri(first, first + 2, first + 3)
+        }
+    }
+}
+/// A round bar through world points.
+fn Kit.tube(mut k: Kit, p: [math.Vec3], r: f32, sides: u32) {
+    let prev: u32 = 0
+    let len: f32 = 0.0
+    for i in 0..p.len() {
+        let a = if i == 0 { p[0] } else { p[i - 1] }
+        let b = if i + 1 == p.len() { p[i] } else { p[i + 1] }
+        let t = b.sub(a).normalize_or_zero()
+        let side = if t.y.abs() > 0.9 { v3(1.0, 0.0, 0.0) } else { math.Vec3.Y }
+        let x = t.cross(side).normalize_or_zero()
+        let y = x.cross(t)
+        if i > 0 { len += p[i].sub(p[i - 1]).length() }
+        let first: u32 = 0
+        for s in 0..=sides {
+            let (sn, cs) = std.f32.sin_cos(s.to_f32() / sides.to_f32() * std.f32.TAU)
+            let n = x.scale(cs).add(y.scale(sn))
+            let v = k.put(p[i].add(n.scale(r)), n, s.to_f32() / sides.to_f32() * r * 6.28, len)
+            if s == 0 { first = v }
+        }
+        if i > 0 { for s in 0..sides {
+            k.tri(prev + s, first + s, first + s + 1)
+            k.tri(prev + s, first + s + 1, prev + s + 1)
+        } }
+        prev = first
+    }
+}
+/// A bar between two points of the frame.
+fn Kit.bar(mut k: Kit, a: (f32, f32, f32), b: (f32, f32, f32), r: f32, sides: u32) {
+    let (p, q) = (k.at(a.0, a.1, a.2), k.at(b.0, b.1, b.2))
+    k.tube([p, q], r, sides)
+}
+/// A cable that hangs `sag` metres between two world points.
+fn Kit.cable(mut k: Kit, a: math.Vec3, b: math.Vec3, sag: f32, r: f32) {
+    let p: Vec<math.Vec3> = []
+    for i in 0..=12u32 {
+        let t = i.to_f32() / 12.0
+        let q = mix3(a, b, t)
+        q.y -= sag * 4.0 * t * (1.0 - t)
+        p.push(q)
+    }
+    k.tube(p, r, 4)
+}
+/// A turned body: (radius, height) pairs from bottom to top around a place in the frame.
+fn Kit.lathe(mut k: Kit, u: f32, y: f32, d: f32, profile: [(f32, f32)], sides: u32) {
+    let c = k.at(u, y, d)
+    let prev: u32 = 0
+    for i in 0..profile.len() {
+        let a = if i == 0 { profile[0] } else { profile[i - 1] }
+        let b = if i + 1 == profile.len() { profile[i] } else { profile[i + 1] }
+        let (dr, dy) = (b.0 - a.0, b.1 - a.1)
+        let l = std.f32.max(std.f32.hypot(dr, dy), 0.0001)
+        let first: u32 = 0
+        for s in 0..=sides {
+            let (sn, cs) = std.f32.sin_cos(s.to_f32() / sides.to_f32() * std.f32.TAU)
+            let n = v3(cs * dy / l, -dr / l, sn * dy / l)
+            let v = k.put(v3(c.x + cs * profile[i].0, c.y + profile[i].1, c.z + sn * profile[i].0), n, s.to_f32() / sides.to_f32(), profile[i].1)
+            if s == 0 { first = v }
+        }
+        if i > 0 { for s in 0..sides {
+            k.tri(prev + s, first + s + 1, first + s)
+            k.tri(prev + s, prev + s + 1, first + s + 1)
+        } }
+        prev = first
+    }
+}
+/// A leafy plant: arching blades and round leaves around a foot.
+fn Kit.plant(mut k: Kit, u: f32, y: f32, d: f32, size: f32, leaves: u32, droop: f32, mut dice: Dice) {
+    let c = k.at(u, y, d)
+    let green = k.ink.color
+    for i in 0..leaves {
+        let a = i.to_f32() * 2.39996 + dice.next()
+        let tilt = dice.span(0.25, 1.0)
+        let len = size * dice.span(0.6, 1.1)
+        let wide = size * dice.span(0.07, 0.15)
+        let (sn, cs) = std.f32.sin_cos(a)
+        let side = v3(-sn, 0.0, cs)
+        k.ink.color = green.scale(dice.span(0.55, 1.35))
+        let prev: u32 = 0
+        for j in 0..5u32 {
+            let t = j.to_f32() / 4.0
+            let out = len * tilt * t
+            let up = len * ((1.0 - tilt * 0.5) * t - droop * t * t * tilt)
+            let p = c.add(v3(cs * out, up, sn * out))
+            let w = wide * (t * 3.0 + 0.15).min(1.0) * (1.0 - t * t * 0.95)
+            let n = v3(-cs * (t * droop + 0.3), 1.0, -sn * (t * droop + 0.3)).normalize_or_zero()
+            let v = k.put(p.add(side.scale(w)), n, 0.0, t)
+            let _ = k.put(p.sub(side.scale(w)), n, 1.0, t)
+            if j > 0 {
+                k.tri(prev, v, v + 1)
+                k.tri(prev, v + 1, prev + 1)
+            }
+            prev = v
+        }
+    }
+    k.ink.color = green
+}
