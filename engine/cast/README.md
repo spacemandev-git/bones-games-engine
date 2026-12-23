@@ -13,6 +13,7 @@ let friend = cast.make("explorer", cast.Options { colours: [("main", red)], heig
 // Each 60th of a second. `go` walks, runs and turns; `look` is a point in the world; the rest happens by itself.
 hero.tick(cast.Act { go: anim.Move { forward: 1.4 }, look: .Some(there) }, 1.0 / 60.0) { x, z => ground(x, z) }
 hero.play("wave", true)?        // any of anim.move_names(); true: chest and arms only, the legs go on walking
+hero.play("carry", true)?       // arms that hold a crate, for as long as it walks; "push", "crawl" and "ride" are for the whole body (false)
 hero.stop()                     // ends a looping move, and lets the fallen stand
 hero.play("death", false)?      // stays down; play("get_up_back", false) starts from the ground
 hero.hold("NAME", cast.Zone.ArmR, 0.9)?   // a pose for one part of the body, until hero.release(cast.Zone.ArmR)
@@ -398,6 +399,7 @@ what a picture of it shows: "seen" at the distance of a film, "close up only", o
 
 The largest that is seen: when the keeper gets up from the back, a whole thigh lies bare above the lap of the coat, 6.5 cm through it.
 The same shows less on the courier, the ferryman, the ranger, the smith, the giant and the knight; on the middle level most of it lies within the old limits, so only the list for near the camera names it.
+The moves `roll` to `cower`, new in 0.4, started with numbers of their own: seen are the witch's arms in her robe for a few ticks of `roll` (12 cm), the giant's hands (12 cm) and in `crawl` his feet (20 cm) under the floor, and thighs through the lap in `crawl` and `cower` near the camera (8 cm).
 The largest that is not seen: when the giant stands up from a seat, the belt lies up to 11 cm inside the kilt, hidden in the lap.
 Others that are seen: when the knight falls on the back, the breastplate comes 3 cm through the cloak, over a patch of 45 square centimetres; a boot of the witch comes through the hem of the robe in getting up; the heels of the keeper come through the hem of the coat in a run that turns.
 One is seen that no test measures yet: in the first steps from standing, a boot of the first townswoman comes 2.6 cm through the back of the long skirt.

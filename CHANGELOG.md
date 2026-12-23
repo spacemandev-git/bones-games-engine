@@ -20,6 +20,8 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - `trousers leg= band=yes` are straight trousers with a waistband, and `boots laces= sole= thick=` are laced shoes and trainers, in `look real`.
 - Painted people have five more cuts in broad locks: `hair bob`, `quiff`, `curls`, `back` and `tousled`; `hair style=bob|quiff|curls|back` with numbers of your own.
 - `body slope` sets how much the shoulders rise to the neck.
+- Sixteen moves for people, in `anim.move_names()`: `roll`, `dodge`, `push`, `carry`, `crawl`, `ride`, `kneel`, `point`, `clap`, `shrug`, `think`, `beckon`, `nod`, `shake_head`, `laugh` and `cower`. `play("carry", true)` keeps the legs walking.
+- `anim.Feet.carry` takes planted feet along with a body that your own code moves.
 
 ### Changed
 - Everyday clothes (`tshirt`, `longsleeve`, `sweatshirt`, `hoodie`, `jacket`, `coat`, `jeans`, `trousers`, `shoes`, `trainers`, `uniform_shirt`, `doctors_coat`, `tracksuit`, `overall`, `scrubs`, `tanktop`) have collars, buttons, pockets and seams and hang loose. `hang=0 collar=none front=none pockets=none` on the line takes that off.
@@ -28,6 +30,7 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - In `look painted`, `hair crop` is short, so its locks no longer hang over an eye, and `bob`, `quiff`, `curls`, `back` and `tousled` are broad locks instead of fine strands. `hair cut=bob` still gives the strands.
 
 ### Fixed
+- After a move that travels, such as `hit`, a person no longer sinks to the knees because the feet had stayed where the move began.
 - A shirt under one that is tucked in goes into the trousers too.
 - Painted trousers reach up to a tucked shirt: there was a gap without a belt. Painted shirts no longer bulge over the hips.
 
