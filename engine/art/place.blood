@@ -1,0 +1,294 @@
+namespace art
+
+/// The largest picture that one page of the sheet holds.
+const LARGEST: i32 = 2046
+
+/// Puts the pictures of a set into the sheet and gives what `sprite.Actor` plays. Equal pictures share their room.
+pub fn Set.place(s: Set, mut sheet: sprite.Sheet) -> sprite.Look {
+    let l = sprite.Look { w: s.w.to_f32(), h: s.h.to_f32() }
+    let cells: Vec<u32> = Vec.filled(s.frames.len(), sprite.DOT)
+    // High ones first, so that rows of the sheet fill well.
+    let order = [((65535 - std.num.clamp(s.frames[i].picture.h, 0, 65535)).to_u64()) << 32 | i for i in 0..s.frames.len()]
+    order.sort()
+    let known: std.Map<u64, u64> = std.Map.new()
+    for k in order {
+        let i = k & 0xffffffff
+        let a = s.frames[i].picture
+        if a.w < 1 || a.h < 1 || a.w > LARGEST || a.h > LARGEST { continue }
+        let mark = mark_of(a)
+        if known.lookup(mark) is .Some(j) && s.frames[j].picture.w == a.w && s.frames[j].picture.px == a.px {
+            cells[i] = cells[j]
+            continue
+        }
+        cells[i] = sheet.add(a)
+        known.insert(mark, i)
+    }
+    for i in 0..s.frames.len() {
+        let f = s.frames[i]
+        let (w, h) = (std.num.max(f.picture.w, 1).to_f32(), std.num.max(f.picture.h, 1).to_f32())
+        // Nothing to draw: far away from everything.
+        let p = if cells[i] == sprite.DOT { sprite.Pose { cell: cells[i], px: 1.0e7, py: 1.0e7, seconds: f.seconds } } else { sprite.Pose { cell: cells[i], px: (f.px - f.x.to_f32()) / w, py: (f.py - f.y.to_f32()) / h, seconds: f.seconds } }
+        l.poses.push(p)
+    }
+    for c in s.clips { l.clips.push(sprite.Clip { name: c.name.clone(), poses: c.poses.clone(), rounds: c.rounds, next: c.next.clone(), speed: c.speed, cues: [sprite.Cue { at: q.at, name: q.name.clone() } for q in c.cues] }) }
+    for q in s.slices {
+        let i = q.from.to_u64()
+        if i >= s.frames.len() { continue }
+        let f = s.frames[i]
+        let m = sprite.Mark { name: q.name.clone(), from: q.from, box: q.box.shift(-f.px, -f.py), text: q.text.clone(), x: q.box.x - f.px, y: q.box.y - f.py }
+        if q.pivot is .Some(p) {
+            m.x += p[0]
+            m.y += p[1]
+        }
+        if q.nine is .Some(n) && q.box.w >= 1.0 && q.box.h >= 1.0 {
+            // The nine parts are cut from the whole slice, also where it is clear at its edges.
+            let a = crop(f.picture, q.box.x.to_i32() - f.x, q.box.y.to_i32() - f.y, q.box.w.min(2046.0).to_i32(), q.box.h.min(2046.0).to_i32())
+            m.nine = .Some(sheet.nine(sheet.add(a), n[0], n[1], n[2], n[3]))
+        }
+        l.marks.push(m)
+    }
+    l
+}
+/// Sentences about what does not fit, for `check` and the log.
+fn Set.fits(s: Set) -> Vec<str> {
+    let out: Vec<str> = []
+    for f in s.frames { if f.picture.w > LARGEST || f.picture.h > LARGEST { out.push("picture \"${f.name}\" is ${f.picture.w} x ${f.picture.h} pixels; the largest that fits a page is $LARGEST x $LARGEST: it is not drawn. Make it smaller or cut it") } }
+    out
+}
+/// A number that is the same for equal pictures (FNV-1a).
+@overflow(wrap)
+fn mark_of(a: sprite.Art) -> u64 {
+    let h: u64 = 0xcbf29ce484222325 ^ a.w.to_u64()
+    let i: u64 = 0
+    while i + 4 <= a.px.len() {
+        h = (h ^ std.bytes.load_u32_le(a.px, i).to_u64()) * 0x100000001b3
+        i += 4
+    }
+    h
+}
+/// Gives the room of a look back, for art that is read again.
+pub fn lift(l: sprite.Look, mut sheet: sprite.Sheet) {
+    let all: Vec<u32> = []
+    for p in l.poses { if !all.contains(p.cell) { all.push(p.cell) } }
+    sheet.drop(all)
+}
+
+/// A picture of a tile, by itself.
+fn Map.tile_art(m: Map, set: u64, id: u32) -> Option<sprite.Art> {
+    let s = m.sets[set]
+    if s.picture is .Some(p) {
+        let i = id.to_i32()
+        return .Some(crop(m.pictures[p], s.margin + i % s.columns * (s.w + s.gap), s.margin + i / s.columns * (s.h + s.gap), s.w, s.h))
+    }
+    let .Some(q) = m.info(set, id) else { return .None }
+    let .Some(p) = q.picture else { return .None }
+    if q.w < 1 || q.h < 1 { return .None }
+    .Some(crop(m.pictures[p], q.x, q.y, q.w, q.h))
+}
+/// Puts the pictures that the map uses into the sheet; the rest of its tile sets takes no room.
+pub fn Map.place(mut m: Map, mut sheet: sprite.Sheet) {
+    let top: u64 = 1
+    for s in m.sets { top = std.num.max(top, (s.first + s.count).to_u64()) }
+    top = std.num.min(top, 16_000_000)
+    let used: Vec<u8> = Vec.filled(top, 0u8)
+    let hexes = m.form == Lay.Rows || m.form == Lay.Columns
+    for l in m.layers { for g in l.cells { m.want(g, hexes, mut used) } }
+    for o in m.objects { m.want(o.gid, hexes, mut used) }
+    m.cells = Vec.filled(top, sprite.DOT)
+    m.swapped = Vec.filled(top, sprite.DOT)
+    m.reach = m.cw.max(m.ch)
+    for g in 0..top {
+        if used[g] == 0 { continue }
+        let .Some((s, id)) = m.tile(g.to_u32()) else { continue }
+        let .Some(a) = m.tile_art(s, id) else { continue }
+        if a.w > LARGEST || a.h > LARGEST {
+            m.note("tile $id of \"${m.sets[s].name}\" is ${a.w} x ${a.h} pixels; the largest that fits a page is $LARGEST x $LARGEST: it is not drawn")
+            continue
+        }
+        m.reach = m.reach.max(a.w.to_f32() + m.sets[s].ox.abs()).max(a.h.to_f32() + m.sets[s].oy.abs())
+        spread(mut a)
+        if used[g] & 1 != 0 { m.cells[g] = sheet.add(a) }
+        if used[g] & 2 != 0 { m.swapped[g] = sheet.add(transpose(a)) }
+    }
+    m.slabs = []
+    for k in 0..m.layers.len() {
+        let list: Vec<Slab> = []
+        if m.layers[k].picture is .Some(p) {
+            let a = m.pictures[p]
+            // In parts, so that pictures wider than a page work too.
+            let y = 0i32
+            while y < a.h {
+                let x = 0i32
+                while x < a.w {
+                    let q = crop(a, x, y, std.num.min(a.w - x, 1022), std.num.min(a.h - y, 1022))
+                    spread(mut q)
+                    list.push(Slab { cell: sheet.add(q), x: x.to_f32(), y: y.to_f32() })
+                    x += 1022
+                }
+                y += 1022
+            }
+        }
+        m.slabs.push(list)
+    }
+}
+/// Marks a tile and those it turns into as used.
+fn Map.want(m: Map, gid: u32, hexes: bool, mut used: Vec<u8>) {
+    let g = (gid & TILE).to_u64()
+    if g == 0 || g >= used.len() { return }
+    let bit: u8 = if gid & SWAP != 0 && !hexes { 2 } else { 1 }
+    if used[g] & bit != 0 { return }
+    used[g] |= bit
+    let .Some((s, id)) = m.tile(gid) else { return }
+    if m.info(s, id) is .Some(q) { for t in q.turns {
+        let k = m.sets[s].first.to_u64() + t.0.to_u64()
+        if t.0 < m.sets[s].count && k < used.len() { used[k] |= bit }
+    } }
+}
+/// Gives the room of the map's pictures back.
+pub fn Map.lift(mut m: Map, mut sheet: sprite.Sheet) {
+    let all: Vec<u32> = []
+    for c in m.cells { if c != sprite.DOT { all.push(c) } }
+    for c in m.swapped { if c != sprite.DOT { all.push(c) } }
+    for l in m.slabs { for q in l { all.push(q.cell) } }
+    sheet.drop(all)
+    m.cells = []
+    m.swapped = []
+    m.slabs = []
+}
+
+/// Draws the map: its layer 0 on `base`, each further one on the next, so figures go on `base` + `map.layer("people")`.
+/// `seconds` moves the tiles that are animated.
+pub fn Map.draw(m: Map, mut b: sprite.Batch, base: i32, seconds: f32) { for i in 0..m.layers.len() { if m.layers[i].shown { m.draw_layer(mut b, i.to_u32(), base + i.to_i32(), seconds) } } }
+/// Draws one layer of the map, also a hidden one.
+pub fn Map.draw_layer(m: Map, mut b: sprite.Batch, which: u32, layer: i32, seconds: f32) {
+    // Not placed yet.
+    if m.slabs.len() != m.layers.len() || which.to_u64() >= m.layers.len() { return }
+    let l = m.layers[which.to_u64()]
+    let v = b.view
+    // Scenery stays behind as the view moves on.
+    let (dx, dy) = (even(l.x + (v.left + v.w * 0.5) * (1.0 - l.far_x), v.left, v), even(l.y + (v.top + v.h * 0.5) * (1.0 - l.far_y), v.top, v))
+    let base = sprite.Sprite { tint: l.tint, layer, glow: l.glow }
+    match l.kind {
+        .Picture => {
+            let .Some(p) = l.picture else { return }
+            let (w, h) = (m.pictures[p].w.to_f32(), m.pictures[p].h.to_f32())
+            let (x0, nx) = if l.repeat_x { (((v.left - dx) / w).floor(), (v.w / w).ceil() + 1.0) } else { (0.0f32, 1.0f32) }
+            let (y0, ny) = if l.repeat_y { (((v.top - dy) / h).floor(), (v.h / h).ceil() + 1.0) } else { (0.0f32, 1.0f32) }
+            for j in 0..ny.clamp(0.0, 512.0).to_i32() { for i in 0..nx.clamp(0.0, 512.0).to_i32() { for s in m.slabs[which.to_u64()] {
+                b.put(sprite.Sprite { cell: s.cell, x: dx + (x0 + i.to_f32()) * w + s.x, y: dy + (y0 + j.to_f32()) * h + s.y, px: 0.0, py: 0.0, ..base })
+            } } }
+        }
+        .Objects => for o in m.objects {
+            if o.layer == which && m.standing(o, l, dx, dy, seconds, base) is .Some(q) { b.put(q) }
+        }
+        .Tiles => {
+            let r = m.reach
+            let (vl, vt, vr, vb) = (v.left - dx - r, v.top - dy - r, v.left - dx + v.w + r, v.top - dy + v.h + r)
+            let (px, py) = match m.form {
+                .Square => (m.cw, m.ch)
+                .Rows => (m.cw, m.pitch())
+                .Columns => (m.pitch(), m.ch)
+                .Diamond => (m.cw * 0.5, m.ch * 0.5)
+            }
+            if m.form == Lay.Diamond {
+                for j in 0..m.h {
+                    // i - j lies between the left and right of the view, i + j between its top and bottom.
+                    let (a, z) = (std.num.max(lower(vl / px) + j, lower(vt / py) - j - 2), std.num.min(lower(vr / px) + j + 1, lower(vb / py) - j + 1))
+                    for i in std.num.max(a, 0)..std.num.max(std.num.min(z, m.w), std.num.max(a, 0)) { if m.cell(l, i, j, dx, dy, seconds, base) is .Some(q) { b.put(q) } }
+                }
+                return
+            }
+            let (x0, x1) = (std.num.clamp(lower(vl / px) - 1, 0, m.w), std.num.clamp(lower(vr / px) + 1, 0, m.w))
+            let (y0, y1) = (std.num.clamp(lower(vt / py) - 1, 0, m.h), std.num.clamp(lower(vb / py) + 1, 0, m.h))
+            for j in y0..y1 {
+                if m.form == Lay.Columns {
+                    // The columns that are moved down cover the others.
+                    for i in x0..x1 { if i & 1 == 0 { if m.cell(l, i, j, dx, dy, seconds, base) is .Some(q) { b.put(q) } } }
+                    for i in x0..x1 { if i & 1 == 1 { if m.cell(l, i, j, dx, dy, seconds, base) is .Some(q) { b.put(q) } } }
+                    continue
+                }
+                for i in x0..x1 { if m.cell(l, i, j, dx, dy, seconds, base) is .Some(q) { b.put(q) } }
+            }
+        }
+    }
+}
+/// A place on whole pixels, counted from the edge of the view. Rounded once for a whole layer: rounded one by one, two pictures or tiles
+/// side by side may part and leave a line between them.
+fn even(at: f32, edge: f32, v: sprite.View) -> f32 {
+    let k: f32 = if v.glide { v.scale } else if v.pixel { 1.0 } else { return at }
+    edge + ((at - edge) * k).round() / k
+}
+fn lower(f: f32) -> i32 { f.clamp(-1.0e6, 1.0e6).floor().to_i32() }
+/// Which tile lies in a cell of a layer: the number of its set in the map, and its own number in there.
+pub fn Map.tile_at(m: Map, which: u32, i: i32, j: i32) -> Option<(u64, u32)> {
+    if which.to_u64() >= m.layers.len() { return .None }
+    let l = m.layers[which.to_u64()]
+    if l.kind != LayerKind.Tiles || i < 0 || j < 0 || i >= m.w || j >= m.h { return .None }
+    m.tile(l.cells[(j * m.w + i).to_u64()])
+}
+/// What `Map.draw` puts there: for tiles that a game wants to move, colour or leave out by itself. Nothing where the cell is empty.
+pub fn Map.sprite_at(m: Map, which: u32, i: i32, j: i32, seconds: f32) -> Option<sprite.Sprite> {
+    let _ = m.tile_at(which, i, j)?
+    let l = m.layers[which.to_u64()]
+    m.cell(l, i, j, l.x, l.y, seconds, sprite.Sprite { tint: l.tint, glow: l.glow })
+}
+/// The same for an object that shows a tile.
+pub fn Map.object_sprite(m: Map, object: u64, seconds: f32) -> Option<sprite.Sprite> {
+    if object >= m.objects.len() { return .None }
+    let o = m.objects[object]
+    let l = m.layers[o.layer.to_u64()]
+    m.standing(o, l, l.x, l.y, seconds, sprite.Sprite { tint: l.tint, glow: l.glow })
+}
+fn Map.standing(m: Map, o: Object, l: MapLayer, dx: f32, dy: f32, seconds: f32, base: sprite.Sprite) -> Option<sprite.Sprite> {
+    if o.gid == 0 || !o.shown { return .None }
+    let (s, id) = m.tile(o.gid)?
+    let (w, h) = m.size(s, id)
+    if w <= 0.0 || h <= 0.0 { return .None }
+    let (x, y) = o.mid()
+    m.stamp(s, id, o.gid, seconds, sprite.Sprite { x: x + dx - l.x, y: y + dy - l.y, sx: o.w / w, sy: o.h / h, angle: o.angle, order: if l.sorted { o.y + o.h } else { 0.0 }, upright: l.sorted, ..base })
+}
+fn Map.cell(m: Map, l: MapLayer, i: i32, j: i32, dx: f32, dy: f32, seconds: f32, base: sprite.Sprite) -> Option<sprite.Sprite> {
+    let g = l.cells[(j * m.w + i).to_u64()]
+    if g == 0 { return .None }
+    let (s, id) = m.tile(g)?
+    let (w, h) = m.size(s, id)
+    let c = m.corner(i, j)
+    let hexes = m.form == Lay.Rows || m.form == Lay.Columns
+    let q = base
+    q.x = c.0 + dx + m.sets[s].ox + w * 0.5
+    q.y = c.1 + dy + m.sets[s].oy - h * 0.5
+    if g & SWAP != 0 && !hexes {
+        // The picture lies on its side now, still with its lower left corner in the cell's.
+        q.x += (h - w) * 0.5
+        q.y -= (w - h) * 0.5
+    }
+    if hexes { q.angle = (if g & SWAP != 0 { 1.0471976 } else { 0.0 }) + (if g & TURN != 0 { 2.0943951 } else { 0.0 }) }
+    if l.sorted {
+        q.order = c.1 + dy
+        q.upright = true
+    }
+    m.stamp(s, id, g, seconds, q)
+}
+/// A tile around `q.x`, `q.y`, mirrored as its number says and at the picture it shows now.
+fn Map.stamp(m: Map, set: u64, id: u32, g: u32, seconds: f32, q: sprite.Sprite) -> Option<sprite.Sprite> {
+    let (now, glow) = (id, q.glow)
+    if m.info(set, id) is .Some(t) {
+        if t.turns.len() > 0 {
+            let all: f32 = 0.0
+            for k in t.turns { all += k.1 }
+            let at = seconds.max(0.0) % all
+            for k in t.turns {
+                now = k.0
+                if at < k.1 { break }
+                at -= k.1
+            }
+            if now >= m.sets[set].count { now = id }
+        }
+        glow = glow.max(t.props.number("glow", 0.0))
+    }
+    let k = (m.sets[set].first + now).to_u64()
+    if k >= m.cells.len() { return .None }
+    let cell = if g & SWAP != 0 && m.form != Lay.Rows && m.form != Lay.Columns { m.swapped[k] } else { m.cells[k] }
+    if cell == sprite.DOT { return .None }
+    .Some(sprite.Sprite { cell, px: 0.5, py: 0.5, sx: if g & FLIP_X != 0 { -q.sx } else { q.sx }, sy: if g & FLIP_Y != 0 { -q.sy } else { q.sy }, glow, ..q })
+}

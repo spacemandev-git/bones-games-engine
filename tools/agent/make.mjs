@@ -74,6 +74,12 @@ const vec = (s, n) => { const v = s.split(',').map(Number); if (v.length !== n |
 /// The demo shows hills when a recipe is wrong; here that is a failure.
 const checkedLand = r => { if (/^terrain: /m.test(r.text)) r.code ||= 1; return r }
 
+/// The 2D art of a game: what is played or drawn as a whole, not the pictures those files name.
+const artOf = g => {
+  const d = join(ROOT, 'games', g, 'assets'), f = existsSync(d) ? readdirSync(d, { recursive: true }).filter(f => /\.(aseprite|ase|clips|atlas|tmx|tmj|gif)$/.test(f)).sort().map(f => join(d, f)) : []
+  if (!f.length) throw new Refusal(`games/${g}/assets has no 2D art`, 'put .aseprite, .clips, .tmx or .gif files there, or name a file: bones sprite show FILE'); return f
+}
+
 export const MAKE = {
   model: {
     about: 'Models from text recipes: look (turntable and report), view, check, sheet, compare with a reference picture, print, export (.glb or .obj), atlas, lods, list, guide. WHAT is a recipe file or a name from the library.',
@@ -108,6 +114,16 @@ export const MAKE = {
       const w = need(a, 'what', 'a name, a .mat file or words'), f = source('mat', w) ?? w, say = a.do === 'refine' ? need(a, 'say', 'the change, such as "darker, more moss"') : a.say ?? ''
       if (a.do === 'print') return answer(await program(ctx, 'studio', ['mat', 'print', f, say]))
       const out = shot(ctx, 'mat', a.out), to = a.save && saving(a.save, '.mat'); return answer(await program(ctx, 'studio', ['mat', to ? 'save' : 'show', f, say, out, to ?? '', String(a.size ?? 256)]), [out], to)
+    }
+  },
+  sprite: {
+    about: 'Your own 2D art: show (every picture of a file, clip by clip, with its events; a map with what is solid), check (what is wrong with files, or with all art of a game, and what to do), pack (many files into one sheet). Reads .png .webp .jpg .gif .aseprite .json .atlas .clips, and maps as .tmx or .tmj.',
+    args: { do: act(['show', 'check', 'pack'], 'what to do'), what: what('the file; several with commas for check and pack; a game for check'), with: { type: 'string', about: 'how to cut it, such as "32x32 gap=1 margin=1 pivot=0.5,1", "only=LAYER", "without=LAYER", "split" (a set for every layer), "whole" (one picture)' }, save: { ...SAVE, about: 'pack: the sheet to write, a .png; its .json goes beside it' }, out: OUT },
+    run: async (ctx, a) => {
+      const w = need(a, 'what', 'a file such as games/NAME/assets/hero.aseprite'), art = w => /^[\w-]+$/.test(w) && existsSync(join(ROOT, 'games', w)) ? artOf(w) : [source('sprite', /[/\\]/.test(w) ? w : './' + w)]
+      const files = w.split(',').flatMap(f => art(f.trim())); if (a.do === 'check') return answer(await program(ctx, 'sprite_tool', ['check', ...files]))
+      if (a.do === 'pack') { const to = saving(need(a, 'save', 'the sheet to write, a .png'), '.png'); return answer(await program(ctx, 'sprite_tool', ['pack', to, ...files]), [to], to) }
+      if (files.length !== 1) throw new Refusal('show takes one file', 'one after another, or: bones sprite check A,B'); const out = shot(ctx, 'sprite', a.out); return answer(await program(ctx, 'sprite_tool', ['show', files[0], out, ...(a.with ?? '').split(/\s+/).filter(Boolean)]), [out])
     }
   },
   sound: {

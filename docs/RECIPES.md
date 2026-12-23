@@ -14,7 +14,7 @@ counts ticks for you. For `needs { std.tasks.Tasks }`, `main` provides `std.task
 
 **Others:** [a guard that notices me](#a-guard-that-notices-me), [enemies that find their way round walls](#enemies-that-find-their-way-round-walls), [somebody to talk to](#somebody-to-talk-to), [two players over the net](#two-players-over-the-net), [a world on a server that a thousand players share](#a-world-on-a-server-that-a-thousand-players-share), [a figure from an FBX file that moves](#a-figure-from-an-fbx-file-that-moves).
 
-**Screen, sound and story:** [a platform game in pixels](#a-platform-game-in-pixels), [a 2D figure that walks and changes clothes](#a-2d-figure-that-walks-and-changes-clothes), [a health bar](#a-health-bar), [a pause menu](#a-pause-menu), [save the game](#save-the-game), [music that follows the danger](#music-that-follows-the-danger), [footsteps that fit the ground](#footsteps-that-fit-the-ground), [a cutscene](#a-cutscene), [a line in any script, with a caret that never cuts a letter](#a-line-in-any-script-with-a-caret-that-never-cuts-a-letter).
+**Screen, sound and story:** [a platform game in pixels](#a-platform-game-in-pixels), [a 2D figure that walks and changes clothes](#a-2d-figure-that-walks-and-changes-clothes), [a health bar](#a-health-bar), [a pause menu](#a-pause-menu), [save the game](#save-the-game), [music that follows the danger](#music-that-follows-the-danger), [footsteps that fit the ground](#footsteps-that-fit-the-ground), [a cutscene](#a-cutscene), [a line in any script, with a caret that never cuts a letter](#a-line-in-any-script-with-a-caret-that-never-cuts-a-letter), [a hero and a level from your own files](#a-hero-and-a-level-from-your-own-files).
 
 ## A door that opens when I come near
 Packages: `geo` `gfx` `math` `rhi`
@@ -760,3 +760,34 @@ pub fn Line.hit(l: Line, x: f32) -> u64 {
 }
 ```
 Change `"Arab", true` into `"Deva", false` for Hindi, and give a font that has its letters; multiply by the size of the text for metres or pixels.
+
+## A hero and a level from your own files
+Packages: `app` `art` `rhi` `sprite`
+```blood
+pub struct Walk { files: art.Shelf, map: u64, look: u64, pub me: sprite.Walker, pub show: sprite.Actor, batch: sprite.Batch, eye: sprite.Camera = sprite.Camera { min_h: 176.0 }, seconds: f32 = 0.0 }
+pub fn Walk.new(folder: str) -> Walk {
+    let f = art.Shelf.new()
+    Walk { map: f.map("${folder}village.tmx"), look: f.look("${folder}hero.aseprite"), files: f, me: sprite.Walker { x: 420.0, y: 150.0, w: 12.0, h: 34.0 }, show: sprite.Actor.new("idle"), batch: sprite.Batch.new() }
+}
+/// Every tick. Gives the events on the frames, such as "step", for sounds. A file that is saved while the game runs is read again.
+pub fn Walk.tick(mut w: Walk, i: app.Input) -> Vec<str> needs { rhi.Plat } {
+    if !w.files.tick(mut w.batch.sheet) { return [] }
+    let x = i.axis(app.KEY_A, app.KEY_D)
+    w.me.step(w.files.maps[w.map].rules, [], sprite.Feel {}, sprite.Wish { move_x: x, jump: i.hit(app.KEY_SPACE), hold: i.held(app.KEY_SPACE) }, 1.0 / 60.0)
+    if x != 0.0 { w.show.flip = x < 0.0 }
+    w.show.play(if !w.me.ground { "jump" } else if x != 0.0 { "run" } else { "idle" })
+    w.show.tick(w.files.looks[w.look], 1.0 / 60.0)
+    w.eye.bounds = w.files.maps[w.map].bounds()
+    w.eye.follow(w.me.x, w.me.y, 5.0, 1.0 / 60.0)
+    w.seconds += 1.0 / 60.0
+    w.show.cues.clone()
+}
+/// Every picture; `paint` and `cmd` as in "A platform game in pixels".
+pub fn Walk.draw(mut w: Walk, mut paint: sprite.Painter, wide: u32, high: u32, mut cmd: rhi.Cmd) needs { rhi.Host } {
+    w.batch.begin(w.eye.view(wide, high))
+    w.files.maps[w.map].draw(mut w.batch, 0, w.seconds)
+    w.batch.put(sprite.Sprite { x: w.me.x, y: w.me.y, layer: 20, ..w.show.sprite(w.files.looks[w.look]) })
+    paint.draw(mut w.batch, sprite.Sky {}, mut cmd)
+}
+```
+Change the folder, which ends with a stroke (with `kit` it is `k.path("")`), and the pictures: the clips are the tags in the .aseprite file, and a tile with the property `solid` or `plank` carries. `tools/bones sprite show FILE` pictures both. Single pictures cut by a grid: write a `.clips` file, see [art](../engine/art/README.md). With lamps, beasts and sounds: `games/show_sprites`.

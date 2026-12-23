@@ -1,0 +1,289 @@
+namespace art
+
+// A small reader for the XML of map files, written after the XML 1.0 recommendation: elements, attributes, text, CDATA and the built-in
+// entities. Declarations and comments are passed over; entities of a document's own are not read, so nothing can blow up.
+
+struct Tag { name: str, attrs: Vec<(str, str)> = [], kids: Vec<u64> = [], text: str = "" }
+struct Xml { name: str, at: u64 = 0, tags: Vec<Tag> = [] }
+
+fn is_name(c: u8) -> bool { c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '_' || c == '-' || c == '.' || c == ':' || c >= 128 }
+fn is_blank(c: u8) -> bool { c == ' ' || c == '\n' || c == '\t' || c == '\r' }
+fn Xml.wrong(x: Xml, b: [u8], why: str) -> Error {
+    let line: u64 = 1
+    for i in 0..std.num.min(x.at, b.len()) { if b[i] == '\n' { line += 1 } }
+    no("${x.name}, line $line: $why")
+}
+fn Xml.blanks(mut x: Xml, b: [u8]) { while x.at < b.len() && is_blank(b[x.at]) { x.at += 1 } }
+fn Xml.word(mut x: Xml, b: [u8]) -> str fails { Error } {
+    let from = x.at
+    while x.at < b.len() && is_name(b[x.at]) { x.at += 1 }
+    if x.at == from { fail x.wrong(b, "a name is missing here; the file is cut short or broken") }
+    std.text.from_utf8_lossy(b[from..x.at])
+}
+fn starts(b: [u8], at: u64, what: str) -> bool {
+    let w = std.bytes.of_str(what)
+    if at + w.len() > b.len() { return false }
+    for i in 0..w.len() { if b[at + i] != w[i] { return false } }
+    true
+}
+/// Moves behind the next `what`.
+fn Xml.past(mut x: Xml, b: [u8], what: str) fails { Error } {
+    let from = x.at
+    while from < b.len() && !starts(b, from, what) { from += 1 }
+    if from >= b.len() { fail x.wrong(b, "\"$what\" is missing after this; the file is cut short") }
+    x.at = from + what.len()
+}
+/// Reads the whole file; the root is tag 0.
+fn xml(name: str, b: [u8]) -> Xml fails { Error } {
+    let x = Xml { name: name.clone() }
+    let open: Vec<u64> = []
+    loop {
+        // Text up to the next tag.
+        let from = x.at
+        while x.at < b.len() && b[x.at] != '<' { x.at += 1 }
+        if open.len() > 0 && x.at > from { x.tags[open[open.len() - 1]].text.push(entities(b[from..x.at])) }
+        if x.at >= b.len() { break }
+        if starts(b, x.at, "<!--") {
+            x.past(b, "-->")?
+            continue
+        }
+        if starts(b, x.at, "<![CDATA[") {
+            let s = x.at + 9
+            x.past(b, "]]>")?
+            if open.len() > 0 && x.at >= s + 3 { x.tags[open[open.len() - 1]].text.push(std.text.from_utf8_lossy(b[s..x.at - 3])) }
+            continue
+        }
+        if starts(b, x.at, "<?") || starts(b, x.at, "<!") {
+            x.past(b, ">")?
+            continue
+        }
+        if starts(b, x.at, "</") {
+            x.at += 2
+            let n = x.word(b)?
+            if open.len() == 0 || x.tags[open[open.len() - 1]].name != n { fail x.wrong(b, "</$n> closes nothing that is open") }
+            x.blanks(b)
+            if x.at >= b.len() || b[x.at] != '>' { fail x.wrong(b, "</$n needs a >") }
+            x.at += 1
+            open.truncate(open.len() - 1)
+            if open.len() == 0 { break }
+            continue
+        }
+        x.at += 1
+        let t = Tag { name: x.word(b)? }
+        let closed = false
+        loop {
+            x.blanks(b)
+            if x.at >= b.len() { fail x.wrong(b, "the file ends inside <${t.name}>; it is cut short") }
+            if b[x.at] == '>' {
+                x.at += 1
+                break
+            }
+            if b[x.at] == '/' {
+                x.at += 1
+                closed = true
+                continue
+            }
+            let k = x.word(b)?
+            x.blanks(b)
+            if x.at >= b.len() || b[x.at] != '=' { fail x.wrong(b, "$k in <${t.name}> needs = and a value") }
+            x.at += 1
+            x.blanks(b)
+            if x.at >= b.len() || b[x.at] != '"' && b[x.at] != '\'' { fail x.wrong(b, "the value of $k in <${t.name}> needs quotes") }
+            let q = b[x.at]
+            x.at += 1
+            let s = x.at
+            while x.at < b.len() && b[x.at] != q { x.at += 1 }
+            if x.at >= b.len() { fail x.wrong(b, "the quotes around $k in <${t.name}> are never closed") }
+            t.attrs.push((k, entities(b[s..x.at])))
+            x.at += 1
+        }
+        let me = x.tags.len()
+        if me >= 2_000_000 { fail x.wrong(b, "there are more than two million elements") }
+        x.tags.push(t)
+        if open.len() > 0 { x.tags[open[open.len() - 1]].kids.push(me) }
+        if closed && open.len() == 0 { break }
+        if !closed {
+            open.push(me)
+            if open.len() > 100 { fail x.wrong(b, "elements lie more than 100 deep") }
+        }
+    }
+    if x.tags.len() == 0 { fail no("$name holds no XML") }
+    if open.len() > 0 { fail x.wrong(b, "<${x.tags[open[open.len() - 1]].name}> is never closed; the file is cut short") }
+    x
+}
+fn entities(b: [u8]) -> str {
+    let plain = true
+    for c in b { if c == '&' { plain = false } }
+    if plain { return std.text.from_utf8_lossy(b) }
+    let out = std.bytes.Bytes.new()
+    let i: u64 = 0
+    while i < b.len() {
+        if b[i] != '&' {
+            out.push_byte(b[i])
+            i += 1
+            continue
+        }
+        let e = i
+        while e < b.len() && e < i + 12 && b[e] != ';' { e += 1 }
+        let w = if e < b.len() && b[e] == ';' { std.text.from_utf8_lossy(b[i + 1..e]) } else { "" }
+        match w {
+            "lt" => out.push_byte('<')
+            "gt" => out.push_byte('>')
+            "amp" => out.push_byte('&')
+            "quot" => out.push_byte('"')
+            "apos" => out.push_byte('\'')
+            _ => {
+                let n = if w.starts_with("#x") { hex(w[2..w.len()].clone()) } else if w.starts_with("#") { natural(w[1..w.len()].clone()) ?? 0 } else { 0 }
+                if n > 0 && n < 0x110000 && !(n >= 0xd800 && n < 0xe000) { push_letter(mut out, n.to_u32()) } else {
+                    out.push_byte('&')
+                    i += 1
+                    continue
+                }
+            }
+        }
+        i = e + 1
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+fn hex(t: str) -> u64 {
+    let n: u64 = 0
+    for c in std.bytes.of_str(std.text.ascii_lower_str(t)) {
+        let d = if c >= '0' && c <= '9' { c - '0' } else if c >= 'a' && c <= 'f' { c - 'a' + 10 } else { return 0 }
+        n = std.num.min(n, 0xffffffffff) * 16 + d.to_u64()
+    }
+    n
+}
+/// A character as UTF-8.
+fn push_letter(mut out: std.bytes.Bytes, c: u32) {
+    if c < 0x80 { out.push_byte(c.to_u8()) } else if c < 0x800 {
+        out.push_byte((0xc0 | c >> 6).to_u8())
+        out.push_byte((0x80 | c & 63).to_u8())
+    } else if c < 0x10000 {
+        out.push_byte((0xe0 | c >> 12).to_u8())
+        out.push_byte((0x80 | c >> 6 & 63).to_u8())
+        out.push_byte((0x80 | c & 63).to_u8())
+    } else {
+        out.push_byte((0xf0 | c >> 18).to_u8())
+        out.push_byte((0x80 | c >> 12 & 63).to_u8())
+        out.push_byte((0x80 | c >> 6 & 63).to_u8())
+        out.push_byte((0x80 | c & 63).to_u8())
+    }
+}
+
+/// An object under construction.
+struct Obj { keys: Vec<str> = [], values: Vec<std.json.Value> = [] }
+fn Obj.put(mut o: Obj, key: str, move v: std.json.Value) {
+    o.keys.push(key.clone())
+    o.values.push(v)
+}
+fn Obj.str(mut o: Obj, key: str, v: str) { o.put(key, std.json.Value.Str { value: v.clone() }) }
+fn Obj.list(mut o: Obj, key: str, move list: Vec<std.json.Value>) { if list.len() > 0 { o.put(key, std.json.Value.List { items: match move list { Vec { items } => items } }) } }
+fn Obj.done(move o: Obj) -> std.json.Value {
+    let Obj { keys, values } = move o
+    std.json.Value.Object { keys: match move keys { Vec { items } => items }, values: match move values { Vec { items } => items } }
+}
+
+fn twin(v: std.json.Value) -> std.json.Value {
+    match v {
+        .Str { value } => std.json.Value.Str { value: value.clone() }
+        .Bool { value } => std.json.Value.Bool { value }
+        .Number { .. } => std.json.Value.from_f64(v.as_f64() ?? 0.0)
+        .List { items } => {
+            let o = Obj {}
+            let l: Vec<std.json.Value> = []
+            for i in 0..items.len() { l.push(twin(items[i])) }
+            o.list("", l)
+            o.values.swap_remove(0) ?? std.json.Value.Null
+        }
+        .Object { keys, values } => {
+            let o = Obj {}
+            for i in 0..keys.len() { o.put(keys[i], twin(values[i])) }
+            o.done()
+        }
+        .Null => std.json.Value.Null
+    }
+}
+/// A map or a tile set in XML, in the shape its JSON has. Numbers stay text; `number`, `whole` and `flag` read both.
+fn from_xml(name: str, b: [u8]) -> std.json.Value fails { Error } {
+    let x = xml(name, b)?
+    x.value(0)
+}
+fn Xml.value(x: Xml, i: u64) -> std.json.Value {
+    let t = x.tags[i]
+    let o = Obj {}
+    for a in t.attrs { o.str(a.0, a.1) }
+    let (layers, sets, tiles, objects, props, chunks, cells): (Vec<std.json.Value>, Vec<std.json.Value>, Vec<std.json.Value>, Vec<std.json.Value>, Vec<std.json.Value>, Vec<std.json.Value>, Vec<std.json.Value>) = ([], [], [], [], [], [], [])
+    match t.name {
+        "layer" => o.str("type", "tilelayer")
+        "objectgroup" => o.str("type", "objectgroup")
+        "imagelayer" => o.str("type", "imagelayer")
+        "group" => o.str("type", "group")
+        _ => {}
+    }
+    for k in t.kids {
+        let c = x.tags[k]
+        match c.name {
+            // An object of a tile set is its shapes, one of a map is a layer.
+            "objectgroup" => if t.name == "tile" { o.put("objectgroup", x.value(k)) } else { layers.push(x.value(k)) }
+            "layer" | "imagelayer" | "group" => layers.push(x.value(k))
+            "tileset" => if t.name == "template" { o.put("tileset", x.value(k)) } else { sets.push(x.value(k)) }
+            "tile" => if t.name == "data" || t.name == "chunk" { cells.push(std.json.Value.Str { value: x.attr(k, "gid") }) } else { tiles.push(x.value(k)) }
+            "object" => if t.name == "template" { o.put("object", x.value(k)) } else { objects.push(x.value(k)) }
+            "properties" => for p in c.kids { props.push(x.property(p)) }
+            "image" => {
+                o.str("image", x.attr(k, "source"))
+                if !x.attr(k, "trans").is_empty() { o.str("transparentcolor", x.attr(k, "trans")) }
+                if !x.attr(k, "width").is_empty() { o.str("imagewidth", x.attr(k, "width")) }
+                if !x.attr(k, "height").is_empty() { o.str("imageheight", x.attr(k, "height")) }
+                for d in c.kids { if x.tags[d].name == "data" { o.str("embedded", x.tags[d].text) } }
+            }
+            "data" => {
+                let d = x.value(k)
+                if d is .Object { keys, values } { for n in 0..keys.len() { o.put(keys[n], twin(values[n])) } }
+                if count(d, "chunks") == 0 && count(d, "data") == 0 { o.str("data", c.text) }
+            }
+            "chunk" => {
+                let d = Obj {}
+                for a in c.attrs { d.str(a.0, a.1) }
+                let inner = x.value(k)
+                if inner.get_view("data") is .Some(v) { d.put("data", twin(v)) } else { d.str("data", c.text) }
+                chunks.push(d.done())
+            }
+            "tileoffset" | "grid" => o.put(c.name, x.value(k))
+            "animation" => o.list("animation", [x.value(f) for f in c.kids])
+            "ellipse" | "point" | "capsule" => o.put(c.name, std.json.Value.Bool { value: true })
+            "polygon" | "polyline" => o.str(c.name, x.attr(k, "points"))
+            "text" => {
+                let d = Obj {}
+                for a in c.attrs { d.str(a.0, a.1) }
+                d.str("text", c.text)
+                o.put("text", d.done())
+            }
+            _ => {}
+        }
+    }
+    o.list("layers", layers)
+    o.list("tilesets", sets)
+    o.list("tiles", tiles)
+    o.list("objects", objects)
+    o.list("properties", props)
+    o.list("chunks", chunks)
+    o.list("data", cells)
+    o.done()
+}
+fn Xml.attr(x: Xml, i: u64, key: str) -> str {
+    for a in x.tags[i].attrs { if a.0 == key { return a.1.clone() } }
+    ""
+}
+fn Xml.property(x: Xml, i: u64) -> std.json.Value {
+    let o = Obj {}
+    for a in x.tags[i].attrs { o.str(a.0, a.1) }
+    // A property of a class holds more of them; one of several lines keeps its text inside.
+    let inner = Obj {}
+    for k in x.tags[i].kids { if x.tags[k].name == "properties" { for p in x.tags[k].kids {
+        let v = x.property(p)
+        if v.get_view("value") is .Some(q) { inner.put(text(v, "name"), twin(q)) }
+    } } }
+    if inner.keys.len() > 0 { o.put("value", inner.done()) } else if !o.keys.contains("value") { o.str("value", x.tags[i].text) }
+    o.done()
+}

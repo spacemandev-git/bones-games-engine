@@ -1,0 +1,285 @@
+namespace sprite_tool
+
+struct Failed { why: str }
+const HELP: str = """
+sprite show FILE OUT.png [WORDS]     a picture of all frames under the names of their clips, with pivots and events; of a map: the map
+sprite check FILE...                 is it readable, and what does it hold? says what to fix
+sprite pack OUT.png IN...            many pictures and .aseprite files into one sheet, with OUT.json beside it
+WORDS say how to read: 32x32, gap=1, margin=1, whole, pivot=0.5,1, only=LAYER, without=LAYER, split
+"""
+fn say(s: str) needs { std.sys.Stdio } { std.sys.Stdio.write_out("$s\n") catch { std.sys.IoError { .. } => std.sys.Stdio.eprintln("cannot write to the output") } }
+fn load(path: str) -> Vec<u8> needs { std.sys.Fs } fails { Failed } { std.sys.Fs.read(path) catch { std.sys.IoError { .. } => fail Failed { why: "cannot read $path" } } }
+fn save(path: str, bytes: [u8]) needs { std.sys.Fs } fails { Failed } {
+    let folder = std.path.parent(path) ?? ""
+    if !folder.is_empty() { std.sys.Fs.make_dir_all(folder) catch { std.sys.IoError { .. } => fail Failed { why: "cannot make the folder $folder" } } }
+    std.sys.Fs.write_atomic(path, bytes) catch { std.sys.IoError { .. } => fail Failed { why: "cannot write $path" } }
+}
+/// Everything a file names, and what that names. What is missing is said by the reader.
+fn beside(path: str, bytes: [u8]) -> Vec<art.File> needs { std.sys.Fs } {
+    let out: Vec<art.File> = []
+    let want = art.depends(path, bytes)
+    let at: u64 = 0
+    while at < want.len() && at < 4096 {
+        let name = want[at].clone()
+        at += 1
+        let data = std.sys.Fs.read(name) catch { std.sys.IoError { .. } => continue }
+        for d in art.depends(name, data) { if !want.contains(d) { want.push(d.clone()) } }
+        out.push(art.File { name, bytes: data })
+    }
+    out
+}
+/// `32x32 gap=1 only=body` as options.
+fn options(words: [str]) -> art.Options fails { Failed } {
+    let o = art.Options {}
+    for w in words {
+        let k = w.split("=")
+        let v = if k.len() > 1 { k[1].clone() } else { "" }
+        let size = w.split("x")
+        match k[0] {
+            "gap" => o.gap = number(v)?
+            "margin" => o.margin = number(v)?
+            "whole" => o.whole = true
+            "split" => o.split = true
+            "only" => o.only.push(v)
+            "without" => o.without.push(v)
+            "premultiplied" => o.premultiplied = true
+            "pivot" => {
+                let p = v.split(",")
+                if p.len() != 2 { fail Failed { why: "\"$w\": a pivot is two parts of the picture, such as pivot=0.5,1" } }
+                o.pivot_x = (std.num.parse_f64(p[0]) catch { _ => fail Failed { why: "\"${p[0]}\" is no number" } }).to_f32()
+                o.pivot_y = (std.num.parse_f64(p[1]) catch { _ => fail Failed { why: "\"${p[1]}\" is no number" } }).to_f32()
+            }
+            _ => {
+                if size.len() != 2 { fail Failed { why: "\"$w\" is not understood\n$HELP" } }
+                o.w = number(size[0])?
+                o.h = number(size[1])?
+            }
+        }
+    }
+    o
+}
+fn number(t: str) -> i32 fails { Failed } {
+    let n = std.num.parse_u64(t) catch { _ => fail Failed { why: "\"$t\" is no whole number" } }
+    std.num.min(n, 65536).to_i32()
+}
+fn is_map(path: str) -> bool {
+    let p = std.text.ascii_lower_str(path)
+    p.ends_with(".tmx") || p.ends_with(".tmj")
+}
+fn open_set(path: str, move o: art.Options) -> art.Set needs { std.sys.Fs } fails { Failed } {
+    let bytes = load(path)?
+    o.files = beside(path, bytes)
+    art.read(path, bytes, o) catch { e => fail Failed { why: e.message.clone() } }
+}
+fn open_map(path: str) -> art.Map needs { std.sys.Fs } fails { Failed } {
+    let bytes = load(path)?
+    art.read_map(path, bytes, art.Options { files: beside(path, bytes) }) catch { e => fail Failed { why: e.message.clone() } }
+}
+
+/// What a set holds, in lines.
+fn tell(path: str, s: art.Set) -> str {
+    let t = "$path: ${s.frames.len()} pictures of ${s.w} x ${s.h}${if s.layers.len() > 0 { ", layers ${std.text.join(s.layers, ", ")}" } else { "" }}\n"
+    for c in s.clips {
+        let seconds: f32 = 0.0
+        for p in c.poses { seconds += s.frames[p.to_u64()].seconds / c.speed }
+        t.push("  clip ${c.name}: ${c.poses.len()} pictures, ${two(seconds)} s, ${if c.rounds == 0 { "round and round" } else if c.rounds == 1 { "once" } else { "${c.rounds} times" }}${if c.next.is_empty() { "" } else { ", then ${c.next}" }}")
+        if c.cues.len() > 0 { t.push("; events: ${std.text.join(["${q.name}@${q.at}" for q in c.cues], " ")}") }
+        t.push("\n")
+    }
+    let seen: Vec<str> = []
+    for q in s.slices {
+        if seen.contains(q.name) { continue }
+        seen.push(q.name.clone())
+        t.push("  slice ${q.name}: ${q.box.w} x ${q.box.h} at ${q.box.x}, ${q.box.y}${if q.nine.is_some() { ", nine parts" } else { "" }}${if q.pivot.is_some() { ", with a pivot" } else { "" }}\n")
+    }
+    t
+}
+fn two(v: f32) -> str {
+    let n = (v * 100.0).round().to_u32()
+    "${n / 100}.${if n % 100 < 10 { "0" } else { "" }}${n % 100}"
+}
+fn tell_map(path: str, m: art.Map) -> str {
+    let b = m.bounds()
+    let t = "$path: ${m.w} x ${m.h} cells of ${m.cw} x ${m.ch}, ${b.w} x ${b.h} pixels\n"
+    for i in 0..m.layers.len() {
+        let l = m.layers[i]
+        t.push("  layer $i ${l.name}: ${match l.kind { .Tiles => "tiles", .Objects => "objects", .Picture => "a picture" }}${if l.shown { "" } else { ", hidden" }}${if l.far_x != 1.0 { ", moves by ${l.far_x}" } else { "" }}${if l.sorted { ", sorted" } else { "" }}\n")
+    }
+    let (full, top, dear): (u32, u32, u32) = (0, 0, 0)
+    for y in 0..m.h { for x in 0..m.w {
+        match m.rules.solid(x, y) {
+            .Full => full += 1
+            .Top => top += 1
+            _ => {}
+        }
+        if m.rules.solid(x, y) != sprite.Solid.Full && !m.rules.walkable(x, y) { dear += 1 }
+    } }
+    t.push("  rules: $full solid cells, $top planks, $dear where nobody walks; ${m.lights.len()} lights\n")
+    let names = [if o.class.is_empty() { o.name.clone() } else { "${o.name} (${o.class})" } for o in m.objects]
+    if names.len() > 0 { t.push("  objects: ${std.text.join(names[0..std.num.min(names.len(), 40)].to_vec(), ", ")}${if names.len() > 40 { " and ${names.len() - 40} more" } else { "" }}\n") }
+    if full + top == 0 { t.push("  note: nothing is solid; write solid or plank as a property (true) on tiles or on a layer\n") }
+    t
+}
+fn check(paths: [str]) -> bool needs { std.sys.Fs, std.sys.Stdio } {
+    let good = true
+    for p in paths {
+        if is_map(p) {
+            let m = open_map(p) catch { e => {
+                say("error: ${e.why}")
+                good = false
+                continue
+            } }
+            say(tell_map(p, m).trim())
+            for n in m.notes { say("  note: $n") }
+            continue
+        }
+        let s = open_set(p, art.Options {}) catch { e => {
+            say("error: ${e.why}")
+            good = false
+            continue
+        } }
+        say(tell(p, s).trim())
+        for n in s.notes { say("  note: $n") }
+        for n in s.worries() { say("  note: $n") }
+    }
+    good
+}
+
+const PAPER: u32 = 0x23202c
+const INK: u32 = 0xe8e2d4
+const FAINT: u32 = 0x8a8298
+const WARM: u32 = 0xffb648
+/// All frames, clip by clip.
+fn sheet_of(s: art.Set) -> sprite.Art {
+    let clips: Vec<(str, Vec<u32>)> = []
+    let shown: Vec<bool> = Vec.filled(s.frames.len(), false)
+    for c in s.clips {
+        clips.push((c.name.clone(), c.poses.clone()))
+        for p in c.poses { shown[p.to_u64()] = true }
+    }
+    let rest = [i.to_u32() for i in 0..s.frames.len() if !shown[i]]
+    if rest.len() > 0 { clips.push((if s.clips.len() == 0 { "" } else { "in no clip" }, rest)) }
+    let most: u64 = 1
+    for c in clips { most = std.num.max(most, c.1.len()) }
+    let across = std.num.min(most, std.num.max((1600 / std.num.max(s.w, 1)).to_u64(), 4)).to_i32()
+    // As large as fits into about 1600 pixels.
+    let k = std.num.clamp(1600 / (across * (s.w + 4)), 1, std.num.clamp(320 / std.num.max(s.h, 1), 1, 8))
+    let (cw, ch) = (s.w * k + 8, s.h * k + 18)
+    let rows: i32 = 0
+    for c in clips { rows += (c.1.len().to_i32() + across - 1) / across }
+    let a = sprite.Art.new(std.num.max(across * cw + 16, 480), clips.len().to_i32() * 26 + rows * ch + 16)
+    a.rect(0, 0, a.w, a.h, ui.rgb(PAPER))
+    let y: i32 = 8
+    for i in 0..clips.len() {
+        let (name, poses) = (clips[i].0.clone(), clips[i].1.clone())
+        let x = write(mut a, 8, y + 4, 3, name, ui.rgb(INK)) + 10
+        let words = "${poses.len()} pictures"
+        if i < s.clips.len() {
+            let c = s.clips[i]
+            let seconds: f32 = 0.0
+            for p in c.poses { seconds += s.frames[p.to_u64()].seconds / c.speed }
+            words.push(", ${two(seconds)} s")
+            if c.rounds > 0 { words.push(if c.rounds == 1 { ", once" } else { ", ${c.rounds} times" }) }
+            if !c.next.is_empty() { words.push(", then ${c.next}") }
+        }
+        let _ = write(mut a, x, y + 8, 2, words, ui.rgb(FAINT))
+        y += 26
+        for n in 0..poses.len().to_i32() {
+            let f = s.frames[poses[n.to_u64()].to_u64()]
+            let (left, top) = (8 + n % across * cw, y + n / across * ch)
+            // Squares behind show what is clear.
+            for v in 0..(s.h * k + 7) / 8 { for u in 0..(s.w * k + 7) / 8 { a.rect(left + u * 8, top + v * 8, std.num.min(8, s.w * k - u * 8), std.num.min(8, s.h * k - v * 8), ui.rgb(if (u + v) & 1 == 0 { 0x3a3546 } else { 0x433e50 })) } }
+            for v in 0..f.picture.h { for u in 0..f.picture.w { if f.picture.get(u, v).a > 0.0 && f.x + u >= 0 && f.y + v >= 0 && f.x + u < s.w && f.y + v < s.h { a.rect(left + (f.x + u) * k, top + (f.y + v) * k, k, k, f.picture.get(u, v)) } } }
+            // The point it stands on.
+            let (px, py) = (left + (f.px * k.to_f32()).round().to_i32(), top + (f.py * k.to_f32()).round().to_i32())
+            a.rect(px - 6, py - 1, 13, 1, ui.rgb(WARM))
+            a.rect(px, py - 6, 1, 10, ui.rgb(WARM))
+            let end = write(mut a, left, top + s.h * k + 5, 2, if s.clips.len() > 0 && poses.len() > 1 { "$n" } else { f.name }, ui.rgb(FAINT))
+            if i < s.clips.len() { for q in s.clips[i].cues { if q.at.to_i32() == n { end = write(mut a, end + 4, top + s.h * k + 5, 2, q.name, ui.rgb(WARM)) } } }
+        }
+        y += (poses.len().to_i32() + across - 1) / across * ch
+    }
+    a
+}
+/// The whole map in its own colours; solid cells are framed, planks have a line.
+fn map_of(mut m: art.Map) -> sprite.Art fails { Failed } {
+    let q = m.bounds()
+    if q.w * q.h > 64.0e6 { fail Failed { why: "the map covers ${q.w} x ${q.h} pixels, too many for one picture" } }
+    let b = sprite.Batch.new()
+    m.place(mut b.sheet)
+    b.begin(sprite.View { left: q.x, top: q.y, w: q.w, h: q.h, scale: 1.0, pixel: false })
+    m.draw(mut b, 0, 0.0)
+    let a = b.picture()
+    let back = sprite.Art.new(a.w, a.h)
+    back.rect(0, 0, a.w, a.h, m.back ?? ui.rgb(PAPER))
+    back.stamp(a, 0, 0)
+    for y in 0..m.h { for x in 0..m.w {
+        let s = m.rules.solid(x, y)
+        if s == sprite.Solid.None { continue }
+        let (cx, cy) = m.rules.center(x, y)
+        let (l, t) = ((cx - q.x - m.cw * 0.5).to_i32(), (cy - q.y - m.ch * 0.5).to_i32())
+        let c = ui.rgba(0x40ffd0, 0.7)
+        if m.rules.solid(x, y - 1) != s || y == 0 { back.rect(l, t, m.cw.to_i32(), 1, c) }
+        if s == sprite.Solid.Full {
+            if m.rules.solid(x - 1, y) != s { back.rect(l, t, 1, m.ch.to_i32(), c) }
+            if m.rules.solid(x + 1, y) != s { back.rect(l + m.cw.to_i32() - 1, t, 1, m.ch.to_i32(), c) }
+            if m.rules.solid(x, y + 1) != s { back.rect(l, t + m.ch.to_i32() - 1, m.cw.to_i32(), 1, c) }
+        }
+    } }
+    for o in m.objects {
+        let (x, y) = o.mid()
+        let (px, py) = ((x - q.x).to_i32(), (y - q.y).to_i32())
+        back.rect(px - 3, py, 7, 1, ui.rgb(WARM))
+        back.rect(px, py - 3, 1, 7, ui.rgb(WARM))
+        let _ = write(mut back, px + 5, py - 2, 1, if o.name.is_empty() { o.class } else { o.name }, ui.rgb(WARM))
+    }
+    back
+}
+fn run(a: [str]) -> bool needs { std.sys.Fs, std.sys.Stdio } fails { Failed } {
+    if a.len() == 0 { fail Failed { why: HELP.clone() } }
+    match a[0] {
+        "check" => {
+            if a.len() < 2 { fail Failed { why: "sprite check FILE..." } }
+            return check(a[1..a.len()])
+        }
+        "show" => {
+            if a.len() < 3 { fail Failed { why: "sprite show FILE OUT.png [WORDS]" } }
+            if is_map(a[1]) {
+                let m = open_map(a[1])?
+                say(tell_map(a[1], m).trim())
+                for n in m.notes { say("  note: $n") }
+                save(a[2], png(map_of(mut m)?)?)?
+                return true
+            }
+            let s = open_set(a[1], options(a[3..a.len()])?)?
+            say(tell(a[1], s).trim())
+            for n in s.notes { say("  note: $n") }
+            save(a[2], png(sheet_of(s))?)?
+        }
+        "pack" => {
+            if a.len() < 3 || !a[1].ends_with(".png") { fail Failed { why: "sprite pack OUT.png IN..." } }
+            let sets: Vec<art.Set> = []
+            for p in a[2..a.len()] { sets.push(open_set(p, art.Options { whole: !p.ends_with(".clips") && !p.ends_with(".json") })?) }
+            let name = std.path.normalize(a[1]).split("/")
+            let (picture, text) = art.pack(sets, name[name.len() - 1]) catch { e => fail Failed { why: e.message.clone() } }
+            save(a[1], png(picture)?)?
+            let to = "${a[1][0..a[1].len() - 4]}.json"
+            save(to, std.bytes.of_str(text))?
+            let n: u64 = 0
+            for s in sets { n += s.frames.len() }
+            say("$n pictures of ${sets.len()} files in ${picture.w} x ${picture.h} pixels: ${a[1]} and $to; play it with shelf.look(k.path(\"${name[name.len() - 1].replace(".png", ".json")}\"))")
+        }
+        _ => fail Failed { why: HELP.clone() }
+    }
+    true
+}
+fn png(a: sprite.Art) -> Vec<u8> fails { Failed } { art.png(a) catch { e => fail Failed { why: e.message.clone() } } }
+fn main() -> u8 {
+    provide { std.sys.Host } {
+        let good = run(std.os.args()) catch { e => {
+            std.sys.Stdio.eprintln("error: ${e.why}")
+            return 1
+        } }
+        if good { 0 } else { 1 }
+    }
+}

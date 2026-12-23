@@ -1,0 +1,621 @@
+namespace art
+
+/// What an object of a map is drawn as.
+@derive(Copy, Eq) pub enum Form { Box, Round, Capsule, Point, Line, Area, Picture, Words }
+/// Something that was placed by hand in a map: a door, a spawn point, a path, a chest. Places are in the units of the world, y down.
+pub struct Object {
+    pub id: u32 = 0
+    pub name: str
+    pub class: str
+    pub form: Form
+    /// Top left and size before it is turned. A point has no size.
+    pub x: f32 = 0.0
+    pub y: f32 = 0.0
+    pub w: f32 = 0.0
+    pub h: f32 = 0.0
+    /// Turned clockwise by so many radians around `ax`, `ay`.
+    pub angle: f32 = 0.0
+    pub ax: f32 = 0.0
+    pub ay: f32 = 0.0
+    /// The corners of a line or an area in the world, x and y in turn.
+    pub points: Vec<f32> = []
+    pub text: str = ""
+    pub props: Props = Props {}
+    pub shown: bool = true
+    /// Which layer it is in.
+    pub layer: u32 = 0
+    /// The tile it shows, with the marks for mirrored ones.
+    gid: u32 = 0
+}
+/// The middle of an object.
+pub fn Object.mid(o: Object) -> (f32, f32) { o.turned(o.x + o.w * 0.5, o.y + o.h * 0.5) }
+/// Where it stands: the middle of its lower edge.
+pub fn Object.foot(o: Object) -> (f32, f32) { o.turned(o.x + o.w * 0.5, o.y + o.h) }
+fn Object.turned(o: Object, x: f32, y: f32) -> (f32, f32) {
+    if o.angle == 0.0 { return (x, y) }
+    let (c, s) = (o.angle.cos(), o.angle.sin())
+    (o.ax + (x - o.ax) * c - (y - o.ay) * s, o.ay + (x - o.ax) * s + (y - o.ay) * c)
+}
+
+@derive(Copy, Eq) pub enum LayerKind { Tiles, Objects, Picture }
+pub struct MapLayer {
+    pub name: str
+    pub kind: LayerKind
+    pub shown: bool = true
+    pub tint: ui.Color = ui.Color { r: 1.0, g: 1.0, b: 1.0, a: 1.0 }
+    pub x: f32 = 0.0
+    pub y: f32 = 0.0
+    /// How far it moves with the world: 1 is the level, 0 stays with the screen.
+    pub far_x: f32 = 1.0
+    pub far_y: f32 = 1.0
+    /// Each row gets its own order, to stand among figures of the same layer. From the property `sorted`.
+    pub sorted: bool = false
+    pub glow: f32 = 0.0
+    pub props: Props = Props {}
+    /// Which tile lies where: 0 none, else its number with marks in the upper bits.
+    cells: Vec<u32> = []
+    picture: Option<u64> = Option.None
+    repeat_x: bool = false
+    repeat_y: bool = false
+}
+/// Rules and pictures of one tile that differ from "nothing special".
+struct TileInfo {
+    props: Props = Props {}
+    class: str = ""
+    shapes: Vec<Object> = []
+    /// Other tiles that show in turn, by number in the same set, with their seconds.
+    turns: Vec<(u32, f32)> = []
+    picture: Option<u64> = Option.None
+    /// The part of the picture that is used.
+    x: i32 = 0
+    y: i32 = 0
+    w: i32 = 0
+    h: i32 = 0
+}
+struct TileSet {
+    name: str
+    source: str = ""
+    first: u32 = 1
+    count: u32 = 0
+    w: i32
+    h: i32
+    gap: i32 = 0
+    margin: i32 = 0
+    columns: i32 = 0
+    ox: f32 = 0.0
+    oy: f32 = 0.0
+    align: str = ""
+    picture: Option<u64> = Option.None
+    /// `info[at[id]]`, or nothing said about a tile.
+    at: std.Map<u32, u64> = std.Map.new()
+    info: Vec<TileInfo> = []
+}
+/// A map from an editor: how it looks, what it means to a game, and what was placed in it.
+pub struct Map {
+    pub name: str
+    /// Cells, and the size of one in world units.
+    pub w: i32
+    pub h: i32
+    pub cw: f32
+    pub ch: f32
+    /// What can be walked on, stood on and seen through, for `Walker`, `Field`, `Body` and `path`. It has no pictures; `Map.draw` draws.
+    pub rules: sprite.Tiles
+    pub layers: Vec<MapLayer> = []
+    pub objects: Vec<Object> = []
+    pub lights: Vec<sprite.Light> = []
+    pub props: Props = Props {}
+    pub back: Option<ui.Color> = Option.None
+    pub notes: Vec<str> = []
+    sets: Vec<TileSet> = []
+    pictures: Vec<sprite.Art> = []
+    form: Lay
+    /// Height or width of the straight side of a hexagon.
+    side: f32 = 0.0
+    /// Cells that were cut off at the left and top so that the map starts at 0, 0.
+    left: i32 = 0
+    top: i32 = 0
+    /// Cells in the sheet by tile number, and copies with rows and columns swapped.
+    cells: Vec<u32> = []
+    swapped: Vec<u32> = []
+    slabs: Vec<Vec<Slab>> = []
+    reach: f32 = 0.0
+}
+/// How cells lie: `Rows` and `Columns` are hexagons and staggered diamonds, every second one moved by half.
+@derive(Copy, Eq) enum Lay { Square, Diamond, Rows, Columns }
+/// A part of a large picture.
+@derive(Copy) struct Slab { cell: u32, x: f32, y: f32 }
+const FLIP_X: u32 = 0x80000000
+const FLIP_Y: u32 = 0x40000000
+const SWAP: u32 = 0x20000000
+const TURN: u32 = 0x10000000
+const TILE: u32 = 0x0fffffff
+
+fn root_of(name: str, b: [u8]) -> std.json.Value fails { Error } {
+    let i: u64 = 0
+    // A byte order mark and blanks may come first.
+    while i < b.len() && (is_blank(b[i]) || b[i] >= 128) { i += 1 }
+    if i < b.len() && b[i] == '<' { from_xml(name, b)? } else { parse(name, b)? }
+}
+fn map_depends(name: str, b: [u8]) -> Vec<str> {
+    let v = root_of(name, b) catch { Error { .. } => return [] }
+    let out: Vec<str> = []
+    named_files(v, mut out, 0)
+    out
+}
+fn named_files(v: std.json.Value, mut out: Vec<str>, deep: u32) {
+    if deep > 120 || out.len() > 4096 { return }
+    for k in ["image", "source", "template"] {
+        let t = text(v, k)
+        if !t.is_empty() && !out.contains(t) { out.push(t) }
+    }
+    for k in ["layers", "tilesets", "tiles", "objects"] { for i in 0..count(v, k) { if item(v, k, i) is .Some(c) { named_files(c, mut out, deep + 1) } } }
+}
+
+/// Reads a map: `.tmx` or `.tmj`, with its tile sets and pictures in `Options.files` (see `depends`).
+pub fn read_map(name: str, bytes: [u8], o: Options) -> Map fails { Error } {
+    let v = root_of(name, bytes)?
+    if count(v, "layers") == 0 && v.get_view("tilewidth") is .None { fail no("$name is not a map; it has no layers and no tile size") }
+    let (tw, th) = (whole(v, "tilewidth", 0), whole(v, "tileheight", 0))
+    if tw < 1 || th < 1 || tw > 16384 || th > 16384 { fail no("$name has tiles of $tw x $th; the map needs a tilewidth and a tileheight") }
+    let shape = text(v, "orientation")
+    let by_x = text(v, "staggeraxis") == "x"
+    let form = match shape {
+        "" | "orthogonal" => Lay.Square
+        "isometric" => Lay.Diamond
+        "staggered" | "hexagonal" => if by_x { Lay.Columns } else { Lay.Rows }
+        _ => fail no("$name is \"$shape\"; maps can be orthogonal, isometric, staggered or hexagonal")
+    }
+    let m = Map { name: stem(name), w: whole(v, "width", 0), h: whole(v, "height", 0), cw: tw.to_f32(), ch: th.to_f32(), rules: sprite.Tiles.new(1, 1, .Square, 16.0, 16.0), form, side: if shape == "hexagonal" { number(v, "hexsidelength", 0.0).clamp(0.0, 16384.0) } else { 0.0 }, props: props_of(v), back: color_of(text(v, "backgroundcolor")) }
+    let l = Load { name: name.clone(), left: o.max_pixels, cells: std.num.max(o.max_pixels / 4, 1024) }
+    m.box_of(name, v, mut l)?
+    // An even stagger moves the rows 0, 2, 4; one empty row before them makes that the odd ones, as everywhere here.
+    if text(v, "staggerindex") == "even" {
+        if form == Lay.Rows {
+            m.top -= 1
+            m.h += 1
+        }
+        if form == Lay.Columns {
+            m.left -= 1
+            m.w += 1
+        }
+    }
+    if m.w < 1 || m.h < 1 { fail no("$name has a size of ${m.w} x ${m.h} cells") }
+    if m.w.to_u64() * m.h.to_u64() > l.cells { fail no("$name covers ${m.w} x ${m.h} cells, too many to keep; parts of an endless map may lie very far apart") }
+    for i in 0..count(v, "tilesets") { if item(v, "tilesets", i) is .Some(t) { m.tile_set(name, t, o, mut l)? } }
+    m.sets.sort_by({ a, b => a.first.cmp(b.first) })
+    m.read_layers(name, v, Group {}, o, mut l, 0)?
+    m.lay_rules()
+    m
+}
+/// What is still allowed to be unpacked.
+struct Load { name: str, left: u64, cells: u64, files: Vec<(str, u64)> = [] }
+/// What a group hands down to its layers.
+@derive(Copy) struct Group { shown: bool = true, tint: ui.Color = ui.Color { r: 1.0, g: 1.0, b: 1.0, a: 1.0 }, x: f32 = 0.0, y: f32 = 0.0, far_x: f32 = 1.0, far_y: f32 = 1.0 }
+
+/// The cells that an endless map uses.
+fn Map.box_of(mut m: Map, name: str, v: std.json.Value, mut l: Load) fails { Error } {
+    if !flag(v, "infinite", false) { return }
+    let b: [i32; 4] = [2_000_000_000, 2_000_000_000, -2_000_000_000, -2_000_000_000]
+    chunk_box(v, mut b, 0)
+    if b[2] < b[0] { b = [0, 0, 1, 1] }
+    if b[2].to_i64() - b[0].to_i64() > 65536 || b[3].to_i64() - b[1].to_i64() > 65536 { fail no("$name: parts of this endless map lie ${b[2].to_i64() - b[0].to_i64()} x ${b[3].to_i64() - b[1].to_i64()} cells apart; 65536 are the most") }
+    // The rows that are moved by half stay the same.
+    if m.form == Lay.Rows && b[1] % 2 != 0 { b[1] -= 1 }
+    if m.form == Lay.Columns && b[0] % 2 != 0 { b[0] -= 1 }
+    m.left = b[0]
+    m.top = b[1]
+    m.w = b[2] - b[0]
+    m.h = b[3] - b[1]
+}
+fn chunk_box(v: std.json.Value, mut b: [i32; 4], deep: u32) {
+    if deep > 120 { return }
+    for i in 0..count(v, "chunks") {
+        let .Some(c) = item(v, "chunks", i) else { continue }
+        let (x, y, w, h) = (whole(c, "x", 0), whole(c, "y", 0), whole(c, "width", 0), whole(c, "height", 0))
+        if w < 1 || h < 1 || w > 65536 || h > 65536 || x.abs() > 1_000_000_000 || y.abs() > 1_000_000_000 { continue }
+        b[0] = std.num.min(b[0], x)
+        b[1] = std.num.min(b[1], y)
+        b[2] = std.num.max(b[2], x + w)
+        b[3] = std.num.max(b[3], y + h)
+    }
+    for i in 0..count(v, "layers") { if item(v, "layers", i) is .Some(c) { chunk_box(c, mut b, deep + 1) } }
+}
+fn Map.note(mut m: Map, t: str) { if m.notes.len() < 100 && !m.notes.contains(t) { m.notes.push(t.clone()) } }
+/// A picture that a map or tile set names; read once. `from` is the file that names it.
+fn Map.picture(mut m: Map, from: str, v: std.json.Value, o: Options, mut l: Load) -> Option<u64> fails { Error } {
+    let image_name = text(v, "image")
+    if image_name.is_empty() { return .None }
+    let path = beside(from, image_name)
+    let see = text(v, "transparentcolor")
+    let key = "$path $see"
+    for f in l.files { if f.0 == key { return .Some(f.1) } }
+    let .Some(k) = find_file(o.files, path) else { fail no("$from needs the picture $path, which was not given") }
+    let a = decode(o.files[k].name, o.files[k].bytes, l.left)?
+    l.left -= std.num.min(l.left, a.w.to_u64() * a.h.to_u64())
+    if color_of(see) is .Some(c) {
+        let want = c.pack() & 0xffffff
+        for i in 0..a.px.len() / 4 { if std.bytes.load_u32_le(a.px, i * 4) & 0xffffff == want { std.bytes.store_u32_le_slice(mut a.px, i * 4, want) } }
+    }
+    m.pictures.push(a)
+    l.files.push((key, m.pictures.len() - 1))
+    .Some(m.pictures.len() - 1)
+}
+fn Map.tile_set(mut m: Map, name: str, v: std.json.Value, o: Options, mut l: Load) fails { Error } {
+    if m.sets.len() >= 4096 { fail no("$name has more than 4096 tile sets") }
+    let first = whole(v, "firstgid", 1)
+    if first < 1 || first.to_u32() > TILE { fail no("$name: a tile set starts with number $first; it must be 1 or more") }
+    let source = text(v, "source")
+    if source.is_empty() { return m.fill_set(name, "", first.to_u32(), v, o, mut l)? }
+    let path = beside(name, source)
+    let .Some(k) = find_file(o.files, path) else { fail no("$name needs the tile set $path, which was not given") }
+    let t = root_of(path, o.files[k].bytes)?
+    m.fill_set(path, path, first.to_u32(), t, o, mut l)?
+}
+fn Map.fill_set(mut m: Map, from: str, source: str, first: u32, v: std.json.Value, o: Options, mut l: Load) fails { Error } {
+    let (w, h) = (whole(v, "tilewidth", 0), whole(v, "tileheight", 0))
+    let s = TileSet { name: text(v, "name"), source: source.clone(), first, w, h, gap: whole(v, "spacing", 0), margin: whole(v, "margin", 0), columns: whole(v, "columns", 0), align: text(v, "objectalignment") }
+    if w < 1 || h < 1 || w > 16384 || h > 16384 || s.gap < 0 || s.margin < 0 || s.gap > 16384 || s.margin > 16384 { fail no("$from: tile set \"${s.name}\" has tiles of $w x $h, gap ${s.gap} and margin ${s.margin}") }
+    if v.get_view("tileoffset") is .Some(t) {
+        s.ox = number(t, "x", 0.0)
+        s.oy = number(t, "y", 0.0)
+    }
+    s.picture = m.picture(from, v, o, mut l)?
+    let named = whole(v, "tilecount", 0)
+    if s.picture is .Some(p) {
+        let g = Grid { w, h, gap: s.gap, margin: s.margin }
+        let (nx, ny) = g.count(m.pictures[p].w, m.pictures[p].h)
+        if nx < 1 || ny < 1 { fail no("$from: tiles of $w x $h do not fit into the picture of ${m.pictures[p].w} x ${m.pictures[p].h}") }
+        if s.columns > 0 && s.columns != nx { m.note("tile set \"${s.name}\": the file says ${s.columns} columns, the picture has $nx; the picture was changed after the map was saved") }
+        s.columns = if s.columns > 0 { std.num.min(s.columns, nx) } else { nx }
+        s.count = std.num.min(s.columns.to_u64() * ny.to_u64(), 4_000_000).to_u32()
+    } else { s.count = std.num.clamp(named, 0, 4_000_000).to_u32() }
+    for i in 0..count(v, "tiles") {
+        let .Some(t) = item(v, "tiles", i) else { continue }
+        let id = whole(t, "id", -1)
+        if id < 0 || id > 4_000_000 { continue }
+        let class = text(t, "class")
+        let q = TileInfo { props: props_of(t), class: if class.is_empty() { text(t, "type") } else { class } }
+        if s.picture is .None {
+            q.picture = m.picture(from, t, o, mut l)?
+            if q.picture is .Some(p) {
+                q.x = std.num.clamp(whole(t, "x", 0), 0, m.pictures[p].w)
+                q.y = std.num.clamp(whole(t, "y", 0), 0, m.pictures[p].h)
+                q.w = std.num.clamp(whole(t, "width", m.pictures[p].w), 0, m.pictures[p].w - q.x)
+                q.h = std.num.clamp(whole(t, "height", m.pictures[p].h), 0, m.pictures[p].h - q.y)
+            }
+            s.count = std.num.max(s.count, id.to_u32() + 1)
+        }
+        for k in 0..std.num.min(count(t, "animation"), 4096) {
+            let .Some(f) = item(t, "animation", k) else { continue }
+            q.turns.push((from0(f, "tileid").to_u32(), (number(f, "duration", 100.0) / 1000.0).clamp(0.001, 3600.0)))
+        }
+        if t.get_view("objectgroup") is .Some(g) { for k in 0..std.num.min(count(g, "objects"), 256) { if item(g, "objects", k) is .Some(j) { q.shapes.push(m.object(j, true)) } } }
+        let _ = s.at.insert(id.to_u32(), s.info.len())
+        s.info.push(q)
+    }
+    if first.to_u64() + s.count.to_u64() > TILE.to_u64() { fail no("$from: tile set \"${s.name}\" has too many tiles") }
+    m.sets.push(s)
+}
+/// The set and the number inside it of a tile.
+fn Map.tile(m: Map, gid: u32) -> Option<(u64, u32)> {
+    let g = gid & TILE
+    if g == 0 { return .None }
+    let (lo, hi): (u64, u64) = (0, m.sets.len())
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        if m.sets[mid].first <= g { lo = mid + 1 } else { hi = mid }
+    }
+    if lo == 0 || g - m.sets[lo - 1].first >= m.sets[lo - 1].count { return .None }
+    .Some((lo - 1, g - m.sets[lo - 1].first))
+}
+fn Map.info(m: Map, set: u64, id: u32) -> Option<view TileInfo> {
+    let .Some(k) = m.sets[set].at.lookup(id) else { return .None }
+    m.sets[set].info.get_view(k)
+}
+/// Size of a tile's picture.
+fn Map.size(m: Map, set: u64, id: u32) -> (f32, f32) {
+    if m.sets[set].picture is .None && m.info(set, id) is .Some(q) { return (q.w.to_f32(), q.h.to_f32()) }
+    (m.sets[set].w.to_f32(), m.sets[set].h.to_f32())
+}
+/// A place as the editor counts it, in the world. Isometric maps count both ways in heights of a cell.
+fn Map.spot(m: Map, x: f32, y: f32) -> (f32, f32) {
+    let (l, t) = (m.left.to_f32(), m.top.to_f32())
+    match m.form {
+        .Square => (x - l * m.cw, y - t * m.ch)
+        .Diamond => {
+            let (a, b) = (x / m.ch - l, y / m.ch - t)
+            ((a - b) * m.cw * 0.5, (a + b) * m.ch * 0.5)
+        }
+        .Rows => (x - l * m.cw, y - t * m.pitch() - m.up())
+        .Columns => (x - l * m.pitch(), y - t * m.ch)
+    }
+}
+/// Rows of `sprite.Tiles` hexagons lie three quarters of a height apart. Other hexagons are moved up by so much that their middles meet.
+fn Map.up(m: Map) -> f32 { if m.form == Lay.Rows { m.ch * 0.5 - m.pitch() / 1.5 } else { 0.0 } }
+/// How far apart the rows (or columns) of hexagons and staggered diamonds are.
+fn Map.pitch(m: Map) -> f32 { if m.form == Lay.Columns { (m.cw + m.side.min(m.cw)) * 0.5 } else { (m.ch + m.side.min(m.ch)) * 0.5 } }
+/// Left and lower edge of a cell in the world.
+fn Map.corner(m: Map, i: i32, j: i32) -> (f32, f32) {
+    let (x, y) = (i.to_f32(), j.to_f32())
+    match m.form {
+        .Square => (x * m.cw, (y + 1.0) * m.ch)
+        .Diamond => ((x - y - 1.0) * m.cw * 0.5, (x + y + 2.0) * m.ch * 0.5)
+        .Rows => ((x + (if j & 1 == 1 { 0.5 } else { 0.0 })) * m.cw, y * m.pitch() + m.ch - m.up())
+        .Columns => (x * m.pitch(), (y + (if i & 1 == 1 { 1.5 } else { 1.0 })) * m.ch)
+    }
+}
+/// The rectangle of the world that the cells cover.
+pub fn Map.bounds(m: Map) -> ui.Rect {
+    let (w, h) = (m.w.to_f32(), m.h.to_f32())
+    match m.form {
+        .Square => ui.rect(0.0, 0.0, w * m.cw, h * m.ch)
+        .Diamond => ui.rect(-h * m.cw * 0.5, 0.0, (w + h) * m.cw * 0.5, (w + h) * m.ch * 0.5)
+        .Rows => ui.rect(0.0, -m.up(), (w + (if m.h > 1 { 0.5 } else { 0.0 })) * m.cw, (h - 1.0) * m.pitch() + m.ch)
+        .Columns => ui.rect(0.0, 0.0, (w - 1.0) * m.pitch() + m.cw, (h + (if m.w > 1 { 0.5 } else { 0.0 })) * m.ch)
+    }
+}
+fn points_of(v: std.json.Value, key: str) -> Vec<f32> {
+    let out: Vec<f32> = []
+    let .Some(p) = v.get_view(key) else { return out }
+    if p.is_array() {
+        for i in 0..std.num.min(p.len(), 65536) {
+            if p.at_view(i) is .Some(q) {
+                out.push(number(q, "x", 0.0))
+                out.push(number(q, "y", 0.0))
+            }
+        }
+        return out
+    }
+    for w in (p.as_str() ?? "").split(" ") {
+        let c = w.split(",")
+        if c.len() != 2 || out.len() > 131072 { continue }
+        out.push(real(c[0]) ?? 0.0)
+        out.push(real(c[1]) ?? 0.0)
+    }
+    out
+}
+/// Reads an object. `inside` keeps its places as they are, for the shapes of a tile.
+fn Map.object(m: Map, v: std.json.Value, inside: bool) -> Object {
+    let class = text(v, "class")
+    let o = Object { id: from0(v, "id").to_u32(), name: text(v, "name"), class: if class.is_empty() { text(v, "type") } else { class }, form: Form.Box, w: number(v, "width", 0.0).max(0.0), h: number(v, "height", 0.0).max(0.0), angle: number(v, "rotation", 0.0) / 57.29578, props: props_of(v), shown: flag(v, "visible", true), gid: gid_of(v) }
+    let (x, y) = (number(v, "x", 0.0), number(v, "y", 0.0))
+    if o.gid != 0 { o.form = .Picture } else if flag(v, "ellipse", false) { o.form = .Round } else if flag(v, "capsule", false) { o.form = .Capsule } else if flag(v, "point", false) { o.form = .Point } else if v.get_view("text") is .Some(t) {
+        o.form = .Words
+        o.text = text(t, "text")
+    } else if v.get_view("polygon").is_some() { o.form = .Area } else if v.get_view("polyline").is_some() { o.form = .Line }
+    let p = points_of(v, if o.form == Form.Area { "polygon" } else { "polyline" })
+    let at = if inside { (x, y) } else { m.spot(x, y) }
+    let (c, s) = (o.angle.cos(), o.angle.sin())
+    for i in 0..p.len() / 2 {
+        let (a, b) = (p[i * 2] * c - p[i * 2 + 1] * s, p[i * 2] * s + p[i * 2 + 1] * c)
+        let q = if inside { (x + a, y + b) } else { m.spot(x + a, y + b) }
+        o.points.push(q.0)
+        o.points.push(q.1)
+    }
+    o.x = at.0
+    o.y = at.1
+    o.ax = at.0
+    o.ay = at.1
+    if o.points.len() > 0 {
+        // The box around its corners.
+        let (l, t, r, b) = (o.points[0], o.points[1], o.points[0], o.points[1])
+        for i in 0..o.points.len() / 2 {
+            l = l.min(o.points[i * 2])
+            r = r.max(o.points[i * 2])
+            t = t.min(o.points[i * 2 + 1])
+            b = b.max(o.points[i * 2 + 1])
+        }
+        o.x = l
+        o.y = t
+        o.w = r - l
+        o.h = b - t
+        o.angle = 0.0
+    }
+    o
+}
+/// Tile numbers use all 32 bits, more than a small number holds exactly.
+fn gid_of(v: std.json.Value) -> u32 {
+    let .Some(x) = v.get_view("gid") else { return 0 }
+    let n = x.as_u64() ?? natural(x.as_str() ?? "") ?? 0
+    if n < 4294967296 { n.to_u32() } else { 0 }
+}
+/// The tile that an object shows brings its size, its place and its properties.
+fn Map.dress(mut m: Map, mut o: Object) {
+    let .Some((s, id)) = m.tile(o.gid) else {
+        m.note("object \"${o.name}\" (${o.id}) shows tile ${o.gid & TILE}, which is in no tile set")
+        o.gid = 0
+        return
+    }
+    let (w, h) = m.size(s, id)
+    if o.w <= 0.0 { o.w = w }
+    if o.h <= 0.0 { o.h = h }
+    let a = m.sets[s].align
+    let across: f32 = if a == "left" || a == "topleft" || a == "bottomleft" || (a.is_empty() || a == "unspecified") && m.form != Lay.Diamond { 0.0 } else if a == "right" || a == "topright" || a == "bottomright" { 1.0 } else { 0.5 }
+    let down: f32 = if a.starts_with("top") { 0.0 } else if a == "left" || a == "right" || a == "center" { 0.5 } else { 1.0 }
+    o.x -= o.w * across
+    o.y -= o.h * down
+    if m.info(s, id) is .Some(q) {
+        o.props.under(q.props)
+        if o.class.is_empty() { o.class = q.class.clone() }
+    }
+}
+fn Map.read_layers(mut m: Map, name: str, v: std.json.Value, g: Group, o: Options, mut l: Load, deep: u32) fails { Error } {
+    if deep > 100 { fail no("$name: groups lie more than 100 deep") }
+    for i in 0..count(v, "layers") {
+        let .Some(c) = item(v, "layers", i) else { continue }
+        if m.layers.len() >= 2000 { fail no("$name has more than 2000 layers") }
+        let t = if color_of(text(c, "tintcolor")) is .Some(k) { k } else { ui.WHITE }
+        let own = Group {
+            shown: g.shown && flag(c, "visible", true)
+            tint: ui.Color { r: g.tint.r * t.r, g: g.tint.g * t.g, b: g.tint.b * t.b, a: g.tint.a * t.a * number(c, "opacity", 1.0).clamp(0.0, 1.0) }
+            x: g.x + number(c, "offsetx", 0.0)
+            y: g.y + number(c, "offsety", 0.0)
+            far_x: g.far_x * number(c, "parallaxx", 1.0)
+            far_y: g.far_y * number(c, "parallaxy", 1.0)
+        }
+        let kind = text(c, "type")
+        if kind == "group" {
+            m.read_layers(name, c, own, o, mut l, deep + 1)?
+            continue
+        }
+        let p = props_of(c)
+        let q = MapLayer { name: text(c, "name"), kind: .Tiles, shown: own.shown, tint: own.tint, x: own.x, y: own.y, far_x: own.far_x, far_y: own.far_y, sorted: p.flag("sorted", false), glow: p.number("glow", 0.0).clamp(0.0, 4.0), props: p }
+        match kind {
+            "tilelayer" => q.cells = m.cells_of(name, q.name, c, mut l)?
+            "objectgroup" => {
+                q.kind = .Objects
+                q.sorted = q.props.flag("sorted", text(c, "draworder") != "index")
+                for k in 0..count(c, "objects") {
+                    let .Some(j) = item(c, "objects", k) else { continue }
+                    if m.objects.len() >= 1_000_000 { fail no("$name has more than a million objects") }
+                    let b = m.object(j, false)
+                    if !text(j, "template").is_empty() { m.template(name, j, mut b, o)? }
+                    if b.gid != 0 { m.dress(mut b) }
+                    b.layer = m.layers.len().to_u32()
+                    b.x += own.x
+                    b.ax += own.x
+                    b.y += own.y
+                    b.ay += own.y
+                    for n in 0..b.points.len() { b.points[n] += if n % 2 == 0 { own.x } else { own.y } }
+                    m.objects.push(b)
+                }
+            }
+            "imagelayer" => {
+                q.kind = .Picture
+                q.picture = m.picture(name, c, o, mut l)?
+                q.repeat_x = flag(c, "repeatx", false)
+                q.repeat_y = flag(c, "repeaty", false)
+                q.x += number(c, "x", 0.0)
+                q.y += number(c, "y", 0.0)
+            }
+            _ => {
+                m.note("layer \"${q.name}\" is of a kind that is not known (\"$kind\"); it was left out")
+                continue
+            }
+        }
+        m.layers.push(q)
+    }
+}
+/// What an object leaves out comes from the file it was made from.
+fn Map.template(mut m: Map, name: str, v: std.json.Value, mut b: Object, o: Options) fails { Error } {
+    let path = beside(name, text(v, "template"))
+    let .Some(k) = find_file(o.files, path) else { fail no("$name needs the object $path, which was not given") }
+    let t = root_of(path, o.files[k].bytes)?
+    let .Some(j) = t.get_view("object") else { fail no("$path holds no object") }
+    let n = m.object(j, true)
+    if b.name.is_empty() { b.name = n.name.clone() }
+    if b.class.is_empty() { b.class = n.class.clone() }
+    if v.get_view("width") is .None { b.w = n.w }
+    if v.get_view("height") is .None { b.h = n.h }
+    if v.get_view("rotation") is .None { b.angle = n.angle }
+    if b.gid == 0 && b.form == Form.Box {
+        b.form = n.form
+        b.text = n.text.clone()
+        if n.points.len() > 0 {
+            // Its corners were counted from its own place.
+            for i in 0..n.points.len() / 2 {
+                let q = m.spot(number(v, "x", 0.0) + n.points[i * 2] - n.ax, number(v, "y", 0.0) + n.points[i * 2 + 1] - n.ay)
+                b.points.push(q.0)
+                b.points.push(q.1)
+            }
+            b.x += n.x - n.ax
+            b.y += n.y - n.ay
+            b.angle = 0.0
+        }
+        if n.gid != 0 && t.get_view("tileset") is .Some(s) {
+            let from = beside(path, text(s, "source"))
+            for i in 0..m.sets.len() { if m.sets[i].source == from { b.gid = (n.gid & TILE) - std.num.min(from0(s, "firstgid").to_u32(), n.gid & TILE) + m.sets[i].first | n.gid & ~TILE } }
+            if b.gid == 0 { m.note("$path uses the tile set $from, which the map does not have; its picture is left out") }
+        }
+    }
+    b.props.under(n.props)
+}
+/// The tiles of a layer, moved so that the first cell is 0, 0.
+fn Map.cells_of(mut m: Map, name: str, layer: str, v: std.json.Value, mut l: Load) -> Vec<u32> fails { Error } {
+    let n = m.w.to_u64() * m.h.to_u64()
+    if n > l.cells { fail no("$name has too many cells in all its layers together") }
+    l.cells -= n
+    let out: Vec<u32> = Vec.filled(n, 0u32)
+    if count(v, "chunks") > 0 {
+        for i in 0..count(v, "chunks") {
+            let .Some(c) = item(v, "chunks", i) else { continue }
+            let (x, y, w, h) = (whole(c, "x", 0), whole(c, "y", 0), whole(c, "width", 0), whole(c, "height", 0))
+            if w < 1 || h < 1 || w > 65536 || h > 65536 { fail no("$name, layer \"$layer\": a part of $w x $h cells") }
+            let k = w.to_u64() * h.to_u64()
+            if k > l.cells { fail no("$name has too many cells in all its layers together") }
+            l.cells -= k
+            m.put_cells(mut out, tile_data("$name, layer \"$layer\"", c, v, k)?, x, y, w, h)
+        }
+        return out
+    }
+    if v.get_view("data") is .None { return out }
+    let (w, h) = (whole(v, "width", 0), whole(v, "height", 0))
+    if w < 1 || h < 1 || w > 65536 || h > 65536 { return out }
+    let k = w.to_u64() * h.to_u64()
+    if k > l.cells + n { fail no("$name, layer \"$layer\" says it has $w x $h cells, more than the map") }
+    m.put_cells(mut out, tile_data("$name, layer \"$layer\"", v, v, k)?, 0, 0, w, h)
+    out
+}
+fn Map.put_cells(m: Map, mut out: Vec<u32>, t: [u32], x: i32, y: i32, w: i32, h: i32) {
+    for j in 0..h { for i in 0..w {
+        let (a, b) = (x.to_i64() + i.to_i64() - m.left.to_i64(), y.to_i64() + j.to_i64() - m.top.to_i64())
+        if a < 0 || b < 0 || a >= m.w.to_i64() || b >= m.h.to_i64() { continue }
+        out[(b * m.w.to_i64() + a).to_u64()] = t[(j * w + i).to_u64()]
+    } }
+}
+/// Exactly `n` tile numbers from a list, from text with commas, or from base64 that may be packed. `how` says which.
+fn tile_data(what: str, v: std.json.Value, how: std.json.Value, n: u64) -> Vec<u32> fails { Error } {
+    let .Some(d) = v.get_view("data") else { return Vec.filled(n, 0u32) }
+    let out: Vec<u32> = []
+    if d is .List { items } {
+        for i in 0..std.num.min(items.len(), n) {
+            let g = items[i].as_u64() ?? natural(items[i].as_str() ?? "") ?? 0
+            out.push(if g < 4294967296 { g.to_u32() } else { 0 })
+        }
+        if items.len() != n { fail no("$what holds ${items.len()} tiles instead of $n") }
+        return out
+    }
+    let t = d.as_str() ?? ""
+    if text(how, "encoding") != "base64" {
+        let b = std.bytes.of_str(t)
+        let i: u64 = 0
+        while i < b.len() {
+            if b[i] < '0' || b[i] > '9' {
+                i += 1
+                continue
+            }
+            let g: u64 = 0
+            while i < b.len() && b[i] >= '0' && b[i] <= '9' {
+                g = std.num.min(g * 10 + (b[i] - '0').to_u64(), 0xffffffffff)
+                i += 1
+            }
+            if out.len() < n { out.push(if g < 4294967296 { g.to_u32() } else { 0 }) } else { fail no("$what holds more than its $n tiles") }
+        }
+        if out.len() != n { fail no("$what holds ${out.len()} tiles instead of $n; it is cut short") }
+        return out
+    }
+    let clean = std.bytes.Bytes.new()
+    for c in std.bytes.of_str(t) { if !is_blank(c) { clean.push_byte(c) } }
+    let raw = std.enc.base64_decode_vec(clean.view_of(), .Standard) catch { _ => fail no("$what: its base64 is broken") }
+    let pack = text(how, "compression")
+    let bytes = match pack {
+        "" => raw
+        "zlib" => std.compress.deflate.inflate_zlib(raw, std.compress.deflate.Options { max_out: n * 4 }) catch { _ => fail no("$what: its zlib data is broken") }
+        "gzip" => std.compress.gzip.decompress(raw, n * 4) catch { _ => fail no("$what: its gzip data is broken") }
+        "zstd" => std.compress.zstd.decompress(raw, n * 4) catch { _ => fail no("$what: its zstd data is broken") }
+        _ => fail no("$what is packed with \"$pack\"; use CSV, zlib, gzip or zstd")
+    }
+    if bytes.len() != n * 4 { fail no("$what holds ${bytes.len()} bytes instead of ${n * 4}") }
+    [std.bytes.load_u32_le(bytes, i * 4) for i in 0..n]
+}
+pub fn Map.layer(m: Map, name: str) -> Option<u32> {
+    for i in 0..m.layers.len() { if m.layers[i].name == name { return .Some(i.to_u32()) } }
+    .None
+}
+/// The first object with this name.
+pub fn Map.find(m: Map, name: str) -> Option<view Object> {
+    for i in 0..m.objects.len() { if m.objects[i].name == name { return m.objects.get_view(i) } }
+    .None
+}
+/// Numbers of all objects of a class, for `map.objects[i]`.
+pub fn Map.of_class(m: Map, class: str) -> Vec<u64> { [i for i in 0..m.objects.len() if m.objects[i].class == class] }
