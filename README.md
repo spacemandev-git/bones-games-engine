@@ -32,7 +32,7 @@ export PATH="$HOME/.blood/bin:$PATH"
 git clone https://github.com/spacemandev-git/bones-games-engine bones && cd bones
 sh tools/fetch-native.sh              # downloads wgpu-native and SDL3, checks their checksums, builds SDL3
 npm ci                                # playwright-core, for browser pictures
-npx playwright-core install chromium
+npx playwright-core install chromium   # in this folder: elsewhere npx fetches another version
 blood pkg fetch                       # the libraries named in package.lock
 tools/blood check                     # type checks everything
 
