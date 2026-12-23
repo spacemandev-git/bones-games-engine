@@ -211,7 +211,8 @@ The player's side is a `Journey` in place of a `Visit`: `pump`, `steps`, `drive`
 |---|---|
 | 40 s of walking | 448 borders crossed. One's own figure never jumped, others moved at most 0.85 m in a tick (0.3 is a step), nobody vanished |
 | between the last tick in one zone and the first in the next | half of them 50 ms, 95 % 57, worst 98; a tick is 50 |
-| @SOAK@ |
+| 10 minutes in which one zone after the other is killed (`kill -9`) and starts again 2 s later, 194 times | 4,304 borders crossed. At the end all 96 players in exactly one zone, all 9,600 coins there, and of 9,676 stays in a zone no two of one player at the same time |
+| the same, for a player whose zone is killed | at most 10 s without an answer, and put back by up to 6 m, one second of walking (three such runs) |
 | tests without processes | every order, loss and repetition of the words of a crossing, with either side dying at any moment, for few players and few moves |
 
 Not tried: zones on several machines, real delay between them, more than 96 players crossing at a time, a day of running. The encryption and the proofs between zones have had no review from outside.
