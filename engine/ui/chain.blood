@@ -75,6 +75,8 @@ priv struct Chain {
     bad: Vec<str> = []
     /// What `letters` knows of each face, by its number.
     shapers: Vec<Option<letters.Face>> = []
+    /// Which of them it could not read.
+    shut: Vec<bool> = []
     /// Shapes and remembers runs; made by the first text that needs it.
     known: Option<letters.Shaper> = Option.None
 }
@@ -408,7 +410,17 @@ fn Canvas.fetch(mut c: Canvas) -> bool needs { rhi.Host } {
         }
     }
     for i in 0..c.fonts.chain.inks.len() { if c.fonts.chain.inks[i].state == 0 && !c.fonts.chain.ink_off && !c.fonts.full { if c.draw_ink(i) { news = true } } }
-    for i in 0..c.fonts.chain.picts.len() { if c.fonts.chain.picts[i].state == 0 { c.draw_pict(i) } }
+    // Many new pictures at once come over several frames.
+    let (count, bytes) = (0u32, 0u64)
+    for i in 0..c.fonts.chain.picts.len() {
+        if c.fonts.chain.picts[i].state != 0 { continue }
+        if count >= PICTURES_A_FRAME || bytes >= PICTURE_MOST {
+            waits = true
+            break
+        }
+        count += 1
+        bytes += c.draw_pict(i)
+    }
     c.fonts.chain.busy = waits
     news
 }
@@ -490,24 +502,25 @@ fn coverage_field(a: [u8], w: u64, h: u64, pad: u64) -> Vec<u8> {
     out
 }
 fn covered(a: [u8], w: u64, h: u64, x: i64, y: i64) -> f32 { if x < 0 || y < 0 || x >= w.to_i64() || y >= h.to_i64() { 0.0 } else { a[y.to_u64() * w + x.to_u64()].to_f32() / 255.0 } }
-/// Reads coloured picture `i` out of its font and puts it on the sheet. One that is damaged or too large stays empty.
-fn Canvas.draw_pict(mut c: Canvas, i: u64) needs { rhi.Host } {
+/// Reads coloured picture `i` out of its font and puts it on the sheet; says how many bytes it had. One that is damaged or too large stays empty.
+fn Canvas.draw_pict(mut c: Canvas, i: u64) -> u64 needs { rhi.Host } {
     c.fonts.chain.picts[i].state = 2
     // There the browser draws them.
-    if std.os.target() is .Wasm { return }
+    if std.os.target() is .Wasm { return 0 }
     let (face, g) = (c.fonts.chain.picts[i].face.to_u64(), c.fonts.chain.picts[i].glyph)
     let read = if c.fonts.faces[face].pictures_len > 0 { c.fonts.faces[face].cbdt_picture(g) } else { c.fonts.faces[face].sbix_picture(g) }
-    let .Some((raw, x, y, ppem)) = read else { return }
-    let .Some(png) = plain_png(raw) else { return }
+    let .Some((raw, x, y, ppem)) = read else { return 0 }
+    let .Some(png) = plain_png(raw) else { return raw.len() }
     let size: Vec<u32> = [0, 0]
     let px: Vec<u8> = Vec.filled((PICTURE_SIDE * PICTURE_SIDE * 4).to_u64(), 0u8)
-    if rhi.Host.font_png(png, mut size, mut px) < 0 { return }
+    if rhi.Host.font_png(png, mut size, mut px) < 0 { return raw.len() }
     let (w, h) = (size[0].to_f32(), size[1].to_f32())
     if ppem.1 > 72.0 && !c.fonts.chain.picts[i].large { c.place_picture(i, (size[0] + 1) / 2, (size[1] + 1) / 2, halved(px, size[0], size[1])) } else { c.place_picture(i, size[0], size[1], px) }
     c.fonts.chain.picts[i].x = x / ppem.0
     c.fonts.chain.picts[i].y = -(if c.fonts.faces[face].pictures_len > 0 { y } else { y + h }) / ppem.1
     c.fonts.chain.picts[i].w = w / ppem.0
     c.fonts.chain.picts[i].h = h / ppem.1
+    raw.len()
 }
 /// A picture of `w` by `h` pixels at half its size: each pixel is four, whose colours count as much as they cover.
 fn halved(px: [u8], w: u32, h: u32) -> Vec<u8> {

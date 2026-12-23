@@ -93,3 +93,48 @@ test "pictures: at half size colours stay clean at the edge" {
     let px: Vec<u8> = [200, 0, 0, 255, 0, 200, 0, 0, 10, 20, 30, 128]
     assert halved(px, 3, 1) == [200u8, 0, 0, 128, 10, 20, 30, 128]
 }
+/// A grey picture of one pixel, from packed bytes.
+fn dot(packed: [u8]) -> Vec<u8> {
+    let o = PNG_MARK[..].to_vec()
+    for (name, d) in [("IHDR", [0u8, 0, 0, 1, 0, 0, 0, 1, 8, 0, 0, 0, 0].to_vec()), ("IDAT", packed.to_vec()), ("IEND", [])] {
+        put32(mut o, d.len().to_u32())
+        for i in 0..4u64 { o.push(name.byte(i)) }
+        for b in d { o.push(b) }
+        put32(mut o, 0)
+    }
+    o
+}
+test "pictures: blocks of nothing before the pixels are not unpacked" {
+    for (n, good) in [(0u64, true), (100, true), (100_000, false)] {
+        let z: Vec<u8> = [0x78, 1]
+        // Four empty blocks each, then two bytes as they are and their sum.
+        for _ in 0..n { for b in [2u8, 8, 32, 128, 0] { z.push(b) } }
+        for b in [1u8, 2, 0, 0xfd, 0xff, 0, 7, 0, 9, 0, 8] { z.push(b) }
+        assert plain_png(dot(z)).is_some() == good
+    }
+}
+test "pictures: a list that has the glyph everywhere is not searched to its end" {
+    let d: Vec<u8> = []
+    let list: u32 = 8 + 48
+    for v in [0x30000u32, 1, list, 0, 1024, 0, 0, 0, 0, 0, 0, 0, 0, 0x60602001] { put32(mut d, v) }
+    // All of them say a picture of 2 GB, but for number 300, whose picture is good.
+    for i in 0..1024u32 {
+        put32(mut d, 0xffff)
+        put32(mut d, 1024 * 8 + if i == 300 { 20 } else { 0 })
+    }
+    for v in [0x20011u32, 4, 0x7fffffff, 0, 0, 0x20011, 4, 100, 0, 0] { put32(mut d, v) }
+    assert picture_spot(d, 1000, 0).is_none()
+    // Early enough it is found.
+    set32(mut d, list.to_u64() + 100 * 8 + 4, 1024 * 8 + 20)
+    assert picture_spot(d, 1000, 0) is .Some
+}
+test "pictures: a font that the shaper cannot read is asked once" {
+    let f = Fonts.new()
+    let d = letters.sample(letters.OUTLINES)
+    // The widths, cut to two bytes: enough for `Font`, not for `letters.Face`.
+    for i in 0..at16(d, 4) { if b32(d, 12 + i * 16) == 0x686d7478 { set32(mut d, 24 + i * 16, 2) } }
+    let .Ok(who) = f.add("small", move d) else { assert false; return }
+    f.faces[who.to_u64()].pictures = 1
+    assert f.arrange("a\u{301}a\u{301}", TextStyle { size: 20.0, font: who }, 0.0, .None).glyphs.len() == 2
+    assert f.chain.shapers[who.to_u64()].is_none() && f.chain.shut[who.to_u64()]
+}
