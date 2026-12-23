@@ -1,0 +1,84 @@
+/// Walk with the arrow keys or WASD, and wave with the space bar. Settings, from the environment or the page's address:
+/// REALM_URL (udp://127.0.0.1:47900), REALM_KEY (what the server printed), REALM_WALK=1 (walks by itself).
+namespace realm_visitor
+
+const KEYS: [u32; 8] = [80, 79, 82, 81, 4, 7, 26, 22]
+
+pub struct Game { app: app.App, visit: realm.Visit, me: realm_demo.Walker = realm_demo.Walker {}, was: realm_demo.Walker = realm_demo.Walker {}, ui: ui.Ui, paint: ui.Painter, alone: bool, told: str = "", waves: u64 = 0, most: u64 = 0, since: f32 = 0.0 }
+fn now() -> u64 needs { rhi.Plat } { rhi.Plat.now_ms().to_u64() }
+pub fn init() -> Game needs { rhi.Host, rhi.Plat, rhi.Net } {
+    let a = app.App.open("A plaza for many", 1280, 720)
+    let url = app.env("REALM_URL") ?? "udp://127.0.0.1:47900"
+    Game { app: a, visit: realm.Visit.open(url, app.env("REALM_KEY") ?? "", "plaza", 1, std.bytes.of_str("a dot")), ui: ui.Ui.new(), paint: ui.Painter.new(), alone: app.env("REALM_WALK") is .Some(_) }
+}
+fn Game.wish(g: Game) -> u64 {
+    let i = g.app.input
+    if g.alone { return if g.app.time.to_u64() % 4 < 2 { 6 } else { 4 } }
+    let x = i.axis(KEYS[0], KEYS[1]) + i.axis(KEYS[4], KEYS[5])
+    let z = i.axis(KEYS[2], KEYS[3]) + i.axis(KEYS[6], KEYS[7])
+    (x.clamp(-1.0, 1.0) + 1.0).to_u64() | (z.clamp(-1.0, 1.0) + 1.0).to_u64() << 2
+}
+pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat, rhi.Net } {
+    if !g.app.begin() { return }
+    g.visit.pump(now())
+    let wish = g.wish()
+    for _ in 0..g.visit.steps() {
+        g.was = g.me
+        g.since = 0.0
+        g.visit.client.drive(mut g.me, g.visit.uid, wish)
+    }
+    g.since += g.app.dt * 20.0
+    if g.app.input.hit(44) || g.alone && g.app.frame % 120 == 60 { let _ = g.visit.tell(realm_demo.CALL_SAY, std.bytes.of_str("hello"), true) }
+    g.waves += std.mem.take(mut g.visit.mail).len()
+    g.visit.flush(now())
+    let words = if g.visit.state() == .In { "${g.visit.client.present().len()} here, ${g.waves} words heard, ${if g.visit.direct() { "UDP" } else { "WebSocket" }}" } else { g.visit.words() }
+    g.show(words)
+    g.most = std.num.max(g.most, g.visit.client.present().len())
+    let state = if g.visit.state() == .In { "in the world as ${g.visit.uid}, over ${if g.visit.direct() { "UDP" } else { "WebSocket" }}" } else { g.visit.words() }
+    if state != g.told {
+        app.log(state)
+        g.told = state
+    }
+    if g.app.headless { rhi.Net.wait(16) }
+    g.app.end()
+}
+fn Game.show(mut g: Game, words: str) needs { rhi.Host, rhi.Plat } {
+    let (w, h) = (g.app.w.to_f32(), g.app.h.to_f32())
+    let scale = h / 30.0
+    // Between two steps of the server the dot slides.
+    let k = g.since.clamp(0.0, 1.0)
+    let (x, z) = (g.was.x + (g.me.x - g.was.x) * k, g.was.z + (g.me.z - g.was.z) * k)
+    g.ui.begin(g.app.input, ui.Pad.new(), g.app.w, g.app.h, g.app.dt)
+    g.ui.finish()
+    for a in 0..25u32 { for b in 0..15u32 {
+        let gx = w * 0.5 + (a.to_f32() * 3.0 - 36.0 - x % 3.0) * scale
+        let gz = h * 0.5 + (b.to_f32() * 3.0 - 21.0 - z % 3.0) * scale
+        g.ui.canvas.circle(gx, gz, 2.0, ui.Paint { fill: ui.rgb(0x3a4a5e) })
+    } }
+    for e in g.visit.client.present() {
+        if e.0 == g.visit.uid { continue }
+        if g.visit.client.sample(e.0) is .Some(f) { g.ui.canvas.circle(w * 0.5 + (f[0] * 0.01 - x) * scale, h * 0.5 + (f[1] * 0.01 - z) * scale, scale * 0.4, ui.Paint { fill: ui.rgb(0x7fc8f8) }) }
+    }
+    if g.visit.uid != 0 { g.ui.canvas.circle(w * 0.5, h * 0.5, scale * 0.45, ui.Paint { fill: ui.rgb(0xffcc55) }) }
+    g.ui.canvas.text(words, 24.0, 24.0, ui.TextStyle { size: h / 28.0, color: ui.rgb(0xf0f4f8) }, w - 48.0)
+    let c = rhi.Cmd.new()
+    g.paint.draw(mut g.ui.canvas, mut c, .Some(ui.rgb(0x18222e)))
+    let _ = c.submit()
+}
+pub fn main() -> u8 {
+    provide { rhi.Host, rhi.Plat, rhi.Net } {
+        let g = init()
+        while !g.app.quit { frame(mut g) }
+        app.log("tick ${g.visit.client.tick}, at ${g.me.x} ${g.me.z}, saw ${g.most}, ${g.waves} words, ${g.visit.bytes_in / 1024} KB in, ${g.visit.bytes_out / 1024} KB out")
+        g.visit.leave(now())
+        if g.most > 0 { 0 } else { 1 }
+    }
+}
+@export("bones_start") pub fn web_start() -> u64 { provide { rhi.Host, rhi.Plat, rhi.Net } { std.hot.box_new(init()) } }
+@export("bones_frame") pub fn web_frame(h: u64) {
+    provide { rhi.Host, rhi.Plat, rhi.Net } {
+        let g: Game = std.hot.box_take(h)
+        frame(mut g)
+        std.hot.box_put(h, move g)
+    }
+}

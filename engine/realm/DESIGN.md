@@ -22,7 +22,7 @@ Report what is measured, also when an aim is missed. Never state a number that w
 | Part | Files | Owner |
 |---|---|---|
 | WebSocket and UDP sockets, server and client, in Blood | `engine/ws/`; then the relay and `rhi.Net` move to it | ws |
-| sessions: handshake, encryption, messages | `engine/net/session.blood`, `seal.blood` + tests | link |
+| sessions: handshake, encryption, messages | `engine/net/session.blood`, `porter.blood`, `seal.blood` + tests, `games/session_cost` | link |
 | gate: sockets for thousands, the server loop, the visitor's side | `engine/realm/gate.blood`, `serve.blood`, `visit.blood`, `package.blood` | gate |
 | interest and snapshots at scale | `engine/net/replicate.blood`, `crowd_tests.blood`, new `engine/net/grid.blood` | crowd |
 | accounts and saving | `engine/realm/store.blood`, `accounts.blood` | store |
@@ -37,17 +37,24 @@ The server binary opens no window and needs no graphics card or GPU library.
 ## Agreement
 ```blood
 // net/session.blood: one connection, both ends, no sockets.
-pub struct ServerKey { .. }                       // Ed25519 or X25519 public key of the server, 52 letters as text: pinned by the client
+pub struct ServerKey { .. }                       // X25519 public key of the server, 52 letters as text: pinned by the client. .of(secret), .text(), .parse(text)
 pub enum SessionState { Greeting, Open, Closed(str) }
-pub struct Session { pub state, pub rtt, pub mail: Vec<Mail>, .. }
-pub fn Session.dial(server: ServerKey, game: str, version: u32, hello: [u8], entropy: [u8; 32], now: u64) -> Session
+pub struct Session { pub id: u32, pub state, pub rtt, pub mail: Vec<Mail>, .. }        // Mail.from is 0: whoever is on the other end
+pub fn Session.dial(server: ServerKey, game: str, version: u32, hello: [u8], entropy: [u8; 32], now: u64) -> Session   // hello: up to 1,024 bytes
 pub fn Session.receive(mut s: Session, now: u64, packet: [u8]) -> bool
 pub fn Session.tell(mut s: Session, call: u16, data: [u8], reliable: bool) -> bool   // false: too much is waiting
 pub fn Session.flush(mut s: Session, now: u64, mut out: Vec<Vec<u8>>)
-pub fn Session.close(mut s: Session, why: str)
+pub fn Session.close(mut s: Session, why: str)    // the reason travels: flush goes on until s.gone()
+pub fn Session.gone(s: Session) -> bool           // closed, and said so: the server may forget it
+pub fn Session.silence(s: Session) -> u64         // milliseconds since anything was heard
+pub fn Session.newest(s: Session) -> bool         // the packet just received is the newest so far
+pub fn Session.moved(mut s: Session)              // packets now go to another address: start gently there
+pub fn session_id(packet: [u8]) -> u32            // which session a packet is for; 0: none yet, ask the Porter
 // The server's first answer keeps no state and is no larger than the question (cookie), so forged senders cost nothing.
+pub struct PorterDesc { game, version, half_open = 4096, per_second = 1000, limits: Limits }
 pub struct Porter { .. }                          // the server's door: secret key, cookies, versions
-pub fn Porter.answer(mut p: Porter, now: u64, from: u64, packet: [u8]) -> Answer    // .Reply(bytes) | .Welcome(Session, hello) | .Drop
+pub fn Porter.new(d: PorterDesc, secret: [u8; 32], entropy: [u8; 32]) -> Porter
+pub fn Porter.answer(mut p: Porter, now: u64, from: u64, packet: [u8]) -> Answer    // .Reply(bytes) | .Welcome { session, hello } | .Drop
 
 // realm/serve.blood
 pub trait World {
@@ -60,22 +67,55 @@ pub trait World {
     fn tick(mut w: Self, mut s: net.Server, tick: u32);
 }
 pub struct RealmDesc { game, version, port, tick_rate = 20, players = 2000, server: net.ServerDesc, per_address, data = "realm-data", .. }
-pub fn serve<W: World>(d: RealmDesc, mut w: W)     // until told to stop (SIGTERM: closes the door, saves, says goodbye)
+pub fn serve<W: World>(d: RealmDesc, mut w: W) -> u8     // until told to stop (SIGTERM: closes the door, saves, says goodbye); the exit status
 
 // realm/visit.blood: the player's side; native and browser
 let v = realm.Visit.open("ws://127.0.0.1:47900", key, "market", 1, hello)   // udp://… natively; wss:// in browsers
 v.pump(now); v.client.drive(mut me, id, input); v.client.sample(id); v.tell(call, data, reliable); v.mail; v.flush(now); v.state()
 ```
+How it stands in `mmo` now (`games/realm_demo` is the smallest world, `games/realm_visitor` walks in it):
+- Blood's traits are pure, so a `World` reaches no files, clocks or threads: it hands out data, and `serve` or the program after `serve` does the rest.
+- Only the `entry` of a package may `provide { std.sys.Host }`, and whoever uses `rhi` links the graphics library: a server is a package of its own, `provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks } { realm.serve(desc, mut world) }`.
+- `serve` reads `--port --lan --players --per-address --data --stats --json`, or `REALM_PORT` and so on. `--players` and `--per-address` go up to 60,000.
+- `--stats FILE` appends every second `tick players late sent received | µs of each tick | µs summed: receive and open, World.tick, snapshots, seal and send`. Late: begun more than 5 ms after its time.
+- The same id admitted twice: the new one wins; the world sees `leave`, then `enter`; the old one is told so.
+- One session packet is one UDP packet, or one binary WebSocket message. Calls from 65000 are ours: 65530 snapshot, 65531 inputs (`Client.report`), and
+  65529, the gate's word to a visitor, reliable: byte 0 how (0 in, 1 no, 2 not now, 3 the server stops, 4 came in elsewhere), then for 0 the id (u32) and ticks a second (u8), else words. The hello goes with the handshake.
+- A visitor's program: `v.pump(now)`, then `for _ in 0..v.steps() { v.client.drive(mut me, v.uid, input) }`, `v.flush(now)`. `v.uid` is who we are, `v.words()` the state for the player.
+
+### A packet arrives at the server
+```blood
+let id = net.session_id(packet)
+if sessions has id { if s.receive(now, packet) && from != route(id) && s.newest() { set route(id) = from; s.moved() } }
+else { match porter.answer(now, from, packet) { .Reply(b) => send(from, b), .Welcome { session, hello } => admit, or session.close(why), .Drop => {} } }
+```
+### Coming back
+There is no ticket to hand out and none to steal: a session *is* its number and its keys, and not the address or socket it came through.
+Every packet carries the number, and only who holds the keys can seal one. So a player whose address changed, or whose WebSocket broke and was
+dialled again, just goes on sending the same `Session` through the new way. The gate finds it by `session_id`, sees that the packet is real and the
+newest, and answers there from now on. Nothing that was told reliably is lost or comes twice.
+- A session stays for `Limits.patience` (20 s) of silence. While the other end is silent it sends about one small packet a second, not the world.
+- `moved` starts the speed anew and sends at most three times what came from the new address until that address has confirmed something sent
+  there: nobody can point a server's stream at a stranger with a copied packet.
+- `visit.blood` keeps the `Session` when a socket breaks and dials the socket again; it must not call `Session.dial` for that.
+- A program that was closed, or a browser page loaded anew, has lost the keys: it dials again, and `World.admit` gives the same person the same
+  uid (and closes the older session). Keys are never written to disk.
+
 `net.Server` gets `tell` and an outbox that `serve` empties; `Server.pull` and `push` for `Room` remain.
 Exact Blood syntax (linear values, `needs`, `fails`) is the owners' to settle; keep names and meaning.
 
 ```blood
-// ws: RFC 6455 for servers with thousands of connections and for native clients. Knows nothing of games.
-pub struct ServerDesc { port, lan, connections, per_address, max_message, max_waiting, proxy, proxy_from, .. }
-pub enum Event { Opened(u64), Message(u64, bytes), Closed(u64, why), Datagram { from, bytes } }     // ids are never used again
-pub fn Server.open(d: ServerDesc) -> Server;  .wait(ms, mut events);  .send(id, bytes) -> bool;  .cork / .flush;  .waiting(id);  .close(id, code, why)
-pub fn Server.udp_send(to, bytes)             // the UDP socket of the same port number
-pub fn Client.dial(url) -> Client;  .poll(now, mut messages);  .send(bytes) -> bool;  .state();  .close(..)      // ws:// and wss://
+// ws: RFC 6455 for servers with thousands of connections and for native clients. Knows nothing of games. Details: engine/ws/README.md.
+pub struct ServerDesc { port, lan, tcp, udp, connections, per_address, max_message, max_datagram, max_waiting, text, proxy, proxy_from, page, origins, .. }
+pub enum Event { Opened(u64), Message { id, data }, Text { id, text }, Closed { id, code, why }, Datagram { from, data } }    // ids are never used again
+pub fn Server.open(move d: ServerDesc) -> Server fails { std.sys.IoError };  .stop();  .port() -> u16
+pub fn Server.wait(ms, mut events: Vec<Event>) fails { std.sys.IoError }      // empties `events` first, returns as soon as something happened
+pub fn Server.send(id, data) -> bool;  .send_text(id, text) -> bool           // queues; false: not open, or `max_waiting` would be passed
+pub fn Server.cork();  .flush();  .waiting(id) -> u64;  .is_open(id);  .address_of(id) -> u64;  .close(id, code, why)
+pub fn Server.udp_send(to: u64, data) -> bool      // the UDP socket of the same port number; `to` and `from` are ip << 16 | port, as in `net`
+pub fn Client.dial(url) -> Client;  .poll(now, mut messages: Vec<Vec<u8>>);  .send(data) -> bool;  .state() -> State;  .close(code, why);  .stop()
+pub enum State { Connecting, Open, Closing, Closed { code, why } }
+// needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Dns, std.os.Libc }; Dep { name: "ws", caps: [.Net, .Clock, .Random], allow_ffi: true }
 ```
 
 ## Rules
