@@ -11,11 +11,14 @@ pub struct Ktx {
     pub layers: u64 = 0
     /// Six sides each: +x, -x, +y, -y, +z, -z.
     pub cube: bool = false
+    /// A normal map whose y stands in alpha, as ASTC keeps `Kind.Normal`. The file says so with the key KTXswizzle.
+    pub y_in_alpha: bool = false
     /// The largest first, each half as wide and high as the one before. In a level the layers follow each other, in a layer the sides.
     pub levels: Vec<Vec<u8>>
 }
 const KTX: [u8; 12] = [0xab, 0x4b, 0x54, 0x58, 0x20, 0x32, 0x30, 0xbb, 0x0d, 0x0a, 0x1a, 0x0a]
 const WRITER: str = "Bones blocks"
+const SWIZZLE: str = "KTXswizzle\0ra01\0"
 const MAX_LAYERS: u64 = 65536
 
 /// Vulkan's numbers: linear, then sRGB (0 where there is none).
@@ -87,7 +90,8 @@ pub fn Ktx.write(k: Ktx) -> Vec<u8> fails { Bad } {
     let (dfd, dfd_size) = (80 + count * 24, 28 + channels.len() * 16)
     let kvd = dfd + dfd_size
     let entry = 10 + WRITER.len() + 1
-    let kvd_size = 4 + (entry + 3) / 4 * 4
+    let turned = if k.y_in_alpha { 4 + (SWIZZLE.len() + 3) / 4 * 4 } else { 0 }
+    let kvd_size = turned + 4 + (entry + 3) / 4 * 4
     let o = std.bytes.Bytes.with_capacity(kvd + kvd_size + 16)
     o.push_bytes(KTX[..])
     for v in [if k.srgb { f.vulkan().1 } else { f.vulkan().0 }, 1, k.w.to_u32(), k.h.to_u32(), 0, k.layers.to_u32(), if k.cube { 6 } else { 1 }, count.to_u32(), 0] { o.push_u32_le(v) }
@@ -108,6 +112,11 @@ pub fn Ktx.write(k: Ktx) -> Vec<u8> fails { Bad } {
         // Alpha stays linear beside sRGB colours; BC6H holds numbers with a point.
         let more = if k.srgb && channels[i] == 15 { 0x10u32 } else if f == .Bc6h { 0x80 } else { 0 }
         for v in [i.to_u32() * bits | ((bits - 1) << 16) | ((channels[i] | more) << 24), 0, 0, if f == .Bc6h { 0x3f800000 } else { 0xffffffff }] { o.push_u32_le(v) }
+    }
+    if k.y_in_alpha {
+        o.push_u32_le(SWIZZLE.len().to_u32())
+        o.push_str(SWIZZLE)
+        while o.len() < kvd + turned { o.push_byte(0) }
     }
     o.push_u32_le(entry.to_u32())
     o.push_str("KTXwriter\0$WRITER\0")
@@ -146,6 +155,13 @@ pub fn read_ktx2(b: [u8]) -> Ktx fails { Bad } {
     if dfd < start || dfd_size < 28 || dfd + dfd_size > b.len() { fail Bad { message: "the KTX2 file has no whole description of its data" } }
     let model = b[dfd + 12].to_u32()
     if model != format.model().0 { fail Bad { message: "the KTX2 file contradicts itself: its format is ${format.name()}, but its description names colour model $model" } }
+    let (note, end) = (word(b, 11).to_u64(), word(b, 11).to_u64() + word(b, 12).to_u64())
+    while note + 4 <= end && end <= b.len() {
+        let size = std.bytes.load_u32_le(b, note).to_u64()
+        if note + 4 + size > end { break }
+        if equal(b[note + 4..note + 4 + size], SWIZZLE) { k.y_in_alpha = true }
+        note += 4 + (size + 3) / 4 * 4
+    }
     for i in 0..count {
         let (at, size, need) = (std.bytes.load_u64_le(b, 80 + i * 24), std.bytes.load_u64_le(b, 88 + i * 24), k.bytes_of(i))
         if size != need { fail Bad { message: "level $i of the KTX2 file has $size bytes and needs $need" } }
@@ -154,3 +170,4 @@ pub fn read_ktx2(b: [u8]) -> Ktx fails { Bad } {
     }
     k
 }
+fn equal(a: [u8], b: [u8]) -> bool { a == b }

@@ -5,6 +5,10 @@ namespace gfx
 // colour in linear light. `Frame.pack_textures` has them kept as BC7: both kinds, for normals in BC5 would lose their length, which says in the
 // mips how rough a bumpy surface looks from afar.
 const SIZES: [u32; 5] = [128, 256, 512, 1024, 2048]
+// The same sizes come once more, `COOKED` further on, for materials whose maps all come as KTX2 files ready to the last mip, in BC7 or ASTC 4x4. So
+// phones save memory too, though nothing can be packed there. With `Frame.pack_textures` the first five are BC7 themselves and take such files.
+const COOKED: u64 = 5
+fn side_of(shelf: u64) -> u32 { SIZES[shelf % COOKED] }
 
 const BLIT_WGSL: str = """
 @group(0) @binding(0) var src: texture_2d<f32>;
@@ -14,8 +18,8 @@ struct O { @builtin(position) p: vec4f, @location(0) uv: vec2f };
 @fragment fn fs(i: O) -> @location(0) vec4f { return textureSampleLevel(src, lin, i.uv, 0.0); }
 /// Normal maps kept in two channels get their third back.
 @fragment fn dent(i: O) -> @location(0) vec4f { let q = textureSampleLevel(src, lin, i.uv, 0.0).xy * 2.0 - 1.0; return vec4f(vec3f(q, sqrt(max(1.0 - dot(q, q), 0.0))) * 0.5 + 0.5, 1.0); }
-/// The same where ASTC keeps x in colour and y in opacity. If all three numbers are there, opacity is 1.
-@fragment fn dent_astc(i: O) -> @location(0) vec4f { let t = textureSampleLevel(src, lin, i.uv, 0.0); let q = select(t.ra, t.rg, t.a > 0.998 && abs(t.r - t.g) + abs(t.r - t.b) > 0.004) * 2.0 - 1.0; return vec4f(vec3f(q, sqrt(max(1.0 - dot(q, q), 0.0))) * 0.5 + 0.5, 1.0); }
+/// The same where ASTC keeps x in colour and y in opacity.
+@fragment fn dent_astc(i: O) -> @location(0) vec4f { let q = textureSampleLevel(src, lin, i.uv, 0.0).ra * 2.0 - 1.0; return vec4f(vec3f(q, sqrt(max(1.0 - dot(q, q), 0.0))) * 0.5 + 0.5, 1.0); }
 /// Keeps the opaque share of cut-outs as they shrink, so leaves do not thin out with distance.
 @fragment fn halve(i: O) -> @location(0) vec4f { let c = textureSampleLevel(src, lin, i.uv, 0.0); let h = 0.5 / vec2f(textureDimensions(src)); let a = max(max(textureSampleLevel(src, lin, i.uv + h, 0.0).a, textureSampleLevel(src, lin, i.uv - h, 0.0).a), max(textureSampleLevel(src, lin, i.uv + vec2f(h.x, -h.y), 0.0).a, textureSampleLevel(src, lin, i.uv + vec2f(-h.x, h.y), 0.0).a)); return vec4f(c.rgb, mix(c.a, a, 0.35)); }
 """
@@ -66,6 +70,8 @@ struct Shelf {
     /// Packs layers into blocks: they are then drawn into `desks`, one plain texture for each of `pages`, and packed from there.
     press: Option<press.Press>
     desks: Vec<rhi.Texture>
+    /// Whether the shelves of `COOKED` hold ASTC 4x4 rather than BC7: the first model that comes ready decides.
+    astc: bool = false
 }
 fn page_format(colour: bool) -> rhi.Format { if colour { rhi.Format.RGBA8_SRGB } else { rhi.Format.RGBA8 } }
 fn block_format(colour: bool) -> rhi.Format { if colour { rhi.Format.BC7_SRGB } else { rhi.Format.BC7 } }
@@ -92,7 +98,7 @@ fn Shelf.new(p: Option<press.Press>) -> Shelf needs { rhi.Host } {
     let layout = rhi.layout([rhi.Slot.texture(0, rhi.FRAGMENT, .D2Array), rhi.Slot.texture(1, rhi.FRAGMENT, .D2Array), rhi.Slot.sampler(2, rhi.FRAGMENT)])
     let blank = rhi.texture(rhi.TextureDesc { w: 1, h: 1, format: rhi.Format.RGBA8, usage: rhi.TEX_BIND })
     let shelf = Shelf {
-        pages: Vec.filled(10, Pages {})
+        pages: Vec.filled(20, Pages {})
         layout
         groups: []
         blit_layout
@@ -104,7 +110,7 @@ fn Shelf.new(p: Option<press.Press>) -> Shelf needs { rhi.Host } {
         press: p
         desks: Vec.filled(10, rhi.Texture {})
     }
-    for i in 0..5u64 {
+    for i in 0..COOKED * 2 {
         let g = shelf.bind(i)
         shelf.groups.push(g)
     }
@@ -118,9 +124,15 @@ fn Shelf.bind(s: Shelf, size: u64) -> rhi.Group needs { rhi.Host } {
     }
     rhi.group(s.layout, [rhi.Bind.view(0, v[0]), rhi.Bind.view(1, v[1]), rhi.Bind.sampler(2, s.aniso)])
 }
+/// The format a shelf keeps its layers in.
+fn Shelf.kept(s: Shelf, size: u64, colour: bool) -> rhi.Format {
+    if size >= COOKED && s.astc { if colour { rhi.Format.ASTC4_SRGB } else { rhi.Format.ASTC4 } } else if size >= COOKED || s.press is .Some(_) { block_format(colour) } else { page_format(colour) }
+}
+/// Whether a KTX2 file can be a layer of a shelf without any change.
+fn Shelf.fits(s: Shelf, k: press.Ktx, size: u64, colour: bool) -> bool { k.format == s.kept(size, colour) && k.w == side_of(size) && k.h == k.w && k.mips == mips_of(k.w) && !k.y_in_alpha }
 /// Makes room for one more layer in the array for `size` and returns its number.
 fn Shelf.reserve(mut s: Shelf, size: u64, colour: bool) -> u32 needs { rhi.Host } {
-    let edge = SIZES[size]
+    let edge = side_of(size)
     let mips = mips_of(edge)
     let at = size * 2 + if colour { 0 } else { 1 }
     for i in 0..s.spare.len() { if s.spare[i].0 == size && s.spare[i].1 == colour {
@@ -134,10 +146,11 @@ fn Shelf.reserve(mut s: Shelf, size: u64, colour: bool) -> u32 needs { rhi.Host 
         let room = if old.room == 0 { 2 } else { old.room * 2 }
         let plain = rhi.TextureDesc { w: edge, h: edge, mips, format: page_format(colour), usage: rhi.TEX_BIND | rhi.TEX_RENDER | rhi.TEX_COPY_SRC | rhi.TEX_COPY_DST }
         if s.press is .Some(_) && s.desks[at].id == 0 { s.desks[at] = rhi.texture(plain) }
-        let t = rhi.texture(if s.press is .Some(_) { rhi.TextureDesc { layers: room, format: block_format(colour), usage: rhi.TEX_BIND | rhi.TEX_COPY_SRC | rhi.TEX_COPY_DST, ..plain } } else { rhi.TextureDesc { layers: room, ..plain } })
+        let packed = s.press is .Some(_) || size >= COOKED
+        let t = rhi.texture(if packed { rhi.TextureDesc { layers: room, format: s.kept(size, colour), usage: rhi.TEX_BIND | rhi.TEX_COPY_SRC | rhi.TEX_COPY_DST, ..plain } } else { rhi.TextureDesc { layers: room, ..plain } })
         let c = rhi.Cmd.new()
         // A block is copied whole, also where the mip is smaller than one.
-        let least: u32 = if s.press is .Some(_) { 4 } else { 1 }
+        let least: u32 = if packed { 4 } else { 1 }
         if old.used > 0 { for m in 0..mips { c.copy_texture(old.tex, t, rhi.Region { mip: m, w: std.num.max(edge >> m, least), h: std.num.max(edge >> m, least), d: old.used }) } }
         let _ = c.submit()
         if old.tex.id != 0 { rhi.destroy_texture(old.tex) }
@@ -173,15 +186,14 @@ fn Shelf.add(mut s: Shelf, img: geo.Image, size: u64, colour: bool, normal: bool
     let once = false
     if img.ktx.len() > 0 && ktx_trouble(img).is_empty() {
         let k = press.peek_ktx2(img.ktx) catch { press.Bad { .. } => return layer }
-        if s.press is .Some(_) && k.format == block_format(colour) && k.w == SIZES[size] && k.h == k.w && k.mips == mips_of(k.w) {
+        if s.fits(k, size, colour) {
             // Ready to the last bit.
             press.write_ktx2(img.ktx, k, s.pages[size * 2 + kind].tex, layer)
             return layer
         }
         own = (press.open_ktx2(img.ktx) catch { press.Bad { .. } => return layer }).0
-        let astc = k.format.code >= rhi.Format.ASTC4.code && k.format.code <= rhi.Format.ASTC8_SRGB.code
-        if normal && (astc || k.format == rhi.Format.BC5 || k.format == rhi.Format.EAC_RG) {
-            pipe = post_pipe(rhi.shader(BLIT_WGSL), if astc { "dent_astc" } else { "dent" }, s.blit_layout, page_format(colour), .None)
+        if normal && (k.y_in_alpha || k.format == rhi.Format.BC5 || k.format == rhi.Format.EAC_RG) {
+            pipe = post_pipe(rhi.shader(BLIT_WGSL), if k.y_in_alpha { "dent_astc" } else { "dent" }, s.blit_layout, page_format(colour), .None)
             once = true
         }
     } else {
