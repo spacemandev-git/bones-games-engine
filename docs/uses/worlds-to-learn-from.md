@@ -127,9 +127,9 @@ Use Pillow or another image library for the pictures, as here. `world_data.pictu
 
 ## Limits
 
-- **The state repeats bit for bit, pictures nearly.** The same build and seed give the same play on any machine. Another graphics card or driver may change the last bits of a colour.
+- **The state repeats bit for bit, pictures nearly.** The same build and seed give the same play on any machine. No second graphics card has been tried: expect the last bits of a colour to differ there.
 - **Glass, smoke, rain and mirrors** have no distance or motion of their own; the label shows the solid surface behind, or the surface of the mirror. `marks` tells where.
-- **It is a game.** A model learns the physics, light and people that the game has, not nature. The players that come with it do not act like people.
+- **It is a game.** A model learns the physics, light and people that the game has, not nature. The players that come with it know keys, places and markers, not the rules of a game: they do not act like people, and in some games they do not get far. There, let your own program play (`--yours`).
 - **Size**: about 0.43 MB a moment with all labels at 256 × 256, 0.12 MB for the picture alone. The recorder says before it starts what it will need.
 - **Speed** hangs on the game, the labels and the machine. The recorder prints its own. An M4 Mac that was busy with other work recorded 3.9 hours of play in an hour: 8 episodes of 30 seconds at 256 × 256 with all labels, four games at once, 4,800 pictures and 2.1 GB in 74 seconds. Short episodes come out slower, for each game has to start. Try a minute before you plan a week.
 - What you record from your own game is yours. Models and sounds of others must allow it, and other people's play needs their consent: [Whose data it is](../WORLD_DATA.md#whose-data-it-is).

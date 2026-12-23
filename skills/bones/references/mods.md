@@ -11,7 +11,7 @@ tools/bones graft new my_first start_top       # grafts/my_first; the second nam
 tools/bones graft build my_first               # build/grafts/my_first.graft
 tools/bones graft test my_first                # 20 s of the game without a window, and a picture: open it
 tools/bones graft play my_first                # a window; each later build arrives in the open game
-tools/bones graft pack my_first build/my_first-1.0.graft      # the file for players; name a folder
+tools/bones graft pack my_first build/my_first-1.0.graft      # the file for players
 ```
 1. **Read `games/GAME_api/api.blood` first.** `Event` is all a graft hears, `World` all it may ask for. When the wish of your user is not in it, say so: no graft can do it, only the game's author, with a new line there.
 2. Rules go into `on(mut m: Mine, e: Event)`. What it remembers lives in the struct, with `@derive(nerve.Data)`, so that saves carry it. Chance comes from `nerve.Me.random()`.
@@ -30,8 +30,9 @@ Offer little at first: adding is easy, taking away breaks grafts. In a room of `
 ## An organ
 ```sh
 tools/bones organ list
-tools/bones organ add weather my_lake                         # comes with the engine
-tools/bones organ add github:owner/tide@v0.1.0 my_lake        # shows what it brings and asks for; --yes does it
+tools/bones organ add weather my_lake                         # comes with the engine; shows what it brings, changes nothing
+tools/bones organ add weather my_lake --yes                   # does it
+tools/bones organ add github:owner/tide@v0.1.0 my_lake        # from somebody else, the same way
 tools/bones organ undo
 tools/bones organ new glow                                    # organs/glow, with tests and a demo
 tools/blood test organs/glow

@@ -56,7 +56,8 @@ The code for each step: [Let your own game take grafts](../GRAFTS.md#let-your-ow
 ```sh
 tools/bones new my_lake --kind third
 tools/bones organ list
-tools/bones organ add weather my_lake
+tools/bones organ add weather my_lake          # shows what it brings and may touch
+tools/bones organ add weather my_lake --yes    # does it
 tools/bones check
 ```
 Give the place a rainy sky by adding these two lines to `games/my_lake/assets/village.scene`, then look after a while:
@@ -67,8 +68,8 @@ entity rainy at=0,0,0
 ```sh
 tools/bones screenshot my_lake --play "wait 25s" --out build/rain.png
 ```
-It rains. `tools/bones organ undo` takes the organ out again; then take its two lines out of the scene as well. One from somebody else comes from its address: `tools/bones organ add github:owner/tide@v0.1.0 my_lake` first shows what it
-brings and asks for, and only does it with `--yes`.
+It rains. `tools/bones organ undo` takes the organ out again; then take its two lines out of the scene as well. One from somebody else comes the same way, from its address:
+`tools/bones organ add github:owner/tide@v0.1.0 my_lake`. Look at what it shows, and at the source, before you say `--yes`.
 
 ## Write an organ
 
@@ -83,7 +84,7 @@ To publish it, push it to a public repository with a tag; that is all.
 ## What else is possible
 
 - **Several players with grafts.** Everybody in a round needs the same ones. A room checks that at its door, names the difference, and the host can lend its own after the guest has agreed: [Several players](../GRAFTS.md#several-players).
-- **Grafts from a link**: `index.html?BONES_GRAFTS=https://…/ghost_wolf.graft`, when the other server allows it.
+- **Grafts beside a game on the web.** Put them into the game's folder, and a link switches them on: `index.html?BONES_GRAFTS=grafts/ghost_wolf.graft`. A link cannot bring files from anywhere else, for anybody can write one.
 - **A graft without code**: `grafts/frost_garden` only replaces files of the game and turns summer into winter.
 - **From one to the other**: both are Blood, so a graft that proves itself can become an organ, or part of the game.
 - **A world for many** runs grafts on its server only, for now; players see what they do.
