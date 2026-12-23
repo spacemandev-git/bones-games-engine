@@ -51,7 +51,7 @@ export class Lab {
   constructor(w, size) { this.w = w; this.size = size; this.all = new Set(); this.free = []; this.queue = []; this.closed = false }
   /// More than two only where memory is plentiful or games are light: a big one takes a few hundred megabytes.
   static room() { return process.platform === 'linux' && freemem() > 12e9 ? 4 : 2 }
-  add() { const h = new Host(this.w); this.all.add(h); return h }
+  add() { if (this.w.signal?.aborted) throw new Refusal('cancelled'); const h = new Host(this.w); this.all.add(h); return h }
   /// A process for `base`; `fresh` asks for one that has simulated nothing yet.
   async take(base, fresh, early) {
     for (;;) {
