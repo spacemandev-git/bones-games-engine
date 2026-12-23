@@ -2,7 +2,7 @@
 // An operation gets checked arguments and a context { session, signal, progress } and returns { text, images?, ok? }.
 import { writeFileSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { ROOT, Refusal, game, games, pkg, packages, summary, hasAgent, settings, inside, output, rel, lock, busy, gpuBusy, alive, sleep, exec } from './core.mjs'
+import { ROOT, Refusal, game, games, pkg, packages, summary, hasAgent, settings, inside, output, rel, lock, busy, gpuBusy, exec, alive, sleep } from './core.mjs'
 import { start, forget, Runs, Link, using, readLog, reason, progress, starting, teller } from './link.mjs'
 import { compile, fromFile, isFile, toFile, keyName, HELP, LOOK } from './script.mjs'
 import * as blood from './build.mjs'

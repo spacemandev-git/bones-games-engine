@@ -177,6 +177,8 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - `kit`: `Level.reset` puts people and doors back too, so a new round goes like the first.
 - `games/show_neon`: in a small window the rain was dark dashes; now it is light at every size.
 - `kit`: the roofs of a level's houses are solid. Balls and heroes fell through them, and the camera went inside under the eaves.
+- `agent`: a game that a program steps through its link ends with that program, by a crash too, when it was started with `BONES_LINK_ONCE=1`; before, it stayed for 15 minutes.
+- `kit`: the hero is not drawn while a wall pushes the camera into its body, and the beams under a ceiling are solid, so the camera stays below them. In `games/start_third` the trees are solid too.
 - `sprite`: a light with a cone may turn on and on: past half a turn its `aim` lit the wrong places.
 - `fluid`: no more black specks and broken dark lines along the edges of liquids, lava, mud and other matter, nor on things in front of them.
 - A Mac game whose window can get no layer for Metal says so and ends, instead of crashing.

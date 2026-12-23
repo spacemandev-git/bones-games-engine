@@ -360,11 +360,11 @@ pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat } {
     if due > 0 { g.was = g.rules.hero }
     for _ in 0..due { g.tick() }
     g.report()
-    if !g.agent.drawing() { return g.app.end() }
-
     // A picture may lie between two ticks. Camera and models show the same moment, or the hero would shiver.
     let hero = g.ticks.mix(g.was, g.rules.hero)
     let cam = g.agent.view(gfx.Camera { eye: hero.add(v3(0.0, 5.0, 9.5)), target: hero.add(v3(0.0, 1.6, -5.0)) })
+    if !g.agent.drawing() { return g.app.end() }
+
     let lights: Vec<gfx.Light> = []
     let (t, fresh) = g.ticks.between()
     g.batch.between(t, fresh)
@@ -574,11 +574,11 @@ pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat } {
         for _ in 0..due { g.tick() }
     }
     g.report()
-    if !g.agent.drawing() { return g.app.end() }
-
     // A picture may lie between two ticks. Camera and models show the same moment, or the hero would shiver.
     let hero = g.ticks.mix(g.was, g.rules.hero)
     let cam = g.agent.view(gfx.Camera { eye: hero.add(v3(0.0, 5.0, 9.5)), target: hero.add(v3(0.0, 1.6, -5.0)) })
+    if !g.agent.drawing() { return g.app.end() }
+
     // The sun sinks as the time runs out.
     let sun = sky.Heavens.angles(2.0 + 9.0 * g.rules.left / DUSK, 335.0)
     let air = sky.Weather.FAIR
