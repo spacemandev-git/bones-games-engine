@@ -214,6 +214,7 @@ finished by hand. The `face` line of a recipe, everything 1 unless told otherwis
 | `eye` `open` `slant` `iris` `lash` | size of the eyes, how far they stand open, outer corners raised, size of the iris, lashes (0.5) |
 | `nose` `broad` `hump` | length and height of the nose, width of its wings, a bridge that bulges, below 0 hollow (0) |
 | `mouth` `lip` `jaw` `chin` `cheeks` `wide` `brow` | width of the mouth, fullness of the lips, width of jaw, chin and cheekbones, weight of the brows |
+| `long` | length of the jaw from the lips down, 0.8 to 1.3. People made by chance or from words get what suits their chin: from nose to chin at most 1.06 times as far as up to the brows |
 | `corners` `grin` `curl` `bare` | corners of the mouth at rest, -1 hanging to 1 lifted (0); how wide this one smiles, how far the corners go up, how much the upper lip bares |
 | `age` `freckles` `stubble` `point` `odd` | 0 to 1.2 wrinkles and loose skin, freckles, stubble, pointed ears (all 0), how uneven the halves are |
 | `joints=few` | leaves out the joints of nostrils, tongue and half the lips: seven less for whoever stands at the back |
