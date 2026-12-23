@@ -27,6 +27,9 @@ pub struct Game {
     /// Where the village screen's camera is.
     lens: seq.View = seq.View {}
     rounds: u32 = 0
+    /// Seconds since the crown changed hands or a round began: what to do now is said for a moment only.
+    news: f32 = 0.0
+    wore: Option<u64> = Option.None
     /// The rival stands still: for the playtester. Set CALM=1.
     calm: bool = false
 }
@@ -61,6 +64,8 @@ fn Game.restart(mut g: Game) {
     g.level.reset()
     g.game = Match.new(4)
     g.rounds += 1
+    g.news = 0.0
+    g.wore = .None
     for i in 0..4u64 { g.runners[i].away = true }
 }
 /// The place of a player's start.
@@ -113,6 +118,8 @@ fn Game.step(mut g: Game) needs { std.tasks.Tasks } {
         let _ = g.k.burst("glint", g.game.at)
         g.shake(who, 0.15)
     }
+    g.news = if g.game.wears != g.wore { 0.0 } else { g.news + kit.TICK }
+    g.wore = g.game.wears
     g.watch()
     let me = g.k.players()[0]
     g.k.agent.player(g.runners[me].hero.body.pos, g.runners[me].hero.yaw)
@@ -211,24 +218,30 @@ fn Game.hud(mut g: Game) {
     for p in who {
         g.k.hud(p)
         let (now, most) = (g.game.held[p], GOAL)
+        // On the outer side, clear of the map.
+        let (x, _, w, _) = g.k.area(p)
+        let side: ui.Anchor = if x > 0.0 && x + w >= g.k.app.w.to_f32() - 1.0 { .TopRight } else { .TopLeft }
         let u = g.k.ui
-        u.open("held", ui.Area { anchor: .TopLeft, dx: 18.0, dy: 14.0, dir: .Row, gap: 10.0 })
+        u.open("held", ui.Area { anchor: side, dx: 18.0, dy: 14.0, dir: .Row, gap: 10.0 })
         u.icon(.Trophy, 28.0, if g.game.wears == .Some(p) { ui.rgb(0xffc93c) } else { kit.player_color(p) })
         u.scene_text("${now.floor().to_u32()} / ${most.to_u32()}", 26.0)
         u.close()
         g.k.ui = u
         let line = if g.game.wears == .Some(p) { "Run!" } else if g.game.wears is .Some(_) { "${g.k.keys("dash")}: knock the crown off" } else { "Catch the crown" }
-        if g.game.time < 14.0 || g.game.wears == .Some(p) {
-            g.k.ui.open("line", ui.Area { anchor: .Bottom, dy: 20.0 })
+        if g.news < 3.0 {
+            g.k.ui.open("line", ui.Area { anchor: .Bottom, dy: 62.0 })
             g.k.ui.scene_text(line, 20.0)
             g.k.ui.close()
         }
     }
     g.k.hud_end()
-    // The hill from above, where the lines of the parts meet.
+    // The hill from above, where the lines of the parts meet; in a narrow window small in the corner.
     if g.k.camera_image(g.map) is .Some(i) {
-        g.k.ui.open("map", ui.Area { anchor: if who.len() > 2 { ui.Anchor.Center } else if who.len() == 2 { ui.Anchor.Top } else { ui.Anchor.TopRight }, dx: if who.len() == 1 { 18.0 } else { 0.0 }, dy: if who.len() > 2 { 0.0 } else { 14.0 }, pad: 5.0, look: .Panel })
-        g.k.ui.picture(i, 132.0, 132.0)
+        let (narrow, n) = (g.k.app.w < g.k.app.h, who.len())
+        let (at, dx, dy): (ui.Anchor, f32, f32) = if n > 3 || n == 3 && !narrow { (.Center, 0.0, 0.0) } else if n == 2 && !narrow { (.Top, 0.0, 14.0) } else { (.TopRight, 14.0, 14.0) }
+        let side: f32 = if narrow { 92.0 } else { 132.0 }
+        g.k.ui.open("map", ui.Area { anchor: at, dx, dy, pad: 5.0, look: .Panel })
+        g.k.ui.picture(i, side, side)
         g.k.ui.close()
     }
     if g.game.time < 40.0 { g.k.invite() }
@@ -248,9 +261,9 @@ fn Game.cast(mut g: Game) {
     // The pictures of the further cameras, on the screen behind the hill and in the mirror's frame.
     let (at, turn) = (math.Vec3.new(0.0, 4.4, -13.2), math.Quat.from_rotation_y(0.0))
     g.k.batch.push(g.screen, math.Mat4.from_rotation_translation(turn, at))
-    let yaw: f32 = 68.0
+    let yaw: f32 = 133.0
     let q = math.Quat.from_rotation_y(yaw * 0.01745329)
-    let mid = math.Vec3.new(-12.4, 1.55, 2.2)
+    let mid = math.Vec3.new(-10.4, 1.55, 9.7)
     g.k.batch.push(g.face, math.Mat4.from_rotation_translation(q, mid))
     g.k.mirror(g.glass, mid, q.mul_vec3(math.Vec3.new(1.5, 0.0, 0.0)), q.mul_vec3(math.Vec3.new(0.0, 1.25, 0.0)))
     g.k.aim(g.film, gfx.Camera { eye: g.lens.eye, target: g.game.at.sub(math.Vec3.new(0.0, 0.35, 0.0)), fov: 0.75 })
@@ -260,7 +273,14 @@ fn Game.cast(mut g: Game) {
 pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
     if !g.k.begin() { return }
     if g.level.follow(mut g.k) { g.restart() }
-    if g.level.ready { while g.k.tick() { g.step() } }
+    if g.level.ready {
+        // Behind the title they stand on their places already.
+        if g.rounds == 0 {
+            g.restart()
+            for p in g.k.players() { g.enter(p) }
+        }
+        while g.k.tick() { g.step() }
+    }
     for p in g.k.players() {
         g.k.turn_to(p)
         g.runners[p].hero.film(mut g.k, g.level.world)
