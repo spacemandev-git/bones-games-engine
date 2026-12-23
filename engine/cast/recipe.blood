@@ -498,7 +498,7 @@ pub fn Job.step_with(mut j: Job, own: |mut Job, mut Sculpt, Line| -> bool from {
     }
     let s = std.mem.replace(mut j.sculpt[j.level], Sculpt.new(1.0))
     if j.look == .Facet {
-        let (meshes, pieces) = s.facets(j.scale, j.level == 0)
+        let (meshes, pieces) = s.facets(j.scale, j.level == 0, j.whole)
         j.pieces.push(pieces)
         j.done.push(meshes)
     } else {
@@ -650,6 +650,8 @@ pub fn Job.finish(move j: Job) -> Cast fails { Bad } {
     let body = j.bones_below(.Cloak, 0.0)?
     for q in j.laid { body.push(Cone { give: .Gear, ..q }) }
     for l in loose { if l.at_belt() { body.push(Cone { a: l.base, b: l.base, p: l.path[0], q: l.path[1], r0: l.swing.thick, r1: l.swing.thick, give: .Gear }) } }
+    // A scabbard hangs on a joint of its own; hands keep clear of it all the same.
+    if j.has("sword") && !j.facet { for c in mut body { if c.a == heaviest(j.sword_on()) { c.give = .Gear } } }
     // Arms hang beside a skirt or wide trousers, not in them.
     if j.painted { for s in 0..2u64 {
         let skirt = j.hem_over()? < 2.0
@@ -692,6 +694,12 @@ fn Job.cloak_of(j: Job, l: Line) -> Cloak fails { Bad } {
     for q in j.lines { if q.part == "plates" { k.arm = std.f32.max(k.arm, 0.068) } else if is_gown(q.part) && q.part != "vest" { k.arm = std.f32.max(k.arm, q.num("ease", 0.012)? + 0.018) } }
     k
 }
+/// How far clothes and armour stand off the chest, for straps that lie on them.
+fn Job.worn_on_chest(j: Job) -> f32 fails { Bad } {
+    let ease: f32 = 0.004
+    for l in j.lines { if l.part == "cuirass" { ease = std.f32.max(ease, l.num("ease", 0.030)? + 0.014) } else if is_gown(l.part) && l.num("top", 1.478)? > 1.2 { ease = std.f32.max(ease, l.num("ease", if l.part == "coat" { 0.024 } else if l.part == "vest" { 0.020 } else { 0.012 })? + 0.001) } }
+    ease
+}
 fn is_gown(part: str) -> bool { part == "tunic" || part == "robe" || part == "coat" || part == "shirt" || part == "vest" || part == "panels" || part == "apron" }
 fn low_of(part: str) -> f32 { if part == "robe" { 0.10 } else if part == "coat" { 0.42 } else if part == "apron" { 0.50 } else { 0.72 } }
 /// The limbs under a cloth, as thick as what is worn on them: legs for a skirt, and trunk and arms too for a cloak.
@@ -726,7 +734,8 @@ fn Job.bones_below(j: Job, sort: Cloth, low: f32) -> Vec<Cone> fails { Bad } {
             if l.place("hip", ["hip", "back"])? == "back" { out.push(j.sheath(l)?) }
             continue
         }
-        let (top, hips) = (b.trunk(-1.45, 0.97, l.num("ease", 0.030)? + 0.030), heaviest(b.ring_bones(-1.45, 0.84)))
+        let hips = heaviest(j.sword_on())
+        let top = b.sword_at(l.num("ease", 0.030)?)
         out.push(Cone { a: hips, b: hips, p: top, q: top.add(SHEATH.normalize_or_zero().scale(0.80)), r0: 0.042, r1: 0.032 })
     } } }
     // The flat planes of a low-poly robe need more room at the ankle than its corners do.
@@ -895,6 +904,8 @@ fn Job.which(j: Job, part: str) -> u32 {
 }
 /// Whether what hangs at the belt lies on a skirt. It is held by the joints of the skirt then and has none of its own.
 fn Job.on_skirt(j: Job) -> bool { j.body.ring_rows > 0 && !j.facet && !j.painted }
+/// What a sword at the hip goes with: it lies on the skirt, or swings a little on a joint of its own.
+fn Job.sword_on(j: Job) -> Bones { if j.on_skirt() { j.body.ring_bones(-1.45, 0.84) } else { Bones.one(j.first("sword")) } }
 fn heaviest(q: Bones) -> u32 {
     let (on, most) = (q.j[0], q.w[0])
     for k in 1..4u64 { if q.w[k] > most {
@@ -985,6 +996,13 @@ fn Job.plan(mut j: Job, l: Line) fails { Bad } {
     } else if l.part == "robot" {
         for k in 0..2u32 { j.joints.push(anim.Joint { name: "antenna${k + 1}", parent: if k == 0 { "head" } else { "antenna1" }, at: antenna_at(b, k) }) }
         j.springs.push(("antenna1", 0.08, anim.SpringDesc { hertz: 4.5, damping: 0.10, gravity: 0.0, bend: 34.0 }))
+    } else if l.part == "pack" {
+        let (big, ease) = (l.num("size", 1.0)?, l.num("ease", 0.030)?)
+        j.joints.push(anim.Joint { name: "pack", parent: "chest", at: b.pack_at(big, ease) })
+        j.joints.push(anim.Joint { name: "pack_ring", parent: "pack", at: b.pack_ring_at(big, ease) })
+    } else if l.part == "sword" {
+        if j.on_skirt() { return }
+        j.joints.push(anim.Joint { name: "sword", parent: "hips", at: b.sword_at(l.num("ease", 0.030)?) })
     } else if l.part == "lantern" {
         let i: u64 = if l.word("hand", "l") == "r" { 1 } else { 0 }
         let at = lantern_at(b, i)
@@ -1053,15 +1071,16 @@ fn Job.build(mut j: Job, l: Line) fails { Bad } {
         j.sculpt[g].hands(b, LEATHER, c, 0.0022)
         let cuff = Garment { mat: LEATHER, color: c, trim: c.scale(0.5), ease: 0.016, trim_wide: 0.006 }
         let long = l.num("long", 0.09)?
+        let tight = j.has("plates")
         for i in 0..2u64 { j.sculpt[g].sheet(LEATHER, 26, 12, true, 0.004) { u, v =>
             let t = UPPER + LOWER + 0.004 - long * v
             let a = u * std.f32.TAU
-            let p = b.arm_at(i, t, a, 0.008 + 0.022 * v * v)
+            let p = b.arm_at(i, t, a, if tight { 0.007 } else { 0.008 + 0.022 * v * v })
             Pt { p, c: hem(cuff.color, cuff.trim, (1.0 - v) * long, 0.006).scale(0.8 + 0.4 * noise(p.scale(20.0))), b: b.arm_bones(i, t) }
         } }
     } else if p == "hair" { j.hair(l)? } else if p == "tunic" || p == "robe" || p == "coat" || p == "shirt" || p == "vest" {
         let c = j.col(l, "color", "main")?
-        let k = Garment { mat: cloth_of(l.word("of", if p == "vest" { "leather" } else if p == "coat" { "wool" } else { "linen" }))?, color: c, trim: j.col(l, "trim", "trim")?, ease: l.num("ease", if p == "coat" { 0.024 } else if p == "vest" { 0.020 } else { 0.012 })?, low: l.num("low", if p == "robe" { 0.10 } else if p == "coat" { 0.42 } else { 0.72 })?, flare: l.num("flare", 0.22)?, pleats: l.num("pleats", 14.0)?, depth: l.num("depth", 0.022)?, open: l.num("open", if p == "coat" { 0.28 } else { 0.0 })?, top: l.num("top", 1.478)?, trim_wide: l.num("hem", 0.018)?, tilt: l.num("tilt", 0.0)?, torn: l.num("torn", 0.0)? }
+        let k = Garment { mat: cloth_of(l.word("of", if p == "vest" { "leather" } else if p == "coat" { "wool" } else { "linen" }))?, color: c, trim: j.col(l, "trim", "trim")?, ease: l.num("ease", if p == "coat" { 0.024 } else if p == "vest" { 0.020 } else { 0.012 })?, low: l.num("low", if p == "robe" { 0.10 } else if p == "coat" { 0.42 } else { 0.72 })?, flare: l.num("flare", 0.22)?, pleats: l.num("pleats", 14.0)?, depth: l.num("depth", 0.022)?, open: l.num("open", if p == "coat" { 0.28 } else { 0.0 })?, top: l.num("top", 1.478)?, trim_wide: l.num("hem", 0.018)?, tilt: l.num("tilt", 0.0)?, torn: l.num("torn", 0.0)?, snug: j.has("plates") }
         if l.word("lining", "") != "" { k.lining = .Some(j.col(l, "lining", "main")?) }
         for q in j.lines { if q.part == "belt" {
             k.tie = 1.0
@@ -1086,18 +1105,18 @@ fn Job.build(mut j: Job, l: Line) fails { Bad } {
         j.sculpt[g].robe(b, k, long * (UPPER + LOWER), l.num("wide", 0.0)?)
     } else if p == "trousers" {
         let c = j.col(l, "color", "second")?
-        // Trousers that would end just above the boots go into them.
+        // Boots reach over trousers that would end in them or just above.
         let (low, boot) = (l.num("low", 0.45)?, 0.0f32)
         for q in j.lines { if q.part == "boots" {
             let top = q.num("top", 0.72)?
-            if low < top + 0.10 && low > top - 0.06 {
-                low = top - 0.06
+            if low < top + 0.10 {
+                low = std.f32.min(low, top - 0.06)
                 boot = b.knee_y() * top
             }
         } }
         let under: f32 = 0.0
         for q in j.lines { if is_gown(q.part) && q.num("low", low_of(q.part))? < 1.0 { under = std.f32.max(under, q.num("top", 1.478)?) } }
-        j.sculpt[g].trousers(b, Garment { under, mat: cloth_of(l.word("of", "linen"))?, color: c, trim: c, ease: l.num("ease", 0.012)? }, b.knee_y() * low, boot)
+        j.sculpt[g].trousers(b, Garment { under, mat: cloth_of(l.word("of", "linen"))?, color: c, trim: c, ease: l.num("ease", 0.012)?, snug: j.has("plates") }, b.knee_y() * low, boot)
     } else if p == "boots" {
         let c = j.col(l, "color", "leather")?
         j.sculpt[g].boots(b, Boot { color: c, top: l.num("top", 0.72)?, cuff: l.num("cuff", 0.0)?, trim: j.col(l, "trim", "trim")?, point: l.num("point", 0.0)?, mat: cloth_of(l.word("of", "leather"))? })
@@ -1124,7 +1143,7 @@ fn Job.build(mut j: Job, l: Line) fails { Bad } {
         let long = l.num("ends", if p == "scarf" { 0.30 } else { 0.0 })?
         if long > 0.0 { for i in 0..2u64 { j.sculpt[g].scarf_end(b, cloth_of(l.word("of", "wool"))?, j.col(l, "color", "cloak")?, scarf_end(b, i, long, j.padding()?), 0.075 * l.num("size", 1.0)?, j.chain("scarf", i.to_u32())) } }
     } else if p == "pack" {
-        j.sculpt[g].pack(b, j.col(l, "color", "leather")?, j.col(l, "roll", "second")?, j.col(l, "metal", "metal")?, l.num("size", 1.0)?, l.num("ease", 0.030)?)
+        j.sculpt[g].pack(b, j.col(l, "color", "leather")?, j.col(l, "roll", "second")?, j.col(l, "metal", "metal")?, l.num("size", 1.0)?, l.num("ease", 0.030)?, j.worn_on_chest()?, j.first("pack"))
     } else if p == "cuirass" || p == "pauldrons" || p == "plates" || p == "helmet" {
         let k = Plate { color: j.col(l, "color", "steel")?, trim: j.col(l, "trim", "metal")?, rust: l.num("rust", 0.0)?, ease: l.num("ease", if p == "cuirass" { 0.030 } else { 0.016 })?, mat: cloth_of(l.word("of", "steel"))? }
         if p == "cuirass" { j.sculpt[g].cuirass(b, k) } else if p == "pauldrons" { j.sculpt[g].pauldrons(b, k, l.num("layers", 4.0)?.to_u32(), l.num("size", 1.0)?) } else if p == "plates" { j.sculpt[g].limb_plates(b, k) } else { j.sculpt[g].helmet(b, k, j.col(l, "plume", "main")?, j.first("plume1")) }
@@ -1134,7 +1153,7 @@ fn Job.build(mut j: Job, l: Line) fails { Bad } {
     } else if p == "tail" { j.sculpt[g].tail(b, j.col(l, "color", "skin")?, j.col(l, "tip", "pale")?, l.num("size", 1.0)?, j.first("tail1")) } else if p == "ears" { j.sculpt[g].tall_ears(b, j.col(l, "color", "skin")?, j.col(l, "inside", "pale")?, j.col(l, "tip", "dark")?, l.num("size", 1.0)?, j.first("ear_l1")) } else if p == "horns" { j.sculpt[g].horns(b, j.col(l, "color", "horn")?, l.num("size", 1.0)?) } else if p == "lantern" {
         let shine = j.glow(j.col(l, "glow", "glow")?.scale(7.0))?
         j.sculpt[g].lantern(b, if l.word("hand", "l") == "r" { 1 } else { 0 }, j.col(l, "metal", "metal")?, j.first("lantern"), l.num("size", 1.0)?, shine)
-    } else if p == "sword" { j.sculpt[g].sword(b, j.col(l, "metal", "metal")?, j.col(l, "grip", "leather")?, j.col(l, "color", "leather")?, l.num("ease", 0.030)?) } else if p == "torso" {
+    } else if p == "sword" { j.sculpt[g].sword(b, j.col(l, "metal", "metal")?, j.col(l, "grip", "leather")?, j.col(l, "color", "leather")?, l.num("ease", 0.030)?, j.sword_on()) } else if p == "torso" {
         let (arms, legs) = (j.grown("arms")?, j.grown("legs")?)
         let coat: Option<Pelt> = .None
         for q in j.lines { if q.part == "fur" && q.word("on", "trunk") == "trunk" { coat = .Some(Pelt { from: q.num("from", 1.2)?, to: q.num("to", 1.46)?, c: j.col(q, "color", "skin")?.scale(0.75) }) } }

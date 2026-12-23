@@ -1,0 +1,79 @@
+/// What a character carries: a pack that follows the body a moment late, and things that swing on a hook.
+namespace cast
+
+/// How a load moves. `Lamp` hangs plumb from a hand, `Ring` swings on a pack, `Blade` a little at the hip, `Pack` bounces on the back.
+@derive(Copy, Eq) enum Sort { Lamp, Ring, Blade, Pack }
+/// One joint that lags behind the one it hangs on.
+@derive(Copy) struct Load {
+    joint: u64
+    parent: u64
+    sort: Sort
+    /// Where the joint was in the world and how fast it went.
+    at: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    v: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    /// Angles sideways and forwards and how far a lantern leans, or metres off its place, and their speed.
+    off: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    off_v: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    /// How far a lantern reaches below its joint, and half its width.
+    size: [f32; 2] = [0.0; 2]
+}
+/// What `c` carries. Weapons that can be drawn are moved by `Actor.carry` instead.
+fn loads(c: Cast) -> Vec<Load> {
+    let out: Vec<Load> = []
+    for q in [("lantern", Sort.Lamp), ("pack", Sort.Pack), ("pack_ring", Sort.Ring), ("sword", Sort.Blade)] {
+        let j = c.rig.find(q.0)
+        let drawn = false
+        for w in c.weapons { if w.name == q.0 { drawn = true } }
+        if j > 0 && !drawn { out.push(Load { joint: j.to_u64(), parent: c.rig.parent[j.to_u64()].to_u64(), sort: q.1, size: c.lamp }) }
+    }
+    out
+}
+fn Load.tick(mut l: Load, r: anim.Rig, mut pose: [anim.Xf], mut world: [anim.Xf], at: anim.Xf, dt: f32) {
+    let j = l.joint
+    // Its place on the body, before it lags.
+    let rest = world[l.parent].mul(r.rest[j])
+    let here = at.point(rest.p)
+    let v = if l.at.length_sq() == 0.0 || here.distance(l.at) > 0.5 { math.Vec3.ZERO } else { here.sub(l.at).scale(1.0 / dt) }
+    let push = anim.rot(at.q.conjugate(), v.sub(l.v))
+    l.at = here
+    l.v = v
+    if l.sort == .Pack {
+        // A spring of three swings a second: two or three frames late at a run, one or two centimetres.
+        let k = r.hip_height / 0.93
+        let w: f32 = 20.0
+        let hit = v3(push.x.clamp(-0.6, 0.6) * 0.35, push.y.clamp(-0.9, 0.9), push.z.clamp(-0.6, 0.6) * 0.35)
+        l.off_v = l.off_v.sub(hit).sub(l.off.scale(w * w * dt)).sub(l.off_v.scale(1.2 * w * dt))
+        l.off = l.off.add(l.off_v.scale(dt))
+        l.off = v3(l.off.x.clamp(-0.006 * k, 0.006 * k), l.off.y.clamp(-0.022 * k, 0.020 * k), l.off.z.clamp(-0.004 * k, 0.010 * k))
+        pose[j] = r.rest[j].mul(anim.Xf { p: l.off, q: anim.rx(l.off.y / k * 160.0) })
+        anim.refresh(r, pose, mut world, j)
+        return
+    }
+    let (w2, slow, gain, most) = match l.sort {
+        .Lamp => (42.0f32, 1.6f32, 3.2f32, 0.45f32)
+        .Ring => (95.0f32, 3.5f32, 2.0f32, 0.18f32)
+        _ => (60.0f32, 4.5f32, 0.9f32, 0.10f32)
+    }
+    l.off_v.x += (-l.off.x * w2 - l.off_v.x * slow) * dt - push.x.clamp(-0.6, 0.6) * gain
+    l.off_v.y += (-l.off.y * w2 - l.off_v.y * slow) * dt - push.z.clamp(-0.6, 0.6) * gain
+    // Beside the body there is only one way out.
+    let o = std.f32.copysign(1.0, r.world[j].p.x)
+    let (low, high): (f32, f32) = if l.sort == .Lamp { (-most, most) } else if o > 0.0 { (-0.01f32, most * 0.6) } else { (-most * 0.6, 0.01f32) }
+    l.off.x = (l.off.x + l.off_v.x * dt).clamp(low, high)
+    l.off.y = (l.off.y + l.off_v.y * dt).clamp(-most, most)
+    let q = math.Quat.from_rotation_z(l.off.x).mul(math.Quat.from_rotation_x(-l.off.y))
+    if l.sort == .Lamp {
+        // A hand lower than the lantern is long lays it down, away from the body.
+        ease(mut l.off.z, mut l.off_v.z, std.f32.acos(((world[j].p.y - l.size[1]) / std.f32.max(l.size[0], 0.01)).clamp(-0.1, 1.0)), 40.0, dt)
+        let free = 1.0 - anim.sat(l.off.z)
+        let out = world[j].p.sub(world[r.of(anim.HIPS).to_u64()].p)
+        q = math.Quat.from_axis_angle(v3(-out.z, 0.0, out.x).normalize_or_zero(), l.off.z).mul(math.Quat.from_rotation_z(l.off.x * free)).mul(math.Quat.from_rotation_x(-l.off.y * free))
+    }
+    let turn = anim.unit(world[l.parent].q.mul(r.world[l.parent].q.conjugate()))
+    let hang = match l.sort {
+        .Lamp => math.Quat.IDENTITY
+        .Ring => anim.mix_q(turn, upright(turn), 0.6)
+        _ => turn
+    }
+    anim.turn_to(r, mut pose, mut world, j, anim.unit(q.mul(hang).mul(r.world[j].q)))
+}
