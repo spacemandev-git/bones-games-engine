@@ -132,4 +132,7 @@ pub enum State { Connecting, Open, Closing, Closed { code, why } }
 - The server decides everything: clients send inputs and wishes, never results.
 - Saving never holds up a tick.
 - Each owner works on a branch `mmo-PART` and changes only the part's files. `gate` joins them in `mmo`; take `mmo` in often.
+- Load runs share the kernel's table of connections (`cat /proc/sys/net/netfilter/nf_conntrack_count`, 262,144 at most, TCP and UDP together, kept up to
+  two minutes after the end). Full, it drops packets of every program here, and connections fail that have nothing wrong. Look before and after a run,
+  use few sockets for many players where that will do, and close them.
 - Until a neighbour's part exists, work against a small stand-in in your tests with the agreed names.
