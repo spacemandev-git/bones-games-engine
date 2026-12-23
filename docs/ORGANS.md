@@ -11,11 +11,13 @@ tools/bones organ add github:owner/tide@v0.1.0 my_game --yes  # does what was sh
 tools/bones organ undo                                        # takes the last change back
 ```
 
+An organ is source code that becomes part of your game. Read it, and add only organs from authors you trust.
+
 Two come with the engine: [`weather`](../organs/weather/README.md) and [`fishing`](../organs/fishing/README.md). The game [`lakeside`](../games/lakeside/README.md) is made of both.
 
 ## Organ or graft?
 
-- An **organ** is for people who **make** games. It is built into the game, is as fast as the engine and may use all of it. You trust it like any package you build with.
+- An **organ** is for people who **make** games. It is built into the game, is as fast as the engine and may use all of it.
 - A **graft** is for people who **play** them. It is loaded into a finished game while it runs, also in the browser, may do only what the game offers, and runs in a closed box. Nobody independent has checked that box yet.
 
 Making a game, or something for other games? An organ. Changing a game that somebody else has finished? A graft. Both are written in Blood, so a good graft can become an organ.
@@ -115,9 +117,12 @@ By itself an organ cannot open files, use the network, read the clock or start p
 An organ that offers such things has to say so in its `package.blood` (`caps: [.Net]`), your game must allow it, and `add` asks you by name (`--allow "net"`). It then hands your game a function to
 call; the moments stay as they are.
 
+One way out needs no such word: any organ may offer a function that asks for `rhi.Host`, `rhi.Plat` or the like. If your game calls it, it gets files, saves and the network as your game has them.
+`add` reminds you of that, and says so when the source names such services. Read those functions before you call them.
+
 `add` also says what an organ's tests and its demo may do, because `tools/blood test` runs the ones with everything else and `bones organ demo` copies the other to `games/`: `--allow "tests-fs demo-net"`.
 It refuses a `package.blood` that it cannot read for certain, so write yours as `new` does: one `Package { … }`, plain texts, capabilities as a list of names. The struct of the organ stands in the namespace of
-the package. Folders that tools fill (`build`, `.blood`, `node_modules`) stay behind, and `add` says so. `--yes` does only what has been shown before.
+the package. Folders that tools fill (`build`, `.blood`, `node_modules`) stay behind, and so does what steers editors, agents and git: every file or folder that begins with a dot, `CLAUDE.md`, `AGENTS.md` and their like. `add` names them. `--yes` does only what has been shown before.
 
 `add` fetches files and reads them as text. It runs nothing of the organ, takes no links out of it, and writes down where it came from, with the commit, in `organs/NAME/origin.toml`.
 What you build and play is somebody else's code all the same: look at it, as at any package.
