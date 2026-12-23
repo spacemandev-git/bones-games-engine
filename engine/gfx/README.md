@@ -52,7 +52,7 @@ env.contact = 0.4    env.mirror = 1.0
 - **Contact shadows** (`Light.contact`, `Environment.contact` for the sun, in metres) walk through the depth of the last picture, 12 steps. **`Environment.mirror`** lets surfaces below a roughness of 0.45 mirror the last picture; where it holds nothing they show the sky or the GI volume as before.
 - **Groups**: `Light.groups` lights only things whose `geo.Material.groups` share a bit. Things have group 1 unless told otherwise.
 
-Off by default, and then every picture is the same to the bit. In scene files all of this is in the `light`, `sun`, `sky` and `mesh` blocks; `games/scene_view/assets/lamps.scene` has one of each, and `games/light_demo` shows them beside a reference.
+Off by default, and then every picture is the same to the bit and the shaders are the old ones: the parts for all this are left out until a frame first uses it (`rhi.more`). In one program that drew `render_demo` with both in turn, the opaque pass took 4.4 to 4.7 ms with the old shader, 4.3 with this one, and 5.1 with the parts in it but unused (1280x720, the best tenth of 370 frames each on a busy NVIDIA GPU). So the first such light builds every pipeline again: have one in the first frame, or call `rhi.more()` while loading. In scene files all of this is in the `light`, `sun`, `sky` and `mesh` blocks; `games/scene_view/assets/lamps.scene` has one of each, and `games/light_demo` shows them beside a reference.
 
 How far the light is from the truth, against 16384 small lamps in its place, mean difference in % by roughness (`games/light_demo/gpu_tests.blood`):
 
