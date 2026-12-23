@@ -83,7 +83,7 @@ The key belongs in your game: with it, nobody else can pose as your server.
 | `--stats FILE`, `--json` | `REALM_STATS`, `REALM_JSON=1` | numbers for machines, see below |
 
 The first start makes `realm-data/server.key` and prints its public part. **Keep a copy of that file:** with another key no game that is already out there gets in.
-Every 10 s the server writes a line about itself, on `SIGUSR1` one as JSON. `--stats` appends each second: `tick players late sent received | µs of each tick | µs summed: receive and open, World.tick, snapshots, seal and send | sums since the start`. Those are ten: packets lost, of these wrongly thought so, silences waited out and messages left out, by UDP and then by WebSocket; UDP packets the system did not take, packets beyond what one may send;
+Every 10 s the server writes a line about itself, on `SIGUSR1` one as JSON. `--stats` appends each second: `tick players late sent received | µs of each tick | µs summed: receive and open, World.tick, snapshots, seal and send | sums since the start`. Those are eleven: packets lost, of these wrongly thought so, silences waited out and messages left out, by UDP and then by WebSocket; UDP packets the system did not take, packets beyond what one may send, UDP packets the system took only when asked again. A last part has its reasons, `error number:times`;
 late are ticks that began more than 5 ms after their time. `SIGTERM` closes the door, lets everybody leave the world, saves, says goodbye and ends with 0.
 When it speaks of UDP packets that the system did not take, players see stutters: give the system larger buffers for sockets.
 While the disk refuses, or is a minute behind, nobody new is let in; the others play on.

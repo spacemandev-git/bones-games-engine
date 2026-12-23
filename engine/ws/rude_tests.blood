@@ -327,3 +327,36 @@ test "last words are heard behind much else, and only so much of it is read" {
         }
     }
 }
+fn Server.all_refused(mut s: Server) { for l in mut s.letters { l.code = std.os.EAGAIN } }
+test "a datagram the system has no room for goes a moment later, in its place, and not when it is old" {
+    provide { std.sys.Host, std.tasks.PoolTasks, std.os.Libc } {
+        let s = Server.open(ServerDesc { udp: true })?
+        let took: Vec<u8> = []
+        for k in 1..5u8 { assert s.udp_send(9, [k, k]) }
+        s.all_refused()
+        s.letters[1].code = 0
+        s.letters[3].code = std.os.EINVAL
+        // Room for one more.
+        s.second_try(1000) { _, data => if took.is_empty() {
+            took.push(data[0])
+            0
+        } else { 55 } }
+        assert took == [1u8] && s.stuck() && s.letters.len() == 1 && s.resent == 1 && s.unsent == 1
+        assert s.udp_send(9, [5u8])
+        s.all_refused()
+        s.second_try(1010) { _, _ => 55 }
+        assert s.letters.len() == 2 && s.unsent == 1
+        // The third has waited long enough now, the fifth not.
+        s.all_refused()
+        s.second_try(1045) { _, _ => 55 }
+        assert s.letters.len() == 1 && s.unsent == 2
+        s.all_refused()
+        s.second_try(1046) { _, data => {
+            took.push(data[0])
+            0
+        } }
+        assert took == [1u8, 5] && !s.stuck() && s.mail.is_empty() && s.resent == 2
+        assert s.refusals == [(std.os.EAGAIN, 3u64), (std.os.EINVAL, 1u64)]
+        s.stop()
+    }
+}
