@@ -1,0 +1,634 @@
+namespace mixer
+
+// Talking without a recorded voice: letters become speech sounds by a few spelling rules, and a throat of five
+// resonances (Klatt 1980) says them. It is babble with the rhythm, vowels and melody of the text, not clear speech.
+
+/// How the speaker feels. The names are those of `anim.Mood`.
+@derive(Copy, Eq) pub enum Feeling { Neutral, Happy, Sad, Angry, Tired, Scared }
+/// A voice. The defaults are an ordinary man.
+pub struct Talker {
+    pub name: str = "man"
+    /// Middle pitch in Hz: men 90 to 140, women 170 to 230, children 250 to 320.
+    pub pitch: f32 = 118.0
+    /// How far the melody swings, in semitones. 0 is a drone.
+    pub lilt: f32 = 4.0
+    /// Length of the throat against a man's: a child 0.75, a giant 1.4.
+    pub size: f32 = 1.0
+    /// 1 is easy talk, about 13 letters a second.
+    pub speed: f32 = 1.0
+    /// Each from 0 to 1: gravel, air (1 is a whisper), and how steel-like and stepped it is.
+    pub rough: f32 = 0.08
+    pub breath: f32 = 0.12
+    pub robot: f32 = 0.0
+    /// 0 says every letter .. 1 mumbles.
+    pub mumble: f32 = 0.0
+    /// Trembling of the pitch, in semitones.
+    pub shake: f32 = 0.0
+    pub feeling: Feeling = Feeling.Neutral
+    /// Another seed says the same words with other accents.
+    pub seed: u32 = 1
+}
+pub const TALKERS: [str; 12] = ["man", "woman", "child", "old", "giant", "robot", "gnome", "ghost", "witch", "monster", "mouse", "narrator"]
+/// A voice from `TALKERS`. Every seed is another person of that kind.
+pub fn Talker.preset(name: str, seed: u32) -> Option<Talker> {
+    let t = Talker { name: name.clone(), seed }
+    match name {
+        "man" => {}
+        "woman" => t = Talker { pitch: 205.0, size: 0.86, lilt: 4.5, breath: 0.16, rough: 0.04, ..t }
+        "child" => t = Talker { pitch: 290.0, size: 0.74, lilt: 5.5, speed: 1.05, breath: 0.14, rough: 0.04, ..t }
+        "old" => t = Talker { pitch: 132.0, size: 0.98, speed: 0.8, rough: 0.42, breath: 0.32, shake: 0.7, ..t }
+        "giant" => t = Talker { pitch: 62.0, size: 1.42, speed: 0.72, lilt: 3.0, rough: 0.3, ..t }
+        "robot" => t = Talker { pitch: 130.0, size: 0.96, lilt: 2.6, speed: 0.95, rough: 0.0, breath: 0.0, robot: 1.0, ..t }
+        "gnome" => t = Talker { pitch: 235.0, size: 0.70, speed: 1.3, lilt: 6.5, rough: 0.2, mumble: 0.25, ..t }
+        "ghost" => t = Talker { pitch: 165.0, size: 1.05, speed: 0.68, lilt: 3.0, breath: 0.8, shake: 1.1, mumble: 0.3, ..t }
+        "witch" => t = Talker { pitch: 225.0, size: 0.84, speed: 0.95, lilt: 7.5, rough: 0.5, breath: 0.2, shake: 0.35, ..t }
+        "monster" => t = Talker { pitch: 72.0, size: 1.25, speed: 0.85, lilt: 3.5, rough: 0.95, breath: 0.3, mumble: 0.35, ..t }
+        "mouse" => t = Talker { pitch: 430.0, size: 0.56, speed: 1.3, lilt: 5.0, breath: 0.1, rough: 0.0, ..t }
+        "narrator" => t = Talker { pitch: 98.0, size: 1.06, speed: 0.88, lilt: 3.6, breath: 0.2, rough: 0.12, ..t }
+        _ => return .None
+    }
+    let r = Rng.new(seed ^ 0x7a1cu32)
+    t.pitch *= std.f32.exp2(r.both() * 0.12)
+    t.size *= 1.0 + r.both() * 0.035
+    t.speed *= 1.0 + r.both() * 0.05
+    .Some(t)
+}
+/// One word: which bytes of the text it is, and when it is heard.
+@derive(Copy) pub struct Word { pub from: u64, pub to: u64, pub t: f32, pub end: f32 }
+/// One syllable; `stress` is 0..1.
+@derive(Copy) pub struct Beat { pub t: f32, pub end: f32, pub stress: f32 }
+/// How a mouth stands, each 0..1. They are the weights JAW, WIDE, ROUND and PRESS of `anim.Face`.
+@derive(Copy) pub struct Mouth { pub open: f32 = 0.0, pub wide: f32 = 0.0, pub round: f32 = 0.0, pub press: f32 = 0.0 }
+/// A spoken line: the sound, and when everything in it happens.
+pub struct Line { pub clip: Clip, pub words: Vec<Word> = [], pub beats: Vec<Beat> = [], mouths: Vec<(f32, Mouth)> = [], bytes: u64 = 0 }
+/// How many bytes of the text have begun to sound at `t`: show that much of it as a subtitle that writes itself.
+pub fn Line.shown(l: Line, t: f32) -> u64 {
+    let n: u64 = 0
+    for i in 0..l.words.len() { if l.words[i].t <= t { n = if i + 1 < l.words.len() { l.words[i + 1].from } else { l.bytes } } }
+    n
+}
+/// The word being said at `t`, if any.
+pub fn Line.word(l: Line, t: f32) -> Option<Word> {
+    for w in l.words { if t >= w.t && t < w.end { return .Some(w) } }
+    .None
+}
+/// The mouth at `t`, moving smoothly.
+pub fn Line.mouth(l: Line, t: f32) -> Mouth {
+    for i in 1..l.mouths.len() { if t < l.mouths[i].0 {
+        let ((t0, a), (t1, b)) = (l.mouths[i - 1], l.mouths[i])
+        let u = ((t - t0) / std.f32.max(t1 - t0, 0.001)).clamp(0.0, 1.0)
+        let k = u * u * (3.0 - 2.0 * u)
+        return Mouth { open: a.open + (b.open - a.open) * k, wide: a.wide + (b.wide - a.wide) * k, round: a.round + (b.round - a.round) * k, press: a.press + (b.press - a.press) * k }
+    } }
+    Mouth {}
+}
+
+// ---- From letters to sounds
+
+@derive(Copy, Eq) enum Manner { Vowel, Glide, Nasal, Hiss, Stop, Breath }
+/// A speech sound. Resonances after Klatt 1980 and Peterson and Barney 1952, rounded.
+@derive(Copy) struct Phone {
+    way: Manner
+    f: (f32, f32, f32)
+    /// Where the resonances go during the sound.
+    g: (f32, f32, f32)
+    /// Seconds at ordinary speed, loudness of the voice and of the hiss, the hiss's middle and how narrow it is.
+    len: f32
+    voice: f32 = 1.0
+    hiss: f32 = 0.0
+    hz: f32 = 4000.0
+    q: f32 = 1.0
+    mouth: Mouth = Mouth { open: 0.2, wide: 0.35, round: 0.0, press: 0.0 }
+}
+fn vowel(f: (f32, f32, f32), g: (f32, f32, f32), len: f32, open: f32, wide: f32, round: f32) -> Phone { Phone { way: .Vowel, f, g, len, mouth: Mouth { open, wide, round } } }
+fn still(f: (f32, f32, f32), len: f32, open: f32, wide: f32, round: f32) -> Phone { vowel(f, f, len, open, wide, round) }
+fn lax(f: (f32, f32, f32), len: f32, voice: f32, way: Manner, mouth: Mouth) -> Phone { Phone { way, f, g: f, len, voice, mouth } }
+fn hiss(f: (f32, f32, f32), len: f32, voice: f32, hiss: f32, hz: f32, q: f32) -> Phone { Phone { way: .Hiss, f, g: f, len, voice, hiss, hz, q } }
+fn stop(f: (f32, f32, f32), len: f32, voice: f32, hiss: f32, hz: f32, q: f32) -> Phone { Phone { way: .Stop, f, g: f, len, voice, hiss, hz, q } }
+/// The sounds have one letter each: a father, A cat, u cut, e bed, i see, I bit, o law, U too, V book, @ about, R bird,
+/// O go, E day, Y my, W now, J boy; N sing, T thin, D this, S she, Z vision, C church; the rest are themselves.
+fn phone(c: u8) -> Phone {
+    let lips = Mouth { press: 1.0 }
+    let teeth = Mouth { open: 0.12, wide: 0.2, press: 0.45 }
+    match c {
+        'a' => still((730.0, 1090.0, 2440.0), 0.13, 0.9, 0.2, 0.0)
+        'A' => still((680.0, 1700.0, 2410.0), 0.12, 0.8, 0.45, 0.0)
+        'u' => still((640.0, 1190.0, 2390.0), 0.10, 0.6, 0.2, 0.0)
+        'e' => still((530.0, 1840.0, 2480.0), 0.11, 0.5, 0.6, 0.0)
+        'i' => still((280.0, 2250.0, 3000.0), 0.12, 0.25, 0.95, 0.0)
+        'I' => still((390.0, 1990.0, 2550.0), 0.09, 0.32, 0.7, 0.0)
+        'o' => still((590.0, 880.0, 2540.0), 0.13, 0.7, 0.0, 0.55)
+        'U' => still((310.0, 900.0, 2240.0), 0.12, 0.22, 0.0, 1.0)
+        'V' => still((440.0, 1020.0, 2240.0), 0.09, 0.3, 0.0, 0.7)
+        'R' => still((490.0, 1350.0, 1690.0), 0.12, 0.35, 0.1, 0.45)
+        'O' => vowel((540.0, 980.0, 2300.0), (380.0, 850.0, 2250.0), 0.15, 0.55, 0.0, 0.85)
+        'E' => vowel((490.0, 1880.0, 2520.0), (330.0, 2200.0, 2750.0), 0.15, 0.45, 0.8, 0.0)
+        'Y' => vowel((710.0, 1180.0, 2460.0), (370.0, 2080.0, 2650.0), 0.17, 0.8, 0.5, 0.0)
+        'W' => vowel((710.0, 1280.0, 2450.0), (430.0, 950.0, 2300.0), 0.17, 0.8, 0.1, 0.35)
+        'J' => vowel((550.0, 900.0, 2400.0), (370.0, 2000.0, 2600.0), 0.18, 0.55, 0.3, 0.5)
+        'w' => lax((290.0, 640.0, 2150.0), 0.055, 0.55, .Glide, Mouth { open: 0.12, round: 1.0 })
+        'y' => lax((270.0, 2150.0, 3000.0), 0.05, 0.55, .Glide, Mouth { open: 0.15, wide: 0.85 })
+        'r' => lax((320.0, 1080.0, 1420.0), 0.06, 0.6, .Glide, Mouth { open: 0.2, round: 0.5 })
+        'l' => lax((330.0, 1080.0, 2820.0), 0.06, 0.6, .Glide, Mouth { open: 0.3, wide: 0.4 })
+        'm' => lax((260.0, 1200.0, 2130.0), 0.07, 0.5, .Nasal, lips)
+        'n' => lax((260.0, 1500.0, 2470.0), 0.06, 0.5, .Nasal, Mouth { open: 0.18, wide: 0.35 })
+        'N' => lax((260.0, 2000.0, 2700.0), 0.075, 0.45, .Nasal, Mouth { open: 0.25, wide: 0.3 })
+        'f' => Phone { mouth: teeth, ..hiss((340.0, 1100.0, 2080.0), 0.085, 0.0, 0.16, 7000.0, 0.5) }
+        'v' => Phone { mouth: teeth, ..hiss((240.0, 1100.0, 2080.0), 0.06, 0.4, 0.07, 6500.0, 0.5) }
+        'T' => hiss((320.0, 1290.0, 2540.0), 0.08, 0.0, 0.14, 6300.0, 0.6)
+        'D' => hiss((280.0, 1290.0, 2540.0), 0.05, 0.45, 0.05, 6000.0, 0.6)
+        's' => hiss((320.0, 1500.0, 2530.0), 0.09, 0.0, 0.34, 6800.0, 2.2)
+        'z' => hiss((250.0, 1500.0, 2530.0), 0.07, 0.35, 0.2, 6600.0, 2.2)
+        'S' => Phone { mouth: Mouth { open: 0.2, round: 0.6 }, ..hiss((310.0, 1840.0, 2750.0), 0.095, 0.0, 0.36, 3100.0, 1.6) }
+        'Z' => Phone { mouth: Mouth { open: 0.2, round: 0.6 }, ..hiss((260.0, 1840.0, 2750.0), 0.07, 0.35, 0.2, 3000.0, 1.6) }
+        'C' => stop((330.0, 1800.0, 2820.0), 0.115, 0.0, 0.4, 3200.0, 1.4)
+        'j' => stop((260.0, 1800.0, 2820.0), 0.09, 0.3, 0.28, 3000.0, 1.4)
+        'p' => Phone { mouth: lips, ..stop((350.0, 900.0, 2150.0), 0.085, 0.0, 0.2, 1100.0, 0.6) }
+        'b' => Phone { mouth: lips, ..stop((230.0, 900.0, 2150.0), 0.065, 0.3, 0.12, 900.0, 0.6) }
+        't' => stop((360.0, 1650.0, 2650.0), 0.08, 0.0, 0.32, 4600.0, 1.0)
+        'd' => stop((230.0, 1650.0, 2650.0), 0.06, 0.3, 0.18, 4200.0, 1.0)
+        'k' => stop((320.0, 1950.0, 2650.0), 0.085, 0.0, 0.32, 2100.0, 1.8)
+        'g' => stop((230.0, 1950.0, 2650.0), 0.065, 0.3, 0.18, 1900.0, 1.8)
+        'h' => Phone { way: .Breath, ..lax((500.0, 1500.0, 2500.0), 0.055, 0.0, .Breath, Mouth { open: 0.45, wide: 0.2 }) }
+        _ => still((500.0, 1500.0, 2500.0), 0.07, 0.35, 0.25, 0.0)
+    }
+}
+fn is_vowel(c: u8) -> bool { c == 'a' || c == 'e' || c == 'i' || c == 'o' || c == 'u' || c == 'y' }
+/// Common words that English spells against its own rules.
+const ODD: [(str, str); 40] = [
+    ("the", "D@"), ("a", "@"), ("i", "Y"), ("to", "tU"), ("too", "tU"), ("two", "tU"), ("do", "dU"), ("you", "yU"), ("your", "yor"), ("are", "ar"),
+    ("one", "wun"), ("of", "uv"), ("is", "Iz"), ("was", "wuz"), ("his", "hIz"), ("has", "hAz"), ("as", "Az"), ("have", "hAv"), ("what", "wut"), ("who", "hU"),
+    ("said", "sed"), ("some", "sum"), ("come", "kum"), ("done", "dun"), ("gone", "gon"), ("give", "gIv"), ("live", "lIv"), ("love", "luv"), ("there", "Der"), ("their", "Der"),
+    ("where", "wer"), ("were", "wR"), ("they", "DE"), ("we", "wi"), ("eight", "Et"), ("don't", "dOnt"), ("won't", "wOnt"), ("could", "kVd"), ("would", "wVd"), ("should", "SVd"),
+]
+/// Spelling that stands for one sound wherever it occurs. Longer pieces come first.
+const PIECES: [(str, str); 44] = [
+    ("tion", "S@n"), ("sion", "Z@n"), ("ough", "O"), ("augh", "o"), ("eigh", "E"), ("tch", "C"), ("igh", "Y"), ("eau", "O"), ("sch", "S"), ("dge", "j"), ("air", "er"),
+    ("sh", "S"), ("ch", "C"), ("th", "T"), ("ph", "f"), ("wh", "w"), ("ng", "N"), ("ck", "k"), ("qu", "kw"), ("ee", "i"), ("ea", "i"), ("oo", "U"), ("ou", "W"), ("ai", "E"), ("ay", "E"),
+    ("ei", "E"), ("oi", "J"), ("oy", "J"), ("au", "o"), ("aw", "o"), ("oa", "O"), ("ew", "U"), ("ue", "U"), ("ui", "U"), ("er", "R"), ("ir", "R"), ("ur", "R"), ("ar", "ar"), ("or", "or"), ("gh", ""), ("ie", "i"),
+    ("dg", "j"), ("mb", "m"), ("x", "ks"),
+]
+/// The sounds of one word in small Latin letters. The spelling rules are English; other languages come out as babble too.
+fn spell(w: str) -> str {
+    for (a, b) in ODD { if w == a { return b.clone() } }
+    let n = w.len()
+    let out: str = ""
+    let vowels: u64 = 0
+    for i in 0..n { if is_vowel(w.byte(i)) && (i > 0 || w.byte(i) != 'y') { vowels += 1 } }
+    let mute = n > 2 && w.byte(n - 1) == 'e' && vowels > 1
+    let i: u64 = 0
+    while i < n {
+        let c = w.byte(i)
+        let rest = w[i..n]
+        if i == 0 && (rest.starts_with("kn") || rest.starts_with("wr") || rest.starts_with("gn")) {
+            i += 1
+            continue
+        }
+        if i + 1 == n && c == 'e' && mute { break }
+        if i == 0 && rest.starts_with("gh") {
+            out.push("g")
+            i += 2
+            continue
+        }
+        if rest == "ow" || rest == "own" {
+            out.push(if rest == "ow" { "O" } else { "On" })
+            break
+        }
+        if rest.starts_with("ow") {
+            out.push("W")
+            i += 2
+            continue
+        }
+        // These words begin with the soft th.
+        if i == 0 && (w.starts_with("tha") || w.starts_with("the") || w == "this" || w == "those" || w == "though") && w != "thank" && w != "thanks" {
+            out.push("D")
+            i += 2
+            continue
+        }
+        let hit = false
+        for (a, b) in PIECES { if rest.starts_with(a) {
+            // A vowel after an r makes the vowel before it an ordinary one: "fire", "story", "carry".
+            if a.len() == 2 && a.byte(1) == 'r' && i + 2 < n && (is_vowel(w.byte(i + 2)) || w.byte(i + 2) == 'r') { continue }
+            out.push(b)
+            i += a.len()
+            hit = true
+            break
+        } }
+        if hit { continue }
+        let next: u8 = if i + 1 < n { w.byte(i + 1) } else { 0 }
+        if is_vowel(c) && !(c == 'y' && i == 0) {
+            let long = i + 1 == n || mute && i + 3 == n && !is_vowel(next) && next != 'x'
+            let short = i + 1 == n && c == 'a' && vowels > 1
+            out.push(if short { "@" } else if long { match c {
+                'a' => "E"
+                'e' => "i"
+                'i' => "Y"
+                'o' => "O"
+                'u' => "U"
+                _ => if vowels > 1 { "i" } else { "Y" }
+            } } else { match c {
+                'a' => "A"
+                'e' => "e"
+                'i' => "I"
+                'o' => "a"
+                'u' => "u"
+                _ => "I"
+            } })
+        } else if next == c {
+            // Double letters sound once.
+        } else if c == 'c' { out.push(if next == 'e' || next == 'i' || next == 'y' { "s" } else { "k" }) } else if c == 's' && i + 1 == n && n > 3 && !w[0..i].ends_with("u") && !w[0..i].ends_with("i") && !w[0..i].ends_with("s") && !w[0..i].ends_with("t") && !w[0..i].ends_with("k") && !w[0..i].ends_with("p") && !w[0..i].ends_with("f") { out.push("z") } else if c == 'g' && next == 'e' && i > 0 { out.push("j") } else if c >= 'a' && c <= 'z' { out.push(w[i..i + 1]) }
+        i += 1
+    }
+    if out.is_empty() { "@" } else { out }
+}
+const DIGITS: [str; 10] = ["zIrO", "wun", "tU", "Tri", "for", "fYv", "sIks", "sevn", "Et", "nYn"]
+/// Letters with accents, without them. 0 for what is no Latin letter.
+fn plain(c: u32) -> u8 {
+    if c < 128 { return c.to_u8() }
+    if c < 0xc0 || c > 0x17f || c == 0xd7 || c == 0xf7 { return 0 }
+    if c < 0x100 { return "aaaaaaaceeeeiiiidnooooo-ouuuuytsaaaaaaaceeeeiiiidnooooo-ouuuuyty".byte((c - 0xc0).to_u64()) }
+    "aaaaaaccccccccddddeeeeeeeeeegggggggghhhhiiiiiiiiiiiijjkkklllllllllln".byte(std.num.min((c - 0x100).to_u64(), 67))
+}
+/// What ends a phrase.
+@derive(Copy, Eq) enum End { None, Comma, Stop, Ask, Shout, Trail }
+struct Spoken { from: u64, to: u64, sounds: str, loud: bool = false, end: End = End.None }
+/// Cuts a text into words with their sounds and the marks after them.
+fn read_out(text: str) -> Vec<Spoken> {
+    let out: Vec<Spoken> = []
+    let word: str = ""
+    let sounds: str = ""
+    let (from, big, small) = (0u64, 0u64, 0u64)
+    let i: u64 = 0
+    while i <= text.len() {
+        let d = if i < text.len() { std.text.decode_char(text, i) } else { std.text.decode_char(" ", 0) }
+        let c: u32 = d.c
+        let p = plain(c)
+        let letter = p >= 'a' && p <= 'z' || p >= 'A' && p <= 'Z' || p == 39 && !word.is_empty()
+        // Scripts whose letters it cannot read still get a syllable each.
+        let sign = c >= 0x250 && c < 0x2000 || c >= 0x3041 && c < 0xfb00
+        let digit = c >= 48 && c <= 57
+        if (letter || sign || digit) && word.is_empty() && sounds.is_empty() { from = i }
+        if letter {
+            if c >= 65 && c <= 90 { big += 1 } else if p != 39 { small += 1 }
+            let low = if p >= 'A' && p <= 'Z' { p + 32 } else { p }
+            word.push("${std.text.from_utf8([low]) catch { std.Malformed { .. } => "" }}")
+        } else {
+            if !word.is_empty() {
+                sounds.push(spell(word))
+                word.clear()
+            }
+            if digit { sounds.push(DIGITS[(c - 48).to_u64()]) } else if sign {
+                let h = stir(c, 77)
+                let k = (h % 14).to_u64()
+                let v = ((h >> 8) % 7).to_u64()
+                sounds.push("kstnhmrgzdbpyw"[k..k + 1])
+                sounds.push("aiueoAO"[v..v + 1])
+            } else if !sounds.is_empty() {
+                out.push(Spoken { from, to: i, sounds: sounds.clone(), loud: big > 1 && small == 0 })
+                sounds.clear()
+                big = 0
+                small = 0
+            }
+            if !sounds.is_empty() {
+                i += d.len
+                continue
+            }
+            let e: End = if c == 0x2e || c == 0x3002 || c == 10 { .Stop } else if c == 0x3f || c == 0xff1f || c == 0x61f { .Ask } else if c == 0x21 || c == 0xff01 { .Shout } else if c == 0x2026 { .Trail } else if c == 0x2c || c == 0x3b || c == 0x3a || c == 0x3001 || c == 0xff0c || c == 0x2014 || c == 0x2013 || c == 0x28 || c == 0x29 { .Comma } else { .None }
+            let n = out.len()
+            if n > 0 && e != .None {
+                let was = out[n - 1].end
+                // "?!" asks, "..." trails off, and a mark never weakens the one before it.
+                out[n - 1].end = if e == .Stop && was == .Stop && c != 10 { .Trail } else if was == .None || was == .Comma || was == .Stop && (e == .Ask || e == .Shout) || was == .Shout && e == .Ask { e } else { was }
+            }
+        }
+        i += d.len
+    }
+    out
+}
+
+// ---- From sounds to a plan
+
+/// One sound of the plan.
+@derive(Copy) struct Said { p: Phone, code: u8, t: f32, end: f32, loud: f32 }
+struct Plan { said: Vec<Said> = [], tune: Vec<(f32, f32)> = [], words: Vec<Word> = [], beats: Vec<Beat> = [], mouths: Vec<(f32, Mouth)> = [], seconds: f32 = 0.0, top: f32 = 0.0 }
+fn toward3(a: (f32, f32, f32), b: (f32, f32, f32), k: f32) -> (f32, f32, f32) { (a.0 + (b.0 - a.0) * k, a.1 + (b.1 - a.1) * k, a.2 + (b.2 - a.2) * k) }
+fn voiced(c: u8) -> bool { phone(c).way == .Vowel }
+fn plan_line(k: Talker, words: [Spoken]) -> Plan {
+    let r = Rng.new(k.seed ^ 0x5a1du32)
+    let out = Plan { mouths: [(0.0, Mouth {})] }
+    let t: f32 = 0.03
+    let pace = 1.12 / k.speed.clamp(0.3, 4.0)
+    let first: u64 = 0
+    while first < words.len() {
+        // One phrase: up to the next mark, or a breath after a dozen words.
+        let last = first
+        while last + 1 < words.len() && words[last].end == .None && last - first < 12 { last += 1 }
+        let end = if words[last].end == .None { End.Comma } else { words[last].end }
+        let mood: End = {
+            // The melody follows the mark that ends the sentence, not the comma on the way.
+            let j = last
+            while j + 1 < words.len() && (words[j].end == .None || words[j].end == .Comma) { j += 1 }
+            words[j].end
+        }
+        let total: u64 = 0
+        for i in first..last + 1 { for j in 0..words[i].sounds.len() { if voiced(words[i].sounds.byte(j)) { total += 1 } } }
+        let shout: f32 = if mood == .Shout { 1.0 } else { 0.0 }
+        let lilt = k.lilt * (1.0 + 0.35 * shout)
+        let speed = pace * (if mood == .Trail { 1.25f32 } else if mood == .Shout { 0.95f32 } else { 1.0f32 })
+        let nth: u64 = 0
+        for i in first..last + 1 {
+            let w = words[i].sounds
+            let syllables: u64 = 0
+            for j in 0..w.len() { if voiced(w.byte(j)) { syllables += 1 } }
+            let start = t
+            let v: u64 = 0
+            // Little words of one short vowel carry no accent.
+            let heavy = syllables > 1 || w.len() > 2 || words[i].loud || first == last
+            for j in 0..w.len() {
+                let code = w.byte(j)
+                let p = phone(code)
+                let accent: f32 = if p.way == .Vowel && v == 0 && heavy { 1.0 } else { 0.0 }
+                let loud = (0.8 + 0.2 * accent) * (1.0 + 0.45 * shout) * (if words[i].loud { 1.35f32 } else { 1.0f32 }) * (if mood == .Trail { 0.75f32 } else { 1.0f32 })
+                let len = p.len * speed * (1.0 + 0.1 * r.both())
+                // Consonants in a cluster are brief.
+                if p.way != .Vowel && j > 0 && !voiced(w.byte(j - 1)) { len *= 0.8 }
+                if p.way == .Vowel {
+                    let u = if total > 1 { nth.to_f32() / (total - 1).to_f32() } else { 1.0 }
+                    let closing = nth + 1 == total
+                    len *= if accent > 0.0 { 1.12f32 } else { 0.72f32 }
+                    if words[i].loud { len *= 1.2 }
+                    if closing { len *= if end == .Comma { 1.3f32 } else if mood == .Ask { 2.0f32 } else { 1.6f32 } }
+                    // Vowels without an accent drift to the middle of the mouth; mumbled ones all do.
+                    let lazy = std.f32.max(if accent > 0.0 { 0.0f32 } else if closing { 0.12f32 } else { 0.35f32 }, k.mumble * 0.55)
+                    p.f = toward3(p.f, (500.0, 1500.0, 2500.0), lazy)
+                    p.g = toward3(p.g, (500.0, 1500.0, 2500.0), lazy)
+                    p.mouth.open *= 1.0 - 0.6 * lazy
+                    // The melody: it sinks along the phrase, accents stand out, and the end tells what kind it is.
+                    let base = lilt * (0.45 - 0.75 * u) + shout * lilt * 0.35
+                    let high = base + accent * lilt * r.range(0.45, 0.95) + (if words[i].loud { lilt * 0.6 } else { 0.0 })
+                    let (a, b) = (high, high - 0.25 * lilt)
+                    if mood == .Ask && end != .Comma {
+                        // Everything stays a little lower until the end climbs.
+                        a -= 0.35 * lilt
+                        b -= 0.35 * lilt
+                        if closing {
+                            a = std.f32.min(a, 0.1 * lilt)
+                            b = a + std.f32.max(2.0 * lilt, 7.5)
+                        } else if nth + 2 == total { b = a - 0.2 * lilt }
+                    } else if closing {
+                        b = if end == .Comma { a + 0.3 * lilt } else if end == .Trail { a - 0.4 * lilt } else { std.f32.min(a, 0.4 * lilt) - 1.15 * lilt }
+                    }
+                    out.tune.push((t + len * 0.12, a))
+                    out.tune.push((t + len * (if !closing { 0.8f32 } else if mood == .Ask { 0.7f32 } else { 0.92f32 }), b))
+                    out.beats.push(Beat { t, end: t + len, stress: (0.35 + 0.5 * accent + 0.3 * shout).clamp(0.0, 1.0) })
+                    v += 1
+                    nth += 1
+                } else {
+                    len *= 1.0 - 0.3 * k.mumble
+                    p.hiss *= 1.0 - 0.7 * k.mumble
+                }
+                out.said.push(Said { p, code, t, end: t + len, loud })
+                let m = p.mouth
+                m.open = (m.open * (0.75 + 0.35 * accent + 0.25 * shout)).clamp(0.0, 1.0)
+                out.mouths.push((t + len * 0.35, m))
+                out.top = std.f32.max(out.top, loud)
+                t += len
+            }
+            out.words.push(Word { from: words[i].from, to: words[i].to, t: start, end: t })
+        }
+        out.mouths.push((t + 0.06, Mouth {}))
+        let gap: f32 = match end {
+            .Comma | .None => 0.17
+            .Trail => 0.6
+            _ => 0.4
+        }
+        if last + 1 < words.len() {
+            if words[last].end == .None { gap = 0.1 }
+            t += gap * (0.5 + 0.5 * pace) * (1.0 + 0.15 * r.both())
+            out.mouths.push((t - 0.03, Mouth {}))
+        }
+        first = last + 1
+    }
+    out.seconds = t + 0.12
+    out
+}
+
+// ---- The throat
+
+/// Two one-pole filters in a row: follows a step without a corner.
+@derive(Copy) struct Ease { a: f32 = 0.0, b: f32 = 0.0 }
+@inline fn Ease.to(mut e: Ease, x: f32, k: f32) -> f32 {
+    e.a += (x - e.a) * k
+    e.b += (e.a - e.b) * k
+    e.b
+}
+/// Says a line. The clip is mono; play it on the `SPEECH` bus and the music makes room for it. Takes about 5 ms per second
+/// of speech.
+pub fn Talker.say(k: Talker, text: str) -> Line {
+    let who = k.felt()
+    let words = read_out(text)
+    let plan = plan_line(who, words)
+    let clip = Clip.mono(k.name, if words.len() == 0 { Vec.filled(480, 0.0f32) } else { who.voice(plan) })
+    clip.origin = Origin { kind: "babble", source: text.clone() }
+    if words.len() > 0 {
+        clip.fade(0.004, 0.03)
+        // One loudness for every voice; whoever shouts is louder, whoever is sad quieter.
+        let top: f32 = -180.0
+        for b in k_blocks(clip) { top = std.f32.max(top, lufs_of(b)) }
+        let want = -17.0 + to_db(plan.top) * 0.8 + (match k.feeling {
+            .Angry => 2.0f32
+            .Sad | .Tired => -3.0f32
+            _ => 0.0f32
+        })
+        // Growls are spiky: their peaks are rounded off rather than the whole voice held down.
+        clip.scale(std.f32.min(db(want - top), 2.0 / std.f32.max(clip.peak(), 1.0e-6)) / 0.89)
+        for x in mut clip.l { x = soft(x) * 0.89 }
+    }
+    Line { clip, words: plan.words, beats: plan.beats, mouths: plan.mouths, bytes: text.len() }
+}
+/// The voice as its feeling bends it.
+fn Talker.felt(k: Talker) -> Talker {
+    let t = Talker { name: k.name.clone(), ..k }
+    match k.feeling {
+        .Neutral => t
+        .Happy => Talker { pitch: t.pitch * 1.16, lilt: t.lilt * 1.4, speed: t.speed * 1.07, size: t.size * 0.965, ..t }
+        .Sad => Talker { pitch: t.pitch * 0.9, lilt: t.lilt * 0.5, speed: t.speed * 0.78, breath: std.f32.min(t.breath + 0.18, 1.0), size: t.size * 1.02, ..t }
+        .Angry => Talker { pitch: t.pitch * 1.1, lilt: t.lilt * 1.2, speed: t.speed * 1.06, rough: std.f32.min(t.rough + 0.3, 1.0), breath: t.breath * 0.4, ..t }
+        .Tired => Talker { pitch: t.pitch * 0.92, lilt: t.lilt * 0.6, speed: t.speed * 0.72, breath: std.f32.min(t.breath + 0.12, 1.0), mumble: std.f32.min(t.mumble + 0.35, 1.0), ..t }
+        .Scared => Talker { pitch: t.pitch * 1.28, lilt: t.lilt * 1.1, speed: t.speed * 1.18, breath: std.f32.min(t.breath + 0.2, 1.0), shake: t.shake + 0.8, ..t }
+    }
+}
+@overflow(wrap) fn Talker.voice(k: Talker, plan: Plan) -> Vec<f32> {
+    let n = (plan.seconds * SR).to_u64()
+    let x: Vec<f32> = Vec.filled(n, 0.0f32)
+    let r = Rng.new(k.seed ^ 0x0b0eu32)
+    let throat = 1.0 / k.size.clamp(0.3, 3.0)
+    let teeth = throat.sqrt()
+    let breath = k.breath.clamp(0.0, 1.0)
+    let rough = k.rough.clamp(0.0, 1.0)
+    let steel = k.robot.clamp(0.0, 1.0)
+    // Pressed voices close early in each cycle and are bright; airy ones hardly close and are dull.
+    let open = 0.55 + 0.3 * breath
+    let tilt = lp_coef((5200.0 - 3600.0 * breath) * teeth)
+    let (f1, f2, f3) = (Ease { a: 500.0, b: 500.0 }, Ease { a: 1500.0, b: 1500.0 }, Ease { a: 2500.0, b: 2500.0 })
+    let (voice, air, hiss, width) = (Ease {}, Ease {}, Ease {}, Ease { a: 1.0, b: 1.0 })
+    let (tone, hiss_hz, hiss_q) = (Ease {}, 4000.0f32, 1.0f32)
+    let tract = [Svf {}, Svf {}, Svf {}, Svf {}, Svf {}]
+    // Five resonances alone fall off too fast above the third; real throats have more of them.
+    let bright = Biquad.new(.HighShelf, 1900.0 * teeth, 0.6, 13.0 - 5.0 * breath)
+    let (slit, floor) = (Svf {}, Svf.new(70.0 * throat, 0.7))
+    let (phase, low, wobble, cycle) = (0.0f32, 0.0f32, 1.0f32, 0u32)
+    let (beat, wander) = (Drift.new(k.seed ^ 3u32), Drift.new(k.seed ^ 4u32))
+    let (at, note) = (0u64, 0u64)
+    let (tremble, held) = (0.0f32, 0.0f32)
+    let comb: Vec<f32> = Vec.filled(384, 0.0f32)
+    let i: u64 = 0
+    while i < n {
+        let end = std.num.min(i + 32, n)
+        let t = i.to_f32() / SR
+        // The throat starts to move before the sound does.
+        while at + 1 < plan.said.len() && plan.said[at + 1].t <= t + 0.018 { at += 1 }
+        let s = plan.said[at]
+        let p = s.p
+        let u = ((t - s.t) / (s.end - s.t)).clamp(0.0, 1.0)
+        let here = t + 0.018 >= s.t && t < s.end
+        let f = toward3(p.f, p.g, ((u - 0.25) * 1.6).clamp(0.0, 1.0))
+        let (v, a, h, w) = (p.voice, 0.0f32, p.hiss, 1.0f32)
+        match p.way {
+            .Stop => {
+                // Shut for the first part, then a burst and, without voice, a puff of air.
+                let shut = if s.code == 'C' || s.code == 'j' { 0.4f32 } else { 0.62f32 }
+                if u < shut {
+                    h = 0.0
+                    v *= 0.5
+                } else {
+                    let since = (t - s.t) - (s.end - s.t) * shut
+                    if s.code != 'C' && s.code != 'j' { h *= std.f32.exp(-since / 0.009) }
+                    a = if p.voice == 0.0 { 0.5f32 } else { 0.0f32 }
+                }
+            }
+            .Breath => {
+                // An h is the next vowel, whispered.
+                a = 0.6
+                if at + 1 < plan.said.len() { f = plan.said[at + 1].p.f }
+            }
+            .Nasal => w = 2.6
+            _ => {}
+        }
+        if !here {
+            v = 0.0
+            a = 0.0
+            h = 0.0
+        }
+        a = std.f32.max(a, v * breath * 1.3)
+        v *= 1.0 - breath * breath * 0.96
+        // Squared, as `even_out` takes half of it away again.
+        let loud = s.loud * s.loud
+        // The control loop runs 1500 times a second: 6 ms, 9 ms and 14 ms.
+        let (fast, mid, slow) = (0.105f32, 0.072f32, 0.047f32)
+        let (c1, c2, c3) = (f1.to(f.0, mid), f2.to(f.1, mid), f3.to(f.2, mid))
+        let (va, aa, ha) = (voice.b, air.b, hiss.b)
+        let (vb, ab, hb) = (voice.to(v * loud, fast), air.to(a * loud, fast), hiss.to(h * loud, if p.way == .Stop { 0.35 } else { 0.1 }))
+        let wide = width.to(w, mid)
+        if h > 0.0 {
+            hiss_hz = p.hz
+            hiss_q = p.q
+        }
+        for (j, hz, bw) in [(0u64, c1, 65.0f32), (1u64, c2, 85.0f32), (2u64, c3, 130.0f32), (3u64, 3450.0f32, 180.0f32), (4u64, 4600.0f32, 220.0f32)] {
+            let c = std.f32.min(hz * throat, 16000.0)
+            tract[j].tune(c, c / (bw * (1.0 + 0.8 * breath) * throat.sqrt() * (if j == 0 { 1.0f32 } else { wide })))
+        }
+        slit.tune(hiss_hz * teeth, hiss_q)
+        // Pitch: the melody, a slow natural waver, a tremble.
+        let ahead = t + 0.022
+        while note + 1 < plan.tune.len() && plan.tune[note + 1].0 <= ahead { note += 1 }
+        let want = if plan.tune.is_empty() { 0.0 } else {
+            let (t0, a0) = plan.tune[note]
+            if note + 1 < plan.tune.len() && ahead > t0 {
+                let (t1, a1) = plan.tune[note + 1]
+                a0 + (a1 - a0) * ((ahead - t0) / std.f32.max(t1 - t0, 0.001)).clamp(0.0, 1.0)
+            } else { a0 }
+        }
+        if steel > 0.0 {
+            // One of a machine's few notes for each syllable, but a question still climbs.
+            if (want - held).abs() > 1.4 { held = (want * 0.5).round() * 2.0 }
+            want += (held - want) * steel
+        }
+        let st = tone.to(want, slow + (0.4 - slow) * steel)
+        tremble = wrap1(tremble + 5.6 * 32.0 / SR)
+        st += (beat.step(32.0 * 7.0 / SR) * 0.22 + k.shake * fast_sin(tremble)) * (1.0 - steel)
+        let hz = (k.pitch * std.f32.exp2(st / 12.0)).clamp(25.0, 1600.0)
+        let grit = wander.step(32.0 * 45.0 / SR) * rough * 0.35
+        let span = 1.0 / (end - i).to_f32()
+        for j in i..end {
+            let m = (j - i).to_f32() * span
+            // Flow through the vocal folds after Klatt and Klatt 1990; its slope is what we hear. It ends in a jump.
+            let d = hz * wobble_rate(cycle, rough, k.seed) / SR
+            phase += d
+            if phase >= 1.0 {
+                phase -= 1.0
+                cycle += 1
+                // Gravel: every other pulse is weaker, and none is like the last.
+                wobble = (1.0 - rough * (0.15 + 0.45 * (cycle % 2).to_f32()) + rough * 0.3 * r.both()) * (1.0 + 0.03 * r.both())
+            }
+            let y: f32 = 0.0
+            if phase < open {
+                let q = phase / open
+                y = (2.0 * q - 3.0 * q * q) * wobble
+            }
+            let edge = wrap1(phase - open + 1.0)
+            y += blep(edge, d) * -0.5 * wobble
+            low += (y - low) * tilt
+            let noise = r.both()
+            // Air passes while the folds are open.
+            let puff = noise * (if phase < open { 1.0f32 } else { 0.35f32 })
+            let e = low * (va + (vb - va) * m) * (1.0 + grit) + puff * (aa + (ab - aa) * m) * 0.16
+            e = bright.run(e)
+            for q in 0..5u64 {
+                tract[q].run(e)
+                e = tract[q].low
+            }
+            slit.run(noise)
+            e += slit.band * (ha + (hb - ha) * m) * 0.8
+            floor.run(e)
+            e = floor.high
+            if steel > 0.0 {
+                // A tin box around the voice: a short echo of itself, and a hum that chops it.
+                let c = comb[j % 384]
+                let y2 = e + c * 0.55 * steel
+                comb[j % 384] = y2
+                e = y2 * (1.0 - 0.3 * steel * (0.5 + 0.5 * fast_sin(j.to_f32() * 62.5 / SR)))
+            }
+            x[j] = e
+        }
+        i = end
+    }
+    even_out(mut x)
+    x
+}
+/// Halves the differences in level, in decibels: open vowels are naturally far louder than closed ones and hisses, but
+/// a voice in a game has to be understood over music.
+fn even_out(mut x: Vec<f32>) {
+    let hop: u64 = 480
+    let n = x.len() / hop + 2
+    let raw: Vec<f32> = Vec.filled(n, 0.0f32)
+    for i in 0..x.len() { raw[i / hop] += x[i] * x[i] }
+    let gain: Vec<f32> = Vec.filled(n, 0.0f32)
+    let top: f32 = 1.0e-9
+    for i in 0..n { gain[i] = (raw[i] * 2.0 + raw[if i > 0 { i - 1 } else { 0 }] + raw[std.num.min(i + 1, n - 1)]) * 0.25 }
+    for g in gain { top = std.f32.max(top, g) }
+    // Never more than 14 dB, or breaths and gaps would hiss.
+    for g in mut gain { g = std.f32.min(std.f32.exp2(-0.25 * std.f32.log2(std.f32.max(g / top, 1.0e-9))), 5.0) }
+    for i in 0..x.len() {
+        let u = (i % hop).to_f32() / hop.to_f32() - 0.5
+        let k = i / hop
+        let (a, b, m) = if u < 0.0 { (gain[if k > 0 { k - 1 } else { 0 }], gain[k], u + 1.0) } else { (gain[k], gain[k + 1], u) }
+        x[i] *= a + (b - a) * m
+    }
+}
+/// Each cycle has its own small error in length.
+@overflow(wrap) @inline fn wobble_rate(cycle: u32, rough: f32, seed: u32) -> f32 {
+    let h = (cycle * 0x9e3779b1u32) ^ seed
+    let u = ((h * 0x85ebca6bu32) >> 8).to_f32() * 5.9604645e-8 - 0.5
+    1.0 + u * (0.006 + 0.07 * rough)
+}
