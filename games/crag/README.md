@@ -22,8 +22,8 @@ Roll aside when the tail goes up: it follows you for 0.6 s and falls at 0.96 s. 
   detailed, then other hair, other clothes, another face. Only the words of the recipe differ.
 
 ## What it costs
-1.26 MB compressed for the browser, no asset files. The game at 1920x1080 on an M4 Max, `BONES_TIMES=1`, other programs running: 2.2 ms of
-GPU time at least, 4.0 ms in the middle.
+1.35 MB compressed for the browser, no asset files. The game at 1920x1080 on an M4 Max, `BONES_TIMES=1`, other programs running: 2.0 ms of
+GPU time at least, 2.5 ms in the middle.
 
 `BOT=1` plays by itself and wins after 21 s with one heart left; who does nothing loses after 17 s. Ticks are fixed, so both repeat exactly.
 Limits: the armoured beast, the feathered one and the spirit are simple figures of this folder. The beast does not go round stones.
