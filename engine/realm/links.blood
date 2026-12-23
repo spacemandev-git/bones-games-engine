@@ -26,8 +26,8 @@ pub struct Links {
     porter: net.Porter
     key: RealmKey
     me: u8
-    /// Where zones may call from.
-    doors: Vec<u64> = []
+    /// `ws.Server.foreign`, when we last looked.
+    foreign: u64 = 0
     knocks: Vec<Knock> = []
     callers: Vec<Caller> = []
     dialled: Vec<Dialled> = []
@@ -49,10 +49,13 @@ pub fn Links.open(z: Zones) -> Links needs { std.sys.Net, std.sys.Poll, std.sys.
     let .Some(place) = link_of(at) else { fail std.sys.IoError { kind: .Invalid, path: "link=$at" } }
     // Only this machine can reach a zone whose link is 127.0.0.1.
     let home = place.0 == ws.LOOPBACK
-    let server = ws.Server.open(ws.ServerDesc { port: place.1, lan: !home, udp: false, connections: 512, per_address: 512, greeting: KNOCKS, greet_ms: PROVE_MS, bye_ms: 500, max_waiting: 40 * MAX_RECORD })?
+    let doors: Vec<u64> = []
+    for o in z.chart.zones { if o.id > z.me { if link_of(o.link) is .Some(p) { doors.push(p.0) } } }
+    // Nobody calls the zone with the highest number; an empty list would let everybody in, and 0 is no address.
+    if doors.is_empty() { doors.push(0) }
+    let server = ws.Server.open(ws.ServerDesc { allow: doors, port: place.1, lan: !home, udp: false, connections: 512, per_address: 512, greeting: KNOCKS, greet_ms: PROVE_MS, bye_ms: 500, max_waiting: 40 * MAX_RECORD })?
     let secret = z.key.links
     let l = Links { server, porter: net.Porter.new(net.PorterDesc { game: LINK_GAME, version: ROAD_VERSION.to_u32(), half_open: 64, limits: ROAD }, secret, dice()?), key: z.key, me: z.me }
-    for o in z.chart.zones { if o.id > z.me { if link_of(o.link) is .Some(p) { l.doors.push(p.0) } } }
     for o in z.chart.zones { if o.id < z.me {
         l.dialled.push(Dialled { zone: o.id, url: "ws://${o.link}", socket: ws.Client.dial("ws://127.0.0.1:0"), session: net.Session.dial(net.ServerKey.of(secret), LINK_GAME, 0, [], [0u8; 32], 0) })
     } }
@@ -78,6 +81,11 @@ pub fn Links.pump(mut l: Links, mut z: Zones, now: u64) needs { std.sys.Net, std
             _ => ()
         }
     }
+    if l.server.foreign > l.foreign {
+        l.strangers += l.server.foreign - l.foreign
+        l.foreign = l.server.foreign
+        l.tell_of(mut z, now, "somebody called from an address that is no zone's in the map")
+    }
     // Who does not say who they are has no business here.
     let dead: Vec<u64> = []
     for k in l.knocks { if now > k.since + PROVE_MS { dead.push(k.id) } }
@@ -92,14 +100,8 @@ pub fn Links.pump(mut l: Links, mut z: Zones, now: u64) needs { std.sys.Net, std
     }
     for i in 0..l.dialled.len() { l.call(mut z, now, i)? }
 }
-/// Somebody has connected. Zones call from the addresses in the map; nobody else gets as far as a handshake.
+/// Somebody has connected, from an address in the map: `ws.Server` hangs up on all others.
 fn Links.knock(mut l: Links, mut z: Zones, now: u64, id: u64) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
-    if !l.doors.contains(l.server.address_of(id)) {
-        l.strangers += 1
-        l.server.close(id, 4002, "not one of us")
-        l.tell_of(mut z, now, "somebody connected from an address that is no zone's in the map")
-        return
-    }
     if l.knocks.len() >= KNOCKS {
         let old = l.knocks[0].id
         l.strangers += 1

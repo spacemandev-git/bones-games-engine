@@ -185,7 +185,7 @@ desk 1                        # the zone where everybody logs in
 zone 1 west -200 -200   0 200 play=udp://127.0.0.1:24700 link=127.0.0.1:24800
 zone 2 east    0 -200 200 200 play=udp://127.0.0.1:24701 link=127.0.0.1:24801
 ```
-`play` is where players connect. `link` is where the other zones do, in numbers; a zone also has to call *from* the address in its `link`, all others are turned away. Keep these ports behind a firewall. For pages of `https://` add `web=wss://...`. All zones need the same map; after a change, start them all again.
+`play` is where players connect. `link` is where the other zones do, in numbers; a zone also has to call *from* the address in its `link`, all others are turned away. Keep these ports behind a firewall. The machines' clocks must agree to a second or two. For pages of `https://` add `web=wss://...`. All zones need the same map; after a change, start them all again.
 
 The server is a `Land`, much like a `World`, and `main` one call; run it with `--map zones.map --zone west --data FOLDER`:
 ```blood
