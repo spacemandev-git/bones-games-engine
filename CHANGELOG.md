@@ -9,7 +9,7 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 ## [Unreleased]
 
 ### Added
-- Even motion on every screen. `App.dt` and `App.time` follow the beat of the screen instead of the noise of the clock, so a 60 Hz screen gets exactly one tick a picture, and `app.Ticks` draws hero, camera, models, cloth and effects between the last two ticks on screens of other speeds, at most one tick later than before. The `stage`, and so the starter, does it by itself. In a loop of your own, take `ticks.due(app)` in place of adding up `app.dt`, then `ticks.mix`, `batch.between` and `fx.look_back` ([how](skills/bones/references/frame.md#the-order)). Headless runs, films, replays and playtests stay as they are.
+- Even motion on every screen. `App.dt` and `App.time` follow the beat of the screen instead of the noise of the clock, so a 60 Hz screen gets exactly one tick a picture, and `app.Ticks` draws hero, camera, models, cloth and effects between the last two ticks on screens of other speeds, at most one tick later than before. The `stage` and the `kit`, and so all starters, do it by themselves. In a loop of your own, take `ticks.due(app)` in place of adding up `app.dt`, then `ticks.mix`, `batch.between` and `fx.look_back` ([how](skills/bones/references/frame.md#the-order)). Headless runs, films, replays and playtests stay as they are.
 - Plants for close 4K pictures, off by default: `ForestDesc.picture`, `TurfDesc.floor`, `GrassDesc.fine`, `bark_pictures` and `fallen_leaf`.
 - `terrain.ViewDesc.fine`: snow drifts, glitter and cracked rock close to the lens. Off by default.
 - `water.WaterDesc.shore_detail` draws a beach down to bubbles and wet ripples, `fine_drops` in `fluid` drops that fill the picture. Off by default.
