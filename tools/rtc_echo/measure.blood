@@ -1,0 +1,77 @@
+namespace rtc_echo
+
+/// Two ends in one process, without a road in between.
+struct Pair { a: rtc.Peer, b: rtc.Peer }
+fn seed(n: u64, side: u8) -> [u8; 32] {
+    let s: [u8; 32] = [side; 32]
+    for k in 0..8u64 { s[k] = (n >> k * 8 & 255).to_u8() }
+    s
+}
+fn Pair.new(x: rtc.Identity, y: rtc.Identity, n: u64, now: u64) -> Pair {
+    let p = Pair { a: rtc.Peer.new(x, true, seed(n, 1)), b: rtc.Peer.new(y, false, seed(n, 2)) }
+    p.a.place(.Own, 0x0a000001, 1000)
+    p.b.place(.Own, 0x0a000002, 1000)
+    let _ = p.a.meet(now, p.b.card())
+    let _ = p.b.meet(now, p.a.card())
+    p
+}
+/// Everything that is on its way arrives. Returns how many packets that were.
+fn Pair.swap(mut p: Pair, now: u64) -> u64 {
+    let (x, y): (Vec<rtc.Packet>, Vec<rtc.Packet>) = ([], [])
+    p.a.flush(now, mut x)
+    p.b.flush(now, mut y)
+    for q in x { let _ = p.b.receive(now, 0x0a000001, 1000, q.data) }
+    for q in y { let _ = p.a.receive(now, 0x0a000002, 1000, q.data) }
+    x.len() + y.len()
+}
+fn us(from: u64) -> f64 needs { std.sys.Clock } { (std.sys.Clock.now() - from).to_f64() / 1000.0 }
+/// One line per number, all on one core.
+fn measure(peers: u64) needs { std.sys.Clock, std.sys.Stdio } {
+    let (x, y) = (rtc.Identity.new([1u8; 32]), rtc.Identity.new([2u8; 32]))
+    let all: Vec<Pair> = []
+    let now: u64 = 1000
+    let t = std.sys.Clock.now()
+    for n in 0..peers { all.push(Pair.new(x, y, n, now)) }
+    let steps: u64 = 0
+    while steps < 200 {
+        now += 10
+        steps += 1
+        let missing = false
+        for p in mut all {
+            let _ = p.swap(now)
+            if !(p.a.state is .Open && p.b.state is .Open) { missing = true }
+        }
+        if !missing { break }
+    }
+    say("$peers pairs met: ${us(t) / peers.to_f64() / 2.0} us of one core for each end")
+    for size in [32u64, 1000, 16384] {
+        let data: Vec<u8> = Vec.from_fn(size) { i => (i & 255).to_u8() }
+        let (n, got, packets) = (20000u64, 0u64, 0u64)
+        let s = std.sys.Clock.now()
+        for i in 0..n {
+            let _ = all[0].a.send(data)
+            if i % 4 == 3 {
+                now += 1
+                packets += all[0].swap(now) + all[0].swap(now)
+                got += std.mem.take(mut all[0].b.mail).len()
+            }
+        }
+        for _ in 0..200u32 {
+            now += 1
+            packets += all[0].swap(now)
+            got += std.mem.take(mut all[0].b.mail).len()
+        }
+        say("$size bytes: ${us(s) / n.to_f64()} us for both ends, $got of $n arrived in $packets packets")
+    }
+    // One second of a server that ticks 60 times.
+    for _ in 0..200u32 {
+        now += 100
+        for p in mut all { let _ = p.swap(now) }
+    }
+    let (s, packets) = (std.sys.Clock.now(), 0u64)
+    for _ in 0..600u32 {
+        now += 17
+        for p in mut all { packets += p.swap(now) }
+    }
+    say("idle: ${us(s) / 600.0 / peers.to_f64() / 2.0} us a tick for each end, ${packets.to_f64() / 10.2 / peers.to_f64() / 2.0} packets a second")
+}
