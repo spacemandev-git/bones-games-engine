@@ -5,7 +5,7 @@ import { connect as dial } from 'node:net'
 import { randomBytes } from 'node:crypto'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { existsSync, mkdirSync, mkdtempSync, openSync, closeSync, readFileSync, writeFileSync, rmSync, readdirSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, openSync, closeSync, readFileSync, statSync, writeFileSync, rmSync, readdirSync } from 'node:fs'
 import { ROOT, Refusal, sleep, alive, killGroup, hasAgent } from './core.mjs'
 import { chunks } from './script.mjs'
 
@@ -54,23 +54,38 @@ export const Runs = {
   stop(s, r) { discard(r); rmSync(this.file(s, r.id), { force: true }) }
 }
 
+/// How long a start may stand still before it counts as hung. One shader can take macOS minutes on a busy machine.
+const STALL = 600000
+/// How far a native game has come: pipelines compiled, whether it has drawn a frame, and ms since the last of either.
+export function progress(r) { try { const f = r.sock + '.start', [n, d] = readFileSync(f, 'utf8').split(' ').map(Number); return { n, drawn: d === 1, age: Date.now() - statSync(f).mtimeMs } } catch { return { n: 0, drawn: false, age: Date.now() - r.started } } }
+/// True while a game that has not drawn yet may still be compiling.
+export const starting = r => { const s = progress(r); return !r.web && !s.drawn && s.age < STALL }
+const waitingFor = r => `${r.game}: ${Math.round((Date.now() - r.started) / 1000)} s, waiting for ${r.web ? 'the browser to load it' : `the system to compile its shaders (${progress(r).n} pipelines ready); later starts are faster`}`
+/// Shows such a line: to an MCP client or a terminal through `ctx`, else as plain text.
+export const teller = ctx => t => { ctx.progress?.(t); if (!process.stderr.isTTY) process.stderr.write(t + '\n') }
+
 /// Speaks to one game. Requests may be sent without waiting; replies come back in order.
 export class Link {
-  /// The wait is long because macOS now and then holds up a game for 30 s while it compiles shaders.
-  static async open(r, { timeout = 90000, dead } = {}) {
+  /// Waits as long as the game lives and its start makes progress; `say` hears every 10 s what it waits for. Gives up on a
+  /// browser after `timeout`, and on a game that has drawn frames for 10 s without opening its link.
+  static async open(r, { timeout = 90000, dead, say = teller({}) } = {}) {
     if (!r.linked) throw new Refusal(`${r.game} has no link, so it can only be started, filmed and stopped`, 'add engine/agent to it (docs/AGENTS_GUIDE.md, "Make it observable"): Dep "agent", Agent.open() in init, agent.begin after app.begin')
-    for (const t0 = Date.now(); ;) {
+    for (let t0 = Date.now(), told = t0; ;) {
       if (dead?.() || !alive(r.pid)) throw new Refusal(`${r.game} stopped before it could be reached`, `read its log:\n${reason(r)}`)
       const s = await new Promise(ok => { if (!existsSync(r.sock)) return ok(null); const c = dial(r.sock); c.once('connect', () => ok(c)); c.once('error', () => ok(null)) })
-      if (s) { const l = new Link(r, s); s.write(r.token + '\n'); return l }
-      if (Date.now() - t0 > timeout) throw new Refusal(`${r.game} did not open its link within ${timeout / 1000} s`, `check that it calls Agent.open and agent.begin. Log:\n${readLog(r)}`)
+      if (s) { const l = new Link(r, s, say); s.write(r.token + '\n'); return l }
+      const now = Date.now(), at = progress(r)
+      if (at.drawn && at.age > 10000) throw new Refusal(`${r.game} draws frames but did not open its link`, `check that it calls Agent.open and agent.begin. Log:\n${readLog(r)}`)
+      if (r.web ? now - t0 > timeout : !at.drawn && !starting(r)) throw new Refusal(`${r.game} did not open its link: nothing has happened for ${Math.round((r.web ? now - t0 : at.age) / 1000)} s`, `it compiled ${at.n} shader pipelines and drew no frame. Log:\n${readLog(r)}`)
+      if (now - told > 10000) { told = now; say(waitingFor(r)) }
       await sleep(4)
     }
   }
-  constructor(r, s) {
+  constructor(r, s, say) {
+    this.ticker = setInterval(() => { if (this.wait.size && starting(r)) say(waitingFor(r)) }, 10000).unref()
     this.r = r; this.s = s; this.n = 0; this.wait = new Map(); this.closed = false; let buf = []
     s.on('data', d => { let i, from = 0; while ((i = d.indexOf(10, from)) >= 0) { buf.push(d.subarray(from, i)); const line = Buffer.concat(buf).toString('utf8'); buf = []; from = i + 1; this.take(line) } if (from < d.length) buf.push(d.subarray(from)) })
-    s.on('error', () => {}); s.on('close', () => { this.closed = true; for (const w of this.wait.values()) w.no(this.gone()); this.wait.clear() })
+    s.on('error', () => {}); s.on('close', () => { this.closed = true; clearInterval(this.ticker); for (const w of this.wait.values()) w.no(this.gone()); this.wait.clear() })
   }
   gone() { const e = new Refusal(`${this.r.game} stopped while it was being used`, `read its log:\n${reason(this.r)}`); e.gone = true; return e }
   take(line) { let m; try { m = JSON.parse(line) } catch { return } const w = this.wait.get(m.id); if (!w) return; this.wait.delete(m.id); clearTimeout(w.timer); m.ok ? w.ok(m) : w.no(new Refusal(m.error)) }
@@ -79,8 +94,9 @@ export class Link {
     if (/[\r\n]/.test(request)) return Promise.reject(new Refusal('a request may not contain line breaks'))
     const id = ++this.n
     return new Promise((ok, no) => {
-      const timer = setTimeout(() => { this.wait.delete(id); no(new Refusal(`${this.r.game} did not answer "${request.slice(0, 40)}" within ${timeout / 1000} s`, 'it may hang in a loop or be busy for another command; look at the log, then: bones stop')) }, timeout)
-      this.wait.set(id, { ok, no, timer }); this.s.write(`${id} ${request}\n`)
+      // A game may open its link first and compile afterwards: then the clock starts when it has drawn.
+      const w = { ok, no }, late = () => { if (starting(this.r)) { w.timer = setTimeout(late, 5000); return } this.wait.delete(id); no(new Refusal(`${this.r.game} did not answer "${request.slice(0, 40)}" within ${timeout / 1000} s`, 'it may hang in a loop or be busy for another command; look at the log, then: bones stop')) }
+      w.timer = setTimeout(late, timeout); this.wait.set(id, w); this.s.write(`${id} ${request}\n`)
     })
   }
   /// Plays events for `frames` ticks and returns the last state. draw: none, last or all.
