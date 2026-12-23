@@ -16,8 +16,9 @@ fn Gen.function(mut g: Gen, i: u64) fails { Refused } {
         let (n, t) = (g.p.funcs[i].params[k].name.clone(), g.p.funcs[i].params[k].ty.clone())
         if t.starts_with("ptr<") || t.starts_with("texture") || t.starts_with("sampler") { fail refuse(line, "`$t` cannot be handed to a function here") }
         let ty = g.real(t, line)?
-        params.push("${g.named(ty, line)?} w_$n")
-        known.push(Known { name: n.clone(), ty, code: "w_$n" })
+        let own = if g.p.funcs[i].stage == "compute" && g.p.funcs[i].params[k].builtin == "global_invocation_id" { "p_id" } else { "w_$n" }
+        params.push("${g.named(ty, line)?} $own")
+        known.push(Known { name: n.clone(), ty, code: own })
     }
     g.scopes = [known]
     let body = g.block(g.p.funcs[i].body)?
@@ -29,10 +30,50 @@ fn Gen.function(mut g: Gen, i: u64) fails { Refused } {
 fn Gen.block(mut g: Gen, i: u32) -> str fails { Refused } {
     g.scopes.push([])
     let o = "{"
-    for k in g.p.nodes[i.to_u64()].kids.clone() { o.push(" ${g.statement(k)?}") }
+    let run = ""
+    for k in g.p.nodes[i.to_u64()].kids.clone() {
+        if g.painted(k)? is .Some((name, code)) {
+            run.push(" $name")
+            o.push(" $code")
+            continue
+        }
+        if !run.is_empty() { g.runs.push(std.mem.take(mut run)) }
+        o.push(" ${g.statement(k)?}")
+    }
+    if !run.is_empty() { g.runs.push(run) }
     g.leave()
     o.push(" }")
     o
+}
+/// The statement `textureStore(…)` as an assignment to the target, and the name of the texture. A compute shader becomes a picture only when each of its
+/// invocations writes the texel with its own number, so any other place is refused.
+fn Gen.painted(mut g: Gen, i: u32) -> Option<(str, str)> fails { Refused } {
+    if g.kind(i) != .Do { return .None }
+    let c = g.kid(i, 0)
+    if g.kind(c) != .Call || g.p.nodes[c.to_u64()].text != "textureStore" { return .None }
+    let line = g.line(i)
+    let kids = g.p.nodes[c.to_u64()].kids.clone()
+    if kids.len() < 3 { fail refuse(line, "`textureStore` lacks a value") }
+    let t = g.handle(kids[0], line)?
+    let (name, ty) = (g.p.globals[t].name.clone(), g.p.globals[t].ty.clone())
+    if !ty.starts_with("texture_storage_") { fail refuse(line, "`$name` is no storage texture") }
+    let layered = ty.starts_with("texture_storage_2d_array")
+    let solid = ty.starts_with("texture_storage_3d")
+    if kids.len() != if layered { 4 } else { 3 } { fail refuse(line, "`textureStore` lacks a value") }
+    if !g.own_number(kids[1], if solid { "" } else { "xy" }) || (layered && !g.own_number(kids[2], "z")) { fail refuse(line, "WebGL2 has no compute shaders: only those are translated in which each invocation writes the texel of its own number") }
+    let v = g.val(kids[kids.len() - 1])?
+    let code = g.firm(v, painted_type(ty), line)?
+    if !g.paints.contains(name) { g.paints.push(name.clone()) }
+    .Some((name, "p_$name = $code; p_done = true;"))
+}
+fn painted_type(ty: str) -> str { if ty.contains("uint,") { "vec4u" } else if ty.contains("sint,") { "vec4i" } else { "vec4f" } }
+/// Whether this is `id`, or its part `part`, where `id` is `global_invocation_id`, also when turned into other whole numbers.
+fn Gen.own_number(g: Gen, i: u32, part: str) -> bool {
+    let n = g.p.nodes[i.to_u64()]
+    if n.kind == .Call && n.kids.len() == 1 && (n.text == "vec2i" || n.text == "vec2u" || n.text == "vec3i" || n.text == "vec3u" || n.text == "i32" || n.text == "u32") { return g.own_number(n.kids[0], part) }
+    if n.kind == .Member && n.text == part { return g.own_number(n.kids[0], "") }
+    if n.kind != .Name || part != "" { return false }
+    if g.look_up(n.text) is .Some(k) { k.code == "p_id" } else { false }
 }
 fn Gen.leave(mut g: Gen) { g.scopes.truncate(g.scopes.len() - 1) }
 fn Gen.keep(mut g: Gen, move k: Known) { g.scopes[g.scopes.len() - 1].push(k) }
@@ -52,7 +93,11 @@ fn Gen.statement_of(mut g: Gen, i: u32, line: u32) -> str fails { Refused } {
     match g.kind(i) {
         .Block => g.block(i)?
         .If => {
-            let o = "if (${g.test(kids[0])?}) ${g.block(kids[1])?}"
+            let when = g.test(kids[0])?
+            // What can never run needs no textures.
+            if when == "false" { return if kids.len() > 2 { g.statement(kids[2])? } else { "" } }
+            if when == "true" { return g.block(kids[1])? }
+            let o = "if ($when) ${g.block(kids[1])?}"
             if kids.len() > 2 { o.push(" else ${g.statement(kids[2])?}") }
             o
         }
@@ -111,8 +156,15 @@ fn Gen.declare(mut g: Gen, i: u32) -> str fails { Refused } {
     if kids.is_empty() {
         let t = g.named(want, line)?
         let zero = g.zero(want, line)?
-        g.keep(Known { name: name.clone(), ty: want, code: "w_$name" })
+        g.keep(Known { name: name.clone(), ty: want, code: "w_$name", loose: true })
         return "$t w_$name = $zero"
+    }
+    if g.kind(kids[0]) == .Unary && g.p.nodes[kids[0].to_u64()].text == "&" {
+        let to = g.kid(kids[0], 0)
+        if g.kind(i) != .Let || !g.still(to) { fail refuse(line, "pointers are translated only to uniforms and storage buffers, with places that do not change") }
+        let v = g.some(to)?
+        g.keep(Known { name, ty: v.ty.clone(), code: v.code.clone(), at: copy_place(v.at) })
+        return ""
     }
     let v = g.val(kids[0])?
     if fixed && ty.is_empty() && v.num.is_some() {
@@ -123,8 +175,20 @@ fn Gen.declare(mut g: Gen, i: u32) -> str fails { Refused } {
     if want.is_empty() { fail refuse(line, "`$name` is made from a function that gives nothing") }
     let code = g.firm(v, want, line)?
     let t = g.named(want, line)?
-    g.keep(Known { name: name.clone(), ty: want, code: "w_$name" })
+    g.keep(Known { name: name.clone(), ty: want, code: "w_$name", loose: g.kind(i) == .Var })
     "$t w_$name = $code${if fixed { ";" } else { "" }}"
+}
+/// Whether this place in a uniform or a storage buffer stays the same: its numbers are fixed.
+fn Gen.still(g: Gen, i: u32) -> bool {
+    let n = g.p.nodes[i.to_u64()]
+    if n.kind == .Member { return g.still(n.kids[0]) }
+    if n.kind == .Index {
+        let k = g.p.nodes[n.kids[1].to_u64()]
+        let fixed = k.kind == .Num || (k.kind == .Name && if g.look_up(k.text) is .Some(x) { !x.loose } else { false })
+        return fixed && g.still(n.kids[0])
+    }
+    if n.kind != .Name || g.look_up(n.text) is .Some(_) { return false }
+    if g.global(n.text) is .Some(v) { g.p.globals[v].space == "uniform" || g.p.globals[v].space == "storage" } else { false }
 }
 fn Gen.simple(mut g: Gen, i: u32) -> str fails { Refused } {
     let line = g.line(i)
@@ -193,6 +257,24 @@ fn Gen.given(mut g: Gen, f: Field, vertex: bool, mut ins: str) -> str fails { Re
     ins.push("${if f.flat || whole { "flat " } else if f.centroid { "centroid " } else { "" }}in ${plain_name(ty)} v_${f.location};\n")
     "v_${f.location}"
 }
+fn Gen.maps(mut g: Gen) -> str {
+    let maps = ""
+    for p in g.pairs {
+        // A texture read by texel shares the place of the same texture read through a sampler: it asks the sampler nothing.
+        let other: Option<str> = .None
+        if p.1.is_empty() { for q in g.pairs { if q.0 == p.0 && !q.1.is_empty() { if g.global(q.1) is .Some(s) { if g.p.globals[s].ty != "sampler_comparison" { other = .Some(q.1.clone()) } } } } }
+        if other is .Some(o) {
+            maps.push("#define t_${p.0}_ t_${p.0}_$o\n")
+            continue
+        }
+        let .Some(t) = g.global(p.0) else { continue }
+        let (group, binding, ty) = (g.p.globals[t].group, g.p.globals[t].binding, g.p.globals[t].ty.clone())
+        let (sampler, compares) = if p.1.is_empty() { ("- -", false) } else if g.global(p.1) is .Some(s) { ("${g.p.globals[s].group} ${g.p.globals[s].binding}", g.p.globals[s].ty == "sampler_comparison") } else { ("- -", false) }
+        maps.push("uniform highp ${sampler_name(ty, compares)} t_${p.0}_${p.1};\n")
+        g.lines.push("texture $group $binding $sampler t_${p.0}_${p.1}")
+    }
+    maps
+}
 fn copy_field(f: Field) -> Field { Field { name: f.name.clone(), ty: f.ty.clone(), builtin: f.builtin.clone(), location: f.location, flat: f.flat, centroid: f.centroid, invariant: f.invariant, line: f.line } }
 /// A parameter or a result taken apart: the fields of its struct, or itself.
 fn Gen.apart(g: Gen, f: Field) -> Vec<Field> {
@@ -203,7 +285,8 @@ fn Gen.program(mut g: Gen, entry: str) -> Translated fails { Refused } {
     let .Some(i) = g.func(entry) else { fail refuse(1, "there is no `$entry`") }
     let line = g.p.funcs[i].line
     let stage = g.p.funcs[i].stage.clone()
-    if stage != "vertex" && stage != "fragment" { fail refuse(line, "`$entry` is a compute shader: WebGL2 has none") }
+    if stage == "" { fail refuse(line, "`$entry` is no entry point") }
+    if stage == "compute" { return g.picture(i, entry, line)? }
     let vertex = stage == "vertex"
     g.function(i)?
     let (ins, outs, main): (str, str, str) = ("", "", "void main() {")
@@ -235,20 +318,24 @@ fn Gen.program(mut g: Gen, entry: str) -> Translated fails { Refused } {
         }
     }
     main.push(" }\n")
-    let maps = ""
-    for p in g.pairs {
-        // A texture read by texel shares the place of the same texture read through a sampler: it asks the sampler nothing.
-        let other: Option<str> = .None
-        if p.1.is_empty() { for q in g.pairs { if q.0 == p.0 && !q.1.is_empty() { if g.global(q.1) is .Some(s) { if g.p.globals[s].ty != "sampler_comparison" { other = .Some(q.1.clone()) } } } } }
-        if other is .Some(o) {
-            maps.push("#define t_${p.0}_ t_${p.0}_$o\n")
-            continue
-        }
-        let .Some(t) = g.global(p.0) else { continue }
-        let (group, binding, ty) = (g.p.globals[t].group, g.p.globals[t].binding, g.p.globals[t].ty.clone())
-        let (sampler, compares) = if p.1.is_empty() { ("- -", false) } else if g.global(p.1) is .Some(s) { ("${g.p.globals[s].group} ${g.p.globals[s].binding}", g.p.globals[s].ty == "sampler_comparison") } else { ("- -", false) }
-        maps.push("uniform highp ${sampler_name(ty, compares)} t_${p.0}_${p.1};\n")
-        g.lines.push("texture $group $binding $sampler t_${p.0}_${p.1}")
-    }
+    let maps = g.maps()
     Translated { glsl: "$HEAD${g.types}${g.binds_text}$maps$ins$outs$READ\n${g.defs}${g.funcs}$main", binds: std.mem.take(mut g.lines) }
+}
+/// A compute shader that paints storage textures, as a fragment shader: one draw for each layer.
+fn Gen.picture(mut g: Gen, i: u64, entry: str, line: u32) -> Translated fails { Refused } {
+    if g.p.funcs[i].params.len() != 1 || g.p.funcs[i].params[0].builtin != "global_invocation_id" { fail refuse(line, "`$entry` is a compute shader that needs more than its `global_invocation_id`: WebGL2 has none") }
+    g.function(i)?
+    if g.paints.is_empty() { fail refuse(line, "`$entry` is a compute shader that writes no texture: WebGL2 has none") }
+    for r in g.runs { if r != g.runs[0] { fail refuse(line, "`$entry` writes several textures, but not always all of them together") } }
+    let (outs, main): (str, str) = ("uniform highp uint u_z;\nbool p_done = false;\n", "void main() { f_$entry(uvec3(uvec2(gl_FragCoord.xy), u_z)); if (!p_done) discard; }\n")
+    for k in 0..g.paints.len() {
+        let name = g.paints[k].clone()
+        let .Some(t) = g.global(name) else { continue }
+        outs.push("layout(location = $k) out ${plain_name(painted_type(g.p.globals[t].ty))} p_$name;\n")
+        g.lines.push("paint ${g.p.globals[t].group} ${g.p.globals[t].binding} $k")
+    }
+    let w = g.p.funcs[i].work.clone()
+    g.lines.push("work ${w[0]} ${w[1]} ${w[2]}")
+    let maps = g.maps()
+    Translated { glsl: "$HEAD${g.types}${g.binds_text}$maps$outs$READ\n${g.defs}${g.funcs}$main", binds: std.mem.take(mut g.lines) }
 }

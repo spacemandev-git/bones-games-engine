@@ -9,6 +9,8 @@ pub struct Translated {
     /// `data GROUP BINDING NAME`, a read-only storage buffer as a texture of 2048 texels a row, rgba32ui;
     /// `texture GROUP BINDING GROUP BINDING NAME`, a texture with the sampler it is read with, or `- -` when read by texel;
     /// `input LOCATION f|i`, a vertex attribute called `a_LOCATION`; `first`, the uniform `u_first` with the number of the first instance.
+    /// Of a compute shader: `paint GROUP BINDING N`, a storage texture that is the target N, `size GROUP BINDING NAME`, a uniform with its size,
+    /// and `work X Y Z`, the size of a workgroup. `u_z` is the layer that is painted.
     pub binds: Vec<str>
 }
 
@@ -16,7 +18,8 @@ pub struct Translated {
 struct Val { code: str, ty: str, num: Option<f64> = Option.None, at: Option<Place> = Option.None }
 /// Word `base + add` of the data texture `buf`.
 struct Place { buf: str, base: str, add: u32 }
-struct Known { name: str, ty: str, code: str, num: Option<f64> = Option.None }
+/// `at`: a pointer to a place in a storage buffer. `loose`: it may change, so no pointer may be made with it.
+struct Known { name: str, ty: str, code: str, num: Option<f64> = Option.None, at: Option<Place> = Option.None, loose: bool = false }
 struct Gen {
     p: Program
     scopes: Vec<Vec<Known>> = []
@@ -31,6 +34,9 @@ struct Gen {
     /// Textures with the samplers they are read with.
     pairs: Vec<(str, str)> = []
     lines: Vec<str> = []
+    /// Storage textures that a compute shader paints, and the runs of `textureStore` that stand together.
+    paints: Vec<str> = []
+    runs: Vec<str> = []
     /// How deep types, values and calls are inside each other: a type that holds itself has no end.
     deep: u32 = 0
     /// Structs already laid out, with alignment and size: 40 of them that hold the one before twice are 2^40 otherwise.
@@ -166,6 +172,10 @@ fn Gen.constant(mut g: Gen, name: str, line: u32) -> Option<Known> fails { Refus
     let v = g.val(init)?
     g.deep -= 1
     let k = Known { name: name.clone(), ty: v.ty.clone(), code: "c_$name", num: v.num }
+    if v.code == "true" || v.code == "false" {
+        g.consts.push(Known { name: name.clone(), ty: "bool", code: v.code.clone() })
+        return .Some(Known { name: name.clone(), ty: "bool", code: v.code.clone() })
+    }
     if !ty.is_empty() {
         k.ty = g.real(ty, line)?
         k.num = .None
@@ -207,6 +217,7 @@ fn Gen.val(mut g: Gen, i: u32) -> Val fails { Refused } {
     if v.at is .Some(a) { return Val { code: g.load(a, v.ty, g.line(i))?, ty: v.ty.clone() } }
     v
 }
+fn copy_place(a: Option<Place>) -> Option<Place> { if a is .Some(p) { .Some(Place { buf: p.buf.clone(), base: p.base.clone(), add: p.add }) } else { .None } }
 fn words(a: Place) -> str { if a.add == 0 { a.base.clone() } else if a.base == "0u" { "${a.add}u" } else { "${a.base} + ${a.add}u" } }
 fn Gen.load(mut g: Gen, a: Place, t: str, line: u32) -> str fails { Refused } {
     let at = words(a)
@@ -256,13 +267,13 @@ fn Gen.look_up(g: Gen, name: str) -> Option<Known> {
         while j > 0 {
             j -= 1
             let k = g.scopes[i][j]
-            if k.name == name { return .Some(Known { name: k.name.clone(), ty: k.ty.clone(), code: k.code.clone(), num: k.num }) }
+            if k.name == name { return .Some(Known { name: k.name.clone(), ty: k.ty.clone(), code: k.code.clone(), num: k.num, at: copy_place(k.at), loose: k.loose }) }
         }
     }
     .None
 }
 fn Gen.name(mut g: Gen, name: str, line: u32) -> Val fails { Refused } {
-    if g.look_up(name) is .Some(k) { return Val { code: k.code.clone(), ty: k.ty.clone(), num: k.num } }
+    if g.look_up(name) is .Some(k) { return Val { code: k.code.clone(), ty: k.ty.clone(), num: k.num, at: copy_place(k.at) } }
     if name == "true" || name == "false" { return Val { code: name.clone(), ty: "bool" } }
     if g.constant(name, line)? is .Some(k) { return Val { code: k.code.clone(), ty: k.ty.clone(), num: k.num } }
     let .Some(i) = g.global(name) else { fail refuse(line, "`$name` is not known") }
@@ -338,7 +349,11 @@ fn Gen.some_of(mut g: Gen, i: u32, line: u32) -> Val fails { Refused } {
         .Num => read_number(text, line)?
         .Name => g.name(text, line)?
         .Unary => {
+            // What a pointer leads to is read-only here, so it is the place itself.
+            if text == "*" { return g.some(g.kid(i, 0))? }
+            if text == "&" { fail refuse(line, "pointers are translated only in `let p = &…`") }
             let v = g.val(g.kid(i, 0))?
+            if text == "!" && (v.code == "true" || v.code == "false") { return Val { code: if v.code == "true" { "false" } else { "true" }, ty: "bool" } }
             if text == "-" { if v.num is .Some(x) { return Val { code: "", ty: v.ty.clone(), num: .Some(-x) } } }
             let s = scalar(v.ty)
             if text == "!" { return if v.ty == "bool" { Val { code: "(!${v.code})", ty: "bool" } } else if s == "bool" { Val { code: "not(${v.code})", ty: v.ty.clone() } } else { fail refuse(line, "`!` needs a bool") } }

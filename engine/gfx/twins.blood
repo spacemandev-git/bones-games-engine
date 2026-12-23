@@ -1,0 +1,109 @@
+namespace gfx
+
+// The frame's own compute work once more for devices without compute shaders (`rhi.caps().compute` is false, as in WebGL2). There only those run in which
+// each invocation writes one texel, the one with its own number; the device draws them as pictures. So nothing here has atomics, shares a workgroup or
+// writes a buffer: what must end in one is painted as bits and copied. Same results, more work: a cell of the lights is searched once for each of its texels.
+
+/// Texel `part` of a cell of lights: 0 holds the counts, the others eight indices each. See `CLUSTER_WGSL`.
+const CLUSTER_TWIN: str = """
+@group(1) @binding(0) var cells: texture_storage_2d<rgba32uint, write>;
+@compute @workgroup_size(16, 16) fn cluster(@builtin(global_invocation_id) id: vec3u) {
+  let part = id.x % 17u; let cell = vec3u(id.x / 17u, id.y % 18u, id.y / 18u); if (cell.x >= 32u || cell.z >= 24u) { return; }
+  let plain = bones.counts.x; let n = plain + bones.counts.w; let near = slice_z(cell.z); let far = select(slice_z(cell.z + 1u), 1e6, cell.z == 23u);
+  let t = vec2f(1.0 / bones.proj[0][0], 1.0 / bones.proj[1][1]); let a = (vec2f(cell.xy) / vec2f(32, 18) * 2.0 - 1.0) * t; let b = (vec2f(cell.xy + 1u) / vec2f(32, 18) * 2.0 - 1.0) * t;
+  let lo = vec3f(min(a * near, a * far), -far); let hi = vec3f(max(b * near, b * far), -near); let mid = (lo + hi) * 0.5; let rad = length(hi - lo) * 0.5;
+  var found = 0u; var must = 0u; for (var i = 0u; i < n; i++) { if (touches(i, lo, hi, mid, rad)) { found++; must += u32(i < bones.counts.z || i >= plain); } }
+  let rest = found - must; let room = 128u - min(must, 128u); let thin = rest > room; let few = 0.85 * f32(room) / f32(max(rest, 1u)); var count = 0u; var usual = 0u; var pack = vec4u(0);
+  for (var i = 0u; i < n; i++) { if (count >= 128u || (part > 0u && count >= part * 8u)) { break; } if ((thin && i >= bones.counts.z && i < plain && bones_lamp_turn(i) >= few) || !touches(i, lo, hi, mid, rad)) { continue; }
+    if (part > 0u && (count >> 3u) + 1u == part) { let e = count & 7u; pack[e >> 1u] |= i << ((e & 1u) * 16u); } count++; if (i < plain) { usual = count; } }
+  if (part == 0u) { pack = vec4u(usual, bitcast<u32>(select(1.0, 1.0 / (0.875 * few), thin)), count, 0u); }
+  textureStore(cells, vec2i(id.xy), pack);
+}
+"""
+/// The spherical harmonics of the sky, one a texel. See `SKY_FILTER`.
+const HARMONICS_TWIN: str = """
+@group(0) @binding(0) var src: texture_cube<f32>;
+@group(0) @binding(1) var lin: sampler;
+@group(0) @binding(2) var bits: texture_storage_2d<rgba32uint, write>;
+fn basis(i: u32, d: vec3f) -> f32 { switch (i) { case 0u: { return 1.0; } case 1u: { return d.y; } case 2u: { return d.z; } case 3u: { return d.x; } case 4u: { return d.x * d.y; } case 5u: { return d.y * d.z; } case 6u: { return 3.0 * d.z * d.z - 1.0; } case 7u: { return d.x * d.z; } default: { return d.x * d.x - d.y * d.y; } } }
+@compute @workgroup_size(9, 1) fn harmonics(@builtin(global_invocation_id) id: vec3u) {
+  var c = vec3f(0); var total = 0.0;
+  for (var f = 0u; f < 6u; f++) { for (var y = 0u; y < 16u; y++) { for (var x = 0u; x < 16u; x++) {
+    let uv = (vec2f(f32(x), f32(y)) + 0.5) / 16.0; let p = uv * 2.0 - 1.0; let d = cube_dir(f, uv); let w = pow(1.0 + dot(p, p), -1.5); total += w; c += textureSampleLevel(src, lin, d, 4.0).rgb * w * basis(id.x, d);
+  } } }
+  let k = array<f32, 9>(1.0, 2.0, 2.0, 2.0, 3.75, 3.75, 0.3125, 3.75, 0.9375); textureStore(bits, vec2i(id.xy), bitcast<vec4u>(vec4f(c * k[id.x] / total, 0.0)));
+}
+"""
+/// Exposure from every few texels, then the grid for local exposure: a row of 32 for each of its 16 depths. See `METER_WGSL`.
+const METER_TWIN: str = """
+struct Look { size: vec4f, out: vec4f, meter: vec4f, local: vec4f, bloom: vec4f, white: vec4f, lift: vec4f, gamma: vec4f, gain: vec4f, lens: vec4f, ao: vec4f, reproject: mat4x4f };
+@group(0) @binding(0) var<uniform> look: Look;
+@group(0) @binding(1) var src: texture_2d<f32>;
+@group(0) @binding(2) var<storage, read> meter: vec4f;
+@group(0) @binding(3) var seen: texture_2d<f32>;
+@group(0) @binding(4) var bits: texture_storage_2d<rgba32uint, write>;
+@group(0) @binding(5) var sums: texture_storage_2d<rgba16float, write>;
+@group(0) @binding(6) var grid_out: texture_storage_3d<rgba16float, write>;
+fn level(p: vec2u) -> f32 { return clamp(log2(max(dot(textureLoad(src, vec2i(p), 0).rgb, vec3f(0.2126, 0.7152, 0.0722)), 1e-6)), -14.0, 8.0); }
+@compute @workgroup_size(1) fn expose(@builtin(global_invocation_id) id: vec3u) {
+  var bins: array<f32, 128>; let d = textureDimensions(src); let hop = max(d / vec2u(64u, 36u), vec2u(1)); var total = 0.0;
+  for (var y = hop.y / 2u; y < d.y; y += hop.y) { for (var x = hop.x / 2u; x < d.x; x += hop.x) { let q = (vec2f(vec2u(x, y)) + 0.5) / vec2f(d) * 2.0 - 1.0; let w = 1.0 - 0.6 * dot(q, q) * 0.5; bins[u32(clamp((level(vec2u(x, y)) + 14.0) / 22.0 * 127.0, 0.0, 127.0))] += w; total += w; } }
+  var skip = total * 0.4; var keep = total * 0.57; var sum = 0.0; var t = 0.0;
+  for (var i = 0u; i < 128u; i++) { var b = bins[i]; let s = min(b, skip); skip -= s; b = min(b - s, keep); keep -= b; sum += b * (f32(i) / 127.0 * 22.0 - 14.0); t += b; }
+  let want = clamp((-1.55 - sum / max(t, 1.0)) * look.meter.x, look.meter.y, look.meter.z); let old = meter.y; let speed = select(look.local.w, look.local.z, want < old); let ev = select(mix(want, old, exp(-look.meter.w * speed)), want, look.ao.z > 0.5);
+  textureStore(bits, vec2i(id.xy), bitcast<vec4u>(vec4f(exp2(ev) * look.ao.y, ev, 0.0, 0.0)));
+}
+@compute @workgroup_size(16, 9) fn splat(@builtin(global_invocation_id) id: vec3u) {
+  let at = vec2u(id.x % 32u, id.y); let depth = id.x / 32u; let d = vec2f(textureDimensions(src)); let a = vec2u(vec2f(at) / vec2f(32, 18) * d); let b = vec2u(vec2f(at + 1u) / vec2f(32, 18) * d); var h = vec2f(0);
+  let hop = max((b - a) / 12u, vec2u(1)); for (var y = a.y; y < b.y; y += hop.y) { for (var x = a.x; x < b.x; x += hop.x) { let l = level(vec2u(x, y)); if (u32((l + 14.0) / 22.0 * 15.999) == depth) { h += vec2f(l, 1); } } }
+  textureStore(sums, vec2i(id.xy), vec4f(h / f32(max((b.x - a.x) * (b.y - a.y), 1u)), 0.0, 0.0));
+}
+@compute @workgroup_size(4, 4, 4) fn spread(@builtin(global_invocation_id) id: vec3u) {
+  var c = vec2f(0); for (var z = -2; z <= 2; z++) { for (var y = -2; y <= 2; y++) { for (var x = -2; x <= 2; x++) { let p = vec3i(id) + vec3i(x, y, z); if (any(p < vec3i(0)) || any(p >= vec3i(32, 18, 16))) { continue; } c += textureLoad(seen, vec2i(p.x + p.z * 32, p.y), 0).xy * exp(-0.4 * f32(x * x + y * y + z * z)); } } }
+  textureStore(grid_out, vec3i(id), vec4f(c, 0.0, 0.0));
+}
+"""
+
+/// A texture of bits that is then copied into a buffer.
+fn bits_of(w: u32) -> rhi.Texture needs { rhi.Host } { rhi.texture(rhi.TextureDesc { w, h: 1, format: rhi.Format.RGBA32U, usage: rhi.TEX_BIND | rhi.TEX_STORAGE | rhi.TEX_COPY_SRC }) }
+
+@derive(Copy) struct HarmonicsTwin { layout: rhi.Layout, pipe: rhi.Pipeline, bits: rhi.Texture, group: rhi.Group }
+fn HarmonicsTwin.new(src: rhi.View, lin: rhi.Sampler) -> HarmonicsTwin needs { rhi.Host } {
+    let layout = rhi.layout([rhi.Slot.texture(0, rhi.COMPUTE, .Cube), rhi.Slot.sampler(1, rhi.COMPUTE), rhi.Slot.image_write(2, rhi.COMPUTE, .D2, rhi.Format.RGBA32U)])
+    let bits = bits_of(9)
+    HarmonicsTwin { layout, pipe: rhi.compute(rhi.shader("${CUBE_DIR}${HARMONICS_TWIN}"), "harmonics", [layout]), bits, group: rhi.group(layout, [rhi.Bind.view(0, src), rhi.Bind.sampler(1, lin), rhi.Bind.texture(2, bits)]) }
+}
+
+@derive(Copy) struct MeterTwin { layout: rhi.Layout, last: rhi.Layout, expose: rhi.Pipeline, splat: rhi.Pipeline, spread: rhi.Pipeline, bits: rhi.Texture, sums: rhi.Texture }
+fn MeterTwin.new() -> MeterTwin needs { rhi.Host } {
+    let cs = rhi.COMPUTE
+    // Two layouts, as a texture cannot be written and read by the same pass.
+    let layout = rhi.layout([rhi.Slot.uniform(0, cs), rhi.Slot.texture(1, cs, .D2), rhi.Slot.read(2, cs), rhi.Slot.image_write(4, cs, .D2, rhi.Format.RGBA32U), rhi.Slot.image_write(5, cs, .D2, HDR)])
+    let last = rhi.layout([rhi.Slot.texture(3, cs, .D2), rhi.Slot.image_write(6, cs, .D3, HDR)])
+    let s = rhi.shader(METER_TWIN)
+    MeterTwin {
+        layout
+        last
+        expose: rhi.compute(s, "expose", [layout])
+        splat: rhi.compute(s, "splat", [layout])
+        spread: rhi.compute(s, "spread", [last])
+        bits: bits_of(1)
+        sums: rhi.texture(rhi.TextureDesc { w: GRID_W * GRID_D, h: GRID_H, format: HDR, usage: rhi.TEX_BIND | rhi.TEX_STORAGE })
+    }
+}
+fn MeterTwin.groups(m: MeterTwin, uni: rhi.Buffer, src: rhi.View, meter: rhi.Buffer, grid: rhi.Texture) -> [rhi.Group; 2] needs { rhi.Host } {
+    [rhi.group(m.layout, [rhi.Bind.buffer(0, uni), rhi.Bind.view(1, src), rhi.Bind.buffer(2, meter), rhi.Bind.texture(4, m.bits), rhi.Bind.texture(5, m.sums)]), rhi.group(m.last, [rhi.Bind.texture(3, m.sums), rhi.Bind.texture(6, grid)])]
+}
+fn MeterTwin.record(m: MeterTwin, mut c: rhi.Cmd, groups: [rhi.Group; 2], meter: rhi.Buffer) {
+    c.compute(TIMER_EXPOSURE)
+    c.pipeline(m.expose)
+    c.group(0, groups[0])
+    c.dispatch(1, 1, 1)
+    c.pipeline(m.splat)
+    c.dispatch(GRID_W * GRID_D / 16, GRID_H / 9, 1)
+    c.pipeline(m.spread)
+    c.group(0, groups[1])
+    c.dispatch(GRID_W / 4, GRID_H / 4 + 1, GRID_D / 4)
+    c.end()
+    c.copy_to_buffer(m.bits, rhi.Region { w: 1, h: 1 }, meter, 0, 256)
+}

@@ -309,6 +309,9 @@ struct Chain {
     ao_read: rhi.Group = rhi.Group {}
     ao_first: rhi.Group = rhi.Group {}
     meter_group: rhi.Group = rhi.Group {}
+    /// Instead of `count` to `spread` where there are no compute shaders.
+    twin: Option<MeterTwin> = Option.None
+    twin_groups: [rhi.Group; 2] = [rhi.Group {}, rhi.Group {}]
 }
 struct Effect { pipe: rhi.Pipeline, uni: rhi.Buffer, group: rhi.Group, hdr: bool, on: bool }
 
@@ -355,6 +358,7 @@ fn Chain.new() -> Chain needs { rhi.Host } {
         expose: rhi.compute(m, "expose", [meter_io])
         splat: rhi.compute(m, "splat", [meter_io])
         spread: rhi.compute(m, "spread", [meter_io])
+        twin: if rhi.caps().compute { .None } else { .Some(MeterTwin.new()) }
     }
 }
 fn Chain.target(mut p: Chain, w: u32, h: u32, mips: u32, format: rhi.Format) -> rhi.Texture needs { rhi.Host } {
@@ -441,6 +445,10 @@ fn Chain.resize(mut p: Chain, mirrors: bool, w: u32, h: u32, sw: u32, sh: u32, m
     p.meter_group = rhi.group(p.meter_io, [rhi.Bind.buffer(0, p.uni), rhi.Bind.view(1, from), rhi.Bind.buffer(2, p.bins), rhi.Bind.buffer(3, p.meter), rhi.Bind.buffer(4, p.cells), rhi.Bind.texture(5, grid)])
     p.groups.push(p.resolve_group)
     p.groups.push(p.meter_group)
+    if p.twin is .Some(t) {
+        p.twin_groups = t.groups(p.uni, from, p.meter, grid)
+        for g in p.twin_groups { p.groups.push(g) }
+    }
 }
 /// Mips of the scene colour that late surfaces may read.
 fn scene_mips(w: u32, h: u32) -> u32 { if std.num.min(w, h) >= 32 { 5 } else { 1 } }
@@ -503,17 +511,7 @@ fn Chain.finish(p: Chain, mut c: rhi.Cmd, s: Post, depth: bool) {
     draw_to(mut c, p.bloom[0], false, p.first, p.read[from], TIMER_BLOOM)
     for i in 1..n { draw_to(mut c, p.bloom[i], false, p.shrink, p.bloom_read[i - 1], 0) }
     // The meter reads the second bloom level, a quarter of the picture, before the levels are blended together.
-    c.compute(TIMER_EXPOSURE)
-    c.group(0, p.meter_group)
-    c.pipeline(p.count)
-    c.dispatch(p.w / 32 + 1, p.h / 32 + 1, 1)
-    c.pipeline(p.expose)
-    c.dispatch(1, 1, 1)
-    c.pipeline(p.splat)
-    c.dispatch(GRID_W / 8, GRID_H / 8 + 1, 1)
-    c.pipeline(p.spread)
-    c.dispatch(GRID_W / 4, GRID_H / 4 + 1, GRID_D / 4)
-    c.end()
+    if p.twin is .Some(t) { t.record(mut c, p.twin_groups, p.meter) } else { p.measure(mut c) }
     for i in 1..n { draw_to(mut c, p.bloom[n - 1 - i], true, p.grow, p.bloom_read[n - i], 0) }
     draw_to(mut c, p.ldr[0].view(), false, if from == set + 6 { p.tone_past } else { p.tone }, p.read[if from == set + 6 { set + 7 } else { from + 4 }], TIMER_TONE)
     at = 0
@@ -526,6 +524,19 @@ fn Chain.finish(p: Chain, mut c: rhi.Cmd, s: Post, depth: bool) {
         at = 1 - at
     }
     draw_to(mut c, rhi.SCREEN_VIEW, false, p.last, p.read[set + 2 + at], TIMER_FINAL)
+}
+fn Chain.measure(p: Chain, mut c: rhi.Cmd) {
+    c.compute(TIMER_EXPOSURE)
+    c.group(0, p.meter_group)
+    c.pipeline(p.count)
+    c.dispatch(p.w / 32 + 1, p.h / 32 + 1, 1)
+    c.pipeline(p.expose)
+    c.dispatch(1, 1, 1)
+    c.pipeline(p.splat)
+    c.dispatch(GRID_W / 8, GRID_H / 8 + 1, 1)
+    c.pipeline(p.spread)
+    c.dispatch(GRID_W / 4, GRID_H / 4 + 1, GRID_D / 4)
+    c.end()
 }
 fn Chain.effect(p: Chain, mut c: rhi.Cmd, e: Effect, to: rhi.Texture, from: rhi.Group) {
     c.render([rhi.Color { view: to.view(), clear: .Some((0.0f32, 0.0f32, 0.0f32, 1.0f32)) }], .None, 0)
