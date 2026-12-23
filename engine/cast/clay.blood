@@ -1,0 +1,454 @@
+/// Modelling in clay: rounded limbs and lumps that melt into each other, for bodies, hands and trousers without a seam; rays that find
+/// their surface, so that clothes lie on them; and cloth cut to any outline.
+namespace cast
+
+/// A tapering limb from `a` to `b`, or a lump where both are one place. `flat` below 1 presses it thin along `n`.
+@derive(Copy) pub struct Blob {
+    pub a: math.Vec3
+    pub b: math.Vec3
+    pub ra: f32
+    pub rb: f32
+    /// Metres over which it melts into what came before.
+    pub soft: f32 = 0.02
+    pub n: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 1.0 }
+    pub flat: f32 = 1.0
+    /// Takes clay away instead.
+    pub dig: bool = false
+}
+pub fn limb(a: math.Vec3, b: math.Vec3, ra: f32, rb: f32, soft: f32) -> Blob { Blob { a, b, ra, rb, soft } }
+pub fn lump(a: math.Vec3, r: f32, soft: f32) -> Blob { Blob { a, b: a, ra: r, rb: r, soft } }
+fn Blob.pressed(q: Blob, n: math.Vec3, flat: f32) -> Blob { Blob { n: n.normalize_or_zero(), flat, ..q } }
+@inline fn Blob.far(q: Blob, p: math.Vec3) -> f32 {
+    let ab = q.b.sub(q.a)
+    let ap = p.sub(q.a)
+    let l = ab.length_sq()
+    let t = if l > 0.0 { (ap.dot(ab) / l).clamp(0.0, 1.0) } else { 0.0 }
+    let o = ap.sub(ab.scale(t))
+    let r = q.ra + (q.rb - q.ra) * t
+    if q.flat >= 1.0 { return o.length() - r }
+    (o.add(q.n.scale(o.dot(q.n) * (1.0 / q.flat - 1.0))).length() - r) * (0.5 + 0.5 * q.flat)
+}
+/// The distance to the whole, below 0 inside.
+pub fn clay(b: [Blob], p: math.Vec3) -> f32 {
+    let d: f32 = 9.0
+    for q in b {
+        let x = q.far(p)
+        let k = std.f32.max(q.soft, 0.0001)
+        if q.dig {
+            let h = std.f32.max(k - (d + x).abs(), 0.0) / k
+            d = std.f32.max(d, -x) + h * h * k * 0.25
+        } else {
+            let h = std.f32.max(k - (d - x).abs(), 0.0) / k
+            d = std.f32.min(d, x) - h * h * k * 0.25
+        }
+    }
+    d
+}
+fn uphill(b: [Blob], p: math.Vec3, e: f32) -> math.Vec3 {
+    v3(clay(b, v3(p.x + e, p.y, p.z)) - clay(b, v3(p.x - e, p.y, p.z)), clay(b, v3(p.x, p.y + e, p.z)) - clay(b, v3(p.x, p.y - e, p.z)), clay(b, v3(p.x, p.y, p.z + e)) - clay(b, v3(p.x, p.y, p.z - e))).normalize_or_zero()
+}
+/// Where a ray from inside first leaves the clay grown by `ease`.
+pub fn leaves(b: [Blob], from: math.Vec3, dir: math.Vec3, ease: f32, most: f32) -> math.Vec3 { leaves_after(b, from, dir, ease, most, 0.0) }
+/// Close to the surface only these matter: all that can touch it within `NEAR` of `p`, where the distance to the whole is at most half of that.
+const NEAR: f32 = 0.040
+fn close_by(b: [Blob], p: math.Vec3) -> Vec<Blob> { [q for q in b if q.far(p) < (q.soft + NEAR)] }
+/// The same for a ray that is known to be inside up to `sure`.
+fn leaves_after(b: [Blob], from: math.Vec3, dir: math.Vec3, ease: f32, most: f32, sure: f32) -> math.Vec3 {
+    let t = sure
+    let d: f32 = -9.0
+    while t <= most {
+        d = clay(b, from.add(dir.scale(t))) - ease
+        if d > -0.016 { break }
+        t -= d * 0.95
+    }
+    if t > most { return from.add(dir.scale(most)) }
+    let near = close_by(b, from.add(dir.scale(t)))
+    // From here on in steps that never pass a thin place, then halving.
+    let last = t
+    let end = t + 0.5 * NEAR
+    for _i in 0..60u32 {
+        if d > 0.0 || t > most { break }
+        last = t
+        t += std.f32.max(-d * 0.95, 0.0015)
+        d = (if t < end { clay(near, from.add(dir.scale(t))) } else { clay(b, from.add(dir.scale(t))) }) - ease
+    }
+    for _i in 0..6u32 {
+        let m = (last + t) * 0.5
+        if (if t < end { clay(near, from.add(dir.scale(m))) } else { clay(b, from.add(dir.scale(m))) }) - ease > 0.0 { t = m } else { last = m }
+    }
+    from.add(dir.scale(std.f32.min(t, most)))
+}
+/// The same from outside inwards, for a head: a nose stands before the face.
+pub fn meets(b: [Blob], middle: math.Vec3, dir: math.Vec3, from: f32) -> math.Vec3 {
+    let t = from
+    let d: f32 = 9.0
+    while t > 0.0 {
+        d = clay(b, middle.add(dir.scale(t)))
+        if d < 0.012 { break }
+        t -= d * 0.9
+    }
+    if t <= 0.0 { return middle }
+    let near = close_by(b, middle.add(dir.scale(t)))
+    let end = t - 0.5 * NEAR
+    for _i in 0..40u32 {
+        if d < 0.0001 || t <= 0.0 { break }
+        t -= std.f32.max(d * 0.9, 0.00015)
+        d = (if t > end { clay(near, middle.add(dir.scale(t))) } else { clay(b, middle.add(dir.scale(t))) })
+    }
+    middle.add(dir.scale(std.f32.max(t, 0.0)))
+}
+const LUMPS: u32 = 3
+/// A place of the field nobody has looked at.
+const UNSEEN: f32 = 99.0
+/// Skins clay with cells of `cell` metres (surface nets, after S. Gibson 1998). `ease` grows it; `press` moves the surface out at a place, for folds; places where `keep`
+/// is below 0 are left out and closed. `Sculpt.grain` and `long` stretch the cells along a limb: a call uses them up.
+pub fn Sculpt.mould(mut s: Sculpt, mat: u32, b: [Blob], cell: f32, ease: f32, press: |math.Vec3| -> f32 from {}, keep: |math.Vec3| -> f32 from {}, paint: |math.Vec3, math.Vec3| -> math.Vec3 from {}, bones: |math.Vec3| -> Bones from {}) {
+    // Never coarser than a limb is thick; what coarse cells cut off the curves is given back.
+    let h = std.f32.min(cell * 0.55 / s.fine, cell * (if s.long > 1.5 { 1.9 } else { 2.35 }))
+    let grown = ease + 0.10 * std.f32.max(h - cell, 0.0)
+    // The grid stands along the limb: from here to `at` places are counted in its own frame.
+    let (grain, long) = (s.grain, s.long)
+    let back = grain.conjugate()
+    let (lo, hi) = (grey(9.0), grey(-9.0))
+    for q in b { if !q.dig {
+        for w in [q.a, q.b] {
+            let p = anim.rot(back, w)
+            let r = std.f32.max(q.ra, q.rb) + grown + std.f32.max(0.02, 1.3 * h * long)
+            lo = v3(std.f32.min(lo.x, p.x - r), std.f32.min(lo.y, p.y - r), std.f32.min(lo.z, p.z - r))
+            hi = v3(std.f32.max(hi.x, p.x + r), std.f32.max(hi.y, p.y + r), std.f32.max(hi.z, p.z + r))
+        }
+    } }
+    let size = hi.sub(lo)
+    let (bx, by, bz) = ((size.x / h / LUMPS.to_f32()).ceil().to_u32(), (size.y / h / long / LUMPS.to_f32()).ceil().to_u32(), (size.z / h / LUMPS.to_f32()).ceil().to_u32())
+    let (nx, ny, nz) = (bx * LUMPS + 1, by * LUMPS + 1, bz * LUMPS + 1)
+    let (dx, dy) = (nx.to_u64(), (nx * ny).to_u64())
+    let field: Vec<f32> = Vec.filled((nx * ny * nz).to_u64(), UNSEEN)
+    let o = anim.rot(grain, lo)
+    let (ex, ey, ez) = (anim.rot(grain, v3(h, 0.0, 0.0)), anim.rot(grain, v3(0.0, h * long, 0.0)), anim.rot(grain, v3(0.0, 0.0, h)))
+    let half = LUMPS.to_f32() * 0.5
+    let round = half * h * (2.0 + long * long).sqrt()
+    let near: Vec<Blob> = []
+    // Only blocks the surface can pass through are looked at, with the blobs that reach them.
+    for kz in 0..bz { for ky in 0..by { for kx in 0..bx {
+        let c = o.add(ex.scale((kx * LUMPS).to_f32() + half)).add(ey.scale((ky * LUMPS).to_f32() + half)).add(ez.scale((kz * LUMPS).to_f32() + half))
+        near.clear()
+        let reach = round + grown + 0.012
+        for q in b { if q.far(c) < reach / (0.5 + 0.5 * q.flat) + q.soft { near.push(q) } }
+        if near.len() == 0 { continue }
+        // A block wholly inside or outside is known from its middle.
+        let far = round + 0.008
+        let (mid, kept) = (clay(near, c) - grown, keep(c))
+        let sure: f32 = if mid > far + 0.020 || kept < -far { 1.0 } else if mid < -far - 0.030 && kept > far { -1.0 } else { 0.0 }
+        if sure > 0.0 { continue }
+        for z in 0..=LUMPS { for y in 0..=LUMPS { for x in 0..=LUMPS {
+            let (gx, gy, gz) = (kx * LUMPS + x, ky * LUMPS + y, kz * LUMPS + z)
+            let at = gz.to_u64() * dy + gy.to_u64() * dx + gx.to_u64()
+            if field[at] != UNSEEN { continue }
+            if sure < 0.0 {
+                field[at] = -1.0
+                continue
+            }
+            let p = o.add(ex.scale(gx.to_f32())).add(ey.scale(gy.to_f32())).add(ez.scale(gz.to_f32()))
+            let d = clay(near, p) - grown
+            if d.abs() < 0.03 { d -= press(p) }
+            field[at] = std.f32.max(d, -keep(p))
+        } } }
+    } } }
+    // Where inside and outside meet crosswise on a face of a cell the skin would pinch: the corner nearest to the surface changes sides.
+    let hit: Vec<u64> = []
+    for z in 0..nz - 1 { for y in 0..ny - 1 { for x in 0..nx - 1 { uncross(mut field, z.to_u64() * dy + y.to_u64() * dx + x.to_u64(), dx, dy, mut hit) } } }
+    // What changed is looked at again with its neighbours, a few times over.
+    let next: u64 = 0
+    while next < hit.len() && next < 400 {
+        let k = hit[next]
+        next += 1
+        for z in 0..2u64 { for y in 0..2u64 { for x in 0..2u64 { if k >= x + y * dx + z * dy { uncross(mut field, k - x - y * dx - z * dy, dx, dy, mut hit) } } } }
+    }
+    let g = mat.to_u64()
+    let first = s.start(mat)
+    let v0 = s.same[g].len()
+    let id: Vec<u32> = Vec.filled(field.len(), 0xffffffffu32)
+    for z in 0..nz - 1 { for y in 0..ny - 1 { for x in 0..nx - 1 {
+        let i = z.to_u64() * dy + y.to_u64() * dx + x.to_u64()
+        let v: [f32; 8] = [field[i], field[i + 1], field[i + dx], field[i + dx + 1], field[i + dy], field[i + dy + 1], field[i + dy + dx], field[i + dy + dx + 1]]
+        let inside: u32 = 0
+        for q in v { if q < 0.0 { inside += 1 } }
+        if inside == 0 || inside == 8 { continue }
+        let (sum, n) = (math.Vec3.ZERO, 0.0f32)
+        for e in EDGES {
+            let (a, c) = (v[e.0], v[e.1])
+            if (a < 0.0) == (c < 0.0) { continue }
+            let t = a / (a - c)
+            sum = sum.add(corner_of(e.0).lerp(corner_of(e.1), t))
+            n += 1.0
+        }
+        let at = v3(x.to_f32(), y.to_f32(), z.to_f32()).add(sum.scale(1.0 / n))
+        let p = o.add(ex.scale(at.x)).add(ey.scale(at.y)).add(ez.scale(at.z))
+        id[i] = s.vertex(mat, Pt { p, c: math.Vec3.ZERO, b: bones(p) }, p.x * 20.0, p.y * 20.0)
+        let up = anim.rot(grain, v3(v[1] + v[3] + v[5] + v[7] - v[0] - v[2] - v[4] - v[6], (v[2] + v[3] + v[6] + v[7] - v[0] - v[1] - v[4] - v[5]) / long, v[4] + v[5] + v[6] + v[7] - v[0] - v[1] - v[2] - v[3]).normalize_or_zero())
+        let c = paint(p, up)
+        let k = id[i].to_u64() * 4
+        s.meshes[g].color[k] = c.x
+        s.meshes[g].color[k + 1] = c.y
+        s.meshes[g].color[k + 2] = c.z
+    } } }
+    for z in 1..nz - 1 { for y in 1..ny - 1 { for x in 1..nx - 1 {
+        let i = z.to_u64() * dy + y.to_u64() * dx + x.to_u64()
+        let a = field[i] < 0.0
+        if a != (field[i + 1] < 0.0) { s.patch(mat, id[i], id[i - dx], id[i - dx - dy], id[i - dy], a) }
+        if a != (field[i + dx] < 0.0) { s.patch(mat, id[i], id[i - dy], id[i - dy - 1], id[i - 1], a) }
+        if a != (field[i + dy] < 0.0) { s.patch(mat, id[i], id[i - 1], id[i - 1 - dx], id[i - dx], a) }
+    } } }
+    s.relax(mat, first, v0)
+    s.close(mat, first)
+    s.grain = math.Quat.IDENTITY
+    s.long = 1.0
+}
+fn uncross(mut field: [f32], i: u64, dx: u64, dy: u64, mut hit: Vec<u64>) {
+    let a = field[i] < 0.0
+    for f in [(1u64, dx), (1, dy), (dx, dy)] {
+        if (field[i + f.0] < 0.0) == a || (field[i + f.1] < 0.0) == a || (field[i + f.0 + f.1] < 0.0) != a { continue }
+        let k = i
+        for q in [i + f.0, i + f.1, i + f.0 + f.1] { if field[q].abs() < field[k].abs() { k = q } }
+        field[k] = if field[k] < 0.0 { 0.0002 } else { -0.0002 }
+        hit.push(k)
+        return
+    }
+}
+/// Evens out the steps the cells leave (G. Taubin 1995: a smoothing step and one back, so that nothing shrinks).
+fn Sculpt.relax(mut s: Sculpt, mat: u32, first: u64, v0: u64) {
+    let g = mat.to_u64()
+    let n = s.same[g].len() - v0
+    for k in [0.55f32, -0.58, 0.55, -0.58] {
+        let sum: Vec<math.Vec3> = Vec.filled(n, math.Vec3.ZERO)
+        let many: Vec<f32> = Vec.filled(n, 0.0f32)
+        for i in first..s.meshes[g].idx.len() {
+            let e = if (i - first) % 3 == 2 { i - 2 } else { i + 1 }
+            let (a, b) = (s.meshes[g].idx[i].to_u64(), s.meshes[g].idx[e].to_u64())
+            sum[a - v0] = sum[a - v0].add(s.meshes[g].at(b))
+            many[a - v0] = many[a - v0] + 1.0
+        }
+        for i in 0..n {
+            if many[i] == 0.0 { continue }
+            let p = s.meshes[g].at(i + v0)
+            let q = p.lerp(sum[i].scale(1.0 / many[i]), k)
+            s.meshes[g].pos[(i + v0) * 3] = q.x
+            s.meshes[g].pos[(i + v0) * 3 + 1] = q.y
+            s.meshes[g].pos[(i + v0) * 3 + 2] = q.z
+        }
+    }
+}
+const EDGES: [(u64, u64); 12] = [(0, 1), (2, 3), (4, 5), (6, 7), (0, 2), (1, 3), (4, 6), (5, 7), (0, 4), (1, 5), (2, 6), (3, 7)]
+fn corner_of(i: u64) -> math.Vec3 { v3((i & 1).to_f32(), ((i >> 1) & 1).to_f32(), ((i >> 2) & 1).to_f32()) }
+/// A quad split along its shorter diagonal.
+fn Sculpt.patch(mut s: Sculpt, mat: u32, a: u32, b: u32, c: u32, d: u32, turn: bool) {
+    let g = mat.to_u64()
+    let (p, q, r, t) = (s.meshes[g].at(a.to_u64()), s.meshes[g].at(b.to_u64()), s.meshes[g].at(c.to_u64()), s.meshes[g].at(d.to_u64()))
+    let (x, y) = if turn { (b, d) } else { (d, b) }
+    if p.distance_sq(r) <= q.distance_sq(t) {
+        s.meshes[g].tri(a, x, c)
+        s.meshes[g].tri(a, c, y)
+    } else {
+        s.meshes[g].tri(a, x, y)
+        s.meshes[g].tri(x, c, y)
+    }
+}
+/// Cloth cut to an outline: `f` gives the outer face and how far inside the outline a place lies, in metres (below 0: cut away).
+/// Every edge is closed by a rounded rim `thick` wide. `ring` joins u = 1 to u = 0.
+pub fn Sculpt.tailor(mut s: Sculpt, mat: u32, nu0: u32, nv0: u32, ring: bool, thick: f32, f: |f32, f32| -> (Pt, f32) from {}) {
+    let (nu, nv) = (s.count(nu0, if ring { 6 } else { 2 }), s.count(nv0, 2))
+    let g = mat.to_u64()
+    let first = s.start(mat)
+    let w = (nu + 1).to_u64()
+    let count = w * (nv + 1).to_u64()
+    let at: Vec<(f32, f32)> = []
+    let pts: Vec<(Pt, f32)> = []
+    for j in 0..=nv { for i in 0..=nu {
+        let (u, v) = (if ring && i == nu { 0.0 } else { i.to_f32() / nu.to_f32() }, j.to_f32() / nv.to_f32())
+        at.push((u, v))
+        pts.push(f(u, v))
+    } }
+    let was = [q.1 for q in pts]
+    // Places just outside the outline slide onto it, towards their nearest neighbour inside.
+    for j in 0..=nv.to_u64() { for i in 0..w {
+        let k = j * w + i
+        if was[k] >= 0.0 { continue }
+        let (best, from) = (9.0f32, k)
+        for dj in -1i32..2 { for di in -1i32..2 {
+            let (x, y) = (i.to_i32() + di, j.to_i32() + dj)
+            if ring { x = if x < 0 { nu.to_i32() - 1 } else if x > nu.to_i32() { 1 } else { x } }
+            if x < 0 || y < 0 || x > nu.to_i32() || y > nv.to_i32() { continue }
+            let q = y.to_u64() * w + x.to_u64()
+            let far = pts[q].0.p.distance(pts[k].0.p)
+            if was[q] >= 0.0 && far < best {
+                best = far
+                from = q
+            }
+        } }
+        if from == k { continue }
+        let (u0, u1) = (at[from].0, at[k].0)
+        if ring && u1 - u0 > 0.5 { u0 += 1.0 } else if ring && u0 - u1 > 0.5 { u1 += 1.0 }
+        let (a, b) = (0.0f32, 1.0f32)
+        for _q in 0..9u32 {
+            let m = (a + b) * 0.5
+            if f(std.f32.rem_euclid(anim.lerp(u0, u1, m), 1.00001), anim.lerp(at[from].1, at[k].1, m)).1 >= 0.0 { a = m } else { b = m }
+        }
+        pts[k] = (f(std.f32.rem_euclid(anim.lerp(u0, u1, a), 1.00001), anim.lerp(at[from].1, at[k].1, a)).0, 0.0)
+    } }
+    let kept: Vec<bool> = Vec.filled((nu * nv).to_u64(), false)
+    let mid = math.Vec3.ZERO
+    let many: f32 = 0.0
+    for j in 0..nv.to_u64() { for i in 0..nu.to_u64() {
+        let k = j * w + i
+        let near = 0u32
+        for q in [k, k + 1, k + w, k + w + 1] { if was[q] >= 0.0 { near += 1 } }
+        // Corners that could not reach the outline lie too far out.
+        let ok = near > 0
+        for q in [k, k + 1, k + w, k + w + 1] { if pts[q].1 < 0.0 { ok = false } }
+        kept[i + j * nu.to_u64()] = ok
+        if ok {
+            mid = mid.add(pts[k].0.p)
+            many += 1.0
+        }
+    } }
+    if many == 0.0 { return }
+    mid = mid.scale(1.0 / many)
+    let nrm: Vec<math.Vec3> = Vec.filled(count, math.Vec3.ZERO)
+    let out: f32 = 0.0
+    for j in 0..nv.to_u64() { for i in 0..nu.to_u64() {
+        if !kept[i + j * nu.to_u64()] { continue }
+        let k = j * w + i
+        let (a, b, c, d) = (pts[k].0.p, pts[k + 1].0.p, pts[k + w].0.p, pts[k + w + 1].0.p)
+        let n = c.sub(b).cross(d.sub(a))
+        out += n.dot(a.sub(mid))
+        for q in [k, k + 1, k + w, k + w + 1] { nrm[q] = nrm[q].add(n) }
+        if ring && i == 0 { for q in [k, k + w] { nrm[q + w - 1] = nrm[q + w - 1].add(n) } }
+        if ring && i == nu.to_u64() - 1 { for q in [k + 1, k + w + 1] { nrm[q + 1 - w] = nrm[q + 1 - w].add(n) } }
+    } }
+    let turn: f32 = if out < 0.0 { -1.0 } else { 1.0 }
+    let base = s.same[g].len().to_u32()
+    let n32 = count.to_u32()
+    for side in 0..2u32 { for k in 0..count {
+        let q = pts[k].0
+        if side == 1 {
+            q.p = q.p.sub(nrm[k].normalize_or_zero().scale(turn * thick))
+            q.c = q.c.scale(0.55)
+        }
+        let x = s.vertex(mat, q, at[k].0 * 8.0, at[k].1 * 8.0)
+        if ring && k % w == nu.to_u64() { s.same[g][x.to_u64()] = x - nu }
+    } }
+    // Nobody looks at the inner side for long: away from the edges its points move together in blocks.
+    let deep: Vec<bool> = Vec.filled(count, false)
+    for j in 1..nv { for i in 0..=nu { deep[(j * (nu + 1) + i).to_u64()] = there(kept, i.to_i32() - 1, j.to_i32() - 1, nu, ring) && there(kept, i.to_i32(), j.to_i32() - 1, nu, ring) && there(kept, i.to_i32() - 1, j.to_i32(), nu, ring) && there(kept, i.to_i32(), j.to_i32(), nu, ring) } }
+    // How deep the outer side is hollow over the width of a block.
+    let hollow: Vec<f32> = Vec.filled(count, 0.0f32)
+    let l = s.lining
+    if l > 1 && nv >= l * 2 { for j in l..=nv - l { for i in 0..=nu {
+        let k = (j * (nu + 1) + i).to_u64()
+        let (p, n) = (pts[k].0.p, nrm[k].normalize_or_zero().scale(turn))
+        let down = pts[((j + l) * (nu + 1) + i).to_u64()].0.p.add(pts[((j - l) * (nu + 1) + i).to_u64()].0.p).scale(0.5).sub(p).dot(n)
+        let row = (j * (nu + 1)).to_u64()
+        let across = if !ring && (i < l || i + l > nu) { 0.0 } else { pts[row + column(i, 2 * l, l, nu, ring)].0.p.add(pts[row + column(i, 0, l, nu, ring)].0.p).scale(0.5).sub(p).dot(n) }
+        hollow[k] = std.f32.max(down, across)
+    } } }
+    let back: Vec<u32> = []
+    for j in 0..=nv { for i in 0..=nu {
+        let k = j * (nu + 1) + i
+        let to = (j - j % s.lining) * (nu + 1) + (if i == nu { i } else { i - i % s.lining })
+        back.push(base + n32 + (if deep[k.to_u64()] && deep[to.to_u64()] { to } else { k }))
+        if s.lining == 1 || !deep[k.to_u64()] { continue }
+        // Where it is coarse it lies deeper, or it would cut through the hollows of the outer side.
+        let x = (base + n32 + k).to_u64() * 3
+        let more: f32 = 0.0
+        if to == k { for y in (if j > l { j - l } else { 0u32 })..=std.num.min(j + l, nv) { for z in 0..=2 * l { more = std.f32.max(more, hollow[(y * (nu + 1)).to_u64() + column(i, z, l, nu, ring)]) } } }
+        let d = nrm[k.to_u64()].normalize_or_zero().scale(turn * (0.012 + 1.3 * std.f32.min(more, 0.025)))
+        s.meshes[g].pos[x] = s.meshes[g].pos[x] - d.x
+        s.meshes[g].pos[x + 1] = s.meshes[g].pos[x + 1] - d.y
+        s.meshes[g].pos[x + 2] = s.meshes[g].pos[x + 2] - d.z
+    } }
+    // The rim: one more row of points round every edge, a little outside.
+    let rim: Vec<u32> = Vec.filled(count, 0u32)
+    for j in 0..nv { for i in 0..nu {
+        if !kept[(i + j * nu).to_u64()] { continue }
+        let a = base + j * (nu + 1) + i
+        // Split along the diagonal that stands out more, so that a fold keeps its ridge whichever way it runs.
+        let k = (a - base).to_u64()
+        let rise = pts[k].0.p.add(pts[k + w + 1].0.p).sub(pts[k + 1].0.p).sub(pts[k + w].0.p).dot(nrm[k].add(nrm[k + w + 1])) * turn
+        if rise >= 0.0 {
+            s.quad(mat, a, a + nu + 1, a + nu + 2, a + 1)
+            s.quad(mat, back[k], back[k + 1], back[k + w + 1], back[k + w])
+        } else {
+            s.quad(mat, a + 1, a, a + nu + 1, a + nu + 2)
+            s.quad(mat, back[k + 1], back[k + w + 1], back[k + w], back[k])
+        }
+        let (x, y) = (i.to_i32(), j.to_i32())
+        for e in [(a + 1, a, x, y - 1, a + nu + 1), (a + nu + 1, a + nu + 2, x, y + 1, a), (a, a + nu + 1, x - 1, y, a + 1), (a + nu + 2, a + 1, x + 1, y, a)] {
+            if there(kept, e.2, e.3, nu, ring) { continue }
+            let (p, q, o) = (s.meshes[g].at(e.0.to_u64()), s.meshes[g].at(e.1.to_u64()), s.meshes[g].at(e.4.to_u64()))
+            let along = q.sub(p).normalize_or_zero()
+            let away = p.sub(o)
+            away = away.sub(along.scale(away.dot(along))).normalize_or_zero()
+            for m in [e.0, e.1] {
+                let c = (s.same[g][m.to_u64()] - base).to_u64()
+                if rim[c] == 0 {
+                    let t = Pt { p: pts[c].0.p.add(away.scale(thick * 0.35)).sub(nrm[c].normalize_or_zero().scale(turn * thick * 0.5)), c: if s.rim.x > 0.0 { s.rim } else { pts[c].0.c.scale(1.12) }, b: pts[c].0.b }
+                    rim[c] = s.vertex(mat, t, at[c].0 * 8.0, at[c].1 * 8.0) + 1
+                }
+            }
+            let (r0, r1) = (rim[(s.same[g][e.0.to_u64()] - base).to_u64()] - 1, rim[(s.same[g][e.1.to_u64()] - base).to_u64()] - 1)
+            s.quad(mat, e.1, e.0, r0, r1)
+            s.quad(mat, r1, r0, e.0 + n32, e.1 + n32)
+        }
+    } }
+    s.close(mat, first)
+}
+/// Forgets points no triangle uses.
+fn Sculpt.tidy(mut s: Sculpt) {
+    for g in 0..s.meshes.len() {
+        let n = s.meshes[g].vertex_count()
+        let used: Vec<bool> = Vec.filled(n, false)
+        for i in s.meshes[g].idx { used[i.to_u64()] = true }
+        // The point others are the same as stays too.
+        for i in 0..n { if used[i] { used[s.same[g][i].to_u64()] = true } }
+        let to: Vec<u32> = Vec.filled(n, 0u32)
+        let k: u64 = 0
+        for i in 0..n {
+            if !used[i] { continue }
+            to[i] = k.to_u32()
+            for c in 0..3u64 {
+                s.meshes[g].pos[k * 3 + c] = s.meshes[g].pos[i * 3 + c]
+                s.meshes[g].nrm[k * 3 + c] = s.meshes[g].nrm[i * 3 + c]
+            }
+            for c in 0..2u64 { s.meshes[g].uv[k * 2 + c] = s.meshes[g].uv[i * 2 + c] }
+            for c in 0..4u64 {
+                s.meshes[g].color[k * 4 + c] = s.meshes[g].color[i * 4 + c]
+                s.meshes[g].joints[k * 4 + c] = s.meshes[g].joints[i * 4 + c]
+                s.meshes[g].weights[k * 4 + c] = s.meshes[g].weights[i * 4 + c]
+            }
+            s.same[g][k] = s.same[g][i]
+            k += 1
+        }
+        for i in 0..k { s.same[g][i] = to[s.same[g][i].to_u64()] }
+        for i in 0..s.meshes[g].idx.len() { s.meshes[g].idx[i] = to[s.meshes[g].idx[i].to_u64()] }
+        s.same[g].truncate(k)
+        s.meshes[g].pos.truncate(k * 3)
+        s.meshes[g].nrm.truncate(k * 3)
+        s.meshes[g].uv.truncate(k * 2)
+        s.meshes[g].color.truncate(k * 4)
+        s.meshes[g].joints.truncate(k * 4)
+        s.meshes[g].weights.truncate(k * 4)
+    }
+}
+/// The column `z - l` beside column `i` of a cloth `nu` cells wide, round the ring if it is one, else no farther than its edge.
+fn column(i: u32, z: u32, l: u32, nu: u32, ring: bool) -> u64 {
+    if ring { return ((i + nu * l + z - l) % nu).to_u64() }
+    std.num.min(if i + z > l { i + z - l } else { 0u32 }, nu).to_u64()
+}
+/// Whether a cell of the cut cloth was kept.
+fn there(kept: [bool], x: i32, y: i32, nu: u32, ring: bool) -> bool {
+    let n = nu.to_i32()
+    let xx = if ring { (x + n) % n } else { x }
+    if xx < 0 || y < 0 || xx >= n { return false }
+    let k = (xx + y * n).to_u64()
+    k < kept.len() && kept[k]
+}

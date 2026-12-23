@@ -1,0 +1,101 @@
+namespace cast
+
+fn slope(x: f32, z: f32) -> f32 { 0.05 * x - 0.08 * z }
+/// Ticks for some seconds; gives the lowest and highest the hips came, as shares of their standing height.
+fn go_on(mut a: Actor, seconds: f32, go: anim.Move) -> (f32, f32) {
+    let hips = a.cast.rig.of(anim.HIPS).to_u64()
+    let (low, high): (f32, f32) = (9.0, 0.0)
+    for _i in 0..(seconds * 60.0).to_u32() {
+        a.tick(Act { go }, 1.0 / 60.0) { x, z => slope(x, z) }
+        let h = a.world[hips].p.y / a.cast.rig.hip_height
+        low = std.f32.min(low, h)
+        high = std.f32.max(high, h)
+    }
+    (low, high)
+}
+/// How far a joint is above the ground.
+fn over_ground(a: Actor, job: u32) -> f32 {
+    let p = a.at().point(a.world[a.cast.rig.of(job).to_u64()].p)
+    p.y - slope(p.x, p.z)
+}
+/// Fails and says why; a test shows only that it failed.
+fn wrong(why: str) fails { Bad } {
+    dbg("$why")
+    fail Bad { why: why.clone() }
+}
+fn falls(name: str, down: str, up: str) fails { Bad } {
+    let a = Actor.on(make(name, Options { whole: true })?, [])
+    let k = a.cast.rig.hip_height
+    let _ = go_on(mut a, 0.5, anim.Move { forward: 0.0 })
+    a.play(down, false)?
+    let _ = go_on(mut a, 2.5, anim.Move { forward: 0.0 })
+    let (_, high) = go_on(mut a, 4.0, anim.Move { forward: 0.0 })
+    if high > 0.4 || a.doing() != down { wrong("$name: after $down the hips are at $high, doing \"${a.doing()}\"")? }
+    for j in [anim.HIPS, anim.HAND, anim.HAND + anim.RIGHT, anim.FOOT, anim.FOOT + anim.RIGHT, anim.HEAD] {
+        let h = over_ground(a, j) / k
+        if h < 0.0 || h > (if j == anim.HEAD || j == anim.HIPS { 0.45 } else { 0.25 }) { wrong("$name: after $down joint $j lies $h hip heights over the ground")? }
+    }
+    // It starts to rise from the ground, not from standing.
+    a.play(up, false)?
+    let (_, soon) = go_on(mut a, 0.5, anim.Move { forward: 0.0 })
+    let _ = go_on(mut a, 3.5, anim.Move { forward: 0.0 })
+    let (low, _) = go_on(mut a, 0.5, anim.Move { forward: 0.0 })
+    if soon > 0.5 || low < 0.85 || a.doing() != "" { wrong("$name: $up is at $soon after half a second and ends at $low, doing \"${a.doing()}\"")? }
+}
+test "a ranger stays down and gets up again" {
+    falls("ranger", "death", "get_up_back")?
+    falls("ranger", "death_front", "get_up_front")?
+}
+test "a giant stays down and gets up again" {
+    falls("giant", "death", "get_up_back")?
+    falls("giant", "death_front", "get_up_front")?
+}
+test "stop lets the fallen stand" {
+    let a = Actor.on(plain_cast("adult")?, [])
+    a.play("death", false)?
+    let _ = go_on(mut a, 3.0, anim.Move { forward: 0.0 })
+    a.stop()
+    let _ = go_on(mut a, 1.0, anim.Move { forward: 0.0 })
+    let (low, _) = go_on(mut a, 0.2, anim.Move { forward: 0.0 })
+    assert(low > 0.85)
+}
+test "who stands shifts weight, and a foot moves only when it is lifted" {
+    let a = Actor.on(plain_cast("adult")?, [])
+    let _ = go_on(mut a, 1.0, anim.Move { forward: 0.0 })
+    let hips = a.cast.rig.of(anim.HIPS).to_u64()
+    let was: [math.Vec3; 2] = [math.Vec3.ZERO; 2]
+    let (left, right): (f32, f32) = (9.0, -9.0)
+    let (slid, steps): ([f32; 2], u32) = ([0.0; 2], 0)
+    for t in 0..3600u32 {
+        a.tick(Act {}, 1.0 / 60.0) { x, z => slope(x, z) }
+        left = std.f32.min(left, a.world[hips].p.x)
+        right = std.f32.max(right, a.world[hips].p.x)
+        for i in 0..2u64 {
+            let ball = a.at().point(a.world[a.cast.rig.of(anim.TOE + i.to_u32() * anim.RIGHT).to_u64()].p)
+            let stands = a.walker.contacts & (if i == 0 { anim.CONTACT_L } else { anim.CONTACT_R }) != 0
+            if t > 0 && stands { slid[i] += std.f32.hypot(ball.x - was[i].x, ball.z - was[i].z) } else { slid[i] = 0.0 }
+            if slid[i] > 0.008 { wrong("standing foot $i slid ${slid[i] * 1000.0} mm at tick $t")? }
+            if !stands { steps += 1 }
+            was[i] = ball
+        }
+    }
+    assert(right - left > 0.03)
+    assert(steps > 0)
+}
+fn walked(seed: u32) -> math.Vec3 fails { Bad } {
+    let a = Actor.on(from_seed(seed)?, [])
+    let _ = go_on(mut a, 3.0, anim.Move { forward: 1.4 })
+    let sum = math.Vec3.ZERO
+    for x in a.world { sum = sum.add(x.p) }
+    sum
+}
+fn from_seed(seed: u32) -> Cast fails { Bad } {
+    let j = from_text("adult", plain("adult") ?? "", Options { seed })?
+    while !j.step()? {}
+    j.finish()?
+}
+test "one person walks the same way every time, and nobody like another" {
+    let (a, b, c) = (walked(3)?, walked(3)?, walked(4)?)
+    assert(a == b)
+    assert(a.distance(c) > 0.05)
+}

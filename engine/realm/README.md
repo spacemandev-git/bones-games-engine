@@ -83,7 +83,7 @@ The key belongs in your game: with it, nobody else can pose as your server.
 | `--stats FILE`, `--json` | `REALM_STATS`, `REALM_JSON=1` | numbers for machines, see below |
 
 The first start makes `realm-data/server.key` and prints its public part. **Keep a copy of that file:** with another key no game that is already out there gets in.
-Every 10 s the server writes a line about itself, on `SIGUSR1` one as JSON. `--stats` appends each second: `tick players late sent received | µs of each tick | µs summed: receive and open, World.tick, snapshots, seal and send | sums since the start`. Those are eleven: packets lost, of these wrongly thought so, silences waited out and messages left out, by UDP and then by WebSocket; UDP packets the system did not take, packets beyond what one may send, UDP packets the system took only when asked again. A last part has its reasons, `error number:times`;
+Every 10 s the server writes a line about itself, on `SIGUSR1` one as JSON. `--stats` appends each second: `tick players late sent received | µs of each tick | µs summed: receive and open, World.tick, snapshots, seal and send | sums since the start`. Those are eleven: packets lost, of these wrongly thought so, silences waited out and messages left out, by UDP and then by WebSocket; UDP packets the system did not take, packets beyond what one may send, UDP packets the system took only when asked again. The saving thread writes the line, so a busy disk does not hold up the world. A last part has its reasons, `error number:times`;
 late are ticks that began more than 5 ms after their time. `SIGTERM` closes the door, lets everybody leave the world, saves, says goodbye and ends with 0.
 When it speaks of UDP packets that the system did not take, players see stutters: give the system larger buffers for sockets.
 While the disk refuses, or is a minute behind, nobody new is let in; the others play on.
@@ -174,7 +174,8 @@ How it works inside: [INSIDE.md](INSIDE.md). The sockets have limits of their ow
 - One world is one process, and what it does in `tick` runs on one thread; receiving, snapshots and sealing use all cores. Several processes can share one world, which is experimental: [ZONES.md](ZONES.md).
 - A crowd on a bad line stutters. 1,000 players in one square, 29 % of the UDP packets lost on purpose, a busy machine: 3 % of the walking neighbours were shown where they
   had been more than two ticks before with the usual `budget` of 1000 and the nearest 500, and 25 % with a `budget` of 2400 and all 1,000. Without loss: 0.0 and 0.9 %.
-- It does not catch up: ticks that a slow world misses are left out and counted.
+- It does not catch up: ticks that a slow world misses are left out and counted. In a world of one process the inputs that players sent meanwhile are then dropped, so their own figures are put back
+  by a step or more after a stall. Worlds of [several zones](ZONES.md) already catch up; for one process that is planned for 0.2.1.
 - The world is not in charge of cheating in your rules: check every wish in `mail` and `tick`.
 - No IPv6 and no `wss://` in the server; native games speak `ws://` and UDP only. The packets are encrypted anyway.
 - `Visit` lives in the same package as the server, so a client's `package.blood` has to grant what a server needs. The web build does not contain the server's code. On macOS a server links the graphics frameworks.

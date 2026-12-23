@@ -33,6 +33,8 @@ pub struct Garment {
     pub tilt: f32 = 0.0
     /// Ragged hem, metres.
     pub torn: f32 = 0.0
+    /// Height of the neckline of a closed garment worn over it, or 0: what that one covers lies flat against the body.
+    pub under: f32 = 0.0
 }
 /// Trunk and skirt in one piece.
 fn Sculpt.robe(mut s: Sculpt, b: Body, g: Garment) {
@@ -55,13 +57,16 @@ fn Sculpt.robe(mut s: Sculpt, b: Body, g: Garment) {
         let rag = g.torn * grow * anim.smooth(0.7, 1.0, v) * (noise(v3(a * 9.0, 1.0, 2.0)) - 0.3)
         let out = below * g.flare + 0.014 * anim.smooth(0.0, 0.08, below) + (shape - 0.55) * g.depth * grow * (0.6 + 0.8 * wob)
         let small = crease(base, 0.0032) * (1.0 - 0.6 * grow)
+        let bare = 1.0 - anim.smooth(g.under - 0.03, g.under - 0.10, y)
+        out = out * bare - 0.014 * (1.0 - bare)
+        small *= bare
         let p = v3(base.x, y + b.up + low + rag, base.z).add(dir.scale(out + small))
         let c = hollow(g.color, (1.0 - shape) * grow * 0.9 + 0.35 * (0.5 - small / 0.0064))
         c = hem(c, g.trim, y - end, g.trim_wide)
         c = hem(c, g.trim, g.top - y, g.trim_wide * 0.6)
         c = c.scale(0.82 + 0.36 * noise(p.scale(5.0)))
         let bones = if y < waist { b.ring_bones(a, y) } else { b.trunk_bones(p) }
-        Pt { p, c, b: bones }
+        Pt { p, c, b: bones, hid: b.hid_trunk(a, y) }
     }
 }
 /// A sleeve from the shoulder to `cuff` metres along the arm. `wide` flares the end.
@@ -73,9 +78,11 @@ fn Sculpt.sleeve(mut s: Sculpt, b: Body, g: Garment, i: u64, cuff: f32, wide: f3
         let ring = pleat(t * 24.0 + 0.6 * a.sin() + 2.0 * noise(v3(a.sin(), t * 5.0, a.cos())))
         let gather = 0.006 * ring * (0.35 + bend) + 0.004 * anim.smooth(0.06, 0.0, cuff - t)
         let bell_end = wide * anim.smooth(cuff - 0.24, cuff, t).pow(1.5) * (0.7 + 0.5 * std.f32.max(-a.sin(), 0.0))
-        let p = b.arm_at(i, t, a, g.ease * anim.smooth(-0.10, 0.02, t) + gather + bell_end)
+        // The upper end closes inside the shoulder.
+        let shut = 0.045 * anim.smooth(-0.050, -0.085, t)
+        let p = b.arm_at(i, t, a, g.ease * anim.smooth(-0.10, 0.02, t) + gather + bell_end - shut)
         let c = hem(hollow(g.color, 0.7 * (1.0 - ring) * (0.4 + bend)), g.trim, cuff - t, g.trim_wide)
-        Pt { p, c: c.scale(0.84 + 0.32 * noise(p.scale(6.0))), b: b.arm_bones(i, t) }
+        Pt { p, c: c.scale(0.84 + 0.32 * noise(p.scale(6.0))), b: b.arm_bones(i, t), hid: b.hid_arm(t) }
     }
 }
 fn Sculpt.trousers(mut s: Sculpt, b: Body, g: Garment, end: f32) {
@@ -83,7 +90,7 @@ fn Sculpt.trousers(mut s: Sculpt, b: Body, g: Garment, end: f32) {
         let a = u * std.f32.TAU
         let y = anim.lerp(0.80, 1.03, v)
         let p = b.trunk(a, y, g.ease * 0.6)
-        Pt { p, c: g.color.scale(0.9), b: b.trunk_bones(p) }
+        Pt { p, c: g.color.scale(0.9), b: b.trunk_bones(p), hid: b.hid_trunk(a, y) }
     }
     for i in 0..2u64 {
         s.sheet(g.mat, 32, 46, true, g.thick) { u, v =>
@@ -93,7 +100,7 @@ fn Sculpt.trousers(mut s: Sculpt, b: Body, g: Garment, end: f32) {
             let ring = pleat(y * 21.0 + 0.7 * a.sin() + 2.0 * noise(v3(a.sin(), y * 5.0, a.cos() + i.to_f32())))
             let p = b.leg_at(i, y, a, g.ease + 0.007 * ring * (0.3 + bend))
             let seam = bell(a.sin().abs() - 1.0, 0.004) * 0.35
-            Pt { p, c: hollow(g.color, 0.75 * (1.0 - ring) * (0.35 + bend) + seam).scale(0.84 + 0.32 * noise(p.scale(6.0))), b: b.leg_bones(i, y) }
+            Pt { p, c: hollow(g.color, 0.75 * (1.0 - ring) * (0.35 + bend) + seam).scale(0.84 + 0.32 * noise(p.scale(6.0))), b: b.leg_bones(i, y), hid: b.hid_leg(y) }
         }
     }
 }
@@ -176,11 +183,11 @@ fn Sculpt.boots(mut s: Sculpt, b: Body, k: Boot) {
 fn Sculpt.hands(mut s: Sculpt, b: Body, mat: u32, c: math.Vec3, ease: f32) {
     let h = b.hands
     let skin = mat == SKIN
+    let red = if skin { c.mul(v3(1.0, 0.72, 0.68)) } else { c.scale(0.8) }
     for i in 0..2u64 {
         let (d, n, w) = (arm_dir(i), palm_dir(i), b.wrist(i))
         let z = v3(0.0, 0.0, 1.0)
-        let (hand, fingers, curl, thumb) = (b.j(J_HAND + i), b.j(J_FINGERS + i), b.j(J_CURL + i), b.j(J_THUMB + i))
-        let red = if skin { c.mul(v3(1.0, 0.72, 0.68)) } else { c.scale(0.8) }
+        let hand = b.j(J_HAND + i)
         s.tube(mat, 24, 18) { u, v =>
             let t = anim.lerp(-0.030, 0.102, v)
             let (sn, cs) = std.f32.sin_cos(u * std.f32.TAU)
@@ -194,53 +201,40 @@ fn Sculpt.hands(mut s: Sculpt, b: Body, mat: u32, c: math.Vec3, ease: f32) {
             let p = w.add(d.scale(t * h)).add(z.scale(std.f32.copysign(cs.abs().pow(e), cs) * (wide * end + ease) * h)).add(n.scale(std.f32.copysign(sn.abs().pow(e), sn) * (deep * end + ease) * h + (ball - knob) * h))
             let col = c.lerp(red, 0.5 * bell(t - 0.090, 0.012) + 0.3 * std.f32.max(sn, 0.0))
             let fold = 1.0 - 0.25 * bell(t - 0.060 - 0.012 * cs, 0.0015) * std.f32.max(sn, 0.0)
-            Pt { p, c: col.scale(fold), b: Bones.two(b.j(J_FORE + i), hand, anim.smooth(-0.030, 0.012, t)).mix(Bones.one(fingers), 0.6 * anim.smooth(0.078, 0.102, t)) }
+            Pt { p, c: col.scale(fold), b: Bones.two(b.j(J_FORE_TWIST + i), hand, anim.smooth(-0.030, 0.012, t)) }
         }
-        for f in 0..4u32 {
-            let q = f.to_u64()
-            let across = [-0.0290f32, -0.0100, 0.0092, 0.0272][q]
-            let long = [0.079f32, 0.088, 0.081, 0.064][q]
-            let r = ([0.0089f32, 0.0091, 0.0087, 0.0077][q] + ease * 0.8) * h
-            let start = w.add(d.scale((0.083 - 0.0006 * (f.to_f32() - 1.2) * (f.to_f32() - 1.2) * 4.0) * h)).add(z.scale(across * h))
-            let path: Vec<math.Vec3> = [start]
-            let p = start
-            let ang: f32 = 0.06
-            for part in 0..6u32 {
-                ang += [0.03f32, 0.10, 0.03, 0.16, 0.03, 0.10][part.to_u64()] * (1.0 + 0.12 * f.to_f32())
-                let (sa, ca) = std.f32.sin_cos(ang)
-                p = p.add(d.scale(ca * long * h * 0.19)).add(n.scale(sa * long * h * 0.19)).add(z.scale(across * 0.035 * h))
-                path.push(p)
-            }
+        for f in 0..5u64 {
+            let j = if f == 0 { J_THUMB_BASE } else { J_INDEX + (f - 1) * 6 }
+            let chain = [b.j(j + i), b.j(j + 2 + i), b.j(j + 4 + i)]
+            let at = [b.digit(i, f, 0), b.digit(i, f, 1), b.digit(i, f, 2), b.digit(i, f, 3)]
+            let long = [at[0].distance(at[1]), at[1].distance(at[2]), at[2].distance(at[3])]
+            let whole = long[0] + long[1] + long[2]
+            let (one, two) = (long[0] / whole, (long[0] + long[1]) / whole)
+            // Radius at the four joints.
+            let r = [[0.0150f32, 0.0118, 0.0112, 0.0078], [0.0092f32, 0.0086, 0.0078, 0.0062], [0.0095f32, 0.0089, 0.0080, 0.0064], [0.0091f32, 0.0084, 0.0076, 0.0061], [0.0080f32, 0.0073, 0.0067, 0.0054]][f]
+            let flat = z.sub(d.scale(z.dot(d)))
+            let across = if f == 0 { at[3].sub(at[0]).cross(n).normalize_or_zero().add(n.scale(0.55)).normalize_or_zero() } else { flat.neg() }
             s.tube(mat, 12, 22) { u, v =>
                 let (sn, cs) = std.f32.sin_cos(u * std.f32.TAU)
-                let m = along(path, v)
-                let dir = along(path, v + 0.03).sub(along(path, v - 0.03)).normalize_or_zero()
-                let up = dir.cross(z).normalize_or_zero()
-                let joint = bell(v - 0.44, 0.06) + 0.8 * bell(v - 0.74, 0.05)
-                let e = if v <= 0.0 || v >= 1.0 { 0.0 } else { anim.lerp(1.06, 0.84, v) * (1.0 + 0.07 * joint) * (1.0 - ((v - 0.90).max(0.0) / 0.10).pow(2.4) * 0.65) }
-                let soft = 0.07 * std.f32.max((v * 9.4).sin(), 0.0)
+                let (k, q) = if v < one { (0u64, v / one) } else if v < two { (1u64, (v - one) / (two - one)) } else { (2u64, (v - two) / (1.0 - two)) }
+                let m = at[k].lerp(at[k + 1], q)
+                let dir = at[std.num.min(k + 1, 3)].sub(at[k]).normalize_or_zero()
+                let back = across.cross(dir).normalize_or_zero()
+                let up = if back.dot(n) > 0.0 { back.neg() } else { back }
+                let x = dir.cross(up)
+                let joint = bell(v - one, 0.05) + 0.8 * bell(v - two, 0.045)
+                let end = if v <= 0.0 || v >= 1.0 { 0.0 } else { (1.0 - std.f32.max((v - 0.90) / 0.10, 0.0).pow(2.4)).max(0.05).sqrt() }
+                let rad = (anim.lerp(r[k], r[k + 1], q) * (1.0 + 0.05 * joint) + ease * 0.8) * h * end
                 let col = c.lerp(red, 0.55 * joint + 0.5 * anim.smooth(0.8, 1.0, v))
-                let bones = Bones.two(hand, fingers, anim.smooth(0.02, 0.16, v)).mix(Bones.one(curl), anim.smooth(0.36, 0.52, v))
-                Pt { p: m.add(z.scale(cs * r * e)).add(up.scale(sn * r * e * (1.0 + soft))), c: col.scale(1.0 - 0.18 * joint * (0.5 + 0.5 * (v * 300.0).sin())), b: bones }
+                let bones = Bones.two(hand, chain[0], anim.smooth(-0.02, 0.10, v)).mix(Bones.one(chain[1]), anim.smooth(one - 0.09, one + 0.07, v)).mix(Bones.one(chain[2]), anim.smooth(two - 0.07, two + 0.05, v))
+                Pt { p: m.add(x.scale(cs * rad)).add(up.scale(sn * rad * 0.94)), c: col.scale(1.0 - 0.18 * joint * (0.5 + 0.5 * (v * 300.0).sin())), b: bones }
             }
             if skin && s.fine > 0.5 {
-                let (a0, a1) = (along(path, 0.84), along(path, 0.97))
-                let dir = a1.sub(a0).normalize_or_zero()
-                let back = z.cross(dir).normalize_or_zero()
-                let sign: f32 = if back.dot(n) > 0.0 { -1.0 } else { 1.0 }
-                s.lump(SKIN, along(path, 0.905).add(back.scale(sign * r * 0.72)), v3(r * 0.62, r * 0.20, long * h * 0.085), anim.quat_of(z.cross(dir).cross(dir).normalize_or_zero(), back.scale(sign), z.cross(dir).cross(dir).normalize_or_zero().cross(back.scale(sign))), 2.8, c.lerp(v3(0.85, 0.62, 0.55), 0.5), Bones.one(curl), 8)
+                let dir = at[3].sub(at[2]).normalize_or_zero()
+                let back = across.cross(dir).normalize_or_zero()
+                let up = if back.dot(n) > 0.0 { back.neg() } else { back }
+                s.lump(SKIN, at[2].lerp(at[3], 0.60).add(up.scale(r[3] * h * 0.98)), v3(r[3] * 0.86 * h, r[3] * 0.24 * h, long[2] * 0.30), anim.quat_of(dir.cross(up).neg(), up, dir.neg()), 2.8, c.lerp(v3(0.85, 0.62, 0.55), 0.5), Bones.one(chain[2]), 8)
             }
-        }
-        let base = w.add(d.scale(0.020 * h)).add(z.scale(-0.020 * h)).add(n.scale(0.007 * h))
-        let dir = d.scale(0.70).add(z.scale(-0.66)).add(n.scale(0.30)).normalize_or_zero()
-        let path = [base, base.add(dir.scale(0.034 * h)), base.add(dir.scale(0.058 * h)).add(d.scale(0.006 * h)), base.add(dir.scale(0.080 * h)).add(d.scale(0.018 * h))]
-        s.tube(mat, 12, 18) { u, v =>
-            let (sn, cs) = std.f32.sin_cos(u * std.f32.TAU)
-            let m = along(path, v)
-            let ahead = along(path, v + 0.03).sub(along(path, v - 0.03)).normalize_or_zero()
-            let x = ahead.cross(n).normalize_or_zero()
-            let e = if v <= 0.0 || v >= 1.0 { 0.0 } else { table([(0.0, 0.0150), (0.3, 0.0135), (0.55, 0.0112), (0.68, 0.0122), (0.88, 0.0104), (1.0, 0.0045)], v) + ease * 0.8 }
-            Pt { p: m.add(x.scale(cs * e * h)).add(x.cross(ahead).scale(sn * e * 0.88 * h)), c: c.lerp(red, 0.4 * bell(v - 0.6, 0.08) + 0.4 * anim.smooth(0.85, 1.0, v)), b: Bones.two(hand, thumb, 0.9 * anim.smooth(0.10, 0.45, v)) }
         }
     }
 }
@@ -256,7 +250,7 @@ fn Sculpt.arms(mut s: Sculpt, b: Body, mat: u32, c: math.Vec3, from: f32) {
     }
 }
 /// A belt round the waist at height `y` with a buckle in front and its free end hanging.
-fn Sculpt.belt(mut s: Sculpt, b: Body, y: f32, wide: f32, ease: f32, c: math.Vec3, metal: math.Vec3, tilt: f32) {
+fn Sculpt.belt(mut s: Sculpt, b: Body, first: u32, y: f32, wide: f32, ease: f32, c: math.Vec3, metal: math.Vec3, tilt: f32) {
     s.sheet(LEATHER, 64, 5, true, 0.006) { u, v =>
         let a = u * std.f32.TAU - std.f32.PI
         let yy = y + (v - 0.5) * wide + tilt * a.sin()
@@ -277,17 +271,16 @@ fn Sculpt.belt(mut s: Sculpt, b: Body, y: f32, wide: f32, ease: f32, c: math.Vec
         Pt { p: f.add(v3(px * k, py * k, -0.002 - sb * 0.0045)), c: metal, b: bone }
     }
     s.lump(STEEL, f.add(v3(wide * 0.1, 0.0, -0.007)), v3(wide * 0.55, 0.0035, 0.003), math.Quat.IDENTITY, 3.0, metal, bone, 8)
-    let hang = b.skirt_bones(f.add(v3(0.05, -0.10, 0.0)))
-    let end = [f.add(v3(0.030, 0.0, 0.004)), f.add(v3(0.055, -0.012, 0.0)), f.add(v3(0.064, -0.075, -0.005)), f.add(v3(0.068, -0.150, -0.010))]
-    s.band(LEATHER, end, wide * 0.8, 0.005, 12, c.scale(0.9), { _p => v3(0.15, 0.0, -1.0).normalize_or_zero() }) { p => bone.mix(hang, anim.smooth(f.y, f.y - 0.12, p.y)) }
+    let end = belt_end(f)
+    s.band(LEATHER, end, wide * 0.8, 0.005, 12, c.scale(0.9), { _p => v3(0.15, 0.0, -1.0).normalize_or_zero() }) { p => chain_bones(bone, first, 2, (end[1].y - p.y) / 0.069) }
 }
-/// A pouch on the belt at angle `a`.
-fn Sculpt.pouch(mut s: Sculpt, b: Body, a: f32, y: f32, ease: f32, size: math.Vec3, c: math.Vec3, metal: math.Vec3) {
-    let p = b.trunk(a, y, ease)
-    let out = v3(a.sin(), 0.0, -a.cos())
+/// The way of a belt's free end from the buckle at `f`; it swings from the second point on.
+fn belt_end(f: math.Vec3) -> [math.Vec3; 4] { [f.add(v3(0.030, 0.0, 0.004)), f.add(v3(0.055, -0.012, 0.0)), f.add(v3(0.064, -0.075, -0.005)), f.add(v3(0.068, -0.150, -0.010))] }
+/// A pouch that hangs from `top` and faces the angle `a`; it swings with the joint `j`.
+fn Sculpt.pouch(mut s: Sculpt, top: math.Vec3, a: f32, size: math.Vec3, j: u32, c: math.Vec3, metal: math.Vec3) {
     let q = math.Quat.from_rotation_y(-a)
-    let bone = b.trunk_bones(p).mix(b.skirt_bones(p.add(v3(0.0, -0.08, 0.0))), 0.35)
-    let mid = p.add(out.scale(size.z * 0.8)).add(v3(0.0, -size.y * 0.8, 0.0))
+    let bone = Bones.one(j)
+    let mid = top.add(v3(0.0, -size.y * 0.8, 0.0))
     s.lump(LEATHER, mid, size, q, 3.6, c, bone, 22)
     s.sheet(LEATHER, 10, 10, false, 0.005) { u, v =>
         let x = (u * 2.0 - 1.0) * size.x * 1.05
@@ -319,11 +312,15 @@ pub struct Cloak {
     /// Half angle round the neck: under a hood it closes in front.
     pub collar: f32 = 2.55
     pub press: f32 = 0.040
+    /// How much of its width it has at the neck; it leaves the shoulders narrow and opens below them.
+    pub gather: f32 = 1.0
 }
 const CLOAK_COLS: u32 = 7
 /// Where a cloak is fastened: below the shoulders, or below the pack that holds it.
 fn Cloak.top(k: Cloak) -> f32 { if k.packed > 0.0 { k.packed } else { 1.34 } }
 fn Cloak.rows(k: Cloak, end: f32) -> u32 { ((k.top() - end) / 0.19).round().clamp(2.0, 6.0).to_u32() }
+/// The place across, 0..1, of what is `u` of the cloth's width from its edge.
+fn Cloak.across(k: Cloak, u: f32, y: f32) -> f32 { 0.5 + (u - 0.5) * anim.lerp(k.gather, 1.0, anim.smooth(1.36, 0.96, y)) }
 /// A point of a cloak: `x` 0..1 across, `y` high before `legs` moves it, `off` its pleat.
 fn Body.cloak_at(b: Body, k: Cloak, x: f32, y: f32, off: f32) -> math.Vec3 {
     let drop = std.f32.max(1.36 - y, 0.0)
@@ -375,6 +372,32 @@ fn Sculpt.cowl(mut s: Sculpt, b: Body, mat: u32, c: math.Vec3, size: f32, back: 
         let y = 1.478 + b.up + 0.022 * ca - back * 0.05 * behind - 0.016 * bell(ca + 1.0, 0.5)
         let p = v3(sa * (rx + cs * fat), y + sn * fat * (1.25 + 0.6 * back * behind), ca * (rz + cs * fat + back * 0.05 * behind) + 0.012)
         Pt { p, c: hollow(c, 1.1 * (1.0 - wind)).scale(0.8 + 0.4 * noise(p.scale(9.0))), b: b.trunk_bones(v3(p.x * 0.7, p.y - 0.03, p.z)) }
+    }
+}
+/// The way of an end of a scarf from the knot at the neck down the chest, `i` 0 left, 1 right and shorter; `ease` is what is worn below.
+fn scarf_end(b: Body, i: u64, long: f32, ease: f32) -> Vec<math.Vec3> {
+    let l = long * (if i == 0 { 1.0 } else { 0.72 })
+    let a = if i == 0 { -0.42f32 } else { 0.10 }
+    [b.trunk(a * anim.lerp(1.0, 0.75, k.to_f32() / 4.0), 1.45 - l * k.to_f32() / 4.0, ease + 0.018 + 0.010 * i.to_f32()) for k in 0..5u32]
+}
+/// A strip of scarf cloth, folded lengthwise at the neck and flat towards a fringed end. Swings with four joints from `first`.
+fn Sculpt.scarf_end(mut s: Sculpt, b: Body, mat: u32, c: math.Vec3, path: [math.Vec3], wide: f32, first: u32) {
+    let held = b.trunk_bones(path[0])
+    s.sheet(mat, 14, 26, false, 0.007) { u, v =>
+        let p = along(path, v)
+        let x = u * 2.0 - 1.0
+        let open = anim.smooth(0.0, 0.7, v)
+        let w = wide * anim.lerp(0.50, 1.0, open) * 0.5
+        let fold = drawn(u * 3.0 + 0.25 * (v * 5.0).sin()) * anim.lerp(0.016, 0.004, open)
+        let stripe = if (v - 0.86).abs() < 0.022 || (v - 0.93).abs() < 0.012 { 0.45 } else { 1.0 }
+        let q = p.add(v3(x * w + 0.006 * (v * 6.0).sin(), 0.0, -fold - 0.004 * (1.0 - x * x)))
+        Pt { p: q, c: hollow(c.scale(stripe), 0.5 * (1.0 - fold / 0.016) * (1.0 - open)).scale(0.85 + 0.3 * noise(q.scale(14.0))), b: chain_bones(held, first, 4, v * 4.0) }
+    }
+    let n = s.count(16, 5)
+    for i in 0..n {
+        let r = anim.chance(17, i)
+        let at = path[4].add(v3(((i.to_f32() + 0.5) / n.to_f32() - 0.5) * wide * 0.96, 0.004, -0.003))
+        s.strand(mat, [at, at.add(v3(0.002 * (r - 0.5), -0.016, 0.0)), at.add(v3(0.008 * (r - 0.5), -0.034 - 0.008 * r, 0.0))], v3(0.0, 0.0, -1.0), Strand { w: 0.0022 * 16.0 / n.to_f32(), d: 0.0022, root: c, tip: c, start: 1.0, end: 0.8, sides: 4, steps: 3 }) { _v => chain_bones(held, first, 4, 4.0) }
     }
 }
 /// A strap over the trunk through (angle, height) points.

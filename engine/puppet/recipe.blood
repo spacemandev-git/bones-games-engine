@@ -1,0 +1,376 @@
+/// Figures as text: one part on each line, `part [style] key=value …`.
+///
+///     figure keeper
+///     plan person tall=120
+///     colours skin=#e9b18a coat=#7a3b2e steel=#a9b8cc
+///     hair tail colour=#3a2418
+///     tunic colour=coat
+///     skin guard                    # what follows is worn only with this skin
+///     armour colour=steel
+///     sword
+///     move nod 0.8: 0 rest; 0.3 head forward 18; 0.8 rest
+namespace puppet
+
+/// One line of a recipe.
+pub struct Line { pub at: u64, pub part: str, pub words: Vec<str> = [], pub keys: Vec<(str, str)> = [], pub rest: str = "" }
+const LONGEST: u64 = 200000
+const MOST_SHAPES: u64 = 200
+fn short(s: str) -> str { if s.len() <= 80 { s.clone() } else { "${s[0..s.floor_char_boundary(76)]}..." } }
+fn Line.bad<T>(l: Line, why: str) -> T fails { Bad } { fail Bad { why: "line ${l.at}, ${short(l.part)}: ${if why.len() > 700 { "${why[0..why.floor_char_boundary(690)]}..." } else { why.clone() }}" } }
+fn split_words(s: str) -> Vec<str> { [w.clone() for w in s.replace("\t", " ").replace(",", " , ").split(" ") if !w.is_empty() && w != ","] }
+fn lines_of(text: str) -> Vec<Line> fails { Bad } {
+    if text.len() > LONGEST { fail Bad { why: "the recipe is ${text.len()} bytes long; $LONGEST is the most" } }
+    let out: Vec<Line> = []
+    let n: u64 = 0
+    for raw in text.lines() {
+        n += 1
+        let l = raw.trim()
+        if l.is_empty() || l.starts_with("#") { continue }
+        // A # after a space begins a remark, unless a colour follows a =.
+        let cut = l.find(" # ") ?? l.len()
+        let l = l[0..cut].trim()
+        let colon = l.find(":") ?? l.len()
+        let head = if l.starts_with("move ") { l[0..colon].trim() } else { l }
+        let words = [w.clone() for w in head.replace("\t", " ").split(" ") if !w.is_empty()]
+        if words.len() == 0 { continue }
+        let o = Line { at: n, part: words[0].clone() }
+        if l.starts_with("move ") {
+            if colon >= l.len() { return o.bad("needs a colon after its name: move wave 1.2: 0 rest; 0.4 arm_n up 120; 1.2 rest")? }
+            o.rest = l[colon + 1..l.len()].clone()
+        }
+        for i in 1..words.len() {
+            let w = words[i]
+            let k = w.find("=") ?? w.len()
+            if k < w.len() { o.keys.push((w[0..k].clone(), w[k + 1..w.len()].clone())) } else { o.words.push(w.clone()) }
+        }
+        out.push(move o)
+        if out.len() > 2000 { fail Bad { why: "more than 2000 lines; a figure needs a few dozen" } }
+    }
+    out
+}
+fn Line.word(l: Line, key: str, or: str) -> str {
+    for k in l.keys { if k.0 == key { return k.1.clone() } }
+    or.clone()
+}
+fn Line.has(l: Line, key: str) -> bool { for k in l.keys { if k.0 == key { return true } }; false }
+fn Line.num(l: Line, key: str, or: f32, low: f32, high: f32) -> f32 fails { Bad } {
+    for k in l.keys { if k.0 == key {
+        let .Some(x) = number(k.1) else { return l.bad("$key=${short(k.1)} should be a number")? }
+        if x < low || x > high { return l.bad("$key=${short(k.1)} should lie between $low and $high")? }
+        return x
+    } }
+    or
+}
+fn number(s: str) -> Option<f32> {
+    let x = std.num.parse_f64(s) catch { std.Malformed { .. } => return .None }
+    let y = x.to_f32()
+    if y.is_finite() && y.abs() < 1.0e7 { .Some(y) } else { .None }
+}
+/// Which of the known styles a line names first; the first of them when it names none.
+fn Line.style(l: Line, known: [str]) -> str fails { Bad } {
+    if l.words.len() == 0 { return known[0].clone() }
+    for k in known { if k == l.words[0] { return k.clone() } }
+    l.bad("there is no style \"${short(l.words[0])}\"; there are ${std.text.join([k.clone() for k in known], ", ")}")?
+}
+fn Line.only(l: Line, known: [str]) fails { Bad } {
+    for k in l.keys { if !named(known, k.0) { return l.bad("does not know ${short(k.0)}=; it knows ${std.text.join([w.clone() for w in known], ", ")}")? } }
+}
+
+/// Shapes for one slot in one skin, until they are painted.
+struct Job { slot: u64, show: str, shapes: Vec<Shape>, bones: Vec<u64>, letters: bool = false, light: f32 = 0.0 }
+/// A figure while its recipe is read.
+struct Work {
+    m: Maker
+    build: Build = Build.Person
+    planned: bool = false
+    /// Height in units; every measure of the parts is a share of it.
+    t: f32 = 120.0
+    head: f32 = 1.0
+    wide: f32 = 1.0
+    colours: Vec<(str, ui.Color)> = []
+    /// Painted under the clothes of every skin.
+    flesh: Vec<Job> = []
+    jobs: Vec<Job> = []
+    bare: Vec<u64> = []
+    g: Gait = Gait {}
+    /// Measures of a beast: half its length, thickness, neck and head.
+    b: Frame = Frame {}
+    moves: Vec<Line> = []
+    spent: f32 = 0.0
+}
+@derive(Copy) struct Frame { half: f32 = 50.0, girth: f32 = 1.0, neck_x: f32 = 0.0, neck_y: f32 = 0.0, head_x: f32 = 0.0, head_y: f32 = 0.0, head_a: f32 = 0.0, size: f32 = 20.0, snout: f32 = 1.0, leg: f32 = 1.0 }
+
+const PARTS: [str; 47] = [
+    "plan", "colours", "finish", "gait", "skin", "move", "point", "hit", "bone", "shape", "bare",
+    "hair", "beard", "face", "tunic", "shirt", "trousers", "boots", "gloves", "sleeves", "belt", "armour", "helmet", "hat", "hood", "crown", "cloak", "scarf", "skirt", "pack",
+    "sword", "axe", "staff", "spear", "bow", "shield", "lantern",
+    "coat", "ears", "tail", "mane", "horns", "wings", "spikes", "eyes", "pattern", "beak"
+]
+/// Makes a figure from a recipe, or from the name of a ready one: see `names()`.
+pub fn figure(text: str) -> Puppet fails { Bad } {
+    let source = text
+    if !text.contains("\n") {
+        let name = text.trim()
+        for r in RECIPES { if r.0 == name { return figure(r.1)? } }
+        fail Bad { why: "there is no figure called \"${short(name)}\"; ready ones are ${std.text.join(names(), ", ")}. A recipe of your own has several lines and begins with: figure NAME" }
+    }
+    let w = Work { m: Maker.new("figure") }
+    let list = lines_of(source)?
+    for l in list { w.line(l)? }
+    if !w.planned { fail Bad { why: "the recipe has no plan; write a line such as: plan person tall=120 (or plan beast, or plan bug legs=6)" } }
+    w.flush()?
+    w.done()?
+}
+/// The recipe of a ready figure, to start your own from.
+pub fn recipe(name: str) -> str fails { Bad } {
+    for r in RECIPES { if r.0 == name { return r.1.clone() } }
+    fail Bad { why: "there is no figure called \"${short(name)}\"; there are ${std.text.join(names(), ", ")}" }
+}
+pub fn names() -> Vec<str> { [r.0.clone() for r in RECIPES] }
+
+fn Work.colour(w: Work, l: Line, key: str, or: str) -> ui.Color fails { Bad } { w.named(l, l.word(key, or))? }
+fn Work.named(w: Work, l: Line, c: str) -> ui.Color fails { Bad } {
+    if ui.Color.parse(c) is .Some(k) { return k }
+    for i in 0..w.colours.len() { let k = w.colours[w.colours.len() - 1 - i]; if k.0 == c { return k.1 } }
+    l.bad("the colour \"${short(c)}\" is unknown; write #rrggbb, or ${if w.colours.len() == 0 { "name it first: colours ${short(c)}=#a0522d" } else { "one of ${std.text.join([k.0.clone() for k in w.colours], ", ")}" }}")?
+}
+fn Work.line(mut w: Work, l: Line) fails { Bad } {
+    if l.part != "figure" && l.part != "colors" && l.part != "armor" && !named(PARTS, l.part) { return l.bad("is no part; there are ${std.text.join([p.clone() for p in PARTS], ", ")}")? }
+    if !w.planned && !named(["figure", "plan", "colours", "colors", "finish", "gait"], l.part) { return l.bad("comes before the plan; the line plan person, plan beast or plan bug belongs above it")? }
+    match l.part {
+        "figure" => {
+            if l.words.len() != 1 { return l.bad("needs one name, in small letters: figure knight")? }
+            w.m.p.name = short(l.words[0])
+        }
+        "colours" | "colors" => for k in l.keys {
+            let .Some(c) = ui.Color.parse(k.1) else { return l.bad("${short(k.0)}=${short(k.1)} should look like ${short(k.0)}=#a0522d")? }
+            w.colours.push((k.0.clone(), c))
+        }
+        "finish" => {
+            l.only(["detail", "line", "ink", "seed"])?
+            w.m.look.pixel = l.style(["smooth", "pixel"])? == "pixel"
+            w.m.look.detail = l.num("detail", w.m.look.detail, 0.25, 8.0)?
+            w.m.look.line = l.num("line", w.m.look.line, 0.0, 8.0)?
+            w.m.look.seed = l.num("seed", 1.0, 0.0, 100000.0)?.to_u32()
+            if l.has("ink") { w.m.look.ink = w.colour(l, "ink", "#1a1026")? }
+        }
+        "gait" => {
+            l.only(["walk", "run", "tempo", "bounce", "swing", "lean"])?
+            w.g.walk = l.num("walk", w.g.walk, 0.3, 6.0)?
+            w.g.run = l.num("run", w.g.run, 0.5, 12.0)?
+            w.g.tempo = l.num("tempo", w.g.tempo, 0.1, 4.0)?
+            w.g.bounce = l.num("bounce", w.g.bounce, 0.0, 3.0)?
+            w.g.swing = l.num("swing", w.g.swing, 0.0, 3.0)?
+            w.g.lean = rad(l.num("lean", 0.0, -30.0, 40.0)?)
+        }
+        "plan" => {
+            if w.planned { return l.bad("is there twice; a figure has one plan")? }
+            w.planned = true
+            match l.style(["person", "beast", "bug"])? { "person" => w.person(l)?, "beast" => w.beast(l)?, _ => w.bug(l)? }
+        }
+        "skin" => {
+            if l.words.len() != 1 { return l.bad("needs one name: skin winter")? }
+            w.flush()?
+            if w.m.p.skins.len() >= 64 { return l.bad("is one too many; 64 skins are the most")? }
+            w.m.skin = match w.m.p.skin(l.words[0]) { .Some(k) => k, .None => { w.m.p.skins.push(Skin { name: l.words[0].clone() }); w.m.p.skins.len() - 1 } }
+        }
+        "bare" => for s in l.words {
+            let .Some(k) = w.m.p.slot(s) else { return l.bad("there is no slot \"${short(s)}\"; there are ${std.text.join([a.name.clone() for a in w.m.p.slots], ", ")}")? }
+            w.bare.push(k)
+        }
+        "move" => w.moves.push(Line { at: l.at, part: l.part.clone(), words: l.words.clone(), rest: l.rest.clone() })
+        "point" => {
+            if l.words.len() < 2 { return l.bad("needs a name and a bone: point muzzle hand_n x=12 y=-3")? }
+            let b = w.bone(l, l.words[1])?
+            w.m.p.points.push(Point { name: l.words[0].clone(), bone: b, x: l.num("x", 0.0, -1.0e4, 1.0e4)?, y: l.num("y", 0.0, -1.0e4, 1.0e4)?, angle: rad(l.num("angle", 0.0, -360.0, 360.0)?) })
+        }
+        "hit" => {
+            if l.words.len() < 2 { return l.bad("needs a name and a bone: hit tail tail_2 r=6")? }
+            let b = w.bone(l, l.words[1])?
+            w.m.p.hits.push(Hit { name: l.words[0].clone(), bone: b, at: [(0.0, 0.0), (w.m.p.bones[b].len, 0.0)], r: l.num("r", 5.0, 0.0, 1.0e4)? })
+        }
+        "bone" => w.own_bone(l)?
+        "shape" => w.own_shape(l)?
+        _ => match w.build { .Person => w.dress_person(l)?, .Beast => w.dress_beast(l)?, .Bug => w.dress_bug(l)? }
+    }
+}
+fn Work.bone(w: Work, l: Line, name: str) -> u64 fails { Bad } {
+    match w.m.p.bone(name) { .Some(b) => b, .None => l.bad("there is no bone \"${short(name)}\"; there are ${std.text.join([b.name.clone() for b in w.m.p.bones], ", ")}")? }
+}
+/// `bone NAME PARENT at=x,y angle=90 len=20 [stiff=0.2] [weight=0.01]`: with `stiff` it swings.
+fn Work.own_bone(mut w: Work, l: Line) fails { Bad } {
+    l.only(["at", "angle", "len", "stiff", "keep", "weight", "before"])?
+    if l.words.len() != 2 { return l.bad("needs a name and the bone it hangs on: bone feather head at=-6,-110 angle=-120 len=18 stiff=0.2")? }
+    if w.m.p.bone(l.words[0]) is .Some(_) { return l.bad("there is a bone called ${short(l.words[0])} already")? }
+    if w.m.p.bones.len() >= MOST_BONES { return l.bad("is one bone too many; $MOST_BONES are the most")? }
+    let up = w.bone(l, l.words[1])?
+    let e = w.m.end_of(up)
+    let at = if l.has("at") { pairs(l, l.word("at", ""), 2)?[0] } else { (e.0, e.1, 0.0f32) }
+    let b = w.m.bone(l.words[0], up.to_i32(), at.0, at.1, l.num("angle", 90.0, -720.0, 720.0)?, l.num("len", 10.0, 0.0, 5000.0)?)
+    if l.has("stiff") {
+        let s = Swing { name: l.words[0].clone(), bones: [b], stiff: l.num("stiff", 0.12, 0.0, 1.0)?, keep: l.num("keep", 0.86, 0.0, 0.99)?, weight: l.num("weight", 0.01, -1.0, 1.0)? }
+        // One that hangs on the end of another belongs to its chain.
+        for i in 0..w.m.p.swings.len() { let k = w.m.p.swings[i].bones.len(); if k > 0 && w.m.p.swings[i].bones[k - 1] == up { w.m.p.swings[i].bones.push(b); return } }
+        w.m.p.swings.push(move s)
+    }
+}
+/// `x,y;x,y;…` or `x,y,r;…` as numbers.
+fn pairs(l: Line, text: str, least: u64) -> Vec<(f32, f32, f32)> fails { Bad } {
+    let out: Vec<(f32, f32, f32)> = []
+    for p in text.split(";") {
+        if p.trim().is_empty() { continue }
+        let v: Vec<f32> = []
+        for n in p.split(",") {
+            let .Some(x) = number(n.trim()) else { return l.bad("\"${short(p)}\" should be numbers with commas, points apart by ; as in at=0,-10,4;12,-14,2")? }
+            v.push(x.clamp(-1.0e4, 1.0e4))
+        }
+        if v.len() < least || v.len() > 3 { return l.bad("the point \"${short(p)}\" needs $least numbers${if least < 3 { " (or 3)" } else { "" }}")? }
+        out.push((v[0], v[1], if v.len() > 2 { v[2] } else { 0.0 }))
+        if out.len() > 200 { return l.bad("has more than 200 points")? }
+    }
+    if out.len() == 0 { return l.bad("needs points: at=0,-10,4;12,-14,2")? }
+    out
+}
+fn stuff_of(l: Line, or: Stuff) -> Stuff fails { Bad } {
+    if !l.has("stuff") { return or }
+    match l.word("stuff", "") {
+        "skin" => .Skin, "cloth" => .Cloth, "fur" => .Fur, "metal" => .Metal, "leather" => .Leather, "scales" => .Scales, "shine" => .Shine, "flat" => .Flat
+        s => l.bad("there is no stuff \"${short(s)}\"; there are skin, cloth, fur, metal, leather, scales, shine, flat")?
+    }
+}
+/// `shape SLOT line|stick|oval|blob|plate at=x,y,r;… colour=c [on=bone,bone] [mark] [melt=2] [show=name] [glow=1]`.
+fn Work.own_shape(mut w: Work, l: Line) fails { Bad } {
+    l.only(["at", "colour", "color", "to", "on", "melt", "round", "blur", "stuff", "size", "angle", "show", "glow", "letters"])?
+    if l.words.len() < 2 { return l.bad("needs a slot and a form: shape badge oval at=4,-70 size=5,6 colour=gold on=chest")? }
+    let forms = ["line", "stick", "oval", "blob", "plate"]
+    if !named(forms, l.words[1]) { return l.bad("there is no form \"${short(l.words[1])}\"; there are line, stick, oval, blob, plate")? }
+    let c = w.named(l, l.word(if l.has("color") { "color" } else { "colour" }, "#c0c0c0"))?
+    let pts = pairs(l, l.word("at", ""), 2)?
+    let stuff = stuff_of(l, .Cloth)?
+    let flat = [(p.0, p.1) for p in pts]
+    let wide = [(p.0, p.1, std.f32.max(p.2, 0.2)) for p in pts]
+    let s = match l.words[1] {
+        "line" => sweep(wide, c, stuff)
+        "stick" => stick(wide, c, stuff)
+        "oval" => { let z = pairs(l, l.word("size", "6,6"), 2)?[0]; oval(pts[0].0, pts[0].1, z.0.abs(), z.1.abs(), l.num("angle", 0.0, -720.0, 720.0)?, c, stuff) }
+        "blob" => blob(flat, c, stuff)
+        _ => plate(flat, c, stuff)
+    }
+    if l.words[1] == "blob" || l.words[1] == "plate" { if pts.len() < 3 { return l.bad("a ${l.words[1]} needs at least three points")? } }
+    if l.has("to") { s.to = w.colour(l, "to", "")? }
+    s.mark = named(l.words, "mark")
+    s.melt = l.num("melt", 0.0, 0.0, 100.0)?
+    s.round = l.num("round", s.round, 0.1, 1000.0)?
+    s.blur = l.num("blur", 0.0, 0.0, 100.0)?
+    let bones: Vec<u64> = []
+    if l.has("on") { for n in l.word("on", "").split(",") { if !n.is_empty() { bones.push(w.bone(l, n)?) } } }
+    if bones.len() > 12 { return l.bad("hangs on more than 12 bones")? }
+    let known = w.m.p.slot(l.words[0])
+    if known.is_none() && bones.len() == 0 { return l.bad("the slot \"${short(l.words[0])}\" is new, so say on which bone it lies: on=head")? }
+    if known.is_none() && w.m.p.slots.len() >= 256 { return l.bad("is one slot too many; 256 are the most")? }
+    let slot = w.m.slot(l.words[0], if bones.len() > 0 { bones[0] } else { 0 })
+    let show = l.word("show", "")
+    if bones.len() == 0 { w.put(slot, [move s]) } else { w.job(slot, show, bones); w.jobs[w.at_job(slot, show)].shapes.push(move s) }
+    let j = w.at_job(slot, show)
+    if l.has("glow") { w.m.p.slots[slot].glow = l.num("glow", 1.0, 0.0, 4.0)? }
+    if named(l.words, "letters") { w.jobs[j].letters = true }
+}
+fn Work.at_job(w: Work, slot: u64, show: str) -> u64 { for i in 0..w.jobs.len() { if w.jobs[i].slot == slot && w.jobs[i].show == show { return i } }; 0 }
+/// Starts the painting of a slot for this skin, on what lies under all clothes.
+fn Work.job(mut w: Work, slot: u64, show: str, bones: [u64]) {
+    for j in w.jobs { if j.slot == slot && j.show == show { return } }
+    let o = Job { slot, show: show.clone(), shapes: [], bones: [b for b in bones] }
+    for f in w.flesh { if f.slot == slot && f.show == show { o.shapes = f.shapes.clone(); o.bones = f.bones.clone() } }
+    w.jobs.push(move o)
+}
+/// Adds shapes to the painting of a slot, on the bones that its flesh lies on.
+fn Work.put(mut w: Work, slot: u64, shapes: Vec<Shape>) {
+    w.job(slot, "", [])
+    let j = w.at_job(slot, "")
+    for s in shapes { w.jobs[j].shapes.push(s.clone()) }
+}
+/// The same for a slot of its own, on these bones.
+fn Work.lay(mut w: Work, slot: str, bones: [u64], shapes: Vec<Shape>) {
+    let s = w.m.slot(slot, bones[0])
+    w.job(s, "", bones)
+    let j = w.at_job(s, "")
+    for k in shapes { w.jobs[j].shapes.push(k.clone()) }
+}
+fn Work.flesh_on(mut w: Work, slot: str, show: str, bones: [u64], move shapes: Vec<Shape>) {
+    let s = w.m.slot(slot, bones[0])
+    w.flesh.push(Job { slot: s, show: show.clone(), shapes, bones: [b for b in bones] })
+}
+/// Paints what the skin of the moment has gathered. The naked figure is painted with the first skin.
+fn Work.flush(mut w: Work) fails { Bad } {
+    if w.m.skin == 0 && w.planned { for i in 0..w.flesh.len() { let f = w.flesh[i]; let (s, n, b) = (f.slot, f.show.clone(), f.bones.clone()); w.job(s, n, b) } }
+    let jobs: Vec<Job> = []
+    std.mem.swap(mut jobs, mut w.jobs)
+    for j in jobs {
+        if w.bare.contains(j.slot) || j.shapes.len() == 0 { continue }
+        if j.shapes.len() > MOST_SHAPES { fail Bad { why: "the picture for ${short(w.m.p.slots[j.slot].name)} is made of ${j.shapes.len()} shapes; $MOST_SHAPES are the most. Is a line of clothes in the recipe many times?" } }
+        // A leg grows out of the body without a seam.
+        let name = w.m.p.slots[j.slot].name.clone()
+        if name.starts_with("leg_") && w.build != .Bug && j.bones.len() > 1 {
+            let h = w.m.start_of(j.bones[0])
+            let r = match w.build { .Person => 0.060f32, _ => if name == "leg_h_n" { 0.135 * w.b.leg } else { 0.105 * w.b.leg } } * w.t
+            w.m.look.fade_x = h.0
+            w.m.look.fade_y = h.1 - r * (if w.build == .Person { 0.25f32 } else { 1.0 })
+            w.m.look.fade_from = r * (if w.build == .Person { 0.42f32 } else { 1.55 })
+            w.m.look.fade_to = r * (if w.build == .Person { 1.05f32 } else { 2.25 })
+        }
+        let k = w.m.paint(j.slot, if j.show.is_empty() { "on" } else { j.show }, j.shapes.clone(), j.bones)
+        w.m.look.fade_to = 0.0
+        if name == "hips" && j.bones.len() == 3 { w.m.skirt(k, j.bones, (-0.470 * w.t) - w.up(), (-0.36 * w.t) - w.up(), 0.075 * w.t * w.wide) }
+        let a = w.m.p.pictures[w.m.p.pieces[k].picture].art
+        w.spent += (a.w * a.h).to_f32() * (1.0 + j.shapes.len().to_f32() / 20.0)
+        if w.spent > 24.0e6 { fail Bad { why: "the pictures of ${short(w.m.p.name)} are too large together; make finish detail= smaller, now ${w.m.look.detail}" } }
+        w.m.p.pieces[k].letters = j.letters
+        // The other side of the body is the same picture in its shade.
+        let from = w.m.p.slots[j.slot].name.clone()
+        if from.ends_with("_n") {
+            let to = "${from[0..from.len() - 1]}f"
+            if w.pairs_of(from) { if w.m.p.slot(to) is .Some(t) {
+                let map: Vec<(u64, u64)> = []
+                for b in 0..w.m.p.bones.len() { let n = w.m.p.bones[b].name; if n.ends_with("_n") { if w.m.p.bone("${n[0..n.len() - 1]}f") is .Some(o) { map.push((b, o)) } } }
+                let _ = w.m.twin(k, t, if j.show.is_empty() { "on" } else { j.show }, map, ui.Color { r: 0.66, g: 0.62, b: 0.76, a: 1.0 })
+            } }
+        }
+    }
+    if w.m.skin > 0 { for s in w.bare { if w.m.p.slots[s].shows.len() == 0 { continue }; let show = 0u32; w.m.p.skins[w.m.skin].pieces.push(Worn { slot: s.to_u32(), show, piece: NOTHING }) } }
+    w.bare = []
+}
+/// Slots whose far side is painted from the near one.
+fn Work.pairs_of(w: Work, slot: str) -> bool { slot.starts_with("arm") || slot.starts_with("leg") || slot.starts_with("wing") || slot.starts_with("fore") || slot.starts_with("hind") || slot.starts_with("ear") }
+/// Everything is painted: clips from the gait and from words.
+fn Work.done(move w: Work) -> Puppet fails { Bad } {
+    let g = w.g
+    let own = w.moves
+    let p = w.m.finish()
+    if g.legs.len() > 0 {
+        p.clips.push(g.bake(p, "idle", 0.0))
+        p.clips.push(g.bake(p, "walk", g.walk))
+        p.clips.push(g.bake(p, "run", g.run))
+    }
+    p.gait = .Some(move g)
+    let ready: Vec<Line> = []
+    for m in match w.build { .Person => PERSON_MOVES[..], .Beast => BEAST_MOVES[..], .Bug => BUG_MOVES[..] } {
+        let more = lines_of(m)?; ready.append_cloned(more)
+    }
+    for l in ready { let c = p.move_from(l, true)?; p.clips.push(move c) }
+    for l in own {
+        let c = p.move_from(l, false)?
+        // One's own move takes the place of a ready one.
+        match p.clip(c.name) { .Some(i) => { p.clips[i] = move c }, .None => p.clips.push(move c) }
+        if p.clips.len() > 400 { return l.bad("is one move too many; 400 are the most")? }
+    }
+    p
+}
+fn drop_slot(mut l: Vec<Job>, slot: u64) {
+    let i: u64 = 0
+    while i < l.len() { if l[i].slot == slot { let _ = l.remove(i) ?? Job { slot, show: "", shapes: [], bones: [] } } else { i += 1 } }
+}
+/// A tool that is held again elsewhere takes its old point away.
+fn Work.no_point(mut w: Work, name: str) {
+    let i: u64 = 0
+    while i < w.m.p.points.len() { if w.m.p.points[i].name == name { let _ = w.m.p.points.remove(i) ?? Point { name: "", bone: 0, x: 0.0, y: 0.0 } } else { i += 1 } }
+}

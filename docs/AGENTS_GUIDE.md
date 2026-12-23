@@ -79,6 +79,8 @@ then `bones playtest NAME --env CALM=1`. A hero who falls on the way begins agai
 
 **What the tools cannot test**: two players (`tools/net-two.sh`), a server (`tools/test/realm.sh`), a mod (`bones graft test`), a module (`tools/blood test organs/NAME`), a data set (`tools/bones record --check`). Each has its own test, named here.
 
+**Text in other scripts** can be tested without a picture: shape it with `letters.Shaper` and assert that no glyph is 0 (the font lacks that letter), and that the widths fit. The recipe with a caret in `docs/RECIPES.md` has the few lines.
+
 ## Reading a playtest
 `FAIL` lists each finding with its time, a hint, a picture and an input file. Replay it with the printed `bones play … --script FILE --frame N`, before and after your fix.
 The tester relies on determinism (fixed ticks, seeded randomness); it checks that first. It walks, jumps, strikes, drives and flies, waits for a countdown, answers people who talk (`agent.note` what they say) and begins a new round when one is lost: puzzles and menus need your own `--play "…"`, which it plays first.

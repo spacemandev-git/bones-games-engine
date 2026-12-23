@@ -1,0 +1,251 @@
+/// For makers of parts: joints, sockets, meshes of their own, and the things to hold that are built on them.
+namespace cast
+
+/// A joint that a part of yours needs, `at` in the space of the body. Call it whenever the part is drawn: the first call
+/// adds the joint, later ones give its number.
+pub fn Job.joint(mut j: Job, name: str, parent: str, at: math.Vec3) -> u32 fails { Bad } {
+    for i in 0..j.joints.len() { if j.joints[i].name == name { return i.to_u32() } }
+    if !j.planning { fail Bad { why: "joint \"${name}\" was not asked for while planning: ask for the same joints at every level" } }
+    let known = false
+    for q in j.joints { if q.name == parent { known = true } }
+    if !known { fail Bad { why: "joint \"${name}\" hangs on \"${parent}\", which is not there${hint(parent, [q.name.clone() for q in j.joints])}" } }
+    j.joints.push(anim.Joint { name: name.clone(), parent: parent.clone(), at })
+    (j.joints.len() - 1).to_u32()
+}
+/// Lets the chain that begins at joint `first` swing; `radius` keeps it off the body.
+pub fn Job.spring(mut j: Job, first: str, radius: f32, d: anim.SpringDesc) { if j.planning { j.springs.push((first.clone(), radius, d)) } }
+/// The weights of a point that follows one joint: "hips", "spine", "chest", "neck", "head", "clavicle_l", "arm_l",
+/// "fore_l", "hand_l", "fingers_l", "thigh_l", "shin_l", "foot_l", "toe_l", the same with _r, or a joint of yours.
+pub fn Job.bone(j: Job, name: str) -> Bones fails { Bad } {
+    for i in 0..j.joints.len() { if j.joints[i].name == name { return Bones.one(i.to_u32()) } }
+    fail Bad { why: "no joint called \"${name}\"${hint(name, [q.name.clone() for q in j.joints])}" }
+}
+/// Keeps the fingers of a hand closed round something: 0 left, 1 right; `how` 0 open to 1 a fist.
+pub fn Job.close_hand(mut j: Job, hand: u64, how: f32) { j.grip[hand] = how }
+/// The weights of any point near the body, for garments and body parts given as meshes.
+pub fn Body.cling(b: Body, p: math.Vec3) -> Bones {
+    let s: u64 = if p.x < 0.0 { 0 } else { 1 }
+    let d = arm_dir(s)
+    let from = p.sub(b.shoulder(s))
+    let t = from.dot(d)
+    let off = from.sub(d.scale(t)).length()
+    if t > 0.05 && off < 0.16 { return b.arm_bones(s, t) }
+    if p.y > b.neck_y() - 0.02 { return b.head_bones(p.sub(b.head_at()).scale(1.0 / b.head)) }
+    if p.y < b.hip_y() - 0.06 {
+        if p.y < 0.075 && p.z < -0.05 { return Bones.one(b.j(J_TOE + s)) }
+        return b.leg_bones(s, p.y)
+    }
+    b.trunk_bones(p)
+}
+
+/// A place on a character that is being built, in the space of the body. The thing's own up is the socket's up; its -Z points
+/// away from the body, and in a hand the way it punches.
+pub struct Mount { pub at: anim.Xf, pub bones: Bones }
+/// What `SOCKETS` are for, in their order.
+const SAYS: [str; 11] = ["in the left fist; up is the side of the thumb", "in the right fist; up is the side of the thumb", "left hip, over the clothes", "right hip", "between the shoulder blades", "breast bone", "crown of the head", "outside of the left shoulder", "outside of the right shoulder", "outside of the left thigh", "outside of the right thigh"]
+/// More places, for smaller things.
+const PLACES: [(str, str); 16] = [
+    ("on_fore_l", "outside of the left forearm, for shields"), ("on_fore_r", "outside of the right forearm"), ("on_belt", "front of the belt"), ("on_belt_l", "belt, left of the front"), ("on_belt_r", "belt, right of the front"), ("on_belt_back", "back of the belt")
+    ("on_chest_l", "left breast, for badges"), ("on_chest_r", "right breast"), ("on_back_l", "behind the left shoulder"), ("on_back_r", "behind the right shoulder")
+    ("on_neck", "hollow of the throat"), ("on_face", "between the eyes"), ("on_mouth", "lips"), ("on_shin_l", "front of the left shin"), ("on_shin_r", "front of the right shin"), ("on_ground", "between the feet")
+]
+/// Names of the sockets of every character and where they are.
+pub fn sockets() -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    for i in 0..SOCKETS.len() { out.push((SOCKETS[i].clone(), SAYS[i].clone())) }
+    for q in PLACES { out.push((q.0.clone(), q.1.clone())) }
+    out
+}
+/// How far clothes stand off the trunk and off the thighs.
+fn Job.worn(j: Job) -> (f32, f32) {
+    let (top, leg) = (0.0f32, 0.0f32)
+    for l in j.lines {
+        if is_gown(l.part) || l.part == "cuirass" || l.part == "jerkin" || l.part == "belt" { top = std.f32.max(top, l.num("ease", if l.part == "cuirass" { 0.030 } else { 0.022 }) ?? 0.022) }
+        if l.part == "trousers" { leg = l.num("ease", 0.012) ?? 0.012 }
+    }
+    (top, leg)
+}
+/// A socket by name; `sockets()` lists them.
+pub fn Job.socket(j: Job, name: str) -> Mount fails { Bad } {
+    let b = j.body
+    let (ease, leg) = j.worn()
+    for q in b.sockets(ease, leg) { if q.name == name { return Mount { at: q.at, bones: Bones.one(q.joint) } } }
+    let s: u64 = if name.ends_with("_r") { 1 } else { 0 }
+    // Places round the trunk by angle and height.
+    let round: [(str, f32, f32); 8] = [("on_belt", 0.0, 0.975), ("on_belt_l", -0.75, 0.975), ("on_belt_r", 0.75, 0.975), ("on_belt_back", 3.1415927, 0.975), ("on_chest_l", -0.62, 1.34), ("on_chest_r", 0.62, 1.34), ("on_back_l", -2.55, 1.36), ("on_back_r", 2.55, 1.36)]
+    for q in round { if q.0 == name { return Mount { at: anim.Xf { p: b.trunk(q.1, q.2, ease), q: anim.quat_up_forward(math.Vec3.Y, v3(q.1.sin(), 0.0, -q.1.cos())) }, bones: Bones.one(b.j(if q.2 < 1.2 { J_HIPS } else { J_CHEST })) } } }
+    if name.starts_with("on_fore_") { return Mount { at: anim.Xf { p: b.arm_at(s, UPPER + 0.13, 1.5708, 0.022), q: anim.quat_up_forward(arm_dir(s).neg(), palm_dir(s).neg()) }, bones: Bones.one(b.j(J_FORE + s)) } }
+    if name.starts_with("on_shin_") { return Mount { at: anim.Xf { p: b.leg_at(s, b.knee_y() * 0.62, 0.0, 0.020) }, bones: Bones.one(b.j(J_SHIN + s)) } }
+    let (h, head) = (b.head_at(), Bones.one(b.j(J_HEAD)))
+    if name == "on_face" { return Mount { at: anim.Xf { p: h.add(v3(0.0, EYE_AT.y, -0.093).scale(b.head)) }, bones: head } }
+    if name == "on_mouth" { return Mount { at: anim.Xf { p: h.add(b.soft(v3(0.0, MOUTH_Y, -0.092)).scale(b.head)) }, bones: head } }
+    if name == "on_neck" { return Mount { at: anim.Xf { p: b.trunk(0.0, 1.455, 0.006) }, bones: Bones.one(b.j(J_CHEST)) } }
+    if name == "on_ground" { return Mount { at: anim.Xf {}, bones: Bones.one(b.j(J_HIPS)) } }
+    let all = [q.0.clone() for q in sockets()]
+    // "back" and "hand_r" are what one tries first.
+    for w in ["on_${name}", name.replace("hand", "grip")] { if all.contains(w) { fail Bad { why: "no socket called \"${name}\"; did you mean \"${w}\"?" } } }
+    fail Bad { why: "no socket called \"${name}\"${hint(name, all)}" }
+}
+/// The socket a line asks for with `at=`, or `d`.
+pub fn Job.socket_of(j: Job, l: Line, d: str) -> Mount fails { Bad } { j.socket(l.word("at", d)) catch { Bad { why } => { fail l.bad(why) } } }
+/// The sockets of the finished skeleton, relative to their joints.
+fn Job.fixed(j: Job, rig: anim.Rig) -> Vec<Socket> fails { Bad } {
+    let out: Vec<Socket> = []
+    for q in sockets() {
+        let s = j.socket(q.0)?
+        let joint = s.bones.j[0]
+        out.push(Socket { name: q.0.clone(), joint, at: rig.world[joint.to_u64()].inverse().mul(anim.Xf { p: s.at.p.scale(j.scale), q: s.at.q }) })
+    }
+    out
+}
+
+/// Adds a mesh of your own. Its points go through `at`; without weights of its own every point follows `bones`, or where
+/// that is `.None` the nearest part of the body. Vertex colours stay, times `c`.
+pub fn Sculpt.mesh(mut s: Sculpt, b: Body, m: geo.Mesh, mat: u32, at: anim.Xf, bones: Option<Bones>, c: math.Vec3) {
+    let first = s.start(mat)
+    let g = mat.to_u64()
+    let base = s.same[g].len().to_u32()
+    let (n, uv, tint, own) = (m.vertex_count(), m.uv.len() > 0, m.color.len() > 0, m.weights.len() > 0)
+    let seen: Map<(i32, i32, i32), u32> = Map.new()
+    for i in 0..n {
+        let p = at.point(m.at(i))
+        let w = if bones is .Some(k) { k } else if own { Bones { j: [m.joints[i * 4], m.joints[i * 4 + 1], m.joints[i * 4 + 2], m.joints[i * 4 + 3]], w: [m.weights[i * 4], m.weights[i * 4 + 1], m.weights[i * 4 + 2], m.weights[i * 4 + 3]] } } else { b.cling(p) }
+        let q = Pt { p, c: if tint { c.mul(v3(m.color[i * 4], m.color[i * 4 + 1], m.color[i * 4 + 2])) } else { c }, b: w }
+        let k = s.vertex(mat, q, if uv { m.uv[i * 2] } else { 0.0 }, if uv { m.uv[i * 2 + 1] } else { 0.0 })
+        // Corners at one place with one normal are one corner; an edge that is sharp in the mesh stays sharp.
+        let x = m.normal_at(i)
+        let key = ((p.x * 20000.0).round().to_i32() * 9 + (x.x * 4.0).round().to_i32(), (p.y * 20000.0).round().to_i32() * 9 + (x.y * 4.0).round().to_i32(), (p.z * 20000.0).round().to_i32() * 9 + (x.z * 4.0).round().to_i32())
+        if seen.get_cloned(key) is .Some(v) { s.same[g][k.to_u64()] = v } else { seen.insert(key, k) }
+    }
+    for i in m.idx { s.meshes[g].idx.push(base + i) }
+    s.piece(mat, first)
+}
+/// Notes down the triangles since `first` as one surface, whichever way it faces.
+fn Sculpt.piece(mut s: Sculpt, mat: u32, first: u64) {
+    let end = s.meshes[mat.to_u64()].idx.len()
+    if end > first { s.pieces.push(Piece { mat, first: first.to_u32(), count: (end - first).to_u32() }) }
+}
+fn Job.lay(mut j: Job, mut s: Sculpt, l: Line) fails { Bad } {
+    let name = l.word("name", "")
+    let found: i32 = -1
+    for k in 0..2u64 { for i in 0..j.meshes.len() { if j.meshes[i].0 == (if k == 0 { "${name}.${j.level}" } else { name }) && found < 0 { found = i.to_i32() } } }
+    if found < 0 {
+        if j.meshes.len() == 0 { fail l.bad("no mesh called \"${name}\": give it in `Options.meshes`") }
+        fail l.bad("no mesh called \"${name}\"${hint(name, [m.0.clone() for m in j.meshes])}")
+    }
+    let m = j.meshes[found.to_u64()].1.clone()
+    if m.idx.len() == 0 || m.idx.len() % 3 != 0 { fail l.bad("mesh \"${name}\" has no triangles") }
+    for w in m.joints { if w.to_u64() >= j.joints.len() { fail l.bad("mesh \"${name}\" follows joint ${w}, but there are ${j.joints.len()}") } }
+    let (mat, c, size) = (j.stuff(l, "leather")?, j.color(l, "color", "white")?, l.num("size", 1.0)?)
+    let by = anim.Xf { p: v3(l.num("x", 0.0)?, l.num("y", 0.0)?, l.num("z", 0.0)?), q: anim.ry(l.num("turn", 0.0)?).mul(anim.rx(l.num("tilt", 0.0)?)), s: size / j.scale }
+    if l.has("at") {
+        let k = j.socket_of(l, "on_back")?
+        j.clasp(l)
+        s.mesh(j.body, m, mat, k.at.mul(by), .Some(k.bones), c)
+    } else { s.mesh(j.body, m, mat, by, .None, c) }
+}
+/// Something in a hand closes it.
+fn Job.clasp(mut j: Job, l: Line) {
+    let at = l.word("at", "")
+    if at == "grip_l" { j.grip[0] = 0.92 } else if at == "grip_r" { j.grip[1] = 0.92 }
+}
+fn Job.draw_blade(mut j: Job, mut s: Sculpt, l: Line) fails { Bad } {
+    let k = j.socket_of(l, "grip_r")?
+    if !l.has("at") { j.grip[1] = 0.92 }
+    j.clasp(l)
+    let (metal, grip) = (j.color(l, "metal", "steel")?, j.color(l, "grip", "leather")?)
+    let (long, wide, u0) = (l.num("long", 0.80)? / j.scale, l.num("wide", 0.045)?, 1.0 / j.scale)
+    let at = k.at
+    s.tube(LEATHER, 10, 12) { u, v =>
+        let (sn, cs) = std.f32.sin_cos(u * std.f32.TAU)
+        let e = if v <= 0.0 || v >= 1.0 { 0.0 } else { 0.0145 + 0.0015 * pleat(v * 8.0) }
+        Pt { p: at.point(v3(cs * e * 0.8, anim.lerp(-0.075, 0.075, v), sn * e).scale(u0)), c: grip, b: k.bones }
+    }
+    s.lump(STEEL, at.point(v3(0.0, -0.088, 0.0).scale(u0)), v3(0.019, 0.017, 0.019).scale(u0), at.q, 2.0, metal, k.bones, 12)
+    s.lump(STEEL, at.point(v3(0.0, 0.082, 0.0).scale(u0)), v3(0.013, 0.010, wide * 1.6).scale(u0), at.q, 3.5, metal, k.bones, 12)
+    // Two edges, a ridge between them and a point. The edge faces along the fingers.
+    s.tube(STEEL, 4, 14) { u, v =>
+        let (sn, cs) = std.f32.sin_cos(u * std.f32.TAU)
+        let w = wide * 0.5 * anim.lerp(1.0, 0.72, v) * anim.smooth(1.0, 0.90, v)
+        Pt { p: at.point(v3(cs * 0.0045 * anim.smooth(1.02, 0.85, v) * u0, 0.09 * u0 + v * long, sn * w * u0)), c: metal.scale(if cs.abs() > 0.5 { 0.85 } else { 1.15 }), b: k.bones }
+    }
+}
+fn Job.draw_pole(mut j: Job, mut s: Sculpt, l: Line) fails { Bad } {
+    let k = j.socket_of(l, "grip_r")?
+    j.clasp(l)
+    let (wood, metal) = (j.color(l, "color", "brown")?, j.color(l, "metal", "metal")?)
+    let (long, thick, below, u0) = (l.num("long", 1.75)? / j.scale, l.num("thick", 0.030)? * 0.5 / j.scale, l.num("below", 0.55)?, 1.0 / j.scale)
+    let tip = l.word("tip", "none")
+    let (at, foot) = (k.at, -long * below)
+    s.tube(HORN, 9, 22) { u, v =>
+        let (sn, cs) = std.f32.sin_cos(u * std.f32.TAU)
+        let r = thick * (0.92 + 0.16 * noise(v3(0.0, v * 14.0, 2.0)))
+        Pt { p: at.point(v3(cs * r, foot + long * v, sn * r)), c: wood.scale(0.8 + 0.4 * noise(v3(cs * 3.0, v * 40.0, sn * 3.0))), b: k.bones }
+    }
+    if tip == "knob" { s.lump(HORN, at.point(v3(0.0, foot + long, 0.0)), v3(0.034, 0.045, 0.034).scale(u0), at.q, 2.0, wood, k.bones, 14) }
+    if tip == "spear" { s.tube(STEEL, 4, 10) { u, v =>
+        let (sn, cs) = std.f32.sin_cos(u * std.f32.TAU)
+        let w = (if v < 0.3 { anim.lerp(0.016, 0.036, v / 0.3) } else { anim.lerp(0.036, 0.0, (v - 0.3) / 0.7) }) * u0
+        Pt { p: at.point(v3(cs * w * 0.28, foot + long - 0.03 * u0 + v * 0.26 * u0, sn * w)), c: metal, b: k.bones }
+    } }
+}
+fn Job.draw_shield(mut j: Job, mut s: Sculpt, l: Line) fails { Bad } {
+    let k = j.socket_of(l, "on_fore_l")?
+    let (c, metal) = (j.color(l, "color", "main")?, j.color(l, "metal", "metal")?)
+    let (w, h, u0) = (l.num("wide", 0.62)? * 0.5 / j.scale, l.num("long", 0.62)? * 0.5 / j.scale, 1.0 / j.scale)
+    let at = k.at.mul(anim.Xf { p: v3(0.0, 0.0, -0.035 * u0) })
+    let point = if h > w * 1.2 { 1.0f32 } else { 0.0 }
+    s.tube(HORN, 32, 12) { u, v =>
+        let (sn, cs) = std.f32.sin_cos(u * std.f32.TAU)
+        // Face from the middle to the rim, then the back again.
+        let r = 1.0 - (v * 2.0 - 1.0).abs()
+        let front = v < 0.5
+        // A tall shield runs to a point below.
+        let slim = 1.0 - 0.75 * point * std.f32.max(-sn, 0.0).pow(2.0) * r
+        let dome = 0.07 * u0 * (1.0 - r * r) + (if front { 0.007 * u0 } else { -0.007 * u0 })
+        let rim = r > 0.88
+        Pt { p: at.point(v3(cs * w * r * slim, sn * h * r, -dome)), c: if rim { metal } else { c.scale(if front { 1.0 } else { 0.45 }) }, b: k.bones }
+    }
+    s.lump(STEEL, at.point(v3(0.0, 0.0, -0.078 * u0)), v3(0.055, 0.055, 0.030).scale(u0), at.q, 2.0, metal, k.bones, 16)
+}
+fn Job.draw_glasses(mut j: Job, mut s: Sculpt, l: Line) fails { Bad } {
+    let b = j.body
+    let c = j.color(l, "color", "black")?
+    let k = b.head * l.num("size", 1.0)?
+    let bone = Bones.one(b.j(J_HEAD))
+    let h = b.head_at()
+    for i in 0..2u64 {
+        let o = side(i)
+        let m = h.add(v3(o * EYE_AT.x * 1.04, EYE_AT.y - 0.003, -0.0985).scale(b.head))
+        s.torus(HORN, 24, 6) { u, v =>
+            let (sa, ca) = std.f32.sin_cos(u * std.f32.TAU)
+            let (sb, cb) = std.f32.sin_cos(v * std.f32.TAU)
+            let r = 0.0225 + 0.0014 * cb
+            // The lenses turn a little towards the temples.
+            Pt { p: m.add(v3(ca * r * 1.08, sa * r * 0.92, 0.0014 * sb + std.f32.max(ca * o, 0.0) * 0.006).scale(k)), c, b: bone }
+        }
+        // The arm to the ear.
+        let from = m.add(v3(o * 0.0245, 0.004, 0.006).scale(k))
+        let ear = h.add(v3(o * 0.0815, 0.088, 0.010).scale(b.head))
+        s.strand(HORN, [from, from.lerp(ear, 0.5).add(v3(o * 0.004 * k, 0.0, 0.0)), ear, ear.add(v3(-o * 0.002, -0.022, 0.014).scale(k))], v3(o, 0.0, 0.0), Strand { w: 0.0020 * k, d: 0.0013 * k, root: c, tip: c, start: 1.0, end: 0.6, sides: 5, steps: 8 }) { _v => bone }
+    }
+    let mid = h.add(v3(0.0, EYE_AT.y + 0.004, -0.1015).scale(b.head))
+    s.strand(HORN, [mid.add(v3(-0.0115 * k, 0.0, 0.002)), mid.add(v3(0.0, 0.003 * k, -0.0015)), mid.add(v3(0.0115 * k, 0.0, 0.002))], v3(0.0, 0.0, -1.0), Strand { w: 0.0018 * k, d: 0.0014 * k, root: c, tip: c, start: 1.0, end: 0.9, sides: 5, steps: 6 }) { _v => bone }
+}
+fn Job.draw_crest(mut j: Job, mut s: Sculpt, l: Line) fails { Bad } {
+    let b = j.body
+    let c = j.color(l, "color", "hair")?
+    let (n, big) = (std.num.max(l.num("n", 7.0)?.to_u32(), 1), l.num("size", 1.0)?)
+    let bone = Bones.one(b.j(J_HEAD))
+    for i in 0..n {
+        let t = (i.to_f32() + 0.5) / n.to_f32()
+        // From the forehead over the crown to the neck.
+        let a: f32 = if t < 0.45 { 0.0 } else { std.f32.PI }
+        let y = if t < 0.45 { anim.lerp(0.185, 0.2275, t / 0.45) } else { anim.lerp(0.2275, 0.05, (t - 0.45) / 0.55) }
+        let foot = b.head_at().add(skull(a, y, -0.004).scale(b.head))
+        let out = foot.sub(b.head_at().add(v3(0.0, 0.10, 0.004).scale(b.head))).normalize_or_zero()
+        let long = 0.10 * big * b.head * (0.55 + 0.45 * (t * 3.14159).sin())
+        let back = v3(0.0, -0.1, 0.55).scale(long)
+        s.strand(HAIR, [foot, foot.add(out.scale(long * 0.55)).add(back.scale(0.25)), foot.add(out.scale(long * 0.95)).add(back)], v3(1.0, 0.0, 0.0), Strand { w: 0.022 * big * b.head, d: 0.012 * big * b.head, root: c.scale(0.8), tip: c.scale(1.2), start: 0.8, sides: 6, steps: 6 }) { _v => bone }
+    }
+}
