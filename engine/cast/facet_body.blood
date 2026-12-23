@@ -41,7 +41,9 @@ fn on_eye(x: f32, e: f32, r: f32) -> math.Vec3 {
     v3(sx, se * cx, -ce * cx).scale(r)
 }
 /// The corners of a face with its features set, right half.
-fn Looks.corners(k: Looks, b: Body) -> Vec<math.Vec3> {
+fn Looks.corners(k: Looks, b: Body) -> Vec<math.Vec3> { [b.soft(q) for q in k.features(b.belly)] }
+/// The same on a head that is neither a child's nor a stout one's.
+fn Looks.features(k: Looks, belly: f32) -> Vec<math.Vec3> {
     let p: Vec<math.Vec3> = [v3(q.0, q.1, q.2) for q in FACE]
     let r = EYE_R * (0.30 + 0.70 * k.eye) * 1.13
     let c = EYE_AT
@@ -53,15 +55,20 @@ fn Looks.corners(k: Looks, b: Body) -> Vec<math.Vec3> {
     for i in [16u64, 26, 27, 2] { p[i].z -= 0.0035 * (k.brow - 1.0) }
     for i in [6u64, 20, 9, 22] { p[i].y = MOUTH_Y + (p[i].y - MOUTH_Y) * (0.4 + 0.6 * k.lip) }
     // A smile lifts the corners of the mouth and the cheeks above them.
-    for q in [(21u64, 1.0f32), (66, 0.0), (32, 0.35), (33, 0.25)] { p[q.0] = p[q.0].add(v3(0.0035, 0.0055, 0.0020).scale(k.smile * q.1)) }
+    for q in [(21u64, 1.0f32), (66, 0.0), (32, 0.35), (33, 0.25)] { p[q.0] = p[q.0].add(v3(0.0050, 0.0080, 0.0030).scale(k.smile * q.1)) }
     // Age hollows the cheeks and the corners of the mouth.
     p[32] = p[32].add(v3(0.002, -0.004, 0.003).scale(std.f32.max(k.age, 0.0)))
-    p[33] = p[33].add(v3(-0.003, 0.0, 0.004).scale(std.f32.max(k.age, 0.0) - std.f32.max(b.belly, 0.0)))
-    [b.soft(q) for q in p]
+    p[33] = p[33].add(v3(-0.003, 0.0, 0.004).scale(std.f32.max(k.age, 0.0) - std.f32.max(belly, 0.0)))
+    p
 }
 /// Skin of a face is cut in many planes, but the light should see few: the front, the cheeks, the sides. Gives the normal that a plane
 /// around `p` leans to, as (100 + degrees round, degrees up) in place of a texture's coordinates; `facets` reads it.
-fn calm(p: math.Vec3, o: f32) -> (f32, f32) {
+fn calm(p: math.Vec3, o: f32, age: f32) -> (f32, f32) {
+    let (u, v) = calm_side(p, o)
+    // Old skin shows its planes: the thousands say how strongly it leans.
+    if u < 1.0 { (0.0, 0.0) } else { (u + 1000.0 * (72.0 - 34.0 * age.clamp(0.0, 1.0)).round(), v) }
+}
+fn calm_side(p: math.Vec3, o: f32) -> (f32, f32) {
     if p.z > 0.0 { return (0.0, 0.0) }
     if p.y > 0.145 && p.z < -0.015 && p.x > 0.0500 { return (100.0 + o * 26.0 + 180.0, 14.0) }
     if p.x > 0.0600 && p.z < -0.032 { return (100.0 + o * 52.0 + 180.0, 0.0) }
@@ -75,13 +82,15 @@ fn calm_way(u: f32, v: f32) -> math.Vec3 {
     v3(sn * ce, se, -cs * ce)
 }
 /// Head and neck with eyes, brows and ears.
-fn Sculpt.facet_head(mut s: Sculpt, b: Body, k: Looks, level: u64, ears: bool) {
+fn Sculpt.facet_head(mut s: Sculpt, b: Body, k: Looks, level: u64, ears: bool, hair: Option<Hairline>) {
     let at = b.head_at()
     let h = b.head
     let neck = b.form(.Neck, 0, level)
     s.bare(SKIN, neck, 1.430, neck.rows[neck.rows.len() - 1], 0.0, k.skin, k.skin.scale(0.72))
-    if level > 0 { return s.far_head(b, k, level) }
+    if level > 0 { return s.far_head(b, k, level, hair) }
     let half = k.corners(b)
+    // Which way round a plane is written does not depend on the person, so a plain face decides it.
+    let plain = Looks { eye: 1.05, nose: 1.0, jaw: 1.0, chin: 1.0, cheeks: 1.0, brow: 1.0, lip: 1.0, age: 0.0, smile: 0.0, ..k.clone() }.features(0.0)
     let first = s.start(SKIN)
     // Each plane has corners of its own, for its colour; `same` tells which are one.
     let seen: Vec<i32> = Vec.filled(FACE.len() * 2, -1)
@@ -89,7 +98,7 @@ fn Sculpt.facet_head(mut s: Sculpt, b: Body, k: Looks, level: u64, ears: bool) {
     for o in [1.0f32, -1.0] { for f in PLANES {
         let c = match f.1 { 1 => k.lips.scale(0.72), 2 => k.lips, 3 => v3(0.030, 0.008, 0.008), 4 => k.skin.scale(1.04), 5 => k.skin.mul(v3(0.80, 0.70, 0.68)), 6 => grey(0.80), _ => k.skin }
         let v: [u32; 4] = [0; 4]
-        let lean = if f.1 == 0 { calm(half[f.0[0]].add(half[f.0[1]]).add(half[f.0[2]]).scale(1.0 / 3.0), o) } else { (0.0f32, 0.0f32) }
+        let lean = if f.1 == 0 { calm(half[f.0[0]].add(half[f.0[1]]).add(half[f.0[2]]).scale(1.0 / 3.0), o, k.age) } else { (0.0f32, 0.0f32) }
         for i in 0..4u64 {
             let q = half[f.0[i]]
             let p = v3(q.x * o, q.y, q.z)
@@ -104,10 +113,10 @@ fn Sculpt.facet_head(mut s: Sculpt, b: Body, k: Looks, level: u64, ears: bool) {
             if seen[id] < 0 { seen[id] = v[i].to_i32() } else { s.same[SKIN.to_u64()][v[i].to_u64()] = seen[id].to_u32() }
         }
         // The right way out, seen from the middle of the head.
-        let (p0, p1, p2, p3) = (half[f.0[0]], half[f.0[1]], half[f.0[2]], half[f.0[3]])
+        let (p0, p1, p2, p3) = (plain[f.0[0]], plain[f.0[1]], plain[f.0[2]], plain[f.0[3]])
         let n = p2.sub(p0).cross(p3.sub(p1))
         let n = if p2.distance(p3) < 0.00001 { p1.sub(p0).cross(p2.sub(p0)) } else { n }
-        let out = n.dot(p0.add(p1).add(p2).scale(1.0 / 3.0).sub(if f.1 == 3 { v3(0.0, 0.0185, -0.0850) } else { mid })) * (if f.1 == 3 { -1.0 } else { 1.0 }) * o
+        let out = n.dot(p0.add(p1).add(p2).scale(1.0 / 3.0).sub(if f.1 == 3 { plain[7].lerp(plain[66], 0.4) } else { mid })) * (if f.1 == 3 { -1.0 } else { 1.0 }) * o
         if out > 0.0 { s.quad(SKIN, v[0], v[1], v[2], v[3]) } else { s.quad(SKIN, v[3], v[2], v[1], v[0]) }
     } }
     s.close(SKIN, first)
@@ -176,6 +185,12 @@ fn Sculpt.facet_eye(mut s: Sculpt, b: Body, k: Looks, i: u64) {
     }
     s.solid(HAIR, rings)
 }
+fn far_skull(a: f32, y: f32, hair: Option<Hairline>, level: u64) -> math.Vec3 {
+    let under = if hair is .Some(h) { y > h.at(a) + 0.006 } else { false }
+    if !under { return skull(a, y, 0.002) }
+    let deep = if level > 1 { 0.026f32 } else { 0.018 }
+    skull(a, y, -deep).sub(v3(0.0, if y > 0.2 { deep * 0.8 } else { 0.0 }, 0.0))
+}
 fn at_head(b: Body, p: math.Vec3) -> math.Vec3 { b.head_at().add(p.scale(b.head)) }
 fn Sculpt.facet_ear(mut s: Sculpt, b: Body, k: Looks, i: u64) {
     let (o, h) = (side(i), b.head)
@@ -189,20 +204,27 @@ fn Sculpt.facet_ear(mut s: Sculpt, b: Body, k: Looks, i: u64) {
     }
     s.solid(SKIN, rings)
 }
-/// The head from far away: rings of the skull, a nose, and the eyes as dark marks.
-fn Sculpt.far_head(mut s: Sculpt, b: Body, k: Looks, level: u64) {
+/// The head from far away: rings of the skull, a nose, a mouth, and the eyes as marks. Below `hair` the few planes step back, or their
+/// corners would come through it.
+fn Sculpt.far_head(mut s: Sculpt, b: Body, k: Looks, level: u64, hair: Option<Hairline>) {
     let bone = Bones.one(b.j(J_HEAD))
     let n: u32 = if level == 1 { 8 } else { 6 }
     let rows: Vec<f32> = if level == 1 { [-0.033, -0.012, 0.030, 0.085, 0.118, 0.175, 0.222] } else { [-0.030, 0.030, 0.118, 0.215] }
     let rings: Vec<Vec<Pt>> = []
-    for y in rows { rings.push([Pt { p: at_head(b, b.soft(skull((i.to_f32() + 0.5) / n.to_f32() * std.f32.TAU - std.f32.PI, y, 0.002))), c: k.skin.lerp(k.hair, if y < 0.02 { 0.4 * k.stubble } else { 0.0 }), b: bone } for i in 0..n]) }
+    for y in rows { rings.push([Pt { p: at_head(b, b.soft(far_skull((i.to_f32() + 0.5) / n.to_f32() * std.f32.TAU - std.f32.PI, y, hair, level))), c: k.skin.lerp(k.hair, if y < 0.02 { 0.4 * k.stubble } else { 0.0 }), b: bone } for i in 0..n]) }
     s.solid(SKIN, rings)
     let tip = at_head(b, v3(0.0, 0.052, -0.116))
     if level == 1 {
         let c = k.skin
         let nose: Vec<Vec<Pt>> = [[Pt { p: at_head(b, v3(-0.015, 0.044, -0.080)), c, b: bone }, Pt { p: at_head(b, v3(0.0, 0.040, -0.078)), c, b: bone }, Pt { p: at_head(b, v3(0.015, 0.044, -0.080)), c, b: bone }, Pt { p: at_head(b, v3(0.0, 0.095, -0.080)), c, b: bone }], [Pt { p: tip, c, b: bone } for _i in 0..4]]
         s.solid(SKIN, nose)
-        s.lump(SKIN, at_head(b, b.soft(v3(0.0, 0.0185, -0.0860))), v3(0.021, 0.0055, 0.0050).scale(b.head), math.Quat.IDENTITY, 2.0, k.lips.scale(0.8), bone, 4)
+        let mouth: Vec<Vec<Pt>> = []
+        for x in [-0.0235f32, 0.0, 0.0235] {
+            let mid = x == 0.0
+            let (tall, z) = (if mid { 0.0062f32 } else { 0.0022f32 }, if mid { -0.0935f32 } else { -0.0850f32 })
+            mouth.push([Pt { p: at_head(b, b.soft(v3(x, 0.0185 + (if mid { 0.0 } else { 0.004 * k.smile }) + e.0 * tall, z + e.1))), c: k.lips.scale(e.2), b: bone } for e in [(-1.0f32, 0.0f32, 0.95f32), (1.0, 0.0, 0.70), (1.0, 0.020, 0.7), (-1.0, 0.020, 0.9)]])
+        }
+        s.solid(SKIN, mouth)
     }
     if level > 1 { return }
     for i in 0..2u64 {
@@ -213,7 +235,9 @@ fn Sculpt.far_head(mut s: Sculpt, b: Body, k: Looks, level: u64) {
             let w = q.2
             let turn = 0.35 * o
             let c = q.3
-            let p = [v3(-w, -q.1, 0.0), v3(w, -q.1, 0.0), v3(w, q.1, 0.0), v3(-w, q.1, 0.0)]
+            // Brows are thick at the nose and thin outside, and tell the mood.
+            let (l, r, tilt) = if q.4 < 2 { (1.0f32, 1.0f32, 0.0f32) } else if i == 0 { (0.35f32, 1.0f32, -0.0035f32 * k.anger) } else { (1.0f32, 0.35f32, 0.0035f32 * k.anger) }
+            let p = [v3(-w, -q.1 * l - tilt, 0.0), v3(w, -q.1 * r + tilt, 0.0), v3(w, q.1 * r + tilt, 0.0), v3(-w, q.1 * l - tilt, 0.0)]
             let mark: Vec<Vec<Pt>> = []
             for d in [0.014f32, -0.004] { mark.push([Pt { p: at_head(b, b.soft(v3(x + e.x, y + q.0 + e.y, z + e.x * turn + d))), c, b: bone } for e in p]) }
             s.solid(EYE, mark)
@@ -231,14 +255,23 @@ fn Sculpt.facet_hands(mut s: Sculpt, b: Body, mat: u32, c: math.Vec3, c1: math.V
         let z = v3(0.0, 0.0, 1.0)
         let (hand, fingers, curl) = (Bones.one(b.j(J_HAND + i)), b.j(J_INDEX + 6 + i), b.j(J_INDEX + 8 + i))
         let wrist = Bones.two(b.j(J_FORE_TWIST + i), b.j(J_HAND + i), 0.5)
-        // The palm: six corners, thicker at the thumb, with knuckles that make an edge on the back.
+        // The palm grows out of the last ring of the arm: widest at the knuckles, which make an edge on the back.
+        let arm = b.form(.Arm, i, level)
         let palm: Vec<Vec<Pt>> = []
-        for q in [(-0.016f32, 0.0256f32 * b.limbs / h, 0.0186f32 * b.limbs / h, 0u32), (-0.004, 0.0245, 0.0195, 0), (0.012, 0.0290, 0.0185, 1), (0.050, 0.0385, 0.0175, 2), (0.088, 0.0400, 0.0145, 2)] {
-            if level > 0 && (q.0 == 0.012 || q.0 == -0.004) || level > 1 && q.0 == 0.050 { continue }
+        let from: Vec<Pt> = [Pt { p: arm.at(a, UPPER + LOWER - 0.006, ease + 0.0004), c, b: wrist } for a in arm.angles]
+        palm.push(from)
+        for q in [(0.014f32, 0.0265f32, 0.0190f32), (0.050, 0.0375, 0.0180), (0.084, 0.0395, 0.0150), (0.096, 0.0355, 0.0095)] {
+            if level > 0 && (q.0 == 0.014 || q.0 == 0.096) { continue }
             let at = w.add(d.scale(q.0 * h))
             let (x, y) = ((q.1 + ease) * h, (q.2 + ease) * h)
-            let bone = if q.3 == 0 { wrist } else { hand }
-            palm.push([Pt { p: at.add(z.scale(e.0 * x)).add(n.scale(e.1 * y)), c: if e.1 > 0.2 { c.scale(0.86) } else { c }, b: bone } for e in [(-1.0f32, -0.15f32), (-0.62, -1.0), (0.62, -1.0), (1.0, -0.15), (0.72, 0.85), (-0.72, 0.95)]])
+            let ring: Vec<Pt> = []
+            for a in arm.angles {
+                let (sn, cs) = std.f32.sin_cos(a)
+                // Between round and square.
+                let k = std.f32.max(cs.abs(), sn.abs()).pow(-0.55)
+                ring.push(Pt { p: at.add(z.scale(-cs * k * x)).add(n.scale(-sn * k * y)), c: if sn < -0.2 { c.scale(0.86) } else { c }, b: hand })
+            }
+            palm.push(ring)
         }
         if level < 2 { s.solid(mat, palm) }
         if level > 0 {
@@ -246,11 +279,9 @@ fn Sculpt.facet_hands(mut s: Sculpt, b: Body, mat: u32, c: math.Vec3, c1: math.V
             let bones = [Bones.two(b.j(J_HAND + i), fingers, 0.5), Bones.two(fingers, curl, 0.5), Bones.one(curl)]
             let mitten: Vec<Vec<Pt>> = []
             for q in 0..3u64 {
-                if level > 1 && q == 1 { continue }
                 // Farthest away the palm is part of it.
-                let palm = level > 1 && q == 0
-                let t = if palm { -0.030 } else { [0.084f32, 0.128, 0.162][q] }
-                let (x, y) = ([if palm { 0.030f32 } else { 0.0385 }, 0.037, if level > 1 { 0.036f32 } else { 0.024 }][q] * h, [if palm { 0.021f32 } else { 0.0120 }, 0.0125, 0.006][q] * h)
+                let t = (if level > 1 { [-0.030f32, 0.070, 0.158] } else { [0.084f32, 0.128, 0.162] })[q]
+                let (x, y) = ((if level > 1 { [0.024f32, 0.037, 0.018] } else { [0.0385f32, 0.037, 0.024] })[q] * h, (if level > 1 { [0.019f32, 0.0165, 0.008] } else { [0.0120f32, 0.0125, 0.006] })[q] * h)
                 let at = w.add(d.scale(t * h)).add(n.scale([0.0f32, 0.004, 0.012][q] * h))
                 mitten.push([Pt { p: at.add(z.scale(e.0 * x)).add(n.scale(e.1 * y)), c: c1, b: bones[q] } for e in [(-1.0f32, -1.0f32), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)]])
             }
@@ -289,7 +320,7 @@ fn Sculpt.facet_robe(mut s: Sculpt, b: Body, g: Garment, level: u64) {
     let low = if tail { WAIST - 0.03 } else { end }
     let dark = g.color.scale(0.72)
     let span = f.span(low, g.top)
-    let rows: Vec<(f32, f32)> = [(t, g.ease * anim.lerp(1.0, 0.45, anim.smooth(1.40, 1.47, t)) + (if level > 1 && t < 0.95 { 0.026 } else { 0.0 })) for t in span]
+    let rows: Vec<(f32, f32)> = [(t, g.ease * anim.lerp(1.0, 0.45, anim.smooth(1.40, 1.47, t)) + (if level > 1 && t < 0.95 { 0.026 + 0.95 * std.f32.max(0.905 - t, 0.0) } else { 0.0 })) for t in span]
     if g.open > 0.0 {
         // Open in front: the edges run down from the neck.
         let arc = f.arc(g.open * 0.9, std.f32.TAU - g.open * 0.9)
@@ -309,7 +340,8 @@ fn Sculpt.facet_robe(mut s: Sculpt, b: Body, g: Garment, level: u64) {
         let j = (v * nv.to_f32() + 0.5).to_u32()
         let y = if rim && j == nv { end } else if rim && j + 1 == nv { end + edge - 0.0015 } else { anim.lerp(WAIST + 0.012, end + (if rim { edge } else { 0.0 }), j.to_f32() / (if rim { nv - 2 } else { nv }).to_f32()) }
         let below = std.f32.max(WAIST - y, 0.0)
-        let base = f.at(a, 0.955, g.ease + 0.002)
+        // Few corners cut deep: from afar it stands off more, clear of the legs.
+        let base = f.at(a, 0.955, g.ease + [0.002f32, 0.012, 0.024][level])
         let dir = v3(base.x, 0.0, base.z - 0.006).normalize_or_zero()
         // Every second corner stands out: broad folds with a sharp edge.
         let odd = (u * n.to_f32() + 0.5).to_u32() % 2 == 1
@@ -329,17 +361,32 @@ fn Sculpt.facet_sleeve(mut s: Sculpt, b: Body, g: Garment, i: u64, cuff: f32, wi
     for t in span {
         // Cloth gathers above the elbow and above the cuff.
         let bag = if full { 0.007 * bell(t - 0.225, 0.05) + 0.010 * bell(t - cuff + 0.075, 0.035) } else { 0.004 * anim.smooth(0.0, cuff, t) }
-        rows.push((t, g.ease + 0.0040 * anim.smooth(-0.03, -0.115, t) + bag + wide * anim.smooth(cuff - 0.24, cuff, t)))
+        rows.push((t, g.ease - 0.0025 * anim.smooth(-0.05, -0.115, t) + bag + wide * anim.smooth(cuff - 0.24, cuff, t)))
     }
-    s.wrap(g.mat, f, rows, 0.008, g.color, g.color.scale(0.80))
+    // The end at the shoulder lies just under the cloth of the trunk, or it would stand out like a pocket below a raised arm; the other one has the thickness of cloth.
+    let last = rows.len() - 1
+    let c1 = g.color.scale(0.80)
+    let rings: Vec<Vec<Pt>> = []
+    if level == 0 { rings.push(f.ring(rows[0].0, -0.012, g.color)) }
+    // From afar its few corners start inside the trunk, or the seam would gape.
+    for k in 0..=last { rings.push(f.ring(rows[k].0, if level > 0 && k == 0 { -0.016 } else { rows[k].1 }, g.color.lerp(c1, k.to_f32() / last.to_f32()))) }
+    if level == 0 {
+        rings.push(f.ring(rows[last].0, rows[last].1 - 0.008, c1.scale(0.6)))
+        rings.push(f.ring(rows[last].0 - 0.022, rows[last].1 - 0.008, c1.scale(0.35)))
+    }
+    s.solid(g.mat, rings)
     if level == 0 && g.trim_wide > 0.0 { s.wrap(g.mat, f, [(cuff - g.trim_wide * 1.3, rows[rows.len() - 1].1 + 0.004), (cuff + 0.004, rows[rows.len() - 1].1 + 0.005)], 0.008, g.trim, g.trim) }
 }
-fn Sculpt.facet_trousers(mut s: Sculpt, b: Body, g: Garment, end: f32, level: u64) {
+/// `hem` is the height of the lowest closed skirt over them. From afar nothing is made that it covers.
+fn Sculpt.facet_trousers(mut s: Sculpt, b: Body, g: Garment, end: f32, hem: f32, level: u64) {
     let f = b.form(.Trunk, 0, level)
-    s.bare(g.mat, f, 0.800, 0.965, g.ease * 0.5, g.color.scale(0.85), g.color)
+    let high = if level > 0 { hem + 0.045 } else { 10.0 }
+    let waist = std.f32.min(0.965, high - b.up)
+    if waist > (if level > 1 { 0.90 } else { 0.84 }) { s.bare(g.mat, f, 0.800, waist, g.ease * 0.5, g.color.scale(0.85), g.color) }
     for i in 0..2u64 {
         let leg = b.form(.Leg, i, level)
-        let top = leg.rows[leg.rows.len() - 1]
+        let top = std.f32.min(high, leg.rows[leg.rows.len() - 1])
+        if top < end + 0.05 { continue }
         // What goes into boots lies close.
         let tuck = if end < b.knee_y() * 0.8 { b.knee_y() * 0.74 } else { 0.0 }
         let rows: Vec<(f32, f32)> = [(y, g.ease * anim.lerp(0.55, 1.0, anim.smooth(top, top - 0.15, y)) * anim.lerp(0.25, 1.0, anim.smooth(tuck, tuck + 0.05, y))) for y in leg.span(top, if level > 0 && tuck > 0.0 { std.f32.max(end, tuck - 0.04) } else { end })]
@@ -446,7 +493,10 @@ fn Sculpt.facets(move s: Sculpt, scale: f32, bake: bool) -> (Vec<geo.Mesh>, Vec<
             if at.len() == 4 { n = at[2].sub(at[0]).cross(at[3].sub(at[1])) }
             let n = n.try_normalize() ?? math.Vec3.Y
             let lean = s.meshes[from].uv[c[0].to_u64() * 2]
-            if from == SKIN.to_u64() && lean > 150.0 { n = n.lerp(calm_way(lean, s.meshes[from].uv[c[0].to_u64() * 2 + 1]), 0.72).normalize_or_zero() }
+            if from == SKIN.to_u64() && lean > 150.0 {
+                let much = (lean / 1000.0).floor()
+                n = n.lerp(calm_way(lean - 1000.0 * much, s.meshes[from].uv[c[0].to_u64() * 2 + 1]), much * 0.01).normalize_or_zero()
+            }
             let mid = math.Vec3.ZERO
             for p in at { mid = mid.add(p.scale(1.0 / at.len().to_f32())) }
             let base = out[g].vertex_count().to_u32()
@@ -527,6 +577,18 @@ fn Job.sleeve(j: Job) -> f32 fails { Bad } {
     for l in j.lines { if is_gown(l.part) { o = std.f32.max(o, l.num("sleeves", if l.part == "vest" { 0.0 } else { 0.97 })? * (UPPER + LOWER)) } }
     o
 }
+/// The height of the lowest skirt that is closed all round.
+fn Job.hem(j: Job) -> f32 fails { Bad } {
+    let o: f32 = 10.0
+    for l in j.lines { if is_gown(l.part) && l.part != "coat" && l.num("open", 0.0)? <= 0.0 { o = std.f32.min(o, j.body.hip_y() * l.num("low", low_of(l.part))?) } }
+    o
+}
+/// Where the hair begins that a `hair` line asks for.
+fn line_of(l: Line) -> Hairline fails { Bad } {
+    // Recipes for other looks give heights in head units.
+    if l.word("cut", "").is_empty() { return Hairline {} }
+    Hairline { front: l.num("front", 0.79)?, temple: l.num("temple", 0.81)?, side: l.num("side", 0.42)?, nape: l.num("nape", 0.16)? }
+}
 /// Builds a line in flat planes; false when `look facet` has no form of its own for it, and the common one is flattened instead.
 fn Job.build_facet(mut j: Job, l: Line) -> bool fails { Bad } {
     let b = j.body
@@ -541,18 +603,20 @@ fn Job.build_facet(mut j: Job, l: Line) -> bool fails { Bad } {
             eye: l.num("eye", 1.05)?, nose: l.num("nose", 1.0)?, jaw: l.num("jaw", 1.0)?, chin: l.num("chin", 1.0)?, cheeks: l.num("cheeks", 1.0)?, brow: l.num("brow", 1.0)?, lip: l.num("lip", 1.0)?
             stubble: l.num("stubble", 0.0)?, point: l.num("point", 0.0)?, iris: l.num("iris", 1.0)?, age: l.num("age", 0.0)?, anger: l.num("anger", 0.0)?, smile: l.num("smile", 0.0)?
         }
+        // Brows go with the hair.
+        if l.word("hair", "").is_empty() { for q in j.lines { if q.part == "hair" { k.hair = j.col(q, "color", "hair")? } } }
         // From afar a beard is only its colour.
         if g > 1 { for q in j.lines { if q.part == "beard" && q.word("jaw", "yes") == "yes" {
             k.stubble = 2.3
             k.hair = j.col(q, "color", "hair")?
         } } }
         j.looks = k.clone()
-        j.sculpt[g].facet_head(b, k, g, l.word("ears", "yes") == "yes")
+        let line: Option<Hairline> = .None
+        for q in j.lines { if q.part == "hair" { line = .Some(line_of(q)?) } }
+        j.sculpt[g].facet_head(b, k, g, l.word("ears", "yes") == "yes", line)
     } else if p == "hair" {
         let c = j.col(l, "color", "hair")?
-        let line = Hairline { front: l.num("front", 0.79)?, temple: l.num("temple", 0.81)?, side: l.num("side", 0.42)?, nape: l.num("nape", 0.16)? }
-        // Recipes for other looks give heights in head units.
-        if l.word("cut", "").is_empty() { line = Hairline {} }
+        let line = line_of(l)?
         let cut = l.word("cut", "swept")
         let known = false
         for q in CUTS { known = known || q == cut }
@@ -599,7 +663,7 @@ fn Job.build_facet(mut j: Job, l: Line) -> bool fails { Bad } {
         if long > 0.0 { for i in 0..2u64 { j.sculpt[g].facet_sleeve(b, k, i, long * (UPPER + LOWER), l.num("wide", 0.0)?, g) } }
     } else if p == "trousers" {
         let c = j.col(l, "color", "second")?
-        j.sculpt[g].facet_trousers(b, Garment { mat: cloth_of(l.word("of", "linen"))?, color: c, trim: c, ease: l.num("ease", 0.012)? }, b.knee_y() * l.num("low", 0.45)?, g)
+        j.sculpt[g].facet_trousers(b, Garment { mat: cloth_of(l.word("of", "linen"))?, color: c, trim: c, ease: l.num("ease", 0.012)? }, b.knee_y() * l.num("low", 0.45)?, j.hem()?, g)
     } else if p == "boots" {
         let c = j.col(l, "color", "leather")?
         j.sculpt[g].facet_boots(b, Boot { color: c, top: l.num("top", 0.72)?, cuff: l.num("cuff", 0.0)?, trim: j.col(l, "trim", "trim")?, point: l.num("point", 0.0)?, mat: cloth_of(l.word("of", "leather"))? }, g)
