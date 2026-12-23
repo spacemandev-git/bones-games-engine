@@ -203,7 +203,8 @@ async function monkey(w, base, m, seed, ticks, over) {
     }
   } catch (e) { if (!e.crash) throw e; crash(w, e, r.history) } finally { r.close() }
 }
-const crash = (w, e, h) => w.report('crash', `the game stopped${e.crash.code !== null && e.crash.code !== undefined ? ` with exit code ${e.crash.code}` : ''}: ${e.crash.log.split('\n').find(l => /trap|fail|error/i.test(l)) || e.crash.log.split('\n').at(-1) || 'no message'}`, { events: h.events, t: e.crash.tick }, `the last input was: ${lastInput(h, h.t)}`)
+/// The language's own message comes first: graphics drivers also write harmless lines with "error" in them.
+const crash = (w, e, h) => w.report('crash', `the game stopped${e.crash.code !== null && e.crash.code !== undefined ? ` with exit code ${e.crash.code}` : ''}: ${e.crash.log.split('\n').find(l => /^blood (trap|failure)/.test(l)) || e.crash.log.split('\n').find(l => /trap|fail|error/i.test(l)) || e.crash.log.split('\n').at(-1) || 'no message'}`, { events: h.events, t: e.crash.tick }, `the last input was: ${lastInput(h, h.t)}`)
 
 /// Random short moves, always continuing from the one that came nearest.
 async function climb(w, goal, distance, m, seed) {

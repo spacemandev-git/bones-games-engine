@@ -21,8 +21,10 @@ Always use `tools/blood`, not `blood`: it caps how many compilers run at once on
 | Browser picture; fails on any GPU error | `node tools/web-shot.mjs GAME build/out.png [frames] [query]` |
 | Tests of the C and JavaScript hosts under `rhi` | `tools/test-host.sh` and `node tools/test-web-host.mjs` |
 | Long runs, bad treatment, sanitizers | `tools/soak.sh` (a minute), or `long`, `abuse`, `web`, `asan`, each with games to pick |
+| Version and changelog agree | `node tools/release.mjs check` |
 | Everything as one tool or MCP server | `tools/bones help` (see `docs/AGENTS_GUIDE.md`) |
 | Picture every demo | `tools/check-all.sh native` or `web` (with `BONES_GPU=low`) |
+| The code in the guides still compiles | `node tools/test/docs.mjs` (half a minute); after a change to `games/starter`, `tools/bones new` or a guide |
 | Edit while it runs | `tools/dev.sh GAME` |
 | Play in a window | `build/GAME` after `tools/shot.sh` or `tools/blood build GAME.main -o build/GAME` |
 
@@ -48,16 +50,23 @@ Making a game rather than changing the engine? Follow the skill in `skills/bones
 - Shadows: `for k in g.frame.shadows() { begin_shadow(k) … cast … end }`. This also gives lamps shadows and skips cascades that did not change.
 - Sky: `sky.Sky.new(mut frame, …)`, `prepare` gives the `gfx.Environment`, `compute` after the shadow passes, `draw` last in the opaque pass, `draw_late` first in the late pass. Every lit surface then reads its light, air and cloud shadows.
 - Bounce light: `gi.Gi.new(mut frame, …)`. Look: `frame.post`; `gfx.Post.STILL` gives pictures that repeat exactly.
-- Late pass order: `sky.draw_late`, water (writes depth), glass (`batch.draw_late`), particles. Then `Frame.finish`, then interface.
+- Late pass order: water (writes depth), `sky.draw_late`, glass (`batch.draw_late`), particles. Then `Frame.finish`, then interface.
 - Models face -Z; glTF files face +Z.
 
 ## Done means
 1. `tools/blood check` and your tests pass; `lint` shows nothing new from your files.
 2. The demo renders natively **and** in the browser with `"gpuErrors":0`.
 3. You opened both pictures, looked critically, and fixed what was ugly or wrong. Several rounds. A picture that merely renders is not finished.
-4. Measured: GPU time by timer slot, CPU time by `std.perf.now_ns`. Goals at 1080p on an M4: 16 ms for a whole game, so each system must stay small. Numbers go in the README.
+4. Measured: GPU time by timer slot, CPU time by `std.perf.now_ns` (always 0 in a browser: there use `rhi.Plat.now_ms()`). Goals at 1080p on an M4: 16 ms for a whole game, so each system must stay small. Numbers go in the README.
 5. `engine/NAME/README.md`: what it does, the API by example, numbers, limits. One screen.
-6. Everything committed on your branch. Do not push, merge or touch other worktrees.
+6. `CHANGELOG.md` has a line under **Unreleased** for whatever a game maker will notice: a feature, a repair, more speed, a changed name and what to do about it.
+   One line each, under Added, Changed, Fixed, Faster or Removed, in the same commit as the change. Never touch the versions below it, nor the version number.
+7. Everything committed on your branch. Do not push, merge or touch other worktrees.
+
+## Releases
+Every update that reaches `main` for users is a version; maintainers only, when the user asks for it. `node tools/release.mjs check` first, then `patch` (only repairs and speed) or
+`minor` (anything added, changed or removed): it moves **Unreleased** under the new number, sets the version, commits and tags. Pushing the commit with its tag makes the release page.
+A new Blood compiler version is a `minor`, with a line under Changed. After merging an old branch, look that its lines stand under Unreleased; `check` finds those that do not.
 
 ## Blood, learned the hard way
 - One broken package blocks `check` for the whole workspace. Keep yours compiling.
