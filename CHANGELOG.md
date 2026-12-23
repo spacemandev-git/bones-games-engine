@@ -9,7 +9,7 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 ## [Unreleased]
 
 ### Added
-- `cast`: faces as in life. `person:12` is a believable stranger for every number, `person:12:woman age=70 tone=0.8` narrows it down; `nora` and `tomas` are finished by hand. Recipes know `real`, `broad`, `hump`, `mouth`, `open`, `slant`, `wide`, `odd` on the `face` line and `crown` on the `body` line, see [the README](engine/cast/README.md).
+- `cast`: faces as in life. `person:12` is a believable stranger for every number, `person:12:woman age=70 tone=0.8` narrows it down; `nora` and `tomas` are finished by hand. Recipes know `real`, `broad`, `hump`, `mouth`, `open`, `slant`, `wide`, `odd`, `corners`, `grin`, `curl`, `bare` on the `face` line and `crown` on the `body` line, see [the README](engine/cast/README.md).
 - `anim`: `Face.named("happy+brow_up:0.4")` makes an expression from words, `Face.of_move` gives the one that goes with a move, and `FaceRig` moves any face that has joints with the usual names. Talking faces close their lips on m, b and p and raise their brows on stressed words.
 - `geo.Material.skin`: skin with pores, blotches, stubble or freckles and soft edges of shadow, and eyeballs with an iris behind the cornea.
 - `games/cast_view`: `SHEET=build/faces.png VIEWS=looks` puts faces from all sides, in all lights and moods, into one picture.

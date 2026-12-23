@@ -45,7 +45,7 @@ c.rig.nodes(world, c.model)                                             // a mat
 | `knobs` | `Knobwork.parse(name, knobs, "0; 0.3 low 1 jaw 20; 0.42! low -0.4; 0.42 mark thud; 1.2 rest")`: a move for a body of any shape turns the knobs that body names; `!` arrives at full speed |
 | `spring` | `Spring` for tails, ears, hair, feelers; `ragdoll`, `drives`, `from_bodies` hand over to any physics |
 | `doll` | `Doll`: a powered ragdoll as data: stagger, fall, brace, lie, get up. Physics glue to copy into a game: `games/anim_demo/doll_phys.blood` |
-| `face` | `Face`: weights of `SHAPE_NAMES`. `Face.of(mood)`, `Face.named("happy+brow_up:0.4")`, `Face.of_move("punch")`, `blinking`, `saccade`, `speak(text, 14.0)` with lips that close on m, b, p and brows that rise on stressed words. `FaceRig.new(rig)` finds the joints of any face by name, `FaceRig.pose` puts a face and a gaze on them; a rig may lack what it does not need |
+| `face` | `Face`: weights of `SHAPE_NAMES`. `Face.of(mood)`, `Face.named("happy+brow_up:0.4")`, `Face.of_move("punch")`, `blinking`, `saccade`, `speak(text, 14.0)` with lips that close on m, b, p and brows that rise on stressed words. `FaceRig.new(rig)` finds the joints of any face by name, `FaceRig.pose` puts a face and a gaze on them; a rig may lack what it does not need; `FaceRig.smile` gives each face a smile of its own |
 | `shapes` | `Shapes` (weight tracks), `Fit`, `morph_mesh` (places and normals), `Character.with_shapes` (a generated face as morph targets) |
 | `crowd` | `Crowd.tick` with `par`: members beyond `near` metres refresh every 2nd, 4th, 8th tick and move evenly in between |
 
