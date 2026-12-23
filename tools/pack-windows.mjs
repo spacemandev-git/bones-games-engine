@@ -82,24 +82,24 @@ export function zip(files) {
   const size = index.reduce((s, b) => s + b.length, 0), end = Buffer.alloc(22); if (at + size > 0xffffffff || files.length > 65535) throw new Error('too much for a plain zip')
   end.writeUInt32LE(0x06054b50, 0); end.writeUInt16LE(files.length, 8); end.writeUInt16LE(files.length, 10); end.writeUInt32LE(size, 12); end.writeUInt32LE(at, 16); return Buffer.concat([...body, ...index, end])
 }
-const README = title => `${title} for Windows
+const README = (title, runtime) => `${title} for Windows
 
 Unpack the whole folder and start ${title}.exe.
 
 It needs 64-bit Windows 10 (from version 1903) or 11, a processor with AVX2 (Intel from 2013, AMD from 2015) and
-a graphics driver with Vulkan: the newest one from NVIDIA, AMD or Intel brings it.
+a graphics driver with Vulkan: the newest one from NVIDIA, AMD or Intel brings it.${runtime ? `\nIf Windows says that VCRUNTIME140.dll is missing, install Microsoft's https://aka.ms/vs/17/release/vc_redist.x64.exe once.` : ''}
 Windows may say that it protected your PC, because the program is not signed: "More info", then "Run anyway".
 
 Saves are in %APPDATA%\\bones. The licences are in licences.
 `
 if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
-  const [exe, sdl, assets, out, title, icon] = process.argv.slice(2), root = join(dirname(fileURLToPath(import.meta.url)), '..')
+  const [path, sdl, assets, out, title, icon] = process.argv.slice(2), root = join(dirname(fileURLToPath(import.meta.url)), '..')
   if (!title || !/^[A-Za-z0-9 ._-]+$/.test(title)) { console.error('usage: node tools/pack-windows.mjs PROGRAM.exe SDL3.dll ASSETS OUT "Title" [ICON.png]'); process.exit(2) }
-  const name = title.replaceAll(' ', '-'), program = dress(readFileSync(exe), { title, file: `${title}.exe`, icon: icon && existsSync(icon) ? decode(readFileSync(icon)) : null, version: process.env.VERSION || '1.0' })
-  const files = [[`${title}.exe`, program], ['SDL3.dll', readFileSync(sdl)], ['README.txt', Buffer.from(README(title).replaceAll('\n', '\r\n'))]]
+  const name = title.replaceAll(' ', '-'), exe = readFileSync(path), program = dress(exe, { title, file: `${title}.exe`, icon: icon && existsSync(icon) ? decode(readFileSync(icon)) : null, version: process.env.VERSION || '1.0' })
+  const files = [[`${title}.exe`, program], ['SDL3.dll', readFileSync(sdl)], ['README.txt', Buffer.from(README(title, exe.includes('VCRUNTIME140.dll')).replaceAll('\n', '\r\n'))]]
   const walk = (d, to) => { if (existsSync(d)) for (const e of readdirSync(d, { withFileTypes: true }).sort((a, b) => a.name < b.name ? -1 : 1)) if (!e.name.startsWith('.')) e.isDirectory() ? walk(join(d, e.name), `${to}${e.name}/`) : files.push([to + e.name, readFileSync(join(d, e.name))]) }
   if (assets !== '-') walk(assets, '')
   for (const [from, to] of [['LICENSE', 'bones.txt'], ['THIRD_PARTY.md', 'third-party.txt'], ['engine/ui/fonts/OFL.txt', 'fonts-ofl.txt']]) files.push([`licences/${to}`, readFileSync(join(root, from))])
   mkdirSync(out, { recursive: true }); const to = join(out, `${name}-windows-x64.zip`), z = zip(files.map(([n, d]) => [`${title}/${n}`, d])); writeFileSync(to, z)
-  console.log(`${basename(to)} ${(z.length / 1048576).toFixed(1)} MB, ${files.length} files${icon && existsSync(icon) ? '' : ', without an icon'}`)
+  console.log(`${basename(to)} ${(z.length / 1048576).toFixed(1)} MB, ${files.length} files${icon && existsSync(icon) ? '' : ', without an icon'}${exe.includes('VCRUNTIME140.dll') ? ', needs the Visual C++ runtime' : ''}`)
 }
