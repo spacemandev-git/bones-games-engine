@@ -1,0 +1,139 @@
+namespace fuzz
+
+const SCENE: [str; 4] = ["scene/doc", "scene/ops", "scene/schema", "scene/diff"]
+const YARD: str = """
+// A small yard.
+scene yard min=-20,-1,-20 max=20,10,20
+
+prefab lamp height=3 color=#ffcc88   // a post with a light
+  entity post
+    mesh cylinder size=0.1,$$height,0.1
+  entity bulb parent=post at=0,$$height,0
+    light point color=$$color power=$$height*10+5
+end
+
+prefab torch of=lamp height=1.5
+  set bulb.light.range=4
+end
+
+entity table   at=2, 0, 1  yaw=30 tags=furniture
+  mesh box size=1.2,0.75,0.8   // oak
+entity lamp1 of lamp height=4 at=5,0,0
+  set post.mesh.rough=0.2
+entity wall_torch of=torch at=0,1,-5
+  drop post
+entity cup id=mug
+  mesh cylinder size=0.08,0.1,0.08
+  place on top of table offset 0.2,0
+entity road
+  path points=-20,8;20,8 width=2
+entity tree
+  mesh cone size=1,3,1
+  place scatter 6 in -20,-20,20,20 spacing 2 avoiding table,road on ground scale 0.8..1.2 seed 4
+entity stone at=0,0,0 scale=1,2,1 rot=0,30,0
+  mesh rock size=0.5,0.4,0.5
+  place ring of 8 around table radius 3 on ground facing in
+entity row
+  mesh box
+  place row of 5 from 0,0 to 4,0 turn 24
+entity start at=1,0,4
+  spawn
+entity bell name=x
+  sound nope.ogg
+"""
+const OPS: str = """
+set table at=2,0,0 mesh.color=#ff0000
+move cup by 1,0,0
+rename table desk
+add entity vase parent=table at=0,1,0
+  mesh cylinder size=0.1,0.3,0.1
+add in=lamp entity shade parent=post
+  mesh cone
+add prefab hut a=1
+  entity w
+    mesh box
+end
+group set table lamp1
+remove stone
+set lamp1 light="point power=5" place="on ground"
+set tree place=
+set lamp/bulb light.power=7
+move start to 1,0,2
+"""
+const SCHEMA: str = """
+block lamp role=light doc="A lamp."
+  field kind choice of=point,spot default=point
+  field power number unit=cd range=0..100000 default=100 doc="Brightness."
+  field size vec3 default=1,1,1
+block tag open=yes
+  field name text required=yes
+"""
+fn scene_samples(name: str) -> (bool, Vec<Vec<u8>>) {
+    match name {
+        "scene/ops" => (true, of([OPS]))
+        "scene/schema" => (true, of([SCHEMA]))
+        _ => (true, of([YARD]))
+    }
+}
+fn scene_call(name: str, b: [u8]) -> str {
+    let t = std.text.from_utf8_lossy(b)
+    let s = scene.Schemas.standard()
+    match name {
+        "scene/ops" => {
+            let bad: Vec<scene.Problem> = []
+            let ops = scene.parse_ops(t, mut bad)
+            for p in bad { if !told(p.text()).is_empty() { return told(p.text()) } }
+            if bad.len() == 0 {
+                let again = scene.parse_ops(scene.ops_text(ops), mut bad)
+                if bad.len() > 0 || again != ops { return "edits changed when printed: ${scene.ops_text(ops)} became ${scene.ops_text(again)}${scene.problems_text(bad)}" }
+            }
+            let e = scene.Editor.new(scene.parse(YARD, s), s.clone())
+            let was = e.doc.text()
+            // One at a time, so that a refused edit does not hide the others.
+            for o in ops {
+                let before = e.doc.text()
+                let r = e.apply("a", e.rev, [o.clone()])
+                if !r.ok && e.doc.text() != before { return "a refused edit changed the scene: ${o.text()}" }
+                if !r.ok && !told(r.text).is_empty() { return told(r.text) }
+            }
+            let end = e.doc.text()
+            while !e.undo().is_empty() {}
+            if e.doc.text() != was { return "undo did not bring the scene back" }
+            while !e.redo().is_empty() {}
+            if e.doc.text() != end { return "redo did not repeat the edits" }
+            ""
+        }
+        "scene/schema" => {
+            for p in s.add_text(t) { if !told(p.text()).is_empty() { return told(p.text()) } }
+            let _ = s.reference()
+            ""
+        }
+        "scene/diff" => {
+            let e = scene.Editor.new(scene.parse(YARD, s), s.clone())
+            let b = scene.parse(t, s)
+            if b.problems.len() > 0 || b.flatten(s).problems.len() > 0 { return "" }
+            let v = scene.diff(e.doc, b)
+            let r = e.apply("a", 1, v)
+            if !r.ok { return "the difference is refused: ${r.text}" }
+            let left = scene.diff(e.doc, b)
+            if left.len() == 0 { "" } else { "a difference is left: ${scene.ops_text(left)}" }
+        }
+        _ => {
+            let d = scene.parse(t, s)
+            if d.problems.len() == 0 && d.text() != t { return "a scene prints differently" }
+            if scene.parse(d.text(), s).text() != d.text() { return "a printed scene prints differently" }
+            for p in d.problems { if !told(p.text()).is_empty() { return told(p.text()) } }
+            let out: Vec<scene.Problem> = []
+            let _ = d.resolve(s, { _m => .None }, { x, _z => x * 0.1 }, mut out)
+            let again = scene.parse(d.text(), s)
+            if again.text() != d.text() { return "a resolved scene prints differently" }
+            let k = d.build(s, { _m => .None }, { _x, _z => 0.0 })
+            for p in k.flat.problems { if !told(p.text()).is_empty() { return told(p.text()) } }
+            let _ = scene.findings_text(scene.criticise(d, s, k, { _x, _z => 0.0 }, { _f => false }, { _a, _c => true }, scene.Taste {}))
+            let _ = k.outline(d)
+            let _ = k.ascii(d, s, 60)
+            let _ = k.near("table", 3.0)
+            ""
+        }
+    }
+}

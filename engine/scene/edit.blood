@@ -14,17 +14,23 @@ namespace scene
 /// As it is read by `parse_ops`.
 pub fn Op.text(o: Op) -> str {
     match o.act {
-        .Add => if o.target.is_empty() { "add ${o.value.trim()}" } else { "add in=${o.target} ${o.value.trim()}" }
-        .Remove => "remove ${o.target}"
+        .Add => if o.target.is_empty() { "add ${o.value.trim()}" } else { "add in=${quoted(o.target)} ${o.value.trim()}" }
+        .Remove => "remove ${quoted(o.target)}"
         .Set => {
             let b = std.bytes.Bytes.new()
             push_arg(mut b, Arg { key: "_", value: o.value.clone() })
-            "set ${o.target} ${o.key}=${(b.to_str() ?? "_=")[2..]}"
+            "set ${quoted(o.target)} ${o.key}=${(b.to_str() ?? "_=")[2..]}"
         }
-        .Rename => "rename ${o.target} ${o.value}"
-        .Group => "group ${o.target} ${o.value}"
-        .Move => "move ${o.target} by ${o.value}"
+        .Rename => "rename ${quoted(o.target)} ${quoted(o.value)}"
+        .Group => "group ${quoted(o.target)} ${o.value}"
+        .Move => "move ${quoted(o.target)} by ${quoted(o.value)}"
     }
+}
+/// A name as one word: in quotes when it holds a space or a sign that would split it.
+fn quoted(name: str) -> str {
+    let b = std.bytes.Bytes.new()
+    push_arg(mut b, Arg { key: "", value: name.clone(), bare: true })
+    b.to_str() ?? ""
 }
 pub fn ops_text(v: [Op]) -> str {
     let s = ""
@@ -84,7 +90,7 @@ pub fn parse_ops(text: str, mut bad: Vec<Problem>) -> Vec<Op> {
             }
             "remove" => {
                 if n == 0 { bad.push(Problem { line: at, what: "`remove` needs a name" }) }
-                for a in l.args { out.push(Op { act: .Remove, target: a.value.clone() }) }
+                for a in l.args { if a.bare { out.push(Op { act: .Remove, target: a.value.clone() }) } else { bad.push(Problem { line: at, what: "`remove` takes names, not `${a.key}=`", fix: "To take away a field or a block write set $first ${a.key}=" }) } }
             }
             "set" => {
                 if n < 2 || !l.args[0].bare { bad.push(Problem { line: at, what: "`set` needs a name and key=value", fix: "Write set lamp at=1,0,2 or set lamp light.power=30" }) }
@@ -94,10 +100,12 @@ pub fn parse_ops(text: str, mut bad: Vec<Problem>) -> Vec<Op> {
             }
             "rename" => if n == 2 { out.push(Op { act: .Rename, target: first, value: l.args[1].value.clone() }) } else { bad.push(Problem { line: at, what: "`rename` needs the old and the new name" }) }
             "move" => if n == 3 && l.args[1].value == "to" { out.push(Op { act: .Set, target: first, key: "at", value: l.args[2].value.clone() }) } else if n == 3 && l.args[1].value == "by" { out.push(Op { act: .Move, target: first, value: l.args[2].value.clone() }) } else { bad.push(Problem { line: at, what: "`move` is written: move lamp to 1,0,2 or: move lamp by 0,0,1" }) }
-            "group" => if n >= 2 { out.push(Op { act: .Group, target: first, value: std.text.join([l.args[k].value.clone() for k in 1..n], " ") }) } else { bad.push(Problem { line: at, what: "`group` needs a new name and its members" }) }
+            "group" => if n >= 2 { out.push(Op { act: .Group, target: first, value: std.text.join([l.args[k].value.clone() for k in 1..n if !l.args[k].value.trim().is_empty()], " ") }) } else { bad.push(Problem { line: at, what: "`group` needs a new name and its members" }) }
             _ => bad.push(Problem { line: at, what: "`${l.word}` is not an edit", fix: suggest(l.word, ["add", "remove", "set", "move", "rename", "group"]) })
         }
     }
+    // Blank lines before the next edit are not part of what is added.
+    for o in mut out { if o.act == .Add { o.value = o.value.trim() } }
     out
 }
 
@@ -451,7 +459,7 @@ pub fn Editor.apply(mut e: Editor, who: str, seen: u64, ops: [Op]) -> Outcome {
     if !why.is_empty() {
         for k in 0..t.all.len() { e.doc.put(t.all[t.all.len() - 1 - k].node, t.all[t.all.len() - 1 - k].before) }
         e.doc.reindex(t.all)
-        return Outcome { ok: false, rev: e.rev, text: "Nothing was changed. $why" }
+        return Outcome { ok: false, rev: e.rev, text: "Nothing was changed. ${clip(why)}" }
     }
     e.rev += 1
     let note = if ops.len() == 1 { ops[0].text().lines()[0].clone() } else { "${ops.len()} edits: ${if ops.len() > 0 { ops[0].text().lines()[0].clone() } else { "" }}, ..." }
@@ -546,12 +554,14 @@ fn value_of(n: Node, key: str) -> str {
     for (k, v) in node_values(n) { if k == key { return v.clone() } }
     ""
 }
-/// A node as key and value pairs, in the terms of `Op.Set`.
+/// A node as key and value pairs, in the terms of `Op.Set`, where an empty value is no value.
 fn node_values(n: Node) -> Vec<(str, str)> {
     let v: Vec<(str, str)> = []
     if n.dead { return v }
     v.push(("name", n.name.clone()))
-    for a in n.head.args { if a.key != "name" && a.key != "id" { v.push((a.key.clone(), a.value.clone())) } }
+    // The prefab first: its parameters only make sense after it.
+    if !n.head.get("of").is_empty() { v.push(("of", n.head.get("of").to_owned())) }
+    for a in n.head.args { if a.key != "of" && a.key != "name" && a.key != "id" && !a.value.is_empty() { v.push((a.key.clone(), a.value.clone())) } }
     let spots: Vec<str> = []
     for i in 0..n.lines.len() {
         let l = n.lines[i]
@@ -562,11 +572,11 @@ fn node_values(n: Node) -> Vec<(str, str)> {
         let nth: u64 = 1
         for j in 0..i { if n.lines[j].word == l.word { nth += 1 } }
         let word = if nth == 1 { l.word.clone() } else { "${l.word}#$nth" }
-        if l.word == "place" || l.word == "drop" || l.args.len() == 0 {
+        if l.word == "place" || l.word == "drop" || l.args.all({ a => a.value.is_empty() }) {
             v.push((word, if l.args.len() == 0 { "on" } else { l.args_text() }))
             continue
         }
-        for a in l.args { v.push(("$word.${a.key}", a.value.clone())) }
+        for a in l.args { if !a.value.is_empty() { v.push(("$word.${a.key}", a.value.clone())) } }
     }
     if spots.len() > 0 { v.push(("spots", std.text.join(spots, " | "))) }
     v
@@ -594,6 +604,10 @@ fn node_diff(a: Node, b: Node) -> Vec<(str, str)> {
         let there = false
         for (k2, _w) in y { if k == k2 { there = true } }
         if !there { out.push((k.clone(), "")) }
+    }
+    // An instance loses its parameters before its prefab.
+    if out.find_index({ q => q.0 == "of" && q.1.is_empty() }) is .Some(i) {
+        for j in i + 1..out.len() { out.swap(j - 1, j) }
     }
     out
 }
@@ -645,6 +659,12 @@ fn Doc.node_text(d: Doc, i: u32) -> str {
     alone.write_node(0, 0, mut o)
     (o.to_str() ?? "").trim()
 }
+/// The node of `a` that node `i` of `b` was: the one with its id, or else the one with its name when that id is gone.
+fn same_thing(a: Doc, b: Doc, ids_a: Map<str, u32>, ids_b: Map<str, u32>, i: u32) -> Option<u32> {
+    if ids_a.get_cloned(b.id_path(i)) is .Some(o) { return .Some(o) }
+    let o = a.find(b.path(i))?
+    if a.nodes[o.to_u64()].dead || ids_b.contains(a.id_path(o)) { .None } else { .Some(o) }
+}
 /// The edits that turn `a` into `b`: what changed, as an agent would have written it. Comments are not compared.
 pub fn diff(a: Doc, b: Doc) -> Vec<Op> {
     let out: Vec<Op> = []
@@ -658,7 +678,8 @@ pub fn diff(a: Doc, b: Doc) -> Vec<Op> {
     for i in 0..b.nodes.len() {
         let n = b.nodes[i]
         if n.dead || n.foreign || (n.kind != .Entity && n.kind != .Prefab) { continue }
-        if x.get_cloned(b.id_path(i.to_u32())) is .Some(o) {
+        if same_thing(a, b, x, y, i.to_u32()) is .Some(o) {
+            if a.nodes[o.to_u64()].id() != n.id() { out.push(Op { act: .Set, target: b.path(i.to_u32()), key: "id", value: n.head.get("id").to_owned() }) }
             if same_node(a.nodes[o.to_u64()], n) { continue }
             for (k, v) in node_diff(a.nodes[o.to_u64()], n) { if k != "name" { out.push(Op { act: .Set, target: b.path(i.to_u32()), key: k.clone(), value: v.clone() }) } }
         } else if n.home != NONE {
@@ -667,7 +688,7 @@ pub fn diff(a: Doc, b: Doc) -> Vec<Op> {
     }
     for i in 0..a.nodes.len() {
         let n = a.nodes[i]
-        if n.dead || n.foreign || (n.kind != .Entity && n.kind != .Prefab) || y.contains(a.id_path(i.to_u32())) { continue }
+        if n.dead || n.foreign || (n.kind != .Entity && n.kind != .Prefab) || y.contains(a.id_path(i.to_u32())) || same_thing(b, a, y, x, i.to_u32()).is_some() { continue }
         if n.home != NONE && !y.contains(a.id_path(n.home)) { continue }
         out.push(Op { act: .Remove, target: a.path(i.to_u32()) })
     }

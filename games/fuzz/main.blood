@@ -1,0 +1,62 @@
+namespace fuzz
+
+fn say(s: str) needs { std.sys.Stdio } { std.sys.Stdio.write_out("$s\n") catch { std.sys.IoError { .. } => {} } }
+
+/// `fuzz list`, `fuzz run NAME FIRST COUNT STEP`, `fuzz input NAME SEED FILE`, `fuzz grow NAME TIMES`, `fuzz grown NAME WAY TIMES FILE`, `fuzz try NAME FILE`. See tools/fuzz.mjs.
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    let a = std.os.args()
+    if a.len() == 0 || a[0] == "list" {
+        for n in names() { say(n) }
+        return 0
+    }
+    if a.len() < 3 { return 2 }
+    let t = Target.new(a[1])
+    if a[0] == "run" && a.len() > 4 {
+        let (first, count, step) = (std.num.parse_u64(a[2]) ?? 0, std.num.parse_u64(a[3]) ?? 0, std.num.parse_u64(a[4]) ?? 1)
+        let (slow, big): ((f64, u64), (u64, u64)) = ((0.0, 0), (0, 0))
+        for s in first..first + count {
+            if s % step == 0 { say("at $s") }
+            let input = t.input(s)
+            let (t0, h0) = (std.perf.now_ns(), std.perf.heap_bytes())
+            let bad = t.call(input)
+            let (ms, heap) = ((std.perf.now_ns() - t0).to_f64() / 1000000.0, std.perf.heap_bytes() - h0)
+            if ms > slow.0 { slow = (ms, s) }
+            if heap > big.0 { big = (heap, s) }
+            if !bad.is_empty() { say("bad $s ${bad.replace("\n", "\\n")}") }
+        }
+        say("done slowest ${slow.0} ms at ${slow.1}, most memory ${big.0 / 1024} KB at ${big.1}")
+        return 0
+    }
+    if a[0] == "grow" {
+        let times = std.num.parse_u64(a[2]) ?? 1000
+        let way: u64 = 0
+        while t.text && t.grown(way, times) is .Some(input) {
+            let t0 = std.perf.now_ns()
+            say("at $way")
+            let bad = t.call(input)
+            let ms = (std.perf.now_ns() - t0) / 1000000
+            if ms > 1500 { say("slow $ms ms with way $way: ${input.len()} bytes") }
+            if !bad.is_empty() { say("bad $way ${bad.replace("\n", "\\n")[0..bad.floor_char_boundary(std.num.min(bad.len(), 200))]}") }
+            way += 1
+        }
+        say("done")
+        return 0
+    }
+    if a[0] == "grown" && a.len() > 4 {
+        let input = t.grown(std.num.parse_u64(a[2]) ?? 0, std.num.parse_u64(a[3]) ?? 0) ?? []
+        std.sys.Fs.write(a[4], input) catch { std.sys.IoError { .. } => return 1 }
+        return 0
+    }
+    if a[0] == "input" && a.len() > 3 {
+        std.sys.Fs.write(a[3], t.input(std.num.parse_u64(a[2]) ?? 0)) catch { std.sys.IoError { .. } => return 1 }
+        return 0
+    }
+    if a[0] == "try" {
+        let b = std.sys.Fs.read(a[2]) catch { std.sys.IoError { .. } => return 1 }
+        let t0 = std.perf.now_ns()
+        let bad = t.call(b)
+        say("${if bad.is_empty() { "fine" } else { "bad" }} ${(std.perf.now_ns() - t0) / 1000000} ms $bad")
+        return if bad.is_empty() { 0 } else { 3 }
+    }
+    2
+}

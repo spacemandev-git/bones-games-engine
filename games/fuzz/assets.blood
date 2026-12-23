@@ -1,0 +1,208 @@
+namespace fuzz
+
+const GLTF: [str; 9] = ["gltf/glb", "gltf/json", "gltf/obj", "gltf/mtl", "gltf/stl", "gltf/stl_text", "gltf/ply", "gltf/ply_text", "gltf/height"]
+const ASSET: [str; 5] = ["asset/pack", "asset/table", "asset/model", "asset/image", "asset/library"]
+
+const OBJ: str = """
+mtllib box.mtl
+o box
+v 0 0 0 1 0.5 0
+v 1 0 0
+v 1 1 0
+v 0 1 0
+v 0 0 1
+vt 0 0
+vt 1 0
+vt 1 1
+vn 0 0 1
+usemtl red
+f 1/1/1 2/2/1 3/3/1 4/1/1
+g side
+usemtl blue
+f -1//1 -2//1 -3//1
+f 1 2 5
+"""
+const MTL: str = """
+newmtl red
+Kd 0.8 0.1 0.1
+Ke 0 0 0
+Ns 100
+Pr 0.4
+Pm 1
+d 0.5
+Ni 1.45
+map_Kd -s 1 1 1 wood.png
+map_ORM wood.png
+newmtl blue
+Tr 0.2
+norm wood.png
+"""
+const STL: str = "solid box\nfacet normal 0 0 1\n outer loop\n  vertex 0 0 0\n  vertex 1 0 0\n  vertex 1 1 0\n endloop\nendfacet\nendsolid\n"
+const PLY: str = """
+ply
+format ascii 1.0
+comment made by hand
+element vertex 4
+property float x
+property float y
+property float z
+property float nx
+property float ny
+property float nz
+property float s
+property float t
+property uchar red
+property uchar green
+property uchar blue
+element face 2
+property list uchar int vertex_indices
+end_header
+0 0 0 0 0 1 0 0 255 0 0
+1 0 0 0 0 1 1 0 0 255 0
+1 1 0 0 0 1 1 1 0 0 255
+0 1 0 0 0 1 0 1 255 255 255
+3 0 1 2
+4 0 1 2 3
+"""
+fn small() -> geo.Model { geo.Model { meshes: [geo.box(math.Vec3.ONE)], materials: [geo.Material {}] } }
+fn picture() -> Vec<u8> {
+    image.png_encode(image.Image { w: 4, h: 4, pixels: [(i * 7 & 255).to_u8() for i in 0..64u64] }) ?? []
+}
+/// A GLB's JSON as a `.gltf` whose buffer is a side file called `b`.
+priv fn split_glb(b: [u8]) -> (Vec<u8>, Vec<u8>) {
+    let n = std.bytes.load_u32_le(b, 12).to_u64()
+    (b[20..20 + n].to_vec(), b[28 + n..].to_vec())
+}
+fn gltf_samples(name: str) -> (bool, Vec<Vec<u8>>) {
+    match name {
+        "gltf/glb" => (false, [gltf.write(small()) ?? [], gltf.write(tiny(gltf.swatches())) ?? [], gltf.write(light_walker()) ?? []])
+        "gltf/json" => (true, [split_glb(gltf.write(small()) ?? []).0, split_glb(gltf.write(light_walker()) ?? []).0])
+        "gltf/obj" => (true, of([OBJ]))
+        "gltf/mtl" => (true, of([MTL]))
+        "gltf/stl" => (false, [gltf.write_stl(small())])
+        "gltf/stl_text" => (true, of([STL]))
+        "gltf/ply" => (false, [gltf.write_ply(small())])
+        "gltf/ply_text" => (true, of([PLY]))
+        _ => {
+            let g = geo.Heights.flat(9, 1.0)
+            for i in 0..81u64 { g.h[i] = (i % 7).to_f32() }
+            (false, [gltf.write_heights(g, 0.0, 10.0), picture()])
+        }
+    }
+}
+/// `m` with four-pixel pictures.
+priv fn tiny(move m: geo.Model) -> geo.Model {
+    for t in mut m.textures { t = geo.Image { w: 2, h: 2, srgb: t.srgb, pixels: Vec.filled(16, 128u8) } }
+    m
+}
+/// The skinned sample without its pictures, which would only make every round slower.
+fn light_walker() -> geo.Model {
+    let m = gltf.walker()
+    m.textures = []
+    for k in mut m.materials {
+        k.albedo_tex = -1
+        k.normal_tex = -1
+        k.orm_tex = -1
+        k.emissive_tex = -1
+    }
+    m
+}
+const LIMIT: u64 = 50_000_000
+fn gltf_call(name: str, b: [u8]) -> str {
+    let as_name = match name { "gltf/glb" => "a.glb", "gltf/json" => "a.gltf", "gltf/obj" => "a.obj", "gltf/mtl" => "a.obj", "gltf/stl" => "a.stl", "gltf/stl_text" => "a.stl", _ => "a.ply" }
+    if name == "gltf/height" {
+        let g = gltf.read_heights(b, 1.0, 0.0, 10.0) catch { e => return told(e.message) }
+        let again = gltf.read_heights(gltf.write_heights(g, 0.0, 10.0), 1.0, 0.0, 10.0) catch { e => return "written heights are refused: ${e.message}" }
+        return if again.n == g.n { "" } else { "the size changed" }
+    }
+    let files: Vec<gltf.File> = [gltf.File { name: "wood.png", bytes: picture() }]
+    if name == "gltf/json" { files.push(gltf.File { name: "b", bytes: split_glb(gltf.write(light_walker()) ?? []).1 }) }
+    if name == "gltf/mtl" { files.push(gltf.File { name: "box.mtl", bytes: b.to_vec() }) } else if name == "gltf/obj" { files.push(gltf.File { name: "box.mtl", bytes: std.bytes.of_str(MTL) }) }
+    let input = if name == "gltf/mtl" { std.bytes.of_str(OBJ) } else { b.to_vec() }
+    let _ = (try gltf.depends_any(as_name, input)).is_ok()
+    let _ = gltf.mtl_depends(b)
+    if as_name == "a.glb" || as_name == "a.gltf" { let _ = gltf.report(gltf.check(input, files)) }
+    let r = gltf.read_any(as_name, input, gltf.Options { files, max_bytes: LIMIT }) catch { e => return told(e.message) }
+    sound(r.model)
+}
+/// A model that a reader accepted must be safe for everything downstream, and must survive being written.
+fn sound(m: geo.Model) -> str {
+    for g in m.meshes {
+        let why = g.problem()
+        if !why.is_empty() { return "an accepted mesh is broken: $why" }
+    }
+    let baked = gltf.baked(m)
+    let again = gltf.read(gltf.write(m) catch { e => return if e.message.contains("has no triangles") { "" } else { "an accepted model cannot be written: ${e.message}" } }, gltf.Options {}) catch { e => return "a written model is refused: ${e.message}" }
+    if again.model.meshes.len() != m.meshes.len() && m.nodes.len() == 0 { return "meshes were lost: ${m.meshes.len()} became ${again.model.meshes.len()}" }
+    let packed = asset.decode_model(asset.encode_model(m, asset.Compact {}), 1_000_000_000) catch { e => return "a packed model is refused: ${e.message}" }
+    if packed.meshes.len() != m.meshes.len() || packed.nodes.len() != m.nodes.len() || baked.len() > m.nodes.len() + m.meshes.len() { return "packing lost something" }
+    ""
+}
+
+priv fn made_pack() -> Vec<u8> {
+    let p = asset.Packer {}
+    p.add("a/box.glb", .Model, asset.encode_model(small(), asset.Compact {}), ["b.txt"])
+    p.add("b.txt", .Text, b"hello hello hello hello hello hello hello hello", [])
+    p.add("c.list", .List, b"a/box.glb\nb.txt\n", ["a/box.glb", "b.txt"])
+    p.finish()
+}
+fn asset_samples(name: str) -> (bool, Vec<Vec<u8>>) {
+    match name {
+        "asset/pack" => (false, [made_pack()])
+        "asset/table" => {
+            let b = made_pack()
+            let n = std.bytes.load_u32_le(b, 12).to_u64()
+            (false, [std.compress.zstd.decompress(b[16..16 + n], 1_000_000) ?? []])
+        }
+        "asset/model" => (false, [asset.encode_model(small(), asset.Compact {}), asset.encode_model(light_walker(), asset.Compact {})])
+        "asset/image" => {
+            let im = geo.Image { w: 8, h: 8, pixels: [(i * 5 & 255).to_u8() for i in 0..256u64] }
+            (false, [asset.encode_image(im, asset.Compact {}), asset.encode_image(im, asset.Compact { jpeg: 80 })])
+        }
+        _ => {
+            let l = asset.Library {}
+            for id in ["old-oak", "crate"] { l.add(asset.Listing { id: id.clone(), name: "Old oak", file: "models/a.glb", tags: ["tree", "dead"], licence: "CC0-1.0", origin: "Bones", size: [1.0, 2.5, 3.0] }) catch { _ => {} } }
+            (true, [std.bytes.of_str(l.text())])
+        }
+    }
+}
+fn asset_call(name: str, b: [u8]) -> str {
+    match name {
+        "asset/model" => {
+            let m = asset.decode_model(b, LIMIT) catch { e => return told(e.message) }
+            sound(m)
+        }
+        "asset/image" => {
+            let m = asset.decode_image(b, LIMIT) catch { e => return told(e.message) }
+            if m.pixels.len() == m.w.to_u64() * m.h.to_u64() * 4 { "" } else { "a picture has the wrong number of pixels" }
+        }
+        "asset/library" => {
+            let l = asset.Library.parse(std.text.from_utf8_lossy(b)) catch { e => return told(e.message) }
+            let _ = l.search("dead tree")
+            let again = asset.Library.parse(l.text()) catch { e => return "the printed library is refused: ${e.message}" }
+            if again.text() == l.text() { "" } else { "the library changed when it was printed" }
+        }
+        _ => {
+            let data = b.to_vec()
+            if name == "asset/table" {
+                let z = std.compress.zstd.compress(b)
+                let whole = made_pack()
+                let out = std.bytes.Bytes.new()
+                out.push_bytes(whole[0..8])
+                out.push_u32_le(b.len().to_u32())
+                out.push_u32_le(z.len().to_u32())
+                out.push_bytes(z)
+                out.push_bytes(whole[16 + std.bytes.load_u32_le(whole, 12).to_u64()..])
+                data = out.into_vec()
+            }
+            let p = asset.Pack.open(data) catch { e => return told(e.message) }
+            for e in p.entries {
+                let _ = asset.list_names(p.read(e.name) catch { f => return told(f.message) })
+            }
+            let q = asset.Packer {}
+            q.add_all(p)
+            let again = asset.Pack.open(q.finish()) catch { e => return "a pack made from this one is refused: ${e.message}" }
+            if again.entries.len() == p.entries.len() { "" } else { "entries were lost" }
+        }
+    }
+}
