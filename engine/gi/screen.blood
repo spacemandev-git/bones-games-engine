@@ -27,7 +27,7 @@ const SCREEN_TRACE: str = """
 @group(2) @binding(2) var depth: texture_depth_2d;
 @group(2) @binding(3) var out_mirror: texture_storage_2d<rgba16float, write>;   // radiance, ray length (-1: from probes, needs no filter)
 @group(2) @binding(4) var out_near: texture_storage_2d<rgba16float, write>;     // what the short ray saw minus what the probes say, ray length
-@group(2) @binding(5) var out_base: texture_storage_2d<rgba16float, write>;     // probe light
+@group(2) @binding(5) var out_base: texture_storage_2d<rgba16float, write>;     // probe light, its gain (view depth when nothing is filtered)
 @group(2) @binding(6) var out_shape: texture_storage_2d<rgba16float, write>;    // bones_gi_shape
 fn half_vector(v: vec3f, n: vec3f, a: f32, u: vec2f) -> vec3f {
   let up = select(vec3f(0, 1, 0), vec3f(1, 0, 0), abs(n.y) > 0.9); let tx = normalize(cross(up, n)); let ty = cross(n, tx); let l = vec3f(dot(v, tx), dot(v, ty), max(dot(v, n), 1e-3)); let s = normalize(vec3f(l.xy * a, l.z));
@@ -63,7 +63,7 @@ fn cap(l: vec3f, most: f32) -> vec3f { return l * min(1.0, most / max(max(l.r, m
   let u = fract(vec2f(grain(vec2f(p)), grain(vec2f(p) + vec2f(47.0, 17.0))) + f * vec2f(0.75487767, 0.56984029)); let org = gi_off(world, n) + v * 1e-3 * far;
 
   let mirror = reflect(-v, n); let round = sqrt(u.x); let turn = u.y * 6.2831853; let d = normalize(bones_gi_tangents(n) * (vec2f(cos(turn), sin(turn)) * round) + n * sqrt(1.0 - u.x)); let g = bones_gi_gather(n, world, v, mirror, d, 3u);
-  textureStore(out_shape, p, vec4f(bones_gi_oct(n), g.slope * g.inside)); textureStore(out_base, p, vec4f(mix(bones_sky_irradiance(n, world), g.diffuse, g.inside), far));
+  textureStore(out_shape, p, vec4f(bones_gi_oct(n), g.slope * g.inside)); textureStore(out_base, p, vec4f(mix(bones_sky_irradiance(n, world), g.diffuse, g.inside), select(far, g.gain * g.inside, view.k.x + view.k.w > 0.0)));
   let sky = bones_sky_reflection(mirror, rough, world); let wide = mix(sky, g.glossy.rgb + sky * g.glossy.a, g.inside); var near = vec4f(0.0, 0.0, 0.0, view.k.w);
   if (view.k.w > 0.0) {
     let h = gi_trace(org, d, view.k.w, false);
@@ -106,7 +106,8 @@ fn over_time(p: vec2i, near: bool) {
   var mean = vec3f(0.0); var sq = vec3f(0.0); var k = 0.0; for (var y = -1; y <= 1; y++) { for (var x = -1; x <= 1; x++) { let t = textureLoad(traced, clamp(p + vec2i(x, y) * apart, vec2i(0), size - 1), 0); if (t.a > 0.0) { mean += t.rgb; sq += t.rgb * t.rgb; k += 1.0; } } } mean /= k; let dev = sqrt(max(sq / k - mean * mean, vec3f(0.0)));
   let image = view.eye.xyz + eye / dist * (dist + min(c.a, 1e3)); let q = view.prev_vp * vec4f(mix(image, world, smoothstep(0.1, 0.4, rough)), 1.0); let uv = q.xy / q.w * vec2f(0.5, -0.5) + 0.5; var keep = vec4f(0.0);
   if (q.w > 0.0 && all(uv >= vec2f(0.0)) && all(uv < vec2f(1.0))) { let os = textureLoad(old_surface, vec2i(uv * vec2f(size)), 0); if (os.w > 0.0 && abs(dot(seen_then(uv, os.w) - world, n)) < 0.015 * dist && dot(normal_of(os.xy), n) > 0.9 && abs(os.z - s.z) < 0.1) { keep = textureSampleLevel(history, smooth_, uv, 0.0); } }
-  let loose = mix(1.0, 2.0, smoothstep(0.05, 0.3, rough)); let clipped = clamp(keep.rgb, mean - dev * loose, mean + dev * loose); let count = min(keep.a, mix(6.0, 32.0, smoothstep(0.02, 0.25, rough))) + 1.0; textureStore(out, p, vec4f(mix(clipped, c.rgb, 1.0 / count), count));
+  let loose = mix(1.0, 2.0, smoothstep(0.05, 0.3, rough)); let clipped = clamp(keep.rgb, mean - dev * loose, mean + dev * loose); // Where the probes have just seen the light change, older frames show the old light.
+  let count = min(keep.a, min(mix(6.0, 32.0, smoothstep(0.02, 0.25, rough)), clamp(1.2 / textureLoad(base, p, 0).a, 4.0, 32.0))) + 1.0; textureStore(out, p, vec4f(mix(clipped, c.rgb, 1.0 / count), count));
 }
 /// Blurs along the surface within the width of the lobe, less as frames gather. The result is also next frame's history.
 fn over_space(p: vec2i, near: bool) {

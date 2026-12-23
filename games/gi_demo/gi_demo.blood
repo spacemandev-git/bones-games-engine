@@ -1,6 +1,6 @@
 /// A dark room lit through a doorway, by a sign and by a wandering lamp: `gi` on, off, and against a path-traced reference.
 /// Keys: 1 on, 2 off, 3 reference, Space stops the lamp, drag to look, WASD to walk.
-/// Settings: GI_MODE=on|off|ref, natively also measure (error against the reference), time (cost of each quality) and bench (BVH against distance field), GI_QUALITY=low|medium|high, GI_STILL=1.
+/// Settings: GI_MODE=on|off|ref, natively also measure (error against the reference), settle (how fast a change of light settles, and noise), time (cost of each quality) and bench (BVH against distance field), GI_QUALITY=low|medium|high, GI_STILL=1.
 namespace gi_demo
 
 @derive(Copy, Eq) pub enum Mode { On, Off, Ref }
@@ -17,6 +17,12 @@ pub struct Game {
     mode: Mode = Mode.On
     quality: gi.Quality
     still: bool
+    /// For `settle`: no lamp, the doorway closed, bounce light left as it was, and where the sun is.
+    dark: bool = false
+    shut: bool = false
+    frozen: bool = false
+    sun: math.Vec3 = math.Vec3 { x: -0.18, y: 0.62, z: -0.80 }
+    door: (u32, u32)
     clock: f32 = 0.0
     eye: math.Vec3 = math.Vec3 { x: -0.4, y: 1.7, z: 3.3 }
     yaw: f32 = 0.0
@@ -76,9 +82,12 @@ pub fn init() -> Game needs { rhi.Host, rhi.Plat } {
     let glow = geo.Material { albedo: rgb(0.0, 0.0, 0.0), emissive: rgb(40.0, 26.0, 12.0) }
     let ball = geo.sphere(0.07, 24)
     let block = geo.box(rgb(0.62, 0.62, 0.62))
+    let panel = geo.box(rgb(1.5, 2.5, 0.2))
+    let wood = geo.Material { albedo: rgb(0.45, 0.28, 0.14), rough: 0.7 }
     let blue = geo.Material { albedo: rgb(0.08, 0.22, 0.70), rough: 0.6 }
     let g = Game {
         bulb: (b.add_mesh(ball, glow), light.add_mesh(ball, glow))
+        door: (b.add_mesh(panel, wood), light.add_mesh(panel, wood))
         cube: (b.add_mesh(block, blue), light.add_mesh(block, blue))
         truth: Reference.new(f, light.scene)
         app: a
@@ -125,18 +134,27 @@ fn Game.render(mut g: Game) needs { rhi.Host } {
     let spin = math.Mat4.from_translation(rgb(-0.2, 1.95, -3.6)).mul(math.Mat4.from_rotation_y(g.clock * 0.6 + 0.5))
     g.batch.push(g.cube.0, spin)
     g.gi.push(g.cube.1, spin)
-    g.batch.push(g.bulb.0, math.Mat4.from_translation(lamp))
-    g.gi.push_lamp(g.bulb.1, math.Mat4.from_translation(lamp))
+    if g.shut {
+        let at = math.Mat4.from_translation(rgb(1.9, 1.2, -5.15))
+        g.batch.push(g.door.0, at)
+        g.gi.push(g.door.1, at)
+    }
+    if !g.dark {
+        g.batch.push(g.bulb.0, math.Mat4.from_translation(lamp))
+        g.gi.push_lamp(g.bulb.1, math.Mat4.from_translation(lamp))
+    }
     g.batch.upload()
     let look = rgb(g.yaw.sin() * g.pitch.cos(), g.pitch.sin(), -(g.yaw.cos() * g.pitch.cos()))
-    let env = gfx.Environment { sun_dir: rgb(-0.18, 0.62, -0.80), sun_color: rgb(16.0, 14.2, 11.6), zenith: rgb(0.30, 0.55, 1.10), horizon: rgb(0.95, 1.10, 1.30), fog_density: 0.0, exposure: 1.25, shadow_distance: 40.0 }
-    g.frame.begin(g.app.w, g.app.h, g.app.time, gfx.Camera { eye: g.eye, target: g.eye.add(look), fov: 1.05, near: 0.05 }, env, [gfx.Light { pos: lamp, range: 14.0, color: rgb(3.6, 2.5, 1.2) }])
+    let env = gfx.Environment { sun_dir: g.sun, sun_color: rgb(16.0, 14.2, 11.6), zenith: rgb(0.30, 0.55, 1.10), horizon: rgb(0.95, 1.10, 1.30), fog_density: 0.0, exposure: 1.25, shadow_distance: 40.0 }
+    let lights: Vec<gfx.Light> = []
+    if !g.dark { lights.push(gfx.Light { pos: lamp, range: 14.0, color: rgb(3.6, 2.5, 1.2) }) }
+    g.frame.begin(g.app.w, g.app.h, g.app.time, gfx.Camera { eye: g.eye, target: g.eye.add(look), fov: 1.05, near: 0.05 }, env, lights)
     g.gi.desc.quality = if g.mode == .Off { .Off } else { g.quality }
     let t1 = std.perf.now_ns()
-    g.gi.upload(mut g.frame)
+    if !g.frozen { g.gi.upload(mut g.frame) }
     g.cpu_ns = std.perf.now_ns() - t1
     let c = rhi.Cmd.new()
-    if g.mode == .Ref { g.truth.add(g.frame, g.gi.scene, mut c) } else { g.gi.compute(g.frame, mut c) }
+    if g.mode == .Ref { g.truth.add(g.frame, g.gi.scene, mut c) } else if !g.frozen { g.gi.compute(g.frame, mut c) }
     for k in 0..gfx.CASCADES {
         g.frame.begin_shadow(mut c, k)
         g.batch.cast(mut c)
@@ -176,6 +194,10 @@ pub fn main() -> u8 {
         let g = init()
         if (app.env("GI_MODE") ?? "") == "measure" {
             measure(mut g)
+            return 0
+        }
+        if (app.env("GI_MODE") ?? "") == "settle" {
+            settle(mut g)
             return 0
         }
         if (app.env("GI_MODE") ?? "") == "bench" {
