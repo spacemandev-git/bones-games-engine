@@ -246,9 +246,10 @@ dark creases), a list of knobs, moves as text, and a function that turns knobs i
 
 Native, one thread of an arm64 desktop with two kinds of cores, walking; making one takes 10 to 20 ms. `strike` brings the brute's fists down on both sides of the target and closes the
 palemaw's petals on it, as near as arms and stem reach: about 1.7 m and 2.5 m from the middle at their own size. Marks to listen for: `roar`, `growl`, `contact`, `thud` of the brute,
-`hiss`, `roar`, `crack`, `contact`, `snap`, `thud` of the palemaw. The three links of the brute's chain sink a few centimetres into the ground when it lies dead, and the
-palemaw's stem is up to an eighth shorter where it winds tightly. They meet neither walls nor each other, and their legs do not
-avoid their own claws and wings.
+`hiss`, `roar`, `crack`, `contact`, `snap`, `thud` of the palemaw. The palemaw's stem is up to an eighth shorter where it winds tightly, and it creeps no faster than
+its roots can step, however fast `act.go` asks (`Creature.top`). Legs do not avoid their own claws and wings.
+They meet neither walls nor each other by themselves: a game adds each to an `engine/nav` `Crowd` with a `Body` as wide as the creature, ticks the crowd, and
+gives the creature an `act.go` that leads to `crowd.pos(id)`.
 
 **Gear and heroes.** With `look facet` a recipe also takes belts with buckles, `pouch`, `strap`, `harness`, `jerkin`, `shoulders`, `panels`, `bracers`,
 `gauntlets`, `cloak`, `hood`, `scarf`, `tabard`, `apron`, `braid`, `scar`, and things to hold: `sword`, `axe`, `hammer`, `bow` with `quiver`, `staff`, `shield`,
