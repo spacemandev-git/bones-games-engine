@@ -113,6 +113,8 @@ const MSG_MATCH: u64 = 9
 const MSG_READ: u64 = 10
 /// Who was thrown out, for whoever is host after us.
 const MSG_BANNED: u64 = 11
+/// Whether the room is locked.
+const MSG_LOCK: u64 = 12
 /// Mail that waits for the game to read it: reliable messages of one sender, or all others together. More reliable ones stay with their
 /// sender, more others are dropped.
 const MAX_MAILS: u64 = 4096
@@ -149,8 +151,12 @@ pub struct Room {
     pub seed: u64 = 0
     /// Counts matches; 0 before the first.
     pub round: u32 = 0
-    /// Host: nobody new comes in. Who is in the room, or left less than `reserve` ago, still can. A new host has to set it again.
+    /// Host: nobody new comes in. Who is in the room, or left less than `reserve` ago, still can. The others hear
+    /// of it, and a new host keeps it as it was; a game can set it anew at `.Hosting`.
     pub locked: bool = false
+    /// What the room last heard about it, from us or from the host.
+    lock_told: bool = false
+    lock_due: bool = false
     /// Reliable messages thrown away because several members' unread mail filled 128 MB. 0 as long as the game reads `mail`.
     pub mail_lost: u64 = 0
     rng: Rng
@@ -372,6 +378,7 @@ pub fn Room.set_ready(mut r: Room, on: bool) {
 }
 /// Says goodbye, so the others need not wait for the timeout. Flush once more after it.
 pub fn Room.leave(mut r: Room) {
+    r.tell_lock()
     r.post(0, note(MSG_LEAVE).finish(), true)
     r.flush(r.now)
     r.state = .Closed
@@ -390,6 +397,18 @@ pub fn Room.kick(mut r: Room, id: u32) {
     r.post(0, banned_note(who, place), true)
     r.refuse(id, addr, "The host removed you from the room.")
     r.lose(i)
+}
+fn lock_note(on: bool) -> Vec<u8> {
+    let w = note(MSG_LOCK)
+    w.flag(on)
+    w.finish()
+}
+/// Host: the others hear when `locked` has changed, because one of them may be host next.
+fn Room.tell_lock(mut r: Room) {
+    if !r.is_host() || r.locked == r.lock_told && !r.lock_due { return }
+    r.lock_due = false
+    r.lock_told = r.locked
+    r.post(0, lock_note(r.locked), true)
 }
 fn banned_note(who: u64, place: u64) -> Vec<u8> {
     let w = note(MSG_BANNED)
@@ -553,11 +572,11 @@ pub fn Room.receive(mut r: Room, now: u64, from: u64, packet: [u8]) {
         r.members.push(m)
     }
     let .Some(i) = r.find(e.from) else {
-        r.say_gone(e.from, from)
+        r.say_gone(e.from, from, false)
         return
     }
     if r.members[i].gone {
-        r.say_gone(e.from, from)
+        r.say_gone(e.from, from, false)
         return
     }
     if !r.members[i].link.receive(r.now, e, packet) { return }
@@ -577,11 +596,13 @@ pub fn Room.receive(mut r: Room, now: u64, from: u64, packet: [u8]) {
     }
     for m in inbox { r.take_message(e.from, m) }
 }
-fn Room.say_gone(mut r: Room, id: u32, addr: u64) {
+/// `struck`: their number is used up, no greeting with it is answered again.
+fn Room.say_gone(mut r: Room, id: u32, addr: u64, struck: bool) {
     if r.state == .Joining || r.now < r.told_gone + 200 { return }
     r.told_gone = r.now
     let w = note(LETTER_GONE)
     w.put(r.epoch.to_u64(), 32)
+    w.flag(struck)
     r.out.push(Packet { to: addr, data: letter(r.key, r.me, id, w.finish()) })
 }
 fn Room.refuse(mut r: Room, id: u32, addr: u64, why: str) {
@@ -598,8 +619,13 @@ fn Room.take_letter(mut r: Room, from: u64, e: Envelope, content: [u8]) {
         let why = d.text(300)
         if d.bad { return }
         r.close(move why)
-    } else if kind == LETTER_GONE && e.to == r.me && r.state != .Joining {
+    } else if kind == LETTER_GONE && e.to == r.me {
         let epoch = d.u32()
+        if r.state == .Joining {
+            // The host met us and then heard nothing for too long, as while a game loads. Knock with a new number.
+            if d.flag() && !d.bad && r.find(e.from) is .Some(_) { r.knock_anew() }
+            return
+        }
         let .Some(i) = r.find(e.from) else { return }
         if d.bad || epoch < r.epoch || epoch == r.epoch && r.members[i].uid != r.host { return }
         r.dropped()
@@ -613,7 +639,10 @@ fn Room.take_letter(mut r: Room, from: u64, e: Envelope, content: [u8]) {
         for i in 0..32u64 { public[i] = d.get(8).to_u8() }
         let plays = d.flag()
         let name = d.text(64)
-        if d.bad || content.len() < 64 || r.find(e.from) is .Some(_) || r.retired.contains(e.from) { return }
+        if d.bad || content.len() < 64 { return }
+        let struck = if r.find(e.from) is .Some(i) { r.members[i].gone } else { r.retired.contains(e.from) }
+        if struck { r.say_gone(e.from, from, true) }
+        if struck || r.find(e.from) is .Some(_) { return }
         let cut = content.len() - 64
         if std.crypto.ed25519_verify_bytes(public, hello_text(r.key, e.from, content[0..cut]), content[cut..]) != .Valid { return }
         let who = who_of(public)
@@ -660,6 +689,7 @@ fn Room.welcome(mut r: Room, i: u64) {
     r.publish()
     // After the roster, which tells them who is host.
     for k in 0..r.banned.len() { r.post(id, banned_note(r.banned[k], r.barred[k]), true) }
+    if r.lock_told { r.post(id, lock_note(true), true) }
 }
 /// Host: a longer roster would be refused by everybody, so whoever left first loses the place that was kept for them.
 fn Room.forget(mut r: Room) {
@@ -713,12 +743,18 @@ fn Room.dropped(mut r: Room) {
         r.close("The connection was lost for too long.")
         return
     }
+    r.knock_anew()
+}
+fn Room.knock_anew(mut r: Room) {
     r.me = uid(mut r.rng)
     r.state = .Joining
     r.host = 0
     r.epoch = 0
     r.edition = 0
     r.round = 0
+    // It was the host's word; whoever is host now says it again.
+    if r.lock_told { r.locked = false }
+    r.lock_told = false
     r.members.clear()
     r.retired.clear()
     r.joining_since = r.now
@@ -783,6 +819,11 @@ fn Room.take_message(mut r: Room, from: u32, m: Message) {
         let who = d.get(64)
         let addr = d.get(64)
         if !d.bad { r.ban(who, addr) }
+    } else if kind == MSG_LOCK && from == r.host {
+        let on = d.flag()
+        if d.bad { return }
+        r.locked = on
+        r.lock_told = on
     } else if kind == MSG_CHAT {
         let text = d.text(400)
         if !d.bad { r.events.push(.Chat { from: r.members[i].name.clone(), text }) }
@@ -839,6 +880,8 @@ fn Room.succeed(mut r: Room) {
         r.edition = 0
         r.roll.authority = true
         r.was = r.roll.confirmed
+        // The old host's word may not have reached everybody: `flush` says it again.
+        r.lock_due = r.lock_told
         r.events.push(.Hosting)
         for m in mut r.members {
             m.held = 0
@@ -1020,6 +1063,7 @@ pub fn Room.fraction(r: Room) -> f32 { r.credit.clamp(0.0, 1.0) }
 pub fn Room.flush(mut r: Room, now: u64) {
     r.now = std.num.max(r.now, now)
     if r.state == .Closed { return }
+    r.tell_lock()
     let relay = r.find(r.host)
     let host_addr = if relay is .Some(h) { r.members[h].addr } else { 0 }
     let idle: u64 = if r.state == .Playing { 100 } else { 250 }

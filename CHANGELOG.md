@@ -78,6 +78,7 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - `gfx`: `Post.lens`, a depth of field that keeps sharp edges clean; `Frame.blur_from` chooses the camera that motion blur starts at.
 - `sky`: looks, a whole mood under one name (`sky.Look.named("rainy_dusk")`) or in a few lines of text.
 - `vfx`: smoke goes behind glass and under water. Call `fx.draw_behind(mut frame, batch, mut cmd)` just before `batch.draw_late`.
+- `vfx`: the look `dust`, for haze behind wheels, hooves and falling walls: no outline, bright at the rim against the sun, thin close to the camera.
 - `vfx`: `fit` takes a reference film apart into layers, reads AVI, and says how far off the effect was and is.
 - [`floorplan`](engine/floorplan/README.md) and `plans`: a drawing of a floor plan, or a plan written in letters, becomes a house with doors, stairs, windows, roofs and furniture.
 - `water`: any number of rivers and lakes, as long as they share 32 styles; the rivers of `terrain` flow in it.
@@ -136,8 +137,9 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - Touch screens on Linux and Windows: a finger no longer arrives as a mouse too, which clicked twice and hid the buttons for fingers, and a touch that the system cancels is lifted.
 - `vfx`: `puff of smoke` and `burst of embers` happen once and end; smoke, steam, embers and leaves went on forever, because the words were not understood. `burst of X` adds no violet magic of its own, and `golden` is gold.
 - First Game can be played by touch and by gamepad.
+- `net`: a guest whose game stops for more than 3 s while it comes into a room, to load or on a slow machine, still gets in; it stayed at the door for good.
 - `net`: a player who stays connected and sends no inputs no longer stops a match for good, nor does one who never agrees that another player is gone: after 20 s it goes on without them (`RoomDesc.patience`; 0 waits for ever). If guests of your game stop calling `step` for longer, to load or to pause, set more.
-- `net`: `Room.kick` keeps out the player's token and address for the life of the room, under a new host too, and another player can no longer close the room for others with one forged word. `Room.locked` lets nobody new in.
+- `net`: `Room.kick` keeps out the player's token and address for the life of the room, under a new host too, and another player can no longer close the room for others with one forged word. `Room.locked` lets nobody new in, also under a new host.
 - `net`: reliable messages are no longer dropped in silence when a game leaves more than 4,096 or 32 MB unread: they wait with their sender. `Room.tell` returns false when 20 MB wait for a member, and the host drops who confirms nothing for a minute, so its memory has a limit.
 - `town`: where a wing meets a higher house, its eaves no longer hang through the ceiling of the room behind the wall.
 - `water`: the shadow of a mountain on a lake or the sea fades out with distance as it does on the ground; it ended in a straight line across the water.

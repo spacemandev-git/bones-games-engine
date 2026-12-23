@@ -22,6 +22,7 @@ Walk over a bell to take it and under the frame to hang what you carry. M turns 
 | --- | --- |
 | `CALM=1` | the sea stays out, and nothing is baked at the start: `tools/bones playtest low_tide --env CALM=1` |
 | `BONES_LIGHT=1` | less grass and smaller baked textures, for phones and weak cards |
+| `TOUCH=1` | shows the stick and the words for fingers before the first touch |
 | `DEMO=1` | the keeper walks a winning round alone |
 | `TIME=90` | starts that many seconds into the tide |
 | `X Z YAW PITCH` | where the keeper stands and looks, for pictures |
