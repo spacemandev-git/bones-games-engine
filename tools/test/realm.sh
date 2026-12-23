@@ -34,7 +34,7 @@ case "${1:-short}" in
     players players=300 threads=4 settle=3 seconds=6 churn=6 most_mb=250; shut ;;
   foes)
     turn=0
-    for k in "connects rate=1500" "halfopen count=2000 rate=2000" "slow count=1500 rate=1500" "breaker rate=1500" "claims count=500 rate=1500" "noise rate=50000" "hellos rate=20000" "begun rate=5000 count=500" "replay count=20" "spam count=20 rate=20000" "deaf count=40"; do
+    for k in "connects rate=1500" "halfopen count=2000 rate=2000" "slow count=1500 rate=1500" "breaker rate=1500" "claims count=500 rate=1500" "noise rate=50000" "hellos rate=20000" "begun rate=5000 count=500" "replay count=20" "spam count=20 rate=20000" "deaf count=40" "named count=4 rate=5000" "pointed count=20"; do
       turn=$((turn + 1)); crowd=; open; echo "== $k"
       # shellcheck disable=SC2086
       foe seconds=9 kind=$k; players players=100 threads=2 settle=3 seconds=6 churn=5 most_mb=400; shut
