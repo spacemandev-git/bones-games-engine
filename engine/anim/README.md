@@ -28,7 +28,7 @@ walker.tick(c.rig, anim.Move { forward: 3.0 }, dt, mut pose, mut world) { x, z =
 | `machine` | State machines as text (format at the top of the file): blend spaces, triggers, masked and additive layers. `Machine.parse`, `Player.set/tick/show` |
 | `blend`, `pose` | `Space` (1D and 2D), `blend`, `blend_masked`, `add`, `Inertia` |
 | `ik` | `reach` (two bones), `hand_to`, `chain_to` (CCD with `Limit`), `fabrik`, `look_at`, `Feet` |
-| `gait`, `walker` | `Style`, `Mood`, `Stride`, `Walker`. Planted soles follow the ground's path exactly, so they cannot slide |
+| `gait`, `walker` | `Style`, `Mood`, `Stride`, `Walker`: `tick` moves it by itself, `follow` takes its place from physics or navigation and lifts it smoothly over steps. Planted soles follow the ground's path exactly, so they cannot slide |
 | `recipe`, `moves` | Pose words and 30 ready moves: jump, climb, swim, sit, throw, punch, death, dances |
 | `creature` | `BeastDesc.dog/horse/cat` (walk, trot, gallop by speed), `BirdDesc`, `BugDesc`; `settle` fits them to a slope |
 | `spring` | `Spring` for tails, ears, hair, feelers; `ragdoll`, `drives`, `from_bodies` hand over to any physics |
