@@ -7,7 +7,7 @@ Lengths are metres on a person of 1.86.
 
 ## The person
 
-**`look NAME`** How everything is drawn. Without this line a character keeps the look of the first ready ones.
+**`look NAME`** How everything is drawn. Without this line a character keeps the look of the first ready ones; one with hair or wear but no face line is drawn as in look real.
 
 | | | |
 | --- | --- | --- |
