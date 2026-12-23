@@ -75,7 +75,7 @@ the chin), `layers`, `waves` and `long` (to the shoulders), `back` or `swept` (c
 | --- | --- |
 | `long` `full` `flick` | length (0 to 0.8), volume and how far tips stand off (0 to 0.1), in metres for a head of 0.26 |
 | `front` `sides` `back` | heights of the hairline over the jaw, `fringe`: the lowest hair over the brows |
-| `part` `sweep` `open` | the parting as an angle from the middle of the forehead, how clear it is (0 none, 1), how far aside hair is drawn from the face |
+| `part` `sweep` `open` | the parting as an angle from the middle of the forehead, how clear it is (below 0.35 none, hair falls from the crown; 1), how far aside hair is drawn from the face |
 | `over` `short` `layers` | 0 frees the ears, 1 covers them; what is left of length and volume at the sides; 0 cuts all to one edge |
 | `rough` `curl` `wisps` | tips that stand every way, waves, loose hairs |
 | `ring` `puff` | how wide a ringlet is (0.0062; 0 none), how deep tight coils stand (0.044; 0 none) |
@@ -83,7 +83,8 @@ the chin), `layers`, `waves` and `long` (to the shoulders), `back` or `swept` (c
 | `wide` `locks` `seed` | half the width of a lock, how many (120, at most 600), another throw of the same cut |
 
 It is a cap that covers the whole scalp, broad locks in three rows, and narrow ones over them, all cut out of one computed
-picture of hairs (no file); the nearest level has 320 narrow ones and 120 single hairs, about 9,000 to 14,000 triangles, the farthest 500. Hats and helmets press it flat, and skin takes its colour under it.
+picture of hairs (no file); the nearest level has 320 narrow ones (200 where the hair covers the ears) and 90 single hairs, about 7,000 to 14,000 triangles, the farthest 500. Hats and helmets press it flat, and skin takes its colour under it.
+It follows the shape of every head, painted ones too. Beards grow on the cheeks and go with the jaw, moustaches with the upper lip. Hair takes a sixth of the time in which a person is built.
 Tails, braids and hair longer than 0.15 swing on joints (`pony1..3`, `braid_l1..3`, `braid_r1..3`, `hair_l1..2`, `hair_r1..2`, `hair_b1..2`) and are kept off chest and arms.
 Fur (`fur on=beard|mane|brow|cheeks|trunk|arms|legs`) and plumes are bands of the same picture; `Root.long` shortens a tuft of your own `tufts`.
 
@@ -109,19 +110,19 @@ The clay is skinned with surface nets (S. Gibson, 1998) and evened out after G. 
 
 | | triangles near / middle / far | made in |
 | --- | --- | --- |
-| ranger | 69,854 / 20,980 / 7,878 | 22 ms |
-| explorer | 57,760 / 15,706 / 5,812 | 22 ms |
-| knight | 77,910 / 25,200 / 9,504 | 27 ms |
-| witch | 75,856 / 21,510 / 7,916 | 24 ms |
+| ranger | 67,974 / 20,890 / 7,808 | 22 ms |
+| explorer | 55,028 / 15,616 / 5,742 | 22 ms |
+| knight | 77,162 / 25,012 / 9,456 | 27 ms |
+| witch | 74,454 / 21,336 / 7,742 | 24 ms |
 | robot | 20,340 / 7,162 / 3,050 | 5 ms |
-| fox | 66,096 / 18,834 / 7,924 | 19 ms |
+| fox | 66,192 / 18,866 / 7,956 | 19 ms |
 | giant | 65,888 / 16,350 / 7,232 | 22 ms |
-| keeper | 61,796 / 16,792 / 6,260 | 22 ms |
-| nora | 50,452 / 12,720 / 4,562 | 21 ms |
-| tomas | 51,364 / 12,604 / 4,562 | 22 ms |
-| courier | 48,458 / 18,822 / 9,010 | 44 ms |
-| falconer | 44,558 / 17,328 / 8,642 | 40 ms |
-| ferryman | 47,312 / 18,094 / 8,786 | 47 ms |
+| keeper | 61,532 / 16,792 / 6,260 | 22 ms |
+| nora | 48,568 / 12,640 / 4,492 | 21 ms |
+| tomas | 49,576 / 12,508 / 4,492 | 22 ms |
+| courier | 49,740 / 19,080 / 9,126 | 44 ms |
+| falconer | 45,918 / 17,594 / 8,754 | 40 ms |
+| ferryman | 48,662 / 18,308 / 8,954 | 47 ms |
 
 Measured natively with all three levels together, the first ten best of twelve runs with some other work on the machine, the last three while every core was busy, so rather too high (`curls` and `coils` take 5 ms more); `step` cuts it into small pieces. Levels change at `hero.levels`, in heights of the character.
 A face that fills a picture of 1920x1080 takes 2.5 to 4 ms of the GPU, floor, shadows and finish of the picture included; the robot, who has
