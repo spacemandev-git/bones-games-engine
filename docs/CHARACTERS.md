@@ -8,7 +8,7 @@ A picture takes two to ten seconds, and nothing is built after an edit.
 - [Your first figure](#your-first-figure) · [The loop](#the-loop) · [How a recipe is read](#how-a-recipe-is-read)
 - [Proportions: a person of 7 to 7.5 heads](#proportions-a-person-of-7-to-75-heads)
 - [From figure to hero](#from-figure-to-hero): [facet](#flat-planes-look-facet) · [painted](#painted-look-painted) · [real](#real-look-real)
-- [Judging](#judging) · [Into the game](#into-the-game)
+- [From a sentence](#from-a-sentence) · [Judging](#judging) · [Into the game](#into-the-game)
 - [Your own garment, haircut, pose, part](#your-own-garment-haircut-pose-part) · [Creatures](#creatures)
 - Every word with its range: [CHARACTER_WORDS.md](CHARACTER_WORDS.md)
 
@@ -60,6 +60,17 @@ Two kinds of people come from a number: `seed 12` in a recipe (and `random`) dre
 Views are `front side back other three portrait face profile nape chest hands feet`. In place of `hero` you may give a text file, the recipe itself,
 or a ready character. A file holds several recipes with a line `=== name` before each: draw five variants side by side and keep the best.
 
+## From a sentence
+
+```sh
+tools/bones character describe "old blacksmith with a grey beard and a limp"          # four of that sort, and the recipe of the first
+tools/bones character describe "tall elf in a green cloak|fat ginger cat" --look real  # one of each
+tools/bones character describe "pirate captain, scar, one gold tooth" --save build/pirates.txt
+```
+
+People and animals both. You get a picture, the recipe, and the words it had no use for. Take the recipe that comes nearest and change its lines; `--seed 5` deals others.
+In a game `cast.described(text, look, seed).recipe` is the same text, for a player who describes their own hero.
+
 ## How a recipe is read
 
 **One thing a line**: a word, often a name, then `key=value`. `#` begins a remark. Only `look` must be there; body, head, hands and skin come by
@@ -79,6 +90,9 @@ the palette into `colours` and the clothes take it by themselves: most garments 
 **The numbers of a named thing can be changed on its line**: `wear tunic low=0.6 flare=0.3`, `hair bob length=0.12 fringe=0.19`. Lengths are
 metres on a person of 1.86; the whole figure is scaled afterwards, so clothes always fit. `low` is a share: 1 at the hip, 0 at the sole; for
 trousers and boots of the knee. `ease` is the distance from the skin: write `ease=+0.01` to lie that much over what is below.
+
+**Collars, buttons, pockets.** Any shirt or coat in `painted` and `real` takes `collar=crew|collar|stand|lapels`, `front=buttons|zip`, `pockets=chest|hips|both|pouch`,
+`rib=0.05` (knitted ends), `hang=1` (falls straight, not to the waist) and `tuck=yes`: `wear longsleeve collar=collar front=buttons pockets=chest` is a work shirt.
 
 **By chance**: `seed 12` fills in whatever the recipe does not mention. `look real`, `seed 12` is already somebody.
 
@@ -167,7 +181,7 @@ mood happy
 ```
 
 - Large simple forms and full colours. Two warm and one cool colour are enough; let the scarf or the sash be the brightest.
-- Its own cuts are `swept side crop bun`, in broad locks. The other cuts work too, drawn in fine strands: next to painted people with broad locks they look like another hand.
+- Its own cuts are `swept side crop tousled back quiff curls bob bun`, in broad locks. The other cuts work too, drawn in fine strands: next to painted people with broad locks they look like another hand.
 - Its own tops are `tunic`, `dress`, `bodice` and `tanktop`, without sleeves, over arm and trunk in one piece: dress such arms with `wraps` and `ring`. Tops with sleeves (`tshirt`, `hoodie`,
   `uniform_shirt`) fit as well. Leave out `jerkin` and `apron`, whose shoulders come out ragged here; `bodice` and `tunic of=leather` do their work.
 - Eyes may be larger here (`eye=1.2`), hands and feet a tenth larger.
@@ -319,6 +333,9 @@ fn bearer(text: str) -> cast.Cast fails { cast.Bad } {
 ## Creatures
 
 Animals on two legs are people with other parts: `text fox` and `text giant` show `ears`, `tail`, `fur on=…`, `horns`, `face snout=0.09`.
+
+Animals on four legs, birds and dragons come from `beast form=…` and a few lines more, in the looks facet, painted and real. Ready ones are `wolf`, `horse`, `cat`, `bear`, `dragon`,
+`songbird` and a dozen others; the [README of cast](../engine/cast/README.md) lists forms and lines.
 
 Bodies with another skeleton have recipes of their own kind, and their own walk: `thornback` (four to twelve legs, armoured), `gustling` (a feathered young beast), `grumm` (a brute on its knuckles).
 Change one by its lines, or begin with its text: `cast.creature_recipe("thornback")`.

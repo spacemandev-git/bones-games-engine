@@ -51,6 +51,79 @@ pub struct Garment {
     pub pressed: bool = false
     /// A top without sleeves on bare skin: it lies on the neck.
     pub on_skin: bool = false
+    /// 1 falls straight from the chest to the hem, 0 follows the waist.
+    pub hang: f32 = 0.0
+    /// Knitted ends that draw hem and wrists in, metres.
+    pub rib: f32 = 0.0
+    /// Half angle by which the front falls open at the throat, for lapels.
+    pub vee: f32 = 0.0
+    /// Of trousers: how much wider they are over the shoe than round the calf, metres.
+    pub leg: f32 = 0.0
+}
+/// Where the trunk of a garment ends, and how it meets the neck.
+@derive(Copy) struct Drapery { end: f32, brim: f32, shut: bool }
+fn Garment.drapery(g: Garment, b: Body, sleeved: bool) -> Drapery {
+    // Under another such garment it ends where that one does.
+    let brim = g.top
+    for c in b.over { if c.arm > 0.0 && c.high > 1.43 { brim = std.f32.min(brim, c.high) } }
+    // With sleeves and closed round the neck, it lies on the neck.
+    Drapery { end: b.hip_y() * g.low - b.up, brim, shut: g.top > 1.43 && (sleeved || g.on_skin) && b.form.skin.len() == 0 }
+}
+/// The outer face of the trunk of a garment at the angle `a` and the height `y`: place without a ragged hem, colour without its borders, joints.
+fn Garment.at(g: Garment, b: Body, d: Drapery, a: f32, y: f32) -> Pt {
+    let below = std.f32.max(WAIST - y, 0.0)
+    let grow = anim.smooth(0.0, 0.30, below)
+    let base = b.torso_at(a, std.f32.max(y, 0.93), g.ease)
+    if g.pressed && y > 1.34 { base = base.lerp(b.trunk(a, y, g.ease), anim.smooth(1.34, 1.40, y)) }
+    if g.hang > 0.0 && y < 1.25 {
+        // Cloth that is not tied in falls from chest and shoulder blades to the hips in a straight line.
+        let k = anim.sat((1.25 - y) / 0.32)
+        let line = b.trunk(a, 1.25, g.ease).lerp(b.torso_at(a, 0.93, g.ease), k)
+        let more = std.f32.hypot(line.x, line.z - 0.006) - std.f32.hypot(base.x, base.z - 0.006)
+        if more > 0.0 { base = base.add(v3(base.x, 0.0, base.z - 0.006).normalize_or_zero().scale(more * g.hang * anim.smooth(1.25, 1.17, y))) }
+    }
+    let dir = v3(base.x, 0.0, base.z - 0.006).normalize_or_zero()
+    let wob = noise(v3(a.sin() * 2.0, y * 2.2, a.cos() * 2.0))
+    // Pleats wander, but never so fast that one folds over: its steep side would lie in its own shadow like a slit.
+    let shape = drawn((a / std.f32.TAU * g.pleats) + 0.10 * (wob * 4.0).sin() * grow)
+    let drop = if g.tilt != 0.0 { g.tilt * a.cos() * grow } else { 0.0 }
+    let out = below * g.flare + 0.014 * (1.0 - g.hang) * anim.smooth(0.0, 0.08, below) + (shape - 0.55) * g.depth * grow * (0.6 + 0.8 * wob)
+    let small = (crease(base, 0.0022) * (1.0 - 0.6 * grow) + (if g.pressed { 0.0 } else { worn_folds(g, a, y) })) * anim.smooth(1.44, 1.36, y)
+    let bare = 1.0 - anim.smooth(g.under - 0.03, g.under - 0.10, y)
+    out = out * bare - 0.014 * (1.0 - bare)
+    if g.gather < 9.0 {
+        let near = anim.smooth(g.gather - 0.075, g.gather - 0.005, y)
+        out = anim.lerp(out, std.f32.min(out, -0.010), near)
+        small *= 1.0 - near
+    }
+    if g.tuck {
+        out -= 0.7 * g.ease * anim.smooth(1.07, 1.02, y)
+        if g.hang > 0.0 { small *= anim.smooth(1.03, 1.07, y) }
+    }
+    if g.rib > 0.0 {
+        // It bags over the knitted end.
+        let up = y - d.end
+        out += 0.010 * bell(up - g.rib - 0.035, 0.035) - (0.004 + 0.5 * g.ease) * anim.smooth(g.rib + 0.015, g.rib - 0.004, up)
+        small *= anim.smooth(g.rib - 0.004, g.rib + 0.015, up)
+    }
+    if g.hang > 0.0 {
+        // Soft folds that hang from the chest, and one that runs from each armpit to the hem.
+        let fall = anim.smooth(1.30, 1.02, y) * (if g.tuck { anim.smooth(1.02, 1.08, y) } else { 1.0 })
+        small += g.hang * 0.011 * fall * (drawn(a / std.f32.TAU * 7.0 + 0.8 * wob + 0.6 * y) - 0.5) * (0.5 + wob)
+        small += g.hang * 0.007 * bell(a.sin().abs() - 0.62 - 0.9 * (1.28 - y), 0.13) * bell(y - 1.20, 0.10) * (if a.cos() > 0.0 { 1.0 } else { 0.6 })
+    }
+    small *= bare
+    let p = v3(base.x, base.y + std.f32.min(y - 0.93, 0.0) + drop, base.z).add(dir.scale(out + small))
+    if d.shut {
+        let near = anim.smooth(d.brim - 0.030, d.brim, y)
+        let up = std.f32.max(1.478 - d.brim, 0.0) + 0.006 - 0.016 * std.f32.max(a.cos(), 0.0)
+        let r = (0.0515 + 0.25 * std.f32.max(1.478 - y - up, 0.0)) * (0.5 + 0.5 * b.chest) + 0.003 + g.ease * 0.4
+        let high = if b.plain { 0.0 } else { b.slope * RISE * std.f32.min(b.chest, 1.15) * std.f32.max(0.92 * anim.smooth(0.08, 0.92, a.sin().abs()), anim.smooth(0.2, -0.6, a.cos())) }
+        p = p.lerp(v3(a.sin() * r, (if b.slope > 0.0 && !b.plain { y + b.up + high } else { p.y }) + up, 0.018 - a.cos() * r * 1.05), near)
+    }
+    let c = hollow(g.color, (1.0 - shape) * grow * 0.9 + 0.45 * (0.5 - small / 0.014).clamp(0.0, 1.0))
+    // Under a breastplate it stays with the ribs, or it would come out over the steel when an arm goes up.
+    Pt { p, c, b: if y < WAIST { b.ring_bones(a, y) } else { b.held_bones(p, if g.pressed { 0.0 } else { 1.0 }) } }
 }
 /// Folds of a worn garment on the trunk at angle `a` and height `y`, metres outwards: soft dents, slanting pulls from the arms to the waist,
 /// and what a belt gathers.
@@ -70,9 +143,8 @@ fn worn_folds(g: Garment, a: f32, y: f32) -> f32 {
 /// Trunk, skirt and sleeves in one piece. The sleeves end `cuff` metres along the arm and widen there by `wide`; with 0 the
 /// armholes are bound.
 fn Sculpt.robe(mut s: Sculpt, b: Body, g: Garment, cuff: f32, wide: f32) {
-    let waist = WAIST
     let end = b.hip_y() * g.low - b.up
-    let long = waist - end
+    let long = WAIST - end
     // Rows are closer at the shoulders.
     let low = std.f32.min(std.f32.max(1.28, end + 0.05), g.top)
     let (zone, rest) = (if low < g.top { 14.0f32 } else { 0.0 }, (30.0 + long * 40.0) * (low - end) / (g.top - end))
@@ -82,56 +154,24 @@ fn Sculpt.robe(mut s: Sculpt, b: Body, g: Garment, cuff: f32, wide: f32) {
     let nv = (zone + rest).to_u32()
     if long > 0.13 { for j in 0..=nv {
         let y = place.at(j.to_f32() / nv.to_f32())
-        if (y - waist).abs() < (row - waist).abs() { row = y }
+        if (y - WAIST).abs() < (row - WAIST).abs() { row = y }
     } }
     place.belt = row
-    let turn = Wedge { open: g.open, top: g.top }
-    // With sleeves and closed round the neck, it lies on the neck; under another such garment it ends where that one does.
-    let shut = g.top > 1.43 && (cuff > 0.0 || g.on_skin) && b.form.skin.len() == 0
-    let brim = g.top
-    for c in b.over { if c.arm > 0.0 && c.high > 1.43 { brim = std.f32.min(brim, c.high) } }
+    let turn = Wedge { open: g.open, top: g.top, vee: g.vee }
+    let d = g.drapery(b, cuff > 0.0)
     let k = Sleeves { cuff: if cuff > 0.0 { cuff } else { 0.0 }, rows: if cuff > 0.0 { 30 } else { 2 }, thick: g.thick, held: g.pressed, ring: g.open <= 0.0 }
     // Six corners and a half for each pleat.
     let nu = (std.f32.clamp(g.pleats * 6.5, 92.0, 112.0) / 2.0).round().to_u32() * 2
     s.jacket(b, g.mat, nu, nv, k, { u, v =>
         let y = place.at(v)
         let a = turn.at(u, y)
-        let below = std.f32.max(waist - y, 0.0)
-        let grow = anim.smooth(0.0, 0.30, below)
-        let base = b.torso_at(a, std.f32.max(y, 0.93), g.ease)
-        if g.pressed && y > 1.34 { base = base.lerp(b.trunk(a, y, g.ease), anim.smooth(1.34, 1.40, y)) }
-        let dir = v3(base.x, 0.0, base.z - 0.006).normalize_or_zero()
-        let wob = noise(v3(a.sin() * 2.0, y * 2.2, a.cos() * 2.0))
-        // Pleats wander, but never so fast that one folds over: its steep side would lie in its own shadow like a slit.
-        let shape = drawn((a / std.f32.TAU * g.pleats) + 0.10 * (wob * 4.0).sin() * grow)
-        let drop = if g.tilt != 0.0 { g.tilt * a.cos() * grow } else { 0.0 }
-        let rag = g.torn * grow * anim.smooth(0.7, 1.0, v) * (noise(v3(a * 9.0, 1.0, 2.0)) - 0.3)
-        let out = below * g.flare + 0.014 * anim.smooth(0.0, 0.08, below) + (shape - 0.55) * g.depth * grow * (0.6 + 0.8 * wob)
-        let small = (crease(base, 0.0022) * (1.0 - 0.6 * grow) + (if g.pressed { 0.0 } else { worn_folds(g, a, y) })) * anim.smooth(1.44, 1.36, y)
-        let bare = 1.0 - anim.smooth(g.under - 0.03, g.under - 0.10, y)
-        out = out * bare - 0.014 * (1.0 - bare)
-        if g.gather < 9.0 {
-            let near = anim.smooth(g.gather - 0.075, g.gather - 0.005, y)
-            out = anim.lerp(out, std.f32.min(out, -0.010), near)
-            small *= 1.0 - near
-        }
-        if g.tuck { out -= 0.7 * g.ease * anim.smooth(1.07, 1.02, y) }
-        small *= bare
-        let p = v3(base.x, base.y + std.f32.min(y - 0.93, 0.0) + drop + rag, base.z).add(dir.scale(out + small))
-        if shut {
-            let near = anim.smooth(brim - 0.030, brim, y)
-            let up = std.f32.max(1.478 - brim, 0.0) + 0.006 - 0.016 * std.f32.max(a.cos(), 0.0)
-            let r = (0.0515 + 0.25 * std.f32.max(1.478 - y - up, 0.0)) * (0.5 + 0.5 * b.chest) + 0.003 + g.ease * 0.4
-            p = p.lerp(v3(a.sin() * r, p.y + up, 0.018 - a.cos() * r * 1.05), near)
-        }
-        let c = hollow(g.color, (1.0 - shape) * grow * 0.9 + 0.45 * (0.5 - small / 0.014).clamp(0.0, 1.0))
-        c = hem(c, g.trim, y - end, g.trim_wide)
+        let q = g.at(b, d, a, y)
+        q.p.y += g.torn * anim.smooth(0.0, 0.30, std.f32.max(WAIST - y, 0.0)) * anim.smooth(0.7, 1.0, v) * (noise(v3(a * 9.0, 1.0, 2.0)) - 0.3)
+        let c = hem(q.c, g.trim, y - end, if g.rib > 0.0 { 0.0 } else { g.trim_wide })
         // On the flat of the shoulder a finger's breadth of height is a hand's breadth of cloth.
-        if g.top - y < g.trim_wide { c = hem(c, g.trim, b.trunk(a, g.top, g.ease).distance(b.trunk(a, y, g.ease)), g.trim_wide * 0.6) }
-        c = c.scale(0.82 + 0.36 * noise(p.scale(5.0)))
-        // Under a breastplate it stays with the ribs, or it would come out over the steel when an arm goes up.
-        let bones = if y < waist { b.ring_bones(a, y) } else { b.held_bones(p, if g.pressed { 0.0 } else { 1.0 }) }
-        Pt { p, c, b: bones, hid: b.hid_trunk(a, y) }
+        if g.top - y < g.trim_wide && g.rib <= 0.0 { c = hem(c, g.trim, b.trunk(a, g.top, g.ease).distance(b.trunk(a, y, g.ease)), g.trim_wide * 0.6) }
+        c = c.scale(0.82 + 0.36 * noise(q.p.scale(5.0)))
+        Pt { p: q.p, c, b: q.b, hid: b.hid_trunk(a, y) }
     }, { u, v =>
         let y = place.at(v)
         b.armhole(turn.at(u, y), y, g.ease)
@@ -151,7 +191,8 @@ fn Sculpt.robe(mut s: Sculpt, b: Body, g: Garment, cuff: f32, wide: f32) {
         // Under another sleeve it lies flat.
         let flat: f32 = 1.0
         for o in b.over { flat = std.f32.min(flat, anim.lerp(0.2, 1.0, anim.smooth(o.arm + 0.01, o.arm + 0.10, t))) }
-        let p = b.arm_at(i, t + 0.5 * wide * open * hang, a, g.ease + gather * flat - 0.007 * (1.0 - flat) * sewn + bell_end)
+        let knit = if g.rib > 0.0 { 0.010 * bell(cuff - t - g.rib - 0.030, 0.030) - 0.55 * g.ease * anim.smooth(g.rib + 0.012, g.rib - 0.004, cuff - t) } else { 0.0 }
+        let p = b.arm_at(i, t + 0.5 * wide * open * hang, a, g.ease + knit + gather * flat - 0.007 * (1.0 - flat) * sewn + bell_end)
         let c = hem(hollow(g.color, 0.7 * (1.0 - ring) * (0.4 + bend) * sewn), g.trim, cuff - t, g.trim_wide)
         (p, c.scale(0.84 + 0.32 * noise(p.scale(6.0))))
     }
@@ -170,10 +211,11 @@ fn Rows.at(r: Rows, v: f32) -> f32 {
     y + (WAIST - 0.004 - r.belt + 0.7 * off) * std.f32.max(1.0 - off.abs() / 0.12, 0.0)
 }
 /// Angles of its columns; `open` is the half angle left free in front.
-@derive(Copy) struct Wedge { open: f32, top: f32 }
+@derive(Copy) struct Wedge { open: f32, top: f32, vee: f32 = 0.0 }
+fn Wedge.gap(t: Wedge, y: f32) -> f32 { t.open * anim.smooth(1.42, 0.90, y) + t.vee * anim.smooth(1.16, 1.46, y) }
 fn Wedge.at(t: Wedge, u: f32, y: f32) -> f32 {
     if t.open <= 0.0 { return u * std.f32.TAU - std.f32.PI }
-    let gap = t.open * anim.smooth(1.42, 0.90, y)
+    let gap = t.gap(y)
     gap + 0.02 + u * (std.f32.TAU - 2.0 * gap - 0.04)
 }
 /// `boot` is where the boots end that they go into, or 0.
@@ -182,6 +224,8 @@ fn Sculpt.trousers(mut s: Sculpt, b: Body, g: Garment, end: f32, boot: f32) {
         let a = u * std.f32.TAU
         let y = anim.lerp(0.80, 1.03, v)
         let close = if b.ring_rows > 0 && b.form.skin.len() == 0 { 0.034 * anim.smooth(1.0, 0.94, y) * std.f32.max(a.cos(), 0.0) } else { 0.0 }
+        // Lower down it goes in behind the legs.
+        if g.leg > 0.0 && b.form.skin.len() == 0 { close += 0.060 * anim.smooth(0.940, 0.870, y) * anim.smooth(0.12, 0.45, a.sin().abs()) }
         // What hangs over the waistband presses it flat.
         let p = b.trunk(a, y, g.ease * (if g.under > 0.0 { anim.lerp(0.6, 0.15, anim.smooth(0.88, 0.95, y)) } else { 0.6 }) - close)
         Pt { p, c: g.color.scale(0.9), b: b.trunk_bones(p), hid: b.hid_trunk(a, y) }
@@ -202,11 +246,22 @@ fn Sculpt.trousers(mut s: Sculpt, b: Body, g: Garment, end: f32, boot: f32) {
             let rim = boot - 0.072 * behind
             let free = if boot > end { anim.smooth(rim + 0.002, rim + 0.030, y) } else { 1.0 }
             let room = g.ease + (if g.snug { 0.001 } else { 0.007 }) * ring * (0.3 + bend) - close - 0.010 * behind * bell(y - b.knee_y() - 0.02, 0.09)
+            if g.leg > 0.0 {
+                // It falls straight from the thigh, and breaks once over the shoe.
+                room += g.leg * (if boot > end { 0.8 * anim.smooth(boot, boot + 0.16, y) } else { 1.0 }) * (0.40 * anim.smooth(b.hip_y() - 0.12, b.knee_y() + 0.05, y) + 0.60 * anim.smooth(b.knee_y() + 0.02, 0.12, y)) + (if boot > end { 0.0 } else { 0.007 * pleat(y * 17.0 + 0.9 * a.cos()) * bell(y - 0.13, 0.055) })
+                y += 0.022 * std.f32.max(a.cos(), 0.0) * anim.smooth(low + 0.06, low, y)
+            }
             let p = b.leg_at(i, y, a, anim.lerp(0.003, room, free))
+            if g.leg > 0.0 && b.form.skin.len() == 0 && y - b.up > 0.87 {
+                // At the hip the leg goes into the seat without an edge.
+                let seat = b.trunk(std.f32.atan2(p.x, 0.006 - p.z), y - b.up, 0.6 * g.ease - 0.004)
+                let more = std.f32.hypot(p.x, p.z - 0.006) - std.f32.hypot(seat.x, seat.z - 0.006)
+                if more > 0.0 { p = p.lerp(seat, anim.smooth(0.87, 0.935, y - b.up)) }
+            }
             // A bent knee would come through a steel cap that has fewer corners than the cloth: nobody sees what lies under it.
             let capped = g.snug && a.cos() > 0.12 - 0.32 * wide && (y - b.knee_y()).abs() < 0.046 + 0.06 * wide + 0.08 * std.f32.max(a.cos(), 0.0)
             let seam = bell(a.sin().abs() - 1.0, 0.004) * 0.35
-            Pt { p, c: hollow(g.color, 0.75 * (1.0 - ring) * (0.35 + bend) + seam).scale(0.84 + 0.32 * noise(p.scale(6.0))), b: b.leg_cloth(i, p), hid: b.hid_leg(y, p) || capped }
+            Pt { p, c: hollow(g.color, 0.75 * (1.0 - ring) * (0.35 + bend) + seam).scale((0.84 + 0.32 * noise(p.scale(6.0))) * (if g.leg > 0.0 && y < low + 0.034 && y > low + 0.024 { 0.7 } else { 1.0 })), b: b.leg_cloth(i, if g.leg > 0.0 { v3(p.x, std.f32.max(p.y, 0.090), p.z) } else { p }), hid: b.hid_leg(y, p) || capped }
         }
     }
 }
@@ -224,6 +279,11 @@ const SABATON: [f32; 20] = [0.076, 0.070, 0.055, 0.040, 0.0200, 0.0188, -0.0200,
     pub trim: math.Vec3
     /// 0 bare toes to 1 pointed.
     pub point: f32 = 0.0
+    /// Rows of laces, instead of a strap with a buckle.
+    pub laces: u32 = 0
+    pub lace: math.Vec3 = math.Vec3 { x: 0.80, y: 0.80, z: 0.78 }
+    /// How much thicker than leather the sole is, metres.
+    pub thick: f32 = 0.0
 }
 fn Sculpt.boots(mut s: Sculpt, b: Body, k: Boot) {
     let f = b.feet
@@ -259,14 +319,15 @@ fn Sculpt.boots(mut s: Sculpt, b: Body, k: Boot) {
         }
         // Sole with a heel, wider than the upper all round.
         s.tube(LEATHER, 22, 30) { u, v =>
-            let z = anim.lerp(0.080, -0.205 - 0.05 * k.point, v)
+            let z = anim.lerp(0.080, -0.205 - 0.05 * k.point, if k.laces > 0 { 1.0 - (1.0 - v).pow(1.7) } else { v })
             let (sn, cs) = std.f32.sin_cos(u * std.f32.TAU)
-            let w = (table(SHOE_W, z * 0.96) + 0.0045) * f
+            let w = (table(SHOE_W, z * 0.96) + 0.0045 + 0.25 * k.thick) * f
+            if k.laces > 0 && z < -0.165 { w = (table(SHOE_W, -0.165) + 0.0045) * f * (1.0 - ((z + 0.165) / 0.042).pow(2.0)).max(0.0).sqrt() }
             let end = v <= 0.0 || v >= 1.0
             let e: f32 = 0.35
             let heel = anim.smooth(0.004, 0.016, z)
             let arch = 0.010 * anim.smooth(0.016, 0.006, z) * anim.smooth(-0.09, -0.04, z)
-            let (lo, hi) = (arch, 0.020 + 0.008 * heel + 0.016 * k.point * anim.smooth(-0.15, -0.25, z))
+            let (lo, hi) = (arch * (if k.thick > 0.0 { 0.3 } else { 1.0 }), 0.020 + k.thick + 0.008 * heel + 0.016 * k.point * anim.smooth(-0.15, -0.25, z))
             let py = anim.lerp(lo, hi, 0.5 + 0.5 * std.f32.copysign(sn.abs().pow(e), sn))
             Pt { p: v3(x + std.f32.copysign(cs.abs().pow(e), cs) * (if end { 0.0 } else { w }) - o * 0.010 * anim.smooth(-0.04, -0.13, z), if end { (lo + hi) * 0.5 } else { py }, 0.012 + z * f), c: k.sole, b: Bones.two(b.j(J_FOOT + i), b.j(J_TOE + i), anim.smooth(-0.075, -0.125, z)) }
         }
@@ -303,6 +364,10 @@ fn Sculpt.boots(mut s: Sculpt, b: Body, k: Boot) {
             }
         }
         if steel { continue }
+        if k.laces > 0 {
+            s.laced(b, k, i)
+            continue
+        }
         // A strap over the instep with a buckle.
         s.sheet(LEATHER, 26, 3, true, 0.004) { u, v =>
             let a = u * std.f32.TAU
@@ -490,9 +555,11 @@ fn Sculpt.neckcloth(mut s: Sculpt, b: Body, mat: u32, c: math.Vec3, size: f32, t
             let p = v3(sa * (rx + cs * thick - lean * high * 0.5), y + sn * high, ca * (rz + cs * thick - lean * high * 0.5) + 0.010)
             // Its lower edge lies on the body, and the upper one rises over the shoulders with it.
             p.y += sa * sa * anim.lerp(0.034, 0.065, 0.5 - 0.5 * sn)
+            let lift = b.rise(p.x, 1.465, p.z)
             let t = b.trunk(std.f32.PI - a, p.y - b.up, on + 0.016 + 0.012 * std.f32.max(cs, 0.0))
             let more = std.f32.hypot(t.x, t.z - 0.010) - std.f32.hypot(p.x, p.z - 0.010)
             if sn < 0.3 && more > 0.0 { p = p.add(v3(sa, 0.0, ca).scale(std.f32.min(more, 0.041 - 0.030 * sa * sa))) }
+            p.y += lift
             // On the shoulders it rises with them, as what is under it does.
             let up = 0.6 * anim.smooth(0.065, 0.12, p.x.abs() / std.f32.max(b.chest, 0.5)) * anim.smooth(0.8, -0.2, sn)
             Pt { p, c: hollow(c, 0.95 * (1.0 - crease)).scale(0.86 + 0.28 * noise(p.scale(9.0))), b: b.trunk_bones(p).mix(Bones.one(b.j(J_CLAV + (if p.x < 0.0 { 0 } else { 1 }))), up), hid: cs < 0.15 && (sn < -0.2 || ca < -0.5 && sn < 0.95) }
@@ -508,7 +575,7 @@ fn Sculpt.hood_down(mut s: Sculpt, b: Body, mat: u32, c: math.Vec3, size: f32, l
         let mid = std.f32.max((beta / half * std.f32.PI * 0.5).cos(), 0.0)
         let (sn, cs) = std.f32.sin_cos(beta)
         let near = b.trunk(std.f32.PI + beta, 1.47, 0.0)
-        let r0 = v3(near.x, 0.0, near.z)
+        let r0 = v3(near.x, b.rise(near.x, 1.47, near.z - 0.006), near.z)
         let dir = v3(-sn, 0.0, cs)
         let low = 1.472 - (0.018 + 0.185 * long * mid.pow(0.9)) * size
         let end = b.shawl_at(std.f32.PI + beta * anim.lerp(0.62, 0.54, mid), low, on + 0.022)

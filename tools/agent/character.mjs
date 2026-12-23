@@ -241,18 +241,18 @@ export const FIRST = { facet: 'look facet\nbody age=32 sex=female build=athletic
 
 export const CHARACTER = {
   character: {
-    about: 'People and other figures from a few lines of text: new (a game with one character to change), sheet (one picture with front, side, back, portrait, hands, levels of detail and moves), film (frames of a move), check (budget, what comes through clothes, flicker, weights, levels), list (haircuts, wardrobe, gear, faces, moods, moves … with pictures), random (believable people), words (the whole language), text (the recipe of a ready one), adopt (a rigged .glb or .fbx from elsewhere on our skeleton, so that it walks, looks and holds things: which joint was taken for which, what is missing, and a picture in moves), export (a character as .glb with skeleton and moves). WHAT is a game, a recipe file, the recipe itself, or a ready name such as ranger. A recipe is read when it is drawn: no build after an edit.',
+    about: 'People and other figures from a few lines of text: new (a game with one character to change), sheet (one picture with front, side, back, portrait, hands, levels of detail and moves), film (frames of a move), check (budget, what comes through clothes, flicker, weights, levels), list (haircuts, wardrobe, gear, faces, moods, moves … with pictures), random (believable people), describe (somebody or an animal from plain words: "old blacksmith with a grey beard and a limp"), words (the whole language), text (the recipe of a ready one), adopt (a rigged .glb or .fbx from elsewhere on our skeleton, so that it walks, looks and holds things: which joint was taken for which, what is missing, and a picture in moves), export (a character as .glb with skeleton and moves). WHAT is a game, a recipe file, the recipe itself, or a ready name such as ranger. A recipe is read when it is drawn: no build after an edit.',
     args: {
-      do: { type: 'string', pos: 0, required: true, choices: ['new', 'sheet', 'film', 'check', 'list', 'random', 'words', 'text', 'adopt', 'export'], about: 'what to do' },
-      what: { type: 'string', pos: 1, about: 'new: a name; sheet, film, check: a game, a recipe file, a ready name or the recipe itself, several with commas; list: haircuts, beards, wardrobe, gear, poses, moods, faces, moves, sockets, characters; random: how many; words: one word, or all for the whole document; adopt: a rigged .glb or .fbx, which sheet and film take as well' },
-      look: { type: 'string', choices: LOOKS, about: 'facet (flat planes), painted (smooth and brushed) or real, for new, list and random' },
+      do: { type: 'string', pos: 0, required: true, choices: ['new', 'sheet', 'film', 'check', 'list', 'random', 'describe', 'words', 'text', 'adopt', 'export'], about: 'what to do' },
+      what: { type: 'string', pos: 1, about: 'new: a name; sheet, film, check: a game, a recipe file, a ready name or the recipe itself, several with commas; list: haircuts, beards, wardrobe, gear, poses, moods, faces, moves, sockets, characters; random: how many; describe: plain words, several with | between them; words: one word, or all for the whole document; adopt: a rigged .glb or .fbx, which sheet and film take as well' },
+      look: { type: 'string', choices: LOOKS, about: 'facet (flat planes), painted (smooth and brushed) or real, for new, list, random and describe' },
       say: { type: 'string', about: 'for new: the recipe to begin with, lines separated by ; or line ends' },
       view: { type: 'string', about: `for sheet: only these, with commas, larger: ${VIEWS.join(', ')}, each also with level, move and seconds as in three:0:run:1.2; for film: one` },
       move: { type: 'string', about: 'for film: walk, run, sprint, a move from the list, or a .glb or .fbx whose moves this character shall do, dance.fbx or dance.fbx:NAME; for check: the moves to go through, with commas, or all; for export: the clips to write, with commas' },
       seconds: { type: 'number', about: 'for film: how long, default 1.6' }, frames: { type: 'number', about: 'for film: how many pictures, default 12' },
-      seed: { type: 'number', about: 'for random: the first number' }, style: { type: 'string', choices: ['folk', 'city', 'sport', 'work', 'fantasy'], about: 'for random: how they dress' },
+      seed: { type: 'number', about: 'for random and describe: the first number' }, style: { type: 'string', choices: ['folk', 'city', 'sport', 'work', 'fantasy'], about: 'for random: how they dress' },
       height: { type: 'number', about: 'for adopt: metres from the soles to the crown, when the file has another size' },
-      save: { type: 'string', about: 'for random and text: a .txt file under games/NAME/assets/ or build/ for the recipes; for adopt: a .map file to write the table of joints to (beside the model it is found by itself); for export: the .glb to write' }, out: { type: 'string', about: 'PNG file under build/ to write' }
+      save: { type: 'string', about: 'for random, describe and text: a .txt file under games/NAME/assets/ or build/ for the recipes; for adopt: a .map file to write the table of joints to (beside the model it is found by itself); for export: the .glb to write' }, out: { type: 'string', about: 'PNG file under build/ to write' }
     },
     run: async (ctx, a) => {
       switch (a.do) {
@@ -287,6 +287,23 @@ export const CHARACTER = {
           const n = Math.round(Number(a.what ?? 12)); if (!(n >= 1 && n <= 24)) throw new Refusal(`"${a.what}" is not a number of people from 1 to 24`, 'bones character random 12'); const look = a.look ?? 'real', r = await studio(ctx, null, { ASK: 'random', COUNT: String(n), SEED: String(Math.round(a.seed ?? 1)), LOOK: look, STYLE: a.style ?? 'folk' }, false)
           const l = recipes(r.text, 'it'), out = shot(ctx, 'random', a.out), to = a.save && saving(a.save, '.txt'); await draw(ctx, l, l.map((p, i) => ({ cell: `${i}/three`, label: p.name })), out, 300, 420, Math.min(n, 8)); if (to) writeFileSync(to, r.text.trim() + '\n')
           return { text: `${to ? `saved ${rel(to)}` : r.text.trim()}\n${rel(out)}\ntake one: write "look ${look}", "seed N${a.style ? ` style=${a.style}` : ''}" and the lines you want otherwise`, images: [out] }
+        }
+        case 'describe': {
+          const say = (a.what ?? '').split('|').map(t => t.trim()).filter(Boolean); if (!say.length || say.length > 24) throw new Refusal('describe wants the words, for one to 24', 'bones character describe "old blacksmith with a grey beard and a limp"'); const seed = Math.round(a.seed ?? 1)
+          // The same words four times are four people.
+          const all = say.length > 1 ? say : [say[0], say[0], say[0], say[0]], r = { text: '' }
+          // A program's words are kept only so far: a few at a time.
+          for (let i = 0; i < all.length; i += 6) r.text += (await studio(ctx, null, { ASK: 'describe', TEXT: all.slice(i, i + 6).join('|'), SEED: String(seed + i), ...(a.look ? { LOOK: a.look } : {}) }, false)).text + '\n'
+          const told = [...r.text.matchAll(/^told\t(\d+)\t(\w+)\t?(.*)$/gm)].map(m => ({ animal: m[2] === 'animal', missed: m[3] })), l = recipes(r.text.replace(/^told\t.*$/gm, ''), 'it'), label = i => say.length > 1 ? say[i].slice(0, 34) : `seed ${seed + i}`, w = 320, h = 440
+          const out = shot(ctx, 'described', a.out), to = a.save && saving(a.save, '.txt'), raw = ctx.session.path('scripts', `raw-${process.pid}.png`), pictures = [], folk = l.filter((_, i) => !told[i].animal), beasts = l.map((_, i) => i).filter(i => told[i].animal)
+          try {
+            if (folk.length) { await studio(ctx, folk, { OUT: raw, CELLS: folk.map((_, i) => `${i}/three`).join(','), BONES_SIZE: `${w}x${h}`, COLS: '6' }); const c = cells(load(raw), w, h, folk.length); folk.forEach((p, i) => { pictures[l.indexOf(p)] = c[i] }) }
+            for (const i of beasts) { const q = await program(ctx, 'creatures', [], { ...DRAWN, BONES_FRAMES: '4', BONES_SHOT: raw, BONES_SIZE: `${w}x${h}`, SAY: all[i], SEED: String(seed + i), LOOKING: a.look ?? '', TURN: '40', LOOK: '0', LENS: '0.4', FIT: '1', HIGH: '0.7' }, 300000); if (q.code || q.sig) throw new Refusal('the creature could not be drawn', q.text.slice(-800)); pictures[i] = cells(load(raw), w, h, 1)[0] }
+            save(out, sheet(pictures, l.map((_, i) => label(i)), w, Math.min(l.length, 6)))
+          } finally { rmSync(raw, { force: true }) }
+          if (to) writeFileSync(to, l.map((p, i) => `=== ${p.name}\n# ${all[i]}\n${p.text.trim()}\n`).join(''))
+          const lost = [...new Set(told.map((t, i) => t.missed && `not used in "${all[i]}": ${t.missed}`).filter(Boolean))]
+          return { text: [to ? `saved ${rel(to)}` : say.length > 1 ? '' : l[0].text.trim(), ...lost, rel(out)].filter(Boolean).join('\n'), images: [out] }
         }
         case 'words': {
           const t = await words(ctx), w = a.what?.trim(); if (w === 'all') return { text: page(t) }

@@ -1,0 +1,286 @@
+/// The body of an animal as sections along its bones, and the two ways they become a skin: planes for `look facet`, one seamless
+/// surface of clay for `look painted` and `look real`. What stands on the skin is in `wild_parts.blood`.
+namespace cast
+
+@derive(Copy, Eq) enum Flesh { Trunk, Neck, Head, Jaw, Leg, Tail }
+/// Part of the body: sections with their joints. `z` tells the coat what it colours.
+struct Strip { zone: Flesh, s: Vec<Section>, half: Vec<(f32, f32)> }
+const ROUNDED: [(f32, f32); 9] = [(0.0, 1.0), (0.383, 0.924), (0.707, 0.707), (0.924, 0.383), (1.0, 0.0), (0.924, -0.383), (0.707, -0.707), (0.383, -0.924), (0.0, -1.0)]
+/// The trunk of an animal: a narrow back, ribs at their widest above the middle, a keel.
+const RIBS: [(f32, f32); 6] = [(0.0, 1.0), (0.52, 0.82), (0.94, 0.30), (0.96, -0.25), (0.58, -0.80), (0.0, -1.0)]
+const SNOUT: [(f32, f32); 6] = [(0.0, 1.0), (0.55, 0.90), (0.98, 0.25), (1.0, -0.45), (0.62, -1.0), (0.0, -1.0)]
+
+fn slice(at: math.Vec3, q: math.Quat, g: (f32, f32, f32), b: Bones) -> Section { Section { at, q, w: g.0, up: g.1, down: g.2, c: grey(1.0), under: grey(1.0), b } }
+/// Between two sections, half way by a soft curve.
+fn Section.between(a: Section, b: Section, c: Section, d: Section, t: f32) -> Section {
+    let at = v3(hermite(a.at.x, b.at.x, c.at.x, d.at.x, t), hermite(a.at.y, b.at.y, c.at.y, d.at.y, t), hermite(a.at.z, b.at.z, c.at.z, d.at.z, t))
+    Section { at, q: b.q.slerp(c.q, t), w: std.f32.max(hermite(a.w, b.w, c.w, d.w, t), 0.0), up: std.f32.max(hermite(a.up, b.up, c.up, d.up, t), 0.0), down: std.f32.max(hermite(a.down, b.down, c.down, d.down, t), 0.0), b: b.b.mix(c.b, t), ..b }
+}
+/// More sections on a smooth curve through these.
+fn finer(s: [Section], n: u32) -> Vec<Section> {
+    let out: Vec<Section> = []
+    let last = s.len() - 1
+    for i in 0..last {
+        for k in 0..n { out.push(if k == 0 { s[i] } else { s[if i > 0 { i - 1 } else { 0 }].between(s[i], s[i + 1], s[std.num.min(i + 2, last)], k.to_f32() / n.to_f32()) }) }
+    }
+    out.push(s[last])
+    out
+}
+/// Joints of the trunk at a place along it.
+fn Wild.spine(w: Wild, t: f32) -> Bones { Bones.one(1).mix(Bones.one(0), anim.smooth(0.24, 0.46, t)).mix(Bones.one(2), anim.smooth(0.50, 0.74, t)) }
+fn Wild.neck_bones(w: Wild, t: f32) -> Bones {
+    let n = w.j.necks.to_f32()
+    let b = Bones.one(2)
+    for i in 0..w.j.necks { b = b.mix(Bones.one((w.j.neck + i).to_u32()), anim.smooth(i.to_f32() / n - 0.12, i.to_f32() / n + 0.16, t)) }
+    b.mix(Bones.one(w.j.head.to_u32()), anim.smooth(0.90, 1.08, t))
+}
+fn Wild.tail_bones(w: Wild, t: f32) -> Bones {
+    let n = w.j.tails.to_f32()
+    let b = Bones.one(1)
+    for i in 0..w.j.tails { b = b.mix(Bones.one((w.j.tail + i).to_u32()), anim.smooth((i.to_f32() - 0.35) / n, (i.to_f32() + 0.35) / n, t)) }
+    b
+}
+fn blend_girth(a: (f32, f32, f32), b: (f32, f32, f32), t: f32) -> (f32, f32, f32) { (anim.lerp(a.0, b.0, t), anim.lerp(a.1, b.1, t), anim.lerp(a.2, b.2, t)) }
+
+fn Wild.strips(w: Wild) -> Vec<Strip> {
+    let out: Vec<Strip> = []
+    let f = w.f
+    let flat = math.Quat.IDENTITY
+    // Rump to shoulders to the root of the neck.
+    let trunk: Vec<Section> = []
+    let r = f.trunk[0]
+    trunk.push(slice(v3(0.0, (r.1 + r.2) * 0.5 + 0.02, w.z(-0.045)), flat, (r.3 * 0.42, (r.1 - r.2) * 0.22, (r.1 - r.2) * 0.22), Bones.one(1)))
+    for q in f.trunk {
+        let half = (q.1 - q.2) * 0.5
+        trunk.push(slice(v3(0.0, q.2 + half, w.z(q.0)), flat, (q.3, half, half), w.spine(q.0)))
+    }
+    let up = f.neck.2
+    let n0 = w.neck[0]
+    trunk.push(slice(n0, anim.rx(up * 0.55), f.throat, Bones.one(2)))
+    trunk.push(slice(n0.add(anim.rot(anim.rx(up * 0.55), v3(0.0, 0.0, -0.8 * f.throat.2))), anim.rx(up * 0.55), (f.throat.0 * 0.45, f.throat.1 * 0.45, f.throat.2 * 0.45), Bones.one(2)))
+    out.push(Strip { zone: .Trunk, s: trunk, half: RIBS.to_vec() })
+    let neck: Vec<Section> = []
+    let last = w.neck.len() - 1
+    let steps = std.num.max(last, 3)
+    for i in 0..=steps {
+        let t = i.to_f32() / steps.to_f32()
+        let at = along(w.neck, t)
+        let dir = along(w.neck, t + 0.05).sub(along(w.neck, t - 0.05))
+        neck.push(slice(at, aimed(dir, math.Vec3.Y), blend_girth(f.throat, f.nape, 1.0 - (1.0 - t).pow(1.35)), w.neck_bones(t)))
+    }
+    out.push(Strip { zone: .Neck, s: neck, half: OCT.to_vec() })
+    // The head.
+    let q = anim.rx(-w.nod)
+    let head: Vec<Section> = []
+    for p in w.k.top { head.push(slice(w.on_head(v3(0.0, p.1, w.along_head(p.0))), q, (p.2 * w.head, p.3 * w.head, p.4 * w.head), if p.0 > 0.05 { w.neck_bones(0.97) } else { Bones.one(w.j.head.to_u32()) })) }
+    // Rounded at the nose.
+    let p = w.k.top[w.k.top.len() - 1]
+    head.push(slice(w.on_head(v3(0.0, p.1, w.along_head(p.0) - p.3 * 0.55)), q, (p.2 * 0.52 * w.head, p.3 * 0.55 * w.head, p.4 * 0.5 * w.head), Bones.one(w.j.head.to_u32())))
+    out.push(Strip { zone: .Head, s: head, half: SNOUT.to_vec() })
+    if w.k.jaw.len() > 0 {
+        let jaw: Vec<Section> = []
+        for p in w.k.jaw { jaw.push(slice(w.on_head(v3(0.0, p.1, w.along_head(p.0))), q, (p.2 * w.head, p.3 * w.head, p.4 * w.head), Bones.one(w.j.jaw.to_u32()))) }
+        let p = w.k.jaw[w.k.jaw.len() - 1]
+        jaw.push(slice(w.on_head(v3(0.0, p.1, w.along_head(p.0) - p.2 * 0.7)), q, (p.2 * 0.5 * w.head, p.3 * w.head, p.4 * 0.45 * w.head), Bones.one(w.j.jaw.to_u32())))
+        out.push(Strip { zone: .Jaw, s: jaw, half: SNOUT.to_vec() })
+    }
+    if w.j.snouts > 0 {
+        let s: Vec<Section> = []
+        for i in 0..=8u32 {
+            let t = i.to_f32() / 8.0
+            let r = anim.lerp(0.205, 0.075, t.pow(0.7)) * w.head
+            s.push(slice(w.snout_at(t), aimed(w.snout_at(t + 0.04).sub(w.snout_at(t - 0.04)), v3(0.0, 0.3, -1.0)), (r, r, r * 0.85), w.snout_bones(t)))
+        }
+        out.push(Strip { zone: .Tail, s, half: OCT.to_vec() })
+    }
+    let tail: Vec<Section> = []
+    let ties = w.j.tails
+    let (r0, r1) = (f.tail.3, f.tail.4)
+    for i in 0..=ties {
+        let t = i.to_f32() / ties.to_f32()
+        let dir = along(w.tail, t + 0.05).sub(along(w.tail, t - 0.05))
+        let bush = if w.tip == "brush" { 1.0 + 1.7 * anim.smooth(0.0, 0.45, t) * anim.smooth(1.05, 0.72, t) } else { 1.0 }
+        let r = anim.lerp(r0, r1, t.pow(0.8)) * bush
+        tail.push(slice(w.tail[i], aimed(dir, math.Vec3.Y), (r, r, r), w.tail_bones(t)))
+    }
+    let end = w.tail[ties]
+    let way = end.sub(w.tail[ties - 1]).normalize_or_zero()
+    let tiny = if w.tip == "brush" { 0.10 } else { r1 * 0.8 }
+    tail.push(slice(end.add(way.scale(tiny)), aimed(way, math.Vec3.Y), (r1 * 0.2, r1 * 0.2, r1 * 0.2), w.tail_bones(1.0)))
+    out.push(Strip { zone: .Tail, s: tail, half: OCT.to_vec() })
+    for i in 0..4u64 {
+        let l = if i < 2 { f.fore } else { f.hind }
+        if l.way.len() == 0 { continue }
+        out.push(Strip { zone: .Leg, s: w.leg_strip(i, l), half: OCT.to_vec() })
+    }
+    out
+}
+/// A place along the head with the muzzle drawn out or in from the eyes on.
+fn Wild.along_head(w: Wild, z: f32) -> f32 {
+    let e = w.k.eye.2 * 0.9
+    if z < e { e + (z - e) * w.muzzle } else { z }
+}
+fn Wild.snout_bones(w: Wild, t: f32) -> Bones {
+    let b = Bones.one(w.j.head.to_u32())
+    for i in 0..w.j.snouts { b = b.mix(Bones.one((w.j.snout + i).to_u32()), anim.smooth(i.to_f32() / 6.0 - 0.07, i.to_f32() / 6.0 + 0.07, t)) }
+    b
+}
+/// The sections of a leg, its front towards -Z.
+fn Wild.leg_strip(w: Wild, i: u64, l: Shank) -> Vec<Section> {
+    let first = w.leg_first(i)
+    let p = [w.leg_at(i, n) for n in 0..4u64]
+    let j = [(first + n).to_u32() for n in 0..4u64]
+    let root = if i < 2 { 2u32 } else { 1 }
+    let g = l.girth
+    let front = if w.f.sprawl { v3(0.0, 0.35, -1.0) } else { math.Vec3.NEG_Z }
+    let (d0, d1, d2) = (p[1].sub(p[0]), p[2].sub(p[1]), p[3].sub(p[2]))
+    let at = [
+        (p[0].sub(d0.scale(0.22)), d0, (g[0].0 * 0.72, g[0].1 * 0.66, g[0].2 * 0.66), Bones.two(root, j[0], 0.35))
+        (p[0], d0, g[0], Bones.two(root, j[0], 0.70))
+        (p[0].lerp(p[1], 0.50), d0, g[1], Bones.one(j[0]))
+        (p[1], d0.normalize_or_zero().add(d1.normalize_or_zero()), g[2], Bones.two(j[0], j[1], 0.5))
+        (p[1].lerp(p[2], 0.36), d1, g[3], Bones.one(j[1]))
+        (p[2], d1.normalize_or_zero().add(d2.normalize_or_zero()), g[4], Bones.two(j[1], j[2], 0.5))
+        (p[2].lerp(p[3], 0.5), d2, blend_girth(g[4], g[5], 0.8), Bones.one(j[2]))
+        (p[3], d2, g[5], Bones.two(j[2], j[3], 0.5))
+        (p[3].add(d2.normalize_or_zero().scale(g[5].1 * 0.7)), d2, (g[5].0 * 0.8, g[5].1 * 0.8, g[5].2 * 0.8), Bones.one(j[3]))
+    ]
+    [slice(q.0, aimed(q.1, front), q.2, q.3) for q in at]
+}
+fn Wild.leg_first(w: Wild, i: u64) -> u64 { w.j.leg + (if w.f.fore.way.len() == 0 { i - 2 } else { i }) * 4 }
+
+/// The colour of the coat at a place of the body whose skin looks towards `n`.
+fn Wild.hue(w: Wild, zone: Flesh, p: math.Vec3, n: math.Vec3) -> math.Vec3 {
+    let d = w.dye
+    let seed = (w.seed % 977).to_f32()
+    let o = v3(seed * 0.37, seed * 0.11, seed * 0.23)
+    let head = zone == .Head || zone == .Jaw
+    let hip = w.f.hind.way[0].y
+    // Paler below, inside the legs and under the tail.
+    let below = anim.smooth(0.10, -0.70, n.y) * (if zone == .Leg { 0.0 } else { 1.0 }) + (if zone == .Leg { 0.8 * anim.smooth(0.0, 0.7, -n.x * p.x.signum()) } else { 0.0 })
+    if zone == .Jaw { below = std.f32.max(below, 0.85) }
+    let c = d.coat.lerp(d.under, (below * w.pale).clamp(0.0, 1.0))
+    // No fur is of one colour.
+    let mottle = noise(p.scale(9.0).add(o)) * 0.6 + noise(p.scale(23.0).add(o)) * 0.4
+    c = c.scale(0.86 + 0.28 * mottle)
+    let foot = 1.0 - p.y / hip
+    let far = p.z - w.tail[0].z
+    let tip = if zone == .Tail && far > -0.05 { anim.smooth(0.60, 0.82, (p.distance(w.tail[0]) / std.f32.max(w.f.tail.1, 0.05))) } else { 0.0 }
+    let own = if head { anim.rot(anim.rx(w.nod), p.sub(w.neck[w.neck.len() - 1])).scale(1.0 / w.head) } else { math.Vec3.ZERO }
+    let g = 1.0 / w.grain
+    let warp = (noise(p.scale(6.0 * g).add(o)) - 0.5) * 0.16 * w.grain
+    let mark: f32 = 0.0
+    let top = anim.smooth(-0.55, 0.25, n.y)
+    match w.pattern {
+        "stripes" => {
+            // Rings round the legs and tail, arches over the back.
+            let x = if zone == .Leg { p.y } else if zone == .Tail { p.distance(w.tail[0]) } else if head { p.z * 1.3 + p.y } else { p.z + 0.25 * (p.y - hip) }
+            let wave = ((x + warp) * 44.0 * g / (if zone == .Trunk { 1.0 } else { 0.75 })).sin()
+            // Over the brow and the cheeks they run round the eyes.
+            if head { wave = (own.x.abs() * 15.0 + own.z * 24.0 + own.y * 5.0).sin() - 0.25 }
+            mark = anim.smooth(0.10, 0.42, wave - 0.55 * (1.0 - top) * (if zone == .Leg || zone == .Tail { 0.4 } else { 1.0 })) * (if head { anim.smooth(-0.66, -0.52, own.z) } else { 1.0 })
+        }
+        "tabby" => {
+            let x = if zone == .Leg { p.y } else if zone == .Tail { p.distance(w.tail[0]) } else { p.z + 0.5 * p.y }
+            mark = 0.75 * anim.smooth(-0.1, 0.7, ((x + warp) * 60.0 * g).sin()) * (0.35 + 0.65 * top) * (if head { anim.smooth(-0.55, -0.35, own.z) } else { 1.0 })
+        }
+        "spots" => { mark = anim.smooth(0.52, 0.40, spot(p.scale(11.0 * g).add(o))) * (0.35 + 0.65 * top) * (if head { anim.smooth(-0.50, -0.30, own.z) } else { 1.0 }) }
+        "rosettes" => {
+            let r = spot(p.scale(8.0 * g).add(o))
+            mark = anim.smooth(0.24, 0.34, r) * anim.smooth(0.60, 0.50, r) * (0.3 + 0.7 * top) * (if head { anim.smooth(-0.45, -0.25, own.z) } else { 1.0 })
+        }
+        "patches" => { mark = anim.smooth(0.53, 0.58, noise(p.scale(2.7 * g).add(o).add(v3(0.0, warp * 4.0, 0.0)))) * (if head { anim.smooth(-0.62, -0.50, own.z) } else { 1.0 }) }
+        "saddle" => { mark = if zone == .Leg { 0.0 } else if head { 0.75 * anim.smooth(-0.55, -0.20, own.z) * anim.smooth(0.0, 0.7, n.y) } else { anim.smooth(-0.25, 0.45, n.y + 1.2 * warp) } }
+        "mask" => { mark = if head { std.f32.max(anim.smooth(0.24, 0.12, v3(own.x.abs(), own.y, own.z).distance(v3(w.k.eye.0, w.k.eye.1, w.k.eye.2))), 0.0) } else if zone == .Leg { anim.smooth(0.35, 0.60, foot) } else { tip } }
+        "socks" => { mark = if zone == .Leg { anim.smooth(0.42, 0.62, foot) } else { 0.0 } }
+        "rump" => { c = c.lerp(d.under, if zone == .Trunk { anim.smooth(w.z(0.05), w.z(-0.03), p.z) } else { 0.0 }) }
+        "bands" => { mark = if zone == .Leg || head { 0.0 } else { anim.smooth(-0.2, 0.2, (p.z * 17.0 * g).sin()) } }
+        "points" => { mark = if zone == .Leg { anim.smooth(0.40, 0.75, foot) } else if zone == .Tail { anim.smooth(0.0, 0.25, far) } else if head { anim.smooth(-0.42, -0.72, own.z) } else { 0.0 } }
+        _ => {}
+    }
+    c = c.lerp(d.mark, mark.clamp(0.0, 1.0))
+    if w.pattern == "socks" { c = c.lerp(d.under, tip) }
+    if zone == .Leg && (w.foot == "hoof" || w.foot == "cloven") { c = c.lerp(d.dark, 0.6 * anim.smooth(0.55, 0.95, foot)) }
+    // Beasts of prey have a pale muzzle, cheeks and brows.
+    if head && (w.f.skull == "feline" || w.f.skull == "canine") {
+        let muzzle = anim.smooth(w.k.eye.2 - 0.02, w.k.eye.2 - 0.16, own.z) * anim.smooth(0.10, -0.02, own.y - w.k.top[4].1)
+        let brow = v3(own.x.abs(), own.y, own.z).distance(v3(w.k.eye.0 - 0.05, w.k.eye.1 + 0.13, w.k.eye.2 + 0.04))
+        let spot = if w.smooth() { anim.smooth(0.12, 0.05, brow) } else { anim.smooth(0.16, 0.10, brow) }
+        c = c.lerp(d.under, 0.85 * std.f32.min(w.pale, 1.0) * std.f32.max(muzzle, 0.8 * spot))
+    }
+    if w.coat == "feathers" && w.smooth() && (zone == .Trunk || zone == .Neck || head) {
+        // Row over row like tiles, dark where one covers the next.
+        let small = if zone == .Trunk { 15.0 } else { 24.0 }
+        let row = p.z * small
+        let across = (n.x.atan2(n.y) * (if zone == .Trunk { 2.6 } else { 2.2 }) + 0.5 * (row.floor() % 2.0)) % 1.0
+        let u = ((across + 1.0) % 1.0 - 0.5).abs() * 2.0
+        c = c.scale(0.74 + 0.34 * anim.smooth(0.0, 0.45, 1.0 - (row - row.floor()) - 0.55 * u * u))
+    }
+    if w.look == .Painted && (w.coat == "fur" || w.coat == "shaggy") {
+        // Strokes of a brush along the hair.
+        let k = if w.coat == "shaggy" { 1.0 } else { 1.7 }
+        c = c.scale(0.86 + 0.28 * noise(v3((p.x + p.y) * 34.0 * k, (p.y - p.x) * 34.0 * k, p.z * 8.0 * k).add(o)))
+    }
+    // The legs of birds are bare below the feathers of the thigh.
+    if zone == .Leg && w.foot == "talon" { c = c.lerp(d.horn.scale(0.8 + 0.3 * mottle), anim.smooth(w.f.hind.way[1].y + 0.01, w.f.hind.way[1].y - 0.04, p.y)) }
+    // The bridge of the nose and the lips darken.
+    if head && w.k.beak == 0.0 { c = c.lerp(d.dark, 0.55 * anim.smooth(-0.84, -1.02, own.z)) }
+    if zone == .Jaw && n.y > 0.75 || zone == .Head && n.y < -0.80 && own.z < w.k.jaw_from() { c = c.lerp(GUMS, 0.85) }
+    c
+}
+const GUMS: math.Vec3 = math.Vec3 { x: 0.20, y: 0.035, z: 0.035 }
+/// Where the cleft of the mouth begins.
+fn Skull.jaw_from(k: Skull) -> f32 { if k.jaw.len() > 0 { k.jaw[0].0 - 0.10 } else { -9.0 } }
+/// The distance to the nearest of scattered points, about one a unit.
+fn spot(p: math.Vec3) -> f32 {
+    let (x, y, z) = (p.x.floor().to_i32(), p.y.floor().to_i32(), p.z.floor().to_i32())
+    let best: f32 = 9.0
+    for i in -1i32..2 { for j in -1i32..2 { for k in -1i32..2 {
+        let c = v3((x + i).to_f32() + 0.2 + 0.6 * hash(x + i, y + j, z + k), (y + j).to_f32() + 0.2 + 0.6 * hash(x + i + 71, y + j, z + k), (z + k).to_f32() + 0.2 + 0.6 * hash(x + i, y + j + 53, z + k))
+        best = std.f32.min(best, c.distance(p))
+    } } }
+    best
+}
+
+/// Colours every face from triangle `first` on by its place; `share` 0 leaves the corners their own, 1 gives a face one colour. The two
+/// halves of a quad are one face.
+fn Facets.dyed(mut f: Facets, w: Wild, first: u64, zone: Flesh, share: f32) {
+    let t = first
+    while t < f.len() {
+        let (a, b, c) = (f.p[t * 3], f.p[t * 3 + 1], f.p[t * 3 + 2])
+        let n = b.sub(a).cross(c.sub(a)).normalize_or_zero()
+        let mid = a.add(b).add(c).scale(1.0 / 3.0)
+        let halves: u64 = 1
+        if t + 1 < f.len() {
+            let own = 0u32
+            let sum = math.Vec3.ZERO
+            for i in 0..3u64 {
+                let q = f.p[t * 3 + 3 + i]
+                sum = sum.add(q.scale(1.0 / 3.0))
+                if q == a || q == b || q == c { own += 1 }
+            }
+            if own == 2 {
+                halves = 2
+                mid = mid.lerp(sum, 0.5)
+            }
+        }
+        for i in t * 3..(t + halves) * 3 { f.c[i] = f.c[i].mul(w.hue(zone, f.p[i].lerp(mid, share), n)) }
+        t += halves
+    }
+}
+/// The body in flat planes at one level.
+fn Wild.planes(w: Wild, level: u32) -> Facets {
+    let f = Facets { level }
+    for q in w.strips() {
+        let first = f.len()
+        let marked = w.pattern != "plain" && w.pattern != "socks" && w.pattern != "points" && w.pattern != "rump"
+        let more: u32 = if level == 1 && marked && (q.zone == .Trunk || q.zone == .Tail) { if q.zone == .Trunk { 3 } else { 2 } } else if level > 0 || q.zone == .Head || q.zone == .Jaw { 1 } else if q.zone == .Trunk { if marked { 4 } else { 2 } } else if marked || q.zone == .Neck && w.f.neck.1 > 0.4 { 2 } else { 1 }
+        if level > 1 && q.zone == .Jaw { continue }
+        f.loft(finer(q.s, more), q.half)
+        f.dyed(w, first, q.zone, 0.85)
+    }
+    w.parts(mut f)
+    w.blades(mut f)
+    f.shade(0.16, 0.70)
+    f
+}

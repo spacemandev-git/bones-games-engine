@@ -2,9 +2,10 @@
 ///
 ///   WHO=thornback     who stands there                SCENE=studio|cave|forest
 ///   TURN=30           degrees it is turned             SPIN=20    the turntable, degrees a second
-///   MOVE=attack       a move, or walk, run, turn       EVERY=3    plays the move again after so many seconds
+///   MOVE=attack       a move, or walk, run, gallop, turn, curve      EVERY=3    plays the move again after so many seconds
 ///   AT=1.2 AIM=0,0.5,-0.2 LENS=0.5   distance in heights, what the camera looks at (heights), field of view
-///   HIGH=0.3          the camera, heights above what it looks at
+///   FIT=1             the camera goes as far away as the whole animal needs
+///   HIGH=0.3          the camera, heights above what it looks at      ON=head   it looks at this joint; AIM is then counted from there
 ///   SHEET=6 FROM=0 STEP=0.1   the same creature at so many moments of the move, side by side: `GAP` apart, in rows of `ROW`
 ///   LEVEL=0..2        forces a level of detail         EXTRA="shell spikes=1;tail joints=7"
 ///   PLAY="0 walk 1; 3 walk 0; 3.2 open"   what it does from which second on, instead of MOVE; walk in heights a second, `turn` in
@@ -28,6 +29,9 @@ pub struct Game {
     ticks: u32 = 0
     spent: f32 = 0.0
     done: f32 = 0.0
+    // What it fills as it stands, for FIT.
+    low: math.Vec3 = math.Vec3.ZERO
+    high: math.Vec3 = math.Vec3.ZERO
 }
 fn v3(x: f32, y: f32, z: f32) -> math.Vec3 { math.Vec3 { x, y, z } }
 fn number(name: str, d: f32) -> f32 needs { rhi.Plat } {
@@ -35,11 +39,22 @@ fn number(name: str, d: f32) -> f32 needs { rhi.Plat } {
     d
 }
 fn numbers(name: str) -> Vec<f32> needs { rhi.Plat } { if app.env(name) is .Some(s) { [(std.num.parse_f64(w) ?? 0.0).to_f32() for w in s.split(",")] } else { [] } }
+/// The corners of the box around a model.
+fn extent(m: geo.Model) -> (math.Vec3, math.Vec3) {
+    let (low, high) = (v3(1.0e9, 1.0e9, 1.0e9), v3(-1.0e9, -1.0e9, -1.0e9))
+    for x in m.meshes { for i in 0..x.vertex_count() {
+        let p = x.at(i)
+        low = low.min(p)
+        high = high.max(p)
+    } }
+    (low, high)
+}
 fn now() -> u64 { if std.os.target() is .Wasm { 0 } else { std.perf.now_ns() } }
 /// What the wish for a movement is, in heights of the creature a second.
 fn way(name: str, h: f32) -> anim.Move {
     if name == "walk" { return anim.Move { forward: 1.0 * h.sqrt() } }
     if name == "run" { return anim.Move { forward: 2.6 * h.sqrt() } }
+    if name == "gallop" { return anim.Move { forward: 6.0 * h.sqrt() } }
     if name == "turn" { return anim.Move { forward: 0.0, turn: 1.3 } }
     if name == "curve" { return anim.Move { forward: 1.0 * h.sqrt(), turn: 0.7 } }
     anim.Move { forward: 0.0 }
@@ -86,13 +101,19 @@ pub fn init() -> Game needs { rhi.Host, rhi.Plat } {
     }
     let why = try {
         let t = now()
-        let c = cast.creature(app.env("WHO") ?? "thornback", cast.Options { height: number("HEIGHT", 0.0), extra: std.text.join((app.env("EXTRA") ?? "").split(";"), "\n") })?
+        let who = app.env("WHO") ?? "thornback"
+        // SAY="a huge black dog with red eyes" instead of a name.
+        let told = if app.env("SAY") is .Some(t) { cast.described(t, app.env("LOOKING") ?? "", number("SEED", 1.0).to_u32()).recipe } else { cast.creature_recipe(who)? }
+        let c = cast.creature_from(who, told, cast.Options { height: number("HEIGHT", 0.0), extra: std.text.join((app.env("EXTRA") ?? "").split(";"), "\n") })?
         let ms = (now() - t).to_f32() / 1000000.0
         app.log("${c.name}: ${c.triangles(0)} / ${c.triangles(1)} / ${c.triangles(2)} triangles, ${c.rig.len()} joints, ${ms} ms, ${c.height} m")
         let h = c.height
         g.set = Set.new(mut g.batch, app.env("SCENE") ?? "studio", h)
         let n = std.num.max(number("SHEET", 1.0).to_u32().to_u64(), 1)
         let row = std.num.min(number("ROW", 8.0).to_u32().to_u64(), n)
+        let (low, high) = extent(c.models[0])
+        g.low = low
+        g.high = high
         g.who.push(cast.Being.new(mut g.batch, move c))
         for _i in 1..n { g.who.push(g.who[0].share()) }
         for i in 0..n {
@@ -107,7 +128,7 @@ pub fn init() -> Game needs { rhi.Host, rhi.Plat } {
             for _k in 0..ticks { g.step(i, v3(0.0, h, 6.0)) }
             let _ = yaw
             let gap = number("GAP", 3.0) * h
-            let keep = if g.move_name == "walk" || g.move_name == "run" { g.who[i].walk.at } else { was }
+            let keep = if way(g.move_name, h).forward > 0.0 { g.who[i].walk.at } else { was }
             g.who[i].walk.at = g.who[i].walk.at.sub(keep).add(v3(((i % row).to_f32() - (row - 1).to_f32() * 0.5) * gap, 0.0, -(i / row).to_f32() * gap * 0.9))
         }
         ""
@@ -128,8 +149,21 @@ pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat } {
     let aim = numbers("AIM")
     let n = g.who.len()
     let on = if n > 1 { math.Vec3.ZERO } else { g.who[0].walk.at }
-    let target = on.add(if aim.len() == 3 { v3(aim[0], aim[1], aim[2]).scale(h) } else { v3(0.0, h * 0.95, 0.0) })
+    let joint = app.env("ON") ?? ""
+    let from = if joint.is_empty() { on } else { g.who[0].joint(joint).p }
+    let target = from.add(if aim.len() == 3 { v3(aim[0], aim[1], aim[2]).scale(h) } else if !joint.is_empty() { math.Vec3.ZERO } else { v3(0.0, h * 0.95, 0.0) })
     let (away, fov) = (number("AT", 7.0) * h, number("LENS", 0.5))
+    if number("FIT", 0.0) > 0.0 {
+        let (c, half) = (g.low.add(g.high).scale(0.5), g.high.sub(g.low).scale(0.5))
+        let (s, k) = std.f32.sin_cos(g.turn * 0.0174533)
+        // Wings are built spread and stand folded.
+        half.x = std.f32.min(half.x, half.z)
+        let wide = half.x * k.abs() + half.z * s.abs()
+        let deep = half.x * s.abs() + half.z * k.abs()
+        let slope = std.f32.tan(fov * 0.5)
+        away = std.f32.max(half.y / slope, wide / slope * g.frame.out_h.to_f32() / g.frame.out_w.to_f32()) * 1.06 + deep
+        target = on.add(anim.rot(math.Quat.from_axis_angle(math.Vec3.Y, 3.14159 + g.turn * 0.0174533), c))
+    }
     let spin = number("SPIN", 0.0) * 0.0174533 * g.ticks.to_f32() / 60.0
     if g.set.name == "studio" { g.set.turn = spin * 57.29578 }
     let (sn, cs) = std.f32.sin_cos(spin)

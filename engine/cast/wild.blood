@@ -1,0 +1,252 @@
+/// Animals of every build from a few lines of text: beasts on four legs, birds, dragons, hunters on two legs, in all three looks.
+///
+///     beast form=canine height=0.8
+///     colours coat=#6b6358 under=#cfc6b4 mark=#2b2723
+///     coat kind=fur pattern=saddle
+///     ears kind=pointed
+///     tail kind=brush
+///
+/// The form gives a whole animal; every other line changes it. The numbers of a form are in `wild_forms.blood`, the body is
+/// drawn in `wild_body.blood` and `wild_parts.blood`, and moves in `wild_moves.blood`.
+namespace cast
+
+const BEAST_PARTS: [str; 13] = ["beast", "look", "body", "neck", "head", "ears", "horns", "legs", "tail", "wings", "spikes", "coat", "mane"]
+/// What the choices of a line may be, for messages and lists.
+const EAR_KINDS: [str; 8] = ["none", "pointed", "round", "long", "leaf", "flap", "hanging", "fin"]
+const HORN_KINDS: [str; 9] = ["none", "antlers", "curved", "ram", "swept", "single", "nubs", "tusks", "ivory"]
+const TIP_KINDS: [str; 9] = ["plain", "brush", "hair", "tuft", "puff", "fan", "spade", "club", "plume"]
+const FOOT_KINDS: [str; 6] = ["paw", "hoof", "cloven", "claw", "talon", "pad"]
+const COAT_KINDS: [str; 6] = ["fur", "shaggy", "hide", "scales", "feathers", "metal"]
+const PATTERNS: [str; 12] = ["plain", "stripes", "spots", "rosettes", "patches", "saddle", "mask", "socks", "tabby", "rump", "bands", "points"]
+const MANE_KINDS: [str; 6] = ["none", "ruff", "mane", "lion", "bristles", "crest"]
+const WING_KINDS: [str; 3] = ["none", "feathered", "leather"]
+const SPIKE_KINDS: [str; 4] = ["none", "spikes", "plates", "fin"]
+
+/// Colours of an animal.
+@derive(Copy) struct Pelage { coat: math.Vec3, under: math.Vec3, mark: math.Vec3, dark: math.Vec3, horn: math.Vec3, eye: math.Vec3 }
+/// Where in the list of joints each part begins.
+@derive(Copy) struct Links { neck: u64, necks: u64, head: u64, jaw: u64, eye: u64, lid: u64, low: u64, ear: u64, tail: u64, tails: u64, leg: u64, legs: u64, wing: u64, quills: u64, snout: u64, snouts: u64 }
+struct Wild {
+    look: Look
+    f: Build
+    k: Skull
+    dye: Pelage
+    pattern: str
+    coat: str
+    ears: (str, f32)
+    horns: (str, f32)
+    mane: (str, f32)
+    tip: str
+    foot: str
+    wings: (str, f32)
+    spikes: (str, f32, f32)
+    /// How big the pattern is, and how much paler the belly is.
+    grain: f32
+    pale: f32
+    muzzle: f32
+    eyes: f32
+    /// Size and turn of the head.
+    head: f32
+    nod: f32
+    /// How far all is moved back so that the feet stand in the middle.
+    back: f32
+    /// Points of the neck from the shoulders to the head, and of the tail.
+    neck: Vec<math.Vec3>
+    tail: Vec<math.Vec3>
+    joints: Vec<anim.Joint> = []
+    j: Links
+    seed: u32
+}
+/// One of `known`, or a message that lists them.
+fn Sheet.pick(s: Sheet, part: str, key: str, d: str, known: [str]) -> str fails { Bad } {
+    let w = s.line(part).word(key, d)
+    for k in known { if k == w { return w } }
+    fail Bad { why: "${s.name}: ${part} ${key}=${w} is not known; there are ${std.text.join([k.clone() for k in known], ", ")}" }
+}
+fn Wild.z(w: Wild, t: f32) -> f32 { w.f.long * (0.5 - t) + w.back }
+/// Out of the head's own frame: lengths of the head, nose to -Z.
+fn Wild.on_head(w: Wild, p: math.Vec3) -> math.Vec3 { w.neck[w.neck.len() - 1].add(anim.rot(anim.rx(-w.nod), p.scale(w.head))) }
+fn Wild.smooth(w: Wild) -> bool { w.look != .Facet }
+
+fn Wild.read(s: Sheet) -> Wild fails { Bad } {
+    let named = s.line("beast").word("form", "canine")
+    let .Some(f) = form_of(named) else { fail Bad { why: "${s.name}: beast form=${named} is not known; there are ${std.text.join([k.clone() for k in FORMS], ", ")}" } }
+    let look = Look.of(s.pick("look", "name", "facet", ["facet", "painted", "real"])?)
+    let (long, deep, wide, belly, hump) = (s.num("body", "long", 1.0)?, s.num("body", "deep", 1.0)?, s.num("body", "wide", 1.0)?, s.num("body", "belly", 0.0)?, s.num("body", "hump", 0.0)?)
+    let (tall, stout) = (s.num("legs", "long", 1.0)?.clamp(0.3, 2.5), s.num("legs", "thick", 1.0)?)
+    let rise = (tall - 1.0) * f.hind.way[0].y
+    f.long *= long
+    for q in mut f.trunk {
+        let mid = 1.0 - ((q.0 - 0.45).abs() * 2.2).clamp(0.0, 1.0)
+        let top = q.1 + hump * 0.10 * bell(q.0 - 0.80, 0.30)
+        q = (q.0, top + rise, top + rise - (top - q.2) * deep - 0.10 * belly * mid, q.3 * wide * (1.0 + 0.35 * belly * mid))
+    }
+    f.fore = f.fore.grown(wide, tall, stout)
+    f.hind = f.hind.grown(wide, tall, stout)
+    let fat = s.num("neck", "thick", 1.0)?
+    f.neck = (f.neck.0 + rise, f.neck.1 * s.num("neck", "long", 1.0)?, s.num("neck", "up", f.neck.2)?)
+    f.throat = (f.throat.0 * fat, f.throat.1 * (0.5 + 0.5 * fat), f.throat.2 * (0.5 + 0.5 * fat))
+    f.nape = (f.nape.0 * fat, f.nape.1 * fat, f.nape.2 * fat)
+    f.tail = (f.tail.0 + rise, f.tail.1 * s.num("tail", "long", 1.0)?, s.num("tail", "down", f.tail.2)?, f.tail.3 * s.num("tail", "thick", 1.0)?, f.tail.4 * s.num("tail", "thick", 1.0)?)
+    let k = skull_of(s.line("head").word("skull", f.skull))
+    let muzzle = s.num("head", "muzzle", 1.0)?
+    let size = f.head.0 * s.num("head", "size", 1.0)?
+    let nod = s.num("head", "down", f.head.1)?
+    let legs = f.hind.way.len()
+    // Two legs stand under the middle, four around it.
+    let back = if f.two() { -(f.long * (0.5 - f.hind.at) + f.hind.way[legs - 1].z) } else { -(f.long * (1.0 - f.hind.at - f.fore.at) + f.hind.way[legs - 1].z + f.fore.way[legs - 1].z) * 0.5 }
+    let root = v3(0.0, f.neck.0, f.long * (0.5 - 0.92) + back)
+    let neck: Vec<math.Vec3> = []
+    let links: u32 = if f.neck.1 > 0.7 { 4 } else if f.neck.1 > 0.42 { 3 } else { 2 }
+    // It bends upwards on its way, the longer the more.
+    let at = root
+    for i in 0..=links {
+        neck.push(at)
+        let a = f.neck.2 + (i.to_f32() + 0.5 - links.to_f32() * 0.5) * (if links > 2 { 10.0 } else { 4.0 })
+        let (sn, cs) = std.f32.sin_cos(anim.deg(a))
+        at = at.add(v3(0.0, sn, -cs).scale(f.neck.1 / links.to_f32()))
+    }
+    let tail: Vec<math.Vec3> = []
+    let ties: u32 = if f.tail.1 > 0.9 { 7 } else if f.tail.1 > 0.3 { 5 } else { 2 }
+    at = v3(0.0, f.tail.0, f.long * 0.5 - 0.035 + back)
+    for i in 0..=ties {
+        tail.push(at)
+        // It leaves the rump level, falls, and lifts its end.
+        let u = i.to_f32() / ties.to_f32()
+        let a = f.tail.2 * (1.15 * anim.smooth(-0.25, 0.35, u) - 0.55 * anim.smooth(0.45, 1.0, u))
+        let (sn, cs) = std.f32.sin_cos(anim.deg(a))
+        at = at.add(v3(0.0, -sn, cs).scale(f.tail.1 / ties.to_f32()))
+    }
+    // A tail as long as that would drag.
+    for i in 1..tail.len() { tail[i].y = std.f32.max(tail[i].y, 0.05 + 0.5 * f.tail.4) }
+    let dye = Pelage { coat: s.col("coat", "color", "coat")?, under: s.col("coat", "under", "under")?, mark: s.col("coat", "mark", "mark")?, dark: s.col("coat", "dark", "dark")?, horn: s.col("horns", "color", "horn")?, eye: s.col("head", "eye", "eye")? }
+    let ears = (s.pick("ears", "kind", f.ear, EAR_KINDS)?, s.num("ears", "long", f.ear_long)?)
+    let wings = (s.pick("wings", "kind", if f.foot == "talon" { "feathered" } else { "none" }, WING_KINDS)?, s.num("wings", "long", 1.0)?)
+    let w = Wild {
+        look, k, dye, head: size, nod, muzzle, back, neck, tail, ears, wings, seed: s.seed
+        pattern: s.pick("coat", "pattern", f.pattern, PATTERNS)?, coat: s.pick("coat", "kind", f.coat, COAT_KINDS)?
+        horns: (s.pick("horns", "kind", f.horns, HORN_KINDS)?, s.num("horns", "long", 1.0)?), mane: (s.pick("mane", "kind", f.mane, MANE_KINDS)?, s.num("mane", "long", 1.0)?)
+        tip: s.pick("tail", "kind", f.tip, TIP_KINDS)?, foot: s.pick("legs", "foot", f.foot, FOOT_KINDS)?
+        spikes: (s.pick("spikes", "kind", if s.has("spikes") { "spikes" } else { "none" }, SPIKE_KINDS)?, s.num("spikes", "n", 11.0)?.clamp(2.0, 30.0), s.num("spikes", "long", 1.0)?)
+        grain: s.num("coat", "size", 1.0)?.clamp(0.3, 4.0), pale: s.num("coat", "belly", 1.0)?, eyes: s.num("head", "eyes", 1.0)?
+        j: Links { neck: 0, necks: 0, head: 0, jaw: 0, eye: 0, lid: 0, low: 0, ear: 0, tail: 0, tails: 0, leg: 0, legs: 0, wing: 0, quills: 0, snout: 0, snouts: 0 }
+        f
+    }
+    w.link()
+    w
+}
+/// The skeleton.
+fn Wild.link(mut w: Wild) {
+    let f = w.f
+    let mid = (f.trunk[2].1 + f.trunk[2].2) * 0.5
+    let q: Vec<anim.Joint> = [
+        anim.Joint { name: "body", at: v3(0.0, mid + 0.04, w.z(0.50)) }
+        anim.Joint { name: "rump", parent: "body", at: v3(0.0, mid + 0.06, w.z(0.30)) }
+        anim.Joint { name: "chest", parent: "body", at: v3(0.0, mid + 0.06, w.z(0.68)) }
+    ]
+    let last = w.neck.len() - 1
+    w.j.neck = q.len()
+    w.j.necks = last
+    for i in 0..last { q.push(anim.Joint { name: "neck${i + 1}", parent: if i == 0 { "chest" } else { "neck${i}" }, at: w.neck[i] }) }
+    w.j.head = q.len()
+    q.push(anim.Joint { name: "head", parent: "neck${last}", at: w.neck[last] })
+    w.j.jaw = q.len()
+    let hinge = if w.k.jaw.len() > 0 { v3(0.0, w.k.jaw[0].1 + 0.02, w.k.jaw[0].0 + 0.10) } else { v3(0.0, -0.06, -0.62) }
+    q.push(anim.Joint { name: "jaw", parent: "head", at: w.on_head(hinge) })
+    let e = w.k.eye
+    w.j.eye = q.len()
+    w.j.lid = w.j.eye + 2
+    w.j.low = w.j.eye + 4
+    for n in ["eye", "lid", "low"] { for i in 0..2u64 { q.push(anim.Joint { name: "${n}_${if i == 0 { "l" } else { "r" }}", parent: "head", at: w.on_head(v3(side(i) * e.0, e.1, e.2)) }) } }
+    w.j.ear = q.len()
+    for i in 0..2u64 {
+        let k = if i == 0 { "l" } else { "r" }
+        let (a, dir) = w.ear_at(i)
+        q.push(anim.Joint { name: "ear_${k}", parent: "head", at: a })
+        q.push(anim.Joint { name: "eartip_${k}", parent: "ear_${k}", at: a.add(dir.scale(0.55)) })
+    }
+    if f.skull == "elephant" {
+        w.j.snout = q.len()
+        w.j.snouts = 6
+        for i in 0..6u32 { q.push(anim.Joint { name: "snout${i + 1}", parent: if i == 0 { "head" } else { "snout${i}" }, at: w.snout_at(i.to_f32() / 6.0) }) }
+    }
+    w.j.tail = q.len()
+    w.j.tails = w.tail.len() - 1
+    for i in 0..w.j.tails { q.push(anim.Joint { name: "tail${i + 1}", parent: if i == 0 { "rump" } else { "tail${i}" }, at: w.tail[i] }) }
+    w.j.leg = q.len()
+    for i in 0..4u64 {
+        let l = if i < 2 { f.fore } else { f.hind }
+        if l.way.len() == 0 { continue }
+        let end = if i < 2 { "1" } else { "2" }
+        let k = if i % 2 == 0 { "l" } else { "r" }
+        for n in 0..4u64 { q.push(anim.Joint { name: "${LEG_JOINTS[n]}${end}_${k}", parent: if n > 0 { "${LEG_JOINTS[n - 1]}${end}_${k}" } else if i < 2 { "chest" } else { "rump" }, at: w.leg_at(i, n) }) }
+        w.j.legs += 1
+    }
+    if w.wings.0 != "none" {
+        w.j.wing = q.len()
+        let quills = w.quills()
+        w.j.quills = quills.len()
+        for i in 0..2u64 {
+            let k = if i == 0 { "l" } else { "r" }
+            let at = w.wing_bones(i)
+            for n in 0..3u64 { q.push(anim.Joint { name: "${["wing", "elbow", "hand"][n]}_${k}", parent: if n == 0 { "chest" } else { "${["wing", "elbow"][n - 1]}_${k}" }, at: at[n] }) }
+            for n in 0..quills.len() { q.push(anim.Joint { name: "quill${n + 1}_${k}", parent: "${["wing", "elbow", "hand"][quills[n].bone]}_${k}", at: at[quills[n].bone].lerp(at[quills[n].bone + 1], quills[n].at) }) }
+        }
+    }
+    w.joints = q
+}
+const LEG_JOINTS: [str; 4] = ["thigh", "shin", "hock", "foot"]
+/// Joint `n` of leg `i`: front left and right, then hind.
+fn Wild.leg_at(w: Wild, i: u64, n: u64) -> math.Vec3 {
+    let l = if i < 2 { w.f.fore } else { w.f.hind }
+    v3(side(i % 2) * l.way[n].x, l.way[n].y, w.z(l.at) + l.way[n].z)
+}
+/// The root of an ear and its way to the tip.
+fn Wild.ear_at(w: Wild, i: u64) -> (math.Vec3, math.Vec3) {
+    let p = w.k.ear
+    let o = side(i)
+    let dir = match w.ears.0 {
+        "long" => v3(o * 0.16, 0.92, 0.28).scale(1.35)
+        "leaf" => v3(o * 0.86, 0.34, 0.16).scale(0.72)
+        "flap" => v3(o * 0.62, -0.42, 0.66).scale(1.25)
+        "hanging" => v3(o * 0.52, -0.84, 0.05).scale(0.62)
+        "round" => v3(o * 0.42, 0.90, 0.05).scale(0.27)
+        "fin" => v3(o * 0.62, 0.34, 0.70).scale(0.50)
+        _ => v3(o * 0.26, 0.95, 0.06).scale(0.42)
+    }
+    let long = w.ears.1
+    (w.on_head(v3(o * p.x, p.y, p.z)), anim.rot(anim.rx(-w.nod * 0.5), dir).scale(w.head * long))
+}
+/// The nose of an elephant hangs and curls forwards.
+fn Wild.snout_at(w: Wild, t: f32) -> math.Vec3 {
+    let a = w.on_head(v3(0.0, -0.10, -0.90))
+    let down = a.y - 0.14
+    a.add(v3(0.0, -down * t, -0.10 * (t * 3.6).sin() * (1.0 - 0.4 * t) - 0.05 * t))
+}
+/// How it stands and steps: a walk, a trot and a gallop are made of these by `Being.prowl`.
+fn Wild.treads(w: Wild) -> anim.Treads {
+    let leg = w.f.hind.way[0].y
+    let two = w.f.two()
+    let t = anim.Treads { legs: [], stride: leg * 0.66, duty: 0.62, lift: leg * 0.13, soft: 2.2, quick: 0.30, slow: 1.05, grip: 3.2, twist: 5.0 }
+    for i in 0..4u64 {
+        if (i < 2) && two { continue }
+        let p = w.leg_at(i, 3)
+        t.legs.push(anim.TreadLeg { home: v3(p.x, 0.0, p.z), beat: if two { if i == 2 { 0.0 } else { 0.5 } } else { [0.25f32, 0.75, 0.0, 0.5][i] } })
+    }
+    t
+}
+fn beast(s: Sheet) -> Creature fails { Bad } {
+    s.only(BEAST_PARTS)?
+    let w = Wild.read(s)?
+    let height = s.num("beast", "height", w.f.height)?
+    if height <= 0.0 { fail Bad { why: "${s.name}: a beast needs a height above 0" } }
+    let scale = height / w.f.trunk[w.f.trunk.len() - 1].1
+    let c = if w.smooth() { w.moulded(s, scale)? } else {
+        let bodies: Vec<Facets> = [w.planes(level) for level in 0..3u32]
+        assemble(s, .Beast, scale, w.tall(), w.joints.clone(), bodies, WILD_KNOBS, w.moves(), [v3(1.4, 1.4, 1.3)], w.treads())?
+    }
+    c.settle(w)
+    c
+}
+/// The top of its head or back.
+fn Wild.tall(w: Wild) -> f32 { std.f32.max(w.f.trunk[w.f.trunk.len() - 1].1, w.on_head(v3(0.0, 0.30, -0.25)).y) }

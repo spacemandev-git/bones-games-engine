@@ -39,6 +39,19 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - `town.Kit.structure` gives walls, openings, floors, roofs and stairs of a house as plain numbers with thickness and material.
 - `HOUSES="house style nordic; inn ruined 0.5"` shows single buildings side by side in `town_demo`.
 - `city.City.solids` gives parked cars, posts, trunks, street furniture and roof plant as boxes to collide with.
+- `cast.creature` makes animals from words: `beast form=canine|feline|bear|horse|deer|cattle|boar|hare|lizard|dragon|bird|wader|raptor|elephant` with lines for body, neck, head, ears, horns, legs, tail, wings, spikes, coat and mane. They walk, trot and gallop by their speed, and rest, eat, attack, roar, sit, rear, fly or die as fits their build.
+- Eighteen ready animals: `wolf`, `fox`, `hound`, `cat`, `tiger`, `lion`, `bear`, `horse`, `stag`, `bull`, `boar`, `hare`, `elephant`, `caiman`, `dragon`, `songbird`, `heron` and `raptor`. Each comes low-poly, and with `look name=painted` or `look name=real` as one smooth skin with fur, manes and feathers.
+- `anim.Treads.soft` sets how gently a foot leaves the ground and lands.
+- `cast.described("old blacksmith with a grey beard and a limp", look, seed)` writes the recipe of a person or an animal from plain words, in every look. `tools/bones character describe "…"` draws it, shows the recipe and names the words it did not use.
+- `gait limp=-1..1` and `anim.Style.limp` make somebody limp on the left or right leg.
+- `tool`, `hold` and `stoop` work in every look: painted and real people can carry a bucket, a rake or a lantern as facet people do.
+- `beard goatee` and `beard moustache` for painted and real people.
+- Shirts and coats in painted and real looks take `collar=crew|collar|stand|lapels`, `front=buttons|zip`, `pockets=chest|hips|both|pouch`, `rib` for knitted ends, `hang` for cloth that falls straight and `tuck=yes`.
+- `trousers leg= band=yes` are straight trousers with a waistband, and `boots laces= sole= thick=` are laced shoes and trainers, in `look real`.
+- Painted people have five more cuts in broad locks: `hair bob`, `quiff`, `curls`, `back` and `tousled`; `hair style=bob|quiff|curls|back` with numbers of your own.
+- `body slope` sets how much the shoulders rise to the neck.
+- Sixteen moves for people, in `anim.move_names()`: `roll`, `dodge`, `push`, `carry`, `crawl`, `ride`, `kneel`, `point`, `clap`, `shrug`, `think`, `beckon`, `nod`, `shake_head`, `laugh` and `cower`. `play("carry", true)` keeps the legs walking.
+- `anim.Feet.carry` takes planted feet along with a body that your own code moves.
 
 ### Changed
 - Sentences with mesas, buttes, badlands, atoll, islands or archipelago, swamp, or a coast with cliffs now build those landforms, so their heights differ from 0.3.0. Print the old recipe with 0.3.0 and keep its text if you placed things on such a land.
@@ -47,6 +60,10 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - Flat roofs in a `city` are gravel, pale sheet, felt, sedum, paving, painted concrete or metal, some with solar racks, roof lights or shrubs, so neighbours differ from the air. Positions stay. `city.MODELS` is 33, and `Look` has a `deck`.
 - `town.Town.describe` answers "castle" with a castle, where it used to give a palace. Write "palace" for the old building.
 - The arrow slits in rough stone towers of palaces are cut into the wall. Before, stones stuck out through them.
+- Everyday clothes (`tshirt`, `longsleeve`, `sweatshirt`, `hoodie`, `jacket`, `coat`, `jeans`, `trousers`, `shoes`, `trainers`, `uniform_shirt`, `doctors_coat`, `tracksuit`, `overall`, `scrubs`, `tanktop`) have collars, buttons, pockets and seams and hang loose. `hang=0 collar=none front=none pockets=none` on the line takes that off.
+- Shoulders of people in `look real` slope to the neck instead of lying level. `body slope=0` gives the old shape.
+- `cast.random` and `seed` in `look real` deal wider differences in nose, jaw, chin, cheeks, eyes, lips and skin, so the same number gives another face than before.
+- In `look painted`, `hair crop` is short, so its locks no longer hang over an eye, and `bob`, `quiff`, `curls`, `back` and `tousled` are broad locks instead of fine strands. `hair cut=bob` still gives the strands.
 
 ### Fixed
 - `phys`: rolling resistance grew with the size of a body's box, so tall things froze at a lean. A pole falls now, a ball rolls as before.
@@ -56,6 +73,11 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - `kit.Hero.steps` is true once for every footfall. It was true in every tick on one foot, so steps sounded about fifty times a second.
 - Chips in effects are splinters, no longer three round lobes.
 - Round tower roofs in `town` are closed at the eaves. Their underside was inside out, so the sky showed between wall and roof.
+- Painted people in a `gown`, or any top with a low neckline, have shoulders under their neck: there was a gap between them.
+- A recipe with `hair` or `wear` but no `look` and no `face` line draws a person in `look real`; before, empty clothes stood there without a head.
+- After a move that travels, such as `hit`, a person no longer sinks to the knees because the feet had stayed where the move began.
+- A shirt under one that is tucked in goes into the trousers too.
+- Painted trousers reach up to a tucked shirt: there was a gap without a belt. Painted shirts no longer bulge over the hips.
 
 ### Faster
 - `phys`: boxes against meshes, height fields and grids find their contacts with fewer axes to try.

@@ -7,7 +7,7 @@ Lengths are metres on a person of 1.86.
 
 ## The person
 
-**`look NAME`** How everything is drawn. Without this line a character keeps the look of the first ready ones.
+**`look NAME`** How everything is drawn. Without this line a character keeps the look of the first ready ones; one with hair or wear but no face line is drawn as in look real.
 
 | | | |
 | --- | --- | --- |
@@ -37,6 +37,7 @@ Lengths are metres on a person of 1.86.
 | `legs` | 0.4 to 1.6 | length of the legs |
 | `chest` | 0.5 to 2.2 | width of chest and shoulders |
 | `shoulders` | 0.5 to 2 | width of the shoulders alone |
+| `slope` | 0 to 1.3 | of the shoulders up to the neck: 1 in look real, 0 under steel and without a look; not in flat planes, not in painted people |
 | `waist` | 0.5 to 1.6 | width of the waist |
 | `hips` | 0.5 to 2.2 | width of the hips |
 | `limbs` | 0.4 to 2.4 | thickness of arms and legs |
@@ -75,6 +76,7 @@ Lengths are metres on a person of 1.86.
 | `shrug` | -10 to 15 | shoulders raised, degrees |
 | `toes` | -8 to 20 | toes turned out, degrees |
 | `crouch` | 0 to 1 | knees kept bent |
+| `limp` | -1 to 1 | a leg that hurts, 1 the right, -1 the left |
 | `grip` | 0 to 1 | 0 open hands, 1 fists |
 
 **`mood NAME`** How it carries itself, walks and looks.
@@ -84,6 +86,19 @@ Lengths are metres on a person of 1.86.
 | `name` | neutral, happy, sad, angry, proud, tired, scared, sneaky |  |
 | `weight` | 0.5 to 2.5 | mass of the body for its steps, 1 average |
 | `amount` | 0 to 1 | 0 nothing to 1 all of the mood |
+
+**`hold`** How an arm without a tool is held.
+
+| | | |
+| --- | --- | --- |
+| `hand` | l, r |  |
+| `way` | staff, basket, shoulder, front, hip, hang, cane, read |  |
+
+**`stoop`** A back bent by age.
+
+| | | |
+| --- | --- | --- |
+| `by` | 0 to 45 | degrees |
 
 ## Bare body
 
@@ -211,7 +226,7 @@ Lengths are metres on a person of 1.86.
 | `ring` | 0 to 0.05 | how wide a ringlet is, 0.0062; 0 none |
 | `puff` | 0 to 0.1 | how deep tight coils stand, 0.044; 0 none |
 | `tied` | 0 to 0.225 | height of the knot over the jaw |
-| `style` | swept, bun, crop | the mass of hair, painted only |
+| `style` | swept, back, bun, crop, quiff, curls, bob | the mass of hair, painted only |
 
 **`braids`** Two braids that swing.
 
@@ -266,6 +281,13 @@ Lengths are metres on a person of 1.86.
 | `hem` | 0 to 0.2 | width of the border |
 | `tilt` | -0.3 to 0.3 |  |
 | `torn` | 0 to 0.4 |  |
+| `hang` | 0 to 1 | falls straight from the chest, 0 follows the waist; not in flat planes |
+| `collar` | none, crew, collar, stand, lapels | round the neck; not in flat planes |
+| `front` | none, buttons, zip | that close it; not in flat planes |
+| `pockets` | none, chest, hips, both, pouch | sewn on; not in flat planes |
+| `rib` | 0 to 0.12 | knitted bands at hem and wrists, metres; not in flat planes |
+| `metal` | colour | of buttons and zip; not in flat planes |
+| `tuck` | yes, no | into the trousers; not in flat planes |
 | `slits` | 0 to 3 | how many, this and the rest painted only |
 | `slit` | -3.2 to 3.2 | where a single one is, radians from the front |
 | `gap` | 0 to 0.3 | how wide they stand open |
@@ -297,6 +319,13 @@ Lengths are metres on a person of 1.86.
 | `hem` | 0 to 0.2 | width of the border |
 | `tilt` | -0.3 to 0.3 |  |
 | `torn` | 0 to 0.4 |  |
+| `hang` | 0 to 1 | falls straight from the chest, 0 follows the waist; not in flat planes |
+| `collar` | none, crew, collar, stand, lapels | round the neck; not in flat planes |
+| `front` | none, buttons, zip | that close it; not in flat planes |
+| `pockets` | none, chest, hips, both, pouch | sewn on; not in flat planes |
+| `rib` | 0 to 0.12 | knitted bands at hem and wrists, metres; not in flat planes |
+| `metal` | colour | of buttons and zip; not in flat planes |
+| `tuck` | yes, no | into the trousers; not in flat planes |
 | `slits` | 0 to 3 | how many, this and the rest painted only |
 | `slit` | -3.2 to 3.2 | where a single one is, radians from the front |
 | `gap` | 0 to 0.3 | how wide they stand open |
@@ -328,6 +357,13 @@ Lengths are metres on a person of 1.86.
 | `hem` | 0 to 0.2 | width of the border |
 | `tilt` | -0.3 to 0.3 |  |
 | `torn` | 0 to 0.4 |  |
+| `hang` | 0 to 1 | falls straight from the chest, 0 follows the waist; not in flat planes |
+| `collar` | none, crew, collar, stand, lapels | round the neck; not in flat planes |
+| `front` | none, buttons, zip | that close it; not in flat planes |
+| `pockets` | none, chest, hips, both, pouch | sewn on; not in flat planes |
+| `rib` | 0 to 0.12 | knitted bands at hem and wrists, metres; not in flat planes |
+| `metal` | colour | of buttons and zip; not in flat planes |
+| `tuck` | yes, no | into the trousers; not in flat planes |
 | `slits` | 0 to 3 | how many, this and the rest painted only |
 | `slit` | -3.2 to 3.2 | where a single one is, radians from the front |
 | `gap` | 0 to 0.3 | how wide they stand open |
@@ -359,6 +395,13 @@ Lengths are metres on a person of 1.86.
 | `hem` | 0 to 0.2 | width of the border |
 | `tilt` | -0.3 to 0.3 |  |
 | `torn` | 0 to 0.4 |  |
+| `hang` | 0 to 1 | falls straight from the chest, 0 follows the waist; not in flat planes |
+| `collar` | none, crew, collar, stand, lapels | round the neck; not in flat planes |
+| `front` | none, buttons, zip | that close it; not in flat planes |
+| `pockets` | none, chest, hips, both, pouch | sewn on; not in flat planes |
+| `rib` | 0 to 0.12 | knitted bands at hem and wrists, metres; not in flat planes |
+| `metal` | colour | of buttons and zip; not in flat planes |
+| `tuck` | yes, no | into the trousers; not in flat planes |
 | `slits` | 0 to 3 | how many, this and the rest painted only |
 | `slit` | -3.2 to 3.2 | where a single one is, radians from the front |
 | `gap` | 0 to 0.3 | how wide they stand open |
@@ -390,6 +433,13 @@ Lengths are metres on a person of 1.86.
 | `hem` | 0 to 0.2 | width of the border |
 | `tilt` | -0.3 to 0.3 |  |
 | `torn` | 0 to 0.4 |  |
+| `hang` | 0 to 1 | falls straight from the chest, 0 follows the waist; not in flat planes |
+| `collar` | none, crew, collar, stand, lapels | round the neck; not in flat planes |
+| `front` | none, buttons, zip | that close it; not in flat planes |
+| `pockets` | none, chest, hips, both, pouch | sewn on; not in flat planes |
+| `rib` | 0 to 0.12 | knitted bands at hem and wrists, metres; not in flat planes |
+| `metal` | colour | of buttons and zip; not in flat planes |
+| `tuck` | yes, no | into the trousers; not in flat planes |
 | `slits` | 0 to 3 | how many, this and the rest painted only |
 | `slit` | -3.2 to 3.2 | where a single one is, radians from the front |
 | `gap` | 0 to 0.3 | how wide they stand open |
@@ -409,6 +459,9 @@ Lengths are metres on a person of 1.86.
 | `of` | stuff |  |
 | `ease` | -0.02 to 0.4 | room, metres; +0.01 is that much over what lies beneath |
 | `low` | 0 to 1.6 | where they end, share of the knee's height |
+| `leg` | 0 to 0.08 | a straight leg that falls over low shoes: how much wider, metres; not in flat planes, not in painted people |
+| `band` | yes, no | up to the waist, with a button in look real; not in flat planes |
+| `metal` | colour | of that button; not in flat planes, not in painted people |
 | `full` | 0 to 0.1 | how far they puff out, painted only |
 | `top` | 0.8 to 1.1 | the waistband, metres; painted only |
 
@@ -422,6 +475,10 @@ Lengths are metres on a person of 1.86.
 | `top` | 0.1 to 1.4 | height, share of the knee's |
 | `cuff` | 0 to 0.2 | turned down, metres |
 | `point` | 0 to 1 | 0 round to 1 pointed |
+| `laces` | 0 to 8 | rows of them, instead of a strap; not in flat planes, not in painted people |
+| `lace` | colour | of the laces; not in flat planes, not in painted people |
+| `sole` | colour | of the sole; not in flat planes, not in painted people |
+| `thick` | 0 to 0.03 | how much thicker than leather the sole is, metres; not in flat planes, not in painted people |
 | `under` | skirt | what hides their tops, flat planes only |
 | `wrap` | 0 to 12 | turns of a strap round the shaft, painted only |
 
@@ -673,6 +730,16 @@ Lengths are metres on a person of 1.86.
 | `metal` | colour |  |
 | `glow` | colour |  |
 | `size` | 0.2 to 4 |  |
+
+**`tool`** Something in one hand or both; the arms hold it.
+
+| | | |
+| --- | --- | --- |
+| `kind` | spear, crook, fork, broom, rod, pinwheel, horse, cane, hammer, axe, hoe, plank, basket, bucket, fish, tray, crate, ball, book, mug, none |  |
+| `hand` | l, r |  |
+| `color` | colour |  |
+| `metal` | colour |  |
+| `fill` | colour |  |
 
 **`glasses`** Glasses on the nose.
 
@@ -990,29 +1057,6 @@ Lengths are metres on a person of 1.86.
 | `strap` | colour |  |
 | `fill` | colour |  |
 
-**`tool`** Something in one hand or both; the arms hold it.
-
-| | | |
-| --- | --- | --- |
-| `kind` | spear, crook, fork, broom, rod, pinwheel, horse, cane, hammer, axe, hoe, plank, basket, bucket, fish, tray, crate, ball, book, mug, none |  |
-| `hand` | l, r |  |
-| `color` | colour |  |
-| `metal` | colour |  |
-| `fill` | colour |  |
-
-**`hold`** How an arm without a tool is held.
-
-| | | |
-| --- | --- | --- |
-| `hand` | l, r |  |
-| `way` | staff, basket, shoulder, front, hip, hang, cane, read |  |
-
-**`stoop`** A back bent by age.
-
-| | | |
-| --- | --- | --- |
-| `by` | 0 to 45 | degrees |
-
 ## Made for painted people
 
 **`bodice`** A close top without sleeves.
@@ -1107,7 +1151,7 @@ Lengths are metres on a person of 1.86.
 
 | | | |
 | --- | --- | --- |
-| `on` | trunk, arms, legs, cheeks, brow, mane, beard |  |
+| `on` | trunk, arms, legs, cheeks, brow, mane, beard, goatee, moustache |  |
 | `from` | -0.2 to 2 |  |
 | `to` | 0 to 2 |  |
 | `n` | 0 to 4000 | how many tufts |
@@ -1209,6 +1253,11 @@ A name marked with a look is built only in that look, or differs there.
 | `swept` | painted | Broad locks swept to one side |
 | `side` | painted | Swept to one side, close to the head |
 | `crop` | painted | Short and upright |
+| `tousled` | painted | Broad locks, uncombed |
+| `back` | painted | Combed back from the forehead |
+| `quiff` | painted | Short sides, high over the brow |
+| `curls` | painted | Round curls, full on top |
+| `bob` | painted | To the chin, parted in the middle |
 | `bun` | painted | Drawn back into a coil |
 
 ### Beards
@@ -1221,6 +1270,8 @@ A name marked with a look is built only in that look, or differs there.
 | `short` | any | Trimmed close |
 | `full` | any | Broad, down to the collar |
 | `long` | any | To the chest |
+| `goatee` | any | Chin and lip only |
+| `moustache` | any | Lip only |
 | `none` | any | No beard |
 | `stubble` | facet | Three days old |
 | `short` | facet | Trimmed close |
@@ -1229,6 +1280,8 @@ A name marked with a look is built only in that look, or differs there.
 | `goatee` | facet | Chin and lip only |
 | `moustache` | facet | Lip only |
 | `short` | painted | Trimmed close |
+| `goatee` | painted | Chin and lip only |
+| `moustache` | painted | Lip only |
 | `full` | painted | Broad, down to the collar |
 | `long` | painted | To the chest |
 
@@ -1239,7 +1292,9 @@ A name marked with a look is built only in that look, or differs there.
 | name | look | what it is |
 | --- | --- | --- |
 | `tshirt` | any | T-shirt |
+| `tshirt` | painted | T-shirt |
 | `longsleeve` | any | Shirt with long sleeves |
+| `longsleeve` | painted | Shirt with long sleeves |
 | `sweatshirt` | any | Thick jumper with ribbed hem |
 | `hoodie` | any | Sweatshirt with a hood |
 | `jacket` | any | Open jacket to the hips |
@@ -1373,6 +1428,6 @@ skin `#d49a78`, eyes `#5a4630`, hair `#4a3020`, lips `#b0685a`, main `#4a6078`, 
 
 ### Moves, characters, creatures
 
-Moves: `jump`, `fall`, `land`, `crouch`, `turn_l`, `climb`, `swim`, `sit_down`, `sit`, `stand_up`, `wave`, `punch`, `jab`, `kick`, `throw`, `hit`, `death`, `death_front`, `get_up_back`, `get_up_front`, `cheer`, `dance_step`, `dance_disco`, `dance_bounce`, `dance_twist`, `bow`, `pick_up`, `talk`, `salute`, `block`, `guard`, `shiver`.
+Moves: `jump`, `fall`, `land`, `crouch`, `turn_l`, `climb`, `swim`, `sit_down`, `sit`, `stand_up`, `wave`, `punch`, `jab`, `kick`, `throw`, `hit`, `death`, `death_front`, `get_up_back`, `get_up_front`, `cheer`, `dance_step`, `dance_disco`, `dance_bounce`, `dance_twist`, `bow`, `pick_up`, `talk`, `salute`, `block`, `guard`, `shiver`, `roll`, `dodge`, `push`, `carry`, `crawl`, `ride`, `kneel`, `point`, `clap`, `shrug`, `think`, `beckon`, `nod`, `shake_head`, `laugh`, `cower`.
 
-Ready characters: `ranger`, `explorer`, `knight`, `witch`, `robot`, `fox`, `giant`, `keeper`, `nora`, `tomas`, `wayfarer`, `wanderer`, `rambler`, `fighter`, `archer`, `mender`, `veteran`, `smith`, `courier`, `falconer`, `ferryman`. Creatures: `thornback`, `gustling`, `ashwarden`, `grumm`, `palemaw`.
+Ready characters: `ranger`, `explorer`, `knight`, `witch`, `robot`, `fox`, `giant`, `keeper`, `nora`, `tomas`, `wayfarer`, `wanderer`, `rambler`, `fighter`, `archer`, `mender`, `veteran`, `smith`, `courier`, `falconer`, `ferryman`. Creatures: `thornback`, `gustling`, `ashwarden`, `grumm`, `palemaw`, `wolf`, `fox`, `hound`, `cat`, `tiger`, `lion`, `bear`, `horse`, `stag`, `bull`, `boar`, `hare`, `elephant`, `caiman`, `dragon`, `songbird`, `heron`, `raptor`.

@@ -13,6 +13,7 @@ let friend = cast.make("explorer", cast.Options { colours: [("main", red)], heig
 // Each 60th of a second. `go` walks, runs and turns; `look` is a point in the world; the rest happens by itself.
 hero.tick(cast.Act { go: anim.Move { forward: 1.4 }, look: .Some(there) }, 1.0 / 60.0) { x, z => ground(x, z) }
 hero.play("wave", true)?        // any of anim.move_names(); true: chest and arms only, the legs go on walking
+hero.play("carry", true)?       // arms that hold a crate, for as long as it walks; "push", "crawl" and "ride" are for the whole body (false)
 hero.stop()                     // ends a looping move, and lets the fallen stand
 hero.play("death", false)?      // stays down; play("get_up_back", false) starts from the ground
 hero.hold("NAME", cast.Zone.ArmR, 0.9)?   // a pose for one part of the body, until hero.release(cast.Zone.ArmR)
@@ -95,7 +96,7 @@ thick edge, and light and shade are partly painted into the colours. Its own wor
 | | |
 | --- | --- |
 | `hands` `skin low=1.22` | five clay fingers; bare skin of trunk and arms from that height up (what clothes hide need not be there) |
-| `hair style=swept` | `swept` `bun` `crop`: a few big locks. `locks` `long` `wide` `full` `flick` `sweep` (-1, 1), hairline `front` `sides` `back`, `seed` |
+| `hair style=swept` | `swept` `back` `bun` `crop` `quiff` `curls` `bob`: a few big locks. `locks` `long` `wide` `full` `flick` `sweep` (-1, 1), hairline `front` `sides` `back`, `seed` |
 | `beard long=0.06` | follows the jaw, leaves the mouth free |
 | `tunic` `bodice from=1.1` | without sleeves. `neck` `vee` `cap` `hem` `loose` (folds) `blouse` (how far it hangs over the belt) `ease` `seed`; a tunic also has a skirt to `low`, with `slits` (0 to 3), `gap` `folds` `depth` `flare` |
 | `trousers` `boots` | gathered below the knee: `full` `low` `top`; `top` `cuff` `trim` `wrap=1` (bands wound round) |
@@ -149,6 +150,31 @@ you write yourself wins: `body build=strong legs=1.05`. `seed 12 style=city` fil
 gives its text. With `look real` lips take their colour from the skin unless `colours lips=` names one. Colours are `#a0522d`, a plain word such as `navy`, or a name of your own from the `colours` line, each with `*0.7` for darker.
 `cast.words()` is the whole language as a table, `cast.ready("cut" | "beard" | "garment" | "gear" | "pose")` the ready things, `cast.sockets()` the
 places for gear. A slip is answered with its line, what is allowed and the nearest word: `line 3, "hair bobb": no cut called "bobb"; did you mean "bob"?`
+
+**How clothes are made up.** `shirt`, `coat`, `vest` and `robe` (and `tunic` in `real`) take, in looks `painted` and `real`:
+
+| key | |
+| --- | --- |
+| `hang=0..1` | 1 falls straight from the chest with a few soft folds, 0 follows the waist as a belted tunic does |
+| `collar=crew` `collar` `stand` `lapels` | knitted ring, folded shirt collar, upright collar, open coat front |
+| `front=buttons` `zip`, `metal=silver` | a placket with buttons, or a zip; on open coats along both edges |
+| `pockets=chest` `hips` `both` `pouch` | sewn on; `pouch` is the one across the belly of a hoodie |
+| `rib=0.05` | knitted bands that draw in hem and wrists |
+| `tuck=yes` | into the trousers |
+
+`none` takes a collar, a closing or pockets off a ready garment. In `real`, `trousers leg=0.02 band=yes` fall straight over a low shoe and have a waistband, and `boots laces=5 sole=white thick=0.012` are trainers. Shoulders slope up to the
+neck there; `body slope=0` levels them, as `cuirass` and `pauldrons` do by themselves. Everyday garments (`tshirt`, `hoodie`, `jacket`, `coat`, `jeans`, `trainers` …) are made of these keys.
+
+**From a sentence.** `cast.described(text, look, seed)` writes the recipe for you, of a person or of an animal:
+
+```blood
+let t = cast.described("old blacksmith with a grey beard and a limp", "facet", 7)
+let him = cast.build("smith", t.recipe, cast.Options {})?        // t.animal: then cast.creature_from
+```
+
+It knows some 1,500 words: 34 trades, eight peoples (elf, dwarf, orc, goblin, giant …), 50 animals, ages, builds, moods, clothes, colours, hair, scars, things to hold.
+Colours belong to the noun beside them ("a red hat and blue boots"), `no`, `without` and `very` count, mistyped words are guessed.
+It never fails: what the words leave open is dealt by the seed, and what it could not use stands in `t.missed`. The recipe is text like any other: keep it, change its lines.
 
 **Of your own.** Three ways, all without a change in the engine:
 
@@ -263,6 +289,31 @@ To make gear or a haircut in this look, write a function on `Sculpt` with these 
 
 `ease` is the distance from the skin in metres: shirt 0.010, belt 0.022, armour 0.030 and more. All surfaces are shaded flat at the end.
 
+**Animals.** One generator for beasts, birds and dragons, in the three looks. The form gives a whole animal, every further line changes it:
+
+```blood
+let recipe = """
+look name=real
+beast form=canine height=0.8
+colours coat=#6b6358 under=#cfc6b4 mark=#2b2723
+coat kind=fur pattern=saddle
+tail kind=brush
+"""
+let wolf = cast.creature_from("greyback", recipe, cast.Options {})?     // then a `Being`, as below
+```
+
+Forms: canine feline bear horse deer cattle boar hare lizard dragon bird wader raptor elephant. Lines: `beast body neck head ears horns legs tail wings spikes coat mane colours`;
+the choices of each stand at the top of `wild.blood`, and a slip names them. Ready ones: wolf fox hound cat tiger lion bear horse stag bull boar hare elephant caiman dragon songbird heron raptor.
+They walk, trot and gallop by their speed. All know notice, hit, die, eat, rest, shake and attack; by their build also roar, sit, rear, pounce, fly and more (`creature.moves`).
+
+| look | triangles near / middle / far | build | one tick |
+| --- | --- | --- | --- |
+| facet | 2,600–5,000 / 1,200–3,100 / 650–1,200 | 9–21 ms | 4–6 µs |
+| painted | 24,000–41,000 / 7,900–12,800 / 3,300–5,600 | 30–80 ms | the same |
+| real | 25,000–88,000 / 8,000–22,000 / 2,700–9,800 | 40–140 ms | the same |
+
+Measured on an M4 with other work running. No insects, fish or snakes yet; fur is strands of geometry, so a real bear is dear up close.
+
 **Creatures.** Bodies that are not human have recipes too. The first line names the kind of body; every part takes its colours and measures.
 
 ```blood
@@ -348,6 +399,7 @@ what a picture of it shows: "seen" at the distance of a film, "close up only", o
 
 The largest that is seen: when the keeper gets up from the back, a whole thigh lies bare above the lap of the coat, 6.5 cm through it.
 The same shows less on the courier, the ferryman, the ranger, the smith, the giant and the knight; on the middle level most of it lies within the old limits, so only the list for near the camera names it.
+The moves `roll` to `cower`, new in 0.4, started with numbers of their own: seen are the witch's arms in her robe for a few ticks of `roll` (12 cm), the giant's hands (12 cm) and in `crawl` his feet (20 cm) under the floor, and thighs through the lap in `crawl` and `cower` near the camera (8 cm).
 The largest that is not seen: when the giant stands up from a seat, the belt lies up to 11 cm inside the kilt, hidden in the lap.
 Others that are seen: when the knight falls on the back, the breastplate comes 3 cm through the cloak, over a patch of 45 square centimetres; a boot of the witch comes through the hem of the robe in getting up; the heels of the keeper come through the hem of the coat in a run that turns.
 One is seen that no test measures yet: in the first steps from standing, a boot of the first townswoman comes 2.6 cm through the back of the long skirt.
