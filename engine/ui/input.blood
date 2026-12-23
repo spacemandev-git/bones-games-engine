@@ -27,21 +27,67 @@ pub struct Pad {
     /// Triggers, 0 to 1.
     pub lt: f32 = 0.0
     pub rt: f32 = 0.0
+    /// The fifteen buttons, then the triggers as buttons: `app.PAD_LT`, `app.PAD_RT`.
     pub down: Vec<bool>
     /// True only on the frame a button went down.
     pub hit: Vec<bool>
+    /// Whose signs it wears, and which buttons say yes and no.
+    pub family: app.Family = app.Family.Xbox
+    pub yes: u32 = PAD_A
+    pub no: u32 = PAD_B
+    /// Which of the eight it is, and what is known of it.
+    pub index: u64 = 0
+    pub info: app.PadInfo = app.PadInfo {}
+    /// The pad in the hand disappeared in this frame.
+    pub gone: bool = false
+    /// Every axis and button of the device as it is, while the settings ask for its buttons.
+    raw: Vec<f32> = []
+    asks: bool = false
+    /// The devices, for games that have no `app.Pads` of their own.
+    all: Vec<app.Pads> = []
 }
-pub fn Pad.new() -> Pad { Pad { down: Vec.filled(15, false), hit: Vec.filled(15, false) } }
-/// Reads the first connected gamepad. Call once a frame.
+pub fn Pad.new() -> Pad { Pad { down: Vec.filled(17, false), hit: Vec.filled(17, false) } }
+/// Reads the gamepad that was used last, sticks and triggers as the device says them. Call once a frame.
 pub fn Pad.read(mut p: Pad) needs { rhi.Plat } {
-    let v: Vec<f32> = Vec.filled(21, 0.0f32)
-    p.on = false
-    for i in 0..4u32 {
-        if !p.on && rhi.Plat.gamepad(i, mut v) != 0 { p.on = true }
+    if p.all.is_empty() {
+        p.all.push(app.Pads.new())
+        p.all[0].usual = app.Feel.raw()
     }
-    p.set(v)
+    p.all[0].read()
+    let one = std.mem.take(mut p.all)
+    p.take(one[0])
+    p.all = one
 }
-/// Sets the state from 6 axes and 15 buttons, for tests and touch controls.
+/// The same from a game's own `app.Pads`, which has read them already in this frame.
+pub fn Pad.take(mut p: Pad, all: app.Pads) needs { rhi.Plat } {
+    let i = all.lead
+    let s = all.list[i]
+    p.gone = all.gone.contains(i)
+    p.on = s.on
+    if s.on && (s.info.stamp != p.info.stamp || s.info.id != p.info.id) { p.info = s.info.clone() }
+    if s.on { p.info.can = s.info.can }
+    p.index = i
+    if s.on {
+        let f = all.feel(s.info.id)
+        p.family = f.worn(s.info.family)
+        let (yes, no) = f.answers(s.info.family)
+        p.yes = yes
+        p.no = no
+    }
+    p.set(s.v)
+    if !p.asks { p.raw.clear() } else {
+        let v: Vec<f32> = Vec.filled(96, 0.0f32)
+        let n = (rhi.Plat.pad_raw(i.to_u32(), mut v) & 0xff).to_u64()
+        p.raw = v[0..n].to_vec()
+    }
+}
+/// Gives the devices what the player chose on the settings page. Call it after `settings_screen` and after `Settings.load`;
+/// `kit` does. Costs nothing while nothing changes.
+pub fn Pad.tune(mut p: Pad, s: Settings) needs { rhi.Plat } {
+    p.asks = s.learning()
+    if p.all.len() > 0 { s.tune(mut p.all[0]) }
+}
+/// Sets the state from 6 axes and 15 buttons, for tests and touch controls. Two more say whether the triggers are pressed.
 pub fn Pad.set(mut p: Pad, v: [f32]) {
     p.lx = v[0]
     p.ly = v[1]
@@ -49,8 +95,8 @@ pub fn Pad.set(mut p: Pad, v: [f32]) {
     p.ry = v[3]
     p.lt = v[4]
     p.rt = v[5]
-    for k in 0..15u64 {
-        let on = v[k + 6] > 0.5
+    for k in 0..17u64 {
+        let on = if k + 6 < v.len() { v[k + 6] > 0.5 } else { v[k - 11] > (if p.down[k] { 0.3 } else { 0.5 }) }
         p.hit[k] = on && !p.down[k]
         p.down[k] = on
     }
@@ -65,8 +111,9 @@ pub fn key_name(k: u32) -> str {
     for n in names { if n.0 == k { return n.1.clone() } }
     "Key ${k}"
 }
+/// The button in letters, as an Xbox pad has them. `pad_sign` draws what is written on the pad in the hand.
 pub fn pad_name(b: u32) -> str {
-    let names: Vec<str> = ["A", "B", "X", "Y", "View", "Guide", "Menu", "L3", "R3", "LB", "RB", "Up", "Down", "Left", "Right"]
+    let names: Vec<str> = ["A", "B", "X", "Y", "View", "Guide", "Menu", "L3", "R3", "LB", "RB", "Up", "Down", "Left", "Right", "LT", "RT"]
     if b.to_u64() < names.len() { names[b.to_u64()].clone() } else { "--" }
 }
 
@@ -108,12 +155,13 @@ pub fn Bindings.rebind_pad(mut b: Bindings, i: u64, pad: u32) {
     for k in 0..b.list.len() { if k != i && b.list[k].pad == pad { b.list[k].pad = PAD_NONE } }
     b.list[i].pad = pad
 }
-/// What the player presses for an action, for hints: the key, the gamepad's button if that was used last, or under fingers
-/// the action's label, which is what `Kit` and `touch_word` write on the button. Empty for an action that is not there.
+/// What the player presses for an action, for hints: the key, the sign of the gamepad's button if that was used last (`pad_sign`, one
+/// letter that this package draws), or under fingers the action's label, which is what `Kit` and `touch_word` write on the button.
+/// Empty for an action that is not there. `sign_words` turns signs into words where another package draws the text.
 pub fn Ui.control(mut u: Ui, b: Bindings, action: str) -> str {
     let .Some(k) = b.index(action) else { return "" }
     let it = b.list[k].clone()
-    if u.touch { u.shown(it.label) } else if u.pad && it.pad != PAD_NONE { pad_name(it.pad) } else { key_name(it.key) }
+    if u.touch { u.shown(it.label) } else if u.pad && it.pad != PAD_NONE { pad_sign(u.family, it.pad) } else { key_name(it.key) }
 }
 pub fn Bindings.reset(mut b: Bindings) {
     for k in mut b.list {

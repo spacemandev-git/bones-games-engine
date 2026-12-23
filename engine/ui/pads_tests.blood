@@ -1,0 +1,203 @@
+namespace ui
+
+/// A pad in front of an interface, that presses one button and lets go.
+struct Hand { u: Ui, i: app.Input, p: Pad, w: u32, h: u32 }
+fn Hand.new(f: app.Family) -> Hand {
+    let p = Pad.new()
+    p.on = true
+    p.family = f
+    let (yes, no) = app.Feel {}.answers(f)
+    p.yes = yes
+    p.no = no
+    p.info = app.PadInfo { id: "pad", name: "A pad", family: f, stamp: 1, can: app.CAN_LAYOUT | app.CAN_GYRO }
+    let u = worded()
+    u.pad = true
+    Hand { u, i: app.Input.new(), p, w: 1280, h: 720 }
+}
+fn Hand.hold(mut h: Hand, b: u32, on: bool) {
+    let v: Vec<f32> = Vec.filled(23, 0.0f32)
+    if on && b < 17 { v[6 + b.to_u64()] = 1.0 }
+    h.p.set(v)
+}
+fn Hand.begin(mut h: Hand) {
+    h.i.clear_edges()
+    h.u.begin(h.i, h.p, h.w, h.h, 1.0 / 60.0)
+}
+fn Hand.text(mut h: Hand, mut s: Settings) -> bool {
+    h.begin()
+    let out = h.u.settings_screen(mut s, [], [], [])
+    h.u.finish()
+    out
+}
+
+test "every sign has a shape, a width and words" {
+    let u = Ui.new()
+    for f in [app.Family.Xbox, app.Family.PlayStation, app.Family.Nintendo, app.Family.Deck, app.Family.Generic] {
+        for b in 0..20u32 {
+            let s = pad_sign(f, b)
+            let st = TextStyle { font: 0, size: 32.0 }
+            let (w, _) = u.canvas.measure(s, st, 0.0)
+            assert w > 16.0 && w < 110.0
+            assert sign_words("Press $s!") == "Press [${pad_word(f, b)}]!"
+        }
+    }
+    assert pad_word(.PlayStation, PAD_A) == "Cross" && pad_word(.Nintendo, PAD_A) == "B" && pad_word(.Nintendo, PAD_B) == "A"
+    assert pad_word(.Deck, PAD_LB) == "L1" && pad_word(.Xbox, app.PAD_LT) == "LT" && pad_word(.Nintendo, app.PAD_RT) == "ZR"
+    assert sign_words("plain") == "plain"
+}
+
+/// The buttons of one after the other, on a page with a field.
+fn Hand.name(mut h: Hand, mut name: str, hidden: bool, b: u32) {
+    for k in 0..6u32 {
+        h.hold(b, k < 2)
+        h.begin()
+        h.u.panel("page", Area { anchor: .Center, w: .Px(400.0) })
+        if hidden { let _ = h.u.secret("Name", mut name, "") } else { let _ = h.u.field("Name", mut name, "") }
+        let _ = h.u.button("Go on")
+        h.u.close()
+        h.u.finish()
+    }
+}
+test "a gamepad alone writes in a field" {
+    for (f, hidden) in [(app.Family.Xbox, false), (app.Family.Nintendo, false), (app.Family.PlayStation, true)] {
+        let (h, name) = (Hand.new(f), "")
+        let yes = h.p.yes
+        h.name(mut name, hidden, 40)
+        h.name(mut name, hidden, PAD_DOWN)
+        h.name(mut name, hidden, yes)
+        assert h.u.rect_of("typed").is_some()
+        assert !h.u.wants_keyboard()
+        // The first letter offered is q, a capital by itself; then capitals on, w beside it, off, a space, and one too many that is deleted.
+        for b in [yes, PAD_RIGHT, app.PAD_LT, yes, app.PAD_LT, PAD_Y, yes, PAD_X] { h.name(mut name, hidden, b) }
+        assert name == "QW "
+        let shown = [n.text.clone() for n in h.u.nodes if n.name == "typed"]
+        assert shown.len() == 1 && shown[0] == (if hidden { "***" } else { "QW " })
+        assert std.text.join([q.text.clone() for q in h.u.check()], "\n") == ""
+        h.name(mut name, hidden, PAD_START)
+        assert h.u.rect_of("typed").is_none() && name == "QW "
+    }
+}
+fn letters(s: str) -> u64 {
+    let n: u64 = 0
+    for _ in s.chars() { n += 1 }
+    n
+}
+test "the keyboard of a gamepad fits small screens and has three pages" {
+    for (w, high) in [(1280u32, 720u32), (1280, 800), (390, 844), (640, 400)] {
+        let (h, name) = (Hand.new(.Xbox), "")
+        h.w = w
+        h.h = high
+        for b in [40u32, PAD_DOWN, PAD_A] { h.name(mut name, false, b) }
+        for _ in 0..3u32 {
+            assert std.text.join([q.text.clone() for q in h.u.check()], "\n") == ""
+            h.name(mut name, false, PAD_RB)
+        }
+    }
+    assert letters(KEYS_ABC) == 40 && letters(KEYS_SIGNS) == 40 && letters(KEYS_ACCENTS) == 40
+}
+
+test "what a pad is to feel like survives being written and read" {
+    let s = Settings {}
+    let f = app.Feel { inner: 0.2, curve: 1.5, invert_x: true, swap: true, gyro: 2, signs: 3 }
+    s.set_feel("045e:02ea", f)
+    s.set_feel("03eb:ff01", app.Feel { speed: 2.0 })
+    s.strength = 0.4
+    let t = Settings {}
+    t.load(s.text())
+    assert t.pads.len() == 2 && t.feel("045e:02ea").text() == f.text() && t.feel("03eb:ff01").speed == 2.0 && near(t.strength, 0.4, 0.01)
+    assert t.feel("never seen").text() == app.Feel {}.text()
+    // More kinds than anybody owns do not pile up.
+    for k in 0..40u32 { s.set_feel("pad $k", f) }
+    assert s.pads.len() == 12 && s.text().len() < 32768
+}
+
+test "the settings of a pad are changed with that pad alone" {
+    let (h, s) = (Hand.new(.Xbox), Settings {})
+    s.tab = 5
+    for _ in 0..3u32 { let _ = h.text(mut s) }
+    assert h.u.rect_of("pad now").is_some()
+    assert std.text.join([q.text.clone() for q in h.u.check()], "\n") == ""
+    // Down to the speed, and to the right.
+    for b in [PAD_DOWN, PAD_DOWN, PAD_DOWN, PAD_DOWN, PAD_DOWN, PAD_DOWN, PAD_RIGHT, PAD_RIGHT] { for k in 0..4u32 {
+        h.hold(b, k < 2)
+        let _ = h.text(mut s)
+    } }
+    assert s.pads.len() == 1 && s.tuned > 0
+}
+
+test "a pad nobody knows is learned from the settings" {
+    let (h, s) = (Hand.new(.Generic), Settings {})
+    h.p.info.can = 0
+    s.tab = 5
+    s.learn = [app.Learn.new()]
+    assert s.learning()
+    let raw: Vec<f32> = Vec.filled(16, 0.0f32)
+    // Twelve buttons and a stick on two axes.
+    for step in 0..20u64 {
+        // What is not there is passed over by itself.
+        for k in 0..380u32 {
+            for r in mut raw { r = 0.0 }
+            if k > 20 && k < 30 && s.learn.len() > 0 {
+                let want = s.learn[0].wants()
+                if !s.learn[0].done() && s.learn[0].step == step {
+                    if want >= 6 && want < 18 { raw[4 + want - 6] = 1.0 }
+                    if want < 2 { raw[want] = 1.0 }
+                }
+            }
+            h.p.raw = raw.clone()
+            h.p.asks = true
+            let _ = h.text(mut s)
+        }
+    }
+    assert s.learn.len() == 1 && s.learn[0].done()
+    assert s.feel("pad").map.len() == 63
+}
+
+test "yes and no sit where the family has them" {
+    for (f, b, want) in [(app.Family.Xbox, PAD_A, 1u32), (app.Family.Nintendo, PAD_A, 0), (app.Family.Nintendo, PAD_B, 1)] {
+        let (h, n) = (Hand.new(f), 0u32)
+        for k in 0..6u32 {
+            h.hold(b, k == 3)
+            h.begin()
+            h.u.panel("page", Area { anchor: .Center })
+            if h.u.button("Go") { n += 1 }
+            h.u.offer_last()
+            h.u.close()
+            h.u.finish()
+        }
+        assert n == want
+    }
+}
+
+test "the stick of a pad moves a pointer, and a mouse takes it back" {
+    let (c, i, p) = (Cursor {}, app.Input.new(), Pad.new())
+    p.on = true
+    let v: Vec<f32> = Vec.filled(23, 0.0f32)
+    p.set(v)
+    c.step(mut i, p, 1280, 720, 0.016)
+    assert !c.on
+    v[0] = 1.0
+    p.set(v)
+    for _ in 0..30u32 { c.step(mut i, p, 1280, 720, 0.016) }
+    assert c.on && i.mouse_x > 700.0 && near(i.mouse_y, 360.0, 0.1)
+    v[0] = 0.0
+    v[6] = 1.0
+    p.set(v)
+    i.clear_edges()
+    c.step(mut i, p, 1280, 720, 0.016)
+    assert i.button_pressed[1] && i.button[1]
+    p.set(v)
+    i.clear_edges()
+    c.step(mut i, p, 1280, 720, 0.016)
+    assert !i.button_pressed[1] && i.button[1]
+    v[0] = 1.0
+    p.set(v)
+    for _ in 0..500u32 { c.step(mut i, p, 1280, 720, 0.016) }
+    assert i.mouse_x == 1280.0
+    v[0] = 0.0
+    p.set(v)
+    i.clear_edges()
+    i.apply(app.Event { kind: app.EV_MOUSE_DELTA, x: 3.0, y: 0.0 })
+    c.step(mut i, p, 1280, 720, 0.016)
+    assert !c.on
+}
