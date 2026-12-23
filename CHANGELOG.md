@@ -17,6 +17,7 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - `rays.Rays.with_mode` selects maps, sun shadows, reflections or both. `tools/test/rays.mjs` compares timings and pictures on supported GPUs.
 - The optional ray library can be probed, packed, installed with a checksum and restored with `tools/build-wgpu-rays.sh`.
 - The Bones skill, CLI and MCP share 39 gameplay and rendering techniques. `guide --idea` finds relevant APIs and tests. `new --idea` selects a starter and tunes jump, impact and shake settings in `side` and `tiles`.
+- `gfx.Baked` loads a saved probe volume once and lights static and moving objects. Brightness is adjustable and direct lights and shadows stay live.
 
 ### Changed
 - On the web, synchronous `rhi.read_now` and `read_pixels` return zero-filled buffers. Use `read_start` and `read_done` across frames to read GPU data.

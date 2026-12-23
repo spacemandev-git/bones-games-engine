@@ -1,0 +1,113 @@
+namespace gfx
+
+/// Dimensions shared with `gi` and the probe tile layout in `GI_LIGHT`.
+pub const PROBE_X: u32 = 16
+pub const PROBE_Y: u32 = 8
+pub const PROBE_Z: u32 = 16
+pub const PROBE_CASCADES: u32 = 4
+
+// BGI1. The atlas keeps the exact probe layout of GI_LIGHT, including visibility and glossy lobes.
+// Little-endian words: magic, cascade count, spacing, 12 biased grid coordinates. RGBA16F pixels, then a checksum.
+const BAKE_MAGIC: u32 = 0x31494742
+const BAKE_HEADER: u64 = 60
+pub const BAKE_WIDTH: u32 = PROBE_X * 24 * 8
+pub const BAKE_ROWS: u32 = PROBE_Z * 16 * PROBE_Y / 8
+const CELL_BIAS: i32 = 8388608
+pub fn bake_size(count: u32) -> u64 { BAKE_WIDTH.to_u64() * BAKE_ROWS.to_u64() * 8 * count.to_u64() }
+
+@overflow(wrap) fn bake_sum(bytes: [u8]) -> u32 {
+    let sum: u32 = 2166136261
+    for v in bytes { sum = (sum ^ v.to_u32()) * 16777619 }
+    sum
+}
+fn valid_spacing(s: f32) -> bool { s >= 0.25 && s <= 4.0 }
+fn valid_atlas(raw: [u8]) -> bool {
+    // Half floats may not contain infinity or NaN. Reject an empty readback as well.
+    let any = false
+    for i in 0..raw.len() / 2 {
+        let hi = raw[i * 2 + 1]
+        if (hi & 124) == 124 { return false }
+        if hi != 0 || raw[i * 2] != 0 { any = true }
+    }
+    any
+}
+/// Encode the first `count` cascades of a probe atlas. See `gi.Gi.bake`.
+pub fn pack_bake(count: u32, spacing: f32, cells: [i32], raw: [u8]) -> Option<Vec<u8>> {
+    if count == 0 || count > PROBE_CASCADES || !valid_spacing(spacing) || cells.len() < count.to_u64() * 3 || raw.len() != bake_size(count) || !valid_atlas(raw) { return .None }
+    let data = std.bytes.Bytes.new()
+    for n in [BAKE_MAGIC, count, spacing.to_bits()] { data.push_u32_le(n) }
+    for i in 0..12u64 {
+        let cell = if i < count.to_u64() * 3 { cells[i] } else { 0 }
+        if cell < -CELL_BIAS || cell >= CELL_BIAS { return .None }
+        data.push_u32_le((cell + CELL_BIAS).to_u32())
+    }
+    data.push_bytes(raw)
+    let sum = bake_sum(data.view_range(0, data.len()))
+    data.push_u32_le(sum)
+    .Some(data.into_vec())
+}
+
+/// World-space indirect lighting for static and moving receivers. No per-frame tracing or screen passes.
+pub struct Baked {
+    input: GiInput
+    pub cascades: u32
+    pub spacing: f32
+    /// From the first to last probe in each cascade, finest first. The last cell fades into the next cascade or sky.
+    pub bounds: Vec<math.Aabb>
+}
+
+/// Validate the whole file before creating GPU resources. A missing or damaged bake can fall back to the sky.
+pub fn valid_bake(data: [u8]) -> bool {
+    if data.len() < BAKE_HEADER + 4 || std.bytes.load_u32_le(data, 0) != BAKE_MAGIC { return false }
+    let count = std.bytes.load_u32_le(data, 4)
+    if count == 0 || count > PROBE_CASCADES || data.len() != BAKE_HEADER + bake_size(count) + 4 { return false }
+    if !valid_spacing(std.f32.from_bits(std.bytes.load_u32_le(data, 8))) { return false }
+    for i in 0..12u64 { if std.bytes.load_u32_le(data, 12 + i * 4) >= CELL_BIAS.to_u32() * 2 { return false } }
+    let end = data.len() - 4
+    bake_sum(data[0..end]) == std.bytes.load_u32_le(data, end) && valid_atlas(data[BAKE_HEADER..end])
+}
+/// Upload once on native or WebGPU. No live Gi object is needed for playback.
+pub fn Baked.open(data: [u8]) -> Option<Baked> needs { rhi.Host } {
+    if !valid_bake(data) || !rhi.caps().compute || rhi.caps().max_texture < BAKE_WIDTH { return .None }
+    let count = std.bytes.load_u32_le(data, 4)
+    let spacing = std.f32.from_bits(std.bytes.load_u32_le(data, 8))
+    let h = BAKE_ROWS * count
+    let probes = rhi.texture(rhi.TextureDesc { w: BAKE_WIDTH, h, format: rhi.Format.RGBA16F, usage: rhi.TEX_BIND | rhi.TEX_COPY_DST })
+    rhi.write_texture(probes, rhi.Region { w: BAKE_WIDTH, h }, BAKE_WIDTH * 8, data[BAKE_HEADER..data.len() - 4])
+    let info = rhi.buffer(256, rhi.BUF_UNIFORM | rhi.BUF_COPY_DST)
+    let words: Vec<u32> = Vec.filled(40, 0u32)
+    let bounds: Vec<math.Aabb> = []
+    for c in 0..count.to_u64() {
+        let step = spacing * (1u32 << c.to_u32()).to_f32()
+        for a in 0..3u64 {
+            let cell = std.bytes.load_u32_le(data, 12 + (c * 3 + a) * 4).to_i32() - CELL_BIAS
+            words[c * 4 + a] = (cell.to_f32() * step).to_bits()
+            words[16 + c * 4 + a] = rhi.i32_bits(cell)
+        }
+        words[c * 4 + 3] = step.to_bits()
+        let lo = math.Vec3.new(std.f32.from_bits(words[c * 4]), std.f32.from_bits(words[c * 4 + 1]), std.f32.from_bits(words[c * 4 + 2]))
+        let span = math.Vec3.new((PROBE_X - 1).to_f32(), (PROBE_Y - 1).to_f32(), (PROBE_Z - 1).to_f32())
+        bounds.push(math.Aabb { min: lo, max: lo.add(span.scale(step)) })
+    }
+    words[32] = PROBE_X
+    words[33] = PROBE_Y
+    words[34] = PROBE_Z
+    words[35] = count
+    words[36] = 1.0f32.to_bits()
+    rhi.write_u32(info, 0, words)
+    // k.z is zero. Reuse the atlas as the required but unsampled screen-array binding.
+    let maps = rhi.view(probes, rhi.ViewDesc { dim: .D2Array })
+    .Some(Baked { input: GiInput { probes, info, maps }, cascades: count, spacing, bounds })
+}
+/// Attach once when entering this volume. Live direct lights and shadow maps still work.
+pub fn Baked.apply(b: Baked, mut f: Frame) needs { rhi.Host } { f.set_gi(.Some(b.input)) }
+/// Scale the indirect contribution without rebuilding the volume.
+pub fn Baked.strength(b: Baked, value: f32) needs { rhi.Host } {
+    rhi.write_f32(b.input.info, 144, [if value.is_finite() { value.clamp(0.0, 2.0) } else { 1.0 }])
+}
+/// Detach with frame.set_gi(.None) or attach a replacement before destroying the old volume.
+pub fn Baked.destroy(move b: Baked) needs { rhi.Host } {
+    rhi.destroy_view(b.input.maps)
+    rhi.destroy_texture(b.input.probes)
+    rhi.destroy_buffer(b.input.info)
+}
