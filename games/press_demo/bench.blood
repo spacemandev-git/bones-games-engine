@@ -1,0 +1,106 @@
+namespace press_demo
+
+/// How far two readings of a mip lie apart: decibels over the channels that count, and for directions the mean angle in degrees.
+fn apart(a: [f32], b: [f32], kind: press.Kind, srgb: bool, k: u64) -> (f32, f32) {
+    let (sum, turned): (f64, f64) = (0.0, 0.0)
+    let n = a.len() / 4
+    for i in 0..n {
+        let o = i * 4
+        if kind == press.Kind.Normal {
+            let (x, y) = ([a[o] * 2.0 - 1.0, a[o + 1] * 2.0 - 1.0, a[o + 2] * 2.0 - 1.0], [b[o] * 2.0 - 1.0, b[o + 1] * 2.0 - 1.0, b[o + 2] * 2.0 - 1.0])
+            if b[o + 2] == 0.0 { y[2] = std.f32.max(1.0 - y[0] * y[0] - y[1] * y[1], 0.0).sqrt() }
+            let (u, v) = ((x[0] * x[0] + x[1] * x[1] + x[2] * x[2]).sqrt(), (y[0] * y[0] + y[1] * y[1] + y[2] * y[2]).sqrt())
+            let d = [x[0] / u - y[0] / v, x[1] / u - y[1] / v, x[2] / u - y[2] / v]
+            let s = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).to_f64()
+            sum += s / 4.0
+            turned += s.sqrt() * 57.29578
+        } else { for c in 0..k {
+            let (p, q) = if srgb && c < 3 { (shown(a[o + c]), shown(b[o + c])) } else { (a[o + c], b[o + c]) }
+            sum += ((p - q) * (p - q)).to_f64()
+        } }
+    }
+    let mean = sum / (n * if kind == press.Kind.Normal { 3 } else { k }).to_f64()
+    ((-10.0 * std.f64.max(mean, 1.0e-9).log10()).to_f32(), (turned / n.to_f64()).to_f32())
+}
+fn shown(c: f32) -> f32 { if c < 0.0031308 { c * 12.92 } else { 1.055 * c.pow(1.0 / 2.4) - 0.055 } }
+
+/// Packs `from` and says how good it became.
+fn trial(p: press.Press, from: rhi.Texture, srgb: bool, n: u32, kind: press.Kind, f: rhi.Format, k: u64) -> (f32, f32) needs { rhi.Host } {
+    let to = rhi.texture(rhi.TextureDesc { w: n, h: n, format: f, usage: rhi.TEX_BIND | rhi.TEX_COPY_DST })
+    // But for BC5 all three numbers of a normal are kept.
+    p.pack(press.Load { from, srgb, w: n, h: n }, if kind == press.Kind.Normal && f != rhi.Format.BC5 { .Colour } else { kind }, f, to, 0)
+    let r = apart(press.texels(from, n, n, 0, 0), press.texels(to, n, n, 0, 0), kind, srgb, k)
+    rhi.destroy_texture(to)
+    r
+}
+/// Prints a table for every material of the library, in the formats that the card has.
+pub fn bench(n: u32) needs { rhi.Host, rhi.Plat } {
+    let baker = mat.Baker.new()
+    let ways: Vec<(str, u64, press.Kind, rhi.Format)> = []
+    for (head, what, kind, f) in [
+        ("colour BC7", 0u64, press.Kind.Colour, rhi.Format.BC7_SRGB), ("BC1", 0, .Colour, rhi.Format.BC1_SRGB), ("ASTC", 0, .Colour, rhi.Format.ASTC4_SRGB)
+        ("normal BC5", 1, .Normal, rhi.Format.BC5), ("BC7", 1, .Normal, rhi.Format.BC7), ("ASTC", 1, .Normal, rhi.Format.ASTC4)
+        ("numbers BC7", 2, .Data, rhi.Format.BC7), ("BC1", 2, .Colour, rhi.Format.BC1), ("ASTC", 2, .Data, rhi.Format.ASTC4)
+    ] { if rhi.caps().holds(f) { ways.push((head.clone(), what, kind, f)) } }
+    let formats: Vec<rhi.Format> = []
+    for w in ways { formats.push(w.3) }
+    let p = press.Press.new(formats)
+    tune(mut p)
+    let sums: Vec<f64> = Vec.filled(ways.len(), 0.0)
+    let count: f64 = 0.0
+    let head = "material"
+    for w in ways { head = "$head | ${w.0}" }
+    app.log("$head; decibels, and degrees for normals")
+    for name in mat.names() {
+        let prog = mat.library(name, [], 1) catch { mat.Bad { .. } => { continue } }
+        let m = baker.bake(prog, n, .Raw, 0)
+        let line = name.clone()
+        for i in 0..ways.len() {
+            let (_, what, kind, f) = ways[i]
+            let holes = prog.holes && what == 0 && f != rhi.Format.BC1_SRGB
+            let r = trial(p, [m.albedo, m.normal, m.orm][what], what == 0, n, if holes { .Cutout } else { kind }, f, if holes || kind == press.Kind.Data { 4 } else { 3 })
+            line = if what == 1 { "$line | ${r.0} ${r.1}" } else { "$line | ${r.0}" }
+            sums[i] += r.0.to_f64()
+        }
+        app.log(line)
+        count += 1.0
+        m.destroy()
+    }
+    let mean = "mean"
+    for x in sums { mean = "$mean | ${x / count}" }
+    app.log(mean)
+}
+fn tune(mut p: press.Press) needs { rhi.Plat } { p.effort = match app.env("EFFORT") ?? "" { "best" => .Best, "good" => .Good, _ => .Quick } }
+/// Prints how long the card takes to pack a square of `n` texels, `layers` of them with all mips.
+pub fn speed(n: u32, layers: u32) needs { rhi.Host, rhi.Plat } {
+    let baker = mat.Baker.new()
+    let prog = mat.library("brick", [], 1) catch { mat.Bad { .. } => { return } }
+    let m = baker.bake(prog, n, .Raw, 0)
+    let mips: u32 = 1
+    while n >> mips > 0 { mips += 1 }
+    let _ = press.texels(m.albedo, n, n, 0, 0)
+    for (kind, f, from, srgb, name) in [(press.Kind.Colour, rhi.Format.BC7_SRGB, m.albedo, true, "colour, BC7"), (press.Kind.Data, rhi.Format.BC7, m.orm, false, "numbers, BC7"), (press.Kind.Normal, rhi.Format.BC5, m.normal, false, "normals, BC5"), (press.Kind.Colour, rhi.Format.BC1_SRGB, m.albedo, true, "colour, BC1"), (press.Kind.Colour, rhi.Format.ASTC4_SRGB, m.albedo, true, "colour, ASTC"), (press.Kind.Data, rhi.Format.ASTC4, m.orm, false, "numbers, ASTC")] {
+        if !rhi.caps().holds(f) { continue }
+        let t0 = rhi.Plat.now_ms()
+        let p = press.Press.new([f])
+        tune(mut p)
+        let to = rhi.texture(rhi.TextureDesc { w: n, h: n, layers, mips, format: f, usage: rhi.TEX_BIND | rhi.TEX_COPY_DST })
+        p.pack(press.Load { from, srgb, w: n, h: n, mips }, kind, f, to, 0)
+        let _ = press.texels(to, 1, 1, 0, mips - 1)
+        let t1 = rhi.Plat.now_ms()
+        // The card may be busy with other work, so the quickest of some rounds counts.
+        let (cpu, all) = (1.0e9f64, 1.0e9f64)
+        for _i in 0..8u32 {
+            let t2 = rhi.Plat.now_ms()
+            for k in 0..layers { p.pack(press.Load { from, srgb, w: n, h: n, mips }, kind, f, to, k) }
+            let t3 = rhi.Plat.now_ms()
+            let _ = press.texels(to, 1, 1, 0, mips - 1)
+            cpu = std.f64.min(cpu, t3 - t2)
+            all = std.f64.min(all, rhi.Plat.now_ms() - t2)
+        }
+        app.log("$name: first ${t1 - t0} ms with compiling; then $layers of $n: $cpu ms of CPU, $all ms until done")
+        rhi.destroy_texture(to)
+        p.destroy()
+    }
+    m.destroy()
+}

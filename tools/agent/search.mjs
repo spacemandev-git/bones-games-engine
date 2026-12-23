@@ -3,6 +3,7 @@
 export const KINDS = {
   models: { end: '.txt', one: 'model', also: ['object', 'prop', 'mesh', '3d'] },
   materials: { end: '.mat', one: 'material', also: ['texture', 'surface', 'pattern'] },
+  decals: { end: '.mat', one: 'decal', also: ['sticker', 'overlay'] },
   effects: { end: '.vfx', one: 'effect', also: ['vfx', 'particle', 'particles'] },
   sounds: { end: '.sfx', one: 'sound', also: ['noise', 'audio', 'sfx', 'ambience', 'jingle'] }
 }

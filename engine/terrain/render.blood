@@ -126,10 +126,13 @@ pub struct View {
     sun: rhi.Texture
     /// A layer per material of colour and height, then as many of slope, roughness and shade.
     paint: rhi.Texture
+    /// Packs `paint` once it is made, which needs its group anew.
+    press: Option<press.Press>
+    layout: rhi.Layout
+    binds: Vec<rhi.Bind>
     pages: u32
     group: rhi.Group
     cast_group: rhi.Group
-    layout: rhi.Layout
     draw_pipe: rhi.Pipeline
     cast_pipe: rhi.Pipeline
     grid: rhi.Buffer
@@ -220,7 +223,7 @@ fn View.build(f: gfx.Frame, m: Map, d: ViewDesc, fine: bool) -> View needs { rhi
     let hdr = rhi.Target { format: gfx.HDR }
     let v = View {
         desc: d, n, cell: m.heights.cell, origin: m.heights.origin_x, bounds: Bounds.of(m.heights.h, n), tints: m.recipe.tints.clone(), sea: m.recipe.sea
-        uni, heights, splat_a, splat_b, slopes, sun, paint, pages: d.page, group, cast_group, layout
+        uni, heights, splat_a, splat_b, slopes, sun, paint, press: f.press, layout, binds, pages: d.page, group, cast_group
         draw_pipe: rhi.pipeline(rhi.PipelineDesc { vs: draw, fs: draw, layouts: [f.layout, layout], depth_format: gfx.DEPTH, samples: gfx.SAMPLES, targets: [hdr], buffers: tile_vertices() })
         cast_pipe: rhi.pipeline(rhi.PipelineDesc { vs: cast, layouts: [f.cast_layout, cast_layout], cull: .None, depth_format: gfx.DEPTH, depth_cmp: .Less, depth_bias: 2, depth_slope: 2.0, buffers: tile_vertices() })
         grid: rhi.buffer_f32(verts, rhi.BUF_VERTEX)
@@ -452,12 +455,20 @@ fn band_of(n: u32, k: u32) -> (u32, u32) {
 /// `timer` is a GPU timer slot, 0 for none.
 pub fn View.compute(mut v: View, mut c: rhi.Cmd, timer: u32) needs { rhi.Host } {
     if v.baked && v.stale is .None && !v.dark && !v.near.stale && v.band >= BANDS { return }
-    c.compute(timer)
-    if !v.baked {
-        c.pipeline(v.bake_pipe)
-        c.group(0, v.bake_group)
-        c.dispatch(v.pages / 8, v.pages / 8, 9)
+    if !v.baked && v.press is .Some(p) {
+        let own = rhi.Cmd.new()
+        own.compute(0)
+        v.bake(mut own)
+        own.end()
+        let _ = own.submit()
+        v.paint = p.swap(press.Load { from: v.paint, srgb: false, w: v.pages, h: v.pages, mips: mips(v.pages), layers: PAGES * 2 }, .Data)
+        let binds = [b for b in v.binds if b.binding != 7]
+        binds.push(rhi.Bind.view(7, pages_of(v.paint)))
+        rhi.destroy_group(v.group)
+        v.group = rhi.group(v.layout, binds)
     }
+    c.compute(timer)
+    if !v.baked && v.press is .None { v.bake(mut c) }
     let n = v.n.to_i32()
     let jobs: Vec<u32> = Vec.filled(192, 0u32)
     let edited = v.stale is .Some(_)
@@ -495,16 +506,26 @@ pub fn View.compute(mut v: View, mut c: rhi.Cmd, timer: u32) needs { rhi.Host } 
         if whole { v.dark = false }
     }
     for h in v.halves {
-        if (h.once && v.baked) || (!h.once && !edited && !v.near.stale) { continue }
-        c.pipeline(h.pipe)
-        c.group(0, h.group)
-        c.dispatch((h.size + 7) / 8, (h.size + 7) / 8, h.layers)
+        if h.once || (!edited && !v.near.stale) { continue }
+        h.run(mut c)
     }
     c.end()
     rhi.write_u32(v.job, 0, jobs)
     v.baked = true
     v.stale = .None
     v.near.stale = false
+}
+/// Paints the pages of all materials and their mips.
+fn View.bake(v: View, mut c: rhi.Cmd) {
+    c.pipeline(v.bake_pipe)
+    c.group(0, v.bake_group)
+    c.dispatch(v.pages / 8, v.pages / 8, 9)
+    for h in v.halves { if h.once { h.run(mut c) } }
+}
+fn Half.run(h: Half, mut c: rhi.Cmd) {
+    c.pipeline(h.pipe)
+    c.group(0, h.group)
+    c.dispatch((h.size + 7) / 8, (h.size + 7) / 8, h.layers)
 }
 /// Tiles of the camera (0) or of a cascade (1 and up).
 fn View.tiles_of(v: View, mut c: rhi.Cmd, who: u64) {
@@ -528,7 +549,7 @@ pub fn View.cast(v: View, mut c: rhi.Cmd, cascade: u32) {
 /// Inside `Frame.begin_opaque`.
 pub fn View.draw(v: View, mut c: rhi.Cmd) {
     c.pipeline(v.draw_pipe)
-    gfx.twin(mut c, v.draw_pipe) { rhi.Twin { wgsl: "${GROUND_WGSL}${DRAW_WGSL}${LAND_LABEL_WGSL}", desc: rhi.PipelineDesc { vs: rhi.Shader {}, fs_entry: "known_fs", layouts: [v.layout], buffers: tile_vertices() } } }
+    gfx.twin(mut c, v.draw_pipe) { rhi.Twin { still: true, wgsl: "${GROUND_WGSL}${DRAW_WGSL}${LAND_LABEL_WGSL}", desc: rhi.PipelineDesc { vs: rhi.Shader {}, fs_entry: "known_fs", layouts: [v.layout], buffers: tile_vertices() } } }
     c.group(1, v.group)
     v.tiles_of(mut c, 0)
     v.rocks.draw(mut c, v.group, 0)

@@ -1,0 +1,83 @@
+namespace press_test
+
+/// A picture made by a rule, 0..255 in four channels.
+fn drawn(n: u32, f: |f32, f32| -> [f32; 4] from {}) -> Vec<u8> {
+    let out: Vec<u8> = Vec.filled((n * n * 4).to_u64(), 0u8)
+    for y in 0..n { for x in 0..n {
+        let c = f((x.to_f32() + 0.5) / n.to_f32(), (y.to_f32() + 0.5) / n.to_f32())
+        for k in 0..4u64 { out[((y * n + x) * 4).to_u64() + k] = (c[k].clamp(0.0, 1.0) * 255.0).round().to_u8() }
+    } }
+    out
+}
+fn at(a: f32, b: f32) -> f32 {
+    let s = ((a + 100.0) * 57.0 + (b + 100.0) * 4001.0).to_u32()
+    (next(mut s) & 1023).to_f32() / 1023.0
+}
+fn noise(x: f32, y: f32) -> f32 {
+    let (i, j) = (x.floor(), y.floor())
+    let (u, v) = (x - i, y - j)
+    let (p, q) = (u * u * (3.0 - 2.0 * u), v * v * (3.0 - 2.0 * v))
+    (at(i, j) * (1.0 - p) + at(i + 1.0, j) * p) * (1.0 - q) + (at(i, j + 1.0) * (1.0 - p) + at(i + 1.0, j + 1.0) * p) * q
+}
+/// Decibels of signal over noise on the first `k` channels.
+fn fidelity(a: [u8], b: [f32], k: u64) -> f32 {
+    let sum: f64 = 0.0
+    for i in 0..a.len() / 4 { for c in 0..k {
+        let d = (a[i * 4 + c].to_f32() - b[i * 4 + c] * 255.0).to_f64()
+        sum += d * d
+    } }
+    (10.0 * (255.0 * 255.0 / std.f64.max(sum / (a.len() / 4 * k).to_f64(), 0.0001)).log10()).to_f32()
+}
+fn raw_texture(f: rhi.Format, n: u32, px: [u8]) -> rhi.Texture needs { rhi.Host } {
+    let t = rhi.texture(rhi.TextureDesc { w: n, h: n, format: f, usage: rhi.TEX_BIND | rhi.TEX_COPY_DST })
+    rhi.write_texture(t, rhi.Region { w: n, h: n }, n * 4, px)
+    t
+}
+
+test "packed pictures stay close to the originals" {
+    provide { rhi.Host, rhi.Plat, std.tasks.PoolTasks } {
+        assert rhi.Plat.open("test", 64, 64, 1) == 0
+        let p = press.Press.new([rhi.Format.BC7])
+        let n: u32 = 256
+        let stone = drawn(n) { x, y => {
+            let g = noise(x * 16.0, y * 16.0) * 0.5 + noise(x * 60.0, y * 60.0) * 0.3
+            let h = noise(x * 9.0 + 40.0, y * 9.0)
+            [g * 0.8 + h * 0.2, g * 0.7 + 0.1, g * 0.5 + 0.1, 1.0]
+        } }
+        let sweep = drawn(n) { x, y => [x, y, 1.0 - x, 1.0] }
+        let leaf = drawn(n) { x, y => {
+            let g = noise(x * 30.0, y * 30.0)
+            [0.2 + g * 0.2, 0.4 + g * 0.3, 0.1, if noise(x * 12.0 + 7.0, y * 12.0) > 0.45 { 1.0 } else { 0.0 }]
+        } }
+        // Bright thin tubes: here a line through the texels ends beyond what a channel holds.
+        let tubes = drawn(n) { x, y => {
+            let far = std.f32.min((((x * 16.0).fract() - 0.5) + (y * 3.0).sin() * 0.3).abs(), ((y * 11.0).fract() - 0.5).abs())
+            let g = std.f32.clamp(1.6 - far * 14.0, 0.0, 1.0) + 0.3 * (-far * 6.0).exp()
+            [g + 0.02, g * 0.8 + 0.02, g * 0.1 + 0.03, 1.0]
+        } }
+        let pictures: [Vec<u8>; 4] = [stone, sweep, leaf, tubes]
+        for (name, which, kind, f, least) in [
+            ("stone, BC7", 0u64, press.Kind.Colour, rhi.Format.BC7, 40.0f32), ("sweep, BC7", 1, press.Kind.Colour, rhi.Format.BC7, 45.0), ("leaf, BC7", 2, press.Kind.Cutout, rhi.Format.BC7, 36.0)
+            ("stone, BC1", 0, press.Kind.Colour, rhi.Format.BC1, 33.0), ("leaf, BC3", 2, press.Kind.Cutout, rhi.Format.BC3, 32.0), ("stone, BC4", 0, press.Kind.Mask, rhi.Format.BC4, 42.0), ("tubes, BC1", 3, press.Kind.Colour, rhi.Format.BC1, 29.0)
+            ("stone, ASTC", 0, press.Kind.Colour, rhi.Format.ASTC4, 40.0), ("sweep, ASTC", 1, press.Kind.Colour, rhi.Format.ASTC4, 45.0), ("leaf, ASTC", 2, press.Kind.Cutout, rhi.Format.ASTC4, 34.0), ("tubes, ASTC", 3, press.Kind.Colour, rhi.Format.ASTC4, 36.0)
+            ("leaf as numbers, ASTC", 2, press.Kind.Data, rhi.Format.ASTC4, 34.0)
+        ] {
+            if !rhi.caps().holds(f) { continue }
+            let raw = raw_texture(rhi.Format.RGBA8, n, pictures[which])
+            let to = rhi.texture(rhi.TextureDesc { w: n, h: n, format: f, usage: rhi.TEX_BIND | rhi.TEX_COPY_DST })
+            p.pack(press.Load { from: raw, srgb: false, w: n, h: n }, kind, f, to, 0)
+            let db = fidelity(pictures[which], press.texels(to, n, n, 0, 0), if f == rhi.Format.BC4 { 1 } else if kind == press.Kind.Cutout || kind == press.Kind.Data { 4 } else { 3 })
+            dbg("$name: $db dB")
+            assert rhi.take_error() == ""
+            assert db > least
+            if f == rhi.Format.BC1 {
+                let own = try { blocks.encode_bc1(pictures[which], n.to_u64(), n.to_u64(), .Color, .Fine)?.decode()? } catch { blocks.Bad { .. } => [] }
+                let half = [own[i].to_f32() / 255.0 for i in 0..own.len()]
+                let mine = fidelity(pictures[which], half, 3)
+                dbg("$name on the processor: $mine dB")
+                assert mine > least
+            }
+        }
+        p.destroy()
+    }
+}
