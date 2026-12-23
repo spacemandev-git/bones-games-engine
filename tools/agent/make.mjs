@@ -73,7 +73,7 @@ const vec = (s, n) => { const v = s.split(',').map(Number); if (v.length !== n |
 export const MAKE = {
   model: {
     about: 'Models from text recipes: look (turntable and report), view, check, sheet, compare with a reference picture, print, export (.glb or .obj), atlas, lods, list, guide. WHAT is a recipe file or a name from the library.',
-    args: { do: act(['look', 'view', 'check', 'sheet', 'compare', 'print', 'export', 'atlas', 'lods', 'list', 'guide'], 'what to do'), what: what('recipe file or library name; several, separated by commas, for check and sheet; a topic for guide'), with: { type: 'string', about: 'parameters of the recipe, such as "height=2 wood=dark"' }, view: { type: 'string', about: '"yaw pitch" in degrees, or front, back, left, right, top; for view and compare' }, zoom: { type: 'number', about: 'for view' }, ref: { type: 'string', about: 'reference PNG for compare' }, save: SAVE, out: OUT },
+    args: { do: act(['look', 'view', 'check', 'sheet', 'compare', 'print', 'export', 'atlas', 'lods', 'list', 'guide'], 'what to do'), what: what('recipe file or library name; several, separated by commas, for check and sheet; a topic for guide'), with: { type: 'string', about: 'parameters of the recipe, such as "height=2 wood=dark"' }, view: { type: 'string', about: '"yaw pitch" in degrees, or front, back, left, right, top; for view and compare' }, zoom: { type: 'number', about: 'for view' }, ref: { type: 'string', about: 'reference PNG for compare' }, lods: { type: 'string', about: 'for export to .glb: the share of triangles of each level of detail, such as "1,0.4,0.15,0.05", all in one file' }, atlas: { type: 'boolean', about: 'for export to .glb: paint everything into one texture and one material' }, save: SAVE, out: OUT },
     run: async (ctx, a) => {
       if (a.do === 'list') return { text: list('model').join(', ') || 'the library has no models yet' }
       if (a.do === 'guide') return answer(await program(ctx, 'model_demo', ['guide', a.what ?? '']))
@@ -87,7 +87,11 @@ export const MAKE = {
         case 'atlas': return answer(await go('atlas', f, out, ...set), [out, out.replace('.png', '_model.png')])
         case 'lods': return answer(await go('lods', f, out, ...set), [out])
         case 'compare': return answer(await go('compare', f, inside(need(a, 'ref', 'the picture it should look like'), ROOT, 'ref'), a.view ?? 'auto', ...set))
-        case 'export': { const to = saving(need(a, 'save', 'the file to write, .glb or .obj'), '.glb', '.obj'); return answer(to.endsWith('.obj') ? await go('obj', f, to, ...set) : await program(ctx, 'studio', ['model', 'export', f, to, set.join(' ')]), [], to) }
+        case 'export': {
+          const to = saving(need(a, 'save', 'the file to write, .glb or .obj'), '.glb', '.obj'); if (to.endsWith('.obj')) { if (a.lods || a.atlas) throw new Refusal('levels of detail and atlases need a .glb file'); return answer(await go('obj', f, to, ...set), [], to) }
+          const levels = (a.lods ?? '').split(',').filter(x => x.trim()).map(Number); if (levels.some(x => !(x > 0 && x <= 1)) || levels.length > 8) throw new Refusal(`"${a.lods}" are not shares of triangles`, 'write up to eight numbers from 1 down, such as "1,0.4,0.15,0.05"')
+          return answer(await program(ctx, 'studio', ['model', 'export', f, to, set.join(' '), levels.join(','), a.atlas ? '1024' : '', out]), [out], to)
+        }
         default: return answer(await go('look', f, out, ...set), [out])
       }
     }

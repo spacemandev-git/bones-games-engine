@@ -1,0 +1,158 @@
+namespace gltf
+
+// Levels of detail in one file, the way the extension MSFT_lod has them: the scene holds the finest version, whose top
+// node names the top nodes of the coarser ones. A program that does not know the extension shows the finest.
+
+/// Turns a model half round: recipes and the engine face -Z, glTF files face +Z. Turning twice gives the model back.
+pub fn turn(mut m: geo.Model) {
+    let half = math.Transform.from_rotation_y(3.1415927)
+    // Exact, so that nothing drifts.
+    half.x_axis = math.Vec3.new(-1.0, 0.0, 0.0)
+    half.z_axis = math.Vec3.new(0.0, 0.0, -1.0)
+    let top = [n.parent < 0 for n in m.nodes]
+    for i in 0..m.nodes.len() { if top[i] { m.nodes[i].local = half.mul(m.nodes[i].local) } }
+    if m.nodes.len() == 0 { for i in 0..m.meshes.len() { m.nodes.push(geo.Node { name: m.meshes[i].name.clone(), local: half, mesh: i.to_i32() }) } }
+    for c in 0..m.clips.len() { for t in 0..m.clips[c].tracks.len() {
+        let k = m.clips[c].tracks[t].clone()
+        if !top[k.node.to_u64()] { continue }
+        match k.path {
+            .Translation => { for i in 0..k.values.len() { if i % 3 != 1 { k.values[i] = -k.values[i] } } }
+            .Rotation => { for i in 0..k.values.len() / 4 {
+                let (x, y, z, w) = (k.values[i * 4], k.values[i * 4 + 1], k.values[i * 4 + 2], k.values[i * 4 + 3])
+                k.values[i * 4] = z
+                k.values[i * 4 + 1] = w
+                k.values[i * 4 + 2] = -x
+                k.values[i * 4 + 3] = -y
+            } }
+            .Scale => {}
+        }
+        m.clips[c].tracks[t] = move k
+    } }
+}
+
+/// Writes versions of one model, finest first, into one binary glTF file. They must share materials and textures, as
+/// those of `model.lods` do. Their top nodes are called NAME_LOD0, NAME_LOD1 and so on.
+pub fn write_lods(levels: [geo.Model]) -> Vec<u8> fails { Error } {
+    if levels.len() == 0 { fail Error { message: "there is no level to write" } }
+    let first = levels[0]
+    let o = geo.Model { name: first.name.clone(), materials: first.materials.clone(), textures: first.textures.clone() }
+    let tops: Vec<u64> = []
+    for l in 0..levels.len() {
+        let m = levels[l]
+        if m.materials.len() != first.materials.len() || m.textures.len() != first.textures.len() { fail Error { message: "level $l has other materials than level 0" } }
+        let (n0, g0, s0) = (o.nodes.len() + 1, o.meshes.len(), o.skeletons.len())
+        tops.push(n0 - 1)
+        o.nodes.push(geo.Node { name: "${if m.name.is_empty() { "model" } else { m.name.clone() }}_LOD$l", local: math.Transform.IDENTITY })
+        for n in m.nodes {
+            let k = n.clone()
+            k.parent += n0.to_i32()
+            if k.parent < n0.to_i32() { k.parent = (n0 - 1).to_i32() }
+            if k.mesh >= 0 { k.mesh += g0.to_i32() }
+            if k.skin >= 0 { k.skin += s0.to_i32() } else if s0 > 0 { k.skin = s0.to_i32() }
+            o.nodes.push(k)
+        }
+        if m.nodes.len() == 0 { for i in 0..m.meshes.len() { o.nodes.push(geo.Node { name: m.meshes[i].name.clone(), parent: (n0 - 1).to_i32(), local: math.Transform.IDENTITY, mesh: (g0 + i).to_i32() }) } }
+        for g in m.meshes { o.meshes.push(g.clone()) }
+        for s in m.skeletons { o.skeletons.push(geo.Skeleton { joints: [j + n0.to_u32() for j in s.joints], inverse_bind: s.inverse_bind.clone() }) }
+        // A clip moves every level alike.
+        for c in m.clips {
+            let at = o.clips.len()
+            for i in 0..o.clips.len() { if o.clips[i].name == c.name { at = i } }
+            if at == o.clips.len() { o.clips.push(geo.Clip { name: c.name.clone(), duration: c.duration, tracks: [] }) }
+            for t in c.tracks {
+                let k = t.clone()
+                k.node += n0.to_u32()
+                o.clips[at].tracks.push(k)
+            }
+            for t in c.morphs {
+                let k = t.clone()
+                k.mesh += g0.to_u32()
+                o.clips[at].morphs.push(k)
+            }
+        }
+    }
+    emit(o, tops[1..tops.len()].to_vec())?
+}
+
+/// How many levels of detail a file holds, at least 1. Read one with `Options.level`.
+pub fn levels(bytes: [u8]) -> u32 fails { Error } {
+    let p = split(bytes)?
+    let root = parse(bytes[p.json.0..p.json.1])?
+    let most: u64 = 1
+    for i in 0..count(root, "nodes") { if item(root, "nodes", i) is .Some(j) { if extension(j, "MSFT_lod") is .Some(x) { most = std.num.max(most, count(x, "ids") + 1) } } }
+    most.to_u32()
+}
+/// The nodes that stand in for node `i` further away.
+fn Reader.farther(r: Reader, i: u64, map: [u32]) -> Vec<u64> {
+    let out: Vec<u64> = []
+    if item(r.root, "nodes", i) is .Some(j) { if extension(j, "MSFT_lod") is .Some(x) { for k in 0..count(x, "ids") { if item(x, "ids", k) is .Some(v) {
+        let n = v.as_u64() ?? map.len()
+        if n < map.len() { out.push(n) }
+    } } } }
+    out
+}
+/// The node of the wanted level for a node at the top of the scene.
+fn Reader.level_of(r: Reader, i: u64, map: [u32], level: u32) -> u64 {
+    let f = r.farther(i, map)
+    if level == 0 || f.is_empty() { i } else { f[std.num.min(level.to_u64(), f.len()) - 1] }
+}
+/// Drops the levels that were not asked for, with their meshes and bones.
+fn Reader.one_level(r: Reader, mut m: geo.Model, map: [u32], level: u32) {
+    let away: Vec<bool> = Vec.filled(m.nodes.len(), false)
+    let any = false
+    for i in 0..map.len() {
+        let f = r.farther(i, map)
+        if f.is_empty() { continue }
+        any = true
+        let keep = r.level_of(i, map, level)
+        for n in f { away[map[n].to_u64()] = true }
+        away[map[i].to_u64()] = true
+        away[map[keep].to_u64()] = false
+    }
+    if !any { return }
+    for i in 0..m.nodes.len() { if m.nodes[i].parent >= 0 && away[m.nodes[i].parent.to_u64()] { away[i] = true } }
+    let (node, mesh): (Vec<i32>, Vec<i32>) = (Vec.filled(m.nodes.len(), -1), Vec.filled(m.meshes.len(), -1))
+    let (nodes, meshes): (Vec<geo.Node>, Vec<geo.Mesh>) = ([], [])
+    for i in 0..m.nodes.len() {
+        if away[i] { continue }
+        let n = m.nodes[i].clone()
+        node[i] = nodes.len().to_i32()
+        if n.parent >= 0 { n.parent = node[n.parent.to_u64()] }
+        if n.mesh >= 0 {
+            let g = n.mesh.to_u64()
+            if mesh[g] < 0 {
+                mesh[g] = meshes.len().to_i32()
+                meshes.push(m.meshes[g].clone())
+            }
+            n.mesh = mesh[g]
+        }
+        nodes.push(n)
+    }
+    let skin: Vec<i32> = []
+    let skeletons: Vec<geo.Skeleton> = []
+    for s in m.skeletons {
+        let whole = true
+        for j in s.joints { if away[j.to_u64()] { whole = false } }
+        skin.push(if whole { skeletons.len().to_i32() } else { -1 })
+        if whole { skeletons.push(geo.Skeleton { joints: [node[j.to_u64()].to_u32() for j in s.joints], inverse_bind: s.inverse_bind.clone() }) }
+    }
+    for i in 0..nodes.len() { if nodes[i].skin >= 0 { nodes[i].skin = skin[nodes[i].skin.to_u64()] } }
+    for c in 0..m.clips.len() {
+        let (tracks, morphs): (Vec<geo.Track>, Vec<geo.MorphTrack>) = ([], [])
+        for t in m.clips[c].tracks { if !away[t.node.to_u64()] {
+            let k = t.clone()
+            k.node = node[t.node.to_u64()].to_u32()
+            tracks.push(k)
+        } }
+        for t in m.clips[c].morphs { if mesh[t.mesh.to_u64()] >= 0 {
+            let k = t.clone()
+            k.mesh = mesh[t.mesh.to_u64()].to_u32()
+            morphs.push(k)
+        } }
+        m.clips[c].tracks = move tracks
+        m.clips[c].morphs = move morphs
+    }
+    m.nodes = move nodes
+    m.meshes = move meshes
+    m.skeletons = move skeletons
+}
