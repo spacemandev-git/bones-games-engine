@@ -36,7 +36,7 @@ c.rig.nodes(world, c.model)                                             // a mat
 | `machine` | State machines as text (format at the top of the file): blend spaces, triggers, masked and additive layers, `layer face shapes`. `Machine.parse`, `Player.set/tick/show` |
 | `blend`, `pose` | `Space` (1D and 2D), `blend`, `blend_masked`, `add`, `Inertia` |
 | `ik` | `reach` (two bones), `hand_to`, `chain_to` (CCD with `Limit`), `fabrik`, `look_at`, `Feet` |
-| `gait`, `walker` | `Style`, `Mood`, `Stride`, `Walker`: `tick` moves it by itself, `follow` takes its place from physics or navigation and lifts it smoothly over steps. Planted soles follow the ground's path exactly |
+| `gait`, `walker` | `Style`, `Mood`, `Stride`, `Walker`: `tick` moves it by itself, `follow` takes its place from physics or navigation and lifts it smoothly over steps. Planted soles follow the ground's path exactly; the hips go from foothold to foothold on one smooth curve, and a foot lands beside a step's edge, not on it. `steady` is the place a camera should follow, without the bumps of the ground |
 | `recipe`, `moves` | Pose words and 32 ready moves: jump, climb, swim, sit, throw, punch, death, getting up, dances |
 | `creature` | `BeastDesc.dog/horse/cat` (walk, trot, gallop by speed), `BirdDesc`, `BugDesc`; `settle` fits them to a slope; `BeastWalker` steers a beast live and keeps planted paws where they are |
 | `spring` | `Spring` for tails, ears, hair, feelers; `ragdoll`, `drives`, `from_bodies` hand over to any physics |
@@ -59,6 +59,9 @@ Apple M4, busy with other work; best and typical. `SCENE=bench` prints the costs
 | `Walker.tick` / dog posed / `BeastWalker.tick`, on a slope | 10 us, 22 us / 3.9 us / 4.5 us |
 | Slide of a planted foot over a whole step, baked clips / `Walker`, inputs changing all the time | 1 to 3 mm, 8 mm on a tight turn / 5 mm |
 | Slide of a planted paw through speed-up, braking, turns and gaits on rough ground: dog, horse, cat | 0.5, 1.4, 0.2 mm on average (81, 250, 30 mm with `settle` alone); worst 13, 20, 7 mm |
+| Hips rise and fall in a step at 0.6, 1.0, 1.4, 1.9 m/s, running at 2.4, 4 and 6 | 1.8, 3.0, 4.2, 5.1 cm; 4.2, 5.1, 3.7 cm (height 1.75 m; `Style.bounce` scales it) |
+| How high the sole passes over level ground, walking at 1.4 and 1.9 m/s, jogging at 2.2, 2.8 and 3.2, running at 4 | 3.8, 4.4 cm; 4.7, 8.2, 11.3 cm; 14.7 cm |
+| Largest change of the hips' speed in a tick, walking: level, slope of 25 %, rough ground, stairs down | 0.06, 0.09, 0.07, 0.14 m/s |
 | `Doll`, 24 kg ball at 9 m/s, any side | down, up and steering again after 4.8 to 6 s; joints of the shown pose never step over 0.15 m a tick |
 | Three heads morphed and skinned on the CPU | 0.8 ms |
 | GPU 720p, opaque pass: morphs, ragdoll, animals, hills, 1000 people | 0.6 ms, 1.1 ms, 1.4 ms, 1.4 ms, 7.9 ms |
@@ -68,11 +71,17 @@ Apple M4, busy with other work; best and typical. `SCENE=bench` prints the costs
 Motion matching is left out: over 40000 generated frames, with random speeds and turns for 90 s, its best setting slid 8 mm a step against
 5 mm for `Walker` and 9 mm for a state machine with `Feet`, shook 2.5 times as much, and took 0.46 s instead of 0.37 s to reach a new speed.
 
+## Speeds
+
+A person 1.75 m tall walks up to about 2.1 m/s, jogs easily from there with low feet and little flight, and runs in earnest from about 4 m/s.
+For somebody who should look calm, ask for 1.3 to 1.6. `Style { stride: 1.1 }` makes longer, slower steps.
+
 ## Limits
 
 - Scale is uniform per joint. Compression only lowers the sample rate and packs values; it does not fit curves.
 - `Feet` is for two legs, `BeastWalker` for four; insects and birds only have `settle` or nothing.
-- A `Walker` that starts running or stops from a run at once can skim a foot 11 cm, at worst 16 cm, along the ground, and bends its knees suddenly.
+- A `Walker` that starts running, stops from a run or turns at once can skim a foot 4 cm, at worst 5 cm, along the ground.
+- Running down stairs it takes some steps with the heel on the edge; walking it does not.
 - `Doll` gets up as if the ground were roughly level, and grabs nothing. No cloth, muscles or climbing on real holds.
 - Speech is guessed from spelling, not sound. Closed lids of generated faces bulge a little.
 
@@ -80,4 +89,5 @@ Motion matching is left out: over 40000 generated frames, with random speeds and
 
 Bollo, "Inertialization", GDC 2018. Johansen, "Automated Semi-Procedural Animation", 2009. Alexander, "Principles of Animal
 Locomotion", 2003. Aristidou and Lasenby, "FABRIK", 2011. Winter, "Biomechanics and Motor Control of Human Movement", 1990.
-Zordan and Hodgins, "Motion capture-driven simulations that hit and react", 2002. Clavet, "Motion Matching", GDC 2016 (tried, see above).
+Orendurff et al., "The effect of walking speed on center of mass displacement", J. Rehabil. Res. Dev. 41, 2004 (how much people
+rise and fall at which speed; `Stride` follows it). Zordan and Hodgins, "Motion capture-driven simulations that hit and react", 2002. Clavet, "Motion Matching", GDC 2016 (tried, see above).

@@ -1,0 +1,41 @@
+// node tools/test/graft.mjs [--no-web]: compiled grafts give the same results natively and in Chromium, plain, saved and loaded, rolled back
+// every tick and replaced while they run; and a graft that misbehaves is let go of with a sentence that says why, while the game goes on.
+import { execFileSync } from 'node:child_process'; import { mkdirSync, readFileSync, rmSync } from 'node:fs'; import { createServer } from 'node:http'; import { join } from 'node:path'
+process.chdir(join(import.meta.dirname, '../..')); mkdirSync('build/web/graft_lab', { recursive: true }); mkdirSync('build/graft', { recursive: true })
+const run = (cmd, ...a) => { try { return execFileSync(cmd, a, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 1 << 28 }) } catch (e) { console.error(`${cmd} ${a.join(' ')}\n${e.stdout}${e.stderr}`); process.exit(1) } }
+const web = !process.argv.includes('--no-web'), good = ['ghost_wolf', 'moon_harvest'], HOWS = ['plain', 'saved and loaded', 'rolled back every tick', 'replaced half way']
+// What the bad graft hears, and what must be said of it.
+const BAD = { loop: 'ran out of time', eat: 'ran out of ', deep: 'has too many calls inside each other', past: 'read past the end of a list or text (tick 6, on Killed', zero: 'divided by zero', count: 'counted past the largest number', assert: 'failed an `assert`', flood: 'ran out of time',
+  unknown: 'spawns a `dragon`, and no kind has that name', nan: '', junk: 'without saying `kind`', secret: 'asked for `open_file`, which its graft.toml does not name', huge: 'ran out of ' }
+run('tools/blood', 'build', 'graft_lab.main', '-o', 'build/graft/lab')
+process.env.BONES_THREADS = '0'; if (web) run('tools/build-web.sh', 'graft_lab')
+const print = g => /print \w+/.exec(run('tools/graft.sh', 'build', g))[0], first = print(good[0]); for (const g of [good[1], 'games/graft_bad']) print(g)
+const jobs = [...good.flatMap(g => HOWS.map((_, how) => [g, how, 900, ''])), ...Object.keys(BAD).map(w => ['graft_bad', 0, 30, w])], lines = s => s.trim().split('\n')
+const native = jobs.map(([g, how, n, w]) => lines(run('build/graft/lab', `build/grafts/${g}.graft`, `${how}`, `${n}`, w)))
+let bad = 0; const say = (ok, name, why = '') => { bad += !ok; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}${ok || !why ? '' : ': ' + why}`) }
+say(print(good[0]) === first, 'the same source gives the same graft'); const apart = (a, b) => { const i = a.findIndex((l, k) => l !== b[k]); return i >= 0 ? `"${a[i]}" and "${b[i]}"` : a.length === b.length ? '' : 'more lines' }
+jobs.forEach(([g, how, , w], i) => {
+  const no = native[i].filter(l => l.startsWith('Graft rejected')), last = native[i].filter(l => /^\d+ \d+$/.test(l))
+  if (w) return say(BAD[w] ? no.length === 1 && no[0].includes(BAD[w]) && last.length === 3 : !no.length, `a graft that misbehaves: ${w}`, no.join() || 'nothing was said')
+  say(!no.length && new Set(last.map(l => l.split(' ')[1])).size === 90, `${g}, ${HOWS[how]}: 90 hashes`, no.join() || 'a hash came twice')
+  if (how === 1 || how === 2) { const d = apart(native[i], native[i - how]); say(!d, `${g}, ${HOWS[how]}: as if nothing had been`, d) }
+})
+if (web) {
+  const { launch } = await import('../browser.mjs')
+  const srv = createServer((q, r) => { const f = { '/game.wasm': ['build/web/graft_lab/game.wasm', 'application/wasm'] }[q.url] ?? (/^\/\w+\.graft$/.test(q.url) ? [`build/grafts${q.url}`, 'application/octet-stream'] : 0); r.setHeader('content-type', f ? f[1] : 'text/html'); r.end(f ? readFileSync(f[0]) : '<!doctype html><title>grafts</title>') }).listen(0, '127.0.0.1')
+  await new Promise(r => srv.once('listening', r)); const b = await launch(), p = await b.newPage(); await p.goto(`http://127.0.0.1:${srv.address().port}/`)
+  const got = await p.evaluate(async jobs => {
+    const m = await WebAssembly.compileStreaming(fetch('/game.wasm')), none = {}, out = []
+    for (const i of WebAssembly.Module.imports(m)) (none[i.module] ??= {})[i.name] = () => { throw Error(`${i.name} is not there`) }
+    const X = (await WebAssembly.instantiate(m, none)).exports, files = {}
+    for (const [g, how, n, w] of jobs) {
+      const bytes = files[g] ??= new Uint8Array(await (await fetch(`/${g}.graft`)).arrayBuffer()), h = X.lab_new(), t = performance.now(); for (const c of bytes) X.lab_put(h, 0, c); for (const c of new TextEncoder().encode(w)) X.lab_put(h, 1, c)
+      const count = X.lab_run(h, how, n), l = []; for (let k = 0; k < count; k++) { const s = []; for (let i = 0, c; (c = X.lab_at(h, k, i)); i++) s.push(c); l.push(new TextDecoder().decode(new Uint8Array(s))) }
+      X.lab_drop(h); out.push([l, performance.now() - t])
+    }
+    return out
+  }, jobs)
+  jobs.forEach(([g, how, , w], i) => { const d = apart(native[i], got[i][0]); say(!d, `${g}, ${w || HOWS[how]}: the same in Chromium, ${(got[i][1] / jobs[i][2]).toFixed(3)} ms a tick`, d) })
+  await b.close(); srv.close()
+}
+rmSync('build/grafts/graft_bad.graft'); process.exit(bad ? 1 : 0)

@@ -1,0 +1,151 @@
+/// The file: modules one after the other, each with calls. All numbers are little-endian, 32 bits unless said.
+///
+///     size of the module, its bytes, budget (64 bits), count of calls; for each call: size of the name, the name, count of values; for each value: kind (1 byte), bits (64 bits)
+///
+/// An import answers with numbers made from what it was given. After each call comes one line; after the calls one with a hash of the whole memory, its size and the globals.
+namespace wasm_lab
+
+@derive(Copy) struct In { b: [u8], at: u64 }
+fn In.num(mut r: In, n: u64) -> u64 {
+    let x: u64 = 0
+    for i in 0..n { if r.at + i < r.b.len() { x = x | (r.b[r.at + i].to_u64() << (i * 8)) } }
+    r.at += n
+    x
+}
+fn In.bytes(mut r: In, n: u64) -> [u8] {
+    let from = std.num.min(r.at, r.b.len())
+    let to = std.num.min(from + n, r.b.len())
+    r.at = to
+    r.b[from..to]
+}
+fn letter(k: wasm.Kind) -> str { match k { .I32 => "i", .I64 => "l", .F32 => "f", .F64 => "d" } }
+fn show(vs: [wasm.Value]) -> str {
+    let o = ""
+    for v in vs { o.push(" ${letter(v.kind())}${v.bits()}") }
+    o
+}
+/// What an import answers: the same in `tools/test/wasm.mjs`.
+@overflow(wrap) fn reply(shape: wasm.Shape, import: u32, given: [wasm.Value]) -> Vec<wasm.Value> {
+    let h: u32 = import + 7
+    for v in given { h = (h ^ v.bits().to_u32() ^ (v.bits() >> 32).to_u32()) * 16777619 }
+    let out: Vec<wasm.Value> = []
+    for i in 0..shape.results.len() {
+        let x = h + i.to_u32()
+        out.push(match shape.results[i] { .I32 => .I32(x), .I64 => .I64(x.to_u64() | (x.to_u64() << 32)), .F32 => .F32((x & 65535).to_f32()), .F64 => .F64(x.to_f64()) })
+    }
+    out
+}
+@overflow(wrap) fn sum(m: wasm.Machine) -> u32 {
+    let b = m.read(0, m.size().to_u32()) ?? []
+    let h: u32 = 2166136261
+    let at: u64 = 0
+    while at < b.len() {
+        h = (h ^ std.bytes.load_u32_le(b, at)) * 16777619
+        at += 4
+    }
+    h
+}
+fn finish(mut m: wasm.Machine, move first: wasm.Step, slice: u64) -> str {
+    let s = move first
+    // A module that runs for ever ends somewhere, unless its first budget says that much is meant.
+    let budget = std.num.max(200000000u64, slice)
+    loop {
+        match s {
+            .Done(vs) => return "done${show(vs)}"
+            .Broken(f) => return "broken ${f.text}"
+            .Tired => {
+                if m.used() > budget {
+                    m.stop()
+                    return "endless"
+                }
+                s = m.go_on(slice)
+            }
+            .Ask(a) => {
+                let vs = reply(m.code.imports[a.import].shape, a.import, a.values)
+                s = m.answer(vs, 0)
+            }
+        }
+    }
+}
+struct Call { name: str, args: Vec<wasm.Value> }
+fn In.call(mut r: In) -> Call {
+    let len = r.num(4)
+    let name = std.text.from_utf8_lossy(r.bytes(len))
+    let args: Vec<wasm.Value> = []
+    for _j in 0..std.num.min(r.num(4), 1000) {
+        let k = r.num(1)
+        args.push(wasm.Value.of(if k == 0 { .I32 } else if k == 1 { .I64 } else if k == 2 { .F32 } else { .F64 }, r.num(8)))
+    }
+    Call { name, args }
+}
+fn play(move code: wasm.Code, calls: [Call], slice: u64, used: bool) -> str {
+    let m = wasm.Machine.new(move code)
+    let out = ""
+    // A file of cases calls the constructors of Blood's modules itself.
+    if m.code.find("__wasm_call_ctors") is .None {
+        let first = m.begin(slice)
+        let s = finish(mut m, move first, slice)
+        if s != "done" { out.push("start $s\n") }
+    }
+    for c in calls {
+        let first = m.start(c.name, c.args, slice)
+        out.push(finish(mut m, move first, slice))
+        if used { out.push(" used ${m.used()}") }
+        out.push("\n")
+    }
+    out.push("end ${sum(m)} ${m.size()}")
+    let i: u64 = 0
+    while m.global(i) is .Some(v) {
+        out.push(show([v]))
+        i += 1
+    }
+    out.push("\n")
+    out
+}
+/// Runs a whole file of them. `used` adds what each call used of its budget.
+pub fn run(b: [u8], used: bool) -> str {
+    let r = In { b, at: 0 }
+    let out = ""
+    let n: u64 = 0
+    while r.at < b.len() {
+        let size = r.num(4)
+        let file = r.bytes(size).to_vec()
+        let slice = r.num(8)
+        let calls: Vec<Call> = []
+        for _i in 0..std.num.min(r.num(4), 100000) { calls.push(r.call()) }
+        out.push("# $n\n")
+        n += 1
+        match move (try wasm.Code.load(file, wasm.Limits { pages: 32768, size: 1 << 26, blocks: 1 << 24 })) {
+            .Ok(c) => out.push(play(move c, calls, slice, used))
+            .Err(f) => out.push("refused ${f.show()}\n")
+        }
+    }
+    out
+}
+
+/// For JavaScript: runs a file, and gives a handle on the text.
+@export("lab_run") pub fn web_run(b: [u8]) -> u64 { std.hot.box_new(std.bytes.of_str(run(b, true))) }
+@export("lab_len") pub fn web_len(h: u64) -> u64 {
+    let v: Vec<u8> = std.hot.box_take(h)
+    let n = v.len()
+    std.hot.box_put(h, move v)
+    n
+}
+@export("lab_take") pub fn web_take(h: u64, mut out: [u8]) {
+    let v: Vec<u8> = std.hot.box_take(h)
+    let _ = std.slice.copy_from(mut out, v)
+}
+
+pub fn main() -> u8 { provide { std.sys.Host } {
+    let a = std.os.args()
+    if a.len() < 1 {
+        std.sys.Stdio.eprintln("wasm_lab FILE [used]")
+        return 2
+    }
+    let b = std.sys.Fs.read(a[0]) catch { std.sys.IoError { .. } => {
+        std.sys.Stdio.eprintln("cannot read ${a[0]}")
+        return 1
+    } }
+    std.sys.Stdio.write_out(run(b, a.len() > 1)) catch { std.sys.IoError { .. } => return 1 }
+    0
+} }

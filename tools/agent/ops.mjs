@@ -11,6 +11,7 @@ import { load, save, shrink, compare, sheet, suspicious } from './png.mjs'
 import { playtest } from './playtest.mjs'
 import { MAKE } from './make.mjs'
 import { LIBRARY } from './library.mjs'
+import { GRAFT } from './graft.mjs'
 import { preflight } from './preflight.mjs'
 import { guide } from './guide.mjs'
 import { digest, report, trace, regressions, saveBaseline } from './profile.mjs'
@@ -168,13 +169,13 @@ export const OPS = {
   },
   playtest: {
     about: 'Plays the game by itself, thousands of ticks per second, towards its declared goals, and reports crashes, falls, stuck players, soft locks, dead controls, unreachable goals, silent sounds, slow frames, GPU errors, broken numbers and non-determinism, each with time, picture and a replayable input file. With web it then repeats every control and the best run in the browser build and compares the states.',
-    args: { game: GAME, strategy: { type: 'string', choices: ['all', 'seek', 'climb', 'monkey', 'scripted'], about: 'all (default); seek walks to markers, climb searches at random for shorter distances, monkey presses anything, scripted only plays the input' }, play: PLAY, script: SCRIPT, seconds: { type: 'number', about: 'game time to try each goal for, default 60' }, spike: { type: 'number', about: 'a frame slower than this many ms is a spike, default 25' }, web: { type: 'boolean', about: 'also check the browser build: real key presses, the pad, the best run, page and GPU errors' }, draw: { type: 'boolean', about: 'no: draw nothing, for a machine without a graphics chip; default yes' }, env: ENV },
+    args: { game: GAME, strategy: { type: 'string', choices: ['all', 'seek', 'climb', 'monkey', 'scripted'], about: 'all (default); seek walks to markers, climb searches at random for shorter distances, monkey presses anything, scripted only plays the input' }, play: PLAY, script: SCRIPT, seconds: { type: 'number', about: 'game time to try each goal for, default 60' }, spike: { type: 'number', about: 'a frame slower than this many ms is a spike, default 25' }, web: { type: 'boolean', about: 'also check the browser build: real key presses, the pad, the best run, page and GPU errors' }, draw: { type: 'boolean', about: 'no: draw nothing, for a machine without a graphics chip; default yes' }, paths: { type: 'boolean', about: 'also write where the player went in every run, as text' }, env: ENV },
     run: async (ctx, a) => {
       game(a.game); if (!hasAgent(a.game)) throw new Refusal(`${a.game} cannot be playtested: it has no engine/agent`, 'add it, with player, control, goal and marker: docs/AGENTS_GUIDE.md, "Make it observable"'); if (a.strategy === 'scripted' && a.play === undefined && a.script === undefined) throw new Refusal('the scripted strategy needs play or script'); const env = settings(a.game, a.env); if (a.play !== undefined && a.script !== undefined) throw new Refusal('give play or script, not both')
-      const { exe } = await target(ctx, a.game, false), { web } = a.web ? await target(ctx, a.game, true) : {}, r = await playtest(ctx, a.game, { exe, web, draw: a.draw, env, strategy: a.strategy, seconds: range(a.seconds ?? 60, 5, 600, 'seconds'), spike: a.spike, script: a.script !== undefined ? readText(a.script) : a.play }); return { ok: r.ok, text: r.text, images: r.images.slice(0, 6) }
+      const { exe } = await target(ctx, a.game, false), { web } = a.web ? await target(ctx, a.game, true) : {}, r = await playtest(ctx, a.game, { exe, web, draw: a.draw, paths: a.paths, env, strategy: a.strategy, seconds: range(a.seconds ?? 60, 5, 600, 'seconds'), spike: a.spike, script: a.script !== undefined ? readText(a.script) : a.play }); return { ok: r.ok, text: r.text, images: r.images.slice(0, 6) }
     }
   },
-  ...MAKE, ...LIBRARY,
+  ...MAKE, ...LIBRARY, ...GRAFT,
   ...preflight({ session, target, complaints, shotFile }),
   guide
 }

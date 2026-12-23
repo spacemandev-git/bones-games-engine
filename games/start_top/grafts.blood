@@ -1,0 +1,99 @@
+namespace start_top
+
+// What the game does for grafts, which are its mods. games/start_top_api says what they may ask; here is the answer to each.
+
+const MOST_CREATURES: u64 = 40
+const MOST_THINGS: u64 = 120
+struct Thing { who: u32, t: garden.Thing }
+
+/// Tells the grafts what happened.
+fn Game.tell(mut g: Game, e: garden.Event) { g.grafts.post(e) }
+/// Lets them act. Once a tick, when everything has happened.
+fn Game.listen(mut g: Game) {
+    while g.grafts.next<garden.World.Ask>() is .Some(ask) {
+        let a = g.answer(ask)
+        g.grafts.reply(a)
+    }
+}
+fn Game.answer(mut g: Game, ask: garden.World.Ask) -> nerve.Answer {
+    match ask {
+        .Kind { name, look, to } => {
+            if !(look.size > 0.1 && look.size < 5.0) || !(look.speed >= 0.0 && look.speed < 20.0) || look.hearts == 0 { return to.refuse("gave the kind `$name` a size outside 0.1 to 5, a speed outside 0 to 20 or no heart") }
+            g.kinds.insert(name.clone(), look.clone())
+            to.done()
+        }
+        .Spawn { kind, at, to } => {
+            let .Some(look) = g.kinds.get_cloned(kind) else { return to.refuse("spawns a `$kind`, and no kind has that name") }
+            if g.jellies.len() >= MOST_CREATURES || !inside(at) { return to.give(0) }
+            to.give(g.hatch(kind, look, at))
+        }
+        .Remove { who, to } => {
+            for j in g.jellies { if j.who == who { j.c.leave(mut g.level) } }
+            g.jellies = [j.clone() for j in g.jellies if j.who != who]
+            g.things = [t.clone() for t in g.things if t.who != who]
+            to.done()
+        }
+        .Near { at, reach, to } => to.give([garden.Creature { who: j.who, kind: j.kind.clone(), at: j.c.body.pos, hearts: j.hp } for j in g.jellies if j.c.body.pos.distance(at) < reach])
+        .Player { to } => to.give(garden.Player { at: g.hero.body.pos, hearts: g.hearts })
+        .Heal { hearts, to } => {
+            g.hearts = std.num.min(g.hearts + std.num.min(hearts, HEARTS), HEARTS)
+            to.done()
+        }
+        .Strike { who, hearts, to } => {
+            for i in 0..g.jellies.len() { if g.jellies[i].who == who { g.wound(i, hearts) } }
+            g.bury()
+            to.done()
+        }
+        .Shove { who, speed, to } => {
+            for j in mut g.jellies { if j.who == who { j.c.shove(calm(speed), 0.25) } }
+            to.done()
+        }
+        .Put { thing, to } => {
+            if g.things.len() >= MOST_THINGS || !inside(thing.at) { return to.give(0) }
+            g.count += 1
+            g.things.push(Thing { who: g.count, t: thing.clone() })
+            to.give(g.count)
+        }
+        .Place { name, to } => to.give(g.level.find(name))
+        .Burst { name, at, tint, to } => {
+            if inside(at) { let _ = g.k.burst_as(name, vfx.Place { pos: at, tint: calm(tint) }) }
+            to.done()
+        }
+        .Sound { name, at, to } => {
+            if inside(at) { g.k.hear_at(name, at) }
+            to.done()
+        }
+        .Say { text, to } => {
+            g.said = text.clone()
+            g.said_until = g.k.ticks + 180
+            to.done()
+        }
+        .Banner { text, to } => {
+            g.banner = text.clone()
+            to.done()
+        }
+        .Waves { on, to } => {
+            g.waves = on
+            to.done()
+        }
+        .Finish { title, stars, to } => {
+            g.finished = .Some((title.clone(), std.num.min(stars, 3)))
+            to.done()
+        }
+    }
+}
+/// Numbers from a graft may be anything, also not a number.
+fn inside(p: math.Vec3) -> bool { p.x.abs() < 24.0 && p.y.abs() < 20.0 && p.z.abs() < 24.0 }
+
+/// No longer than 20.
+fn calm(v: math.Vec3) -> math.Vec3 {
+    let n = v.length()
+    if !n.is_finite() { math.Vec3.ZERO } else if n > 20.0 { v.scale(20.0 / n) } else { v }
+}
+
+/// The page of the title menu where players switch their grafts.
+fn Game.mods(mut g: Game) needs { rhi.Plat } {
+    if g.k.switched() is .Some((name, on)) { g.shelf.turn(name, on) }
+    if g.k.playing() { return }
+    g.k.page = kit.Page { title: "Mods", hint: "To add one, drop its .graft file on the game.", rows: [kit.Switch { name: i.parcel.about.name.clone(), label: i.title(), note: i.note(), on: i.on, bad: !i.why.is_empty() } for i in g.shelf.items] }
+}

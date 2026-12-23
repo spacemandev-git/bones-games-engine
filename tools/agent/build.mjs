@@ -74,24 +74,26 @@ function home(ctx, g, exe) {
   return app
 }
 /// Two builds in one store of the compiler can cancel each other, so sessions take turns.
-const alone = f => lock('compiler', f)
+const alone = (f, signal) => lock('compiler', f, { signal })
 /// Builds into the session's own folder and returns the program, or the folder of the web build. Does nothing when no
-/// source has changed since, so an unchanged game starts at once even when every compiler slot is taken.
-export function build(ctx, g, web) {
-  game(g)
-  return lock(`${ctx.session.name}-${g}-${web ? 'web' : 'native'}`, async () => {
+/// source has changed since, so an unchanged game starts at once even when every compiler slot is taken. Tells `ctx.progress`
+/// that it builds, and every 10 s that it still does: on a busy machine it may wait minutes for other builds.
+export async function build(ctx, g, web) {
+  game(g); const t0 = Date.now(); let begun = false
+  const tell = () => { if (!ctx.signal?.aborted) ctx.progress?.(`building ${g}${web ? ' for the browser' : ''}${Date.now() - t0 < 1000 ? '' : `: ${Math.round((Date.now() - t0) / 1000)} s${begun ? '' : ', waiting for another build to end'}`}`) }, timer = setInterval(tell, 10000)
+  try { return await lock(`${ctx.session.name}-${g}-${web ? 'web' : 'native'}`, async () => {
     const mark = ctx.session.path('stamps', `${g}-${web ? 'web' : 'native'}`), now = stamp(g), exe = ctx.session.path('bin', g), dir = ctx.session.path('web', g, 'game.wasm').slice(0, -10)
     if (existsSync(mark) && readFileSync(mark, 'utf8') === now && existsSync(web ? join(dir, 'game.wasm') : exe)) return web ? dir : home(ctx, g, exe)
-    rmSync(mark, { force: true })
+    rmSync(mark, { force: true }); tell()
     if (!web) {
-      const r = await alone(() => exec(BLOOD, ['build', `${g}.main`, '-o', exe], ctx))
+      const r = await alone(() => { begun = true; return exec(BLOOD, ['build', `${g}.main`, '-o', exe], ctx) }, ctx.signal)
       if (r.code) throw new Refusal(`${g} does not build\n${refusals(r.all).slice(0, 8).join('\n')}`)
       writeFileSync(mark, now); return home(ctx, g, exe)
     }
-    const r = await alone(() => exec(join(ROOT, 'tools/build-web.sh'), [g, dir], ctx))
+    const r = await alone(() => { begun = true; return exec(join(ROOT, 'tools/build-web.sh'), [g, dir], ctx) }, ctx.signal)
     if (r.code) throw new Refusal(`${g} does not build for the web\n${refusals(r.all).slice(0, 8).join('\n')}`)
     writeFileSync(mark, now); return dir
-  })
+  }, { signal: ctx.signal }) } finally { clearInterval(timer) }
 }
 
 /// The complete small games to begin from: every folder games/start_KIND, with the line its package.blood begins with.
@@ -110,6 +112,7 @@ export function create(name, kind) {
   const to = join(ROOT, 'games', name)
   if (kind !== undefined) {
     const old = 'start_' + kindOf(kind), word = new RegExp(`\\b${old}\\b`, 'g'); cpSync(join(ROOT, 'games', old), to, { recursive: true })
+    rmSync(join(to, 'assets/grafts'), { recursive: true, force: true }) // made for that game, not for this one
     for (const f of readdirSync(to, { recursive: true }).map(f => join(to, f)).filter(f => /\.(blood|scene|film|txt|md)$/.test(f))) {
       const a = readFileSync(f, 'utf8'), b = a.replace(word, name); if (a !== b) writeFileSync(f, b); if (basename(f).includes(old)) renameSync(f, join(dirname(f), basename(f).replace(old, name)))
     }

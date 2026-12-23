@@ -1,0 +1,753 @@
+/// Checks the body of each function as the specification says and, in the same pass, turns it into inner instructions that name places in a frame instead of a stack.
+///
+/// A frame holds the local variables, then one place for every value the original keeps on its stack. Reading a variable or a constant makes no instruction:
+/// the value on the stack only remembers where it is (`How`), and is put into its own place when a jump, a block or a call needs it there.
+namespace wasm
+
+/// Where a value of the checked stack lies: in its own place, still in a variable, or known.
+@derive(Copy, Eq) enum How { Here, Local, Known }
+/// A value on the checked stack. `kind` is `.None` below an unreachable place, where any type fits.
+@derive(Copy) struct Val { kind: Option<Kind>, how: How = .Here, x: u64 = 0 }
+@derive(Copy, Eq) enum Form { Body, Block, Loop, If, Else }
+@derive(Copy) struct Block {
+    form: Form
+    sig: Sig
+    /// Values below the block.
+    height: u64
+    /// Nothing runs here because nothing runs around it.
+    skip: bool
+    /// Nothing runs any more after a jump: values of any type may be taken.
+    over: bool = false
+    /// The last forward jump to the end, plus one; each keeps the one before in its target.
+    jumps: u32 = 0
+    /// For a loop its first instruction, for an `if` the jump to its other half.
+    at: u32 = 0
+    due: u32 = 0
+}
+/// What is known while one function is made.
+struct Maker {
+    func: u32
+    locals: Vec<Kind>
+    /// How many values on the stack still lie in each variable.
+    uses: Vec<u32>
+    vals: Vec<Val>
+    blocks: Vec<Block>
+    /// Values below this are all in their own places.
+    firm: u64
+    high: u64
+    /// Original instructions since the budget was last paid.
+    due: u32
+    /// Instructions before this one may be jumped over, so later ones must not be merged into them.
+    fence: u64
+    /// The last instruction plus one while its result may still be sent elsewhere, and the opcode it came from.
+    fresh: u64
+    fresh_op: u8
+    live: bool
+    at: u32
+    /// Values looked at in blocks and calls so far. Real code stays far below `patience`; a file made to waste time does not.
+    work: u64
+    patience: u64
+    /// Most inner instructions.
+    most: u64
+}
+/// The budget is paid at jumps, calls and at least this often. Costs must fit 16 bits with a sign.
+const PAY: u32 = 16000
+
+fn make_code(mut r: Reader, mut m: Code, n: u64, has_table: bool, has_memory: bool, datas: Option<u64>) fails { Fault } {
+    let k = Maker { func: 0, locals: [], uses: [], vals: [], blocks: [], firm: 0, high: 0, due: 0, fence: 0, fresh: 0, fresh_op: 0, live: true, at: 0, work: 0, patience: r.b.len() * 8 + 1000000, most: r.b.len() / 2 + 10000 }
+    m.code.reserve(r.left() / 4)
+    m.notes.reserve(r.left() / 4)
+    let (first, end, all) = (m.imports.len(), r.end, 0u64)
+    for i in 0..n {
+        k.func = (first + i).to_u32()
+        let size = r.u32()?.to_u64()
+        if size > end - r.at { fail k.bad(m, r, "a function is longer than the file") }
+        r.end = r.at + size
+        let head = m.heads[first + i]
+        let sig = m.types[head.sig]
+        k.locals.clear()
+        for j in 0..sig.pn { k.locals.push(m.pool[sig.p + j]) }
+        for _j in 0..r.count(2, "groups of variables")? {
+            let many = r.u32()?.to_u64()
+            let kind = r.kind()?
+            if k.locals.len() + many > MOST_LOCALS { fail k.bad(m, r, "has more than $MOST_LOCALS variables") }
+            for _l in 0..many { k.locals.push(kind) }
+        }
+        all += k.locals.len()
+        if all > 4000000 { fail k.bad(m, r, "all functions together have too many variables") }
+        k.uses.clear()
+        fit(mut k.uses, k.locals.len(), 0)
+        k.vals.clear()
+        k.blocks.clear()
+        k.blocks.push(Block { form: .Body, sig, height: 0, skip: false })
+        k.firm = 0
+        k.high = std.num.max(sig.rn, 1)
+        k.due = 0
+        k.fresh = 0
+        k.fence = m.code.len()
+        k.live = true
+        let entry = m.code.len().to_u32()
+        while k.blocks.len() > 0 {
+            k.step(mut m, mut r, has_table, has_memory, datas)?
+            if k.work > k.patience { fail k.bad(m, r, "hands too many values to its blocks and calls") }
+            if m.code.len() > k.most { fail k.too_long(m, r) }
+        }
+        if r.at != r.end { fail k.bad(m, r, "has bytes after its end") }
+        let clear = (k.locals.len() - sig.pn).to_u32()
+        m.heads[first + i] = Head { entry, clear: clear.to_u16(), cost: clear / 16, places: (k.locals.len() + k.high).to_u32(), ..head }
+        r.end = end
+    }
+}
+fn Maker.bad(k: Maker, m: Code, r: Reader, text: str) -> Fault { Fault { text: text.clone(), place: m.name(k.func), at: r.at.to_u32() } }
+
+fn Maker.too_long(k: Maker, m: Code, r: Reader) -> Fault { k.bad(m, r, "becomes more than ${k.most} inner instructions, too many for a file of ${r.b.len()} bytes") }
+
+fn Maker.emit(mut k: Maker, mut m: Code, i: Ins) {
+    m.code.push(i)
+    m.notes.push(Note { at: k.at, due: k.due })
+    k.fresh = 0
+}
+/// The place of the value at `i` of the stack.
+fn Maker.place(k: Maker, i: u64) -> u16 { (k.locals.len() + i).to_u16() }
+fn Maker.push(mut k: Maker, m: Code, r: Reader, v: Val) fails { Fault } {
+    if v.how == .Local { k.uses[v.x] += 1 }
+    k.vals.push(v)
+    if k.vals.len() > k.high {
+        k.high = k.vals.len()
+        if k.high + k.locals.len() > 65000 { fail k.bad(m, r, "keeps too many values at once") }
+    }
+}
+fn Maker.pop_any(mut k: Maker, m: Code, r: Reader) -> Val fails { Fault } {
+    let b = k.blocks[k.blocks.len() - 1]
+    if k.vals.len() == b.height {
+        if b.over { return Val { kind: .None } }
+        fail k.bad(m, r, "takes a value that is not there")
+    }
+    let i = k.vals.len() - 1
+    let v = k.vals[i]
+    k.drop_to(i)
+    v
+}
+fn Maker.pop(mut k: Maker, m: Code, r: Reader, want: Kind) -> Val fails { Fault } {
+    let v = k.pop_any(m, r)?
+    if v.kind is .Some(got) && got != want { fail k.bad(m, r, "takes ${word(want)}, but finds ${word(got)}") }
+    v
+}
+fn word(k: Kind) -> str { match k { .I32 => "i32", .I64 => "i64", .F32 => "f32", .F64 => "f64" } }
+fn Maker.drop_to(mut k: Maker, height: u64) {
+    while k.vals.len() > height {
+        let v = k.vals[k.vals.len() - 1]
+        if v.how == .Local { k.uses[v.x] -= 1 }
+        k.vals.truncate(k.vals.len() - 1)
+    }
+    k.firm = std.num.min(k.firm, height)
+}
+/// Pops the values `from..from + n` of the pool.
+fn Maker.pop_all(mut k: Maker, m: Code, r: Reader, from: u64, n: u64) fails { Fault } { for i in 0..n { let _ = k.pop(m, r, m.pool[from + n - 1 - i])? } }
+fn Maker.push_all(mut k: Maker, m: Code, r: Reader, from: u64, n: u64) fails { Fault } {
+    k.work += n
+    for i in 0..n { k.push(m, r, Val { kind: .Some(m.pool[from + i]) })? }
+}
+
+/// Handing `n` values on takes time: a jump and a call cost one more for every 4 of them.
+fn Maker.pay_for(mut k: Maker, n: u64) { if k.live { k.due += (n / 4).to_u32() } }
+
+/// Puts the values from `from` on into their own places.
+fn Maker.settle(mut k: Maker, mut m: Code, from: u64) {
+    if !k.live { return }
+    for i in from..k.vals.len() {
+        let v = k.vals[i]
+        if v.how == .Here { continue }
+        if v.how == .Local { k.uses[v.x] -= 1 }
+        let _ = k.lay(mut m, v, i)
+        k.vals[i].how = .Here
+    }
+}
+fn Maker.settle_all(mut k: Maker, mut m: Code) {
+    k.settle(mut m, k.firm)
+    if k.live { k.firm = k.vals.len() }
+}
+/// Puts `v` into the place of stack position `i`, unless it is there.
+fn Maker.lay(mut k: Maker, mut m: Code, v: Val, i: u64) -> u16 {
+    let a = k.place(i)
+    match v.how { .Here => {}, .Local => k.emit(mut m, Ins { op: .Copy, a, b: v.x.to_u16() }), .Known => k.emit(mut m, Ins { op: .Const, a, x: v.x }) }
+    a
+}
+/// A place where `v`, taken from stack position `i`, can be read.
+fn Maker.read(mut k: Maker, mut m: Code, v: Val, i: u64) -> u16 { if !k.live { 0 } else if v.how == .Local { v.x.to_u16() } else { k.lay(mut m, v, i) } }
+/// Emits an instruction whose result becomes the new top of the stack. `code` is the opcode it came from, for merging.
+fn Maker.give(mut k: Maker, mut m: Code, r: Reader, kind: Kind, code: u8, i: Ins) fails { Fault } {
+    if k.live {
+        k.emit(mut m, Ins { a: k.place(k.vals.len()), ..i })
+        k.fresh = m.code.len()
+        k.fresh_op = code
+    }
+    k.push(m, r, Val { kind: .Some(kind) })?
+}
+/// The last instruction, when it made `v` of stack position `i` and nothing else can have seen that yet.
+fn Maker.maker_of(k: Maker, m: Code, v: Val, i: u64) -> Option<u64> { if k.live && v.how == .Here && k.fresh > k.fence && k.fresh == m.code.len() && m.code[k.fresh - 1].a == k.place(i) { .Some(k.fresh - 1) } else { .None } }
+fn Maker.unmake(mut k: Maker, mut m: Code) {
+    m.code.truncate(m.code.len() - 1)
+    m.notes.truncate(m.notes.len() - 1)
+    k.fresh = 0
+}
+/// Nothing after this runs, up to the end of the block.
+fn Maker.end_here(mut k: Maker) {
+    let i = k.blocks.len() - 1
+    k.drop_to(k.blocks[i].height)
+    k.blocks[i].over = true
+    k.live = false
+    k.due = 0
+}
+
+/// A jump that is taken when `v` (from stack position `i`) is not 0, or is 0 if `want` is false. Its target is still open.
+fn Maker.when(mut k: Maker, mut m: Code, v: Val, i: u64, want: bool) -> Ins {
+    if !k.live { return Ins { op: .Stop } }
+    if k.maker_of(m, v, i) is .Some(at) {
+        let l = m.code[at]
+        let c = k.fresh_op
+        if c == 0x45 {
+            k.unmake(mut m)
+            return Ins { op: if want { .Unless } else { .If }, a: l.b }
+        }
+        if c == 0x50 {
+            k.unmake(mut m)
+            return Ins { op: if want { .IfI64EqK } else { .IfI64NeK }, a: l.b }
+        }
+        if compares(c) is .Some(first) {
+            let to = (first - 0x45 + (if want { c - first } else { OPPOSITE[c - first] })).to_u64()
+            if l.op == PLAIN[c - 0x45] {
+                k.unmake(mut m)
+                return Ins { op: JUMP[to], a: l.b, b: l.c }
+            }
+            // The constant shares its 64 bits with the target.
+            if first == 0x46 || (l.x.to_u32().to_i32().to_i64().to_u64() == l.x) {
+                k.unmake(mut m)
+                return Ins { op: JUMP_K[to], a: l.b, x: l.x << 32 }
+            }
+        }
+    }
+    Ins { op: if want { .If } else { .Unless }, a: k.read(mut m, v, i) }
+}
+/// The first opcode of the ten comparisons of whole numbers `c` is one of.
+fn compares(c: u8) -> Option<u8> { if c >= 0x46 && c <= 0x4f { .Some(0x46) } else if c >= 0x51 && c <= 0x5a { .Some(0x51) } else { .None } }
+
+/// Sends a jump to block `to`, and lets it pay what is due.
+fn Maker.send(mut k: Maker, mut m: Code, to: u64, i: Ins) {
+    let b = k.blocks[to]
+    let high = i.x & 0xffffffff00000000
+    if b.form == .Loop { k.emit(mut m, Ins { c: k.due.to_u16(), x: high | b.at.to_u64(), ..i }) } else {
+        k.emit(mut m, Ins { c: k.due.to_u16(), x: high | b.jumps.to_u64(), ..i })
+        k.blocks[to].jumps = m.code.len().to_u32()
+    }
+}
+/// Points the jump at `at` to the next instruction, where `due` is still to be paid.
+fn Maker.land(mut k: Maker, mut m: Code, at: u64) -> u32 {
+    let i = m.code[at]
+    m.code[at] = Ins { c: (i.c.to_i64() - k.due.to_i64()).to_u16(), x: (i.x & 0xffffffff00000000) | m.code.len(), ..i }
+    k.fence = m.code.len()
+    (i.x & 0xffffffff).to_u32()
+}
+/// How many values a jump to block `to` carries, and their kinds in the pool.
+fn Maker.carries(k: Maker, to: u64) -> (u64, u64) {
+    let b = k.blocks[to]
+    if b.form == .Loop { (b.sig.p, b.sig.pn) } else { (b.sig.r, b.sig.rn) }
+}
+fn Maker.target(k: Maker, m: Code, r: Reader, depth: u32) -> u64 fails { Fault } {
+    if depth >= k.blocks.len() { fail k.bad(m, r, "jumps out of $depth blocks, of ${k.blocks.len()}") }
+    k.blocks.len() - 1 - depth.to_u64()
+}
+/// Whether the top `n` values, once settled, already lie where block `to` wants them.
+fn Maker.lies_well(k: Maker, to: u64, n: u64) -> bool { n == 0 || k.vals.len() == k.blocks[to].height + n }
+/// Moves the top `n` values to where block `to` wants them, and jumps.
+fn Maker.carry(mut k: Maker, mut m: Code, to: u64, n: u64) {
+    if !k.lies_well(to, n) { k.emit(mut m, Ins { op: .Move, a: k.place(k.blocks[to].height), b: k.place(k.vals.len() - n), c: n.to_u16() }) }
+    k.send(mut m, to, Ins { op: .Jump })
+}
+fn Maker.give_back(mut k: Maker, mut m: Code) {
+    if !k.live { return }
+    let (c, n) = (k.due.to_u16(), k.blocks[0].sig.rn)
+    if n == 1 {
+        let i = k.vals.len() - 1
+        let a = k.read(mut m, k.vals[i], i)
+        k.emit(mut m, Ins { op: .Return1, a, c })
+        return
+    }
+    k.settle(mut m, k.vals.len() - n)
+    k.emit(mut m, Ins { op: .Return, a: k.place(k.vals.len() - n), b: n.to_u16(), c })
+}
+/// Takes what a jump to block `to` carries and puts it back, to check it.
+fn Maker.check_carried(mut k: Maker, m: Code, r: Reader, to: u64) -> u64 fails { Fault } {
+    let (from, n) = k.carries(to)
+    k.work += n
+    // Values that are there keep how they lie; what an unreachable place lacks is made up.
+    let there = k.vals.len() - k.blocks[k.blocks.len() - 1].height
+    for i in 0..n {
+        let want = m.pool[from + n - 1 - i]
+        if i >= there {
+            if !k.blocks[k.blocks.len() - 1].over { fail k.bad(m, r, "takes a value that is not there") }
+            continue
+        }
+        if k.vals[k.vals.len() - 1 - i].kind is .Some(got) && got != want { fail k.bad(m, r, "takes ${word(want)}, but finds ${word(got)}") }
+    }
+    n
+}
+
+fn Reader.block_type(mut r: Reader, m: Code) -> Sig fails { Fault } {
+    if r.at >= r.end { fail r.bad("the file ends too early") }
+    let b = r.b[r.at]
+    if b == 0x40 {
+        r.at += 1
+        return Sig { p: 0, pn: 0, r: 0, rn: 0 }
+    }
+    if b >= 0x40 && b < 0x80 {
+        let kind = r.kind()?
+        return Sig { p: 0, pn: 0, r: match kind { .I32 => 0, .I64 => 1, .F32 => 2, .F64 => 3 }, rn: 1 }
+    }
+    let t = r.sint(33)?
+    if t >= m.types.len() { fail r.bad("a block has an unknown type") }
+    m.types[t]
+}
+
+/// One instruction of the original.
+fn Maker.step(mut k: Maker, mut m: Code, mut r: Reader, has_table: bool, has_memory: bool, datas: Option<u64>) fails { Fault } {
+    k.at = r.at.to_u32()
+    let op = r.byte()?
+    let plain = !(op >= 0x02 && op <= 0x03 || op == 0x05 || op == 0x0b)
+    if plain && k.live {
+        if k.due >= PAY {
+            k.emit(mut m, Ins { op: .Charge, x: k.due.to_u64() })
+            k.due = 0
+        }
+        k.due += 1
+    }
+    if op >= 0x45 && op <= 0xc4 { return k.number(mut m, r, op)? }
+    match op {
+        0x00 => {
+            if k.live { k.emit(mut m, Ins { op: .Stop }) }
+            k.end_here()
+        }
+        0x01 => {}
+        0x02 | 0x03 | 0x04 => {
+            let sig = r.block_type(m)?
+            let cond: Val = if op == 0x04 { k.pop(m, r, .I32)? } else { Val { kind: .None } }
+            let i = k.vals.len()
+            k.pop_params(m, r, sig)?
+            let b = Block { form: match op { 0x02 => .Block, 0x03 => .Loop, _ => .If }, sig, height: 0, skip: !k.live }
+            if op == 0x04 {
+                k.settle_all(mut m)
+                let jump = k.when(mut m, cond, i, false)
+                if k.live {
+                    k.emit(mut m, Ins { c: k.due.to_u16(), ..jump })
+                    b.at = m.code.len().to_u32() - 1
+                    b.due = k.due
+                    k.fence = m.code.len()
+                }
+            } else { k.settle_all(mut m) }
+            if op == 0x03 && k.live {
+                if k.due > 0 {
+                    k.emit(mut m, Ins { op: .Charge, x: k.due.to_u64() })
+                    k.due = 0
+                }
+                b.at = m.code.len().to_u32()
+                k.fence = m.code.len()
+            }
+            // An unreachable place may lack the parameters; then they are made up.
+            let have = k.vals.len() - k.blocks[k.blocks.len() - 1].height
+            if have >= sig.pn { b.height = k.vals.len() - sig.pn } else {
+                k.drop_to(k.blocks[k.blocks.len() - 1].height)
+                b.height = k.vals.len()
+                k.push_all(m, r, sig.p, sig.pn)?
+            }
+            for j in 0..sig.pn { k.vals[b.height + j].kind = .Some(m.pool[sig.p + j]) }
+            if k.blocks.len() > MOST_BLOCKS { fail k.bad(m, r, "has more than $MOST_BLOCKS blocks inside each other") }
+            k.blocks.push(b)
+        }
+        0x05 => {
+            let i = k.blocks.len() - 1
+            let b = k.blocks[i]
+            if b.form != .If { fail k.bad(m, r, "has an else without an if") }
+            k.check_end(m, r)?
+            if k.live {
+                k.settle_all(mut m)
+                k.send(mut m, i, Ins { op: .Jump })
+            }
+            k.drop_to(b.height)
+            k.push_all(m, r, b.sig.p, b.sig.pn)?
+            k.live = !b.skip
+            if k.live {
+                k.due = b.due
+                let _ = k.land(mut m, b.at.to_u64())
+            }
+            k.fresh = 0
+            k.blocks[i] = Block { form: .Else, over: false, jumps: k.blocks[i].jumps, ..b }
+        }
+        0x0b => k.end(mut m, r)?
+        0x0c => {
+            let depth = r.u32()?
+            let to = k.target(m, r, depth)?
+            let n = k.check_carried(m, r, to)?
+            k.pay_for(n)
+            if k.live {
+                if to == 0 { k.give_back(mut m) } else {
+                    k.settle(mut m, k.vals.len() - n)
+                    k.carry(mut m, to, n)
+                }
+            }
+            k.end_here()
+        }
+        0x0d => {
+            let depth = r.u32()?
+            let to = k.target(m, r, depth)?
+            let cond = k.pop(m, r, .I32)?
+            let i = k.vals.len()
+            let n = k.check_carried(m, r, to)?
+            k.pay_for(n)
+            if k.live {
+                if n > 0 { k.settle(mut m, i - n) }
+                if k.lies_well(to, n) {
+                    let jump = k.when(mut m, cond, i, true)
+                    k.send(mut m, to, jump)
+                } else {
+                    let jump = k.when(mut m, cond, i, false)
+                    k.emit(mut m, Ins { c: k.due.to_u16(), ..jump })
+                    let over = m.code.len() - 1
+                    k.carry(mut m, to, n)
+                    let _ = k.land(mut m, over)
+                }
+                k.fence = m.code.len()
+            } else { k.retype(m, r, to, n)? }
+        }
+        0x0e => {
+            let n = r.count(1, "ways to go")?
+            let from = r.at
+            let i = k.vals.len()
+            let v = k.pop(m, r, .I32)?
+            i = k.vals.len()
+            let to = 0u64
+            let carried: u64 = 0
+            for j in 0..n + 1 {
+                let depth = r.u32()?
+                to = k.target(m, r, depth)?
+                let c = k.check_carried(m, r, to)?
+                if j > 0 && c != carried { fail k.bad(m, r, "goes to places that take different values") }
+                carried = c
+            }
+            k.pay_for(carried)
+            if k.live {
+                if m.code.len() + n > k.most { fail k.too_long(m, r) }
+                if carried > 0 { k.settle(mut m, i - carried) }
+                let a = k.read(mut m, v, i)
+                k.emit(mut m, Ins { op: .Switch, a, c: k.due.to_u16(), x: n })
+                k.due = 0
+                let after = r.at
+                r.at = from
+                let first = m.code.len()
+                // One jump for each way, side by side; those that must move values first go on after the last.
+                for _j in 0..n + 1 {
+                    let depth = r.u32()?
+                    to = k.target(m, r, depth)?
+                    if k.lies_well(to, carried) { k.send(mut m, to, Ins { op: .Jump }) } else { k.emit(mut m, Ins { op: .Jump, x: to | (1u64 << 63) }) }
+                }
+                for j in first..first + n + 1 {
+                    let x = m.code[j].x
+                    if x >> 63 == 0 { continue }
+                    if m.code.len() > k.most { fail k.too_long(m, r) }
+                    m.code[j].x = m.code.len()
+                    k.carry(mut m, x & 0xffffffff, carried)
+                }
+                r.at = after
+            }
+            k.end_here()
+        }
+        0x0f => {
+            let _ = k.check_carried(m, r, 0)?
+            k.give_back(mut m)
+            k.end_here()
+        }
+        0x10 => {
+            let f = r.u32()?
+            if f >= m.heads.len() { fail k.bad(m, r, "calls function $f, of ${m.heads.len()}") }
+            let s = m.types[m.heads[f].sig]
+            k.call(mut m, r, s, Ins { op: if f < m.imports.len() { .Ask } else { .Call }, x: f.to_u64() })?
+        }
+        0x11 => {
+            let t = r.u32()?
+            if t >= m.types.len() { fail k.bad(m, r, "calls a function of unknown type") }
+            if r.u32()? != 0 || !has_table { fail k.bad(m, r, "calls through a table that is not there") }
+            let v = k.pop(m, r, .I32)?
+            let b = k.read(mut m, v, k.vals.len())
+            k.call(mut m, r, m.types[t], Ins { op: .CallIndirect, b, x: m.types[t].same.to_u64() })?
+        }
+        0x1a => { let _ = k.pop_any(m, r)? }
+        0x1b | 0x1c => {
+            let want: Option<Kind> = .None
+            if op == 0x1c {
+                if r.u32()? != 1 { fail k.bad(m, r, "chooses between more than one value") }
+                want = .Some(r.kind()?)
+            }
+            let cond = k.pop(m, r, .I32)?
+            let i = k.vals.len()
+            let no = k.pop_any(m, r)?
+            let yes = k.pop_any(m, r)?
+            for v in [no, yes] { if v.kind is .Some(got) {
+                if want is .Some(w) && w != got { fail k.bad(m, r, "chooses between ${word(w)} and ${word(got)}") }
+                want = .Some(got)
+            } }
+            if k.live {
+                let x = k.read(mut m, cond, i).to_u64()
+                let c = k.read(mut m, no, i - 1)
+                let b = k.read(mut m, yes, i - 2)
+                k.give(mut m, r, want ?? .I32, 0, Ins { op: .Select, b, c, x })?
+            } else { k.push(m, r, Val { kind: want })? }
+        }
+        0x20 | 0x21 | 0x22 => {
+            let i = r.u32()?.to_u64()
+            if i >= k.locals.len() { fail k.bad(m, r, "names variable $i, of ${k.locals.len()}") }
+            let kind = k.locals[i]
+            if op == 0x20 {
+                k.push(m, r, if k.live { Val { kind: .Some(kind), how: .Local, x: i } } else { Val { kind: .Some(kind) } })?
+                return
+            }
+            let v = k.pop(m, r, kind)?
+            if k.live {
+                if k.uses[i] > 0 { k.settle_all(mut m) }
+                if k.maker_of(m, v, k.vals.len()) is .Some(at) { m.code[at].a = i.to_u16() } else {
+                    match v.how {
+                        .Here => k.emit(mut m, Ins { op: .Copy, a: i.to_u16(), b: k.place(k.vals.len()) })
+                        .Local => { if v.x != i { k.emit(mut m, Ins { op: .Copy, a: i.to_u16(), b: v.x.to_u16() }) } }
+                        .Known => k.emit(mut m, Ins { op: .Const, a: i.to_u16(), x: v.x })
+                    }
+                }
+                k.fresh = 0
+            }
+            if op == 0x22 { k.push(m, r, if !k.live { Val { kind: .Some(kind) } } else if v.how == .Known { v } else { Val { kind: .Some(kind), how: .Local, x: i } })? }
+        }
+        0x23 | 0x24 => {
+            let g = r.u32()?
+            if g >= m.globals.len() { fail k.bad(m, r, "names global $g, of ${m.globals.len()}") }
+            let kind = m.globals[g].kind
+            if op == 0x23 { return k.give(mut m, r, kind, 0, Ins { op: .GlobalGet, x: g.to_u64() })? }
+            if !m.globals[g].changes { fail k.bad(m, r, "changes a global that is constant") }
+            let v = k.pop(m, r, kind)?
+            let a = k.read(mut m, v, k.vals.len())
+            if k.live { k.emit(mut m, Ins { op: .GlobalSet, a, x: g.to_u64() }) }
+        }
+        _ if op >= 0x28 && op <= 0x3e => k.memory(mut m, mut r, op, has_memory)?
+        0x3f | 0x40 => {
+            if r.u32()? != 0 || !has_memory { fail k.bad(m, r, "uses a memory that is not there") }
+            if op == 0x3f { return k.give(mut m, r, .I32, 0, Ins { op: .MemorySize })? }
+            let v = k.pop(m, r, .I32)?
+            let b = k.read(mut m, v, k.vals.len())
+            k.give(mut m, r, .I32, 0, Ins { op: .MemoryGrow, b })?
+            k.fresh = 0
+        }
+        0x41 | 0x42 | 0x43 | 0x44 => {
+            let (kind, x): (Kind, u64) = match op { 0x41 => (.I32, r.sint(32)? & 0xffffffff), 0x42 => (.I64, r.sint(64)?), 0x43 => (.F32, r.fixed(4)?), _ => (.F64, r.fixed(8)?) }
+            k.push(m, r, if k.live { Val { kind: .Some(kind), how: .Known, x } } else { Val { kind: .Some(kind) } })?
+        }
+        0xfc => k.extra(mut m, mut r, has_table, has_memory, datas)?
+        0xfd => fail k.bad(m, r, "uses SIMD, which grafts cannot: build with BLOOD_CPU=-mno-simd128")
+        0xfe => fail k.bad(m, r, "uses threads, which this machine does not know")
+        0x12 | 0x13 | 0x14 | 0x15 => fail k.bad(m, r, "uses tail calls or calls by reference, which this machine does not know")
+        0x06 | 0x07 | 0x08 | 0x09 | 0x0a | 0x18 | 0x19 | 0x1f => fail k.bad(m, r, "uses exceptions, which this machine does not know")
+        0x25 | 0x26 | 0xd0 | 0xd1 | 0xd2 | 0xd3 | 0xd4 | 0xd5 | 0xd6 | 0xfb => fail k.bad(m, r, "uses references as values, which this machine does not know")
+        _ => fail k.bad(m, r, "an unknown instruction, number $op")
+    }
+}
+/// Checks that the parameters of a block are there, and leaves them.
+fn Maker.pop_params(mut k: Maker, m: Code, r: Reader, s: Sig) fails { Fault } {
+    k.work += s.pn
+    let b = k.blocks[k.blocks.len() - 1]
+    for i in 0..s.pn {
+        let want = m.pool[s.p + s.pn - 1 - i]
+        if k.vals.len() - b.height <= i {
+            if b.over { return }
+            fail k.bad(m, r, "takes a value that is not there")
+        }
+        if k.vals[k.vals.len() - 1 - i].kind is .Some(got) && got != want { fail k.bad(m, r, "takes ${word(want)}, but finds ${word(got)}") }
+    }
+}
+/// After a conditional jump in an unreachable place, what it carries is there and has its types.
+fn Maker.retype(mut k: Maker, m: Code, r: Reader, to: u64, n: u64) fails { Fault } {
+    let (from, _) = k.carries(to)
+    let there = k.vals.len() - k.blocks[k.blocks.len() - 1].height
+    k.drop_to(k.vals.len() - std.num.min(there, n))
+    k.push_all(m, r, from, n)?
+}
+/// The values at the end of a block are its results and nothing more.
+fn Maker.check_end(mut k: Maker, m: Code, r: Reader) fails { Fault } {
+    let b = k.blocks[k.blocks.len() - 1]
+    let have = k.vals.len() - b.height
+    if have > b.sig.rn || (have < b.sig.rn && !b.over) { fail k.bad(m, r, "a block ends with $have values, not ${b.sig.rn}") }
+    for i in 0..have { if k.vals[k.vals.len() - 1 - i].kind is .Some(got) && got != m.pool[b.sig.r + b.sig.rn - 1 - i] { fail k.bad(m, r, "a block ends with a value of the wrong type") } }
+}
+fn Maker.end(mut k: Maker, mut m: Code, r: Reader) fails { Fault } {
+    let i = k.blocks.len() - 1
+    let b = k.blocks[i]
+    k.check_end(m, r)?
+    k.work += b.sig.rn
+    if b.form == .If {
+        let (p, q) = (b.sig.p, b.sig.r)
+        if b.sig.pn != b.sig.rn || m.pool.view_of()[p..p + b.sig.pn] != m.pool.view_of()[q..q + b.sig.rn] { fail k.bad(m, r, "an if without an else that gives other values than it takes") }
+    }
+    if b.form == .Body && b.jumps == 0 {
+        k.give_back(mut m)
+        k.blocks.truncate(0)
+        return
+    }
+    if k.live { k.settle_all(mut m) } else if b.jumps != 0 { k.due = m.code[b.jumps.to_u64() - 1].c.to_u32() } else if b.form == .If && !b.skip { k.due = b.due }
+    let j = b.jumps
+    while j != 0 { j = k.land(mut m, j.to_u64() - 1) }
+    if b.form == .If && !b.skip { let _ = k.land(mut m, b.at.to_u64()) }
+    k.live = !b.skip
+    k.fresh = 0
+    k.drop_to(b.height)
+    k.push_all(m, r, b.sig.r, b.sig.rn)?
+    if b.form == .Body { k.give_back(mut m) }
+    k.blocks.truncate(i)
+}
+fn Maker.call(mut k: Maker, mut m: Code, r: Reader, s: Sig, i: Ins) fails { Fault } {
+    k.pop_params(m, r, s)?
+    k.pay_for(s.pn + s.rn)
+    if k.live { k.settle(mut m, k.vals.len() - s.pn) }
+    k.pop_all(m, r, s.p, s.pn)?
+    if k.live {
+        k.emit(mut m, Ins { a: k.place(k.vals.len()), c: k.due.to_u16(), ..i })
+        k.due = 0
+    }
+    k.push_all(m, r, s.r, s.rn)?
+}
+/// Opcodes 0x45 to 0xC4: work on numbers.
+fn Maker.number(mut k: Maker, mut m: Code, r: Reader, op: u8) fails { Fault } {
+    let (from, to, two) = shape_of(op)
+    let n = (op - 0x45).to_u64()
+    let y: Val = if two { k.pop(m, r, from)? } else { Val { kind: .None } }
+    let j = k.vals.len()
+    let x = k.pop(m, r, from)?
+    let i = k.vals.len()
+    if !k.live { return k.push(m, r, Val { kind: .Some(to) })? }
+    if !two {
+        if PLAIN[n] == .Copy { return k.push(m, r, Val { kind: .Some(to), ..x })? }
+        // The opposite of a comparison is a comparison.
+        if op == 0x45 && k.maker_of(m, x, i) is .Some(at) && compares(k.fresh_op) is .Some(first) {
+            let c = k.fresh_op
+            let other = first + OPPOSITE[c - first]
+            m.code[at].op = if m.code[at].op == PLAIN[c - 0x45] { PLAIN[other - 0x45] } else { WITH_K[other - 0x45] }
+            k.fresh_op = other
+            return k.push(m, r, Val { kind: .Some(to) })?
+        }
+        let b = k.read(mut m, x, i)
+        return k.give(mut m, r, to, op, Ins { op: PLAIN[n], b })?
+    }
+    let wide = from == .I64
+    // Minus a constant is plus its opposite.
+    if y.how == .Known && (op == 0x6b || op == 0x7d) {
+        let b = k.read(mut m, x, i)
+        let less = 0u64.wrapping_sub(y.x)
+        return k.give(mut m, r, to, op, Ins { op: if wide { .I64AddK } else { .I32AddK }, b, x: if wide { less } else { less & 0xffffffff } })?
+    }
+    if y.how == .Known && WITH_K[n] != .Stop {
+        let b = k.read(mut m, x, i)
+        return k.give(mut m, r, to, op, Ins { op: WITH_K[n], b, x: y.x })?
+    }
+    if x.how == .Known && y.how != .Known {
+        let other: u8 = if compares(op) is .Some(first) { first + MIRROR[op - first] } else if op == 0x6a || op == 0x6c || (op >= 0x71 && op <= 0x73) || op == 0x7c || op == 0x7e || (op >= 0x83 && op <= 0x85) { op } else { 0 }
+        if other != 0 {
+            let b = k.read(mut m, y, j)
+            return k.give(mut m, r, to, other, Ins { op: WITH_K[other - 0x45], b, x: x.x })?
+        }
+    }
+    let c = k.read(mut m, y, j)
+    let b = k.read(mut m, x, i)
+    k.give(mut m, r, to, op, Ins { op: PLAIN[n], b, c })?
+}
+/// What an opcode takes, what it gives, and whether it takes two.
+fn shape_of(op: u8) -> (Kind, Kind, bool) {
+    match op {
+        0x45 | 0xc0 | 0xc1 => (.I32, .I32, false)
+        0x50 | 0xa7 => (.I64, .I32, false)
+        0xa8 | 0xa9 | 0xbc => (.F32, .I32, false)
+        0xaa | 0xab => (.F64, .I32, false)
+        0xac | 0xad => (.I32, .I64, false)
+        0xae | 0xaf => (.F32, .I64, false)
+        0xb0 | 0xb1 | 0xbd => (.F64, .I64, false)
+        0xb2 | 0xb3 | 0xbe => (.I32, .F32, false)
+        0xb4 | 0xb5 => (.I64, .F32, false)
+        0xb6 => (.F64, .F32, false)
+        0xb7 | 0xb8 => (.I32, .F64, false)
+        0xb9 | 0xba | 0xbf => (.I64, .F64, false)
+        0xbb => (.F32, .F64, false)
+        _ if op < 0x50 => (.I32, .I32, true)
+        _ if op <= 0x5a => (.I64, .I32, true)
+        _ if op <= 0x60 => (.F32, .I32, true)
+        _ if op <= 0x66 => (.F64, .I32, true)
+        _ if op <= 0x69 => (.I32, .I32, false)
+        _ if op <= 0x78 => (.I32, .I32, true)
+        _ if op <= 0x7b => (.I64, .I64, false)
+        _ if op <= 0x8a => (.I64, .I64, true)
+        _ if op <= 0x91 => (.F32, .F32, false)
+        _ if op <= 0x98 => (.F32, .F32, true)
+        _ if op <= 0x9f => (.F64, .F64, false)
+        _ if op <= 0xa6 => (.F64, .F64, true)
+        _ => (.I64, .I64, false)
+    }
+}
+/// Loads and stores.
+fn Maker.memory(mut k: Maker, mut m: Code, mut r: Reader, op: u8, has_memory: bool) fails { Fault } {
+    let (kind, how, power): (Kind, Op, u32) = match op {
+        0x28 => (.I32, .Load32, 2), 0x29 => (.I64, .Load64, 3), 0x2a => (.F32, .Load32, 2), 0x2b => (.F64, .Load64, 3)
+        0x2c => (.I32, .Load8S32, 0), 0x2d => (.I32, .Load8, 0), 0x2e => (.I32, .Load16S32, 1), 0x2f => (.I32, .Load16, 1)
+        0x30 => (.I64, .Load8S64, 0), 0x31 => (.I64, .Load8, 0), 0x32 => (.I64, .Load16S64, 1), 0x33 => (.I64, .Load16, 1), 0x34 => (.I64, .Load32S64, 2), 0x35 => (.I64, .Load32, 2)
+        0x36 => (.I32, .Store32, 2), 0x37 => (.I64, .Store64, 3), 0x38 => (.F32, .Store32, 2), 0x39 => (.F64, .Store64, 3)
+        0x3a => (.I32, .Store8, 0), 0x3b => (.I32, .Store16, 1), 0x3c => (.I64, .Store8, 0), 0x3d => (.I64, .Store16, 1), _ => (.I64, .Store32, 2)
+    }
+    if !has_memory { fail k.bad(m, r, "uses a memory that is not there") }
+    let align = r.u32()?
+    if align & 64 != 0 { fail k.bad(m, r, "uses several memories; this machine knows one") }
+    if align > power { fail k.bad(m, r, "says it is aligned to more bytes than it takes") }
+    let x = r.u32()?.to_u64()
+    if op < 0x36 {
+        let v = k.pop(m, r, .I32)?
+        let b = k.read(mut m, v, k.vals.len())
+        return k.give(mut m, r, kind, 0, Ins { op: how, b, x })?
+    }
+    let v = k.pop(m, r, kind)?
+    let i = k.vals.len()
+    let to = k.pop(m, r, .I32)?
+    let b = k.read(mut m, v, i)
+    let a = k.read(mut m, to, k.vals.len())
+    if k.live { k.emit(mut m, Ins { op: how, a, b, x }) }
+}
+/// Opcodes behind 0xFC: conversions that saturate, and work on whole stretches of memory and table.
+fn Maker.extra(mut k: Maker, mut m: Code, mut r: Reader, has_table: bool, has_memory: bool, datas: Option<u64>) fails { Fault } {
+    let n = r.u32()?
+    if n < 8 {
+        let from: Kind = if n & 2 == 0 { .F32 } else { .F64 }
+        let v = k.pop(m, r, from)?
+        let b = k.read(mut m, v, k.vals.len())
+        return k.give(mut m, r, if n < 4 { .I32 } else { .I64 }, 0, Ins { op: SAT[n], b })?
+    }
+    if n > 14 { fail k.bad(m, r, if n < 18 { "uses references as values, which this machine does not know" } else { "an unknown instruction, number 252 $n" }) }
+    let first = if n == 10 || n == 11 { 0u32 } else { r.u32()? }
+    if n >= 8 && n <= 11 {
+        if n == 10 && (r.u32()? != 0 || r.u32()? != 0) || (n == 8 || n == 11) && r.u32()? != 0 || (n != 9 && !has_memory) { fail k.bad(m, r, "uses a memory that is not there") }
+        if n < 10 {
+            let .Some(all) = datas else { fail k.bad(m, r, "uses pieces of data without saying how many there are") }
+            if first >= all { fail k.bad(m, r, "names a piece of data that is not there") }
+        }
+    } else {
+        if n != 13 && (r.u32()? != 0 || !has_table) || (n == 14 && first != 0) { fail k.bad(m, r, "uses a table that is not there") }
+        if n != 14 && first >= m.elems.len() { fail k.bad(m, r, "names a piece of the table that is not there") }
+    }
+    let op: Op = match n { 8 => .MemoryInit, 9 => .DataDrop, 10 => .MemoryCopy, 11 => .MemoryFill, 12 => .TableInit, 13 => .ElemDrop, _ => .TableCopy }
+    if n == 9 || n == 13 {
+        if k.live { k.emit(mut m, Ins { op, x: first.to_u64() }) }
+        return
+    }
+    let three = Sig { p: 4, pn: 3, r: 0, rn: 0 }
+    k.pop_params(m, r, three)?
+    if k.live { k.settle(mut m, k.vals.len() - 3) }
+    k.pop_all(m, r, three.p, three.pn)?
+    if k.live { k.emit(mut m, Ins { op, a: k.place(k.vals.len()), x: first.to_u64() }) }
+}

@@ -1,0 +1,119 @@
+namespace net
+
+// What was added to a game, its grafts (mods), must be the same on every machine of a room. A room that finds a difference says which, and
+// its host can lend its own to those who agree to take them.
+
+/// So many are named in a packet; a hash stands for all.
+const NAMED: u64 = 12
+/// Letters of a name and of a print that travel.
+const LETTERS: u64 = 32
+
+fn cut(s: str, most: u64) -> str { s[0..s.floor_char_boundary(std.num.min(s.len(), most))].clone() }
+/// Stands for all of them, in their order.
+fn hash_of(extras: [Extra]) -> u64 {
+    if extras.is_empty() { return 0 }
+    let b = std.bytes.Bytes.new()
+    for e in extras { b.push_str("${e.name}\n${e.print}\n") }
+    std.bytes.load_u64_le(std.hash.blake3(b), 0)
+}
+fn put_extras(mut w: Writer, extras: [Extra]) {
+    w.put(hash_of(extras), 64)
+    let n = std.num.min(extras.len(), NAMED)
+    w.put(n, 8)
+    for i in 0..n {
+        w.text(cut(extras[i].name, LETTERS))
+        w.text(cut(extras[i].print, LETTERS))
+        w.put(extras[i].size.to_u64(), 32)
+    }
+}
+fn get_extras(mut r: Reader) -> (Vec<Extra>, u64) {
+    let hash = r.get(64)
+    let out: Vec<Extra> = []
+    for _ in 0..std.num.min(r.get(8), NAMED) { out.push(Extra { name: r.text(LETTERS), print: r.text(LETTERS), size: r.u32() }) }
+    (out, hash)
+}
+/// What differs between the host's grafts and mine, for the player.
+fn apart(host: [Extra], mine: [Extra]) -> str {
+    let missing: Vec<str> = []
+    let other: Vec<str> = []
+    let more: Vec<str> = []
+    for h in host {
+        let found = false
+        for m in mine { if cut(m.name, LETTERS) == cut(h.name, LETTERS) {
+            found = true
+            if cut(m.print, LETTERS) != cut(h.print, LETTERS) { other.push(h.name.clone()) }
+        } }
+        if !found { missing.push(h.name.clone()) }
+    }
+    for m in mine {
+        let found = false
+        for h in host { if cut(m.name, LETTERS) == cut(h.name, LETTERS) { found = true } }
+        if !found { more.push(m.name.clone()) }
+    }
+    let out: Vec<str> = []
+    if !missing.is_empty() { out.push("You lack ${std.text.join(missing, ", ")}.") }
+    if !other.is_empty() { out.push("You have another version of ${std.text.join(other, ", ")}.") }
+    if !more.is_empty() { out.push("Switch off ${std.text.join(more, ", ")}.") }
+    if out.is_empty() { "They load in another order." } else { std.text.join(out, " ") }
+}
+
+const ASK_FILE: u16 = 1
+const GIVE_FILE: u16 = 2
+/// Hands the host's grafts to those who agreed to take them, in a room of its own beside the real one: with the same code and over the same
+/// `Wire`, so nobody else hears of it. Pure, like `Room`; `Online` runs it.
+pub struct Files {
+    pub room: Room
+    /// The host's, packed.
+    goods: Vec<Vec<u8>> = []
+    /// Who waits for which.
+    asked: Vec<(u32, u64)> = []
+    /// What a guest agreed to take, and what has come.
+    want: Vec<Extra> = []
+    pub got: Vec<Vec<u8>> = []
+    sent: bool = false
+    /// Why it cannot go on.
+    pub failed: str = ""
+}
+/// The most one file may hold, in bytes.
+pub const MAX_FILE: u64 = 8_000_000
+fn files_desc(d: RoomDesc) -> RoomDesc { RoomDesc { game: "${d.game} grafts", name: d.name.clone(), authoritative: true, spectate: true, members: 16, timeout: 8000 } }
+/// For the host. `goods` as in `d.extras`, one packed file for each.
+pub fn Files.lend(d: RoomDesc, code: str, move goods: Vec<Vec<u8>>, entropy: u64, now: u64) -> Files { Files { room: Room.host(files_desc(d), code, entropy, now), goods } }
+/// For a guest who agreed to take `want`.
+pub fn Files.fetch(d: RoomDesc, code: str, want: Vec<Extra>, entropy: u64, now: u64) -> Files { Files { room: Room.join(files_desc(d), code, entropy, now), want: want.clone() } }
+/// Everything has come. The bytes are what somebody sent: compare their print before they are used.
+pub fn Files.done(f: Files) -> bool { !f.want.is_empty() && f.got.len() == f.want.len() }
+/// Once a frame, after `room.update`.
+pub fn Files.step(mut f: Files) {
+    let mail = std.mem.take(mut f.room.mail)
+    if f.want.is_empty() {
+        for m in mail {
+            let waits = f.asked.find_index({ a => a.0 == m.from }).is_some()
+            if m.call == ASK_FILE && m.data.len() == 1 && m.data[0].to_u64() < f.goods.len() && !waits { f.asked.push((m.from, m.data[0].to_u64())) }
+        }
+        let left: Vec<(u32, u64)> = []
+        for (who, k) in std.mem.take(mut f.asked) {
+            let i = f.room.find(who) ?? continue
+            if f.room.members[i].gone { continue }
+            // One at a time for each: nobody can make the host hold more than that for them.
+            if f.room.members[i].link.pending() > 0 { left.push((who, k)) } else { let _ = f.room.tell(who, GIVE_FILE, f.goods[k], true) }
+        }
+        f.asked = left
+        return
+    }
+    if f.done() || !f.failed.is_empty() { return }
+    if f.room.state == .Closed || f.room.is_host() {
+        f.failed = "The host is gone."
+        return
+    }
+    if f.room.state == .Joining && f.room.now > f.room.joining_since + 10000 { f.failed = "Nobody hands out the grafts here. Ask the host for the files." }
+    for m in mail { if m.call == GIVE_FILE && f.sent && m.from == f.room.host {
+        if m.data.len() != f.want[f.got.len()].size.to_u64() {
+            f.failed = "The host sent something else than ${f.want[f.got.len()].name}."
+            return
+        }
+        f.got.push(m.data.clone())
+        f.sent = false
+    } }
+    if f.room.state != .Joining && !f.sent && !f.done() { f.sent = f.room.tell(f.room.host, ASK_FILE, [f.got.len().to_u8()], true) }
+}

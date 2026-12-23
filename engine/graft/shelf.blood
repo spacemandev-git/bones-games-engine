@@ -1,0 +1,399 @@
+namespace graft
+
+/// The grafts a player has: finds them, reads them, keeps what is switched on, and puts their files in the place of the game's own.
+///
+/// They come from the folder `grafts` beside the game's files, from `$BONES_GRAFTS` (paths, or addresses in a browser, with commas
+/// between them; those are on at once), and from files dropped on the window, which are kept with the player's saves. A file that changes
+/// is read again.
+pub struct Shelf {
+    pub items: Vec<Item> = []
+    /// Who replaced what, one line for each file, in the order it happened.
+    pub changes: Vec<str> = []
+    game: str
+    offers: Vec<str>
+    /// What stands before the name of a file of the game.
+    root: str
+    jobs: Vec<Job> = []
+    mends: Vec<Mend> = []
+    /// Files now in the place of others.
+    worn: Vec<str> = []
+    /// What the player chose last time: name and on.
+    chosen: Map<str, bool> = Map.new()
+    /// What is on changed since the files were last put in place, and whether that goes on now.
+    dirty: bool = false
+    dressing: bool = false
+    looked: bool = false
+    /// The player's own, while others are borrowed.
+    own: Vec<Item> = []
+    lent: bool = false
+    frames: u64 = 0
+}
+/// One graft on the shelf.
+pub struct Item {
+    pub parcel: Parcel
+    pub on: bool = false
+    /// Why it cannot be used, or was let go; empty when all is well.
+    pub why: str = ""
+    path: str
+    stamp: f64 = -1.0
+    /// Named on the command line or dropped on the window, not found in the folder.
+    wanted: bool = false
+}
+/// A file on its way. `on` is what its graft starts with unless the player chose otherwise; -1: it is a list of others. `keep`: the player
+/// dropped it, and will want it next time too.
+struct Job { path: str, ticket: u32, on: i32, keep: bool = false }
+/// A file of the game that waits for its additions.
+struct Mend { name: str, ticket: u32, base: Vec<u8>, more: Vec<u8> }
+
+/// `game` is the name grafts put in their graft.toml; `root` is `k.path("")`, where the game's files are.
+///
+///     shelf: graft.Shelf.new<api.World.Ask>("start_top", k.path(""))
+pub fn Shelf.new<A: Asks>(game: str, root: str) -> Shelf { Shelf { game: game.clone(), root: root.clone(), offers: A.names().split(" ") } }
+
+/// Call once per frame. True when the game's files or the grafts that are on changed: open the level again, then begin a new round
+/// with `round`. A graft whose code alone changed is replaced in `g` at once and keeps its state.
+pub fn Shelf.tick(mut s: Shelf, mut g: Grafts) -> bool needs { rhi.Plat } {
+    if !s.looked { s.look() }
+    s.frames += 1
+    let v: Vec<u8> = Vec.filled(1024, 0u8)
+    // While others are borrowed, the player's own wait.
+    while !s.lent {
+        let n = rhi.Plat.dropped(mut v)
+        if n < 0 { break }
+        let path = std.text.from_utf8_lossy(v[0..n.to_u64()])
+        s.fetch(path, 1)
+        for j in mut s.jobs { if j.path == path { j.keep = true } }
+        s.keep(path)
+    }
+    if !s.lent { s.arrive() }
+    if s.frames % 20 == 0 && rhi.Plat.is_web() == 0 { s.again(mut g) }
+    for l in g.news() { say(l) }
+    for r in g.list() { for i in mut s.items { if i.parcel.about.name == r.name && i.on { i.why = r.off.clone() } } }
+    if (s.lent || s.jobs.is_empty()) && s.dirty && !s.dressing {
+        s.dirty = false
+        s.dressing = true
+        s.dress()
+    }
+    s.dressing && s.mend()
+}
+/// The grafts that are on, for a new round. `seed` as for the round's other dice.
+pub fn Shelf.round(mut s: Shelf, rules: Rules, seed: u64) -> Grafts needs { rhi.Plat } {
+    let g = Grafts.new(rules, seed)
+    for i in mut s.items { if i.on { i.why = "" } }
+    for k in s.order() { g.attach(s.items[k].parcel) }
+    g
+}
+/// Switches a graft on or off, and remembers that for next time.
+pub fn Shelf.turn(mut s: Shelf, name: str, on: bool) needs { rhi.Plat } {
+    for i in mut s.items { if i.parcel.about.name == name && i.on != on && (i.why.is_empty() || !on) {
+        i.on = on
+        s.dirty = true
+    } }
+    s.chosen.insert(name.clone(), on)
+    let text = ""
+    s.chosen.for_each { n, on => text.push("${if on { "+" } else { "-" }}$n\n") }
+    if rhi.Plat.headless() == 0 { let _ = rhi.Plat.store_set("grafts", text) }
+}
+/// One graft for other machines: `data` is its packed file.
+pub struct Loan { pub name: str, pub print: str, pub data: Vec<u8> }
+/// What is on, in the order it loads: every machine of a round needs the same.
+pub fn Shelf.worn(s: Shelf) -> Vec<Loan> { [Loan { name: s.items[k].parcel.about.name.clone(), print: s.items[k].parcel.print.clone(), data: s.items[k].parcel.pack() } for k in s.order()] }
+/// Plays with exactly these grafts of somebody else until `give_back`, instead of the player's own. Ask the player before you get them.
+/// `prints` are what was announced for each, or how they begin. Returns why it cannot be, and then changes nothing; "" when all is well.
+pub fn Shelf.borrow(mut s: Shelf, files: Vec<Vec<u8>>, prints: Vec<str>) -> str {
+    if files.len() != prints.len() { return "there are ${files.len()} files for ${prints.len()} grafts" }
+    let items: Vec<Item> = []
+    for k in 0..files.len() {
+        let p = Parcel.open(files[k].clone(), "a graft of the host") catch { e => return e.message.clone() }
+        if prints[k].len() < 32 || !p.print.starts_with(prints[k]) { return "${p.about.name} is not what the host announced" }
+        let why = s.fits(p)
+        if !why.is_empty() { return "${p.about.name}: $why" }
+        items.push(Item { parcel: p, on: true, path: "", wanted: true })
+    }
+    if !s.lent { s.own = s.items.clone() }
+    s.items = items
+    s.lent = true
+    s.dirty = true
+    ""
+}
+/// The player's own grafts again, as they were.
+pub fn Shelf.give_back(mut s: Shelf) {
+    if !s.lent { return }
+    s.items = std.mem.take(mut s.own)
+    s.lent = false
+    s.dirty = true
+}
+/// True while files are on their way: wait with the first level until it is over.
+pub fn Shelf.busy(s: Shelf) -> bool { !s.looked || !s.lent && !s.jobs.is_empty() || s.dirty || s.dressing }
+
+fn say(l: str) needs { rhi.Plat } { rhi.Plat.log("[graft] $l") }
+/// Puts a graft that was dropped here among the player's saves.
+fn Shelf.keep(mut s: Shelf, path: str) needs { rhi.Plat } {
+    if rhi.Plat.headless() != 0 { return }
+    for i in s.items.clone() { if i.path == path && i.why.is_empty() {
+        let name = i.parcel.about.name
+        if rhi.Plat.store_set("graft_$name", i.parcel.pack()) != 0 { say("$name is too large to keep here; drop it again next time") }
+        s.turn(name, true)
+    } }
+}
+/// Finds what there is, once.
+fn Shelf.look(mut s: Shelf) needs { rhi.Plat } {
+    s.looked = true
+    let v: Vec<u8> = Vec.filled(65536, 0u8)
+    if rhi.Plat.headless() == 0 {
+        let n = rhi.Plat.store_get("grafts", mut v)
+        if n > 0 && n.to_u64() <= v.len() { for l in std.text.from_utf8_lossy(v[0..n.to_u64()]).lines() { if l.len() > 1 { s.chosen.insert(l[1..l.len()].clone(), l.starts_with("+")) } } }
+    }
+    for name in s.chosen.keys_view() {
+        let n = if rhi.Plat.headless() == 0 { rhi.Plat.store_get("graft_$name", mut v) } else { -1 }
+        if n <= 0 { continue }
+        let b: Vec<u8> = Vec.zeroed_u8(n.to_u64())
+        let _ = rhi.Plat.store_get("graft_$name", mut b)
+        s.put(try Parcel.open(b, name), "kept $name", false)
+    }
+    let n = rhi.Plat.env("BONES_GRAFTS", mut v)
+    if n > 0 { for p in std.text.from_utf8_lossy(v[0..n.to_u64()]).split(",") { if !p.trim().is_empty() { s.fetch(p.trim(), 1) } } }
+    if rhi.Plat.is_web() != 0 { s.fetch("${s.root}grafts/list.txt", -1) } else { for l in names("${s.root}grafts") { if l.ends_with("/") || l.ends_with(".graft") { s.fetch("${s.root}grafts/$l", 0) } } }
+}
+/// The names in a folder, sorted. Empty when there is none.
+fn names(dir: str) -> Vec<str> needs { rhi.Plat } {
+    let none: Vec<u8> = []
+    let n = rhi.Plat.dir_list(dir, mut none)
+    if n <= 0 { return [] }
+    let v: Vec<u8> = Vec.filled(n.to_u64() + 4096, 0u8)
+    let m = rhi.Plat.dir_list(dir, mut v)
+    if m <= 0 || m.to_u64() > v.len() { return [] }
+    let out = std.text.from_utf8_lossy(v[0..m.to_u64()]).lines()
+    out.sort()
+    out
+}
+fn Shelf.fetch(mut s: Shelf, path: str, on: i32) needs { rhi.Plat } {
+    if on >= 0 && !path.ends_with(".graft") {
+        s.put(folder(path), path, on == 1)
+        return
+    }
+    s.jobs.push(Job { path: path.clone(), ticket: rhi.Plat.file_start(path), on })
+}
+/// Takes what has come.
+fn Shelf.arrive(mut s: Shelf) needs { rhi.Plat } {
+    let left: Vec<Job> = []
+    for j in std.mem.take(mut s.jobs) {
+        let n = rhi.Plat.file_size(j.ticket)
+        if n == -1 {
+            left.push(j.clone())
+            continue
+        }
+        let bytes = taken(j.ticket, n)
+        if j.on < 0 { for l in std.text.from_utf8_lossy(bytes).lines() { if l.trim().ends_with(".graft") { left.push(Job { path: "${s.root}grafts/${l.trim()}", ticket: rhi.Plat.file_start("${s.root}grafts/${l.trim()}"), on: 0 }) } } } else {
+            let p: Result<Parcel, asset.Error> = if n < 0 { .Err(asset.Error { message: "there is no file ${j.path}" }) } else { try Parcel.open(bytes, base_name(j.path)) }
+            s.put(p, j.path, j.on == 1)
+            if j.keep { s.keep(j.path) }
+        }
+    }
+    left.append_move(move s.jobs)
+    s.jobs = left
+}
+fn taken(ticket: u32, n: i32) -> Vec<u8> needs { rhi.Plat } {
+    let v: Vec<u8> = if n > 0 { Vec.zeroed_u8(n.to_u64()) } else { Vec.new() }
+    let _ = rhi.Plat.file_read(ticket, mut v)
+    v
+}
+fn base_name(path: str) -> str {
+    let parts = path.split("/")
+    for k in 0..parts.len() { if !parts[parts.len() - 1 - k].is_empty() { return parts[parts.len() - 1 - k].clone() } }
+    path.clone()
+}
+/// A graft that is not packed, natively.
+fn folder(dir: str) -> Result<Parcel, asset.Error> needs { rhi.Plat } {
+    let files: Vec<File> = []
+    gather(dir, "", mut files, 0)
+    try Parcel.of(files, base_name(dir))
+}
+fn gather(dir: str, sub: str, mut to: Vec<File>, depth: u64) needs { rhi.Plat } {
+    if depth > 8 { return }
+    for l in names("$dir/$sub") {
+        if l.ends_with("/") { if depth > 0 || l == "assets/" { gather(dir, "$sub$l", mut to, depth + 1) } } else if to.len() < MOST_FILES && (depth > 0 || l == "graft.toml" || l == "code.wasm" || l == "package.blood") {
+            let t = rhi.Plat.file_open("$dir/$sub$l")
+            to.push(File { name: "$sub$l", data: taken(t, rhi.Plat.file_size(t)) })
+        }
+    }
+}
+/// When any file of it last changed.
+fn stamp(path: str) -> f64 needs { rhi.Plat } {
+    if path.ends_with(".graft") { return rhi.Plat.file_time(path) }
+    let t: f64 = -1.0
+    newest(path, "", mut t, 0)
+    t
+}
+fn newest(dir: str, sub: str, mut t: f64, depth: u64) needs { rhi.Plat } {
+    if depth > 8 { return }
+    for l in names("$dir/$sub") { if l.ends_with("/") { if depth > 0 || l == "assets/" { newest(dir, "$sub$l", mut t, depth + 1) } } else { t = t.max(rhi.Plat.file_time("$dir/$sub$l")) } }
+}
+/// Puts a graft on the shelf, or in the place of what was read from there before.
+fn Shelf.put(mut s: Shelf, move p: Result<Parcel, asset.Error>, path: str, on: bool) needs { rhi.Plat } {
+    let i = Item { parcel: Parcel { about: Manifest { name: base_name(path).replace(".graft", ""), game: "" } }, path: path.clone(), wanted: on, stamp: if rhi.Plat.is_web() != 0 { -1.0 } else { stamp(path) } }
+    match p {
+        .Ok(x) => {
+            i.parcel = x.clone()
+            i.why = s.fits(x)
+        }
+        .Err(e) => i.why = e.message.clone()
+    }
+    let name = i.parcel.about.name.clone()
+    if i.why.is_empty() { i.on = s.chosen.lookup(name) ?? on } else { say("$name is left out: ${i.why}") }
+    // What is named on the command line is wanted now, whatever was chosen last time.
+    if on && i.why.is_empty() { i.on = true }
+    if i.on { s.dirty = true }
+    for k in 0..s.items.len() {
+        // The same one may be named twice, be dropped again after a change, or be dropped in a newer version.
+        if s.items[k].path == path || i.why.is_empty() && (s.items[k].parcel.print == i.parcel.print || on && s.items[k].parcel.about.name == name) {
+            if s.items[k].on && i.why.is_empty() { i.on = true }
+            if s.items[k].on { s.dirty = true }
+            s.items[k] = i
+            return
+        }
+        if s.items[k].parcel.about.name == name && i.why.is_empty() {
+            if !s.items[k].wanted { say("$path is left out: ${s.items[k].path} has the same name") }
+            return
+        }
+    }
+    s.items.push(i)
+    s.items.sort_by({ a, b => a.parcel.about.name.cmp(b.parcel.about.name) })
+}
+/// Why a graft is not for this game, or nothing.
+fn Shelf.fits(s: Shelf, p: Parcel) -> str {
+    if p.about.game != s.game { return "it is for the game ${p.about.game}, and this is ${s.game}" }
+    for a in p.about.asks { if !s.offers.contains(a) { return "it asks for `$a`, which this version of ${s.game} does not offer; get a newer one of either" } }
+    ""
+}
+/// Reads files again that changed on the disk.
+fn Shelf.again(mut s: Shelf, mut g: Grafts) needs { rhi.Plat } {
+    for k in 0..s.items.len() {
+        let i = s.items[k].clone()
+        let now = stamp(i.path)
+        if now == i.stamp || now < 0.0 { continue }
+        s.items[k].stamp = now
+        let p: Result<Parcel, asset.Error> = if i.path.ends_with(".graft") {
+            let t = rhi.Plat.file_open(i.path)
+            try Parcel.open(taken(t, rhi.Plat.file_size(t)), base_name(i.path))
+        } else { folder(i.path) }
+        match p {
+            .Err(e) => say("${i.parcel.about.name} stays as it was: ${e.message}")
+            .Ok(x) => {
+                if x.print == i.parcel.print { continue }
+                let why = s.fits(x)
+                let same = i.parcel.files.len() == x.files.len()
+                if same { for n in 0..x.files.len() { if x.files[n].name != i.parcel.files[n].name || x.files[n].data != i.parcel.files[n].data { same = false } } }
+                s.items[k].parcel = x.clone()
+                s.items[k].why = why.clone()
+                if !why.is_empty() {
+                    say("${x.about.name} is left out: $why")
+                    if i.on { s.dirty = true }
+                    s.items[k].on = false
+                } else if i.on {
+                    say("${x.about.name} was loaded again${if same { " and keeps its state" } else { "" }}")
+                    if same { g.attach(x) } else { s.dirty = true }
+                } else if !i.why.is_empty() {
+                    s.items[k].on = true
+                    s.dirty = true
+                }
+            }
+        }
+    }
+}
+/// The grafts that are on, in the order they load: after those they name, else by name. The same on every machine.
+fn Shelf.order(s: Shelf) -> Vec<u64> {
+    let left = [k for k in 0..s.items.len() if s.items[k].on]
+    let out: Vec<u64> = []
+    while !left.is_empty() {
+        let pick: u64 = 0
+        for n in 0..left.len() {
+            let waits = false
+            for a in s.items[left[n]].parcel.about.after { for o in left { if s.items[o].parcel.about.name == a && o != left[n] { waits = true } } }
+            if !waits {
+                pick = n
+                break
+            }
+        }
+        // Two that wait for each other: the first by name begins.
+        out.push(left[pick])
+        let _ = left.try_remove(pick)
+    }
+    out
+}
+/// Puts the files of all grafts that are on in place. Later ones win; `NAME.add` goes behind what NAME holds by then.
+fn Shelf.dress(mut s: Shelf) needs { rhi.Plat } {
+    for n in s.worn { rhi.Plat.file_put("${s.root}$n", []) }
+    s.worn = []
+    s.changes = []
+    let over: Map<str, Vec<u8>> = Map.new()
+    let who: Map<str, str> = Map.new()
+    for k in s.order() {
+        let p = s.items[k].parcel.clone()
+        for f in p.files { if !f.name.ends_with(".add") {
+            let before = who.lookup(f.name)
+            s.changes.push(if before is .Some(b) { "${f.name}: ${p.about.name}, in the place of $b" } else { "${f.name}: ${p.about.name}" })
+            who.insert(f.name.clone(), p.about.name.clone())
+            over.insert(f.name.clone(), f.data.clone())
+        } }
+    }
+    for k in s.order() {
+        let p = s.items[k].parcel.clone()
+        for f in p.files { if f.name.ends_with(".add") {
+            let name = f.name[0..f.name.len() - 4].clone()
+            s.changes.push("$name: ${p.about.name} adds to it")
+            let found = false
+            for m in mut s.mends { if m.name == name {
+                m.more.push('\n')
+                m.more.append_copy(f.data)
+                found = true
+            } }
+            if !found {
+                let base = over.get_cloned(name)
+                s.mends.push(Mend { name: name.clone(), ticket: if base.is_some() { 0 } else { rhi.Plat.file_start("${s.root}$name") }, base: base ?? [], more: f.data.clone() })
+            }
+        } }
+    }
+    for n in over.keys_view() {
+        rhi.Plat.file_put("${s.root}$n", over.get_cloned(n) ?? [])
+        s.worn.push(n.clone())
+    }
+}
+/// Finishes files that grafts add to. True when all are in place.
+fn Shelf.mend(mut s: Shelf) -> bool needs { rhi.Plat } {
+    let left: Vec<Mend> = []
+    for m in std.mem.take(mut s.mends) {
+        let x = m.clone()
+        if x.ticket != 0 {
+            let n = rhi.Plat.file_size(x.ticket)
+            if n == -1 {
+                left.push(x)
+                continue
+            }
+            x.base = taken(x.ticket, n)
+        }
+        x.base.push('\n')
+        x.base.append_copy(x.more)
+        rhi.Plat.file_put("${s.root}${x.name}", x.base)
+        if !s.worn.contains(x.name) { s.worn.push(x.name.clone()) }
+    }
+    s.mends = left
+    if !s.mends.is_empty() { return false }
+    s.dressing = false
+    for l in s.changes { say(l) }
+    true
+}
+/// `Ghost wolf 1.0`, for menus.
+pub fn Item.title(i: Item) -> str {
+    let n = i.parcel.about.name.replace("_", " ")
+    "${std.text.upper(n[0..1])}${n[1..n.len()]} ${i.parcel.about.version}"
+}
+/// The line under the name: why it does not work, else what it is about, who made it, and whether it brings code or only files.
+pub fn Item.note(i: Item) -> str {
+    if !i.why.is_empty() { return "Rejected: ${i.why}" }
+    let m = i.parcel.about.clone()
+    let out = m.about.clone()
+    if !m.author.is_empty() { out.push("${if out.is_empty() { "" } else { " " }}By ${m.author}.") }
+    out.push(if i.parcel.code.is_empty() { " Only files." } else if i.parcel.files.is_empty() { " Only rules." } else { " Rules and files." })
+    out
+}

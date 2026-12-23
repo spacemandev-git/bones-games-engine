@@ -1,0 +1,129 @@
+namespace graft
+
+// The state of the grafts of a round, for saves, rollback and comparing machines.
+
+const EXACT: u32 = 1
+const PLAIN: u32 = 2
+
+/// Everything the grafts keep, exactly: what `back` takes. For rollback and for joining a running match. Only between two ticks.
+/// Small: only the memory they changed is in it.
+pub fn Grafts.save(g: Grafts) -> Vec<u8> { g.write(false) }
+/// Puts back what `save` gave. The same grafts must be attached. Grafts that are missing, or are others now, stay as they are: false then.
+pub fn Grafts.back(mut g: Grafts, bytes: [u8]) -> bool { g.read(bytes, false) }
+/// One number for the state of all grafts: equal states give equal numbers on every machine.
+pub fn Grafts.hash(mut g: Grafts) -> u64 {
+    let o = std.bytes.Bytes.new()
+    o.push_u64_le(g.ticks)
+    for h in mut g.held {
+        o.push_str(h.print)
+        o.push_str(h.off)
+        for w in [if h.off.is_empty() { h.m.hash() } else { 0 }, h.state, logic.hash(h.dice)] { o.push_u64_le(w) }
+    }
+    std.hash.xxh64(o, 0)
+}
+fn Grafts.write(g: Grafts, both: bool) -> Vec<u8> {
+    let o = std.bytes.Bytes.new()
+    o.push_u32_le(if both { PLAIN } else { EXACT })
+    o.push_u64_le(g.ticks)
+    o.push_u32_le(g.held.len().to_u32())
+    for h in g.held {
+        put(mut o, h.name)
+        put(mut o, h.print)
+        put(mut o, h.off)
+        put(mut o, logic.to_bytes(h.dice))
+        o.push_u64_le(h.state)
+        let exact: Vec<u8> = if h.off.is_empty() { h.m.save() } else { [] }
+        put(mut o, exact)
+        // A save may be opened years later, with a newer build of the graft: that one finds its things by name.
+        let plain: Vec<u8> = if both && h.off.is_empty() { h.plain(g.rules) } else { [] }
+        put(mut o, plain)
+    }
+    o.into_vec()
+}
+fn Grafts.read(mut g: Grafts, bytes: [u8], kind: bool) -> bool {
+    let r = Reader { left: bytes.to_vec() }
+    let _ = r.number(4)
+    let ticks = r.number(8)
+    let n = r.number(4)
+    let good = true
+    g.queue = []
+    g.heard = 0
+    for _ in 0..std.num.min(n, 1000) {
+        let (name, print, off, dice, state, exact, plain) = (r.text(), r.text(), r.text(), r.bytes(), r.number(8), r.bytes(), r.bytes())
+        if r.bad { return false }
+        let here = false
+        for h in mut g.held { if h.name == name {
+            here = true
+            let _ = logic.from_bytes(mut h.dice, dice.clone())
+            if !off.is_empty() {
+                h.off = off.clone()
+                h.waits = false
+                continue
+            }
+            let same = print == h.print && try { h.m.load(exact)?
+                true } catch { wasm.Fault { .. } => false }
+            if same {
+                h.state = state
+                h.off = ""
+                h.waits = false
+            } else if !plain.is_empty() && h.off.is_empty() {
+                let _ = h.whole(nerve.LOAD, plain, g.rules, ticks, mut g.said)
+            } else { good = false }
+        } }
+        if !here { good = false }
+        if !here && kind { g.said.push("This save was made with the graft $name, which is not here now. The game goes on without it.") }
+    }
+    g.ticks = ticks
+    good
+}
+fn put(mut o: std.bytes.Bytes, b: [u8]) {
+    o.push_u32_le(b.len().to_u32())
+    o.push_bytes(b)
+}
+/// Reads what `put` wrote; bytes that lie set `bad`.
+struct Reader { left: Vec<u8>, at: u64 = 0, bad: bool = false }
+fn Reader.number(mut r: Reader, size: u64) -> u64 {
+    if r.left.len() - r.at < size {
+        r.bad = true
+        return 0
+    }
+    let w: u64 = 0
+    for k in 0..size { w = w | (r.left[r.at + k].to_u64() << (k * 8)) }
+    r.at += size
+    w
+}
+fn Reader.bytes(mut r: Reader) -> Vec<u8> {
+    let n = r.number(4)
+    if n > r.left.len() - r.at {
+        r.bad = true
+        return []
+    }
+    r.at += n
+    r.left.slice(r.at - n, r.at)
+}
+fn Reader.text(mut r: Reader) -> str { std.text.from_utf8_lossy(r.bytes()) }
+
+/// With the rest of the game's state in saves and hashes. A save keeps both the exact state and one that a newer build of a graft can read.
+impl logic.State for Grafts {
+    fn put(x: Self, mut o: logic.Out) {
+        o.key("grafts", 1)
+        if o.saving() {
+            let b: [u8] = std.compress.zstd.compress(x.write(true))
+            logic.State.put(b.to_vec(), mut o)
+        } else {
+            let c = x.clone()
+            logic.State.put(c.hash(), mut o)
+        }
+        o.end()
+    }
+    fn get(mut x: Self, mut i: logic.In) {
+        if !i.key(1) { return }
+        let b: Vec<u8> = []
+        logic.State.get(mut b, mut i)
+        i.end()
+        let all = std.compress.zstd.decompress(b, 64_000_000) catch { _ => return }
+        let _ = x.read(all, true)
+    }
+    fn blank() -> Self { Grafts {} }
+    fn fixed() -> u64 { 0 }
+}
