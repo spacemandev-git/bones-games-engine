@@ -21,7 +21,7 @@ Always use `tools/blood`, not `blood`: it caps how many compilers run at once on
 | Browser picture; fails on any GPU error | `node tools/web-shot.mjs GAME build/out.png [frames] [query]` |
 | Tests of the C and JavaScript hosts under `rhi` | `tools/test-host.sh` and `node tools/test-web-host.mjs` |
 | Everything as one tool or MCP server | `tools/bones help` (see `docs/AGENTS_GUIDE.md`) |
-| Picture every demo | `tools/check-all.sh native` or `web` |
+| Picture every demo | `tools/check-all.sh native` or `web` (with `BONES_GPU=low`) |
 | Edit while it runs | `tools/dev.sh GAME` |
 | Play in a window | `build/GAME` after `tools/shot.sh` or `tools/blood build GAME.main -o build/GAME` |
 
