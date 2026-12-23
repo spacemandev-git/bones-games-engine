@@ -34,18 +34,18 @@ let bytes = m.save(); other.load(bytes)?; m.hash()                // between cal
 
 ## Numbers
 
-An Apple M-series processor with much other work on it; `node tools/bench-wasm.mjs [web] [FILE.wasm…]` measures `games/wasm_graft`. The middle columns are native, the last two Chromium.
+An Apple M-series processor, the best of 20 rounds: `node tools/bench-wasm.mjs [web] [FILE.wasm…]` measures `games/wasm_graft`. With much other work on the processor everything here took twice as long.
 
-| One event, with its mark | instructions | in the machine | compiled Blood | in the machine | compiled Blood |
+| One event, with its mark | instructions | native | compiled Blood | Chromium | compiled Blood |
 |---|---|---|---|---|---|
-| nothing but the event | 18 | 0.07 µs | | 0.14 µs | 0.01 µs |
-| a loop over 1,000 things | 167,000 | 52 to 123 µs | 2.3 to 5.1 µs | 144 µs | 4.4 µs |
-| 20 lines of text built, looked up, searched | 100,000 | 65 to 142 µs | 1.6 to 3.5 µs | 171 µs | 6.3 µs |
-| 1,000 vectors turned and normalised | 215,000 | 141 to 320 µs | 21 to 44 µs | 312 µs | 41 µs |
+| nothing but the event | 18 | 0.03 µs | | 0.06 µs | 0.005 µs |
+| a loop over 1,000 things | 167,000 | 48 µs | 2.3 µs | 67 µs | 2.1 µs |
+| 20 lines of text built, looked up, searched | 100,000 | 65 µs | 1.5 µs | 79 µs | 2.9 µs |
+| 1,000 vectors turned and normalised | 215,000 | 143 µs | 21 µs | 143 µs | 20 µs |
 
-- **In 1 ms** 500,000 instructions fit everywhere here, simple loops natively 1.5 to 3 million. Compiled code is 7 to 45 times faster: large work belongs in the game, behind an import.
-- **Start.** Reading 6 KB takes 0.06 ms, 76 KB 0.6 ms (Chromium 2 ms), then about 7 ms for each MB. A new machine with 1.1 MB of memory: 0.08 ms.
-- **State**, 1.1 MB of memory of which an event changed 11 blocks: hash 5 µs, back 1.3 µs, save 6 µs, load 42 µs. A block costs 0.1 to 0.3 µs when it first changes after a mark.
+- **In 1 ms** fit 1.2 to 3.4 million instructions here; plan with 500,000 for slower computers. Compiled code is 7 to 43 times faster: large work belongs in the game, behind an import.
+- **Start.** Reading 6 KB takes 0.06 ms, 76 KB 0.6 ms (Chromium 1 ms), then 7 ms for each MB (Chromium 11 ms).
+- **State**, 1.1 MB of memory of which an event changed 11 blocks: hash 5 µs, back 1.3 µs, save 6 µs, load 42 µs, a new machine 80 µs (all with much other work). A block costs 0.1 to 0.3 µs when it first changes after a mark.
 
 ## Tests
 
