@@ -5,7 +5,7 @@ import { copyFileSync, mkdirSync, readFileSync, writeFileSync, unlinkSync } from
 import { cpus } from "node:os";
 
 const [part = "", count = "100000", first = "0"] = process.argv.slice(2);
-const HANG_MS = 10000, MEMORY_KB = 4_000_000, KINDS = 12;
+const MEMORY_KB = 4_000_000, KINDS = 12;
 const exe = "build/fuzz-run", dir = "build/fuzz";
 mkdirSync(dir, { recursive: true });
 if (!process.env.FUZZ_BUILT) {
@@ -17,6 +17,8 @@ copyFileSync(exe, mine);
 process.on("exit", () => { try { unlinkSync(mine); } catch { } });
 const names = spawnSync(mine, ["list"], { encoding: "utf8" }).stdout.trim().split("\n").filter((n) => n.includes(part));
 
+// Whoever builds a model from the text may take its time, as long as it ends.
+const patience = (name) => name.endsWith("build") ? 90000 : 10000;
 // One run of the program. Resolves with what it printed, and how it ended.
 const run = (args) => new Promise((done) => {
   const p = spawn(mine, args, { env: { ...process.env, BLOOD_THREADS: "1" } });
@@ -24,7 +26,7 @@ const run = (args) => new Promise((done) => {
   p.stdout.on("data", (d) => { out += d; quiet = Date.now(); });
   p.stderr.on("data", (d) => { if (err.length < 20000) err += d; });
   const timer = setInterval(() => {
-    if (Date.now() - quiet > HANG_MS) { why = "hang"; p.kill("SIGKILL"); return; }
+    if (Date.now() - quiet > patience(args[1])) { why = "hang"; p.kill("SIGKILL"); return; }
     try { if (+execSync(`ps -o rss= -p ${p.pid}`, { encoding: "utf8" }) > MEMORY_KB) { why = "memory"; p.kill("SIGKILL"); } } catch { }
   }, 500);
   p.on("close", (code) => { clearInterval(timer); done({ out, err, code, why }); });

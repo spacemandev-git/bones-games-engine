@@ -12,6 +12,7 @@ Always use `tools/blood`, not `blood`: it caps how many compilers run at once on
 | Type check everything (1 s) | `tools/blood check` |
 | Lint | `tools/blood lint` (ignore lines from `.blood/pkgs`) |
 | Tests of one package | `tools/blood test engine/NAME` |
+| Broken input for every parser | `tools/blood test games/fuzz`; long runs: `node tools/fuzz.mjs NAME-PART COUNT` |
 | Native picture, no window | `tools/shot.sh GAME build/out.png [frames] [WxH]` |
 | Build for the browser | `tools/build-web.sh GAME` |
 | Browser picture; fails on any GPU error | `node tools/web-shot.mjs GAME build/out.png [frames] [query]` |
