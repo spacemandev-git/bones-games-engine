@@ -26,6 +26,10 @@ scatter.trunks(x, z, 3.0)    // capsules for physics, each with its plant's id
 scatter.remove(id); scatter.erase(x, z, 5.0); scatter.paint(land, 0, x, z, 5.0, 0.8); scatter.add(0, pos, yaw, 1.0)
 ```
 
+Shaped plants of your own: fill `Plant.lods` and `textures` and hand them to `Forest.of_plants(frame, plants, desc)`.
+`forest.push([ball])` (xyz, radius; at most 8) presses stems and leaves aside where somebody walks, `forest.open_view(eye,
+to, radius)` leaves out what hides a figure from the camera, and `Recipe.gloss` 0..1 makes leaves waxy or wet.
+
 Presets: oak, birch, pine, spruce, palm, willow, cherry, dead_tree, bush, fern, reeds, flowers. `WIND` (`fw_*`) and
 `TURF` (`turf_*`) are WGSL other packages may use, so cloth or water can feel the same gusts.
 Pictures: `games/foliage_demo`, `SCENE=meadow|forest|aerial|nursery`.

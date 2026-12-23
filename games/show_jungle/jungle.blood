@@ -1,0 +1,751 @@
+/// The game: builds the gorge step by step behind a picture, then lets the explorer walk it.
+namespace show_jungle
+
+const LOADING: str = """
+struct L { a: vec4f };  // done 0..1, seconds, aspect, fade
+@group(0) @binding(0) var<uniform> l: L;
+struct O { @builtin(position) p: vec4f, @location(0) uv: vec2f };
+@vertex fn vs(@builtin(vertex_index) i: u32) -> O { let q = vec2f(f32((i << 1u) & 2u), f32(i & 2u)); return O(vec4f(q * 2.0 - 1.0, 0, 1), vec2f(q.x, q.y)); }
+fn blade(p: vec2f, root: vec2f, tip: vec2f, w: f32) -> f32 { let d = tip - root; let t = clamp(dot(p - root, d) / dot(d, d), 0.0, 1.0); let bend = vec2f(-d.y, d.x) * 0.22 * t * (1.0 - t); let q = length(p - root - d * t - bend); return smoothstep(0.004, -0.004, q - w * sin(pow(t, 0.7) * 3.1416)); }
+fn frond(p: vec2f, k: f32, t: f32, low: f32) -> f32 {
+  let c = floor(p.x / k); var a = 0.0; for (var i = -2; i <= 2; i++) { let n = c + f32(i); let h = jh(vec2f(n, k * 91.0)); let root = vec2f((n + h) * k, low - 0.02); let sway = sin(t * 0.7 + n * 1.7) * 0.012;
+    for (var j = 0; j < 5; j++) { let g = jh(vec2f(n + f32(j) * 7.0, k * 37.0)); let ang = (f32(j) - 2.0) * 0.48 + (g - 0.5) * 0.4; let len = k * (1.1 + g * 1.3); a = max(a, blade(p, root, root + vec2f(sin(ang) + sway * 4.0, cos(ang)) * len, k * 0.13)); } }
+  return a;
+}
+@fragment fn fs(i: O) -> @location(0) vec4f {
+  let p = vec2f((i.uv.x - 0.5) * l.a.z, i.uv.y); let t = l.a.y; let done = l.a.x;
+  let glow = exp(-length((p - vec2f(0.05, 0.62)) * vec2f(1.2, 1.7)) * 2.3); var c = mix(vec3f(0.035, 0.085, 0.075), vec3f(0.62, 0.78, 0.60), glow);
+  // Far walls and a fall that grows as the world does.
+  for (var k = 0; k < 3; k++) { let f = f32(k); let wall = 0.13 + f * 0.13 + 0.20 * jf(vec2f(i.uv.y * (3.0 + f) + f * 7.0, 2.0 + sign(p.x - 0.03) * 3.0)) - 0.10 * i.uv.y; c = mix(c, mix(vec3f(0.42, 0.58, 0.47), vec3f(0.07, 0.17, 0.13), f * 0.5), smoothstep(-0.004, 0.004, abs(p.x - 0.03) - wall) * 0.85); }
+  let run = jn(vec2f(p.x * 90.0, p.y * 3.0 + t * 2.2)) * 0.6 + jn(vec2f(p.x * 40.0, p.y * 6.0 + t * 3.0)) * 0.4; let w = 0.022 + 0.018 * (1.0 - i.uv.y); let end = 0.90 - 0.62 * done;
+  c = mix(c, vec3f(0.93, 0.98, 0.95), smoothstep(w, w * 0.4, abs(p.x - 0.03)) * smoothstep(end - 0.02, end + 0.02, p.y) * smoothstep(0.91, 0.89, p.y) * (0.45 + 0.55 * run));
+  c += vec3f(0.55, 0.66, 0.60) * exp(-length((p - vec2f(0.03, 0.27)) * vec2f(3.0, 6.0)) * 2.4) * smoothstep(0.75, 1.0, done);
+  for (var k = 0; k < 4; k++) { let f = f32(k); let size = 0.10 + f * 0.055; let low = 0.27 - f * 0.085; let q = p + vec2f(f * 0.37, 0.0); let ground = smoothstep(0.01, -0.01, p.y - low - 0.03 * jn(vec2f(q.x * 6.0, f)));
+    let m = max(ground, frond(q, size, t, low)); c = mix(c, mix(vec3f(0.12, 0.26, 0.17), vec3f(0.006, 0.020, 0.014), f / 3.0), m); }
+  // Leaves from above, near the eye.
+  let u = vec2f(p.x + 0.2, 1.0 - p.y); c = mix(c, vec3f(0.004, 0.016, 0.010), frond(u, 0.27, t, -0.03 - 0.10 * smoothstep(0.75, 0.25, abs(p.x))));
+  c += vec3f(0.5, 0.8, 0.35) * smoothstep(0.004, 0.0, length(p - vec2f((fract(jh(vec2f(3, 1)) + t * 0.03) - 0.5) * 1.6, 0.35 + 0.06 * sin(t * 1.3)))) ;
+  return vec4f(pow(c, vec3f(1.0 / 1.9)) + (jh(i.p.xy) - 0.5) / 255.0, 1);
+}
+"""
+const SKY: str = """
+fn cloud_h(p: vec2f) -> f32 { var h = (bitcast<u32>(i32(p.x)) * 0x9E3779B1u) ^ (bitcast<u32>(i32(p.y)) * 0x85EBCA77u); h = (h ^ (h >> 15u)) * 0x2C1B3C6Du; h = (h ^ (h >> 12u)) * 0x297A2D39u; return f32((h ^ (h >> 15u)) >> 8u) / 16777216.0; }
+fn cloud_n(p: vec2f) -> f32 { let i = floor(p); let f = p - i; let u = f * f * (3.0 - 2.0 * f); return mix(mix(cloud_h(i), cloud_h(i + vec2f(1, 0)), u.x), mix(cloud_h(i + vec2f(0, 1)), cloud_h(i + vec2f(1, 1)), u.x), u.y); }
+fn cloud_f(p: vec2f) -> f32 { return cloud_n(p) * 0.5 + cloud_n(p * 2.1 + 3.0) * 0.27 + cloud_n(p * 4.3 + 7.0) * 0.15 + cloud_n(p * 8.9 + 1.0) * 0.08; }
+fn sky(d: vec3f) -> vec3f {
+  let up = max(d.y, 0.0); let k = max(dot(d, bones.sun_dir.xyz), 0.0); let base = mix(bones.sky_horizon.rgb, bones.sky_zenith.rgb, 1.0 - exp(-up * 2.6));
+  // Torn cloud after rain, lit from the sun's side.
+  let q = d.xz / (up + 0.16) * 1.15; let a = cloud_f(q + 4.0); let b = cloud_f(q + bones.sun_dir.xz * 0.22 + 4.0); let m = smoothstep(0.40, 0.68, a); let light = saturate(0.60 + (a - b) * 3.2);
+  let cloud = mix(bones.sky_zenith.rgb * 1.1 + 0.16, bones.sun_color.rgb * 0.16 + 0.32, light) + bones.sun_color.rgb * 0.25 * pow(k, 12.0) * (1.0 - m * 0.6);
+  let glow = bones.sun_color.rgb * (0.05 * pow(k, 6.0) + 0.14 * pow(k, 60.0));
+  return mix(mix(base + glow, cloud, m * smoothstep(0.0, 0.12, up) * 0.88), bones.ground.rgb, 1.0 - exp(min(d.y, 0.0) * 14.0));
+}
+"""
+
+pub struct Game {
+    app: app.App
+    frame: gfx.Frame
+    loading: rhi.Pipeline
+    load_uni: rhi.Buffer
+    load_group: rhi.Group
+    step: u32 = 0
+    ready: bool = false
+    started: f64
+    land: geo.Heights
+    wall: Wall
+    rocks: Vec<math.Vec4> = []
+    baker: mat.Baker
+    stone: Stone
+    wet: Wet
+    batch: gfx.Batch
+    grown: Vec<foliage.Plant> = []
+    garden: Garden
+    forest: Vec<foliage.Forest> = []
+    hero: Vec<Hero> = []
+    fauna: Vec<Fauna> = []
+    door: u32 = 0
+    wheel: u32 = 0
+    env: gfx.Environment
+    // Play.
+    time: f32 = 0.0
+    played: bool = false
+    still: f32 = 0.0
+    goal: u64 = 0
+    yaw: f32 = 0.35
+    pitch: f32 = -0.03
+    dist: f32 = 6.6
+    eye: math.Vec3 = math.Vec3 { x: 3.0, y: 1.7, z: 27.0 }
+    look: math.Vec3 = math.Vec3 { x: 0.0, y: 2.0, z: 19.0 }
+    near_shrine: f32 = 0.0
+    /// Seconds since the wheel was turned; negative before.
+    open: f32 = -1.0
+    contacts: u8 = 3
+    trail: Vec<math.Vec3> = []
+    bloomed: u64 = 0
+    touch_a: Vec<app.Touch> = []
+    tap: f32 = 0.0
+    quality: u32 = 2
+    /// Share of the full size drawn, and the slow frames that lower it.
+    size: f32 = 1.0
+    slow: f32 = 0.0
+    chosen: bool = false
+    // Sound.
+    mix: mixer.Mixer
+    sounds: Vec<mixer.Sound> = []
+    quiet: bool = false
+    heard: bool = false
+    river_voice: mixer.Voice = mixer.Voice {}
+    // Pictures for looking at one's own work.
+    views: Vec<(math.Vec3, math.Vec3)> = []
+    view_at: u64 = 0
+    /// MOMENTS: seconds of play to picture from the game's own camera.
+    moments: Vec<f32> = []
+    moment_at: u64 = 0
+    settle: u32 = 0
+    best: Vec<f32>
+    cpu: u64 = 0
+    /// Measuring: 1 leaves the plants out.
+    off: u32 = 0
+}
+const LAND_N: u32 = 567
+const LAND_CELL: f32 = 0.3
+const LAND_ROWS: u32 = 27
+const WALLS: u32 = 18
+const FLOORS: u32 = 8
+const LAYER_COUNT: u32 = 8
+const S_LAND: u32 = 21
+const S_WALL: u32 = 39
+const S_FLOOR: u32 = 47
+const S_STONES: u32 = 48
+const S_WOOD: u32 = 49
+const S_TEMPLE: u32 = 50
+const S_WATER: u32 = 51
+const S_BAKE: u32 = 59
+const S_PLANT: u32 = 83
+const S_GARDEN: u32 = 101
+const S_FOREST: u32 = 102
+const S_HERO: u32 = 103
+const S_LIFE: u32 = 104
+const S_PLACE: u32 = 105
+
+pub fn init() -> Game needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
+    let a = app.App.open("Bones: the gorge", 1920, 1080)
+    let f = gfx.Frame.new()
+    f.set_sky(gfx.Sky { wgsl: SKY })
+    f.post = gfx.Post { auto_exposure: 0.45, min_ev: -1.5, max_ev: 1.8, highlights: 0.62, shadows: 0.60, bloom: 0.07, bloom_spread: 0.75, contrast: 1.10, saturation: 1.10, temperature: 0.06, vignette: 0.28, ao: 0.9, ao_radius: 1.1, sharpen: 0.4, target_ms: 11.0 }
+    let layout = rhi.layout([rhi.Slot.uniform(0, rhi.FRAGMENT)])
+    let sh = rhi.shader("${COMMON}${LOADING}")
+    let load_uni = rhi.buffer(16, rhi.BUF_UNIFORM | rhi.BUF_COPY_DST)
+    let kinds: Vec<foliage.Kind> = [foliage.Kind { height: 1.0, reach: 1.0, trunk: 0.0 } for _k in 0..KINDS]
+    let land = geo.Heights { n: LAND_N, cell: LAND_CELL, origin_x: -(LAND_N - 1).to_f32() * LAND_CELL * 0.5, origin_z: -72.0, h: Vec.filled((LAND_N * LAND_N).to_u64(), 0.0f32) }
+    let tiny = geo.Heights.flat(2, 1.0)
+    let views: Vec<(math.Vec3, math.Vec3)> = []
+    if app.env("VIEWS") is .Some(t) { for part in t.split("|") {
+        let f = [(std.num.parse_f64(p.trim()) ?? 0.0).to_f32() for p in part.split(",")]
+        if f.len() == 6 { views.push((v3(f[0], f[1], f[2]), v3(f[3], f[4], f[5]))) }
+    } }
+    let moments: Vec<f32> = if app.env("MOMENTS") is .Some(t) { [(std.num.parse_f64(p.trim()) ?? 0.0).to_f32() for p in t.split(",")] } else { [] }
+    let size: f32 = if app.env("BONES_LIGHT") is .Some(_) { 0.65 } else { 1.0 }
+    if moments.len() + views.len() > 0 && app.env("DYNAMIC") is .None { f.post.target_ms = 0.0 }
+    Game {
+        size
+        app: a, moments, stone: Stone.new(f), wet: Wet.new(f), batch: gfx.Batch.new(f), baker: mat.Baker.new(), frame: f, land, wall: Wall.new(), views, started: rhi.Plat.now_ms()
+        garden: Garden { scatter: foliage.Scatter.new(foliage.Planting { kinds, rules: [] }, tiny) }
+        loading: rhi.pipeline(rhi.PipelineDesc { vs: sh, fs: sh, layouts: [layout], targets: [rhi.Target { format: rhi.Format.BGRA8 }] }), load_uni, load_group: rhi.group(layout, [rhi.Bind.buffer(0, load_uni)])
+        env: gfx.Environment { sun_dir: v3(0.42, 0.70, 0.60), sun_color: v3(17.0, 13.6, 9.2), zenith: v3(0.17, 0.33, 0.62), horizon: v3(0.72, 0.84, 0.82), ground: v3(0.06, 0.075, 0.035), fog_density: 0.0030, fog_falloff: 0.030, fog_base: 0.0, wind: v3(1.6, 0.0, 0.9), gust: 0.5, exposure: 1.0, shadow_distance: 130.0, wetness: 0.0, sun_width: 1.0 }
+        mix: mixer.Mixer.new(), best: Vec.filled(32, 1000.0f32), off: (std.num.parse_u64(app.env("OFF") ?? "0") ?? 0).to_u32()
+    }
+}
+
+/// One step of building. Each is short, so that the picture keeps moving.
+fn Game.build(mut g: Game) needs { rhi.Host, rhi.Plat } {
+    let k = g.step
+    g.step += 1
+    if k < S_LAND {
+        for j in k * LAND_ROWS..std.num.min((k + 1) * LAND_ROWS, LAND_N) { for i in 0..LAND_N {
+            let (x, z) = (g.land.origin_x + i.to_f32() * LAND_CELL, g.land.origin_z + j.to_f32() * LAND_CELL)
+            if x.abs() > 33.0 { continue }
+            g.land.h[(j * LAND_N + i).to_u64()] = ground_at(x, z)
+        } }
+    } else if k < S_WALL {
+        let i = (k - S_LAND).to_f32() / WALLS.to_f32()
+        let (a, b) = (g.wall.total * i, g.wall.total * (i + 1.0 / WALLS.to_f32()))
+        let far = std.f32.min((a - g.wall.total * 0.5).abs(), (b - g.wall.total * 0.5).abs())
+        g.stone.add(wall_slab(g.wall, a, b, if far < 45.0 { 0.36 } else if far < 110.0 { 0.55 } else { 1.0 }), true)
+    } else if k < S_FLOOR {
+        let i = k - S_WALL
+        let z = [-70.0f32, -50.0, -30.0, -10.0, 5.0, 20.0, 35.0, 60.0, 96.0]
+        g.stone.add(floor_slab(g.land, z[i.to_u64()], z[i.to_u64() + 1], if i >= 2 && i < 6 { 0.22 } else if i < 6 { 0.35 } else { 0.7 }), false)
+    } else if k < S_STONES {
+        g.rocks = stone_places(g.land)
+        let b = Slab {}
+        for i in 0..g.rocks.len() {
+            let r = g.rocks[i]
+            let q = i.to_i32()
+            boulder(mut b, v3(r.x, r.y + r.w * 0.12, r.z), v3(r.w * mix(0.85, 1.25, hash3(q, 1, 1)), r.w * mix(0.6, 0.95, hash3(q, 2, 1)), r.w * mix(0.85, 1.25, hash3(q, 3, 1))), i.to_u32() * 7 + 3, if r.w > 1.0 { 22 } else if r.w > 0.4 { 14 } else { 9 })
+        }
+        // Pebbles under the clear water.
+        let d = Dice { s: 12 }
+        for i in 0..900u32 {
+            let z = d.span(-34.0, 28.0)
+            let x = river_x(z) + d.span(-1.0, 1.0) * river_half(z)
+            let r = d.span(0.05, 0.19)
+            boulder(mut b, v3(x, g.land.height(x, z) + r * 0.2, z), v3(r * d.span(0.8, 1.4), r * d.span(0.4, 0.8), r), i + 500, 5)
+        }
+        g.stone.add(b, true)
+    } else if k < S_WOOD { for b in wood_slabs(g.land) { g.stone.add(b, true) } } else if k < S_TEMPLE {
+        g.stone.add(temple_slab(), true)
+        g.stone.add(shrine_slab(g.land), true)
+    } else if k < S_WATER {
+        g.wet.fill(g.land, g.rocks)
+        g.wet.set_falls(falling_water(g.land))
+    } else if k < S_BAKE {
+        g.stone.bake(mut g.baker, (k - S_WATER).to_u64())
+        if k + 1 == S_BAKE { g.stone.bind() }
+    } else if k < S_PLANT { g.grown.push(plant_kind(k - S_BAKE)) } else if k < S_GARDEN {
+        let i = k - S_PLANT
+        if i == 0 { g.garden.giants(g.land) } else if i < 6 { g.garden.layer(g.land, i - 1, [4.6f32, 1.85, 0.98, 0.56, 0.62][(i - 1).to_u64()], if i == 4 { -40.0 } else { -62.0 }, if i == 4 { 32.0 } else if i == 1 { 88.0 } else { 60.0 }) } else if i < 17 {
+            let t = (i - 6).to_f32() / 11.0
+            g.garden.walls(g.wall, g.land, g.wall.total * t, g.wall.total * (t + 1.0 / 11.0))
+        } else { g.garden.details(g.land, g.rocks) }
+    } else if k < S_FOREST {
+        let v: Vec<foliage.Plant> = []
+        std.mem.swap(mut v, mut g.grown)
+        g.forest.push(foliage.Forest.of_plants(g.frame, move v, foliage.ForestDesc { detail: if app.env("BONES_LIGHT") is .Some(_) { 0.45 } else { 0.78 }, spare: 64 }))
+    } else if k < S_HERO {
+        let h = Hero.new(mut g.batch) catch { cast.Bad { why } => {
+            app.log(why)
+            g.app.quit = true
+            return
+        } }
+        h.actor.walker.at = v3(0.6, g.land.height(0.6, 20.0), 20.0)
+        g.hero.push(h)
+    } else if k < S_LIFE {
+        g.fauna.push(Fauna.new(mut g.batch, g.land))
+        g.door = g.batch.add_mesh(door_mesh(), geo.Material { albedo: math.Vec3.ONE, rough: 0.7 })
+    } else if k < S_PLACE {
+        let gone = g.garden.clear_ways()
+        g.forest[0].place(mut g.garden.scatter)
+        g.ready = true
+        app.log("built in ${(rhi.Plat.now_ms() - g.started).to_u32()} ms: ${g.garden.scatter.plants.len()} plants, ${g.stone.triangles} triangles of rock, ${gone} crowns cleared from the ways")
+        if app.env("START") is .Some(t) {
+            let q = [(std.num.parse_f64(p.trim()) ?? 0.0).to_f32() for p in t.split(",")]
+            if q.len() >= 3 {
+                g.hero[0].actor.walker.at = v3(q[0], q[1], q[2])
+                g.goal = route().len() - 1
+            }
+            if q.len() > 3 { g.open = q[3] }
+        }
+    }
+}
+/// The great fall in three sheets, side runs, and the temple's channels.
+fn falling_water(land: geo.Heights) -> Vec<f32> {
+    let v: Vec<f32> = []
+    let w = Wall.new()
+    let mid = w.left + w.turn * 0.5 + (FALL_X / 17.5).asin() * 17.5
+    for q in [(0.0f32, 4.6f32, 0.0f32, 1.0f32), (-0.9, 2.4, 0.45, 2.0), (1.3, 2.0, 0.7, 3.0)] {
+        let p: Vec<math.Vec3> = []
+        let wide: Vec<f32> = []
+        // Over the lip, then clear of the rock.
+        let lip = w.at(mid + q.0, 34.0)
+        for k in 0..26u32 {
+            let t = k.to_f32() / 25.0
+            let y = 35.6 - 35.0 * t.pow(1.35)
+            let rock = w.at(mid + q.0, std.f32.max(y, 0.0))
+            let z = std.f32.max(rock.z + 0.35, lip.z + 0.5 + q.2 + 2.6 * (1.0 - (-t * 3.0).exp()))
+            if k < 2 { z = lip.z - 2.6 + k.to_f32() * 2.0 }
+            p.push(v3(FALL_X + q.0 + (t * 4.0 + q.3).sin() * 0.25, y, z))
+            wide.push(q.1 * mix(0.82, 1.5, t))
+        }
+        sheet(mut v, p, wide, math.Vec3.X, q.3, (0.0, 0.0))
+    }
+    // Thin side falls down the gorge.
+    for q in [(-1.0f32, -30.0f32, 1.5f32), (1.0, -27.0, 1.0), (-1.0, 6.0, 0.9)] {
+        let s = if q.0 < 0.0 { MOUTH - q.1 } else { w.left + w.turn + (q.1 - POOL_Z) }
+        let top = w.top(s)
+        let p: Vec<math.Vec3> = []
+        let wide: Vec<f32> = []
+        let x = w.at(s, top).x
+        for k in 0..30u32 {
+            let y = mix(top + 0.2, 0.0, k.to_f32() / 29.0)
+            let r = w.at(s, std.f32.max(y, 0.0))
+            x = if q.0 < 0.0 { std.f32.max(x, r.x + 0.25) } else { std.f32.min(x, r.x - 0.25) }
+            if y < land.height(x, r.z) - 0.2 { break }
+            p.push(v3(x, y, r.z))
+            wide.push(q.2 * mix(0.6, 1.4, k.to_f32() / 29.0))
+        }
+        // Water keeps its swing: it does not follow every ledge.
+        for _r in 0..5u32 { for k in 1..p.len() - 1 { p[k].x = (p[k - 1].x + p[k].x + p[k + 1].x) / 3.0 } }
+        if p.len() > 3 { sheet(mut v, p, wide, v3(0.0, 0.0, -q.0), 5.0 + q.1 * 0.1, (0.0, 0.0)) }
+    }
+    let st = temple_stand()
+    for x in [-4.3f32, 4.3, 0.0] {
+        let p: Vec<math.Vec3> = []
+        let wide: Vec<f32> = []
+        for k in 0..18u32 {
+            let t = k.to_f32() / 17.0
+            p.push(st.point(x, 0.42 - 17.6 * t * t - 0.4 * t, 3.75 + 2.6 * t))
+            wide.push(if x == 0.0 { mix(2.6, 3.8, t) } else { mix(1.1, 2.0, t) })
+        }
+        sheet(mut v, p, wide, st.turn(math.Vec3.X), 9.0 + x, if x == 0.0 { (0.62, 0.95) } else { (0.40, 0.75) })
+    }
+    v
+}
+
+/// The explorer's own way when nobody steers: up the river, the path, over the log, along the ledge.
+fn route() -> Vec<math.Vec3> {
+    let v: Vec<math.Vec3> = [v3(-1.2, 0.0, 17.6), v3(-4.4, 0.0, 16.6)]
+    for p in PATH { v.push(v3(p[0], p[1], p[2])) }
+    for t in [0.12f32, 0.5, 0.9] { v.push(LOG_A.lerp(LOG_B, t)) }
+    for p in LEDGE { v.push(v3(p[0], p[1], p[2])) }
+    v.push(v3(SHRINE.x + 0.35, 8.6, SHRINE.z + 1.25))
+    v
+}
+/// Ground for feet that are now at height `y`: the log counts only for someone on it.
+fn footing(land: geo.Heights, x: f32, z: f32, y: f32) -> f32 {
+    let h = land.height(x, z)
+    let d = v3(LOG_B.x - LOG_A.x, 0.0, LOG_B.z - LOG_A.z)
+    let t = ((x - LOG_A.x) * d.x + (z - LOG_A.z) * d.z) / d.dot(d)
+    if t < -0.03 || t > 1.03 || y < 5.8 { return h }
+    let len = d.length()
+    let off = ((x - LOG_A.x) * d.z - (z - LOG_A.z) * d.x) / len
+    let r = LOG_R * mix(1.12, 0.94, t)
+    if off.abs() > r * 0.92 { return h }
+    std.f32.max(h, mix(LOG_A.y, LOG_B.y, t) - 0.10 * (t * std.f32.PI).sin() + (r * r - off * off).sqrt() - 0.02)
+}
+/// Turns a wish into where the body may really stand.
+fn Game.allowed(g: Game, from: math.Vec3, to: math.Vec3) -> bool {
+    let h = footing(g.land, to.x, to.z, from.y)
+    let run = (to.x - from.x).hypot(to.z - from.z)
+    if h - from.y > 0.10 + run * 1.3 || from.y - h > 0.45 + run * 1.6 { return false }
+    if water_at(to.z) - h > 1.12 { return false }
+    if to.z > 34.0 || to.z < -62.0 { return false }
+    if to.y < 5.0 && to.x.abs() > wall_half(to.z, to.x.signum()) - 1.2 { return false }
+    if (to.x - SHRINE.x).hypot(to.z - SHRINE.z) < 1.12 && (to.x - SHRINE.x).hypot(to.z - SHRINE.z) < (from.x - SHRINE.x).hypot(from.z - SHRINE.z) { return false }
+    true
+}
+fn Game.slide(g: Game, from: math.Vec3, to: math.Vec3) -> math.Vec3 {
+    let q = to
+    // Stones and trunks push the body round them.
+    for r in g.rocks { if r.w > 0.32 && (r.y - from.y).abs() < 1.6 {
+        let d = (q.x - r.x).hypot(q.z - r.z)
+        let least = r.w * 0.92 + 0.24
+        if d < least && d > 0.001 { q = v3(r.x + (q.x - r.x) / d * least, q.y, r.z + (q.z - r.z) / d * least) }
+    } }
+    for r in g.garden.trunks {
+        let d = (q.x - r.x).hypot(q.z - r.z)
+        let least = r.w * 1.02 + 0.26
+        if d < least && d > 0.001 { q = v3(r.x + (q.x - r.x) / d * least, q.y, r.z + (q.z - r.z) / d * least) }
+    }
+    for p in [q, v3(q.x, q.y, from.z), v3(from.x, q.y, q.z)] { if g.allowed(from, p) { return v3(p.x, footing(g.land, p.x, p.z, from.y), p.z) } }
+    from
+}
+
+fn wrap(a: f32) -> f32 { std.f32.rem_euclid(a + std.f32.PI, std.f32.TAU) - std.f32.PI }
+struct Wish { x: f32 = 0.0, y: f32 = 0.0, run: bool = false, act: bool = false, look_x: f32 = 0.0, look_y: f32 = 0.0, zoom: f32 = 0.0, any: bool = false }
+fn Game.read_input(mut g: Game) -> Wish needs { rhi.Plat } {
+    let i = g.app.input
+    let w = Wish { x: i.axis(app.KEY_A, app.KEY_D) + i.axis(app.KEY_LEFT, app.KEY_RIGHT), y: i.axis(app.KEY_S, app.KEY_W) + i.axis(app.KEY_DOWN, app.KEY_UP), run: i.held(app.KEY_LSHIFT), act: i.hit(app.KEY_E) || i.hit(app.KEY_SPACE) || i.hit(app.KEY_ENTER), zoom: i.wheel }
+    if i.button[0] || i.button[1] || i.button[2] {
+        w.look_x = i.mouse_dx * 0.0042
+        w.look_y = i.mouse_dy * 0.0034
+    }
+    // Touch: the left half walks, the right half looks, a tap acts.
+    for t in i.touches {
+        let first = t
+        for q in g.touch_a { if q.id == t.id { first = q } }
+        let from = first
+        if first.id == t.id && first.x < g.app.w.to_f32() * 0.45 {
+            let reach = g.app.h.to_f32() * 0.12
+            w.x += ((t.x - from.x) / reach).clamp(-1.0, 1.0)
+            w.y -= ((t.y - from.y) / reach).clamp(-1.0, 1.0)
+        }
+    }
+    let kept: Vec<app.Touch> = []
+    for t in i.touches {
+        let old = t
+        for q in g.touch_a { if q.id == t.id { old = q } }
+        if old.x >= g.app.w.to_f32() * 0.45 {
+            w.look_x += (t.x - old.x) * 0.0060
+            w.look_y += (t.y - old.y) * 0.0045
+            kept.push(t)
+        } else { kept.push(old) }
+    }
+    if i.touches.len() > 0 { g.tap += g.app.dt } else {
+        if g.tap > 0.0 && g.tap < 0.25 { w.act = true }
+        g.tap = 0.0
+    }
+    g.touch_a = kept
+    let pad: Vec<f32> = Vec.filled(21, 0.0f32)
+    if rhi.Plat.gamepad(0, mut pad) > 0 {
+        if pad[0].abs() > 0.15 { w.x += pad[0] }
+        if pad[1].abs() > 0.15 { w.y -= pad[1] }
+        if pad[2].abs() > 0.12 { w.look_x += pad[2] * g.app.dt * 2.4 }
+        if pad[3].abs() > 0.12 { w.look_y += pad[3] * g.app.dt * 1.7 }
+        w.run = w.run || pad[6 + 1] > 0.5 || pad[5] > 0.5
+        w.act = w.act || pad[6] > 0.5
+    }
+    let any = w.x != 0.0 || w.y != 0.0 || w.act || w.look_x != 0.0 || w.look_y != 0.0 || w.zoom != 0.0
+    w.any = any
+    if i.hit(16) { g.quiet = !g.quiet }
+    for k in 0..3u32 { if i.hit(app.KEY_1 + k) {
+        g.quality = k
+        g.chosen = true
+    } }
+    w
+}
+fn Game.play(mut g: Game, dt: f32) needs { rhi.Plat } {
+    let w = g.read_input()
+    if w.any {
+        g.played = true
+        g.still = 0.0
+    } else { g.still += dt }
+    // Left alone for a while, the explorer goes on by itself.
+    if g.still > 45.0 { g.played = false }
+    let at = g.hero[0].actor.walker.at
+    let deep = std.f32.max(water_at(at.z) - at.y, 0.0)
+    let want = math.Vec3.ZERO
+    let speed: f32 = 0.0
+    let ways = route()
+    let goal = ways[std.num.min(g.goal, ways.len() - 1)]
+    // The next waypoint follows the player too, so that the blue butterflies always lead on.
+    for k in g.goal..ways.len() { if (ways[k].x - at.x).hypot(ways[k].z - at.z) < 1.5 && (ways[k].y - at.y).abs() < 2.5 || k == g.goal && (goal.x - at.x).hypot(goal.z - at.z) < 0.7 { g.goal = std.num.min(k + 1, ways.len() - 1) } }
+    if g.played {
+        let d = v3(w.x * g.yaw.cos() - w.y * g.yaw.sin(), 0.0, -w.x * g.yaw.sin() - w.y * g.yaw.cos())
+        let l = d.length()
+        if l > 0.05 {
+            want = d.scale(1.0 / l)
+            speed = std.f32.min(l, 1.0) * if w.run { 4.0 } else { 1.75 }
+        }
+    } else if g.time > 5.0 && g.open < 0.0 && g.views.len() == 0 {
+        let d = v3(goal.x - at.x, 0.0, goal.z - at.z)
+        let l = d.length()
+        if g.goal + 1 < ways.len() || l > 0.45 {
+            want = d.scale(1.0 / std.f32.max(l, 0.01))
+            speed = 1.35
+        }
+    }
+    let to_shrine = v3(SHRINE.x - at.x, 0.0, SHRINE.z - at.z)
+    if g.open < 0.0 && to_shrine.length() < 2.0 && at.y > 7.0 {
+        g.near_shrine += dt
+        if w.act || (speed < 0.1 && g.near_shrine > 0.7) || g.near_shrine > 2.6 { g.open = 0.0 }
+    } else if g.open < 0.0 { g.near_shrine = 0.0 }
+    if g.open >= 0.0 && g.open < 3.2 {
+        want = to_shrine.normalize_or_zero()
+        speed = 0.0
+    }
+    speed *= 1.0 - 0.42 * sat(deep / 0.9)
+    let face = if want.length() > 0.1 { wrap((-want.x).atan2(-want.z) - g.hero[0].actor.walker.yaw) } else { 0.0 }
+    let style = anim.Style { lift: 0.05 * sat(deep / 0.4) }
+    let go = anim.Move { forward: speed * std.f32.max(face.cos(), 0.0), turn: (face * 5.0).clamp(-4.0, 4.0), style }
+    let reach = step_to(0.2, 1.0, g.open) * step_to(3.4, 2.5, g.open)
+    g.hero[0].reach = reach
+    let look = if g.open >= 2.8 && g.open < 16.0 { TEMPLE.add(v3(0.0, 4.0, 0.0)) } else if g.open >= 0.0 && g.open < 2.8 { SHRINE.add(v3(0.0, 1.1, 0.0)) } else { g.fauna[0].guide.lerp(v3(FALL_X, 16.0, FALL_Z), 0.5 + 0.5 * (g.time * 0.35).sin()) }
+    let y = at.y
+    walk_on(mut g.hero[0], g.land, go, look, dt, y)
+    let now = g.slide(at, g.hero[0].actor.walker.at)
+    g.hero[0].actor.walker.at = now
+    g.steps(now, deep, speed, dt)
+    g.camera(w, now, dt)
+}
+fn walk_on(mut h: Hero, land: geo.Heights, go: anim.Move, look: math.Vec3, dt: f32, y: f32) { h.tick(go, look, dt) { x, z => footing(land, x, z, y) } }
+/// What feet do to the world: prints, rings, drops and sounds.
+fn Game.steps(mut g: Game, at: math.Vec3, deep: f32, speed: f32, dt: f32) {
+    let c = g.hero[0].actor.walker.contacts
+    let place = g.hero[0].actor.walker.place()
+    let t = g.app.time.to_f32()
+    let fwd = v3(-g.hero[0].actor.walker.yaw.sin(), 0.0, -g.hero[0].actor.walker.yaw.cos())
+    for s in 0..2u32 {
+        let bit: u8 = if s == 0 { 1 } else { 2 }
+        let j = g.hero[0].actor.cast.rig.of(anim.FOOT + if s == 1 { anim.RIGHT } else { 0 }).to_u64()
+        let p = place.point(g.hero[0].actor.world[j].p).add(fwd.scale(0.07))
+        let landed = (c & bit) != 0 && (g.contacts & bit) == 0
+        if deep > 0.05 {
+            if landed && speed > 0.2 {
+                g.wet.ripple(p.x, p.z, t, 0.55 + speed * 0.16)
+                g.wet.splash(v3(p.x, water_at(p.z), p.z), fwd, 5 + (speed * 5.0).to_u32(), 0.7 + speed * 0.22)
+                g.sound(5 + s.to_u64(), v3(p.x, water_at(p.z), p.z), 0.20 + 0.1 * speed)
+            }
+        } else if landed && speed > 0.2 {
+            let e = 0.12f32
+            let slope = ((g.land.height(p.x + e, p.z) - g.land.height(p.x - e, p.z)) / (2.0 * e), (g.land.height(p.x, p.z + e) - g.land.height(p.x, p.z - e)) / (2.0 * e))
+            let on_log = at.y > g.land.height(at.x, at.z) + 0.15
+            let soft = step_to(1.0, 0.3, g.land.height(p.x, p.z) - water_at(p.z)) + 0.55 * step_to(1.4, 0.6, std.f32.min(along(PATH, p.x, p.z).0, along(LEDGE, p.x, p.z).0))
+            if !on_log && soft > 0.1 { g.wet.step_on(v3(p.x, g.land.height(p.x, p.z), p.z), g.hero[0].actor.walker.yaw, slope, if s == 0 { -1.0 } else { 1.0 }, sat(soft)) }
+            g.sound(if on_log { 9 } else { 3 + s.to_u64() }, p, 0.35)
+        }
+    }
+    // Legs standing in the current stir it all the time.
+    if deep > 0.1 && (t * 2.2).floor() != ((t - dt) * 2.2).floor() { g.wet.ripple(at.x, at.z, t, 0.22 + speed * 0.12) }
+    g.contacts = c
+    if g.trail.len() == 0 || g.trail[g.trail.len() - 1].distance(at) > 0.55 {
+        g.trail.push(at)
+        if g.trail.len() > 5 { let _ = g.trail.remove(0) ?? at }
+    }
+}
+/// A gentle camera: behind the explorer when steered, slow pictures of its own before that.
+fn Game.camera(mut g: Game, w: Wish, at: math.Vec3, dt: f32) {
+    g.yaw -= w.look_x
+    g.pitch = (g.pitch - w.look_y).clamp(-1.0, 0.55)
+    g.dist = (g.dist * (1.0 - w.zoom * 0.08)).clamp(2.2, 11.0)
+    let heading = g.hero[0].actor.walker.yaw
+    let going = g.hero[0].actor.walker.go.forward
+    if !g.played {
+        // Swing slowly round the way the path leads.
+        let lead = if g.time < 5.0 { 0.33 } else { heading + 0.42 * (g.time * 0.11 + 0.7).sin() }
+        g.yaw += wrap(lead - g.yaw) * (1.0 - (-dt * 0.45).exp())
+        let tilt = if g.time < 5.0 { 0.10 } else { -0.06 + 0.10 * (g.time * 0.13).sin() }
+        g.pitch += (tilt - g.pitch) * (1.0 - (-dt * 0.5).exp())
+        g.dist += (5.4 + 1.6 * (g.time * 0.09 + 1.2).sin() - g.dist) * (1.0 - (-dt * 0.4).exp())
+    } else if w.look_x == 0.0 && going > 0.3 && g.still < 0.5 { g.yaw += wrap(heading - g.yaw) * (1.0 - (-dt * 0.55).exp()) * step_to(2.6, 1.6, wrap(heading - g.yaw).abs()) }
+    let back = v3(g.yaw.sin() * g.pitch.cos(), -g.pitch.sin(), g.yaw.cos() * g.pitch.cos())
+    let side = v3(g.yaw.cos(), 0.0, -g.yaw.sin())
+    let focus = at.add(v3(0.0, 1.45, 0.0)).add(side.scale(0.55))
+    let eye = focus.add(back.scale(g.dist))
+    // Stay inside the gorge and above ground, water and log.
+    let left = MOUTH - POOL_Z
+    let s = if eye.x < 0.0 { MOUTH - std.f32.max(eye.z, -53.5) } else { left + g.wall.turn + std.f32.max(eye.z, -53.5) - POOL_Z }
+    let open = 100.0
+    for i in 0..15u32 { open = std.f32.min(open, g.wall.at(s + ((i % 5).to_f32() - 2.0) * 0.7, eye.y + ((i / 5).to_f32() - 1.0) * 0.8).x.abs()) }
+    let wide = std.f32.max(open - 0.6, at.x.abs() - 1.2)
+    eye.x = eye.x.clamp(-wide, wide)
+    for k in 1..=6u32 {
+        let q = focus.lerp(eye, k.to_f32() / 6.0)
+        let low = std.f32.max(g.land.height(q.x, q.z) + 0.45, water_at(q.z) + 0.35)
+        if q.y < low { eye.y += (low - q.y) * (6.0 / k.to_f32()) * 0.6 }
+    }
+    eye.y = std.f32.max(eye.y, std.f32.max(g.land.height(eye.x, eye.z) + 0.45, water_at(eye.z) + 0.35))
+    let aim = focus.add(v3(0.0, 0.25 * g.dist * g.pitch.max(0.0), 0.0))
+    if g.open > 2.6 && g.open < 21.0 {
+        // The temple wakes: first its face, then the river in flower.
+        let t = g.open - 2.6
+        let (e, l) = if t < 10.4 { (v3(9.6, 12.2, -44.5).lerp(v3(4.0, 15.5, -43.0), step_to(0.0, 10.4, t)), TEMPLE.add(v3(1.5, mix(6.5, 3.0, step_to(2.0, 10.0, t)), 0.0))) } else { (v3(6.0, 9.5, -33.5).lerp(v3(4.2, 5.4, -12.0), step_to(10.4, 18.4, t)), v3(0.5, 0.0, -10.0).lerp(v3(0.0, 0.6, 12.0), step_to(10.4, 18.4, t))) }
+        let cut = t < dt * 1.5 || t > 10.4 && t < 10.4 + dt * 1.5
+        g.eye = g.eye.lerp(e, if cut { 1.0 } else { 1.0 - (-dt * 5.0).exp() })
+        g.look = g.look.lerp(l, if cut { 1.0 } else { 1.0 - (-dt * 4.0).exp() })
+        return
+    }
+    let first = g.time < 0.1 || (g.open >= 21.0 && g.open < 21.0 + dt * 1.5)
+    let soft = if first { 1.0 } else { 1.0 - (-dt * if g.played { 9.0 } else { 2.5 }).exp() }
+    g.eye = g.eye.lerp(eye, soft)
+    g.look = g.look.lerp(aim, soft)
+}
+/// The temple's water, light, doors and flowers after the wheel was turned.
+fn Game.awake(mut g: Game, dt: f32) {
+    let ways = route()
+    let goal = ways[std.num.min(g.goal, ways.len() - 1)]
+    let lead = if g.open < 0.0 { goal.add(v3(0.0, 1.5, 0.0)) } else { v3(0.0, 1.0, 0.0).add(g.hero[0].actor.walker.at).add(v3(0.0, 1.2, 0.0)) }
+    let here = g.hero[0].actor.walker.at
+    // Never far ahead: they wait where they can be seen.
+    let d = lead.sub(here)
+    let l = d.length()
+    if l > 6.0 { lead = here.add(d.scale(6.0 / l)).add(v3(0.0, 1.0, 0.0)) }
+    lead.y = std.f32.max(lead.y, std.f32.max(g.land.height(lead.x, lead.z), water_at(lead.z)) + 1.0)
+    g.fauna[0].guide = g.fauna[0].guide.lerp(lead, 1.0 - (-dt * 0.9).exp())
+    if g.open < 0.0 { return }
+    let before = g.open
+    g.open += dt
+    for q in [(1.1f32, 8u64), (2.9, 10), (4.8, 7)] { if before < q.0 && g.open >= q.0 { g.sound(q.1, if q.1 == 8 { SHRINE } else { TEMPLE }, 1.0) } }
+    g.wet.flow = sat((g.open - 1.0) / 9.0)
+    // Flowers open down the river as the water reaches them.
+    for i in g.garden.blooms {
+        let p = g.garden.scatter.plants[i.to_u64()].pos
+        let when = 7.0 + (p.z + 62.0) * 0.13 + 2.5 * hash3(i.to_i32(), 1, 5)
+        let k = step_to(when, when + 2.6, g.open)
+        let full = 1.05 + 0.75 * hash3(i.to_i32(), 2, 5)
+        let old = g.garden.scatter.plants[i.to_u64()].scale
+        let next = ((k + 0.10 * (k * std.f32.PI).sin()) * full * 50.0).round() / 50.0
+        if next != old {
+            g.garden.scatter.plants[i.to_u64()].scale = next
+            g.garden.scatter.changed.push(i)
+        }
+    }
+}
+/// Sounds are made one per frame once the world stands, and wait for the browser's first click.
+fn Game.sound(mut g: Game, k: u64, at: math.Vec3, gain: f32) {
+    if k >= g.sounds.len() { return }
+    let _ = g.mix.play(g.sounds[k], mixer.Play { gain, place: .Some(mixer.Place { pos: at, near: if k > 6 { 12.0 } else { 2.5 }, far: 140.0 }) })
+}
+fn Game.listen(mut g: Game, dt: f32) needs { rhi.Plat } {
+    let k = g.sounds.len()
+    if k < 11 && g.time > 0.3 {
+        let r: Option<mixer.Recipe> = match k {
+            0 => mixer.Sfx.preset("waves", 4)
+            1 => mixer.Sfx.preset("stream", 2)
+            2 => mixer.Sfx.preset("birds", 6)
+            3 => Option.Some(mixer.Sfx.footstep(geo.MUD, 0.45, 1))
+            4 => Option.Some(mixer.Sfx.footstep(geo.MUD, 0.45, 2))
+            5 => mixer.Sfx.preset("splash", 3)
+            6 => mixer.Sfx.preset("splash", 8)
+            7 => mixer.Sfx.preset("sparkle", 1)
+            8 => mixer.Sfx.preset("gong", 1)
+            9 => Option.Some(mixer.Sfx.footstep(geo.WOOD, 0.45, 2))
+            _ => mixer.Sfx.preset("slide", 1)
+        }
+        g.sounds.push(g.mix.add_recipe(r ?? mixer.Sfx.describe("stone slab dragged")))
+        if k == 0 { let _ = g.mix.play(g.sounds[0], mixer.Play { bus: mixer.AMBIENCE, looped: true, gain: 1.6, pitch: 1.5, fade_in: 2.0, place: .Some(mixer.Place { pos: v3(FALL_X, 4.0, FALL_Z + 4.0), near: 14.0, far: 180.0 }) }) }
+        if k == 1 { g.river_voice = g.mix.play(g.sounds[1], mixer.Play { bus: mixer.AMBIENCE, looped: true, gain: 0.7, fade_in: 2.0, place: .Some(mixer.Place { pos: g.eye, near: 4.0, far: 60.0 }) }) }
+        if k == 2 { let _ = g.mix.play(g.sounds[2], mixer.Play { bus: mixer.AMBIENCE, looped: true, gain: 0.5, fade_in: 3.0 }) }
+    }
+    // The nearest reach of the river.
+    if k > 1 { g.mix.move_to(g.river_voice, v3(river_x(g.eye.z - 3.0), water_at(g.eye.z), g.eye.z - 3.0), math.Vec3.ZERO) }
+    g.mix.mute(mixer.MASTER, g.quiet)
+    let f = g.look.sub(g.eye).normalize_or_zero()
+    g.mix.listener = mixer.Listener { pos: g.eye, forward: f }
+    g.mix.pump(dt)
+}
+
+fn Game.advance(mut g: Game, dt: f32) needs { rhi.Plat } {
+    g.play(dt)
+    g.awake(dt)
+    g.time += dt
+    g.fauna[0].tick(g.land, g.hero[0].actor.walker.at, dt)
+    g.wet.tick(dt, g.app.time.to_f32())
+}
+pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat } {
+    if !g.app.begin() { return }
+    let t0 = std.perf.now_ns()
+    if !g.ready {
+        // The browser's clock, since `std.perf` may stand still there.
+        let from = rhi.Plat.now_ms()
+        while !g.ready && !g.app.quit && rhi.Plat.now_ms() - from < 14.0 { g.build() }
+        rhi.write_f32(g.load_uni, 0, [g.step.to_f32() / S_PLACE.to_f32(), g.app.time.to_f32(), g.app.w.to_f32() / g.app.h.to_f32(), 0.0])
+        let c = rhi.Cmd.new()
+        c.render([rhi.Color { view: rhi.SCREEN_VIEW, clear: .Some((0.0f32, 0.0f32, 0.0f32, 1.0f32)) }], .None, 0)
+        c.pipeline(g.loading)
+        c.group(0, g.load_group)
+        c.draw(3, 1)
+        c.end()
+        let _ = c.submit()
+        if app.env("LOADSHOT") is .Some(p) { if g.step > 60 && g.view_at == 0 {
+            app.screenshot(p, g.app.w, g.app.h)
+            g.view_at = 1
+        } }
+        g.app.end()
+        if g.ready { g.view_at = 0 }
+        return
+    }
+    // Asked for pictures of later moments, it plays there without drawing.
+    while g.moment_at < g.moments.len() && g.time < g.moments[g.moment_at] - 1.2 { g.advance(1.0 / 60.0) }
+    g.advance(g.app.dt)
+    let (eye, look) = if g.views.len() > 0 { g.views[g.view_at] } else { (g.eye, g.look) }
+    // A machine that cannot keep up draws fewer pixels, step by step, unless the visitor chose.
+    if g.app.dt > 0.021 && g.time > 2.0 { g.slow += g.app.dt } else { g.slow = std.f32.max(g.slow - g.app.dt * 0.6, 0.0) }
+    if g.slow > 1.2 && g.size > 0.5 {
+        g.size -= 0.1
+        g.slow = 0.0
+    }
+    g.frame.post.scale = if g.chosen { [0.55f32, 0.75, 1.0][g.quality.to_u64()] } else { g.size }
+    let env = g.env
+    env.exposure = step_to(-0.2, 1.4, g.time)
+    let cam = gfx.Camera { eye, target: look, fov: 0.86, near: 0.08 }
+    g.frame.begin(g.app.w, g.app.h, g.app.time, cam, env, g.lights())
+    // Whoever walks presses the leaves aside, and they come back behind; the camera keeps its own view free.
+    let at = g.hero[0].actor.walker.at
+    let balls: Vec<math.Vec4> = [math.Vec4.new(at.x, at.y + 0.7, at.z, 0.95), math.Vec4.new(eye.x, eye.y, eye.z, 0.8)]
+    for i in 0..g.trail.len() {
+        let p = g.trail[g.trail.len() - 1 - i]
+        balls.push(math.Vec4.new(p.x, p.y + 0.35, p.z, 0.72 - 0.13 * i.to_f32()))
+    }
+    g.forest[0].push(balls)
+    let chest = at.add(v3(0.0, 1.15, 0.0))
+    let gap = chest.sub(eye)
+    let shown = g.views.len() == 0 && (g.open < 2.6 || g.open > 21.0)
+    g.forest[0].open_view(eye, if shown { eye.add(gap.scale(std.f32.max(gap.length() - 0.55, 0.0) / std.f32.max(gap.length(), 0.01))) } else { eye.add(look.sub(eye).normalize_or_zero()) }, 0.85)
+    g.forest[0].sync(mut g.garden.scatter)
+    g.wet.upload()
+    g.wet.resize(g.frame)
+    rhi.write_f32(g.stone.extra, 0, [g.wet.flow, if app.env("KINDS") is .Some(_) { 1.0 } else { 0.0 }, 0.0, 0.0])
+    g.batch.clear()
+    g.hero[0].draw(mut g.batch, eye)
+    g.fauna[0].draw(mut g.batch)
+    let st = temple_stand()
+    let slide = 1.38 * step_to(2.8, 9.0, g.open)
+    let shake = if g.open > 2.8 && g.open < 9.0 { (g.open * 60.0).sin() * 0.004 } else { 0.0 }
+    for s in [0.0f32, std.f32.PI] {
+        // Two leaves, each the other's mirror image by a half turn, slide into the wall.
+        let o: f32 = if s == 0.0 { -1.0 } else { 1.0 }
+        let m = math.Mat4.from_scale_rotation_translation(v3(if s == 0.0 { 1.0 } else { -1.0 }, 1.0, 1.0), math.Quat.from_rotation_y(st.yaw), st.point(o * (DOOR_W + slide), 1.0 + shake, -1.25))
+        g.batch.push(g.door, m)
+    }
+    g.batch.upload()
+    let c = rhi.Cmd.new()
+    g.forest[0].compute(g.frame, mut c)
+    for k in g.frame.shadows() {
+        g.frame.begin_shadow(mut c, k)
+        g.stone.cast(mut c)
+        g.batch.cast(mut c)
+        g.forest[0].cast(mut c, k)
+        c.end()
+    }
+    g.frame.begin_opaque(mut c)
+    g.batch.draw(mut c)
+    // Leaves first: most of the costly rock then lies behind them.
+    if g.off != 1 { g.forest[0].draw(mut c) }
+    g.stone.draw(mut c)
+    c.end()
+    g.frame.resolve_scene(mut c)
+    g.wet.haze(g.frame, mut c)
+    g.frame.resume_late(mut c)
+    g.wet.draw(mut c)
+    g.batch.draw_late(mut c)
+    c.end()
+    g.frame.finish(mut c)
+    let _ = c.submit()
+    g.cpu = std.perf.now_ns() - t0
+    g.listen(g.app.dt)
+    g.shoot()
+    g.app.end()
+    for k in 0..32u32 { if rhi.timing(k) > 0.0 { g.best[k.to_u64()] = std.f32.min(g.best[k.to_u64()], rhi.timing(k)) } }
+}
+/// Light from the woken temple.
+fn Game.lights(g: Game) -> Vec<gfx.Light> {
+    let k = step_to(2.0, 9.0, g.open)
+    let v: Vec<gfx.Light> = []
+    if g.open > 0.8 { v.push(gfx.Light { pos: SHRINE.add(v3(0.0, 1.9, 0.0)), range: 6.0, color: v3(1.2, 7.0, 5.6).scale(step_to(0.8, 2.0, g.open)), shadow: false }) }
+    if k > 0.0 {
+        let st = temple_stand()
+        v.push(gfx.Light { pos: st.point(0.0, 3.0, -3.0), range: 16.0, color: v3(150.0, 82.0, 28.0).scale(k), shadow: false })
+        v.push(gfx.Light { pos: st.point(0.0, 4.0, 4.5), range: 18.0, color: v3(3.0, 16.0, 13.0).scale(k), shadow: false })
+    }
+    v
+}
+/// With VIEWS set: settles, writes one picture for each view, then ends.
+fn Game.shoot(mut g: Game) needs { rhi.Host, rhi.Plat } {
+    if g.moment_at < g.moments.len() && g.time >= g.moments[g.moment_at] {
+        let at = g.hero[0].actor.walker.at
+        app.log("moment ${g.moments[g.moment_at]}: at ${at.x} ${at.y} ${at.z} goal ${g.goal} open ${g.open} eye ${g.eye.x} ${g.eye.y} ${g.eye.z} ground ${g.land.height(g.eye.x, g.eye.z)} ${[g.land.height(g.eye.x + i.to_f32() * 0.4 - 1.2, g.eye.z - 0.4) for i in 0..7u32]} wall ${[g.wall.at(if g.eye.x < 0.0 { MOUTH - g.eye.z } else { g.wall.left + g.wall.turn + g.eye.z - POOL_Z }, g.eye.y + i.to_f32() * 0.5 - 1.0).x for i in 0..5u32]}")
+        let out = app.env("OUT") ?? "build/view"
+        app.screenshot("${out}${g.moment_at}.png", g.app.w, g.app.h)
+        g.moment_at += 1
+        if g.moment_at >= g.moments.len() { g.app.quit = true }
+        return
+    }
+    if g.views.len() == 0 { return }
+    g.settle += 1
+    if g.settle < (std.num.parse_i64(app.env("SETTLE") ?? "50") ?? 50).to_u32() { return }
+    g.settle = 20
+    let out = app.env("OUT") ?? "build/view"
+    app.screenshot("${out}${g.view_at}.png", g.app.w, g.app.h)
+    g.view_at += 1
+    if g.view_at >= g.views.len() {
+        g.view_at = 0
+        g.app.quit = true
+    }
+}
+pub fn main() -> u8 {
+    provide { rhi.Host, rhi.Plat, std.tasks.PoolTasks } {
+        let g = init()
+        while !g.app.quit { frame(mut g) }
+        app.log("least gpu ms: opaque ${g.best[1]} late ${g.best[2]} post ${g.best[3]} cull ${g.best[10]} shadow ${g.best[31]} ; ${[i for i in 0..32u64 if g.best[i] < 999.0]} ${[f for f in g.best if f < 999.0]}; cpu ${g.cpu / 1000} us")
+        0
+    }
+}
+@export("bones_start") pub fn web_start() -> u64 { provide { rhi.Host, rhi.Plat, par.Web } { std.hot.box_new(init()) } }
+@export("bones_frame") pub fn web_frame(h: u64) {
+    provide { rhi.Host, rhi.Plat } {
+        let g: Game = std.hot.box_take(h)
+        frame(mut g)
+        std.hot.box_put(h, move g)
+    }
+}
