@@ -197,7 +197,14 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - `rhi`: `Plat.pad_info`, `pad_raw`, `pad_map`, `pad_motion`, `pad_rumble` (motors in the triggers too) and `pad_light`. `logic`: `PadL2` and `PadR2`, the triggers pressed.
 - `tools/bones playtest my_game --pad` plays to the goals on a gamepad instead of the keys.
 - [`letters`](engine/letters/README.md): text shaping in every script, without a graphics card. Arabic joins, Devanagari and its sisters reorder, Thai, Hebrew, Khmer, Myanmar and Tibetan place their signs; clusters say where a caret may stand, emoji sequences count as one, columns and language rules are options, and what was shaped once is remembered. On 100,000 real words it gives what HarfBuzz gives, but for one in one font; the README names what differs. A browser game grows by 70 KB (brotli) when it uses it.
+- `tools/bones font cut IN.ttf OUT.ttf --text FILE… --range A-B… --script NAME…` leaves in a font only what the texts of a game can need, with every form that shaping makes of them: Noto Sans goes from 607 to 136 KB, Noto Sans JP from 4.4 MB to 0.7 for 1,841 glyphs. `font show` tells what a font holds. Both say what its licence asks. In code it is `letters.cut`.
 - A recipe for a line in any script with a caret that never cuts a letter.
+- `ui`: text in every language. One call, `k.speak()` before `k.show()` (`u.canvas.speak()` without kit), and Arabic joins, Hindi reorders, Hebrew runs from the right, Thai and Japanese find their line ends, emoji have colours, and whole screens turn round for languages read from the right. Fonts for 20 scripts come with Bones and are only added when the words of a game need them; the others are the system's or the browser's. Games that do not call it look as before.
+- `ui`: fields select, copy, cut and paste, move by whole letters of any script, and take input methods in browsers.
+- `ui.Strings`: plural forms of all languages of Unicode's list, `number` (`1.234.567`, `12,34,567`), `choose(app.languages())` for the language of the player, `pseudo_rtl`. `ui.check_languages` tries a screen in all languages of a game and names letters without a font and texts too long.
+- `lines`: Unicode's rules for direction, letters and line ends as a package of its own. `app.languages()` tells what the player's system or browser prefers.
+- `ui`: `Painter.draw_into` paints an interface into a texture, for a sign or a screen in the world; the board in `games/market` does so.
+- The demo `games/languages`: 51 languages on one page, a dialogue in six, settings in Arabic, and a chat.
 
 ### Changed
 - `ui`: `scene_text` keeps off the edges of a narrow screen, and in a column in the middle of the screen its lines are centred.
@@ -229,6 +236,7 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - Windmill Village: the child you play is low-poly, `rambler` of `cast`: a face you can read from afar, and a scarf that flies.
 
 ### Fixed
+- `app`: a game run without a window, or by a tool, no longer stops with `requires_violation in std.f64.clamp` when its first frames take no time at all.
 - `ui`: a line no longer ends behind a slash or a minus that begins a word, such as `/mute` or `-5`.
 - `tools/bones playtest` drives on winding roads, brakes before a bend when the game shows it the road with `agent.way`, sails to crates that lie still, and flies: up, down, with more power for climbing, and slow enough to land. It answers people who talk to the player.
 - `games/show_neon`: in a small window the rain was dark dashes; now it is light at every size.

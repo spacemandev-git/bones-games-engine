@@ -120,7 +120,12 @@ const cases = {
   'a phone types with its own keyboard while a text field waits, and only then': async p => {
     const c = await p.context().newCDPSession(p), touch = async (x, y) => { await c.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y }] }); await c.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] }) }
     const on = () => p.evaluate(async () => { await tick(100); return document.activeElement.tagName === 'INPUT' }), ask = k => p.evaluate(k => H.bones_plat_keyboard(k), k), got = () => p.evaluate(async () => { await tick(50); return poll().filter(e => e[0] === 1 || e[0] === 14).map(e => e.join()).join(' ') })
-    await p.mouse.move(50, 50); await p.mouse.down(); await p.mouse.up(); await ask(1); if (await on()) return 'open for a mouse'; await ask(0)
+    await p.mouse.move(50, 50); await p.mouse.down(); await p.mouse.up(); await ask(1)
+    // With a mouse the same field has the focus for input methods: plain keys come once and as ever, what is composed comes as 17 and 18 and then as typed text.
+    if (!await on()) return 'no place for an input method'; await got(); await p.keyboard.type('a'); const real = await got(); await p.evaluate(() => poll())
+    await c.send('Input.imeSetComposition', { text: 'に', selectionStart: 1, selectionEnd: 1 }); await c.send('Input.insertText', { text: '日' }); const ime = await p.evaluate(async () => { await tick(50); return poll().map(e => e.slice(0, 2).join()).join(' ') })
+    if (real !== '1,4 14,97' || ime !== '17,1 18,12395 17,1 18,26085 17,0 14,26085') return 'with a mouse: ' + real + ' | ' + ime
+    await ask(0); if (await on()) return 'still there for a mouse'
     await touch(20, 30); await ask(1); await touch(20, 30); if (!await on()) return 'not open for a finger'
     await got(); await p.keyboard.type('a 7'); await p.keyboard.press('Backspace'); await p.keyboard.insertText('né'); const plain = await got()
     // A keyboard that corrects what it wrote: the word under the finger is taken back and written anew.
