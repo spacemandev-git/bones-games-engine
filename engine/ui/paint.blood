@@ -1,0 +1,686 @@
+namespace ui
+
+/// Black or white, whichever reads better on `c`.
+fn best_ink(c: Color) -> Color { if contrast(c, WHITE) > contrast(c, BLACK) { WHITE } else { BLACK } }
+fn Theme.toned(t: Theme, k: Tone) -> Color { match k { .Normal => t.text, .Accent => t.accent, .Danger => t.bad, .Quiet => t.dim, .Good => t.good, .Warn => t.warn } }
+
+/// Ends the frame: lays everything out, then draws it into `canvas`. Pass that to `Painter.draw`.
+pub fn Ui.finish(mut u: Ui) {
+    if u.stack.len() > 1 { u.faults.push("${u.stack.len() - 1} container(s) not closed; the innermost is `${u.nodes[u.top().to_u64()].name}`") }
+    u.stack.truncate(1)
+    u.show_toasts()
+    u.show_tip()
+    u.solve()
+    u.scroll_boxes()
+    let layers: Vec<u32> = []
+    for i in 0..u.nodes.len() {
+        let l = u.nodes[i].layer
+        if !layers.contains(l) { layers.push(l) }
+        if i > 0 { u.animate(i) }
+        u.inherit(i)
+    }
+    layers.sort()
+    let s = u.scale
+    u.canvas.push(0.0, 0.0, s, 1.0)
+    u.hits.clear()
+    for l in layers {
+        let blurred = l >= 10
+        for i in 0..u.nodes.len() {
+            if u.nodes[i].layer != l { continue }
+            if blurred {
+                u.canvas.backdrop()
+                blurred = false
+            }
+            let c = u.nodes[i].clip
+            let r = u.nodes[i].r
+            u.canvas.clip = Clip { r: Rect { x: c.x * s, y: c.y * s, w: c.w * s, h: c.h * s }, radius: 0.0 }
+            u.canvas.push(0.0, u.nodes[i].slide, 1.0, u.nodes[i].fade)
+            if i > 0 {
+                let p = u.nodes[i].parent.to_u64()
+                u.nodes[i].paper0 = u.nodes[p].paper0
+                u.nodes[i].paper1 = u.nodes[p].paper1
+            }
+            u.paint(i)
+            u.canvas.pop()
+            let blocks = u.nodes[i].acts || !(u.nodes[i].area.look is .None | .Shade | .Backdrop) || u.nodes[i].area.scroll
+            if blocks { u.hits.push(Hit { id: u.nodes[i].id, r: r.cut(c), layer: l, acts: u.nodes[i].acts && !u.nodes[i].off, parent: u.nodes[u.nodes[i].parent.to_u64()].id }) }
+        }
+    }
+    u.canvas.clip = Clip { r: rect(0.0, 0.0, u.w * s, u.h * s), radius: 0.0 }
+    u.canvas.pop()
+    u.was_modal = u.modal
+    if !u.held { u.active = 0 }
+    if u.states.len() > 4096 { u.forget() }
+}
+/// Drops what is remembered about widgets not seen for a while.
+fn Ui.forget(mut u: Ui) {
+    let kept: Vec<State> = []
+    let index: Map<u64, u64> = Map.new()
+    for s in u.states {
+        if s.seen + 600 > u.frame {
+            index.insert(s.id, kept.len())
+            kept.push(s)
+        }
+    }
+    u.states = kept
+    u.state_of = index
+}
+fn Ui.inherit(mut u: Ui, i: u64) {
+    if i == 0 { return }
+    let p = u.nodes[i].parent.to_u64()
+    u.nodes[i].fade *= u.nodes[p].fade
+    u.nodes[i].slide = u.nodes[p].slide
+    if u.nodes[i].area.appear && !u.access.reduced_motion {
+        let t = (u.states[u.nodes[i].state].age / 0.22).clamp(0.0, 1.0)
+        let e = 1.0 - (1.0 - t) * (1.0 - t) * (1.0 - t)
+        u.nodes[i].fade *= e
+        if !(u.nodes[i].area.anchor is .Fill) { u.nodes[i].slide += (1.0 - e) * 18.0 }
+    }
+}
+fn Ui.show_toasts(mut u: Ui) {
+    for t in mut u.toasts { t.age += u.dt }
+    u.toasts.retain { t => t.age < t.life }
+    if u.toasts.len() == 0 { return }
+    u.layer = 80
+    let k = u.add(Node { id: 0, kind: .Group, name: "toasts", area: Area { anchor: .Top, dy: 16.0, gap: 8.0, align: .Some(.Center) } }, 0)
+    for i in 0..u.toasts.len() {
+        let t = u.toasts[i].clone()
+        let g = u.add(Node { id: 0, kind: .Group, name: "toast", area: Area { dir: .Row, gap: 10.0, pad: 18.0, pad_y: .Some(11.0), look: .Panel, appear: true }, fade: ((t.life - t.age) / 0.25).clamp(0.0, 1.0) }, k.to_u32())
+        let c = u.theme.toned(t.tone)
+        if !(t.icon is .None) { let _ = u.add(Node { id: 0, kind: .Icon, name: "icon", icon: t.icon, color: c, nw: 22.0, nh: 22.0 }, g.to_u32()) }
+        let s = u.style(16.0, u.theme.strong, u.theme.text)
+        let m = u.canvas.measure(t.text, s, 0.0)
+        let _ = u.add(Node { id: 0, kind: .Text, name: t.text.clone(), text: t.text.clone(), style: s, nw: m.0 + 0.5, nh: m.1 }, g.to_u32())
+    }
+    u.layer = 0
+}
+fn Ui.show_tip(mut u: Ui) {
+    let .Some(t) = u.tip.clone() else { return }
+    let r = u.states[t.0].r
+    let s = u.style(14.0, u.theme.body, u.theme.text)
+    let m = u.canvas.measure(t.1, s, 260.0)
+    let (w, h) = (m.0 + 24.0, m.1 + 16.0)
+    let above = r.y - h - 10.0 > u.safe.top
+    let x = (r.cx() - w * 0.5).clamp(u.safe.left + 6.0, std.f32.max(u.w - u.safe.right - w - 6.0, u.safe.left + 6.0))
+    let y = if above { r.y - h - 8.0 } else { r.bottom() + 8.0 }
+    u.layer = 90
+    let g = u.add(Node { id: 0, kind: .Group, name: "tooltip", area: Area { anchor: .TopLeft, dx: x - u.safe.left, dy: y - u.safe.top, w: .Px(w), pad: 12.0, pad_y: .Some(8.0), look: .Panel, appear: true } }, 0)
+    let _ = u.add(Node { id: 0, kind: .Text, name: t.1.clone(), text: t.1.clone(), style: s, wrap: true, nw: m.0 + 0.5, nh: m.1 }, g.to_u32())
+    u.layer = 0
+}
+/// Wheel, finger drags and focus move scrolling boxes; the offset glides to its goal.
+fn Ui.scroll_boxes(mut u: Ui) {
+    let over: u64 = 0
+    for i in 0..u.nodes.len() { if u.nodes[i].area.scroll && u.nodes[i].r.cut(u.nodes[i].clip).has(u.mx, u.my) && u.nodes[i].layer >= u.was_modal { over = i } }
+    for i in 0..u.nodes.len() {
+        if !u.nodes[i].area.scroll { continue }
+        let k = u.nodes[i].state
+        let s = u.states[k]
+        if i == over && u.wheel != 0.0 { s.goal -= u.wheel * 70.0 }
+        if i == over && u.held && u.touch && !u.pressed {
+            s.goal -= u.dragged
+            s.scroll = s.goal
+            // A drag is not a tap.
+            if u.dragged.abs() > 3.0 { u.active = 0 }
+        }
+        if u.nav && u.focus != 0 {
+            for n in 0..u.nodes.len() {
+                if u.nodes[n].id != u.focus || !u.inside(n, i) { continue }
+                let (r, b) = (u.nodes[n].r, u.nodes[i].r)
+                if r.y < b.y + 8.0 { s.goal = s.scroll - (b.y + 8.0 - r.y) }
+                if r.bottom() > b.bottom() - 8.0 { s.goal = s.scroll + r.bottom() - b.bottom() + 8.0 }
+            }
+        }
+        s.goal = s.goal.clamp(0.0, s.range)
+        s.scroll = glide(s.scroll, s.goal, if u.access.reduced_motion { 1000.0 } else { 18.0 }, u.dt)
+        u.states[k] = s
+    }
+}
+fn Ui.inside(u: Ui, n: u64, box_: u64) -> bool {
+    let k = n
+    while k != 0 {
+        if k == box_ { return true }
+        k = u.nodes[k].parent.to_u64()
+    }
+    false
+}
+
+/// The theme's text colours are made for panels; straight on a backdrop of the other shade the panel's own colour reads better.
+fn Ui.ink_on(u: Ui, i: u64, c: Color) -> Color {
+    let (a, b) = (u.nodes[i].paper0, u.nodes[i].paper1)
+    let o = u.theme.surface.alpha(1.0)
+    if !(c == u.theme.text || c == u.theme.dim) || std.f32.max(contrast(c, a), contrast(c, b)) > 4.0 || contrast(o, a) < 4.5 { c } else { o }
+}
+/// A colour that shows on the dark dials and slots of every theme.
+fn bright(c: Color) -> Color {
+    let k = 1.0 / std.f32.max(std.f32.max(c.r, c.g), std.f32.max(c.b, 0.1))
+    let o = if contrast(c.alpha(1.0), rgb(0x0b0e16)) < 5.5 { Color { r: c.r * k, g: c.g * k, b: c.b * k, a: c.a } } else { c }
+    while contrast(o.alpha(1.0), rgb(0x0b0e16)) < 5.0 { o = o.lighter(0.06) }
+    o
+}
+/// Notes what the contrast check needs: letters `ink` over `paper`, itself over whatever is behind.
+fn Ui.wrote(mut u: Ui, i: u64, ink: Color, paper: Option<Color>) {
+    u.nodes[i].ink = ink
+    if paper is .Some(p) {
+        u.nodes[i].paper0 = p.over(u.nodes[i].paper0)
+        u.nodes[i].paper1 = p.over(u.nodes[i].paper1)
+    }
+}
+/// Draws one line of text centred up and down in `r`, shortened with an ellipsis when it cannot fit.
+fn Ui.line_in(mut u: Ui, i: u64, t: str, r: Rect, s: TextStyle) {
+    if t.is_empty() { return }
+    let m = u.canvas.measure(t, s, 0.0)
+    let x = if s.align is .Left { r.x } else if s.align is .Center { r.cx() } else { r.right() }
+    if m.0 <= r.w + 1.0 {
+        u.canvas.text(t, x, r.cy() - m.1 * 0.5, s, 0.0)
+        return
+    }
+    let k = r.w / m.0
+    if k > 0.8 {
+        let q = TextStyle { size: s.size * k * 0.995, ..s }
+        u.canvas.text(t, x, r.cy() - m.1 * k * 0.5, q, 0.0)
+        return
+    }
+    u.nodes[i].cut = true
+    let n = t.floor_char_boundary((t.len().to_f32() * k).to_u64())
+    while n > 0 {
+        let short = "${t[0..n]}…"
+        let w = u.canvas.measure(short, s, 0.0)
+        if w.0 <= r.w {
+            u.canvas.text(short, x, r.cy() - m.1 * 0.5, s, 0.0)
+            return
+        }
+        n = t.floor_char_boundary(n - 1)
+    }
+}
+fn Ui.ring(mut u: Ui, r: Rect, radius: f32, k: f32) {
+    if k < 0.02 { return }
+    let pulse: f32 = if u.access.reduced_motion { 0.0 } else { (u.time * 4.0).sin() * 0.5 + 0.5 }
+    u.canvas.rect(r.inset(-3.0 - (1.0 - k) * 5.0), Paint { fill: CLEAR, border: 2.5, border_color: u.theme.accent.lighter(pulse * 0.35).fade(k), radius: radius + 3.0, cut: u.theme.cut })
+}
+
+fn Ui.paint(mut u: Ui, i: u64) {
+    match u.nodes[i].kind {
+        .Group => u.paint_group(i)
+        .Text => u.paint_text(i)
+        .Button => u.paint_button(i)
+        .Toggle => u.paint_toggle(i)
+        .Slider => u.paint_slider(i)
+        .Field => u.paint_field(i)
+        .Choice => u.paint_choice(i)
+        .Tab => u.paint_tab(i)
+        .Row => u.paint_row(i)
+        .Bar => u.paint_bar(i)
+        .Icon => {
+            let (k, r, c) = (u.nodes[i].icon, u.nodes[i].r, u.nodes[i].color)
+            u.canvas.icon(k, r.middle(std.f32.min(r.w, r.h)), c)
+        }
+        .Keys => u.paint_keys(i)
+        .Slot => u.paint_slot(i)
+        .Gauge => u.paint_gauge(i)
+        .Speedo => u.paint_speedo(i)
+        .Minimap => u.paint_minimap(i)
+        .Rule => {
+            let r = u.nodes[i].r
+            let c = u.theme.border
+            u.canvas.rect(rect(r.x, r.cy(), r.w, 1.0), Paint { fill: c.alpha(std.f32.max(c.a, 0.25)) })
+        }
+        .Space => {}
+        .Picture => {
+            let (k, r) = (u.nodes[i].image, u.nodes[i].r)
+            let q = u.theme.radius * 0.5
+            u.canvas.image(k, r, WHITE, q)
+        }
+        .Stick => u.paint_stick(i)
+        .Pad => u.paint_touch_button(i)
+        .Swatch => {
+            let (r, c, on) = (u.nodes[i].r, u.nodes[i].color, u.nodes[i].on)
+            let s = u.states[u.nodes[i].state]
+            let q = std.f32.min(u.theme.radius * 0.6, r.w * 0.3)
+            let k = u.theme.text
+            u.canvas.rect(r.inset(3.0 - s.hover), Paint { fill: c.lighter(0.1), fill2: .Some(c.darker(0.12)), radius: q, cut: u.theme.cut, border: if on { 3.0 } else { 0.0 }, border_color: k })
+            u.ring(r, q, s.focus)
+        }
+    }
+}
+fn Ui.paint_group(mut u: Ui, i: u64) {
+    let (r, look) = (u.nodes[i].r, u.nodes[i].area.look)
+    let t = u.theme.clone()
+    match look {
+        .None => {}
+        .Panel => {
+            // Small panels get smaller corners and shadows.
+            let k = (std.f32.min(r.w, r.h) / 120.0).clamp(0.35, 1.0)
+            let q = std.f32.min(t.radius * (if k < 0.9 { 0.7 } else { 1.0 }), std.f32.min(r.w, r.h) * 0.5)
+            if t.shadow.a > 0.0 { u.canvas.shadow(r.shift(0.0, t.shadow_drop * k), q, t.shadow_blur * k, t.shadow) }
+            u.canvas.rect(r, Paint { fill: t.surface, radius: q, cut: t.cut, border: t.border_width, border_color: t.border, blur: t.surface.a < 1.0 })
+            u.wrote(i, CLEAR, .Some(t.surface))
+            if k >= 0.9 { u.ornament(r, q) }
+        }
+        .Card => {
+            let q = std.f32.min(t.radius * 0.7, 20.0)
+            u.canvas.rect(r, Paint { fill: t.raised, radius: q, cut: t.cut, border: t.border_width * 0.5, border_color: t.border.fade(0.6) })
+            u.wrote(i, CLEAR, .Some(t.raised))
+        }
+        .Well => {
+            u.canvas.rect(r, Paint { fill: t.well, radius: std.f32.min(t.radius * 0.7, 20.0), cut: t.cut, border: 1.0, border_color: t.border.fade(0.5) })
+            u.wrote(i, CLEAR, .Some(t.well))
+        }
+        .Scrim => {
+            let k = t.bg.darker(0.35).alpha(0.62)
+            u.canvas.rect(r, Paint { fill: k, blur: true })
+            u.wrote(i, CLEAR, .Some(k))
+        }
+        .Shade => {
+            let k = t.surface.alpha(if u.narrow() { 0.86 } else { 0.92 })
+            u.nodes[0].paper0 = k.over(BLACK)
+            u.nodes[0].paper1 = k.over(WHITE)
+            if u.narrow() { u.canvas.rect(r, Paint { fill: k, blur: true }) } else {
+                u.canvas.rect(rect(r.x, r.y, r.w * 0.2, r.h), Paint { fill: k })
+                u.canvas.rect(rect(r.x + r.w * 0.2, r.y, r.w * 0.4, r.h), Paint { fill: k, fill2: .Some(k.alpha(0.0)), angle: 0.0 })
+            }
+        }
+        .Backdrop => {
+            u.canvas.rect(r, Paint { fill: t.bg, fill2: .Some(t.bg2), angle: 1.2 })
+            let s = std.f32.max(r.w, r.h)
+            u.canvas.circle(r.x + r.w * 0.86, r.y + r.h * 0.1, s * 0.5, Paint { fill: t.accent.alpha(0.16), fill2: .Some(t.accent.alpha(0.0)), radial: true })
+            u.canvas.circle(r.x + r.w * 0.06, r.y + r.h * 0.96, s * 0.45, Paint { fill: t.accent2.alpha(0.13), fill2: .Some(t.accent2.alpha(0.0)), radial: true })
+            u.wrote(i, CLEAR, .Some(t.bg))
+            // What follows lies on it, though it is no parent.
+            u.nodes[0].paper0 = t.bg
+            u.nodes[0].paper1 = t.bg2
+        }
+    }
+    if u.nodes[i].area.scroll {
+        let s = u.states[u.nodes[i].state]
+        if s.range > 1.0 {
+            let h = r.h - 12.0
+            let bar = std.f32.max(h * r.h / (r.h + s.range), 28.0)
+            let y = r.y + 6.0 + (h - bar) * (s.scroll / s.range).clamp(0.0, 1.0)
+            u.canvas.rect(rect(r.right() - 6.0, y, 4.0, bar), Paint { fill: t.text.alpha(0.35), radius: 2.0 })
+        }
+    }
+}
+fn Ui.ornament(mut u: Ui, r: Rect, q: f32) {
+    let t = u.theme.clone()
+    match t.ornament {
+        .None => {
+            let (half, c) = (r.w * 0.5 - q, t.text.alpha(0.32))
+            u.canvas.rect(rect(r.x + q, r.y, half, 1.0), Paint { fill: c.alpha(0.0), fill2: .Some(c), angle: 0.0 })
+            u.canvas.rect(rect(r.cx(), r.y, half, 1.0), Paint { fill: c, fill2: .Some(c.alpha(0.0)), angle: 0.0 })
+        }
+        .Corners => {
+            let n: f32 = 16.0
+            for k in 0..4u32 {
+                let (x, sx) = if k % 2 == 0 { (r.x - 2.0, 1.0f32) } else { (r.right() + 2.0, -1.0f32) }
+                let (y, sy) = if k < 2 { (r.y - 2.0, 1.0f32) } else { (r.bottom() + 2.0, -1.0f32) }
+                u.canvas.path([x + n * sx, y, x, y, x, y + n * sy], 2.5, t.accent, false)
+            }
+        }
+        .Double => { u.canvas.rect(r.inset(6.0), Paint { fill: CLEAR, border: 1.0, border_color: t.border.fade(0.6), radius: std.f32.max(q - 2.0, 0.0) }) }
+        .Stripe => {
+            for k in 0..4u32 {
+                let x = r.x + q + 10.0 + k.to_f32() * 13.0
+                u.canvas.polygon([x + 5.0, r.y - 3.0, x + 13.0, r.y - 3.0, x + 8.0, r.y + 4.0, x, r.y + 4.0], Paint { fill: t.accent })
+            }
+            u.canvas.rect(rect(r.x + q + 66.0, r.y - 1.0, r.w - q * 2.0 - 76.0, 2.0), Paint { fill: t.accent, fill2: .Some(t.accent.alpha(0.0)), angle: 0.0 })
+        }
+    }
+}
+fn Ui.paint_text(mut u: Ui, i: u64) {
+    let (t, r) = (u.nodes[i].text.clone(), u.nodes[i].r)
+    let s = TextStyle { color: u.ink_on(i, u.nodes[i].style.color), ..u.nodes[i].style }
+    let paper: Option<Color> = if s.outline > 0.0 && s.outline_color.a > 0.5 { .Some(s.outline_color.alpha(1.0)) } else { .None }
+    u.wrote(i, s.color, paper)
+    if u.nodes[i].wrap {
+        u.canvas.text(t, r.x, r.y, s, r.w)
+    } else {
+        u.line_in(i, t, r, s)
+    }
+}
+/// Fill, second fill, ink and border of a button.
+fn button_colors(t: Theme, tone: Tone) -> (Color, Color, Color, Color) {
+    match tone {
+        .Accent => (t.accent, t.accent2, t.on_accent, t.accent.lighter(0.3))
+        .Danger | .Good | .Warn => {
+            let c = t.toned(tone)
+            (c, c.darker(0.12), best_ink(c), c.lighter(0.3))
+        }
+        .Quiet => (t.raised.alpha(0.0), t.raised.alpha(0.0), t.text, t.border.fade(0.0))
+        .Normal => (t.raised, t.raised.darker(0.1), t.text, t.border)
+    }
+}
+fn Ui.paint_button(mut u: Ui, i: u64) {
+    let t = u.theme.clone()
+    let (r, tone, off) = (u.nodes[i].r, u.nodes[i].tone, u.nodes[i].off)
+    let s = u.states[u.nodes[i].state]
+    let hot = std.f32.max(s.hover, s.focus * 0.7)
+    let (a, b, ink, edge) = button_colors(t, tone)
+    if tone is .Quiet { ink = u.ink_on(i, ink) }
+    // On a card, which has the buttons' own colour, stand out a little.
+    if tone is .Normal && u.nodes[i].paper0 == t.raised {
+        a = a.mix(t.text, 0.1)
+        b = b.mix(t.text, 0.06)
+    }
+    let q = std.f32.min(t.radius * 0.8, r.h * 0.5)
+    let fade: f32 = if off { 0.45 } else { 1.0 }
+    let quiet = tone is .Quiet
+    let paper = a
+    let push = s.press * 2.0
+    let face = r
+    match t.button {
+        .Lip => {
+            let drop: f32 = if quiet { 0.0 } else { 4.0 }
+            face = Rect { y: r.y + s.press * 3.0, h: r.h - drop, ..r }
+            if !quiet { u.canvas.rect(Rect { y: r.y + drop, h: r.h - drop, ..r }, Paint { fill: a.darker(0.28).fade(fade), radius: q }) }
+            let fill = if quiet { t.text.alpha(hot * 0.1) } else { a.lighter(hot * 0.1) }
+            u.canvas.rect(face, Paint { fill: fill.fade(fade), radius: q })
+        }
+        .Outline => {
+            let solid = !(tone is .Normal) && !quiet
+            let fill = if solid { a.lighter(hot * 0.25) } else { a.mix(t.accent.alpha(1.0), hot * 0.22).fade(if quiet { hot } else { 1.0 }) }
+            paper = if quiet { CLEAR } else { fill.alpha(1.0) }
+            if hot > 0.01 && !quiet { u.canvas.shadow(r, q, 14.0, a.alpha(0.0).mix(t.accent.alpha(0.5), hot)) }
+            u.canvas.rect(r, Paint { fill: fill.fade(fade), radius: q, cut: t.cut, border: if quiet { 0.0 } else { t.border_width }, border_color: (if solid { a } else { t.border.mix(t.accent, hot) }).fade(fade) })
+        }
+        .Flat => {
+            let fill = if quiet { t.text.alpha(hot * 0.1) } else { a.mix(t.accent.alpha(1.0), if tone is .Normal { hot * 0.14 } else { 0.0 }).lighter(if tone is .Normal { 0.0 } else { hot * 0.12 }) }
+            if !quiet && !off { u.canvas.shadow(r.shift(0.0, 2.0 - push), q, 6.0, t.shadow.fade(0.7)) }
+            u.canvas.rect(r, Paint { fill: fill.fade(fade), radius: q, cut: t.cut, border: if quiet { 0.0 } else { t.border_width * 0.75 }, border_color: (if tone is .Normal { t.border } else { a.darker(0.25) }).fade(fade) })
+        }
+        .Gradient => {
+            if quiet {
+                u.canvas.rect(r, Paint { fill: t.text.alpha(hot * 0.1), radius: q, cut: t.cut })
+            } else {
+                if !(tone is .Normal) && !off { u.canvas.shadow(r.shift(0.0, 4.0 - push), q, 16.0 + hot * 8.0, a.alpha(0.22 + hot * 0.2)) }
+                u.canvas.rect(r, Paint { fill: a.lighter(hot * 0.14).fade(fade), fill2: .Some(b.lighter(hot * 0.1).fade(fade)), radius: q, cut: t.cut, border: t.border_width, border_color: edge.fade(fade) })
+            }
+        }
+    }
+    let dy: f32 = if t.button is .Lip { 0.0 } else { push * 0.5 }
+    let st = TextStyle { color: ink.fade(fade), ..u.nodes[i].style }
+    let label = u.nodes[i].text.clone()
+    let icon = u.nodes[i].icon
+    let side = st.size * 1.2
+    u.wrote(i, if off || label.is_empty() { CLEAR } else { ink }, if paper.a > 0.0 { .Some(paper.alpha(1.0)) } else { .None })
+    if icon is .None {
+        u.line_in(i, label, face.shift(0.0, dy).inset(8.0), st)
+    } else if label.is_empty() {
+        u.canvas.icon(icon, face.shift(0.0, dy).middle(std.f32.min(side, r.w * 0.6)), st.color)
+    } else {
+        let m = u.canvas.measure(label, st, 0.0)
+        let w = std.f32.min(m.0, face.w - side - 24.0)
+        let x = face.cx() - (w + side + 8.0) * 0.5
+        u.canvas.icon(icon, rect(x, face.cy() - side * 0.5 + dy, side, side), st.color)
+        u.line_in(i, label, rect(x + side + 8.0, face.y + dy, w, face.h), TextStyle { align: .Left, ..st })
+    }
+    u.ring(r, q, s.focus)
+}
+/// The faint highlight behind a settings row, and its label.
+fn Ui.row_base(mut u: Ui, i: u64, r: Rect, text: Rect) {
+    let s = u.states[u.nodes[i].state]
+    let t = u.theme.text
+    let q = std.f32.min(u.theme.radius * 0.6, 12.0)
+    let hot = std.f32.max(s.hover, s.focus)
+    if hot > 0.01 { u.canvas.rect(r, Paint { fill: t.alpha(hot * 0.07), radius: q, cut: u.theme.cut }) }
+    let (label, st) = (u.nodes[i].text.clone(), u.nodes[i].style)
+    u.wrote(i, st.color, .None)
+    u.line_in(i, label, text, st)
+    u.ring(r, q, s.focus)
+}
+fn Ui.paint_toggle(mut u: Ui, i: u64) {
+    let r = u.nodes[i].r
+    u.row_base(i, r, rect(r.x + 12.0, r.y, r.w - 84.0, r.h))
+    let t = u.theme.clone()
+    let k = u.states[u.nodes[i].state].on
+    let b = rect(r.right() - 62.0, r.cy() - 13.0, 50.0, 26.0)
+    let q: f32 = if t.radius < 8.0 { t.radius } else { 13.0 }
+    u.canvas.rect(b, Paint { fill: t.well.mix(t.accent.alpha(1.0), k), radius: q, cut: t.cut, border: std.f32.max(t.border_width, 1.0), border_color: t.dim.mix(t.accent, k).alpha(0.7) })
+    let knob = rect(b.x + 4.0 + k * 24.0, b.y + 4.0, 18.0, 18.0)
+    u.canvas.rect(knob, Paint { fill: t.dim.mix(t.on_accent, k), radius: std.f32.max(q - 4.0, 0.0), cut: t.cut })
+}
+fn Ui.track(mut u: Ui, b: Rect, k: f32, hot: f32) {
+    let t = u.theme.clone()
+    let q: f32 = if t.radius < 8.0 { 1.0 } else { b.h * 0.5 }
+    u.canvas.rect(b, Paint { fill: t.well, radius: q, border: 1.0, border_color: t.dim.alpha(0.4) })
+    if k > 0.0 { u.canvas.rect(Rect { w: std.f32.max(b.w * k, b.h), ..b }, Paint { fill: t.accent2, fill2: .Some(t.accent), angle: 0.0, radius: q }) }
+    let n = 19.0 + hot * 3.0
+    let knob = rect(b.x + b.w * k - n * 0.5, b.cy() - n * 0.5, n, n)
+    u.canvas.shadow(knob.shift(0.0, 2.0), n * 0.5, 5.0, t.shadow)
+    u.canvas.rect(knob, Paint { fill: if t.text.luminance() > 0.3 { t.text.mix(WHITE, 0.4) } else { t.surface.lighter(0.5).alpha(1.0) }, radius: if t.radius < 8.0 { t.radius * 0.7 } else { n * 0.5 }, cut: t.cut, border: 2.5, border_color: t.accent })
+}
+fn Ui.paint_slider(mut u: Ui, i: u64) {
+    let (r, tall) = (u.nodes[i].r, u.nodes[i].on)
+    let b = track_of(r, tall)
+    let top = if tall { rect(r.x + 12.0, r.y + 2.0, r.w - 24.0, r.h - 26.0) } else { rect(r.x + 12.0, r.y, r.w * 0.42 - 12.0, r.h) }
+    u.row_base(i, r, if tall { Rect { w: top.w - 64.0, ..top } } else { top })
+    let s = u.states[u.nodes[i].state]
+    u.track(b, u.nodes[i].a, std.f32.max(s.hover, s.focus))
+    let st = TextStyle { align: .Right, color: u.theme.dim, ..u.nodes[i].style }
+    let v = u.nodes[i].more.clone()
+    u.line_in(i, v, if tall { rect(top.right() - 60.0, top.y, 60.0, top.h) } else { rect(r.right() - 64.0, r.y, 54.0, r.h) }, st)
+}
+fn Ui.paint_choice(mut u: Ui, i: u64) {
+    let (r, tall) = (u.nodes[i].r, u.nodes[i].on)
+    let b = choice_of(r, tall)
+    u.row_base(i, r, if tall { rect(r.x + 12.0, r.y + 2.0, r.w - 24.0, r.h - 42.0) } else { rect(r.x + 12.0, r.y, r.w * 0.42 - 12.0, r.h) })
+    let t = u.theme.clone()
+    let q = std.f32.min(t.radius * 0.6, 10.0)
+    u.canvas.rect(b, Paint { fill: t.well, radius: q, cut: t.cut, border: 1.0, border_color: t.dim.alpha(0.35) })
+    let n = std.f32.min(b.h, 34.0)
+    let over = u.states[u.nodes[i].state].hover
+    let left = u.mx < b.cx()
+    u.canvas.icon(.Left, rect(b.x + 4.0, b.cy() - n * 0.35, n * 0.7, n * 0.7), t.dim.mix(t.accent, if left { over } else { 0.0 }))
+    u.canvas.icon(.Right, rect(b.right() - 4.0 - n * 0.7, b.cy() - n * 0.35, n * 0.7, n * 0.7), t.dim.mix(t.accent, if left { 0.0 } else { over }))
+    let v = u.nodes[i].more.clone()
+    let count = u.nodes[i].b.to_u32()
+    let dots = count <= 8 && b.h >= 32.0
+    u.line_in(i, v, rect(b.x + n, b.y - (if dots { 2.0 } else { 0.0 }), b.w - n * 2.0, b.h), TextStyle { align: .Center, font: t.strong, size: u.nodes[i].style.size * 0.96, ..u.nodes[i].style })
+    if dots {
+        let at = u.nodes[i].a.to_u32()
+        for k in 0..count {
+            let x = b.cx() + (k.to_f32() - (count - 1).to_f32() * 0.5) * 9.0
+            u.canvas.circle(x, b.bottom() - 5.5, 1.8, Paint { fill: if k == at { t.accent } else { t.dim.alpha(0.45) } })
+        }
+    }
+}
+fn Ui.paint_tab(mut u: Ui, i: u64) {
+    let t = u.theme.clone()
+    let r = u.nodes[i].r
+    let s = u.states[u.nodes[i].state]
+    let q = std.f32.min(t.radius * 0.7, r.h * 0.5)
+    let ink = t.dim.mix(t.text, s.hover).mix(t.on_accent, s.on)
+    u.canvas.rect(r, Paint { fill: t.raised.alpha(0.35 + s.hover * 0.4), radius: q, cut: t.cut })
+    if s.on > 0.01 { u.canvas.rect(r, Paint { fill: t.accent.fade(s.on), fill2: .Some(t.accent2.fade(s.on)), radius: q, cut: t.cut }) }
+    let on = u.nodes[i].on
+    u.wrote(i, if on { t.on_accent } else { t.dim }, if on { .Some(t.accent2) } else { .None })
+    let (label, st) = (u.nodes[i].text.clone(), u.nodes[i].style)
+    u.line_in(i, label, r.inset(6.0), TextStyle { color: ink, ..st })
+    u.ring(r, q, s.focus)
+}
+fn Ui.paint_row(mut u: Ui, i: u64) {
+    let t = u.theme.clone()
+    let r = u.nodes[i].r
+    let s = u.states[u.nodes[i].state]
+    let q = std.f32.min(t.radius * 0.6, 12.0)
+    if s.on > 0.01 {
+        u.canvas.rect(r, Paint { fill: t.accent.alpha(0.18 * s.on), radius: q, cut: t.cut })
+        u.canvas.rect(rect(r.x, r.y + 6.0, 4.0, r.h - 12.0), Paint { fill: t.accent.fade(s.on), radius: 2.0 })
+    }
+    let icon = u.nodes[i].icon
+    let x: f32 = if icon is .None { 14.0 } else { 46.0 }
+    let more = u.nodes[i].more.clone()
+    let st = u.nodes[i].style
+    let m = u.canvas.measure(more, st, 0.0)
+    u.row_base(i, r, rect(r.x + x, r.y, r.w - x - m.0 - 24.0, r.h))
+    if !(icon is .None) { u.canvas.icon(icon, rect(r.x + 14.0, r.cy() - 11.0, 22.0, 22.0), t.dim.mix(t.accent, std.f32.max(s.on, s.hover))) }
+    u.line_in(i, more, rect(r.right() - m.0 - 14.0, r.y, m.0 + 1.0, r.h), TextStyle { color: t.dim, ..st })
+}
+fn Ui.paint_field(mut u: Ui, i: u64) {
+    let t = u.theme.clone()
+    let r = u.nodes[i].r
+    let s = u.states[u.nodes[i].state]
+    let q = std.f32.min(t.radius * 0.6, 12.0)
+    let on: f32 = if u.nodes[i].on { 1.0 } else { 0.0 }
+    u.canvas.rect(r, Paint { fill: t.well, radius: q, cut: t.cut, border: std.f32.max(t.border_width, 1.5), border_color: t.dim.alpha(0.5).mix(t.accent, std.f32.max(on, s.hover * 0.5)) })
+    let st = u.nodes[i].style
+    let text = u.nodes[i].text.clone()
+    let inner = rect(r.x + 14.0, r.y, r.w - 28.0, r.h)
+    u.wrote(i, if text.is_empty() { t.dim } else { t.text }, .Some(t.well))
+    if text.is_empty() && on == 0.0 {
+        let more = u.nodes[i].more.clone()
+        u.line_in(i, more, inner, TextStyle { color: t.dim, ..st })
+        return
+    }
+    let at = text.floor_char_boundary(std.num.min(s.caret, text.len()))
+    let head = text[0..at].clone()
+    let x = u.canvas.measure(if head.ends_with(" ") { "$head." } else { head }, st, 0.0).0 - (if head.ends_with(" ") { u.canvas.measure(".", st, 0.0).0 } else { 0.0 })
+    let m = u.canvas.measure(text, st, 0.0)
+    let shift = std.f32.max(x - inner.w + 4.0, 0.0)
+    u.canvas.clip_to(inner.inset(-2.0), 0.0)
+    u.canvas.text(text, inner.x - shift, inner.cy() - m.1 * 0.5, st, 0.0)
+    u.canvas.unclip()
+    if on > 0.0 && (u.access.reduced_motion || (u.time * 2.0).fract() < 0.6) { u.canvas.rect(rect(inner.x + x - shift, inner.cy() - st.size * 0.62, 2.0, st.size * 1.24), Paint { fill: t.accent }) }
+}
+fn Ui.paint_bar(mut u: Ui, i: u64) {
+    let t = u.theme.clone()
+    let r = u.nodes[i].r
+    let v = u.nodes[i].a
+    let q: f32 = if t.radius < 8.0 { 2.0 } else { r.h * 0.5 }
+    if u.nodes[i].on {
+        u.canvas.rect(r, Paint { fill: t.well, radius: q, cut: t.cut, border: 1.0, border_color: t.dim.alpha(0.4) })
+        if v > 0.0 { u.canvas.rect(Rect { w: std.f32.max(r.w * v, r.h), ..r }.inset(2.0), Paint { fill: t.accent2, fill2: .Some(t.accent), angle: 0.0, radius: q - 2.0 }) }
+        return
+    }
+    let c = bright(t.toned(u.nodes[i].tone))
+    let icon = u.nodes[i].icon
+    let b = if icon is .None { r } else { Rect { x: r.x + r.h * 0.5, w: r.w - r.h * 0.5, ..r } }
+    let back = rgba(0x05070c, 0.72)
+    u.canvas.rect(b, Paint { fill: back, radius: q, cut: t.cut, border: 1.5, border_color: rgba(0xffffff, 0.22) })
+    let lag = u.states[u.nodes[i].state].lag
+    let start: f32 = if icon is .None { 0.0 } else { r.h * 0.5 }
+    let room = b.w - 6.0 - start
+    let inner = rect(b.x + 3.0, b.y + 3.0, 0.0, b.h - 6.0)
+    let qi = std.f32.max(q - 3.0, 0.0)
+    if lag > v { u.canvas.rect(Rect { w: start + room * lag, ..inner }, Paint { fill: rgba(0xffffff, 0.75), radius: qi, cut: t.cut }) }
+    if v > 0.0 {
+        let low: f32 = if v < 0.25 && !u.access.reduced_motion { (u.time * 7.0).sin() * 0.5 + 0.5 } else { 0.0 }
+        let f = Rect { w: std.f32.max(start + room * v, inner.h), ..inner }
+        u.canvas.rect(f, Paint { fill: c.lighter(0.22 + low * 0.3), fill2: .Some(c.darker(0.12)), radius: qi, cut: t.cut })
+    }
+    let text = u.nodes[i].text.clone()
+    let st = u.nodes[i].style
+    let edge: f32 = 1.6
+    u.wrote(i, if text.is_empty() { CLEAR } else { WHITE }, .Some(rgb(0x05070c)))
+    u.line_in(i, text, Rect { w: b.w - 12.0, ..b }, TextStyle { align: .Right, color: WHITE, outline: edge, outline_color: rgba(0x05070c, 0.9), ..st })
+    if !(icon is .None) {
+        let n = r.h * 1.3
+        let k = rect(r.x - 2.0, r.cy() - n * 0.5, n, n)
+        u.canvas.rect(k, Paint { fill: rgb(0x10131c), radius: if t.radius < 8.0 { 4.0 } else { n * 0.5 }, cut: t.cut, border: 2.0, border_color: c })
+        u.canvas.icon(icon, k.middle(n * 0.62), c)
+    }
+}
+fn Ui.paint_keys(mut u: Ui, i: u64) {
+    let t = u.theme.clone()
+    let r = u.nodes[i].r
+    let w = u.nodes[i].a
+    let k = rect(r.x, r.cy() - 14.0, w, 28.0)
+    let (key, what, st) = (u.nodes[i].text.clone(), u.nodes[i].more.clone(), u.nodes[i].style)
+    u.canvas.rect(k.shift(0.0, 2.0), Paint { fill: rgb(0x9aa1b2), radius: 7.0 })
+    u.canvas.rect(Rect { h: 27.0, ..k }, Paint { fill: rgb(0xf6f7fb), fill2: .Some(rgb(0xdfe3ec)), radius: 7.0 })
+    u.line_in(i, key, Rect { h: 27.0, ..k }.inset(3.0), TextStyle { align: .Center, color: rgb(0x1a1f2b), ..st })
+    let bare = u.nodes[i].paper0 == BLACK && u.nodes[i].paper1 == WHITE
+    let ink = if bare { WHITE } else { t.text }
+    u.wrote(i, if what.is_empty() { CLEAR } else { ink }, if bare { .Some(rgb(0x05070c)) } else { .None })
+    u.line_in(i, what, rect(k.right() + 8.0, r.y, r.right() - k.right() - 8.0, r.h), TextStyle { font: t.body, color: ink, outline: if bare { 1.6 } else { 0.0 }, outline_color: rgba(0x05070c, 0.9), ..st })
+}
+fn Ui.paint_slot(mut u: Ui, i: u64) {
+    let t = u.theme.clone()
+    let r = u.nodes[i].r
+    let s = u.states[u.nodes[i].state]
+    let q = std.f32.min(t.radius * 0.6, 12.0)
+    let c = u.nodes[i].color
+    let icon = u.nodes[i].icon
+    let full = !(icon is .None)
+    // Pictures of any colour must show, so slots stay dark on light themes.
+    let well = if t.well.luminance() > 0.2 { t.text.darker(0.12) } else { t.well }
+    let edge = if t.well.luminance() > 0.2 && s.on > 0.5 { t.accent2.lighter(0.35) } else { t.accent }
+    u.canvas.rect(r, Paint { fill: well.mix(c.alpha(1.0), if full { 0.16 } else { 0.0 }), fill2: .Some(well), radius: q, cut: t.cut, border: 1.0 + s.on * 1.5, border_color: (if full { c.alpha(0.55) } else { t.dim.alpha(0.3) }).mix(edge, std.f32.max(s.on, s.hover * 0.6)) })
+    if full { u.canvas.icon(icon, r.shift(0.0, -s.hover * 2.0).middle(r.w * 0.6), c) }
+    let text = u.nodes[i].text.clone()
+    let st = u.nodes[i].style
+    u.wrote(i, if text.is_empty() { CLEAR } else { WHITE }, .Some(rgb(0x05070c)))
+    u.line_in(i, text, rect(r.x + 4.0, r.bottom() - 22.0, r.w - 10.0, 20.0), TextStyle { align: .Right, color: WHITE, outline: 1.8, outline_color: rgba(0x05070c, 0.95), ..st })
+    u.ring(r, q, s.focus)
+}
+fn Ui.paint_gauge(mut u: Ui, i: u64) {
+    let t = u.theme.clone()
+    let r = u.nodes[i].r
+    let c = bright(t.toned(u.nodes[i].tone))
+    let (v, lag) = (u.nodes[i].a, u.states[u.nodes[i].state].lag)
+    let w = r.w * 0.12
+    let k = r.w * 0.5 - w * 0.5 - 1.0
+    let tau = std.f32.TAU
+    let up = -std.f32.HALF_PI
+    u.canvas.circle(r.cx(), r.cy(), r.w * 0.5, Paint { fill: rgba(0x05070c, 0.72) })
+    u.canvas.arc(r.cx(), r.cy(), k, w * 0.6, 0.0, tau, rgba(0xffffff, 0.14), rgba(0xffffff, 0.14), false)
+    if lag > v { u.canvas.arc(r.cx(), r.cy(), k, w * 0.7, up, tau * lag, rgba(0xffffff, 0.7), rgba(0xffffff, 0.7), false) }
+    if v > 0.0 { u.canvas.arc(r.cx(), r.cy(), k, w, up, tau * v, c.darker(0.1), c.lighter(0.25), true) }
+    let icon = u.nodes[i].icon
+    let (text, st) = (u.nodes[i].text.clone(), u.nodes[i].style)
+    if !(icon is .None) { u.canvas.icon(icon, r.shift(0.0, if text.is_empty() { 0.0 } else { -r.h * 0.11 }).middle(r.w * (if text.is_empty() { 0.42 } else { 0.3 })), c.lighter(0.2)) }
+    u.wrote(i, if text.is_empty() { CLEAR } else { WHITE }, .Some(rgb(0x05070c)))
+    u.line_in(i, text, r.shift(0.0, if icon is .None { 0.0 } else { r.h * 0.17 }).inset(w * 1.3), TextStyle { align: .Center, color: WHITE, ..st })
+}
+fn Ui.paint_speedo(mut u: Ui, i: u64) {
+    let t = u.theme.clone()
+    let r = u.nodes[i].r
+    let (speed, top, revs) = (u.nodes[i].a, std.f32.max(u.nodes[i].b, 1.0), u.nodes[i].c)
+    let (x, y, k) = (r.cx(), r.cy(), r.w * 0.5)
+    let from: f32 = 2.35619
+    let turn: f32 = 4.712389
+    let accent = if t.surface.luminance() > 0.3 { rgb(0xffc94d) } else { t.accent }
+    u.canvas.shadow(r.inset(k * 0.06), k, k * 0.3, rgba(0x000000, 0.45))
+    u.canvas.circle(x, y, k, Paint { fill: rgba(0x0b0e16, 0.9), fill2: .Some(rgba(0x181d2b, 0.86)), border: 2.0, border_color: rgba(0xffffff, 0.22) })
+    // Revs on the rim, red from 85 percent.
+    u.canvas.arc(x, y, k * 0.9, k * 0.05, from, turn * 0.85, rgba(0xffffff, 0.14), rgba(0xffffff, 0.14), false)
+    u.canvas.arc(x, y, k * 0.9, k * 0.05, from + turn * 0.85, turn * 0.15, t.bad.fade(0.45), t.bad.fade(0.45), false)
+    if revs > 0.005 { u.canvas.arc(x, y, k * 0.9, k * 0.07, from, turn * revs, accent, if revs > 0.85 { t.bad } else { accent }, false) }
+    let marks = std.num.clamp((top / 20.0).round().to_u32(), 6, 16)
+    for m in 0..=marks {
+        let g = from + turn * m.to_f32() / marks.to_f32()
+        let (c, s) = (g.cos(), g.sin())
+        let major = m % 2 == 0
+        let inner: f32 = if major { 0.7 } else { 0.75 }
+        u.canvas.line(x + c * k * inner, y + s * k * inner, x + c * k * 0.81, y + s * k * 0.81, k * (if major { 0.022 } else { 0.012 }), rgba(0xffffff, 0.85), rgba(0xffffff, 0.85))
+        if major {
+            let l = "${(top * m.to_f32() / marks.to_f32()).round().to_u32()}"
+            u.canvas.text(l, x + c * k * (0.57 - 0.05 * c.abs()), y + s * k * 0.57 - k * 0.075, TextStyle { font: t.strong, size: k * 0.115, align: .Center, color: rgba(0xffffff, 0.75) }, 0.0)
+        }
+    }
+    let g = from + turn * (speed / top).clamp(0.0, 1.0)
+    let (c, s) = (g.cos(), g.sin())
+    u.canvas.line(x - c * k * 0.1, y - s * k * 0.1, x + c * k * 0.78, y + s * k * 0.78, k * 0.035, accent, accent.lighter(0.3))
+    u.canvas.circle(x, y, k * 0.09, Paint { fill: rgb(0x202636), border: k * 0.02, border_color: accent })
+    let big = TextStyle { font: t.display, size: k * 0.33, align: .Center, color: WHITE }
+    u.canvas.text("${speed.abs().round().to_u32()}", x, y + k * 0.31, big, 0.0)
+    let (gear, units) = (u.nodes[i].text.clone(), u.nodes[i].more.clone())
+    u.canvas.text(units, x, y + k * 0.66, TextStyle { font: t.strong, size: k * 0.115, align: .Center, color: rgba(0xffffff, 0.7) }, 0.0)
+    u.canvas.text(gear, x, y - k * 0.38, TextStyle { font: t.display, size: k * 0.22, align: .Center, color: accent }, 0.0)
+}
+fn Ui.paint_minimap(mut u: Ui, i: u64) {
+    let t = u.theme.clone()
+    let r = u.nodes[i].r
+    let q = if u.nodes[i].on { r.w * 0.5 } else { std.f32.min(t.radius, 16.0) }
+    let cut = t.cut && !u.nodes[i].on
+    let im = u.nodes[i].image
+    u.canvas.shadow(r.shift(0.0, 4.0), q, 14.0, rgba(0x000000, 0.45))
+    u.canvas.rect(r, Paint { fill: rgba(0x0b0e16, 0.8), radius: q, cut })
+    if im.w > 0.0 { u.canvas.image(im, r.inset(2.0), WHITE, q) }
+    u.canvas.rect(r, Paint { fill: CLEAR, border: 3.0, border_color: rgb(0x0b0e16), radius: q, cut })
+    u.canvas.rect(r.inset(2.0), Paint { fill: CLEAR, border: 2.0, border_color: if t.border_width > 0.0 { t.border.over(t.accent) } else { t.accent }, radius: q - 2.0, cut })
+    let a = -u.nodes[i].a - std.f32.HALF_PI
+    let (nx, ny) = (r.cx() + a.cos() * (r.w * 0.5 - 2.0), r.cy() + a.sin() * (r.h * 0.5 - 2.0))
+    u.canvas.circle(nx, ny, 10.0, Paint { fill: rgb(0x0b0e16), border: 2.0, border_color: t.accent })
+    u.canvas.text("N", nx, ny - 7.8, TextStyle { font: t.strong, size: 12.0, align: .Center }, 0.0)
+}

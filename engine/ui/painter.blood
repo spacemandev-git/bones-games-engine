@@ -1,0 +1,288 @@
+namespace ui
+
+const SHAPES: str = """
+struct Item { r: vec4f, clip: vec4f, p: vec4f, uv: vec4f, m: vec4f, c: vec4u, g: vec4f };
+@group(0) @binding(0) var<storage, read> items: array<Item>;
+@group(0) @binding(1) var<storage, read> pts: array<vec2f>;
+@group(0) @binding(2) var<uniform> screen: vec4f;
+@group(0) @binding(3) var smooth_: sampler;
+@group(0) @binding(4) var glyphs: texture_2d<f32>;
+@group(0) @binding(5) var pictures: texture_2d<f32>;
+@group(0) @binding(6) var back: texture_2d<f32>;
+@group(0) @binding(7) var user1: texture_2d<f32>;
+@group(0) @binding(8) var user2: texture_2d<f32>;
+@group(0) @binding(9) var user3: texture_2d<f32>;
+struct O { @builtin(position) pos: vec4f, @location(0) q: vec2f, @location(1) @interpolate(flat) i: u32 };
+@vertex fn vs(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> O {
+  let t = items[i]; let kind = t.c.w & 255u;
+  let corner = vec2f(f32((0x32u >> v) & 1u), f32((0x2cu >> v) & 1u)) * 2.0 - 1.0;
+  let reach = select(select(1.0, 0.0, kind == 2u), t.m.y + 1.0, kind == 1u);
+  let q = corner * (t.r.zw * 0.5 + reach); let s = sin(t.m.z); let k = cos(t.m.z);
+  let p = t.r.xy + t.r.zw * 0.5 + vec2f(q.x * k - q.y * s, q.x * s + q.y * k);
+  return O(vec4f(p.x * screen.z * 2.0 - 1.0, 1.0 - p.y * screen.w * 2.0, 0.0, 1.0), q, i);
+}
+fn premul(c: u32) -> vec4f { let k = unpack4x8unorm(c); return vec4f(k.rgb * k.a, k.a); }
+fn box(q: vec2f, h: vec2f, radii: vec4f, chamfer: bool) -> f32 {
+  let top = select(radii.w, radii.x, q.y < 0.0); let bottom = select(radii.z, radii.y, q.y < 0.0); let r = select(top, bottom, q.x > 0.0);
+  let a = abs(q) - h;
+  if (chamfer && r > 0.0) { let e = max(a.x, a.y); return max(e, (a.x + a.y + r) * 0.70710678); }
+  let b = a + r; return length(max(b, vec2f(0.0))) + min(max(b.x, b.y), 0.0) - r;
+}
+fn segment(p: vec2f, a: vec2f, b: vec2f) -> vec2f { let e = b - a; let t = clamp(dot(p - a, e) / max(dot(e, e), 1e-6), 0.0, 1.0); return vec2f(length(p - a - e * t), t); }
+fn polygon(p: vec2f, first: u32, n: u32) -> f32 {
+  var d = 1e12; var s = 1.0; var b = pts[first + n - 1u];
+  for (var i = 0u; i < n; i++) {
+    let a = pts[first + i]; let e = b - a; let w = p - a; let k = w - e * clamp(dot(w, e) / max(dot(e, e), 1e-6), 0.0, 1.0); d = min(d, dot(k, k));
+    let c = vec3<bool>((p.y >= a.y), (p.y < b.y), (e.x * w.y > e.y * w.x)); if (all(c) || !any(c)) { s = -s; } b = a;
+  }
+  return s * sqrt(d);
+}
+fn ink(at: vec2f, spread: f32) -> f32 { return (textureSampleLevel(glyphs, smooth_, at / 2048.0, 0.0).r * 255.0 - 128.0) / 127.0 * spread; }
+fn picture(slot: u32, at: vec2f) -> vec4f {
+  if (slot == 1u) { return textureSampleLevel(user1, smooth_, at / vec2f(textureDimensions(user1)), 0.0); }
+  if (slot == 2u) { return textureSampleLevel(user2, smooth_, at / vec2f(textureDimensions(user2)), 0.0); }
+  if (slot == 3u) { return textureSampleLevel(user3, smooth_, at / vec2f(textureDimensions(user3)), 0.0); }
+  return textureSampleLevel(pictures, smooth_, at / 2048.0, 0.0);
+}
+fn nine(x: f32, size: f32, src: f32, edge: f32, shown: f32) -> f32 {
+  let e = min(shown, size * 0.5); if (x < e) { return x / e * edge; } if (x > size - e) { return src - (size - x) / e * edge; }
+  return edge + (x - e) / max(size - 2.0 * e, 1e-3) * (src - 2.0 * edge);
+}
+fn cover(d: f32) -> f32 { return clamp(0.5 - d, 0.0, 1.0); }
+@fragment fn fs(in: O) -> @location(0) vec4f {
+  let t = items[in.i]; let kind = t.c.w & 255u; let h = t.r.zw * 0.5; let p = in.pos.xy; let extra = (t.c.w & 4096u) != 0u; let a = premul(t.c.x);
+  let mid = (t.clip.xy + t.clip.zw) * 0.5; let shown = cover(box(p - mid, (t.clip.zw - t.clip.xy) * 0.5, vec4f(t.m.w), false)); if (shown <= 0.0) { discard; }
+  var c = a; var k = 0.0; let grade = (t.c.w >> 8u) & 3u;
+  if (grade != 0u) {
+    let dir = vec2f(cos(t.g.x), sin(t.g.x)); let u = select(dot(in.q, dir) / max(dot(abs(dir), h), 1e-3) * 0.5 + 0.5, length(in.q / max(h, vec2f(1e-3))), grade == 2u);
+    c = mix(a, premul(t.c.y), clamp(u, 0.0, 1.0));
+  }
+  switch (kind) {
+    case 0u, 6u: {
+      var d = 0.0; if (kind == 0u) { d = box(in.q, h, t.p, extra); } else { d = polygon(p, u32(t.p.x), u32(t.p.y)) - t.p.z; }
+      k = cover(d);
+      if ((t.c.w & 8192u) != 0u) { let under = textureSampleLevel(back, smooth_, p * screen.zw, 0.0).rgb; c = vec4f(under * (1.0 - c.a) + c.rgb, 1.0) * t.g.y; }
+      if (t.m.x > 0.0) { let line = premul(t.c.z); c = mix(line + c * (1.0 - line.a), c, cover(d + t.m.x)); }
+    }
+    case 1u: { let r = max(t.p.x, min(t.m.y * 0.6, min(h.x, h.y))); let d = box(in.q, h, vec4f(r), false); let u = clamp(0.5 - d / (2.0 * t.m.y), 0.0, 1.0); k = u * u * (3.0 - 2.0 * u); }
+    case 2u: {
+      let to = t.uv.zw / t.r.zw; let at = t.uv.xy + (in.q + h) * to;
+      if (t.m.y > 0.0) { let d = ink(at, t.g.x); let u = clamp((d + t.m.y) / (t.m.y * 1.6), 0.0, 1.0); k = u * u * (3.0 - 2.0 * u); }
+      else if (to.x > 1.4) {
+        // Small text: average four samples inside the pixel, which keeps thin stems even.
+        let e = to * 0.25; for (var i = 0u; i < 4u; i++) { let o = vec2f(f32(i & 1u), f32(i >> 1u)) * 2.0 - 1.0; k += cover(-(ink(at + o * e, t.g.x) + t.m.x) * 1.6) * 0.25; }
+      } else { k = cover(-(ink(at, t.g.x) + t.m.x)); }
+    }
+    case 3u: {
+      let q = in.q + h; var u = q / t.r.zw * t.uv.zw;
+      if (extra) { u = vec2f(nine(q.x, t.r.z, t.uv.z, t.g.x, t.g.y), nine(q.y, t.r.w, t.uv.w, t.g.x, t.g.y)); }
+      c = picture((t.c.w >> 16u) & 3u, t.uv.xy + clamp(u, vec2f(0.0), t.uv.zw)) * vec4f(a.rgb, a.a); k = cover(box(in.q, h, t.p, false));
+    }
+    case 4u: { let s = segment(p, t.p.xy, t.p.zw); c = mix(a, premul(t.c.y), s.y); k = cover(s.x - t.m.x * 0.5); }
+    case 5u: {
+      let r = length(in.q); let half_ = t.p.w * 0.5; let turn = t.p.z + half_; let q = vec2f(in.q.x * cos(turn) + in.q.y * sin(turn), in.q.y * cos(turn) - in.q.x * sin(turn));
+      let ang = atan2(q.y, q.x); let over = abs(ang) - half_; var d = abs(r - t.p.x) - t.p.y;
+      if (t.p.w < 6.2831) { if (!extra) { d = max(d, r * sin(clamp(over, -1.5707, 1.5707))); } else if (over > 0.0) { d = length(vec2f(q.x, abs(q.y)) - t.p.x * vec2f(cos(half_), sin(half_))) - t.p.y; } }
+      c = mix(a, premul(t.c.y), clamp(ang / t.p.w + 0.5, 0.0, 1.0)); k = cover(d);
+    }
+    default: {
+      let first = u32(t.p.x); let n = u32(t.p.y); var d = 1e9; for (var i = 1u; i < n; i++) { d = min(d, segment(p, pts[first + i - 1u], pts[first + i]).x); }
+      if (t.p.w > 0.0) { d = min(d, segment(p, pts[first + n - 1u], pts[first]).x); } k = cover(d - t.p.z);
+    }
+  }
+  let noise = fract(52.9829189 * fract(dot(p, vec2f(0.06711056, 0.00583715)))) - 0.5;
+  c = c * k * shown; if (grade != 0u || kind == 1u) { c = vec4f(max(c.rgb + noise / 255.0 * c.a, vec3f(0.0)), c.a); }
+  return c;
+}
+"""
+const BLUR: str = """
+@group(0) @binding(0) var src: texture_2d<f32>;
+@group(0) @binding(1) var smooth_: sampler;
+struct O { @builtin(position) p: vec4f, @location(0) uv: vec2f };
+@vertex fn vs(@builtin(vertex_index) i: u32) -> O { let q = vec2f(f32((i << 1u) & 2u), f32(i & 2u)); return O(vec4f(q * 2.0 - 1.0, 0.0, 1.0), vec2f(q.x, 1.0 - q.y)); }
+fn s(uv: vec2f) -> vec3f { return textureSampleLevel(src, smooth_, uv, 0.0).rgb; }
+@fragment fn down(i: O) -> @location(0) vec4f { let e = 1.0 / vec2f(textureDimensions(src));
+  return vec4f((s(i.uv) * 4.0 + s(i.uv + e) + s(i.uv - e) + s(i.uv + vec2f(e.x, -e.y)) + s(i.uv - vec2f(e.x, -e.y))) / 8.0, 1.0); }
+@fragment fn up(i: O) -> @location(0) vec4f { let e = 0.5 / vec2f(textureDimensions(src));
+  let a = s(i.uv + vec2f(-2.0 * e.x, 0.0)) + s(i.uv + vec2f(2.0 * e.x, 0.0)) + s(i.uv + vec2f(0.0, -2.0 * e.y)) + s(i.uv + vec2f(0.0, 2.0 * e.y));
+  return vec4f((a + 2.0 * (s(i.uv + e) + s(i.uv - e) + s(i.uv + vec2f(e.x, -e.y)) + s(i.uv - vec2f(e.x, -e.y)))) / 12.0, 1.0); }
+"""
+
+/// Draws a `Canvas` onto the screen. One pipeline, one bind group, one draw for everything (one more per `Canvas.backdrop`).
+pub struct Painter {
+    pipe: rhi.Pipeline
+    layout: rhi.Layout
+    group: rhi.Group = rhi.Group {}
+    items: rhi.Buffer
+    item_cap: u64 = 1024
+    pts: rhi.Buffer
+    pts_cap: u64 = 4096
+    uni: rhi.Buffer
+    smooth: rhi.Sampler
+    glyphs: rhi.Texture
+    pictures: rhi.Texture
+    blank: rhi.Texture
+    user: Vec<rhi.View>
+    blur_layout: rhi.Layout
+    down: rhi.Pipeline
+    up: rhi.Pipeline
+    levels: Vec<rhi.Texture> = []
+    /// Reads the screen, then each level.
+    reads: Vec<rhi.Group> = []
+    w: f32 = 0.0
+    h: f32 = 0.0
+    stale: bool = true
+    /// GPU timer slots for shapes and for blurring; 0 turns timing off.
+    pub timer: u32 = 31
+    pub blur_timer: u32 = 30
+}
+fn sampled(w: u32, h: u32, format: rhi.Format, more: u32) -> rhi.TextureDesc { rhi.TextureDesc { w, h, format, usage: rhi.TEX_BIND | rhi.TEX_COPY_DST | more } }
+pub fn Painter.new() -> Painter needs { rhi.Host } {
+    let f = rhi.FRAGMENT
+    let layout = rhi.layout([
+        rhi.Slot.read(0, rhi.VERTEX | f),
+        rhi.Slot.read(1, f),
+        rhi.Slot.uniform(2, rhi.VERTEX | f),
+        rhi.Slot.sampler(3, f),
+        rhi.Slot.texture(4, f, .D2),
+        rhi.Slot.texture(5, f, .D2),
+        rhi.Slot.texture(6, f, .D2),
+        rhi.Slot.texture(7, f, .D2),
+        rhi.Slot.texture(8, f, .D2),
+        rhi.Slot.texture(9, f, .D2),
+    ])
+    let blur_layout = rhi.layout([rhi.Slot.texture(0, f, .D2), rhi.Slot.sampler(1, f)])
+    let s = rhi.shader(SHAPES)
+    let b = rhi.shader(BLUR)
+    let blank = rhi.texture(sampled(1, 1, rhi.Format.RGBA8, 0))
+    Painter {
+        layout
+        pipe: rhi.pipeline(rhi.PipelineDesc { vs: s, fs: s, layouts: [layout], cull: .None, targets: [rhi.Target { format: rhi.Format.BGRA8, blend: .Premul }] })
+        items: rhi.buffer(WORDS * 4 * 1024, rhi.BUF_STORAGE | rhi.BUF_COPY_DST)
+        pts: rhi.buffer(4096 * 4, rhi.BUF_STORAGE | rhi.BUF_COPY_DST)
+        uni: rhi.buffer(16, rhi.BUF_UNIFORM | rhi.BUF_COPY_DST)
+        smooth: rhi.sampler(rhi.SamplerDesc {})
+        glyphs: rhi.texture(sampled(ATLAS, ATLAS, rhi.Format.R8, 0))
+        pictures: rhi.texture(sampled(IMAGES, IMAGES, rhi.Format.RGBA8, 0))
+        blank
+        user: [blank.view(), blank.view(), blank.view()]
+        blur_layout
+        down: rhi.pipeline(rhi.PipelineDesc { vs: b, fs: b, fs_entry: "down", layouts: [blur_layout], targets: [rhi.Target { format: rhi.Format.RGBA8 }] })
+        up: rhi.pipeline(rhi.PipelineDesc { vs: b, fs: b, fs_entry: "up", layouts: [blur_layout], targets: [rhi.Target { format: rhi.Format.RGBA8 }] })
+    }
+}
+/// Shows a texture of yours (a minimap, a 3D preview; display-encoded, premultiplied) as picture slot 1, 2 or 3.
+pub fn Painter.set_texture(mut p: Painter, slot: u32, v: rhi.View, w: u32, h: u32) -> Image {
+    if slot >= 1 && slot <= 3 && p.user[slot.to_u64() - 1].id != v.id {
+        p.user[slot.to_u64() - 1] = v
+        p.stale = true
+    }
+    Image { w: w.to_f32(), h: h.to_f32(), slot }
+}
+fn Painter.resize(mut p: Painter, w: f32, h: f32) needs { rhi.Host } {
+    for g in p.reads { rhi.destroy_group(g) }
+    for t in p.levels { rhi.destroy_texture(t) }
+    p.levels = []
+    p.reads = [rhi.group(p.blur_layout, [rhi.Bind.view(0, rhi.SCREEN_VIEW), rhi.Bind.sampler(1, p.smooth)])]
+    // Every doubling of the screen gets one more level, so the blur looks the same at any resolution.
+    let n = (4.5 + (std.f32.min(w, h) / 720.0).log2()).clamp(3.0, 6.0).to_u32()
+    let (x, y) = (w.to_u32(), h.to_u32())
+    for _ in 0..n {
+        x = std.num.max((x + 1) / 2, 1)
+        y = std.num.max((y + 1) / 2, 1)
+        let t = rhi.texture(sampled(x, y, rhi.Format.RGBA8, rhi.TEX_RENDER))
+        p.levels.push(t)
+        p.reads.push(rhi.group(p.blur_layout, [rhi.Bind.texture(0, t), rhi.Bind.sampler(1, p.smooth)]))
+    }
+    p.w = w
+    p.h = h
+    p.stale = true
+}
+fn Painter.upload(mut p: Painter, mut c: Canvas) needs { rhi.Host } {
+    if c.w != p.w || c.h != p.h { p.resize(c.w, c.h) }
+    if c.n > p.item_cap {
+        rhi.destroy_buffer(p.items)
+        p.item_cap = c.n * 2
+        p.items = rhi.buffer(p.item_cap * WORDS * 4, rhi.BUF_STORAGE | rhi.BUF_COPY_DST)
+        p.stale = true
+    }
+    if c.pts.len() > p.pts_cap {
+        rhi.destroy_buffer(p.pts)
+        p.pts_cap = c.pts.len() * 2
+        p.pts = rhi.buffer(p.pts_cap * 4, rhi.BUF_STORAGE | rhi.BUF_COPY_DST)
+        p.stale = true
+    }
+    if p.stale {
+        if p.group.id != 0 { rhi.destroy_group(p.group) }
+        p.group = rhi.group(p.layout, [
+            rhi.Bind.buffer(0, p.items),
+            rhi.Bind.buffer(1, p.pts),
+            rhi.Bind.buffer(2, p.uni),
+            rhi.Bind.sampler(3, p.smooth),
+            rhi.Bind.texture(4, p.glyphs),
+            rhi.Bind.texture(5, p.pictures),
+            rhi.Bind.texture(6, p.levels[1]),
+            rhi.Bind.view(7, p.user[0]),
+            rhi.Bind.view(8, p.user[1]),
+            rhi.Bind.view(9, p.user[2]),
+        ])
+        p.stale = false
+    }
+    rhi.write_f32(p.uni, 0, [c.w, c.h, 1.0 / c.w, 1.0 / c.h])
+    if c.n > 0 { rhi.write_u32(p.items, 0, c.items[0..c.n * WORDS]) }
+    if c.pts.len() > 0 { rhi.write_f32(p.pts, 0, c.pts) }
+    let (y0, y1) = (c.fonts.dirty0, c.fonts.dirty1)
+    if y1 > y0 {
+        rhi.write_texture(p.glyphs, rhi.Region { y: y0, w: ATLAS, h: y1 - y0 }, ATLAS, c.fonts.pixels[(y0 * ATLAS).to_u64()..(y1 * ATLAS).to_u64()])
+        c.fonts.dirty0 = 0
+        c.fonts.dirty1 = 0
+    }
+    if c.img_dirty {
+        rhi.write_texture(p.pictures, rhi.Region { w: IMAGES, h: IMAGES }, IMAGES * 4, c.images)
+        c.img_dirty = false
+    }
+}
+fn Painter.capture(p: Painter, mut c: rhi.Cmd) {
+    let n = p.levels.len()
+    for i in 0..n {
+        c.render([rhi.Color { view: p.levels[i].view(), clear: .Some((0.0f32, 0.0f32, 0.0f32, 1.0f32)) }], .None, if i == 0 { p.blur_timer } else { 0 })
+        c.pipeline(p.down)
+        c.group(0, p.reads[i])
+        c.draw(3, 1)
+        c.end()
+    }
+    for k in 1..n - 1 {
+        let i = n - 1 - k
+        c.render([rhi.Color { view: p.levels[i].view(), clear: .Some((0.0f32, 0.0f32, 0.0f32, 1.0f32)) }], .None, 0)
+        c.pipeline(p.up)
+        c.group(0, p.reads[i + 2])
+        c.draw(3, 1)
+        c.end()
+    }
+}
+/// Records the canvas over what is on the screen, or over `clear` when given.
+pub fn Painter.draw(mut p: Painter, mut c: Canvas, mut cmd: rhi.Cmd, clear: Option<Color>) needs { rhi.Host } {
+    p.upload(mut c)
+    let first: u64 = 0
+    for s in 0..=c.marks.len() {
+        let end = if s < c.marks.len() { c.marks[s] } else { c.n }
+        if s == 0 && clear.is_some() && c.blurs.contains(0) {
+            // There is no scene to blur: put the clear colour on the screen first.
+            p.pass(mut cmd, clear, 0)
+            cmd.end()
+        }
+        if c.blurs.contains(s) { p.capture(mut cmd) }
+        p.pass(mut cmd, if s == 0 && !c.blurs.contains(0) { clear } else { .None }, if s == c.marks.len() { p.timer } else { 0 })
+        if end > first {
+            cmd.pipeline(p.pipe)
+            cmd.group(0, p.group)
+            cmd.draw_range(6, (end - first).to_u32(), 0, first.to_u32())
+        }
+        cmd.end()
+        first = end
+    }
+}
+fn Painter.pass(p: Painter, mut cmd: rhi.Cmd, clear: Option<Color>, timer: u32) {
+    let k: Option<(f32, f32, f32, f32)> = if clear is .Some(k) { .Some((k.r, k.g, k.b, 1.0f32)) } else { .None }
+    cmd.render([rhi.Color { view: rhi.SCREEN_VIEW, clear: k }], .None, timer)
+}

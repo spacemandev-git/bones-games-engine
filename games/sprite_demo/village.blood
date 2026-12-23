@@ -1,0 +1,272 @@
+namespace sprite_demo
+
+const GRASS: u8 = 1
+const ROAD: u8 = 2
+const WATER: u8 = 3
+const TAKEN: u8 = 4
+/// Something that stands on the ground: a picture, and a glowing one to lay over it.
+@derive(Copy) priv struct Prop { look: Stand, x: f32, y: f32, drop: f32 = 0.0 }
+@derive(Copy) priv struct Stand { cell: u32, lit: u32 = 0, py: f32 }
+priv struct Person { x: f32, y: f32, to: Vec<(i32, i32)> = [], face: f32 = 1.0, walk: f32 = 0.0, wait: f32 = 0.0, tint: ui.Color = ui.Color { r: 1.0, g: 1.0, b: 1.0, a: 1.0 } }
+
+pub struct Village {
+    map: sprite.Tiles
+    waves: Vec<u32> = []
+    props: Vec<Prop> = []
+    lamps: Vec<(f32, f32, f32, u32)> = []
+    chimneys: Vec<(f32, f32)> = []
+    fire_x: f32 = 0.0
+    fire_y: f32 = 0.0
+    folk: Vec<Person> = []
+    camera: sprite.Camera = sprite.Camera {}
+    motes: Vec<Mote> = []
+    goal: Option<(i32, i32)> = Option.None
+    tick: u32 = 0
+}
+fn ground(k: u32, colors: [u32], seed: u32) -> sprite.Art {
+    let a = sprite.Art.new(32, 16)
+    for y in 0..16i32 { for x in 0..32i32 {
+        // Every other row pair is two pixels wider: the 2:1 diamond that tiles without gaps.
+        let d = if y < 8 { y * 2 + 2 } else { (15 - y) * 2 + 2 }
+        if x < 16 - d || x >= 16 + d { continue }
+        let n = sprite.noise(x / 2, y, seed * 9 + k) * 0.55 + sprite.noise(x / 5, y / 2, seed * 9 + k + 3) * 0.45
+        a.set(x, y, pick(colors, n))
+    } }
+    a
+}
+/// Paints a thing with its glowing parts apart and puts both in the sheet.
+fn stand(parts: [Lump], w: i32, h: i32, foot: i32, mut s: sprite.Sheet) -> Stand {
+    let art = solids(parts, w, h, foot, false)
+    art.outline(c(0x1a1430))
+    let glows = false
+    for p in parts { if p.glow { glows = true } }
+    Stand { cell: s.add(art), lit: if glows { s.add(solids(parts, w, h, foot, true)) } else { 0 }, py: (h - foot).to_f32() / h.to_f32() }
+}
+pub fn Village.new(mut s: sprite.Sheet) -> Village {
+    let n: i32 = 44
+    let m = sprite.Tiles.new(n, n, .Diamond, 32.0, 16.0)
+    let grass = [s.add(ground(k, [0x3f7a45, 0x4a8a48, 0x57994c, 0x68a852], 1)) for k in 0..5u32]
+    // One in five has flowers.
+    let bloom = ground(7, [0x3f7a45, 0x4a8a48, 0x57994c, 0x68a852], 1)
+    for k in 0..5i32 { bloom.set(8 + (sprite.noise(k, 0, 70) * 16.0).to_i32(), 5 + (sprite.noise(k, 1, 70) * 7.0).to_i32(), pick([0xffe58a, 0xffb3c6, 0xe8f0ff], sprite.noise(k, 2, 70))) }
+    grass.push(s.add(bloom))
+    let road = [s.add(ground(k, [0xa3835c, 0xb39468, 0xbfa174, 0xcbb084], 2)) for k in 0..4u32]
+    let v = Village { map: m, waves: [s.add(ground(k, [0x2b6a96, 0x3078a4, 0x3788b2, 0x3078a4, 0x55a8c8], 3)) for k in 0..4u32] }
+    let _ = v.map.add(sprite.Kind { cells: grass.clone() })
+    let _ = v.map.add(sprite.Kind { cells: road, cost: 0.7 })
+    let _ = v.map.add(sprite.Kind { cells: [v.waves[0]], cost: 0.0 })
+    let _ = v.map.add(sprite.Kind { cells: grass, cost: 0.0, opaque: true })
+    for y in 0..n { for x in 0..n {
+        let lake = std.f32.hypot(x.to_f32() - 32.0, (y.to_f32() - 30.0) * 0.9) + ridge(x * 3 + y * 5, 64, 71, 0.5) * 2.5 < 7.0
+        let way = (y - 22 - ((x.to_f32() * 0.35).sin() * 1.6).round().to_i32()).abs() < 1 || (x - 21 - ((y.to_f32() * 0.4).sin() * 1.3).round().to_i32()).abs() < 1
+        let square = std.f32.hypot(x.to_f32() - 21.0, y.to_f32() - 22.0) < 3.4
+        v.map.set(x, y, if square || way && !lake { ROAD } else if lake { WATER } else { GRASS })
+    } }
+    v.houses(mut s)
+    v.woods(mut s)
+    v.folk.push(Person { x: 0.0, y: 0.0 })
+    for k in 0..4u32 { v.folk.push(Person { x: 0.0, y: 0.0, tint: pick([0xffc0a0, 0xb8d0ff, 0xd8ffb0, 0xffe0ff], (k.to_f32() + 0.5) / 4.0), wait: 0.4 + k.to_f32() * 0.7 }) }
+    let homes = [(21i32, 25i32), (17, 22), (25, 21), (22, 18), (19, 26)]
+    for i in 0..5u64 {
+        let c = v.map.center(homes[i].0, homes[i].1)
+        v.folk[i].x = c.0
+        v.folk[i].y = c.1
+    }
+    v.camera = sprite.Camera { x: v.folk[0].x, y: v.folk[0].y - 16.0, min_w: 270.0, min_h: 200.0, bounds: ui.rect(-360.0, 130.0, 720.0, 440.0), slack_x: 8.0, slack_y: 6.0 }
+    v
+}
+fn Village.houses(mut v: Village, mut s: sprite.Sheet) {
+    // x, y of the near corner cell, walls, roof.
+    let list: Vec<(i32, i32, u32, u32)> = [(17, 18, 0xe8d0a8, 0xb5483a), (26, 18, 0xd8dbe8, 0x4a6fa5), (16, 27, 0xe8c9a0, 0x6d8f4e), (29, 26, 0xd9b48f, 0x8a4f7d), (25, 12, 0xe8d0a8, 0xc77b3c), (13, 13, 0xd8dbe8, 0xb5483a)]
+    for h in list {
+        let (wall, tile) = (h.2, h.3)
+        // Three cells wide, drawn around the near corner cell.
+        let parts = [
+            box_(-1.9, -1.85, 0.0, 2.7, 2.6, 0.16, 0x8d8aa0),
+            box_(-1.8, -1.75, 0.16, 2.5, 2.4, 1.35, wall),
+            box_(-1.8, -1.75, 0.16, 0.12, 2.42, 1.35, 0x7a5236), box_(0.6, -1.75, 0.16, 0.12, 2.42, 1.35, 0x7a5236), box_(-1.8, 0.55, 0.16, 2.52, 0.12, 0.1, 0x7a5236),
+            roof(-2.05, -2.05, 1.5, 3.0, 3.0, 1.5, tile, wall),
+            box_(-1.35, -0.1, 1.9, 0.4, 0.4, 1.35, 0xb08078),
+            box_(-0.95, 0.6, 0.16, 0.55, 0.1, 0.95, 0x6b4226),
+            Lump { glow: true, ..box_(0.0, 0.6, 0.62, 0.4, 0.1, 0.5, 0xffd68a) },
+            Lump { glow: true, ..box_(-1.6, 0.6, 0.62, 0.4, 0.1, 0.5, 0xffd68a) },
+            Lump { glow: true, ..box_(0.65, -1.2, 0.62, 0.1, 0.42, 0.5, 0xffd68a) },
+            Lump { glow: true, ..box_(0.65, -0.2, 0.62, 0.1, 0.42, 0.5, 0xffd68a) },
+        ]
+        let look = stand(parts, 120, 118, 26, mut s)
+        let c = v.map.center(h.0, h.1)
+        // Ordered by the middle of the house, or people behind the corner would show through.
+        v.props.push(Prop { look, x: c.0, y: c.1, drop: 26.0 })
+        for j in -2..=0i32 { for i in -2..=0i32 { v.map.set(h.0 + i, h.1 + j, TAKEN) } }
+        v.lamps.push((c.0 - 14.0, c.1 + 16.0, 62.0, 0xffbe6a))
+        v.lamps.push((c.0 + 20.0, c.1 + 2.0, 54.0, 0xffbe6a))
+        let top = v.map.center(h.0 - 1, h.1)
+        v.chimneys.push((top.0 - 4.0, top.1 - 62.0))
+    }
+}
+fn Village.woods(mut v: Village, mut s: sprite.Sheet) {
+    let oak: Vec<Stand> = []
+    for k in 0..3i32 {
+        let g = [0x4f8f43u32, 0x5f9f3f, 0x3f8450][k.to_u64()]
+        let r = 0.62 + k.to_f32() * 0.06
+        let parts = [cone(0.5, 0.5, 0.0, 0.2, 2.4, 0x7a5236), ball(0.5, 0.5, 2.0, r, 0.75, g), ball(0.15, 0.7, 1.7, 0.45, 0.5, g), ball(0.8, 0.25, 1.75, 0.46, 0.5, g), ball(0.6, 0.75, 1.55, 0.4, 0.42, g)]
+        oak.push(stand(parts, 52, 72, 14, mut s))
+    }
+    let pine: Vec<Stand> = []
+    for k in 0..2i32 {
+        let t = 0.3 * k.to_f32()
+        let parts = [cone(0.5, 0.5, 0.0, 0.16, 1.4, 0x6b4630), cone(0.5, 0.5, 0.5, 0.72, 1.2, 0x2f6b4c), cone(0.5, 0.5, 1.15, 0.56, 1.1 + t, 0x357754), cone(0.5, 0.5, 1.75 + t * 0.5, 0.4, 1.1 + t, 0x3f8560)]
+        pine.push(stand(parts, 48, 84, 14, mut s))
+    }
+    let post = [box_(0.45, 0.45, 0.0, 0.1, 0.1, 1.4, 0x5a4632), box_(0.36, 0.36, 1.34, 0.28, 0.28, 0.06, 0x3f3226), Lump { glow: true, ..box_(0.4, 0.4, 1.4, 0.2, 0.2, 0.26, 0xffe0a0) }, cone(0.5, 0.5, 1.66, 0.24, 0.2, 0x3f3226)]
+    let lamp = stand(post, 20, 56, 10, mut s)
+    let rocks = [ball(0.4, 0.5, 0.1, 0.34, 0.34, 0x8d8aa0), ball(0.75, 0.6, 0.05, 0.22, 0.2, 0x9d9ab0)]
+    let rock = stand(rocks, 34, 28, 10, mut s)
+    let well = [box_(0.05, 0.05, 0.0, 0.9, 0.9, 0.42, 0x8d8aa0), box_(0.18, 0.18, 0.38, 0.64, 0.64, 0.06, 0x2b4a70), box_(0.1, 0.42, 0.4, 0.1, 0.12, 1.1, 0x7a5236), box_(0.82, 0.42, 0.4, 0.1, 0.12, 1.1, 0x7a5236), roof(-0.05, 0.0, 1.45, 1.1, 1.0, 0.45, 0xb5483a, 0x7a5236)]
+    let source = stand(well, 44, 60, 14, mut s)
+    let logs = [box_(0.1, 0.42, 0.0, 0.8, 0.16, 0.14, 0x6b4226), box_(0.42, 0.1, 0.05, 0.16, 0.8, 0.14, 0x7a4d2c)]
+    let hearth = stand(logs, 34, 24, 10, mut s)
+    v.put(hearth, 21, 22, false)
+    let f = v.map.center(21, 22)
+    v.fire_x = f.0
+    v.fire_y = f.1
+    v.put(source, 19, 20, true)
+    for p in [(18i32, 21i32), (24, 24), (20, 17), (22, 28), (13, 22), (29, 21), (21, 12), (20, 33)] {
+        v.put(lamp, p.0, p.1, false)
+        let c = v.map.center(p.0, p.1)
+        v.lamps.push((c.0, c.1 + 1.0, 92.0, 0xffcf87))
+    }
+    for y in 0..v.map.h { for x in 0..v.map.w {
+        if v.map.get(x, y) != GRASS { continue }
+        let rim = std.f32.max((x.to_f32() - 21.0).abs(), (y.to_f32() - 22.0).abs())
+        let n = sprite.noise(x, y, 72)
+        let near = v.map.get(x + 1, y) == ROAD || v.map.get(x, y + 1) == ROAD || v.map.get(x - 1, y) == ROAD || v.map.get(x, y - 1) == ROAD
+        if near { continue }
+        if n < 0.05 + std.f32.max(rim - 6.0, 0.0) * 0.07 {
+            let k = (sprite.noise(x, y, 73) * 3.0).to_u64()
+            v.put(if sprite.noise(x / 6, y / 6, 74) > 0.5 { oak[k] } else { pine[k % 2] }, x, y, true)
+        } else if n > 0.965 { v.put(rock, x, y, false) }
+    } }
+}
+/// Stands a thing on a cell, which nobody can walk through then.
+fn Village.put(mut v: Village, look: Stand, x: i32, y: i32, dark: bool) {
+    let c = v.map.center(x, y)
+    v.props.push(Prop { look, x: c.0, y: c.1 })
+    let was = v.map.get(x, y)
+    if dark { v.map.set(x, y, TAKEN) } else {
+        // The ground stays as it looks; only walking changes, by a kind of its own.
+        let k = v.map.add(sprite.Kind { cells: v.map.kinds[was.to_u64()].cells.clone(), cost: 0.0 })
+        v.map.set(x, y, k)
+    }
+}
+/// Sends the hero to the cell under a world point, or as near as possible.
+pub fn Village.go(mut v: Village, x: f32, y: f32) {
+    let to = v.map.cell_at(x, y)
+    let from = v.map.cell_at(v.folk[0].x, v.folk[0].y)
+    let best: Option<(i32, i32)> = .None
+    let score: f32 = 1.0e9
+    for j in to.1 - 2..=to.1 + 2 { for i in to.0 - 2..=to.0 + 2 {
+        if !v.map.walkable(i, j) { continue }
+        let c = v.map.center(i, j)
+        let d = std.f32.hypot(c.0 - x, (c.1 - y) * 2.0)
+        if d < score {
+            score = d
+            best = .Some((i, j))
+        }
+    } }
+    let .Some(g) = best else { return }
+    v.folk[0].to = v.map.path(from.0, from.1, g.0, g.1)
+    v.goal = .Some(g)
+}
+fn Village.walk(mut v: Village, i: u64, speed: f32) {
+    if v.folk[i].to.len() == 0 {
+        v.folk[i].walk = 0.0
+        return
+    }
+    let g = v.map.center(v.folk[i].to[0].0, v.folk[i].to[0].1)
+    let (dx, dy) = (g.0 - v.folk[i].x, g.1 - v.folk[i].y)
+    // Up and down count double, as the ground is seen at a slant.
+    let d = std.f32.hypot(dx, dy * 2.0)
+    let s = speed * TICK
+    if d <= s {
+        v.folk[i].x = g.0
+        v.folk[i].y = g.1
+        let _ = v.folk[i].to.remove(0) catch { NotFound { .. } => (0i32, 0i32) }
+    } else {
+        v.folk[i].x += dx / d * s
+        v.folk[i].y += dy / d * s
+    }
+    if dx.abs() > 0.5 { v.folk[i].face = if dx < 0.0 { -1.0 } else { 1.0 } }
+    v.folk[i].walk += TICK
+}
+pub fn Village.step(mut v: Village) {
+    v.tick += 1
+    v.walk(0, 74.0)
+    if v.folk[0].to.len() == 0 { v.goal = .None }
+    for i in 1..v.folk.len() {
+        if v.folk[i].to.len() == 0 {
+            v.folk[i].wait -= TICK
+            if v.folk[i].wait <= 0.0 {
+                let k = v.tick.to_i32() + i.to_i32()
+                let (x, y) = (14 + (sprite.noise(k, 1, 75) * 15.0).to_i32(), 15 + (sprite.noise(k, 2, 75) * 14.0).to_i32())
+                let from = v.map.cell_at(v.folk[i].x, v.folk[i].y)
+                if v.map.walkable(x, y) { v.folk[i].to = v.map.path(from.0, from.1, x, y) }
+                v.folk[i].wait = 1.0 + sprite.noise(k, 3, 75) * 3.0
+            }
+        }
+        v.walk(i, 38.0)
+    }
+    v.camera.follow(v.folk[0].x, v.folk[0].y - 12.0, 5.0, TICK)
+    let k = v.tick.to_i32()
+    if k % 9 == 0 { for i in 0..v.chimneys.len() { v.motes.push(Mote { x: v.chimneys[i].0, y: v.chimneys[i].1, vx: 5.0 + sprite.noise(k, i.to_i32(), 76) * 4.0, vy: -11.0, life: 3.0, full: 3.0, size: 4.0, color: c(0x9aa0c0), glow: 0.0, kind: 3 }) } }
+    if k % 4 == 0 { v.motes.push(Mote { x: v.fire_x + (sprite.noise(k, 1, 77) - 0.5) * 9.0, y: v.fire_y - 8.0, vx: (sprite.noise(k, 2, 77) - 0.5) * 8.0, vy: -26.0 - sprite.noise(k, 3, 77) * 16.0, life: 1.1, full: 1.1, size: 1.0, color: c(0xffa040), glow: 2.2, kind: 2 }) }
+    if k % 7 == 0 { v.motes.push(Mote { x: v.camera.x + (sprite.noise(k, 1, 78) - 0.5) * 420.0, y: v.camera.y + (sprite.noise(k, 2, 78) - 0.5) * 240.0, vx: (sprite.noise(k, 3, 78) - 0.5) * 12.0, vy: -3.0, life: 3.5, full: 3.5, size: 1.0, color: c(0xe8ff9a), glow: 2.0, kind: 2 }) }
+    for m in mut v.motes {
+        m.life -= TICK
+        m.x += m.vx * TICK
+        m.y += m.vy * TICK
+    }
+    v.motes.retain { m => m.life > 0.0 }
+}
+/// Clear night, warm windows.
+pub fn night() -> sprite.Sky { sprite.Sky { open: c(0x7480c4), deep: c(0x7480c4), bloom: 0.55, haze: 0.12 } }
+pub fn Village.draw(mut v: Village, l: Look, mut b: sprite.Batch, view: sprite.View) {
+    b.begin(view)
+    // Past the last trees it is just dark.
+    b.rect(ui.rect(view.left, view.top, view.w, view.h), c(0x1c3a48), -30, 0.0)
+    let t = v.tick.to_f32() * TICK
+    v.map.kinds[WATER.to_u64()].cells = [v.waves[(t * 3.0).to_u64() % 4], v.waves[(t * 3.0 + 1.0).to_u64() % 4], v.waves[(t * 3.0 + 2.0).to_u64() % 4]]
+    b.tiles(v.map, 0, false)
+    for p in v.props {
+        let py = p.look.py
+        b.put(sprite.Sprite { cell: p.look.cell, x: p.x, y: p.y, py, layer: 2, order: p.y - p.drop * 0.6, upright: true })
+        if p.look.lit != 0 { b.put(sprite.Sprite { cell: p.look.lit, x: p.x, y: p.y, py, layer: 2, order: p.y - p.drop * 0.6 + 0.05, glow: 1.5 }) }
+    }
+    if v.goal is .Some(g) {
+        let k = v.map.center(g.0, g.1)
+        let r = 0.8 + (t * 6.0).sin() * 0.15
+        b.put(sprite.Sprite { cell: sprite.SOFT, x: k.0, y: k.1, py: 0.5, sx: r, sy: r * 0.5, tint: ui.rgba(0xfff0a0, 0.55), glow: 1.0, layer: 1 })
+        for s in v.folk[0].to {
+            let q = v.map.center(s.0, s.1)
+            b.put(sprite.Sprite { cell: sprite.DOT, x: q.0, y: q.1, py: 0.5, sx: 2.0, tint: ui.rgba(0xfff0a0, 0.6), glow: 1.0, layer: 1 })
+        }
+    }
+    for f in v.folk {
+        b.put(sprite.Sprite { cell: sprite.SOFT, x: f.x, y: f.y, py: 0.5, sx: 0.45, sy: 0.22, tint: ui.rgba(0x000010, 0.5), glow: 1.0, layer: 1 })
+        b.put(sprite.Sprite { cell: if f.walk > 0.0 { l.run.at(f.walk * 0.8) } else { l.idle.at(t + f.wait) }, x: f.x, y: f.y + 2.0, sx: f.face, layer: 2, order: f.y, upright: true, tint: f.tint })
+    }
+    // The hero shows faintly through what hides them.
+    let h = v.folk[0]
+    b.put(sprite.Sprite { cell: if h.walk > 0.0 { l.run.at(h.walk * 0.8) } else { l.idle.at(t + h.wait) }, x: h.x, y: h.y + 2.0, sx: h.face, layer: 3, tint: ui.WHITE.alpha(0.4) })
+    let (fx, fy) = (v.fire_x, v.fire_y)
+    b.put(sprite.Sprite { cell: l.flame.at(t), x: fx, y: fy, sx: 1.4, sy: 1.4, layer: 2, order: fy + 0.1, glow: 2.0 })
+    b.put(sprite.Sprite { cell: l.flame.at(t + 0.21), x: fx + 4.0, y: fy + 1.0, layer: 2, order: fy + 0.2, glow: 2.0 })
+    let k = flicker(t, 0)
+    b.lights.push(sprite.Light { x: fx, y: fy, r: 170.0 * k, color: c(0xff9a48), power: 2.2 * k, size: 7.0 })
+    for q in v.lamps { b.lights.push(sprite.Light { x: q.0, y: q.1, r: q.2, color: c(q.3), power: 1.25, size: 6.0 }) }
+    b.lights.push(sprite.Light { x: v.folk[0].x, y: v.folk[0].y, r: 60.0, color: c(0xffdfae), power: 0.6, size: 5.0 })
+    for m in v.motes {
+        let q = (m.life / m.full).clamp(0.0, 1.0)
+        if m.kind == 3 { b.blob(m.x, m.y, 3.0 + (1.0 - q) * 9.0, m.color.alpha((q * std.f32.PI).sin() * 0.3), 6, 0.35) } else { b.put(sprite.Sprite { cell: sprite.DOT, x: m.x, y: m.y, py: 0.5, tint: m.color.alpha((q * std.f32.PI).sin()), glow: m.glow, layer: 6 }) }
+    }
+}

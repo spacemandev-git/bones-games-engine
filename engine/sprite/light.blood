@@ -1,0 +1,161 @@
+namespace sprite
+
+/// A round light in the world.
+@derive(Copy) pub struct Light {
+    pub x: f32
+    pub y: f32
+    /// How far it reaches, in world units across; an isometric map squeezes it as it does the ground.
+    pub r: f32 = 80.0
+    pub color: ui.Color = ui.Color { r: 1.0, g: 0.85, b: 0.6, a: 1.0 }
+    pub power: f32 = 1.0
+    /// How large the lamp is, in world units. Larger lamps throw softer shadows.
+    pub size: f32 = 4.0
+    pub shadows: bool = true
+    /// A cone: half its angle, and where it points. `spread` at or above pi shines all round.
+    pub spread: f32 = 4.0
+    pub aim: f32 = 0.0
+}
+/// Light that is everywhere.
+@derive(Copy) pub struct Sky {
+    /// Under open sky, and deep inside, where the sky does not reach.
+    pub open: ui.Color = ui.Color { r: 1.0, g: 1.0, b: 1.0, a: 1.0 }
+    pub deep: ui.Color = ui.Color { r: 0.35, g: 0.36, b: 0.5, a: 1.0 }
+    /// Glow around bright things, and how much lit air shows.
+    pub bloom: f32 = 0.6
+    pub haze: f32 = 0.06
+}
+const SUB: i32 = 4
+/// Distances to walls and the reach of the sky, made from a map on the CPU when the map changes.
+pub struct Field {
+    /// Texels, two bytes each: signed distance in cells (128 is the surface, 16 a cell), and sky from 0 to 255.
+    data: Vec<u8> = []
+    tw: i32 = 0
+    th: i32 = 0
+    /// World to texel: u = a x + b y + e, v = c x + d y + f.
+    a: f32 = 0.0
+    b: f32 = 0.0
+    c: f32 = 0.0
+    d: f32 = 0.0
+    e: f32 = 0.0
+    f: f32 = 0.0
+    /// World units that one cell stands for.
+    unit: f32 = 16.0
+}
+/// Squared distance to the nearest seed along one line (Felzenszwalb and Huttenlocher).
+fn sweep(mut g: Vec<f32>, from: u64, stride: u64, n: u64, mut line: Vec<f32>, mut at: Vec<u64>, mut z: Vec<f32>) {
+    for i in 0..n { line[i] = g[from + i * stride] }
+    let k: u64 = 0
+    at[0] = 0
+    z[0] = -1.0e20
+    z[1] = 1.0e20
+    for q in 1..n {
+        let s: f32 = 0.0
+        loop {
+            let p = at[k]
+            s = (line[q] + (q * q).to_f32() - line[p] - (p * p).to_f32()) / (2.0 * (q - p).to_f32())
+            if s > z[k] || k == 0 { break }
+            k -= 1
+        }
+        if s <= z[k] { at[k] = q } else {
+            k += 1
+            at[k] = q
+            z[k] = s
+        }
+        z[k + 1] = 1.0e20
+    }
+    k = 0
+    for q in 0..n {
+        while z[k + 1] < q.to_f32() { k += 1 }
+        let d = q.to_f32() - at[k].to_f32()
+        g[from + q * stride] = d * d + line[at[k]]
+    }
+}
+fn distances(solid: [bool], want: bool, w: u64, h: u64) -> Vec<f32> {
+    let g: Vec<f32> = Vec.with_capacity(w * h)
+    for s in solid { g.push(if s == want { 0.0 } else { 1.0e9 }) }
+    let n = std.num.max(w, h) + 2
+    let line: Vec<f32> = Vec.filled(n, 0.0f32)
+    let at: Vec<u64> = Vec.filled(n, 0u64)
+    let z: Vec<f32> = Vec.filled(n, 0.0f32)
+    for x in 0..w { sweep(mut g, x, w, h, mut line, mut at, mut z) }
+    for y in 0..h { sweep(mut g, y * w, 1, w, mut line, mut at, mut z) }
+    g
+}
+/// Makes the field for a map. Call it again when tiles change; 128 x 32 cells take about a millisecond or two.
+/// `sky` lets light fall in from the top row and spread through openings; without it everything counts as open.
+pub fn Field.new(t: Tiles, sky: bool) -> Field {
+    let hex = t.shape is .Hex
+    // Hexagons have no straight grid, so their field is a plain grid over the world.
+    let (gw, gh) = if hex { (t.w + 1, (t.h.to_f32() * 0.75 * t.ch / t.cw).ceil().to_i32() + 1) } else { (t.w, t.h) }
+    let (tw, th) = (gw * SUB, gh * SUB)
+    let s = SUB.to_f32()
+    let f = Field { tw, th, unit: t.cw }
+    match t.shape {
+        .Square => {
+            f.a = s / t.cw
+            f.d = s / t.ch
+        }
+        .Diamond => {
+            f.a = s / t.cw
+            f.b = s / t.ch
+            f.c = -s / t.cw
+            f.d = s / t.ch
+            f.unit = t.cw * 0.7071
+        }
+        .Hex => {
+            f.a = s / t.cw
+            f.d = s / t.cw
+        }
+    }
+    let solid: Vec<bool> = Vec.with_capacity((tw * th).to_u64())
+    for y in 0..th { for x in 0..tw {
+        let (i, j) = if hex { t.cell_at((x.to_f32() + 0.5) / f.a, (y.to_f32() + 0.5) / f.d) } else { (x / SUB, y / SUB) }
+        solid.push(t.kinds[t.get(i, j).to_u64()].opaque)
+    } }
+    let far = distances(solid, true, tw.to_u64(), th.to_u64())
+    let deep = distances(solid, false, tw.to_u64(), th.to_u64())
+    let open = if sky && !hex { sky_reach(t) } else { Vec.filled((t.w * t.h).to_u64(), 1.0f32) }
+    f.data = Vec.with_capacity((tw * th * 2).to_u64())
+    for y in 0..th { for x in 0..tw {
+        let i = (y * tw + x).to_u64()
+        let d = ((if far[i] > 0.0 { far[i].sqrt() - 0.5 } else { 0.5 - deep[i].sqrt() }) / s).clamp(-7.9, 7.9)
+        f.data.push((128.0 + d * 16.0).to_u8())
+        let v: f32 = if hex { 1.0 } else {
+            let (u, q) = ((x.to_f32() + 0.5) / s - 0.5, (y.to_f32() + 0.5) / s - 0.5)
+            let (i0, j0) = (u.floor().to_i32(), q.floor().to_i32())
+            let (a, b) = (u - u.floor(), q - q.floor())
+            std.f32.lerp(std.f32.lerp(sky_at(open, t, i0, j0), sky_at(open, t, i0 + 1, j0), a), std.f32.lerp(sky_at(open, t, i0, j0 + 1), sky_at(open, t, i0 + 1, j0 + 1), a), b)
+        }
+        f.data.push((v * 255.0).to_u8())
+    } }
+    f
+}
+fn sky_at(v: [f32], t: Tiles, x: i32, y: i32) -> f32 { v[(std.num.clamp(y, 0, t.h - 1) * t.w + std.num.clamp(x, 0, t.w - 1)).to_u64()] }
+/// Sky per cell: full in columns open to the top, fading by steps into caves and walls.
+fn sky_reach(t: Tiles) -> Vec<f32> {
+    let v: Vec<f32> = Vec.filled((t.w * t.h).to_u64(), 0.0f32)
+    for x in 0..t.w {
+        for y in 0..t.h {
+            if t.kinds[t.get(x, y).to_u64()].opaque { break }
+            v[(y * t.w + x).to_u64()] = 1.0
+        }
+    }
+    // Four sweeps carry the light along and around corners.
+    for turn in 0..4u32 {
+        for j in 0..t.h { for i in 0..t.w {
+            let x = if turn % 2 == 0 { i } else { t.w - 1 - i }
+            let y = if turn < 2 { j } else { t.h - 1 - j }
+            let best = std.f32.max(std.f32.max(sky_at(v, t, x - 1, y), sky_at(v, t, x + 1, y)), std.f32.max(sky_at(v, t, x, y - 1), sky_at(v, t, x, y + 1)))
+            let loss: f32 = if t.kinds[t.get(x, y).to_u64()].opaque { 0.3 } else { 0.1 }
+            let k = (y * t.w + x).to_u64()
+            v[k] = std.f32.max(v[k], best - loss)
+        } }
+    }
+    v
+}
+/// Signed distance to the nearest wall in world units, for tests and for keeping things off walls.
+pub fn Field.distance(f: Field, x: f32, y: f32) -> f32 {
+    let u = std.num.clamp((f.a * x + f.b * y + f.e).floor().to_i32(), 0, f.tw - 1)
+    let v = std.num.clamp((f.c * x + f.d * y + f.f).floor().to_i32(), 0, f.th - 1)
+    (f.data[((v * f.tw + u) * 2).to_u64()].to_f32() - 128.0) / 16.0 * f.unit
+}

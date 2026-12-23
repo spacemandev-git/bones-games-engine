@@ -1,0 +1,169 @@
+namespace sprite
+
+const DT: f32 = 0.016666667
+fn near(a: f32, b: f32, by: f32) -> bool { (a - b).abs() <= by }
+/// `#` solid and dark, `=` one-way, everything else empty.
+fn level(rows: [str]) -> Tiles {
+    let t = Tiles.new(rows[0].len().to_i32(), rows.len().to_i32(), .Square, 16.0, 16.0)
+    let _ = t.add(Kind { solid: .Full, opaque: true, cost: 0.0 })
+    let _ = t.add(Kind { solid: .Top })
+    t.fill_text(rows, [("#", 1), ("=", 2)])
+    t
+}
+test "noise is steady and spread out, below zero too" {
+    assert noise(-3, 5, 1) == noise(-3, 5, 1) && noise(-3, 5, 1) != noise(3, 5, 1)
+    let sum: f32 = 0.0
+    for i in -50..50i32 { sum += noise(i, i * 3, 9) }
+    assert near(sum / 100.0, 0.5, 0.1)
+}
+test "every shape finds the cell under its own middle and corners" {
+    for shape in [Shape.Square, Shape.Diamond, Shape.Hex] {
+        let t = Tiles.new(9, 9, shape, 32.0, if shape is .Hex { 36.95 } else { 16.0 })
+        for y in 0..9i32 { for x in 0..9i32 {
+            let c = t.center(x, y)
+            for d in [(0.0f32, 0.0f32), (6.0, 0.0), (-6.0, 0.0), (0.0, 4.0), (0.0, -4.0)] {
+                let k = t.cell_at(c.0 + d.0, c.1 + d.1)
+                assert k.0 == x && k.1 == y
+            }
+        } }
+    }
+}
+test "blob tiles have 47 cases and ignore loose corners" {
+    assert blob_masks().len() == 47
+    let t = level(["###", "###", "##."])
+    assert t.blob(1, 1) == 1 | 2 | 4 | 8 | 16 | 64 | 128
+    let lone = level(["...", ".#.", "..."])
+    assert lone.blob(1, 1) == 0
+}
+test "paths are shortest, go round corners and are always the same" {
+    let t = level(["......", ".####.", "......"])
+    let p = t.path(1, 0, 1, 2)
+    assert p.len() == 4 && p[p.len() - 1].0 == 1 && p[p.len() - 1].1 == 2
+    // No squeezing between two blocks that touch at a corner.
+    let q = level([".#.", "#..", "..."])
+    assert q.path(0, 0, 2, 2).len() == 0
+    let h = Tiles.new(8, 8, .Hex, 32.0, 37.0)
+    h.kinds[0].cost = 1.0
+    assert h.path(0, 0, 4, 4).len() == 6
+}
+test "the field holds distances, and the sky fades into a cave" {
+    let t = level(["........", "........", "########", "#......#", "########"])
+    let f = Field.new(t, true)
+    assert near(f.distance(64.0, 16.0), 16.0, 2.5) && f.distance(64.0, 40.0) < 0.0
+    let sky = sky_reach(t)
+    assert sky[3] == 1.0 && sky[3 * 8 + 3] < 0.65 && sky[3 * 8 + 3] > 0.0
+}
+fn hop(t: Tiles, mut p: Walker, wish: Wish, ticks: u32) -> f32 {
+    let top = p.y
+    for k in 0..ticks {
+        p.step(t, [], Feel {}, Wish { jump: wish.jump && k == 0, ..wish }, DT)
+        top = std.f32.min(top, p.y)
+    }
+    top
+}
+test "a full jump reaches its height, a tap stays low" {
+    let t = level(["......", "......", "......", "......", "......", "......", "######"])
+    let p = Walker { x: 40.0, y: 96.0 }
+    let _ = hop(t, mut p, Wish {}, 4)
+    assert p.ground
+    assert near(hop(t, mut p, Wish { jump: true, hold: true }, 70), 96.0 - 52.0, 1.5) && p.ground
+    assert hop(t, mut p, Wish { jump: true }, 70) > 96.0 - 30.0
+}
+test "a jump still works just after an edge and just before landing" {
+    let t = level(["......", "......", "......", "##....", "......", "######"])
+    let p = Walker { x: 34.0, y: 48.0, vx: 100.0 }
+    let _ = hop(t, mut p, Wish { move_x: 1.0 }, 6)
+    assert !p.ground && p.vy > 0.0
+    let _ = hop(t, mut p, Wish { move_x: 1.0, jump: true, hold: true }, 1)
+    assert p.vy < 0.0
+    let q = Walker { x: 80.0, y: 68.0, vy: 150.0 }
+    let _ = hop(t, mut q, Wish { jump: true, hold: true }, 8)
+    assert q.vy < 0.0
+}
+test "walls stop, one-way ground holds from above and lets go on demand" {
+    let t = level(["......", "......", "......", ".===..", "......", "######"])
+    let p = Walker { x: 40.0, y: 80.0 }
+    let _ = hop(t, mut p, Wish {}, 3)
+    let _ = hop(t, mut p, Wish { jump: true, hold: true }, 80)
+    assert p.ground && p.y == 48.0
+    let _ = hop(t, mut p, Wish { jump: true, hold: true, down: true }, 60)
+    assert p.ground && p.y == 80.0
+    let w = level(["...#", "...#", "####"])
+    let q = Walker { x: 10.0, y: 32.0 }
+    let _ = hop(w, mut q, Wish { move_x: 1.0 }, 60)
+    assert near(q.x, 48.0 - 5.0, 0.01) && q.wall == 1
+}
+test "a moving platform carries its rider" {
+    let t = level(["........", "........", "........", "########"])
+    let p = Walker { x: 32.0, y: 30.0 }
+    let m = Mover { r: ui.rect(16.0, 32.0, 32.0, 6.0) }
+    for k in 0..120u32 {
+        m.dx = if k < 20 { 0.0 } else { 0.5 }
+        m.dy = if k < 20 { 0.0 } else { -0.1 }
+        p.step(t, [m], Feel {}, Wish {}, DT)
+        m.r = m.r.shift(m.dx, m.dy)
+    }
+    assert p.ground && near(p.y, m.r.y, 0.01) && near(p.x, 32.0 + 50.0, 0.01)
+}
+test "a stack of boxes comes to rest and stays" {
+    let t = level(["........", "........", "........", "........", "........", "........", "########"])
+    let w = World {}
+    for i in 0..5u32 { let _ = w.add(Body { form: .Box(6.0, 6.0), x: 64.0 + i.to_f32() * 0.5, y: 89.0 - i.to_f32() * 13.0, bounce: 0.0 }) }
+    for _ in 0..300u32 { w.step(t, DT) }
+    for i in 0..5u64 {
+        let b = w.bodies[i]
+        assert near(b.y, 90.0 - i.to_f32() * 12.0, 1.0) && near(b.x, 64.0 + i.to_f32() * 0.5, 1.5) && std.f32.hypot(b.vx, b.vy) < 3.0
+    }
+}
+test "balls bounce to the right height and roll across seams" {
+    let t = level(["..........", "..........", "..........", "..........", "..........", "..........", "##########"])
+    let w = World { substeps: 8 }
+    let _ = w.add(Body { form: .Ball(5.0), x: 40.0, y: 31.0, bounce: 0.8 })
+    let top: f32 = 1000.0
+    let hit = false
+    for _ in 0..90u32 {
+        w.step(t, DT)
+        if w.bodies[0].vy < 0.0 { hit = true }
+        if hit { top = std.f32.min(top, w.bodies[0].y) }
+    }
+    // Fell 60, so it comes back up 0.8 squared of that.
+    assert near(top, 91.0 - 60.0 * 0.64, 4.0)
+    let r = World {}
+    let _ = r.add(Body { form: .Ball(5.0), x: 20.0, y: 91.0, vx: 60.0, bounce: 0.0 })
+    let high: f32 = 1000.0
+    for _ in 0..60u32 {
+        r.step(t, DT)
+        high = std.f32.min(high, r.bodies[0].y)
+    }
+    assert r.bodies[0].x > 50.0 && high > 90.0 && r.bodies[0].spin > 2.0
+}
+test "the batch sorts by layer and order and skips what is off the screen" {
+    let b = Batch.new()
+    b.begin(View { left: 0.0, top: 0.0, w: 100.0, h: 100.0 })
+    b.rect(ui.rect(10.0, 0.0, 5.0, 5.0), ui.WHITE, 2, 0.0)
+    b.put(Sprite { x: 20.0, y: 30.0, layer: 1, order: 30.0 })
+    b.put(Sprite { x: 30.0, y: 10.0, layer: 1, order: 10.0 })
+    b.put(Sprite { x: 900.0, y: 10.0 })
+    assert b.count() == 3
+    b.sort()
+    assert b.out[INST * 0 + 10] == (30.0f32).to_bits() && b.out[INST + 10] == (20.0f32).to_bits() && b.out[INST * 2 + 10] == (10.0f32).to_bits()
+}
+test "the camera keeps to its bounds and pixels stay whole" {
+    let c = Camera { x: 5.0, y: 5.0, bounds: ui.rect(0.0, 0.0, 1000.0, 400.0) }
+    let v = c.view(1280, 720)
+    assert v.scale == 4.0 && v.left == 0.0 && v.top == 0.0
+    c.x = 500.3
+    let q = c.view(1280, 720)
+    let p = q.to_world(640.0, 360.0)
+    assert near(p.0, 500.3, 0.01) && q.left == q.left.floor()
+    let s = q.to_screen(p.0, p.1)
+    assert near(s.0, 640.0, 0.01) && near(s.1, 360.0, 0.01)
+}
+test "a full sheet says so instead of failing" {
+    let s = Sheet.new()
+    let a = Art.new(1000, 1000)
+    for _ in 0..5u32 { let _ = s.add(a) }
+    assert s.full
+    let g = s.add_grid(Art.new(32, 16), 16, 16)
+    assert g.len() == 2
+}

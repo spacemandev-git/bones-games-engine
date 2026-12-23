@@ -1,0 +1,165 @@
+namespace sprite
+
+/// How a platform hero moves. Heights and times are what you feel, so tune those; gravity follows from them.
+@derive(Copy) pub struct Feel {
+    pub speed: f32 = 105.0
+    /// Seconds to reach full speed, and to stop, on the ground and in the air.
+    pub start: f32 = 0.09
+    pub stop: f32 = 0.06
+    pub air: f32 = 0.16
+    /// Height of a full jump in world units, and seconds to its top.
+    pub jump: f32 = 52.0
+    pub rise: f32 = 0.36
+    /// Falling is this much heavier than rising, up to `max_fall`.
+    pub fall: f32 = 1.55
+    pub max_fall: f32 = 280.0
+    /// Letting go early keeps this share of the upward speed.
+    pub cut: f32 = 0.45
+    /// A jump still counts this long after leaving an edge, and this long before landing.
+    pub coyote: f32 = 0.09
+    pub buffer: f32 = 0.11
+    pub air_jumps: u32 = 0
+}
+/// What the player wants this tick.
+@derive(Copy) pub struct Wish { pub move_x: f32 = 0.0, pub jump: bool = false, pub hold: bool = false, pub down: bool = false }
+/// A platform that moves by `dx`, `dy` this tick, from the place `r` it had before. You can jump up through it.
+@derive(Copy) pub struct Mover { pub r: ui.Rect, pub dx: f32 = 0.0, pub dy: f32 = 0.0 }
+/// A box that walks on tiles. `x`, `y` is the middle of its feet.
+@derive(Copy) pub struct Walker {
+    pub x: f32
+    pub y: f32
+    pub w: f32 = 10.0
+    pub h: f32 = 14.0
+    pub vx: f32 = 0.0
+    pub vy: f32 = 0.0
+    pub ground: bool = false
+    /// Touching a wall: -1 left, 1 right.
+    pub wall: i32 = 0
+    /// Downward speed of the landing that happened this tick, else 0. For dust, sound and shake.
+    pub landed: f32 = 0.0
+    pub jumped: bool = false
+    since_ground: f32 = 9.0
+    since_wish: f32 = 9.0
+    rising: bool = false
+    drop: f32 = 0.0
+    left: u32 = 0
+}
+pub fn Walker.box(p: Walker) -> ui.Rect { ui.rect(p.x - p.w * 0.5, p.y - p.h, p.w, p.h) }
+/// Upward speed of a full jump.
+pub fn Feel.jump_speed(f: Feel) -> f32 { 2.0 * f.jump / f.rise }
+fn toward(v: f32, to: f32, by: f32) -> f32 { if v < to { std.f32.min(v + by, to) } else { std.f32.max(v - by, to) } }
+/// Moves one tick over square tiles and moving platforms.
+pub fn Walker.step(mut p: Walker, t: Tiles, movers: [Mover], f: Feel, wish: Wish, dt: f32) {
+    p.landed = 0.0
+    p.jumped = false
+    p.since_ground += dt
+    p.since_wish += dt
+    p.drop -= dt
+    if wish.jump { p.since_wish = 0.0 }
+    // Ride along first, so the platform cannot slide out from under the feet.
+    if p.ground { for m in movers { if p.x + p.w * 0.5 > m.r.x && p.x - p.w * 0.5 < m.r.right() && (p.y - m.r.y).abs() < 1.5 {
+        p.slide(t, m.dx)
+        p.y = m.r.y + m.dy
+        break
+    } } }
+    let want = wish.move_x.clamp(-1.0, 1.0) * f.speed
+    let quick = if !p.ground { f.air } else if want == 0.0 || want * p.vx < 0.0 { f.stop } else { f.start }
+    p.vx = toward(p.vx, want, f.speed / std.f32.max(quick, 0.001) * dt)
+    if p.ground {
+        p.since_ground = 0.0
+        p.left = f.air_jumps
+    }
+    if wish.down && p.since_wish <= f.buffer && p.ground && p.on_top(t, movers) {
+        p.drop = 0.16
+        p.since_wish = 9.0
+        p.ground = false
+    } else if p.since_wish <= f.buffer && (p.since_ground <= f.coyote || p.left > 0) {
+        if p.since_ground > f.coyote { p.left -= 1 }
+        p.vy = -f.jump_speed()
+        p.since_wish = 9.0
+        p.since_ground = 9.0
+        p.rising = true
+        p.jumped = true
+        p.ground = false
+    }
+    if p.rising && !wish.hold && p.vy < 0.0 {
+        p.vy *= f.cut
+        p.rising = false
+    }
+    if p.vy >= 0.0 { p.rising = false }
+    let g = 2.0 * f.jump / (f.rise * f.rise) * (if p.vy > 0.0 { f.fall } else { 1.0 })
+    // Half before and half after the move gives the same height at any tick rate.
+    p.vy = std.f32.min(p.vy + g * dt * 0.5, f.max_fall)
+    p.slide(t, p.vx * dt)
+    p.fly(t, movers, p.vy * dt)
+    p.vy = if p.ground { 0.0 } else { std.f32.min(p.vy + g * dt * 0.5, f.max_fall) }
+}
+/// True when only one-way ground holds the feet, so a drop makes sense.
+fn Walker.on_top(p: Walker, t: Tiles, movers: [Mover]) -> bool {
+    let row = ((p.y + 1.0) / t.ch).floor().to_i32()
+    for x in ((p.x - p.w * 0.5) / t.cw).floor().to_i32()..=((p.x + p.w * 0.5 - 0.01) / t.cw).floor().to_i32() { if t.solid(x, row) is .Full { return false } }
+    true
+}
+fn Walker.blocked(p: Walker, t: Tiles) -> bool {
+    for y in ((p.y - p.h) / t.ch).floor().to_i32()..=((p.y - 0.01) / t.ch).floor().to_i32() {
+        for x in ((p.x - p.w * 0.5) / t.cw).floor().to_i32()..=((p.x + p.w * 0.5 - 0.01) / t.cw).floor().to_i32() { if t.solid(x, y) is .Full { return true } }
+    }
+    false
+}
+/// Sideways, in steps no longer than half a tile.
+fn Walker.slide(mut p: Walker, t: Tiles, dx: f32) {
+    p.wall = 0
+    let n = (dx.abs() / (t.cw * 0.5)).ceil().to_u32()
+    for _ in 0..n {
+        p.x += dx / n.to_f32()
+        if !p.blocked(t) { continue }
+        let half = p.w * 0.5
+        if dx > 0.0 { p.x = ((p.x + half) / t.cw).floor() * t.cw - half } else { p.x = ((p.x - half) / t.cw).floor() * t.cw + t.cw + half }
+        p.wall = if dx > 0.0 { 1 } else { -1 }
+        p.vx = 0.0
+        return
+    }
+}
+fn Walker.fly(mut p: Walker, t: Tiles, movers: [Mover], dy: f32) {
+    let was = p.ground
+    let speed = p.vy
+    p.ground = false
+    let n = std.num.max((dy.abs() / (t.ch * 0.5)).ceil().to_u32(), 1)
+    for _ in 0..n {
+        let feet = p.y
+        p.y += dy / n.to_f32()
+        if dy < 0.0 {
+            if !p.blocked(t) { continue }
+            // A head that only clips a corner slips past it.
+            let x = p.x
+            for k in 1..=4i32 {
+                for side in [1.0f32, -1.0] {
+                    if !p.blocked(t) { break }
+                    p.x = x + side * k.to_f32()
+                }
+            }
+            if !p.blocked(t) { continue }
+            p.x = x
+            p.y = (((p.y - p.h) / t.ch).floor() + 1.0) * t.ch + p.h
+            p.vy = 0.0
+            return
+        }
+        let hold: Option<f32> = .None
+        let row = (p.y / t.ch).floor().to_i32()
+        let top = row.to_f32() * t.ch
+        for x in ((p.x - p.w * 0.5) / t.cw).floor().to_i32()..=((p.x + p.w * 0.5 - 0.01) / t.cw).floor().to_i32() {
+            let s = t.solid(x, row)
+            if s is .Full || (s is .Top) && feet <= top + 0.01 && p.drop <= 0.0 { hold = .Some(top) }
+        }
+        if p.drop <= 0.0 { for m in movers {
+            let at = m.r.y + m.dy
+            if p.x + p.w * 0.5 > m.r.x + m.dx && p.x - p.w * 0.5 < m.r.right() + m.dx && feet <= std.f32.max(m.r.y, at) + 0.5 && p.y >= at - 0.01 { hold = .Some(at) }
+        } }
+        if hold is .Some(y) {
+            p.y = y
+            p.ground = true
+            if !was { p.landed = speed }
+            return
+        }
+    }
+}

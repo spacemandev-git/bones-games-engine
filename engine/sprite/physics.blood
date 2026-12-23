@@ -1,0 +1,272 @@
+namespace sprite
+
+@derive(Copy, Eq) pub enum Form { Ball(f32), Box(f32, f32) }
+/// A solid thing: a ball by its radius or a box by half its width and height. `mass` 0 never moves.
+@derive(Copy) pub struct Body {
+    pub form: Form
+    pub x: f32 = 0.0
+    pub y: f32 = 0.0
+    pub angle: f32 = 0.0
+    pub vx: f32 = 0.0
+    pub vy: f32 = 0.0
+    pub spin: f32 = 0.0
+    pub mass: f32 = 1.0
+    pub bounce: f32 = 0.2
+    pub friction: f32 = 0.5
+    /// Hardest knock of the last step, as a change of speed. For sounds and breaking.
+    pub knock: f32 = 0.0
+}
+@derive(Copy) priv struct Contact { a: u32, b: u32, nx: f32, ny: f32, x: f32, y: f32, depth: f32, jn: f32 = 0.0, jt: f32 = 0.0, target: f32 = 0.0 }
+/// Balls and boxes under gravity, against each other and against square tiles.
+pub struct World {
+    pub bodies: Vec<Body> = []
+    pub gravity: f32 = 500.0
+    pub substeps: u32 = 4
+    contacts: Vec<Contact> = []
+    old: Vec<Contact> = []
+    order: Vec<u32> = []
+}
+const STILL: u32 = 0xffffffff
+fn Body.inv_mass(b: Body) -> f32 { if b.mass > 0.0 { 1.0 / b.mass } else { 0.0 } }
+fn Body.inv_inertia(b: Body) -> f32 {
+    if b.mass <= 0.0 { return 0.0 }
+    match b.form { .Ball(r) => 2.0 / (b.mass * r * r), .Box(x, y) => 3.0 / (b.mass * (x * x + y * y)) }
+}
+fn Body.reach(b: Body) -> f32 { match b.form { .Ball(r) => r, .Box(x, y) => std.f32.hypot(x, y) } }
+/// Pushes at a point: changes speed by `jx`, `jy` over the mass, and spin with it.
+pub fn Body.push(mut b: Body, jx: f32, jy: f32, x: f32, y: f32) {
+    b.vx += jx * b.inv_mass()
+    b.vy += jy * b.inv_mass()
+    b.spin += ((x - b.x) * jy - (y - b.y) * jx) * b.inv_inertia()
+}
+pub fn World.add(mut w: World, b: Body) -> u32 {
+    w.bodies.push(b)
+    (w.bodies.len() - 1).to_u32()
+}
+/// Moves everything one tick. Same calls, same result.
+pub fn World.step(mut w: World, tiles: Tiles, dt: f32) {
+    let h = dt / w.substeps.to_f32()
+    for b in mut w.bodies { b.knock = 0.0 }
+    for _ in 0..w.substeps {
+        for b in mut w.bodies { if b.mass > 0.0 { b.vy += w.gravity * h } }
+        w.find(tiles)
+        for c in mut w.contacts {
+            // Bounce back only from real impacts, or resting things would jitter.
+            let v = closing(w.bodies, c)
+            let k = std.f32.max(w.bodies[c.a.to_u64()].bounce, if c.b == STILL { 0.0 } else { w.bodies[c.b.to_u64()].bounce })
+            c.target = if v < -30.0 { -v * k } else { 0.0 }
+        }
+        w.warm()
+        for _ in 0..6u32 { w.solve(h, true) }
+        for b in mut w.bodies {
+            if b.mass <= 0.0 { continue }
+            b.x += b.vx * h
+            b.y += b.vy * h
+            b.angle += b.spin * h
+            b.spin *= 1.0 - 0.4 * h
+        }
+        // The speed that only pushed overlaps apart is taken out again, so stacks do not creep.
+        for _ in 0..2u32 { w.solve(h, false) }
+    }
+}
+fn speed_at(b: Body, x: f32, y: f32) -> (f32, f32) { (b.vx - b.spin * (y - b.y), b.vy + b.spin * (x - b.x)) }
+/// Speed of `b` away from `a` along the normal, which points from `a` to `b`.
+fn closing(bodies: [Body], c: Contact) -> f32 {
+    let (ax, ay) = speed_at(bodies[c.a.to_u64()], c.x, c.y)
+    let (bx, by) = if c.b == STILL { (0.0f32, 0.0f32) } else { speed_at(bodies[c.b.to_u64()], c.x, c.y) }
+    (bx - ax) * c.nx + (by - ay) * c.ny
+}
+fn World.solve(mut w: World, h: f32, part: bool) {
+    for c in mut w.contacts {
+        let (ia, ib) = (c.a.to_u64(), c.b.to_u64())
+        let a = w.bodies[ia]
+        let fixed = c.b == STILL
+        let b = if fixed { Body { form: .Ball(1.0), mass: 0.0 } } else { w.bodies[ib] }
+        let friction = if fixed { a.friction } else { (a.friction * b.friction).sqrt() }
+        let (tx, ty) = (-c.ny, c.nx)
+        for axis in 0..2u32 {
+            let (nx, ny) = if axis == 1 { (tx, ty) } else { (c.nx, c.ny) }
+            let ra = (c.x - a.x) * ny - (c.y - a.y) * nx
+            let rb = (c.x - b.x) * ny - (c.y - b.y) * nx
+            let k = a.inv_mass() + b.inv_mass() + ra * ra * a.inv_inertia() + rb * rb * b.inv_inertia()
+            if k <= 0.0 { continue }
+            let (ax, ay) = speed_at(a, c.x, c.y)
+            let (bx, by) = speed_at(b, c.x, c.y)
+            let v = (bx - ax) * nx + (by - ay) * ny
+            let j: f32 = 0.0
+            if axis == 1 {
+                let most = friction * c.jn
+                let sum = (c.jt - v / k).clamp(-most, most)
+                j = sum - c.jt
+                c.jt = sum
+            } else {
+                // Part of the overlap is pushed out each substep; a little is left so contacts stay.
+                let push = std.f32.max(c.target, if part { std.f32.min(std.f32.max(c.depth - 0.05, 0.0) * 0.2 / h, 60.0) } else { 0.0 })
+                let sum = std.f32.max(c.jn + (push - v) / k, 0.0)
+                j = sum - c.jn
+                c.jn = sum
+            }
+            a.push(-nx * j, -ny * j, c.x, c.y)
+            if !fixed { b.push(nx * j, ny * j, c.x, c.y) }
+        }
+        a.knock = std.f32.max(a.knock, c.jn * a.inv_mass())
+        if !fixed {
+            b.knock = std.f32.max(b.knock, c.jn * b.inv_mass())
+            w.bodies[ib] = b
+        }
+        w.bodies[ia] = a
+    }
+}
+/// Starts each contact from the push it needed last time. Contacts come in much the same order, so the search is short.
+fn World.warm(mut w: World) {
+    let n = w.old.len()
+    let from: u64 = 0
+    for i in 0..w.contacts.len() {
+        let c = w.contacts[i]
+        for k in 0..std.num.min(n, 24) {
+            let at = (from + k) % n
+            let o = w.old[at]
+            if o.a != c.a || o.b != c.b || (o.x - c.x).abs() + (o.y - c.y).abs() > 2.0 || o.nx * c.nx + o.ny * c.ny < 0.9 { continue }
+            from = at + 1
+            w.contacts[i].jn = o.jn
+            w.contacts[i].jt = o.jt
+            let (jx, jy) = (c.nx * o.jn - c.ny * o.jt, c.ny * o.jn + c.nx * o.jt)
+            w.bodies[c.a.to_u64()].push(-jx, -jy, c.x, c.y)
+            if c.b != STILL { w.bodies[c.b.to_u64()].push(jx, jy, c.x, c.y) }
+            break
+        }
+    }
+}
+fn World.find(mut w: World, t: Tiles) {
+    std.mem.swap(mut w.old, mut w.contacts)
+    w.contacts.clear()
+    let n = w.bodies.len()
+    if w.order.len() != n { w.order = [i.to_u32() for i in 0..n] }
+    // Sorted by left edge, only near neighbours meet. Insertion sort, as the order hardly changes.
+    for i in 1..n {
+        let k = i
+        while k > 0 && w.edge(w.order[k]) < w.edge(w.order[k - 1]) {
+            w.order.swap(k, k - 1)
+            k -= 1
+        }
+    }
+    for i in 0..n {
+        let a = w.bodies[w.order[i].to_u64()]
+        let end = a.x + a.reach()
+        for k in i + 1..n {
+            let b = w.bodies[w.order[k].to_u64()]
+            if b.x - b.reach() > end { break }
+            if a.mass <= 0.0 && b.mass <= 0.0 || (a.y - b.y).abs() > a.reach() + b.reach() { continue }
+            meet(a, b, w.order[i], w.order[k], mut w.contacts)
+        }
+        if a.mass <= 0.0 { continue }
+        let r = a.reach()
+        for y in ((a.y - r) / t.ch).floor().to_i32()..=((a.y + r) / t.ch).floor().to_i32() {
+            for x in ((a.x - r) / t.cw).floor().to_i32()..=((a.x + r) / t.cw).floor().to_i32() {
+                if !(t.solid(x, y) is .Full) { continue }
+                let c = t.center(x, y)
+                let first = w.contacts.len()
+                meet(a, Body { form: .Box(t.cw * 0.5, t.ch * 0.5), x: c.0, y: c.1, mass: 0.0 }, w.order[i], STILL, mut w.contacts)
+                // A side that touches another solid tile is no surface: drop contacts that push along the seam.
+                let k = first
+                while k < w.contacts.len() {
+                    let q = w.contacts[k]
+                    let inner = if q.nx.abs() > q.ny.abs() { t.solid(x + (if q.nx > 0.0 { -1 } else { 1 }), y) } else { t.solid(x, y + (if q.ny > 0.0 { -1 } else { 1 })) }
+                    if inner is .Full {
+                        w.contacts.swap(k, w.contacts.len() - 1)
+                        w.contacts.truncate(w.contacts.len() - 1)
+                    } else { k += 1 }
+                }
+            }
+        }
+    }
+}
+fn World.edge(w: World, i: u32) -> f32 { w.bodies[i.to_u64()].x - w.bodies[i.to_u64()].reach() }
+/// Adds the contacts between two bodies; the normal points from `a` to `b`.
+fn meet(a: Body, b: Body, ia: u32, ib: u32, mut out: Vec<Contact>) {
+    match (a.form, b.form) {
+        (.Ball(r), .Ball(q)) => {
+            let (dx, dy) = (b.x - a.x, b.y - a.y)
+            let d = std.f32.hypot(dx, dy)
+            if d >= r + q { return }
+            let (nx, ny) = if d > 0.0001 { (dx / d, dy / d) } else { (0.0f32, 1.0f32) }
+            out.push(Contact { a: ia, b: ib, nx, ny, x: a.x + nx * r, y: a.y + ny * r, depth: r + q - d })
+        }
+        (.Ball(r), .Box(hx, hy)) => ball_box(a, r, b, hx, hy, ia, ib, 1.0, mut out)
+        (.Box(hx, hy), .Ball(r)) => ball_box(b, r, a, hx, hy, ia, ib, -1.0, mut out)
+        (.Box(ax, ay), .Box(bx, by)) => box_box(a, ax, ay, b, bx, by, ia, ib, mut out)
+    }
+}
+fn ball_box(o: Body, r: f32, k: Body, hx: f32, hy: f32, ia: u32, ib: u32, sign: f32, mut out: Vec<Contact>) {
+    let (c, s) = (k.angle.cos(), k.angle.sin())
+    let (dx, dy) = (o.x - k.x, o.y - k.y)
+    let (u, v) = (dx * c + dy * s, dy * c - dx * s)
+    let (p, q) = (u.clamp(-hx, hx), v.clamp(-hy, hy))
+    let (nu, nv, depth) = (0.0f32, 0.0f32, 0.0f32)
+    if p == u && q == v {
+        // The middle is inside: leave by the nearest side.
+        let (ex, ey) = (hx - u.abs(), hy - v.abs())
+        if ex < ey { nu = if u < 0.0 { -1.0 } else { 1.0 } } else { nv = if v < 0.0 { -1.0 } else { 1.0 } }
+        depth = std.f32.min(ex, ey) + r
+    } else {
+        let d = std.f32.hypot(u - p, v - q)
+        if d >= r { return }
+        nu = (u - p) / d
+        nv = (v - q) / d
+        depth = r - d
+    }
+    // From the box to the ball, then turned so that it points from a to b.
+    let (nx, ny) = (nu * c - nv * s, nu * s + nv * c)
+    out.push(Contact { a: ia, b: ib, nx: -nx * sign, ny: -ny * sign, x: o.x - nx * r, y: o.y - ny * r, depth })
+}
+fn box_box(a: Body, ax: f32, ay: f32, b: Body, bx: f32, by: f32, ia: u32, ib: u32, mut out: Vec<Contact>) {
+    let (ca, sa, cb, sb) = (a.angle.cos(), a.angle.sin(), b.angle.cos(), b.angle.sin())
+    let (dx, dy) = (b.x - a.x, b.y - a.y)
+    let axes: Vec<(f32, f32)> = [(ca, sa), (-sa, ca), (cb, sb), (-sb, cb)]
+    let best: f32 = 1.0e30
+    let which: u64 = 0
+    for i in 0..4u64 {
+        let (x, y) = axes[i]
+        let ra = ax * (ca * x + sa * y).abs() + ay * (ca * y - sa * x).abs()
+        let rb = bx * (cb * x + sb * y).abs() + by * (cb * y - sb * x).abs()
+        let gap = ra + rb - (dx * x + dy * y).abs()
+        if gap <= 0.0 { return }
+        // Favour the first box a little, so that the choice does not flicker.
+        if gap < best * (if i == 2 { 0.95 } else { 1.0 }) - 0.001 {
+            best = gap
+            which = i
+        }
+    }
+    let (nx, ny) = axes[which]
+    if dx * nx + dy * ny < 0.0 {
+        nx = -nx
+        ny = -ny
+    }
+    // The face of one box, and the edge of the other that looks at it most, clipped to that face.
+    let own = which < 2
+    let (fx, fy) = if own { (nx, ny) } else { (-nx, -ny) }
+    let (r, rx, ry, c0, s0) = if own { (a, ax, ay, ca, sa) } else { (b, bx, by, cb, sb) }
+    let (o, ox, oy, c1, s1) = if own { (b, bx, by, cb, sb) } else { (a, ax, ay, ca, sa) }
+    let (u, v) = (-(fx * c1 + fy * s1), -(fy * c1 - fx * s1))
+    let ends: Vec<(f32, f32)> = if u.abs() * oy > v.abs() * ox || u.abs() > v.abs() {
+        let e = if u > 0.0 { ox } else { -ox }
+        [(e, -oy), (e, oy)]
+    } else {
+        let e = if v > 0.0 { oy } else { -oy }
+        [(-ox, e), (ox, e)]
+    }
+    let half = if which % 2 == 0 { ry } else { rx }
+    let depth_of = if which % 2 == 0 { rx } else { ry }
+    let (tx, ty) = (-fy, fx)
+    let (x0, y0) = (o.x + ends[0].0 * c1 - ends[0].1 * s1 - r.x, o.y + ends[0].0 * s1 + ends[0].1 * c1 - r.y)
+    let (x1, y1) = (o.x + ends[1].0 * c1 - ends[1].1 * s1 - r.x, o.y + ends[1].0 * s1 + ends[1].1 * c1 - r.y)
+    let (t0, t1) = (x0 * tx + y0 * ty, x1 * tx + y1 * ty)
+    let _ = (c0, s0)
+    for e in [t0, t1] {
+        let t = e.clamp(-half, half)
+        let k = if (t1 - t0).abs() < 1.0e-6 { 0.0 } else { ((t - t0) / (t1 - t0)).clamp(0.0, 1.0) }
+        let (x, y) = (std.f32.lerp(x0, x1, k), std.f32.lerp(y0, y1, k))
+        let depth = depth_of - (x * fx + y * fy)
+        if depth > 0.0 { out.push(Contact { a: ia, b: ib, nx, ny, x: r.x + x, y: r.y + y, depth }) }
+    }
+}
