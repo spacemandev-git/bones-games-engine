@@ -10,7 +10,7 @@ import { encode, decode, compare, sheet, suspicious, shrink } from '../png.mjs'
 import { items, search, signature } from '../docs.mjs'
 import { shorten, create, kinds } from '../build.mjs'
 import { digest, report, regressions, saveBaseline, trace } from '../profile.mjs'
-import { checked } from '../ops.mjs'
+import { checked, TROUBLE } from '../ops.mjs'
 import { difference } from '../browser.mjs'
 import { calm, checkpoints, lostText } from '../playtest.mjs'
 
@@ -140,4 +140,8 @@ test('a lost round is told with its time, and the hint names CALM', () => {
 test('every checkpoint reached gets as much time as the first', () => {
   const clock = checkpoints(100), at = (t, x, mark) => clock({ t, state: { player: [x, 0, 0, 0] } }, mark && [mark, 0, 0]); assert.ok(at(0, 0, 50)); assert.ok(at(90, 49, 50)); assert.ok(at(96, 50, 100), 'the marker has jumped on'); assert.ok(at(190, 60, 100)); assert.ok(!at(196, 61, 100))
   const far = checkpoints(100), jump = (t, mark) => far({ t, state: { player: [0, 0, 0, 0] } }, [mark, 0, 0]); jump(0, 500); jump(50, 560); assert.ok(!jump(100, 500), 'a marker that jumps about far away buys no time')
+})
+test('a model that is missing, white or without bones is a problem; a remark about one is not', () => {
+  for (const l of ['asset: hero.fbx: the FBX is cut short', 'asset: a/hero.FBX: "a/hero.FBX" was not found below the assets folder', 'asset: hero.fbx: warning: texture "skin.png" was not found beside the model', 'asset: crate.fbx: the model has no skeleton', 'level: a.fbx cannot be read: it is empty']) assert.match(l, TROUBLE)
+  for (const l of ['asset: textures/skin.png: "textures/skin.png" was not found below the assets folder', 'asset: hero.fbx: warning: some points follow more than 4 bones', 'level: a.fbx: mesh "x" is shown subdivided']) assert.doesNotMatch(l, TROUBLE)
 })
