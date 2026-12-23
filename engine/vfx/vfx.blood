@@ -30,6 +30,7 @@ struct Pipes {
     decal: rhi.Pipeline
     mesh: rhi.Pipeline
     cast: rhi.Pipeline
+    veil: rhi.Pipeline
     flash: rhi.Pipeline
 }
 @derive(Copy) struct Groups {
@@ -46,6 +47,7 @@ struct Pipes {
     strip: rhi.Group
     decal: rhi.Group
     mesh: rhi.Group
+    veil: rhi.Group
     flash: rhi.Group
 }
 @derive(Copy) struct Buffers {
@@ -88,6 +90,8 @@ pub struct Vfx {
     run_free: Vec<u32>
     run_top: u32 = 0
     shade_free: Vec<i32>
+    /// How many smoke grids the last `compute` filled.
+    veils: u32 = 0
     changed: bool = true
     ring: u32 = 0
     level: [u32; 5] = [0, 0, 0, 0, 0]
@@ -199,6 +203,7 @@ pub fn Vfx.new(f: gfx.Frame, d: VfxDesc) -> Vfx needs { rhi.Host } {
     let sort_l = rhi.layout([rhi.Slot.uniform_dynamic(0, c), rhi.Slot.read(1, c), rhi.Slot.storage(2, c), rhi.Slot.storage(3, c), rhi.Slot.read(4, c)])
     let draw_l = rhi.layout([rhi.Slot.read(0, VF), rhi.Slot.texture(1, VF, .D3), rhi.Slot.sampler(2, VF), rhi.Slot.texture(3, VF, .D2Array), rhi.Slot.texture(4, VF, .D2Array), rhi.Slot.read(5, VF), rhi.Slot.read(6, VF), rhi.Slot.read(7, VF)])
     let mesh_l = rhi.layout([rhi.Slot.read(0, VF), rhi.Slot.read(5, VF), rhi.Slot.read(6, VF)])
+    let veil_l = rhi.layout([rhi.Slot.read(0, VF), rhi.Slot.texture(1, rhi.FRAGMENT, .D3), rhi.Slot.sampler(2, rhi.FRAGMENT)])
     let flash_l = rhi.layout([rhi.Slot.uniform(0, rhi.FRAGMENT)])
 
     let sim_s = rhi.shader("${gfx.PRELUDE}${COMMON}${SIM}")
@@ -212,6 +217,7 @@ pub fn Vfx.new(f: gfx.Frame, d: VfxDesc) -> Vfx needs { rhi.Host } {
     let decal_s = rhi.shader("${gfx.PRELUDE}${COMMON}${LOOK}${DECAL}")
     let mesh_s = rhi.shader("${gfx.PRELUDE}${COMMON}${MESH_IO}${MESH}")
     let cast_s = rhi.shader("${gfx.SHADOW_PRELUDE}${COMMON}${MESH_IO}${MESH_CAST}")
+    let veil_s = rhi.shader("${gfx.SHADOW_PRELUDE}${VEIL}")
     let flash_s = rhi.shader("${gfx.PRELUDE}${FLASH}")
     let verts: Vec<rhi.VertexBuffer> = [rhi.VertexBuffer { stride: 24, attrs: [rhi.Attr { format: rhi.VF_F32X3, offset: 0, location: 0 }, rhi.Attr { format: rhi.VF_F32X3, offset: 12, location: 1 }] }]
     let p = Pipes {
@@ -234,6 +240,7 @@ pub fn Vfx.new(f: gfx.Frame, d: VfxDesc) -> Vfx needs { rhi.Host } {
         decal: late_pipe(f, draw_l, decal_s, .Triangles, .Always, .Front)
         mesh: rhi.pipeline(rhi.PipelineDesc { vs: mesh_s, fs: mesh_s, layouts: [f.layout, mesh_l], cull: .None, depth_format: gfx.DEPTH, samples: gfx.SAMPLES, targets: [rhi.Target { format: gfx.HDR }], buffers: verts.clone() })
         cast: rhi.pipeline(rhi.PipelineDesc { vs: cast_s, layouts: [f.cast_layout, mesh_l], cull: .None, depth_format: gfx.DEPTH, depth_cmp: .Less, depth_bias: 2, depth_slope: 2.0, buffers: verts })
+        veil: rhi.pipeline(rhi.PipelineDesc { vs: veil_s, fs: veil_s, layouts: [f.cast_layout, veil_l], cull: .None, depth_format: gfx.DEPTH, depth_cmp: .Less })
         flash: late_pipe(f, flash_l, flash_s, .Triangles, .Always, .None)
     }
     let look = [rhi.Bind.buffer(0, b.defs), rhi.Bind.view(1, rhi.view(noise, d3)), rhi.Bind.sampler(2, tile), rhi.Bind.view(3, rhi.view(puff_a, rhi.ViewDesc { dim: .D2Array })), rhi.Bind.view(4, rhi.view(puff_b, rhi.ViewDesc { dim: .D2Array }))]
@@ -252,6 +259,7 @@ pub fn Vfx.new(f: gfx.Frame, d: VfxDesc) -> Vfx needs { rhi.Host } {
         strip: draw_group(draw_l, look, b.strips, b.pairs, b.runs)
         decal: draw_group(draw_l, look, b.marks, b.pairs, b.runs)
         mesh: rhi.group(mesh_l, [rhi.Bind.buffer(0, b.defs), rhi.Bind.buffer(5, b.pool), rhi.Bind.buffer(6, b.runs)])
+        veil: rhi.group(veil_l, [rhi.Bind.buffer(0, bounds), rhi.Bind.view(1, shade_view), rhi.Bind.sampler(2, tile)])
         flash: rhi.group(flash_l, [rhi.Bind.buffer(0, b.flash)])
     }
     rhi.write_u32(b.small, 512, [0, n, 0, 0])
@@ -650,9 +658,11 @@ pub fn Vfx.compute(mut v: Vfx, f: gfx.Frame, mut c: rhi.Cmd, draw: bool) {
     }
     v.ticks.clear()
     let top = v.blocks.top
-    if !draw || top == 0 { return }
+    if !draw { return }
     let slots: u32 = 0
-    for i in v.all { if i.live && i.shade >= 0 { slots = std.num.max(slots, i.shade.to_u32() + 1) } }
+    if top > 0 { for i in v.all { if i.live && i.shade >= 0 { slots = std.num.max(slots, i.shade.to_u32() + 1) } } }
+    v.veils = slots
+    if top == 0 { return }
     if slots > 0 { c.clear_buffer(v.b.grid) }
     c.compute(slot_of(v.timer, 1))
     c.group(0, f.group(false))
@@ -725,8 +735,14 @@ fn Vfx.solids_of(v: Vfx, mut c: rhi.Cmd, p: rhi.Pipeline) {
         }
     }
 }
-/// Debris shadows. Inside `Frame.begin_shadow`.
-pub fn Vfx.cast(v: Vfx, mut c: rhi.Cmd) { v.solids_of(mut c, v.p.cast) }
+/// Shadows of debris and, from the sun, of smoke. Inside `Frame.begin_shadow`, after `compute`.
+pub fn Vfx.cast(v: Vfx, mut c: rhi.Cmd) {
+    v.solids_of(mut c, v.p.cast)
+    if v.veils == 0 { return }
+    c.pipeline(v.p.veil)
+    c.group(1, v.g.veil)
+    c.draw(36, v.veils)
+}
 /// Debris. Inside `Frame.begin_opaque`.
 pub fn Vfx.draw(v: Vfx, mut c: rhi.Cmd) { v.solids_of(mut c, v.p.mesh) }
 /// Everything else. Inside `Frame.begin_late`, after water and glass.

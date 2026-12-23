@@ -170,6 +170,33 @@ struct O { @builtin(position) p: vec4f, @location(0) w: vec3f, @location(1) n: v
 const MESH_CAST: str = """
 @vertex fn vs(@location(0) p: vec3f, @location(1) n: vec3f, @builtin(instance_index) i: u32) -> @builtin(position) vec4f { let q = place(p, n, i); if (!q.ok) { return vec4f(0, 0, 0, 1); } return bones_cast.vp * vec4f(q.w, 1); }
 """
+/// Smoke in the sun's shadow map. One box per smoke grid; each texel walks its ray through the grid and either lets the
+/// light pass or stops it, as often as the smoke would, so that filtering the map gives a soft half shadow (stochastic
+/// transparency, Enderton et al. 2010).
+const VEIL: str = """
+@group(1) @binding(0) var<storage, read> bounds: array<vec4i>;
+@group(1) @binding(1) var shade: texture_3d<f32>;
+@group(1) @binding(2) var soft: sampler;
+struct O { @builtin(position) p: vec4f, @location(0) w: vec3f, @location(1) @interpolate(flat) slot: u32, @location(2) @interpolate(flat) deep: vec4f };
+@vertex fn vs(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> O {
+  let m = bones_cast.vp; let lo = vec3f(bounds[i * 2u].xyz) / 64.0; let hi = vec3f(bounds[i * 2u + 1u].xyz) / 64.0;
+  // Nothing in this slot, or a lamp's view.
+  if (any(hi <= lo) || abs(m[0][3]) + abs(m[1][3]) + abs(m[2][3]) > 1e-6) { return O(vec4f(0, 0, 0, 1), vec3f(0), 0u, vec4f(0)); }
+  // Only the faces through which light comes in.
+  let f = v / 6u; if ((m[f % 3u][2] > 0.0) == (f >= 3u)) { return O(vec4f(0, 0, 0, 1), vec3f(0), 0u, vec4f(0)); } let k = v % 6u; let q = vec2f(select(0.0, 1.0, k == 1u || k == 2u || k == 4u), select(0.0, 1.0, k == 2u || k == 4u || k == 5u)); let s = f32(f / 3u); var c = vec3f(s, q);
+  if (f % 3u == 1u) { c = vec3f(q.y, s, q.x); } else if (f % 3u == 2u) { c = vec3f(q, s); }
+  let w = mix(lo, hi, c); return O(m * vec4f(w, 1), w, i, vec4f(m[0][2], m[1][2], m[2][2], m[3][2]));
+}
+@fragment fn fs(i: O) -> @builtin(frag_depth) f32 {
+  let lo = vec3f(bounds[i.slot * 2u].xyz) / 64.0; let size = max(vec3f(bounds[i.slot * 2u + 1u].xyz) / 64.0 - lo, vec3f(0.01)); let d = normalize(i.deep.xyz); let way = select(d, vec3f(1e-5), abs(d) < vec3f(1e-5));
+  let a = (lo - i.w) / way; let b = (lo + size - i.w) / way; let n = min(a, b); let f = max(a, b); let near = max(n.x, max(n.y, n.z)); let far = min(f.x, min(f.y, f.z)); let len = max(far - near, 0.0) / 20.0;
+  // Thresholds in blocks of 4 by 4 (Bayer), so that any few neighbours average to the right shade.
+  let g = vec2u(i.p.xy); let x = g.x ^ g.y; let rank = ((x & 1u) << 3u) | ((g.y & 1u) << 2u) | (x & 2u) | ((g.y & 2u) >> 1u); let stop = 1.0 - (f32(rank) + 0.5) / 16.0; var tau = 0.0; var at = -1.0;
+  for (var k = 0u; k < 20u; k++) { let t = near + (f32(k) + 0.5) * len; let c = clamp((i.w + way * t - lo) / size, vec3f(0.03125), vec3f(0.96875)); tau += textureSampleLevel(shade, soft, vec3f(c.xy, (c.z + f32(i.slot)) / 64.0), 0).z * len; if (0.6 * exp(-tau * 0.7) + 0.4 * exp(-tau * 0.12) < stop) { at = t; break; } }
+  if (at < 0.0) { discard; }
+  return saturate(dot(i.deep.xyz, i.w + way * at) + i.deep.w);
+}
+"""
 /// The screen flash.
 const FLASH: str = """
 @group(1) @binding(0) var<uniform> flash: vec4f;
