@@ -30,5 +30,5 @@ if c.state() == .Open { let _ = c.send(data) }
 - `Closed` comes exactly once for every `Opened`, also after your own `close`. After it, or after `close`, nothing more comes from that id.
 - UDP packets carry any sender's address that somebody wrote on them. Prove a sender before answering with more than was asked.
 - IPv4 only on the server's side. The client takes IPv6 as well.
-- In the package: `Dep { name: "ws", caps: [.Net, .Clock, .Random], allow_ffi: true }` and `ffi: Ffi {}`. A `main` provides `std.sys.Host, std.os.Libc`.
+- In the package: `Dep { name: "ws", caps: [.Net, .Clock, .Random, .Scheduler], allow_ffi: true }` and `ffi: Ffi {}`. A `main` provides `std.sys.Host, std.os.Libc`.
 - No compression (`permessage-deflate`): an offer of it is left unanswered, as the standard allows.

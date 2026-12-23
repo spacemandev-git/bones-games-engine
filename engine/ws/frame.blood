@@ -40,34 +40,39 @@ struct Reader {
     key: u32 = 0
 }
 
-/// Applies the mask in place. `key` as its four bytes lie in memory (5.3).
-fn mask(mut b: [u8], key: u32) {
-    let n = b.len()
-    let at: u64 = 0
+/// Appends `b` with the mask on it, or taken off (5.3). `key` as its four bytes lie in memory, turned to the first byte of `b`.
+fn put_masked(mut w: std.bytes.SpareWriter, b: [u8], key: u32) {
+    let pad: [u8; 256] = [0u8; 256]
     let wide = key.to_u64() | key.to_u64() << 32
-    while at + 8 <= n {
-        std.bytes.store_u64_le_slice(mut b, at, std.bytes.load_u64_le(b, at) ^ wide)
-        at += 8
+    let n = b.len()
+    let k: u64 = 0
+    while k < 256 && k < n {
+        std.bytes.store_u64_le_slice(mut pad, k, wide)
+        k += 8
     }
+    let at: u64 = 0
     while at < n {
-        b[at] = b[at] ^ (key >> ((at & 3) * 8).to_u32()).to_u8()
-        at += 1
+        let m = std.num.min(n - at, 256)
+        w.push_xor(b[at..at + m], pad[0..m])
+        at += m
     }
+}
+fn unmasked(b: [u8], key: u32) -> Vec<u8> {
+    let v: Vec<u8> = Vec.with_capacity(b.len())
+    if key == 0 { v.push_bytes(b) } else { let _ = v.write_spare_u8(b.len()) { mut w => put_masked(mut w, b, key) } }
+    v
 }
 
 /// The next complete thing in `data` from `used` on, which moves past what is done with. Call again until `More`.
-/// `data` is unmasked in place.
-fn Reader.next(mut r: Reader, mut data: [u8], mut used: u64) -> Found {
+fn Reader.next(mut r: Reader, data: [u8], mut used: u64) -> Found {
     while true {
         let have = data.len() - used
         if r.inside {
             let n = std.num.min(have, r.left)
             if n > 0 {
-                if r.masked {
-                    mask(mut data[used..used + n], r.key)
-                    r.key = r.key.rotate_right((n & 3).to_u32() * 8)
-                }
-                r.part.push_bytes(data[used..used + n])
+                let key = r.key
+                let _ = r.part.write_spare_u8(n) { mut w => put_masked(mut w, data[used..used + n], key) }
+                r.key = r.key.rotate_right((n & 3).to_u32() * 8)
                 used += n
                 r.left -= n
             }
@@ -116,17 +121,15 @@ fn Reader.next(mut r: Reader, mut data: [u8], mut used: u64) -> Found {
         if control {
             if have < head + size { return .More }
             used = from + size
-            if r.masked { mask(mut data[from..used], key) }
             if op == PONG { return .Pong }
-            if op == PING { return .Ping(data[from..used].to_vec()) }
-            return goodbye(data[from..used])
+            let word = unmasked(data[from..used], key)
+            return if op == PING { .Ping(word) } else { goodbye(word) }
         }
         if op != 0 { r.text = op == TEXT }
         if op != 0 && last && have >= head + size {
             // The usual case: a whole message in one piece.
             used = from + size
-            if r.masked { mask(mut data[from..used], key) }
-            return whole(r.text, data[from..used].to_vec())
+            return whole(r.text, unmasked(data[from..used], key))
         }
         used = from
         r.begun = true
@@ -166,9 +169,7 @@ fn put_frame(mut to: std.bytes.Bytes, op: u8, data: [u8], key: Option<u32>) {
     }
     if key is .Some(k) {
         to.push_u32_le(k)
-        let at = to.len()
-        to.push_bytes(data)
-        mask(mut to.slice_mut(at, at + n), k)
+        let _ = to.write_spare(n) { mut w => put_masked(mut w, data, k) }
     } else { to.push_bytes(data) }
 }
 /// Appends a closing frame. Codes that must not be sent give one without a code; a long reason is cut between two letters.

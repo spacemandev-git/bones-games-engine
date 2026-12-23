@@ -21,15 +21,21 @@ pub struct ServerDesc {
     pub max_datagram: u64 = 2048
     /// Bytes that may wait for one connection. `send` refuses what goes beyond.
     pub max_waiting: u64 = 262144
+    /// Bytes that waiting and unfinished messages may take for all connections together. When it is more, whoever takes most is closed with 1008.
+    pub memory: u64 = 268435456
+    /// Bytes a second read from one connection, each message counted with 64 more, and as many at once. The rest waits on the sender's side.
+    pub rate: u64 = 2097152
     /// Text messages are welcome. Without this, whoever sends one is closed with 1003.
     pub text: bool = false
     /// Milliseconds: to finish the greeting; of silence until a ping is sent, and until the connection counts as broken; that something may wait
-    /// without the queue once running empty; to answer a goodbye.
+    /// without the queue once running empty, or one message take to arrive; to answer a goodbye.
     pub greet_ms: u64 = 5000
     pub ping_ms: u64 = 10000
     pub silent_ms: u64 = 30000
     pub behind_ms: u64 = 10000
     pub bye_ms: u64 = 2000
+    /// Threads for reading and writing, when many connections have something at once.
+    pub threads: u64 = 8
     /// Bytes the system may hold unsent for one connection (Linux counts double), and received for UDP.
     pub send_buffer: i32 = 131072
     pub udp_buffer: i32 = 4194304
@@ -49,11 +55,22 @@ pub struct ServerDesc {
 const PLACES: u64 = 1048576
 const LISTENER: u64 = PLACES
 const UDP: u64 = PLACES + 1
+const READING: u32 = 1
+const WRITING: u32 = 2
 const SWEEP_MS: u64 = 250
-/// Most taken from one connection at a time.
+/// Most taken from one connection at a time; and from one whose messages are small, because each of them costs memory of its own.
 const GULP: u64 = 16384
+const SIP: u64 = 2048
+/// Connections read before what they said is looked at, and the fewest worth a thread of their own.
+const ROUND: u64 = 256
+const PER_LANE: u64 = 16
 /// Events after which `wait` returns, so that a flood does not pile up.
 const CROWD: u64 = 16384
+/// Bytes of datagrams that wait for `flush`, and the fewest worth a thread of their own.
+const MAIL: u64 = 4194304
+const PER_POST: u64 = 64
+/// What a connection is counted for per message read, beside its bytes.
+const TOLL: u64 = 64
 
 /// A WebSocket server and a UDP socket on the same port number.
 ///
@@ -76,11 +93,17 @@ pub struct Server {
     serial: u64 = 1
     /// Places with something new in `tx`, or to be closed.
     due: Vec<u64> = []
+    /// Datagrams to be sent, one behind the other.
+    mail: std.bytes.Bytes
+    letters: Vec<Letter> = []
+    /// Bytes held for all connections, see `ServerDesc.memory`.
+    held: u64 = 0
     corked: bool = false
     /// Those who are greeting, oldest first, from `door_at` on; some have finished or are gone.
     door: Vec<u64> = []
     door_at: u64 = 0
     greeting: u64 = 0
+    lanes: Vec<Lane> = []
     /// What the poller said, and how far it was handled.
     ready: Vec<std.sys.PollEvent> = []
     ready_at: u64 = 0
@@ -123,7 +146,7 @@ pub fn Server.open(move d: ServerDesc) -> Server needs { std.sys.Net, std.sys.Po
     let n = std.num.min(std.num.max(d.connections, 1), PLACES)
     let ip = if d.lan { std.sys.Ipv4Addr.UNSPECIFIED } else { std.sys.Ipv4Addr.LOCALHOST }
     let max = d.max_message
-    let s = Server { d, poll: std.sys.Poll.open()?, conns: Vec.from_fn(n) { _ => Conn.new(max) }, free: Vec.from_fn(n) { i => n - 1 - i }, places: std.SecureMap.with_key<u64, u64>(key), gulp: std.bytes.Bytes.new() }
+    let s = Server { d, poll: std.sys.Poll.open()?, conns: Vec.from_fn(n) { _ => Conn.new(max) }, free: Vec.from_fn(n) { i => n - 1 - i }, places: std.SecureMap.with_key<u64, u64>(key), gulp: std.bytes.Bytes.new(), mail: std.bytes.Bytes.new() }
     s.port = s.d.port
     let tries: u64 = if s.port == 0 && s.d.tcp && s.d.udp { 32 } else { 1 }
     for k in 1..=tries {
@@ -199,7 +222,28 @@ fn Server.put(mut s: Server, id: u64, op: u8, data: [u8]) -> bool {
     if s.conns[i].tx.len() + data.len() + 10 > s.d.max_waiting { return false }
     put_frame(mut s.conns[i].tx, op, data, .None)
     s.wake(i)
+    s.weigh(i)
     true
+}
+/// Counts what a connection holds.
+fn Server.weigh(mut s: Server, i: u64) {
+    let w = s.conns[i].tx.cap() + s.conns[i].read.part.cap()
+    s.held = s.held - s.conns[i].weight + w
+    s.conns[i].weight = w
+}
+/// Makes room when all connections together hold too much: whoever holds most has to go.
+fn Server.relieve(mut s: Server) needs { std.sys.Net, std.sys.Poll } {
+    while s.held > s.d.memory {
+        let most: u64 = 0
+        for i in 1..s.conns.len() { if s.conns[i].weight > s.conns[most].weight { most = i } }
+        if s.conns[most].weight == 0 { return }
+        s.dismiss(most, "it holds too much of the server's memory")
+    }
+}
+/// Hangs up at once on someone who would not listen to a goodbye.
+fn Server.dismiss(mut s: Server, i: u64, why: str) needs { std.sys.Net, std.sys.Poll } {
+    if s.conns[i].stage == .Open { s.late.push(.Closed { id: s.conns[i].id, code: 1008, why: why.clone() }) }
+    s.drop(i)
 }
 /// Says goodbye. Nothing more comes from this connection but its `Closed`, with this code and reason. For your own codes, take 4000 to 4999.
 pub fn Server.close(mut s: Server, id: u64, code: u16, why: str) needs { std.sys.Clock } {
@@ -212,57 +256,73 @@ fn Server.wake(mut s: Server, i: u64) {
     s.conns[i].due = true
     s.due.push(i)
 }
-/// Sends one packet from the UDP socket. False when the system did not take it.
-pub fn Server.udp_send(mut s: Server, to: u64, data: [u8]) -> bool needs { std.sys.Net } {
-    if s.udp < 0 { return false }
-    let f = std.os.from_raw(s.udp)
-    defer { let _ = std.os.into_raw(move f) }
-    let n = std.sys.Net.send_to(f, socket_of(to), data) catch { std.sys.IoError { .. } => {
-        s.unsent += 1
-        return false
-    } }
-    n == data.len()
+/// Queues one packet for the UDP socket; it leaves with the next `flush` or `wait`. What the system does not take is counted in `unsent`.
+/// False when there is no socket or too much is waiting.
+pub fn Server.udp_send(mut s: Server, to: u64, data: [u8]) -> bool {
+    if s.udp < 0 || s.mail.len() + data.len() > MAIL { return false }
+    s.letters.push(Letter { to, at: s.mail.len(), len: data.len() })
+    s.mail.push_bytes(data)
+    true
+}
+@derive(Copy) struct Letter { to: u64, at: u64, len: u64, lost: bool = false }
+fn Server.post(mut s: Server) needs { std.sys.Net, std.tasks.Tasks } {
+    let n = s.letters.len()
+    if n == 0 { return }
+    let threads = std.num.max(s.d.threads, 1)
+    let each = std.num.max((n + threads - 1) / threads, PER_POST)
+    let fd = s.udp
+    let mail: [u8] = s.mail
+    par.chunks(mut s.letters, each) { _, mut some =>
+        let f = std.os.from_raw(fd)
+        for l in mut some { l.lost = (std.sys.Net.send_to(f, socket_of(l.to), mail[l.at..l.at + l.len]) ?? std.u64.MAX) != l.len }
+        let _ = std.os.into_raw(move f)
+    }
+    for l in s.letters { if l.lost { s.unsent += 1 } }
+    s.letters.clear()
+    if s.mail.cap() > 65536 { s.mail = std.bytes.Bytes.new() } else { s.mail.clear() }
 }
 
 /// Holds back what is sent until `flush`, also over several `wait`s: for a server that sends once in a tick.
 pub fn Server.cork(mut s: Server) { s.corked = true }
 /// Sends everything that waits, with one call to the system for each connection.
-pub fn Server.flush(mut s: Server) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
+pub fn Server.flush(mut s: Server) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.tasks.Tasks } {
     s.corked = false
+    s.post()
     if s.due.is_empty() { return }
     let now = now_ms()
     let due = std.mem.take(mut s.due)
-    for i in due {
+    // Those who are to be told something, and take it.
+    let n: u64 = 0
+    for k in 0..due.len() {
+        let i = due[k]
         s.conns[i].due = false
-        if s.conns[i].stage != .Free && !s.conns[i].blocked { s.write(i, now) }
+        if s.conns[i].stage == .Free || s.conns[i].blocked { continue }
+        due[n] = i
+        n += 1
     }
+    due.truncate(n)
+    s.together(due, true, now)
+    for i in due { s.wrote(i) }
+    s.relieve()
     if s.due.is_empty() {
         due.clear()
         s.due = due
     }
 }
-/// Sends what the socket takes and does what follows from that.
 fn Server.write(mut s: Server, i: u64, now: u64) needs { std.sys.Net, std.sys.Poll } {
-    if !s.conns[i].tx.is_empty() {
-        let n = transmit(s.conns[i].fd, s.conns[i].tx) catch { std.sys.IoError { kind, .. } => {
-            if kind != .WouldBlock {
-                s.lose(i, "the connection is gone")
-                return
-            }
-            0
-        } }
-        s.conns[i].tx.consume(n)
-    }
-    if !s.conns[i].tx.is_empty() {
-        if s.conns[i].behind == 0 { s.conns[i].behind = now }
-        s.watch(i, true)
+    s.conns[i].write(now)
+    s.wrote(i)
+}
+/// What follows from a write.
+fn Server.wrote(mut s: Server, i: u64) needs { std.sys.Net, std.sys.Poll } {
+    if s.conns[i].broken {
+        s.lose(i, "the connection is gone")
         return
     }
-    s.conns[i].behind = 0
-    // Room for a burst is given back.
-    if s.conns[i].tx.cap() > 4096 { s.conns[i].tx = std.bytes.Bytes.new() }
-    s.watch(i, false)
-    if s.conns[i].stage != .Closing { return }
+    s.conns[i].blocked = !s.conns[i].tx.is_empty()
+    s.weigh(i)
+    if !s.watch(i) { return }
+    if s.conns[i].stage != .Closing || s.conns[i].blocked { return }
     if s.conns[i].done {
         s.drop(i)
         return
@@ -274,16 +334,20 @@ fn Server.write(mut s: Server, i: u64, now: u64) needs { std.sys.Net, std.sys.Po
         let _ = std.os.into_raw(move f)
     }
 }
-/// Whether the poller should tell when the socket takes more.
-fn Server.watch(mut s: Server, i: u64, writing: bool) needs { std.sys.Poll, std.sys.Net } {
-    if s.conns[i].blocked == writing { return }
-    s.conns[i].blocked = writing
+/// Tells the poller what is of interest now. False when that failed and the connection is lost.
+fn Server.watch(mut s: Server, i: u64) -> bool needs { std.sys.Poll, std.sys.Net } {
+    let want = if s.conns[i].blocked { WRITING } else { 0 } | if s.conns[i].paused { 0 } else { READING }
+    let was = s.conns[i].watched
+    if want == was { return true }
+    s.conns[i].watched = want
+    let on = std.sys.Interest.of(if want & READING != 0 { .Readable } else { .Writable })
+    if want == READING | WRITING { on = on.with(.Writable) }
     let f = std.os.from_raw(s.conns[i].fd)
-    let r = std.sys.Interest.of(.Readable)
-    let broken = false
-    std.sys.Poll.modify_fd(mut s.poll, f.borrow(), std.sys.Token { raw: i }, if writing { r.with(.Writable) } else { r }) catch { std.sys.IoError { .. } => { broken = true } }
+    let token = std.sys.Token { raw: i }
+    let ok = try { if want == 0 { std.sys.Poll.deregister_fd(mut s.poll, f.borrow())? } else if was == 0 { std.sys.Poll.register_fd(mut s.poll, f.borrow(), token, on)? } else { std.sys.Poll.modify_fd(mut s.poll, f.borrow(), token, on)? }; true } catch { std.sys.IoError { .. } => false }
     let _ = std.os.into_raw(move f)
-    if broken { s.lose(i, "the connection is gone") }
+    if !ok { s.lose(i, "the connection is gone") }
+    ok
 }
 /// Ends a connection that can no longer be told so.
 fn Server.lose(mut s: Server, i: u64, why: str) needs { std.sys.Net, std.sys.Poll } {
@@ -294,23 +358,25 @@ fn Server.drop(mut s: Server, i: u64) needs { std.sys.Net, std.sys.Poll } {
     if s.conns[i].stage == .Free { return }
     if s.conns[i].stage == .Greeting { s.greeting -= 1 }
     let f = std.os.from_raw(s.conns[i].fd)
-    std.sys.Poll.deregister_fd(mut s.poll, f.borrow()) ?? ()
+    if s.conns[i].watched != 0 { std.sys.Poll.deregister_fd(mut s.poll, f.borrow()) ?? () }
     std.sys.Net.close_quiet(move f)
     if s.conns[i].counted {
         let a = s.conns[i].address
         let n = s.places.get_cloned(a) ?? 1
         if n > 1 { s.places.insert(a, n - 1) } else { let _ = s.places.remove(a) }
     }
+    s.held -= s.conns[i].weight
     let due = s.conns[i].due
     s.conns[i] = Conn { due, ..Conn.new(s.d.max_message) }
     s.free.push(i)
 }
 
 /// Waits up to `ms` milliseconds and returns as soon as something happened. `events` is emptied first.
-pub fn Server.wait(mut s: Server, ms: u64, mut events: Vec<Event>) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.os.Libc } fails { std.sys.IoError } {
+pub fn Server.wait(mut s: Server, ms: u64, mut events: Vec<Event>) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.tasks.Tasks, std.os.Libc } fails { std.sys.IoError } {
     events.clear()
     let now = now_ms()
     let end = now + ms
+    let speak: Vec<u64> = []
     while true {
         if !s.corked { s.flush() }
         events.append_move(std.mem.take(mut s.late))
@@ -326,12 +392,19 @@ pub fn Server.wait(mut s: Server, ms: u64, mut events: Vec<Event>) needs { std.s
             if e.token.raw == LISTENER { s.accept(now)? } else if e.token.raw == UDP { s.packets(mut events) } else {
                 let i = e.token.raw
                 if e.writable && s.conns[i].blocked { s.write(i, now) }
-                if (e.readable || e.hangup || e.error) && s.conns[i].stage != .Free { s.read(i, mut events, now) }
+                if (e.readable || e.hangup || e.error) && s.conns[i].stage != .Free { speak.push(i) }
+            }
+            if speak.len() == ROUND || s.ready_at == s.ready.len() {
+                s.together(speak, false, now)
+                for l in mut s.lanes { events.append_move(std.mem.take(mut l.out)) }
+                for i in speak { s.heard(i, mut events, now) }
+                speak.clear()
+                s.relieve()
             }
         }
         if now >= s.sweep_at + SWEEP_MS {
             s.sweep_at = now
-            s.sweep(mut events, now)?
+            s.sweep(now)?
         }
         events.append_move(std.mem.take(mut s.late))
         if events.len() > 0 || now >= end { return }
@@ -372,7 +445,7 @@ fn Server.accept(mut s: Server, now: u64) needs { std.sys.Net, std.sys.Poll, std
         let bad = false
         std.sys.Poll.register_fd(mut s.poll, f.borrow(), std.sys.Token { raw: i }, std.sys.Interest.of(.Readable)) catch { std.sys.IoError { .. } => { bad = true } }
         let due = s.conns[i].due
-        s.conns[i] = Conn { id: s.serial * PLACES + i, stage: .Greeting, fd: std.os.into_raw(move f), heard: now, address, counted: !proxied, due, ..Conn.new(s.d.max_message) }
+        s.conns[i] = Conn { id: s.serial * PLACES + i, stage: .Greeting, fd: std.os.into_raw(move f), watched: READING, heard: now, address, counted: !proxied, due, ..Conn.new(s.d.max_message) }
         s.serial += 1
         s.greeting += 1
         s.door.push(s.conns[i].id)
@@ -426,32 +499,92 @@ fn Server.packets(mut s: Server, mut events: Vec<Event>) needs { std.sys.Net } {
         events.push(.Datagram { from: place_of(got.addr), data: s.gulp.view_of().to_vec() })
     }
 }
-fn Server.read(mut s: Server, i: u64, mut events: Vec<Event>, now: u64) needs { std.sys.Net, std.sys.Poll } {
-    // What was not complete last time, then the new bytes.
-    s.gulp.clear()
-    s.gulp.push_bytes(s.conns[i].rest)
-    let old = s.gulp.len()
-    let n = receive(s.conns[i].fd, mut s.gulp, GULP) catch { std.sys.IoError { kind, .. } => {
-        if kind != .WouldBlock { s.lose(i, "the connection is gone") }
-        return
-    } }
-    if n == 0 {
+/// Reads from or writes to these connections, on several threads when that pays. Lanes take them in order, so what they
+/// found is the same with any number of threads.
+fn Server.together(mut s: Server, who: [u64], write: bool, now: u64) needs { std.sys.Net, std.tasks.Tasks } {
+    let most = std.num.min(std.num.max(s.d.threads, 1), std.num.max(who.len() / PER_LANE, 1))
+    while s.lanes.len() < most { s.lanes.push(Lane { gulp: std.bytes.Bytes.new() }) }
+    let each = (who.len() + most - 1) / most
+    for k in 0..who.len() {
+        let c = std.mem.replace(mut s.conns[who[k]], Conn.new(0))
+        s.lanes[k / each].work.push(move c)
+    }
+    let texts = s.d.text
+    let waiting = s.d.max_waiting
+    if most == 1 { s.lanes[0].run(write, now, texts, waiting) } else { par.chunks(mut s.lanes[0..most], 1) { _, mut l => l[0].run(write, now, texts, waiting) } }
+    // Back to their places, last ones first.
+    let k = who.len()
+    while k > 0 {
+        k -= 1
+        let l = k / each
+        std.mem.swap(mut s.conns[who[k]], mut s.lanes[l].work[k - l * each])
+    }
+    for l in 0..most { s.lanes[l].work.clear() }
+}
+/// What follows from a read.
+fn Server.heard(mut s: Server, i: u64, mut events: Vec<Event>, now: u64) needs { std.sys.Net, std.sys.Poll } {
+    if s.conns[i].broken {
         s.lose(i, "the connection is gone")
         return
     }
-    if s.conns[i].stage == .Greeting { s.greet(i, old, mut events, now) } else {
-        if s.conns[i].stage == .Open { s.conns[i].heard = now }
-        if !s.conns[i].deaf { s.conns[i].feed(mut s.gulp, mut events, now, s.d.text, s.d.max_waiting) }
+    if s.conns[i].stage == .Greeting { s.greet(i, mut events, now) }
+    s.conns[i].owed = std.num.max(s.conns[i].owed, now * 1000) + s.conns[i].toll * 1000000 / std.num.max(s.d.rate, 1)
+    s.conns[i].toll = 0
+    if s.conns[i].owed > now * 1000 + 1000000 {
+        s.conns[i].paused = true
+        if !s.watch(i) { return }
     }
+    s.weigh(i)
     if !s.conns[i].tx.is_empty() || s.conns[i].stage == .Closing { s.wake(i) }
 }
-/// Reads the request in `gulp`, of which `old` bytes were searched before.
-fn Server.greet(mut s: Server, i: u64, old: u64, mut events: Vec<Event>, now: u64) {
-    let .Some(end) = head_end(s.gulp, old) else {
-        if s.gulp.len() > MAX_HEAD { s.answer(i, "431 Request Header Fields Too Large", "", "Too long.\n", now) } else { s.conns[i].keep(s.gulp, 0) }
+
+/// The work of one thread: connections that are read or written, and the one buffer they all read into.
+struct Lane { work: Vec<Conn> = [], out: Vec<Event> = [], gulp: std.bytes.Bytes }
+fn Lane.run(mut l: Lane, write: bool, now: u64, texts: bool, waiting: u64) needs { std.sys.Net } {
+    for k in 0..l.work.len() { if write { l.work[k].write(now) } else { l.work[k].read(mut l.gulp, mut l.out, now, texts, waiting) } }
+}
+/// Sends what the socket takes.
+fn Conn.write(mut c: Conn, now: u64) needs { std.sys.Net } {
+    if !c.tx.is_empty() {
+        let n = transmit(c.fd, c.tx) catch { std.sys.IoError { kind, .. } => {
+            c.broken = kind != .WouldBlock
+            0
+        } }
+        c.tx.consume(n)
+    }
+    if !c.tx.is_empty() {
+        if c.behind == 0 { c.behind = now }
         return
     }
-    let g = if end > MAX_HEAD { refuse("431 Request Header Fields Too Large", "Too long.\n") } else { greeting(s.gulp.view_range(0, end), s.d.proxy, s.d.origins, s.d.protocol, s.d.page) }
+    c.behind = 0
+    // Room for a burst is given back.
+    if c.tx.cap() > 4096 { c.tx = std.bytes.Bytes.new() }
+}
+/// Takes what came in. A request is only collected.
+fn Conn.read(mut c: Conn, mut gulp: std.bytes.Bytes, mut out: Vec<Event>, now: u64, texts: bool, waiting: u64) needs { std.sys.Net } {
+    let greeting = c.stage == .Greeting
+    gulp.clear()
+    // What was not complete last time, then the new bytes.
+    gulp.push_bytes(c.rest)
+    let n = receive(c.fd, mut gulp, if c.wide { GULP } else { SIP }) catch { std.sys.IoError { kind, .. } => {
+        c.broken = kind != .WouldBlock
+        return
+    } }
+    c.toll = n
+    if n == 0 { c.broken = true } else if greeting { c.keep(gulp, 0) } else {
+        if c.stage == .Open { c.heard = now }
+        if !c.deaf { c.feed(gulp, mut out, now, texts, waiting) }
+        c.wide = n >= (c.toll - n) / TOLL * 512
+    }
+}
+/// Reads the request in `rest`.
+fn Server.greet(mut s: Server, i: u64, mut events: Vec<Event>, now: u64) {
+    let .Some(end) = head_end(s.conns[i].rest, s.conns[i].searched) else {
+        s.conns[i].searched = s.conns[i].rest.len()
+        if s.conns[i].rest.len() > MAX_HEAD { s.answer(i, "431 Request Header Fields Too Large", "", "Too long.\n", now) }
+        return
+    }
+    let g = if end > MAX_HEAD { refuse("431 Request Header Fields Too Large", "Too long.\n") } else { greeting(s.conns[i].rest.view_range(0, end), s.d.proxy, s.d.origins, s.d.protocol, s.d.page) }
     match move g {
         .Refuse { status, more, text } => s.answer(i, status, more, text, now),
         .Welcome { accept, protocol, named } => {
@@ -473,9 +606,9 @@ fn Server.greet(mut s: Server, i: u64, old: u64, mut events: Vec<Event>, now: u6
             s.greeting -= 1
             events.push(.Opened(s.conns[i].id))
             // Some send their first message at once.
-            let rest = std.bytes.Bytes.new()
-            rest.push_bytes(s.gulp.view_range(end, s.gulp.len()))
-            s.conns[i].feed(mut rest, mut events, now, s.d.text, s.d.max_waiting)
+            let rest = std.mem.replace(mut s.conns[i].rest, std.bytes.Bytes.new())
+            rest.consume(end)
+            s.conns[i].feed(rest, mut events, now, s.d.text, s.d.max_waiting)
         }
     }
 }
@@ -489,14 +622,19 @@ fn Server.answer(mut s: Server, i: u64, status: str, more: str, text: str, now: 
     s.conns[i].rest = std.bytes.Bytes.new()
 }
 /// Looks after those of whom nothing was heard.
-fn Server.sweep(mut s: Server, mut events: Vec<Event>, now: u64) needs { std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+fn Server.sweep(mut s: Server, now: u64) needs { std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
     for i in 0..s.conns.len() {
         let stage = s.conns[i].stage
         if stage == .Free { continue }
         let silent = now - std.num.min(now, s.conns[i].heard)
+        if s.conns[i].paused && s.conns[i].owed <= now * 1000 + 500000 {
+            s.conns[i].paused = false
+            if !s.watch(i) { continue }
+        }
         if stage == .Greeting { if silent > s.d.greet_ms { s.drop(i) } } else if stage == .Closing { if silent > s.d.bye_ms { s.drop(i) } } else if silent > s.d.silent_ms { s.lose(i, "nothing was heard for too long") } else if s.conns[i].behind > 0 && now > s.conns[i].behind + s.d.behind_ms {
-            events.push(.Closed { id: s.conns[i].id, code: 1008, why: "it does not take what is sent to it" })
-            s.drop(i)
+            s.dismiss(i, "it does not take what is sent to it")
+        } else if s.conns[i].since > 0 && now > s.conns[i].since + s.d.behind_ms {
+            s.dismiss(i, "a message does not end")
         } else if now > std.num.max(s.conns[i].heard, s.conns[i].pinged) + s.d.ping_ms {
             s.conns[i].pinged = now
             put_frame(mut s.conns[i].tx, PING, [], .None)
