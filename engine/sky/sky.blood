@@ -7,6 +7,9 @@ pub struct View {
     pub eye: math.Vec3
     pub heavens: Heavens = Heavens {}
     pub weather: Weather = Weather.FAIR
+    /// Metres the world's origin has moved east and south since the start, in games with a floating origin: clouds stay where they are.
+    pub east: f64 = 0.0
+    pub south: f64 = 0.0
 }
 /// Quality and look, fixed at start.
 @derive(Copy) pub struct SkyDesc {
@@ -117,6 +120,8 @@ pub struct Sky {
     index: u32 = 0
     last_time: f64 = 0.0
     last_eye: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    last_east: f64 = 0.0
+    last_south: f64 = 0.0
     last_haze: f32 = -1.0
     redo_tables: bool = true
     cloudy: bool = false
@@ -319,7 +324,7 @@ fn put(mut u: Vec<f32>, a: f32, b: f32, c: f32, d: f32) { for f in [a, b, c, d] 
 fn put3(mut u: Vec<f32>, v: math.Vec3, w: f32) { put(mut u, v.x, v.y, v.z, w) }
 fn luma(v: math.Vec3) -> f32 { v.x * 0.2126 + v.y * 0.7152 + v.z * 0.0722 }
 /// Offset of a drifting, seeded pattern, wrapped to its period to stay exact.
-fn slide(speed: f32, time: f64, seed: u32, axis: u32, period: f64) -> f32 { std.f64.rem_euclid(chance(seed, 200 + axis).to_f64() * period - speed.to_f64() * time, period).to_f32() }
+fn slide(speed: f32, moved: f64, time: f64, seed: u32, axis: u32, period: f64) -> f32 { std.f64.rem_euclid(chance(seed, 200 + axis).to_f64() * period - speed.to_f64() * time + moved, period).to_f32() }
 /// How much a layer closes the sky, 0..1, and how thick it is on the whole.
 fn CloudLayer.closes(l: CloudLayer) -> f32 { std.f32.smoothstep(0.35, 0.95, l.cover) * std.f32.min(l.density * l.height / 500.0, 1.0) }
 
@@ -389,6 +394,9 @@ fn Air.sky(a: Air, y: f32, d: math.Vec3, sun: math.Vec3, moon: math.Vec3, sun_e:
     let c = if sun.y > -0.35 { a.radiance(y, d, sun, haze).mul(sun_e) } else { math.Vec3.ZERO }
     if moon_e.y > 0.0 { c.add(a.radiance(y, d, moon, haze).mul(moon_e)) } else { c }
 }
+/// The air's tables for shaders that light things seen from far outside, such as a whole planet: how much sunlight is left by
+/// height and sun angle (Bruneton's mapping), and light scattered many times (sine of the sun's height, height up to 100 km).
+pub fn Sky.tables(s: Sky) -> (rhi.Texture, rhi.Texture) { (s.trans, s.multi) }
 
 /// Uploads this frame's sky and returns the matching environment for `Frame.begin`. `w` and `h` are the screen's.
 pub fn Sky.prepare(mut s: Sky, w: u32, h: u32, v: View) -> gfx.Environment needs { rhi.Host } {
@@ -399,7 +407,7 @@ pub fn Sky.prepare(mut s: Sky, w: u32, h: u32, v: View) -> gfx.Environment needs
     let l = s.air.light(d, v, s.flash)
     let dt = v.time - s.last_time
     // A jump in time or place: nothing of the last picture can be used.
-    let kept = s.index > 0 && dt >= 0.0 && dt < 0.5 && v.eye.distance(s.last_eye) < 400.0
+    let kept = s.index > 0 && dt >= 0.0 && dt < 0.5 && v.eye.add(math.Vec3.new((v.east - s.last_east).to_f32(), 0.0, (v.south - s.last_south).to_f32())).distance(s.last_eye) < 400.0
     if (e.haze - s.last_haze).abs() > 0.01 * std.f32.max(e.haze, 0.1) {
         s.last_haze = e.haze
         s.redo_tables = true
@@ -443,13 +451,13 @@ pub fn Sky.prepare(mut s: Sky, w: u32, h: u32, v: View) -> gfx.Environment needs
         }
         let x = layers[i]
         put(mut u, x.cover, x.form, x.base, x.height)
-        put(mut u, slide(x.wind.x, v.time, x.seed, 0, MAP_TILE) / MAP_TILE.to_f32(), slide(x.wind.z, v.time, x.seed, 1, MAP_TILE) / MAP_TILE.to_f32(), slide(x.wind.x, v.time, x.seed, 2, DRIFT), slide(x.wind.z, v.time, x.seed, 3, DRIFT))
+        put(mut u, slide(x.wind.x, v.east, v.time, x.seed, 0, MAP_TILE) / MAP_TILE.to_f32(), slide(x.wind.z, v.south, v.time, x.seed, 1, MAP_TILE) / MAP_TILE.to_f32(), slide(x.wind.x, v.east, v.time, x.seed, 2, DRIFT), slide(x.wind.z, v.south, v.time, x.seed, 3, DRIFT))
         // The noise sinks slowly through the field, so tops seem to boil upwards.
-        put(mut u, x.density, slide(1.1, v.time, x.seed, 4, DRIFT), 0.0, 0.0)
+        put(mut u, x.density, slide(1.1, 0.0, v.time, x.seed, 4, DRIFT), 0.0, 0.0)
     }
     put(mut u, e.high.cover, e.high.height, e.high.density, e.high.angle)
     let (ca, sa) = (e.high.angle.cos(), e.high.angle.sin())
-    put(mut u, slide(e.high.wind.x * ca + e.high.wind.z * sa, v.time, e.high.seed, 5, 60000.0) / 60000.0, slide(e.high.wind.z * ca - e.high.wind.x * sa, v.time, e.high.seed, 6, 60000.0) / 60000.0, 0.0, 0.0)
+    put(mut u, slide(e.high.wind.x * ca + e.high.wind.z * sa, v.east * ca.to_f64() + v.south * sa.to_f64(), v.time, e.high.seed, 5, 60000.0) / 60000.0, slide(e.high.wind.z * ca - e.high.wind.x * sa, v.south * ca.to_f64() - v.east * sa.to_f64(), v.time, e.high.seed, 6, 60000.0) / 60000.0, 0.0, 0.0)
     for i in 0..8u64 {
         if i >= placed {
             for _k in 0..12 { u.push(0.0) }
@@ -496,6 +504,8 @@ pub fn Sky.prepare(mut s: Sky, w: u32, h: u32, v: View) -> gfx.Environment needs
     s.index += 1
     s.last_time = v.time
     s.last_eye = v.eye
+    s.last_east = v.east
+    s.last_south = v.south
     l.env
 }
 /// Tables, clouds, cloud shadows, fog and the environment cube. After the shadow passes, before `begin_opaque`.
