@@ -8,6 +8,7 @@ const KINDS: str = "  connects   connects and hangs up, as fast as it goes
   claims     frames that promise up to 2^63 bytes, and messages in pieces that never end
   noise      UDP packets of random bytes and lengths
   hellos     first packets of real sessions, each from another port, never followed by anything
+  begun      the same, but each goes on until the server keeps something for it, and stops there
   replay     a real player whose packets are sent again, bent, cut short, and from another address
   spam       real players who send inputs, words and nonsense far too often
   deaf       real players who never read what they are sent"
@@ -31,7 +32,7 @@ fn hostile(a: Asked) -> u8 needs { std.sys.Net, std.sys.Clock, std.sys.Stdio } {
         say("kinds:\n$KINDS")
         return 2
     }
-    if f.kind == "noise" || f.kind == "hellos" { f.packets() } else if f.kind == "replay" || f.kind == "spam" || f.kind == "deaf" { f.insiders() } else { f.strangers() }
+    if f.kind == "noise" || f.kind == "hellos" { f.packets() } else if f.kind == "begun" { f.beginners() } else if f.kind == "replay" || f.kind == "spam" || f.kind == "deaf" { f.insiders() } else { f.strangers() }
     let h = f.harm
     print("  ${f.kind.clone()}: ${h.did} times in $seconds s, ${h.bytes / 1024} KB; ${h.opened} connections, ${h.shut} shut by the server, ${h.failed} not possible")
     if h.did == 0 { 1 } else { 0 }
@@ -65,6 +66,47 @@ fn Foe.packets(mut f: Foe) needs { std.sys.Net, std.sys.Clock } {
             } }
             f.harm.did += 1
             f.harm.bytes += d.len()
+        }
+        std.sys.Clock.sleep(std.time.millis(1))
+    }
+    for fd in move fds { std.sys.Net.close_quiet(move fd) }
+}
+
+/// Handshakes that cost the server something and are then left alone.
+fn Foe.beginners(mut f: Foe) needs { std.sys.Net, std.sys.Clock } {
+    let fds: Vec<std.os.Fd> = Vec.new_linear<std.os.Fd>()
+    let asked: Vec<net.Session> = []
+    for i in 0..f.count { if dial(false, f.port, 40000 + (i % 1000).to_u32()) is .Some(fd) {
+        fds.push_linear(move fd)
+        asked.push(greet(f.plan, [], 1, 0))
+    } }
+    let until: Vec<u64> = Vec.filled(fds.len(), 0u64)
+    let into = std.bytes.Bytes.new()
+    let out: Vec<Vec<u8>> = []
+    let begun = now_us()
+    while now_us() / 1000 < f.end {
+        for i in 0..fds.len() {
+            let now = now_us() / 1000
+            into.clear()
+            let n = std.sys.Net.recv_upto(fds[i], mut into, 2048) catch { std.sys.IoError { .. } => 0 }
+            let done = false
+            if n > 0 {
+                let _ = asked[i].receive(now, into)
+                done = asked[i].state is .Open
+                if done { f.harm.did += 1 }
+            }
+            if (done || now >= until[i]) && f.harm.opened < 1 + (now_us() - begun) * f.rate / 1000000 {
+                asked[i] = greet(f.plan, hello_of(10000 + f.r.below(9000).to_u32(), 0, 0), f.r.next(), now)
+                until[i] = now + 400
+                f.harm.opened += 1
+            } else if done || n == 0 && now + 380 < until[i] { continue }
+            if asked[i].state is .Open { continue }
+            out.clear()
+            asked[i].flush(now, mut out)
+            for d in out {
+                f.harm.bytes += d.len()
+                std.sys.Net.send(fds[i], d) catch { std.sys.IoError { .. } => f.harm.failed += 1 }
+            }
         }
         std.sys.Clock.sleep(std.time.millis(1))
     }

@@ -113,13 +113,24 @@ fn turn(p: Plan, now: u64, k: u64, mut bots: Vec<Bot>, mut fds: Vec<Option<std.o
             bots[k].next = now
         }
         bots[k].next += STEP_MS
+        if bots[k].line.stage is .Calling | .Asking {
+            let got: Vec<Vec<u8>> = []
+            arrivals(p, now, k, mut bots, mut fds, mut poll, truth, gone, mut got, mut out, mut t)
+            if bots[k].life is .Away { return }
+        }
         bots[k].act(p, now, mut t)
         bots[k].judge(p, now, truth, gone, mut t)
         if p.churn > 0.0 && now >= p.from && now < p.to && bots[k].r.unit() * 100.0 * RATE.to_f32() < p.churn {
-            // Half say goodbye, half are cut off; a third are back before the server can have noticed.
-            let polite = bots[k].r.below(2) == 0
-            // From when nobody may be shown them any more: UDP has no way to notice who was cut off but their silence.
-            gone[bots[k].uid.to_u64()].store(now + (if polite || bots[k].line.web { 2000 } else { SILENCE_MS + 2000 }), .Relaxed)
+            // A third say goodbye; a third are cut off and begin anew, some before the server can have noticed; and for a third
+            // the way breaks and the same session goes on through another socket.
+            let how = bots[k].r.below(3)
+            if how == 2 {
+                move_on(p, now, k, mut bots, mut fds, mut poll, mut t)
+                return
+            }
+            let polite = how == 0
+            // From when nobody may be shown them any more: who was cut off is noticed by their silence only.
+            gone[bots[k].uid.to_u64()].store(now + (if polite { 2000 } else { SILENCE_MS + 2000 }), .Relaxed)
             if polite {
                 bots[k].session.close("bye")
                 t.left += 1
@@ -157,6 +168,21 @@ fn call(p: Plan, now: u64, k: u64, mut bots: Vec<Bot>, mut fds: Vec<Option<std.o
     bots[k].said_before = bots[k].said
     bots[k].echoed = 0
     bots[k].claims.clear()
+}
+/// The same player and session through a new socket, from another port.
+fn move_on(p: Plan, now: u64, k: u64, mut bots: Vec<Bot>, mut fds: Vec<Option<std.os.Fd>>, mut poll: std.sys.Poller, mut t: Tally) needs { std.sys.Net, std.sys.Poll } {
+    hang_up(k, mut fds, mut poll)
+    let .Some(fd) = dial(bots[k].line.web, p.port, 256 + bots[k].uid / 30 + 1) else {
+        t.lost += 1
+        away(now, 1000, k, mut bots, mut fds, mut poll)
+        return
+    }
+    std.sys.Poll.register_fd(mut poll, std.os.Fd.borrow(fd), std.sys.Token { raw: k }, std.sys.Interest.of(.Readable)) catch { std.sys.IoError { .. } => t.note("the poller takes no more") }
+    let old = std.mem.replace(mut fds[k], .Some(move fd))
+    if move old is .Some(f) { std.sys.Net.close_quiet(move f) }
+    bots[k].line.begin()
+    bots[k].session.moved()
+    t.moved += 1
 }
 fn away(now: u64, pause: u64, k: u64, mut bots: Vec<Bot>, mut fds: Vec<Option<std.os.Fd>>, mut poll: std.sys.Poller) needs { std.sys.Net, std.sys.Poll } {
     hang_up(k, mut fds, mut poll)
