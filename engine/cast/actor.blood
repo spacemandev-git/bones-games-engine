@@ -49,6 +49,8 @@ pub struct Actor {
     tail: i32 = -1
     /// How far each arm is held off the clothes, as a turn at the shoulder.
     aside: [math.Vec3; 2] = [math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }; 2]
+    /// How far each elbow is swung out of the trunk while the hand holds a weapon, radians.
+    swung: [f32; 2] = [0.0; 2]
     /// How far each arm is turned away from the body in a move, and where the move alone had it a tick ago.
     apart: [math.Vec3; 2] = [math.Vec3.ZERO; 2]
     armed: [math.Quat; 2] = [math.Quat.IDENTITY; 2]
@@ -254,17 +256,24 @@ pub fn Actor.tick(mut a: Actor, act: Act, dt: f32, ground: |f32, f32| -> f32 fro
     let go = act.go
     if untouched(go.style) { go.style = a.cast.manner.style }
     a.walker.tick(r, go, dt, mut a.pose, mut a.world, ground)
-    let _ = swing_beside(a.cast.shell, r, a.cast.drapes, mut a.pose, mut a.world, a.walker.loose)
-    let spare: Vec<anim.Xf> = r.rest.clone()
+    swing_beside(a.cast.shell, r, a.cast.drapes, mut a.pose, mut a.world, a.walker.loose)
     if a.stance.len() > 0 {
         let still = go.forward.abs() + go.right.abs() + go.turn.abs() < 0.05 && a.walker.go.forward.abs() < 0.25
         a.stance_w = (a.stance_w + (if still { dt * 2.0 } else { -dt * 4.0 })).clamp(0.0, 1.0)
         if a.stance_w > 0.0 {
+            let spare: Vec<anim.Xf> = r.rest.clone()
             a.stance[0].sample(a.time, mut spare)
             anim.blend(mut a.pose, spare, anim.smooth(0.0, 1.0, a.stance_w))
             anim.to_world(r, a.pose, mut a.world)
         }
     }
+    a.layer(dt, ground)
+    a.finish(act, dt)
+}
+/// Lays what is held and played over the pose: the middle of `tick`, for games that call `walker.follow` themselves and `finish` afterwards.
+pub fn Actor.layer(mut a: Actor, dt: f32, ground: |f32, f32| -> f32 from {}) {
+    let r = a.cast.rig
+    let spare: Vec<anim.Xf> = if a.held.len() + a.playing.len() > 0 { r.rest.clone() } else { [] }
     for h in mut a.held {
         h.t += dt
         h.w = (h.w + (if h.ending { -dt } else { dt }) / HOLD_FADE).clamp(0.0, 1.0)
@@ -297,7 +306,6 @@ pub fn Actor.tick(mut a: Actor, act: Act, dt: f32, ground: |f32, f32| -> f32 fro
     let busy: f32 = 0.0
     for p in a.playing { busy = std.f32.max(busy, anim.smooth(0.0, 1.0, p.w)) }
     keep_apart(a.cast.shell, r, a.cast.drapes, mut a.pose, mut a.world, busy, mut a.apart, mut a.armed)
-    a.finish(act, dt)
 }
 /// True for the style nobody changed: then the mood of the recipe counts.
 fn untouched(s: anim.Style) -> bool { s.bounce == 1.0 && s.swing == 1.0 && s.stride == 1.0 && s.slump == 0.0 && s.nod == 0.0 && s.open == 0.0 && s.elbow == 0.0 && s.crouch == 0.0 && s.weight == 1.0 }
@@ -309,11 +317,15 @@ pub fn Actor.finish(mut a: Actor, act: Act, dt: f32) {
     let at = a.walker.place()
     anim.to_world(r, a.pose, mut a.world)
     a.look(act, at, dt)
+    a.rest_arms()
     for s in 0..2u64 {
-        if a.cast.grip[s] >= 0.0 {
-            anim.shape_hand(r, mut a.pose, s, anim.Hand { close: a.cast.grip[s] })
-            continue
+        if a.cast.grip[s] >= 0.0 { anim.shape_hand(r, mut a.pose, s, anim.Hand { close: a.cast.grip[s] }) }
+        if r.digits[s][3] < 0 && r.digits[s][7] >= 0 {
+            // On the skeleton of a crowd the outer half of the fingers and the thumb close with the inner half.
+            let bend = anim.quat_log(r.rest[r.digits[s][6].to_u64()].q.conjugate().mul(a.pose[r.digits[s][6].to_u64()].q))
+            for q in [(7u64, 1.05f32), (0, 0.35)] { a.pose[r.digits[s][q.0].to_u64()].q = r.rest[r.digits[s][q.0].to_u64()].q.mul(anim.quat_exp(bend.scale(q.1))) }
         }
+        if a.cast.grip[s] >= 0.0 { continue }
         // A pose from elsewhere may only know one joint for all fingers: the others close as far.
         let (f, i) = (r.digits[s][6], r.digits[s][3])
         if f < 0 || i < 0 || a.pose[i.to_u64()].q != r.rest[i.to_u64()].q { continue }
