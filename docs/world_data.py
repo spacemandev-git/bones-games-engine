@@ -62,7 +62,7 @@ def array(data):
         return np.load(io.BytesIO(data))
     end = 10 + int.from_bytes(data[8:10], "little")
     head = ast.literal_eval(data[10:end].decode())
-    letter = {"<f2": "e", "<f4": "f", "<u4": "I", "|u1": "B", "|i1": "b"}[head["descr"]]
+    letter = {"<f2": "e", "<f4": "f", "<u4": "I", "<u2": "H", "|u1": "B", "|i1": "b"}[head["descr"]]
     return Plain(head["shape"], struct.unpack(f"<{(len(data) - end) // struct.calcsize(letter)}{letter}", data[end:]))
 
 
@@ -156,7 +156,7 @@ def main(folder):
     episode, ticks, frames = next(episodes(folder))
     print(f"{episode['id']}: {len(frames)} frames, {ticks.shape[0]} ticks of input, ended by {episode['end']['why']}, {episode['varied']}")
     if {"depth", "flow", "classes"} <= set(about["layers"]):
-        still = {i for i, name in enumerate(about["classes"]) if name in ("ground", "road", "building")}
+        still = {i for name, i in about["classes"].items() if name in ("ground", "road", "building")}
         off, count = try_geometry(frames[:20], still)
         print(f"depth, cameras and flow agree within {off:.3f} pixels at {count} places")
     pictures, actions = next(clips(folder, 8))

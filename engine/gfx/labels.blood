@@ -18,17 +18,18 @@ pub struct Shot {
     /// 0 the sky, below 256 one number for a whole class, such as the ground; above, one for each thing. `Frame.label_things` names them.
     pub ids: Vec<u32> = []
     /// Index into `CLASSES`, or 64 and more for a class of the game's own.
-    pub classes: Vec<u8> = []
+    pub classes: Vec<u16> = []
     /// Three a pixel, world axes times 127, of the mesh without normal maps, towards the camera; 0 for the sky.
     pub normals: Vec<i8> = []
     /// Three a pixel: how far to the same spot of the same thing in the shot before, in pixels, x right and y down; then 1 when it was to be seen there, else 0.
     pub flow: Vec<f32> = []
-    /// With `ids`: 1 when something one can see through (glass, smoke, a spark) changed the picture in front of what the layers show, plus 2 when what is there has no label.
+    /// With `ids`, a sum: 1 when something one can see through (glass, smoke, a spark) changed the picture in front of what the layers show, 2 when what is there has
+    /// no label, 4 at an edge: the smoothed picture of this pixel holds another surface too, while the labels tell of the one in its middle.
     pub marks: Vec<u8> = []
     pub camera: CameraPose
 }
 /// A number in `Shot.ids`, or `count` numbers from `id` on for things placed together.
-pub struct Thing { pub id: u32, pub count: u32 = 1, pub name: str, pub class: str, pub kind: u8 }
+pub struct Thing { pub id: u32, pub count: u32 = 1, pub name: str, pub class: str, pub kind: u16 }
 /// The classes the engine knows, by number.
 pub const CLASSES: [str; 11] = ["nothing", "unsaid", "ground", "water", "plant", "thing", "figure", "vehicle", "building", "road", "cloth"]
 
@@ -38,6 +39,8 @@ struct LabelBook {
     asked: bool = false
     /// Whether there is a picture before for the flow.
     before: bool = false
+    /// Whether this frame had a late pass.
+    late: bool = false
     w: u32 = 0
     h: u32 = 0
     tick: u64 = 0
@@ -46,6 +49,10 @@ struct LabelBook {
     next: u32 = 256
     keyed: Map<(u32, u32), u32>
     seals: Map<(u32, u64), u32>
+    /// The class behind each number, and what is wrong when two have the same.
+    kinds: Map<u32, str>
+    error: str = ""
+    said: bool = false
     /// What packs the layers into one buffer.
     pack: rhi.Pipeline = rhi.Pipeline {}
     layout: rhi.Layout = rhi.Layout {}
@@ -86,12 +93,17 @@ pub fn Frame.take_labels(mut f: Frame, wait: bool) -> Option<Shot> needs { rhi.H
 pub fn Frame.labels_waiting(f: Frame) -> u64 { f.book.ready.len() + f.book.waiting.len() + if f.book.packed is .Some(_) { 1 } else { 0 } }
 /// Everything that got a number since `forget_labels`, by first appearance. Numbers are the same when the same frames are drawn again.
 pub fn Frame.label_things(f: Frame) -> [Thing] { f.book.things }
+/// Why no more shots come, or empty: two classes of the game have the same number, and one of them needs another name.
+pub fn Frame.label_error(f: Frame) -> str { f.book.error.clone() }
 /// Starts numbering anew, for a new episode.
 pub fn Frame.forget_labels(mut f: Frame) {
     f.book.things.clear()
     f.book.next = 256
     f.book.keyed = Map.new()
     f.book.seals = Map.new()
+    f.book.kinds = Map.new()
+    f.book.error = ""
+    f.book.said = false
     f.track.has = false
     for h in mut f.track.herds {
         h.seen.clear()
@@ -109,21 +121,33 @@ fn class_number(name: str) -> u32 {
     for i in 0..CLASSES.len() { if CLASSES[i] == name { return i.to_u32() } }
     let h: u64 = 14695981039346656037
     for i in 0..name.len() { h = stir(h, name.byte(i).to_u32()) }
-    64 + ((h >> 20) % 192).to_u32()
+    64 + ((h >> 20) % 65472).to_u32()
+}
+/// The number of a class. Two names with one number are refused: from then on there are no shots, see `Frame.label_error`.
+fn LabelBook.kind_of(mut b: LabelBook, name: str) -> u16 {
+    let k = class_number(name)
+    let had = b.kinds.lookup(k) ?? name.clone()
+    if had != name && b.error == "" {
+        b.error = "labels: the classes \"${had}\" and \"${name}\" have the same number ${k}, so nobody could tell them apart: give one of them another name. No labels are made until then."
+    }
+    b.kinds.insert(k, had)
+    k.to_u16()
 }
 fn LabelBook.enter(mut b: LabelBook, names: [str], model: u32, count: u32) -> u32 {
     let id = b.next
     b.next += count
     let class = names[model.to_u64() * 2 + 1]
     let name = names[model.to_u64() * 2]
-    b.things.push(Thing { id, count, name: if name.is_empty() { "model ${model}" } else { name.clone() }, class: class.clone(), kind: class_number(class).to_u8() })
+    let kind = b.kind_of(class)
+    b.things.push(Thing { id, count, name: if name.is_empty() { "model ${model}" } else { name.clone() }, class: class.clone(), kind })
     id
 }
 /// Enters numbers a package chose itself.
 fn LabelBook.told(mut b: LabelBook, first: u32, count: u32, name: str, class: str) {
     if b.keyed.lookup((0, first)) is .Some(_) { return }
     b.keyed.insert((0, first), first)
-    b.things.push(Thing { id: first, count, name: name.clone(), class: class.clone(), kind: class_number(class).to_u8() })
+    let kind = b.kind_of(class)
+    b.things.push(Thing { id: first, count, name: name.clone(), class: class.clone(), kind })
 }
 /// The first number of placed things; the same things placed again get the same.
 fn LabelBook.placed(mut b: LabelBook, of: u32, names: [str], l: [u32]) -> u32 {
@@ -173,14 +197,14 @@ fn LabelBook.number(mut b: LabelBook, mut now: [Seen], was: [u32], mut h: Known,
 }
 
 const PACK_WGSL: str = """
-struct Ask { now: mat4x4f, back: mat4x4f, before: mat4x4f, size: vec4u, to: vec4u, more: vec4u, k: vec4f };  // size: w, h, whether there is a picture before; to and more: first word of each layer, or none; k: near
+struct Ask { now: mat4x4f, back: mat4x4f, before: mat4x4f, size: vec4u, to: vec4u, more: vec4u, k: vec4f };  // size: w, h, whether there is a picture before; to and more: first word of each layer, or none, and last whether there is a `plain`; k: near
 @group(0) @binding(0) var<uniform> ask: Ask;
 @group(0) @binding(1) var what: texture_2d<u32>;
 @group(0) @binding(2) var was: texture_2d<f32>;
 @group(0) @binding(3) var last: texture_2d<u32>;
 @group(0) @binding(4) var deep: texture_depth_multisampled_2d;
 @group(0) @binding(5) var full: texture_multisampled_2d<f32>;
-@group(0) @binding(6) var bare: texture_2d<f32>;
+@group(0) @binding(6) var plain: texture_multisampled_2d<f32>;  // the scene without what one can see through
 @group(0) @binding(7) var shown: texture_2d<f32>;
 @group(0) @binding(8) var<storage, read_write> out: array<u32>;
 const NONE = 0xffffffffu;
@@ -191,24 +215,40 @@ fn seen(q: vec2f, z: f32, id: u32) -> bool {
   let t = vec2i(floor(q)); if (any(t < vec2i(0)) || any(t >= vec2i(ask.size.xy))) { return false; } let a = textureLoad(last, t, 0); if (a.y != id) { return false; } if (id == 0u) { return true; }
   let d = bitcast<f32>(a.x); let sx = quiet(last_z(t + vec2i(1, 0), id, d), last_z(t - vec2i(1, 0), id, d)); let sy = quiet(last_z(t + vec2i(0, 1), id, d), last_z(t - vec2i(0, 1), id, d)); return abs(d - z) <= 0.002 * z + min(sx, 0.2 * z) + min(sy, 0.2 * z);
 }
-struct Told { z: f32, id: u32, look: u32, flow: vec2f, marks: u32 };
+struct Told { z: f32, id: u32, look: u32, kind: u32, flow: vec2f, marks: u32 };
+const SPOTS = array<vec2f, 4>(vec2f(0.375, 0.125), vec2f(0.875, 0.375), vec2f(0.125, 0.625), vec2f(0.625, 0.875));
+/// How far the depth beside `p` is from `z`; x: 1 when the same thing is there, y: how far, z: 1 when another thing touches here.
+fn beside(p: vec2i, id: u32, z: f32) -> vec3f { let q = textureLoad(what, clamp(p, vec2i(0), vec2i(ask.size.xy) - 1), 0); let d = abs(bitcast<f32>(q.x) - z); return vec3f(f32(q.y == id), d, f32(q.y != id && q.y != 0u && id != 0u && d < 0.02 * z)); }
+/// What the picture of this pixel holds besides the labelled surface: 1 something see-through, 4 another surface.
+fn mixed(p: vec2u, z: f32, id: u32) -> u32 {
+  let real = vec2f(textureDimensions(deep)); let size = vec2f(ask.size.xy); let a = vec2u(floor(vec2f(p) * real / size + 0.01)); let b = min(vec2u(ceil(vec2f(p + 1u) * real / size - 0.01)), vec2u(real));
+  // Along x and along y: the smaller and the larger slope to the same thing.
+  var least = vec2f(1e9); var most = vec2f(0); var other = false;
+  for (var k = 0; k < 4; k++) { let e = beside(vec2i(p) + select(vec2i(0, (k & 1) * 2 - 1), vec2i((k & 1) * 2 - 1, 0), k < 2), id, z); let j = k / 2; if (e.x > 0.5) { least[j] = min(least[j], e.y); most[j] = max(most[j], e.y); } other = other || e.z > 0.5; }
+  least = select(least, vec2f(0), least == vec2f(1e9)); var without = vec3f(0); var with_ = vec3f(0); var change = vec3f(0); var n = 0.0;
+  for (var y = a.y; y < b.y; y++) { for (var x = a.x; x < b.x; x++) { let r = vec2u(x, y); for (var i = 0; i < 4; i++) {
+    n += 1.0; if (ask.more.w != 0u) { let f = textureLoad(full, r, i).rgb; let q = textureLoad(plain, r, i).rgb; with_ += f; without += q; change += abs(f - q); }
+    let off = abs((vec2f(r) + SPOTS[i]) * size / real - vec2f(p) - 0.5); let d = abs(textureLoad(deep, r, i) - z); if (d > 0.002 * z + 1.5 * dot(least, off) + min(dot(most, off), 0.02 * z)) { other = true; }
+  } } }
+  return select(0u, 1u, any(change > max(with_, without) * 0.02 + 0.002 * n)) | select(0u, 4u, other);
+}
 fn tell(p: vec2u) -> Told {
-  let w = textureLoad(what, p, 0); var o = Told(bitcast<f32>(w.x), w.y, w.z, vec2f(0), 0u); let size = vec2f(ask.size.xy); let at = vec2f(p) + 0.5; let real = textureDimensions(deep);
+  let w = textureLoad(what, p, 0); var o = Told(bitcast<f32>(w.x), w.y, w.z, w.w, vec2f(0), 0u); let size = vec2f(ask.size.xy); let at = vec2f(p) + 0.5; let real = textureDimensions(deep);
   // The middle of a layer's pixel may lie between pixels of the picture: then all that touch it count.
   let mid = at / size * vec2f(real) - 0.5; let r0 = vec2u(clamp(floor(mid + 0.01), vec2f(0), vec2f(real) - 1.0)); let r1 = vec2u(clamp(ceil(mid - 0.01), vec2f(0), vec2f(real) - 1.0));
-  var lo = 1e9; var hi = 0.0; var c = vec3f(0); var b = vec3f(0); var n = 0.0;
-  for (var y = r0.y; y <= r1.y; y++) { for (var x = r0.x; x <= r1.x; x++) { let r = vec2u(x, y); b += textureLoad(bare, r, 0).rgb; n += 1.0; for (var i = 0; i < 4; i++) { let z = textureLoad(deep, r, i); lo = min(lo, z); hi = max(hi, z); c += textureLoad(full, r, i).rgb * 0.25; } } }
+  var lo = 1e9; var hi = 0.0;
+  for (var y = r0.y; y <= r1.y; y++) { for (var x = r0.x; x <= r1.x; x++) { for (var i = 0; i < 4; i++) { let z = textureLoad(deep, vec2u(x, y), i); lo = min(lo, z); hi = max(hi, z); } } }
   // Everything here lies before what has a label: a surface that nobody described. Or thin things that cover all four samples but not the middle: then
   // the labels beside this one know them.
   var unsaid = lo > o.z * 1.0005 + (hi - lo);
   if (unsaid) { var known = false; for (var k = 0; k < 9 && !known; k++) { let z = bitcast<f32>(textureLoad(what, clamp(vec2i(p) + vec2i(k % 3, k / 3) - 1, vec2i(0), vec2i(ask.size.xy) - 1), 0).x); known = z >= lo * 0.98 && z <= hi * 1.02; } unsaid = !known; }
-  var there = textureLoad(was, p, 0); if (unsaid) { o.z = textureLoad(deep, r0, 0); o.id = 1u; o.look = 1u << 24u; o.marks = 2u; there = vec4f(0); }
-  let d = abs(c - b); if (any(d > max(b, c) * 0.02 + 0.002 * n) && (o.look >> 24u) != 3u) { o.marks |= 1u; }
+  var there = textureLoad(was, p, 0); if (unsaid) { o.z = textureLoad(deep, r0, 0); o.id = 1u; o.look = 0u; o.kind = 1u; o.marks = 2u; there = vec4f(0); }
+  o.marks |= mixed(p, o.z, o.id);
   if (ask.size.z == 0u) { return o; }
   let ndc = vec2f(at.x / size.x * 2.0 - 1.0, 1.0 - at.y / size.y * 2.0); var from_ = vec4f(there.xyz, 1); if (there.w < 0.5) { let far = ask.back * vec4f(ndc, max(o.z, 1e-7), 1); from_ = vec4f(far.xyz / far.w, 1); }
   // The sky is infinitely far, so only the turning of the camera moves it.
   if (o.id == 0u) { from_ = vec4f((ask.back * vec4f(ndc, 0, 1)).xyz, 0); }
-  let q = ask.before * from_; if (q.w <= 1e-6) { return o; } let was_at = (q.xy / q.w * vec2f(0.5, -0.5) + 0.5) * size; o.flow = was_at - at; if ((there.w > 0.5 || o.id == 0u) && !unsaid && seen(was_at, q.z / q.w, o.id)) { o.marks |= 4u; } return o;
+  let q = ask.before * from_; if (q.w <= 1e-6) { return o; } let was_at = (q.xy / q.w * vec2f(0.5, -0.5) + 0.5) * size; o.flow = was_at - at; if ((there.w > 0.5 || o.id == 0u) && !unsaid && seen(was_at, q.z / q.w, o.id)) { o.marks |= 8u; } return o;
 }
 fn colour(p: vec2u) -> vec3u {
   let real = textureDimensions(shown); if (all(real == ask.size.xy)) { return vec3u(round(textureLoad(shown, p, 0).rgb * 255.0)); }
@@ -217,15 +257,15 @@ fn colour(p: vec2u) -> vec3u {
 }
 /// Four pixels at a time, so that layers of bytes come out as whole words.
 @compute @workgroup_size(64) fn pack(@builtin(global_invocation_id) g: vec3u, @builtin(num_workgroups) n: vec3u) {
-  let i = g.x + g.y * 64u * n.x; let all = ask.size.x * ask.size.y; if (i * 4u >= all) { return; } var c: array<vec3u, 4>; var kinds = 0u; var marks = 0u; var e: array<vec3u, 4>;
+  let i = g.x + g.y * 64u * n.x; let all = ask.size.x * ask.size.y; if (i * 4u >= all) { return; } var c: array<vec3u, 4>; var kinds = vec2u(0); var marks = 0u; var e: array<vec3u, 4>;
   for (var k = 0u; k < 4u; k++) {
     let j = i * 4u + k; if (j >= all) { break; } let p = vec2u(j % ask.size.x, j / ask.size.x); if (ask.to.x != NONE) { c[k] = colour(p); } if (ask.size.w == 0u) { continue; }
     let t = tell(p); if (ask.to.y != NONE) { out[ask.to.y + j] = select(bitcast<u32>(ask.k.x / t.z), 0x7f800000u, t.z <= 0.0); } if (ask.to.z != NONE) { out[ask.to.z + j] = t.id; }
-    kinds |= (t.look >> 24u) << (k * 8u); marks |= (t.marks & 3u) << (k * 8u); e[k] = vec3u(t.look & 255u, (t.look >> 8u) & 255u, (t.look >> 16u) & 255u);
-    if (ask.more.y != NONE) { out[ask.more.y + j * 3u] = bitcast<u32>(t.flow.x); out[ask.more.y + j * 3u + 1u] = bitcast<u32>(t.flow.y); out[ask.more.y + j * 3u + 2u] = bitcast<u32>(f32((t.marks >> 2u) & 1u)); }
+    kinds[k / 2u] |= (t.kind & 0xffffu) << ((k & 1u) * 16u); marks |= (t.marks & 7u) << (k * 8u); e[k] = vec3u(t.look & 255u, (t.look >> 8u) & 255u, (t.look >> 16u) & 255u);
+    if (ask.more.y != NONE) { out[ask.more.y + j * 3u] = bitcast<u32>(t.flow.x); out[ask.more.y + j * 3u + 1u] = bitcast<u32>(t.flow.y); out[ask.more.y + j * 3u + 2u] = bitcast<u32>(f32((t.marks >> 3u) & 1u)); }
   }
   if (ask.to.x != NONE) { let o = ask.to.x + i * 3u; out[o] = c[0].x | (c[0].y << 8u) | (c[0].z << 16u) | (c[1].x << 24u); out[o + 1u] = c[1].y | (c[1].z << 8u) | (c[2].x << 16u) | (c[2].y << 24u); out[o + 2u] = c[2].z | (c[3].x << 8u) | (c[3].y << 16u) | (c[3].z << 24u); }
-  if (ask.to.w != NONE) { out[ask.to.w + i] = kinds; } if (ask.more.z != NONE) { out[ask.more.z + i] = marks; }
+  if (ask.to.w != NONE) { out[ask.to.w + i * 2u] = kinds.x; out[ask.to.w + i * 2u + 1u] = kinds.y; } if (ask.more.z != NONE) { out[ask.more.z + i] = marks; }
   if (ask.more.x != NONE) { let o = ask.more.x + i * 3u; out[o] = e[0].x | (e[0].y << 8u) | (e[0].z << 16u) | (e[1].x << 24u); out[o + 1u] = e[1].y | (e[1].z << 8u) | (e[2].x << 16u) | (e[2].y << 24u); out[o + 2u] = e[2].z | (e[3].x << 8u) | (e[3].y << 16u) | (e[3].z << 24u); }
 }
 """
@@ -234,7 +274,7 @@ fn layer_words(l: Layers, w: u32, h: u32) -> ([u32; 7], u32) {
     let quads = (w * h + 3) / 4
     let to: [u32; 7] = [NONE; 7]
     let at: u32 = 0
-    let want: [(bool, u32); 7] = [(l.rgb, 3), (l.depth, 4), (l.ids, 4), (l.classes, 1), (l.normals, 3), (l.flow, 12), (l.ids, 1)]
+    let want: [(bool, u32); 7] = [(l.rgb, 3), (l.depth, 4), (l.ids, 4), (l.classes, 2), (l.normals, 3), (l.flow, 12), (l.ids, 1)]
     for i in 0..7u64 { if want[i].0 {
         to[i] = at
         at += quads * want[i].1
@@ -251,7 +291,7 @@ fn Frame.pack_labels(mut f: Frame, mut c: rhi.Cmd) needs { rhi.Host } {
     push_mat(mut u, f.view_proj)
     push_mat(mut u, f.view_proj.try_inverse() ?? math.Mat4.IDENTITY)
     push_mat(mut u, f.track.vp)
-    for v in [w, h, if f.book.before { 1u32 } else { 0 }, if deep { 1 } else { 0 }, to[0], to[1], to[2], to[3], to[4], to[5], to[6], 0] { u.push(f32.from_bits(v)) }
+    for v in [w, h, if f.book.before { 1u32 } else { 0 }, if deep { 1 } else { 0 }, to[0], to[1], to[2], to[3], to[4], to[5], to[6], if f.book.late { 1 } else { 0 }] { u.push(f32.from_bits(v)) }
     push4(mut u, math.Vec3.new(f.camera.near, 0.0, 0.0), 0.0)
     rhi.write_f32(f.book.uni, 0, u)
     c.compute(0)
@@ -266,7 +306,7 @@ fn Frame.pack_labels(mut f: Frame, mut c: rhi.Cmd) needs { rhi.Host } {
 fn Frame.fit_pack(mut f: Frame, words: u64) needs { rhi.Host } {
     if f.book.pack.id == 0 {
         let k = rhi.COMPUTE
-        f.book.layout = rhi.layout([rhi.Slot.uniform(0, k), rhi.Slot.texture_uint(1, k, .D2), rhi.Slot.texture_raw(2, k, .D2), rhi.Slot.texture_uint(3, k, .D2), rhi.Slot.depth(4, k, .D2).multisampled(), rhi.Slot.texture_raw(5, k, .D2).multisampled(), rhi.Slot.texture_raw(6, k, .D2), rhi.Slot.texture_raw(7, k, .D2), rhi.Slot.storage(8, k)])
+        f.book.layout = rhi.layout([rhi.Slot.uniform(0, k), rhi.Slot.texture_uint(1, k, .D2), rhi.Slot.texture_raw(2, k, .D2), rhi.Slot.texture_uint(3, k, .D2), rhi.Slot.depth(4, k, .D2).multisampled(), rhi.Slot.texture_raw(5, k, .D2).multisampled(), rhi.Slot.texture_raw(6, k, .D2).multisampled(), rhi.Slot.texture_raw(7, k, .D2), rhi.Slot.storage(8, k)])
         f.book.pack = rhi.compute(rhi.shader(PACK_WGSL), "pack", [f.book.layout])
         f.book.uni = rhi.buffer(256, rhi.BUF_UNIFORM | rhi.BUF_COPY_DST)
     }
@@ -279,7 +319,7 @@ fn Frame.fit_pack(mut f: Frame, words: u64) needs { rhi.Host } {
     if !f.book.stale && f.book.scene == f.ms_color.id && f.book.screen == [f.out_w, f.out_h] { return }
     for i in 0..2u64 {
         if f.book.groups[i].id != 0 { rhi.destroy_group(f.book.groups[i]) }
-        f.book.groups[i] = rhi.group(f.book.layout, [rhi.Bind.buffer(0, f.book.uni), rhi.Bind.texture(1, f.track.what[i]), rhi.Bind.texture(2, f.track.was), rhi.Bind.texture(3, f.track.what[1 - i]), rhi.Bind.texture(4, f.ms_depth), rhi.Bind.texture(5, f.ms_color), rhi.Bind.texture(6, f.scene_color), rhi.Bind.texture(7, rhi.SCREEN), rhi.Bind.buffer(8, f.book.out)])
+        f.book.groups[i] = rhi.group(f.book.layout, [rhi.Bind.buffer(0, f.book.uni), rhi.Bind.texture(1, f.track.what[i]), rhi.Bind.texture(2, f.track.was), rhi.Bind.texture(3, f.track.what[1 - i]), rhi.Bind.texture(4, f.ms_depth), rhi.Bind.texture(5, f.ms_color), rhi.Bind.texture(6, f.track.plain), rhi.Bind.texture(7, rhi.SCREEN), rhi.Bind.buffer(8, f.book.out)])
     }
     f.book.stale = false
     f.book.scene = f.ms_color.id
@@ -325,7 +365,11 @@ fn Frame.fetch(mut f: Frame, wait: bool) needs { rhi.Host } {
         for i in 0..n { s.ids[i] = word_of(raw, to[2].to_u64() * 4 + i * 4) }
         s.marks = raw[to[6].to_u64() * 4..to[6].to_u64() * 4 + n].to_vec()
     }
-    if k.layers.classes { s.classes = raw[to[3].to_u64() * 4..to[3].to_u64() * 4 + n].to_vec() }
+    if k.layers.classes {
+        let from = to[3].to_u64() * 4
+        s.classes = Vec.filled(n, 0u16)
+        for i in 0..n { s.classes[i] = raw[from + i * 2].to_u16() | (raw[from + i * 2 + 1].to_u16() << 8) }
+    }
     if k.layers.normals {
         s.normals = Vec.filled(n * 3, 0i8)
         for i in 0..n * 3 { s.normals[i] = signed(raw[to[4].to_u64() * 4 + i]) }

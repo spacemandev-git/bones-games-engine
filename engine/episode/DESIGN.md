@@ -31,7 +31,7 @@ tools/bones record --check data/my_game
 ## Files (version 1)
 `dataset.json` (what, how, by which version, action space, layers with units, splits, counts, seeds), `episodes.jsonl` (one line each, with the recipe), and shards
 `train-00000.tar`…: plain tar, files of one frame share a name, as WebDataset readers expect:
-`E000123-000456.rgb.png  .labels.npz (depth float16, metres, inf for sky; ids uint32; classes; normals; flow float16, 3: x, y, seen; marks)  .json (action, camera, state, reward)`.
+`E000123-000456.rgb.png  .labels.npz (depth float16, metres, inf for sky; ids uint32; classes uint16; normals; flow float16, 3: x, y, seen; marks)  .json (action, camera, state, reward)`.
 `--video` stores rgb per episode as lossless FFV1 instead. Everything opens without our tools.
 
 ## What the data must keep to (added by `proof`: what spoils a data set, and the rule that prevents it)
@@ -82,7 +82,7 @@ means nothing happens.
   It is the motion between recorded *frames*, not ticks. Sky moves as if it were endlessly far: only by the turning of the camera.
 - `ids`: 0 is nothing (sky). An id belongs to one object for the whole episode and is never used again in it. `E000123.objects.json` lists `{"id", "name", "class"}`, and `episodes.jsonl` says
   which one is the player (`"player_id"`, 0 in first person). `"count": n` stands for the `n` numbers from `id` on, `kind` is the number in `classes`. Without that list the numbers mean nothing. *needed*
-- `classes`: `uint8`, 0 nothing, 1 not said; the table is in `dataset.json` and is the same for all episodes, whatever the seed. `normals`: `int8` x 3, divided by 127, world axes, all 0 for sky.
+- `classes`: `uint16`, 0 nothing, 1 not said, from 64 on a game's own: 64 + hash of the name % 65472. The table is `classes` in `dataset.json`, name to number (a list would have 65 thousand places), and is the same for all episodes, whatever the seed. `normals`: `int8` x 3, divided by 127, world axes, all 0 for sky.
 - `rgb`: 8 bits, sRGB, no alpha. `--video` must keep RGB: turned to YUV 4:2:0 it is no longer lossless.
 - `sound`: `E000123.wav`, 48 kHz; its first sample is the tick of frame 0.
 
@@ -92,7 +92,7 @@ means nothing happens.
 - Labels are **one `E…-000456.labels.npz` a frame**, packed with deflate at its fastest; `numpy.load` opens it and reads only the arrays that are asked for. Measured in `start_third` at 256x256, 61 and 201 frames:
   raw arrays 1,115 kB a frame, packed 254 and 267 kB (flow 183 to 198, normals 29 to 32, depth 28 to 31, ids 6 to 7, classes and marks 2); the picture as PNG 132 to 135 kB. zlib's level 6 saves another 7 % and takes 3.7 times as long.
   Its arrays: `depth ids classes normals flow`, and with `ids` also `marks` (`uint8`: 1 where something one can see through, such as glass, smoke or a spark, changed the picture in front of what the labels
-  show, 2 where what is there has no label). *settled by `recorder`*
+  show, 2 where what is there has no label, 4 at an edge, where the smoothed pixel holds another surface too). *settled by `recorder`*
 - No machine name, user name or absolute path in any file. `dataset.json` has `license` (empty until the maker fills it) and `assets` with their licences.
 - `hash` says what it covers. It covers the state of the simulation, not the picture.
 
@@ -101,7 +101,7 @@ means nothing happens.
 dataset.json    {"format": "bones-episodes", "version": 1, "game", "build", "size": [w, h], "fps": 20, "every": 3, "warm": 24, "cut_metres": 3.0,
                  "layers": {"rgb": {"file": "rgb.png"}, "depth": {"file": "labels.npz", "array": "depth", "type": "<f2", "unit": "m"}, …},
                  "actions": [{"name": "forward", "kind": "key", "low": 0, "high": 1, "unit": "share of ticks held"}, {"name": "mouse_x", "kind": "mouse", "unit": "px", "radians": 0.0025}, …],
-                 "classes": ["nothing", "unsaid", "ground", …], "shared": ["level"], "license": "", "assets": [],
+                 "classes": {"nothing": 0, "unsaid": 1, "ground": 2, …, "tree": 5521}, "shared": ["level"], "license": "", "assets": [],
                  "splits": {"train": {"episodes", "frames", "shards": [{"file", "bytes", "episodes", "frames", "sha256"}]}, "val": …, "test": …}}
 episodes.jsonl  {"id": "E000123", "split": "train", "shard": "train-00000.tar", "seed": 7, "variant": 7, "varied": {"weather": "rain", …}, "moment": null, "player": "explore", "frames": 400,
                  "ticks": 1200, "t0": 24, "end": {"terminated": false, "truncated": true, "why": "time"}, "hash": ["16 hex digits", …], "player_id": 1, "still": 0.02, "idle": 0.1, "light": 0.41}
@@ -123,12 +123,13 @@ starts from. `E….actions.npy`, `E….objects.json` and `E….wav` stand in the
    vertex stage that writes number, class, normal, depth and the former place in the world instead of light. A game changes nothing; a package with shaders of its own adds one call, `gfx.twin`, after `c.pipeline`.
 2. The second drawing has one sample a pixel at its middle and a depth buffer of its own: no smoothing, no jitter, no post effect can reach it. It may have another size than the picture; `rgb` is then averaged down.
 3. While labels are asked for, `gfx.Frame` itself sets the render scale to 1 and leaves out motion blur, depth of field, lens faults and grain, so picture and labels are the same pinhole picture.
-4. What no twin describes is found by comparing with the depth of the real picture: class 1 (`unsaid`), id 1, normal 0, `seen` 0, bit 2 in `marks`; its depth is right. Never the label of what lies behind.
+4. What no twin describes is found by comparing with the depth of the real picture: class 1 (`unsaid`), id 1, normal 0, `seen` 0, 2 in `marks`; its depth is right. Never the label of what lies behind.
 5. One number for all of a kind: 0 sky, 2 ground (with its rocks), 3 water, 4 plants of `foliage` (trees, grass, flowers), 10 `cloth`. Everything in a `gfx.Batch` has a number of its own from 256 on, every thing of a `town` one from 16777216 on.
 6. Things pushed anew every frame are followed by model, order and place; things out of sight keep their number. `Batch.thing(key)` makes it certain and joins parts into one thing. The same frames give the same numbers.
 7. Flow: each twin works out where its spot was in the last *labelled* frame, by the thing's own pose, joints, bend or wind then, seen by the camera then. Water and cloth have no known motion: `seen` 0.
 8. `seen` is 1 only if the labels of that frame show the same number at the depth expected there. After a jump of over 20 m or 90 degrees, after `cut` and in the first frame nothing is.
-9. See-through things (glass, smoke, particles, sprites) have no labels: the layers show the first solid surface behind, and bit 1 of `marks` where they changed the picture by over 2 %. Water counts as solid.
+9. See-through things (glass, smoke, particles, sprites) have no labels: the layers show the first solid surface behind, and 1 in `marks` where they changed the picture by over 2 %. To tell, the late draws that have a twin
+   are repeated on a copy of the opaque picture, and the result is compared with the finished scene, sample by sample. Water and whatever else has a twin counts as solid. What blends inside the opaque pass is not noticed. Clouds that the sky lays over the rim of an outline before it are an edge, not see-through. 4 in `marks` is an edge: the smoothed pixel holds another surface as well.
 10. One buffer holds all layers of a frame; copies of it come back while the next frames are drawn, 12 at most on their way, then the oldest is waited for. Without labels none of this is made.
 
 ## Agreement
@@ -136,13 +137,13 @@ starts from. `E….actions.npy`, `E….objects.json` and `E….wav` stand in the
 // gfx/labels.blood, all of it methods of `gfx.Frame`
 pub struct Layers { rgb, depth, ids, classes, normals, flow: bool }      // Layers.ALL
 pub struct CameraPose { pos: Vec3, rot: Quat, k: [f32; 4], near: f32 }    // k: fx fy cx cy in pixels of the shot
-pub struct Shot { w, h, tick, rgb: Vec<u8>, depth: Vec<f32>, ids: Vec<u32>, classes: Vec<u8>, normals: Vec<i8>, flow: Vec<f32>, marks: Vec<u8>, camera: CameraPose }
-pub struct Thing { id, count: u32, name, class: str, kind: u8 }           // ids id ..< id + count
+pub struct Shot { w, h, tick, rgb: Vec<u8>, depth: Vec<f32>, ids: Vec<u32>, classes: Vec<u16>, normals: Vec<i8>, flow: Vec<f32>, marks: Vec<u8>, camera: CameraPose }
+pub struct Thing { id, count: u32, name, class: str, kind: u16 }           // ids id ..< id + count
 f.labels(layers, w, h, tick)            // before every `begin` that is to be recorded; `tick` comes back in the shot
 f.take_labels(wait) -> Option<Shot>     // after the submit, until None; in order, none lost. At the end with wait = true until f.labels_waiting() is 0
 f.label_things() -> [Thing]             // the object table; f.forget_labels() starts numbering anew: call it with each new episode, before its first `labels`
 f.cut()                                 // the next frame has nothing to do with the last: nothing counts as seen
-gfx.CLASSES                             // names of classes 0..10; a game's own class is 64 + hash of its name % 192, the same in every run
+gfx.CLASSES                             // names of classes 0..10; a game's own class is 64 + hash of its name % 65472, the same in every run; two names with one number: no shots, f.label_error() names both
 
 // For games, all of it optional, in `agent`:
 if g.agent.variant() is .Some(v) { g.build(v) }     // once, on the first frame of an episode; the world comes from this number alone
@@ -171,7 +172,7 @@ if s.agent.begins() { s.sky.renew() }               // forget what the graphics 
 - `act N [kind:code:x:y[@TICK] …]`: input, at that tick of these `N`, then `N` ticks. Answers the state, `hash`, `reward` (sums since the last answer), and `done` (with `cut`) once the episode is over: it stops in that very tick.
 - `watch LAYERS WxH EVERY PATH`: from now on a picture every `EVERY` ticks, the first of this very moment; answers `tick` and `actions`. The game writes `PATH.tar` itself: `E….actions.npy`, `E….objects.json`, `E….wav`, then the frames,
   named after the last part of `PATH`. With `-` for PATH pictures come over the link: a JSON line without `id`, with `layers` and `bytes`, then that many bytes and a line break: the layers one after another, as they are in memory
-  (rgb 3 bytes a pixel, depth `<f4`, ids `<u4`, classes 1, normals 3, flow 3 `<f4`). An `act` answers after its last picture. Besides the layers there are the words `hud`, `sound` and `none` (states only, nothing is drawn).
+  (rgb 3 bytes a pixel, depth `<f4`, ids `<u4`, classes `<u2`, normals 3, flow 3 `<f4`). An `act` answers after its last picture. Besides the layers there are the words `hud`, `sound` and `none` (states only, nothing is drawn).
 - `watch off`: writes the file, then answers what `episodes.jsonl` needs: `frames`, `first` (= `t0`), `every`, `ticks`, `hash` (a list), `player_id`, `idle`, `still`, `light`; `classes` (name and number of those seen), `bytes`. When the graphics card reported any error, or pictures never came back, it answers `ok: false` with `error`, `errors` and `lost`, and writes nothing: play the episode again in a new process.
   `step 24 all` before `watch` lets light and exposure settle.
 - `hash`: covers every value, note, goal, marker, cue and the player after every tick since the start, so one hash speaks for all ticks before it. Not the picture, and not the seed: two episodes that went alike have one hash.
