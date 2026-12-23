@@ -412,7 +412,7 @@ Lengths are metres on a person of 1.86.
 | `full` | 0 to 0.1 | how far they puff out, painted only |
 | `top` | 0.8 to 1.1 | the waistband, metres; painted only |
 
-**`boots`** Shoes and boots.
+**`boots`** Shoes and boots; of several pairs the last counts.
 
 | | | |
 | --- | --- | --- |
