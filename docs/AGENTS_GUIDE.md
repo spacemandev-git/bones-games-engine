@@ -1,5 +1,7 @@
 # From an idea to a tested game
 
+What to make decides where to begin: a game in 3D or 2D, a world for many, a data set, a mod. `skills/bones/SKILL.md` has the table, `docs/uses` a guide for each. This page is about the tools and about making a game testable.
+
 `tools/bones` is the whole toolbox: `tools/bones help`, `tools/bones help play`. The same operations are MCP tools with the same names and arguments; pictures come back as images.
 
 **Register the server** (stdio, no network): `claude mcp add bones -- /path/to/bones/tools/bones mcp`, or in any client:
@@ -52,28 +54,34 @@ if !g.agent.begin(mut g.app) { return }                first line after app.begi
 g.agent.player(feet, yaw)                              what the player steers; yaw: where W leads (below)
 g.agent.control("jump", app.KEY_SPACE)                 keys the tester presses, and reports when they do nothing
 g.agent.goal("key", g.has_key)                         to be reached in this order…
-g.agent.marker("key", key_pos)                         …by walking to the marker of the same name; keep it ahead of a vehicle, and the tester holds the throttle and follows
+g.agent.marker("key", key_pos)                         …by walking to the marker of the same name; keep it ahead of a vehicle on the road: the tester steers after it, up and down too, and slows down for bends; in the air a marker less than a second ahead means slower
 g.agent.entity("wolf", pos, "hunting")                 shows up in `state`
 g.agent.bounds(lo, hi)                                 outside is "fell out of the world"
 g.agent.probe("speed", v); g.agent.tune("jump speed", mut g.jump, 0.0, 20.0)
 if g.agent.command("restart") { … }
 g.agent.cue("jump"); g.agent.audio(mix)                finds silent sounds
-let cam = g.camera()                                   anything eased with app.dt comes before the next line, or it lags in tools
+let cam = g.agent.view(g.camera())                     lets tools move the camera; before the next line, or it lags in tools
 if !g.agent.drawing() { return g.app.end() }           before drawing: the tester then runs a minute in milliseconds
 g.agent.loading(mut g.app)                                 after Agent.open and on every loading-screen frame: tools wait for the world
-g.frame.begin(…, g.agent.view(cam), …)                 lets tools move the camera
 g.agent.zone_start("ai") … g.agent.zone_end(); g.agent.count(c)      what the profiler shows
 ```
 - **`yaw` is the direction in which "forward" walks**, 0 along -Z, positive to the left. When the keys follow a camera that turns freely, that is the camera's yaw, not the way the figure faces.
   The tester learns the keys against it; with the wrong one it walks past its markers.
 - **A playtest starts the game about 20 times**, more when a goal is hard to reach, so a start of 4 s costs over a minute. Offer a setting that does less in `init` (no baked shade, smaller textures)
-  and give it with `--env`; `CALM`, which takes the danger away, is a good place for it.
+  and give it with `--env`. `CALM` takes the danger away: where a goal is missed without it, `playtest` plays such a game once more with `CALM=1` and says so.
+  A pass with `CALM=1` tests the controls and that the goals can be reached, not that the game can be won at normal difficulty.
+  With an autopilot, `agent.tune("autopilot", …)` at 1, the tester keeps its hands off.
 
 A goal without a place can offer `probe("key distance", d)`: the tester then searches for input that makes it smaller. With a place too, as for a wave of enemies, it goes there and keeps hitting while the number falls.
 
+**When the player can be hurt**, offer a calm world for the tester: it walks straight to its goals and neither flees nor fights well. A line in `frame` is enough, such as `if app.env("CALM") is .Some(_) { g.run.hearts = HEARTS }` before each tick,
+then `bones playtest NAME --env CALM=1`. A hero who falls on the way begins again without what they had gathered, and the last goal is then reported as not reached.
+
+**What the tools cannot test**: two players (`tools/net-two.sh`), a server (`tools/test/realm.sh`), a mod (`bones graft test`), a module (`tools/blood test organs/NAME`), a data set (`tools/bones record --check`). Each has its own test, named here.
+
 ## Reading a playtest
 `FAIL` lists each finding with its time, a hint, a picture and an input file. Replay it with the printed `bones play … --script FILE --frame N`, before and after your fix.
-The tester relies on determinism (fixed ticks, seeded randomness); it checks that first. It walks, jumps and strikes on the ground plane: puzzles and menus need your own `--play "…"`, which it plays first.
+The tester relies on determinism (fixed ticks, seeded randomness); it checks that first. It walks, jumps, strikes, drives and flies, waits for a countdown, answers people who talk (`agent.note` what they say) and begins a new round when one is lost: puzzles and menus need your own `--play "…"`, which it plays first.
 `bones playtest NAME --web` then repeats every control, on the real keyboard, and the best run in the browser build, and reports the first state that differs, page errors and GPU errors.
 Everything stays local: games listen on a private socket with a one-time token, tools only read inside the workspace and write under `build/` (and `games/NEW`), and a setting (`--env`) cannot name a file outside the workspace.
 A game itself is an ordinary program with your rights: run only games whose code you trust.

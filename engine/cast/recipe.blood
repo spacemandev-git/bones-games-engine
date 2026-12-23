@@ -246,7 +246,7 @@ fn Job.read(mut j: Job, text: str, o: Options) fails { Bad } {
         // What the recipe does not mention comes from a person met by chance.
         let have = [q.part.clone() for q in all]
         let (dressed, covered) = all_covers(all, j.look.name(), o)?
-        for q in parse(random(l.num("n", 1.0)?.to_u32(), "", l.word("style", "folk")))? {
+        for q in parse(random(l.num("n", 1.0)?.to_u32(), if j.look == .Real { "real" } else { "" }, l.word("style", "folk")))? {
             let clothes = q.part == "wear" || q.part == "gear"
             if !clothes && have.contains(q.part) && q.part != "colours" { continue }
             let x = q.clone()
@@ -285,6 +285,7 @@ fn Job.read(mut j: Job, text: str, o: Options) fails { Bad } {
             if !found { j.paints.push((k.0.clone(), c)) }
         } } else if q.part != "look" && q.part != "seed" { j.lines.push(q.clone()) }
     } }
+    if j.look != .Plain { j.fill_lips() }
     if easy { j.fill_skin(o.words)? }
     let empty = true
     for l in j.lines { if l.part != "body" && l.part != "gait" && l.part != "mood" && l.part != "pose" { empty = false } }
@@ -293,6 +294,15 @@ fn Job.read(mut j: Job, text: str, o: Options) fails { Bad } {
     j.manner = Manner.of(j.lines, o.own)?
     j.lines = [l.clone() for l in j.lines if l.part != "mood" && l.part != "pose"]
     j.layer(o.words)?
+}
+/// Lips take their colour from the skin where the recipe names none: one red for everybody is paint on a dark face.
+fn Job.fill_lips(mut j: Job) {
+    let skin: Option<math.Vec3> = .None
+    for q in j.paints {
+        if q.0 == "lips" { return }
+        if q.0 == "skin" { skin = .Some(q.1) }
+    }
+    if skin is .Some(c) { j.paints.push(("lips", c.mul(v3(0.65, 0.41, 0.50)).add(v3(0.012, 0.004, 0.005)))) }
 }
 /// Recipes with a look need not say what every person has. Here a body and a head.
 fn Job.fill_person(_j: Job, mut all: Vec<Line>, own: [Word]) {
@@ -372,8 +382,8 @@ fn Job.fill_skin(mut j: Job, own: [Word]) fails { Bad } {
     }
     // The painted body has trunk and arms in one piece, seen beside its own tops, which have no sleeves.
     if j.painted {
-        // Under other clothes only the neck of it.
-        let (low, to): (f32, f32) = if neck < 1.40 { (0.80, 0.52) } else { (1.40, -0.035) }
+        // Under other clothes only the neck of it, and less of the shoulders where a sleeve is set in.
+        let (low, to): (f32, f32) = if neck < 1.40 { (0.80, 0.52) } else { if arms > 0.0 { (1.44, -0.09) } else { (1.40, -0.035) } }
         for l in j.lines { if l.part == "tunic" || l.part == "bodice" {
             low = std.f32.min(low, if l.part == "tunic" { 1.22 } else { l.num("from", 1.10)? - 0.19 })
             to = 0.52
@@ -541,8 +551,19 @@ pub struct Cast {
     pub weapons: Vec<Weapon> = []
     /// What each fist closes on, in the bind pose: +Y out of it on the side of the thumb, +X where the knuckles look.
     pub fists: [anim.Xf; 2] = [anim.Xf {}; 2]
+    /// The outline of the dressed body, which arms swing beside, and how stout it is: see `bulk`.
+    shell: anim.Shell = anim.Shell {}
+    clear: f32 = 0.0
+    girth: math.Vec2 = math.Vec2 { x: 0.15, y: 0.15 }
     /// Shapes of the meshes of level 0 that the face drives, for characters from elsewhere.
     fits: Vec<anim.Fit> = []
+}
+/// Takes the outline once for all actors who play the character.
+fn Cast.measure(mut c: Cast) {
+    let (clear, girth) = bulk(c)
+    c.clear = clear
+    c.girth = girth
+    if c.models.len() > 0 { c.shell = anim.Shell.of(c.rig, c.models[c.models.len() - 1].meshes, ["lantern", "cloak"]) }
 }
 fn hairy(done: [Vec<geo.Mesh>]) -> bool {
     for l in done { for m in l { if m.material == STRANDS { return true } } }
@@ -563,8 +584,7 @@ pub fn Job.finish(move j: Job) -> Cast fails { Bad } {
     for k in 0..j.done.len() {
         let (mats, tex) = materials_of(j.look, k < 2, j.glows, woven, strands, worn)
         let meshes = std.mem.take(mut j.done[k])
-        let c = anim.Character.new(j.name, rig, move meshes, move mats)
-        let m = c.model.clone()
+        let m = anim.Character.new(j.name, rig, move meshes, move mats).model
         m.textures = tex
         models.push(m)
     }
@@ -583,7 +603,9 @@ pub fn Job.finish(move j: Job) -> Cast fails { Bad } {
         body.push(Cone { a: b.j(J_HIPS), b: b.j(J_HIPS), p: t0, q: t1, r0: g0, r1: g1, give: .Gear })
     } }
     let limbs = fasten(rig, body, j.scale)
-    Cast { name: j.name.clone(), sockets: j.fixed(rig)?, rig, models, springs, drapes: [Drape.new(rig, h, j.scale) for h in j.hangs], dangles: [Dangle.new(l, j.scale) for l in loose], limbs, height: b.height, eyes: (b.head_at().y + EYE_AT.y * b.head) * j.scale, pieces: j.pieces.clone(), parts: [l.part.clone() for l in j.lines], seed: j.seed, grip: j.grip, gait: j.gait, look: j.look, manner: j.manner.clone(), lids, smile: j.smile, weapons: weapons_in(j.weapons, j.scale), fists: [sized(b.fist(0, 0.0), j.scale), sized(b.fist(1, 0.0), j.scale)] }
+    let c = Cast { name: j.name.clone(), sockets: j.fixed(rig)?, rig, models, springs, drapes: [Drape.new(rig, h, j.scale) for h in j.hangs], dangles: [Dangle.new(l, j.scale) for l in loose], limbs, height: b.height, eyes: (b.head_at().y + EYE_AT.y * b.head) * j.scale, pieces: j.pieces.clone(), parts: [l.part.clone() for l in j.lines], seed: j.seed, grip: j.grip, gait: j.gait, look: j.look, manner: j.manner.clone(), lids, smile: j.smile, weapons: weapons_in(j.weapons, j.scale), fists: [sized(b.fist(0, 0.0), j.scale), sized(b.fist(1, 0.0), j.scale)] }
+    c.measure()
+    c
 }
 /// A ready character by name.
 pub fn make(name: str, o: Options) -> Cast fails { Bad } { build(name, recipe(name)?, o)? }
@@ -713,6 +735,8 @@ fn Job.plan_skirt(mut j: Job) fails { Bad } {
     }
     if at < 0 { return }
     let end = b.hip_y() * low - b.up
+    // The hem of a painted shirt is too short to swing: a thigh would tip it level.
+    if j.painted && WAIST - end < 0.17 { return }
     // Longer legs lengthen the rows, not their number.
     let rows = ((WAIST - end) / ((if j.painted { 0.150 } else { 0.17 }) * std.f32.max(b.legs, 1.0))).round().clamp(2.0, 6.0).to_u32()
     let h = Hang { base: b.j(J_HIPS), first: j.joints.len().to_u32(), cols: RING, rows, ring: true, pad: if j.painted { 0.014 } else { depth * 0.55 + 0.010 }, hertz: 2.6, light: 0.40, most: if j.painted { 2.35 } else { 2.6 }, under: j.bones_below(.Skirt, low)? }
@@ -897,7 +921,7 @@ fn Job.build(mut j: Job, l: Line) fails { Bad } {
             mouth: l.num("mouth", 1.0)?, open: l.num("open", 1.0)?, slant: l.num("slant", 1.0)?, wide: l.num("wide", 1.0)?, odd: l.num("odd", 1.0)?, corners: l.num("corners", 0.0)?, real: l.num("real", 0.0)?
         }
         // Skin shows the shadow of the hair that grows on it.
-        for q in j.lines { if q.part == "hair" && !j.painted && !j.facet {
+        for q in j.lines { if q.part == "hair" && !j.facet && (!j.painted || q.word("cut", "") != "") {
             let cut = j.cut_of(q)?
             k.line = cut.line
             k.scalp = if cut.shaved && cut.long > 0.0 { 0.92 } else if cut.shaved { 0.80 } else if cut.puff > 0.0 || cut.ring > 0.0 { 0.95 } else { 0.70 }
@@ -1011,6 +1035,7 @@ fn Job.cut_of(j: Job, l: Line) -> Cut fails { Bad } {
     }
     // Hair runs to the braids that hang from it.
     if !cut.tied() && j.has("braids") { cut = Cut { tie: .Braids, at: 0.052, over: 0.0, layers: 0.0, sweep: 0.0, wide: 0.0080, ..cut } }
+    if j.painted { cut.grown = .Some(j.looks.grown()) }
     cut.edge_thick = [0.0004f32, 0.0020, 0.0060][j.level]
     // The farthest level has no locks along the forehead: cap and scalp reach as low as those would.
     if j.level == 2 && !cut.back && !cut.tied() && !cut.shaved && cut.sweep >= 0.3 { cut.line.x -= 0.010 }
