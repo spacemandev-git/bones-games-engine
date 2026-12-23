@@ -113,7 +113,7 @@ REALM_URL=udp://203.0.113.5:24700 REALM_KEY=… BONES_ASSETS=games/my_world/asse
 my_world 2 on port 24700 of this machine, 20 ticks a second, up to 2000 players, 0 records
 120 players, 127 things; tick 1.1 ms, 99 % 35.0, worst 38.3, late 7; out 138 KB/s, in 172; turned away 0, dropped 0
 ```
-- **The key** is in `server.key` in the data folder. Lose it, and no game that is already out gets in again; whoever has it can pose as your server. Keep one copy apart, as safe as a
+- **The key** is in `server.key` in the data folder. Lose it, and no game that is already out gets in again; whoever has it can pose as your server. Keep one copy apart, guard it like a
   password, and leave it out of ordinary backups.
 - **32 players from one address** are let in. Whoever comes after them reads why not, and gets in when there is room. For a school, an event or a crowd of your own: `--per-address 200`.
   `REALM_URL=… REALM_KEY=… build/my_world crowd 120` sends one to your server, and says so when it meets this limit.
@@ -143,6 +143,15 @@ What came out for the bare world of that tool, 20 ticks a second with a snapshot
 *Conditions: everything on one machine, over its own loopback and not over the internet, 24 cores that other work kept 76 to 92 % busy, 8 seconds each. A tick has 50 ms. Your own rules in `tick` come on top, on one thread.*
 With 4,000 players spread out an action took 344 ms until half of the neighbours saw it, and 1,600 ms until 99 %: too slow to play. More rows: [swarm](../../tools/swarm/README.md#measured).
 
+## People who live there
+
+**Residents** are experimental: characters with a home, habits and a memory, in text files. Three live on the hill of `start_world` when you ask for them:
+```sh
+tools/blood build start_world.main -o build/start_world --release
+build/start_world serve --residents games/start_world/residents --data hill
+```
+They live by habit; a program of yours may think for them. Tell your players that they talk to a machine: [Residents](../RESIDENTS.md).
+
 ## Limits
 
 - **It has not met the internet.** Delay and loss were acted out. No finished game with real people has run on it.
@@ -154,5 +163,5 @@ With 4,000 players spread out an action took 344 ms until half of the neighbours
 - A power cut costs about the last second. The whole world is in the server's memory and on one machine: send copies elsewhere.
 - Accounts never expire. No payment, no matchmaking, no mail: who forgets a password gets a new one from you, with `realm-data`.
 - One world is one process. Several for one world ([zones](../../engine/realm/README.md#zones-a-world-larger-than-one-process)) are **experimental**: not together with accounts; the ports between
-  them must never be open to the internet; their clocks must agree to a second or two; and whoever was sent away can come back once all zones have been started again.
+  them must never be open to the internet; whoever crosses a border waits until the save is on the disk, up to 15 s without an answer on a disk kept busy on purpose, so give the server a disk of its own ([figures](../../engine/realm/ZONES.md)); their clocks must agree to a second or two; and whoever was sent away can come back once all zones have been started again.
 - The server keeps out strangers who flood it, not players who play by your rules in a way you did not think of: check every wish.

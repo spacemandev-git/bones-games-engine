@@ -131,7 +131,7 @@ A `live` round lasts as long as its play: 8 rounds of 180 s, 4 at once, up to 6 
 - `--json table.json` writes the same for programs. On a terminal the table fills while the runs come in.
 
 ## Can a run be believed?
-**A player runs on your machine with your rights; the bench measures honest players, it does not catch every cheat.** It is made to compare your own players with each other, not for a public ranking against people who want to win by any means. **A table is worth as much as your trust in the authors of the players in it.**
+**A player runs on your machine with your rights; the Bench measures honest players, it does not catch every cheat.** It is made to compare your own players with each other, not for a public ranking against people who want to win by any means. **A table is worth as much as your trust in the authors of the players in it.**
 
 What it does see to:
 - What a player's own copy of the game says is not what counts. A run is a seed and the inputs with their ticks. When your program's turn is over, the bench plays them again in a copy it built itself, and counts there. If the two went different ways, the table says from which second on. **This finds mistakes and simple tricks, no more:** a program that hides itself can outlast its turn and answer in place of that copy, on every system. The table then shows what it made up. Only when it forgets that every goal pays does a remark say so.
@@ -145,8 +145,8 @@ To judge runs somebody sent you: `tools/bones bench score their_folder`. It read
 
 ## World models: does yours know the game?
 You have trained a model that sees a first stretch of a game and the actions, and predicts the pictures that follow. `bench models` compares its predictions with what the game really did. Your model
-runs on your side; here only files are read. **It is a check for your own model, against its last version, and not a ranking of models**: whoever has the data has the answers too. No real learned model has been
-measured with it yet: what the tests have shown so far is that they find faults that were built in on purpose, and that tricks which know nothing get nothing.
+runs on your side; here only files are read. **It is a check for your own model, against its last version, and not a ranking of models**: whoever has the data has the answers too. 
+**No learned model has been measured.** What the tests have shown so far is that they find faults that were built in on purpose, and that tricks which know nothing get nothing.
 
 **1. Record.** Train on the split `train` alone; the questions come from `test`, whose worlds the model has never seen. `--branches 4` goes on from each moment in four ways, which the test of actions needs.
 The second set is for the test of new worlds: the same options, another seed.

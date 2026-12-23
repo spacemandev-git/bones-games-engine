@@ -112,7 +112,15 @@ build/hero.png
 ```
 The picture shows every clip, picture by picture, with its events and the point the figure stands on. The clips are the tags of the file; the words in the user data of a cel are events.
 It reads `.png`, `.gif`, `.webp`, `.jpg`, `.aseprite`, packed sheets as `.json` or `.atlas`, and maps from Tiled as `.tmx` or `.tmj`.
-A plain sheet needs its size, `--with "32x32"`, or a name such as `hero_32x32.png`; else it is guessed from its empty rows, and you are told. With gaps: `--with "16x16 gap=1 margin=1"`. The tool reads only files inside the checkout, so copy yours into `games/NAME/assets` first.
+A plain sheet needs its size, `--with "32x32"`, or a name such as `hero_32x32.png`; else it is guessed from its empty rows, and you are told. Its background has to be transparent. With gaps: `--with "16x16 gap=1 margin=1"`. The tool reads only files inside the checkout, so copy yours into `games/NAME/assets` first.
+To name its moves, write a text beside it, `knight.clips`, and load that in the place of the picture:
+```
+picture knight_32x48.png
+grid 32x48
+pivot 0.5 1
+idle 0-1 2 fps
+run 2-7 12 fps step@1 step@4
+```
 A new `--kind tiles` game names no folder yet: write `assets: "games/NAME/assets"` into its `kit.KitDesc`, then `k.path("hero.aseprite")` finds the file.
 
 **2. Say what the tiles are**, in Tiled, with custom properties on a tile or a whole layer: `solid`, `plank` (carries from above only), `light` (how far a lamp reaches, in pixels). Objects are found by name or class.
@@ -136,6 +144,8 @@ perl -pi -e 's/show_sprites(?!_art)/my_post/g' games/my_post/*.blood
 tools/bones check
 ```
 
+`tools/bones sprite check my_post` looks at all pictures and maps of the game at once, and says what is wrong and what to do.
+
 **4. Leave the game running and save.** Pictures and maps change in the open window a moment after you save them. A file that is broken or half written keeps the last good one, and the log says what is wrong with it.
 
 ## Flat play in a 3D world
@@ -152,6 +162,7 @@ Three more kinds are played like 2D games, but their world is modelled in 3D, wi
 
 | You want | Take | More |
 | --- | --- | --- |
+| the game in several languages, with a choice in the settings | `k.texts(TABLE)`, `tools/bones words my_game --lang ar`; `tools/bones guide interface` | [ui](../../engine/ui/README.md#every-language) |
 | square, isometric or hexagonal maps; edges that join by themselves | `sprite.Tiles` | [sprite](../../engine/sprite/README.md) |
 | lamps, torches, sunlight that falls into caves | `sprite.Light`, `sprite.Field` | the same |
 | crates that stack, balls that bounce | `sprite.World` | the same |

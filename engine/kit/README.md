@@ -123,7 +123,7 @@ For [players who are programs](../../docs/PLAYERS.md) it also tells the camera, 
 - Four players at one screen, and a game for several is not one over the network: that is `--kind coop`, and the two are not joined.
 - The first player's keys can be changed in the settings, the arrows' only by the game (`bind_right`). Aiming by tilting the gamepad works in games for one.
 - With a finger there is one player. The interface shows the pictures of three cameras at most, models of any number. A mirror seen in another mirror or on a monitor is dull glass.
-- Browsers without WebGPU: `start_split` runs there too, over WebGL2, which is experimental ([what is left out](../rhi/README.md#browsers-without-webgpu)).
+- Without WebGPU a split screen runs over WebGL2, as `start_split` does: experimental, and without what that way leaves out ([the list](../rhi/README.md#browsers-without-webgpu)).
 - Pools are flat rippled water that mirrors sky, sun and lamps; waves that carry boats are `engine/water`. Land comes from the small `terrain` block; `engine/terrain` is not a block.
 - A `material` covers solids and the ground, not models or houses; weather in its words is painted in, so it does not change in play.
 - Rigged models of a scene stand at rest; clips inside model files are not played. Move things with `script`.

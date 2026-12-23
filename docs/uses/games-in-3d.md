@@ -50,7 +50,8 @@ scene file:
 Paste the two printed lines into the scene, with a place of your own: `entity bench at=-3,0,4`. `tools/bones scene undo my_game` takes the last edit back.
 The commands are few and exact: `make it night` is not one. `tools/bones scene guide` lists them; `tools/bones scene blocks` lists what a scene may contain, with all settings, such as the height of the sun.
 
-Models from other programs go in the same way: copy `hero.glb` or `chair.fbx` with its pictures into `games/my_game/assets` and write `model file=chair.fbx`. `tools/assets.sh info chair.fbx` says what is in it and what was left out.
+Models from other programs go in the same way: copy `hero.glb` with its pictures into `games/my_game/assets` and write `model file=hero.glb`.
+**FBX:** versions 6000 to 7700, with skeletons and moves. `tools/bones assets info FILE` says what was left out. Ship .glb: it is smaller and loads faster.
 
 **4. Change the rules.** They are in `games/my_game/my_game.blood`, 120 lines. `Game.step` runs 60 times a second and decides everything; `Game.hud` writes on the screen.
 `tools/bones check` says in seconds whether it still compiles, with file, line and reason.
@@ -102,6 +103,7 @@ Without `--kind` you get the bare starter: a landscape and a walking hero. To un
 
 | You want | Begin with | More |
 | --- | --- | --- |
+| the game in several languages, with a choice in the settings | `k.texts(TABLE)`, `tools/bones words my_game --lang ar`; `tools/bones guide interface` | [ui](../../engine/ui/README.md#every-language) |
 | land from a sentence | `tools/bones terrain look "alpine valley with a lake and snowy peaks"` | [terrain](../../engine/terrain/README.md) |
 | a village with houses to walk into | `tools/bones town look "timber river village with a chapel and a market"` | [town](../../engine/town/README.md) |
 | your own objects | `tools/bones guide models` | [model](../../engine/model/README.md) |
@@ -109,13 +111,22 @@ Without `--kind` you get the bare starter: a landscape and a walking hero. To un
 | forests and meadows | [a forest with a clearing](../RECIPES.md#a-forest-with-a-clearing) | [foliage](../../engine/foliage/README.md) |
 | cars, boats, planes, helicopters | [a car that drives](../RECIPES.md#a-car-that-drives) | [vehicle](../../engine/vehicle/README.md) |
 | things that fall, break, hang | [crates that fall over](../RECIPES.md#crates-that-fall-over-when-i-throw-something) | [phys](../../engine/phys/README.md), [cloth](../../engine/cloth/README.md) |
-| characters with faces and clothes | `npc who=witch` in the scene, `kit.Hero.cast` in code, `tools/bones guide characters` | [cast](../../engine/cast/README.md), [anim](../../engine/anim/README.md) |
+| characters with faces and clothes | `npc who=witch` in the scene, `kit.Hero.cast` in code; your own: `tools/bones character new hero --look facet` | [Characters](../CHARACTERS.md), [cast](../../engine/cast/README.md), [anim](../../engine/anim/README.md) |
 | the sea, rivers, a tide | [a boat on the sea](../RECIPES.md#a-boat-on-the-sea) | [water](../../engine/water/README.md) |
 | cutscenes, trailers | `tools/bones guide films` | [seq](../../engine/seq/README.md) |
 
 Larger games that put it all together, each with a README of its own: [rally](../../games/rally/README.md) (a hill rally), [flight](../../games/flight/README.md) (missions by plane and helicopter),
 [voyage](../../games/voyage/README.md) (a sailing game with a storm), [village](../../games/village/README.md) (a story in two languages), [low_tide](../../games/low_tide/README.md) (a small one with a rising sea).
 Play one with `tools/play.sh rally`.
+
+## Two to four at one screen, with gamepads
+
+```sh
+tools/bones new my_party --kind split
+tools/bones screenshot my_party --play "pad2 A 0.2s, wait 1s" --out build/party.png
+tools/bones playtest my_party --pad
+```
+The picture has two halves: `pad2 A` joined. Whoever chooses Play is the first player, on what they chose it with, so one may take the keyboard and the other the only gamepad; A or Start joins, and Enter shares the keyboard. For two and no more write `players: 2` in `kit.KitDesc`. Lines, seats, monitors, mirrors and maps: [kit](../../engine/kit/README.md); signs, shakes and devices: [Controllers](../CONTROLLERS.md). No real gamepad has been tried yet.
 
 ## Limits
 

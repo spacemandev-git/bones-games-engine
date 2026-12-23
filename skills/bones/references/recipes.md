@@ -55,7 +55,7 @@ Prints the recipe and draws a relief map. Edit the printed text, then `RECIPE=fi
 
 ## Surfaces
 
-The 66 ready names are listed in `engine/mat/README.md`; `describe` reads the same words. That file also has the inputs, outputs and helpers of a surface shader.
+The 66 ready names are listed in `engine/mat/README.md`; `describe` reads the same words. That file also has the inputs, outputs and helpers of a surface shader. Never make shaders from text that came from a player, a graft or a room.
 
 ## Towns
 
@@ -95,3 +95,55 @@ One picture with a moment of each shot. `engine/seq/README.md` lists the film wo
 BONES_HEADLESS=1 SCENE=sheet SHEET=walk BONES_FRAMES=30 BONES_SHOT=build/walk.png build/anim_demo
 ```
 Judge a walk by the sheet, not by one frame: feet planted, weight over the standing leg, no knee bending backwards.
+
+## Two at one screen, with gamepads
+
+```sh
+tools/bones new my_party --kind split
+tools/bones screenshot my_party --play "pad2 A 0.2s, wait 1s" --out build/party.png
+tools/bones playtest my_party --pad
+```
+Open the picture: two halves. The tool has pressed Play already and is the first player, with the keys and the first gamepad; `pad2 A` is a friend who joins with another one. The playtest says `PASS`, `played on a gamepad`, `gamepad 7/7 work`; the crown is won only with `CALM=1`, which it tries by itself.
+- **Two and no more**: `players: 2` in `kit.KitDesc`, in `my_party.blood`. The game may keep its lists for four; seats that nobody holds stay empty.
+- **Who has which hands**: whoever chooses Play is the first player, and keeps what they chose it with. So one gamepad is enough for two: one starts with the keyboard, the other presses A. A or Start on a further gamepad joins too. Enter shares the keyboard: W A S D for one, the arrows for the other. Holding Back, or Backspace, for 0.8 s leaves. A pad that goes away pauses the game for all.
+- **In code**: `for p in g.k.players() { g.k.turn_to(p) … }`; from there on `move_world`, `actions`, `follow` and `rumble` are those of player `p`. What each sees lies between `g.k.hud(p)` and `g.k.hud_end()`.
+  The rules, without window or graphics, are in `rules.blood`, the world in `assets/hill.scene`.
+- **Words for a button** come from `k.keys("jump")`, never "A": pads have other signs. `k.shake("hit", 1.0)` shakes the hand of the player turned to.
+- **Script**: `pad A`, `stick left 0,1 2s` are the first gamepad, `pad2`, `stick2` the second.
+- The smallest whole game is "Two to four players at one screen" in `docs/RECIPES.md`; views, monitors, mirrors and maps are in `engine/kit/README.md`; pads in `docs/CONTROLLERS.md`. No real pad has been tried yet: ask your user to.
+
+## A 2D game from your user's own files
+
+Read: `.png .webp .jpg .gif .bmp .qoi`, `.aseprite`, packed sheets as `.json` or `.atlas`, Tiled maps as `.tmx` or `.tmj`. Not oblique maps. One picture is at most 2046 x 2046.
+
+**1. Copy the game that is made of files**, and look that it plays:
+```sh
+cp -r games/show_sprites games/my_post
+mv games/my_post/show_sprites.blood games/my_post/my_post.blood
+perl -pi -e 's/show_sprites(?!_art)/my_post/g' games/my_post/*.blood
+tools/bones check
+tools/bones screenshot my_post --play "press Enter, wait 0.5s, hold D 0.8s" --out build/post.png
+```
+**2. Look at the user's file before writing code.** A plain sheet says the size of its pictures in its name, such as `knight_32x48.png`, and needs a transparent background: a filled one shows as a box round the figure.
+```sh
+cp FOLDER/knight_32x48.png games/my_post/assets/      # wherever the user keeps it
+tools/bones sprite show games/my_post/assets/knight_32x48.png --out build/knight.png
+```
+**3. Name its moves.** In `.aseprite` files the tags are the moves. For a plain sheet write `games/my_post/assets/knight.clips`; this game asks for `idle`, `run`, `jump`, `fall` and `strike`, and listens for the events `step` and `hit`. Pictures count from 0, events from 0 within their move:
+```
+picture knight_32x48.png
+grid 32x48
+pivot 0.5 1
+idle 0-1 2 fps
+run 2-7 12 fps step@1 step@4
+jump 3 1 fps
+fall 5 1 fps
+strike 0-3 12 fps once next=idle hit@2
+```
+**4. Take it**: in `my_post.blood` replace `hero.aseprite` in `Files.ask` by `knight.clips`. The body that meets walls is `sprite.Walker { … w: 12.0, h: 34.0 }`, in pixels; make it fit the new figure.
+```sh
+tools/bones sprite check my_post
+tools/bones playtest my_post
+```
+The level is `village.tmx`: `solid` and `plank` are custom properties of its tiles, `start`, `letter`, `goal`, `fox` and `toad` are classes of objects. More: `docs/uses/games-in-2d.md`, "Your own pictures and maps", and `engine/art/README.md`.
+Boxes in a file, called slices: `blow` is where the strike reaches, `lantern` where the light hangs. Without them the strike hits nobody and no light is carried.

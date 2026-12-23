@@ -27,10 +27,15 @@ You talk to a coding agent, and it does the work? Give it the [skill](../skills/
 | [Architecture](ARCHITECTURE.md) | what stands on what, and why |
 | `engine/NAME/README.md` | one for each package: what it does, an example, numbers, limits. The [list](../README.md#packages) |
 | `tools/bones docs gfx.Batch` | exact signatures; `tools/bones docs shadows` searches everything |
-| Characters | `tools/bones guide characters`, and the package [cast](../engine/cast/README.md): people and other figures, ready or your own |
+| [Characters](CHARACTERS.md) | people and creatures from lines of text, from the first figure to a hero; [every word](CHARACTER_WORDS.md) |
+| [Your own 2D files](uses/games-in-2d.md#your-own-pictures-and-maps) | sprites, sheets and Tiled maps as they are; [art](../engine/art/README.md) has all formats and limits |
 | [Controllers](CONTROLLERS.md) | gamepads: signs, feel, shakes, motion, unknown devices, what works natively and in browsers, and what was not tried yet |
 | [Grafts](GRAFTS.md) | mods for finished games: writing one, and opening your game to them. Nobody independent has checked their box yet: switch on only grafts from authors you trust |
 | [Organs](ORGANS.md) | modules that extend the engine: adding, writing and publishing one. They are code in your game: add only organs from authors you trust |
+| [Residents](RESIDENTS.md) | experimental: characters who live in a world for days, with a home, habits and a memory |
+| [Zones](../engine/realm/ZONES.md) | experimental: one world in several processes |
+| [Bench](BENCH.md) | who plays a task better, and what a model knows of a game |
+| [Players](PLAYERS.md) | up to five programs play your game and report what is wrong |
 | [World data](WORLD_DATA.md) | every file, field and unit of a recording, and [a reader](world_data.py) in one Python file |
 
 ## Run it elsewhere
@@ -39,6 +44,7 @@ You talk to a coding agent, and it does the work? Give it the [skill](../skills/
 | --- | --- |
 | [Linux](LINUX.md) | what a machine needs, and what has been tried |
 | [Windows](WINDOWS.md) | new: games for Windows, built on Linux; what players need, and what has been tried on one PC |
+| [Browsers without WebGPU](../engine/rhi/README.md#browsers-without-webgpu) | experimental, through WebGL2: what runs, what is left out |
 | [Threads in browsers](WEB_THREADS.md) | when a page gets four, and what its host must send |
 | [Ray tracing](RAY_TRACING.md) | shadows and reflections by the graphics card: experimental, native only |
 

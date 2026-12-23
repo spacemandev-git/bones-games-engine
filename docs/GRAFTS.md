@@ -165,6 +165,8 @@ more is let go of, at the same instruction on every machine.
 **What this does not promise.** The box is our own work, tested with thousands of damaged and hostile modules and with the public test suite of WebAssembly, but nobody independent has checked it yet. And a graft may still
 be ugly, unfair or rude in what it says and shows.
 
+**For whoever offers something to grafts:** never make shaders from text that came from a player, a graft or a room. Offer names, numbers and colours instead.
+
 **Not there yet**: grafts cannot talk to each other, come in several languages, or bring sounds as code. There is no catalogue to download from.
 
 ## Let your own game take grafts

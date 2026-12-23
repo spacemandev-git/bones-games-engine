@@ -102,15 +102,20 @@ In a scene: `material say="old mossy brick"` or `material file=wall.mat` beside 
 
 ## characters
 packages: cast
-about: people and other figures: put one in, change them, make them move
-In a scene file one line makes a person: `npc who=ranger color=#6a2f4a seed=5 does=stand say="Mind the well."` Eight are ready: ranger, explorer, knight, witch, robot, fox, giant, keeper. Without `who` the seed chooses.
+about: people and other figures: put one in, make your own, change them, make them move
+In a scene file one line makes a person: `npc who=ranger color=#6a2f4a seed=5 does=stand say="Mind the well."` Ready: ranger, explorer, knight, witch, robot, fox, giant, keeper; `who=baker-7` is a townsperson from a number. Without `who` the seed chooses.
 ```
-bones scene blocks                                                      every field of npc
-bones screenshot my_game --play "hold W 0.6s"
-WHO=ranger MOVE=wave tools/shot.sh cast_view build/ranger.png 60        one figure under studio light; AT=face|hands|feet|back
+bones scene blocks                                    every field of npc
+bones character new hero --look facet                 a game with one figure to change: games/hero/hero.blood; looks: facet, painted, real
+bones character sheet hero                            the figure from all sides; --view portrait,nape,hands for parts, larger
+bones character check hero                            faults: what comes through clothes, budgets, flicker
+bones character film hero --move wave                 a move from start to end
+bones character list haircuts --look facet            what there is, with pictures: wardrobe, gear, poses, moods, moves
+bones character words face                            looks a word up
 ```
-The player: `kit.Hero.cast(mut k, mut world, "knight", cast.Options { height: 1.75, without: ["sword"] }, at, yaw)`. In code of your own: `cast.make`, then `cast.Actor`. All moves of `anim` work on all of them.
-Your own figure: take the text that `cast.recipe("ranger")` gives, one part a line, change it, and build it with `cast.from_text`. Look at face, hands and back separately.
+Change a line of the recipe and draw again: nothing is built. A slip is answered with its line and the nearest word.
+The player: `kit.Hero.cast(mut k, mut world, "knight", cast.Options { height: 1.75, without: ["sword"] }, at, yaw)`. Your own text goes through `cast.from_text`. In code without kit: `cast.make`, then `cast.Actor`. All moves of `anim` work on all of them.
+From the first figure to a hero, step by step: `docs/CHARACTERS.md`; every word with its range: `docs/CHARACTER_WORDS.md`.
 
 ## effects
 packages: vfx
@@ -166,6 +171,24 @@ packages: ui
 about: widgets that fit every screen
 `k.ui` draws widgets by name, sized in units that fit every screen. `bones state` shows a note `interface` with clipped, overlapping, off-screen, too small or
 low-contrast widgets of the present frame; `bones preflight GAME --only interface` looks at every screen at five sizes.
+**Several languages**, in a kit game: put a table into a file `words.blood` of the game:
+```blood
+const MY_WORDS: str = """
+[en]
+find = Find {n} coin | Find {n} coins
+[ar]
+find = عملة {n}
+ui.name = العربية
+"""
+```
+`k.texts(MY_WORDS)` goes before `k.ready()`, `k.speak()` before `k.show()`; games of `bones new` draw with `g.organs.show(mut g.k)`: write `g.k.speak()` above that line. `u.strings.plural("find", 3)` gives the text, `"@key"` stands for one as label or title.
+With more than one language the settings have a choice, which is remembered; the game starts in the player's own.
+```
+bones words my_game                                   how many texts each language has
+bones words my_game --lang ar                         those it lacks, the menus' too: they come in English only
+bones screenshot my_game --env LANG_CODE=ar           a picture in that language
+```
+Fonts arrive after the first frame: `bones look` at tick 0 shows boxes, `bones time step 30` first. Translations you made yourself are drafts until somebody who knows the language has read them.
 
 ## playing
 packages: agent
@@ -177,7 +200,7 @@ Tell it what matters with `agent.goal`, `agent.marker`, `agent.probe`; `docs/AGE
 packages: graft, nerve
 about: mods for a finished game: write one, or let a game take them
 A graft is a mod: a player adds it to a finished game, and it runs in a closed box with only what the game offers.
-Nobody independent has checked that box yet: switch on only grafts from authors you trust. `docs/uses/worlds-that-others-change.md` is the walk from nothing, `docs/GRAFTS.md` has both sides step by step.
+Grafts run in a closed box that nobody independent has checked yet. Switch on only grafts from authors you trust. `docs/uses/worlds-that-others-change.md` is the walk from nothing, `docs/GRAFTS.md` has both sides step by step.
 ```
 bones graft new my_first start_top              grafts/my_first, which already does something
 bones graft build my_first                      build/grafts/my_first.graft

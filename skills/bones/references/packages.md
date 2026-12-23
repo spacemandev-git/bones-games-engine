@@ -59,7 +59,7 @@ fn stool(mut b: gfx.Batch) -> u32 needs { rhi.Host, std.tasks.Tasks } fails { mo
 ```
 
 ### mat: surfaces from words, 66 ready ones, screen effects
-Names, and how to write a surface shader: `engine/mat/README.md`.
+Names, and how to write a surface shader: `engine/mat/README.md`. Never make shaders from text that came from a player, a graft or a room.
 ```blood
 fn wall_material(mut paint: mat.Painter) -> u32 needs { rhi.Host } fails { mat.Bad } {
     let baker = mat.Baker.new()
