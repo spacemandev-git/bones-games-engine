@@ -16,7 +16,7 @@ export const KINDS = {
   effects: { end: '.vfx', one: 'effect', also: ['vfx', 'particle', 'particles'] },
   sounds: { end: '.sfx', one: 'sound', also: ['noise', 'audio', 'sfx', 'ambience', 'jingle'] }
 }
-const kindOf = w => Object.keys(KINDS).find(k => k === w || KINDS[k].one === w || KINDS[k].also.includes(w))
+const kindOf = w => Object.keys(KINDS).find(k => [k, KINDS[k].one, ...KINDS[k].also].some(x => x === w || x + 's' === w))
 const file = (kind, name) => join(HOME, kind, name + KINDS[kind].end), thumb = (kind, name) => join(HOME, 'thumbs', kind, name + '.png')
 const title = n => { const t = n.replaceAll('_', ' '); return t[0].toUpperCase() + t.slice(1) }
 
@@ -33,6 +33,8 @@ const SMALL = new Set('a an the of for to in on at by with and or some something
 const ALIKE = ['sit seat chair', 'sleep bed rest', 'light lamp glow lit bright illuminate', 'big large huge massive giant', 'small tiny little mini', 'scary spooky haunted horror creepy ghost', 'car vehicle automobile drive', 'boat ship vessel sail', 'plane aircraft airplane fly', 'gun weapon shoot firearm', 'cold ice snow winter frost freeze', 'hot fire flame burn lava', 'explosion blast boom bomb explode', 'money coin gold treasure loot rich', 'stone rock boulder', 'wood wooden timber log plank', 'metal iron steel', 'water sea ocean wet river', 'plant tree flower nature', 'food eat snack hungry meal', 'drink bottle potion soda', 'music instrument melody', 'house home building cottage', 'space scifi futuristic rocket planet', 'medieval castle knight fantasy', 'enemy monster creature beast', 'person people character human man woman', 'animal pet creature', 'win victory success celebrate triumph', 'lose fail defeat death', 'door gate open', 'floor ground path', 'wall facade side', 'cloth fabric textile', 'magic spell enchanted wizard', 'step footstep walk run', 'click button tap press', 'rain storm weather', 'wind breeze gust', 'break smash shatter destroy', 'store storage container box hold', 'road street city traffic', 'farm field barn', 'tool repair build craft', 'beep alarm alert signal', 'heal health cure', 'old ancient vintage antique', 'desert sand dry', 'machine engine motor robot', 'bird fly wing', 'electric lightning thunder shock power', 'hit punch strike impact', 'hurt pain damage wound', 'party birthday celebrate', 'write read book paper'].map(l => l.split(' '))
 const stem = w => { let s = w.replace(/ies$/, 'y'); for (const e of ['ing', 'ed', 'es', 's', 'e', 'y']) if (s.length > e.length + (e === 'e' ? 3 : 2) && s.endsWith(e) && !(e === 's' && s.endsWith('ss'))) { s = s.slice(0, -e.length); break } return s.length > 3 && s.at(-1) === s.at(-2) ? s.slice(0, -1) : s }
 const NEAR = new Map(); for (const g of ALIKE) for (const w of g) { const k = stem(w); NEAR.set(k, new Set([...(NEAR.get(k) ?? []), ...g.map(stem)])) }
+/// Whether two words are one slip of the finger apart: a letter wrong, missing, or too many.
+function slip(a, b) { if (a.length < 4 || Math.abs(a.length - b.length) > 1) return false; let i = 0, j = 0; while (i < a.length && a[i] === b[i]) i++; while (j < Math.min(a.length, b.length) - i && a.at(-1 - j) === b.at(-1 - j)) j++; return Math.max(a.length, b.length) - i - j <= 1 }
 const split = t => t.toLowerCase().replace(/\b(sci|science)[ -]?(fi|fiction)\b/g, 'scifi').split(/[^a-z0-9]+/).filter(Boolean)
 /// Entries that fit the words, best first: [{ entry, score }]. Naming a kind ("rain sound") keeps to that kind.
 export function find(entries, text) {
@@ -42,7 +44,8 @@ export function find(entries, text) {
   const begins = (a, b) => a.length > 3 && b.length > a.length + 1 && b.startsWith(a), fits = (list, k) => list.includes(k) ? 1 : list.some(w => begins(w, k) || begins(k, w)) ? 0.6 : 0
   const worth = (o, k) => Math.max(8 * fits(o.name, k), 6 * fits(o.words, k), 3 * fits(o.about, k)), score = new Map(all.map(([e]) => [e, 0]))
   for (const k of new Set(rest.map(stem))) {
-    const near = [...(NEAR.get(k) ?? [])].filter(x => x !== k), got = all.map(([e, o]) => [e, Math.max(worth(o, k), ...near.map(x => 0.5 * worth(o, x)))]).filter(([, s]) => s > 0)
+    const near = [...(NEAR.get(k) ?? [])].filter(x => x !== k); let got = all.map(([e, o]) => [e, Math.max(worth(o, k), ...near.map(x => 0.5 * worth(o, x)))]).filter(([, s]) => s > 0)
+    if (!got.length) got = all.filter(([, o]) => [...o.name, ...o.words].some(x => slip(k, x))).map(([e]) => [e, 3])
     // A word that fits few entries says more than one that fits many.
     for (const [e, s] of got) score.set(e, score.get(e) + s * Math.log(1 + entries.length / got.length))
   }
@@ -56,7 +59,7 @@ const line = e => `${KINDS[e.kind].one} ${e.name}: ${e.about} (${facts(e)})`
 function named(text) {
   const all = index(), w = text.trim().split(/[\s/]+/), kind = w.length > 1 ? kindOf(w[0].toLowerCase()) : undefined, name = w.at(-1).replace(/\.(txt|mat|vfx|sfx)$/, ''), l = all.filter(e => e.name === name && (!kind || e.kind === kind))
   if (!l.length) { const near = find(all, name).slice(0, 5).map(h => h.entry.name); throw new Refusal(`the library has no "${text}"`, near.length ? `did you mean ${near.join(', ')}? Or search: bones assets search WORDS` : 'search with: bones assets search WORDS') }
-  if (l.length > 1) throw new Refusal(`"${name}" is ${l.map(e => `a ${KINDS[e.kind].one}`).join(' and ')}`, `say which: "${KINDS[l[0].kind].one} ${name}"`); return l[0]
+  if (l.length > 1) throw new Refusal(`"${name}" is ${l.map(e => `${e.kind === 'effects' ? 'an' : 'a'} ${KINDS[e.kind].one}`).join(' and ')}`, `say which: "${KINDS[l[0].kind].one} ${name}"`); return l[0]
 }
 /// How a game uses a copied entry, in a scene file and in code.
 const advice = e => { const f = e.name + KINDS[e.kind].end; return {
