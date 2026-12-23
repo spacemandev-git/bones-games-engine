@@ -66,9 +66,10 @@ fn soft(r: anim.Rig, scale: f32, name: str, end: f32, d: anim.SpringDesc) -> ani
 }
 /// Pulls a slot of the memory towards `goal` like a weight on a spring: `w` radians per second, `z` 1 without swinging.
 fn Being.swung(mut b: Being, slot: u64, goal: math.Vec3, w: f32, z: f32, dt: f32) -> math.Vec3 {
-    let v = b.memo_v[slot].add(goal.sub(b.memo[slot]).scale(w * w * dt)).scale(1.0 / (1.0 + 2.0 * z * w * dt))
+    let step = std.f32.min(dt, 1.5 / w)
+    let v = b.memo_v[slot].add(goal.sub(b.memo[slot]).scale(w * w * step)).scale(1.0 / (1.0 + 2.0 * z * w * step))
     b.memo_v[slot] = v
-    b.memo[slot] = b.memo[slot].add(v.scale(dt))
+    b.memo[slot] = b.memo[slot].add(v.scale(step))
     b.memo[slot]
 }
 /// Brings one joint up to date with its pose, or turns it that way first; those that hang on it follow when somebody asks for them.
@@ -172,8 +173,11 @@ fn Being.knuckle(mut b: Being, dt: f32, ground: |f32, f32| -> f32 from {}) {
     trunk.q = trunk.q.mul(anim.ry(hips)).mul(anim.rx(give.z * 0.5)).mul(anim.rz(-lean.y * 3.6 - give.x * 0.6 - slow * 1.2))
     b.pose[B_PELVIS.to_u64()] = trunk
     let bend = -k[B_BEND] * 0.5 - give.z * 0.3
-    b.pose[B_BELLY.to_u64()].q = anim.ry((ahead - hips) * 0.4 + k[B_TWISTED] * 0.4).mul(anim.rx(bend + breath * 0.5)).mul(anim.rz(slow * 0.8))
-    b.pose[B_CHEST.to_u64()].q = anim.ry((ahead - hips) * 0.6 + k[B_TWISTED] * 0.6).mul(anim.rx(bend + breath * 0.9 + tremble * 0.5)).mul(anim.rz(-lean.y * 4.4 - give.x * 0.4 + tremble * 0.3))
+    // The chest turns to what the fists are meant for, or one arm would have to go across it.
+    let to = b.meant()
+    let twist = k[B_TWISTED] + std.f32.atan2(-to.x, -to.z) * 57.3 * 0.8 * b.aimed()
+    b.pose[B_BELLY.to_u64()].q = anim.ry((ahead - hips) * 0.4 + twist * 0.4).mul(anim.rx(bend + breath * 0.5)).mul(anim.rz(slow * 0.8))
+    b.pose[B_CHEST.to_u64()].q = anim.ry((ahead - hips) * 0.6 + twist * 0.6).mul(anim.rx(bend + breath * 0.9 + tremble * 0.5)).mul(anim.rz(-lean.y * 4.4 - give.x * 0.4 + tremble * 0.3))
     b.pose[B_RIBS.to_u64()].s = 1.0 + 0.022 * breath + 0.05 * k[B_SWELL]
     anim.to_world(r, b.pose, mut b.world)
     // Where a fist stands lower than an arm can go, the whole trunk comes down to it: at once, and slowly up again.
@@ -296,6 +300,15 @@ fn Being.dangle_chain(mut b: Being, dt: f32, ground: |f32, f32| -> f32 from {}) 
 fn Being.calm(b: Being) -> f32 { ((1.0 - b.walk.duty) * b.walk.period / 0.34).clamp(0.35, 1.0) }
 fn arm_at(i: u64, k: u32) -> u64 { arm_joint(i, k).to_u64() }
 fn leg_at(i: u64, k: u32) -> u64 { leg_joint(i, k).to_u64() }
+/// The point a slam is meant for, on the ground before the brute: no nearer than it lands by itself, no farther than its arms go.
+fn Being.meant(b: Being) -> math.Vec3 {
+    let s = b.creature.height / 2.05
+    let to = b.at().inverse().point(b.target)
+    to = v3(to.x, 0.0, std.f32.min(to.z, -0.85 * s))
+    to.scale(std.f32.min(1.0, 1.75 * s / to.length()))
+}
+/// How far the slam has gone over to that point: most of the way early, so that little is left for the last tick.
+fn Being.aimed(b: Being) -> f32 { b.knob[B_AIM] * (2.0 - b.knob[B_AIM]) }
 fn Being.knuckle_arm(mut b: Being, i: u64, spot: math.Vec3, turned: f32, _dt: f32) {
     let r = b.creature.rig
     let k = b.knob
@@ -313,11 +326,14 @@ fn Being.knuckle_arm(mut b: Being, i: u64, spot: math.Vec3, turned: f32, _dt: f3
     let h = b.creature.height
     let goal = planted.lerp(flip(o, WRIST).scale(s).add(v3(o * k[f + 1], k[f + 2], k[f + 3]).scale(h)), free)
     if k[B_AIM] > 0.0 {
-        // Both fists on the point that is meant, side by side, as far as the arms go.
-        let to = b.at().inverse().point(b.target)
-        to = v3(to.x, 0.0, std.f32.min(to.z, -0.55 * s))
-        to = to.scale(std.f32.min(1.0, 1.75 * s / to.length()))
-        goal = goal.lerp(to.add(v3(o * 0.17 * s, b.target.y - b.walk.at.y + 0.27 * s, 0.06 * s)), k[B_AIM])
+        // Both fists on the point that is meant, side by side, and wider the closer it is, clear of the shoulders. The way there from
+        // where the slam lands by itself is added bit by bit, so that the fists arrive with the trunk: there before it, they would
+        // stand still while it folds, and the arms whip.
+        let to = b.meant()
+        let wide = anim.lerp(0.17, 0.42, anim.smooth(1.5, 0.85, to.length() / s))
+        let there = to.add(v3(o * wide * s, b.target.y - b.walk.at.y + 0.27 * s, 0.06 * s))
+        let alone = flip(o, WRIST).scale(s).add(v3(-0.12 * o, 0.0, -0.17).scale(h))
+        goal = goal.add(there.sub(alone).scale(b.aimed()))
     }
     // A limp hand lies flat on its back or its palm, and none goes through the ground.
     if free > 0.0 { goal.y = std.f32.max(goal.y - 0.17 * s * k[B_LIMP] * free, b.walk.base + anim.lerp(0.25, 0.13, k[B_LIMP]) * s - (1.0 - free) * s) }

@@ -19,7 +19,7 @@ let next = lines.next_cluster(t, text, at)              // the byte behind the l
 
 ## How right it is
 
-Unicode 18.0, by its own test files, which are not in this repository (`BONES_UCD=FOLDER tools/blood test engine/lines` reads them again):
+Unicode 18.0, by its own test files, which are not in this repository (`BONES_UCD=FOLDER tools/blood test engine/lines` reads them again; without it these tests pass unread, and 47 lines about brackets, worked out by hand from the rules, are what is left):
 
 | rule | file | wrong |
 |---|---|---|

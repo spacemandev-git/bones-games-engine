@@ -21,6 +21,8 @@ tools/build-web.sh market                                                       
 | talk; ready words and signs | Enter; Q, 1 to 4 | Y, cross | the button with a figure |
 | pause, settings | Escape | Start | the wheel at the top |
 
+In browsers the settings have no page for gamepads: pads the browser knows play as they come, and the feel or an unknown device is set up in the native game only. `u.pads_page()` would add it ([why not](../../docs/CONTROLLERS.md)).
+
 ## Four packages
 
 | | |

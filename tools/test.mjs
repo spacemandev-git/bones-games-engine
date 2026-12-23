@@ -56,6 +56,8 @@ const suites = {
   zones: { run: ['sh', '-c', 'tools/test/zones.sh walk 48 25 && tools/test/zones.sh kill 48 45'], of: ['zones_demo', 'zones_walkers', 'realm', 'ws', 'net', 'tools/test/zones.sh'], guess: 95, alone: true },
   workgroup: { run: ['node', 'tools/test/workgroup.mjs'], of: ['*'], guess: 1 },
   'web-host': { run: ['node', 'tools/test-web-host.mjs'], of: ['engine/rhi', 'tools/browser.mjs', 'tools/test-web-host.mjs'], guess: 13, card: true },
+  // Every starter in a browser without WebGPU: a merge without a clash can still give one a thing that WebGL2 does not have.
+  webgl: { run: ['node', 'tools/test/webgl-starters.mjs'], of: ['engine/rhi', 'engine/wgsl', 'engine/gfx', 'engine/sky', 'engine/kit', 'games/start_', 'tools/browser.mjs', 'tools/test/webgl-starters.mjs'], guess: 400, extra: true, card: true },
   // It makes games and takes them away again, so it works in a copy, out of sight of the other compilers.
   docs: { run: guides(''), of: ['*', 'docs/', 'skills/'], guess: 70, card: true, bare: guides('--no-draw') },
   tools: { run: node('tools', 'tools/agent/test/start.test.mjs'), of: ['*'], guess: 15 },

@@ -1,12 +1,14 @@
 #!/bin/bash
-# tools/film.sh [draft|4k] SHOT…: films games/trailer/shots/SHOT.shot into build/trailer/shots/SHOT.mkv, and a strip of its frames beside it.
+# tools/film.sh [draft|1440p|4k] SHOT…: films games/trailer/shots/SHOT.shot into build/trailer/shots/SHOT.mkv, and a strip of its frames beside it.
 # A draft is 960x540 without subframes, into build/trailer/drafts. BUILT=1 skips the build.
+# 1440p is 2560x1440, made like the finished 1920x1080, into build/trailer/1440p.
 # 4k is 3840x2160 with 16 subframes and a shorter shutter, drawn larger still, with finer shadows and textures, into build/trailer/4k: for a GPU with 24 GB or more.
 # FILM_STILL=2 films only the picture at 2 s, and leaves it as a PNG in build/trailer/look: FILM_STILL=2 tools/film.sh 4k SHOT.
 # One film is made at a time on a machine: others wait their turn at build/film.lock (FILM_LOCK=build/other.lock: a second at the same time).
 # Two lines of a shot file are for this script: `game NAME`, and any number of `env NAME=VALUE`.
 cd "$(dirname "$0")/.." || exit 1
 kind=shots; size=1920x1080; export FILM_SUB; if [ "$1" = draft ]; then kind=drafts; size=960x540; FILM_SUB=1; shift
+elif [ "$1" = 1440p ]; then kind=1440p; size=2560x1440; unset FILM_SUB; shift
 elif [ "$1" = 4k ]; then kind=4k; size=3840x2160; FILM_SUB=${FILM_SUB:-16}; export FILM_SHUTTER=${FILM_SHUTTER:-0.3} FILM_SCALE=${FILM_SCALE:-1.5} FILM_SHADOW=${FILM_SHADOW:-8192} BONES_ANISO=16; shift; else unset FILM_SUB; fi
 enc_as="-c:v libx264 -preset veryfast -crf 7"; [ $kind = 4k ] && ffmpeg -v error -f lavfi -i color=s=256x256:d=0.1 -c:v hevc_nvenc -f null - 2>/dev/null && enc_as="-c:v hevc_nvenc -preset p5 -profile:v main10 -rc constqp -qp 9"
 lock=${FILM_LOCK:-build/film.lock}; root=$PWD; out="$root/build/trailer/$kind"; [ -z "${FILM_STILL:-}" ] || out="$root/build/trailer/look/raw" # never where the finished takes lie
