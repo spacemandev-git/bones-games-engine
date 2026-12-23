@@ -2,7 +2,6 @@ namespace gltf.fbx
 
 /// The model on its way, with what the file calls everything.
 struct Building {
-    s: Scene
     r: gltf.Reader
     m: geo.Model = geo.Model {}
     o: gltf.Options
@@ -30,32 +29,31 @@ struct Building {
 
 /// Reads an FBX. See `gltf.read_any`; any bytes are safe.
 pub fn read(b: [u8], o: gltf.Options) -> gltf.Import fails { gltf.Error } {
-    let r = gltf.Reader { root: std.json.Value.Null, budget: o.max_bytes }
-    let s = Scene.open(b, mut r, o.unit)?
-    let u = Building { s, r, o: o.clone(), work: Work { left: 50_000_000 + b.len() * 4000 } }
-    u.nodes()?
-    u.poses()?
-    u.paints()?
-    u.meshes()?
-    u.moving = u.s.t.path(["Takes"]) != 0
-    for q in u.s.objs { if q.kind is .Stack { u.moving = true } }
-    u.skeletons()?
+    let first = gltf.Reader { root: std.json.Value.Null, budget: o.max_bytes }
+    let s = Scene.open(b, mut first, o.unit)?
+    let u = Building { r: gltf.Reader { root: std.json.Value.Null, budget: first.budget, warnings: first.warnings.clone() }, o: o.clone(), work: Work { left: 50_000_000 + b.len() * 4000 } }
+    u.nodes(s)?
+    u.poses(s)?
+    u.paints(s)?
+    u.meshes(s)?
+    u.moving = s.t.path(["Takes"]) != 0
+    for q in s.objs { if q.kind is .Stack { u.moving = true } }
+    u.skeletons(s)?
     u.m.nodes.append_move(std.mem.take(mut u.extra))
-    u.clips()?
+    u.clips(s)?
     if u.m.materials.len() == 0 { u.m.materials.push(geo.Material {}) }
     for g in u.m.meshes {
         let why = g.problem()
         if !why.is_empty() { fail bad("mesh \"${g.name}\": $why") }
     }
-    u.weigh()
-    let (lights, cameras) = u.lights()
+    u.weigh(s)
+    let (lights, cameras) = u.lights(s)
     let Building { m, r, .. } = move u
     gltf.Import { model: move m, warnings: r.warnings.clone(), lights, cameras }
 }
 
 /// The tree of nodes, parents first. A ring of parents is cut where it is first met.
-fn Building.nodes(mut u: Building) fails { gltf.Error } {
-    let s = u.s
+fn Building.nodes(mut u: Building, s: Scene) fails { gltf.Error } {
     let n = s.objs.len()
     u.r.charge(n * 12)?
     u.node = Vec.filled(n, NOBODY)
@@ -105,28 +103,26 @@ fn Building.nodes(mut u: Building) fails { gltf.Error } {
     u.pose = Vec.filled(u.m.nodes.len(), Option<M>.None)
 }
 /// Where the nodes stood when skins were bound.
-fn Building.poses(mut u: Building) fails { gltf.Error } {
-    let s = u.s
+fn Building.poses(mut u: Building, s: Scene) fails { gltf.Error } {
     for q in s.objs {
         if !(q.kind is .Pose) || s.t.word(s.t.child(q.rec, "Type")) == "RestPose" { continue }
-        let c = s.t.recs[q.rec.to_u64()].child
+        let c = s.t.inner(q.rec)
         while c != 0 {
             if s.t.is(c, "PoseNode") {
                 let o = find(s.ids, id_of(s.t, s.t.first(s.t.child(c, "Node"))))
                 if o != NOBODY && u.node[o.to_u64()] != NOBODY {
-                    let left = u.r.budget
+                    let left = u.r.budget.clone()
                     let m = M.of(s.t.f64s(s.t.child(c, "Matrix"), mut u.r)?)
                     let i = u.node[o.to_u64()].to_u64()
                     u.pose[i] = m
                     u.r.budget = left
                 }
             }
-            c = s.t.recs[c.to_u64()].next
+            c = s.t.after(c)
         }
     }
 }
-fn Building.meshes(mut u: Building) fails { gltf.Error } {
-    let s = u.s
+fn Building.meshes(mut u: Building, s: Scene) fails { gltf.Error } {
     // The last thing each geometry became, for nodes that show the same one.
     let shown: Map<u32, (M, Vec<u32>, u64, u64)> = Map.new()
     for at in 0..u.obj.len() {
@@ -138,7 +134,7 @@ fn Building.meshes(mut u: Building) fails { gltf.Error } {
             let mats = [u.paint.lookup(k) ?? 0 for k in s.owned(o, .Material)]
             let points = s.t.child(rec, "Vertices")
             let count = if points == 0 { 0u64 } else if s.t.first(points) is .Some(v) && v is .List { n, .. } { n / 3 } else { s.t.recs[points.to_u64()].count / 3 }
-            let skin = u.skin(g, at.to_u32(), count)?
+            let skin = u.skin(s, g, at.to_u32(), count)?
             let offset = s.offset(o)
             let into = s.axes.whole().mul(if skin is .Some(k) { k.bind.mul(offset) } else { offset })
             let (from, to) = (u.m.meshes.len(), u.m.meshes.len())
@@ -157,7 +153,7 @@ fn Building.meshes(mut u: Building) fails { gltf.Error } {
                 if name.is_empty() || s.old { name = s.name(o) }
                 u.spend(mats.len() * 4 + count * 4)?
                 let made = s.build(rec, name, k, mut u.m, mut u.r, mut u.work)?
-                u.shapes(g, at.to_u32(), made, into)?
+                u.shapes(s, g, at.to_u32(), made, into)?
                 to = u.m.meshes.len()
                 shown.insert(g, (into, mats.clone(), from, to))
             }
@@ -177,7 +173,7 @@ fn Building.meshes(mut u: Building) fails { gltf.Error } {
 }
 
 /// Says so when the size of a figure cannot be meant.
-fn Building.weigh(mut u: Building) {
+fn Building.weigh(mut u: Building, s: Scene) {
     if u.m.skeletons.len() == 0 || u.o.unit > 0.0 { return }
     let (lo, hi) = (std.f32.INFINITY, -std.f32.INFINITY)
     for g in u.m.meshes { if g.joints.len() > 0 {
@@ -186,12 +182,11 @@ fn Building.weigh(mut u: Building) {
         hi = std.f32.max(hi, b.max.y)
     } }
     let tall = hi - lo
-    if tall > 0.0 && (tall < 0.05 || tall > 60.0) { u.r.warn("the figure is $tall m tall by the unit the file names (${u.s.axes.unit} m); if that is wrong, set Options.unit, such as ${if tall < 0.05 { "1.0" } else { "0.01" }}") }
+    if tall > 0.0 && (tall < 0.05 || tall > 60.0) { u.r.warn("the figure is $tall m tall by the unit the file names (${s.axes.unit} m); if that is wrong, set Options.unit, such as ${if tall < 0.05 { "1.0" } else { "0.01" }}") }
 }
-fn Building.colour(u: Building, v: V) -> math.Vec3 { math.Vec3.new(std.f64.clamp(v.x, 0.0, 1.0e6).to_f32(), std.f64.clamp(v.y, 0.0, 1.0e6).to_f32(), std.f64.clamp(v.z, 0.0, 1.0e6).to_f32()) }
+fn Building.colour(u: Building, s: Scene, v: V) -> math.Vec3 { math.Vec3.new(std.f64.clamp(v.x, 0.0, 1.0e6).to_f32(), std.f64.clamp(v.y, 0.0, 1.0e6).to_f32(), std.f64.clamp(v.z, 0.0, 1.0e6).to_f32()) }
 /// Lights and cameras, as data: a light shines along -y of its node, a camera looks along +x.
-fn Building.lights(u: Building) -> (Vec<gltf.Light>, Vec<gltf.Camera>) {
-    let s = u.s
+fn Building.lights(u: Building, s: Scene) -> (Vec<gltf.Light>, Vec<gltf.Camera>) {
     let (lights, cameras): (Vec<gltf.Light>, Vec<gltf.Camera>) = ([], [])
     for i in 0..u.obj.len() {
         let sort = s.sort(u.obj[i])
@@ -206,7 +201,7 @@ fn Building.lights(u: Building) -> (Vec<gltf.Light>, Vec<gltf.Camera>) {
             let cone = std.f64.clamp(s.num(a, "OuterAngle", s.num(a, "Cone angle", 45.0)), 0.0, 179.0) * half
             lights.push(gltf.Light {
                 name: u.m.nodes[i].name.clone(), node: i.to_u32(), kind: if kind == 1.0 { .Sun } else if kind == 2.0 { .Spot } else if kind == 3.0 { .Area } else { .Point }, pos
-                dir: s.axes.dir(w.y.scale(-1.0).unit()).small(), color: u.colour(s.vec(a, "Color", ONE)), power: (s.num(a, "Intensity", 100.0) * 0.01).to_f32(), cone: cone.to_f32()
+                dir: s.axes.dir(w.y.scale(-1.0).unit()).small(), color: u.colour(s, s.vec(a, "Color", ONE)), power: (s.num(a, "Intensity", 100.0) * 0.01).to_f32(), cone: cone.to_f32()
             })
             continue
         }

@@ -1,0 +1,417 @@
+namespace gltf.fbx
+
+// Files made here, each for one thing the format can say, with answers worked out by hand.
+
+/// The axes of the programs people use, as numbers of the file: up, its sign, front, its sign, the side, its sign.
+const Y_UP: [i32; 6] = [1, 1, 2, 1, 0, 1]
+const Z_UP: [i32; 6] = [2, 1, 1, -1, 0, 1]
+fn begin(version: u32, text: bool, axes: [i32; 6], unit: f64) -> Pen {
+    let p = Pen.new(version, text)
+    p.open("FBXHeaderExtension")
+    p.counts("FBXVersion", version.to_i32())
+    p.close()
+    p.says("Creator", "tests")
+    p.open("GlobalSettings")
+    p.props()
+    for (i, name) in [(0u64, "UpAxis"), (1, "UpAxisSign"), (2, "FrontAxis"), (3, "FrontAxisSign"), (4, "CoordAxis"), (5, "CoordAxisSign")] { p.prop_int(name, axes[i]) }
+    p.prop_nums("UnitScaleFactor", "double", [unit])
+    p.close()
+    p.close()
+    p.open("Objects")
+    p.inside()
+    p
+}
+fn between(mut p: Pen) {
+    p.close()
+    p.open("Connections")
+    p.inside()
+}
+fn finish(mut p: Pen) -> Vec<u8> {
+    p.close()
+    p.done()
+}
+fn node(mut p: Pen, id: i64, name: str, sort: str, rows: [(str, [f64; 3])]) {
+    p.open("Model")
+    p.long(id)
+    p.called("Model", name)
+    p.word(sort)
+    p.props()
+    for q in rows {
+        if q.0 == "InheritType" || q.0 == "RotationOrder" || q.0 == "RotationActive" { p.prop_int(q.0, q.1[0].to_i32()) } else { p.prop_nums(q.0, q.0, q.1) }
+    }
+    p.close()
+    p.close()
+}
+fn mesh(mut p: Pen, id: i64, points: [f64], ring: [i32]) {
+    p.open("Geometry")
+    p.long(id)
+    p.called("Geometry", "g")
+    p.word("Mesh")
+    p.open("Vertices")
+    p.nums(points)
+    p.close()
+    p.open("PolygonVertexIndex")
+    p.ints(ring)
+    p.close()
+}
+fn layer(mut p: Pen, name: str, by: str, how: str) {
+    p.open(name)
+    p.int(0)
+    p.says("MappingInformationType", by)
+    p.says("ReferenceInformationType", how)
+}
+fn nums(mut p: Pen, name: str, v: [f64]) {
+    p.open(name)
+    p.nums(v)
+    p.close()
+}
+fn ints(mut p: Pen, name: str, v: [i32]) {
+    p.open(name)
+    p.ints(v)
+    p.close()
+}
+fn near(a: math.Vec3, x: f32, y: f32, z: f32) -> bool { a.distance(math.Vec3.new(x, y, z)) < 0.0001 }
+fn all_area(m: geo.Model) -> f32 {
+    let a: f32 = 0.0
+    for g in gltf.baked(m) { for t in 0..g.triangle_count() { a += tri_normal(g, t).length() * 0.5 } }
+    a
+}
+fn tri_normal(g: geo.Mesh, t: u64) -> math.Vec3 {
+    let p = g.at(g.idx[t * 3].to_u64())
+    g.at(g.idx[t * 3 + 1].to_u64()).sub(p).cross(g.at(g.idx[t * 3 + 2].to_u64()).sub(p))
+}
+/// A square of one by one unit in the plane x, y, looking along +z.
+const SQUARE: [f64; 12] = [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 1.0, 0.0]
+
+/// A figure 180 units tall whose nose points to where the program has its front, and whose left hand is where a left hand is.
+fn figure(text: bool, version: u32, axes: [i32; 6], unit: f64) -> Vec<u8> {
+    let k = 1.0 / unit
+    // In our own axes: feet at 0, crown at 1.8 m, nose at +z, the left hand at +x.
+    let want = [[0.0f64, 0.0, 0.0], [0.0, 180.0, 0.0], [0.0, 160.0, 20.0], [70.0, 140.0, 0.0]]
+    let points: Vec<f64> = []
+    for w in want {
+        let v = [0.0f64, 0.0, 0.0]
+        for (i, a, s) in [(0u64, 4u64, 5u64), (1, 0, 1), (2, 2, 3)] { v[axes[a].to_u64()] = w[i] * axes[s].to_f64() * k }
+        for x in v { points.push(x) }
+    }
+    let p = begin(version, text, axes, unit)
+    node(mut p, 1, "man", "Mesh", [])
+    mesh(mut p, 2, points, [0, 1, -3, 0, 3, -2])
+    p.close()
+    between(mut p)
+    p.link(1, 0, "")
+    p.link(2, 1, "")
+    finish(mut p)
+}
+test "the same figure from every program stands upright, 1.8 m tall, its nose to +z and after `turn` to -z" {
+    for axes in [Y_UP, Z_UP, [2, 1, 0, 1, 1, 1], [1, 1, 0, -1, 2, 1], [1, -1, 2, -1, 0, 1], [0, 1, 2, 1, 1, -1], [1, 1, 2, -1, 0, 1]] { for (unit, version, text) in [(1.0f64, 7400u32, false), (100.0, 7500, false), (2.54, 7300, true)] {
+        let r = read(figure(text, version, axes, unit), gltf.Options {})?
+        let g = gltf.baked(r.model)[0].clone()
+        let b = g.bounds()
+        assert (b.max.y - 1.8).abs() < 0.0001 && b.min.y.abs() < 0.0001
+        assert (b.max.z - 0.2).abs() < 0.0001 && b.min.z.abs() < 0.0001
+        assert (b.max.x - 0.7).abs() < 0.0001 && b.min.x.abs() < 0.0001
+        gltf.turn(mut r.model)
+        let c = gltf.baked(r.model)[0].bounds()
+        assert (c.min.z + 0.2).abs() < 0.0001 && (c.max.y - 1.8).abs() < 0.0001
+        // The front of a face stays the front, also through a change of hands.
+        assert g.normal_at(g.idx[0].to_u64()).dot(tri_normal(g, 0)) > 0.0
+    } }
+}
+test "a unit given by hand goes before that of the file" {
+    let r = read(figure(false, 7400, Y_UP, 1.0), gltf.Options { unit: 1.0 })?
+    assert (gltf.baked(r.model)[0].bounds().max.y - 180.0).abs() < 0.01
+}
+
+fn polygon(points: [f64], ring: [i32], text: bool) -> geo.Model fails { gltf.Error } {
+    let p = begin(7400, text, Y_UP, 100.0)
+    node(mut p, 1, "a", "Mesh", [])
+    mesh(mut p, 2, points, ring)
+    p.close()
+    between(mut p)
+    p.link(1, 0, "")
+    p.link(2, 1, "")
+    read(finish(mut p), gltf.Options {})?.model.clone()
+}
+test "polygons of every shape are cut without overlap" {
+    // A concave quad, whose wrong diagonal lies outside it; an L; a star; a comb; a ring of 40.
+    let arrow = [0.0f64, 0.0, 0.0, 2.0, -1.0, 0.0, 0.5, 0.0, 0.0, 2.0, 1.0, 0.0]
+    let ell = [0.0f64, 0.0, 0.0, 3.0, 0.0, 0.0, 3.0, 1.0, 0.0, 1.0, 1.0, 0.0, 1.0, 3.0, 0.0, 0.0, 3.0, 0.0]
+    let star: Vec<f64> = []
+    for i in 0..10u32 {
+        let (a, r) = (i.to_f64() * std.f64.PI / 5.0, if i % 2 == 0 { 1.0f64 } else { 0.4 })
+        for x in [a.cos() * r, 0.0, -a.sin() * r] { star.push(x) }
+    }
+    let comb: Vec<f64> = [0.0, 0.0, 0.0, 8.0, 0.0, 0.0]
+    for i in 0..8u32 { for (x, y) in [(8.0 - i.to_f64(), 3.0f64), (7.5 - i.to_f64(), 1.0f64)] { for v in [x, y, 0.0] { comb.push(v) } } }
+    for (points, want) in [(arrow.to_vec(), 0.5f32), (ell.to_vec(), 5.0), (star, 5.0 * 2.0 * 0.5 * 0.4 * (std.f32.PI / 5.0).sin() * 1.0), (comb, 0.0)] {
+        let n = points.len() / 3
+        let ring = [if i + 1 == n { -(i.to_i32()) - 1 } else { i.to_i32() } for i in 0..n]
+        let m = polygon(points, ring, false)?
+        let g = m.meshes[0]
+        assert g.triangle_count() == n - 2
+        let (sum, whole) = (math.Vec3.ZERO, 0.0f32)
+        for t in 0..g.triangle_count() {
+            sum = sum.add(tri_normal(g, t))
+            whole += tri_normal(g, t).length()
+        }
+        // Triangles that lay over each other or outside would add up to more than the area they enclose.
+        assert (sum.length() - whole).abs() < 0.0001
+        assert want == 0.0 || (whole * 0.5 - want).abs() < 0.0001
+        assert g.normal_at(0).dot(sum) > 0.99 * sum.length()
+    }
+}
+
+/// What a corner should have as u: the point's x, or the face's number, or 0.5 everywhere.
+fn wanted(by: str, i: i32) -> f64 {
+    let xs = [0.0f64, 1.0, 1.0, 0.0, 2.0, 2.0]
+    if by == "ByPolygon" { i.to_f64() * 0.25 } else if by == "AllSame" { 0.5 } else { xs[i.to_u64()] * 0.25 }
+}
+/// Two squares with every layer mapped `by` and kept `how`.
+fn dressed(by: str, how: str, text: bool) -> geo.Model fails { gltf.Error } {
+    // Two squares side by side share the edge between points 1 and 2.
+    let points = [0.0f64, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 1.0, 0.0, 2.0, 0.0, 0.0, 2.0, 1.0, 0.0]
+    let ring = [0i32, 1, 2, -4, 1, 4, 5, -3]
+    let order: Vec<i32> = if by == "ByPolygonVertex" { [0, 1, 2, 3, 1, 4, 5, 2] } else if by == "ByVertice" { [0, 1, 2, 3, 4, 5] } else if by == "ByPolygon" { [0, 1] } else { [0] }
+    let p = begin(7400, text, Y_UP, 100.0)
+    node(mut p, 1, "a", "Mesh", [])
+    mesh(mut p, 2, points, ring)
+    let direct = how == "Direct"
+    layer(mut p, "LayerElementUV", by, how)
+    let uv: Vec<f64> = []
+    if direct { for i in order { for x in [wanted(by, i), 0.25] { uv.push(x) } } } else {
+        // The table the other way round, so that going without the indices would show.
+        for i in 0..6i32 { for x in [wanted(by, 5 - i), 0.25] { uv.push(x) } }
+    }
+    nums(mut p, "UV", uv)
+    let turned: Vec<i32> = [5 - i for i in order]
+    if !direct { ints(mut p, "UVIndex", turned) }
+    p.close()
+    layer(mut p, "LayerElementColor", by, "Direct")
+    let c: Vec<f64> = []
+    for i in order {
+        let red: f64 = if wanted(by, i) > 0.2 { 1.0 } else { 0.0 }
+        for x in [red, 0.0, 0.0, 0.5] { c.push(x) }
+    }
+    nums(mut p, "Colors", c)
+    p.close()
+    layer(mut p, "LayerElementNormal", by, "Direct")
+    let n: Vec<f64> = []
+    for _i in order { for x in [0.0f64, 0.6, 0.8] { n.push(x) } }
+    nums(mut p, "Normals", n)
+    p.close()
+    p.close()
+    between(mut p)
+    p.link(1, 0, "")
+    p.link(2, 1, "")
+    read(finish(mut p), gltf.Options {})?.model.clone()
+}
+test "texture coordinates, colours and normals by corner, point, face and all, straight and by index" {
+    for by in ["ByPolygonVertex", "ByVertice", "ByPolygon", "AllSame"] { for how in ["Direct", "IndexToDirect"] { for text in [false, true] {
+        let m = dressed(by, how, text)?
+        let g = m.meshes[0]
+        // By point both squares share their corners; by face they cannot.
+        assert g.vertex_count() == if by == "ByPolygon" { 8 } else { 6 }
+        for i in 0..g.vertex_count() {
+            let x = g.at(i).x
+            let (u, v) = (g.uv[i * 2], g.uv[i * 2 + 1])
+            assert v == 0.75
+            if by == "ByPolygon" { assert (u == 0.0 && x < 1.5) || (u == 0.25 && x > 0.5) } else if by == "AllSame" { assert u == 0.5 } else { assert u == x * 0.25 }
+            assert g.color[i * 4] == if u > 0.2 { 1.0 } else { 0.0 } && g.color[i * 4 + 3] == 0.5
+            assert near(g.normal_at(i), 0.0, 0.6, 0.8)
+        }
+    } } }
+}
+test "a mesh with several materials becomes one mesh for each, and faces without normals follow their smoothing groups" {
+    let p = begin(7400, false, Y_UP, 100.0)
+    node(mut p, 1, "a", "Mesh", [])
+    // A roof: two squares that meet at right angles.
+    mesh(mut p, 2, [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 1.0, 0.0, 1.0, 1.0, -1.0, 0.0, 1.0, -1.0], [0, 1, 2, -4, 3, 2, 4, -6])
+    layer(mut p, "LayerElementMaterial", "ByPolygon", "IndexToDirect")
+    ints(mut p, "Materials", [1, 0])
+    p.close()
+    layer(mut p, "LayerElementSmoothing", "ByPolygon", "Direct")
+    ints(mut p, "Smoothing", [3, 2])
+    p.close()
+    p.close()
+    for (id, c) in [(5i64, 1.0f64), (6, 0.0)] {
+        p.open("Material")
+        p.long(id)
+        p.called("Material", "m$id")
+        p.word("")
+        p.says("ShadingModel", "lambert")
+        p.props()
+        p.prop_nums("DiffuseColor", "Color", [c, 1.0, 0.0])
+        p.close()
+        p.close()
+    }
+    between(mut p)
+    p.link(1, 0, "")
+    p.link(2, 1, "")
+    p.link(5, 1, "")
+    p.link(6, 1, "")
+    let m = read(finish(mut p), gltf.Options {})?.model
+    assert m.meshes.len() == 2 && m.nodes.len() == 2 && m.nodes[1].parent == 0 && m.nodes[1].mesh == 1
+    // Material 0 is on the second face, the flat one of the roof.
+    assert m.meshes[0].material == 0 && near(m.meshes[0].at(0), 0.0, 1.0, 0.0)
+    assert m.materials[0].albedo.x == 1.0 && m.materials[1].albedo.x == 0.0 && m.materials[1].rough == 1.0
+    let r = std.f32.sqrt(0.5)
+    for g in m.meshes { for i in 0..4u64 {
+        let on = g.at(i).y == 1.0 && g.at(i).z == 0.0
+        if on { assert near(g.normal_at(i), 0.0, r, r) } else { assert (g.normal_at(i).y - r).abs() > 0.2 }
+    } }
+}
+
+/// The world place of a point one unit along each axis of the node `name`.
+fn sees(m: geo.Model, name: str, p: math.Vec3) -> math.Vec3 {
+    let world: Vec<math.Transform> = []
+    for n in m.nodes {
+        world.push(if n.parent < 0 { n.local } else { world[n.parent.to_u64()].mul(n.local) })
+        if n.name == name { return world[world.len() - 1].transform_point3(p) }
+    }
+    math.Vec3.ZERO
+}
+fn placed(rows: [(str, [f64; 3])], more: [(str, [f64; 3])]) -> geo.Model fails { gltf.Error } {
+    let p = begin(7400, false, Y_UP, 100.0)
+    node(mut p, 1, "a", "Null", rows)
+    node(mut p, 2, "b", "Null", more)
+    between(mut p)
+    p.link(1, 0, "")
+    p.link(2, 1, "")
+    read(finish(mut p), gltf.Options {})?.model.clone()
+}
+test "rotation orders, pre- and post-rotation, pivots and offsets place a node as the format says" {
+    let p = math.Vec3.new(1.0, 2.0, 3.0)
+    let on: (str, [f64; 3]) = ("RotationActive", [1.0, 0.0, 0.0])
+    // A quarter turn about x takes (x, y, z) to (x, -z, y); about y to (z, y, -x); about z to (-y, x, z).
+    // xyz: (1,2,3) -> (1,-3,2) -> (2,-3,-1) -> (3,2,-1).
+    let turn: (str, [f64; 3]) = ("Lcl Rotation", [90.0, 90.0, 90.0])
+    assert near(sees(placed([on.clone(), turn.clone()], [])?, "a", p), 3.0, 2.0, -1.0)
+    // xzy: (1,-3,2) -> (3,1,2) -> (2,1,-3).
+    assert near(sees(placed([on.clone(), turn.clone(), ("RotationOrder", [1.0, 0.0, 0.0])], [])?, "a", p), 2.0, 1.0, -3.0)
+    // yzx: (3,2,-1) -> (-2,3,-1) -> (-2,1,3).
+    assert near(sees(placed([on.clone(), turn.clone(), ("RotationOrder", [2.0, 0.0, 0.0])], [])?, "a", p), -2.0, 1.0, 3.0)
+    // yxz: (3,2,-1) -> (3,1,2) -> (-1,3,2).
+    assert near(sees(placed([on.clone(), turn.clone(), ("RotationOrder", [3.0, 0.0, 0.0])], [])?, "a", p), -1.0, 3.0, 2.0)
+    // zxy: (-2,1,3) -> (-2,-3,1) -> (1,-3,2).
+    assert near(sees(placed([on.clone(), turn.clone(), ("RotationOrder", [4.0, 0.0, 0.0])], [])?, "a", p), 1.0, -3.0, 2.0)
+    // zyx: (-2,1,3) -> (3,1,2) -> (3,-2,1).
+    assert near(sees(placed([on.clone(), turn.clone(), ("RotationOrder", [5.0, 0.0, 0.0])], [])?, "a", p), 3.0, -2.0, 1.0)
+    // Before it a turn about z, after it the inverse of one about x: x^-1 (1,3,-2), then y (-2,3,-1), then z (-3,-2,-1).
+    let both = [on.clone(), ("Lcl Rotation", [0.0, 90.0, 0.0]), ("PreRotation", [0.0, 0.0, 90.0]), ("PostRotation", [90.0, 0.0, 0.0])]
+    assert near(sees(placed(both.clone(), [])?, "a", p), -3.0, -2.0, -1.0)
+    // Without RotationActive they do not count.
+    assert near(sees(placed([("RotationActive", [0.0, 0.0, 0.0]), both[1].clone(), both[2].clone(), both[3].clone()], [])?, "a", p), 3.0, 2.0, -1.0)
+    // Turned a half about a pivot at x = 2, moved by 10: 10 + 2 + (2 - 1), and y the other way.
+    let half: (str, [f64; 3]) = ("Lcl Rotation", [0.0, 0.0, 180.0])
+    assert near(sees(placed([on.clone(), half.clone(), ("RotationPivot", [2.0, 0.0, 0.0]), ("Lcl Translation", [10.0, 0.0, 0.0])], [])?, "a", p), 13.0, -2.0, 3.0)
+    // Twice as large about a pivot at x = 5, then offsets of both kinds.
+    assert near(sees(placed([("Lcl Scaling", [2.0, 2.0, 2.0]), ("ScalingPivot", [5.0, 0.0, 0.0]), ("ScalingOffset", [0.0, 1.0, 0.0]), ("RotationOffset", [0.0, 0.0, 4.0])], [])?, "a", p), -3.0, 5.0, 10.0)
+}
+test "inherit types and negative scale" {
+    let big: (str, [f64; 3]) = ("Lcl Scaling", [2.0, 2.0, 2.0])
+    let away: (str, [f64; 3]) = ("Lcl Translation", [1.0, 0.0, 0.0])
+    let p = math.Vec3.new(0.0, 1.0, 0.0)
+    // 1: as any tree. 2: the place grows with the parent, the size does not.
+    assert near(sees(placed([big.clone()], [away.clone(), ("InheritType", [1.0, 0.0, 0.0])])?, "b", p), 2.0, 2.0, 0.0)
+    assert near(sees(placed([big.clone()], [away.clone(), ("InheritType", [2.0, 0.0, 0.0])])?, "b", p), 2.0, 1.0, 0.0)
+    // 0 with an uneven parent: first all turns, then all scales. The child's y, turned a quarter to -x, stays as long as its own y says.
+    let flat: (str, [f64; 3]) = ("Lcl Scaling", [3.0, 1.0, 1.0])
+    let quarter: (str, [f64; 3]) = ("Lcl Rotation", [0.0, 0.0, 90.0])
+    assert near(sees(placed([flat.clone()], [quarter.clone(), ("InheritType", [0.0, 0.0, 0.0])])?, "b", p), -1.0, 0.0, 0.0)
+    assert near(sees(placed([flat.clone()], [quarter.clone(), ("InheritType", [1.0, 0.0, 0.0])])?, "b", p), -3.0, 0.0, 0.0)
+    assert near(sees(placed([("Lcl Scaling", [-1.0, 1.0, 1.0])], [away.clone()])?, "b", p), -1.0, 1.0, 0.0)
+}
+test "the offset of a mesh moves the mesh and not what hangs below its node" {
+    let p = begin(7400, false, Y_UP, 100.0)
+    node(mut p, 1, "a", "Mesh", [("GeometricTranslation", [0.0, 0.0, 5.0]), ("GeometricRotation", [0.0, 180.0, 0.0]), ("GeometricScaling", [-2.0, 1.0, 1.0])])
+    node(mut p, 2, "b", "Null", [])
+    mesh(mut p, 3, SQUARE, [0, 1, 2, -4])
+    p.close()
+    between(mut p)
+    p.link(1, 0, "")
+    p.link(2, 1, "")
+    p.link(3, 1, "")
+    let m = read(finish(mut p), gltf.Options {})?.model
+    assert near(sees(m, "b", math.Vec3.ZERO), 0.0, 0.0, 0.0)
+    let g = m.meshes[0]
+    let b = g.bounds()
+    // -2 x, turned round: +2 x, and from the plane z = 0 to z = 5, looking the other way.
+    assert near(b.min, 0.0, 0.0, 5.0) && near(b.max, 2.0, 1.0, 5.0)
+    assert near(g.normal_at(0), 0.0, 0.0, -1.0) && tri_normal(g, 0).z < 0.0
+}
+
+fn paint(mut p: Pen, id: i64, model: str, rows: [(str, [f64; 3])]) {
+    p.open("Material")
+    p.long(id)
+    p.called("Material", "m$id")
+    p.word("")
+    p.says("ShadingModel", model)
+    p.props()
+    for q in rows { p.prop_nums(q.0, "Color", q.1) }
+    p.close()
+    p.close()
+}
+test "materials: Phong, Lambert, PBR names of other programs, pictures inside, beside and missing" {
+    let red = image.png_encode(image.Image { w: 2, h: 1, pixels: [255, 0, 0, 255, 0, 255, 0, 0] }) ?? []
+    let gloss = image.png_encode(image.Image { w: 1, h: 1, pixels: [200, 200, 200, 255] }) ?? []
+    let metal = image.png_encode(image.Image { w: 1, h: 1, pixels: [51, 51, 51, 255] }) ?? []
+    for text in [false, true] {
+        let p = begin(7400, text, Y_UP, 1.0)
+        paint(mut p, 1, "phong", [("DiffuseColor", [1.0, 0.0, 0.0]), ("DiffuseFactor", [0.5, 0.0, 0.0]), ("ShininessExponent", [30.0, 0.0, 0.0]), ("EmissiveColor", [0.0, 2.0, 0.0]), ("EmissiveFactor", [0.5, 0.0, 0.0]), ("TransparencyFactor", [1.0, 0.0, 0.0]), ("TransparentColor", [0.25, 0.25, 0.25])])
+        paint(mut p, 2, "lambert", [("DiffuseColor", [1.0, 1.0, 1.0])])
+        paint(mut p, 3, "unknown", [("Maya|base_color", [0.2, 0.4, 0.6]), ("Maya|metallic", [0.7, 0.0, 0.0]), ("Maya|roughness", [0.3, 0.0, 0.0]), ("Maya|emissive", [1.0, 0.5, 0.0]), ("Maya|emissive_intensity", [3.0, 0.0, 0.0])])
+        paint(mut p, 4, "unknown", [("3dsMax|main|basecolor", [0.1, 0.2, 0.3]), ("3dsMax|main|metalness", [1.0, 0.0, 0.0]), ("3dsMax|main|glossiness", [0.9, 0.0, 0.0])])
+        for (id, name, bytes) in [(11i64, "inside.png", red.clone()), (12, "C:\\Users\\some body\\maps\\Shine.PNG", []), (13, "..\\tex\\metal.png", []), (14, "gone.tga", [])] {
+            p.open("Texture")
+            p.long(id)
+            p.called("Texture", "t$id")
+            p.word("")
+            p.says("RelativeFilename", name)
+            p.close()
+            if bytes.len() > 0 {
+                p.open("Video")
+                p.long(id + 10)
+                p.called("Video", "v$id")
+                p.word("Clip")
+                p.open("Content")
+                p.raw(bytes)
+                p.close()
+                p.close()
+            }
+        }
+        between(mut p)
+        p.link(21, 11, "")
+        p.link(11, 2, "DiffuseColor")
+        p.link(11, 2, "TransparentColor")
+        p.link(12, 2, "ShininessExponent")
+        p.link(13, 2, "Maya|TEX_metallic_map")
+        p.link(14, 1, "NormalMap")
+        let b = finish(mut p)
+        assert depends(b)? == ["Shine.PNG", "../tex/metal.png", "gone.tga"]
+        let r = read(b, gltf.Options { files: [gltf.File { name: "found/shine.png", bytes: gloss.clone() }, gltf.File { name: "../tex/metal.png", bytes: metal.clone() }] })?
+        let m = r.model.materials
+        assert (m[0].albedo.x - geo.from_srgb(0.5)).abs() < 0.0001 && m[0].albedo.y == 0.0
+        assert (m[0].rough - 0.5).abs() < 0.0001 && m[0].emissive.y == 1.0 && m[0].opacity == 0.75 && m[0].alpha == geo.Alpha.Blend
+        assert m[0].normal_tex == -1 && r.warnings.len() == 1 && r.warnings[0].contains("\"gone.tga\" was not found")
+        assert m[1].albedo_tex >= 0 && m[1].albedo == math.Vec3.ONE && m[1].alpha == geo.Alpha.Mask
+        let orm = r.model.textures[m[1].orm_tex.to_u64()]
+        // Shine 200 becomes roughness 55; metal goes to blue; nothing shades.
+        assert orm.pixels.view_of() == [255u8, 55, 51, 255][..] && m[1].rough == 1.0 && m[1].metal == 1.0
+        assert near(m[2].albedo, 0.2, 0.4, 0.6) && (m[2].metal - 0.7).abs() < 0.0001 && (m[2].rough - 0.3).abs() < 0.0001 && near(m[2].emissive, 3.0, 1.5, 0.0)
+        assert near(m[3].albedo, 0.1, 0.2, 0.3) && m[3].metal == 1.0 && (m[3].rough - 0.1).abs() < 0.0001
+    }
+}
+fn tga_head(kind: u8, bits: u8, flags: u8) -> Vec<u8> { [0, 0, kind, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 0, 2, 0, bits, flags] }
+test "a TGA is read plain and in runs, from below and from above" {
+    let r = gltf.Reader { root: std.json.Value.Null, budget: 1000 }
+    let plain = tga_head(2, 24, 0)
+    for k in [1u8, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12] { plain.push(k) }
+    let a = tga(plain, mut r)? ?? image.Image { w: 0, h: 0, pixels: [] }
+    assert a.pixels.view_of() == [9u8, 8, 7, 255, 12, 11, 10, 255, 3, 2, 1, 255, 6, 5, 4, 255][..]
+    let runs = tga_head(10, 32, 32)
+    for k in [130u8, 1, 2, 3, 4, 0, 5, 6, 7, 8] { runs.push(k) }
+    let b = tga(runs, mut r)? ?? image.Image { w: 0, h: 0, pixels: [] }
+    assert b.pixels.view_of() == [3u8, 2, 1, 4, 3, 2, 1, 4, 3, 2, 1, 4, 7, 6, 5, 8][..]
+    assert tga(plain[0..20], mut r)? is .None
+}

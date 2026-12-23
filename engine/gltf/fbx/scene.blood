@@ -68,7 +68,7 @@ fn Tree.props(t: Tree, rec: u32) -> u32 {
 fn Tree.prop(t: Tree, props: u32, name: str) -> Option<Vals> {
     if props == 0 { return .None }
     let new = t.is(props, "Properties70")
-    let c = t.recs[props.to_u64()].child
+    let c = t.inner(props)
     let looked: u32 = 0
     while c != 0 && looked < LOOK {
         looked += 1
@@ -77,19 +77,24 @@ fn Tree.prop(t: Tree, props: u32, name: str) -> Option<Vals> {
             v.skip(if new { 3 } else { 2 })
             return .Some(v)
         }
-        c = t.recs[c.to_u64()].next
+        c = t.after(c)
     }
     .None
 }
 
+/// How many parts of the file's time make a second.
+fn Tree.ticks(t: Tree) -> f64 {
+    let new = if t.int(t.path(["FBXHeaderExtension", "OtherFlags", "TCDefinition"])) is .Some(d) { d != 127 } else { t.version >= 8000 }
+    if new { 141120000.0 } else { 46186158000.0 }
+}
 fn Scene.open(b: [u8], mut r: gltf.Reader, unit: f32) -> Scene fails { gltf.Error } {
-    let s = Scene { t: parse(b, mut r)? }
+    let (text, version, recs) = parse(b, mut r)?
+    let s = Scene { t: Tree { b, text, version, recs } }
     if s.t.path(["Objects"]) == 0 { fail bad("the FBX holds no objects; export it again with its meshes and skeleton chosen") }
     s.old = s.t.version < 7000
     s.creator = s.t.word(s.t.path(["Creator"]))
     if s.creator.is_empty() { s.creator = s.t.word(s.t.path(["FBXHeaderExtension", "Creator"])) }
-    let ticks = s.t.int(s.t.path(["FBXHeaderExtension", "OtherFlags", "TCDefinition"]))
-    if if ticks is .Some(d) { d != 127 } else { s.t.version >= 8000 } { s.tick = 141120000.0 }
+    s.tick = s.t.ticks()
     s.read_settings(mut r, unit)
     s.read_objects(mut r)?
     s.read_links(mut r)?
@@ -127,16 +132,16 @@ fn Scene.read_objects(mut s: Scene, mut r: gltf.Reader) fails { gltf.Error } {
     let t = s.t
     // What every object of a sort has unless it says otherwise.
     let templates: Vec<(str, u32)> = []
-    let d = t.recs[t.path(["Definitions"]).to_u64()].child
+    let d = t.inner(t.path(["Definitions"]))
     if t.path(["Definitions"]) == 0 { d = 0 }
     while d != 0 && templates.len() < 64 {
         if t.is(d, "ObjectType") {
             let p = t.props(t.child(d, "PropertyTemplate"))
             if p != 0 { templates.push((t.word(d), p)) }
         }
-        d = t.recs[d.to_u64()].next
+        d = t.after(d)
     }
-    let c = t.recs[t.path(["Objects"]).to_u64()].child
+    let c = t.inner(t.path(["Objects"]))
     let list: Vec<Obj> = []
     while c != 0 {
         r.charge(64)?
@@ -150,7 +155,7 @@ fn Scene.read_objects(mut s: Scene, mut r: gltf.Reader) fails { gltf.Error } {
         list.push(Obj { id, rec: c, kind, props: t.props(c), template })
         // Old files keep a mesh inside its node.
         if s.old && kind is .Model && t.child(c, "Vertices") != 0 { list.push(Obj { id: mesh_id(id), rec: c, kind: .Mesh, props: 0, template: 0 }) }
-        c = t.recs[c.to_u64()].next
+        c = t.after(c)
     }
     s.objs = list
 }
@@ -172,11 +177,11 @@ fn Scene.read_links(mut s: Scene, mut r: gltf.Reader) fails { gltf.Error } {
     let t = s.t
     let raw: Vec<Link> = []
     let lost: u64 = 0
-    let c = t.recs[t.path(["Connections"]).to_u64()].child
+    let c = t.inner(t.path(["Connections"]))
     if t.path(["Connections"]) == 0 { c = 0 }
     while c != 0 {
         let at = c
-        c = t.recs[c.to_u64()].next
+        c = t.after(c)
         if !t.is(at, "C") && !t.is(at, "Connect") { continue }
         let v = t.vals(at)
         let how = if v.next() is .Some(x) { x.word(t) } else { "" }
@@ -253,11 +258,12 @@ fn Scene.name(s: Scene, i: u32) -> str {
     let v = s.t.vals(s.objs[i.to_u64()].rec)
     if !s.old { let _ = v.next() }
     let .Some(x) = v.next() else { return "" }
-    plain_name(x.word(s.t))
+    let w = x.word(s.t)
+    plain_name(w)
 }
 fn plain_name(w: str) -> str {
-    if w.contains("\0\u{1}") { return w[0..w.find("\0\u{1}") ?? 0] }
-    if w.contains("::") { return w[(w.find("::") ?? 0) + 2..w.len()] }
+    if w.contains("\0\u{1}") { return w[0..w.find("\0\u{1}") ?? 0].clone() }
+    if w.contains("::") { return w[(w.find("::") ?? 0) + 2..w.len()].clone() }
     w.clone()
 }
 /// The third value of a model: "Mesh", "LimbNode", "Null", "Camera", "Light".

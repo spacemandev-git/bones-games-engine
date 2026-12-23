@@ -4,12 +4,20 @@ namespace gltf.fbx
 @derive(Copy, Eq) enum Use { None, Colour, Normal, Bump, Rough, Gloss, Metal, Glow, Shade, Clear }
 /// The last part of "Maya|TEX_color_map" or "3dsMax|Parameters|base_color_map" in small letters, bare of what says only that it is a picture.
 fn core_of(name: str) -> str {
-    let w = std.text.ascii_lower_str(name)
-    while w.contains("|") { w = w[(w.find("|") ?? 0) + 1..w.len()] }
-    if w.starts_with("tex_") { w = w[4..w.len()] }
-    w = w.replace("_", "").replace(" ", "")
-    for end in ["texture", "map"] { if w.len() > end.len() && w.ends_with(end) { w = w[0..w.len() - end.len()] } }
-    w
+    let low = std.text.ascii_lower_str(name)
+    let last = tail(low, '|')
+    let part = last[if last.starts_with("tex_") { 4u64 } else { 0 }..last.len()].clone()
+    let bare = part.replace("_", "").replace(" ", "").clone()
+    let n = bare.len()
+    for end in ["texture", "map"] { if n > end.len() && bare[0..n].ends_with(end) { n -= end.len() } }
+    bare[0..n].clone()
+}
+/// What stands behind the last `c`; all of it when there is none, or nothing behind it.
+fn tail(w: str, c: u8) -> str {
+    let b: [u8] = w
+    let from: u64 = 0
+    for i in 0..b.len() { if b[i] == c && i + 1 < b.len() { from = i + 1 } }
+    w[from..w.len()].clone()
 }
 fn use_of(name: str) -> Use {
     let w = core_of(name)
@@ -33,10 +41,10 @@ struct Pictures { list: Vec<image.Image> = [], of: Map<u32, i64> = Map.new(), na
 
 fn tidy_path(raw: str) -> str {
     let w = raw.replace("\\", "/")
-    let cut = w.starts_with("/") || w.contains(":")
-    if cut { return base_of(w) }
-    while w.starts_with("./") { w = w[2..w.len()] }
-    w
+    if w.starts_with("/") || w.contains(":") { return base_of(w) }
+    let from: u64 = 0
+    while w[from..w.len()].starts_with("./") { from += 2 }
+    w[from..w.len()].clone()
 }
 fn base_of(path: str) -> str {
     let b: [u8] = path
@@ -134,16 +142,15 @@ fn kind_of_picture(b: [u8]) -> str {
 }
 
 /// The picture of a texture, decoded; `.None`, with a warning, when there is none.
-fn Building.picture(mut u: Building, mut art: Pictures, texture: u32) -> Option<u64> fails { gltf.Error } {
+fn Building.picture(mut u: Building, s: Scene, mut art: Pictures, texture: u32) -> Option<u64> fails { gltf.Error } {
     if art.of.lookup(texture) is .Some(k) { return if k < 0 { .None } else { .Some(k.to_u64()) } }
     art.of.insert(texture, -1)
-    let s = u.s
     let t = texture
     if s.kind(t) is .Layered {
         let all = s.owned(t, .Texture)
         if all.len() == 0 { return .None }
         if all.len() > 1 { u.r.warn("texture \"${s.name(t)}\" has layers; only the lowest is read") }
-        let p = u.picture(mut art, all[0])?
+        let p = u.picture(s, mut art, all[0])?
         if p is .Some(k) { art.of.insert(texture, k.to_i64()) }
         return p
     }
@@ -156,7 +163,7 @@ fn Building.picture(mut u: Building, mut art: Pictures, texture: u32) -> Option<
             art.of.insert(texture, k)
             return if k < 0 { .None } else { .Some(k.to_u64()) }
         }
-        art.names.insert(name, -1)
+        art.names.insert(name.clone(), -1)
         let small = std.text.ascii_lower_str(base_of(name))
         let hit: Option<u64> = .None
         for i in 0..u.o.files.len() { if u.o.files[i].name == name { hit = .Some(i) } }
@@ -185,7 +192,7 @@ fn Building.picture(mut u: Building, mut art: Pictures, texture: u32) -> Option<
 }
 fn Scene.inside_none(s: Scene, v: u32) -> bool { v == NOBODY || s.t.child(s.objs[v.to_u64()].rec, "Content") == 0 }
 
-fn Building.keep(mut u: Building, mut art: Pictures, key: str, w: u32, h: u32, srgb: bool, move pixels: Vec<u8>) -> i32 {
+fn Building.keep(mut u: Building, s: Scene, mut art: Pictures, key: str, w: u32, h: u32, srgb: bool, move pixels: Vec<u8>) -> i32 {
     let i = u.m.textures.len().to_i32()
     u.m.textures.push(geo.Image { w, h, srgb, pixels })
     art.made.insert(key.clone(), i)
@@ -193,7 +200,7 @@ fn Building.keep(mut u: Building, mut art: Pictures, key: str, w: u32, h: u32, s
 }
 fn byte(f: f32) -> u8 { (std.f32.clamp(f, 0.0, 1.0) * 255.0 + 0.5).to_u8() }
 /// Colour, with what shows through in its fourth channel: from the colour's own picture or from another one. Also whether there are holes, and whether they are soft.
-fn Building.colour_picture(mut u: Building, mut art: Pictures, c: Option<u64>, clear: Option<u64>) -> (i32, bool, bool) fails { gltf.Error } {
+fn Building.colour_picture(mut u: Building, s: Scene, mut art: Pictures, c: Option<u64>, clear: Option<u64>) -> (i32, bool, bool) fails { gltf.Error } {
     if c is .None && clear is .None { return (-1, false, false) }
     let base = c ?? clear ?? 0
     let key = "colour ${c ?? 999999} ${clear ?? 999999}"
@@ -219,12 +226,12 @@ fn Building.colour_picture(mut u: Building, mut art: Pictures, c: Option<u64>, c
             if a > 25 && a < 230 { soft += 1 }
         } } }
     }
-    let q = (u.keep(mut art, key, w, h, true, move px), part > 0, soft * 5 > w.to_u64() * h.to_u64())
+    let q = (u.keep(s, mut art, key, w, h, true, move px), part > 0, soft * 5 > w.to_u64() * h.to_u64())
     art.colours.insert(key, q)
     q
 }
 /// Roughness in green, metal in blue, shade in red, each from the red of its own picture, or white.
-fn Building.data_picture(mut u: Building, mut art: Pictures, shade: Option<u64>, rough: Option<u64>, turned: bool, metal: Option<u64>) -> i32 fails { gltf.Error } {
+fn Building.data_picture(mut u: Building, s: Scene, mut art: Pictures, shade: Option<u64>, rough: Option<u64>, turned: bool, metal: Option<u64>) -> i32 fails { gltf.Error } {
     let from = [shade, rough, metal]
     let (w, h) = (0u32, 0u32)
     for q in from { if q is .Some(k) && art.list[k].w > w {
@@ -247,10 +254,10 @@ fn Building.data_picture(mut u: Building, mut art: Pictures, shade: Option<u64>,
             px[(y * w.to_u64() + x) * 4 + c] = if c == 1 && turned { 255 - v } else { v }
         } }
     }
-    u.keep(mut art, key, w, h, false, move px)
+    u.keep(s, mut art, key, w, h, false, move px)
 }
 /// A normal map; a grey picture of heights is turned into one.
-fn Building.normal_picture(mut u: Building, mut art: Pictures, k: u64, strength: f32) -> i32 fails { gltf.Error } {
+fn Building.normal_picture(mut u: Building, s: Scene, mut art: Pictures, k: u64, strength: f32) -> i32 fails { gltf.Error } {
     let key = "normal $k $strength"
     if art.made.lookup(key) is .Some(i) { return i }
     let (w, h) = (art.list[k].w.to_u64(), art.list[k].h.to_u64())
@@ -273,7 +280,7 @@ fn Building.normal_picture(mut u: Building, mut art: Pictures, k: u64, strength:
             px[o + 3] = 255
         } }
     }
-    u.keep(mut art, key, w.to_u32(), h.to_u32(), false, move px)
+    u.keep(s, mut art, key, w.to_u32(), h.to_u32(), false, move px)
 }
 
 /// Values that a PBR material of some program brings under names of its own, such as "Maya|metallic".
@@ -283,10 +290,10 @@ fn Scene.pbr(s: Scene, i: u32) -> Pbr {
     let props = s.objs[i.to_u64()].props
     if props == 0 { return p }
     let new = s.t.is(props, "Properties70")
-    let c = s.t.recs[props.to_u64()].child
+    let c = s.t.inner(props)
     while c != 0 {
         let v = s.t.vals(c)
-        c = s.t.recs[c.to_u64()].next
+        c = s.t.after(c)
         let name = if v.next() is .Some(x) { x.word(s.t) } else { continue }
         if !name.contains("|") { continue }
         v.skip(if new { 3 } else { 2 })
@@ -310,31 +317,30 @@ fn Scene.pbr(s: Scene, i: u32) -> Pbr {
 }
 fn part(x: f64) -> f32 { if x.is_finite() { std.f64.clamp(x, 0.0, 1.0).to_f32() } else { 0.5 } }
 
-fn Building.paints(mut u: Building) fails { gltf.Error } {
+fn Building.paints(mut u: Building, s: Scene) fails { gltf.Error } {
     let art = Pictures {}
-    let n = u.s.objs.len()
-    for i in 0..n { if u.s.objs[i].kind is .Material {
+    let n = s.objs.len()
+    for i in 0..n { if s.objs[i].kind is .Material {
         u.r.charge(256)?
-        let k = u.material(i.to_u32(), mut art, [])?
+        let k = u.material(s, i.to_u32(), mut art, [])?
         u.paint.insert(i.to_u32(), u.m.materials.len().to_u32())
-        let t = u.first_texture(i.to_u32())
-        let set = if t == NOBODY { "" } else if u.s.prop(t, "UVSet") is .Some(v) { if v.next() is .Some(x) { x.word(u.s.t) } else { "" } } else { "" }
-        u.lay.push((u.uv_place(t), set))
+        let t = u.first_texture(s, i.to_u32())
+        let set = if t == NOBODY { "" } else if s.prop(t, "UVSet") is .Some(v) { if v.next() is .Some(x) { x.word(s.t) } else { "" } } else { "" }
+        u.lay.push((u.uv_place(s, t), set))
         u.m.materials.push(k)
     } }
     // Before version 7 a texture hangs on the node, beside the material.
-    if u.s.old { for i in 0..n { if u.s.objs[i].kind is .Model {
-        let pictures = u.s.owned(i.to_u32(), .Texture)
+    if s.old { for i in 0..n { if s.objs[i].kind is .Model {
+        let pictures = s.owned(i.to_u32(), .Texture)
         if pictures.len() == 0 { continue }
-        for q in u.s.owned(i.to_u32(), .Material) {
+        for q in s.owned(i.to_u32(), .Material) {
             let at = (u.paint.lookup(q) ?? 0).to_u64()
-            if u.m.materials[at].albedo_tex < 0 { u.m.materials[at] = u.material(q, mut art, pictures[0..1])? }
+            if u.m.materials[at].albedo_tex < 0 { u.m.materials[at] = u.material(s, q, mut art, pictures[0..1])? }
         }
     } } }
 }
 /// `more` are textures for the colour that do not hang on the material itself.
-fn Building.material(mut u: Building, i: u32, mut art: Pictures, more: [u32]) -> geo.Material fails { gltf.Error } {
-    let s = u.s
+fn Building.material(mut u: Building, s: Scene, i: u32, mut art: Pictures, more: [u32]) -> geo.Material fails { gltf.Error } {
     let k = geo.Material {}
     let p = s.pbr(i)
     let light = s.plain_light()
@@ -359,7 +365,7 @@ fn Building.material(mut u: Building, i: u32, mut art: Pictures, more: [u32]) ->
     if u.o.textures { for q in slot {
         let n: u64 = match q.0 { .Colour => 0, .Normal => 1, .Bump => 2, .Rough => 3, .Gloss => 4, .Metal => 5, .Glow => 6, .Shade => 7, .Clear => 8, _ => 9 }
         if of[n] is .Some(_) { continue }
-        of[n] = u.picture(mut art, q.1)?
+        of[n] = u.picture(s, mut art, q.1)?
         if q.0 is .Gloss && of[n] is .Some(_) {
             // Some write roughness where the format has shininess; the name of the file tells, or the program.
             let name = std.text.ascii_lower_str(s.file_name(q.1))
@@ -373,7 +379,7 @@ fn Building.material(mut u: Building, i: u32, mut art: Pictures, more: [u32]) ->
     if p.glow is .Some(_) { glows = glows.scale(p.power) }
     if own {
         let c = (p.base ?? ONE).scale(p.weight)
-        k.albedo = if of[0] is .Some(_) { math.Vec3.ONE.scale(p.weight.to_f32()) } else { u.colour(c) }
+        k.albedo = if of[0] is .Some(_) { math.Vec3.ONE.scale(p.weight.to_f32()) } else { u.colour(s, c) }
         k.rough = part(p.rough ?? 0.5)
         if p.turned { k.rough = 1.0 - k.rough }
         k.metal = part(p.metal ?? 0.0)
@@ -381,7 +387,7 @@ fn Building.material(mut u: Building, i: u32, mut art: Pictures, more: [u32]) ->
     } else {
         let c = s.vec(i, "DiffuseColor", s.vec(i, "Diffuse", V { x: 0.8, y: 0.8, z: 0.8 }))
         let f = s.num(i, "DiffuseFactor", 1.0)
-        k.albedo = u.colour(if of[0] is .Some(_) { ONE.scale(f) } else { c.scale(f) })
+        k.albedo = u.colour(s, if of[0] is .Some(_) { ONE.scale(f) } else { c.scale(f) })
         if !light && of[0] is .None { k.albedo = math.Vec3.new(geo.from_srgb(k.albedo.x), geo.from_srgb(k.albedo.y), geo.from_srgb(k.albedo.z)) }
         let model = std.text.ascii_lower_str(s.t.word(s.t.child(s.objs[i.to_u64()].rec, "ShadingModel")))
         if model.is_empty() { model = if s.prop(i, "ShadingModel") is .Some(v) { if v.next() is .Some(x) { std.text.ascii_lower_str(x.word(s.t)) } else { "" } } else { "" } }
@@ -400,15 +406,15 @@ fn Building.material(mut u: Building, i: u32, mut art: Pictures, more: [u32]) ->
     if k.opacity <= 0.001 {
         if of[0] is .Some(_) || of[8] is .Some(_) { k.opacity = 1.0 } else { u.r.warn("material \"${s.name(i)}\" is wholly transparent, by its own numbers") }
     }
-    k.emissive = u.colour(glows)
+    k.emissive = u.colour(s, glows)
     if of[6] is .Some(_) && !(k.emissive.length_sq() > 0.0) { k.emissive = math.Vec3.ONE }
-    let (tex, holes, soft) = u.colour_picture(mut art, of[0], of[8])?
+    let (tex, holes, soft) = u.colour_picture(s, mut art, of[0], of[8])?
     k.albedo_tex = tex
     if of[0] is .None && tex >= 0 && !holes { k.albedo_tex = -1 }
     k.alpha = if k.opacity < 0.995 || holes && soft { .Blend } else if holes { .Mask } else { .Opaque }
     let bump = part(s.num(i, "BumpFactor", 1.0))
-    if of[1] is .Some(q) { k.normal_tex = u.normal_picture(mut art, q, 1.0)? } else if of[2] is .Some(q) { k.normal_tex = u.normal_picture(mut art, q, if bump > 0.0 { bump } else { 1.0 })? }
-    k.orm_tex = u.data_picture(mut art, of[7], of[3], turned, of[5])?
+    if of[1] is .Some(q) { k.normal_tex = u.normal_picture(s, mut art, q, 1.0)? } else if of[2] is .Some(q) { k.normal_tex = u.normal_picture(s, mut art, q, if bump > 0.0 { bump } else { 1.0 })? }
+    k.orm_tex = u.data_picture(s, mut art, of[7], of[3], turned, of[5])?
     // A picture stands in for the number, not beside it.
     if of[3] is .Some(_) { k.rough = 1.0 }
     if of[5] is .Some(_) { k.metal = 1.0 }
@@ -417,27 +423,27 @@ fn Building.material(mut u: Building, i: u32, mut art: Pictures, more: [u32]) ->
         k.emissive_tex = art.made.lookup(key) ?? -1
         if k.emissive_tex < 0 {
             u.r.charge(art.list[q].pixels.len())?
-            k.emissive_tex = u.keep(mut art, key, art.list[q].w, art.list[q].h, true, art.list[q].pixels.clone())
+            k.emissive_tex = u.keep(s, mut art, key, art.list[q].w, art.list[q].h, true, art.list[q].pixels.clone())
         }
     }
     k
 }
 /// The texture that gives a material its colour, or whatever it has.
-fn Building.first_texture(u: Building, material: u32) -> u32 {
-    let (a, b) = u.s.under(material)
+fn Building.first_texture(u: Building, s: Scene, material: u32) -> u32 {
+    let (a, b) = s.under(material)
     let any = NOBODY
     for q in a..b {
-        let l = u.s.links[q]
-        if !(u.s.kind(l.child) is .Texture) { continue }
-        if use_of(u.s.link_word(l)) is .Colour { return l.child }
+        let l = s.links[q]
+        if !(s.kind(l.child) is .Texture) { continue }
+        if use_of(s.link_word(l)) is .Colour { return l.child }
         if any == NOBODY { any = l.child }
     }
     any
 }
 /// Factors and offsets of the coordinates of a texture.
-fn Building.uv_place(u: Building, t: u32) -> [f32; 4] {
+fn Building.uv_place(u: Building, s: Scene, t: u32) -> [f32; 4] {
     if t == NOBODY { return [1.0, 1.0, 0.0, 0.0] }
-    let (s, o) = (u.s.vec(t, "Scaling", ONE), u.s.vec(t, "Translation", V {}))
+    let (s, o) = (s.vec(t, "Scaling", ONE), s.vec(t, "Translation", V {}))
     let k = [s.x.to_f32(), s.y.to_f32(), o.x.to_f32(), o.y.to_f32()]
     for x in k { if !x.is_finite() || x.abs() > 100000.0 { return [1.0, 1.0, 0.0, 0.0] } }
     if k[0] == 0.0 || k[1] == 0.0 { return [1.0, 1.0, 0.0, 0.0] }
