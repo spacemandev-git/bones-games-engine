@@ -15,7 +15,7 @@ tools/bones new my_stars
 tools/bones screenshot my_stars --play "hold W 1s"
 ```
 
-This makes `games/my_stars` with four files: `package.blood` lists the engine packages, `my_stars.blood` is the game, `recipes.blood` holds the texts its lantern and lights are made from, and `README.md` waits for your words. The second command prints the name of a picture: open it. You see a traveller in a red cloak on a path between lanterns: a small finished game, which you now replace with your own.
+This makes `games/my_stars` with five files: `package.blood` lists the engine packages, `my_stars.blood` is the game, `feast.blood` its end, `recipes.blood` holds the texts its lantern and lights are made from, and `README.md` waits for your words. The second command prints the name of a picture: open it. You see a traveller in a red cloak on a path between lanterns: a small finished game, which you now replace with your own.
 To play it yourself: `tools/blood build my_stars.main -o build/my_stars && build/my_stars`.
 
 ## 2. The rules, without a picture
@@ -222,7 +222,7 @@ Package {
 
 The engine has two ready shapes, `geo.box` and `geo.sphere`. The rest you make: here `spiky` builds stars and trees from triangles. For furniture, vehicles or creatures write a [model recipe](../skills/bones/references/recipes.md#models) instead.
 
-**Delete `recipes.blood`**, and **replace all of `my_stars.blood`**:
+**Delete `recipes.blood` and `feast.blood`**, and **replace all of `my_stars.blood`**:
 
 ```blood
 /// Fallen stars: gather ten of them on a hill at dusk, before the shadow or the night gets you.
