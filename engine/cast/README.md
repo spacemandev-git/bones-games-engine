@@ -287,11 +287,12 @@ walking and every move. The deepest today, in millimetres; 5 are wanted:
 that lose their section or crease, hands in the body, feet under the floor, joints that turn too fast, triangles, and the knees and arms of walk and run. Every table
 starts at the number of the day it was written, with the wanted value beside it, and may only go down (`ledger_tests.blood` says how). They are made for optimised builds:
 
-    tools/blood test --release engine/cast -k "inside the clothes" -k "in hard poses" -k "in bounds" -k "budgets of" -k "stays in shape" -k "known fault" --show-output
+    tools/blood test --release engine/cast -k "inside the clothes" -k "in hard poses" -k "in bounds" -k "budgets of" -k "stays in shape" -k "inside the shoulders" -k "known fault" --show-output
 
 Faults that are over a limit and wait for a repair stand in one list, `known_tests.blood`: date, unit, who and what, and for each move how far it goes now and the limit.
 The tests are red for a fault that is not in it, for one that grows, and for one that is repaired and still listed: take it out then. Cloth is measured on the
-middle level and, as "near the camera", on the nearest.
+middle level and, as "near the camera", on the nearest. `shoulder_tests` looks at plates, fur, vest, coat and cape on the shoulders as built, standing and with raised arms, and
+forgives nothing that is inside the layer below already in the bind pose, as `Probe` does.
 
 A whole tick takes 47 µs for the ranger, 66 µs for the knight and 74 µs for the witch (native, best of three runs).
 
