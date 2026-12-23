@@ -65,6 +65,8 @@ export const hasAgent = g => /name:\s*"(agent|kit)"/.test(readFileSync(join(ROOT
 
 /// The file names a value may hold: all of it, and its parts, since a game may split a list where it likes ("a.vfx,b.vfx").
 const names = s => [s, ...s.replaceAll(ROOT + sep, '').split(/[\s,;|=]+|:(?!\/\/)/).filter(p => p && !/^[/\\]+$/.test(p))]
+/// Does a file of the game itself ask for this setting?
+export const reads = (g, name) => readdirSync(join(ROOT, 'games', g), { recursive: true }).some(f => f.endsWith('.blood') && readFileSync(join(ROOT, 'games', g, f), 'utf8').includes(`env("${name}")`))
 /// Settings a caller may pass to a game: only names some source file asks for, so a typo is caught and nothing else gets through.
 const OURS = /^(BONES_LINK|BONES_LINK_TOKEN|BONES_LINK_IDLE|BONES_PAUSED|BONES_SHOT|BONES_SCRIPT|BONES_FRAMES|BONES_HEADLESS|BONES_SAVE|BONES_ASSETS|BONES_LAZY|BONES_DRAW)$/
 export function settings(g, env = {}) {
@@ -74,7 +76,7 @@ export function settings(g, env = {}) {
   scan(join(ROOT, 'games', g)); if (Object.keys(env).length) for (const p of packages()) if (!p.startsWith('games/')) scan(join(ROOT, p))
   const out = {}
   for (const [k, v] of Object.entries(env)) {
-    if (OURS.test(k)) throw new Refusal(`${k} is set by the tools`, 'use the option of the command instead (frame, size, play, out)')
+    if (OURS.test(k)) throw new Refusal(`${k} is set by the tools`, 'use the option of the command instead (frame, size, play, draw, out)')
     if (!known.has(k)) throw new Refusal(`${g} reads no setting named ${k}`, `it reads: ${[...known].filter(x => !OURS.test(x)).join(', ')}`)
     const s = String(v); if (s.length > 1000 || s.includes('\0')) throw new Refusal(`the value of ${k} is too long`)
     // Many settings name a file to read or write, such as BONES_RECORD; which ones, only the game knows.

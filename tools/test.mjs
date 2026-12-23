@@ -42,7 +42,7 @@ const suites = {
   check: { run: ['tools/blood', 'check'], of: ['*'], guess: 6 },
   lint: { run: ['tools/blood', 'lint'], of: ['*'], guess: 8, judge: lint },
   host: { run: ['tools/test-host.sh'], of: ['engine/rhi', 'tools/test-host.sh'], guess: 13, card: true,
-    bare: ['sh', '-c', 'tools/test-host.sh files && for c in link_lines odd_numbers no_gpu no_adapter not_drawn; do build/host_test $c || exit 1; done'] },
+    bare: ['sh', '-c', 'tools/test-host.sh files && for c in link_lines odd_numbers no_gpu no_adapter not_drawn unopened; do build/host_test $c || exit 1; done'] },
   net: { run: ['tools/test/net.sh'], of: ['engine/rhi', 'tools/test/net'], guess: 1 },
   graft: { run: ['node', 'tools/test/graft.mjs'], of: ['graft', 'nerve', 'wasm', 'logic', 'graft_lab', 'graft_bad', 'grafts/', 'tools/graft.sh', 'tools/wasm-ld-graft.sh', 'tools/test/graft.mjs'], guess: 45, card: true, bare: ['node', 'tools/test/graft.mjs', '--no-web'] },
   relay: { run: ['sh', '-c', 'tools/blood build relay.main -o build/relay && exec node tools/test/relay.mjs'], of: ['relay', 'tools/test/relay.mjs'], guess: 11 },
@@ -57,9 +57,12 @@ const suites = {
   // It makes games and takes them away again, so it works in a copy, out of sight of the other compilers.
   docs: { run: ['sh', '-c', `d=build/test/copy; rm -rf $d; mkdir -p $d; { git ls-files -coz --exclude-standard -- . ':!site' ':!*/assets/*'; printf '.blood/pkgs\\0'; } | tar cf - --null -T - | tar xf - -C $d &&
     { cp -cR engine/rhi/third_party $d/engine/rhi/ 2>/dev/null || cp -Rl engine/rhi/third_party $d/engine/rhi/; } && node $d/tools/test/docs.mjs; r=$?; rm -rf $d; exit $r`], of: ['*', 'docs/', 'skills/'], guess: 70 },
-  tools: { run: node('tools'), of: ['*'], guess: 1 },
+  tools: { run: node('tools', 'tools/agent/test/start.test.mjs'), of: ['*'], guess: 1 },
   mcp: { run: node('mcp'), of: [...played, 'games/starter', 'tools/bones', 'tools/browser.mjs', 'tools/build-web.sh'], guess: 45, card: true },
   world: { run: node('world'), of: ['tools/agent', 'start_world'], guess: 40 },
+  // What a machine without a screen and a graphics card can do; then every kind of `bones new`, playtested as it is made.
+  bare: { run: node('bare'), of: [...played, 'terrain_demo', 'town_demo', 'hotload', 'tools/dev.sh', 'tools/play.sh'], guess: 60 },
+  kinds: { run: node('kinds'), of: [...played, 'engine/kit', 'games/start_'], guess: 170, extra: true },
   library: { run: node('library'), of: [...played, 'library/', 'games/studio'], guess: 40, card: true },
   make: { run: node('make'), of: [...played, 'games/studio'], guess: 40, card: true },
   snippets: { run: ['node', 'tools/recipes.mjs', '--check'], of: ['recipes', 'docs/RECIPES.md', 'tools/recipes.mjs'], guess: 1 },
@@ -79,7 +82,7 @@ let some = [...pkgs.values()].filter(p => p.tests.length), others = Object.keys(
 if (names.length && !names.includes('all')) {
   const known = n => suites[n] || pkgs.has(n.split('/').pop()) && (!n.includes('/') || pkgs.get(n.split('/').pop()).dir === n), odd = names.filter(n => !known(n))
   if (odd.length) stop(`no package or suite "${odd.join('", "')}". Suites: ${Object.keys(suites).join(', ')}, all`)
-  others = names.filter(n => suites[n]); some = names.filter(n => pkgs.get(n.split('/').pop())?.tests.length || !suites[n]).map(n => pkgs.get(n.split('/').pop()))
+  others = names.filter(n => suites[n]); some = names.filter(n => pkgs.get(n.split('/').pop())?.tests.length || !suites[n]).map(n => pkgs.get(n.split('/').pop())); some = [...new Set(some)]   // a package and a suite may share a name
   const empty = some.filter(p => !p.tests.length); if (empty.length && !flags['no-gpu']) stop(`no tests in ${empty.map(p => p.dir).join(', ')}`); some = some.filter(p => p.tests.length)
 } else if (names.includes('all')) others = Object.keys(suites)
 if (flags.changed) {

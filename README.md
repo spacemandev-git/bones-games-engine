@@ -11,11 +11,6 @@ Every game builds natively and for the browser (WebGPU) from the same source. It
 | A meadow, its letters written as [40 lines of text](site/scene/meadow/bones.txt), blood by `fluid` | `town`: houses to walk into | `city`: streets, blocks, traffic |
 | ![A misty forest path](site/img/forest.webp) | ![A canyon](site/img/canyon.webp) | ![A cloud sea](site/img/flight.webp) |
 | `foliage`: no plant files | `terrain`: “red desert canyon” | `sky`: from the ground to orbit |
-| ![Generated people](site/img/crowd.webp) | ![A race car](site/img/race.webp) | ![A 2D platform game](site/img/plat.webp) |
-| `anim`: people made from numbers | `vehicle`: cars, boats, aircraft, tanks | `sprite`: whole 2D games |
-
-| ![The coast of a planet from orbit](site/img/planet.webp) | ![A scanned floor plan and the house built from it](site/img/plan.webp) | ![A motor boat on its way to an island](site/img/kind-boat.webp) |
-| `globe`: from orbit to the ground | `floorplan`: a drawing becomes a house | `tools/bones new my_game --kind boat` |
 
 [![The trailer: the word BONES built from bones before a forest, somebody walking a dog in front. Opens on YouTube](docs/trailer.webp)](https://www.youtube.com/watch?v=WSfxiplNreo)
 
@@ -23,7 +18,85 @@ The trailer, two minutes, on YouTube.
 
 Every picture is a frame from the engine. More pictures, sounds and scenes to play in the browser: [bloodandbones.dev](https://bloodandbones.dev/).
 
-**Contents:** [Quick start](#quick-start) · [Use it with your agent](#use-it-with-your-agent) · [The starter game](#the-starter-game) · [Features](#features) · [How agents work with it](#how-agents-work-with-it) · [Where it runs](#where-it-runs) · [Numbers](#numbers) · [Limits](#limits) · [Packages](#packages) · [Changelog](CHANGELOG.md) · [Contributing](#contributing) · [Licence](#licence)
+**Contents:** [What to make with it](#what-to-make-with-it) · [Quick start](#quick-start) · [Use it with your agent](#use-it-with-your-agent) · [The starter game](#the-starter-game) · [Features](#features) · [How agents work with it](#how-agents-work-with-it) · [Where it runs](#where-it-runs) · [Numbers](#numbers) · [Limits](#limits) · [Packages](#packages) · [Changelog](CHANGELOG.md) · [Contributing](#contributing) · [Licence](#licence)
+
+## What to make with it
+
+<img align="right" width="300" alt="A red rally car on a mountain road" src="site/img/use-3d.webp">
+
+### 1. Games in 3D
+
+Characters with faces and cloth, landscapes with weather, cars, boats and aeroplanes, physics, and people who fall and get up again. Three to play on the [site](https://bloodandbones.dev/#games-3d): a rally over a pass, mail for the mountains, a sailing boat before the storm.
+
+```sh
+tools/bones new my_game --kind third   # or first, race, boat, flight
+```
+
+Step by step: [docs/uses/games-in-3d.md](docs/uses/games-in-3d.md)
+
+<br clear="right">
+<img align="right" width="300" alt="A pixel hero runs over tiles before a violet sunset" src="site/img/use-2d.webp">
+
+### 2. Games in 2D
+
+Square, isometric and hex tiles, pixel art written as text, lamps whose light stops at walls, platform movement that forgives a late jump.
+
+```sh
+tools/bones new my_game --kind side    # or top, tiles, click
+```
+
+Step by step: [docs/uses/games-in-2d.md](docs/uses/games-in-2d.md)
+
+<br clear="right">
+<img align="right" width="300" alt="A market square at night with a thousand people and their lanterns, 1,020 simulated players on one server" src="site/img/use-many.webp">
+
+### 3. Worlds for many
+
+One world on a server of your own, for native games and browsers together: accounts, saving every second, trades that happen whole or not at all.
+Measured on a busy machine with 1,000 test players spread over the land: 0.31 of a core and 41 MB for the server, 2.4 KB/s for each player. [Its README](engine/realm/README.md) has the conditions and the limits.
+
+```sh
+tools/bones new my_world --kind world  # a shared world, small enough to read
+tools/bones new my_game --kind coop    # or two players over the network
+```
+
+Step by step: [docs/uses/worlds-for-many.md](docs/uses/worlds-for-many.md)
+
+<br clear="right">
+<img align="right" width="300" alt="One frame of a street at night in three strips: the picture, the distances, the things" src="docs/learn.webp">
+
+### 4. Worlds to learn from
+
+Any game becomes training data for a world model: pictures, the action that led from each to the next, reward, and what the engine knows for every pixel, which is distance, surface, thing, class and motion.
+A number builds each world, so there are as many as you ask for, and the same seed runs the same way again. Plain tar, PNG, NumPy and JSON: [docs/WORLD_DATA.md](docs/WORLD_DATA.md).
+
+```sh
+tools/bones record my_game --hours 10 --layers rgb,depth,ids,classes,normals,flow
+```
+
+Step by step: [docs/uses/worlds-to-learn-from.md](docs/uses/worlds-to-learn-from.md)
+
+<br clear="right">
+<img align="right" width="300" alt="A garden at night, half of it under snow" src="docs/graft.webp">
+
+### 5. Worlds that others change
+
+A **graft** is a mod for players: one small file, dropped on the window of the game, in the browser too. It brings new looks, creatures, rules, or a whole new way to play, written in Blood, the whole language.
+**Grafts run in a closed box that nobody independent has checked yet. Switch on only grafts from authors you trust.** What a graft can see and do is what the game offers it.
+[Your first one takes ten minutes](docs/GRAFTS.md#your-first-graft-in-ten-minutes).
+
+An **organ** is a part for people who make games, such as weather or a fishing rod. It becomes part of your game's code: read it, and add only organs from authors you trust. The command shows what one brings; with `--yes` it does it: [docs/ORGANS.md](docs/ORGANS.md).
+
+```sh
+tools/bones graft new my_first start_top
+tools/bones organ add fishing my_game --yes   # my_game made with --kind third
+```
+
+Step by step: [docs/uses/worlds-that-others-change.md](docs/uses/worlds-that-others-change.md)
+
+<br clear="right">
+
+All five are made the same way: you say it in words, the agent writes it, looks at it and plays it, and it runs natively and in the browser.
 
 ## Quick start
 
@@ -70,7 +143,7 @@ tools/bones preflight my_game          # everything at once before others play i
 tools/pack.sh my_game                  # an app, and a zip for any static web host
 ```
 
-Ten kinds are there to copy, each a small complete game: `first` and `third` person, `side`, `top`, `boat`, `flight`, `race`, `tiles` (2D), `click` (mouse) and `coop` (two players over the network).
+Eleven kinds are there to copy, each a small complete game: `first` and `third` person, `side`, `top`, `boat`, `flight`, `race`, `tiles` (2D), `click` (mouse), `coop` (two players over the network) and `world` (many, on a server).
 Without `--kind` you get the starter, below.
 
 ## Use it with your agent
@@ -141,7 +214,7 @@ tools/bones assets use chair my_game     # copies it into the game and prints th
 Each name links to a README with the API by example, and with measured costs and limits where there are any. Most packages have a demo in `games/NAME_demo`.
 
 ### Rendering and light
-- **[gfx](engine/gfx/README.md)**: forward renderer in linear HDR with 4x MSAA. Up to 4096 lamps, sun and lamp shadows, clearcoat, sheen, glass and wet surfaces, bloom, depth of field, motion blur, automatic exposure, dynamic resolution.
+- **[gfx](engine/gfx/README.md)**: forward renderer in linear HDR with 4x MSAA. Up to 4096 lamps, sun and lamp shadows, clearcoat, sheen, glass and wet surfaces, bloom, depth of field, motion blur, automatic exposure, dynamic resolution. Textures can stay compressed on the graphics card, at a quarter of the memory each: call `f.pack_textures()` right after `gfx.Frame.new()`, or try it with `BONES_PACK=1 build/show_jungle`. `tools/bones assets texture "wall.png bc" --save build/wall.ktx2` makes a file ahead, with `astc` or `etc2` for phones.
 - **[sky](engine/sky/README.md)**: sun, moon and stars by date and place, volumetric clouds and their shadows, fog, light shafts, eight weathers that blend.
 - **[gi](engine/gi/README.md)**: bounce light and reflections in changing scenes, without ray tracing hardware.
 - **[mat](engine/mat/README.md)**: 66 surfaces computed from recipes, more from a description (“old mossy brick, wet”), surface shaders and screen effects.
@@ -174,12 +247,11 @@ Each name links to a README with the API by example, and with measured costs and
 - **[logic](engine/logic/README.md)**: game state that can be saved, compared and replayed; input actions with rebinding; guards that see and hear; quests, dialogue, timers.
 - **[nav](engine/nav/README.md)**: paths over ground, jumps, ladders and doors; crowds and formations; flyers, swimmers and cars.
 
-### Grafts: mods for your game
-- **[graft](engine/graft/README.md)**: players add grafts, which are mods, to a finished game: new looks, creatures, rules, whole new ways to play. Written in Blood, the whole language, and run in a closed box
-  ([wasm](engine/wasm/README.md)) that can do only what the game offers, natively and in browsers with the same results. `tools/bones graft new my_first start_top` makes one;
-  [the first takes ten minutes](docs/GRAFTS.md#your-first-graft-in-ten-minutes).
-
-[![A garden game with three grafts: snow, a wolf, a hunt for moon drops, and the menu page that switches them](docs/grafts.webp)](docs/GRAFTS.md)
+### Mods and organs
+- **[graft](engine/graft/README.md)**: the game's side of mods: finds them, asks them, lists them in the menu, hands them on to guests. Whom to trust: [Worlds that others change](#5-worlds-that-others-change).
+- **[nerve](engine/nerve/README.md)**: what a graft is written with.
+- **[wasm](engine/wasm/README.md)**: a small machine for WebAssembly that runs the grafts, with the same bits natively and in browsers.
+- **[organ](engine/organ/README.md)**: parts that a game takes in with one line, called in an order that follows from what they declare. [`weather`](organs/weather/README.md) and [`fishing`](organs/fishing/README.md) come with the engine.
 
 ### Effects and fluids
 - **[vfx](engine/vfx/README.md)**: particle effects from words (“blue ice explosion with lingering mist”), simulated on the GPU, with tools to refine them and to match a reference picture.
@@ -220,8 +292,8 @@ build/model_demo guide recipes      # teaches the language
 
 ### Agent tools
 - **[agent](engine/agent/README.md)**: lets a running game be seen, driven and tested from outside.
+- **[tools/record](docs/WORLD_DATA.md)**: plays a game by itself, for hours, and writes what happened as training data, each frame with its action, distances, things and motion.
 - **[hotload](engine/hotload/README.md)**: swaps the code of a running game in 0.2 to 0.4 s and keeps its state.
-- **Training data**: any game records pictures, actions, exact labels and state for models that learn worlds: [docs/WORLD_DATA.md](docs/WORLD_DATA.md).
 
 ## How agents work with it
 
@@ -260,7 +332,8 @@ From start to finish: [docs/AGENTS_GUIDE.md](docs/AGENTS_GUIDE.md). Rules of thi
 | Browser: Chromium | Works, through WebGPU. Up to four threads where the page may share memory, else one. |
 | Linux, x86-64 and arm64 | Native: every demo runs on an NVIDIA GB10 (arm64) through Vulkan, most were also run on an RTX 5090 (x86-64). Tried without a window so far. Most run in Chromium there too: [docs/LINUX.md](docs/LINUX.md). |
 | Windows, x86-64 | New: tried on one PC, with an RTX 5080 and Windows 10, through Vulkan; Windows 11 has not been tried. Games are built for it on Linux; there is no Bones to install there yet: [docs/WINDOWS.md](docs/WINDOWS.md). |
-| Browser: Safari's engine | The eight demos of the web site ran in WebKit on macOS 27 (M4 Max) without a GPU error; Safari itself has not been tried. It compiles shaders one at a time, so the first start of a demo can take a minute. |
+| Browser: Safari's engine | Eight demos of the web site ran in WebKit on macOS 27 (M4 Max) without a GPU error; Safari itself has not been tried. It compiles shaders one at a time, so the first start of a demo can take a minute. |
+| Browsers without WebGPU | Experimental: 2D games and menus (`sprite`, `ui`) run through WebGL2 and look the same. 3D games say that they need WebGPU. Tried in Chromium, in Safari's engine on a Mac and in the iPhone simulator. |
 | Firefox, phones | No demo has run live there yet. |
 | Consoles | No. |
 
@@ -281,12 +354,13 @@ One Apple M4 with 10 cores, 1920 × 1080 unless a line says otherwise, **while m
 | 6,000 falling bodies in a browser | 48 frames a second on four threads | 10 on one; Chromium, 960 × 540. Light scenes gain nothing |
 | City with 4,125 buildings and 50,500 trees | 260 to 400 ms, once | to generate |
 | Rollback for two players | 4.9 KB/s each | simulated 120 ms round trip, 20 ms jitter, 5 % loss |
-| Starter game for the browser | 2.8 MB of wasm | 1.1 MB with gzip |
+| Starter game for the browser | 3.9 MB of wasm | 1.5 MB with gzip |
 
 ## Limits
 
 - Browser builds run on one thread, or on up to four where the page may share memory ([how](docs/WEB_THREADS.md)): what takes 5 ms on many cores can take 40 ms there.
-- Ray tracing by the graphics card is an experiment for native games. Browsers have none. No block-compressed textures from files.
+- Ray tracing by the graphics card is an experiment for native games. Browsers have none.
+- Compressed textures are off by default, and not tried on a real phone yet. How much they save depends on the scene: at 1080p the jungle demo needs 404 instead of 756 MB of texture memory, the neon street as much as before. Details: [press](engine/press/README.md).
 - Audio has been checked by analysis, never by ear.
 - Play across the internet needs a relay that you run ([tools/relay](tools/relay)), whose packets are signed, not encrypted, or a world server ([realm](engine/realm/README.md)), whose packets are. Two physical machines have not been tried.
 - Generated people are stylised, not realistic. Their voices are babble with the melody of the sentence, not words.
