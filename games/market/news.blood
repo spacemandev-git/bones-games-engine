@@ -1,0 +1,133 @@
+namespace market
+
+// What the town tells one player, kept for the screen. Nothing here decides anything.
+
+/// Lists that others can make grow end here.
+const MOST_CARDS: u64 = 600
+const MOST_BUBBLES: u64 = 24
+
+pub struct Card { pub id: u32, pub name: str, pub folk: bool }
+pub struct Bubble { pub id: u32, pub text: str, pub left: f32 }
+@derive(Copy) pub struct Side { pub coins: u32 = 0, pub goods: bool = false, pub lamp: bool = false, pub yes: bool = false, pub holds: u8 = 0, pub owns: u8 = 0 }
+/// The trade one is in. `mine`: one asked for it oneself.
+@derive(Copy) pub struct Table { pub open: bool = false, pub opened: bool = false, pub mine: bool = false, pub other: u32 = 0, pub round: u32 = 0, pub you: Side = Side {}, pub them: Side = Side {} }
+
+pub struct News {
+    /// By number.
+    cards: Vec<Card> = []
+    pub bubbles: Vec<Bubble> = []
+    pub coins: Option<u32> = Option.None
+    pub hour: market_rules.Hour = market_rules.Hour.Quiet
+    /// Seconds until the hour changes.
+    pub left: f32 = 0.0
+    pub table: Table = Table {}
+    pub prices: [u32; 8] = [0, 0, 0, 0, 0, 0, 0, 0]
+    pub piles: Option<[u32; 4]> = Option.None
+    pub lit: u32 = 0
+    /// Things that just happened, with a number each: for toasts and sounds. Whoever shows them empties the list.
+    pub notes: Vec<(market_rules.Note, u32)> = []
+    /// Who has just spoken.
+    pub spoke: Vec<u32> = []
+    /// The hour has just changed.
+    pub struck: bool = false
+    asked: Vec<u32> = []
+    wait: f32 = 0.0
+}
+fn News.place(n: News, id: u32) -> (u64, bool) {
+    let (lo, hi): (u64, u64) = (0, n.cards.len())
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        if n.cards[mid].id < id { lo = mid + 1 } else { hi = mid }
+    }
+    (lo, lo < n.cards.len() && n.cards[lo].id == id)
+}
+pub fn News.card(n: News, id: u32) -> Option<Card> {
+    let (k, known) = n.place(id)
+    if known { .Some(n.cards[k].clone()) } else { .None }
+}
+pub fn News.name(n: News, id: u32) -> str { if n.card(id) is .Some(c) { c.name } else { "Somebody" } }
+
+pub fn News.hear(mut n: News, mail: Vec<net.Mail>) {
+    for m in mail {
+        let r = net.Reader.new(m.data)
+        match m.call {
+            market_rules.TELL_CARD => {
+                let c = Card { id: r.varint().to_u32(), name: r.text(200), folk: r.flag() }
+                if r.bad { continue }
+                let (k, known) = n.place(c.id)
+                if known { n.cards[k] = c } else {
+                    if n.cards.len() >= MOST_CARDS { n.cards.clear() }
+                    let at = std.num.min(k, n.cards.len())
+                    n.cards.insert(at, c) catch { std.NotFound { .. } => continue }
+                }
+            }
+            market_rules.TELL_HEARD => {
+                let id = r.varint().to_u32()
+                let text = r.text(market_rules.MOST_LETTERS * 4)
+                if r.bad { continue }
+                // The angle bracket would begin a colour in our own writing.
+                let text = market_rules.tidy_words(text).replace("<", "‹").replace(">", "›")
+                n.bubbles.retain { b => b.id != id }
+                if n.bubbles.len() >= MOST_BUBBLES { n.bubbles.drop_front(1) }
+                let left = 3.5 + text.len().to_f32() * 0.055
+                if n.spoke.len() < 8 { n.spoke.push(id) }
+                n.bubbles.push(Bubble { id, text, left })
+            }
+            market_rules.TELL_PURSE => { n.coins = .Some(r.varint().to_u32()) }
+            market_rules.TELL_HOUR => {
+                let was = n.hour
+                n.hour = match r.get(2) { 0 => .Quiet, 1 => .Gather, _ => .Rise }
+                let (ends, now) = (r.get(32).to_u32(), r.get(32).to_u32())
+                n.left = (ends - std.num.min(now, ends)).to_f32() / market_rules.TICKS.to_f32()
+                n.struck = n.struck || was != n.hour
+            }
+            market_rules.TELL_DEAL => n.table = read_table(mut r)
+            market_rules.TELL_NOTE => {
+                let k = r.get(5)
+                let v = r.varint().to_u32()
+                if !r.bad && k < NOTES.len() && n.notes.len() < 20 { n.notes.push((NOTES[k], v)) }
+            }
+            market_rules.TELL_PRICES => {
+                for k in 0..8u64 { n.prices[k] = r.get(4).to_u32() }
+                let p: [u32; 4] = [0, 0, 0, 0]
+                for k in 0..4u64 { p[k] = r.get(5).to_u32() }
+                n.lit = r.varint().to_u32()
+                if !r.bad { n.piles = .Some(p) }
+            }
+            _ => {}
+        }
+    }
+}
+const NOTES: [market_rules.Note; 13] = market_rules.NOTES
+fn read_table(mut r: net.Reader) -> Table {
+    if !r.flag() { return Table {} }
+    let t = Table { open: true, opened: r.flag(), mine: r.flag(), other: r.varint().to_u32(), round: r.varint().to_u32() }
+    t.you = read_side(mut r)
+    t.them = read_side(mut r)
+    if r.bad { Table {} } else { t }
+}
+fn read_side(mut r: net.Reader) -> Side { Side { coins: r.varint().to_u32(), goods: r.flag(), lamp: r.flag(), yes: r.flag(), holds: std.num.min(r.get(3), 4).to_u8(), owns: std.num.min(r.get(3), 6).to_u8() } }
+
+/// Time passes, and the names of whoever is near and unknown are asked for: a few at a time, each once in a while.
+pub fn News.tick(mut n: News, mut link: Link, near: [u32], dt: f32) {
+    for b in mut n.bubbles { b.left -= dt }
+    n.bubbles.retain { b => b.left > 0.0 }
+    n.left = (n.left - dt).max(0.0)
+    n.wait -= dt
+    if n.wait > 0.0 || link.uid() == 0 { return }
+    n.wait = 0.4
+    if n.asked.len() > 200 { n.asked.clear() }
+    let w = net.Writer.new()
+    let some: Vec<u32> = []
+    for id in near { if some.len() < 32 && !n.place(id).1 && !n.asked.contains(id) { some.push(id) } }
+    if some.is_empty() {
+        n.asked.clear()
+        return
+    }
+    w.varint(some.len())
+    for id in some {
+        w.varint(id.to_u64())
+        n.asked.push(id)
+    }
+    let _ = link.tell(market_rules.ASK_WHO, w.finish())
+}
