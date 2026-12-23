@@ -108,7 +108,7 @@ A `live` round lasts as long as its play: 8 rounds of 180 s, 4 at once, up to 6 
 
 ## Read the table
 - Players are compared by the first measure of `score` in which they are no tie, and the row says which one put them behind.
-- **A place** goes to who has played every seed of the task, at least five of them, once each. Under five seeds nobody gets one: so few runs prove nothing.
+- **A place** goes to who has played every seed of the task, at least five of them, once each. Under five seeds nobody gets one: so few runs prove nothing. `1-3` is any place from the first to the third: nobody is clearly ahead of this row, and two others are not clearly behind it.
 - **A tie** means that the lead may be chance. Of a hundred tables of equal players, about five name a winner, however many players and measures there are; the more there are, the larger a lead has to be. So a table of six may call a tie what a table of two decides.
 - **More seeds decide it.** To show a lead in 9 of 10 tables with three measures, you need about:
 
@@ -120,7 +120,7 @@ A `live` round lasts as long as its play: 8 rounds of 180 s, 4 at once, up to 6 
   | half as large | 128 | 160 |
 
   `--seeds 101..132` plays others than the task names.
-- **Two versions of a program are two players.** The bench knows them by the command and the files it names, so `python3 me.py` is another one after you change `me.py`, but not after you change what `me.py` loads. They get a row each, as `me#1a2b` and `me#9f0e`.
+- **Two versions of a program are two players.** The bench knows them by the command and the files it names, so `python3 me.py` is another one after you change `me.py`, but not after you change what `me.py` loads. They get a row each, as `me#1a2b` and `me#9f0e`. A row with runs from more than one `bench run` has a remark, for the program may have changed in between.
 - **`!`** behind a name: something was wrong with its runs. The remarks under the table say what, for which seeds, the runs' own first.
 - Two tables may be compared when `build` and `bench` are the same. `build` is a number made from the sources of the game and of the parts of the engine it uses: change one, and old runs are left out.
 - `bench run` shows only what it has just played. `tools/bones bench table start_third` counts all that lies in `data/bench` for this build anew, such as two programs you tried one after the other.

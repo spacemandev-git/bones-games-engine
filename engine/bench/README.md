@@ -31,9 +31,9 @@ out(bench.table(task, game, build, engine, scores).text())
 - **One round.** A run ends when the player begins again in a menu: goals and rewards of an earlier round would else count twice.
 - **One run for each seed.** The first counts, and more are told. A row is one player with one program, one level of sight and one clock. The program is a hash of its command and of the files that names; for ours, of `tools/players` and `tools/record`.
 - **A tie** is a lead that is not beyond Welch's test with Student's t at `0.05 / tries`, where `tries` is the number of measures times the pairs of players: whoever looks twenty times finds something. Players are compared by the first measure that is no tie, each with the first of the place above, so that a
-  chain of ties does not lift anybody. Places go to rows with all seeds of the task, at least 5.
+  chain of ties does not lift anybody. Places go to rows with all seeds of the task, at least 5. A row's place goes from one behind all that are clearly ahead of it to one before all that are clearly behind it: `1-3`, in JSON `place` and `place_to`.
   Simulated with equal players: a table names a wrong winner in at most 5.6 of 100 cases, for 2, 6 and 10 players with 5, 8 and 32 seeds, and in 3.4 when most runs are good and some very bad. Before, with a fixed factor, it was 18 with 8 seeds, and up to 61 with ten players.
-- **Limits.** Task: 16 KB, 200 lines, 1000 seeds, 4 hours. Run: 50 MB, 200 inputs in a tick. Answer of a program: 4096 bytes a line, 100 lines beside it, 16 MB on stderr, and its patience in seconds.
+- **Limits.** Task: 16 KB, 200 lines, 1000 seeds, 4 hours. Run: 50 MB, 200 inputs in a tick. Answer of a program: 4096 bytes a line are read and 2000 letters taken, a longer one is refused and costs its turn; 1 MB without the end of a line, 100 lines beside an answer, 16 MB on stderr or no answer within its patience cost the round.
 
 ## Numbers (24 cores, Linux, beside a dozen other builds, load 50 to 100)
 Averages of 8 seeds, each another world, paused clock; `still` gets 0 everywhere:
