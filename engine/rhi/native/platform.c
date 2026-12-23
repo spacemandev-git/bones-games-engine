@@ -19,6 +19,8 @@ static struct { uint8_t *p; int64_t n; int used, go; char path[2048]; } files[25
 static void no_gpu(int32_t r) {
 #if defined(__linux__)
   const char *m = r == -1 ? "This game needs a graphics driver with Vulkan, and none was found.\n\nUbuntu, Debian: sudo apt install mesa-vulkan-drivers\nFedora: sudo dnf install mesa-vulkan-drivers\nArch: sudo pacman -S vulkan-radeon (AMD) or vulkan-intel (Intel)\nNVIDIA: the driver from NVIDIA, or your distribution's package of it\n\nThe command vulkaninfo --summary lists what is there."
+#elif defined(_WIN32)
+  const char *m = r == -1 ? "This game needs a graphics driver with Vulkan, and none was found.\n\nThe newest driver from NVIDIA, AMD or Intel brings it."
 #else
   const char *m = r == -1 ? "This game found no graphics card it can use. A newer graphics driver may help."
 #endif
@@ -129,5 +131,9 @@ int32_t bones_plat_store_get(const uint8_t *k, size_t kn, uint8_t *o, size_t n) 
 uint32_t bones_plat_is_web(void) { return 0; }
 uint32_t bones_plat_headless(void) { return headless; }
 // Makes the folders that are missing on the way.
-int32_t bones_plat_file_write(const uint8_t *p, size_t n, const uint8_t *v, size_t vn) { char f[2048]; path_of(f, sizeof f, "", p, n); if (!put_file(f, v, vn)) return 0; char *s = strrchr(f, '/'); if (!s || s == f) return -1; *s = 0; SDL_CreateDirectory(f); *s = '/'; return put_file(f, v, vn); }
+int32_t bones_plat_file_write(const uint8_t *p, size_t n, const uint8_t *v, size_t vn) { char f[2048]; path_of(f, sizeof f, "", p, n); if (!put_file(f, v, vn)) return 0; char *s = strrchr(f, '/');
+#if defined(_WIN32)
+  char *b = strrchr(f, '\\'); if (b && (!s || b > s)) s = b;
+#endif
+  if (!s || s == f) return -1; char c = *s; *s = 0; SDL_CreateDirectory(f); *s = c; return put_file(f, v, vn); }
 int32_t bones_plat_env(const uint8_t *k, size_t kn, uint8_t *o, size_t n) { char b[256]; if (kn > 255) return -1; memcpy(b, k, kn); b[kn] = 0; const char *v = getenv(b); if (!v) return -1; size_t m = strlen(v); if (m > n) m = n; memcpy(o, v, m); return (int32_t)m; }
