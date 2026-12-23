@@ -16,7 +16,13 @@ struct Game {
     origin: globe.Origin
     view: globe.View
     sky: sky.Sky
+    batch: gfx.Batch
+    town: Town
+    field: Field
     shots: Vec<Shot>
+    /// The journey, around `target`; empty while single shots are shown.
+    keys: Vec<Key>
+    target: globe.Place
     /// Frames since the present shot began.
     held: u32 = 0
     shot: u64 = 0
@@ -27,15 +33,31 @@ fn init() -> Game needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
     let a = app.App.open("Bones globe", 1920, 1080)
     let t0 = std.perf.now_ns()
     let p = planet_of()
+    let houses = found_town(mut p)
+    let runway = runway_of(p)
+    p.add_pad(runway.pad())
     let t1 = std.perf.now_ns()
     let frame = gfx.Frame.new()
     let air = sky.Sky.new(mut frame, sky.SkyDesc {})
     let t2 = std.perf.now_ns()
     let (trans, multi) = air.tables()
     let view = globe.View.new(frame, p, globe.ViewDesc { detail: number("DETAIL", 4.5).to_f32() }, trans, multi)
-    app.log("planet ${(t1 - t0) / 1000} us, sky ${(t2 - t1) / 1000000} ms, globe ${(std.perf.now_ns() - t2) / 1000000} ms")
-    let shots = read_shots(app.env("SHOTS") ?? "18 101 12000000 0 -90 6")
-    Game { app: a, frame, origin: globe.Origin.new(p.desc.shape, shots[0].at), planet: p, view, sky: air, shots }
+    let t3 = std.perf.now_ns()
+    let batch = gfx.Batch.new(frame)
+    let field = Field.new(mut batch, runway.build(p))
+    let town = Town.new(frame, p, houses)
+    app.log("planet and town ${(t1 - t0) / 1000000} ms, sky ${(t2 - t1) / 1000000} ms, globe ${(t3 - t2) / 1000000} ms, houses ${(std.perf.now_ns() - t3) / 1000000} ms")
+    let (at, dir) = town.street()
+    let target = town.frame.place(p.desc.shape, at)
+    let yaw = std.f64.atan2(dir.x.to_f64(), -dir.y.to_f64()) / 0.017453292519943295
+    let mode = app.env("MODE") ?? "descent"
+    let keys = if app.env("SHOTS").is_some() { [] } else if mode == "day" { day() } else { descent(yaw) }
+    if mode == "day" { target = globe.Place { lat: 14.0, lon: 100.0 } }
+    let shots = read_shots(app.env("SHOTS") ?? "")
+    let start = if keys.len() > 0 { travel(keys, target, p.desc.shape, 0.0).at } else { shots[0].at }
+    let origin = globe.Origin.new(p.desc.shape, start)
+    origin.homes = [town.frame]
+    Game { app: a, frame, origin, planet: p, view, sky: air, batch, town, field, shots, keys, target }
 }
 /// "lat lon height yaw pitch hour [fov]" for each picture, separated by semicolons.
 fn read_shots(s: str) -> Vec<Shot> {
@@ -53,10 +75,13 @@ fn dir_of(yaw: f64, pitch: f64) -> globe.Vec3d {
 }
 fn frame(mut g: Game) needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
     if !g.app.begin() { return }
-    let s = g.shots[g.shot]
+    let time = g.app.time
+    // A journey plays from start to end and again; TIMES picks moments of it, in seconds, for pictures.
+    let times: Vec<f64> = [std.num.parse_f64(w) ?? 0.0 for w in (app.env("TIMES") ?? "").split(" ") if !w.is_empty()]
+    let count = if g.keys.len() > 0 { times.len() } else { g.shots.len() }
+    let s = if g.keys.len() > 0 { travel(g.keys, g.target, g.planet.desc.shape, if times.len() > 0 { times[g.shot] } else { std.f64.rem_euclid(time, g.keys[g.keys.len() - 1].t + 3.0) }) } else { g.shots[g.shot] }
     // A height below zero counts from the ground.
     if s.at.height < 0.0 { s.at.height = std.f64.max(g.planet.height(s.at).to_f64(), 0.0) - s.at.height }
-    let time = g.app.time
     g.draw(s, time, g.held == 0)
     g.held += 1
     // Several pictures in one run: $OUT/0.png, 1.png, …
@@ -67,7 +92,7 @@ fn frame(mut g: Game) needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
             app.log("${g.shot}: ${t.drawn} tiles, deepest ${t.deepest}, waiting ${t.waiting}, ${t.ms} ms cpu, gpu opaque ${rhi.timing(gfx.TIMER_OPAQUE)} late ${rhi.timing(gfx.TIMER_LATE)} all ${gfx.gpu_ms()}")
             g.held = 0
             g.shot += 1
-            if g.shot >= g.shots.len() { g.app.quit = true }
+            if g.shot >= count { g.app.quit = true }
         }
     }
     g.app.end()
@@ -93,21 +118,38 @@ fn Game.draw(mut g: Game, s: Shot, time: f64, jump: bool) needs { rhi.Host, rhi.
     g.frame.post = gfx.Post { auto_exposure: 0.65 * (1.0 - far), highlights: 0.7 + 0.3 * far, shadows: 0.65 + 0.35 * far, ao: 0.85 * (1.0 - far), ..gfx.Post {} }
     g.frame.begin(g.app.w, g.app.h, time, cam, gfx.Environment { shadow_distance: 1200.0, ..env }, [])
     let sun = globe.Look { time, sun: heavens.sun, haze }
+    let night = std.f32.smoothstep(0.06, -0.06, heavens.sun.y)
+    // The town's own ground, houses and traffic, where they can be told from its picture.
+    let near = g.origin.frame == g.town.frame && eye.length() < 15000.0
+    g.view.holes = if s.at.height < 40000.0 { g.field.holes(g.origin.frame) } else { [] }
+    g.batch.clear()
+    if s.at.height < 40000.0 { g.field.push(mut g.batch, g.origin.frame, eye, night) }
+    g.batch.upload()
+    if near {
+        g.view.holes.push(g.town.hole)
+        g.town.update(g.frame, time, eye, night, jump)
+    }
     if jump { g.view.settle(mut g.planet, g.origin, g.frame, sun) }
     g.view.update(mut g.planet, g.origin, g.frame, sun)
     let c = rhi.Cmd.new()
     for i in g.frame.shadows() {
         g.frame.begin_shadow(mut c, i)
+        if near { g.town.view.cast(mut c, i) }
+        g.batch.cast(mut c)
         c.end()
     }
     g.sky.compute(g.frame, mut c)
     g.frame.begin_opaque(mut c)
     g.view.draw(mut c)
+    if near { g.town.view.draw(mut c) }
+    g.batch.draw(mut c)
     g.sky.draw(mut c)
     c.end()
     g.frame.begin_late(mut c)
     g.sky.draw_late(mut c)
     g.view.draw_late(mut c, g.frame)
+    if near { g.town.view.draw_late(mut c) }
+    g.batch.draw_late(mut c)
     c.end()
     g.frame.finish(mut c)
     let _ = c.submit()
