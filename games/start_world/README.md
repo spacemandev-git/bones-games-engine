@@ -1,9 +1,9 @@
 # start_world
 
-![Eight have pulled up the last stone, the others feast around the fire](still.webp)
+![The last stone lands, and everybody cheers](still.webp)
 
-A ring of fallen stones on a hill. Take hold of a rope and pull: one person needs 45 seconds for a stone, two half of that. When all seven stand there is a
-feast, and after 45 seconds they lie down again. WASD or arrows walk, E takes hold, Q waves, Enter talks to those near you.
+A ring of fallen stones on a hill. Take hold of a rope and pull: one person needs 45 seconds for a stone, two half of that. Three ropes lead to each stone, with
+room for twelve. On the last bit it falls by itself: it lands, rocks, throws up dust and shakes the ground. When all seven stand everybody cheers and there is a feast, and after 45 seconds they lie down again. WASD or arrows walk, E takes hold, Q waves, Enter talks to those near you.
 
 ```sh
 tools/bones run start_world --window       # a server on this machine, and you in it
@@ -21,7 +21,8 @@ Without them the same hill is inside the game, with six who walk by themselves. 
 | `server.blood` | who may come in, what is kept, and `serve` and `crowd` |
 | `link.blood` | the way to the server, or the hill in here |
 | `folk.blood` | who one meets there: 28 finished characters in clothes of their own, four of them (`SETTLED`) only for residents, plain people beyond that; how they pull, dance, drink and cheer |
-| `start_world.blood`, `hud.blood` | what one sees, hears and presses |
+| `start_world.blood`, `hud.blood` | what one sees, hears and presses: the stones and their landing (`lean`, `THUMP`), the ropes |
+| `meadow.blood` | the grass, which bends where people walk |
 | `assets/ring.scene` | the place: edit it while the game runs. Where tables stand is said in `rules.blood` too (`TABLES`), so that nobody walks through them |
 
 **Change the numbers first**: `WORK`, `FEAST`, `VOICE` and the others at the top of `rules.blood`. The tests count in them, so they still hold.
@@ -55,4 +56,7 @@ it has not been tried with: it has not met the internet.
 101 players on loopback, on a machine that other work kept busy (load about 60 on 24 cores): half of the ticks took up to 1.3 ms, 99 % up to 14.5 ms, and the server sent
 268 KB a second in all.
 In the game, moving 41 people takes 4.2 ms a frame, in a browser 6.8 (half of the frames took less; load about 50).
+A picture of 1920x1080 draws 4.5 million triangles. The game holds about 310 MB of memory when every frame waits for the graphics card (`BONES_SYNC=1`; the smallest
+starter, `start_click`, takes 255 then), and 330 to 360 in `bones profile`, which runs a few frames ahead of the card. Woods cost most per thing: every shadow draws them again. More trees or finer ones:
+`wood_1` to `wood_3` and `pine` in `ring.scene`. `tags=ghost` spares each tree half a megabyte of shapes for collisions.
 Not in it: a list of friends, words to somebody far away, and talking on a phone: only the Enter key opens the line for it.
