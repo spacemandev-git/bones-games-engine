@@ -1,0 +1,152 @@
+namespace vfx
+
+// Recreating a look: play an effect, measure it against the reference, change one quality, keep what helps.
+// The search is a coordinate descent with shrinking steps over the same changes words can make, so its result reads as a
+// sentence for `Effect.refine`. No randomness: the same reference gives the same answer.
+
+/// The reference to match: its film, and how it was filmed.
+pub struct Goal { pub film: Film, pub times: Vec<f32>, pub camera: Option<gfx.Camera> = .None }
+/// The closest effect found.
+pub struct Fitted {
+    pub effect: Effect
+    pub start: str = ""
+    /// Difference before and after.
+    pub before: f32 = 1.0
+    pub after: f32 = 1.0
+    pub tries: u32 = 0
+    /// What was changed, as text for `Effect.refine`.
+    pub recipe: Vec<str> = []
+    pub camera: gfx.Camera = gfx.Camera {}
+}
+
+/// A quality the search may turn: which layers (`all` or names with `+`), which tune, and how it stands.
+struct Knob { on: str, tune: str, at: f32, step: f32 }
+fn Knob.adds(k: Knob) -> bool { k.tune == "hue" || k.tune == "warm" }
+fn Knob.text(k: Knob) -> str { if k.adds() { "${k.on}.${k.tune} +${num(k.at)}" } else { "${k.on}.${k.tune} *${num(k.at)}" } }
+fn group(e: Effect, of: |Layer| -> bool from {}) -> str { std.text.join([l.name.clone() for l in e.layers if of(l)], "+") }
+fn knobs_for(e: Effect) -> Vec<Knob> {
+    let out: Vec<Knob> = []
+    let clouds = group(e) { l => is_cloud(l) || l.look is .Smoke }
+    let bits = group(e) { l => l.on_gpu() && (l.look is .Spark | .Star | .Drop | .Chip | .Snow | .Rune || !(l.kind is .Sprites)) }
+    let flashes = group(e) { l => l.kind is .Sprites && l.look is .Glow | .Star | .Ring | .Orb && !(l.look is .Star && l.burst > 5) }
+    let lamps = group(e) { l => l.kind is .Light | .Flash }
+    let fires = group(e) { l => l.on_gpu() && l.look is .Fireball | .Flame | .Wisp | .Splash }
+    for t in ["speed", "size", "bright", "hue", "count", "grain", "sat", "spread", "rise", "life", "alpha"] { out.push(Knob { on: "all", tune: t.clone(), at: if t == "hue" { 0.0 } else { 1.0 }, step: if t == "hue" { 40.0 } else { 1.35 } }) }
+    for g in [(clouds, "alpha life grain bright count hue"), (fires, "bright life grain alpha hue count"), (bits, "count grain bright rise spread hue life"), (flashes, "grain bright life hue"), (lamps, "bright")] {
+        if g.0.is_empty() { continue }
+        for t in g.1.split(" ") { out.push(Knob { on: g.0.clone(), tune: t.clone(), at: if t == "hue" { 0.0 } else { 1.0 }, step: if t == "hue" { 35.0 } else { 1.4 } }) }
+    }
+    out.push(Knob { on: "all", tune: "warm", at: 0.0, step: 0.3 })
+    out
+}
+fn turned(e: Effect, knobs: [Knob]) -> Effect {
+    let r = e.clone()
+    for k in knobs { if k.at != if k.adds() { 0.0 } else { 1.0 } { let _ = r.direct(k.text()) } }
+    r
+}
+
+/// Plays `e` at the goal's times and says how far it is from it.
+pub fn Studio.judge(mut s: Studio, e: Effect, goal: Goal, cam: gfx.Camera) -> Difference needs { rhi.Host } { goal.film.compare(s.shoot(e, goal.times, cam).measure()) }
+/// The camera for comparing: the reference's own when known, otherwise the effect's, moved so that both sit at the same height
+/// and distance in the picture.
+fn Studio.frame_like(mut s: Studio, e: Effect, goal: Goal) -> gfx.Camera needs { rhi.Host } {
+    if goal.camera is .Some(c) { return c }
+    let cam = s.aim(e, goal.times)
+    let f = s.shoot(e, goal.times, cam).measure()
+    let far = cam.eye.distance(cam.target)
+    let rise = (f.mean { r => r.y } - goal.film.mean { r => r.y }) * far * 0.85
+    gfx.Camera { eye: cam.eye.add(math.Vec3.new(0.0, rise, 0.0)), target: cam.target.add(math.Vec3.new(0.0, rise, 0.0)), ..cam }
+}
+
+/// Searches for settings that make `start` look like the goal; with no start, it tries every preset and takes the
+/// closest. `tries` is how many times an effect may be played. `told` gets a line for every improvement.
+pub fn Studio.fit(mut s: Studio, start: Option<Effect>, goal: Goal, tries: u32, mut told: Vec<str>) -> Fitted needs { rhi.Host } {
+    let used: u32 = 0
+    let from = Effect {}
+    let cam = gfx.Camera {}
+    let best = std.f32.MAX
+    let first = best
+    let corrected: Vec<str> = []
+    let options: Vec<Effect> = if start is .Some(e) { [e.clone()] } else { [preset(n) ?? Effect {} for n in preset_names()] }
+    for e in options {
+        let c = s.frame_like(e, goal)
+        // A first correction from the measurements, so that a slow blue preset can win a slow blue contest.
+        let d = s.judge(e, goal, c)
+        used += 1
+        if d.total < best {
+            best = d.total
+            first = d.total
+            from = e.clone()
+            cam = c
+            corrected = []
+        }
+        let near = e.refine(std.text.join(d.advice, ", ")).effect
+        let q = s.judge(near, goal, c)
+        used += 1
+        if q.total < best * 0.97 {
+            best = q.total
+            first = d.total
+            from = near.clone()
+            corrected = d.advice.clone()
+            cam = c
+        }
+    }
+    told.push("start: ${from.name}, difference ${two(first)}")
+    if corrected.len() > 0 { told.push("${std.text.join(corrected, ", ")}  ${two(first)} -> ${two(best)}") }
+    let knobs = knobs_for(from)
+    // Hue has many wrong answers on the way to the right one: look all the way round once.
+    for turn in [-150.0f32, -110.0, -70.0, -35.0, 35.0, 70.0, 110.0, 150.0, 180.0] {
+        let keep = knobs[3].at
+        knobs[3].at = turn
+        let d = s.judge(turned(from, knobs), goal, cam).total
+        used += 1
+        if d < best { best = d } else { knobs[3].at = keep }
+    }
+    let round: u32 = 0
+    while used < tries && round < 6 {
+        let gained = false
+        for i in 0..knobs.len() {
+            let better = false
+            for sign in [1.0f32, -1.0] {
+                // Keep walking while it helps.
+                while used < tries && !(better && sign < 0.0) {
+                    let keep = knobs[i].at
+                    knobs[i].at = if knobs[i].adds() { keep + knobs[i].step * sign } else { (keep * knobs[i].step.pow(sign)).clamp(0.1, 10.0) }
+                    let d = s.judge(turned(from, knobs), goal, cam).total
+                    used += 1
+                    if d < best * 0.997 {
+                        told.push("${knobs[i].text()}  ${two(best)} -> ${num((d * 1000.0).round() / 1000.0)}")
+                        best = d
+                        better = true
+                    } else {
+                        knobs[i].at = keep
+                        break
+                    }
+                }
+            }
+            if better { gained = true }
+            knobs[i].step = if knobs[i].adds() { knobs[i].step * 0.6 } else { knobs[i].step.pow(0.6) }
+        }
+        round += 1
+        if !gained && round > 2 { break }
+    }
+    let effect = turned(from, knobs)
+    // Layers the reference does not have.
+    let i: u64 = 0
+    while i < effect.layers.len() && effect.layers.len() > 1 && used < tries + 20 {
+        let less = effect.clone()
+        let notes: Vec<str> = []
+        cut(mut less, [effect.layers[i].name.clone()], mut notes)
+        if less.layers.len() == 0 { break }
+        let d = s.judge(less, goal, cam).total
+        used += 1
+        if d < best * 0.985 {
+            told.push("no ${effect.layers[i].name}  ${two(best)} -> ${num((d * 1000.0).round() / 1000.0)}")
+            best = d
+            effect = less
+        } else { i += 1 }
+    }
+    let recipe = corrected.clone()
+    for k in knobs { if k.at != if k.adds() { 0.0 } else { 1.0 } { recipe.push(k.text()) } }
+    Fitted { effect, start: from.name.clone(), before: first, after: best, tries: used, recipe, camera: cam }
+}

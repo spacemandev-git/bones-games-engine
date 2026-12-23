@@ -1,0 +1,377 @@
+namespace vfx
+
+// Numbers read off pictures, so that two effects (or an effect and a film of the real thing) can be compared without
+// knowing how either was made. Everything is relative to the picture without the effect.
+
+const ROWS: u32 = 90
+const GRID_W: u32 = 16
+const GRID_H: u32 = 9
+/// What one frame shows. Lengths are in picture heights, so they do not depend on resolution.
+pub struct Reading {
+    pub time: f32 = 0.0
+    /// Mean change of the picture, 0..1; and mean brighter-or-darker change, -1..1.
+    pub power: f32 = 0.0
+    pub light: f32 = 0.0
+    /// Share of the picture the effect touches, and share that is burnt out to white.
+    pub cover: f32 = 0.0
+    pub white: f32 = 0.0
+    /// Centre from the middle of the picture (up is positive) and radius.
+    pub x: f32 = 0.0
+    pub y: f32 = 0.0
+    pub size: f32 = 0.0
+    /// Mean colour of what the effect shows, sRGB 0..1.
+    pub color: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    /// Share of 12 hues, then of greys.
+    pub hues: Vec<f32> = []
+    /// How much of the change is fine detail, and how much is lone bright specks.
+    pub fine: f32 = 0.0
+    pub specks: f32 = 0.0
+    /// Colour change on a coarse grid: the layout of the frame.
+    pub grid: Vec<f32> = []
+}
+
+/// A picture brought to 90 rows of linear-in-sRGB floats by averaging.
+struct Small { w: u32, h: u32, p: Vec<f32> }
+fn small(m: image.Image) -> Small {
+    let h = std.num.min(ROWS, m.h)
+    let w = std.num.max((m.w * h + m.h / 2) / m.h, 1)
+    let p: Vec<f32> = Vec.filled((w * h * 3).to_u64(), 0.0f32)
+    let n: Vec<f32> = Vec.filled((w * h).to_u64(), 0.0f32)
+    for y in 0..m.h {
+        let ty = y * h / m.h
+        for x in 0..m.w {
+            let to = (ty * w + x * w / m.w).to_u64()
+            let from = (y * m.w + x).to_u64() * 4
+            for c in 0..3u64 { p[to * 3 + c] += m.pixels[from + c].to_f32() / 255.0 }
+            n[to] += 1.0
+        }
+    }
+    for i in 0..n.len() { for c in 0..3u64 { p[i * 3 + c] /= std.f32.max(n[i], 1.0) } }
+    Small { w, h, p }
+}
+/// Box blur of one channel image, radius `r`.
+fn blur(a: [f32], w: u32, h: u32, r: u32) -> Vec<f32> {
+    let mid: Vec<f32> = Vec.filled(a.len(), 0.0f32)
+    let out: Vec<f32> = Vec.filled(a.len(), 0.0f32)
+    let k = 1.0 / (2 * r + 1).to_f32()
+    for y in 0..h {
+        let row = (y * w).to_u64()
+        let sum: f32 = 0.0
+        for x in 0..w + r {
+            if x < w { sum += a[row + x.to_u64()] }
+            if x > 2 * r { sum -= a[row + (x - 2 * r - 1).to_u64()] }
+            if x >= r { mid[row + (x - r).to_u64()] = sum * k }
+        }
+    }
+    for x in 0..w {
+        let sum: f32 = 0.0
+        for y in 0..h + r {
+            if y < h { sum += mid[(y * w + x).to_u64()] }
+            if y > 2 * r { sum -= mid[((y - 2 * r - 1) * w + x).to_u64()] }
+            if y >= r { out[((y - r) * w + x).to_u64()] = sum * k }
+        }
+    }
+    out
+}
+fn read(a: Small, empty: Small, time: f32) -> Reading {
+    let count = (a.w * a.h).to_u64()
+    let r = Reading { time, hues: Vec.filled(13, 0.0f32), grid: Vec.filled((GRID_W * GRID_H * 3).to_u64(), 0.0f32) }
+    if empty.w != a.w || empty.h != a.h { return r }
+    let d: Vec<f32> = Vec.filled(count, 0.0f32)
+    let total: f32 = 0.0
+    let high = a.h.to_f32()
+    let area = 1.0 / count.to_f32()
+    let cell = (GRID_W * GRID_H).to_f32() * area
+    for i in 0..count {
+        let k = i * 3
+        let c = math.Vec3.new(a.p[k], a.p[k + 1], a.p[k + 2])
+        let b = math.Vec3.new(empty.p[k], empty.p[k + 1], empty.p[k + 2])
+        let q = c.sub(b)
+        let e = top(q.abs())
+        r.light += lit(q) * area
+        let (x, y) = (i.to_u32() % a.w, i.to_u32() / a.w)
+        let g = ((y * GRID_H / a.h) * GRID_W + x * GRID_W / a.w).to_u64() * 3
+        r.grid[g] += q.x * cell
+        r.grid[g + 1] += q.y * cell
+        r.grid[g + 2] += q.z * cell
+        if e < 0.02 { continue }
+        d[i] = e
+        total += e
+        if e > 0.06 { r.cover += area }
+        if std.f32.min(c.x, std.f32.min(c.y, c.z)) > 0.97 && e > 0.06 { r.white += area }
+        r.x += e * (x.to_f32() - a.w.to_f32() * 0.5) / high
+        r.y += e * (0.5 - y.to_f32() / high)
+        r.color = r.color.add(c.scale(e))
+        let (h, s, v) = to_hsv(c)
+        let grey = 1.0 - std.f32.smoothstep(0.12, 0.45, s)
+        r.hues[12] += e * grey
+        r.hues[(h * 12.0).to_u64() % 12] += e * (1.0 - grey) * (1.0 - (h * 12.0).fract())
+        r.hues[((h * 12.0).to_u64() + 1) % 12] += e * (1.0 - grey) * (h * 12.0).fract()
+    }
+    r.power = total * area
+    if total <= 0.0 { return r }
+    let k = 1.0 / total
+    r.x *= k
+    r.y *= k
+    r.color = r.color.scale(k)
+    for i in 0..13u64 { r.hues[i] *= k }
+    let near = blur(d, a.w, a.h, 1)
+    let far = blur(d, a.w, a.h, 5)
+    for i in 0..count {
+        let e = d[i]
+        if e > 0.0 {
+            let dx = (i.to_u32() % a.w).to_f32() / high - a.w.to_f32() * 0.5 / high - r.x
+            let dy = 0.5 - (i.to_u32() / a.w).to_f32() / high - r.y
+            r.size += e * (dx * dx + dy * dy) * k
+        }
+        r.fine += (e - near[i]).abs() * k
+        if e > far[i] * 3.0 + 0.04 { r.specks += e * k }
+    }
+    r.size = r.size.sqrt() * 1.6
+    r
+}
+
+/// A film of an effect as numbers.
+pub struct Film { pub frames: Vec<Reading> = [] }
+pub fn Shots.measure(s: Shots) -> Film {
+    let e = small(s.empty)
+    Film { frames: [read(small(s.frames[i]), e, s.times[i]) for i in 0..s.frames.len()] }
+}
+/// The view without the effect, guessed from the frames alone: each pixel is taken from the frame where it is closest to
+/// what the left and right borders of its row show.
+pub fn guess_empty(frames: [image.Image]) -> image.Image {
+    let (w, h) = (frames[0].w, frames[0].h)
+    let out = blank(w, h, (0, 0, 0))
+    let edge = std.num.max(w / 20, 1)
+    for y in 0..h {
+        let side: Vec<f32> = Vec.filled(6, 0.0f32)
+        for f in frames { for x in 0..edge { for c in 0..3u64 {
+            side[c] += f.pixels[(y * w + x).to_u64() * 4 + c].to_f32()
+            side[c + 3] += f.pixels[(y * w + w - 1 - x).to_u64() * 4 + c].to_f32()
+        } } }
+        let n = (frames.len().to_u32() * edge).to_f32()
+        for x in 0..w {
+            let k = x.to_f32() / w.to_f32()
+            let at = (y * w + x).to_u64() * 4
+            let best = std.f32.MAX
+            for f in frames {
+                let off: f32 = 0.0
+                for c in 0..3u64 { off += (f.pixels[at + c].to_f32() - (side[c] * (1.0 - k) + side[c + 3] * k) / n).abs() }
+                if off < best {
+                    best = off
+                    for c in 0..3u64 { out.pixels[at + c] = f.pixels[at + c] }
+                }
+            }
+        }
+    }
+    out
+}
+
+fn Film.most(f: Film, of: |Reading| -> f32 from {}) -> (f32, f32) {
+    let best: f32 = 0.0
+    let at: f32 = 0.0
+    for r in f.frames { if of(r) > best {
+        best = of(r)
+        at = r.time
+    } }
+    (best, at)
+}
+/// The time by which half of everything the effect shows has been shown, and when it has faded below a twentieth.
+fn Film.pace(f: Film) -> (f32, f32) {
+    let (most, _) = f.most { r => r.power }
+    let sum: f32 = 0.0
+    let half: f32 = 0.0
+    let last: f32 = 0.0
+    let end: f32 = 0.0
+    for i in 0..f.frames.len() {
+        let r = f.frames[i]
+        sum += r.power * (r.time - last)
+        last = r.time
+        if r.power > most * 0.05 { end = r.time }
+    }
+    let run: f32 = 0.0
+    last = 0.0
+    for r in f.frames {
+        let part = r.power * (r.time - last)
+        if run < sum * 0.5 && run + part >= sum * 0.5 { half = last + (r.time - last) * (sum * 0.5 - run) / std.f32.max(part, 0.00001) }
+        run += part
+        last = r.time
+    }
+    (half, end)
+}
+/// The mean of a quality, weighted by how much each frame shows.
+fn Film.mean(f: Film, of: |Reading| -> f32 from {}) -> f32 {
+    let (a, b): (f32, f32) = (0.0, 0.0)
+    for r in f.frames {
+        a += of(r) * r.power
+        b += r.power
+    }
+    if b > 0.0 { a / b } else { 0.0 }
+}
+fn srgb_hex(c: math.Vec3) -> str { show_color(math.Vec3.new(to_linear(c.x.clamp(0.0, 1.0)), to_linear(c.y.clamp(0.0, 1.0)), to_linear(c.z.clamp(0.0, 1.0)))) }
+fn two(x: f32) -> str { num((x * 100.0).round() / 100.0) }
+fn percent(x: f32) -> str { "${num((x * 100.0).round())} %" }
+/// The strongest hues of a frame range as hex colours are hard to read; this names them.
+const HUE_NAMES: [str; 13] = ["red", "orange", "yellow", "lime", "green", "teal", "cyan", "azure", "blue", "violet", "magenta", "rose", "grey"]
+fn Reading.hue_names(r: Reading) -> str {
+    let out: Vec<str> = []
+    for i in 0..13u64 { if r.hues[i] > 0.18 { out.push("${HUE_NAMES[i]} ${percent(r.hues[i])}") } }
+    std.text.join(out, ", ")
+}
+/// Everything measured, in lines an agent can read.
+pub fn Film.report(f: Film) -> str {
+    let n = f.frames.len()
+    if n == 0 { return "no frames" }
+    let (most, peak) = f.most { r => r.power }
+    let (wide, at) = f.most { r => r.cover }
+    let (half, end) = f.pace()
+    let a = f.frames[0]
+    let z = f.frames[n - 1]
+    let s = "time      ${std.text.join([two(r.time) for r in f.frames], " ")}\n"
+    s.push("strength  ${std.text.join([two(r.power / std.f32.max(most, 0.0001)) for r in f.frames], " ")}  (1 = ${two(most)} of the picture)\n")
+    s.push("coverage  ${std.text.join([two(r.cover) for r in f.frames], " ")}\n")
+    s.push("size      ${std.text.join([two(r.size) for r in f.frames], " ")}  (radius in picture heights)\n")
+    s.push("height    ${std.text.join([two(r.y) for r in f.frames], " ")}\n")
+    s.push("colour    ${std.text.join([srgb_hex(r.color) for r in f.frames], " ")}\n")
+    s.push("hues      first: ${a.hue_names()}; middle: ${f.frames[n / 2].hue_names()}; last: ${z.hue_names()}\n")
+    s.push("peak ${two(peak)} s, half shown by ${two(half)} s, over by ${two(end)} s; widest ${percent(wide)} at ${two(at)} s\n")
+    s.push("texture ${two(f.mean { r => r.fine })} fine, ${two(f.mean { r => r.specks })} specks; moves ${if z.y - a.y > 0.03 { "up" } else if a.y - z.y > 0.03 { "down" } else { "little" }} ${two((z.y - a.y).abs())}; grows x${two(z.size / std.f32.max(a.size, 0.01))}")
+    let (burnt, when) = f.most { r => r.white }
+    if burnt > 0.10 { s.push("\nwarning: ${percent(burnt)} of the picture is burnt out to white at ${two(when)} s; lower `glow` or `size` of the flash") }
+    if most < 0.004 { s.push("\nwarning: almost nothing shows; raise `alpha`, `glow` or `size`, or move the camera with `view`") }
+    s
+}
+
+/// How far apart two films are. 0 is the same, 1 is nothing in common.
+pub struct Difference {
+    pub total: f32 = 0.0
+    pub parts: Vec<(str, f32)> = []
+    /// What to change in the second film's effect to get closer to the first, as sentences for `Effect.refine`.
+    pub advice: Vec<str> = []
+}
+fn apart(a: Film, b: Film, of: |Reading| -> f32 from {}) -> f32 {
+    let (d, s): (f32, f32) = (0.0, 0.0)
+    for i in 0..std.num.min(a.frames.len(), b.frames.len()) {
+        let (x, y) = (of(a.frames[i]), of(b.frames[i]))
+        d += (x - y).abs()
+        s += std.f32.max(x.abs(), y.abs())
+    }
+    if s > 0.0 { d / s } else { 0.0 }
+}
+/// Compares frame by frame: both films must have been read at the same times.
+pub fn Film.compare(a: Film, b: Film) -> Difference {
+    let colour: f32 = 0.0
+    let layout: f32 = 0.0
+    let (cw, ls): (f32, f32) = (0.0, 0.0)
+    for i in 0..std.num.min(a.frames.len(), b.frames.len()) {
+        let p = a.frames[i].clone()
+        let q = b.frames[i].clone()
+        let w = std.f32.min(p.power, q.power)
+        // Hues a step apart are half as wrong as opposite ones.
+        let d: f32 = 0.0
+        for h in 0..12u64 {
+            d += (p.hues[h] * 0.5 + (p.hues[(h + 1) % 12] + p.hues[(h + 11) % 12]) * 0.25 - q.hues[h] * 0.5 - (q.hues[(h + 1) % 12] + q.hues[(h + 11) % 12]) * 0.25).abs()
+        }
+        d += (p.hues[12] - q.hues[12]).abs()
+        colour += w * (d * 0.35 + p.color.distance(q.color) * 0.6)
+        cw += w
+        for k in 0..p.grid.len() {
+            layout += (p.grid[k] - q.grid[k]).abs()
+            ls += std.f32.max(p.grid[k].abs(), q.grid[k].abs())
+        }
+    }
+    let (ha, ea) = a.pace()
+    let (hb, eb) = b.pace()
+    let long = std.f32.max(std.f32.max(ea, eb), 0.05)
+    let parts: Vec<(str, f32)> = [
+        ("brightness curve", apart(a, b) { r => r.power }),
+        ("coverage curve", apart(a, b) { r => r.cover }),
+        ("size curve", apart(a, b) { r => r.size }),
+        ("layout", if ls > 0.0 { layout / ls } else { 0.0 }),
+        ("colour", if cw > 0.0 { std.f32.min(colour / cw, 1.0) } else { 1.0 }),
+        ("timing", ((ha - hb).abs() + (ea - eb).abs() * 0.5) / long),
+        ("texture", apart(a, b) { r => r.fine }),
+        ("specks", apart(a, b) { r => r.specks }),
+    ]
+    let weight: [f32; 8] = [1.6, 1.0, 1.0, 1.8, 2.0, 1.0, 0.7, 0.4]
+    let (sum, ws): (f32, f32) = (0.0, 0.0)
+    for i in 0..parts.len() {
+        sum += parts[i].1 * weight[i]
+        ws += weight[i]
+    }
+    Difference { total: sum / ws, parts, advice: advise(a, b) }
+}
+/// The mean hue as an angle in degrees and how sure it is, 0..1.
+fn Film.hue(f: Film) -> (f32, f32) {
+    let (x, y, s): (f32, f32, f32) = (0.0, 0.0, 0.0)
+    for r in f.frames { for h in 0..12u64 {
+        let q = (h.to_f32() / 12.0) * std.f32.TAU
+        x += q.cos() * r.hues[h] * r.power
+        y += q.sin() * r.hues[h] * r.power
+        s += r.hues[h] * r.power
+    } }
+    if s <= 0.0 { return (0.0, 0.0) }
+    (std.f32.atan2(y, x) * 360.0 / std.f32.TAU, std.f32.hypot(x, y) / s)
+}
+fn ratio(a: f32, b: f32) -> f32 { (std.f32.max(a, 0.0001) / std.f32.max(b, 0.0001)).clamp(0.1, 10.0) }
+fn advise(a: Film, b: Film) -> Vec<str> {
+    let out: Vec<str> = []
+    let (ha, ea) = a.pace()
+    let (hb, eb) = b.pace()
+    let slow = ratio(ha + ea * 0.5, hb + eb * 0.5)
+    if slow > 1.12 { out.push("${two(slow)}x slower") } else if slow < 0.89 { out.push("${two(1.0 / slow)}x faster") }
+    let size = ratio(a.mean { r => r.size }, b.mean { r => r.size })
+    if size > 1.12 { out.push("${two(size)}x bigger") } else if size < 0.89 { out.push("${two(1.0 / size)}x smaller") }
+    let (x, sure) = a.hue()
+    let (y, sure2) = b.hue()
+    let turn = std.f32.rem_euclid(x - y + 180.0, 360.0) - 180.0
+    if sure > 0.3 && sure2 > 0.3 && turn.abs() > 14.0 { out.push("all.hue +${num(turn.round())}") }
+    let grey = ratio(1.0 - a.mean { r => r.hues[12] }, 1.0 - b.mean { r => r.hues[12] })
+    if grey > 1.25 { out.push("more vivid") } else if grey < 0.8 { out.push("paler") }
+    let power = ratio(a.most { r => r.power }.0, b.most { r => r.power }.0) / (size * size)
+    if power > 1.2 { out.push("${two(std.f32.min(power, 4.0))}x brighter") } else if power < 0.83 { out.push("${two(std.f32.min(1.0 / power, 4.0))}x dimmer") }
+    let cover = ratio(a.most { r => r.cover }.0, b.most { r => r.cover }.0) / (size * size)
+    if cover > 1.25 { out.push("denser") } else if cover < 0.8 { out.push("sparser") }
+    let specks = ratio(a.mean { r => r.specks } + 0.02, b.mean { r => r.specks } + 0.02)
+    if specks > 1.4 { out.push("more sparks") } else if specks < 0.7 { out.push("fewer sparks") }
+    let fine = ratio(a.mean { r => r.fine }, b.mean { r => r.fine })
+    if fine > 1.25 { out.push("sharper") } else if fine < 0.8 { out.push("softer") }
+    let climb = (a.frames[a.frames.len() - 1].y - a.frames[0].y) - (b.frames[b.frames.len() - 1].y - b.frames[0].y)
+    if climb > 0.08 { out.push("higher") } else if climb < -0.08 { out.push("lower") }
+    out
+}
+pub fn Difference.report(d: Difference) -> str {
+    let s = "difference ${two(d.total)}  (0 the same, 1 nothing in common)\n"
+    for p in d.parts { s.push("  ${p.0} ${two(p.1)}\n") }
+    if d.advice.len() > 0 { s.push("to get closer, refine with: ${std.text.join(d.advice, ", ")}") } else { s.push("nothing big left to change; try `fit`") }
+    s
+}
+
+test "a film is no different from itself and tells what changed" {
+    let empty = blank(160, 90, (20, 20, 30))
+    let make = [(10u32, (255u8, 120u8, 20u8)), (18, (220, 80, 10)), (24, (120, 40, 10))]
+    let a: Vec<image.Image> = []
+    let b: Vec<image.Image> = []
+    for q in make {
+        let (r, c) = q
+        a.push(dab(empty, r, c))
+        b.push(dab(empty, r * 2 / 3, (c.2, c.1, c.0)))
+    }
+    let times: Vec<f32> = [0.1, 0.2, 0.3]
+    let f = Shots { times: times.clone(), frames: a, empty: empty.clone(), camera: gfx.Camera {} }.measure()
+    let g = Shots { times, frames: b, empty, camera: gfx.Camera {} }.measure()
+    assert f.compare(f).total < 0.0001 && f.compare(f).advice.len() == 0
+    let d = f.compare(g)
+    assert d.total > 0.3
+    assert std.text.join(d.advice, ",").contains("bigger") && std.text.join(d.advice, ",").contains("hue")
+}
+fn dab(m: image.Image, r: u32, c: (u8, u8, u8)) -> image.Image {
+    let o = m.clone()
+    for y in 45 - r..45 + r { for x in 80 - r..80 + r { dot(mut o, x, y, c) } }
+    o
+}
+test "the empty view is found behind a passing effect" {
+    let empty = blank(160, 90, (20, 60, 90))
+    let m = guess_empty([dab(empty, 9, (255, 255, 255)), dab(empty, 20, (255, 200, 90)), empty.clone()])
+    assert m.pixels == empty.pixels
+}

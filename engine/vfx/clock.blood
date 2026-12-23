@@ -1,0 +1,298 @@
+namespace vfx
+
+// Layers that follow the effect's clock instead of the GPU: slashes, beams, bolts, decals, lights, flashes, shake.
+
+const MAX_STRIPS: u64 = 512
+const MAX_PAIRS: u64 = 16384
+const MAX_MARKS: u64 = 256
+
+/// What is drawn of an instance `i` right now, per repeat: (layer, definition, cycle seed, seconds in, life, strength).
+fn Vfx.shown(v: Vfx, i: u64, kind: Kind) -> Vec<(u64, u32, u32, f32, f32, f32)> {
+    let out: Vec<(u64, u32, u32, f32, f32, f32)> = []
+    let it = v.all[i]
+    if !it.live || it.dying || it.ticks == 0 { return out }
+    let e = v.known[it.known]
+    let end: f64 = if e.effect.looping { 1000000000.0 } else { e.effect.duration.to_f64() }
+    if it.stopped is .Some(s) { end = std.num.min(end, s.to_f64() * DT) }
+    for k in 0..e.effect.layers.len() {
+        if e.effect.layers[k].kind != kind { continue }
+        let dim: f32 = 1.0
+        if e.effect.layers[k].life.hi >= FOREVER && it.stopped is .Some(s) { dim = std.f32.max(1.0 - (it.ticks - s).to_f32() * DT.to_f32(), 0.0) }
+        let seed = hash(it.place.seed ^ hash(k.to_u32() + 1000))
+        for c in cycles(e.effect.layers[k], (it.ticks - 1).to_f32() * DT.to_f32(), end, seed) { out.push((k, e.first + k.to_u32(), hash(seed ^ hash(c.0)), c.1, c.2, dim)) }
+    }
+    out
+}
+
+/// Adds the lamps of every playing effect to `out`. Hand them to `Frame.begin`: they light the scene and the smoke.
+pub fn Vfx.lights(v: Vfx, mut out: Vec<gfx.Light>) {
+    for i in 0..v.all.len() {
+        for s in v.shown(i, .Light) {
+            let p = v.all[i].place
+            let l = v.known[v.all[i].known].effect.layers[s.0]
+            let t = s.3 / s.4
+            // Two slow waves and one fast one read as fire; the same clock always gives the same flicker.
+            let w = (s.3 * 9.0 + rand(s.2, 1) * 6.0).sin() * 0.5 + (s.3 * 23.0 + rand(s.2, 2) * 6.0).sin() * 0.3 + (s.3 * 51.0).sin() * 0.2
+            let k = s.5 * l.alpha.at(t) * p.alpha * std.f32.max(1.0 + w * l.flicker, 0.0) * p.scale * p.scale
+            let c = l.glow.at(t)
+            out.push(gfx.Light { pos: p.at(l.offset), range: l.reach * p.scale, color: math.Vec3.new(c.x * p.tint.x, c.y * p.tint.y, c.z * p.tint.z).scale(k) })
+        }
+    }
+}
+/// How far to move the camera this tick, in metres. Add it to eye and target.
+pub fn Vfx.shake(v: Vfx, eye: math.Vec3) -> math.Vec3 {
+    let sum = math.Vec3.ZERO
+    for i in 0..v.all.len() {
+        for s in v.shown(i, .Shake) {
+            let p = v.all[i].place
+            let l = v.known[v.all[i].known].effect.layers[s.0]
+            let far = eye.sub(p.pos).length() / (l.reach * p.scale)
+            let k = l.shake * p.scale * l.alpha.at(s.3 / s.4) / (1.0 + far * far)
+            sum = sum.add(math.Vec3.new(wander(s.2, 1, s.3), wander(s.2, 2, s.3), wander(s.2, 3, s.3)).scale(k))
+        }
+    }
+    sum
+}
+/// Smooth noise in time, about -1..1, 22 times a second.
+fn wander(seed: u32, axis: u32, t: f32) -> f32 {
+    let x = t * 22.0
+    let i = x.floor()
+    let f = x - i
+    let u = f * f * (3.0 - 2.0 * f)
+    std.f32.lerp(rand(seed + axis, i.to_u32()), rand(seed + axis, i.to_u32() + 1), u) * 2.0 - 1.0
+}
+fn Vfx.send_flash(mut v: Vfx) needs { rhi.Host } {
+    let sum = math.Vec4.splat(0.0)
+    for i in 0..v.all.len() {
+        for s in v.shown(i, .Flash) {
+            let l = v.known[v.all[i].known].effect.layers[s.0]
+            let t = s.3 / s.4
+            let a = s.5 * l.alpha.at(t) * v.all[i].place.alpha
+            let c = l.glow.at(t).scale(a)
+            sum = math.Vec4.new(sum.x + c.x, sum.y + c.y, sum.z + c.z, std.f32.min(sum.w + l.cover.at(t) * a, 1.0))
+        }
+    }
+    v.flash = sum
+    rhi.write_f32(v.b.flash, 0, [sum.x, sum.y, sum.z, sum.w])
+}
+fn Vfx.send_marks(mut v: Vfx) needs { rhi.Host } {
+    let o: Vec<f32> = []
+    for i in 0..v.all.len() {
+        let p = v.all[i].place
+        for s in v.shown(i, .Decal) {
+            if o.len() >= MAX_MARKS * 24 { continue }
+            let l = v.known[v.all[i].known].effect.layers[s.0]
+            let t = s.3 / s.4
+            let at = p.at(l.offset)
+            let size = std.f32.lerp(l.size.lo, l.size.hi, rand(s.2, 7)) * l.grow.at(t) * p.scale
+            let turn = Place { roll: p.roll + (std.f32.lerp(l.angle.lo, l.angle.hi, rand(s.2, 8)) + s.3 * l.spin.mid()) * std.f32.PI / 180.0, ..p }
+            let (x, y, z) = turn.basis()
+            let k = s.5 * (1.0 - l.flicker * rand(s.2, (s.3 * 24.0).to_u32()))
+            for f in [at.x, at.y, at.z, size, x.x, x.y, x.z, 0.0, y.x, y.y, y.z, 0.0, z.x, z.y, z.z, 0.0, t, s.1.to_f32(), s.3, (s.2 % 65536).to_f32(), p.tint.x, p.tint.y, p.tint.z, p.alpha * k] { o.push(f) }
+        }
+    }
+    v.mark_count = (o.len() / 24).to_u32()
+    if o.len() > 0 { rhi.write_f32(v.b.marks, 0, o) }
+}
+
+/// Strips under construction: control pairs and one header each.
+struct Strips { heads: Vec<f32> = [], pairs: Vec<f32> = [], list: Vec<(u32, bool)> = [] }
+fn Strips.pair(mut s: Strips, a: math.Vec3, u: f32, b: math.Vec3, power: f32) { for f in [a.x, a.y, a.z, u, b.x, b.y, b.z, power] { s.pairs.push(f) } }
+/// Closes a strip of the pairs added since `first`. Camera-facing strips keep their half width in the second point's x.
+fn Strips.close(mut s: Strips, first: u64, def: u32, look: Look, facing: bool, t: f32, seed: u32, age: f32, p: Place) {
+    let n = (s.pairs.len() / 8 - first).to_u32()
+    if n < 2 || s.list.len() >= MAX_STRIPS || s.pairs.len() / 8 > MAX_PAIRS {
+        s.pairs.truncate(first * 8)
+        return
+    }
+    let code = code_of(LOOKS, look).to_u32() + (if facing { 256 } else { 0 })
+    for f in [std.f32.from_bits(first.to_u32()), std.f32.from_bits(n), std.f32.from_bits(def), std.f32.from_bits(code), t, rand(seed, 9), p.alpha, age, p.tint.x, p.tint.y, p.tint.z, 0.0] { s.heads.push(f) }
+    s.list.push((n, !facing))
+}
+fn ease(x: f32) -> f32 {
+    let k = x.clamp(0.0, 1.0)
+    1.0 - (1.0 - k) * (1.0 - k) * (1.0 - k)
+}
+fn Vfx.send_strips(mut v: Vfx) needs { rhi.Host } {
+    let out = Strips {}
+    for i in 0..v.all.len() {
+        for s in v.shown(i, .Slash) {
+            let p = Place { alpha: v.all[i].place.alpha * s.5, ..v.all[i].place }
+            let l = v.known[v.all[i].known].effect.layers[s.0].clone()
+            if v.all[i].blade.len() > 0 { swipe(mut out, l, v.all[i].blade, v.all[i].ticks, p, s.1, s.2) } else { arc(mut out, l, p, s.1, s.2, s.3, s.4) }
+        }
+        for s in v.shown(i, .Beam) {
+            let p = Place { alpha: v.all[i].place.alpha * s.5, ..v.all[i].place }
+            let l = v.known[v.all[i].known].effect.layers[s.0].clone()
+            beam(mut out, l, p, s.1, s.2, s.3, s.4)
+        }
+        for s in v.shown(i, .Bolt) {
+            let p = Place { alpha: v.all[i].place.alpha * s.5, ..v.all[i].place }
+            let l = v.known[v.all[i].known].effect.layers[s.0].clone()
+            bolt(mut out, l, p, s.1, s.2, s.3, s.4)
+        }
+    }
+    if out.list.len() > 0 {
+        rhi.write_f32(v.b.strips, 0, out.heads)
+        rhi.write_f32(v.b.pairs, 0, out.pairs)
+    }
+    v.strip_list = out.list
+}
+/// A swing along an arc in the plane across `dir`: the head runs ahead, the tail catches up and the rest dissolves.
+fn arc(mut o: Strips, l: Layer, p: Place, def: u32, seed: u32, age: f32, life: f32) {
+    let t = age / life
+    let head = std.f32.lerp(l.arc.lo, l.arc.hi, ease(t / 0.38))
+    let tail = std.f32.lerp(l.arc.lo, l.arc.hi, ease((t - 0.12) / 0.88) * 0.85)
+    if head - tail < 0.5 && tail - head < 0.5 { return }
+    let q = Place { dir: p.turn(l.dir), pos: p.at(l.offset), ..p }
+    let first = o.pairs.len() / 8
+    let power = 1.0 - l.flicker * rand(seed, (age * 60.0).to_u32())
+    for k in 0..28u32 {
+        let u = k.to_f32() / 27.0
+        let a = std.f32.lerp(tail, head, u) * std.f32.PI / 180.0
+        let (s, c) = a.sin_cos()
+        let rim = l.extent.x * l.grow.at(t)
+        let wide = l.width * (0.12 + 0.88 * u.pow(0.8) * (1.0 - u.pow(9.0)))
+        let way = math.Vec3.new(s, 0.0, -c)
+        o.pair(q.at(way.scale(rim - wide)), u, q.at(way.scale(rim)), power)
+    }
+    o.close(first, def, l.look, false, t, seed, age, p)
+}
+/// The path a real blade took over the last `trail` seconds.
+fn swipe(mut o: Strips, l: Layer, blade: [Edge], now: u64, p: Place, def: u32, seed: u32) {
+    let first = o.pairs.len() / 8
+    let span = std.f32.max(l.trail * 60.0, 1.0)
+    for e in blade {
+        let back = (now - e.tick).to_f32() / span
+        if back > 1.0 { continue }
+        o.pair(e.a, 1.0 - back, e.b, 1.0)
+    }
+    o.close(first, def, l.look, false, 0.25, seed, now.to_f32() / 60.0, p)
+}
+fn beam(mut o: Strips, l: Layer, p: Place, def: u32, seed: u32, age: f32, life: f32) {
+    let (a, b) = (p.at(l.offset), p.at(l.offset.add(l.extent)))
+    let along = b.sub(a)
+    let len = along.length()
+    let (x, _, z) = Place { dir: along }.basis()
+    let first = o.pairs.len() / 8
+    let t = age / life
+    let wide = l.width * 0.5 * l.grow.at(t) * p.scale
+    let power = 1.0 - l.flicker * rand(seed, (age * 30.0).to_u32())
+    for k in 0..33u32 {
+        let u = k.to_f32() / 32.0
+        let sway = l.chaos * len * 0.2 * (u * std.f32.PI).sin()
+        let q = a.add(along.scale(u)).add(x.scale(sway * (u * 9.0 + age * 7.0).sin() * 0.5)).add(z.scale(sway * (u * 7.0 - age * 5.0).cos() * 0.5))
+        o.pair(q, u, math.Vec3.new(wide, 0.0, 0.0), power)
+    }
+    o.close(first, def, .Energy, true, t, seed, age, p)
+}
+/// Lightning: a line broken again and again at its middle, with weaker side branches.
+fn bolt(mut o: Strips, l: Layer, p: Place, def: u32, seed: u32, age: f32, life: f32) {
+    let t = age / life
+    let (a, b) = (p.at(l.offset), p.at(l.offset.add(l.extent)))
+    let wide = l.width * 0.5 * l.grow.at(t) * p.scale
+    let power = 1.0 - l.flicker * rand(seed, (age * 30.0).to_u32())
+    let main = jagged(a, b, l.chaos, 6, seed)
+    let at = o.pairs.len() / 8
+    for k in 0..main.len() { o.pair(main[k], k.to_f32() / 64.0, math.Vec3.new(wide, 0.0, 0.0), power) }
+    o.close(at, def, l.look, true, t, seed, age, p)
+    for n in 0..l.branches {
+        let from = (rand(seed, 200 + n) * 48.0).to_u64() + 6
+        let run = b.sub(a).scale(0.12 + 0.28 * rand(seed, 300 + n))
+        let side = math.Vec3.new(rand(seed, 400 + n) - 0.5, (rand(seed, 500 + n) - 0.5) * 0.4, rand(seed, 600 + n) - 0.5).scale(run.length() * 1.7)
+        let limb = jagged(main[from], main[from].add(run).add(side), l.chaos * 1.1, 4, hash(seed + n))
+        let start = o.pairs.len() / 8
+        for k in 0..limb.len() {
+            let u = k.to_f32() / 16.0
+            o.pair(limb[k], u, math.Vec3.new(wide * 0.5 * (1.0 - u * 0.7), 0.0, 0.0), power * 0.6 * (1.0 - u * 0.8))
+        }
+        o.close(start, def, l.look, true, t, seed, age, p)
+    }
+}
+fn jagged(a: math.Vec3, b: math.Vec3, chaos: f32, depth: u32, seed: u32) -> Vec<math.Vec3> {
+    let pts: Vec<math.Vec3> = [a, b]
+    let reach = b.sub(a).length() * chaos
+    let (x, y, z) = Place { dir: b.sub(a) }.basis()
+    for d in 0..depth {
+        let next: Vec<math.Vec3> = []
+        for i in 0..pts.len() - 1 {
+            let k = seed + d * 1000 + i.to_u32() * 3
+            let mid = pts[i].add(pts[i + 1]).scale(0.5)
+            next.push(pts[i])
+            next.push(mid.add(x.scale((rand(k, 1) - 0.5) * reach * 2.0)).add(z.scale((rand(k, 2) - 0.5) * reach * 2.0)).add(y.scale((rand(k, 3) - 0.5) * reach * 0.5)))
+        }
+        next.push(pts[pts.len() - 1])
+        pts = next
+        reach *= 0.52
+    }
+    pts
+}
+
+// Built-in debris.
+fn rock_mesh() -> geo.Mesh {
+    let m = geo.sphere(1.0, 8)
+    for i in 0..m.vertex_count() {
+        let p = m.at(i)
+        let k = 0.62 + 0.5 * rand(((p.x * 97.0).round().to_i32() * 7919 + (p.y * 89.0).round().to_i32() * 104729 + (p.z * 83.0).round().to_i32() * 1299709).to_u32(), 3)
+        m.pos[i * 3] = p.x * k
+        m.pos[i * 3 + 1] = p.y * k * 0.8
+        m.pos[i * 3 + 2] = p.z * k
+    }
+    faceted(m)
+}
+fn shard_mesh() -> geo.Mesh {
+    let m = geo.Mesh { name: "shard" }
+    let ring = [math.Vec3.new(0.30, 0.1, 0.0), math.Vec3.new(0.05, 0.2, 0.26), math.Vec3.new(-0.28, 0.0, 0.10), math.Vec3.new(-0.12, 0.15, -0.24), math.Vec3.new(0.2, 0.05, -0.2)]
+    let (top, low) = (math.Vec3.new(0.04, 1.0, 0.0), math.Vec3.new(0.0, -0.7, 0.05))
+    for i in 0..5u64 {
+        let (a, b) = (ring[i], ring[(i + 1) % 5])
+        for t in [(b, a, top), (a, b, low)] {
+            let (p, q, r) = t
+            let k = m.add(p, math.Vec3.Y, 0.0, 0.0)
+            let _ = m.add(q, math.Vec3.Y, 0.0, 0.0)
+            let _ = m.add(r, math.Vec3.Y, 0.0, 0.0)
+            m.tri(k, k + 1, k + 2)
+        }
+    }
+    faceted(m)
+}
+/// A bent leaf-shaped blade.
+fn petal_mesh() -> geo.Mesh {
+    let m = geo.Mesh { name: "petal" }
+    for j in 0..6u32 {
+        let v = j.to_f32() / 5.0
+        let w = 0.5 * (v * std.f32.PI).sin().max(0.0).pow(0.7) * (1.1 - 0.5 * v)
+        for i in 0..3u32 {
+            let u = i.to_f32() - 1.0
+            let _ = m.add(math.Vec3.new(u * w, (v - 0.5) * 1.9, 0.35 * v * v + 0.22 * u * u * w), math.Vec3.Z, 0.0, 0.0)
+        }
+    }
+    for j in 0..5u32 { for i in 0..2u32 {
+        let a = j * 3 + i
+        m.tri(a, a + 1, a + 3)
+        m.tri(a + 1, a + 4, a + 3)
+    } }
+    m.smooth_normals()
+    m
+}
+/// Splits every triangle off and gives it its own flat normal.
+fn faceted(m: geo.Mesh) -> geo.Mesh {
+    let o = geo.Mesh { name: m.name.clone() }
+    for t in 0..m.triangle_count() {
+        let (a, b, c) = (m.at(m.idx[t * 3].to_u64()), m.at(m.idx[t * 3 + 1].to_u64()), m.at(m.idx[t * 3 + 2].to_u64()))
+        let n = b.sub(a).cross(c.sub(a)).normalize_or_zero()
+        if n.dot(n) < 0.5 { continue }
+        let k = o.add(a, n, 0.0, 0.0)
+        let _ = o.add(b, n, 0.0, 0.0)
+        let _ = o.add(c, n, 0.0, 0.0)
+        o.tri(k, k + 1, k + 2)
+    }
+    o
+}
+
+test "bolts start and end where they should and debris is sound" {
+    let (a, b) = (math.Vec3.new(0.0, 10.0, 0.0), math.Vec3.ZERO)
+    let p = jagged(a, b, 0.2, 6, 7)
+    assert p.len() == 65 && p[0].sub(a).length() == 0.0 && p[64].sub(b).length() == 0.0
+    for m in [rock_mesh(), shard_mesh(), petal_mesh()] { assert m.problem() == "" }
+}
