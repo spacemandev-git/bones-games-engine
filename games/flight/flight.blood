@@ -481,7 +481,7 @@ fn air(t: Task, seconds: f32) -> (sky.Weather, sky.Heavens) {
         // The sun comes up while the post is flown out.
         .Mail => (sky.Weather { low: sky.CloudLayer { cover: 0.34, base: 1650.0, height: 900.0 }, high: sky.Cirrus { cover: 0.6, density: 0.8 }, haze: 1.6, fog: 0.00022, fog_falloff: 0.010, ..sky.Weather.CLEAR }, sky.Heavens.angles(5.0 + std.f32.min(seconds * 0.02, 14.0), 112.0))
         .Canyon => (sky.Weather { low: sky.CloudLayer { cover: 0.24, base: 1900.0, height: 700.0 }, ..sky.Weather.CLEAR }, sky.Heavens.angles(41.0, 205.0))
-        .Rescue => (sky.Weather { low: sky.CloudLayer { cover: 0.90, form: 0.42, base: 1150.0, height: 620.0, wind: v3(5.0, 0.0, 2.0) }, high: sky.Cirrus { cover: 0.35 }, ..sky.Weather.CLEAR }, sky.Heavens.angles(17.0, 235.0))
+        .Rescue => (sky.Weather { low: sky.CloudLayer { cover: 0.86, form: 0.42, base: 640.0, height: 430.0, wind: v3(5.0, 0.0, 2.0) }, high: sky.Cirrus { cover: 0.35 }, ..sky.Weather.CLEAR }, sky.Heavens.angles(17.0, 235.0))
         .Short => (sky.Weather { low: sky.CloudLayer { cover: 0.56, base: 1300.0, height: 1300.0, wind: v3(12.0, 0.0, 5.0) }, high: sky.Cirrus { cover: 0.5 }, haze: 1.3, ..sky.Weather.FAIR }, sky.Heavens.angles(30.0, 150.0))
         .Race => (sky.Weather { low: sky.CloudLayer { cover: 0.36, base: 1700.0, height: 1300.0 }, high: sky.Cirrus { cover: 0.6, density: 0.9 }, haze: 1.8, fog: 0.00012, fog_falloff: 0.012, ..sky.Weather.FAIR }, sky.Heavens.angles(10.0, 262.0))
         .Free => (sky.Weather { low: sky.CloudLayer { cover: 0.40, base: 1500.0, height: 1100.0 }, high: sky.Cirrus { cover: 0.4 }, ..sky.Weather.FAIR }, sky.Heavens.angles(34.0, 140.0))
@@ -766,6 +766,29 @@ pub fn main() -> u8 {
             return 0
         }
         let g = init()
+        if app.env("COST") is .Some(_) {
+            while g.play.len() == 0 { frame(mut g) }
+            g.play[0].page = .Pause
+            let masks: [u32; 8] = [0, 8, 16, 63, 0, 8, 16, 63]
+            let least: Vec<f32> = Vec.filled(8 * 33, 1000.0f32)
+            for _round in 0..16 { for m in 0..8u64 {
+                g.play[0].scene.skip = masks[m]
+                for i in 0..12 {
+                    frame(mut g)
+                    if i > 4 { for k in 0..33u64 { if rhi.timing(k.to_u32()) > 0.0 { least[m * 33 + k] = std.f32.min(least[m * 33 + k], rhi.timing(k.to_u32())) } } }
+                }
+            } }
+            for m in 0..8u64 {
+                let line = "without ${masks[m]}:"
+                for k in 1..33u64 { if least[m * 33 + k] < 900.0 && (m == 0 || k < 4 || k == 26) { line.push(" ${k}=${(least[m * 33 + k] * 100.0).round() / 100.0}") } }
+                app.log(line)
+            }
+            return 0
+        }
+        if app.env("MOTION") is .Some(q) {
+            motion(mut g, q.split(":"))
+            return 0
+        }
         if app.env("REEL") is .Some(list) {
             reel(mut g, list)
             return 0
@@ -839,12 +862,44 @@ fn tour(mut g: Game, list: str) needs { rhi.Host, rhi.Plat, rhi.Net, std.tasks.T
         n += 1
     }
 }
+/// Scenery alone along the autopilot's flight, weather and waves held still, so that whatever jumps between two pictures is
+/// a change of detail: "mission:first tick:pictures:ticks between". Pictures go to build/motion/, times to the log.
+fn motion(mut g: Game, q: [str]) needs { rhi.Host, rhi.Plat, rhi.Net, std.tasks.Tasks } {
+    while g.play.len() == 0 { frame(mut g) }
+    g.play[0].bot = true
+    g.play[0].fast = 1
+    g.play[0].start(Task.named(q[0]))
+    g.play[0].scene.frame.post = gfx.Post.STILL
+    let n = [std.num.parse_u64(x) ?? 0 for x in q[1..4]]
+    for _ in 0..n[0] { g.play[0].tick(true) }
+    let slow: Vec<str> = []
+    g.play[0].scene.skip = number("SKIPS", 0.0).to_u32()
+    let seen: f32 = 0.0
+    for i in 0..n[1] + 40 {
+        // The first pictures only fill the tiles around the start.
+        if i >= 40 { for _ in 0..n[2] { g.play[0].tick(true) } }
+        let b = g.play[0].arena.sim.crafts[0].body
+        let ahead = v3(b.vel.x, b.vel.y - 6.0, b.vel.z)
+        let t0 = rhi.Plat.now_ms()
+        g.play[0].still(g.app.w, g.app.h, seq.View.look(b.pos.add(v3(0.0, 1.0, 0.0)), b.pos.add(ahead), 0.95), 0)
+        let ms = rhi.Plat.now_ms() - t0
+        if i < 40 { continue }
+        slow.push("${(ms * 10.0).round() / 10.0}")
+        if rhi.timing(4) != seen {
+            seen = rhi.timing(4)
+            app.log("tile at picture ${i - 40}: ${seen} ms of ${rhi.timing(1)}")
+        }
+        let name = "${1000 + i - 40}"
+        if number("KEEP", 1.0) > 0.0 { app.screenshot("build/motion/${name[1..4]}.png", g.app.w, g.app.h) }
+    }
+    app.log("cpu ms: ${std.text.join(slow, " ")}")
+}
 fn Play.still(mut p: Play, w: u32, h: u32, v: seq.View, i: u32) needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
     p.arena.land.world.follow(v.eye.x, v.eye.z)
     p.actors.remember(p.arena.sim)
-    p.actors.tick(p.arena.sim, p.arena.land, v.eye)
+    if p.fast == 0 { p.actors.tick(p.arena.sim, p.arena.land, v.eye) }
     p.scene.things.clear()
-    p.actors.show(p.arena.sim, p.arena.land, 1.0, 0, false, v.eye, mut p.scene.things)
+    if p.fast == 0 { p.actors.show(p.arena.sim, p.arena.land, 1.0, 0, false, v.eye, mut p.scene.things) }
     let (weather, heavens) = air(p.arena.sim.mission.task, 0.0)
     let c = p.scene.begin(mut p.arena.land, mut p.actors, w, h, Shot { camera: gfx.Camera { near: 0.25, ..v.camera() }, time: 600.0 + i.to_f64() / 60.0, weather, heavens })
     p.scene.finish(p.actors, mut c)

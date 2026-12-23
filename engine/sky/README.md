@@ -13,7 +13,7 @@ f.begin(app.w, app.h, time, cam, env, lights)
 // shadow passes
 s.compute(f, mut c)
 f.begin_opaque(mut c)    // your draws, then s.draw(mut c), then c.end()
-f.begin_late(mut c)      // s.draw_late(mut c), then your draws, then c.end()
+f.begin_late(mut c)      // water, then s.draw_late(mut c), then your draws, then c.end()
 f.finish(mut c)
 ```
 
