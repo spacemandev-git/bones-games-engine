@@ -53,7 +53,8 @@ It reads a line from stdin and writes a line to stdout, in any language. There i
 
 > **The thinker runs with all the rights of your server.** Use only a program you trust, run it as a user of its own if you can, and give it no tools that a player's words could set off.
 
-Of your environment it sees only `PATH`, `HOME` and `LANG`, so secrets of the server are not in it. What it needs beside them you name: `--thinker-env MODEL_KEY,MODEL_URL`.
+Of your environment it sees only `PATH`, `HOME` and `LANG`, so secrets of the server are not in it. A program of the same user can still
+look them up; only a user of its own keeps them from it. What it needs beside them you name: `--thinker-env MODEL_KEY,MODEL_URL`.
 ```
 {"id":17,"who":"mara","woke":"spoken_to","by":"Ann","said":"Could you light the lamp at the quay?","hour":14.5,"at":"mill","left":7,"limit":900,"may":["walk PLACE","light"], …}
 {"id":17,"say":"Not now, Ann. Tonight.","notes":[{"key":"later","text":"Ann wants light at the quay","weight":4}]}

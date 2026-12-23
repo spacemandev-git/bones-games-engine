@@ -63,5 +63,6 @@ flooded; a thinker that obeyed all of them was refused every time, and nobody di
 - Nothing spreads the thoughts over the day: a busy morning may use them up.
 - The words of a thinker are checked for length, web addresses, letters that turn the line, and your list `never`, not for sense or taste: rough, and no protection for children.
 - The thinker has the rights of whoever starts it; only the environment is kept from it (`Thinker.pass`). Four visitors from four addresses can still use up the talk of a day.
+- About as many new guest names as somebody has memories (40 for the three in `start_world`) push out their notes about who spoke to them.
 - No real model has been tried with it. A thinker needs processes: not in browsers, where the scripted one inside the game works.
 - They know the world by the places and facts you give them. They do not see, and do not talk to each other.
