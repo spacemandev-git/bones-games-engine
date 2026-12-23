@@ -1,27 +1,43 @@
-// node --test --test-force-exit tools/agent/test/playtest.test.mjs: every bug games/agent_demo can switch on is found, and the healthy game passes.
-import { test, before } from 'node:test'
+// node --test --test-force-exit tools/agent/test/playtest.test.mjs (one alone: --test-name-pattern="dead|fall"): every bug games/agent_demo can switch on is found, and the healthy game passes.
+import { test, before, describe } from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { Session } from '../core.mjs'
 import { build } from '../build.mjs'
 import { start, Link, forget } from '../link.mjs'
 import { fromFile } from '../script.mjs'
-import { playtest, signature } from '../playtest.mjs'
+import { playtest, judged, signature } from '../playtest.mjs'
 
-const ctx = { session: new Session('test-play') }; let exe; before(async () => { exe = await build(ctx, 'agent_demo', false) })
-const run = async bug => { const r = await playtest(ctx, 'agent_demo', { exe, env: bug ? { BUG: bug } : {} }); console.log(r.text.split('\n').slice(0, 3).join('\n')); return r }
+let exe; before(async () => { exe = await build({ session: new Session('test-play') }, 'agent_demo', false) })
+/// A folder of its own for every bug, so that they can be looked for side by side.
+const own = bug => ({ session: new Session(`test-play-${bug || 'none'}`) })
+const run = async bug => { const r = await playtest(own(bug), 'agent_demo', { exe, env: bug ? { BUG: bug } : {}, ...(bug === 'spike' ? { crowded: '', load: '' } : {}) }); console.log(r.text.split('\n').slice(0, 3).join('\n')); return r }
+const ctx = own('more')
 /// Replays the input file of a finding on a fresh game.
-async function replay(f, bug) { const p = start(ctx.session, 'agent_demo', { exe, size: '64x64', env: { BUG: bug }, paused: true }); try { const l = await Link.open(p.r), h = fromFile(readFileSync(f.script, 'utf8')); return await l.play(h.events, Math.max(1, f.history.t), { draw: 'none' }) } finally { forget(p.r) } }
+async function replay(f, bug) { const p = start(own(bug).session, 'agent_demo', { exe, size: '64x64', env: { BUG: bug }, paused: true }); try { const l = await Link.open(p.r), h = fromFile(readFileSync(f.script, 'utf8')); return await l.play(h.events, Math.max(1, f.history.t), { draw: 'none' }) } finally { forget(p.r) } }
 
-test('the healthy game passes and is won', async () => { const r = await run(''); assert.ok(r.ok, r.text); assert.equal(r.done.length, 2); assert.deepEqual(r.missed, []) })
-const want = { dead: ['dead control', /"dash" \(Shift\)/], softlock: ['soft lock', /no input changes anything/], fall: ['fell out of the world', /left the world/], stuck: ['stuck', /cannot leave \(\S+ \S+ -3[45]/], spike: ['frame spike', /slow frame/], gpu: ['GPU error', /bad handle/], silent: ['silent sound', /nothing was audible/], unreachable: ['goal not reached', /"finish"/], nan: ['broken number', /"player" became NaN/], random: ['not deterministic', /sweeper/], crash: ['crash', /bounds_check.*course\.blood/], pad: ['dead gamepad control', /"dash" works on Shift but not on the pad \(L1\)/] }
-for (const [bug, [kind, text]] of Object.entries(want)) test(`BUG=${bug} is found as "${kind}", with a picture and a replay`, async () => {
-  const r = await run(bug), f = r.findings.find(f => f.kind === kind); assert.ok(f, r.text); assert.match(f.text, text); assert.ok(f.script); if (bug !== 'crash') assert.ok(f.picture); assert.deepEqual(r.findings.filter(x => x !== f).map(x => `${x.kind}: ${x.text}`), [], 'no false alarms')
-  if (bug === 'fall') { const s = await replay(f, bug); assert.ok(s.player[1] < -9) } if (bug === 'stuck') { const a = await replay(f, bug), b = await replay(f, bug); assert.equal(signature(a), signature(b)); assert.ok(a.player[2] < -33.9) }
+// Three at once, more are no faster: each starts up to eight games together, and a graphics driver opens them one after the other.
+describe('playtest', { concurrency: 3 }, () => {
+  test('the healthy game passes and is won', async () => { const r = await run(''); assert.ok(r.ok, r.text); assert.equal(r.done.length, 2); assert.deepEqual(r.missed, []) })
+  const want = { dead: ['dead control', /"dash" \(Shift\)/], softlock: ['soft lock', /no input changes anything/], fall: ['fell out of the world', /left the world/], stuck: ['stuck', /cannot leave \(\S+ \S+ -3[45]/], spike: ['frame spike', /slow frame/], gpu: ['GPU error', /bad handle/], silent: ['silent sound', /nothing was audible/], unreachable: ['goal not reached', /"finish"/], nan: ['broken number', /"player" became NaN/], random: ['not deterministic', /sweeper/], crash: ['crash', /bounds_check.*course\.blood/], pad: ['dead gamepad control', /"dash" works on Shift but not on the pad \(L1\)/] }
+  for (const [bug, [kind, text]] of Object.entries(want)) test(`BUG=${bug} is found as "${kind}", with a picture and a replay`, async () => {
+    const r = await run(bug), f = r.findings.find(f => f.kind === kind); assert.ok(f, r.text); assert.match(f.text, text); assert.ok(f.script); if (bug !== 'crash') assert.ok(f.picture); assert.deepEqual(r.findings.filter(x => x !== f).map(x => `${x.kind}: ${x.text}`), [], 'no false alarms')
+    if (bug === 'fall') { const s = await replay(f, bug); assert.ok(s.player[1] < -9) } if (bug === 'stuck') { const a = await replay(f, bug), b = await replay(f, bug); assert.equal(signature(a), signature(b)); assert.ok(a.player[2] < -33.9) }
+  })
 })
 test('without copies of the game the same is found', async () => { const r = await playtest(ctx, 'agent_demo', { exe, copies: false, env: { BUG: 'unreachable' } }); assert.deepEqual(r.findings.map(f => f.kind), ['goal not reached'], r.text); assert.equal(r.done.length, 1) })
 test('without drawing goals and controls are still judged', async () => { const r = await playtest(ctx, 'agent_demo', { exe, draw: false, env: { BUG: 'dead' } }); assert.deepEqual(r.findings.map(f => f.kind), ['dead control'], r.text); assert.deepEqual(r.images, []); assert.match(r.text, /nothing was drawn/) })
 test('the browser build does the same, and is caught when it does not', async () => {
   const web = await build(ctx, 'agent_demo', true), good = await playtest(ctx, 'agent_demo', { exe, web }); assert.ok(good.ok, good.text); assert.match(good.text, /browser: 7 keys and 3 pad inputs do the same as natively, the best run ends in the same state there, no page or GPU errors/)
   const bad = await playtest(ctx, 'agent_demo', { exe, web, env: { BUG: 'web' } }), f = bad.findings[0]; assert.deepEqual(bad.findings.map(f => f.kind), ['browser differs'], bad.text); assert.match(f.text, /the player.*after "dash" on the keyboard \(Shift\)/); assert.match(bad.text, /--web/)
+})
+test('slow frames are told but not judged while others use the GPU', async () => { const r = await playtest(ctx, 'agent_demo', { exe, env: { BUG: 'spike' }, crowded: 'other programs already use 90% of the GPU: x' }); assert.ok(r.ok, r.text); assert.match(r.text, /slow frames? \(\d+ ms at [\d.]+ s\) not judged, because other programs already use 90% of the GPU: test again/) })
+test('a cancelled test tells what it knows by then', async () => {
+  const stop = new AbortController(), said = [], progress = t => { said.push(t); if (t === 'random input') stop.abort() }
+  await assert.rejects(playtest({ ...ctx, signal: stop.signal, progress }, 'agent_demo', { exe }), e => e.refusal && /cancelled after \d+ s; goals reached so far 2\/2: /.test(e.message)); assert.ok(said.includes('learning the controls'))
+})
+test('one lone slow frame on a busy machine is a note; several, or one on a calm machine, count', () => {
+  const load = 'the machine is busy (load 41 on 10 cores): times are too high', one = [[323, 27.2]], two = [...one, [400, 60]]
+  assert.deepEqual(judged(one, '', load), { spikes: [], note: 'one slow frame (27 ms at 5.4 s) not judged, because the machine is busy (load 41 on 10 cores): test again when it is calm' })
+  assert.deepEqual(judged(one, '', ''), { spikes: one }); assert.deepEqual(judged(two, '', load), { spikes: two }); assert.deepEqual(judged([], 'x', load), { spikes: [] })
 })

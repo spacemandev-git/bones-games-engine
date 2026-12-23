@@ -85,7 +85,7 @@ export class Link {
     this.ticker = setInterval(() => { if (this.wait.size && starting(r)) say(waitingFor(r)) }, 10000).unref()
     this.r = r; this.s = s; this.n = 0; this.wait = new Map(); this.closed = false; let buf = []
     s.on('data', d => { let i, from = 0; while ((i = d.indexOf(10, from)) >= 0) { buf.push(d.subarray(from, i)); const line = Buffer.concat(buf).toString('utf8'); buf = []; from = i + 1; this.take(line) } if (from < d.length) buf.push(d.subarray(from)) })
-    s.on('error', () => {}); s.on('close', () => { this.closed = true; clearInterval(this.ticker); for (const w of this.wait.values()) w.no(this.gone()); this.wait.clear() })
+    s.on('error', () => {}); s.on('close', () => { this.closed = true; clearInterval(this.ticker); for (const w of this.wait.values()) { clearTimeout(w.timer); w.no(this.gone()) } this.wait.clear() })
   }
   gone() { const e = new Refusal(`${this.r.game} stopped while it was being used`, `read its log:\n${reason(this.r)}`); e.gone = true; return e }
   take(line) { let m; try { m = JSON.parse(line) } catch { return } const w = this.wait.get(m.id); if (!w) return; this.wait.delete(m.id); clearTimeout(w.timer); m.ok ? w.ok(m) : w.no(new Refusal(m.error)) }

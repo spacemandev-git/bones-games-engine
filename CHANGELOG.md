@@ -9,6 +9,22 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 ## [Unreleased]
 
 ### Added
+- Threads in the browser: `par.chunks` runs on up to four threads there, with no change to your game and with the same bits. Build again with `tools/build-web.sh` or `tools/pack.sh` and publish the whole folder: it holds a second game file and `isolate.js`. A static host needs no settings, and threads start with a player's second visit; on itch.io switch on "SharedArrayBuffer support". Without them the game runs on one thread as before. [How it works](docs/WEB_THREADS.md).
+- A small game, [Low Tide](games/low_tide/README.md): carry five bells home over the sand before the sea returns. It shows a tide that rises over a beach, wet sand as a surface shader, and a start behind a picture.
+
+  What it gives, in Chromium on an M4 Mac at 960x540:
+
+  | Scene | Frames per second, 1 thread | 4 threads | Game code per frame, 1 thread | 4 threads |
+  | --- | --- | --- | --- | --- |
+  | 25,000 walkers finding their way | 18 | 60 | 53.3 ms | 7.7 ms |
+  | 6,000 falling bodies | 10 | 48 | 95.4 ms | 13.8 ms |
+  | 3,000 falling bodies | 55 | 60 | 12.6 ms | 7.0 ms |
+  | 10,000 walkers | 59 | 60 | 6.5 ms | 2.8 ms |
+  | A cloth curtain; 4,000 dancers | 56 to 60 | 54 to 56 | 3 to 4 ms | no gain |
+
+  Big crowds, much physics and the making of large worlds gain. Light scenes do not, nor do those that wait for the graphics card.
+- `foliage.grow_in` grows a plant in a bark that you made yourself, and `geo.Steps` is an exact, quick table for a rising function from 0..1 to a byte, such as a colour curve.
+- `tools/test.sh`: every test side by side; `--changed` runs only those your changes touch.
 - Ten small complete games to start from: `tools/bones new NAME --kind first`, or `third`, `side`, `top`, `boat`, `flight`, `race`, `tiles`, `click`, `coop`. Six of them keep their world in a scene file that the running game follows.
 - [`kit`](engine/kit/README.md): the wiring every game shares, so that a small game fits in 200 lines: window, sky, camera, keys and gamepad, menus, settings, heroes, vehicles, creatures that chase, levels with pickups, goals, gates and people, films, and `kit.Country` for landscapes.
 - `kit`: people and heroes are finished characters of `cast`: `npc who=witch` in a scene file, `Hero.cast` and `Kit.actor` in code; the starter games show them, on greener ground and in better light.
@@ -53,6 +69,7 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - For films: movement between ticks (`Batch.between`, `Drape.between`, `Vfx.look_back`), sharper shadow maps (`set_shadow_size`, `set_lamp_size`), pictures drawn up to twice as large (`Post.scale`), and `Stage.steady`, which keeps the quality.
 - `stage`: `exposure`, `shadows` and your own `lights`.
 - Films of a running game with real motion blur, camera keys and colour: `games/film` for any demo, `tools/film.sh` to run it, and [the trailer](docs/trailer.md) as an example.
+- `tools/bones playtest` tells what it is doing without a terminal too, and what it has found when it is interrupted.
 
 ### Changed
 - `net` speaks protocol 2: old and new games cannot play together, and an old relay does not fit. Build the relay again, put it up, and give all players the new game.
@@ -61,12 +78,21 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - Linux releases from `tools/pack.sh` start on every system with glibc 2.31 or newer, not only on ones as new as yours. Run `tools/fetch-native.sh` once more before you pack: it fetches what this needs.
 - `vfx`: smoke throws a soft shadow of the sun on the scene and is lit by the glow of other effects. Look at your effects again: scenes with much smoke become darker below it.
 - Errors about a wrong buffer, texture or pipeline name the kind of thing that was expected.
-- GPU timer slots: `ui` now times in 61 and 62, `sprite` in 63 and 64, `gfx` in 1 to 3 and 24 to 60. If you read a slot by its number, use the name instead, such as `gfx.TIMER_FINAL`.
+- GPU timer slots: `ui` now times in 61 and 62, `sprite` in 63 and 64, `gfx` in 1 to 3, 16, 18 and 24 to 60. If you read a slot by its number, use the name instead, such as `gfx.TIMER_FINAL`.
 - Glass whose material has `alpha: .Blend` is drawn as a thin wall. Leave `alpha` as it is for solid glass that acts as a lens.
 - `gfx`: lamps cast shadows in every demo now. If your game loops over `0..gfx.CASCADES`, loop over `frame.shadows()` instead to get them; give lamps that only tint `shadow: false`.
 - Model recipes: a `loft` with a negative size, or with an empty section in the middle, is refused; it used to give a wrong shape. For a line of points use `pipe`.
+- Five Beacons: the mountains behind the coast have gullies, ledges and scree, where one smooth orange wall stood.
+- Five Beacons: the five dots that count the beacons can be seen, and the touch hint fits on a phone.
+- The ruins: the two switches say what they show, candles wake ahead of the ranger, and the end names what still sleeps.
+- The cast: faces keep a little light away from the fire, and the words say how to light the lanterns.
+- The isles: the help stands on a dark plate and is larger; the camera goes round houses and under trees instead of into them.
+- `tools/bones playtest` no longer fails a game for slow frames while other programs use the GPU, or for one lone slow frame while the machine is overloaded: it notes them. On Linux with an NVIDIA card it can now tell, and so can `profile`.
+- `tools/bones playtest` looks for one goal by random moves for a minute at most, and says when a slow start of the game makes the test long.
 
 ### Fixed
+- `net`: a room or watch code typed with letters outside ASCII is refused; it used to stop the game. A match message of one byte cannot stop a guest any more.
+- `globe`: map lists and building plans refuse numbers such as `nan` or `1e39` and stairs of impossible size, and name the line. `mixer`: a damaged Ogg file cannot put samples into the mix that are not numbers.
 - `anim`: held feet roll over heel and ball instead of sliding (5 mm a step, was 56), feet no longer jump between walk and run, paws no longer drag in fast gaits, and distant people in crowds move evenly.
 - `sky`: far clouds no longer flicker in front of trees at dusk, and puddles mirror whole clouds.
 - `seq`: a `Group` shot no longer drifts to its default distance.
@@ -80,6 +106,13 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - `mixer`: the report on a sound names only tones that are really in it.
 - `foliage`: flowers keep their shape further away on large pictures.
 - Demos: no slit of sky under the islands of Isle, no holes in the mist of Jungle, no sky in the puddles beside the walls of Ruins.
+- Five Beacons: the keeper's thighs no longer come through the tunic; the cloak makes room for the swinging hem.
+- The ruins: nobody runs on the spot against a wall, a pillar or the altar.
+- The cast: one sound button instead of two; on a phone the buttons make room for the walking thumb; neighbours no longer stand before the lens.
+- The jungle: beside a cliff the camera changes shoulders and goes round; it no longer looks at rock, into the explorer or down on her from above.
+- Meadow: a phone sees the whole word BONES, and the first step glides into the view behind the walker instead of cutting away from the word.
+- Neon: the courier stops at walls and at the ends of the street instead of running on the spot, and the hint is large enough to read.
+- The cast: neighbours who stand between the camera and the chosen character step out of the picture.
 
 ### Faster
 - `net`: snapshots for players in a crowd take less than half the time.
@@ -89,6 +122,7 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - `vgeo` scenes take about a third less GPU time. Call `v.light(frame, mut cmd)` after the shadow passes and before `begin_opaque` to get all of it.
 - Water takes about a sixth less GPU time; particle fluids skip empty blocks and hidden drops.
 - Scattering plants takes half the time in browsers.
+- Loading: models are shaded in half the time, plants are painted faster, and a browser game with sound no longer stands still for up to a second while the sound starts.
 
 ## [0.1.0] - 2026-12-22
 
