@@ -89,12 +89,16 @@ fn Scene.build(s: Scene, rec: u32, name: str, k: Making, mut m: geo.Model, mut r
         nrm = Layer { by: .Corner, width: 3, data: normals(p, ring, faces, smooth, mirrored, mut r)? }
         skew = SAME
     }
-    let uv = s.layer(s.uv_layer(rec, k.uv), "UV", "UVIndex", 2, mut r)?
+    let uv = s.layer(s.uv_layer(rec, k.uv, mut w), "UV", "UVIndex", 2, mut r)?
     let tint = s.layer(s.t.child(rec, "LayerElementColor"), "Colors", "ColorIndex", 4, mut r)?
     if tint.data.len() > 0 && unpainted(mut tint.data) { r.warn("vertex colours of \"$name\" that nobody painted (black everywhere, or black and clear) were left out") }
-    // Faces by material.
     let slots = std.num.max(k.mats.len(), 1)
     let which = s.layer(s.t.child(rec, "LayerElementMaterial"), "Materials", "", 1, mut r)?
+    // Every node that shows this mesh unpacks all of it again.
+    let cost = raw.len() + nrm.data.len() + nrm.idx.len() + uv.data.len() + uv.idx.len() + tint.data.len() + tint.idx.len() + which.data.len() + which.idx.len()
+    if w.left < cost { fail bad("the FBX shows the mesh \"$name\" so often that reading it would take minutes") }
+    w.left -= cost
+    // Faces by material.
     r.charge(count * 8 + slots * 8 + n * 12)?
     let slot: Vec<u32> = Vec.filled(count, 0u32)
     let start: Vec<u64> = Vec.filled(slots + 2, 0u64)
@@ -120,6 +124,7 @@ fn Scene.build(s: Scene, rec: u32, name: str, k: Making, mut m: geo.Model, mut r
         let corners: u64 = 0
         for i in from..to { corners += (faces[order[i].to_u64() + 1] - faces[order[i].to_u64()]).to_u64() }
         let size = corners * (8 + 32 + 12 + if tint.data.len() > 0 { 16 } else { 0 } + if k.joints.len() > 0 { 32 } else { 0 })
+        size += 256 + name.len()
         r.charge(size)?
         kept += size
         let g = geo.Mesh { name: name.clone(), material: if q < k.mats.len() { k.mats[q] } else { 0 }, pos: Vec.with_capacity(corners * 3), nrm: Vec.with_capacity(corners * 3), idx: Vec.with_capacity(corners * 3) }
@@ -135,12 +140,17 @@ fn Scene.build(s: Scene, rec: u32, name: str, k: Making, mut m: geo.Model, mut r
             for c in a..b { if ring[c] < 0 { whole = false } }
             if !whole { continue }
             me.clear()
+            // For corners without a normal; worked out once, for a polygon may have a million of them.
+            let plane: Option<math.Vec3> = .None
             for c in a..b {
                 let v = ring[c].to_u64()
                 let d = V {}
                 if nrm.at(c, v, f) is .Some(x) { d = skew.turn(V { x: nrm.data[x * 3].to_f64(), y: nrm.data[x * 3 + 1].to_f64(), z: nrm.data[x * 3 + 2].to_f64() }).unit() }
                 let e = d.small()
-                if !(e.length_sq() > 0.5) { e = flat(p, ring[a..b], mirrored) }
+                if !(e.length_sq() > 0.5) {
+                    e = plane ?? flat(p, ring[a..b], mirrored)
+                    plane = .Some(e)
+                }
                 let (tu, tv) = if uv.at(c, v, f) is .Some(x) { (fine(uv.data[x * 2], 0.0), 1.0 - fine(uv.data[x * 2 + 1], 1.0)) } else { (0.0f32, 0.0f32) }
                 if q < k.place.len() {
                     tu = tu * k.place[q][0] + k.place[q][2]
@@ -204,10 +214,11 @@ fn Scene.build(s: Scene, rec: u32, name: str, k: Making, mut m: geo.Model, mut r
 }
 @inline fn fine(x: f32, other: f32) -> f32 { if x.is_finite() { x } else { other } }
 /// The texture coordinates called `name`, or the first ones.
-fn Scene.uv_layer(s: Scene, rec: u32, name: str) -> u32 {
+fn Scene.uv_layer(s: Scene, rec: u32, name: str, mut w: Work) -> u32 {
     let c = s.t.inner(rec)
     let first: u32 = 0
     while c != 0 {
+        w.left -= std.num.min(w.left, 4)
         if s.t.is(c, "LayerElementUV") {
             if first == 0 { first = c }
             if name.is_empty() || s.t.word(s.t.child(c, "Name")) == name { return c }
