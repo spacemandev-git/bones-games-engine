@@ -59,11 +59,18 @@ fn rd_lit(i: O) -> vec3f {
 @fragment fn fs(i: O) -> @location(0) vec4f { return vec4f(rd_lit(i), 1); }
 @fragment fn rim(i: O) -> @location(0) vec4f { let alpha = rd_rim(i.w.xz, abs(i.at.x) - i.at.z, 1.0 - i.k.x); if (alpha < 0.004) { discard; } return vec4f(rd_lit(i), alpha); }
 """
+/// The road once more for labels. Of the ragged rim it owns what covers more than half of the land.
+const ROAD_LABEL: str = """
+fn rd_label(i: O) -> BonesLabel { let up = normalize(cross(dpdy(i.w), dpdx(i.w))); return bones_label(i.p, select(-up, up, up.y > 0.0), BONES_ROAD, BONES_ROAD, vec4f(i.w, 1)); }
+@fragment fn label(i: O) -> BonesLabel { return rd_label(i); }
+@fragment fn rim_label(i: O) -> BonesLabel { if (rd_rim(i.w.xz, abs(i.at.x) - i.at.z, 1.0 - i.k.x) < 0.5) { discard; } return rd_label(i); }
+"""
 pub struct RoadView {
     middle: rhi.Pipeline
     rims: rhi.Pipeline
     vb: rhi.Buffer
     ib: rhi.Buffer
+    scene: rhi.Layout
     /// Centre and radius of a stretch, its first index, and how many indices its middle and its rims have.
     parts: Vec<(math.Vec3, f32, u32, u32, u32)> = []
 }
@@ -88,7 +95,7 @@ pub fn RoadView.new(f: gfx.Frame, s: Stage) -> RoadView needs { rhi.Host } {
     let ix: Vec<u32> = []
     let rows = ((s.road.points.len() - 1).to_f32() * GAP / ROW).to_u32()
     let n = ACROSS
-    let r = RoadView { middle: rhi.Pipeline {}, rims: rhi.Pipeline {}, vb: rhi.Buffer {}, ib: rhi.Buffer {} }
+    let r = RoadView { middle: rhi.Pipeline {}, rims: rhi.Pipeline {}, vb: rhi.Buffer {}, ib: rhi.Buffer {}, scene: f.layout }
     let rims: Vec<u32> = []
     for j in 0..=rows {
         let run = j.to_f32() * ROW
@@ -111,20 +118,23 @@ pub fn RoadView.new(f: gfx.Frame, s: Stage) -> RoadView needs { rhi.Host } {
         }
     }
     let sh = rhi.shader("${gfx.PRELUDE}${ROAD}")
-    let buffers: Vec<rhi.VertexBuffer> = [rhi.VertexBuffer { stride: 40, attrs: [rhi.Attr { format: rhi.VF_F32X3, offset: 0, location: 0 }, rhi.Attr { format: rhi.VF_F32X3, offset: 12, location: 1 }, rhi.Attr { format: rhi.VF_F32X4, offset: 24, location: 2 }] }]
+    let buffers = road_vertices()
     r.middle = rhi.pipeline(rhi.PipelineDesc { vs: sh, fs: sh, layouts: [f.layout], cull: .None, depth_format: gfx.DEPTH, samples: gfx.SAMPLES, targets: [rhi.Target { format: gfx.HDR }], buffers: buffers.clone() })
     r.rims = rhi.pipeline(rhi.PipelineDesc { vs: sh, fs: sh, vs_entry: "rim_vs", fs_entry: "rim", layouts: [f.layout], cull: .None, depth_format: gfx.DEPTH, depth_write: false, samples: gfx.SAMPLES, targets: [rhi.Target { format: gfx.HDR, blend: .Alpha }], buffers })
     r.vb = rhi.buffer_f32(v, rhi.BUF_VERTEX)
     r.ib = rhi.buffer_u32(ix, rhi.BUF_INDEX)
     r
 }
+fn road_vertices() -> Vec<rhi.VertexBuffer> { [rhi.VertexBuffer { stride: 40, attrs: [rhi.Attr { format: rhi.VF_F32X3, offset: 0, location: 0 }, rhi.Attr { format: rhi.VF_F32X3, offset: 12, location: 1 }, rhi.Attr { format: rhi.VF_F32X4, offset: 24, location: 2 }] }] }
 /// In the opaque pass, before the land: what the road hides is not worked out.
 pub fn RoadView.draw(r: RoadView, mut c: rhi.Cmd) { r.stretches(mut c, false) }
 /// After the land, which shows through the rims.
 pub fn RoadView.draw_rims(r: RoadView, mut c: rhi.Cmd) { r.stretches(mut c, true) }
 fn RoadView.stretches(r: RoadView, mut c: rhi.Cmd, rims: bool) {
     let v = gfx.view_of(c)
-    c.pipeline(if rims { r.rims } else { r.middle })
+    let pipe = if rims { r.rims } else { r.middle }
+    c.pipeline(pipe)
+    gfx.twin(mut c, pipe) { rhi.Twin { wgsl: "${ROAD}${ROAD_LABEL}", desc: rhi.PipelineDesc { vs: rhi.Shader {}, vs_entry: if rims { "rim_vs" } else { "vs" }, fs_entry: if rims { "rim_label" } else { "label" }, layouts: [r.scene], cull: .None, buffers: road_vertices() } } }
     c.vertices(0, r.vb, 0)
     c.indices(r.ib)
     for p in r.parts {
