@@ -56,6 +56,9 @@ frames; CPU times are from a busy M4.
 beyond. Flights of up to 300 consecutive frames over alpine, canyon and dunes were compared frame by frame: tiles change
 size and load without a jump; the most that was left is a few pixels on stones far off.
 
+`ViewDesc { fine: 1.0, spacing: 0.12, detail: 1.5, page: 2048 }` is for films: snow with drifts, wind ridges and glitter, rock with cracks,
+sharp borders between them. It needs a strong GPU, `Map.surface` does not know its relief (up to 0.4 m), and `fine: 0` changes nothing.
+
 ## Limits
 
 - Drainage follows brushes only when `drain` is called, and it looks at the whole map (about 0.15 s). Fine tiles are cut
