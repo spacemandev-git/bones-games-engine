@@ -21,6 +21,9 @@ let screen = mat.Screen.new(frame)
 let crt = screen.add("crt", mat.effect_source("crt"))
 ```
 
+`gfx.Batch` takes the same textures, with instancing, levels of detail and lamp shadows, but without layers, relief or custom
+shaders: `batch.add_maps(mesh, baked.material(), baked.maps())`. It copies them, so `baked.destroy()` may follow.
+
 Each frame: `paint.clear(); paint.push(mesh, stone, matrix); paint.upload()`, `frame.begin(..)`, `screen.upload(frame)`, then
 `paint.cast` / `draw` / `draw_late` inside the shadow, opaque and late passes, and `screen.apply` after `frame.finish`.
 
