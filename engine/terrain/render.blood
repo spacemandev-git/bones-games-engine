@@ -1,0 +1,488 @@
+namespace terrain
+
+/// How the land is drawn. The defaults suit a walk or a low flight.
+@derive(Copy) pub struct ViewDesc {
+    /// Metres to the horizon of the drawn land, 500..60000.
+    pub reach: f32 = 14000.0
+    /// 0.3..3. Smaller triangles further out; vertex work grows with the square.
+    pub detail: f32 = 0.55
+    /// Metres between vertices next to the camera, 0.1..4.
+    pub spacing: f32 = 0.5
+    /// Metres at which bumps smaller than the map's samples have faded out, 0..2000. 0 turns them off.
+    pub bumps: f32 = 420.0
+    /// Repeat the map mirrored beyond its edges, so there is land to the horizon. Off, its edge heights run on.
+    pub mirror: bool = true
+    /// Texels along one side of each material page, 256..2048.
+    pub page: u32 = 1024
+}
+/// Side of a tile in vertices steps; a quarter of it is drawn where a coarser tile is only partly replaced.
+const STEPS: u32 = 64
+const LEVELS: u64 = 16
+/// Metres of small bumps for rock, dirt, grass, sand, snow, mud, gravel, asphalt.
+const BUMP: [f32; 8] = [0.85, 0.20, 0.09, 0.07, 0.12, 0.08, 0.16, 0.0]
+/// Metres of crags on bare rock, seen three times as far as the small bumps.
+const CRAG: f32 = 2.8
+/// Metres per repeat of each material page.
+const REPEAT: [f32; 8] = [5.0, 2.4, 1.6, 2.6, 4.0, 3.0, 2.2, 1.8]
+
+/// Lowest and highest ground in blocks of 4, 8, 16 … samples, for culling.
+struct Bounds { n: i32, lo: Vec<Vec<f32>>, hi: Vec<Vec<f32>>, side: Vec<i32> }
+fn Bounds.of(h: [f32], n: u32) -> Bounds {
+    let b = Bounds { n: n.to_i32(), lo: [], hi: [], side: [] }
+    let m = (n.to_i32() + 2) / 4
+    loop {
+        let c = (m * m).to_u64()
+        b.lo.push(Vec.filled(c, std.f32.INFINITY))
+        b.hi.push(Vec.filled(c, std.f32.NEG_INFINITY))
+        b.side.push(m)
+        if m <= 1 { break }
+        m = (m + 1) / 2
+    }
+    b.refresh(h, Rect { x0: 0, z0: 0, x1: n, z1: n })
+    b
+}
+fn Bounds.refresh(mut b: Bounds, h: [f32], r: Rect) {
+    let m = b.side[0]
+    // A block owns the samples on both of its borders.
+    let (bx0, bz0) = (std.num.max(r.x0.to_i32() - 1, 0) / 4, std.num.max(r.z0.to_i32() - 1, 0) / 4)
+    let (bx1, bz1) = (std.num.min(r.x1.to_i32() / 4, m - 1), std.num.min(r.z1.to_i32() / 4, m - 1))
+    for j in bz0..bz1 + 1 { for i in bx0..bx1 + 1 {
+        let (lo, hi): (f32, f32) = (std.f32.INFINITY, std.f32.NEG_INFINITY)
+        for z in j * 4..std.num.min(j * 4 + 5, b.n) { for x in i * 4..std.num.min(i * 4 + 5, b.n) {
+            let v = h[(z * b.n + x).to_u64()]
+            lo = std.f32.min(lo, v)
+            hi = std.f32.max(hi, v)
+        } }
+        b.lo[0][(j * m + i).to_u64()] = lo
+        b.hi[0][(j * m + i).to_u64()] = hi
+    } }
+    for l in 1..b.side.len() {
+        let (up, s) = (b.side[l - 1], b.side[l])
+        for j in bz0 >> l.to_i32()..(bz1 >> l.to_i32()) + 1 { for i in bx0 >> l.to_i32()..(bx1 >> l.to_i32()) + 1 {
+            let (lo, hi): (f32, f32) = (std.f32.INFINITY, std.f32.NEG_INFINITY)
+            for z in j * 2..std.num.min(j * 2 + 2, up) { for x in i * 2..std.num.min(i * 2 + 2, up) {
+                lo = std.f32.min(lo, b.lo[l - 1][(z * up + x).to_u64()])
+                hi = std.f32.max(hi, b.hi[l - 1][(z * up + x).to_u64()])
+            } }
+            b.lo[l][(j * s + i).to_u64()] = lo
+            b.hi[l][(j * s + i).to_u64()] = hi
+        } }
+    }
+}
+/// Lowest and highest sample between fractional sample places, on a folded or clamped map.
+fn Bounds.span(b: Bounds, x0: f32, z0: f32, x1: f32, z1: f32, mirror: bool) -> (f32, f32) {
+    let top = b.side.len() - 1
+    let l: u64 = 0
+    while l < top && (x1 - x0) > (4u64 << l).to_f32() * 2.0 { l += 1 }
+    let size = (4u64 << l).to_f32()
+    let s = b.side[l]
+    let (lo, hi): (f32, f32) = (std.f32.INFINITY, std.f32.NEG_INFINITY)
+    let m = b.n - 1
+    let (i0, i1) = (((x0 - 1.0) / size).floor().to_i32(), ((x1 + 1.0) / size).floor().to_i32())
+    let (j0, j1) = (((z0 - 1.0) / size).floor().to_i32(), ((z1 + 1.0) / size).floor().to_i32())
+    for j in j0..j1 + 1 { for i in i0..i1 + 1 {
+        // A block may straddle the fold, so look at both of its ends.
+        for (u, v) in [(i.to_f32() * size + 0.5, j.to_f32() * size + 0.5), (i.to_f32() * size + size - 0.5, j.to_f32() * size + size - 0.5)] {
+            let q = (std.num.min(fold(v.floor().to_i32(), m, mirror) / size.to_i32(), s - 1) * s + std.num.min(fold(u.floor().to_i32(), m, mirror) / size.to_i32(), s - 1)).to_u64()
+            lo = std.f32.min(lo, b.lo[l][q])
+            hi = std.f32.max(hi, b.hi[l][q])
+        }
+    } }
+    (lo, hi)
+}
+fn fold(i: i32, m: i32, mirror: bool) -> i32 {
+    if !mirror { return std.num.clamp(i, 0, m) }
+    let k = ((i % (2 * m)) + 2 * m) % (2 * m)
+    if k > m { 2 * m - k } else { k }
+}
+
+/// Draws a `Map`. Each frame: `update` with the camera, then `compute` in the command list, `cast` in every shadow
+/// pass and `draw` in the opaque pass.
+pub struct View {
+    pub desc: ViewDesc
+    /// Triangles sent to the visible pass and to all shadow passes together last frame.
+    pub triangles: u64 = 0
+    pub cast_triangles: u64 = 0
+    n: u32
+    cell: f32
+    origin: f32
+    bounds: Bounds
+    tints: Vec<Tint>
+    sea: f32
+    uni: rhi.Buffer
+    heights: rhi.Texture
+    splat_a: rhi.Texture
+    splat_b: rhi.Texture
+    slopes: rhi.Texture
+    sun: rhi.Texture
+    paint: rhi.Texture
+    grain: rhi.Texture
+    pages: u32
+    group: rhi.Group
+    cast_group: rhi.Group
+    draw_pipe: rhi.Pipeline
+    cast_pipe: rhi.Pipeline
+    grid: rhi.Buffer
+    index: rhi.Buffer
+    tiles: rhi.Buffer
+    quarter: u32
+    job: rhi.Buffer
+    job_layout: rhi.Layout
+    job_group: rhi.Group
+    ground_group: rhi.Group
+    relief_pipe: rhi.Pipeline
+    sun_pipe: rhi.Pipeline
+    bake_pipe: rhi.Pipeline
+    bake_group: rhi.Group
+    halves: Vec<Half> = []
+    baked: bool = false
+    /// Samples whose slopes are stale, and whether the far shadows are.
+    stale: Option<Rect> = Option.None
+    dark: bool = true
+    lit_for: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    /// Whole tiles and quarter tiles for the camera, then for each cascade.
+    counts: [u32; 10] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    near: Near = Near {}
+    rocks: Rocks
+}
+/// One step of a mip chain.
+@derive(Copy) struct Half { pipe: rhi.Pipeline, group: rhi.Group, size: u32, layers: u32, once: bool }
+/// Fine tiles laid over the map; see `World`.
+@derive(Copy) struct Near { cell: f32 = 1.0, x: f32 = 0.0, z: f32 = 0.0, ready: f32 = 0.0, on: bool = false, stale: bool = false }
+
+fn mips(n: u32) -> u32 {
+    let k: u32 = 1
+    while n >> k > 0 { k += 1 }
+    k
+}
+fn halving(t: rhi.Texture, format: rhi.Format, spelling: str, size: u32, layers: u32, once: bool, mut out: Vec<Half>) needs { rhi.Host } {
+    let l = rhi.layout([rhi.Slot.texture(0, rhi.COMPUTE, .D2Array), rhi.Slot.image_write(1, rhi.COMPUTE, .D2Array, format)])
+    let pipe = rhi.compute(rhi.shader(HALF_WGSL.replace("FORMAT", spelling)), "half", [l])
+    for m in 1..mips(size) {
+        let (a, b) = (rhi.view(t, rhi.ViewDesc { dim: .D2Array, mip: m - 1, mips: 1 }), rhi.view(t, rhi.ViewDesc { dim: .D2Array, mip: m, mips: 1 }))
+        out.push(Half { pipe, group: rhi.group(l, [rhi.Bind.view(0, a), rhi.Bind.view(1, b)]), size: size >> m, layers, once })
+    }
+}
+fn tile_vertices() -> Vec<rhi.VertexBuffer> {
+    [rhi.VertexBuffer { stride: 8, attrs: [rhi.Attr { format: rhi.VF_F32X2, offset: 0, location: 0 }] }, rhi.VertexBuffer { stride: 16, instance: true, attrs: [rhi.Attr { format: rhi.VF_F32X4, offset: 0, location: 1 }] }]
+}
+
+pub fn View.new(f: gfx.Frame, m: Map, d: ViewDesc) -> View needs { rhi.Host } { View.build(f, m, d, false) }
+fn View.build(f: gfx.Frame, m: Map, d: ViewDesc, fine: bool) -> View needs { rhi.Host } {
+    let n = m.heights.n
+    let layers: u32 = if fine { 2 } else { 1 }
+    let use_all = rhi.TEX_BIND | rhi.TEX_COPY_DST | rhi.TEX_STORAGE
+    let heights = rhi.texture(rhi.TextureDesc { w: n, h: n, layers, format: rhi.Format.R32F, usage: rhi.TEX_BIND | rhi.TEX_COPY_DST })
+    let splat_a = rhi.texture(rhi.TextureDesc { w: n, h: n, layers, mips: mips(n), format: rhi.Format.RGBA8, usage: use_all })
+    let splat_b = rhi.texture(rhi.TextureDesc { w: n, h: n, layers, mips: mips(n), format: rhi.Format.RGBA8, usage: use_all })
+    let slopes = rhi.texture(rhi.TextureDesc { w: n, h: n, layers, mips: mips(n), format: rhi.Format.RGBA16F, usage: use_all })
+    let sun = rhi.texture(rhi.TextureDesc { w: n, h: n, format: rhi.Format.RGBA8, usage: use_all })
+    let paint = rhi.texture(rhi.TextureDesc { w: d.page, h: d.page, layers: 9, mips: mips(d.page), format: rhi.Format.RGBA8, usage: use_all })
+    let grain = rhi.texture(rhi.TextureDesc { w: d.page, h: d.page, layers: 9, mips: mips(d.page), format: rhi.Format.RGBA8, usage: use_all })
+    let uni = rhi.buffer(256, rhi.BUF_UNIFORM | rhi.BUF_COPY_DST)
+    let all = rhi.VERTEX | rhi.FRAGMENT | rhi.COMPUTE
+    // The splats are read while placing vertices, so every stage sees the first five.
+    let shared = [rhi.Slot.uniform(0, all), rhi.Slot.texture_raw(1, all, .D2Array), rhi.Slot.texture(2, all, .D2Array), rhi.Slot.texture(3, all, .D2Array), rhi.Slot.sampler(4, all)]
+    let around = rhi.sampler(rhi.SamplerDesc { wrap: .Repeat, aniso: 4 })
+    let tiled = rhi.sampler(rhi.SamplerDesc { wrap: .Repeat, aniso: 4 })
+    let own: Vec<rhi.Slot> = [s for s in shared]
+    for s in [rhi.Slot.texture(5, rhi.FRAGMENT, .D2Array), rhi.Slot.texture(6, rhi.FRAGMENT, .D2), rhi.Slot.texture(7, rhi.FRAGMENT, .D2Array), rhi.Slot.texture(8, rhi.FRAGMENT, .D2Array), rhi.Slot.sampler(9, rhi.FRAGMENT)] { own.push(s) }
+    let layout = rhi.layout(own)
+    let cast_layout = rhi.layout(shared)
+    let binds: Vec<rhi.Bind> = [rhi.Bind.buffer(0, uni), rhi.Bind.view(1, pages_of(heights)), rhi.Bind.view(2, pages_of(splat_a)), rhi.Bind.view(3, pages_of(splat_b)), rhi.Bind.sampler(4, around)]
+    let cast_group = rhi.group(cast_layout, binds)
+    for b in [rhi.Bind.view(5, pages_of(slopes)), rhi.Bind.texture(6, sun), rhi.Bind.view(7, pages_of(paint)), rhi.Bind.view(8, pages_of(grain)), rhi.Bind.sampler(9, tiled)] { binds.push(b) }
+    let group = rhi.group(layout, binds)
+    let draw = rhi.shader("${gfx.PRELUDE}${GROUND_WGSL}${DRAW_WGSL}")
+    let cast = rhi.shader("${gfx.SHADOW_PRELUDE}${GROUND_WGSL}${CAST_WGSL}")
+    let (verts, idx) = grid_mesh()
+    let job = rhi.buffer(1024, rhi.BUF_UNIFORM | rhi.BUF_COPY_DST)
+    let job_layout = rhi.layout([rhi.Slot.uniform_dynamic(0, rhi.COMPUTE), rhi.Slot.image_write(1, rhi.COMPUTE, .D2Array, rhi.Format.RGBA16F), rhi.Slot.image_write(2, rhi.COMPUTE, .D2, rhi.Format.RGBA8)])
+    let relief = rhi.shader("${GROUND_WGSL}${RELIEF_WGSL}")
+    let bake_layout = rhi.layout([rhi.Slot.image_write(0, rhi.COMPUTE, .D2Array, rhi.Format.RGBA8), rhi.Slot.image_write(1, rhi.COMPUTE, .D2Array, rhi.Format.RGBA8)])
+    let one = rhi.ViewDesc { dim: .D2Array, mips: 1 }
+    let halves: Vec<Half> = []
+    halving(paint, rhi.Format.RGBA8, "rgba8unorm", d.page, 9, true, mut halves)
+    halving(grain, rhi.Format.RGBA8, "rgba8unorm", d.page, 9, true, mut halves)
+    halving(slopes, rhi.Format.RGBA16F, "rgba16float", n, layers, false, mut halves)
+    halving(splat_a, rhi.Format.RGBA8, "rgba8unorm", n, layers, false, mut halves)
+    halving(splat_b, rhi.Format.RGBA8, "rgba8unorm", n, layers, false, mut halves)
+    let hdr = rhi.Target { format: gfx.HDR }
+    let v = View {
+        desc: d, n, cell: m.heights.cell, origin: m.heights.origin_x, bounds: Bounds.of(m.heights.h, n), tints: m.recipe.tints.clone(), sea: m.recipe.sea
+        uni, heights, splat_a, splat_b, slopes, sun, paint, grain, pages: d.page, group, cast_group
+        draw_pipe: rhi.pipeline(rhi.PipelineDesc { vs: draw, fs: draw, layouts: [f.layout, layout], depth_format: gfx.DEPTH, samples: gfx.SAMPLES, targets: [hdr], buffers: tile_vertices() })
+        cast_pipe: rhi.pipeline(rhi.PipelineDesc { vs: cast, layouts: [f.cast_layout, cast_layout], cull: .None, depth_format: gfx.DEPTH, depth_cmp: .Less, depth_bias: 2, depth_slope: 2.0, buffers: tile_vertices() })
+        grid: rhi.buffer_f32(verts, rhi.BUF_VERTEX)
+        index: rhi.buffer_u32(idx, rhi.BUF_INDEX)
+        tiles: rhi.buffer(MAX_TILES * 16, rhi.BUF_VERTEX | rhi.BUF_COPY_DST)
+        quarter: (idx.len() / 4).to_u32()
+        job, job_layout
+        job_group: rhi.group(job_layout, [rhi.Bind.range(0, job, 0, 16), rhi.Bind.view(1, rhi.view(slopes, one)), rhi.Bind.view(2, rhi.view(sun, rhi.ViewDesc { dim: .D2, mips: 1 }))])
+        ground_group: cast_group
+        relief_pipe: rhi.compute(relief, "relief", [job_layout, cast_layout])
+        sun_pipe: rhi.compute(relief, "far_shadow", [job_layout, cast_layout])
+        bake_pipe: rhi.compute(rhi.shader(BAKE_WGSL), "bake", [bake_layout])
+        bake_group: rhi.group(bake_layout, [rhi.Bind.view(0, rhi.view(paint, one)), rhi.Bind.view(1, rhi.view(grain, one))])
+        halves
+        rocks: Rocks.new(f, layout, cast_layout)
+    }
+    v.send(m, Rect { x0: 0, z0: 0, x1: n, z1: n })
+    v
+}
+fn pages_of(t: rhi.Texture) -> rhi.View needs { rhi.Host } { rhi.view(t, rhi.ViewDesc { dim: .D2Array }) }
+const MAX_TILES: u64 = 4096
+/// Metres in front of a cascade from which land still throws shadows into it, as in `gfx.Frame.begin`.
+const CASTER_REACH: f32 = 300.0
+/// A square of STEPS x STEPS cells whose first quarter of indices covers its first quarter of ground.
+fn grid_mesh() -> (Vec<f32>, Vec<u32>) {
+    let v: Vec<f32> = []
+    for j in 0..STEPS + 1 { for i in 0..STEPS + 1 {
+        v.push(i.to_f32())
+        v.push(j.to_f32())
+    } }
+    let idx: Vec<u32> = []
+    let half = STEPS / 2
+    for (ox, oz) in [(0u32, 0u32), (half, 0u32), (0u32, half), (half, half)] {
+        for j in oz..oz + half { for i in ox..ox + half {
+            let a = j * (STEPS + 1) + i
+            let (b, c, d) = (a + 1, a + STEPS + 1, a + STEPS + 2)
+            // Alternate the diagonal, so slopes facing any way keep their shape.
+            let list = if (i + j) % 2 == 0 { [a, c, d, a, d, b] } else { [a, c, b, b, c, d] }
+            for k in list { idx.push(k) }
+        } }
+    }
+    (v, idx)
+}
+
+/// Copies changed samples to the GPU.
+fn View.send(mut v: View, m: Map, r: Rect) needs { rhi.Host } {
+    let (n, w, h) = (v.n.to_u64(), r.x1 - r.x0, r.z1 - r.z0)
+    if w == 0 || h == 0 { return }
+    let at = rhi.Region { x: r.x0, y: r.z0, w, h }
+    let c = w.to_u64()
+    if w == v.n && h == v.n {
+        rhi.write_texture_f32(v.heights, at, w * 4, m.heights.h)
+        rhi.write_texture(v.splat_a, at, w * 4, m.splat_a)
+        rhi.write_texture(v.splat_b, at, w * 4, m.splat_b)
+    } else {
+        let y: Vec<f32> = Vec.with_capacity(c * h.to_u64())
+        let a: Vec<u8> = Vec.with_capacity(c * h.to_u64() * 4)
+        let b: Vec<u8> = Vec.with_capacity(c * h.to_u64() * 4)
+        for z in r.z0..r.z1 { for x in r.x0..r.x1 {
+            let i = z.to_u64() * n + x.to_u64()
+            y.push(m.heights.h[i])
+            for k in 0..4u64 {
+                a.push(m.splat_a[i * 4 + k])
+                b.push(m.splat_b[i * 4 + k])
+            }
+        } }
+        rhi.write_texture_f32(v.heights, at, w * 4, y)
+        rhi.write_texture(v.splat_a, at, w * 4, a)
+        rhi.write_texture(v.splat_b, at, w * 4, b)
+        v.bounds.refresh(m.heights.h, r)
+    }
+    v.stale = if v.stale is .Some(s) { .Some(s.join(r)) } else { .Some(r) }
+}
+
+struct Pick { full: Vec<f32>, part: Vec<f32> }
+/// A camera, or with `shadow` a cascade: a ball at `mid` that is lit from `sun`.
+struct Eye { x: f32, y: f32, z: f32, planes: [math.Vec4; 4], shadow: bool = false, sun: math.Vec3, mid: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }, wide: f32 = 0.0 }
+/// The same balls `gfx.Frame.begin` fits its cascades to.
+fn Eye.cascade(e: Eye, f: gfx.Frame, k: u32) -> Eye {
+    let far = math.Vec2.new(k.to_f32(), (k + 1).to_f32()).scale(1.0 / gfx.CASCADES.to_f32())
+    let (near, end) = (f.env.shadow_distance * (0.12 * far.x + 0.88 * far.x * far.x * far.x), f.env.shadow_distance * (0.12 * far.y + 0.88 * far.y * far.y * far.y))
+    let aspect = f.w.to_f32() / f.h.to_f32()
+    let half = end * (f.camera.fov * 0.5).tan() * (1.0 + aspect * aspect).sqrt()
+    let middle = (near + end) * 0.5
+    let fwd = f.camera.target.sub(f.camera.eye).normalize_or_zero()
+    Eye { shadow: true, mid: f.camera.eye.add(fwd.scale(middle)), wide: (half * half + (end - middle) * (end - middle)).sqrt() + 2.0, ..e.clone() }
+}
+/// True when a box may be seen, or may throw a shadow into view.
+fn Eye.sees(e: Eye, x: f32, z: f32, size: f32, lo: f32, hi: f32) -> bool {
+    if e.shadow {
+        let c = math.Vec3.new(x + size * 0.5, (lo + hi) * 0.5, z + size * 0.5).sub(e.mid)
+        let r = std.f32.sqrt(size * size * 0.5 + (hi - lo) * (hi - lo) * 0.25) + e.wide
+        let along = c.dot(e.sun)
+        return along > -r && along < r + CASTER_REACH && c.sub(e.sun.scale(along)).length() < r
+    }
+    for p in e.planes {
+        let (px, py, pz) = (if p.x > 0.0 { x + size } else { x }, if p.y > 0.0 { hi } else { lo }, if p.z > 0.0 { z + size } else { z })
+        if p.x * px + p.y * py + p.z * pz + p.w < 0.0 { return false }
+    }
+    true
+}
+fn View.span(v: View, x: f32, z: f32, size: f32) -> (f32, f32) {
+    let k = 1.0 / v.cell
+    let (lo, hi) = v.bounds.span((x - v.origin) * k, (z - v.origin) * k, (x + size - v.origin) * k, (z + size - v.origin) * k, v.desc.mirror)
+    (lo - 3.0, hi + 3.0)
+}
+/// Chooses tiles after Strugar's continuous level of detail (2010). False when the tile is too far for its level.
+fn View.choose(v: View, e: Eye, x: f32, z: f32, level: u64, range: f32, step: f32, mut out: Pick) -> bool {
+    let size = step * STEPS.to_f32()
+    let (lo, hi) = v.span(x, z, size)
+    let dx = std.f32.max(std.f32.max(x - e.x, e.x - x - size), 0.0)
+    let dz = std.f32.max(std.f32.max(z - e.z, e.z - z - size), 0.0)
+    let dy = std.f32.max(std.f32.max(lo - e.y, e.y - hi), 0.0)
+    let d = std.f32.sqrt(dx * dx + dy * dy + dz * dz)
+    if d > range { return false }
+    if !e.sees(x, z, size, lo, hi) { return true }
+    if level == 0 || d > range * 0.5 {
+        for f in [x, z, step, range] { out.full.push(f) }
+        return true
+    }
+    let half = size * 0.5
+    for (qx, qz) in [(x, z), (x + half, z), (x, z + half), (x + half, z + half)] {
+        if !v.choose(e, qx, qz, level - 1, range * 0.5, step * 0.5, mut out) {
+            let (a, b) = v.span(qx, qz, half)
+            if e.sees(qx, qz, half, a, b) { for f in [qx, qz, step, range] { out.part.push(f) } }
+        }
+    }
+    true
+}
+fn View.select(v: View, e: Eye, reach: f32) -> Pick {
+    let first = first_range(v.desc)
+    let levels: u64 = 0
+    while first * (1u64 << levels).to_f32() < reach && levels + 1 < LEVELS { levels += 1 }
+    let step = v.desc.spacing * (1u64 << levels).to_f32()
+    let range = first * (1u64 << levels).to_f32()
+    let size = step * STEPS.to_f32()
+    let out = Pick { full: [], part: [] }
+    let (i0, i1) = (((e.x - reach) / size).floor().to_i32(), ((e.x + reach) / size).floor().to_i32())
+    let (j0, j1) = (((e.z - reach) / size).floor().to_i32(), ((e.z + reach) / size).floor().to_i32())
+    for j in j0..j1 + 1 { for i in i0..i1 + 1 { let _ = v.choose(e, i.to_f32() * size, j.to_f32() * size, levels, range, step, mut out) } }
+    out
+}
+fn first_range(d: ViewDesc) -> f32 { d.spacing * STEPS.to_f32() * 3.0 * d.detail }
+
+/// Sends changes to the map, then chooses what to draw for this camera. Call after `Frame.begin`.
+pub fn View.update(mut v: View, mut m: Map, f: gfx.Frame) needs { rhi.Host } {
+    if m.dirty is .Some(r) {
+        v.send(m, r)
+        m.dirty = .None
+    }
+    let sun = f.env.sun_dir.normalize_or_zero()
+    if sun.dot(v.lit_for) < 0.99999 {
+        v.lit_for = sun
+        v.dark = true
+    }
+    let first = first_range(v.desc)
+    let u: Vec<f32> = [v.origin, v.origin, v.cell, v.n.to_f32(), v.near.cell, if v.near.on { 1.0 } else { 0.0 }, if v.desc.bumps > 0.0 { CRAG } else { 0.0 }, 0.0, first, v.desc.spacing, v.desc.bumps, if v.desc.mirror { 1.0 } else { 0.0 }, sun.x, std.f32.max(sun.y, 0.001), sun.z, 0.0, v.near.x, v.near.z, v.near.ready, v.sea]
+    for k in 0..8u32 {
+        let c = math.Vec3.splat(0.2)
+        for t in v.tints { if t.ground == k { c = t.color } }
+        for q in [c.x, c.y, c.z, REPEAT[k.to_u64()]] { u.push(q) }
+    }
+    for b in BUMP { u.push(b) }
+    rhi.write_f32(v.uni, 0, u)
+    let p = f.view_proj
+    let r0 = math.Vec4.new(p.x_axis.x, p.y_axis.x, p.z_axis.x, p.w_axis.x)
+    let r1 = math.Vec4.new(p.x_axis.y, p.y_axis.y, p.z_axis.y, p.w_axis.y)
+    let r3 = math.Vec4.new(p.x_axis.w, p.y_axis.w, p.z_axis.w, p.w_axis.w)
+    let planes = [r3.add(r0), r3.sub(r0), r3.add(r1), r3.sub(r1)]
+    let eye = Eye { x: f.camera.eye.x, y: f.camera.eye.y, z: f.camera.eye.z, planes, sun }
+    let eyes: Vec<Eye> = [eye]
+    for k in 0..gfx.CASCADES { eyes.push(eyes[0].cascade(f, k)) }
+    let all: Vec<f32> = []
+    for i in 0..eyes.len() {
+        let e = eyes[i]
+        let p = v.select(e, if e.shadow { std.f32.min(v.desc.reach, e.mid.sub(f.camera.eye).length() + e.wide * 2.0 + CASTER_REACH) } else { v.desc.reach })
+        let part = i * 2
+        for list in [p.full, p.part] {
+            let take = std.num.min(list.len(), MAX_TILES * 4 - all.len())
+            for q in 0..take { all.push(list[q]) }
+            v.counts[part] = (take / 4).to_u32()
+            part += 1
+        }
+    }
+    if all.len() > 0 { rhi.write_f32(v.tiles, 0, all) }
+    v.rocks.choose(eyes, v.desc.reach)
+    let q = v.quarter.to_u64() / 3
+    v.triangles = (v.counts[0].to_u64() * 4 + v.counts[1].to_u64()) * q
+    v.cast_triangles = 0
+    for k in 1..5u64 { v.cast_triangles += (v.counts[k * 2].to_u64() * 4 + v.counts[k * 2 + 1].to_u64()) * q }
+}
+/// Records what must be worked out before drawing: materials once, slopes after edits, far shadows when the sun moves.
+/// `timer` is a GPU timer slot, 0 for none.
+pub fn View.compute(mut v: View, mut c: rhi.Cmd, timer: u32) needs { rhi.Host } {
+    if v.baked && v.stale is .None && !v.dark && !v.near.stale { return }
+    c.compute(timer)
+    if !v.baked {
+        c.pipeline(v.bake_pipe)
+        c.group(0, v.bake_group)
+        c.dispatch(v.pages / 8, v.pages / 8, 9)
+    }
+    let n = v.n.to_i32()
+    let jobs: Vec<u32> = Vec.filled(192, 0u32)
+    let edited = v.stale is .Some(_)
+    if v.stale is .Some(r) {
+        // Open sky changes as far away as the horizon search looks.
+        let (x0, z0) = (std.num.max(r.x0.to_i32() - 70, 0), std.num.max(r.z0.to_i32() - 70, 0))
+        let (x1, z1) = (std.num.min(r.x1.to_i32() + 70, n), std.num.min(r.z1.to_i32() + 70, n))
+        jobs[0] = x0.to_u32()
+        jobs[1] = z0.to_u32()
+        c.pipeline(v.relief_pipe)
+        c.group(1, v.ground_group)
+        c.group_at(0, v.job_group, 0)
+        c.dispatch((x1 - x0 + 7).to_u32() / 8, (z1 - z0 + 7).to_u32() / 8, 1)
+    }
+    if v.near.stale {
+        jobs[66] = 1
+        c.pipeline(v.relief_pipe)
+        c.group(1, v.ground_group)
+        c.group_at(0, v.job_group, 256)
+        c.dispatch((v.n + 7) / 8, (v.n + 7) / 8, 1)
+    }
+    if v.dark || edited {
+        c.pipeline(v.sun_pipe)
+        c.group(1, v.ground_group)
+        c.group_at(0, v.job_group, 512)
+        c.dispatch((v.n + 7) / 8, (v.n + 7) / 8, 1)
+    }
+    for h in v.halves {
+        if (h.once && v.baked) || (!h.once && !edited && !v.near.stale) { continue }
+        c.pipeline(h.pipe)
+        c.group(0, h.group)
+        c.dispatch((h.size + 7) / 8, (h.size + 7) / 8, h.layers)
+    }
+    c.end()
+    rhi.write_u32(v.job, 0, jobs)
+    v.baked = true
+    v.stale = .None
+    v.dark = false
+    v.near.stale = false
+}
+/// Tiles of the camera (0) or of a cascade (1 and up).
+fn View.tiles_of(v: View, mut c: rhi.Cmd, who: u64) {
+    let first: u32 = 0
+    for i in 0..who * 2 { first += v.counts[i] }
+    let (full, part) = (v.counts[who * 2], v.counts[who * 2 + 1])
+    c.vertices(0, v.grid, 0)
+    c.vertices(1, v.tiles, 0)
+    c.indices(v.index)
+    if full > 0 { c.draw_indexed(v.quarter * 4, full, 0, 0, first) }
+    if part > 0 { c.draw_indexed(v.quarter, part, 0, 0, first + full) }
+}
+/// Inside `Frame.begin_shadow`, with the same cascade.
+pub fn View.cast(v: View, mut c: rhi.Cmd, cascade: u32) {
+    c.pipeline(v.cast_pipe)
+    c.group(1, v.cast_group)
+    v.tiles_of(mut c, cascade.to_u64() + 1)
+    v.rocks.draw(mut c, v.cast_group, cascade.to_u64() + 1)
+}
+/// Inside `Frame.begin_opaque`.
+pub fn View.draw(v: View, mut c: rhi.Cmd) {
+    c.pipeline(v.draw_pipe)
+    c.group(1, v.group)
+    v.tiles_of(mut c, 0)
+    v.rocks.draw(mut c, v.group, 0)
+}
+
+test "tiles cover the ground around the eye once, without gaps" {
+    let g = geo.Heights.from_fn(129, 8.0) { x, z => (x * 0.01).sin() * 40.0 + (z * 0.013).cos() * 30.0 }
+    let b = Bounds.of(g.h, 129)
+    let (lo, hi) = b.span(3.0, 5.0, 60.0, 70.0, true)
+    for j in 5..70i32 { for i in 3..60i32 { assert g.sample(i, j) >= lo && g.sample(i, j) <= hi } }
+    let (a, z) = b.span(-300.0, -300.0, 500.0, 500.0, true)
+    assert a <= -60.0 && z >= 60.0
+}

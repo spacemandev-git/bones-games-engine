@@ -1,0 +1,131 @@
+namespace terrain
+
+const NONE: u32 = 0xffffffff
+const BUCKETS: u64 = 65536
+
+/// Where water goes from every sample: a flood from the edges and the sea inwards, lowest first (priority flood after
+/// Barnes et al. 2014, with a bucket queue). Hollows drain over their rim, so every sample has a way out.
+struct Flow {
+    n: u32
+    /// Samples from outlets upstream: a receiver always comes before what drains into it.
+    order: Vec<u32>
+    /// The sample this one drains into; itself at an outlet.
+    recv: Vec<u32>
+    /// Height of the ground, or of the water standing on it.
+    fill: Vec<f32>
+    /// Samples that drain through here, itself included.
+    area: Vec<f32>
+    state: Vec<u8>
+    next: Vec<u32>
+    head: Vec<u32>
+    tail: Vec<u32>
+}
+fn Flow.new(n: u32) -> Flow {
+    let c = n.to_u64() * n.to_u64()
+    Flow { n, order: Vec.filled(c, 0u32), recv: Vec.filled(c, 0u32), fill: Vec.filled(c, 0.0f32), area: Vec.filled(c, 0.0f32), state: Vec.filled(c, 0u8), next: Vec.filled(c, NONE), head: Vec.filled(BUCKETS, NONE), tail: Vec.filled(BUCKETS, NONE) }
+}
+/// Step across the grid in direction 0..7 as (dx, dz, 1 / distance).
+@inline
+fn dir(k: u32) -> (i32, i32, f32) {
+    match k { 0 => (1, 0, 1.0), 1 => (-1, 0, 1.0), 2 => (0, 1, 1.0), 3 => (0, -1, 1.0), 4 => (1, 1, 0.70710677), 5 => (-1, 1, 0.70710677), 6 => (1, -1, 0.70710677), _ => (-1, -1, 0.70710677) }
+}
+@overflow(wrap)
+@inline
+fn stir(h: u32) -> u32 { (h ^ (h >> 13u32)) * 0x5bd1e995u32 }
+
+/// Routes water over `h`. Samples at or below `sea` are outlets. `jitter` 0..1 lets water pick between similar slopes
+/// at random, which hides the eight directions of the grid over repeated runs.
+fn Flow.route(mut f: Flow, h: [f32], sea: f32, jitter: f32, seed: u32) {
+    let n = f.n.to_i32()
+    let count = h.len()
+    let lo: f32 = std.f32.INFINITY
+    let hi: f32 = std.f32.NEG_INFINITY
+    for v in h {
+        lo = std.f32.min(lo, v)
+        hi = std.f32.max(hi, v)
+    }
+    let scale = (BUCKETS - 1).to_f32() / std.f32.max(hi - lo, 0.001)
+    for b in 0..BUCKETS { f.head[b] = NONE }
+    for i in 0..count {
+        f.state[i] = 0
+        f.next[i] = NONE
+    }
+    // Outlets: the sea, and the rim of the map.
+    for i in 0..count {
+        let (x, z) = (i.to_i32() % n, i.to_i32() / n)
+        if h[i] <= sea || x == 0 || z == 0 || x == n - 1 || z == n - 1 {
+            f.fill[i] = h[i]
+            f.recv[i] = i.to_u32()
+            f.state[i] = 1
+            f.push(i.to_u32(), ((h[i] - lo) * scale).to_u64())
+        }
+    }
+    let at: u64 = 0
+    for b in 0..BUCKETS {
+        while f.head[b] != NONE {
+            let i = f.head[b]
+            let iu = i.to_u64()
+            f.head[b] = f.next[iu]
+            f.order[at] = i
+            at += 1
+            f.state[iu] = 2
+            let (x, z) = (i.to_i32() % n, i.to_i32() / n)
+            let here = f.fill[iu]
+            let wet = h[iu] <= sea
+            let best: f32 = 0.0
+            let r = hash(x, z, seed)
+            for k in 0..8u32 {
+                let (dx, dz, inv) = dir(k)
+                let (px, pz) = (x + dx, z + dz)
+                if px < 0 || pz < 0 || px >= n || pz >= n { continue }
+                let q = (pz * n + px).to_u64()
+                if f.state[q] == 2 {
+                    if wet { continue }
+                    let drop = (here - f.fill[q]) * inv
+                    if drop <= 0.0 { continue }
+                    r = stir(r + k)
+                    let s = drop * (1.0 - jitter * unit(r))
+                    if s > best {
+                        best = s
+                        f.recv[iu] = q.to_u32()
+                    }
+                } else if f.state[q] == 0 {
+                    let y = std.f32.max(h[q], here)
+                    f.fill[q] = y
+                    f.recv[q] = i
+                    f.state[q] = 1
+                    f.push(q.to_u32(), std.num.max(((y - lo) * scale).to_u64(), b))
+                }
+            }
+        }
+    }
+    for i in 0..count { f.area[i] = 1.0 }
+    for k in 0..count {
+        let i = f.order[count - 1 - k].to_u64()
+        let r = f.recv[i].to_u64()
+        if r != i { f.area[r] += f.area[i] }
+    }
+}
+@inline
+fn Flow.push(mut f: Flow, i: u32, b: u64) {
+    f.next[i.to_u64()] = NONE
+    if f.head[b] == NONE { f.head[b] = i } else { f.next[f.tail[b].to_u64()] = i }
+    f.tail[b] = i
+}
+
+test "all water leaves the map" {
+    let n: u32 = 48
+    let h: Vec<f32> = Vec.filled(48 * 48, 0.0f32)
+    for j in 0..48i32 { for i in 0..48i32 { h[(j * 48 + i).to_u64()] = fbm(i.to_f32() * 0.1, j.to_f32() * 0.1, 4, 5, 0.5) * 50.0 } }
+    let f = Flow.new(n)
+    f.route(h, -9999.0, 0.5, 7)
+    let out: f32 = 0.0
+    let rank: Vec<u32> = Vec.filled(48 * 48, 0u32)
+    for k in 0..f.order.len() { rank[f.order[k].to_u64()] = k.to_u32() }
+    for i in 0..h.len() {
+        let r = f.recv[i].to_u64()
+        if r == i { out += f.area[i] } else { assert rank[r] < rank[i] && f.fill[r] <= f.fill[i] + 0.01 }
+        assert f.fill[i] >= h[i]
+    }
+    assert out == 2304.0
+}

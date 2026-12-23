@@ -1,0 +1,75 @@
+namespace terrain
+
+/// Where a rock mesh stands.
+@derive(Copy) pub struct Place { pub pos: math.Vec3, pub yaw: f32 = 0.0, pub scale: f32 = 1.0 }
+struct Pile { vb: rhi.Buffer, ib: rhi.Buffer, count: u32, middle: f32, radius: f32, reach: f32, places: Vec<Place>, items: rhi.Buffer, shown: [u32; 5] = [0, 0, 0, 0, 0] }
+/// Rock meshes drawn with the land's own materials.
+struct Rocks { draw_pipe: rhi.Pipeline, cast_pipe: rhi.Pipeline, piles: Vec<Pile> }
+
+fn Rocks.new(f: gfx.Frame, layout: rhi.Layout, cast_layout: rhi.Layout) -> Rocks needs { rhi.Host } {
+    let s = rhi.shader("${gfx.PRELUDE}${GROUND_WGSL}${DRAW_WGSL}${ROCK_DRAW_WGSL}")
+    let k = rhi.shader("${gfx.SHADOW_PRELUDE}${ROCK_CAST_WGSL}")
+    Rocks {
+        draw_pipe: rhi.pipeline(rhi.PipelineDesc { vs: s, fs: s, vs_entry: "rock_vs", fs_entry: "rock_fs", layouts: [f.layout, layout], depth_format: gfx.DEPTH, samples: gfx.SAMPLES, targets: [rhi.Target { format: gfx.HDR }], buffers: stone_vertices() })
+        cast_pipe: rhi.pipeline(rhi.PipelineDesc { vs: k, vs_entry: "rock_vs", layouts: [f.cast_layout, cast_layout], depth_format: gfx.DEPTH, depth_cmp: .Less, depth_bias: 2, depth_slope: 2.0, buffers: stone_vertices() })
+        piles: []
+    }
+}
+fn stone_vertices() -> Vec<rhi.VertexBuffer> {
+    [
+        rhi.VertexBuffer { stride: 28, attrs: [rhi.Attr { format: rhi.VF_F32X3, offset: 0, location: 0 }, rhi.Attr { format: rhi.VF_F32X3, offset: 12, location: 1 }, rhi.Attr { format: rhi.VF_F32, offset: 24, location: 2 }] },
+        rhi.VertexBuffer { stride: 32, instance: true, attrs: [rhi.Attr { format: rhi.VF_F32X4, offset: 0, location: 3 }, rhi.Attr { format: rhi.VF_F32X4, offset: 16, location: 4 }] },
+    ]
+}
+/// Draws a rock mesh at every place, up to `reach` metres away. A mesh from `Rock.build(x, z)` stands at (x, 0, z).
+/// Meshes may carry `color.w`: 0 takes the look of the ground, 1 is bare rock.
+pub fn View.add_rock(mut v: View, m: geo.Mesh, places: [Place], reach: f32) needs { rhi.Host } {
+    if places.len() == 0 || m.idx.len() == 0 { return }
+    let n = m.vertex_count()
+    let d: Vec<f32> = Vec.with_capacity(n * 7)
+    let b = m.bounds()
+    let middle = (b.min.y + b.max.y) * 0.5
+    let far: f32 = 0.0
+    for i in 0..n {
+        for k in 0..3u64 { d.push(m.pos[i * 3 + k]) }
+        for k in 0..3u64 { d.push(m.nrm[i * 3 + k]) }
+        d.push(if m.color.len() > 0 { m.color[i * 4 + 3] } else { 1.0 })
+        far = std.f32.max(far, m.at(i).sub(math.Vec3.new(0.0, middle, 0.0)).length())
+    }
+    let all: Vec<Place> = [p for p in places]
+    v.rocks.piles.push(Pile { vb: rhi.buffer_f32(d, rhi.BUF_VERTEX), ib: rhi.buffer_u32(m.idx, rhi.BUF_INDEX), count: m.idx.len().to_u32(), middle, radius: far, reach, items: rhi.buffer(all.len() * 160, rhi.BUF_VERTEX | rhi.BUF_COPY_DST), places: all })
+}
+/// Lists the rocks the camera sees, then those each cascade needs.
+fn Rocks.choose(mut r: Rocks, eyes: [Eye], reach: f32) needs { rhi.Host } {
+    for i in 0..r.piles.len() {
+        let list: Vec<f32> = []
+        for pass in 0..eyes.len() {
+            let e = eyes[pass]
+            let n: u32 = 0
+            for p in r.piles[i].places {
+                let s = r.piles[i].radius * p.scale
+                let y = p.pos.y + r.piles[i].middle * p.scale
+                let d = math.Vec3.new(p.pos.x, y, p.pos.z).sub(math.Vec3.new(e.x, e.y, e.z)).length() - s
+                if d > std.f32.min(r.piles[i].reach, reach) || !e.sees(p.pos.x - s, p.pos.z - s, s * 2.0, y - s, y + s) { continue }
+                for f in [p.pos.x, p.pos.y, p.pos.z, p.scale, p.yaw.cos(), p.yaw.sin(), 0.0, 0.0] { list.push(f) }
+                n += 1
+            }
+            r.piles[i].shown[pass] = n
+        }
+        if list.len() > 0 { rhi.write_f32(r.piles[i].items, 0, list) }
+    }
+}
+fn Rocks.draw(r: Rocks, mut c: rhi.Cmd, group: rhi.Group, who: u64) {
+    c.pipeline(if who > 0 { r.cast_pipe } else { r.draw_pipe })
+    c.group(1, group)
+    for p in r.piles {
+        let first: u32 = 0
+        for i in 0..who { first += p.shown[i] }
+        let n = p.shown[who]
+        if n == 0 { continue }
+        c.vertices(0, p.vb, 0)
+        c.vertices(1, p.items, 0)
+        c.indices(p.ib)
+        c.draw_indexed(p.count, n, 0, 0, first)
+    }
+}

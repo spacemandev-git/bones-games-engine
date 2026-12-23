@@ -1,0 +1,244 @@
+namespace terrain
+
+/// Shapes that a height map cannot hold.
+@derive(Copy, Eq) pub enum RockKind {
+    /// A bridge of stone you can walk under.
+    Arch
+    /// A cliff that leans out over the ground before it.
+    Overhang
+    /// A free standing pillar, wider and narrower as its layers wear.
+    Stack
+    /// A broken block.
+    Boulder
+}
+/// A rock as a solid. The same description gives the same mesh everywhere.
+@derive(Copy) pub struct Rock {
+    pub kind: RockKind = RockKind.Boulder
+    pub seed: u32 = 1
+    /// Metres along the longest side, 0.2..200.
+    pub size: f32 = 12.0
+    /// Metres high, 0.1..200.
+    pub height: f32 = 9.0
+    /// 0 worn smooth .. 1 broken.
+    pub rough: f32 = 0.6
+    /// 0..1, how deeply soft layers are worn back.
+    pub layers: f32 = 0.5
+    /// Cells along the longest side of the visible mesh, 8..128. Work grows with the cube.
+    pub cells: u32 = 56
+    /// Metres over which its foot melts into the ground, 0..20.
+    pub foot: f32 = 1.2
+}
+/// A built rock. Both meshes are in metres around the place it was built for, y measured from world zero.
+pub struct RockMesh {
+    pub mesh: geo.Mesh
+    /// A plain closed-enough hull of the same shape for collision, about a tenth of the triangles.
+    pub collider: geo.Mesh
+}
+
+/// Gradient noise in three dimensions, about -1..1.
+fn noise3(x: f32, y: f32, z: f32, seed: u32) -> f32 {
+    let (fx, fy, fz) = (x.floor(), y.floor(), z.floor())
+    let (u, v, w) = (x - fx, y - fy, z - fz)
+    let (su, sv, sw) = (u * u * (3.0 - 2.0 * u), v * v * (3.0 - 2.0 * v), w * w * (3.0 - 2.0 * w))
+    let sum: f32 = 0.0
+    for k in 0..8i32 {
+        let (i, j, l) = (k & 1, (k >> 1) & 1, k >> 2)
+        let h = hash(fx.to_i32() + i, fz.to_i32() + l, hash(fy.to_i32() + j, 77, seed))
+        let g = ((h & 0x3ffu32).to_f32() / 511.5 - 1.0) * (u - i.to_f32()) + (((h >> 10u32) & 0x3ffu32).to_f32() / 511.5 - 1.0) * (v - j.to_f32()) + ((h >> 21u32).to_f32() / 1023.5 - 1.0) * (w - l.to_f32())
+        sum += g * (if i == 1 { su } else { 1.0 - su }) * (if j == 1 { sv } else { 1.0 - sv }) * (if l == 1 { sw } else { 1.0 - sw })
+    }
+    sum * 1.5
+}
+fn fbm3(x: f32, y: f32, z: f32, seed: u32, octaves: u32) -> f32 {
+    let sum: f32 = 0.0
+    let (amp, f): (f32, f32) = (0.5, 1.0)
+    for o in 0..octaves {
+        sum += noise3(x * f, y * f, z * f, seed + o * 19) * amp
+        amp *= 0.5
+        f *= 2.07
+    }
+    sum
+}
+/// The smaller of two distances, rounded where they meet.
+fn melt(a: f32, b: f32, k: f32) -> f32 {
+    if k <= 0.0 { return std.f32.min(a, b) }
+    let h = std.f32.max(k - (a - b).abs(), 0.0) / k
+    std.f32.min(a, b) - h * h * k * 0.25
+}
+fn block(x: f32, y: f32, z: f32, hx: f32, hy: f32, hz: f32, round: f32) -> f32 {
+    let (dx, dy, dz) = (x.abs() - hx + round, y.abs() - hy + round, z.abs() - hz + round)
+    let (px, py, pz) = (std.f32.max(dx, 0.0), std.f32.max(dy, 0.0), std.f32.max(dz, 0.0))
+    std.f32.sqrt(px * px + py * py + pz * pz) + std.f32.min(std.f32.max(dx, std.f32.max(dy, dz)), 0.0) - round
+}
+/// Signed distance to the rock with its foot at y = 0, negative inside.
+fn Rock.solid(r: Rock, x: f32, y: f32, z: f32) -> f32 {
+    let (s, h) = (r.size * 0.5, r.height)
+    let n = fbm3(x / s * 1.1, y / s * 1.1, z / s * 1.1, r.seed, 2) * s * 0.30
+    let base = match r.kind {
+        .Arch => {
+            // Half an oval ring standing on its feet, thicker at the shoulders.
+            let (ax, ay) = (x / (s * 0.74), y / (h * 0.80))
+            let ring = (std.f32.sqrt(ax * ax + ay * ay) - 1.0).abs() * std.f32.min(s * 0.74, h * 0.80)
+            let thick = s * (0.20 + 0.10 * (x / s).abs() + 0.05 * noise3(x / s * 2.0, 0.3, 0.7, r.seed + 5))
+            let deep = z.abs() * (0.85 + 0.25 * y / h)
+            let q = std.f32.sqrt(ring * ring + deep * deep)
+            q - thick + n * 0.5
+        }
+        .Overhang => {
+            // A wall whose face hangs forward (towards +z) near the top.
+            let lean = s * 0.42 * smooth(0.25, 0.85, y / h)
+            let end = 1.0 - 0.55 * (x / s) * (x / s)
+            block(x, y - h * end * 0.40, z + s * 0.36 - lean * 0.5, s, h * 0.62 * end, s * 0.22 + lean * 0.5, s * 0.10) + n * 0.6
+        }
+        .Stack => {
+            let t = sat(y / h)
+            let waist = 0.62 + 0.38 * (1.0 - smooth(0.0, 0.3, t)) + 0.16 * smooth(0.55, 0.9, t)
+            let bend = noise3(0.5, y / h * 1.6, 0.5, r.seed + 9) * s * 0.35
+            let (px, pz) = (x - bend, z + bend * 0.6)
+            std.f32.max(std.f32.sqrt(px * px * 0.8 + pz * pz * 1.25) - s * 0.62 * waist, y - h * 0.95) + n * 0.7
+        }
+        .Boulder => {
+            // A block with its corners struck off by a dozen planes.
+            let d = block(x, y - h * 0.32, z, s * 0.92, h * 0.62, s * 0.80, s * 0.18)
+            for i in 0..12i32 {
+                let a = hash(i, 3, r.seed)
+                let v = math.Vec3.new((a & 0xffu32).to_f32() / 127.5 - 1.0, ((a >> 8u32) & 0xffu32).to_f32() / 127.5 - 0.7, ((a >> 16u32) & 0xffu32).to_f32() / 127.5 - 1.0).normalize_or_zero()
+                let reach = 0.60 + 0.28 * unit(hash(i, 4, r.seed))
+                d = std.f32.max(d, v.x * x + v.y * (y - h * 0.32) + v.z * z - reach * (s * (1.0 - v.y.abs()) + h * 0.62 * v.y.abs()))
+            }
+            d + n * 0.25
+        }
+    }
+    // Soft beds wear back; joints split the hard ones.
+    let bed = y + noise3(x / s, 0.0, z / s, r.seed + 31) * h * 0.06
+    let thick = std.f32.max(h * 0.11, 0.05)
+    let k = noise3(0.37, bed / thick, 0.71, r.seed + 33)
+    let wear = r.layers * s * 0.09 * smooth(-0.35, 0.45, k)
+    let detail = r.rough * s * (0.10 * fbm3(x / s * 3.1, y / s * 4.3, z / s * 3.1, r.seed + 41, 4) + 0.035 * fbm3(x / s * 11.0, y / s * 17.0, z / s * 11.0, r.seed + 47, 3))
+    let joint = noise3(x / s * 2.3, y / s * 0.5, z / s * 2.3, r.seed + 53).abs()
+    base + wear + detail + r.rough * s * 0.05 * (1.0 - smooth(0.0, 0.10, joint))
+}
+
+/// Builds a rock at (x, z) on `ground`, turned by `yaw` radians. Its foot flares into the ground and nothing below the
+/// surface is kept, so it sits in the land rather than on it. Vertices are relative to (x, 0, z).
+pub fn Rock.build(r: Rock, x: f32, z: f32, yaw: f32, ground: |f32, f32| -> f32 from {}) -> RockMesh {
+    let cells = std.num.clamp(r.cells, 8, 128)
+    let sized = Rock { size: std.f32.clamp(r.size, 0.2, 200.0), height: std.f32.clamp(r.height, 0.1, 200.0), rough: sat(r.rough), layers: sat(r.layers), foot: std.f32.clamp(r.foot, 0.0, 20.0), ..r }
+    RockMesh { mesh: sized.skin(cells, x, z, yaw, ground), collider: sized.skin(std.num.max(cells / 3, 8), x, z, yaw, ground) }
+}
+/// Naive surface nets (Gibson 1998): one vertex in every cell the surface passes through, a quad across every crossed edge.
+fn Rock.skin(r: Rock, cells: u32, ox: f32, oz: f32, yaw: f32, ground: |f32, f32| -> f32 from {}) -> geo.Mesh {
+    let wide = r.size * 1.35 + r.foot * 2.0
+    let step = wide / cells.to_f32()
+    let (nx, nz) = (cells.to_u64() + 1, cells.to_u64() + 1)
+    let (c, s) = (yaw.cos(), yaw.sin())
+    // Ground height on the grid, then the span of heights that matters.
+    let floor: Vec<f32> = Vec.filled(nx * nz, 0.0f32)
+    let (lo, hi): (f32, f32) = (std.f32.INFINITY, std.f32.NEG_INFINITY)
+    for j in 0..nz { for i in 0..nx {
+        let (px, pz) = (i.to_f32() * step - wide * 0.5, j.to_f32() * step - wide * 0.5)
+        let y = ground(ox + px, oz + pz)
+        floor[j * nx + i] = y
+        lo = std.f32.min(lo, y)
+        hi = std.f32.max(hi, y)
+    } }
+    // The foot stands on the lowest ground under the middle of the rock, so no side floats.
+    let foot = std.f32.INFINITY
+    for j in 0..nz { for i in 0..nx {
+        let (px, pz) = (i.to_f32() * step - wide * 0.5, j.to_f32() * step - wide * 0.5)
+        if px * px + pz * pz < r.size * r.size * 0.16 { foot = std.f32.min(foot, floor[j * nx + i]) }
+    } }
+    let bottom = std.f32.min(lo, foot) - step * 2.0
+    let ny = std.num.min(((foot + r.height * 1.25 - bottom) / step).ceil().to_u64() + 2, 400)
+    let d: Vec<f32> = Vec.filled(nx * nz * ny, 0.0f32)
+    for k in 0..ny { for j in 0..nz { for i in 0..nx {
+        let (px, py, pz) = (i.to_f32() * step - wide * 0.5, bottom + k.to_f32() * step, j.to_f32() * step - wide * 0.5)
+        let rock = r.solid(px * c - pz * s, py - foot, px * s + pz * c)
+        d[(k * nz + j) * nx + i] = melt(rock, py - floor[j * nx + i], r.foot)
+    } } }
+    let m = geo.Mesh { name: "rock" }
+    let slot: Vec<u32> = Vec.filled(nx * nz * ny, NONE)
+    // How far each vertex stands out of the bare ground.
+    let out: Vec<f32> = []
+    for k in 0..ny - 1 { for j in 0..nz - 1 { for i in 0..nx - 1 {
+        let q = (k * nz + j) * nx + i
+        let corner = [d[q], d[q + 1], d[q + nx], d[q + nx + 1], d[q + nx * nz], d[q + nx * nz + 1], d[q + nx * nz + nx], d[q + nx * nz + nx + 1]]
+        let inside: u32 = 0
+        for v in corner { if v < 0.0 { inside += 1 } }
+        if inside == 0 || inside == 8 { continue }
+        let (sx, sy, sz, cross): (f32, f32, f32, f32) = (0.0, 0.0, 0.0, 0.0)
+        for (a, b) in EDGES {
+            let (va, vb) = (corner[a], corner[b])
+            if (va < 0.0) == (vb < 0.0) { continue }
+            let t = va / (va - vb)
+            sx += (a & 1).to_f32() + ((b & 1).to_f32() - (a & 1).to_f32()) * t
+            sz += ((a >> 1) & 1).to_f32() + (((b >> 1) & 1).to_f32() - ((a >> 1) & 1).to_f32()) * t
+            sy += (a >> 2).to_f32() + ((b >> 2).to_f32() - (a >> 2).to_f32()) * t
+            cross += 1.0
+        }
+        let (u, w, v) = (sx / cross, sz / cross, sy / cross)
+        let p = math.Vec3.new((i.to_f32() + u) * step - wide * 0.5, bottom + (k.to_f32() + v) * step, (j.to_f32() + w) * step - wide * 0.5)
+        // The gradient of the distance is the normal.
+        let gx = (corner[1] + corner[3] + corner[5] + corner[7]) - (corner[0] + corner[2] + corner[4] + corner[6])
+        let gz = (corner[2] + corner[3] + corner[6] + corner[7]) - (corner[0] + corner[1] + corner[4] + corner[5])
+        let gy = (corner[4] + corner[5] + corner[6] + corner[7]) - (corner[0] + corner[1] + corner[2] + corner[3])
+        slot[q] = m.add(p, math.Vec3.new(gx, gy, gz).normalize_or_zero(), p.x, p.z)
+        let y = lerp(lerp(floor[j * nx + i], floor[j * nx + i + 1], u), lerp(floor[j * nx + nx + i], floor[j * nx + nx + i + 1], u), w)
+        out.push(p.y - y)
+    } } }
+    for k in 1..ny - 1 { for j in 1..nz - 1 { for i in 1..nx - 1 {
+        let q = (k * nz + j) * nx + i
+        for axis in 0..3u64 {
+            let (one, u, w): (u64, u64, u64) = if axis == 0 { (1, nx, nx * nz) } else if axis == 1 { (nx, nx * nz, 1) } else { (nx * nz, 1, nx) }
+            let (a, b) = (d[q] < 0.0, d[q + one] < 0.0)
+            if a == b { continue }
+            let (p0, p1, p2, p3) = (slot[q], slot[q - u], slot[q - u - w], slot[q - w])
+            if p0 == NONE || p1 == NONE || p2 == NONE || p3 == NONE { continue }
+            // Bare ground belongs to the height map; keep only what rises above it.
+            let top = std.f32.max(std.f32.max(out[p0.to_u64()], out[p1.to_u64()]), std.f32.max(out[p2.to_u64()], out[p3.to_u64()]))
+            if top < step * 0.02 + 0.01 { continue }
+            if b {
+                m.tri(p0, p1, p2)
+                m.tri(p0, p2, p3)
+            } else {
+                m.tri(p0, p2, p1)
+                m.tri(p0, p3, p2)
+            }
+        }
+    } } }
+    pack(m, r.foot, out)
+}
+const EDGES: [(u64, u64); 12] = [(0, 1), (2, 3), (4, 5), (6, 7), (0, 2), (1, 3), (4, 6), (5, 7), (0, 4), (1, 5), (2, 6), (3, 7)]
+/// Drops unused vertices. `color.w` is 0 where the rock meets the ground and 1 above its foot.
+fn pack(m: geo.Mesh, foot: f32, out: [f32]) -> geo.Mesh {
+    let to: Vec<u32> = Vec.filled(m.vertex_count(), NONE)
+    let r = geo.Mesh { name: "rock" }
+    for v in m.idx {
+        let i = v.to_u64()
+        if to[i] == NONE {
+            let p = m.at(i)
+            to[i] = r.add(p, m.normal_at(i), p.x, p.z)
+            for _k in 0..3 { r.color.push(1.0) }
+            r.color.push(smooth(0.0, foot * 0.45 + 0.05, out[i]))
+        }
+        r.idx.push(to[i])
+    }
+    r
+}
+
+test "rocks are sound, face outwards and grow from the ground" {
+    for kind in [RockKind.Arch, RockKind.Overhang, RockKind.Stack, RockKind.Boulder] {
+        let b = Rock { kind, cells: 32 }.build(5.0, 9.0, 0.7, { x, _z => 3.0 + x * 0.1 })
+        assert b.mesh.problem() == "" && b.collider.problem() == ""
+        assert b.mesh.triangle_count() > 500 && b.collider.triangle_count() < b.mesh.triangle_count() / 4
+        let (agree, count): (u32, u32) = (0, 0)
+        for t in 0..b.mesh.triangle_count() {
+            let (i, j, k) = (b.mesh.idx[t * 3].to_u64(), b.mesh.idx[t * 3 + 1].to_u64(), b.mesh.idx[t * 3 + 2].to_u64())
+            let n = b.mesh.at(j).sub(b.mesh.at(i)).cross(b.mesh.at(k).sub(b.mesh.at(i)))
+            if n.dot(b.mesh.normal_at(i)) > 0.0 { agree += 1 }
+            count += 1
+        }
+        assert agree * 100 > count * 95
+        assert b.mesh.bounds().max.y > 6.0
+    }
+}

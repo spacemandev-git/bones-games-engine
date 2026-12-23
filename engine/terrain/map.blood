@@ -1,0 +1,256 @@
+namespace terrain
+
+/// A named file for `Import` steps, already read.
+pub struct File { pub name: str, pub bytes: Vec<u8> }
+/// A rectangle of samples, `x0 <= x < x1`.
+@derive(Copy) pub struct Rect { pub x0: u32, pub z0: u32, pub x1: u32, pub z1: u32 }
+pub fn Rect.join(a: Rect, b: Rect) -> Rect { Rect { x0: std.num.min(a.x0, b.x0), z0: std.num.min(a.z0, b.z0), x1: std.num.max(a.x1, b.x1), z1: std.num.max(a.z1, b.z1) } }
+
+/// A built landscape. `heights` is what physics, animals and wheels stand on; everything else is per sample too.
+pub struct Map {
+    pub recipe: Recipe
+    pub heights: geo.Heights
+    /// Square metres of land that drain through each sample.
+    pub flow: Vec<f32>
+    /// Metres of standing water above each sample; 0 on dry land. The sea is not counted.
+    pub pool: Vec<f32>
+    /// 0 dry .. 1 wet.
+    pub wet: Vec<f32>
+    /// How much of each ground lies here, 0..255: rock, dirt, grass, sand.
+    pub splat_a: Vec<u8>
+    /// Snow, mud, gravel, asphalt.
+    pub splat_b: Vec<u8>
+    pub water: Water
+    /// How much of each sample was painted by hand, 0..255; rules leave that share alone. Empty until something is.
+    pub painted: Vec<u8> = []
+    /// Samples changed since the last upload.
+    pub dirty: Option<Rect> = Option.None
+}
+
+/// Builds a recipe that needs no files.
+pub fn build(r: Recipe) -> Map needs { std.tasks.Tasks } fails { Bad } { build_with(r, [])? }
+/// Builds a recipe; `files` are looked up by the names in its `Import` steps.
+pub fn build_with(r: Recipe, files: [File]) -> Map needs { std.tasks.Tasks } fails { Bad } {
+    let why = r.problem()
+    if !why.is_empty() { fail Bad { why } }
+    let n = r.samples
+    let half = r.size * 0.5
+    let w = Work { n, cell: r.size / (n - 1).to_f32(), half, seed: r.seed, sea: r.sea, h: Vec.filled(n.to_u64() * n.to_u64(), 0.0f32) }
+    for s in r.steps {
+        match s {
+            .Level(k) => w.each(k, 0)
+            .Slope(k) => w.each(SlopeAt { rise: k.rise, along: turn(k.angle), size: half * 2.0 }, 0)
+            .Valley(k) => w.each(k, w.seed)
+            .Noise(k) => w.each(k, w.seed + k.seed * 131)
+            .Mountains(k) => w.each(k, w.seed + k.seed * 131)
+            .Island(k) => w.each(IslandAt { k, sea: if r.sea <= -9998.0 { 0.0 } else { r.sea } }, w.seed)
+            .Canyon(k) => {
+                let sum: f64 = 0.0
+                for y in w.h { sum += y.to_f64() }
+                w.each(CanyonAt { k, mean: (sum / w.h.len().to_f64()).to_f32() }, w.seed + k.seed * 131)
+            }
+            .Dunes(k) => w.each(k, w.seed + k.seed * 131)
+            .Terraces(k) => w.each(k, w.seed)
+            .Crater(k) => w.each(k, w.seed)
+            .Volcano(k) => w.each(k, w.seed)
+            .Erode(k) => w.erode(k)
+            .Thermal(k) => w.thermal(k)
+            .Smooth(k) => w.blur(std.num.clamp((k.scale * k.scale / (w.cell * w.cell) * 0.5).to_u32(), 0, 200), k.amount)
+            .Flatten(k) => w.flatten(k)
+            .Road(k) => w.road(k)
+            .River(k) => w.river(k)
+            .Rivers(k) => w.carve_rivers(k, r.rain)
+            .Lake(k) => w.lake(k)
+            .Shore(k) => if r.sea > -9998.0 { w.each(ShoreAt { k, sea: r.sea }, w.seed) }
+            .Import(k) => w.load(k, files)?
+        }
+    }
+    let f = Flow.new(n)
+    f.route(w.h, w.sea, 0.0, 1)
+    let square = w.cell * w.cell
+    let water = Water { sea: r.sea }
+    if r.rain > 0.0 {
+        water.lakes = ponds(f, w.h, w.cell, half, r.sea, std.f32.max(300.0, square * 12.0))
+        water.rivers = if w.rivers.len() > 0 { w.rivers.clone() } else { trace(f, w.cell, half, r.sea, 400000.0, 6.0, r.rain) }
+    }
+    let flow: Vec<f32> = [a * square for a in f.area]
+    let c = w.h.len()
+    let m = Map {
+        recipe: r.clone()
+        heights: geo.Heights { n, cell: w.cell, origin_x: -half, origin_z: -half, h: w.h.clone(), ground: Vec.filled(c, 0u8) }
+        wet: moisture(f, w.h, w.cell, r.sea, r.rain)
+        pool: [if r.rain > 0.0 { std.f32.max(f.fill[i] - w.h[i], 0.0) } else { 0.0 } for i in 0..c]
+        flow
+        splat_a: Vec.filled(c * 4, 0u8)
+        splat_b: Vec.filled(c * 4, 0u8)
+        water
+    }
+    m.cover(Rect { x0: 0, z0: 0, x1: n, z1: n })
+    m
+}
+/// Damp ground: along channels, around lakes and just above the sea.
+fn moisture(f: Flow, h: [f32], cell: f32, sea: f32, rain: f32) -> Vec<f32> needs { std.tasks.Tasks } {
+    let w = Work { n: f.n, cell, half: 0.0, seed: 0, sea, h: Vec.filled(h.len(), 0.0f32) }
+    for i in 0..h.len() {
+        let run = smooth(5.0, 17.0, std.f32.log2(f.area[i] * cell * cell + 1.0) - 3.0)
+        w.h[i] = if rain <= 0.0 { 0.0 } else if f.fill[i] - h[i] > 0.1 || h[i] <= sea { 1.2 } else { run }
+    }
+    w.blur(std.num.max((12.0 / cell).to_u32(), 2), 1.0)
+    w.h
+}
+/// What a recipe without `ground` rules gets: rock where it is steep, dirt around it, grass elsewhere, sand by the sea.
+pub fn default_ground(sea: f32) -> Vec<Rule> {
+    let g: Vec<Rule> = [
+        Rule { ground: geo.GRASS },
+        Rule { ground: geo.DIRT, slope: Range { lo: 26.0, hi: 91.0, soft: 8.0 }, cover: 0.7, patch: 70.0 },
+        Rule { ground: geo.ROCK, slope: Range { lo: 35.0, hi: 91.0, soft: 8.0 } },
+        Rule { ground: geo.GRAVEL, wet: Range { lo: 0.8, hi: 2.0, soft: 0.2 }, slope: Range { lo: -1.0, hi: 24.0, soft: 6.0 }, strength: 0.8 },
+    ]
+    if sea > -9998.0 { g.push(Rule { ground: geo.SAND, height: Range { lo: -99999.0, hi: sea + 3.5, soft: 2.0 }, slope: Range { lo: -1.0, hi: 24.0, soft: 8.0 } }) }
+    g
+}
+/// The eight weights the rules give one spot. They always add up to one.
+fn weigh(rules: [Rule], seed: u32, x: f32, z: f32, h: f32, slope: f32, wet: f32, flow: f32, curve: f32) -> [f32; 8] {
+    let w: [f32; 8] = [0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+    for g in 0..rules.len() {
+        let t = rules[g]
+        let s = t.strength * t.height.at(h) * t.slope.at(slope) * t.wet.at(wet) * t.flow.at(flow) * t.curve.at(curve)
+        if s <= 0.0 { continue }
+        if t.cover < 1.0 {
+            let v = fbm(x / t.patch, z / t.patch, seed + 2000 + g.to_u32() * 17, 4, 0.55) * 0.7 + 0.5
+            s *= smooth(1.0 - t.cover - 0.14, 1.0 - t.cover + 0.14, v)
+        }
+        for k in 0..8u64 { w[k] *= 1.0 - s }
+        w[t.ground.to_u64()] += s
+    }
+    w
+}
+/// Applies the ground rules to a rectangle of samples.
+pub fn Map.cover(mut m: Map, area: Rect) needs { std.tasks.Tasks } {
+    let rules = m.rules()
+    let (n, ni) = (m.heights.n.to_u64(), m.heights.n.to_i32())
+    let (cell, half, seed) = (m.heights.cell, -m.heights.origin_x, m.recipe.seed)
+    let mixed: Vec<u8> = Vec.filled(n * 8 * (area.z1 - area.z0).to_u64(), 0u8)
+    let z0 = area.z0.to_u64()
+    let (h, wet, flow) = (m.heights.h.view_of(), m.wet.view_of(), m.flow.view_of())
+    par.chunks(mut mixed, n * 8 * 4) { c, mut rows =>
+        for q in 0..rows.len() / 8 {
+            let (x, z) = ((q % n).to_i32(), (z0 + c * 4 + q / n).to_i32())
+            if x < area.x0.to_i32() || x >= area.x1.to_i32() { continue }
+            let i = (z * ni + x).to_u64()
+            let (l, r) = (h[(z * ni + std.num.max(x - 1, 0)).to_u64()], h[(z * ni + std.num.min(x + 1, ni - 1)).to_u64()])
+            let (u, d) = (h[(std.num.max(z - 1, 0) * ni + x).to_u64()], h[(std.num.min(z + 1, ni - 1) * ni + x).to_u64()])
+            let gx = (r - l) / (2.0 * cell)
+            let gz = (d - u) / (2.0 * cell)
+            let slope = std.f32.atan(std.f32.sqrt(gx * gx + gz * gz)) * 57.29578
+            let (l3, r3) = (h[(z * ni + std.num.max(x - 3, 0)).to_u64()], h[(z * ni + std.num.min(x + 3, ni - 1)).to_u64()])
+            let (u3, d3) = (h[(std.num.max(z - 3, 0) * ni + x).to_u64()], h[(std.num.min(z + 3, ni - 1) * ni + x).to_u64()])
+            let curve = h[i] - (l3 + r3 + u3 + d3) * 0.25
+            let w = weigh(rules, seed, x.to_f32() * cell - half, z.to_f32() * cell - half, h[i], slope, wet[i], flow[i], curve)
+            for k in 0..8u64 { rows[q * 8 + k] = (w[k] * 255.0 + 0.5).to_u8() }
+        }
+    }
+    for z in area.z0..area.z1 {
+        for x in area.x0..area.x1 {
+            let q = ((z - area.z0).to_u64() * n + x.to_u64()) * 8
+            let i = z.to_u64() * n + x.to_u64()
+            let keep: u32 = if m.painted.len() > 0 { m.painted[i].to_u32() } else { 0 }
+            for k in 0..4u64 {
+                m.splat_a[i * 4 + k] = ((mixed[q + k].to_u32() * (255 - keep) + m.splat_a[i * 4 + k].to_u32() * keep + 127) / 255).to_u8()
+                m.splat_b[i * 4 + k] = ((mixed[q + 4 + k].to_u32() * (255 - keep) + m.splat_b[i * 4 + k].to_u32() * keep + 127) / 255).to_u8()
+            }
+            m.settle(i)
+        }
+    }
+    m.touch(area)
+}
+/// Sets the surface kind of one sample to whatever covers most of it.
+fn Map.settle(mut m: Map, i: u64) {
+    let (best, kind): (u8, u8) = (0, 0)
+    for k in 0..4u64 {
+        if m.splat_a[i * 4 + k] > best {
+            best = m.splat_a[i * 4 + k]
+            kind = k.to_u8()
+        }
+    }
+    for k in 0..4u64 {
+        if m.splat_b[i * 4 + k] > best {
+            best = m.splat_b[i * 4 + k]
+            kind = k.to_u8() + 4
+        }
+    }
+    m.heights.ground[i] = kind
+}
+fn Map.rules(m: Map) -> Vec<Rule> { if m.recipe.ground.len() == 0 { default_ground(m.recipe.sea) } else { m.recipe.ground.clone() } }
+fn crags(x: f32, z: f32) -> f32 {
+    let r = noise(x / 29.0, z / 29.0, 904).abs()
+    (0.3 - r) * 1.1 + (0.25 - noise(x / 12.3 + r, z / 12.3 + r, 905).abs()) * 0.5
+}
+/// Metres of small bumps the renderer adds at full strength near the camera.
+fn Map.bump(m: Map, x: f32, z: f32) -> f32 {
+    let g = m.heights
+    let top = (g.n - 1).to_f32()
+    let (u, v) = (std.f32.clamp((x - g.origin_x) / g.cell, 0.0, top), std.f32.clamp((z - g.origin_z) / g.cell, 0.0, top))
+    let (i, j) = (u.floor().to_u64(), v.floor().to_u64())
+    let (i1, j1) = (std.num.min(i + 1, g.n.to_u64() - 1), std.num.min(j + 1, g.n.to_u64() - 1))
+    let (fu, fv) = (u - i.to_f32(), v - j.to_f32())
+    let (size, rock): (f32, f32) = (0.0, 0.0)
+    for (a, b, w) in [(i, j, (1.0 - fu) * (1.0 - fv)), (i1, j, fu * (1.0 - fv)), (i, j1, (1.0 - fu) * fv), (i1, j1, fu * fv)] {
+        let q = (b * g.n.to_u64() + a) * 4
+        for k in 0..4u64 { size += w * (m.splat_a[q + k].to_f32() * BUMP[k] + m.splat_b[q + k].to_f32() * BUMP[4 + k]) / 255.0 }
+        rock += w * m.splat_a[q].to_f32() / 255.0
+    }
+    if size == 0.0 { return 0.0 }
+    size * (noise(x / 6.1, z / 6.1, 901) * 0.5 + noise(x / 2.7, z / 2.7, 902) * 0.32 + noise(x / 1.3, z / 1.3, 903) * 0.18) + rock * CRAG * crags(x, z)
+}
+/// The ground exactly as it is drawn close to the camera: smooth between samples, small bumps included.
+pub fn Map.surface(m: Map, x: f32, z: f32) -> f32 {
+    let g = m.heights
+    let top = (g.n - 1).to_f32()
+    cubic(g.h, g.n.to_i32(), std.f32.clamp((x - g.origin_x) / g.cell, 0.0, top), std.f32.clamp((z - g.origin_z) / g.cell, 0.0, top)) + m.bump(x, z)
+}
+/// A square of `surface` around a point as its own height map, for physics that should feel every bump.
+pub fn Map.patch(m: Map, x: f32, z: f32, n: u32, cell: f32) -> geo.Heights {
+    let p = geo.Heights { ground: Vec.filled(n.to_u64() * n.to_u64(), 0u8), origin_x: x - (n - 1).to_f32() * cell * 0.5, origin_z: z - (n - 1).to_f32() * cell * 0.5, ..geo.Heights.flat(n, cell) }
+    for j in 0..n { for i in 0..n {
+        let (px, pz) = (p.origin_x + i.to_f32() * cell, p.origin_z + j.to_f32() * cell)
+        let k = (j * n + i).to_u64()
+        p.h[k] = m.surface(px, pz)
+        p.ground[k] = m.heights.kind(px, pz).to_u8()
+    } }
+    p
+}
+/// Marks samples as changed, so the renderer sends them again.
+pub fn Map.touch(mut m: Map, r: Rect) { m.dirty = if m.dirty is .Some(d) { .Some(d.join(r)) } else { .Some(r) } }
+
+const WET: [f32; 3] = [0.14, 0.34, 0.48]
+const PAPER: [[f32; 3]; 8] = [[0.46, 0.43, 0.40], [0.45, 0.35, 0.24], [0.33, 0.43, 0.20], [0.80, 0.70, 0.50], [0.95, 0.96, 1.0], [0.30, 0.25, 0.19], [0.55, 0.52, 0.48], [0.25, 0.25, 0.27]]
+/// A shaded relief map seen from above, `w` pixels a side, for looking at a recipe without a GPU.
+pub fn Map.picture(m: Map, w: u32) -> geo.Image {
+    let px: Vec<u8> = Vec.filled(w.to_u64() * w.to_u64() * 4, 255u8)
+    let g = m.heights
+    let size = (g.n - 1).to_f32() * g.cell
+    for j in 0..w { for i in 0..w {
+        let (x, z) = (g.origin_x + (i.to_f32() + 0.5) / w.to_f32() * size, g.origin_z + (j.to_f32() + 0.5) / w.to_f32() * size)
+        let n = g.normal(x, z)
+        let light = std.f32.max(n.x * -0.55 + n.y * 0.6 + n.z * -0.58, 0.0) * 1.1 + 0.18
+        let c = PAPER[g.kind(x, z).to_u64()]
+        let y = g.height(x, z)
+        let at = ((j.to_f32() + 0.5) / w.to_f32() * (g.n - 1).to_f32()).to_u64() * g.n.to_u64() + ((i.to_f32() + 0.5) / w.to_f32() * (g.n - 1).to_f32()).to_u64()
+        let deep = m.pool[at]
+        let o = (j * w + i).to_u64() * 4
+        for k in 0..3u64 {
+            let v = c[k] * light
+            if y <= m.water.sea || deep > 0.1 { v = WET[k] * (0.6 + 0.4 * std.f32.exp(std.f32.min(-deep, y - m.water.sea) * 0.05)) }
+            px[o + k] = (sat(v) * 255.0).to_u8()
+        }
+    } }
+    for r in m.water.rivers { for p in r.points {
+        let reach = std.f32.max(p.width * 0.5 / size * w.to_f32(), 0.6)
+        let (cx, cz) = ((p.x - g.origin_x) / size * w.to_f32(), (p.z - g.origin_z) / size * w.to_f32())
+        for j in (cz - reach).to_u32()..(cz + reach).to_u32() + 1 { for i in (cx - reach).to_u32()..(cx + reach).to_u32() + 1 {
+            if i < w && j < w { for k in 0..3u64 { px[(j * w + i).to_u64() * 4 + k] = (WET[k] * 255.0).to_u8() } }
+        } }
+    } }
+    geo.Image { w, h: w, pixels: px }
+}
