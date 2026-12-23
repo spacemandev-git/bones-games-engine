@@ -1,11 +1,12 @@
 #!/bin/bash
-# tools/cast-review.sh OUT [WHO] [PART…]: pictures of every ready character and of the simple people, always from the same cameras.
-#   WHO    names with commas between them, or `all`: ranger,witch,person0
-#   PART   sheets, plain (three views on dark grey), films, budget; without any: sheets, plain and films
+# tools/cast-review.sh OUT [WHO] [PART…]: pictures of every ready character and of four townspeople, always from the same cameras.
+#   WHO    names with commas between them, or `all`: ranger,witch,folk-7
+#   PART   sheets, plain (three views on dark grey), films, moves, budget; without any: sheets, plain and films
+#          moves: 16 pictures of each move of MOVES=wave,hit (default: all), or from tick FROM every EVERY ticks, seen from AROUND degrees
 # Sheets are NAME-LETTER-what.jpg, and every tile has a number: "ranger B3" is the same view in every review. Films show all
 # ways of moving from the side and from the front, 60 pictures a second. BUILT=1 skips the build. Needs ffmpeg.
 set -u
-[ $# -ge 1 ] || { sed -n '2,6s/^# //p' "$0" >&2; exit 2; }
+[ $# -ge 1 ] || { sed -n '2,7s/^# //p' "$0" >&2; exit 2; }
 mkdir -p "$1"; out=$(cd "$1" && pwd); who=${2:-all}; shift; [ $# -eq 0 ] || shift; [ $# -gt 0 ] || set -- sheets plain films
 cd "$(dirname "$0")/.." || exit 1; g=cast_review; run=build/$g; begun=$SECONDS
 [ -n "${BUILT:-}" ] && [ -x build/$g ] || tools/blood build $g.main -o build/$g >"$out/build.log" 2>&1 || { tail -20 "$out/build.log"; exit 1; }

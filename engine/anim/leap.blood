@@ -1,0 +1,213 @@
+/// Jumps, falls and sharp turns of a body that something else moves: physics, a replay, a server. The mover stays as quick as it likes;
+/// these say how the person in the picture gets there.
+namespace anim
+
+/// Seconds of crouch and push, during which the feet are still on the ground, and until the picture has caught up with the body.
+const PUSH: f32 = 0.115
+const CATCH: f32 = 0.24
+
+/// A jump or a fall. The body may leave the ground in the tick a button goes down: the picture crouches and pushes off below it and
+/// has caught up a third of a second later. Each tick call `step`, draw the character `lag` metres higher than the body (it is below 0),
+/// tick the walker at that height, and then call `pose`.
+@derive(Copy) pub struct Leap {
+    pub lag: f32 = 0.0
+    /// 0 on the ground .. 1 when the legs are in the air.
+    pub air: f32 = 0.0
+    /// Seconds since it left the ground; whether it jumped, and from what height; and how the lag runs out.
+    t: f32 = 1000.0
+    flying: bool = false
+    jumped: bool = false
+    floor: f32 = 0.0
+    late: f32 = 0.0
+    /// The leg in front, 0 left; and 0 from standing .. 1 out of a run.
+    lead: u64 = 0
+    run: f32 = 0.0
+    rise: f32 = 0.0
+}
+/// `jumped` is true in the tick it leaves the ground by its own strength, `y` and `rise` are the height of the body's feet and how fast
+/// that grows, `landed` is the speed of a touchdown in the tick it happens, else 0.
+pub fn Leap.step(mut l: Leap, mut w: Walker, y: f32, rise: f32, grounded: bool, jumped: bool, landed: f32, dt: f32) {
+    if grounded {
+        if l.flying {
+            if l.air > 0.3 {
+                // The leg that reached out takes the first step.
+                if l.run > 0.3 { w.phase = if l.lead == 0 { 0.02 } else { 0.52 } }
+                w.feet.reset()
+            }
+            w.land(landed * 1.35)
+        }
+        l.flying = false
+        l.jumped = false
+        l.lag = 0.0
+        l.air = std.f32.max(l.air - dt * 8.0, 0.0)
+        l.t += dt
+        return
+    }
+    if !l.flying || jumped {
+        let far = l.air
+        l = Leap { flying: true, jumped, floor: y - rise * dt, t: 0.0, run: smooth(1.2, 3.2, w.go.forward), air: if jumped { 0.0 } else { far } }
+    }
+    l.t += dt
+    l.rise = rise
+    if l.jumped {
+        if l.t < PUSH {
+            l.lag = std.f32.min(l.floor - y, 0.0)
+            l.late = l.lag
+        } else {
+            // From the push at its own speed into the flight of the body.
+            let u = sat((l.t - PUSH) / CATCH)
+            l.lag = std.f32.min(l.late * ((2.0 * u - 3.0) * u * u + 1.0 - 1.03 * u * (1.0 - u) * (1.0 - u)), 0.0)
+        }
+        l.air = smooth(PUSH - 0.01, PUSH + 0.075, l.t)
+    } else { l.air = std.f32.max(l.air, sat((l.t - 0.07) * 6.5)) }
+    // The leg that is on the ground at the end of the push gives it, the other one leads.
+    if l.t <= dt { l.lead = if wrap01(w.phase + if jumped { 0.18 * l.run } else { 0.0 }) < 0.5 { 1 } else { 0 } }
+}
+/// In the air without having jumped.
+pub fn Leap.falling(l: Leap) -> bool { l.flying && !l.jumped }
+/// Lays the jump over what the walker made.
+pub fn Leap.pose(l: Leap, r: Rig, mut pose: [Xf], mut world: [Xf]) {
+    let pushing = l.jumped && l.t < PUSH + 0.12
+    if l.air <= 0.0 && !pushing || !r.is_humanoid() { return }
+    let up: Vec<Xf> = pose.to_vec()
+    let flat: Vec<Xf> = pose.to_vec()
+    // Arms and back: gathered in the crouch, thrown up with the push.
+    let throw = if l.jumped { smooth(0.03, PUSH + 0.085, l.t) } else { 1.0 }
+    solve(r, l.gather().mix(l.fly(), throw), mut up, mut flat)
+    let above = if l.jumped { std.f32.max(smooth(0.0, 0.055, l.t), l.air) } else { l.air }
+    let trunk = r.of(SPINE).to_u64()
+    for i in 0..pose.len() { pose[i] = pose[i].mix(up[i], if r.under(i, trunk) { above } else { l.air }) }
+    to_world(r, pose, mut world)
+    if pushing {
+        let k = r.hip_height / 0.93
+        let deep = lerp(0.115, 0.075, l.run)
+        let down = if l.t < 0.055 { deep * smooth(0.0, 0.055, l.t) } else {
+            let u = sat((l.t - 0.055) / (PUSH - 0.055))
+            deep - (deep + 0.055) * u * u
+        }
+        let left = 1.0 - smooth(PUSH, PUSH + 0.12, l.t)
+        sway(r, mut pose, mut world, v3(0.0, -down * k * left, 0.0), math.Quat.IDENTITY, 1.0 - l.air, smooth(0.075, PUSH, l.t) * left, false)
+    }
+}
+/// Is joint `i` the joint `top` or does it hang on it?
+fn Rig.under(r: Rig, i: u64, top: u64) -> bool {
+    let j = i.to_i32()
+    while j > top.to_i32() { j = r.parent[j.to_u64()] }
+    j == top.to_i32()
+}
+/// Moves and turns the hips while the feet stay where they are as far as `stay` says; `heels` raises them onto their toes.
+/// `lifted`: a foot in the air keeps its place as well.
+fn sway(r: Rig, mut pose: [Xf], mut world: [Xf], by: math.Vec3, turn: math.Quat, stay: f32, heels: f32, lifted: bool) {
+    let hips = r.of(HIPS).to_u64()
+    let feet = [world[r.of(FOOT).to_u64()], world[r.of(FOOT + RIGHT).to_u64()]]
+    let base = if r.parent[hips] < 0 { Xf {} } else { world[r.parent[hips].to_u64()] }
+    pose[hips].p = base.inverse().point(world[hips].p.add(by))
+    pose[hips].q = local_rot(base, turn.mul(world[hips].q))
+    to_world(r, pose, mut world)
+    if stay <= 0.0 { return }
+    for s in 0..2u64 {
+        let o = s.to_u32() * RIGHT
+        let foot = r.of(FOOT + o).to_u64()
+        let sole = r.sole(s)
+        // Feet that are off the ground anyway are not pushed from.
+        let on = if lifted { stay } else { stay * smooth(0.10, 0.03, feet[s].p.y - sole.ankle.y) }
+        if on <= 0.0 { continue }
+        let q = rot_about(world[r.of(HIPS).to_u64()].q, 42.0 * heels).mul(feet[s].q)
+        let ball = sole.ball.sub(sole.ankle)
+        let own = feet[s].q.mul(r.world[foot].q.conjugate())
+        let goal = feet[s].p.add(rot(own, ball)).sub(rot(q.mul(r.world[foot].q.conjugate()), ball))
+        reach(r, mut pose, mut world, r.of(THIGH + o).to_u64(), r.of(SHIN + o).to_u64(), foot, goal, math.Vec3.ZERO, on)
+        turn_to(r, mut pose, mut world, foot, mix_q(world[foot].q, q, on))
+        if r.of(TOE + o) >= 0 {
+            let toe = r.of(TOE + o).to_u64()
+            turn_to(r, mut pose, mut world, toe, mix_q(world[toe].q, own.mul(r.world[toe].q), on))
+        }
+    }
+}
+/// Heels up by some degrees, for somebody whose hips are turned like this.
+fn rot_about(hips: math.Quat, up: f32) -> math.Quat {
+    let side = rot(hips, math.Vec3.X)
+    let x = v3(side.x, 0.0, side.z).normalize_or_zero()
+    math.Quat.from_axis_angle(x, -deg(up))
+}
+fn Leap.gather(l: Leap) -> Controls {
+    let c = Controls.stand()
+    c.c[SPINE_LEAN] = lerp(22.0, 16.0, l.run)
+    c.c[HEAD_NOD] = -10.0
+    for s in 0..2u64 {
+        c.c[arm(s, ARM_FWD)] = lerp(-24.0, -10.0, l.run)
+        c.c[arm(s, ARM_OUT)] = 14.0
+        c.c[arm(s, ELBOW)] = lerp(38.0, 66.0, l.run)
+        c.c[arm(s, GRIP)] = 0.55
+    }
+    c
+}
+/// The pose in the air: pushed long as it rises, legs drawn up on top, reaching for the ground as it comes down.
+fn Leap.fly(l: Leap) -> Controls {
+    let rising = if l.jumped { smooth(0.4, 3.4, l.rise) } else { 0.0 }
+    let down = smooth(-0.6, -4.2, l.rise)
+    // Long falls: the arms look for something to hold on to.
+    let row = smooth(0.7, 1.3, l.t) * smooth(-5.0, -9.0, l.rise)
+    let c = Controls.stand()
+    let (a, b, d) = (rising, (1.0 - rising) * (1.0 - down), (1.0 - rising) * down)
+    let run = l.run
+    c.c[HIP_Y] = 0.0
+    c.c[HIP_LEAN] = lerp(3.0 * a + 8.0 * b + 4.0 * d, 8.0 * a + 9.0 * b + 6.0 * d, run)
+    c.c[SPINE_LEAN] = lerp(-4.0 * a + 8.0 * b + 10.0 * d, 3.0 * a + 8.0 * b + 9.0 * d, run)
+    c.c[HEAD_NOD] = -9.0 * a + 3.0 * b + 11.0 * d
+    let turn: f32 = if l.lead == 0 { -1.0 } else { 1.0 }
+    c.c[SPINE_TURN] = turn * run * (12.0 * a + 8.0 * b + 3.0 * d)
+    for s in 0..2u64 {
+        let first = s == l.lead
+        // From standing both legs do much the same, never quite.
+        let (sf, sk, sp) = if first { (5.0 * a + 40.0 * b + 21.0 * d, 9.0 * a + 56.0 * b + 25.0 * d, 40.0 * a + 18.0 * b + 0.0 * d) } else { (-3.0 * a + 23.0 * b + 11.0 * d, 9.0 * a + 45.0 * b + 19.0 * d, 40.0 * a + 24.0 * b + 4.0 * d) }
+        let (rf, rk, rp) = if first { (80.0 * a + 66.0 * b + 35.0 * d, 98.0 * a + 62.0 * b + 13.0 * d, 14.0 * a + 8.0 * b - 8.0 * d) } else { (-24.0 * a - 20.0 * b - 8.0 * d, 16.0 * a + 60.0 * b + 62.0 * d, 44.0 * a + 34.0 * b + 20.0 * d) }
+        c.c[leg(s, LEG_IK)] = 0.0
+        c.c[leg(s, LEG_FWD)] = lerp(sf, rf, run)
+        c.c[leg(s, KNEE)] = lerp(sk, rk, run)
+        c.c[leg(s, FOOT_POINT)] = lerp(sp, rp, run)
+        c.c[leg(s, LEG_OUT)] = lerp(4.0 + 3.0 * d, 2.0, run)
+        // The arm goes with the other leg.
+        let more: f32 = if first { -1.0 } else { 1.0 }
+        c.c[arm(s, ARM_FWD)] = lerp(46.0 * a + 26.0 * b + 18.0 * d + more * (15.0 * a + 12.0 * b + 6.0 * d), if first { -34.0 * a - 22.0 * b - 4.0 * d } else { 54.0 * a + 42.0 * b + 26.0 * d }, run) + row * 16.0 * (l.t * 7.0 + s.to_f32() * 2.4).sin()
+        c.c[arm(s, ARM_OUT)] = lerp(32.0 * a + 48.0 * b + 46.0 * d, 16.0 * a + 28.0 * b + 38.0 * d, run) + row * 18.0
+        c.c[arm(s, ELBOW)] = lerp(64.0 * a + 62.0 * b + 44.0 * d, if first { 62.0 * a + 58.0 * b + 48.0 * d } else { 88.0 * a + 74.0 * b + 52.0 * d }, run)
+        c.c[arm(s, GRIP)] = 0.45 * a + 0.3 * b + 0.12 * d
+        c.c[arm(s, SPREAD)] = 0.4 * d
+    }
+    c
+}
+
+/// Which way a body looks when its mover may turn on the spot at any speed: the picture takes a fifth of a second for a quarter turn.
+/// Head and chest go first and it leans into the curve. `follow` before the walker's tick, which then uses `yaw` and `spin`; `pose` after it.
+@derive(Copy) pub struct Facing {
+    /// Radians about +Y, and per second.
+    pub yaw: f32 = 0.0
+    pub spin: f32 = 0.0
+    /// What is still missing, and the lean to the right, radians.
+    ahead: f32 = 0.0
+    lean: f32 = 0.0
+    leaning: f32 = 0.0
+}
+pub fn Facing.follow(mut f: Facing, yaw: f32, speed: f32, dt: f32) {
+    let left = turned_by(yaw - f.yaw)
+    let (x, v) = (0.0f32, f.spin)
+    glide(mut x, mut v, left, 17.0, dt)
+    f.yaw += x
+    f.spin = v
+    f.ahead = left - x
+    glide(mut f.lean, mut f.leaning, -(f.spin * speed * 0.0075 + f.ahead * smooth(1.0, 4.0, speed) * 0.10).clamp(-0.26, 0.26), 16.0, dt)
+}
+pub fn Facing.pose(f: Facing, r: Rig, mut pose: [Xf], mut world: [Xf]) {
+    if !r.is_humanoid() || f.ahead.abs() < 0.004 && f.lean.abs() < 0.004 { return }
+    let a = f.lean
+    if a.abs() > 0.002 { sway(r, mut pose, mut world, v3(a.sin(), a.cos() - 1.0, 0.0).scale(r.hip_height), rz(-a * 57.29578 * 0.8), 1.0, 0.0, false) }
+    let more = f.ahead.clamp(-1.3, 1.3)
+    if r.of(CHEST) >= 0 {
+        let chest = r.of(CHEST).to_u64()
+        turn_to(r, mut pose, mut world, chest, math.Quat.from_rotation_y(more * 0.34).mul(world[chest].q))
+    }
+    // The head stays upright.
+    let head = r.of(HEAD).to_u64()
+    turn_to(r, mut pose, mut world, head, rz(a * 57.29578 * 0.6).mul(math.Quat.from_rotation_y(more * 0.42)).mul(world[head].q))
+}
