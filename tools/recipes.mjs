@@ -23,7 +23,7 @@ Short answers to things people ask for. Made by \`node tools/recipes.mjs\` from 
 
 Copy a snippet into a file of your game under its own \`namespace\` line, and add the packages it names to \`package.blood\` (each engine's README and
 \`games/recipes/package.blood\` show how). The game around it has the shape of \`games/starter\`. "Every tick" means 60 times a second: \`logic.Clock\`
-counts ticks for you. Look at one with \`RECIPE=door tools/shot.sh recipes build/door.png 120\`, or play with it: \`RECIPE=car build/recipes\`.
+counts ticks for you. For \`needs { std.tasks.Tasks }\`, \`main\` provides \`std.tasks.PoolTasks\` and the web exports \`par.Web\`. Look at one with \`RECIPE=door tools/shot.sh recipes build/door.png 120\`, or play with it: \`RECIPE=car build/recipes\`.
 
 ${groups.map(([g, rs]) => `**${g}:** ${rs.map(r => `[${r.title[0].toLowerCase()}${r.title.slice(1)}](#${r.anchor})`).join(', ')}.`).join('\n\n')}
 ${groups.map(([g, rs]) => rs.map(r => `

@@ -4,7 +4,7 @@ Short answers to things people ask for. Made by `node tools/recipes.mjs` from `g
 
 Copy a snippet into a file of your game under its own `namespace` line, and add the packages it names to `package.blood` (each engine's README and
 `games/recipes/package.blood` show how). The game around it has the shape of `games/starter`. "Every tick" means 60 times a second: `logic.Clock`
-counts ticks for you. Look at one with `RECIPE=door tools/shot.sh recipes build/door.png 120`, or play with it: `RECIPE=car build/recipes`.
+counts ticks for you. For `needs { std.tasks.Tasks }`, `main` provides `std.tasks.PoolTasks` and the web exports `par.Web`. Look at one with `RECIPE=door tools/shot.sh recipes build/door.png 120`, or play with it: `RECIPE=car build/recipes`.
 
 **Things in the world:** [a door that opens when I come near](#a-door-that-opens-when-i-come-near), [a lamp that flickers and casts a shadow](#a-lamp-that-flickers-and-casts-a-shadow), [coins to collect, with a score](#coins-to-collect-with-a-score), [a flag in the wind](#a-flag-in-the-wind), [smoke from a chimney](#smoke-from-a-chimney), [crates that fall over when I throw something](#crates-that-fall-over-when-i-throw-something), [an explosion that throws things about](#an-explosion-that-throws-things-about).
 
@@ -120,8 +120,12 @@ layer smoke sprites
   color 0:#6a6460 1:#a5a5a8
   alpha 0:0 0.1:0.4 1:0
 """
-/// Once per chimney; `at` is its mouth: a town of `engine/town` lists them in `places`, with the kind "chimney". Keep the answer to `stop` it when the fire goes out.
-pub fn smoke_from(mut fx: vfx.Vfx, at: math.Vec3) -> vfx.Playing { fx.play(fx.define(vfx.parse(CHIMNEY).effect), vfx.Place { pos: at }) }
+/// Lights every chimney; `mouths` are their openings. `engine/town` lists its own in `places`, with the kind "chimney".
+/// Keep the answers to `stop` one when the fire goes out.
+pub fn smoke_from(mut fx: vfx.Vfx, mouths: [math.Vec3]) -> Vec<vfx.Playing> {
+    let smoke = fx.define(vfx.parse(CHIMNEY).effect)
+    [fx.play(smoke, vfx.Place { pos }) for pos in mouths]
+}
 ```
 Change `rate` and `alpha` for thicker smoke, `wind` for how far it leans, `color` (young:old) for what burns.
 
@@ -244,7 +248,8 @@ Change `minutes`, the real minutes a day lasts. In the frame: `sky.compute` afte
 ## Rain that wets the ground
 Packages: `gfx` `math` `vfx`
 ```blood
-pub struct Rain { pub wet: f32 = 0.0, falling: Option<vfx.Playing> = Option.None }
+pub struct Rain { pub wet: f32 = 0.0, drops: vfx.Known, falling: Option<vfx.Playing> = Option.None }
+pub fn Rain.new(mut fx: vfx.Vfx) -> Rain { Rain { drops: fx.define(vfx.preset("rain") ?? vfx.Effect {}) } }
 /// Every tick, before `Frame.begin` gets `env`. Rain follows the eye; the ground soaks it up and dries again.
 pub fn Rain.tick(mut r: Rain, mut fx: vfx.Vfx, eye: math.Vec3, on: bool, mut env: gfx.Environment) {
     let here = vfx.Place { pos: math.Vec3.new(eye.x, 0.0, eye.z) }
@@ -253,7 +258,7 @@ pub fn Rain.tick(mut r: Rain, mut fx: vfx.Vfx, eye: math.Vec3, on: bool, mut env
             fx.stop(p)
             r.falling = .None
         }
-        .None => if on { r.falling = .Some(fx.play(fx.define(vfx.preset("rain") ?? vfx.Effect {}), here)) }
+        .None => if on { r.falling = .Some(fx.play(r.drops, here)) }
     }
     r.wet = (r.wet + (if on { 1.0 / 900.0 } else { -1.0 / 3600.0 })).clamp(0.0, 1.0)
     env.wetness = r.wet
@@ -449,8 +454,7 @@ impl net.Game for Duel {
     fn load(mut d: Duel, mut from: net.Loader) { for p in mut d.at { p = math.Vec3.new(from.f32(), from.f32(), from.f32()) } }
     fn tick(mut d: Duel, inputs: [net.Input]) {
         for s in 0..std.num.min(inputs.len(), 2) {
-            // Bits 0 and 1 are left and right, 2 and 3 are away and near.
-            let b = inputs[s].bits
+            let b = inputs[s].bits // left, right, away, near
             let (x, z) = ((b >> 1 & 1).to_f32() - (b & 1).to_f32(), (b >> 3 & 1).to_f32() - (b >> 2 & 1).to_f32())
             d.at[s] = d.at[s].add(math.Vec3.new(x, 0.0, z).scale(5.0 / 60.0))
         }
@@ -462,6 +466,8 @@ pub fn Duel.frame(mut d: Duel, mut o: net.Online, i: app.Input) needs { rhi.Net,
     let keys: u64 = 0
     for k in [app.KEY_S, app.KEY_W, app.KEY_D, app.KEY_A] { keys = keys * 2 + (if i.held(k) { 1 } else { 0 }) }
     let dt = o.begin()
+    // Begins as soon as both are here. Only the host can start, and only once: every other call does nothing.
+    if o.room.present() == 2 { let _ = o.room.start(1) }
     let _ = o.room.step(mut d, dt, keys)
     o.end()
 }
