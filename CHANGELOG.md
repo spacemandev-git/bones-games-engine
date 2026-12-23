@@ -237,6 +237,8 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - `cast`: a cloak of the common width no longer stands out in spikes behind the upper arm nor lets a coat through in a run, and a cape over a painted shirt hangs behind its skirt.
 - `cast`: `hair rough=` above 1 no longer throws ropes, `sleeves long=0` makes no broken corners, `headwear` and `tool` have colours of their own without `color=`. The lowest `ease` of belt and strap is 0, the lowest `size` of ears and horns 0.5 and of pauldrons 0.6: below that nothing was to be seen.
 - `cast`: clothes can be mixed freely: what lies fully under a closed garment or a breastplate is not built, in every look, so no shirt shows through a hoodie and no fur, belt or strap through steel. A longer shirt begins its folds at the hem of the jumper over it, a jumper over a tunic is not tucked in, and a belt or strap written before a closer garment lies on it.
+- `anim`: a knee folds early and evenly before its foot lifts, uphill and on uneven ground too, where it used to stay straight and then jump.
+- `anim`: who falls and comes to rest propped on hands or knees lets go and gets up in time; before, that body stayed frozen for up to four seconds.
 - `cast`: aprons lie over what moves below them. The apron of townspeople with a skirt bends at the same corners as the skirt, so no stride tears a notch into it; bibs and straps of all aprons lie on the shirt; and thin leather no longer shows dark patches of its inner side when it is twisted.
 - `anim`: when a sprint stops the arms come down with elbows bent instead of pointing ahead.
 - `cast`: the cloak of somebody who fell on the back lies spread out below the body; its edge no longer stands up beside the neck with shoulder and arm in it.
