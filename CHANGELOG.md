@@ -110,6 +110,7 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - `tools/bones playtest` looks for one goal by random moves for a minute at most, and says when a slow start of the game makes the test long.
 
 ### Fixed
+- `town`: where a wing meets a higher house, its eaves no longer hang through the ceiling of the room behind the wall.
 - `tools/dev.sh`: on Linux the game no longer stays behind when the script is stopped from outside, and a game that finds no window or graphics card ends instead of running unseen.
 - `tools/shot.sh` fails when no picture came out, instead of ending as if all were well.
 - `ui`: a tap shorter than one frame counts, for buttons of the interface and touch buttons alike; the first tap on a phone hits what it aimed at even then.
