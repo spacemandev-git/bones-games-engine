@@ -1,0 +1,387 @@
+/// Surfaces that grow out of one another and share their corners: sleeves out of a trunk, fingers out of a palm.
+namespace cast
+
+fn Sculpt.bones_of(s: Sculpt, mat: u32, of: u32) -> Bones {
+    let r = Bones { loose: s.meshes[mat.to_u64()].loose[of.to_u64()] }
+    for k in 0..4u64 {
+        r.j[k] = s.meshes[mat.to_u64()].joints[of.to_u64() * 4 + k]
+        r.w[k] = s.meshes[mat.to_u64()].weights[of.to_u64() * 4 + k]
+    }
+    r
+}
+/// A corner put on an earlier one: same place and joints, its own texture coordinates.
+fn Sculpt.twin(mut s: Sculpt, mat: u32, of: u32, u: f32, v: f32) -> u32 {
+    let g = mat.to_u64()
+    let i = of.to_u64()
+    let (p, c) = (s.meshes[g].at(i), v3(s.meshes[g].color[i * 4], s.meshes[g].color[i * 4 + 1], s.meshes[g].color[i * 4 + 2]))
+    let k = s.vertex(mat, Pt { p, c, b: s.bones_of(mat, of), hid: s.hid[g][i] }, u, v)
+    let first = s.same[g][i]
+    s.same[g][k.to_u64()] = first
+    k
+}
+/// A tube that begins at the corners `rim` of an opening, in the order in which the piece cut out had them, and goes on through
+/// `rows`, each with a point for every corner. `out` false turns its faces inwards;
+/// `turned` cuts its quads along the other diagonal, for the left side. Gives the corners of the last row.
+fn Sculpt.grow(mut s: Sculpt, mat: u32, rim: [u32], rows: [Vec<Pt>], out: bool, turned: bool) -> Vec<u32> {
+    let g = mat.to_u64()
+    let n = rim.len()
+    let around: f32 = 0.0
+    for i in 0..n { around += rows[rows.len() / 2][i].p.distance(rows[rows.len() / 2][(i + 1) % n].p) }
+    let (tile, long) = (TILE[g], 0.0f32)
+    let reps = std.f32.max((around / tile).round(), 1.0)
+    let old: Vec<u32> = [s.twin(mat, rim[i % n], i.to_f32() / n.to_f32() * reps, 0.0) for i in 0..=n]
+    for j in 0..rows.len() {
+        long += rows[j][0].p.distance(s.meshes[g].at(old[0].to_u64()))
+        let now: Vec<u32> = []
+        for i in 0..=n {
+            now.push(s.vertex(mat, rows[j][i % n], i.to_f32() / n.to_f32() * reps, long / tile))
+            if i == n { s.same[g][now[n].to_u64()] = now[0] }
+        }
+        for i in 0..n {
+            let q = [old[i], old[i + 1], now[i + 1], now[i]]
+            let o: u64 = if turned { 1 } else { 0 }
+            if out { s.quad(mat, q[o], q[o + 1], q[o + 2], q[(o + 3) % 4]) } else { s.quad(mat, q[o], q[(o + 3) % 4], q[o + 2], q[o + 1]) }
+        }
+        old = now
+    }
+    [old[i] for i in 0..n]
+}
+/// Closes a ring of corners with a fan about its middle.
+fn Sculpt.fan(mut s: Sculpt, mat: u32, rim: [u32], q: Pt) {
+    let g = mat.to_u64()
+    let c = s.vertex(mat, q, 0.0, 0.0)
+    for i in 0..rim.len() { s.meshes[g].tri(c, rim[i], rim[(i + 1) % rim.len()]) }
+}
+/// What `Body.armhole` says far from any arm.
+const AWAY: f32 = 0.1
+/// The quads of a grid that an opening takes away: for each row the first and the one past the last.
+struct Gapes { cols: Vec<(u32, u32)> }
+fn Gapes.has(g: Gapes, i: u32, j: u32) -> bool { j < g.cols.len().to_u32() && i >= g.cols[j.to_u64()].0 && i < g.cols[j.to_u64()].1 }
+/// The corners round it as (column, row), in the order of the quads taken away.
+fn Gapes.rim(g: Gapes) -> Vec<(u32, u32)> {
+    let steps: Vec<((u32, u32), (u32, u32))> = []
+    for j in 0..g.cols.len().to_u32() { for i in g.cols[j.to_u64()].0..g.cols[j.to_u64()].1 {
+        if i == 0 || !g.has(i - 1, j) { steps.push(((i, j), (i, j + 1))) }
+        if !g.has(i, j + 1) { steps.push(((i, j + 1), (i + 1, j + 1))) }
+        if !g.has(i + 1, j) { steps.push(((i + 1, j + 1), (i + 1, j))) }
+        if j == 0 || !g.has(i, j - 1) { steps.push(((i + 1, j), (i, j))) }
+    } }
+    let out: Vec<(u32, u32)> = []
+    if steps.is_empty() { return out }
+    let at = steps[0].0
+    for _k in 0..steps.len() {
+        out.push(at)
+        for q in steps { if q.0 == at {
+            at = q.1
+            break
+        } }
+    }
+    out
+}
+/// Takes away the quads of a grid of `nu` by `nv` whose middle has `h` below 0, on the half that `s` says; one piece without
+/// corners that only touch. A garment that ends far below the place stays whole.
+fn cut_out(nu: u32, nv: u32, s: u64, h: |f32, f32| -> f32 from {}) -> Gapes {
+    let g = Gapes { cols: Vec.filled(nv.to_u64(), (0u32, 0u32)) }
+    let (from, half) = (if s == 0 { 0 } else { nu / 2 }, nu / 2)
+    let (best, at) = (1.0e9f32, (0u32, 0u32))
+    let any = false
+    for j in 0..nv { for i in from..from + half {
+        let k = h((i.to_f32() + 0.5) / nu.to_f32(), (j.to_f32() + 0.5) / nv.to_f32())
+        if k < best {
+            best = k
+            at = (i, j)
+        }
+        if k >= 0.0 { continue }
+        any = true
+        let (a, b) = g.cols[j.to_u64()]
+        g.cols[j.to_u64()] = if a == b { (i, i + 1) } else { (std.num.min(a, i), std.num.max(b, i + 1)) }
+    } }
+    if best >= AWAY { return g }
+    if !any { g.cols[at.1.to_u64()] = (at.0, at.0 + 1) }
+    // Neighbouring rows overlap.
+    for j in 1..nv.to_u64() {
+        let (p, q) = (g.cols[j - 1], g.cols[j])
+        if p.0 == p.1 || q.0 == q.1 { continue }
+        if q.0 >= p.1 { g.cols[j] = (p.1 - 1, q.1) } else if q.1 <= p.0 { g.cols[j] = (q.0, p.0 + 1) }
+    }
+    g
+}
+/// Metres of binding round an armhole without a sleeve.
+const BOUND: f32 = 0.014
+/// What `Sculpt.jacket` makes besides the trunk.
+struct Sleeves {
+    /// Metres along the arm where they end.
+    cuff: f32
+    rows: u32
+    /// Thickness of the cloth; 0 is a solid body with its arms.
+    thick: f32
+    /// The trunk lies under steel and does not go with the arm.
+    held: bool = false
+    /// The trunk runs all round; otherwise it is open in front.
+    ring: bool
+    /// Colour of legs that grow out below: the last row of the trunk is the line where they begin, and runs from crotch to hip.
+    legs: Option<math.Vec3> = .None
+}
+/// A trunk and its sleeves in one piece. `f` gives the trunk, `hole` the metres outside the armhole at a place of it, and
+/// `arm` place and colour of the sleeve: side, metres along the arm, angle round it, metres from the seam.
+fn Sculpt.jacket(mut s: Sculpt, b: Body, mat: u32, nu0: u32, nv0: u32, k: Sleeves, f: |f32, f32| -> Pt from {}, hole: |f32, f32| -> f32 from {}, arm: |u64, f32, f32, f32| -> (math.Vec3, math.Vec3) from {}) {
+    // The rim of an opening gives a sleeve more columns than it needs from afar, so that the farther levels have a wider grid.
+    let wider: f32 = if s.fine > 0.5 { 1.0 } else { 0.83 }
+    let (nu, nv) = (s.count((nu0.to_f32() * wider).to_u32(), 12) / 2 * 2, s.count((nv0.to_f32() * wider).to_u32(), 6))
+    let g = mat.to_u64()
+    let first = s.start(mat)
+    let w = (nu + 1).to_u64()
+    let pts: Vec<Pt> = []
+    for j in 0..=nv { for i in 0..=nu { pts.push(f(if k.ring && i == nu { 0.0 } else { i.to_f32() / nu.to_f32() }, j.to_f32() / nv.to_f32())) } }
+    let cut = [cut_out(nu, nv, 0, hole), cut_out(nu, nv, 1, hole)]
+    let rims = [cut[0].rim(), cut[1].rim()]
+    // The corners at the opening slide on to its line.
+    for rim in rims { for q in rim {
+        let (u, v) = (q.0.to_f32() / nu.to_f32(), q.1.to_f32() / nv.to_f32())
+        let (du, dv) = (0.5 / nu.to_f32(), 0.5 / nv.to_f32())
+        let (gu, gv, h) = (hole(u + du, v) - hole(u - du, v), hole(u, v + dv) - hole(u, v - dv), hole(u, v))
+        let step = -h / std.f32.max(gu * gu + gv * gv, 1.0e-8)
+        if q.1 == 0 || q.1 == nv { continue }
+        pts[q.1.to_u64() * w + q.0.to_u64()] = f(u + (gu * step).clamp(-0.9, 0.9) * du, v + (gv * step).clamp(-0.9, 0.9) * dv)
+    } }
+    let nrm = grid_normals(pts, nu.to_u64(), nv.to_u64(), k.ring)
+    let (around, long) = (0.0f32, 0.0f32)
+    for i in 1..w { around += pts[nv.to_u64() / 2 * w + i].p.distance(pts[nv.to_u64() / 2 * w + i - 1].p) }
+    for j in 1..=nv.to_u64() { long += pts[j * w].p.distance(pts[(j - 1) * w].p) }
+    let tile = TILE[g]
+    let reps = if k.ring { std.f32.max((around / tile).round(), 1.0) } else { around / tile }
+    let faces: u64 = if k.thick > 0.0 { 2 } else { 1 }
+    let ids: [Vec<u32>; 2] = [Vec.filled(pts.len(), 0u32), Vec.filled(pts.len(), 0u32)]
+    // Everything outside comes first and then the lining in the same order, as in `Sculpt.sheet`.
+    let ends: Vec<Vec<u32>> = []
+    for side in 0..faces {
+        for j in 0..=nv { for i in 0..=nu {
+            let n = (j * (nu + 1) + i).to_u64()
+            // Corners inside the openings are not needed.
+            if inside_of(cut[0], i, j) || inside_of(cut[1], i, j) { continue }
+            ids[side][n] = s.vertex(mat, if side == 0 { pts[n] } else { lining(pts[n], nrm[n], k.thick, k.cuff > 0.10 && hole(i.to_f32() / nu.to_f32(), j.to_f32() / nv.to_f32()) < BLIND * 0.5) }, i.to_f32() / nu.to_f32() * reps, j.to_f32() / nv.to_f32() * long / tile)
+            if k.ring && i == nu { s.same[g][ids[side][n].to_u64()] = ids[side][n - nu.to_u64()] }
+        } }
+        for j in 0..nv { for i in 0..nu {
+            if cut[0].has(i, j) || cut[1].has(i, j) { continue }
+            let n = (j * (nu + 1) + i).to_u64()
+            // Left and right are cut along mirrored diagonals.
+            let q = [ids[side][n], ids[side][n + w], ids[side][n + w + 1], ids[side][n + 1]]
+            let o: u64 = if i < nu / 2 { 1 } else { 0 }
+            if side == 0 { s.quad(mat, q[o], q[o + 1], q[o + 2], q[(o + 3) % 4]) } else { s.quad(mat, q[o], q[(o + 3) % 4], q[o + 2], q[o + 1]) }
+        } }
+        for q in 0..2u64 {
+            if rims[q].is_empty() { continue }
+            let at = [(c.1 * (nu + 1) + c.0).to_u64() for c in rims[q]]
+            let (seam, rim) = ([pts[i] for i in at], [ids[side][i] for i in at])
+            let nr = std.num.max((k.rows.to_f32() * s.fine * wider).round().to_u32(), if k.cuff < 0.08 { 1 } else { 3 })
+            let who: u64 = if seam[0].p.x < 0.0 { 0 } else { 1 }
+            let rows = b.sleeve_rows(who, seam, k.cuff, k.held, nr, arm)
+            let end = s.grow(mat, rim, if side == 0 { rows } else { linings(seam, rows, k.thick, std.f32.min(k.cuff - 0.10, BLIND)) }, side == 0, who == 0)
+            if faces == 1 {
+                // The end slips into the hand, so gently that the skin keeps its normals.
+                let last = rows[nr.to_u64() - 1]
+                let mid = middle(last)
+                let tuck: Vec<Vec<Pt>> = [[Pt { p: q.p.lerp(mid, 0.02).add(arm_dir(who).scale(0.007)), ..q } for q in last]]
+                let deep = s.grow(mat, end, tuck, true, false)
+                s.fan(mat, deep, Pt { p: mid, ..last[0] })
+            }
+            ends.push(end)
+        }
+    }
+    let bottom = nv.to_u64() * w
+    // The trunk's last row goes round both legs; between them a seam from back to front closes it.
+    let shins: Vec<Vec<u32>> = []
+    if k.legs is .Some(c) { for side in 0..faces {
+        let half = nu.to_u64() / 2
+        let (back, front) = (pts[bottom], pts[bottom + half])
+        let many = std.num.max(half.to_u32() / 4, 2)
+        let seam: Vec<u32> = []
+        for i in 1..many {
+            let q = i.to_f32() / many.to_f32()
+            let p = back.p.lerp(front.p, q).sub(v3(0.0, 0.010 * (q * std.f32.PI).sin(), 0.0))
+            seam.push(s.vertex(mat, Pt { p: if side == 0 { p } else { p.add(v3(0.0, k.thick, 0.0)) }, c: back.c, b: b.seat_bones(p) }, q, long / tile))
+        }
+        for who in 0..2u64 {
+            let rim: Vec<u32> = []
+            if who == 0 {
+                for i in 0..=half { rim.push(ids[side][bottom + half - i]) }
+                for i in seam { rim.push(i) }
+            } else {
+                for i in 0..=half { rim.push(ids[side][bottom + (nu.to_u64() - i) % nu.to_u64()]) }
+                for i in 0..seam.len() { rim.push(seam[seam.len() - 1 - i]) }
+            }
+            // Rows are found from the outer face for both.
+            let at = [if i <= half { pts[bottom + (if who == 0 { half - i } else { nu.to_u64() - i })] } else { Pt { p: s.meshes[g].at(rim[i].to_u64()), ..back } } for i in 0..rim.len()]
+            let rows = b.leg_rows(who, at, s.count((54.0 * wider).to_u32(), 6), c)
+            let end = s.grow(mat, rim, if side == 0 { rows } else { linings(at, rows, k.thick, 0.0) }, side == 0, who == 0)
+            if faces == 1 {
+                let last = rows[rows.len() - 1]
+                let lid = [s.vertex(mat, q, 0.0, 0.0) for q in last]
+                s.fan(mat, lid, Pt { p: middle(last), ..last[0] })
+            }
+            shins.push(end)
+        }
+    } }
+    let legs = !shins.is_empty()
+    if faces == 2 {
+        for i in 0..nu.to_u64() {
+            s.quad(mat, ids[0][i], ids[0][i + 1], ids[1][i + 1], ids[1][i])
+            if !legs { s.quad(mat, ids[0][bottom + i], ids[1][bottom + i], ids[1][bottom + i + 1], ids[0][bottom + i + 1]) }
+        }
+        if !k.ring { for j in 0..nv.to_u64() {
+            let (a, c) = (j * w, j * w + w - 1)
+            s.quad(mat, ids[0][a], ids[1][a], ids[1][a + w], ids[0][a + w])
+            s.quad(mat, ids[0][c], ids[0][c + w], ids[1][c + w], ids[1][c])
+        } }
+        for tubes in [ends, shins] { if tubes.len() == 4 { for q in 0..2u64 { for i in 0..tubes[q].len() {
+            let e = (i + 1) % tubes[q].len()
+            s.quad(mat, tubes[q][i], tubes[q][e], tubes[q + 2][e], tubes[q + 2][i])
+        } } } }
+    } else {
+        for at in [0u64, bottom] {
+            if at > 0 && legs { break }
+            let mid = math.Vec3.ZERO
+            for i in 0..nu.to_u64() { mid = mid.add(pts[at + i].p.scale(1.0 / nu.to_f32())) }
+            let c = s.vertex(mat, Pt { p: mid, ..pts[at] }, 0.0, 0.0)
+            for i in 0..nu.to_u64() { if at == 0 { s.meshes[g].tri(c, ids[0][at + i], ids[0][at + i + 1]) } else { s.meshes[g].tri(c, ids[0][at + i + 1], ids[0][at + i]) } }
+        }
+    }
+    s.close(mat, first)
+}
+fn inside_of(g: Gapes, i: u32, j: u32) -> bool { i > 0 && j > 0 && g.has(i, j) && g.has(i - 1, j) && g.has(i, j - 1) && g.has(i - 1, j - 1) }
+fn middle(row: [Pt]) -> math.Vec3 {
+    let mid = math.Vec3.ZERO
+    for q in row { mid = mid.add(q.p.scale(1.0 / row.len().to_f32())) }
+    mid
+}
+/// The lining of a sleeve cannot be seen so near its armhole, and in the hollow of an armpit it would come through the cloth: it
+/// counts as covered.
+const BLIND: f32 = 0.10
+/// The inner face of a sleeve that begins at `seam`: every row moved in along its normals. Nobody sees it up to `deep` metres from there.
+fn linings(seam: [Pt], rows: [Vec<Pt>], thick: f32, deep: f32) -> Vec<Vec<Pt>> {
+    let n = seam.len()
+    let out: Vec<Vec<Pt>> = []
+    for j in 0..rows.len() {
+        let mid = middle(rows[j])
+        // Which way is out holds for the whole row: a single corner in the hollow of an armpit cannot tell.
+        let (nrm, sum): (Vec<math.Vec3>, f32) = ([], 0.0)
+        for i in 0..n {
+            let up = if j == 0 { seam[i].p } else { rows[j - 1][i].p }
+            let down = if j + 1 < rows.len() { rows[j + 1][i].p } else { rows[j][i].p }
+            let m = rows[j][(i + 1) % n].p.sub(rows[j][(i + n - 1) % n].p).cross(down.sub(up)).normalize_or_zero()
+            sum += m.dot(rows[j][i].p.sub(mid))
+            nrm.push(m)
+        }
+        let row = [lining(rows[j][i], nrm[i], if sum < 0.0 { -thick } else { thick }, rows[j][i].p.distance(seam[i].p) < deep) for i in 0..n]
+        out.push(move row)
+    }
+    out
+}
+/// The inner face of cloth: `n` points outwards.
+fn lining(q: Pt, n: math.Vec3, thick: f32, unseen: bool) -> Pt { Pt { p: q.p.sub(n.scale(thick)), c: q.c.scale(0.6), b: q.b, hid: q.hid || unseen } }
+/// Outward normals of a grid of points whose rows go round something that is about upright.
+fn grid_normals(pts: [Pt], nu: u64, nv: u64, ring: bool) -> Vec<math.Vec3> {
+    let w = nu + 1
+    let mid = math.Vec3.ZERO
+    for q in pts { mid = mid.add(q.p.scale(1.0 / pts.len().to_f32())) }
+    let out: f32 = 0.0
+    let nrm: Vec<math.Vec3> = []
+    for j in 0..=nv { for i in 0..=nu {
+        let il = if i > 0 { i - 1 } else if ring { nu - 1 } else { 0 }
+        let ir = if i < nu { i + 1 } else if ring { 1 } else { nu }
+        let du = pts[j * w + ir].p.sub(pts[j * w + il].p)
+        let dv = pts[std.num.min(j + 1, nv) * w + i].p.sub(pts[(if j > 0 { j - 1 } else { 0 }) * w + i].p)
+        let n = dv.cross(du).normalize_or_zero()
+        nrm.push(n)
+        out += n.dot(pts[j * w + i].p.sub(mid))
+    } }
+    if out < 0.0 { [n.neg() for n in nrm] } else { nrm }
+}
+/// Angles that go once round, without the jump; the angle to begin at when they are spread evenly; a whole turn their way.
+fn unwind(a: [f32]) -> (Vec<f32>, f32, f32) {
+    let n = a.len()
+    let turn: Vec<f32> = [a[0]]
+    for i in 1..n { turn.push(turn[i - 1] + std.f32.rem_euclid(a[i] - a[i - 1] + std.f32.PI, std.f32.TAU) - std.f32.PI) }
+    let way: f32 = if turn[n - 1] < turn[0] { -std.f32.TAU } else { std.f32.TAU }
+    let mean: f32 = 0.0
+    for i in 0..n { mean += (turn[i] - way * i.to_f32() / n.to_f32()) / n.to_f32() }
+    (turn, mean, way)
+}
+/// Places from 0 to 1 for `n` rows, the closer the greater `need` is there.
+fn bunched(n: u32, need: |f32| -> f32 from {}) -> Vec<f32> {
+    let sum: Vec<f32> = [0.0]
+    for i in 0..64u32 { sum.push(sum[i.to_u64()] + need((i.to_f32() + 0.5) / 64.0)) }
+    let out: Vec<f32> = []
+    let at: u64 = 0
+    for j in 1..n {
+        let want = sum[64] * j.to_f32() / n.to_f32()
+        while sum[at + 1] < want { at += 1 }
+        out.push((at.to_f32() + (want - sum[at]) / (sum[at + 1] - sum[at])) / 64.0)
+    }
+    out.push(1.0)
+    out
+}
+/// Rows of a sleeve from the corners of its armhole: each keeps to its place round the arm, and they even out further down.
+fn Body.sleeve_rows(b: Body, s: u64, rim: [Pt], cuff: f32, held: bool, nr: u32, arm: |u64, f32, f32, f32| -> (math.Vec3, math.Vec3) from {}) -> Vec<Vec<Pt>> {
+    let n = rim.len()
+    let at = [b.round_arm(s, q.p) for q in rim]
+    let angles = [q.1 for q in at]
+    let (turn, mean, way) = unwind(angles)
+    let mid: f32 = 0.0
+    for q in at { mid += q.0 / n.to_f32() }
+    // How far the trunk stands off the bare sleeve where they meet: that fades out down the arm.
+    let off = [rim[i].p.sub(arm(s, at[i].0, turn[i], 0.0).0) for i in 0..n]
+    let rows: Vec<Vec<Pt>> = []
+    // Closest at the shoulder and at the elbow.
+    for v in bunched(nr, { v => 1.0 + 1.0 * bell(anim.lerp(mid, cuff, v) - 0.08, 0.09) + 0.8 * bell(anim.lerp(mid, cuff, v) - UPPER, 0.05) }) {
+        // A bound armhole ends the same way from its line all round, but close to it under the arm: there it would stand out.
+        let ends = [std.f32.max(cuff, q.0 + BOUND * anim.lerp(1.0, 0.05, anim.smooth(0.1, 0.8, -q.1.sin()))) for q in at]
+        let even = anim.smooth(0.0, 0.10, (cuff - 0.03) * v)
+        // Long before the elbow a row stands square to the arm.
+        let level = if cuff > 0.12 { anim.smooth(0.0, (0.16 - mid) / (cuff - mid), v) } else { 0.0 }
+        // Below the armpit the seam lies far down the arm: whether a row is covered goes by its middle.
+        let under = b.hid_arm(anim.lerp(mid, cuff, v))
+        let row: Vec<Pt> = []
+        for i in 0..n {
+            let t = anim.lerp(anim.lerp(at[i].0, ends[i], v), anim.lerp(mid, cuff, v), level)
+            let from = (ends[i] - at[i].0) * v
+            let (p, c) = arm(s, t, anim.lerp(turn[i], mean + way * i.to_f32() / n.to_f32(), even), from)
+            p = p.add(off[i].scale(anim.smooth(SEWN, 0.0, from)))
+            row.push(Pt { p, c, b: b.limb_bones(s, t, p, from, held), hid: under || b.hid_arm(t) })
+        }
+        rows.push(move row)
+    }
+    rows
+}
+/// Height on a leg and angle round it, as `leg_at` takes them, for a place near it.
+fn Body.round_leg(b: Body, s: u64, p: math.Vec3) -> (f32, f32) {
+    let (f, k, l, r) = (b.leg_at(s, p.y, 0.0, 0.0), b.leg_at(s, p.y, std.f32.PI, 0.0), b.leg_at(s, p.y, -std.f32.PI / 2.0, 0.0), b.leg_at(s, p.y, std.f32.PI / 2.0, 0.0))
+    (p.y, std.f32.atan2((p.x - (l.x + r.x) * 0.5) / ((r.x - l.x) * 0.5), ((f.z + k.z) * 0.5 - p.z) / ((k.z - f.z) * 0.5)))
+}
+/// Rows of a bare leg from the corners of its line on the trunk down to the ankle.
+fn Body.leg_rows(b: Body, s: u64, rim: [Pt], nr: u32, c: math.Vec3) -> Vec<Vec<Pt>> {
+    let n = rim.len()
+    let angles = [b.round_leg(s, q.p).1 for q in rim]
+    let (turn, mean, way) = unwind(angles)
+    let (mid, end) = (0.0f32, 0.055f32)
+    for q in rim { mid += q.p.y / n.to_f32() }
+    // How far the trunk stands off the bare leg where they meet: that fades out down the thigh.
+    let off = [rim[i].p.sub(b.leg_at(s, rim[i].p.y, turn[i], 0.0)) for i in 0..n]
+    let rows: Vec<Vec<Pt>> = []
+    // Closest where the seat stretches and at the knee.
+    for v in bunched(nr, { v => 1.0 + 3.6 * anim.smooth(0.32, 0.08, mid - anim.lerp(mid, end, v)) + 1.0 * bell(anim.lerp(mid, end, v) - b.knee_y(), 0.06) }) {
+        let level = anim.smooth(0.0, 0.32, v)
+        let row: Vec<Pt> = []
+        for i in 0..n {
+            let y = anim.lerp(anim.lerp(rim[i].p.y, end, v), anim.lerp(mid, end, v), level)
+            let a = anim.lerp(turn[i], mean + way * i.to_f32() / n.to_f32(), anim.smooth(0.0, 0.30, v))
+            let p = b.leg_at(s, y, a, 0.0).add(off[i].scale(anim.smooth(0.110, 0.0, rim[i].p.y - y)))
+            // The thighs touch and do not cross.
+            p.x = side(s) * std.f32.max(p.x * side(s), 0.0015)
+            row.push(Pt { p, c: c.scale(0.85 + 0.3 * noise(p.scale(12.0))), b: b.seat_bones(p), hid: b.hid_leg(y) })
+        }
+        rows.push(move row)
+    }
+    rows
+}

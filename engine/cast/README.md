@@ -24,11 +24,48 @@ hero.draw(mut batch, eye)       // between batch.clear() and batch.upload(); pic
 Built over several frames: `let job = cast.begin("ranger", …)?`, each frame `if job.step()? { let c = job.finish()? }`, and
 `job.progress()` for a loading picture. `Actor.share(a)` makes a second one with the same models.
 
+**Townspeople.** One number is a whole person: age, build, height, skin, hair or hat, clothes of a trade, a tool or a bag, colours that
+go together. The same number is the same person on every machine, and neighbouring numbers are dealt from shuffled decks: 24 in a row
+differ in trade, build and colours.
+
+```blood
+let c = cast.folk(7)?                       // anybody; cast.make("folk-7", …) and `npc who=folk-7` in a scene file are the same
+let b = cast.folk_of("baker", 7)?           // or "baker-7"; cast.TRADES lists all: baker smith farmer fisher trader guard child herder …
+let p = cast.townsperson(7)                      // who that is: trade, age, woman, build, height, recipe
+let text = cast.townsfolk(7)                // the recipe, to change lines of it and give it to from_text
+
+let street = cast.Throng {}                 // many of them, who walk along lines, stand and talk
+street.fill(mut batch, lines, 4.0, 60, 0)?  // sixty along these lines (Vec<Vec<math.Vec3>>), on streets 4 m wide, from number 0 on
+street.stand(mut batch, "baker-3", stall, yaw)?
+street.talk(mut batch, ["trader-1", "farmer-2"], place)?    // two to five, who take turns
+street.lean(mut batch, town.nooks(), 6, 100)?               // six with their backs to walls beside front doors
+street.tick(eye, dt) { x, z => ground(x, z) }
+street.draw(mut batch, eye)
+```
+
+Who stands does it in a way of their own: `actor.stance("crossed")` keeps one of `cast.STANCES` (`hip` `crossed` `behind` `chin` `belt` `listen`
+`stoop`, and `lean` and `prop` with a wall `cast.BACK` metres behind) until another one or `release(cast.Zone.All)`; `actor.gesture("point")` talks with
+the hands over it (`tell` `point` `count` `shrug` `laugh` `size`) until `stop()`. A hand that carries something keeps it.
+
+A person has at most 9,000 triangles near, 1,500 from five body heights away and 400 from thirteen, one draw each at the far levels, and 32
+to 35 joints (`body bones=few`: no twist joints, one row of fingers). What tells people apart survives the far levels: outline, hat, apron,
+what they carry and three or four groups of colour. `games/crowd_view` shows them: `N=24` on steps, `SHOW=street N=60 FAR=20` a crowd,
+`TRADE=smith`, `WHO=smith-3,folk-9`, `LEVEL=2`, `STANCE=lean,tell`.
+
+Lines for clothes of your own with `look facet`: `bodice` `sleeves long=0.5` `waistcoat open=0.4` `skirt low=0.2 gap=0.4` `pinafore bib=yes`
+`surcoat badge=…` `sash` `shawl low=1.2 point=0.1` or `shawl gap=0.4`, a cape that is open below the brooch, `headwear kind=cook|straw|felt|flatcap|beanie|kerchief|hood|kettle|wreath`,
+`bag kind=satchel|sack|basket|wood`, `tool kind=hammer|spear|basket|tray|book|… hand=r` (the arm holds it by itself), `hold hand=l way=hip`,
+`stoop by=20`.
+
 **Recipes.** `cast.recipe("ranger")` is the text: one part a line, `part key=value`. `cast.from_text(name, text, options)`
 builds your own. `Options.without` leaves parts of it out, `Options.extra` adds lines: both together put your own part in the place of one, `cast.colours(name)` lists the colours to
 change. `games/cast_view` takes pictures: `WHO=ranger AT=face|chest|hands|feet TURN=30 MOVE=wave LEVEL=0`;
 `MOVE=stress` goes through hard poses, `WHO=adult|woman|child|stout|thin` shows bodies without clothes over them, and
 `WHO=wayfarer,wayfarer AT=face EXTRA="-hair;hair cut=bun|beard"` tries lines.
+
+**One surface.** Sleeves, bare arms and bare legs grow out of the trunk, fingers and thumb out of the palm. Skin changes joints over a long way inside a bend
+and a short one outside, and the collar bone rises with the arm. `cast.folds(c, level)` lists what still folds sharper than a right angle in the
+poses of `cast.STRESS`: joint, part, pose and millimetres of edge. Programs that skin a character themselves have to honour `geo.Mesh.firm` and `loose`.
 
 **Hair.** `hair cut=NAME`: `plain`, `curtain` (parted in the middle, ears free), `side`, `crop` (short, rough top), `bowl`, `chin` or `bob` (one edge at
 the chin), `layers`, `waves` and `long` (to the shoulders), `back` or `swept` (combed back), `quiff`, `tousled`, `curls` (ringlets), `coils` (tight coils),
@@ -38,7 +75,7 @@ the chin), `layers`, `waves` and `long` (to the shoulders), `back` or `swept` (c
 | --- | --- |
 | `long` `full` `flick` | length (0 to 0.8), volume and how far tips stand off (0 to 0.1), in metres for a head of 0.26 |
 | `front` `sides` `back` | heights of the hairline over the jaw, `fringe`: the lowest hair over the brows |
-| `part` `sweep` `open` | the parting as an angle from the middle of the forehead, how clear it is (0 none, 1), how far aside hair is drawn from the face |
+| `part` `sweep` `open` | the parting as an angle from the middle of the forehead, how clear it is (below 0.35 none, hair falls from the crown; 1), how far aside hair is drawn from the face |
 | `over` `short` `layers` | 0 frees the ears, 1 covers them; what is left of length and volume at the sides; 0 cuts all to one edge |
 | `rough` `curl` `wisps` | tips that stand every way, waves, loose hairs |
 | `ring` `puff` | how wide a ringlet is (0.0062; 0 none), how deep tight coils stand (0.044; 0 none) |
@@ -46,7 +83,8 @@ the chin), `layers`, `waves` and `long` (to the shoulders), `back` or `swept` (c
 | `wide` `locks` `seed` | half the width of a lock, how many (120, at most 600), another throw of the same cut |
 
 It is a cap that covers the whole scalp, broad locks in three rows, and narrow ones over them, all cut out of one computed
-picture of hairs (no file); the nearest level has 320 narrow ones and 120 single hairs, about 9,000 to 14,000 triangles, the farthest 500. Hats and helmets press it flat, and skin takes its colour under it.
+picture of hairs (no file); the nearest level has 320 narrow ones (200 where the hair covers the ears) and 90 single hairs, about 7,000 to 14,000 triangles, the farthest 500. Hats and helmets press it flat, and skin takes its colour under it.
+It follows the shape of every head, painted ones too. Beards grow on the cheeks and go with the jaw, moustaches with the upper lip. Hair takes a sixth of the time in which a person is built.
 Tails, braids and hair longer than 0.15 swing on joints (`pony1..3`, `braid_l1..3`, `braid_r1..3`, `hair_l1..2`, `hair_r1..2`, `hair_b1..2`) and are kept off chest and arms.
 Fur (`fur on=beard|mane|brow|cheeks|trunk|arms|legs`) and plumes are bands of the same picture; `Root.long` shortens a tuft of your own `tufts`.
 
@@ -72,21 +110,23 @@ The clay is skinned with surface nets (S. Gibson, 1998) and evened out after G. 
 
 | | triangles near / middle / far | made in |
 | --- | --- | --- |
-| ranger | 69,854 / 20,980 / 7,878 | 32 ms |
-| explorer | 57,760 / 15,706 / 5,812 | 24 ms |
-| knight | 77,910 / 25,200 / 9,504 | 30 ms |
-| witch | 75,856 / 21,510 / 7,916 | 29 ms |
-| robot | 20,340 / 7,162 / 3,050 | 7 ms |
-| fox | 66,096 / 18,834 / 7,924 | 28 ms |
-| giant | 65,888 / 16,350 / 7,232 | 28 ms |
-| keeper | 61,796 / 16,792 / 6,260 | 27 ms |
-| nora | 50,452 / 12,720 / 4,562 | 23 ms |
-| tomas | 51,364 / 12,604 / 4,562 | 23 ms |
-| courier | 48,458 / 18,822 / 9,010 | 44 ms |
-| falconer | 44,558 / 17,328 / 8,642 | 40 ms |
-| ferryman | 47,312 / 18,094 / 8,786 | 47 ms |
+| ranger | 68,664 / 18,794 / 6,886 | 30 ms |
+| explorer | 56,620 / 14,128 / 5,070 | 22 ms |
+| knight | 76,172 / 23,108 / 8,498 | 27 ms |
+| witch | 75,598 / 18,928 / 6,698 | 29 ms |
+| robot | 21,720 / 7,086 / 2,874 | 8 ms |
+| fox | 66,128 / 17,066 / 7,072 | 25 ms |
+| giant | 66,754 / 14,644 / 6,376 | 25 ms |
+| keeper | 61,780 / 14,808 / 5,384 | 26 ms |
+| nora | 49,588 / 11,174 / 3,864 | 20 ms |
+| tomas | 50,684 / 11,412 / 3,944 | 21 ms |
+| courier | 49,740 / 19,080 / 9,126 | 47 ms |
+| falconer | 45,918 / 17,594 / 8,754 | 46 ms |
+| ferryman | 48,662 / 18,308 / 8,954 | 50 ms |
 
-Measured natively with all three levels together, best of six runs while other work kept every core busy, so rather too high (`curls` and `coils` take 5 ms more); `step` cuts it into small pieces. Levels change at `hero.levels`, in heights of the character.
+Measured natively with all three levels together, best of five runs with some other work on the machine, so rather too high (`curls` and `coils` take 5 ms more); `step` cuts it into small pieces. Levels change at `hero.levels`, in heights of the character.
+A face that fills a picture of 1920x1080 takes 2.5 to 4 ms of the GPU, floor, shadows and finish of the picture included; the robot, who has
+no skin or hair, 2.1 ms. That is the quickest frame, on the same machine; moving a character takes 0.05 to 0.12 ms a tick, the robot 0.03 ms.
 
 **People in words.** A recipe that begins with `look facet`, `look painted` or `look real` describes a person, and the engine adds what every
 person has: a head, hands, and skin wherever no garment lies.
@@ -191,7 +231,8 @@ same skeleton and with the same moves. `wayfarer` and `wanderer` are such people
 Brows take the colour of the hair line unless `face` gets its own `hair`. Children: `body baby=1 head=1.4 neck=0.1`; old people: `face age=1`, which hollows the cheeks
 and lets every plane of the skin show.
 `beard full=0.008 length=0.02 droop=0.012 moustache=no jaw=no cheeks=no` lies on the jaw and moves with it. `face anger=1` draws the brows down, below 0 lifts
-them; `face smile=0.6` lifts the corners of the mouth.
+them; `face smile=0.6` lifts the corners of the mouth. The bones of a low-poly face: `broad=1.5` nostrils, `mouth=1.1` its width, `hump=1` a high bridge of the nose, `round=1` full
+cheeks and jaw, `long=1.1` the lower face.
 
 To make gear or a haircut in this look, write a function on `Sculpt` with these pieces (`facet.blood`, `facet_hair.blood`):
 
@@ -301,6 +342,8 @@ A whole tick takes 47 µs for the ranger, 66 µs for the knight and 74 µs for t
 name and by shape, turns limbs, palms and feet into the bind stance, adds the joints that are missing and shares the skin out to them, measures sockets, limbs and fists on the skin, drives the file's face shapes, and
 brings its clips along. `Adopted.map` is the table it used, `Adopted.notes` says what was missing. `Cast.export(moves)` is the way back. Its limits: one level of detail, skirts and capes on springs only, two arms and two legs.
 The [guide](../../docs/CHARACTERS.md#a-model-from-elsewhere) shows both with the tool.
+`c.learn(model, map)` takes only the moves of such a file, with or without a skin in it: `got.moves` are `anim.Anim` on the skeleton of `c`, for `Actor.play_clip` and `hold_clip`. Limits: shapes of the face in a clip stay behind,
+and scaling joints do nothing.
 
 **Limits.** A thigh drawn up to the chest, as in getting up, still goes 12 cm into the giant's kilt under the belt, and in a sprint his hand dips into it. Cloth does not meet the ground, other characters or itself. Hair swings on springs
 and may pass through cloth. Colours are per vertex, so patterns finer than the mesh are not possible.

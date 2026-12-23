@@ -202,9 +202,9 @@ fn Game.tick(mut g: Game) needs { std.tasks.Tasks, rhi.Plat } {
     g.sim.tick(g.place, g.book, mut g.live, mut g.actions)
     g.tape.check(g.sim)
     if g.sim.over && g.sim.keep { app.log("the evening is over after ${g.sim.tick} ticks, hash ${logic.hash(g.sim)}") }
-    g.people.tick(g.sim, g.book, g.live)
+    g.people.tick(g.sim, g.book, g.live, g.hud.word(g.sim.talk.text))
     g.banners.tick(g.sim, g.lens.cam.eye)
-    g.lens.tick(g.place, g.book, g.sim, g.live)
+    g.lens.tick(g.place, g.book, g.sim, g.live, g.people)
     g.effects.tick(g.sim, g.book, g.things, g.people)
     let line = g.hud.speak(g.sim.talk.text)
     if g.sound.len() > 0 { for c in g.sound[0].tick(g.sim, g.book, g.place, g.people, g.live, line) { g.agent.cue(c) } }
@@ -300,7 +300,7 @@ pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
     if g.agent.on { g.tell() }
     let t1 = std.perf.now_ns()
     g.agent.zone_start("drawing")
-    if g.agent.drawing() && g.script.is_empty() { g.draw() }
+    if g.agent.drawing() && g.script.is_empty() { g.draw() } else { let _ = g.agent.view(g.seen().0) }
     g.agent.zone_end()
     g.count(t0, t1)
     if g.sound.len() > 0 { if g.agent.on {
@@ -317,8 +317,8 @@ fn Game.count(mut g: Game, t0: u64, t1: u64) needs { rhi.Plat } {
     for k in 0..2u64 { if g.app.frame > 20 && g.cpu[k] > 1000 { g.cpu_least[k] = std.num.min(g.cpu_least[k], g.cpu[k]) } }
     if g.app.frame == 200 { app.log("cpu ms, least of 200 frames: ticks ${g.cpu_least[0].to_f64() / 1000000.0}, drawing ${g.cpu_least[1].to_f64() / 1000000.0}") }
 }
-/// Pushes the story's things and people and draws the frame.
-fn Game.draw(mut g: Game) needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
+/// The camera of this picture, and how dark the evening is in it.
+fn Game.seen(g: Game) -> (gfx.Camera, f32) {
     let cam = g.lens.cam
     let dusk = g.sim.dusk
     if g.hud.page == .Title || (g.hud.page == .Settings && g.hud.back == .Title) {
@@ -329,6 +329,11 @@ fn Game.draw(mut g: Game) needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
     // A picture that is higher than wide sees more, or it would cut off whoever stands beside its middle.
     let tall = g.app.h.to_f32() / std.f32.max(g.app.w.to_f32(), 1.0)
     if tall > 1.0 { cam.fov = 2.0 * ((cam.fov * 0.5).tan() * std.f32.min(tall, 1.45)).atan() }
+    (cam, dusk)
+}
+/// Pushes the story's things and people and draws the frame.
+fn Game.draw(mut g: Game) needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
+    let (cam, dusk) = g.seen()
     let lights: Vec<gfx.Light> = []
     g.scenery.batch.clear()
     g.scenery.bounce.begin()
@@ -336,7 +341,7 @@ fn Game.draw(mut g: Game) needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
     g.things.draw(mut g.scenery.batch, mut g.scenery.bounce, g.sim, g.book, g.people, time, mut lights)
     // A soft light by the camera keeps a speaker's face readable at night and indoors.
     if g.sim.talk.open && g.sim.with != NO {
-        let face = if g.sim.with < 11 { g.sim.folk[g.sim.with.to_u64()].pos.add(v3(0.0, guise(g.sim.with).body.height * 0.9, 0.0)) } else { g.sim.dog.pos.add(v3(0.0, 0.4, 0.0)) }
+        let face = if g.sim.with < 11 { g.sim.folk[g.sim.with.to_u64()].pos.add(v3(0.0, g.people.tall(g.sim.with) * 0.9, 0.0)) } else { g.sim.dog.pos.add(v3(0.0, 0.4, 0.0)) }
         let k = 0.35 + 0.65 * std.f32.smoothstep(0.05, 0.4, g.sim.dusk)
         let to = flat(cam.eye.sub(face)).normalize_or_zero()
         lights.push(gfx.Light { pos: face.add(to.scale(0.6)).add(v3(-to.z, 0.0, to.x).scale(0.75)).add(v3(0.0, 0.4, 0.0)), range: 1.5, color: v3(1.7, 1.4, 1.1).scale(k), shadow: false })
@@ -355,7 +360,9 @@ fn Game.draw(mut g: Game) needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
     let feet: Vec<math.Vec4> = [g.sim.pos.extend(0.45), g.sim.dog.pos.extend(0.35)]
     for f in g.sim.folk { feet.push(f.pos.extend(0.45)) }
     let shot = Shot { cam: g.agent.view(cam), time: g.app.time, dusk, doors: g.sim.doors.clone(), lights, feet }
-    g.scenery.draw(mut g.frame, mut g.place, shot, mut g.effects, mut g.drape, mut g.hud, g.app.w, g.app.h)
+    g.agent.label(mut g.frame)
+    g.scenery.draw(mut g.frame, mut g.place, shot, mut g.effects, mut g.drape, mut g.hud, g.agent.bare(), g.app.w, g.app.h)
+    g.agent.labelled(mut g.frame)
 }
 /// Does what the interface answered.
 fn Game.heed(mut g: Game, q: Wish) needs { rhi.Plat, std.tasks.Tasks } {
@@ -383,16 +390,23 @@ fn Game.tell(mut g: Game) {
     g.agent.player(s.pos, s.look)
     g.agent.mouse_look(0.0028)
     g.agent.bounds(v3(-150.0, -12.0, -150.0), v3(110.0, 60.0, 130.0))
-    for q in [("walk", app.KEY_W), ("left", app.KEY_A), ("back", app.KEY_S), ("right", app.KEY_D), ("act", app.KEY_E), ("hurry", app.KEY_LSHIFT)] { g.agent.control(q.0, q.1) }
+    for q in [("walk", app.KEY_W), ("left", app.KEY_A), ("back", app.KEY_S), ("right", app.KEY_D), ("act", app.KEY_E), ("first answer", app.KEY_1), ("second answer", app.KEY_1 + 1), ("hurry", app.KEY_LSHIFT)] { g.agent.control(q.0, q.1) }
     g.agent.probe("dusk", s.dusk)
     g.agent.probe("lanterns", s.facts.get("lanterns"))
     g.agent.probe("hung", s.facts.get("hung"))
-    g.agent.note("talk", s.talk.text)
-    let (oda, wren) = (s.folk[ODA.to_u64()].pos, s.folk[WREN.to_u64()].pos)
-    for q in [("meet Oda", s.facts.get("met_oda") > 0.0, oda), ("push the crate home", s.facts.get("crate_home") > 0.0, s.props[g.book.crate.to_u64()].pos), ("find the first lantern", s.facts.get("lanterns") > 0.0, s.folk[BRAM.to_u64()].pos), ("find six lanterns", s.facts.get("lanterns") > 5.0, g.book.float)
-        ("light the square", s.facts.get("hung") > 5.0, g.book.square), ("take the old flame", s.facts.get("has_flame") > 0.0, oda), ("open the chapel", s.facts.get("tower_open") > 0.0, wren), ("light the great lantern", s.facts.get("lit") > 0.0, g.book.great), ("see the evening out", s.over, g.book.square)] {
-        g.agent.goal(q.0, q.1)
-        g.agent.marker(q.0, q.2)
+    g.agent.note("talk", if s.talk.open { s.talk.text.clone() } else { "" })
+    g.agent.note("paper", if s.paper.is_some() { "open" } else { "" })
+    for q in errands(s, g.book) {
+        g.agent.goal(q.name, q.done)
+        if q.left >= 0.0 { g.agent.probe("${q.name} distance", q.left) }
+        // Where it can be done, there is no need to walk on.
+        if !q.done { g.agent.marker(q.name, if s.finale > 0 || (q.what != Act.Nothing && s.near(g.book) == q.what) { s.pos } else { q.to }) }
+    }
+    if s.facts.get("crate_home") == 0.0 && lean(s, g.book).0 is .Some(d) { g.agent.way(CRATE, [s.pos, s.pos.add(d.normalize_or_zero().scale(1.5))]) } else if g.agent.wants_way() is .Some(m) {
+        let to = if m.0 == CRATE { lean(s, g.book).1 } else { m.1 }
+        let way: Vec<math.Vec3> = [s.pos]
+        for t in g.live.mesh.path(mut g.live.search, s.pos, to, nav.Filter {}).turns { if apart(t.pos, s.pos) > 0.3 { way.push(t.pos) } }
+        g.agent.way(m.0, way)
     }
     for i in 0..s.folk.len() { g.agent.entity(FOLK[i], s.folk[i].pos, if s.folk[i].going { "walking" } else { "standing" }) }
     g.agent.entity("Biscuit", s.dog.pos, if s.facts.get("dog_follows") > 0.0 { "following" } else { "hiding" })
@@ -412,7 +426,7 @@ fn Game.film(mut g: Game) needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
     g.lens.cam = gfx.Camera { eye: v.eye, target: v.aim, fov: 0.95 }
     g.lens.me = true
     g.sim.dusk = v.dusk
-    g.people.tick(g.sim, g.book, g.live)
+    g.people.tick(g.sim, g.book, g.live, g.hud.word(g.sim.talk.text))
     g.banners.tick(g.sim, v.eye)
     let _ = g.effects.fx.tick()
     g.hud.ui.canvas.begin(g.app.w.to_f32(), g.app.h.to_f32())
@@ -469,6 +483,16 @@ fn Game.put(mut g: Game, e: app.Event) {
     g.app.input.apply(e)
     g.typed.push("${g.app.frame} ${e.kind} ${e.code} ${e.x} ${e.y}\n")
 }
+/// After going back to a copy: what lies on the graphics card stays what it is now.
+fn Game.stay(mut g: Game, move now: Game) {
+    g.frame = now.frame
+    g.scenery = now.scenery
+    g.drape = now.drape
+    g.hud.paint = now.hud.paint
+    g.effects.fx.keep(now.effects.fx)
+    g.frame.renew()
+    g.scenery.renew()
+}
 pub fn main() -> u8 {
     provide { rhi.Host, rhi.Plat, std.tasks.PoolTasks } {
         if app.env("DRY") is .Some(what) {
@@ -489,8 +513,10 @@ pub fn main() -> u8 {
             return 0
         }
         let least: Vec<f32> = Vec.filled(rhi.TIMER_FRAME.to_u64(), 1000.0f32)
+        let saves: Vec<Game> = []
         while !g.app.quit {
             frame(mut g)
+            if agent.rewind(g.agent.wish(), mut g, mut saves) is .Some(now) { g.stay(now) }
             if g.app.frame > 20 { for k in 1..rhi.TIMER_FRAME { let t = rhi.timing(k)
                 if t > 0.0 { least[k.to_u64()] = least[k.to_u64()].min(t) } } }
         }

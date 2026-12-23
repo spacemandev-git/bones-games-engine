@@ -1,0 +1,43 @@
+/// Plain tar files: 512 bytes of head, then the file, filled up to 512.
+namespace record_check
+
+pub struct Entry { pub name: str, pub at: u64, pub len: u64 }
+
+fn octal(b: [u8]) -> Option<u64> {
+    let n: u64 = 0
+    let any = false
+    for c in b {
+        if c >= 48 && c < 56 {
+            n = n * 8 + (c - 48).to_u64()
+            any = true
+        } else if any || !(c == 32) { break }
+    }
+    if any { .Some(n) } else { .None }
+}
+fn text_of(b: [u8]) -> str {
+    let n: u64 = 0
+    while n < b.len() && b[n] != 0 { n += 1 }
+    std.text.from_utf8_slice(b[0..n]) ?? ""
+}
+/// The files in a tar, in order, and what is wrong with it, or "".
+pub fn tar_list(fd: std.os.Fd, len: u64) -> (Vec<Entry>, str) needs { std.sys.Fs } {
+    let list: Vec<Entry> = []
+    let at: u64 = 0
+    while at + 512 <= len {
+        let h = std.sys.Fs.read_exact_at(fd, at, 512) catch { std.sys.IoError { .. } => return (list, "cannot be read at byte $at") }
+        if h.all({ c => c == 0 }) {
+            if at + 1024 > len { return (list, "lacks the two empty blocks at its end") }
+            return (list, "")
+        }
+        let sum: u64 = 0
+        for i in 0..512u64 { sum += if i >= 148 && i < 156 { 32u64 } else { h[i].to_u64() } }
+        if octal(h[148..156]) != .Some(sum) { return (list, "has a damaged head at byte $at, after ${list.len()} files") }
+        let .Some(n) = octal(h[124..136]) else { return (list, "has a file without a length at byte $at") }
+        let name = text_of(h[0..100])
+        let front = text_of(h[345..500])
+        if at + 512 + n > len { return (list, "is cut off inside $name") }
+        if h[156] == 48 || h[156] == 0 { list.push(Entry { name: if front.is_empty() { name } else { "$front/$name" }, at: at + 512, len: n }) }
+        at += 512 + (n + 511) / 512 * 512
+    }
+    (list, "ends without its two empty blocks")
+}

@@ -1,0 +1,796 @@
+/// What townspeople wear and carry in `look facet`: skirts, aprons, shawls, hats, bags, tools, and the arms that hold them.
+///
+/// Made for many people at once: nothing here has joints of its own. Skirts and aprons follow the legs, so a crowd needs no cloth to be
+/// worked out, and from afar every piece is a closed body of a few planes in the one mesh of the figure.
+namespace cast
+
+/// How an arm is held whatever the walk does with it: turns of the upper arm and the forearm against the bind pose.
+@derive(Copy) pub struct Rest {
+    /// 0 leaves the arm to the walk; 0.9 holds it and keeps a little life.
+    pub on: f32 = 0.0
+    /// Something is in this hand: only moves of the whole body take the arm away from it.
+    pub busy: bool = false
+    pub arm: math.Quat = math.Quat.IDENTITY
+    pub fore: math.Quat = math.Quat.IDENTITY
+}
+/// The turn that brings the bind pose of arm `s` to the direction `d` with the palm facing `n`.
+fn arm_turn(s: u64, d: math.Vec3, n: math.Vec3) -> math.Quat {
+    let (d0, n0) = (arm_dir(s), palm_dir(s))
+    anim.unit(anim.quat_of(d, n, d.cross(n)).mul(anim.quat_of(d0, n0, d0.cross(n0)).conjugate()))
+}
+/// A hand with its wrist at `to`, the elbow towards `pole` and the palm facing `face`. Also gives the turn of the forearm in the body's space.
+fn Body.held(b: Body, s: u64, to: math.Vec3, pole: math.Vec3, face: math.Vec3) -> (Rest, math.Quat, math.Vec3) {
+    let a = b.shoulder(s)
+    let d = to.sub(a)
+    let l = d.length().clamp(0.10, UPPER + LOWER - 0.004)
+    let dir = d.normalize_or_zero()
+    let x = (UPPER * UPPER + l * l - LOWER * LOWER) / (2.0 * l)
+    let elbow = a.add(dir.scale(x)).add(flat(pole, dir).scale(std.f32.max(UPPER * UPPER - x * x, 0.0).sqrt()))
+    let wrist = a.add(dir.scale(l))
+    let (u, f) = (elbow.sub(a).normalize_or_zero(), wrist.sub(elbow).normalize_or_zero())
+    // An elbow bends one way only: that says how the upper arm is turned about itself.
+    let bend = flat(f, u)
+    let q1 = arm_turn(s, u, if f.dot(u) > 0.995 { flat(face, u) } else { bend.scale(side(s)).cross(u) })
+    let q2 = arm_turn(s, f, flat(face, f))
+    (Rest { on: 0.94, arm: q1, fore: anim.unit(q1.conjugate().mul(q2)) }, q2, wrist)
+}
+/// The ways an arm can be held, by name: `staff` upright before the shoulder, `basket` on the forearm, `shoulder` something laid over it,
+/// `front` both hands before the belly, `hip` a hand on the hip, `hang` straight down, `cane` low in front, `read` a book.
+fn Body.way(b: Body, s: u64, way: str) -> (Rest, math.Quat, math.Vec3) {
+    let (o, a) = (side(s), b.shoulder(s))
+    let belly = 0.115 * std.f32.max(b.belly, 0.0)
+    let inward = v3(-o, 0.0, 0.0)
+    if way == "staff" { return b.held(s, a.add(v3(o * 0.11, -0.25, -0.27 - belly * 0.5)), v3(o * 0.5, -1.0, 0.5), inward) }
+    if way == "basket" { return b.held(s, a.add(v3(-o * 0.01, -0.29, -0.23 - belly)), v3(o * 0.5, -1.0, 0.6), v3(-o * 0.7, 0.7, 0.0)) }
+    // Outside the shoulder, so that the hand shows from behind too.
+    if way == "shoulder" { return b.held(s, a.add(v3(o * 0.200, -0.03, -0.13)), v3(o * 0.60, -1.0, 0.0), inward) }
+    if way == "front" { return b.held(s, v3(o * 0.125 * b.chest, 1.075 + b.up, -0.27 - belly), v3(o * 0.9, -0.6, 0.6), v3(-o * 0.8, 0.6, 0.0)) }
+    if way == "hip" { return b.held(s, b.trunk(o * 1.35, 0.985, 0.045).add(v3(o * 0.035, 0.025, 0.0)), v3(o, 0.0, 0.55), v3(-o, 0.0, -0.2)) }
+    if way == "cane" { return b.held(s, a.add(v3(o * 0.07, -0.42, -0.20)), v3(o * 0.4, 0.0, 1.0), v3(-o * 0.6, -0.8, 0.0)) }
+    if way == "read" { return b.held(s, v3(o * 0.06, 1.17 + b.up, -0.30 - belly * 0.7), v3(o * 0.9, -0.7, 0.4), v3(-o * 0.2, 0.9, 0.5)) }
+    b.held(s, a.add(v3(o * 0.075, -0.52, -0.03)), v3(o * 0.2, 0.0, 1.0), inward)
+}
+/// A hand that holds something. Things are given as they stand in the room when it is held: `at` puts them where the bind pose has the hand.
+struct Palm { p: math.Vec3, wrist: math.Vec3, from: math.Vec3, back: math.Quat, bone: Bones }
+fn Body.palm(b: Body, s: u64, way: str) -> Palm {
+    let (_, q, w) = b.way(s, way)
+    let (d, n) = (anim.rot(q, arm_dir(s)), anim.rot(q, palm_dir(s)))
+    Palm { p: w.add(d.scale(0.080 * b.hands)).add(n.scale(0.028 * b.hands)), wrist: w, from: b.wrist(s), back: q.conjugate(), bone: Bones.one(b.j(J_HAND + s)) }
+}
+fn Palm.at(f: Palm, p: math.Vec3, c: math.Vec3) -> Pt { Pt { p: f.from.add(anim.rot(f.back, p.sub(f.wrist))), c, b: f.bone } }
+/// A straight piece from `a` to `b`, as places in the room, with `n` sides.
+fn Sculpt.folk_pole(mut s: Sculpt, mat: u32, f: Palm, a: math.Vec3, b: math.Vec3, r0: f32, r1: f32, n: u32, c0: math.Vec3, c1: math.Vec3) {
+    let d = b.sub(a).normalize_or_zero()
+    let x = d.cross(if d.y.abs() < 0.8 { math.Vec3.Y } else { math.Vec3.Z }).normalize_or_zero()
+    let y = d.cross(x)
+    let rings: Vec<Vec<Pt>> = []
+    for q in [(a, r0, c0), (b, r1, c1)] { rings.push([f.at(q.0.add(x.scale((i.to_f32() / n.to_f32() * std.f32.TAU).cos() * q.1)).add(y.scale((i.to_f32() / n.to_f32() * std.f32.TAU).sin() * q.1)), q.2) for i in 0..n]) }
+    s.solid(mat, rings)
+}
+/// A box from its middle, half sizes along three directions.
+fn Sculpt.folk_brick(mut s: Sculpt, mat: u32, f: Palm, at: math.Vec3, x: math.Vec3, y: math.Vec3, z: math.Vec3, c: math.Vec3, top: math.Vec3) {
+    let rings: Vec<Vec<Pt>> = []
+    for q in [(-1.0f32, c), (1.0, top)] { rings.push([f.at(at.add(x.scale(e.0)).add(z.scale(e.1)).add(y.scale(q.0)), q.1) for e in [(-1.0f32, -1.0f32), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)]]) }
+    s.solid(mat, rings)
+}
+/// An upright body of rings (height, half width, half depth, colour) round a place, with `n` corners.
+fn Sculpt.folk_vessel(mut s: Sculpt, mat: u32, f: Palm, at: math.Vec3, rows: [(f32, f32, f32, math.Vec3)], n: u32) {
+    let rings: Vec<Vec<Pt>> = []
+    for r in rows { rings.push([f.at(at.add(v3(((i.to_f32() + 0.5) / n.to_f32() * std.f32.TAU).sin() * r.1, r.0, ((i.to_f32() + 0.5) / n.to_f32() * std.f32.TAU).cos() * r.2)), r.3) for i in 0..n]) }
+    s.solid(mat, rings)
+}
+
+/// Joints of cloth that hangs below the waist and has none of its own: the thighs, then partly the shins, left and right melting in the middle.
+fn Body.hem_bones(b: Body, p: math.Vec3) -> Bones {
+    // Before a thigh the cloth goes with that thigh alone; what lies between the legs is stretched.
+    let k = anim.smooth(-0.055 * b.hips, 0.055 * b.hips, p.x)
+    let r = Bones.one(b.j(J_HIPS)).mix(Bones.two(b.j(J_THIGH), b.j(J_THIGH + 1), k), anim.smooth(b.hip_y() + 0.055, b.hip_y() - 0.16, p.y))
+    r.mix(Bones.two(b.j(J_SHIN), b.j(J_SHIN + 1), k), 0.60 * anim.smooth(b.knee_y() + 0.05, b.knee_y() - 0.24, p.y))
+}
+/// A point of cloth over the trunk `f` that falls free below the waist. `y` is a height before `legs` moves it.
+fn Body.falls(b: Body, f: Form, a: f32, y: f32, ease: f32, flare: f32) -> math.Vec3 {
+    if y >= WAIST { return f.at(a, y, ease) }
+    let base = f.at(a, WAIST, ease)
+    let below = WAIST - y
+    let dir = v3(base.x, 0.0, base.z - 0.006).normalize_or_zero()
+    v3(base.x, y + b.up, base.z).add(dir.scale(below * flare + 0.014 * anim.smooth(0.0, 0.05, below)))
+}
+/// The same with only the share `aside` of the flare going sideways.
+fn Body.hangs(b: Body, f: Form, a: f32, y: f32, ease: f32, flare: f32, aside: f32) -> math.Vec3 {
+    let p = b.falls(f, a, y, ease, flare)
+    if y >= WAIST { p } else { v3(anim.lerp(f.at(a, WAIST, ease).x, p.x, aside), p.y, p.z) }
+}
+fn Body.falls_bones(b: Body, f: Form, p: math.Vec3, y: f32) -> Bones { if y >= WAIST { f.bones(p, y) } else { b.hem_bones(p) } }
+/// The point `u` of the way round a skirt with `n` columns, at the height `y`.
+fn Skirt.pt(k: Skirt, b: Body, f: Form, n: u32, u: f32, y: f32, v: f32, rim: bool) -> Pt {
+    let odd = f.level == 0 && (u * n.to_f32() + 0.5).to_u32() % 2 == 1
+    let a = if k.gap <= 0.0 { u * std.f32.TAU - std.f32.PI } else { k.gap + u * (std.f32.TAU - 2.0 * k.gap) }
+    let p = b.falls(f, a, y, k.ease + (if odd { 0.020 * anim.smooth(0.0, 0.35, WAIST - y) } else { 0.0 }), k.flare)
+    Pt { p, c: if rim { k.trim } else { k.color.scale(anim.lerp(1.0, 0.74, v) * (if odd { 1.06 } else { 0.90 })) }, b: b.falls_bones(f, p, y) }
+}
+/// A skirt from the waist to `low` (heights before `legs`). With a `gap`, half an angle, it is open in front: the tails of a coat.
+@derive(Copy) struct Skirt { color: math.Vec3, trim: math.Vec3, low: f32, flare: f32, ease: f32, gap: f32, folds: u32, hem: f32 }
+fn Sculpt.folk_skirt(mut s: Sculpt, b: Body, k: Skirt, level: u64) {
+    let f = b.form(.Trunk, 0, std.num.min(level, 1))
+    let n: u32 = if level == 0 { k.folds * 2 } else if level == 1 { 10 } else { 6 }
+    let long = WAIST - k.low
+    let rows: Vec<f32> = [WAIST + 0.030]
+    let m = if level == 0 { std.num.max((long / 0.17).round().to_u32(), 1) } else if level == 1 && long > 0.4 { 3 } else { 1 }
+    if long > 0.12 { rows.push(0.895) }
+    for i in 1..=m { rows.push(anim.lerp(0.895, k.low, i.to_f32() / m.to_f32())) }
+    let rim = level == 0 && k.hem > 0.0
+    if rim {
+        rows[rows.len() - 1] = k.low + k.hem
+        rows.push(k.low)
+    }
+    let last = rows.len() - 1
+    if level == 0 {
+        s.sheet(LINEN, n, last.to_u32(), k.gap <= 0.0, 0.008) { u, v =>
+            let j = (v * last.to_f32() + 0.5).to_u32().to_u64()
+            k.pt(b, f, n, u, rows[j], v, rim && j == last)
+        }
+        return
+    }
+    if k.gap > 0.0 {
+        // The tails of a coat from afar: a horseshoe, so that the legs still show in front.
+        let hem = anim.lerp(1.0, 0.74, 0.8)
+        let round = std.f32.PI - k.gap
+        let tails: Vec<(f32, f32, f32)> = [(WAIST + 0.03, round, k.ease)]
+        if level == 1 && long > 0.3 { tails.push((anim.lerp(WAIST, k.low, 0.45), round, k.ease + 0.012)) }
+        tails.push((k.low, round, k.ease))
+        return s.folk_panel(b, std.f32.PI, tails, k.flare, 1.0, 0.030, k.color, k.color.scale(hem), level)
+    }
+    // From afar one closed body. Of its few columns two stand behind and two before the legs: one between them would hold the cloth back there.
+    let rings: Vec<Vec<Pt>> = []
+    for j in 0..=last { rings.push([k.pt(b, f, n, if k.gap <= 0.0 { (i.to_f32() + 0.5) / n.to_f32() } else { i.to_f32() / (n - 1).to_f32() }, rows[j], j.to_f32() / last.to_f32(), false) for i in 0..n]) }
+    s.solid(LINEN, rings)
+}
+/// A piece of cloth before the body (or behind it, round the angle `mid`): rows of (height, half angle, room). `aside` is the share of the
+/// flare that goes sideways: 1 over a skirt, 0 over trousers, where the edges would stand off the legs like boards.
+fn Sculpt.folk_panel(mut s: Sculpt, b: Body, mid: f32, rows: [(f32, f32, f32)], flare: f32, aside: f32, thick: f32, c0: math.Vec3, c1: math.Vec3, level: u64) {
+    let f = b.form(.Trunk, 0, std.num.min(level, 1))
+    let around = rows[0].1 > 2.0
+    if level == 0 {
+        // Both sides are cut along the same diagonals: in planes that a stride twists the inner side would come out in front.
+        let last = (rows.len() - 1).to_f32()
+        s.sheet(LINEN, 10, rows.len().to_u32() - 1, false, thick) { u, v =>
+            let (y, half, ease) = rows[(v * last + 0.5).to_u32().to_u64()]
+            let p = b.hangs(f, mid + (u * 2.0 - 1.0) * half, y, ease + thick, flare, aside)
+            Pt { p, c: c0.lerp(c1, v), b: b.falls_bones(f, p, y) }
+        }
+        return
+    }
+    let n: u32 = if around { 6 - level.to_u32() } else if level == 1 { 5 } else { 2 }
+    let rings: Vec<Vec<Pt>> = []
+    for j in 0..rows.len() {
+        // Far away the waist is enough between the upper and the lower edge.
+        if level > 1 && rows.len() > 3 && j == 1 { continue }
+        let (y, half, ease) = rows[j]
+        let c = c0.lerp(c1, j.to_f32() / (rows.len() - 1).to_f32())
+        let ring: Vec<Pt> = []
+        // Its inner side lies in the body where that has few planes.
+        let ridge = level > 1 && !around
+        for q in 0..(if ridge { 1u32 } else { 2u32 }) { for i in 0..=n {
+            let x = (if q == 0 { i } else { n - i }).to_f32() / n.to_f32() * 2.0 - 1.0
+            let p = b.hangs(f, mid + x * half, y, ease + (if q == 0 { thick } else { 0.0 }) + (if level == 1 && q == 0 { 0.018 } else { 0.0 }), flare, aside)
+            ring.push(Pt { p, c: if q == 0 { c } else { c.scale(0.6) }, b: b.falls_bones(f, p, y) })
+        } }
+        rings.push(ring)
+    }
+    s.solid(LINEN, rings)
+}
+/// Trunk of a shirt, dress or coat down to the belt, with a collar. `front` colours a strip down the chest as if it were open there.
+/// `tucked` lies close at the waist, under a skirt.
+fn Sculpt.folk_bodice(mut s: Sculpt, b: Body, color: math.Vec3, trim: math.Vec3, ease: f32, top: f32, front: Option<math.Vec3>, tucked: bool, level: u64) {
+    let f = b.form(.Trunk, 0, level)
+    let rows: Vec<(f32, f32)> = [(t, ease * anim.lerp(1.0, 0.45, anim.smooth(1.40, 1.47, t)) * (if tucked && level == 0 { anim.lerp(0.1, 1.0, anim.smooth(0.98, 1.05, t)) } else { 1.0 })) for t in f.span(if level > 0 { 0.895 } else { 0.930 }, top)]
+    if front is .Some(c) && level > 0 {
+        // From afar the coat is the trunk, and the shirt a strip on it.
+        let strip: Vec<Vec<Pt>> = []
+        for t in f.span(0.945, 1.425) { strip.push([Pt { b: f.bones(f.at(0.0, t, 0.0), t), ..f.pt(e.0 * anim.lerp(0.30, 0.42, (t - 0.945) / 0.48), t, ease + e.1, c) } for e in [(-1.0f32, 0.003f32), (0.0, 0.010), (1.0, 0.003)]]) }
+        s.solid(LINEN, strip)
+    }
+    s.wrap(LINEN, f, rows, 0.008, color.scale(0.80), color)
+    if level == 0 { s.wrap(LINEN, f, [(top - 0.022, rows[rows.len() - 1].1 + 0.004), (top + 0.006, rows[rows.len() - 1].1 + 0.006)], 0.007, trim, trim) }
+}
+/// An open vest or the upper part of a coat: its edges run down from the neck and part by `open`.
+fn Sculpt.folk_waistcoat(mut s: Sculpt, b: Body, color: math.Vec3, trim: math.Vec3, ease: f32, open: f32, low: f32, level: u64) {
+    if level > 0 { return }
+    let f = b.form(.Trunk, 0, level)
+    let rows: Vec<(f32, f32)> = [(t, ease * anim.lerp(1.0, 0.55, anim.smooth(1.40, 1.47, t))) for t in f.span(low, 1.455)]
+    s.shell(LEATHER, f, f.arc(open, std.f32.TAU - open), rows, 0.010, color.scale(0.80), color)
+    for o in [-1.0f32, 1.0] { s.sling(LEATHER, f, [(o * open, low + 0.004), (o * open, 1.12), (o * open, 1.30), (o * (open + 0.05), 1.42)], 0.024, ease + 0.003, 0.006, trim) }
+}
+/// Cloth laid round the shoulders down to the upper arm, in folds that open towards a hem of another colour. It has a point before and
+/// behind, or with a `gap`, half an angle at the hem, it is a cape: open in front from the brooch down.
+@derive(Copy) struct Shawl { color: math.Vec3, trim: math.Vec3, low: f32, point: f32, gap: f32 }
+/// Rows from the neck down. The last two are the hem.
+const SHAWL_ROWS: u64 = 6
+/// The point `u` of the way round, in row `j`.
+fn Shawl.pt(k: Shawl, b: Body, n: u32, level: u64, u: f32, j: u64) -> Pt {
+    // Strong arms need more room.
+    let wide = b.chest * b.shoulders * 0.182 + 0.07 * std.f32.max(b.limbs - 0.95, 0.0)
+    let hem = if level == 0 { 0.034f32 } else { 0.026 }
+    // Height, half width, half depth, how much of the point it has, and how deep the folds are.
+    let rows: [(f32, f32, f32, f32, f32); 6] = [(1.500, 0.072, 0.072, 0.0, 0.0), (1.466, 0.148, 0.114, 0.0, 0.0), (1.420, wide + 0.080, 0.152, 0.06, 0.02), (anim.lerp(1.405, k.low, 0.5), wide + 0.100, 0.180, 0.45, 0.10), (k.low + hem, wide + 0.106, 0.196, 0.90, 0.17), (k.low, wide + 0.108, 0.200, 1.0, 0.18)]
+    let (y, w, d, tip, deep) = rows[j]
+    // Edges of a cape part from the brooch downward.
+    let open = if k.gap > 0.0 { 0.10 + k.gap * anim.smooth(1.44, k.low, y) } else { 0.0 }
+    let (sn, cs) = std.f32.sin_cos(open + u * (std.f32.TAU - 2.0 * open))
+    let odd = level == 0 && (u * n.to_f32() + 0.5).to_u32() % 2 == 1
+    // Folds stand out; what lies between them stays clear of the shirt.
+    let fold = if odd { 1.0 - 0.25 * deep } else { 1.0 + 0.75 * deep }
+    let gut = 0.09 * std.f32.max(b.belly, 0.0) * anim.smooth(1.35, 1.10, y) + 0.030 * b.bust * bell(y - 1.29, 0.08)
+    // Valleys hang a little higher than the folds beside them.
+    let p = v3(sn * w * fold, y + b.up - tip * k.point * cs.abs().pow(3.0) + (if odd { 0.10 * deep } else { 0.0 }), 0.008 - cs * (d * (0.6 + 0.4 * b.chest) + (if cs > 0.0 { gut } else { 0.0 })) * fold)
+    let s: u64 = if p.x < 0.0 { 0 } else { 1 }
+    let far = anim.smooth(0.10, 0.20, p.x.abs() / b.chest)
+    let bone = b.trunk_bones(v3(p.x * 0.6, p.y, p.z)).mix(Bones.two(b.j(J_CLAV + s), b.j(J_ARM + s), 0.62), far * 0.85)
+    let shade = anim.lerp(1.0, 0.82, j.to_f32() / 5.0) * (if level > 0 { 0.94 } else if odd { 0.78 } else { 1.08 })
+    Pt { p, c: if j >= 4 && level == 0 { k.trim.scale(if odd { 0.80 } else { 1.0 }) } else { k.color.scale(shade) }, b: bone }
+}
+fn Sculpt.folk_shawl(mut s: Sculpt, b: Body, k: Shawl, brooch: math.Vec3, level: u64) {
+    let n: u32 = if level == 0 { 14 } else if level == 1 { 8 } else { 6 }
+    if level == 0 {
+        // The hem is a band of its own, so that its colour ends in a line.
+        s.sheet(WOOL, n, 4, k.gap <= 0.0, 0.014) { u, v =>
+            let j = (v * 4.0 + 0.5).to_u32().to_u64()
+            let q = k.pt(b, n, level, u, j)
+            if j == 4 { Pt { c: k.color.scale(if (u * n.to_f32() + 0.5).to_u32() % 2 == 1 { 0.64 } else { 0.88 }), ..q } } else { q }
+        }
+        s.sheet(WOOL, n, 1, k.gap <= 0.0, 0.018) { u, v => k.pt(b, n, level, u, if v < 0.5 { 4 } else { 5 }) }
+    } else {
+        let rings: Vec<Vec<Pt>> = []
+        for j in 0..SHAWL_ROWS {
+            if j == 1 || j == 4 || (level > 1 || k.gap > 0.0) && j == 3 { continue }
+            let ring: Vec<Pt> = []
+            // With an opening it is a horseshoe: out along the outer face, back along the inner one.
+            if k.gap > 0.0 && level == 1 {
+                for i in 0..=n { ring.push(k.pt(b, n, level, i.to_f32() / n.to_f32(), j)) }
+                for i in 0..=n {
+                    let q = k.pt(b, n, level, 1.0 - i.to_f32() / n.to_f32(), j)
+                    ring.push(Pt { p: v3(q.p.x * 0.90, q.p.y, q.p.z * 0.88), c: q.c.scale(0.6), ..q })
+                }
+            } else { for i in 0..n { ring.push(k.pt(b, n, level, (i.to_f32() + 0.5) / n.to_f32(), j)) } }
+            rings.push(ring)
+        }
+        s.solid(WOOL, rings)
+        if level > 1 { return }
+    }
+    // The brooch lies where the edges meet.
+    let at = k.pt(b, n, 1, 0.0, 2)
+    let c = v3(0.0, at.p.y + 0.030, at.p.z - 0.002)
+    let r = if level == 0 { 0.022f32 } else { 0.026 }
+    let m: u32 = if level == 0 { 6 } else { 4 }
+    let rings: Vec<Vec<Pt>> = []
+    for q in [(0.012f32, 1.0f32, 0.7f32), (-0.008, 1.0, 1.0), (-0.014, 0.45, 1.25)] {
+        if level > 0 && q.1 < 1.0 { continue }
+        rings.push([Pt { p: c.add(v3((i.to_f32() / m.to_f32() * std.f32.TAU).sin() * r * q.1, (i.to_f32() / m.to_f32() * std.f32.TAU).cos() * r * q.1, q.0)), c: brooch.scale(q.2), b: at.b } for i in 0..m]) }
+    s.solid(if level == 0 { HORN } else { WOOL }, rings)
+}
+
+/// Lays the hair of recipe line `line` flat where a hat sits, so that none comes through it.
+fn Sculpt.folk_press(mut s: Sculpt, b: Body, line: u32) {
+    for k in 0..s.pieces.len() {
+        if s.pieces[k].line != line { continue }
+        let (m, first, end) = (s.pieces[k].mat.to_u64(), s.pieces[k].first.to_u64(), (s.pieces[k].first + s.pieces[k].count).to_u64())
+        for i in first..end {
+            let v = s.meshes[m].idx[i].to_u64()
+            let q = s.meshes[m].at(v).sub(b.head_at()).scale(1.0 / b.head)
+            if q.y < 0.125 { continue }
+            let t = anim.sat((q.y - 0.125) / 0.100)
+            let (x, z) = (q.x / anim.lerp(0.087, 0.060, t), (q.z - 0.005) / anim.lerp(0.103, 0.074, t))
+            let out = std.f32.max((x * x + z * z).sqrt(), 1.0)
+            let p = at_head(b, v3(q.x / out, std.f32.min(q.y, 0.224), 0.005 + (q.z - 0.005) / out))
+            s.meshes[m].pos[v * 3] = p.x
+            s.meshes[m].pos[v * 3 + 1] = p.y
+            s.meshes[m].pos[v * 3 + 2] = p.z
+        }
+    }
+}
+/// Hair from far away: a cap, and what hangs or stands out of it as one body of four sides.
+fn Sculpt.folk_far_hair(mut s: Sculpt, b: Body, cut: str, c: math.Vec3, level: u64) {
+    let head = Bones.one(b.j(J_HEAD))
+    s.hair_cap(b, Hairline {}, if cut == "curls" { 0.030 } else if cut == "shaved" { 0.004 } else { 0.012 }, c.scale(0.85), c, level)
+    // Height, half width, front and back.
+    let rows: [(f32, f32, f32, f32); 2] = if cut == "long" || cut == "parted" { [(0.110, 0.088, -0.010, 0.112), (if cut == "long" { -0.130 } else { -0.010 }, 0.082, 0.030, 0.100)] } else if cut == "bun" { [(0.215, 0.036, 0.050, 0.115), (0.135, 0.040, 0.080, 0.150)] } else { [(0.120, 0.032, 0.080, 0.135), (-0.170, 0.016, 0.100, 0.135)] }
+    if cut == "crop" || cut == "swept" || cut == "curls" || cut == "shaved" { return }
+    let rings: Vec<Vec<Pt>> = []
+    for r in rows { rings.push([Pt { p: at_head(b, v3(q.0 * r.1, r.0, if q.1 { r.3 } else { r.2 })), c: c.scale(0.9), b: head } for q in [(-1.0f32, false), (1.0, false), (1.0, true), (-1.0, true)]]) }
+    s.solid(HAIR, rings)
+}
+/// A ring round the head: height, half width, half depth, shift forward, head units.
+fn Body.brim(b: Body, n: u32, q: (f32, f32, f32, f32), c: math.Vec3) -> Vec<Pt> {
+    [Pt { p: at_head(b, v3(((i.to_f32() + 0.5) / n.to_f32() * std.f32.TAU).sin() * q.1, q.0, 0.005 - q.3 - ((i.to_f32() + 0.5) / n.to_f32() * std.f32.TAU).cos() * q.2)), c, b: Bones.one(b.j(J_HEAD)) } for i in 0..n]
+}
+fn Sculpt.folk_headwear(mut s: Sculpt, b: Body, kind: str, c: math.Vec3, band: math.Vec3, full: f32, level: u64) {
+    let n: u32 = if level == 0 { 12 } else if level == 1 { 8 } else { 6 }
+    let head = Bones.one(b.j(J_HEAD))
+    let dark = c.scale(0.62)
+    let up = full * 0.012
+    // (height, half width, half depth, shift forward), and the farthest level that keeps the ring.
+    let rows: Vec<((f32, f32, f32, f32), math.Vec3, u64)> = []
+    if kind == "straw" {
+        rows = [((0.160, 0.086, 0.102, 0.0), dark, 1), ((0.146, 0.185, 0.200, 0.0), dark, 2), ((0.154, 0.186, 0.201, 0.0), c, 0), ((0.176, 0.092, 0.108, 0.0), c, 2), ((0.238 + up, 0.074, 0.088, 0.0), c, 2), ((0.246 + up, 0.040, 0.048, 0.0), c.scale(1.08), 0)]
+    } else if kind == "felt" {
+        rows = [((0.162, 0.086, 0.102, 0.0), dark, 1), ((0.156, 0.140, 0.168, 0.008), dark, 2), ((0.166, 0.141, 0.169, 0.008), c, 0), ((0.176, 0.091, 0.107, 0.0), c, 2), ((0.262 + up, 0.066, 0.086, 0.0), c, 2), ((0.252 + up, 0.024, 0.060, 0.0), dark, 0)]
+    } else if kind == "cook" {
+        rows = [((0.148, 0.086, 0.102, 0.0), dark, 1), ((0.148, 0.092, 0.108, 0.0), c.scale(0.86), 2), ((0.200, 0.092, 0.108, 0.0), c.scale(0.92), 2), ((0.226, 0.122, 0.132, 0.0), c, 1), ((0.272, 0.118, 0.128, 0.0), c, 2), ((0.292, 0.070, 0.078, 0.0), c.scale(1.05), 1)]
+    } else if kind == "beanie" {
+        rows = [((0.136, 0.080, 0.096, 0.0), dark, 1), ((0.134, 0.096, 0.111, 0.0), band, 2), ((0.168, 0.097, 0.112, 0.0), band, 1), ((0.172, 0.088, 0.103, 0.0), c, 1), ((0.216, 0.070, 0.082, -0.004), c, 2), ((0.250 + up, 0.022, 0.026, -0.010), c.scale(1.08), 2)]
+    } else if kind == "flatcap" {
+        rows = [((0.150, 0.083, 0.099, 0.0), dark, 1), ((0.154, 0.093, 0.110, 0.0), c.scale(0.8), 2), ((0.184, 0.112, 0.128, 0.006), c, 2), ((0.214, 0.092, 0.106, 0.010), c.scale(1.08), 1), ((0.230, 0.044, 0.052, 0.006), c.scale(1.1), 2)]
+    } else if kind == "kettle" {
+        rows = [((0.150, 0.087, 0.103, 0.0), dark, 1), ((0.132, 0.140, 0.156, 0.0), dark, 2), ((0.140, 0.142, 0.158, 0.0), c, 0), ((0.168, 0.094, 0.110, 0.0), c, 2), ((0.216, 0.078, 0.092, 0.0), c.scale(1.08), 2), ((0.250, 0.022, 0.034, 0.0), c.scale(1.15), 2)]
+    }
+    if rows.len() > 0 {
+        let rings: Vec<Vec<Pt>> = [b.brim(n, if level > 1 { (r.0.0, r.0.1 * 1.10, r.0.2 * 1.10, r.0.3) } else { r.0 }, r.1) for r in rows if r.2 >= level]
+        // Steel shines only close by: far figures are one mesh.
+        s.solid(if kind == "kettle" && level == 0 { STEEL } else { WOOL }, rings)
+    }
+    if (kind == "straw" || kind == "felt") && level < 2 { s.solid(WOOL, [b.brim(n, (0.170, 0.092, 0.108, 0.0), band.scale(0.7)), b.brim(n, (0.174, 0.097, 0.113, 0.0), band), b.brim(n, (0.196, 0.0925, 0.1085, 0.0), band)]) }
+    if kind == "felt" && full > 1.0 && level < 2 {
+        // A feather at the side.
+        let path = [at_head(b, v3(0.088, 0.180, 0.010)), at_head(b, v3(0.112, 0.262, 0.044)), at_head(b, v3(0.108, 0.330, 0.112)), at_head(b, v3(0.098, 0.352, 0.170))]
+        s.wedge(HAIR, path, at_head(b, v3(0.0, 0.24, 0.05)), [0.006, 0.026, 0.022, 0.0], [0.006, 0.008, 0.006, 0.0], band, band.scale(1.3), { _v => head })
+    }
+    if kind == "flatcap" && level < 2 {
+        let a: [(f32, f32); 4] = [(-0.95, 0.0), (-0.45, 1.0), (0.45, 1.0), (0.95, 0.0)]
+        let rings: Vec<Vec<Pt>> = []
+        for y in [0.146f32, 0.156] { rings.push([Pt { p: at_head(b, v3(q.0.sin() * (0.094 + 0.016 * q.1), y - 0.014 * q.1, 0.0 - q.0.cos() * (0.104 + 0.048 * q.1))), c: if y > 0.15 { c.scale(0.86) } else { dark }, b: head } for q in a]) }
+        s.solid(WOOL, rings)
+    }
+    if kind == "kettle" && level == 0 { s.wedge(STEEL, [at_head(b, v3(0.0, 0.176, -0.112)), at_head(b, v3(0.0, 0.236, -0.070)), at_head(b, v3(0.0, 0.254, 0.0)), at_head(b, v3(0.0, 0.236, 0.072)), at_head(b, v3(0.0, 0.176, 0.112))], at_head(b, v3(0.0, 0.10, 0.0)), [0.010, 0.012, 0.012, 0.012, 0.010], [0.010, 0.014, 0.014, 0.014, 0.010], c, c, { _v => head }) }
+    if kind == "kerchief" {
+        s.hair_cap(b, Hairline { front: 0.80, temple: 0.77, side: 0.52, nape: 0.10 }, 0.012 + 0.010 * full, c.scale(0.84), c, level)
+        if level < 2 { for o in [-1.0f32, 1.0] { s.wedge(HAIR, [at_head(b, v3(0.0, 0.020, 0.106)), at_head(b, v3(o * 0.020, 0.0, 0.128)), at_head(b, v3(o * 0.045, -0.060, 0.124))], at_head(b, v3(0.0, 0.0, 0.0)), [0.014, 0.024, 0.0], [0.012, 0.010, 0.0], c.scale(0.9), c, { _v => head }) } }
+    }
+    if kind == "hood" {
+        s.hair_cap(b, Hairline { front: 0.86, temple: 0.76, side: 0.02, nape: -0.02 }, 0.014 + 0.012 * full, c.scale(0.80), c, level)
+        // The part that lies on the shoulders.
+        let chest = b.form(.Trunk, 0, std.num.min(level, 1))
+        let rings: Vec<Vec<Pt>> = [chest.ring(1.385, 0.034, band), chest.ring(1.452, 0.036, c.scale(0.9)), chest.ring(1.500, 0.036, c.scale(0.8))]
+        s.solid(WOOL, rings)
+        if level < 2 { s.wedge(WOOL, [at_head(b, v3(0.0, 0.196, 0.085)), at_head(b, v3(0.0, 0.150, 0.150)), at_head(b, v3(0.0, 0.070, 0.176))], at_head(b, v3(0.0, 0.09, 0.0)), [0.050, 0.036, 0.0], [0.020, 0.020, 0.0], c, c.scale(0.85), { _v => head }) }
+    }
+    if kind == "wreath" {
+        if level > 1 { return }
+        let m: u32 = if level == 0 { 11 } else { 5 }
+        for i in 0..m { s.lump(WOOL, at_head(b, skull(i.to_f32() / m.to_f32() * std.f32.TAU, 0.176, 0.016)), math.Vec3.splat((if level == 0 { 0.017 } else { 0.030 }) * b.head), anim.ry(i.to_f32() * 40.0), 2.0, if i % 3 == 0 { band } else if i % 3 == 1 { c } else { v3(0.12, 0.26, 0.07) }, head, 4) }
+    }
+}
+
+/// The way of a strap over a shoulder, (angle, place) from the chest to the back: beside the neck, where no sleeve covers it. `o` is the side.
+fn over_shoulder(o: f32) -> [(f32, f32); 6] { [(o * 0.62, 1.395), (o * 0.85, 1.440), (o * 1.20, 1.470), (o * 1.5708, 1.480), (o * 1.95, 1.470), (o * 2.40, 1.415)] }
+/// A bag on the body: a satchel on a strap at one side, and on the back a sack, a tall basket or a bundle of wood.
+fn Sculpt.folk_bag(mut s: Sculpt, b: Body, kind: str, o: f32, c: math.Vec3, strap: math.Vec3, fill: math.Vec3, level: u64) {
+    let f = b.form(.Trunk, 0, std.num.min(level, 1))
+    if kind == "satchel" {
+        let q = f.spot(o * 1.75, 0.935, 0.040 + 0.03 * std.f32.max(b.belly, 0.0))
+        let bone = Bones.one(b.j(J_HIPS))
+        let box: Vec<Vec<Pt>> = []
+        for r in [(0.004f32, 0.088f32, 0.070f32, 0.78f32), (0.050, 0.092, 0.075, 0.90), (0.062, 0.074, 0.058, 1.0)] {
+            if level > 1 && r.0 == 0.050 { continue }
+            box.push([Pt { b: bone, ..q.pt(e.0 * r.1, e.1 * r.2 - 0.045, r.0, c.scale(r.3)) } for e in [(-1.0f32, -1.0f32), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)]])
+        }
+        s.solid(LEATHER, box)
+        if level == 0 {
+            // The flap, with a stud.
+            let flap: Vec<Vec<Pt>> = [[Pt { b: bone, ..q.pt(e.0, e.1 - 0.045, h, c.scale(1.22)) } for e in [(-0.094f32, 0.079f32), (0.094, 0.079), (0.086, -0.010), (0.0, -0.040), (-0.086, -0.010)]] for h in [0.050f32, 0.071]]
+            s.solid(LEATHER, flap)
+        }
+
+        if level == 0 {
+            // All the way round in one sense: up the chest, over the other shoulder and down the back.
+            let way: Vec<(f32, f32)> = [(o * 1.75, 0.985), (o * 0.95, 1.12), (0.0, 1.29)]
+            for q in over_shoulder(-o) { way.push(q) }
+            for q in [(-o * 3.1416, 1.25f32), (-o * 3.93, 1.08), (-o * 4.48, 0.985)] { way.push(q) }
+            s.sling(LEATHER, f, way, 0.032, 0.030, 0.006, strap)
+        }
+        return
+    }
+    let chest = Bones.two(b.j(J_SPINE), b.j(J_CHEST), 0.85)
+    let z = f.at(std.f32.PI, 1.22, 0.028).z
+    let put = v3(0.0, 1.20 + b.up, z)
+    let n: u32 = if level == 0 { 8 } else if level == 1 { 6 } else { 4 }
+    // (height, half width, half depth, how far the middle stands off the back)
+    let rows: Vec<(f32, f32, f32, math.Vec3)> = []
+    if kind == "sack" {
+        rows = [(-0.24, 0.085, 0.060, c.scale(0.70)), (-0.17, 0.170, 0.115, c.scale(0.85)), (0.02, 0.185, 0.125, c), (0.19, 0.120, 0.085, c), (0.235, 0.045, 0.040, strap), (0.29, 0.080, 0.062, c.scale(1.08))]
+    } else if kind == "basket" {
+        rows = [(-0.26, 0.115, 0.080, c.scale(0.70)), (0.0, 0.140, 0.100, c.scale(0.90)), (0.20, 0.165, 0.115, c.scale(1.05)), (0.235, 0.110, 0.080, fill), (0.27, 0.050, 0.040, fill.scale(1.15))]
+    }
+    if rows.len() > 0 {
+        let rings: Vec<Vec<Pt>> = []
+        for i in 0..rows.len() {
+            if level > 1 && (i == 1 || i == 3) { continue }
+            let r = rows[i]
+            rings.push([Pt { p: put.add(v3(((q.to_f32() + 0.5) / n.to_f32() * std.f32.TAU).sin() * r.1, r.0, (if level == 0 { 0.110 } else { 0.085 }) + ((q.to_f32() + 0.5) / n.to_f32() * std.f32.TAU).cos() * r.2)), c: r.3, b: chest } for q in 0..n])
+        }
+        s.solid(LINEN, rings)
+    }
+    if kind == "wood" {
+        let m: u32 = if level == 0 { 7 } else if level == 1 { 4 } else { 1 }
+        for i in 0..m {
+            let r = if level == 2 { 0.085f32 } else if level == 1 { 0.050 } else { 0.034 }
+            let (x, y) = ([0.0f32, -1.0, 1.0, 0.0, -1.0, 1.0, 0.0][i.to_u64()] * r * 1.8, [0.0f32, -0.7, -0.6, 1.5, 0.9, 1.0, -1.7][i.to_u64()] * r * 1.3)
+            let (j0, j1) = (anim.chance(71, i) - 0.5, anim.chance(72, i) - 0.5)
+            let ends: Vec<Vec<Pt>> = []
+            for e in [-1.0f32, 1.0] { ends.push([Pt { p: put.add(v3(e * (0.27 + 0.04 * j0), y + 0.05 + (a.to_f32() * 1.2566).sin() * r + e * j1 * 0.03, 0.075 + r + x * 0.5 + (if level > 1 { -0.085 } else { 0.045 }) + (a.to_f32() * 1.2566).cos() * r)), c: c.scale(0.8 + 0.4 * anim.chance(73, i)), b: chest } for a in 0..5u32]) }
+            s.solid(LINEN, ends)
+        }
+    }
+    if level == 0 { for o in [-1.0f32, 1.0] {
+        let way: Vec<(f32, f32)> = [(o * 0.95, 1.10), (o * 0.62, 1.25)]
+        for q in over_shoulder(o) { way.push(q) }
+        way.push((o * 2.70, 1.34))
+        s.sling(LEATHER, f, way, 0.030, 0.030, 0.006, strap)
+    } }
+}
+
+/// Every kind of `tool`, and the way its arm is held.
+const CARRIED: [(str, str); 21] = [
+    ("spear", "staff"), ("crook", "staff"), ("fork", "staff"), ("broom", "staff"), ("rod", "staff"), ("pinwheel", "staff"), ("horse", "staff"), ("cane", "cane"), ("hammer", "shoulder"), ("axe", "shoulder"), ("hoe", "shoulder"), ("plank", "shoulder")
+    ("basket", "basket"), ("bucket", "hang"), ("fish", "hang"), ("tray", "front"), ("crate", "front"), ("ball", "front"), ("book", "read"), ("mug", "basket"), ("none", "hang")
+]
+fn tool_way(kind: str) -> str {
+    for t in CARRIED { if t.0 == kind { return t.1.clone() } }
+    "hang"
+}
+/// Something in the hand `i`: `c` its own colour, `metal`, and `fill` what lies in it.
+fn Sculpt.folk_tool(mut s: Sculpt, b: Body, i: u64, kind: str, c: math.Vec3, metal: math.Vec3, fill: math.Vec3, level: u64) {
+    let f = b.palm(i, tool_way(kind))
+    let (o, g) = (side(i), f.p)
+    let steel = if level == 0 { STEEL } else { HORN }
+    let n: u32 = if level == 0 { 5 } else { 3 }
+    let thin: f32 = if level == 2 { 1.35 } else { 1.0 }
+    let (foot, top) = (v3(g.x + o * 0.015, 0.03, g.z + 0.02), v3(g.x - o * 0.015, 1.92 + b.up, g.z - 0.03))
+    let along_it = top.sub(foot).normalize_or_zero()
+    let x = math.Vec3.X
+    let (fwd, up) = (v3(0.0, 0.0, -1.0), math.Vec3.Y)
+    if kind == "spear" || kind == "crook" || kind == "fork" || kind == "rod" {
+        let end = if kind == "rod" { top.add(v3(o * 0.10, 0.42, -0.42)) } else if kind == "crook" { top.add(v3(0.0, -0.10, 0.0)) } else { top }
+        s.folk_pole(HORN, f, foot, end, 0.0125 * thin, if kind == "rod" { 0.005 * thin } else { 0.0115 * thin }, n, c.scale(0.8), c)
+        if kind == "spear" {
+            s.folk_pole(steel, f, end.sub(along_it.scale(0.02)), end.add(along_it.scale(0.07)), 0.018, 0.026 * thin, 4, metal.scale(0.8), metal)
+            s.folk_pole(steel, f, end.add(along_it.scale(0.065)), end.add(along_it.scale(0.25)), 0.030 * thin, 0.0, 4, metal, metal.scale(1.1))
+        }
+        if kind == "crook" {
+            let bow: Vec<Vec<Pt>> = []
+            let m: u32 = if level == 0 { 7 } else { 3 }
+            for q in 0..=m {
+                let a = q.to_f32() / m.to_f32() * 4.0
+                let at = end.add(v3(0.0, a.sin() * 0.075 + 0.0, -0.075 + a.cos() * 0.075))
+                let out = v3(0.0, a.sin(), a.cos())
+                bow.push([f.at(at.add(out.scale(0.013 * thin)), c), f.at(at.add(x.scale(0.012 * thin)), c), f.at(at.sub(out.scale(0.013 * thin)), c.scale(0.8)), f.at(at.sub(x.scale(0.012 * thin)), c)])
+            }
+            s.solid(HORN, bow)
+        }
+        if kind == "fork" {
+            s.folk_brick(HORN, f, end, x.scale(0.085), up.scale(0.012), fwd.scale(0.012), c.scale(0.9), c)
+            for q in [-1.0f32, 0.0, 1.0] { if level < 2 || q != 0.0 { s.folk_pole(steel, f, end.add(x.scale(q * 0.078)), end.add(x.scale(q * 0.088)).add(up.scale(0.24)).add(fwd.scale(0.04)), 0.010 * thin, 0.003, 3, metal.scale(0.8), metal) } }
+        }
+        if kind == "rod" && level < 2 { s.folk_pole(HORN, f, end, end.add(v3(0.0, -0.75, -0.02)), 0.002, 0.002, 3, grey(0.6), grey(0.6)) }
+    } else if kind == "broom" {
+        s.folk_pole(HORN, f, foot.add(up.scale(0.20)), top.sub(up.scale(0.35)), 0.0125 * thin, 0.0115 * thin, n, c.scale(0.8), c)
+        s.folk_vessel(HORN, f, foot.add(up.scale(0.0)), [(0.0, 0.110, 0.045, fill.scale(0.8)), (0.20, 0.055, 0.035, fill), (0.27, 0.020, 0.020, c.scale(0.6))], if level == 0 { 8 } else { 4 })
+    } else if kind == "pinwheel" {
+        let end = g.add(v3(0.0, 0.40, -0.10))
+        s.folk_pole(HORN, f, g.sub(v3(0.0, 0.10, -0.03)), end, 0.007 * thin, 0.006 * thin, 3, c, c)
+        for q in 0..4u32 {
+            let a = q.to_f32() * 1.5708 + 0.4
+            let (u, w) = (v3(a.cos(), a.sin(), 0.0), v3(-a.sin(), a.cos(), 0.0))
+            let hue = if q % 2 == 0 { fill } else { metal }
+            let vane: Vec<Vec<Pt>> = [[f.at(end.add(p).add(v3(0.0, 0.0, z)), hue) for p in [math.Vec3.ZERO, u.scale(0.13), u.scale(0.11).add(w.scale(0.09))]] for z in [-0.030f32, -0.014]]
+            s.solid(HORN, vane)
+        }
+    } else if kind == "horse" {
+        // A stick with a horse's head.
+        let end = v3(g.x, g.y + 0.20, g.z - 0.06)
+        s.folk_pole(HORN, f, v3(g.x + o * 0.03, 0.05, g.z + 0.30), end, 0.012 * thin, 0.012 * thin, n, c.scale(0.8), c)
+        let neck: Vec<Vec<Pt>> = []
+        for q in [(v3(0.0, -0.02, 0.03), 0.026f32, 0.050f32), (v3(0.0, 0.13, 0.02), 0.030, 0.055), (v3(0.0, 0.20, -0.04), 0.032, 0.055), (v3(0.0, 0.13, -0.19), 0.022, 0.030)] {
+            neck.push([f.at(end.add(q.0).add(v3(e.0 * q.1, e.1 * q.2 * 0.8, -e.1 * q.2)), if e.1 > 0.0 { fill } else { fill.scale(0.8) }) for e in [(-1.0f32, -1.0f32), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)]])
+        }
+        s.solid(LINEN, neck)
+        if level < 2 { s.folk_brick(LINEN, f, end.add(v3(0.0, 0.13, 0.075)), x.scale(0.010), v3(0.0, 0.10, -0.03), v3(0.0, 0.01, 0.022), metal, metal) }
+    } else if kind == "cane" {
+        s.folk_pole(HORN, f, v3(g.x + o * 0.02, 0.01, g.z - 0.03), g.add(v3(0.0, 0.015, 0.0)), 0.011 * thin, 0.013 * thin, n, c.scale(0.8), c)
+        s.folk_brick(HORN, f, g.add(v3(0.0, 0.018, 0.0)), x.scale(0.013), up.scale(0.013), fwd.scale(0.065), c, c.scale(1.1))
+    } else if kind == "hammer" || kind == "axe" || kind == "hoe" || kind == "plank" {
+        // Laid over the shoulder, clear of the neck; what is long points straighter back, clear of the head.
+        let rest = b.shoulder(i).add(v3(o * (if kind == "hoe" || kind == "plank" { 0.135 } else { 0.085 }), 0.085, 0.03))
+        let d = rest.sub(g).normalize_or_zero()
+        let long: f32 = if kind == "hoe" { 1.05 } else if kind == "plank" { 1.15 } else { 0.52 }
+        let (a, e) = (g.sub(d.scale(if kind == "hoe" { 0.34 } else if kind == "plank" { 0.55 } else { 0.10 })), g.add(d.scale(long)))
+        let side_ = d.cross(up).normalize_or_zero()
+        let over = side_.cross(d)
+        if kind == "plank" {
+            s.folk_brick(HORN, f, a.lerp(e, 0.5).add(over.scale(0.022)), side_.scale(0.060), over.scale(0.016), d.scale(a.distance(e) * 0.5), c.scale(0.85), c.scale(1.1))
+            if level < 2 { s.folk_brick(HORN, f, a.lerp(e, 0.53).add(over.scale(0.056)).add(side_.scale(0.012)), side_.scale(0.052), over.scale(0.013), d.scale(a.distance(e) * 0.47), c.scale(0.7), c.scale(0.95)) }
+            return
+        }
+        s.folk_pole(HORN, f, a, e, 0.0135 * thin, 0.0135 * thin, n, c.scale(0.8), c)
+        if kind == "hammer" { s.folk_brick(steel, f, e, side_.scale(0.038), over.scale(0.090), d.scale(0.040), metal.scale(0.8), metal) } else if kind == "axe" {
+            let blade: Vec<Vec<Pt>> = []
+            for q in [(0.0f32, 0.030f32, 0.014f32), (0.10, 0.036, 0.010), (0.155, 0.075, 0.001)] { blade.push([f.at(e.sub(over.scale(q.0 - 0.02)).add(d.scale(t.0 * q.1)).add(side_.scale(t.1 * q.2)), if q.0 > 0.12 { metal.scale(1.25) } else { metal.scale(0.8) }) for t in [(-1.0f32, -1.0f32), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)]]) }
+            s.solid(steel, blade)
+        } else { s.folk_brick(steel, f, e.sub(over.scale(0.075)), side_.scale(0.062), over.scale(0.080), d.scale(0.008), metal.scale(1.1), metal.scale(0.8)) }
+    } else if kind == "basket" {
+        // It hangs from the forearm.
+        let arm = f.wrist.lerp(b.shoulder(i).add(v3(o * 0.09, -UPPER, 0.05)), 0.45).add(v3(o * 0.045, 0.0, 0.0))
+        let m: u32 = if level == 0 { 10 } else if level == 1 { 5 } else { 4 }
+        let at = arm.add(v3(0.0, -0.31, 0.0))
+        let sides: Vec<(f32, f32, f32, math.Vec3)> = if level == 2 { [(0.0f32, 0.095f32, 0.115f32, c.scale(0.7)), (0.13, 0.120, 0.150, c.scale(1.1)), (0.17, 0.060, 0.080, fill)] } else { [(0.0f32, 0.090f32, 0.110f32, c.scale(0.7)), (0.07, 0.112, 0.138, c.scale(0.9)), (0.13, 0.120, 0.150, c.scale(1.1)), (0.125, 0.104, 0.132, c.scale(0.5)), (0.140, 0.040, 0.050, fill.scale(0.7))] }
+        s.folk_vessel(HORN, f, at, sides, m)
+        if level < 2 {
+            let bow: Vec<Vec<Pt>> = []
+            let k: u32 = if level == 0 { 8 } else { 4 }
+            for q in 0..=k {
+                let a = q.to_f32() / k.to_f32() * std.f32.PI
+                let p = at.add(v3(0.0, 0.12 + a.sin() * 0.205, -a.cos() * 0.140))
+                let out = v3(0.0, a.sin(), -a.cos())
+                bow.push([f.at(p.add(x.scale(e.0 * 0.012)).add(out.scale(e.1 * 0.006)), c) for e in [(-1.0f32, -1.0f32), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)]])
+            }
+            s.solid(HORN, bow)
+            for q in 0..(if level == 0 { 7u32 } else { 1u32 }) {
+                let a = q.to_f32() * 2.4
+                let r = 0.030 * q.to_f32().sqrt()
+                let size = if level == 0 { 0.036f32 } else { 0.080 }
+                s.folk_vessel(LINEN, f, at.add(v3(a.sin() * r, 0.150 - r * 0.25, a.cos() * r * 1.25)), [(-size, size * 0.4, size * 0.4, fill.scale(0.7)), (0.0, size, size, fill.scale(0.85 + 0.35 * anim.chance(81, q))), (size * 0.8, size * 0.4, size * 0.4, fill.scale(1.15))], if level == 0 { 5 } else { 4 })
+            }
+        }
+    } else if kind == "bucket" {
+        let at = g.add(v3(0.0, -0.42, 0.0))
+        let staves: Vec<(f32, f32, f32, math.Vec3)> = if level > 1 { [(0.0f32, 0.085f32, 0.085f32, c.scale(0.7)), (0.21, 0.112, 0.112, c), (0.42, 0.008, 0.008, metal)] } else { [(0.0f32, 0.085f32, 0.085f32, c.scale(0.7)), (0.05, 0.090, 0.090, metal.scale(0.7)), (0.21, 0.112, 0.112, c), (0.20, 0.098, 0.098, c.scale(0.5)), (0.185, 0.020, 0.020, fill)] }
+        s.folk_vessel(HORN, f, at, staves, if level == 0 { 8 } else if level == 1 { 5 } else { 4 })
+        if level > 1 { return }
+        if level < 2 { for q in [-1.0f32, 1.0] { s.folk_pole(HORN, f, at.add(v3(0.0, 0.20, q * 0.108)), g.add(v3(0.0, 0.004, q * 0.030)), 0.005, 0.005, 3, metal, metal) } }
+        s.folk_pole(HORN, f, g.add(v3(0.0, 0.004, -0.045)), g.add(v3(0.0, 0.004, 0.045)), 0.011, 0.011, 4, c, c)
+    } else if kind == "fish" {
+        // Two fish on a string.
+        if level < 2 { s.folk_pole(HORN, f, g.add(v3(0.0, 0.01, 0.0)), g.add(v3(0.0, -0.10, 0.0)), 0.006, 0.006, 3, c, c) }
+        for q in [-1.0f32, 1.0] {
+            // From afar they are one.
+            if level > 1 && q > 0.0 { continue }
+            let at = g.add(v3(0.0, if level > 1 { 0.04 } else { -0.06 }, q * 0.045))
+            let body: Vec<Vec<Pt>> = []
+            for r in [(0.0f32, 0.010f32, 0.014f32, metal.scale(0.8)), (-0.09, 0.024, 0.045, metal), (-0.19, 0.020, 0.038, metal), (-0.29, 0.006, 0.010, metal.scale(0.7)), (-0.36, 0.004, 0.046, fill)] {
+                if level > 1 && r.0 != -0.09 && r.0 != -0.36 { continue }
+                body.push([f.at(at.add(v3(e.0 * r.1, r.0, e.1 * r.2 + q * r.0 * -0.10)), if e.0 * o > 0.0 { r.3 } else { r.3.scale(0.8) }) for e in [(-1.0f32, 0.0f32), (0.0, -1.0), (1.0, 0.0), (0.0, 1.0)]])
+            }
+            s.solid(HORN, body)
+            if level > 1 { break }
+        }
+    } else if kind == "tray" || kind == "crate" || kind == "ball" {
+        // In both hands; it follows this one, and the other lies against it.
+        let mid = v3(0.0, g.y - 0.005, g.z - 0.085)
+        let gap = g.x.abs()
+        if kind == "ball" {
+            let r: f32 = 0.115
+            let skin: Vec<(f32, f32, f32, math.Vec3)> = if level == 2 { [(-r, 0.03f32, 0.03f32, fill), (0.0, r, r, c), (r, 0.03, 0.03, fill)] } else { [(-r, 0.02f32, 0.02f32, fill), (-r * 0.6, r * 0.8, r * 0.8, fill), (0.0, r, r, c), (r * 0.6, r * 0.8, r * 0.8, fill), (r, 0.02, 0.02, fill)] }
+            s.folk_vessel(LINEN, f, mid.add(v3(0.0, 0.045, 0.055)), skin, if level == 0 { 10 } else { 6 })
+            return
+        }
+        let wide = gap + 0.10
+        if kind == "crate" {
+            s.folk_brick(HORN, f, mid.add(v3(0.0, 0.085, 0.0)), x.scale(wide), up.scale(0.095), fwd.scale(0.140), c.scale(0.75), c)
+            if level < 2 { for q in [-0.05f32, 0.05] { s.folk_brick(HORN, f, mid.add(v3(0.0, 0.085 + q, 0.0)), x.scale(wide + 0.008), up.scale(0.012), fwd.scale(0.148), c.scale(1.2), c.scale(1.2)) } }
+        } else { s.folk_brick(HORN, f, mid.add(v3(0.0, 0.030, 0.0)), x.scale(wide + 0.05), up.scale(0.012), fwd.scale(0.130), c.scale(0.8), c) }
+        let high: f32 = if kind == "crate" { 0.180 } else { 0.042 }
+        for q in 0..(if level == 0 { 5u32 } else if level == 1 { 2u32 } else { 1u32 }) {
+            let k = if level == 0 { 5.0f32 } else if level == 1 { 2.0 } else { 1.0 }
+            let at = mid.add(v3(((q.to_f32() + 0.5) / k * 2.0 - 1.0) * wide * 0.92, high + 0.030, 0.03 * (q % 2).to_f32()))
+            let (rx, rz) = (wide * 0.86 / k, 0.100f32)
+            let loaf: Vec<Vec<Pt>> = []
+            for e in [(-1.0f32, 0.45f32), (-0.55, 1.0), (0.55, 1.0), (1.0, 0.45)] {
+                if level == 2 && e.1 == 1.0 { continue }
+                loaf.push([f.at(at.add(v3(p.0 * rx * (0.5 + 0.5 * e.1), p.1 * 0.042 * e.1, e.0 * rz)), fill.scale(p.2 * (0.85 + 0.3 * anim.chance(91, q)))) for p in [(-1.0f32, -0.7f32, 0.7f32), (1.0, -0.7, 0.7), (0.75, 0.75, 1.0), (0.0, 1.1, 1.2), (-0.75, 0.75, 1.0)]])
+            }
+            s.solid(LINEN, loaf)
+        }
+    } else if kind == "book" {
+        let at = v3(0.0, g.y + 0.035, g.z - 0.045)
+        let tilt = v3(0.0, 0.75, -0.66)
+        for q in [-1.0f32, 1.0] {
+            let w = v3(q * 0.97, 0.16, 0.10).normalize_or_zero()
+            s.folk_brick(LEATHER, f, at.add(w.scale(0.075)), w.scale(0.076), w.cross(tilt).normalize_or_zero().scale(0.008), tilt.scale(0.100), c, c)
+            if level < 2 { s.folk_brick(LINEN, f, at.add(w.scale(0.070)).add(v3(0.0, 0.010, 0.012)), w.scale(0.066), w.cross(tilt).normalize_or_zero().scale(0.007), tilt.scale(0.088), fill, fill) }
+        }
+    } else if kind == "mug" {
+        s.folk_vessel(HORN, f, g.add(v3(0.0, -0.045, 0.0)), [(0.0, 0.040, 0.040, c.scale(0.7)), (0.02, 0.043, 0.043, metal), (0.12, 0.040, 0.040, c), (0.135, 0.045, 0.045, fill), (0.155, 0.022, 0.022, fill)], if level == 0 { 8 } else { 4 })
+    }
+}
+
+/// Builds a line of what townspeople wear; false when it is something else.
+fn Job.build_folk(mut j: Job, l: Line) -> bool fails { Bad } {
+    let b = j.body
+    let g = j.level
+    let p = l.part
+    let had = j.sculpt[g].fine
+    j.sculpt[g].fine = 1.0
+    if p == "sleeves" && !(b.crowd && g > 0) {
+        let k = Garment { mat: LINEN, color: j.col(l, "color", "main")?, trim: j.col(l, "trim", "trim")?, ease: l.num("ease", 0.011)?, trim_wide: l.num("hem", 0.018)? }
+        for i in 0..2u64 { j.sculpt[g].facet_sleeve(b, k, i, cuff_at(l.num("long", 0.97)? * (UPPER + LOWER)), l.num("wide", 0.0)?, j.bound(i)?, g) }
+    } else if p == "bodice" {
+        // Under an open vest or coat only its strip down the chest is seen from afar.
+        let over: Option<math.Vec3> = .None
+        let color = j.col(l, "color", "main")?
+        for q in j.lines { if q.part == "waistcoat" && g > 0 {
+            over = .Some(color)
+            color = j.col(q, "color", "second")?
+        } }
+        j.sculpt[g].folk_bodice(b, color, j.col(l, "trim", "trim")?, l.num("ease", 0.011)? + (if over.is_some() { 0.010 } else { 0.0 }), l.num("top", 1.468)?, over, j.has("skirt"), g)
+    } else if p == "waistcoat" {
+        j.sculpt[g].folk_waistcoat(b, j.col(l, "color", "second")?, j.col(l, "trim", "trim")?, l.num("ease", 0.022)?, l.num("open", 0.32)?, l.num("low", 0.935)?, g)
+    } else if p == "skirt" {
+        j.sculpt[g].folk_skirt(b, Skirt { color: j.col(l, "color", "second")?, trim: j.col(l, "trim", "trim")?, low: b.hip_y() * l.num("low", 0.15)? - b.up, flare: l.num("flare", 0.20)?, ease: l.num("ease", 0.016)?, gap: l.num("gap", 0.0)?, folds: l.num("folds", 8.0)?.clamp(4.0, 12.0).to_u32(), hem: l.num("hem", 0.028)? }, g)
+    } else if p == "pinafore" || p == "surcoat" {
+        let c = j.col(l, "color", "light")?
+        let (ease, low, wide, flare) = (l.num("ease", 0.030)?, b.hip_y() * l.num("low", 0.45)? - b.up, l.num("wide", 0.85)?, l.num("flare", 0.20)?)
+        // High boots need a little room at the edges of a surcoat.
+        let aside: f32 = if j.has("skirt") { 1.0 } else if p == "surcoat" { 0.3 } else { 0.0 }
+        // Few planes from afar: the chest would come through.
+        if p == "surcoat" && g > 1 { ease += 0.036 }
+        let down: Vec<(f32, f32, f32)> = []
+        if p == "surcoat" || l.word("bib", "yes") == "yes" {
+            let (top, half) = if p == "surcoat" { (1.440f32, wide * 0.90) } else { (1.315f32, wide * 0.58) }
+            down.push((top, half, ease - 0.004))
+            // Over the chest it bends where the chest does.
+            if g < 2 && (g == 0 || p == "surcoat") {
+                let bends = if g == 0 { [y for y in b.form(.Trunk, 0, g).span(1.150, top) if y > 1.165 && y < top - 0.015] } else { [y for y in [1.31f32]] }
+                for i in 0..bends.len() { let y = bends[bends.len() - 1 - i]
+                    down.push((y, anim.lerp(wide * 0.84, half, (y - 1.150) / (top - 1.150)), ease)) }
+            }
+            down.push((1.150, wide * 0.84, ease))
+        }
+        let rest: Vec<(f32, f32, f32)> = if g == 0 { [(0.985, wide * 0.88, ease), (0.895, wide, ease), (anim.lerp(0.895, low, 0.33), wide * 1.01, ease + 0.004), (anim.lerp(0.895, low, 0.67), wide * 1.03, ease + 0.006), (low, wide * 1.04, ease + 0.008)] } else { [(0.985, wide * 0.92, ease), (low, wide * 1.04, ease + 0.006)] }
+        for q in rest { down.push(q) }
+        j.sculpt[g].folk_panel(b, 0.0, down, flare, aside, 0.007, c, c.scale(0.84), g)
+        if p == "surcoat" {
+            // The back needs neither a chest nor a waist from afar.
+            if g == 1 { for _i in 0..2u32 { let _ = down.remove(1) ?? (0.0, 0.0, 0.0) } }
+            j.sculpt[g].folk_panel(b, std.f32.PI, down, flare, aside, 0.007, c, c.scale(0.84), g)
+            if g < 2 {
+                let f = b.form(.Trunk, 0, g)
+                j.sculpt[g].plate(LINEN, f, 0.0, 1.235, [(0.0, 0.070), (0.052, 0.0), (0.0, -0.080), (-0.052, 0.0)], ease + 0.010, 0.005, 0.006, j.col(l, "badge", "trim")?)
+            }
+        } else if g == 0 {
+            let f = b.form(.Trunk, 0, g)
+            let tie = c.scale(0.80)
+            j.sculpt[g].wrap(LINEN, f, [(0.972, ease + 0.004), (1.000, ease + 0.004)], 0.010, tie, tie)
+            if l.word("bib", "yes") == "yes" { for o in [-1.0f32, 1.0] {
+                let way: Vec<(f32, f32)> = [(o * wide * 0.52, 1.300)]
+                for q in over_shoulder(o) { way.push(q) }
+                for q in [(o * 2.70, 1.300f32), (o * 2.80, 1.150), (o * 2.80, 0.990)] { way.push(q) }
+                j.sculpt[g].sling(LINEN, f, way, 0.024, ease - 0.004, 0.006, tie)
+            } }
+        }
+    } else if p == "sleeves" && b.crowd && g > 0 {
+        let c = j.col(l, "color", "main")?
+        let (cuff, ease, wide) = (l.num("long", 0.97)? * (UPPER + LOWER), l.num("ease", 0.011)?, l.num("wide", 0.0)?)
+        for i in 0..2u64 {
+            let rows: Vec<(f32, f32)> = [(-0.115, ease + 0.004)]
+            if g == 1 || cuff <= UPPER + 0.04 { rows.push((0.070, ease)) }
+            if cuff > UPPER + 0.04 { rows.push((UPPER, ease)) }
+            rows.push((cuff, ease + wide + 0.004))
+            j.sculpt[g].wrap(LINEN, b.form(.Arm, i, g), rows, 0.008, c, c.scale(0.80))
+        }
+    } else if p == "hands" && b.crowd && g > 1 {
+        let c = j.col(l, "color", "skin")?
+        for i in 0..2u64 {
+            let (d, n, w, h) = (arm_dir(i), palm_dir(i), b.wrist(i), b.hands)
+            let rings: Vec<Vec<Pt>> = []
+            for q in [(-0.025f32, 0.030f32, 0.022f32, 0.0f32), (0.165, 0.036, 0.010, 0.012)] { rings.push([Pt { p: w.add(d.scale(q.0 * h)).add(n.scale((q.3 + e.1 * q.2) * h)).add(v3(0.0, 0.0, e.0 * q.1 * h)), c, b: Bones.two(b.j(J_HAND + i), b.j(J_INDEX + 6 + i), if q.0 < 0.0 { 0.0 } else { 0.7 }) } for e in [(-1.0f32, -1.0f32), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)]]) }
+            j.sculpt[g].solid(SKIN, rings)
+        }
+    } else if p == "arms" && b.crowd && g > 1 {
+        let c = j.col(l, "color", "skin")?
+        for i in 0..2u64 { j.sculpt[g].wrap(SKIN, b.form(.Arm, i, g), [(std.f32.max(l.num("from", 0.0)?, UPPER), 0.0), (UPPER + LOWER - 0.006, 0.0)], 0.0, c, c) }
+    } else if p == "boots" && b.crowd && g > 1 && l.word("under", "") == "skirt" {
+        // A foot and a piece of shin below the hem.
+        let c = j.col(l, "color", "leather")?
+        for i in 0..2u64 {
+            let (x, foot) = (side(i) * b.leg_x(), Bones.one(b.j(J_FOOT + i)))
+            j.sculpt[g].solid(LEATHER, [[Pt { p: v3(x + e.0 * 0.044, 0.0, e.1), c: c.scale(0.8), b: foot } for e in [(-1.0f32, -0.180f32), (1.0, -0.180), (1.0, 0.075), (-1.0, 0.075)]], [Pt { p: v3(x + e.0 * 0.050 * b.limbs, 0.34 * b.legs, e.1), c, b: Bones.one(b.j(J_SHIN + i)) } for e in [(-1.0f32, -0.050f32), (1.0, -0.050), (1.0, 0.075), (-1.0, 0.075)]]])
+        }
+    } else if p == "boots" && b.crowd && g > 1 {
+        // Sole, ankle and the edge of the shaft; low ones reach the hem of the trousers.
+        let c = j.col(l, "color", "leather")?
+        let top = b.knee_y() * std.f32.max(l.num("top", 0.72)?, 0.46)
+        for i in 0..2u64 {
+            let (x, foot, r) = (side(i) * b.leg_x(), Bones.one(b.j(J_FOOT + i)), 0.056 * b.limbs + 0.010)
+            let rings: Vec<Vec<Pt>> = []
+            for q in [(0.0f32, 0.046f32 * b.feet, -0.190f32 * b.feet, 0.075f32, 0.75f32), (0.115, 0.046, -0.050, 0.070, 1.0), (top, r, -r, r + 0.010, 1.1)] { rings.push([Pt { p: v3(x + e.0 * q.1, q.0, if e.1 { q.3 } else { q.2 }), c: c.scale(q.4), b: if q.0 > 0.12 { b.leg_bones(i, q.0) } else { foot } } for e in [(-1.0f32, false), (1.0, false), (1.0, true), (-1.0, true)]]) }
+            j.sculpt[g].solid(LEATHER, rings)
+        }
+    } else if p == "boots" && b.crowd && (g == 1 || l.word("under", "") == "skirt") {
+        // Cuffs are for looking at from near, and calves under a skirt for nobody: lean ones do not push through it from behind.
+        let c = j.col(l, "color", "leather")?
+        let leg = b.clone()
+        if l.word("under", "") == "skirt" { leg.limbs *= 0.72 }
+        j.sculpt[g].facet_boots(leg, Boot { color: c, top: l.num("top", 0.72)?, trim: c, mat: LEATHER }, g)
+    } else if p == "trousers" && b.crowd && g > 0 {
+        // The trunk above reaches down over the seat.
+        let c = j.col(l, "color", "second")?
+        let ease = l.num("ease", 0.012)?
+        for i in 0..2u64 {
+            let f = b.form(.Leg, i, g)
+            let top = f.rows[f.rows.len() - 1]
+            let rows: Vec<(f32, f32)> = [(y, ease * anim.smooth(b.knee_y() * 0.6, b.knee_y() * 0.9, y)) for y in f.span(top, b.knee_y() * 0.42)]
+            j.sculpt[g].wrap(LINEN, f, rows, 0.008, c, c.scale(0.72))
+        }
+    } else if p == "hair" && b.crowd && (g > 1 || g == 1 && (l.word("cut", "") == "curls" || l.word("cut", "") == "long" || l.word("cut", "") != "shaved" && j.has("beard"))) { j.sculpt[g].folk_far_hair(b, l.word("cut", "crop"), j.col(l, "color", "hair")?, g) } else if p == "belt" && b.crowd && g > 1 {} else if p == "sash" {
+        let c = j.col(l, "color", "trim")?
+        if g > 1 { return true }
+        let f = b.form(.Trunk, 0, g)
+        // The skirt opens below it: its lower edge stands off as far.
+        if g == 1 { j.sculpt[g].wrap(LINEN, f, [(0.955, 0.046), (1.025, 0.030)], 0.012, c.scale(0.8), c) } else { j.sculpt[g].wrap(LINEN, f, [(0.955, 0.046), (0.985, 0.044), (1.025, 0.028)], 0.012, c.scale(0.8), c) }
+    } else if p == "shawl" {
+        j.sculpt[g].folk_shawl(b, Shawl { color: j.col(l, "color", "cloak")?, trim: j.col(l, "trim", "trim")?, low: l.num("low", 1.22)?, point: l.num("point", 0.10)?, gap: l.num("gap", 0.0)? }, j.col(l, "brooch", "metal")?, g)
+    } else if p == "headwear" {
+        let kind = l.word("kind", "felt")
+        let c = j.col(l, "color", "hat")?
+        if kind != "hood" && kind != "kerchief" && kind != "wreath" { for i in 0..j.lines.len() { if j.lines[i].part == "hair" { j.sculpt[g].folk_press(b, i.to_u32()) } } }
+        j.sculpt[g].folk_headwear(b, kind, c, if l.word("band", "").is_empty() { c.scale(0.7) } else { j.col(l, "band", "trim")? }, l.num("full", 1.0)?, g)
+    } else if p == "bag" {
+        let kind = l.word("kind", "satchel")
+        let c = j.col(l, "color", "leather")?
+        j.sculpt[g].folk_bag(b, kind, if l.word("side", "r") == "l" { -1.0 } else { 1.0 }, c, j.col(l, "strap", "leather")?, if l.word("fill", "").is_empty() { c } else { j.col(l, "fill", "trim")? }, g)
+    } else if p == "tool" {
+        let c = j.col(l, "color", "wood")?
+        j.sculpt[g].folk_tool(b, if l.word("hand", "r") == "l" { 0 } else { 1 }, l.word("kind", "none"), c, j.col(l, "metal", "metal")?, if l.word("fill", "").is_empty() { c } else { j.col(l, "fill", "trim")? }, g)
+    } else if p == "hold" || p == "stoop" {} else {
+        j.sculpt[g].fine = had
+        return false
+    }
+    j.sculpt[g].fine = had
+    true
+}
+/// What the arms do for a tool or on their own: read once, before anything is built.
+fn Job.plan_folk(mut j: Job, l: Line) fails { Bad } {
+    if l.part == "stoop" { j.stoop = l.num("by", 12.0)? }
+    if l.part != "tool" && l.part != "hold" { return }
+    let i: u64 = if l.word("hand", if l.part == "tool" { "r" } else { "l" }) == "l" { 0 } else { 1 }
+    let way = l.word("way", "hip")
+    if l.part == "tool" { way = tool_way(l.word("kind", "none")) }
+    let (h, _, _) = j.body.way(i, way)
+    h.busy = l.part == "tool"
+    if way == "hang" { h.on = 0.75 }
+    j.rest[i] = h
+    if l.part == "tool" { j.grip[i] = if way == "front" || way == "read" { 0.30 } else { 0.88 } }
+    if way == "front" || way == "read" {
+        let (h, _, _) = j.body.way(1 - i, way)
+        h.busy = true
+        j.rest[1 - i] = h
+        j.grip[1 - i] = 0.30
+    }
+    if way == "hip" { j.grip[i] = 0.35 }
+}
+/// Lays the held arms and the bent back of the old over the pose, before the hands close.
+fn Actor.rest_arms(mut a: Actor) {
+    let (all, any) = (0.0f32, 0.0f32)
+    for p in a.playing {
+        any = std.f32.max(any, p.w)
+        if !p.upper { all = std.f32.max(all, p.w) }
+    }
+    let r = a.cast.rig
+    if a.cast.stoop != 0.0 {
+        let k = a.cast.stoop * (1.0 - 0.6 * all)
+        for q in [(anim.SPINE, -0.55f32), (anim.CHEST, -0.55), (anim.NECK, 0.35), (anim.HEAD, 0.50)] {
+            if r.of(q.0) < 0 { continue }
+            let j = r.of(q.0).to_u64()
+            a.pose[j].q = a.pose[j].q.mul(anim.rx(q.1 * k))
+        }
+    }
+    for s in 0..2u64 {
+        let h = a.cast.rest[s]
+        let w = h.on * (1.0 - (if h.busy { all } else { any }))
+        if w <= 0.0 { continue }
+        let o = s.to_u32() * anim.RIGHT
+        for q in [(anim.ARM, h.arm), (anim.FORE, h.fore), (anim.HAND, math.Quat.IDENTITY)] {
+            let j = r.of(q.0 + o)
+            if j >= 0 { a.pose[j.to_u64()].q = anim.mix_q(a.pose[j.to_u64()].q, r.rest[j.to_u64()].q.mul(q.1), w) }
+        }
+    }
+}

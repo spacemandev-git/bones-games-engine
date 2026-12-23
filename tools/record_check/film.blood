@@ -1,0 +1,165 @@
+/// One episode as a film: the picture first, then its other layers, the picture again at the end. All are of the same moment, frame for frame.
+namespace record_check
+
+/// How the layers come: one after the other over the whole picture, or all at once in slanted bands that drift.
+@derive(Copy, Eq) pub enum Way { Wipes, Bands }
+/// Seconds of a wipe, and how long the bare picture stands before the first and after the last.
+const WIPE: f32 = 0.45
+const BARE: f32 = 1.25
+/// Seconds the bands take to open, how many there are, and seconds until a band stands where its neighbour stood.
+const OPEN: f32 = 2.5
+const BANDS: f32 = 6.0
+const PASS: f32 = 5.0
+
+fn ease(x: f32) -> f32 {
+    let t = x.clamp(0.0, 1.0)
+    t * t * t * (t * (t * 6.0 - 15.0) + 10.0)
+}
+/// How a film is to look. `starts`: the seconds at which the wipes to the second, third… layer begin, and one more for the return to
+/// the picture if it is wanted; empty: spread evenly over the length. `half`: half as wide and high; the picture is averaged, while every other
+/// layer takes one of its own pixels, because the mean of two numbers is a third one.
+pub struct Cut { pub way: Way = Way.Wipes, pub starts: Vec<f32> = [], pub half: bool = false }
+/// When the wipes begin for `n` layers in a film of `length` seconds; the last one brings the picture back.
+pub fn spread(n: u64, length: f32) -> Vec<f32> { [BARE + (i - 1).to_f32() * (length - 2.0 * BARE) / (std.num.max(n, 2) - 1).to_f32() for i in 1..=n] }
+/// Which layer is seen at `u`, 0 on the left to 1.2 on the right, and whether an edge runs there; `line` is half the width of an edge.
+fn wiped(u: f32, t: f32, n: u64, starts: [f32], line: f32) -> (u64, bool) {
+    let (seen, edge): (u64, bool) = (0, false)
+    for i in 1..=starts.len() {
+        // From beyond the right side to beyond the left.
+        let at = 1.3 - 1.4 * ease((t - starts[i - 1]) / WIPE)
+        if u > at + line { seen = i % n }
+        edge = edge && u <= at + line || (u - at).abs() < line
+    }
+    (seen, edge)
+}
+fn banded(u: f32, t: f32, n: u64, length: f32, line: f32) -> (u64, bool) {
+    // They open from the right and close to the left, both edges from outside the picture to outside.
+    let from = 1.3 - 1.4 * ease((t - BARE) / OPEN)
+    let to = 1.3 - 1.4 * ease((t - (length - BARE - OPEN)) / OPEN)
+    if (u - from).abs() < line || (u - to).abs() < line { return (0, true) }
+    if u < from || u > to { return (0, false) }
+    let b = u * BANDS + t / PASS
+    (b.floor().to_u64() % n, std.f32.min(b.fract(), 1.0 - b.fract()) / BANDS < line)
+}
+/// Half as wide and high: the mean of four pixels, or one of them.
+fn halved(a: [[u8; 3]], w: u64, h: u64, mean: bool) -> Vec<[u8; 3]> {
+    let out: Vec<[u8; 3]> = Vec.with_capacity(w * h / 4)
+    for y in 0..h / 2 { for x in 0..w / 2 {
+        let i = (y * w + x) * 2
+        if !mean {
+            out.push(a[i])
+            continue
+        }
+        let c: [u8; 3] = [0; 3]
+        for k in 0..3u64 { c[k] = ((a[i][k].to_u32() + a[i + 1][k].to_u32() + a[i + w][k].to_u32() + a[i + w + 1][k].to_u32() + 2) / 4).to_u8() }
+        out.push(c)
+    } }
+    out
+}
+fn shown(raw: Raw, f: Frame, layer: str, fps: f32, half: bool) -> Vec<[u8; 3]> {
+    let a = paint(raw, f, layer, fps)
+    if half { halved(a, f.w, f.h, layer == "rgb") } else { a }
+}
+/// The frame at `t` seconds of `length`: `[r, g, b]` for every pixel.
+fn compose(raw: Raw, f: Frame, layers: [str], cut: Cut, t: f32, length: f32, fps: f32) -> Vec<u8> {
+    let n = layers.len()
+    let (w, h) = if cut.half { (f.w / 2, f.h / 2) } else { (f.w, f.h) }
+    let wide = w.to_f32()
+    let line = std.f32.max(1.0, h.to_f32() / 540.0) / wide
+    // Edges lean: along the picture, 0 to about 1.2.
+    let steps = w + h * 3 / 10 + 2
+    let look: Vec<(u64, bool)> = [if cut.way == .Wipes { wiped(k.to_f32() / wide, t, n, cut.starts, line) } else { banded(k.to_f32() / wide, t, n, length, line) } for k in 0..steps]
+    let painted: Vec<Vec<[u8; 3]>> = [if look.any({ q => q.0 == k }) { shown(raw, f, layers[k], fps, cut.half) } else { [] } for k in 0..n]
+    let out: Vec<u8> = Vec.filled(w * h * 3, 255u8)
+    for y in 0..h { for x in 0..w {
+        let q = look[x + (h - y) * 3 / 10]
+        if q.1 { continue }
+        let c = painted[q.0][y * w + x]
+        let at = (y * w + x) * 3
+        out[at] = c[0]
+        out[at + 1] = c[1]
+        out[at + 2] = c[2]
+    } }
+    out
+}
+/// Writes the episode to the standard output, frame after frame, 8 bits for red, green and blue: what ffmpeg calls `rgb24`.
+/// Tells on the error output when which layer is seen.
+pub fn film(dir: str, l: Loaded, id: str, wish: Cut) -> bool needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } {
+    let at = l.list.find_index({ e => e.id == id }) ?? { return false }
+    let e = l.list[at]
+    let layers = [n.clone() for n in COLUMNS if n != "marks" && l.set.layer(n).is_some()]
+    let (w, h, fps) = (l.set.w, l.set.h, l.set.fps.to_f32())
+    let length = e.frames.to_f32() / fps
+    let cut = wish.clone()
+    if cut.starts.is_empty() { cut.starts = spread(layers.len(), length) }
+    if cut.half && (w % 2 != 0 || h % 2 != 0) || cut.starts.len() > layers.len() { return false }
+    if cut.way == .Wipes { for i in 0..=cut.starts.len() { std.sys.Stdio.eprintln("${if i == 0 { 0.0f32 } else { cut.starts[i - 1] }} s  ${layers[i % layers.len()]}") } }
+    let path = "$dir/${e.shard}"
+    let len = (std.sys.Fs.stat(path) catch { std.sys.IoError { .. } => return false }).len
+    let fd = std.sys.Fs.open(path, .Read) catch { std.sys.IoError { .. } => return false }
+    let files: Vec<Held> = []
+    for x in tar_list(fd, len).0 {
+        let f = held(x)
+        if f.episode == id && f.frame.is_some() { files.push(move f) }
+    }
+    let fine = true
+    let (k, i): (u64, u64) = (0, 0)
+    while fine && i < files.len() {
+        let some: Vec<(Raw, f32)> = []
+        while some.len() < 8 && i < files.len() {
+            let raw = Raw {}
+            while i < files.len() && files[i].frame == .Some(k) {
+                raw.take(fd, files[i])
+                i += 1
+            }
+            if raw.text.is_empty() {
+                fine = false
+                break
+            }
+            some.push((move raw, k.to_f32() / fps))
+            k += 1
+        }
+        for p in std.tasks.par_map(some, { s => compose(s.0, Frame.read(s.0, [], w, h), layers, cut, s.1, length, fps) }) {
+            std.sys.Stdio.write_out(p) catch { std.sys.IoError { .. } => { fine = false } }
+        }
+    }
+    std.sys.Fs.close_quiet(move fd)
+    fine
+}
+
+test "a sheet shows what was asked for, and a film begins and ends with the bare picture" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        try {
+            let t = std.r#test.TempDir.with_prefix("record_check")?
+            for f in make_set(.Nothing) { std.sys.Fs.write("${t.path()}/${f.0}", f.1)? }
+            let r = Report.new()
+            if load(t.path(), mut r) is .Some(l) {
+                let (p, words) = sheet(t.path(), l, Wish { names: ["E000001-000040", "E000009-000000"] })
+                assert p.w == 7 * 100 + 4 && p.h == 68 + 4 && words.len() == 2 && words[1].contains("no such episode")
+                assert sheet(t.path(), l, Wish { count: 5 }).0.h == 5 * 68 + 4
+                if one_frame(t.path(), l.list[1], 40) is .Some(raw) {
+                    let f = Frame.read(raw, [], 96, 64)
+                    let layers = ["rgb", "depth", "ids"]
+                    let bare = paint(raw, f, "rgb", 20.0)
+                    let wipes = Cut { starts: spread(3, 12.0) }
+                    assert differs(compose(raw, f, layers, wipes, 0.0, 12.0, 20.0), bare) == 0 && differs(compose(raw, f, layers, wipes, 11.9, 12.0, 20.0), bare) == 0
+                    assert differs(compose(raw, f, layers, Cut { way: .Bands }, 0.0, 12.0, 20.0), bare) == 0 && differs(compose(raw, f, layers, Cut { way: .Bands }, 11.9, 12.0, 20.0), bare) == 0
+                    assert differs(compose(raw, f, layers, Cut { way: .Bands }, 6.0, 12.0, 20.0), bare) > 2000
+                    // Between two wipes one layer fills the picture.
+                    for i in 1..3u64 { assert differs(compose(raw, f, layers, wipes, wipes.starts[i - 1] + 1.0, 12.0, 20.0), paint(raw, f, layers[i], 20.0)) == 0 }
+                    // Told when to change, and with no start for a return, the last layer stays.
+                    assert differs(compose(raw, f, layers, Cut { starts: [1.0, 2.0] }, 11.9, 12.0, 20.0), paint(raw, f, "ids", 20.0)) == 0
+                    let small = compose(raw, f, layers, Cut { starts: [1.0, 2.0], half: true }, 11.9, 12.0, 20.0)
+                    assert small.len() == 48 * 32 * 3 && small[3] == paint(raw, f, "ids", 20.0)[2][0]
+                    assert halved([[1u8, 10, 0], [2u8, 20, 0], [3u8, 30, 0], [4u8, 40, 1]], 2, 2, true) == [[3u8, 25, 0]] && halved([[1u8, 10, 0], [2u8, 20, 0], [3u8, 30, 0], [4u8, 40, 1]], 2, 2, false) == [[1u8, 10, 0]]
+                } else { assert false }
+            } else { assert false }
+            t.close_quiet()
+        } catch { std.sys.IoError { .. } => assert false }
+    }
+}
+fn differs(a: [u8], b: [[u8; 3]]) -> u64 {
+    let n: u64 = 0
+    for i in 0..b.len() { if a[i * 3] != b[i][0] || a[i * 3 + 1] != b[i][1] || a[i * 3 + 2] != b[i][2] { n += 1 } }
+    n
+}
