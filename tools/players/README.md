@@ -40,18 +40,19 @@ Players are not told of values, notes, goals not yet met, places not seen, or th
 on the screen, as a sound, or as a marker.
 
 ## Numbers
-Linux, 24 cores shared with other builds (load 60 to 80), release builds, level `near`, the four roles, nothing drawn.
+Linux, 2 cores of a shared PC, four rounds at a time, release builds, level `near`, the four roles, nothing drawn. Seeds 1 to 5 where five runs are given, else 1 to 3. The place told for a fall was repaired after these runs, not when
+one counts; the wall was then found again with seeds 1 to 3.
 
 **Bugs planted in `games/planted`**, runs in which each was found and replayed:
 | Variant | 2 min per player | 5 min per player |
 | --- | --- | --- |
-| 1 a wall one falls through | 3 of 3 | 6 of 6 |
-| 2 the last coin stops the game | 3 of 3 | 5 of 5 |
-| 3 a number that is none | 3 of 3 | 5 of 5 |
-| 4 a patch that never lets go | 2 of 3 | 5 of 5 |
-| 6 a broken promise | 3 of 3 | 5 of 5 |
-| 5 a gate that stays shut: a suspicion, not counted | 2 of 3 | 5 of 5 |
-| 0 sound: anything reported | 0 of 3 | 0 of 5 |
+| 1 a wall one falls through | 4 of 5 | 5 of 5 |
+| 2 the last coin stops the game | 5 of 5 | 5 of 5 |
+| 3 a number that is none | 5 of 5 | 5 of 5 |
+| 4 a patch that never lets go | 3 of 5 | 5 of 5 |
+| 6 a broken promise | 4 of 5 | 5 of 5 |
+| 5 a gate that stays shut: a suspicion, not counted | 4 of 5 | 5 of 5 |
+| 0 sound: anything reported | 0 of 5 | 0 of 5 |
 
 **Bugs planted by somebody else** in copies of two starters (not kept here), 1 minute for each player. The rules for falls, stuck figures and hangs were changed after a first look at these very games, so this shows that the repairs
 hold, not how often a new bug is met:
@@ -63,20 +64,23 @@ hold, not how often a new bug is met:
 | a dash into walls; a trap; a lost round that never ends; a broken number | 2 | 1 of 1 each |
 | sound: a parachute from 100 m, 20 s long; a scene that holds the figure for 30 s; no bug (one of the two games: seed 1 only) | 1 and 2 | nothing, as it should be |
 
-**Not measured:** how the times for a hang (60 s, or 15 s of work) hold on a machine that is starved on purpose. The runs above were made at loads between 30 and 80 on 24 cores, without a false hang.
+**Not measured:** how the times for a hang (60 s, or 15 s of work) hold on a machine that is starved on purpose. The runs with bugs of somebody else were made on 24 cores at loads between 30 and 80, the others on 2 cores at 6 to 20: no false hang.
 
 **Goals reached**, beside `tools/bones playtest --draw=false`, which knows every place from the start:
 | Game | players | `playtest` |
 | --- | --- | --- |
-| `start_tiles` | 8, 9, 9, 9, 9 of 9 in 5 min (seeds 1 to 5), the beacon each time; 7 to 8 in 2 min | 8, never the beacon |
-| `start_click` | 4 of 4 in 2 min, with the hearth | 3, never the hearth |
-| `start_side` | 6 and 9 of 10 in 5 min | 8 |
-| `start_third`, `start_first` | all 6, all 4 in 2 min | all |
-| `start_top` | 2 of 3 | 2 |
-| `start_coop` | 2, 1, 1 of 2 in 3 min | 2 |
-| `start_boat`, `start_race`, `start_flight` | 2 of 7, 1 of 4, 1 of 10 in 3 min | 0, 0, 1 |
+| `start_tiles` | 9 of 9 in 5 min, five times; 9, 7, 8, 7, 9 in 2 min | 8, never the beacon |
+| `start_click` | 4 of 4 in 2 min, three times, with the hearth | 3, never the hearth |
+| `start_side` | 10 of 10 in 5 min, five times | 8 |
+| `start_third` | 6 of 6 in 2 min, three times | all |
+| `start_first` | 4, 2, 3 of 4 in 2 min | all |
+| `start_top` | 2, 2, 1 of 3 in 2 min | 2 |
+| `start_coop` | 1, 2, 1 of 2 in 3 min | 2 |
+| `start_boat`, `start_race`, `start_flight` | 6, 4, 3 of 7; 2, 2, 2 of 4; 1, 1, 1 of 10 in 3 min | 0, 0, 1 |
 
-**Speed:** 20 minutes of play take 5 s (`start_tiles`) to 52 s (`planted`).
+In these 39 runs of starters nothing was reported as FOUND.
+
+**Speed:** 20 minutes of play (four players, 5 min each) took 14 to 18 s in `start_tiles`, 16 to 35 s in `planted`, 56 to 81 s in `start_side`.
 
 **What it costs a game that uses none of it:** no allocation (a test holds that); 20 000 ticks of `start_tiles` took 1.92 s of processor time before and 1.95 s after, 4 000 of `start_third` 1.75 s and 1.76 s (medians of 7 and 6 runs in
 turn), which is less than the runs differ among themselves. In browsers the senses, the
@@ -87,7 +91,7 @@ more; 0.1 kB less with `gzip -9`, 0.7 kB more with brotli), `start_third` 7 908 
 - **One fault in several places** counts once for each place: a rule that holds the figure anywhere gives a finding every 3 m. All hangs of a game count as one.
 - **It finds what its players meet.** The rates above are for bugs planted by the same hand that made the players; yours may hide better. Silence is no proof.
 - On foot, by pointing and seen from the side the roles play whole starters. **Boats, cars and planes** they only steer by verbs: `go ring 1` flies there, but they crash, get lost, and do not finish a race. `playtest` does no better there.
-- **From the side** the way is found by falling: 160 to 310 falls in five minutes. Lifts beside a ledge are left out.
+- **From the side** the way is found by falling: 73 to 93 falls for each player in five minutes. Lifts beside a ledge are left out.
 - **Fights** are walked into and struck through. `start_top` ends in the third wave.
 - **Ways across water** that only the game knows are taken when the game answers `Agent.wants_way`; else a shore is a wall.
 - The senses know markers, entities, people and what `kit` shows. What a game draws but never names is unseen. A wall hides a thing when it hides two points close above the ground.
