@@ -94,8 +94,21 @@ fn radii(lat: f64) -> (f64, f64) {
 }
 const RADIAN: f64 = 0.017453292519943295
 
+/// Whether a place drives on the left, for extracts that do not show it: boxes around the larger left-hand countries,
+/// drawn so that they hold no road of a right-hand neighbour.
+fn left_there(lat: f64, lon: f64) -> bool {
+    for b in [
+        (50.0f64, 61.0f64, -11.0f64, 1.4f64), (51.6f64, 53.5f64, 1.0f64, 1.8f64), (24.0f64, 30.0f64, 122.9f64, 131.5f64), (30.0f64, 34.8f64, 129.3f64, 141.0f64),
+        (34.8f64, 41.0f64, 130.9f64, 142.5f64), (41.0f64, 45.6f64, 139.3f64, 145.7f64), (-44.0f64, -10.5f64, 112.0f64, 154.0f64), (-48.0f64, -34.0f64, 166.0f64, 179.0f64),
+        (-35.0f64, -18.0f64, 11.7f64, 37.0f64), (-11.0f64, 3.4f64, 31.5f64, 41.0f64), (5.8f64, 27.5f64, 68.0f64, 88.0f64), (20.7f64, 26.6f64, 88.0f64, 92.1f64),
+        (-11.0f64, 6.5f64, 95.0f64, 119.0f64), (6.5f64, 17.5f64, 99.0f64, 102.0f64),
+    ] { if lat >= b.0 && lat <= b.1 && lon >= b.2 && lon <= b.3 { return true } }
+    false
+}
+
 /// Reads an OpenStreetMap XML extract: `highway`, `building`, `building:part`, land use, water, squares, parking, trees and
-/// signals, from ways and multipolygon relations. +x is east and -z north, in metres from the middle of the extract.
+/// signals, from ways and multipolygon relations with their courtyards and islands, and turn restrictions. The driving side
+/// comes from `driving_side` tags, else from the way roundabouts turn, else from the country. +x is east and -z north, in metres from the middle of the extract.
 /// Things cut off at the edge of the extract are kept as far as they go.
 pub fn parse_osm(text: str) -> Plan fails { Bad } {
     let p = Plan { name: "map" }
@@ -106,13 +119,13 @@ pub fn parse_osm(text: str) -> Plan fails { Bad } {
     let ways: Map<u64, u32> = Map.new()
     let refs: Vec<Vec<u32>> = []
     let tags: Vec<Tags> = []
-    // Relations: tags and outer ways.
+    // Relations: tags and members.
     let groups: Vec<Tags> = []
-    let outers: Vec<Vec<u64>> = []
+    let parts: Vec<Vec<Member>> = []
     let inside = ""
     let sort = Tags {}
     let list: Vec<u32> = []
-    let outer: Vec<u64> = []
+    let members: Vec<Member> = []
     let id: u64 = 0
     while true {
         let .Some(m) = s.next()? else { break }
@@ -120,7 +133,7 @@ pub fn parse_osm(text: str) -> Plan fails { Bad } {
             inside = m.name.clone()
             sort = Tags {}
             list = []
-            outer = []
+            members = []
             id = std.num.parse_u64(m.get("id")) ?? 0
             if m.name == "node" {
                 let (a, b) = (std.num.parse_f64(m.get("lat")) ?? 1000.0, std.num.parse_f64(m.get("lon")) ?? 1000.0)
@@ -134,8 +147,8 @@ pub fn parse_osm(text: str) -> Plan fails { Bad } {
             sort.values.push(m.get("v"))
         } else if m.opens && m.name == "nd" {
             if ids.lookup(std.num.parse_u64(m.get("ref")) ?? 0) is .Some(k) { list.push(k) }
-        } else if m.opens && m.name == "member" && m.get("type") == "way" && m.get("role") != "inner" {
-            outer.push(std.num.parse_u64(m.get("ref")) ?? 0)
+        } else if m.opens && m.name == "member" {
+            members.push(Member { id: std.num.parse_u64(m.get("ref")) ?? 0, way: m.get("type") == "way", role: m.get("role") })
         }
         if m.closes && m.name == inside {
             if inside == "node" {
@@ -146,9 +159,9 @@ pub fn parse_osm(text: str) -> Plan fails { Bad } {
                 ways.insert(id, refs.len().to_u32())
                 refs.push(list.clone())
                 tags.push(Tags { keys: sort.keys.clone(), values: sort.values.clone() })
-            } else if sort.get("type") == "multipolygon" {
+            } else {
                 groups.push(Tags { keys: sort.keys.clone(), values: sort.values.clone() })
-                outers.push(outer.clone())
+                parts.push(members.clone())
             }
             inside = ""
         }
@@ -170,32 +183,75 @@ pub fn parse_osm(text: str) -> Plan fails { Bad } {
         let line: Vec<math.Vec2> = [at[k.to_u64()] for k in refs[i]]
         p.take_way(tags[i], line, (i + 1).to_u32())
     }
+    // Traffic goes round a roundabout anticlockwise where it keeps right.
+    let left: f32 = 0.0
+    for i in 0..refs.len() {
+        let side = tags[i].get("driving_side")
+        if side == "left" { left += 1000000.0 } else if side == "right" { left -= 1000000.0 }
+        if tags[i].get("junction") == "roundabout" && refs[i].len() > 2 {
+            let round: Vec<math.Vec2> = [at[k.to_u64()] for k in refs[i]]
+            left += ring_area2(round).signum()
+        }
+    }
+    p.left_hand = if left == 0.0 { left_there(p.lat, p.lon) } else { left > 0.0 }
     for g in 0..groups.len() {
-        // Outer ways follow one another end to end until the ring closes.
-        let parts: Vec<Vec<u32>> = [refs[(ways.lookup(w) ?? 0).to_u64()].clone() for w in outers[g] if ways.contains(w)]
-        let ring: Vec<u32> = []
-        let used: Vec<bool> = Vec.filled(parts.len(), false)
-        for _round in 0..parts.len() {
-            for k in 0..parts.len() {
-                if used[k] || parts[k].len() < 2 { continue }
-                let (head, tail) = (parts[k][0], parts[k][parts[k].len() - 1])
-                if ring.len() == 0 || ring[ring.len() - 1] == head {
-                    for q in parts[k] { ring.push(q) }
-                } else if ring[ring.len() - 1] == tail {
-                    for j in 0..parts[k].len() { ring.push(parts[k][parts[k].len() - 1 - j]) }
-                } else {
-                    continue
-                }
-                used[k] = true
-                if ring[0] == ring[ring.len() - 1] {
-                    let line: Vec<math.Vec2> = [at[q.to_u64()] for q in ring]
-                    p.take_ring(groups[g], line, (refs.len() + g + 1).to_u32())
-                    ring = []
-                }
+        if groups[g].get("type") == "restriction" {
+            let lines: Vec<Vec<math.Vec2>> = []
+            for role in ["from", "to"] { for m in parts[g] { if m.way && m.role == role { if ways.lookup(m.id) is .Some(w) { lines.push([at[k.to_u64()] for k in refs[w.to_u64()]]) } } } }
+            for m in parts[g] { if !m.way && m.role == "via" { if ids.lookup(m.id) is .Some(k) { p.take_turn(groups[g], at[k.to_u64()], lines) } } }
+        }
+        if groups[g].get("type") != "multipolygon" { continue }
+        let (inner, outer): (Vec<Vec<u32>>, Vec<Vec<u32>>) = ([], [])
+        for m in parts[g] { if m.way { if ways.lookup(m.id) is .Some(w) { if m.role == "inner" { inner.push(refs[w.to_u64()].clone()) } else { outer.push(refs[w.to_u64()].clone()) } } } }
+        let holes = join_ways(inner)
+        for ring in join_ways(outer) {
+            let line: Vec<math.Vec2> = [at[q.to_u64()] for q in ring]
+            let inside: Vec<Vec<math.Vec2>> = []
+            for h in holes { if in_ring(line, at[h[0].to_u64()]) { inside.push([at[h[i].to_u64()] for i in 0..h.len() - 1]) } }
+            if inside.len() > 0 {
+                line = with_holes(line, inside)
+                line.push(line[0])
             }
+            p.take_ring(groups[g], line, (refs.len() + g + 1).to_u32())
         }
     }
     p
+}
+priv struct Member { id: u64, way: bool, role: str }
+/// Closed rings from ways that follow one another end to end.
+fn join_ways(parts: [Vec<u32>]) -> Vec<Vec<u32>> {
+    let out: Vec<Vec<u32>> = []
+    let ring: Vec<u32> = []
+    let used: Vec<bool> = Vec.filled(parts.len(), false)
+    for _round in 0..parts.len() { for k in 0..parts.len() {
+        if used[k] || parts[k].len() < 2 { continue }
+        let (head, tail) = (parts[k][0], parts[k][parts[k].len() - 1])
+        if ring.len() == 0 || ring[ring.len() - 1] == head {
+            for q in parts[k] { ring.push(q) }
+        } else if ring[ring.len() - 1] == tail {
+            for j in 0..parts[k].len() { ring.push(parts[k][parts[k].len() - 1 - j]) }
+        } else {
+            continue
+        }
+        used[k] = true
+        if ring[0] == ring[ring.len() - 1] {
+            if ring.len() > 3 { out.push(ring.clone()) }
+            ring = []
+        }
+    } }
+    out
+}
+/// A restriction for cars at a node, from the first line into the second.
+fn Plan.take_turn(mut p: Plan, t: Tags, at: math.Vec2, lines: [Vec<math.Vec2>]) {
+    let what = if t.has("restriction:motorcar") { t.get("restriction:motorcar") } else { t.get("restriction") }
+    let only = what.starts_with("only_")
+    if lines.len() != 2 || !(only || what.starts_with("no_")) || t.get("except").contains("motorcar") { return }
+    let next: Vec<math.Vec2> = []
+    for l in lines { for i in 0..l.len() { if l[i] == at && l.len() > 1 {
+        next.push(l[if i > 0 { i - 1 } else { 1 }])
+        break
+    } } }
+    if next.len() == 2 { p.turns.push(Turn { at, from: next[0], to: next[1], only }) }
 }
 /// Plan position of a latitude and longitude in degrees, for a plan that came from a map.
 pub fn Plan.project(p: Plan, lat: f64, lon: f64) -> math.Vec2 {
@@ -328,6 +384,37 @@ test "a map extract becomes a plan in metres" {
     let g = geo.Heights.from_fn(257, 4.0) { x, z => x * 0.005 + z * 0.002 }
     let c = City.build(p, g)
     assert c.roads.len() > 20 && c.sites.len() == p.buildings.len() && c.lamps.len() > 40
+}
+test "a courtyard, a banned turn and the driving side come out of an extract" {
+    let head = "<osm><node id='1' lat='48.0' lon='11.0'/><node id='2' lat='48.001' lon='11.0'/><node id='3' lat='48.001' lon='11.0015'/><node id='4' lat='48.0' lon='11.0015'/><node id='5' lat='48.0003' lon='11.0004'/><node id='6' lat='48.0007' lon='11.0004'/><node id='7' lat='48.0007' lon='11.001'/><node id='8' lat='48.0003' lon='11.001'/><node id='11' lat='48.002' lon='11.0'/><node id='12' lat='48.002' lon='11.002'/><node id='13' lat='48.003' lon='11.0'/><node id='14' lat='48.002' lon='10.998'/>"
+    let ring = "<way id='20'><nd ref='1'/><nd ref='2'/><nd ref='3'/><nd ref='4'/><nd ref='1'/></way><way id='21'><nd ref='5'/><nd ref='6'/><nd ref='7'/><nd ref='8'/><nd ref='5'/></way>"
+    let house = "<relation id='30'><member type='way' ref='20' role='outer'/><member type='way' ref='21' role='inner'/><tag k='type' v='multipolygon'/><tag k='building' v='office'/><tag k='height' v='20'/></relation>"
+    let roads = "<way id='22'><nd ref='14'/><nd ref='11'/><tag k='highway' v='residential'/></way><way id='23'><nd ref='11'/><nd ref='12'/><tag k='highway' v='residential'/></way><way id='24'><nd ref='11'/><nd ref='13'/><tag k='highway' v='residential'/></way>"
+    let sign = "<relation id='31'><member type='way' ref='22' role='from'/><member type='node' ref='11' role='via'/><member type='way' ref='24' role='to'/><tag k='type' v='restriction'/><tag k='restriction' v='no_left_turn'/></relation>"
+    let round = "<way id='25'><nd ref='5'/><nd ref='6'/><nd ref='7'/><tag k='highway' v='residential'/><tag k='junction' v='roundabout'/></way>"
+    let p = parse_osm("${head}${ring}${house}${roads}${sign}${round}</osm>")?
+    assert p.left_hand && !left_there(48.0, 11.0) && left_there(51.5, -0.1) && left_there(35.7, 139.7) && !left_there(50.7, 1.6)
+    // Five corners on each side of the slit: 111 by 112 m less 44 by 45.
+    let b = p.buildings[0]
+    assert b.ring.len() == 10 && in_ring(b.ring, b.ring[0].lerp(b.ring[1], 0.5).add(v2(2.0, 0.0)))
+    let c = City.build(p, geo.Heights.flat(129, 8.0))
+    let yard = p.project(48.0005, 11.0007)
+    assert c.sites.len() == 1 && c.site_at(yard.x, yard.y) == NONE && c.site_at(yard.x - 40.0, yard.y) == 0
+    let s = Sheet {}
+    c.mesh_site(mut s, 0, 0)
+    let roof: f32 = 0.0
+    for t in 0..s.i.len() / 3 {
+        let q: Vec<math.Vec3> = [v3(std.f32.from_bits(s.v[s.i[t * 3 + k].to_u64() * 8]), std.f32.from_bits(s.v[s.i[t * 3 + k].to_u64() * 8 + 1]), std.f32.from_bits(s.v[s.i[t * 3 + k].to_u64() * 8 + 2])) for k in 0..3u64]
+        let n = q[1].sub(q[0]).cross(q[2].sub(q[0]))
+        if n.y > n.length() * 0.9 && s.v[s.i[t * 3].to_u64() * 8 + 7] >> 24 == F_FLAT { roof += n.y * 0.5 }
+    }
+    let size = ring_area(b.ring)
+    assert size > 10000.0 && size < 10700.0 && (roof - ring_area(inset(tidy_ring(b.ring), 0.3))).abs() < 1.0 && roof > size - 300.0
+    // From the west no car may turn north.
+    let n = c.nearest_node(p.turns[0].at.x, p.turns[0].at.y)
+    let (west, east, north) = (NONE, NONE, NONE)
+    for a in c.nodes[n.to_u64()].arms { if a.dir.x < -0.9 { west = a.road } else if a.dir.x > 0.9 { east = a.road } else { north = a.road } }
+    assert !c.may_turn(n, west, north) && c.may_turn(n, west, east) && c.may_turn(n, east, north)
 }
 test "a broken extract names its line" {
     let line: u64 = 0

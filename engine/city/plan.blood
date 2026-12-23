@@ -36,7 +36,7 @@ pub struct Way {
 }
 /// A building volume from a footprint. Several volumes may share a site: a podium and a tower with `base` above it.
 pub struct Building {
-    /// Corners in order, no repeated last point.
+    /// Corners in order, no repeated last point. `with_holes` cuts courtyards into it.
     pub ring: Vec<math.Vec2>
     /// Metres from the ground to the eaves.
     pub height: f32 = 12.0
@@ -50,6 +50,9 @@ pub struct Building {
 }
 /// `level` is the height of a water surface; `City.add_area` works it out.
 pub struct Area { pub kind: AreaKind, pub ring: Vec<math.Vec2>, pub level: f32 = 0.0 }
+/// A turn that signs forbid, or with `only` the one turn they allow: at the junction `at`, coming from the road that runs
+/// through `from`, into the road that runs through `to`. Points a few metres down each road will do.
+@derive(Copy) pub struct Turn { pub at: math.Vec2, pub from: math.Vec2, pub to: math.Vec2, pub only: bool = false }
 /// A tree for a foliage system. `size` is its height in metres.
 @derive(Copy) pub struct Tree { pub pos: math.Vec3, pub size: f32, pub seed: u32 }
 
@@ -68,6 +71,7 @@ pub struct Plan {
     /// Junctions with traffic signals. Large junctions get them anyway.
     pub signals: Vec<math.Vec2> = []
     pub trees: Vec<math.Vec2> = []
+    pub turns: Vec<Turn> = []
 }
 
 /// A way with the usual lanes, widths and speed of its kind.
@@ -119,6 +123,7 @@ fn points(s: str) -> Option<Vec<math.Vec2>> {
 ///     building use=office height=40 levels=11 : 10 20 30 20 30 45 10 45
 ///     area park : 40 40 90 40 90 80 40 80
 ///     signal : 260 0
+///     turn no : 200 0 260 0 300 60          (from, junction, to; or `turn only`)
 ///     tree : 12 14 20 14
 ///
 /// Roads meet where they share a point; roads that only cross pass over each other.
@@ -132,7 +137,7 @@ pub fn parse_plan(text: str) -> Plan fails { Bad } {
         let cut = line.find(":") ?? line.len()
         let head = line[0..cut].clone()
         let words = [w.clone() for w in head.split(" ") if !w.is_empty()]
-        if words.len() == 0 { fail Bad { line: n, why: "start the line with road, building, area, signal, tree, region, name or drive" } }
+        if words.len() == 0 { fail Bad { line: n, why: "start the line with road, building, area, signal, tree, turn, region, name or drive" } }
         let kind = if words.len() > 1 { words[1].clone() } else { "" }
         if words[0] == "region" {
             p.style = region_named(kind)
@@ -150,6 +155,9 @@ pub fn parse_plan(text: str) -> Plan fails { Bad } {
         let .Some(pts) = points(line[cut + 1..line.len()]) else { fail Bad { line: n, why: "coordinates must be pairs of numbers: x z x z" } }
         if words[0] == "signal" || words[0] == "tree" {
             for q in pts { if words[0] == "tree" { p.trees.push(q) } else { p.signals.push(q) } }
+        } else if words[0] == "turn" {
+            if (kind != "no" && kind != "only") || pts.len() != 3 { fail Bad { line: n, why: "write `turn no` or `turn only`, then three points: from, junction, to" } }
+            p.turns.push(Turn { from: pts[0], at: pts[1], to: pts[2], only: kind == "only" })
         } else if words[0] == "road" {
             let .Some(k) = road_kind(kind) else { fail Bad { line: n, why: "unknown road kind `${kind}`: use highway, avenue, street, alley or track" } }
             if pts.len() < 2 { fail Bad { line: n, why: "a road needs at least two points" } }
@@ -167,7 +175,7 @@ pub fn parse_plan(text: str) -> Plan fails { Bad } {
             if pts.len() < 3 { fail Bad { line: n, why: "an area needs at least three corners" } }
             p.areas.push(Area { kind: k, ring: pts })
         } else {
-            fail Bad { line: n, why: "unknown word `${words[0]}`: use road, building, area, signal, tree, region, name or drive" }
+            fail Bad { line: n, why: "unknown word `${words[0]}`: use road, building, area, signal, tree, turn, region, name or drive" }
         }
     }
     p
@@ -245,6 +253,10 @@ pub fn Plan.write(p: Plan) -> str {
         s.push("signal")
         put_points(mut s, p.signals)
     }
+    for t in p.turns {
+        s.push(if t.only { "turn only" } else { "turn no" })
+        put_points(mut s, [t.from, t.at, t.to])
+    }
     if p.trees.len() > 0 {
         s.push("tree")
         put_points(mut s, p.trees)
@@ -253,11 +265,11 @@ pub fn Plan.write(p: Plan) -> str {
 }
 
 test "a plan survives writing and reading" {
-    let p = parse_plan("region asian\ndrive left\nroad avenue lanes=2+1 name=High_Street : 0 0 120 4.5\nbuilding use=tower height=90 : 0 9 9 9 9 20\narea park : 1 1 2 1 2 2\nsignal : 0 0\n")?
+    let p = parse_plan("region asian\ndrive left\nroad avenue lanes=2+1 name=High_Street : 0 0 120 4.5\nbuilding use=tower height=90 : 0 9 9 9 9 20\narea park : 1 1 2 1 2 2\nsignal : 0 0\nturn only : 9 0 0 0 0 9\n")?
     let q = parse_plan(p.write())?
     assert q.write() == p.write()
     assert q.style is .Asian && q.left_hand && q.ways[0].back == 1 && q.ways[0].name == "High Street"
-    assert q.buildings[0].role is .Tower && q.areas.len() == 1 && q.signals.len() == 1
+    assert q.buildings[0].role is .Tower && q.areas.len() == 1 && q.signals.len() == 1 && q.turns[0].only && q.turns[0].to.y == 9.0
 }
 test "a bad plan says what to change" {
     let why = try {
