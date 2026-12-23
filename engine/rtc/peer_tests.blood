@@ -24,6 +24,10 @@ struct World {
     moved: u32 = 0
     dead: Vec<u64> = []
     sent: u64 = 0
+    /// Bytes between each machine and somebody who is none: what came from there, and what went there.
+    fake: Address = Address { ip: 0x07070707, port: 7 }
+    paid: u64 = 0
+    got: u64 = 0
 }
 fn World.new(a: Router, b: Router, seed: u64) -> World {
     let (x, y) = (Identity.new([1u8; 32]), Identity.new([2u8; 32]))
@@ -34,10 +38,11 @@ fn World.outer(w: World, m: u64) -> u32 { if m == 0 { 0x01010101 + (w.moved & 1)
 /// Sends a packet of machine `m` through its router and over the road.
 fn World.post(mut w: World, m: u64, ip: u32, port: u32, data: [u8]) {
     w.sent += 1
+    if ip == w.fake.ip { w.got += data.len() }
     let from = Address { ip: 0x0a000001 + m.to_u32(), port: 5000 }
     if w.routers[m] != .Bare {
         // Nobody answers to an address of somebody else's home.
-        if ip >> 24 == 10 { return }
+        if ip >> 24 == 10 && w.routers[1 - m] != .Bare { return }
         let k = NONE
         let seat: u32 = 0
         for i in 0..w.doors.len() {
@@ -175,5 +180,109 @@ test "loose messages arrive whole or not at all, reliable ones all and in order,
         firm[m] += 1
     } } }
     assert bad == 0 && firm == [100u64, 100] && loose[0] > 200 && loose[1] > 200 && loose[0] < 400
-    assert w.all[0].sctp[0].air.is_empty() && w.all[0].sctp[0].held == 0 && w.all[0].pending() == 0 && w.all[0].sctp[0].flying == 0
+    for m in 0..2u64 { assert w.all[m].sctp[0].air.is_empty() && w.all[m].sctp[0].held == 0 && w.all[m].sctp[0].flying == 0 && w.all[m].pending() == 0 }
+}
+
+/// Lets time pass; what comes is given back.
+fn World.run(mut w: World, ms: u64) -> [Vec<Mail>; 2] {
+    let (a, b): (Vec<Mail>, Vec<Mail>) = ([], [])
+    for _ in 0..ms / 10 {
+        w.step(10)
+        std.mem.take(mut w.all[0].mail).drain_with { move x => a.push(x) }
+        std.mem.take(mut w.all[1].mail).drain_with { move x => b.push(x) }
+    }
+    [a, b]
+}
+test "a browser that hides where it is only has to call first" {
+    // All that the offering end learns is a name and a password.
+    let v = World.new(.Bare, .Bare, 9)
+    v.all[1].place(.Own, 0x0a000002, 5000)
+    let (a, b) = (v.all[0].card(), v.all[1].card())
+    // Its first question comes before its card.
+    assert v.all[0].places.is_empty() && v.all[0].meet(v.now, b)
+    let _ = v.run(60)
+    assert v.all[1].meet(v.now, a)
+    let _ = v.run(300)
+    assert v.open(0) && v.open(1) && v.now < 400
+}
+test "when the way dies another one is taken, and the messages go on" {
+    // The router of A gives it a new address, and forgets who was let in.
+    let w = World.new(.Kind, .Bare, 11)
+    let _ = w.join()
+    assert w.open(0) && w.open(1)
+    let _ = w.run(3000)
+    let before = w.all[1].route()
+    w.moved = 1
+    w.doors.retain { d => d.machine != 0 }
+    let count = [0u64, 0]
+    let (gap, last) = (0u64, w.now)
+    for k in 0..1000u64 {
+        assert w.all[0].tell(letters(20, k)) && w.all[1].tell(letters(20, k))
+        let m = w.run(10)
+        if !m[1].is_empty() {
+            gap = std.num.max(gap, w.now - last)
+            last = w.now
+        }
+        for i in 0..2u64 { for x in m[i] {
+            assert x.data == letters(20, count[i])
+            count[i] += 1
+        } }
+    }
+    let m = w.run(3000)
+    for i in 0..2u64 { count[i] += m[i].len() }
+    let after = w.all[1].route()
+    assert w.open(0) && w.open(1) && after != before && w.all[1].mirror() is .Some(_)
+    assert count == [1000u64, 1000] && gap < 800
+}
+test "an end that dies is noticed, and closing is heard at once" {
+    let w = World.new(.Kind, .Mean, 12)
+    let _ = w.join()
+    let from = w.now
+    w.dead.push(0)
+    while w.open(1) && w.now < from + 30000 { w.step(10) }
+    assert w.why(1) == "The other end does not answer any more." && w.now - from >= 12000 && w.now - from <= 15500
+    let v = World.new(.Kind, .Mean, 13)
+    let _ = v.join()
+    // What was told before still arrives.
+    let big = letters(100000, 1)
+    assert v.all[0].tell(big) && v.all[0].tell(b"the end")
+    v.all[0].close("I go.")
+    assert !v.all[0].send(b"no") && v.why(0) == "I go."
+    let m = v.run(1500)
+    assert m[1].len() == 2 && m[1][0].data == big && m[1][1].data.view_of().eq(b"the end")
+    assert v.why(1) == "The other end left." && v.all[0].gone() && v.all[1].gone()
+    let quiet = v.sent
+    let _ = v.run(1000)
+    assert v.sent == quiet
+}
+test "two that both offer, or that wait for each other in vain, hear why" {
+    let (x, y) = (Identity.new([1u8; 32]), Identity.new([2u8; 32]))
+    for offers in [true, false] {
+        let w = World.new(.Bare, .Bare, 14)
+        w.all = [Peer.new(x, offers, [1u8; 32]), Peer.new(y, offers, [2u8; 32])]
+        let _ = w.join()
+        assert w.why(0).ends_with(if offers { "one of them has to answer." } else { "made an offer." }) && w.why(1) == w.why(0) && w.now < 1000
+    }
+}
+test "an address that somebody made up never gets more than was sent in its name" (seed: u64) {
+    let w = World.new(.Bare, .Bare, seed)
+    let _ = w.join()
+    // A question that B asked A, caught on its way and sent on as if it came from elsewhere, again and again.
+    let n = w.all[1].ice.ways.len() - 1
+    w.all[1].ice.ask(w.all[1].pace.ms, n)
+    let q = std.mem.take(mut w.all[1].ice.out)[0].data.clone()
+    for k in 0..200u64 {
+        if w.dice.below(3) > 0 {
+            w.paid += q.len()
+            assert w.all[0].receive(w.now, w.fake.ip, w.fake.port, q)
+        }
+        w.step(10 + w.dice.below(300))
+        assert w.got <= w.paid
+    }
+    assert w.got > 0 && w.open(0)
+    // A question without the password gets nothing at all.
+    let r = q.clone()
+    r[30] = r[30] ^ 1
+    assert !w.all[0].receive(w.now, w.fake.ip, w.fake.port, r)
+    assert callee(q) == .Some(w.all[0].name()) && callee(b"hello, who are you?") is .None
 }

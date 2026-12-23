@@ -39,8 +39,8 @@ const PORT: u16 = 5000
 /// How far the numbers of chunks may run ahead of the last one in order, and how many gaps are kept apart.
 const FAR: u64 = 32768
 const GAPS: u64 = 250
-/// What keeping a message costs besides its bytes.
-const COST: u64 = 64
+/// What keeping a message, or a part of one, counts for besides its bytes: nobody shall fill the memory with crumbs, nor have us sort them.
+const COST: u64 = 256
 
 const FIRST_WINDOW: u64 = 4 * PAGE
 const FIRST_RTO: u64 = 500
@@ -352,7 +352,7 @@ fn Sctp.data(mut s: Sctp, t: u64, flags: u8, b: [u8], l: Limits, mut mail: Vec<M
     }
     // What fills a hole is taken even when the room is used up, or the line would stand still for ever.
     let new = s.ahead.all.is_empty() || n >= s.ahead.all[s.ahead.all.len() - 1].1
-    let most = if new && n != s.had + 1 { l.memory } else { l.memory + l.message + COST * 1024 }
+    let most = if new && n != s.had + 1 { l.memory } else { l.memory + l.message * 2 }
     if s.held + s.unread + d.len() + COST > most || s.ahead.all.len() >= GAPS && n != s.had + 1 { return }
     if n == s.had + 1 {
         s.had = n
@@ -374,7 +374,8 @@ fn Sctp.data(mut s: Sctp, t: u64, flags: u8, b: [u8], l: Limits, mut mail: Vec<M
     while i > 0 && s.pieces[i - 1].n > n { i -= 1 }
     s.held += q.data.len() + COST
     s.pieces.insert(i, q) catch { std.NotFound { .. } => {} }
-    if flags & 4 != 0 { let _ = s.build(i, l, mut mail) } else { s.in_turn(channel, l, mut mail) }
+    let order = std.bytes.load_u16_be(b, 6)
+    if flags & 4 != 0 { let _ = s.build(i, l, mut mail) } else if order == s.turn[channel] { s.in_turn(channel, l, mut mail) }
 }
 /// What came beyond a hole that is filled now belongs to the rest.
 fn Sctp.join(mut s: Sctp) {
@@ -575,8 +576,12 @@ fn Sctp.miss(mut s: Sctp, k: u64) {
         if s.air[i].flags & 1 != 0 { return }
         i += 1
     }
-    // The rest of it did not even leave.
-    if s.loose.begun() { s.forget() }
+    // The rest of it did not even leave. It gets a number that never comes, or the other end would wait for more when all of the others arrive.
+    if s.loose.begun() {
+        s.forget()
+        s.air.push(Sent { at: 0, size: 0, loose: true, fate: .GivenUp, misses: 0, again: true, flags: 5, order: 0, kind: 0, data: [] })
+        s.next += 1
+    }
 }
 /// Leaves out the first loose message, or what is left of it.
 fn Sctp.forget(mut s: Sctp) {
