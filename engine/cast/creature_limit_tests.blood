@@ -1,0 +1,117 @@
+/// Creatures stay above a level floor and turn no joint faster than a body can, whichever way they go and whatever they do. The
+/// tables are of the kind `Ledger` describes.
+namespace cast
+
+/// Millimetres that any corner of the body may go under the floor.
+const PAWS_WANTED: f32 = 3.0
+const PAWS: [(str, str); 10] = [
+    ("grumm beard", "die 170")
+    ("grumm chain", "die 157")
+    ("grumm fingerb", "die 132")
+    ("grumm foot", "walk 39 run 39 walk_turn 39 run_turn 39 spin 37 sideways 39 walk_stop 39 run_stop 39")
+    ("gustling eartip", "die 140")
+    ("gustling paw", "flutter 19 die 4")
+    ("gustling quill", "die 222")
+    ("gustling thigh", "die 45")
+    ("thornback jaw", "die 126 feast 125")
+    ("thornback tail", "strike 9 die 115")
+]
+/// Degrees a joint may turn against the one that carries it in a sixtieth of a second.
+const WHIPS_WANTED: f32 = 25.0
+const WHIPS: [(str, str); 27] = [
+    ("grumm arm", "attack 29 strike 36")
+    ("grumm beard", "run_turn 28 hit 34")
+    ("grumm chain", "walk 167 run 177 walk_turn 89 run_turn 169 spin 119 sideways 162 walk_stop 167 run_stop 177 roar 169 attack 144 strike 164")
+    ("grumm cuff", "run 26 run_turn 27 attack 40 strike 28")
+    ("grumm ear", "roar 26 attack 36 strike 36 hit 29 die 40")
+    ("grumm foot", "run 37 walk_turn 26 run_turn 62 run_stop 42")
+    ("grumm fore", "attack 37 strike 28")
+    ("grumm hand", "walk 30 run 40 walk_turn 29 run_turn 39 spin 30 sideways 31 walk_stop 30 run_stop 40 attack 50 strike 42")
+    ("grumm knee", "run_turn 33")
+    ("grumm lid", "hit 33")
+    ("grumm mane", "attack 41 strike 41 die 29")
+    ("grumm shin", "run 35 run_turn 63")
+    ("grumm thigh", "run_turn 65")
+    ("grumm toe", "run_stop 26")
+    ("gustling arm", "run 41 run_turn 47 sideways 26 run_stop 41")
+    ("gustling elbow", "die 44")
+    ("gustling fore", "run 49 run_turn 55 sideways 43 run_stop 49 flutter 34")
+    ("gustling hand", "die 58")
+    ("gustling hock", "walk 29 run 56 walk_turn 31 run_turn 127 sideways 52 walk_stop 29 run_stop 56 attack 28")
+    ("gustling paw", "run 41 run_turn 52 sideways 26 run_stop 41 attack 48")
+    ("gustling quill", "die 31")
+    ("gustling shin", "walk 35 run 60 run_turn 90 sideways 30 walk_stop 34 run_stop 60 attack 54 flutter 33")
+    ("gustling thigh", "run 59 walk_turn 34 run_turn 165 sideways 46 run_stop 59 attack 38")
+    ("gustling wing", "hit 31 die 43")
+    ("thornback shin", "run_turn 26 spin 31")
+    ("thornback tail", "die 173")
+    ("thornback thigh", "run_turn 26 spin 26 hit 32 threat 33")
+]
+/// A joint's name without its number and side: the two shins are one row, and so are the links of a tail.
+fn kin(joint: str) -> str {
+    let s = std.text.join([p.clone() for p in joint.split("_") if p != "l" && p != "r"], "_")
+    for n in 0..10u32 { s = std.text.join(s.split("${n}"), "") }
+    s
+}
+struct Seen { floor: Ledger = Ledger {}, turns: Ledger = Ledger {}, was: Vec<math.Quat> = [], ticks: u32 = 0 }
+fn Seen.watch(mut s: Seen, b: Being, during: str) {
+    let r = b.creature.rig
+    for i in 0..r.len() {
+        let q = if r.parent[i] < 0 { b.world[i].q } else { b.world[r.parent[i].to_u64()].q.conjugate().mul(b.world[i].q) }
+        if s.ticks > 0 {
+            let d = s.was[i].conjugate().mul(q)
+            s.turns.note("${b.creature.name} ${kin(r.names[i])}", during, 2.0 * std.f32.atan2(v3(d.x, d.y, d.z).length(), d.w.abs()) * 57.29578)
+            s.was[i] = q
+        } else { s.was.push(q) }
+    }
+    s.ticks += 1
+    if s.ticks % 5 != 0 { return }
+    let (low, part) = (0.0f32, "")
+    for m in b.creature.models[1].meshes {
+        let all: Vec<u32> = [i.to_u32() for i in 0..m.vertex_count()]
+        let at = skinned(m, all, b.skin)
+        for i in 0..at.len() { if at[i].y + b.walk.at.y < low {
+            low = at[i].y + b.walk.at.y
+            part = kin(r.names[r.skin[m.joints[i * 4].to_u64()].to_u64()])
+        } }
+    }
+    if !part.is_empty() { s.floor.note("${b.creature.name} ${part}", during, -low * 1000.0) }
+}
+fn stays_in_shape(name: str) needs { std.sys.Stdio } fails { Bad } {
+    let c = creature(name, Options {})?
+    let (floor, turns) = (Ledger {}, Ledger {})
+    for g in GOING {
+        // Nobody has said yet how fast a creature can go; a run is 2.4 of its heights a second.
+        if g.0 == "sprint" { continue }
+        let b = Being.on(c, [])
+        let s = Seen { floor, turns }
+        for i in 0..200u32 {
+            // Its own size a second is a walk for a small one as for a big one.
+            let q = if i < 110 { g.1 } else { g.2 }
+            let k = c.height / 1.75
+            b.tick(Act { go: anim.Move { forward: q[0] * k, right: q[1] * k, turn: q[2] } }, 1.0 / 60.0) { _x, _z => 0.0 }
+            s.watch(b, g.0)
+        }
+        floor = s.floor.clone()
+        turns = s.turns.clone()
+    }
+    for mv in c.move_names() {
+        let b = Being.on(c, [])
+        let s = Seen { floor, turns }
+        for _i in 0..20u32 { b.tick(Act {}, 1.0 / 60.0) { _x, _z => 0.0 } }
+        b.play(mv)?
+        for _i in 0..180u32 {
+            b.tick(Act {}, 1.0 / 60.0) { _x, _z => 0.0 }
+            s.watch(b, mv)
+        }
+        floor = s.floor.clone()
+        turns = s.turns.clone()
+    }
+    let low = try { floor.close(PAWS, PAWS_WANTED, "mm of a creature under the floor")?
+        "" } catch { Bad { why } => why }
+    turns.close(WHIPS, WHIPS_WANTED, "degrees a tick of a creature")?
+    if !low.is_empty() { fail Bad { why: low } }
+}
+test "thornback stays in shape" { provide { std.sys.Host } { stays_in_shape("thornback")? } }
+test "gustling stays in shape" { provide { std.sys.Host } { stays_in_shape("gustling")? } }
+test "grumm stays in shape" { provide { std.sys.Host } { stays_in_shape("grumm")? } }

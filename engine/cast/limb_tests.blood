@@ -54,10 +54,10 @@ fn Across.area_of(s: Across, at: [math.Vec3]) -> f32 {
     sum.length() * 0.5
 }
 /// Two neighbouring triangles near a joint: the edge as the first has it, and the corners across it.
-struct Hinge { place: str, mesh: u64, a: u32, b: u32, c: u32, d: u32 }
+struct Elbow { place: str, mesh: u64, a: u32, b: u32, c: u32, d: u32 }
 /// What is worn or bare on the left limbs, cut and hinged as `PLACES` says.
-fn limbs(c: Cast) -> (Vec<Across>, Vec<Hinge>) {
-    let (cuts, hinges): (Vec<Across>, Vec<Hinge>) = ([], [])
+fn limbs(c: Cast) -> (Vec<Across>, Vec<Elbow>) {
+    let (cuts, hinges): (Vec<Across>, Vec<Elbow>) = ([], [])
     let size = c.rig.hip_height / 0.93
     let (line, nth) = (-1i32, 0u32)
     let places: Vec<Vec<math.Vec3>> = [[m.at(k) for k in 0..m.vertex_count()] for m in c.models[0].meshes]
@@ -101,7 +101,7 @@ fn limbs(c: Cast) -> (Vec<Across>, Vec<Hinge>) {
                 // Cloth with a lining of its own is a ring and tells nothing of the limb.
                 let wide: f32 = 0.0
                 for w in s.way { wide += between(rest, w.0, w.1, w.2).distance(mid.scale(1.0 / s.way.len().to_f32())) / s.way.len().to_f32() }
-                if painted && s.area < 1.6 * wide * wide { continue }
+                if s.area < 1.6 * wide * wide { continue }
                 if s.area > 0.00012 * size * size { cuts.push(move s) }
             }
         }
@@ -109,7 +109,7 @@ fn limbs(c: Cast) -> (Vec<Across>, Vec<Hinge>) {
     }
     (cuts, hinges)
 }
-fn Husk.hinge(f: Husk, c: Cast, m: geo.Mesh, rest: [math.Vec3], size: f32, mut out: Vec<Hinge>) {
+fn Husk.hinge(f: Husk, c: Cast, m: geo.Mesh, rest: [math.Vec3], size: f32, mut out: Vec<Elbow>) {
     // The third corner of the triangle on each edge, by the places of its ends.
     let across: Map<((i32, i32, i32), (i32, i32, i32)), u32> = Map.new()
     let spot = [spot_of(p, c.height) for p in rest]
@@ -121,20 +121,31 @@ fn Husk.hinge(f: Husk, c: Cast, m: geo.Mesh, rest: [math.Vec3], size: f32, mut o
         if x.0 > y.0 || (x.0 == y.0 && (x.1 > y.1 || (x.1 == y.1 && x.2 >= y.2))) { continue }
         let d = across.get_cloned((y, x)) ?? continue
         let mid = rest[a.to_u64()].lerp(rest[b.to_u64()], 0.5)
-        let h = Hinge { place: "", mesh: f.mesh, a, b, c: f.idx[t / 3 * 3 + (t + 2) % 3], d }
+        let h = Elbow { place: "", mesh: f.mesh, a, b, c: f.idx[t / 3 * 3 + (t + 2) % 3], d }
         // Rims and the tips of fingers are sharp at rest.
         if h.fold(rest) > 60.0 { continue }
         for q in PLACES { if mid.distance(c.rig.world[c.rig.find(q.1).to_u64()].p) < q.4 * size {
-            out.push(Hinge { place: q.0.clone(), ..h })
+            out.push(Elbow { place: q.0.clone(), ..h })
         } }
     }
 }
 /// Degrees between two neighbouring triangles where they fold towards each other: 0 flat, 180 shut like a book.
-fn Hinge.fold(h: Hinge, at: [math.Vec3]) -> f32 {
+fn Elbow.fold(h: Elbow, at: [math.Vec3]) -> f32 {
     let (a, b, c, d) = (at[h.a.to_u64()], at[h.b.to_u64()], at[h.c.to_u64()], at[h.d.to_u64()])
     let (n, k) = (b.sub(a).cross(c.sub(a)), d.sub(a).cross(b.sub(a)))
     if n.length() < 1.0e-8 || k.length() < 1.0e-8 || d.sub(a).dot(n) <= 0.0 { return 0.0 }
     std.f32.atan2(n.cross(k).length(), n.dot(k)) * 57.29578
+}
+/// Whether a point lies so deep in the flesh of the left arm or leg that nobody can see it: the two halves of a closed knee or
+/// elbow lie in each other there. Radii are for a person whose hips are 0.93 m high, and thinner than any limb.
+fn Actor.deep_inside(a: Actor, p: math.Vec3) -> bool {
+    let r = a.cast.rig
+    for q in [("arm_l", "fore_l", 0.030f32), ("fore_l", "hand_l", 0.024), ("thigh_l", "shin_l", 0.045), ("shin_l", "foot_l", 0.032)] {
+        let (o, e) = (a.world[r.find(q.0).to_u64()].p, a.world[r.find(q.1).to_u64()].p)
+        let d = e.sub(o)
+        if o.add(d.scale(anim.sat(p.sub(o).dot(d) / d.dot(d)))).distance(p) < q.2 * r.hip_height / 0.93 { return true }
+    }
+    false
 }
 fn bent(name: str, mut lost: Ledger, mut folds: Ledger) fails { Bad } {
     let c = someone(name)?
@@ -164,7 +175,7 @@ fn bent(name: str, mut lost: Ledger, mut folds: Ledger) fails { Bad } {
         for q in PLACES {
             if !hand && q.0 == "fingers" { continue }
             let long: f32 = 0.0
-            for h in hinges { if h.place == q.0 && h.fold(at[h.mesh]) > 90.0 { long += at[h.mesh][h.a.to_u64()].distance(at[h.mesh][h.b.to_u64()]) } }
+            for h in hinges { if h.place == q.0 && h.fold(at[h.mesh]) > 90.0 && !a.deep_inside(at[h.mesh][h.a.to_u64()].lerp(at[h.mesh][h.b.to_u64()], 0.5)) { long += at[h.mesh][h.a.to_u64()].distance(at[h.mesh][h.b.to_u64()]) } }
             folds.note("${name} ${q.0}", pose.0, long * 1000.0 / (c.rig.hip_height / 0.93))
         }
     }
