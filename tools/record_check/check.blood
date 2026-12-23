@@ -1,0 +1,470 @@
+/// The whole check: files, counts, splits, then every picture against its neighbour.
+namespace record_check
+
+/// Frames read at once, and compared side by side.
+const BATCH: u64 = 48
+/// Printed of each kind of fault; the rest is counted.
+const SHOWN: u64 = 4
+
+pub struct Fault { pub rule: str, pub episode: str, pub frame: Option<u64>, pub text: str }
+pub struct Report {
+    pub faults: Vec<Fault> = []
+    /// Things a user should know that are no faults, and questions the data could not answer.
+    pub notes: Vec<str> = []
+    pub depth: Share = Share {}
+    pub normals: Share = Share {}
+    pub ids: Share = Share {}
+    /// Distances between flow and camera in hundredths of a pixel; the last holds everything over.
+    pub miss: Vec<u64> = []
+    pub episodes: u64 = 0
+    pub frames: u64 = 0
+    pub bytes: u64 = 0
+    /// Pictures that show nothing of what the one before them showed.
+    pub blocked: Vec<(str, u64)> = []
+    /// Pictures whose depth fits the one before but for things that moved, by their flow. A few are true; many are a depth of another moment.
+    pub pushed: Vec<Fault> = []
+}
+pub fn Report.new() -> Report { Report { miss: Vec.filled(1001, 0u64) } }
+fn Report.say(mut r: Report, rule: str, episode: str, text: str) { r.faults.push(Fault { rule: rule.clone(), episode: episode.clone(), frame: .None, text: text.clone() }) }
+fn Report.at(mut r: Report, rule: str, episode: str, frame: u64, text: str) { r.faults.push(Fault { rule: rule.clone(), episode: episode.clone(), frame: .Some(frame), text: text.clone() }) }
+pub fn Report.has(r: Report, rule: str) -> bool { r.faults.any({ f => f.rule == rule }) }
+/// The distance that this share of the pixels stays under.
+pub fn Report.miss_at(r: Report, part: f64) -> f64 {
+    let all: u64 = 0
+    for n in r.miss { all += n }
+    let sum: u64 = 0
+    for i in 0..r.miss.len() {
+        sum += r.miss[i]
+        if sum.to_f64() >= all.to_f64() * part { return (i + 1).to_f64() / 100.0 }
+    }
+    10.0
+}
+fn percent(x: f64) -> str { "${(x * 1000.0).round() / 10.0} %" }
+pub fn Report.text(r: Report, game: str) -> str {
+    let o = "$game: ${r.episodes} episodes, ${r.frames} pictures, ${(r.bytes.to_f64() / 1.0e6).round()} MB\n"
+    if r.depth.of > 0 { o.push("depth of ${percent(r.depth.part())} of the pixels meets the picture before; ids of ${percent(r.ids.part())}; normals of ${percent(r.normals.part())} fit the slope\n") }
+    let any = r.miss.any({ n => n > 0 })
+    if any { o.push("flow against camera and depth, still things: half within ${r.miss_at(0.5)} px, 95 % within ${r.miss_at(0.95)} px\n") }
+    for n in r.notes { o.push("note: $n\n") }
+    let rules: Vec<str> = []
+    for f in r.faults { if !rules.contains(f.rule) { rules.push(f.rule.clone()) } }
+    for k in rules {
+        let n: u64 = 0
+        for f in r.faults { if f.rule == k {
+            n += 1
+            if n <= SHOWN { o.push("FAULT ${f.rule}: ${f.episode}${if f.frame is .Some(i) { " frame $i" } else { "" }}${if f.episode.is_empty() { "" } else { ": " }}${f.text}\n") }
+        } }
+        if n > SHOWN { o.push("  … and ${n - SHOWN} more of $k\n") }
+    }
+    o.push(if r.faults.is_empty() { "ok: no fault found\n" } else { "${r.faults.len()} faults\n" })
+    o
+}
+
+@derive(Copy) pub struct Options { pub quick: bool = false, pub no_sum: bool = false }
+pub struct Loaded { pub set: Data, pub list: Vec<Episode> }
+
+/// Reads the two JSON files; says what is wrong with them.
+pub fn load(dir: str, mut r: Report) -> Option<Loaded> needs { std.sys.Fs } {
+    let head = std.sys.Fs.read("$dir/dataset.json") catch { std.sys.IoError { .. } => {
+        r.say("files", "", "there is no dataset.json in this folder")
+        return .None
+    } }
+    let set = Data.parse(head) catch {
+        std.json.Bad { field, .. } => {
+            r.say("files", "", "dataset.json cannot be read${if field is .Some(f) { ", at '$f'" } else { "" }}")
+            return .None
+        }
+        Unreadable { why } => {
+            r.say("files", "", "dataset.json: $why")
+            return .None
+        }
+    }
+    let lines = std.sys.Fs.read_text("$dir/episodes.jsonl") catch { std.sys.IoError { .. } | std.Malformed { .. } => {
+        r.say("files", "", "there is no episodes.jsonl in this folder")
+        return .None
+    } }
+    let list: Vec<Episode> = []
+    let n: u64 = 0
+    for l in lines.lines() {
+        n += 1
+        if l.trim().is_empty() { continue }
+        match (try Episode.parse(std.bytes.of_str(l))) {
+            .Ok(e) => list.push(e)
+            .Err(e) => r.say("files", "", "line $n of episodes.jsonl cannot be read: ${e.format()}")
+        }
+    }
+    private_words("dataset.json", std.text.from_utf8_slice(head) ?? "", mut r)
+    private_words("episodes.jsonl", lines, mut r)
+    .Some(Loaded { set, list })
+}
+fn private_words(file: str, text: str, mut r: Report) {
+    for w in ["/home/", "/Users/", ":\\\\Users", "/root/", "/tmp/"] { if text.contains(w) { r.say("private", "", "$file holds a path of the machine it was made on ($w…)") } }
+}
+
+/// Counts, times, splits and repeats: everything the two JSON files say about themselves.
+pub fn check_lists(l: Loaded, mut r: Report) {
+    let s = l.set
+    if s.fps == 0 || s.fps * s.every != 60 { r.say("time", "", "fps ${s.fps} times every ${s.every} is not 60") }
+    let ids: Map<str, u64> = Map.new()
+    let ends: Map<str, str> = Map.new()
+    // What must not stand in two splits: the kind and the value, and the split it was seen in.
+    let home: Map<str, str> = Map.new()
+    for e in l.list {
+        if ids.contains(e.id) { r.say("counts", e.id, "stands twice in episodes.jsonl") }
+        ids.insert(e.id.clone(), 1)
+        if e.frames == 0 || e.ticks != (e.frames - 1) * s.every { r.say("time", e.id, "${e.frames} frames, one every ${s.every} ticks, do not make ${e.ticks} ticks") }
+        if e.hash.len() != e.ticks / 60 + 1 { r.say("hash", e.id, "has ${e.hash.len()} hashes; ${e.ticks} ticks need ${e.ticks / 60 + 1}") }
+        if e.terminated == e.truncated { r.say("end", e.id, "must be either terminated or truncated (${e.why})") }
+        for k in [("seed", e.seed.clone()), ("variant", e.variant.clone()), ("saved moment", e.moment.clone())] {
+            if k.1.is_empty() || k.1 == "null" { continue }
+            let key = "${k.0} ${k.1}"
+            if home.lookup(key) is .Some(other) { if other != e.split { r.say("leak", e.id, "$key is in ${e.split} and in $other") } } else { home.insert(key, e.split.clone()) }
+        }
+        if e.hash.len() > 0 {
+            let key = "${std.text.join(e.hash, "")} ${e.frames}"
+            if ends.lookup(key) is .Some(other) { r.say("repeat", e.id, "is the same episode as $other") } else { ends.insert(key, e.id.clone()) }
+        }
+    }
+    for p in s.splits {
+        let (n, f): (u64, u64) = (0, 0)
+        for e in l.list { if e.split == p.name {
+            n += 1
+            f += e.frames
+        } }
+        if n != p.episodes || f != p.frames { r.say("counts", "", "${p.name}: dataset.json says ${p.episodes} episodes and ${p.frames} frames, episodes.jsonl has $n and $f") }
+    }
+    for e in l.list { if !s.splits.any({ p => p.name == e.split }) { r.say("counts", e.id, "belongs to '${e.split}', a split that dataset.json does not name") } }
+    let seen: Vec<str> = []
+    for e in l.list { if !seen.contains(e.varied) { seen.push(e.varied.clone()) } }
+    if l.list.len() > 3 && seen.len() < 2 { r.notes.push("all episodes have the same variant: light, weather and place never change") }
+}
+
+struct Held { episode: str, at: u64, len: u64, tail: str, frame: Option<u64> }
+/// `E000123-000456.rgb.png` is frame 456 of E000123; `E000123.actions.npy` belongs to the whole episode.
+fn held(e: Entry) -> Held {
+    let dot = e.name.find(".") catch { NotFound => e.name.len() }
+    let key = e.name[0..dot].clone()
+    let tail = if dot < e.name.len() { e.name[dot + 1..e.name.len()].clone() } else { "" }
+    let dash = key.find("-") catch { NotFound => return Held { episode: key, at: e.at, len: e.len, tail, frame: .None } }
+    Held { episode: key[0..dash].clone(), at: e.at, len: e.len, tail, frame: (try std.num.parse_u64(key[dash + 1..key.len()])).ok() }
+}
+
+/// Reads every shard and every episode in it.
+pub fn check_shards(dir: str, l: Loaded, o: Options, mut r: Report) needs { std.sys.Fs, std.tasks.Tasks } {
+    let names: Vec<str> = [f.name.clone() for f in std.sys.Fs.list(dir) ?? []]
+    for n in names {
+        if n.ends_with(".part") { r.say("files", "", "$n was never finished") }
+        if n.ends_with(".tar") && !l.set.shards.any({ s => s.file == n }) { r.say("counts", "", "$n is not in dataset.json") }
+    }
+    let onset = Onset.new()
+    let walks = Share {}
+    let found: Set<str> = Set.new()
+    for s in l.set.shards {
+        let fd = std.sys.Fs.open("$dir/${s.file}", .Read) catch { std.sys.IoError { .. } => {
+            r.say("files", "", "${s.file} is missing")
+            continue
+        } }
+        let len = (std.sys.Fs.stat("$dir/${s.file}") catch { std.sys.IoError { .. } => {
+            std.sys.Fs.close_quiet(move fd)
+            continue
+        } }).len
+        r.bytes += len
+        if len != s.bytes { r.say("files", "", "${s.file} has $len bytes, dataset.json says ${s.bytes}") }
+        if !o.no_sum {
+            let sum = std.crypto.Sha256.new()
+            let at: u64 = 0
+            while at < len {
+                let n = std.num.min(len - at, 1048576)
+                let b = std.sys.Fs.read_exact_at(fd, at, n) catch { std.sys.IoError { .. } => break }
+                sum.update(b)
+                at += n
+            }
+            let hex = ""
+            for b in sum.finish() { hex.push("${HEX[(b >> 4).to_u64()]}${HEX[(b & 15).to_u64()]}") }
+            if hex != s.sha { r.say("files", "", "${s.file} is not the file it was: its SHA-256 differs from dataset.json") }
+        }
+        let (list, why) = tar_list(fd, len)
+        if !why.is_empty() { r.say("files", "", "${s.file} $why") }
+        let files = [held(e) for e in list]
+        let (i, episodes, frames): (u64, u64, u64) = (0, 0, 0)
+        while i < files.len() {
+            let to = i
+            while to < files.len() && files[to].episode == files[i].episode { to += 1 }
+            let id = files[i].episode
+            episodes += 1
+            if !found.insert(id.clone()) { r.say("files", id, "lies in two places; the frames of an episode must stand together") }
+            let known = l.list.find_index { e => e.id == id }
+            if known is .Some(k) {
+                if l.list[k].shard != s.file { r.say("counts", id, "is in ${s.file}, episodes.jsonl says ${l.list[k].shard}") }
+                if l.list[k].split != s.split { r.say("leak", id, "is a ${l.list[k].split} episode in a shard of ${s.split}") }
+                frames += check_episode(fd, files[i..to], l.set, l.list[k], o, mut r, mut onset, mut walks)
+            } else { r.say("counts", id, "is in ${s.file} but not in episodes.jsonl") }
+            i = to
+        }
+        if episodes != s.episodes || frames != s.frames { r.say("counts", "", "${s.file} holds $episodes episodes and $frames frames, dataset.json says ${s.episodes} and ${s.frames}") }
+        r.episodes += episodes
+        r.frames += frames
+        std.sys.Fs.close_quiet(move fd)
+    }
+    for e in l.list { if !found.contains(e.id) { r.say("files", e.id, "is in episodes.jsonl but in no shard") } }
+    if r.pushed.len() * 200 > r.frames { for f in r.pushed { r.faults.push(f.clone()) } } else if r.pushed.len() > 0 {
+        r.notes.push("in ${r.pushed.len()} of ${r.frames} pictures things moved by themselves right before the camera, first in ${r.pushed[0].episode} frame ${r.pushed[0].frame ?? 0}")
+    }
+    // A camera squeezed against a cupboard for a moment is a poor picture and no false one. More of it is a game whose camera goes through things.
+    let n = r.blocked.len()
+    if n > 0 {
+        let some = ""
+        for i in 0..std.num.min(n, 5) { some.push("${if i > 0 { ", " } else { "" }}${r.blocked[i].0} frame ${r.blocked[i].1}") }
+        let text = "$n of ${r.frames} pictures show nothing that was to be seen in the one before, as when something stands right before the camera: $some${if n > 5 { " and so on" } else { "" }}"
+        if n * 200 > r.frames { r.say("cut", "", text) } else { r.notes.push(text) }
+    }
+    match onset.verdict() {
+        .None => r.notes.push("${if onset.n < 12 { "too few clear changes of the action (${onset.n})" } else { "what the player does shows only slowly, or in a motion that never rests: too little" }} to tell whether actions stand at the right frame")
+        .Some(why) => if !why.is_empty() { r.say("action", "", why) }
+    }
+    if walks.of >= 3 && walks.fits * 2 > walks.of { r.say("autopilot", "", "in ${walks.fits} of ${walks.of} spans of 3 s without input the player walks on by itself") }
+}
+const HEX: [str; 16] = ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "a", "b", "c", "d", "e", "f"]
+
+fn bytes_of(fd: std.os.Fd, h: Held) -> Vec<u8> needs { std.sys.Fs } {
+    let none: Vec<u8> = []
+    std.sys.Fs.read_exact_at(fd, h.at, h.len) catch { std.sys.IoError { .. } => none }
+}
+/// Keeps a file of a frame if it is one that is looked at.
+fn Raw.take(mut r: Raw, fd: std.os.Fd, h: Held) needs { std.sys.Fs } {
+    if h.tail == "json" { r.text = bytes_of(fd, h) } else if h.tail == "rgb.png" { r.rgb = bytes_of(fd, h) } else if h.tail == "labels.npz" { r.labels = bytes_of(fd, h) }
+}
+/// What only the whole episode can tell.
+struct Sums { edges: Vec<f64>, edge_n: u64 = 0, seen: Share = Share {}, hidden: Share = Share {}, axis: f64 = 0.0, ray: f64 = 0.0, asked: u64 = 0 }
+
+/// All of one episode. Returns how many frames it has.
+fn check_episode(fd: std.os.Fd, files: [Held], s: Data, e: Episode, o: Options, mut r: Report, mut onset: Onset, mut walks: Share) -> u64 needs { std.sys.Fs, std.tasks.Tasks } {
+    // Which file belongs to which frame.
+    let of: Vec<Vec<u64>> = []
+    let ticks: Option<Npy> = .None
+    let table: Vec<(u32, str)> = []
+    let has_table = false
+    for i in 0..files.len() {
+        let f = files[i]
+        if f.frame is .Some(k) {
+            if k + 1 == of.len() || k == of.len() {
+                if k == of.len() { of.push([]) }
+                of[k].push(i)
+            } else {
+                r.at("files", e.id, k, "stands after frame ${of.len()}: frames must be in order, without gaps")
+                return of.len()
+            }
+        } else if f.tail == "actions.npy" {
+            match (try Npy.parse(bytes_of(fd, f))) {
+                .Ok(a) => { ticks = .Some(a) }
+                .Err(w) => r.say("files", e.id, "actions.npy ${w.why}")
+            }
+        } else if f.tail == "objects.json" {
+            has_table = true
+            table = objects(bytes_of(fd, f)) catch { _ => {
+                r.say("files", e.id, "objects.json cannot be read as a list of id, name and class")
+                []
+            } }
+        }
+    }
+    let n = of.len()
+    if n != e.frames { r.say("counts", e.id, "has $n frames in its shard, episodes.jsonl says ${e.frames}") }
+    if s.layer("ids").is_some() && !has_table { r.say("files", e.id, "has ids but no objects.json to say what they are") }
+    let moments: Vec<Moment> = []
+    let stuck = Stuck.new(s.w * s.h)
+    let class_of: Map<u32, u32> = Map.new()
+    let odd: Set<u32> = Set.new()
+    let sums = Sums { edges: Vec.filled(s.every * 2 + 1, 0.0f64) }
+    let carry: Vec<Frame> = []
+    let k: u64 = 0
+    while k < n {
+        let to = std.num.min(k + BATCH, n)
+        // In a hurry: the first batch and one from the middle; of the rest only the numbers.
+        let look = !o.quick || k == 0 || k == n / 2 / BATCH * BATCH
+        let raws: Vec<Raw> = []
+        for i in k..to {
+            let raw = Raw {}
+            for q in of[i] {
+                let f = files[q]
+                if f.tail == "json" { raw.text = bytes_of(fd, f) } else if look { raw.take(fd, f) }
+            }
+            if raw.text.is_empty() { r.at("files", e.id, i, "has no json") }
+            for t in s.tails() { if !of[i].any({ q => files[q].tail == t }) { r.at("files", e.id, i, "has no $t") } }
+            raws.push(move raw)
+        }
+        let (w, h, asked) = (s.w, s.h, [l.0.clone() for l in s.layers])
+        let frames = carry
+        let first = frames.len()
+        carry = []
+        let fresh = std.tasks.par_map(raws, { x => Frame.read(x, asked, w, h) })
+        frames.append_move(move fresh)
+        for i in first..frames.len() {
+            let at = k + i - first
+            for t in frames[i].faults { r.at("form", e.id, at, t) }
+            moments.push(frames[i].m.clone())
+            if look {
+                classes_of(frames[i], s, table, has_table, e, at, mut class_of, mut odd, mut r)
+                marks_of(frames[i], e, at, mut r)
+            }
+            if look && moments.len() > 1 { stuck.look(moments[moments.len() - 2], frames[i], e.player_id) }
+        }
+        if look && frames.len() > 1 {
+            let (who, every) = (e.player_id, s.every)
+            let kinds = Lenient { loose: [c.0 for c in s.classes if c.1 == "water" || c.1 == "cloth"], fine: [c.0 for c in s.classes if c.1 == "plant"], free: [c.0 for c in s.classes if ["water", "cloth", "plant", "figure", "vehicle"].any({ n => n == c.1 })] }
+            let order = [i for i in 1..frames.len()]
+            let pairs = std.tasks.par_map(order, { i => compare(frames[i - 1], frames[i], who, kinds, every) })
+            for i in 0..pairs.len() { weigh(pairs[i], k + i + 1 - first, e, mut sums, mut r) }
+        }
+        if look && to < n && !o.quick { if (try frames.pop()).ok() is .Some(f) { carry.push(move f) } }
+        k = to
+    }
+    check_moments(moments, s, e, ticks, mut r)
+    sums.judge(s.every, e.id, mut r)
+    let (n_stuck, x, y) = stuck.found(s.w)
+    if n_stuck * 1000 > s.w * s.h { r.say("interface", e.id, "$n_stuck pixels around $x, $y keep their edges while the world moves under them: something is drawn over the picture") }
+    onset.look(moments)
+    walks.join(sleepwalks(moments, s.fps))
+    let (idle, still, longest) = balance(moments)
+    if e.idle >= 0.0 && (e.idle - idle).abs() > 0.03 || e.still >= 0.0 && (e.still - still).abs() > 0.05 { r.say("counts", e.id, "idle ${e.idle} and still ${e.still} are said, ${percent(idle)} and ${percent(still)} are true") }
+    if longest > s.fps * 12 { r.say("still", e.id, "nothing moves for ${longest / s.fps} s") }
+    n
+}
+fn objects(text: [u8]) -> Vec<(u32, str)> fails { std.json.Bad } {
+    let v: Vec<(u32, str)> = []
+    let c = std.json.Cursor.new(text)
+    while c.next_elem()? is .Some(x) {
+        // `count`: so many numbers from `id` on, things of one kind.
+        let n = x.f64_or("count", 1.0)?.max(1.0).min(1000000.0).to_u64()
+        let (id, class) = (x.field("id")?.as_u64()?, x.field("class")?.as_str()?)
+        for k in 0..n { v.push(((id + k).to_u32(), class.clone())) }
+    }
+    v
+}
+/// Marks that say otherwise than the labels beside them.
+fn marks_of(f: Frame, e: Episode, at: u64, mut r: Report) {
+    if f.marks.is_empty() { return }
+    let (odd, named): (u64, u64) = (0, 0)
+    for i in 0..f.marks.len() {
+        if f.marks[i] > 7 { odd += 1 }
+        if f.marks[i] & 2 != 0 && (!f.classes.is_empty() && f.classes[i] != 1 || !f.flow.is_empty() && f.flow[i * 3 + 2] != 0.0) { named += 1 }
+    }
+    if odd > 0 { r.at("marks", e.id, at, "$odd marks are none of 0 to 7") }
+    if named > 0 { r.at("marks", e.id, at, "$named pixels are marked as a surface nobody described, but have a class or were seen before") }
+}
+fn classes_of(f: Frame, s: Data, table: [(u32, str)], has_table: bool, e: Episode, at: u64, mut class_of: Map<u32, u32>, mut odd: Set<u32>, mut r: Report) {
+    if f.ids.is_empty() { return }
+    let last: u32 = 0xffffffff
+    let was: u32 = 0
+    for i in 0..f.ids.len() {
+        let id = f.ids[i]
+        let c = if f.classes.len() > 0 { f.classes[i] } else { 0u32 }
+        if id == last && c == was { continue }
+        last = id
+        was = c
+        if odd.contains(id) { continue }
+        if f.classes.len() > 0 {
+            let had = class_of.lookup(id)
+            if had is .Some(k) { if k == c { continue } }
+            let .Some(name) = s.class(c) else {
+                let _ = odd.insert(id)
+                r.at("class", e.id, at, "id $id has class $c, which is not in dataset.json")
+                continue
+            }
+            if (id == 0) != (c == 0) {
+                let _ = odd.insert(id)
+                r.at("class", e.id, at, "id $id has class '$name'; id 0 and class 0 both mean nothing")
+                continue
+            }
+            if had is .Some(k) {
+                let _ = odd.insert(id)
+                let old = s.class(k) ?? ""
+                r.at("class", e.id, at, "id $id was '$old' and is '$name' now")
+            } else {
+                class_of.insert(id, c)
+                if has_table && id != 0 {
+                    let known = table.find_index { t => t.0 == id }
+                    if known is .Some(q) { if table[q].1 != name {
+                        let _ = odd.insert(id)
+                        r.at("class", e.id, at, "id $id is '$name' in the picture and '${table[q].1}' in objects.json")
+                    } } else {
+                        let _ = odd.insert(id)
+                        r.at("ids", e.id, at, "id $id is not in objects.json")
+                    }
+                }
+            }
+        }
+    }
+}
+fn Sums.judge(s: Sums, every: u64, id: str, mut r: Report) {
+    if s.edge_n > 1500 {
+        let best = every
+        for j in 0..s.edges.len() { if s.edges[j] > s.edges[best] { best = j } }
+        if best != every && s.edges[best] > s.edges[every] * 1.03 {
+            let d = if best > every { best - every } else { every - best }
+            r.say("picture", id, "rgb fits the labels best when moved by $d tick${if d == 1 { "" } else { "s" }}: the picture is ${if best > every { "older" } else { "newer" }} than its labels")
+        }
+    }
+    if s.asked > 5000 {
+        let (axis, ray) = (s.axis / s.asked.to_f64(), s.ray / s.asked.to_f64())
+        if axis > 0.03 && ray * 2.0 < axis { r.say("depth", id, "fits flow and camera when taken along the ray, not along the camera's axis as it must be") } else if axis > 0.3 { r.say("flow", id, "is ${(axis * 100.0).round() / 100.0} px off on average from what camera and depth say") }
+    }
+    if s.seen.of > 300 && s.seen.part() < 0.9 { r.say("flow", id, "${percent(1.0 - s.seen.part())} of the pixels that were in plain sight one frame before are marked as not seen") }
+    if s.hidden.of > 300 && s.hidden.part() < 0.7 { r.say("flow", id, "${percent(1.0 - s.hidden.part())} of the pixels that were hidden or outside one frame before are marked as seen") }
+}
+/// Judges two neighbours.
+fn weigh(p: Pair, at: u64, e: Episode, mut sums: Sums, mut r: Report) {
+    r.depth.join(if p.firm.of > 0 { p.firm } else { p.depth })
+    r.ids.join(p.same_id)
+    r.normals.join(p.normals)
+    for m in p.miss { r.miss[std.num.min((m * 100.0).to_u64(), 1000)] += 1 }
+    for j in 0..sums.edges.len() { sums.edges[j] += p.edges[j] }
+    sums.edge_n += p.edge_n
+    sums.seen.join(p.seen)
+    sums.hidden.join(p.hidden)
+    sums.axis += p.axis
+    sums.ray += p.ray
+    sums.asked += p.asked
+    // With a car or twigs all over the picture, the little of the world between them decides; where there is almost none, nobody can.
+    let few = p.firm.of * 10 < p.pixels && p.depth.of > p.firm.of * 2
+    // Without flow nothing tells what moved by itself, such as the player's car and its dust, so less has to fit.
+    let deep = p.depth.of < 300 || p.depth.part() > (if p.still.of > 0 { 0.85 } else { 0.6 }) || few || p.firm.part() > 0.95
+    let still = p.still.of < 300 || p.still.part() > 0.5 || few || p.rest.part() > 0.8
+    if p.known.of * 2 > p.pixels && p.known.part() < 0.01 {
+        // Something passed right before the lens. Where it was a moment ago cannot be told, so nothing here can be judged.
+        r.blocked.push((e.id.clone(), at))
+        return
+    }
+    let without = p.depth.of - std.num.min(p.pushed, p.depth.of)
+    if !deep && still && (without < 300 || p.depth.fits.to_f64() > without.to_f64() * 0.85) { r.pushed.push(Fault { rule: "depth", episode: e.id.clone(), frame: .Some(at), text: "only ${percent(p.depth.part())} of the depths are met in the picture before, and there are too many such pictures for things that were pushed: is the depth of the same moment?" }) }
+    else if !deep { r.at("depth", e.id, at, "seen from the picture before, only ${percent(p.depth.part())} of the depths are met there: camera and depth do not fit, or the camera went through something") }
+    if !still { r.at("flow", e.id, at, "${percent(1.0 - p.still.part())} of the pixels move otherwise than camera and depth say${if deep { ": the flow is wrong" } else { "" }}") }
+    if deep && still {
+        if p.switched is .Some(q) { r.at("ids", e.id, at, "object ${q.0} was number ${q.1} in the frame before") }
+    }
+    if p.normals.of > 300 && p.normals.part() < 0.6 { r.at("normals", e.id, at, "only ${percent(p.normals.part())} fit the slope of the depth: other axes, or another sign?") }
+}
+/// Ticks, cuts, and actions against the input of every tick.
+fn check_moments(m: [Moment], s: Data, e: Episode, ticks: Option<Npy>, mut r: Report) {
+    let wide = s.actions.len()
+    let rows: Vec<f32> = []
+    if ticks is .Some(a) {
+        if a.shape != [e.ticks, wide] || a.type_name() != "float32" { r.say("action", e.id, "actions.npy is ${shape_text(a.shape)} of ${a.type_name()}; it must be ${e.ticks} x $wide of float32") } else { rows = a.floats() }
+    } else { r.say("files", e.id, "has no actions.npy: the input of every tick is missing") }
+    for k in 0..m.len() {
+        if m[k].tick != e.t0 + k * s.every { return r.at("time", e.id, k, "shows tick ${m[k].tick}, it must be ${e.t0 + k * s.every}") }
+        if m[k].last != (k + 1 == m.len()) { return r.at("action", e.id, k, if m[k].last { "has no action, and is not the last" } else { "is the last and still has an action" }) }
+        if k > 0 {
+            let far = m[k].pos.distance(m[k - 1].pos)
+            if far.to_f64() > s.cut * s.every.to_f64() { r.at("cut", e.id, k, "the camera jumps ${far.round()} m") }
+        }
+        if m[k].last { continue }
+        if m[k].action.len() != wide { return r.at("action", e.id, k, "has ${m[k].action.len()} numbers, dataset.json names $wide") }
+        if rows.is_empty() { continue }
+        for i in 0..wide {
+            let sum: f32 = 0.0
+            for t in k * s.every..(k + 1) * s.every { sum += rows[t * wide + i] }
+            let want = if s.actions[i].kind == .Mouse { sum } else { sum / s.every.to_f32() }
+            if (want - m[k].action[i]).abs() > 0.002 + want.abs() * 0.001 { return r.at("action", e.id, k, "says ${s.actions[i].name} ${m[k].action[i]}, the ticks after this picture say $want") }
+        }
+    }
+}
