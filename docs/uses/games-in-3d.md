@@ -71,6 +71,9 @@ tools/pack.sh my_game "My Game"                                      # an app, a
 ```
 The release is in `build/release/my_game`: here `My Game.app` with a zip of 10 MB, and `web/` with a zip of 5.4 MB. On Linux the first is a `.tar.gz` with an installer.
 
+**For Windows** the game is built on Linux: `tools/pack.sh my_game "My Game" windows`, after [some preparation](../WINDOWS.md#build-a-game-for-windows). This is new and was tried on one PC. Tell your players:
+If Windows says that VCRUNTIME140.dll is missing, install https://aka.ms/vs/17/release/vc_redist.x64.exe once.
+
 ## Begin from another kind
 
 `tools/bones new NAME --kind KIND`. Each is a small complete game with menus, sound and an ending.

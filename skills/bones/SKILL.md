@@ -163,6 +163,7 @@ tools/blood build my_game.main -o build/my_game && build/my_game      # a window
 tools/build-web.sh my_game                                            # build/web/my_game
 node tools/web-shot.mjs my_game build/web.png                         # must report "gpuErrors":0
 tools/pack.sh my_game "My Game"                                       # an app, and a zip for any static host
+tools/pack.sh my_game "My Game" windows                               # on Linux only: a zip for Windows; tell players of the runtime, docs/WINDOWS.md
 ```
 
 The browser build runs on one thread, or up to four where the host allows it (`references/web.md`), has no hardware ray tracing and no file system, and must be served over http or https to a browser with WebGPU. What takes 5 ms on eight cores can take 40 ms there:
@@ -171,7 +172,7 @@ do heavy generation once at start, or bake it. Details and hosting: [references/
 ## 8. What the engine cannot do
 
 Say this to the user early instead of working around it in silence:
-- Games run on macOS on Apple silicon, on Linux with NVIDIA cards (Vulkan, tried without a window so far) and in Chromium and Safari's engine. Windows has no build yet. No consoles, no phone apps; phone browsers are untested.
+- Games run on macOS on Apple silicon, on Linux with NVIDIA cards (Vulkan, tried without a window so far) and in Chromium and Safari's engine. Games for Windows are built on Linux and were tried on one PC (`docs/WINDOWS.md`). No consoles, no phone apps; phone browsers are untested.
 - Voices are babble: actors speak a text with its melody and moving lips, but no clear words. No lip-sync from recordings. No visual editor.
 - Hardware ray tracing is experimental and native only, and needs a graphics library that you build yourself (`docs/RAY_TRACING.md`). No browser has it.
 - A room of `net` is for people who trust each other: never publish its code. Across the internet it needs a relay you run yourself. For strangers take `realm`.

@@ -128,7 +128,7 @@ my_world 2 on port 24700 of this machine, 20 ticks a second, up to 2000 players,
 tools/test/realm.sh short          # 300 players who come, go and lose their line: 20 seconds
 tools/test/realm.sh foes           # 13 kinds of hostile clients beside honest players: 3 minutes
 ```
-**These two need Linux**: their players use addresses that a Mac does not have. `--crowd` works on both.
+`foes` needs Linux: its players use addresses that a Mac does not have. `short` runs on both; only on Linux does it also measure the server's time and memory.
 
 What came out for the bare world of that tool, 20 ticks a second with a snapshot in each:
 
@@ -153,7 +153,6 @@ With 4,000 players spread out an action took 344 ms until half of the neighbours
   logging in with a password from a place that is new to their account.
 - A power cut costs about the last second. The whole world is in the server's memory and on one machine: send copies elsewhere.
 - Accounts never expire. No payment, no matchmaking, no mail: who forgets a password gets a new one from you, with `realm-data`.
-- One world is one process. Several for one world (zones) are **experimental**: not together with accounts; the ports between them must never be open to the internet; their clocks must agree
-  to a second or two; and whoever
-  was sent away can come back once all zones have been started again.
+- One world is one process. Several for one world ([zones](../../engine/realm/README.md#zones-a-world-larger-than-one-process)) are **experimental**: not together with accounts; the ports between
+  them must never be open to the internet; their clocks must agree to a second or two; and whoever was sent away can come back once all zones have been started again.
 - The server keeps out strangers who flood it, not players who play by your rules in a way you did not think of: check every wish.
