@@ -71,6 +71,7 @@ uint32_t bones_plat_poll(uint32_t *o, size_t n) { memset(scripted, 0, sizeof scr
   return k; }
 void bones_plat_size(uint32_t *o, size_t n) { if (n >= 2) bones_gpu_size(o, o + 1); }
 double bones_plat_now_ms(void) { return (double)SDL_GetTicksNS() / 1e6; }
+double bones_plat_frame_ms(void) { return bones_plat_now_ms(); }
 void bones_plat_present(void) { bones_gpu_present(); }
 void bones_plat_capture_mouse(uint32_t on) { if (win) SDL_SetWindowRelativeMouseMode(win, on); }
 // 6 axes (lx, ly, rx, ry, lt, rt) then 15 buttons as 0/1. Returns 0 when absent.
