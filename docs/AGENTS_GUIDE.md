@@ -79,6 +79,8 @@ then `bones playtest NAME --env CALM=1`. A hero who falls on the way begins agai
 
 **What the tools cannot test**: two players (`tools/net-two.sh`), a server (`tools/test/realm.sh`), a mod (`bones graft test`), a module (`tools/blood test organs/NAME`), a data set (`tools/bones record --check`). Each has its own test, named here.
 
+**On a gamepad**: `bones playtest NAME --pad` plays the whole game with sticks and buttons instead of the keys, and `bones play NAME "stick left 0,1 2s, pad A"` presses what you say.
+
 ## Reading a playtest
 `FAIL` lists each finding with its time, a hint, a picture and an input file. Replay it with the printed `bones play … --script FILE --frame N`, before and after your fix.
 The tester relies on determinism (fixed ticks, seeded randomness); it checks that first. It walks, jumps, strikes, drives and flies, waits for a countdown, answers people who talk (`agent.note` what they say) and begins a new round when one is lost: puzzles and menus need your own `--play "…"`, which it plays first.
