@@ -82,9 +82,9 @@ function caption(im, text, s = 2) {
   for (let c = 0; c < t.length; c++) { const g = GLYPH[t[c]]; if (g) for (let r = 0; r < 5; r++) for (let k = 0; k < 3; k++) if (+g[r] >> (2 - k) & 1) for (let a = 0; a < s; a++) for (let b = 0; b < s; b++) put(4 + (c * 4 + k) * s + a, 3 + r * s + b, 240) }
   return im
 }
-/// Tiles pictures of one shape into a grid; `labels` go in the corners.
-export function sheet(images, labels, tile = 480) {
-  const t = images.map((im, i) => caption(shrink({ ...im, px: Buffer.from(im.px) }, tile), labels[i] || '')), cols = t.length < 4 ? Math.min(t.length, 2) : t.length < 10 ? Math.ceil(t.length / Math.ceil(t.length / 3)) : 4, rows = Math.ceil(t.length / cols), gap = 4, tw = Math.max(...t.map(x => x.w)), th = Math.max(...t.map(x => x.h))
+/// Tiles pictures of one shape into a grid; `labels` go in the corners, `across` sets the columns.
+export function sheet(images, labels, tile = 480, across = 0) {
+  const t = images.map((im, i) => caption(shrink({ ...im, px: Buffer.from(im.px) }, tile), labels[i] || '')), cols = across || (t.length < 4 ? Math.min(t.length, 2) : t.length < 10 ? Math.ceil(t.length / Math.ceil(t.length / 3)) : 4), rows = Math.ceil(t.length / cols), gap = 4, tw = Math.max(...t.map(x => x.w)), th = Math.max(...t.map(x => x.h))
   const w = cols * tw + (cols - 1) * gap, h = rows * th + (rows - 1) * gap, px = Buffer.alloc(w * h * 4, 255); for (let i = 0; i < px.length; i += 4) px[i] = px[i + 1] = px[i + 2] = 32
   t.forEach((im, i) => { const ox = (i % cols) * (tw + gap), oy = Math.floor(i / cols) * (th + gap); for (let y = 0; y < im.h; y++) im.px.copy(px, ((oy + y) * w + ox) * 4, y * im.w * 4, (y + 1) * im.w * 4) })
   return { w, h, px }
