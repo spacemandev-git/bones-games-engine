@@ -196,8 +196,8 @@ export async function boot(wasmUrl, canvas, stopped = m => console.error(m)) {
   let AC, node, queued = 0, sounding = false
   const wake = () => AC?.resume()
   // Browsers only give the mouse after a press on the page, and take it back at Escape: while the game wants it, every press asks again.
-  // Whoever plays with a finger has no mouse to give, and a browser that took it all the same would send no more touches.
-  let wanted = false, finger = matchMedia('(pointer: coarse)').matches; const grab = () => { if (wanted && document.pointerLockElement !== canvas) canvas.requestPointerLock?.()?.catch?.(() => {}) }
+  // Never for a finger: while the mouse is caught, browsers report every touch at the place where it was caught.
+  let wanted = false, finger = matchMedia('(pointer: coarse)').matches; const grab = () => { if (wanted && !finger && document.pointerLockElement !== canvas) canvas.requestPointerLock?.()?.catch?.(() => {}) }
   // Escape gives the mouse back and is mostly not told to the page. The game gets it as the key it was, unless the window went away.
   let locked = false, told = -1e9; const recent = () => performance.now() - told < 300
   document.addEventListener('pointerlockchange', () => { const was = locked; locked = document.pointerLockElement === canvas; if (was && !locked && wanted && document.hasFocus() && !recent()) { told = performance.now(); ev(1, 41); ev(2, 41) } })
@@ -207,7 +207,7 @@ export async function boot(wasmUrl, canvas, stopped = m => console.error(m)) {
     poll: (p, n) => { scripted.length = 0; const k = Math.min(events.length, n / 6 | 0), o = u32(p, n); for (let i = 0; i < k; i++) o.set(events[i], i * 6); events.splice(0, k); return k },
     size: (p, n) => u32(p, n).set([W, H]), now_ms: () => performance.now(),
     present: () => { readTimers(); due = true },
-    capture_mouse: on => { wanted = !!on; if (!on) document.exitPointerLock?.(); else if (!finger) grab() },
+    capture_mouse: on => { wanted = !!on; if (on) grab(); else document.exitPointerLock?.() },
     gamepad_set: (i, p, n) => { scripted[i] = f32(p, n).slice() },
     gamepad: (i, p, n) => { if (scripted[i] && n >= 21) { f32(p, 21).set(scripted[i]); return 1 } const g = navigator.getGamepads?.()[i]; if (!g || n < 21) return 0; const b = k => g.buttons[k]?.value || 0; f32(p, 21).set([...[0, 1, 2, 3].map(k => g.axes[k] || 0), b(6), b(7), ...[0, 1, 2, 3, 8, 16, 9, 10, 11, 4, 5, 12, 13, 14, 15].map(b)]); return 1 },
     rumble: (i, lo, hi, ms) => navigator.getGamepads?.()[i]?.vibrationActuator?.playEffect?.('dual-rumble', { duration: ms, strongMagnitude: lo, weakMagnitude: hi })?.catch(() => {}),
@@ -236,12 +236,14 @@ export async function boot(wasmUrl, canvas, stopped = m => console.error(m)) {
     net_recv: (h, f, fn, p, n) => { const b = sock(h)?.q.shift(); if (!b) return -1; u32(f, fn).fill(0); const k = Math.min(b.length, n >>> 0); u8(p, n).set(b.subarray(0, k)); return k }
   })
   const at = e => { const r = canvas.getBoundingClientRect(); return [(e.clientX - r.left) * W / r.width, (e.clientY - r.top) * H / r.height] }
-  addEventListener('keydown', e => { wake(); if (e.repeat) return; const k = HID[e.code]; if (k === 41 && wanted) { if (recent()) return; told = performance.now() } if (k) { ev(1, k); if (k >= 40 && k < 83 && !e.metaKey) e.preventDefault() } if (e.key.length === 1 && !e.ctrlKey && !e.metaKey) ev(14, e.key.codePointAt(0)) })
+  // A phone or tablet says so at once, as a finger lifted before the first: its title names no keys.
+  if (finger) ev(13)
+  addEventListener('keydown', e => { wake(); finger = false; if (e.repeat) return; const k = HID[e.code]; if (k === 41 && wanted) { if (recent()) return; told = performance.now() } if (k) { ev(1, k); if (k >= 40 && k < 83 && !e.metaKey) e.preventDefault() } if (e.key.length === 1 && !e.ctrlKey && !e.metaKey) ev(14, e.key.codePointAt(0)) })
   addEventListener('keyup', e => { const k = HID[e.code]; if (k) ev(2, k) }); addEventListener('blur', () => { held = 0; told = performance.now(); ev(10) })
   // Browsers report only the first button down and the last one up as such; the others come as moves with other `buttons`.
   let held = 0; const press = (now, x, y) => { for (const [bit, code] of [[1, 1], [4, 2], [2, 3], [8, 4], [16, 5]]) if ((now ^ held) & bit) ev(now & bit ? 5 : 6, code, x, y); held = now }
-  canvas.addEventListener('pointermove', e => { const [x, y] = at(e); if (e.pointerType === 'touch') return ev(12, e.pointerId, x, y); ev(3, 0, x, y); ev(4, 0, e.movementX, e.movementY); press(e.buttons, x, y) })
-  canvas.addEventListener('pointerdown', e => { wake(); finger = e.pointerType === 'touch'; if (!finger) grab(); const [x, y] = at(e); canvas.setPointerCapture?.(e.pointerId); if (e.pointerType === 'touch') ev(11, e.pointerId, x, y); else press(e.buttons, x, y) })
+  canvas.addEventListener('pointermove', e => { const [x, y] = at(e); if (e.pointerType === 'touch') return ev(12, e.pointerId, x, y); finger = false; ev(3, 0, x, y); ev(4, 0, e.movementX, e.movementY); press(e.buttons, x, y) })
+  canvas.addEventListener('pointerdown', e => { wake(); finger = e.pointerType === 'touch'; if (!finger) grab(); else if (locked) { told = performance.now(); document.exitPointerLock(); return } const [x, y] = at(e); canvas.setPointerCapture?.(e.pointerId); if (finger) ev(11, e.pointerId, x, y); else press(e.buttons, x, y) })
   for (const n of ['pointerup', 'pointercancel']) canvas.addEventListener(n, e => { const [x, y] = at(e); if (e.pointerType === 'touch') ev(13, e.pointerId, x, y); else press(n === 'pointerup' ? e.buttons : 0, x, y) })
   canvas.addEventListener('wheel', e => { ev(7, 0, -e.deltaX / 100, -e.deltaY / 100); e.preventDefault() }, { passive: false }); canvas.addEventListener('contextmenu', e => e.preventDefault())
   const env = {}; for (const [k, f] of Object.entries(gpu)) env['bones_gpu_' + k] = safe(f, k === 'submit' || k === 'read_poll' ? -1 : 0); for (const [k, f] of Object.entries(plat)) env['bones_plat_' + k] = safe(f)

@@ -5,7 +5,7 @@ the sea is back. Every bell you carry slows you, so choose: one long round, or s
 ashore and keeps one bell. At the end the bells you saved play the tune, with gaps where the others belong, and the lighthouse is lit.
 
 **Play.** WASD, arrows, left stick or a thumb on the left walk; Shift, a trigger or a wide pull run. Drag, right stick or a thumb on the right look.
-Walk over a bell to take it and under the frame to hang what you carry. M turns the sound off, Space starts again after the end.
+Walk over a bell to take it and under the frame to hang what you carry. M turns the sound off, Escape, Start or the button on a touch screen opens the pause menu, and Space starts again after the end.
 
 ## How it is made
 

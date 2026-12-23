@@ -2,7 +2,7 @@
 
 An evening walk along a path through an autumn valley. Seven stone lanterns stand beside it. A sleeping one glimmers and rings softly from afar. Come within four metres and it wakes, with sparks, a bell and a little more music. After the seventh a light runs back along the path, fountains of sparks rise at every lantern, the camera shows the valley and dusk falls. There is nothing to lose.
 
-WASD or arrow keys, Shift to run, drag to look, M for silence. Left stick and right stick, or two thumbs on a touch screen.
+WASD or arrow keys, Shift to run, drag to look, M for silence. Left stick and right stick, or two thumbs on a touch screen. Escape, Start, another window or the button on a touch screen pauses.
 
 ## Text recipes
 
