@@ -1,0 +1,408 @@
+namespace market_rules
+
+// The market behind a door: what goes over the network, and the handful of functions a realm calls. `Town` has the functions of
+// `realm.World`, but knows nothing of sockets: `market_server` hangs it into a realm, `offline.blood` runs it in the player's own process.
+
+pub const GAME: str = "market"
+pub const VERSION: u32 = 1
+/// Numbers per figure: place, turn, hand sign, what it holds, colours, speed. Signs and goods go in steps of `CODE`, above
+/// `ClientDesc.jump`, so that nobody blends between them.
+pub const FIELDS: u64 = 8
+pub const CODE: i32 = 10000
+pub const JUMP: i32 = 3000
+
+/// From a player: who is this, words, a hand sign, the one button, trading, another look.
+pub const ASK_WHO: u16 = 1
+pub const ASK_SAY: u16 = 2
+pub const ASK_SIGN: u16 = 3
+pub const ASK_DO: u16 = 4
+pub const ASK_TRADE: u16 = 5
+pub const ASK_LOOK: u16 = 6
+/// To a player.
+pub const TELL_CARD: u16 = 1
+pub const TELL_HEARD: u16 = 2
+pub const TELL_PURSE: u16 = 3
+pub const TELL_HOUR: u16 = 4
+pub const TELL_DEAL: u16 = 5
+pub const TELL_NOTE: u16 = 6
+pub const TELL_PRICES: u16 = 7
+pub const TELL_YOU: u16 = 8
+
+/// What a client says of itself when it comes in: its look. Who somebody is, the realm finds out.
+pub fn Look.bytes(l: Look) -> Vec<u8> {
+    let w = net.Writer.new()
+    put_look(mut w, l)
+    w.finish()
+}
+/// From anybody: whatever does not make sense is some look or other.
+pub fn Look.read(data: [u8]) -> Look {
+    let r = net.Reader.new(data)
+    get_look(mut r)
+}
+fn put_look(mut w: net.Writer, l: Look) {
+    w.put(l.figure.to_u64(), 8)
+    for c in l.colours { w.put(c.to_u64(), 15) }
+}
+fn get_look(mut r: net.Reader) -> Look {
+    let figure = r.get(8).to_u8() % FIGURES
+    Look { figure, colours: [r.get(15).to_u16(), r.get(15).to_u16(), r.get(15).to_u16()] }
+}
+/// What is said of the numbers of a figure, so that they take little room: clothes change seldom, and what somebody does or lets go of
+/// is seen at once.
+pub fn shape() -> net.Shape {
+    net.Shape.of([net.Field {}, net.Field {}, net.Field {}, net.Field { least: 0, most: 5 * CODE, rare: true, soon: true }, net.Field { least: 0, most: 128 * CODE, rare: true, soon: true }
+        net.Field { least: 0, most: 0x3fffffff, rare: true }, net.Field { least: 0, most: 32767, rare: true }, net.Field { least: 0, most: 1023 }])
+}
+/// A figure as the numbers that travel.
+pub fn fields_of(p: Person) -> [i32; 8] {
+    let hands = p.goods.to_i32() + (if p.lit { 8i32 } else { 0 }) + 16 * p.lamp.to_i32()
+    [(p.body.x / PLACE).round().to_i32(), (p.body.z / PLACE).round().to_i32(), (p.body.yaw / ANGLE).round().to_i32(), p.act.code().to_i32() * CODE, hands * CODE
+        p.look.colours[0].to_i32() | (p.look.colours[1].to_i32() << 15), p.look.colours[2].to_i32(), (p.body.speed / PACE).round().to_i32()]
+}
+pub fn body_of(f: [i32]) -> Body { Body { x: f[0].to_f32() * PLACE, z: f[1].to_f32() * PLACE, yaw: f[2].to_f32() * ANGLE, speed: f[7].to_f32() * PACE } }
+
+/// One's own figure as `net.Client.drive` moves it: ahead of the server, and corrected by it.
+pub struct Me { pub ground: Ground, pub body: Body = Body {}, pub laden: bool = false }
+pub impl net.Mover for Me {
+    fn step(mut m: Me, input: u64) { m.body = m.body.step(m.ground, Stride.unpack(input), m.laden) }
+    fn correct(mut m: Me, f: [i32]) {
+        m.body = body_of(f)
+        m.laden = (f[4] / CODE) % 8 > 0
+    }
+}
+
+/// A player who is here. `keeps`: has an account, and what they own is written down.
+struct Guest { uid: u32, name: str, look: Look, keeps: bool, silent: u32 = 0, written: u64 = 0 }
+
+pub struct Town {
+    pub market: Market
+    pub roads: Roads
+    minds: Vec<Mind> = []
+    /// The players who are here. Of those who are not, the town knows nothing but how many coins they own together.
+    guests: Vec<Guest> = []
+    /// Records that changed, for whoever runs the town to keep (`ledger.blood`): a player's number and bytes. While nobody takes them out,
+    /// they are the town's memory.
+    pub changed: Vec<(u32, Vec<u8>)> = []
+}
+/// Townspeople have the numbers below this.
+pub const FIRST_PLAYER: u32 = 100000
+
+pub fn Town.new(folk: u32, seed: u64) -> Town {
+    let g = Ground.town()
+    let roads = Roads.new(g)
+    let t = Town { market: Market.new(move g, 1000000, seed), roads: move roads }
+    let d = net.Rng { state: seed * 31 + 7 }
+    for k in 0..folk {
+        let id = k + 1
+        let look = Look { figure: d.below(FIGURES.to_u64()).to_u8(), colours: [some_colour(mut d), some_colour(mut d), some_colour(mut d)] }
+        if !t.market.enter(id, folk_name(id), look, true) { continue }
+        let mind = Mind.new(id, seed)
+        // They have been here for a while already: everybody begins somewhere on their way.
+        if t.market.find(id) is .Some(i) {
+            for _ in 0..30u32 {
+                let s = place_in(first_spot() + d.below(SPOTS.len()).to_u32(), d.below(60).to_u32())
+                if t.market.ground.room(s.0, s.1) > 0.4 && t.roads.far(first_spot(), s.0, s.1) != NO_WAY {
+                    t.market.people[i].body = Body { x: (s.0 / PLACE).round() * PLACE, z: (s.1 / PLACE).round() * PLACE, yaw: (s.2 / ANGLE).round() * ANGLE }
+                    break
+                }
+            }
+            if mind.porter() && d.unit() < 0.6 { t.market.people[i].goods = (d.below(4) + 1).to_u8() }
+            if d.unit() < 0.3 { t.market.people[i].lamp = (d.below(LAMPS.to_u64()) + 1).to_u8() }
+        }
+        t.minds.push(mind)
+    }
+    t.market.near.sort(t.market.people)
+    t
+}
+/// Cloth as dyers make it: muted, now and then a bright one.
+pub fn some_colour(mut d: net.Rng) -> u16 {
+    let c = DYES[d.below(DYES.len())]
+    let shade = 0.75 + 0.45 * d.unit()
+    fifth((c >> 16) & 255, shade) | (fifth((c >> 8) & 255, shade) << 5) | (fifth(c & 255, shade) << 10)
+}
+fn fifth(v: u32, shade: f32) -> u16 { ((v.to_f32() * shade).min(255.0) / 8.3).to_u16() }
+pub const DYES: [u32; 18] = [0x7d2f2b, 0xa4502f, 0xc58a35, 0xd8c08a, 0x6d7b3a, 0x3f5f41, 0x2f6a6a, 0x34567a, 0x2c3a5c, 0x5a3f6b, 0x8a4a68, 0x9a7b5a, 0x6b5140, 0x4a4038, 0xb8ad98, 0xe4dcc8, 0x8d9aa0, 0xb03a48]
+/// A colour of a `Look`, 0..1 a channel, as painted.
+pub fn colour_of(c: u16) -> [f32; 3] { [(c & 31).to_f32() / 31.0, ((c >> 5) & 31).to_f32() / 31.0, ((c >> 10) & 31).to_f32() / 31.0] }
+
+/// Somebody knocks. None: come in; else why not.
+pub fn Town.full(t: Town) -> Option<str> {
+    if t.market.people.len() >= MOST_PEOPLE { return .Some("The market is full. Please come back later.") }
+    // What people own cannot be written down: better nobody new comes than that somebody loses it.
+    if t.changed.len() >= MOST_CHANGED { return .Some("The market cannot write its books just now. Please come back later.") }
+    .None
+}
+fn Town.guest(t: Town, uid: u32) -> Option<u64> { t.guests.find_index { g => g.uid == uid } }
+/// Somebody comes in, as the realm knows them. `record` is what was last written down of them, if anything; a newer one that still waits
+/// in `changed` goes before it.
+pub fn Town.enter(mut t: Town, mut s: net.Server, uid: u32, name: str, look: Look, keeps: bool, record: [u8], door: u64 = 0) {
+    if t.market.find(uid).is_some() { return }
+    let had: Option<Kept> = .None
+    let keeps = keeps
+    if keeps {
+        let last = if t.changed.find_index({ c => c.0 == uid }) is .Some(k) { t.changed[k].1.clone() } else { record.to_vec() }
+        had = read_record(last)
+        // Books that nobody can read are not written over: the player is a guest until somebody has looked at them.
+        if !last.is_empty() { keeps = if had is .Some(k) { k.coins.to_u64() <= t.market.away } else { false } }
+    }
+    if !t.market.enter(uid, name, look, false, had, door) { return }
+    t.guests.push(Guest { uid, name: name.clone(), look, keeps })
+    let w = net.Writer.new()
+    w.put(uid.to_u64(), 32)
+    s.tell(uid, TELL_YOU, w.finish(), true)
+    t.show(mut s, uid)
+}
+pub fn Town.leave(mut t: Town, mut s: net.Server, uid: u32) {
+    let .Some(i) = t.guest(uid) else { return }
+    let g = t.guests.swap_remove(i) catch { std.NotFound { .. } => return }
+    if t.market.leave(uid, g.keeps) is .Some(k) { t.write_down(uid, k.bytes()) }
+    s.remove(uid)
+}
+fn Town.show(t: Town, mut s: net.Server, uid: u32) {
+    let .Some(i) = t.market.find(uid) else { return }
+    let p = t.market.people[i]
+    s.put(uid, p.look.figure, if p.folk { 0 } else { uid }, p.body.x, p.body.z, fields_of(p))
+}
+
+/// A wish has come. Anything that makes no sense is dropped.
+pub fn Town.mail(mut t: Town, mut s: net.Server, uid: u32, m: net.Mail) {
+    if !t.market.heed(uid) { return }
+    let r = net.Reader.new(m.data)
+    match m.call {
+        ASK_WHO => {
+            for _ in 0..r.upto(32) {
+                let id = r.varint().to_u32()
+                if r.bad { return }
+                if t.market.find(id).is_some() { t.market.say(uid, .Card(id)) }
+            }
+        }
+        ASK_SAY => {
+            let text = r.text(MOST_LETTERS * 4)
+            if !r.bad && t.market.talk(uid, text) { t.hail(uid, 5.0) }
+        }
+        ASK_SIGN => {
+            let k = r.get(3)
+            if r.bad || k > 4 { return }
+            t.market.gesture(uid, ACTS[k])
+            if k == 1 || k == 2 { t.hail(uid, 7.0) }
+        }
+        ASK_DO => t.market.act_on(uid)
+        ASK_TRADE => {
+            let what = r.get(2)
+            let n = r.varint()
+            let (goods, lamp) = (r.flag(), r.flag())
+            if r.bad || n > 0xffffffff { return }
+            match what {
+                0 => t.market.ask(uid, n.to_u32())
+                1 => t.market.offer(uid, Offer { coins: n.to_u32(), goods, lamp })
+                2 => t.market.agree(uid, n.to_u32())
+                _ => t.market.walk_off(uid)
+            }
+        }
+        ASK_LOOK => {
+            let l = get_look(mut r)
+            if r.bad { return }
+            if t.market.find(uid) is .Some(i) {
+                if t.market.people[i].look.figure != l.figure { s.remove(uid) }
+                t.market.people[i].look = l
+            }
+        }
+        _ => {}
+    }
+}
+pub fn trade_mail(what: u64, n: u32, goods: bool, lamp: bool) -> Vec<u8> {
+    let w = net.Writer.new()
+    w.put(what, 2)
+    w.varint(n.to_u64())
+    w.flag(goods)
+    w.flag(lamp)
+    w.finish()
+}
+/// Townspeople near a player who greeted or spoke turn to them.
+fn Town.hail(mut t: Town, uid: u32, reach: f32) {
+    let .Some(i) = t.market.find(uid) else { return }
+    let b = t.market.people[i].body
+    let count: u32 = 0
+    for k in t.market.near.around(b.x, b.z, reach) {
+        let p = t.market.people[k.to_u64()]
+        if !p.folk || !within(p.body, b.x, b.z, reach) || count >= 3 { continue }
+        // Only those one looks at.
+        let to = facing(p.body.x - b.x, p.body.z - b.z)
+        if wrap(to - b.yaw).abs() > 0.8 { continue }
+        let j = p.id.to_u64() - 1
+        if j < t.minds.len() {
+            t.minds[j].hail(p.body, b.x, b.z, t.market.tick)
+            count += 1
+        }
+    }
+}
+
+pub fn Town.tick(mut t: Town, mut s: net.Server, tick: u32) {
+    for g in mut t.guests {
+        let .Some(i) = t.market.find(g.uid) else { continue }
+        // A late input is the last one for a while; after a quarter of a second without news one stands still.
+        match s.input(g.uid) {
+            .Some(v) => {
+                t.market.people[i].stride = Stride.unpack(v)
+                g.silent = 0
+            }
+            .None => {
+                g.silent += 1
+                if g.silent > 5 { t.market.people[i].stride = Stride {} }
+            }
+        }
+    }
+    t.think()
+    t.market.step()
+    t.keep_books()
+    for p in t.market.people {
+        s.put(p.id, p.look.figure, if p.folk { 0 } else { p.id }, p.body.x, p.body.z, fields_of(p))
+        if !p.folk { s.look(p.id, p.body.x, p.body.z) }
+    }
+    t.speak(mut s)
+}
+fn Town.think(mut t: Town) {
+    let m = t.market.tick
+    for k in 0..t.minds.len() {
+        let .Some(i) = t.market.find(t.minds[k].id) else { continue }
+        let b = t.market.people[i].body
+        let (goods, lit, deal) = (t.market.people[i].goods, t.market.people[i].lit, t.market.people[i].deal)
+        if deal != 0 {
+            t.haggle(i, deal)
+            continue
+        }
+        // Nobody here says no to business.
+        if t.market.people[i].asked != 0 && (m + t.minds[k].id) % 16 == 0 {
+            t.market.ask(t.minds[k].id, t.market.people[i].asked)
+            continue
+        }
+        let others: Vec<(f32, f32)> = []
+        if t.minds[k].doing == .Walk { for q in t.market.near.around(b.x, b.z, 1.9) { if q.to_u64() != i {
+            let o = t.market.people[q.to_u64()].body
+            others.push((o.x, o.z))
+        } } }
+        let (s, wish) = t.minds[k].think(t.market.ground, t.roads, b, goods, lit, t.market.hour, m, others)
+        t.market.people[i].stride = s
+        match wish {
+            .Do => t.market.act_on(t.minds[k].id)
+            .Sign(a) => t.market.gesture(t.minds[k].id, a)
+            .Say(n) => { let _ = t.market.talk(t.minds[k].id, LINES[n.to_u64() % LINES.len()]) }
+            .None => {}
+        }
+    }
+    // A full purse goes to the inn.
+    if m % 100 == 0 { for i in 0..t.market.people.len() { if t.market.people[i].folk && t.market.people[i].coins > 40 { let _ = t.market.pay(.Some(i), .None, 25) } } }
+}
+/// A townsperson trades: takes goods for a fair price, and sells a painted lantern for a little more than the stall does.
+fn Town.haggle(mut t: Town, i: u64, number: u32) {
+    let id = t.market.people[i].id
+    let .Some(d) = t.market.deal_of(number) else { return }
+    let side: u64 = if d.ids[0] == id { 0 } else { 1 }
+    if t.market.find(d.ids[1 - side]) is .Some(j) {
+        let (a, b) = (t.market.people[i].body, t.market.people[j].body)
+        let to = facing(b.x - a.x, b.z - a.z)
+        t.market.people[i].stride = Stride { yaw: to, push: if wrap(to - a.yaw).abs() > 0.2 { 0.08 } else { 0.0 } }
+        if t.market.tick % 16 != id % 16 { return }
+        let theirs = d.gives[1 - side]
+        let p = t.market.people[i]
+        let want = if theirs.goods && p.goods == 0 { Offer { coins: std.num.min(WORTH[t.market.people[j].goods.to_u64()], p.coins) } } else if theirs.coins >= LAMP_PRICE + 2 && p.lamp > 0 && !theirs.goods { Offer { lamp: true } } else { Offer {} }
+        if want != d.gives[side] { return t.market.offer(id, want) }
+        if want != (Offer {}) && !(theirs.lamp && p.lamp > 0) || theirs.coins > 0 && !theirs.goods && p.lamp == 0 { t.market.agree(id, d.round) }
+    }
+}
+
+/// Turns what the market says into mail.
+fn Town.speak(mut t: Town, mut s: net.Server) {
+    for q in move std.mem.take(mut t.market.out) {
+        let w = net.Writer.new()
+        let reliable = true
+        let call = match q.word {
+            .Card(id) => {
+                let .Some(i) = t.market.find(id) else { continue }
+                w.varint(id.to_u64())
+                w.text(t.market.people[i].name)
+                w.flag(t.market.people[i].folk)
+                TELL_CARD
+            }
+            .Heard(id, text) => {
+                w.varint(id.to_u64())
+                w.text(text)
+                TELL_HEARD
+            }
+            .Purse => {
+                let .Some(i) = t.market.find(q.to) else { continue }
+                w.varint(t.market.people[i].coins.to_u64())
+                TELL_PURSE
+            }
+            .Hour => {
+                w.put(match t.market.hour { .Quiet => 0, .Gather => 1, .Rise => 2 }, 2)
+                w.put(t.market.hour_ends.to_u64(), 32)
+                w.put(t.market.tick.to_u64(), 32)
+                TELL_HOUR
+            }
+            .Deal => {
+                t.write_deal(mut w, q.to)
+                TELL_DEAL
+            }
+            .Note(n, k) => {
+                w.put(note_code(n), 5)
+                w.varint(k.to_u64())
+                TELL_NOTE
+            }
+            .Prices => {
+                for k in 0..STALLS.len() { w.put(t.market.price(k.to_u32()).to_u64(), 4) }
+                for k in t.market.piles { w.put(k.to_u64(), 5) }
+                w.varint(t.market.lit.to_u64())
+                reliable = false
+                TELL_PRICES
+            }
+        }
+        s.tell(q.to, call, w.finish(), reliable)
+    }
+}
+fn Town.write_deal(t: Town, mut w: net.Writer, uid: u32) {
+    let .Some(i) = t.market.find(uid) else { return w.flag(false) }
+    let p = t.market.people[i]
+    let .Some(d) = t.market.deal_of(p.deal) else {
+        // No table yet: somebody asks, or is asked.
+        w.flag(p.asked != 0 || p.asks != 0)
+        if p.asked == 0 && p.asks == 0 { return }
+        w.flag(false)
+        w.flag(p.asked == 0)
+        w.varint((if p.asked != 0 { p.asked } else { p.asks }).to_u64())
+        return
+    }
+    let side: u64 = if d.ids[0] == uid { 0 } else { 1 }
+    w.flag(true)
+    w.flag(true)
+    w.flag(side == 0)
+    w.varint(d.ids[1 - side].to_u64())
+    w.varint(d.round.to_u64())
+    for k in [side, 1 - side] {
+        w.varint(d.gives[k].coins.to_u64())
+        w.flag(d.gives[k].goods)
+        w.flag(d.gives[k].lamp)
+        w.flag(d.yes[k] == d.round)
+        let i = t.market.find(d.ids[k])
+        w.put(match i { .Some(i) => t.market.people[i].goods.to_u64(), .None => 0 }, 3)
+        w.put(match i { .Some(i) => t.market.people[i].lamp.to_u64(), .None => 0 }, 3)
+    }
+}
+@derive(Copy) pub struct Side { pub coins: u32 = 0, pub goods: bool = false, pub lamp: bool = false, pub yes: bool = false, pub holds: u8 = 0, pub owns: u8 = 0 }
+/// The trade one is in, as a player sees it: the other end of `write_deal`. `mine`: one asked for it oneself. Until it is `opened` it is
+/// only a question, which holds nobody up.
+@derive(Copy) pub struct Table { pub open: bool = false, pub opened: bool = false, pub mine: bool = false, pub other: u32 = 0, pub round: u32 = 0, pub you: Side = Side {}, pub them: Side = Side {} }
+pub fn read_deal(mut r: net.Reader) -> Table {
+    if !r.flag() { return Table {} }
+    let t = Table { open: true, opened: r.flag(), mine: r.flag(), other: r.varint().to_u32() }
+    if !t.opened { return if r.bad { Table {} } else { t } }
+    t.round = r.varint().to_u32()
+    t.you = read_side(mut r)
+    t.them = read_side(mut r)
+    if r.bad { Table {} } else { t }
+}
+fn read_side(mut r: net.Reader) -> Side { Side { coins: r.varint().to_u32(), goods: r.flag(), lamp: r.flag(), yes: r.flag(), holds: std.num.min(r.get(3), 4).to_u8(), owns: std.num.min(r.get(3), 6).to_u8() } }
+pub const NOTES: [Note; 14] = [Note.Took, Note.Sold, Note.Bought, Note.Lit, Note.Empty, Note.Poor, Note.Full, Note.Traded, Note.Parted, Note.Asked, Note.Gift, Note.Slow, Note.Refused, Note.Enough]
+/// Records that may wait for a store that does not take them.
+pub const MOST_CHANGED: u64 = 5000
+fn note_code(n: Note) -> u64 { NOTES.find_index({ x => x == n }) ?? 0 }
