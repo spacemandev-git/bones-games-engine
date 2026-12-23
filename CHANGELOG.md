@@ -14,6 +14,8 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - `cast`: hair looks like hair: it covers the whole head at every distance, falls in fine strands from a parting and shines along them. All ready characters have it, and beards, fur and the knight's plume are made the same way. `hair cut=curtain`, `side`, `crop`, `chin`, `layers` or `back` in a recipe picks a haircut, and its numbers make new ones.
 - `geo.Material.strands` lights any surface as hair.
 - `cast.Options`: a part left out with `without` can be put back in another form with `extra`; until now `without` removed the added line as well.
+- `cast`: five low-poly heroes, `fighter`, `archer`, `mender`, `veteran` and `smith`, and recipe words for their gear: belts with buckles, pouches, harness, shoulder plates, quilted panels, cloak, hood, scarf, apron, braid, scabbard, quiver and more
+- `cast`: `Fighter` moves a character with sword, axe, hammer, bow or staff: it draws and stows, stands ready, strikes, blocks, leaps, looses arrows that fly, casts, and tells the game when a blow lands. [`games/heroes`](games/heroes/README.md) shows all of it.
 - `cast`: people in clear flat planes. The line `look facet` in a recipe builds them on the same skeleton with the same moves; `wayfarer` and `wanderer` are two to start from, and [the README](engine/cast/README.md) lists the functions for gear and haircuts of your own.
 - Native games run without a graphics card or driver when nothing is drawn: `BONES_HEADLESS=1 BONES_DRAW=0`, for tests of the game itself on a server. So does `tools/bones playtest --draw=false`.
 - `tools/bones playtest GAME --paths` also writes where the player went in every run, with goals and findings, as a text file to draw or measure.

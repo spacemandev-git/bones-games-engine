@@ -4,6 +4,7 @@
 ///   MOVE=cut           the move they make again and again         VIEW=strip   eight moments of MOVE side by side
 ///   TURN=30            degrees they are turned                    VIEW=one     one figure; AT=face|chest|hands|feet comes closer
 ///   GO=1.4             walks or runs on the spot at that speed    ARMED=1      weapon in hand
+///   VIEW=court         all five in a small scene by a fire, each at practice; LOOK=1.5 stands still at that second of the camera's way
 namespace heroes
 
 const EVERYONE: [str; 5] = ["fighter", "archer", "mender", "veteran", "smith"]
@@ -22,7 +23,16 @@ pub struct Game {
     armed: bool = false
     ticks: u32 = 0
     pause: f32 = 0.6
+    court: Option<Court> = .None
 }
+/// Where the five stand in the court, how they are turned, and what they do there in turn.
+const PLACES: [(str, f32, f32, f32, [str; 3]); 5] = [
+    ("fighter", 0.15, 0.10, 14.0, ["cut", "sweep", "block"])
+    ("archer", -2.35, 0.35, -34.0, ["shoot", "shoot", "shoot"])
+    ("mender", 1.50, -0.80, -16.0, ["cast", "raise", "cast"])
+    ("veteran", -1.15, -0.85, 10.0, ["chop", "block", "swing"])
+    ("smith", 2.85, -0.10, 12.0, ["slam", "chop", "slam"])
+]
 fn v3(x: f32, y: f32, z: f32) -> math.Vec3 { math.Vec3 { x, y, z } }
 fn number(name: str, d: f32) -> f32 needs { rhi.Plat } {
     if app.env(name) is .Some(s) { return (std.num.parse_f64(s) ?? d.to_f64()).to_f32() }
@@ -50,6 +60,33 @@ fn Game.enter(mut g: Game, name: str) needs { rhi.Host, rhi.Plat } fails { cast.
         g.who.push(move f)
     }
 }
+/// All five on their places, weapons in hand.
+fn Game.gather(mut g: Game) needs { rhi.Host } fails { cast.Bad } {
+    g.court = .Some(Court.new(mut g.batch))
+    for p in PLACES {
+        let f = cast.Fighter.new(cast.Actor.new(mut g.batch, cast.make(p.0, cast.Options {})?))?
+        f.arm()
+        f.actor.walker.yaw = 3.14159 + p.3 * 0.0174533
+        f.actor.walker.at = v3(p.1, 0.0, p.2)
+        g.who.push(move f)
+    }
+}
+/// A step of the court: one after another makes a move, then steps back to its place.
+fn Game.practise(mut g: Game) {
+    let ticks = g.ticks
+    let i: u32 = 0
+    for f in mut g.who {
+        let p = PLACES[i.to_u64()]
+        let beat = ticks + i * 83
+        i += 1
+        if beat % 330 == 60 { f.play(p.4[(beat / 330 % 3).to_u64()]) catch { cast.Bad { .. } => {} } }
+        // How far it has come forward.
+        let (sn, cs) = std.f32.sin_cos(p.3 * 0.0174533)
+        let gone = (f.actor.walker.at.x - p.1) * sn + (f.actor.walker.at.z - p.2) * cs
+        let back = f.doing() == "" && gone > 0.04
+        f.tick(cast.Act { go: anim.Move { forward: if back { -0.7 } else { 0.0 } } }, 1.0 / 60.0) { _x, _z => 0.0 }
+    }
+}
 pub fn init() -> Game needs { rhi.Host, rhi.Plat } {
     let a = app.App.open("Heroes", 1280, 720)
     let f = gfx.Frame.new()
@@ -60,6 +97,13 @@ pub fn init() -> Game needs { rhi.Host, rhi.Plat } {
     m.tri(0, 2, 3)
     let g = Game { app: a, frame: f, batch: b, floor: 0, view: app.env("VIEW") ?? "turn", at: app.env("AT") ?? "all", act: app.env("MOVE") ?? "", turn: number("TURN", 25.0), go: number("GO", 0.0), armed: number("ARMED", 0.0) > 0.0 }
     g.floor = g.batch.add_mesh(m, geo.Material { albedo: v3(0.055, 0.057, 0.066), rough: 0.95 })
+    if g.view == "court" {
+        g.gather() catch { cast.Bad { why } => {
+            app.log(why)
+            g.app.quit = true
+        } }
+        return g
+    }
     let who = app.env("WHO") ?? "fighter"
     for i in 0..EVERYONE.len() { if EVERYONE[i] == who { g.which = i } }
     g.enter(who) catch { cast.Bad { why } => {
@@ -71,7 +115,7 @@ pub fn init() -> Game needs { rhi.Host, rhi.Plat } {
 pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat } {
     if !g.app.begin() || g.who.is_empty() { return }
     g.ticks += 1
-    if g.view != "strip" {
+    if g.view == "court" { g.practise() } else if g.view != "strip" {
         for f in mut g.who {
             if g.view == "turn" && !g.app.headless { f.actor.walker.yaw += 0.006 }
             if !g.act.is_empty() && f.doing() == "" {
@@ -99,8 +143,14 @@ pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat } {
         dist *= near
     }
     let eye = first.add(v3(0.0, dist * 0.09, dist))
+    let t = number("LOOK", g.ticks.to_f32() / 60.0)
+    if g.view == "court" {
+        fov = 0.50
+        first = v3(0.20, 1.02, 0.0)
+        eye = v3(0.4 + 1.5 * (t * 0.16 - 0.5).sin(), 1.50 + 0.15 * (t * 0.11).sin(), 7.5)
+    }
     g.batch.clear()
-    g.batch.push(g.floor, math.Mat4.IDENTITY)
+    if g.court is .Some(k) { k.draw(mut g.batch, t) } else { g.batch.push(g.floor, math.Mat4.IDENTITY) }
     for f in g.who { f.actor.draw_level(mut g.batch, 0) }
     g.batch.upload()
     let back = v3(0.050, 0.052, 0.060)
@@ -109,6 +159,14 @@ pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat } {
         gfx.Light { pos: v3(3.4, 2.8, -2.6), range: 12.0, color: v3(30.0, 38.0, 52.0) }
         gfx.Light { pos: v3(-3.6, 2.4, -2.4), range: 12.0, color: v3(40.0, 27.0, 15.0) }
     ]
+    if g.view == "court" {
+        env = dusk()
+        let mender = g.who[2]
+        lights = [
+            gfx.Light { pos: FIRE.add(v3(0.0, 0.62, 0.0)), range: 13.0, color: v3(46.0, 19.0, 6.0).scale(flicker(t)) }
+            gfx.Light { pos: mender.tip(), range: 7.0, color: v3(2.2, 6.4, 8.0).scale(mender.light()), shadow: false }
+        ]
+    }
     g.frame.begin(g.app.w, g.app.h, g.app.time, gfx.Camera { eye, target: first, fov }, env, lights)
     let c = rhi.Cmd.new()
     for k in g.frame.shadows() {
