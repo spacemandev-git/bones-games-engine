@@ -86,7 +86,13 @@ void bones_gpu_resize(uint32_t w, uint32_t h) { if (!D || !w || !h || (fit(w) ==
 void bones_gpu_size(uint32_t *w, uint32_t *h) { *w = W ? W : 1; *h = H ? H : 1; }
 // A driver that has stopped would hold the game for ever inside wgpuDevicePoll, so waiting is done here, with an end.
 // Each frame and each read leaves a mark behind its work; when none is reached for WAIT_MS the program ends.
-enum { WAIT_MS = 20000 }; static uint64_t marks, reached;
+// macOS compiles shaders inside that wait: over three minutes were seen for a healthy first start on a busy Mac.
+#ifdef __APPLE__
+enum { WAIT_MS = 900000 };
+#else
+enum { WAIT_MS = 120000 };
+#endif
+static uint64_t marks, reached;
 static void on_mark(WGPUQueueWorkDoneStatus s, WGPUStringView m, void *u, void *v) { uint64_t k = (uint64_t)(uintptr_t)u; if (k > reached) reached = k; }
 static void mark(void) { wgpuQueueOnSubmittedWorkDone(Q, (WGPUQueueWorkDoneCallbackInfo){ .mode = WGPUCallbackMode_AllowSpontaneous, .callback = on_mark, .userdata1 = (void *)(uintptr_t)++marks }); }
 static void poll_gpu(int wait) { static uint64_t seen, since; for (;;) { wgpuDevicePoll(D, 0, NULL); if (lost) return; uint64_t t = SDL_GetTicks();

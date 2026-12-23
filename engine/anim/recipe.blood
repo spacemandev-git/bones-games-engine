@@ -81,11 +81,25 @@ pub const POSES: [(str, str); 12] = [
     ("hang", "arms up 172 elbows bend 6 hands grip 1 legs forward 6 knees bend 12 feet point 34 head up 6")
 ]
 
-fn bad(at: str, why: str) -> Bad { Bad { why: "in \"${at}\": ${why}" } }
+/// Enough of a text to find it again.
+fn brief(s: str) -> str { if s.len() <= 100 { s.clone() } else { "${s[0..s.floor_char_boundary(96)]}..." } }
+fn bad(at: str, why: str) -> Bad { Bad { why: "in \"${brief(at)}\": ${why}" } }
 fn words_of(s: str) -> Vec<str> { [w.clone() for w in s.replace(",", " ").replace("\t", " ").split(" ") if !w.is_empty()] }
 fn number(s: str) -> Option<f32> {
     let x = std.num.parse_f64(s) catch { std.Malformed { .. } => return .None }
-    .Some(x.to_f32())
+    if x.to_f32().abs() < 1.0e9 { .Some(x.to_f32()) } else { .None }
+}
+/// A number, or what is wrong with it. Beyond `most` either way nothing useful can be meant.
+fn amount(w: [str], i: u64, at: str, most: f32) -> f32 fails { Bad } {
+    if i >= w.len() { fail bad(at, "\"${brief(w[i - 1])}\" needs a number after it") }
+    let .Some(x) = number(w[i]) else { fail bad(at, "\"${brief(w[i])}\" is not a number") }
+    if x.abs() > most { fail bad(at, "${brief(w[i])} is too much for \"${brief(w[i - 1])}\"; stay within ${fixed(most, 0)}") }
+    x
+}
+/// The shortest text that reads back as the same number.
+fn exact(x: f32) -> str {
+    let s = "$x"
+    if s == "-0.0" { "0" } else if s.ends_with(".0") { s[0..s.len() - 2].clone() } else { s }
 }
 /// Splits "arm_r", "arms", "hands" into the part and the sides it names (0 left, 1 right).
 fn part_of(w: str) -> (str, u64, u64) {
@@ -128,24 +142,25 @@ fn apply_words(mut k: Pose, w: [str], at: str) fails { Bad } {
             part = name
             lo = l
             hi = h
-            if (part == "arm" || part == "elbow" || part == "hand" || part == "shoulder" || part == "leg" || part == "knee" || part == "foot") == false && l + 1 == h { fail bad(at, "\"${x}\": the ${part} has no left or right") }
+            if (part == "arm" || part == "elbow" || part == "hand" || part == "shoulder" || part == "leg" || part == "knee" || part == "foot") == false && l + 1 == h { fail bad(at, "\"${brief(x)}\": the ${part} has no left or right") }
             continue
         }
-        if part.is_empty() { fail bad(at, "\"${x}\" is neither a body part nor a pose. Parts: body, root, hips, spine, head, shoulder_l, arm_l, elbow_l, hand_l, leg_l, knee_l, foot_l (or _r, or both: arms, legs, feet). Poses: ${std.text.join([p.0.clone() for p in POSES], ", ")}") }
+        if part.is_empty() { fail bad(at, "\"${brief(x)}\" is neither a body part nor a pose. Parts: body, root, hips, spine, head, shoulder_l, arm_l, elbow_l, hand_l, leg_l, knee_l, foot_l (or _r, or both: arms, legs, feet). Poses: ${std.text.join([p.0.clone() for p in POSES], ", ")}") }
         // hand_r at X Y Z: outward, above the ground, forward.
         if part == "hand" && x == "at" {
             if i + 2 >= w.len() || number(w[i]) is .None || number(w[i + 1]) is .None || number(w[i + 2]) is .None { fail bad(at, "\"hand at\" needs three numbers: outward, above the ground and forward, in metres") }
             for s in lo..hi {
                 k.body.c[arm(s, HAND_IK)] = 1.0
-                for n in 0..3u64 { k.body.c[arm(s, HAND_X + n)] = number(w[i + n]) ?? 0.0 }
+                for n in 0..3u64 { k.body.c[arm(s, HAND_X + n)] = amount(w, i + n, at, 100.0)? }
             }
             i += 3
             continue
         }
         let given: Option<f32> = if i < w.len() { number(w[i]) } else { .None }
+        if given is .Some(_) { let _ = amount(w, i, at, 10000.0)? }
         if part == "root" {
             let n = given ?? 1.0
-            if x == "forward" { k.at.z = -n } else if x == "back" { k.at.z = n } else if x == "right" { k.at.x = n } else if x == "left" { k.at.x = -n } else if x == "turn_l" { k.at.yaw = deg(n) } else if x == "turn_r" { k.at.yaw = -deg(n) } else { fail bad(at, "root has no verb \"${x}\"; use forward, back, left, right, turn_l, turn_r (from the start of the clip)") }
+            if x == "forward" { k.at.z = -n } else if x == "back" { k.at.z = n } else if x == "right" { k.at.x = n } else if x == "left" { k.at.x = -n } else if x == "turn_l" { k.at.yaw = deg(n) } else if x == "turn_r" { k.at.yaw = -deg(n) } else { fail bad(at, "root has no verb \"${brief(x)}\"; use forward, back, left, right, turn_l, turn_r (from the start of the clip)") }
             if given is .Some(_) { i += 1 }
             continue
         }
@@ -164,7 +179,7 @@ fn apply_words(mut k: Pose, w: [str], at: str) fails { Bad } {
                 }
             } }
         }
-        if !hit { fail bad(at, "${part} has no verb \"${x}\"; use ${verbs_for(part)}") }
+        if !hit { fail bad(at, "${part} has no verb \"${brief(x)}\"; use ${verbs_for(part)}") }
         if given is .Some(_) { i += 1 }
     }
 }
@@ -173,6 +188,8 @@ fn has_verb(part: str, x: str) -> bool {
     false
 }
 
+const LONGEST: f32 = 300.0
+const MOST_KEYS: u64 = 500
 /// Reads a recipe. Header entries: `name WORD`, `loop`, `length SECONDS`, `breathe COUNT`. Key entries: `TIME words`,
 /// with `event WORD` anywhere in them. The first key should be at 0; without one the motion starts from idle.
 pub fn Recipe.parse(text: str) -> Recipe fails { Bad } {
@@ -188,7 +205,9 @@ pub fn Recipe.parse(text: str) -> Recipe fails { Bad } {
             if w.len() == 0 { continue }
             if number(w[0]) is .Some(t) {
                 if r.keys.len() == 0 && t > 0.0 { r.keys.push(k) }
-                if t < 0.0 || r.keys.len() > 0 && t <= r.keys[r.keys.len() - 1].t { fail bad(at, "times must grow; this one is not after ${fixed(k.t, 2)}") }
+                if t < 0.0 || r.keys.len() > 0 && t <= r.keys[r.keys.len() - 1].t { fail bad(at, "times must grow; this one is not after ${exact(k.t)}") }
+                if t > LONGEST { fail bad(at, "a motion lasts at most ${LONGEST} seconds") }
+                if r.keys.len() >= MOST_KEYS { fail bad(at, "a motion has at most $MOST_KEYS keys") }
                 k.t = t
                 k.snap = false
                 let rest: Vec<str> = []
@@ -205,7 +224,7 @@ pub fn Recipe.parse(text: str) -> Recipe fails { Bad } {
                 }
                 apply_words(mut k, rest, at)?
                 r.keys.push(k)
-            } else if w[0] == "loop" { r.looped = true } else if w[0] == "once" { r.looped = false } else if w[0] == "name" && w.len() > 1 { r.name = w[1].clone() } else if w[0] == "length" && w.len() > 1 { length = number(w[1]) ?? -1.0 } else if w[0] == "breathe" { r.breaths = (if w.len() > 1 { number(w[1]) ?? 1.0 } else { 1.0 }).to_u32() } else { fail bad(at, "a key starts with its time in seconds, as in \"0.4 arm_r up 80\"; other entries are name, loop, once, length, breathe") }
+            } else if w[0] == "loop" { r.looped = true } else if w[0] == "once" { r.looped = false } else if w[0] == "name" && w.len() > 1 { r.name = w[1].clone() } else if w[0] == "length" && w.len() > 1 { length = amount(w, 1, at, LONGEST)? } else if w[0] == "breathe" { r.breaths = (if w.len() > 1 { amount(w, 1, at, 1000.0)? } else { 1.0 }).to_u32() } else { fail bad(at, "a key starts with its time in seconds, as in \"0.4 arm_r up 80\"; other entries are name, loop, once, length, breathe") }
         }
     }
     if r.keys.len() == 0 { fail Bad { why: "the recipe has no keys; write at least \"0 idle; 1 arm_r up 80\"" } }

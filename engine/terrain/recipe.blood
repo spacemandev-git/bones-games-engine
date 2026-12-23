@@ -127,6 +127,8 @@ pub struct Recipe {
     pub steps: Vec<Step> = []
     pub ground: Vec<Rule> = []
     pub tints: Vec<Tint> = []
+    /// What `Recipe.describe` was told and did not understand. Not part of the text form.
+    pub unknown: Vec<str> = []
 }
 /// What to change, as one sentence.
 pub struct Bad { pub why: str }
@@ -167,6 +169,8 @@ fn Fields.put(mut f: Fields, name: str, v: str) {
     f.out.push("=")
     f.out.push(v)
 }
+/// A word quoted in a message, cut when it is very long.
+fn clip(s: str) -> str { if s.len() <= 80 { s.clone() } else { "${s[0..s.floor_char_boundary(76)]}..." } }
 fn number(s: str) -> Option<f32> {
     let v = std.num.parse_f64(s) catch { std.Malformed { .. } => return .None }
     .Some(v.to_f32())
@@ -174,7 +178,7 @@ fn number(s: str) -> Option<f32> {
 fn Fields.num(mut f: Fields, name: str, now: f32, lo: f32, hi: f32) -> f32 {
     let v = now
     if f.given(name) is .Some(s) {
-        if number(s) is .Some(x) { v = x } else { f.fault("${name}=${s} is not a number; write a number from ${lo} to ${hi}") }
+        if number(s) is .Some(x) { v = x } else { f.fault("${name}=${clip(s)} is not a number; write a number from ${lo} to ${hi}") }
     }
     if !(v >= lo && v <= hi) { f.fault("${name}=${v} is out of range; use a number from ${lo} to ${hi}") }
     f.put(name, "${v}")
@@ -184,7 +188,7 @@ fn Fields.count(mut f: Fields, name: str, now: u32, lo: u32, hi: u32) -> u32 {
     let v = now
     if f.given(name) is .Some(s) {
         let n: u64 = std.num.parse_u64(s) ?? std.u64.MAX
-        if n > 4294967295u64 { f.fault("${name}=${s} is not a whole number; write one from ${lo} to ${hi}") } else { v = n.to_u32() }
+        if n > 4294967295u64 { f.fault("${name}=${clip(s)} is not a whole number; write one from ${lo} to ${hi}") } else { v = n.to_u32() }
     }
     if v < lo || v > hi { f.fault("${name}=${v} is out of range; use a whole number from ${lo} to ${hi}") }
     f.put(name, "${v}")
@@ -198,15 +202,45 @@ fn Fields.pick(mut f: Fields, name: str, now: u32, options: [str]) -> u32 {
             v = i.to_u32()
             found = true
         } }
-        if !found { f.fault("${name}=${s} is unknown; use one of ${listed(options)}") }
+        if !found { f.fault("${name}=${clip(s)} is unknown; use one of ${listed(options)}") }
     }
     if v.to_u64() < options.len() { f.put(name, options[v.to_u64()]) } else { f.fault("${name} is out of range; use one of ${listed(options)}") }
     v
 }
 fn Fields.text(mut f: Fields, name: str, now: str) -> str {
-    let v = f.given(name) ?? now.clone()
-    f.put(name, v)
+    let v = if f.given(name) is .Some(s) { unescape(s) } else { now.clone() }
+    f.put(name, escape(v))
     v
+}
+/// Free text as one word: spaces and the signs the format uses become `%20` and the like.
+fn escape(s: str) -> str {
+    let out = std.bytes.Bytes.new()
+    for b in std.bytes.of_str(s) {
+        if b <= 32 || b == '#' || b == '=' || b == '%' || b == 127 {
+            out.push_byte('%')
+            for d in [b / 16, b % 16] { out.push_byte(if d < 10 { d + 48 } else { d + 55 }) }
+        } else { out.push_byte(b) }
+    }
+    out.to_str() ?? ""
+}
+fn unescape(s: str) -> str {
+    let b = std.bytes.of_str(s)
+    let out = std.bytes.Bytes.new()
+    let digit = "0123456789ABCDEF"
+    let i: u64 = 0
+    while i < b.len() {
+        if b[i] == '%' && i + 2 < b.len() && s.is_char_boundary(i + 1) && s.is_char_boundary(i + 2) && s.is_char_boundary(i + 3) {
+            let (h, l) = (digit.find(s[i + 1..i + 2]) ?? 16, digit.find(s[i + 2..i + 3]) ?? 16)
+            if h < 8 && l < 16 {
+                out.push_byte((h * 16 + l).to_u8())
+                i += 3
+                continue
+            }
+        }
+        out.push_byte(b[i])
+        i += 1
+    }
+    out.to_str() ?? s.clone()
 }
 fn Fields.range(mut f: Fields, name: str, now: Range, all: Range) -> Range {
     let v = now
@@ -221,7 +255,7 @@ fn Fields.range(mut f: Fields, name: str, now: Range, all: Range) -> Range {
         let p = body.split("..")
         let lo: Option<f32> = if p.len() != 2 { .None } else if p[0].is_empty() { .Some(all.lo) } else { number(p[0]) }
         let hi: Option<f32> = if p.len() != 2 { .None } else if p[1].is_empty() { .Some(all.hi) } else { number(p[1]) }
-        if lo is .Some(a) && hi is .Some(b) && soft >= 0.0 && a <= b { v = Range { lo: a, hi: b, soft } } else { f.fault("${name}=${s} is not a range; write low..high~fade, for example ${name}=10..50~5") }
+        if lo is .Some(a) && hi is .Some(b) && soft >= 0.0 && a <= b { v = Range { lo: a, hi: b, soft } } else { f.fault("${name}=${clip(s)} is not a range; write low..high~fade, for example ${name}=10..50~5") }
     }
     if v.lo != all.lo || v.hi != all.hi { f.put(name, if v.soft > 0.0 { "${v.lo}..${v.hi}~${v.soft}" } else { "${v.lo}..${v.hi}" }) }
     v
@@ -230,10 +264,10 @@ fn Fields.points(mut f: Fields, name: str, now: [f32], least: u64) -> Vec<f32> {
     let v: Vec<f32> = [x for x in now]
     if f.given(name) is .Some(s) {
         v.clear()
-        for t in s.split(",") { if number(t) is .Some(x) { v.push(x) } else { f.fault("${name} holds '${t}', which is not a number; write x,z,x,z,… in metres") } }
+        for t in s.split(",") { if number(t) is .Some(x) { v.push(x) } else { f.fault("${name} holds '${clip(t)}', which is not a number; write x,z,x,z,… in metres") } }
     }
     if v.len() < least || v.len() % 2 != 0 { f.fault("${name} needs at least ${least / 2} points as x,z,x,z,…") }
-    for x in v { if !x.is_finite() { f.fault("${name} holds a number that is not finite") } }
+    for x in v { if !(x.abs() <= FAR) { f.fault("${name} holds ${x}; points lie within ${FAR} metres of the middle") } }
     let t = ""
     for i in 0..v.len() { t.push(if i == 0 { "${v[i]}" } else { ",${v[i]}" }) }
     f.put(name, t)
@@ -326,7 +360,7 @@ fn Fields.head(mut f: Fields, mut r: Recipe) {
 fn Fields.leftover(mut f: Fields) {
     for i in 0..f.keys.len() { if !f.used[i] {
         let seen = f.seen.clone()
-        f.fault("there is no field '${f.keys[i]}'; the fields are ${listed(seen)}")
+        f.fault("there is no field '${clip(f.keys[i])}'; the fields are ${listed(seen)}")
     } }
 }
 
@@ -364,10 +398,11 @@ pub fn Recipe.parse(text: str) -> Recipe fails { Bad } {
         let line = raw.split("#")[0].trim()
         let words = [w.clone() for w in line.split(" ") if !w.is_empty()]
         if words.len() == 0 { continue }
-        let f = Fields { what: "line ${row}, ${words[0]}", reading: true }
+        let f = Fields { what: "line ${row}, ${clip(words[0])}", reading: true }
         for i in 1..words.len() {
             let p = words[i].split("=")
-            if p.len() != 2 { fail Bad { why: "${f.what}: '${words[i]}' should be written field=value, without spaces" } }
+            if p.len() != 2 { fail Bad { why: "${f.what}: '${clip(words[i])}' should be written field=value, without spaces" } }
+            if f.keys.contains(p[0]) { fail Bad { why: "${f.what}: '${clip(p[0])}' is given twice; keep one" } }
             f.keys.push(p[0].clone())
             f.vals.push(p[1].clone())
             f.used.push(false)
@@ -384,7 +419,7 @@ pub fn Recipe.parse(text: str) -> Recipe fails { Bad } {
             let k = f.step(s)
             r.steps.push(k)
         } else {
-            fail Bad { why: "line ${row}: there is no step '${words[0]}'; the steps are ${listed(NAMES)}, and ground, tint" }
+            fail Bad { why: "line ${row}: there is no step '${clip(words[0])}'; the steps are ${listed(NAMES)}, and ground, tint" }
         }
         f.leftover()
         if !f.err.is_empty() { fail Bad { why: f.err } }
@@ -418,15 +453,15 @@ pub fn Recipe.problem(r: Recipe) -> str {
 
 test "recipes survive print and parse" {
     let r = Recipe {
-        name: "x", seed: 9, sea: 12.5
-        steps: [.Level(Level { height: 3.1 }), .Noise(Noise { kind: .Ridged, join: .Max, scale: 333.3 }), .Road(Road { path: [0.0, 1.5, -20.25, 7.0] }), .Erode(Erode {}), .Import(Import { file: "a.png" })]
+        name: "old 100% #1=x", seed: 9, sea: 12.5
+        steps: [.Level(Level { height: 3.1 }), .Noise(Noise { kind: .Ridged, join: .Max, scale: 333.3 }), .Road(Road { path: [0.0, 1.5, -20.25, 7.0] }), .Erode(Erode {}), .Import(Import { file: "my heights.png" })]
         ground: [Rule { ground: geo.SNOW, height: Range { lo: 900.0, hi: 9000.0, soft: 80.0 } }]
         tints: [Tint { ground: 0, color: math.Vec3.new(0.1, 0.2, 0.3) }]
     }
     let t = r.print()
     let q = Recipe.parse(t)?
     assert q.print() == t
-    assert q.steps.len() == 5 && q.sea == 12.5 && q.ground[0].height.soft == 80.0
+    assert q.name == r.name && q.steps.len() == 5 && q.sea == 12.5 && q.ground[0].height.soft == 80.0
     for n in NAMES { assert Step.named(n) is .Some(_) }
 }
 test "recipe errors say what to change" {
@@ -436,5 +471,7 @@ test "recipe errors say what to change" {
     assert far.contains("0") && far.contains("9000")
     let who = try { Recipe.parse("moutains")?.name } catch { Bad { why } => why }
     assert who.contains("no step 'moutains'")
+    let twice = try { Recipe.parse("level height=1 height=2")?.name } catch { Bad { why } => why }
+    assert twice.contains("'height' is given twice")
     assert Recipe { steps: [.Dunes(Dunes { spacing: 1.0 })] }.problem().contains("spacing")
 }
