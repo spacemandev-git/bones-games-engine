@@ -9,10 +9,11 @@ What follows is for games that want more, and for whoever holds a pad that behav
 
 ```
 k.bind("jump", "Jump", app.KEY_SPACE, kit.PAD_A)               // PAD_A is the lower button, whatever is written on it; PAD_L2 and PAD_R2 are the triggers
-u.scene_text("${k.keys("jump")} jumps", 24.0)                  // the key, or the sign of the pad in the hand; it changes with the pad
+let words = "${g.k.keys("jump")} jumps"                         // the key, or the sign of the pad in the hand. Before `let u = g.k.ui`, which borrows the kit
+u.scene_text(words, 24.0)
 k.shake("hit", 1.0)                                            // tap hit land shot blast end by themselves; engine heartbeat go on until power 0
-k.pads.light(k.pads.lead, 0xff8800, 1)                         // colour of the light bar, number of the player
-let throttle = k.pad.rt                                        // 0 to 1; or k.actions.add("gas", "Up RT") once, then k.actions.value("gas")
+k.pads.light(k.pads.lead, 0xff8800, 1)                         // light bar, number of the player; where `needs { rhi.Plat }` stands, as at `frame`
+let throttle = k.pad.rt                                        // 0 to 1; or let _ = k.actions.add("gas", "Up RT") once, then k.actions.value("gas")
 k.pads_page()                                                  // once a frame after `begin`: the settings' page for gamepads in browsers too
 kit.KitDesc { stick_points: true, .. }                         // only the mouse plays this game: the left stick moves a pointer, A clicks
 ```
@@ -61,10 +62,10 @@ You need a gamepad, this repository and no knowledge of the engine. Note the nam
 2. **Play a minute.** Press the button that says yes on your console. Walk with the left stick, look round with the right one, jump. Look round slowly, then hold the stick out: it turns faster. Let go of both sticks: nothing moves by itself.
 3. **Unplug.** Pull the cable or switch the pad off while you walk. The game stops and says that the gamepad is gone. Bring it back: you go on with the same pad.
 4. **Wireless.** The same three steps without the cable. Leave the pad alone until it falls asleep, wake it, and go on.
-5. **Settings, Gamepad.** Press every button, both sticks and both triggers: the picture lights up in the same place, and nowhere else. Change the signs and one of the sliders, end the game, start it again: it is as you left it.
+5. **Settings, Gamepad.** Move both sticks and pull both triggers: the picture lights up in the same place, and nowhere else. (The other buttons work the menu here; step 8 tries them all.) Change the signs and one of the sliders, end the game, start it again: it is as you left it.
 6. **Every game for one minute**: `start_first`, `start_top`, `start_side`, `start_tiles`, `start_click`, `start_race`, `start_flight`, `start_boat`, `start_coop`, `start_world`. Can you begin, play, pause and leave without touching mouse or keyboard?
 7. **Rumble.** `BONES_PAGE=pads tools/dev.sh ui_demo`. Try each shake; they should feel different. Switch on *engine* and click on another window: it stops. On an Xbox pad *shot* is felt in the triggers.
-8. **Press what blinks.** Settings, Gamepad, *Set up the buttons*. Follow the picture; for what your pad does not have, wait. Then do step 5 again. *Forget my set-up* brings the old order back.
+8. **Press what blinks.** Settings, Gamepad, *Set up the buttons*. Follow the picture; for what your pad does not have, wait. On the last page the buttons press nothing, so try each one: it lights up where it is. Hold the one that says yes to keep it all. *Forget my set-up* brings the old order back.
 9. **Keyboard on the screen.** On the page *Widgets* of `ui_demo`, open a name field with the pad and write two words with a capital letter and an accent.
 10. **Two pads.** Plug in a second one and press a button on it: the signs change to it at once. In a game with a split screen each pad moves its own player, also after both were unplugged.
 11. **Turning**, only with a PlayStation or Nintendo pad: switch on *Aim by turning it* in `start_first`, lay the pad down for a second, then turn it. The view follows and does not creep. A press on the right stick levels it.
