@@ -15,10 +15,14 @@ pub struct RealmDesc {
     /// Players in the world at once.
     pub players: u64 = 2000
     pub server: net.ServerDesc = net.ServerDesc {}
-    /// Ticks from one snapshot of a player to the next.
-    pub snapshot_every: u32 = 2
+    /// Ticks from one snapshot of a player to the next. 2 saves work and bytes, and shows what others do up to a tick later.
+    pub snapshot_every: u32 = 1
     /// Visitors from one address.
     pub per_address: u64 = 32
+    /// Messages (`Visit.tell`) and their bytes that the world hears from one visitor in a second. Twice the messages may come at once. What is
+    /// above waits its turn, and whoever has 512 waiting is sent away. Inputs do not count.
+    pub words: u32 = 20
+    pub word_bytes: u32 = 16384
     /// What one visitor may take up in memory.
     pub limits: net.Limits = net.Limits { waiting: 524288 }
     /// Folder of the server's key and whatever the world keeps.
@@ -30,17 +34,21 @@ pub struct RealmDesc {
     /// Header in which a proxy names the visitor's address, such as X-Forwarded-For, and where that proxy calls from.
     pub proxy: str = ""
     pub proxy_from: str = "127.0.0.1"
+    /// Web pages that may connect, such as https://play.example.org; none named: every page. Keeps browsers of others away, not programs.
+    pub origins: Vec<str> = []
 }
 const USAGE: str = "settings, on the command line or in the environment (--players 500 is REALM_PLAYERS=500):
   --port N          UDP and TCP port (24700)
   --lan             listen on every network, not just this machine
   --players N       players in the world at once
   --per-address N   visitors from one address
+  --snapshot-every N  ticks from one snapshot of a player to the next, 1 to 10 (1)
   --data FOLDER     where the key and the world are kept
   --stats FILE      a line of numbers every second
   --json            status as JSON
   --proxy HEADER    believe this header about who is calling, such as X-Forwarded-For
-  --proxy-from ADDRESS  but only from this address (127.0.0.1)"
+  --proxy-from ADDRESS  but only from this address (127.0.0.1)
+  --origins LIST    web pages that may connect, with commas between them (every page)"
 /// A tick that starts this much after its time is late.
 const LATE_NS: u64 = 5000000
 /// Bytes a second taken from one WebSocket, small messages counted as `ws` does. Players send a few thousand; whoever sends more has to wait.
@@ -50,7 +58,7 @@ const STATUS_NS: u64 = 10000000000
 /// Takes settings over `d`: first the environment, then the command line. Says what makes no sense.
 pub fn RealmDesc.settle(move d: RealmDesc, args: [str]) -> Result<RealmDesc, str> needs { std.sys.Env } {
     let set: Vec<(str, str)> = []
-    for name in ["port", "lan", "players", "per-address", "data", "stats", "json", "proxy", "proxy-from"] {
+    for name in ["port", "lan", "players", "per-address", "snapshot-every", "data", "stats", "json", "proxy", "proxy-from", "origins"] {
         if std.sys.Env.var("REALM_${std.text.ascii_upper_str(name.replace("-", "_"))}") is .Some(v) { if !v.is_empty() { set.push((name.clone(), v)) } }
     }
     let k: u64 = 0
@@ -67,7 +75,7 @@ pub fn RealmDesc.settle(move d: RealmDesc, args: [str]) -> Result<RealmDesc, str
     }
     for s in set {
         let n = std.num.parse_u64(s.1) ?? 0
-        if s.0 == "lan" { d.lan = s.1 != "0" } else if s.0 == "json" { d.json = s.1 != "0" } else if s.0 == "data" { d.data = s.1.clone() } else if s.0 == "stats" { d.stats = s.1.clone() } else if s.0 == "proxy" { d.proxy = std.text.ascii_lower_str(s.1) } else if s.0 == "proxy-from" && ws.address(s.1) is .Some(_) { d.proxy_from = s.1.clone() } else if n == 0 { return .Err("--${s.0} ${s.1} makes no sense.\n$USAGE") } else if s.0 == "port" && n < 65536 { d.port = n.to_u16() } else if s.0 == "players" && n <= 60000 { d.players = n } else if s.0 == "per-address" { d.per_address = n } else { return .Err("--${s.0} ${s.1} makes no sense.\n$USAGE") }
+        if s.0 == "lan" { d.lan = s.1 != "0" } else if s.0 == "json" { d.json = s.1 != "0" } else if s.0 == "data" { d.data = s.1.clone() } else if s.0 == "stats" { d.stats = s.1.clone() } else if s.0 == "origins" { d.origins = [o.trim().clone() for o in s.1.split(",") if !o.trim().is_empty()] } else if s.0 == "proxy" { d.proxy = std.text.ascii_lower_str(s.1) } else if s.0 == "proxy-from" && ws.address(s.1) is .Some(_) { d.proxy_from = s.1.clone() } else if n == 0 { return .Err("--${s.0} ${s.1} makes no sense.\n$USAGE") } else if s.0 == "port" && n < 65536 { d.port = n.to_u16() } else if s.0 == "players" && n <= 60000 { d.players = n } else if s.0 == "per-address" { d.per_address = n } else if s.0 == "snapshot-every" && n <= 10 { d.snapshot_every = n.to_u32() } else { return .Err("--${s.0} ${s.1} makes no sense.\n$USAGE") }
     }
     if d.game.is_empty() || d.tick_rate == 0 || d.tick_rate > 60 { return .Err("A realm needs the name of its game, and 1 to 60 ticks a second.") }
     .Ok(d)
@@ -179,6 +187,7 @@ pub struct Realm {
     /// Nanoseconds.
     due: u64
     told: u64
+    warned: bool = false
     noted: u64
     closing: u64 = 0
     second: Tally = Tally {}
@@ -195,7 +204,7 @@ pub fn Realm.open(move d: RealmDesc) -> Realm needs { std.sys.Net, std.sys.Poll,
 fn open_sockets(d: RealmDesc) -> ws.Server needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Random, std.os.Libc } fails { std.sys.IoError } {
     let tries: u32 = 0
     loop {
-        let desc = ws.ServerDesc { port: d.port, lan: d.lan, udp: d.udp, connections: d.players + 256, per_address: d.per_address, proxy: d.proxy.clone(), proxy_from: ws.address(d.proxy_from) ?? ws.LOOPBACK, page: "${d.game} ${d.version}\n", max_message: net.MTU, rate: SOCKET_RATE }
+        let desc = ws.ServerDesc { port: d.port, lan: d.lan, udp: d.udp, connections: d.players + 256, per_address: d.per_address, proxy: d.proxy.clone(), proxy_from: ws.address(d.proxy_from) ?? ws.LOOPBACK, page: "${d.game} ${d.version}\n", max_message: net.MTU, rate: SOCKET_RATE, origins: d.origins.clone() }
         return ws.Server.open(move desc) catch { std.sys.IoError { kind, .. } => {
             if tries >= 20 { fail std.sys.IoError { kind, path: "port ${d.port}" } }
             if tries == 0 { say("realm: port ${d.port}: ${kind.message()}; trying for ten seconds") }
@@ -241,6 +250,10 @@ pub fn Realm.turn<W: World>(mut r: Realm, mut w: W, mut store: Store) -> bool ne
     }
     if end >= r.told + STATUS_NS {
         r.report(false)
+        if r.gate.server.blind > 0 && !r.warned {
+            r.warned = true
+            say("realm: inputs had to be left out after a delay, and presses among them may be lost. Name their bits in net.ServerDesc.presses")
+        }
         r.told = end
         r.span = Tally { sent: r.traffic.sent, got: r.traffic.got }
     }
