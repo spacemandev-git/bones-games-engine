@@ -1,21 +1,21 @@
 // node tools/test/relay.mjs [RELAY]: rough handling for the relay (tools/blood build relay.main -o build/relay), all on this machine:
-// clients that never finish, never read, flood, or are too many, while two good ones keep talking.
+// clients that never finish, never read, flood, or are too many, while two good ones keep talking; limits per address; viewers.
 import { spawn, execFileSync } from 'node:child_process'
 import { connect } from 'node:net'
-import { randomBytes } from 'node:crypto'
+import { randomBytes, createHash } from 'node:crypto'
 
 const exe = process.argv[2] || 'build/relay', sleep = ms => new Promise(r => setTimeout(r, ms)), socks = new Set(), kids = new Set(); let bad = 0
 const check = (ok, what) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`); if (!ok) bad++ }
 const usage = p => { const [rss, time] = execFileSync('ps', ['-o', 'rss=,time=', '-p', String(p.pid)], { encoding: 'utf8' }).trim().split(/\s+/), t = time.split(':').map(Number); return { mb: rss / 1024, cpu: t.reduce((a, b) => a * 60 + b, 0) } }
-async function relay(limit) {
-  const port = 20000 + Math.floor(Math.random() * 30000), p = spawn('/bin/sh', ['-c', `${limit ? `ulimit -n ${limit}; ` : ''}exec "$0" ${port}`, exe], { stdio: ['ignore', 'ignore', 'pipe'] }); kids.add(p); p.port = port
+async function relay(limit, ...set) {
+  const port = 20000 + Math.floor(Math.random() * 30000), p = spawn('/bin/sh', ['-c', `${limit ? `ulimit -n ${limit}; ` : ''}exec "$0" "$@"`, exe, String(port), ...set], { stdio: ['ignore', 'ignore', 'pipe'] }); kids.add(p); p.port = port
   await new Promise((ok, no) => { p.stderr.on('data', d => { p.said = (p.said || '') + d; if (/relay on/.test(d)) ok() }); p.on('exit', c => { p.over = true; no(new Error(`the relay ended (${c}): ${p.said}`)) }) }); return p
 }
-const dial = port => new Promise(ok => { const s = connect(port, '127.0.0.1'); s.setMaxListeners(0); s.got = 0; s.open = true; socks.add(s); s.on('error', () => {}); s.on('close', () => { s.open = false }); s.once('connect', () => ok(s)); s.once('error', () => ok(s)) })
+const dial = (port, from) => new Promise(ok => { const s = connect({ port, host: '127.0.0.1', localAddress: from }); s.setMaxListeners(0); s.got = 0; s.open = true; socks.add(s); s.on('error', () => {}); s.on('close', () => { s.open = false }); s.once('connect', () => ok(s)); s.once('error', () => ok(s)) })
 const frame = (d, op = 2) => { const m = randomBytes(4), b = Buffer.from(d); for (let i = 0; i < b.length; i++) b[i] ^= m[i & 3]; return Buffer.concat([d.length < 126 ? Buffer.from([0x80 | op, 0x80 | d.length]) : Buffer.from([0x80 | op, 0xfe, d.length >> 8, d.length & 255]), m, b]) }
-const GREET = 'GET / HTTP/1.1\r\nHost: x\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n', hello = room => { const b = Buffer.alloc(12); b.write('BNR1'); b.writeUInt32LE(room, 4); return b }
+const GREET = 'GET / HTTP/1.1\r\nHost: x\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n', hello = (room, watch) => { const b = Buffer.alloc(12); b.write('BNR1'); b.writeUInt32LE(room, 4); if (watch) { b.write('BNW1'); createHash('sha256').update(b.subarray(4)).digest().copy(b, 4, 0, 8) } return b }
 /// Joins a room; `id` once the relay has answered. Counts what comes.
-async function join(port, room) { const s = await dial(port); s.on('data', d => { s.got += d.length; s.last = d }); s.write(GREET); s.write(frame(hello(room))); for (let i = 0; i < 100 && s.open && !(s.got > 140); i++) await sleep(5); if (s.last) s.id = s.last.readUInt32LE(s.last.length - 4); return s }
+async function join(port, room, { watch, from, header = '' } = {}) { const s = await dial(port, from); s.on('data', d => { s.got += d.length; s.last = d; if (s.got < 1000) s.text = (s.text || '') + d.toString('latin1') }); s.write(GREET.replace('Host', header + 'Host')); s.write(frame(hello(room, watch))); for (let i = 0; i < 100 && s.open && !(s.got > 140); i++) await sleep(5); if (s.last) s.id = s.last.readUInt32LE(s.last.length - 4); return s }
 /// How long a packet takes between two members, in ms; Infinity when it does not come within 2 s.
 async function trip(a, b) { const was = b.got, t = performance.now(); a.write(frame(Buffer.concat([Buffer.alloc(4), Buffer.alloc(100)]))); while (b.got === was) { if (performance.now() - t > 2000) return Infinity; await sleep(1) } return performance.now() - t }
 /// Writes as fast as the other side takes it, until `ms` are over or it hangs up.
@@ -34,19 +34,33 @@ async function rough() {
   check(!p.over && await trip(a, b) < 500, 'the relay lives and the first two still talk'); p.kill()
 }
 async function crowded() {
-  const p = await relay(), a = await join(p.port, 1), b = await join(p.port, 1), slow = await Promise.all(Array.from({ length: 540 }, () => dial(p.port)))
+  const p = await relay(0, '--clients', '512', '--per-address', '5000'), a = await join(p.port, 1), b = await join(p.port, 1), slow = await Promise.all(Array.from({ length: 540 }, () => dial(p.port)))
   // They send one byte now and then, and never finish the greeting.
   const drip = setInterval(() => { for (const s of slow) if (s.open) s.write('G') }, 1000), t = Date.now(); let in_ = false; while (!in_ && Date.now() - t < 12000) { const c = await join(p.port, 1); in_ = !!c.id && c.open; c.destroy(); await Promise.all([trip(a, b), sleep(300)]) } clearInterval(drip)
   check(in_, `places held by clients that never greet are given back (${((Date.now() - t) / 1000).toFixed(1)} s)`); p.kill()
 }
 async function starved() {
-  const p = await relay(40), a = await join(p.port, 1), b = await join(p.port, 1); await Promise.all(Array.from({ length: 60 }, () => dial(p.port))); await sleep(200); const u = usage(p).cpu; await sleep(3000); const used = (usage(p).cpu - u) / 3
+  const p = await relay(40, '--per-address', '5000'), a = await join(p.port, 1), b = await join(p.port, 1); await Promise.all(Array.from({ length: 60 }, () => dial(p.port))); await sleep(200); const u = usage(p).cpu; await sleep(3000); const used = (usage(p).cpu - u) / 3
   check(used < 0.3, `out of file handles it does not spin (${(used * 100).toFixed(0)} % of a core)`); check(await trip(a, b) < 500, 'and members still talk'); p.kill()
 }
 async function rooms() {
-  const p = await relay(), all = []; for (let i = 0; i < 160; i++) all.push(join(p.port, 100 + i), join(p.port, 100 + i)); const l = await Promise.all(all); check(l.every(s => s.id), '160 rooms at once'); const t = await Promise.all(Array.from({ length: 160 }, (_, i) => trip(l[2 * i], l[2 * i + 1]))); check(Math.max(...t) < 1000, `all of them talk (worst ${Math.max(...t).toFixed(0)} ms)`)
-  const full = await Promise.all(Array.from({ length: 17 }, () => join(p.port, 9))); await sleep(200); check(full.filter(s => s.open).length === 16, 'a room takes 16'); p.kill()
+  const p = await relay(0, '--per-address', '5000'), all = []; for (let i = 0; i < 160; i++) all.push(join(p.port, 100 + i), join(p.port, 100 + i)); const l = await Promise.all(all); check(l.every(s => s.id), '160 rooms at once'); const t = await Promise.all(Array.from({ length: 160 }, (_, i) => trip(l[2 * i], l[2 * i + 1]))); check(Math.max(...t) < 1000, `all of them talk (worst ${Math.max(...t).toFixed(0)} ms)`)
+  const full = await Promise.all(Array.from({ length: 17 }, () => join(p.port, 9))); await sleep(200); check(full.filter(s => s.open).length === 16, 'a room takes 16 players'); check(full.filter(s => !s.open && s.text.includes('takes 16 players')).length === 1, 'and says so to the next'); p.kill()
+}
+async function addresses() {
+  const p = await relay(0, '--per-address', '5'), mine = []; for (let i = 0; i < 8; i++) mine.push(await join(p.port, 1, { header: `X-Forwarded-For: 9.9.9.${i}\r\n` })); check(mine.filter(s => s.open).length === 5, 'one address gets 5 places, whatever it writes in a header')
+  if (process.platform === 'linux') { const o = await join(p.port, 1, { from: '127.0.0.2' }); check(o.id && o.open, 'another address still gets in') } mine[0].destroy(); await sleep(100); check((await join(p.port, 1)).id, 'a place given back is taken again'); p.kill()
+  const q = await relay(0, '--per-address', '2', '--proxy', 'X-Forwarded-For'), via = (list, room = 1) => join(q.port, room, { header: `X-Forwarded-For: ${list}\r\n` }), l = [await via('1.1.1.1, 5.5.5.5'), await via('2.2.2.2, 5.5.5.5'), await via('3.3.3.3, 5.5.5.5'), await via('5.5.5.5, 6.6.6.6'), await via('2001:db8::1'), await join(q.port, 1)]
+  check(l.map(s => s.open ? 1 : 0).join('') === '110110', 'behind a proxy its last address counts'); check(/ 429 /.test(l[2].text) && / 400 /.test(l[5].text), 'and who is refused is told why'); q.kill()
+}
+/// A room with viewers: a deaf one, a loud one, and one who tries to come in as a player with what viewers know.
+async function show() {
+  const p = await relay(0, '--per-address', '5000', '--viewers', '200'), a = await join(p.port, 1), b = await join(p.port, 1), all = await Promise.all(Array.from({ length: 200 }, () => join(p.port, 1, { watch: true }))), more = await join(p.port, 1, { watch: true }); check(all.every(s => s.id && s.open), '200 viewers get in'); check(!more.open && /No more viewers/.test(more.text), 'and the next is told that no more fit')
+  all[0].pause(); for (const s of all) s.got = 0; const was = b.got, mb = usage(p).mb, cast = frame(Buffer.concat([Buffer.from([255, 255, 255, 255]), Buffer.alloc(1200)])), worst = []; let n = 0; for (const t = Date.now(); Date.now() - t < 4000; n += 5) { for (let i = 0; i < 5; i++) a.write(cast); if (n % 100 === 0) worst.push(await trip(a, b)); await sleep(10) }
+  await sleep(400); check(all.slice(1).every(s => s.got === n * 1208), `every viewer who reads gets all ${n} packets of the show, though one does not read`); check(b.got - was === worst.length * 106, 'players get none of it'); check(Math.max(...worst) < 200, `and still talk (worst ${Math.max(...worst).toFixed(0)} ms)`); const after = usage(p).mb; check(after - mb < 10, `memory stays (${mb.toFixed(0)} to ${after.toFixed(0)} MB)`)
+  const loud = all[1], had = b.got; for (let i = 0; i < 2000 && loud.open; i++) { loud.write(frame(Buffer.from([0, 0, 0, 0, 1]))); if (i % 100 === 0) await sleep(5) } for (let i = 0; i < 50 && loud.open; i++) await sleep(10); check(!loud.open && (b.got - had) / 7 < 100, `a viewer who talks too much is dropped (${(b.got - had) / 7} messages passed)`)
+  const spy = await dial(p.port), h = hello(1, true); h.write('BNR1'); spy.on('data', d => { spy.got += d.length }); spy.write(GREET); spy.write(frame(h)); await sleep(100); const before = spy.got; await trip(a, b); check(spy.got === before, 'what viewers know does not let them in as players'); p.kill()
 }
 for (const s of ['exit', 'SIGINT', 'SIGTERM']) process.on(s, () => { for (const p of kids) p.kill('SIGKILL'); if (s !== 'exit') process.exit(1) })
-const r = await Promise.allSettled([rough(), crowded(), starved(), rooms()]); for (const x of r) if (x.status === 'rejected') { bad++; console.log('FAIL', x.reason.message) }
+const r = await Promise.allSettled([rough(), crowded(), starved(), rooms(), addresses(), show()]); for (const x of r) if (x.status === 'rejected') { bad++; console.log('FAIL', x.reason.message) }
 process.exit(bad ? 1 : 0)
