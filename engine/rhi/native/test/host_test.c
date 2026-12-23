@@ -112,7 +112,8 @@ static void leaving(void) { atexit(too_late); open_gpu(); exit(0); }
 uint64_t bones_gpu_busy(const uint64_t *, uint64_t);
 // Passes that overlap, lie inside another or leave a gap; slot 5 is from an older frame.
 static void frame_time(void) { static uint64_t t[128 * 32]; static const uint64_t at[][2] = { { 300, 500 }, { 100, 200 }, { 150, 250 }, { 320, 400 }, { 10, 90 }, { 600, 600 } };
-  for (size_t i = 0; i < N(at); i++) { t[i * 32] = at[i][0]; t[i * 32 + 1] = at[i][1]; } CHECK(bones_gpu_busy(t, 0x2f) == 350); CHECK(bones_gpu_busy(t, 0) == 0); CHECK(bones_gpu_busy(t, 1ull << 63) == 0); }
+  for (size_t i = 0; i < N(at); i++) { t[i * 32] = at[i][0]; t[i * 32 + 1] = at[i][1]; } CHECK(bones_gpu_busy(t, 0x2f) == 350); CHECK(bones_gpu_busy(t, 0) == 0); CHECK(bones_gpu_busy(t, 1ull << 63) == 0);
+  uint64_t *m = malloc(64 * 256); memcpy(m, t, 64 * 256); CHECK(bones_gpu_busy(m, 0x2f) == 350); free(m); } // the buffer of 64 slots, and not a byte more
 static void timers(void) { open_gpu(); uint32_t b = bones_gpu_buffer(1 << 20, 4 | 8 | 128), p = bones_gpu_compute_pipeline(bones_gpu_shader(S("@group(0) @binding(0) var<storage, read_write> b: array<u32>; @compute @workgroup_size(64) fn main(@builtin(global_invocation_id) i: vec3u) { var x = b[i.x]; for (var k = 0u; k < 900u; k++) { x = x * 31u + k; } b[i.x] = x; }")), NULL, 0, S("main")), g = bones_gpu_group(bones_gpu_pipeline_layout(p, 0), WORDS(0, 0, b, 0, 0)); float f[65] = { 0 };
   for (int i = 0; i < 40; i++) { CHECK(!bones_gpu_submit(WORDS(13, 32, 2, p, 3, 0, g, 0, 14, 4000, 1, 1, 12))); bones_plat_present(); } if (bones_gpu_timings(f, 65)) CHECK(f[31] > 0 && f[31] < 1000 && f[0] == 0 && f[64] > f[31] * 0.999f && f[64] < f[31] * 1.001f); CHECK(!errors()); }
 
