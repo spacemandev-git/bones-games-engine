@@ -1,0 +1,223 @@
+namespace realm
+
+/// How a visit stands.
+@derive(Eq) pub enum VisitState {
+    /// Nobody has answered yet.
+    Calling
+    /// In the world.
+    In
+    /// Lost, full or nobody there; it calls again by itself.
+    Waiting
+    /// Turned away, or left: it does not call again.
+    Over
+}
+/// How long UDP may stay unanswered before the WebSocket is tried, and that before it counts as nobody there.
+const UDP_MS: u64 = 2500
+const CALL_MS: u64 = 10000
+
+/// A player's side of a realm, natively and in browsers.
+///
+///   let v = realm.Visit.open("udp://203.0.113.5:47900", key, "market", 1, hello)
+///   v.pump(now)                                              // each frame, first
+///   for _ in 0..v.steps() { v.client.drive(mut me, v.uid, input) }  // one input per tick of the server
+///   v.client.sample(id); v.tell(call, data, true); v.mail    // others, words, answers
+///   v.flush(now)                                             // each frame, last
+///
+/// `udp://` tries UDP and goes over to a WebSocket on the same port when nobody answers (always, in browsers); `ws://` starts there, and pages of `https://` need `wss://`.
+pub struct Visit {
+    pub client: net.Client
+    /// What the world told us. Take it with `std.mem.take`.
+    pub mail: Vec<net.Mail> = []
+    /// Who we are in the world: what `World.admit` gave. 0 until we are in.
+    pub uid: u32 = 0
+    /// Ticks a second of the server.
+    pub rate: u32 = 20
+    url: str
+    key: str
+    game: str
+    version: u32
+    hello: Vec<u8>
+    session: Session
+    handle: i32 = 0
+    udp: bool = false
+    ip: u32 = 0
+    port: u32 = 0
+    now: VisitState = .Calling
+    why: str = ""
+    fails: u32 = 0
+    called: u64 = 0
+    again: u64 = 0
+    clock: u64 = 0
+    owed: f64 = 0.0
+    reported: u32 = 0
+    buffer: Vec<u8>
+    pub bytes_in: u64 = 0
+    pub bytes_out: u64 = 0
+}
+pub fn Visit.open(url: str, key: str, game: str, version: u32, hello: [u8]) -> Visit needs { rhi.Net } {
+    let v = Visit {
+        client: net.Client.new(net.ClientDesc {}), url: url.clone(), key: key.clone(), game: game.clone(), version, hello: hello.to_vec()
+        session: Session { state: .Greeting }, buffer: Vec.filled(65536, 0u8)
+    }
+    if ServerKey.parse(key) is .None { v.end("The server's key is not complete.") }
+    v
+}
+/// A number like 203.0.113.5:47900, or none when it is a name: those are looked up by the WebSocket.
+fn numbered(at: str) -> Option<(u32, u32)> {
+    let colon = at.find(":") ?? return .None
+    let ip = std.sys.Ipv4Addr.parse(at[0..colon]) ?? return .None
+    let port = std.num.parse_u64(at[colon + 1..]) ?? return .None
+    if port == 0 || port > 65535 { return .None }
+    .Some((ip.bits(), port.to_u32()))
+}
+fn Visit.call(mut v: Visit, now: u64) needs { rhi.Net } {
+    v.hang_up()
+    v.called = now
+    v.now = .Calling
+    v.uid = 0
+    let direct = v.url.starts_with("udp://")
+    let at = if direct { v.url[6..].clone() } else { "" }
+    v.udp = false
+    // Every second call goes straight to the WebSocket, so that a network which swallows UDP costs little.
+    if direct && v.fails % 2 == 0 { if numbered(at) is .Some(place) {
+        v.handle = rhi.Net.udp(0, 1)
+        v.udp = v.handle > 0
+        v.ip = place.0
+        v.port = place.1
+    } }
+    if !v.udp { v.handle = rhi.Net.ws(if direct { "ws://$at" } else { v.url }) }
+    v.greet(now)
+}
+fn Visit.greet(mut v: Visit, now: u64) needs { rhi.Net } {
+    let dice: [u8; 32] = [0u8; 32]
+    rhi.Net.random(mut dice)
+    let .Some(key) = ServerKey.parse(v.key) else { return }
+    v.session = Session.dial(key, v.game, v.version, v.hello, dice, now)
+}
+fn Visit.hang_up(mut v: Visit) needs { rhi.Net } {
+    if v.handle > 0 { rhi.Net.close(v.handle) }
+    v.handle = 0
+}
+fn Visit.end(mut v: Visit, why: str) {
+    v.now = .Over
+    v.why = why.clone()
+    v.uid = 0
+}
+/// Waits a while and calls again: 1 s at first, up to 15.
+fn Visit.lose(mut v: Visit, now: u64, why: str) needs { rhi.Net } {
+    v.hang_up()
+    v.now = .Waiting
+    v.why = why.clone()
+    v.uid = 0
+    v.again = now + std.num.min(1000u64 << std.num.min(v.fails, 4).to_u64(), 15000)
+    v.fails += 1
+}
+/// First in the frame: takes in what arrived. `now` is a clock in milliseconds, such as `rhi.Plat.now_ms()`.
+pub fn Visit.pump(mut v: Visit, now: u64) needs { rhi.Net } {
+    let past = now - std.num.min(v.clock, now)
+    if v.clock != 0 && v.uid != 0 {
+        // After a pause of the program there is no catching up.
+        let ticks = std.num.min(past, 250).to_f64() * v.rate.to_f64() / 1000.0
+        v.owed = (v.owed + ticks).min(5.0)
+        v.client.advance(ticks.to_f32())
+    }
+    v.clock = std.num.max(now, 1)
+    if v.now == .Over { return }
+    if v.handle <= 0 {
+        if now >= v.again { v.call(now) }
+        if v.handle <= 0 { return }
+    }
+    v.take_in(now)
+    v.read_mail(now)
+    if v.now == .Over || v.handle <= 0 { return }
+    if v.session.state is .Closed(why) {
+        v.lose(now, if why.is_empty() { "The connection was lost." } else { why })
+        return
+    }
+    if !v.udp && rhi.Net.state(v.handle) == 2 {
+        v.lose(now, if v.uid != 0 { "The connection was lost." } else { "The server does not answer." })
+        return
+    }
+    if v.now != .Calling { return }
+    if v.udp && v.session.state is .Greeting && now > v.called + UDP_MS {
+        // Nobody hears our UDP: the same port over a WebSocket.
+        v.fails = 1
+        v.call(now)
+    } else if now > v.called + CALL_MS { v.lose(now, "The server does not answer.") }
+}
+fn Visit.take_in(mut v: Visit, now: u64) needs { rhi.Net } {
+    let from: Vec<u32> = [0, 0]
+    for _ in 0..512u32 {
+        let n = rhi.Net.recv(v.handle, mut from, mut v.buffer)
+        if n < 0 { return }
+        if v.udp && (from[0] != v.ip || from[1] != v.port) { continue }
+        v.bytes_in += n.to_u64()
+        let _ = v.session.receive(now, v.buffer[0..n.to_u64()])
+    }
+}
+fn Visit.read_mail(mut v: Visit, now: u64) needs { rhi.Net } {
+    for m in move std.mem.take(mut v.session.mail) {
+        if m.call == CALL_SNAPSHOT { let _ = v.client.read(m.data) } else if m.call == CALL_GATE { v.gate_says(now, m.data) } else if v.uid != 0 { v.mail.push(move m) }
+    }
+}
+fn Visit.gate_says(mut v: Visit, now: u64, data: [u8]) needs { rhi.Net } {
+    if data.is_empty() { return }
+    if data[0] == GATE_IN {
+        if data.len() < 6 { return }
+        // The world may have gone on without us, or begun again: nothing of before counts.
+        v.client = net.Client.new(v.client.desc)
+        v.uid = std.bytes.load_u32_le(data, 1)
+        v.rate = std.num.clamp(data[5].to_u32(), 1, 60)
+        v.now = .In
+        v.why = ""
+        v.fails = 0
+        v.owed = 0.0
+        return
+    }
+    let why = std.text.from_utf8_slice(data[1..]) ?? ""
+    if data[0] == GATE_NO || data[0] == GATE_TWICE {
+        v.hang_up()
+        v.end(why)
+    } else { v.lose(now, why) }
+}
+/// Steps of the server that passed since the last call: as many inputs are due.
+pub fn Visit.steps(mut v: Visit) -> u32 {
+    let n = v.owed.floor()
+    v.owed -= n
+    n.to_u32()
+}
+/// Tells the world something under your number `call`, below 65000. False when we are not in, or too much is waiting.
+pub fn Visit.tell(mut v: Visit, call: u16, data: [u8], reliable: bool) -> bool { v.uid != 0 && call < 65000 && v.session.tell(call, data, reliable) }
+/// Last in the frame: sends inputs and words.
+pub fn Visit.flush(mut v: Visit, now: u64) needs { rhi.Net } {
+    if v.handle <= 0 { return }
+    if !v.udp && rhi.Net.state(v.handle) != 1 { return }
+    if v.uid != 0 && v.client.sent() != v.reported {
+        v.reported = v.client.sent()
+        let _ = v.session.tell(CALL_INPUTS, v.client.report(), false)
+    }
+    let out: Vec<Vec<u8>> = []
+    v.session.flush(now, mut out)
+    for p in out { if rhi.Net.send(v.handle, v.ip, v.port, p) == 0 { v.bytes_out += p.len() } }
+}
+pub fn Visit.state(v: Visit) -> VisitState { v.now.clone() }
+/// The state in words for the player; empty while all is well.
+pub fn Visit.words(v: Visit) -> str {
+    match v.now {
+        .Calling => if v.fails == 0 { "Calling the server..." } else { "Calling the server again..." }
+        .In => ""
+        .Waiting => "${v.why} Trying again in ${(v.again - std.num.min(v.again, v.clock) + 999) / 1000} s."
+        .Over => v.why.clone()
+    }
+}
+/// Round trip to the server in milliseconds.
+pub fn Visit.ping(v: Visit) -> u32 { v.session.rtt }
+/// Over UDP rather than a WebSocket.
+pub fn Visit.direct(v: Visit) -> bool { v.udp }
+/// Says goodbye, so that the world does not wait for us to come back.
+pub fn Visit.leave(mut v: Visit, now: u64) needs { rhi.Net } {
+    v.session.close("goodbye")
+    v.flush(now)
+    v.hang_up()
+    v.end("")
+}
