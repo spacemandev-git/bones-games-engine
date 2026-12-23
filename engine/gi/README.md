@@ -16,6 +16,33 @@ light.desc.quality = .Off                         // any time: back to sky ambie
 light.stir(at, reach)                             // optional, before upload: light changes suddenly here (see 4)
 ```
 
+## Baked and mixed lighting
+
+A fixed volume stores directional bounce, rough reflections and visibility in world space. Both scenery and moving characters sample it without extra UVs. Direct light and shadow maps stay live. Rebuild after changing static lights or walls. Use live GI for moving bounce, opening rooms or sharp reflections. Expect coarser shading near thin walls. Beyond the box it fades to sky.
+
+```sh
+tools/blood build gi_demo.main --release -o build/gi-bake
+GI_MODE=bake GI_FILE=build/room.bgi BONES_HEADLESS=1 BONES_SIZE=320x180 build/gi-bake
+GI_MODE=mixed GI_FILE=build/room.bgi build/gi-bake
+```
+
+`baked` leaves the lamp off, `mixed` turns it on, `on` traces live and `off` uses sky. Keys 1 and 2 switch playback on and off. Serve `room.bgi` next to the web build and use `?GI_MODE=mixed`. Bake natively. Native and WebGPU can play it. The demo keeps its bench resources allocated. Games using just `gfx.Baked` need one texture and one uniform buffer.
+
+For a custom bake, submit only static meshes and lights to `gi.Gi`. Keep the camera at the volume centre, call `upload` then `compute_probes` each step. After the last submit, outside the frame, check `light.bake_samples(2)` and save the bytes returned by `light.bake(2)`. Use 1–4 inner cascades (up to 3 at Low), 6 MiB each plus a 64-byte envelope with a checksum. The demo uses 96 steps, 15 or more updates per probe at Medium for two cascades. Higher quality or more steps reduce noise. Keep files with their matching level.
+
+```blood
+if gfx.Baked.open(bytes) is .Some(volume) {
+    volume.apply(mut frame)
+    // Keep volume alive while drawing. volume.bounds lists the boxes in metres.
+    volume.strength(0.8)
+    // On leaving the level
+    frame.set_gi(.None)
+    volume.destroy()
+}
+```
+
+M4, 1280×720, `GI_STILL=1`, median GPU time over 72 frames. Sky with lamp took 2.74 ms, baked without lamp 2.74 ms, mixed 3.31 ms, live Medium 5.85 ms. Mixed skips slots 47–51 including the screen reflections. Live probe upload took 37 µs on the final frame. The two-cascade file is 12,582,976 bytes.
+
 ## How
 1. **Ray scene** (`scene`, `bvh`, `trace`): one BVH per model, one over instances, rebuilt each frame. WGSL `gi.RAYS` gives `gi_trace` to other packages.
 2. **Probes** (`probes`): four boxes of 16x8x16 around the camera, each twice as wide as the last. 64 rays per updated probe, 8 of them aimed at glowing things.

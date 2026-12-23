@@ -23,11 +23,11 @@ pub const TIMER: u32 = 47
     /// First of five GPU timer slots: probe rays, probe update, surface buffer, screen rays, screen filter. 0 = none.
     pub timer: u32 = TIMER
 }
-const NX: u32 = 16
-const NY: u32 = 8
-const NZ: u32 = 16
-const CASCADES: u32 = 4
-const PER: u32 = 2048
+const NX: u32 = gfx.PROBE_X
+const NY: u32 = gfx.PROBE_Y
+const NZ: u32 = gfx.PROBE_Z
+const CASCADES: u32 = gfx.PROBE_CASCADES
+const PER: u32 = NX * NY * NZ
 const TEXELS: u64 = 384
 const MOST: u32 = 4096
 /// Of a probe's rays, how many go towards glowing instances when there are any.
@@ -56,6 +56,8 @@ pub struct Gi {
     fresh: Vec<Vec<u32>>
     cursor: Vec<u32>
     cell: Vec<i32>
+    uploaded: u32 = 0
+    pitch: f32 = 0.0
     picked: u32 = 0
     resets: u32 = 0
     frame: u32 = 0
@@ -103,7 +105,7 @@ pub fn Gi.new(mut f: gfx.Frame, d: GiDesc) -> Gi needs { rhi.Host } {
     let all = CASCADES * PER
     let scene = Scene.new(d.max_instances)
     let (info, far) = (rhi.buffer(256, rhi.BUF_UNIFORM | rhi.BUF_COPY_DST), rhi.buffer(256, rhi.BUF_UNIFORM | rhi.BUF_COPY_DST))
-    let probes = rhi.texture(rhi.TextureDesc { w: NX * 24 * 8, h: NZ * 16 * NY * CASCADES / 8, format: rhi.Format.RGBA16F, usage: rhi.TEX_BIND | rhi.TEX_STORAGE })
+    let probes = rhi.texture(rhi.TextureDesc { w: gfx.BAKE_WIDTH, h: gfx.BAKE_ROWS * CASCADES, format: rhi.Format.RGBA16F, usage: rhi.TEX_BIND | rhi.TEX_STORAGE | rhi.TEX_COPY_SRC })
     let job = rhi.buffer(256, rhi.BUF_UNIFORM | rhi.BUF_COPY_DST)
     let list = rhi.buffer((MOST + all).to_u64() * 4, rhi.BUF_STORAGE | rhi.BUF_COPY_DST)
     let rays = rhi.buffer((MOST * (PROBE_RAYS + 1) + all * 3).to_u64() * 16, rhi.BUF_STORAGE)
@@ -278,6 +280,14 @@ pub fn Gi.upload(mut g: Gi, mut f: gfx.Frame) needs { rhi.Host } {
     if f.eye() != 0 { return }
     let d = g.desc
     let count = g.cascades()
+    g.uploaded = count
+    if g.pitch != d.spacing {
+        if g.pitch != 0.0 {
+            for v in mut g.cell { v = 0x3fffffff }
+            for v in mut g.fresh { v.clear() }
+        }
+        g.pitch = d.spacing
+    }
     g.frame += 1
     let words: Vec<f32> = Vec.filled(40, 0.0f32)
     let cells: Vec<u32> = Vec.filled(20, 0u32)
@@ -364,10 +374,9 @@ fn spin(mut out: Vec<f32>, frame: u32) {
     let m = math.Mat4.from_quat(q)
     for v in [m.x_axis, m.y_axis, m.z_axis] { for f in [v.x, v.y, v.z, 0.0] { out.push(f) } }
 }
-/// Records all GPU work as its own passes. Call after `upload` and before `Frame.begin_opaque`.
-pub fn Gi.compute(g: Gi, f: gfx.Frame, mut c: rhi.Cmd) {
+/// Just the probe passes for an offline bake. Call after `upload` in place of `compute`.
+pub fn Gi.compute_probes(g: Gi, f: gfx.Frame, mut c: rhi.Cmd) {
     if g.cascades() == 0 || f.eye() != 0 { return }
-    let slots: Vec<u32> = [if g.desc.timer == 0 { 0 } else { g.desc.timer + k } for k in 0..5u32]
     if g.resets > 0 {
         c.compute(0)
         c.pipeline(g.reset)
@@ -375,18 +384,24 @@ pub fn Gi.compute(g: Gi, f: gfx.Frame, mut c: rhi.Cmd) {
         c.dispatch(1, 1, g.resets)
         c.end()
     }
-    c.compute(slots[0])
+    c.compute(g.desc.timer)
     c.pipeline(g.trace)
     c.group(0, f.group(true))
     c.group(1, g.scene.group)
     c.group(2, g.probe_group)
     c.dispatch(g.picked, 1, 1)
     c.end()
-    c.compute(slots[1])
+    c.compute(if g.desc.timer == 0 { 0 } else { g.desc.timer + 1 })
     c.pipeline(g.blend)
     c.group(0, g.blend_group)
     c.dispatch(3, 2, g.picked)
     c.end()
+}
+/// Records all GPU work as its own passes. Call after `upload` and before `Frame.begin_opaque`.
+pub fn Gi.compute(g: Gi, f: gfx.Frame, mut c: rhi.Cmd) {
+    if g.cascades() == 0 || f.eye() != 0 { return }
+    g.compute_probes(f, mut c)
+    let slots: Vec<u32> = [if g.desc.timer == 0 { 0 } else { g.desc.timer + k } for k in 0..5u32]
     let m = g.screen.textures.view_of()
     let i = (g.frame % 2).to_u64()
     c.render([rhi.Color { view: m[SURFACE_AT + i].view(), clear: .Some((0.0f32, 0.0f32, 0.0f32, 1.0f32)) }], .Some(rhi.Depth { view: m[DEPTH_AT].view(), clear: .Some(0.0f32) }), slots[2])

@@ -1,6 +1,6 @@
 /// A dark room lit through a doorway, by a sign and by a wandering lamp: `gi` on, off, and against a path-traced reference.
 /// Keys: 1 on, 2 off, 3 reference, Space stops the lamp, drag to look, WASD to walk.
-/// Settings: GI_MODE=on|off|ref, natively also measure (error against the reference), settle (how fast a change of light settles, and noise), time (cost of each quality) and bench (BVH against distance field), GI_QUALITY=low|medium|high, GI_STILL=1, GI_ROOM=studio (see studio.blood).
+/// Settings: GI_MODE=on|off|ref|baked|mixed, GI_FILE=room.bgi, natively also bake, measure (error against the reference), settle (how fast a change of light settles, and noise), time (cost of each quality) and bench (BVH against distance field), GI_QUALITY=low|medium|high, GI_STILL=1, GI_ROOM=studio (see studio.blood).
 namespace gi_demo
 
 @derive(Copy, Eq) pub enum Mode { On, Off, Ref }
@@ -22,6 +22,10 @@ pub struct Game {
     dark: bool = false
     shut: bool = false
     frozen: bool = false
+    baking: bool = false
+    playback: bool = false
+    ticket: Option<u32> = Option.None
+    volume: Option<gfx.Baked> = Option.None
     sun: math.Vec3 = math.Vec3 { x: -0.18, y: 0.62, z: -0.80 }
     door: (u32, u32)
     clock: f32 = 0.0
@@ -105,6 +109,16 @@ pub fn init() -> Game needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
         quality: q
         still: (app.env("GI_STILL") ?? "") == "1"
     }
+    let mode = app.env("GI_MODE") ?? "on"
+    if mode == "off" { g.mode = .Off }
+    if mode == "ref" { g.mode = .Ref }
+    g.baking = mode == "bake"
+    g.playback = mode == "baked" || mode == "mixed"
+    if g.baking || mode == "baked" { g.dark = true }
+    if g.playback {
+        g.frame.set_gi(.None)
+        g.ticket = .Some(rhi.Plat.file_start(app.env("GI_FILE") ?? "room.bgi"))
+    }
     if (app.env("GI_ROOM") ?? "") == "studio" {
         g.studio = true
         g.dark = true
@@ -112,6 +126,7 @@ pub fn init() -> Game needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
         g.furnish()
         return g
     }
+    if g.baking { g.eye = rgb(0.0, 1.6, -0.5) }
     let r = room()
     g.things.push(Thing { drawn: g.batch.add(r), traced: g.gi.add(r), at: math.Mat4.IDENTITY })
     g.place(geo.box(rgb(60.0, 6.0, 60.0)), geo.Material { albedo: rgb(0.34, 0.31, 0.24), rough: 0.95 }, math.Mat4.from_translation(rgb(0.0, -3.30, 0.0)))
@@ -129,8 +144,6 @@ pub fn init() -> Game needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
     g.place(geo.sphere(0.55, 64), geo.Material { albedo: rgb(0.95, 0.78, 0.45), metal: 1.0, rough: 0.06 }, math.Mat4.from_translation(rgb(2.75, 0.55, -2.2)))
     g.place(geo.sphere(0.42, 48), geo.Material { albedo: rgb(0.85, 0.85, 0.85), rough: 0.8 }, math.Mat4.from_translation(rgb(-3.2, 0.42, -2.9)))
     g.place(geo.box(rgb(0.7, 1.5, 0.7)), geo.Material { albedo: rgb(0.8, 0.78, 0.72), rough: 0.85 }, math.Mat4.from_translation(rgb(-0.2, 0.75, -3.6)))
-    if (app.env("GI_MODE") ?? "on") == "off" { g.mode = .Off }
-    if (app.env("GI_MODE") ?? "on") == "ref" { g.mode = .Ref }
     g
 }
 fn Game.lamp(g: Game) -> math.Vec3 { rgb((g.clock * 0.7).sin() * 2.6, 1.9 + (g.clock * 1.1).sin() * 0.35, -1.4 + (g.clock * 0.45).cos() * 1.7) }
@@ -142,27 +155,27 @@ fn Game.render(mut g: Game) needs { rhi.Host } {
     g.gi.clear()
     for t in g.things {
         g.batch.push(t.drawn, t.at)
-        g.gi.push(t.traced, t.at)
+        if !g.playback { g.gi.push(t.traced, t.at) }
     }
     let spin = math.Mat4.from_translation(rgb(-0.2, 1.95, -3.6)).mul(math.Mat4.from_rotation_y(g.clock * 0.6 + 0.5))
     if g.studio {
         let at = g.shutter()
         g.batch.push(g.door.0, at)
-        g.gi.push(g.door.1, at)
+        if !g.playback { g.gi.push(g.door.1, at) }
         // A film takes several steps for each picture, time enough for the light to follow quietly.
-        if !g.film.on && g.clock > g.open.x && g.clock < g.open.x + g.open.y { g.gi.stir(rgb(1.0, 1.0, -0.5), 4.0) }
+        if !g.playback && !g.film.on && g.clock > g.open.x && g.clock < g.open.x + g.open.y { g.gi.stir(rgb(1.0, 1.0, -0.5), 4.0) }
     } else {
         g.batch.push(g.cube.0, spin)
-        g.gi.push(g.cube.1, spin)
+        if !g.playback && !g.baking { g.gi.push(g.cube.1, spin) }
     }
     if g.shut {
         let at = math.Mat4.from_translation(rgb(1.9, 1.2, -5.15))
         g.batch.push(g.door.0, at)
-        g.gi.push(g.door.1, at)
+        if !g.playback { g.gi.push(g.door.1, at) }
     }
     if !g.dark {
         g.batch.push(g.bulb.0, math.Mat4.from_translation(lamp))
-        g.gi.push_lamp(g.bulb.1, math.Mat4.from_translation(lamp))
+        if !g.playback { g.gi.push_lamp(g.bulb.1, math.Mat4.from_translation(lamp)) }
     }
     g.batch.upload()
     let look = rgb(g.yaw.sin() * g.pitch.cos(), g.pitch.sin(), -(g.yaw.cos() * g.pitch.cos()))
@@ -173,17 +186,17 @@ fn Game.render(mut g: Game) needs { rhi.Host } {
     g.frame.begin(g.app.w, g.app.h, g.app.time, lens, air, lights)
     g.gi.desc.quality = if g.mode == .Off { .Off } else { g.quality }
     let t1 = std.perf.now_ns()
-    if !g.frozen { g.gi.upload(mut g.frame) }
+    if !g.frozen && !g.playback { g.gi.upload(mut g.frame) }
     g.cpu_ns = std.perf.now_ns() - t1
     let c = rhi.Cmd.new()
     // A film has time to give the light more rays, so that nothing shimmers while the shutter moves.
-    if g.studio && g.film.on { for _k in 0..STEPS {
+    if g.studio && g.film.on && !g.playback { for _k in 0..STEPS {
         let more = rhi.Cmd.new()
         g.gi.compute(g.frame, mut more)
         let _ = more.submit()
         g.gi.upload(mut g.frame)
     } }
-    if g.mode == .Ref { g.truth.add(g.frame, g.gi.scene, mut c) } else if !g.frozen { g.gi.compute(g.frame, mut c) }
+    if g.mode == .Ref { g.truth.add(g.frame, g.gi.scene, mut c) } else if !g.frozen && !g.playback { g.gi.compute(g.frame, mut c) }
     for k in g.frame.shadows() {
         g.frame.begin_shadow(mut c, k)
         g.batch.cast(mut c)
@@ -205,9 +218,15 @@ pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat } {
     g.film.begin(mut g.app)
     let i = g.app.input
     let dt = g.app.dt
-    if i.hit(app.KEY_1) { g.mode = .On }
-    if i.hit(app.KEY_1 + 1) { g.mode = .Off }
-    if i.hit(app.KEY_1 + 2) { g.mode = .Ref }
+    if g.playback {
+        g.load_bake()
+        if i.hit(app.KEY_1) && g.volume is .Some(v) { v.apply(mut g.frame) }
+        if i.hit(app.KEY_1 + 1) { g.frame.set_gi(.None) }
+    } else {
+        if i.hit(app.KEY_1) { g.mode = .On }
+        if i.hit(app.KEY_1 + 1) { g.mode = .Off }
+        if i.hit(app.KEY_1 + 2) { g.mode = .Ref }
+    }
     if i.hit(app.KEY_SPACE) { g.still = !g.still }
     if i.button[1] {
         g.yaw += i.mouse_dx * 0.004
@@ -226,6 +245,7 @@ pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat } {
 pub fn main() -> u8 {
     provide { rhi.Host, rhi.Plat, std.tasks.PoolTasks } {
         let g = init()
+        if g.baking { return g.save_bake() }
         if (app.env("GI_MODE") ?? "") == "measure" {
             measure(mut g)
             return 0
@@ -244,6 +264,7 @@ pub fn main() -> u8 {
             return 0
         }
         while !g.app.quit { frame(mut g) }
+        if g.playback { return 0 }
         let (t, k) = (g.best, gi.TIMER.to_u64())
         app.log("best gpu ms: probe rays ${t[k]}, probe update ${t[k + 1]}, surface ${t[k + 2]}, screen rays ${t[k + 3]}, screen filter ${t[k + 4]}, opaque ${t[1]}; upload cpu us ${g.cpu_ns / 1000}")
         0
