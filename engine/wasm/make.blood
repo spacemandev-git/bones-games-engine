@@ -4,10 +4,12 @@
 /// the value on the stack only remembers where it is (`How`), and is put into its own place when a jump, a block or a call needs it there.
 namespace wasm
 
-/// Where a value of the checked stack lies: in its own place, still in a variable, or known.
-@derive(Copy, Eq) enum How { Here, Local, Known }
+/// Where a value of the checked stack lies: in its own place, still in a variable, known, or a variable (lower half of `x`) plus a constant (upper half), as addresses often are.
+@derive(Copy, Eq) enum How { Here, Local, Known, Sum }
 /// A value on the checked stack. `kind` is `.None` below an unreachable place, where any type fits.
 @derive(Copy) struct Val { kind: Option<Kind>, how: How = .Here, x: u64 = 0 }
+/// The variable it is still read from.
+fn Val.source(v: Val) -> Option<u64> { match v.how { .Local => .Some(v.x), .Sum => .Some(v.x & 0xffffffff), _ => .None } }
 @derive(Copy, Eq) enum Form { Body, Block, Loop, If, Else }
 @derive(Copy) struct Block {
     form: Form
@@ -110,7 +112,7 @@ fn Maker.emit(mut k: Maker, mut m: Code, i: Ins) {
 /// The place of the value at `i` of the stack.
 fn Maker.place(k: Maker, i: u64) -> u16 { (k.locals.len() + i).to_u16() }
 fn Maker.push(mut k: Maker, m: Code, r: Reader, v: Val) fails { Fault } {
-    if v.how == .Local { k.uses[v.x] += 1 }
+    if v.source() is .Some(l) { k.uses[l] += 1 }
     k.vals.push(v)
     if k.vals.len() > k.high {
         k.high = k.vals.len()
@@ -137,7 +139,7 @@ fn word(k: Kind) -> str { match k { .I32 => "i32", .I64 => "i64", .F32 => "f32",
 fn Maker.drop_to(mut k: Maker, height: u64) {
     while k.vals.len() > height {
         let v = k.vals[k.vals.len() - 1]
-        if v.how == .Local { k.uses[v.x] -= 1 }
+        if v.source() is .Some(l) { k.uses[l] -= 1 }
         k.vals.truncate(k.vals.len() - 1)
     }
     k.firm = std.num.min(k.firm, height)
@@ -158,7 +160,7 @@ fn Maker.settle(mut k: Maker, mut m: Code, from: u64) {
     for i in from..k.vals.len() {
         let v = k.vals[i]
         if v.how == .Here { continue }
-        if v.how == .Local { k.uses[v.x] -= 1 }
+        if v.source() is .Some(l) { k.uses[l] -= 1 }
         let _ = k.lay(mut m, v, i)
         k.vals[i].how = .Here
     }
@@ -167,10 +169,12 @@ fn Maker.settle_all(mut k: Maker, mut m: Code) {
     k.settle(mut m, k.firm)
     if k.live { k.firm = k.vals.len() }
 }
+/// The instruction that adds up a `.Sum` into place `a`.
+fn Val.sum(v: Val, a: u16) -> Ins { Ins { op: .I32AddK, a, b: v.x.to_u16(), x: v.x >> 32 } }
 /// Puts `v` into the place of stack position `i`, unless it is there.
 fn Maker.lay(mut k: Maker, mut m: Code, v: Val, i: u64) -> u16 {
     let a = k.place(i)
-    match v.how { .Here => {}, .Local => k.emit(mut m, Ins { op: .Copy, a, b: v.x.to_u16() }), .Known => k.emit(mut m, Ins { op: .Const, a, x: v.x }) }
+    match v.how { .Here => {}, .Local => k.emit(mut m, Ins { op: .Copy, a, b: v.x.to_u16() }), .Known => k.emit(mut m, Ins { op: .Const, a, x: v.x }), .Sum => k.emit(mut m, v.sum(a)) }
     a
 }
 /// A place where `v`, taken from stack position `i`, can be read.
@@ -517,6 +521,7 @@ fn Maker.step(mut k: Maker, mut m: Code, mut r: Reader, has_table: bool, has_mem
                         .Here => k.emit(mut m, Ins { op: .Copy, a: i.to_u16(), b: k.place(k.vals.len()) })
                         .Local => { if v.x != i { k.emit(mut m, Ins { op: .Copy, a: i.to_u16(), b: v.x.to_u16() }) } }
                         .Known => k.emit(mut m, Ins { op: .Const, a: i.to_u16(), x: v.x })
+                        .Sum => k.emit(mut m, v.sum(i.to_u16()))
                     }
                 }
                 k.fresh = 0
@@ -619,7 +624,7 @@ fn Maker.call(mut k: Maker, mut m: Code, r: Reader, s: Sig, i: Ins) fails { Faul
     k.push_all(m, r, s.r, s.rn)?
 }
 /// Opcodes 0x45 to 0xC4: work on numbers.
-fn Maker.number(mut k: Maker, mut m: Code, r: Reader, op: u8) fails { Fault } {
+@overflow(wrap) fn Maker.number(mut k: Maker, mut m: Code, r: Reader, op: u8) fails { Fault } {
     let (from, to, two) = shape_of(op)
     let n = (op - 0x45).to_u64()
     let y: Val = if two { k.pop(m, r, from)? } else { Val { kind: .None } }
@@ -629,6 +634,13 @@ fn Maker.number(mut k: Maker, mut m: Code, r: Reader, op: u8) fails { Fault } {
     if !k.live { return k.push(m, r, Val { kind: .Some(to) })? }
     if !two {
         if PLAIN[n] == .Copy { return k.push(m, r, Val { kind: .Some(to), ..x })? }
+        // Twice the opposite is `!= 0`.
+        if op == 0x45 && k.maker_of(m, x, i) is .Some(at) && (k.fresh_op == 0x45 || k.fresh_op == 0x50) {
+            let long = k.fresh_op == 0x50
+            m.code[at] = Ins { op: if long { .I64NeK } else { .I32NeK }, x: 0, ..m.code[at] }
+            k.fresh_op = if long { 0x52 } else { 0x47 }
+            return k.push(m, r, Val { kind: .Some(to) })?
+        }
         // The opposite of a comparison is a comparison.
         if op == 0x45 && k.maker_of(m, x, i) is .Some(at) && compares(k.fresh_op) is .Some(first) {
             let c = k.fresh_op
@@ -641,7 +653,17 @@ fn Maker.number(mut k: Maker, mut m: Code, r: Reader, op: u8) fails { Fault } {
         return k.give(mut m, r, to, op, Ins { op: PLAIN[n], b })?
     }
     let wide = from == .I64
-    // Minus a constant is plus its opposite.
+    if op == 0x6a || op == 0x6b && y.how == .Known {
+        let (v, more) = if y.how == .Known { (x, if op == 0x6a { y.x } else { 0u64.wrapping_sub(y.x) }) } else { (y, x.x) }
+        if (x.how == .Known || y.how == .Known) && v.source() is .Some(l) {
+            return k.push(m, r, Val { kind: .Some(to), how: .Sum, x: l | ((more + (if v.how == .Sum { v.x >> 32 } else { 0 })) << 32) })?
+        }
+    }
+    // A number minus a constant is the number plus its opposite.
+    if y.how == .Known && (op == 0x93 || op == 0xa1) {
+        let b = k.read(mut m, x, i)
+        return k.give(mut m, r, to, op, Ins { op: if op == 0x93 { .F32AddK } else { .F64AddK }, b, x: y.x ^ (if op == 0x93 { 1u64 << 31 } else { 1u64 << 63 }) })?
+    }
     if y.how == .Known && (op == 0x6b || op == 0x7d) {
         let b = k.read(mut m, x, i)
         let less = 0u64.wrapping_sub(y.x)
@@ -652,7 +674,7 @@ fn Maker.number(mut k: Maker, mut m: Code, r: Reader, op: u8) fails { Fault } {
         return k.give(mut m, r, to, op, Ins { op: WITH_K[n], b, x: y.x })?
     }
     if x.how == .Known && y.how != .Known {
-        let other: u8 = if compares(op) is .Some(first) { first + MIRROR[op - first] } else if op == 0x6a || op == 0x6c || (op >= 0x71 && op <= 0x73) || op == 0x7c || op == 0x7e || (op >= 0x83 && op <= 0x85) { op } else { 0 }
+        let other: u8 = if compares(op) is .Some(first) { first + MIRROR[op - first] } else if op == 0x6a || op == 0x6c || (op >= 0x71 && op <= 0x73) || op == 0x7c || op == 0x7e || (op >= 0x83 && op <= 0x85) || op == 0x92 || op == 0x94 || op == 0xa0 || op == 0xa2 { op } else { 0 }
         if other != 0 {
             let b = k.read(mut m, y, j)
             return k.give(mut m, r, to, other, Ins { op: WITH_K[other - 0x45], b, x: x.x })?
@@ -709,15 +731,19 @@ fn Maker.memory(mut k: Maker, mut m: Code, mut r: Reader, op: u8, has_memory: bo
     let x = r.u32()?.to_u64()
     if op < 0x36 {
         let v = k.pop(m, r, .I32)?
-        let b = k.read(mut m, v, k.vals.len())
+        let (b, x) = k.address(mut m, v, x)
         return k.give(mut m, r, kind, 0, Ins { op: how, b, x })?
     }
     let v = k.pop(m, r, kind)?
     let i = k.vals.len()
     let to = k.pop(m, r, .I32)?
     let b = k.read(mut m, v, i)
-    let a = k.read(mut m, to, k.vals.len())
+    let (a, x) = k.address(mut m, to, x)
     if k.live { k.emit(mut m, Ins { op: how, a, b, x }) }
+}
+/// The place of an address that was on top of the stack, and what is added to it: a constant in the upper half, the offset in the lower one.
+fn Maker.address(mut k: Maker, mut m: Code, v: Val, offset: u64) -> (u16, u64) {
+    if v.how == .Sum { (v.x.to_u16(), offset | (v.x >> 32 << 32)) } else { (k.read(mut m, v, k.vals.len()), offset) }
 }
 /// Opcodes behind 0xFC: conversions that saturate, and work on whole stretches of memory and table.
 fn Maker.extra(mut k: Maker, mut m: Code, mut r: Reader, has_table: bool, has_memory: bool, datas: Option<u64>) fails { Fault } {
