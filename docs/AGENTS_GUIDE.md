@@ -24,6 +24,7 @@ bones profile sheep_run --save               worst offender; later runs compare 
 bones screenshot sheep_run --web             the browser build must look the same: bones compare A.png B.png
 bones graft new my_first start_top           a graft: a mod for a finished game (docs/GRAFTS.md)
 bones font cut IN.ttf OUT.ttf --text FILE    a font with only the letters the texts need, for a small download
+bones words sheep_run --lang ar              which texts a language of the game lacks, those of the menus too
 bones preflight sheep_run                    everything at once before others play it: code, scenes, assets, sounds, both builds, every screen at five sizes, weight
 ```
 Look at every picture critically: a picture that merely renders is not finished. Fix one thing, repeat.
@@ -43,7 +44,7 @@ bones assets sheet sounds                    everything of a kind in one picture
 bones model export crate --save build/crate.glb --lods "1,0.4,0.15" --atlas     for other programs
 ```
 To add one: put the file under `library/KIND/`, a line about it in `library/words/KIND.txt`, look at it, and run `bones assets index`.
-`bones assets check|info|convert|pack` read and write model files.
+`bones assets check|info|convert|pack` read and write model files, `.fbx` from other programs too: `info hero.fbx` lists its meshes, takes and what is not read.
 
 **Input** runs step by step: `hold W+Shift 2s, press Space, look left 90 0.5s, wait 1s, click left 640 360, 3x(press E, wait 0.5s)`. To overlap, use `down W, wait 1s, press Space, up W`.
 
@@ -78,7 +79,11 @@ A goal without a place can offer `probe("key distance", d)`: the tester then sea
 **When the player can be hurt**, offer a calm world for the tester: it walks straight to its goals and neither flees nor fights well. A line in `frame` is enough, such as `if app.env("CALM") is .Some(_) { g.run.hearts = HEARTS }` before each tick,
 then `bones playtest NAME --env CALM=1`. A hero who falls on the way begins again without what they had gathered, and the last goal is then reported as not reached.
 
+**The texts of a game in several languages**: `k.texts(MY_WORDS)` once and `k.speak()` each frame before `k.show()` (without kit `u.canvas.speak()` after `u.finish()`). The ready menus come in English only: the game brings their other languages in its own table, and `bones words GAME --lang ar` lists what is missing. A translation that you made yourself is a draft: say so, until somebody who knows the language has read it. Pictures of one language: `--env LANG_CODE=ar`, which `k.texts` reads. For a sign in the world see `engine/ui/README.md`, "Every language".
+
 **What the tools cannot test**: two players (`tools/net-two.sh`), a server (`tools/test/realm.sh`), a mod (`bones graft test`), a module (`tools/blood test organs/NAME`), a data set (`tools/bones record --check`). Each has its own test, named here.
+
+**On a gamepad**: `bones playtest NAME --pad` plays the whole game with sticks and buttons instead of the keys, and `bones play NAME "stick left 0,1 2s, pad A"` presses what you say.
 
 **Text in other scripts** can be tested without a picture: shape it with `letters.Shaper` and assert that no glyph is 0 (the font lacks that letter), and that the widths fit. The recipe with a caret in `docs/RECIPES.md` has the few lines.
 
@@ -90,3 +95,6 @@ The tester relies on determinism (fixed ticks, seeded randomness); it checks tha
 `bones playtest NAME --web` then repeats every control, on the real keyboard, and the best run in the browser build, and reports the first state that differs, page errors and GPU errors.
 Everything stays local: games listen on a private socket with a one-time token, tools only read inside the workspace and write under `build/` (and `games/NEW`), and a setting (`--env`) cannot name a file outside the workspace.
 A game itself is an ordinary program with your rights: run only games whose code you trust.
+
+## Several players at one screen
+`KIT_PLAYERS=3` starts any game made with `KitDesc.players` with that many (`tools/bones screenshot NAME --env KIT_PLAYERS=3`). In input files a gamepad button is `frame 15 CODE 1 0`, with 256 times the gamepad's number added to the code: `60 15 256 1 0` presses A on the second one, which joins. While a tool plays alone, the first gamepad is another way to move the first player.

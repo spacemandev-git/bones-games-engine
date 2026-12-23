@@ -26,7 +26,7 @@ bones playtest my_game
 Land: `bones guide terrain`. Villages: `towns`. Your own objects: `models`. People: package `cast`. Cars, boats, planes: package `vehicle`.
 
 ## 2d
-packages: sprite
+packages: sprite, art
 about: games in 2D: sprites, tile maps, lights, platform movement
 `docs/uses/games-in-2d.md` is this path with what each step prints. `tiles` is a finished pixel-art game with menus. A platform game to copy is `games/sprite_demo`. `side`, `top` and `click` are played flat, in a world modelled in 3D.
 ```
@@ -35,6 +35,7 @@ bones screenshot my_tiles --play "hold D 1s"
 bones check
 ```
 The level is text in the code, a sign for each cell. Rules live in a struct without graphics: test them with `tools/blood test games/my_tiles`. `bones scene` is for 3D worlds only.
+Your own art, from .png, .aseprite or Tiled maps: `bones sprite show FILE` pictures every clip, `bones sprite check GAME` says what is wrong; `art.Shelf` plays it and follows the files while the game runs.
 
 ## many
 packages: net
@@ -218,8 +219,8 @@ about: figures of bones for 2D games, from text or DragonBones files
 A few lines of text become a hero, a beast or a bug with painted pictures, a walk, clips and clothes that change.
 ```
 bones puppet names                              ready figures: knight fox dragon spider imp wolf
-bones puppet show knight walk attack skins=armour,sword     strips of clips as one picture
-bones puppet check keeper.txt                   what to mend, by line; where every bone lies
-bones puppet sample build                       writes a small DragonBones file; show and check read such files too
+bones puppet show knight walk attack skins=armour,sword     strips of clips as one picture; cells=12 columns=6 scale=2 set its size
+bones puppet check keeper.txt                   what to mend, by line; where every bone lies; points, hit shapes and events
+bones puppet sample build                       writes a small DragonBones file; show and check read such files too (figure=NAME picks one of several)
 ```
 The language, with a whole example: `skills/bones/references/figures.md`. In code: `puppet.figure(TEXT)`, see `engine/puppet/README.md` and the recipe "A 2D figure that walks and changes clothes".

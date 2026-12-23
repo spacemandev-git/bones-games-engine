@@ -1,10 +1,10 @@
 // Every operation, once. The command line (cli.mjs) and the MCP server (mcp.mjs) are two doors to this table.
 // An operation gets checked arguments and a context { session, signal, progress } and returns { text, images?, ok? }.
-import { writeFileSync, readFileSync } from 'node:fs'
+import { writeFileSync, readFileSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { ROOT, Refusal, game, games, pkg, packages, summary, hasAgent, settings, inside, output, rel, lock, busy, gpuBusy, exec, alive, sleep } from './core.mjs'
 import { start, forget, Runs, Link, using, readLog, reason, progress, starting, teller } from './link.mjs'
-import { compile, fromFile, isFile, toFile, keyName, HELP, LOOK } from './script.mjs'
+import { compile, EV, fromFile, isFile, toFile, keyName, HELP, LOOK } from './script.mjs'
 import * as blood from './build.mjs'
 import { search } from './docs.mjs'
 import { load, save, shrink, compare, sheet, suspicious } from './png.mjs'
@@ -15,6 +15,7 @@ import { LIBRARY } from './library.mjs'
 import { ORGAN } from './organ.mjs'
 import { GRAFT } from './graft.mjs'
 import { FONT } from './font.mjs'
+import { WORDS } from './words.mjs'
 import { PUPPET } from './puppet.mjs'
 import { preflight } from './preflight.mjs'
 import { isWorld, serverOf, crowd } from './world.mjs'
@@ -52,17 +53,19 @@ async function prepare(ctx, g, a, o) {
   const text = a.script !== undefined ? readText(a.script) : a.play, turns = hasAgent(g) && text !== undefined && !isFile(text) && /\blook\b/i.test(text)
   return input(a, turns ? await session(ctx, g, { ...o, size: '64x64', lazy: true }, async l => { await l.ask('step 1 none'); return (await l.ask('state')).look }) : 0)
 }
+/// Who types needs a field, and a game lays out its interface only in frames that are drawn.
+const drawn = i => i?.events.some(e => e.kind === EV.text) ? 'all' : 'settle'
 /// Pictures at the given frames; works for every game. Returns { files, notes, state }.
 async function film(ctx, g, a, frames) {
   const t = await target(ctx, g, a.web), size = sized(a.size), env = settings(g, a.env), files = frames.map(() => shotFile(ctx, g)), end = Math.max(...frames)
   const i = await prepare(ctx, g, a, { ...t, env })
   if (hasAgent(g)) return session(ctx, g, { ...t, size, env }, async (l, r) => {
     let at = 0, state
-    for (const k of frames.map((n, j) => j).sort((x, y) => frames[x] - frames[y])) { const n = Math.max(at, frames[k]); if (n > at) state = await l.play(i?.events ?? [], n, { from: at }); at = n; if (a.camera) await l.ask(`camera ${vec(a.camera, 6, 'camera').join(' ')}`); await l.ask('shot ' + files[k]) }
+    for (const k of frames.map((n, j) => j).sort((x, y) => frames[x] - frames[y])) { const n = Math.max(at, frames[k]); if (n > at) state = await l.play(i?.events ?? [], n, { from: at, draw: drawn(i) }); at = n; if (a.camera) await l.ask(`camera ${vec(a.camera, 6, 'camera').join(' ')}`); await l.ask('shot ' + files[k]) }
     return { files, notes: complaints(r), state: { ...state, ...(await l.ask('state')) } }
   })
   if (a.camera) throw new Refusal(`${g} has no free camera`, 'add engine/agent to it: docs/AGENTS_GUIDE.md, "Make it observable"')
-  const script = i ? ctx.session.path('scripts', g + '.txt') : undefined; if (i) writeFileSync(script, toFile(i.events)); const notes = [], live = new Set(), stopAll = () => { for (const r of live) forget(r) }
+  const script = i ? ctx.session.path('scripts', `${g}-${process.pid}-${Math.random().toString(36).slice(2, 8)}.txt`) : undefined; if (i) writeFileSync(script, toFile(i.events)); const notes = [], live = new Set(), stopAll = () => { for (const r of live) forget(r) }
   const begin = o => { if (ctx.signal?.aborted) throw new Refusal('cancelled'); const p = start(ctx.session, g, { ...t, size, env, script, ...o }); live.add(p.r); return p }
   ctx.signal?.addEventListener('abort', stopAll); try {
   if (a.web) for (const [k, n] of frames.entries()) {
@@ -71,7 +74,7 @@ async function film(ctx, g, a, frames) {
   } else for (let k = 0; k < frames.length; k += 3) await Promise.all(frames.slice(k, k + 3).map(async (n, j) => {
     const p = begin({ frames: n, shot: files[k + j] }), timer = setInterval(() => { if (!starting(p.r) && progress(p.r).age > 120000) forget(p.r) }, 1000); await p.exited; clearInterval(timer)
     const log = reason(p.r); notes.push(...complaints(p.r)); forget(p.r); if (ctx.signal?.aborted) throw new Refusal('cancelled'); if (p.code !== 0) throw new Refusal(`${g} stopped before frame ${n} (${p.sig || 'exit code ' + p.code})`, `read what it said:\n${log}`)
-  })) } finally { ctx.signal?.removeEventListener('abort', stopAll); stopAll() }
+  })) } finally { ctx.signal?.removeEventListener('abort', stopAll); stopAll(); if (script) rmSync(script, { force: true }) }
   return { files, notes: [...new Set(notes)], end }
 }
 const verdict = (files, notes) => { const bad = [...notes, ...files.map(f => { const s = suspicious(load(f)); return s && `${rel(f)}: ${s}` }).filter(Boolean)]; return { ok: !bad.length, text: bad.length ? '\nPROBLEM ' + bad.join('\nPROBLEM ') : '' } }
@@ -98,7 +101,7 @@ export const OPS = {
   new: {
     about: 'Creates games/NAME: with a kind a small complete game on engine/kit (world in a scene file, menus, sound, goals), without one the starter: a landscape, a walking hero, something to do. Both are wired for tools.',
     args: { name: { type: 'string', pos: 0, required: true, about: 'small letters, digits and _' }, kind: { type: 'string', about: `game to begin from: ${Object.keys(blood.kinds()).join(', ')}` } },
-    run: (ctx, a) => lock('new', () => { const to = blood.create(a.name, a.kind); return { text: `made ${to}\nnext: edit ${to}/${a.name}.blood${a.kind === undefined ? '' : ` and ${to}/assets/`}, then: bones check, bones screenshot ${a.name}, bones playtest ${a.name}${a.kind === 'world' ? `\nshared: bones run ${a.name} starts its server and a player, again another player, with --crowd 100 simulated ones` : ''}` } })
+    run: (ctx, a) => lock('new', () => { const to = blood.create(a.name, a.kind); return { text: `made ${to}\nnext: edit ${to}/${a.name}.blood${a.kind === undefined ? '' : ` and ${to}/assets/`}, then: bones check, bones screenshot ${a.name}, bones playtest ${a.name}${a.kind === 'world' ? `\nshared: bones run ${a.name} starts its server and a player, again another player, with --crowd 100 simulated ones` : ''}${blood.flat(a.name) ? `\nyour own art: put hero.png, hero.aseprite or level.tmx (Tiled) into ${to}/assets/, see it with: bones sprite show FILE, and play it with art.Shelf: bones guide art` : ''}` } })
   },
   check: { about: 'Type checks the whole workspace (about a second). Errors come as file:line:col, reason, source line and fix.', args: {}, run: async ctx => ({ text: await blood.check(ctx) }) },
   test: { about: 'Runs the tests of one package, or of all.', args: { package: { type: 'string', pos: 0, about: 'engine/NAME, games/NAME or just NAME' }, name: { type: 'string', about: 'only tests whose title contains this' } }, run: async (ctx, a) => ({ text: await blood.test(ctx, a.package && pkg(a.package), a.name) }) },
@@ -117,7 +120,7 @@ export const OPS = {
       if (a.cameras !== undefined || a.orbit !== undefined) {
         if (!hasAgent(a.game)) throw new Refusal(`${a.game} has no free camera`, 'use times, or add engine/agent to it: docs/AGENTS_GUIDE.md'); if (a.orbit !== undefined) range(a.orbit, 2, 24, 'orbit')
         const t = await target(ctx, a.game, a.web), env = settings(a.game, a.env), i = await prepare(ctx, a.game, a, { ...t, env }); await session(ctx, a.game, { ...t, size: sized(a.size, '960x540'), env }, async (l, r) => {
-          const s = await l.play(i?.events ?? [], i ? i.frames + 6 : 60), p = s.player?.every(x => x !== null) ? s.player : [0, 0, 0], d = a.distance ?? 8
+          const s = await l.play(i?.events ?? [], i ? i.frames + 6 : 60, { draw: drawn(i) }), p = s.player?.every(x => x !== null) ? s.player : [0, 0, 0], d = a.distance ?? 8
           const cams = a.cameras !== undefined ? a.cameras.split(';').filter(x => x.trim()).map(c => vec(c, 6, 'each camera')) : Array.from({ length: Math.round(a.orbit) }, (_, k) => { const w = k / Math.round(a.orbit) * Math.PI * 2; return [p[0] + Math.sin(w) * d, p[1] + d * 0.45, p[2] + Math.cos(w) * d, p[0], p[1] + 0.6, p[2]] }); range(cams.length, 1, 24, 'the number of cameras')
           files = []; labels = []; for (const [k, c] of cams.entries()) { await l.ask('camera ' + c.join(' ')); files.push(await liveShot(ctx, l, a.game)); labels.push(a.orbit ? `${Math.round(k / cams.length * 360)} deg` : `cam ${k + 1}`) } notes = complaints(r)
         })
@@ -160,7 +163,7 @@ export const OPS = {
     run: async (ctx, a) => {
       const r = a.fresh || a.env || a.web ? null : Runs.find(ctx.session, a.game); if (!r && !a.game) throw new Refusal('no game is running', 'name one: bones play GAME "hold W 2s"'); if (a.input === undefined && a.script === undefined) throw new Refusal('there is no input to play', HELP)
       if (!r) return OPS.screenshot.run(ctx, { game: a.game, play: a.script === undefined ? a.input : undefined, script: a.script, frame: a.frame, env: a.env, web: a.web, size: a.size, out: a.out })
-      return using(r, async l => { const s = await l.ask('state'), i = input({ play: a.script === undefined ? a.input : undefined, script: a.script }, s.look); await l.play(i.events, Math.max(1, a.frame ?? i.frames)); const after = await l.ask('state'); if (r.blind) return { ok: true, text: describe(after) }; const f = await liveShot(ctx, l, r.game, a.out); if (!s.paused) await l.ask('resume'); const v = verdict([f], complaints(r)); return { ok: v.ok, text: `${describe(after)}\n${rel(f)}${v.text}`, images: [f] } })
+      return using(r, async l => { const s = await l.ask('state'), i = input({ play: a.script === undefined ? a.input : undefined, script: a.script }, s.look); await l.play(i.events, Math.max(1, a.frame ?? i.frames), { draw: drawn(i) }); const after = await l.ask('state'); if (r.blind) return { ok: true, text: describe(after) }; const f = await liveShot(ctx, l, r.game, a.out); if (!s.paused) await l.ask('resume'); const v = verdict([f], complaints(r)); return { ok: v.ok, text: `${describe(after)}\n${rel(f)}${v.text}`, images: [f] } })
     }
   },
   look: {
@@ -187,10 +190,10 @@ export const OPS = {
   },
   playtest: {
     about: 'Plays the game by itself, thousands of ticks per second, towards its declared goals, and reports crashes, falls, stuck players, soft locks, dead controls, unreachable goals, silent sounds, slow frames, GPU errors, broken numbers and non-determinism, each with time, picture and a replayable input file. With web it then repeats every control and the best run in the browser build and compares the states.',
-    args: { game: GAME, strategy: { type: 'string', choices: ['all', 'seek', 'climb', 'monkey', 'scripted'], about: 'all (default); seek walks to markers, climb searches at random for shorter distances, monkey presses anything, scripted only plays the input' }, play: PLAY, script: SCRIPT, seconds: { type: 'number', about: 'game time to try each goal for, default 60' }, spike: { type: 'number', about: 'a frame slower than this many ms is a spike, default 25' }, web: { type: 'boolean', about: 'also check the browser build: real key presses, the pad, the best run, page and GPU errors' }, draw: DRAW, paths: { type: 'boolean', about: 'also write where the player went in every run, as text' }, env: ENV },
+    args: { game: GAME, strategy: { type: 'string', choices: ['all', 'seek', 'climb', 'monkey', 'scripted'], about: 'all (default); seek walks to markers, climb searches at random for shorter distances, monkey presses anything, scripted only plays the input' }, play: PLAY, script: SCRIPT, seconds: { type: 'number', about: 'game time to try each goal for, default 60' }, spike: { type: 'number', about: 'a frame slower than this many ms is a spike, default 25' }, web: { type: 'boolean', about: 'also check the browser build: real key presses, the pad, the best run, page and GPU errors' }, draw: DRAW, pad: { type: 'boolean', about: 'plays on a gamepad instead of the keys: is it enough to win?' }, paths: { type: 'boolean', about: 'also write where the player went in every run, as text' }, env: ENV },
     run: async (ctx, a) => {
       game(a.game); if (!hasAgent(a.game)) throw new Refusal(`${a.game} cannot be playtested: it has no engine/agent`, 'add it, with player, control, goal and marker: docs/AGENTS_GUIDE.md, "Make it observable"'); if (a.strategy === 'scripted' && a.play === undefined && a.script === undefined) throw new Refusal('the scripted strategy needs play or script'); const env = settings(a.game, a.env); if (a.play !== undefined && a.script !== undefined) throw new Refusal('give play or script, not both')
-      const { exe } = await target(ctx, a.game, false), { web } = a.web ? await target(ctx, a.game, true) : {}, r = await playtest(ctx, a.game, { exe, web, draw: a.draw, paths: a.paths, env, strategy: a.strategy, seconds: range(a.seconds ?? 60, 5, 600, 'seconds'), spike: a.spike, script: a.script !== undefined ? readText(a.script) : a.play }); return { ok: r.ok, text: r.text, images: r.images.slice(0, 6) }
+      const { exe } = await target(ctx, a.game, false), { web } = a.web ? await target(ctx, a.game, true) : {}, r = await playtest(ctx, a.game, { exe, web, draw: a.draw, pad: a.pad, paths: a.paths, env, strategy: a.strategy, seconds: range(a.seconds ?? 60, 5, 600, 'seconds'), spike: a.spike, script: a.script !== undefined ? readText(a.script) : a.play }); return { ok: r.ok, text: r.text, images: r.images.slice(0, 6) }
     }
   },
   record: {
@@ -209,7 +212,21 @@ export const OPS = {
       const r = await exec('build/record', words, { signal: ctx.signal, timeout: 86400000 }); return { ok: r.code === 0, text: r.all.trim().split('\n').slice(-40).join('\n') }
     }
   },
-  ...MAKE, ...CHARACTER, ...LIBRARY, ...ORGAN, ...GRAFT, ...PUPPET, ...FONT,
+  players: {
+    about: 'Lets 1 to 5 scripted players (newcomer, explorer, hurried, rule_breaker) play a game with verbs, share a board, and report what is wrong: crashes, broken numbers, broken promises, falls out of the world, a figure that is stuck. Each finding counts only when its inputs show it again in a fresh game; a goal nobody got to is a suspicion with a replay. At level near, the default, players are told only what the figure sees, hears and remembers; what they were not told (values, goals nobody saw) stands at the end. verbs plays a list of verbs instead, replay shows a finding again. In a terminal "bones players --help" lists every option, also for your own programs as players.',
+    args: {
+      game: GAME, team: { type: 'string', about: 'roles with commas between, default all four' }, level: { type: 'string', choices: ['near', 'handbook', 'all'], about: 'what players are told, default near' }, minutes: { type: 'number', about: 'of play for each player, default 5' },
+      round: { type: 'number', about: 'seconds of one round at most, default 300' }, seed: { type: 'number', about: 'other dice, other rounds; default 1' }, variant: { type: 'number', about: 'of the world, default 0' }, verbs: { type: 'string', about: 'such as "go star; take star | explore": plays this and shows what the player is told after each |' },
+      replay: { type: 'string', about: 'file of a finding, to see it again' }, out: { type: 'string', about: 'folder to write, default data/players/GAME' }
+    },
+    run: async (ctx, a) => {
+      game(a.game); if (a.verbs !== undefined && a.replay !== undefined) throw new Refusal('give verbs or replay, not both')
+      const words = [a.game]; for (const k of ['team', 'level', 'minutes', 'round', 'seed', 'variant', 'verbs']) if (a[k] !== undefined) words.push('--' + k, String(a[k])); for (const k of ['replay', 'out']) if (a[k] !== undefined) words.push('--' + k, inside(a[k], ROOT, k))
+      const b = await exec('tools/blood', ['build', 'players.main', '-o', 'build/players', '--release'], { signal: ctx.signal }); if (b.code) throw new Refusal(`the players do not build\n${b.all.slice(-2000)}`)
+      const r = await exec('build/players', words, { signal: ctx.signal, timeout: 86400000 }); return { ok: r.code === 0, text: r.all.trim().split('\n').slice(-60).join('\n') }
+    }
+  },
+  ...MAKE, ...CHARACTER, ...LIBRARY, ...ORGAN, ...GRAFT, ...PUPPET, ...FONT, ...WORDS,
   ...preflight({ session, target, complaints, shotFile }),
   guide
 }

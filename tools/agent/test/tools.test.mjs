@@ -12,6 +12,7 @@ import { shorten, create, kinds } from '../build.mjs'
 import { digest, report, regressions, saveBaseline, trace } from '../profile.mjs'
 import { checked } from '../ops.mjs'
 import { difference } from '../browser.mjs'
+import { tables, lacks } from '../words.mjs'
 import { calm, checkpoints, lostText } from '../playtest.mjs'
 
 const no = (f, re) => assert.throws(f, e => { assert.ok(e.refusal, `not a refusal: ${e.stack}`); assert.match(e.message, re); return true })
@@ -23,6 +24,12 @@ test('input text compiles to frames', () => {
   assert.equal(a.frames, 120 + 6 + 30); assert.equal(compile('hold D 1s').frames, 61, 'the last release has a frame')
   assert.equal(compile('3x(press E, wait 0.5s) # three times').events.length, 6); assert.equal(compile('type "Hi, you"').events.length, 7)
   assert.deepEqual(compile('down W\nwait 1s\nup W').events.map(e => e.t), [0, 60]); assert.deepEqual(compile('click right 10 20').events.map(e => [e.kind, e.code]), [[3, 0], [5, 3], [6, 3]])
+})
+test('the texts a language lacks are found', () => {
+  const t = tables('const A: str = """\n[en]\nhi = Hi {who}\nfish = {n} fish | {n} fish\nui.play = Sail\n[ar]\nhi = X\nfish = Y | Z\n"""\nlet x = 3\nconst B: str = """[ar]\n# no = No\nui.quit = Q\n"""\n'), ready = { 'ui.play': 'Play', 'ui.quit': 'Quit' }
+  assert.deepEqual(t, { en: { hi: 'Hi {who}', fish: '{n} fish | {n} fish', 'ui.play': 'Sail' }, ar: { hi: 'X', fish: 'Y | Z', 'ui.quit': 'Q' } })
+  assert.deepEqual(lacks(t, ready, 'ar'), { all: 4, missing: [['ui.play', 'Sail']], lost: [['hi', '{who}']] })
+  assert.deepEqual(lacks(t, ready, 'en').missing, []); assert.equal(lacks(t, ready, 'ja').missing.length, 4); assert.equal(lacks({}, ready, 'ja').missing.length, 2)
 })
 test('bad input says what is wrong', () => {
   no(() => compile('hold Q9 1s'), /"Q9" is not a key/); no(() => compile('dance'), /"dance" is not a step[\s\S]*hold W 2s/); no(() => compile('hold W soon'), /"soon" is not a time/)

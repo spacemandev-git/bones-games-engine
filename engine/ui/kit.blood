@@ -49,6 +49,8 @@ priv struct Node {
     text: str = ""
     more: str = ""
     parent: u32 = 0
+    /// A part of the window of its own, see `Ui.within`.
+    part: bool = false
     first: u32 = NONE
     last: u32 = NONE
     next: u32 = NONE
@@ -141,8 +143,12 @@ pub struct Ui {
     ry: f32 = 0.0
     /// A drawing of the pad is on the screen.
     pictured: bool = false
-    /// The page that asks for buttons is open: they mean nothing else then.
+    drawings: Vec<Drawing> = []
+    /// The page that asks for buttons is open: they mean nothing else then, and `deaf` says so in the next frame.
     asking: bool = false
+    deaf: bool = false
+    /// When the game last called `pads_page`.
+    taught: u64 = 0
     /// Capitals and page of the keyboard on the screen, and whether what it writes is hidden.
     caps: bool = false
     leaf: u32 = 0
@@ -271,9 +277,7 @@ fn Ui.on_controls(u: Ui, x: f32, y: f32) -> bool {
 fn Ui.on_widget(u: Ui, x: f32, y: f32) -> bool { u.hits.any { t => t.layer >= u.was_modal && t.r.has(x / u.scale, y / u.scale) } }
 /// Starts a frame. `w`, `h` are pixels.
 pub fn Ui.begin(mut u: Ui, i: app.Input, p: Pad, w: u32, h: u32, dt: f32) {
-    if u.hear(p) { u.begin_as(i, Pad.new(), w, h, dt) } else { u.begin_as(i, p, w, h, dt) }
-}
-fn Ui.begin_as(mut u: Ui, i: app.Input, p: Pad, w: u32, h: u32, dt: f32) {
+    u.hear(p)
     u.dt = dt
     u.time = std.f32.rem_euclid(u.time + dt, 4096.0)
     u.frame += 1
@@ -301,6 +305,7 @@ fn Ui.begin_as(mut u: Ui, i: app.Input, p: Pad, w: u32, h: u32, dt: f32) {
             }
         }
     }
+    if !u.deaf { for k in 0..p.hit.len() { if p.hit[k] { u.buttons.push(k.to_u32()) } } }
     u.signs = signs_held(i)
     u.shift = i.held(app.KEY_LSHIFT) || i.held(229)
     u.compose(i.events)
@@ -311,7 +316,6 @@ fn Ui.begin_as(mut u: Ui, i: app.Input, p: Pad, w: u32, h: u32, dt: f32) {
         u.canvas.fonts.lang = lang
         u.canvas.forget()
     }
-    for k in 0..p.hit.len().to_u32() { if p.hit[k.to_u64()] { u.buttons.push(k) } }
     if u.buttons.len() > 0 || std.f32.max(std.f32.hypot(p.lx, p.ly), std.f32.hypot(p.rx, p.ry)) > 0.6 || std.f32.max(p.lt, p.rt) > 0.6 {
         u.pad = true
         u.touch = false
@@ -384,6 +388,7 @@ fn Ui.begin_as(mut u: Ui, i: app.Input, p: Pad, w: u32, h: u32, dt: f32) {
     if u.active != 0 || u.was_modal > 0 { u.busy = true }
     u.canvas.begin(w.to_f32(), h.to_f32())
     u.nodes.clear()
+    u.drawings.clear()
     u.stack.clear()
     u.faults.clear()
     u.layer = 0
@@ -398,6 +403,16 @@ fn Ui.begin_as(mut u: Ui, i: app.Input, p: Pad, w: u32, h: u32, dt: f32) {
     u.nodes.push(Node { id: 1, kind: .Group, name: "screen", area: Area { dir: .Stack, w: .Px(root.w), h: .Px(root.h) }, r: root, nw: root.w, nh: root.h, clip: rect(0.0, 0.0, u.w, u.h) })
     u.stack.push(0)
 }
+/// What follows is laid out within a part of the window, in pixels, until `whole`: the HUD of one player beside others. `name` keeps equal widgets of
+/// two parts apart.
+pub fn Ui.within(mut u: Ui, name: str, x: f32, y: f32, w: f32, h: f32) {
+    let k = 1.0 / std.f32.max(u.scale, 0.0001)
+    u.stack.truncate(1)
+    let i = u.add(Node { id: 0, kind: .Group, part: true, name: name.clone(), area: Area { dir: .Stack, anchor: .TopLeft, dx: x * k - u.safe.left, dy: y * k - u.safe.top, w: .Px(w * k), h: .Px(h * k) } }, 0)
+    u.stack.push(i.to_u32())
+}
+/// Ends `within`.
+pub fn Ui.whole(mut u: Ui) { u.stack.truncate(1) }
 /// Follows an input method: what it composes replaces what it had.
 fn Ui.compose(mut u: Ui, events: [app.Event]) {
     let at: u64 = 0
@@ -425,10 +440,11 @@ fn Ui.steer(mut u: Ui, i: app.Input, p: Pad) {
         u.focus = 0
         u.nav = false
     }
+    busy = busy || u.deaf
     for k in u.keys { if k == app.KEY_LEFT || k == app.KEY_RIGHT || k == app.KEY_UP || k == app.KEY_DOWN || k == app.KEY_TAB || k == app.KEY_BACKSPACE || k == 76 { step = k } }
     if !busy { for b in u.buttons { if b == PAD_UP { step = app.KEY_UP } else if b == PAD_DOWN { step = app.KEY_DOWN } else if b == PAD_LEFT { step = app.KEY_LEFT } else if b == PAD_RIGHT { step = app.KEY_RIGHT } } }
     let lean: u32 = if busy { 0 } else if p.lx < -0.6 { app.KEY_LEFT } else if p.lx > 0.6 { app.KEY_RIGHT } else if p.ly < -0.6 { app.KEY_UP } else if p.ly > 0.6 { app.KEY_DOWN } else { 0 }
-    let pad_held = !busy && (lean != 0 && lean == u.repeat_key || p.down[PAD_UP.to_u64()] || p.down[PAD_DOWN.to_u64()] || p.down[PAD_LEFT.to_u64()] || p.down[PAD_RIGHT.to_u64()])
+    let pad_held = !busy && (lean != 0 && lean == u.repeat_key || p.down[11..15].any { d => d })
     if step == 0 && lean != 0 && lean != u.repeat_key { step = lean }
     if step != 0 {
         u.repeat_key = step
@@ -456,7 +472,8 @@ fn Ui.steer(mut u: Ui, i: app.Input, p: Pad) {
     if moved { u.nav = true }
     u.accept = go && u.nav && u.focus != 0
     let start = u.buttons.contains(u.yes) || u.keys.contains(app.KEY_ENTER)
-    if start && u.offer != 0 && !u.editing && !moved && (!u.nav || u.focus == 0) {
+    // On the keyboard of the screen the first press writes the letter that is offered.
+    if start && u.offer != 0 && (!u.editing || u.padded != 0) && !moved && (!u.nav || u.focus == 0) {
         u.focus = u.offer
         u.nav = true
         u.accept = true
@@ -521,8 +538,8 @@ pub fn Ui.focus_last(mut u: Ui) { u.focus = u.nodes[u.nodes.len() - 1].id }
 pub fn Ui.offer_last(mut u: Ui) { u.offer = u.nodes[u.nodes.len() - 1].id }
 
 fn mix_id(a: u64, b: str) -> u64 { hash_text(b, a) | 1 }
-/// Splits "Buy##2" into what is shown and looks up `@keys`.
-fn Ui.shown(mut u: Ui, label: str) -> str {
+/// The text a label shows: "Buy" for "Buy##2", and the one from `strings` for "@key".
+pub fn Ui.shown(mut u: Ui, label: str) -> str {
     let t: str = if (try label.find("##")).ok() is .Some(k) { label[0..k].clone() } else { label.clone() }
     if t.starts_with("@") && t.len() > 1 {
         let key = t[1..t.len()].clone()

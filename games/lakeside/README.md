@@ -27,5 +27,6 @@ The game is an example of [organs](../../docs/ORGANS.md), modules that extend th
 
 ## Limits
 
+- In browsers the settings have no page for gamepads: pads the browser knows play as they come, and the feel or an unknown device is set up in the native game only. `k.pads_page()` would add it ([why not](../../docs/CONTROLLERS.md)).
 - The playtester cannot wait for a bite and strike in time. Give it `--env CALM=1`: it then reaches every goal.
 - The grass is a texture and tufts of a model, not `engine/foliage`.

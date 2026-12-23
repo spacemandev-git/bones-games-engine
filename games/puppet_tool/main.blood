@@ -13,9 +13,16 @@ fn write(path: str, a: sprite.Art) needs { std.sys.Fs } fails { Stop } {
     } catch { _ => fail Stop { why: "$path cannot be written" } }
 }
 fn bytes_of(path: str) -> Vec<u8> needs { std.sys.Fs } fails { Stop } { std.sys.Fs.read(path) catch { _ => fail Stop { why: "$path cannot be read" } } }
+/// What `figure=` and `detail=` say: which of the figures of a DragonBones file, and how fine its pictures are.
+struct Pick { name: str = "", detail: f32 = 1.0 }
+fn number(a: str, v: str) -> f32 fails { Stop } { (std.num.parse_f64(v) catch { _ => fail Stop { why: "$a needs a number" } }).to_f32() }
 /// A name of a ready figure, a file with a recipe, or a DragonBones figure (`…_ske.json` with `…_tex.json` and its picture beside it).
-fn load(name: str) -> puppet.Puppet needs { std.sys.Fs } fails { Stop } {
-    if !(std.sys.Fs.exists(name) ?? false) { return puppet.figure(name) catch { e => fail Stop { why: "$name: ${e.why}" } } }
+fn load(name: str, pick: Pick) -> puppet.Puppet needs { std.sys.Fs } fails { Stop } {
+    if !(std.sys.Fs.exists(name) ?? false) {
+        // What looks like a file is meant as one.
+        if name.contains("/") || name.contains(".") { fail Stop { why: "no such file: $name" } }
+        return puppet.figure(name) catch { _ => fail Stop { why: "there is no file and no ready figure \"$name\"; ready ones are ${std.text.join(puppet.names(), ", ")}" } }
+    }
     let b = bytes_of(name)?
     if !name.ends_with(".json") { return puppet.figure(std.text.from_utf8_lossy(b)) catch { e => fail Stop { why: "$name: ${e.why}" } } }
     let stem = if name.ends_with("_ske.json") { name[0..name.len() - 9] } else { name[0..name.len() - 5] }
@@ -30,7 +37,22 @@ fn load(name: str) -> puppet.Puppet needs { std.sys.Fs } fails { Stop } {
     let page = if dir.is_empty() { file } else { "$dir/$file" }
     let m = image.decode(bytes_of(page)?, image.Caps {}) catch { _ => fail Stop { why: "$page is not a picture that can be read; it must be PNG, JPEG, WebP, BMP or QOI" } }
     let art = sprite.Art { w: m.w.to_i32(), h: m.h.to_i32(), px: m.pixels }
-    puppet.read_dragonbones(b, "", regions, [art], 1.0) catch { e => fail Stop { why: "$name: ${e.why}" } }
+    puppet.read_dragonbones(b, pick.name, regions, [art], pick.detail) catch { e => fail Stop { why: "$name: ${e.why}" } }
+}
+/// Refuses a name that is not there, with those that are.
+fn known(what: str, name: str, all: Vec<str>, of: str) fails { Stop } {
+    for a in all { if a == name { return } }
+    fail Stop { why: "$of has no $what \"$name\"; ${if all.len() == 0 { "it has none" } else { "there are ${std.text.join(all, ", ")}" }}" }
+}
+/// Each name once, with `more` behind it: `step (walk, run)`.
+fn once(list: Vec<(str, str)>) -> str {
+    let out: Vec<(str, Vec<str>)> = []
+    for e in list {
+        let at: Option<u64> = .None
+        for i in 0..out.len() { if out[i].0 == e.0 { at = .Some(i) } }
+        match at { .Some(i) => { if !out[i].1.contains(e.1) { out[i].1.push(e.1.clone()) } }, .None => out.push((e.0.clone(), [e.1.clone()])) }
+    }
+    std.text.join([if e.1[0].is_empty() { e.0.clone() } else { "${e.0} (${std.text.join(e.1, ", ")})" } for e in out], ", ")
 }
 /// Writes the small DragonBones figure of the engine as three files, to see what such files look like.
 fn sample(dir: str) needs { std.sys.Fs, std.sys.Stdio } fails { Stop } {
@@ -43,7 +65,7 @@ fn sample(dir: str) needs { std.sys.Fs, std.sys.Stdio } fails { Stop } {
     say("$dir/signal_ske.json")
 }
 fn show(args: [str]) needs { std.sys.Fs, std.sys.Stdio } fails { Stop } {
-    let p = load(args[0])?
+    let pick = Pick {}
     let clips: Vec<str> = []
     let skins: Vec<str> = []
     let (out, cells, columns, scale) = ("build/puppet.png", 12u64, 6u64, 2.0f32)
@@ -53,28 +75,44 @@ fn show(args: [str]) needs { std.sys.Fs, std.sys.Stdio } fails { Stop } {
         let v = a[k + 1..a.len()].clone()
         match a[0..k] {
             "out" => { out = v }
-            "skins" => skins = [s.clone() for s in v.split(",")]
+            "skins" => skins = [s.clone() for s in v.split(",") if !s.is_empty()]
             "cells" => cells = std.num.parse_u64(v) catch { _ => fail Stop { why: "$a needs a number" } }
             "columns" => columns = std.num.parse_u64(v) catch { _ => fail Stop { why: "$a needs a number" } }
-            "scale" => scale = (std.num.parse_f64(v) catch { _ => fail Stop { why: "$a needs a number" } }).to_f32()
-            _ => fail Stop { why: "$a is unknown; there are out= skins= cells= columns= scale=" }
+            "scale" => scale = number(a, v)?
+            "figure" => { pick.name = v }
+            "detail" => pick.detail = number(a, v)?
+            _ => fail Stop { why: "$a is unknown; there are out= skins= cells= columns= scale= figure= detail=" }
         }
     }
+    let p = load(args[0], pick)?
+    for c in clips { known("clip", c, p.clip_names(), p.name)? }
+    for s in skins { known("skin", s, p.skin_names(), p.name)? }
     if clips.len() == 0 { clips = p.clip_names() }
+    // A figure without clips stands at rest.
+    if clips.len() == 0 { clips = [""] }
     let list: Vec<sprite.Art> = []
     for c in clips { list.push(puppet.strip(p, puppet.Strip { clip: c.clone(), cells, columns, scale, skins: skins.clone() })) }
     write(out, puppet.stack(list))?
     say("$out")
 }
 fn whole(x: f32) -> i32 { x.round().to_i32() }
-fn check(name: str) needs { std.sys.Fs, std.sys.Stdio } fails { Stop } {
-    let p = load(name)?
+fn check(args: [str]) needs { std.sys.Fs, std.sys.Stdio } fails { Stop } {
+    let (name, pick) = (args[0].clone(), Pick {})
+    for a in args[1..args.len()] {
+        if a.starts_with("figure=") { pick.name = a[7..a.len()].clone() } else if a.starts_with("detail=") { pick.detail = number(a, a[7..a.len()])? } else { fail Stop { why: "$a is unknown; there are figure= detail=" } }
+    }
+    let p = load(name, pick)?
     let (px, bent): (u64, u64) = (0, 0)
     for a in p.pictures { px += (a.art.w * a.art.h).to_u64() }
     for a in p.pieces { if a.bends() { bent += 1 } }
     let bytes: u64 = 0
     for c in p.clips { bytes += c.bytes() }
     say("${p.name}: ${p.bones.len()} bones, ${p.slots.len()} slots, ${p.pieces.len()} pieces ($bent bend), ${p.pictures.len()} pictures")
+    if name.ends_with(".json") {
+        let text = bytes_of(name)?
+        let all = puppet.dragonbones_names(text) catch { e => fail Stop { why: "$name: ${e.why}" } }
+        if all.len() > 1 { say("  the file holds ${all.len()} figures: ${std.text.join(all, ", ")}; pick one with figure=NAME") }
+    }
     say("  skins: ${std.text.join(p.skin_names(), ", ")}")
     say("  clips: ${std.text.join(p.clip_names(), ", ")} (${bytes / 1024} KB)")
     // Where things lie, for shapes and bones of one's own.
@@ -83,7 +121,11 @@ fn check(name: str) needs { std.sys.Fs, std.sys.Stdio } fails { Stop } {
     say("  covers x ${whole(p.box.x)} to ${whole(p.box.x + p.box.w)}, y ${whole(p.box.y)} to ${whole(p.box.y + p.box.h)}; 0,0 is the ground between its feet, y down")
     say("  bones at x,y: ${std.text.join(["${p.bones[i].name} ${whole(rest[i].x)},${whole(rest[i].y)}" for i in 0..n], "  ")}${if n < p.bones.len() { "  and ${p.bones.len() - n} more" } else { "" }}")
     say("  slots from the back: ${std.text.join([k.name.clone() for k in p.slots[0..std.num.min(p.slots.len(), 64)]], ", ")}")
-    if p.points.len() > 0 { say("  points: ${std.text.join([k.name.clone() for k in p.points], ", ")}") }
+    if p.points.len() > 0 { say("  points (me.point): ${std.text.join([k.name.clone() for k in p.points], ", ")}") }
+    if p.hits.len() > 0 { say("  hit shapes (touched): ${once([(h.name.clone(), "") for h in p.hits])}") }
+    let told: Vec<(str, str)> = []
+    for c in p.clips { for e in c.events { told.push((e.name.clone(), c.name.clone())) } }
+    if told.len() > 0 { say("  events (me.fired): ${once(told)}") }
     say("  pictures take ${px * 100 / 4194304} % of the one sheet of a game")
     for w in p.warnings { say("  not as in the file: $w") }
     let bad = p.check()
@@ -93,10 +135,10 @@ fn check(name: str) needs { std.sys.Fs, std.sys.Stdio } fails { Stop } {
 }
 fn work(args: Vec<str>) needs { std.sys.Fs, std.sys.Stdio } fails { Stop } {
     if args.len() >= 2 && args[0] == "show" { return show(args[1..args.len()])? }
-    if args.len() == 2 && args[0] == "check" { return check(args[1])? }
+    if args.len() >= 2 && args[0] == "check" { return check(args[1..args.len()])? }
     if args.len() == 2 && args[0] == "sample" { return sample(args[1])? }
     if args.len() == 1 && args[0] == "names" { return say(std.text.join(puppet.names(), " ")) }
-    fail Stop { why: "bones puppet show FILE|RECIPE [clip …] [skins=a,b] [out=x.png]\nbones puppet check FILE|RECIPE\nbones puppet names\nbones puppet sample DIR      a small DragonBones figure to look at" }
+    fail Stop { why: "bones puppet show FILE|NAME [clip …] [skins=a,b] [out=x.png]      a strip of each clip; cells=12 moments, columns=6 in a row, scale=2 pixels for a unit\nbones puppet check FILE|NAME      bones, slots, points, hit shapes, events, and what to mend\n      both take figure=NAME and detail=0.5 for DragonBones files\nbones puppet names\nbones puppet sample DIR      a small DragonBones figure to look at" }
 }
 pub fn main() -> u8 {
     provide { std.sys.Host } {
