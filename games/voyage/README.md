@@ -58,6 +58,7 @@ other games, so these are upper bounds. Quietest / median ms, `TIMES=1 BONES_SYN
 Slots overlap and include waiting for earlier passes: do not add them up. In a window the resolution drops to hold 14 ms.
 
 ## Limits
+- In browsers the settings have no page for gamepads: pads the browser knows play as they come, and the feel or an unknown device is set up in the native game only. `u.pads_page()` would add it ([why not](../../docs/CONTROLLERS.md)).
 - Measure again on a quiet M4 before believing any frame time; the noise hides even the difference between qualities.
 - Gamepad and touch were checked by code and pictures, never by hand. Sound was measured, never listened to.
 - Beating out of Gull Rock into the full gale, the mate can run the cutter aground (1 of 24 starts at odd places and hours, tried

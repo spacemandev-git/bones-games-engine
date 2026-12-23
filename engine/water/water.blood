@@ -82,6 +82,9 @@ pub struct Water {
     shore_detail: f32
     seed: u32
     hulls: Vec<Wake> = []
+    /// Those of the last `upload`, for the other cameras of the frame, and whether the state is of such a one.
+    afloat: Vec<Wake> = []
+    again: bool = false
     splashes: Vec<Splash> = []
     dirty: bool = true
     started: bool = false
@@ -437,14 +440,28 @@ pub fn Water.spray(w: Water, near: math.Vec3, reach: f32, tries: u32, mut out: V
 fn touches(ocean: bool, above: f32) -> bool { ocean && above < 1.5 }
 /// Sends this frame's state to the GPU. `cam` is the camera the frame will be drawn with.
 pub fn Water.upload(mut w: Water, cam: gfx.Camera, width: u32, height: u32) needs { rhi.Host } {
+    w.again = false
+    w.send(cam, width, height)
+    w.afloat = std.mem.take(mut w.hulls)
+    w.splashes.clear()
+}
+/// For every further camera of the same moment, instead of `upload`, before that camera's own `compute` and `draw_late`: the same waves from another place. The
+/// passes of the `compute` after `upload` have to be submitted by then. Wakes, foam and shore waves stay those round the camera of `upload`.
+pub fn Water.look(mut w: Water, cam: gfx.Camera, width: u32, height: u32) needs { rhi.Host } {
+    w.again = true
+    w.hulls = std.mem.take(mut w.afloat)
+    w.send(cam, width, height)
+    w.afloat = std.mem.take(mut w.hulls)
+}
+fn Water.send(mut w: Water, cam: gfx.Camera, width: u32, height: u32) needs { rhi.Host } {
     let s = w.sea.weather
     let t = loop_part(w.sea.time)
     let mirror: f32 = if w.mirror { 1.0 } else { 0.0 }
-    let dt = if w.started { clampf((w.sea.time - w.drawn).to_f32(), 0.0, 0.1) } else { 0.0 }
-    let here = (cam.eye.x, cam.eye.z)
+    let dt = if w.started && !w.again { clampf((w.sea.time - w.drawn).to_f32(), 0.0, 0.1) } else { 0.0 }
+    let here = if w.again { w.centre } else { (cam.eye.x, cam.eye.z) }
     let last = if w.started { w.centre } else { (here.0 + 100000.0, here.1) }
     let at_eye = w.sea.height(cam.eye.x, cam.eye.z, w.sea.time)
-    w.mist()
+    if !w.again { w.mist() }
     let pool = w.inland.pool(cam.eye)
     let look = if pool is .Some(q) { q.1 } else { w.look }
     w.near = pool is .Some(_) || touches(w.ocean, cam.eye.y - at_eye)
@@ -492,9 +509,8 @@ pub fn Water.upload(mut w: Water, cam: gfx.Camera, width: u32, height: u32) need
     if w.ocean { w.choose_nodes(cam, width.to_f32() / height.to_f32()) }
     if w.nodes.len() > 0 { rhi.write_f32(w.node_buf, 0, w.nodes) }
     if w.rims.len() > 0 { rhi.write_f32(w.node_buf, w.nodes.len() * 4, w.rims) }
+    if w.again { return }
     w.stirred = if w.hulls.len() + w.splashes.len() > 0 { 60.0 } else { w.stirred - dt }
-    w.hulls.clear()
-    w.splashes.clear()
     w.centre = here
     w.drawn = w.sea.time
     w.started = true
@@ -556,6 +572,12 @@ fn Water.node(mut w: Water, v: Sides, x: f32, z: f32, size: f32, level: u32, swe
 
 /// Moves waves, foam and spray on the GPU. Outside any pass, after `upload`. Uses timer slot `timer`.
 pub fn Water.compute(mut w: Water, mut c: rhi.Cmd) {
+    if w.again {
+        if !w.near { return }
+        c.compute(0)
+        w.wet_glass(mut c)
+        return c.end()
+    }
     c.compute(w.timer)
     if w.dirty {
         c.pipeline(w.spectrum)
@@ -594,13 +616,14 @@ pub fn Water.compute(mut w: Water, mut c: rhi.Cmd) {
         c.group(0, w.tops_group)
         c.dispatch(1, 1, 1)
     }
-    if w.near {
-        c.pipeline(w.glass_step)
-        c.group(0, w.glass_out)
-        c.group(1, w.glass_group)
-        c.dispatch(8, 5, 1)
-    }
+    if w.near { w.wet_glass(mut c) }
     c.end()
+}
+fn Water.wet_glass(w: Water, mut c: rhi.Cmd) {
+    c.pipeline(w.glass_step)
+    c.group(0, w.glass_out)
+    c.group(1, w.glass_group)
+    c.dispatch(8, 5, 1)
 }
 fn word(raw: [u8], i: u64) -> f32 { std.f32.from_bits(raw[i].to_u32() | raw[i + 1].to_u32() << 8 | raw[i + 2].to_u32() << 16 | raw[i + 3].to_u32() << 24) }
 /// For tests and tools: where the sea drawn last frame stands above its level at `at`, up to 256 places. First with every

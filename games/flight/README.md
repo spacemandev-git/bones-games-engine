@@ -65,6 +65,7 @@ pictures), `MOTION=mission:tick:pictures:step` (pictures for finding pops), `TOU
 - Popping: 0.01 to 0.26 blocks of 16 pixels jump per picture along the mail and strip flights, at two ticks between pictures.
 
 ## Limits
+- In browsers the settings have no page for gamepads: pads the browser knows play as they come, and the feel or an unknown device is set up in the native game only. `u.pads_page()` would add it ([why not](../../docs/CONTROLLERS.md)).
 - The two planes of the race pass through each other. The autopilot flies for whoever leaves; coming back within a minute gives the seat back.
 - Browsers reach another machine only through a relay (`BONES_RELAY`).
 - Crags and hamlets cast no shadow from more than 300 m towards the sun. Far peaks show through small gaps in puffy clouds.
