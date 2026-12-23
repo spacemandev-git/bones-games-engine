@@ -39,7 +39,7 @@ const SIDE: i32 = 160
 struct Check { cloth: str, under: Vec<(u64, Piece, str)> = [], mesh: u64, points: Vec<[u32; 3]> = [], tucked: Vec<Vec<u32>> = [] }
 fn cell(x: f32) -> i32 { ((x + CELL * SIDE.to_f32() * 0.5) / CELL).clamp(0.0, SIDE.to_f32() - 1.0).to_i32() }
 /// Which of the closed surfaces hold each point.
-fn held(k: Check, at: [Vec<math.Vec3>], c: Cast, level: u64, points: [math.Vec3]) -> Vec<Vec<u32>> {
+fn holders(c: Cast, k: Check, at: [Vec<math.Vec3>], level: u64, points: [math.Vec3]) -> Vec<Vec<u32>> {
     let cells: Vec<Vec<(u32, u32)>> = Vec.filled((SIDE * SIDE).to_u64(), [])
     for s in 0..k.under.len() {
         let (m, p, _) = k.under[s]
@@ -113,7 +113,9 @@ fn checks(c: Cast, level: u64) -> Vec<Check> {
         }
         // What is tucked in on purpose is so at rest too.
         let at: Vec<Vec<math.Vec3>> = [[q.at(i) for i in 0..q.vertex_count()] for q in c.models[level].meshes]
-        k.tucked = held(k, at, c, level, [middle_of(at[g], q) for q in k.points])
+        let mids: Vec<math.Vec3> = []
+        for tri in k.points { mids.push(middle_of(at[g], tri)) }
+        k.tucked = holders(c, k, at, level, mids)
         out.push(move k)
     }
     out
@@ -123,8 +125,9 @@ struct Worst { deep: f32 = 0.0, by: str = "", at: math.Vec3 = math.Vec3 { x: 0.0
 fn look_through(a: Actor, k: Check, level: u64, during: str, mut w: Worst) {
     let c = a.cast
     let at: Vec<Vec<math.Vec3>> = [skinned(m, a.skin) for m in c.models[level].meshes]
-    let points = [middle_of(at[k.mesh], q) for q in k.points]
-    let now = held(k, at, c, level, points)
+    let points: Vec<math.Vec3> = []
+    for tri in k.points { points.push(middle_of(at[k.mesh], tri)) }
+    let now = holders(c, k, at, level, points)
     let many: u32 = 0
     for i in 0..points.len() {
         let any = false
@@ -180,13 +183,39 @@ fn go_through(name: str, level: u64, every: u32) -> Vec<(str, Vec<Worst>)> fails
     }
     all
 }
-fn report(name: str) fails { Bad } {
-    for r in go_through(name, 1, 6)? { for w in r.1 { dbg("${name} ${r.0} | ${w.during} | ${(w.deep * 1000.0).round()} mm | ${w.by} | ${w.many} points | ${w.at.x} ${w.at.y} ${w.at.z}") } }
+/// Fails when anything comes through deeper than `ways` millimetres on foot or `moves` in any move, and says all it saw.
+fn clean(name: str, ways: f32, moves: f32) fails { Bad } {
+    for r in go_through(name, 1, 6)? {
+        for i in 0..r.1.len() {
+            let w = r.1[i]
+            let deep = w.deep * 1000.0
+            dbg("${name} ${r.0} | ${w.during} | ${deep.round()} mm | ${w.by} | ${w.many} points | ${w.at.x} ${w.at.y} ${w.at.z}")
+            if deep > (if i < WAYS.len() { ways } else { moves }) { fail Bad { why: "${name}: ${w.by} comes ${deep} mm through the ${r.0} during ${w.during}" } }
+        }
+    }
 }
-test "report ranger" { report("ranger")? }
-test "report knight" { report("knight")? }
-test "report witch" { report("witch")? }
-test "report keeper" { report("keeper")? }
-test "report explorer" { report("explorer")? }
-test "report fox" { report("fox")? }
-test "report giant" { report("giant")? }
+test "ranger stays under the clothes" { clean("ranger", 5.0, 14.0)? }
+test "knight stays under the clothes" { clean("knight", 5.0, 5.0)? }
+test "witch stays under the clothes" { clean("witch", 13.0, 27.0)? }
+test "keeper stays under the clothes" { clean("keeper", 5.0, 14.0)? }
+test "explorer stays under the clothes" { clean("explorer", 5.0, 5.0)? }
+test "fox stays under the clothes" { clean("fox", 5.0, 5.0)? }
+test "giant stays under the clothes" { clean("giant", 120.0, 130.0)? }
+test "cloth comes to rest" {
+    for name in ["ranger", "knight", "witch"] {
+        let a = Actor.on(make(name, Options {})?, [])
+        for i in 0..90u32 { a.tick(Act { go: anim.Move { forward: 4.2, turn: if i < 60 { 3.0 } else { -3.0 } } }, 1.0 / 60.0) { _x, _z => 0.0 } }
+        for _i in 0..240u32 { a.tick(Act {}, 1.0 / 60.0) { _x, _z => 0.0 } }
+        let (one, two) = (a.world.clone(), a.world.clone())
+        for _i in 0..240u32 {
+            a.tick(Act {}, 1.0 / 60.0) { _x, _z => 0.0 }
+            // A tremble is a change of speed from one step to the next. The body itself, breathing and shifting its weight, has up to 0.6 mm.
+            for d in a.cast.drapes { for j in d.h.first.to_u64()..(d.h.first + d.h.cols * d.h.rows).to_u64() {
+                let shake = a.world[j].p.sub(one[j].p.scale(2.0)).add(two[j].p).length()
+                if shake > 0.0015 { fail Bad { why: "${name}: joint ${a.cast.rig.names[j]} trembles by ${shake * 1000.0} mm" } }
+            } }
+            two = one.clone()
+            one = a.world.clone()
+        }
+    }
+}
