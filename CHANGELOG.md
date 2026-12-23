@@ -10,6 +10,7 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 
 ### Added
 - `realm`: a `Store` that keeps a server's world through crashes and power cuts: records in memory, saved every second by a thread of their own, everything a tick changes together or not at all. `tools/realm-data` lists, shows, copies a running world, checks, compacts, exports and imports it.
+- `realm`: accounts: guests, names with passwords (Argon2id), keys (Ed25519), tickets for coming back, roles and bans. Passwords are worked out by threads of their own, every kind of flood and guessing has a limit, and names that look alike are one name. `Visit.open_as` on the player's side, `World.login`, `begin`, `keep` and `wishes` on the server's.
 - The game `games/flight`: fly a small plane and a helicopter from a mountain airfield. Mail drops, a canyon run, a rescue above the clouds, short strips, and a formation race for two over the network. It uses 21 engine packages at once.
 - `gfx`: `Post.least_scale` sets how far dynamic resolution may go down.
 - `terrain`: `canyon x= z= reach=` keeps a canyon in one part of a large map, a `road` with `grade=0` is one level strip, for a runway, and levelled or painted ground stays so in fine tiles (`Map.calm`, `Map.painted`).

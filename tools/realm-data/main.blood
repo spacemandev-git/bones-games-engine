@@ -10,17 +10,22 @@ const HELP: str = """
       compact FOLDER            drops what is outdated; the server must be stopped
       export FOLDER FILE        everything as one text file that later versions can read, passwords' hashes included
       import FILE FOLDER        makes a new folder from such a file
+      ban FOLDER WHO [HOURS] [WHY]  keeps an account out, or everybody from an address such as 203.0.113.5; without HOURS for good
+      unban FOLDER WHO          lets them in again
+      role FOLDER NAME ROLE     player, moderator or admin
+      password FOLDER NAME      gives an account a new password and shows it once
       trial FOLDER [ROUNDS]     kills a trading server ROUNDS times (300) and looks whether money was made or lost
       measure FOLDER [COUNT]    fills a new folder with COUNT characters (100000) and says how long everything takes
+      flood FOLDER [SECONDS]    300 players walk in a new world; what 800 addresses that flood it cost its ticks, with logins and without (3 x 15 s)
 
-    All but compact and import work while the server runs.
+    list, show, backup, check and export work while the server runs; for the others it must be stopped.
 
     """
 
 fn out(s: str) needs { std.sys.Stdio } fails { std.sys.IoError } { std.sys.Stdio.write_out(s)? }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, std.tasks.PoolTasks } {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks } {
         try {
             run(std.os.args())?
             0
@@ -38,11 +43,11 @@ pub fn main() -> u8 {
     }
 }
 
-fn run(a: Vec<str>) needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Stdio, std.tasks.Tasks } fails { realm.Trouble, std.sys.IoError } {
+fn run(a: Vec<str>) needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Signals, std.os.Libc, std.tasks.Tasks } fails { realm.Trouble, std.sys.IoError } {
     let what = a.get_cloned(0) ?? "help"
     let folder = a.get_cloned(1) ?? ""
     let third = a.get_cloned(2) ?? ""
-    if folder.is_empty() || a.len() > 4 { what = "help" }
+    if folder.is_empty() || a.len() > if what == "ban" { 5 } else { 4 } { what = "help" }
     match what {
         "list" => look(folder) { k, v => if k.starts_with(third) { line("{\"key\":${std.json.encode(k)},\"bytes\":${v.len()}}") } }?
         "show" => look(folder) { k, v => if k.starts_with(third) { line("{\"key\":${std.json.encode(k)},\"value\":${as_json(v)}}") } }?
@@ -71,6 +76,12 @@ fn run(a: Vec<str>) needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.
         "import" => import(folder, third)?
         "trial" => trial(folder, std.num.parse_u64(third) ?? 300)?
         "measure" => measure(folder, std.num.max(std.num.parse_u64(third) ?? 100_000, 1000))?
+        "ban" => ban(folder, third, a.get_cloned(3) ?? "", a.get_cloned(4) ?? "")?
+        "unban" => ban(folder, third, "0", "")?
+        "role" => role(folder, third, a.get_cloned(3) ?? "")?
+        "password" => password(folder, third)?
+        "flood" => flood(folder, std.num.clamp(std.num.parse_u64(third) ?? 15, 3, 600))?
+        "flood-server" => serve_flood(folder, (std.num.parse_u64(third) ?? 0).to_u16())?
         "trial-server" => serve_trial(folder, std.num.parse_u64(third) ?? 1)?
         _ => out(HELP)?
     }
@@ -118,13 +129,13 @@ fn as_json(v: [u8]) -> str {
 /// `"secret":"…"` is how records of the engine keep what nobody should read by accident.
 fn hide(text: str) -> str {
     let mark = "\"secret\":\""
-    let from = (try text.find(mark)).ok()
-    if from is .Some(at) {
-        let start = at + mark.len()
-        let end = (try text.find_from("\"", start)).ok() ?? text.len()
-        return "${text[0..start]}hidden${text[end..text.len()]}"
+    let parts = text.split(mark)
+    let shown = parts[0].clone()
+    for part in parts[1..] {
+        shown.push("${mark}hidden")
+        if (try part.find("\"")).ok() is .Some(end) { shown.push(part[end..part.len()]) }
     }
-    text.clone()
+    shown
 }
 
 const EXPORT: str = "{\"bones-realm-export\":1}"

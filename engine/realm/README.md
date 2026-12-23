@@ -36,6 +36,49 @@ The folder belongs to one server at a time; a second one is refused. It is reada
 refused with a message and nothing is changed; what a crash cut off at the end is dropped with a line in the log, and a copy is kept.
 Underneath is Blood's `kv`: a log with checksums, sorted tables, and compaction, all on the saving thread.
 
+## Accounts: `accounts.blood`
+```blood
+realm.serve(realm.RealmDesc { game: "market", accounts: .Some(realm.AccountsDesc {}) }, mut world)      // the server; brings the store with it
+let v = realm.Visit.open_as(url, key, "market", 1, .Password { name, password, fresh: true }, extra)    // the player: makes the account
+```
+The world implements `login(who: Login)` instead of deciding by `admit`: `who.uid` is the same person's for ever, `who.role` says what they may do, `who.extra` is
+what your client sent beside the pass. `begin(store)` reads what was kept, `keep(store)` after every tick keeps what changed, and `wishes()` gives back what the world
+wants done about people: `.Away`, `.Ban`, `.Role`.
+
+| `Pass` | |
+|---|---|
+| `.Guest { name }` | somebody new each time; nothing is kept. Shown as "Guest 12" or "Alice (guest 12)", which nobody with an account can be called |
+| `.Password { name, password, fresh }` | `fresh` makes the account |
+| `.Change { name, password, wish }` | comes in with another password from now on; everybody else who is logged in by ticket has to log in again |
+| `.Key { seed, name }` | 32 random bytes that the game keeps instead of a password; Ed25519, signed for this server and this connection only |
+| `.Ticket { ticket }` | `v.ticket` of the last login with a password: good for 30 days after each use, four for an account |
+
+- `Visit` comes back by ticket on its own, so a password is sent once. A socket that breaks for less than 20 s needs neither: the session goes on.
+- An account that comes in twice: the newer one takes over, also when the world is full.
+- Names have 3 to 20 letters of one alphabet (Latin, Greek, Cyrillic, or Han, Kana and Hangul with 2), numbers, and single gaps. Names that look alike are one
+  name: Alice, ALlCE, a1ice and Àlice. Invisible letters, combining signs and right to left marks are refused, and so are admin, moderator and the like.
+- Passwords are kept as Argon2id (19 MiB, 2 rounds) in the usual text form, tickets as hashes. None of them, and no hello, is ever written to the log.
+- While the server is stopped: `realm-data ban`, `unban`, `role` (this is how the first admin is made) and `password` for somebody who forgot theirs.
+- Behind a proxy set `--proxy`, or everybody has the proxy's address, and with it one share of every limit below and one ban.
+
+### What a stranger can cost
+Every limit has a test that reaches it. "Address" is an IPv4 address or a /64 of IPv6; *n* is `--per-address` (32).
+
+| What | Limit | What it costs at worst, and whom |
+|---|---|---|
+| passwords being worked out | 2 threads, 64 waiting, 32 of them for people from an address their account knows | 2 cores and 38 MB. Whoever has neither ticket nor known address competes with the flood and is told to come later; `Visit` tries again by itself |
+| signatures being checked | 1 thread, 256 waiting | less than one core |
+| tries of passwords from one address | *n*/2+10 at once, then *n*/2 a minute | half a percent of one of the threads. A full school behind one address waits |
+| guesses at one name | 10 at once, then one a minute, however many addresses guess | 1,450 guesses a day. Meanwhile its owner cannot log in with the password from a place that is new to the account; ticket, key and known addresses still work |
+| the same from an address the account knows | 10 at once, then 12 a minute | who shares the owner's address may guess faster |
+| logins of any kind from one address | *n*+8 at once, then *n* in 30 s | |
+| accounts from one address | *n*/8+3 at once, then one an hour | |
+| accounts made in all | `new_an_hour` 1,000, `most` 200,000 | 0.7 KB of memory each, 17 MB a day. A thousand addresses can use up the hour's accounts for everybody, and all of them in eight days; guests still come in |
+| finding out whether a name exists | not hidden: making an account says "taken" | a login does not tell, neither in words nor in time spent on the password |
+| tables that count all this | 16,384 entries each, beyond that everybody shares one purse | about 0.7 MB each. The limits above fill none of them |
+| a hello | 1,024 bytes, read once | up to 8 µs of the world's thread |
+| newcomers of any kind | the gate's: 1,000 handshakes a second, 64 a tick | see below: this is what a flood of logins really costs the ticks |
+
 ## The tool: `tools/realm-data`
 `tools/blood build realm_data.main -o build/realm-data`, then `build/realm-data` says what it can do. `list`, `show`, `backup` and `check`
 also work while the server runs, without holding it up: they read a copy. To restore, start the server on the copy.
@@ -56,8 +99,25 @@ With 1,000 characters changing in each of 20 ticks a second: `set` for all of th
 4.6 ms at worst. A change is safe 1 s after it was made (worst 1.9 s with a million characters); that is what a power cut costs.
 
 Tests: the log cut at each of its bytes, one bit changed in each of its bytes, the power cut at 219 different moments of a simulated disk that
-loses what was not synced, a full disk, a disk that never answers. `trial`: 1,200 kills (`kill -9`) at random moments, 1 to 50 ms after the start, with tables
-rewritten all the time, and 60 copies made while the server traded: no trade halved, nothing missing that had been reported safe.
+loses what was not synced, a full disk, a disk that never answers. `trial`: 2,400 kills (`kill -9`) at random moments, 1 to 50 ms after the start, with tables
+rewritten all the time, and 100 copies made while the server traded: no trade halved, nothing missing that had been reported safe.
+
+### Accounts
+`realm-data flood`: a server process with 300 players walking in view of each other, 20 ticks a second, over real sockets; then 800 addresses that call as fast as they
+are answered. The machine had about 75 runnable threads for its 20 cores from other work, which is most of the 99 % column.
+
+| Three runs, lowest to highest | nobody else | 1,050 strangers a second who say nothing sensible | 980 strangers a second who log in |
+|---|---|---|---|
+| half of the ticks take up to | 2.4 to 4.8 ms | 3.3 to 6.4 ms | 4.7 to 8.8 ms |
+| 99 % of them | 6 to 20 ms | 9 to 37 ms | 17 to 31 ms |
+| began more than 5 ms late, of some 210 | 0 to 11 | 4 to 25 | 6 to 37 |
+| worst | 29 ms | 47 ms | 38 ms, once 307 ms (not explained) |
+| of one core | 9 % | 21 to 25 % | 130 to 210 %, mostly the two threads for passwords |
+| a player comes in with a ticket (half of them) | 47 ms | 48 to 96 ms | 46 to 112 ms |
+| with a password, from an address their account knows | 95 to 187 ms | 99 to 172 ms | 0.3 to 0.85 s |
+
+So no password is ever worked out in a tick, and logins take the world's thread 0.25 ms a tick; what a flood costs is mostly its handshakes and packets,
+whether it logs in or not. At 15 ms each the two threads manage about 130 passwords a second; whoever finds them busy is told to come later. The server needed 74 MB.
 
 ## What it does not do
 - All records are in memory. A world larger than that needs several processes.
@@ -65,3 +125,10 @@ rewritten all the time, and 60 copies made while the server traded: no trade hal
 - Bytes are bytes: `realm-data show` prints JSON and text as they are, everything else as base64. Records that people should read are best kept as JSON.
 - A log cut off exactly between two saves looks whole. A crash cannot do that, a person who deletes bytes can.
 - Not tried with a real power cut, on network disks, or on Windows and macOS.
+- Blood's cryptography is young and nobody has audited it.
+- No e-mail, no second factor, no letters for a forgotten password: the people who run the server give a new one.
+- Accounts are not removed, neither by their owners nor when nobody has used them for years.
+- Guests who closed their game come back as somebody new.
+- Names in Arabic, Hebrew, Thai, the scripts of India and others are refused, for want of the rules that keep them safe. There is no list of rude words.
+- A password is compared as it is typed: an é made of two signs is another one than é.
+- Bans go by account and by address: who has another address and makes another account is back.

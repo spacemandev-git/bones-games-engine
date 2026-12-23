@@ -14,7 +14,7 @@ pub struct AccountsDesc {
     /// Accounts in all, and new ones an hour, by whoever it may be.
     pub most: u64 = 200000
     pub new_an_hour: u64 = 1000
-    /// Threads that work out passwords. Each needs `memory_kib`.
+    /// Threads that work out passwords, 1 or 2. Each needs `memory_kib` and works out some 65 a second.
     pub workers: u64 = 2
     /// Argon2id: 19 MiB and 2 rounds is what OWASP asks for at least. A password hashed with other numbers is hashed anew when its owner comes.
     pub memory_kib: u32 = 19456
@@ -27,7 +27,8 @@ pub fn Role.parse(text: str) -> Option<Role> { match text { "player" => .Some(.P
 
 /// Somebody who has shown who they are.
 pub struct Login {
-    /// The same for ever, and given to nobody else. Guests' numbers begin at `FIRST_GUEST`.
+    /// The same for ever, and given to nobody else. Guests' numbers begin at `FIRST_GUEST`, so do not
+    /// multiply with them.
     pub uid: u32
     pub name: str
     pub guest: bool = false
@@ -516,8 +517,10 @@ fn written(address: u64) -> str {
     let four = [std.text.fmt_hex_u64(address >> (48 - k * 16) & 0xffff, 1) for k in 0..4u64]
     std.text.join(four, ":")
 }
+/// The record of an address that is kept out.
+pub fn ban_key(address: u64) -> str { "ban/${written(address)}" }
 fn ban_at(store: Store, address: u64) -> Option<Ban> {
-    let data = store.get("ban/${written(address)}") ?? return .None
+    let data = store.get(ban_key(address)) ?? return .None
     (try std.json.decode<Ban>(std.text.from_utf8_slice(data) ?? return .None)).ok()
 }
 fn banned_words(until: u64, wall: u64, why: str) -> str {
@@ -535,7 +538,7 @@ pub fn ban(mut store: Store, uid: u32, until: u64, why: str) -> bool {
 }
 /// Keeps everybody at an address (as `ws.address` counts it) out. Whole schools may share one: a ban of some hours is mostly enough.
 pub fn ban_address(mut store: Store, address: u64, until: u64, why: str) {
-    let key = "ban/${written(address)}"
+    let key = ban_key(address)
     if until == 0 { let _ = store.remove(key) } else { let _ = store.set(key, std.bytes.of_str(std.json.encode(Ban { until, why: why.clone() }))) }
 }
 /// Gives an account a role, from its next login on. False when there is no such account.
@@ -548,4 +551,14 @@ pub fn give_role(mut store: Store, uid: u32, role: Role) -> bool {
 /// The account that a name belongs to, or one that looks like it.
 pub fn account_called(store: Store, name: str) -> Option<u32> {
     match name_of(name) { .Ok(n) => number_at(store, "name/${n.key}"), .Err(_) => .None }
+}
+/// Gives an account another password and ends its tickets: for people who forgot theirs, since nobody can be sent a letter here. `salt`: 16
+/// random bytes. False when there is no such account, or the password is a bad one.
+pub fn new_password(mut store: Store, d: AccountsDesc, uid: u32, password: str, salt: [u8]) -> bool {
+    let x = account_at(store, uid) ?? return false
+    if !password_words(x.name, std.bytes.of_str(password)).is_empty() { return false }
+    x.secret = hash_of(d, std.bytes.of_str(password), salt) ?? return false
+    x.tickets = []
+    keep(mut store, uid, x)
+    true
 }
