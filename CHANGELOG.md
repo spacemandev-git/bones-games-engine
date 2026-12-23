@@ -291,6 +291,9 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - The isle: people have whites round their eyes, lids, solid brows, elbows and five fingers, and a beard no longer hides the mouth.
 - `gfx`: with `post.target_ms` the picture no longer changes its resolution up to three times a second: a change needs more than one slow frame, and a resolution that was too slow is not tried again soon. The Isle changed 76 times a minute on a fast 16-core Mac; now it keeps its resolution there, and changes a few times a minute while other programs use the GPU.
 - Screenshots of the Cast, the Beacons, the Jungle and Low Tide are always drawn at full resolution, however busy the machine.
+- `gfx`: the edges of models came out a little different in every run, at a few pixels: `Batch` worked out derivatives from values that are undefined just outside a triangle. Without a window, the same frame now is the same picture in every run of the Isle, Low Tide, City Demo and most starters. Games with many trees, grass or spray (the Jungle, and the starters `race`, `boat` and `flight`) may still differ by a few pixels, and so may the first pictures of the neon street, which had the same mistake in its own shader.
+- `net`: a headless game that `Online` starts without a network uses the same seed every time, so its pictures can be compared. With a network, and in a window, every match keeps a seed of its own.
+- Headless, the Jungle builds its whole world before the first picture, so frame 90 shows the same moment on every machine.
 
 ### Faster
 - `cast`: the grain of cloth, leather, steel and hair is worked out two to six times faster, with the same pictures.
