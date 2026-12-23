@@ -330,6 +330,14 @@ fn Game.allowed(g: Game, from: math.Vec3, to: math.Vec3) -> bool {
     // Who is held up climbs steeper after a moment: there are hollows that one slides into and could not leave.
     let more = (g.held - 0.6).clamp(0.0, 1.4)
     if h - from.y > 0.10 + run * 1.3 + more || from.y - h > 0.45 + run * 1.6 + more { return false }
+    // Nobody walks up or down a cliff, and its edge holds. Who is on one already may get off it.
+    if !g.cliff(from) {
+        let q = to.add(v3(to.x - from.x, 0.0, to.z - from.z).scale(0.3 / std.f32.max(run, 0.0001)))
+        let next = footing(g.land, q.x, q.z, from.y) - from.y
+        // High over the river the edge holds sooner, where the ground begins to fall away.
+        if h < from.y && h > water_at(to.z) + 4.0 && h < g.land.height(to.x, to.z) + 0.1 && at_edge(g.fall(from).length(), g.fall(to).length()) { return false }
+        if g.cliff(v3(to.x, h, to.z)) || next.abs() > 0.05 + (run + 0.3) * (STEEP + 0.25 * more) { return false }
+    }
     if water_at(to.z) - h > 1.12 { return false }
     if to.z > 34.0 || to.z < -62.0 { return false }
     if to.y < 5.0 && to.x.abs() > wall_half(to.z, to.x.signum()) - 1.2 { return false }
@@ -338,6 +346,14 @@ fn Game.allowed(g: Game, from: math.Vec3, to: math.Vec3) -> bool {
     if (to.x - SHRINE.x).hypot(to.z - SHRINE.z) < 1.12 && (to.x - SHRINE.x).hypot(to.z - SHRINE.z) < (from.x - SHRINE.x).hypot(from.z - SHRINE.z) { return false }
     true
 }
+/// How the bare ground falls away at a place: the way down, as long as it is steep.
+fn Game.fall(g: Game, at: math.Vec3) -> math.Vec3 {
+    let e = 0.15f32
+    v3(g.land.height(at.x - e, at.z) - g.land.height(at.x + e, at.z), 0.0, g.land.height(at.x, at.z - e) - g.land.height(at.x, at.z + e)).scale(0.5 / e)
+}
+fn at_edge(here: f32, there: f32) -> bool { there > 0.8 && there > here }
+/// Ground, not the log, too steep to stand on.
+fn Game.cliff(g: Game, at: math.Vec3) -> bool { at.y < g.land.height(at.x, at.z) + 0.1 && g.fall(at).length() > STEEP }
 fn Game.slide(g: Game, from: math.Vec3, to: math.Vec3) -> math.Vec3 {
     let q = to
     // Stones and trunks push the body round them.
@@ -351,7 +367,17 @@ fn Game.slide(g: Game, from: math.Vec3, to: math.Vec3) -> math.Vec3 {
         let least = r.w * 1.02 + 0.26
         if d < least && d > 0.001 { q = v3(r.x + (q.x - r.x) / d * least, q.y, r.z + (q.z - r.z) / d * least) }
     }
-    for p in [q, v3(q.x, q.y, from.z), v3(from.x, q.y, q.z)] { if g.allowed(from, p) { return v3(p.x, footing(g.land, p.x, p.z, from.y), p.z) } }
+    if g.allowed(from, q) { return v3(q.x, footing(g.land, q.x, q.z, from.y), q.z) }
+    // Along an edge or the foot of a cliff rather than not at all: turned to where it is less steep.
+    let d = v3(q.x - from.x, 0.0, q.z - from.z)
+    let f = g.fall(q)
+    let hand = if (d.x * f.z - d.z * f.x) * d.dot(f) > 0.0 { -1.0f32 } else { 1.0 }
+    for k in 1..5u32 {
+        let (s, c) = ((k.to_f32() * 0.35).sin() * hand, (k.to_f32() * 0.35).cos())
+        let p = from.add(v3(d.x * c - d.z * s, 0.0, d.x * s + d.z * c).scale(c))
+        if g.allowed(from, p) { return v3(p.x, footing(g.land, p.x, p.z, from.y), p.z) }
+    }
+    for p in [v3(q.x, q.y, from.z), v3(from.x, q.y, q.z)] { if g.allowed(from, p) { return v3(p.x, footing(g.land, p.x, p.z, from.y), p.z) } }
     from
 }
 
@@ -453,15 +479,21 @@ fn Game.play(mut g: Game, dt: f32) needs { rhi.Plat } {
     speed *= 1.0 - 0.42 * sat(deep / 0.9)
     let face = if want.length() > 0.1 { wrap((-want.x).atan2(-want.z) - g.hero[0].actor.walker.yaw) } else { 0.0 }
     let style = anim.Style { lift: 0.05 * sat(deep / 0.4) }
-    let go = anim.Move { forward: speed * std.f32.max(face.cos(), 0.0), turn: (face * 5.0).clamp(-4.0, 4.0), style }
+    // Who cannot go on takes small steps, not a walk on the spot.
+    let go = anim.Move { forward: speed * std.f32.max(face.cos(), 0.0) * (1.0 - 0.72 * sat(g.held * 5.0)), turn: (face * 5.0).clamp(-4.0, 4.0), style }
     let reach = step_to(0.2, 1.0, g.open) * step_to(3.4, 2.5, g.open)
     g.hero[0].reach = reach
     let look = if g.open >= 2.8 && g.open < 16.0 { TEMPLE.add(v3(0.0, 4.0, 0.0)) } else if g.open >= 0.0 && g.open < 2.8 { SHRINE.add(v3(0.0, 1.1, 0.0)) } else { g.fauna[0].guide.lerp(v3(FALL_X, 16.0, FALL_Z), 0.5 + 0.5 * (g.time * 0.35).sin()) }
     let y = at.y
     walk_on(mut g.hero[0], g.land, go, look, dt, y)
     let now = g.slide(at, g.hero[0].actor.walker.at)
+    // Too steep to stand on: down it goes, to where feet hold.
+    if g.cliff(now) {
+        let d = now.add(g.fall(now).normalize_or_zero().scale(2.4 * dt))
+        now = v3(d.x, footing(g.land, d.x, d.z, now.y), d.z)
+    }
     g.hero[0].actor.walker.at = now
-    g.held = if speed > 0.2 && now.distance(at) < speed * dt * 0.2 { std.f32.min(g.held + dt, 2.0) } else { std.f32.max(g.held - dt * 2.0, 0.0) }
+    g.held = if speed > 0.2 && face.cos() > 0.5 && now.distance(at) < speed * dt * 0.2 { std.f32.min(g.held + dt, 2.0) } else { std.f32.max(g.held - dt * 2.0, 0.0) }
     g.steps(now, deep, speed, dt)
     g.camera(w, now, dt)
 }
