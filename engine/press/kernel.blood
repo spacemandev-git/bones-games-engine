@@ -5,7 +5,7 @@ namespace press
 // How long a driver takes to compile this counts more than how fast it runs: it copies every function to where it is called and unrolls loops
 // of known length. So the loops end at a number from the uniform block, and `solve` and `put` are called from as few places as can be.
 const COMMON: str = """
-struct Job { layer: u32, mip: u32, w: u32, h: u32, at: u32, row: u32, srgb: u32, used: u32, n: u32 };  // n: 16
+struct Job { layer: u32, mip: u32, w: u32, h: u32, at: u32, row: u32, srgb: u32, used: u32, n: u32, enough: f32, reach: u32 };  // n: 16
 @group(0) @binding(0) var<uniform> J: Job;
 @group(0) @binding(1) var src: texture_2d_array<f32>;
 @group(0) @binding(2) var<storage, read_write> Q: array<u32>;
@@ -72,7 +72,11 @@ fn left_of(n: f32, m: vec3f, sq: vec3f, sx: vec3f) -> f32 {
 }
 fn best_cut() -> u32 {
   var m = vec3f(0); var sq = vec3f(0); var sx = vec3f(0); let o = T[0].rgb; for (var i = 0u; i < J.n; i++) { let t = T[i].rgb - o; m += t; sq += t * t; sx += t.xxy * t.yzz; } var best = 1e9; var at = 0u;
-  for (var p = 0u; p < J.n * 4u; p++) { let cut = cut_of(p).x; var n = 0.0; var m1 = vec3f(0); var q1 = vec3f(0); var x1 = vec3f(0); for (var i = 0u; i < J.n; i++) { let t = (T[i].rgb - o) * f32((cut >> i) & 1u); n += f32((cut >> i) & 1u); m1 += t; q1 += t * t; x1 += t.xxy * t.yzz; } let r = left_of(n, m1, q1, x1) + left_of(16.0 - n, m - m1, sq - q1, sx - x1); if (r < best) { best = r; at = p; } } return at;
+  // The block falls in two along its line. Cuts that look much unlike that are passed over.
+  let e = line_of(0xffffu, RGB); let d = (e.b - e.a).rgb; let mid = dot(m / 16.0 + o, d); var want = 0u; for (var i = 0u; i < J.n; i++) { if (dot(T[i].rgb, d) > mid) { want |= 1u << i; } }
+  var near = 16u; for (var p = 0u; p < J.n * 4u; p++) { let q = countOneBits(cut_of(p).x ^ want); near = min(near, min(q, 16u - q)); }
+  for (var p = 0u; p < J.n * 4u; p++) { let cut = cut_of(p).x; let q = countOneBits(cut ^ want); if (min(q, 16u - q) > near + J.reach) { continue; }
+    var n = 0.0; var m1 = vec3f(0); var q1 = vec3f(0); var x1 = vec3f(0); for (var i = 0u; i < J.n; i++) { if (((cut >> i) & 1u) == 1u) { let t = T[i].rgb - o; n += 1.0; m1 += t; q1 += t * t; x1 += t.xxy * t.yzz; } } let r = left_of(n, m1, q1, x1) + left_of(16.0 - n, m - m1, sq - q1, sx - x1); if (r < best) { best = r; at = p; } } return at;
 }
 @compute @workgroup_size(4, 4) fn bc7(@builtin(global_invocation_id) id: vec3u) {
   if (outside(id)) { return; } fetch(id.xy); let used = vec4f(1, 1, 1, f32(J.used & 1u)); var lo = 255.0; for (var i = 0u; i < J.n; i++) { lo = min(lo, T[i].w); } let clear = used.w == 1.0 && lo < 255.0; let turns = select(1u, 4u, (J.used & 2u) == 2u);
@@ -81,7 +85,7 @@ fn best_cut() -> u32 {
   var one: Part; var two: Part; var first: Part; var err = 1e9; var mode = 6u; var cut = vec2u(0); var which = 0u; var turn = 0u;
   for (var j = 0u; j < 3u + 2u * turns; j++) {
     // Below this nobody sees a difference, and most blocks of most textures stop here.
-    if (j == 1u && err <= 24.0) { break; } if (clear && (j == 1u || j == 2u)) { continue; } if (j == 3u && !clear && turns == 1u) { break; }
+    if (j == 1u && err <= J.enough) { break; } if (clear && (j == 1u || j == 2u)) { continue; } if (j == 3u && !clear && turns == 1u) { break; }
     var own = 0xffffu; var over = used; var n = 7u; var low = 2u; var bits = 4u; let second = j > 0u && (j & 1u) == 0u;
     if (j == 1u) { which = best_cut(); cut = cut_of(which); } if (j == 1u || j == 2u) { own = select(cut.x ^ 0xffffu, cut.x, second); over = RGB; n = 6u; low = 1u; bits = 3u; }
     if (j > 2u) { if (!second && j > 3u) { let c = (j - 5u) / 2u; for (var i = 0u; i < J.n; i++) { let v = T[i]; T[i] = select(select(v.xyw, v.xwz, c == 1u), v.wyz, c == 0u).xyzz; T[i].w = v[c]; } } over = select(RGB, vec4f(0, 0, 0, 1), second); n = select(7u, 8u, second); low = 0u; bits = 2u; }
@@ -101,7 +105,7 @@ fn best_cut() -> u32 {
 const ONES: str = """
 /// BC4: 8 steps between two ends of one channel.
 fn bc4(c: u32) -> vec2u {
-  var lo = 255.0; var hi = 0.0; for (var i = 0u; i < J.n; i++) { lo = min(lo, T[i][c]); hi = max(hi, T[i][c]); } if (lo == hi) { return vec2u(u32(hi) | (u32(lo) << 8u), 0u); } var best = 1e9; var pick = vec2f(hi, lo); let reach = min(floor((hi - lo) / 12.0), 3.0);
+  var lo = 255.0; var hi = 0.0; for (var i = 0u; i < J.n; i++) { lo = min(lo, T[i][c]); hi = max(hi, T[i][c]); } lo = round(lo); hi = round(hi); if (lo == hi) { return vec2u(u32(hi) | (u32(lo) << 8u), 0u); } var best = 1e9; var pick = vec2f(hi, lo); let reach = min(floor((hi - lo) / 12.0), 3.0);
   for (var x = 0.0; x <= reach; x += 1.0) { for (var y = 0.0; y <= reach; y += 1.0) { let a = hi - x; let b = lo + y; var e = 0.0; for (var i = 0u; i < J.n; i++) { let r = mix(a, b, clamp(round((a - T[i][c]) / (a - b) * 7.0), 0.0, 7.0) / 7.0) - T[i][c]; e += r * r; } if (e < best) { best = e; pick = vec2f(a, b); } } }
   let a = pick.x; let b = pick.y; var r = vec2u(u32(a) | (u32(b) << 8u), 0u);
   for (var i = 0u; i < J.n; i++) { let f = u32(clamp(round((a - T[i][c]) / (a - b) * 7.0), 0.0, 7.0)); let k = select(select(f + 1u, 1u, f == 7u), 0u, f == 0u); let at = 16u + i * 3u; if (at < 32u) { r.x |= k << at; if (at > 29u) { r.y |= k >> (32u - at); } } else { r.y |= k << (at - 32u); } } return r;

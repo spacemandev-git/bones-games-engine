@@ -2,7 +2,8 @@ namespace gfx
 
 // Textures of a batch live in arrays, one pair (colour, data) per size: 128, 256, 512, 1024 or 2048 square. All maps
 // of a material share the size of its largest map; others are resampled on the GPU. Mips are made on the GPU too,
-// colour in linear light.
+// colour in linear light. `Frame.pack_textures` has them kept as BC7: both kinds, for normals in BC5 would lose their length, which says in the
+// mips how rough a bumpy surface looks from afar.
 const SIZES: [u32; 5] = [128, 256, 512, 1024, 2048]
 
 const BLIT_WGSL: str = """
@@ -60,8 +61,12 @@ struct Shelf {
     aniso: rhi.Sampler
     blank: rhi.Texture
     prints: Vec<Print> = []
+    /// Packs layers into blocks: they are then drawn into `desks`, one plain texture for each of `pages`, and packed from there.
+    press: Option<press.Press>
+    desks: Vec<rhi.Texture>
 }
 fn page_format(colour: bool) -> rhi.Format { if colour { rhi.Format.RGBA8_SRGB } else { rhi.Format.RGBA8 } }
+fn block_format(colour: bool) -> rhi.Format { if colour { rhi.Format.BC7_SRGB } else { rhi.Format.BC7 } }
 fn mips_of(size: u32) -> u32 {
     let n: u32 = 1
     while size >> n > 0 { n += 1 }
@@ -73,7 +78,7 @@ fn size_for(edge: u32) -> u64 {
     4
 }
 
-fn Shelf.new() -> Shelf needs { rhi.Host } {
+fn Shelf.new(p: Option<press.Press>) -> Shelf needs { rhi.Host } {
     let blit_layout = rhi.layout([rhi.Slot.texture(0, rhi.FRAGMENT, .D2), rhi.Slot.sampler(1, rhi.FRAGMENT)])
     let s = rhi.shader(BLIT_WGSL)
     let fill: Vec<rhi.Pipeline> = []
@@ -94,6 +99,8 @@ fn Shelf.new() -> Shelf needs { rhi.Host } {
         lin: rhi.sampler(rhi.SamplerDesc {})
         aniso: rhi.sampler(rhi.SamplerDesc { wrap: .Repeat, aniso: 8 })
         blank
+        press: p
+        desks: Vec.filled(10, rhi.Texture {})
     }
     for i in 0..5u64 {
         let g = shelf.bind(i)
@@ -123,9 +130,13 @@ fn Shelf.reserve(mut s: Shelf, size: u64, colour: bool) -> u32 needs { rhi.Host 
     if layer == s.pages[at].room {
         let old = s.pages[at]
         let room = if old.room == 0 { 2 } else { old.room * 2 }
-        let t = rhi.texture(rhi.TextureDesc { w: edge, h: edge, layers: room, mips, format: page_format(colour), usage: rhi.TEX_BIND | rhi.TEX_RENDER | rhi.TEX_COPY_SRC | rhi.TEX_COPY_DST })
+        let plain = rhi.TextureDesc { w: edge, h: edge, mips, format: page_format(colour), usage: rhi.TEX_BIND | rhi.TEX_RENDER | rhi.TEX_COPY_SRC | rhi.TEX_COPY_DST }
+        if s.press is .Some(_) && s.desks[at].id == 0 { s.desks[at] = rhi.texture(plain) }
+        let t = rhi.texture(if s.press is .Some(_) { rhi.TextureDesc { layers: room, format: block_format(colour), usage: rhi.TEX_BIND | rhi.TEX_COPY_SRC | rhi.TEX_COPY_DST, ..plain } } else { rhi.TextureDesc { layers: room, ..plain } })
         let c = rhi.Cmd.new()
-        if old.used > 0 { for m in 0..mips { c.copy_texture(old.tex, t, rhi.Region { mip: m, w: edge >> m, h: edge >> m, d: old.used }) } }
+        // A block is copied whole, also where the mip is smaller than one.
+        let least: u32 = if s.press is .Some(_) { 4 } else { 1 }
+        if old.used > 0 { for m in 0..mips { c.copy_texture(old.tex, t, rhi.Region { mip: m, w: std.num.max(edge >> m, least), h: std.num.max(edge >> m, least), d: old.used }) } }
         let _ = c.submit()
         if old.tex.id != 0 { rhi.destroy_texture(old.tex) }
         s.pages[at] = Pages { tex: t, used: old.used, room }
@@ -135,8 +146,9 @@ fn Shelf.reserve(mut s: Shelf, size: u64, colour: bool) -> u32 needs { rhi.Host 
     s.pages[at].used = layer + 1
     layer
 }
-/// One mip of a layer.
+/// One mip of a layer to draw into. `shrink` afterwards makes the rest of it.
 fn Shelf.layer(s: Shelf, size: u64, colour: bool, layer: u32, mip: u32) -> rhi.View needs { rhi.Host } {
+    if s.press is .Some(_) { return rhi.view(s.desks[size * 2 + if colour { 0 } else { 1 }], rhi.ViewDesc { mip, mips: 1, layers: 1 }) }
     rhi.view(s.pages[size * 2 + if colour { 0 } else { 1 }].tex, rhi.ViewDesc { mip, mips: 1, layer, layers: 1 })
 }
 /// Copies an image into the array for `size` and returns its layer.
@@ -193,7 +205,7 @@ fn Shelf.take(mut s: Shelf, from: rhi.Texture, share: rhi.Texture, size: u64, co
     s.shrink(size, colour, layer, colour && !glows)
     layer
 }
-/// Makes the mips of a layer. `leaves` keeps the opaque share of cut-outs; without it every mip is the plain mean.
+/// Makes the mips of a layer, and packs it where that is wanted. `leaves` keeps the opaque share of cut-outs; without it every mip is the plain mean.
 fn Shelf.shrink(s: Shelf, size: u64, colour: bool, layer: u32, leaves: bool) needs { rhi.Host } {
     let kind: u64 = if colour { 0 } else { 1 }
     let views = [s.layer(size, colour, layer, m) for m in 0..mips_of(SIZES[size])]
@@ -204,7 +216,13 @@ fn Shelf.shrink(s: Shelf, size: u64, colour: bool, layer: u32, leaves: bool) nee
         groups.push(g)
         draw_to(mut c, views[m], false, if leaves { s.halve[kind] } else { s.fill[kind] }, g, 0)
     }
+    let after = press.Scraps {}
+    if s.press is .Some(p) {
+        let at = size * 2 + kind
+        p.record(mut c, mut after, press.Load { from: s.desks[at], srgb: colour, w: SIZES[size], h: SIZES[size], mips: mips_of(SIZES[size]) }, if colour { press.Kind.Cutout } else { press.Kind.Data }, block_format(colour), s.pages[at].tex, layer)
+    }
     let _ = c.submit()
+    after.destroy()
     for g in groups { rhi.destroy_group(g) }
     for v in views { rhi.destroy_view(v) }
 }
