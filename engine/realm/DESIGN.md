@@ -136,6 +136,7 @@ pub fn Store.stop(mut s, d, desk) fails { Trouble }        // `serve`: at the en
 // gate.blood: Login { uid, name, guest, fresh, role, extra }: extra is the game's own hello
 pub fn Accounts.at(mut a, now, wall);  .ask(mut a, mut store, desk, conn, address, mark, hello)  // a session was welcomed. Never waits
 fn Accounts.answers(mut a, mut store, desk) -> Vec<(conn, .In { who, ticket } | .No(why) | .Later(why))>
+pub fn log_out(mut store, uid) -> bool;  ban, ban_address, give_role, new_password, account_called
 pub fn check_passwords(d: AccountsDesc, desk: LoginDesk);  pub fn check_keys(desk: LoginDesk)      // threads
 
 // realm/pass.blood, visit.blood: the player's side
@@ -153,6 +154,7 @@ notices nothing (`who.uid` is 0), and taking over from an older connection stays
 server's key, so a server that a player visits can use the signature neither elsewhere nor later.
 
 **`GATE_IN`** carries after the id and the rate, for realms with accounts: the length of a new ticket (u8, may be 0), the ticket, the name.
+**`GATE_OUT`** is the one word a player's side says to the gate (`Visit.log_out`): the account's tickets end, and everybody in the world with it is sent away.
 
 **Records:** `account/UID` (JSON, format of `Account`), `name/KEY` and `key/PUBLIC` hold a uid, `ban/ADDRESS`, `accounts/next`, `accounts/number`, `accounts/guests`. The
 world may read them and must not write them. A field called `secret` is never shown by `realm-data`.

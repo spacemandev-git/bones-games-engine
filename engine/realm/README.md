@@ -189,14 +189,16 @@ Read somebody's record in `enter`, not in `admit`: when they take over from them
 | `.Password { name, password, fresh }` | `fresh` makes the account |
 | `.Change { name, password, wish }` | comes in with another password from now on; everybody else who is logged in by ticket has to log in again |
 | `.Key { seed, name }` | 32 random bytes that the game keeps instead of a password; Ed25519, signed for this server and this connection only |
-| `.Ticket { ticket }` | `v.ticket` of the last login with a password: good for 30 days after each use, four for an account |
+| `.Ticket { ticket }` | `v.ticket` of the last login with a password: good for 30 days after each use, at most 180 after that login; four for an account |
 
 - `Visit` comes back by ticket on its own, so a password is sent once. A socket that breaks for less than 20 s needs neither: the session goes on.
+- `v.log_out()` logs the account out everywhere: all its tickets end, also one that somebody copied, and whoever is in the world with it has to leave.
+  Put it into the game's settings. On a stopped server `realm-data logout` does the same; a server's own code calls `realm.log_out(store, uid)`.
 - An account that comes in twice: the newer one takes over, also when the world is full.
 - Names have 3 to 20 letters of one alphabet (Latin, Greek, Cyrillic, or Han, Kana and Hangul with 2), numbers, and single gaps. Names that look alike are one
   name: Alice, ALlCE, a1ice and Àlice. Invisible letters, combining signs and right to left marks are refused, and so are admin, moderator and the like.
 - Passwords are kept as Argon2id (19 MiB, 2 rounds) in the usual text form, tickets as hashes. None of them, and no hello, is ever written to the log.
-- While the server is stopped: `realm-data ban`, `unban`, `role` (this is how the first admin is made) and `password` for somebody who forgot theirs.
+- While the server is stopped: `realm-data ban`, `unban`, `logout`, `role` (this is how the first admin is made) and `password` for somebody who forgot theirs.
 - Behind a proxy set `--proxy`, or everybody has the proxy's address, and with it one share of every limit below and one ban.
 
 ### What a stranger can cost
@@ -204,7 +206,7 @@ Every limit has a test that reaches it. "Address" is an IPv4 address or a /64 of
 
 | What | Limit | What it costs at worst, and whom |
 |---|---|---|
-| passwords being worked out | 2 threads, 64 waiting, 32 of them for people from an address their account knows | 2 cores and 38 MB. Whoever has neither ticket nor known address competes with the flood and is told to come later; `Visit` tries again by itself |
+| passwords being worked out | 2 threads, 64 waiting, 32 of them for people from an address their account knows, 4 from one address | 2 cores and 38 MB. Whoever finds no place is told to come later; `Visit` tries again by itself. From 8 addresses strangers fill their half. 16 fill all of it, when 8 of them have made accounts there: then known addresses do not help either. That lasts some 3 s; to keep it full takes about 490 addresses, by the next row. Tickets and keys need no place |
 | signatures being checked | 1 thread, 256 waiting | less than one core |
 | tries of passwords from one address | *n*/2+10 at once, then *n*/2 a minute | half a percent of one of the threads. A full school behind one address waits |
 | guesses at one name | 10 at once, then one a minute, however many addresses guess | 1,450 guesses a day. Meanwhile its owner cannot log in with the password from a place that is new to the account; ticket, key and known addresses still work |
@@ -212,7 +214,8 @@ Every limit has a test that reaches it. "Address" is an IPv4 address or a /64 of
 | logins of any kind from one address | *n*+8 at once, then *n* in 30 s | |
 | accounts from one address | *n*/8+3 at once, then one an hour | |
 | accounts made in all | `new_an_hour` 1,000, `most` 200,000 | 0.7 KB of memory each, 17 MB a day. A thousand addresses can use up the hour's accounts for everybody, and all of them in eight days; guests still come in |
-| finding out whether a name exists | not hidden: making an account says "taken" | a login does not tell, neither in words nor in time spent on the password |
+| finding out whether a name exists | not hidden: making an account says "taken" | a login does not tell in words, nor in time while all hashes are of one strength. Raise `memory_kib` or `rounds` later, and a wrong password for an account that has not logged in since is answered faster than one for a name that nobody has |
+| a copied ticket | 180 days, or until `log_out`, another password or a ban | the account, for that long |
 | tables that count all this | 16,384 entries each, beyond that everybody shares one purse | about 0.7 MB each. The limits above fill none of them |
 | places in the world | *n* of `--players` for each address | guests need nothing to come in, so 16 addresses fill a world of 500 for everybody who is not inside. With `guests: false` they need accounts for it, see above |
 | messages before the login is answered | 256 KB, 512 of them | that memory for each connection, *n* connections an address |
@@ -285,19 +288,19 @@ rewritten all the time, and 100 copies made while the server traded: no trade ha
 `realm-data flood`: a server process with 300 players walking in view of each other, 20 ticks a second, over real sockets; then 800 addresses that call as fast as they
 are answered. The machine had 35 to 85 runnable threads for its 20 cores from other work, which is most of the 99 % column.
 
-| Seven runs, lowest to highest | nobody else | 1,040 to 1,075 strangers a second who say nothing sensible | 980 strangers a second who log in |
+| Eight runs, lowest to highest | nobody else | 1,040 to 1,075 strangers a second who say nothing sensible | 980 strangers a second who log in |
 |---|---|---|---|
-| half of the ticks take up to | 1.3 to 3.3 ms | 1.8 to 7.2 ms | 2.0 to 8.5 ms |
+| half of the ticks take up to | 1.3 to 3.3 ms | 1.7 to 7.2 ms | 2.0 to 8.5 ms |
 | 99 % of them | 6 to 15 ms | 14 to 47 ms | 11 to 57 ms |
-| began more than 5 ms late, of some 215 | 0 to 8 | 3 to 27 | 0 to 44 |
-| worst | 8 to 69 ms | 19 to 103 ms | 13 to 88 ms |
-| of one core | 12 to 17 % | 26 to 34 % | 145 to 233 %, mostly the two threads for passwords |
+| began more than 5 ms late, of some 215 | 0 to 8 | 2 to 27 | 0 to 44 |
+| worst | 8 to 69 ms | 19 to 103 ms | 13 to 135 ms |
+| of one core | 12 to 18 % | 26 to 34 % | 145 to 233 %, mostly the two threads for passwords |
 | a player comes in with a ticket (half of them) | 95 to 98 ms | 97 to 133 ms, once 2.6 s | 92 to 113 ms |
 | with a password, from an address their account knows | 146 to 289 ms | 146 to 356 ms | 0.3 to 0.6 s |
 
 So no password is ever worked out in a tick. Logins take the world's thread 0.2 to 0.4 ms a tick, which is part of the times above; the rest of what a flood
-costs is its handshakes and packets, whether it logs in or not. Some of the longest ticks were at its
-beginning, 50 to 100 ms: up to 1,000 handshakes are answered in one go. Above 1,000 a second everybody's handshakes are left out alike, so a player
+costs is its handshakes and packets, whether it logs in or not. The longest ticks, 50 to 135 ms, went by
+with receiving, most of them at its beginning: up to 1,000 handshakes are answered in one go. Above 1,000 a second everybody's handshakes are left out alike, so a player
 who comes in may have to ask again; `Visit` does.
 At 15 ms each the two threads manage about 130 passwords a second; whoever finds them busy is told to come later. The server needed 63 MB.
 
@@ -315,4 +318,5 @@ At 15 ms each the two threads manage about 130 passwords a second; whoever finds
 - Guests who closed their game come back as somebody new.
 - Names in Arabic, Hebrew, Thai, the scripts of India and others are refused, for want of the rules that keep them safe. There is no list of rude words.
 - A password is compared as it is typed: an é made of two signs is another one than é.
+- Digits that stand for other letters than o, i and l make another name: 8ob is not Bob.
 - Bans go by account and by address: who has another address and makes another account is back.

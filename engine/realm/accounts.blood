@@ -39,11 +39,15 @@ enum Verdict {
 /// Passwords that may wait to be worked out. With two threads the last one waits about half a second.
 const SUMS_WAITING: u64 = 64
 const KEYS_WAITING: u64 = 256
+/// Of `SUMS_WAITING`, for one address.
+const SUMS_EACH: u64 = 4
 /// Wrong passwords for one name: at once, and then one every so many milliseconds. From where its owner has come in before, more.
 const GUESSES: u64 = 10
 const GUESS_MS: u64 = 60000
 const GUESS_HOME_MS: u64 = 5000
+/// A ticket is good for so many days after each use, and never longer than so many after the login with the password.
 const TICKET_DAYS: u64 = 30
+const TICKET_LAST: u64 = 180
 /// Of one account; the oldest falls out. Addresses it came in from.
 const TICKETS: u64 = 4
 const HOMES: u64 = 4
@@ -53,6 +57,7 @@ const DAY: u64 = 86400
 const WRONG: str = "Name or password is wrong."
 const AGAIN: str = "Please log in again."
 const BUSY: str = "Too many people are logging in just now."
+const LOGGED_OUT: str = "You are logged out everywhere."
 
 /// What is kept of somebody. Fields called `secret` are never shown by `realm-data`.
 @derive(std.Json) struct Account {
@@ -72,8 +77,8 @@ const BUSY: str = "Too many people are logging in just now."
     banned: u64 = 0
     banned_why: str = ""
 }
-/// A ticket's hash, and the last day it is good.
-@derive(std.Json) struct Stub { secret: str, until: u64 }
+/// A ticket's hash, the last day it is good, and the day beyond which no use of it moves that.
+@derive(std.Json) struct Stub { secret: str, until: u64, last: u64 = 0 }
 @derive(std.Json) struct Ban { until: u64, why: str }
 
 /// Somebody whose password or signature is being worked out.
@@ -87,6 +92,8 @@ pub struct Accounts {
     wall: u64 = 0
     waiting: std.SecureMap<u64, Asked>
     sums: u64 = 0
+    /// How many of `sums` came from which address.
+    places: std.SecureMap<u64, u64>
     keys: u64 = 0
     ready: Vec<(u64, Verdict)> = []
     /// For names and addresses: which is which cannot be found out from outside.
@@ -118,7 +125,7 @@ pub fn Accounts.new(d: AccountsDesc, secret: [u8; 32], per_address: u64) -> Acco
     let sip = std.crypto.SipKey.from_bytes(half)
     let n = std.num.clamp(per_address, 1, 60000)
     Accounts {
-        waiting: std.SecureMap.with_key<u64, Asked>(sip), sip, server: net.ServerKey.of(secret)
+        waiting: std.SecureMap.with_key<u64, Asked>(sip), places: std.SecureMap.with_key<u64, u64>(sip), sip, server: net.ServerKey.of(secret)
         knocks: Limiter.new(sip, n + 8, 30000 / n), tries: Limiter.new(sip, n / 2 + 10, 120000 / n), births: Limiter.new(sip, n / 8 + 3, 3600000)
         guesses: Limiter.new(sip, GUESSES, GUESS_MS), at_home: Limiter.new(sip, GUESSES, GUESS_HOME_MS), born: Limiter.new(sip, d.new_an_hour, 3600000 / std.num.max(d.new_an_hour, 1))
         nobody: write_hash(d.memory_kib, d.rounds, seed[0..16], seed), desc: d.clone()
@@ -312,8 +319,8 @@ fn Accounts.come_back(mut a: Accounts, mut store: Store, address: u64, h: Hello)
     for i in 0..x.tickets.len() {
         if x.tickets[i].until < day || !std.crypto.ct_eq(std.bytes.of_str(x.tickets[i].secret), std.bytes.of_str(hash)) { continue }
         a.counts.tickets += 1
-        // Whoever comes now and then need never log in again.
-        if x.tickets[i].until < day + TICKET_DAYS { x.tickets[i].until = day + TICKET_DAYS }
+        // Whoever comes now and then need log in twice a year; so a copy that somebody else has ends too.
+        x.tickets[i].until = std.num.max(x.tickets[i].until, std.num.min(day + TICKET_DAYS, x.tickets[i].last))
         return a.come_in(mut store, uid, x, [], h.extra, false, address)
     }
     .No(AGAIN)
@@ -352,8 +359,9 @@ fn Accounts.password(mut a: Accounts, store: Store, desk: LoginDesk, conn: u64, 
     if h.proof.len() > PASSWORD_MOST { return .Some(.No(WRONG)) }
     let here = a.home(address)
     let home = if known is .Some(x) { x.homes.contains(here) } else { false }
-    // The second half of the queue is for people who come from where they came from before.
-    if a.sums >= if home { SUMS_WAITING } else { SUMS_WAITING / 2 } {
+    // The second half of the queue is for people who come from where they came from before, and no address has more than a few places.
+    let places = a.places.get_cloned(address) ?? 0
+    if places >= SUMS_EACH || a.sums >= if home { SUMS_WAITING } else { SUMS_WAITING / 2 } {
         a.counts.busy += 1
         return .Some(.Later(BUSY))
     }
@@ -377,6 +385,7 @@ fn Accounts.password(mut a: Accounts, store: Store, desk: LoginDesk, conn: u64, 
         return .Some(.Later(BUSY))
     }
     a.sums += 1
+    a.places.insert(address, places + 1)
     a.waiting.insert(conn, Asked { kind: h.kind, address, name: name.shown, name_key: name.key, extra: h.extra.clone(), secret, make })
     .None
 }
@@ -412,6 +421,8 @@ fn Accounts.answers(mut a: Accounts, mut store: Store, desk: LoginDesk) -> Vec<(
         let q = a.waiting.remove(d.conn) ?? continue
         let v = if q.kind == KIND_KEY { a.key_done(mut store, q, d) } else {
             a.sums -= std.num.min(a.sums, 1)
+            let n = a.places.get_cloned(q.address) ?? 1
+            if n > 1 { a.places.insert(q.address, n - 1) } else { let _ = a.places.remove(q.address) }
             a.password_done(mut store, q, d)
         }
         a.ready.push((d.conn, v))
@@ -488,7 +499,7 @@ fn Accounts.come_in(mut a: Accounts, mut store: Store, uid: u32, move x: Account
     if dice.len() == 32 {
         ticket.push_u32_le(uid)
         ticket.push_bytes(dice)
-        x.tickets.push(Stub { secret: bare64(std.hash.blake3(ticket)), until: a.day() + TICKET_DAYS })
+        x.tickets.push(Stub { secret: bare64(std.hash.blake3(ticket)), until: a.day() + TICKET_DAYS, last: a.day() + TICKET_LAST })
         if x.tickets.len() > TICKETS { x.tickets.drop_front(x.tickets.len() - TICKETS) }
     }
     let here = a.home(address)
@@ -530,6 +541,14 @@ pub fn ban(mut store: Store, uid: u32, until: u64, why: str) -> bool {
 pub fn ban_address(mut store: Store, address: u64, until: u64, why: str) {
     let key = ban_key(address)
     if until == 0 { let _ = store.remove(key) } else { let _ = store.set(key, std.bytes.of_str(std.json.encode(Ban { until, why: why.clone() }))) }
+}
+/// Ends all tickets of an account, so that everybody needs its password or key again. False when there is no such account. Whoever is in the
+/// world stays there; players do both by themselves with `Visit.log_out`.
+pub fn log_out(mut store: Store, uid: u32) -> bool {
+    let x = account_at(store, uid) ?? return false
+    x.tickets = []
+    keep(mut store, uid, x)
+    true
 }
 /// Gives an account a role, from its next login on. False when there is no such account.
 pub fn give_role(mut store: Store, uid: u32, role: Role) -> bool {
