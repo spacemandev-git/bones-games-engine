@@ -254,7 +254,7 @@ struct Part {
 }
 /// What a model holds besides its parts: its first material and how many, its first skeleton and how many, its texture layers
 /// (size, whether colour, layer), and the models that are its levels.
-struct Own { live: bool = false, first: u32 = 0, rows: u32 = 0, bones: u32 = 0, skeletons: u32 = 0, layers: Vec<(u64, bool, u32)> = [], levels: Vec<u32> = [] }
+struct Own { live: bool = false, stamp: u32 = 0, first: u32 = 0, rows: u32 = 0, bones: u32 = 0, skeletons: u32 = 0, layers: Vec<(u64, bool, u32)> = [], levels: Vec<u32> = [] }
 const RIGID: u64 = 0
 const SKINNED: u64 = 1
 const BENT: u64 = 2
@@ -374,6 +374,8 @@ pub fn Batch.free(move b: Batch) needs { rhi.Host } {
     for p in b.shelf.fill { rhi.destroy_pipeline(p) }
     for p in b.shelf.halve { rhi.destroy_pipeline(p) }
     for s in [b.lit, b.dark, b.painted, b.alive] { if s.id != 0 { rhi.destroy_shader(s) } }
+    for l in [b.layout, b.shot, b.shelf.layout, b.shelf.blit_layout] { rhi.destroy_layout(l) }
+    for s in [b.shelf.lin, b.shelf.aniso] { rhi.destroy_sampler(s) }
     rhi.destroy_texture(b.shelf.blank)
 }
 /// Where the pipelines of a kind of part begin.
@@ -506,6 +508,8 @@ fn Batch.set_layer(mut b: Batch, row: u64, way: u64, layer: u32) {
 /// Files a model under a handle that a removed one left, or a new one.
 fn Batch.keep_model(mut b: Batch, move parts: Vec<u32>, move own: Own, ladder: u32) -> u32 {
     b.changed += 1
+    // A handle can be reused between two pictures. Its stamp lasts until removal, even through a repaint.
+    own.stamp = b.changed
     if b.spare_models.len() > 0 {
         let id = b.spare_models.pop() ?? 0
         b.models[id.to_u64()] = parts
@@ -566,10 +570,15 @@ fn Batch.rows_for(mut b: Batch, n: u32) -> u32 {
 pub fn Batch.remove(mut b: Batch, model: u32) needs { rhi.Host } {
     let m = model.to_u64()
     if m >= b.owned.len() || !b.owned[m].live { return }
+    for i in 1..b.lots.len() { if b.lots[i].live && b.lots[i].model == model { b.unplace(i.to_u32()) } }
+    if m * 2 + 1 < b.names.len() {
+        b.names[m * 2] = ""
+        b.names[m * 2 + 1] = ""
+    }
     let gone: Vec<bool> = Vec.filled(b.parts.len(), false)
     let l = b.ladder_of[m]
     if l != NONE {
-        for x in mut b.lots { for h in mut x.herds { if h.ladder == l { h.count = 0 } } }
+        for h in mut b.lots[0].herds { if h.ladder == l { h.count = 0 } }
         b.ladders[l.to_u64()] = Ladder {}
         b.herds[l.to_u64()].clear()
         b.spare_ladders.push(l)
@@ -586,21 +595,32 @@ pub fn Batch.remove(mut b: Batch, model: u32) needs { rhi.Host } {
             b.spare_morphs.push(morph)
         }
         for x in [b.parts[q].vb, b.parts[q].skin, b.parts[q].ib] { if x.id != 0 { rhi.destroy_buffer(x) } }
+        b.parts[q].vb = rhi.Buffer {}
+        b.parts[q].skin = rhi.Buffer {}
+        b.parts[q].ib = rhi.Buffer {}
         gone[q] = true
         b.parts[q].stamp = 0
         b.spare_parts.push(p)
     }
-    for l in mut b.lots {
-        l.runs = [x for x in l.runs if !gone[x.part.to_u64()]]
-        l.glass = [x for x in l.glass if !gone[x.part.to_u64()]]
-    }
+    b.lots[0].runs = [x for x in b.lots[0].runs if !gone[x.part.to_u64()]]
+    b.lots[0].glass = [x for x in b.lots[0].glass if !gone[x.part.to_u64()]]
     let kept: u64 = 0
-    for i in 0..b.count { if !gone[b.part_of[i].to_u64()] {
+    let key: u64 = 0
+    for i in 0..b.count {
+        while key < b.keys.len() && b.keys[key].0 == i {
+            b.keys[key].0 = kept
+            key += 1
+        }
+        if gone[b.part_of[i].to_u64()] { continue }
         for k in 0..16u64 { b.words[kept * 16 + k] = b.words[i * 16 + k] }
         b.part_of[kept] = b.part_of[i]
         b.balls[kept] = b.balls[i]
         kept += 1
-    } }
+    }
+    while key < b.keys.len() {
+        b.keys[key].0 = kept
+        key += 1
+    }
     b.count = kept
     let own = std.mem.replace(mut b.owned[m], Own {})
     for x in own.layers { b.shelf.release(x.0, x.1, x.2) }
@@ -984,7 +1004,7 @@ pub fn Batch.place(mut b: Batch, model: u32, at: [math.Mat4], tint: [math.Vec4])
     let parts = b.models[model.to_u64()].clone()
     let words: Vec<u32> = Vec.filled(std.num.max(n * parts.len(), 1) * 16, 0u32)
     let balls: Vec<Ball> = Vec.filled(n * parts.len(), Ball { at: math.Vec3.ZERO, radius: 0.0 })
-    let lot = Lot { model, copies: n.to_u32(), seal: seal_of(model, spots) }
+    let lot = Lot { model, copies: n.to_u32(), seal: seal_of(b.owned[model.to_u64()].stamp, spots) }
     let ladder = b.ladder_of[model.to_u64()]
     for p in 0..parts.len() {
         let q = b.parts[parts[p].to_u64()]

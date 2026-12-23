@@ -39,7 +39,7 @@ const FAR_LABEL: str = """
 }
 """
 /// One thing that was pushed: `first` is where its parts begin among the pushes.
-@derive(Copy) struct Seen { id: u32, model: u32, key: u32 = 0, at: math.Vec3, step: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }, first: u32 = 0, gone: f32 = 0.0 }
+@derive(Copy) struct Seen { id: u32, model: u32, stamp: u32 = 0, key: u32 = 0, at: math.Vec3, step: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }, first: u32 = 0, gone: f32 = 0.0 }
 /// What is known of one batch: its things in the picture before, those out of sight, and its buffers.
 struct Known {
     of: u32
@@ -54,15 +54,21 @@ struct Known {
     joint_room: u64 = 0
     pushed: rhi.Buffer = rhi.Buffer {}
     group: rhi.Group = rhi.Group {}
-    /// Placed things: the buffer of their lot, and what tells the shader their numbers.
-    lots: Vec<(u32, rhi.Buffer, rhi.Group)> = []
+    /// The same slots as in the batch, including holes left by `unplace`.
+    lots: Vec<KnownLot> = []
     /// Its placed things need new numbers, see `Frame.forget_labels`.
     renumber: bool = false
 }
-fn seal_of(model: u32, at: [math.Vec3]) -> u64 {
+/// The buffer of a placed lot, and what tells the shader its numbers.
+@derive(Copy) struct KnownLot { of: u32 = 0, numbers: rhi.Buffer = rhi.Buffer {}, group: rhi.Group = rhi.Group {} }
+fn KnownLot.release(l: KnownLot) needs { rhi.Host } {
+    if l.group.id != 0 { rhi.destroy_group(l.group) }
+    if l.numbers.id != 0 { rhi.destroy_buffer(l.numbers) }
+}
+fn seal_of(stamp: u32, at: [math.Vec3]) -> u64 {
     let h: u64 = 14695981039346656037
     for p in at { for x in [p.x, p.y, p.z] { h = stir(h, x.to_bits()) } }
-    stir(h, model)
+    stir(h, stamp)
 }
 @overflow(wrap) fn stir(h: u64, x: u32) -> u64 { (h ^ x.to_u64()) * 1099511628211 }
 
@@ -154,7 +160,8 @@ fn Batch.tell(b: Batch, mut c: rhi.Cmd) {
     }
     let bits: Vec<u32> = Vec.filled(b.palette.len(), 0u32)
     for j in 0..bits.len() { bits[j] = b.palette[j].to_bits() }
-    c.casts.push(rhi.Cast { of: b.layout.id, words: [b.places(), first, models, keys, b.sorted[0..b.count * 16].to_vec(), bits, lots], names })
+    let stamps = [o.stamp for o in b.owned]
+    c.casts.push(rhi.Cast { of: b.layout.id, words: [b.places(), first, models, keys, b.sorted[0..b.count * 16].to_vec(), bits, lots, stamps], names })
 }
 
 /// How fast things are taken to be the same: metres a second, and metres at least.
@@ -168,17 +175,17 @@ fn follow(mut now: [Seen], old: [Seen], dt: f32) -> Vec<u32> {
     let taken: Vec<bool> = Vec.filled(old.len(), false)
     // Keys leave no doubt. The n-th push with a key is the n-th with it before.
     let nth: Map<(u32, u32), u32> = Map.new()
-    let by_key: Map<(u32, u32), u32> = Map.new()
+    let by_key: Map<(u32, u32, u32), u32> = Map.new()
     for i in 0..old.len() { if old[i].key != 0 {
         let n = nth.lookup((old[i].key, old[i].model)) ?? 0
         nth.insert((old[i].key, old[i].model), n + 1)
-        by_key.insert((old[i].key, old[i].model * 4096 + n), i.to_u32())
+        by_key.insert((old[i].key, old[i].model, n), i.to_u32())
     } }
     nth = Map.new()
     for i in 0..now.len() { if now[i].key != 0 {
         let n = nth.lookup((now[i].key, now[i].model)) ?? 0
         nth.insert((now[i].key, now[i].model), n + 1)
-        if by_key.lookup((now[i].key, now[i].model * 4096 + n)) is .Some(j) {
+        if by_key.lookup((now[i].key, now[i].model, n)) is .Some(j) {
             was[i] = j
             taken[j.to_u64()] = true
         }
@@ -195,14 +202,15 @@ fn follow(mut now: [Seen], old: [Seen], dt: f32) -> Vec<u32> {
     for i in 0..now.len() {
         if now[i].key != 0 { continue }
         let m = now[i].model
-        let l = lists.lookup(m) ?? []
         let from = at.lookup(m) ?? 0
         let found = NONE
-        for k in from..std.num.min(from + 8, l.len()) { if found == NONE && !taken[l[k].to_u64()] && steady(old[l[k].to_u64()], now[i]) {
-            found = l[k]
-            at.insert(m, k + 1)
-        } }
-        if found == NONE && l.len() <= 2048 { for k in 0..l.len() { if found == NONE && !taken[l[k].to_u64()] && steady(old[l[k].to_u64()], now[i]) { found = l[k] } } }
+        if lists.get_view(m) is .Some(l) {
+            for k in from..std.num.min(from + 8, l.len()) { if found == NONE && !taken[l[k].to_u64()] && steady(old[l[k].to_u64()], now[i]) {
+                found = l[k]
+                at.insert(m, k + 1)
+            } }
+            if found == NONE && l.len() <= 2048 { for k in 0..l.len() { if found == NONE && !taken[l[k].to_u64()] && steady(old[l[k].to_u64()], now[i]) { found = l[k] } } }
+        }
         if found != NONE {
             was[i] = found
             taken[found.to_u64()] = true
@@ -235,6 +243,8 @@ fn follow(mut now: [Seen], old: [Seen], dt: f32) -> Vec<u32> {
             }
         } }
     }
+    // A newly added model may have the same handle, key and position as a removed one, but different parts.
+    for i in 0..now.len() { if was[i] != NONE && old[was[i].to_u64()].stamp != now[i].stamp { was[i] = NONE } }
     was
 }
 fn write_grown(mut b: rhi.Buffer, mut room: u64, words: [u32]) -> bool needs { rhi.Host } {
@@ -261,7 +271,8 @@ fn Frame.know(mut f: Frame, move s: rhi.Cast) -> Vec<rhi.Group> needs { rhi.Host
     let now: Vec<Seen> = []
     for i in 0..s.words[1].len() {
         let w = places[s.words[1][i].to_u64()].to_u64() * 16
-        now.push(Seen { id: 0, model: s.words[2][i], key: s.words[3][i], first: s.words[1][i], at: math.Vec3.new(f32.from_bits(words[w + 3]), f32.from_bits(words[w + 7]), f32.from_bits(words[w + 11])) })
+        let model = s.words[2][i]
+        now.push(Seen { id: 0, model, stamp: s.words[7][model.to_u64()], key: s.words[3][i], first: s.words[1][i], at: math.Vec3.new(f32.from_bits(words[w + 3]), f32.from_bits(words[w + 7]), f32.from_bits(words[w + 11])) })
     }
     if f.track.shift is .Some(m) {
         for x in mut h.seen { x.at = m.transform_point3(x.at) }
@@ -294,32 +305,25 @@ fn Frame.know(mut f: Frame, move s: rhi.Cast) -> Vec<rhi.Group> needs { rhi.Host
     if grown || grown2 || h.renumber {
         h.renumber = false
         if h.group.id != 0 { rhi.destroy_group(h.group) }
-        for l in h.lots {
-            rhi.destroy_buffer(l.1)
-            rhi.destroy_group(l.2)
-        }
+        for l in h.lots { l.release() }
         h.lots.clear()
         h.group = f.things_group(h, h.pushed)
     }
-    let out: Vec<rhi.Group> = [h.group]
-    let kept: Vec<(u32, rhi.Buffer, rhi.Group)> = []
-    for i in 1..s.words[6].len() / 5 {
-        let l = s.words[6][i * 5..i * 5 + 5]
-        if l[0] == 0 {
-            out.push(h.group)
-            continue
-        }
-        let found: Option<(u32, rhi.Buffer, rhi.Group)> = Option.None
-        for x in h.lots { if x.0 == l[0] { found = .Some(x) } }
-        let x = found ?? f.new_lot(h, s, l)
-        kept.push(x)
-        out.push(x.2)
+    let count = s.words[6].len() / 5
+    let out: Vec<rhi.Group> = Vec.with_capacity(count)
+    out.push(h.group)
+    if h.lots.len() < count {
+        h.lots.reserve(count - h.lots.len())
+        while h.lots.len() < count { h.lots.push(KnownLot {}) }
     }
-    for x in h.lots { if [k for k in kept if k.0 == x.0].len() == 0 {
-        rhi.destroy_buffer(x.1)
-        rhi.destroy_group(x.2)
-    } }
-    h.lots = kept
+    for i in 1..count {
+        let l = s.words[6][i * 5..i * 5 + 5]
+        if h.lots[i].of != l[0] {
+            h.lots[i].release()
+            h.lots[i] = if l[0] == 0 { KnownLot {} } else { f.new_lot(h, s, l) }
+        }
+        out.push(if l[0] == 0 { h.group } else { h.lots[i].group })
+    }
     h.seen = now
     h.slots = places
     h.words = words
@@ -327,10 +331,10 @@ fn Frame.know(mut f: Frame, move s: rhi.Cast) -> Vec<rhi.Group> needs { rhi.Host
     out
 }
 fn Frame.things_group(f: Frame, h: Known, lot: rhi.Buffer) -> rhi.Group needs { rhi.Host } { rhi.group(f.track.things, [rhi.Bind.buffer(0, f.track.uni), rhi.Bind.buffer(1, h.pasts), rhi.Bind.buffer(2, h.joints), rhi.Bind.buffer(3, lot)]) }
-fn Frame.new_lot(mut f: Frame, h: Known, s: rhi.Cast, l: [u32]) -> (u32, rhi.Buffer, rhi.Group) needs { rhi.Host } {
+fn Frame.new_lot(mut f: Frame, h: Known, s: rhi.Cast, l: [u32]) -> KnownLot needs { rhi.Host } {
     let first = f.book.placed(s.of, s.names, l)
     let b = rhi.buffer_u32([first, l[2], f.book.class_of(s.names, l[1]), 0], rhi.BUF_UNIFORM)
-    (l[0], b, f.things_group(h, b))
+    KnownLot { of: l[0], numbers: b, group: f.things_group(h, b) }
 }
 /// Moves the three rows at `o` by `m`.
 fn shift_rows(mut w: [u32], o: u64, m: math.Mat4) {

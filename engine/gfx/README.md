@@ -139,6 +139,8 @@ These older figures are from a loaded M4. Extra load: 300,000 placed instances c
 
 ## Labels and motion
 
+Matching 10,000 unkeyed instances of the same model took 0.39 ms on an Apple M4 with Blood 0.0.20 in release mode. This is the median of 16 runs after two warmups with unchanged positions and draw order. It covers CPU matching alone.
+
 For any frame the renderer can tell what every pixel shows: distance, thing, class, normal, and where that spot was in the frame before.
 
 ```blood

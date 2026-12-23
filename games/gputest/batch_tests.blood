@@ -143,7 +143,7 @@ test "models that come and go leave nothing behind" {
             assert id == stays + 1
             b.clear()
             b.push(stays, math.Mat4.from_translation(math.Vec3.new(1.0, 1.0, 0.0)))
-            let _ = b.place(id, [math.Mat4.IDENTITY], [])
+            assert b.place(id, [math.Mat4.IDENTITY], []) == 1
             b.push(id, math.Mat4.IDENTITY)
             if i > 197 {
                 let c = middle(shoot(mut f, mut b, dim(), []))
@@ -161,5 +161,123 @@ test "models that come and go leave nothing behind" {
         // Slots of the host are used again: a buffer made now sits next to those of the start.
         let last = rhi.buffer(4, rhi.BUF_STORAGE)
         assert (last.id & 0xfffff) < (first.id & 0xfffff) + 300
+    }
+}
+
+// A new batch needs up to four layouts, two samplers, two views and a shader at once.
+// Probe their slots before and after freeing it. Ignore handle generations and the order the slots came back.
+fn spare_slots() -> Vec<u32> needs { rhi.Host } {
+    let layouts = [rhi.layout([]) for _ in 0..4]
+    let samplers = [rhi.sampler(rhi.SamplerDesc {}) for _ in 0..2]
+    let views = [rhi.view(rhi.SCREEN, rhi.ViewDesc {}) for _ in 0..2]
+    let shader = rhi.shader("@compute @workgroup_size(1) fn main() {}")
+    let slots: Vec<u32> = [shader.id & 0xfffff]
+    rhi.destroy_shader(shader)
+    for l in layouts {
+        slots.push(l.id & 0xfffff)
+        rhi.destroy_layout(l)
+    }
+    for s in samplers {
+        slots.push(s.id & 0xfffff)
+        rhi.destroy_sampler(s)
+    }
+    for v in views {
+        slots.push(v.id & 0xfffff)
+        rhi.destroy_view(v)
+    }
+    slots.sort_unstable()
+    slots
+}
+test "freeing an empty batch returns its layouts, samplers, views and shader" {
+    provide { rhi.Host, rhi.Plat } {
+        assert rhi.Plat.open("test", SIDE, SIDE, 1) == 0
+        let f = plain()
+        let before = spare_slots()
+        for _ in 0..4 {
+            let b = gfx.Batch.new(f)
+            gfx.Batch.free(move b)
+            assert spare_slots() == before
+        }
+        assert rhi.take_error() == ""
+    }
+}
+
+test "a tracked model can be replaced by one with more parts" {
+    provide { rhi.Host, rhi.Plat } {
+        assert rhi.Plat.open("test", SIDE, SIDE, 1) == 0
+        let f = plain()
+        let b = gfx.Batch.new(f)
+        let cam = gfx.Camera { eye: math.Vec3.new(0.0, 0.0, 4.0) }
+        let first = b.add_mesh(geo.box(math.Vec3.ONE), geo.Material {})
+        b.name(first, "old", "building")
+        b.push(first, math.Mat4.IDENTITY)
+        let a = labelled(mut f, mut b, cam, SIDE, SIDE, 0.0)
+        b.clear()
+        b.remove(first)
+        let second = b.add(geo.Model { name: "pair", meshes: [geo.box(math.Vec3.ONE), geo.box(math.Vec3.splat(0.5))] })
+        assert first == second
+        b.push(second, math.Mat4.IDENTITY)
+        let z = labelled(mut f, mut b, cam, SIDE, SIDE, 0.016)
+        let i = (SIDE * SIDE / 2 + SIDE / 2).to_u64()
+        assert a.ids[i] != z.ids[i] && a.classes[i] == 8 && z.classes[i] == 5
+        assert z.flow[i * 3 + 2] == 0.0
+    }
+}
+
+test "placed labels survive a hole, then follow the replacement in a reused slot" {
+    provide { rhi.Host, rhi.Plat } {
+        assert rhi.Plat.open("test", SIDE, SIDE, 1) == 0
+        let f = plain()
+        let b = gfx.Batch.new(f)
+        let cam = gfx.Camera { eye: math.Vec3.new(0.0, 0.0, 4.0) }
+        let near = b.add_mesh(geo.box(math.Vec3.ONE), geo.Material {})
+        let far = b.add_mesh(geo.box(math.Vec3.ONE), geo.Material {})
+        let slot = b.place(near, [math.Mat4.IDENTITY], [])
+        let _ = b.place(far, [placed_at(0.0, 0.0, -2.0)], [])
+        let i = (SIDE * SIDE / 2 + SIDE / 2).to_u64()
+        let a = labelled(mut f, mut b, cam, SIDE, SIDE, 0.0)
+        b.remove(near)
+        let middle = labelled(mut f, mut b, cam, SIDE, SIDE, 0.016)
+        assert a.ids[i] != middle.ids[i] && middle.ids[i] >= 256
+        let next = b.add_mesh(geo.box(math.Vec3.ONE), geo.Material {})
+        assert b.place(next, [math.Mat4.IDENTITY], []) == slot
+        let z = labelled(mut f, mut b, cam, SIDE, SIDE, 0.032)
+        assert z.ids[i] != a.ids[i] && z.ids[i] != middle.ids[i] && z.ids[i] >= 256
+        b.unplace(slot)
+        let again = labelled(mut f, mut b, cam, SIDE, SIDE, 0.048)
+        assert again.ids[i] == middle.ids[i]
+    }
+}
+
+test "freeing a batch after removing a model leaves its buffers alone" {
+    provide { rhi.Host, rhi.Plat } {
+        assert rhi.Plat.open("test", SIDE, SIDE, 1) == 0
+        let f = plain()
+        let b = gfx.Batch.new(f)
+        let id = b.add_mesh(geo.box(math.Vec3.ONE), geo.Material {})
+        b.remove(id)
+        assert b.part_info(0).vertices.id == 0 && b.part_info(0).indices.id == 0
+        gfx.Batch.free(move b)
+        assert rhi.take_error() == ""
+    }
+}
+
+test "removing a model releases all its placement slots and leaves other models in place" {
+    provide { rhi.Host, rhi.Plat } {
+        assert rhi.Plat.open("test", SIDE, SIDE, 1) == 0
+        let f = plain()
+        let b = gfx.Batch.new(f)
+        let id = b.add_mesh(geo.box(math.Vec3.ONE), geo.Material {})
+        let before = b.place(id, [math.Mat4.IDENTITY], [])
+        let other = b.add_mesh(geo.box(math.Vec3.ONE), geo.Material {})
+        let stay = b.place(other, [math.Mat4.IDENTITY], [])
+        let last = b.place(id, [math.Mat4.IDENTITY], [])
+        b.remove(id)
+        assert b.lot_runs(stay.to_u64()).len() == 1
+        let a = b.place(other, [math.Mat4.IDENTITY], [])
+        let z = b.place(other, [math.Mat4.IDENTITY], [])
+        assert (a == before && z == last) || (a == last && z == before)
+        gfx.Batch.free(move b)
+        assert rhi.take_error() == ""
     }
 }

@@ -24,10 +24,13 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - Building a graft with `BLOOD_DB` set gives the same file across checkouts. Parallel test builds use separate compiler stores.
 - `Store.tick` signals failed reads. Cyclic lists can be evicted under memory pressure once all callers release them.
 - Virtual geometry releases all outstanding readback tickets after a page table change or a failed read.
+- Replacing a model with one that has more parts no longer stops the renderer. Repeated keys stay distinct beyond 4,096 instances.
+- Removing a model or freeing a batch releases its GPU resources and clears stale placement labels.
 
 ### Faster
 - Realm handles a batch of WebSocket closures in one pass over connected players.
 - Asset registration takes an available slot directly. Keep the whole handle when tracking an asset, since slots may be reused in any order.
+- Motion tracking borrows the previous instance list and looks up placed groups by slot.
 
 ### Security
 - The native WebSocket client checks the upgrade headers and the answer to its key. It refuses extensions and subprotocols it did not request.
