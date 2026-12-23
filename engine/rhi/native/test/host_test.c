@@ -1,5 +1,6 @@
 // Drives the host ABI the way no caller should: wrong lengths, wrong ids, wrong sizes. Run it with tools/test-host.sh,
 // which builds it with the address and undefined-behaviour sanitizers. Each case runs in a process of its own.
+#include <SDL3/SDL.h>
 #include <math.h>
 #include <spawn.h>
 #include <stdint.h>
@@ -87,6 +88,11 @@ static void files(void) { char dir[] = "/tmp/bones-host-XXXXXX"; CHECK(mkdtemp(d
   char longer[600]; memset(longer, 'k', 600); CHECK(!bones_plat_store_set((B)longer, 600, S("a")) && !bones_plat_store_set((B)longer, 599, S("bb"))); CHECK(bones_plat_store_get((B)longer, 600, o, 8) == 1);
   // A save that cannot be finished leaves the old one alone.
   CHECK(!chmod(dir, 0500)); CHECK(bones_plat_store_set(S("lv.1"), S("new"))); CHECK(!chmod(dir, 0700)); CHECK(bones_plat_store_get(S("lv.1"), o, 8) == 3 && !memcmp(o, "one", 3)); char rm[300]; snprintf(rm, sizeof rm, "rm -rf %s", dir); system(rm); }
+// A finger on a real window: SDL hands it on once, as a finger, and one that the system takes away is lifted. Both functions are SDL's own, for its drivers.
+extern int SDL_AddTouch(SDL_TouchID, SDL_TouchDeviceType, const char *); extern void SDL_SendTouch(Uint64, SDL_TouchID, SDL_FingerID, SDL_Window *, SDL_EventType, float, float, float);
+static void fingers(void) { setenv("SDL_VIDEO_DRIVER", "dummy", 1); setenv("BONES_GPU", "none", 1); bones_plat_open(S("test"), 64, 64, 0); int n = 0; SDL_Window **w = SDL_GetWindows(&n); CHECK(n == 1); uint32_t q[384]; bones_plat_poll(q, N(q)); SDL_AddTouch(5, SDL_TOUCH_DEVICE_DIRECT, "glass");
+  const SDL_EventType say[] = { SDL_EVENT_FINGER_DOWN, SDL_EVENT_FINGER_UP, SDL_EVENT_FINGER_DOWN, SDL_EVENT_FINGER_CANCELED }; for (size_t i = 0; i < N(say); i++) SDL_SendTouch(0, 5, 7, w[0], say[i], 0.5f, 0.5f, 1);
+  uint32_t k = bones_plat_poll(q, N(q)); CHECK(k == 4); for (uint32_t i = 0; i < k; i++) CHECK(q[i * 6] == (i % 2 ? 13u : 11u) && q[i * 6 + 1] == 7); }
 static void odd_numbers(void) { bones_plat_rumble(0, 9.0f, NAN, 10); bones_plat_rumble(9, -1.0f, 1.0f, 10); }
 static int dial(const char *p) { struct sockaddr_un a = { .sun_family = AF_UNIX }; snprintf(a.sun_path, sizeof a.sun_path, "%s", p); int s = socket(AF_UNIX, SOCK_STREAM, 0); CHECK(!connect(s, (struct sockaddr *)&a, sizeof a)); return s; }
 static double now(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec + t.tv_nsec / 1e9; }
@@ -132,7 +138,7 @@ static const struct { const char *name; void (*run)(void); const char *env; } CA
 #ifdef __GLIBC__
   { "leaving", leaving },
 #endif
-  { "frame_time", frame_time }, { "bad_descriptors", bad_descriptors }, { "ray_calls", ray_calls }, { "bad_layouts", bad_layouts }, { "bad_pipelines", bad_pipelines }, { "bad_streams", bad_streams }, { "handles", handles }, { "many_handles", many_handles }, { "shader_messages", shader_messages }, { "reads", reads }, { "small_outputs", small_outputs }, { "size_zero", odd_sizes, "BONES_SIZE=0x0" }, { "size_one", odd_sizes, "BONES_SIZE=1x1" }, { "size_huge", odd_sizes, "BONES_SIZE=99999x3" }, { "size_overflow", odd_sizes, "BONES_SIZE=4294967297x7" }, { "size_words", odd_sizes, "BONES_SIZE=big" }, { "no_gpu", no_gpu }, { "resizing", resizing }, { "no_adapter", no_adapter }, { "not_drawn", not_drawn }, { "only_defaults", only_defaults }, { "lost_device", lost_device }, { "used_after_destroy", used_after_destroy }, { "timers", timers }, { "timers_lazy", timers, "BONES_LAZY=1" }, { "files", files }, { "odd_numbers", odd_numbers }, { "link_lines", link_lines } };
+  { "fingers", fingers }, { "frame_time", frame_time }, { "bad_descriptors", bad_descriptors }, { "ray_calls", ray_calls }, { "bad_layouts", bad_layouts }, { "bad_pipelines", bad_pipelines }, { "bad_streams", bad_streams }, { "handles", handles }, { "many_handles", many_handles }, { "shader_messages", shader_messages }, { "reads", reads }, { "small_outputs", small_outputs }, { "size_zero", odd_sizes, "BONES_SIZE=0x0" }, { "size_one", odd_sizes, "BONES_SIZE=1x1" }, { "size_huge", odd_sizes, "BONES_SIZE=99999x3" }, { "size_overflow", odd_sizes, "BONES_SIZE=4294967297x7" }, { "size_words", odd_sizes, "BONES_SIZE=big" }, { "no_gpu", no_gpu }, { "resizing", resizing }, { "no_adapter", no_adapter }, { "not_drawn", not_drawn }, { "only_defaults", only_defaults }, { "lost_device", lost_device }, { "used_after_destroy", used_after_destroy }, { "timers", timers }, { "timers_lazy", timers, "BONES_LAZY=1" }, { "files", files }, { "odd_numbers", odd_numbers }, { "link_lines", link_lines } };
 int main(int argc, char **argv) { if (argc > 2 && !strcmp(argv[1], "--run")) { for (size_t i = 0; i < N(CASES); i++) if (!strcmp(argv[2], CASES[i].name)) { alarm(60); if (CASES[i].env) putenv((char *)CASES[i].env); CASES[i].run(); fflush(NULL); _exit(0); } return 2; }
   int bad = 0, st; pid_t p[N(CASES)] = { 0 }, q; size_t next = 0, busy = 0; // eight at a time
   while (next < N(CASES) || busy) { while (next < N(CASES) && busy < 8) { size_t i = next++; if (argc > 1 && strcmp(argv[1], CASES[i].name)) continue; char *a[] = { argv[0], "--run", (char *)CASES[i].name, NULL }; if (posix_spawn(&p[i], argv[0], NULL, NULL, a, environ)) return 2; busy++; }
