@@ -20,6 +20,8 @@ pub struct Game {
     sound: Vec<Sound> = []
     /// The settings that are in force, as text.
     set: str = ""
+    /// The voyage as it was saved last, and the port a wreck goes back to: kept here too, for when the disk is full.
+    kept: Option<(Voyage, logic.Checkpoint)> = Option.None
     bot: bool = false
     fast: u32 = 0
     started: bool = false
@@ -92,29 +94,52 @@ fn Game.build(mut g: Game) needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
     g.play.push(move p)
 }
 const SLOT: str = "voyage"
+const HARBOUR: str = "voyage-harbour"
 const SAVE_VERSION: u32 = 1
 fn has_save() -> bool needs { rhi.Plat } {
     let v = Voyage {}
     logic.load(SLOT, mut v).problem.is_empty() && v.phase != .Over
 }
-fn Game.save(mut g: Game) needs { rhi.Plat } {
-    if g.tape.mode != .Off || g.agent.on || g.bot { return }
+/// False when nothing could be written; "Continue" then works until the game is closed. Unless `asked`, a voyage that has
+/// not left its first port does not replace one that has.
+fn Game.save(mut g: Game, asked: bool) -> bool needs { rhi.Plat } {
+    if g.tape.mode != .Off || g.agent.on || g.bot || !g.started { return true }
+    let good = true
     for p in mut g.play {
+        if p.sim.v.phase == .Over || p.sim.v.waiting { continue }
+        let begun = p.sim.v.clock > 0 || (if g.kept is .Some(k) { k.0.clock == 0 } else { !g.screens.saved })
+        if !asked && !begun { continue }
         p.sim.freeze()
         let bad = logic.save(SLOT, p.sim.v, SAVE_VERSION)
+        if bad.is_empty() { bad = logic.save(HARBOUR, p.sim.harbour, SAVE_VERSION) }
+        g.kept = .Some((p.sim.v.clone(), p.sim.harbour.clone()))
         p.sim.v.bodies = []
-        if bad.is_empty() { g.screens.saved = true } else { app.log("voyage: $bad") }
+        g.screens.saved = true
+        if !bad.is_empty() {
+            app.log("voyage: $bad")
+            good = false
+        }
     }
+    if !good { g.ui.toast("@voy.unsaved", .Info, .Warn) }
+    good
 }
 fn Game.load(mut g: Game) needs { rhi.Host, rhi.Plat } {
     if g.tape.mode != .Off { return }
-    let v = Voyage {}
-    if !logic.load(SLOT, mut v).problem.is_empty() {
+    let (v, port) = (Voyage {}, logic.Checkpoint {})
+    if g.kept is .Some(k) {
+        v = k.0.clone()
+        port = k.1.clone()
+    } else if !logic.load(SLOT, mut v).problem.is_empty() {
         g.ui.toast("@voy.no_save", .Info, .Warn)
         return
-    }
+    } else { let _ = logic.load(HARBOUR, mut port) }
+    g.kept = .Some((v.clone(), port.clone()))
     g.sound[0].board(v.vessel)
     g.play[0].resume(move v)
+    // Only the port that this voyage left last: the two are written one after the other.
+    let was = Voyage {}
+    let now = g.play[0].sim.v.clone()
+    if port.restore(mut was) && was.vessel == now.vessel && was.stop == now.stop && was.tick <= now.tick { g.play[0].sim.harbour = port }
     g.screens.page = .Sail
 }
 /// What the player chose in a menu.
@@ -243,6 +268,7 @@ fn lazy_view(v: Voyage) -> gfx.Camera {
 
 pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
     if !g.app.begin() {
+        if g.screens.page == .Sail { let _ = g.save(false) }
         g.close()
         return
     }
@@ -279,21 +305,30 @@ pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
     let sight = Glance.of(g.play[0].sim, g.play[0].isles, g.play[0].story)
     sight.trail = g.play[0].trail.clone()
     sight.mark = in_picture(g.cam, g.play[0].isles.dock(g.play[0].sim.v.port()).berth.add(v3(0.0, 4.0, 0.0)), g.app.w, g.app.h)
+    let menu = g.screens.halts() || g.screens.page == .Title
+    let away = g.app.input.events.any { e => e.kind == app.EV_BLUR }
+    // Whoever goes to another window finds the ship where they left it; a version being edited runs on beside the editor.
+    if away && g.screens.page == .Sail && !g.screens.halts() && !g.agent.on && !g.bot && app.env("BONES_HOT").is_none() { g.screens.paused = true }
     let wish = g.screens.build(mut g.ui, sight)
     g.agent.zone_end()
     g.actions.read(g.app.input, logic.read_pad(0), g.app.w, g.app.h)
     g.grant(wish)
+    if menu && !g.screens.halts() && g.screens.page == .Sail { g.actions.after_menu() }
     if g.ui.touch { g.touch() }
-    if g.app.input.hit(app.KEY_C) || g.app.input.hit(app.KEY_TAB) || g.pad.hit[ui.PAD_BACK.to_u64()] { g.screens.chart_open = !g.screens.chart_open }
+    let chart = g.app.input.hit(app.KEY_TAB) || g.screens.settings.bindings.hit(g.app.input, g.pad, "chart")
+    // A tap on the open chart folds it up again.
+    if g.screens.chart_open { if g.ui.rect_of("chart sheet") is .Some(r) { for e in g.app.input.events { if e.kind == app.EV_TOUCH_DOWN && r.has(e.x / g.ui.scale, e.y / g.ui.scale) { chart = true } } } }
+    if chart && !g.screens.halts() { g.screens.chart_open = !g.screens.chart_open }
     if g.pad.hit[ui.PAD_START.to_u64()] && g.screens.page == .Sail { g.screens.paused = !g.screens.paused }
+    // Whoever opens the menu may leave from there, or close the page: the voyage is safe by then.
+    if !menu && g.screens.halts() { let _ = g.save(false) }
     if g.app.input.hit(KEY_F5) && g.screens.page == .Sail {
-        g.save()
-        g.ui.toast("@voy.saved", .Check, .Good)
+        if g.save(true) { g.ui.toast("@voy.saved", .Check, .Good) }
     }
     if g.app.input.hit(KEY_F9) { g.load() }
 
     g.agent.zone_start("simulate")
-    let still = !g.started || g.screens.paused || g.screens.in_settings
+    let still = !g.started || g.screens.halts()
     let n = if still { 0u32 } else { g.clock.advance(g.app.dt) }
     if g.fast > 0 && !still { n = if g.tape.mode == .Play && g.tape.done { 0 } else { g.fast } }
     let look = g.look(g.app.dt)
@@ -363,7 +398,7 @@ fn Game.hear(mut g: Game) needs { rhi.Plat } {
             g.agent.audio(v)
         } else { s.mix.pump(g.app.dt) }
     }
-    if cues.contains(.Moored) || cues.contains(.CastOff) { g.save() }
+    if cues.contains(.Moored) || cues.contains(.CastOff) { let _ = g.save(false) }
 }
 fn Game.close(mut g: Game) needs { rhi.Plat } {
     if g.started { g.tape.close() }

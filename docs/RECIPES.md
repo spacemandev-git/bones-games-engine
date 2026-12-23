@@ -528,21 +528,13 @@ pub fn ready_words(mut u: ui.Ui) needs { rhi.Plat } { match ui.Strings.parse(ui.
     .Ok(w) => { u.strings = w }
     .Err(why) => app.log(why)
 } }
-pub struct Pause { pub on: bool = false }
-/// Between `Ui.begin` and `Ui.finish`. While `on`, run no ticks. Mouse, touch, arrow keys and gamepad all work.
-pub fn Pause.menu(mut p: Pause, mut u: ui.Ui) -> Asked {
-    if u.back { p.on = !p.on }
-    if !p.on { return .Nothing }
-    match u.pause_screen() {
-        .Resume => { p.on = false }
-        .Restart => {
-            p.on = false
-            return .Restart
-        }
-        .Quit => return .Quit
-        _ => {}
+/// Between `Ui.begin` and `Ui.finish`, with a `ui.Pause` that your game keeps. While its `on` is true, run no ticks.
+/// It opens at Escape, at Start on a gamepad, from a button on touch screens, and when the player goes to another window.
+pub fn pause_menu(mut p: ui.Pause, mut u: ui.Ui) -> Asked needs { rhi.Plat } {
+    match p.step(mut u, ["Restart", "Quit"]) {
+        .None => .Nothing
+        .Some(n) => if n == 0 { .Restart } else { .Quit }
     }
-    .Nothing
 }
 ```
 Change the look with `u.set_look(ui.themes()[1], ui.Access {})`; build a menu of your own from `u.dialog(…)`, `u.button("Resume")` and `u.close()`.

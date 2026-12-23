@@ -120,8 +120,14 @@ pub struct Ui {
     /// The last input came from a finger, or from keys and gamepad.
     pub touch: bool = false
     pub nav: bool = false
+    /// The last input came from a gamepad: hints should name its buttons.
+    pub pad: bool = false
+    /// The player went to another window this frame.
+    pub away: bool = false
     /// Escape or gamepad B was pressed this frame.
     pub back: bool = false
+    /// Fingers that went down on a stick, a button or anything else of this interface and are still there: for the game they do not count.
+    pub grabbed: Vec<u32> = []
     /// Keys and gamepad buttons that went down this frame.
     pub keys: Vec<u32> = []
     pub buttons: Vec<u32> = []
@@ -142,6 +148,8 @@ pub struct Ui {
     px: f32 = 0.0
     py: f32 = 0.0
     held: bool = false
+    /// The larger layout for fingers is on.
+    roomy: bool = false
     pressed: bool = false
     released: bool = false
     dragged: f32 = 0.0
@@ -149,7 +157,11 @@ pub struct Ui {
     hot: u64 = 0
     active: u64 = 0
     focus: u64 = 0
+    /// What Enter or A presses while nothing has focus, as last picture's screen offered it.
+    offer: u64 = 0
     accept: bool = false
+    /// Enter or gamepad A while nothing is chosen yet: the ready screens take their main item.
+    main: bool = false
     nav_x: i32 = 0
     nav_y: i32 = 0
     tab: i32 = 0
@@ -189,6 +201,7 @@ fn Ui.on_controls(u: Ui, x: f32, y: f32) -> bool {
     for n in u.nodes { if (n.kind is .Stick | .Pad) && n.r.inset(-12.0).has(x / u.scale, y / u.scale) { return true } }
     false
 }
+fn Ui.on_widget(u: Ui, x: f32, y: f32) -> bool { u.hits.any { t => t.layer >= u.was_modal && t.r.has(x / u.scale, y / u.scale) } }
 /// Starts a frame. `w`, `h` are pixels.
 pub fn Ui.begin(mut u: Ui, i: app.Input, p: Pad, w: u32, h: u32, dt: f32) {
     u.dt = dt
@@ -197,23 +210,53 @@ pub fn Ui.begin(mut u: Ui, i: app.Input, p: Pad, w: u32, h: u32, dt: f32) {
     u.keys.clear()
     u.buttons.clear()
     u.typed.clear()
+    u.away = i.events.any { e => e.kind == app.EV_BLUR }
     for e in i.events {
+        if e.kind == app.EV_KEY_DOWN || e.kind == app.EV_TOUCH_DOWN { u.pad = false }
         if e.kind == app.EV_KEY_DOWN { u.keys.push(e.code) }
         if e.kind == app.EV_TEXT && e.code >= 32 && e.code != 127 { u.typed.push(e.code) }
-        if e.kind == app.EV_TOUCH_DOWN { u.touch = true }
+        // A finger lifted before any came down is how a browser says that this is a phone.
+        if e.kind == app.EV_TOUCH_DOWN || e.kind == app.EV_TOUCH_UP && !u.pad { u.touch = true }
         if e.kind == app.EV_MOUSE_MOVE || e.kind == app.EV_BUTTON_DOWN {
             u.touch = false
-            if e.kind == app.EV_BUTTON_DOWN || (e.x - u.px).abs() + (e.y - u.py).abs() > 2.0 { u.nav = false }
+            if e.kind == app.EV_BUTTON_DOWN || (e.x - u.px).abs() + (e.y - u.py).abs() > 2.0 {
+                u.nav = false
+                u.pad = false
+            }
         }
     }
     for k in 0..15u32 { if p.hit[k.to_u64()] { u.buttons.push(k) } }
-    u.scale = scale_for(w.to_f32(), h.to_f32(), u.touch) * u.access.ui_scale
+    if u.buttons.len() > 0 || std.f32.max(std.f32.hypot(p.lx, p.ly), std.f32.hypot(p.rx, p.ry)) > 0.6 || std.f32.max(p.lt, p.rt) > 0.6 {
+        u.pad = true
+        u.touch = false
+    }
+    // Before the scale may change: these fingers aimed at what the last frame showed.
+    for e in i.events {
+        if e.kind != app.EV_TOUCH_DOWN { continue }
+        u.grabbed = [id for id in u.grabbed if id != e.code]
+        if u.on_controls(e.x, e.y) || u.on_widget(e.x, e.y) { u.grabbed.push(e.code) }
+    }
+    u.grabbed = [id for id in u.grabbed if i.touches.any { t => t.id == id } || i.events.any { e => e.kind == app.EV_TOUCH_DOWN && e.code == id }]
+    // Never under a finger or a pressed button: the first tap would miss what it aimed at.
+    if !u.held && i.touches.is_empty() && !(i.events.any { e => e.kind == app.EV_TOUCH_DOWN }) { u.roomy = u.touch }
+    u.scale = scale_for(w.to_f32(), h.to_f32(), u.roomy) * u.access.ui_scale
     u.w = w.to_f32() / u.scale
     u.h = h.to_f32() / u.scale
     let was = u.held
     // The finger that points is the first one not on a stick or touch button.
     let finger: Option<app.Touch> = .None
     for t in i.touches { if finger.is_none() && !u.on_controls(t.x, t.y) { finger = .Some(t) } }
+    // A tap shorter than a frame: down and gone again. Buttons for the game see it for one frame, all else as a click.
+    u.touches = i.touches.clone()
+    let tap = false
+    for e in i.events {
+        if e.kind != app.EV_TOUCH_DOWN || (i.touches.any { t => t.id == e.code }) { continue }
+        if u.on_controls(e.x, e.y) { u.touches.push(app.Touch { id: e.code, x: e.x, y: e.y }) } else if finger.is_none() && !was {
+            tap = true
+            u.px = e.x
+            u.py = e.y
+        }
+    }
     if finger is .Some(t) {
         u.px = t.x
         u.py = t.y
@@ -221,9 +264,8 @@ pub fn Ui.begin(mut u: Ui, i: app.Input, p: Pad, w: u32, h: u32, dt: f32) {
         u.px = i.mouse_x
         u.py = i.mouse_y
     }
-    u.touches = i.touches.clone()
     u.held = finger.is_some() || i.button[1]
-    let quick = i.button_pressed[1] && !u.held
+    let quick = (i.button_pressed[1] || tap) && !u.held
     u.pressed = u.held && !was || quick
     u.released = was && !u.held || quick
     let (ox, oy) = (u.mx, u.my)
@@ -285,8 +327,16 @@ fn Ui.steer(mut u: Ui, i: app.Input, p: Pad) {
     u.back = u.keys.contains(app.KEY_ESCAPE) || u.buttons.contains(PAD_B)
     if u.editing { if u.nav_x != 0 && !p.on { u.nav_x = 0 } }
     let moved = u.nav_x != 0 || u.nav_y != 0 || u.tab != 0
+    u.main = (!u.nav || u.focus == 0) && !moved && (u.buttons.contains(PAD_A) || u.keys.contains(app.KEY_ENTER))
     if moved { u.nav = true }
     u.accept = go && u.nav && u.focus != 0
+    let start = u.buttons.contains(PAD_A) || u.keys.contains(app.KEY_ENTER)
+    if start && u.offer != 0 && !u.editing && !moved && (!u.nav || u.focus == 0) {
+        u.focus = u.offer
+        u.nav = true
+        u.accept = true
+    }
+    u.offer = 0
     if go && !u.nav && u.buttons.len() > 0 { u.nav = true }
     let known = false
     for t in u.hits { if t.id == u.focus && t.layer >= u.was_modal { known = true } }
@@ -340,6 +390,9 @@ fn Ui.next_focus(u: Ui) -> u64 {
 }
 /// Gives keyboard and gamepad focus to the widget made last.
 pub fn Ui.focus_last(mut u: Ui) { u.focus = u.nodes[u.nodes.len() - 1].id }
+/// Enter and gamepad A press the button made last as long as nothing has focus. Call it every frame, right after the button
+/// a screen is there for, such as "Play".
+pub fn Ui.offer_last(mut u: Ui) { u.offer = u.nodes[u.nodes.len() - 1].id }
 
 fn mix_id(a: u64, b: str) -> u64 { hash_text(b, a) | 1 }
 /// Splits "Buy##2" into what is shown and looks up `@keys`.

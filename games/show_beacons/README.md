@@ -4,7 +4,7 @@ Dusk on a highland coast. A keeper in a hooded cloak climbs from tower to tower 
 land around it and wakes something: gulls, the lamps of a village, boats, ponies, and at last answers from far away.
 Touch nothing and the keeper walks alone. Nothing can be lost.
 
-**Play.** WASD, arrows, left stick or a thumb on the left walk; Shift, a trigger or a wide pull run. Drag, right stick or a thumb on
+**Play.** WASD, arrows, left stick or a thumb on the left walk (a gentle push strolls, a full one jogs); Shift, a trigger or a wide pull run. Drag, right stick or a thumb on
 the right look. Walk up to a tower to light it. M or the button turns the sound off.
 
 ## What it costs

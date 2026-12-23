@@ -1,0 +1,21 @@
+// node --test --test-force-exit tools/agent/test/world.test.mjs: a shared world, made with `bones new`, gets a server and a crowd from `bones run`. No graphics card.
+import { test, after } from 'node:test'
+import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import { Session, alive, sleep } from '../core.mjs'
+import { OPS } from '../ops.mjs'
+import { Runs } from '../link.mjs'
+import { isWorld } from '../world.mjs'
+
+const G = 'start_world', ctx = { session: new Session('test-world') }, log = r => readFileSync(r.log, 'utf8')
+after(() => OPS.stop.run(ctx, {}))
+
+test('only a game that serves its world is one', () => { assert.ok(isWorld(G)); for (const g of ['start_coop', 'starter', 'agent_demo', 'realm_demo']) assert.ok(!isWorld(g), g) })
+test('a crowd needs a world', async () => { await assert.rejects(OPS.run.run(ctx, { game: 'agent_demo', crowd: 5 }), /no server of its own/) })
+test('run starts one server, sends a crowd of several programs, and stop saves the world', async () => {
+  const said = await OPS.run.run(ctx, { game: G, crowd: 70 }); assert.match(said.text, /the server has started: REALM_URL=udp:\/\/127\.0\.0\.1:\d+ REALM_KEY=\w{40,}/)
+  const again = await OPS.run.run(ctx, { game: G, crowd: 1 }); assert.match(again.text, /the server is running/)
+  const all = Runs.list(ctx.session), server = Runs.parts(ctx.session, G, 'server'), crowd = Runs.parts(ctx.session, G, 'crowd'); assert.equal(server.length, 1); assert.equal(crowd.length, 3); assert.equal(Runs.find(ctx.session, G), undefined, 'neither is a game to play')
+  for (const t0 = Date.now(); !crowd.every((r, i) => log(r).includes([`50 of 50`, `20 of 20`, `1 of 1`].find(w => log(r).includes(w)) ?? 'not yet')); await sleep(100)) assert.ok(Date.now() - t0 < 30000, crowd.map(log).join(''))
+  await OPS.stop.run(ctx, { game: G }); assert.ok(!all.some(r => alive(r.pid))); assert.match(log(server[0]), /saved, goodbye/)
+})
