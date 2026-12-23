@@ -9,7 +9,7 @@ struct Thing { body: u32 = 0xffffffff, mesh: u32, skin: u32, local: math.Mat4, t
 /// What the water feels of a body. `drag` is the mass of water that moves along with it, kilograms.
 @derive(Copy) struct Wet { body: u32, shape: fluid.Shape, size: math.Vec3, drag: f32 }
 /// One of each material, made once.
-@derive(Copy) struct Skins { stone: u32, damp: u32, wood: u32, wet_wood: u32, iron: u32, snow: u32, shingle: u32, slab: u32, yard: u32 }
+@derive(Copy) struct Skins { stone: u32, damp: u32, wood: u32, wet_wood: u32, iron: u32, snow: u32, shingle: u32, slab: u32, yard: u32, soaked: u32 }
 
 pub struct Game {
     app: app.App
@@ -32,6 +32,12 @@ pub struct Game {
     wet: Vec<Wet> = []
     /// The things that make up the gate, still until it breaks.
     gate: Vec<u64> = []
+    /// Stones of the dry channel, and how many metres after the gate each lies: the flood leaves them wet.
+    dry: Vec<(u64, f32)> = []
+    /// Where the camera is.
+    eye: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    /// The tick in which the gate broke.
+    broke: u32 = 0
     /// Where the scene stands in the land.
     site: math.Vec3
     env: gfx.Environment
@@ -82,6 +88,19 @@ wood = ramp(ring*0.22+long*0.78, #473c33, 0.4 #6c5e50, 0.75 #8c7d6b, #a39482)
 color = mix(wood, wood*#c9a888, broad*0.7)*(0.62+pore*0.7)*(1-split*0.75)
 height = 0.6 + long*0.17 + ring*0.08 - split*0.4 - pore*0.04
 rough = 0.84
+"""
+const YARD: str = """
+about Worn paving stones, the joints full of sand
+size = 1.7
+depth = 0.012
+c = cobbles(9, gap=0.07, round=0.35, wobble=0.12, jitter=0.6)
+grain = fbm(30)
+grit = fbm(80, octaves=3)
+top = smooth(c.height, 0.05, 0.5)
+height = mix(0.42 + grit*0.12, 0.55 + c.id*0.12 + grain*0.1, top)
+stone = vary(ramp(c.id, #6f6a60, #7b7467, #67645f, #857c6d, #736a5d), rand(c.id), 0.03, 0.12, 0.10)
+color = mix(#6a5d4a*(0.7+grit*0.5), stone*(0.65+grain*0.6), top)
+rough = mix(0.95, 0.72 + grain*0.2, top)
 """
 const DUST: str = """
 effect dust
@@ -208,7 +227,8 @@ pub fn init() -> Game needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
         iron: skin(mut b, mut p, mat.recipe("iron"), size / 2, mat.Layers { dirt: 0.2 })
         snow: skin(mut b, mut p, mat.recipe("snow"), size, mat.Layers {})
         shingle: skin(mut b, mut p, WOOD, size, mat.Layers { snow: if tower { 0.2 } else { 0.0 }, moss: 0.2 })
-        yard: skin(mut b, mut p, mat.recipe("cobbles"), size, mat.Layers { wet: 0.42, dirt: 0.35, moss: 0.2, moss_color: v3(0.06, 0.08, 0.018) })
+        soaked: skin(mut b, mut p, STONE, size, mat.Layers { wet: 0.74, moss: 0.2, dirt: 0.3, moss_color: v3(0.045, 0.06, 0.016) })
+        yard: skin(mut b, mut p, YARD, size, mat.Layers { wet: 0.3, dirt: 0.25, moss: 0.15, moss_color: v3(0.06, 0.08, 0.018) })
         slab: skin(mut b, mut p, STONE, size, mat.Layers { wet: 0.62, dirt: 0.45, moss: 0.15, moss_color: v3(0.05, 0.07, 0.018) })
     }
     let fx = vfx.Vfx.new(f, vfx.VfxDesc {})
@@ -268,7 +288,10 @@ fn Game.step(mut g: Game) needs { std.tasks.Tasks } {
             g.was.push(Pose { p: g.w.position(i), q: g.w.rotation(i) })
         }
     }
-    if g.liquids.len() > 0 { g.float() }
+    if g.liquids.len() > 0 {
+        if g.struck { g.flood() }
+        g.float()
+    }
     g.speed.clear()
     for i in 0..g.w.len() { g.speed.push(if g.w.alive(i) { g.w.velocity(i) } else { math.Vec3.ZERO }) }
     g.w.step()
@@ -283,6 +306,7 @@ pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
     let now = g.app.time * 60.0 * g.pace.to_f64()
     let (lens, air) = g.film.view(mut g.frame, g.app, g.cam, g.env)
     g.frame.begin(g.app.w, g.app.h, g.app.time, lens, air, [])
+    g.eye = lens.eye
     let n: u32 = 0
     while g.tick.to_f64() < now && n < 4 {
         if g.liquids.len() > 0 { g.pour(now) }
