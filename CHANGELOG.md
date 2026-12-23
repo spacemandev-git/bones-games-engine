@@ -15,8 +15,8 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - `net`: `Online.enter` opens or joins a room from inside a game, not only from the settings at its start.
 - `vehicle`: `Plane.state`, `Plane.set_state`, `Copter.state` and `Copter.set_state` give and take everything about a craft, for rollback and replays.
 - `games/rally`, Tarn Valley: a hill rally over 4.3 km with three cars, three kinds of weather, rivals, ghosts, pace notes, medals and replays. It puts terrain, foliage, town, sky, vehicle, phys, vfx, mixer, ui, seq, logic and agent to work together.
-- phys: `World.ballast` gives a shape another centre of mass and inertia, as a low car needs.
-- foliage: `ForestDesc.shade` lowers the detail of tree shadows alone; 0.4 is hard to tell from 1 and costs about half.
+- `phys`: `World.ballast` gives a shape another centre of mass and inertia, as a low car needs.
+- `foliage`: `ForestDesc.shade` lowers the detail of tree shadows alone; 0.4 is hard to tell from 1 and costs about half.
 - `tools/bones playtest` drives: it holds the throttle and steers after a marker that keeps ahead of a vehicle.
 - Threads in the browser: `par.chunks` runs on up to four threads there, with no change to your game and with the same bits. Build again with `tools/build-web.sh` or `tools/pack.sh` and publish the whole folder: it holds a second game file and `isolate.js`. A static host needs no settings, and threads start with a player's second visit; on itch.io switch on "SharedArrayBuffer support". Without them the game runs on one thread as before. [How it works](docs/WEB_THREADS.md).
 - A small game, [Low Tide](games/low_tide/README.md): carry five bells home over the sand before the sea returns. It shows a tide that rises over a beach, wet sand as a surface shader, and a start behind a picture.
@@ -119,7 +119,6 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - No tiles show where more than 128 lamps light one place.
 - Light things leaning on a heavy body no longer slow its spin.
 - `logic`: a button on the screen no longer blocks the key for the same action. Press it with `Actions.tap`.
-- Native games no longer crash now and then: the time of a frame was read past the end of its buffer.
 - A refused mouse capture in a browser is no error.
 - Model recipes: `ground=no` means no. A `param` or loop variable that hides a material (`param paint=0.3`, then `mat=paint`) is named in the error, as is a length given beside `from` and `to`.
 - `mixer`: the report on a sound names only tones that are really in it.
