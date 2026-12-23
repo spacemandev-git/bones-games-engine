@@ -3,7 +3,7 @@
 #   short   300 players who come, go, are cut off and move to other sockets, while a stranger sends junk in their names; under 20 s once built
 #   foes    every kind of hostile client in turn, each beside 100 honest players: three minutes (KINDS="replay named" for some of them).
 #           Few connections a second, because Linux remembers each for two minutes and the table is shared with every other program
-#   long    500 players for 30 minutes (MINUTES=n), coming and going; fails when the server's memory keeps growing
+#   long    500 players for 30 minutes (MINUTES=n, 10 or more to judge memory), coming and going; fails when the server's memory keeps growing
 #   siege   the same among seven kinds of hostile clients. `foes` and `siege` wait for each other; run them when no other network test runs
 # SERVER_CPUS and BOT_CPUS (as taskset takes them, Linux) keep the players from taking the server's time.
 set -eu
