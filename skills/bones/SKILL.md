@@ -108,6 +108,7 @@ game when yours needs more than the starter.
 | A level as text | `scene` |
 | Files: models, pictures, packs | `asset`, `gltf` |
 | Two or more players | `net` |
+| Let players add mods, here called grafts, or write one: `tools/bones graft new NAME GAME`, `tools/bones guide grafts` | `graft`, `nerve` |
 | Experimental, native only: shadows and reflections traced by the graphics card | `rays` |
 
 [references/packages.md](references/packages.md) has the dependency line and the smallest working code for each. The package's `engine/NAME/README.md` has its numbers and limits, and `games/NAME_demo` a

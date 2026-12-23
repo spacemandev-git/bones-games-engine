@@ -1,4 +1,4 @@
-// node tools/test/docs.mjs [new|first|frame|packages|base|blood|organ]: does the code in the guides compile? Makes each game as a reader would, in games/docs_*,
+// node tools/test/docs.mjs [new|first|graft|frame|packages|base|blood|organ]: does the code in the guides compile? Makes each game as a reader would, in games/docs_*,
 // type checks it and takes it away again. FIRST_GAME.md is followed step by step, checked wherever the page says the game runs.
 import { execFileSync, spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
@@ -41,6 +41,15 @@ game('first', (name, dir) => {
     }
     if (/^[1345]/.test(part)) check(`FIRST_GAME.md, step ${part.split('\n')[0]}`)
   }
+})
+// The first graft of docs/GRAFTS.md: made, its struct and function replaced as the page says, built and packed.
+game('graft', name => {
+  const dir = join(root, 'grafts', name), f = join(dir, name + '.blood'), bones = (...a) => execFileSync('tools/bones', ['graft', ...a], { cwd: root, stdio: 'pipe', encoding: 'utf8' })
+  if (existsSync(dir)) throw new Error(`${dir} is in the way: look at it, then remove it`)
+  try {
+    bones('new', name, 'start_top'); const old = readFileSync(f, 'utf8'), at = old.indexOf('/// What the graft remembers'), end = old.indexOf('\n}\n', at) + 3
+    writeFileSync(f, old.slice(0, at) + blocks(read('docs/GRAFTS.md'))[0].code + old.slice(end)); check('GRAFTS.md, the first graft'); if (!/may: heal, player, put, remove, say, sound/.test(bones('check', name))) throw new Error('it does not build')
+  } finally { rmSync(dir, { recursive: true, force: true }); for (const e of ['graft', 'wasm']) rmSync(join(root, `build/grafts/${name}.${e}`), { force: true }) }
 })
 game('frame', (name, dir) => {
   const [pack, code] = blocks(read(refs + 'frame.md').replaceAll('beacons', name)).map(b => b.code)

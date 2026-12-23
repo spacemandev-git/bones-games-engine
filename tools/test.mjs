@@ -1,6 +1,6 @@
 // tools/test.sh [NAME…] [--changed[=REF]] [--no-gpu] [--jobs=N] [--list] [-v]: every test to run before a commit, side by side in one checkout.
-//   NAME       a package (geo, engine/geo, games/fuzz) or a suite (check, lint, host, net, relay, workgroup, web-host, docs, tools, mcp, world, library, make, playtest, …); all of
-//              them without one. Only by name: same (one simulation natively and in wasm), threads (several in a browser), native and web (tools/check-all.sh), and `all` for really everything
+//   NAME       a package (geo, engine/geo, games/fuzz) or a suite (check, lint, host, net, relay, workgroup, web-host, graft, docs, tools, mcp, world, library, make, playtest, …); all of
+//              them without one. Only by name: same (one simulation natively and in wasm), threads (several in a browser), graft-room (a guest gets the host's graft), native and web (tools/check-all.sh), and `all` for really everything
 //   --changed  only what differs from main (or REF), committed or not, and the packages that depend on it
 //   --no-gpu   leaves out what opens a graphics card or a browser          --jobs=N  compilers at once; without it as many as cores and memory allow
 //   --list     says what would run                                         -v        one line for every job, and the slowest tests
@@ -44,6 +44,7 @@ const suites = {
   host: { run: ['tools/test-host.sh'], of: ['engine/rhi', 'tools/test-host.sh'], guess: 13, card: true,
     bare: ['sh', '-c', 'tools/test-host.sh files && for c in link_lines odd_numbers no_gpu no_adapter not_drawn; do build/host_test $c || exit 1; done'] },
   net: { run: ['tools/test/net.sh'], of: ['engine/rhi', 'tools/test/net'], guess: 1 },
+  graft: { run: ['node', 'tools/test/graft.mjs'], of: ['graft', 'nerve', 'wasm', 'logic', 'graft_lab', 'graft_bad', 'grafts/', 'tools/graft.sh', 'tools/wasm-ld-graft.sh', 'tools/test/graft.mjs'], guess: 45, card: true, bare: ['node', 'tools/test/graft.mjs', '--no-web'] },
   relay: { run: ['sh', '-c', 'tools/blood build relay.main -o build/relay && exec node tools/test/relay.mjs'], of: ['relay', 'tools/test/relay.mjs'], guess: 11 },
   // Hundreds of players and some villains against a world server, all in Blood.
   realm: { run: ['tools/test/realm.sh'], of: ['swarm', 'realm', 'ws', 'net', 'tools/test/realm.sh'], guess: 18 },
@@ -53,7 +54,7 @@ const suites = {
   'web-host': { run: ['node', 'tools/test-web-host.mjs'], of: ['engine/rhi', 'tools/browser.mjs', 'tools/test-web-host.mjs'], guess: 13, card: true },
   // It makes games and takes them away again, so it works in a copy, out of sight of the other compilers.
   docs: { run: ['sh', '-c', `d=build/test/copy; rm -rf $d; mkdir -p $d; { git ls-files -coz --exclude-standard -- . ':!site' ':!*/assets/*'; printf '.blood/pkgs\\0'; } | tar cf - --null -T - | tar xf - -C $d &&
-    node $d/tools/test/docs.mjs; r=$?; rm -rf $d; exit $r`], of: ['*', 'docs/', 'skills/'], guess: 30 },
+    { cp -cR engine/rhi/third_party $d/engine/rhi/ 2>/dev/null || cp -Rl engine/rhi/third_party $d/engine/rhi/; } && node $d/tools/test/docs.mjs; r=$?; rm -rf $d; exit $r`], of: ['*', 'docs/', 'skills/'], guess: 70 },
   tools: { run: node('tools'), of: ['*'], guess: 1 },
   mcp: { run: node('mcp'), of: [...played, 'games/starter', 'tools/bones', 'tools/browser.mjs', 'tools/build-web.sh'], guess: 45, card: true },
   world: { run: node('world'), of: ['tools/agent', 'start_world'], guess: 40 },
@@ -64,6 +65,9 @@ const suites = {
   same: { run: ['tools/same.sh'], of: ['same', 'tools/same.sh'], guess: 60, extra: true },
   // Games on several threads in browsers: the same bits, and every way back to one thread.
   threads: { run: ['sh', '-c', 'for g in same phys_demo; do tools/build-web.sh $g || exit 1; done; node tools/test-threads.mjs && exec node tools/test-web-threads.mjs'], of: ['par', 'engine/rhi/web', 'tools/wasm'], guess: 60, extra: true, card: true, alone: true },
+  // A guest in Chromium without the host's graft: turned away, gets it through the relay, and plays the same bits.
+  'graft-room': { run: ['sh', '-c', `tools/blood build relay.main -o build/relay && tools/blood build start_coop.main -o build/start_coop && BONES_THREADS=0 tools/build-web.sh start_coop && tools/graft.sh build gusty_night &&
+    BONES_GRAFTS=$PWD/build/grafts/gusty_night.graft BONES_ASSETS=$PWD/games/start_coop/assets exec node tools/net-web.mjs start_coop 600 "80 10 2 1"`], of: ['start_coop', 'graft', 'net'], guess: 90, extra: true, card: true },
   native: { run: ['tools/check-all.sh', 'native'], of: [], guess: 200, extra: true, card: true, alone: true },
   web: { run: ['tools/check-all.sh', 'web'], of: [], guess: 201, extra: true, card: true, alone: true }
 }

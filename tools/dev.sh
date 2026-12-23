@@ -1,9 +1,11 @@
 #!/bin/sh
-# tools/dev.sh GAME: plays a game and swaps in every edit of it, or of the engine, while it runs. The state is kept.
+# tools/dev.sh GAME [GRAFT…]: plays a game and swaps in every edit of it, or of the engine, while it runs. The state is kept.
+# Grafts (mods from grafts/) that are named too are switched on, built again after an edit, and go on with their state.
 # Compile errors are printed and the running game goes on. After a trap the game waits for your next edit and comes back
 # where it was. Set FAST=0 for optimised code.
 set -u
 g=${1:-}; case $g in "" | *[!a-z0-9_]*) echo "a game name has small letters, digits and _" >&2; exit 2 ;; esac
+shift; for m; do case $m in "" | *[!a-z0-9_]*) echo "a graft name has small letters, digits and _" >&2; exit 2 ;; esac; done
 cd "$(dirname "$0")/.."; d=$PWD/build/dev/$g; ext=dylib; [ "$(uname)" = Darwin ] || ext=so
 rm -rf "$d"; mkdir -p "$d/save"; opt=--dev; [ "${FAST:-1}" = 0 ] && opt=--release
 export BONES_HOT="$d" BONES_SAVE="${BONES_SAVE:-$d/save}"
@@ -15,6 +17,8 @@ make_version() {
   if [ -d "games/${g}_dev" ]; then one "${g}_dev.dev" "$1" || return 1; else one "$g.web_frame" "$1" && one "$g.web_start" "$1-start" || return 1; echo 2 >"$d/$1.parts"; fi
   mv "$d/$1.$ext.state-abi.json" "$d/$1.layout"; echo "$1" >"$d/now.new"; mv "$d/now.new" "$d/now"
 }
+graft() { tools/graft.sh build "$1" 2>&1 | grep -v '^ok: built' || true; }
+for m; do graft "$m"; BONES_GRAFTS="${BONES_GRAFTS:+$BONES_GRAFTS,}$PWD/build/grafts/$m.graft"; export BONES_GRAFTS; touch "$d/seen.$m"; done
 tools/blood build hotload.main --export-rt -o "$d/host" >&2 || exit 1
 host="$d/host"
 if [ "$ext" = dylib ]; then
@@ -35,5 +39,7 @@ while :; do
       if [ -z "$pid" ]; then BONES_HOT_RESTORE=1 "$host" & pid=$!; fi
     else echo "dev: still at version $(cat "$d/now")"; fi
   fi
+  # The running game sees the new file by itself.
+  for m; do if [ -n "$(find "grafts/$m" -type f ! -name graft.toml -newer "$d/seen.$m" | head -1)" ]; then touch "$d/seen.$m"; graft "$m"; fi; done
   sleep 0.05
 done

@@ -33,7 +33,8 @@ Always use `tools/blood`, not `blood`: it caps how many compilers run at once on
 | Everything as one tool or MCP server | `tools/bones help` (see `docs/AGENTS_GUIDE.md`) |
 | Picture every demo, several at once | `tools/check-all.sh native` or `web` (with `BONES_GPU=low`) |
 | The code in the guides still compiles | `node tools/test/docs.mjs` (half a minute); after a change to `games/starter`, `tools/bones new`, `tools/bones organ new` or a guide |
-| Edit while it runs | `tools/dev.sh GAME` |
+| Edit while it runs | `tools/dev.sh GAME [GRAFT…]` |
+| Grafts, which are mods for Bones games: make, build, play, test, pack | `tools/bones graft new NAME GAME`, `build`, `play`, `test`, `pack` (`docs/GRAFTS.md`) |
 | Play in a window | `build/GAME` after `tools/shot.sh` or `tools/blood build GAME.main -o build/GAME` |
 
 Games read settings from environment variables natively and URL parameters on the web: `BONES_HEADLESS=1`, `BONES_SIZE=WxH`, `BONES_FRAMES=n`,

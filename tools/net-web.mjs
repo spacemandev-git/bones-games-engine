@@ -14,12 +14,16 @@ const relay = spawn('build/relay', [String(port)], { stdio: ['ignore', 'ignore',
 const set = { BONES_AUTO: '1', BONES_TICKS: ticks, BONES_PLAYERS: '2', BONES_ROOM: code, BONES_RELAY: `ws://127.0.0.1:${port}`, BONES_LAG: lag }
 await new Promise(r => setTimeout(r, 400))
 const native = spawn(join('build', game), [], { env: { ...process.env, ...set, BONES_NET: 'host', BONES_NAME: 'native', BONES_HEADLESS: '1', BONES_SIZE: '640x360' }, stdio: ['ignore', 'ignore', 'pipe'] }); procs.push(native); native.stderr.on('data', d => note('native', String(d)))
+// The game asks its player before it takes anything from the host. No setting answers for them in a browser: move to the first button, press it.
+// A busy machine shows few frames in a second, so this counts frames: a key that goes down and up between two of them was never pressed.
+const drawn = async (p, n) => { const t = await p.evaluate(() => bones.frames); await p.waitForFunction(t => bones.frames >= t, t + n, { timeout: 0, polling: 50 }) }
+const agree = async p => { await drawn(p, 20); for (const k of ['ArrowDown', 'Enter']) { await p.keyboard.down(k); await drawn(p, 4); await p.keyboard.up(k); await drawn(p, 20) } }
 const b = await launch()
 let bad = 0
 try {
-  const p = await b.newPage({ viewport: { width: 1280, height: 720 } }); p.on('console', m => { if (m.type() !== 'error') note('browser', m.text()); else if (!m.text().includes('404')) { bad++; console.error('[page]', m.text()) } }); p.on('pageerror', e => { bad++; console.error('[page]', e.message) })
+  const p = await b.newPage({ viewport: { width: 1280, height: 720 } }); p.on('console', m => { if (m.text().includes("net: asks for the host's mods")) agree(p).then(() => note('browser', 'said yes'), e => note('browser', String(e.message))); if (m.type() !== 'error') note('browser', m.text()); else if (!m.text().includes('404')) { bad++; console.error('[page]', m.text()) } }); p.on('pageerror', e => { bad++; console.error('[page]', e.message) })
   await p.goto(`http://127.0.0.1:${srv.address().port}/?${new URLSearchParams({ ...set, BONES_NET: 'join', BONES_NAME: 'browser' })}`)
-  for (let i = 0; i < 1200 && !bad && !(found.native && found.browser); i++) { await new Promise(r => setTimeout(r, 100)); if (i === 80 && out) await shoot(p, out) }
+  for (let i = 0; i < 3000 && !bad && !(found.native && found.browser); i++) { await new Promise(r => setTimeout(r, 100)); if (i === 80 && out) await shoot(p, out) }
   const gpu = await p.evaluate(() => bones.errors()), same = found.native && found.browser && found.native.hash === found.browser.hash
   console.log(JSON.stringify({ same: !!same, tick: +ticks, hash: found.native?.hash, gpuErrors: gpu })); if (!same || gpu) bad++
 } catch (e) { bad++; console.error(String(e.message)) } finally { await b.close() }
