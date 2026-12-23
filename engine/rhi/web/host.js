@@ -71,7 +71,7 @@ export async function boot(wasmUrl, canvas, stopped = m => console.error(m)) {
   // The content of a mapped buffer would make the page wait in the same way.
   const mapped = b => b.mapAsync(1).then(() => calm)
   const show = () => { if (!due) return; due = false; const E = D.createCommandEncoder(); E.copyTextureToTexture({ texture: T[TEX][1].t }, { texture: ctx.getCurrentTexture() }, [W, H]); Q.submit([E.finish()]) }
-  const reads = [], files = [], ready = new Map(), tried = new WeakMap(), link = params.has('BONES_LINK') ? { in: [], send: () => {}, fast: false } : null
+  const reads = [], files = [], ready = new Map(), tried = new WeakMap(), link = params.has('BONES_LINK') ? { in: [], send: () => {}, fast: false, hold: false } : null
   const gpu = {
     caps: (p, n) => { const L = D.limits, v = [1, +ts, L.maxTextureDimension2D, L.maxStorageBuffersPerShaderStage, Math.min(L.maxStorageBufferBindingSize, 0xffffffff), L.minUniformBufferOffsetAlignment, L.maxComputeInvocationsPerWorkgroup, +D.features.has('float32-filterable'), +D.features.has('texture-compression-bc'), L.maxStorageTexturesPerShaderStage, L.maxSampledTexturesPerShaderStage, L.maxColorAttachments]; u32(p, n).set(v.slice(0, n)); return v.length },
     error: (p, n) => { const k = out(errs, p, n); errs = ''; return k }, error_count: () => errCount,
@@ -148,7 +148,7 @@ export async function boot(wasmUrl, canvas, stopped = m => console.error(m)) {
     store_set: (k, kn, p, n) => { try { let s = ''; for (const b of u8(p, n)) s += String.fromCharCode(b); localStorage.setItem('bones:' + location.pathname + ':' + str(k, kn), btoa(s)); return 0 } catch { return -1 } },
     store_get: (k, kn, p, n) => { try { const s = localStorage.getItem('bones:' + location.pathname + ':' + str(k, kn)); if (s === null) return -1; const b = Uint8Array.from(atob(s), c => c.charCodeAt(0)); if (n >= b.length) u8(p, n).set(b); return b.length } catch { return -1 } },
     env: (k, kn, p, n) => { const v = params.get(str(k, kn)); return v === null ? -1 : out(v, p, n) }, is_web: () => 1, headless: () => +(params.get('BONES_HEADLESS') === '1'),
-    // The development link: only the page itself (tools/agent/web-host.mjs) can reach `link`; `fast` runs many undrawn ticks per display frame.
+    // The development link: only the page itself (tools/agent/web-host.mjs) can reach `link`; `fast` runs many undrawn ticks per display frame, `hold` runs none.
     link_recv: (_wait, p, n) => { if (!link) return -1; if (!n) return 0; const l = link.in.shift(); return l === undefined ? 0 : out(l, p, n) }, link_send: (p, n) => link?.send(str(p, n))
   }
   // Sockets: only WebSocket exists here. Handles start at 1.
@@ -179,6 +179,6 @@ export async function boot(wasmUrl, canvas, stopped = m => console.error(m)) {
   const picture = async () => { const w = W, h = H, row = Math.ceil(w / 64) * 256, b = D.createBuffer({ size: row * h, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ }), E = D.createCommandEncoder(); E.copyTextureToBuffer({ texture: T[TEX][1].t }, { buffer: b, bytesPerRow: row }, [w, h]); Q.submit([E.finish()])
     await mapped(b); const p = new Uint8Array(b.getMappedRange()), rgba = new Uint8ClampedArray(w * h * 4); for (let y = 0, o = 0; y < h; y++) for (let i = y * row, end = i + w * 4; i < end; i += 4, o += 4) { rgba[o] = p[i + 2]; rgba[o + 1] = p[i + 1]; rgba[o + 2] = p[i]; rgba[o + 3] = 255 } b.destroy(); return { w, h, rgba } }
   const game = X.bones_start(); const state = { frames: 0, errors: () => errCount, text: () => errs, busy: () => behind, device: D, link, picture }
-  const loop = t0 => { if (quit) return; if (behind) return requestAnimationFrame(loop); fit(); do { try { X.bones_frame(game) } catch (e) { quit = true; stopped('The game stopped: ' + (e.message || e)); throw e } state.frames++; if (fresh) settle(); else show() } while (!behind && link?.fast && performance.now() - t0 < 14); requestAnimationFrame(loop) }
+  const loop = t0 => { if (quit) return; if (behind || link?.hold) return requestAnimationFrame(loop); fit(); do { try { X.bones_frame(game) } catch (e) { quit = true; stopped('The game stopped: ' + (e.message || e)); throw e } state.frames++; if (fresh) settle(); else show() } while (!behind && link?.fast && performance.now() - t0 < 14); requestAnimationFrame(loop) }
   requestAnimationFrame(loop); return state
 }
