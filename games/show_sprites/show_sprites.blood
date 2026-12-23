@@ -1,0 +1,389 @@
+/// The evening round: a courier gathers letters that the wind blew through a village and brings them to the last door.
+/// No picture, clip or level is in this code. They come from `assets`, as a painter would save them: `village.tmx` with two tile sets,
+/// `hero.aseprite`, `fox.aseprite`, `toad.aseprite`, `letter.json` and `moth.clips`. Save one of them while the game runs and it changes.
+/// `games/show_sprites_art` paints them.
+///
+/// Settings: BOT=1 (it plays itself), SCENE=sheet (from the sheet to the world, for films).
+namespace show_sprites
+
+const TICK: f32 = kit.TICK
+const NEED: u32 = 7
+const DUSK: sprite.Sky = sprite.Sky { open: ui.Color { r: 0.86, g: 0.72, b: 0.74, a: 1.0 }, deep: ui.Color { r: 0.30, g: 0.26, b: 0.42, a: 1.0 }, bloom: 0.55, haze: 0.07 }
+
+/// What the files give; the numbers are places in the shelf.
+pub struct Files { shelf: art.Shelf, village: u64, hero: u64, fox: u64, toad: u64, letter: u64, moth: u64, seen: u32 = 0 }
+/// `folder` ends with a stroke.
+fn Files.ask(folder: str) -> Files {
+    let s = art.Shelf.new()
+    Files { village: s.map("${folder}village.tmx"), hero: s.look("${folder}hero.aseprite"), fox: s.look("${folder}fox.aseprite"), toad: s.look("${folder}toad.aseprite"), letter: s.look("${folder}letter.json"), moth: s.look("${folder}moth.clips"), shelf: s }
+}
+/// A level was read, now or before.
+fn Files.whole(f: Files) -> bool { f.shelf.ready() && f.shelf.maps[f.village].objects.len() > 0 }
+@derive(Copy, Eq) enum Kind { Fox, Toad }
+struct Beast { kind: Kind, at: sprite.Walker, show: sprite.Actor, home: f32, wait: f32 = 1.0, way: f32 = 1.0, gone: f32 = 0.0 }
+struct Letter { x: f32, y: f32, got: bool = false }
+@derive(Copy) struct Mote { x: f32, y: f32, vx: f32, vy: f32, life: f32, size: f32, color: u32, heavy: f32 }
+
+/// One round: all rules, no graphics.
+pub struct Run {
+    hero: sprite.Walker = sprite.Walker { x: 0.0, y: 0.0, w: 12.0, h: 34.0 }
+    show: sprite.Actor
+    beasts: Vec<Beast> = []
+    letters: Vec<Letter> = []
+    motes: Vec<Mote> = []
+    door: (f32, f32)
+    start: (f32, f32)
+    got: u32 = 0
+    tick: u32 = 0
+    safe: u32 = 0
+    won: u32 = 0
+    /// Sounds of this tick.
+    cues: Vec<str> = []
+}
+/// Everything stands where the map says.
+pub fn Run.new(m: art.Map) -> Run {
+    let r = Run { show: sprite.Actor.new("idle"), door: (0.0, 0.0), start: (0.0, 0.0) }
+    for o in m.objects {
+        let (x, y) = o.foot()
+        match o.class {
+            "start" => {
+                r.start = (x, y)
+                r.hero.x = x
+                r.hero.y = y
+            }
+            "goal" => { r.door = (x, y) }
+            "letter" => r.letters.push(Letter { x, y })
+            "fox" => r.beasts.push(Beast { kind: .Fox, at: sprite.Walker { x, y, w: 20.0, h: 16.0 }, show: sprite.Actor.new("sit"), home: x })
+            "toad" => r.beasts.push(Beast { kind: .Toad, at: sprite.Walker { x, y, w: 16.0, h: 14.0 }, show: sprite.Actor.new("sit"), home: x })
+            _ => {}
+        }
+    }
+    r
+}
+fn Run.puff(mut r: Run, x: f32, y: f32, count: i32, wide: f32, up: f32, color: u32) {
+    for i in 0..count {
+        let k = r.tick.to_i32() * 7 + i
+        r.motes.push(Mote { x: x + (sprite.noise(k, 1, 1) - 0.5) * 8.0, y: y - sprite.noise(k, 2, 1) * 3.0, vx: (sprite.noise(k, 3, 1) - 0.5) * wide, vy: -up * (0.3 + sprite.noise(k, 4, 1)), life: 0.3 + sprite.noise(k, 5, 1) * 0.4, size: 1.0 + sprite.noise(k, 6, 1) * 1.6, color, heavy: 120.0 })
+    }
+}
+/// One sixtieth of a second.
+pub fn Run.step(mut r: Run, f: Files, wish: sprite.Wish, strike: bool) {
+    let m = f.shelf.maps[f.village]
+    r.cues.clear()
+    r.tick += 1
+    r.safe -= std.num.min(r.safe, 1)
+    for p in mut r.motes {
+        p.life -= TICK
+        p.x += p.vx * TICK
+        p.y += p.vy * TICK
+        p.vy += p.heavy * TICK
+    }
+    r.motes.retain { p => p.life > 0.0 }
+    let w = if r.won > 0 { sprite.Wish {} } else { wish }
+    if r.won > 0 { r.won += 1 }
+    let striking = r.show.clip == "strike"
+    if striking && r.hero.ground { w.move_x *= 0.25 }
+    r.hero.step(m.rules, [], sprite.Feel { speed: 118.0, jump: 62.0, rise: 0.38 }, w, TICK)
+    r.hero.x = r.hero.x.clamp(10.0, m.bounds().right() - 10.0)
+    if w.move_x.abs() > 0.1 && !striking { r.show.flip = w.move_x < 0.0 }
+    if r.hero.jumped { r.puff(r.hero.x, r.hero.y, 6, 60.0, 14.0, 0xd8c0a0) }
+    if r.hero.landed > 120.0 {
+        r.cues.push("land")
+        r.puff(r.hero.x, r.hero.y, 8, 110.0, 18.0, 0xd8c0a0)
+    }
+    // One line for each thing the hero does. The blow plays to its end by itself, then goes on as the file says.
+    if strike && !striking && r.won == 0 { r.show.play("strike") } else if !striking { r.show.play(if !r.hero.ground { if r.hero.vy < 0.0 { "jump" } else { "fall" } } else if r.hero.vx.abs() > 12.0 { "run" } else { "idle" }) }
+    r.show.speed = if r.show.clip == "run" { (r.hero.vx.abs() / 118.0).max(0.4) } else { 1.0 }
+    r.show.tick(f.shelf.looks[f.hero], TICK)
+    let blow: Option<ui.Rect> = .None
+    let foot = false
+    for c in r.show.cues {
+        r.cues.push(c.clone())
+        if c == "step" { foot = true }
+        if c == "hit" { blow = r.show.box(f.shelf.looks[f.hero], "blow", r.hero.x, r.hero.y) }
+    }
+    if foot { r.puff(r.hero.x - r.hero.vx.signum() * 4.0, r.hero.y, 2, 30.0, 10.0, 0xc8b090) }
+    // Water takes back to the shore.
+    if r.hero.y > m.bounds().bottom() - 38.0 && !r.hero.ground || r.hero.y > m.bounds().bottom() - 30.0 {
+        r.cues.push("splash")
+        r.puff(r.hero.x, r.hero.y - 20.0, 26, 130.0, 120.0, 0xa8d8e8)
+        let x = r.hero.x - 16.0
+        while x > 24.0 && m.rules.solid((x / m.cw).floor().to_i32(), 13) == sprite.Solid.None { x -= 8.0 }
+        r.hero = sprite.Walker { x: x - 12.0, y: 160.0, w: r.hero.w, h: r.hero.h }
+        r.safe = 60
+    }
+    for i in 0..r.letters.len() {
+        let l = r.letters[i]
+        if l.got || std.f32.hypot(r.hero.x - l.x, r.hero.y - 20.0 - l.y + 8.0) > 26.0 { continue }
+        r.letters[i].got = true
+        r.got += 1
+        r.cues.push(if r.got == NEED { "enough" } else { "letter" })
+        r.puff(l.x, l.y - 8.0, 16, 120.0, 60.0, 0xffe0a0)
+    }
+    for i in 0..r.beasts.len() { r.think(f, i, blow) }
+    if r.won == 0 && r.got >= NEED && (r.hero.x - r.door.0).abs() < 14.0 && r.hero.ground {
+        r.won = 1
+        r.cues.push("win")
+        r.puff(r.door.0, r.door.1 - 20.0, 40, 160.0, 120.0, 0xffd890)
+    }
+}
+fn Run.think(mut r: Run, f: Files, i: u64, blow: Option<ui.Rect>) {
+    let b = r.beasts[i].clone()
+    let m = f.shelf.maps[f.village]
+    if b.gone > 0.0 { b.gone -= TICK }
+    let far = r.hero.x - b.at.x
+    let look = f.shelf.looks[if b.kind == .Fox { f.fox } else { f.toad }]
+    b.wait -= TICK
+    let wish = sprite.Wish {}
+    let feel = sprite.Feel { speed: if b.kind == .Fox { 128.0 } else { 62.0 }, jump: 24.0, rise: 0.26 }
+    if b.kind == .Fox {
+        // It sits until somebody comes, then runs ahead and waits again.
+        if b.show.clip == "sit" && far.abs() < 74.0 && b.wait < 0.0 {
+            b.wait = 0.9
+            b.way = if far > 0.0 { -1.0 } else { 1.0 }
+            if (b.at.x + b.way * 100.0 - b.home).abs() > 190.0 { b.way = 0.0 - b.way }
+            b.show.play("run")
+        }
+        if b.show.clip == "run" {
+            wish.move_x = b.way
+            b.show.flip = b.way < 0.0
+            // At an edge, a wall or after its run it sits down when the round of the clip is over.
+            let ahead = ((b.at.x + b.way * 18.0) / m.cw).floor().to_i32()
+            if m.rules.solid(ahead, ((b.at.y + 4.0) / m.ch).floor().to_i32()) == sprite.Solid.None || b.at.wall != 0 { b.way = 0.0 - b.way }
+            if b.wait < 0.0 {
+                b.show.then("sit")
+                b.wait = 0.0
+            }
+        }
+        if b.show.clip == "sit" && b.show.flip == (far > 0.0) && far.abs() < 160.0 { b.show.flip = far < 0.0 }
+    } else {
+        if b.show.clip == "sit" && b.wait < 0.0 && b.at.ground {
+            b.wait = 1.5 + sprite.noise(r.tick.to_i32(), i.to_i32(), 5) * 1.6
+            b.way = if (b.at.x - b.home).abs() > 30.0 { (b.home - b.at.x).signum() } else if sprite.noise(r.tick.to_i32(), i.to_i32(), 6) > 0.5 { 1.0 } else { -1.0 }
+            b.show.flip = b.way < 0.0
+            b.show.play("leap")
+        }
+        if blow is .Some(q) && b.gone <= 0.0 && meets(q, b.at.box()) {
+            // Off it goes.
+            b.way = (b.at.x - r.hero.x).signum()
+            b.show.flip = b.way > 0.0
+            b.show.again("leap")
+            b.at.vx = b.way * 190.0
+            b.at.vy = -150.0
+            b.gone = 0.7
+            r.cues.push("bonk")
+            r.puff(b.at.x, b.at.y - 8.0, 12, 120.0, 60.0, 0xa0ffe0)
+        }
+        let aloft = b.show.clip == "leap" && !b.at.ground || b.show.cues.contains("leap")
+        if aloft { wish.move_x = b.way }
+        wish.jump = b.show.cues.contains("leap") && b.gone <= 0.0
+        wish.hold = true
+        // Touching one costs the way back.
+        if r.safe == 0 && b.gone <= 0.0 && r.won == 0 && meets(b.at.box(), ui.rect(r.hero.x - 5.0, r.hero.y - 28.0, 10.0, 28.0)) {
+            r.safe = 70
+            r.hero.vx = (if far > 0.0 { 1.0 } else { -1.0 }) * 210.0
+            r.hero.vy = -170.0
+            r.hero.ground = false
+            r.cues.push("hurt")
+        }
+    }
+    b.at.step(m.rules, [], feel, wish, TICK)
+    b.show.tick(look, TICK)
+    if (b.at.x - r.hero.x).abs() < 200.0 { for c in b.show.cues { r.cues.push(c.clone()) } }
+    r.beasts[i] = b
+}
+
+fn meets(a: ui.Rect, b: ui.Rect) -> bool { a.x < b.right() && b.x < a.right() && a.y < b.bottom() && b.y < a.bottom() }
+fn c(hex: u32) -> ui.Color { ui.rgb(hex) }
+/// Draws the round. Figures stand on the layer of the map that is called "places".
+fn draw(r: Run, f: Files, t: f32, mut b: sprite.Batch) {
+    let m = f.shelf.maps[f.village]
+    m.draw(mut b, 0, t)
+    for l in m.lights {
+        // Every flame breathes in its own time.
+        b.lights.push(sprite.Light { power: l.power * (0.94 + 0.06 * (t * 5.0 + l.x).sin()), ..l })
+    }
+    let floor = (m.layer("places") ?? 0).to_i32()
+    for i in 0..r.letters.len() {
+        let l = r.letters[i]
+        if l.got { continue }
+        let y = l.y - 8.0 + (t * 2.4 + i.to_f32()).sin() * 2.5
+        let a = sprite.Actor.new("turn")
+        a.tick(f.shelf.looks[f.letter], (t + i.to_f32() * 0.17) % 0.53)
+        b.put(sprite.Sprite { x: l.x, y: y + 7.0, layer: floor, glow: 0.9, ..a.sprite(f.shelf.looks[f.letter]) })
+        b.blob(l.x, y, 15.0, c(0xffd890).alpha(0.22), floor - 1, 1.2)
+        b.lights.push(sprite.Light { x: l.x, y, r: 46.0, color: c(0xffdc98), power: 0.8, size: 5.0, shadows: false })
+    }
+    for q in r.beasts {
+        let look = f.shelf.looks[if q.kind == .Fox { f.fox } else { f.toad }]
+        shade(mut b, m, q.at.x, q.at.y, if q.kind == .Fox { 0.9 } else { 0.7 }, floor)
+        b.put(sprite.Sprite { x: q.at.x, y: q.at.y, layer: floor + 1, flash: if q.gone > 0.5 { 0.8 } else { 0.0 }, ..q.show.sprite(look) })
+        if q.kind == .Toad { b.lights.push(sprite.Light { x: q.at.x - 3.0, y: q.at.y - 14.0, r: 52.0, color: c(0x60f0d0), power: 0.9 + 0.2 * (t * 2.0 + q.home).sin(), size: 5.0, shadows: false }) }
+    }
+    let look = f.shelf.looks[f.hero]
+    shade(mut b, m, r.hero.x, r.hero.y, 0.75, floor)
+    if r.safe % 12 < 7 { b.put(sprite.Sprite { x: r.hero.x, y: r.hero.y, layer: floor + 2, flash: if r.safe > 62 { 0.9 } else { 0.0 }, ..r.show.sprite(look) }) }
+    // The painter marked where the lantern hangs in every picture; that is where the light is.
+    if r.show.box(look, "lantern", r.hero.x, r.hero.y) is .Some(q) {
+        b.lights.push(sprite.Light { x: q.cx(), y: q.cy(), r: 120.0, color: c(0xffcf86), power: 1.35 + 0.07 * (t * 7.0).sin(), size: 5.0 })
+        b.blob(q.cx(), q.cy(), 9.0, c(0xffd890).alpha(0.5), floor + 3, 1.8)
+    }
+    for p in r.motes { b.put(sprite.Sprite { cell: sprite.DOT, x: p.x, y: p.y, py: 0.5, sx: p.size, sy: p.size, tint: c(p.color).alpha((p.life * 3.0).min(0.9)), layer: floor + 4, glow: 0.6 }) }
+    // Moths around the street lamps, and leaves in the wind.
+    let n = 0i32
+    for l in m.lights {
+        if l.r < 140.0 { continue }
+        n += 1
+        for k in 0..3i32 {
+            let u = t * (1.6 + 0.3 * k.to_f32()) + (n * 5 + k * 2).to_f32()
+            let a = sprite.Actor.new("fly")
+            a.tick(f.shelf.looks[f.moth], (t + k.to_f32() * 0.09) % 0.24)
+            b.put(sprite.Sprite { x: l.x + u.cos() * (13.0 + 5.0 * (u * 0.7).sin()), y: l.y + 5.0 + (u * 1.7).sin() * 9.0, layer: floor + 4, glow: 0.8, ..a.sprite(f.shelf.looks[f.moth]) })
+        }
+    }
+    let v = b.view
+    for i in 0..34i32 {
+        let speed = 16.0 + sprite.noise(i, 1, 21) * 22.0
+        let (w, h) = (v.w + 40.0, v.h + 40.0)
+        let x = (sprite.noise(i, 2, 21) * w - t * speed - v.left) % w
+        let y = (sprite.noise(i, 3, 21) * h + t * (9.0 + sprite.noise(i, 4, 21) * 10.0) + (t * 1.3 + i.to_f32()).sin() * 6.0) % h
+        if x < 0.0 { x += w }
+        let turn = (t * (2.0 + sprite.noise(i, 5, 21) * 3.0) + i.to_f32()).sin()
+        b.put(sprite.Sprite { cell: sprite.DOT, x: v.left + x - 20.0, y: v.top + y - 20.0, py: 0.5, sx: 1.0 + turn.abs() * 2.0, sy: 1.6, angle: turn * 0.6, tint: c([0xf08c40u32, 0xe05a3c, 0xffc860][(i % 3).to_u64()]), layer: floor + 5, glow: 0.25 })
+    }
+}
+/// A soft shadow on the ground below.
+fn shade(mut b: sprite.Batch, m: art.Map, x: f32, y: f32, size: f32, layer: i32) {
+    let j = ((y - 2.0) / m.ch).floor().to_i32()
+    for k in 0..5i32 {
+        if m.rules.solid((x / m.cw).floor().to_i32(), j + k) == sprite.Solid.None { continue }
+        let floor = (j + k).to_f32() * m.ch
+        let far = 1.0 - ((floor - y) / 80.0).clamp(0.0, 0.8)
+        b.put(sprite.Sprite { cell: sprite.SOFT, x, y: floor + 1.0, py: 0.5, sx: size * far, sy: size * 0.22, tint: ui.rgba(0x140820, 0.5 * far), glow: 1.0, layer })
+        return
+    }
+}
+
+pub struct Game { k: kit.Kit, files: Files, run: Run, batch: sprite.Batch, paint: sprite.Painter, camera: sprite.Camera, bot: bool = false, was: (f32, f32, f32, f32), told: str = "", fresh: bool = true }
+pub fn init() -> Game needs { rhi.Host, rhi.Plat } {
+    let k = kit.Kit.open(kit.KitDesc { title: "Last Post", tagline: "Gather $NEED letters and bring them to the last door", assets: "games/show_sprites/assets", sky: false, mouse_look: false, song: .Some(mixer.SongDesc { mood: .Calm, key: 5, seed: 12 }) })
+    k.bind("jump", "Jump", app.KEY_SPACE, kit.PAD_A)
+    k.bind("strike", "Strike", app.KEY_F, kit.PAD_X)
+    k.ready()
+    // The names left are the events in the files.
+    for s in [("step", "soft footstep on stone"), ("leap", "short soft whoosh"), ("land", "thud"), ("swing", "whoosh"), ("croak", "frog croak"), ("paw", "very soft footstep on grass"), ("letter", "coin"), ("enough", "powerup"), ("win", "fanfare"), ("bonk", "pop"), ("hurt", "hurt"), ("splash", "splash")] { k.sound(s.0, s.1) }
+    let f = Files.ask(k.path(""))
+    let r = Run.new(f.shelf.maps[f.village])
+    Game { files: f, run: r, batch: sprite.Batch.new(), paint: sprite.Painter.new(), camera: sprite.Camera { min_w: 400.0, min_h: 225.0, slack_x: 10.0, slack_y: 14.0, glide: true }, bot: app.env("BOT") is .Some(_), was: (0.0, 0.0, 0.0, 0.0), k }
+}
+fn Game.restart(mut g: Game) {
+    let m = g.files.shelf.maps[g.files.village]
+    g.run = Run.new(m)
+    g.camera.bounds = m.bounds()
+    g.camera.x = g.run.hero.x + 60.0
+    g.camera.y = g.run.hero.y - 40.0
+}
+/// Runs to the right, jumps at walls, gaps and letters, and strikes at toads: enough to see the whole village.
+fn Run.bot(r: Run, f: Files) -> (sprite.Wish, bool) {
+    let m = f.shelf.maps[f.village]
+    let (i, j) = ((r.hero.x / m.cw).floor().to_i32(), ((r.hero.y - 2.0) / m.ch).floor().to_i32())
+    let up = m.rules.solid(i + 1, j) == sprite.Solid.Full || m.rules.solid(i + 1, j - 1) == sprite.Solid.Full || m.rules.solid(i + 1, j + 1) == sprite.Solid.None && m.rules.solid(i + 1, j + 2) == sprite.Solid.None
+    for l in r.letters { if !l.got && l.y < r.hero.y - 40.0 && (l.x - r.hero.x) > 10.0 && (l.x - r.hero.x) < 60.0 { up = true } }
+    let hit = false
+    for b in r.beasts { if b.kind == .Toad && b.at.x > r.hero.x && b.at.x - r.hero.x < 46.0 && b.gone <= 0.0 { hit = true } }
+    (sprite.Wish { move_x: if r.door.0 - r.hero.x < 4.0 { 0.0 } else { 1.0 }, jump: up && r.hero.ground, hold: true }, hit)
+}
+fn Game.step(mut g: Game) {
+    if g.k.ticks == 1 || g.fresh { g.restart() }
+    g.fresh = false
+    g.was = (g.run.hero.x, g.run.hero.y, g.camera.x, g.camera.y)
+    let s = g.k.move_stick()
+    let (w, hit) = if g.bot { g.run.bot(g.files) } else { (sprite.Wish { move_x: s.x, jump: g.k.actions.pressed("jump"), hold: g.k.actions.held("jump"), down: s.y < -0.5 }, g.k.actions.pressed("strike")) }
+    g.run.step(g.files, w, hit)
+    for s in g.run.cues {
+        g.k.hear(s)
+        if s == "bonk" || s == "hurt" { g.camera.kick(0.35) }
+    }
+    g.camera.follow(g.run.hero.x + (if g.run.show.flip { -34.0 } else { 34.0 }), g.run.hero.y - 40.0, 4.0, TICK)
+    let r = g.run
+    g.k.agent.player(math.Vec3.new(r.hero.x / 16.0, 0.0 - r.hero.y / 16.0, 0.0), if r.show.flip { std.f32.PI } else { 0.0 })
+    g.k.agent.probe("letters", r.got.to_f32())
+    g.k.agent.note("clip", r.show.clip)
+    g.k.agent.goal("door", r.won > 0)
+    g.k.agent.marker("door", math.Vec3.new(r.door.0 / 16.0, 0.0 - r.door.1 / 16.0, 0.0))
+    if r.won == 90 { g.k.over("Every door has its letter", 1 + (if r.got.to_u64() == r.letters.len() { 1 } else { 0 }) + (if r.tick < 3600 { 1 } else { 0 }), [ui.Score { label: "Letters", value: "${r.got} / ${r.letters.len()}" }, ui.Score { label: "Time", value: ui.clock(r.tick.to_f32() * TICK) }]) }
+}
+fn Game.hud(mut g: Game) {
+    let key = g.k.keys("jump")
+    let blow = g.k.keys("strike")
+    let r = g.run
+    let u = g.k.ui
+    u.open("top", ui.Area { anchor: .TopLeft, dx: 22.0, dy: 18.0, dir: .Row, gap: 8.0 })
+    u.icon(.Star, 26.0, c(0xffd890))
+    u.scene_text("${r.got} / $NEED", 22.0)
+    u.close()
+    let line = if r.won > 0 { "" } else if r.got >= NEED { "Off to the last door, at the east end" } else if r.tick < 360 { "$key jumps, $blow strikes" } else { "" }
+    if !line.is_empty() {
+        u.open("line", ui.Area { anchor: .Bottom, dy: 26.0 })
+        u.scene_text(line, 20.0)
+        u.close()
+    }
+    g.k.ui = u
+}
+/// Takes what was read. New files change the picture at once; the round goes on, unless the map moved the start.
+fn Files.fresh(mut f: Files, mut b: sprite.Batch) -> bool needs { rhi.Plat } {
+    if !f.shelf.tick(mut b.sheet) || f.seen == f.shelf.version { return false }
+    f.seen = f.shelf.version
+    true
+}
+pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat } {
+    if !g.k.begin() { return }
+    if g.files.fresh(mut g.batch) {
+        let m = g.files.shelf.maps[g.files.village]
+        g.paint.set_field(sprite.Field.new(m.rules, true))
+        g.told = ""
+        if g.k.ticks == 0 { g.restart() }
+        app.log("show_sprites: files read, version ${g.files.seen}, ${g.batch.sheet.pages()} pages")
+    }
+    for e in g.files.shelf.errors() { if e != g.told {
+        app.log(e)
+        g.told = e.clone()
+    } }
+    if !g.files.whole() { g.k.loading() }
+    while g.k.tick() { if g.files.whole() { g.step() } }
+    if !g.k.drawing() { return }
+    let (t, k) = (g.k.app.time.to_f32(), g.k.ease())
+    let (r, cam) = (g.run.clone(), g.camera)
+    if (r.hero.x - g.was.0).abs() < 40.0 {
+        r.hero.x = std.f32.lerp(g.was.0, r.hero.x, k)
+        r.hero.y = std.f32.lerp(g.was.1, r.hero.y, k)
+        cam.x = std.f32.lerp(g.was.2, cam.x, k)
+        cam.y = std.f32.lerp(g.was.3, cam.y, k)
+    }
+    g.batch.begin(cam.view(g.k.app.w, g.k.app.h))
+    if g.files.whole() { draw(r, g.files, t, mut g.batch) }
+    if g.k.playing() { g.hud() }
+    let cmd = rhi.Cmd.new()
+    g.paint.draw(mut g.batch, DUSK, mut cmd)
+    g.k.show_flat(mut cmd)
+}
+pub fn main() -> u8 {
+    provide { rhi.Host, rhi.Plat } {
+        if app.env("SCENE") is .Some(_) { return scene_main() }
+        let g = init()
+        let saves: Vec<Game> = []
+        while !g.k.app.quit {
+            frame(mut g)
+            if agent.rewind(g.k.agent.wish(), mut g, mut saves) is .Some(now) { g.k.keep(now.k) }
+        }
+        0
+    }
+}
+@export("bones_start") pub fn web_start() -> u64 { provide { rhi.Host, rhi.Plat } { std.hot.box_new(init()) } }
+@export("bones_frame") pub fn web_frame(h: u64) {
+    provide { rhi.Host, rhi.Plat } {
+        let g: Game = std.hot.box_take(h)
+        frame(mut g)
+        std.hot.box_put(h, move g)
+    }
+}
