@@ -69,8 +69,9 @@ priv struct Chain {
     /// Whether the host draws letters: unknown until the first is asked for.
     ink_off: bool = false
     busy: bool = false
-    /// Files that were opened, for reports.
+    /// Files that were opened, for reports, and what was wrong with those that could not be used.
     read: Vec<str> = []
+    bad: Vec<str> = []
     /// What `letters` knows of each face, by its number.
     shapers: Vec<Option<letters.Face>> = []
     /// Shapes and remembers runs; made by the first text that needs it.
@@ -250,6 +251,11 @@ fn read_face(ticket: u32, name: str) -> Result<(Vec<u8>, u64), str> needs { rhi.
         at = at32(list, std.num.min(which, std.num.max(list.len() / 4, 1) - 1) * 4)
         head = part(ticket, at, 12)
     }
+    // Said here, before a table is read: a file from anywhere may be empty, a web page or a WOFF.
+    if head.len() < 12 { return .Err("font ${name}: the file is empty or cut off") }
+    let kind = b32(head, 0)
+    if kind == 0x774f4646 || kind == 0x774f4632 { return .Err("font ${name}: WOFF is compressed; convert it to .ttf or .otf first") }
+    if kind != 0x00010000 && kind != 0x4f54544f && kind != 0x74727565 { return .Err("font ${name}: not a TrueType or OpenType file") }
     let count = std.num.min(at16(head, 4), 64)
     let dir = part(ticket, at + 12, count * 16)
     let keep: Vec<(u32, Vec<u8>)> = []
@@ -263,9 +269,12 @@ fn read_face(ticket: u32, name: str) -> Result<(Vec<u8>, u64), str> needs { rhi.
         if !TABLES.contains(tag_name(tag)) { continue }
         total += n
         if total > FACE_MOST { return .Err("font ${name}: more than ${FACE_MOST / 1000000} MB in one face") }
-        keep.push((tag, part(ticket, from, n)))
+        let table = part(ticket, from, n)
+        if table.len() < n { return .Err("font ${name}: the file is cut off") }
+        keep.push((tag, move table))
     }
-    .Ok((write_sfnt(b32(head, 0), move keep), pictures))
+    if keep.is_empty() { return .Err("font ${name}: it has no tables") }
+    .Ok((write_sfnt(kind, move keep), pictures))
 }
 const TABLES: str = "cmap glyf loca head hhea hmtx maxp GSUB GPOS GDEF CFF  kern COLR CPAL"
 fn tag_name(t: u32) -> str {
@@ -314,6 +323,20 @@ pub fn write_sfnt(kind: u32, move tables: Vec<(u32, Vec<u8>)>) -> Vec<u8> {
     s
 }
 
+/// File `k` of wish `w` cannot be used. The first name is the game's own or the engine's: somebody can mend that file, so it is said, once.
+/// When it was the game's own, the engine's pack of that name comes next: `*` asks for that alone.
+fn Fonts.broken(mut f: Fonts, w: u64, k: u64, why: str) needs { rhi.Host } {
+    let name = f.chain.wishes[w].names[k].clone()
+    if k > 0 && !name.starts_with("*") { return }
+    if k == 0 {
+        let names: Vec<str> = [name.clone(), "*${name}"]
+        for i in 1..f.chain.wishes[w].names.len() { names.push(f.chain.wishes[w].names[i].clone()) }
+        f.chain.wishes[w].names = names
+    }
+    if f.chain.bad.contains(why) { return }
+    f.chain.bad.push(why.clone())
+    rhi.Host.say(std.bytes.of_str("${why}; the next one is taken"))
+}
 /// Fetches what the texts laid out so far still need: fonts, letters the browser draws, coloured pictures. True when something came.
 fn Canvas.fetch(mut c: Canvas) -> bool needs { rhi.Host } {
     if !c.fonts.chain.busy { return false }
@@ -346,13 +369,16 @@ fn Canvas.fetch(mut c: Canvas) -> bool needs { rhi.Host } {
             c.fonts.chain.wishes[w].next = k + 1
             if size < 0 {
                 rhi.Host.font_close(t)
+                c.fonts.broken(w, k, "font ${name}: the file did not come")
                 continue
             }
             let file = read_face(t, name)
             let open = false
             match file {
                 .Ok(x) => {
-                    if c.fonts.add_face(name, x.0.clone(), true) is .Ok(face) {
+                    let added = c.fonts.add_face(name, x.0.clone(), true)
+                    if added is .Err(e) { c.fonts.broken(w, k, e) }
+                    if added is .Ok(face) {
                         c.fonts.chain.read.push(name)
                         c.fonts.chain.wishes[w].faces.push(face)
                         c.fonts.chain.wishes[w].want = false
@@ -364,7 +390,7 @@ fn Canvas.fetch(mut c: Canvas) -> bool needs { rhi.Host } {
                         news = true
                     }
                 }
-                .Err(_) => {}
+                .Err(e) => c.fonts.broken(w, k, e)
             }
             if !open { rhi.Host.font_close(t) }
         }

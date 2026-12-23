@@ -13,7 +13,9 @@ for (const k of need) if (!RANGES[k]) { console.error(`BONES_FONTS: no pack "${k
 if (texts.some(t => /\.speak\(\)/.test(t))) for (const t of texts) for (const c of t) { const u = c.codePointAt(0); if (u >= 0x180) for (const k in RANGES) if (!need.has(k) && RANGES[k].some(([a, b]) => u >= a && u <= b)) need.add(k) }
 // The danda ends sentences in most scripts of India. Behind a Latin name alone, in a game with none of them, it needs a font too.
 if (texts.some(t => /\.speak\(\)/.test(t)) && texts.some(t => /[\u0964\u0965]/.test(t)) && !['devanagari', 'bengali', 'gurmukhi', 'gujarati', 'tamil', 'telugu', 'kannada', 'malayalam', 'sinhala'].some(k => need.has(k))) need.add('devanagari')
-const own = files(`${out}/fonts`).map(f => f.slice(out.length + 7)).filter(f => /\.(ttf|otf)$/.test(f))
+// A file that is no font, or is cut off, is said and left out; the pack of its name takes its place.
+const sound = b => b.length > 12 && [0x00010000, 0x4f54544f, 0x74727565, 0x74746366].includes(b.readUInt32BE(0)) && (b.readUInt32BE(0) === 0x74746366 || Array.from({ length: b.readUInt16BE(4) }, (_, i) => 12 + i * 16).every(r => r + 16 <= b.length && b.readUInt32BE(r + 8) + b.readUInt32BE(r + 12) <= b.length))
+const own = files(`${out}/fonts`).map(f => f.slice(out.length + 7)).filter(f => /\.(ttf|otf)$/.test(f)).filter(f => { if (sound(readFileSync(`${out}/fonts/${f}`))) return true; const k = f.slice(0, -4), pack = f.endsWith('.ttf') && RANGES[k]; console.error(`games/${game}/assets/fonts/${f} is no font, or cut off: ${pack ? "the engine's pack takes its place" : 'it is left out'}`); if (pack) need.add(k); return false })
 if (need.size) mkdirSync(`${out}/fonts`, { recursive: true })
 const taken = [...need].filter(k => !own.includes(k + '.ttf'))
 for (const k of taken) copyFileSync(`${packs}/${k}.ttf`, `${out}/fonts/${k}.ttf`)
