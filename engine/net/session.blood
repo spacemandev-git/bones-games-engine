@@ -307,7 +307,7 @@ pub fn Session.probe(mut s: Session, now: u64, to: u64, mut out: Vec<Vec<u8>>) {
     s.post(t, g, Trip { n: 0, at: t, size: 0, from: 0, len: 0, told: 0 }, false, mut out)
 }
 /// Whether the other end said back what `probe` asked last: neither a copier can, nor a player who does not hear us there. Then route
-/// there and call `moved`, which asks once more.
+/// there and call `moved`.
 pub fn Session.proven(s: Session) -> bool { s.probed }
 fn Session.dare_for(s: Session, to: u64) -> u64 {
     let m: [u8; 16] = [0u8; 16]
@@ -315,20 +315,22 @@ fn Session.dare_for(s: Session, to: u64) -> u64 {
     std.bytes.store_u64_le_slice(mut m, 8, s.moves)
     std.crypto.siphash24(s.salt[0], s.salt[1], m)
 }
-/// Packets now go to another address, or through another socket. The new way is tried gently, and a server sends little until the
-/// new address has shown that it hears us.
-pub fn Session.moved(mut s: Session) {
+/// Packets now go to another address, `to`, or through another socket. The new way is tried gently, and a server sends little until
+/// that address has shown that it hears us, now or when `probe` asked there last.
+pub fn Session.moved(mut s: Session, to: u64 = 0) {
     s.lose_until(std.u64.MAX)
     s.calmed = s.seq
     s.window = FIRST_WINDOW
     s.slow = true
     s.backoff = 0
     s.said = 0
+    let known = s.probed && s.asked == .Some(s.dare_for(to))
     s.moves += 1
     s.asked = .None
     s.probed = false
-    if s.server {
-        s.dare = .Some(s.dare_for(std.u64.MAX))
+    s.dare = .None
+    if s.server && !known {
+        s.dare = .Some(s.dare_for(to))
         s.dared_at = 0
         s.credit = s.last_size * 3
     }
@@ -737,6 +739,11 @@ pub fn Session.flush(mut s: Session, now: u64, mut out: Vec<Vec<u8>>) {
     }
     if s.state is .Closed(why) {
         if s.farewells == 0 || t < s.farewell_at { return }
+        // An address that has not shown yet that it hears us is told so out of its credit, too, or not at all.
+        if s.dare is .Some(_) && s.credit < 3 + why.len() + OUTER + SEAL {
+            if t > s.heard + 5000 { s.farewells = 0 }
+            return
+        }
         let g = Page { b: [0u8; 1175] }
         g.u8(FAREWELL)
         g.u16(why.len())

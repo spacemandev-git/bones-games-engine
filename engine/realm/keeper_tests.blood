@@ -1,7 +1,7 @@
 namespace realm
 
 /// One process as the test sees it: its books, its store, and what the store has not put on disk yet.
-priv struct Side { up: bool = true, k: Keeper, disk: Vec<Vec<u8>>, late: Vec<RowWrite> = [], crowd: bool, mark: u64 = 0 }
+priv struct Side { up: bool = true, k: Keeper, disk: Vec<Vec<u8>>, late: Vec<BookWrite> = [], crowd: bool, mark: u64 = 0 }
 /// Everything there is at one moment. Words that were ever said stay in `air` for good: each may arrive at any later
 /// moment, any number of times, or never. So every loss, delay, repeat and change of order is among the paths.
 priv struct Moment { sides: Vec<Side>, air: Vec<Vec<u8>>, crashes: u64, depth: u64 }
@@ -118,11 +118,11 @@ fn Moment.sound(m: Moment, people: u32, coins: u64, only_disk: bool) -> bool {
     }
     sum == coins
 }
-fn Side.row(s: Side, uid: u32, only_disk: bool) -> PlayerRow {
-    if s.up && !only_disk { return s.k.rows.get_cloned(uid) ?? PlayerRow { epoch: 0, place: .Here, record: [] } }
+fn Side.row(s: Side, uid: u32, only_disk: bool) -> BookRow {
+    if s.up && !only_disk { return s.k.rows.get_cloned(uid) ?? BookRow { epoch: 0, place: .Here, record: [] } }
     let d = s.disk[uid.to_u64()]
-    if d.is_empty() { return PlayerRow { epoch: 0, place: .Here, record: [] } }
-    PlayerRow { epoch: std.bytes.load_u32_le(d, 2), place: if d[0] == 0 { .Here } else if d[0] == 1 { .Given(d[1]) } else { .Gone(d[1]) }, record: d[6..].to_vec() }
+    if d.is_empty() { return BookRow { epoch: 0, place: .Here, record: [] } }
+    BookRow { epoch: std.bytes.load_u32_le(d, 2), place: if d[0] == 0 { .Here } else if d[0] == 1 { .Given(d[1]) } else { .Gone(d[1]) }, record: d[6..].to_vec() }
 }
 /// When the trouble ends, everybody arrives: start what is down, forget the old words, let everyone repeat themselves.
 fn Moment.heals(m: Moment, people: u32, coins: u64) -> bool {
@@ -183,7 +183,7 @@ fn Moment.next(m: Moment, b: Bounds, mut todo: Vec<Moment>) {
             m.follow(i, move n, 0, mut todo)
         }
         for a in m.air {
-            if a[1] != me { continue }
+            if a[1] != me || s.late.len() >= LATEST { continue }
             let n = s.clone()
             if Word.read(a[2..]) is .Some(w) { n.k.hear(a[0], w) }
             m.follow(i, move n, 0, mut todo)
@@ -243,8 +243,10 @@ fn Moment.follow(m: Moment, i: u64, move side: Side, crashes: u64, mut todo: Vec
     for w in move said { insert(mut n.air, move w) }
     todo.push(move n)
 }
+/// So many writes never wait at once, or somebody writes without end. The walk stops there, and says so.
+const LATEST: u64 = 6
 /// How many moments were seen, in how many the first player had moved as often as allowed, and the first broken promise.
-@derive(Eq) priv struct Walk { moments: u64, moved: u64, deepest: u64, broken: str = "" }
+@derive(Eq) priv struct Walk { moments: u64, moved: u64, latest: u64, broken: str = "" }
 /// Walks through every moment that can be reached and checks the promise in each.
 fn walk(b: Bounds, homes: [u8]) -> Walk {
     let start = Moment { sides: Vec.from_fn(b.zones.to_u64()) { i => Side { k: Keeper.new((i + 1).to_u8()), disk: Vec.from_fn(b.people.to_u64() + 1) { _ => [] }, crowd: !b.clients } }, air: [], crashes: 0, depth: 0 }
@@ -261,38 +263,42 @@ fn walk(b: Bounds, homes: [u8]) -> Walk {
     let healed: Set<u64> = Set.new<u64>()
     let _ = seen.insert(start.digest(true))
     let todo: Vec<Moment> = [start]
-    let (moved, deepest): (u64, u64) = (0, 0)
+    let (moved, latest): (u64, u64) = (0, 0)
     while !todo.is_empty() {
         let m = todo.pop() catch { std.NotFound { .. } => break }
         // Healing begins with an empty air, so it depends on the books alone.
         if !m.whole(b.people, coins) || healed.insert(m.digest(false)) && !m.heals(b.people, coins) {
-            return Walk { moments: seen.len(), moved, deepest, broken: m.tell(b.people) }
+            return Walk { moments: seen.len(), moved, latest, broken: m.tell(b.people) }
         }
-        deepest = std.num.max(deepest, m.depth)
+        for s in m.sides { latest = std.num.max(latest, s.late.len()) }
         if m.sides.any({ s => s.up && s.k.epoch(1) == b.epochs && s.k.here(1) }) { moved += 1 }
         let after: Vec<Moment> = []
         m.next(b, mut after)
         for n in move after { if seen.insert(n.digest(true)) { todo.push(move n) } }
     }
-    Walk { moments: seen.len(), moved, deepest }
+    Walk { moments: seen.len(), moved, latest }
 }
 test "a handover in every order, with every loss, and either side dying twice anywhere" {
     let w = walk(Bounds { crashes: 2 }, [1])
     assert w.broken == ""
     assert w.moved > 0
+    assert w.latest < LATEST
 }
 test "there, back and there again, with the words of every earlier trip still in the air" {
     let w = walk(Bounds { epochs: 4 }, [1])
     assert w.broken == ""
     assert w.moved > 0
+    assert w.latest < LATEST
 }
 test "around three zones, any of them dying" {
     let w = walk(Bounds { zones: 3, clients: false, late: 1 }, [1])
     assert w.broken == ""
     assert w.moved > 0
+    assert w.latest < LATEST
 }
 test "two who trade and cross: no coin is lost or doubled" {
     let w = walk(Bounds { people: 2, epochs: 2, crashes: 2, clients: false, trades: true }, [1, 2])
     assert w.broken == ""
     assert w.moved > 0
+    assert w.latest < LATEST
 }

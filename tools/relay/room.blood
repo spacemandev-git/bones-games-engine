@@ -16,19 +16,14 @@ struct Room {
     base: u64 = 0
 }
 fn Room.end(r: Room) -> u64 { r.base + r.show.len() }
-/// Length of the whole message at `at`.
-fn frame_len(b: std.bytes.Bytes, at: u64) -> u64 {
-    let n = b.byte(at + 1).to_u64()
-    if n == 126 { 4 + std.bytes.load_u16_be(b, at + 2).to_u64() } else { 2 + n }
-}
 fn Room.show(mut r: Room, packet: [u8]) {
     if r.show.len() + packet.len() + 4 > 2 * SHOW {
         let cut: u64 = 0
-        while r.show.len() - cut > SHOW { cut += frame_len(r.show, cut) }
+        while r.show.len() - cut > SHOW { cut += ws.frame_len(r.show, cut) }
         r.show.consume(cut)
         r.base += cut
     }
-    put_frame(mut r.show, 2, packet)
+    ws.frame(mut r.show, packet)
 }
 
 /// Lets someone who said hello into their room.
@@ -52,7 +47,6 @@ fn Hub.admit(mut h: Hub, i: u64, data: [u8], now: u64) {
     h.clients[i].room = r
     h.clients[i].id = h.next
     h.next = if h.next >= VIEWERS - 1 { 1 } else { h.next + 1 }
-    h.clients[i].heard = now
     if watch {
         h.viewers += 1
         h.rooms[r].viewers += 1
@@ -66,7 +60,7 @@ fn Hub.admit(mut h: Hub, i: u64, data: [u8], now: u64) {
     let b = std.bytes.Bytes.new()
     b.push_u32_le(0)
     b.push_u32_le(h.clients[i].id)
-    h.frame(i, 2, b)
+    h.send(i, b)
 }
 fn Room.empty(r: Room) -> bool { r.players.is_empty() && r.viewers == 0 }
 fn Hub.open(mut h: Hub, place: u64, now: u64) -> u64 {
@@ -95,8 +89,8 @@ fn Hub.part(mut h: Hub, i: u64) {
     }
 }
 
-/// Whether viewer `i` has part of the show to get: then send from `rooms[room].show`, starting at the byte returned, and
-/// tell `shown`. One who fell too far behind goes on with what comes next.
+/// Whether viewer `i` has part of the show to get: then pass on `rooms[room].show` from the byte returned, and tell `shown`.
+/// One who fell too far behind goes on with what comes next.
 fn Hub.showing(mut h: Hub, i: u64) -> Option<u64> {
     let r = h.clients[i].room
     if h.clients[i].stage != .Watching || h.clients[i].at == h.rooms[r].end() { return .None }
@@ -107,12 +101,5 @@ fn Hub.showing(mut h: Hub, i: u64) -> Option<u64> {
     }
     .Some(h.clients[i].at - h.rooms[r].base)
 }
-/// The socket took `n` bytes. The rest of a message it took in part becomes the viewer's own, so that the show can move on.
-fn Hub.shown(mut h: Hub, i: u64, n: u64) {
-    let r = h.clients[i].room
-    let from = h.clients[i].at - h.rooms[r].base
-    let at = from
-    while at < from + n { at += frame_len(h.rooms[r].show, at) }
-    if at > from + n { h.clients[i].tx.push_bytes(h.rooms[r].show.view_range(from + n, at)) }
-    h.clients[i].at = h.rooms[r].base + at
-}
+/// `n` more bytes, whole messages, are on their way.
+fn Hub.shown(mut h: Hub, i: u64, n: u64) { h.clients[i].at += n }
