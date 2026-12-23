@@ -1,0 +1,181 @@
+namespace realm
+
+// A realm's folder: `lock` (one server at a time), `about` (which format this is) and `db`, a `kv` database: a log that is
+// only appended to, sorted tables written from it, checksums over everything. All of this file runs on the saving thread.
+
+/// The layout of the folder and of its records. A newer one is refused, an older one is read.
+pub const FORMAT: u32 = 1
+const ABOUT: str = "bones realm data, format "
+/// Longest key, in bytes.
+pub const KEY_MAX: u64 = 200
+/// Longest value, in bytes.
+pub const VALUE_MAX: u64 = 1_048_576
+
+/// What went wrong with the data on disk, in words for whoever runs the server.
+pub struct Trouble {
+    pub why: str
+    /// Another server has the folder.
+    pub in_use: bool = false
+}
+
+/// One key's new value on its way to the disk, or its removal.
+pub struct Write {
+    pub key: str
+    pub value: Vec<u8> = []
+    pub gone: bool = false
+}
+
+/// An open realm folder. Nobody else can open it until it is closed or the process is gone.
+pub linear struct Disk {
+    folder: str
+    log: u64
+    lock: std.os.Fd
+    /// `.None` after a failed write, until the next one has opened the database again.
+    db: Option<kv.KvDb>
+    /// Bytes a crash left behind at the end of the log. They belonged to a save that was never reported as safe.
+    pub cut: u64 = 0
+}
+
+// Values stay in the tables, whatever their size: files of large values are only cleaned on request.
+fn settings(log: u64) -> kv.Config { kv.Config { blob_threshold: 0, block_cache_slots: 64, memtable_bytes: log } }
+/// How long the log grows before it is written into sorted tables, unless a `StoreDesc` says otherwise.
+pub const LOG_BYTES: u64 = 16_777_216
+
+fn says(e: std.sys.IoError) -> str {
+    match e.kind {
+        .NotFound => "'${e.path}' is not there"
+        .Denied => "no permission for '${e.path}'"
+        .Other { code: 28 } => "the disk is full"
+        .Other { code: 122 } => "the disk quota is used up"
+        .Other { code: 30 } => "the disk is read-only"
+        .Other { code: 5 } => "the disk reports an error at '${e.path}'"
+        k => "'${e.path}': ${std.text.show(k)}"
+    }
+}
+fn explain(folder: str, e: kv.Error) -> str {
+    match e {
+        .Corrupt => "the data in '$folder' is damaged: a checksum does not match. Nothing was changed. `realm-data check` says more; a backup brings the world back"
+        .Locked => "'$folder' is in use by another server"
+        .Io => "'$folder' cannot be read or written"
+        other => "'$folder': ${std.text.show(other)}"
+    }
+}
+
+/// Opens a realm's folder, or makes one where nothing is yet.
+pub fn Disk.open(folder: str) -> Disk needs { std.sys.Fs } fails { Trouble } { Disk.open_with(folder, LOG_BYTES)? }
+pub fn Disk.open_with(folder: str, log: u64) -> Disk needs { std.sys.Fs } fails { Trouble } {
+    let lock = try { take(folder)? } catch {
+        std.sys.IoError { kind: .WouldBlock, .. } => fail Trouble { why: "'$folder' is in use by another server", in_use: true }
+        e => fail Trouble { why: "cannot use '$folder': ${says(e)}" }
+    }
+    errdefer std.sys.close_quiet(move lock)
+    let fresh = admissible(folder)?
+    let db = try { kv.KvDb.open_with("$folder/db", settings(log))? } catch { e => fail Trouble { why: explain(folder, e) } }
+    errdefer kv.KvDb.close_quiet(move db)
+    if fresh {
+        // Without `about` a folder must be empty: this one was not finished, or its label is lost.
+        let count = try { db.count()? } catch { e => fail Trouble { why: explain(folder, e) } }
+        if count > 0 { fail Trouble { why: "'$folder' holds records but no file 'about': is it whole?" } }
+        try { std.sys.Fs.write_durable("$folder/about", "$ABOUT$FORMAT\n", .Stable)? } catch { e => fail Trouble { why: says(e) } }
+    }
+    let cut = db.stats().wal_torn_bytes
+    Disk { folder: folder.clone(), log, lock, db: .Some(db), cut }
+}
+fn take(folder: str) -> std.os.Fd needs { std.sys.Fs } fails { std.sys.IoError } {
+    if !std.sys.Fs.exists(folder)? {
+        // Password hashes will live here: nobody else on the machine may read them.
+        std.sys.Fs.make_dir_all(std.path.parent(folder) ?? ".")?
+        std.sys.Fs.create_dir_mode(folder, 448)?
+    }
+    let fd = std.sys.Fs.open("$folder/lock", .ReadWriteCreate)?
+    errdefer std.sys.close_quiet(move fd)
+    std.sys.Fs.lock(fd, .ExclusiveNonBlocking)?
+    fd
+}
+/// Looks at the label. True: nothing was ever stored here.
+fn admissible(folder: str) -> bool needs { std.sys.Fs } fails { Trouble } {
+    let labelled = try { std.sys.Fs.exists("$folder/about")? } catch { e => fail Trouble { why: says(e) } }
+    if !labelled {
+        let items = try { std.sys.Fs.list(folder)? } catch { e => fail Trouble { why: says(e) } }
+        for i in items {
+            if i.name != "lock" && i.name != "db" && !i.name.contains("about") {
+                fail Trouble { why: "'$folder' holds other things ('${i.name}'); give the realm a folder of its own" }
+            }
+        }
+        return true
+    }
+    let label = try { std.sys.Fs.read_text("$folder/about")? } catch {
+        std.Malformed { .. } => "not text"
+        e => fail Trouble { why: says(e) }
+    }
+    let format = if label.starts_with(ABOUT) { std.num.parse_u64(label[ABOUT.len()..].trim()) ?? 0 } else { 0 }
+    if format == 0 { fail Trouble { why: "'$folder/about' is not the label of a realm" } }
+    if format > FORMAT { fail Trouble { why: "'$folder' was written by a newer server: format $format, this one reads up to $FORMAT" } }
+    // An absent database would be made anew, and the world would silently begin again.
+    let there = (try std.sys.Fs.exists("$folder/db/CURRENT")).ok() ?? false
+    if !there { fail Trouble { why: "the database in '$folder/db' is gone. Nothing was changed; a backup brings the world back" } }
+    false
+}
+
+/// Hands every record to `f`, ordered by key. Reads and checks all of them.
+pub fn Disk.each(d: Disk, f: |str, [u8]| -> ()) needs { std.sys.Fs } fails { Trouble } {
+    let odd: u64 = 0
+    if d.db is .Some(db) {
+        let _ = try { db.scan_each(.None, .None) { k, v =>
+            let key = (try std.text.from_utf8_slice(k)).ok()
+            if key is .Some(k) { f(k, v) } else { odd += 1 }
+        }? } catch { e => fail Trouble { why: explain(d.folder, e) } }
+    }
+    if odd > 0 { fail Trouble { why: "$odd records in '${d.folder}' have keys that are not text" } }
+}
+
+/// Writes all of it or none of it; back from here it is safe, also from a power cut.
+/// After a failure the same writes can be tried again.
+pub fn Disk.write(mut d: Disk, writes: [Write]) needs { std.sys.Fs } fails { Trouble } {
+    let batch = kv.WriteBatch.new()
+    for w in writes { if w.gone { batch.delete(w.key) } else { batch.put(w.key, w.value) } }
+    let db = match std.mem.replace(mut d.db, .None) {
+        .Some(open) => open
+        .None => try { kv.KvDb.open_with("${d.folder}/db", settings(d.log))? } catch { e => fail Trouble { why: d.cause(e) } }
+    }
+    let went = try db.write_batch(batch)
+    if went is .Err(e) {
+        // A database whose write failed refuses the rest: opening it again looks at what really is on the disk.
+        kv.KvDb.close_quiet(move db)
+        fail Trouble { why: d.cause(e) }
+    }
+    d.put_back(move db)
+}
+/// The database only says that it could not write. A small file next to it brings out why.
+fn Disk.cause(d: Disk, e: kv.Error) -> str needs { std.sys.Fs } {
+    let path = "${d.folder}/about.try"
+    let why = try { std.sys.Fs.write_durable(path, Vec.filled(65536, 1u8), .Stable)?; explain(d.folder, e) } catch { io => says(io) }
+    let _ = (try std.sys.Fs.remove(path)).is_ok()
+    why
+}
+
+/// Writes the log into the sorted tables and drops what is outdated. `kv` does this by itself as the log grows.
+pub fn Disk.compact(mut d: Disk) needs { std.sys.Fs } fails { Trouble } {
+    let db = match std.mem.replace(mut d.db, .None) {
+        .Some(open) => open
+        .None => return
+    }
+    let went = try db.compact()
+    if went is .Err(e) {
+        kv.KvDb.close_quiet(move db)
+        fail Trouble { why: d.cause(e) }
+    }
+    d.put_back(move db)
+}
+fn Disk.put_back(mut d: Disk, move db: kv.KvDb) needs { std.sys.Fs } {
+    let hole = std.mem.replace(mut d.db, .Some(db))
+    if move hole is .Some(other) { kv.KvDb.close_quiet(move other) }
+}
+
+pub fn Disk.close(move d: Disk) needs { std.sys.Fs } fails { Trouble } {
+    let Disk { folder, lock, db, .. } = move d
+    defer std.sys.close_quiet(move lock)
+    if move db is .Some(open) {
+        try { kv.KvDb.close(move open)? } catch { e => fail Trouble { why: explain(folder, e) } }
+    }
+}
