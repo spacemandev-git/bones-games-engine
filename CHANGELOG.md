@@ -30,6 +30,7 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - Physics rollback clears discarded shape IDs and geometry. Sleeping bodies wake when their support moves or stops colliding.
 - Animation transitions that depend only on time work without parameters.
 - Cancelling a scheduled stream frees its decoder. Ties at the voice limit no longer silence a higher-priority sound.
+- Agents stop when they are already at the destination and choose the nearest goal when several share a polygon.
 
 ### Faster
 - Realm handles a batch of WebSocket closures in one pass over connected players.
@@ -39,6 +40,7 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - Physics steps reuse storage for sleeping contacts and avoid copying the active pair list.
 - Animation layers reuse morph buffers and preserve old weights only when a fade starts.
 - The mixer reuses its voice score buffer.
+- Crowds rebuild at most one shared route per tick. Agents wait for changed routes to refresh before following them.
 
 ### Security
 - The native WebSocket client checks the upgrade headers and the answer to its key. It refuses extensions and subprotocols it did not request.

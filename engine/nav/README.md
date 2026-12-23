@@ -53,7 +53,8 @@ Against a 10 cm grid of any-angle paths: mean length 1.003, worst 1.10; routes 1
 - Drivers and flyers do not avoid each other or the crowd. `Mesh.drive` searches over poses and is the dearest call here: plan once, then `pursue`.
 - Moving platforms are no ground: use a door zone and an authored link.
 - There is no snapshot in bytes: for rollback keep a `clone()` of the crowd, and of the world and mesh if doors or things move.
-- `Crowd.remove` does not free the number, so a crowd that people keep joining and leaving grows; make a new one now and then.
+- After a door or tile changes, `Crowd.tick` rebuilds one shared route per tick. Agents wait for their route, and `route_left` reports infinity until it is ready. Crowding updates are due every 120 ticks and yield to changes in the mesh.
+- `Crowd.remove` frees the slot on the next tick. Use `ids()` to list active agents after removals. Shared routes last for the lifetime of the crowd, so reuse their numbers when sending more agents.
 - The web has up to four threads, and only one on a first visit or where the host allows no more: count on the right-hand column there.
 
 ## Papers

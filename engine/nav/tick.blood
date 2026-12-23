@@ -26,9 +26,7 @@ pub fn Crowd.tick(mut c: Crowd, m: Mesh) needs { std.tasks.Tasks } {
 }
 /// After the mesh or a door changed: does everybody still have ground under their feet, and a path that holds?
 fn Crowd.look_again(mut c: Crowd, m: Mesh) needs { std.tasks.Tasks } {
-    let any = false
-    for a in c.agents { if a.changes != m.changes { any = true } }
-    if !any { return }
+    if !c.agents.any({ a => a.changes != m.changes && a.doing != .Gone }) { return }
     let agents = std.mem.take(mut c.agents)
     par.chunks(mut agents, 128) { k, mut some =>
         for i in 0..some.len() { if some[i].changes != m.changes && some[i].doing != .Gone { some[i].look_again(m, c.paths[k * 128 + i], c.filters[some[i].body.filter.to_u64()]) } }
@@ -39,18 +37,27 @@ fn Crowd.look_again(mut c: Crowd, m: Mesh) needs { std.tasks.Tasks } {
 fn Crowd.refresh_routes(mut c: Crowd, m: Mesh) {
     let n = c.routes.len()
     if n == 0 { return }
-    let pick = c.ticks % n
-    for i in 0..n {
+    // Changed ground comes first. Rotate the starting point so frequent changes cannot starve a route.
+    let pick = n
+    for k in 0..n {
+        let i = (c.next_route + k) % n
         let r = c.routes[i]
-        let old = r.field.stale(m)
-        if !old && (i != pick || r.crowding == 0.0 || (c.ticks / n) % 120 != 0) { continue }
-        let f = c.filters[r.filter.to_u64()]
-        let spots = [m.nearest_where(g, 2.0, f.allow) for g in r.goals]
-        let load: Vec<f32> = if r.crowding > 0.0 { c.crowding(m, r.crowding) } else { [] }
-        c.routes[i].field = m.field(mut c.planners[0].search, spots, f, load)
-        c.routes[i].made += 1
-        if !old { return }
+        if r.changes != m.changes {
+            pick = i
+            break
+        }
+        if pick == n && r.crowding > 0.0 && c.ticks >= r.updated + 120 { pick = i }
     }
+    if pick == n { return }
+    c.next_route = (pick + 1) % n
+    let r = c.routes[pick]
+    let f = c.filters[r.filter.to_u64()]
+    let spots = [m.nearest_where(g, 2.0, f.allow) for g in r.goals]
+    let load: Vec<f32> = if r.crowding > 0.0 { c.crowding(m, r.crowding) } else { [] }
+    c.routes[pick].field = m.field(mut c.planners[0].search, spots, f, load)
+    c.routes[pick].made += 1
+    c.routes[pick].changes = m.changes
+    c.routes[pick].updated = c.ticks
 }
 /// Finds paths for the next agents in line that asked for one.
 fn Crowd.plan(mut c: Crowd, m: Mesh) needs { std.tasks.Tasks } {
@@ -132,7 +139,13 @@ fn step(c: Crowd, m: Mesh, g: Near, was: Agent, id: u64, mut h: Hands) -> Agent 
         }
     }
     let (wx, wz) = (0.0f32, 0.0f32)
-    if a.doing == .Walking && d > 0.0001 {
+    let settled = a.doing == .Walking && (wish.left < 0.12 || (wish.left < 8.0 && a.meets_arrived(g, h, wish.to)))
+    if settled {
+        if wish.short { a.doing = .Stuck } else if a.aim == .Path || a.aim == .Field {
+            a.doing = .Idle
+            a.aim = .None
+        }
+    } else if a.doing == .Walking && d > 0.0001 {
         let speed = a.body.speed.min((wish.left * 6.0).sqrt())
         wx = dx / d * speed
         wz = dz / d * speed
@@ -143,15 +156,6 @@ fn step(c: Crowd, m: Mesh, g: Near, was: Agent, id: u64, mut h: Hands) -> Agent 
             let x = wx * k - wz * s
             wz = wx * s + wz * k
             wx = x
-        }
-        let settled = wish.left < 0.12 || (wish.left < 8.0 && a.meets_arrived(g, h, wish.to))
-        if settled && wish.short { a.doing = .Stuck } else if settled && (a.aim == .Path || a.aim == .Field) {
-            a.doing = .Idle
-            a.aim = .None
-        }
-        if settled {
-            wx = 0.0
-            wz = 0.0
         }
     }
     if h.count == 0 && wx == 0.0 && wz == 0.0 && a.vel_x.abs() + a.vel_z.abs() < 0.001 { return a }
@@ -297,6 +301,8 @@ fn Agent.wish(mut a: Agent, c: Crowd, m: Mesh, g: Near, id: u64, look: bool, f: 
 }
 fn Agent.follow_field(mut a: Agent, r: Route, m: Mesh, look: bool) -> Wish {
     let p = a.on.pos
+    // The cached link may no longer exist. Wait for this route's turn before reading it.
+    if r.changes != m.changes { return Wish { to: p } }
     let d = r.field
     if (look && a.way_age >= 4) || a.on.poly != a.way_poly || r.made != a.way_made {
         a.way = d.best_way(m, a.on)
@@ -311,13 +317,12 @@ fn Agent.follow_field(mut a: Agent, r: Route, m: Mesh, look: bool) -> Wish {
     }
     a.doing = .Walking
     if w.link == NOWHERE {
-        let to = d.goals[0].pos
-        for g in d.goals { if g.poly == a.on.poly { to = g.pos } }
+        let to = d.goals[w.index.to_u64()].pos
         return Wish { to, left: p.distance(to) }
     }
     let l = m.joins[tile_of(a.on.poly)].link[w.link.to_u64()]
     if l.kind != WALK_LINK { return Wish { to: nearest_on(p, l.a, l.b), leap: w.link } }
-    let (q, side) = d.ahead[w.ahead.to_u64()].reach.corner_for(p)
+    let (q, side) = d.ahead[w.index.to_u64()].reach.corner_for(p)
     let (dx, dz) = (q.x - p.x, q.z - p.z)
     let far = (dx * dx + dz * dz).sqrt()
     if side != 0.0 && far > 0.01 {
