@@ -21,7 +21,7 @@ wgpu-native 29.0.1.1 never names `CopyDst` in what a surface can do, though it w
 | | |
 | --- | --- |
 | Works, and looks the same: at most 1 step of 255 apart in the pictures compared | `sprite`, `ui`, and what a `kit` game draws without a 3D scene: `sprite_demo`, `start_tiles`, every widget of `ui_demo` |
-| Works, and looks nearly the same: 1 to 5 steps of 255 apart on average, from the list below | `gfx`, `sky`, `cast`, and still or gently moving `water`: `start_third`, `start_click`, `start_top`, `start_first`, `start_side`, `start_world` |
+| Works, and looks nearly the same: 0.4 to 2 steps of 255 apart on average, from the list below | `gfx`, `sky`, `cast`, and still or gently moving `water`: `start_third`, `start_click`, `start_top`, `start_first`, `start_side`, `start_world` |
 | Says that it needs WebGPU, while it loads | forests and grass (`foliage`), clusters of triangles (`vgeo`), `fluid`: `start_race`, `start_boat`, `start_flight` |
 | Tried in | Chromium 1248 on Linux, x86-64, NVIDIA, with keys, fingers and sound; Chromium 148 and the WebKit of Safari 27.3 on macOS, Apple GPU, the latter with keys, made-up fingers and sound; Safari in the simulator of iOS 27.2, without sound. **Not yet in Firefox or on a real phone** |
 
@@ -35,7 +35,23 @@ wgpu-native 29.0.1.1 never names `CopyDst` in what a surface can do, though it w
   `BUF_INDIRECT` ends it when it is made, before the first picture. It never shows a black picture instead.
 - Shaders are translated when their pipeline is made, a few milliseconds each. Compressed textures, storage buffers bound from their middle and GPU times are missing.
 - A browser that has `navigator.gpu` but no adapter is asked ten times, 2.3 seconds in all; the two files are fetched after the second refusal.
-- `node tools/test/webgl.mjs GAME` compares one frame of a build both ways; `tools/test-web-host.mjs "without WebGPU"` tests the way itself.
+- `node tools/test/webgl.mjs GAME` compares one frame of a build both ways. While a game loads, frames run ahead uncounted, so the two may be moments apart: waves and
+  clouds then differ more (up to 6 steps in `start_side`), and a second run tells. `tools/test-web-host.mjs "without WebGPU"` tests the way itself.
+
+Speed at 1920x1080: medians of three runs, both ways in turn, in Chromium on Linux, x86-64, 24 cores, NVIDIA. **The machine was busy with other work** (load 25 to 55),
+so compare the two ways, not these numbers with another machine's.
+
+| | WebGPU: frames per second | WebGL2 | WebGPU: seconds until the world stands | WebGL2 |
+| --- | --- | --- | --- | --- |
+| `start_third` | 60 | 49 (41 to 59) | 4.0 | 3.6 |
+| `start_click` | 60 | 57 (39 to 60) | 5.1 | 3.8 |
+| `start_top` | 60 | 60 | 4.9 | 2.9 |
+| `start_first` | 60 | 59 (54 to 60) | 3.5 | 3.5 |
+| `start_side` | 60 | 59 (56 to 60) | 4.3 | 5.0 |
+| `start_world` | 60 (37 to 60) | 59 (55 to 59) | 3.4 | 3.9 |
+
+- Frames were counted behind the title, once the world stood. The screen allows 60, so a WebGPU game may have more to spare than the table shows.
+- Single starts took 2 to 10 seconds in both ways, without the download: too far apart to call one of them faster.
 
 ## Compressed textures
 `Format.BC1` to `BC7`, `ASTC4`, `ASTC6`, `ASTC8`, `ETC2_*` and `EAC_*`, plain and `_SRGB`, are optional: `caps().bc`, `.astc` and `.etc2` say which a card has, and
