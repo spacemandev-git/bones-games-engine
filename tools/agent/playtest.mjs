@@ -2,7 +2,7 @@
 // each finding by replaying the same input from the start: games are deterministic, so two replays that differ in one key
 // differ only because of that key.
 import { writeFileSync } from 'node:fs'
-import { rel, busy } from './core.mjs'
+import { Refusal, rel, busy } from './core.mjs'
 import { start, Link, forget, readLog } from './link.mjs'
 import { compile, fromFile, isFile, toFile, keyName, padName, EV, chunks } from './script.mjs'
 import { Lab, Run, EVERY, PAD, AXIS, SIZE, heldAt, released } from './lab.mjs'
@@ -236,6 +236,8 @@ export async function playtest(ctx, g, o = {}) {
   const w = { session: ctx.session, signal: ctx.signal, game: g, exe: o.exe, env: o.env || {}, runs: new Set(), ticks: 0, cues: {}, findings: [], falls: 0, jams: 0, closest: { d: Infinity }, look: 0, copies: o.copies, blind: o.draw === false }, t0 = Date.now(), limit = (o.seconds || 60) * 60, laps = []
   const say = t => { laps.push([t, Date.now() - t0]); ctx.progress?.(t) }; w.lab = new Lab(w, o.jobs ?? Lab.room())
   w.report = (kind, text, h, hint, state) => { const same = w.findings.find(f => f.kind === kind && (kind !== 'goal not reached' || f.text === text)); if (same) { same.more = (same.more || 0) + 1; return } w.findings.push({ kind, text, hint, proof: state && proof(state), history: { events: [...h.events].filter(e => e.t < h.t), t: h.t } }) }
+  // A cancelled playtest stops its games at once: the server may be about to end.
+  const halt = () => { for (const r of w.runs) forget(r); w.runs.clear() }; w.signal?.addEventListener('abort', halt)
   const strategies = new Set(o.strategy && o.strategy !== 'all' ? [o.strategy] : ['seek', 'climb', 'monkey']), facts = []
   try {
     say('starting'); w.lab.free.push(w.lab.add()); let base = { events: [], t: 30 }; const first = await Run.open(w, base), zero = await first.link.ask('state'); first.close()
@@ -301,7 +303,7 @@ export async function playtest(ctx, g, o = {}) {
     say(w.findings.length ? 'proving findings' : 'done'); const images = [], env = Object.entries(w.env).map(([k, v]) => ` --env ${k}=${v}`).join('')
     await pool(w.findings, Math.min(2, w.lab.size), async (f, i) => {
       const n = `${g}-${i + 1}-${f.kind.replace(/\W+/g, '-').toLowerCase()}`; f.script = ctx.session.path('playtest', n + '.txt'); writeFileSync(f.script, toFile(f.history.events, `${f.kind}: ${f.text}`))
-      const p = start(w.session, g, { exe: w.exe, size: '960x540', env: w.env, paused: true, idle: 60 }); w.runs.add(p.r); try { const l = await Link.open(p.r, { dead: () => p.code !== undefined }), file = ctx.session.path('playtest', n + '.png'), s = await l.play(f.history.events, Math.max(1, f.history.t), { draw: w.blind ? 'none' : 'settle' }); f.gone = sure && f.proof && proof(s) !== f.proof; if (w.blind) return; await l.ask('shot ' + file); l.close(); f.picture = file; const odd = suspicious(load(file)); if (odd) f.text += `; ${odd}`; images[i] = file } catch (e) { if (!e.refusal) throw e } finally { w.runs.delete(p.r); forget(p.r) }
+      if (w.signal?.aborted) throw new Refusal('cancelled'); const p = start(w.session, g, { exe: w.exe, size: '960x540', env: w.env, paused: true, idle: 60 }); w.runs.add(p.r); try { const l = await Link.open(p.r, { dead: () => p.code !== undefined }), file = ctx.session.path('playtest', n + '.png'), s = await l.play(f.history.events, Math.max(1, f.history.t), { draw: w.blind ? 'none' : 'settle' }); f.gone = sure && f.proof && proof(s) !== f.proof; if (w.blind) return; await l.ask('shot ' + file); l.close(); f.picture = file; const odd = suspicious(load(file)); if (odd) f.text += `; ${odd}`; images[i] = file } catch (e) { if (!e.refusal) throw e } finally { w.runs.delete(p.r); forget(p.r) }
     })
     const lost = w.findings.filter(f => f.gone); if (lost.length) { facts.push(`left out, because they did not happen again in a new process: ${lost.map(f => f.kind).join(', ')}`); w.findings = w.findings.filter(f => !f.gone) }
     const replay = ctx.session.path('playtest', `${g}-best.txt`); writeFileSync(replay, toFile(best.events, `best run of ${g}, ${best.t} frames`))
@@ -312,6 +314,6 @@ export async function playtest(ctx, g, o = {}) {
     const found = w.findings
     const text = `${found.length ? `FAIL ${g}: ${found.length} finding${found.length > 1 ? 's' : ''}` : `PASS ${g}`}\n${facts.join('; ')}\n` + found.map((f, i) => `${i + 1}. ${f.kind.toUpperCase()} at ${secs(f.history.t)}: ${f.text}${f.more ? ` (${f.more} more)` : ''}\n   hint: ${f.hint}\n   replay: bones play ${g} --script ${rel(f.script)} --frame ${f.history.t}${env}${f.picture ? `\n   picture: ${rel(f.picture)}` : ''}`).join('\n') + (found.length ? '\n' : '') + `best run: ${rel(replay)}`
     return { ok: !found.length, text, images: images.filter(Boolean), findings: found, done, missed, laps }
-  } finally { for (const r of w.runs) forget(r) }
+  } finally { w.signal?.removeEventListener('abort', halt); halt() }
 }
 const mashAll = l => t => [l[Math.floor(t / 18) % l.length].key]
