@@ -1,0 +1,247 @@
+namespace gputest
+
+/// Draws one frame of what is in the batch and brings its labels back.
+fn labelled(mut f: gfx.Frame, mut b: gfx.Batch, cam: gfx.Camera, w: u32, h: u32, time: f64) -> gfx.Shot needs { rhi.Host } {
+    b.upload()
+    f.labels(gfx.Layers.ALL, w, h, 7)
+    f.begin(w, h, time, cam, dim(), [])
+    let c = rhi.Cmd.new()
+    for v in f.shadows() {
+        f.begin_shadow(mut c, v)
+        b.cast(mut c)
+        c.end()
+    }
+    f.begin_opaque(mut c)
+    b.draw(mut c)
+    c.end()
+    f.begin_late(mut c)
+    b.draw_late(mut c)
+    c.end()
+    f.finish(mut c)
+    assert c.submit()
+    let s = f.take_labels(true)
+    let e = rhi.take_error()
+    if e != "" { dbg(e.clone()) }
+    assert e == ""
+    s ?? gfx.Shot { w: 0, h: 0, tick: 0, camera: gfx.CameraPose { pos: math.Vec3.ZERO, rot: math.Quat.IDENTITY, k: [0.0, 0.0, 0.0, 0.0], near: 0.0 } }
+}
+/// Where the ray through the middle of a pixel goes, as far along the camera's axis as one metre.
+fn ray_of(k: gfx.CameraPose, x: u32, y: u32) -> math.Vec3 { k.rot.mul_vec3(math.Vec3.new((x.to_f32() + 0.5 - k.k[2]) / k.k[0], (k.k[3] - y.to_f32() - 0.5) / k.k[1], -1.0)) }
+fn placed_at(x: f32, y: f32, z: f32) -> math.Mat4 { math.Mat4.from_translation(math.Vec3.new(x, y, z)) }
+
+test "label: labels give the distance, number, class and normal of what the middle of a pixel shows" {
+    provide { rhi.Host, rhi.Plat } {
+        assert rhi.Plat.open("test", SIDE, SIDE, 1) == 0
+        let f = plain()
+        let b = gfx.Batch.new(f)
+        let near = b.add_mesh(geo.box(math.Vec3.new(1.0, 2.0, 0.5)), geo.Material {})
+        let wall = b.add_mesh(geo.box(math.Vec3.new(3.0, 3.0, 0.5)), geo.Material {})
+        b.name(near, "door", "building")
+        // The door covers x < 0.13 on the plane z = 1.25, the wall lies behind at z = 0.25; the rest is sky.
+        b.push(near, placed_at(-0.87 + 0.5, 0.0, 1.0))
+        b.push(wall, math.Mat4.IDENTITY)
+        let s = labelled(mut f, mut b, gfx.Camera { eye: math.Vec3.new(0.0, 0.0, 4.0) }, SIDE, SIDE, 0.0)
+        assert s.tick == 7 && s.depth.len() == (SIDE * SIDE).to_u64()
+        let (door, back) = (f.label_things()[0].id, f.label_things()[1].id)
+        assert f.label_things()[0].name == "door" && f.label_things()[0].kind == 8 && door != back
+        let (wrong, doors, skies): (u32, u32, u32) = (0, 0, 0)
+        for y in 0..SIDE { for x in 0..SIDE {
+            let i = (y * SIDE + x).to_u64()
+            let r = ray_of(s.camera, x, y)
+            let (d, w) = (r.scale(2.75), r.scale(3.75))
+            // The front sides alone: beyond the outlines another side of a box may show.
+            let is_door = d.x > -0.87 && d.x < 0.13 && d.y.abs() < 1.0
+            let is_wall = !is_door && w.x.abs() < 1.5 && w.y.abs() < 1.5
+            if is_door {
+                doors += 1
+                if s.ids[i] != door || s.classes[i] != 8 || (s.depth[i] - 2.75).abs() > 0.0001 || s.normals[i * 3 + 2] != 127 { wrong += 1 }
+            } else if is_wall {
+                if s.ids[i] == back { if (s.depth[i] - 3.75).abs() > 0.0001 || s.classes[i] != 5 { wrong += 1 } } else if s.ids[i] != door || s.depth[i] < 2.75 { wrong += 1 }
+            } else if s.ids[i] == 0 {
+                skies += 1
+                if s.depth[i] != std.f32.INFINITY || s.classes[i] != 0 { wrong += 1 }
+            }
+            if s.flow[i * 3 + 2] != 0.0 || s.marks[i] != 0 { wrong += 1 }
+        } }
+        dbg((wrong, doors, skies))
+        assert wrong == 0 && doors > 500 && skies > 1000
+    }
+}
+test "label: flow leads back to the same spot of a thing that moved and turned" {
+    provide { rhi.Host, rhi.Plat } {
+        assert rhi.Plat.open("test", SIDE, SIDE, 1) == 0
+        let f = plain()
+        let b = gfx.Batch.new(f)
+        let cube = b.add_mesh(geo.box(math.Vec3.ONE), geo.Material {})
+        let wall = b.add_mesh(geo.box(math.Vec3.new(8.0, 8.0, 0.5)), geo.Material {})
+        let m = [math.Mat4.from_translation(math.Vec3.new(0.02 * i, 0.0, 1.0)).mul(math.Mat4.from_rotation_y(0.05 * i)) for i in [0.0f32, 1.0f32]]
+        let cam = [gfx.Camera { eye: math.Vec3.new(0.1 * i, 0.3, 4.0) } for i in [0.0f32, 1.0f32]]
+        let shots: Vec<gfx.Shot> = []
+        for i in 0..2u64 {
+            b.clear()
+            b.push(wall, placed_at(0.0, 0.0, -1.0))
+            b.push(cube, m[i])
+            shots.push(labelled(mut f, mut b, cam[i], SIDE, SIDE, i.to_f64() / 60.0))
+        }
+        let s = shots[1].clone()
+        let o = shots[0].clone()
+        let own = f.label_things()[1].id
+        let (wrong, moved, hidden, cubes): (u32, u32, u32, u32) = (0, 0, 0, 0)
+        let worst: f32 = 0.0
+        for y in 0..SIDE { for x in 0..SIDE {
+            let i = (y * SIDE + x).to_u64()
+            if s.ids[i] == 0 { continue }
+            let p = s.camera.pos.add(ray_of(s.camera, x, y).scale(s.depth[i]))
+            let was = if s.ids[i] == own { m[0].mul(m[1].try_inverse() ?? math.Mat4.IDENTITY).transform_point3(p) } else { p }
+            let v = o.camera.rot.conjugate().mul_vec3(was.sub(o.camera.pos))
+            let (qx, qy) = (o.camera.k[2] - v.x / v.z * o.camera.k[0], o.camera.k[3] + v.y / v.z * o.camera.k[1])
+            let e = std.f32.max((x.to_f32() + 0.5 + s.flow[i * 3] - qx).abs(), (y.to_f32() + 0.5 + s.flow[i * 3 + 1] - qy).abs())
+            worst = std.f32.max(worst, e)
+            if e > 0.005 { wrong += 1 }
+            if s.ids[i] == own { cubes += 1 }
+            if s.flow[i * 3 + 2] == 1.0 {
+                moved += 1
+                // What was seen there has the same number and lies where it should.
+                let j = (qy.to_u32() * SIDE + qx.to_u32()).to_u64()
+                if o.ids[j] != s.ids[i] || (o.depth[j] + v.z).abs() > 0.15 { wrong += 1 }
+            } else { hidden += 1 }
+        } }
+        dbg((wrong, moved, hidden, cubes))
+        dbg(worst)
+        assert wrong == 0 && cubes > 300 && moved > 6000 && hidden > 20 && hidden < 1500
+    }
+}
+/// One column of two joints, the upper bent by `a`.
+fn column() -> geo.Mesh {
+    let m = geo.box(math.Vec3.new(0.4, 2.0, 0.4))
+    for i in 0..m.vertex_count() {
+        let up = m.at(i).y > 0.0
+        for v in [if up { 1u32 } else { 0 }, 0, 0, 0] { m.joints.push(v) }
+        for v in [1.0f32, 0.0, 0.0, 0.0] { m.weights.push(v) }
+    }
+    m
+}
+test "label: motion alone gives the former place of joints, moved and placed things" {
+    provide { rhi.Host, rhi.Plat } {
+        assert rhi.Plat.open("test", SIDE, SIDE, 1) == 0
+        let f = plain()
+        let b = gfx.Batch.new(f)
+        let who = b.add_mesh(column(), geo.Material {})
+        let wall = b.add_mesh(geo.box(math.Vec3.new(8.0, 8.0, 0.5)), geo.Material {})
+        let _ = b.place(wall, [placed_at(0.0, 0.0, -1.0)], [])
+        f.motion = true
+        let bent = [[math.Mat4.IDENTITY, math.Mat4.from_translation(math.Vec3.new(a, 0.0, 0.0))] for a in [0.0f32, 0.05f32]]
+        for i in 0..2u64 {
+            b.clear()
+            b.push_skinned(who, placed_at(0.0, 0.03 * i.to_f32(), 0.0), bent[i])
+            b.upload()
+            f.begin(SIDE, SIDE, i.to_f64() / 60.0, gfx.Camera { eye: math.Vec3.new(0.0, 0.0, 4.0) }, dim(), [])
+            assert f.before().is_some() == (i > 0)
+            let c = rhi.Cmd.new()
+            f.begin_opaque(mut c)
+            b.draw(mut c)
+            c.end()
+            f.begin_late(mut c)
+            c.end()
+            f.finish(mut c)
+            assert c.submit()
+        }
+        assert rhi.take_error() == ""
+        let row: u32 = (SIDE * 16 + 255) / 256 * 256
+        let to = rhi.buffer((row * SIDE).to_u64(), rhi.BUF_COPY_DST | rhi.BUF_COPY_SRC)
+        let c = rhi.Cmd.new()
+        c.copy_to_buffer(f.was_map(), rhi.Region { w: SIDE, h: SIDE }, to, 0, row)
+        assert c.submit()
+        let raw = rhi.read_now(to, 0, (row * SIDE).to_u64())
+        // The front of the column is at z = 0.2: what is seen in a pixel stood lower by 0.03, and further left by up to 0.05 the higher it is.
+        let wrong: u32 = 0
+        for y in 10..SIDE - 10 {
+            let i = (y * row + SIDE / 2 * 16).to_u64()
+            let v = [f32.from_bits(raw[i + k * 4].to_u32() | (raw[i + k * 4 + 1].to_u32() << 8) | (raw[i + k * 4 + 2].to_u32() << 16) | (raw[i + k * 4 + 3].to_u32() << 24)) for k in 0..4u64]
+            let size = 2.0 * (0.45f32).tan() * 3.8 / SIDE.to_f32()
+            let (px, py) = (0.5 * size, (SIDE.to_f32() * 0.5 - y.to_f32() - 0.5) * size)
+            let up = (py - 0.03 + 1.0) * 0.5
+            if up < 0.0 || up > 1.0 { continue }
+            if (v[0] - (px - 0.05 * up)).abs() > 0.0001 || (v[1] - (py - 0.03)).abs() > 0.0001 || (v[2] - 0.2).abs() > 0.0001 || v[3] != 1.0 { wrong += 1 }
+        }
+        assert wrong == 0
+    }
+}
+
+/// Three frames of a tilted meadow in the wind, seen from a camera that moves.
+fn meadow() -> Vec<gfx.Shot> needs { rhi.Host } {
+    let f = plain()
+    let b = gfx.Batch.new(f)
+    let stone = b.add_mesh(geo.box(math.Vec3.ONE), geo.Material {})
+    let land = geo.Heights.from_fn(129, 0.5) { x, _z => x * 0.125 }
+    // Grass grows on one side only.
+    let turf = foliage.Turf.new(f, land, foliage.TurfDesc { horizon: false }) { x, _z => (if x > 0.0 { 1.0f32 } else { 0.0 }, 0.0f32, 0.0f32, 0.0f32) }
+    let grass = foliage.Grass.new(f, turf, foliage.GrassDesc {})
+    let shots: Vec<gfx.Shot> = []
+    for i in 0..3u32 {
+        b.clear()
+        b.push(stone, placed_at(-1.0, 0.5, 0.0))
+        b.upload()
+        f.labels(gfx.Layers.ALL, SIDE, SIDE, i.to_u64())
+        f.begin(SIDE, SIDE, i.to_f64() / 20.0, gfx.Camera { eye: math.Vec3.new(0.05 * i.to_f32(), 2.0, 6.0) }, gfx.Environment { wind: math.Vec3.new(6.0, 0.0, 1.0), ..dim() }, [])
+        turf.upload(f)
+        grass.upload(f, land, [])
+        let c = rhi.Cmd.new()
+        grass.compute(f, turf, mut c)
+        f.begin_opaque(mut c)
+        b.draw(mut c)
+        grass.draw(turf, mut c)
+        turf.draw(mut c)
+        c.end()
+        f.begin_late(mut c)
+        c.end()
+        f.finish(mut c)
+        assert c.submit()
+        if f.take_labels(true) is .Some(s) { shots.push(s) }
+        assert rhi.take_error() == ""
+    }
+    shots
+}
+test "label: a meadow has the plane's distance between the blades, and is the same twice" {
+    provide { rhi.Host, rhi.Plat } {
+        assert rhi.Plat.open("test", SIDE, SIDE, 1) == 0
+        let all = meadow()
+        assert all.len() == 3
+        let (s, o) = (all[2].clone(), all[1].clone())
+        let (wrong, ground, blades, seen, far): (u32, u32, u32, u32, u32) = (0, 0, 0, 0, 0)
+        let unsaid: u32 = 0
+        // How far off the distance is, as pixels up or down the picture.
+        let snap: f32 = 0.0
+        let worst: f32 = 0.0
+        for y in 0..SIDE { for x in 0..SIDE {
+            let i = (y * SIDE + x).to_u64()
+            let (r, e) = (ray_of(s.camera, x, y), s.camera.pos)
+            // Where the ray meets y = x / 8.
+            let t = (e.x * 0.125 - e.y) / (r.y - r.x * 0.125)
+            if s.ids[i] == 1 { unsaid += 1 }
+            if s.ids[i] == 2 {
+                ground += 1
+                // The graphics card puts corners on a grid of 1/256 pixel, which counts where the ground is seen at a flat angle.
+                let slope = (r.y - r.x * 0.125) * s.camera.k[1]
+                snap = std.f32.max(snap, ((s.depth[i] / t - 1.0) * slope).abs())
+                if s.classes[i] != 2 { wrong += 1 }
+                let v = o.camera.rot.conjugate().mul_vec3(e.add(r.scale(t)).sub(o.camera.pos))
+                let (qx, qy) = (o.camera.k[2] - v.x / v.z * o.camera.k[0], o.camera.k[3] + v.y / v.z * o.camera.k[1])
+                worst = std.f32.max(worst, std.f32.max((x.to_f32() + 0.5 + s.flow[i * 3] - qx).abs(), (y.to_f32() + 0.5 + s.flow[i * 3 + 1] - qy).abs()))
+            }
+            if s.ids[i] == 4 {
+                blades += 1
+                if s.classes[i] != 4 || (t > 0.0 && s.depth[i] > t * 1.001) { wrong += 1 }
+                if s.flow[i * 3 + 2] == 1.0 { seen += 1 }
+                if s.flow[i * 3].hypot(s.flow[i * 3 + 1]) > 12.0 { far += 1 }
+            }
+        } }
+        dbg((wrong, ground, blades))
+        dbg((seen, far, unsaid))
+        dbg((worst, snap))
+        assert snap < 0.004
+        assert wrong == 0 && unsaid == 0 && ground > 2000 && blades > 2000 && far == 0 && worst < 0.005
+        let again = meadow()
+        for k in 0..3u64 { assert again[k].ids == all[k].ids && again[k].depth == all[k].depth && again[k].normals == all[k].normals && again[k].flow == all[k].flow && again[k].rgb == all[k].rgb }
+    }
+}

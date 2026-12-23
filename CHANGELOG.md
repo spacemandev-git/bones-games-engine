@@ -11,6 +11,8 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 ### Added
 - `gfx`: area lights (rectangle, disc, tube) with soft shadows and right highlights, light profiles and IES files, pictures thrown by a spot, inner cones, lumen, candela, lux and kelvin, light groups, contact shadows, and reflections from the picture on wet and polished floors. All off by default. Scene files have them too: `light rect size=1.4,1.8 lumen=260 kelvin=4300`. See `games/light_demo`.
 - `gfx`: decals, pictures laid onto what is there before it is lit: `Frame.decals` lays cracks, moss, puddles, posters, footprints and hits on models and land, with fading rings for marks made in play. 23 recipes in `library/decals`, `decal` and `building worn=` in scene files, `Kit.mark`, `Hero.track`, `Ride.track`, `vehicle.Tread`, `Town.wear`, `mat.Baker.decal`. Off unless asked.
+- `gfx`: `post.taa`, antialiasing over time. Railings, cables, leaves, hair and highlights hold still in motion, and a `post.scale` below 1 is filled up instead of blurred. Off by default in `gfx`. Games made with `kit` have it by themselves on the Low and Medium quality levels, which draw a smaller picture, and on all with `KitDesc.taa: true`. Call `Frame.cut` where the picture jumps to another place.
+- `gfx`: labels for training data. `frame.labels(gfx.Layers.ALL, w, h, tick)` before `begin` and `frame.take_labels(false)` after the submit give the picture with exact depth, thing numbers, classes, normals and flow of the same moment; `batch.name(model, "wolf", "animal")` says what a model is. `frame.motion` gives the former place of everything in view alone.
 - The game `games/flight`: fly a small plane and a helicopter from a mountain airfield. Mail drops, a canyon run, a rescue above the clouds, short strips, and a formation race for two over the network. It uses 21 engine packages at once.
 - `gfx`: `Post.least_scale` sets how far dynamic resolution may go down.
 - `terrain`: `canyon x= z= reach=` keeps a canyon in one part of a large map, a `road` with `grade=0` is one level strip, for a runway, and levelled or painted ground stays so in fine tiles (`Map.calm`, `Map.painted`).
@@ -84,6 +86,7 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - `tools/bones playtest` tells what it is doing without a terminal too, and what it has found when it is interrupted.
 
 ### Changed
+- `gfx`: `Frame.finish` takes the frame as `mut` and needs `rhi.Host`. A function of yours that calls it without `needs { rhi.Host }` has to say so now.
 - `net` speaks protocol 2: old and new games cannot play together, and an old relay does not fit. Build the relay again, put it up, and give all players the new game.
 - `net`: room codes that the game makes have 16 letters instead of 6, so that nobody can guess them. Make room for them on your screens. Codes you choose yourself still work; under 13 letters the log warns.
 - `tools/relay` allows 32 connections from one address. Behind a proxy start it with `--proxy X-Forwarded-For`, for a school or an event raise `--per-address`.
@@ -103,6 +106,7 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - `tools/bones playtest` looks for one goal by random moves for a minute at most, and says when a slow start of the game makes the test long.
 
 ### Fixed
+- `kit`: Low and Medium quality in the settings really draw a smaller picture; before, the choice changed nothing.
 - `terrain`: tiles change their level of detail without a visible jump, steep slopes show no saw teeth, and far mountains keep their shadows.
 - `foliage`: distant trees no longer flash or get holes when they turn into images, and their shadows fade instead of jumping.
 - `vgeo`: no cracks where simplified vertices left the packing grid.

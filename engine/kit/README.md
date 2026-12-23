@@ -23,6 +23,7 @@ g.level.draw(mut g.k)    g.hero.draw(mut g.k)    g.k.batch.push(…)    g.k.show
 **Menus**: title, pause, settings and rebinding exist; `k.over(title, stars, rows)` ends a round. `k.hear`, `hear_at`, `burst`, `light`, `intensity` (of the music).
 **Marks**: `block decal` lays a picture in a scene. `k.add_decal("hit", text)` or `decal name=hit file=bullet_hole.mat lay=no` teaches one, `k.mark("hit", at, normal, turn)` leaves it (the last 300 stay); `h.track(mut k, "footprint")` and `ride.track(mut k, "tyre_track")` after each `step` leave footprints and tyre marks. `building worn=0.7` puts dirt, moss, cracks and posters on a house. All off unless asked. `tools/bones assets use footprint GAME` fetches a recipe.
 **Own passes**: instead of `show`, call `open_scene`, `cast_shadows`, `solids`, `clear_things`, `close_scene` with yours between them.
+**Picture**: the quality levels of the settings draw at 0.6, 0.8 and 1 of the screen's size, and on the two lower ones `gfx.Post.taa` fills up what is missing and keeps edges still in motion. `KitDesc.taa: true` has it on every level; slow pans, moving cloth and water then get a little softer.
 **Films**: `kit.Film.open(k, "intro")`, `follow`, then `show` instead of `Hero.film`.
 
 ## Blocks added to scene files
