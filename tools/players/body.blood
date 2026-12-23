@@ -284,8 +284,12 @@ fn Body.walk(mut b: Body, mut g: record.Game, name: str, to: record.Spot, close:
     let steer = b.model.style == .Steer
     // Within this it may be that a wall of the thing itself is what stops us.
     let about = if steer { b.who.finder.cell * 2.0 } else { 2.6 }
+    // Seen from the side it may take some leaps.
+    let patience: u64 = if b.model.side() { 240 } else { 45 }
     let (near, near_at, tries, looked) = (FAR, b.tick, 0u32, b.tick)
     let was = b.met(name)
+    // Where a thing was seen last, and since when it is out of sight.
+    let (last, last_at, next, lost) = (to, b.tick, to, 0u64)
     b.aim(name, to)
     loop {
         if b.over() { return .Over }
@@ -293,23 +297,37 @@ fn Body.walk(mut b: Body, mut g: record.Game, name: str, to: record.Spot, close:
         let high = if steer && !b.model.flies || b.model.points { 0.0 } else { big(here.y - to.y) }
         let d = if b.model.flies { space(here, to) } else { here.flat(to) }
         if !was && b.met(name) { return .There }
-        if d < close && high < 2.2 { return .There }
-        if d < near - 0.05 {
+        if d < close && high < if b.model.side() { 0.9 } else { 2.2 } { return if lost > 0 { .Gone } else { .There } }
+        // Put back to where it stood before a fall: it begins anew.
+        if d < near - 0.05 || d > near + 3.0 {
             near = d
             near_at = b.tick
-        } else if d < about && high < 2.2 && b.tick > near_at + 45 { return .There }
+        } else if d < about && high < 2.2 && b.tick > near_at + patience { return if lost > 0 { .Gone } else { .There } }
         if b.tick >= limit { return .Late }
         // Things move: it looks where the thing is now, as far as it can see it, and who else is about.
         if b.tick >= looked + 12 {
             looked = b.tick
             let _ = b.sense(mut g)?
             if name.is_empty() {} else if b.find(name) is .Some(k) {
+                lost = 0
                 if k.at.flat(to) > 0.3 {
                     to = k.at
                     near = FAR
                     b.who.target = .Some(to)
                 }
-            } else { return .Gone }
+                if k.at.flat(last) > 0.05 {
+                    let on = std.f64.min(90.0 / std.num.max(b.tick - last_at, 1).to_f64(), 4.0 / k.at.flat(last))
+                    next = record.Spot { x: k.at.x + (k.at.x - last.x) * on, y: k.at.y, z: k.at.z + (k.at.z - last.z) * on }
+                } else { next = k.at }
+                last = k.at
+                last_at = b.tick
+            } else if lost == 0 && next.flat(last) > 0.5 {
+                // Somebody walked out of the picture: some steps the way they went, for three seconds.
+                lost = b.tick
+                to = next
+                near = FAR
+                b.who.target = .Some(to)
+            } else if lost == 0 || b.tick > lost + 180 { return .Gone }
         }
         if b.guard(mut g, name)? {
             near_at += 12
@@ -476,9 +494,12 @@ fn Body.taken(b: Body, k: Known, had: bool) -> bool { !had && b.met(k.name) || b
 fn Body.pick(mut b: Body, mut g: record.Game, v: Verb, limit: u64) -> (bool, str) needs { std.sys.Fs, std.sys.Clock, std.sys.Poll, std.os.Libc } fails { record.Gone } {
     let here = b.state.player ?? record.Spot {}
     let what = if v.name.is_empty() {
-        let l = [k.clone() for k in b.known if k.now && space(k.at, here) < 3.0 && !b.met(k.name)]
-        if l.is_empty() { return no("nothing to take here") }
-        l[0].clone()
+        // Goals before other things; nobody takes a person, or what bites.
+        let l = [k.clone() for k in b.known if k.now && space(k.at, here) < 3.0 && !b.met(k.name) && k.text != "a person" && !b.foes.contains(sort_of(k.name))]
+        if l.is_empty() { return no("nothing to take within 3 m") }
+        let best = l[0].clone()
+        for i in 1..l.len() { if l[i].kind == "goal" && best.kind != "goal" { best = l[i].clone() } }
+        best
     } else { b.find(v.name) ?? return no(unknown(v.name)) }
     if b.met(what.name) { return no("${what.name} has been taken already") }
     let r = b.walk(mut g, what.name, what.at, 0.35, limit)?
@@ -514,8 +535,8 @@ fn Body.talk(mut b: Body, mut g: record.Game, v: Verb, limit: u64) -> (bool, str
         if !b.news(before).is_empty() || b.choices.len() > had { return yes() }
     }
     // In some games it is enough to stand there.
-    if !b.news(far).is_empty() && keys.is_empty() { return yes() }
-    no("${k.name} says nothing")
+    if !b.news(far).is_empty() { return yes() }
+    no("nothing new is said; what the screen says stands in reads")
 }
 /// What a figure would notice of having done something: goals, sounds, words, things that look different.
 fn Body.mark(b: Body) -> str {
