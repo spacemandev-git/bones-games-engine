@@ -32,20 +32,24 @@ f.finish(mut c); let _ = c.submit()
 
 ## Numbers
 
-Apple M4 (10 cores), `render_demo` at 1920x1080. **Measured with the GPU 97 to 99 % busy with other programs**; each figure is the least of several runs.
+Whole frames on an **Apple M4 Max** at 1920x1080 with `BONES_TIMES=1`; before and now in turn, 2 or 3 runs each, other programs running. That GPU changes its clock by up to 6 times with the load, so each run is scaled by its exposure pass (slot 29), whose work never changes: 0.15 ms at full clock. The middle of the scaled runs:
 
-| GPU ms | | GPU ms | |
-|---|---|---|---|
-| near cascades | 0.13 + 0.23 | resolve | 0.52 |
-| light cells, 428 lights | 0.13 | bloom | 0.16 |
-| opaque, dusk, 428 lights | 12.9 | exposure | 0.19 |
-| opaque, noon | 5.0 | tone, final | 0.19 + 0.13 |
-| glass and blended | 1.3 | sky capture, only on change | 0.76 |
-| AO | 0.66 | | |
+| GPU ms | before | now | | before | now |
+|---|---|---|---|---|---|
+| `render_demo`, 428 lights | 5.3 | 4.1 | `net_demo` | 1.2 | 1.1 |
+| `vehicle_demo` | 2.5 | 2.2 | `vfx_demo` | 1.6 | 1.4 |
+| `seq_demo` | 2.5 | 2.2 | `mixer_demo` | 1.6 | 1.6 |
+| `nav_demo` | 1.8 | 1.5 | `logic_demo` | 1.9 | 2.0 |
+| `gi_demo` | 2.7 | 2.6 | `town_demo` | 5.6 | 6.2 |
+| `mat_demo`, 66 materials | 6.5 | 6.5 | `model_demo` | 2.8 | 3.5 |
 
-A pass of known arithmetic ran 4 to 5 times slower than an idle M4 should manage under the same load. By that yardstick opaque at dusk would take about 3 to 5 ms alone. That is an estimate: **measure again on an idle machine**.
+"Now" includes lamp shadows, which none of them had before. `model_demo` pays most: two lamps redraw 628,000 triangles, 4 views a frame; without them it takes 2.7. Give such models levels, or `shadow: false` to lamps that only tint.
 
-Extra load: 300,000 placed instances cost 0.3 + 1.7 ms in the shadow passes. 100,000 instances pushed every frame cost 5.4 ms of CPU in all and 3.4 + 3.7 ms in the shadow passes. 4000 lights in one courtyard take 1.3 ms to sort and 32 ms (loaded) to shade. CPU without extras: about 1 ms a frame.
+A plain M4 has a quarter of the GPU cores. Four times these numbers keeps all but `mat_demo` and `town_demo` within 16 ms, with `render_demo` just at it. That is an estimate.
+
+On a plain M4 with yardstick passes in the same program, lighting a full screen (sun, 280 lamps, 8 of them shadowed, sky, AO) went from 5.4 to 3.7 ms: lamps 2.1, of which shadows 0.75; sun shadow 0.9; ambient 0.5. Cut-out bushes went from 2.4 to 1.6 ms by lighting each pixel once. Implicit instead of explicit texture gradients gained nothing.
+
+These older figures are from a loaded M4. Extra load: 300,000 placed instances cost 0.3 + 1.7 ms in the shadow passes. 100,000 instances pushed every frame cost 5.4 ms of CPU in all and 3.4 + 3.7 ms in the shadow passes. 4000 lights in one courtyard take 1.3 ms to sort and 32 ms (loaded) to shade. CPU without extras: about 1 ms a frame.
 
 ## Limits
 

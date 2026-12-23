@@ -44,7 +44,7 @@ M4, while other builds kept the load near 36, so times are upper bounds. `BONES_
 | CPU ms | 0.003 | 0.06 | 0.42 | 4.7 |
 
 Replication: 2000 things, half moving, 220 in view: 660 bytes and 0.17 ms per snapshot per viewer.
-`net_demo` at 1920x1080: GPU opaque 1.2 ms, late 1.4, post 2.0 (best of 8 runs; shadow passes have no timer slot).
+`net_demo` at 1920x1080: 1.1 ms GPU for the whole frame, shadows included, on an M4 Max at full clock (measured as in `engine/gfx/README.md`).
 Real processes: two native, native and browser, and three natives with a late joiner whose host was killed all ended on equal hashes.
 
 ## What it does not do
