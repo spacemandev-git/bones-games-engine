@@ -100,12 +100,12 @@ Judge a walk by the sheet, not by one frame: feet planted, weight over the stand
 
 ```sh
 tools/bones new my_party --kind split
-tools/bones screenshot my_party --play "press Enter, wait 0.5s, pad2 A 0.2s, wait 1s" --out build/party.png
+tools/bones screenshot my_party --play "pad2 A 0.2s, wait 1s" --out build/party.png
 tools/bones playtest my_party --pad
 ```
-Open the picture: three parts, for Play was chosen with Enter, the start brings a rival, and `pad2 A` joined. The playtest says `PASS`, `played on a gamepad`, `gamepad 7/7 work`; the crown is won only with `CALM=1`, which it tries by itself.
+Open the picture: two halves. The tool has pressed Play already and is the first player, with the keys and the first gamepad; `pad2 A` is a friend who joins with another one. The playtest says `PASS`, `played on a gamepad`, `gamepad 7/7 work`; the crown is won only with `CALM=1`, which it tries by itself.
 - **Two and no more**: `players: 2` in `kit.KitDesc`, in `my_party.blood`. The game may keep its lists for four; seats that nobody holds stay empty.
-- **Who has which hands**: whoever chooses Play is the first player. A or Start on another gamepad joins. Enter shares the keyboard: W A S D for one, the arrows for the other. Holding Back, or Backspace, for 0.8 s leaves. A pad that goes away pauses the game for all.
+- **Who has which hands**: whoever chooses Play is the first player, and keeps what they chose it with. So one gamepad is enough for two: one starts with the keyboard, the other presses A. A or Start on a further gamepad joins too. Enter shares the keyboard: W A S D for one, the arrows for the other. Holding Back, or Backspace, for 0.8 s leaves. A pad that goes away pauses the game for all.
 - **In code**: `for p in g.k.players() { g.k.turn_to(p) … }`; from there on `move_world`, `actions`, `follow` and `rumble` are those of player `p`. What each sees lies between `g.k.hud(p)` and `g.k.hud_end()`.
   The rules, without window or graphics, are in `rules.blood`, the world in `assets/hill.scene`.
 - **Words for a button** come from `k.keys("jump")`, never "A": pads have other signs. `k.shake("hit", 1.0)` shakes the hand of the player turned to.
@@ -126,7 +126,7 @@ tools/bones screenshot my_post --play "press Enter, wait 0.5s, hold D 0.8s" --ou
 ```
 **2. Look at the user's file before writing code.** A plain sheet says the size of its pictures in its name, such as `knight_32x48.png`, and needs a transparent background: a filled one shows as a box round the figure.
 ```sh
-cp ~/knight_32x48.png games/my_post/assets/
+cp FOLDER/knight_32x48.png games/my_post/assets/      # wherever the user keeps it
 tools/bones sprite show games/my_post/assets/knight_32x48.png --out build/knight.png
 ```
 **3. Name its moves.** In `.aseprite` files the tags are the moves. For a plain sheet write `games/my_post/assets/knight.clips`; this game asks for `idle`, `run`, `jump`, `fall` and `strike`, and listens for the events `step` and `hit`. Pictures count from 0, events from 0 within their move:

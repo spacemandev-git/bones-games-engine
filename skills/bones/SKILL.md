@@ -193,7 +193,7 @@ Say this to the user early instead of working around it in silence:
 - A room of `net` is for people who trust each other: never publish its code. Across the internet it needs a relay you run yourself. For strangers take `realm`.
 - `realm` was measured on one machine only, never over the internet, and nobody independent has checked the cryptography below it and `net`: send no secrets. A large flood can still make a server unreachable. No payment, no matchmaking, no mail.
   Never promise a number of players that was not measured with your rules.
-- Zones, several processes for one world, are experimental: their link ports must never be reachable from the internet, and a player at a border can wait for seconds on a busy disk (`engine/realm/ZONES.md`).
+- Zones, several processes for one world, are experimental: their link ports must never be reachable from the internet, and a player at a border waits until the save is on the disk, so give the server a disk of its own (`engine/realm/ZONES.md`).
 - A player runs on your machine with your rights; the Bench measures honest players, it does not catch every cheat. No learned model has been measured.
 - Residents are experimental. Players must be told that they talk to a machine (`docs/RESIDENTS.md`).
 - Recorded pictures may differ in their last bits on another graphics card; the play does not.

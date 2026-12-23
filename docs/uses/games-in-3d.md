@@ -115,10 +115,10 @@ Play one with `tools/play.sh rally`.
 
 ```sh
 tools/bones new my_party --kind split
-tools/bones screenshot my_party --play "press Enter, wait 0.5s, pad2 A 0.2s, wait 1s" --out build/party.png
+tools/bones screenshot my_party --play "pad2 A 0.2s, wait 1s" --out build/party.png
 tools/bones playtest my_party --pad
 ```
-Whoever chooses Play is the first player; A or Start on another gamepad joins, and Enter shares the keyboard. For two and no more write `players: 2` in `kit.KitDesc`. Lines, seats, monitors, mirrors and maps: [kit](../../engine/kit/README.md); signs, shakes and devices: [Controllers](../CONTROLLERS.md). No real gamepad has been tried yet.
+The picture has two halves: `pad2 A` joined. Whoever chooses Play is the first player, on what they chose it with, so one may take the keyboard and the other the only gamepad; A or Start joins, and Enter shares the keyboard. For two and no more write `players: 2` in `kit.KitDesc`. Lines, seats, monitors, mirrors and maps: [kit](../../engine/kit/README.md); signs, shakes and devices: [Controllers](../CONTROLLERS.md). No real gamepad has been tried yet.
 
 ## Limits
 

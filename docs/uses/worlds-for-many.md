@@ -163,5 +163,5 @@ They live by habit; a program of yours may think for them. Tell your players tha
 - A power cut costs about the last second. The whole world is in the server's memory and on one machine: send copies elsewhere.
 - Accounts never expire. No payment, no matchmaking, no mail: who forgets a password gets a new one from you, with `realm-data`.
 - One world is one process. Several for one world ([zones](../../engine/realm/README.md#zones-a-world-larger-than-one-process)) are **experimental**: not together with accounts; the ports between
-  them must never be open to the internet; whoever crosses a border waits until the save is on the disk, up to 6.9 s without an answer on a busy one ([figures](../../engine/realm/ZONES.md)); their clocks must agree to a second or two; and whoever was sent away can come back once all zones have been started again.
+  them must never be open to the internet; whoever crosses a border waits until the save is on the disk, up to 15 s without an answer on a disk kept busy on purpose, so give the server a disk of its own ([figures](../../engine/realm/ZONES.md)); their clocks must agree to a second or two; and whoever was sent away can come back once all zones have been started again.
 - The server keeps out strangers who flood it, not players who play by your rules in a way you did not think of: check every wish.

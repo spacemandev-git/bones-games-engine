@@ -83,7 +83,7 @@ tools/bones record my_game --hours 10 --layers rgb,depth,ids,classes,normals,flo
 A player runs on your machine with your rights; the Bench measures honest players, it does not catch every cheat.
 
 ```sh
-tools/bones bench run start_third    # a few minutes; no graphics card needed
+tools/bones bench run start_third    # four minutes here; no graphics card needed
 tools/bones players my_game
 ```
 
