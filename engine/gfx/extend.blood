@@ -1,0 +1,69 @@
+namespace gfx
+
+// Doors into `Batch` for packages that know its meshes in another way, such as `rays`. Nothing here changes how a batch draws until `extend`.
+
+/// Shading of a package's own for everything a batch draws: WGSL that stands in for `PRELUDE` (it must declare all that `PRELUDE` does) and one more
+/// group, 3, for what that WGSL reads.
+@derive(Copy) pub struct BatchGroup { pub layout: rhi.Layout, pub group: rhi.Group }
+/// A mesh on the GPU, one material each. Vertices are 8 words: position as three floats, normal (octahedral, two snorm16), uv as two floats, colour as four half floats.
+@derive(Copy) pub struct BatchPart {
+    pub vertices: rhi.Buffer
+    pub vertex_count: u32
+    /// Three words per vertex, 0 for rigid meshes: four joints as u16, then four weights as unorm8.
+    pub skin: rhi.Buffer
+    pub indices: rhi.Buffer
+    pub index_count: u32
+    pub short: bool
+    /// 0 solid, 1 cut-out, 2 blended, 3 glass.
+    pub look: u32
+    /// Its textures are layers of arrays 128 << `shelf` texels wide.
+    pub shelf: u32
+    pub centre: math.Vec3
+    pub radius: f32
+}
+/// Instances of one mesh, `count` of them from `first` on in the words of their lot.
+@derive(Copy) pub struct BatchRun { pub part: u32, pub first: u32, pub count: u32 }
+
+/// Shades with `prelude` from now on, or with `PRELUDE` again when `.None`. Builds every pipeline of the batch: do it while loading, before models are added.
+pub fn Batch.extend(mut b: Batch, prelude: str, group: Option<BatchGroup>) needs { rhi.Host } {
+    b.prelude = if group.is_some() { prelude.clone() } else { "" }
+    b.extra = group
+    b.scene = [b.scene[0], b.scene[1], b.scene[2]]
+    if group is .Some(g) { b.scene.push(g.layout) }
+    for p in mut b.pipes {
+        if p.id != 0 { rhi.destroy_pipeline(p) }
+        p = rhi.Pipeline {}
+    }
+    for s in [b.lit, b.dark] { if s.id != 0 { rhi.destroy_shader(s) } }
+    b.lit = rhi.Shader {}
+    for i in 0..b.parts.len() { b.prepare(b.parts[i].look, b.parts[i].skin.id != 0) }
+}
+/// Another group of the same layout, when something in it was replaced.
+pub fn Batch.extend_group(mut b: Batch, group: rhi.Group) {
+    if b.extra is .Some(x) { b.extra = .Some(BatchGroup { layout: x.layout, group }) }
+}
+/// Goes up whenever models are added or instances placed or removed.
+pub fn Batch.changes(b: Batch) -> u32 { b.changed }
+pub fn Batch.part_count(b: Batch) -> u64 { b.parts.len() }
+pub fn Batch.part_info(b: Batch, i: u64) -> BatchPart {
+    let p = b.parts[i]
+    BatchPart { vertices: p.vb, vertex_count: p.vertices, skin: p.skin, indices: p.ib, index_count: p.count, short: p.short, look: p.look, shelf: p.shelf.to_u32(), centre: p.centre, radius: p.radius }
+}
+/// Lot 0 is what was pushed this frame, after `upload`; the others were placed.
+pub fn Batch.lot_count(b: Batch) -> u64 { b.lots.len() }
+/// The solid and cut-out instances of a lot.
+pub fn Batch.lot_runs(b: Batch, lot: u64) -> Vec<BatchRun> { [BatchRun { part: r.part, first: r.first, count: r.count } for r in b.lots[lot].runs] }
+/// Copies `count` instances, 16 words each, to `to` words into `out`: three matrix rows, then first joint + 1 (0 when rigid), material, and tint as four half floats.
+/// Placed instances are kept for this only on a host with `rhi.has_rays()`.
+pub fn Batch.lot_words(b: Batch, lot: u64, run: BatchRun, mut out: Vec<u32>, to: u64) {
+    let (from, n) = (run.first.to_u64() * 16, run.count.to_u64() * 16)
+    if lot == 0 { for i in 0..n { out[to + i] = b.sorted[from + i] } } else { for i in 0..n { out[to + i] = b.lots[lot].words[from + i] } }
+}
+/// 20 floats per material, as shaders read them. Another buffer after some `changes`.
+pub fn Batch.material_buffer(b: Batch) -> rhi.Buffer { b.mat_buf }
+/// The matrices of `push_skinned`, twelve floats each.
+pub fn Batch.joints(b: Batch) -> rhi.Buffer { b.pal_buf }
+/// The texture arrays: colour and data for each of the five sizes, and the sampler for them.
+pub fn Batch.texture_arrays(b: Batch) -> Vec<rhi.Texture> { [if p.tex.id == 0 { b.shelf.blank } else { p.tex } for p in b.shelf.pages] }
+pub fn Batch.texture_sampler(b: Batch) -> rhi.Sampler { b.shelf.aniso }
+fn Batch.bind_extra(b: Batch, mut c: rhi.Cmd) { if b.extra is .Some(x) { c.group(3, x.group) } }
