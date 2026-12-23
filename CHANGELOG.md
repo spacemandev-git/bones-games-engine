@@ -86,6 +86,7 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - `tools/bones playtest` tells what it is doing without a terminal too, and what it has found when it is interrupted.
 
 ### Changed
+- The Last Lamps and Lantern Eve save when the menu opens and when the window closes, so "Quit" loses nothing; "Continue" also goes on mid-sea, and a wreck still returns to the last port. When nothing can be written they say so.
 - The settings screen shows "Voices", "Subtitles" and "Vibration" only in games that say they use them: set `speaks`, `subtitled` or `shakes` of `ui.Settings` (`k.settings` in kit games).
 - `kit`: a game pauses when the player goes to another window. Set `KitDesc.pause_away: false` for a match that goes on without them. A tap on the right half of a touch screen is no longer the first control; that has a button now.
 - `net` speaks protocol 2: old and new games cannot play together, and an old relay does not fit. Build the relay again, put it up, and give all players the new game.
