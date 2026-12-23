@@ -155,6 +155,12 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - `kit`: ponds mirror lamps. A lamp near the water of a scene lays a path of light on it that the ripples break up. `Pools` also works without `Kit`.
 - `agent.rewind`: tools go back to an earlier moment of a game instead of starting it anew. Write `if agent.rewind(g.k.agent.wish(), mut g, mut saves) is .Some(now) { g.k.keep(now.k) }` in `main`, and take over yourself what else of yours lies on the graphics card.
 - Games made by `tools/bones new` pass `tools/bones playtest` as they are, the kinds `race`, `top`, `tiles`, `click`, `boat` and `flight` too.
+- `kit`: two to four players at one screen, natively and in browsers. `KitDesc { players: 4 }` shares the window, each with a camera, exposure, controls and display of their own; others join with A on a gamepad or Enter, leave with Back held, and an unplugged gamepad pauses for all. `Kit.turn_to(p)` makes `actions`, `follow`, `keys` and `rumble` those of a player.
+- `tools/bones new NAME --kind split` copies Crown Hill, a cheerful game for two to four at one screen, with a monitor, a mirror and a map in it.
+- `kit`: further cameras. `Kit.add_camera` with `aim` or `mirror` draws the world once more into a small picture, for a monitor or a mirror (`camera_mesh`), or for a map, a scope or a portrait in the interface (`camera_image`). One of 480x270 in every frame costs 0.16 ms on an RTX 5090.
+- `gfx`: `Eye`, what a frame remembers of a camera, for games with passes of their own: `Frame.trade`, `expect` and `again`, `Wall` for pictures side by side, `Batch.add_live` for one on a model, `mirrored`. `sky.Eye` and `Water.look` do it for the sky and the sea. Games of one camera draw the same picture as before, to the bit.
+- `mixer`: `Mixer.others`, more ears for several players: each sound is heard by the nearest.
+- `rhi`: `BONES_TIMES=1` measures with `BONES_GPU=low` too, and up to 320 passes without a name.
 
 ### Changed
 - `ui`: `scene_text` keeps off the edges of a narrow screen, and in a column in the middle of the screen its lines are centred.

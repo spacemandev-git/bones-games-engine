@@ -54,7 +54,7 @@ tools/bones profile my_game
 tools/bones preflight my_game                        # everything at once, before you show it
 ```
 
-**Start from the nearest kind**, then change it: `first` person, `third` person, `side`-scroller, `top` view, `boat`, `flight`, `race`, `tiles` (isometric pixel art), `click` (mouse), `coop` (two over the network), `world` (many on a server).
+**Start from the nearest kind**, then change it: `first` person, `third` person, `side`-scroller, `top` view, `boat`, `flight`, `race`, `tiles` (isometric pixel art), `click` (mouse), `split` (two to four at one screen), `coop` (two over the network), `world` (many on a server).
 Only `tiles` is made of sprites; `side`, `top` and `click` are 3D worlds played flat. A platform game in pixel art is `games/sprite_demo`, to copy.
 They stand on `engine/kit`, which holds the window, camera, input, menus and sound, and most keep their world in `assets/NAME.scene`, which the running game follows. Without `--kind` you get the starter: a landscape and a
 walking hero. `tools/bones guide` lists short guides by topic; `docs/RECIPES.md` has short code for common wishes.
@@ -182,6 +182,7 @@ Say this to the user early instead of working around it in silence:
 - A graft can do only what the game's author offers. Nobody independent has checked its box: for now, only grafts from authors you trust.
 - Generated people are stylised, not realistic. `describe` functions follow fixed rules and skip words they do not know: read what they say they understood.
 - Package limits are at the end of each README. Check them before promising a feature.
+- A split screen has up to four views. `vgeo` and recordings know one view only; the table in `engine/kit/README.md` says what follows the first player.
 
 ## 9. An engine bug or a gap
 

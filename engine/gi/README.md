@@ -81,6 +81,8 @@ materials from elsewhere. Medium traces at most 1.1 million rays a frame at 1080
 - `Frame.rebase` does not move what `gi` remembers: after a floating origin has jumped, bounce light is learnt anew over a few frames, and reflections blend one picture from the wrong place. No game here uses both.
 - At most 1024 glowing instances are aimed at, by total light and not by distance. Tested on Apple M4 and NVIDIA GB10.
 
+- One camera leads: the volume follows it, and only its picture has the detail that comes from the screen. Further views (`Frame.eye()` not 0) take their light from the same volume alone, so corners are a little flatter there, and beyond the volume they have the light of the sky.
+
 ## The hook in gfx
 `gfx.GI_LIGHT` (`engine/gfx/gi.blood`) defines `bones_irradiance` and `bones_reflection` over `bones_sky_irradiance` and `bones_sky_reflection`. A rewrite of gfx must keep:
 the sky bodies under those names; `${GI_LIGHT}` in `PRELUDE` after them; group 0 bindings 8, 12 and 13 filled from `f.gi_input ?? f.gi_none`; `Frame.set_gi`; last frame's colour and

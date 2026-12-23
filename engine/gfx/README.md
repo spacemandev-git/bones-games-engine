@@ -105,6 +105,14 @@ Sorting them into cells takes 0.02 ms, 0.15 with 787. The CPU spends about 0.01 
 
 Limits of these: 4096 in view and 64 in a cell of the view (32 x 18 x 24), the ones on top are kept, and in such a heap the straight edge of a cell can show. Not on water, glass and other things of the late pass, grass, hair or `fluid`; not in reflections of what is off the screen, nor in bounced light. A decal has no thickness: moss does not stand out against the sky. Boxes can be turned and evenly scaled, not sheared. With `Environment.mirror` their pictures are read without filtering between mips, a little coarser far away. All pictures together fill at most 8192 x 8192: 128 of side 512, or 512 of 256. More than that show the first one.
 
+## Several cameras
+```
+f.expect([main, other])                       // the cameras of this moment: the first draws lamp shadows and captures the sky for all
+f.trade(mut eye) … begin, passes, finish … submit … f.trade(mut eye)      // `eye.picture` holds what `other` saw; the frame's own memory is untouched
+```
+An `Eye` is what a frame remembers of one camera: exposure, `taa`, bloom, occlusion, depth, and its picture. `Eye.shadow` gives it sun shadows of its own; 0 borrows the frame's. `mapped` keeps the picture as a texture for `Batch.add_live`, `Wall` lays pictures over the window, `mirrored` finds the camera behind a mirror.
+A system that remembers pictures asks `f.eye()` whose turn it is (0 is the frame's own), one that computes the same for all asks `f.again()`. A game of one camera needs none of this and draws what it drew, to the bit. With `kit` all of it is one call: see [kit](../kit/README.md), with numbers and what cannot do it.
+
 ## Numbers
 
 Whole frames on an **Apple M4 Max** at 1920x1080 with `BONES_TIMES=1`; before and now in turn, 2 or 3 runs each, other programs running. That GPU changes its clock by up to 6 times with the load, so each run is scaled by its exposure pass (slot 29), whose work never changes: 0.15 ms at full clock. The middle of the scaled runs:
