@@ -50,8 +50,11 @@ One line of JSON each time it is its turn, one line back. `tools/bones players` 
 | `handbook` | first line only, from level `handbook` on: controls, places and goals by name, without where they are |
 | `state` | level `all` only: the full state, as `tools/bones state` has it |
 | `over` | the round has ended, and how. This is the last line; no answer is read |
+| `round`, `board`, `journal` | only from `tools/bones players`: which round this is; what the others have posted since the last line, at most 12; in the first line of a round, its own notes |
 
-**Levels.** `near`: the above and nothing else. Values (`probe`), notes, places not seen and goals not met are not told, not even that they are left out. `handbook`: near, and the names in the handbook. `all`: everything.
+A sound heard several times stands in `hears` once, with `times`.
+
+**Levels.** `near`: the above and nothing else. Values (`probe`), notes, places not seen and goals not met are not told, not even that they are left out: `tools/bones players` tells the game's author instead. `handbook`: near, and the names in the handbook. `all`: everything.
 
 **The answer** is verbs with `;` between, tried in turn until one fails: `go star 3; take star 3; wait 1.5`.
 | Verb | |
@@ -77,6 +80,18 @@ not tell is not told by a `why` either: a name nobody has met and a name that do
 `{"claim":"goal beacon"}`, `{"found":"stuck","why":".."}` and `{"opinion":".."}`; the bench ignores these.
 
 **In a game.** Nothing has to be added. The senses are on in episodes begun with `senses=1` (`episode 7 1 senses=1`), and the interface is then drawn as for a person; whoever replays the inputs begins the episode with the same line.
+`cut=1000000` in that line lets a figure that falls or is put back play on, as a person would. `senses near` (`handbook`, `all`) asks for what the figure knows now; sounds are told once.
+What a figure sees is what the picture shows and no wall hides, up to 80 m, or as far as it gets in 15 seconds when it drives or flies. In games on `kit` all of this is known already. Others may say more:
+```
+a.eye(pos, rot, fov, aspect)      through what the player sees, for games that do not call view
+a.walls({ name, from, to => … })  what stands in the way; without it nothing does
+a.screen(words, choices)          what stands on the screen, and what can be clicked, with the middle of each in pixels
+a.cue_at("bell", pos)             a sound with a place          a.says("bert", "Hello.", pos)     words with a place
+a.secret("chest")                 the handbook leaves it out    a.sight(30.0)                     how far one sees
+```
+In browsers there are no senses, and the build holds none of this.
+
+**Promises.** `a.promise("coins are never lost", coins >= most)` each tick: something that must always be so. Those that did not hold stand in the state as `broken`, and players report them with the inputs that led there.
 
 ## Numbers (M4, release build, on a machine shared with 25 builds)
 | | |

@@ -8,14 +8,16 @@ tools/bones players my_game
 Four players come with it and cost nothing: they are small programs, no models. Your own program can sit at the same table. The game needs [`agent`](../engine/agent/README.md), which every `kit` game has.
 
 ```
-my_game at level near, seed 1: 4 players, 20 min of play in 14 s
-goals 4/4: coin_2 (hurried, round 1, 4 s), coin_1 (rule_breaker, round 1, 7.8 s), ...
-  newcomer: 9 rounds, 300 s, 88 lines, 71 of 88 verbs went well, 4 goals, 0 falls; rounds ended: found the chest (8 times), time; its time is up
-FOUND the figure is stuck at -4.55 0.42 2.96
-  first by explorer, round 1, 90.7 s; met 3 times, credited once
-  again: tools/bones players my_game --replay data/players/my_game/findings/1.txt
-not told at level near: the values coins, health
+planted at level near, seed 1: 4 players, 20 min of play in 24.71 s
+goals 4/4: coin_2 (newcomer, round 1, 4.3 s), coin_1 (rule_breaker, round 1, 7.8 s), coin_3 (newcomer, round 1, 19.6 s), chest (newcomer, round 1, 20.4 s)
+  rule_breaker: 5 rounds, 300 s, 57 lines, 85 of 105 verbs went well, 4 goals, 4 falls; rounds ended: found the chest (3 times), the figure is stuck, time; its time is up
+  ... (the other three)
+FOUND the figure is stuck at -5.13 0.41 3.09
+  first by hurried, round 6, 35.5 s; met 7 times, credited once
+  again: tools/bones players planted --replay data/players/planted/findings/1.txt
+not told at level near: the values things, coins, share, menu
 ```
+That was `games/planted --variant 4`, a small game with a bug to choose. Try it: `--variant 1` to `6` each have another, 0 has none.
 
 ## The four
 | Player | What it does |
@@ -27,6 +29,9 @@ not told at level near: the values coins, health
 
 `--team explorer,explorer,hurried` seats others. `--minutes 5` is play for each, in the time of the game, which runs much faster than a clock. What one learns stays with it for the next round: where it has been, where walls
 are, who has hurt it.
+
+## See how they played
+`--keep` writes every round to `rounds/NAME-N.txt`: which verb began at which tick, all inputs, and how things stood every five seconds. `--replay` with such a file plays the round again in a fresh game and says whether it went the same way.
 
 ## What counts
 | | |
@@ -46,7 +51,8 @@ Call it each tick. When it does not hold, the state says so, and every player re
 
 ## What players are told
 At level `near`, the default, a player knows what its figure **sees** (in the picture, not behind a wall), **hears** (sounds and words within 25 m), **reads** on the screen and **remembers**. It is not told values, places it has
-not seen, or goals whose place nobody has seen, and nothing tells it that something was left out. **You are told**: the last line of the summary names what was kept from them. `--level handbook` adds the names, `--level all` everything.
+not seen, or goals whose place nobody has seen, and nothing tells it that something was left out. How far it sees: 80 m, or as far as it gets in 15 seconds when it drives or flies.
+**You are told**: the last line of the summary names what was kept from them. `--level handbook` adds the names, `--level all` everything.
 
 A kit game needs no line for this. A game may say more:
 ```
@@ -90,5 +96,13 @@ Each has its own copy of the game. What the others learnt comes in `board`: clai
 `--think 60` is how many seconds it may take for a line, `--lines 2000` how often it is asked, `--notes 40` what its journal holds. The game stands still while it thinks. A program that ends or stays silent leaves the table; the others play on.
 It is started as you wrote it, with your rights: this is no cage for programs you do not trust. Only what it *says* is treated with care: names, notes and verbs are cut to length and are never a path or a command.
 
+## What they cannot do
+- They find what they meet. No finding is no proof that there is no bug.
+- On foot, by pointing and from the side the four play whole starters, though not every goal of each. Boats, cars and planes they steer, but do not finish a race or a flight.
+- They judge rules, not looks, and only what the game names: markers, entities, people, words on the screen.
+- They play the native game, not the one in a browser.
+
+What was measured, and how it works: [tools/players](../tools/players/README.md).
+
 ## Where things are
-`data/players/my_game`: `findings/N.txt` (inputs, for `--replay`), `findings.jsonl`, `board.jsonl`, `opinions.jsonl`, `scores.jsonl`, `journal-NAME.jsonl`. No player is told of this folder. A new run replaces them.
+`data/players/my_game`: `findings/N.txt` (inputs, for `--replay`), `findings.jsonl`, `board.jsonl`, `opinions.jsonl`, `scores.jsonl`, `journal-NAME.jsonl`, and with `--keep` `rounds/`. No player is told of this folder. A new run replaces them.
