@@ -42,6 +42,11 @@ only if two runs that differ in that input end in the same state everywhere trie
 while other programs use the GPU (asked of macOS, and of `nvidia-smi` on Linux); so is one lone slow frame while the load is above the number of cores. Without a terminal it prints one line a phase to stderr. Interrupted, it tells the goals and findings it has.
 The random search for one goal ends after a minute.
 
+What still gathers speed after a second and turns by keys it drives: it holds the key that goes, taps the wheel by how far the marker lies aside, and lifts its foot when the bend towards the marker needs more
+than 8 m/s2. A marker that stands still, such as a crate in the sea, it approaches slower and slower. When no key moves the player at the start it learns them again after 5 and 11 s, for a countdown or a fade,
+also behind a key that starts the game. People who talk are answered as long as they say something new (`note`), and a round that is over is begun again.
+A marker should lead to what can be done next: `start_boat` puts it on the course round the islands, `start_race` on the road ahead, `start_tiles` on the nearest star while the beacon wants more.
+
 Trials go back instead of starting over when `main` keeps copies of the game: `agent.rewind(g.agent.wish(), mut g, mut saves)` after each frame, with `let saves: Vec<Game> = []`.
 Without it every trial starts the game anew, which gives the same findings, minutes later. `Agent.way` answers `wants_way` with the way on foot, `Agent.pad` names the button of a control, `Agent.heading`
 the direction of the view, and `Agent.loading` says that files are still on their way, so that a tick is the same tick in a browser. `--draw=false` is for machines without a graphics chip.

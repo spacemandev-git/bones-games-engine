@@ -20,6 +20,12 @@ test('a marker that travels with the player is one to follow, not to walk to', (
   assert.ok(keepsAhead([0, 0, 0, 0], [0, 0, -5, 0], [0, 0, -14], [1, 0, -20])); assert.ok(!keepsAhead([0, 0, 0, 0], [0, 0, -5, 0], [0, 0, -14], [0, 0, -14]))
   assert.ok(!keepsAhead([0, 0, 0, 0], [0, 0, -1, 0], [0, 0, -14], [0, 0, -15])); assert.ok(!keepsAhead([0, 0, 0, 0], [0, 0, -5, 0], [0, 0, -14], [6, 0, -14]))
 })
+/// Games that `bones new` makes, each with something a tester that only walks cannot do: a countdown and a road, a boat that drifts, a lost fight, a round that begins anew.
+describe('starters are played to the end', { concurrency: 2 }, () => {
+  for (const [name, env] of [['start_race', {}], ['start_boat', {}], ['start_top', {}], ['start_tiles', { CALM: '1' }]]) test(name, async () => {
+    const s = own(name), r = await playtest(s, name, { exe: await build(s, name, false), env, draw: false, monkey: 5 }); console.log(r.text.split('\n').slice(0, 2).join('\n')); assert.deepEqual(r.missed, [], r.text)
+  })
+})
 // Three at once, more are no faster: each starts up to eight games together, and a graphics driver opens them one after the other.
 describe('playtest', { concurrency: 3 }, () => {
   test('the healthy game passes and is won', async () => { const r = await run(''); assert.ok(r.ok, r.text); assert.equal(r.done.length, 2); assert.deepEqual(r.missed, []) })

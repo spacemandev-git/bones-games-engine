@@ -67,11 +67,12 @@ export const hasAgent = g => /name:\s*"(agent|kit)"/.test(readFileSync(join(ROOT
 const names = s => [s, ...s.replaceAll(ROOT + sep, '').split(/[\s,;|=]+|:(?!\/\/)/).filter(p => p && !/^[/\\]+$/.test(p))]
 /// Settings a caller may pass to a game: only names some source file asks for, so a typo is caught and nothing else gets through.
 const OURS = /^(BONES_LINK|BONES_LINK_TOKEN|BONES_LINK_IDLE|BONES_PAUSED|BONES_SHOT|BONES_SCRIPT|BONES_FRAMES|BONES_HEADLESS|BONES_SAVE|BONES_ASSETS|BONES_LAZY|BONES_DRAW)$/
+const reads = (d, known = new Set()) => { for (const e of readdirSync(d, { withFileTypes: true })) if (e.isDirectory()) reads(join(d, e.name), known); else if (e.name.endsWith('.blood')) for (const m of readFileSync(join(d, e.name), 'utf8').matchAll(/\benv\("([A-Z][A-Z0-9_]*)"/g)) known.add(m[1]); return known }
+/// True when the game has the setting that takes its danger away, for a tester that cannot flee.
+export const hasCalm = g => reads(join(ROOT, 'games', g)).has('CALM')
 export function settings(g, env = {}) {
   if (typeof env !== 'object' || env === null || Array.isArray(env)) throw new Refusal('env must be an object of names and texts')
-  const known = new Set(['BONES_SIZE'])
-  const scan = d => { for (const e of readdirSync(d, { withFileTypes: true })) if (e.isDirectory()) scan(join(d, e.name)); else if (e.name.endsWith('.blood')) for (const m of readFileSync(join(d, e.name), 'utf8').matchAll(/\benv\("([A-Z][A-Z0-9_]*)"/g)) known.add(m[1]) }
-  scan(join(ROOT, 'games', g)); if (Object.keys(env).length) for (const p of dirs('engine')) scan(join(ROOT, 'engine', p))
+  const known = new Set(['BONES_SIZE', ...reads(join(ROOT, 'games', g)), ...Object.keys(env).length ? dirs('engine').flatMap(p => [...reads(join(ROOT, 'engine', p))]) : []])
   const out = {}
   for (const [k, v] of Object.entries(env)) {
     if (OURS.test(k)) throw new Refusal(`${k} is set by the tools`, 'use the option of the command instead (frame, size, play, out)')

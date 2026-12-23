@@ -2,7 +2,7 @@
 // An operation gets checked arguments and a context { session, signal, progress } and returns { text, images?, ok? }.
 import { writeFileSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { ROOT, Refusal, game, games, pkg, packages, summary, hasAgent, settings, inside, output, rel, lock, busy, gpuBusy } from './core.mjs'
+import { ROOT, Refusal, game, games, pkg, packages, summary, hasAgent, hasCalm, settings, inside, output, rel, lock, busy, gpuBusy } from './core.mjs'
 import { start, forget, Runs, Link, using, readLog, reason, progress, starting, teller } from './link.mjs'
 import { compile, fromFile, isFile, toFile, keyName, HELP, LOOK } from './script.mjs'
 import * as blood from './build.mjs'
@@ -90,7 +90,7 @@ export const OPS = {
   new: {
     about: 'Creates games/NAME: with a kind a small complete game on engine/kit (world in a scene file, menus, sound, goals), without one the starter: a landscape, a walking hero, something to do. Both are wired for tools.',
     args: { name: { type: 'string', pos: 0, required: true, about: 'small letters, digits and _' }, kind: { type: 'string', about: `game to begin from: ${Object.keys(blood.kinds()).join(', ')}` } },
-    run: (ctx, a) => lock('new', () => { const to = blood.create(a.name, a.kind); return { text: `made ${to}\nnext: edit ${to}/${a.name}.blood${a.kind === undefined ? '' : ` and ${to}/assets/`}, then: bones check, bones screenshot ${a.name}, bones playtest ${a.name}` } })
+    run: (ctx, a) => lock('new', () => { const to = blood.create(a.name, a.kind); return { text: `made ${to}\nnext: edit ${to}/${a.name}.blood${a.kind === undefined ? '' : ` and ${to}/assets/`}, then: bones check, bones screenshot ${a.name}, bones playtest ${a.name}${hasCalm(a.name) ? ' --env CALM=1' : ''}` } })
   },
   check: { about: 'Type checks the whole workspace (about a second). Errors come as file:line:col, reason, source line and fix.', args: {}, run: async ctx => ({ text: await blood.check(ctx) }) },
   test: { about: 'Runs the tests of one package, or of all.', args: { package: { type: 'string', pos: 0, about: 'engine/NAME, games/NAME or just NAME' }, name: { type: 'string', about: 'only tests whose title contains this' } }, run: async (ctx, a) => ({ text: await blood.test(ctx, a.package && pkg(a.package), a.name) }) },
@@ -171,7 +171,7 @@ export const OPS = {
     args: { game: GAME, strategy: { type: 'string', choices: ['all', 'seek', 'climb', 'monkey', 'scripted'], about: 'all (default); seek walks to markers, climb searches at random for shorter distances, monkey presses anything, scripted only plays the input' }, play: PLAY, script: SCRIPT, seconds: { type: 'number', about: 'game time to try each goal for, default 60' }, spike: { type: 'number', about: 'a frame slower than this many ms is a spike, default 25' }, web: { type: 'boolean', about: 'also check the browser build: real key presses, the pad, the best run, page and GPU errors' }, draw: { type: 'boolean', about: 'no: draw nothing, for a machine without a graphics chip; default yes' }, paths: { type: 'boolean', about: 'also write where the player went in every run, as text' }, env: ENV },
     run: async (ctx, a) => {
       game(a.game); if (!hasAgent(a.game)) throw new Refusal(`${a.game} cannot be playtested: it has no engine/agent`, 'add it, with player, control, goal and marker: docs/AGENTS_GUIDE.md, "Make it observable"'); if (a.strategy === 'scripted' && a.play === undefined && a.script === undefined) throw new Refusal('the scripted strategy needs play or script'); const env = settings(a.game, a.env); if (a.play !== undefined && a.script !== undefined) throw new Refusal('give play or script, not both')
-      const { exe } = await target(ctx, a.game, false), { web } = a.web ? await target(ctx, a.game, true) : {}, r = await playtest(ctx, a.game, { exe, web, draw: a.draw, paths: a.paths, env, strategy: a.strategy, seconds: range(a.seconds ?? 60, 5, 600, 'seconds'), spike: a.spike, script: a.script !== undefined ? readText(a.script) : a.play }); return { ok: r.ok, text: r.text, images: r.images.slice(0, 6) }
+      const { exe } = await target(ctx, a.game, false), { web } = a.web ? await target(ctx, a.game, true) : {}, r = await playtest(ctx, a.game, { exe, web, draw: a.draw, paths: a.paths, env, strategy: a.strategy, seconds: range(a.seconds ?? 60, 5, 600, 'seconds'), spike: a.spike, script: a.script !== undefined ? readText(a.script) : a.play }), calm = r.missed?.length && env.CALM === undefined && hasCalm(a.game) ? `\nnote: the tester walks straight to its goals and cannot flee. This game can take its danger away: bones playtest ${a.game} --env CALM=1` : ''; return { ok: r.ok, text: r.text + calm, images: r.images.slice(0, 6) }
     }
   },
   ...MAKE, ...LIBRARY,
