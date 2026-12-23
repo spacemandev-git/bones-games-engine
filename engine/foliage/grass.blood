@@ -123,8 +123,7 @@ struct Curve { p: vec3f, d: vec3f };
 fn curve(root: vec3f, tall: f32, over: vec2f, t: f32) -> Curve { let r = length(over); let s = min(r, 3.0) / sqrt(1.0 + r * r * 0.75); let o = over / max(r, 1e-4) * min(s, 0.97); let up = sqrt(max(1.0 - dot(o, o), 0.02)); let b = vec3f(o.x * 0.25, up * 0.72, o.y * 0.25) * tall; let c = vec3f(o.x, up, o.y) * tall; return Curve(root + 2.0 * (1.0 - t) * t * b + t * t * c, normalize(mix(b, c - b, t))); }
 fn shake(r: f32, gust: f32, time: f32) -> vec2f { let q = time * (5.0 + 3.0 * r) + r * 40.0; return (0.03 + 0.07 * gust) * vec2f(sin(q), cos(q * 0.83)); }
 """
-const GRASS_DRAW: str = """
-@group(2) @binding(1) var<storage, read> blades: array<GBlade>;
+const GRASS_LIT: str = """
 // Blades are lit at their vertices: they are too thin for light to change across them in any other way. Only lamps are
 // left to the pixels. c: light with haze, share of haze-free air; k: colour and normal for lamps, packed, as every number
 // a vertex hands on costs memory. Centroid: a pixel's middle often lies outside so thin a blade.
@@ -135,6 +134,10 @@ fn grown(w: vec3f, n: vec3f, up: vec3f, col: vec3f, ao: f32, through: f32, rough
   var s = bones_surface(col * mix(vec3f(1), vec3f(1.2, 1.1, 0.6), back), n, rough, 0.0); s.translucency = through * 1.4; s.ao = ao; s.ior = 1.22; if (bones.look.x > 0.0) { s = bones_wet(s, w, bones.look.x); }
   let h = bones_haze(w); return O(bones.vp * vec4f(w, 1), vec4f(mix(f_day(s, w, sunny), h.rgb, h.a), 1.0 - h.a), vec2u(pack4x8unorm(vec4f(sqrt(s.albedo), through)), pack4x8snorm(vec4f(n, 0))));
 }
+"""
+/// Where each blade and flower is; `grown` makes something of it.
+const GRASS_SHAPE: str = """
+@group(2) @binding(1) var<storage, read> blades: array<GBlade>;
 ${CURVE}
 fn blade(v: u32, i: u32, last: u32) -> O {
   let b = blades[i]; let k = G.kinds[b.k & 255u]; let fh = unpack2x16float(b.a); let wl = unpack2x16float(b.b); let d = unpack4x8unorm(b.d); let r = fract(fh.x * 97.0); var t = f32(v / 2u) / f32(last); if (last == 3u && k.b.y > 0.0) { t = array<f32, 4>(0.0, 0.64, 0.84, 1.0)[v / 2u]; } let s = select(f32(v & 1u) * 2.0 - 1.0, 0.0, v == last * 2u);
@@ -165,12 +168,32 @@ fn bloom(v: u32, i: u32) -> O {
   }
   return grown(w, n, n, col, x.x * mix(1.0, 0.6, d.x), x.y, x.z);
 }
+"""
+const GRASS_PIXELS: str = """
 @fragment fn fs(i: O) -> @location(0) vec4f {
   if (bones.counts.x == 0u) { return vec4f(i.c.rgb, 1); }
   let at = (i.p.xy * bones.screen.zw * vec2f(2, -2) + vec2f(-1, 1)) / vec2f(bones.proj[0][0], bones.proj[1][1]); let w = bones.eye.xyz + (vec4f(at, -1, 0) * bones.view).xyz / i.p.w;
   bones_pixel = i.p.xy; let a = unpack4x8unorm(i.k.x); var s = bones_surface(a.rgb * a.rgb, normalize(unpack4x8snorm(i.k.y).xyz), 0.8, 0.0); s.translucency = a.a * 1.4; return vec4f(i.c.rgb + bones_lamps(s, normalize(bones.eye.xyz - w), w) * i.c.a, 1);
 }
 """
+/// Blades told once more for `gfx.twin`: bent as the wind of the picture before had them. How hard it blew then is worked out
+/// for the middle of what a blade may give way by; the press of feet counts as it is now.
+const GRASS_LABEL: str = """
+struct O { @builtin(position) p: vec4f, @location(0) w: vec3f, @location(1) n: vec3f };
+var<private> when: f32; var<private> gone: vec2f;
+fn grown(w: vec3f, n: vec3f, up: vec3f, col: vec3f, ao: f32, through: f32, rough: f32) -> O { return O(vec4f(0), w, n); }
+fn push_of(b: GBlade) -> vec2f { return unpack2x16float(b.c) + gone; }
+struct T { @builtin(position) p: vec4f, @location(0) n: vec3f, @location(1) was: vec3f };
+fn gust(i: u32, give: f32) -> vec2f { let xz = blades[i].p.xz; let a = fw_wind(xz, bones.eye.w, bones.wind.xz, bones.wind.y); let b = fw_wind(xz, bones_before.eye.w, bones_before.wind.xz, bones_before.wind.y); return (b.dir * b.speed - a.dir * a.speed) * give; }
+fn both(v: u32, i: u32, last: u32) -> T {
+  when = bones.eye.w; gone = vec2f(0); var a: O; if (last == 0u) { a = bloom(v, i); } else { a = blade(v, i, last); }
+  when = bones_before.eye.w; gone = gust(i, select(0.085, 0.035, last == 0u)); var b: O; if (last == 0u) { b = bloom(v, i); } else { b = blade(v, i, last); } if (a.p.z > 1.0) { return T(a.p, vec3f(0, 1, 0), vec3f(0)); } return T(bones.vp * vec4f(a.w, 1), a.n, b.w);
+}
+@vertex fn known(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> T { return both(v & 15u, i, array<u32, 4>(6u, 3u, 2u, 1u)[v >> 4u]); }
+@vertex fn known_flower(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> T { return both(v, i, 0u); }
+@fragment fn known_fs(i: T) -> BonesLabel { return bones_label(i.p, i.n + vec3f(0, 1e-6, 0), BONES_PLANT, BONES_PLANT, vec4f(i.was, 1)); }
+"""
+fn grass_label() -> str { "${WIND}${TURF}${GRASS_DATA}${GRASS_LABEL}${GRASS_SHAPE.replace("bones.eye.w", "when").replace("unpack2x16float(b.c)", "push_of(b)")}" }
 /// Blades within the first cascade as shadows: one of every four, five vertices, turned to face
 /// the sun, short and broad: true shadows of blades are thinner than the map can hold.
 const GRASS_CAST: str = """
@@ -187,6 +210,7 @@ pub struct Grass {
     pub desc: GrassDesc
     /// GPU timer slot of `compute`.
     pub timer: u32 = TIMER_GRASS
+    draw_layout: rhi.Layout
     params: rhi.Buffer
     tiles: rhi.Buffer
     args: rhi.Buffer
@@ -225,7 +249,7 @@ pub fn Grass.new(f: gfx.Frame, t: Turf, d: GrassDesc) -> Grass needs { rhi.Host 
     for n in room { first.push(first[first.len() - 1] + n) }
     let caps = "const CAPS = array<u32, 6>(${listed(room)}); const BASES = array<u32, 6>(${listed(first[0..6])}); const FINE = ${d.fine};\n"
     let grow = rhi.shader("${gfx.PRELUDE}${WIND}${TURF}${GRASS_DATA}${caps}${GRASS_GROW}")
-    let draw = rhi.shader(if d.fine { "${gfx.PRELUDE}${WIND}${TURF}${GRASS_DATA}${CURVE}${GRASS_FINE}${GRASS_FINE_DRAW}" } else { "${gfx.PRELUDE}${WIND}${far_light(false)}${TURF}${GRASS_DATA}${GRASS_DRAW}" })
+    let draw = rhi.shader(if d.fine { "${gfx.PRELUDE}${WIND}${TURF}${GRASS_DATA}${CURVE}${GRASS_FINE}${GRASS_FINE_DRAW}" } else { "${gfx.PRELUDE}${WIND}${far_light(false)}${TURF}${GRASS_DATA}${GRASS_LIT}${GRASS_SHAPE}${GRASS_PIXELS}" })
     let cast = rhi.shader("${gfx.SHADOW_PRELUDE}${WIND}${TURF}${GRASS_DATA}${GRASS_CAST}")
     let params = rhi.buffer(80 + 64 + 16 + 512 + 512 + 384 + 16, rhi.BUF_UNIFORM | rhi.BUF_COPY_DST)
     let tiles = rhi.buffer(MAX_TILES * 16, rhi.BUF_STORAGE | rhi.BUF_COPY_DST)
@@ -250,7 +274,7 @@ pub fn Grass.new(f: gfx.Frame, t: Turf, d: GrassDesc) -> Grass needs { rhi.Host 
     // Each ring is sparser than the last and its blades wider, so cover stays the same.
     let thin: [f32; 4] = if d.fine { [1.5, 1.4, 4.2, 3.4] } else { [2.2, 2.1, 5.6, 5.2] }
     Grass {
-        params, tiles, args, draws, casts
+        draw_layout, params, tiles, args, draws, casts
         args_zero: rhi.buffer_u32(zero, rhi.BUF_COPY_SRC)
         grow: rhi.compute(grow, "cs", [f.layout, t.layout, grow_layout])
         tread: rhi.compute(grow, "tread", [f.layout, t.layout, grow_layout])
@@ -350,7 +374,11 @@ pub fn Grass.cast(g: Grass, t: Turf, mut c: rhi.Cmd, view: u32) {
 pub fn Grass.draw(g: Grass, t: Turf, mut c: rhi.Cmd) {
     c.group(1, t.group)
     for i in 0..6u64 {
-        if g.desc.fine { c.pipeline(g.draws[i]) } else if i == 0 || i == 4 { c.pipeline(g.draws[i / 4]) }
+        if g.desc.fine { c.pipeline(g.draws[i]) } else if i == 0 || i == 4 {
+            let p = g.draws[i / 4]
+            c.pipeline(p)
+            gfx.twin(mut c, p) { rhi.Twin { wgsl: grass_label(), desc: rhi.PipelineDesc { vs: rhi.Shader {}, vs_entry: if i == 4 { "known_flower" } else { "known" }, fs_entry: "known_fs", layouts: [t.layout, g.draw_layout], topology: if i == 4 { .Triangles } else { .TriangleStrip }, cull: .None } } }
+        }
         c.group(2, g.groups[i])
         c.draw_indirect(g.args, i * 16)
     }

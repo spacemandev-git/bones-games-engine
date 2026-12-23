@@ -1,0 +1,379 @@
+namespace graft
+
+/// What each graft may use up. More than that, and the game lets go of it.
+@derive(Copy) pub struct Rules {
+    /// Instructions for each graft in one tick.
+    pub fuel: u64 = 3_000_000
+    /// Instructions for all grafts together in one tick. Each is sure of its part of it, and may have more of what the others leave.
+    pub all: u64 = 6_000_000
+    /// The most memory a graft gets, in MB. It has one, unless its graft.toml says for example `memory = 2`.
+    pub memory: u32 = 4
+    /// The most memory of all grafts together, in MB. A game with rollback keeps a copy of it for each of its last ticks.
+    pub together: u32 = 24
+    /// The largest code, in bytes.
+    pub size: u32 = 1_000_000
+    /// Asks of each graft in one tick.
+    pub asks: u32 = 2000
+}
+/// The grafts of one round. Part of the game's state: it is copied, saved and hashed with the rest, and gives the same results on
+/// every machine.
+///
+///     g.grafts.tick()
+///     g.grafts.post(api.Event.Killed { kind: "wolf", at })
+///     while g.grafts.next<api.World.Ask>() is .Some(ask) {
+///         let a = g.answer(ask)
+///         g.grafts.reply(a)
+///     }
+pub struct Grafts {
+    pub rules: Rules = Rules {}
+    seed: u64 = 1
+    /// Calls of `tick` since the round began.
+    ticks: u64 = 0
+    held: Vec<Held> = []
+    /// Events on their way, and how many grafts have heard the first of them.
+    queue: Vec<Event> = []
+    heard: u64 = 0
+    /// Those whose code could not even be read.
+    refused: Vec<Row> = []
+    /// What grafts logged and why they were let go, for `news`.
+    said: Vec<str> = []
+}
+/// Bytes a graft may say with one ask, and letters of its name.
+const LONG_ASK: u64 = 16384
+const LONG_NAME: u32 = 64
+struct Event { name: str, data: Vec<u8> }
+/// One graft at work.
+struct Held {
+    name: str
+    print: str
+    may: Vec<str>
+    /// In MB, as its graft.toml says.
+    memory: u32
+    m: wasm.Machine
+    /// The graft's own state, a number that only its code understands.
+    state: u64 = 0
+    dice: logic.Rng
+    /// Left of this tick's share when the open call began, how much of it that call may use, and what it paid for copies.
+    fuel: u64 = 0
+    most: u64 = 0
+    paid: u64 = 0
+    asked: u32 = 0
+    /// Waits for the game's answer.
+    waits: bool = false
+    /// The answer, or the event, that it will take.
+    inbox: Vec<u8> = []
+    /// What it last handed out as `.state`.
+    kept: Vec<u8> = []
+    event: str = ""
+    /// The functions that were at work when it broke.
+    trail: Vec<str> = []
+    off: str = ""
+}
+/// One line of `Grafts.list`.
+pub struct Row { pub name: str, pub print: str, pub off: str }
+enum Went { Asks { name: str, data: Vec<u8> }, Done { value: u64 }, Off }
+
+/// `seed` is the round's own number: the grafts' dice follow from it.
+pub fn Grafts.new(rules: Rules, seed: u64) -> Grafts { Grafts { rules, seed } }
+/// Adds a graft, last in line. One of the same name is replaced and hands over its state. Grafts without code have nothing to run.
+pub fn Grafts.attach(mut g: Grafts, p: Parcel) {
+    if p.code.is_empty() { return }
+    let name = p.about.name.clone()
+    g.refused = [r.clone() for r in g.refused if r.name != name]
+    if p.about.memory > g.rules.memory {
+        g.refuse(p, "wants ${p.about.memory} MB of memory, and this game gives ${g.rules.memory}", "Let it keep less, and say so in its graft.toml.")
+        return
+    }
+    let sum = p.about.memory
+    for h in g.held { if h.name != name { sum += h.memory } }
+    if sum > g.rules.together {
+        g.refuse(p, "is one too many: together the grafts want $sum MB of memory, and this game gives ${g.rules.together}", "Switch another one off.")
+        return
+    }
+    let code = wasm.Code.load(p.code, wasm.Limits { pages: p.about.memory * 16, size: g.rules.size, depth: 512, places: 65536 }) catch { f => {
+        g.refuse(p, "cannot run here: it ${f.show()}", "Build it again with bones graft build, or get a newer version.")
+        return
+    } }
+    let h = g.wake(Held { name: name.clone(), print: p.print.clone(), may: p.about.asks.clone(), memory: p.about.memory, m: wasm.Machine.new(move code), dice: logic.Rng.new(g.seed, name) })
+    let old: Vec<u8> = []
+    for o in g.held { if o.name == name && o.off.is_empty() {
+        old = o.plain(g.rules)
+        h.dice = o.dice
+    } }
+    h.state = h.whole(nerve.START, [], g.rules, g.ticks, mut g.said)
+    if !old.is_empty() { let _ = h.whole(nerve.LOAD, old, g.rules, g.ticks, mut g.said) }
+    for i in 0..g.held.len() { if g.held[i].name == name {
+        g.held[i] = h
+        return
+    } }
+    g.held.push(h)
+}
+/// Another round with the same grafts, also those that were let go of: all begin afresh. Post your own first event after it. Unlike
+/// `Shelf.round` it needs nothing from outside, so it may stand inside a tick that is played again after a rollback.
+pub fn Grafts.again(mut g: Grafts, seed: u64) {
+    g.seed = seed
+    g.ticks = 0
+    g.queue = []
+    g.heard = 0
+    for i in 0..g.held.len() {
+        let was = g.held[i].clone()
+        let h = g.wake(Held { name: was.name.clone(), print: was.print.clone(), may: was.may.clone(), memory: was.memory, m: wasm.Machine.new(was.m.code.clone()), dice: logic.Rng.new(seed, was.name) })
+        h.state = h.whole(nerve.START, [], g.rules, 0, mut g.said)
+        g.held[i] = h
+    }
+}
+/// Runs what a module does before anything is asked of it.
+fn Grafts.wake(mut g: Grafts, move h: Held) -> Held {
+    h.fuel = g.rules.fuel
+    h.most = h.fuel
+    h.event = "the start"
+    let begun = h.m.begin(h.fuel)
+    let _ = h.run(begun, g.rules, g.ticks, mut g.said)
+    h
+}
+fn Grafts.refuse(mut g: Grafts, p: Parcel, off: str, todo: str) {
+    let name = p.about.name.clone()
+    g.said.push(goodbye(name, off, todo))
+    g.detach(name)
+    g.refused.push(Row { name, print: p.print.clone(), off: off.clone() })
+}
+pub fn Grafts.detach(mut g: Grafts, name: str) { g.held = [h.clone() for h in g.held if h.name != name] }
+pub fn Grafts.list(g: Grafts) -> Vec<Row> {
+    let out = [Row { name: h.name.clone(), print: h.print.clone(), off: h.off.clone() } for h in g.held]
+    out.append_cloned(g.refused)
+    out
+}
+/// What grafts logged, and why some were let go, since the last call: lines for the game's log.
+pub fn Grafts.news(mut g: Grafts) -> Vec<str> { std.mem.take(mut g.said) }
+/// Starts a tick: every graft may use its share again.
+pub fn Grafts.tick(mut g: Grafts) {
+    g.ticks += 1
+    for h in mut g.held {
+        h.fuel = g.rules.fuel
+        h.asked = 0
+    }
+}
+/// Tells every graft that something happened. They hear it in `next`, in the order the grafts load.
+pub fn Grafts.post<E: nerve.Data>(mut g: Grafts, e: E) { if !g.held.is_empty() { g.queue.push(Event { name: nerve.Data.name(e), data: nerve.to_bytes(e) }) } }
+/// Lets the grafts run until one of them asks for something: answer it with `reply`. `.None` when all have heard everything.
+pub fn Grafts.next<A: Asks>(mut g: Grafts) -> Option<A> {
+    loop {
+        let .Some((name, data)) = g.turn() else { return .None }
+        let i = nerve.In.new(data)
+        let a: Option<A> = A.read(name, mut i)
+        if a.is_some() && i.lost.is_empty() && !i.odd { return a }
+        let why = if a.is_none() { "asks for `$name`, which this game does not offer" } else { "asked for `$name` without saying `${i.lost}`" }
+        g.held[g.heard].leave(why, "Build it again with bones graft build.", g.ticks, mut g.said)
+    }
+}
+/// What the `i`th graft may still use in this tick, without what the others are sure of.
+fn Grafts.share(g: Grafts, i: u64) -> u64 {
+    let on = std.num.max(g.held.fold(0u64) { n, h => if h.off.is_empty() { n + 1 } else { n } }, 1)
+    let sure = g.rules.all / on
+    let taken: u64 = 0
+    for k in 0..g.held.len() {
+        let used = g.rules.fuel - std.num.min(g.rules.fuel, g.held[k].fuel)
+        taken += if k == i || !g.held[k].off.is_empty() { used } else { std.num.max(used, sure) }
+    }
+    std.num.min(g.held[i].fuel, g.rules.all - std.num.min(g.rules.all, taken))
+}
+/// What the game says to the ask that `next` gave. The graft pays for a long answer.
+pub fn Grafts.reply(mut g: Grafts, move a: nerve.Answer) {
+    if g.heard >= g.held.len() || !g.held[g.heard].waits { return }
+    if !a.no.is_empty() { g.held[g.heard].leave(a.no, "", g.ticks, mut g.said) } else if !g.held[g.heard].pay(a.bytes.len()) { g.held[g.heard].late(g.ticks, mut g.said) } else { g.held[g.heard].inbox = a.bytes }
+}
+/// The next ask of a graft that the game must answer.
+fn Grafts.turn(mut g: Grafts) -> Option<(str, Vec<u8>)> {
+    while !g.queue.is_empty() {
+        while g.heard < g.held.len() {
+            if !g.held[g.heard].waits { g.held[g.heard].most = g.share(g.heard) }
+            let went = g.held[g.heard].hear(g.queue[0], g.rules, g.ticks, mut g.said)
+            if went is .Asks { name, data } { return .Some((name, data)) }
+            g.heard += 1
+        }
+        g.heard = 0
+        let _ = g.queue.try_remove(0)
+    }
+    .None
+}
+
+/// Runs what `e` starts, or goes on where the graft waited.
+fn Held.hear(mut h: Held, e: Event, r: Rules, tick: u64, mut said: Vec<str>) -> Went {
+    if !h.off.is_empty() { return .Off }
+    let first = if h.waits {
+        h.waits = false
+        h.m.answer([.I32(h.inbox.len().to_u32())], 0)
+    } else {
+        h.event = "on ${e.name}"
+        h.inbox = e.data.clone()
+        h.m.start("graft_call", [.I32(nerve.EVENT), .I64(h.state), .I32(h.inbox.len().to_u32())], h.most)
+    }
+    h.run(first, r, tick, mut said)
+}
+/// Runs one call that has nothing to ask the game. Gives what the call returned, or 0.
+fn Held.whole(mut h: Held, what: u32, data: [u8], r: Rules, tick: u64, mut said: Vec<str>) -> u64 {
+    if !h.off.is_empty() { return 0 }
+    h.inbox = data.to_vec()
+    h.fuel = r.fuel * 8
+    h.most = h.fuel
+    let first = h.m.start("graft_call", [.I32(what), .I64(h.state), .I32(h.inbox.len().to_u32())], h.fuel)
+    let went = h.run(first, r, tick, mut said)
+    h.fuel = r.fuel
+    match went {
+        .Done { value } => value
+        .Asks { name, .. } => {
+            h.leave("asked for `$name` before the game began", "Build it again with bones graft build.", tick, mut said)
+            0
+        }
+        .Off => 0
+    }
+}
+/// Its state by names, which a newer build of it understands too. Empty when it cannot tell.
+fn Held.plain(h: Held, r: Rules) -> Vec<u8> {
+    let c = h.clone()
+    let quiet: Vec<str> = []
+    c.waits = false
+    let _ = c.whole(nerve.SAVE, [], r, 0, mut quiet)
+    if c.off.is_empty() { c.kept } else { [] }
+}
+fn Held.run(mut h: Held, move first: wasm.Step, r: Rules, tick: u64, mut said: Vec<str>) -> Went {
+    let s = first
+    loop {
+        match s {
+            .Done(values) => {
+                h.settle()
+                return Went.Done { value: if values.is_empty() { 0 } else { values[0].u64() } }
+            }
+            .Tired => {
+                h.late(tick, mut said)
+                return .Off
+            }
+            .Broken(fault) => {
+                h.trail = h.m.trail()
+                let (why, todo) = h.why(fault)
+                h.leave(why, todo, tick, mut said)
+                return .Off
+            }
+            .Ask(call) => {
+                let door = h.m.code.imports[call.import].name.clone()
+                let a = [v.u32() for v in call.values]
+                if door == "bones_graft_take" && a.len() == 2 {
+                    let n = std.num.min(a[1].to_u64(), h.inbox.len())
+                    let bytes = h.inbox.slice(0, n)
+                    if !h.pay(n) { s = .Tired } else if !h.m.write(a[0], bytes) { return h.lied(tick, mut said) } else { s = h.m.answer([], 0) }
+                } else if door == "bones_graft_ask" && a.len() == 4 {
+                    if a[1] > LONG_NAME { return h.lied(tick, mut said) }
+                    let name = if h.m.read(a[0], a[1]) is .Some(b) { std.text.from_utf8_lossy(b) } else { return h.lied(tick, mut said) }
+                    if h.m.read(a[2], a[3]) is .None { return h.lied(tick, mut said) }
+                    // Only its state may be long, and that costs it. A log line is cut anyway.
+                    let size = if name == ".log" { std.num.min(a[3], 2000) } else { a[3] }
+                    if name != ".state" && size.to_u64() > LONG_ASK {
+                        h.leave("said ${size / 1024} KB at once with `${short(name)}`; it may be ${LONG_ASK / 1024}", "Let it say less, or in parts.", tick, mut said)
+                        return .Off
+                    }
+                    if !h.pay(a[1].to_u64() + size.to_u64()) {
+                        s = .Tired
+                        continue
+                    }
+                    let data = if h.m.read(a[2], size) is .Some(b) { b.to_vec() } else { return h.lied(tick, mut said) }
+                    h.asked += 1
+                    if h.asked > r.asks {
+                        h.leave("asked the game for more than ${r.asks} things in one tick", "Let it ask less, or spread the work over several ticks.", tick, mut said)
+                        return .Off
+                    }
+                    if !name.starts_with(".") {
+                        if !h.may.contains(name) {
+                            h.leave("asked for `${short(name)}`, which its graft.toml does not name in `asks`", "Build it again with bones graft build, which writes that line.", tick, mut said)
+                            return .Off
+                        }
+                        h.waits = true
+                        return Went.Asks { name, data }
+                    }
+                    h.inbox = []
+                    match name {
+                        ".log" => if said.len() < 1000 { said.push("${h.name}: ${short(std.text.from_utf8_lossy(data))}") }
+                        ".random" => h.inbox = nerve.to_bytes(h.dice.unit())
+                        ".below" => {
+                            let i = nerve.In.new(data)
+                            h.inbox = nerve.to_bytes(h.dice.below((i.word(4) ?? 0).to_u32()))
+                        }
+                        ".state" => h.kept = data
+                        ".lost" => {
+                            h.leave("was built for another version of this game: it needs `${short(std.text.from_utf8_lossy(data))}` ${h.event}", "Build it again with the game's present api, or get a newer version.", tick, mut said)
+                            return .Off
+                        }
+                        _ => {}
+                    }
+                    s = h.m.answer([.I32(h.inbox.len().to_u32())], 0)
+                } else { return h.lied(tick, mut said) }
+            }
+        }
+    }
+}
+/// Copying costs time too. False when the graft cannot pay.
+fn Held.pay(mut h: Held, bytes: u64) -> bool {
+    h.paid += 100 + bytes / 4
+    h.m.used() + h.paid <= h.most
+}
+fn Held.late(mut h: Held, tick: u64, mut said: Vec<str>) { h.leave("ran out of time", "It had ${h.most} instructions left for this: let it do less for one event, or spread the work over several ticks.", tick, mut said) }
+/// What this call used comes off the tick's share.
+fn Held.settle(mut h: Held) {
+    h.fuel -= std.num.min(h.fuel, h.m.used() + h.paid)
+    h.paid = 0
+}
+fn Held.lied(mut h: Held, tick: u64, mut said: Vec<str>) -> Went {
+    h.leave("pointed outside its own memory", "It was not built with bones graft build.", tick, mut said)
+    .Off
+}
+/// Lets go of a graft.
+fn Held.leave(mut h: Held, why: str, todo: str, tick: u64, mut said: Vec<str>) {
+    if !h.off.is_empty() { return }
+    let place = "tick $tick, ${h.event}"
+    for t in if h.trail.is_empty() { h.m.trail() } else { h.trail.clone() } { if own(t, h.name) is .Some(f) {
+        place.push(", in ${h.name}.$f")
+        break
+    } }
+    h.off = "$why ($place)"
+    h.waits = false
+    said.push(goodbye(h.name, h.off, todo))
+}
+fn goodbye(name: str, off: str, todo: str) -> str { "Graft rejected: $name $off. The game goes on without it.${if todo.is_empty() { "" } else { " $todo" }}" }
+/// The function of a graft that a mangled name stands for, such as `on_kill`; nothing for functions of other packages.
+fn own(mangled: str, graft: str) -> Option<str> {
+    let at = "blood$$$graft"
+    if !mangled.starts_with(at) { return .None }
+    let rest = mangled[at.len()..mangled.len()].clone()
+    let end = rest.find("$") ?? rest.len()
+    let parts = rest[0..end].clone().split("_")
+    if parts.len() < 2 { return .None }
+    let name = std.text.join(parts.slice(0, parts.len() - 1), "_")
+    let doubled = "_$graft."
+    let f = if name.starts_with(doubled) { name[doubled.len()..name.len()].clone() } else { name }
+    if f == "graft_call" || f == "_graft" || f.is_empty() { .None } else { .Some(f) }
+}
+fn short(s: str) -> str {
+    let n = s.floor_char_boundary(std.num.min(s.len(), 400))
+    s[0..n].clone().replace("\n", " ")
+}
+/// What Blood noted about the moment a graft broke, in words, and what to do.
+fn Held.why(mut h: Held, f: wasm.Fault) -> (str, str) {
+    let mine = "The mistake is in the graft, not in the game: `bones graft test ${h.name}` helps to find it."
+    let kind: u64 = 0
+    if f.text == "stopped itself" { if h.m.start("__blood_last_trap_ptr", [], 10_000) is .Done(v) { if v.len() == 1 { if h.m.read(v[0].u32(), 4) is .Some(b) { kind = std.bytes.load_u32_le(b, 0).to_u64() } } } }
+    let what = match kind {
+        1 => "counted past the largest number its type holds"
+        2 => "divided by zero"
+        3 => "shifted a number too far"
+        4 => "read past the end of a list or text"
+        5 => "called a function with values it does not accept"
+        6 => "got a result that a function had promised not to give"
+        7 => "ran out of memory"
+        9 => "failed an `assert`"
+        10 => "cut a letter in half"
+        11 => "ran out of memory"
+        13 => "ran out of memory"
+        255 => "did not handle a failure"
+        _ => ""
+    }
+    if what.is_empty() { (f.text.clone(), mine) } else { (what.clone(), mine) }
+}

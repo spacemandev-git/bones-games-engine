@@ -5,7 +5,7 @@ the sea is back. Every bell you carry slows you, so choose: one long round, or s
 ashore and keeps one bell. At the end the bells you saved play the tune, with gaps where the others belong, and the lighthouse is lit.
 
 **Play.** WASD, arrows, left stick or a thumb on the left walk; Shift, a trigger or a wide pull run. Drag, right stick or a thumb on the right look.
-Walk over a bell to take it and under the frame to hang what you carry. M turns the sound off, Space starts again after the end.
+Walk over a bell to take it and under the frame to hang what you carry. M turns the sound off, Escape, Start or the button on a touch screen opens the pause menu, and Space starts again after the end.
 
 ## How it is made
 
@@ -22,6 +22,7 @@ Walk over a bell to take it and under the frame to hang what you carry. M turns 
 | --- | --- |
 | `CALM=1` | the sea stays out, and nothing is baked at the start: `tools/bones playtest low_tide --env CALM=1` |
 | `BONES_LIGHT=1` | less grass and smaller baked textures, for phones and weak cards |
+| `TOUCH=1` | shows the stick and the words for fingers before the first touch |
 | `DEMO=1` | the keeper walks a winning round alone |
 | `TIME=90` | starts that many seconds into the tide |
 | `X Z YAW PITCH` | where the keeper stands and looks, for pictures |

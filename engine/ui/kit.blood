@@ -120,6 +120,10 @@ pub struct Ui {
     /// The last input came from a finger, or from keys and gamepad.
     pub touch: bool = false
     pub nav: bool = false
+    /// The last input came from a gamepad: hints should name its buttons.
+    pub pad: bool = false
+    /// The player went to another window this frame.
+    pub away: bool = false
     /// Escape or gamepad B was pressed this frame.
     pub back: bool = false
     /// Fingers that went down on a stick, a button or anything else of this interface and are still there: for the game they do not count.
@@ -161,8 +165,14 @@ pub struct Ui {
     nav_x: i32 = 0
     nav_y: i32 = 0
     tab: i32 = 0
-    typed: Vec<u32> = []
+    /// What was typed this frame, in order: code points, and keys as `KEY_BIT` and their number.
+    strokes: Vec<u32> = []
     editing: bool = false
+    /// A text field has the focus and takes what a keyboard types.
+    typing: bool = false
+    /// The field whose pad of letters is open, and the frame it was last there.
+    padded: u64 = 0
+    pad_seen: u64 = 0
     /// The focused widget uses left and right itself.
     eats_x: bool = false
     repeat_key: u32 = 0
@@ -173,6 +183,8 @@ pub struct Ui {
     was_modal: u32 = 0
     faults: Vec<str> = []
 }
+/// Marks a key among `Ui.strokes`; code points are smaller.
+const KEY_BIT: u32 = 0x1000000
 pub fn Ui.new() -> Ui { Ui { canvas: Canvas.new(), theme: Theme {}, base: Theme {}, state_of: Map.new() } }
 /// Changes theme and accessibility. Cheap; call it when a setting changes.
 pub fn Ui.set_look(mut u: Ui, t: Theme, a: Access) {
@@ -205,17 +217,30 @@ pub fn Ui.begin(mut u: Ui, i: app.Input, p: Pad, w: u32, h: u32, dt: f32) {
     u.frame += 1
     u.keys.clear()
     u.buttons.clear()
-    u.typed.clear()
+    u.strokes.clear()
+    u.away = i.events.any { e => e.kind == app.EV_BLUR }
     for e in i.events {
-        if e.kind == app.EV_KEY_DOWN { u.keys.push(e.code) }
-        if e.kind == app.EV_TEXT && e.code >= 32 && e.code != 127 { u.typed.push(e.code) }
-        if e.kind == app.EV_TOUCH_DOWN { u.touch = true }
+        if e.kind == app.EV_KEY_DOWN || e.kind == app.EV_TOUCH_DOWN { u.pad = false }
+        if e.kind == app.EV_KEY_DOWN {
+            u.keys.push(e.code)
+            u.strokes.push(KEY_BIT + e.code)
+        }
+        if e.kind == app.EV_TEXT && e.code >= 32 && e.code != 127 && e.code < KEY_BIT { u.strokes.push(e.code) }
+        // A finger lifted before any came down is how a browser says that this is a phone.
+        if e.kind == app.EV_TOUCH_DOWN || e.kind == app.EV_TOUCH_UP && !u.pad { u.touch = true }
         if e.kind == app.EV_MOUSE_MOVE || e.kind == app.EV_BUTTON_DOWN {
             u.touch = false
-            if e.kind == app.EV_BUTTON_DOWN || (e.x - u.px).abs() + (e.y - u.py).abs() > 2.0 { u.nav = false }
+            if e.kind == app.EV_BUTTON_DOWN || (e.x - u.px).abs() + (e.y - u.py).abs() > 2.0 {
+                u.nav = false
+                u.pad = false
+            }
         }
     }
     for k in 0..15u32 { if p.hit[k.to_u64()] { u.buttons.push(k) } }
+    if u.buttons.len() > 0 || std.f32.max(std.f32.hypot(p.lx, p.ly), std.f32.hypot(p.rx, p.ry)) > 0.6 || std.f32.max(p.lt, p.rt) > 0.6 {
+        u.pad = true
+        u.touch = false
+    }
     // Before the scale may change: these fingers aimed at what the last frame showed.
     for e in i.events {
         if e.kind != app.EV_TOUCH_DOWN { continue }
@@ -261,6 +286,13 @@ pub fn Ui.begin(mut u: Ui, i: app.Input, p: Pad, w: u32, h: u32, dt: f32) {
     let _ = ox
     u.wheel = i.wheel
     u.steer(i, p)
+    if u.padded != 0 && u.pad_seen + 1 < u.frame { u.padded = 0 }
+    // Back closes the pad of letters only, not the page under it.
+    if u.padded != 0 && u.back {
+        u.back = false
+        u.focus = u.padded
+        u.padded = 0
+    }
     u.hot = 0
     u.busy = false
     if !u.touch || u.held || u.released {
@@ -281,7 +313,10 @@ pub fn Ui.begin(mut u: Ui, i: app.Input, p: Pad, w: u32, h: u32, dt: f32) {
     u.layer = 0
     u.modal = 0
     u.tip = .None
+    // A tap beside the field puts the phone's keyboard away.
+    if u.touch && u.typing && u.pressed && u.hot != u.focus { u.focus = 0 }
     u.editing = false
+    u.typing = false
     u.eats_x = false
     let root = Rect { x: u.safe.left, y: u.safe.top, w: u.w - u.safe.left - u.safe.right, h: u.h - u.safe.top - u.safe.bottom }
     u.nodes.push(Node { id: 1, kind: .Group, name: "screen", area: Area { dir: .Stack, w: .Px(root.w), h: .Px(root.h) }, r: root, nw: root.w, nh: root.h, clip: rect(0.0, 0.0, u.w, u.h) })
@@ -305,7 +340,10 @@ fn Ui.steer(mut u: Ui, i: app.Input, p: Pad) {
             step = u.repeat_key
         }
     } else { u.repeat_key = 0 }
-    if step == app.KEY_BACKSPACE || step == 76 { if !u.keys.contains(step) { u.keys.push(step) } }
+    if step == app.KEY_BACKSPACE || step == 76 { if !u.keys.contains(step) {
+        u.keys.push(step)
+        u.strokes.push(KEY_BIT + step)
+    } }
     u.nav_x = if step == app.KEY_LEFT { -1 } else if step == app.KEY_RIGHT { 1 } else { 0 }
     u.nav_y = if step == app.KEY_UP { -1 } else if step == app.KEY_DOWN { 1 } else { 0 }
     u.tab = if step == app.KEY_TAB { if i.held(app.KEY_LSHIFT) { -1 } else { 1 } } else { 0 }

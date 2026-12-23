@@ -1,0 +1,83 @@
+/// `nerve`: what a graft is written with. Grafts are mods for Bones games; the nerve connects one to the body it is attached to. See `docs/GRAFTS.md`.
+///
+///     fn on(mut m: Mine, e: api.Event) needs { api.World, nerve.Me } {
+///         match e {
+///             .Killed { kind, at, .. } => { let _ = api.World.spawn("ghost", at) }
+///             _ => {}
+///         }
+///     }
+namespace nerve
+
+/// The only two doors out of a graft. Use `Me` and the game's own services instead.
+pub extern service Host {
+    /// Asks the game something. The graft rests until the answer is there; returns its length.
+    fn ask(name: [u8], data: [u8]) -> u32 = "bones_graft_ask";
+    /// Copies the answer, or the event that came.
+    fn take(mut out: [u8]) = "bones_graft_take";
+}
+/// What every graft has, whatever the game.
+pub service Me {
+    /// A line in the game's log, with the graft's name before it. For whoever writes the graft.
+    fn log(text: str)
+    /// Random numbers from the game: 0 up to but not including 1, the same on every machine that plays this round.
+    fn random() -> f32
+    /// A random whole number below `n`; 0 when `n` is 0.
+    fn below(n: u32) -> u32
+}
+pub layer Me.Graft: Me needs { Host } {
+    fn log(text: str) { let _ = Host.ask(".log", text) }
+    fn random() -> f32 { ask(".random", Out.new()) }
+    fn below(n: u32) -> u32 {
+        let o = Out.new()
+        Data.put(n, mut o)
+        ask(".below", o)
+    }
+}
+/// For the calls that `@derive(graft.Api)` writes.
+pub fn ask<T: Data>(name: str, o: Out) -> T needs { Host } {
+    let n = Host.ask(name, o.bytes)
+    let i = In.new(taken(n))
+    let x: T = Data.blank()
+    Data.get(mut x, mut i)
+    // Never happens with the real game: it answers with what its api package says.
+    assert i.lost.is_empty()
+    x
+}
+/// The same for calls that return nothing.
+pub fn tell(name: str, o: Out) needs { Host } { let _ = Host.ask(name, o.bytes) }
+fn taken(n: u32) -> Vec<u8> needs { Host } {
+    let v: Vec<u8> = Vec.filled(n.to_u64(), 0u8)
+    if n > 0 { Host.take(mut v) }
+    v
+}
+
+/// What the game wants from a graft.
+pub const START: u32 = 0
+pub const EVENT: u32 = 1
+pub const SAVE: u32 = 2
+pub const LOAD: u32 = 3
+/// Answers one call of the game. `h` is the graft's state between calls, `n` the bytes that came along.
+pub fn run<M: Data + std.Storable, E: Data>(what: u32, h: u64, n: u32, on: (mut M, E) -> ()) -> u64 needs { Host } {
+    if what == START {
+        let fresh: M = Data.blank()
+        return std.hot.box_new(move fresh)
+    }
+    let m: M = std.hot.box_take(h)
+    if what == EVENT {
+        let i = In.new(taken(n))
+        let e: E = Data.blank()
+        Data.get(mut e, mut i)
+        if !i.lost.is_empty() { let _ = Host.ask(".lost", i.lost) } else if !i.strange && !i.odd { on(mut m, e) }
+    } else if what == SAVE {
+        let o = Out.new()
+        Data.put(m, mut o)
+        let _ = Host.ask(".state", o.bytes)
+    } else if what == LOAD {
+        let i = In.new(taken(n))
+        Data.get(mut m, mut i)
+    }
+    std.hot.box_put(h, move m)
+    h
+}
+/// What `graft_call` provides, beside the game's own `World.Graft`.
+pub bundle Live = { Host, Me.Graft }

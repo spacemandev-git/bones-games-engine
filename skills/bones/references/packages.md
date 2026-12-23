@@ -300,7 +300,7 @@ fn hud(mut u: ui.Ui, a: app.App, pad: ui.Pad, health: f32) {
 ```
 
 ### sprite: whole 2D games
-Its own frame: no `gfx.Frame`. Start from `games/sprite_demo`.
+Its own frame: no `gfx.Frame`. Start from `games/sprite_demo`: a platformer, a shooter over the sea, a crypt from above and a village, one file each.
 ```blood
 fn hero(mut b: sprite.Batch) -> u32 { b.sheet.add(sprite.Art.from_text([".r.", "rrr"], [("r", 0xd04040)])) }
 ```
