@@ -88,7 +88,7 @@ pub struct Stage {
     grid: Grid
     ties: Ties = Ties {}
 }
-/// Something to send: `to` is the member, 0 everybody. `Session.tell` takes the rest.
+/// Something to send: `to` is the member, or 0 for everybody. `Session.tell` takes the rest.
 pub struct Post { pub to: u32, pub call: u16, pub reliable: bool, pub data: Vec<u8> }
 
 /// The machine that decides. Each tick: `pull`, simulate with `input`, `put` what changed, `push`.
@@ -240,6 +240,11 @@ pub fn Server.snapshot(mut s: Server, uid: u32) -> Vec<u8> {
     s.viewers[i].write(s.stage, mut s.desk)
     s.viewers[i].packet.clone()
 }
+/// Leaves a member out of `publish` until told otherwise: their turn is in another tick, or nothing was heard from them for a while.
+pub fn Server.idle(mut s: Server, uid: u32, idle: bool) {
+    let i = s.viewer(uid)
+    s.viewers[i].idle = idle
+}
 /// Puts a snapshot for every member into `out`, one after the other on this thread. On many threads, with the same bytes:
 /// ```
 /// s.prepare()
@@ -249,7 +254,7 @@ pub fn Server.snapshot(mut s: Server, uid: u32) -> Vec<u8> {
 /// ```
 pub fn Server.publish(mut s: Server) {
     s.prepare()
-    for i in 0..s.viewers.len() { s.viewers[i].write(s.stage, mut s.desk) }
+    for i in 0..s.viewers.len() { if !s.viewers[i].idle { s.viewers[i].write(s.stage, mut s.desk) } }
     s.post()
 }
 /// First part of `publish`: sorts all things by where they are.
@@ -264,7 +269,7 @@ pub fn Server.prepare(mut s: Server) {
 /// Second part: the snapshots of some viewers. They touch nothing but themselves.
 pub fn write_all(w: Stage, mut some: [Viewer]) {
     let desk = Desk {}
-    for i in 0..some.len() { some[i].write(w, mut desk) }
+    for i in 0..some.len() { if !some[i].idle { some[i].write(w, mut desk) } }
 }
 /// Last part: moves the snapshots into `out`.
 pub fn Server.post(mut s: Server) {
@@ -275,15 +280,18 @@ pub fn Server.post(mut s: Server) {
 }
 /// Bytes of words for one member that may be told in one tick.
 const MOST_TOLD: u64 = 1048576
-/// Your own words to a member (0: to everybody), through `out`: they come out of `Session.mail` or `Room.mail` over there. `call` is below 65530.
+/// From here on calls belong to the engine.
+const OWN_CALLS: u16 = 65000
+/// Your own words to a member (0: to everybody), through `out`: they come out of `Session.mail` or `Room.mail` over there. `call` is below 65000.
 /// False when they are not here, or were told more than a megabyte in this tick.
 pub fn Server.tell(mut s: Server, uid: u32, call: u16, data: [u8], reliable: bool) -> bool {
-    if uid == 0 && call < CALL_SNAPSHOT && data.len() <= MOST_TOLD {
+    if call >= OWN_CALLS { return false }
+    if uid == 0 {
         s.out.push(Post { to: 0, call, reliable, data: data.to_vec() })
         return true
     }
     let i = s.uids.find(uid).to_u64()
-    if i >= s.viewers.len() || call >= CALL_SNAPSHOT { return false }
+    if i >= s.viewers.len() { return false }
     if s.viewers[i].told_at != s.tick {
         s.viewers[i].told_at = s.tick
         s.viewers[i].told = 0

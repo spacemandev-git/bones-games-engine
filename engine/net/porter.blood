@@ -2,7 +2,7 @@
 ///
 /// A question costs the server one hash until the asker has shown that packets reach the address it writes from; nothing is kept for
 /// it until then, and no answer is larger than its question. Only then come the costly keys, at most `per_second` times, and a place
-/// among `half_open`, where the newest takes the place of the oldest.
+/// among `half_open`, where the newest takes the place of the oldest. One address gets `per_address` of these a second.
 namespace net
 
 /// What the porter makes of a packet.
@@ -21,6 +21,9 @@ pub struct PorterDesc {
     pub half_open: u64 = 4096
     /// Handshakes begun per second, about 60 microseconds of one core each.
     pub per_second: u64 = 1000
+    /// As many of them from one address (`from >> 16`): whoever asks more leaves the rest to others. A school behind one address comes in
+    /// one after the other.
+    pub per_address: u64 = 50
     /// What each session may take up.
     pub limits: Limits = Limits {}
 }
@@ -42,7 +45,10 @@ pub struct Porter {
     guests: Vec<Option<Guest>>
     /// The first 8 bytes of each guest's question.
     marks: Vec<u64>
-    next_id: u32
+    next: u64 = 0
+    /// Handshakes begun in this second, by address.
+    asked: Vec<u64>
+    second: u64 = 0
     pub welcomed: u64 = 0
     /// Packets that led to nothing.
     pub dropped: u64 = 0
@@ -50,6 +56,8 @@ pub struct Porter {
 /// How long a cookie is good, and a place at the door, in milliseconds.
 const COOKIE_AGE: u64 = 10000
 const GUEST_AGE: u64 = 15000
+/// Places in which addresses are counted; two may share one.
+const ADDRESSES: u64 = 4096
 
 /// `secret` is the server's own, the same for ever: `ServerKey.of(secret)` is what clients carry. `entropy` must be 32 bytes nobody can
 /// guess, new at every start.
@@ -65,8 +73,8 @@ pub fn Porter.new(desc: PorterDesc, secret: [u8; 32], entropy: [u8; 32]) -> Port
         purse: desc.per_second * 1000
         guests: Vec.from_fn(n) { _ => Option<Guest>.None }
         marks: Vec.filled(n, 0u64)
-        next_id: std.bytes.load_u32_le(std.hash.blake3_derive_key("bones net session number 1", entropy), 0)
-        desc: PorterDesc { game: desc.game.clone(), version: desc.version, half_open: n, per_second: desc.per_second, limits }
+        asked: Vec.filled(ADDRESSES, 0u64)
+        desc: PorterDesc { game: desc.game.clone(), version: desc.version, half_open: n, per_second: desc.per_second, per_address: desc.per_address, limits }
     }
 }
 /// What clients must know.
@@ -112,18 +120,29 @@ fn Porter.hear(mut p: Porter, now: u64, t: u64, from: u64, packet: [u8]) -> Answ
     let most = p.desc.per_second * 1000
     p.purse = std.num.min(p.purse + (t - p.filled) * p.desc.per_second, most)
     p.filled = t
-    if p.purse < 1000 { return .Drop }
+    if p.second != t / 1000 {
+        p.second = t / 1000
+        p.asked = Vec.filled(ADDRESSES, 0u64)
+    }
+    let place = std.bytes.load_u32_le(p.cookie(0, from >> 16, zeros(32)), 8).to_u64() % ADDRESSES
+    if p.purse < 1000 || p.asked[place] >= p.desc.per_address { return .Drop }
+    p.asked[place] += 1
     p.purse -= 1000
     let noise = Noise.new(PROLOGUE, p.key.key)
     let plain: [u8; 182] = [0u8; 182]
     if !noise.hear_ask(p.secret, packet[ASK_KEY..], mut plain) { return .Reply(word(REFUSE, ask, b"\x02")) }
     let theirs = std.bytes.load_u32_le(plain, 8)
     let no = if plain[0..8] != p.tag[0..8] { "This server runs ${short(p.desc.game)}, another game." } else if theirs < p.desc.version { "This server runs version ${p.desc.version} and you have version $theirs. Update the game." } else if theirs > p.desc.version { "This server still runs version ${p.desc.version} and you have version $theirs. Try again later." } else { "" }
-    let id = p.next_id
+    let (at, id) = (0u64, 0u32)
     let said = std.bytes.Bytes.new()
     if no.is_empty() {
-        if id == 0 { id = 1 }
-        p.next_id = id.wrapping_add(1)
+        // The place goes round, and what is before it is left to chance: from their own number nobody learns those of others.
+        let n = p.guests.len()
+        at = p.next % n
+        p.next += 1
+        let chance = (std.bytes.load_u32_le(std.hash.blake3_derive_key("bones net session number 1", p.well), 0) & 0x7fffffff).to_u64()
+        id = (chance / n * n + at).to_u32()
+        if id == 0 { id = n.to_u32() }
         said.push_byte(1)
         said.push_u32_le(id)
         said.push_u32_le(std.num.min(p.desc.limits.message, 0xffffff).to_u32())
@@ -141,7 +160,6 @@ fn Porter.hear(mut p: Porter, now: u64, t: u64, from: u64, packet: [u8]) -> Answ
     if !good { return .Drop }
     if no.is_empty() {
         let k = noise.split()
-        let at = id.to_u64() % p.guests.len()
         p.guests[at] = .Some(Guest { id, at: t, ask: key_at(ask), in_key: k.0, out_key: k.1, answer: reply.clone() })
         p.marks[at] = mark
     }
@@ -164,6 +182,8 @@ fn Porter.knock(mut p: Porter, now: u64, t: u64, packet: [u8]) -> Answer {
         // Kept without its keys, so that a late copy of the question is known.
         p.guests[at] = .Some(Guest { id, at: g.at, ask: g.ask, in_key: [0u8; 32], out_key: [0u8; 32], answer: [], inside: true })
     }
+    s.dice = std.hash.blake3_derive_key("bones net session dice 1", p.well)
+    p.well = std.hash.blake3_derive_key("bones net session well 1", p.well)
     p.welcomed += 1
     .Welcome { session: s, hello }
 }
