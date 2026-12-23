@@ -87,6 +87,7 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - `tools/bones playtest` tells what it is doing without a terminal too, and what it has found when it is interrupted.
 
 ### Changed
+- Browser: a phone or tablet is known as one from the first frame, so the title is large and names no keys before the first touch (`Ui.touch`).
 - The `coop` starter holds two: a third person reads that the room is full and plays on with a bot, instead of watching without knowing it. Its README says how to host and to join.
 - The Last Lamps and Lantern Eve save when the menu opens and when the window closes, so "Quit" loses nothing; "Continue" also goes on mid-sea, and a wreck still returns to the last port. When nothing can be written they say so.
 - The settings screen shows "Voices", "Subtitles" and "Vibration" only in games that say they use them: set `speaks`, `subtitled` or `shakes` of `ui.Settings` (`k.settings` in kit games).
@@ -110,6 +111,7 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - `tools/bones playtest` looks for one goal by random moves for a minute at most, and says when a slow start of the game makes the test long.
 
 ### Fixed
+- Browser: games with mouse look can be played by finger. Play used to catch the mouse for a finger too, and the browser then reported every touch at one frozen place: stick, buttons and pause were dead (`games/start_third`, `start_first`, `voyage`, `village` and every `kit` game with `mouse_look`).
 - Touch screens on Linux and Windows: a finger no longer arrives as a mouse too, which clicked twice and hid the buttons for fingers, and a touch that the system cancels is lifted.
 - The Last Lamps: the chart opens from a button on touch screens and closes with a tap, and its key can be changed in the settings.
 - First Game can be played by touch and by gamepad; Low Tide waits while you are in another window, and Space no longer skips its results.
