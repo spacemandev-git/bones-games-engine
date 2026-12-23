@@ -51,7 +51,7 @@ pub fn Session.newest(s: Session) -> bool         // the packet just received is
 pub fn Session.moved(mut s: Session)              // packets now go to another address: start gently there
 pub fn session_id(packet: [u8]) -> u32            // which session a packet is for; 0: none yet, ask the Porter
 // The server's first answer keeps no state and is no larger than the question (cookie), so forged senders cost nothing.
-pub struct PorterDesc { game, version, half_open = 4096, per_second = 1000, limits: Limits }
+pub struct PorterDesc { game, version, half_open = 4096, per_second = 1000, per_address = 50, limits: Limits }
 pub struct Porter { .. }                          // the server's door: secret key, cookies, versions
 pub fn Porter.new(d: PorterDesc, secret: [u8; 32], entropy: [u8; 32]) -> Porter
 pub fn Porter.answer(mut p: Porter, now: u64, from: u64, packet: [u8]) -> Answer    // .Reply(bytes) | .Welcome { session, hello } | .Drop
@@ -71,7 +71,7 @@ pub struct RealmDesc { game, version, port, tick_rate = 20, players = 2000, serv
 pub fn serve<W: World>(d: RealmDesc, mut w: W) -> u8     // until told to stop (SIGTERM: closes the door, saves, says goodbye); the exit status
 
 // realm/visit.blood: the player's side; native and browser
-let v = realm.Visit.open("ws://127.0.0.1:47900", key, "market", 1, hello)   // udp://… natively; wss:// in browsers
+let v = realm.Visit.open("ws://127.0.0.1:24700", key, "market", 1, hello)   // udp://… natively; wss:// in browsers
 v.pump(now); v.client.drive(mut me, id, input); v.client.sample(id); v.tell(call, data, reliable); v.mail; v.flush(now); v.state()
 ```
 How it stands in `mmo` now (`games/realm_demo` is the smallest world, `games/realm_visitor` walks in it):
@@ -116,7 +116,8 @@ pub fn Server.cork();  .flush();  .waiting(id) -> u64;  .is_open(id);  .address_
 pub fn Server.udp_send(to: u64, data) -> bool      // the UDP socket of the same port number; `to` and `from` are ip << 16 | port, as in `net`
 pub fn Client.dial(url) -> Client;  .poll(now, mut messages: Vec<Vec<u8>>);  .send(data) -> bool;  .state() -> State;  .close(code, why);  .stop()
 pub enum State { Connecting, Open, Closing, Closed { code, why } }
-// needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Dns, std.os.Libc }; Dep { name: "ws", caps: [.Net, .Clock, .Random], allow_ffi: true }
+// needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Dns, std.tasks.Tasks, std.os.Libc }; Dep { name: "ws", caps: [.Net, .Clock, .Random, .Scheduler], allow_ffi: true }
+// `gate`: please add `.Scheduler` to the ws line of engine/realm/package.blood. It does no harm before ws uses threads; ws is pushed with them once `mmo` has it.
 ```
 
 ```blood
