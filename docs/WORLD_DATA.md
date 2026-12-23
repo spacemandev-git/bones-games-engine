@@ -32,8 +32,8 @@ While recording, nothing may move by itself in the player's name: no autopilot, 
 the clock (a camera that eases, dust) moves in the tick and not while drawing, since only some ticks are drawn.
 
 ## What is in a set
-`dataset.json` says what and how: game, size, `fps`, `every` (ticks from one frame to the next; a tick is 1/60 s), layers, the names of the actions, the names
-of the classes, and for each split its shards with sizes and SHA-256. `episodes.jsonl` has one line for each episode: `id`, `split`, `shard`, `seed`,
+`dataset.json` says what and how: game, size, `fps`, `every` (ticks from one frame to the next; a tick is 1/60 s), layers, the names of the actions, the classes
+by name with their numbers, and for each split its shards with sizes and SHA-256. `episodes.jsonl` has one line for each episode: `id`, `split`, `shard`, `seed`,
 `variant`, `varied` in words, `player` (who acted), `frames`, `ticks`, `end`, `hash`, and how lively it is (`still`, `idle`).
 
 A shard is a tar file. An episode lies in one shard, its frames in order. Files of one frame share their name up to the first dot, as WebDataset readers expect.
@@ -46,10 +46,10 @@ A shard is a tar file. An episode lies in one shard, its frames in order. Files 
 | `E000123-000456.labels.npz` | a zip file, for `numpy.load` | the arrays below, one for every label |
 | … `depth` | float16, h x w | metres **along the camera's axis**, not along the ray; `inf` where there is only sky |
 | … `ids` | uint32, h x w | which object: 0 sky, 1 nobody said, 2 ground, 3 water, 4 plants, 10 cloth, from 256 on single things |
-| … `classes` | uint8, h x w | index into `classes`; 0 nothing, 1 nobody said, from 64 on a game's own |
+| … `classes` | uint16, h x w | the number of a class, by name in `classes` of `dataset.json`; 0 nothing, 1 nobody said, from 64 on a game's own |
 | … `normals` | int8, h x w x 3 | direction of the surface in the world, times 127; 0 for sky |
 | … `flow` | float16, h x w x 3 | `x, y`: pixels to where the same spot of the same thing was **in the frame before**, y down. `seen`: 1 when it was to be seen there, else 0 |
-| … `marks` | uint8, h x w | 0 as labelled; 1 something see-through lies in front of it; 2 nobody described this surface; 3 both |
+| … `marks` | uint8, h x w | a sum: 1 something see-through lies in front of it; 2 nobody described this surface; 4 an edge, where the smoothed picture holds another surface too |
 | `E000123-000456.json` | object | `tick`, `camera`, `state`, `action`, `reward` |
 
 Arrays have their first row at the top. A label belongs to the one point in the middle of its pixel and is never a mean, while the picture has smooth edges.
