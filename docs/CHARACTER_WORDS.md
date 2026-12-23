@@ -102,25 +102,25 @@ Lengths are metres on a person of 1.86.
 | `cheeks` | 0 to 3 | fullness |
 | `brow` | 0 to 3 | strength |
 | `lip` | 0 to 2.5 | fullness |
-| `lash` | 0 to 1.5 | length |
+| `lash` | 0 to 1.5 | length; not in flat planes |
 | `anger` | -1 to 1.5 | brows drawn down, below 0 lifted; flat planes only |
 | `smile` | -1 to 1.5 | corners of the mouth lifted; flat planes only |
 | `round` | 0 to 2 | full cheeks and jaw; flat planes only |
 | `long` | 0.8 to 1.3 | length of the lower face; flat planes only |
 | `iris` | 0.4 to 1.8 | size, 1.4 for animals |
 | `age` | -1 to 3 | 0 smooth to 1 wrinkled, above that deep furrows; children below 0 |
-| `freckles` | 0 to 1 | 0 to 1 |
+| `freckles` | 0 to 1 | 0 to 1; not in flat planes |
 | `stubble` | 0 to 1 | 0 to 1 |
 | `point` | 0 to 1 | 0 round to 1 pointed ears |
-| `real` | 0 to 1 | 0 the larger eyes of painted people, 1 eyes as in life |
-| `open` | 0.3 to 1.5 | how far the lids stand open, against 1 |
-| `slant` | -4 to 4 | outer corners of the eyes higher, below 0 lower |
-| `wide` | 0.7 to 1.3 | width of the face at the cheekbones, against 1; not in flat planes |
-| `broad` | 0.4 to 2 | width of the nose, against 1 |
-| `hump` | -2 to 2 | a nose bent out, below 0 bent in |
-| `mouth` | 0.5 to 1.6 | width of the mouth, against 1 |
-| `corners` | -2 to 2 | corners of the mouth higher or lower at rest |
-| `odd` | 0 to 3 | how much the two sides differ, against 1 |
+| `real` | 0 to 1 | 0 the larger eyes of painted people, 1 eyes as in life; natural faces only |
+| `open` | 0.3 to 1.5 | how far the lids stand open, against 1; natural faces only |
+| `slant` | -4 to 4 | outer corners of the eyes higher, below 0 lower; natural faces only |
+| `wide` | 0.7 to 1.3 | width of the face at the cheekbones, against 1; natural faces only |
+| `broad` | 0.4 to 2 | width of the nose, against 1; not in painted people |
+| `hump` | -2 to 2 | a nose bent out, below 0 bent in; not in painted people |
+| `mouth` | 0.5 to 1.6 | width of the mouth, against 1; not in painted people |
+| `corners` | -2 to 2 | corners of the mouth higher or lower at rest; natural faces only |
+| `odd` | 0 to 3 | how much the two sides differ, against 1; natural faces only |
 | `grin` | 0 to 2.5 | how far a smile goes outwards, against 1 |
 | `curl` | 0 to 2.5 | how far a smile goes up, against 1 |
 | `bare` | 0 to 2.5 | how much of the teeth a smile shows, against 1 |
@@ -197,19 +197,19 @@ Lengths are metres on a person of 1.86.
 | `nape` | 0 to 1 | the same behind, flat planes only |
 | `parting` | -180 to 180 | the parting in degrees, flat planes only |
 | `tip` | colour | as `tips` |
-| `tie` | colour | of the band of a ponytail |
+| `tie` | colour | of what ties it |
 | `sides` | -0.03 to 0.225 | over the ears |
 | `back` | -0.03 to 0.225 | at the neck |
-| `fringe` | 0.05 to 0.2284 | the lowest hair over the brows |
+| `fringe` | 0 to 0.225 | the lowest hair over the brows |
 | `open` | 0 to 2 | how far aside hair is drawn from the face |
 | `over` | 0 to 1 | 0 leaves the ears free, 1 covers them |
-| `short` | 0 to 1 | length and volume left at the sides, against the top |
+| `short` | 0 to 2 | length and volume left at the sides, against the top |
 | `layers` | 0 to 2 | 0 cuts all to one edge |
-| `rough` | 0 to 2 | tips that stand every way |
-| `wisps` | 0 to 4 | loose hairs |
-| `tied` | 0 to 0.225 | height of the knot of tied hair |
-| `ring` | 0 to 0.05 | radius of ringlets, metres |
-| `puff` | 0 to 0.1 | depth of tight coils, metres |
+| `rough` | 0 to 3 | tips that stand every way |
+| `wisps` | 0 to 5 | loose hairs |
+| `ring` | 0 to 0.05 | how wide a ringlet is, 0.0062; 0 none |
+| `puff` | 0 to 0.1 | how deep tight coils stand, 0.044; 0 none |
+| `tied` | 0 to 0.225 | height of the knot over the jaw |
 | `style` | swept, bun, crop | the mass of hair, painted only |
 
 **`braids`** Two braids that swing.
@@ -1170,6 +1170,7 @@ A name marked with a look is built only in that look, or differs there.
 | `sword_belt` | facet | Broad belt with a buckle |
 | `tunic` | painted | Tunic to the thigh, without sleeves |
 | `dress` | painted | Dress to the knees, without sleeves |
+| `tanktop` | painted | Shirt without sleeves, tucked in |
 | `bodice` | painted | Close top that leaves the waist free |
 | `sash` | painted | Cloth round the waist whose ends swing |
 

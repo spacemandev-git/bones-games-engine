@@ -28,6 +28,7 @@ function who(ctx, what) {
   if (/\.(glb|gltf)$/i.test(what.trim())) return foreign(what.trim())
   const list = [], from = []
   for (const w of what.split(',').map(s => s.trim()).filter(Boolean)) {
+    if (/^person:/.test(w)) { list.push({ name: w, ready: true }); from.push(w); continue }
     if (/^[a-z][a-z0-9_]*$/.test(w)) {
       if (!games().includes(w)) { list.push({ name: w, ready: true }); from.push(w); continue }
       const f = ofGame(w); list.push(...recipes(readFileSync(f, 'utf8'), w)); from.push(rel(f)); continue
@@ -130,7 +131,7 @@ async function list(ctx, a) {
   const kind = SORTS[a.what.trim()]; if (!kind) throw new Refusal(`there is no list of "${a.what}"`, `pick one of ${Object.keys(SORTS).join(', ')}`)
   const t = await words(ctx), look = a.look ?? 'real'; if (kind === 'socket') return { text: t.socket.map(s => s.join(': ')).join('\n') }
   // A look's own entry stands before a common one.
-  const own = new Set(t.ready.filter(r => r[1] === look).map(r => r[0] + r[2])), names = kind === 'move' ? t.move.map(m => [m[0], '']) : kind === 'face' ? SHAPES.map(s => [s, '']) : kind === 'mood' ? MOODS.map(s => [s, '']) : kind === 'character' ? t.character.map(m => [m[0], '']) : t.ready.filter(r => r[0] === kind && (r[1] === look || !r[1] && !own.has(r[0] + r[3]))).map(r => [r[2], r[3]])
+  const own = new Set(t.ready.filter(r => r[1] === look).map(r => r[0] + r[2])), names = kind === 'move' ? t.move.map(m => [m[0], '']) : kind === 'face' ? SHAPES.map(s => [s, '']) : kind === 'mood' ? MOODS.map(s => [s, '']) : kind === 'character' ? t.character.map(m => [m[0], '']) : t.ready.filter(r => r[0] === kind && (r[1] === look || !r[1] && !own.has(r[0] + r[2]))).map(r => [r[2], r[3]])
   const wear = 'wear tshirt color=main\nwear jeans\nwear trainers\n', text = n => BASE(look) + ({ cut: `${wear}hair ${n}`, beard: `${wear}hair crop\nbeard ${n}`, garment: `hair crop\n${['jeans', 'trousers', 'shorts', 'chinos'].includes(n) ? 'wear tshirt color=main\n' : ''}wear ${n}`, gear: `${wear}hair crop\ngear ${n}`, pose: `${wear}hair crop\npose ${n}`, face: `${wear}hair crop\nface shape=${n}`, mood: `${wear}hair crop\nmood ${n} amount=1`, move: `${wear}hair crop` }[kind] ?? '')
   const view = { cut: 'portrait', beard: 'portrait', face: 'face', mood: 'three' }[kind] ?? 'three', chars = kind === 'character' ? names.map(([n]) => ({ name: n, ready: true })) : kind === 'move' ? [{ name: 'it', text: text() }] : names.map(([n]) => ({ name: n, text: text(n) }))
   const out = shot(ctx, a.what.trim(), a.out), square = view !== 'three', cellsOf = names.map(([n], i) => kind === 'move' ? { cell: `0/three:0:${n}:0.7`, label: n } : { cell: `${i}/${view}`, label: n })
