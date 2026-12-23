@@ -47,7 +47,7 @@ c.rig.nodes(world, c.model)                                             // a mat
 | `brace` | `Brace`: leans on a crate or barrel and pushes it, palms held on its edge, short steps, the leg behind straightening; `Load.piled` says how far the edge is below the top of its box |
 | `wrist` | `Wrists`: hands lag a few frames behind their arms and swing out when the arm stops, fingers last |
 | `creature` | `BeastDesc.dog/horse/cat` (walk, trot, gallop by speed), `BirdDesc`, `BugDesc`; `settle` fits them to a slope; `BeastWalker` steers a beast live and keeps planted paws where they are |
-| `treads` | `Treads`: feet for bodies with any number of legs up to 12. `tick(move, dt, ground)` moves the body and keeps standing feet where they landed; `spot(i)` is foot `i` in the body's space, for `bend`; `pole_of` gives it a knee that turns with the leg |
+| `treads` | `Treads`: feet for bodies with any number of legs up to 12. `tick(move, dt, ground)` moves the body and keeps standing feet where they landed; `spot(i)` is foot `i` in the body's space, for `bend`; `pole_of` gives it a knee that turns with the leg. `load()` is where the standing feet have their middle, `poise()` and `sway` the same and the bounce of the steps without jolts |
 | `knobs` | `Knobwork.parse(name, knobs, "0; 0.3 low 1 jaw 20; 0.42! low -0.4; 0.42 mark thud; 1.2 rest")`: a move for a body of any shape turns the knobs that body names; `!` arrives at full speed |
 | `spring` | `Spring` for tails, ears, hair, feelers; `ragdoll`, `drives`, `from_bodies` hand over to any physics |
 | `doll` | `Doll`: a powered ragdoll as data: stagger, fall, brace, lie, get up. Physics glue to copy into a game: `games/anim_demo/doll_phys.blood` |

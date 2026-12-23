@@ -33,6 +33,8 @@ pub struct Treads {
     pub phase: f32 = 0.0
     /// 0 standing, 1 on its way.
     pub stir: f32 = 0.0
+    /// The same without jolts: how much a body bobs and sways with its steps.
+    pub sway: f32 = 0.0
     /// Seconds of a whole stride at this speed.
     pub period: f32 = 1.0
     /// The plane under the feet against `at`: height, and rise per metre to the right and to the back.
@@ -42,6 +44,9 @@ pub struct Treads {
     /// Feet that came down in this tick, one bit each, for sound, dust and shaking.
     pub landed: u32 = 0
     foot: Vec<Footfall> = []
+    sway_v: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    over: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    over_v: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
     fresh: bool = true
 }
 pub fn Treads.place(t: Treads) -> Xf { Xf { p: t.at, q: math.Quat.from_rotation_y(t.yaw) } }
@@ -51,14 +56,36 @@ pub fn Treads.reset(mut t: Treads) { t.fresh = true }
 pub fn Treads.spot(t: Treads, i: u64) -> math.Vec3 { t.place().inverse().point(t.foot[i].at.add(v3(0.0, t.foot[i].up, 0.0))) }
 /// 0 standing; 0..1 on its way through the air.
 pub fn Treads.air(t: Treads, i: u64) -> f32 { if t.foot[i].air { std.f32.max(t.foot[i].u, 0.001) } else { 0.0 } }
-/// Where the feet that stand have their middle, against their homes: a body leans over them.
-pub fn Treads.load(t: Treads) -> math.Vec3 {
+/// Where the feet that stand have their middle, against their homes: a body leans over them. It jumps whenever one lifts or lands.
+pub fn Treads.load(t: Treads) -> math.Vec3 { t.stand().unwrap_or(math.Vec3.ZERO) }
+/// The same without jolts, for a body that must move softly; with all feet in the air it stays as it was.
+pub fn Treads.poise(t: Treads) -> math.Vec3 { t.over }
+fn Treads.stand(t: Treads) -> Option<math.Vec3> {
     let (sum, n) = (math.Vec3.ZERO, 0.0f32)
     for i in 0..t.legs.len() { if !t.foot[i].air {
         sum = sum.add(t.legs[i].home)
         n += 1.0
     } }
-    if n == 0.0 { math.Vec3.ZERO } else { sum.scale(1.0 / n) }
+    if n == 0.0 { .None } else { .Some(sum.scale(1.0 / n)) }
+}
+fn Treads.weigh(mut t: Treads, dt: f32) {
+    let goal = t.stand().unwrap_or(t.over)
+    if t.fresh {
+        t.over = goal
+        t.over_v = math.Vec3.ZERO
+    }
+    // Springs without a swing past their goal, about as quick as a step.
+    let w = 6.0 / (t.period * (1.0 - t.duty)).clamp(0.10, 0.40)
+    swingless(mut t.over, mut t.over_v, goal, w, dt)
+    let sway = v3(t.sway, 0.0, 0.0)
+    swingless(mut sway, mut t.sway_v, v3(t.stir, 0.0, 0.0), 14.0, dt)
+    t.sway = sway.x
+}
+fn swingless(mut x: math.Vec3, mut v: math.Vec3, goal: math.Vec3, w: f32, dt: f32) {
+    let (d, e) = (x.sub(goal), (-w * dt).exp())
+    let k = v.add(d.scale(w)).scale(dt)
+    x = goal.add(d.add(k).scale(e))
+    v = v.sub(k.scale(w)).scale(e)
 }
 /// Moves by `dt` towards the wanted movement and steps. `ground` gives the height at a world x, z.
 pub fn Treads.tick(mut t: Treads, want: Move, dt: f32, ground: |f32, f32| -> f32 from {}) {
@@ -124,6 +151,7 @@ pub fn Treads.tick(mut t: Treads, want: Move, dt: f32, ground: |f32, f32| -> f32
         t.foot[i] = f
     }
     t.lean(place, dt, ground)
+    t.weigh(dt)
     t.fresh = false
 }
 /// Where a foot would land `left` seconds from now, so that the body passes over it half way through the stance.
