@@ -47,6 +47,11 @@ pub struct Game {
     here: f32 = 1.0
     /// What was typed so far on the page "Play together".
     pub code: str = ""
+    /// What was pasted on the pages of an invitation: see invite.blood.
+    pub pasted: str = ""
+    /// Host: the friend's answer is in, the line is being made.
+    answered: bool = false
+    answered_at: f64 = 0.0
 }
 fn number(s: Option<str>) -> u64 { std.num.parse_u64(s ?? "") ?? 0 }
 
@@ -65,11 +70,11 @@ pub fn init() -> Game needs { rhi.Host, rhi.Plat, rhi.Net } {
     let cloth: [u32; 2] = [k.batch.add_mesh(squares(0), geo.Material { albedo: math.Vec3.new(0.78, 0.07, 0.06), rough: 0.9 }), k.batch.add_mesh(squares(1), geo.Material { albedo: math.Vec3.new(0.86, 0.83, 0.76), rough: 0.9 })]
     let ring = k.batch.add_mesh(circle(), geo.Material { albedo: math.Vec3.new(1.0, 0.95, 0.75), emissive: math.Vec3.new(0.9, 0.75, 0.35), rough: 0.9 })
     let far = k.batch.add_mesh(beyond(), geo.Material { rough: 1.0 })
-    // A browser reaches others only through a relay.
-    if rhi.Plat.is_web() == 0 || app.env("BONES_RELAY").is_some() { k.desc.more = ["Play together"] }
+    k.desc.more = ["Play together"]
     // The room is entered when the grafts are there: its host wants to know which.
-    let door = if app.env("BONES_NET").is_some() { Door.Waits } else { Door.Open }
-    let g = Game { k, level: l, online: net.Online.enter(room(0), "", ""), yard: Yard.new(7), bodies, cloth, ring, far, auto: number(app.env("BONES_AUTO")), stop: number(app.env("BONES_TICKS")).to_u32(), shelf, door, mode: app.env("BONES_NET") ?? "", at: app.env("BONES_ROOM") ?? "" }
+    let invited = app.env("BONES_INVITE") ?? ""
+    let door = if app.env("BONES_NET").is_some() || net.is_letter(invited, false) { Door.Waits } else { Door.Open }
+    let g = Game { k, level: l, online: net.Online.enter(room(0), "", ""), yard: Yard.new(7), bodies, cloth, ring, far, auto: number(app.env("BONES_AUTO")), stop: number(app.env("BONES_TICKS")).to_u32(), shelf, door, mode: if invited.is_empty() { app.env("BONES_NET") ?? "" } else { "hand-join" }, at: if invited.is_empty() { app.env("BONES_ROOM") ?? "" } else { invited } }
     for _ in 0..20u32 { g.walk() }
     g
 }
@@ -84,28 +89,6 @@ fn stage(mut k: kit.Kit) -> kit.Level needs { rhi.Host, rhi.Plat } {
 /// in a room the other one waits for that.
 const CALM: u32 = 10
 fn room(delay: u32) -> net.RoomDesc { net.RoomDesc { game: "bones owlets", version: 1, name: "keeper", members: 2, rollback: net.RollbackDesc { players: 2, hold: HOLD, delay } } }
-/// The page "Play together": open a room, or join one with its code.
-fn Game.together(mut g: Game) needs { rhi.Plat, rhi.Net } {
-    let u = g.k.ui
-    let (mode, back) = ("", u.back)
-    u.dialog("together", ui.Area { w: .Px(400.0), gap: 12.0 })
-    u.heading("Play together")
-    if u.button_as("Host a game", ui.Button { tone: .Accent }) { mode = "lan-host" }
-    u.offer_last()
-    u.text("Or enter the code that stands on your friend's screen:")
-    let entered = u.code_field("Room code", mut g.code, net.CODE_LETTERS, net.CODE_LEN)
-    if (u.button_as("Join", ui.Button { off: g.code.is_empty() }) || entered) && !g.code.is_empty() { mode = "lan-join" }
-    if u.button_as("@ui.back", ui.Button { tone: .Quiet }) { back = true }
-    u.close()
-    g.k.ui = u
-    if back || !mode.is_empty() { g.k.aside = false }
-    if mode.is_empty() { return }
-    // With BONES_RELAY set the same room is reached through the relay.
-    g.online.leave()
-    g.mode = mode.clone()
-    g.at = if mode == "lan-join" { g.code.clone() } else { "" }
-    g.door = .Waits
-}
 /// Leaves the room, if there is one, and goes on alone with a bot.
 fn Game.part(mut g: Game) needs { rhi.Plat, rhi.Net } {
     g.online.leave()
@@ -182,10 +165,11 @@ fn Game.meet(mut g: Game) needs { rhi.Plat, rhi.Net } {
     let closed = false
     let begins: Option<u64> = .None
     let luck = g.luck()
+    let hand = g.by_hand()
     let r = g.online.room
     if r.state == .Lobby {
         r.set_ready(true)
-        let alone = g.online.wire is .None || g.k.actions.pressed("dash")
+        let alone = g.online.wire is .None || !hand && g.k.actions.pressed("dash")
         if r.is_host() && r.all_ready() && (alone || r.present() >= 2) { let _ = r.start(luck) }
     }
     for e in std.mem.take(mut r.events) { match e {
@@ -389,7 +373,7 @@ fn Game.hud(mut g: Game) {
 /// Ends a scripted run at its tick and prints what `tools/net-two.sh` and `tools/net-web.mjs` compare.
 fn Game.finish(mut g: Game) needs { rhi.Plat } {
     let r = g.online.room.roll
-    if g.stop == 0 || g.online.room.state != .Playing || r.confirmed < g.stop { return }
+    if g.stop == 0 || g.k.menu == .Title || g.online.room.state != .Playing || r.confirmed < g.stop { return }
     if g.linger == 0 { app.log("net: result {\"tick\":${g.stop},\"hash\":${r.hash_at(g.stop) ?? 0},\"seat\":${r.me},\"caught\":${g.yard.caught},\"missed\":${g.yard.missed},\"won\":${g.yard.won()},\"rollbacks\":${r.stats.rollbacks}}") }
     // Stay a little, so the other gets our last inputs too.
     g.linger += 1
@@ -400,7 +384,7 @@ pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat, rhi.Net, std.tasks.Tasks }
     if !g.k.begin() { return }
     g.k.pads_page()  // the settings' page for gamepads, in browsers too
     if g.k.picked is .Some(_) { g.k.aside = true }
-    if g.k.aside { g.together() }
+    if g.k.aside && g.by_hand() { g.carry() } else if g.k.aside { g.together() }
     let dt = g.online.begin()
     g.mods()
     // Other grafts bring other files: open the garden again with them.
