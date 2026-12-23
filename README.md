@@ -94,8 +94,7 @@ pub fn init() -> Game needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
     let window = app.App.open("Bones starter", 1280, 720)
     // Land, sky, trees and grass. `stage.Scene` lists what else you can change: seed, hills, trees, sun, weather.
     let world = stage.Stage.new(stage.Scene { path: [p for p in PATH], hills: 5.0, sun_height: 23.0 })
-    let person = anim.HumanDesc { height: 1.72, hair_style: .Bun, … }
-    let hero = stage.Hero.new(mut world, person.make(), 0.3, 9.0, 0.15)
+    let hero = stage.Hero.new(mut world, "ranger", cast.Options { colours: [("cloak", red)] }, 0.3, 9.0, 0.15)
     …
     let (lantern, lantern_lit) = (world.build(LANTERN, "lit=0"), world.build(LANTERN, "lit=1"))   // a model from text
 ```

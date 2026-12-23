@@ -2,8 +2,10 @@
 namespace stage
 
 pub struct Hero {
-    /// Where the feet are, which way it faces, how fast it goes.
-    pub walker: anim.Walker
+    /// The character: `actor.play("cheer", true)` makes it do a move, `actor.walker.at` says where the feet are.
+    pub actor: cast.Actor
+    /// Something in the world to look at, or nothing.
+    pub look: Option<math.Vec3> = .None
     /// True in the frame a foot comes down, for the sound of steps.
     pub stepped: bool = false
     /// True once the player has done something.
@@ -11,42 +13,35 @@ pub struct Hero {
     pub walk_speed: f32 = 1.9
     pub run_speed: f32 = 5.0
     /// Metres from the camera to the hero.
-    pub distance: f32 = 4.6
-    model: u32
-    rig: anim.Rig
-    pose: Vec<anim.Xf>
-    world: Vec<anim.Xf>
-    skin: Vec<math.Mat4>
+    pub distance: f32 = 4.4
     view_yaw: f32
     view_pitch: f32 = 0.03
     /// Where the camera looks, following the hero softly.
     focus: math.Vec3
-    time: f32 = 0.0
     /// Seconds since the player last turned the view.
     rested: f32 = 0.0
     contacts: u8 = 3
-    /// The finger that walks and where it came down, and the finger that turns the view and where it was last. Id 0xffffffff: none.
+    /// The finger that walks and where it came down, and the finger that turns the view and where it was last.
     walk_finger: app.Touch = NO_TOUCH
     look_finger: app.Touch = NO_TOUCH
-    /// None or one.
-    cloaks: Vec<Cloak> = []
 }
 const NO_TOUCH: app.Touch = app.Touch { id: 0xffffffff, x: 0.0, y: 0.0 }
-/// Puts a character on the ground at x, z. `yaw` 0 faces -Z, positive turns left.
-pub fn Hero.new(mut s: Stage, who: anim.Character, x: f32, z: f32, yaw: f32) -> Hero needs { rhi.Host } {
+/// Puts a character of `cast` on the ground at x, z: "ranger", "explorer". `yaw` 0 faces -Z, positive turns left.
+/// A name or a part that `cast` does not know is told in the log, and the plain ranger comes instead.
+pub fn Hero.new(mut s: Stage, name: str, looks: cast.Options, x: f32, z: f32, yaw: f32) -> Hero needs { rhi.Host, rhi.Plat } {
+    let who = cast.make(name, looks) catch { cast.Bad { why } => {
+        app.log("hero: ${why}")
+        cast.make("ranger", cast.Options {}) catch { cast.Bad { why } => panic(why) }
+    } }
+    let actor = cast.Actor.new(mut s.batch, who)
     let at = s.ground(x, z)
-    Hero {
-        model: s.batch.add(who.model), rig: who.rig.clone(), pose: who.rig.rest.clone(), world: who.rig.rest.clone(), skin: Vec.filled(who.rig.skin.len(), math.Mat4.IDENTITY)
-        walker: anim.Walker { at, yaw }, view_yaw: yaw, focus: at
-    }
+    actor.walker.at = at
+    actor.walker.yaw = yaw
+    Hero { actor, view_yaw: yaw, focus: at }
 }
-/// Hangs a cloak of cloth round the hero's shoulders.
-pub fn Hero.wear_cloak(mut h: Hero, mut s: Stage, color: math.Vec3, trim: math.Vec3) needs { rhi.Host } {
-    let c = sew(h.rig, h.walker.place())
-    c.dye(mut s, h.rig, color, trim)
-    h.cloaks = [move c]
-}
-pub fn Hero.pos(h: Hero) -> math.Vec3 { h.walker.at }
+/// Arms up for joy, while the legs go on.
+pub fn Hero.cheer(mut h: Hero) { h.actor.play("cheer", true) catch { cast.Bad { .. } => {} } }
+pub fn Hero.pos(h: Hero) -> math.Vec3 { h.actor.walker.at }
 
 fn turn_to(from: f32, to: f32) -> f32 {
     let d = to - from
@@ -128,39 +123,33 @@ pub fn Hero.play(mut h: Hero, mut s: Stage, a: app.App) needs { rhi.Plat, std.ta
     let land = s.land
     let edge = (land.n - 1).to_f32() * land.cell * 0.5 - 30.0
     for _ in 0..s.steps {
-        h.time += dt
         h.rested += dt
         let (speed, turn) = (0.0f32, 0.0f32)
+        let yaw = h.actor.walker.yaw
         if wish > 0.0 {
-            let off = turn_to(h.walker.yaw, h.view_yaw + std.f32.atan2(-x, y))
+            let off = turn_to(yaw, h.view_yaw + std.f32.atan2(-x, y))
             turn = (off * 6.0).clamp(-5.0, 5.0)
             speed = if run { h.run_speed } else { h.walk_speed * wish } * smooth(2.6, 0.9, off.abs())
             // The view swings round behind the hero by itself.
-            if h.rested > 1.2 { h.view_yaw += turn_to(h.view_yaw, h.walker.yaw) * dt * 0.9 }
+            if h.rested > 1.2 { h.view_yaw += turn_to(h.view_yaw, yaw) * dt * 0.9 }
         }
-        h.walker.tick(h.rig, anim.Move { forward: speed, turn }, dt, mut h.pose, mut h.world) { u, v => land.height(u, v) }
-        h.walker.at.x = h.walker.at.x.clamp(-edge, edge)
-        h.walker.at.z = h.walker.at.z.clamp(-edge, edge)
-        if h.walker.go.forward > 0.4 && (h.walker.contacts & ~h.contacts) != 0 { h.stepped = true }
-        h.contacts = h.walker.contacts
-        for c in mut h.cloaks { c.tick(h.walker.place(), h.world, s.scene.weather.wind) }
-        h.focus = h.focus.lerp(h.walker.at, 1.0 - (-dt * 9.0).exp())
+        h.actor.tick(cast.Act { go: anim.Move { forward: speed, turn }, look: h.look }, dt) { u, v => land.height(u, v) }
+        h.actor.walker.at.x = h.actor.walker.at.x.clamp(-edge, edge)
+        h.actor.walker.at.z = h.actor.walker.at.z.clamp(-edge, edge)
+        let feet = h.actor.walker.contacts
+        if h.actor.walker.go.forward > 0.4 && (feet & ~h.contacts) != 0 { h.stepped = true }
+        h.contacts = feet
+        h.focus = h.focus.lerp(h.pos(), 1.0 - (-dt * 9.0).exp())
     }
 }
 /// Shows the hero in this frame.
-pub fn Hero.show(mut h: Hero, mut s: Stage) needs { rhi.Host, std.tasks.Tasks } {
-    let pose = h.pose.clone()
-    let world = h.world.clone()
-    anim.set_face(h.rig, anim.Face.of(.Proud).with(anim.BLINK_L, 0.0).with(anim.BLINK_R, 0.0).blinking(5, h.time), mut pose)
-    anim.to_world(h.rig, pose, mut world)
-    h.rig.palette(world, mut h.skin)
-    s.batch.push_skinned(h.model, h.walker.place().to_mat4(), h.skin)
-    for c in mut h.cloaks { c.show(mut s, h.walker.place(), h.world, h.walker.at) }
-    s.press(h.walker.at, 0.55)
+pub fn Hero.show(h: Hero, mut s: Stage) {
+    h.actor.draw(mut s.batch, h.camera(s).eye)
+    s.press(h.pos(), 0.55)
 }
 /// The view over the hero's shoulder. Until the player does something it sways slowly.
 pub fn Hero.camera(h: Hero, s: Stage) -> gfx.Camera {
-    let sway = if h.awake { 0.0 } else { (h.time * 0.22).sin() * 0.07 }
+    let sway = if h.awake { 0.0 } else { (h.actor.time * 0.22).sin() * 0.07 }
     let yaw = h.view_yaw + sway
     let back = v3(yaw.sin() * h.view_pitch.cos(), h.view_pitch.sin(), yaw.cos() * h.view_pitch.cos())
     let right = v3(yaw.cos(), 0.0, -yaw.sin())
