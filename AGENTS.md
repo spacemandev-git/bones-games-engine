@@ -70,6 +70,7 @@ Games read settings from environment variables natively and URL parameters on th
 - Integer overflow traps. Hashes and random numbers need `@overflow(wrap)` on the function.
 - `Vec` push in hot loops is slow: size with `Vec.filled` and index. Structs of arrays beat arrays of structs for thousands of items.
 - Browsers are stricter about WGSL than native: write `(a & b) << c` with its parentheses, and test shaders in both.
+- `var<workgroup>` memory does not start at zero natively (wgpu-native turns that off), though it does in browsers: clear it first, then `workgroupBarrier()`. `node tools/test/workgroup.mjs` finds shaders that forget.
 - A shader's own global must not carry the name of a WGSL function (`step`, `mix`, `sign`): the prelude uses them.
 - The `image` library's JPEG encoder and `image.resample` do not compile for wasm. Keep them out of code a browser build reaches.
 - Two builds in one worktree at once cancel each other. Run them one after the other.
