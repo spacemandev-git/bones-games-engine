@@ -7,7 +7,7 @@ pub const BAKE: model.Bake = model.Bake { ao_rays: 12, refine: false, texture: 1
 /// One mesh of a thing. `body` carries it when physics does.
 @derive(Copy) struct Draw { model: u32, at: math.Mat4, tint: math.Vec4, prop: u32 = NONE }
 @derive(Copy) struct Lamp { light: gfx.Light, flicker: f32 }
-struct Leaf { door: town.Door, place: math.Mat4, body: u32, open: f32 = 0.0 }
+struct Leaf { door: town.Door, place: math.Mat4, body: u32, open: f32 = 0.0, was: f32 = 0.0 }
 /// What one entity of the scene became.
 struct Thing {
     id: str = ""
@@ -18,6 +18,8 @@ struct Thing {
     loose: u32 = NONE
     /// Takes the loose body's place back to the item's.
     loose_back: math.Mat4 = math.Mat4.IDENTITY
+    /// Where it was before the last tick.
+    loose_was: Option<math.Mat4> = Option.None
     effects: Vec<(vfx.Playing, f32)> = []
     voices: Vec<mixer.Voice> = []
     leaves: Vec<Leaf> = []
@@ -39,6 +41,8 @@ pub struct Npc {
     pub pos: math.Vec3
     look: Actor
     walker: anim.Walker
+    /// Where it stood before the last tick.
+    was: Option<math.Mat4> = Option.None
     agent: u32 = NONE
     body: u32
     home: math.Vec3
@@ -711,16 +715,21 @@ fn Level.map_walks(mut l: Level) needs { std.tasks.Tasks } {
     for t in mut l.things { for n in mut t.folk { if n.agent == NONE && n.wander { n.agent = l.crowd.add(m, n.pos, nav.Body { radius: 0.3 }) } } }
 }
 
+/// Where the scripts have moved things at `t` seconds.
+fn Level.carried(l: Level, t: f32) -> Vec<math.Mat4> {
+    let out: Vec<math.Mat4> = Vec.with_capacity(l.movers.len())
+    // Parents come first.
+    for m in l.movers {
+        let own = m.now(t)
+        out.push(if m.parent < 0 { own } else { out[m.parent.to_u64()].mul(own) })
+    }
+    out
+}
 /// One tick: scripts, doors, people, then physics. `who` is where the player stands. Call after `Hero.step`.
 pub fn Level.step(mut l: Level, mut k: Kit, who: math.Vec3) needs { std.tasks.Tasks } {
     l.ticks += 1
     let t = l.ticks.to_f32() * TICK
-    l.moved.clear()
-    // Parents come first.
-    for m in l.movers {
-        let own = m.now(t)
-        l.moved.push(if m.parent < 0 { own } else { l.moved[m.parent.to_u64()].mul(own) })
-    }
+    l.moved = l.carried(t)
     let folk = [l.crowd.pos(i) for i in 0..l.crowd.len()]
     for x in mut l.things {
         if x.mover >= 0 {
@@ -732,6 +741,7 @@ pub fn Level.step(mut l: Level, mut k: Kit, who: math.Vec3) needs { std.tasks.Ta
             let hinge = d.place.transform_point3(d.door.hinge)
             let near = hinge.distance(who) < 2.2
             for p in folk { near = near || hinge.distance(p) < 1.6 }
+            d.was = d.open
             d.open = (d.open + if near { TICK * 2.5 } else { -TICK * 1.5 }).clamp(0.0, 1.0)
             let s = d.door.solid(std.f32.smoothstep(0.0, 1.0, d.open))
             let (pos, rot, _) = split(d.place)
@@ -739,6 +749,7 @@ pub fn Level.step(mut l: Level, mut k: Kit, who: math.Vec3) needs { std.tasks.Ta
         }
     }
     l.people(who)
+    for x in mut l.things { if x.loose != NONE { x.loose_was = .Some(l.world.transform(x.loose)) } }
     l.world.step()
     l.entered.clear()
     for z in mut l.zones {
@@ -779,6 +790,7 @@ fn Level.people(mut l: Level, who: math.Vec3) needs { std.tasks.Tasks } {
 }
 
 fn Npc.pace(mut n: Npc, want: anim.Move) {
+    n.was = .Some(n.walker.place().to_mat4())
     let y = n.pos.y
     n.walker.at = n.pos
     n.walker.tick(n.look.rig, want, TICK, mut n.look.pose, mut n.look.world, { _x, _z => y })
@@ -789,14 +801,20 @@ fn Npc.pace(mut n: Npc, want: anim.Move) {
 /// Draws everything, and puts lamps, sounds and effects where they are now.
 pub fn Level.draw(mut l: Level, mut k: Kit) {
     if l.ground_model != NONE { k.batch.push(l.ground_model, math.Mat4.IDENTITY) }
-    let t = l.ticks.to_f32() * TICK
+    // Between the last two ticks, like the player and the camera.
+    let ease = k.ease()
+    let t = l.ticks.to_f32() * TICK - k.back()
+    let eased = if ease < 1.0 && l.moved.len() == l.movers.len() { l.carried(t) } else { l.moved.clone() }
     let .Some(b) = l.built else { return }
     for n in 0..l.things.len() {
         if l.things[n].gone { continue }
         let home = b.flat.items[n].world
         let carry = math.Mat4.IDENTITY
-        if l.things[n].mover >= 0 && l.things[n].mover.to_u64() < l.moved.len() { carry = l.moved[l.things[n].mover.to_u64()] }
-        let at = if l.things[n].loose != NONE { l.world.transform(l.things[n].loose).mul(l.things[n].loose_back) } else { carry.mul(home) }
+        if l.things[n].mover >= 0 && l.things[n].mover.to_u64() < eased.len() { carry = eased[l.things[n].mover.to_u64()] }
+        let at = if l.things[n].loose != NONE {
+            let now = l.world.transform(l.things[n].loose)
+            ease_matrix(l.things[n].loose_was ?? now, now, ease).mul(l.things[n].loose_back)
+        } else { carry.mul(home) }
         for d in l.things[n].draws {
             let (m, here) = (d.model, at.mul(d.at))
             if d.prop != NONE { for c in l.props[d.prop.to_u64()].coarse { if axis(here.w_axis).distance(k.view.eye) > c.from * axis(here.x_axis).length() { m = c.model } } }
@@ -811,7 +829,7 @@ pub fn Level.draw(mut l: Level, mut k: Kit) {
             }
             k.light(q)
         }
-        for d in l.things[n].leaves { k.batch.push(d.door.model, d.place.mul(d.door.at(std.f32.smoothstep(0.0, 1.0, d.open)))) }
+        for d in l.things[n].leaves { k.batch.push(d.door.model, d.place.mul(d.door.at(std.f32.smoothstep(0.0, 1.0, d.was + (d.open - d.was) * ease)))) }
         for r in l.things[n].ride { r.draw(mut k) }
         if l.things[n].mover >= 0 || l.things[n].loose != NONE {
             let p = axis(at.w_axis)
@@ -819,7 +837,7 @@ pub fn Level.draw(mut l: Level, mut k: Kit) {
             for v in l.things[n].voices { k.mix.move_to(v, p, math.Vec3.ZERO) }
         }
         for i in 0..l.things[n].folk.len() {
-            let q = l.things[n].folk[i].walker.place().to_mat4()
+            let q = ease_matrix(l.things[n].folk[i].was ?? l.things[n].folk[i].walker.place().to_mat4(), l.things[n].folk[i].walker.place().to_mat4(), ease)
             l.things[n].folk[i].look.show(mut k, q)
         }
     }

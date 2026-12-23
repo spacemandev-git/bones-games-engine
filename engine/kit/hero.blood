@@ -14,6 +14,8 @@ pub struct Hero {
     walker: anim.Walker = anim.Walker {}
     fall: anim.Anim
     was: math.Vec3
+    /// Facing after the last tick and the one before.
+    turned: math.Vec2 = math.Vec2 { x: 0.0, y: 0.0 }
     /// 0 on the ground, 1 fully in the falling pose, and seconds in the air.
     lift: f32 = 0.0
     air: f32 = 0.0
@@ -35,6 +37,12 @@ pub struct Actor {
     dressed: Vec<cast.Actor> = []
     /// Metres from the camera, which chooses the level of detail of a dressed one.
     far: f32 = 0.0
+    /// Its joints after the last tick and the one before, and the skin of a dressed one before.
+    last: Vec<anim.Xf> = []
+    old: Vec<anim.Xf> = []
+    skin_was: Vec<math.Mat4> = []
+    /// How far the picture lies between those two.
+    ease: f32 = 1.0
 }
 pub fn Actor.new(mut b: gfx.Batch, d: anim.HumanDesc) -> Actor needs { rhi.Host } {
     let c = d.make()
@@ -92,25 +100,52 @@ pub fn Actor.height(a: Actor) -> f32 {
 }
 /// Lets what a dressed one wears and its face follow the pose. Call once a tick, after the pose is final.
 pub fn Actor.settle(mut a: Actor, pos: math.Vec3, yaw: f32) {
+    a.old = std.mem.replace(mut a.last, a.world.clone())
     for c in mut a.dressed {
+        a.skin_was = c.skin.clone()
         c.walker.at = pos
         c.walker.yaw = yaw
         c.pose = a.pose.clone()
         c.finish(cast.Act {}, TICK)
     }
 }
+/// Forgets the pose before the last tick: it was put here at once.
+fn Actor.anew(mut a: Actor) {
+    a.old = a.last.clone()
+    a.skin_was.clear()
+}
+/// A joint such as `anim.HAND + anim.RIGHT` in the body's own space, as it was drawn last: for things in a hand. Call it after `show`.
+pub fn Actor.joint(a: Actor, part: u32) -> math.Mat4 {
+    let i = a.rig.of(part).to_u64()
+    let now = a.world[i].to_mat4()
+    if a.ease < 1.0 && i < a.old.len() { ease_matrix(a.old[i].to_mat4(), now, a.ease) } else { now }
+}
+/// Between two places of a thing that turned little.
+fn ease_matrix(a: math.Mat4, b: math.Mat4, t: f32) -> math.Mat4 {
+    if t >= 1.0 { return b }
+    math.Mat4 { x_axis: a.x_axis.lerp(b.x_axis, t), y_axis: a.y_axis.lerp(b.y_axis, t), z_axis: a.z_axis.lerp(b.z_axis, t), w_axis: a.w_axis.lerp(b.w_axis, t) }
+}
 /// Draws it as this frame's view sees it: from far away with fewer triangles. Call after the view is set.
 pub fn Actor.show(mut a: Actor, mut k: Kit, at: math.Mat4) {
     a.far = k.view.eye.distance(math.Vec3.new(at.w_axis.x, at.w_axis.y, at.w_axis.z))
+    a.ease = k.ease()
     a.draw(mut k.batch, at)
 }
 pub fn Actor.draw(mut a: Actor, mut b: gfx.Batch, at: math.Mat4) {
     for c in a.dressed {
         let h = a.far / c.cast.height
         let level: u64 = if h < c.levels[0] { 0 } else if h < c.levels[1] { 1 } else { 2 }
-        return b.push_skinned(c.models[std.num.min(level, c.models.len() - 1)], at, c.skin)
+        let model = c.models[std.num.min(level, c.models.len() - 1)]
+        if a.ease >= 1.0 || a.skin_was.len() != c.skin.len() { return b.push_skinned(model, at, c.skin) }
+        let mid = [ease_matrix(a.skin_was[i], c.skin[i], a.ease) for i in 0..c.skin.len()]
+        return b.push_skinned(model, at, mid)
     }
     a.rig.palette(a.world, mut a.skin)
+    if a.ease < 1.0 && a.old.len() == a.world.len() {
+        let was = a.skin.clone()
+        a.rig.palette(a.old, mut was)
+        for i in 0..was.len() { a.skin[i] = ease_matrix(was[i], a.skin[i], a.ease) }
+    }
     b.push_skinned(a.model, at, a.skin)
 }
 
@@ -126,7 +161,7 @@ pub fn Hero.cast(mut k: Kit, mut w: phys.World, name: str, looks: cast.Options, 
 fn Hero.of(mut w: phys.World, move look: Actor, height: f32, pos: math.Vec3, yaw: f32) -> Hero {
     let fall = anim.clip(look.rig, "fall") catch { anim.Bad { .. } => anim.bake_stride(look.rig, "fall", anim.Move { forward: 0.0 }) }
     let body = w.character(phys.CharacterDesc { pos, height, radius: height * 0.19 })
-    let h = Hero { body, yaw, look, fall, was: pos }
+    let h = Hero { body, yaw, look, fall, was: pos, turned: math.Vec2.new(yaw, yaw) }
     // Stands at ease before the first tick, behind a title menu for instance.
     h.walker.tick(h.look.rig, anim.Move { forward: 0.0 }, TICK, mut h.look.pose, mut h.look.world, { _, _ => pos.y })
     h.look.settle(pos, yaw)
@@ -142,6 +177,8 @@ pub fn Hero.place(mut h: Hero, mut w: phys.World, pos: math.Vec3, yaw: f32) {
     h.walker.tick(h.look.rig, anim.Move { forward: 0.0 }, TICK, mut h.look.pose, mut h.look.world, { _, _ => pos.y })
     h.act = h.acts.len()
     h.look.settle(pos, yaw)
+    h.look.anew()
+    h.turned = math.Vec2.new(yaw, yaw)
     h.since = 1000.0
 }
 /// Puts it where the scene's `spawn who=...` is.
@@ -182,6 +219,7 @@ pub fn Hero.step(mut h: Hero, mut w: phys.World, go: math.Vec3, fast: bool, jump
     }
     h.gesture()
     h.look.settle(h.body.pos, h.yaw)
+    h.turned = math.Vec2.new(h.turned.y, h.yaw)
 }
 /// A stroke of a sword from right to left, for `Hero.learn`.
 pub const SLASH: str = """
@@ -222,6 +260,7 @@ pub fn Hero.rest(mut h: Hero) {
     h.was = h.body.pos
     h.gesture()
     h.look.settle(h.body.pos, h.yaw)
+    h.turned = math.Vec2.new(h.turned.y, h.yaw)
 }
 fn Hero.gesture(mut h: Hero) {
     h.since += TICK
@@ -235,16 +274,22 @@ fn Hero.gesture(mut h: Hero) {
     anim.to_world(h.look.rig, h.look.pose, mut h.look.world)
 }
 /// Where to draw a thing it holds in the right hand: the thing's +Y points forward out of the fist, its origin is the grip.
+/// Call it after `draw`.
 pub fn Hero.grip(h: Hero, alpha: f32) -> math.Mat4 {
-    let hand = h.look.world[std.num.max(h.look.rig.find("hand_r"), 0).to_u64()].to_mat4()
-    math.Mat4.from_rotation_translation(math.Quat.from_rotation_y(h.yaw), h.at(alpha)).mul(hand).mul(math.Mat4.from_rotation_translation(math.Quat.from_rotation_x(-std.f32.HALF_PI), math.Vec3.new(0.07, 0.0, 0.0)))
+    h.stand(alpha).mul(h.look.joint(anim.HAND + anim.RIGHT)).mul(math.Mat4.from_rotation_translation(math.Quat.from_rotation_x(-std.f32.HALF_PI), math.Vec3.new(0.07, 0.0, 0.0)))
 }
 /// Between the last two ticks.
 pub fn Hero.at(h: Hero, alpha: f32) -> math.Vec3 { h.was.lerp(h.body.pos, alpha) }
+/// Its feet and facing between the last two ticks: the space of `look.joint`. Call it after `draw`.
+pub fn Hero.stand(h: Hero, alpha: f32) -> math.Mat4 {
+    let yaw = if h.look.ease < 1.0 { h.turned.x + seq.wrap(h.yaw - h.turned.x) * h.look.ease } else { h.yaw }
+    math.Mat4.from_rotation_translation(math.Quat.from_rotation_y(yaw), h.at(alpha))
+}
 pub fn Hero.draw(mut h: Hero, mut k: Kit) {
     if h.hidden { return }
-    let at = h.at(k.alpha())
-    h.look.show(mut k, math.Mat4.from_rotation_translation(math.Quat.from_rotation_y(h.yaw), at))
+    h.look.ease = k.ease()
+    let at = h.stand(k.alpha())
+    h.look.show(mut k, at)
 }
 /// What a camera follows.
 pub fn Hero.subject(h: Hero, alpha: f32) -> seq.Subject {
