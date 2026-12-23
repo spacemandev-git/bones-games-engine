@@ -62,14 +62,14 @@ for (const u of ['3d', '2d']) fill(`<!-- @PLAY-${u.toUpperCase()}@ -->`, of(u).l
   fill('<!-- @TRAILER@ -->', id ? `<section class="trailer cut" id="trailer">
   <div class="wrap">
     <h2>The trailer</h2>
-    <p class="lead">Two minutes, all of it filmed in the engine, the music too.</p>
+    <p class="lead">Four minutes, all of it filmed in the engine, the music too.</p>
     <div class="reel"><img src="img/${poster}.webp" width="1600" height="900" loading="lazy" alt="${poster === 'trailer' ? 'Eight characters round a fire at night, sparks flying' : 'A sea of clouds'}"><a class="main" href="https://www.youtube.com/watch?v=${id}" data-video="${id}">Play the trailer</a></div>
     <p class="after">It plays from YouTube, which hears of you only when you press Play. If nothing plays here: <a href="https://www.youtube.com/watch?v=${id}">watch it on YouTube</a>.</p>
   </div>
 </section>` : '')
   // For search engines and for previews of links. The picture that is shared stays the still.
   fill('<!-- @TRAILER-META@ -->', id ? `<meta property="og:video" content="https://www.youtube.com/embed/${id}"><meta property="og:video:type" content="text/html"><meta property="og:video:width" content="1280"><meta property="og:video:height" content="720">
-<script type="application/ld+json">${JSON.stringify({ '@context': 'https://schema.org', '@type': 'VideoObject', name: 'Bones: the trailer', description: 'Two minutes from the Bones game engine. Every picture and every sound is made by it.', thumbnailUrl: /og:url" content="([^"]+)"/.exec(html)[1] + `img/${poster}.webp`, uploadDate: '2026-12-22', duration: 'PT2M14S', embedUrl: `https://www.youtube.com/embed/${id}`, url: `https://www.youtube.com/watch?v=${id}` })}</script>` : '')
+<script type="application/ld+json">${JSON.stringify({ '@context': 'https://schema.org', '@type': 'VideoObject', name: 'Bones: the trailer', description: 'Four minutes from the Bones game engine. Every picture and every sound is made by it.', thumbnailUrl: /og:url" content="([^"]+)"/.exec(html)[1] + `img/${poster}.webp`, uploadDate: '2026-12-22', duration: 'PT2M14S', embedUrl: `https://www.youtube.com/embed/${id}`, url: `https://www.youtube.com/watch?v=${id}` })}</script>` : '')
   if (id) fill('This page loads nothing from other sites and', 'This page loads nothing from other sites, but for the trailer when you press Play, and')
 }
 // What the page counts, it counts here. Every package has its vertebra.

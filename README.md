@@ -383,7 +383,7 @@ One Apple M4 with 10 cores, 1920 × 1080 unless a line says otherwise, **while m
 - Compressed textures are off by default, and not tried on a real phone yet. How much they save depends on the scene: at 1080p the jungle demo needs 404 instead of 756 MB of texture memory, the neon street as much as before. Details: [press](engine/press/README.md).
 - Audio has been checked by analysis, never by ear.
 - Play across the internet needs a relay that you run ([tools/relay](tools/relay)), whose packets are signed, not encrypted, or a world server ([realm](engine/realm/README.md)), whose packets are. Two physical machines have not been tried.
-- Generated people are stylised, not realistic. Their voices are babble with the melody of the sentence, not words.
+- Generated people can be low-poly, painted or realistic. Realistic faces are good at the distance of a conversation, not in a close-up. Voices are babble with the melody of the sentence, not words.
 - The `describe` functions know a fixed set of words and skip the others, and say so.
 - The first start of a game on a busy Mac can wait a minute or more while the system compiles shaders. The tools say what they wait for; later starts take seconds.
 - Grafts (mods) run about 25 times slower than the game itself, and their closed box has had no outside audit.
