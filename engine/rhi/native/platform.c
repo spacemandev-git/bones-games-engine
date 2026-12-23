@@ -36,11 +36,14 @@ int32_t bones_plat_open(const uint8_t *t, size_t tn, uint32_t w, uint32_t h, uin
 #endif
   if (!s) { fprintf(stderr, "[bones] window: the GPU cannot draw into it\n"); return -12; }
   SDL_StartTextInput(win); return bones_gpu_start(I, s, W, H); }
+// BONES_RESIZE=30:400x300,60:1x1 plays a window without a display that changes its size: at the 30th frame, then at the 60th.
+static int resized(void) { static const char *p; static uint32_t frame; if (!frame++) p = headless ? getenv("BONES_RESIZE") : NULL; unsigned at, w, h; if (!p || sscanf(p, "%9u:%5ux%5u", &at, &w, &h) != 3 || at != frame) return 0; bones_gpu_resize(w, h); p = strchr(p, ','); if (p) p++; return 1; }
 static uint32_t U(float f) { uint32_t u; memcpy(&u, &f, 4); return u; }
 // Each event is 6 words: kind, code, x bits, y bits, extra, milliseconds.
 uint32_t bones_plat_poll(uint32_t *o, size_t n) { uint32_t k = 0; SDL_Event e; float dpi = win ? SDL_GetWindowPixelDensity(win) : 1; uint32_t W, H; bones_gpu_size(&W, &H);
 #define EV(a, b, x, y, z) do { uint32_t *q = o + k * 6; q[0] = a; q[1] = b; q[2] = x; q[3] = y; q[4] = z; q[5] = (uint32_t)(e.common.timestamp / 1000000u); k++; } while (0)
   if (bones_gpu_lost() && n >= 6) { e.common.timestamp = SDL_GetTicksNS(); bones_quit = 1; EV(9, 0, 0, 0, 0); return k; } // nothing can be drawn again: the game may save and close
+  if (n >= 12 && resized()) { e.common.timestamp = SDL_GetTicksNS(); bones_gpu_size(&W, &H); EV(8, 0, W, H, 0); }
   while ((size_t)(k + 2) * 6 <= n && SDL_PollEvent(&e)) switch (e.type) {
       case SDL_EVENT_KEY_DOWN: if (!e.key.repeat) EV(1, e.key.scancode, 0, 0, e.key.mod); break; case SDL_EVENT_KEY_UP: EV(2, e.key.scancode, 0, 0, e.key.mod); break;
       case SDL_EVENT_MOUSE_MOTION: EV(3, 0, U(e.motion.x * dpi), U(e.motion.y * dpi), 0); EV(4, 0, U(e.motion.xrel), U(e.motion.yrel), 0); break;

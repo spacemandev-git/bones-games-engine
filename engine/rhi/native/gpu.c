@@ -84,7 +84,10 @@ int32_t bones_gpu_start(WGPUInstance inst, WGPUSurface surf, uint32_t w, uint32_
 void bones_gpu_resize(uint32_t w, uint32_t h) { if (!D || !w || !h || (fit(w) == W && fit(h) == H)) return; W = fit(w); H = fit(h); config_surface(); make_target(); }
 void bones_gpu_size(uint32_t *w, uint32_t *h) { *w = W ? W : 1; *h = H ? H : 1; }
 static void read_timers(void); static uint32_t presents;
-void bones_gpu_present(void) { if (!D || lost) return; presents++; read_timers(); if (S) { WGPUSurfaceTexture st = { 0 }; wgpuSurfaceGetCurrentTexture(S, &st);
+// BONES_COUNT=600 writes every 600 frames how many objects of each kind are alive: numbers that keep growing are a leak.
+static void count_objects(void) { static uint32_t every = ~0u; if (every == ~0u) { const char *e = getenv("BONES_COUNT"); every = e ? (uint32_t)atoi(e) : 0; } if (!every || presents % every) return; char o[200]; size_t k = 0; static const char *name[] = { "", "buffers", "textures", "views", "samplers", "shaders", "layouts", "groups", "pipelines" };
+  for (int i = BUF; i <= PIPE; i++) k += (size_t)snprintf(o + k, sizeof o - k, " %s %u", name[i], T[i].n ? T[i].n - 1 - T[i].nf : 0); fprintf(stderr, "[bones] frame %u:%s\n", presents, o); }
+void bones_gpu_present(void) { if (!D || lost) return; presents++; count_objects(); read_timers(); if (S) { WGPUSurfaceTexture st = { 0 }; wgpuSurfaceGetCurrentTexture(S, &st);
     if (st.status == WGPUSurfaceGetCurrentTextureStatus_SuccessOptimal || st.status == WGPUSurfaceGetCurrentTextureStatus_SuccessSuboptimal) {
       WGPUCommandEncoder e = wgpuDeviceCreateCommandEncoder(D, NULL); WGPUTexelCopyTextureInfo a = { .texture = ((TexRec *)T[TEX].p[1])->t }, b = { .texture = st.texture }; WGPUExtent3D x = { W, H, 1 };
       wgpuCommandEncoderCopyTextureToTexture(e, &a, &b, &x); WGPUCommandBuffer c = wgpuCommandEncoderFinish(e, NULL); wgpuQueueSubmit(Q, 1, &c); wgpuCommandBufferRelease(c); wgpuCommandEncoderRelease(e); wgpuSurfacePresent(S); wgpuTextureRelease(st.texture); }
