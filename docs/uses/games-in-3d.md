@@ -92,7 +92,7 @@ Without `--kind` you get the bare starter: a landscape and a walking hero. To un
 | forests and meadows | [a forest with a clearing](../RECIPES.md#a-forest-with-a-clearing) | [foliage](../../engine/foliage/README.md) |
 | cars, boats, planes, helicopters | [a car that drives](../RECIPES.md#a-car-that-drives) | [vehicle](../../engine/vehicle/README.md) |
 | things that fall, break, hang | [crates that fall over](../RECIPES.md#crates-that-fall-over-when-i-throw-something) | [phys](../../engine/phys/README.md), [cloth](../../engine/cloth/README.md) |
-| characters with faces and clothes | `npc who=witch` in the scene, `kit.Hero.cast` in code | [cast](../../engine/cast/README.md), [anim](../../engine/anim/README.md) |
+| characters with faces and clothes | `npc who=witch` in the scene, `kit.Hero.cast` in code, `tools/bones guide characters` | [cast](../../engine/cast/README.md), [anim](../../engine/anim/README.md) |
 | the sea, rivers, a tide | [a boat on the sea](../RECIPES.md#a-boat-on-the-sea) | [water](../../engine/water/README.md) |
 | cutscenes, trailers | `tools/bones guide films` | [seq](../../engine/seq/README.md) |
 

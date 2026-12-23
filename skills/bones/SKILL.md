@@ -112,7 +112,7 @@ game when yours needs more than the starter.
 | Cars, boats, aircraft, tanks | `vehicle` |
 | Flags, ropes, soft and breaking things | `cloth` |
 | People, animals, walking, clips | `anim` |
-| Finished characters with faces, clothes and gear | `cast` |
+| Finished characters with faces, clothes and gear: [references/characters.md](references/characters.md) | `cast` |
 | Paths and crowds | `nav` |
 | Saves, replays, actions, guards, quests | `logic` |
 | Sounds from words, engines, music | `mixer` |

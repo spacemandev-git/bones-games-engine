@@ -25,15 +25,24 @@ tools/bones record sheep_run --episodes 4 --length 10 --layers rgb,depth,ids,cla
 ```
 sheep_run makes its own variants
 sheep_run is walked: forward, back, left, right, jump, run
-0.01 h of play are 800 pictures; about 282.5 MB more, and 7.0 s or longer with 4 games at once
+0.01 h of play are 800 pictures; about 285.7 MB more, and 30.0 s or longer with 4 games at once
+data/sheep_layers: 4 episodes, 800 pictures, 0.01 h, 347.2 MB; 0 dropped, 0 broke
+keys: forward 91.6 %, back 0.9 %, left 19.0 %, right 9.5 %, jump 1.3 %, run 40.5 %
+thin: the goal "mill" was met in 0 of 4 episodes
+thin: 91 of 121 squares were seen only once
 ```
-That took 67 seconds on a busy Mac, building the game included. **Two players** did the playing: one seeks the goals, one looks for places it has not seen.
-Lines that begin with `thin:` tell what the set lacks, such as a goal nobody reached. A small set lacks a lot.
+That took 109 seconds on a very busy Mac, building the game included. **Two players** did the playing: one seeks the goals, one looks for places it has not seen.
+Lines that begin with `thin:` tell what the set lacks. A small set lacks a lot.
 
 **3. Check it.** The checker shares no code with the recorder and looks for what spoils a set: labels one picture late, sudden cuts, a player who moves without input, a world in both training and test.
 ```sh
 tools/bones record --check data/sheep_layers
 build/record_check --sheet data/sheep_layers build/sheet.png 6 3      # the picture above; look at it before you record for days
+```
+```
+depth of 99.6 % of the pixels meets the picture before; ids of 100.0 %; normals of 99.0 % fit the slope
+flow against camera and depth, still things: half within 0.01 px, 95 % within 0.01 px
+ok: no fault found
 ```
 
 **4. See what is inside.** [world_data.py](../world_data.py) is a complete reader in one file, and the standard library is enough for it.
@@ -105,13 +114,13 @@ Use Pillow or another image library for the pictures, as here. `world_data.pictu
 
 ## What else is possible
 
-- **Your own game.** Every game that opens the link of `agent` can be recorded, so all starters and everything on `kit`. Without one more line it records the same world each time.
-  Ask for `agent.variant()` and make the world from that number: [WORLD_DATA, From a game to a data set](../WORLD_DATA.md#from-a-game-to-a-data-set). `BONES_VARIANT=7 tools/shot.sh sheep_run build/v7.png` shows variant 7 without recording.
+- **Your own game.** Every game that opens the link of `agent` can be recorded, so all starters and everything on `kit`. In a `kit` game the recorder varies sun, clouds, haze and fog by itself; the place stays the same.
+  For other worlds ask for `agent.variant()` and make the world from that number: [WORLD_DATA, From a game to a data set](../WORLD_DATA.md#from-a-game-to-a-data-set). `BONES_VARIANT=7 tools/shot.sh sheep_run build/v7.png` shows variant 7 without recording.
 - **Rewards and ends**: `agent.reward("coin", 1.0)` and `agent.done("fell into the lake")`.
 - **The same episodes, other pictures**: `tools/bones record --again data/sheep_layers --size 512x288 --layers rgb,depth --out data/sheep_wide` plays them again and draws them larger. A set can be handed on as its recipe.
-- **What if**: `--branches 4` records four continuations of the same moment with other actions.
+- **What if**: `--episodes 8 --branches 4` records two moments, each going on in four ways with other actions.
 - **More, or longer**: `--hours 10 --jobs 8`. The same command goes on where a stopped one ended.
-- **Your own player**: `--yours "CMD"` lets your program choose the input; `--script FILE` plays a file.
+- **Your own player**: `--yours "python3 my_player.py"` lets your program see the state and choose the input; `--script FILE` plays a file. [How it speaks](../../tools/record/README.md#players).
 - **Other worlds to begin with**: `rally` (a car on a hill road, three kinds of weather) and `show_neon` (a street at night in the rain) make variants too.
 
 `tools/bones record --help` lists every option.

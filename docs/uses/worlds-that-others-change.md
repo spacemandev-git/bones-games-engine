@@ -27,8 +27,8 @@ tools/bones graft new my_first start_top
 tools/bones graft build my_first
 tools/bones graft test my_first
 ```
-The last one plays twenty seconds without a window, with somebody fighting, and leaves a picture, `build/grafts/my_first.png`. Look at it: where a jelly fell, an orange imp has climbed out.
-Building took 15 s here the first time, the test one and a half minutes, most of it for the first build of the game.
+The last one plays twenty seconds without a window, with somebody fighting, and leaves a picture, `build/grafts/my_first.png`. In its corner stands what this graft did: "6 fallen, and an imp for each". Where a jelly falls, an imp climbs out.
+On a busy Mac building took 15 to 45 s the first time and the test one and a half to three and a half minutes, most of it for the first build of the game.
 
 What it does stands in `grafts/my_first/my_first.blood`. The game calls `on` when something happens, and `garden.World` holds all that a graft may do. Keep the game open while you work: `tools/bones graft play my_first`
 shows it, and each new `graft build` arrives in the open game.
@@ -67,7 +67,7 @@ entity rainy at=0,0,0
 ```sh
 tools/bones screenshot my_lake --play "wait 25s" --out build/rain.png
 ```
-It rains. `tools/bones organ undo` takes an organ out again. One from somebody else comes from its address: `tools/bones organ add github:owner/tide@v0.1.0 my_lake` first shows what it
+It rains. `tools/bones organ undo` takes the organ out again; then take its two lines out of the scene as well. One from somebody else comes from its address: `tools/bones organ add github:owner/tide@v0.1.0 my_lake` first shows what it
 brings and asks for, and only does it with `--yes`.
 
 ## Write an organ

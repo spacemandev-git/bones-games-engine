@@ -27,6 +27,7 @@ You talk to a coding agent, and it does the work? Give it the [skill](../skills/
 | [Architecture](ARCHITECTURE.md) | what stands on what, and why |
 | `engine/NAME/README.md` | one for each package: what it does, an example, numbers, limits. The [list](../README.md#packages) |
 | `tools/bones docs gfx.Batch` | exact signatures; `tools/bones docs shadows` searches everything |
+| Characters | `tools/bones guide characters`, and the package [cast](../engine/cast/README.md): people and other figures, ready or your own |
 | [Grafts](GRAFTS.md) | mods for finished games: writing one, and opening your game to them |
 | [Organs](ORGANS.md) | modules that extend the engine: adding, writing and publishing one |
 | [World data](WORLD_DATA.md) | every file, field and unit of a recording, and [a reader](world_data.py) in one Python file |

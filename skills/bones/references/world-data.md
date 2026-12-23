@@ -24,7 +24,7 @@ Only then `--hours N --jobs M`. The same command goes on where a stopped one end
 
 ## Making a game a good source
 - **Variants**: each frame, `if g.agent.variant() is .Some(v) { g.build(v) }`. It comes once, when an episode begins; make the world from that number alone: another land, sky, season, houses, hero.
-  Tell what changed with `g.agent.varied("season", "dry")`. Without this every episode shows one world. The starter `third` does it.
+  Tell what changed with `g.agent.varied("season", "dry")`. Without this a `kit` game varies only sun, clouds, haze and fog, and any other game shows one world. The starter `third` does it.
 - **Only the world in the picture**: `if !g.agent.recording() { g.hud() }`. And nothing may steer in the player's name, or the actions are not what moved the picture.
 - **Goals and markers** (`agent.goal`, `agent.marker`) give the player `goals` somewhere to go. `explore` needs none.
 - **Rewards and ends**: `agent.reward("coin", 1.0)`, `agent.done("fell into the lake")`.

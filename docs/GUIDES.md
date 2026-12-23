@@ -99,6 +99,18 @@ bones mat list                                  names of the library; bones mat 
 ```
 In a scene: `material say="old mossy brick"` or `material file=wall.mat` beside a `mesh` or the `terrain`. In code: `kit.Skin.make("planks", "", 256)`, then `on(mesh, tint)`.
 
+## characters
+packages: cast
+about: people and other figures: put one in, change them, make them move
+In a scene file one line makes a person: `npc who=ranger color=#6a2f4a seed=5 does=stand say="Mind the well."` Eight are ready: ranger, explorer, knight, witch, robot, fox, giant, keeper. Without `who` the seed chooses.
+```
+bones scene blocks                                                      every field of npc
+bones screenshot my_game --play "hold W 0.6s"
+WHO=ranger MOVE=wave tools/shot.sh cast_view build/ranger.png 60        one figure under studio light; AT=face|hands|feet|back
+```
+The player: `kit.Hero.cast(mut k, mut world, "knight", cast.Options { height: 1.75, without: ["sword"] }, at, yaw)`. In code of your own: `cast.make`, then `cast.Actor`. All moves of `anim` work on all of them.
+Your own figure: take the text that `cast.recipe("ranger")` gives, one part a line, change it, and build it with `cast.from_text`. Look at face, hands and back separately.
+
 ## effects
 packages: vfx
 about: particles from words, compared with reference pictures
