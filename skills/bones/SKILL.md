@@ -18,8 +18,8 @@ a native game and a browser game (WebGPU).
 | **to play with others**: friends in a match | `tools/bones new my_coop --kind coop` | [references/shared-worlds.md](references/shared-worlds.md) |
 | … or strangers in a world that stays, "an MMO" | `tools/bones new my_world --kind world`, then `tools/bones run my_world` | the same; `docs/uses/worlds-for-many.md` |
 | **data for a model** that learns from play | `tools/bones record my_game --episodes 4 --length 10 --out data/try` | [references/world-data.md](references/world-data.md); `docs/uses/worlds-to-learn-from.md` |
-| **a mod** for a finished game, or a game that takes mods | `tools/bones graft new my_first start_top` | [references/mods.md](references/mods.md); `docs/uses/worlds-that-others-change.md` |
-| **a module** for games, such as weather | `tools/bones organ list` | the same |
+| **a mod** for a finished game, or a game that takes mods; only from authors one trusts | `tools/bones graft new my_first start_top` | [references/mods.md](references/mods.md); `docs/uses/worlds-that-others-change.md` |
+| **a module** for games, such as weather; only from authors one trusts | `tools/bones organ list` | the same; `tools/bones guide organs` |
 
 Two at once? Make the game first, alone and small. One thing cannot wait: when strangers will play, the server decides the rules from the first day.
 
@@ -125,7 +125,7 @@ game when yours needs more than the starter.
 | A match of 2 to 8 friends; encrypted sessions | `net` |
 | A server for a world that strangers share: accounts, saving | `realm` (over `net` and `ws`) |
 | Recorded play as training data | `episode`, used by `tools/bones record` |
-| Mods in a closed box: hosting them · writing them | `graft` · `nerve` (over `wasm`) |
+| Mods in a closed box, which nobody independent has checked: hosting them · writing them | `graft` · `nerve` (over `wasm`) |
 | Modules that a game takes in: weather, fishing, your own | `organ`, and the folder `organs/` |
 | Experimental, native only: shadows and reflections traced by the graphics card | `rays` |
 

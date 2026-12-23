@@ -83,7 +83,7 @@ The key belongs in your game: with it, nobody else can pose as your server.
 | `--stats FILE`, `--json` | `REALM_STATS`, `REALM_JSON=1` | numbers for machines, see below |
 
 The first start makes `realm-data/server.key` and prints its public part. **Keep a copy of that file:** with another key no game that is already out there gets in.
-Every 10 s the server writes a line about itself, on `SIGUSR1` one as JSON. `--stats` appends each second: `tick players late sent received | µs of each tick | µs summed: receive and open, World.tick, snapshots, seal and send`;
+Every 10 s the server writes a line about itself, on `SIGUSR1` one as JSON. `--stats` appends each second: `tick players late sent received | µs of each tick | µs summed: receive and open, World.tick, snapshots, seal and send | sums since the start`. Those are eleven: packets lost, of these wrongly thought so, silences waited out and messages left out, by UDP and then by WebSocket; UDP packets the system did not take, packets beyond what one may send, UDP packets the system took only when asked again. A last part has its reasons, `error number:times`;
 late are ticks that began more than 5 ms after their time. `SIGTERM` closes the door, lets everybody leave the world, saves, says goodbye and ends with 0.
 When it speaks of UDP packets that the system did not take, players see stutters: give the system larger buffers for sockets.
 While the disk refuses, or is a minute behind, nobody new is let in; the others play on.
@@ -176,7 +176,7 @@ How it works inside: [INSIDE.md](INSIDE.md). The sockets have limits of their ow
 - The world is not in charge of cheating in your rules: check every wish in `mail` and `tick`.
 - No IPv6 and no `wss://` in the server; native games speak `ws://` and UDP only. The packets are encrypted anyway.
 - `Visit` lives in the same package as the server, so a client's `package.blood` has to grant what a server needs. The web build does not contain the server's code. On macOS a server links the graphics frameworks.
-- Tried on Linux; on macOS and Windows not measured.
+- Measured on Linux. On macOS with 300 players for some seconds, server and players on one machine: news at least every 63 ms for 99 %, longest wait 252 ms. Windows is untried.
 
 ## Zones, a world larger than one process
 The world is divided into rectangles, each run by a process of its own, on one machine or several, and players walk from one into the next. `tools/realm-zones.sh` starts four on this machine.

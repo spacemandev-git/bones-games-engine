@@ -172,6 +172,34 @@ about: driving a game, and letting it be tested
 `bones run GAME` keeps a game open; `play "hold W 2s, press Space"`, `state`, `look --camera …`, `time step 60`, `stop`. `bones playtest GAME` plays by itself.
 Tell it what matters with `agent.goal`, `agent.marker`, `agent.probe`; `docs/AGENTS_GUIDE.md` lists every call.
 
+## grafts
+packages: graft, nerve
+about: mods for a finished game: write one, or let a game take them
+A graft is a mod: a player adds it to a finished game, and it runs in a closed box with only what the game offers.
+Nobody independent has checked that box yet: switch on only grafts from authors you trust. `docs/uses/worlds-that-others-change.md` is the walk from nothing, `docs/GRAFTS.md` has both sides step by step.
+```
+bones graft new my_first start_top              grafts/my_first, which already does something
+bones graft build my_first                      build/grafts/my_first.graft
+bones graft test my_first                       20 s of the game without a window; build/grafts/my_first.png
+bones graft play my_first                       in a window; build it again and the open game takes the new one
+bones graft pack my_first                       one file for players to drop on the game
+```
+`games/GAME_api/api.blood` lists what grafts of a game hear and may ask for. What is not there cannot be done: add a function to its `World`, and answer it in the game.
+Which grafts are on: `BONES_GRAFTS=path,path`. The log has a line `[graft]` for each file they replace and for each graft that was let go, with the reason.
+
+## organs
+packages: organ
+about: modules that a game takes in, such as weather and fishing: add one, or write one
+An organ is source code that is built into your game: read it, and add only organs from authors you trust. For players of a finished game there are grafts. `docs/ORGANS.md` has every step.
+```
+bones organ list                                what there is, who uses it, what it may touch
+bones organ add weather my_game                 shows what it brings; the same with --yes does it
+bones organ undo                                takes back the last add or remove
+bones organ new glow                            organs/glow, which works, with tests and a demo
+bones organ demo glow                           games/glow_demo, to play it
+```
+`add` writes the organ into the game's code. Blocks that it brings go into the scene, for example `weather first=rain minutes=0` under an entity.
+
 ## speed
 packages: gfx
 about: measuring, and the budget

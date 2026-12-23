@@ -102,7 +102,7 @@ Three more kinds are played like 2D games, but their world is modelled in 3D, wi
 | Kind | What you get |
 | --- | --- |
 | `side` | a harbour in fog: run and jump past swinging crates to the lighthouse |
-| `top` | a garden at night with jellies that come in waves; it also takes mods, see [Worlds that others change](worlds-that-others-change.md) |
+| `top` | a garden at night with jellies that come in waves; it also takes mods, but switch on only those from authors you trust: [Worlds that others change](worlds-that-others-change.md) |
 | `click` | a tower with floating stones, played with the mouse |
 
 ## What else is possible

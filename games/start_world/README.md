@@ -23,6 +23,8 @@ Without them the same hill is inside the game, with six who walk by themselves. 
 | `start_world.blood`, `hud.blood` | what one sees, hears and presses |
 | `assets/ring.scene` | the place: edit it while the game runs |
 
+**Change the numbers first**: `WORK`, `FEAST`, `VOICE` and the others at the top of `rules.blood`. The tests count in them, so they still hold.
+
 **To add something to do**: a bit of the input or a word to the server is a wish (`HOLD`, `SAY`); `Hill.step` or `Hill.hear` decides; a number in `s.put` shows it to
 those who are near; `see` and `Body.step` draw it. Raise `VERSION` when the rules change, and say in `start_world_tests.blood` what must stay true.
 
@@ -47,4 +49,4 @@ it has not been tried with: it has not met the internet.
 ## Numbers
 101 players on loopback, on a machine that other work kept busy (load about 60 on 24 cores): half of the ticks took up to 1.3 ms, 99 % up to 14.5 ms, and the server sent
 268 KB a second in all.
-Not in it: a list of friends, words to somebody far away, and typing on a phone, which has no keyboard for games in browsers here.
+Not in it: a list of friends, words to somebody far away, and talking on a phone: only the Enter key opens the line for it.

@@ -1,0 +1,119 @@
+namespace graft
+
+/// One graft, read and checked: what it says about itself, its code if it has any, and its files.
+pub struct Parcel {
+    pub about: Manifest
+    /// A WebAssembly module, or nothing for a graft that only brings content.
+    pub code: Vec<u8> = []
+    /// What lies in `assets/`, by the names the game uses.
+    pub files: Vec<File> = []
+    /// 64 letters that stand for exactly this content. Players of one round need the same ones.
+    pub print: str = ""
+}
+pub struct File { pub name: str, pub data: Vec<u8> }
+
+const MOST_FILES: u64 = 4000
+const MOST_BYTES: u64 = 256_000_000
+const MOST_CODE: u64 = 8_000_000
+/// The list of files in a packed graft, unpacked.
+const MOST_TABLE: u32 = 1_000_000
+/// Many times what the longest texts and lists in a graft.toml need. Its size is what keeps the reader quick: keys chosen to share one
+/// place in its table cost it the square of their number, more than a second for the first megabyte.
+const MOST_TOML: u64 = 100_000
+
+/// From the files of a folder, named from there on. Files it does not know, such as a README and the source, are passed over.
+pub fn Parcel.of(files: [File], from: str) -> Parcel fails { asset.Error } {
+    let p = Parcel { about: Manifest { name: "", game: "" } }
+    let found = false
+    let source = false
+    for f in files {
+        if f.name == "package.blood" { source = true }
+        if f.name == "graft.toml" {
+            if f.data.len() > MOST_TOML { fail asset.Error { message: "$from: its graft.toml is larger than ${MOST_TOML / 1000} KB" } }
+            p.about = Manifest.parse(std.text.from_utf8_lossy(f.data), "$from/graft.toml")?
+            found = true
+        } else if f.name == "code.wasm" {
+            if f.data.len() > MOST_CODE { fail asset.Error { message: "$from: its code is larger than ${MOST_CODE / 1_000_000} MB" } }
+            p.code = f.data.clone()
+        } else if f.name.starts_with("assets/") {
+            let name = f.name[7..f.name.len()].clone()
+            if !stays(name) || name.ends_with(".add") && !stays(name[0..name.len() - 4]) { fail asset.Error { message: "$from: the file name \"${f.name}\" is not a plain name; take letters, digits, `_`, `-`, `.` and folders" } }
+            if name.starts_with("grafts/") { fail asset.Error { message: "$from: it brings \"${f.name}\", and a graft cannot bring or change grafts" } }
+            p.files.push(File { name, data: f.data.clone() })
+        }
+    }
+    if !found { fail asset.Error { message: "$from has no graft.toml, so it is not a graft; `bones graft new` makes one" } }
+    if source && p.code.is_empty() { fail asset.Error { message: "$from is the source of a graft; run bones graft build ${p.about.name}, and use build/grafts/${p.about.name}.graft" } }
+    if p.code.is_empty() && p.files.is_empty() { fail asset.Error { message: "$from has neither code nor a folder assets with files in it" } }
+    p.files.sort_by({ a, b => a.name.cmp(b.name) })
+    p.print = p.mark()
+    p
+}
+/// Whether a name can only mean a file in the game's folder or below, on every system and in every browser. What `rhi.Plat.file_fence`
+/// refuses is refused here first, with a sentence for the player: browsers drop tabs, line breaks and leading spaces from an address.
+fn stays(name: str) -> bool {
+    let b: [u8] = name
+    if b.len() == 0 || b[0] == ' ' || b[0] == '/' || name.contains("..") || name.contains("//") { return false }
+    for c in b { if c < 32 || c == 127 || c == '\\' || c == ':' || c == '%' || c == '?' || c == '#' { return false } }
+    for part in name.split("/") { if device(part) { return false } }
+    true
+}
+/// Names of devices on Windows, with any ending: `aux`, `Con.txt`.
+fn device(part: str) -> bool {
+    let first = std.text.lower(part.split(".")[0])
+    while first.ends_with(" ") { first = first[0..first.len() - 1].clone() }
+    for w in ["con", "prn", "aux", "nul", "conin$", "conout$"] { if first == w { return true } }
+    if !first.starts_with("com") && !first.starts_with("lpt") { return false }
+    for w in ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "\u{b9}", "\u{b2}", "\u{b3}"] { if first[3..first.len()] == w { return true } }
+    false
+}
+/// A packed graft, a file that ends in `.graft`.
+pub fn Parcel.open(move bytes: Vec<u8>, from: str) -> Parcel fails { asset.Error } { Parcel.open_within(move bytes, from, MOST_BYTES)? }
+/// The same, for a graft whose files hold no more than `most` bytes once they are unpacked.
+fn Parcel.open_within(move bytes: Vec<u8>, from: str, most: u64) -> Parcel fails { asset.Error } {
+    // The sizes are what somebody wrote there: nothing is unpacked before it is known to be small enough.
+    if bytes.len() >= 12 && std.bytes.load_u32_le(bytes, 8) > MOST_TABLE { fail asset.Error { message: "$from has a list of files that is far too long" } }
+    let k = asset.Pack.open(move bytes) catch { _ => fail asset.Error { message: "$from is not a packed graft, or it is damaged; get it again, or pack it with bones graft pack" } }
+    if k.entries.len() > MOST_FILES { fail asset.Error { message: "$from has more than $MOST_FILES files" } }
+    let files: Vec<File> = []
+    let sum: u64 = 0
+    for i in 0..k.entries.len() {
+        let e = k.entries[i].clone()
+        // Read by its name it would be the last of that name, of any size.
+        if k.find(e.name) != .Some(i) { fail asset.Error { message: "$from has the file ${e.name} twice" } }
+        if e.size > most || sum + e.size > most { fail asset.Error { message: "$from unpacks to more than ${most / 1_000_000} MB" } }
+        sum += e.size
+        files.push(File { name: e.name.clone(), data: k.read(e.name) catch { _ => fail asset.Error { message: "$from is damaged at ${e.name}; get it again" } } })
+    }
+    Parcel.of(files, from)?
+}
+/// What it holds, unpacked, in bytes.
+fn Parcel.weight(p: Parcel) -> u64 { p.files.fold(p.code.len()) { n, f => n + f.data.len() } }
+/// The bytes of a `.graft` file. The same graft gives the same bytes.
+pub fn Parcel.pack(p: Parcel) -> Vec<u8> {
+    let k = asset.Packer {}
+    k.add("graft.toml", .Text, p.about.text(), [])
+    if !p.code.is_empty() { k.add("code.wasm", .Bytes, p.code, []) }
+    for f in p.files { k.add("assets/${f.name}", asset.Kind.of(f.name), f.data, []) }
+    k.finish()
+}
+/// As `graft.toml`, without the comments of its author.
+pub fn Manifest.text(m: Manifest) -> str {
+    let out = ""
+    let n = m.clone()
+    for (k, v) in [("name", n.name), ("game", n.game), ("about", n.about), ("version", n.version), ("author", n.author)] { if !v.is_empty() { out.push("$k = ${toml.format_toml_string(v)}\n") } }
+    for (k, v) in [("asks", n.asks), ("after", n.after)] { if !v.is_empty() { out.push("$k = [${std.text.join([toml.format_toml_string(x) for x in v], ", ")}]\n") } }
+    if m.memory != 1 { out.push("memory = ${m.memory}\n") }
+    out
+}
+fn Parcel.mark(p: Parcel) -> str {
+    let h = std.hash.Blake3.new()
+    add(mut h, "graft.toml", p.about.text())
+    add(mut h, "code.wasm", p.code)
+    for f in p.files { add(mut h, f.name, f.data) }
+    std.enc.hex_32(h.finish())
+}
+fn add(mut h: std.hash.Blake3, name: str, b: [u8]) {
+    h.update("${name.len()} $name ${b.len()}\n")
+    h.update(b)
+}

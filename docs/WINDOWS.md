@@ -16,7 +16,8 @@ There is no Bones for Windows to install yet: games are built for it on Linux. B
 - Microsoft's Visual C++ runtime, which many games have installed already. If Windows says that `VCRUNTIME140.dll` is missing,
   [this installer](https://aka.ms/vs/17/release/vc_redist.x64.exe) brings it.
 
-Games are not signed, so Windows may say that it protected the PC: "More info", then "Run anyway". Saves are in `%APPDATA%\bones`.
+Games are not signed, so Windows may say that it protected the PC: "More info", then "Run anyway", and only
+for a game that came from its own page; the README in the zip says so to players. Saves are in `%APPDATA%\bones`.
 
 ## Build a game for Windows
 
