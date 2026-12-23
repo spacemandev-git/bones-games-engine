@@ -34,6 +34,7 @@ node tools/site-pictures.mjs --check; node tools/site-shelf.mjs --check; cp tool
 rm -rf "$out/film" "$out/img/small/from.json"
 node tools/site-cards.mjs "$out"
 sed "s|href=\"index.html\"|href=\"$a/\"|" site/404.html > "$out/404.html"
+[ ! -f docs/llms.txt ] || cp docs/llms.txt "$out/"  # what an agent should read, at the address where agents look for it
 echo "Sitemap: $a/sitemap.xml" > "$out/robots.txt"
 big=$(find "$out/img" -size +400k); [ -z "$big" ] || { echo "over 400 KB: $big" >&2; exit 1; }
 # A generous limit: the page itself is light, and visitors load only the scenes and films they press.
