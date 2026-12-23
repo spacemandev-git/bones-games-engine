@@ -33,8 +33,9 @@ tools/blood test games/rally --release    the rules (building the stage is too s
   Rain takes a quarter of the grip on tarmac and dirt, an eighth on gravel.
 - **Ghost.** Your best run with that car, weather and help. Without one, a pace car driven by the game goes ahead of you.
 - **Medals.** From what the car manages by itself: bronze is 15 % slower, silver 1 % slower, gold 7 % faster.
-- **Settings** has a quality choice (Low, Medium, High). Each holds a GPU budget by lowering the resolution when needed.
-  The browser starts on Medium.
+- **Settings** has a quality choice: Low, Medium, High or Auto. Each holds 14.5 ms of GPU time by lowering the resolution when
+  needed. Auto, the default, steps down a level when that would blur the picture too much, and climbs again with time to
+  spare. It starts on High, in the browser on Medium, and on phones (`BONES_LIGHT=1`) on Low.
 
 ## How it is put together
 
@@ -47,6 +48,7 @@ tools/blood test games/rally --release    the rules (building the stage is too s
 | `save.blood` | best times, ghosts, the pace car | logic |
 | `road.blood`, `sky.blood`, `scene.blood` | the road's surface, sun and weather over time, one picture in its passes | gfx, sky, water, foliage, terrain |
 | `cars.blood`, `fx.blood`, `cams.blood` | bodies, numbers and lamps; dust, mud, spray, smoke, sparks, straw, rain; cameras | vehicle, vfx, seq |
+| `auto.blood` | quality that finds its own level | |
 | `sound.blood` | motors, tyres by surface, wind, rain, crowd, knocks, notes, music that follows the pace | mixer |
 | `hud.blood` | instruments and menus from plain values | ui |
 | `rally.blood` | modes, input, recording, tools | app, logic, agent |
@@ -62,7 +64,7 @@ tools/blood test games/rally --release    the rules (building the stage is too s
 ## Tools
 
 `RALLY_BOT=1` lets the car drive itself. `CAR WEATHER HELP RIVALS QUALITY` set a race, `RALLY_FROM=1150` starts it at that
-metre, `RALLY_CAM=bonnet|far|side` picks a camera, `RALLY_PAGE=setup|times|settings|pause|results|replay` opens a page.
+metre, `RALLY_FIXED=0.85` draws at that share of the size whatever it costs, `RALLY_CAM=bonnet|far|side` picks a camera, `RALLY_PAGE=setup|times|settings|pause|results|replay` opens a page.
 `SHEET=folder/ SHEET_STEP=200` takes a picture every 200 m, `BONES_FAST=8` runs 8 ticks a frame.
 `RALLY_TRACE=all build/rally` drives every car in every weather without a window in a few seconds and prints a line for each.
 
@@ -84,10 +86,14 @@ their sum. Slots: 1 opaque, 2 late, 26 ambient occlusion (2 and 26 mostly wait f
 | Wood on Medium (85 %) | 19.1 ms | AO 10.6 | 10.2 | 10.6 | 2.8 |
 | Wood on Low (66 %) | 13.4 ms | opaque 6.4 | 5.9 | 6.1 | 2.0 |
 
-**High misses 16 ms at full resolution in the wood**: driving there takes 27 to 32 ms a frame. With its budget on, as players have it,
-High holds 12 to 15 ms by drawing at about 45 % of the width and height. The table is
-from before the road learned to hide the land under it, which took about 2.3 ms off the wood (now 20.3 to 20.7). There the
-opaque pass spends 4 to 5 ms on trees (half finding leaves, half lighting them), 3 on the land and 0.5 on grass.
+The table is from before the road hid the land under it and before leaves and levels got cheaper. Since then the held wood, drawn
+at the full 1920x1080, takes 19.0 ms on High, 16.1 on Medium and 14.1 on Low (cheapest of about 200 frames, on a busy machine).
+
+**High still misses 16 ms at full resolution in the wood**, and driving costs more than standing (27 to 32 ms before these
+changes). The budget keeps the frame rate by drawing smaller. Which level Auto settles on there on a calm M4 is not measured yet.
+
+**Browser.** Chromium on the same Mac, 960x540, Auto, while other programs used the graphics card: 54 to 60 frames a second,
+ready 3 s after the page. Download 4.4 MB, 1.7 with gzip.
 
 ## Limits
 
