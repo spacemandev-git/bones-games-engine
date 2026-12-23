@@ -277,7 +277,7 @@ beast.draw(mut batch, eye)
 | `palemaw`, kind `plant` | `plant height=`; `petals root= main= tip=`, `mouth main= deep=`, `thorns root= tip=`, `stem main= pale=`, `leaves root= tip=`, `roots main= tip=`, `glow main=` | idle notice roar attack strike lash hit die |
 
 `play("open")` plays a move, `play_text("bow", "0; 0.4 nod -20; 0.9 rest")` one of your own out of the knobs in `creature.knobs`; `hurt(push, quiet)` knocks it
-back; `joint("sting")` is a joint in the world. `play("strike")` without a target hits what lies ahead. Moves with `loop` (`fly`, `die`, `feast`, `heap`) last until `stop`.
+back; `joint("sting")` is a joint in the world. `play("strike")` without a target sends the tail at what lies ahead. Moves with `loop` (`fly`, `die`, `feast`, `heap`) last until `stop`.
 `play("heap")` leaves the spirit as a heap of dark cloth, and `play("rise")` lifts it out of it: the eyes catch fire at the mark `eyes`. Its cloak is cloth that hangs from the
 shoulders, so starts, turns and stops run down the folds.
 
@@ -320,15 +320,25 @@ move, and the top of `fight.blood` explains paths. `hero.tip()` is the point of 
 
 **Cloth.** Cloaks and the skirts of tunics, robes, vests and coats are grids of joints (`cloak_{column}_{row}`,
 `skirt_{column}_{row}`) that hang, trail in the wind of walking, and then open until they are clear of legs, trunk, arms, sword
-and pack. `drape_tests.blood` skins cloth and body through every way of walking and every move, and measures the deepest crossing:
+and pack. `pokes.blood` skins cloth and body and measures how deep parts cross, through every way of
+walking and every move. The deepest today, in millimetres; 5 are wanted:
 
-| mm, on foot / any move | joints swinging on springs | now |
+| cloth | what comes through | depth |
 | --- | --- | --- |
-| ranger's cloak, tunic | 16 / 88, 6 / 31 | 4 / 3, 0 / 9 |
-| knight's cloak, tunic | 21 / 86, 27 / 52 | 4 / 7, 0 / 24 |
-| witch's cloak, robe | 13 / 21, 33 / 33 | 3 / 3, 0 / 0 |
-| keeper's coat, explorer's coat, fox's vest | 20 / 42, 22 / 22, 2 / 19 | 0 / 7, 0 / 2, 0 / 3 |
-| giant's kilt | 136 / 139 | 56 / 121 |
+| giant's vest | bare thighs, in getting up, sitting and a sprint | 131 |
+| keeper's coat, knight's and ranger's tunic, fox's vest | thighs, in getting up and sitting | 91, 84, 82, 67 |
+| tunics of ferryman and courier | thighs, in a run | 86, 63 |
+| cloaks of knight, ranger, witch, fighter, mender | elbow plates, sleeves, trunk | 65, 63, 61, 46, 40 |
+
+**Limits of faults.** `cloth_tests`, `limb_tests`, `bounds_tests` and, in `anim`, `limit_tests` hold a number for every character and move: cloth, limbs
+that lose their section or crease, hands in the body, feet under the floor, joints that turn too fast, triangles, and the knees and arms of walk and run. Every table
+starts at the number of the day it was written, with the wanted value beside it, and may only go down (`ledger_tests.blood` says how). They are made for optimised builds:
+
+    tools/blood test --release engine/cast -k "inside the clothes" -k "in hard poses" -k "in bounds" -k "budgets of" -k "stays in shape" -k "known fault" --show-output
+
+Faults that are over a limit and wait for a repair stand in one list, `known_tests.blood`: date, unit, who and what, and for each move how far it goes now and the limit.
+The tests are red for a fault that is not in it, for one that grows, and for one that is repaired and still listed: take it out then. Cloth is measured on the
+middle level and, as "near the camera", on the nearest.
 
 A whole tick takes 47 µs for the ranger, 66 µs for the knight and 74 µs for the witch (native, best of three runs).
 
