@@ -27,6 +27,7 @@ g.level.draw(mut g.k)    g.hero.draw(mut g.k)    g.k.batch.push(…)    g.k.show
 **A page of your own** in the title: `KitDesc.more: ["Play together"]` adds an item, `k.picked` is `.Some(0)` when it was chosen, and while `k.aside` is true you draw your page between `begin` and `drawing` (`games/start_coop`, `Game.door`).
 **Hints** name what the player holds: `"Press ${k.keys("jump")} to jump"` says Space, the sign on the pad's button or Jump (the button's label) after a key, a gamepad or a finger; `k.controls()` is the whole line of the title.
 **Settings** show only what does something: `k.settings.speaks`, `subtitled` and `shakes` add the volume of voices, subtitles and vibration. Voices play on `mixer.SPEECH`.
+**Text fields** in play: while one has the focus, letters are no controls, for whoever shares that keyboard. Before you read `k.app.input` yourself, ask `k.writing()`.
 **Gamepads** play everything from the title to the results. `k.shake("hit", 1.0)` shakes by name, `k.pads.list` has all eight, `k.mine = .Some(1)` ties the kit to one, `KitDesc.stick_points` lets the left stick move a pointer in games for the mouse. In browsers `k.pads_page()` once a frame adds the settings' page for them. [More](../../docs/CONTROLLERS.md).
 **Leaving the window** pauses, except under `tools/dev.sh`, for tools, and with `KitDesc.pause_away: false`, for a match that goes on.
 **Own passes**: instead of `show`, call `open_scene`, `cast_shadows`, `solids`, `clear_things`, `close_scene` with yours between them.

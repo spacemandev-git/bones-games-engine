@@ -240,3 +240,147 @@ test "Start pauses and plays on, whichever player presses it" {
         }
     }
 }
+/// A game with a line for words, as `start_world` has one: Talk opens it, Enter ends it.
+struct Talk { k: kit.Kit, line: str = "", said: str = "", open: bool = false, moved: Vec<f32> = [0.0, 0.0], pressed: u32 = 0, opened: u32 = 0, hands: app.Input }
+fn Talk.new(n: u32) -> Talk needs { rhi.Host, rhi.Plat } {
+    let (k, _, _) = party(n, false)
+    k.menu = .Title
+    k.bind("talk", "Talk", app.KEY_ENTER, kit.PAD_X)
+    k.bind("use", "Use", app.KEY_E, kit.PAD_A)
+    k.ready()
+    k.start()
+    Talk { k, hands: app.Input.new() }
+}
+fn Talk.frame(mut t: Talk) needs { rhi.Host, rhi.Plat } {
+    t.k.reel = .Some(kit.Reel { input: t.hands.clone(), camera: gfx.Camera {}, interface: true })
+    t.hands.clear_edges()
+    assert t.k.begin()
+    while t.k.tick() {
+        for p in t.k.players() {
+            t.k.turn_to(p)
+            let m = t.k.move_stick()
+            t.moved[p] += m.x.abs() + m.y.abs()
+            if t.k.actions.pressed("use") { t.pressed += 1 }
+            if t.k.actions.pressed("talk") {
+                t.opened += 1
+                t.open = true
+            }
+        }
+    }
+    if t.open {
+        let done = t.k.ui.field("words", mut t.line, "Say something")
+        if !t.k.ui.write_last() || done {
+            t.said = std.mem.take(mut t.line)
+            t.open = false
+        }
+    }
+    t.k.show()
+}
+fn Talk.key(mut t: Talk, code: u32, down: bool) { t.hands.apply(app.Event { kind: if down { app.EV_KEY_DOWN } else { app.EV_KEY_UP }, code, x: 0.0, y: 0.0 }) }
+fn Talk.pad(mut t: Talk, code: u32, down: bool) needs { rhi.Host, rhi.Plat } {
+    t.k.app.feed(app.Event { kind: app.EV_PAD_BUTTON, code, x: if down { 1.0 } else { 0.0 }, y: 0.0 })
+    for _ in 0..3u32 { t.frame() }
+}
+/// Holds each key for three frames, as fingers do.
+fn Talk.write(mut t: Talk, words: str) needs { rhi.Host, rhi.Plat } {
+    for c in words.chars() {
+        let n: u32 = c
+        let code = if n == 32 { app.KEY_SPACE } else if n == 48 { 39u32 } else if n < 58 { n - 19 } else if n < 97 { n - 61 } else { n - 93 }
+        t.key(code, true)
+        t.hands.apply(app.Event { kind: app.EV_TEXT, code: n, x: 0.0, y: 0.0 })
+        for _ in 0..3u32 { t.frame() }
+        t.key(code, false)
+        t.frame()
+    }
+}
+fn Talk.tap(mut t: Talk, code: u32) needs { rhi.Host, rhi.Plat } {
+    t.key(code, true)
+    for _ in 0..4u32 { t.frame() }
+    t.key(code, false)
+    for _ in 0..3u32 { t.frame() }
+}
+test "who writes into a field does not steer the game" {
+    provide { rhi.Host, rhi.Plat } {
+        for n in [1u32, 3] {
+            let t = Talk.new(n)
+            t.frame()
+            if n == 3 {
+                // Two at the keyboard, a third with a gamepad.
+                t.moved = [0.0, 0.0, 0.0]
+                assert t.k.join(.RightKeys) == .Some(1)
+                t.pad(0, false)
+                assert t.k.join(.Pad(0)) == .Some(2)
+            }
+            t.write("w")
+            assert t.moved[0] > 1.0 && t.line == "" && t.k.players().len() == n.to_u64()
+            // W is still held when the line opens.
+            t.key(app.KEY_W, true)
+            t.k.app.feed(app.Event { kind: app.EV_PAD_AXIS, code: 1, x: if n == 3 { -1.0 } else { 0.0 }, y: 0.0 })
+            t.frame()
+            t.tap(app.KEY_ENTER)
+            assert t.open && t.k.writing() && !t.k.ui.writes_by_pad()
+            for x in mut t.moved { x = 0.0 }
+            let (pressed, opened) = (t.pressed, t.opened)
+            t.write("Wade Edgar 123 ")
+            t.tap(80)
+            t.tap(app.KEY_BACKSPACE)
+            assert t.line == "Wade Edgar 123" || t.line == "Wade Edgar 12 "
+            assert t.moved[0] == 0.0 && t.moved[1] == 0.0 && t.pressed == pressed && t.opened == opened
+            if n == 3 { assert t.moved[2] > 30.0 && t.k.players().len() == 3 }
+            // The Enter that ends the line does not open it again, however long it is held.
+            t.tap(app.KEY_ENTER)
+            assert !t.open && t.said.starts_with("Wade Edgar 12") && t.opened == opened && !t.k.writing()
+            assert t.k.menu == .Play && t.moved[0] == 0.0
+            t.write("we")
+            assert t.moved[0] > 1.0 && t.pressed == pressed + 1
+            assert rhi.take_error() == ""
+        }
+    }
+}
+test "the gamepad that writes on the screen does not steer, and its Start ends the line without a pause" {
+    provide { rhi.Host, rhi.Plat } {
+        let t = Talk.new(1)
+        t.pad(0, false)
+        t.pad(kit.PAD_X, true)
+        t.pad(kit.PAD_X, false)
+        assert t.open && t.k.writing()
+        let pressed = t.pressed
+        for _ in 0..3u32 {
+            t.pad(kit.PAD_A, true)
+            t.pad(kit.PAD_A, false)
+        }
+        assert t.line.len() == 3 && t.pressed == pressed && t.k.menu == .Play
+        t.pad(kit.PAD_START, true)
+        t.pad(kit.PAD_START, false)
+        assert !t.open && t.said.len() == 3 && t.k.menu == .Play
+        t.pad(kit.PAD_A, true)
+        assert t.pressed == pressed + 1
+        assert rhi.take_error() == ""
+    }
+}
+
+test "views: one writes by gamepad, the other plays on with theirs" {
+    provide { rhi.Host, rhi.Plat } {
+        let t = Talk.new(3)
+        t.moved = [0.0, 0.0, 0.0]
+        t.pad(0, false)
+        t.pad(256, false)
+        assert t.k.join(.Pad(0)) == .Some(1) && t.k.join(.Pad(1)) == .Some(2)
+        t.pad(kit.PAD_X, true)
+        t.pad(kit.PAD_X, false)
+        assert t.open && t.k.ui.writes_by_pad()
+        for x in mut t.moved { x = 0.0 }
+        let pressed = t.pressed
+        // The other one walks, uses something and presses what would close the line.
+        t.k.app.feed(app.Event { kind: app.EV_PAD_AXIS, code: 257, x: -1.0, y: 0.0 })
+        for b in [kit.PAD_A, kit.PAD_B] {
+            t.pad(256 + b, true)
+            t.pad(256 + b, false)
+        }
+        assert t.open && t.line == "" && t.pressed == pressed + 1 && t.moved[2] > 5.0
+        t.pad(kit.PAD_A, true)
+        t.pad(kit.PAD_A, false)
+        assert t.line.len() == 1 && t.pressed == pressed + 1 && t.moved[1] == 0.0
+        assert rhi.take_error() == ""
+    }
+}
