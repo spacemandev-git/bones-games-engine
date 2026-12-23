@@ -1,0 +1,253 @@
+/// One picture with its labels, and what two neighbours say about each other.
+namespace record_check
+
+/// The files of one frame: its json, its picture, and `labels.npz` with an array for every label.
+pub struct Raw { pub text: Vec<u8> = [], pub rgb: Vec<u8> = [], pub labels: Vec<u8> = [] }
+pub struct Frame {
+    pub w: u64 = 0
+    pub h: u64 = 0
+    pub m: Moment
+    /// Brightness, 0..1; empty without `rgb`.
+    pub luma: Vec<f32> = []
+    pub depth: Vec<f32> = []
+    pub ids: Vec<u32> = []
+    pub classes: Vec<u32> = []
+    pub normals: Vec<f32> = []
+    pub flow: Vec<f32> = []
+    /// 1 where something see-through lies in front, 2 where nobody described the surface.
+    pub marks: Vec<u32> = []
+    /// What could not be read, or has the wrong form.
+    pub faults: Vec<str> = []
+}
+fn shape_text(s: [u64]) -> str { std.text.join(["$n" for n in s], " x ") }
+
+/// Reads the files of one frame. `asked`: the layers it must have.
+pub fn Frame.read(r: Raw, asked: [str], w: u64, h: u64) -> Frame {
+    let f = Frame { w, h, m: Moment {} }
+    try { f.m = Moment.parse(r.text)? } catch { std.json.Bad { .. } => f.faults.push("its json lacks tick, camera (pos, rot, k), state or action, or cannot be read") }
+    if !r.rgb.is_empty() {
+        if (try image.decode(r.rgb, image.Caps {})).ok() is .Some(p) {
+            if p.w.to_u64() != w || p.h.to_u64() != h { f.faults.push("rgb is ${p.w} x ${p.h}, not $w x $h") } else {
+                f.luma = Vec.filled(w * h, 0.0f32)
+                for i in 0..w * h { f.luma[i] = (p.pixels[i * 4].to_f32() * 0.299 + p.pixels[i * 4 + 1].to_f32() * 0.587 + p.pixels[i * 4 + 2].to_f32() * 0.114) / 255.0 }
+            }
+        } else { f.faults.push("rgb cannot be read as a picture") }
+    }
+    let arrays: Vec<(str, Vec<u8>)> = []
+    if !r.labels.is_empty() {
+        match (try unzip(r.labels)) {
+            .Ok(a) => {
+                arrays = move a
+                for n in asked { if n != "rgb" && n != "sound" && !arrays.any({ x => x.0 == n }) { f.faults.push("labels.npz holds no $n") } }
+            }
+            .Err(e) => f.faults.push("labels.npz ${e.why}")
+        }
+    }
+    for l in arrays {
+        let a = Npy.parse(l.1) catch { Unreadable { why } => {
+            f.faults.push("${l.0} $why")
+            continue
+        } }
+        let (want, types): (Vec<u64>, str) = match l.0 {
+            "depth" => ([h, w], "float16 float32")
+            "ids" => ([h, w], "uint32 uint16")
+            "classes" | "marks" => ([h, w], "uint8")
+            "normals" => ([h, w, 3u64], "int8")
+            "flow" => ([h, w, 3u64], "float16 float32")
+            _ => continue
+        }
+        if a.shape != want || !types.contains(a.type_name()) {
+            f.faults.push("${l.0} is ${shape_text(a.shape)} of ${a.type_name()}; it must be ${shape_text(want)} of ${types.replace(" ", " or ")}")
+            continue
+        }
+        match l.0 {
+            "depth" => { f.depth = a.floats() }
+            "ids" => { f.ids = a.whole() }
+            "classes" => { f.classes = a.whole() }
+            "marks" => { f.marks = a.whole() }
+            "normals" => { f.normals = a.floats() }
+            _ => { f.flow = a.floats() }
+        }
+    }
+    let odd: u64 = 0
+    for d in f.depth { if !(d > 0.0) { odd += 1 } }
+    if odd > 0 { f.faults.push("depth has $odd values that are zero, negative or no number") }
+    odd = 0
+    for i in 0..f.flow.len() { if !(f.flow[i].abs() < 65000.0) || i % 3 == 2 && f.flow[i] != 0.0 && f.flow[i] != 1.0 { odd += 1 } }
+    if odd > 0 { f.faults.push("flow has $odd values that are no motion, or a third number other than 0 and 1") }
+    f
+}
+
+/// How many fit, of those asked.
+@derive(Copy) pub struct Share { pub fits: u64 = 0, pub of: u64 = 0 }
+fn Share.add(mut s: Share, fits: bool) {
+    s.of += 1
+    if fits { s.fits += 1 }
+}
+pub fn Share.join(mut s: Share, o: Share) {
+    s.fits += o.fits
+    s.of += o.of
+}
+pub fn Share.part(s: Share) -> f64 { if s.of == 0 { 1.0 } else { s.fits.to_f64() / s.of.to_f64() } }
+
+/// What the pixels of frame B say when they are looked up in frame A.
+pub struct Pair {
+    /// Depth of B, moved by the two cameras, meets the depth of A.
+    pub depth: Share = Share {}
+    /// Pixels on things that stood still by camera and flow together, of all pixels but the player's.
+    pub still: Share = Share {}
+    /// Distance in pixels between where camera and depth say a still pixel was and where the flow says.
+    pub miss: Vec<f32> = []
+    pub same_id: Share = Share {}
+    /// Pixels that camera and depth find in plain sight in A, and those marked as seen; the same for those behind something or outside.
+    pub seen: Share = Share {}
+    pub hidden: Share = Share {}
+    /// Pixels between flow and camera in all, with the depth as it is and as if it were measured along the ray.
+    pub axis: f64 = 0.0
+    pub ray: f64 = 0.0
+    pub asked: u64 = 0
+    pub normals: Share = Share {}
+    /// An object whose pixels carried another number in A: (now, then).
+    pub switched: Option<(u32, u32)> = Option.None
+    /// Strength of the picture's edges where the labels have theirs, looked for `j - every` ticks along the motion.
+    pub edges: Vec<f64> = []
+    pub edge_n: u64 = 0
+}
+@derive(Copy) struct Tally { id: u32, n: u64 = 0, close: u64 = 0, asked: u64 = 0, same: u64 = 0, other: u32 = 0 }
+fn tally(mut t: Vec<Tally>, mut at: u64, id: u32) -> u64 {
+    if at < t.len() && t[at].id == id { return at }
+    for i in 0..t.len() { if t[i].id == id {
+        at = i
+        return i
+    } }
+    t.push(Tally { id })
+    at = t.len() - 1
+    at
+}
+fn floor_at(x: f32) -> u64 { std.f32.max(x, 0.0).floor().to_u64() }
+
+/// Something else begins between two neighbours of the picture.
+fn Frame.edge(f: Frame, i: u64, j: u64) -> bool {
+    if f.ids.len() > 0 && f.ids[i] != f.ids[j] { return true }
+    if f.depth.is_empty() { return false }
+    let (a, b) = (f.depth[i], f.depth[j])
+    let (lo, hi) = (std.f32.min(a, b), std.f32.max(a, b))
+    hi > lo * 1.15 + 0.05
+}
+/// Compares two neighbours. `player` is left out where things must stand still.
+/// `loose`: classes whose motion nobody knows, so that they never count as seen before.
+pub fn compare(a: Frame, b: Frame, player: u32, loose: [u32], every: u64) -> Pair {
+    let p = Pair { edges: Vec.filled(every * 2 + 1, 0.0f64) }
+    let (w, h) = (b.w, b.h)
+    let n = w * h
+    if b.depth.len() != n || a.depth.len() != n { return p }
+    let has_flow = b.flow.len() == n * 3
+    let has_ids = b.ids.len() == n && a.ids.len() == n
+    let t: Vec<Tally> = []
+    let k: u64 = 0
+    let off: Vec<f32> = Vec.filled(n, -1.0f32)
+    for y in 0..h { for x in 0..w {
+        let i = y * w + x
+        let d = b.depth[i]
+        let id = if has_ids { b.ids[i] } else { 1u32 }
+        if !(d < 60000.0) || id == 0 { continue }
+        let (px, py) = (x.to_f32() + 0.5, y.to_f32() + 0.5)
+        let (qx, qy, qz) = a.m.project(b.m.unproject(px, py, d))
+        let inside = qz > 0.0 && qx > 1.5 && qy > 1.5 && qx < w.to_f32() - 1.5 && qy < h.to_f32() - 1.5
+        let fits = false
+        let behind = false
+        let alone = false
+        if inside {
+            // The four pixels around the place: a slope lies between them.
+            let j = floor_at(qy - 0.5) * w + floor_at(qx - 0.5)
+            let lo = std.f32.min(std.f32.min(a.depth[j], a.depth[j + 1]), std.f32.min(a.depth[j + w], a.depth[j + w + 1]))
+            let hi = std.f32.max(std.f32.max(a.depth[j], a.depth[j + 1]), std.f32.max(a.depth[j + w], a.depth[j + w + 1]))
+            let slack = 0.02 + qz * 0.01
+            fits = qz > lo - slack && qz < hi + slack
+            behind = qz > hi + slack * 4.0
+            alone = hi - lo < slack && (!has_ids || a.ids[j] == id && a.ids[j + 1] == id && a.ids[j + w] == id && a.ids[j + w + 1] == id)
+        }
+        if id != player && inside { p.depth.add(fits) }
+        if has_flow {
+            let (fx, fy, seen) = (px + b.flow[i * 3], py + b.flow[i * 3 + 1], b.flow[i * 3 + 2] > 0.5)
+            let far = (qx - fx).hypot(qy - fy)
+            let c = tally(mut t, mut k, id)
+            t[c].n += 1
+            if far < 1.0 { t[c].close += 1 }
+            off[i] = if qz > 0.0 { far } else { -1.0 }
+            if far < 1.0 && id != player {
+                let outside = qx < -1.0 || qy < -1.0 || qx > w.to_f32() + 1.0 || qy > h.to_f32() + 1.0
+                let unknown = !b.classes.is_empty() && loose.any({ c => c == b.classes[i] }) || !b.marks.is_empty() && b.marks[i] & 2 != 0
+                if inside && fits && alone && !unknown { p.seen.add(seen) } else if inside && behind || outside { p.hidden.add(!seen) }
+                // Had the depth been measured along the ray, would it fit better?
+                let (ax, ay) = ((px - b.m.lens[2]) / b.m.lens[0], (py - b.m.lens[3]) / b.m.lens[1])
+                let (rx, ry, _) = a.m.project(b.m.unproject(px, py, d / (1.0 + ax * ax + ay * ay).sqrt()))
+                p.axis += far.to_f64()
+                p.ray += std.f32.min((rx - fx).hypot(ry - fy), 1.0).to_f64()
+                p.asked += 1
+            }
+            if seen && has_ids && fx > 1.0 && fy > 1.0 && fx < w.to_f32() - 1.0 && fy < h.to_f32() - 1.0 {
+                let j = floor_at(fy - 0.5) * w + floor_at(fx - 0.5)
+                let same = a.ids[j] == id || a.ids[j + 1] == id || a.ids[j + w] == id || a.ids[j + w + 1] == id
+                p.same_id.add(same)
+                t[c].asked += 1
+                if same { t[c].same += 1 } else { t[c].other = a.ids[floor_at(fy) * w + floor_at(fx)] }
+            }
+        }
+    } }
+    if has_flow {
+        for q in t {
+            if q.id == player { continue }
+            p.still.join(Share { fits: if q.close * 2 > q.n { q.n } else { 0 }, of: q.n })
+            if q.asked >= 40 && q.same * 2 < q.asked { p.switched = .Some((q.id, q.other)) }
+        }
+        for i in 0..n { if off[i] >= 0.0 {
+            let id = if has_ids { b.ids[i] } else { 1u32 }
+            let c = tally(mut t, mut k, id)
+            if id != player && t[c].close * 2 > t[c].n { p.miss.push(off[i]) }
+        } }
+        if b.luma.len() == n { p.look_along(b, every) }
+    }
+    if b.normals.len() == n * 3 { p.look_at_normals(b) }
+    p
+}
+/// Edges of the labels must be edges of the picture, here and not a tick along the motion.
+fn Pair.look_along(mut p: Pair, b: Frame, every: u64) {
+    let (w, h) = (b.w, b.h)
+    let reach = every.to_f32()
+    for y in 2..h - 2 { for x in 2..w - 2 {
+        let i = y * w + x
+        for across in 0..2u64 {
+            let step = if across == 0 { 1 } else { w }
+            if !b.edge(i, i + step) { continue }
+            // The nearer side carries the edge.
+            let near = if b.depth[i] < b.depth[i + step] { i } else { i + step }
+            let (fx, fy) = (b.flow[near * 3], b.flow[near * 3 + 1])
+            let along = if across == 0 { fx } else { fy }
+            if along.abs() < reach || fx.abs() + fy.abs() > reach * 24.0 { continue }
+            let (mx, my) = (x.to_f32() + fx, y.to_f32() + fy)
+            let (ox, oy) = (x.to_f32() - fx, y.to_f32() - fy)
+            if std.f32.min(std.f32.min(mx, my), std.f32.min(ox, oy)) < 2.0 || std.f32.max(mx, ox) > w.to_f32() - 3.0 || std.f32.max(my, oy) > h.to_f32() - 3.0 { continue }
+            p.edge_n += 1
+            for j in 0..p.edges.len() {
+                let s = (j.to_f32() - reach) / reach
+                let u = (y.to_f32() + fy * s).round().to_u64() * w + (x.to_f32() + fx * s).round().to_u64()
+                p.edges[j] += (b.luma[u] - b.luma[u + step]).abs().to_f64()
+            }
+        }
+    } }
+}
+/// Normals against the slope of the depth, inside surfaces.
+fn Pair.look_at_normals(mut p: Pair, b: Frame) {
+    let (w, h) = (b.w, b.h)
+    for y in 1..h - 1 { for x in 1..w - 1 {
+        let i = y * w + x
+        if (x + y) % 3 != 0 || !(b.depth[i] < 200.0) || b.edge(i, i + 1) || b.edge(i, i + w) || b.edge(i, i - 1) || b.edge(i, i - w) { continue }
+        let (px, py) = (x.to_f32() + 0.5, y.to_f32() + 0.5)
+        let (l, r) = (b.m.unproject(px - 1.0, py, b.depth[i - 1]), b.m.unproject(px + 1.0, py, b.depth[i + 1]))
+        let (u, d) = (b.m.unproject(px, py - 1.0, b.depth[i - w]), b.m.unproject(px, py + 1.0, b.depth[i + w]))
+        let s = r.sub(l).cross(u.sub(d)).normalize_or_zero()
+        let g = math.Vec3.new(b.normals[i * 3], b.normals[i * 3 + 1], b.normals[i * 3 + 2]).normalize_or_zero()
+        p.normals.add(s.dot(g) > 0.6)
+    } }
+}

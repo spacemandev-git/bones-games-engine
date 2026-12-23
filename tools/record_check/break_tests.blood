@@ -1,0 +1,71 @@
+/// Records of the small world of `sample.blood`, right and then wrong in one way at a time.
+namespace record_check
+
+/// Writes a set into a folder of its own, checks it, and gives back the broken rules and the whole report.
+fn verdict(files: [(str, Vec<u8>)]) -> (str, str) needs { std.sys.Fs, std.sys.Env, std.tasks.Tasks } {
+    let none = ("could not write", "")
+    let t = std.r#test.TempDir.with_prefix("record_check") catch { _ => return none }
+    for f in files { std.sys.Fs.write("${t.path()}/${f.0}", f.1) catch { std.sys.IoError { .. } => {
+        t.close_quiet()
+        return none
+    } } }
+    let (r, game) = check_folder(t.path(), Options {}, "")
+    t.close_quiet()
+    let out: Vec<str> = []
+    for f in r.faults { if !out.contains(f.rule) { out.push(f.rule.clone()) } }
+    (std.text.join(out, " "), r.text(game))
+}
+fn expect(list: [(Break, str)]) needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.tasks.Tasks } {
+    let sets = std.tasks.par_map(list, { x => make_set(x.0) })
+    let missed: u64 = 0
+    for i in 0..list.len() {
+        // Others may break with it, but never without it; and a right recording breaks none.
+        let (got, report) = verdict(sets[i])
+        let (all, want) = (got.split(" "), list[i].1.split(" "))
+        let right = if list[i].1.is_empty() { got.is_empty() } else { !want.any({ w => !all.contains(w) }) }
+        if right { continue }
+        missed += 1
+        std.sys.Stdio.eprintln("expected '${list[i].1}', number $i of this test, got '$got':\n$report")
+    }
+    assert missed == 0
+}
+test "a right recording has no fault" { provide { std.sys.Host, std.tasks.PoolTasks } { expect([(.Nothing, "")]) } }
+test "labels of another moment are found" { provide { std.sys.Host, std.tasks.PoolTasks } { expect([(.RgbLate, "picture"), (.DepthOld, "depth"), (.CameraOld, "depth flow"), (.Teleport, "cut")]) } }
+test "actions at the wrong frame are found" { provide { std.sys.Host, std.tasks.PoolTasks } { expect([(.ActionLate, "action"), (.ActionEarly, "action"), (.VectorOff, "action"), (.LastAction, "action")]) } }
+test "wrong geometry is found" { provide { std.sys.Host, std.tasks.PoolTasks } { expect([(.DepthAlongRay, "depth"), (.FlowSign, "flow"), (.FlowOfTwo, "form"), (.NormalsOfCamera, "normals")]) } }
+test "wrong marks of what was seen are found" { provide { std.sys.Host, std.tasks.PoolTasks } { expect([(.AllSeen, "flow"), (.NoneSeen, "flow"), (.FalseMark, "marks")]) } }
+test "wrong objects and classes are found" { provide { std.sys.Host, std.tasks.PoolTasks } { expect([(.IdSwap, "ids"), (.ClassChange, "class"), (.ClassUnknown, "class"), (.NotListed, "ids")]) } }
+test "leaks and repeats are found" { provide { std.sys.Host, std.tasks.PoolTasks } { expect([(.SeedLeak, "leak"), (.VariantLeak, "leak"), (.MomentLeak, "leak"), (.Repeat, "repeat")]) } }
+test "damaged and missing files are found" { provide { std.sys.Host, std.tasks.PoolTasks } { expect([(.CutOff, "files"), (.OneByte, "files"), (.LostLayer, "files"), (.ZipByte, "form"), (.ZipShort, "form"), (.LostArray, "form"), (.LostFrame, "files"), (.Unfinished, "files")]) } }
+test "wrong numbers are found" { provide { std.sys.Host, std.tasks.PoolTasks } { expect([(.Count, "counts"), (.Tick, "time"), (.HashShort, "hash"), (.BothEnds, "end"), (.WrongIdle, "counts"), (.HomePath, "private")]) } }
+test "what spoils pictures and play is found" { provide { std.sys.Host, std.tasks.PoolTasks } { expect([(.Hud, "interface"), (.Autopilot, "autopilot")]) } }
+test "the check says by how much the picture is late" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let (_, report) = verdict(make_set(.RgbLate))
+        assert report.contains("moved by 1 tick:") && report.contains("older than its labels")
+    }
+}
+test "standing still is measured" {
+    let m = [Moment { action: [0.0f32], player: .Some([0.0, 0.0, if k < 10 { k.to_f32() } else { 10.0 }, 0.0]) } for k in 0..100u64]
+    let (idle, still, longest) = balance(m)
+    assert idle == 1.0 && longest == 89 && (still - 89.0 / 99.0).abs() < 0.001
+}
+test "a set drawn again agrees with itself and not with another" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        try {
+            let t = std.r#test.TempDir.with_prefix("record_check")?
+            let (a, b) = (t.join("a") ?? "", t.join("b") ?? "")
+            let made = std.tasks.par_map([Break.Nothing, Break.Repeat], { x => make_set(x) })
+            for x in [(a.clone(), 0u64), (b.clone(), 1)] {
+                std.sys.Fs.make_dir_all(x.0) ?? {}
+                for f in made[x.1] { std.sys.Fs.write("${x.0}/${f.0}", f.1) ?? {} }
+            }
+            let quick = Options { quick: true, no_sum: true }
+            let (same, _) = check_folder(a, quick, a)
+            let (other, _) = check_folder(a, quick, b)
+            t.close_quiet()
+            assert same.faults.is_empty() && same.notes.any({ n => n.contains("0 of 255 on average, 0 at most") })
+            assert other.has("again") && other.has("again camera")
+        } catch { std.sys.IoError { .. } => assert false }
+    }
+}

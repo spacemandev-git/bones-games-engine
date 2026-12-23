@@ -1,0 +1,89 @@
+/// record_check DIR [--with OTHER] [--quick] [--no-sum], record_check --sample DIR, record_check --sheet DIR OUT.png, or record_check --film DIR EPISODE
+namespace record_check
+
+const USAGE: str = "usage: record_check DIR [--with OTHER] [--quick] [--no-sum]
+  --with OTHER   the same episodes, played or drawn again: compares states, cameras and pictures
+  --quick        looks at two stretches of each episode instead of every picture
+  --no-sum       does not read the shards a second time for their SHA-256
+  --sample DIR   writes a small set there instead: three episodes of a world of boxes, every label exact, to try a reader with
+  --sheet DIR OUT.png [COUNT [START] | E000001-000040 ...]
+                 one picture, all layers side by side: COUNT moments from all over the set (12), another START gives others; or the frames named
+  --film DIR EPISODE
+                 the episode with all layers drifting over it, as raw rgb24 pictures: | ffmpeg -f rawvideo -pix_fmt rgb24 -s WxH -r FPS -i - film.mp4
+Exit 0 when nothing is wrong, 1 with faults, 2 when it could not start."
+
+pub fn check_folder(dir: str, o: Options, other: str) -> (Report, str) needs { std.sys.Fs, std.tasks.Tasks } {
+    let r = Report.new()
+    let .Some(l) = load(dir, mut r) else { return (r, dir.clone()) }
+    check_lists(l, mut r)
+    check_shards(dir, l, o, mut r)
+    if !other.is_empty() { if load(other, mut r) is .Some(b) { check_again(dir, l, other, b, mut r) } }
+    let game = l.set.game.clone()
+    (r, game)
+}
+/// Writes the small set. False when it could not.
+fn write_sample(dir: str) -> bool needs { std.sys.Fs } {
+    try {
+        std.sys.Fs.make_dir_all(dir)?
+        for f in make_set(.Nothing) { std.sys.Fs.write("$dir/${f.0}", f.1)? }
+        true
+    } catch { std.sys.IoError { .. } => false }
+}
+/// `--sheet DIR OUT.png …`: writes the picture and tells what each row shows.
+fn write_sheet(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    let wish = Wish {}
+    for i in 2..args.len() {
+        if (try std.num.parse_u64(args[i])).ok() is .Some(n) { if i == 2 { wish.count = std.num.clamp(n, 1, 200) } else { wish.start = n } } else { wish.names.push(args[i].clone()) }
+    }
+    let r = Report.new()
+    let .Some(l) = load(args[0], mut r) else {
+        std.sys.Stdio.eprintln(r.text(args[0]))
+        return 2
+    }
+    let (p, words) = sheet(args[0], l, wish)
+    std.sys.Stdio.write_out(std.bytes.of_str("${std.text.join(words, "\n")}\n")) catch { std.sys.IoError { .. } => {} }
+    let png = image.png_encode(p) catch { _ => return 2 }
+    std.sys.Fs.write(args[1], png) catch { std.sys.IoError { .. } => {
+        std.sys.Stdio.eprintln("cannot write ${args[1]}")
+        return 2
+    } }
+    0
+}
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let args = std.os.args()
+        let (dir, other) = ("", "")
+        let o = Options {}
+        let k: u64 = 0
+        if args.len() == 2 && args[0] == "--sample" {
+            if write_sample(args[1]) { return 0 }
+            std.sys.Stdio.eprintln("cannot write to ${args[1]}")
+            return 2
+        }
+        if args.len() >= 3 && args[0] == "--sheet" { return write_sheet(args[1..args.len()]) }
+        if args.len() == 3 && args[0] == "--film" {
+            let r = Report.new()
+            if load(args[1], mut r) is .Some(l) { if film(args[1], l, args[2]) { return 0 } }
+            std.sys.Stdio.eprintln("cannot make a film of ${args[2]} in ${args[1]}")
+            return 2
+        }
+        while k < args.len() {
+            let a = args[k].clone()
+            k += 1
+            if a == "--quick" { o.quick = true } else if a == "--no-sum" { o.no_sum = true } else if a == "--with" && k < args.len() {
+                other = args[k].clone()
+                k += 1
+            } else if a.starts_with("-") || !dir.is_empty() {
+                std.sys.Stdio.eprintln(USAGE)
+                return 2
+            } else { dir = a }
+        }
+        if dir.is_empty() {
+            std.sys.Stdio.eprintln(USAGE)
+            return 2
+        }
+        let (r, game) = check_folder(dir, o, other)
+        std.sys.Stdio.write_out(std.bytes.of_str(r.text(game))) catch { std.sys.IoError { .. } => {} }
+        if r.faults.is_empty() { 0 } else { 1 }
+    }
+}
