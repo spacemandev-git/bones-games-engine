@@ -79,7 +79,7 @@ means nothing happens.
 - `depth`: along the camera's axis (planar), **not** along the ray; `inf` where there is only sky. `float16` keeps 1 part in 2048: 5 cm at 100 m. Over 65 km becomes `inf`.
 - `flow`: `float16`, **three** channels, not two: `(x, y, seen)`. For pixel `p` of frame `k`, `p + (x, y)` is where that same spot of that same object was in frame `k-1`, in pixels, y down.
   `seen` is 1, or 0 when it was hidden there or outside the picture; `x, y` hold the true motion also then. Without `seen`, "hidden" needs a magic number in the motion. First frame: all 0.
-  It is the motion between recorded *frames*, not ticks.
+  It is the motion between recorded *frames*, not ticks. Sky moves as if it were endlessly far: only by the turning of the camera.
 - `ids`: 0 is nothing (sky). An id belongs to one object for the whole episode and is never used again in it. `E000123.objects.json` lists `{"id", "name", "class"}`, and `episodes.jsonl` says
   which one is the player (`"player_id"`, 0 in first person). Without that list the numbers mean nothing. *needed*
 - `classes`: `uint8`, 0 nothing, 1 not said; the table is in `dataset.json` and is the same for all episodes, whatever the seed. `normals`: `int8` x 3, divided by 127, world axes, all 0 for sky.
