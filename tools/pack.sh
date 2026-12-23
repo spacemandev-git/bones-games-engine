@@ -8,7 +8,7 @@
 #           2015) or ARMv8.2, so a Raspberry Pi 4 is too old.
 #   Web:    web/ and Title-web.zip with a loading bar; put it on any static host.
 #   size.txt says what every part weighs.
-# tools/pack.sh GAME "Title" windows: only Title-windows-x64.zip, on any system that can build for Windows (engine/rhi/README.md).
+# tools/pack.sh GAME "Title" windows: only Title-windows-x64.zip, on any system that can build for Windows (docs/WINDOWS.md).
 #           Its icon is games/GAME/icon.png, or the picture named by ICON; without either it has none.
 # Games that load through engine/asset get their games/GAME/assets as one game.pack, following assets/pack.rules;
 # others get the loose files. The icon is games/GAME/icon.png, or else a picture of the game.
