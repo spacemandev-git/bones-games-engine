@@ -48,7 +48,7 @@ all('[data-reel]').forEach(a => a.addEventListener('click', e => {
 
 // The shelf: the search of tools/bones assets, over the whole library. It is fetched when the reader comes near.
 {
-  const box = $('.find'), field = $('input', box), tiles = $('.tiles', box), found = $('.found', box), more = $('.more', box), one = $('.one', box); let find, shelf, hits = [], playing
+  const box = $('.find'), field = $('input', box), tiles = $('.tiles', box), found = $('.found', box), more = $('.more', box), one = $('.one', box); let find, shelf, hits = [], playing; box.hidden = false
   const hush = () => { playing?.pause(); playing = undefined }
   const pick = (e, b) => {
     const again = b.getAttribute('aria-pressed') === 'true' && playing && !playing.paused; hush(); all('[aria-pressed=true]', tiles).forEach(x => x.setAttribute('aria-pressed', false)); if (again) return
@@ -79,7 +79,7 @@ all('[data-reel]').forEach(a => a.addEventListener('click', e => {
     try {
       const [m, r] = await Promise.all([import('./shelf/search.js'), fetch('shelf/index.json').then(r => r.json())]); shelf = r; const n = {}
       for (const e of r.entries) { e.at = n[e.kind] ??= 0; n[e.kind]++ } for (const e of r.entries) e.rows = Math.ceil(n[e.kind] / r.wide)
-      find = m.find; box.hidden = false; search()
+      find = m.find; search()
     } catch { box.hidden = true }
   }, { rootMargin: '900px 0px' }); near.observe($('#things'))
 }
