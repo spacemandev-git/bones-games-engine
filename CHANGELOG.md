@@ -240,6 +240,7 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - The game `games/show_sprites`, Last Post: a courier gathers letters in a village at dusk. No picture, clip or level is in its code; `games/show_sprites_art` paints the files. A recipe, "A hero and a level from your own files".
 
 ### Changed
+- `cast`, `anim`: every ready character looks and moves better, and your recipes stay as they are. Bodies, sleeves and hands are one surface that bends without folds; armour is made of plates that slide over each other; clothes, straps and bags lie on the body and stay outside it in every move; hair, faces and skin have finer detail; walks, falls and blows have weight. What you have to do: take still pictures of your game again, and if you replay recorded input, record it anew, for a hit now moves whoever is hit by a step.
 - `ui`: `scene_text` keeps off the edges of a narrow screen, and in a column in the middle of the screen its lines are centred.
 - `cast`: a recipe with a key nobody reads, or a number nobody can use (`face lenght=3`, `body height=0`, `hair locks=100000`), is refused with its line, what is allowed and the nearest word. They were taken in silence before.
 - `cast`, `anim`: gestures and moves take the whole person: weight, chest and head go first, the hand comes last, wrists follow late, and each move brings its face. `hit`, `get_up_back` and `get_up_front` now travel (a step back, a step forward): a game that places the body itself reads the way from the clip's root.
@@ -280,9 +281,18 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - Web: pictures and text are sharp on screens scaled to 125 or 150 %.
 - Browser: games made with `kit` no longer show their title over a world that is not built yet: the page keeps its loading picture until the world stands. Loops of your own can do the same with `App.veiled`. `bones.frames` in the page counts only frames that were shown.
 - `anim`, `cast`: a frame of no length, of a negative or unknown one, or of many seconds no longer breaks a figure: walkers, springs, cloaks, crowds and creatures stay as they were or go on calmly.
+- `cast`: aprons lie over what moves below them. The apron of townspeople with a skirt bends at the same corners as the skirt, so no stride tears a notch into it; bibs and straps of all aprons lie on the shirt; and thin leather no longer shows dark patches of its inner side when it is twisted.
+- `anim`: when a sprint stops the arms come down with elbows bent instead of pointing ahead.
+- `cast`: the cloak of somebody who fell on the back lies spread out below the body; its edge no longer stands up beside the neck with shoulder and arm in it.
+- `cast`: hair no longer comes through hats, caps, hoods and helmets, whatever the cut; the end of a scarf grows out of the ring round the neck, and a braid lies over it.
+- `cast`: in low sun the shine of parted hair turns away from the parting slowly, so no hard dark line runs along it.
+- `cast`: no level line from cheek to cheek under the eyes in a low sun: cheekbones climb towards the ears, and the blood in the cheeks goes with them.
+- `cast`: upper teeth end in a level edge, a little lower in the middle, and go back into shadow at the sides: seen from below, a laugh no longer shows fangs.
 - `cast`: clothes fit closer and keep apart in motion. Belts sit at the crest of the hips, pouches, swords and plates ride on the skirt below them, a lap rises over a lifted thigh without lifting the belt, sleeves close at the shoulder, and arms and calves give way instead of passing through. In the lap of who sits, crouches or gets up a skirt lies on the thighs and falls between them. Leather is dull, no longer as if wet. A hood thrown back starts at the nape, and the cloth round the neck is whole on all sides.
 - `cast`: skirts, kilts and cloaks of somebody who lies, sits on the ground or gets up fall to the ground or lie on the thighs, instead of standing off like a barrel, and stay above the ground.
 - `cast`: knee caps bend with the knee, greaves go over boots, a lap rounds over both thighs, and the folds of wide skirts no longer show dark patches like slits. Thick thighs stay under a kilt when a giant sits down or runs. A cloak keeps clear of the plates of a breastplate.
+- `cast`: a breastplate is cut out round the arms, so a raised arm keeps its armpit, and neither trousers nor tunic come through knee caps and hoops when somebody in armour bends.
+- `cast`: when somebody falls or gets up, heels and knees stay under coats and robes. A strap lies on the fur it crosses.
 - `cast`: the neckline of shirts, tunics and coats lies on the neck. Trousers no longer show through a shirt worn over them or end above the boots, and belts stay whole far away.
 - `cast`: `Probe` no longer reports cloth in the hollow of the back of somebody who lies down, and its rules can leave out parts that hang on given joints (`Rule.but`, `only`).
 - `anim`, `cast`: heavy builds no longer fold their knees flat or put their feet into the belly when they fall or get up, nobody bends a wrist past what a hand can do, the right hand leans on the raised knee in `get_up_back`, `throw` follows through across the body, and moves blend out before they end, so a jab no longer jerks.
