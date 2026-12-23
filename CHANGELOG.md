@@ -9,9 +9,11 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 ## [Unreleased]
 
 ### Added
-- `cast`: hair looks like hair: it covers the whole head at every distance, falls in fine strands from a parting and shines along them. All ready characters have it. `hair cut=curtain`, `side`, `crop`, `chin`, `layers` or `back` in a recipe picks a haircut, and its numbers make new ones.
+- `cast`: hair looks like hair: it covers the whole head at every distance, falls in fine strands from a parting and shines along them. All ready characters have it, and beards, fur and the knight's plume are made the same way. `hair cut=curtain`, `side`, `crop`, `chin`, `layers` or `back` in a recipe picks a haircut, and its numbers make new ones.
 - `geo.Material.strands` lights any surface as hair.
 - `cast.Options`: a part left out with `without` can be put back in another form with `extra`; until now `without` removed the added line as well.
+- `cast`: people in clear flat planes. The line `look facet` in a recipe builds them on the same skeleton with the same moves; `wayfarer` and `wanderer` are two to start from, and [the README](engine/cast/README.md) lists the functions for gear and haircuts of your own.
+- Native games run without a graphics card or driver when nothing is drawn: `BONES_HEADLESS=1 BONES_DRAW=0`, for tests of the game itself on a server. So does `tools/bones playtest --draw=false`.
 - `tools/bones playtest GAME --paths` also writes where the player went in every run, with goals and findings, as a text file to draw or measure.
 - A small game, [Low Tide](games/low_tide/README.md): carry five bells home over the sand before the sea returns. It shows a tide that rises over a beach, wet sand as a surface shader, and a start behind a picture.
 - Plants for close 4K pictures, off by default: `ForestDesc.picture`, `TurfDesc.floor`, `GrassDesc.fine`, `bark_pictures` and `fallen_leaf`.
@@ -34,7 +36,7 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - `net`: `Online.enter` opens or joins a room from inside a game, not only from the settings at its start.
 - `vehicle`: `Plane.state`, `Plane.set_state`, `Copter.state` and `Copter.set_state` give and take everything about a craft, for rollback and replays.
 - `games/rally`, Tarn Valley: a hill rally over 4.3 km with three cars, three kinds of weather, rivals, ghosts, pace notes, medals and replays. It puts terrain, foliage, town, sky, vehicle, phys, vfx, mixer, ui, seq, logic and agent to work together.
-- `phys`: `World.ballast` gives a shape another centre of mass and inertia, as a low car needs.
+- `phys`: `World.ballast` puts a shape's centre of mass where you want it, as a low car or a keel needs, with an inertia of your own or one that is worked out.
 - `foliage`: `ForestDesc.shade` lowers the detail of tree shadows alone; 0.4 is hard to tell from 1 and costs about half.
 - `foliage`: `Forest.refine` changes both kinds of detail while the game runs, for quality settings that act at once.
 - `tools/bones playtest` drives: it holds the throttle and steers after a marker that keeps ahead of a vehicle.
@@ -93,7 +95,6 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - `fluid`: `Liquid.mesh` turns the particles into a mesh.
 - `anim.Walker.follow` animates a person that physics or navigation moves, stairs included; `nav.Crowd.place` sets one down elsewhere.
 - `terrain.over` makes a map from heights made elsewhere; islands can join; `View.floor` leaves out ground deep under water.
-- `phys.World.balanced` puts a body's centre of mass where ballast would.
 - `vgeo` copies can be stretched along each axis, and meshes can be dropped again.
 - `BONES_TIMES=1` prints what every GPU pass of a native game cost.
 - [`globe`](engine/globe/README.md): a whole planet, from orbit down to the grass, from a seed or from map data in files.
@@ -181,6 +182,7 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - The Ruins: the picture no longer shakes when a pillar, a guardian or the oak stands between the camera and the hero.
 
 ### Faster
+- `water`: a tick of the `Sea` that boats float on takes about a third less time on the processor, with the same waves to the last bit.
 - `foliage`: a dense wood takes about 1 ms less of 20 on an M4 at 1080p: leaves beyond 25 m fill whole pixels, and only leaves within 8 m get the finest light.
 - `vgeo.build` takes about half the time for models of many small loose pieces, such as a village.
 - `net`: snapshots for players in a crowd take less than half the time.

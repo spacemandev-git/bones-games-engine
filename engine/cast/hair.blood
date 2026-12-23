@@ -43,7 +43,7 @@ namespace cast
     top: f32 = 1.0
 }
 /// The ready haircuts: what a recipe changes on them stands over these.
-const CUTS: [str; 7] = ["plain", "curtain", "side", "crop", "chin", "layers", "back"]
+const HAIRCUTS: [str; 7] = ["plain", "curtain", "side", "crop", "chin", "layers", "back"]
 fn cut_named(name: str, long: f32) -> Option<Cut> {
     let c = Cut { line: v3(0.168, 0.108, 0.010), long, full: 0.014, flick: 0.012, wide: 0.0135, locks: 120.0, part: 0.35, sweep: 0.8, curl: 0.0, seed: 3, over: anim.smooth(0.088, 0.100, long), fringe: 0.122, wisps: 1.0 }
     // Parted in the middle, hanging beside the eyes, ears free.
@@ -150,9 +150,9 @@ fn Cut.low(k: Cut, a: f32) -> f32 {
     y = anim.lerp(y, back, anim.smooth(2.0, 2.5, x))
     std.f32.max(y, anim.lerp(0.094, -1.0, k.over) - 1.2 * std.f32.max((x - 1.72).abs() - 0.22, 0.0))
 }
-/// One corner of the hair: `way` is where it runs.
-fn Sculpt.hair_vertex(mut s: Sculpt, b: Body, p: math.Vec3, n0: math.Vec3, way: math.Vec3, u: f32, v: f32, c: math.Vec3) -> u32 {
-    let i = s.vertex(STRANDS, Pt { p: b.head_at().add(p.scale(b.head)), c, b: Bones.one(b.j(J_HEAD)) }, u, v)
+/// One corner of anything made of strands, with its normal; `way` is where they run.
+fn Sculpt.strand_vertex(mut s: Sculpt, q: Pt, n0: math.Vec3, way: math.Vec3, u: f32, v: f32) -> u32 {
+    let i = s.vertex(STRANDS, q, u, v)
     let g = STRANDS.to_u64()
     let n = if n0.z.abs() < 0.002 { v3(n0.x, n0.y, std.f32.copysign(0.002, n0.z)).normalize_or_zero() } else { n0 }
     let at = i.to_u64()
@@ -162,9 +162,36 @@ fn Sculpt.hair_vertex(mut s: Sculpt, b: Body, p: math.Vec3, n0: math.Vec3, way: 
     s.meshes[g].color[at * 4 + 3] = gfx.combed(n, way)
     i
 }
+fn Sculpt.hair_vertex(mut s: Sculpt, b: Body, p: math.Vec3, n: math.Vec3, way: math.Vec3, u: f32, v: f32, c: math.Vec3) -> u32 {
+    s.strand_vertex(Pt { p: b.head_at().add(p.scale(b.head)), c, b: Bones.one(b.j(J_HEAD)) }, n, way, u, v)
+}
+/// A tuft of fur, a feather or a wisp of beard: a band of strands along `path`, `half` metres to each side. `out` points
+/// away from the body, `r` 0..1 picks its part of the picture.
+fn Sculpt.tuft(mut s: Sculpt, path: [math.Vec3], out: math.Vec3, half: f32, rows: u32, r: f32, root: math.Vec3, tip: math.Vec3, bones: |f32| -> Bones from {}) {
+    let g = STRANDS.to_u64()
+    let base = s.same[g].len().to_u32()
+    let u = 0.25 * (r * 3.99).floor() + 0.004
+    for j in 0..=rows {
+        let t = j.to_f32() / rows.to_f32()
+        let p = along(path, t)
+        let way = along(path, t + 0.04).sub(along(path, t - 0.04)).normalize_or_zero()
+        let x = way.cross(out).normalize_or_zero()
+        let up = x.cross(way).add(out).normalize_or_zero()
+        let wide = if t < 0.35 { 0.6 + 0.4 * t / 0.35 } else { 1.0 - 0.7 * ((t - 0.35) / 0.65).pow(1.6) }
+        for o in [-1.0f32, 1.0] {
+            let q = Pt { p: p.add(x.scale(o * half * wide)).add(up.scale(-0.2 * half)), c: root.lerp(tip, t), b: bones(t) }
+            let _ = s.strand_vertex(q, up.add(x.scale(0.45 * o)).normalize_or_zero(), way, u + 0.242 * (0.5 + 0.5 * o * wide), 0.02 + 0.96 * t)
+        }
+    }
+    for j in 0..rows {
+        let q = base + j * 2
+        s.meshes[g].tri(q, q + 1, q + 3)
+        s.meshes[g].tri(q, q + 3, q + 2)
+    }
+}
 const HEART: math.Vec3 = math.Vec3 { x: 0.0, y: 0.095, z: 0.006 }
 /// A lock of hair: the way it lies, where on it it grows, its length and half its width.
-@derive(Copy) struct Lock {
+@derive(Copy) struct Tress {
     flow: Flow
     from: f32
     long: f32
@@ -185,9 +212,9 @@ const HEART: math.Vec3 = math.Vec3 { x: 0.0, y: 0.095, z: 0.006 }
     r: (f32, f32)
 }
 /// Its width against the broadest place.
-fn Lock.width(l: Lock, t: f32) -> f32 { if t < l.point { 0.72 + 0.28 * std.f32.max(t, 0.0) / l.point } else { 1.0 - l.taper * std.f32.min((t - l.point) / (1.0 - l.point), 1.0).pow(1.5) } }
+fn Tress.width(l: Tress, t: f32) -> f32 { if t < l.point { 0.72 + 0.28 * std.f32.max(t, 0.0) / l.point } else { 1.0 - l.taper * std.f32.min((t - l.point) / (1.0 - l.point), 1.0).pow(1.5) } }
 /// A place on a lock: `x` -1..1 across, `t` from root to tip. Head units from the head joint.
-fn Lock.at(l: Lock, k: Cut, x: f32, t: f32) -> math.Vec3 {
+fn Tress.at(l: Tress, k: Cut, x: f32, t: f32) -> math.Vec3 {
     let (q, dir) = l.flow.at(l.from + l.long * t)
     let half = l.half * l.width(t)
     let up = if t < 0.45 { anim.lerp(l.lift.x, l.lift.y, anim.smooth(0.0, 0.45, t)) } else { anim.lerp(l.lift.y, l.lift.z, ((t - 0.45) / 0.55).pow(1.6)) }
@@ -228,8 +255,8 @@ fn Cut.length(k: Cut, f: Flow, from: f32, short: f32, r: f32) -> f32 {
     anim.lerp(std.f32.min(short, most * (0.84 + 0.24 * r)), all, anim.smooth(0.055, 0.085, k.long))
 }
 /// The broad masses of a haircut, `n` to a row in three rows like tiles, lowest first.
-fn Cut.wedges(k: Cut, n: u32) -> Vec<Lock> {
-    let out: Vec<Lock> = []
+fn Cut.wedges(k: Cut, n: u32) -> Vec<Tress> {
+    let out: Vec<Tress> = []
     for row in 0..3u32 { for i in 0..n {
         let q = row * n + i
         let (r1, r2, r3) = (anim.chance(k.seed + 70, q * 3), anim.chance(k.seed + 70, q * 3 + 1), anim.chance(k.seed + 70, q * 3 + 2))
@@ -247,13 +274,13 @@ fn Cut.wedges(k: Cut, n: u32) -> Vec<Lock> {
         // they lie down.
         let free = anim.smooth(-0.03, 0.02, from + long - f.way)
         let up = 0.0047 + k.full * (0.62 + 0.10 * row.to_f32() + 0.12 * r1) * left
-        out.push(Lock { flow: f, from, long, half, lift: v3(anim.lerp(0.0045, up - k.full * 0.34 * left, anim.smooth(-0.01, 0.055, f.way - from)), up, up - k.full * 0.30 * left + k.flick * (0.2 + 0.8 * r2) * free), arch: 0.26, bend: (r3 - 0.5) * (0.30 + 0.5 * k.rough) * long, wave: k.curl * 0.020, phase: r1 * 6.0, point: 0.42, r: (r1, r2) })
+        out.push(Tress { flow: f, from, long, half, lift: v3(anim.lerp(0.0045, up - k.full * 0.34 * left, anim.smooth(-0.01, 0.055, f.way - from)), up, up - k.full * 0.30 * left + k.flick * (0.2 + 0.8 * r2) * free), arch: 0.26, bend: (r3 - 0.5) * (0.30 + 0.5 * k.rough) * long, wave: k.curl * 0.020, phase: r1 * 6.0, point: 0.42, r: (r1, r2) })
     } }
     out
 }
 /// Finer locks spread over the whole scalp, for broken edges and depth.
-fn Cut.locks(k: Cut, n: u32, half: f32, seed: u32) -> Vec<Lock> {
-    let out: Vec<Lock> = []
+fn Cut.locks(k: Cut, n: u32, half: f32, seed: u32) -> Vec<Tress> {
+    let out: Vec<Tress> = []
     for i in 0..n {
         let (r1, r2, r3) = (anim.chance(seed, i * 3), anim.chance(seed, i * 3 + 1), anim.chance(seed, i * 3 + 2))
         let f = k.flow(i.to_f32() * 2.3999632 % std.f32.TAU - std.f32.PI)
@@ -266,13 +293,13 @@ fn Cut.locks(k: Cut, n: u32, half: f32, seed: u32) -> Vec<Lock> {
         let free = anim.smooth(-0.03, 0.02, from + long - f.way)
         let up = 0.0062 + k.full * (0.72 + 0.55 * r2) * left
         let stand = k.flick * (0.15 + 0.85 * r3 * r3) * free + k.rough * long * (0.10 + 0.55 * r1 * r3)
-        out.push(Lock { flow: f, from, long, half: half * (0.7 + 0.6 * r3), lift: v3(0.0040 + k.full * 0.45 * left * anim.smooth(-0.01, 0.055, f.way - from), up + 0.3 * k.rough * stand, up - k.full * 0.3 * left + stand), arch: 0.25, bend: (r3 - 0.5) * (0.36 + 1.3 * k.rough) * long, wave: k.curl * 0.030, phase: r1 * 6.0, r: (r1, r2) })
+        out.push(Tress { flow: f, from, long, half: half * (0.7 + 0.6 * r3), lift: v3(0.0040 + k.full * 0.45 * left * anim.smooth(-0.01, 0.055, f.way - from), up + 0.3 * k.rough * stand, up - k.full * 0.3 * left + stand), arch: 0.25, bend: (r3 - 0.5) * (0.36 + 1.3 * k.rough) * long, wave: k.curl * 0.030, phase: r1 * 6.0, r: (r1, r2) })
     }
     out
 }
 /// Hair that grows along the forehead and is drawn aside from the parting, so that no edge of the cap shows there.
-fn Cut.front(k: Cut, n: u32) -> Vec<Lock> {
-    let out: Vec<Lock> = []
+fn Cut.front(k: Cut, n: u32) -> Vec<Tress> {
+    let out: Vec<Tress> = []
     if k.back || k.sweep < 0.3 { return out }
     for i in 0..n {
         let (r1, r2, r3) = (anim.chance(k.seed + 90, i * 3), anim.chance(k.seed + 90, i * 3 + 1), anim.chance(k.seed + 90, i * 3 + 2))
@@ -287,12 +314,12 @@ fn Cut.front(k: Cut, n: u32) -> Vec<Lock> {
         let flow = Flow { p: [from, mid, end], way: std.f32.max(0.5 * end.distance(from) + 0.5 * (mid.distance(from) + end.distance(mid)), 0.02), on: 1.0 }
         let long = k.length(flow, 0.0, k.long, r3)
         if long < 0.014 { continue }
-        out.push(Lock { flow, from: 0.0, long, half: k.wide * (0.7 + 0.5 * r3), lift: v3(0.0005, 0.0062 + k.full * (0.55 + 0.5 * r2), 0.0062 + k.full * 0.6 + k.flick * 0.4 * r3), arch: 0.2, bend: (r3 - 0.5) * 0.2 * long, wave: k.curl * 0.02, phase: r1 * 6.0, r: (r1, r2) })
+        out.push(Tress { flow, from: 0.0, long, half: k.wide * (0.7 + 0.5 * r3), lift: v3(0.0005, 0.0062 + k.full * (0.55 + 0.5 * r2), 0.0062 + k.full * 0.6 + k.flick * 0.4 * r3), arch: 0.2, bend: (r3 - 0.5) * 0.2 * long, wave: k.curl * 0.02, phase: r1 * 6.0, r: (r1, r2) })
     }
     out
 }
 /// Whether a lock is worth its triangles in a helmet: only at the face.
-fn Cut.seen(k: Cut, l: Lock) -> bool {
+fn Cut.seen(k: Cut, l: Tress) -> bool {
     let root = l.flow.at(l.from).0
     !(k.under is .Helmet) || std.f32.atan2(root.x, -root.y).abs() < 1.2 && root.y < -0.06
 }
@@ -303,26 +330,26 @@ fn Sculpt.hair(mut s: Sculpt, b: Body, c: math.Vec3, k: Cut) {
     let near = s.fine > 0.5
     // Columns and rows of the cap; wedges to a row, their columns and rows; finer locks and their rows.
     let n: [u32; 7] = if near { [44, 16, 22, 4, 7, 320, if k.long < 0.08 { 6 } else { 8 }] } else if s.fine > 0.3 { [20, 8, 13, 3, if k.long < 0.08 { 3 } else { 4 }, 40, if k.long < 0.08 { 4 } else { 5 }] } else { [16, 6, 8, 2, 3, 0, 0] }
-    s.hair_cap(b, c, k, n[0], n[1])
+    s.strand_cap(b, c, k, n[0], n[1])
     for l in k.wedges(n[2]) { if k.seen(l) {
         // The picture keeps its scale on wide wedges and narrow locks.
         let wide = std.f32.min(l.half * 9.0, 0.96)
-        s.hair_lock(b, k, l, n[3], n[4], (0.01 + (0.98 - wide) * l.r.1, wide), c.scale(0.80 + 0.16 * l.r.0))
+        s.strand_lock(b, k, l, n[3], n[4], (0.01 + (0.98 - wide) * l.r.1, wide), c.scale(0.80 + 0.16 * l.r.0))
     } }
     let share = k.locks / 120.0
     for l in k.locks((n[5].to_f32() * share).to_u32(), k.wide * (if near { 1.0 } else { 1.5 }), k.seed) { if k.seen(l) {
-        s.hair_lock(b, k, l, 2, n[6], (0.25 * (l.r.0 * 3.99).floor() + 0.004, 0.242), c.scale(0.84 + 0.26 * l.r.1))
+        s.strand_lock(b, k, l, 2, n[6], (0.25 * (l.r.0 * 3.99).floor() + 0.004, 0.242), c.scale(0.84 + 0.26 * l.r.1))
     } }
     for l in k.front(if near { 36 } else if s.fine > 0.3 { 10 } else { 0 }) { if k.seen(l) {
-        s.hair_lock(b, k, l, 2, n[6], (0.25 * (l.r.0 * 3.99).floor() + 0.004, 0.242), c.scale(0.86 + 0.2 * l.r.1))
+        s.strand_lock(b, k, l, 2, n[6], (0.25 * (l.r.0 * 3.99).floor() + 0.004, 0.242), c.scale(0.86 + 0.2 * l.r.1))
     } }
     if near && !(k.under is .Helmet) { for l0 in k.locks((120.0 * k.wisps).to_u32(), 0.0013, k.seed + 50) { if k.seen(l0) {
-        let l = Lock { lift: l0.lift.add(v3(0.0, 0.001, 0.007 + 0.6 * k.flick * l0.r.1)), long: l0.long * (0.80 + 0.26 * l0.r.0), arch: 0.0, bend: l0.bend * 2.0, ..l0 }
-        s.hair_loose(b, k, l, 6, c.scale(0.9 + 0.3 * l.r.0))
+        let l = Tress { lift: l0.lift.add(v3(0.0, 0.001, 0.007 + 0.6 * k.flick * l0.r.1)), long: l0.long * (0.80 + 0.26 * l0.r.0), arch: 0.0, bend: l0.bend * 2.0, ..l0 }
+        s.strand_loose(b, k, l, 6, c.scale(0.9 + 0.3 * l.r.0))
     } } }
     s.pieces.push(Piece { mat: STRANDS, first: first.to_u32(), count: (s.start(STRANDS) - first).to_u32() })
 }
-fn Sculpt.hair_cap(mut s: Sculpt, b: Body, c: math.Vec3, k: Cut, cols: u32, rows: u32) {
+fn Sculpt.strand_cap(mut s: Sculpt, b: Body, c: math.Vec3, k: Cut, cols: u32, rows: u32) {
     let base = s.same[STRANDS.to_u64()].len().to_u32()
     for i in 0..=cols {
         let x = i.to_f32() / cols.to_f32()
@@ -354,7 +381,7 @@ fn Sculpt.hair_cap(mut s: Sculpt, b: Body, c: math.Vec3, k: Cut, cols: u32, rows
     } }
 }
 /// One lock as a curved band, `cols` points across. `strip` is its part of the picture: from, how wide.
-fn Sculpt.hair_lock(mut s: Sculpt, b: Body, k: Cut, l: Lock, cols: u32, rows: u32, strip: (f32, f32), c: math.Vec3) {
+fn Sculpt.strand_lock(mut s: Sculpt, b: Body, k: Cut, l: Tress, cols: u32, rows: u32, strip: (f32, f32), c: math.Vec3) {
     let g = STRANDS.to_u64()
     let base = s.same[g].len().to_u32()
     for j in 0..=rows {
@@ -380,7 +407,7 @@ fn Sculpt.hair_lock(mut s: Sculpt, b: Body, k: Cut, l: Lock, cols: u32, rows: u3
     } }
 }
 /// A loose hair: too thin for the picture, so it is a narrow strip of its full part.
-fn Sculpt.hair_loose(mut s: Sculpt, b: Body, k: Cut, l: Lock, rows: u32, c: math.Vec3) {
+fn Sculpt.strand_loose(mut s: Sculpt, b: Body, k: Cut, l: Tress, rows: u32, c: math.Vec3) {
     let g = STRANDS.to_u64()
     let base = s.same[g].len().to_u32()
     for j in 0..=rows {
