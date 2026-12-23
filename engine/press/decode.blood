@@ -1,0 +1,197 @@
+namespace press
+
+// Decoders of the BC formats, after Microsoft's and Khronos' format descriptions. They are for machines whose card cannot
+// read a format, for tools, and for tests.
+
+/// 128 bits, read from the lowest up.
+@derive(Copy) struct Bits { lo: u64, hi: u64, at: u32 = 0 }
+fn word(b: [u8], at: u64) -> u64 {
+    let v: u64 = 0
+    for i in 0..8u64 { v |= b[at + i].to_u64() << (i * 8).to_u32() }
+    v
+}
+fn Bits.take(mut b: Bits, n: u32) -> u32 {
+    if n == 0 { return 0 }
+    let at = b.at
+    b.at = at + n
+    let v = if at >= 64 { b.hi >> (at - 64) } else if at == 0 { b.lo } else { (b.lo >> at) | (b.hi << (64 - at)) }
+    (v & ((1u64 << n) - 1)).to_u32()
+}
+
+/// Decodes a whole mip to RGBA, 8 bits a channel, as the card would show it before any sRGB step: BC4 fills red, BC5 red and green, and
+/// what a format lacks is 0, opacity 255. `None` when the format is not one of BC1, 3, 4, 5 or 7, or bytes are missing.
+pub fn decode(format: rhi.Format, data: [u8], w: u32, h: u32) -> Option<Vec<u8>> {
+    let c = format.code
+    if c < 40 || c > 47 || data.len() < format.bytes(w, h) { return .None }
+    let size = format.block_bytes().to_u64()
+    let out: Vec<u8> = Vec.filled(w.to_u64() * h.to_u64() * 4, 0u8)
+    let t: Vec<u32> = Vec.filled(64, 0u32)
+    let at: u64 = 0
+    for by in 0..(h + 3) / 4 { for bx in 0..(w + 3) / 4 {
+        match c {
+            40 | 41 => bc1(word(data, at), true, mut t)
+            42 | 43 => {
+                bc1(word(data, at + 8), false, mut t)
+                bc4(word(data, at), mut t, 3)
+            }
+            44 | 45 => {
+                for i in 0..16u64 {
+                    t[i * 4 + 1] = 0
+                    t[i * 4 + 2] = 0
+                    t[i * 4 + 3] = 255
+                }
+                bc4(word(data, at), mut t, 0)
+                if c == 45 { bc4(word(data, at + 8), mut t, 1) }
+            }
+            _ => bc7(word(data, at), word(data, at + 8), mut t)
+        }
+        at += size
+        for y in 0..std.num.min(4u32, h - by * 4) { for x in 0..std.num.min(4u32, w - bx * 4) {
+            let o = ((by * 4 + y).to_u64() * w.to_u64() + (bx * 4 + x).to_u64()) * 4
+            for k in 0..4u64 { out[o + k] = t[(y * 4 + x).to_u64() * 4 + k].to_u8() }
+        } }
+    } }
+    .Some(out)
+}
+fn bc1(b: u64, holes: bool, mut t: [u32]) {
+    let ends = [(b & 0xffff).to_u32(), ((b >> 16) & 0xffff).to_u32()]
+    let c: [u32; 16] = [0, 0, 0, 255, 0, 0, 0, 255, 0, 0, 0, 255, 0, 0, 0, 255]
+    for e in 0..2u64 {
+        let v = ends[e]
+        let (r, g, u) = (v >> 11, (v >> 5) & 63, v & 31)
+        c[e * 4] = (r << 3) | (r >> 2)
+        c[e * 4 + 1] = (g << 2) | (g >> 4)
+        c[e * 4 + 2] = (u << 3) | (u >> 2)
+    }
+    for k in 0..3u64 {
+        let (p, q) = (c[k], c[4 + k])
+        if ends[0] > ends[1] || !holes {
+            c[8 + k] = (2 * p + q + 1) / 3
+            c[12 + k] = (p + 2 * q + 1) / 3
+        } else { c[8 + k] = (p + q + 1) / 2 }
+    }
+    if holes && ends[0] <= ends[1] { c[15] = 0 }
+    for i in 0..16u64 {
+        let k = ((b >> (32 + i * 2).to_u32()) & 3) * 4
+        for q in 0..4u64 { t[i * 4 + q] = c[k + q] }
+    }
+}
+fn bc4(b: u64, mut t: [u32], to: u64) {
+    let (p, q) = ((b & 255).to_u32(), ((b >> 8) & 255).to_u32())
+    for i in 0..16u64 {
+        let k = ((b >> (16 + i * 3).to_u32()) & 7).to_u32()
+        t[i * 4 + to] = if k == 0 { p } else if k == 1 { q } else if p > q { ((8 - k) * p + (k - 1) * q + 3) / 7 } else if k == 6 { 0 } else if k == 7 { 255 } else { ((6 - k) * p + (k - 1) * q + 2) / 5 }
+    }
+}
+/// How a mode of BC7 spends its bits.
+@derive(Copy) struct Mode { parts: u32, cuts: u32, turns: u32, swaps: u32, colour: u32, alpha: u32, own: u32, shared: u32, steps: u32, steps2: u32 }
+const MODES: [Mode; 8] = [
+    Mode { parts: 3, cuts: 4, turns: 0, swaps: 0, colour: 4, alpha: 0, own: 1, shared: 0, steps: 3, steps2: 0 }
+    Mode { parts: 2, cuts: 6, turns: 0, swaps: 0, colour: 6, alpha: 0, own: 0, shared: 1, steps: 3, steps2: 0 }
+    Mode { parts: 3, cuts: 6, turns: 0, swaps: 0, colour: 5, alpha: 0, own: 0, shared: 0, steps: 2, steps2: 0 }
+    Mode { parts: 2, cuts: 6, turns: 0, swaps: 0, colour: 7, alpha: 0, own: 1, shared: 0, steps: 2, steps2: 0 }
+    Mode { parts: 1, cuts: 0, turns: 2, swaps: 1, colour: 5, alpha: 6, own: 0, shared: 0, steps: 2, steps2: 3 }
+    Mode { parts: 1, cuts: 0, turns: 2, swaps: 0, colour: 7, alpha: 8, own: 0, shared: 0, steps: 2, steps2: 2 }
+    Mode { parts: 1, cuts: 0, turns: 0, swaps: 0, colour: 7, alpha: 7, own: 1, shared: 0, steps: 4, steps2: 0 }
+    Mode { parts: 2, cuts: 6, turns: 0, swaps: 0, colour: 5, alpha: 5, own: 1, shared: 0, steps: 2, steps2: 0 }
+]
+fn part_of(parts: u32, cut: u32, i: u32) -> u32 { if parts == 1 { 0 } else if parts == 2 { (HALVES[cut.to_u64()] >> i) & 1 } else { (THIRDS[cut.to_u64()] >> (i * 2)) & 3 } }
+fn anchor(parts: u32, cut: u32, i: u32) -> bool { i == 0 || (parts == 2 && HALF_ANCHOR[cut.to_u64()] == i) || (parts == 3 && (THIRD_ANCHORS[cut.to_u64()] & 15 == i || THIRD_ANCHORS[cut.to_u64()] >> 4 == i)) }
+fn along(a: u32, b: u32, bits: u32, k: u32) -> u32 {
+    let w = if bits == 2 { STEPS2[k.to_u64()] } else if bits == 3 { STEPS3[k.to_u64()] } else { STEPS4[k.to_u64()] }
+    ((64 - w) * a + w * b + 32) >> 6
+}
+fn bc7(lo: u64, hi: u64, mut t: [u32]) {
+    let b = Bits { lo, hi }
+    let mode: u32 = 0
+    while mode < 8 && b.take(1) == 0 { mode += 1 }
+    if mode == 8 {
+        for i in 0..64u64 { t[i] = 0 }
+        return
+    }
+    let m = MODES[mode.to_u64()]
+    let (cut, turn, swap) = (b.take(m.cuts), b.take(m.turns), b.take(m.swaps))
+    let ends = m.parts * 2
+    let e: [u32; 24] = [0; 24]
+    for c in 0..4u32 { for i in 0..ends { e[(i * 4 + c).to_u64()] = b.take(if c < 3 { m.colour } else { m.alpha }) } }
+    let low: [u32; 6] = [0; 6]
+    if m.own == 1 { for i in 0..ends { low[i.to_u64()] = b.take(1) } }
+    if m.shared == 1 { for i in 0..m.parts {
+        let v = b.take(1)
+        low[(i * 2).to_u64()] = v
+        low[(i * 2 + 1).to_u64()] = v
+    } }
+    let more = m.own + m.shared
+    for i in 0..ends { for c in 0..4u32 {
+        let o = (i * 4 + c).to_u64()
+        let n = (if c < 3 { m.colour } else { m.alpha }) + more
+        if c == 3 && m.alpha == 0 { e[o] = 255 } else {
+            let v = ((e[o] << more) | (if more == 1 { low[i.to_u64()] } else { 0 })) << (8 - n)
+            e[o] = v | (v >> n)
+        }
+    } }
+    let one: [u32; 16] = [0; 16]
+    let two: [u32; 16] = [0; 16]
+    for i in 0..16u32 { one[i.to_u64()] = b.take(m.steps - if anchor(m.parts, cut, i) { 1 } else { 0 }) }
+    if m.steps2 > 0 { for i in 0..16u32 { two[i.to_u64()] = b.take(m.steps2 - if i == 0 { 1 } else { 0 }) } }
+    for i in 0..16u32 {
+        let p = (part_of(m.parts, cut, i) * 8).to_u64()
+        let o = i.to_u64() * 4
+        let first = swap == 1
+        for c in 0..4u64 {
+            // Modes 4 and 5 have indices of their own for opacity, and mode 4 may trade the two sets.
+            let second = m.steps2 > 0 && (c == 3) != first
+            t[o + c] = if second { along(e[p + c], e[p + 4 + c], m.steps2, two[i.to_u64()]) } else { along(e[p + c], e[p + 4 + c], m.steps, one[i.to_u64()]) }
+        }
+        if turn > 0 {
+            let k = o + (turn - 1).to_u64()
+            let v = t[k]
+            t[k] = t[o + 3]
+            t[o + 3] = v
+        }
+    }
+}
+
+/// Decodes a mip of BC6H to three floats a texel. Only blocks of one part are known, the kind `encode_bc6h` writes; others come out black.
+pub fn decode_light(data: [u8], w: u32, h: u32) -> Option<Vec<f32>> {
+    if data.len() < rhi.Format.BC6H.bytes(w, h) { return .None }
+    let out: Vec<f32> = Vec.filled(w.to_u64() * h.to_u64() * 3, 0.0f32)
+    let at: u64 = 0
+    for by in 0..(h + 3) / 4 { for bx in 0..(w + 3) / 4 {
+        let (e, b) = light_ends(word(data, at), word(data, at + 8))
+        at += 16
+        for i in 0..16u32 {
+            let k = b.take(if i == 0 { 3 } else { 4 })
+            let (x, y) = (bx * 4 + i % 4, by * 4 + i / 4)
+            if x >= w || y >= h { continue }
+            for c in 0..3u64 { out[(y.to_u64() * w.to_u64() + x.to_u64()) * 3 + c] = half((along(e[c], e[3 + c], 4, k) * 31) >> 6) }
+        }
+    } }
+    .Some(out)
+}
+fn half(v: u32) -> f32 {
+    let (e, m) = (v >> 10, v & 1023)
+    if e == 0 { m.to_f32() / 16777216.0 } else { std.f32.from_bits(((e + 112) << 23) | (m << 13)) }
+}
+/// Back to 16 bits.
+fn widen(v: u32, bits: u32) -> u32 { if bits >= 15 || v == 0 { v } else if v == (1u32 << bits) - 1 { 0xffff } else { ((v << 16) + 0x8000) >> bits } }
+fn light_ends(lo: u64, hi: u64) -> ([u32; 6], Bits) {
+    let b = Bits { lo, hi }
+    let mode = b.take(5)
+    let e: [u32; 6] = [0; 6]
+    // Bits of the first end and of the step to the second.
+    let (bits, step) = match mode { 3 => (10u32, 10u32), 7 => (11u32, 9u32), 11 => (12u32, 8u32), 15 => (16u32, 4u32), _ => (0u32, 10u32) }
+    for c in 0..3u64 { e[c] = b.take(10) }
+    for c in 0..3u64 {
+        e[3 + c] = b.take(step)
+        for k in 0..10 - step { e[c] = e[c] | (b.take(1) << (9 - step + 10 - k)) }
+    }
+    if bits == 0 { return ([0; 6], b) }
+    for c in 0..3u64 {
+        let v = e[3 + c]
+        if step < 10 { v = (if v >> (step - 1) == 1 { e[c] + v + (1u32 << 17) - (1u32 << step) } else { e[c] + v }) & ((1u32 << bits) - 1) }
+        e[c] = widen(e[c], bits)
+        e[3 + c] = widen(v, bits)
+    }
+    (e, b)
+}

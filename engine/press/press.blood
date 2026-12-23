@@ -1,0 +1,126 @@
+namespace press
+
+/// Packs textures that are on the graphics card into blocks, on the card. Make one while loading and `destroy` it when all is packed.
+/// Nothing is compiled before a kind of texture is first packed.
+pub struct Press {
+    layout: rhi.Layout
+    cuts: rhi.Buffer
+    pipes: Vec<rhi.Pipeline>
+    pub out: rhi.Buffer = rhi.Buffer {}
+    room: u64 = 0
+    bc: bool
+}
+const ENTRIES: [str; 6] = ["bc7", "normal", "mask", "small", "small_alpha", "light"]
+pub fn source_of(which: u64) -> str { match which { 0 => "${COMMON}${LINES}${SEVEN}", 1 | 2 => "${COMMON}${ONES}", 3 => "${COMMON}${LINES}${SMALL}", 4 => "${COMMON}${LINES}${ONES}${SMALL}${SMALL_ALPHA}", _ => "${COMMON}${LINES}${LIGHT}" } }
+/// The most that is packed at once, in bytes of blocks.
+const PORTION: u64 = 16777216
+
+/// The format a kind of texture is packed into on a card with these abilities; `Format.NONE` when it has none for it.
+pub fn format_of(c: rhi.Caps, kind: Kind) -> rhi.Format {
+    if !c.bc { return rhi.Format.NONE }
+    match kind { .Colour | .Cutout => rhi.Format.BC7_SRGB, .Normal => rhi.Format.BC5, .Data => rhi.Format.BC7, .Mask => rhi.Format.BC4, .Light => rhi.Format.BC6H }
+}
+/// The entry point that writes a format.
+fn entry_of(f: rhi.Format) -> u64 { match f.code { 40 | 41 => 3, 42 | 43 => 4, 44 => 2, 45 => 1, 48 => 5, _ => 0 } }
+
+pub fn Press.new() -> Press needs { rhi.Host } {
+    let cuts: Vec<u32> = Vec.filled(128, 0u32)
+    for i in 0..64u64 {
+        cuts[i * 2] = HALVES[i]
+        cuts[i * 2 + 1] = HALF_ANCHOR[i]
+    }
+    let c = rhi.COMPUTE
+    Press {
+        layout: rhi.layout([rhi.Slot.uniform_dynamic(0, c), rhi.Slot.texture(1, c, .D2Array), rhi.Slot.storage(2, c), rhi.Slot.uniform(3, c)])
+        cuts: rhi.buffer_u32(cuts, rhi.BUF_UNIFORM)
+        pipes: Vec.filled(ENTRIES.len(), rhi.Pipeline {})
+        bc: rhi.caps().bc
+    }
+}
+pub fn Press.destroy(p: Press) needs { rhi.Host } {
+    for x in p.pipes { if x.id != 0 { rhi.destroy_pipeline(x) } }
+    if p.out.id != 0 { rhi.destroy_buffer(p.out) }
+    rhi.destroy_buffer(p.cuts)
+    rhi.destroy_layout(p.layout)
+}
+
+/// What to pack: `mips` levels of `layers` layers of a square or oblong texture, from layer `layer` on, into `to` from layer `to_layer` on.
+@derive(Copy) pub struct Load {
+    pub from: rhi.Texture
+    /// Whether `from` has an sRGB format.
+    pub srgb: bool
+    pub w: u32
+    pub h: u32
+    pub mips: u32 = 1
+    pub layer: u32 = 0
+    pub layers: u32 = 1
+}
+/// Fills `to`, a texture of `format` made with TEX_COPY_DST, from a texture made with TEX_BIND. `kind` says what counts: `Colour` leaves
+/// opacity out, `Cutout` and `Data` keep it, and `Normal` takes directions stored as `n * 0.5 + 0.5`.
+pub fn Press.pack(mut p: Press, l: Load, kind: Kind, format: rhi.Format, to: rhi.Texture, to_layer: u32) needs { rhi.Host } {
+    let which = entry_of(format)
+    if p.pipes[which].id == 0 {
+        let s = rhi.shader(source_of(which))
+        p.pipes[which] = rhi.compute(s, ENTRIES[which], [p.layout])
+        rhi.destroy_shader(s)
+    }
+    let used: u32 = match kind { .Colour => 0, .Cutout => 1, _ => 3 }
+    let view = rhi.view(l.from, rhi.ViewDesc { dim: .D2Array })
+    let jobs: Vec<(u32, u32, u64, u32)> = []
+    let words: Vec<u32> = []
+    let end: u64 = 0
+    for k in 0..l.layers * l.mips {
+        let (layer, mip) = (k / l.mips, k % l.mips)
+        let (w, h) = (std.num.max(l.w >> mip, 1), std.num.max(l.h >> mip, 1))
+        let row = ((w + 3) / 4 * format.block_bytes() + 255) / 256 * 256
+        let size = row.to_u64() * ((h + 3) / 4).to_u64()
+        if end > 0 && end + size > PORTION {
+            p.run(which, view, jobs, words, end, l, format, to, to_layer)
+            jobs.clear()
+            words.clear()
+            end = 0
+        }
+        for v in [l.layer + layer, mip, w, h, (end / 4).to_u32(), row / 4, if l.srgb { 1 } else { 0 }, used, 16] { words.push(v) }
+        for _i in 9..64u32 { words.push(0) }
+        jobs.push((layer, mip, end, row))
+        end += size
+    }
+    p.run(which, view, jobs, words, end, l, format, to, to_layer)
+    rhi.destroy_view(view)
+}
+fn Press.run(mut p: Press, which: u64, view: rhi.View, jobs: [(u32, u32, u64, u32)], words: [u32], size: u64, l: Load, format: rhi.Format, to: rhi.Texture, to_layer: u32) needs { rhi.Host } {
+    if size > p.room {
+        if p.out.id != 0 { rhi.destroy_buffer(p.out) }
+        p.out = rhi.buffer(size, rhi.BUF_STORAGE | rhi.BUF_COPY_SRC)
+        p.room = size
+    }
+    let uni = rhi.buffer_u32(words, rhi.BUF_UNIFORM)
+    let group = rhi.group(p.layout, [rhi.Bind.range(0, uni, 0, 48), rhi.Bind.view(1, view), rhi.Bind.buffer(2, p.out), rhi.Bind.buffer(3, p.cuts)])
+    let c = rhi.Cmd.new()
+    // Blocks are written whole except the unused tail of a row, which nobody reads.
+    c.compute(0)
+    c.pipeline(p.pipes[which])
+    for i in 0..jobs.len() {
+        c.group_at(0, group, i.to_u32() * 256)
+        let (w, h) = (std.num.max(l.w >> jobs[i].1, 1), std.num.max(l.h >> jobs[i].1, 1))
+        c.dispatch((w + 15) / 16, (h + 15) / 16, 1)
+    }
+    c.end()
+    for j in jobs {
+        let (w, h) = ((std.num.max(l.w >> j.1, 1) + 3) / 4, (std.num.max(l.h >> j.1, 1) + 3) / 4)
+        c.copy_to_texture(p.out, j.2, j.3, h, to, rhi.Region { mip: j.1, z: to_layer + j.0, w: w * 4, h: h * 4 })
+    }
+    let _ = c.submit()
+    rhi.destroy_group(group)
+    rhi.destroy_buffer(uni)
+}
+/// A packed twin of a texture with all its layers and mips, or `None` where the card has no format for the kind. `srgb` as in `Load`. The original stays.
+pub fn Press.twin(mut p: Press, l: Load, kind: Kind) -> Option<rhi.Texture> needs { rhi.Host } {
+    let f = p.plain(format_of(rhi.caps(), kind), l.srgb)
+    if f.code == 0 { return .None }
+    let t = rhi.texture(rhi.TextureDesc { w: l.w, h: l.h, layers: l.layers, mips: l.mips, format: f, usage: rhi.TEX_BIND | rhi.TEX_COPY_DST | rhi.TEX_COPY_SRC })
+    p.pack(l, kind, f, t, 0)
+    .Some(t)
+}
+/// Colours kept in a format without sRGB, as some systems do and undo in their shaders, stay in one.
+fn Press.plain(p: Press, f: rhi.Format, srgb: bool) -> rhi.Format { if f == rhi.Format.BC7_SRGB && !srgb { rhi.Format.BC7 } else { f } }

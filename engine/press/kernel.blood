@@ -1,0 +1,142 @@
+namespace press
+
+// The encoder on the graphics card. `encode.blood` does the same in Blood: keep the two in step.
+// Texels are in 0..255. Each block is tried in a few ways and the one with the least square error is kept.
+// How long a driver takes to compile this counts more than how fast it runs: it copies every function to where it is called and unrolls loops
+// of known length. So the loops end at a number from the uniform block, and `solve` and `put` are called from as few places as can be.
+const COMMON: str = """
+struct Job { layer: u32, mip: u32, w: u32, h: u32, at: u32, row: u32, srgb: u32, used: u32, n: u32 };  // n: 16
+@group(0) @binding(0) var<uniform> J: Job;
+@group(0) @binding(1) var src: texture_2d_array<f32>;
+@group(0) @binding(2) var<storage, read_write> Q: array<u32>;
+var<private> T: array<vec4f, 16>;
+var<private> OUT: vec4u;
+fn curve(c: vec3f) -> vec3f { return select(1.055 * pow(max(c, vec3f(0.0031308)), vec3f(1.0 / 2.4)) - 0.055, c * 12.92, c < vec3f(0.0031308)); }
+fn texel(id: vec2u, i: u32) -> vec4f { return textureLoad(src, min(id * 4u + vec2u(i & 3u, i >> 2u), vec2u(J.w, J.h) - 1u), J.layer, J.mip); }
+fn fetch(id: vec2u) { for (var i = 0u; i < J.n; i++) { var c = clamp(texel(id, i), vec4f(0), vec4f(1)); if (J.srgb == 1u) { c = vec4f(curve(c.rgb), c.a); } T[i] = round(c * 255.0); } }
+fn store(id: vec2u, words: u32) { let o = J.at + id.y * J.row + id.x * words; for (var k = 0u; k < words; k++) { Q[o + k] = OUT[k]; } }
+fn outside(id: vec3u) -> bool { return id.x >= (J.w + 3u) / 4u || id.y >= (J.h + 3u) / 4u; }
+"""
+const LINES: str = """
+var<private> AT: u32; var<private> FULL: u32; var<private> WORD: u32;
+/// Writes bits one behind the other, 128 in all.
+fn put(v: u32, bits: u32) { WORD |= v << FULL; FULL += bits; if (FULL >= 32u) { OUT[AT] = WORD; AT += 1u; FULL -= 32u; WORD = select(v >> (bits - FULL), 0u, FULL == 0u); } }
+
+struct Ends { a: vec4f, b: vec4f };
+/// The two ends of the line that lies nearest to the texels in `own`, over the channels in `used`.
+fn line_of(own: u32, used: vec4f) -> Ends {
+  var n = 0.0; var m = vec4f(0); var c = mat4x4f(vec4f(0), vec4f(0), vec4f(0), vec4f(0));
+  for (var i = 0u; i < J.n; i++) { if (((own >> i) & 1u) == 1u) { n += 1.0; let r = T[i] - T[0]; m += r; let t = r * used; c[0] += t * t.x; c[1] += t * t.y; c[2] += t * t.z; c[3] += t * t.w; } }
+  m /= n; let u = m * used; c[0] -= n * u * u.x; c[1] -= n * u * u.y; c[2] -= n * u * u.z; c[3] -= n * u * u.w;
+  let d = vec4f(c[0].x, c[1].y, c[2].z, c[3].w); var x = c[0]; var top = d.x; if (d.y > top) { x = c[1]; top = d.y; } if (d.z > top) { x = c[2]; top = d.z; } if (d.w > top) { x = c[3]; top = d.w; } m += T[0]; if (top < 0.01) { return Ends(m, m); }
+  for (var k = 0; k < 4; k++) { x = c * x; let s = abs(x); x /= max(max(s.x, s.y), max(s.z, s.w)); } x = normalize(x);
+  var lo = 1e9; var hi = -1e9; for (var i = 0u; i < J.n; i++) { if (((own >> i) & 1u) == 1u) { let t = dot(T[i] - m, x); lo = min(lo, t); hi = max(hi, t); } } return Ends(m + x * lo, m + x * hi);
+}
+/// Better ends for texels that lie `W` of the way from one to the other: least squares.
+var<private> W: array<f32, 16>;
+fn better(own: u32, e: Ends, most: f32) -> Ends {
+  var a = 0.0; var b = 0.0; var c = 0.0; var x = vec4f(0); var y = vec4f(0); for (var i = 0u; i < J.n; i++) { if (((own >> i) & 1u) == 1u) { let w = W[i]; let v = 1.0 - w; a += v * v; b += v * w; c += w * w; x += T[i] * v; y += T[i] * w; } }
+  let d = a * c - b * b; if (d < 0.01) { return e; } return Ends(clamp((x * c - y * b) / d, vec4f(0), vec4f(most)), clamp((y * a - x * b) / d, vec4f(0), vec4f(most)));
+}
+/// The steps of the 16 texels, four bits each.
+var<private> K: vec2u;
+fn step_of(k: vec2u, i: u32) -> u32 { return (k[i >> 3u] >> ((i & 7u) * 4u)) & 15u; }
+/// Picks the nearest of 2^bits steps between two ends for every texel of `own`; answers the error.
+fn choose(own: u32, e: Ends, bits: u32, used: vec4f) -> f32 {
+  let d = (e.b - e.a) * used; let l = max(dot(d, d), 1e-6); let top = (1u << bits) - 1u; var err = 0.0; K = vec2u(0);
+  for (var i = 0u; i < J.n; i++) { if (((own >> i) & 1u) == 1u) { let k = u32(clamp(round(dot(T[i] - e.a, d) / l * f32(top)), 0.0, f32(top))); let w = f32((k * 64u + top / 2u) / top) / 64.0; let s = (i & 7u) * 4u; if (i < 8u) { K.x |= k << s; } else { K.y |= k << s; } W[i] = w; let r = (round(mix(e.a, e.b, w)) - T[i]) * used; err += dot(r, r); } } return err;
+}
+const RGB = vec4f(1, 1, 1, 0);
+"""
+const SEVEN: str = """
+@group(0) @binding(3) var<uniform> CUTS: array<vec4u, 32>;  // x: the cut in halves, y: its anchor
+fn cut_of(i: u32) -> vec2u { let v = CUTS[i >> 1u]; return select(v.xy, v.zw, (i & 1u) == 1u); }
+/// One part of a block: ends as stored, and their low bits.
+struct Part { a: vec4u, b: vec4u, low: vec2u, err: f32, k: vec2u };
+/// The nearest end that `n` bits hold, with a low bit `j` below them where `more` is 1; `seen` is what the card makes of it.
+fn stored(v: vec4f, n: u32, more: u32, j: u32) -> vec4u { let top = f32((1u << (n + more)) - 1u); return vec4u(clamp(round((v * top / 255.0 - f32(j)) / f32(1u + more)), vec4f(0), vec4f(f32((1u << n) - 1u)))); }
+fn seen(q: vec4u, n: u32, more: u32, j: u32) -> vec4f { let m = n + more; let v = ((q << vec4u(more)) | vec4u(j)) << vec4u(8u - m); return vec4f(v | (v >> vec4u(m))); }
+/// Ends of `n` bits, with low bits: 0 none, 1 one for both ends, 2 one each; and 2^bits steps.
+fn solve(own: u32, used: vec4f, n: u32, low: u32, bits: u32) -> Part {
+  var e = line_of(own, used); var o: Part; o.err = 1e9; let more = min(low, 1u);
+  for (var t = 0u; t < 3u; t++) {
+    var p: Part; var far = vec2f(1e9);
+    for (var j = 0u; j <= more; j++) { let a = stored(e.a, n, more, j); let b = stored(e.b, n, more, j); let x = (seen(a, n, more, j) - e.a) * used; let y = (seen(b, n, more, j) - e.b) * used; var d = vec2f(dot(x, x), dot(y, y)); if (low == 1u) { d = vec2f(d.x + d.y); } if (d.x < far.x) { far.x = d.x; p.a = a; p.low.x = j; } if (d.y < far.y) { far.y = d.y; p.b = b; p.low.y = j; } }
+    let q = Ends(seen(p.a, n, more, p.low.x), seen(p.b, n, more, p.low.y)); p.err = choose(own, q, bits, used); if (p.err >= o.err) { break; } p.k = K; o = p; e = better(own, q, 255.0);
+  } return o;
+}
+/// How well a cut suits the block: what is left beside a line through each half.
+fn left_of(n: f32, m: vec3f, sq: vec3f, sx: vec3f) -> f32 {
+  if (n < 1.5) { return 0.0; } let v = sq - m * m / n; let x = sx - m.xxy * m.yzz / n; let a = vec3f(v.x, x.x, x.y); let b = vec3f(x.x, v.y, x.z); let c = vec3f(x.y, x.z, v.z);
+  var d = select(select(c, b, v.y >= v.z), a, v.x >= max(v.y, v.z)); for (var k = 0; k < 3; k++) { d = a * d.x + b * d.y + c * d.z; d /= max(max(abs(d.x), abs(d.y)), max(abs(d.z), 1e-6)); } let l = dot(d, d); return max(v.x + v.y + v.z - select(0.0, dot(d, a * d.x + b * d.y + c * d.z) / l, l > 1e-6), 0.0);
+}
+fn best_cut() -> u32 {
+  var m = vec3f(0); var sq = vec3f(0); var sx = vec3f(0); let o = T[0].rgb; for (var i = 0u; i < J.n; i++) { let t = T[i].rgb - o; m += t; sq += t * t; sx += t.xxy * t.yzz; } var best = 1e9; var at = 0u;
+  for (var p = 0u; p < J.n * 4u; p++) { let cut = cut_of(p).x; var n = 0.0; var m1 = vec3f(0); var q1 = vec3f(0); var x1 = vec3f(0); for (var i = 0u; i < J.n; i++) { let t = (T[i].rgb - o) * f32((cut >> i) & 1u); n += f32((cut >> i) & 1u); m1 += t; q1 += t * t; x1 += t.xxy * t.yzz; } let r = left_of(n, m1, q1, x1) + left_of(16.0 - n, m - m1, sq - q1, sx - x1); if (r < best) { best = r; at = p; } } return at;
+}
+@compute @workgroup_size(4, 4) fn bc7(@builtin(global_invocation_id) id: vec3u) {
+  if (outside(id)) { return; } fetch(id.xy); let used = vec4f(1, 1, 1, f32(J.used & 1u)); var lo = 255.0; for (var i = 0u; i < J.n; i++) { lo = min(lo, T[i].w); } let clear = used.w == 1.0 && lo < 255.0; let turns = select(1u, 4u, (J.used & 2u) == 2u);
+  // Mode 6 is one line through all four channels: 7 bits and a low bit an end, 16 steps. Mode 1 has two lines through colour for two halves of the block:
+  // 6 bits, a low bit a half, 8 steps. Mode 5 takes one channel apart (`turn` 0: opacity): 7 bits for the others, 8 for it, 4 steps each.
+  var one: Part; var two: Part; var first: Part; var err = 1e9; var mode = 6u; var cut = vec2u(0); var which = 0u; var turn = 0u;
+  for (var j = 0u; j < 3u + 2u * turns; j++) {
+    // Below this nobody sees a difference, and most blocks of most textures stop here.
+    if (j == 1u && err <= 24.0) { break; } if (clear && (j == 1u || j == 2u)) { continue; } if (j == 3u && !clear && turns == 1u) { break; }
+    var own = 0xffffu; var over = used; var n = 7u; var low = 2u; var bits = 4u; let second = j > 0u && (j & 1u) == 0u;
+    if (j == 1u) { which = best_cut(); cut = cut_of(which); } if (j == 1u || j == 2u) { own = select(cut.x ^ 0xffffu, cut.x, second); over = RGB; n = 6u; low = 1u; bits = 3u; }
+    if (j > 2u) { if (!second && j > 3u) { let c = (j - 5u) / 2u; for (var i = 0u; i < J.n; i++) { let v = T[i]; T[i] = select(select(v.xyw, v.xwz, c == 1u), v.wyz, c == 0u).xyzz; T[i].w = v[c]; } } over = select(RGB, vec4f(0, 0, 0, 1), second); n = select(7u, 8u, second); low = 0u; bits = 2u; }
+    let p = solve(own, over, n, low, bits); if (j == 0u) { err = p.err; one = p; continue; } if (!second) { first = p; }
+    if (second) { if (first.err + p.err < err) { err = first.err + p.err; one = first; two = p; mode = select(1u, 5u, j > 2u); turn = (j - 3u) / 2u; } if (j > 4u) { let c = (j - 5u) / 2u; for (var i = 0u; i < J.n; i++) { let v = T[i]; T[i] = select(select(v.xyw, v.xwz, c == 1u), v.wyz, c == 0u).xyzz; T[i].w = v[c]; } } }
+  }
+  // Written out: the first index of each part is one bit short, so its ends trade places where the top bit would be set.
+  let high = select(select(7u, 3u, mode == 1u), 1u, mode == 5u); let flip = vec2u(0x11111111u * (2u * high + 1u));
+  if (step_of(one.k, 0u) > high) { one = Part(one.b, one.a, one.low.yx, 0.0, one.k ^ flip); } if (step_of(two.k, select(0u, cut.y, mode == 1u)) > high) { two = Part(two.b, two.a, two.low.yx, 0.0, two.k ^ flip); }
+  let head = select(select(vec4u(64u, 7u, 7u, 4u), vec4u(2u | (which << 2u), 8u, 6u, 3u), mode == 1u), vec4u(32u | (turn << 6u), 8u, 7u, 2u), mode == 5u); AT = 0u; FULL = 0u; WORD = 0u; put(head.x, head.y); let ends = select(2u, 4u, mode == 1u);
+  for (var i = 0u; i < 4u * ends; i++) { let c = i / ends; if (c == 3u && mode == 1u) { break; } let x = i % ends; let p = select(x >> 1u, 1u, c == 3u && mode == 5u); let v = select(select(one.a, one.b, (x & 1u) == 1u), select(two.a, two.b, (x & 1u) == 1u), p == 1u)[c]; put(v, select(head.z, 8u, c == 3u && mode == 5u)); }
+  if (mode != 5u) { put(one.low.x | (select(one.low.y, two.low.x, mode == 1u) << 1u), 2u); }
+  for (var i = 0u; i < J.n * select(1u, 2u, mode == 5u); i++) { let at = i & 15u; let p = select(i >> 4u, (cut.x >> at) & 1u, mode == 1u); put(step_of(select(one.k, two.k, p == 1u), at), head.w - select(0u, 1u, at == 0u || (mode == 1u && at == cut.y))); }
+  store(id.xy, 4u);
+}
+"""
+const ONES: str = """
+/// BC4: 8 steps between two ends of one channel.
+fn bc4(c: u32) -> vec2u {
+  var lo = 255.0; var hi = 0.0; for (var i = 0u; i < J.n; i++) { lo = min(lo, T[i][c]); hi = max(hi, T[i][c]); } if (lo == hi) { return vec2u(u32(hi) | (u32(lo) << 8u), 0u); } var best = 1e9; var pick = vec2f(hi, lo); let reach = min(floor((hi - lo) / 12.0), 3.0);
+  for (var x = 0.0; x <= reach; x += 1.0) { for (var y = 0.0; y <= reach; y += 1.0) { let a = hi - x; let b = lo + y; var e = 0.0; for (var i = 0u; i < J.n; i++) { let r = mix(a, b, clamp(round((a - T[i][c]) / (a - b) * 7.0), 0.0, 7.0) / 7.0) - T[i][c]; e += r * r; } if (e < best) { best = e; pick = vec2f(a, b); } } }
+  let a = pick.x; let b = pick.y; var r = vec2u(u32(a) | (u32(b) << 8u), 0u);
+  for (var i = 0u; i < J.n; i++) { let f = u32(clamp(round((a - T[i][c]) / (a - b) * 7.0), 0.0, 7.0)); let k = select(select(f + 1u, 1u, f == 7u), 0u, f == 0u); let at = 16u + i * 3u; if (at < 32u) { r.x |= k << at; if (at > 29u) { r.y |= k >> (32u - at); } } else { r.y |= k << (at - 32u); } } return r;
+}
+@compute @workgroup_size(4, 4) fn mask(@builtin(global_invocation_id) id: vec3u) { if (outside(id)) { return; } fetch(id.xy); OUT = vec4u(bc4(0u), 0u, 0u); store(id.xy, 2u); }
+/// A direction: made one long, then its first two numbers.
+@compute @workgroup_size(4, 4) fn normal(@builtin(global_invocation_id) id: vec3u) {
+  if (outside(id)) { return; } for (var i = 0u; i < J.n; i++) { let v = texel(id.xy, i).xyz * 2.0 - 1.0; T[i] = vec4f((v / max(length(v), 1e-3) * 0.5 + 0.5) * 255.0, 0.0); }
+  for (var c = 0u; c < 2u; c++) { let r = bc4(c); if (c == 0u) { OUT = vec4u(r, 0u, 0u); } else { OUT = vec4u(OUT.xy, r); } } store(id.xy, 4u);
+}
+"""
+const SMALL: str = """
+fn to565(c: vec3f) -> u32 { let q = vec3u(round(c * vec3f(31, 63, 31) / 255.0)); return (q.x << 11u) | (q.y << 5u) | q.z; }
+fn from565(v: u32) -> vec4f { let c = vec3u(v >> 11u, (v >> 5u) & 63u, v & 31u); return vec4f(vec3f((c << vec3u(3u, 2u, 3u)) | (c >> vec3u(2u, 4u, 2u))), 0.0); }
+/// BC1 without holes: four steps between two ends of 5, 6 and 5 bits.
+fn bc1() -> vec2u {
+  var e = line_of(0xffffu, RGB); var err = 1e9; var a = 0u; var b = 0u; var bits = 0u;
+  for (var n = 0; n < 3; n++) { var p = to565(e.a.rgb); var q = to565(e.b.rgb); if (p < q) { let s = p; p = q; q = s; } let t = Ends(from565(p), from565(q)); let d = (t.b - t.a).rgb; let l = max(dot(d, d), 1e-6); var r = 0.0; var o = 0u;
+    for (var i = 0u; i < J.n; i++) { let k = select(u32(clamp(round(dot(T[i].rgb - t.a.rgb, d) / l * 3.0), 0.0, 3.0)), 0u, p == q); W[i] = f32(k) / 3.0; let x = mix(t.a.rgb, t.b.rgb, W[i]) - T[i].rgb; r += dot(x, x); o |= ((0x78u >> (k * 2u)) & 3u) << (i * 2u); } if (r < err) { err = r; a = p; b = q; bits = o; } e = better(0xffffu, t, 255.0); }
+  return vec2u(a | (b << 16u), bits);
+}
+@compute @workgroup_size(4, 4) fn small(@builtin(global_invocation_id) id: vec3u) { if (outside(id)) { return; } fetch(id.xy); OUT = vec4u(bc1(), 0u, 0u); store(id.xy, 2u); }
+"""
+const SMALL_ALPHA: str = """
+@compute @workgroup_size(4, 4) fn small_alpha(@builtin(global_invocation_id) id: vec3u) { if (outside(id)) { return; } fetch(id.xy); let a = bc4(3u); OUT = vec4u(a, bc1()); store(id.xy, 4u); }
+"""
+const LIGHT: str = """
+/// BC6H, blocks of one part: a line through the bits of the half floats, which is close to one through the logarithm of the light. The first end has 16, 12, 11 or 10 bits,
+/// the finest whose step still reaches the second.
+@compute @workgroup_size(4, 4) fn light(@builtin(global_invocation_id) id: vec3u) {
+  if (outside(id)) { return; } for (var i = 0u; i < J.n; i++) { let c = clamp(texel(id.xy, i).rgb, vec3f(0), vec3f(65000)); let rg = pack2x16float(c.rg); T[i] = vec4f(vec3f(f32(rg & 0xffffu), f32(rg >> 16u), f32(pack2x16float(vec2f(c.b, 0.0)))) * 64.0 / 31.0, 0.0); }
+  var e = line_of(0xffffu, RGB); for (var t = 0u; t < 2u; t++) { let _e = choose(0xffffu, e, 4u, RGB); if (t == 0u) { e = better(0xffffu, e, 65535.0); } } var k = K; if (step_of(k, 0u) > 7u) { e = Ends(e.b, e.a); k = ~k; }
+  let a = clamp(e.a.rgb, vec3f(0), vec3f(65535)); let b = clamp(e.b.rgb, vec3f(0), vec3f(65535)); var bits = 10u; var step = 10u; var mode = 3u; var p: vec3i; var q: vec3i;
+  for (var m = 0u; m < 4u; m++) { bits = array<u32, 4>(16u, 12u, 11u, 10u)[m]; step = array<u32, 4>(4u, 8u, 9u, 10u)[m]; mode = 15u - m * 4u; let f = f32(1u << (16u - bits)); p = vec3i(floor(a / f)); q = vec3i(floor(b / f)); let far = 1 << (step - 1u); let d = q - p; if (m == 3u || (all(d >= vec3i(-far)) && all(d < vec3i(far)))) { break; } }
+  AT = 0u; FULL = 0u; WORD = 0u; put(mode, 5u); for (var c = 0; c < 3; c++) { put(u32(p[c]) & 1023u, 10u); } for (var c = 0; c < 3; c++) { let v = select(q[c] - p[c], q[c], step == 10u); put(u32(v) & ((1u << step) - 1u), step); for (var n = 0u; n < 10u - step; n++) { put((u32(p[c]) >> (19u - step - n)) & 1u, 1u); } }
+  for (var i = 0u; i < J.n; i++) { put(step_of(k, i), select(4u, 3u, i == 0u)); } store(id.xy, 4u);
+}
+"""
