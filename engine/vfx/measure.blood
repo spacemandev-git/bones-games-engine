@@ -28,6 +28,9 @@ pub struct Reading {
     pub specks: f32 = 0.0
     /// Colour change on a coarse grid: the layout of the frame.
     pub grid: Vec<f32> = []
+    /// The same twice as fine, and how much fine detail each coarse cell holds.
+    pub map: Vec<f32> = []
+    pub rough: Vec<f32> = []
 }
 
 /// A picture brought to 90 rows of linear-in-sRGB floats by averaging.
@@ -75,7 +78,7 @@ fn blur(a: [f32], w: u32, h: u32, r: u32) -> Vec<f32> {
 }
 fn read(a: Small, empty: Small, time: f32) -> Reading {
     let count = (a.w * a.h).to_u64()
-    let r = Reading { time, hues: Vec.filled(13, 0.0f32), grid: Vec.filled((GRID_W * GRID_H * 3).to_u64(), 0.0f32) }
+    let r = Reading { time, hues: Vec.filled(13, 0.0f32), grid: Vec.filled((GRID_W * GRID_H * 3).to_u64(), 0.0f32), map: Vec.filled((GRID_W * GRID_H * 12).to_u64(), 0.0f32), rough: Vec.filled((GRID_W * GRID_H).to_u64(), 0.0f32) }
     if empty.w != a.w || empty.h != a.h { return r }
     let d: Vec<f32> = Vec.filled(count, 0.0f32)
     let total: f32 = 0.0
@@ -94,6 +97,10 @@ fn read(a: Small, empty: Small, time: f32) -> Reading {
         r.grid[g] += q.x * cell
         r.grid[g + 1] += q.y * cell
         r.grid[g + 2] += q.z * cell
+        let f = ((y * GRID_H * 2 / a.h) * GRID_W * 2 + x * GRID_W * 2 / a.w).to_u64() * 3
+        r.map[f] += q.x * cell * 4.0
+        r.map[f + 1] += q.y * cell * 4.0
+        r.map[f + 2] += q.z * cell * 4.0
         if e < 0.02 { continue }
         d[i] = e
         total += e
@@ -124,7 +131,9 @@ fn read(a: Small, empty: Small, time: f32) -> Reading {
             let dy = 0.5 - (i.to_u32() / a.w).to_f32() / high - r.y
             r.size += e * (dx * dx + dy * dy) * k
         }
-        r.fine += (e - near[i]).abs() * k
+        let fine = (e - near[i]).abs()
+        r.fine += fine * k
+        r.rough[(((i.to_u32() / a.w) * GRID_H / a.h) * GRID_W + (i.to_u32() % a.w) * GRID_W / a.w).to_u64()] += fine * cell
         if e > far[i] * 3.0 + 0.04 { r.specks += e * k }
     }
     r.size = r.size.sqrt() * 1.6
@@ -137,36 +146,6 @@ pub fn Shots.measure(s: Shots) -> Film {
     let e = small(s.empty)
     Film { frames: [read(small(s.frames[i]), e, s.times[i]) for i in 0..s.frames.len()] }
 }
-/// The view without the effect, guessed from the frames alone: each pixel is taken from the frame where it is closest to
-/// what the left and right borders of its row show.
-pub fn guess_empty(frames: [image.Image]) -> image.Image {
-    let (w, h) = (frames[0].w, frames[0].h)
-    let out = blank(w, h, (0, 0, 0))
-    let edge = std.num.max(w / 20, 1)
-    for y in 0..h {
-        let side: Vec<f32> = Vec.filled(6, 0.0f32)
-        for f in frames { for x in 0..edge { for c in 0..3u64 {
-            side[c] += f.pixels[(y * w + x).to_u64() * 4 + c].to_f32()
-            side[c + 3] += f.pixels[(y * w + w - 1 - x).to_u64() * 4 + c].to_f32()
-        } } }
-        let n = (frames.len().to_u32() * edge).to_f32()
-        for x in 0..w {
-            let k = x.to_f32() / w.to_f32()
-            let at = (y * w + x).to_u64() * 4
-            let best = std.f32.MAX
-            for f in frames {
-                let off: f32 = 0.0
-                for c in 0..3u64 { off += (f.pixels[at + c].to_f32() - (side[c] * (1.0 - k) + side[c + 3] * k) / n).abs() }
-                if off < best {
-                    best = off
-                    for c in 0..3u64 { out.pixels[at + c] = f.pixels[at + c] }
-                }
-            }
-        }
-    }
-    out
-}
-
 fn Film.most(f: Film, of: |Reading| -> f32 from {}) -> (f32, f32) {
     let best: f32 = 0.0
     let at: f32 = 0.0
@@ -258,11 +237,31 @@ fn apart(a: Film, b: Film, of: |Reading| -> f32 from {}) -> f32 {
     }
     if s > 0.0 { d / s } else { 0.0 }
 }
+/// Sum of differences between two lists and the most it could be.
+fn gap(a: Vec<f32>, b: Vec<f32>) -> (f32, f32) {
+    let (d, s): (f32, f32) = (0.0, 0.0)
+    for k in 0..std.num.min(a.len(), b.len()) {
+        d += (a[k] - b[k]).abs()
+        s += std.f32.max(a[k].abs(), b[k].abs())
+    }
+    (d, s)
+}
+/// Share of what film `a` shows that film `b` shows in the same place, time and colour: 1 all of it, 0 no better than
+/// showing nothing, below 0 worse than that. A twelfth of the picture's height counts as the same place.
+pub fn Film.explained(a: Film, b: Film) -> f32 {
+    let (off, all): (f32, f32) = (0.0, 0.0)
+    for i in 0..std.num.min(a.frames.len(), b.frames.len()) {
+        off += gap(a.frames[i].grid, b.frames[i].grid).0
+        for v in a.frames[i].grid { all += v.abs() }
+    }
+    if all > 0.0 { 1.0 - off / all } else { 0.0 }
+}
 /// Compares frame by frame: both films must have been read at the same times.
 pub fn Film.compare(a: Film, b: Film) -> Difference {
     let colour: f32 = 0.0
     let layout: f32 = 0.0
     let (cw, ls): (f32, f32) = (0.0, 0.0)
+    let (map, ms, rough, rs, off, ow): (f32, f32, f32, f32, f32, f32) = (0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
     for i in 0..std.num.min(a.frames.len(), b.frames.len()) {
         let p = a.frames[i].clone()
         let q = b.frames[i].clone()
@@ -275,10 +274,18 @@ pub fn Film.compare(a: Film, b: Film) -> Difference {
         d += (p.hues[12] - q.hues[12]).abs()
         colour += w * (d * 0.35 + p.color.distance(q.color) * 0.6)
         cw += w
-        for k in 0..p.grid.len() {
-            layout += (p.grid[k] - q.grid[k]).abs()
-            ls += std.f32.max(p.grid[k].abs(), q.grid[k].abs())
-        }
+        let g = gap(p.grid, q.grid)
+        layout += g.0
+        ls += g.1
+        let m = gap(p.map, q.map)
+        map += m.0
+        ms += m.1
+        let r = gap(p.rough, q.rough)
+        rough += r.0
+        rs += r.1
+        let both = std.f32.max(p.power, q.power)
+        off += both * std.f32.min(std.f32.hypot(p.x - q.x, p.y - q.y) * 5.0, 1.0)
+        ow += both
     }
     let (ha, ea) = a.pace()
     let (hb, eb) = b.pace()
@@ -292,8 +299,11 @@ pub fn Film.compare(a: Film, b: Film) -> Difference {
         ("timing", ((ha - hb).abs() + (ea - eb).abs() * 0.5) / long),
         ("texture", apart(a, b) { r => r.fine }),
         ("specks", apart(a, b) { r => r.specks }),
+        ("outline", if ms > 0.0 { map / ms } else { 0.0 }),
+        ("where the detail is", if rs > 0.0 { rough / rs } else { 0.0 }),
+        ("place", if ow > 0.0 { off / ow } else { 0.0 }),
     ]
-    let weight: [f32; 8] = [1.6, 1.0, 1.0, 1.8, 2.0, 1.0, 0.7, 0.4]
+    let weight: [f32; 11] = [1.3, 0.8, 0.8, 1.6, 2.0, 1.0, 0.5, 0.3, 1.6, 0.7, 0.8]
     let (sum, ws): (f32, f32) = (0.0, 0.0)
     for i in 0..parts.len() {
         sum += parts[i].1 * weight[i]

@@ -1,0 +1,54 @@
+namespace vfx
+
+// Drawing effects over a picture: the reference's own empty view stands in for the scene, so that both sides of a
+// comparison share one background. A floor through the effect's origin takes light and shadow; the picture is brightened
+// and darkened by as much as a white floor would be.
+
+const PLATE: str = """
+@group(1) @binding(0) var plate: texture_2d<f32>;
+struct O { @builtin(position) p: vec4f, @location(0) uv: vec2f };
+struct F { @location(0) c: vec4f, @builtin(frag_depth) z: f32 };
+@vertex fn vs(@builtin(vertex_index) i: u32) -> O { let q = vec2f(f32((i << 1u) & 2u), f32(i & 2u)); return O(vec4f(q * 2.0 - 1.0, 0.0, 1.0), vec2f(q.x, 1.0 - q.y)); }
+fn grey(c: vec3f) -> f32 { return dot(c, vec3f(0.2126, 0.7152, 0.0722)); }
+// The way back from a display colour through the tone curve of `gfx.Post.STILL`.
+fn undone(s: vec3f) -> vec3f {
+  var x = select(pow((s + 0.055) / 1.055, vec3f(2.4)), s / 12.92, s <= vec3f(0.04045)); x = max(grey(x) + (x - grey(x)) / 1.1, vec3f(0)); let q = min(x / 1.012, vec3f(0.985)); x = pow(0.379 * q / (1.0 - q), vec3f(1.0 / 1.45));
+  x = max(grey(x) + (x - grey(x)) / 0.88, vec3f(0)); x = 0.18 * pow(x / 0.18, vec3f(1.0 / 1.05)); return max(grey(x) + (x - grey(x)) / 1.1, vec3f(0));
+}
+@fragment fn fs(i: O) -> F {
+  let c = undone(textureSampleLevel(plate, bones_linear, i.uv, 0.0).rgb); let far = bones_world_from_depth(i.uv, 1e-4); let d = normalize(far - bones.eye.xyz); let t = -bones.eye.y / min(d.y, -1e-5);
+  if (d.y > -0.01 || t > 40.0) { return F(vec4f(c, 1), 1e-5); }
+  let w = bones.eye.xyz + d * t; let v = -d; var s = bones_surface(vec3f(0.5), vec3f(0, 1, 0), 0.95, 0.0); bones_pixel = i.p.xy; let sun = bones_brdf_front(s, v, bones.sun_dir.xyz) * bones.sun_color.rgb * bones.sun_dir.w; let calm = sun + 0.5 * bones_irradiance(s.normal, w); let lit = calm - sun * (1.0 - bones_shadow(w, s.normal)) + bones_lamps(s, v, w);
+  let p = bones.vp * vec4f(w, 1); return F(vec4f(c * lit / max(calm, vec3f(0.02)), 1), p.z / p.w);
+}
+"""
+struct Plate { pipe: rhi.Pipeline = rhi.Pipeline {}, layout: rhi.Layout = rhi.Layout {}, texture: rhi.Texture = rhi.Texture {}, group: rhi.Group = rhi.Group {}, on: bool = false }
+
+/// Draws effects over `m` instead of the studio's set. `.None` brings the set back.
+pub fn Studio.set_plate(mut s: Studio, m: Option<image.Image>) needs { rhi.Host } {
+    s.empty_of = ""
+    let .Some(k) = m else {
+        s.plate.on = false
+        s.frame.post = gfx.Post.STILL
+        return
+    }
+    if s.plate.pipe.id == 0 {
+        let sh = rhi.shader("${gfx.PRELUDE}${PLATE}")
+        s.plate.layout = rhi.layout([rhi.Slot.texture(0, rhi.FRAGMENT, .D2)])
+        s.plate.pipe = rhi.pipeline(rhi.PipelineDesc { vs: sh, fs: sh, layouts: [s.frame.layout, s.plate.layout], depth_format: gfx.DEPTH, depth_cmp: .Always, samples: gfx.SAMPLES, targets: [rhi.Target { format: gfx.HDR }] })
+    }
+    if s.plate.texture.id != 0 {
+        rhi.destroy_group(s.plate.group)
+        rhi.destroy_texture(s.plate.texture)
+    }
+    s.plate.texture = rhi.texture(rhi.TextureDesc { w: k.w, h: k.h, format: rhi.Format.RGBA8, usage: rhi.TEX_BIND | rhi.TEX_COPY_DST })
+    rhi.write_texture(s.plate.texture, rhi.Region { w: k.w, h: k.h }, k.w * 4, k.pixels)
+    s.plate.group = rhi.group(s.plate.layout, [rhi.Bind.view(0, s.plate.texture.view())])
+    s.plate.on = true
+    s.frame.post = gfx.Post { vignette: 0.0, bloom: 0.03, fxaa: false, sharpen: 0.0, ..gfx.Post.STILL }
+}
+fn Studio.draw_plate(s: Studio, mut c: rhi.Cmd) {
+    c.pipeline(s.plate.pipe)
+    c.group(1, s.plate.group)
+    c.draw(3, 1)
+}
