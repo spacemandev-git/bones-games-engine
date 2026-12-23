@@ -1,0 +1,90 @@
+/// Films `start_split`: `tools/film.sh draft screens`. The game runs as it is, with its own rules, cameras and views; only the clock comes from the shot, and
+/// `hands` does what four people would.
+///
+///     0.0 one view: a runner on the way to the crown     1.2 three more views slide in     2.4 one of them has the crown, and the lines slide out again
+///     3.0 the map     3.6 a dash knocks the crown off: the village screen follows it to the next head
+namespace trailer_split
+
+/// Where everybody stands when the clock starts, seconds before the film.
+const PLACES: [(f32, f32); 4] = [(0.6, 15.2), (0.8, -12.6), (13.4, -0.6), (-13.6, 0.8)]
+/// When each begins to run.
+const START: [f32; 4] = [-0.19, 0.36, 0.34, 0.4]
+const JOIN: f32 = 1.2
+const CATCH: f32 = 2.4
+const KNOCK: f32 = 3.6
+
+/// The way from one place to another.
+fn way(from: math.Vec3, x: f32, z: f32) -> math.Vec3 { math.Vec3.new(x - from.x, 0.0, z - from.z).normalize_or_zero() }
+/// The tick in which `t` passes `at`.
+fn now(t: f32, at: f32) -> bool { t >= at && t < at + 0.0167 }
+/// What somebody does at `t` seconds of the film: the way, a jump and a dash.
+fn hands(g: start_split.Game, i: u64, t: f32) -> (math.Vec3, bool, bool) {
+    let me = g.runners[i].hero.body.pos
+    let first = g.runners[0].hero.body.pos
+    if t < START[i] { return (math.Vec3.ZERO, false, false) }
+    // All four run for the crown, hop on the beat and jump for it together.
+    if t < CATCH { return (way(me, 0.0, 0.0), now(t, 0.6 + i.to_f32() * 0.15) || now(t, CATCH - 0.32), false) }
+    match i {
+        // Away with it, towards the village screen.
+        0 => (way(me, -1.4, -30.0), false, false)
+        1 => (if t < KNOCK { way(me, first.x + 2.6, first.z + 0.4) } else { way(me, g.game.at.x, g.game.at.z) }, now(t, 3.0), false)
+        // The third is after the first, and dashes on the beat.
+        2 => (if t < KNOCK + 0.5 { way(me, first.x, first.z) } else { way(me, 2.0, -30.0) }, false, now(t, KNOCK - 0.02))
+        _ => (way(me, first.x + 3.6, first.z + 1.6), now(t, 4.2), false)
+    }
+}
+/// Writes what can be heard, with its second: the list for the sound.
+fn moments(g: start_split.Game, held: Option<u64>, flew: [bool], t: f32) needs { rhi.Plat } {
+    if g.game.wears != held { app.log(if g.game.wears is .Some(w) { "moment $t crown to ${w + 1}" } else { "moment $t crown knocked off" }) }
+    for i in 0..4u64 { if flew[i] == g.runners[i].hero.body.grounded { app.log("moment $t ${if flew[i] { "lands" } else { "jumps" }} ${i + 1}") } }
+}
+/// The film's clock for this frame. Before the ticks: who plays, and what they do.
+fn before(mut g: start_split.Game, mut f: film.Film) needs { rhi.Host, rhi.Plat } {
+    if g.k.ticks == 0 { return }
+    f.begin(mut g.k.app)
+    if f.ticks() > 0 {
+        for i in 0..4u64 { g.steer[i] = .Some(hands(g, i, f.t)) }
+        if now(f.t, JOIN) { for i in 1..4u32 {
+            let _ = g.k.join(.Pad(i))
+            g.k.turn_to(i.to_u64())
+            g.k.rig.face(g.runners[i.to_u64()].hero.yaw, -0.3)
+        } }
+        g.k.turn_to(0)
+        if now(f.t, CATCH) { for i in 1..4u64 { g.k.leave(i) } }
+        g.shown = f.t >= 3.0
+    }
+    g.k.settings.quality = 2
+    let cam = f.camera(mut g.k.frame, g.k.app, g.k.view.camera())
+    let _ = f.look(mut g.k.frame, gfx.Environment {})
+    g.k.reel = .Some(kit.Reel { dt: g.k.app.dt, time: g.k.app.time, input: g.k.app.input.clone(), ticks: f.ticks(), between: f.between().0, back: (1.0 - f.between().0) / 60.0, camera: cam, interface: true })
+}
+pub fn main() -> u8 {
+    provide { rhi.Host, rhi.Plat, std.tasks.PoolTasks } {
+        let g = start_split.init()
+        let f = film.Film.plain(mut g.k.app)
+        g.plain = true
+        g.shown = false
+        let placed = false
+        while !g.k.app.quit {
+            before(mut g, mut f)
+            let (held, jumps) = (g.game.wears, [!r.hero.body.grounded for r in g.runners])
+            start_split.frame(mut g)
+            if f.t >= 0.0 { moments(g, held, jumps, f.t) }
+            if g.k.ticks > 0 && !placed {
+                placed = true
+                for i in 0..4u64 {
+                    let p = PLACES[i]
+                    let yaw = seq.yaw_of(math.Vec3.new(-p.0, 0.0, -p.1))
+                    g.runners[i].hero.place(mut g.level.world, math.Vec3.new(p.0, 0.1, p.1), yaw)
+                    g.runners[i].away = false
+                    if i == 0 { g.k.rig.face(yaw, -0.3) }
+                }
+            }
+            if g.k.reel.is_some() {
+                f.end(mut g.k.app)
+                g.k.app.end()
+            }
+        }
+        0
+    }
+}
