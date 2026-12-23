@@ -85,6 +85,8 @@ const MSG_MATCH: u64 = 9
 const MAX_MAIL: u64 = 4 * MAX_MESSAGE
 /// Newcomers who said hello and have not answered yet.
 const MAX_KNOCKING: u64 = 8
+/// Members a roster has room for, with those who left and may come back.
+const MAX_ROSTER: u64 = 16
 const LETTER_HELLO: u64 = 1
 const LETTER_REFUSED: u64 = 2
 const LETTER_GONE: u64 = 3
@@ -343,7 +345,7 @@ fn Room.take_roster(mut r: Room, from: u32, mut d: Reader) {
     let playing = d.flag()
     let roll = RollbackDesc { players: d.get(4), delay: d.get(4).to_u32(), max_prediction: d.get(5).to_u32(), hold: d.get(64), ..r.desc.rollback }
     let list: Vec<Entry> = []
-    for _ in 0..d.upto(16) { list.push(Entry { uid: d.u32(), who: d.get(64), addr: d.get(64), slot: d.get(8), ready: d.flag(), gone: d.flag(), plays: d.flag(), name: d.text(64) }) }
+    for _ in 0..d.upto(MAX_ROSTER) { list.push(Entry { uid: d.u32(), who: d.get(64), addr: d.get(64), slot: d.get(8), ready: d.flag(), gone: d.flag(), plays: d.flag(), name: d.text(64) }) }
     if d.bad || epoch > FAR || round > FAR || host != from || epoch < r.epoch || epoch == r.epoch && (host != r.host && r.host != 0 && host > r.host || host == r.host && edition <= r.edition) { return }
     let here = false
     let led = false
@@ -508,7 +510,30 @@ fn Room.welcome(mut r: Room, i: u64) {
     r.members[at].fed = 0
     r.members[at].peer = Peer.new(NO_SLOT)
     r.events.push(.Joined(r.members[at].name.clone()))
+    r.forget()
     r.publish()
+}
+/// Host: a longer roster would be refused by everybody, so whoever left first loses the place that was kept for them.
+fn Room.forget(mut r: Room) {
+    while (r.members.fold(0u64) { n, m => if m.met { n + 1 } else { n } }) > MAX_ROSTER {
+        let first: Option<u64> = .None
+        for i in 0..r.members.len() {
+            if !r.members[i].gone || !r.members[i].met { continue }
+            if first is .Some(k) { if r.members[k].gone_at <= r.members[i].gone_at { continue } }
+            first = .Some(i)
+        }
+        let .Some(k) = first else { return }
+        r.retire(r.members[k])
+        let _ = r.members.try_remove(k)
+    }
+}
+/// Host: slots that came free go to those who play and have none. In a match with rollback `usher` does that.
+fn Room.fill(mut r: Room) {
+    if r.state != .Lobby && !r.desc.authoritative { return }
+    for i in 0..r.members.len() {
+        let m = r.members[i]
+        if m.met && !m.gone && m.plays && m.slot == NO_SLOT { r.members[i].slot = r.free_slot() }
+    }
 }
 fn Room.free_slot(r: Room) -> u64 {
     for s in 0..std.num.min(r.desc.rollback.players, MAX_PLAYERS) {
@@ -665,7 +690,10 @@ pub fn Room.update(mut r: Room, now: u64) {
         if silent && r.is_host() && !met || expired && r.is_host() {
             r.retire(r.members[i])
             let _ = r.members.try_remove(i)
-            if met { r.publish() }
+            if met {
+                r.fill()
+                r.publish()
+            }
             continue
         }
         if silent && r.is_host() { r.lose(i) }
