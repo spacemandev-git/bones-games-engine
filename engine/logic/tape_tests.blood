@@ -1,0 +1,111 @@
+namespace logic
+
+@derive(State) struct Toy { x: f32 = 0.0, jumps: u32 = 0, rng: Rng = Rng.new(1, "toy") }
+fn toy_tick(mut t: Toy, mut a: Actions, speed: f32) {
+    t.x += a.value("move") * speed * STEP
+    if a.buffered("jump") {
+        a.consume("jump")
+        t.jumps += 1
+        t.x += t.rng.range(-0.1, 0.1)
+    }
+}
+fn toy_actions() -> Actions {
+    let a = Actions.new()
+    let _ = a.add("move", "-A +D LX")
+    let _ = a.add("jump", "Space PadA")
+    a
+}
+/// Plays 600 frames of made-up input.
+fn toy_play(mut r: Recorder, speed: f32) -> Toy {
+    let t = Toy {}
+    let a = toy_actions()
+    let i = app.Input.new()
+    let hand = Rng.new(5, "hand")
+    let pad = Pad.none()
+    r.begin(mut t, mut a)
+    for f in 0..600u32 {
+        i.clear_edges()
+        if hand.chance(0.05) { i.apply(app.Event { kind: app.EV_KEY_DOWN, code: app.KEY_SPACE }) }
+        if hand.chance(0.05) { i.apply(app.Event { kind: app.EV_KEY_UP, code: app.KEY_SPACE }) }
+        pad.v[0] = if f > 300 { hand.range(-1.0, 1.0) } else { 0.0 }
+        a.read(i, pad, 100, 100)
+        r.step(mut a)
+        toy_tick(mut t, mut a, speed)
+        r.check(t)
+    }
+    t
+}
+fn toy_replay(tape: Tape, speed: f32) -> Recorder {
+    let t = Toy { x: 99.0 }
+    let a = toy_actions()
+    let r = Recorder.play(tape.clone())
+    r.begin(mut t, mut a)
+    while !r.done {
+        r.step(mut a)
+        toy_tick(mut t, mut a, speed)
+        r.check(t)
+    }
+    r
+}
+test "a replay repeats the recording, and an edit shows" {
+    let r = Recorder.record()
+    let t = toy_play(mut r, 4.0)
+    assert t.jumps > 10 && r.tape.hashes.len() == 600
+    let b = pack(r.tape, 1)
+    let tape = Tape {}
+    assert unpack(mut tape, b).problem == ""
+    let same = toy_replay(tape, 4.0)
+    assert same.diverged == "" && same.tick == 600
+    let other = toy_replay(tape, 4.1)
+    assert other.diverged.contains("first that differs") && other.diverged.ends_with("in: x")
+}
+test "bindings are text" {
+    let a = Actions.new()
+    assert a.load("jump = Space PadA TouchR\nmove = -A +D LX -Left +Right\nzoom = Wheel F3 0 9\n") == ""
+    let t = a.text()
+    assert t == "jump = Space PadA TouchR\nmove = -A D LX -Left Right\nzoom = Wheel F3 0 9\n"
+    let b = Actions.new()
+    assert b.load(t) == "" && b.text() == t
+    assert a.add("x", "Spacebar").contains("'Spacebar' is not a key")
+    a.listen("jump")
+    let i = app.Input.new()
+    i.apply(app.Event { kind: app.EV_KEY_DOWN, code: app.KEY_E })
+    a.read(i, Pad.none(), 100, 100)
+    assert a.text().starts_with("jump = E\n")
+}
+test "taps between ticks count, dead zones, touch sticks, buffering" {
+    let a = Actions.new()
+    let _ = a.add("jump", "Space TouchR")
+    let _ = a.add("move", "LX TouchLX")
+    let i = app.Input.new()
+    i.apply(app.Event { kind: app.EV_KEY_DOWN, code: app.KEY_SPACE })
+    i.apply(app.Event { kind: app.EV_KEY_UP, code: app.KEY_SPACE })
+    i.apply(app.Event { kind: app.EV_TOUCH_DOWN, code: 3, x: 20.0, y: 50.0 })
+    let p = Pad.none()
+    p.v[0] = 0.15
+    a.read(i, p, 200, 100)
+    a.step()
+    assert a.pressed("jump") && a.value("move") == 0.0
+    i.clear_edges()
+    i.apply(app.Event { kind: app.EV_TOUCH_MOVE, code: 3, x: 26.0, y: 50.0 })
+    a.read(i, p, 200, 100)
+    a.step()
+    assert !a.pressed("jump") && a.buffered("jump") && a.released("jump") && (a.value("move") - 0.5).abs() < 0.01
+    a.consume("jump")
+    assert !a.buffered("jump")
+}
+test "saves refuse damage and carry a version" {
+    let t = Toy { x: 5.0, jumps: 3 }
+    let b = pack(t, 7)
+    let u = Toy {}
+    let l = unpack(mut u, b)
+    assert l.problem == "" && l.version == 7 && u.jumps == 3 && u.x == 5.0
+    b[40] = b[40] ^ 1
+    assert unpack(mut u, b).problem.contains("damaged")
+    assert unpack(mut u, b[0..50]).problem.contains("cut short") && unpack(mut u, []).problem.contains("not a Bones save")
+    let c = Checkpoint {}
+    assert !c.restore(mut u)
+    c.take(u)
+    u.x = 0.0
+    assert c.restore(mut u) && u.x == 5.0
+}

@@ -8,10 +8,11 @@
 #include <SDL3/SDL_metal.h>
 #endif
 
-static SDL_Window *win; static int headless, quit; static uint32_t W, H; static SDL_AudioStream *au; static SDL_Gamepad *pad[4]; static char title_[256];
+static SDL_Window *win; static int headless, opened; int bones_quit; static uint32_t W, H; static SDL_AudioStream *au; static SDL_Gamepad *pad[4]; static char title_[256];
 static struct { uint8_t *p; int64_t n; int used; char path[2048]; } files[256];
 
 int32_t bones_plat_open(const uint8_t *t, size_t tn, uint32_t w, uint32_t h, uint32_t flags) {
+  if (opened) return 0; opened = 1; // a hot-reloaded game that starts over keeps its window and GPU
   W = w; H = h; const char *hl = getenv("BONES_HEADLESS"); headless = (flags & 1) || (hl && *hl == '1');
   const char *sz = getenv("BONES_SIZE"); if (sz) { unsigned a, b; if (sscanf(sz, "%ux%u", &a, &b) == 2) { W = a; H = b; } }
   if (headless) { SDL_Init(SDL_INIT_EVENTS); return bones_gpu_start(bones_gpu_instance(), NULL, W, H); }
@@ -37,7 +38,7 @@ uint32_t bones_plat_poll(uint32_t *o, size_t n) { uint32_t k = 0; SDL_Event e; f
       case SDL_EVENT_MOUSE_MOTION: EV(3, 0, U(e.motion.x * dpi), U(e.motion.y * dpi), 0); EV(4, 0, U(e.motion.xrel), U(e.motion.yrel), 0); break;
       case SDL_EVENT_MOUSE_BUTTON_DOWN: EV(5, e.button.button, U(e.button.x * dpi), U(e.button.y * dpi), 0); break; case SDL_EVENT_MOUSE_BUTTON_UP: EV(6, e.button.button, U(e.button.x * dpi), U(e.button.y * dpi), 0); break;
       case SDL_EVENT_MOUSE_WHEEL: EV(7, 0, U(e.wheel.x), U(e.wheel.y), 0); break; case SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED: W = e.window.data1; H = e.window.data2; bones_gpu_resize(W, H); EV(8, 0, W, H, 0); break;
-      case SDL_EVENT_QUIT: quit = 1; EV(9, 0, 0, 0, 0); break; case SDL_EVENT_WINDOW_FOCUS_LOST: EV(10, 0, 0, 0, 0); break;
+      case SDL_EVENT_QUIT: bones_quit = 1; EV(9, 0, 0, 0, 0); break; case SDL_EVENT_WINDOW_FOCUS_LOST: EV(10, 0, 0, 0, 0); break;
       case SDL_EVENT_FINGER_DOWN: EV(11, (uint32_t)e.tfinger.fingerID, U(e.tfinger.x * W), U(e.tfinger.y * H), 0); break; case SDL_EVENT_FINGER_MOTION: EV(12, (uint32_t)e.tfinger.fingerID, U(e.tfinger.x * W), U(e.tfinger.y * H), 0); break; case SDL_EVENT_FINGER_UP: EV(13, (uint32_t)e.tfinger.fingerID, U(e.tfinger.x * W), U(e.tfinger.y * H), 0); break;
       case SDL_EVENT_TEXT_INPUT: { const char *s = e.text.text; size_t l = strlen(s); while (l && (size_t)(k + 2) * 6 <= n) { uint32_t cp = SDL_StepUTF8(&s, &l); if (cp) EV(14, cp, 0, 0, 0); else break; } break; }
       case SDL_EVENT_GAMEPAD_ADDED: for (int i = 0; i < 4; i++) if (!pad[i]) { pad[i] = SDL_OpenGamepad(e.gdevice.which); break; } break;

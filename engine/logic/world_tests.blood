@@ -1,0 +1,75 @@
+namespace logic
+
+test "entities, columns and queries" {
+    let w = Ids.new()
+    let pos: Column<math.Vec3> = Column.new()
+    let hp: Column<f32> = Column.new()
+    let all = [w.spawn() for _ in 0..5u64]
+    for e in all { pos.set(e, math.Vec3.splat(e.slot.to_f32())) }
+    hp.set(all[1], 10.0)
+    hp.set(all[3], 30.0)
+    assert w.with2(pos, hp) == [all[1], all[3]] && w.with(pos).len() == 5 && hp.without(w.all()).len() == 3
+    // Killing inside a loop is safe; the thing stays readable until the flush.
+    for e in w.with(hp) { if hp.at(e) > 20.0 { w.kill(e) } }
+    assert hp.at(all[3]) == 30.0 && w.alive(all[3])
+    assert w.flush() == [all[3]] && !w.alive(all[3])
+    // The slot is reused, but the old handle and the old components are not mistaken for the new ones.
+    let e = w.spawn()
+    assert e.slot == 3 && !hp.has(e) && !hp.has(all[3]) || hp.at(e) == 0.0
+    assert w.with(hp) == [all[1]] && w.count == 5
+    let m = hp.mark()
+
+    hp.edit(all[1]) { mut h => h += 1.0 }
+    assert hp.at(all[1]) == 11.0 && hp.changed(w, m) == [all[1]]
+    let _ = hp.mark()
+    w.each2(mut pos, hp) { _, mut p, h => p.y = h }
+    assert pos.at(all[1]).y == 11.0
+}
+test "children follow their parents" {
+    let w = Ids.new()
+    let (a, b, c, d) = (w.spawn(), w.spawn(), w.spawn(), w.spawn())
+    assert w.attach(b, a) && w.attach(c, a) && w.attach(d, c)
+    assert w.children(a) == [b, c] && w.parent(d) == c && !w.attach(a, d)
+    w.kill(c)
+    assert w.flush() == [c, d] && w.children(a) == [b] && w.count == 2
+    w.kill(b)
+    w.kill(a)
+    assert w.flush().len() == 2 && w.count == 0
+}
+test "tags" {
+    let w = Ids.new()
+    let t = Tags {}
+    let (a, b) = (w.spawn(), w.spawn())
+    t.add(a, 1)
+    t.add(a, 4)
+    t.add(b, 4)
+    assert w.tagged(t, 5) == [a] && w.tagged(t, 4) == [a, b]
+    t.remove(a, 1)
+    assert !t.has(a, 1) && t.has(a, 4)
+}
+test "a world survives saving" {
+    let w = Ids.new()
+    let hp: Column<f32> = Column.new()
+    for k in 0..9u32 { hp.set(w.spawn(), k.to_f32()) }
+    w.kill(Entity { slot: 4, gen: 1 })
+    let _ = w.flush()
+    let w2 = Ids.new()
+    let hp2: Column<f32> = Column.new()
+    assert from_bytes(mut w2, to_bytes(w)) == 0 && from_bytes(mut hp2, to_bytes(hp)) == 0
+    assert w2.with(hp2) == w.with(hp) && w2.spawn() == w.spawn() && hash(hp) == hash(hp2)
+}
+test "a grid finds what a full search finds" {
+    let w = Ids.new()
+    let pos: Column<math.Vec3> = Column.new()
+    let r = Rng.new(3, "grid")
+    for _ in 0..400u64 { pos.set(w.spawn(), math.Vec3.new(r.range(-50.0, 50.0), 0.0, r.range(-50.0, 50.0))) }
+    let g = Grid.new(6.0)
+    g.build(w.all(), pos)
+    for _ in 0..40u64 {
+        let p = math.Vec3.new(r.range(-50.0, 50.0), 0.0, r.range(-50.0, 50.0))
+        let slow = [e for e in w.all() if pos.at(e).distance(p) <= 9.0]
+        let fast = g.near(p, 9.0)
+        fast.sort_by { (a: Entity, b: Entity) -> Ordering => a.slot.cmp(b.slot) }
+        assert fast == slow
+    }
+}

@@ -1,0 +1,209 @@
+/// "Night Errand": free a man from the harbour cells. The game's rules are in `sim.blood`; here it is played, recorded
+/// and drawn.
+///
+/// BONES_BOT=1 plays by itself, BONES_RECORD=file and BONES_REPLAY=file keep and show a run, BONES_FAST=n runs n ticks
+/// per frame, BONES_CAMERA=follow|top|low, BONES_RATS=n, BONES_SEED=n.
+namespace logic_demo
+
+@derive(Copy, Eq) pub enum View { Follow, Top, Low }
+
+/// A house in the yard: solid, or see-through while it hides the player.
+struct House { low: math.Vec3, high: math.Vec3, solid: u32, glass: u32, ghost: u32, seen: f32 = 1.0 }
+/// Handles of everything that is drawn many times or moves.
+struct Models { player: u32, guard: u32, mira: u32, brother: u32, foot: u32, rat: u32, stone: u32, coin: u32, key: u32, gate: u32, boat: u32, boat_glass: u32, lantern: u32, lantern_glass: u32, town: u32, town_glass: u32, cones: Vec<u32> }
+/// The last tick's places, to draw between two ticks, and how far everyone has walked.
+struct Past { pos: Vec<math.Vec3> = [], turn: Vec<f32> = [], gen: Vec<u32> = [], seen: Vec<math.Vec3> = [], gait: Vec<f32> = [], pace: Vec<f32> = [] }
+
+pub struct Game {
+    app: app.App
+    frame: gfx.Frame
+    ground: gfx.Batch
+    things: gfx.Batch
+    hud: Hud
+    houses: Vec<House> = []
+    models: Models
+    paving: u32
+    sea: u32
+    clock: logic.Clock = logic.Clock {}
+    actions: logic.Actions
+    tape: logic.Recorder
+    book: Rulebook
+    sim: Sim
+    past: Past = Past {}
+    pilot: Pilot = Pilot {}
+    bot: bool = false
+    fast: u32 = 0
+    started: bool = false
+    view: View = .Follow
+    focus: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    zoom: f32 = 1.0
+    seed: u64 = 5
+    rats: u32 = 60
+    closed: bool = false
+    sim_ms: f64 = 0.0
+    draw_ms: f64 = 0.0
+    /// The quickest opaque, late and post passes so far: other programs on the same GPU do not count.
+    gpu_ms: [f32; 3] = [1000.0, 1000.0, 1000.0]
+}
+fn number(name: str, other: u64) -> u64 needs { rhi.Plat } { if app.env(name) is .Some(s) { std.num.parse_u64(s) ?? other } else { other } }
+
+pub fn init() -> Game needs { rhi.Host, rhi.Plat } {
+    let a = app.App.open("Night Errand", 1280, 720)
+    let f = gfx.Frame.new()
+    let book = Rulebook.new()
+    if !book.problem().is_empty() { app.log("logic_demo: ${book.problem()}") }
+    let (ground, things) = (gfx.Batch.new(f), gfx.Batch.new(f))
+    let y = book.yard
+    let matt = geo.Material { albedo: rgb(1.0, 1.0, 1.0), rough: 0.85 }
+    let cloth = geo.Material { rough: 0.9, sheen: 0.4, ..matt }
+    let gold = geo.Material { albedo: rgb(1.0, 0.62, 0.18), rough: 0.25, metal: 1.0, emissive: rgb(0.30, 0.15, 0.02) }
+    let flame = geo.Material { albedo: rgb(0.8, 0.5, 0.2), emissive: rgb(9.0, 4.6, 1.5) }
+    let _ = ground.add_mesh(soil(), matt)
+    let (solid_parts, around, glass) = town(y)
+    // Outside the walls nothing casts a shadow that matters.
+    let _ = ground.add_mesh(around, matt)
+    let stones = ground.add_mesh(paving(y), geo.Material { rough: 0.62, ..matt })
+    let water = ground.add_mesh(sea(), geo.Material { albedo: rgb(0.012, 0.05, 0.075), rough: 0.24 })
+    let (boat_glass, lamp_glass, lamp) = (Kit {}, Kit {}, Kit {})
+    let hull = boat(mut boat_glass)
+    lamp.lantern(mut lamp_glass, math.Vec3.ZERO, 0.75)
+    let pebble = Kit {}
+    pebble.block(math.Mat4.IDENTITY, v3(0.16, 0.12, 0.14), 0.035, STONE.scale(1.6))
+    let models = Models {
+        player: things.add_mesh(person(Dress { coat: rgb(0.20, 0.045, 0.05), trim: rgb(0.42, 0.30, 0.16), hair: TIMBER, hood: true }), cloth)
+        guard: things.add_mesh(person(Dress { coat: rgb(0.05, 0.085, 0.17), trim: rgb(0.48, 0.46, 0.40), hair: TIMBER, hat: true, pike: true }), cloth)
+        mira: things.add_mesh(person(Dress { coat: rgb(0.05, 0.24, 0.21), trim: rgb(0.50, 0.34, 0.12), hair: rgb(0.16, 0.05, 0.02) }), cloth)
+        brother: things.add_mesh(person(Dress { coat: rgb(0.36, 0.31, 0.22), trim: rgb(0.20, 0.13, 0.08), hair: rgb(0.16, 0.05, 0.02) }), cloth)
+        foot: things.add_mesh(foot(), matt)
+        rat: things.add_mesh(rat(), geo.Material { rough: 0.7, ..matt })
+        stone: things.add_mesh(pebble.mesh, matt)
+        coin: things.add_mesh(coin(), gold)
+        key: things.add_mesh(key(), gold)
+        gate: things.add_mesh(gate(), geo.Material { rough: 0.45, metal: 0.6, ..matt })
+        boat: things.add_mesh(hull, matt)
+        boat_glass: things.add_mesh(boat_glass.mesh, flame)
+        lantern: things.add_mesh(lamp.mesh, matt)
+        lantern_glass: things.add_mesh(lamp_glass.mesh, flame)
+        town: things.add_mesh(solid_parts, matt)
+        town_glass: things.add_mesh(glass, geo.Material { emissive: rgb(2.4, 1.15, 0.34), ..flame })
+        cones: []
+    }
+    let houses: Vec<House> = []
+    for h in y.houses() {
+        let (k, panes) = (Kit { rng: logic.Rng.new(40 + houses.len(), "house") }, Kit {})
+        k.house(mut panes, h.0, v3(h.1.x, 0.0, h.1.z), 2.1)
+        houses.push(House { low: h.0, high: h.1, solid: things.add_mesh(k.mesh, matt), glass: things.add_mesh(panes.mesh, geo.Material { emissive: rgb(3.0, 1.4, 0.4), ..flame }), ghost: things.add_mesh(k.mesh, geo.Material { alpha: .Blend, ..matt }) })
+    }
+    for c in [rgb(0.50, 0.43, 0.16), rgb(1.1, 0.42, 0.05), rgb(1.5, 0.09, 0.05)] { models.cones.push(things.add_mesh(slice(SIGHT.half_angle / RAYS.to_f32() ), glow(c))) }
+    let seed = number("BONES_SEED", 5)
+    let rats = number("BONES_RATS", 60).to_u32()
+    let sim = Sim.new(book, seed, rats)
+    let view = if app.env("BONES_CAMERA") is .Some(s) { if s == "top" { View.Top } else if s == "low" { View.Low } else { View.Follow } } else { View.Follow }
+    let hud = Hud.new(f)
+    Game { app: a, frame: f, ground, things, hud, houses: move houses, models: move models, paving: stones, sea: water, actions: actions(), tape: logic.Recorder.open(), book, focus: sim.pos.at(sim.player), sim: move sim, seed, rats, view, bot: number("BONES_BOT", 0) > 0, fast: number("BONES_FAST", 0).to_u32() }
+}
+
+/// One tick of the game, whoever plays: a person, the pilot or a tape.
+fn Game.tick(mut g: Game) needs { std.tasks.Tasks } {
+    g.past.take(g.sim)
+    if g.bot && g.tape.mode != .Play { g.pilot.play(g.sim, g.book, mut g.actions) }
+    g.tape.step(mut g.actions)
+    g.sim.tick(g.book, mut g.actions)
+    g.tape.check(g.sim)
+}
+/// Keys that change how one watches, not what happens.
+fn Game.controls(mut g: Game) needs { rhi.Plat } {
+    let i = g.app.input
+    let key_o: u32 = 18
+    let key_p: u32 = 19
+    let key_stop: u32 = 55
+    let key_f5: u32 = 62
+    let key_f9: u32 = 66
+    if i.hit(key_p) { g.clock.paused = !g.clock.paused }
+    if i.hit(key_stop) { g.clock.step_once() }
+    if i.hit(key_o) { g.clock.speed = if g.clock.speed < 1.0 { 1.0 } else { 0.2 } }
+    if i.hit(app.KEY_C) { g.view = match g.view { .Follow => .Top, .Top => .Low, .Low => .Follow } }
+    // A tape must see everything that changes the game, so saves rest while it runs.
+    if g.tape.mode != .Off { return }
+    if i.hit(app.KEY_R) {
+        g.sim = Sim.new(g.book, g.seed, g.rats)
+        g.past = Past {}
+    }
+    if i.hit(key_f5) {
+        g.keep("night")
+        g.sim.tell("Saved. F9 brings you back here.")
+    }
+    if i.hit(key_f9) { g.load("night") }
+}
+/// Writes the state to a slot of the platform's store.
+pub fn Game.keep(g: Game, slot: str) needs { rhi.Plat } {
+    let bad = logic.save(slot, g.sim, 1)
+    if !bad.is_empty() { app.log(bad) }
+}
+pub fn Game.load(mut g: Game, slot: str) needs { rhi.Plat } {
+    let l = logic.load(slot, mut g.sim)
+    g.sim.tell(if l.problem.is_empty() { "Loaded." } else { l.problem })
+    if l.problem.is_empty() { g.sim.keep() }
+    g.past = Past {}
+}
+pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
+    if !g.app.begin() {
+        g.close()
+        return
+    }
+    if !g.started && g.tape.ready() {
+        g.tape.begin(mut g.sim, mut g.actions)
+        g.started = true
+    }
+    g.controls()
+    let t0 = rhi.Plat.now_ms()
+    if g.started {
+        g.actions.read(g.app.input, logic.read_pad(0), g.app.w, g.app.h)
+        let n = g.clock.advance(g.app.dt)
+        if g.fast > 0 { n = if g.tape.mode == .Play && g.tape.done { 0 } else { g.fast } }
+        for _ in 0..n { g.tick() }
+    }
+    if g.tape.done {
+        g.close()
+        if g.app.headless && app.env("BONES_SHOT") is .None { g.app.quit = true }
+    }
+    let t1 = rhi.Plat.now_ms()
+    g.draw()
+    let t2 = rhi.Plat.now_ms()
+    // Slow averages, for the log.
+    g.sim_ms += (t1 - t0 - g.sim_ms) * 0.02
+    g.draw_ms += (t2 - t1 - g.draw_ms) * 0.02
+    if g.app.frame > 20 { for k in 0..3u32 {
+        let t = rhi.timing(k + 1)
+        if t > 0.02 { g.gpu_ms[k.to_u64()] = std.f32.min(g.gpu_ms[k.to_u64()], t) }
+    } }
+    g.app.end()
+}
+/// Ends a recording or a replay with its result, once.
+fn Game.close(mut g: Game) needs { rhi.Plat } {
+    if g.closed { return }
+    g.closed = true
+    g.tape.close()
+}
+
+pub fn main() -> u8 {
+    provide { rhi.Host, rhi.Plat, std.tasks.PoolTasks } {
+        if app.env("BONES_BENCH").is_some() {
+            for l in bench() { app.log(l) }
+            return 0
+        }
+        let g = init()
+        while !g.app.quit { frame(mut g) }
+        g.close()
+        app.log("cpu ms: ticks ${g.sim_ms} drawing ${g.draw_ms}; gpu ms: opaque ${g.gpu_ms[0]} late ${g.gpu_ms[1]} post ${g.gpu_ms[2]}")
+        0
+    }
+}
+@export("bones_start") pub fn web_start() -> u64 { provide { rhi.Host, rhi.Plat } { std.hot.box_new(init()) } }
+@export("bones_frame") pub fn web_frame(h: u64) {
+    provide { rhi.Host, rhi.Plat, par.Web } {
+        let g: Game = std.hot.box_take(h)
+        frame(mut g)
+        std.hot.box_put(h, move g)
+    }
+}

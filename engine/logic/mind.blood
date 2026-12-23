@@ -1,0 +1,290 @@
+namespace logic
+
+// Minds for characters: behaviour trees, scoring, senses and memory. Everything a character knows is plain data in
+// your world, so it is saved, hashed and replayed with the rest.
+
+@derive(Copy, Eq, State) pub enum Outcome { Done, Failed, Running }
+
+@derive(Copy, Eq) enum Kind { Act, All, Any, Steps, Not, Wait, Every }
+struct TreeNode<T> { kind: Kind, act: Option<T>, end: u32, mem: u32, ticks: u32 }
+/// A behaviour tree over your own actions, usually an enum:
+///
+///     let guard = Tree.any([
+///         Tree.all([Tree.act(Act.SeesThief), Tree.act(Act.Chase)]),
+///         Tree.steps([Tree.act(Act.WalkToPost), Tree.wait(2.0), Tree.act(Act.LookAround)]),
+///     ])
+///     guard.run(mut g.mind, tick) { act => match act { … } }      // each act answers an Outcome
+///
+/// The whole tree is asked again every tick, so a guard drops his patrol the moment he sees the thief.
+pub struct Tree<T> { nodes: Vec<TreeNode<T>>, mem: u32 }
+/// What one character's tree remembers between ticks.
+@derive(State, std.Default) pub struct Mind { mem: Vec<u32> = [] }
+
+fn leaf<T>(kind: Kind, move act: Option<T>, ticks: u32, mem: u32) -> Tree<T> { Tree { nodes: [TreeNode { kind, act, end: 1, mem: 0, ticks }], mem } }
+fn branch<T>(kind: Kind, move kids: Vec<Tree<T>>, ticks: u32, mem: u32) -> Tree<T> {
+    let t = leaf<T>(kind, .None, ticks, mem)
+    for k in move kids {
+        let (at, m) = (t.nodes.len().to_u32(), t.mem)
+        let Tree { nodes, mem: own } = move k
+        for n in move nodes {
+            n.end += at
+            n.mem += m
+            t.nodes.push(move n)
+        }
+        t.mem += own
+    }
+    t.nodes[0].end = t.nodes.len().to_u32()
+    t
+}
+/// One of your actions or questions. Answer `Done` for yes, `Failed` for no, `Running` while busy.
+pub fn Tree.act<T>(move act: T) -> Tree<T> { leaf(.Act, move .Some(act), 0, 0) }
+/// All in order, until one is not done. Earlier ones are asked again every tick: use it for conditions.
+pub fn Tree.all<T>(move kids: Vec<Tree<T>>) -> Tree<T> { branch(.All, move kids, 0, 0) }
+/// The first that does not fail.
+pub fn Tree.any<T>(move kids: Vec<Tree<T>>) -> Tree<T> { branch(.Any, move kids, 0, 0) }
+/// All in order, remembering where it was: use it for plans. Starts over when it was left for a tick.
+pub fn Tree.steps<T>(move kids: Vec<Tree<T>>) -> Tree<T> { branch(.Steps, move kids, 0, 2) }
+pub fn Tree.not<T>(move kid: Tree<T>) -> Tree<T> { branch(.Not, [kid], 0, 0) }
+/// Running for a while, then done.
+pub fn Tree.wait<T>(seconds: f32) -> Tree<T> { leaf<T>(.Wait, .None, ticks(seconds), 2) }
+/// Runs `kid`; once it is done, fails for `seconds` before it may run again.
+pub fn Tree.every<T>(seconds: f32, move kid: Tree<T>) -> Tree<T> { branch(.Every, [kid], ticks(seconds), 1) }
+
+/// Asks the tree what to do now.
+pub fn Tree.run<T>(t: Tree<T>, mut m: Mind, tick: u64, f: |T| -> Outcome) -> Outcome {
+    while m.mem.len() < t.mem.to_u64() { m.mem.push(0) }
+    walk(t, 0, mut m, tick.to_u32() + 2, f)
+}
+fn walk<T>(t: Tree<T>, at: u64, mut m: Mind, now: u32, f: |T| -> Outcome) -> Outcome {
+    let n = t.nodes[at]
+    let s = n.mem.to_u64()
+    let end = n.end.to_u64()
+    if n.kind == .Act {
+        let .Some(act) = n.act else { return .Failed }
+        return f(act)
+    }
+    if n.kind == .Wait {
+        if m.mem[s + 1] + 1 != now { m.mem[s] = 0 }
+        m.mem[s + 1] = now
+        m.mem[s] += 1
+        return if m.mem[s] > n.ticks { .Done } else { .Running }
+    }
+    if n.kind == .Not {
+        let r = walk(t, at + 1, mut m, now, f)
+        return if r == .Done { .Failed } else if r == .Failed { .Done } else { r }
+    }
+    if n.kind == .Every {
+        if m.mem[s] > now { return .Failed }
+        let r = walk(t, at + 1, mut m, now, f)
+        if r == .Done { m.mem[s] = now + n.ticks }
+        return r
+    }
+    let k = at + 1
+    if n.kind == .Steps {
+        if m.mem[s + 1] + 1 == now && m.mem[s] != 0 { k = m.mem[s].to_u64() }
+        m.mem[s + 1] = now
+    }
+    while k < end {
+        let r = walk(t, k, mut m, now, f)
+        if r == .Running || (r == .Failed) == (n.kind != .Any) {
+            if n.kind == .Steps { m.mem[s] = if r == .Running { k.to_u32() } else { 0 } }
+            return r
+        }
+        k = t.nodes[k].end.to_u64()
+    }
+    if n.kind == .Steps { m.mem[s] = 0 }
+    if n.kind == .Any { .Failed } else { .Done }
+}
+
+/// How a measure turns into a wish between 0 and 1.
+@derive(Copy, Eq, State) pub enum Curve { Linear, Square, Root, Smooth, Bell }
+/// 0 at `lo`, 1 at `hi`; give `lo` larger than `hi` for "the less the better".
+pub fn want(x: f32, lo: f32, hi: f32, c: Curve) -> f32 {
+    let t = ((x - lo) / (hi - lo)).clamp(0.0, 1.0)
+    match c {
+        .Linear => t
+        .Square => t * t
+        .Root => t.sqrt()
+        .Smooth => t * t * (3.0 - 2.0 * t)
+        .Bell => 4.0 * t * (1.0 - t)
+    }
+}
+/// The index of the highest score. The present choice gets `stick` extra, so characters do not dither.
+pub fn best(scores: [f32], present: u32, stick: f32) -> u32 {
+    let at: u32 = 0
+    let top: f32 = -1000000.0
+    for k in 0..scores.len() {
+        let s = if k == present.to_u64() { scores[k] + stick } else { scores[k] }
+        if s > top {
+            top = s
+            at = k.to_u32()
+        }
+    }
+    at
+}
+
+/// What eyes can do.
+@derive(Copy, State) pub struct Sight {
+    /// Metres.
+    pub range: f32 = 14.0
+    /// Half the opening of the cone, in radians. 0.6 is a guard, 3.2 sees all around.
+    pub half_angle: f32 = 0.6
+    /// Within this many metres, noticed from any side.
+    pub near: f32 = 1.5
+}
+/// How clearly a target is seen, 0..1: less with distance and towards the edge of the cone. `light` is how well lit it is.
+/// Ask your own walls whether something stands between, but only when this is above 0.
+pub fn Sight.sees(s: Sight, eye: math.Vec3, facing: math.Vec3, target: math.Vec3, light: f32) -> f32 {
+    let d = target.sub(eye)
+    let r = d.length()
+    if r <= s.near { return 1.0 }
+    if r >= s.range { return 0.0 }
+    let c = d.dot(facing) / r
+    let edge = s.half_angle.cos()
+    if c <= edge { return 0.0 }
+    let side = std.f32.min((c - edge) / (1.0 - edge) * 3.0, 1.0)
+    (1.0 - (r / s.range) * (r / s.range)) * (0.35 + 0.65 * side) * light
+}
+/// Something to be heard, for one tick.
+@derive(Copy, State) pub struct Noise { pub pos: math.Vec3, pub reach: f32 = 8.0, pub kind: u32 = 0, pub by: Entity = Entity {} }
+/// How loud it is at `ear`, 0..1. `walls` between take away half each.
+pub fn Noise.heard(n: Noise, ear: math.Vec3, walls: u32) -> f32 {
+    let r = n.pos.distance(ear)
+    let v = std.f32.max(1.0 - r / n.reach, 0.0)
+    for _ in 0..walls { v *= 0.5 }
+    if v < 0.03 { 0.0 } else { v }
+}
+
+/// Suspicion that builds up and fades, with two levels.
+@derive(Copy, State) pub struct Alert {
+    /// 0..1.
+    pub level: f32 = 0.0
+    /// Seconds of a perfectly clear view until 1.
+    pub rise: f32 = 0.7
+    /// Seconds from 1 back to 0.
+    pub fall: f32 = 9.0
+    pub mood: Mood = .Calm
+}
+@derive(Copy, Eq, State) pub enum Mood { Calm, Curious, Alarmed }
+/// Takes in how clearly something is sensed this tick. Answers true when the mood changed.
+pub fn Alert.step(mut a: Alert, clear: f32) -> bool {
+    a.level = (if clear > 0.0 { a.level + clear * STEP / a.rise } else { a.level - STEP / a.fall }).clamp(0.0, 1.0)
+    // Up at 1 and 0.35, down again at 0.45 and 0.1: no flicker at a border.
+    let m = match a.mood {
+        .Calm => if a.level >= 1.0 { Mood.Alarmed } else if a.level > 0.35 { Mood.Curious } else { Mood.Calm }
+        .Curious => if a.level >= 1.0 { Mood.Alarmed } else if a.level < 0.1 { Mood.Calm } else { Mood.Curious }
+        .Alarmed => if a.level < 0.45 { Mood.Curious } else { Mood.Alarmed }
+    }
+    let new = m != a.mood
+    a.mood = m
+    new
+}
+
+/// Where someone was last noticed.
+@derive(Copy, State) pub struct Trace { pub who: Entity = Entity {}, pub pos: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }, pub vel: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }, pub tick: u64 = 0, pub sure: f32 = 0.0 }
+/// A short memory of others.
+@derive(State, std.Default) pub struct Memory { pub traces: Vec<Trace> = [], pub forget: f32 = 20.0 }
+pub fn Memory.note(mut m: Memory, t: Trace) {
+    for k in 0..m.traces.len() {
+        if m.traces[k].who == t.who {
+            m.traces[k] = t
+            return
+        }
+    }
+    m.traces.push(t)
+}
+/// What is still remembered of `who`, less sure with every second.
+pub fn Memory.recall(m: Memory, who: Entity, tick: u64) -> Option<Trace> {
+    for t in m.traces {
+        if t.who == who {
+            let age = (tick - t.tick).to_f32() * STEP
+            if age < m.forget { return .Some(Trace { sure: t.sure * (1.0 - age / m.forget), ..t }) }
+        }
+    }
+    .None
+}
+pub fn Memory.fade(mut m: Memory, tick: u64) { m.traces = [t for t in m.traces if (tick - t.tick).to_f32() * STEP < m.forget] }
+
+@derive(Copy, Eq, State) pub enum Note { Num { v: f32 }, Spot { p: math.Vec3 }, Who { e: Entity } }
+/// A blackboard: notes by name that several characters share. Prefer fields of your own where one character is meant.
+@derive(State, std.Default) pub struct Board { names: Vec<str> = [], notes: Vec<Note> = [] }
+pub fn Board.write(mut b: Board, name: str, note: Note) {
+    b.erase(name)
+    b.names.push(name.clone())
+    b.notes.push(note)
+}
+pub fn Board.erase(mut b: Board, name: str) {
+    for k in 0..b.names.len() {
+        if b.names[k] == name {
+            let _ = b.names.remove(k) ?? ""
+            let _ = b.notes.remove(k) ?? Note.Num { v: 0.0 }
+            return
+        }
+    }
+}
+pub fn Board.read(b: Board, name: str) -> Option<Note> {
+    for k in 0..b.names.len() { if b.names[k] == name { return .Some(b.notes[k]) } }
+    .None
+}
+pub fn Board.num(b: Board, name: str) -> f32 { if b.read(name) is .Some(Note.Num { v }) { v } else { 0.0 } }
+pub fn Board.spot(b: Board, name: str) -> Option<math.Vec3> { if b.read(name) is .Some(Note.Spot { p }) { .Some(p) } else { .None } }
+
+/// Decisions for thousands: a list of rules over a row of numbers per character. The first rule that holds wins.
+///
+///     let r = logic.Rules.parse("fear > 0.6 -> flee\nhunger > 0.5 and food < 8 -> eat\n-> wander")
+///     r.decide(facts, mut choice)
+pub struct Rules {
+    /// Columns of a row, in the order the text first names them; ask `column` for one.
+    pub facts: Vec<str> = []
+    pub acts: Vec<str> = []
+    /// "" or what is wrong with the text.
+    pub problem: str = ""
+    tests: Vec<Quick> = []
+    rows: Vec<RuleRow> = []
+}
+@derive(Copy) struct Quick { slot: u32, cmp: Cmp, value: f32 }
+@derive(Copy) struct RuleRow { from: u32, to: u32, act: u32 }
+fn index_in(mut v: Vec<str>, name: str) -> u32 {
+    for k in 0..v.len() { if v[k] == name { return k.to_u32() } }
+    v.push(name.clone())
+    v.len().to_u32() - 1
+}
+pub fn Rules.parse(text: str) -> Rules {
+    let r = Rules {}
+    for l in text.lines() {
+        let s = l.trim()
+        if s.is_empty() || s.starts_with("#") { continue }
+        let k = s.find("->") catch { std.NotFound => return Rules { problem: "rule '${s}' needs `conditions -> action`" } }
+        let (tests, bad) = parse_tests(s[0..k])
+        if !bad.is_empty() { return Rules { problem: bad } }
+        let act = s[k + 2..s.len()].trim()
+        if act.is_empty() { return Rules { problem: "rule '${s}' names no action after `->`" } }
+        let from = r.tests.len().to_u32()
+        for t in tests { r.tests.push(Quick { slot: index_in(mut r.facts, t.name), cmp: t.cmp, value: t.value }) }
+        r.rows.push(RuleRow { from, to: r.tests.len().to_u32(), act: index_in(mut r.acts, act) })
+    }
+    r
+}
+pub fn Rules.column(r: Rules, name: str) -> Option<u64> { for k in 0..r.facts.len() { if r.facts[k] == name { return .Some(k) } } else { .None } }
+/// The action for one row of facts, as an index into `acts`; `acts.len()` when no rule holds.
+pub fn Rules.pick(r: Rules, row: [f32]) -> u32 {
+    let tests: [Quick] = r.tests
+    for w in r.rows {
+        let ok = for k in w.from..w.to {
+            let t = tests[k.to_u64()]
+            if !compare(row[t.slot.to_u64()], t.cmp, t.value) { break false }
+        } else { true }
+        if ok { return w.act }
+    }
+    r.acts.len().to_u32()
+}
+/// Decides for everyone, on all cores natively. `rows` holds `facts.len()` numbers per character. The outcome does not
+/// depend on the number of threads.
+pub fn Rules.decide(r: Rules, rows: [f32], mut choice: Vec<u32>) needs { std.tasks.Tasks } {
+    let w = r.facts.len()
+    if rows.len() < choice.len() * w { return }
+    par.chunks(mut choice, 1024) { c, mut part => for k in 0..part.len() {
+        let at = (c * 1024 + k) * w
+        part[k] = r.pick(rows[at..at + w])
+    } }
+}

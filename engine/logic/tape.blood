@@ -1,0 +1,206 @@
+namespace logic
+
+// Record and replay. A tape holds the state at the start, the action values of every tick, and a fingerprint of the
+// state after every tick. Playing it back needs no window size, no frame rate and no camera, so a replay can be
+// watched from anywhere, on any machine, and tells the first tick on which an edited game behaves differently.
+//
+//     g.tape.begin(mut g.sim, mut g.actions)          // when play starts
+//     g.tape.step(mut g.actions)                      // each tick, instead of g.actions.step()
+//     tick(mut g.sim, g.actions)
+//     g.tape.check(g.sim)                             // each tick, after
+
+@derive(State) pub struct Tape {
+    /// Names of the actions, by number, and of the top fields of the state.
+    names: Vec<str> = []
+    fields: Vec<str> = []
+    start: Vec<u8> = []
+    /// Changes: ticks to wait, how many, then (action, new value), in variable-length numbers.
+    input: Vec<u8> = []
+    hashes: Vec<u32> = []
+    /// Per tick: which fields changed, as bits, then one byte of each one's hash. Tells which part went astray.
+    parts: Vec<u8> = []
+}
+@derive(Copy, Eq) pub enum TapeMode { Off, Record, Play }
+pub struct Recorder {
+    pub mode: TapeMode = .Off
+    pub tape: Tape = Tape {}
+    pub tick: u64 = 0
+    /// "" while the replay agrees with the recording; otherwise where it first differed.
+    pub diverged: str = ""
+    /// True once the replay has used up the tape.
+    pub done: bool = false
+    path: str = ""
+    file: u32 = 0
+    values: Vec<i32> = []
+    /// One byte per field, as recorded, and where in `parts` the next ones are.
+    marks: Vec<u8> = []
+    marks_at: u64 = 0
+    at: u64 = 0
+    wait: u64 = 0
+}
+
+fn put_var(mut v: Vec<u8>, x: u64) {
+    let r = x
+    while r >= 128 {
+        v.push((r & 127 | 128).to_u8())
+        r = r >> 7
+    }
+    v.push(r.to_u8())
+}
+fn Recorder.var(mut r: Recorder) -> u64 { get_var(r.tape.input, mut r.at) }
+fn get_var(v: [u8], mut at: u64) -> u64 {
+    let x: u64 = 0
+    let s: u64 = 0
+    while at < v.len() && s < 63 {
+        let b = v[at].to_u64()
+        at += 1
+        x = x | ((b & 127) << s)
+        if b < 128 { break }
+        s += 7
+    }
+    x
+}
+
+/// Records from now on.
+pub fn Recorder.record() -> Recorder { Recorder { mode: .Record } }
+/// Plays a tape.
+pub fn Recorder.play(move tape: Tape) -> Recorder { Recorder { mode: .Play, tape } }
+/// Records to the file named by `BONES_RECORD`, plays the one named by `BONES_REPLAY`, else does nothing.
+/// Wait for `ready` before `begin`.
+pub fn Recorder.open() -> Recorder needs { rhi.Plat } {
+    if app.env("BONES_REPLAY") is .Some(p) { return Recorder { mode: .Play, file: rhi.Plat.file_open(p), path: p } }
+    if app.env("BONES_RECORD") is .Some(p) { return Recorder { mode: .Record, path: p } }
+    Recorder {}
+}
+/// False while a tape is still on its way, which in a browser takes a few frames.
+pub fn Recorder.ready(mut r: Recorder) -> bool needs { rhi.Plat } {
+    if r.file == 0 { return true }
+    let n = rhi.Plat.file_size(r.file)
+    if n == -1 { return false }
+    let b: Vec<u8> = Vec.filled(std.num.max(n, 0).to_u64(), 0u8)
+    let _ = rhi.Plat.file_read(r.file, mut b)
+    r.file = 0
+    let l = unpack(mut r.tape, b)
+    if n < 0 || !l.problem.is_empty() {
+        app.log("replay ${r.path}: ${if n < 0 { "no such file" } else { l.problem }}")
+        r.mode = .Off
+    }
+    true
+}
+/// Starts at the present state when recording, at the recorded one when playing.
+pub fn Recorder.begin<T: State>(mut r: Recorder, mut x: T, mut a: Actions) {
+    a.reset()
+    r.tick = 0
+    r.at = 0
+    r.wait = 0
+    r.done = false
+    r.diverged = ""
+    if r.mode == .Record {
+        r.tape = Tape { names: [k.name.clone() for k in a.list], fields: part_hashes(x).0, start: to_bytes(x) }
+    }
+    r.values = Vec.filled(r.tape.names.len(), 0i32)
+    r.marks = Vec.filled(r.tape.fields.len(), 0u8)
+    r.marks_at = 0
+    if r.mode == .Play {
+        let _ = from_bytes(mut x, r.tape.start.clone())
+        r.wait = r.var()
+        r.done = r.tape.hashes.len() == 0
+    }
+}
+fn zig(v: i32) -> u64 { if v >= 0 { v.to_u64() * 2 } else { (-(v.to_i64())).to_u64() * 2 - 1 } }
+fn zag(w: u64) -> i32 { (if w & 1 == 0 { (w / 2).to_i64() } else { -((w / 2).to_i64()) - 1 }).to_i32() }
+/// Gives the actions their values for this tick: from the devices, or from the tape. Once a tape has run out the
+/// devices take over, so a replay can be played on from its end.
+pub fn Recorder.step(mut r: Recorder, mut a: Actions) {
+    let now = a.sample()
+    if r.mode == .Record {
+        let n: u64 = 0
+        let v: Vec<u8> = []
+        for k in 0..r.values.len() {
+            if now[k] == r.values[k] { continue }
+            r.values[k] = now[k]
+            n += 1
+            put_var(mut v, k)
+            put_var(mut v, zig(now[k]))
+        }
+        if n > 0 {
+            put_var(mut r.tape.input, r.wait)
+            put_var(mut r.tape.input, n)
+            r.tape.input.append_move(move v)
+            r.wait = 0
+        }
+        r.wait += 1
+    }
+    if r.mode == .Play && !r.done {
+        if r.wait == 0 && r.at < r.tape.input.len() {
+            for _ in 0..r.var() {
+                let k = r.var()
+                let v = zag(r.var())
+                if k < r.values.len() { r.values[k] = v }
+            }
+            r.wait = r.var()
+        }
+        if r.wait > 0 { r.wait -= 1 }
+        now = Vec.filled(a.list.len(), 0i32)
+        // By name, so a game that gained an action still plays old tapes.
+        for k in 0..r.values.len() {
+            let j = a.find(r.tape.names[k])
+            if j < now.len() { now[j] = r.values[k] }
+        }
+    }
+    a.advance(now)
+}
+/// Fields beyond this many are only covered by the common hash.
+const MOST_FIELDS: u64 = 63
+/// Fingerprints the state after a tick. When playing, `diverged` then tells the first difference.
+pub fn Recorder.check<T: State>(mut r: Recorder, x: T) {
+    if r.mode == .Off || r.done { return }
+    let (names, parts) = part_hashes(x)
+    let h: u64 = 0
+    for p in parts { h = mix(h, p) }
+    let h32 = (h & 0xffff_ffff).to_u32()
+    if r.mode == .Record {
+        r.tape.hashes.push(h32)
+        let bits: u64 = 0
+        let changed: Vec<u8> = []
+        for k in 0..std.num.min(parts.len(), MOST_FIELDS) {
+            let b = (parts[k] & 255).to_u8()
+            if b == r.marks[k] { continue }
+            r.marks[k] = b
+            bits = bits | (1u64 << k)
+            changed.push(b)
+        }
+        put_var(mut r.tape.parts, bits)
+        r.tape.parts.append_move(move changed)
+    } else {
+        let bits = get_var(r.tape.parts, mut r.marks_at)
+        for k in 0..r.marks.len() {
+            if k < MOST_FIELDS && bits & (1u64 << k) != 0 && r.marks_at < r.tape.parts.len() {
+                r.marks[k] = r.tape.parts[r.marks_at]
+                r.marks_at += 1
+            }
+        }
+        if r.tape.hashes[r.tick] != h32 && r.diverged.is_empty() {
+            let bad: Vec<str> = []
+            for k in 0..std.num.min(r.marks.len(), MOST_FIELDS) { for j in 0..names.len() { if names[j] == r.tape.fields[k] && r.marks[k].to_u64() != parts[j] & 255 { bad.push(names[j].clone()) } } }
+            r.diverged = "tick ${r.tick} is the first that differs from the recording, in: ${if bad.len() > 0 { std.text.join(bad, ", ") } else { "fields that were added or removed" }}"
+        }
+        if r.tick + 1 >= r.tape.hashes.len() { r.done = true }
+    }
+    r.tick += 1
+}
+/// Writes the recording to its file, or logs how the replay went. Call once, before closing.
+pub fn Recorder.close(mut r: Recorder) needs { rhi.Plat } {
+    if r.mode == .Record && !r.path.is_empty() {
+        let b = pack(r.tape, 1)
+        let bad = rhi.Plat.file_write(r.path, b) != 0
+        app.log(if bad { "cannot write the recording ${r.path}" } else { "recorded ${r.tick} ticks, ${b.len()} bytes, to ${r.path}; last hash ${r.last_hash()}" })
+    }
+    if r.mode == .Play { app.log(r.report()) }
+}
+pub fn Recorder.last_hash(r: Recorder) -> u32 { if r.tape.hashes.len() > 0 { r.tape.hashes[r.tape.hashes.len() - 1] } else { 0 } }
+/// One line: whether the replay matched.
+pub fn Recorder.report(r: Recorder) -> str {
+    if !r.diverged.is_empty() { return "replay DIFFERS: ${r.diverged}" }
+    "replay ok: ${r.tick} of ${r.tape.hashes.len()} ticks identical${if r.done { ", last hash ${r.last_hash()}" } else { "" }}"
+}

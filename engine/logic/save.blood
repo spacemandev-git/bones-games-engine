@@ -1,0 +1,92 @@
+namespace logic
+
+// A save is a small envelope around a `State`: magic, format, the game's version, the length and a checksum.
+// Named fields make most changes to your types harmless; for the rest, look at the version that `load` reports.
+
+const MAGIC: u32 = 0x5641_5342
+const FORMAT: u32 = 1
+
+/// What came of reading a save.
+pub struct Loaded {
+    /// "" when it was read; otherwise what is wrong, and the state was not touched.
+    pub problem: str = ""
+    /// The version the save was written with: older than yours means "adjust what changed meaning".
+    pub version: u32 = 0
+    /// Values that no longer fit their type and kept what they had.
+    pub odd: u32 = 0
+    count: u32 = 0
+}
+fn sum_of(bytes: [u8]) -> u64 {
+    let h: u64 = 0x51ED270B
+    for b in bytes { h = mix(h, b.to_u64()) }
+    h
+}
+fn word_at(b: [u8], at: u64) -> u32 { b[at].to_u32() | (b[at + 1].to_u32() << 8) | (b[at + 2].to_u32() << 16) | (b[at + 3].to_u32() << 24) }
+const HEAD: u64 = 28
+
+/// Wraps `x` for storing. `version` is yours: raise it when a field changes meaning.
+pub fn pack<T: State>(x: T, version: u32) -> Vec<u8> { pack_as(x, version, 0) }
+fn pack_as<T: State>(x: T, version: u32, count: u32) -> Vec<u8> {
+    let body = to_bytes(x)
+    let o = Out.bytes()
+    for w in [MAGIC, FORMAT, version, count, body.len().to_u32()] { State.put(w, mut o) }
+    State.put(sum_of(body), mut o)
+    let out = o.bytes
+    out.append_move(move body)
+    out
+}
+/// Checks an envelope and gives its header; the body follows at byte 28.
+fn open_pack(bytes: [u8]) -> Loaded {
+    if bytes.len() < HEAD || word_at(bytes, 0) != MAGIC { return Loaded { problem: "this is not a Bones save" } }
+    if word_at(bytes, 4) != FORMAT { return Loaded { problem: "the save uses format ${word_at(bytes, 4)}; this engine reads ${FORMAT}" } }
+    let n = word_at(bytes, 16).to_u64()
+    if bytes.len() - HEAD != n { return Loaded { problem: "the save is cut short: ${bytes.len() - HEAD} of ${n} bytes" } }
+    let sum = word_at(bytes, 20).to_u64() | (word_at(bytes, 24).to_u64() << 32)
+    if sum_of(bytes[HEAD..bytes.len()]) != sum { return Loaded { problem: "the save is damaged: its checksum does not match" } }
+    Loaded { version: word_at(bytes, 8), count: word_at(bytes, 12) }
+}
+/// Reads what `pack` made into `x`. A field the save lacks keeps the value it has in `x`.
+pub fn unpack<T: State>(mut x: T, bytes: [u8]) -> Loaded {
+    let r = open_pack(bytes)
+    if r.problem.is_empty() { r.odd = from_bytes(mut x, bytes[HEAD..bytes.len()].to_vec()) }
+    r
+}
+
+fn stored(key: str) -> Vec<u8> needs { rhi.Plat } {
+    let none: Vec<u8> = []
+    let n = rhi.Plat.store_get(key, mut none)
+    if n <= 0 { return none }
+    let v: Vec<u8> = Vec.filled(n.to_u64(), 0u8)
+    if rhi.Plat.store_get(key, mut v) != n { return none }
+    v
+}
+/// Saves into a named slot. Two copies take turns, so a crash in the middle of writing costs one save, never all.
+/// Answers "" or what went wrong.
+pub fn save<T: State>(slot: str, x: T, version: u32) -> str needs { rhi.Plat } {
+    let (a, b) = (open_pack(stored("${slot}-a")), open_pack(stored("${slot}-b")))
+    let newer_a = a.problem.is_empty() && (!b.problem.is_empty() || a.count > b.count)
+    let count = std.num.max(if a.problem.is_empty() { a.count } else { 0 }, if b.problem.is_empty() { b.count } else { 0 }) + 1
+    let key = if newer_a { "${slot}-b" } else { "${slot}-a" }
+    if rhi.Plat.store_set(key, pack_as(x, version, count)) != 0 { return "cannot write save '${slot}': no space, or the folder is not writable" }
+    ""
+}
+/// Loads the newest sound copy of a slot into `x`.
+pub fn load<T: State>(slot: str, mut x: T) -> Loaded needs { rhi.Plat } {
+    let (ba, bb) = (stored("${slot}-a"), stored("${slot}-b"))
+    if ba.len() == 0 && bb.len() == 0 { return Loaded { problem: "there is no save '${slot}'" } }
+    let (a, b) = (open_pack(ba), open_pack(bb))
+    if a.problem.is_empty() && (!b.problem.is_empty() || a.count > b.count) { return unpack(mut x, ba) }
+    if b.problem.is_empty() { return unpack(mut x, bb) }
+    if ba.len() > 0 { a } else { b }
+}
+
+/// A copy of the game to come back to, in memory: checkpoints, retries, rewinding.
+@derive(State, std.Default) pub struct Checkpoint { bytes: Vec<u8> = [] }
+pub fn Checkpoint.take<T: State>(mut c: Checkpoint, x: T) { c.bytes = to_bytes(x) }
+pub fn Checkpoint.is_set(c: Checkpoint) -> bool { c.bytes.len() > 0 }
+/// Puts `x` back as it was. False when nothing was taken yet.
+pub fn Checkpoint.restore<T: State>(c: Checkpoint, mut x: T) -> bool {
+    if !c.is_set() { return false }
+    let _ = from_bytes(mut x, c.bytes.clone())
+    true
+}
