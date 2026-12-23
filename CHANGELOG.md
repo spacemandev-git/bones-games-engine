@@ -195,7 +195,7 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - Windmill Village: the child you play is low-poly, `rambler` of `cast`: a face you can read from afar, and a scarf that flies.
 
 ### Fixed
-- `cast`: clothes fit closer and keep apart in motion. Belts sit at the crest of the hips, pouches, swords and plates ride on the skirt below them, a lap rises over a lifted thigh without lifting the belt, sleeves close at the shoulder, and arms and calves give way instead of passing through.
+- `cast`: clothes fit closer and keep apart in motion. Belts sit at the crest of the hips, pouches, swords and plates ride on the skirt below them, a lap rises over a lifted thigh without lifting the belt, sleeves close at the shoulder, and arms and calves give way instead of passing through. In the lap of who sits, crouches or gets up a skirt lies on the thighs and falls between them. Leather is dull, no longer as if wet.
 - `cast`: `Probe` no longer reports cloth in the hollow of the back of somebody who lies down, and its rules can leave out parts that hang on given joints (`Rule.but`, `only`).
 - `sprite`: a light with a cone may turn on and on: past half a turn its `aim` lit the wrong places.
 - `fluid`: no more black specks and broken dark lines along the edges of liquids, lava, mud and other matter, nor on things in front of them.
