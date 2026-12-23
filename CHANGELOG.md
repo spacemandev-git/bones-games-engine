@@ -158,8 +158,8 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - The ruins: when only the guardian behind the start still sleeps, the hint says where that one stands.
 - `rays`: things that cast no shadow, such as a lamp's shade with `casts: false`, no longer block the traced sun.
 - `gfx`: corners no longer flash bright for a frame, up to twice a second, when a busy GPU makes the engine change its render scale: the shading in corners is kept over the change.
-- Surfaces that flickered as the camera moved: the kerb and shop fronts of Neon Rain, gables, thresholds and timber of generated houses, the well of the Isle, crates and piers of Voyage, pieces of four starter games and nine library models.
-- `cloth`: sails, tents and leather (`SAIL`, `CANVAS`, `LEATHER`) no longer tremble between their pins; the sails of The Last Lamps (`games/voyage`) are smooth and full of wind instead of crumpled and flickering.
+- Surfaces that flickered as the camera moved: the kerb and shop fronts of Neon Rain, gables, thresholds and timber of generated houses, and the well of the Isle.
+- `cloth`: sails, tents and leather (`SAIL`, `CANVAS`, `LEATHER`) no longer tremble between their pins.
 - The Ruins: the picture no longer shakes when a pillar, a guardian or the oak stands between the camera and the hero.
 
 ### Faster
