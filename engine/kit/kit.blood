@@ -11,7 +11,7 @@ namespace kit
 pub const TICK: f32 = 0.016666668
 /// Radians per pixel of mouse travel at sensitivity 0.5.
 const LOOK: f32 = 0.0025
-const PADS: [str; 15] = ["PadA", "PadB", "PadX", "PadY", "PadBack", "PadGuide", "PadStart", "PadL3", "PadR3", "PadL1", "PadR1", "PadUp", "PadDown", "PadLeft", "PadRight"]
+const PADS: [str; 17] = ["PadA", "PadB", "PadX", "PadY", "PadBack", "PadGuide", "PadStart", "PadL3", "PadR3", "PadL1", "PadR1", "PadUp", "PadDown", "PadLeft", "PadRight", "PadL2", "PadR2"]
 /// Gamepad buttons, for `Kit.bind`.
 pub const PAD_A: u32 = 0
 pub const PAD_B: u32 = 1
@@ -20,6 +20,9 @@ pub const PAD_Y: u32 = 3
 pub const PAD_START: u32 = 6
 pub const PAD_L1: u32 = 9
 pub const PAD_R1: u32 = 10
+/// The triggers, pressed.
+pub const PAD_L2: u32 = 15
+pub const PAD_R2: u32 = 16
 
 @derive(Copy, Eq) pub enum Menu { Title, Play, Pause, Settings, Over, Page }
 
@@ -36,7 +39,8 @@ pub struct KitDesc {
     /// The mouse turns the camera and is caught while playing.
     pub mouse_look: bool = true
     /// On a touch screen a finger on the left half walks, one on the right half turns the camera, and every other control
-    /// gets a button. False for games that are played by pointing (`clicked`, `pointer`): there only the pause button stays.
+    /// gets a button. False for games that are played by pointing (`clicked`, `pointer`): there only the pause button stays, and the left
+    /// stick of a gamepad moves a pointer.
     pub touch_controls: bool = true
     /// The game pauses when the player goes to another window. False for a match that goes on without them.
     pub pause_away: bool = true
@@ -122,6 +126,19 @@ pub struct Kit {
     overlay: Vec<seq.Overlay> = []
     paint: ui.Painter
     pad: ui.Pad
+    /// The gamepads, up to eight: `k.pads.list[i]` is one, with sticks and triggers as the player wants them.
+    pub pads: app.Pads
+    /// The pad that plays, when several people play on this machine. With none it is whichever was used last.
+    pub mine: Option<u64> = Option.None
+    shaker: app.Shaker
+    gazes: app.Look = app.Look {}
+    gyro: app.Gyro
+    cursor: ui.Cursor = ui.Cursor {}
+    /// The motors were told to rest because the game does.
+    rested: bool = true
+    asks: bool = false
+    /// Pads whose battery was mentioned already, by their stamp.
+    told: Vec<u32> = []
     /// Ticks for a screen, and for runs without one.
     pace: app.Ticks = app.Ticks {}
     clock: logic.Clock = logic.Clock {}
@@ -168,10 +185,13 @@ pub fn Kit.open(move d: KitDesc) -> Kit needs { rhi.Host, rhi.Plat } {
         }
     }
     let k = Kit {
-        batch: gfx.Batch.new(f), fx: vfx.Vfx.new(f, vfx.VfxDesc {}), mix: mixer.Mixer.new(), ui: u, settings: s, actions: logic.Actions.new(), pools: Pools.new(f), paint: ui.Painter.new(), pad: ui.Pad.new(), agent: bot
+        batch: gfx.Batch.new(f), fx: vfx.Vfx.new(f, vfx.VfxDesc {}), mix: mixer.Mixer.new(), ui: u, settings: s, actions: logic.Actions.new(), pools: Pools.new(f), paint: ui.Painter.new(), pad: ui.Pad.new(), pads: app.Pads.new(), shaker: app.Shaker.new(), gyro: app.Gyro.new(), agent: bot
         rig, air, app: a, frame: f, desc: d
     }
     k.edited = app.env("BONES_HOT").is_some()
+    k.asks = rhi.Plat.is_web() != 0
+    // `pads` rounds off the sticks already.
+    k.actions.dead_zone = 0.0
     k.bind("forward", "Forward", app.KEY_W, 11)
     k.bind("back", "Back", app.KEY_S, 12)
     k.bind("left", "Left", app.KEY_A, 13)
@@ -203,7 +223,7 @@ fn Kit.wire(mut k: Kit) {
         let words = logic.key_name(b.key)
         let walks = b.action == "left" || b.action == "right" || b.action == "forward" || b.action == "back"
         if walks { key.insert(b.action.clone(), words.clone()) }
-        if b.pad < 15 { words.push(" ${PADS[b.pad.to_u64()]}") }
+        if b.pad < 17 { words.push(" ${PADS[b.pad.to_u64()]}") }
         let bad = k.actions.add(b.action, words)
         assert bad.is_empty()
     }
@@ -257,9 +277,13 @@ pub fn Kit.begin(mut k: Kit) -> bool needs { rhi.Host, rhi.Plat } {
     k.batch.clear()
     k.heroes = 0
     k.lights.clear()
-    let pad = logic.read_pad(0)
-    k.pad.set(pad.v)
     let playing = k.menu == .Play
+    let pad = k.hold_pads()
+    if playing && k.pointed_at() && !k.aside {
+        k.cursor.step(mut k.app.input, k.pad, k.app.w, k.app.h, dt)
+        // What the pointer presses is not also the button of an action.
+        if k.cursor.on { for q in [k.pad.yes, k.pad.no] { pad.v[6 + q.to_u64()] = 0.0 } }
+    } else { k.cursor.on = false }
     if k.drawn || !playing {
         k.ui.safe = ui.phone_insets(k.app.w.to_f32(), k.app.h.to_f32())
         k.ui.begin(k.app.input, k.pad, k.app.w, k.app.h, dt)
@@ -277,7 +301,9 @@ pub fn Kit.begin(mut k: Kit) -> bool needs { rhi.Host, rhi.Plat } {
         } }
     }
     let away = k.desc.pause_away && !k.agent.on && !k.edited && k.app.input.events.any { e => e.kind == app.EV_BLUR }
-    if playing && (k.app.input.hit(app.KEY_ESCAPE) || k.pad.hit[PAD_START.to_u64()] || away) {
+    let lost = playing && k.ui.unplugged && k.desc.pause_away && !k.agent.on
+    if playing && (k.app.input.hit(app.KEY_ESCAPE) || k.pad.hit[PAD_START.to_u64()] || away || lost) {
+        k.ui.notice = if lost { "@ui.pad_gone" } else { "" }
         k.go(.Pause)
         // The key that opened the menu must not close it again.
         k.ui.back = false
@@ -287,6 +313,7 @@ pub fn Kit.begin(mut k: Kit) -> bool needs { rhi.Host, rhi.Plat } {
         k.actions.taken = k.ui.grabbed.clone()
         k.actions.read(k.app.input, pad, k.app.w, k.app.h)
         k.look(dt)
+        k.turned(dt)
         k.fingers()
         open = k.menu == .Play
     }
@@ -305,10 +332,48 @@ fn Kit.look(mut k: Kit, dt: f32) {
     if !k.desc.mouse_look { return }
     let speed = 0.3 + 1.4 * k.settings.sensitivity
     let i = k.app.input
-    let (x, y) = (k.actions.value("look_x"), k.actions.value("look_y"))
-    k.turn.x += (i.mouse_dx * LOOK + x * x.abs() * 2.8 * dt) * speed
-    let up = -(i.mouse_dy * LOOK + y * y.abs() * 2.0 * dt) * speed
+    let feel = if k.ui.touch { app.Feel {} } else { k.pads.feel(k.pad.info.id) }
+    let (x, y) = k.gazes.step(k.actions.value("look_x"), k.actions.value("look_y"), feel, dt)
+    k.turn.x += (i.mouse_dx * LOOK + x) * speed
+    let up = -(i.mouse_dy * LOOK + y) * speed
     k.turn.y += if k.settings.invert_y { -up } else { up }
+}
+fn Kit.pointed_at(k: Kit) -> bool { !k.desc.touch_controls && !k.desc.mouse_look }
+/// Reads the gamepads and gives the one that plays: to the interface, and to the actions.
+fn Kit.hold_pads(mut k: Kit) -> logic.Pad needs { rhi.Plat } {
+    k.pads.read()
+    if k.mine is .Some(i) { if k.menu == .Play && i < app.PADS { k.pads.lead = i } }
+    k.settings.tune(mut k.pads)
+    k.pad.tune(k.settings)
+    k.pad.take(k.pads)
+    let resting = k.menu != .Play
+    k.shaker.strength = if k.settings.vibration && !k.agent.on { k.settings.strength } else { 0.0 }
+    k.shaker.step(k.app.dt, resting)
+    if resting && !k.rested { for i in 0..app.PADS { if k.pads.list[i].on { rhi.Plat.pad_rumble(i.to_u32(), [0.0, 0.0, 0.0, 0.0], 0) } } }
+    k.rested = resting
+    let me = k.pads.list[k.pads.lead]
+    if k.pad.on && !k.agent.on {
+        if k.pads.came.contains(k.pads.lead) {
+            if !k.ui.notice.is_empty() { k.ui.toast("@ui.pad_back", .Gamepad, .Good) } else if me.info.unknown() { k.ui.toast("@ui.pad_new", .Gamepad, .Normal) }
+            k.ui.notice = ""
+        }
+        if me.info.on_battery && me.info.battery <= 10 && !k.told.contains(me.info.stamp) {
+            k.told.push(me.info.stamp)
+            k.ui.toast("@ui.pad_low", .Gamepad, .Quiet)
+        }
+    }
+    if !k.pad.on { return logic.Pad.none() }
+    logic.Pad { v: me.v.clone() }
+}
+/// Turning the pad turns the camera, for whoever switched it on.
+fn Kit.turned(mut k: Kit, dt: f32) needs { rhi.Plat } {
+    if !k.desc.mouse_look || !k.pad.on || !k.pad.info.has(app.CAN_GYRO) { return }
+    let f = k.pads.feel(k.pad.info.id)
+    if f.gyro == 0 { return }
+    let t = k.gyro.step(k.pads.lead, dt)
+    if f.gyro == 2 && !k.pad.down[app.PAD_LT.to_u64()] { return }
+    k.turn.x += t.0 * 1.6 * f.gyro_speed
+    k.turn.y += t.1 * 1.6 * f.gyro_speed
 }
 
 /// True once for every 60th of a second to simulate. Effects, actions and the round's clock move along.
@@ -418,7 +483,15 @@ pub fn Kit.play(mut k: Kit, name: str, p: mixer.Play) {
 
 /// Shakes the gamepad, deep and fine motor 0..1, unless the player switched it off. A game that does so says
 /// `k.settings.shakes = true` at its start, and the settings show the switch.
-pub fn Kit.rumble(k: Kit, low: f32, high: f32, seconds: f32) needs { rhi.Plat } { if k.settings.vibration && !k.agent.on { rhi.Plat.rumble(0, low, high, (seconds * 1000.0).to_u32()) } }
+pub fn Kit.rumble(k: Kit, low: f32, high: f32, seconds: f32) needs { rhi.Plat } { if k.settings.vibration && !k.agent.on { rhi.Plat.rumble(k.pads.lead.to_u32(), low * k.settings.strength, high * k.settings.strength, (seconds * 1000.0).to_u32()) } }
+/// Shakes the gamepad of the one who plays by name, `power` 0 to 1: `tap`, `hit`, `land`, `shot`, `blast` end by themselves, `engine` and
+/// `heartbeat` go on until power 0. It rests while the game does. Say `k.settings.shakes = true` once, and the settings show how strongly.
+pub fn Kit.shake(mut k: Kit, name: str, power: f32) { k.shake_of(k.pads.lead, name, power) }
+/// The same for pad `pad`, when several people play.
+pub fn Kit.shake_of(mut k: Kit, pad: u64, name: str, power: f32) {
+    if power <= 0.0 { return k.shaker.stop(name, pad) }
+    if !k.shaker.play(name, pad, power) { k.agent.note("shake", "no shake is called $name; there are ${std.text.join([x.clone() for x in app.SHAKES], ", ")}") }
+}
 
 /// Teaches the kit an effect: the name of a preset, or words such as `small puff of dust`.
 pub fn Kit.effect(mut k: Kit, name: str, words: str) {
@@ -575,6 +648,7 @@ pub fn Kit.show_flat(mut k: Kit, mut c: rhi.Cmd) needs { rhi.Host, rhi.Plat } {
     k.agent.zone_start("interface")
     k.menus()
     k.ui.finish()
+    k.cursor.draw(mut k.ui.canvas, k.ui.scale, k.ui.theme.accent)
     k.app.keyboard(k.ui.wants_keyboard())
     // Only when something is wrong: a run replayed with pictures must report the same as one without.
     if k.agent.on {
@@ -617,6 +691,8 @@ fn Kit.menus(mut k: Kit) needs { rhi.Plat } {
         .Play => {}
         .Title => {
             let hint = k.controls()
+            // A browser tells of a gamepad only after a press on it.
+            if k.asks && !k.pad.on && !k.ui.touch && !k.app.headless { hint.push("${if hint.is_empty() { "" } else { "  ·  " }}${k.ui.strings.get("ui.pad_ask")}") }
             let more = k.desc.more.len()
             let items: Vec<str> = ["@ui.play"]
             for m in k.desc.more { items.push(m.clone()) }
@@ -672,7 +748,7 @@ pub fn Kit.controls(mut k: Kit) -> str {
     }
     let names = [k.keys(n) for n in walk]
     let gap = if (names.any { n => n.len() > 1 }) { " " } else { "" }
-    let out = if walk.is_empty() { "" } else if k.ui.pad { "Move Left stick" } else { "Move ${std.text.join(names, gap)}" }
+    let out = if walk.is_empty() { "" } else if k.ui.pad { "Move ${ui.pad_sign(k.ui.family, ui.PAD_LEFT_STICK)}" } else { "Move ${std.text.join(names, gap)}" }
     for b in k.settings.bindings.list.clone() {
         if walk.contains(b.action) { continue }
         if !out.is_empty() { out.push("  ·  ") }
@@ -681,7 +757,7 @@ pub fn Kit.controls(mut k: Kit) -> str {
     out
 }
 /// What the player presses for an action, for hints: `Press ${k.keys("jump")}`. It is the key, the gamepad's button if that was
-/// used last, or under fingers the label on its button; empty when it has none because `KitDesc.touch_controls` is off.
+/// used last (`ui.pad_sign`: one letter that the interface draws), or under fingers the label on its button; empty when it has none because `KitDesc.touch_controls` is off.
 pub fn Kit.keys(mut k: Kit, name: str) -> str { if k.ui.touch && !k.desc.touch_controls { "" } else { k.ui.control(k.settings.bindings, name) } }
 /// Where a file of the game is, natively and in the browser.
 pub fn Kit.path(k: Kit, file: str) -> str needs { rhi.Plat } {
@@ -689,9 +765,9 @@ pub fn Kit.path(k: Kit, file: str) -> str needs { rhi.Plat } {
 }
 /// Loads what the player chose last time. Call once, after the last `bind`.
 pub fn Kit.ready(mut k: Kit) needs { rhi.Plat } {
-    let v: Vec<u8> = Vec.filled(8192, 0u8)
+    let v: Vec<u8> = Vec.filled(32768, 0u8)
     let n = rhi.Plat.store_get("settings", mut v)
-    if n > 0 && !k.agent.on && !k.app.headless { k.settings.load(std.text.from_utf8_slice(v[0..n.to_u64()]) ?? "") }
+    if n > 0 && n <= 32768 && !k.agent.on && !k.app.headless { k.settings.load(std.text.from_utf8_slice(v[0..n.to_u64()]) ?? "") }
     k.look_again()
     k.wire()
 }
