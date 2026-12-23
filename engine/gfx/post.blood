@@ -44,6 +44,10 @@ namespace gfx
     pub motion_blur: f32 = 0.0
     /// Smooths edges that multisampling misses: alpha cut-outs, highlights, shader detail.
     pub fxaa: bool = true
+    /// Antialiasing over time: every frame looks at another part of each pixel and adds to the picture of the ones before, so thin things,
+    /// leaves and highlights hold still in motion. Takes the place of `fxaa`, and fills up a `scale` below 1. Not while `Frame.blur_from` is set.
+    /// Call `Frame.cut` where the picture jumps to another place. See the README for what it costs.
+    pub taa: bool = false
     /// 0..1
     pub sharpen: f32 = 0.35
     /// Render size as a share of the screen, 0.4..1. The picture is scaled up again at the end. Films may draw larger
@@ -133,7 +137,7 @@ fn view_of(p: vec2f) -> vec3f { let d = vec2f(textureDimensions(depth_map)); let
   let at = floor(i.p.xy) * 2.0 + 0.5; let p = view_of(at); let z = -p.z; if (z > 300.0) { return vec4f(1, z, 0, 0); }
   let r = view_of(at + vec2f(1, 0)); let l = view_of(at - vec2f(1, 0)); let u = view_of(at - vec2f(0, 1)); let d = view_of(at + vec2f(0, 1));
   let dx = select(p - l, r - p, abs(r.z - p.z) < abs(l.z - p.z)); let dy = select(p - d, u - p, abs(u.z - p.z) < abs(d.z - p.z)); let n = normalize(cross(dx, dy)); let v = normalize(-p);
-  let reach = min(look.ao.x / (z * look.lens.w * 2.0), 0.15) * look.size.y; let turn = fract(noise(i.p.xy) + look.ao.z * 2.5); let jitter = fract(noise(i.p.yx + 37.0) + 0.5 + look.ao.z * 4.045); var open = 0.0;
+  let reach = min(look.ao.x / (z * look.lens.w * 2.0), 0.15) * f32(textureDimensions(depth_map).y); let turn = fract(noise(i.p.xy) + look.ao.z * 2.5); let jitter = fract(noise(i.p.yx + 37.0) + 0.5 + look.ao.z * 4.045); var open = 0.0;
   for (var s = 0; s < 2; s++) {
     let a = (f32(s) + turn) * 1.5707963; let dir = vec3f(cos(a), sin(a), 0); let step = vec2f(dir.x, -dir.y); let across = normalize(cross(dir, v)); let flat_n = n - across * dot(n, across); let len = max(length(flat_n), 1e-4);
     let tangent = dir - v * dot(dir, v); let g = sign(dot(tangent, flat_n)) * acos(clamp(dot(flat_n, v) / len, -1.0, 1.0)); var h = vec2f(cos(g - 1.5707963), cos(g + 1.5707963));
@@ -170,13 +174,16 @@ fn develop(c: vec3f) -> vec3f {
   x = mix(vec3f(luma(x)), x, 0.88); x = curve(x); x = max(mix(vec3f(luma(x)), x, 1.1), vec3f(0));  // brights lose colour as film does, middles keep it
   return clamp(pow(max(x * look.gain.rgb + look.lift.rgb * (1.0 - x), vec3f(0)), 1.0 / look.gamma.rgb), vec3f(0), vec3f(1));
 }
-@fragment fn tone(i: O) -> @location(0) vec4f {
+fn toned(i: O) -> vec3f {
   let raw = src_at(i.uv); var c = mix(raw, textureSampleLevel(bloom_map, lin, i.uv, 0.0).rgb, look.bloom.x); let e = meter.x;
   let l = clamp(log2(max(luma(c), 1e-6)), -13.9, 7.9); let g = textureSampleLevel(grid_map, lin, vec3f(i.uv, (l + 14.0) / 22.0), 0.0).xy; let base = select(l, g.x / max(g.y, 1e-5), g.y > 1e-4) + log2(e) + 2.474;
   let ev = clamp(select(base * (look.local.y - 1.0), base * (look.local.x - 1.0), base > 0.0), -3.0, 3.0);
   let q = i.uv * 2.0 - 1.0; let edge = 1.0 / (1.0 + look.bloom.z * dot(q, q)); c = develop(c * e * exp2(ev) * edge * edge);
-  let s = select(1.055 * pow(c, vec3f(1.0 / 2.4)) - 0.055, c * 12.92, c < vec3f(0.0031308)); let n = noise(i.p.xy + look.out.z * step(1e-4, look.bloom.w)) - 0.5; return vec4f(s + n * (1.0 / 255.0 + look.bloom.w * 0.12), 1);
+  let s = select(1.055 * pow(c, vec3f(1.0 / 2.4)) - 0.055, c * 12.92, c < vec3f(0.0031308)); let n = noise(i.p.xy + look.out.z * step(1e-4, look.bloom.w)) - 0.5; return s + n * (1.0 / 255.0 + look.bloom.w * 0.12);
 }
+@fragment fn tone(i: O) -> @location(0) vec4f { return vec4f(toned(i), 1); }
+/// After `taa`: alpha falls where moving has softened the picture, and `finish` makes up for it.
+@fragment fn tone_past(i: O) -> @location(0) vec4f { return vec4f(toned(i), 1.0 - fract(textureLoad(src, vec2i(i.p.xy), 0).a) * 2.0); }
 
 // Last step: smooth leftover edges, scale up along edges, sharpen without halos.
 fn px(uv: vec2f) -> vec3f { return textureSampleLevel(src, lin, uv, 0.0).rgb; }
@@ -197,12 +204,14 @@ fn enlarge(uv: vec2f) -> vec3f {
   let lo = min(min(s[5], s[6]), min(s[9], s[10])); let hi = max(max(s[5], s[6]), max(s[9], s[10])); return clamp(c / t, lo, hi);
 }
 @fragment fn edges(i: O) -> @location(0) vec4f { return vec4f(smooth_edges(i.uv, 1.0 / vec2f(textureDimensions(src))), 1); }
+const SHARPER = 0.9;
 @fragment fn finish(i: O) -> @location(0) vec4f {
-  let same = all(look.size.xy == look.out.xy); let t = 1.0 / look.out.xy; var m: vec3f; var a: array<vec3f, 4>;
-  if (same) { let p = vec2i(i.p.xy); m = load(p); a = array<vec3f, 4>(load(p + vec2i(1, 0)), load(p - vec2i(1, 0)), load(p + vec2i(0, 1)), load(p - vec2i(0, 1))); }
+  let same = all(look.size.xy == look.out.xy); let t = 1.0 / look.out.xy; var m: vec3f; var a: array<vec3f, 4>; var clear = 1.0;
+  if (same) { let p = vec2i(i.p.xy); m = load(p); clear = textureLoad(src, p, 0).a; a = array<vec3f, 4>(load(p + vec2i(1, 0)), load(p - vec2i(1, 0)), load(p + vec2i(0, 1)), load(p - vec2i(0, 1))); }
   else { if (look.size.x > look.out.x) { m = px(i.uv); } else { m = enlarge(i.uv); } a = array<vec3f, 4>(px(i.uv + vec2f(t.x, 0)), px(i.uv - vec2f(t.x, 0)), px(i.uv + vec2f(0, t.y)), px(i.uv - vec2f(0, t.y))); }
   // Contrast-adaptive: the negative lobe is limited by the headroom to black and white.
-  let lo = min(m, min(min(a[0], a[1]), min(a[2], a[3]))); let hi = max(m, max(max(a[0], a[1]), max(a[2], a[3]))); let room = saturate(min(lo, 1.0 - hi) / max(hi, vec3f(1e-3))); let w = -sqrt(room) * look.gamma.w * 0.2;
+  let lo = min(m, min(min(a[0], a[1]), min(a[2], a[3]))); let hi = max(m, max(max(a[0], a[1]), max(a[2], a[3]))); let room = saturate(min(lo, 1.0 - hi) / max(hi, vec3f(1e-3))); // What moving has softened gets more, but not the dither: contrast of a few levels stays as it is.
+  let more = max(SHARPER - look.gamma.w, 0.0) * (1.0 - clear) * smoothstep(0.012, 0.04, luma(hi - lo)); let w = -sqrt(room) * select(look.gamma.w + more, look.gamma.w, clear >= 1.0) * 0.2;
   return vec4f(clamp((m + (a[0] + a[1] + a[2] + a[3]) * w) / (1.0 + 4.0 * w), vec3f(0), vec3f(1)), 1);
 }
 """
@@ -265,7 +274,9 @@ struct Chain {
     defocus: rhi.Pipeline = rhi.Pipeline {}
     streak: rhi.Pipeline = rhi.Pipeline {}
     lens: Lens = Lens {}
+    taa: Taa = Taa {}
     tone: rhi.Pipeline
+    tone_past: rhi.Pipeline = rhi.Pipeline {}
     edges: rhi.Pipeline
     last: rhi.Pipeline
     count: rhi.Pipeline
@@ -286,7 +297,8 @@ struct Chain {
     resolve_group: rhi.Group = rhi.Group {}
     w: u32 = 0
     h: u32 = 0
-    /// Reading hdr 0, hdr 1, ldr 0, ldr 1; then hdr 0, hdr 1 with bloom and the exposure grid.
+    /// Reading hdr 0, hdr 1, ldr 0, ldr 1; then hdr 0, hdr 1 with bloom and the exposure grid. With `taa` two such sets, one for each
+    /// picture it swaps between, and after each that picture itself, without and with bloom.
     read: Vec<rhi.Group> = []
     bloom_read: Vec<rhi.Group> = []
     haze_read: Vec<rhi.Group> = []
@@ -356,8 +368,16 @@ fn Chain.reader(mut p: Chain, src: rhi.View, depth: rhi.Texture, bloom: rhi.Text
     p.groups.push(g)
     g
 }
-/// `scene` needs 5 mips: the first is the resolved opaque pass, the rest are blurred here for rough glass.
-fn Chain.resize(mut p: Chain, w: u32, h: u32, ms: rhi.Texture, ms_depth: rhi.Texture, scene: rhi.Texture, depth: rhi.Texture) needs { rhi.Host } {
+/// A set for `read`: of these pictures 4, 5 and 7 come with bloom and the exposure grid.
+fn Chain.readers(mut p: Chain, inputs: [rhi.Texture], depth: rhi.Texture, bloom: rhi.Texture) needs { rhi.Host } {
+    for i in 0..inputs.len() {
+        let g = if i < 4 || i == 6 { p.reader(inputs[i].view(), depth, p.blank, p.grid_blank) } else { p.reader(inputs[i].view(), depth, bloom, p.grid) }
+        p.read.push(g)
+    }
+}
+/// `scene` needs 5 mips: the first is the resolved opaque pass, the rest are blurred here for rough glass. The scene is `sw` x `sh`, the
+/// picture `w` x `h`: only `taa` makes them differ.
+fn Chain.resize(mut p: Chain, w: u32, h: u32, sw: u32, sh: u32, ms: rhi.Texture, ms_depth: rhi.Texture, scene: rhi.Texture, depth: rhi.Texture) needs { rhi.Host } {
     for g in p.groups { rhi.destroy_group(g) }
     for v in p.views { rhi.destroy_view(v) }
     for t in p.sized { rhi.destroy_texture(t) }
@@ -366,8 +386,8 @@ fn Chain.resize(mut p: Chain, w: u32, h: u32, ms: rhi.Texture, ms_depth: rhi.Tex
     p.sized.clear()
     p.hdr = [p.target(w, h, 1, HDR), p.target(w, h, 1, HDR)]
     p.ldr = [p.target(w, h, 1, rhi.Format.RGBA8), p.target(w, h, 1, rhi.Format.RGBA8)]
-    p.ao = p.target(w / 2, h / 2, 1, RG16F)
-    p.ao_raw = p.target(w / 2, h / 2, 1, RG16F)
+    p.ao = p.target(sw / 2, sh / 2, 1, RG16F)
+    p.ao_raw = p.target(sw / 2, sh / 2, 1, RG16F)
     let levels: u32 = 1
     while levels < BLOOM_MIPS.to_u32() && (std.num.min(w, h) / 2) >> levels >= 2 { levels += 1 }
     let bloom = p.target(w / 2, h / 2, levels, HDR)
@@ -383,19 +403,21 @@ fn Chain.resize(mut p: Chain, w: u32, h: u32, ms: rhi.Texture, ms_depth: rhi.Tex
     }
     p.haze = []
     p.haze_read = []
-    for i in 0..scene_mips(w, h) {
+    for i in 0..scene_mips(sw, sh) {
         let v = p.mip(scene, i)
         p.haze.push(v)
         let g = p.reader(v, depth, none, flat)
         p.haze_read.push(g)
     }
     let grid = p.grid
-    let inputs = [p.hdr[0], p.hdr[1], p.ldr[0], p.ldr[1], p.hdr[0], p.hdr[1]]
     p.read = []
-    for i in 0..inputs.len() {
-        let g = if i < 4 { p.reader(inputs[i].view(), depth, none, flat) } else { p.reader(inputs[i].view(), depth, bloom, grid) }
-        p.read.push(g)
-    }
+    if p.taa.on {
+        p.taa.resize(sw, sh, w, h, ms, ms_depth, p.haze[0], depth, p.meter)
+        for k in 0..2u64 {
+            let (past, far) = (p.taa.color[k], p.taa.depth[k])
+            p.readers([p.hdr[0], p.hdr[1], p.ldr[0], p.ldr[1], p.hdr[0], p.hdr[1], past, past], far, bloom)
+        }
+    } else { p.readers([p.hdr[0], p.hdr[1], p.ldr[0], p.ldr[1], p.hdr[0], p.hdr[1]], depth, bloom) }
     p.w = w
     p.h = h
     let raw = p.ao_raw.view()
@@ -419,6 +441,7 @@ fn draw_to(mut c: rhi.Cmd, to: rhi.View, keep: bool, p: rhi.Pipeline, g: rhi.Gro
 }
 fn Chain.prepare(mut p: Chain, s: Post) needs { rhi.Host } {
     if s.aperture > 0.0 && p.defocus.id == 0 { p.defocus = post_pipe(p.code, "defocus", p.io, HDR, .None) }
+    if p.taa.on && p.tone_past.id == 0 { p.tone_past = post_pipe(p.code, "tone_past", p.io, rhi.Format.RGBA8, .None) }
     if s.motion_blur > 0.0 && p.streak.id == 0 { p.streak = post_pipe(p.code, "streak", p.io, HDR, .None) }
 }
 /// Depth copy, and blurred mips of the opaque picture for rough glass.
@@ -432,25 +455,39 @@ fn Chain.finish(p: Chain, mut c: rhi.Cmd, s: Post, depth: bool) {
         draw_to(mut c, p.ao_raw.view(), false, p.occlude, p.ao_first, TIMER_AO)
         draw_to(mut c, p.ao.view(), false, p.soften, p.ao_read, 0)
     }
-    draw_to(mut c, p.hdr[0].view(), false, p.resolve, p.resolve_group, TIMER_RESOLVE)
-    let at: u64 = 0
+    // `at`: which of the two pictures is the newest; `from`: its group, which after `taa` is the past it has just added to.
+    let (at, set): (u64, u64) = (0, if p.taa.on { p.taa.turn * 8 } else { 0 })
+    let from = set
+    if p.taa.on {
+        p.taa.record(mut c)
+        at = 1
+        from = set + 6
+    } else { draw_to(mut c, p.hdr[0].view(), false, p.resolve, p.resolve_group, TIMER_RESOLVE) }
     for e in p.effects { if e.hdr && e.on {
-        p.effect(mut c, e, p.hdr[1 - at], p.read[at])
+        p.effect(mut c, e, p.hdr[1 - at], p.read[from])
         at = 1 - at
+        from = set + at
     } }
     if s.lens > 0.0 && p.lens.of == p.hdr[0].id {
-        p.focus(mut c, at, s.lens_timer)
+        if from == set + 6 {
+            draw_to(mut c, p.hdr[0].view(), false, p.copy, p.read[from], 0)
+            at = 0
+        }
+        p.focus(mut c, at, set, s.lens_timer)
         at = 1 - at
+        from = set + at
     } else if s.aperture > 0.0 && p.defocus.id != 0 {
-        draw_to(mut c, p.hdr[1 - at].view(), false, p.defocus, p.read[at], 0)
+        draw_to(mut c, p.hdr[1 - at].view(), false, p.defocus, p.read[from], 0)
         at = 1 - at
+        from = set + at
     }
     if s.motion_blur > 0.0 && p.streak.id != 0 {
-        draw_to(mut c, p.hdr[1 - at].view(), false, p.streak, p.read[at], 0)
+        draw_to(mut c, p.hdr[1 - at].view(), false, p.streak, p.read[from], 0)
         at = 1 - at
+        from = set + at
     }
     let n = p.bloom.len()
-    draw_to(mut c, p.bloom[0], false, p.first, p.read[at], TIMER_BLOOM)
+    draw_to(mut c, p.bloom[0], false, p.first, p.read[from], TIMER_BLOOM)
     for i in 1..n { draw_to(mut c, p.bloom[i], false, p.shrink, p.bloom_read[i - 1], 0) }
     // The meter reads the second bloom level, a quarter of the picture, before the levels are blended together.
     c.compute(TIMER_EXPOSURE)
@@ -465,17 +502,17 @@ fn Chain.finish(p: Chain, mut c: rhi.Cmd, s: Post, depth: bool) {
     c.dispatch(GRID_W / 4, GRID_H / 4 + 1, GRID_D / 4)
     c.end()
     for i in 1..n { draw_to(mut c, p.bloom[n - 1 - i], true, p.grow, p.bloom_read[n - i], 0) }
-    draw_to(mut c, p.ldr[0].view(), false, p.tone, p.read[4 + at], TIMER_TONE)
+    draw_to(mut c, p.ldr[0].view(), false, if from == set + 6 { p.tone_past } else { p.tone }, p.read[if from == set + 6 { set + 7 } else { from + 4 }], TIMER_TONE)
     at = 0
     for e in p.effects { if !e.hdr && e.on {
-        p.effect(mut c, e, p.ldr[1 - at], p.read[2 + at])
+        p.effect(mut c, e, p.ldr[1 - at], p.read[set + 2 + at])
         at = 1 - at
     } }
-    if s.fxaa {
+    if s.fxaa && !p.taa.on {
         draw_to(mut c, p.ldr[1 - at].view(), false, p.edges, p.read[2 + at], 0)
         at = 1 - at
     }
-    draw_to(mut c, rhi.SCREEN_VIEW, false, p.last, p.read[2 + at], TIMER_FINAL)
+    draw_to(mut c, rhi.SCREEN_VIEW, false, p.last, p.read[set + 2 + at], TIMER_FINAL)
 }
 fn Chain.effect(p: Chain, mut c: rhi.Cmd, e: Effect, to: rhi.Texture, from: rhi.Group) {
     c.render([rhi.Color { view: to.view(), clear: .Some((0.0f32, 0.0f32, 0.0f32, 1.0f32)) }], .None, 0)

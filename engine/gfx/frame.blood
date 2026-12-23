@@ -180,6 +180,10 @@ pub struct Frame {
     time: f64 = 0.0
     calm: u32 = 0
     behind: Behind = Behind {}
+    /// Set it before `begin`: then `finish` also draws where everything in view was in the frame before, see `was_map`.
+    pub motion: bool = false
+    track: Track = Track {}
+    book: LabelBook
 }
 /// What a shadow view needs to cull.
 @derive(Copy) struct Cast { vp: math.Mat4 = math.Mat4.IDENTITY, eye: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }, least: f32 = 0.0 }
@@ -274,6 +278,7 @@ pub fn Frame.new() -> Frame needs { rhi.Host } {
         cluster_group: rhi.group(own, [rhi.Bind.texture(0, cells)])
         cluster_layout: own
         chain: Chain.new()
+        book: LabelBook { keyed: Map.new(), seals: Map.new() }
         cast_group: rhi.group(cast_layout, [rhi.Bind.range(0, cast, 0, 96)])
     }
 }
@@ -328,7 +333,9 @@ fn Frame.regroup(mut f: Frame) needs { rhi.Host } {
     for g in [f.build, f.early, f.late] { if g.id != 0 { rhi.destroy_group(g) } }
     let sky = f.lent ?? f.no_sky
     f.build = f.group0(f.blank, f.blank_depth, f.blank_cells, f.no_sky)
-    f.early = f.group0(if f.mirrors { f.chain.hdr[0] } else { f.blank }, f.blank_depth, f.cells, sky)
+    // With `taa` the scene goes straight into the past, which `hdr` never sees.
+    let last = if f.chain.taa.on { f.chain.taa.now } else { f.chain.hdr[0] }
+    f.early = f.group0(if f.mirrors { last } else { f.blank }, f.blank_depth, f.cells, sky)
     f.late = f.group0(f.scene_color, f.scene_depth, f.cells, sky)
     f.behind.stale = true
 }
@@ -354,6 +361,8 @@ fn Frame.group0(f: Frame, color: rhi.Texture, depth: rhi.Texture, cells: rhi.Tex
         rhi.Bind.buffer(18, sky.data),
     ])
 }
+/// The size of the picture after a scene of `w` x `h`: with `taa` that of the screen, unless a film draws larger.
+fn Frame.shown(f: Frame, w: u32, h: u32) -> (u32, u32) { if f.chain.taa.on && w <= f.out_w && h <= f.out_h { (f.out_w, f.out_h) } else { (w, h) } }
 fn Frame.resize(mut f: Frame, w: u32, h: u32) needs { rhi.Host } {
     if f.w != 0 { for t in [f.ms_color, f.ms_depth, f.scene_color, f.scene_depth] { rhi.destroy_texture(t) } }
     f.w = w
@@ -362,7 +371,8 @@ fn Frame.resize(mut f: Frame, w: u32, h: u32) needs { rhi.Host } {
     f.ms_depth = rhi.texture(rhi.TextureDesc { w, h, samples: SAMPLES, format: DEPTH, usage: rhi.TEX_RENDER | rhi.TEX_BIND })
     f.scene_color = rhi.texture(rhi.TextureDesc { w, h, mips: scene_mips(w, h), format: HDR, usage: rhi.TEX_RENDER | rhi.TEX_BIND | rhi.TEX_COPY_SRC | rhi.TEX_COPY_DST })
     f.scene_depth = rhi.texture(rhi.TextureDesc { w, h, format: rhi.Format.R32F, usage: rhi.TEX_RENDER | rhi.TEX_BIND | rhi.TEX_COPY_SRC })
-    f.chain.resize(w, h, f.ms_color, f.ms_depth, f.scene_color, f.scene_depth)
+    let shown = f.shown(w, h)
+    f.chain.resize(shown.0, shown.1, w, h, f.ms_color, f.ms_depth, f.scene_color, f.scene_depth)
     f.regroup()
 }
 /// GPU milliseconds of the passes `gfx` times, from a recent frame. Where passes overlap, no more than the whole frame took.
@@ -377,8 +387,8 @@ pub fn gpu_ms() -> f32 needs { rhi.Host } {
 }
 /// Moves the render scale one step when the GPU is too slow or has time to spare, at most twice a second.
 fn Frame.pick_scale(mut f: Frame) needs { rhi.Host } {
-    let top = f.post.scale.clamp(0.4, 2.0)
-    if f.post.target_ms <= 0.0 || f.index == 0 {
+    let top = f.look().scale.clamp(0.4, 2.0)
+    if f.look().target_ms <= 0.0 || f.index == 0 {
         f.scale = top
         return
     }
@@ -486,19 +496,27 @@ fn shader_seconds(time: f64) -> f32 { std.f64.rem_euclid(time, 8192.0).to_f32() 
 /// else that is remembered from the last frame stays right. Call it before `begin`.
 pub fn Frame.rebase(mut f: Frame, m: math.Mat4) {
     f.prev = f.prev.mul(m.try_inverse() ?? math.Mat4.IDENTITY)
+    let w = f.chain.taa.was
+    f.chain.taa.was = Camera { eye: m.transform_point3(w.eye), target: m.transform_point3(w.target), up: m.transform_vector3(w.up), ..w }
     for i in 0..f.cascades.len() { f.cascades[i].drawn = 0 }
     for i in 0..f.slots.len() { f.slots[i].used = false }
     f.roof_drawn = 0
+    f.track.moved(m)
 }
 /// Uploads camera, sun, cascades and lights, updates the sky capture and light clusters. Call before recording passes.
 pub fn Frame.begin(mut f: Frame, w: u32, h: u32, time: f64, camera: Camera, env: Environment, lights: [Light]) needs { rhi.Host } {
+    f.send_for()
     f.pick_scale()
-    f.chain.prepare(f.post)
     f.out_w = std.num.max(w, 1)
     f.out_h = std.num.max(h, 1)
     let rw = std.num.max((f.out_w.to_f32() * f.scale).round().to_u32(), 1)
     let rh = std.num.max((f.out_h.to_f32() * f.scale).round().to_u32(), 1)
-    if rw != f.w || rh != f.h { f.resize(rw, rh) }
+    let swap = f.look().taa != f.chain.taa.on
+    if swap {
+        if f.chain.taa.on { f.chain.taa.free() } else { f.chain.taa.on = true }
+    }
+    if rw != f.w || rh != f.h || swap || f.shown(rw, rh) != (f.chain.w, f.chain.h) { f.resize(rw, rh) }
+    f.chain.prepare(f.look())
     f.fit_lens()
     f.camera = camera
     f.env = env
@@ -507,6 +525,22 @@ pub fn Frame.begin(mut f: Frame, w: u32, h: u32, time: f64, camera: Camera, env:
     let proj = math.Mat4.perspective_infinite_reverse_rh(camera.fov, aspect, camera.near)
     let vp = proj.mul(view)
     let inv = vp.try_inverse() ?? math.Mat4.IDENTITY
+    // What the scene is drawn with. `taa` shifts it by part of a pixel and turns the dither, so that the frames add up.
+    let (lens, turn) = (proj, f.turn)
+    let shift: (f32, f32) = (0.0, 0.0)
+    let fine: f32 = 1.0
+    if f.chain.taa.on {
+        let share = std.f32.max(f.chain.w.to_f32() / rw.to_f32(), 1.0)
+        let (x, y) = jitter_of(f.index, (8.0 * share * share).ceil().to_u32())
+        let far = taa_reach(share).0
+        shift = (x * far, y * far)
+        fine = TAA_FINE / share
+        lens.z_axis.x -= shift.0 * 2.0 / rw.to_f32()
+        lens.z_axis.y += shift.1 * 2.0 / rh.to_f32()
+        turn += f.index.to_f32() * 0.61803399
+        turn -= turn.floor()
+    }
+    let (seen, unseen) = if f.chain.taa.on { (lens.mul(view), lens.mul(view).try_inverse() ?? math.Mat4.IDENTITY) } else { (vp, inv) }
     let prev = if f.index == 0 { vp } else { f.prev }
     let sun = if env.sun_dir.length_sq() > 0.0 { env.sun_dir.normalize_or_zero() } else { math.Vec3.Y }
     let fwd = camera.target.sub(camera.eye).normalize_or_zero()
@@ -535,7 +569,7 @@ pub fn Frame.begin(mut f: Frame, w: u32, h: u32, time: f64, camera: Camera, env:
     let lit = f.plan_lamps(lights, n, fwd, View.from(vp, camera.eye, 0.0, OF_CAMERA))
     f.plan_roof(fwd)
     let u: Vec<f32> = Vec.with_capacity(256)
-    for m in [vp, inv, view, proj, prev] { push_mat(mut u, m) }
+    for m in [seen, unseen, view, lens, prev] { push_mat(mut u, m) }
     for c in f.cascades { push_mat(mut u, c.vp) }
     for v in far { u.push(v) }
     push4(mut u, camera.eye, shader_seconds(time))
@@ -543,11 +577,11 @@ pub fn Frame.begin(mut f: Frame, w: u32, h: u32, time: f64, camera: Camera, env:
     push4(mut u, env.sun_color, 0.0)
     push4(mut u, env.zenith, 0.0)
     push4(mut u, env.horizon, 0.0)
-    push4(mut u, env.ground, 0.0)
+    push4(mut u, env.ground, fine)
     let scale = 23.0 / (CLUSTER_FAR / CLUSTER_NEAR).log2()
     for v in [env.fog_density, env.fog_falloff, env.fog_base, env.fog_max, env.wind.x, env.gust, env.wind.z, 1.0, rw.to_f32(), rh.to_f32(), 1.0 / rw.to_f32(), 1.0 / rh.to_f32()] { u.push(v) }
     for v in [(n - shaped).to_u32(), f.index, [i for i in lit if !f.slots[i].light.shaped()].len().to_u32(), shaped.to_u32()] { u.push(std.f32.from_bits(v)) }
-    for v in [env.wetness.clamp(0.0, 1.0), (env.sun_width * 0.01745329).tan(), if f.index == 0 { 0.0 } else { f.post.ao.clamp(0.0, 1.0) }, f.turn, scale, 1.0 - scale * CLUSTER_NEAR.log2(), std.f32.max(env.contact, 0.0), env.mirror.clamp(0.0, 1.0)] { u.push(v) }
+    for v in [env.wetness.clamp(0.0, 1.0), (env.sun_width * 0.01745329).tan(), if f.index == 0 { 0.0 } else { f.post.ao.clamp(0.0, 1.0) }, turn, scale, 1.0 - scale * CLUSTER_NEAR.log2(), std.f32.max(env.contact, 0.0), env.mirror.clamp(0.0, 1.0)] { u.push(v) }
     for c in f.cascades { u.push(c.size) }
     for c in f.cascades { u.push(c.depth) }
     rhi.write_f32(f.uni, 0, u)
@@ -570,7 +604,9 @@ pub fn Frame.begin(mut f: Frame, w: u32, h: u32, time: f64, camera: Camera, env:
     rhi.write_f32(f.cast, 0, casts)
     // Motion blur starts at the last frame's camera, or at the one it is given.
     let from = if f.blur_from is .Some(o) { math.Mat4.perspective_infinite_reverse_rh(o.fov, aspect, o.near).mul(math.Mat4.look_at_rh(o.eye, o.target, o.up)) } else { prev }
-    f.send_look(proj, from.mul(inv), (time - f.time).clamp(0.0, 0.25).to_f32())
+    f.send_look(proj, turn, from.mul(inv), (time - f.time).clamp(0.0, 0.25).to_f32())
+    f.start_track(vp, time)
+    if f.chain.taa.on { f.send_taa(aspect, shift) }
     f.time = time
     let c = rhi.Cmd.new()
     let key: Vec<f32> = [f.sky_turn]
@@ -653,16 +689,16 @@ fn push_light(mut l: Vec<f32>, g: Light) {
     let (dir, cone) = if g.spot { (g.dir.normalize_or_zero(), g.angle.cos()) } else { pack_room(g) }
     push4(mut l, dir, cone)
 }
-fn Frame.send_look(f: Frame, proj: math.Mat4, back: math.Mat4, dt: f32) needs { rhi.Host } {
-    let p = f.post
-    let (w, h) = (f.w.to_f32(), f.h.to_f32())
+fn Frame.send_look(f: Frame, proj: math.Mat4, turn: f32, back: math.Mat4, dt: f32) needs { rhi.Host } {
+    let p = f.look()
+    let (w, h) = (f.chain.w.to_f32(), f.chain.h.to_f32())
     let (t, g) = (p.temperature * 0.22, p.tint * 0.15)
     let u: Vec<f32> = [w, h, 1.0 / w, 1.0 / h, f.out_w.to_f32(), f.out_h.to_f32(), (f.index % 64).to_f32() * 5.588238, p.motion_blur, p.auto_exposure, p.min_ev, p.max_ev, dt, p.highlights, p.shadows, p.adapt_bright, p.adapt_dark, p.bloom, p.bloom_spread, p.vignette, p.grain]
     push4(mut u, math.Vec3.new((t + g * 0.5).exp2(), (-g).exp2(), (g * 0.5 - t).exp2()), p.saturation)
     push4(mut u, p.lift, p.contrast)
     push4(mut u, p.gamma, p.sharpen.clamp(0.0, 1.0))
     push4(mut u, p.gain, p.lens)
-    for v in [p.aperture, std.f32.max(p.focus, 0.05), 1.0 / proj.x_axis.x, 1.0 / proj.y_axis.y, p.ao_radius, f.env.exposure, if f.index == 0 { 1.0 } else { std.f32.fract(f.turn) * 0.4 }, f.camera.near] { u.push(v) }
+    for v in [p.aperture, std.f32.max(p.focus, 0.05), 1.0 / proj.x_axis.x, 1.0 / proj.y_axis.y, p.ao_radius, f.env.exposure, if f.index == 0 { 1.0 } else { std.f32.fract(turn) * 0.4 }, f.camera.near] { u.push(v) }
     push_mat(mut u, back)
     rhi.write_f32(f.chain.uni, 0, u)
 }
@@ -702,6 +738,7 @@ pub fn Frame.begin_opaque(f: Frame, mut c: rhi.Cmd) {
         c.draw(3, 1)
     }
     f.watch(mut c)
+    f.ask_notes(mut c)
 }
 fn Frame.watch(f: Frame, mut c: rhi.Cmd) { record_view(mut c, f.view_proj, f.camera.eye, (f.camera.fov * 0.5).tan() / f.h.to_f32(), OF_CAMERA) }
 /// Starts the pass for water, glass and particles. `bones_scene_color` and `bones_scene_depth` hold the opaque
@@ -714,14 +751,22 @@ pub fn Frame.begin_late(f: Frame, mut c: rhi.Cmd) {
 /// result the late pass draws: resolve, your passes, then resume.
 pub fn Frame.resolve_scene(f: Frame, mut c: rhi.Cmd) { f.chain.before_late(mut c, f.scene_depth) }
 pub fn Frame.resume_late(f: Frame, mut c: rhi.Cmd) {
-    c.render([rhi.Color { view: f.ms_color.view() }], .Some(rhi.Depth { view: f.ms_depth.view(), store: false }), TIMER_LATE)
+    c.render([rhi.Color { view: f.ms_color.view() }], .Some(rhi.Depth { view: f.ms_depth.view(), store: f.track.on }), TIMER_LATE)
     c.group(0, f.late)
     f.watch(mut c)
+    f.ask_notes(mut c)
 }
 /// Instead of a late pass, for a game that blends inside its opaque pass: copies only the depth that ambient occlusion and effects read.
 pub fn Frame.skip_late(f: Frame, mut c: rhi.Cmd) { draw_to(mut c, f.scene_depth.view(), false, f.chain.depth, f.chain.resolve_group, 0) }
 /// Resolves the scene, then runs the post passes set in `post`, up to the screen.
-pub fn Frame.finish(f: Frame, mut c: rhi.Cmd) { f.chain.finish(mut c, f.post, f.looks_back) }
+pub fn Frame.finish(mut f: Frame, mut c: rhi.Cmd) needs { rhi.Host } {
+    if f.track.on { f.draw_again(mut c) }
+    f.chain.finish(mut c, f.look(), f.looks_back)
+    if f.track.labels {
+        f.pack_labels(mut c)
+        f.book.asked = false
+    }
+}
 /// Group 0 for compute work that wants the frame data. Set it yourself inside a compute pass.
 pub fn Frame.group(f: Frame, late: bool) -> rhi.Group { if late { f.late } else { f.early } }
 
