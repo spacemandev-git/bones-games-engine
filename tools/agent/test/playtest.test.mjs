@@ -6,7 +6,7 @@ import { Session } from '../core.mjs'
 import { build } from '../build.mjs'
 import { start, Link, forget } from '../link.mjs'
 import { fromFile } from '../script.mjs'
-import { playtest, judged, signature, keepsAhead } from '../playtest.mjs'
+import { playtest, judged, signature, keepsAhead, bendSpeed } from '../playtest.mjs'
 
 let exe; before(async () => { exe = await build({ session: new Session('test-play') }, 'agent_demo', false) })
 /// A folder of its own for every bug, so that they can be looked for side by side.
@@ -22,7 +22,12 @@ test('a marker that travels with the player is one to follow, not to walk to', (
 })
 // Three at once, more are no faster: each starts up to eight games together, and a graphics driver opens them one after the other.
 describe('playtest', { concurrency: 3 }, () => {
-  test('the healthy game passes and is won', async () => { const r = await run(''); assert.ok(r.ok, r.text); assert.equal(r.done.length, 2); assert.deepEqual(r.missed, []) })
+  test('a vehicle brakes for a bend before it is in it', () => {
+  const straight = n => Array.from({ length: n }, (_, i) => [0, 0, -5 * i - 5]), corner = n => Array.from({ length: 12 }, (_, i) => [5 * i + 5, 0, -5 * n]), at = [0, 0, 0, 0]
+  assert.ok(bendSpeed(at, straight(20)) > 60); const near = bendSpeed(at, [...straight(4), ...corner(4)]), far = bendSpeed(at, [...straight(16), ...corner(16)])
+  assert.ok(near < 18, `${near}`); assert.ok(far > near + 10, `${far}`); assert.equal(bendSpeed(at, []), Infinity)
+})
+test('the healthy game passes and is won', async () => { const r = await run(''); assert.ok(r.ok, r.text); assert.equal(r.done.length, 2); assert.deepEqual(r.missed, []) })
   const want = { dead: ['dead control', /"dash" \(Shift\)/], softlock: ['soft lock', /no input changes anything/], fall: ['fell out of the world', /left the world/], stuck: ['stuck', /cannot leave \(\S+ \S+ -3[45]/], spike: ['frame spike', /slow frame/], gpu: ['GPU error', /bad handle/], silent: ['silent sound', /nothing was audible/], unreachable: ['goal not reached', /"finish"/], nan: ['broken number', /"player" became NaN/], random: ['not deterministic', /sweeper/], crash: ['crash', /bounds_check.*course\.blood/], pad: ['dead gamepad control', /"dash" works on Shift but not on the pad \(L1\)/] }
   for (const [bug, [kind, text]] of Object.entries(want)) test(`BUG=${bug} is found as "${kind}", with a picture and a replay`, async () => {
     const r = await run(bug), f = r.findings.find(f => f.kind === kind); assert.ok(f, r.text); assert.match(f.text, text); assert.ok(f.script); if (bug !== 'crash') assert.ok(f.picture); assert.deepEqual(r.findings.filter(x => x !== f).map(x => `${x.kind}: ${x.text}`), [], 'no false alarms')
