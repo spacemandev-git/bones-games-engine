@@ -19,6 +19,14 @@ f.finish(mut c)
 
 - **Sun:** `Heavens.at(When)` from date and place, `Heavens.angles(height, bearing)`, `Heavens.towards(dir)`, or `Heavens.of(weather, bearing)`.
 - **Weather:** `CLEAR FAIR OVERCAST STORM GOLDEN_HOUR NIGHT MIST SEA_OF_CLOUDS`. All plain fields: `Weather { haze: 3.0, ..sky.Weather.FAIR }`. `wind`, `gust` and `rain` are there for other systems.
+- **Looks:** weather, sun, wet ground, exposure and grading under one name: `let l = sky.Look.named("rainy_dusk")`, then `l.view(time, eye)` for `prepare` and `l.dress(mut frame, env)` for `begin`. `look_names()`: fair, golden_hour, blue_hour, overcast, rain, rainy_dusk, storm, night, mist, winter, desert, noir. `a.mix(b, t)` turns one into another. Your own is text, and `l.text()` prints it back:
+
+  ```
+  look harbour
+  of rainy_dusk
+  sun height 4 bearing 280
+  picture contrast 1.1 temperature -0.2
+  ```
 - **Clouds:** `CloudLayer { cover, form, base, height, density, wind, seed }`, `form` 0 stratus .. 1 tower; two layers and `Cirrus`. The same time and seed give everyone the same clouds.
 - **By hand:** `s.placed = [sky.PlacedCloud { pos, size, shape: .Anvil }]`, `s.boxes = [sky.FogBox { centre, size, density }]`, `s.storm_centre`; `s.flash` is this frame's lightning, for thunder.
 - **Quality:** `SkyDesc.steps`, `air_w/h/d`, `shadow_size`. Set `glare: 0` when a bloom pass does that work, `adapt: 0` when auto-exposure does.
@@ -58,4 +66,4 @@ Bruneton and Neyret 2008 (transmittance table); Hillaire 2020 (multiple scatteri
 
 ## Demo
 
-`games/sky_demo` tours 13 views. `SKY_STOP` = flight fair golden dusk overcast storm mist night above beside anvil high orbit holds one. `SKY_SUN`, `SKY_BEARING`, `SKY_HEIGHT`, `SKY_YAW`, `SKY_PITCH`, `SKY_HOUR` (universal time), `SKY_RATE` (times real time) and `SKY_TIME` (seconds) override it. WASD, Q, E and a held mouse button fly; Enter returns.
+`games/sky_demo` tours 13 views. `SKY_STOP` = flight fair golden dusk overcast storm mist night above beside anvil high orbit holds one. `SKY_SUN`, `SKY_BEARING`, `SKY_HEIGHT`, `SKY_YAW`, `SKY_PITCH`, `SKY_HOUR` (universal time), `SKY_RATE` (times real time) and `SKY_TIME` (seconds) override it. `SKY_LOOK` shows a look by name, or by its text. WASD, Q, E and a held mouse button fly; Enter returns.
