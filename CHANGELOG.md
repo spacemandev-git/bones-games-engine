@@ -305,6 +305,7 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - `anim`: a knee folds early and evenly before its foot lifts, uphill and on uneven ground too, where it used to stay straight and then jump.
 - `anim`: who falls and comes to rest propped on hands or knees lets go and gets up in time; before, that body stayed frozen for up to four seconds.
 - `anim`: a ball lying against somebody who gets up no longer sends them into the sky. The cure is in `games/anim_demo/doll_phys.blood`: copy it again if your game has it.
+- `cast`: no face made by chance or from words in the look `real` has a jaw too long and heavy for its eyes: from the nose to the chin it is about as far as up to the brows. A `chin=` of your own stays as it is; `face long=0.8` to `1.3`, so far only for flat planes, now sets the length of the jaw of natural faces too.
 - `cast`: aprons lie over what moves below them. The apron of townspeople with a skirt bends at the same corners as the skirt, so no stride tears a notch into it; bibs and straps of all aprons lie on the shirt; and thin leather no longer shows dark patches of its inner side when it is twisted.
 - `anim`: when a sprint stops the arms come down with elbows bent instead of pointing ahead.
 - `cast`: boots and calves of townspeople come through far fewer long skirts in a walk, and sleeves stay under capes from a middle distance.
