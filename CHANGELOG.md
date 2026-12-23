@@ -143,6 +143,7 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 
 ### Fixed
 - `cast`: creatures fall, feed and run without a knee, tail or fold of cloth jumping to its other side, and lie on the ground instead of in it. `anim.pole_of` does the same for any limb moved with `bend`.
+- `cast`: `thornback` and `gustling` no longer jerk to the side when a foot lifts or lands, and set off and stop softly; the gustling lands from its leap on its front paws. `Treads.poise` and `Treads.sway` give other bodies the same.
 - `cast`: the fox has a muzzle's mouth, back to below the eye, and a nose with nostrils; its tail swings from side to side with its steps; eyelids close behind the corner of the eye, so no white shows from the side.
 - `town`: where a wing meets a higher house, its eaves no longer hang through the ceiling of the room behind the wall.
 - `water`: the shadow of a mountain on a lake or the sea fades out with distance as it does on the ground; it ended in a straight line across the water.
