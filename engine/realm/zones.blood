@@ -133,31 +133,56 @@ pub fn Ticket.read(d: [u8], key: RealmKey, me: u8, now: u64) -> Option<Ticket> {
     .Some(t)
 }
 
-/// Two processes that make sure of each other. Goes over a reliable, ordered, encrypted session; nothing else is read before it is `open`.
-@derive(Copy) priv struct Road {
-    them: u8
-    fresh: [u8; 32]
-    connected: bool = false
-    open: bool = false
-    heard: u64 = 0
+/// Two processes that make sure of each other, once for every session between them, before either believes a word. Only the zone with the
+/// higher number calls. The one that is called asks a question; the caller answers it and asks one back. An answer is a keyed hash over both
+/// names in their order, the map, the question and `bind`, which only the two ends of this one session have in common. So whoever
+/// stands between two zones, or calls both, can carry letters to and fro as they like: no answer fits another session.
+@derive(Copy) pub struct Meeting { pub bind: [u8; 32], pub question: [u8; 32] }
+const ROAD_VERSION: u8 = 2
+fn Zones.vouch(z: Zones, from: u8, to: u8, bind: [u8], question: [u8]) -> [u8; 32] {
+    let b = std.bytes.Bytes.new()
+    b.push_byte(ROAD_VERSION)
+    b.push_byte(from)
+    b.push_byte(to)
+    // The maps must be the same, or two zones might own the same ground.
+    b.push_u64_le(z.chart.mark)
+    b.push_bytes(bind)
+    b.push_bytes(question)
+    std.hash.blake3_keyed(z.key.roads, b)
 }
-const ROAD_VERSION: u8 = 1
-const SAY_HELLO: u8 = 1
-const SAY_PROOF: u8 = 2
+/// The caller's letter to zone `to`, after its question came.
+pub fn Zones.introduce(z: Zones, m: Meeting, to: u8, asked: [u8]) -> Vec<u8> {
+    let b: Vec<u8> = [z.me]
+    for x in z.vouch(z.me, to, m.bind, asked) { b.push(x) }
+    for x in m.question { b.push(x) }
+    b
+}
+/// The called zone reads that letter. If it is true, the road stands, in place of an older one, and the answer goes back. If not, nothing
+/// has happened, and the caller is a stranger.
+pub fn Zones.welcome(mut z: Zones, now: u64, m: Meeting, letter: [u8]) -> Option<(u8, Vec<u8>)> {
+    if letter.len() != 65 { return .None }
+    let them = letter[0]
+    if them <= z.me || z.road(them) is .None || !same(letter[1..33], z.vouch(them, z.me, m.bind, m.question)) { return .None }
+    let answer = z.vouch(z.me, them, m.bind, letter[33..65])
+    z.stand(now, them)
+    .Some((them, answer.to_vec()))
+}
+/// The caller reads the answer: the road stands, or they are not who we called.
+pub fn Zones.welcomed(mut z: Zones, now: u64, m: Meeting, them: u8, answer: [u8]) -> bool {
+    if them >= z.me || !same(answer, z.vouch(them, z.me, m.bind, m.question)) { return false }
+    z.stand(now, them)
+    true
+}
+
+/// `stands`: they have proven who they are. `open`: and their books fit ours.
+@derive(Copy) priv struct Road { them: u8, stands: bool = false, open: bool = false, heard: u64 = 0, scolded: u64 = 0 }
+const SAY_TALLY: u8 = 1
 const SAY_WORD: u8 = 3
 const SAY_VIEW: u8 = 4
 const SAY_SEEN: u8 = 5
 const SAY_DEED: u8 = 6
 /// Milliseconds without a sign of life after which a road counts as closed.
 pub const ROAD_SILENCE: u64 = 3000
-fn proof(key: RealmKey, from: u8, to: u8, fresh: [u8]) -> [u8; 32] {
-    let b = std.bytes.Bytes.new()
-    b.push_byte(ROAD_VERSION)
-    b.push_byte(from)
-    b.push_byte(to)
-    b.push_bytes(fresh)
-    std.hash.blake3_keyed(key.roads, b)
-}
 
 @derive(Copy) pub struct ZonesDesc {
     /// Numbers per thing, as in `net.ServerDesc`: at most 29, three are for place and inputs.
@@ -218,6 +243,8 @@ pub struct Zones {
     strays: Map<u32, u32>
     /// Clients to say goodbye to: they have no business here any more.
     pub drops: Vec<u32> = []
+    /// Who wants over a border and was held up there, and when last: they come before those who only stand near it.
+    pressing: Map<u32, u32>
     /// Who has been told to go where, wherever that is.
     travels: Vec<Travel> = []
     /// Seconds since 1970, for tickets. Set it before `finish`.
@@ -228,10 +255,10 @@ pub fn Zones.new(d: ZonesDesc, move chart: Chart, me: u8, move key: RealmKey) ->
     let desc = ZonesDesc { fields: std.num.clamp(d.fields, 1, 29), hold: d.hold.max(0.5), early: d.early.max(d.hold), ..d }
     let mine = chart.area(me)
     let others = chart.zones.clone()
-    let z = Zones { desc, chart, me, keeper: Keeper.new(me), key, strays: Map.new<u32, u32>() }
+    let z = Zones { desc, chart, me, keeper: Keeper.new(me), key, strays: Map.new<u32, u32>(), pressing: Map.new<u32, u32>() }
     for o in others {
         if o.id == me { continue }
-        z.roads.push(Road { them: o.id, fresh: [0u8; 32] })
+        z.roads.push(Road { them: o.id })
         let .Some(a) = mine else { continue }
         let .Some(b) = o.area else { continue }
         // Neighbours are zones of which somebody here may see something.
@@ -249,27 +276,24 @@ fn Zones.mirror(z: Zones, zone: u8) -> Mirror {
 fn Zones.road(z: Zones, zone: u8) -> Option<u64> { z.roads.find_index({ r => r.them == zone }) }
 fn Zones.name_of(z: Zones, zone: u8) -> str { if z.chart.find(zone) is .Some(i) { z.chart.zones[i].name.clone() } else { "zone $zone" } }
 pub fn Zones.is_open(z: Zones, zone: u8) -> bool { if z.road(zone) is .Some(i) { z.roads[i].open } else { false } }
-pub fn Zones.is_connected(z: Zones, zone: u8) -> bool { if z.road(zone) is .Some(i) { z.roads[i].connected } else { false } }
+/// Whether they have proven who they are, in the session that stands now.
+pub fn Zones.stands(z: Zones, zone: u8) -> bool { if z.road(zone) is .Some(i) { z.roads[i].stands } else { false } }
 
-/// A session with another zone stands. `fresh`: 32 bytes nobody can guess.
-pub fn Zones.connected(mut z: Zones, now: u64, zone: u8, fresh: [u8; 32]) {
+/// Another zone has proven who it is. Before anything else both say what their books know of the other.
+fn Zones.stand(mut z: Zones, now: u64, zone: u8) {
     let .Some(i) = z.road(zone) else { return }
-    if z.roads[i].connected { z.cut(zone) }
-    z.roads[i] = Road { them: zone, fresh, connected: true, heard: now }
-    let b = std.bytes.Bytes.new()
-    b.push_byte(SAY_HELLO)
-    b.push_byte(ROAD_VERSION)
-    b.push_byte(z.me)
-    b.push_byte(zone)
-    b.push_u64_le(z.chart.mark)
-    b.push_bytes(fresh)
-    z.out.push((zone, std.bytes.Bytes.into_vec(move b), true))
+    if z.roads[i].stands { z.cut(zone) }
+    z.roads[i].stands = true
+    z.roads[i].heard = now
+    let b: Vec<u8> = [SAY_TALLY]
+    for x in z.keeper.tally(zone).row() { b.push(x) }
+    z.out.push((zone, b, true))
 }
 /// The session with another zone has ended.
 pub fn Zones.cut(mut z: Zones, zone: u8) {
     let .Some(i) = z.road(zone) else { return }
-    if z.roads[i].open { z.news.push("the road to ${z.name_of(zone)} is closed") } else if z.roads[i].connected { z.news.push("${z.name_of(zone)} proved nothing") }
-    z.roads[i] = Road { them: zone, fresh: [0u8; 32] }
+    if z.roads[i].open { z.news.push("the road to ${z.name_of(zone)} is closed") } 
+    z.roads[i] = Road { them: zone, scolded: z.roads[i].scolded }
     z.keeper.cut(zone)
     if z.mirrors.find_index({ m => m.zone == zone }) is .Some(k) {
         let put = std.mem.take(mut z.mirrors[k].put)
@@ -281,27 +305,26 @@ pub fn Zones.cut(mut z: Zones, zone: u8) {
 /// What came from another zone. False: end the session, for it proves nothing or talks nonsense.
 pub fn Zones.hear(mut z: Zones, now: u64, zone: u8, d: [u8]) -> bool {
     let .Some(i) = z.road(zone) else { return false }
-    if d.is_empty() || !z.roads[i].connected { return false }
-    if d[0] == SAY_HELLO {
-        // The maps must be the same, or two zones might own the same ground.
-        if d.len() != 44 || d[1] != ROAD_VERSION || d[2] != zone || d[3] != z.me || std.bytes.load_u64_le(d, 4) != z.chart.mark { return false }
-        let b: Vec<u8> = [SAY_PROOF]
-        for x in proof(z.key, z.me, zone, d[12..44]) { b.push(x) }
-        z.out.push((zone, b, true))
-        return true
-    }
-    if d[0] == SAY_PROOF {
-        if z.roads[i].open || !same(d[1..], proof(z.key, zone, z.me, z.roads[i].fresh)) { return false }
+    if d.is_empty() || !z.roads[i].stands { return false }
+    if d[0] == SAY_TALLY {
+        let .Some(theirs) = Passed.read(d[1..]) else { return false }
+        let ours = z.keeper.tally(zone)
+        let (old, young) = (ours.is_older(theirs), theirs.is_older(ours))
+        if old || young {
+            if z.roads[i].scolded == 0 || now > z.roads[i].scolded + 60000 {
+                z.roads[i].scolded = std.num.max(now, 1)
+                z.news.push("THE ROAD TO ${z.name_of(zone)} STAYS CLOSED: ${if old { "our" } else { "their" }} store is an older copy than ${if old { "theirs" } else { "ours" }}, and people who crossed since would be doubled or lost. Start all zones on copies that were made while all of them were stopped")
+            }
+            return false
+        }
         z.roads[i].open = true
-        z.news.push("the road to ${z.name_of(zone)} is open")
         z.roads[i].heard = now
+        z.news.push("the road to ${z.name_of(zone)} is open")
         z.keeper.retry()
         return true
     }
-    if !z.roads[i].open {
-        // They may be sure of us before we are of them, and views may overtake the proof.
-        return true
-    }
+    // Views may overtake the tally.
+    if !z.roads[i].open { return true }
     z.roads[i].heard = now
     if d[0] == SAY_WORD {
         let .Some(w) = Word.read(d[1..]) else { return false }
@@ -372,17 +395,19 @@ pub fn Zones.finish(mut z: Zones, now: u64, mut s: net.Server) {
     z.ghosts.retain({ g => t < g.1 })
     if now >= z.next_retry {
         z.next_retry = now + 1000
+        for uid in z.pressing.keys() { if (z.pressing.lookup(uid) ?? 0) + 2 < z.tick { let _ = z.pressing.remove(uid) } }
         z.keeper.retry()
         // Clients of people near a border who have not arrived there yet get a new ticket.
         for q in z.keeper.waiting() { z.ticket(q.0, q.1) }
         z.send_on()
-        for i in 0..z.roads.len() { if z.roads[i].connected && now > z.roads[i].heard + ROAD_SILENCE {
+        for i in 0..z.roads.len() { if z.roads[i].stands && now > z.roads[i].heard + ROAD_SILENCE {
             let zone = z.roads[i].them
             z.cut(zone)
         } }
     }
     z.speak()
     z.tick += 1
+    z.keeper.now = z.tick.to_u64()
 }
 /// Puts what the keeper says into `out`. `finish` does it; call it also between ticks, when a write has become safe, so that nobody waits.
 pub fn Zones.speak(mut z: Zones) {
@@ -445,24 +470,53 @@ pub fn Zones.walk(mut z: Zones, uid: u32, x: f32, y: f32) -> Step {
     if z.travels.find_index({ t => t.uid == uid }) is .Some(i) {
         let to = z.travels[i].to
         if z.keeper.ready(uid, to) { return .Go(to) }
+        z.pressing.insert(uid, z.tick)
+        z.ask(uid, to, true)
     }
     let .Some(mine) = z.chart.area(z.me) else { return .Stay }
     for i in 0..z.mirrors.len() {
         let to = z.mirrors[i].zone
         let .Some(a) = z.chart.area(to) else { continue }
         let far = a.outside(x, y)
-        if far < z.desc.early {
-            if !z.keeper.asked(uid, to) {
-                z.keeper.ask(uid, to)
-                z.ticket(uid, to)
-            }
-        } else if far > z.desc.early + 10.0 && z.keeper.asked(uid, to) && !z.travels.any({ t => t.uid == uid && t.to == to }) { z.keeper.withdraw(uid, to) }
+        if far < z.desc.early { z.ask(uid, to, false) } else if far > z.desc.early + 10.0 && z.keeper.asked(uid, to) && !z.travels.any({ t => t.uid == uid && t.to == to }) { z.keeper.withdraw(uid, to) }
     }
     if mine.outside(x, y) <= z.desc.hold { return .Stay }
-    if z.chart.at(x, y) is .Some(to) { if z.keeper.ready(uid, to) { return .Go(to) } }
+    if z.chart.at(x, y) is .Some(to) {
+        if z.keeper.ready(uid, to) { return .Go(to) }
+        z.pressing.insert(uid, z.tick)
+        z.ask(uid, to, true)
+    }
+    let at = z.wall(x, y)
+    .Stop { x: at.0, z: at.1 }
+}
+/// The place nearest to this one from which nobody has to be handed over.
+fn Zones.wall(z: Zones, x: f32, y: f32) -> (f32, f32) {
+    let .Some(mine) = z.chart.area(z.me) else { return (x, y) }
     // A hair inside, so that rounding does not bring them here again.
     let h = z.desc.hold * 0.99
-    .Stop { x: x.clamp(mine.x0 - h, mine.x1 + h), z: y.clamp(mine.z0 - h, mine.z1 + h) }
+    (x.clamp(mine.x0 - h, mine.x1 + h), y.clamp(mine.z0 - h, mine.z1 + h))
+}
+/// Ticks a seat is held at least, so that a client has time to use it, and at most while others at the border want it.
+const SIT: u64 = 40
+const SIT_LONG: u64 = 200
+/// Asks for a seat in another zone. When all that we may have there are held, somebody who stands at the border takes the one that has been
+/// held longest by one who does not: a crowd that only stands about near a border cannot close it.
+fn Zones.ask(mut z: Zones, uid: u32, to: u8, urgent: bool) {
+    if z.keeper.asked(uid, to) { return }
+    if z.keeper.held(to) >= z.keeper.seats {
+        if !urgent { return }
+        let (tick, idle): (u64, u32) = (z.tick.to_u64(), 0)
+        for s in z.keeper.asks {
+            if s.to != to || tick < s.since + SIT { continue }
+            if z.pressing.lookup(s.uid) is .Some(t) { if t + 2 >= z.tick && tick < s.since + SIT_LONG { continue } }
+            idle = s.uid
+            break
+        }
+        if idle == 0 { return }
+        z.keeper.withdraw(idle, to)
+    }
+    z.keeper.ask(uid, to)
+    z.ticket(uid, to)
 }
 /// Sends somebody to a place in any zone, near or apart. They play on here until the way is ready; then `walk` says `Go`.
 /// False if there is no such zone or it is down now.
@@ -470,8 +524,7 @@ pub fn Zones.travel(mut z: Zones, uid: u32, to: u8, x: f32, y: f32) -> bool {
     if !z.keeper.here(uid) || !z.is_open(to) { return false }
     z.stay(uid)
     z.travels.push(Travel { uid, to, x, z: y })
-    z.keeper.ask(uid, to)
-    z.ticket(uid, to)
+    z.ask(uid, to, true)
     true
 }
 /// Calls a `travel` off.

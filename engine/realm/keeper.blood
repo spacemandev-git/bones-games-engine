@@ -30,6 +30,23 @@ pub const MAX_RECORD: u64 = 262144
 /// Nobody moves this often. Beyond it a zone that talks nonsense could make another one count too far.
 const MAX_EPOCH: u32 = 0x7fffffff
 
+/// How many people went over to one other zone and came from it, ever. Written together with the row of each of them, so whoever starts
+/// one of two zones on an older copy of its store can be told: then one has taken more than the other has given.
+@derive(Copy, Eq) pub struct Passed { pub given: u64 = 0, pub sure: u64 = 0, pub taken: u64 = 0 }
+/// Rows from here on are tallies: this and the number of the other zone. People have smaller numbers.
+const TALLIES: u32 = 16777216
+fn Passed.row(t: Passed) -> Vec<u8> {
+    let b = std.bytes.Bytes.with_capacity(24)
+    b.push_u64_le(t.given)
+    b.push_u64_le(t.sure)
+    b.push_u64_le(t.taken)
+    std.bytes.Bytes.into_vec(move b)
+}
+fn Passed.read(d: [u8]) -> Option<Passed> { if d.len() != 24 { .None } else { .Some(Passed { given: std.bytes.load_u64_le(d, 0), sure: std.bytes.load_u64_le(d, 8), taken: std.bytes.load_u64_le(d, 16) }) } }
+/// Whether the books behind `mine` are older than those behind `theirs`: they took somebody whom mine never gave, or are sure of one
+/// whom mine never took. Both cannot happen by crashes, for nothing is said before it is on disk.
+pub fn Passed.is_older(mine: Passed, theirs: Passed) -> bool { theirs.taken > mine.given || theirs.sure > mine.taken }
+
 /// Rows to put in the store, all of them or none. `n` counts up from 1 in every run.
 pub struct BookWrite { pub n: u64, pub rows: Vec<(u32, Vec<u8>)> }
 
@@ -52,7 +69,7 @@ priv struct BookRow {
     /// The write that brought this epoch and place.
     moved: u64 = 0
 }
-@derive(Copy) priv struct Seat { uid: u32, to: u8, ready: bool = false, refused: bool = false }
+@derive(Copy) priv struct Seat { uid: u32, to: u8, since: u64 = 0, ready: bool = false, refused: bool = false }
 @derive(Copy) priv struct Expected { uid: u32, epoch: u32, from: u8 }
 @derive(Copy) priv struct Owed { n: u64, to: u8, uid: u32, epoch: u32 }
 
@@ -63,8 +80,11 @@ priv struct BookRow {
 /// feed `hear`; call `retry` every second. Words may be lost, repeated and overtake each other.
 pub struct Keeper {
     pub me: u8
-    /// Guests that still find a seat.
+    /// Guests from each other zone that find a seat.
     pub seats: u64 = 256
+    /// The time, in any unit: seats remember since when they are held.
+    pub now: u64 = 0
+    tallies: Map<u8, Passed>
     rows: Map<u32, BookRow>
     /// Seats asked for in other zones, for people here.
     asks: Vec<Seat> = []
@@ -82,7 +102,7 @@ pub struct Keeper {
     /// Who has just come from another zone, to be put into the world.
     pub arrived: Vec<u32> = []
 }
-pub fn Keeper.new(me: u8) -> Keeper { Keeper { me, rows: Map.new<u32, BookRow>(), clients: Set.new<u32>() } }
+pub fn Keeper.new(me: u8) -> Keeper { Keeper { me, tallies: Map.new<u8, Passed>(), rows: Map.new<u32, BookRow>(), clients: Set.new<u32>() } }
 
 fn row_bytes(r: BookRow) -> Vec<u8> {
     let b = std.bytes.Bytes.with_capacity(r.record.len() + 6)
@@ -95,16 +115,35 @@ fn row_bytes(r: BookRow) -> Vec<u8> {
 }
 /// Takes a row as it was written, before anything else. False if it is not one of ours.
 pub fn Keeper.load(mut k: Keeper, uid: u32, row: [u8]) -> bool {
+    if uid >= TALLIES {
+        let .Some(t) = Passed.read(row) else { return false }
+        k.tallies.insert((uid & 255).to_u8(), t)
+        return true
+    }
     if row.len() < 6 || row[0] > 2 || std.bytes.load_u32_le(row, 2) > MAX_EPOCH { return false }
     let place = if row[0] == 0 { Place.Here } else if row[0] == 1 { Place.Given(row[1]) } else { Place.Gone(row[1]) }
     if place is .Given(_) { k.giving.push(uid) }
     k.rows.insert(uid, BookRow { epoch: std.bytes.load_u32_le(row, 2), place, record: row[6..].to_vec() })
     true
 }
-fn Keeper.place_row(mut k: Keeper, uid: u32, epoch: u32, place: Place, record: [u8]) {
+/// What went to and came from another zone.
+pub fn Keeper.tally(k: Keeper, zone: u8) -> Passed { k.tallies.lookup(zone) ?? Passed {} }
+fn Keeper.count_one(mut k: Keeper, zone: u8, more: Passed) -> (u32, Vec<u8>) {
+    let t = k.tally(zone)
+    let n = Passed { given: t.given + more.given, sure: t.sure + more.sure, taken: t.taken + more.taken }
+    k.tallies.insert(zone, n)
+    (TALLIES | zone.to_u32(), n.row())
+}
+/// One write: the player's row and, when they moved, the tallies it changes. `from`: who gave them, for an arrival.
+fn Keeper.place_row(mut k: Keeper, uid: u32, epoch: u32, place: Place, record: [u8], from: u8) {
     k.count += 1
     let r = BookRow { epoch, place, record: record.to_vec(), moved: k.count }
-    k.writes.push(BookWrite { n: k.count, rows: [(uid, row_bytes(r))] })
+    let rows: Vec<(u32, Vec<u8>)> = [(uid, row_bytes(r))]
+    // Whom we gave away has arrived there if they say so, and also if somebody hands them back to us first.
+    if k.place(uid) is .Some(.Given(z)) { rows.push(k.count_one(z, Passed { sure: 1 })) }
+    if place is .Given(z) { rows.push(k.count_one(z, Passed { given: 1 })) }
+    if from != 0 { rows.push(k.count_one(from, Passed { taken: 1 })) }
+    k.writes.push(BookWrite { n: k.count, rows })
     k.rows.insert(uid, r)
     k.giving.retain({ g => g != uid })
     if place is .Given(_) { k.giving.push(uid) }
@@ -125,8 +164,8 @@ pub fn Keeper.leaving(k: Keeper) -> u64 { k.giving.len() }
 
 /// A new player, here. False if the number is taken.
 pub fn Keeper.born(mut k: Keeper, uid: u32, record: [u8]) -> bool {
-    if uid == 0 || k.rows.contains(uid) || record.len() > MAX_RECORD { return false }
-    k.place_row(uid, 1, .Here, record)
+    if uid == 0 || uid >= TALLIES || k.rows.contains(uid) || record.len() > MAX_RECORD { return false }
+    k.place_row(uid, 1, .Here, record, 0)
     true
 }
 /// Saves people who are here, all in one write: a trade saves both sides. If one of them is not here, nothing is saved.
@@ -146,16 +185,18 @@ fn Keeper.seat(k: Keeper, uid: u32, to: u8) -> Option<u64> { k.asks.find_index({
 /// Asks a zone for a seat for somebody here. Asking again does nothing.
 pub fn Keeper.ask(mut k: Keeper, uid: u32, to: u8) {
     if to == k.me || !k.here(uid) || k.seat(uid, to) is .Some(_) { return }
-    k.asks.push(Seat { uid, to })
+    k.asks.push(Seat { uid, to, since: k.now })
     k.out.push((to, Word { say: .Ask, uid, epoch: k.epoch(uid) + 1 }))
 }
 /// Gives the seat back.
 pub fn Keeper.withdraw(mut k: Keeper, uid: u32, to: u8) {
-    let .Some(i) = k.seat(uid, to) else { return }
-    let _ = k.asks.swap_remove(i) catch { std.NotFound { .. } => return }
+    if k.seat(uid, to) is .None { return }
+    k.asks.retain({ s => s.uid != uid || s.to != to })
     k.out.push((to, Word { say: .Never, uid, epoch: k.epoch(uid) + 1 }))
 }
 pub fn Keeper.asked(k: Keeper, uid: u32, to: u8) -> bool { k.seat(uid, to) is .Some(_) }
+/// Seats that are held or asked for in a zone.
+pub fn Keeper.held(k: Keeper, to: u8) -> u64 { k.asks.filter({ s => s.to == to }).len() }
 /// Seats that have been asked for and are not ready.
 pub fn Keeper.waiting(k: Keeper) -> Vec<(u32, u8)> { [(s.uid, s.to) for s in k.asks if !s.ready] }
 /// Whether `give` would work: the zone has a seat, and the player's client is connected to it.
@@ -170,7 +211,7 @@ pub fn Keeper.post(mut k: Keeper, uid: u32, to: u8, record: [u8]) -> bool {
     let epoch = k.epoch(uid) + 1
     for s in k.asks { if s.uid == uid && s.to != to { k.out.push((s.to, Word { say: .Never, uid, epoch })) } }
     k.asks.retain({ s => s.uid != uid })
-    k.place_row(uid, epoch, .Given(to), record)
+    k.place_row(uid, epoch, .Given(to), record, 0)
     true
 }
 /// Says `Give`, if what it says is on disk.
@@ -219,7 +260,7 @@ pub fn Keeper.hear(mut k: Keeper, from: u8, w: Word) {
             if k.guests.find_index({ g => g.uid == w.uid }) is .Some(i) {
                 if k.guests[i].epoch > w.epoch { return }
                 k.guests[i] = Expected { uid: w.uid, epoch: w.epoch, from }
-            } else if k.guests.len() < k.seats { k.guests.push(Expected { uid: w.uid, epoch: w.epoch, from }) } else {
+            } else if k.guests.filter({ g => g.from == from }).len() < k.seats { k.guests.push(Expected { uid: w.uid, epoch: w.epoch, from }) } else {
                 k.out.push((from, Word { say: .No, uid: w.uid, epoch: w.epoch }))
                 return
             }
@@ -234,7 +275,7 @@ pub fn Keeper.hear(mut k: Keeper, from: u8, w: Word) {
         .Never => k.guests.retain({ g => g.uid != w.uid || g.from != from || g.epoch > w.epoch })
         .Give => {
             if have < w.epoch {
-                k.place_row(w.uid, w.epoch, .Here, w.record)
+                k.place_row(w.uid, w.epoch, .Here, w.record, from)
                 k.guests.retain({ g => g.uid != w.uid || g.epoch > w.epoch })
                 k.arrived.push(w.uid)
             }
@@ -245,7 +286,7 @@ pub fn Keeper.hear(mut k: Keeper, from: u8, w: Word) {
         }
         .Got => {
             if have != w.epoch || k.place(w.uid) != .Some(.Given(from)) { return }
-            k.place_row(w.uid, w.epoch, .Gone(from), [])
+            k.place_row(w.uid, w.epoch, .Gone(from), [], 0)
         }
     }
 }
@@ -290,6 +331,6 @@ pub fn Word.read(d: [u8]) -> Option<Word> {
     let say: Say = match d[0] { 0 => .Ask, 1 => .Ready, 2 => .No, 3 => .Never, 4 => .Give, _ => .Got }
     let uid = std.bytes.load_u32_le(d, 1)
     let epoch = std.bytes.load_u32_le(d, 5)
-    if uid == 0 || epoch == 0 || epoch > MAX_EPOCH { return .None }
+    if uid == 0 || uid >= TALLIES || epoch == 0 || epoch > MAX_EPOCH { return .None }
     .Some(Word { say, uid, epoch, record: d[9..].to_vec() })
 }

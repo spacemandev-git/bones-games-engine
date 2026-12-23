@@ -1,7 +1,7 @@
 namespace realm
 
 /// One process as the test sees it: its books, its store, and what the store has not put on disk yet.
-priv struct Side { up: bool = true, k: Keeper, disk: Vec<Vec<u8>>, late: Vec<BookWrite> = [], crowd: bool, mark: u64 = 0 }
+priv struct Side { up: bool = true, k: Keeper, disk: Vec<Vec<u8>>, passed: Vec<Passed>, late: Vec<BookWrite> = [], crowd: bool, mark: u64 = 0 }
 /// Everything there is at one moment. Words that were ever said stay in `air` for good: each may arrive at any later
 /// moment, any number of times, or never. So every loss, delay, repeat and change of order is among the paths.
 priv struct Moment { sides: Vec<Side>, air: Vec<Vec<u8>>, crashes: u64, depth: u64 }
@@ -26,12 +26,13 @@ fn insert(mut air: Vec<Vec<u8>>, move word: Vec<u8>) {
 fn Side.sync(mut s: Side) {
     if s.late.is_empty() { return }
     let w = s.late.remove(0) catch { std.NotFound { .. } => return }
-    for r in w.rows { s.disk[r.0.to_u64()] = r.1.clone() }
+    for r in w.rows { if r.0 >= TALLIES { s.passed[(r.0 & 255).to_u64()] = Passed.read(r.1) ?? Passed {} } else { s.disk[r.0.to_u64()] = r.1.clone() } }
     s.k.on_disk(w.n)
 }
 fn Side.start(mut s: Side, me: u8) {
     s.k = Keeper.new(me)
     for uid in 1..s.disk.len() { if !s.disk[uid].is_empty() { assert s.k.load(uid.to_u32(), s.disk[uid]) } }
+    for z in 1..s.passed.len() { assert s.k.load(TALLIES | z.to_u32(), s.passed[z].row()) }
     s.up = true
     if s.crowd { for uid in 1..s.disk.len() { let _ = s.k.clients.insert(uid.to_u32()) } }
     s.k.retry()
@@ -87,7 +88,24 @@ fn Moment.digest(m: Moment, air: bool) -> u64 {
 
 /// The promise. In the books as they are now (on disk, for a process that is down), and also in what is on disk everywhere:
 /// each player is in exactly one place, the coins are all there, and nobody plays in two zones.
-fn Moment.whole(m: Moment, people: u32, coins: u64) -> bool { m.sound(people, coins, false) && m.sound(people, coins, true) }
+fn Moment.whole(m: Moment, people: u32, coins: u64) -> bool { m.sound(people, coins, false) && m.sound(people, coins, true) && m.counted(people, false) && m.counted(people, true) }
+/// What two zones have counted of each other differs by exactly those who are on their way between them, as the rows tell. So a road never
+/// stays closed for nothing, whoever crashed when; and the counts need no place in a digest, for the rows say what matters of them.
+fn Moment.counted(m: Moment, people: u32, only_disk: bool) -> bool {
+    for a in 0..m.sides.len() { for b in 0..m.sides.len() {
+        if a == b { continue }
+        let (way, there): (u64, u64) = (0, 0)
+        for uid in 1..=people {
+            let r = m.sides[a].row(uid, only_disk)
+            if r.place != .Given((b + 1).to_u8()) { continue }
+            if m.sides[b].row(uid, only_disk).epoch < r.epoch { way += 1 } else { there += 1 }
+        }
+        let (x, y) = (m.sides[a].tally(b + 1, only_disk), m.sides[b].tally(a + 1, only_disk))
+        if x.given != y.taken + way || y.taken != x.sure + there || x.is_older(y) { return false }
+    } }
+    true
+}
+fn Side.tally(s: Side, zone: u64, only_disk: bool) -> Passed { if s.up && !only_disk { s.k.tally(zone.to_u8()) } else { s.passed[zone] } }
 fn Moment.sound(m: Moment, people: u32, coins: u64, only_disk: bool) -> bool {
     let sum: u64 = 0
     for uid in 1..=people {
@@ -249,7 +267,7 @@ const LATEST: u64 = 6
 @derive(Eq) priv struct Walk { moments: u64, moved: u64, latest: u64, broken: str = "" }
 /// Walks through every moment that can be reached and checks the promise in each.
 fn walk(b: Bounds, homes: [u8]) -> Walk {
-    let start = Moment { sides: Vec.from_fn(b.zones.to_u64()) { i => Side { k: Keeper.new((i + 1).to_u8()), disk: Vec.from_fn(b.people.to_u64() + 1) { _ => [] }, crowd: !b.clients } }, air: [], crashes: 0, depth: 0 }
+    let start = Moment { sides: Vec.from_fn(b.zones.to_u64()) { i => Side { k: Keeper.new((i + 1).to_u8()), disk: Vec.from_fn(b.people.to_u64() + 1) { _ => [] }, passed: Vec.filled(4, Passed {}), crowd: !b.clients } }, air: [], crashes: 0, depth: 0 }
     for i in 0..start.sides.len() { start.sides[i].start((i + 1).to_u8()) }
     for uid in 1..=b.people {
         let i = homes[uid.to_u64() - 1].to_u64() - 1
@@ -301,4 +319,37 @@ test "two who trade and cross: no coin is lost or doubled" {
     assert w.broken == ""
     assert w.moved > 0
     assert w.latest < LATEST
+}
+/// A zone that starts again on what its store held after so many of its writes.
+fn from_copy(id: u8, writes: [BookWrite], upto: u64) -> Keeper {
+    let k = Keeper.new(id)
+    let rows: Map<u32, Vec<u8>> = Map.new<u32, Vec<u8>>()
+    for w in writes { if w.n <= upto { for r in w.rows { rows.insert(r.0, r.1.clone()) } } }
+    rows.for_each { uid, row => assert k.load(uid, row) }
+    k
+}
+test "copies of two zones made at different moments are told apart from a crash, whichever is older" {
+    let (a, b) = (Keeper.new(1), Keeper.new(2))
+    assert a.born(5, b"1000 gold")
+    a.on_disk(1)
+    assert a.post(5, 2, b"1000 gold")
+    a.on_disk(2)
+    for w in move std.mem.take(mut a.out) { b.hear(1, w.1) }
+    b.on_disk(1)
+    for w in move std.mem.take(mut b.out) { a.hear(2, w.1) }
+    a.on_disk(3)
+    assert !a.here(5) && b.here(5)
+    // A's copy from before the crossing, B's from after it: the player would be in both.
+    let (a1, b1) = (from_copy(1, a.writes, 1), from_copy(2, b.writes, 1))
+    assert a1.here(5) && b1.here(5)
+    assert a1.tally(2).is_older(b1.tally(1)) && !b1.tally(1).is_older(a1.tally(2))
+    // The other way round they would be nowhere.
+    let (a2, b2) = (from_copy(1, a.writes, 3), from_copy(2, b.writes, 0))
+    assert !a2.here(5) && !b2.here(5) && a2.leaving() == 0
+    assert b2.tally(1).is_older(a2.tally(2)) && !a2.tally(2).is_older(b2.tally(1))
+    // Every other pair is one that crashes can bring about, and mends itself.
+    for n in 0..4u64 { for m in 0..2u64 {
+        let (x, y) = (from_copy(1, a.writes, n), from_copy(2, b.writes, m))
+        assert (x.tally(2).is_older(y.tally(1)) || y.tally(1).is_older(x.tally(2))) == (n < 2 && m == 1 || n == 3 && m == 0)
+    } }
 }
