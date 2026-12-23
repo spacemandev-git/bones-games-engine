@@ -49,6 +49,7 @@ Each has a test that reaches it: `hostile_tests.blood`, `socket_tests.blood`, `r
 | What strangers can make grow | Default | Beyond it |
 |---|---|---|
 | connections in all | `connections` 4,096, at most 1,048,576 | hung up on, counted in `full` |
+| who may connect at all | `allow`, empty: everybody | hung up on before anything is read, counted in `foreign`; they take nobody's place |
 | connections from one address | `per_address` 32 | hung up on (behind a proxy: 429), counted in `crowded` |
 | connections that have not finished their greeting | `greeting` 1,024 | the oldest of them has to go |
 | time to greet; length of the request | `greet_ms` 5 s; 8 KB | hung up on; 431 |

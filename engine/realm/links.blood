@@ -6,25 +6,36 @@ const CALL_ROAD: u16 = 2
 /// How long a caller may take to prove who they are, and how often a closed road is tried again.
 const PROVE_MS: u64 = 2000
 const DIAL_MS: u64 = 1000
+/// Connections that have not proven anything: when one more comes, the oldest goes. A zone is done within a moment.
+const KNOCKS: u64 = 64
+/// Messages a caller may need until they have a session.
+const SAYS: u32 = 8
 
+/// A connection that has not proven to be a zone, and how much it has said.
+@derive(Copy) priv struct Knock { id: u64, since: u64, said: u32 = 0 }
 /// Somebody who called us. `zone` is 0 until they have proven to be one.
-priv struct Caller { id: u64, session: net.Session, zone: u8 = 0, asked: [u8; 32], since: u64 }
+priv struct Caller { id: u64, session: net.Session, zone: u8 = 0, meeting: Meeting, since: u64 }
 /// A zone we call, again and again.
-priv struct Dialled { zone: u8, url: str, socket: ws.Client, session: net.Session, open: bool = false, greeted: bool = false, again: u64 = 0, idle: bool = true }
+priv struct Dialled { zone: u8, url: str, socket: ws.Client, session: net.Session, meeting: Option<Meeting> = .None, asked: bool = false, greeted: bool = false, again: u64 = 0, idle: bool = true }
 
 /// The sockets between the processes of a world: one encrypted session for each pair, called by the zone with the higher number.
-/// Whoever calls has to answer a question that only the realm's key answers, before anything they say is believed and before
-/// the session that stood until then is given up. The other way round, only a process with that key can be what they called.
+/// Whoever calls has to prove who they are (`Meeting`) before anything they say is believed and before the session that stood until
+/// then is given up. The other way round, only a process with the realm's key can be what they called.
 pub struct Links {
     server: ws.Server
     porter: net.Porter
     key: RealmKey
     me: u8
+    /// `ws.Server.foreign`, when we last looked.
+    foreign: u64 = 0
+    knocks: Vec<Knock> = []
     callers: Vec<Caller> = []
     dialled: Vec<Dialled> = []
     events: Vec<ws.Event> = []
     /// Callers who could not prove to be a zone.
     pub strangers: u64 = 0
+    /// When the log was last told of one, and of a zone that does not take us: once a minute is enough.
+    told: u64 = 0
 }
 const LINK_GAME: str = "bones zones"
 fn dice() -> [u8; 32] needs { std.sys.Random, std.os.Libc } fails { std.os.Errno } { key_of(std.sys.Random.bytes(32)?) }
@@ -35,24 +46,29 @@ fn port_of(at: str) -> u16 {
 }
 pub fn Links.open(z: Zones) -> Links needs { std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Dns, std.os.Libc } fails { std.sys.IoError, std.os.Errno } {
     let at = if z.chart.find(z.me) is .Some(i) { z.chart.zones[i].link.clone() } else { "" }
-    let home = at.starts_with("127.") || at.starts_with("localhost")
-    let server = ws.Server.open(ws.ServerDesc { port: port_of(at), lan: !home, udp: false, connections: 512, per_address: 512, greeting: 64, max_waiting: 8388608 })?
+    let .Some(place) = link_of(at) else { fail std.sys.IoError { kind: .Invalid, path: "link=$at" } }
+    // Only this machine can reach a zone whose link is 127.0.0.1.
+    let home = place.0 == ws.LOOPBACK
+    let doors: Vec<u64> = []
+    for o in z.chart.zones { if o.id > z.me { if link_of(o.link) is .Some(p) { doors.push(p.0) } } }
+    // Nobody calls the zone with the highest number; an empty list would let everybody in, and 0 is no address.
+    if doors.is_empty() { doors.push(0) }
+    let server = ws.Server.open(ws.ServerDesc { allow: doors, port: place.1, lan: !home, udp: false, connections: 512, per_address: 512, greeting: KNOCKS, greet_ms: PROVE_MS, bye_ms: 500, max_waiting: 40 * MAX_RECORD })?
     let secret = z.key.links
-    let l = Links { server, porter: net.Porter.new(net.PorterDesc { game: LINK_GAME, version: ROAD_VERSION.to_u32(), half_open: 64 }, secret, dice()?), key: z.key, me: z.me }
+    let l = Links { server, porter: net.Porter.new(net.PorterDesc { game: LINK_GAME, version: ROAD_VERSION.to_u32(), half_open: 64, limits: ROAD }, secret, dice()?), key: z.key, me: z.me }
     for o in z.chart.zones { if o.id < z.me {
         l.dialled.push(Dialled { zone: o.id, url: "ws://${o.link}", socket: ws.Client.dial("ws://127.0.0.1:0"), session: net.Session.dial(net.ServerKey.of(secret), LINK_GAME, 0, [], [0u8; 32], 0) })
     } }
     l
 }
-fn answer_to(key: RealmKey, from: u8, to: u8, question: [u8]) -> Vec<u8> {
-    let b = std.bytes.Bytes.new()
-    b.push_str("link")
-    b.push_byte(from)
-    b.push_byte(to)
-    b.push_bytes(question)
-    let out: Vec<u8> = [from]
-    for x in std.hash.blake3_keyed(key.roads, b) { out.push(x) }
-    out
+/// A road carries the largest record in one piece, and several that wait.
+const ROAD: net.Limits = net.Limits { message: MAX_RECORD + 1024, memory: 4 * MAX_RECORD, waiting: 32 * MAX_RECORD, patience: 20000 }
+/// What the two ends of one session have in common and nobody else knows: its first keys, that of the caller first.
+fn bind_of(caller: [u8], called: [u8]) -> [u8; 32] {
+    let b = std.bytes.Bytes.with_capacity(64)
+    b.push_bytes(caller)
+    b.push_bytes(called)
+    std.hash.blake3_derive_key("bones realm meeting 1", b)
 }
 /// Takes in what came, and hands it to `z`. Does not wait. `now` in milliseconds.
 pub fn Links.pump(mut l: Links, mut z: Zones, now: u64) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Dns, std.os.Libc, std.tasks.Tasks } fails { std.sys.IoError, std.os.Errno } {
@@ -61,15 +77,22 @@ pub fn Links.pump(mut l: Links, mut z: Zones, now: u64) needs { std.sys.Net, std
         match move e {
             .Message { id, data } => l.heard(mut z, now, id, data)?
             .Closed { id, .. } => l.lose(mut z, id)
+            .Opened(id) => l.knock(mut z, now, id)
             _ => ()
         }
     }
+    if l.server.foreign > l.foreign {
+        l.strangers += l.server.foreign - l.foreign
+        l.foreign = l.server.foreign
+        l.tell_of(mut z, now, "somebody called from an address that is no zone's in the map")
+    }
     // Who does not say who they are has no business here.
     let dead: Vec<u64> = []
+    for k in l.knocks { if now > k.since + PROVE_MS { dead.push(k.id) } }
     for c in l.callers {
-        if c.zone == 0 && now > c.since + PROVE_MS { dead.push(c.id) }
+        if c.zone == 0 && c.since == 0 { dead.push(c.id) }
         // Silent for so long that the road was closed: they call again.
-        if c.zone != 0 && !z.is_connected(c.zone) { dead.push(c.id) }
+        if c.zone != 0 && !z.stands(c.zone) { dead.push(c.id) }
     }
     for id in dead {
         l.server.close(id, 4001, "call again")
@@ -77,20 +100,40 @@ pub fn Links.pump(mut l: Links, mut z: Zones, now: u64) needs { std.sys.Net, std
     }
     for i in 0..l.dialled.len() { l.call(mut z, now, i)? }
 }
+/// Somebody has connected, from an address in the map: `ws.Server` hangs up on all others.
+fn Links.knock(mut l: Links, mut z: Zones, now: u64, id: u64) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    if l.knocks.len() >= KNOCKS {
+        let old = l.knocks[0].id
+        l.strangers += 1
+        l.server.close(old, 4001, "call again")
+        l.lose(mut z, old)
+    }
+    l.knocks.push(Knock { id, since: now })
+}
 fn Links.caller(l: Links, id: u64) -> Option<u64> { l.callers.find_index({ c => c.id == id }) }
 fn Links.heard(mut l: Links, mut z: Zones, now: u64, id: u64, data: [u8]) needs { std.sys.Clock, std.sys.Random, std.os.Libc } fails { std.os.Errno } {
     let .Some(i) = l.caller(id) else {
+        // Closed a moment ago, and still talking.
+        let .Some(k) = l.knocks.find_index({ q => q.id == id }) else { return }
+        l.knocks[k].said += 1
+        if l.knocks[k].said > SAYS {
+            l.strangers += 1
+            l.server.close(id, 4002, "not one of us")
+            l.lose(mut z, id)
+            return
+        }
         match move l.porter.answer(now, id, data) {
             .Reply(b) => { let _ = l.server.send(id, b) }
             .Welcome { session, .. } => {
-                let asked = dice()?
                 let s = move session
-                let _ = s.tell(CALL_LINK, asked, true)
-                l.callers.push(Caller { id, session: s, asked, since: now })
+                let meeting = Meeting { bind: bind_of(s.in_key, s.out_key), question: dice()? }
+                let _ = s.tell(CALL_LINK, meeting.question, true)
+                l.callers.push(Caller { id, session: s, meeting, since: now })
             }
             .Drop => {
                 l.strangers += 1
                 l.server.close(id, 4002, "not one of us")
+                l.lose(mut z, id)
             }
         }
         return
@@ -100,16 +143,21 @@ fn Links.heard(mut l: Links, mut z: Zones, now: u64, id: u64, data: [u8]) needs 
     for m in move std.mem.take(mut l.callers[i].session.mail) {
         let zone = l.callers[i].zone
         if zone != 0 { good = good && m.call == CALL_ROAD && z.hear(now, zone, m.data) } else {
-            let who = if m.data.is_empty() { 0 } else { m.data[0] }
-            if m.call != CALL_LINK || who <= l.me || z.road(who) is .None || !same(m.data, answer_to(l.key, who, l.me, l.callers[i].asked)) {
+            let known: Option<(u8, Vec<u8>)> = if m.call == CALL_LINK { z.welcome(now, l.callers[i].meeting, m.data) } else { .None }
+            let .Some(w) = known else {
                 good = false
                 l.strangers += 1
+                l.tell_of(mut z, now, "somebody called and could not prove to be a zone: a stranger, or a zone with another key or another map")
                 break
             }
             // It is them. If a session of theirs still stands, that process is gone or has given it up.
-            for c in mut l.callers { if c.zone == who { c.zone = 0 } }
-            l.callers[i].zone = who
-            z.connected(now, who, dice()?)
+            for c in mut l.callers { if c.zone == w.0 {
+                c.zone = 0
+                c.since = 0
+            } }
+            l.callers[i].zone = w.0
+            l.knocks.retain({ k => k.id != id })
+            let _ = l.callers[i].session.tell(CALL_LINK, w.1, true)
         }
     }
     if !good || l.callers[i].session.state is .Closed(_) {
@@ -117,7 +165,13 @@ fn Links.heard(mut l: Links, mut z: Zones, now: u64, id: u64, data: [u8]) needs 
         l.lose(mut z, id)
     }
 }
+fn Links.tell_of(mut l: Links, mut z: Zones, now: u64, move what: str) {
+    if l.told != 0 && now < l.told + 60000 { return }
+    l.told = std.num.max(now, 1)
+    z.news.push(what)
+}
 fn Links.lose(mut l: Links, mut z: Zones, id: u64) {
+    l.knocks.retain({ k => k.id != id })
     let .Some(i) = l.caller(id) else { return }
     if l.callers[i].zone != 0 { z.cut(l.callers[i].zone) }
     let _ = l.callers.swap_remove(i) catch { std.NotFound { .. } => return }
@@ -127,28 +181,41 @@ fn Links.call(mut l: Links, mut z: Zones, now: u64, i: u64) needs { std.sys.Net,
     if l.dialled[i].idle {
         if now < l.dialled[i].again { return }
         l.dialled[i].socket.stop()
-        l.dialled[i].socket = ws.Client.dial_with(l.dialled[i].url, ws.ClientDesc { greet_ms: PROVE_MS, max_waiting: 8388608 })
+        l.dialled[i].socket = ws.Client.dial_with(l.dialled[i].url, ws.ClientDesc { greet_ms: PROVE_MS, max_waiting: 40 * MAX_RECORD })
         l.dialled[i].session = net.Session.dial(net.ServerKey.of(l.key.links), LINK_GAME, ROAD_VERSION.to_u32(), [l.me], dice()?, now)
+        l.dialled[i].session.limits = ROAD
         l.dialled[i].idle = false
         l.dialled[i].greeted = false
+        l.dialled[i].asked = false
+        l.dialled[i].meeting = .None
         l.dialled[i].again = now + DIAL_MS
         return
     }
     let zone = l.dialled[i].zone
     let came: Vec<Vec<u8>> = []
     l.dialled[i].socket.poll(now, mut came)
-    for d in came { let _ = l.dialled[i].session.receive(now, d) }
+    for d in came {
+        let _ = l.dialled[i].session.receive(now, d)
+        // As soon as there are keys: later they change.
+        if l.dialled[i].meeting is .None && l.dialled[i].session.state is .Open { l.dialled[i].meeting = .Some(Meeting { bind: bind_of(l.dialled[i].session.out_key, l.dialled[i].session.in_key), question: dice()? }) }
+    }
     let good = true
     for m in move std.mem.take(mut l.dialled[i].session.mail) {
-        if l.dialled[i].greeted { good = good && m.call == CALL_ROAD && z.hear(now, zone, m.data) } else if m.call == CALL_LINK && m.data.len() == 32 {
-            let _ = l.dialled[i].session.tell(CALL_LINK, answer_to(l.key, l.me, zone, m.data), true)
-            l.dialled[i].greeted = true
-            z.connected(now, zone, dice()?)
+        if l.dialled[i].greeted {
+            good = good && m.call == CALL_ROAD && z.hear(now, zone, m.data)
+            continue
         }
+        let .Some(meeting) = l.dialled[i].meeting else { continue }
+        // What is said on the road may overtake the answer.
+        if m.call != CALL_LINK || m.data.len() != 32 { continue }
+        if !l.dialled[i].asked {
+            l.dialled[i].asked = true
+            let _ = l.dialled[i].session.tell(CALL_LINK, z.introduce(meeting, zone, m.data), true)
+        } else if z.welcomed(now, meeting, zone, m.data) { l.dialled[i].greeted = true } else { good = false }
     }
     let gone = l.dialled[i].socket.state() is .Closed { .. } || l.dialled[i].session.state is .Closed(_) || !l.dialled[i].greeted && now > l.dialled[i].again + PROVE_MS
-    if good && !gone && (!l.dialled[i].greeted || z.is_connected(zone)) { return }
-    if l.dialled[i].greeted { z.cut(zone) }
+    if good && !gone && (!l.dialled[i].greeted || z.stands(zone)) { return }
+    if l.dialled[i].greeted { z.cut(zone) } else if l.dialled[i].asked { l.tell_of(mut z, now, "${z.name_of(zone)} does not take us for a zone: the keys or the maps differ") }
     l.dialled[i].greeted = false
     l.dialled[i].idle = true
     l.dialled[i].socket.stop()

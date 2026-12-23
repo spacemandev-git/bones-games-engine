@@ -20,16 +20,15 @@ pub trait Land {
     fn mail(mut g: Self, mut s: net.Server, mut z: Zones, uid: u32, m: net.Mail);
     /// Somebody in another zone, or in this one, did something to `d.id`, with `Zones.send` or `say`.
     fn deed(mut g: Self, mut s: net.Server, mut z: Zones, d: Deed);
-    /// One step, as `World.tick`. Take `inputs_due(s, uid)` inputs for each player: after a border they have some to catch up with.
+    /// One step, as `World.tick`. Take `z.inputs_due(s, uid)` inputs for each player: after a border they have some to catch up with.
     fn tick(mut g: Self, mut s: net.Server, mut z: Zones, tick: u32);
 }
-/// How many inputs to take in this tick: one, or two while somebody catches up.
-pub fn inputs_due(mut s: net.Server, uid: u32) -> u64 { if behind(mut s, uid) > 2 { 2 } else { 1 } }
-
 /// Ticks from one saving of a player to the next: with the second in which the store gathers, what a crash can cost them.
 const SAVE_EVERY: u32 = 20
 /// Ticks somebody who came over a border stands there without a client before they go to sleep.
 const ALONE: u32 = 200
+
+const SENT_AWAY: str = "You were sent away. Try again later."
 
 /// A `World` made of a `Land` and its `Zones`.
 pub struct Province<G> {
@@ -84,6 +83,7 @@ impl<G: Land> World for Province<G> {
             .Err(why) => .Err(why)
             .Ok(uid) => {
                 if uid == 0 || uid >= FIRST_THING { return .Err("No such player.") }
+                if p.zones.is_away(uid) { return .Err(SENT_AWAY) }
                 if p.zones.keeper.place(uid) is .None {
                     let t = G.born(mut p.game, uid)
                     let record = packed(t.x, t.z, 0, t.data)
@@ -101,6 +101,7 @@ impl<G: Land> World for Province<G> {
             .Yours => {
                 if !p.playing.contains(uid) { if p.zones.wake(uid) is .Some(t) { p.begin(mut s, Traveller { used: 0, ..t }, s.tick) } }
                 tell_own(mut s, uid, CALL_YOURS, p.zones.yours(uid, s.tick + 1))
+                p.zones.come_back(uid)
             }
             .Watch => {}
             .Onwards { to, epoch } => p.zones.guide(uid, to, epoch)
@@ -120,6 +121,7 @@ impl<G: Land> World for Province<G> {
             let uid = t.uid
             p.begin(mut s, t, tick)
             tell_own(mut s, uid, CALL_YOURS, p.zones.yours(uid, tick))
+            p.zones.come_back(uid)
         }
         for d in move std.mem.take(mut p.zones.deeds) { G.deed(mut p.game, mut s, mut p.zones, d) }
         G.tick(mut p.game, mut s, mut p.zones, tick)
@@ -145,6 +147,10 @@ impl<G: Land> World for Province<G> {
                         p.crossed += 1
                         continue
                     }
+                    // Their record is too large to travel. They stay on this side, and the log says why.
+                    if t.data.len() + 12 > MAX_RECORD && (tick + uid) % 200 == 0 { p.zones.news.push("player $uid cannot cross: ${t.data.len()} bytes to carry, up to ${MAX_RECORD - 12} fit") }
+                    let at = p.zones.wall(x, y)
+                    G.stop(mut p.game, mut s, uid, at.0, at.1)
                 }
             }
             if (tick + uid) % SAVE_EVERY == 0 { p.save(uid) }
@@ -154,7 +160,12 @@ impl<G: Land> World for Province<G> {
         // Those who only watch look from where their player stands.
         for uid in p.zones.keeper.clients.items() { if !p.playing.contains(uid) { if spot(s, uid) is .Some(at) { s.look(uid, at.0, at.1) } } }
         for t in move std.mem.take(mut p.zones.tell) { tell_own(mut s, t.0, t.1, t.2) }
-        for uid in std.mem.take(mut p.zones.drops) { p.drops.push(uid) }
+        for uid in std.mem.take(mut p.zones.drops) {
+            // Whoever is dropped has left: the end of their session tells us nothing more.
+            World.leave(mut p, mut s, mut store, uid)
+            s.forget(uid)
+            p.drops.push(uid)
+        }
     }
 }
 /// The neighbours see all that is put here and decided here.
@@ -194,7 +205,12 @@ pub fn serve_zone<G: Land>(move d: RealmDesc, zd: ZonesDesc, move game: G) -> u8
             say("$why\n  --map FILE        the map of the zones\n  --zone NAME       which of them this is")
             2
         }
-        .Ok(ready) => try {
+        .Ok(ready) => {
+            if ready.accounts is .Some(_) {
+                say("zone $name: a world of several zones cannot have accounts yet. Leave out `accounts`, and let `Land.login` say who may come in.")
+                return 2
+            }
+            try {
             run_zone(move ready, zd, map, name, move game)?
             0
         } catch {
@@ -214,6 +230,7 @@ pub fn serve_zone<G: Land>(move d: RealmDesc, zd: ZonesDesc, move game: G) -> u8
                 say("zone $name: $why")
                 1
             }
+        }
         }
     }
 }
@@ -259,6 +276,7 @@ fn Ledger.keep(mut l: Ledger, mut k: Keeper, mut store: Store, desk: Desk, now: 
 fn run_zone<G: Land>(move d: RealmDesc, zd: ZonesDesc, map: str, name: str, move game: G) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Random, std.sys.Env, std.sys.Fs, std.sys.Dns, std.sys.Signals, std.os.Libc, std.tasks.Tasks } fails { std.sys.IoError, std.os.Errno, BadChart, Trouble } {
     let text = std.sys.Fs.read_text(map) catch { std.Malformed { .. } => fail BadChart { line: 0, why: "not text" }, _ => ? }
     let chart = Chart.parse(text)?
+    chart.check_links()?
     let .Some(i) = chart.zones.find_index({ z => z.name == name }) else { fail BadChart { line: 0, why: "no zone is called '$name'" } }
     let me = chart.zones[i].id
     let folder = std.path.parent(map) ?? "."
@@ -266,6 +284,7 @@ fn run_zone<G: Land>(move d: RealmDesc, zd: ZonesDesc, map: str, name: str, move
     d.port = port_of(chart.zones[i].play)
     hang_door(d.data, key.doors)?
     let world = Province.new<G>(move game, Zones.new(ZonesDesc { fields: d.server.fields, ..zd }, move chart, me, move key))
+    world.zones.began = seconds_now()
     let trace = std.sys.Env.var("REALM_MOVES") is .Some(_)
     let books = StoreDesc { folder: "${d.data}/world" }
     let line = Line.new()
@@ -305,7 +324,7 @@ fn run_zone<G: Land>(move d: RealmDesc, zd: ZonesDesc, map: str, name: str, move
             ledger.keep(mut world.zones.keeper, mut store, desk, now / 1000000)
             links.flush(mut world.zones, now / 1000000)
             r.saving(store.state)
-            for uid in std.mem.take(mut world.drops) { r.send_away(uid, now / 1000000) }
+            for uid in std.mem.take(mut world.drops) { r.send_away(uid, now / 1000000, if world.zones.is_away(uid) { SENT_AWAY } else { "You are in another zone." }) }
             for n in std.mem.take(mut store.news) { say("zone $name: $n") }
             for n in std.mem.take(mut world.zones.news) { say("zone $name: $n") }
             while std.sys.Signals.try_recv(signals)? is .Some(sig) { if sig is .Usr1 { r.report(true) } else { r.close(mut world, mut store) } }
@@ -326,11 +345,11 @@ fn note_moves(folder: str, moves: [str], now: u64) needs { std.sys.Fs } fails { 
     std.sys.Fs.write_all(fd, std.bytes.of_str(t))?
 }
 /// Ends the session of a client that has no business here any more.
-fn Realm.send_away(mut r: Realm, uid: u32, now: u64) {
+fn Realm.send_away(mut r: Realm, uid: u32, now: u64, why: str) {
     for i in 0..r.gate.guests.len() { if r.gate.guests[i].uid == uid {
         r.gate.guests[i].uid = 0
         r.gate.inside -= 1
         r.gate.server.forget(uid)
-        r.gate.send_off(i, now, GATE_NO, "You are in another zone.")
+        r.gate.send_off(i, now, GATE_NO, why)
     } }
 }
