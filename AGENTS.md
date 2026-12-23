@@ -37,7 +37,7 @@ Making a game rather than changing the engine? Follow the skill in `skills/bones
   piece you need: keep it additive, in its own commit, and say so in your report. Never change a public name others use.
 - Engine packages depend on foundation packages only; games combine them. An engine package that needs another system takes plain data or a function: `|x, z| -> f32` for ground, `geo.Hit` for casts, `geo.Heights`, `geo.Mesh`, `geo.Model`.
 - Simulation is deterministic: fixed 60 Hz ticks, seeded randomness, no clocks, no hash-map iteration order, results never depend on thread count. f32 maths is bit-identical native and in wasm.
-- Shaders are WGSL inside `const X: str = """…"""`, prefixed by `gfx.PRELUDE`. Browser limits apply: 8 storage buffers and 16 sampled textures per stage (the frame's group takes 13), 4 bind groups, no 64-bit, no subgroups, no hardware ray tracing.
+- Shaders are WGSL inside `const X: str = """…"""`, prefixed by `gfx.PRELUDE`. Browser limits apply: 8 storage buffers and 16 sampled textures per stage (the frame's group takes 11), 4 bind groups, no 64-bit, no subgroups, no hardware ray tracing.
 - Do not allocate GPU objects every frame. Do not read back from the GPU inside a frame except with `rhi.read_start`.
 - Everything here is original work. Use published papers and general knowledge, never another engine's source, shaders, assets or names. Record the paper in the package README.
 - Code is short and plain. Doc comments (`///`) say what a caller must know. No dead code, no TODO, no stubs that pretend: if something is missing, the README says so.
