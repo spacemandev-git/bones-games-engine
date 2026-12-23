@@ -33,6 +33,9 @@ pub struct Lived {
     pub tape: residents.Tape = residents.Tape {}
     /// Seconds of the machine's clock when the world opened; 0: nobody wants to know how long it was off.
     wall: u64 = 0
+    /// Where visitors come from, as `realm.Login.place`: of the one who comes in next, and of all who are here.
+    from: u64 = 0
+    places: Vec<(u32, u64)> = []
     /// Who was told that they talk to a machine: visitor and resident.
     told: Vec<(u32, u32)> = []
     /// Lines of a thinker that is asked by hand, for fast-forward and tests; `take_asks` gives what it is asked.
@@ -87,14 +90,19 @@ impl realm.World for Lived {
             net.Mover.correct(mut l.hill.people[k].at, [net.quant(s.x, 0.01), net.quant(s.z, 0.01)])
         }
     }
-    fn admit(mut l: Lived, mut store: realm.Store, who: realm.Login) -> Result<u32, str> { realm.World.admit(mut l.hill, mut store, who) }
+    fn admit(mut l: Lived, mut store: realm.Store, who: realm.Login) -> Result<u32, str> {
+        l.from = who.place
+        realm.World.admit(mut l.hill, mut store, who)
+    }
     fn enter(mut l: Lived, mut s: net.Server, mut store: realm.Store, uid: u32) {
         realm.World.enter(mut l.hill, mut s, mut store, uid)
+        l.places.push((uid, std.mem.take(mut l.from)))
         if store.get("mute/$uid") is .Some(b) { for k in 0..std.num.min(b.len() / 4, 64) { l.hill.deaf.push((uid, std.bytes.load_u32_le(b, k * 4))) } }
     }
     fn leave(mut l: Lived, mut s: net.Server, mut store: realm.Store, uid: u32) {
         l.hill.deaf.retain { d => d.0 != uid }
         l.told.retain { d => d.0 != uid }
+        l.places.retain { p => p.0 != uid }
         realm.World.leave(mut l.hill, mut s, mut store, uid)
     }
     fn mail(mut l: Lived, mut s: net.Server, mut store: realm.Store, uid: u32, m: net.Mail) { if m.call != SAY || !l.mute(mut s, mut store, uid, m) { realm.World.mail(mut l.hill, mut s, mut store, uid, m) } }
@@ -144,7 +152,7 @@ fn Lived.live(mut l: Lived, mut s: net.Server) {
         let me = l.hill.find(l.souls[i].uid) ?? continue
         if feast {
             l.souls[i].feasts += 1
-            l.v.happen(i, l.v.known.event("feast") ?? 0, "", "all seven stones stand")
+            l.v.happen(i, l.v.known.event("feast") ?? 0, residents.Who.nobody(), "all seven stones stand")
         }
         if l.v.due(i) {
             l.notice(i, me, now)
@@ -176,13 +184,17 @@ fn Lived.listen(mut l: Lived, mut s: net.Server, uid: u32, text: str) {
         }
     }
     let i = to ?? return
-    let (name, voice, who) = (l.hill.people[from].name.clone(), std.hash.fnv1a(std.bytes.of_str(l.hill.people[from].name)), l.souls[i].uid)
+    let who = l.souls[i].uid
+    // Numbers of guests begin anew with every start of the server: this start belongs to who they are.
+    let voice = if uid < realm.FIRST_GUEST { uid.to_u64() } else { std.hash.mix64(uid.to_u64() ^ l.wall << 32) }
+    let place = l.places.find_index({ p => p.0 == uid })
+    let by = residents.Who { id: voice, name: l.hill.people[from].name.clone(), from: if place is .Some(k) { l.places[k].1 } else { 0 } }
     if !l.souls[i].voices.contains(voice) && l.souls[i].voices.len() < 1000 { l.souls[i].voices.push(voice) }
     if !l.told.contains((uid, who)) {
         l.told.push((uid, who))
         s.tell(uid, SAY, labelled(who, "(I am a machine, not a person. /mute ${l.v.sheets[i].id} and you hear no more of me.)"), true)
     }
-    l.v.happen(i, residents.SPOKEN_TO, name, text)
+    l.v.happen(i, residents.SPOKEN_TO, by, text)
 }
 fn Lived.notice(mut l: Lived, i: u64, me: u64, now: u64) {
     let p = l.hill.people[me].at
@@ -306,9 +318,12 @@ fn Lived.save(mut l: Lived, mut store: realm.Store) {
 }
 
 /// The settings of the server for all this.
-struct Home { folder: str = "", thinker: str = "", day: u64 = 1440 }
+struct Home { folder: str = "", thinker: str = "", pass: Vec<str> = [], day: u64 = 1440 }
 const HOME_USAGE: str = "  --residents FOLDER  who lives here: its .resident and .habit files (nobody)
-  --thinker COMMAND   the program that thinks for them, a line in and a line out; without it they live by habit
+  --thinker COMMAND   the program that thinks for them, a line in and a line out; without it they live by habit.
+                      It runs with all the rights of your server. Use only a program you trust, run it as a user of its own if you can,
+                      and give it no tools that a player's words could set off. It sees only PATH, HOME and LANG of your environment
+  --thinker-env A,B   names of other settings of your environment that it gets, such as a key it needs
   --day MINUTES       how long a day of theirs lasts (1440)"
 /// Takes its own settings out of `args`, and leaves those of the realm.
 fn Home.take(mut h: Home, args: [str]) -> Vec<str> {
@@ -316,7 +331,7 @@ fn Home.take(mut h: Home, args: [str]) -> Vec<str> {
     while k < args.len() {
         let v: str = if k + 1 < args.len() { args[k + 1].clone() } else { "" }
         let day = std.num.parse_u64(v) ?? 0
-        if args[k] == "--residents" && !v.is_empty() { h.folder = v } else if args[k] == "--thinker" && !v.is_empty() { h.thinker = v } else if args[k] == "--day" && day >= 1 && day <= 14400 { h.day = day } else {
+        if args[k] == "--residents" && !v.is_empty() { h.folder = v } else if args[k] == "--thinker" && !v.is_empty() { h.thinker = v } else if args[k] == "--day" && day >= 1 && day <= 14400 { h.day = day } else if args[k] == "--thinker-env" && names(v) { h.pass = v.split(",") } else {
             // Not ours, or without its value: the realm says what is wrong with it.
             rest.push(args[k].clone())
             k += 1
@@ -327,6 +342,11 @@ fn Home.take(mut h: Home, args: [str]) -> Vec<str> {
     rest
 }
 /// The files of a folder that end so, with their names without the end, sorted.
+/// Whether it is a list of names of settings.
+fn names(v: str) -> bool {
+    for n in v.split(",") { if n.is_empty() || n.byte(0) >= '0' && n.byte(0) <= '9' || std.bytes.of_str(n).any({ b => !(b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' || b >= '0' && b <= '9' || b == '_') }) { return false } }
+    true
+}
 fn texts(folder: str, end: str) -> Vec<(str, str)> needs { std.sys.Fs } fails { std.sys.IoError } {
     let names = [e.name.clone() for e in std.sys.Fs.list(folder)? if e.name.ends_with(end)]
     names.sort()
@@ -357,7 +377,7 @@ fn serve_lived(move d: realm.RealmDesc, home: Home) -> u8 needs { std.sys.Net, s
     defer std.sys.Signals.close(move signals) catch { std.sys.IoError { .. } => std.sys.Stdio.eprintln("residents: the signals stay caught") }
     let switch = "${d.data}/habits-only"
     scope {
-        let t = fork { residents.think(residents.Thinker { command: home.thinker.clone(), switch: switch.clone() }, desk) }
+        let t = fork { residents.think(residents.Thinker { command: home.thinker.clone(), switch: switch.clone(), pass: home.pass.clone() }, desk) }
         defer desk.close(move t)
         realm.serve_as(move d, mut l)
     }
