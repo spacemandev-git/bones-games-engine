@@ -1,365 +1,385 @@
-/// Bodies of big flat planes: sections joined by faces, broad blades that lie over each other like feathers, scales and
-/// plates, and soft shade in the creases. Every face has one normal; colour runs softly from corner to corner.
+/// Low-poly people: the same skeleton, recipes and moves, built from few and large planes. A recipe asks for them with the line `look facet`.
+///
+/// Every part of the body is a `Form`, rows of corners with an angle and a place along the part. Skin, cloth and gear are all laid over
+/// forms, so their planes run parallel. To hang something new on a body: `body.form(.Arm, 1, level)` and then
+///   `wrap`   a ring round it: sleeve, belt, cuff, bracer        `shell`  a piece of one: a vest, half a bracer, a breastplate
+///   `plate`  a flat outline laid on one point: badge, knee cap   `sling`  a strap over the form through (angle, place) points
+///   `buckle`, `stud`                                             and free in space:
+///   `solid`  corners in rings, closed: blade, bag, boot          `wedge`  a ridged lock that ends in a point: hair, feather, thorn
+///   `strip`  a flat band along points                            `sheet`  cloth with thickness from a function, as everywhere in `cast`
+/// The surface is flat-shaded at the end (`Sculpt.facets`): each quad gets one normal, and corners get darker where parts meet.
 namespace cast
 
-/// One section of a limb or trunk. Seen along the way it goes (-Z of `q`), x is right and y up.
-@derive(Copy) pub struct Slice {
-    pub at: math.Vec3
-    pub q: math.Quat = math.Quat { x: 0.0, y: 0.0, z: 0.0, w: 1.0 }
-    /// Half its width, and how far it reaches up and down from `at`.
-    pub w: f32
-    pub up: f32
-    pub down: f32
-    /// Colour of the upper and the lower side.
-    pub c: math.Vec3
-    pub under: math.Vec3
-    pub b: Bones
-}
-/// Outlines of sections: the right half from the top down, in shares of `w`, `up` and `down`. The left half mirrors it.
-pub const EDGE: [(f32, f32); 3] = [(0.0, 1.0), (1.0, 0.0), (0.0, -1.0)]
-pub const HEX: [(f32, f32); 4] = [(0.0, 1.0), (0.9, 0.45), (0.9, -0.5), (0.0, -1.0)]
-pub const OCT: [(f32, f32); 5] = [(0.0, 1.0), (0.72, 0.70), (1.0, 0.0), (0.70, -0.72), (0.0, -1.0)]
-pub const BLOCK: [(f32, f32); 4] = [(0.55, 1.0), (1.0, 0.40), (1.0, -0.50), (0.60, -1.0)]
-pub const SHELL: [(f32, f32); 6] = [(0.0, 1.0), (0.42, 0.86), (0.80, 0.46), (1.0, -0.10), (0.62, -0.78), (0.0, -1.0)]
-
-/// A blade: feather, leaf, scale, plate or fin. It lies along `dir` with its ridge towards `out`.
-@derive(Copy) pub struct Blade {
-    pub at: math.Vec3
-    pub dir: math.Vec3
-    pub out: math.Vec3
-    pub long: f32
-    /// Half its greatest width, and the height of the ridge along its middle.
-    pub wide: f32
-    pub thick: f32
-    /// How far the tip bends towards `out` (or away, below 0), and half way on; shares of the length.
-    pub curl: f32 = 0.0
-    /// Width at the root, and where along it the blade is widest: shares.
-    pub root: f32 = 0.5
-    pub belly: f32 = 0.4
-    /// Width left at three quarters of the way.
-    pub end: f32 = 0.62
-    pub c: math.Vec3
-    pub tip: math.Vec3
-    /// Brightness of its lower side.
-    pub back: f32 = 0.7
-    pub b: Bones
-    /// Joints of the tip; the same as `b` unless `bends`.
-    pub b2: Bones = Bones {}
-    pub bends: bool = false
+@derive(Copy, Eq) pub enum Part { Trunk, Neck, Arm, Leg }
+/// A part of the body as rows of corners.
+pub struct Form {
+    /// Rising angles of the corners, from -pi (behind) over 0 (in front); positive to the right, on arms up and outwards.
+    pub angles: Vec<f32>
+    /// Rising places of the rows: height before `Body.legs` moves it for trunk and neck, height above the sole for legs, metres from the shoulder for arms.
+    pub rows: Vec<f32>
+    at: Vec<math.Vec3> = []
+    /// Outwards, longer at sharp corners, so that a shift by it keeps planes parallel.
+    out: Vec<math.Vec3> = []
+    part: Part
+    side: u64
+    /// 0 near to 2 far.
+    level: u64
+    b: Body
 }
 
-/// Collects flat faces. `level` 0 is near; farther levels leave out what cannot be seen from there.
-pub struct Facets {
-    p: Vec<math.Vec3> = []
-    c: Vec<math.Vec3> = []
-    b: Vec<Bones> = []
-    /// Material of every triangle; and whether it takes shade from its neighbours.
-    m: Vec<u32> = []
-    pub level: u32 = 0
-    /// Material of what comes next.
-    pub mat: u32 = 0
-    /// How much faces differ in brightness, share.
-    pub grain: f32 = 0.09
-}
-// Materials of creatures.
-pub const HIDE: u32 = 0
-pub const PLATE: u32 = 1
-pub const WET: u32 = 2
-/// Two that shine by themselves.
-pub const LIT: u32 = 3
-pub const LIT2: u32 = 4
-
-/// The turn that looks along `dir` with its top towards `up`.
-pub fn aimed(dir: math.Vec3, up: math.Vec3) -> math.Quat {
-    let f = dir.normalize_or_zero()
-    let x = f.cross(up).normalize_or_zero()
-    if x.length_sq() < 0.5 { x = f.cross(v3(0.3, 0.2, 1.0)).normalize_or_zero() }
-    anim.quat_of(x, x.cross(f), f.neg())
-}
-pub fn Facets.len(f: Facets) -> u64 { f.p.len() / 3 }
-/// One face. Faces without an area are left out.
-pub fn Facets.tri(mut f: Facets, a: Pt, b: Pt, c: Pt) {
-    let n = b.p.sub(a.p).cross(c.p.sub(a.p))
-    if n.length_sq() < 1.0e-14 { return }
-    for q in [a, b, c] {
-        f.p.push(q.p)
-        f.c.push(q.c)
-        f.b.push(q.b)
+// Corners of half a trunk from the front to the back: angle, share of the width, share of the depth.
+const TRUNK_A: [f32; 7] = [0.0, 0.50, 1.02, 1.5707964, 2.14, 2.68, 3.1415927]
+const TRUNK_X: [f32; 7] = [0.0, 0.46, 0.86, 1.0, 0.86, 0.46, 0.0]
+const TRUNK_Z: [f32; 7] = [1.0, 1.0, 0.66, 0.02, 0.70, 0.98, 0.92]
+/// Rows of the trunk: height, half width, depth in front and behind, and the farthest level that keeps the row.
+const TRUNK: [(f32, f32, f32, f32, u64); 13] = [
+    (0.800, 0.070, 0.058, 0.070, 2), (0.850, 0.146, 0.084, 0.116, 0), (0.905, 0.170, 0.100, 0.130, 2), (0.970, 0.158, 0.100, 0.112, 0), (1.060, 0.121, 0.088, 0.084, 2), (1.140, 0.133, 0.092, 0.092, 0)
+    (1.232, 0.158, 0.100, 0.108, 1), (1.275, 0.170, 0.120, 0.114, 0), (1.335, 0.174, 0.122, 0.118, 2), (1.395, 0.166, 0.092, 0.108, 1), (1.440, 0.136, 0.070, 0.092, 2), (1.476, 0.080, 0.060, 0.074, 0), (1.505, 0.058, 0.052, 0.058, 2)
+]
+/// Rows of an arm: metres from the shoulder, then how far it reaches forward, back, out and in.
+const ARM: [(f32, f32, f32, f32, f32, u64); 12] = [
+    (-0.115, 0.034, 0.040, 0.016, 0.030, 2), (-0.045, 0.050, 0.055, 0.038, 0.046, 0), (0.020, 0.058, 0.060, 0.052, 0.050, 0), (0.085, 0.057, 0.055, 0.054, 0.046, 1), (0.150, 0.050, 0.050, 0.043, 0.042, 0), (0.225, 0.044, 0.044, 0.037, 0.038, 0)
+    (0.285, 0.038, 0.045, 0.036, 0.036, 2), (0.335, 0.043, 0.043, 0.046, 0.038, 0), (0.395, 0.040, 0.039, 0.042, 0.034, 1), (0.465, 0.032, 0.031, 0.031, 0.028, 0), (0.520, 0.028, 0.027, 0.023, 0.022, 0), (0.560, 0.027, 0.026, 0.021, 0.020, 2)
+]
+/// Rows of a leg: height above the sole before `legs` stretches it, then forward, back, out and in.
+const LEG: [(f32, f32, f32, f32, f32, u64); 13] = [
+    (0.060, 0.034, 0.044, 0.032, 0.032, 2), (0.120, 0.035, 0.043, 0.034, 0.034, 0), (0.200, 0.041, 0.050, 0.041, 0.040, 0), (0.300, 0.047, 0.067, 0.055, 0.050, 0), (0.365, 0.048, 0.070, 0.057, 0.052, 1), (0.440, 0.050, 0.057, 0.049, 0.046, 0)
+    (0.495, 0.061, 0.051, 0.052, 0.048, 2), (0.550, 0.063, 0.058, 0.056, 0.052, 0), (0.640, 0.078, 0.074, 0.068, 0.062, 1), (0.750, 0.091, 0.088, 0.084, 0.071, 0), (0.830, 0.094, 0.098, 0.090, 0.072, 0), (0.890, 0.088, 0.100, 0.088, 0.066, 0), (0.945, 0.066, 0.080, 0.066, 0.048, 2)
+]
+/// The part `p` of a body, `s` 0 left and 1 right, with the corners that `level` 0..2 keeps.
+pub fn Body.form(b: Body, p: Part, s: u64, level: u64) -> Form {
+    let f = Form { angles: [], rows: [], part: p, side: s, level, b: b.clone() }
+    match p {
+        .Trunk => {
+            let pick: Vec<u64> = if level == 0 { [0, 1, 2, 3, 4, 5, 6] } else if level == 1 { [0, 2, 3, 4, 6] } else { [0, 3, 6] }
+            let more: f32 = if level == 2 { 1.06 } else { 1.0 }
+            let corners: Vec<(f32, f32, f32)> = []
+            for k in 1..pick.len() {
+                let q = pick[pick.len() - k]
+                corners.push((-TRUNK_A[q], -TRUNK_X[q], if q > 3 { -TRUNK_Z[q] } else { TRUNK_Z[q] }))
+            }
+            for k in 0..pick.len() - 1 {
+                let q = pick[k]
+                corners.push((TRUNK_A[q], TRUNK_X[q], if q > 3 { -TRUNK_Z[q] } else { TRUNK_Z[q] }))
+            }
+            for c in corners { f.angles.push(c.0) }
+            for r in TRUNK { if r.4 >= level {
+                let y = r.0
+                let up = anim.smooth(1.02, 1.24, y)
+                let wide = anim.lerp(b.hips, b.chest, up)
+                let neck = anim.smooth(1.40, 1.47, y)
+                let mid = bell(y - 1.06, 0.075)
+                let gut = b.belly * bell(y - 1.05, 0.15)
+                let w = r.1 * anim.lerp(wide, 0.6 + 0.4 * b.chest, neck) * (1.0 + (b.waist - 1.0) * mid) + 0.050 * gut
+                let deep = 0.40 + 0.60 * wide
+                let (front, back) = (r.2 * deep * (1.0 + 0.5 * (b.waist - 1.0) * mid) + 0.115 * std.f32.max(gut, -0.10), r.3 * deep + 0.030 * gut)
+                f.rows.push(y)
+                for c in corners {
+                    let z = if c.2 >= 0.0 { -c.2 * front } else { -c.2 * back }
+                    let ax = c.1.abs()
+                    // Breasts on the second and third corner, collar bones and the hollow of the spine in the middle.
+                    let bust = b.bust * bell(y - 1.290, 0.048) * bell(ax - 0.50, 0.32) * (if c.2 > 0.0 { 1.0 } else { 0.0 })
+                    let chest = 0.010 * (1.0 - std.f32.min(b.bust, 1.0)) * b.chest * bell(y - 1.300, 0.05) * bell(ax - 0.46, 0.2) * (if c.2 > 0.0 { 1.0 } else { 0.0 })
+                    f.at.push(v3(c.1 * w * more, y + b.up, z * more - 0.048 * bust - chest + 0.006))
+                }
+            } }
+        }
+        .Neck => {
+            let n: u32 = if level == 0 { 8 } else if level == 1 { 6 } else { 4 }
+            for i in 0..n { f.angles.push(-std.f32.PI + i.to_f32() / n.to_f32() * std.f32.TAU) }
+            let r = 0.050 * (0.45 + 0.55 * b.chest) * (0.6 + 0.4 * b.head / 0.96)
+            for q in [(1.430f32, 1.90f32, 1.05f32, 0.016f32), (1.474, 1.62, 1.08, 0.014), (1.524, 1.00, 1.0, 0.007), (1.592 + 0.06 * (b.neck - 1.0), 0.98, 0.98, 0.008)] {
+                if level > 1 && (q.0 == 1.474 || q.0 == 1.524) || level == 1 && q.0 == 1.474 { continue }
+                f.rows.push(q.0)
+                for a in f.angles { f.at.push(v3(a.sin() * r * q.1, q.0 + b.up, -a.cos() * r * 1.02 * q.2 + q.3)) }
+            }
+        }
+        .Arm => {
+            let n: u32 = if level == 0 { 8 } else if level == 1 { 6 } else { 4 }
+            for i in 0..n { f.angles.push(-std.f32.PI + i.to_f32() / n.to_f32() * std.f32.TAU) }
+            let (d, out) = (arm_dir(s), palm_dir(s).neg())
+            let trunk = b.form(.Trunk, 0, level)
+            let o = side(s)
+            for r in ARM { if r.5 >= level {
+                let k = b.limbs * anim.lerp(0.5 + 0.5 * b.chest / b.limbs, 1.0, anim.smooth(-0.02, 0.12, r.0))
+                f.rows.push(r.0)
+                for a in f.angles {
+                    let (sn, cs) = std.f32.sin_cos(a)
+                    let (x, z) = corner(sn, cs, r.3, r.4, r.1, r.2)
+                    let sag = 0.040 * anim.smooth(0.01, -0.11, r.0)
+                    if r.0 < -0.1 {
+                        // The first row is the armhole, on the trunk itself: from the neck over the chest to the armpit and up the back.
+                        let up = 0.5 - 0.5 * sn
+                        let round = anim.lerp(1.5707964, 1.00 + 0.22 * up, cs.abs().pow(0.7))
+                        f.at.push(trunk.at(o * (if cs >= 0.0 { round } else { std.f32.PI - round }), anim.lerp(1.464, 1.246, up), 0.0))
+                    } else { f.at.push(b.shoulder(s).add(d.scale(r.0)).add(out.scale(x * k - sag)).add(v3(0.0, 0.0, -z * k))) }
+                }
+            } }
+        }
+        .Leg => {
+            let n: u32 = if level == 0 { 8 } else if level == 1 { 6 } else { 4 }
+            for i in 0..n { f.angles.push(-std.f32.PI + i.to_f32() / n.to_f32() * std.f32.TAU) }
+            let o = side(s)
+            for r in LEG { if r.5 >= level {
+                let y = if r.0 < 0.13 { r.0 } else { r.0 * b.legs }
+                let k = b.limbs * anim.lerp(1.0, b.hips / b.limbs, anim.smooth(0.55, 0.85, r.0))
+                f.rows.push(y)
+                let bow = 0.010 * bell(r.0 - 0.33, 0.10) - 0.004 * bell(r.0 - 0.62, 0.10)
+                for a in f.angles {
+                    let (sn, cs) = std.f32.sin_cos(a)
+                    let (x, z) = corner(sn * o, cs, r.3, r.4, r.1, r.2)
+                    f.at.push(v3(o * (b.leg_x() + x * k), y, bow - z * k + 0.006))
+                }
+            } }
+        }
     }
-    f.m.push(f.mat)
+    f.edge()
+    if p is .Arm {
+        // Clothes at the armhole stand off as the trunk's do.
+        let n = f.angles.len()
+        let trunk = b.form(.Trunk, 0, level)
+        for i in 0..n {
+            let q = f.at[i]
+            let y = q.y - b.up
+            let (lo, hi) = (0.0f32, std.f32.PI)
+            for _k in 0..16 {
+                let m = (lo + hi) * 0.5
+                if trunk.at(side(s) * m, y, 0.0).z < q.z { lo = m } else { hi = m }
+            }
+            f.out[i] = trunk.at(side(s) * lo, y, 1.0).sub(trunk.at(side(s) * lo, y, 0.0))
+        }
+    }
+    f
 }
-/// Four corners in order, folded along the diagonal that bulges outwards least.
-pub fn Facets.quad(mut f: Facets, a: Pt, b: Pt, c: Pt, d: Pt) {
-    if a.p.distance(c.p) <= b.p.distance(d.p) {
-        f.tri(a, b, c)
-        f.tri(a, c, d)
-    } else {
-        f.tri(a, b, d)
-        f.tri(b, c, d)
+/// A corner of a section that reaches `out` and `inner` sideways, `front` and `back` in depth.
+fn corner(sn: f32, cs: f32, out: f32, inner: f32, front: f32, back: f32) -> (f32, f32) { (sn * (if sn > 0.0 { out } else { inner }) * 1.04, cs * (if cs > 0.0 { front } else { back }) * 1.04) }
+/// Finds which way is out at each corner.
+fn Form.edge(mut f: Form) {
+    let n = f.angles.len()
+    let axis = f.axis()
+    f.out = Vec.filled(f.at.len(), math.Vec3.ZERO)
+    for r in 0..f.rows.len() {
+        let mid = math.Vec3.ZERO
+        for i in 0..n { mid = mid.add(f.at[r * n + i].scale(1.0 / n.to_f32())) }
+        for i in 0..n {
+            let p = f.at[r * n + i]
+            let u = flat(f.at[r * n + (i + n - 1) % n].sub(p), axis).cross(axis).normalize_or_zero()
+            let v = flat(p.sub(f.at[r * n + (i + 1) % n]), axis).cross(axis).normalize_or_zero()
+            let m = u.add(v).scale(1.0 / std.f32.max(1.0 + u.dot(v), 0.5))
+            f.out[r * n + i] = if m.dot(p.sub(mid)) < 0.0 { m.neg() } else { m }
+        }
     }
 }
-/// Ends a closed shape begun at triangle `first`: turns it the right way out and gives each face its own brightness.
-pub fn Facets.close(mut f: Facets, first: u64) {
-    if first >= f.len() { return }
-    let o = f.p[first * 3]
-    let vol: f32 = 0.0
-    for t in first..f.len() { vol += f.p[t * 3].sub(o).dot(f.p[t * 3 + 1].sub(o).cross(f.p[t * 3 + 2].sub(o))) }
-    if vol < 0.0 { f.flip(first) }
-    for t in first..f.len() {
-        let k = 1.0 + f.grain * (anim.chance(77, t.to_u32()) - 0.5) * 2.0
-        for i in 0..3u64 { f.c[t * 3 + i] = f.c[t * 3 + i].scale(k) }
-    }
-}
-fn Slice.corner(s: Slice, x: f32, y: f32) -> Pt {
-    let p = s.at.add(anim.rot(s.q, v3(x * s.w, if y > 0.0 { y * s.up } else { y * s.down }, 0.0)))
-    Pt { p, c: s.under.lerp(s.c, anim.smooth(-0.75, 0.35, y)), b: s.b }
-}
-/// A closed solid through the sections. Sections shrunk to nothing end it in a point. Farther levels use fewer corners.
-pub fn Facets.loft(mut f: Facets, all: [Slice], half: [(f32, f32)]) {
-    let first = f.len()
-    let s: Vec<Slice> = []
-    for i in 0..all.len() { if f.level < 2 || all.len() < 4 || i == 0 || i + 1 == all.len() || i % 2 == 1 { s.push(all[i]) } }
-    // The outline all round, from the top over the right.
-    let ring: Vec<(f32, f32)> = []
-    let skip: u64 = if f.level > 0 && half.len() > 4 { 2 } else if f.level > 1 { 3 } else { 1 }
+/// The way its rows follow each other.
+pub fn Form.axis(f: Form) -> math.Vec3 { if f.part is .Arm { arm_dir(f.side) } else { math.Vec3.Y } }
+/// A point `ease` metres above the surface at an angle and a place along the form.
+pub fn Form.at(f: Form, a: f32, t: f32, ease: f32) -> math.Vec3 {
+    let n = f.angles.len()
+    let last = f.rows.len() - 1
     let i: u64 = 0
-    while i < half.len() {
-        ring.push(half[i])
-        if i + 1 < half.len() && i + skip >= half.len() { i = half.len() - 1 } else { i += skip }
+    while i + 1 < last && t > f.rows[i + 1] { i += 1 }
+    let v = ((t - f.rows[i]) / (f.rows[i + 1] - f.rows[i])).clamp(0.0, 1.0)
+    let x = std.f32.rem_euclid(a - f.angles[0], std.f32.TAU) + f.angles[0]
+    let j: u64 = 0
+    while j + 1 < n && x >= f.angles[j + 1] { j += 1 }
+    let far = if j + 1 < n { f.angles[j + 1] } else { f.angles[0] + std.f32.TAU }
+    let u = ((x - f.angles[j]) / (far - f.angles[j])).clamp(0.0, 1.0)
+    let k = (j + 1) % n
+    let get = [f.at[i * n + j].add(f.out[i * n + j].scale(ease)), f.at[i * n + k].add(f.out[i * n + k].scale(ease)), f.at[(i + 1) * n + j].add(f.out[(i + 1) * n + j].scale(ease)), f.at[(i + 1) * n + k].add(f.out[(i + 1) * n + k].scale(ease))]
+    get[0].lerp(get[1], u).lerp(get[2].lerp(get[3], u), v)
+}
+/// Joints for a point on or near the form.
+pub fn Form.bones(f: Form, p: math.Vec3, t: f32) -> Bones {
+    match f.part {
+        .Trunk => f.b.trunk_bones(p)
+        .Neck => f.b.trunk_bones(v3(p.x * 0.5, p.y, 0.0)).mix(Bones.one(f.b.j(J_HEAD)), anim.smooth(1.49 + f.b.up, f.b.head_at().y, p.y))
+        .Arm => f.b.trunk_bones(p).mix(f.b.arm_bones(f.side, t), anim.smooth(-0.105, -0.010, t))
+        .Leg => f.b.leg_bones(f.side, p.y)
     }
-    let n0 = ring.len()
-    for k in 0..n0 {
-        let q = ring[n0 - 1 - k]
-        if q.0 > 0.0001 { ring.push((-q.0, q.1)) }
+}
+pub fn Form.pt(f: Form, a: f32, t: f32, ease: f32, c: math.Vec3) -> Pt {
+    let p = f.at(a, t, ease)
+    Pt { p, c, b: f.bones(p, t) }
+}
+/// All corners of the form at one place.
+pub fn Form.ring(f: Form, t: f32, ease: f32, c: math.Vec3) -> Vec<Pt> { [f.pt(a, t, ease, c) for a in f.angles] }
+/// Place, outward, along (the way the rows rise) and across at a point of the form.
+pub fn Form.frame(f: Form, a: f32, t: f32, ease: f32) -> (math.Vec3, math.Vec3, math.Vec3, math.Vec3) {
+    let p = f.at(a, t, ease)
+    let up = f.at(a, t + 0.012, ease).sub(f.at(a, t - 0.012, ease)).normalize_or_zero()
+    let x = flat(f.at(a + 0.16, t, ease).sub(f.at(a - 0.16, t, ease)), up)
+    let n = up.cross(x).normalize_or_zero()
+    let n = if n.dot(f.at(a, t, ease + 0.05).sub(p)) < 0.0 { n.neg() } else { n }
+    (p, n, up, x)
+}
+/// A point of the form as a small table to put things on: `x` across, `up` along, `n` out of it.
+pub struct Spot { pub p: math.Vec3, pub n: math.Vec3, pub up: math.Vec3, pub x: math.Vec3, pub b: Bones }
+pub fn Form.spot(f: Form, a: f32, t: f32, ease: f32) -> Spot {
+    let (p, n, up, x) = f.frame(a, t, ease)
+    Spot { p, n, up, x, b: f.bones(p, t) }
+}
+/// The point `u` across, `v` along and `h` above a spot.
+pub fn Spot.pt(o: Spot, u: f32, v: f32, h: f32, c: math.Vec3) -> Pt { Pt { p: o.p.add(o.x.scale(u)).add(o.up.scale(v)).add(o.n.scale(h)), c, b: o.b } }
+/// The rows of the form between two places, with both ends.
+pub fn Form.span(f: Form, t0: f32, t1: f32) -> Vec<f32> {
+    let (lo, hi) = (std.f32.min(t0, t1), std.f32.max(t0, t1))
+    let o: Vec<f32> = [lo]
+    for t in f.rows { if t > lo + 0.012 && t < hi - 0.012 { o.push(t) } }
+    o.push(hi)
+    if t0 > t1 { [o[o.len() - 1 - i] for i in 0..o.len()] } else { o }
+}
+
+/// A closed body through rings with the same number of corners each. A ring whose corners meet makes a point.
+pub fn Sculpt.solid(mut s: Sculpt, mat: u32, rings: [Vec<Pt>]) {
+    let g = mat.to_u64()
+    let first = s.start(mat)
+    let n = rings[0].len()
+    let base = s.same[g].len().to_u32()
+    for r in rings {
+        let k = s.same[g].len().to_u32()
+        let wide: f32 = 0.0
+        for q in r { wide = std.f32.max(wide, q.p.distance(r[0].p)) }
+        for q in r { let _ = s.vertex(mat, if wide < 0.0001 { Pt { p: r[0].p, ..q } } else { q }, 0.0, 0.0) }
+        if wide < 0.0001 { for i in 0..n { s.same[g][k.to_u64() + i] = k } }
     }
-    let n = ring.len()
-    for i in 0..s.len() - 1 { for k in 0..n {
-        let (u, v) = (ring[k], ring[(k + 1) % n])
-        f.quad(s[i].corner(u.0, u.1), s[i].corner(v.0, v.1), s[i + 1].corner(v.0, v.1), s[i + 1].corner(u.0, u.1))
+    let m = n.to_u32()
+    for j in 0..(rings.len() - 1).to_u32() { for i in 0..m {
+        let (a, b) = (base + j * m + i, base + j * m + (i + 1) % m)
+        s.quad(mat, a, a + m, b + m, b)
     } }
-    for e in 0..2u64 {
-        let q = s[if e == 0 { 0 } else { s.len() - 1 }]
-        if q.w < 0.0001 { continue }
-        // Flat ends, split from the top.
-        for k in 1..n - 1 {
-            let (a, b, c) = (q.corner(ring[0].0, ring[0].1), q.corner(ring[k].0, ring[k].1), q.corner(ring[k + 1].0, ring[k + 1].1))
-            if e == 0 { f.tri(a, c, b) } else { f.tri(a, b, c) }
-        }
-    }
-    f.close(first)
+    s.lid(mat, base, m, false)
+    s.lid(mat, base + (rings.len() - 1).to_u32() * m, m, true)
+    s.close(mat, first)
 }
-/// A limb from `a` to `b`: sections at shares of the way with half width, reach up and reach down.
-pub fn Facets.limb(mut f: Facets, a: math.Vec3, e: math.Vec3, up: math.Vec3, cut: [(f32, f32, f32, f32)], c: math.Vec3, tip: math.Vec3, under: math.Vec3, half: [(f32, f32)], b: Bones) {
-    let q = aimed(e.sub(a), up)
-    let s: Vec<Slice> = []
-    for k in cut {
-        // The colour of the tip belongs to the last part of the way.
-        let t = std.f32.max(k.0, 0.0).pow(1.8)
-        s.push(Slice { at: a.lerp(e, k.0), q, w: k.1, up: k.2, down: k.3, c: c.lerp(tip, t), under: under.lerp(tip.scale(0.7), t * 0.7), b })
+/// Closes a ring of corners with quads that lie side by side.
+fn Sculpt.lid(mut s: Sculpt, mat: u32, at: u32, n: u32, far: bool) {
+    if s.same[mat.to_u64()][at.to_u64() + 1] == at { return }
+    let (i, k) = (0u32, n - 1)
+    while i + 1 < k {
+        if far { s.quad(mat, at + k, at + k - 1, at + i + 1, at + i) } else { s.quad(mat, at + i, at + i + 1, at + k - 1, at + k) }
+        i += 1
+        k -= 1
     }
-    f.loft(s, half)
 }
-/// A horn, claw, tooth, root or branch along a line of points: `r` is the half width at each, `flat` the depth against it.
-pub fn Facets.horn(mut f: Facets, path: [math.Vec3], r: [f32], flat: f32, up: math.Vec3, c: math.Vec3, tip: math.Vec3, half: [(f32, f32)], b: Bones) {
-    let s: Vec<Slice> = []
+/// The bare form between two places, closed at both ends.
+pub fn Sculpt.bare(mut s: Sculpt, mat: u32, f: Form, t0: f32, t1: f32, ease: f32, c0: math.Vec3, c1: math.Vec3) {
+    let rings: Vec<Vec<Pt>> = []
+    for t in f.span(t0, t1) { rings.push([f.pt(a, t, ease, c0.lerp(c1, (t - t0) / (t1 - t0))) for a in f.angles]) }
+    s.solid(mat, rings)
+}
+/// A ring round a form through (place, ease) rows: sleeve, belt, cuff. Both ends turn inwards by `thick`, so it looks like cloth or leather
+/// from any side. The colour runs from `c0` at the first row to `c1` at the last.
+pub fn Sculpt.wrap(mut s: Sculpt, mat: u32, f: Form, rows: [(f32, f32)], thick: f32, c0: math.Vec3, c1: math.Vec3) {
+    let last = rows.len() - 1
+    if f.level > 0 {
+        // From far nobody looks into it.
+        let far: Vec<Vec<Pt>> = []
+        for i in 0..=last { far.push(f.ring(rows[i].0, rows[i].1, c0.lerp(c1, i.to_f32() / last.to_f32()))) }
+        return s.solid(mat, far)
+    }
+    let way: f32 = if rows[last].0 > rows[0].0 { 1.0 } else { -1.0 }
+    let deep = std.f32.min((rows[last].0 - rows[0].0).abs() * 0.4, 0.022)
+    let rings: Vec<Vec<Pt>> = []
+    rings.push(f.ring(rows[0].0 + way * deep, rows[0].1 - thick, c0.scale(0.35)))
+    rings.push(f.ring(rows[0].0, rows[0].1 - thick, c0.scale(0.6)))
+    for i in 0..rows.len() { rings.push(f.ring(rows[i].0, rows[i].1, c0.lerp(c1, i.to_f32() / last.to_f32()))) }
+    rings.push(f.ring(rows[last].0, rows[last].1 - thick, c1.scale(0.6)))
+    rings.push(f.ring(rows[last].0 - way * deep, rows[last].1 - thick, c1.scale(0.35)))
+    s.solid(mat, rings)
+}
+/// Part of a ring: the angles `a` by the (place, ease) rows, `thick` metres of material below it. For vests, breastplates, half bracers.
+pub fn Sculpt.shell(mut s: Sculpt, mat: u32, f: Form, a: [f32], rows: [(f32, f32)], thick: f32, c0: math.Vec3, c1: math.Vec3) {
+    let (nu, nv) = ((a.len() - 1).to_f32(), (rows.len() - 1).to_f32())
+    s.sheet(mat, a.len().to_u32() - 1, rows.len().to_u32() - 1, false, thick) { u, v =>
+        let r = rows[(v * nv + 0.5).to_u32().to_u64()]
+        f.pt(a[(u * nu + 0.5).to_u32().to_u64()], r.0, r.1, c0.lerp(c1, v))
+    }
+}
+/// The corners of the form between two angles, with both ends.
+pub fn Form.arc(f: Form, a0: f32, a1: f32) -> Vec<f32> {
+    let o: Vec<f32> = [a0]
+    for turn in [-std.f32.TAU, 0.0f32, std.f32.TAU] { for a in f.angles { if a + turn > a0 + 0.08 && a + turn < a1 - 0.08 { o.push(a + turn) } } }
+    o.push(a1)
+    o
+}
+/// A flat piece with a bevelled rim laid on the form: `outline` in metres across and along, round the point (a, t). The middle stands `crown`
+/// metres above the rim, which makes planes that meet there.
+pub fn Sculpt.plate(mut s: Sculpt, mat: u32, f: Form, a: f32, t: f32, outline: [(f32, f32)], ease: f32, thick: f32, crown: f32, c: math.Vec3) {
+    let o = f.spot(a, t, ease)
+    // It follows the roundness of the body a little.
+    let bend = if f.part is .Trunk { 2.6f32 } else { 6.0f32 }
+    let rings: Vec<Vec<Pt>> = []
+    for q in [(0.96f32, -0.004f32, 0.5f32), (1.0, thick * 0.55, 0.85), (0.86, thick, 1.0), (0.0, thick + crown, 1.08)] {
+        if q.0 == 0.0 && crown <= 0.0 { break }
+        rings.push([o.pt(e.0 * q.0, e.1 * q.0, q.1 - e.0 * e.0 * q.0 * q.0 * bend, c.scale(q.2)) for e in outline])
+    }
+    s.solid(mat, rings)
+}
+/// A flat band with square edges along points, `out` away from the body at each of them.
+pub fn Sculpt.strip(mut s: Sculpt, mat: u32, path: [Pt], out: [math.Vec3], wide: f32, thick: f32) {
     let last = path.len() - 1
+    let rings: Vec<Vec<Pt>> = []
     for i in 0..=last {
-        let d = path[std.num.min(i + 1, last)].sub(path[if i == 0 { 0 } else { i - 1 }])
-        let k = c.lerp(tip, (i.to_f32() / last.to_f32()).pow(1.8))
-        s.push(Slice { at: path[i], q: aimed(d, up), w: r[i], up: r[i] * flat, down: r[i] * flat, c: k, under: k.scale(0.8), b })
+        let q = path[i]
+        let dir = path[std.num.min(i + 1, last)].p.sub(path[if i > 0 { i - 1 } else { 0 }].p).normalize_or_zero()
+        let x = dir.cross(out[i]).normalize_or_zero().scale(wide * 0.5)
+        let n = out[i].scale(thick)
+        let dark = q.c.scale(0.55)
+        rings.push([Pt { p: q.p.sub(x), c: dark, ..q }, Pt { p: q.p.sub(x.scale(0.94)).add(n), ..q }, Pt { p: q.p.add(x.scale(0.94)).add(n), ..q }, Pt { p: q.p.add(x), c: dark, ..q }])
     }
-    f.loft(s, half)
+    s.solid(mat, rings)
 }
-fn Blade.point(k: Blade, x: math.Vec3, up: math.Vec3, b2: Bones, t: f32, side: f32, high: f32) -> Pt {
-    let mid = k.at.add(k.dir.normalize_or_zero().scale(k.long * t)).add(up.scale(k.curl * k.long * t * t))
-    let c = k.c.lerp(k.tip, t.pow(1.7))
-    Pt { p: mid.add(x.scale(side * k.wide)).add(up.scale(high * k.thick)), c: if side < 0.0 { c.scale(0.86) } else if side > 0.0 { c } else { c.scale(1.08) }, b: if t < 0.3 { k.b } else if t > 0.8 { b2 } else { k.b.mix(b2, (t - 0.3) * 2.0) } }
-}
-/// One feather, leaf, scale or plate.
-pub fn Facets.blade(mut f: Facets, k: Blade) {
-    let first = f.len()
-    let dir = k.dir.normalize_or_zero()
-    let x = dir.cross(k.out).normalize_or_zero()
-    let up = x.cross(dir)
-    let b2 = if k.bends { k.b2 } else { k.b }
-    let rows: Vec<(f32, f32, f32)> = if f.level > 1 { [(0.0f32, 0.5 + 0.5 * k.root, 0.7f32), (1.0f32, 0.0f32, 0.0f32)] } else if f.level == 0 { [(0.0f32, k.root, 0.55f32), (k.belly, 1.0f32, 1.0f32), (0.5 + 0.5 * k.belly, k.end, 0.7f32), (1.0f32, 0.0f32, 0.0f32)] } else { [(0.0f32, k.root, 0.5f32), (0.5 * (0.5 + k.belly), 0.95f32, 0.9f32), (1.0f32, 0.0f32, 0.0f32)] }
-    for i in 0..rows.len() - 1 {
-        let (a, b) = (rows[i], rows[i + 1])
-        let (am, bm) = (k.point(x, up, b2, a.0, 0.0, a.2), k.point(x, up, b2, b.0, 0.0, b.2))
-        let (al, ar) = (k.point(x, up, b2, a.0, -a.1, 0.0), k.point(x, up, b2, a.0, a.1, 0.0))
-        let (bl, br) = (k.point(x, up, b2, b.0, -b.1, 0.0), k.point(x, up, b2, b.0, b.1, 0.0))
-        f.quad(al, am, bm, bl)
-        f.quad(am, ar, br, bm)
-        // The far side is one sheet, darker.
-        al.c = al.c.scale(k.back)
-        ar.c = ar.c.scale(k.back)
-        bl.c = bl.c.scale(k.back)
-        br.c = br.c.scale(k.back)
-        f.quad(bl, br, ar, al)
-        if i == 0 { f.tri(ar, am, al) }
-    }
-    f.close(first)
-}
-fn gem_at(at: math.Vec3, size: math.Vec3, q: math.Quat, n: u32, i: u32, c: math.Vec3, b: Bones, y: f32, r: f32) -> Pt {
-    let (sn, cs) = std.f32.sin_cos((i.to_f32() + 0.5) / n.to_f32() * std.f32.TAU)
-    Pt { p: at.add(anim.rot(q, v3(cs * r, y, sn * r).mul(size))), c, b }
-}
-/// A pointed lump: `at` its middle, sizes in half widths; for eyes, crystals, knuckles. `q` turns it.
-pub fn Facets.gem(mut f: Facets, at: math.Vec3, size: math.Vec3, q: math.Quat, sides: u32, c: math.Vec3, b: Bones) {
-    let first = f.len()
-    let n = if f.level == 0 { sides } else { std.num.max(sides / 2, 4) }
-    for i in 0..n {
-        f.quad(gem_at(at, size, q, n, i, c, b, -0.45, 0.89), gem_at(at, size, q, n, i + 1, c, b, -0.45, 0.89), gem_at(at, size, q, n, i + 1, c, b, 0.45, 0.89), gem_at(at, size, q, n, i, c, b, 0.45, 0.89))
-        f.tri(gem_at(at, size, q, n, i, c, b, 0.45, 0.89), gem_at(at, size, q, n, i + 1, c, b, 0.45, 0.89), Pt { p: at.add(anim.rot(q, v3(0.0, size.y, 0.0))), c, b })
-        f.tri(gem_at(at, size, q, n, i + 1, c, b, -0.45, 0.89), gem_at(at, size, q, n, i, c, b, -0.45, 0.89), Pt { p: at.add(anim.rot(q, v3(0.0, -size.y, 0.0))), c, b })
-    }
-    f.close(first)
-}
-@derive(Copy) struct Orb { at: math.Vec3, q: math.Quat, r: f32, b: Bones }
-/// A point `a` degrees off straight ahead, at `turn` round that way.
-fn Orb.at(e: Orb, turn: f32, a: f32, c: math.Vec3) -> Pt {
-    let (sa, ca) = std.f32.sin_cos(anim.deg(a))
-    let (sn, cs) = std.f32.sin_cos(turn)
-    Pt { p: e.at.add(anim.rot(e.q, v3(cs * sa, sn * sa, -ca).scale(e.r))), c, b: e.b }
-}
-/// A point `side` radians to the side and `a` degrees above straight ahead.
-fn Orb.peeled(e: Orb, side: f32, a: f32, c: math.Vec3) -> Pt {
-    let (sp, cp) = std.f32.sin_cos(side)
-    let (st, ct) = std.f32.sin_cos(anim.deg(a))
-    Pt { p: e.at.add(anim.rot(e.q, v3(sp, cp * st, -cp * ct).scale(e.r))), c, b: e.b }
-}
-/// An eye that looks along -Z of `q`: a ball whose rings are pupil, iris and white, and a spark that stays with the head `h`.
-pub fn Facets.eye(mut f: Facets, at: math.Vec3, r: f32, q: math.Quat, iris: math.Vec3, dark: math.Vec3, b: Bones, h: Bones) {
-    let first = f.len()
-    let n: u32 = [12u32, 8, 6][f.level.to_u64()]
-    let e = Orb { at, q, r, b }
-    let on = [(0.0f32, 0.0f32), (29.0, 0.0), (29.5, 1.0), (50.0, 2.0), (58.0, 3.0), (110.0, 4.0)]
-    let ink = [grey(0.004), iris.scale(0.62), iris.scale(1.15), dark.scale(0.5), dark.lerp(grey(0.75), 0.75)]
-    f.mat = WET
-    let grain = f.grain
-    f.grain = 0.03
-    for j in 0..on.len() - 1 { for i in 0..n {
-        let c0 = if on[j].1 < 0.5 { ink[0] } else { ink[on[j].1.to_u32().to_u64()] }
-        let c1 = ink[on[j + 1].1.to_u32().to_u64()]
-        let (u, v) = (i.to_f32() / n.to_f32() * std.f32.TAU, ((i + 1) % n).to_f32() / n.to_f32() * std.f32.TAU)
-        f.quad(e.at(u, on[j].0, c0), e.at(v, on[j].0, c0), e.at(v, on[j + 1].0, c1), e.at(u, on[j + 1].0, c1))
-    } }
-    f.close(first)
-    f.grain = grain
-    if f.level > 1 { return }
-    f.mat = LIT
-    f.gem(at.add(anim.rot(q, v3(-0.30, 0.42, -0.90).scale(r))), v3(0.13, 0.13, 0.05).scale(r), q, 6, grey(0.8), h)
-}
-/// A lid: a strip of a ball about the x axis of `q`, from one angle above straight ahead (-Z) to another, in degrees. Turned about
-/// that axis it slides over an eye. `edge` is the colour of its rim.
-pub fn Facets.peel(mut f: Facets, at: math.Vec3, r: f32, q: math.Quat, from: f32, to: f32, edge: math.Vec3, c: math.Vec3, b: Bones) {
-    let first = f.len()
-    let (n, rows) = (if f.level == 0 { 6u32 } else { 4u32 }, if f.level == 0 { 3u32 } else { 2u32 })
-    let e = Orb { at, q, r, b }
-    let (step, rise) = (3.0 / n.to_f32(), (to - from) / rows.to_f32())
-    for i in 0..n {
-        let (u, v) = (i.to_f32() * step - 1.5, (i + 1).to_f32() * step - 1.5)
-        for j in 0..rows {
-            let (lo, hi) = (from + rise * j.to_f32(), from + rise * (j + 1).to_f32())
-            let k = if j == 0 { edge } else { c }
-            f.quad(e.peeled(u, lo, k), e.peeled(v, lo, k), e.peeled(v, hi, c), e.peeled(u, hi, c))
-        }
-        let rim = Orb { r: r * 0.86, ..e }
-        f.quad(e.peeled(v, from, edge), e.peeled(u, from, edge), rim.peeled(u, from, edge), rim.peeled(v, from, edge))
-    }
-    // Not a closed body: which way is out shows at its middle.
-    let (a, u, v) = (f.p[first * 3], f.p[first * 3 + 1], f.p[first * 3 + 2])
-    if u.sub(a).cross(v.sub(a)).dot(a.add(u).add(v).scale(1.0 / 3.0).sub(at)) < 0.0 { f.flip(first) }
-}
-fn Facets.flip(mut f: Facets, first: u64) {
-    for t in first..f.len() {
-        let (p, c, b) = (f.p[t * 3 + 1], f.c[t * 3 + 1], f.b[t * 3 + 1])
-        f.p[t * 3 + 1] = f.p[t * 3 + 2]
-        f.c[t * 3 + 1] = f.c[t * 3 + 2]
-        f.b[t * 3 + 1] = f.b[t * 3 + 2]
-        f.p[t * 3 + 2] = p
-        f.c[t * 3 + 2] = c
-        f.b[t * 3 + 2] = b
-    }
-}
-@derive(Copy) struct Grid { o: math.Vec3, cell: f32, nx: u64, ny: u64, nz: u64 }
-fn Grid.slot(g: Grid, p: math.Vec3) -> u64 {
-    let (x, y, z) = ((p.x - g.o.x) / g.cell, (p.y - g.o.y) / g.cell, (p.z - g.o.z) / g.cell)
-    let none = g.nx * g.ny * g.nz
-    if x < 0.0 || y < 0.0 || z < 0.0 { return none }
-    let (i, j, k) = (x.to_u32().to_u64(), y.to_u32().to_u64(), z.to_u32().to_u64())
-    if i >= g.nx || j >= g.ny || k >= g.nz { none } else { (k * g.ny + j) * g.nx + i }
-}
-const RAYS: [math.Vec3; 9] = [math.Vec3 { x: 0.0, y: 0.0, z: 1.0 }, math.Vec3 { x: 0.62, y: 0.0, z: 0.78 }, math.Vec3 { x: -0.31, y: 0.54, z: 0.78 }, math.Vec3 { x: -0.31, y: -0.54, z: 0.78 }, math.Vec3 { x: 0.45, y: 0.78, z: 0.43 }, math.Vec3 { x: -0.90, y: 0.0, z: 0.43 }, math.Vec3 { x: 0.45, y: -0.78, z: 0.43 }, math.Vec3 { x: 0.90, y: 0.10, z: 0.43 }, math.Vec3 { x: -0.36, y: 0.83, z: 0.43 }]
-/// Darkens what other faces crowd in: each corner looks out in nine directions, `reach` metres far, through a grid of what is filled.
-pub fn Facets.shade(mut f: Facets, reach: f32, strength: f32) {
-    if f.p.len() == 0 { return }
-    let (lo, hi) = (f.p[0], f.p[0])
-    for p in f.p {
-        lo = lo.min(p)
-        hi = hi.max(p)
-    }
-    let size = hi.sub(lo)
-    let cell = std.f32.max(std.f32.max(size.x, std.f32.max(size.y, size.z)) / 90.0, reach / 12.0)
-    let (nx, ny, nz) = ((size.x / cell).to_u32().to_u64() + 3, (size.y / cell).to_u32().to_u64() + 3, (size.z / cell).to_u32().to_u64() + 3)
-    let full: Vec<bool> = Vec.filled(nx * ny * nz, false)
-    let o = lo.sub(math.Vec3.splat(cell))
-    let g = Grid { o, cell, nx, ny, nz }
-    for t in 0..f.len() {
-        let (a, b, c) = (f.p[t * 3], f.p[t * 3 + 1], f.p[t * 3 + 2])
-        let n = std.num.max((std.f32.max(a.distance(b), std.f32.max(b.distance(c), c.distance(a))) / cell * 1.3).to_u32() + 1, 1)
-        for i in 0..=n { for j in 0..=n - i {
-            let (u, v) = (i.to_f32() / n.to_f32(), j.to_f32() / n.to_f32())
-            full[g.slot(a.scale(1.0 - u - v).add(b.scale(u)).add(c.scale(v)))] = true
-        } }
-    }
-    let step = reach / 6.0
-    for t in 0..f.len() {
-        if f.m[t] >= WET { continue }
-        let (a, b, c) = (f.p[t * 3], f.p[t * 3 + 1], f.p[t * 3 + 2])
-        let n = b.sub(a).cross(c.sub(a)).normalize_or_zero()
-        let mid = a.add(b).add(c).scale(1.0 / 3.0)
-        let q = math.Quat.from_rotation_arc(math.Vec3.Z, n)
-        for i in 0..3u64 {
-            let from = f.p[t * 3 + i].lerp(mid, 0.22).add(n.scale(cell * 1.8))
-            let dark: f32 = 0.0
-            for r in RAYS {
-                let d = anim.rot(q, r)
-                for k in 0..6u32 {
-                    let at = g.slot(from.add(d.scale(step * (k.to_f32() + 0.35))))
-                    if at < full.len() && full[at] {
-                        dark += (1.0 - k.to_f32() / 6.0) * (0.35 + 0.65 * r.z)
-                        break
-                    }
-                }
-            }
-            f.c[t * 3 + i] = f.c[t * 3 + i].scale(1.0 - strength * std.f32.min(dark / 4.4, 1.0))
+/// A strap over a form through (angle, place) points. It bends where the planes of the body do.
+pub fn Sculpt.sling(mut s: Sculpt, mat: u32, f: Form, way: [(f32, f32)], wide: f32, ease: f32, thick: f32, c: math.Vec3) {
+    let path: Vec<Pt> = []
+    let out: Vec<math.Vec3> = []
+    for i in 0..way.len() - 1 {
+        let (p, q) = (way[i], way[i + 1])
+        let n = std.num.max(((q.0 - p.0).abs() / 0.5).ceil().to_u32(), 1)
+        for k in 0..(if i + 2 == way.len() { n + 1 } else { n }) {
+            let x = k.to_f32() / n.to_f32()
+            let (a, t) = (anim.lerp(p.0, q.0, x), anim.lerp(p.1, q.1, x))
+            path.push(f.pt(a, t, ease, c))
+            out.push(f.frame(a, t, ease).1)
         }
     }
+    s.strip(mat, path, out, wide, thick)
 }
-/// Makes everything so far `k` times as big, away from `from`.
-pub fn Facets.grow(mut f: Facets, from: math.Vec3, k: f32) { for p in mut f.p { p = from.lerp(p, k) } }
-/// The finished meshes, one for each material in use.
-pub fn Facets.finish(f: Facets, scale: f32) -> Vec<geo.Mesh> {
-    let out: Vec<geo.Mesh> = []
-    for g in 0..5u32 {
-        let m = geo.Mesh { name: "facets", material: g }
-        for t in 0..f.len() {
-            if f.m[t] != g { continue }
-            let (a, b, c) = (f.p[t * 3], f.p[t * 3 + 1], f.p[t * 3 + 2])
-            let n = b.sub(a).cross(c.sub(a)).normalize_or_zero()
-            for i in 0..3u64 {
-                let k = m.add(f.p[t * 3 + i].scale(scale), n, 0.0, 0.0)
-                m.idx.push(k)
-                let (q, w) = (f.c[t * 3 + i], f.b[t * 3 + i])
-                for x in [q.x, q.y, q.z, 1.0] { m.color.push(x) }
-                for j in 0..4u64 {
-                    m.joints.push(w.j[j])
-                    m.weights.push(w.w[j])
-                }
-            }
-        }
-        if m.idx.len() > 0 { out.push(move m) }
+/// A frame with a tongue, `w` by `h` metres outside.
+pub fn Sculpt.buckle(mut s: Sculpt, f: Form, a: f32, t: f32, w: f32, h: f32, ease: f32, c: math.Vec3) {
+    let o = f.spot(a, t, ease)
+    let bar = std.f32.min(w, h) * 0.17
+    let (u, v, d) = (w * 0.5, h * 0.5, bar * 0.9)
+    // One ring of eight corners with a square section.
+    s.torus(STEEL, 8, 4) { i, j =>
+        let k = ((i * 8.0 + 0.5).to_u32() % 8).to_u64()
+        let q = ((j * 4.0 + 0.5).to_u32() % 4).to_u64()
+        let (cx, cy) = ([1.0f32, 1.0, 0.6, -0.6, -1.0, -1.0, -0.6, 0.6][k], [0.6f32, -0.6, -1.0, -1.0, -0.6, 0.6, 1.0, 1.0][k])
+        let r = [0.0f32, 0.0, 1.0, 1.0][q]
+        o.pt(cx * (u - bar * r), cy * (v - bar * r), [-0.002f32, d, d, -0.002][q], c)
     }
-    out
+    let e = bar * 0.4
+    let tongue: Vec<Vec<Pt>> = [[o.pt(x, -e, h0, c), o.pt(x, e, h0, c), o.pt(x, e, h0 + bar * 0.6, c), o.pt(x, -e, h0 + bar * 0.6, c)] for (x, h0) in [(-u * 0.95, d * 0.6), (u * 0.95, d * 0.9)]]
+    s.solid(STEEL, tongue)
+}
+/// The head of a rivet.
+pub fn Sculpt.stud(mut s: Sculpt, f: Form, a: f32, t: f32, r: f32, ease: f32, c: math.Vec3) {
+    s.plate(STEEL, f, a, t, [(r, 0.0), (r * 0.5, r * 0.87), (-r * 0.5, r * 0.87), (-r, 0.0), (-r * 0.5, -r * 0.87), (r * 0.5, -r * 0.87)], ease, r * 0.6, 0.0, c)
+}
+/// A solid lock along points: broad and flat below, with a ridge on top. `wide` and `deep` are half width and height at each point; 0 ends
+/// in a tip. `mid` lies inside what it covers, so the ridge points away from it.
+pub fn Sculpt.wedge(mut s: Sculpt, mat: u32, path: [math.Vec3], mid: math.Vec3, wide: [f32], deep: [f32], c0: math.Vec3, c1: math.Vec3, bones: |f32| -> Bones from {}) {
+    let last = path.len() - 1
+    let rings: Vec<Vec<Pt>> = []
+    for i in 0..=last {
+        let p = path[i]
+        let dir = path[std.num.min(i + 1, last)].sub(path[if i > 0 { i - 1 } else { 0 }]).normalize_or_zero()
+        let out = flat(p.sub(mid), dir)
+        let x = dir.cross(out).normalize_or_zero()
+        let v = i.to_f32() / last.to_f32()
+        let (c, b) = (c0.lerp(c1, v), bones(v))
+        let (w, d) = (x.scale(wide[i]), out.scale(deep[i]))
+        rings.push([Pt { p: p.sub(w), c: c.scale(0.80), b }, Pt { p: p.sub(w.scale(0.30)).add(d), c, b }, Pt { p: p.add(w.scale(0.38)).add(d.scale(0.92)), c: c.scale(1.05), b }, Pt { p: p.add(w), c: c.scale(0.86), b }, Pt { p: p.sub(d.scale(0.45)), c: c.scale(0.76), b }])
+    }
+    s.solid(mat, rings)
 }
