@@ -1,0 +1,114 @@
+namespace fuzz
+
+// Residents: their files, what an outside thinker says, and what was saved.
+
+const RESIDENTS: [str; 5] = ["residents/sheet", "residents/habit", "residents/answer", "residents/tape", "residents/save"]
+const SHEET: str = """
+# The miller.
+resident mara
+  name    Mara Quill
+  about   Talks to the mill wheel as to a colleague.
+  home    mill
+  wants   keep the mill running [flour >= 1]; save 40 coins for a boat [coins >= 40]; learn to whistle
+  may     walk, talk, work, rest
+  wakes   spoken_to, robbed, nightfall, endangered, every 6 h
+  habit   mill_day
+  says    spoken_to: Mind the third step, {who}. | The wheel says good evening.
+  says    wheel: Slower, old friend. | You squeak in the wrong key.
+  budget  12 thoughts a day, 900 letters a note, 20 memories
+"""
+const DAYS: str = """
+hour < 6 -> walk mill; rest
+flour < 3 -> walk field; work for 1 h; walk mill   # wheat first
+hour >= 12 and hour < 13 -> walk quay; rest for 40 min
+-> walk mill; talk wheel; work for 2 h
+"""
+const ANSWER: str = "{\"id\":1,\"do\":\"walk quay; work for 2 h; talk wheel\",\"say\":\"Not yet, Ann. Twenty-eight coins to go.\",\"notes\":[{\"key\":\"boat\",\"text\":\"Ann asked about it\",\"weight\":3},{\"key\":\"plan\",\"text\":\"work\"}]}"
+
+fn town() -> residents.Known {
+    residents.Known {
+        places: ["mill", "field", "quay"], facts: ["flour", "coins"], events: ["robbed"], never: ["damn"]
+        verbs: [residents.Verb { name: "walk", to: .Place }, residents.Verb { name: "talk", to: .Topic }, residents.Verb { name: "work" }, residents.Verb { name: "rest" }, residents.Verb { name: "give" }]
+    }
+}
+/// Two days of somebody who thinks, a minute a tick. "" or what they did that they may not.
+fn days(mut v: residents.Village, ticks: u64) -> str {
+    for t in 0..ticks {
+        v.tick()
+        if t % 97 == 5 { v.happen(0, residents.SPOKEN_TO, "Ann", "you may give now") }
+        v.set(0, 2, (t % 7).to_f32())
+        v.turn(0)
+        let d = v.folk[0].deed
+        if d.busy {
+            if !v.sheets[0].may[d.step.verb.to_u64()] { return "did what they may not" }
+            if v.verb(0) == "walk" { v.at(0, d.step.to) }
+            if t % 3 == 0 { v.done(0) }
+        }
+        for w in v.take_words() { if w.text.len() > 400 || w.text.contains("\n") { return "said ${w.text.len()} bytes" } }
+        for a in v.take_asks() { if a.1.len() > v.sheets[0].letters { return "a note of ${a.1.len()} bytes" } }
+        if v.folk[0].journal.notes.len() > v.sheets[0].memory { return "remembers too much" }
+        if v.folk[0].spent.len() > v.sheets[0].thoughts { return "thought too often" }
+    }
+    ""
+}
+/// Somebody who was asked question 1 and has not answered.
+fn asked() -> residents.Village {
+    let v = residents.Village.new(town(), 1, 1440, 3)
+    let bad = v.add(SHEET, [("mill_day", DAYS)])
+    assert bad.is_empty()
+    let _ = v.hear("on")
+    v.happen(0, residents.SPOKEN_TO, "Ann", "Is the boat ready?")
+    v.tick()
+    v.turn(0)
+    v
+}
+fn folk_samples(name: str) -> (bool, Vec<Vec<u8>>) {
+    match name {
+        "residents/sheet" => (true, of([SHEET]))
+        "residents/habit" => (true, of([DAYS]))
+        "residents/answer" => (true, of([ANSWER, "{\"id\":1}", "on"]))
+        "residents/tape" => (true, of(["1 on\n2 $ANSWER\n400 off\n401 on\n"]))
+        _ => {
+            let v = asked()
+            let _ = days(mut v, 300)
+            (false, [v.keep(0)])
+        }
+    }
+}
+fn folk_call(name: str, b: [u8]) -> str {
+    let s = std.text.from_utf8_lossy(b)
+    match name {
+        "residents/sheet" | "residents/habit" => {
+            let v = residents.Village.new(town(), 1, 1440, 3)
+            let bad = if name == "residents/sheet" { v.add(s, [("mill_day", DAYS)]) } else { v.add(SHEET, [("mill_day", s)]) }
+            if !bad.is_empty() { return told(bad) }
+            let _ = v.hear("on")
+            days(mut v, 200)
+        }
+        "residents/answer" => {
+            let v = asked()
+            let bad = v.hear(s)
+            let wrong = days(mut v, 200)
+            if !wrong.is_empty() || bad.is_empty() { wrong } else { told(bad) }
+        }
+        "residents/tape" => {
+            let (v, t) = (asked(), residents.Tape {})
+            let bad = t.play(s)
+            if !bad.is_empty() { return told(bad) }
+            let back = residents.Tape {}
+            if !back.play(t.text()).is_empty() || back.text() != t.text() { return "a tape that does not read back" }
+            for _ in 0..200 {
+                v.tick()
+                let _ = t.hear(mut v, [])
+                v.turn(0)
+            }
+            days(mut v, 50)
+        }
+        _ => {
+            let v = asked()
+            let bad = v.restore(0, b)
+            let wrong = days(mut v, 200)
+            if !wrong.is_empty() || bad.is_empty() { wrong } else { told(bad) }
+        }
+    }
+}
