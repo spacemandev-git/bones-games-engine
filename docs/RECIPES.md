@@ -500,8 +500,11 @@ pub fn ready_words(mut u: ui.Ui) needs { rhi.Plat } { match ui.Strings.parse(ui.
 pub struct Pause { pub on: bool = false }
 /// Between `Ui.begin` and `Ui.finish`. While `on`, run no ticks. Mouse, touch, arrow keys and gamepad all work.
 pub fn Pause.menu(mut p: Pause, mut u: ui.Ui) -> Asked {
-    if u.back { p.on = !p.on }
-    if !p.on { return .Nothing }
+    if !p.on {
+        // Escape, Start on a gamepad, or the button that a touch screen shows. `pause_screen` answers from the next frame on.
+        p.on = u.keys.contains(app.KEY_ESCAPE) || u.buttons.contains(6) || u.touch_button("pause", .Pause, .TopRight, 20.0, 20.0, 48.0)
+        return .Nothing
+    }
     match u.pause_screen() {
         .Resume => { p.on = false }
         .Restart => {

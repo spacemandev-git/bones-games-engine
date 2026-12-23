@@ -12,17 +12,20 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - Plants for close 4K pictures, off by default: `ForestDesc.picture`, `TurfDesc.floor`, `GrassDesc.fine`, `bark_pictures` and `fallen_leaf`.
 - `terrain.ViewDesc.fine`: snow drifts, glitter and cracked rock close to the lens. Off by default.
 - `water.WaterDesc.shore_detail` draws a beach down to bubbles and wet ripples, `fine_drops` in `fluid` drops that fill the picture. Off by default.
+- `kit`: games can be played on a touch screen to the end. A pause button and a button for every `bind` appear once a finger is used; before, only the first control could be reached, the menu not at all, and turning the camera also jumped. `KitDesc.touch_controls: false` leaves only the pause button, for games played by pointing.
+- `ui`: `touch_word`, a touch button with words inside, and `Ui.grabbed`, the fingers that hold something of the interface.
+- `logic`: `Actions.hold` lets a button on the screen press an action, and `Actions.taken` keeps the fingers on such buttons (`Ui.grabbed`) away from the touch sticks.
 - The game `games/flight`: fly a small plane and a helicopter from a mountain airfield. Mail drops, a canyon run, a rescue above the clouds, short strips, and a formation race for two over the network. It uses 21 engine packages at once.
 - `gfx`: `Post.least_scale` sets how far dynamic resolution may go down.
 - `terrain`: `canyon x= z= reach=` keeps a canyon in one part of a large map, a `road` with `grade=0` is one level strip, for a runway, and levelled or painted ground stays so in fine tiles (`Map.calm`, `Map.painted`).
 - `terrain.Builder` and `foliage.Planter` make a land and its woods in many short steps, with the same bits as `build` and `Scatter.new`, so that a loading picture can move meanwhile.
-- `ui`: Enter and gamepad A press Play, Resume or the first button of the results at once, without an arrow key first. `Ui.offer_last` does the same for a button of your own.
+- `ui`: `Ui.offer_last` makes Enter and gamepad A press a button of your own at once, as they press the main item of the ready screens.
 - `net`: `Online.enter` opens or joins a room from inside a game, not only from the settings at its start.
 - `vehicle`: `Plane.state`, `Plane.set_state`, `Copter.state` and `Copter.set_state` give and take everything about a craft, for rollback and replays.
 - `games/rally`, Tarn Valley: a hill rally over 4.3 km with three cars, three kinds of weather, rivals, ghosts, pace notes, medals and replays. It puts terrain, foliage, town, sky, vehicle, phys, vfx, mixer, ui, seq, logic and agent to work together.
 - `phys`: `World.ballast` gives a shape another centre of mass and inertia, as a low car needs.
-- `foliage`: `Forest.desc` is public: `detail` and `shade` may change while a game runs, for a quality setting.
 - `foliage`: `ForestDesc.shade` lowers the detail of tree shadows alone; 0.4 is hard to tell from 1 and costs about half.
+- `foliage`: `Forest.refine` changes both kinds of detail while the game runs, for quality settings that act at once.
 - `tools/bones playtest` drives: it holds the throttle and steers after a marker that keeps ahead of a vehicle.
 - Threads in the browser: `par.chunks` runs on up to four threads there, with no change to your game and with the same bits. Build again with `tools/build-web.sh` or `tools/pack.sh` and publish the whole folder: it holds a second game file and `isolate.js`. A static host needs no settings, and threads start with a player's second visit; on itch.io switch on "SharedArrayBuffer support". Without them the game runs on one thread as before. [How it works](docs/WEB_THREADS.md).
 - A small game, [Low Tide](games/low_tide/README.md): carry five bells home over the sand before the sea returns. It shows a tide that rises over a beach, wet sand as a surface shader, and a start behind a picture.
@@ -88,6 +91,7 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - `tools/bones playtest` tells what it is doing without a terminal too, and what it has found when it is interrupted.
 
 ### Changed
+- `kit`: a game pauses when the player goes to another window. Set `KitDesc.pause_away: false` for a match that goes on without them. A tap on the right half of a touch screen is no longer the first control; that has a button now.
 - `net` speaks protocol 2: old and new games cannot play together, and an old relay does not fit. Build the relay again, put it up, and give all players the new game.
 - `net`: room codes that the game makes have 16 letters instead of 6, so that nobody can guess them. Make room for them on your screens. Codes you choose yourself still work; under 13 letters the log warns.
 - `tools/relay` allows 32 connections from one address. Behind a proxy start it with `--proxy X-Forwarded-For`, for a school or an event raise `--per-address`.
@@ -108,7 +112,16 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 
 ### Fixed
 - `water`: the shadow of a mountain on a lake or the sea fades out with distance as it does on the ground; it ended in a straight line across the water.
-- `ui`: the first tap on a touch screen presses the button under it; it only made the interface larger.
+- `ui`: a tap shorter than one frame counts, for buttons of the interface and touch buttons alike; the first tap on a phone hits what it aimed at even then.
+- The `coop` starter over the network: "Quit" leaves the match, "Restart" by the host begins another one for both, and whoever is refused by a room reads why and plays on with a bot instead of standing in a frozen garden.
+- Lantern Eve: "Continue" goes on from the evening just saved, not from the one before the program was started; a second evening announces its finished tasks again; "Stay" at the end holds on screens faster than 60 Hz; there is a pause button for fingers, and leaving the window pauses.
+- The Last Lamps: Escape opens the menu, which it never did; on a gamepad B only heaves to; there is a pause button for fingers; the voyage waits while you are in another window; and the key that chose "Resume" casts nothing off.
+- `ui`: the Escape that opens `pause_screen` no longer closes it in the same frame. Games that set their pause from `Ui.back` could not be paused by keyboard at all.
+- Recipes: the pause menu opened and closed again within the same frame at Escape, so it never showed. It opens by Start and by a touch button as well now; take the recipe again if you copied it.
+- Browsers: Escape in a game that has caught the mouse opens its menu at once. The browser kept that key for itself, gave the mouse back, and the game ran on.
+- `ui`: the first tap on a touch screen no longer misses its button; the larger layout for fingers waits until the finger has lifted.
+- `ui`: Enter or gamepad A takes the main item of the title, pause and results screens at once; before, nothing happened until an arrow was pressed. The results screen takes no answer for its first 0.6 s, so the last jump of a game no longer closes it unread.
+- `logic`: a finger lifted while a menu was open, or while the window was away, no longer leaves a touch stick pushed for good. `Actions.after_menu` keeps the key that chose "Resume" from also jumping; call it instead of `reset` when a menu of your own closes.
 - `terrain`: tiles change their level of detail without a visible jump, steep slopes show no saw teeth, and far mountains keep their shadows.
 - `foliage`: distant trees no longer flash or get holes when they turn into images, and their shadows fade instead of jumping.
 - `vgeo`: no cracks where simplified vertices left the packing grid.
@@ -151,6 +164,7 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - `rays`: things that cast no shadow, such as a lamp's shade with `casts: false`, no longer block the traced sun.
 
 ### Faster
+- `foliage`: a dense wood takes about 1 ms less of 20 on an M4 at 1080p: leaves beyond 25 m fill whole pixels, and only leaves within 8 m get the finest light.
 - `vgeo.build` takes about half the time for models of many small loose pieces, such as a village.
 - `net`: snapshots for players in a crowd take less than half the time.
 - Pictures and tests of native games compile only the shaders they use, and keep them between runs on macOS.

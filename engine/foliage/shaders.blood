@@ -23,7 +23,8 @@ fn fw_sway(q: vec3f, root: vec2f, height: f32, reach: f32, stiff: f32, w: vec3f,
 """
 /// Light for leaves, blades and the ground between them: `bones_light` close by, and farther off the same terms with four
 /// shadow reads instead of thirty and no reflections, which nothing this rough shows.
-/// `F_FINE`, the metres of full light, comes from `far_light`.
+/// `far_light` puts its distances before it: `F_FINE`, the metres of full light, `F_LEAF`, the same for leaves on trees, and
+/// `F_WHOLE`, from where on a leaf fills whole pixels, because half-filled ones are lit once per layer.
 const FAR_LIGHT: str = """
 // Sun left at a point. `clear` 0: how much of it reaches the surface; otherwise what comes through leaves that let 1 / clear metres pass.
 fn f_sun_in(c: u32, w: vec3f, clear: f32, taps: i32) -> f32 {
@@ -49,7 +50,7 @@ fn f_lit(s0: BonesSurface, w: vec3f, pixel: vec2f) -> vec3f { bones_pixel = pixe
 fn f_light(s: BonesSurface, w: vec3f, pixel: vec2f, fine: f32) -> vec3f { let d = bones.eye.xyz - w; if (dot(d, d) < fine * fine) { return bones_light(s, w, pixel); } return f_lit(s, w, pixel); }
 """
 /// Films, `fine`, have full light all the way.
-fn far_light(fine: bool) -> str { "const F_FINE = ${if fine { "1e6" } else { "16.0" }};\n${FAR_LIGHT}" }
+fn far_light(fine: bool) -> str { "${if fine { "const F_FINE = 1e6; const F_LEAF = 1e6; const F_WHOLE = 1e6;" } else { "const F_FINE = 16.0; const F_LEAF = 8.0; const F_WHOLE = 25.0;" }}\n${FAR_LIGHT}" }
 /// Plants on the GPU, and the octahedral frames impostors are baked and shown with (Engelhardt and Dachsbacher 2008).
 const PLANT: str = """
 struct FPlant { p: vec3f, k: u32 };  // k: kind 5 | yaw 8 | scale 8 | cover 5 | tint 6
@@ -84,8 +85,8 @@ struct FV { @location(0) p: vec3f, @location(1) n: vec4f, @location(2) uv: vec2f
 fn f_dither(p: vec2f) -> f32 { return fract(52.9829189 * fract(dot(p, vec2f(0.06711056, 0.00583715))) + f_turned()); }
 // Entry top byte: 0 whole, 1..127 fading out, 128..255 fading in. The two halves take complementary samples.
 fn f_keep(e: u32, p: vec2f) -> u32 { let k = e >> 24u; if (k == 0u) { return 15u; } let n = f_dither(floor(p)); let c = f32(k & 127u) / 127.0; var m = 0u; for (var i = 0u; i < 4u; i++) { if (fract(n + f32(i) * 0.25) < c) { m |= 1u << i; } } return select(m ^ 15u, m, k < 128u); }
-// Which of the four samples a leaf of coverage `a` fills; the first one differs from pixel to pixel.
-fn f_cover(a: f32, p: vec2f) -> u32 { let first = u32(p.x) + u32(p.y) * 2u + u32(f_turned() * 4.0); var m = 0u; for (var i = 0u; i < 4u; i++) { if (a > (f32((i + first) & 3u) + 0.5) * 0.25) { m |= 1u << i; } } return m; }
+// Which of the four samples a leaf of coverage `a` fills; the first one differs from pixel to pixel. `whole`: all or none.
+fn f_cover(a: f32, p: vec2f, whole: bool) -> u32 { if (whole) { return select(0u, 15u, a > 0.5); } let first = u32(p.x) + u32(p.y) * 2u + u32(f_turned() * 4.0); var m = 0u; for (var i = 0u; i < 4u; i++) { if (a > (f32((i + first) & 3u) + 0.5) * 0.25) { m |= 1u << i; } } return m; }
 fn f_sharp(a: f32, cut: f32) -> f32 { return saturate((a - cut) / max(fwidth(a), 0.02) + 0.5); }
 // Alpha that keeps its coverage as mips average it away.
 fn f_mip_alpha(uv: vec2f, size: f32) -> f32 { let d = max(dot(dpdx(uv), dpdx(uv)), dot(dpdy(uv), dpdy(uv))) * size * size; return 1.0 + max(0.5 * log2(max(d, 1e-8)), 0.0) * 0.22; }
@@ -136,7 +137,7 @@ fn f_shade(albedo: vec3f, soft: vec3f, w: vec3f, at: vec3f, pixel: vec2f, open: 
   let far = smoothstep(0.75, 1.0, distance(w, bones.eye.xyz) / bones.cascade_far.w); let crowd = f_crowd(k, h); let through = f_kinds[k & 31u].leaf.w * leafy;
   let back = saturate(-dot(n, bones.sun_dir.xyz)); var s = bones_surface(albedo * mix(vec3f(1), vec3f(1.25, 1.12, 0.55), back * through) * mix(1.0, crowd * (0.45 + 0.55 * open), far), n, mix(0.9, mix(0.78, 1.0, smoothstep(20.0, 90.0, distance(w, bones.eye.xyz))), leafy), 0.0);
   let wet = f_kinds[k & 31u].more.z * leafy; s.rough = mix(s.rough, mix(0.26, 0.62, smoothstep(4.0, 60.0, distance(w, bones.eye.xyz))), wet);
-  s.translucency = through * 1.5; s.ao = open * crowd; s.ior = mix(mix(1.4, 1.25, leafy), 1.45, wet); return bones_fog(f_light(s, at, pixel, F_FINE), w);
+  s.translucency = through * 1.5; s.ao = open * crowd; s.ior = mix(mix(1.4, 1.25, leafy), 1.45, wet); return bones_fog(f_light(s, at, pixel, mix(F_FINE, F_LEAF, leafy)), w);
 }
 struct P { @builtin(position) p: vec4f, @location(0) w: vec3f, @location(2) uv: vec2f, @location(5) @interpolate(flat) k: u32, @location(6) @interpolate(flat) e: u32, @location(7) @interpolate(flat) m: u32 };
 // Safari refuses a bare sample mask as result, so it comes in a struct.
@@ -145,7 +146,7 @@ struct Kept { @builtin(sample_mask) m: u32 };
   let k = i.k & 31u; let leafy = i.m == 1u; var a = f_sharp(textureSample(f_pictures, f_repeat, i.uv, k * 4u + select(0u, 2u, leafy)).a * f_mip_alpha(i.uv, F_PICTURE), 0.42);
   // A card seen edge-on is a streak, not a twig.
   let face = normalize(cross(dpdx(i.w), dpdy(i.w))); if (leafy) { a *= mix(1.0, smoothstep(0.06, 0.32, abs(dot(face, normalize(bones.eye.xyz - i.w)))), f_kinds[k].more.w); }
-  return Kept(f_keep(i.e, i.p.xy) & f_cover(select(a, 1.0, i.m == 2u) * f_open_view(i.w), i.p.xy));
+  return Kept(f_keep(i.e, i.p.xy) & f_cover(select(a, 1.0, i.m == 2u) * f_open_view(i.w), i.p.xy, distance(i.w, bones.eye.xyz) > F_WHOLE));
 }
 @fragment fn fs(i: O) -> @location(0) vec4f {
   let k = i.k & 31u; let leafy = i.m == 1u; let layer = k * 4u + select(0u, 2u, leafy); let g = normalize(i.n); let dp1 = dpdx(i.w); let dp2 = dpdy(i.w); let du1 = dpdx(i.uv); let du2 = dpdy(i.uv);
@@ -174,7 +175,7 @@ struct Kept { @builtin(sample_mask) m: u32 };
 }
 // Depth times coverage, and coverage, of one baked view around a place.
 fn f_around(uv: vec2f, f: u32, k: u32, wide: f32) -> vec2f { let at = f_far_at(uv, f); return vec2f(textureSampleLevel(f_far_normal, f_clamp, at, k, wide).z, textureSampleLevel(f_far_color, f_clamp, at, k, wide).a); }
-@fragment fn far_pre(i: FFar) -> Kept { let level = f_far_level(i.a.xy); let c = f_far_color_at(i, level); return Kept(f_keep(i.e, i.p.xy) & f_cover(f_sharp(c.a * (1.0 + max(level, 0.0) * 0.22), 0.40) * f_open_view(i.w), i.p.xy)); }
+@fragment fn far_pre(i: FFar) -> Kept { let level = f_far_level(i.a.xy); let c = f_far_color_at(i, level); return Kept(f_keep(i.e, i.p.xy) & f_cover(f_sharp(c.a * (1.0 + max(level, 0.0) * 0.22), 0.40) * f_open_view(i.w), i.p.xy, true)); }
 @fragment fn far_fs(i: FFar) -> @location(0) vec4f {
   let k = i.k & 31u; let level = f_far_level(i.a.xy); let c = f_far_color_at(i, level); let lift = 1.0 + max(level, 0.0) * 0.22;
   let q = f_views(i, level); var g = vec4f(0);
