@@ -19,11 +19,11 @@ Games call `rhi.pipeline` and `rhi.compute` and get a handle at once; no call sa
 | | made | compiled | meanwhile |
 | --- | --- | --- | --- |
 | native | description checked | at once; with `BONES_LAZY=1`, which the tools set, when a pass first uses it (`pipe_of` in `gpu.c`) | that frame waits |
-| browser | by the browser, at once | when the browser likes; WebKit again at the first draw (`fresh` in `host.js`) | the old picture stays and no frame runs until the GPU is done (`settle`) |
+| browser | by the browser, side by side in the background; at once when its layout comes from the shader | before the first submit that uses it; WebKit again at the first draw | that submit waits and all that follows it (`late` in `host.js`); the old picture stays and no frame starts until the GPU is done (`settle`) |
 
-A host that compiles in the background belongs in the same two places: where a handle is made, and where a pass uses it (`case 2` of `submit`).
-Whoever changes the browser's side takes `fresh`, `settle` and `behind` with it: they are one answer to the same question. A tool's `link.hold` stops
-the frames too and must stay separate, and `step` of the tools counts frames, so a frame that waits for a pipeline must not run at all.
+The two are the same idea at the same places, where a handle is made and where a pass uses it (`PipeRec` and `pipe_of` in `gpu.c`, `pipeline` and `case 2` of `encode`
+in `host.js`), but answer different needs: tools that draw one thing want nothing compiled that is not used, a visitor wants everything soon. So `BONES_LAZY` does
+nothing in a browser, and natively nothing is compiled in the background. In a browser a tool's `link.hold` stops the frames too, apart from `settle`.
 
 ## Windows
 Nobody has run Bones on Windows, and Blood calls its own support for it experimental. What is known:
