@@ -572,11 +572,11 @@ pub fn Room.receive(mut r: Room, now: u64, from: u64, packet: [u8]) {
         r.members.push(m)
     }
     let .Some(i) = r.find(e.from) else {
-        r.say_gone(e.from, from)
+        r.say_gone(e.from, from, false)
         return
     }
     if r.members[i].gone {
-        r.say_gone(e.from, from)
+        r.say_gone(e.from, from, false)
         return
     }
     if !r.members[i].link.receive(r.now, e, packet) { return }
@@ -596,11 +596,13 @@ pub fn Room.receive(mut r: Room, now: u64, from: u64, packet: [u8]) {
     }
     for m in inbox { r.take_message(e.from, m) }
 }
-fn Room.say_gone(mut r: Room, id: u32, addr: u64) {
+/// `struck`: their number is used up, no greeting with it is answered again.
+fn Room.say_gone(mut r: Room, id: u32, addr: u64, struck: bool) {
     if r.state == .Joining || r.now < r.told_gone + 200 { return }
     r.told_gone = r.now
     let w = note(LETTER_GONE)
     w.put(r.epoch.to_u64(), 32)
+    w.flag(struck)
     r.out.push(Packet { to: addr, data: letter(r.key, r.me, id, w.finish()) })
 }
 fn Room.refuse(mut r: Room, id: u32, addr: u64, why: str) {
@@ -617,8 +619,13 @@ fn Room.take_letter(mut r: Room, from: u64, e: Envelope, content: [u8]) {
         let why = d.text(300)
         if d.bad { return }
         r.close(move why)
-    } else if kind == LETTER_GONE && e.to == r.me && r.state != .Joining {
+    } else if kind == LETTER_GONE && e.to == r.me {
         let epoch = d.u32()
+        if r.state == .Joining {
+            // The host met us and then heard nothing for too long, as while a game loads. Knock with a new number.
+            if d.flag() && !d.bad && r.find(e.from) is .Some(_) { r.knock_anew() }
+            return
+        }
         let .Some(i) = r.find(e.from) else { return }
         if d.bad || epoch < r.epoch || epoch == r.epoch && r.members[i].uid != r.host { return }
         r.dropped()
@@ -632,7 +639,10 @@ fn Room.take_letter(mut r: Room, from: u64, e: Envelope, content: [u8]) {
         for i in 0..32u64 { public[i] = d.get(8).to_u8() }
         let plays = d.flag()
         let name = d.text(64)
-        if d.bad || content.len() < 64 || r.find(e.from) is .Some(_) || r.retired.contains(e.from) { return }
+        if d.bad || content.len() < 64 { return }
+        let struck = if r.find(e.from) is .Some(i) { r.members[i].gone } else { r.retired.contains(e.from) }
+        if struck { r.say_gone(e.from, from, true) }
+        if struck || r.find(e.from) is .Some(_) { return }
         let cut = content.len() - 64
         if std.crypto.ed25519_verify_bytes(public, hello_text(r.key, e.from, content[0..cut]), content[cut..]) != .Valid { return }
         let who = who_of(public)
@@ -733,6 +743,9 @@ fn Room.dropped(mut r: Room) {
         r.close("The connection was lost for too long.")
         return
     }
+    r.knock_anew()
+}
+fn Room.knock_anew(mut r: Room) {
     r.me = uid(mut r.rng)
     r.state = .Joining
     r.host = 0
