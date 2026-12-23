@@ -19,6 +19,34 @@ const needs = (adapter, mode) => {
   for (const k of ['maxTextureDimension2D', 'maxStorageBuffersPerShaderStage', 'maxStorageBufferBindingSize', 'maxBufferSize', 'maxStorageTexturesPerShaderStage', 'maxSampledTexturesPerShaderStage', 'maxComputeInvocationsPerWorkgroup', 'maxComputeWorkgroupSizeX', 'maxComputeWorkgroupSizeY', 'maxComputeWorkgroupStorageSize', 'maxColorAttachmentBytesPerSample', 'maxBindGroupsPlusVertexBuffers', 'maxVertexAttributes', 'maxInterStageShaderVariables']) if (mode !== 'low' && L[k] !== undefined) requiredLimits[k] = L[k]
   return { requiredFeatures: want, requiredLimits }
 }
+// tools/build-web.sh writes false here for a game that has no build for several threads.
+const THREADS = true
+// How many helper threads to use: none when the page may not share memory. BONES_THREADS=n in the address asks for n threads in all.
+export const helpers = () => { if (!THREADS || !globalThis.crossOriginIsolated || typeof Worker === 'undefined') return 0; const n = +(new URLSearchParams(location.search).get('BONES_THREADS') || NaN)
+  // One core is left for the browser's own work, or a helper that waits for a core would hold up the frame.
+  return Number.isInteger(n) ? Math.min(15, Math.max(0, n - 1)) : Math.max(0, Math.min(matchMedia('(pointer: coarse)').matches ? 3 : 7, (navigator.hardwareConcurrency || 1) - 2)) }
+// A helper runs the page's own module on the page's own memory, with a stack and thread-local data of its own. Its life is one call.
+const HELPER = `onmessage=async({data:{mod,memory,stack,tls}})=>{const env={memory,bones_now:()=>performance.now()};for(const i of WebAssembly.Module.imports(mod))env[i.name]??=()=>{throw Error(i.name+' in a helper')}
+const X=(await WebAssembly.instantiate(mod,{env})).exports;X.__stack_pointer.value=stack;X.__wasm_init_tls(tls);try{X.bones_help()}catch(e){X.bones_broken();throw e}};postMessage(0)`
+// The game on several threads, or nothing when anything is in the way: then it runs on one, with the same results.
+const threaded = async (url, env) => {
+  const n = helpers(); if (!n) return
+  const crew = [], late = new AbortController(), wait = ms => new Promise(r => setTimeout(r, ms)), end = () => { for (const w of crew) w.terminate() }
+  try {
+    const src = URL.createObjectURL(new Blob([HELPER], { type: 'text/javascript' })); for (let i = 0; i < n; i++) crew.push(new Worker(src))
+    // Helpers start while the game loads. When none can, the load is given up at once.
+    const first = Promise.any(crew.map(w => new Promise((r, no) => { w.onmessage = r; w.onerror = e => { e.preventDefault(); no() } }))).catch(() => { late.abort(); throw Error('no helper can start') })
+    const load = WebAssembly.compileStreaming(fetch(url, { signal: late.signal })), [mod] = await Promise.all([load, first.finally(() => URL.revokeObjectURL(src))])
+    for (const i of WebAssembly.Module.imports(mod)) if (!env[i.name] && i.name !== 'memory' && i.name !== 'bones_now') throw Error('unknown host function ' + i.name)
+    // Phones may refuse to set aside all that a game could ever ask for.
+    let memory; for (const maximum of [65536, 32768, 16384]) try { memory = new WebAssembly.Memory({ initial: 512, maximum, shared: true }); break } catch {}
+    const X = (await WebAssembly.instantiate(mod, { env: { ...env, memory, bones_now: () => performance.now() } })).exports; X.__wasm_call_ctors?.()
+    const size = 1 << 20; for (const w of crew) { const stack = X.blood_alloc(size, 16) >>> 0, tls = X.blood_alloc(X.__tls_size.value, X.__tls_align.value) >>> 0; if (!stack || !tls) break; w.postMessage({ mod, memory, stack: stack + size, tls }) }
+    // Work is shared only with helpers that are there. One that comes later still helps.
+    for (const t = performance.now(); X.bones_helpers() < n && performance.now() - t < 100;) await wait(2)
+    return { X, memory, end }
+  } catch (e) { late.abort(); end(); console.info('[bones] on one thread: ' + (e.message || e)) }
+}
 // `stopped` is told, in a sentence for the player, when the game cannot go on: it trapped, or the GPU was reset.
 export async function boot(wasmUrl, canvas, stopped = m => console.error(m)) {
   const params = new URLSearchParams(location.search), mode = params.get('BONES_GPU') // low: only what every browser has. none: no GPU
@@ -41,8 +69,12 @@ export async function boot(wasmUrl, canvas, stopped = m => console.error(m)) {
   const get = (k, i) => { i >>>= 0; const s = i & SLOT, v = T[k][s]; if (!v || (gen[k][s] ?? 0) !== i >>> 20) { fail(`bad handle: kind ${k} id ${i}`); throw 0 } return v }
   const safe = (f, bad = 0) => (...a) => { try { return f(...a) } catch (e) { if (e !== 0) fail(String(e)); return bad } }
   const keep = (list, v) => { let i = list.indexOf(null, 1); if (i < 0) i = Math.max(1, list.length); list[i] = v; return i } // tickets start at 1 and are used again
-  const u8 = (p, n) => new Uint8Array(mem.buffer, p >>> 0, n >>> 0), u32 = (p, n) => new Uint32Array(mem.buffer, p >>> 0, n >>> 0), f32 = (p, n) => new Float32Array(mem.buffer, p >>> 0, n >>> 0)
-  const dec = new TextDecoder(), enc = new TextEncoder(), str = (p, n) => dec.decode(u8(p, n)), out = (s, p, n) => { const b = enc.encode(s).subarray(0, n >>> 0); u8(p, n).set(b); return b.length }
+  // When a helper has made the memory larger, this thread may still hold the shorter view of it.
+  const all = end => { if (end > mem.buffer.byteLength) mem.grow(0); return mem.buffer }
+  const u8 = (p, n) => new Uint8Array(all((p >>> 0) + (n >>> 0)), p >>> 0, n >>> 0), u32 = (p, n) => new Uint32Array(all((p >>> 0) + (n >>> 0) * 4), p >>> 0, n >>> 0), f32 = (p, n) => new Float32Array(all((p >>> 0) + (n >>> 0) * 4), p >>> 0, n >>> 0)
+  // Text, random numbers and in some browsers the GPU take no shared memory: they get a copy.
+  let shared = false, gpuCopies = false; const own = v => shared ? v.slice() : v, given = v => gpuCopies ? v.slice() : v
+  const dec = new TextDecoder(), enc = new TextEncoder(), str = (p, n) => dec.decode(own(u8(p, n))), out = (s, p, n) => { const b = enc.encode(s).subarray(0, n >>> 0); u8(p, n).set(b); return b.length }
   const cvt = new DataView(new ArrayBuffer(4)), F = u => (cvt.setUint32(0, u), cvt.getFloat32(0)), U = f => (cvt.setFloat32(0, f), cvt.getUint32(0))
   let W = 0, H = 0
   const target = () => { const o = T[TEX][1]; if (o) o.t.destroy(); const t = D.createTexture({ size: [W, H], format: 'bgra8unorm', usage: 0x17 }); T[TEX][1] = { t, v: t.createView() } }
@@ -60,8 +92,8 @@ export async function boot(wasmUrl, canvas, stopped = m => console.error(m)) {
   const busy = (t, used) => { let sum = 0n, at = 0n; for (const [a, b] of Array.from({ length: 32 }, (_, k) => k).filter(k => used >>> k & 1).map(k => [t[k * 2], t[k * 2 + 1]]).sort((p, q) => p[0] < q[0] ? -1 : 1)) if (b > at) { sum += b - (a > at ? a : at); at = b } return sum }
   const readTimers = () => { if (!qused || qbusy) return; const used = qused, E = D.createCommandEncoder(); E.resolveQuerySet(qs, 0, 64, qres, 0); E.copyBufferToBuffer(qres, 0, qmap, 0, 512); Q.submit([E.finish()]); qbusy = true; qused = 0
     mapped(qmap).then(() => { const t = new BigUint64Array(qmap.getMappedRange()); for (let k = 0; k < 32; k++) if (used >>> k & 1) ms[k] = Number(t[k * 2 + 1] - t[k * 2]) / 1e6; ms[32] = Number(busy(t, used)) / 1e6; qmap.unmap(); qbusy = false }, () => { qbusy = false }) }
-  const writeBuf = (id, off, bytes) => { const b = get(BUF, id), n = bytes.length & ~3; if (n) Q.writeBuffer(b, off >>> 0, bytes, 0, n); if (bytes.length > n) { const t = new Uint8Array(4); t.set(bytes.subarray(n)); Q.writeBuffer(b, (off >>> 0) + n, t) } }
-  const writeTex = (id, r, bytes) => Q.writeTexture({ texture: get(TEX, id).t, mipLevel: r[0], origin: [r[1], r[2], r[3]] }, bytes, { bytesPerRow: r[7], rowsPerImage: r[8] }, [r[4], r[5], r[6]])
+  const writeBuf = (id, off, bytes) => { bytes = given(bytes); const b = get(BUF, id), n = bytes.length & ~3; if (n) Q.writeBuffer(b, off >>> 0, bytes, 0, n); if (bytes.length > n) { const t = new Uint8Array(4); t.set(bytes.subarray(n)); Q.writeBuffer(b, (off >>> 0) + n, t) } }
+  const writeTex = (id, r, bytes) => Q.writeTexture({ texture: get(TEX, id).t, mipLevel: r[0], origin: [r[1], r[2], r[3]] }, given(bytes), { bytesPerRow: r[7], rowsPerImage: r[8] }, [r[4], r[5], r[6]])
   const stage = (l) => l.length ? D.createPipelineLayout({ bindGroupLayouts: l.map(i => get(LAY, i)) }) : 'auto'
   // WebKit compiles shaders when they are made and when they are first drawn with. A page that shows a picture meanwhile stands
   // still, and after 15 seconds its line to the GPU stays broken. So after a frame with new ones the picture waits, and the
@@ -152,7 +184,7 @@ export async function boot(wasmUrl, canvas, stopped = m => console.error(m)) {
   // Sockets: only WebSocket exists here. Handles start at 1.
   const socks = [], sock = h => socks[h]
   Object.assign(plat, {
-    net_udp: () => -1, net_port: () => 0, net_wait: () => {}, net_nearby: () => 0, net_random: (p, n) => { crypto.getRandomValues(u8(p, n)) },
+    net_udp: () => -1, net_port: () => 0, net_wait: () => {}, net_nearby: () => 0, net_random: (p, n) => { u8(p, n).set(crypto.getRandomValues(new Uint8Array(n >>> 0))) },
     net_ws: (p, n) => { const s = { q: [], state: 0 }; try { s.w = new WebSocket(str(p, n)) } catch { return -1 } s.w.binaryType = 'arraybuffer'; s.w.onopen = () => s.state = 1; s.w.onclose = s.w.onerror = () => s.state = 2; s.w.onmessage = e => { if (typeof e.data !== 'string' && s.q.length < 4096) s.q.push(new Uint8Array(e.data)) }; return keep(socks, s) },
     net_state: h => sock(h)?.state ?? 2, net_close: h => { sock(h)?.w.close(); if (sock(h)) socks[h] = null },
     net_send: (h, _ip, _port, p, n) => { const s = sock(h); if (s?.state !== 1 || s.w.bufferedAmount > 1 << 20) return -1; s.w.send(u8(p, n).slice()); return 0 },
@@ -168,15 +200,23 @@ export async function boot(wasmUrl, canvas, stopped = m => console.error(m)) {
   for (const n of ['pointerup', 'pointercancel']) canvas.addEventListener(n, e => { const [x, y] = at(e); if (e.pointerType === 'touch') ev(13, e.pointerId, x, y); else press(n === 'pointerup' ? e.buttons : 0, x, y) })
   canvas.addEventListener('wheel', e => { ev(7, 0, -e.deltaX / 100, -e.deltaY / 100); e.preventDefault() }, { passive: false }); canvas.addEventListener('contextmenu', e => e.preventDefault())
   const env = {}; for (const [k, f] of Object.entries(gpu)) env['bones_gpu_' + k] = safe(f, k === 'submit' || k === 'read_poll' ? -1 : 0); for (const [k, f] of Object.entries(plat)) env['bones_plat_' + k] = safe(f)
-  const mod = await WebAssembly.compileStreaming(fetch(wasmUrl))
-  for (const i of WebAssembly.Module.imports(mod)) if (!env[i.name]) throw Error('The game imports an unknown host function: ' + i.name)
-  X = (await WebAssembly.instantiate(mod, { env })).exports; mem = X.memory; X.__wasm_call_ctors?.()
+  const threads = await threaded(wasmUrl.replace(/\.wasm$/, '.threads.wasm'), env)
+  if (threads) {
+    X = threads.X; mem = threads.memory; shared = true
+    const b = D.createBuffer({ size: 4, usage: 8 }); try { Q.writeBuffer(b, 0, new Uint8Array(mem.buffer, 0, 4)) } catch { gpuCopies = true } b.destroy()
+  } else {
+    const mod = await WebAssembly.compileStreaming(fetch(wasmUrl))
+    for (const i of WebAssembly.Module.imports(mod)) if (!env[i.name]) throw Error('The game imports an unknown host function: ' + i.name)
+    X = (await WebAssembly.instantiate(mod, { env })).exports; mem = X.memory; X.__wasm_call_ctors?.()
+    // From the next visit on this page may share memory. In a frame, that is for the page around it to do.
+    const sw = navigator.serviceWorker; if (THREADS && !globalThis.crossOriginIsolated && top === self) sw?.getRegistration().then(r => r || sw.register('./isolate.js')).catch(() => {})
+  }
   // The input script must be there before the first frame.
   const script = params.get('BONES_SCRIPT'); if (script) { const r = await fetch(script); if (r.ok) ready.set(script, new Uint8Array(await r.arrayBuffer())) }
   // The last finished frame, for tools: { w, h, rgba }.
   const picture = async () => { const w = W, h = H, row = Math.ceil(w / 64) * 256, b = D.createBuffer({ size: row * h, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ }), E = D.createCommandEncoder(); E.copyTextureToBuffer({ texture: T[TEX][1].t }, { buffer: b, bytesPerRow: row }, [w, h]); Q.submit([E.finish()])
     await mapped(b); const p = new Uint8Array(b.getMappedRange()), rgba = new Uint8ClampedArray(w * h * 4); for (let y = 0, o = 0; y < h; y++) for (let i = y * row, end = i + w * 4; i < end; i += 4, o += 4) { rgba[o] = p[i + 2]; rgba[o + 1] = p[i + 1]; rgba[o + 2] = p[i]; rgba[o + 3] = 255 } b.destroy(); return { w, h, rgba } }
-  const game = X.bones_start(); const state = { frames: 0, errors: () => errCount, text: () => errs, busy: () => behind, device: D, link, picture }
-  const loop = t0 => { if (quit) return; if (behind) return requestAnimationFrame(loop); fit(); do { try { X.bones_frame(game) } catch (e) { quit = true; stopped('The game stopped: ' + (e.message || e)); throw e } state.frames++; if (fresh) settle(); else show() } while (!behind && link?.fast && performance.now() - t0 < 14); requestAnimationFrame(loop) }
+  const game = X.bones_start(); const state = { frames: 0, errors: () => errCount, text: () => errs, busy: () => behind, threads: () => 1 + (threads ? X.bones_helpers() : 0), device: D, link, picture }
+  const loop = t0 => { if (quit) return; if (behind) return requestAnimationFrame(loop); fit(); do { try { X.bones_frame(game) } catch (e) { quit = true; threads?.end(); stopped('The game stopped: ' + (e.message || e)); throw e } state.frames++; if (fresh) settle(); else show() } while (!behind && link?.fast && performance.now() - t0 < 14); requestAnimationFrame(loop) }
   requestAnimationFrame(loop); return state
 }
