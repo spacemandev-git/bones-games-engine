@@ -14,6 +14,7 @@ pub struct Game {
     /// Milliseconds of script a frame, smoothed, and of each pass on the GPU, for the README.
     slow: f32 = 0.0
     least: Vec<f32> = []
+    film: film.Film
 }
 
 pub fn init() -> Game needs { rhi.Host, rhi.Plat } {
@@ -23,7 +24,9 @@ pub fn init() -> Game needs { rhi.Host, rhi.Plat } {
     f.post = gfx.Post { auto_exposure: 0.25, min_ev: -1.0, max_ev: 1.2, bloom: 0.085, bloom_spread: 0.72, contrast: 1.10, saturation: 1.04, highlights: 0.62, shadows: 0.80, lift: v3(0.0, 0.0015, 0.001), vignette: 0.30, ao: 0.8, ao_radius: 0.7, sharpen: 0.25, grain: 0.012 }
     if app.env("SCALE") is .Some(s) { f.post.scale = (std.num.parse_f64(s) catch { std.Malformed { .. } => 1.0f64 }).to_f32() } else if !a.headless { f.post.target_ms = 11.0 }
     let b = gfx.Batch.new(f)
-    Game { app: a, frame: f, batch: b, night: n, load: .Some(Loading { kit: Kit.new(420000), town: Town {} }) }
+    let crew = film.Film.open(mut a, mut f)
+    if crew.on { f.post.target_ms = 0.0 }
+    Game { app: a, film: crew, frame: f, batch: b, night: n, load: .Some(Loading { kit: Kit.new(420000), town: Town {} }) }
 }
 /// One piece of the world. True when the street stands.
 fn build(mut g: Game, mut l: Loading) -> bool needs { rhi.Host, rhi.Plat } {
@@ -87,6 +90,7 @@ pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat } {
 }
 fn draw(mut g: Game, mut p: Play) needs { rhi.Host, rhi.Plat } {
     let from = std.perf.now_ns()
+    g.film.begin(mut g.app)
     let dt = std.f32.min(g.app.dt, 0.1)
     if g.warm == 0 { if app.env("AT") is .Some(s) {
         // Start later in the story, for pictures.
@@ -98,6 +102,7 @@ fn draw(mut g: Game, mut p: Play) needs { rhi.Host, rhi.Plat } {
         }
     } }
     p.quiet += dt
+    p.yaw = g.film.aim(p.walk.at, p.yaw)
     let (wish, run) = p.wish(g.app)
     if p.quiet > 25.0 { wish = p.lead() }
     p.owed = std.f32.min(p.owed + dt, 0.07)
@@ -110,6 +115,16 @@ fn draw(mut g: Game, mut p: Play) needs { rhi.Host, rhi.Plat } {
         let v: Vec<f32> = [(std.num.parse_f64(x) catch { std.Malformed { .. } => 0.0f64 }).to_f32() for x in s.split(",")]
         if v.len() >= 6 { cam = gfx.Camera { eye: v3(v[0], v[1], v[2]), target: v3(v[3], v[4], v[5]), fov: if v.len() > 6 { v[6] } else { 0.8 }, near: 0.05 } }
     }
+    let env = gfx.Environment { sun_dir: v3(0.1, -1.0, 0.1), sun_color: math.Vec3.ZERO, wetness: 0.0, shadow_distance: 30.0, wind: v3(0.6, 0.0, 0.3), exposure: 1.0 }
+    if g.film.on {
+        g.film.ride(p.walk.at)
+        let shot = g.film.view(mut g.frame, g.app, cam, env)
+        cam = shot.0
+        env = shot.1
+        let (t, fresh) = g.film.between()
+        g.batch.between(t, fresh)
+        p.fx.look_back((1.0 - t) / 30.0)
+    }
     p.set_levels()
     p.collect()
     let figures: Vec<f32> = []
@@ -118,7 +133,6 @@ fn draw(mut g: Game, mut p: Play) needs { rhi.Host, rhi.Plat } {
     g.batch.clear()
     p.show(mut g.batch)
     g.batch.upload()
-    let env = gfx.Environment { sun_dir: v3(0.1, -1.0, 0.1), sun_color: math.Vec3.ZERO, wetness: 0.0, shadow_distance: 30.0, wind: v3(0.6, 0.0, 0.3), exposure: 1.0 }
     g.frame.begin(g.app.w, g.app.h, p.time.to_f64(), cam, env, p.lights)
     g.night.fit(g.frame)
     g.night.figure_count = figures.len().to_u32() / 24
@@ -161,6 +175,7 @@ fn draw(mut g: Game, mut p: Play) needs { rhi.Host, rhi.Plat } {
     f.finish(mut c)
     let _ = c.submit()
     g.frame = f
+    g.film.end(mut g.app)
     g.warm += 1
     if p.sounds.ready {
         let fwd = cam.target.sub(cam.eye).normalize_or_zero()

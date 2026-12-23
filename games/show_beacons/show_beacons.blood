@@ -16,6 +16,7 @@ pub struct Shell {
     pad: ui.Pad
     stage: Stage = Stage.Dark
     step: u32 = 0
+    film: film.Film
 }
 /// The world is built in steps, one a frame, so that the picture keeps moving meanwhile.
 enum Stage { Dark, Land(Land), Play(Game), Gone }
@@ -80,7 +81,9 @@ pub fn init() -> Shell needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
     f.post.bloom = 0.075
     f.post.contrast = 1.08
     f.post.vignette = 0.28
-    Shell { app: a, agent: agent.Agent.open(), frame: f, ui: ui.Ui.new(), paint: ui.Painter.new(), pad: ui.Pad.new() }
+    let crew = film.Film.open(mut a, mut f)
+    if crew.on { f.post.target_ms = 0.0 }
+    Shell { app: a, film: crew, agent: agent.Agent.open(), frame: f, ui: ui.Ui.new(), paint: ui.Painter.new(), pad: ui.Pad.new() }
 }
 const STEPS: u32 = 13
 /// Builds the next piece of the world.
@@ -378,7 +381,8 @@ fn Shell.draw(mut s: Shell, mut g: Game, mut c: rhi.Cmd) needs { rhi.Host, rhi.P
     let top = g.towers[4].at
     eye = eye.lerp(top.add(v3(13.0 + 3.0 * drift.sin(), 11.0, -17.0)), k)
     target = target.lerp(top.add(v3(-9.0 + 3.0 * drift.sin(), -10.0, 45.0)), k)
-    let cam = s.agent.view(gfx.Camera { eye, target, fov: 0.85 })
+    s.film.ride(at)
+    let cam = s.film.camera(mut s.frame, s.app, s.agent.view(gfx.Camera { eye, target, fov: 0.85 }))
     let night = g.dusk
     let weather = sky.Weather {
         low: sky.CloudLayer { cover: mix(0.34, 0.22, night), form: 0.5, base: 1300.0, height: 700.0 }, high: sky.Cirrus { cover: mix(0.5, 0.2, night) }
@@ -399,6 +403,13 @@ fn Shell.draw(mut s: Shell, mut g: Game, mut c: rhi.Cmd) needs { rhi.Host, rhi.P
     g.batch.clear()
     g.coast.show(mut g.batch, g.sea, g.clock, mut lights)
     g.coast.show_ponies(mut g.batch, g.map)
+    if s.film.on {
+        env = s.film.look(mut s.frame, env)
+        let (t, fresh) = s.film.between()
+        g.batch.between(t, fresh)
+        g.keeper.drape.between(t, fresh)
+        g.fx.look_back((1.0 - t) / 30.0)
+    }
     s.frame.begin(w, h, s.app.time, cam, env, lights)
     g.view.update(mut g.map, s.frame)
     g.sea.upload(cam, w, h)
@@ -439,7 +450,7 @@ fn Shell.draw(mut s: Shell, mut g: Game, mut c: rhi.Cmd) needs { rhi.Host, rhi.P
     c.end()
     s.frame.finish(mut c)
     g.sound.pump(s.app.dt, cam, g.keeper.flame())
-    s.words(mut g)
+    if !s.film.on { s.words(mut g) }
 }
 
 pub fn frame(mut s: Shell) needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
@@ -449,6 +460,8 @@ pub fn frame(mut s: Shell) needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
     s.ui.begin(s.app.input, s.pad, s.app.w, s.app.h, s.app.dt)
     match std.mem.replace(mut s.stage, Stage.Gone) {
         .Play(g) => {
+            s.film.begin(mut s.app)
+            g.yaw = s.film.aim(g.keeper.walker.at, g.yaw)
             s.play(mut g)
             if s.agent.drawing() {
                 let c = rhi.Cmd.new()
@@ -457,6 +470,7 @@ pub fn frame(mut s: Shell) needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
                 s.paint.draw(mut s.ui.canvas, mut c, .None)
                 s.agent.count(c)
                 let _ = c.submit()
+                s.film.end(mut s.app)
             } else { s.ui.finish() }
             s.stage = .Play(move g)
         }
