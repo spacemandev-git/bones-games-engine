@@ -22,7 +22,7 @@ Report what is measured, also when an aim is missed. Never state a number that w
 | Part | Files | Owner |
 |---|---|---|
 | WebSocket and UDP sockets, server and client, in Blood | `engine/ws/`; then the relay and `rhi.Net` move to it | ws |
-| sessions: handshake, encryption, messages | `engine/net/session.blood`, `seal.blood` + tests | link |
+| sessions: handshake, encryption, messages | `engine/net/session.blood`, `porter.blood`, `seal.blood` + tests, `games/session_cost` | link |
 | gate: sockets for thousands, the server loop, the visitor's side | `engine/realm/gate.blood`, `serve.blood`, `visit.blood`, `package.blood` | gate |
 | interest and snapshots at scale | `engine/net/replicate.blood`, `crowd_tests.blood`, new `engine/net/grid.blood` | crowd |
 | accounts and saving | `engine/realm/store.blood`, `accounts.blood` | store |
