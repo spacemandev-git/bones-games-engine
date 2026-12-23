@@ -1,0 +1,138 @@
+namespace realm_data
+
+// The trial: a server that trades as fast as it can is killed in the middle of it, over and over, and the world it leaves
+// behind is audited. Every trade moves money from one purse to another, so the sum of all purses never changes.
+
+const PURSES: u64 = 64
+const GOLD: u64 = 1_000_000
+
+/// A purse holds its money in the first eight bytes, then a chest of varying size, so that the log fills and
+/// tables are rewritten; `serve_trial` keeps the log short, so that kills meet that too.
+fn purse(gold: u64, chest: u64) -> Vec<u8> {
+    let b = std.bytes.Bytes.with_capacity(8 + chest)
+    b.push_u64_le(gold)
+    b.resize(8 + chest, (gold & 255).to_u8())
+    b.into_vec()
+}
+fn gold_in(s: realm.Store, p: u64) -> u64 { if s.get("purse/$p") is .Some(v) { std.bytes.load_u64_le(v, 0) } else { 0 } }
+
+/// Trades until it is killed. Says which trades are safe as soon as it knows.
+fn serve_trial(folder: str, seed: u64) needs { std.sys.Clock, std.sys.Fs, std.sys.Random, std.sys.Stdio, std.tasks.Tasks } fails { realm.Trouble, std.sys.IoError } {
+    let d = realm.StoreDesc { folder: folder.clone(), every_ms: 0, log_bytes: 400_000 }
+    let line = realm.Line.new()
+    defer realm.Line.close(move line)
+    let desk = line.desk()
+    scope {
+        let saver = fork { realm.save(d, desk) }
+        defer desk.close(move saver)
+        let s = realm.Store.start(d, desk)?
+        for n in s.news { std.sys.Stdio.eprintln(n) }
+        if !s.has("trades") {
+            for p in 0..PURSES { let _ = s.set("purse/$p", purse(GOLD, 0)) }
+            let _ = s.set("trades", purse(0, 0))
+        }
+        let r = std.rand.seeded(seed)
+        let trades = if s.get("trades") is .Some(v) { std.bytes.load_u64_le(v, 0) } else { 0 }
+        // The round on its way to the disk, and the last trade in it.
+        let (round, last): (u64, u64) = (0, trades)
+        // Nobody came to kill it: the trial itself is gone.
+        let end = std.sys.Clock.now() + 20_000_000_000
+        while std.sys.Clock.now() < end {
+            for _ in 0..1 + r.below(8) {
+                let (a, b) = (r.below(PURSES), r.below(PURSES))
+                if a == b { continue }
+                let sum = r.below(gold_in(s, a) + 1)
+                trades += 1
+                let _ = s.set("purse/$a", purse(gold_in(s, a) - sum, r.below(30_000)))
+                let _ = s.set("purse/$b", purse(gold_in(s, b) + sum, r.below(300)))
+                let _ = s.set("trades", purse(trades, 0))
+                if r.below(4) == 0 { let _ = s.remove("letter/${r.below(9)}") } else { let _ = s.set("letter/${r.below(9)}", purse(trades, 50)) }
+            }
+            let now = s.round
+            s.pump(desk, std.sys.Clock.now() / 1_000_000)
+            if round > 0 && s.saved >= round {
+                std.sys.Stdio.write_out("$last\n")?
+                round = 0
+            }
+            if s.round > now {
+                round = now
+                last = trades
+            }
+        }
+    }
+}
+
+/// What a killed server left behind.
+@derive(Copy) struct Found { trades: u64 = 0, purses: u64 = 0, gold: u64 = 0, cut: u64 = 0 }
+fn audit(folder: str, after: str) -> Found needs { std.sys.Fs } fails { realm.Trouble } {
+    let disk = realm.Disk.open(folder)?
+    let f = Found { cut: disk.cut }
+    let went = try disk.each { k, v =>
+        if k.starts_with("purse/") {
+            f.purses += 1
+            f.gold += std.bytes.load_u64_le(v, 0)
+        }
+        if k == "trades" { f.trades = std.bytes.load_u64_le(v, 0) }
+    }
+    realm.Disk.close(move disk)?
+    if went is .Err(e) { fail realm.Trouble { why: e.why.clone() } }
+    if f.trades > 0 && (f.purses != PURSES || f.gold != PURSES * GOLD) {
+        fail realm.Trouble { why: "$after: ${f.purses} purses hold ${f.gold} instead of ${PURSES * GOLD} after trade ${f.trades}. Money was made or lost" }
+    }
+    f
+}
+
+fn trial(folder: str, rounds: u64) needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { realm.Trouble, std.sys.IoError } {
+    if std.sys.Fs.exists(folder)? { fail realm.Trouble { why: "'$folder' is there already; a trial needs a new folder" } }
+    let r = std.rand.seeded(std.sys.Clock.now())
+    let me = std.sys.Process.self_path()?
+    let (before, cuts): (u64, u64) = (0, 0)
+    for round in 1..rounds + 1 {
+        let safe = std.num.max(before, kill_one(me, folder, r.next() % 1_000_000, 1 + r.below(50))?)
+        let f = audit(folder, "kill $round")?
+        if f.trades < safe { fail realm.Trouble { why: "kill $round: trade $safe was safe, but the last one found is ${f.trades}" } }
+        if f.cut > 0 { cuts += 1 }
+        before = f.trades
+        if round % 50 == 0 { out("$round kills, $before trades\n")? }
+    }
+    out("$rounds kills: no trade halved, no gold made or lost, nothing missing that was reported safe. $before trades; $cuts times a half written save was dropped\n")?
+    // Copies made while a server trades: each must be a whole world, later than the one before.
+    let child = start(me, folder, 1)?
+    let went = try copies(folder, before)
+    let _ = std.sys.IoChild.abort(move child)
+    match went {
+        .Ok(n) => out("$n copies made while the server traded: all whole\n")?
+        .Err(e) => fail realm.Trouble { why: e.why.clone() }
+    }
+}
+fn copies(folder: str, move last: u64) -> u64 needs { std.sys.Clock, std.sys.Fs } fails { realm.Trouble } {
+    for i in 1..21u64 {
+        let copy = "$folder.copy"
+        let _ = realm.back_up(folder, copy)?
+        let f = audit(copy, "copy $i")?
+        let _ = (try std.sys.Fs.remove_tree(copy)).is_ok()
+        if f.trades < last { fail realm.Trouble { why: "copy $i ends at trade ${f.trades}, but $last was there before" } }
+        last = f.trades
+        std.sys.Clock.sleep(std.time.millis(30))
+    }
+    20
+}
+fn start(me: str, folder: str, seed: u64) -> std.sys.IoChild needs { std.sys.Process } fails { std.sys.IoError } {
+    let cmd = std.sys.Command { program: me.clone(), args: ["trial-server", folder.clone(), "$seed"], cwd: "", stdout: .Capture, stderr: .Inherit, timeout_ns: 0 }
+    std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped())?
+}
+
+/// Starts a server, kills it after `ms` and gives the last trade it called safe.
+fn kill_one(me: str, folder: str, seed: u64, ms: u64) -> u64 needs { std.sys.Clock, std.sys.Process } fails { std.sys.IoError } {
+    let child = start(me, folder, seed)?
+    let said = std.bytes.Bytes.new()
+    let until = std.sys.Clock.now() + ms * 1_000_000
+    while std.sys.Clock.now() < until { let _ = (try child.read_stdout_within(mut said, 1_000_000)).is_ok() }
+    let _ = (try std.sys.Process.kill(child.pid().to_u64(), 9)).is_ok()
+    while ((try child.read_stdout_some(mut said)).ok() ?? 0) > 0 {}
+    let _ = std.sys.IoChild.close_exit(move child)?
+    let text = said.to_str() ?? ""
+    let safe: u64 = 0
+    for l in text.lines() { safe = std.num.max(safe, std.num.parse_u64(l) ?? 0) }
+    safe
+}
