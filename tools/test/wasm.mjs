@@ -223,14 +223,14 @@ function inNode(file, calls, kinds, countedToo) {
 }
 const kinds2 = (kinds, e) => kinds.map((k, i) => ' ' + fromJs(k, e[`g${i}`].value)).join('')
 const u32 = n => { const b = Buffer.alloc(4); b.writeUInt32LE(n); return b }, u64 = n => { const b = Buffer.alloc(8); b.writeBigUInt64LE(BigInt(n)); return b }
-const pack = c => Buffer.concat([u32(c.plain.length), c.plain, u64(c.slice), u32(c.calls.length), ...c.calls.flatMap(k => [u32(k.name.length), Buffer.from(k.name), u32(k.args.length), ...k.args.flatMap(([t, x]) => [Buffer.from([t]), u64(x)])])])
+const pack = c => Buffer.concat([u32(c.plain.length), c.plain, u64(c.slice), u32(c.calls.length), ...c.calls.flatMap(k => [u32(Buffer.from(k.name).length), Buffer.from(k.name), u32(k.args.length), ...k.args.flatMap(([t, x]) => [Buffer.from([t]), u64(x)])])])
 // JavaScript does not show the bits of a NaN, so there is only one here; those in memory are compared.
 const flat = s => s.replace(/ f(\d+)/g, (w, x) => (x & 0x7fffffff) > 0x7f800000 ? ' f2143289344' : w).replace(/ d(\d+)/g, (w, x) => (BigInt(x) & 0x7fffffffffffffffn) > 0x7ff0000000000000n ? ' d9221120237041090560' : w)
 const tidy = s => flat(s).replace(/^broken (.*?)( used \d+)?$/, (_, w, u) => `broken ${why(w)}${u ?? ''}`)
 /// Whether a line of Node's and one of ours say the same. Of a wrong place in a table Node does not say whether it was called or copied.
 const equal = (a, b) => a === b || a === 'broken table' && (b === 'broken entry' || b === 'broken outside')
 /// What the engine's machine says of a file of cases: a list of lines for each.
-function inBones(cases, web) {
+function inBones(cases, web, raw = false) {
   const file = Buffer.concat(cases.map(pack))
   let text
   if (web) {
@@ -249,7 +249,7 @@ function inBones(cases, web) {
     if (p.status !== 0) throw new Error(`wasm_lab ended with ${p.status ?? p.signal}: ${p.stderr.slice(0, 3000)}\nafter ${p.stdout.slice(-200)}`)
     text = p.stdout
   }
-  return text.split(/^# \d+\n/m).slice(1).map(s => s.trimEnd().split('\n').map(tidy))
+  return text.split(/^# \d+\n/m).slice(1).map(s => { const l = s.trimEnd().split('\n'); return raw ? l : l.map(tidy) })
 }
 
 /// Damages a module: bits, bytes, stretches, numbers at their limits. The lengths of sections and functions are often put right again, so that the damage gets past them.
@@ -282,8 +282,8 @@ function mend(b, old) {
   }
   return Uint8Array.from([...b.slice(0, p[0] + 1), ...uleb(body.length), ...body, ...b.slice(p[2] + grew)])
 }
-/// Things that Node knows and this machine refuses on purpose, by the words it does it with.
-const OURS = /does not know|which grafts cannot|more than|this machine knows|only functions can be had|past (its|the) end|a start value|too many|says it has|names an unknown table|takes or gives/
+/// Things that Node knows and this machine refuses on purpose, by the words it does it with. Node also takes an offset written in up to ten bytes, as for a 64-bit memory; the standard allows five.
+const OURS = /does not know|written too long|which grafts cannot|more than|this machine knows|only functions can be had|past (its|the) end|a start value|too many|says it has|names an unknown table|takes or gives/
 function hostile(count, first, web) {
   const tally = { both: 0, ours: 0, run: 0, traps: 0 }
   let bad = 0
