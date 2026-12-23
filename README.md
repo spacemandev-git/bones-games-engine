@@ -7,8 +7,8 @@ Every game builds natively and for the browser (WebGPU) from the same source. It
 
 | | | |
 | --- | --- | --- |
-| ![The word BONES built from bones in a meadow](site/img/hero-1280.webp) | ![A village street](site/img/street.webp) | ![A city street at dusk](site/img/city.webp) |
-| A meadow, its letters written as [40 lines of text](site/scene/meadow/bones.txt) | `town`: houses to walk into | `city`: streets, blocks, traffic |
+| ![The word BONES built from bones in a meadow, blood running down the letters](site/img/hero-1280.webp) | ![A village street](site/img/street.webp) | ![A city street at dusk](site/img/city.webp) |
+| A meadow, its letters written as [40 lines of text](site/scene/meadow/bones.txt), blood by `fluid` | `town`: houses to walk into | `city`: streets, blocks, traffic |
 | ![A misty forest path](site/img/forest.webp) | ![A canyon](site/img/canyon.webp) | ![A cloud sea](site/img/flight.webp) |
 | `foliage`: no plant files | `terrain`: “red desert canyon” | `sky`: from the ground to orbit |
 | ![Generated people](site/img/crowd.webp) | ![A race car](site/img/race.webp) | ![A 2D platform game](site/img/plat.webp) |
