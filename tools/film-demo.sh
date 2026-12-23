@@ -1,11 +1,12 @@
 #!/bin/sh
-# tools/film-demo.sh NAME [FOLDER]: films a demo of site/demos.txt for browsers that cannot run it: site/demo/NAME/film.mp4
+# tools/film-demo.sh [--still] NAME [FOLDER]: films a demo of site/demos.txt for browsers that cannot run it: site/demo/NAME/film.mp4
 # (about 10 s, silent, 1280 x 720, H.264, under 1.8 MB) and its first picture film.webp. Needs ffmpeg with libx264, and cwebp.
 # The demo is built natively and plays by itself, or by the script site/film/NAME.txt: lines of "frame kind code x y" as for
 # BONES_SCRIPT. Such a file may also hold "# from: 90" (first frame of the film, 60 a second), "# seconds: 9" and
-# "# set: NAME=VALUE" (a setting of the demo).
+# "# set: NAME=VALUE" (a setting of the demo). "# still: 1080" names the frame for the picture in the gallery, still.webp in the
+# folder of the demo (1920 x 1080, under 400 KB), which is then taken too; --still takes only that.
 set -eu
-cd "$(dirname "$0")/.."; g=${1:?usage: tools/film-demo.sh NAME [FOLDER]}; root=$PWD
+cd "$(dirname "$0")/.."; only=; [ "${1:-}" != --still ] || { only=1; shift; }; g=${1:?usage: tools/film-demo.sh [--still] NAME [FOLDER]}; root=$PWD
 d=${2:-$(sed -e '/^#/d' -e 's/ *|.*//' site/demos.txt | grep "/$g\$" | head -1)}; d=${d:-games/$g}
 [ -f "$d/package.blood" ] || { echo "$g: there is no $d yet" >&2; exit 1; }
 for t in ffmpeg cwebp; do command -v $t >/dev/null || { echo "$t is missing" >&2; exit 1; }; done
@@ -20,7 +21,14 @@ rm -rf "$w/png"; mkdir -p "$w/png"
 [ -f "$s" ] && export BONES_SCRIPT="$root/$s"
 [ -d "$d/assets" ] && export BONES_ASSETS="$root/$d/assets"
 for kv in $(say set); do export "$kv"; done
-export BONES_HEADLESS=1 BONES_SIZE=1280x720 BONES_FRAMES=$((from + sec * 60)) BONES_FILM="$root/$w/png"
+still=$(say still); export BONES_HEADLESS=1
+if [ -n "$still" ]; then
+  BONES_SIZE=1920x1080 BONES_FRAMES=$still BONES_SHOT="$root/$w/still.png" "$w/game" >&2
+  for q in 80 74 68 60 50; do cwebp -quiet -q $q "$w/still.png" -o "$d/still.webp"; [ "$(wc -c < "$d/still.webp")" -gt 400000 ] || break; done
+  echo "$d/still.webp ($(($(wc -c < "$d/still.webp") / 1000)) KB)"
+elif [ -n "$only" ]; then echo "$s names no frame for a still" >&2; exit 1; fi
+[ -z "$only" ] || exit 0
+export BONES_SIZE=1280x720 BONES_FRAMES=$((from + sec * 60)) BONES_FILM="$root/$w/png"
 "$w/game" >&2
 o=site/demo/$g; mkdir -p "$o"; first=$((from / 2 + 1)); n=$((sec * 30))
 # The last half second fades into the first, so that the loop has no jump. A picture that needs more than the limit gets a stronger squeeze.

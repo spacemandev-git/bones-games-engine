@@ -1,0 +1,45 @@
+#!/bin/sh
+# tools/site-people.sh [NAME…]: takes every picture and film of the web site again in which people are near, after their looks or moves
+# have changed. Without a name all of them, one after the other (about half an hour, one graphics card). The names:
+#   scenes  the gallery: site/film/NAME.txt says which moment (tools/film-demo.sh). Or one scene, such as show_cast
+#   kinds   the starter games with somebody in them (tools/site-kinds.sh)
+#   queen   the film whose actors speak        fall   people who are hit by balls        crowd   a thousand dancers
+#   pages   what is cut from the pictures above, and the small copies for phones
+# Old and new stand side by side in build/site-people/NAME.webp: look at each, for a changed walk can need another moment.
+# Not in it: the market, the layers and the worlds of "Worlds to learn from", and the graft; each is one recording of its own.
+set -eu
+cd "$(dirname "$0")/.."; for t in ffmpeg cwebp; do command -v $t >/dev/null || { echo "$t is missing" >&2; exit 1; }; done
+w=$PWD/build/site-people; mkdir -p "$w"; [ $# != 0 ] || set -- scenes kinds queen fall crowd pages
+scenes="show_cast village starter show_beacons show_neon show_isle show_jungle show_ruins low_tide start_side"
+# before FILE… keeps the old pictures; after FILE… puts them beside the new ones.
+before() { for f in "$@"; do [ ! -f "$f" ] || cp "$f" "$w/$(echo "$f" | tr / _)"; done; }
+after() { for f in "$@"; do o="$w/$(echo "$f" | tr / _)"; [ ! -f "$o" ] || { ffmpeg -nostdin -v error -y -i "$o" -i "$f" -filter_complex '[0]scale=960:540[a];[1]scale=960:540[b];[a][b]hstack' -frames:v 1 "$w/pair.png"; cwebp -quiet -q 80 "$w/pair.png" -o "$o"; echo "look at $o"; }; done; }
+picture() { cwebp -quiet -q 76 -resize "$2" 0 "$1" -o "$3"; }  # PNG WIDTH OUT
+for n in "$@"; do case $n in
+  scenes) "$0" $scenes ;;
+  kinds) k="third side top click coop"; f=$(for i in $k; do echo "site/img/kind-$i.webp"; done); before $f; tools/site-kinds.sh $k; after $f ;;
+  queen)
+    before site/img/home.webp; tools/blood build seq_demo.main --release -o build/seq_demo >&2
+    BONES_HEADLESS=1 BONES_SIZE=1280x720 BONES_FPS=30 BONES_SUB=8 BONES_VIDEO="$w/home.avi" build/seq_demo >&2
+    ffmpeg -nostdin -v error -y -i "$w/home.avi" -c:v libx264 -profile:v high -preset slow -crf 25 -pix_fmt yuv420p -c:a aac -b:a 128k -movflags +faststart -map_metadata -1 site/reel/home.mp4
+    ffmpeg -nostdin -v error -y -ss 15 -i "$w/home.avi" -frames:v 1 "$w/home.png"; picture "$w/home.png" 1280 site/img/home.webp; after site/img/home.webp; rm -f "$w/home.avi" ;;
+  fall)
+    before site/img/fall.webp; tools/blood build anim_demo.main --release -o build/anim_demo >&2; rm -rf "$w/fall"; mkdir "$w/fall"
+    SCENE=ragdoll BONES_HEADLESS=1 BONES_SIZE=1280x720 BONES_FRAMES=720 BONES_FILM="$w/fall" build/anim_demo >&2
+    ffmpeg -nostdin -v error -y -framerate 30 -start_number 31 -i "$w/fall/%d.png" -frames:v 330 -c:v libx264 -profile:v high -preset slow -crf 25 -pix_fmt yuv420p -movflags +faststart -map_metadata -1 site/reel/fall.mp4
+    picture "$w/fall/110.png" 1280 site/img/fall.webp; after site/img/fall.webp; rm -rf "$w/fall" ;;
+  crowd)
+    before site/img/crowd.webp; tools/blood build anim_demo.main --release -o build/anim_demo >&2
+    SCENE=crowd BONES_HEADLESS=1 BONES_SIZE=1920x1080 BONES_FRAMES=240 BONES_SHOT="$w/crowd.png" build/anim_demo >&2; picture "$w/crowd.png" 1400 site/img/crowd.webp; after site/img/crowd.webp ;;
+  pages)
+    # PICTURE WIDTH OUT: a page has its own size of some stills. A game that is not here is left out.
+    while read -r from width to; do [ -f "$from" ] || continue; before "$to"; ffmpeg -nostdin -v error -y -i "$from" -frames:v 1 "$w/page.png"; picture "$w/page.png" "$width" "$to"; after "$to"; done <<'PAGES'
+games/show_cast/still.webp 1400 site/img/cast.webp
+games/starter/still.webp 960 site/img/starter.webp
+games/start_world/still.webp 960 site/img/kind-world.webp
+games/lakeside/eel.webp 960 site/img/organs.webp
+PAGES
+    node tools/site-pictures.mjs ;;
+  *) case " $scenes " in *" $n "*) ;; *) echo "no such name: $n" >&2; exit 1 ;; esac
+    before "games/$n/still.webp"; tools/film-demo.sh "$n"; after "games/$n/still.webp" ;;
+esac; done
