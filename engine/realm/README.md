@@ -174,7 +174,8 @@ How it works inside: [INSIDE.md](INSIDE.md). The sockets have limits of their ow
 - One world is one process, and what it does in `tick` runs on one thread; receiving, snapshots and sealing use all cores. Several processes can share one world, which is experimental: [ZONES.md](ZONES.md).
 - A crowd on a bad line stutters. 1,000 players in one square, 29 % of the UDP packets lost on purpose, a busy machine: 3 % of the walking neighbours were shown where they
   had been more than two ticks before with the usual `budget` of 1000 and the nearest 500, and 25 % with a `budget` of 2400 and all 1,000. Without loss: 0.0 and 0.9 %.
-- It does not catch up: ticks that a slow world misses are left out and counted.
+- It does not catch up: ticks that a slow world misses are left out and counted. In a world of one process the inputs that players sent meanwhile are then dropped, so their own figures are put back
+  by a step or more after a stall. Worlds of [several zones](ZONES.md) already catch up; for one process that is planned for 0.2.1.
 - The world is not in charge of cheating in your rules: check every wish in `mail` and `tick`.
 - No IPv6 and no `wss://` in the server; native games speak `ws://` and UDP only. The packets are encrypted anyway.
 - `Visit` lives in the same package as the server, so a client's `package.blood` has to grant what a server needs. The web build does not contain the server's code. On macOS a server links the graphics frameworks.

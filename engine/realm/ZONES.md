@@ -29,6 +29,7 @@ The player's side is a `Journey` in place of a `Visit`: `pump`, `steps`, `drive`
 **What a game must not do across a border.** Trade: ask `z.both_here(a, b)` first, and save both with `z.save_both`. Keep a trade or a ride open while one of them leaves: `pack` ends it. Expect a deed to arrive for certain: if the other zone dies just then, it is lost.
 
 **When a zone dies** its players stand still until it runs again, and are then where they were up to two seconds before; the others play on, and the border to it is closed. Nobody is lost or doubled, also when it dies in the middle of a crossing.
+**When a server's machine stalls** for a moment, other players freeze and then jump ahead by the distance they walked meanwhile. Your own figure stays where you moved it, unless the stall lasts about a second or more.
 **Copies: stop all zones, then copy all.** A zone that starts on an older copy than the others is not let back in, and the log says which one it is; otherwise people who crossed a border since would be there twice, or not at all.
 
 **Measured** with `tools/test/zones.sh`: five real processes on a shared 20-core ARM machine (Linux, load average 40 to 85 from other work), 96 walkers over loopback, who cross borders all the time and go through doors to a zone apart.
@@ -92,8 +93,12 @@ to a higher epoch, so the chase ends. The zone one plays in also gives a ticket 
 
 `zones.send_away(uid, seconds)` ends a player's sessions in all zones and keeps them out, for at least as long as a ticket of theirs could be good; a zone that is down hears of it when its road opens. For longer, `Land.login` says no.
 
-**One input a tick.** A zone takes one input of each player per tick, however many they send. After a border it takes two in some ticks, exactly as often as they missed one: `Give` says for how many ticks nobody moved them, and to those
-come the ticks in the three seconds after for which their input was still on its way, because two zones tick at different moments; 20 at most.
+**One input a tick.** A zone takes one input of each player per tick, however many they send, and two in some ticks while they catch up what they missed (`Zones.inputs_due`). Missed are:
+- the ticks between two zones, which `Give` tells, and those in the three seconds after for which their input was still on its way, because two zones tick at different moments; 20 at most;
+- ticks that the zone itself left out because its process got no time (`Zones.lag`); 20 at most. Parts of a tick count as a whole one, so a stall can give somebody who sends too many inputs up to one step more than is due;
+- ticks for which their input came late, anywhere; 6 at most, because players can bring this about themselves by holding inputs back.
+
+What is not used within three seconds of the last such tick is void. What is left at a border goes along with `Give`.
 
 **Standing on the line.** Hands over only `hold` (3 m) *outside* the old rectangle and inside another, so going back takes 6 m and a new decision. Seats are asked for within `early` (30 m) and given back 10 m
 further off. Where the neighbour is down, full or not ready, the player is stopped at `hold`: a closed road.
