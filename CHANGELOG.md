@@ -82,6 +82,9 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - Model recipes: a `loft` with a negative size, or with an empty section in the middle, is refused; it used to give a wrong shape. For a line of points use `pipe`.
 - Five Beacons: the mountains behind the coast have gullies, ledges and scree, where one smooth orange wall stood.
 - Five Beacons: the five dots that count the beacons can be seen, and the touch hint fits on a phone.
+- The ruins: the two switches say what they show, candles wake ahead of the ranger, and the end names what still sleeps.
+- The cast: faces keep a little light away from the fire, and the words say how to light the lanterns.
+- The isles: the help stands on a dark plate and is larger; the camera goes round houses and under trees instead of into them.
 - `tools/bones playtest` no longer fails a game for slow frames while other programs use the GPU, or for one lone slow frame while the machine is overloaded: it notes them. On Linux with an NVIDIA card it can now tell, and so can `profile`.
 - `tools/bones playtest` looks for one goal by random moves for a minute at most, and says when a slow start of the game makes the test long.
 
@@ -102,6 +105,9 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - `foliage`: flowers keep their shape further away on large pictures.
 - Demos: no slit of sky under the islands of Isle, no holes in the mist of Jungle, no sky in the puddles beside the walls of Ruins.
 - Five Beacons: the keeper's thighs no longer come through the tunic; the cloak makes room for the swinging hem.
+- The ruins: nobody runs on the spot against a wall, a pillar or the altar.
+- The cast: one sound button instead of two; on a phone the buttons make room for the walking thumb; neighbours no longer stand before the lens.
+- The jungle: beside a cliff the camera changes shoulders and goes round; it no longer looks at rock, into the explorer or down on her from above.
 
 ### Faster
 - `net`: snapshots for players in a crowd take less than half the time.
