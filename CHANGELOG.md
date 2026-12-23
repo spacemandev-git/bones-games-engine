@@ -9,6 +9,8 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 ## [Unreleased]
 
 ### Added
+- FBX files load wherever models do: `gltf.read_any`, `asset` with hot reload, `model file=chair.fbx` in scenes of `kit`, `tools/assets.sh` and `tools/bones assets`. Versions 6000 to 7700, bytes or text, with materials, pictures, skeletons, blend shapes and takes. `gltf.fbx.write` writes them. What is not read stands in [engine/gltf](engine/gltf/README.md).
+- `games/fbx_demo`: a fox written as FBX, read back, from clay to colours to a walk in a meadow. A recipe puts a moving figure from an FBX file into a game.
 - `tools/bones record my_game --hours 2` turns any game that has `agent` into training data for world models: many games at once, played by varied players in varied worlds, with pictures, actions, exact depth, objects, classes, normals and motion, sound, state and rewards in plain tar, PNG and NumPy files. `--again` makes the same episodes once more in another size, `--check` looks for faults, `--branches` continues one moment in several ways. A program can also [step many games live](engine/episode/README.md#live).
 - `kit`: a recorded game varies its sun, clouds, haze, fog, wind and exposure from the number of the variant without your doing; the lens and the height of the eye with `--camera`.
 - `agent`: five optional calls for games that are recorded as training data. `variant()` gives a number to build another world from, `varied`, `reward` and `done` say what was chosen, what was earned and why the run ended, `recording()` is true while a recorder is at work. `BONES_VARIANT=7` tries a variant without one.
