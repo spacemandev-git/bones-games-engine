@@ -6,5 +6,5 @@ const places = ['chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/G
 export async function launch() {
   const exe = process.env.CHROME || (existsSync(cache) ? readdirSync(cache) : []).filter(d => /^chromium-\d+$/.test(d)).sort().reverse().flatMap(d => places.map(p => join(cache, d, p))).find(existsSync)
   if (!exe) { console.error(`no Chromium in ${cache}. Do: npx playwright-core install chromium, or set CHROME to a browser with WebGPU`); process.exit(1) }
-  return chromium.launch({ executablePath: exe, args: ['--headless=new', '--enable-unsafe-webgpu', '--enable-gpu', '--enable-features=Vulkan', ...(mac ? ['--use-angle=metal'] : ['--use-angle=vulkan', '--disable-vulkan-surface', '--ignore-gpu-blocklist'])] })
+  return chromium.launch({ executablePath: exe, args: ['--headless=new', '--enable-unsafe-webgpu', '--enable-gpu', '--enable-features=Vulkan', ...(mac ? ['--use-angle=metal'] : ['--use-angle=vulkan', '--ignore-gpu-blocklist'])] })
 }
