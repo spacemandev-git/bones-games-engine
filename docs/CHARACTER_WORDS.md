@@ -48,6 +48,7 @@ Lengths are metres on a person of 1.86.
 | `baby` | 0 to 1 | 0 adult to 1 small child: a short, round lower face |
 | `muscle` | 0 to 1 | 0 soft to 1 cut |
 | `female` | 0 to 1 | shape of the trunk, 0 a man's to 1 a woman's; `sex` sets it |
+| `bones` | all, few | few for people in crowds: no twist joints, one row of fingers |
 
 **`pose NAME`** How the character stands when nothing else moves it. The names are in `cast.ready("pose")`.
 
@@ -103,10 +104,12 @@ Lengths are metres on a person of 1.86.
 | `brow` | 0 to 3 | strength |
 | `lip` | 0 to 2.5 | fullness |
 | `lash` | 0 to 1.5 | length; not in flat planes |
-| `anger` | -1 to 1.5 | brows drawn down, below 0 lifted; flat planes only |
+| `anger` | -2 to 1.5 | brows drawn down, below 0 lifted; flat planes only |
 | `smile` | -1 to 1.5 | corners of the mouth lifted; flat planes only |
+| `round` | 0 to 2 | full cheeks and jaw; flat planes only |
+| `long` | 0.8 to 1.3 | length of the lower face; flat planes only |
 | `iris` | 0.4 to 1.8 | size, 1.4 for animals |
-| `age` | -1 to 1.2 | 0 smooth to 1 wrinkled; children below 0 |
+| `age` | -1 to 3 | 0 smooth to 1 wrinkled, above that deep furrows; children below 0 |
 | `freckles` | 0 to 1 | 0 to 1; not in flat planes |
 | `stubble` | 0 to 1 | 0 to 1 |
 | `point` | 0 to 1 | 0 round to 1 pointed ears |
@@ -114,9 +117,9 @@ Lengths are metres on a person of 1.86.
 | `open` | 0.3 to 1.5 | how far the lids stand open, against 1; natural faces only |
 | `slant` | -4 to 4 | outer corners of the eyes higher, below 0 lower; natural faces only |
 | `wide` | 0.7 to 1.3 | width of the face at the cheekbones, against 1; natural faces only |
-| `broad` | 0.4 to 2 | width of the nose, against 1; natural faces only |
-| `hump` | -2 to 2 | a nose bent out, below 0 bent in; natural faces only |
-| `mouth` | 0.5 to 1.6 | width of the mouth, against 1; natural faces only |
+| `broad` | 0.4 to 2 | width of the nose, against 1; not in painted people |
+| `hump` | -2 to 2 | a nose bent out, below 0 bent in; not in painted people |
+| `mouth` | 0.5 to 1.6 | width of the mouth, against 1; not in painted people |
 | `corners` | -2 to 2 | corners of the mouth higher or lower at rest; natural faces only |
 | `odd` | 0 to 3 | how much the two sides differ, against 1; natural faces only |
 | `grin` | 0 to 2.5 | how far a smile goes outwards, against 1 |
@@ -414,6 +417,7 @@ Lengths are metres on a person of 1.86.
 | `top` | 0.1 to 1.4 | height, share of the knee's |
 | `cuff` | 0 to 0.2 | turned down, metres |
 | `point` | 0 to 1 | 0 round to 1 pointed |
+| `under` | skirt | what hides their tops, flat planes only |
 | `wrap` | 0 to 12 | turns of a strap round the shaft, painted only |
 
 **`gloves`** Gloves with cuffs.
@@ -893,6 +897,115 @@ Lengths are metres on a person of 1.86.
 | `metal` | colour |  |
 | `ease` | -0.02 to 0.4 |  |
 | `lean` | -1 to 1 |  |
+
+**`sleeves`** Sleeves that go with a `bodice`.
+
+| | | |
+| --- | --- | --- |
+| `color` | colour |  |
+| `trim` | colour |  |
+| `long` | 0 to 1 | length, share of the arm |
+| `ease` | -0.02 to 0.4 |  |
+| `wide` | 0 to 0.3 | how far they widen, metres |
+| `hem` | 0 to 0.2 |  |
+
+**`skirt`** A skirt, or the tails of a coat.
+
+| | | |
+| --- | --- | --- |
+| `color` | colour |  |
+| `trim` | colour |  |
+| `low` | 0 to 1.6 | height of the hem, share of the hips' |
+| `flare` | 0 to 1.5 |  |
+| `ease` | -0.02 to 0.4 |  |
+| `gap` | 0 to 1.4 | half angle open in front |
+| `folds` | 4 to 12 |  |
+| `hem` | 0 to 0.2 |  |
+
+**`waistcoat`** A waistcoat or coat body, open in front.
+
+| | | |
+| --- | --- | --- |
+| `color` | colour |  |
+| `trim` | colour |  |
+| `ease` | -0.02 to 0.4 |  |
+| `open` | 0 to 1.4 | half angle open in front |
+| `low` | 0.5 to 1.4 | lower edge, metres of a person of 1.86 |
+
+**`pinafore`** The apron of a trade, tied at the back.
+
+| | | |
+| --- | --- | --- |
+| `color` | colour |  |
+| `low` | 0 to 1.6 | height of the hem, share of the hips' |
+| `wide` | 0.1 to 1.5 | half angle round the body |
+| `flare` | 0 to 1.5 |  |
+| `ease` | -0.02 to 0.4 |  |
+| `bib` | yes, no |  |
+
+**`surcoat`** The cloth of a guard, in front and behind, with a badge.
+
+| | | |
+| --- | --- | --- |
+| `color` | colour |  |
+| `badge` | colour |  |
+| `low` | 0 to 1.6 | height of the hem, share of the hips' |
+| `wide` | 0.1 to 1.5 | half angle round the body |
+| `flare` | 0 to 1.5 |  |
+| `ease` | -0.02 to 0.4 |  |
+
+**`shawl`** A shawl or short cape down to the upper arm, with a brooch.
+
+| | | |
+| --- | --- | --- |
+| `color` | colour |  |
+| `trim` | colour |  |
+| `brooch` | colour |  |
+| `low` | 0.9 to 1.4 | lower edge, metres of a person of 1.86 |
+| `point` | 0 to 0.3 | how much lower it ends in the middle, metres |
+| `gap` | 0 to 1.4 | half angle open in front |
+
+**`headwear`** A hat, cap or cloth on the head.
+
+| | | |
+| --- | --- | --- |
+| `kind` | straw, felt, cook, beanie, flatcap, kettle, kerchief, hood, wreath |  |
+| `color` | colour |  |
+| `band` | colour |  |
+| `full` | 0.5 to 2 | size of the crown |
+
+**`bag`** A bag at the side or a load on the back.
+
+| | | |
+| --- | --- | --- |
+| `kind` | satchel, sack, basket, wood |  |
+| `side` | l, r |  |
+| `color` | colour |  |
+| `strap` | colour |  |
+| `fill` | colour |  |
+
+**`tool`** Something in one hand or both; the arms hold it.
+
+| | | |
+| --- | --- | --- |
+| `kind` | spear, crook, fork, broom, rod, pinwheel, horse, cane, hammer, axe, hoe, plank, basket, bucket, fish, tray, crate, ball, book, mug, none |  |
+| `hand` | l, r |  |
+| `color` | colour |  |
+| `metal` | colour |  |
+| `fill` | colour |  |
+
+**`hold`** How an arm without a tool is held.
+
+| | | |
+| --- | --- | --- |
+| `hand` | l, r |  |
+| `way` | staff, basket, shoulder, front, hip, hang, cane, read |  |
+
+**`stoop`** A back bent by age.
+
+| | | |
+| --- | --- | --- |
+| `by` | 0 to 45 | degrees |
 
 ## Made for painted people
 
