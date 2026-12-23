@@ -110,6 +110,7 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - Neon: the courier stops at walls and at the ends of the street instead of running on the spot, and the hint is large enough to read.
 - The cast: neighbours who stand between the camera and the chosen character step out of the picture.
 - The jungle: the edge of the ledge holds; nobody walks up, down or along a cliff any more, and whoever gets onto one slides down to where feet hold.
+- The isle: the camera stays out of tree crowns, house corners, market awnings and the washing on the line.
 
 ### Faster
 - `net`: snapshots for players in a crowd take less than half the time.
