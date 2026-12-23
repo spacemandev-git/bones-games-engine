@@ -187,6 +187,10 @@ What is left: a slow pan is a little softer than without it, and standing still 
 - Glass bends only the opaque picture on screen, and what was drawn with `begin_behind`; it does not show other glass bent.
 - AO comes from the last frame. Motion blur follows the camera only, not moving objects.
 - Out-of-focus highlights are grainy (48 samples).
+- `Batch.between` knows things only by their order and their place. For one tick a thing may glide in from up to 1.5 m away, from where a neighbour of the same model stood:
+  - when one goes and another comes in the same tick, for those behind the gap: as many things as before are paired in their order;
+  - when one is put in the middle, such as something hidden that shows again, for those behind it. Push new things last;
+  - when some have gone and the others move more than half their distance from each other in a tick.
 - Sky light reaches interiors unless `Environment.roofs` or a GI volume blocks it. `roofs` sees only what is above: light through windows and doors is not told apart.
 - Clouds of `sky` hide blended things and glass behind them by the cloud map, each column as an even slab, so the edge is softer than the cloud's own.
 - Cut-outs are drawn twice, shape first, so that every pixel is lit once.
