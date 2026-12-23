@@ -17,10 +17,13 @@ pub struct Game {
     slow: f32 = 0.0
     least: Vec<f32> = []
     film: film.Film
+    agent: agent.Agent
 }
 
 pub fn init() -> Game needs { rhi.Host, rhi.Plat } {
     let a = app.App.open("Night market", 1280, 720)
+    let link = agent.Agent.open()
+    link.loading(mut a)
     let f = gfx.Frame.new()
     let n = Night.new()
     f.post = gfx.Post { auto_exposure: 0.25, min_ev: -1.0, max_ev: 1.2, bloom: 0.085, bloom_spread: 0.72, contrast: 1.06, saturation: 1.05, highlights: 0.62, shadows: 0.98, lift: v3(0.001, 0.0025, 0.002), vignette: 0.30, ao: 0.8, ao_radius: 0.7, sharpen: 0.25, grain: 0.012 }
@@ -28,7 +31,7 @@ pub fn init() -> Game needs { rhi.Host, rhi.Plat } {
     let b = gfx.Batch.new(f)
     let crew = film.Film.open(mut a, mut f)
     n.marks = !crew.on
-    Game { app: a, film: crew, frame: f, batch: b, night: n, canvas: ui.Canvas.new(), pen: ui.Painter { timer: 0, blur_timer: 0, ..ui.Painter.new() }, load: .Some(Loading { kit: Kit.new(420000), town: Town {} }) }
+    Game { app: a, agent: link, film: crew, frame: f, batch: b, night: n, canvas: ui.Canvas.new(), pen: ui.Painter { timer: 0, blur_timer: 0, ..ui.Painter.new() }, load: .Some(Loading { kit: Kit.new(420000), town: Town {} }) }
 }
 /// One piece of the world. True when the street stands.
 fn build(mut g: Game, mut l: Loading) -> bool needs { rhi.Host, rhi.Plat } {
@@ -71,6 +74,7 @@ fn build(mut g: Game, mut l: Loading) -> bool needs { rhi.Host, rhi.Plat } {
 }
 pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat } {
     if !g.app.begin() { return }
+    if !g.agent.begin(mut g.app) { return }
     if g.load.take() is .Some(l) {
         // Headless runs build everything at once, so that a picture needs few frames.
         let from = rhi.Plat.now_ms()
@@ -79,6 +83,7 @@ pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat } {
         while l.step > 5 && l.step < 60 && rhi.Plat.now_ms() - from < 12.0 { done = build(mut g, mut l) }
         while g.app.headless && !done && app.env("WAIT") is .None { done = build(mut g, mut l) }
         if !done {
+            g.agent.loading(mut g.app)
             let part = if l.step < 60 { l.step.to_f32() * 0.028 } else { 0.86 + 0.015 * l.sounds.to_f32() }
             g.night.wait(g.app.w, g.app.h, part, g.app.time.to_f32())
             g.load = .Some(move l)
@@ -87,6 +92,7 @@ pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat } {
         }
     }
     if g.play.take() is .Some(p) {
+        if g.agent.variant() is .Some(v) { vary(mut g, mut p, v) }
         draw(mut g, mut p)
         g.play = .Some(move p)
     }
@@ -107,7 +113,8 @@ fn draw(mut g: Game, mut p: Play) needs { rhi.Host, rhi.Plat } {
             let _ = p.look(1.0 / 60.0)
         }
     } }
-    p.quiet += dt
+    // Whoever records decides every step: the courier never leaves alone.
+    p.quiet = if g.agent.recording() { std.f32.min(p.quiet + dt, 20.0) } else { p.quiet + dt }
     p.yaw = g.film.aim(p.walk.at, p.yaw)
     p.shape = g.app.w.to_f32() / std.f32.max(g.app.h.to_f32(), 1.0)
     let (wish, run) = p.wish(g.app)
@@ -117,7 +124,9 @@ fn draw(mut g: Game, mut p: Play) needs { rhi.Host, rhi.Plat } {
         p.owed -= 1.0 / 60.0
         p.step(wish, run, 1.0 / 60.0)
     }
-    let cam = p.look(dt)
+    let cam = g.agent.view(p.look(dt))
+    tell(mut g.agent, mut p)
+    if !g.agent.drawing() { return }
     if app.env("EYE") is .Some(s) {
         let v: Vec<f32> = [(std.num.parse_f64(x) catch { std.Malformed { .. } => 0.0f64 }).to_f32() for x in s.split(",")]
         if v.len() >= 6 { cam = gfx.Camera { eye: v3(v[0], v[1], v[2]), target: v3(v[3], v[4], v[5]), fov: if v.len() > 6 { v[6] } else { 0.8 }, near: 0.05 } }
@@ -184,8 +193,9 @@ fn draw(mut g: Game, mut p: Play) needs { rhi.Host, rhi.Plat } {
     c.end()
     f.finish(mut c)
     g.canvas.begin(g.app.w.to_f32(), g.app.h.to_f32())
-    if app.env("HUD") is .None && !g.film.on { p.hud(mut g.canvas, cam, g.app.w.to_f32(), g.app.h.to_f32()) }
+    if app.env("HUD") is .None && !g.film.on && !g.agent.recording() { p.hud(mut g.canvas, cam, g.app.w.to_f32(), g.app.h.to_f32()) }
     g.pen.draw(mut g.canvas, mut c, .None)
+    g.agent.count(c)
     let _ = c.submit()
     g.frame = f
     g.film.end(mut g.app)
