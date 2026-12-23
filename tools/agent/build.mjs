@@ -97,7 +97,7 @@ export async function build(ctx, g, web) {
 }
 
 /// The complete small games to begin from: every folder games/start_KIND, with the line its package.blood begins with.
-export const kinds = () => Object.fromEntries(readdirSync(join(ROOT, 'games')).filter(g => /^start_[a-z0-9_]+$/.test(g) && existsSync(join(ROOT, 'games', g, 'package.blood'))).sort()
+export const kinds = () => Object.fromEntries(readdirSync(join(ROOT, 'games')).filter(g => /^start_[a-z0-9_]+$/.test(g) && existsSync(join(ROOT, 'games', g, 'package.blood')) && /^\s*entry:/m.test(readFileSync(join(ROOT, 'games', g, 'package.blood'), 'utf8'))).sort()
   .map(g => [g.slice(6), readFileSync(join(ROOT, 'games', g, 'package.blood'), 'utf8').split('\n')[0].replace(/^\/\/\/\s*(`\w+`:\s*)?/, '')]))
 /// The kind somebody means by `first`, `first-person` or `First Person`.
 function kindOf(words) {
@@ -111,7 +111,7 @@ export function create(name, kind) {
   if (existsSync(join(ROOT, 'games', name)) || existsSync(join(ROOT, 'engine', name)) || existsSync(join(ROOT, 'organs', name)) || ['math', 'image', 'std', 'main'].includes(name)) throw new Refusal(`the name "${name}" is taken`, `pick another; games: ${games().join(', ')}`)
   const to = join(ROOT, 'games', name)
   if (kind !== undefined) {
-    const old = 'start_' + kindOf(kind), word = new RegExp(`\\b${old}(?=\\b|_tests\\b)`, 'g'); cpSync(join(ROOT, 'games', old), to, { recursive: true })
+    const old = 'start_' + kindOf(kind), word = new RegExp(`\\b${old}(?=\\b|_tests\\b)`, 'g'); cpSync(join(ROOT, 'games', old), to, { recursive: true, filter: f => basename(f) !== 'still.webp' })
     rmSync(join(to, 'assets/grafts'), { recursive: true, force: true }) // made for that game, not for this one
     for (const f of readdirSync(to, { recursive: true }).map(f => join(to, f)).filter(f => /\.(blood|scene|film|txt|md)$/.test(f))) {
       const a = readFileSync(f, 'utf8'), b = a.replace(word, name); if (a !== b) writeFileSync(f, b); if (basename(f).includes(old)) renameSync(f, join(dirname(f), basename(f).replace(old, name)))

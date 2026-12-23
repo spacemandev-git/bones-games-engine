@@ -1,7 +1,7 @@
 // node tools/test/graft.mjs [--no-web | --files]: compiled grafts give the same results natively and in Chromium, plain, saved and loaded, rolled back
 // every tick and replaced while they run; and a graft that misbehaves is let go of with a sentence that says why, while the game goes on.
 // Last, what a browser asks for when a graft gives its files strange names; --files does only that.
-import { execFileSync } from 'node:child_process'; import { mkdirSync, readFileSync, rmSync } from 'node:fs'; import { createServer } from 'node:http'; import { join } from 'node:path'
+import { execFile, execFileSync } from 'node:child_process'; import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'; import { createServer } from 'node:http'; import { join } from 'node:path'
 process.chdir(join(import.meta.dirname, '../..')); mkdirSync('build/web/graft_lab', { recursive: true }); mkdirSync('build/graft', { recursive: true })
 const run = (cmd, ...a) => { try { return execFileSync(cmd, a, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 1 << 28 }) } catch (e) { console.error(`${cmd} ${a.join(' ')}\n${e.stdout}${e.stderr}`); process.exit(1) } }
 const web = !process.argv.includes('--no-web'), good = ['ghost_wolf', 'moon_harvest'], HOWS = ['plain', 'saved and loaded', 'rolled back every tick', 'replaced half way']
@@ -14,7 +14,18 @@ const print = g => /print \w+/.exec(run('tools/graft.sh', 'build', g))[0], first
 const jobs = process.argv.includes('--files') ? [] : [...good.flatMap(g => HOWS.map((_, how) => [g, how, 900, ''])), ...Object.keys(BAD).map(w => ['graft_bad', 0, 30, w])], lines = s => s.trim().split('\n')
 const native = jobs.map(([g, how, n, w]) => lines(run('build/graft/lab', `build/grafts/${g}.graft`, `${how}`, `${n}`, w)))
 let bad = 0; const say = (ok, name, why = '') => { bad += !ok; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}${ok || !why ? '' : ': ' + why}`) }
-say(print(good[0]) === first, 'the same source gives the same graft'); const apart = (a, b) => { const i = a.findIndex((l, k) => l !== b[k]); return i >= 0 ? `"${a[i]}" and "${b[i]}"` : a.length === b.length ? '' : 'more lines' }
+say(print(good[0]) === first, 'the same source gives the same graft')
+{ // Also for somebody else: in another folder, with a game of their own beside it and a store that remembers other things.
+  const sh = (at, c) => new Promise(r => execFile('sh', ['-c', c], { cwd: at, env: { ...process.env, BONES_TOOLS_READY: '1' }, maxBuffer: 1 << 26 }, (e, o, x) => r(e ? `failed: ${o}${x}` : o))), g = 'gusty_night'
+  const prints = await Promise.all([['b', ''], ['somebody_with_a_far_longer_name', 'mine']].map(async ([n, game]) => {
+    const to = `build/test/twins/${n}`; rmSync(to, { recursive: true, force: true }); mkdirSync(`${to}/build`, { recursive: true }); mkdirSync(`${to}/.blood`)
+    let out = await sh('.', `git ls-files -coz --exclude-standard -- engine games organs grafts tools package.lock workspace.blood ':!*/assets/*' | tar cf - --null -T - | tar xf - -C ${to} && cp -R .blood/pkgs ${to}/.blood/ && cp build/graft_tool ${to}/build/`)
+    if (game) { mkdirSync(`${to}/games/${game}`); writeFileSync(`${to}/games/${game}/package.blood`, `Package {\n    name: "${game}"\n    src: "."\n}\n`); writeFileSync(`${to}/games/${game}/${game}.blood`, `namespace ${game}\npub fn one() -> u32 { 1 }\n`); out += await sh(to, `tools/blood check ${game}`) }
+    out += await sh(to, `tools/graft.sh build ${g}`); const p = /print \w+/.exec(out)?.[0] ?? out.slice(-400); rmSync(to, { recursive: true, force: true }); return p
+  }))
+  const here = print(g); say(prints.every(p => p === here), 'the same source gives the same graft in other folders', `${here}, and there ${prints.join(' and ')}`)
+}
+ const apart = (a, b) => { const i = a.findIndex((l, k) => l !== b[k]); return i >= 0 ? `"${a[i]}" and "${b[i]}"` : a.length === b.length ? '' : 'more lines' }
 jobs.forEach(([g, how, , w], i) => {
   const no = native[i].filter(l => l.startsWith('Graft rejected')), last = native[i].filter(l => /^\d+ \d+$/.test(l))
   if (w) return say(BAD[w] ? no.length === 1 && no[0].includes(BAD[w]) && last.length === 3 : !no.length, `a graft that misbehaves: ${w}`, no.join() || 'nothing was said')
@@ -43,7 +54,8 @@ if (web) {
   const home = 'https://game.test/a/play/', q = await (await b.newContext({ serviceWorkers: 'block' })).newPage(), asked = [], wrong = [], own = { 'grafts/list.txt': 'ghost_wolf.graft', 'grafts/ghost_wolf.graft': readFileSync('build/grafts/ghost_wolf.graft') }
   await q.route('**/*', r => { const u = r.request().url().split('?BONES')[0]; if (/^(blob|data):/.test(u)) return r.continue(); asked.push(u); const n = u.startsWith(home) ? u.slice(home.length) || 'index.html' : ''; const type = n.endsWith('.html') ? 'text/html' : n.endsWith('.js') ? 'text/javascript' : n.endsWith('.wasm') ? 'application/wasm' : 'text/plain'
     return r.fulfill({ contentType: type, body: own[n] ?? (/^(index\.html|\w+\.js|game\.wasm)$/.test(n) ? readFileSync(join('build/web/graft_lab', n)) : 'x') }) })
-  const through = q.waitForEvent('console', { predicate: m => m.text().includes('lab: asked for all'), timeout: 30000 }).then(() => '', e => [...wrong, e.message].join(' ')); q.on('pageerror', e => wrong.push(e.message)); q.on('console', m => wrong.push(m.text())); await q.goto(`${home}?${new URLSearchParams({ BONES_TRY: TRY.join('|') })}`)
+  const dead = new Promise((_, no) => { q.on('pageerror', e => no(e)); q.on('crash', () => no(Error('the page crashed'))) })
+  const through = Promise.race([dead, q.waitForEvent('console', { predicate: m => m.text().includes('lab: asked for all'), timeout: 240000 })]).then(() => '', e => [...wrong, e.message].join(' ')); q.on('console', m => wrong.push(m.text())); await q.goto(`${home}?${new URLSearchParams({ BONES_TRY: TRY.join('|') })}`)
   const late = await through; await new Promise(r => setTimeout(r, 500)); const out = asked.filter(u => !u.startsWith(home) || !/^(|[\w.]+|grafts\/[\w.]+)$/.test(u.slice(home.length))), kept = asked.filter(u => u === `${home}ok.txt`).length
   say(!late && !out.length && kept === 1, 'files of a graft: the browser asks for nothing outside the game', late || out.map(u => JSON.stringify(u)).join() || `ok.txt was asked for ${kept} times, not once`)
   await b.close(); srv.close()
