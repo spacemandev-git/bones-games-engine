@@ -15,16 +15,27 @@ static struct { uint8_t *p; int64_t n; int used; char path[2048]; } files[256];
 #define PUT(x, v) __atomic_store_n(&(x), v, __ATOMIC_RELEASE)
 #define GET(x) __atomic_load_n(&(x), __ATOMIC_ACQUIRE)
 
+// Tells the player why there is no picture, in a window when there can be one: a game started from a menu has no terminal.
+static void no_gpu(int32_t r) {
+#if defined(__linux__)
+  const char *m = r == -1 ? "This game needs a graphics driver with Vulkan, and none was found.\n\nUbuntu, Debian: sudo apt install mesa-vulkan-drivers\nFedora: sudo dnf install mesa-vulkan-drivers\nArch: sudo pacman -S vulkan-radeon (AMD) or vulkan-intel (Intel)\nNVIDIA: the driver from NVIDIA, or your distribution's package of it\n\nThe command vulkaninfo --summary lists what is there."
+#else
+  const char *m = r == -1 ? "This game found no graphics card it can use. A newer graphics driver may help."
+#endif
+    : "The graphics driver could not start this game. A newer driver may help.";
+  fprintf(stderr, "[bones] %s\n", m); if (!headless && !getenv("BONES_FRAMES") && !getenv("BONES_GPU")) SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, title_, m, win); }
+
 int32_t bones_plat_open(const uint8_t *t, size_t tn, uint32_t w, uint32_t h, uint32_t flags) {
   if (opened) return 0; opened = 1; // a hot-reloaded game that starts over keeps its window and GPU
   uint32_t W = w, H = h; const char *hl = getenv("BONES_HEADLESS"); headless = (flags & 1) || (hl && *hl == '1');
   const char *sz = getenv("BONES_SIZE"); if (sz) { unsigned a, b; if (sscanf(sz, "%5ux%5u", &a, &b) == 2 && a && b) { W = a; H = b; } else fprintf(stderr, "[bones] BONES_SIZE should look like 1280x720, not %s\n", sz); }
-  if (headless) { SDL_Init(SDL_INIT_EVENTS); return bones_gpu_start(bones_gpu_instance(), NULL, W, H); }
+  if (headless) { SDL_Init(SDL_INIT_EVENTS); int32_t r = bones_gpu_start(bones_gpu_instance(), NULL, W, H); if (r) no_gpu(r); return r; }
   SDL_InitSubSystem(SDL_INIT_GAMEPAD); // a game plays on without gamepads, or without sound (see audio_open)
   if (!SDL_InitSubSystem(SDL_INIT_VIDEO)) { fprintf(stderr, "[bones] SDL: %s\n", SDL_GetError()); return -10; }
   size_t k = tn < 255 ? tn : 255; memcpy(title_, t, k); title_[k] = 0;
   win = SDL_CreateWindow(title_, (int)W, (int)H, SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY); if (!win) { fprintf(stderr, "[bones] window: %s\n", SDL_GetError()); return -11; }
   int pw = 0, ph = 0; if (SDL_GetWindowSizeInPixels(win, &pw, &ph) && pw > 0 && ph > 0) { W = (uint32_t)pw; H = (uint32_t)ph; } WGPUInstance I = bones_gpu_instance(); WGPUSurfaceDescriptor d = { 0 }; WGPUSurface s = NULL;
+  if (!wgpuInstanceEnumerateAdapters(I, NULL, NULL)) { no_gpu(-1); return -1; } // asked for a surface now, wgpu would end the program
 #if defined(__APPLE__)
   WGPUSurfaceSourceMetalLayer m = { .chain = { .sType = WGPUSType_SurfaceSourceMetalLayer }, .layer = SDL_Metal_GetLayer(SDL_Metal_CreateView(win)) }; d.nextInChain = &m.chain; s = wgpuInstanceCreateSurface(I, &d);
 #elif defined(_WIN32)
@@ -34,8 +45,8 @@ int32_t bones_plat_open(const uint8_t *t, size_t tn, uint32_t w, uint32_t h, uin
   WGPUSurfaceSourceXlibWindow xl = { .chain = { .sType = WGPUSType_SurfaceSourceXlibWindow }, .display = SDL_GetPointerProperty(P, SDL_PROP_WINDOW_X11_DISPLAY_POINTER, NULL), .window = (uint64_t)SDL_GetNumberProperty(P, SDL_PROP_WINDOW_X11_WINDOW_NUMBER, 0) }; if (!wl.surface && !xl.window) { fprintf(stderr, "[bones] window: neither Wayland nor X11\n"); return -12; }
   d.nextInChain = wl.surface ? &wl.chain : &xl.chain; s = wgpuInstanceCreateSurface(I, &d);
 #endif
-  if (!s) { fprintf(stderr, "[bones] window: the GPU cannot draw into it\n"); return -12; }
-  SDL_StartTextInput(win); return bones_gpu_start(I, s, W, H); }
+  if (!s) { fprintf(stderr, "[bones] window: the GPU cannot draw into it\n"); no_gpu(-12); return -12; }
+  SDL_StartTextInput(win); int32_t r = bones_gpu_start(I, s, W, H); if (r) no_gpu(r); return r; }
 // BONES_RESIZE=30:400x300,60:1x1 plays a window without a display that changes its size: at the 30th frame, then at the 60th.
 static int resized(void) { static const char *p; static uint32_t frame; if (!frame++) p = headless ? getenv("BONES_RESIZE") : NULL; unsigned at, w, h; if (!p || sscanf(p, "%9u:%5ux%5u", &at, &w, &h) != 3 || at != frame) return 0; bones_gpu_resize(w, h); p = strchr(p, ','); if (p) p++; return 1; }
 static uint32_t U(float f) { uint32_t u; memcpy(&u, &f, 4); return u; }
@@ -67,11 +78,17 @@ uint32_t bones_plat_audio_open(void) { if (headless || au) return 48000; if (!SD
 uint32_t bones_plat_audio_queued(void) { return au ? (uint32_t)(SDL_GetAudioStreamQueued(au) / 8) : 0; }
 void bones_plat_audio_push(const float *p, size_t n) { if (au) SDL_PutAudioStreamData(au, p, (int)(n * 4)); }
 void bones_plat_log(const uint8_t *p, size_t n) { fprintf(stderr, "%.*s\n", (int)n, p); }
-static void path_of(char *o, size_t cap, const char *root, const uint8_t *p, size_t n) { snprintf(o, cap, "%s%.*s", n && p[0] == '/' ? "" : root, (int)n, p); }
+// Windows also starts a full path with a drive or a backslash.
+static int full_path(const uint8_t *p, size_t n) {
+#if defined(_WIN32)
+  if (n && (p[0] == '\\' || (n > 1 && p[1] == ':'))) return 1;
+#endif
+  return n && p[0] == '/'; }
+static void path_of(char *o, size_t cap, const char *root, const uint8_t *p, size_t n) { snprintf(o, cap, "%s%.*s", full_path(p, n) ? "" : root, (int)n, p); }
 // Assets come from $BONES_ASSETS, or the working folder, or beside the program (Contents/Resources in an app folder).
 static void asset_path(char *o, size_t cap, const uint8_t *p, size_t n) {
   const char *r = getenv("BONES_ASSETS"), *base; char root[1024]; struct stat st; snprintf(root, sizeof root, "%s/", r ? r : "."); path_of(o, cap, root, p, n);
-  if (!r && n && p[0] != '/' && stat(o, &st) && (base = SDL_GetBasePath())) path_of(o, cap, base, p, n); }
+  if (!r && n && !full_path(p, n) && stat(o, &st) && (base = SDL_GetBasePath())) path_of(o, cap, base, p, n); }
 static int64_t slurp(int i) { struct stat st; if (stat(files[i].path, &st) || (st.st_mode & S_IFMT) != S_IFREG || st.st_size > INT32_MAX) return -2; FILE *h = fopen(files[i].path, "rb"); if (!h) return -2;
   size_t m = (size_t)st.st_size, got = 0; if ((files[i].p = malloc(m ? m : 1))) got = fread(files[i].p, 1, m, h); int ok = files[i].p && !ferror(h); fclose(h); if (!ok) { free(files[i].p); files[i].p = NULL; } return ok ? (int64_t)got : -2; }
 static void drop(uint32_t t) { free(files[t].p); files[t].p = NULL; PUT(files[t].used, 0); }
