@@ -132,6 +132,8 @@ pub fn Style.mix(a: Style, b: Style, t: f32) -> Style {
     /// How far the heel is up as each foot leaves the ground, degrees, and how fast it still rises, degrees over the swing.
     push: [f32; 2]
     rate: [f32; 2]
+    /// From hip joint to ankle as a foot lands, metres.
+    landing: f32
 }
 /// What the plan has to know of the rig: hips, hip joints against them, soles, thigh and shin; rig metres.
 @derive(Copy) struct Legs { hips: math.Vec3, joint: [math.Vec3; 2], sole: [Sole; 2], thigh: f32, shin: f32 }
@@ -163,6 +165,8 @@ fn Legs.lean(l: Legs, at: math.Vec3, ankle: math.Vec3) -> f32 {
     let b = ((l.shin * l.shin + d * d - l.thigh * l.thigh) / (2.0 * l.shin * d)).clamp(-1.0, 1.0).acos()
     (std.f32.atan2(ankle.z - at.z, at.y - ankle.y) + b) * 57.29578
 }
+/// `x` where it is above 0 and else 0, with a round corner `w` wide to each side.
+fn soft_plus(x: f32, w: f32) -> f32 { if x <= -w { 0.0 } else if x >= w { x } else { (x + w) * (x + w) / (4.0 * w) } }
 /// `x` as it is up to `a`, and never more than `a + w`.
 fn soft_top(x: f32, a: f32, w: f32) -> f32 { if x <= a { x } else { a + w * (1.0 - (-(x - a) / w).exp()) } }
 
@@ -183,14 +187,15 @@ fn ground_path(go: Move, p: math.Vec2, t: f32) -> math.Vec2 {
 }
 
 /// The way through the air, `w` 0..1, from where a planted foot was left behind to where it will land. `ease` 0..1 is how
-/// much of the ground's speed it leaves and arrives with; less than 1 is a jolt at both ends.
-fn swing_path(go: Move, home: math.Vec2, w: f32, stance: f32, air: f32, ease: f32) -> math.Vec2 {
+/// much of the ground's speed it leaves and arrives with; less than 1 is a jolt at both ends. The higher `late`, from 2,
+/// the later it brakes and the less far it reaches out beyond the landing.
+fn swing_path(go: Move, home: math.Vec2, w: f32, stance: f32, air: f32, ease: f32, late: f32) -> math.Vec2 {
     let (a, b) = (ground_path(go, home, stance * 0.5), ground_path(go, home, -stance * 0.5))
     let e = 0.01 * stance
     let (a1, b1) = (ground_path(go, home, stance * 0.5 + e), ground_path(go, home, -stance * 0.5 - e))
     let k = air * ease / e
     let (w2, w3) = (w * w, w * w * w)
-    let (h0, h1, h2, h3) = (2.0 * w3 - 3.0 * w2 + 1.0, w3 - 2.0 * w2 + w, 3.0 * w2 - 2.0 * w3, w3 - w2)
+    let (h0, h1, h2, h3) = (2.0 * w3 - 3.0 * w2 + 1.0, w3 - 2.0 * w2 + w, 3.0 * w2 - 2.0 * w3, w.pow(late) * (w - 1.0))
     math.Vec2 { x: a.x * h0 + (a1.x - a.x) * k * h1 + b.x * h2 + (b.x - b1.x) * k * h3, y: a.y * h0 + (a1.y - a.y) * k * h1 + b.y * h2 + (b.y - b1.y) * k * h3 }
 }
 
@@ -227,7 +232,7 @@ fn plan_as(r: Rig, go: Move, run: f32, slope: f32, bank: f32) -> Stride {
     let period = std.f32.min(lerp(lerp(1.7, std.f32.max(1.5 / std.f32.max(go.turn.abs(), 0.1), 0.42), smooth(0.4, 1.5, go.turn.abs())), 1.7, smooth(0.3, 1.2, std.f32.hypot(go.forward, go.right))), (length / v).clamp(0.38, 1.7))
     let sprint = smooth(4.0, 8.0, v / k.sqrt())
     let duty = lerp(lerp(0.640, 0.585, smooth(0.05, 0.35, froude)), lerp(lerp(0.42, 0.315, haste), 0.235, sprint), run)
-    let s = Stride { go, period, duty, run, haste, sprint, speed, ahead: lerp(1.0, go.forward / std.f32.max(speed, 0.001), smooth(0.0, 0.3, speed)), base: 0.0, rise_c: 0.0, rise_s: 0.0, k, bank, fore: (slope * 0.50).clamp(-0.13, 0.15), home: [math.Vec2 { x: 0.0, y: 0.0 }; 2], room: [0.0; 3], leg: Legs.of(r), push: [0.0; 2], rate: [0.0; 2] }
+    let s = Stride { go, period, duty, run, haste, sprint, speed, ahead: lerp(1.0, go.forward / std.f32.max(speed, 0.001), smooth(0.0, 0.3, speed)), base: 0.0, rise_c: 0.0, rise_s: 0.0, k, bank, fore: (slope * 0.50).clamp(-0.13, 0.15), home: [math.Vec2 { x: 0.0, y: 0.0 }; 2], room: [0.0; 3], leg: Legs.of(r), push: [0.0; 2], rate: [0.0; 2], landing: 0.0 }
     s.ride(slope)
     s
 }
@@ -240,7 +245,7 @@ fn Stride.heels(s: Stride) -> f32 { (1.0 - s.run) * std.f32.max(s.ahead, 0.0) * 
 /// The heel behind rises as far as the knee needs, see `feet`.
 fn Stride.ride(mut s: Stride, slope: f32) {
     let st = s.go.style
-    let limit = s.leg.long(lerp(STRAIGHT, 11.0, s.run))
+    let limit = s.leg.long(lerp(STRAIGHT, 16.0, s.run))
     let heels = s.heels()
     for side in 0..2u64 {
         s.push[side] = s.shove()
@@ -259,7 +264,7 @@ fn Stride.ride(mut s: Stride, slope: f32) {
         let c = s.steps(ph)
         for side in 0..2u64 {
             let p = wrap01(ph + side.to_f32() * 0.5)
-            if p < s.duty + 0.03 { free[i * 2 + side] = s.top(c, side, limit, slope) }
+            if p < s.duty + 0.03 * (1.0 - s.run) { free[i * 2 + side] = s.top(c, side, limit, slope) }
         }
     }
     if heels > 0.0 {
@@ -292,6 +297,10 @@ fn Stride.ride(mut s: Stride, slope: f32) {
         s.push[side] = y
         s.rate[side] = (y - x) / e * (1.0 - s.duty) / s.duty
     } }
+    let first = s.steps(0.0)
+    s.sink(0.0, mut first)
+    let (ankle, _, _) = ankle_for(s.leg.sole[0], 0, first, s.k)
+    s.landing = ankle.distance(s.leg.top(first, 0, s.k))
     for i in 0..3u64 {
         let ph = s.duty * 0.5 * i.to_f32() * 0.9999
         let c = s.steps(ph)
@@ -315,7 +324,7 @@ fn Stride.sink(s: Stride, ph: f32, mut c: Controls) {
 /// How far the heel is up as a foot leaves the ground, by speed alone.
 fn Stride.shove(s: Stride) -> f32 {
     let still = smooth(0.0, 0.25, s.speed)
-    (lerp(lerp(40.0, 62.0, smooth(0.2, 1.6, s.speed)), lerp(54.0, 62.0, s.haste), s.run) * std.f32.max(s.ahead, 0.0) + 6.0 * std.f32.max(-s.ahead, 0.0) + 22.0 * s.aside()) * still
+    (lerp(lerp(40.0, 62.0, smooth(0.2, 1.6, s.speed)), lerp(50.0, 55.0, s.haste), s.run) * std.f32.max(s.ahead, 0.0) + 6.0 * std.f32.max(-s.ahead, 0.0) + 22.0 * s.aside()) * still
 }
 fn Stride.aside(s: Stride) -> f32 { s.go.right.abs() / std.f32.max(s.speed, 0.001) * smooth(0.0, 0.3, s.speed) }
 /// The heel of a standing foot at phase `ph`, degrees. `c` has the hips in their place. The knee bends slowly first and is at 38
@@ -333,7 +342,7 @@ fn Stride.heel_of(s: Stride, c: Controls, side: u64, ph: f32) -> f32 {
     let bend = STRAIGHT + 1.0 + (33.0 + 60.0 * s.go.style.crouch) * sat((u - 0.4) / 0.6).pow(2.4)
     // More than the leg is long, softly from where it begins.
     let (over, w) = (far - s.leg.long(bend), 0.010 * s.k)
-    let much = (if over <= -w { 0.0 } else if over >= w { over } else { (over + w) * (over + w) / (4.0 * w) }) * smooth(0.25, 0.42, u)
+    let much = soft_plus(over, w) * smooth(0.25, 0.42, u)
     if much <= 0.0 { return roll * (1.0 - heels) }
     // The ankle comes no nearer than a heel at 66 degrees brings it.
     flat.c[leg(side, FOOT_ROLL)] = 66.0
@@ -365,6 +374,14 @@ fn Stride.feet(s: Stride, ph: f32, mut c: Controls) {
             let lean = s.leg.lean(at, ankle)
             c.c[ch] = lerp(first, lean + soft_top(first - lean, most, 7.0), much)
         }
+        if s.run <= 0.0 { continue }
+        // In flight the body is higher than a leg is long: the foot comes down with it and keeps a bent knee until it lands.
+        let (ankle, _, _) = ankle_for(s.leg.sole[side], side, c, s.k)
+        let w = (p - s.duty) / (1.0 - s.duty)
+        let far = lerp(s.leg.long(16.0 + 12.0 * smooth(0.0, 0.4, w)), s.landing + 0.005 * s.k, smooth(0.6, 1.0, w))
+        let flat = std.f32.hypot(ankle.x - at.x, ankle.z - at.z)
+        let up = soft_plus(at.y - std.f32.max(far * far - flat * flat, 0.0).sqrt() - ankle.y, 0.006 * s.k)
+        c.c[leg(side, FOOT_Y)] = c.c[leg(side, FOOT_Y)] + up / s.k * s.run * smooth(0.0, 0.2, w)
     }
 }
 /// How high the hips may be for one leg to reach its sole, stretched to `limit`, reference metres. Ground that rises by
@@ -389,7 +406,7 @@ fn Stride.steps(s: Stride, ph: f32) -> Controls {
     let sideways = s.aside()
     // Steps fall closer to the middle line the faster the body goes.
     let narrow = lerp(lerp(-0.036, -0.047, s.run), -0.065, s.sprint) * (1.0 - sideways) + (st.width - 1.0) * 0.05 + 0.115 * sideways + 0.035 * smooth(0.8, 2.5, s.go.turn.abs()) + 0.02 * (st.weight - 1.0)
-    let reach = lerp(lerp(-0.040, -0.068, smooth(0.4, 1.5, v)) * still, lerp(-0.085, -0.115, s.sprint), s.run) * fore + s.fore
+    let reach = lerp(lerp(-0.040, -0.068, smooth(0.4, 1.5, v)) * still, lerp(-0.112, -0.120, s.sprint), s.run) * fore + s.fore
     let strike = (lerp(lerp(8.0, 20.0, smooth(0.3, 1.5, v)), lerp(8.0, -8.0, s.sprint), s.run) * fore - 16.0 * aft) * still * (1.0 - 0.7 * sideways)
     let lift = (lerp(0.022 + 0.012 * v, lerp(lerp(0.045, 0.15, s.haste), 0.30, s.sprint), s.run) * lerp(1.0, 0.55, aft + sideways * 0.6) + st.lift) * smooth(0.0, 0.5, v + 0.2)
     let guard = st.stagger * smooth(2.6, 1.7, v)
@@ -410,10 +427,10 @@ fn Stride.steps(s: Stride, ph: f32) -> Controls {
             roll = if u < land { -strike * (1.0 - smooth(0.0, land, u)) } else if u > off { s.shove() * ((u - off) / (1.0 - off)).pow(PEEL) } else { 0.0 }
         } else {
             let w = (p - s.duty) / (1.0 - s.duty)
-            pos = swing_path(s.go, home, w, stance, (1.0 - s.duty) * s.period, lerp(1.0, 0.8, s.run))
+            pos = swing_path(s.go, home, w, stance, (1.0 - s.duty) * s.period, lerp(1.0, 0.85, s.run), lerp(2.0, 4.0, s.run))
             // Passing legs give each other room when crossing.
             pos.x += out * 0.03 * sideways * (w * std.f32.PI).sin() * s.k
-            let peak = lerp(0.42, 0.40, s.run)
+            let peak = lerp(0.42, 0.30, s.run)
             up = lift * bump(w, peak)
             yaw = s.go.turn * stance * (smooth(0.0, 1.0, w) - 0.5)
             let curl = lerp(8.0, lerp(lerp(10.0, 28.0, s.haste), 48.0, s.sprint), s.run) * fore * still
