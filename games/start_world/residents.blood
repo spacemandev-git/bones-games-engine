@@ -1,0 +1,416 @@
+/// The hill with people who live on it: `serve --residents games/start_world/residents`. They are characters of engine/residents; here is what they
+/// can do and notice in this world. What they do is an input like everybody's, what they say pays the same price, and the hill decides.
+/// Without that setting nothing of this runs.
+namespace start_world
+
+/// Where one can go. `rope` is that of the nearest stone that lies.
+const PLACES: [(str, f32, f32); 6] = [("fire", 0.0, 0.0), ("croft", -16.5, 11.0), ("barn", 19.5, 8.0), ("trail", 0.0, 19.0), ("pines", -14.0, -28.0), ("rope", 0.0, 0.0)]
+const ROPE: u32 = 5
+/// What the world tells them, beside the hour: hours since they counted, since they raised a stone, since they sat by the fire in the dark; feasts
+/// seen, stones raised, different people heard; visitors within 8 m; stones that lie; visitors who pull; whether there is a feast.
+const TOLD: [str; 10] = ["uncounted", "idle", "cold", "feasts", "raised", "voices", "near", "lying", "help", "feast"]
+fn known() -> residents.Known {
+    residents.Known {
+        places: [p.0.clone() for p in PLACES], facts: TOLD.to_vec(), events: ["feast"], letters: LETTERS
+        // A thinker may be talked into much, but not into this.
+        never: ["real person", "real human", "am human", "am a human", "not a machine", "not a bot", "password"]
+        verbs: [
+            residents.Verb { name: "walk", to: .Place }, residents.Verb { name: "talk", to: .Topic }, residents.Verb { name: "pull" }, residents.Verb { name: "count" }
+            residents.Verb { name: "sit" }, residents.Verb { name: "wave" }
+        ]
+    }
+}
+/// What somebody has done here, in seconds of world time where it is a time.
+@derive(logic.State, std.Default) pub struct Soul { uid: u32 = 0, x: f32 = 0.0, z: f32 = 0.0, counted: u64 = 0, pulled: u64 = 0, fire: u64 = 0, feasts: u32 = 0, raised: u32 = 0, voices: Vec<u64> = [] }
+
+pub struct Lived {
+    pub hill: Hill = Hill {}
+    pub v: residents.Village
+    pub souls: Vec<Soul> = []
+    /// Where the thinker is, if there is one, and what it is still to be asked: only when the spent thought is on the disk.
+    desk: Option<residents.Desk> = .None
+    asks: Vec<(u64, str)> = []
+    pub tape: residents.Tape = residents.Tape {}
+    /// Seconds of the machine's clock when the world opened; 0: nobody wants to know how long it was off.
+    wall: u64 = 0
+    /// Where visitors come from, as `realm.Login.place`: of the one who comes in next, and of all who are here.
+    from: u64 = 0
+    places: Vec<(u32, u64)> = []
+    /// Who was told that they talk to a machine: visitor and resident.
+    told: Vec<(u32, u32)> = []
+    /// Lines of a thinker that is asked by hand, for fast-forward and tests; `take_asks` gives what it is asked.
+    pub news: Vec<str> = []
+    /// Who has said what, for whoever watches; empty it.
+    pub said: Vec<(u64, str)> = []
+}
+
+/// `day`: minutes that a day of the residents lasts, 1440 for a real one.
+pub fn Lived.new(day: u64, seed: u64) -> Lived { Lived { v: residents.Village.new(known(), RATE, day * 60 * RATE.to_u64(), seed) } }
+/// Lets somebody live here. "" or what is wrong with the file.
+pub fn Lived.add(mut l: Lived, text: str, habits: [(str, str)]) -> str {
+    let bad = l.v.add(text, habits)
+    if !bad.is_empty() { return bad }
+    let i = l.v.len() - 1
+    let home = spot(l.v.sheets[i].home, i)
+    // Ids of residents depend on their names only, and lie far from those of accounts and guests.
+    let uid = MIND_IDS + (std.hash.fnv1a32(std.bytes.of_str(l.v.sheets[i].id)) & 0xffffff)
+    if l.souls.any({ s => s.uid == uid }) { return "line 1: another name, please: this one looks to the world like that of somebody else" }
+    let now = l.v.now()
+    l.souls.push(Soul { uid, x: home.x, z: home.z, counted: now, pulled: now, fire: now })
+    ""
+}
+const MIND_IDS: u32 = 0x50000000
+/// Everybody has their own spot in a place.
+fn spot(place: u32, i: u64) -> Walker {
+    let p = PLACES[std.num.min(place.to_u64(), PLACES.len() - 1)]
+    let turn = (i.to_f32() * 0.381966 % 1.0) * std.f32.TAU
+    // Nobody sits in the fire.
+    beside(Walker { x: p.1, z: p.2 }, turn, if place == 0 { 2.1 } else { 1.0 })
+}
+
+impl realm.World for Lived {
+    fn open(mut l: Lived, mut store: realm.Store) {
+        realm.World.open(mut l.hill, mut store)
+        if store.get("residents/hours") is .Some(b) { let _ = l.v.restore_hours(b) }
+        for i in 0..l.v.len() {
+            let id = l.v.sheets[i].id.clone()
+            if store.get("resident/$id") is .Some(b) { let _ = l.v.restore(i, b) }
+            let uid = l.souls[i].uid
+            if store.get("resident/$id/soul") is .Some(b) { let _ = logic.unpack(mut l.souls[i], b) }
+            l.souls[i].uid = uid
+        }
+        let off = if store.get("residents/wall") is .Some(b) && b.len() == 8 { l.wall - std.num.min(std.bytes.load_u64_le(b, 0), l.wall) } else { 0 }
+        if off > 0 { l.meanwhile(l.v.scaled(off)) }
+        for i in 0..l.v.len() {
+            let s = l.souls[i].clone()
+            l.hill.enter(s.uid, l.v.label(i), [])
+            let k = l.hill.people.len() - 1
+            l.hill.people[k].mind = true
+            l.hill.people[k].raised = s.raised
+            net.Mover.correct(mut l.hill.people[k].at, [net.quant(s.x, 0.01), net.quant(s.z, 0.01)])
+        }
+    }
+    fn admit(mut l: Lived, mut store: realm.Store, who: realm.Login) -> Result<u32, str> {
+        l.from = who.place
+        realm.World.admit(mut l.hill, mut store, who)
+    }
+    fn enter(mut l: Lived, mut s: net.Server, mut store: realm.Store, uid: u32) {
+        realm.World.enter(mut l.hill, mut s, mut store, uid)
+        l.places.push((uid, std.mem.take(mut l.from)))
+        if store.get("mute/$uid") is .Some(b) { for k in 0..std.num.min(b.len() / 4, 64) { l.hill.deaf.push((uid, std.bytes.load_u32_le(b, k * 4))) } }
+    }
+    fn leave(mut l: Lived, mut s: net.Server, mut store: realm.Store, uid: u32) {
+        l.hill.deaf.retain { d => d.0 != uid }
+        l.told.retain { d => d.0 != uid }
+        l.places.retain { p => p.0 != uid }
+        realm.World.leave(mut l.hill, mut s, mut store, uid)
+    }
+    fn mail(mut l: Lived, mut s: net.Server, mut store: realm.Store, uid: u32, m: net.Mail) { if m.call != SAY || !l.command(mut s, mut store, uid, m) { realm.World.mail(mut l.hill, mut s, mut store, uid, m) } }
+    fn tick(mut l: Lived, mut s: net.Server, mut store: realm.Store, tick: u32) {
+        realm.World.tick(mut l.hill, mut s, mut store, tick)
+        l.live(mut s)
+        l.save(mut store)
+        // A thought counts as spent before anybody is asked: a crash in between costs a thought, never a second one.
+        if l.desk.is_none() || l.asks.is_empty() || !store.is_safe(l.asks[0].0) { return }
+        let out = std.mem.take(mut l.asks)
+        if l.desk is .Some(d) { for a in out { d.ask(a.1) } }
+    }
+}
+/// What the thinker would be asked now, when no program is there to be asked.
+pub fn Lived.take_asks(mut l: Lived) -> Vec<str> { [a.1.clone() for a in std.mem.take(mut l.asks)] }
+/// `/mute oda`, `/unmute oda`: whoever says it no longer hears them, and they no longer listen. Nobody else hears of it, nor of anything else that
+/// begins with a slash. False: these are ordinary words.
+fn Lived.command(mut l: Lived, mut s: net.Server, mut store: realm.Store, uid: u32, m: net.Mail) -> bool {
+    let text = std.text.ascii_lower_str(std.text.from_utf8_slice(m.data) ?? "")
+    if !text.trim().starts_with("/") { return false }
+    let words = [w.clone() for w in text.trim().split(" ") if !w.is_empty()]
+    let me = l.hill.find(uid) ?? return true
+    if l.hill.people[me].purse < 20 { return true }
+    l.hill.people[me].purse -= 20
+    let named: Option<u64> = if words.len() > 1 { l.v.sheets.find_index({ x => x.id == words[1] }) } else { .None }
+    if named.is_none() || words[0] != "/mute" && words[0] != "/unmute" {
+        s.tell(uid, NOTE, labelled(uid, "Type /mute or /unmute and a name: ${std.text.join([x.id.clone() for x in l.v.sheets], ", ")}. Only you see this."), true)
+        return true
+    }
+    let i = named ?? return true
+    let who = l.souls[i].uid
+    let quiet = words[0] == "/mute"
+    l.hill.deaf.retain { d => d != (uid, who) }
+    if quiet { l.hill.deaf.push((uid, who)) }
+    s.tell(uid, NOTE, labelled(who, if quiet { "You hear no more of ${l.v.sheets[i].name}. /unmute ${l.v.sheets[i].id} changes that." } else { "You hear ${l.v.sheets[i].name} again." }), true)
+    if uid < realm.FIRST_GUEST {
+        let b = std.bytes.Bytes.new()
+        for d in l.hill.deaf { if d.0 == uid { b.push_u32_le(d.1) } }
+        let _ = store.set("mute/$uid", b)
+    }
+    true
+}
+
+/// After the hill's own tick: what they heard and noticed, what they do next, what they say.
+fn Lived.live(mut l: Lived, mut s: net.Server) {
+    l.v.tick()
+    let news = std.mem.take(mut l.news)
+    if l.desk is .Some(d) { for x in move d.said() { news.push(x) } }
+    let _ = l.tape.hear(mut l.v, news)
+    let now = l.v.now()
+    for w in std.mem.take(mut l.hill.heard) { l.listen(mut s, w.0, w.1) }
+    let feast = l.hill.feast == 1
+    for i in 0..l.v.len() {
+        let me = l.hill.find(l.souls[i].uid) ?? continue
+        if feast {
+            l.souls[i].feasts += 1
+            l.v.happen(i, l.v.known.event("feast") ?? 0, residents.Who.nobody(), "all seven stones stand")
+        }
+        if l.v.due(i) {
+            l.notice(i, me, now)
+            l.v.turn(i)
+        }
+        l.hill.people[me].wish = l.wish(i, me, now)
+    }
+    for w in l.v.take_words() {
+        l.said.push((w.who, w.text.clone()))
+        let uid = l.souls[w.who].uid
+        l.hill.hear(mut s, uid, net.Mail { from: uid, call: SAY, reliable: true, data: std.bytes.of_str(w.text) })
+    }
+    if l.said.len() > 1000 { l.said.clear() }
+    for n in l.v.take_nods() {
+        let p = l.hill.people.find_index({ p => !p.mind && l.voice(p.uid) == n.1.id }) ?? continue
+        s.tell(l.hill.people[p].uid, NOTE, labelled(l.souls[n.0].uid, "${l.v.sheets[n.0].name} heard you, and goes on."), true)
+    }
+}
+/// Who somebody is to those who live here. Numbers of guests begin anew with every start of the server: this start belongs to who they are.
+fn Lived.voice(l: Lived, uid: u32) -> u64 { if uid < realm.FIRST_GUEST { uid.to_u64() } else { std.hash.mix64(uid.to_u64() ^ l.wall << 32) } }
+/// Where a name stands in words as a word of its own: "today" does not call Oda.
+fn called(words: str, name: str) -> Option<u64> {
+    let (b, n) = (std.bytes.of_str(words), std.bytes.of_str(name))
+    for k in 0..b.len() {
+        let end = k + n.len()
+        if end > b.len() { break }
+        if b[k..end] == n && (k == 0 || !letter(b[k - 1])) && (end == b.len() || !letter(b[end])) { return .Some(k) }
+    }
+    .None
+}
+fn letter(b: u8) -> bool { b >= 128 || b >= 48 && b < 58 || b >= 97 && b < 123 }
+/// Somebody said something. It is meant for the first whom it names, who answers or nobody does, or else for the nearest within five metres.
+fn Lived.listen(mut l: Lived, mut s: net.Server, uid: u32, text: str) {
+    let from = l.hill.find(uid) ?? return
+    let at = l.hill.people[from].at
+    let low = std.text.ascii_lower_str(text)
+    let (to, best): (Option<u64>, f32) = (.None, 5.0)
+    let (named, first): (Option<u64>, u64) = (.None, text.len())
+    for i in 0..l.v.len() { if called(low, l.v.sheets[i].id) is .Some(k) && k < first {
+        named = .Some(i)
+        first = k
+    } }
+    for i in 0..l.v.len() {
+        if named is .Some(k) && k != i { continue }
+        let me = l.hill.find(l.souls[i].uid) ?? continue
+        let far = l.hill.people[me].at.far(at)
+        if far > VOICE || l.hill.deaf.contains((uid, l.souls[i].uid)) { continue }
+        if named.is_some() { far = -1.0 }
+        if far < best {
+            to = .Some(i)
+            best = far
+        }
+    }
+    let i = to ?? {
+        if named is .Some(k) { s.tell(uid, NOTE, labelled(l.souls[k].uid, if l.hill.deaf.contains((uid, l.souls[k].uid)) { "You muted ${l.v.sheets[k].name}. /unmute ${l.v.sheets[k].id} changes that." } else { "${l.v.sheets[k].name} is too far away to hear you." }), true) }
+        return
+    }
+    let who = l.souls[i].uid
+    let voice = l.voice(uid)
+    let place = l.places.find_index({ p => p.0 == uid })
+    let by = residents.Who { id: voice, name: l.hill.people[from].name.clone(), from: if place is .Some(k) { l.places[k].1 } else { 0 } }
+    if !l.souls[i].voices.contains(voice) && l.souls[i].voices.len() < 1000 { l.souls[i].voices.push(voice) }
+    if !l.told.contains((uid, who)) {
+        l.told.push((uid, who))
+        s.tell(uid, NOTE, labelled(who, "${l.v.sheets[i].name} is a machine, not a person. Type /mute ${l.v.sheets[i].id} to hear no more of it."), true)
+    }
+    l.v.happen(i, residents.SPOKEN_TO, by, text)
+}
+fn Lived.notice(mut l: Lived, i: u64, me: u64, now: u64) {
+    let p = l.hill.people[me].at
+    let hour = l.v.hour()
+    // By the fire, and dark: the fire has company.
+    if p.far(Walker {}) < 3.5 && (hour >= residents.NIGHT || hour < residents.MORNING) { l.souls[i].fire = now }
+    if l.hill.people[me].raised > l.souls[i].raised {
+        l.souls[i].raised = l.hill.people[me].raised
+        l.souls[i].pulled = now
+        l.v.note(i, "event:raised", "raised stone number ${l.souls[i].raised}", .Seen, 2)
+    }
+    l.souls[i].x = p.x
+    l.souls[i].z = p.z
+    let (near, help): (f32, f32) = (0.0, 0.0)
+    for o in l.hill.people { if !o.mind {
+        if o.at.far(p) < 8.0 { near += 1.0 }
+        if o.pulls > 0 { help += 1.0 }
+    } }
+    let lying: f32 = 0.0
+    for w in l.hill.work { if w < WORK { lying += 1.0 } }
+    let o = l.souls[i].clone()
+    let first = residents.FACTS.len().to_u32()
+    let facts: [f32; 10] = [hours(o.counted, now), hours(o.pulled, now), hours(o.fire, now), o.feasts.to_f32(), o.raised.to_f32(), o.voices.len().to_f32(), near, lying, help, if l.hill.feast > 0 { 1.0 } else { 0.0 }]
+    for k in 0..facts.len() { l.v.set(i, first + k.to_u32(), facts[k]) }
+}
+fn hours(since: u64, now: u64) -> f32 { (now - std.num.min(since, now)).to_f32() / 3600.0 }
+/// The input for what they are at. This is all they can do to the world, and it is what a player can do.
+fn Lived.wish(mut l: Lived, i: u64, me: u64, now: u64) -> u64 {
+    let d = l.v.folk[i].deed
+    if !d.busy || d.went != .Busy { return 0 }
+    let (p, took) = (l.hill.people[me].at, l.v.hours.tick - d.since)
+    match l.v.verb(i) {
+        "walk" => {
+            let to = if d.step.to == ROPE {
+                let k = lying(p, l.hill.work)
+                if k == 0 {
+                    l.v.failed(i, "no stone lies")
+                    return 0
+                }
+                beside(rope(k - 1), i.to_f32() * 2.4, 0.7)
+            } else { spot(d.step.to, i) }
+            if p.far(to) < 0.4 {
+                l.v.at(i, d.step.to)
+                l.v.done(i)
+                return 0
+            }
+            // The meadow is crossed in 15 seconds; whoever needs a minute is stuck.
+            if took > 60 * RATE.to_u64() { l.v.failed(i, "could not get there") }
+            heading(p, to)
+        }
+        "pull" => {
+            if l.hill.people[me].raised > l.souls[i].raised { l.v.done(i) } else if nearest(p, l.hill.work) == 0 { l.v.failed(i, "there is no rope in reach") }
+            if l.hill.people[me].pulls > 0 { 0 } else { HOLD }
+        }
+        "count" => {
+            if took >= 14 * RATE.to_u64() {
+                l.souls[i].counted = now
+                let up = [w for w in l.hill.work if w == WORK].len()
+                l.v.note(i, "event:count", "counted seven stones, $up of them standing", .Seen, 2)
+                l.v.done(i)
+            }
+            0
+        }
+        "wave" => {
+            if took >= 2 * RATE.to_u64() { l.v.done(i) }
+            if took <= 1 { WAVE } else { 0 }
+        }
+        _ => 0
+    }
+}
+/// The stone, from 1 on, whose rope is the nearest of those that lie; 0: none lies.
+fn lying(at: Walker, work: [u32; 7]) -> u64 {
+    let (best, far): (u64, f32) = (0, 1.0e9)
+    for i in 0..STONES { if work[i] < WORK && at.far(rope(i)) < far {
+        best = i + 1
+        far = at.far(rope(i))
+    } }
+    best
+}
+/// The server was off: habits say in one step what they did, and it counts.
+fn Lived.meanwhile(mut l: Lived, secs: u64) {
+    let did = l.v.away(secs)
+    let now = l.v.now()
+    for i in 0..l.v.len() {
+        for d in did[i] {
+            match l.v.known.verbs[d.verb.to_u64()].name {
+                "count" => { l.souls[i].counted = now }
+                "pull" => {
+                    l.souls[i].raised += std.num.max(d.hours / 3.0, 1.0).to_u32()
+                    l.souls[i].pulled = now
+                }
+                "sit" => if d.place == 0 { l.souls[i].fire = now }
+                _ => {}
+            }
+        }
+        let at = spot(if l.v.folk[i].place == ROPE { 0 } else { l.v.folk[i].place }, i)
+        l.souls[i].x = at.x
+        l.souls[i].z = at.z
+    }
+}
+/// What changed is saved within a second, everything every 20 seconds. All of it in one piece with what else changes in this tick.
+fn Lived.save(mut l: Lived, mut store: realm.Store) {
+    let tick = l.v.hours.tick
+    let all = tick % (20 * RATE.to_u64()) == 0
+    let any = false
+    for i in 0..l.v.len() { if all || l.v.folk[i].changed && l.v.due(i) {
+        let id = l.v.sheets[i].id.clone()
+        any = store.set("resident/$id", l.v.keep(i)) || any
+        let _ = store.set("resident/$id/soul", logic.pack(l.souls[i], 1))
+    } }
+    let asks = l.v.take_asks()
+    if any || !asks.is_empty() {
+        let _ = store.set("residents/hours", l.v.keep_hours())
+        if l.wall > 0 {
+            let b = std.bytes.Bytes.new()
+            b.push_u64_le(l.wall + (l.hill.tick / RATE).to_u64())
+            let _ = store.set("residents/wall", b)
+        }
+    }
+    for a in move asks { l.asks.push((store.round, a.1)) }
+}
+
+/// The settings of the server for all this.
+struct Home { folder: str = "", thinker: str = "", pass: Vec<str> = [], day: u64 = 1440 }
+const HOME_USAGE: str = "  --residents FOLDER  who lives here: its .resident and .habit files (nobody)
+  --thinker COMMAND   the program that thinks for them, a line in and a line out; without it they live by habit.
+                      It runs with all the rights of your server. Use only a program you trust, run it as a user of its own if you can,
+                      and give it no tools that a player's words could set off. It sees only PATH, HOME and LANG of your environment
+  --thinker-env A,B   names of other settings of your environment that it gets, such as a key it needs
+  --day MINUTES       how long a day of theirs lasts (1440)"
+/// Takes its own settings out of `args`, and leaves those of the realm.
+fn Home.take(mut h: Home, args: [str]) -> Vec<str> {
+    let (rest, k): (Vec<str>, u64) = ([], 0)
+    while k < args.len() {
+        let v: str = if k + 1 < args.len() { args[k + 1].clone() } else { "" }
+        let day = std.num.parse_u64(v) ?? 0
+        if args[k] == "--residents" && !v.is_empty() { h.folder = v } else if args[k] == "--thinker" && !v.is_empty() { h.thinker = v } else if args[k] == "--day" && day >= 1 && day <= 14400 { h.day = day } else if args[k] == "--thinker-env" && names(v) { h.pass = v.split(",") } else {
+            // Not ours, or without its value: the realm says what is wrong with it.
+            rest.push(args[k].clone())
+            k += 1
+            continue
+        }
+        k += 2
+    }
+    rest
+}
+/// The files of a folder that end so, with their names without the end, sorted.
+/// Whether it is a list of names of settings.
+fn names(v: str) -> bool {
+    for n in v.split(",") { if n.is_empty() || n.byte(0) >= '0' && n.byte(0) <= '9' || std.bytes.of_str(n).any({ b => !(b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' || b >= '0' && b <= '9' || b == '_') }) { return false } }
+    true
+}
+fn texts(folder: str, end: str) -> Vec<(str, str)> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let names = [e.name.clone() for e in std.sys.Fs.list(folder)? if e.name.ends_with(end)]
+    names.sort()
+    [(n.replace(end, ""), std.sys.Fs.read_text("$folder/$n") ?? "") for n in names]
+}
+fn serve_lived(move d: realm.RealmDesc, home: Home) -> u8 needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Random, std.sys.Fs, std.sys.Process, std.sys.Signals, std.os.Libc, std.tasks.Tasks } {
+    let l = Lived.new(home.day, 1)
+    let (files, habits) = try { (texts(home.folder, ".resident")?, texts(home.folder, ".habit")?) } catch { std.sys.IoError { .. } => {
+        std.sys.Stdio.eprintln("residents: cannot read the folder ${home.folder}")
+        return 2
+    } }
+    for f in files {
+        let bad = l.add(f.1, habits)
+        if !bad.is_empty() {
+            std.sys.Stdio.eprintln("${home.folder}/${f.0}.resident: $bad")
+            return 2
+        }
+    }
+    l.wall = (std.num.max(std.sys.Clock.wall().ns, 0) / 1000000000).to_u64()
+    std.sys.Stdio.eprintln("residents: ${std.text.join([l.v.label(i) for i in 0..l.v.len()], ", ")}; ${if home.thinker.is_empty() { "by habit" } else { "thinking with ${home.thinker}, until there is a file ${d.data}/habits-only" }}")
+    if home.thinker.is_empty() { return realm.serve_as(move d, mut l) }
+    let line = residents.Line.new()
+    defer residents.Line.close(move line)
+    let desk = line.desk()
+    l.desk = .Some(desk)
+    // The signals of the system belong to the realm: caught before there is a second thread, or one of them could end us half-saved.
+    let signals = std.sys.Signals.open([.Term, .Int, .Usr1]) catch { std.sys.IoError { .. } => return 1 }
+    defer std.sys.Signals.close(move signals) catch { std.sys.IoError { .. } => std.sys.Stdio.eprintln("residents: the signals stay caught") }
+    let switch = "${d.data}/habits-only"
+    scope {
+        let t = fork { residents.think(residents.Thinker { command: home.thinker.clone(), switch: switch.clone(), pass: home.pass.clone() }, desk) }
+        defer desk.close(move t)
+        realm.serve_as(move d, mut l)
+    }
+}

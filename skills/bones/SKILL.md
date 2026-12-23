@@ -128,6 +128,7 @@ game when yours needs more than the starter.
 | Mods in a closed box, which nobody independent has checked: hosting them · writing them | `graft` · `nerve` (over `wasm`) |
 | Modules that a game takes in: weather, fishing, your own | `organ`, and the folder `organs/` |
 | Experimental, native only: shadows and reflections traced by the graphics card | `rays` |
+| Figures of bones for a 2D game, from text: [references/figures.md](references/figures.md) | `puppet` (over `sprite`) |
 
 [references/packages.md](references/packages.md) has the dependency line and the smallest working code for each. The package's `engine/NAME/README.md` has its numbers and limits, and `games/NAME_demo` a
 working scene. Never guess a signature: `tools/bones docs gfx.Batch`.
@@ -181,6 +182,7 @@ Say this to the user early instead of working around it in silence:
 - Recorded pictures may differ in their last bits on another graphics card; the play does not.
 - A graft can do only what the game's author offers. Nobody independent has checked its box: for now, only grafts from authors you trust.
 - Generated people are stylised, not realistic. `describe` functions follow fixed rules and skip words they do not know: read what they say they understood.
+- `letters` shapes a run of one script, one direction and one font; it does not split mixed text, break lines or draw. Give it a font that has the letters: a missing one becomes glyph 0.
 - Package limits are at the end of each README. Check them before promising a feature.
 
 ## 9. An engine bug or a gap
