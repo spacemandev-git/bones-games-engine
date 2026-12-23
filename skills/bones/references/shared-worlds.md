@@ -47,7 +47,8 @@ What goes wrong at first:
 - After an update of the engine a new library may be missing: `tools/blood pkg fetch`.
 
 **For others**: `tools/blood build my_world.main -o build/my_world`, then `build/my_world serve --lan --data FOLDER`. `FOLDER/server.key` is what makes it your server: one copy apart, as safe as a password, not in ordinary backups.
-32 players from one address are let in; `--per-address` raises it.
+32 players from one address are let in, the next ones are told why not; `--per-address` raises it. `build/my_world crowd 120` sends a crowd there.
+Limits of your own by address: `who.place` in `admit`, one number for all who call from the same address. Guests come back as somebody new, so count them by `place`, not by `uid`.
 
 **Numbers.** `--crowd` shows how it feels. `tools/swarm` measures and finds errors (`tools/test/realm.sh short`, Linux only: it uses addresses that a Mac does not have).
 Name a number of players to your user only with its conditions: everything so far was measured on one machine over loopback, never over the internet, and your own `tick` comes on top.

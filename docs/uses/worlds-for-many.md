@@ -87,7 +87,7 @@ tools/bones test my_world
 ```
 ok: 6 tests pass in games/my_world
 ```
-These tests hold with other numbers too, `WORK` for example, how heavy a stone is. When you add a rule, add a test that says what must always be true of it.
+Change the numbers as you like, `WORK` for example, how heavy a stone is: the tests still hold. When you add a rule, add a test that says what must always be true of it.
 A world that is kept remembers the old rules too: stones that lay half raised still do. To begin again, use another `--data` folder in step 5.
 
 **4. Understand the parts.** `README.md` in the folder of the game names every file. These are the moments that every world has, in `server.blood`:
@@ -115,7 +115,8 @@ my_world 2 on port 24700 of this machine, 20 ticks a second, up to 2000 players,
 ```
 - **The key** is in `server.key` in the data folder. Lose it, and no game that is already out gets in again; whoever has it can pose as your server. Keep one copy apart, as safe as a
   password, and leave it out of ordinary backups.
-- **32 players from one address** are let in, the others are turned away. For a school, an event or your own crowd: `--per-address 200`.
+- **32 players from one address** are let in. Whoever comes after them reads why not, and gets in when there is room. For a school, an event or a crowd of your own: `--per-address 200`.
+  `REALM_URL=… REALM_KEY=… build/my_world crowd 120` sends one to your server, and says so when it meets this limit.
 - **The saved world**: `tools/blood build realm_data.main -o build/realm-data`, then `build/realm-data check build/my-world/world`. The same tool lists, copies, bans, makes the first admin
   and gives a new password, some of it only while the server is stopped.
 - A service for Linux, browsers on `https://` pages, firewalls: [Running it](../../engine/realm/README.md#running-it).
