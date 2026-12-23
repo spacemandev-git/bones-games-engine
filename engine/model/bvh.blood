@@ -33,11 +33,11 @@ fn Bvh.new(p: [math.Vec3], tri: [u32]) -> Bvh {
             let q = order[i].to_u64()
             for j in 0..3u64 {
                 let v = p[tri[q * 3 + j].to_u64()]
-                lo = lo.min(v)
-                hi = hi.max(v)
+                lo = low(lo, v)
+                hi = high(hi, v)
             }
-            ml = ml.min(mid[q])
-            mh = mh.max(mid[q])
+            ml = low(ml, mid[q])
+            mh = high(mh, mid[q])
         }
         t.lo[k] = lo
         t.hi[k] = hi
@@ -48,19 +48,20 @@ fn Bvh.new(p: [math.Vec3], tri: [u32]) -> Bvh {
         let w = axis_of(d, ax)
         let cut = s
         if w > 0.0 {
-            let (bl, bh) = (Vec.filled(16, v3(std.f32.MAX, std.f32.MAX, std.f32.MAX)), Vec.filled(16, v3(-std.f32.MAX, -std.f32.MAX, -std.f32.MAX)))
-            let bn: Vec<f32> = Vec.filled(16, 0.0f32)
+            let bl: [math.Vec3; 16] = [v3(std.f32.MAX, std.f32.MAX, std.f32.MAX); 16]
+            let bh: [math.Vec3; 16] = [v3(-std.f32.MAX, -std.f32.MAX, -std.f32.MAX); 16]
+            let bn: [f32; 16] = [0.0f32; 16]
             for i in s..e {
                 let q = order[i].to_u64()
                 let b = fmin((axis_of(mid[q], ax) - axis_of(ml, ax)) / w * 16.0, 15.0).to_u64()
                 bn[b] += 1.0
                 for j in 0..3u64 {
                     let v = p[tri[q * 3 + j].to_u64()]
-                    bl[b] = bl[b].min(v)
-                    bh[b] = bh[b].max(v)
+                    bl[b] = low(bl[b], v)
+                    bh[b] = high(bh[b], v)
                 }
             }
-            let right: Vec<f32> = Vec.filled(16, 0.0f32)
+            let right: [f32; 16] = [0.0f32; 16]
             let (l, h, c) = (bl[15], bh[15], bn[15])
             for b in 1..16u64 {
                 let r = 16 - b
@@ -123,12 +124,17 @@ fn half_area(lo: math.Vec3, hi: math.Vec3) -> f32 {
 /// Tree over the triangles of a solid (which must be triangulated).
 fn Solid.tree(s: Solid) -> Bvh { Bvh.new(s.p, s.idx) }
 
+// `fmin` and `fmax` without their care for NaN, which costs WebAssembly dearly: no box or ray has any.
+@inline fn less(a: f32, b: f32) -> f32 { if a < b { a } else { b } }
+@inline fn more(a: f32, b: f32) -> f32 { if a > b { a } else { b } }
+@inline fn low(a: math.Vec3, b: math.Vec3) -> math.Vec3 { v3(less(a.x, b.x), less(a.y, b.y), less(a.z, b.z)) }
+@inline fn high(a: math.Vec3, b: math.Vec3) -> math.Vec3 { v3(more(a.x, b.x), more(a.y, b.y), more(a.z, b.z)) }
 @inline fn slab(lo: math.Vec3, hi: math.Vec3, o: math.Vec3, inv: math.Vec3, max: f32) -> f32 {
     let (x0, x1) = ((lo.x - o.x) * inv.x, (hi.x - o.x) * inv.x)
     let (y0, y1) = ((lo.y - o.y) * inv.y, (hi.y - o.y) * inv.y)
     let (z0, z1) = ((lo.z - o.z) * inv.z, (hi.z - o.z) * inv.z)
-    let a = fmax(fmax(fmin(x0, x1), fmin(y0, y1)), fmax(fmin(z0, z1), 0.0))
-    let b = fmin(fmin(fmax(x0, x1), fmax(y0, y1)), fmin(fmax(z0, z1), max))
+    let a = more(more(less(x0, x1), less(y0, y1)), more(less(z0, z1), 0.0))
+    let b = less(less(more(x0, x1), more(y0, y1)), less(more(z0, z1), max))
     if a <= b { a } else { -1.0 }
 }
 fn safe_inv(d: math.Vec3) -> math.Vec3 {
@@ -140,12 +146,16 @@ fn Bvh.ray(t: Bvh, o: math.Vec3, d: math.Vec3, max: f32, any: bool) -> (f32, u32
     if t.lo.len() == 0 { return best }
     let far = max
     let inv = safe_inv(d)
+    // Boxes still to open, and where the ray enters each.
     let stack: [u32; 64] = [0u32; 64]
+    let enter: [f32; 64] = [0.0f32; 64]
+    enter[0] = slab(t.lo[0], t.hi[0], o, inv, far)
+    if enter[0] < 0.0 { return best }
     let sp: u64 = 1
     while sp > 0 {
         sp -= 1
+        if enter[sp] > far { continue }
         let k = stack[sp].to_u64()
-        if slab(t.lo[k], t.hi[k], o, inv, far) < 0.0 { continue }
         let n = t.count[k]
         if n == 0 {
             let c = t.first[k]
@@ -156,19 +166,23 @@ fn Bvh.ray(t: Bvh, o: math.Vec3, d: math.Vec3, max: f32, any: bool) -> (f32, u32
             if near_left {
                 if dr >= 0.0 {
                     stack[sp] = c + 1
+                    enter[sp] = dr
                     sp += 1
                 }
                 if dl >= 0.0 {
                     stack[sp] = c
+                    enter[sp] = dl
                     sp += 1
                 }
             } else {
                 if dl >= 0.0 {
                     stack[sp] = c
+                    enter[sp] = dl
                     sp += 1
                 }
                 if dr >= 0.0 {
                     stack[sp] = c + 1
+                    enter[sp] = dr
                     sp += 1
                 }
             }
