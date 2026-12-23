@@ -308,10 +308,14 @@ fn Server.wake(mut s: Server, i: u64) {
     s.conns[i].due = true
     s.due.push(i)
 }
-/// Queues one packet for the UDP socket; it leaves with the next `flush` or `wait`. What the system does not take is counted in `unsent`.
-/// False when there is no socket or too much is waiting.
+/// Queues one packet for the UDP socket; it leaves with the next `flush` or `wait`. What the system does not take is counted in `unsent`,
+/// and what there is no room for. False when there is no socket or too much is waiting.
 pub fn Server.udp_send(mut s: Server, to: u64, data: [u8]) -> bool {
-    if s.udp < 0 || s.mail.len() + data.len() > MAIL { return false }
+    if s.udp < 0 { return false }
+    if s.mail.len() + data.len() > MAIL {
+        s.unsent += 1
+        return false
+    }
     s.letters.push(Letter { to, at: s.mail.len(), len: data.len() })
     s.mail.push_bytes(data)
     true
@@ -354,7 +358,7 @@ pub fn Server.flush(mut s: Server) needs { std.sys.Net, std.sys.Poll, std.sys.Cl
     }
     due.truncate(n)
     s.together(due, true, now)
-    for i in due { s.wrote(i) }
+    for i in due { s.wrote(i, now) }
     s.relieve()
     if s.due.is_empty() {
         due.clear()
@@ -363,11 +367,13 @@ pub fn Server.flush(mut s: Server) needs { std.sys.Net, std.sys.Poll, std.sys.Cl
 }
 fn Server.write(mut s: Server, i: u64, now: u64) needs { std.sys.Net, std.sys.Poll } {
     s.conns[i].write(now)
-    s.wrote(i)
+    s.wrote(i, now)
 }
 /// What follows from a write.
-fn Server.wrote(mut s: Server, i: u64) needs { std.sys.Net, std.sys.Poll } {
+fn Server.wrote(mut s: Server, i: u64, now: u64) needs { std.sys.Net, std.sys.Poll } {
     if s.conns[i].broken {
+        // What they said before they went lies there still.
+        if s.conns[i].stage == .Open { s.conns[i].read(mut s.gulp, mut s.late, now, s.d.text, s.d.max_waiting) }
         s.lose(i, "the connection is gone")
         return
     }
