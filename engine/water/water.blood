@@ -66,6 +66,7 @@ pub struct Water {
     centre: (f32, f32)
     frame: u32 = 0
     near: bool = false
+    dry: bool = false
     nodes: Vec<f32> = []
     uni: rhi.Buffer
     node_buf: rhi.Buffer
@@ -100,7 +101,8 @@ pub struct Water {
     mips: rhi.Pipeline
     clip: rhi.Pipeline
     drop_step: rhi.Pipeline
-    sea_draw: rhi.Pipeline
+    /// For the open sea, for a sea with coasts or open boats, and for a lens near the surface.
+    sea_draw: Vec<rhi.Pipeline>
     wake_steps: Vec<rhi.Pipeline>
     wet: rhi.Pipeline
     below: rhi.Pipeline
@@ -108,7 +110,7 @@ pub struct Water {
     drop_draw: rhi.Pipeline
     /// Rivers and lakes, for `surface` and `flow`. Set with `set_inland`.
     pub inland: Inland = Inland {}
-    inland_draw: rhi.Pipeline
+    inland_draw: Vec<rhi.Pipeline>
     kinds: rhi.Buffer
     kinds_group: rhi.Group
     inland_vb: rhi.Buffer = rhi.Buffer {}
@@ -125,6 +127,8 @@ fn wgsl(parts: [str]) -> str {
     for p in parts { s.push(p) }
     s.replace("CELL", "0.25").replace("WAKE_SIZE", "128.0")
 }
+/// Which work the surface shaders leave out: looking up from below, and cutting holes for ground and open boats.
+priv fn kind(lens: bool, coast: bool) -> str { "const LENS: bool = $lens; const COAST: bool = $coast;\n" }
 fn common(at: str) -> str { COMMON.replace("GRP", at) }
 fn array_view(t: rhi.Texture, mip: u32) -> rhi.View needs { rhi.Host } { rhi.view(t, rhi.ViewDesc { dim: .D2Array, mip, mips: 1 }) }
 
@@ -167,10 +171,18 @@ pub fn Water.new(f: gfx.Frame, d: WaterDesc) -> Water needs { rhi.Host } {
     ])
     let wake_layout = rhi.layout([rhi.Slot.uniform(0, c), rhi.Slot.storage(1, c), rhi.Slot.storage(2, c), rhi.Slot.image_write(3, c, .D2, gfx.HDR)])
     let wake = rhi.shader(wgsl([common("0"), FFT.replace("LANES", "1u").replace("DIR", "way"), WAKE]))
-    let screen = rhi.shader(wgsl([gfx.PRELUDE, common("1"), LOOK, SHORE, SCREEN]))
-    let sea_shader = rhi.shader(wgsl([gfx.PRELUDE, common("1"), LOOK, RAIN, SEA]))
-    let inland = rhi.shader(wgsl([gfx.PRELUDE, common("1"), LOOK, RAIN, INLAND]))
+    let screen = rhi.shader(wgsl([gfx.PRELUDE, common("1"), kind(true, true), LOOK, SHORE, SCREEN]))
     let hdr = rhi.Target { format: gfx.HDR }
+    let sea_draw: Vec<rhi.Pipeline> = []
+    for k in [(false, false), (false, true), (true, true)] {
+        let s = rhi.shader(wgsl([gfx.PRELUDE, common("1"), kind(k.0, k.1), LOOK, RAIN, SEA]))
+        sea_draw.push(rhi.pipeline(rhi.PipelineDesc { vs: s, fs: s, layouts: [f.layout, draw_layout], cull: .None, depth_format: gfx.DEPTH, samples: gfx.SAMPLES, targets: [hdr] }))
+    }
+    let inland_draw: Vec<rhi.Pipeline> = []
+    for lens in [false, true] {
+        let s = rhi.shader(wgsl([gfx.PRELUDE, common("1"), kind(lens, true), LOOK, RAIN, INLAND]))
+        inland_draw.push(rhi.pipeline(rhi.PipelineDesc { vs: s, fs: s, layouts: [f.layout, draw_layout], cull: .None, depth_format: gfx.DEPTH, samples: gfx.SAMPLES, targets: [hdr], buffers: [rhi.VertexBuffer { stride: 48, attrs: [rhi.Attr { format: rhi.VF_F32X3, offset: 0, location: 0 }, rhi.Attr { format: rhi.VF_F32X2, offset: 12, location: 1 }, rhi.Attr { format: rhi.VF_F32X2, offset: 20, location: 2 }, rhi.Attr { format: rhi.VF_F32X4, offset: 28, location: 3 }, rhi.Attr { format: rhi.VF_F32, offset: 44, location: 4 }] }] }))
+    }
     paint_pattern(pattern)
     let w = Water {
         centre: (0.0, 0.0)
@@ -189,7 +201,7 @@ pub fn Water.new(f: gfx.Frame, d: WaterDesc) -> Water needs { rhi.Host } {
         wake_steps: [rhi.compute(wake, e, [wake_layout]) for e in ["rows_in", "columns_in", "rows_out", "columns_out"]]
         kinds: rhi.buffer(32 * 32, sto)
         kinds_group: rhi.Group {}
-        inland_draw: rhi.pipeline(rhi.PipelineDesc { vs: inland, fs: inland, layouts: [f.layout, draw_layout], cull: .None, depth_format: gfx.DEPTH, samples: gfx.SAMPLES, targets: [hdr], buffers: [rhi.VertexBuffer { stride: 48, attrs: [rhi.Attr { format: rhi.VF_F32X3, offset: 0, location: 0 }, rhi.Attr { format: rhi.VF_F32X2, offset: 12, location: 1 }, rhi.Attr { format: rhi.VF_F32X2, offset: 20, location: 2 }, rhi.Attr { format: rhi.VF_F32X4, offset: 28, location: 3 }, rhi.Attr { format: rhi.VF_F32, offset: 44, location: 4 }] }] })
+        inland_draw
         wet: rhi.pipeline(rhi.PipelineDesc { vs: screen, vs_entry: "screen", fs: screen, fs_entry: "wet", layouts: [f.layout, draw_layout], depth_format: gfx.DEPTH, depth_write: false, depth_cmp: .Always, samples: gfx.SAMPLES, targets: [rhi.Target { format: gfx.HDR, blend: .Premul }] })
         below: rhi.pipeline(rhi.PipelineDesc { vs: screen, vs_entry: "screen", fs: screen, fs_entry: "below", layouts: [f.layout, draw_layout], depth_format: gfx.DEPTH, depth_write: false, depth_cmp: .Always, samples: gfx.SAMPLES, targets: [hdr] })
         line: rhi.pipeline(rhi.PipelineDesc { vs: screen, vs_entry: "screen", fs: screen, fs_entry: "line", layouts: [f.layout, draw_layout], depth_format: gfx.DEPTH, depth_write: false, depth_cmp: .Always, samples: gfx.SAMPLES, targets: [rhi.Target { format: gfx.HDR, blend: .Alpha }] })
@@ -200,7 +212,7 @@ pub fn Water.new(f: gfx.Frame, d: WaterDesc) -> Water needs { rhi.Host } {
         mips: rhi.compute(rhi.shader(MIPS), "main", [mip_layout])
         clip: rhi.compute(rhi.shader(wgsl([common("0"), SHORE, CLIP])), "main", [clip_layout])
         drop_step: rhi.compute(rhi.shader(wgsl([common("0"), DROPS])), "main", [drop_layout])
-        sea_draw: rhi.pipeline(rhi.PipelineDesc { vs: sea_shader, fs: sea_shader, layouts: [f.layout, draw_layout], cull: .None, depth_format: gfx.DEPTH, samples: gfx.SAMPLES, targets: [hdr] })
+        sea_draw
     }
     w.bind()
     w
@@ -378,6 +390,7 @@ pub fn Water.upload(mut w: Water, cam: gfx.Camera, width: u32, height: u32) need
     if w.ocean { w.choose_nodes(cam, width.to_f32() / height.to_f32()) }
     if w.nodes.len() > 0 { rhi.write_f32(w.node_buf, 0, w.nodes) }
     w.stirred = if w.hulls.len() + w.splashes.len() > 0 { 60.0 } else { w.stirred - dt }
+    w.dry = w.hulls.any { h => h.dry }
     w.hulls.clear()
     w.splashes.clear()
     w.centre = here
@@ -476,7 +489,7 @@ pub fn Water.drawn(w: Water, at: [math.Vec2]) -> Vec<(f32, f32)> needs { rhi.Hos
     let layout = rhi.layout([rhi.Slot.storage(0, rhi.COMPUTE)])
     let c = rhi.Cmd.new()
     c.compute(0)
-    c.pipeline(rhi.compute(rhi.shader(wgsl([gfx.PRELUDE, common("1"), LOOK, PROBE])), "probe", [layout, w.draw_layout]))
+    c.pipeline(rhi.compute(rhi.shader(wgsl([gfx.PRELUDE, common("1"), kind(false, false), LOOK, PROBE])), "probe", [layout, w.draw_layout]))
     c.group(0, rhi.group(layout, [rhi.Bind.buffer(0, b)]))
     c.group(1, w.draw_group)
     c.dispatch(at.len().to_u32(), 1, 1)
@@ -499,12 +512,12 @@ pub fn Water.draw_late(w: Water, mut c: rhi.Cmd) {
         c.draw(3, 1)
     }
     if w.nodes.len() > 0 {
-        c.pipeline(w.sea_draw)
+        c.pipeline(w.sea_draw[if w.near { 2u64 } else if w.sea.shore.n > 0 || w.dry { 1u64 } else { 0u64 }])
         c.indices(w.index)
         c.draw_indexed(1536, (w.nodes.len() / 4).to_u32(), 0, 0, 0)
     }
     if w.inland_count > 0 {
-        c.pipeline(w.inland_draw)
+        c.pipeline(w.inland_draw[if w.near { 1u64 } else { 0u64 }])
         c.group(1, w.kinds_group)
         c.vertices(0, w.inland_vb, 0)
         c.indices(w.inland_ib)
