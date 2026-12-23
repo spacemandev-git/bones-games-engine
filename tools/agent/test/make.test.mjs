@@ -45,6 +45,10 @@ test('a scene is checked, edited, and the edit taken back', async () => {
   writeFileSync(f, now + '\n'); const r = await tool('scene', { do: 'undo', what }); assert.ok(r.bad); assert.match(r.text, /changed by somebody else/); writeFileSync(f, now)
   assert.ok(!(await tool('scene', { do: 'undo', what })).bad); assert.equal(readFileSync(f, 'utf8'), text); assert.ok(!(await tool('scene', { do: 'redo', what })).bad); assert.equal(readFileSync(f, 'utf8'), now)
 })
+test('a film plays in the scene next to it, and a wrong one is a complaint', { skip: process.platform === 'linux' && 'needs a GPU' }, async () => {
+  const film = 'games/start_third/assets/intro.film', r = await tool('seq', { do: 'shot', what: film, times: '2' }); assert.ok(!r.bad, r.text); assert.equal(r.pictures, 1); assert.match(r.text, /mill/)
+  writeFileSync(join(dir, 'a.scene'), 'scene a\nentity floor\n  mesh box size=8,0.2,8\n'); writeFileSync(join(dir, 'a.film'), 'sequence x\n'); assert.ok((await tool('seq', { do: 'shot', what: 'build/make-test/a.film' })).bad)
+})
 test('nothing is written outside the places for assets, and refusals help', async () => {
   for (const save of ['engine/kit/a.wav', '../a.wav', 'games/start_third/start_third.wav', '/tmp/a.wav']) { const r = await tool('sound', { do: 'render', what: 'coin', save }); assert.ok(r.bad, save); assert.match(r.text, /not a place|outside/); assert.ok(!existsSync(join(ROOT, save))) }
   for (const [n, a, re] of [['model', { do: 'look', what: 'no_such_model' }, /no model/], ['model', { do: 'look' }, /needs what/], ['scene', { do: 'check', what: 'build' }, /no game/], ['vfx', { do: 'describe' }, /needs say/], ['town', { do: 'burn' }, /must be one of/], ['preflight', { game: 'start_third', only: 'soul' }, /no part/]]) { const r = await tool(n, a); assert.ok(r.bad, n); assert.match(r.text, re) }

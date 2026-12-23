@@ -32,7 +32,7 @@ function input(a, look) { if (a.play !== undefined && a.script !== undefined) th
 const readText = f => { try { return readFileSync(inside(f, ROOT, 'script'), 'utf8') } catch (e) { if (e.refusal) throw e; throw new Refusal(`cannot read ${f}`, 'check the path') } }
 const target = async (ctx, g, web) => web ? { web: await blood.build(ctx, g, true) } : { exe: await blood.build(ctx, g, false) }
 /// GPU errors, traps and page errors in a log, without repeats.
-const complaints = r => [...new Set(readLog(r, 400).split('\n').filter(l => /\[bones gpu\]|^blood (trap|failure)|page error|^bones: cannot/.test(l)))].slice(0, 6)
+const complaints = r => [...new Set(readLog(r, 400).split('\n').filter(l => /\[bones gpu\]|^blood (trap|failure)|page error|^bones: cannot|^film: |^level: .*(cannot be|is missing)/.test(l)))].slice(0, 6)
 
 /// Starts a game paused, plays `events` for `frames`, hands the link to `f`, and cleans up. Needs engine/agent.
 async function session(ctx, g, o, f) {

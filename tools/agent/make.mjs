@@ -118,14 +118,15 @@ export const MAKE = {
   },
   vfx: {
     about: 'Particle effects: list (words it knows), describe (--say, gives an effect and its review), refine (an effect plus --say), review, gallery, print, compare and fit (against --ref pictures).',
-    args: { do: act(['list', 'describe', 'refine', 'review', 'gallery', 'print', 'frames', 'compare', 'fit'], 'what to do'), what: what('preset, library name or .vfx file; several with commas for review and gallery'), say: SAY, ref: { type: 'string', about: 'reference pictures: one contact sheet, or files with commas' }, times: { type: 'string', about: 'seconds of the reference frames, "0,0.1,0.4"' }, grid: { type: 'string', about: 'columns,rows of a contact sheet' }, tries: { type: 'number', about: 'for fit, default 300' }, save: { ...SAVE, about: SAVE.about + ', .vfx' } },
+    args: { do: act(['list', 'describe', 'refine', 'review', 'gallery', 'print', 'frames', 'compare', 'fit'], 'what to do'), what: what('preset, library name or .vfx file; several with commas for review and gallery'), say: SAY, ref: { type: 'string', about: 'reference pictures: one contact sheet, or files with commas' }, times: { type: 'string', about: 'seconds of the reference frames, "0,0.1,0.4"' }, grid: { type: 'string', about: 'columns,rows of a contact sheet' }, tries: { type: 'number', about: 'for fit, default 300' }, save: { ...SAVE, about: SAVE.about + ', .vfx' }, out: OUT },
     run: async (ctx, a) => {
       const env = { ...HEADLESS, BONES_SIZE: '480x270', VFX_DO: a.do === 'print' ? 'print' : a.do, BONES_LAZY: '1' }, to = a.save && saving(a.save, '.vfx')
       if (a.do === 'describe') env.VFX_SAY = need(a, 'say', 'the effect in words'); else if (a.do !== 'list' && !(a.do === 'fit' && !a.what)) env.VFX = need(a, 'what', 'a preset, a library name or a .vfx file').split(',').map(w => source('vfx', w.trim()) ?? w.trim()).join(',')
       if (a.do === 'refine') env.VFX_SAY = need(a, 'say', 'the change in words'); if (a.do === 'compare' || a.do === 'fit') env.VFX_REF = need(a, 'ref', 'the reference pictures').split(',').map(f => inside(f.trim(), ROOT, 'ref')).join(',')
       if (a.times) env.VFX_TIMES = a.times; if (a.grid) env.VFX_GRID = a.grid; if (a.tries) env.VFX_TRIES = String(a.tries)
       const r = await program(ctx, 'vfx_demo', [], env, 600000); if (/cannot|\[bones gpu\]/.test(r.text)) r.code ||= 1
-      const made = r.made.find(f => f.endsWith('.vfx')); if (to) { if (made) copyFileSync(made, to); else if (a.do === 'print') writeFileSync(to, r.text + '\n') } return answer(r, r.made, to)
+      const made = r.made.find(f => f.endsWith('.vfx')); if (to) { if (made) copyFileSync(made, to); else if (a.do === 'print') writeFileSync(to, r.text + '\n') }
+      const pic = r.made.findIndex(f => f.endsWith('.png')); if (a.out && pic >= 0) { const o = output(a.out, '.png'); copyFileSync(r.made[pic], o); r.made[pic] = o } return answer(r, r.made, to)
     }
   },
   terrain: {
@@ -165,7 +166,8 @@ export const MAKE = {
       const near = readdirSync(dirname(f)).filter(x => x.endsWith('.scene')).sort()[0], s = a.scene ? sceneOf(a.scene) : near ? join(dirname(f), near) : (() => { throw new Refusal('there is no scene next to the film', 'name one with --scene') })()
       if (dirname(s) !== dirname(f)) throw new Refusal('the film and its scene must be in the same folder'); const env = { ...staged(s), FILM: basename(f, '.film') }
       if (a.do === 'critic') { const r = await program(ctx, 'stage', [], { ...HEADLESS, BONES_LAZY: '1', BONES_SIZE: '64x64', ...env, CRITIC: '1' }); return answer(r) }
-      const { OPS } = await import('./ops.mjs'); return OPS.sheet.run(ctx, { game: 'stage', env, times: a.times ?? (a.do === 'shot' ? '1' : '0.5,2,4,6,8,10'), size: a.do === 'shot' ? '1280x720' : '640x360', out: a.out })
+      const { OPS } = await import('./ops.mjs'); if (a.do === 'sheet') return OPS.sheet.run(ctx, { game: 'stage', env, times: a.times ?? '0.5,2,4,6,8,10', size: '640x360', out: a.out })
+      const [t] = vec(a.times ?? '1', 1); return OPS.screenshot.run(ctx, { game: 'stage', env, frame: Math.max(1, Math.round(t * 60)), size: '1280x720', out: a.out })
     }
   }
 }
