@@ -1,0 +1,217 @@
+namespace cloth
+
+const FLOATS: u64 = 10
+
+/// Builds the triangles to draw, `t` (0..1) of the way from the last tick to this one. Runs on all threads.
+pub fn World.pose(mut w: World, t: f32, eye: math.Vec3) needs { std.tasks.Tasks } {
+    par.chunks(mut w.bodies, 1) { _i, mut c => c[0].pose(t, eye) }
+}
+fn put_vertex(mut out: Vec<f32>, i: u64, p: math.Vec3, n: math.Vec3, u: f32, v: f32, look: f32) {
+    let o = i * FLOATS
+    out[o] = p.x
+    out[o + 1] = p.y
+    out[o + 2] = p.z
+    out[o + 3] = n.x
+    out[o + 4] = n.y
+    out[o + 5] = n.z
+    out[o + 6] = u
+    out[o + 7] = v
+    out[o + 8] = look
+    out[o + 9] = 0.0
+}
+@overflow(wrap) fn checksum(v: [u32]) -> u32 {
+    let h: u32 = 2166136261
+    for x in v { h = (h ^ x) * 16777619 }
+    h
+}
+fn Body.pose(mut b: Body, t: f32, eye: math.Vec3) {
+    match b.draw {
+        .Skin => b.pose_skin(t)
+        .Tube | .Links => b.pose_tubes(t)
+        .Ribbon => b.pose_ribbons(t, eye)
+    }
+}
+fn Body.reserve(mut b: Body, verts: u64) {
+    b.vert_count = verts.to_u32()
+    if b.verts.len() != verts * FLOATS { b.verts = Vec.filled(verts * FLOATS, 0.0f32) }
+}
+fn Body.pose_skin(mut b: Body, t: f32) {
+    b.surface(t)
+    let round = b.skin.len() == 0 && b.detail == 0
+    let version = b.shape_version * 2 + (if round { 1 } else { 0 })
+    if version != b.drawn_version {
+        b.drawn_version = version
+        if round { b.split_edges() } else {
+            b.mids.clear()
+            b.drawn = b.idx.clone()
+        }
+        b.drawn_sum = checksum(b.drawn)
+    }
+    let n = b.surface_count()
+    let look = b.look.to_f32()
+    b.reserve(n + b.mids.len() / 2)
+    for i in 0..n { put_vertex(mut b.verts, i, b.work.pos[i], b.work.nrm[b.smooth[i].to_u64()], b.uv[i * 2], b.uv[i * 2 + 1], look) }
+    // Phong tessellation (Boubekeur and Alexa 2008): midpoints lean towards the tangent planes of both ends.
+    for k in 0..b.mids.len() / 2 {
+        let (i, j) = (b.mids[k * 2].to_u64(), b.mids[k * 2 + 1].to_u64())
+        let (p, q) = (b.work.pos[i], b.work.pos[j])
+        let (np, nq) = (b.work.nrm[b.smooth[i].to_u64()], b.work.nrm[b.smooth[j].to_u64()])
+        let half = q.sub(p).scale(0.5)
+        let (lp, lq) = if b.hard.len() > 0 { (if b.hard[i] { 0.0f32 } else { 0.35f32 }, if b.hard[j] { 0.0f32 } else { 0.35f32 }) } else { (0.35f32, 0.35f32) }
+        let m = p.add(half).sub(np.scale(half.dot(np) * lp)).add(nq.scale(half.dot(nq) * lq))
+        put_vertex(mut b.verts, n + k, m, np.add(nq).normalize_or_zero(), (b.uv[i * 2] + b.uv[j * 2]) * 0.5, (b.uv[i * 2 + 1] + b.uv[j * 2 + 1]) * 0.5, look)
+    }
+}
+/// Four triangles for each: `mids` gets the edges, `drawn` the triangles.
+fn Body.split_edges(mut b: Body) {
+    let seen: Map<u64, u32> = Map.new()
+    let n = b.surface_count().to_u32()
+    b.mids.clear()
+    b.drawn.clear()
+    for t in 0..b.idx.len() / 3 {
+        let c = [b.idx[t * 3], b.idx[t * 3 + 1], b.idx[t * 3 + 2]]
+        let m = [0u32, 0u32, 0u32]
+        for e in 0..3u64 {
+            let (i, j) = (c[e], c[(e + 1) % 3])
+            let key = edge_key(i, j)
+            if seen.lookup(key) is .Some(k) { m[e] = k } else {
+                m[e] = n + (b.mids.len() / 2).to_u32()
+                seen.insert(key, m[e])
+                b.mids.push(i)
+                b.mids.push(j)
+            }
+        }
+        for i in [c[0], m[0], m[2], m[0], c[1], m[1], m[2], m[1], c[2], m[0], m[1], m[2]] { b.drawn.push(i) }
+    }
+}
+
+fn Body.between(b: Body, i: u32, t: f32) -> math.Vec3 { b.old[i.to_u64()].lerp(b.x[i.to_u64()], t) }
+/// Point `k` of a line, continued straight past its ends.
+fn Body.on_line(b: Body, l: Line, k: i32, t: f32) -> math.Vec3 {
+    let last = l.count.to_i32() - 1
+    if k < 0 { return b.between(b.path[l.first.to_u64()], t).scale(2.0).sub(b.between(b.path[l.first.to_u64() + 1], t)) }
+    if k > last { return b.between(b.path[(l.first + l.count - 1).to_u64()], t).scale(2.0).sub(b.between(b.path[(l.first + l.count - 2).to_u64()], t)) }
+    b.between(b.path[l.first.to_u64() + k.to_u64()], t)
+}
+fn Body.pose_tubes(mut b: Body, t: f32) {
+    if b.draw is .Links {
+        b.vert_count = 0
+        return
+    }
+    let sides: u32 = if b.detail == 0 { 8 } else if b.detail == 1 { 5 } else { 3 }
+    let per: u32 = if b.detail == 0 { 3 } else if b.detail == 1 { 2 } else { 1 }
+    let rings: u32 = 0
+    for l in b.lines { rings += (l.count - 1) * (if l.count > 2 { per } else { 1 }) + 3 }
+    b.reserve((rings * (sides + 1)).to_u64())
+    let version = b.shape_version * 8 + b.detail
+    if version != b.drawn_version {
+        b.drawn_version = version
+        b.drawn.clear()
+        let at: u32 = 0
+        for l in b.lines {
+            let n = (l.count - 1) * (if l.count > 2 { per } else { 1 }) + 3
+            for r in 0..n - 1 { for s in 0..sides {
+                let i = at + r * (sides + 1) + s
+                for k in [i, i + 1, i + sides + 1, i + 1, i + sides + 2, i + sides + 1] { b.drawn.push(k) }
+            } }
+            at += n * (sides + 1)
+        }
+        b.drawn_sum = checksum(b.drawn)
+    }
+    let circle: Vec<(f32, f32)> = [(s.to_f32() / sides.to_f32() * std.f32.TAU).sin_cos() for s in 0..=sides]
+    let look = b.look.to_f32()
+    let o: u64 = 0
+    for li in 0..b.lines.len() {
+        let l = b.lines[li]
+        let step: u32 = if l.count > 2 { per } else { 1 }
+        let n = (l.count - 1) * step
+        let side = math.Vec3.ZERO
+        let along: f32 = 0.0
+        let last = b.on_line(l, 0, t)
+        for r in 0..n + 3 {
+            // The first and last rings close the ends.
+            let k = std.num.clamp(r.to_i32() - 1, 0, n.to_i32()).to_u32()
+            let seg = std.num.min(k / step, l.count - 2)
+            let f = (k - seg * step).to_f32() / step.to_f32()
+            let s = seg.to_i32()
+            let (p0, p1, p2, p3) = (b.on_line(l, s - 1, t), b.on_line(l, s, t), b.on_line(l, s + 1, t), b.on_line(l, s + 2, t))
+            let (a1, a2) = (p2.sub(p0).scale(0.5), p3.sub(p1).scale(0.5))
+            let (f2, f3) = (f * f, f * f * f)
+            let p = p1.scale(2.0 * f3 - 3.0 * f2 + 1.0).add(a1.scale(f3 - 2.0 * f2 + f)).add(p2.scale(3.0 * f2 - 2.0 * f3)).add(a2.scale(f3 - f2))
+            let dir = p1.scale(6.0 * f2 - 6.0 * f).add(a1.scale(3.0 * f2 - 4.0 * f + 1.0)).add(p2.scale(6.0 * f - 6.0 * f2)).add(a2.scale(3.0 * f2 - 2.0 * f)).normalize_or_zero()
+            // Carry the ring along without twisting it.
+            if r == 0 { side = dir.cross(if dir.y.abs() > 0.9 { math.Vec3.X } else { math.Vec3.Y }) }
+            side = side.sub(dir.scale(side.dot(dir))).normalize_or_zero()
+            let up = dir.cross(side)
+            let q = k.to_f32() / n.to_f32()
+            let cap = r == 0 || r == n + 2
+            let rad = if cap { 0.0 } else { l.r0 + (l.r1 - l.r0) * q }
+            along += p.distance(last)
+            last = p
+            for s in 0..=sides {
+                let (sn, cs) = circle[s.to_u64()]
+                let d = side.scale(cs).add(up.scale(sn))
+                put_vertex(mut b.verts, o, p.add(d.scale(rad)), if cap { dir.scale(if r == 0 { -1.0 } else { 1.0 }) } else { d }, s.to_f32() / sides.to_f32(), along, look)
+                o += 1
+            }
+        }
+    }
+}
+fn Body.pose_ribbons(mut b: Body, t: f32, eye: math.Vec3) {
+    let points: u32 = 0
+    for l in b.lines { points += l.count }
+    b.reserve((points * 2).to_u64())
+    if b.shape_version != b.drawn_version {
+        b.drawn_version = b.shape_version
+        b.drawn.clear()
+        let at: u32 = 0
+        for l in b.lines {
+            for k in 0..l.count - 1 { for i in [0u32, 1, 2, 1, 3, 2] { b.drawn.push(at + k * 2 + i) } }
+            at += l.count * 2
+        }
+        b.drawn_sum = checksum(b.drawn)
+    }
+    let look = b.look.to_f32()
+    let o: u64 = 0
+    for li in 0..b.lines.len() {
+        let l = b.lines[li]
+        for k in 0..l.count {
+            let i = k.to_i32()
+            let p = b.on_line(l, i, t)
+            let dir = b.on_line(l, i + 1, t).sub(b.on_line(l, i - 1, t)).normalize_or_zero()
+            let side = dir.cross(eye.sub(p)).normalize_or_zero()
+            let face = side.cross(dir)
+            let q = k.to_f32() / (l.count - 1).to_f32()
+            let r = l.r0 + (l.r1 - l.r0) * q
+            put_vertex(mut b.verts, o, p.sub(side.scale(r)), face.sub(side.scale(0.8)).normalize_or_zero(), 0.0, q, look)
+            put_vertex(mut b.verts, o + 1, p.add(side.scale(r)), face.add(side.scale(0.8)).normalize_or_zero(), 1.0, q, look)
+            o += 2
+        }
+    }
+}
+
+/// Board and chain-link poses, `t` of the way from the last tick to this one: unit boxes and unit links to scale.
+fn Body.props(b: Body, t: f32, mut boards: Vec<math.Mat4>, mut links: Vec<math.Mat4>) {
+    for k in b.planks {
+        let (p, q, r, s) = (b.between(k.a, t), b.between(k.b, t), b.between(k.c, t), b.between(k.d, t))
+        let across = q.add(s).sub(p).sub(r).normalize_or_zero()
+        let ahead = r.add(s).sub(p).sub(q)
+        let up = across.cross(ahead).neg().normalize_or_zero()
+        boards.push(frame(across, up, p.add(q).add(r).add(s).scale(0.25).add(up.scale(b.fabric.thickness)), b.plank_size))
+    }
+    if b.draw is .Links {
+        for l in b.lines { for k in 0..l.count - 1 {
+            let (p, q) = (b.on_line(l, k.to_i32(), t), b.on_line(l, k.to_i32() + 1, t))
+            let dir = q.sub(p)
+            let len = dir.length()
+            let d = dir.normalize_or_zero()
+            let s = d.cross(if d.y.abs() > 0.9 { math.Vec3.X } else { math.Vec3.Y }).normalize_or_zero()
+            let side = if k % 2 == 0 { s } else { d.cross(s) }
+            let r = l.r0 * 2.0
+            links.push(frame(side, d, p.add(q).scale(0.5), math.Vec3.new(r, len, r)))
+        } }
+    }
+}
+fn frame(x: math.Vec3, y: math.Vec3, at: math.Vec3, size: math.Vec3) -> math.Mat4 {
+    math.Mat4.from_cols(x.scale(size.x).extend(0.0), y.scale(size.y).extend(0.0), x.cross(y).scale(size.z).extend(0.0), at.extend(1.0))
+}

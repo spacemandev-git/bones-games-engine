@@ -1,0 +1,103 @@
+namespace cloth
+
+/// Everything soft in a game. Each tick solves every body on its own thread; results never depend on how many.
+pub struct World {
+    pub bodies: Vec<Body> = []
+    pub air: Air = Air {}
+    /// Height fields to land on; usually one.
+    pub ground: Vec<geo.Heights> = []
+    pub ticks: u64 = 0
+    /// What colliders felt in the last tick, one entry per `Collider.id` that was touched.
+    pub pushes: Vec<Push> = []
+    ghosts: Vec<Ghost> = []
+    cells: Cells = Cells {}
+}
+pub fn World.new() -> World { World {} }
+/// Adds a body and returns its index in `bodies`.
+pub fn World.add(mut w: World, move b: Body) -> u32 {
+    w.bodies.push(move b)
+    (w.bodies.len() - 1).to_u32()
+}
+/// Advances 1/60 s.
+pub fn World.tick(mut w: World, hits: [Collider]) needs { std.tasks.Tasks } {
+    w.ghosts.clear()
+    let widest: f32 = 0.01
+    for i in 0..w.bodies.len() { if w.bodies[i].fabric.mingle {
+        for g in w.bodies[i].shell { w.ghosts.push(Ghost { body: i.to_u32(), ..g }) }
+        widest = std.f32.max(widest, w.bodies[i].patch)
+    } }
+    if w.ghosts.len() > 0 {
+        w.cells.size = widest * 1.5
+        let at = [g.p for g in w.ghosts]
+        sort_cells(at, w.cells.size, mut w.cells.start, mut w.cells.order)
+    }
+    let time = w.ticks.to_f32() * DT
+    let all: Vec<Body> = std.mem.take(mut w.bodies)
+    let air = w.air
+    let ground: [geo.Heights] = w.ground
+    let ghosts: [Ghost] = w.ghosts
+    par.chunks(mut all, 1) { i, mut c =>
+        c[0].step(air, time, hits, ground, ghosts, w.cells, i.to_u32())
+        if c[0].fabric.mingle { c[0].show_shell() }
+    }
+    w.bodies = move all
+    w.ticks += 1
+    w.pushes.clear()
+    for b in w.bodies { for p in b.pushes {
+        let known = false
+        for i in 0..w.pushes.len() { if w.pushes[i].id == p.id {
+            known = true
+            w.pushes[i].impulse = w.pushes[i].impulse.add(p.impulse)
+        } }
+        if !known { w.pushes.push(p) }
+    } }
+}
+/// Impulse that collider `id` took in the last tick.
+pub fn World.push_on(w: World, id: u32) -> math.Vec3 {
+    for p in w.pushes { if p.id == id { return p.impulse } }
+    math.Vec3.ZERO
+}
+/// Picks how carefully each body is solved from its distance to the eye. `near` metres is full detail; twice as
+/// far drops self collision; four times as far halves the steps again; sixteen times as far stops.
+pub fn World.focus(mut w: World, eye: math.Vec3, near: f32) {
+    for b in mut w.bodies {
+        let box = b.bounds()
+        let d = eye.distance(eye.clamp(box.min, box.max)) / near
+        b.detail = if d < 1.0 { 0 } else if d < 4.0 { 1 } else if d < 16.0 { 2 } else { 3 }
+    }
+}
+/// What other bodies see of this one next tick.
+fn Body.show_shell(mut b: Body) {
+    b.shell.clear()
+    if b.mark_vert.len() > 0 { b.surface(1.0) }
+    for i in 0..b.points() {
+        let m = b.mark(i.to_u32())
+        let n = if b.mark_vert.len() > 0 { b.work.nrm[b.smooth[b.mark_vert[i].to_u64()].to_u64()] } else { math.Vec3.ZERO }
+        b.shell.push(Ghost { p: m.of(b.x), v: m.of(b.v), n, r: if b.mark_vert.len() > 0 { b.patch } else { b.fabric.thickness }, w: b.ease(m), body: 0 })
+    }
+}
+/// Surface positions `t` of the way from the last tick to this one, and normals per smooth group.
+fn Body.surface(mut b: Body, t: f32) {
+    let n = b.surface_count()
+    if b.work.pos.len() != n { b.work.pos = Vec.filled(n, math.Vec3.ZERO) }
+    if b.work.nrm.len() != b.smooth_n.to_u64() { b.work.nrm = Vec.filled(b.smooth_n.to_u64(), math.Vec3.ZERO) }
+    if b.skin.len() > 0 {
+        for i in 0..n {
+            let k = b.skin[i]
+            b.work.pos[i] = if t >= 1.0 { k.of(b.x) } else { k.of(b.old).lerp(k.of(b.x), t) }
+        }
+    } else {
+        for i in 0..n {
+            let k = b.vert[i].to_u64()
+            b.work.pos[i] = if t >= 1.0 { b.x[k] } else { b.old[k].lerp(b.x[k], t) }
+        }
+    }
+    for n in mut b.work.nrm { n = math.Vec3.ZERO }
+    for k in 0..b.idx.len() / 3 {
+        let (i, j, l) = (b.idx[k * 3].to_u64(), b.idx[k * 3 + 1].to_u64(), b.idx[k * 3 + 2].to_u64())
+        let p = b.work.pos[i]
+        let c = b.work.pos[j].sub(p).cross(b.work.pos[l].sub(p))
+        for q in [b.smooth[i].to_u64(), b.smooth[j].to_u64(), b.smooth[l].to_u64()] { b.work.nrm[q] = b.work.nrm[q].add(c) }
+    }
+    for n in mut b.work.nrm { n = n.normalize_or_zero() }
+}

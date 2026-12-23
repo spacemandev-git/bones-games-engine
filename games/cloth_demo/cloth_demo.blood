@@ -1,0 +1,426 @@
+/// Things that bend and break. SCENE = flags | cape | curtain | jelly | bridge | wall | glass | tower | tear.
+/// Keys 1..9 switch, F throws a ball, drag turns the view.
+namespace cloth_demo
+
+fn v3(x: f32, y: f32, z: f32) -> math.Vec3 { math.Vec3.new(x, y, z) }
+
+/// A solid thing the batch draws and cloth touches.
+priv struct Prop { mesh: u32, body: cloth.Collider, tint: math.Vec3 = math.Vec3 { x: 1.0, y: 1.0, z: 1.0 }, move_free: bool = false }
+
+@derive(Copy) priv struct Shot { tick: u64, pos: math.Vec3, vel: math.Vec3, radius: f32 = 0.28, mass: f32 = 160.0 }
+
+pub struct Game {
+    app: app.App
+    frame: gfx.Frame
+    batch: gfx.Batch
+    drape: cloth.Drape
+    world: cloth.World
+    scene: str
+    props: Vec<Prop> = []
+    decor: Vec<(u32, math.Mat4)> = []
+    env: gfx.Environment = gfx.Environment {}
+    cam: gfx.Camera = gfx.Camera {}
+    yaw: f32 = 0.0
+    pitch: f32 = 0.0
+    zoom: f32 = 1.0
+    late: f32 = 0.0
+    ticks: u64 = 0
+    limbs: Vec<(math.Vec3, math.Vec3)> = []
+    limb_mesh: Vec<u32> = []
+    rubble: cloth.Rubble
+    /// Balls to come: tick, position, speed, radius, mass.
+    shots: Vec<Shot> = []
+    shot_look: u32 = 0
+    sim_ns: u64 = 0
+    tick_ns: Vec<u64> = []
+    pose_ns: u64 = 0
+    send_ns: u64 = 0
+}
+
+fn Game.solid(mut g: Game, mesh: geo.Mesh, k: geo.Material, body: cloth.Collider) needs { rhi.Host } {
+    let m = g.batch.add_mesh(mesh, k)
+    let id = (g.props.len() + 1).to_u32()
+    g.props.push(Prop { mesh: m, body: cloth.Collider { id, ..body } })
+}
+fn Game.block(mut g: Game, at: math.Vec3, size: math.Vec3, k: geo.Material) needs { rhi.Host } {
+    g.solid(geo.box(size), k, cloth.Collider { shape: .Box, pos: at, size: size.scale(0.5) })
+}
+/// A ball that flies free and is pushed back by what it hits.
+fn Game.ball(mut g: Game, at: math.Vec3, vel: math.Vec3, radius: f32, mass: f32, color: math.Vec3) needs { rhi.Host } {
+    g.solid(geo.sphere(radius, 40), geo.Material { albedo: color, rough: 0.25, clearcoat: 0.6 }, cloth.Collider { pos: at, vel, size: v3(radius, radius, radius), mass })
+    g.props[g.props.len() - 1].move_free = true
+}
+
+fn mat(r: f32, g: f32, b: f32, rough: f32) -> geo.Material { geo.Material { albedo: v3(r, g, b), rough } }
+
+fn Game.flags(mut g: Game) needs { rhi.Host } {
+    g.world.air = cloth.Air { wind: v3(7.5, 0.0, 1.5), gust: 0.55 }
+    g.cam = gfx.Camera { eye: v3(-1.2, 1.9, 9.4), target: v3(0.75, 3.15, 0.0), fov: 0.72 }
+    g.env = gfx.Environment { sun_dir: v3(0.35, 0.42, -0.62), sun_color: v3(7.5, 6.0, 4.4), horizon: v3(0.80, 0.78, 0.78), zenith: v3(0.20, 0.38, 0.75) }
+    let looks = [
+        cloth.Look { pattern: .Bands, color: v3(0.17, 0.03, 0.22), second: v3(0.85, 0.52, 0.08), third: v3(0.03, 0.24, 0.26), w: 2.4, h: 1.5, translucency: 0.5 }
+        cloth.Look { pattern: .Cross, color: v3(0.80, 0.42, 0.03), second: v3(0.04, 0.14, 0.10), third: v3(0.88, 0.85, 0.76), scale: 0.17, w: 2.4, h: 1.5, translucency: 0.5 }
+        cloth.Look { pattern: .Disc, color: v3(0.02, 0.17, 0.20), second: v3(0.88, 0.50, 0.10), scale: 0.42, w: 2.4, h: 1.5, translucency: 0.5 }
+    ]
+    for i in 0..3u32 {
+        let x = i.to_f32() * 3.1 - 3.6
+        let z = i.to_f32() * -1.1 + 1.0
+        let b = cloth.Body.grid(cloth.Sheet { w: 2.4, h: 1.5, spacing: 0.06, at: v3(x + 0.06, 5.0, z) }, cloth.FLAG)
+        b.look = g.drape.look(looks[i.to_u64()])
+        b.pin_where { p => p.x < x + 0.07 }
+        let _ = g.world.add(move b)
+        g.solid(cloth.capsule(0.045, 2.6, 16), geo.Material { albedo: v3(0.75, 0.73, 0.70), rough: 0.35, metal: 0.6 }, cloth.Collider { shape: .Capsule, pos: v3(x, 2.6, z), size: v3(0.045, 2.6, 0.045) })
+        g.solid(geo.sphere(0.1, 24), geo.Material { albedo: v3(0.95, 0.65, 0.2), rough: 0.25, metal: 1.0 }, cloth.Collider { pos: v3(x, 5.28, z), size: v3(0.1, 0.1, 0.1) })
+    }
+    // A slack line between the poles.
+    let line = cloth.Body.rope(cloth.Rope { from: v3(-3.6, 3.0, 1.0), to: v3(2.6, 2.9, -1.2), slack: 1.04, radius: 0.014, spacing: 0.12 }, cloth.ROPE)
+    line.look = g.drape.look(cloth.Look { color: v3(0.5, 0.42, 0.3), pattern: .Twist, scale: 0.05 })
+    let _ = g.world.add(move line)
+}
+
+/// Limbs of a running figure at `t` seconds: joints of torso, head, arms and legs.
+fn runner(t: f32) -> Vec<(math.Vec3, math.Vec3)> {
+    let s = t * 9.0
+    let hop = (s * 2.0).sin().abs() * 0.05
+    let hip = v3(0.0, 0.98 + hop, 0.0)
+    let chest = hip.add(v3(0.0, 0.42, -0.10))
+    let neck = chest.add(v3(0.0, 0.14, -0.03))
+    let out: Vec<(math.Vec3, math.Vec3)> = [(hip, chest), (neck.add(v3(0.0, 0.10, -0.02)), neck.add(v3(0.0, 0.17, -0.03)))]
+    for side in [-1.0f32, 1.0f32] {
+        let swing = (s + (if side > 0.0 { std.f32.PI } else { 0.0 })).sin()
+        let shoulder = chest.add(v3(side * 0.21, 0.08, 0.0))
+        let elbow = shoulder.add(v3(side * 0.05, -0.24, swing * 0.20))
+        let hand = elbow.add(v3(side * -0.04, 0.02 + swing * -0.08, -0.25))
+        out.push((shoulder, elbow))
+        out.push((elbow, hand))
+        let lift = std.f32.max((s + (if side > 0.0 { std.f32.PI } else { 0.0 })).cos(), 0.0)
+        let top = hip.add(v3(side * 0.10, -0.05, 0.0))
+        let knee = top.add(v3(0.0, -0.40 + lift * 0.10, swing * 0.26 - lift * 0.05))
+        let foot = knee.add(v3(0.0, -0.40 + lift * 0.14, 0.10 + lift * 0.24 + std.f32.max(swing, 0.0) * 0.08))
+        out.push((top, knee))
+        out.push((knee, foot))
+    }
+    out.push((chest.add(v3(-0.17, 0.08, 0.0)), chest.add(v3(0.17, 0.08, 0.0))))
+    out
+}
+const LIMB_R: [f32; 11] = [0.17, 0.115, 0.055, 0.045, 0.085, 0.06, 0.055, 0.045, 0.085, 0.06, 0.085]
+
+fn Game.cape(mut g: Game) needs { rhi.Host } {
+    g.world.air = cloth.Air { wind: v3(0.4, 0.0, 3.9), gust: 0.35 }
+    g.cam = gfx.Camera { eye: v3(2.9, 1.7, 2.9), target: v3(0.0, 1.0, 0.45), fov: 0.72 }
+    g.env = gfx.Environment { sun_dir: v3(0.7, 0.55, 0.25), sun_color: v3(7.0, 5.8, 4.4) }
+    g.limbs = runner(0.0)
+    for i in 0..g.limbs.len() {
+        let half = g.limbs[i].0.distance(g.limbs[i].1) * 0.5
+        g.limb_mesh.push(g.batch.add_mesh(cloth.capsule(LIMB_R[i], half, 28), if i == 1 { mat(0.62, 0.42, 0.30, 0.5) } else { mat(0.10, 0.13, 0.17, 0.45) }))
+    }
+    let chest = g.limbs[0].1
+    let b = cloth.Body.grid(cloth.Sheet { w: 0.46, h: 1.25, spacing: 0.034, at: v3(-0.23, chest.y + 0.12, chest.z + 0.11), flare: 2.3, down: v3(0.0, -0.97, 0.24), folds: 3.0, fold: 0.012 }, cloth.CAPE)
+    b.look = g.drape.look(cloth.Look { color: v3(0.50, 0.025, 0.03), lining: v3(0.16, 0.07, 0.03), pattern: .Hem, second: v3(0.80, 0.50, 0.12), scale: 0.022, w: 0.46, h: 1.25, sheen: 0.7, translucency: 0.15 })
+    let top = chest.y + 0.12
+    b.pin_bone_where(0, math.Mat4.from_translation(chest)) { p => p.y > top - 0.012 }
+    let _ = g.world.add(move b)
+    // A plume of hair on the head.
+    let head = g.limbs[1].1
+    let roots: Vec<cloth.Root> = []
+    for i in 0..620u32 {
+        // Spread evenly, then shaken so that no pattern shows.
+        let shake = (i.to_f32() * 12.9898).sin() * 0.5 + (i.to_f32() * 78.233).sin() * 0.5
+        let a = i.to_f32() * 2.39996 + shake * 0.15
+        let y = 1.0 - (i.to_f32() + shake * 9.0).max(0.0) / 620.0 * 1.1
+        let r = (1.0 - y * y).max(0.0).sqrt()
+        let n = v3(r * a.cos(), y, r * a.sin())
+        if n.z < -0.35 { continue }
+        roots.push(cloth.Root { pos: head.add(n.scale(0.112)), dir: n.add(v3(shake * 0.35, 0.1, 0.8)), length: 0.27 + shake * 0.05 })
+    }
+    let hair = cloth.Body.strands(roots, cloth.Strands { bone: 0, radius: 0.009, hold: 1.2, points: 7 }, cloth.HAIR, math.Mat4.from_translation(head))
+    hair.look = g.drape.look(cloth.Look { color: v3(0.16, 0.06, 0.025), rough: 0.45, threads: 0.0, sheen: 0.3, translucency: 0.2 })
+    let _ = g.world.add(move hair)
+}
+
+fn Game.curtain(mut g: Game) needs { rhi.Host } {
+    g.world.air = cloth.Air { wind: v3(0.0, 0.0, -0.8), gust: 0.8 }
+    g.cam = gfx.Camera { eye: v3(2.6, 1.9, 5.0), target: v3(0.1, 1.45, 0.0), fov: 0.75 }
+    g.env = gfx.Environment { sun_dir: v3(0.4, 0.55, 0.6) }
+    for i in 0..2u32 {
+        let x = i.to_f32() * 1.62 - 1.66
+        let b = cloth.Body.grid(cloth.Sheet { w: 1.6, h: 2.6, spacing: 0.05, at: v3(x, 2.85, 0.0), folds: 7.0, fold: 0.07 }, cloth.CURTAIN)
+        b.look = g.drape.look(if i == 0 { cloth.Look { color: v3(0.05, 0.22, 0.20), lining: v3(0.55, 0.48, 0.36), pattern: .Hem, second: v3(0.70, 0.48, 0.16), scale: 0.05, w: 1.6, h: 2.6, sheen: 0.8, translucency: 0.2 } } else { cloth.Look { color: v3(0.05, 0.22, 0.20), lining: v3(0.55, 0.48, 0.36), pattern: .Hem, second: v3(0.70, 0.48, 0.16), scale: 0.05, w: 1.6, h: 2.6, sheen: 0.8, translucency: 0.2 } })
+        let columns = 33u32
+        for k in 0..columns { if k % 2 == 0 { b.pin(k, b.x[k.to_u64()]) } }
+        let _ = g.world.add(move b)
+    }
+    g.solid(cloth.capsule(0.03, 1.8, 16), geo.Material { albedo: v3(0.9, 0.6, 0.25), rough: 0.25, metal: 1.0 }, cloth.Collider { shape: .Capsule, pos: v3(0.0, 2.92, 0.0), rot: math.Quat.from_rotation_z(std.f32.HALF_PI), size: v3(0.03, 1.8, 0.03) })
+    for x in [-1.95f32, 1.95f32] { g.block(v3(x, 1.5, 0.0), v3(0.24, 3.0, 0.3), mat(0.62, 0.58, 0.52, 0.8)) }
+    g.block(v3(0.0, 3.12, 0.0), v3(4.14, 0.24, 0.3), mat(0.62, 0.58, 0.52, 0.8))
+    g.ball(v3(-0.25, 1.35, 3.4), v3(0.0, 1.4, -5.5), 0.34, 4.0, v3(0.85, 0.30, 0.03))
+}
+
+fn gummy(c: math.Vec3) -> cloth.Look { cloth.Look { color: c, rough: 0.12, threads: 0.0, sheen: 0.0, translucency: 0.6, clearcoat: 1.0 } }
+fn Game.jelly(mut g: Game) needs { rhi.Host } {
+    g.world.air = cloth.Air { wind: math.Vec3.ZERO }
+    g.cam = gfx.Camera { eye: v3(3.9, 2.9, 5.6), target: v3(0.1, 0.95, 0.5), fov: 0.72 }
+    g.env = gfx.Environment { sun_dir: v3(0.45, 0.65, 0.35) }
+    for i in 0..5u32 {
+        let h = 1.6 - i.to_f32() * 0.32
+        g.block(v3(0.0, h * 0.5, i.to_f32() * 0.62 - 1.2), v3(4.4, h, 0.62), mat(0.55, 0.52, 0.47, 0.75))
+    }
+    let cube = cloth.Body.soft(cloth.round_box(v3(0.62, 0.62, 0.62), 0.09, 10), cloth.JELLY, 5)
+    cube.look = g.drape.look(gummy(v3(0.75, 0.05, 0.06)))
+    cube.teleport(math.Mat4.from_rotation_translation(math.Quat.from_axis_angle(v3(1.0, 0.3, 0.5).normalize_or_zero(), 0.6), v3(-0.9, 2.9, -0.7)))
+    let _ = g.world.add(move cube)
+    let ring = cloth.Body.soft(cloth.torus(0.34, 0.15, 36, 16), cloth.JELLY, 9)
+    ring.look = g.drape.look(gummy(v3(0.9, 0.42, 0.03)))
+    ring.teleport(math.Mat4.from_rotation_translation(math.Quat.from_rotation_x(1.2), v3(0.35, 2.8, -0.6)))
+    let _ = g.world.add(move ring)
+    let ball = cloth.Body.soft(geo.sphere(0.36, 32), cloth.JELLY, 5)
+    ball.look = g.drape.look(gummy(v3(0.08, 0.55, 0.12)))
+    ball.teleport(math.Mat4.from_translation(v3(1.35, 3.0, -0.5)))
+    let _ = g.world.add(move ball)
+    let clay = cloth.Body.soft(cloth.round_box(v3(0.5, 0.7, 0.5), 0.1, 10), cloth.CLAY, 5)
+    clay.look = g.drape.look(cloth.Look { color: v3(0.45, 0.20, 0.11), rough: 0.8, pattern: .Stone, second: v3(0.36, 0.15, 0.08), bump: 0.3, translucency: 0.0, sheen: 0.0 })
+    clay.teleport(math.Mat4.from_translation(v3(-1.2, 4.4, 0.9)))
+    let _ = g.world.add(move clay)
+    let skin = cloth.Body.balloon(geo.sphere(0.32, 36), cloth.BALLOON)
+    skin.look = g.drape.look(cloth.Look { color: v3(0.08, 0.20, 0.75), rough: 0.18, threads: 0.0, translucency: 0.7, clearcoat: 0.7 })
+    skin.teleport(math.Mat4.from_translation(v3(0.55, 4.6, -0.2)))
+    let _ = g.world.add(move skin)
+}
+
+fn Game.bridge(mut g: Game) needs { rhi.Host } {
+    g.world.air = cloth.Air { wind: v3(1.0, 0.0, 2.5), gust: 0.6 }
+    g.cam = gfx.Camera { eye: v3(-3.6, 4.1, 7.0), target: v3(0.2, 2.0, 0.0), fov: 0.75 }
+    g.env = gfx.Environment { sun_dir: v3(0.3, 0.6, 0.55) }
+    for s in [-1.0f32, 1.0f32] {
+        g.block(v3(s * 6.0, 1.2, 0.0), v3(3.6, 2.4, 4.6), mat(0.42, 0.38, 0.33, 0.9))
+        for z in [-0.78f32, 0.78f32] { g.block(v3(s * 4.3, 2.95, z), v3(0.16, 1.4, 0.16), mat(0.26, 0.15, 0.07, 0.8)) }
+    }
+    let b = cloth.Body.bridge(cloth.Bridge { from: v3(-4.2, 2.40, 0.0), to: v3(4.2, 2.40, 0.0), slack: 1.025 }, cloth.ROPE)
+    b.look = g.drape.look(cloth.Look { color: v3(0.55, 0.40, 0.22), pattern: .Twist, scale: 0.07, rough: 0.9 })
+    b.plank_look = g.drape.look(cloth.Look { color: v3(0.42, 0.26, 0.13), second: v3(0.20, 0.11, 0.05), pattern: .Wood, rough: 0.75, vary: 0.35, sheen: 0.0, translucency: 0.0 })
+    let _ = g.world.add(move b)
+    let chain = cloth.Body.chain(cloth.Rope { from: v3(4.0, 2.38, 1.75), to: v3(3.2, 1.0, 1.75), slack: 1.0, spacing: 0.075, radius: 0.016, hold_to: false, load: 6.0 })
+    chain.look = g.drape.look(cloth.Look { color: v3(0.36, 0.34, 0.33), rough: 0.35, metal: 1.0, threads: 0.0, sheen: 0.0, translucency: 0.0 })
+    let _ = g.world.add(move chain)
+    let roots: Vec<cloth.Root> = []
+    for i in 0..700u32 {
+        let a = i.to_f32() * 2.39996
+        let r = (i.to_f32() / 700.0).sqrt() * 0.9
+        let lean = v3(a.cos() * r * 0.4, 1.0, a.sin() * r * 0.4)
+        roots.push(cloth.Root { pos: v3(-5.0 + r * a.cos(), 2.38, 1.4 + r * a.sin() * 0.7), dir: lean, length: 0.42 - (i % 7).to_f32() * 0.03 })
+    }
+    let grass = cloth.Body.strands(roots, cloth.Strands { radius: 0.011, points: 5, taper: 0.1, hold: 0.6, droop: 0.4 }, cloth.GRASS, math.Mat4.IDENTITY)
+    grass.look = g.drape.look(cloth.Look { color: v3(0.20, 0.34, 0.07), rough: 0.6, threads: 0.0, translucency: 0.5 })
+    let _ = g.world.add(move grass)
+    g.ball(v3(-2.7, 4.2, 0.1), v3(1.6, 0.0, 0.0), 0.32, 45.0, v3(0.10, 0.25, 0.60))
+    g.ball(v3(1.4, 5.0, -0.2), v3(-0.6, 0.0, 0.1), 0.26, 30.0, v3(0.75, 0.10, 0.05))
+}
+
+const RED_CLAY: math.Vec3 = math.Vec3 { x: 0.42, y: 0.13, z: 0.07 }
+fn Game.wall(mut g: Game) needs { rhi.Host } {
+    g.cam = gfx.Camera { eye: v3(-3.0, 1.9, 5.2), target: v3(0.1, 0.95, 0.0), fov: 0.75 }
+    g.env = gfx.Environment { sun_dir: v3(-0.45, 0.6, 0.5) }
+    let skin = g.drape.look(cloth.Look { color: RED_CLAY, second: v3(0.26, 0.08, 0.05), third: v3(0.42, 0.39, 0.34), pattern: .Brick, w: 0.25, h: 0.085, scale: 0.125, rough: 0.9, vary: 0.35, sheen: 0.0, translucency: 0.0 })
+    let b = cloth.fracture(geo.box(v3(4.0, 2.38, 0.25)), cloth.Fracture { kind: .Brick, strength: 220000.0, skin, inside: skin })
+    g.rubble.add(b, v3(0.0, 1.19, 0.0), math.Quat.IDENTITY) { x => x.min.y < -1.18 }
+    g.shots = [Shot { tick: 20, pos: v3(-1.4, 1.2, 6.5), vel: v3(1.9, 1.8, -18.0), radius: 0.28, mass: 160.0 }, Shot { tick: 50, pos: v3(2.0, 1.0, 6.5), vel: v3(-1.6, 2.2, -18.0), radius: 0.28, mass: 160.0 }]
+}
+fn Game.glass(mut g: Game) needs { rhi.Host } {
+    g.cam = gfx.Camera { eye: v3(-1.9, 1.75, 3.6), target: v3(0.05, 1.15, -0.2), fov: 0.75 }
+    g.env = gfx.Environment { sun_dir: v3(-0.4, 0.55, 0.45) }
+    let wood = mat(0.30, 0.17, 0.08, 0.6)
+    for x in [-1.16f32, 1.16f32] { g.block(v3(x, 1.2, 0.0), v3(0.12, 2.4, 0.14), wood) }
+    for y in [0.36f32, 2.34f32] { g.block(v3(0.0, y, 0.0), v3(2.2, 0.12, 0.14), wood) }
+    for i in 0..4u32 { g.block(v3(i.to_f32() * 0.62 - 0.95, 0.25 + (i % 3).to_f32() * 0.14, -1.6), v3(0.42, 0.5 + (i % 3).to_f32() * 0.28, 0.42), mat(0.25 + i.to_f32() * 0.12, 0.28, 0.42 - i.to_f32() * 0.09, 0.7)) }
+    let skin = g.drape.look(cloth.Look { color: v3(0.80, 0.93, 0.88), opacity: 0.2, rough: 0.03, threads: 0.0, sheen: 0.0, translucency: 0.0 })
+    let edge = g.drape.look(cloth.Look { color: v3(0.25, 0.75, 0.60), opacity: 0.2, rough: 0.1, threads: 0.0, sheen: 0.0, translucency: 0.0 })
+    let b = cloth.fracture(geo.box(v3(2.2, 1.86, 0.014)), cloth.Fracture { kind: .Glass, pieces: 170, focus: v3(0.15, 0.1, 0.0), density: 2500.0, strength: 260000.0, brittle: 1.4, skin, inside: edge })
+
+    g.rubble.add(b, v3(0.0, 1.35, 0.0), math.Quat.IDENTITY) { x => x.min.y < -0.92 || x.max.y > 0.92 || x.min.x < -1.09 || x.max.x > 1.09 }
+    g.shots = [Shot { tick: 20, pos: v3(1.0, 1.05, 4.0), vel: v3(-2.4, 2.2, -11.0), radius: 0.11, mass: 5.0 }]
+}
+fn Game.tower(mut g: Game) needs { rhi.Host } {
+    g.cam = gfx.Camera { eye: v3(-5.0, 2.6, 8.0), target: v3(0.9, 2.1, 0.0), fov: 0.75 }
+    g.env = gfx.Environment { sun_dir: v3(-0.5, 0.6, 0.45) }
+    let skin = g.drape.look(cloth.Look { color: v3(0.45, 0.42, 0.36), second: v3(0.33, 0.30, 0.25), pattern: .Stone, rough: 0.9, bump: 0.25, sheen: 0.0, translucency: 0.0 })
+    let inside = g.drape.look(cloth.Look { color: v3(0.36, 0.31, 0.25), second: v3(0.22, 0.19, 0.16), pattern: .Stone, rough: 0.95, bump: 1.0, sheen: 0.0, translucency: 0.0 })
+    let b = cloth.fracture(geo.box(v3(0.9, 4.4, 0.9)), cloth.Fracture { pieces: 130, density: 2300.0, strength: 420000.0, brittle: 0.8, focus: v3(-0.2, -1.6, 0.2), focus_radius: 0.6, skin, inside })
+    g.rubble.add(b, v3(0.0, 2.2, 0.0), math.Quat.IDENTITY) { x => x.min.y < -2.19 }
+    let bark = g.drape.look(cloth.Look { color: v3(0.36, 0.22, 0.11), second: v3(0.20, 0.11, 0.05), pattern: .Wood, rough: 0.8, sheen: 0.0, translucency: 0.0 })
+    let raw = g.drape.look(cloth.Look { color: v3(0.72, 0.52, 0.30), second: v3(0.50, 0.32, 0.16), pattern: .Wood, rough: 0.9, bump: 1.0, sheen: 0.0, translucency: 0.0 })
+    let post = cloth.fracture(geo.box(v3(3.0, 0.24, 0.24)), cloth.Fracture { kind: .Wood, grain: math.Vec3.X, pieces: 46, density: 700.0, strength: 900000.0, skin: bark, inside: raw, focus_radius: 0.5 })
+    g.rubble.add(post, v3(-2.9, 1.5, -1.2), math.Quat.from_rotation_z(std.f32.HALF_PI)) { x => x.min.x < -1.38 }
+    g.shots = [Shot { tick: 20, pos: v3(-6.5, 1.0, 5.0), vel: v3(18.0, 1.0, -13.2), radius: 0.3, mass: 260.0 }, Shot { tick: 40, pos: v3(-4.6, 1.3, 6.0), vel: v3(3.8, 1.4, -16.0), radius: 0.2, mass: 150.0 }]
+}
+/// A sheet stretched in a frame, and a heavy ball through it.
+fn Game.tear(mut g: Game) needs { rhi.Host } {
+    g.world.air = cloth.Air { wind: v3(0.3, 0.0, 0.8), gust: 0.6 }
+    g.cam = gfx.Camera { eye: v3(-2.7, 1.7, 4.2), target: v3(0.0, 1.35, -0.2), fov: 0.75 }
+    g.env = gfx.Environment { sun_dir: v3(-0.4, 0.55, 0.5) }
+    let b = cloth.Body.grid(cloth.Sheet { w: 2.4, h: 2.1, spacing: 0.05, at: v3(-1.2, 2.45, 0.0) }, cloth.Fabric { tear: 1.12, thickness: 0.015, ..cloth.COTTON })
+    b.look = g.drape.look(cloth.Look { color: v3(0.72, 0.66, 0.54), second: v3(0.30, 0.09, 0.05), pattern: .Hem, scale: 0.08, w: 2.4, h: 2.1, translucency: 0.4 })
+    b.pin_where { p => p.y > 2.44 || p.y < 0.36 || p.x.abs() > 1.19 }
+    let _ = g.world.add(move b)
+    let wood = mat(0.24, 0.14, 0.07, 0.7)
+    for x in [-1.27f32, 1.27f32] { g.block(v3(x, 1.3, 0.0), v3(0.12, 2.6, 0.12), wood) }
+    for y in [0.28f32, 2.52f32] { g.block(v3(0.0, y, 0.0), v3(2.42, 0.12, 0.12), wood) }
+    g.ball(v3(-0.9, 1.0, 4.2), v3(1.9, 2.8, -9.0), 0.3, 40.0, v3(0.08, 0.10, 0.13))
+}
+const SCENES: [str; 9] = ["flags", "cape", "curtain", "jelly", "bridge", "wall", "glass", "tower", "tear"]
+
+fn Game.load(mut g: Game, name: str) needs { rhi.Host } {
+    g.scene = name.clone()
+    g.world = cloth.World.new()
+    g.world.ground = [geo.Heights.flat(65, 1.0)]
+    g.rubble = cloth.Rubble.new()
+    g.rubble.ground = [geo.Heights.flat(65, 1.0)]
+    g.shots.clear()
+    g.props.clear()
+    g.limbs.clear()
+    g.limb_mesh.clear()
+    g.ticks = 0
+    if name == "cape" { g.cape() } else if name == "curtain" { g.curtain() } else if name == "jelly" { g.jelly() } else if name == "bridge" { g.bridge() } else if name == "wall" { g.wall() } else if name == "glass" { g.glass() } else if name == "tower" { g.tower() } else if name == "tear" { g.tear() } else { g.flags() }
+}
+
+pub fn init() -> Game needs { rhi.Host, rhi.Plat } {
+    let a = app.App.open("Bones cloth", 1280, 720)
+    let f = gfx.Frame.new()
+    let b = gfx.Batch.new(f)
+    let d = cloth.Drape.new(f)
+    let g = Game { app: a, frame: f, batch: b, drape: d, world: cloth.World.new(), rubble: cloth.Rubble.new(), scene: "" }
+    g.shot_look = g.drape.look(cloth.Look { color: v3(0.05, 0.05, 0.06), rough: 0.3, metal: 0.9, threads: 0.0, sheen: 0.0, translucency: 0.0 })
+    let floor = g.batch.add_mesh(geo.Heights.flat(65, 1.0).mesh(), mat(0.30, 0.29, 0.27, 0.9))
+    g.load(app.env("SCENE") ?? "flags")
+    g.decor.push((floor, math.Mat4.IDENTITY))
+    g
+}
+
+/// One 60 Hz step of everything.
+fn Game.tick(mut g: Game) needs { rhi.Plat, std.tasks.Tasks } {
+    let t = g.ticks.to_f32() * cloth.DT
+    let hits: Vec<cloth.Collider> = []
+    for i in 0..g.props.len() {
+        if g.props[i].move_free {
+            let c = g.props[i].body
+            c.vel = c.vel.add(g.world.push_on(c.id).scale(1.0 / c.mass)).add(v3(0.0, -9.81 * cloth.DT, 0.0))
+            c.pos = c.pos.add(c.vel.scale(cloth.DT))
+            // Ground and fixed blocks.
+            let deep = c.size.x - c.pos.y
+            if deep > 0.0 {
+                c.pos.y += deep
+                c.vel = v3(c.vel.x * 0.985, c.vel.y.abs() * 0.45, c.vel.z * 0.985)
+            }
+            g.props[i].body = c
+        }
+        hits.push(g.props[i].body)
+    }
+    if g.limbs.len() > 0 {
+        let next = runner(t)
+        for i in 0..next.len() {
+            let (p, q) = (g.limbs[i], next[i])
+            hits.push(cloth.Collider { id: 1000 + i.to_u32(), ..cloth.Collider.limb(q.0, q.1, LIMB_R[i], q.0.sub(p.0).scale(60.0), q.1.sub(p.1).scale(60.0)) })
+        }
+        g.limbs = next.clone()
+        g.world.bodies[0].pose_bones([math.Mat4.from_translation(next[0].1)])
+        g.world.bodies[1].pose_bones([math.Mat4.from_translation(next[1].1)])
+    }
+    for s in g.shots { if s.tick == g.ticks { let _ = g.rubble.ball(s.pos, s.vel, s.radius, s.mass, g.shot_look) } }
+    if g.rubble.chunks.len() > 0 { g.rubble.tick(hits) }
+    if g.world.bodies.len() > 0 { g.world.tick(hits) }
+    g.ticks += 1
+    // The same on every machine, native or in a browser.
+    if g.ticks == 120 { app.log("${g.scene}: hash after 120 ticks ${g.world.hash() ^ g.rubble.hash()}") }
+}
+
+pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
+    if !g.app.begin() { return }
+    if g.app.input.button[1] {
+        g.yaw -= g.app.input.mouse_dx * 0.006
+        g.pitch = std.f32.clamp(g.pitch + g.app.input.mouse_dy * 0.005, -0.4, 1.0)
+    }
+    for k in 0..SCENES.len() { if g.app.input.hit(app.KEY_1 + k.to_u32()) { g.load(SCENES[k]) } }
+    if g.app.input.hit(app.KEY_F) {
+        let dir = g.cam.target.sub(g.cam.eye).normalize_or_zero()
+        let vel = dir.scale(18.0).add(v3(0.0, 1.5, 0.0))
+        if g.rubble.chunks.len() > 0 { g.shots.push(Shot { tick: g.ticks, pos: g.cam.eye, vel }) } else { g.ball(g.cam.eye, vel, 0.2, 10.0, v3(0.08, 0.10, 0.13)) }
+    }
+    g.zoom = std.f32.clamp(g.zoom * (1.0 - g.app.input.wheel * 0.05), 0.3, 3.0)
+    let t0 = now()
+    g.late = std.f32.min(g.late + g.app.dt, 0.067)
+    while g.late >= cloth.DT * 0.999 {
+        let s = now()
+        g.tick()
+        g.tick_ns.push(now() - s)
+        g.late -= cloth.DT
+    }
+    let t1 = now()
+    let a = std.f32.clamp(g.late / cloth.DT, 0.0, 1.0)
+    let blend = if g.app.headless { 1.0 } else { a }
+    let away = g.cam.eye.sub(g.cam.target).scale(g.zoom)
+    let turned = math.Quat.from_rotation_y(g.yaw).mul_vec3(math.Quat.from_axis_angle(away.cross(math.Vec3.Y).normalize_or_zero(), g.pitch).mul_vec3(away))
+    let cam = gfx.Camera { eye: g.cam.target.add(turned), ..g.cam }
+    g.world.pose(blend, cam.eye)
+    let t2 = now()
+    g.batch.clear()
+    for d in g.decor { g.batch.push(d.0, d.1) }
+    for p in g.props { g.batch.push(p.mesh, math.Mat4.from_rotation_translation(p.body.rot, p.body.pos.sub(p.body.vel.scale(cloth.DT * (1.0 - blend))))) }
+    for i in 0..g.limbs.len() {
+        let c = cloth.Collider.limb(g.limbs[i].0, g.limbs[i].1, LIMB_R[i], math.Vec3.ZERO, math.Vec3.ZERO)
+        g.batch.push(g.limb_mesh[i], math.Mat4.from_rotation_translation(c.rot, c.pos))
+    }
+    g.batch.upload()
+    g.drape.clear()
+    g.drape.push(g.world, blend)
+    g.drape.push_rubble(g.rubble, blend)
+    g.drape.upload()
+    let t3 = now()
+    if g.app.frame > 0 {
+        g.sim_ns += t1 - t0
+        g.pose_ns += t2 - t1
+        g.send_ns += t3 - t2
+    }
+    g.frame.begin(g.app.w, g.app.h, g.app.time, cam, g.env, [])
+    let c = rhi.Cmd.new()
+    for k in 0..gfx.CASCADES {
+        g.frame.begin_shadow(mut c, k)
+        g.batch.cast(mut c)
+        g.drape.cast(mut c)
+        c.end()
+    }
+    g.frame.begin_opaque(mut c)
+    g.batch.draw(mut c)
+    g.drape.draw(mut c)
+    c.end()
+    g.frame.begin_late(mut c)
+    g.batch.draw_late(mut c)
+    g.drape.draw_late(mut c)
+    c.end()
+    g.frame.finish(mut c)
+    let _ = c.submit()
+    g.app.end()
+}
+fn now() -> u64 { if std.os.target() is .Wasm { 0 } else { std.perf.now_ns() } }
+
+pub fn main() -> u8 {
+    provide { rhi.Host, rhi.Plat, std.tasks.PoolTasks } {
+        let g = init()
+        while !g.app.quit { frame(mut g) }
+        let n = std.num.max(g.app.frame, 2) - 1
+        g.tick_ns.sort()
+        let t = g.tick_ns.len()
+        app.log("${g.scene}: cpu us per frame: simulate ${g.sim_ns / n / 1000} (median tick ${g.tick_ns[t / 2] / 1000}, 95% ${g.tick_ns[t * 95 / 100] / 1000}, worst ${g.tick_ns[t - 1] / 1000}) skin ${g.pose_ns / n / 1000} send ${g.send_ns / n / 1000}; gpu ms: opaque ${rhi.timing(1)} late ${rhi.timing(2)}")
+        let awake: u32 = 0
+        for m in g.rubble.movers { if m.alive && !m.asleep && m.inv_mass > 0.0 { awake += 1 } }
+        app.log("  rubble: ${g.rubble.chunks.len()} chunks in ${g.rubble.movers.len()} groups, ${awake} awake")
+        for b in g.world.bodies { app.log("  ${b.count()} particles ${b.links.len()} links ${b.tets.len()} tets, still ${b.still}, torn ${b.torn}") }
+        0
+    }
+}
+@export("bones_start") pub fn web_start() -> u64 { provide { rhi.Host, rhi.Plat } { std.hot.box_new(init()) } }
+@export("bones_frame") pub fn web_frame(h: u64) {
+    provide { rhi.Host, rhi.Plat, par.Web } {
+        let g: Game = std.hot.box_take(h)
+        frame(mut g)
+        std.hot.box_put(h, move g)
+    }
+}

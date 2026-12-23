@@ -1,0 +1,587 @@
+namespace cloth
+
+const SUBSTEPS: u32 = 4
+/// Contacts are found this far ahead.
+const MARGIN: f32 = 0.02
+const GROUND: u32 = 0xffff0000u32
+
+/// Advances 1/60 s: falls, collides, breaks, settles. Colliders with a mass are pushed back through `pushes`;
+/// the ones without stand firm.
+pub fn Rubble.tick(mut r: Rubble, hits: [Collider]) needs { std.tasks.Tasks } {
+    r.events.clear()
+    r.pushes.clear()
+    for b in mut r.movers {
+        b.old_pos = b.pos
+        b.old_rot = b.rot
+    }
+    let real = r.chunks.len().to_u32()
+    let movers = r.movers.len()
+    // Colliders join for this tick as movers behind the real ones.
+    let guests: Vec<Mover> = []
+    for h in hits {
+        let b = Mover { pos: h.pos.sub(h.vel.scale(DT)), rot: h.rot, vel: h.vel, spin: h.spin, asleep: false }
+        if h.mass > 0.0 {
+            b.inv_mass = 1.0 / h.mass
+            let i = 2.5 / (h.mass * h.reach() * h.reach())
+            b.inv_world = math.Mat3.from_diagonal(math.Vec3.splat(i))
+        }
+        guests.push(b)
+    }
+    r.place(hits, movers.to_u32())
+    r.find_pairs()
+    r.touch_ground(real)
+    r.warm_up()
+    // What a blow breaks must not have stopped it: solve, look for chunks that took more than their bonds carry,
+    // part those, and solve again from the same start.
+    let round: u32 = 0
+    while round < 5 {
+        round += 1
+        let (before, them) = (r.movers.clone(), guests.clone())
+        r.solve(mut guests, movers.to_u32())
+        let again = r.overload(before, round < 5)
+        if !again { break }
+        if round < 5 { guests = move them }
+        r.split_all()
+    }
+    for c in r.contacts { if c.top > r.gentle { r.events.push(Event { kind: .Hit, at: c.at, amount: c.sum, look: r.chunks[c.a.to_u64()].look }) } }
+    r.remember()
+    for i in 0..guests.len() { if guests[i].inv_mass > 0.0 {
+        let d = guests[i].vel.sub(hits[i].vel).scale(hits[i].mass)
+        if d.length_sq() > 0.0 { r.pushes.push(Push { id: hits[i].id, impulse: d, at: guests[i].pos }) }
+    } }
+    r.rest_and_fade()
+    for m in 0..r.movers.len() { if r.movers[m].alive && r.movers[m].dirty && r.movers[m].inv_mass == 0.0 && r.ticks % 2 == 0 {
+        r.support(m.to_u32())
+        if r.movers[m].dirty { r.regroup(m.to_u32()) }
+    } }
+    r.hulls.truncate(real.to_u64())
+    r.ticks += 1
+}
+/// Finds held or bonded chunks that were hit harder than they can take and parts them; true if there were any.
+/// With `rewind` the movers go back to `before` first.
+fn Rubble.overload(mut r: Rubble, move before: Vec<Mover>, rewind: bool) -> bool {
+    let real = r.chunks.len()
+    let load: Vec<math.Vec3> = Vec.filled(real, math.Vec3.ZERO)
+    let (sharp, struck): (Vec<bool>, Vec<u32>) = (Vec.filled(real, false), [])
+    for c in r.contacts { if c.sum > 0.0 {
+        for (k, dir) in [(c.a, c.n.neg()), (c.b, c.n)] { if k.to_u64() < real && r.tie_from[k.to_u64() + 1] > r.tie_from[k.to_u64()] {
+            if load[k.to_u64()].length_sq() == 0.0 { struck.push(k) }
+            load[k.to_u64()] = load[k.to_u64()].add(dir.scale(c.sum))
+            if c.top > r.gentle { sharp[k.to_u64()] = true }
+        } }
+    } }
+    let blows: Vec<(u32, math.Vec3, f32)> = []
+    for k in struck {
+        let j = load[k.to_u64()].length()
+        // A steady push has the whole tick to act, a blow only an instant.
+        let hold = r.hold_of(k) * (if sharp[k.to_u64()] { 1.0 } else { DT / BLOW })
+        if hold <= 0.0 || j < hold * 0.3 { continue }
+        if j > hold { blows.push((k, load[k.to_u64()].scale(1.0 / j), j)) } else if sharp[k.to_u64()] { r.weaken(k, 1.0 - 0.5 * j / hold) }
+    }
+    if blows.len() == 0 { return false }
+    if rewind { r.movers = move before }
+    for b in blows { r.damage(b.0, b.1, b.2) }
+    true
+}
+
+/// Puts every hull where it is now.
+fn Rubble.place(mut r: Rubble, hits: [Collider], movers: u32) {
+    let old = r.placed.len()
+    r.pts.clear()
+    r.sides.clear()
+    r.side_d.clear()
+    r.placed.clear()
+    let turns = [b.rot.to_mat3() for b in r.movers]
+    for i in 0..r.chunks.len() {
+        let c = r.chunks[i]
+        let b = r.movers[c.body.to_u64()]
+        if !b.alive {
+            r.placed.push(Placed { at: math.Vec3.ZERO, lo: math.Vec3.splat(1000000.0), hi: math.Vec3.splat(1000000.0), first_point: 0, points: 0, first_side: 0, sides: 0, hull: c.hull, ball: 0.0, body: c.body, swift: 0.0 })
+            continue
+        }
+        let at = b.pos.add(turns[c.body.to_u64()].mul_vec3(c.rest.sub(b.centre)))
+        r.put(at, turns[c.body.to_u64()], c.hull, c.ball, c.body, b.vel.scale(DT))
+    }
+    if hits.len() > 0 {
+        for k in 0..hits.len() {
+            let h = hits[k]
+            let body = movers + k.to_u32()
+            let start = h.pos.sub(h.vel.scale(DT))
+            match h.shape {
+                .Sphere => r.put(start, math.Mat3.IDENTITY, 0, h.size.x, body, h.vel.scale(DT))
+                .Capsule => {
+                    // A row of balls close enough to feel like a rod.
+                    let n = std.num.max((h.size.y / h.size.x * 1.5).ceil().to_u32(), 1)
+                    let up = h.rot.mul_vec3(math.Vec3.Y)
+                    for i in 0..=n { r.put(start.add(up.scale(h.size.y * (i.to_f32() / n.to_f32() * 2.0 - 1.0))), math.Mat3.IDENTITY, 0, h.size.x, body, h.vel.scale(DT)) }
+                }
+                .Box => {
+                    let m = h.rot.to_mat3()
+                    r.hulls.push(hull_of(geo.box(h.size.scale(2.0))))
+                    r.put(start, m, (r.hulls.len() - 1).to_u32(), 0.0, body, h.vel.scale(DT))
+                }
+            }
+        }
+    }
+    if r.order.len() != r.placed.len() || old != r.placed.len() { r.order = [i.to_u32() for i in 0..r.placed.len()] }
+}
+fn Rubble.put(mut r: Rubble, at: math.Vec3, turn: math.Mat3, hull: u32, ball: f32, body: u32, move_by: math.Vec3) {
+    let (first_point, first_side) = (r.pts.len().to_u32(), r.sides.len().to_u32())
+    let lo = at.sub(math.Vec3.splat(ball))
+    let hi = at.add(math.Vec3.splat(ball))
+    if ball == 0.0 {
+        let h = hull.to_u64()
+        lo = math.Vec3.splat(std.f32.INFINITY)
+        hi = lo.neg()
+        for p in r.hulls[h].points {
+            let q = at.add(turn.mul_vec3(p))
+            lo = lo.min(q)
+            hi = hi.max(q)
+            r.pts.push(q)
+        }
+        for i in 0..r.hulls[h].normals.len() {
+            let n = turn.mul_vec3(r.hulls[h].normals[i])
+            r.sides.push(n)
+            r.side_d.push(r.hulls[h].far[i] + n.dot(at))
+        }
+    }
+    let m = math.Vec3.splat(MARGIN * 0.5)
+    r.placed.push(Placed { at, lo: lo.min(lo.add(move_by)).sub(m), hi: hi.max(hi.add(move_by)).add(m), first_point, points: r.pts.len().to_u32() - first_point, first_side, sides: r.sides.len().to_u32() - first_side, hull, ball, body, swift: move_by.length() })
+}
+
+/// Sweep along x, then an exact test for each pair on all threads.
+fn Rubble.find_pairs(mut r: Rubble) needs { std.tasks.Tasks } {
+    // Order barely changes from tick to tick, so insertion sort is quick; the first time it is not.
+    for i in 1..r.order.len() {
+        let k = r.order[i]
+        let x = r.placed[k.to_u64()].lo.x
+        let j = i
+        while j > 0 {
+            let q = r.order[j - 1]
+            let y = r.placed[q.to_u64()].lo.x
+            if y < x || (y == x && q < k) { break }
+            r.order[j] = q
+            j -= 1
+        }
+        r.order[j] = k
+    }
+    let moves: Vec<bool> = [b.alive && b.inv_mass > 0.0 && !b.asleep for b in r.movers]
+    let n = moves.len().to_u32()
+    r.found.clear()
+    for i in 0..r.order.len() {
+        let a = r.placed[r.order[i].to_u64()]
+        if a.lo.x > 900000.0 { break }
+        let (active, guest) = (a.body < n && moves[a.body.to_u64()], a.body >= n)
+        for j in i + 1..r.order.len() {
+            let b = r.placed[r.order[j].to_u64()]
+            if b.lo.x > a.hi.x { break }
+            let other = b.body >= n
+            if b.body == a.body || (guest && other) { continue }
+            if !active && !guest && !other && !moves[b.body.to_u64()] { continue }
+            if b.lo.y > a.hi.y || a.lo.y > b.hi.y || b.lo.z > a.hi.z || a.lo.z > b.hi.z { continue }
+            let (x, y) = (std.num.min(r.order[i], r.order[j]), std.num.max(r.order[i], r.order[j]))
+            r.found.push(Found { a: x, b: y, c: [NO_CONTACT, NO_CONTACT, NO_CONTACT, NO_CONTACT] })
+        }
+    }
+    let all: Vec<Found> = std.mem.take(mut r.found)
+    let placed: [Placed] = r.placed
+    let pts: [math.Vec3] = r.pts
+    let sides: [math.Vec3] = r.sides
+    let side_d: [f32] = r.side_d
+    let hulls: [Hull] = r.hulls
+    par.chunks(mut all, 64) { _i, mut c => for f in mut c { f = meet_hulls(f, placed, pts, sides, side_d, hulls) } }
+    r.contacts.clear()
+    for f in all { for k in 0..f.n { r.contacts.push(f.c[k.to_u64()]) } }
+    let rub = r.friction
+    for c in mut r.contacts { c.rub = rub }
+    r.found = move all
+}
+const NO_CONTACT: Contact = Contact { a: 0, b: 0, key: 0, at: math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }, n: math.Vec3 { x: 0.0, y: 1.0, z: 0.0 }, gap: 0.0, rub: 0.6 }
+
+fn meet_hulls(f: Found, placed: [Placed], pts: [math.Vec3], sides: [math.Vec3], side_d: [f32], hulls: [Hull]) -> Found {
+    let (a, b) = (placed[f.a.to_u64()], placed[f.b.to_u64()])
+    let o = Found { ..f }
+    let key = (f.a.to_u64() << 36) | (f.b.to_u64() << 12)
+    let margin = MARGIN + a.swift + b.swift
+    if a.ball > 0.0 && b.ball > 0.0 {
+        let d = b.at.sub(a.at)
+        let l = d.length()
+        if l - a.ball - b.ball > margin { return o }
+        let n = if l > 0.00001 { d.scale(1.0 / l) } else { math.Vec3.Y }
+        o.c[0] = Contact { a: f.a, b: f.b, key, at: a.at.add(n.scale(a.ball)), n, gap: l - a.ball - b.ball, rub: 0.6 }
+        o.n = 1
+        return o
+    }
+    if a.ball > 0.0 || b.ball > 0.0 {
+        let (s, h) = if a.ball > 0.0 { (a, b) } else { (b, a) }
+        // The nearest point of the hull: step back over each side that is in the way, a few times.
+        let q = s.at
+        let (deep, face): (f32, math.Vec3) = (std.f32.NEG_INFINITY, math.Vec3.Y)
+        for i in 0..h.sides { let k = (h.first_side + i).to_u64()
+            let d = sides[k].dot(s.at) - side_d[k]
+            if d > deep {
+                deep = d
+                face = sides[k]
+            }
+        }
+        let n = face
+        let gap = deep - s.ball
+        if deep > 0.0 {
+            for _r in 0..4 { for i in 0..h.sides {
+                let k = (h.first_side + i).to_u64()
+                let d = sides[k].dot(q) - side_d[k]
+                if d > 0.0 { q = q.sub(sides[k].scale(d)) }
+            } }
+            let d = s.at.sub(q)
+            let l = d.length()
+            if l > 0.00001 {
+                n = d.scale(1.0 / l)
+                gap = l - s.ball
+            }
+        }
+        if gap > margin { return o }
+        let at = s.at.sub(n.scale(s.ball))
+        o.c[0] = Contact { a: f.a, b: f.b, key, at, n: if a.ball > 0.0 { n.neg() } else { n }, gap, rub: 0.6 }
+        o.n = 1
+        return o
+    }
+    // The side with the widest gap, or the shallowest overlap, separates the hulls.
+    let (da, na) = widest(a, b, pts, sides, side_d)
+    if da > margin { return o }
+    let (db, nb) = widest(b, a, pts, sides, side_d)
+    if db > margin { return o }
+    // Prefer the first so that contacts do not flicker between two equal sides.
+    let n = if db > da + 0.001 { nb.neg() } else { na }
+    let got: Vec<Contact> = Vec.with_capacity(16)
+    clip(a, b, n, margin, key, pts, sides, side_d, hulls, mut got)
+    clip(b, a, n.neg(), margin, key + 2048, pts, sides, side_d, hulls, mut got)
+    for c in mut got {
+        c.a = f.a
+        c.b = f.b
+    }
+    if got.len() == 0 { return o }
+    // Four are enough: the deepest and the ones that spread widest.
+    let used: Vec<bool> = Vec.filled(got.len(), false)
+    while o.n < 4 {
+        let (best, most): (u64, f32) = (0, std.f32.NEG_INFINITY)
+        for i in 0..got.len() {
+            if used[i] { continue }
+            let score = -got[i].gap
+            if o.n > 0 {
+                score = std.f32.INFINITY
+                for k in 0..o.n { score = score.min(got[i].at.distance_sq(o.c[k.to_u64()].at)) }
+            }
+            if score > most {
+                most = score
+                best = i
+            }
+        }
+        if most == std.f32.NEG_INFINITY || (o.n > 0 && most < 0.0004) { break }
+        used[best] = true
+        o.c[o.n.to_u64()] = got[best]
+        o.n += 1
+    }
+    o
+}
+/// The side of `a` that `b` is furthest beyond, or least far behind.
+fn widest(a: Placed, b: Placed, pts: [math.Vec3], sides: [math.Vec3], side_d: [f32]) -> (f32, math.Vec3) {
+    let (most, n): (f32, math.Vec3) = (std.f32.NEG_INFINITY, math.Vec3.Y)
+    for i in a.first_side.to_u64()..(a.first_side + a.sides).to_u64() {
+        let s = sides[i]
+        let low = std.f32.INFINITY
+        for k in b.first_point.to_u64()..(b.first_point + b.points).to_u64() { low = low.min(s.dot(pts[k])) }
+        let gap = low - side_d[i]
+        if gap > most {
+            most = gap
+            n = s
+        }
+    }
+    (most, n)
+}
+/// Edges of `b`, cut to the outline of `a` seen along `n`, that come close to `a`'s side.
+fn clip(a: Placed, b: Placed, n: math.Vec3, margin: f32, key: u64, pts: [math.Vec3], sides: [math.Vec3], side_d: [f32], hulls: [Hull], mut out: Vec<Contact>) {
+    let top = std.f32.NEG_INFINITY
+    for k in a.first_point.to_u64()..(a.first_point + a.points).to_u64() { top = top.max(n.dot(pts[k])) }
+    let edges: [u32] = hulls[b.hull.to_u64()].edges
+    for e in 0..edges.len() / 2 {
+        let (p, q) = (pts[(b.first_point + edges[e * 2]).to_u64()], pts[(b.first_point + edges[e * 2 + 1]).to_u64()])
+        if n.dot(p).min(n.dot(q)) - top > margin { continue }
+        let (t0, t1): (f32, f32) = (0.0, 1.0)
+        for i in a.first_side.to_u64()..(a.first_side + a.sides).to_u64() {
+            if sides[i].dot(n) > 0.7 { continue }
+            let (dp, dq) = (sides[i].dot(p) - side_d[i], sides[i].dot(q) - side_d[i])
+            if dp > 0.0 && dq > 0.0 {
+                t1 = -1.0
+                break
+            }
+            if dp > 0.0 { t0 = t0.max(dp / (dp - dq)) } else if dq > 0.0 { t1 = t1.min(dp / (dp - dq)) }
+        }
+        if t0 > t1 { continue }
+        for s in 0..2u64 {
+            let x = p.lerp(q, if s == 0 { t0 } else { t1 })
+            let gap = n.dot(x) - top
+            if gap > margin { continue }
+            // Always reported on the surface of `b`, with `n` towards it.
+            let flip = (key & 2048) != 0
+            out.push(Contact { a: 0, b: 0, key: key + e * 2 + s, at: x.sub(n.scale(gap * 0.5)), n: if flip { n.neg() } else { n }, gap, rub: 0.6 })
+        }
+    }
+}
+fn Rubble.touch_ground(mut r: Rubble, real: u32) {
+    for g in 0..r.ground.len() {
+        for i in 0..real.to_u64() {
+            let c = r.placed[i]
+            let b = r.movers[c.body.to_u64()]
+            if !b.alive || b.inv_mass == 0.0 || b.asleep { continue }
+            let mid = c.lo.add(c.hi).scale(0.5)
+            let rise = r.ground[g].height(mid.x, mid.z)
+            if c.lo.y > rise + (c.hi.x - c.lo.x + c.hi.z - c.lo.z) + 1.0 { continue }
+            let key = (i << 36) | (1u64 << 35) | (g << 12)
+            if c.ball > 0.0 {
+                let n = r.ground[g].normal(c.at.x, c.at.z)
+                let gap = (c.at.y - r.ground[g].height(c.at.x, c.at.z)) * n.y - c.ball
+                if gap < MARGIN + b.vel.length() * DT { r.contacts.push(Contact { a: i.to_u32(), b: GROUND, key, at: c.at.sub(n.scale(c.ball)), n: n.neg(), gap, rub: r.friction }) }
+                continue
+            }
+            for k in 0..c.points {
+                let p = r.pts[(c.first_point + k).to_u64()]
+                let y = r.ground[g].height(p.x, p.z)
+                if p.y - y > MARGIN + (-b.vel.y).max(0.0) * DT { continue }
+                let n = r.ground[g].normal(p.x, p.z)
+                r.contacts.push(Contact { a: i.to_u32(), b: GROUND, key: key + k.to_u64(), at: p, n: n.neg(), gap: (p.y - y) * n.y, rub: r.friction })
+            }
+        }
+    }
+}
+@overflow(wrap) fn key_slot(k: u64, mask: u64) -> u64 { ((k * 0x9e3779b97f4a7c15u64) >> 20) & mask }
+/// Carries impulses over from the last tick to the same contacts.
+fn Rubble.warm_up(mut r: Rubble) {
+    let mask = r.old_slot.len()
+    if mask > 0 { for i in 0..r.contacts.len() {
+        let k = r.contacts[i].key
+        let s = key_slot(k, mask - 1)
+        while r.old_slot[s] != NONE {
+            let o = r.old_slot[s].to_u64()
+            if r.old_keys[o] == k {
+                r.contacts[i].jn = r.old_j[o].x
+                r.contacts[i].j1 = r.old_j[o].y
+                r.contacts[i].j2 = r.old_j[o].z
+                break
+            }
+            s = (s + 1) & (mask - 1)
+        }
+    } }
+}
+fn Rubble.remember(mut r: Rubble) {
+    let slots: u64 = 256
+    while slots < r.contacts.len() * 2 { slots *= 2 }
+    if r.old_slot.len() != slots { r.old_slot = Vec.filled(slots, NONE) } else { for i in 0..slots { r.old_slot[i] = NONE } }
+    r.old_keys.clear()
+    r.old_j.clear()
+    for i in 0..r.contacts.len() {
+        let c = r.contacts[i]
+        r.old_keys.push(c.key)
+        r.old_j.push(math.Vec3.new(c.jn, c.j1, c.j2))
+        let s = key_slot(c.key, slots - 1)
+        while r.old_slot[s] != NONE { s = (s + 1) & (slots - 1) }
+        r.old_slot[s] = i.to_u32()
+    }
+}
+
+/// A contact with everything the solver needs at hand.
+@derive(Copy) priv struct Row {
+    a: u32, b: u32, n: math.Vec3, t1: math.Vec3, t2: math.Vec3, ra: math.Vec3, rb: math.Vec3
+    an: math.Vec3, bn: math.Vec3, a1: math.Vec3, b1: math.Vec3, a2: math.Vec3, b2: math.Vec3
+    mn: f32, m1: f32, m2: f32, gap: f32, rub: f32, jn: f32, j1: f32, j2: f32, top: f32, sum: f32 = 0.0
+}
+/// The part of a mover that the solver changes.
+@derive(Copy) priv struct Hot { v: math.Vec3, w: math.Vec3, slide: math.Vec3, turn: math.Vec3, m: f32 }
+/// Sequential impulses with soft contacts and small steps (Catto, "Solver2D", 2024).
+fn Rubble.solve(mut r: Rubble, mut guests: Vec<Mover>, movers: u32) {
+    let n = r.movers.len()
+    // Real movers may have multiplied since `movers` were counted; guests go behind all of them.
+    let b: Vec<Mover> = std.mem.take(mut r.movers)
+    for g in guests { b.push(g) }
+    b.push(Mover { pos: math.Vec3.ZERO })
+    let still = (b.len() - 1).to_u32()
+    let real = r.chunks.len()
+    let rows: Vec<Row> = Vec.with_capacity(r.contacts.len())
+    for c in r.contacts {
+        let ia = if c.a.to_u64() < real { r.chunks[c.a.to_u64()].body } else { r.placed[c.a.to_u64()].body - movers + n.to_u32() }
+        let ib = if c.b >= GROUND { still } else if c.b.to_u64() < real { r.chunks[c.b.to_u64()].body } else { r.placed[c.b.to_u64()].body - movers + n.to_u32() }
+        rows.push(make_row(c, ia, ib, b[ia.to_u64()], b[ib.to_u64()]))
+    }
+    // Something fast enough touches a sleeper: it wakes.
+    for c in rows { for (x, y) in [(c.a, c.b), (c.b, c.a)] {
+        if b[x.to_u64()].asleep && y.to_u64() < b.len() - 1 && b[y.to_u64()].vel.length_sq() > 0.25 {
+            b[x.to_u64()].asleep = false
+            b[x.to_u64()].quiet = 0
+        }
+    } }
+    let hot = [Hot { v: k.vel, w: k.spin, slide: math.Vec3.ZERO, turn: math.Vec3.ZERO, m: if k.asleep || !k.alive { 0.0 } else { k.inv_mass } } for k in b]
+    let h = DT / SUBSTEPS.to_f32()
+    let g = r.gravity.scale(h)
+    for _s in 0..SUBSTEPS {
+        for i in 0..n { if hot[i].m > 0.0 {
+            hot[i].v = hot[i].v.add(g).scale(0.9998)
+            hot[i].w = hot[i].w.scale(0.998)
+        } }
+        for i in 0..rows.len() { push(mut hot, rows[i], rows[i].jn, rows[i].j1, rows[i].j2) }
+        solve_rows(mut hot, mut rows, h, true)
+        for m in mut hot {
+            m.slide = m.slide.add(m.v.scale(h))
+            m.turn = m.turn.add(m.w.scale(h))
+        }
+        solve_rows(mut hot, mut rows, h, false)
+    }
+    // A little bounce for what came in fast.
+    for i in 0..rows.len() {
+        let c = rows[i]
+        if c.top == 0.0 || c.sum == 0.0 { continue }
+        let j = (c.mn * (r.bounce * c.top - closing(hot, c))).max(0.0)
+        push(mut hot, c, j, 0.0, 0.0)
+    }
+    for i in 0..rows.len() {
+        r.contacts[i].jn = rows[i].jn
+        r.contacts[i].j1 = rows[i].j1
+        r.contacts[i].j2 = rows[i].j2
+        r.contacts[i].sum = rows[i].sum
+        r.contacts[i].top = rows[i].top
+    }
+    for i in 0..b.len() { if hot[i].m > 0.0 {
+        b[i].vel = hot[i].v
+        b[i].spin = hot[i].w
+        if i < n {
+            b[i].pos = b[i].pos.add(hot[i].slide)
+            b[i].rot = b[i].rot.integrate(hot[i].turn, 1.0)
+            b[i].inv_world = turned(b[i].inv_inertia, b[i].rot)
+        }
+    } }
+    for i in 0..guests.len() { guests[i] = b[n + i] }
+    b.truncate(n)
+    r.movers = move b
+}
+fn make_row(c: Contact, ia: u32, ib: u32, a: Mover, b: Mover) -> Row {
+    let n = c.n
+    let t1 = n.cross(if n.x.abs() < 0.6 { math.Vec3.X } else { math.Vec3.Z }).normalize_or_zero()
+    let t2 = n.cross(t1)
+    let (ra, rb) = (c.at.sub(a.pos), c.at.sub(b.pos))
+    // Sleepers weigh as much as the world until they wake.
+    let (wa, wb) = (if a.asleep { 0.0 } else { a.inv_mass }, if b.asleep { 0.0 } else { b.inv_mass })
+    let (za, zb) = (if a.asleep { math.Mat3.ZERO } else { a.inv_world }, if b.asleep { math.Mat3.ZERO } else { b.inv_world })
+    let (xa, xb) = (ra.cross(n), rb.cross(n))
+    let (ya, yb) = (ra.cross(t1), rb.cross(t1))
+    let (ua, ub) = (ra.cross(t2), rb.cross(t2))
+    let (an, bn, a1, b1, a2, b2) = (za.mul_vec3(xa), zb.mul_vec3(xb), za.mul_vec3(ya), zb.mul_vec3(yb), za.mul_vec3(ua), zb.mul_vec3(ub))
+    let kn = wa + wb + xa.dot(an) + xb.dot(bn)
+    let k1 = wa + wb + ya.dot(a1) + yb.dot(b1)
+    let k2 = wa + wb + ua.dot(a2) + ub.dot(b2)
+    let speed = a.speed_at(c.at).sub(b.speed_at(c.at)).dot(n)
+    Row {
+        a: ia, b: ib, n, t1, t2, ra, rb, an, bn, a1, b1, a2, b2, gap: c.gap, rub: c.rub, jn: c.jn, j1: c.j1, j2: c.j2
+        mn: if kn > 0.0 { 1.0 / kn } else { 0.0 }, m1: if k1 > 0.0 { 1.0 / k1 } else { 0.0 }, m2: if k2 > 0.0 { 1.0 / k2 } else { 0.0 }
+        top: if speed > 1.0 && speed * DT > c.gap { speed } else { 0.0 }
+    }
+}
+/// Speed at which `b` leaves `a` along the normal.
+@inline fn closing(b: [Hot], c: Row) -> f32 {
+    let (p, q) = (b[c.a.to_u64()], b[c.b.to_u64()])
+    q.v.add(q.w.cross(c.rb)).sub(p.v).sub(p.w.cross(c.ra)).dot(c.n)
+}
+@inline fn push(mut b: [Hot], c: Row, n: f32, t: f32, u: f32) {
+    let j = c.n.scale(n).add(c.t1.scale(t)).add(c.t2.scale(u))
+    let (x, y) = (c.a.to_u64(), c.b.to_u64())
+    let (p, q) = (b[x], b[y])
+    if p.m > 0.0 {
+        b[x].v = p.v.sub(j.scale(p.m))
+        b[x].w = p.w.sub(c.an.scale(n).add(c.a1.scale(t)).add(c.a2.scale(u)))
+    }
+    if q.m > 0.0 {
+        b[y].v = q.v.add(j.scale(q.m))
+        b[y].w = q.w.add(c.bn.scale(n).add(c.b1.scale(t)).add(c.b2.scale(u)))
+    }
+}
+/// `lean` pushes overlaps apart with a stiff, overdamped spring. The other pass takes the speed of that push out
+/// again and rubs.
+@inline(never) fn solve_rows(mut b: [Hot], mut rows: [Row], h: f32, lean: bool) {
+    let w = std.f32.TAU * 0.25 / h
+    let z = 2.0 * 10.0 + h * w
+    let k = h * w * z
+    let (rate, soft, keep) = (w / z, k / (1.0 + k), 1.0 / (1.0 + k))
+    for c in mut rows {
+        if c.mn == 0.0 { continue }
+        let (x, y) = (c.a.to_u64(), c.b.to_u64())
+        let (p, q) = (b[x], b[y])
+        let dv = q.v.add(q.w.cross(c.rb)).sub(p.v).sub(p.w.cross(c.ra))
+        let gap = c.gap + q.slide.add(q.turn.cross(c.rb)).sub(p.slide).sub(p.turn.cross(c.ra)).dot(c.n)
+        let (bias, mass, back): (f32, f32, f32) = if gap > 0.0 { (gap / h, 1.0, 0.0) } else if lean { ((rate * (gap + 0.002).min(0.0)).max(-3.0), soft, keep) } else { (0.0, 1.0, 0.0) }
+        let jn = (c.jn - c.mn * mass * (dv.dot(c.n) + bias) - back * c.jn).max(0.0)
+        if lean {
+            push(mut b, c, jn - c.jn, 0.0, 0.0)
+            c.jn = jn
+            continue
+        }
+        let (d1, d2) = (c.j1 - c.m1 * dv.dot(c.t1), c.j2 - c.m2 * dv.dot(c.t2))
+        let cap = c.rub * jn
+        let l = (d1 * d1 + d2 * d2).sqrt()
+        let f = if l > cap { cap / l } else { 1.0 }
+        push(mut b, c, jn - c.jn, d1 * f - c.j1, d2 * f - c.j2)
+        c.jn = jn
+        c.j1 = d1 * f
+        c.j2 = d2 * f
+        c.sum += jn
+    }
+}
+
+/// Puts quiet groups to sleep, wakes what lost its support, and lets the smallest debris go when there is too much.
+fn Rubble.rest_and_fade(mut r: Rubble) {
+    let loose: u32 = 0
+    for i in 0..r.movers.len() {
+        let b = r.movers[i]
+        if !b.alive || b.inv_mass == 0.0 { continue }
+        loose += 1
+        if !b.asleep {
+            b.quiet = if b.vel.length_sq() < 0.01 && b.spin.length_sq() < 0.06 { b.quiet + 1 } else { 0 }
+            if b.quiet > 30 {
+                b.asleep = true
+                b.vel = math.Vec3.ZERO
+                b.spin = math.Vec3.ZERO
+            }
+        }
+        if b.pos.y < -200.0 { b.alive = false }
+        if b.leaving {
+            b.fade -= DT
+            if b.fade <= 0.0 { b.alive = false }
+        }
+        r.movers[i] = b
+        if !b.alive { r.stir(i.to_u32()) }
+    }
+    let over = if loose > r.budget { loose - r.budget } else { 0 }
+    for b in r.movers { if b.leaving && b.alive && over > 0 { over -= 1 } }
+    while over > 0 {
+        let (pick, least): (u64, f32) = (0, std.f32.INFINITY)
+        for i in 0..r.movers.len() {
+            let b = r.movers[i]
+            if b.alive && b.asleep && !b.leaving && b.inv_mass > 0.0 && b.volume < least {
+                least = b.volume
+                pick = i
+            }
+        }
+        if least == std.f32.INFINITY { break }
+        r.movers[pick].leaving = true
+        over -= 1
+    }
+}
+/// Wakes everything that touches the boxes of a mover's chunks.
+fn Rubble.stir(mut r: Rubble, m: u32) {
+    let n = std.num.min(r.placed.len(), r.chunks.len())
+    for i in 0..n { if r.chunks[i].body == m { for j in 0..n {
+        let k = r.chunks[j].body.to_u64()
+        if !r.movers[k].asleep { continue }
+        let (a, b) = (r.placed[i], r.placed[j])
+        if a.lo.x < b.hi.x && b.lo.x < a.hi.x && a.lo.y < b.hi.y && b.lo.y < a.hi.y && a.lo.z < b.hi.z && b.lo.z < a.hi.z {
+            r.movers[k].asleep = false
+            r.movers[k].quiet = 0
+        }
+    } } }
+}

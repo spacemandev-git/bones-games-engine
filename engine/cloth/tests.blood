@@ -1,0 +1,276 @@
+namespace cloth
+
+fn volume_of(m: geo.Mesh) -> f32 {
+    let v: f32 = 0.0
+    for t in 0..m.triangle_count() { v += m.at(m.idx[t * 3].to_u64()).dot(m.at(m.idx[t * 3 + 1].to_u64()).cross(m.at(m.idx[t * 3 + 2].to_u64()))) / 6.0 }
+    v
+}
+/// Length of edges without a partner running the other way; 0 for a closed surface.
+fn open_edges(m: geo.Mesh) -> f32 {
+    let verts = [m.at(i) for i in 0..m.vertex_count()]
+    let id = weld(verts, 0.00001)
+    let seen: Map<u64, i32> = Map.new()
+    for t in 0..m.triangle_count() { for e in 0..3u64 {
+        let (a, b) = (id[m.idx[t * 3 + e].to_u64()], id[m.idx[t * 3 + (e + 1) % 3].to_u64()])
+        if a != b { seen.insert(edge_key(a, b), (seen.lookup(edge_key(a, b)) ?? 0) + (if a < b { 1 } else { -1 })) }
+    } }
+    let sum: f32 = 0.0
+    for t in 0..m.triangle_count() { for e in 0..3u64 {
+        let (i, j) = (m.idx[t * 3 + e].to_u64(), m.idx[t * 3 + (e + 1) % 3].to_u64())
+        if id[i] != id[j] && (seen.lookup(edge_key(id[i], id[j])) ?? 0) != 0 { sum += verts[i].distance(verts[j]) }
+    } }
+    sum
+}
+
+test "fracture keeps the volume, closes every piece and connects them" {
+    let hollow = torus(1.0, 0.35, 32, 16)
+    for c in [
+        (geo.box(math.Vec3.new(1.0, 2.0, 0.5)), Fracture { pieces: 40 })
+        (geo.box(math.Vec3.new(0.2, 2.0, 0.2)), Fracture { kind: .Wood, pieces: 30 })
+        (geo.box(math.Vec3.new(2.0, 1.5, 0.01)), Fracture { kind: .Glass, pieces: 90, focus: math.Vec3.new(0.3, 0.1, 0.0) })
+        (geo.box(math.Vec3.new(3.0, 1.5, 0.125)), Fracture { kind: .Brick })
+        (geo.sphere(0.8, 24), Fracture { pieces: 30, focus: math.Vec3.new(0.0, 0.8, 0.0), focus_radius: 0.4 })
+        (hollow.clone(), Fracture { pieces: 25 })
+    ] {
+        let whole = volume_of(c.0)
+        let b = fracture(c.0, c.1)
+        let sum: f32 = 0.0
+        let open: f32 = 0.0
+        for p in b.pieces {
+            assert p.mesh.problem() == ""
+            assert p.volume > 0.0
+            sum += p.volume
+            open = open.max(open_edges(p.mesh))
+        }
+        assert b.pieces.len() >= 10
+        assert (sum / whole - 1.0).abs() < 0.01
+        assert open < 0.01
+        // Everything still hangs together through the bonds.
+        let group: Vec<u32> = [i.to_u32() for i in 0..b.pieces.len()]
+        for k in b.bonds {
+            let (x, y) = (root(group, k.a), root(group, k.b))
+            if x < y { group[y.to_u64()] = x } else { group[x.to_u64()] = y }
+        }
+        let apart: u32 = 0
+        for i in 0..group.len() { if root(group, i.to_u32()) != root(group, 0) { apart += 1 } }
+        assert apart == 0
+    }
+}
+
+fn brick_wall() -> Rubble {
+    let r = Rubble { ground: [geo.Heights.flat(33, 1.0)] }
+    r.add(fracture(geo.box(math.Vec3.new(1.5, 1.2, 0.25)), Fracture { kind: .Brick, strength: 220000.0 }), math.Vec3.new(0.0, 0.6, 0.0), math.Quat.IDENTITY) { x => x.min.y < -0.59 }
+    r
+}
+fn moving(r: Rubble) -> u32 {
+    let n: u32 = 0
+    for m in r.movers { if m.alive && m.inv_mass > 0.0 && !m.asleep { n += 1 } }
+    n
+}
+
+test "a wall stands by itself, a heavy ball goes through it and the bricks come to rest" {
+    provide { std.tasks.PoolTasks } {
+        let r = brick_wall()
+        for _t in 0..30u32 { r.tick([]) }
+        assert r.movers.len() == 1
+        let ball = r.ball(math.Vec3.new(0.0, 0.7, 2.0), math.Vec3.new(0.0, 1.0, -18.0), 0.28, 160.0, 0).to_u64()
+        for _t in 0..60u32 { r.tick([]) }
+        assert r.movers[ball].pos.z < -0.5
+        assert r.movers.len() > 20
+        for _t in 0..400u32 { r.tick([]) }
+        assert moving(r) < 3
+        for i in 0..r.chunks.len() {
+            let p = r.pose_of(i.to_u32()).0
+            assert p.is_finite() && p.y > 0.0 && p.y < 3.0
+        }
+    }
+}
+test "a tower without a foot on one side topples whole" {
+    provide { std.tasks.PoolTasks } {
+        let r = Rubble { ground: [geo.Heights.flat(33, 1.0)] }
+        let b = fracture(geo.box(math.Vec3.new(0.8, 4.0, 0.8)), Fracture { pieces: 60, density: 2300.0, strength: 400000.0 })
+        // Held on the left only: the weight hangs over the free side and the bonds there cannot take it.
+        r.add(b, math.Vec3.new(0.0, 2.3, 0.0), math.Quat.IDENTITY) { x => x.min.y < -1.99 && x.max.x < 0.0 }
+        for _t in 0..40u32 { r.tick([]) }
+        let biggest: u32 = 0
+        for i in 0..r.movers.len() { if r.movers[i].inv_mass > 0.0 && r.movers[i].chunks > r.movers[biggest.to_u64()].chunks { biggest = i.to_u32() } }
+        assert r.movers[biggest.to_u64()].inv_mass > 0.0
+        assert r.movers[biggest.to_u64()].chunks > 20
+    }
+}
+test "debris over the budget fades away" {
+    provide { std.tasks.PoolTasks } {
+        let r = Rubble { ground: [geo.Heights.flat(33, 1.0)], budget: 5 }
+        r.add(fracture(geo.box(math.Vec3.ONE), Fracture { pieces: 30, strength: 1000.0 }), math.Vec3.new(0.0, 1.5, 0.0), math.Quat.IDENTITY) { _x => false }
+        r.blast(math.Vec3.new(0.0, 1.0, 0.0), 2.0, 3000.0)
+        for _t in 0..1200u32 { r.tick([]) }
+        let left: u32 = 0
+        for m in r.movers { if m.alive { left += 1 } }
+        assert left <= 5
+    }
+}
+
+fn mixed_world() -> World {
+    let w = World { ground: [geo.Heights.flat(33, 1.0)], air: Air { wind: math.Vec3.new(6.0, 0.0, 1.0) } }
+    let flag = Body.grid(Sheet { w: 1.2, h: 0.8, at: math.Vec3.new(0.0, 3.0, 0.0) }, Fabric { self_collide: true, ..FLAG })
+    flag.pin_where { p => p.x < 0.01 }
+    let _ = w.add(move flag)
+    let sheet = Body.grid(Sheet { w: 1.0, h: 1.0, at: math.Vec3.new(-3.0, 2.0, 0.0) }, Fabric { tear: 1.25, ..COTTON })
+    sheet.pin_where { p => p.y > 1.99 }
+    let _ = w.add(move sheet)
+    let cube = Body.soft(round_box(math.Vec3.splat(0.5), 0.05, 6), JELLY, 4)
+    cube.teleport(math.Mat4.from_translation(math.Vec3.new(3.0, 1.0, 0.0)))
+    let _ = w.add(move cube)
+    let ball = Body.balloon(geo.sphere(0.3, 16), BALLOON)
+    ball.teleport(math.Mat4.from_translation(math.Vec3.new(3.1, 1.8, 0.0)))
+    let _ = w.add(move ball)
+    let _ = w.add(Body.rope(Rope { hold_to: false, load: 0.5 }, ROPE))
+    let _ = w.add(Body.bridge(Bridge { from: math.Vec3.new(-2.0, 2.0, 4.0), to: math.Vec3.new(2.0, 2.0, 4.0) }, ROPE))
+    w
+}
+fn bullet(t: u64) -> Collider { Collider { pos: math.Vec3.new(-2.5, 1.5, 2.0 - t.to_f32() * 0.1), vel: math.Vec3.new(0.0, 0.0, -6.0), size: math.Vec3.splat(0.2), id: 7 } }
+
+test "the same ticks give the same bits on one thread and on many, and after a snapshot" {
+    let (a, b, c) = (mixed_world(), mixed_world(), mixed_world())
+    provide { std.tasks.PoolTasks } {
+        for t in 0..60u64 { a.tick([bullet(t)]) }
+        let half = a.save()
+        let mark = a.hash()
+        for t in 60..120u64 { a.tick([bullet(t)]) }
+        assert a.hash() != mark
+        assert a.bodies[1].torn > 0
+        assert c.load(half) == ""
+        assert c.hash() == mark
+        for t in 60..120u64 { c.tick([bullet(t)]) }
+        // Back and forth on a world that has gone on, and torn, since.
+        let last = a.hash()
+        assert a.load(half) == "" && a.hash() == mark
+        for t in 60..120u64 { a.tick([bullet(t)]) }
+        assert a.hash() == last
+        assert a.load([1u8, 2u8]) != ""
+        assert a.load(half.slice(0, half.len() - 8)) != ""
+        a = move c
+        assert a.hash() == last
+    }
+    provide { std.tasks.Tasks.Deterministic } { for t in 0..120u64 { b.tick([bullet(t)]) } }
+    assert a.hash() == b.hash()
+}
+test "rubble gives the same bits on one thread and on many, and after a snapshot" {
+    let (a, b) = (brick_wall(), brick_wall())
+    provide { std.tasks.PoolTasks } {
+        let _ = a.ball(math.Vec3.new(0.2, 0.8, 1.5), math.Vec3.new(0.0, 1.0, -18.0), 0.28, 160.0, 0)
+        for _t in 0..15u32 { a.tick([]) }
+        let half = a.save()
+        let mark = a.hash()
+        let _ = a.ball(math.Vec3.new(-0.3, 0.8, 1.5), math.Vec3.new(0.0, 1.0, -18.0), 0.28, 160.0, 0)
+        for _t in 0..20u32 { a.tick([]) }
+        assert a.load(half) == "" && a.hash() == mark
+        for _t in 0..20u32 { a.tick([]) }
+        let c = brick_wall()
+        assert c.load(half) == "" && c.hash() == mark
+        for _t in 0..20u32 { c.tick([]) }
+        assert c.hash() == a.hash()
+        assert c.load([0u8]) != ""
+    }
+    provide { std.tasks.Tasks.Deterministic } {
+        let _ = b.ball(math.Vec3.new(0.2, 0.8, 1.5), math.Vec3.new(0.0, 1.0, -18.0), 0.28, 160.0, 0)
+        for _t in 0..35u32 { b.tick([]) }
+    }
+    assert a.hash() == b.hash()
+}
+
+test "cloth hangs at its length, rests on things and pushes them" {
+    provide { std.tasks.PoolTasks } {
+        let w = World { air: Air { wind: math.Vec3.ZERO } }
+        let s = Body.grid(Sheet { w: 1.0, h: 1.5, at: math.Vec3.new(0.0, 2.0, 0.0) }, CANVAS)
+        s.pin_where { p => p.y > 1.99 }
+        let _ = w.add(move s)
+        // A second sheet falls flat on a ball.
+        let _ = w.add(Body.grid(Sheet { w: 1.6, h: 1.6, at: math.Vec3.new(2.2, 1.0, -0.8), down: math.Vec3.Z }, Fabric { self_collide: true, ..COTTON }))
+        let ball = Collider { pos: math.Vec3.new(3.0, 0.5, 0.0), size: math.Vec3.splat(0.4), id: 3 }
+        let force: f32 = 0.0
+        for t in 0..300u32 {
+            w.tick([ball])
+            if t >= 240 { force += w.push_on(3).y }
+        }
+        assert (w.bodies[0].bounds().min.y - 0.5).abs() < 0.03
+        assert w.bodies[0].bounds().max.y < 2.001
+        for p in w.bodies[1].x { assert p.distance(ball.pos) > 0.4 }
+        // One second of the weight of 1.6 x 1.6 m at 0.2 kg per square metre.
+        assert (force / (1.6 * 1.6 * 0.2 * -9.81) - 1.0).abs() < 0.1
+    }
+}
+test "jelly keeps its volume and comes back, clay stays dented" {
+    provide { std.tasks.PoolTasks } {
+        let w = World { ground: [geo.Heights.flat(9, 1.0)], air: Air { wind: math.Vec3.ZERO } }
+        for f in [JELLY, CLAY] {
+            let b = Body.soft(round_box(math.Vec3.splat(0.5), 0.05, 6), Fabric { mingle: false, ..f }, 4)
+            b.teleport(math.Mat4.from_translation(math.Vec3.new(0.0, 3.0, 0.0)))
+            let _ = w.add(move b)
+        }
+        let before = [volume_of(b.mesh()) for b in w.bodies]
+        for _t in 0..400u32 { w.tick([]) }
+        for i in 0..2u64 { assert (volume_of(w.bodies[i].mesh()) / before[i] - 1.0).abs() < 0.08 }
+        // Links of the jelly are at their first length again; the clay's are not.
+        let moved: f32 = 0.0
+        for i in 0..w.bodies[1].links.len() { moved = moved.max((w.bodies[1].links[i].rest / w.bodies[1].first_rest[i] - 1.0).abs()) }
+        assert moved > 0.05
+        assert w.bodies[0].bounds().max.y > 0.42
+        assert w.bodies[0].still > 45
+    }
+}
+test "a balloon stays round and tight while it falls slowly" {
+    provide { std.tasks.PoolTasks } {
+        let w = World { air: Air { wind: math.Vec3.ZERO } }
+        let b = Body.balloon(geo.sphere(0.32, 24), BALLOON)
+        b.teleport(math.Mat4.from_translation(math.Vec3.new(0.0, 5.0, 0.0)))
+        let before = volume_of(b.mesh())
+        let _ = w.add(move b)
+        for _t in 0..60u32 { w.tick([]) }
+        assert (volume_of(w.bodies[0].mesh()) / before / BALLOON.pressure - 1.0).abs() < 0.03
+        let c = w.bodies[0].bounds().center()
+        assert c.y > 3.0 && c.y < 4.5 && c.x.abs() < 0.02 && c.z.abs() < 0.02
+    }
+}
+test "a ball through a stretched sheet tears it and leaves the rest whole" {
+    provide { std.tasks.PoolTasks } {
+        let w = World { air: Air { wind: math.Vec3.new(0.3, 0.0, 0.8) } }
+        let s = Body.grid(Sheet { w: 1.2, h: 1.2, spacing: 0.06, at: math.Vec3.new(-0.6, 2.0, 0.0) }, Fabric { tear: 1.12, ..COTTON })
+        s.pin_where { p => p.x.abs() > 0.59 || p.y > 1.99 || p.y < 0.81 }
+        let _ = w.add(move s)
+        let ball = Collider { pos: math.Vec3.new(0.1, 1.4, 1.0), vel: math.Vec3.new(0.0, 0.0, -10.0), size: math.Vec3.splat(0.15) }
+        for _t in 0..200u32 {
+            ball.pos = ball.pos.add(ball.vel.scale(DT))
+            w.tick([ball])
+        }
+        assert w.bodies[0].torn > 10
+        for p in w.bodies[0].x { assert p.is_finite() && p.length() < 3.0 }
+        for l in w.bodies[0].links { if l.kind == STRETCH { assert w.bodies[0].x[l.a.to_u64()].distance(w.bodies[0].x[l.b.to_u64()]) < l.rest * 1.2 } }
+    }
+}
+test "a whip's tip outruns the hand and far bodies stop" {
+    provide { std.tasks.PoolTasks } {
+        let w = World { air: Air { wind: math.Vec3.ZERO } }
+        let whip = Body.rope(Rope { from: math.Vec3.new(0.0, 2.0, 0.0), to: math.Vec3.new(2.5, 2.0, 0.0), slack: 1.0, radius: 0.012, taper: 0.15, hold_to: false }, ROPE)
+        whip.unpin(0)
+        whip.pin_bone(0, 0, math.Vec3.ZERO)
+        let _ = w.add(move whip)
+        let (hand, tip): (f32, f32) = (0.0, 0.0)
+        for t in 0..40u32 {
+            // The hand goes forward and stops.
+            let s = std.f32.min(t.to_f32() / 12.0, 1.0)
+            w.bodies[0].pose_bones([math.Mat4.from_translation(math.Vec3.new(-1.6 * s * s, 2.0, 0.0))])
+            w.tick([])
+            hand = hand.max(w.bodies[0].v[0].length())
+            tip = tip.max(w.bodies[0].v[w.bodies[0].v.len() - 1].length())
+        }
+        assert tip > hand * 1.5
+        w.focus(math.Vec3.new(0.0, 2.0, 200.0), 5.0)
+        assert w.bodies[0].detail == 3
+        let before = w.bodies[0].x[5]
+        w.tick([])
+        assert w.bodies[0].x[5].distance(before) == 0.0
+        w.focus(math.Vec3.new(0.0, 2.0, 1.0), 5.0)
+        assert w.bodies[0].detail == 0
+    }
+}
