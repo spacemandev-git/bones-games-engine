@@ -8,7 +8,7 @@ tools/bones record --check data/my_game                  or: tools/blood build r
 build/record_check data/my_game --with data/again        the same episodes, played or drawn again: states bit for bit, cameras, pictures
 build/record_check --sample data/sample                  writes a small set with exact labels, to try a reader or a loader on
 build/record_check --sheet data/my_game out.png 12 3    12 moments from all over the set as one picture, all layers side by side; 3 is any number, or name frames: E000001-000040
-build/record_check --film data/my_game E000001 | ffmpeg -f rawvideo -pix_fmt rgb24 -s 1920x1080 -r 60 -i - film.mp4     one layer after the other; with `bands` all at once
+build/record_check --film data/my_game E000001 | ffmpeg -f rawvideo -pix_fmt rgb24 -s 1920x1080 -r 60 -i - film.mp4     one layer after the other; with `bands` all at once, `half` for half the size, `at=1.2,2.4` for the seconds of the changes
 build/record_check data/my_game --quick                  two stretches of every episode; --no-sum leaves out SHA-256
 ```
 
