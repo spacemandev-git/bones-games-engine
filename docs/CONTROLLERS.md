@@ -51,7 +51,7 @@ In a browser a page learns of a pad only after a press on it, and only while the
 ## Numbers
 
 Everything for pads adds 17.5 KB (gzip) to the browser build of `start_tiles`, 1.9 %: drawn signs, reading eight pads, families, shakes, the pointer, menus. With `k.pads_page()`, as it ships, it is 32.4 KB, 3.6 %. A frame of `start_tiles` without a pad takes 0.148 ms with it and without it (nothing drawn, best of five runs, a busy Linux PC).
-From the title to won results with a pad alone, in runs without a window: `start_third`, `first`, `top`, `side`, `tiles` (with `CALM=1`), `click`, `race`, `flight` and `boat`.
+`tools/bones playtest NAME --pad` reaches every goal in all eleven starters that have goals, without a key: `start_first`, `third`, `side`, `top`, `tiles`, `click`, `race`, `flight`, `boat`, `coop` and `world` (`top`, `tiles` and `boat` with `CALM=1`; without it the tester lost). In `first` and `third` the same presses also lead from the title to the results.
 
 ## Ten minutes with a real pad
 
@@ -77,3 +77,4 @@ You need a gamepad, this repository and no knowledge of the engine. Note the nam
 - Two pads of the same make that give no serial number may change places when both are pulled and come back.
 - The touchpad moves no pointer; `app.Gyro.finger` says where the finger is.
 - The keyboard on the screen writes Latin letters only.
+- `stage`, on which the game `starter` stands, moves its hero by the first pad alone, with a dead zone of its own that the settings do not reach.
