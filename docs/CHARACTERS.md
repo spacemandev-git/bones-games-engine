@@ -52,6 +52,7 @@ Three looks draw the same words in three ways. Choose one and keep to it for all
 | see what there is, with pictures | `… list haircuts`, `beards`, `wardrobe`, `gear`, `poses`, `moods`, `faces`, `moves`, each with `--look facet\|painted\|real` |
 | look a word up | `… words face` |
 | get ideas | `… random 12 --look real --style city` (or `folk`, `sport`, `work`, `fantasy`) |
+| a face as in life for every number | `… sheet person:12`, `"person:12:woman age=70 tone=0.8"`; `… text person:12` gives its recipe to go on from |
 | read a ready character | `… text ranger` |
 
 Views are `front side back other three portrait face profile nape chest hands feet`. In place of `hero` you may give a text file, the recipe itself,
@@ -164,8 +165,9 @@ mood happy
 ```
 
 - Large simple forms and full colours. Two warm and one cool colour are enough; let the scarf or the sash be the brightest.
-- Its own cuts are `swept side crop bun`; the other cuts are drawn in strands, as in `real`, and stand out beside them. Its own tops are `tunic` and `bodice`, without sleeves, over an arm in
-  one piece with the trunk: dress arms with `wraps` and `ring`.
+- Its own cuts are `swept side crop bun`, in broad locks. The other cuts work too, drawn in fine strands: next to painted people with broad locks they look like another hand.
+- Its own tops are `tunic`, `dress`, `bodice` and `tanktop`, without sleeves, over arm and trunk in one piece: dress such arms with `wraps` and `ring`. Tops with sleeves (`tshirt`, `hoodie`,
+  `uniform_shirt`) fit as well. Leave out `jerkin` and `apron`, whose shoulders come out ragged here; `bodice` and `tunic of=leather` do their work.
 - Eyes may be larger here (`eye=1.2`), hands and feet a tenth larger.
 
 ### Real: `look real`
@@ -185,6 +187,12 @@ pose relaxed
 ```
 
 - Colours of life are dull. Take clothes from the plain words (`charcoal navy olive sand denim`), and one garment with a clear colour.
+- Faces: a `shape`, then two or three numbers. In every look `jaw chin nose cheeks brow lip eye`; in `real` also `wide` (cheekbones), `mouth` (its width), `hump` (the bridge of the nose, below 0
+  bent in), `broad` (the nose), `slant` and `open` (the eyes), `corners` (of the mouth), and `grin curl bare` for its own smile. `check` names every number the look does not draw.
+- Lips take their colour from the skin; `colours lips=` is for paint on them. Leave `eye cheeks nose` out for children: `age=9` sets them, with the larger skull.
+- Hair: `hair NAME` with any of the cuts, and numbers on the same line. `length`, `volume`, `part`, `fringe` first; then `layers` (steps in the length), `rough` (uncombed), `wisps` (loose hairs),
+  `short` (the sides), `over` (over the ears), `open` (how far the fringe parts). `ponytail`, `bun` and `braid` are drawn back: `tied` is the height of the knot (0.04 at the nape, 0.2 at the crown), `tie`
+  the colour of the band. `ring` makes ringlets of that radius (0.004 to 0.008; larger ones show the scalp), `puff` a round head of tight coils of that depth.
 - Skin between `#5a3a28` and `#e3b596`; hair is darker than you think: blond is `#a5834f`.
 - Eyes that show white all round look frightened. `eye=0.8` to `0.9`, `lash` below 0.6, `age=0.2` from thirty on.
 - Something over something: a T-shirt alone looks bare; an open jacket over it does not.
