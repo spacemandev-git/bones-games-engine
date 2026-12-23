@@ -130,10 +130,10 @@ colours skin=#b9825c hair=#2a1c18 eyes=#5a7d4a main=#3f5a4c second=#4a4038 trim=
 body age=28 sex=female build=athletic height=1.72 heads=7.3
 face shape=heart jaw=0.95 nose=0.95 brow=1.1
 hair ponytail
-wear longsleeve color=cream low=1.05
+wear longsleeve color=cream low=1.05 ease=0.004
 wear hose
 wear long_boots
-wear jerkin ease=0.03
+wear jerkin ease=0.04
 wear bracers
 wear hooded_cloak
 wear sword_belt
@@ -261,7 +261,7 @@ look real
 hair crop
 wear undershirt low=1.05
 wear hose
-vest of=wool color=rust trim=rust*0.6 top=1.0 low=0.55 open=0 flare=0.40 pleats=16 depth=0.03 ease=+0.015
+vest of=wool color=rust trim=rust*0.6 top=1.0 low=0.55 open=0 flare=0.55 pleats=16 depth=0.03 ease=+0.015
 wear long_boots
 ```
 
@@ -278,7 +278,7 @@ When it is right, give it a name, and all people of the game can wear it. `@colo
 
 ```blood
 const MINE: [(str, str, str); 3] = [
-    ("garment", "kilt", "vest of=wool color=@color:rust trim=@trim:rust*0.6 top=1.0 low=0.55 open=0 flare=0.40 pleats=16 depth=0.03 ease=+0.015")
+    ("garment", "kilt", "vest of=wool color=@color:rust trim=@trim:rust*0.6 top=1.0 low=0.55 open=0 flare=0.55 pleats=16 depth=0.03 ease=+0.015")
     ("cut", "shaggy", "hair cut=side length=0.13 volume=1.2 part=0.7 over=1 layers=1.2 rough=0.6")
     ("pose", "waiting", "loop; breathe 3; 0 idle hips right 0.04 hand_l fist; 2 idle hips right 0.05 hand_l relaxed")
 ]
