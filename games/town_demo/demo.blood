@@ -30,6 +30,7 @@ fn clouds() -> geo.Mesh {
 struct World { town: town.Town, ids: Vec<u32>, open: Vec<f32>, ground: geo.Heights, hills: Vec<u32> = [], water: Vec<u32> = [] }
 pub struct Game {
     app: app.App
+    film: film.Film
     frame: gfx.Frame
     batch: gfx.Batch
     worlds: Vec<World>
@@ -135,13 +136,14 @@ fn load(mut b: gfx.Batch, r: town.Recipe, move g: geo.Heights) -> World needs { 
 pub fn init() -> Game needs { rhi.Host, rhi.Plat } {
     let a = app.App.open("Bones town", 1280, 720)
     let f = gfx.Frame.new()
+    let crew = film.Film.open(mut a, mut f)
     let b = gfx.Batch.new(f)
     let r = town.Town.describe(app.env("RECIPE") ?? "timber river village with a chapel, an inn, a smithy and a market")
     r.seed = number("SEED", r.seed.to_f32()).to_u32()
     let worlds: Vec<World> = [load(mut b, r, land())]
     let view = number("VIEW", 1.0).to_u32()
     if app.env("RECIPE").is_none() { worlds.push(load(mut b, town.Town.describe("floating islands with a palace"), geo.Heights.flat(2, 1.0))) }
-    let g = Game { app: a, frame: f, batch: b, worlds, eye: math.Vec3.ZERO, yaw: 0.0, pitch: 0.0, fov: number("FOV", 0.95) }
+    let g = Game { app: a, film: crew, frame: f, batch: b, worlds, eye: math.Vec3.ZERO, yaw: 0.0, pitch: 0.0, fov: number("FOV", 0.95) }
     g.look(view)
     let at = point("EYE", g.eye)
     if app.env("EYE").is_some() { g.aim(at, point("AIM", math.Vec3.ZERO)) }
@@ -186,6 +188,7 @@ fn Game.forward(g: Game) -> math.Vec3 { v3(-(g.yaw.sin()) * g.pitch.cos(), g.pit
 
 pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat } {
     if !g.app.begin() { return }
+    g.film.begin(mut g.app)
     let start = std.perf.now_ns()
     for k in 0..4u32 { if g.app.input.hit(app.KEY_1 + k) { g.look(k + 1) } }
     let i = g.app.input
@@ -197,6 +200,8 @@ pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat } {
     let fwd = g.forward()
     let side = v3(g.yaw.cos(), 0.0, -(g.yaw.sin()))
     g.eye = g.eye.add(fwd.scale(-i.axis(app.KEY_W, app.KEY_S) * speed)).add(side.scale(i.axis(app.KEY_A, app.KEY_D) * speed))
+    let lens = g.film.camera(mut g.frame, g.app, gfx.Camera { eye: g.eye, target: g.eye.add(g.forward()), fov: g.fov })
+    if g.film.on { g.eye = lens.eye }
     let at = g.world()
     g.batch.clear()
     for h in g.worlds[at].hills { g.batch.push(h, math.Mat4.IDENTITY) }
@@ -236,22 +241,27 @@ pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat } {
         env.horizon = env.horizon.scale(0.22)
         env.exposure = 1.5
     }
-    g.frame.begin(g.app.w, g.app.h, g.app.time, gfx.Camera { eye: g.eye, target: g.eye.add(g.forward()), fov: g.fov }, env, lights)
+    let air = g.film.light(mut g.frame, g.app, lens.eye, env)
+    g.frame.begin(g.app.w, g.app.h, g.app.time, lens, air, lights)
     let c = rhi.Cmd.new()
     for k in 0..gfx.CASCADES {
         g.frame.begin_shadow(mut c, k)
         g.batch.cast(mut c)
         c.end()
     }
+    g.film.compute(g.frame, mut c)
     g.frame.begin_opaque(mut c)
     g.batch.draw(mut c)
+    g.film.sky_draw(mut c)
     c.end()
     g.frame.begin_late(mut c)
+    g.film.sky_late(mut c)
     g.batch.draw_late(mut c)
     c.end()
     g.frame.finish(mut c)
     let _ = c.submit()
     g.record_ns = std.num.min(g.record_ns, std.perf.now_ns() - start)
+    g.film.end(mut g.app)
     g.app.end()
 }
 pub fn main() -> u8 {

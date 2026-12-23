@@ -5,6 +5,7 @@ namespace foliage_demo
 
 pub struct Game {
     app: app.App
+    film: film.Film
     frame: gfx.Frame
     land: geo.Heights
     turf: foliage.Turf
@@ -135,6 +136,7 @@ fn point(text: str) -> Option<math.Vec3> {
 pub fn init() -> Game needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
     let a = app.App.open("Bones foliage", 1280, 720)
     let f = gfx.Frame.new()
+    let crew = film.Film.open(mut a, mut f)
     let name = app.env("SCENE") ?? "meadow"
     let s = scene_of(name)
     let recipes = s.recipes
@@ -175,11 +177,12 @@ pub fn init() -> Game needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
     let shafts = rhi.pipeline(rhi.PipelineDesc { vs: sh, fs: sh, layouts: [f.layout], depth_format: gfx.DEPTH, depth_write: false, depth_cmp: .Always, samples: gfx.SAMPLES, targets: [rhi.Target { format: gfx.HDR, blend: .Additive }] })
     let batch = gfx.Batch.new(f)
     let ball = batch.add_mesh(geo.sphere(0.5, 40), geo.Material { albedo: v3(0.55, 0.16, 0.05), rough: 0.45 })
-    Game { app: a, batch, ball, best: Vec.filled(12, 1000.0f32), shafts, haze: s.shafts, frame: f, land: s.land, turf, grass, has_grass: s.grass, forest, scatter, env: s.env, eye, yaw: d.x.atan2(-d.z), pitch: d.y.asin(), scene: name, fly: if s.grass { 5.0 } else { 90.0 } }
+    Game { app: a, film: crew, batch, ball, best: Vec.filled(12, 1000.0f32), shafts, haze: s.shafts, frame: f, land: s.land, turf, grass, has_grass: s.grass, forest, scatter, env: s.env, eye, yaw: d.x.atan2(-d.z), pitch: d.y.asin(), scene: name, fly: if s.grass { 5.0 } else { 90.0 } }
 }
 
 pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat } {
     if !g.app.begin() { return }
+    g.film.begin(mut g.app)
     let t0 = std.perf.now_ns()
     let i = g.app.input
     if i.button[1] {
@@ -192,7 +195,8 @@ pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat } {
     g.eye = g.eye.add(fwd.scale(i.axis(app.KEY_S, app.KEY_W) * step)).add(right.scale(i.axis(app.KEY_A, app.KEY_D) * step)).add(v3(0.0, i.axis(app.KEY_Q, app.KEY_E) * step, 0.0))
     g.eye.y = std.f32.max(g.eye.y, g.land.height(g.eye.x, g.eye.z) + 0.25)
     let cam = gfx.Camera { eye: g.eye, target: g.eye.add(fwd), fov: if g.scene == "aerial" { 0.8 } else { 0.95 } }
-    g.frame.begin(g.app.w, g.app.h, g.app.time, cam, g.env, [])
+    let (lens, air) = g.film.view(mut g.frame, g.app, cam, g.env)
+    g.frame.begin(g.app.w, g.app.h, g.app.time, lens, air, [])
     g.forest.sync(mut g.scatter)
     g.turf.upload(g.frame)
     let c = rhi.Cmd.new()
@@ -200,6 +204,7 @@ pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat } {
     draw_all(mut g, mut c)
     let _ = c.submit()
     g.cpu_ns = std.perf.now_ns() - t0
+    g.film.end(mut g.app)
     g.app.end()
     for k in 0..12u32 { if rhi.timing(k) > 0.0 { g.best[k.to_u64()] = std.f32.min(g.best[k.to_u64()], rhi.timing(k)) } }
 }
@@ -221,13 +226,16 @@ fn draw_all(mut g: Game, mut c: rhi.Cmd) needs { rhi.Host } {
         g.forest.cast(mut c, k)
         c.end()
     }
+    g.film.compute(g.frame, mut c)
     g.frame.begin_opaque(mut c)
     g.batch.draw(mut c)
     g.forest.draw(mut c)
     if g.has_grass { g.grass.draw(g.turf, mut c) }
     g.turf.draw(mut c)
+    g.film.sky_draw(mut c)
     c.end()
     g.frame.begin_late(mut c)
+    g.film.sky_late(mut c)
     if g.haze > 0.0 {
         c.pipeline(g.shafts)
         c.draw_range(3, 1, 0, (g.haze * 100000.0).to_u32())
