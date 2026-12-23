@@ -18,7 +18,8 @@ Every picture is a frame from the engine. More pictures, sounds and two games to
 
 ## Quick start
 
-You need macOS on Apple silicon (the only system that games have run on so far), Xcode's command line tools, Node, `cmake`, and LLVM's `lld` for browser builds: `brew install node cmake lld`.
+You need macOS on Apple silicon with Xcode's command line tools, Node, `cmake`, and LLVM's `lld` for browser builds: `brew install node cmake lld`.
+On Linux: Clang 16 or newer, Node, `cmake`, `unzip`, `lld` 23 for browser builds, a Vulkan driver, and the X11 or Wayland and audio development packages.
 
 ```sh
 # 1. The Blood compiler
@@ -202,7 +203,7 @@ From start to finish: [docs/AGENTS_GUIDE.md](docs/AGENTS_GUIDE.md). Rules of thi
 | --- | --- |
 | macOS, Apple silicon | Works. Everything here was made and measured on it. |
 | Browser: Chromium | Works, through WebGPU. One thread. |
-| Linux, x86-64 and arm64 | Builds, and passes every test that needs no graphics card. Games have not been confirmed to run. |
+| Linux, x86-64 and arm64 | Native: all 30 demos run on two NVIDIA cards (Vulkan), tried without a window so far. Browser games on Linux are still being checked. |
 | Windows | No build yet. |
 | Other browsers, phones | Never tried. |
 | Consoles | No. |

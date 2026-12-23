@@ -1,0 +1,175 @@
+/// Rigid bodies.
+namespace same
+
+/// Everything `phys` can do: the mixed world of `phys_bench`, and a row of machines with motors, springs, ropes and breaking welds.
+pub struct Yard { w: phys.World, m: phys_bench.Mixed, motors: Vec<u32> = [], cubes: Vec<u32> = [], events: Sum = Sum {}, bytes: Vec<u8> = [], kept: phys_bench.Mixed, kept_events: Sum = Sum {} }
+pub fn Yard.new() -> Yard {
+    let w = phys.World.new()
+    let m = phys_bench.mixed(mut w)
+    let y = Yard { w: move w, m, kept: m }
+    y.machines()
+    y
+}
+fn Yard.machines(mut y: Yard) {
+    let bar = y.w.box(v3(2.0, 0.2, 0.4))
+    let cube = y.w.box(v3(0.5, 0.5, 0.5))
+    let ball = y.w.sphere(0.3)
+    let pin = y.w.capsule(0.15, 1.0)
+    for i in 0..6u32 {
+        let at = v3(-20.0 + i.to_f32() * 4.0, 7.0, -20.0)
+        let arm = y.w.add(phys.BodyDesc { shape: bar, pos: at, mass: 20.0 })
+        let j = y.w.hinge(phys.WORLD, arm, at, math.Vec3.Z, 1.0, -1.0)
+        y.w.drive(j, 3, phys.Drive { mode: .Speed, target: 1.0 + i.to_f32(), most: 400.0 })
+        y.motors.push(j)
+        // Weights on a rope, a rail, a spring, a shoulder and a weld that will not hold for long.
+        let b = y.w.add(phys.BodyDesc { shape: if i % 2 == 0 { cube } else { ball }, pos: at.add(v3(1.0, -1.2, 0.0)), restitution: 0.3, events: true })
+        let _ = y.w.rope(arm, b, at.add(v3(0.9, 0.0, 0.0)), at.add(v3(1.0, -1.0, 0.0)), 0.0, 1.4)
+        let s = y.w.add(phys.BodyDesc { shape: cube, pos: at.add(v3(0.0, 0.0, 3.0)), rolling: 0.0 })
+        let r = y.w.slider(phys.WORLD, s, at.add(v3(0.0, 0.0, 3.0)), math.Vec3.Y, -2.0, 2.0)
+        y.w.drive(r, 0, phys.Drive { mode: .Spring, target: 0.5, hertz: 1.0 + i.to_f32() * 0.3, damping: 0.05, most: 100000.0 })
+        y.motors.push(r)
+        let c = y.w.add(phys.BodyDesc { shape: pin, pos: at.add(v3(0.0, 0.0, -3.0)), gravity: 0.5 })
+        let _ = y.w.cone_twist(phys.WORLD, c, at.add(v3(0.0, 0.5, -3.0)), math.Vec3.Y, 0.6, -0.5, 0.5)
+        y.w.kick(c, v3(i.to_f32() * 3.0, 0.0, 6.0))
+        let d = y.w.add(phys.BodyDesc { shape: cube, pos: at.add(v3(0.5, 0.0, 3.0)), density: 3000.0 })
+        let k = y.w.weld(s, d, at.add(v3(0.25, 0.0, 3.0)))
+        y.w.set_break(k, 2500.0 + i.to_f32() * 2500.0, 0.0)
+        y.cubes.push(b)
+        y.cubes.push(d)
+    }
+}
+fn Yard.tick(mut p: Yard) needs { std.tasks.Tasks } {
+    let d = dice(11, p.w.tick)
+    p.m.act(mut p.w)
+    if p.w.tick % 90 == 45 { p.w.drive(p.motors[d.below(12).to_u64()], 3, phys.Drive { mode: .Speed, target: d.span(-6.0, 6.0), most: 600.0 }) }
+    let id = p.cubes[d.below(p.cubes.len().to_u32()).to_u64()]
+    if p.w.tick % 70 == 3 { p.w.teleport(id, v3(d.span(-8.0, 8.0), 12.0, d.span(-8.0, 8.0)), math.Quat.from_rotation_x(d.unit())) }
+    if p.w.tick % 50 == 7 { p.w.push_at(id, v3(d.span(-900.0, 900.0), 500.0, 0.0), p.w.center(id).add(v3(0.1, 0.0, 0.2))) }
+    // A push far too weak to see, but not to count.
+    if p.w.tick % 50 == 8 { p.w.push(id, v3(1.0e-24, 0.0, 0.0)) }
+    p.w.step()
+    for e in p.w.events {
+        p.events.u((e.a.to_u64() << 32) | e.b.to_u64())
+        p.events.f(e.impulse)
+        p.events.v(e.pos)
+    }
+    if p.w.ray(v3(d.span(-20.0, 20.0), 20.0, d.span(-20.0, 20.0)), v3(d.span(-0.3, 0.3), -1.0, 0.1).normalize_or_zero(), 40.0, phys.Filter {}) is .Some(h) {
+        p.events.v(h.pos)
+        p.events.u(h.id.to_u64())
+    }
+}
+impl Play for Yard {
+    fn hash(mut p: Yard) -> u64 {
+        let s = p.events
+        s.u(p.w.hash())
+        s.v(p.m.who.pos)
+        s.v(p.m.who.vel)
+        s.h
+    }
+    fn save(mut p: Yard) {
+        p.bytes = p.w.snapshot()
+        p.kept = p.m
+        p.kept_events = p.events
+    }
+    fn load(mut p: Yard) {
+        assert p.w.restore(p.bytes) == ""
+        p.m = p.kept
+        p.events = p.kept_events
+    }
+    fn fresh(p: Yard) -> Yard {
+        let q = Yard.new()
+        q.bytes = p.bytes.clone()
+        q.kept = p.kept
+        q.kept_events = p.kept_events
+        q.load()
+        q
+    }
+}
+
+/// Mixed bodies in a pit, stirred by a blast now and then so that they never all sleep.
+pub struct Heap { w: phys.World, n: u32, bytes: Vec<u8> = [] }
+pub fn Heap.new(n: u32) -> Heap {
+    let w = phys.World.new()
+    phys_bench.floor(mut w, 400.0)
+    phys_bench.heap(mut w, n, 1)
+    Heap { w: move w, n }
+}
+fn Heap.tick(mut p: Heap) needs { std.tasks.Tasks } {
+    if p.w.tick % 150 == 149 {
+        let d = dice(3, p.w.tick)
+        p.w.blast(v3(d.span(-6.0, 6.0), 0.5, d.span(-6.0, 6.0)), 9.0, 900.0)
+    }
+    p.w.step()
+}
+impl Play for Heap {
+    fn hash(mut p: Heap) -> u64 { p.w.hash() }
+    fn save(mut p: Heap) { p.bytes = p.w.snapshot() }
+    fn load(mut p: Heap) { assert p.w.restore(p.bytes) == "" }
+    fn fresh(p: Heap) -> Heap {
+        let q = Heap.new(p.n)
+        q.bytes = p.bytes.clone()
+        q.load()
+        q
+    }
+}
+
+/// A small world where bodies and joints come and go all the time: nothing may pile up.
+pub struct Litter { w: phys.World, live: Vec<u32> = [], events: Sum = Sum {}, bytes: Vec<u8> = [], kept: Vec<u32> = [], kept_events: Sum = Sum {} }
+pub fn Litter.new() -> Litter {
+    let w = phys.World.new()
+    phys_bench.floor(mut w, 60.0)
+    for k in 0..4u32 { let _ = Litter.shape(mut w, k) }
+    Litter { w: move w }
+}
+fn Litter.shape(mut w: phys.World, k: u32) -> u32 {
+    match k {
+        0 => w.box(v3(0.6, 0.4, 0.5))
+        1 => w.sphere(0.3)
+        2 => w.capsule(0.2, 1.0)
+        _ => w.cylinder(0.3, 0.5)
+    }
+}
+fn Litter.tick(mut p: Litter) needs { std.tasks.Tasks } {
+    let d = dice(17, p.w.tick)
+    if p.w.tick % 7 == 0 {
+        if p.live.len() >= 30 {
+            let k = d.below(30).to_u64()
+            p.w.remove(p.live[k])
+            p.live[k] = p.live[29]
+            p.live.truncate(29)
+        }
+        let shape = Litter.shape(mut p.w, d.below(4))
+        let pos = v3(d.span(-4.0, 4.0), 3.0, d.span(-4.0, 4.0))
+        let id = p.w.add(phys.BodyDesc { shape, pos, vel: v3(d.span(-3.0, 3.0), 0.0, d.span(-3.0, 3.0)), events: true })
+        if p.live.len() > 0 && d.below(3) == 0 { let _ = p.w.rope(id, p.live[p.live.len() - 1], pos, p.w.center(p.live[p.live.len() - 1]), 0.0, 5.0) }
+        p.live.push(id)
+    }
+    p.w.step()
+    for e in p.w.events { p.events.f(e.impulse) }
+}
+impl Play for Litter {
+    fn hash(mut p: Litter) -> u64 {
+        let s = p.events
+        s.u(p.w.hash())
+        s.us(p.live)
+        s.h
+    }
+    fn save(mut p: Litter) {
+        p.bytes = p.w.snapshot()
+        p.kept = p.live.clone()
+        p.kept_events = p.events
+    }
+    fn load(mut p: Litter) {
+        assert p.w.restore(p.bytes) == ""
+        p.live = p.kept.clone()
+        p.events = p.kept_events
+    }
+    fn fresh(p: Litter) -> Litter {
+        let q = Litter.new()
+        q.bytes = p.bytes.clone()
+        q.kept = p.kept.clone()
+        q.kept_events = p.kept_events
+        q.load()
+        q
+    }
+}

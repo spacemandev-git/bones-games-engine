@@ -1,0 +1,125 @@
+/// Crowds.
+namespace same
+
+const HALF: f32 = 84.0
+/// People who walk between places while doors shut and blocks move; or ten thousand who cross a square.
+pub struct Folk { world: nav.World, mesh: nav.Mesh, crowd: nav.Crowd, search: nav.Search, big: bool, ticks: u64 = 0, trips: u64 = 0, block: u32 = 0, door: u16 = 0, squad: u32 = 0xffffffff, side: Vec<u32> = [], kept: Vec<Kept> = [] }
+/// `nav` has no snapshot of its own: a copy is one.
+struct Kept { world: nav.World, mesh: nav.Mesh, crowd: nav.Crowd, ticks: u64, trips: u64, squad: u32, side: Vec<u32> }
+
+fn block_at(k: u64) -> math.Mat4 { math.Mat4.from_translation(v3([0.0f32, 3.0, -4.0, 6.0][k % 4], 1.0, [0.0f32, 4.0, -3.0, -6.0][k % 4])) }
+pub fn Folk.town() -> Folk needs { std.tasks.Tasks } {
+    let w = nav.World.new()
+    w.ground(geo.Heights.from_fn(65, 1.0) { x, z => (x * 0.13).sin() * (z * 0.11).cos() * 1.2 })
+    // Terraces to jump on and drop from, a wall with a door, a ladder.
+    for i in 0..5u32 { let _ = w.add(geo.box(v3(4.0, 3.0, 4.0)), math.Mat4.from_translation(v3(-20.0 + i.to_f32() * 5.5, i.to_f32() * 0.5 - 0.6, -18.0))) }
+    let long = w.mesh(geo.box(v3(30.0, 5.0, 0.6)))
+    for x in [-17.0f32, 17.0] { let _ = w.place(long, math.Mat4.from_translation(v3(x, 1.0, 10.0)), nav.BLOCKED, true) }
+    let door = w.door(v3(0.0, 1.0, 10.0), v3(2.0, 2.0, 0.6), 0.0)
+    let _ = w.add(geo.box(v3(6.0, 8.0, 6.0)), math.Mat4.from_translation(v3(20.0, 0.0, -6.0)))
+    w.link(nav.Author { from: v3(16.4, 0.0, -6.0), to: v3(17.8, 4.0, -6.0), cost: 4.0 })
+    let block = w.add(geo.box(v3(3.0, 3.0, 3.0)), block_at(0))
+    let m = nav.Mesh.bake(w, nav.Bake {})
+    let f = Folk { mesh: move m, world: move w, crowd: nav.Crowd.new(), search: nav.Search.new(), big: false, block, door }
+    let d = Dice { s: 5 }
+    for _i in 0..300u32 { let _ = f.crowd.add(f.mesh, v3(d.span(-28.0, 28.0), 0.0, d.span(-28.0, 28.0)), nav.Body { speed: d.span(1.2, 2.4), radius: d.span(0.25, 0.35) }) }
+    let _ = f.crowd.route(f.mesh, [v3(-20.0, 0.0, 20.0), v3(20.0, 0.0, 20.0)], 0, 0.6)
+    f
+}
+fn edge(k: u32, along: f32) -> math.Vec3 {
+    let e = HALF - 2.0
+    if k == 0 { v3(e, 0.0, along) } else if k == 1 { v3(-e, 0.0, along) } else if k == 2 { v3(along, 0.0, e) } else { v3(along, 0.0, -e) }
+}
+pub fn Folk.arena(n: u32) -> Folk needs { std.tasks.Tasks } {
+    let w = nav.World.new()
+    let _ = w.add(geo.box(v3(HALF * 2.0, 1.0, HALF * 2.0)), math.Mat4.from_translation(v3(0.0, -0.5, 0.0)))
+    let stone = w.mesh(geo.box(v3(2.2, 4.0, 1.4)))
+    for i in 6..96u32 {
+        let (a, r) = (i.to_f32() * 2.39996, i.to_f32().sqrt() * 6.6)
+        let _ = w.place(stone, math.Mat4.from_translation(v3(a.cos() * r, 2.0, a.sin() * r)).mul(math.Mat4.from_rotation_y(-a)), nav.BLOCKED, true)
+    }
+    let m = nav.Mesh.bake(w, nav.Bake {})
+    let f = Folk { mesh: move m, world: move w, crowd: nav.Crowd.new(), search: nav.Search.new(), big: true }
+    for k in 0..4u32 {
+        let gates: Vec<math.Vec3> = [edge(k, i.to_f32() * 7.0 - 77.0) for i in 0..23u32]
+        let _ = f.crowd.route(f.mesh, gates, 0, 0.0)
+    }
+    let d = Dice { s: 6 }
+    while f.crowd.len() < n {
+        let p = v3(d.span(-82.0, 82.0), 0.0, d.span(-82.0, 82.0))
+        if !f.mesh.nearest(p, 0.05).found() { continue }
+        let id = f.crowd.add(f.mesh, p, nav.Body { speed: d.span(1.4, 2.0) })
+        f.crowd.send(id, id % 4)
+        f.side.push(id % 4)
+    }
+    f
+}
+/// Whoever reaches a side sets out for the opposite one.
+fn Folk.turn_back(mut p: Folk) {
+    for i in 0..p.crowd.len() {
+        if (i.to_u64() + p.ticks) % 16 != 0 { continue }
+        let (at, k) = (p.crowd.pos(i), p.side[i.to_u64()])
+        let far = if k == 0 { at.x } else if k == 1 { -at.x } else if k == 2 { at.z } else { -at.z }
+        if far < HALF - 5.0 { continue }
+        p.side[i.to_u64()] = k ^ 1
+        p.crowd.send(i, k ^ 1)
+    }
+}
+fn Folk.tick(mut p: Folk) needs { std.tasks.Tasks } {
+    if p.big { p.turn_back() } else {
+        let d = dice(41, p.ticks)
+        if p.ticks % 300 == 150 { p.mesh.set_door(p.door, !p.mesh.door_open(p.door)) }
+        if p.ticks % 200 == 199 {
+            p.world.move_shape(p.block, block_at(p.ticks / 200))
+            let _ = p.mesh.update(p.world)
+        }
+        if p.ticks % 600 == 30 {
+            let ids: Vec<u32> = [i for i in 0..12u32]
+            p.squad = p.crowd.march(p.mesh, ids, v3(d.span(-20.0, 20.0), 0.0, d.span(-5.0, 5.0)), nav.Formation.Wedge, 1.1)
+        }
+        for i in 12..p.crowd.len() {
+            let q = p.crowd.doing(i)
+            if q != .Idle && q != .Stuck || (i.to_u64() + p.ticks) % 32 != 0 { continue }
+            p.trips += 1
+            let e = dice(42, p.trips)
+            let k = e.below(20)
+            if k < 2 { p.crowd.send(i, 0) } else if k == 2 { p.crowd.follow(i, 20, 1.5) } else {
+                let near = p.mesh.nearest(v3(e.span(-28.0, 28.0), 0.0, e.span(-28.0, 28.0)), 3.0)
+                p.crowd.go(i, p.mesh.random_near(mut p.search, near, 6.0, nav.Filter {}, p.trips).pos)
+            }
+        }
+    }
+    p.crowd.tick(p.mesh)
+    p.ticks += 1
+}
+impl Play for Folk {
+    fn hash(mut p: Folk) -> u64 {
+        let s = Sum {}
+        for i in 0..p.crowd.len() {
+            s.v(p.crowd.pos(i))
+            s.v(p.crowd.velocity(i))
+            s.v(p.crowd.facing(i))
+            let l = p.crowd.leap(i)
+            s.f(l.1)
+        }
+        s.h
+    }
+    fn save(mut p: Folk) {
+        let k = Kept { world: p.world.clone(), mesh: p.mesh.clone(), crowd: p.crowd.clone(), ticks: p.ticks, trips: p.trips, squad: p.squad, side: p.side.clone() }
+        p.kept.clear()
+        p.kept.push(move k)
+    }
+    fn load(mut p: Folk) {
+        p.world = p.kept[0].world.clone()
+        p.mesh = p.kept[0].mesh.clone()
+        p.crowd = p.kept[0].crowd.clone()
+        p.ticks = p.kept[0].ticks
+        p.trips = p.kept[0].trips
+        p.squad = p.kept[0].squad
+        p.side = p.kept[0].side.clone()
+    }
+    fn fresh(p: Folk) -> Folk {
+        let k = p.kept[0].clone()
+        Folk { world: k.world.clone(), mesh: k.mesh.clone(), crowd: k.crowd.clone(), search: nav.Search.new(), big: p.big, ticks: k.ticks, trips: k.trips, block: p.block, door: p.door, squad: k.squad, side: k.side.clone() }
+    }
+}
