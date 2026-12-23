@@ -112,7 +112,7 @@ The clay is skinned with surface nets (S. Gibson, 1998) and evened out after G. 
 | --- | --- | --- |
 | ranger | 67,918 / 18,140 / 7,016 | 30 ms |
 | explorer | 56,040 / 13,648 / 4,850 | 22 ms |
-| knight | 80,802 / 21,556 / 8,258 | 27 ms |
+| knight | 80,114 / 21,228 / 8,138 | 27 ms |
 | witch | 74,822 / 18,552 / 6,870 | 29 ms |
 | robot | 19,948 / 6,322 / 2,506 | 8 ms |
 | fox | 64,362 / 16,238 / 6,972 | 25 ms |
