@@ -1,21 +1,27 @@
 // tools/site-cards.mjs OUT: makes the gallery of the page in OUT/index.html from site/demos.txt, and copies what each demo needs.
-// Called by tools/build-site.sh. A demo without a build is not copied; one without a still gets no card.
+// Called by tools/build-site.sh. A demo without a build is not copied; one without a still gets no card. Pictures that have a
+// small copy in site/img/small (tools/site-pictures.mjs) get a srcset.
 import { cpSync, existsSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs'
 import { basename, join } from 'node:path'
 const out = process.argv[2], repo = 'https://github.com/spacemandev-git/bones-games-engine', page = join(out, 'index.html')
 const esc = s => s.replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c])
 const bytes = d => readdirSync(d, { recursive: true }).map(f => join(d, f)).filter(f => statSync(f).isFile()).reduce((n, f) => n + statSync(f).size, 0)
 const size = n => n < 995e3 ? `${Math.ceil(n / 1e3)} KB` : `${(n / 1e6).toFixed(1)} MB`
+const small = existsSync('site/img/small') ? readdirSync('site/img/small').filter(f => f.endsWith('.webp')).map(f => f.slice(0, -5)) : []
 const demos = [], left = []
 for (const line of readFileSync('site/demos.txt', 'utf8').split('\n')) {
   if (!line.trim() || line.startsWith('#')) continue
   const [folder, name, what, keys = '', touch = ''] = line.split('|').map(s => s.trim()), id = basename(folder), build = join('site/demo', id), still = join(folder, 'still.webp')
   if (!what) throw Error(`site/demos.txt: "${line}" needs a folder, a name and what one does there`)
   if (!existsSync(join(build, 'game.wasm.gzip'))) { left.push(`${id}: no build`); continue }
-  const n = bytes(build) - (existsSync(join(build, 'small.webp')) ? statSync(join(build, 'small.webp')).size : 0), to = join(out, 'demo', id)
+  const part = f => existsSync(join(build, f)) ? statSync(join(build, f)).size : 0, film = part('film.mp4')
+  const n = bytes(build) - part('small.webp') - film - part('film.webp'), to = join(out, 'demo', id)
+  if (film > 2.5e6) throw Error(`the film of ${id} is over 2.5 MB`)
   cpSync('site/player.html', join(to, 'index.html'))
-  const d = { id, folder, name, what, keys, touch, n, still: existsSync(still) }
-  console.log(`${id.padEnd(16)} ${size(n).padStart(8)}${d.still ? '' : '   no still: not in the gallery'}`); demos.push(d)
+  const d = { id, folder, name, what, keys, touch, n, film, still: existsSync(still) }
+  // "Run: ShiftLeft" is a button for the thumb; any other text says what fingers do in a demo that listens to them itself.
+  const key = /^([^:]{1,12}): *([A-Z][A-Za-z0-9]+)$/.exec(touch); if (key) { d.button = `${key[1]}:${key[2]}`; d.touch = '' }
+  console.log(`${id.padEnd(16)} ${size(n).padStart(8)}${film ? `, film ${size(film)}` : '   no film: tools/film-demo.sh ' + id}${d.still ? '' : '   no still: not in the gallery'}`); demos.push(d)
   if (!d.still) continue
   if (statSync(still).size > 400 * 1024) throw Error(`${still} is over 400 KB`)
   cpSync(still, join(to, 'still.webp'))
@@ -39,7 +45,7 @@ fill('<!-- @PLAY-LINK@ -->', cards.length ? '<a href="#play">Play</a>' : '')
 fill('<!-- @PLAY@ -->', cards.length ? `<section class="play cut" id="play">
   <div class="wrap">
     <h2>Play</h2>
-    <p class="lead">These run here, in the page. Nothing is loaded until you press Play.</p>
+    <p class="lead">These run here, in the page. Nothing is loaded until you press Play. A browser that cannot run them shows a film instead.</p>
     <ul class="demos">
     ${cards.map(card).join('\n    ')}
     </ul>
@@ -47,6 +53,13 @@ fill('<!-- @PLAY@ -->', cards.length ? `<section class="play cut" id="play">
 </section>` : '')
 html = html.replace(/(<button[^>]* data-live="([^"]+)")/g, (all, tag, id) => {
   const d = demos.find(d => d.id === id); if (!d) throw Error(`the page has a button for ${id}, which has no build`)
-  return `${tag} data-name="${esc(d.name)}" data-bytes="${d.n}" data-size="${size(d.n)}" data-keys="${esc(d.keys)}" data-touch="${esc(d.touch)}"`
+  return `${tag} data-name="${esc(d.name)}" data-bytes="${d.n}" data-size="${size(d.n)}" data-keys="${esc(d.keys)}" data-touch="${esc(d.touch)}"${d.button ? ` data-button="${esc(d.button)}"` : ''}${d.film ? ` data-film="demo/${id}/film.mp4" data-film-size="${size(d.film)}" data-poster="demo/${id}/film.webp"` : d.still ? ` data-poster="demo/${id}/still.webp"` : ''}`
 })
+// Phones take the small copy: twice as many pixels as they are wide are plenty.
+html = html.replace(/<img ([^>]*)src="img\/([\w-]+)\.webp"([^>]*)>/g, (all, a, name, b) => {
+  if (!small.includes(name) || /srcset/.test(all)) return all
+  const full = +/width="(\d+)"/.exec(all)[1], third = name === 'flight' ? '100vw' : '(min-width: 87rem) 52rem, 60vw'
+  return `<img ${a}src="img/${name}.webp" srcset="img/small/${name}.webp 800w, img/${name}.webp ${full}w" sizes="(max-width: 760px) 66vw, ${third}"${b}>`
+})
+html = html.replace('id="shown-img"', `id="shown-img" data-small="${small.join(' ')}"`)
 writeFileSync(page, html)

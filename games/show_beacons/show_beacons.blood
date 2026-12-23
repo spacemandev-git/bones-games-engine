@@ -1,0 +1,501 @@
+/// A keeper climbs a headland at dusk and lights five carved towers. Each fire wakes the next part of the coast.
+/// WASD, arrows, left stick or a thumb on the left: walk; Shift runs. Drag, right stick or a thumb on the right: look. M: sound.
+/// For tools: WARP=seconds plays that long first, LIT=n starts with n fires, YAW, PITCH and FAR place the camera.
+namespace show_beacons
+
+const TICK: f32 = 0.016666668
+struct Tower { at: math.Vec3, turn: f32, since: f32 = -1.0 }
+
+/// Window, renderer and interface: there from the first frame, before there is a world.
+pub struct Shell {
+    app: app.App
+    agent: agent.Agent
+    frame: gfx.Frame
+    ui: ui.Ui
+    paint: ui.Painter
+    pad: ui.Pad
+    stage: Stage = Stage.Dark
+    step: u32 = 0
+}
+/// The world is built in steps, one a frame, so that the picture keeps moving meanwhile.
+enum Stage { Dark, Land(Land), Play(Game), Gone }
+struct Land {
+    map: terrain.Map
+    view: Option<terrain.View> = .None
+    batch: gfx.Batch
+    m_tower: u32 = 0
+    m_runes: Vec<u32> = []
+    away: Option<geo.Heights> = .None
+    near: Option<geo.Heights> = .None
+    turf: Option<foliage.Turf> = .None
+    sky: Option<sky.Sky> = .None
+    sea: Option<water.Water> = .None
+    fx: Option<vfx.Vfx> = .None
+    coast: Option<Coast> = .None
+    who: Option<cast.Cast> = Option<cast.Cast>.None
+}
+pub struct Game {
+    batch: gfx.Batch
+    sky: sky.Sky
+    sea: water.Water
+    map: terrain.Map
+    view: terrain.View
+    turf: foliage.Turf
+    grass: foliage.Grass
+    near: geo.Heights
+    fx: vfx.Vfx
+    coast: Coast
+    sound: Sound
+    keeper: Keeper
+    trail: Vec<math.Vec3>
+    towers: Vec<Tower>
+    m_tower: u32
+    m_runes: Vec<u32>
+    fire: vfx.Known
+    answer: vfx.Known
+    flame: vfx.Playing
+    yaw: f32 = 0.46
+    pitch: f32 = 0.07
+    far: f32 = 5.0
+    /// 0 behind the keeper .. 1 high over the summit, looking back along the fires.
+    away: f32 = 0.0
+    /// Seconds since the camera was last turned by hand.
+    looked: f32 = 100.0
+    /// Somebody has taken over; until then the keeper walks alone.
+    driven: bool = false
+    drive_time: f32 = 0.0
+    /// 0 sunset .. 1 night. Follows the fires.
+    dusk: f32 = 0.0
+    carry: f32 = 0.0
+    clock: f64 = 0.0
+    shown: f32 = 0.0
+    thumb: Option<app.Touch> = Option<app.Touch>.None
+}
+
+fn number(name: str, other: f32) -> f32 needs { rhi.Plat } { if app.env(name) is .Some(s) { (std.num.parse_f64(s) ?? 0.0).to_f32() } else { other } }
+pub fn init() -> Shell needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
+    let a = app.App.open("The Beacons", 1280, 720)
+    let f = gfx.Frame.new()
+    f.post.target_ms = number("TARGET_MS", 11.0)
+    f.post.bloom = 0.075
+    f.post.contrast = 1.08
+    f.post.vignette = 0.28
+    Shell { app: a, agent: agent.Agent.open(), frame: f, ui: ui.Ui.new(), paint: ui.Painter.new(), pad: ui.Pad.new() }
+}
+const STEPS: u32 = 13
+/// Builds the next piece of the world.
+fn Shell.build(mut s: Shell) needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
+    let t0 = rhi.Plat.now_ms()
+    let n = s.step
+    s.step += 1
+    s.stage = match std.mem.replace(mut s.stage, Stage.Gone) {
+        .Dark => if n == 0 { .Dark } else { .Land(Land { map: build_land(), batch: gfx.Batch.new(s.frame) }) }
+        .Land(l) => s.add(move l, n)
+        .Play(g) => .Play(move g)
+        .Gone => .Gone
+    }
+    app.log("step $n: ${(rhi.Plat.now_ms() - t0).round()} ms")
+}
+fn Shell.add(mut s: Shell, move l: Land, n: u32) -> Stage needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
+    if n == 2 {
+        l.m_tower = made(mut l.batch, TOWER, "", model.Bake { ao_rays: 10, texture: 256 })
+    } else if n == 3 {
+        l.m_runes = [made(mut l.batch, RUNES, "n=${i}", model.Bake { ao_rays: 0, texture: 0 }) for i in 0..5u32]
+        l.away = .Some(path_map(trail()))
+    } else if n == 4 {
+        l.near = .Some(l.map.patch(-20.0, -20.0, 385, 1.0))
+        l.view = .Some(terrain.View.new(s.frame, l.map, terrain.ViewDesc { reach: 6000.0, mirror: false }))
+    } else if n == 5 {
+        if l.near is .Some(near) && l.away is .Some(away) { l.turf = .Some(lawn(s.frame, near, away)) }
+    } else if n == 6 {
+        if l.view is .Some(v) && l.away is .Some(away) { add_rocks(mut v, l.map, away) }
+    } else if n == 7 {
+        l.sky = .Some(sky.Sky.new(mut s.frame, sky.SkyDesc { steps: 72 }))
+    } else if n == 8 {
+        let w = water.Water.new(s.frame, water.WaterDesc { weather: water.Weather { wind: 8.5, wind_dir: 0.3, swell: 1.3, swell_dir: 0.2 }, mirror: false, detail: 80.0 })
+        // To the waves the land is a low shelf: they foam round its edge and do not climb the cliffs.
+        let shelf = l.map.heights.clone()
+        for h in mut shelf.h { h = std.f32.min(h, 0.3) }
+        w.set_ground(shelf, .None)
+        l.sea = .Some(move w)
+    } else if n == 9 {
+        l.fx = .Some(vfx.Vfx.new(s.frame, vfx.VfxDesc { particles: 32768, trails: 64 }))
+    } else if n == 10 {
+        l.who = try { .Some(person()?) } catch { cast.Bad { why } => {
+            app.log("keeper: $why")
+            .None
+        } }
+    } else if n == 11 {
+        l.coast = try { .Some(Coast.new(mut l.batch, l.map)?) } catch { anim.Bad { why } => {
+            app.log("coast: $why")
+            .None
+        } }
+    } else if std.mem.take(mut l.view) is .Some(view) && std.mem.take(mut l.near) is .Some(near) && std.mem.take(mut l.turf) is .Some(turf) && std.mem.take(mut l.sky) is .Some(sk) && std.mem.take(mut l.sea) is .Some(sea) && std.mem.take(mut l.fx) is .Some(fx) && std.mem.take(mut l.coast) is .Some(coast) && std.mem.take(mut l.who) is .Some(who) {
+        return .Play(begin(s.frame, move l.map, move view, move l.batch, l.m_tower, l.m_runes.clone(), move near, move turf, move sk, move sea, move fx, move coast, move who))
+    }
+    .Land(move l)
+}
+/// Where grass and heather grow.
+fn lawn(f: gfx.Frame, near: geo.Heights, away: geo.Heights) -> foliage.Turf needs { rhi.Host } {
+    foliage.Turf.new(f, near, foliage.TurfDesc { grass: v3(0.075, 0.082, 0.026), dry: v3(0.12, 0.10, 0.035), dirt: v3(0.115, 0.082, 0.052) }) { x, z =>
+        let steep = 1.0 - near.normal(x, z).y
+        let clear = 1.0
+        for t in TOWERS { clear = std.f32.min(clear, soft(2.6, 5.0, std.f32.hypot(x - t.0, z - t.1))) }
+        let g = soft(0.24, 0.12, steep) * clear * soft(3.0, 7.0, near.height(x, z)) * soft(0.7, 1.7, away.height(x, z) + noise(x, z, 77) * 0.35)
+        (g, 0.0, if clear < 1.0 { 0.5 } else { 0.0 }, g)
+    }
+}
+/// Pale bents, short turf and heather.
+fn moor() -> foliage.GrassDesc {
+    foliage.GrassDesc {
+        blades: [
+            foliage.Blade { height: 0.24, base: v3(0.030, 0.040, 0.010), tip: v3(0.115, 0.120, 0.036), lean: 0.6 }
+            foliage.Blade { height: 0.52, width: 0.0015, lean: 0.5, base: v3(0.060, 0.050, 0.020), tip: v3(0.300, 0.215, 0.100), weight: 0.7, patch: 11.0, seeds: 2.6 }
+            foliage.Blade { height: 0.30, vary: 0.3, width: 0.0024, lean: 0.2, base: v3(0.030, 0.028, 0.012), tip: v3(0.200, 0.062, 0.150), weight: 0.8, patch: 9.0, seeds: 4.5 }
+        ]
+        flowers: [foliage.Flower { color: v3(0.36, 0.10, 0.29), petals: 5, size: 0.011, height: 0.30, cup: 0.8, density: 60.0, patch: 9.0, eye: v3(0.30, 0.08, 0.22) }]
+        density: 400.0
+    }
+}
+fn begin(f: gfx.Frame, move map: terrain.Map, move view: terrain.View, move b: gfx.Batch, m_tower: u32, move m_runes: Vec<u32>, move near: geo.Heights, move turf: foliage.Turf, move sk: sky.Sky, move sea: water.Water, move fx: vfx.Vfx, move coast: Coast, move who: cast.Cast) -> Game needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
+    let grass = foliage.Grass.new(f, turf, moor())
+    fx.set_ground(near)
+    let torch = effect(mut fx, TORCH_FIRE)
+    let keeper = Keeper.new(f, mut b, move who, v3(START.0, map.surface(START.0, START.1), START.1), 0.35)
+    let g = Game {
+        towers: [Tower { at: v3(t.0, map.heights.height(t.0, t.1), t.1), turn: t.1 * 0.7 } for t in TOWERS]
+        fire: effect(mut fx, BEACON_FIRE), answer: effect(mut fx, FAR_FIRE), flame: fx.play(torch, vfx.Place { pos: keeper.flame() })
+        batch: b, sky: sk, sea, map, view, turf, grass, near, fx, coast, sound: Sound.new(), keeper, trail: trail(), m_tower, m_runes
+        yaw: number("YAW", 0.46), pitch: number("PITCH", 0.07), far: number("FAR", 5.0)
+    }
+    let lit = number("LIT", 0.0).to_u64()
+    for i in 0..std.num.min(lit, 5) { g.towers[i].since = 1.9 }
+    if lit > 0 {
+        let t = g.towers[lit - 1].at
+        g.keeper.jump(v3(t.x + 3.6, map_height(g.map, t.x + 3.6, t.z + 1.0), t.z + 1.0))
+        g.dusk = lit.to_f32() / 5.0
+    }
+    for _i in 0..(number("WARP", 0.0) * 60.0).to_u32() {
+        g.tick(math.Vec2 { x: 0.0, y: 0.0 }, false)
+    }
+    g
+}
+fn map_height(m: terrain.Map, x: f32, z: f32) -> f32 { m.surface(x, z) }
+fn wrap(a: f32) -> f32 { a - (a / 6.2831853 + 0.5).floor() * 6.2831853 }
+fn Game.lit(g: Game) -> u32 {
+    let n: u32 = 0
+    for t in g.towers { if t.since >= 2.0 { n += 1 } }
+    n
+}
+/// Seconds since the last fire; below 0 while a tower is dark.
+fn Game.over(g: Game) -> f32 {
+    let least: f32 = 1000000.0
+    for t in g.towers { least = std.f32.min(least, t.since - 2.0) }
+    least
+}
+
+/// Where the keeper goes when nobody steers: along the path to the first dark tower.
+fn Game.guide(g: Game) -> Option<math.Vec3> {
+    let at = g.keeper.walker.at
+    for t in g.towers {
+        if t.since >= 4.5 { continue }
+        if t.since >= 0.0 { return .None }
+        let (here, there): (u64, u64) = (0, 0)
+        for i in 0..g.trail.len() {
+            if g.trail[i].distance(at) < g.trail[here].distance(at) { here = i }
+            if g.trail[i].distance(t.at) < g.trail[there].distance(t.at) { there = i }
+        }
+        return .Some(if here + 1 < there { g.trail[here + 2] } else if here > there + 1 { g.trail[here - 2] } else { t.at })
+    }
+    .None
+}
+/// One sixtieth of a second. `stick` is the wanted direction seen from the camera, y forward.
+fn Game.tick(mut g: Game, stick: math.Vec2, run: bool) needs { std.tasks.Tasks } {
+    g.clock += TICK.to_f64()
+    g.shown += TICK
+    let at = g.keeper.walker.at
+    let want = v3(0.0, 0.0, 0.0)
+    let power = std.f32.min(std.f32.hypot(stick.x, stick.y), 1.0)
+    if power > 0.05 {
+        g.driven = true
+        let (s, c) = (g.yaw.sin(), g.yaw.cos())
+        want = v3(-s * stick.y + c * stick.x, 0.0, -c * stick.y - s * stick.x).normalize_or_zero().scale(power * if run { 5.8 } else { 3.6 })
+    } else if !g.driven && g.clock > 5.0 {
+        if g.guide() is .Some(p) { want = v3(p.x - at.x, 0.0, p.z - at.z).normalize_or_zero().scale(2.4) }
+    }
+    if g.driven { g.drive_time += TICK }
+    // Round towers, away from cliffs: the nearest free heading, or none.
+    let speed = want.length()
+    let go = anim.Move { forward: 0.0 }
+    if speed > 0.05 {
+        let base = std.f32.atan2(-want.x, -want.z)
+        for k in 0..11u32 {
+            let turn = base + ((k + 1) / 2).to_f32() * 0.3 * (if k % 2 == 0 { 1.0 } else { -1.0 })
+            if !g.open(at.x - turn.sin() * 0.8, at.z - turn.cos() * 0.8, at.y) { continue }
+            let off = wrap(turn - g.keeper.walker.yaw)
+            go = anim.Move { forward: speed * std.f32.max(off.cos(), 0.12), turn: (off * 6.0).clamp(-5.0, 5.0) }
+            break
+        }
+    }
+    let touch = false
+    g.keeper.gazing += (0.0 - g.keeper.gazing) * 0.03
+    for i in 0..g.towers.len() {
+        let t = g.towers[i]
+        let d = std.f32.hypot(t.at.x - at.x, t.at.z - at.z)
+        let was = t.since
+        if t.since < 0.0 && d < 4.4 {
+            t.since = 0.0
+            g.sound.touch(t.at)
+        }
+        if t.since >= 0.0 {
+            t.since += TICK
+            if t.since < 1.5 && d < 6.0 { touch = true }
+            if t.since < 6.0 && d < 12.0 {
+                g.keeper.gaze = t.at.add(v3(0.0, 2.0 + 6.0 * soft(0.3, 2.0, t.since), 0.0))
+                g.keeper.gazing += (0.8 - g.keeper.gazing) * 0.08
+            }
+            if was < 2.0 && t.since >= 2.0 {
+                let _ = g.fx.play(g.fire, vfx.Place { pos: t.at.add(v3(0.0, 8.65, 0.0)), seed: i.to_u32() + 1 })
+                g.coast.since[i] = 0.0
+                g.sound.blaze(t.at)
+            }
+        }
+        g.towers[i] = t
+    }
+    // Others see the last fire and answer, one after another.
+    let over = g.over()
+    for i in 0..ANSWERS.len() {
+        let when = 4.0 + i.to_f32() * 1.5
+        if over >= when && over < when + TICK {
+            let (x, z) = ANSWERS[i]
+            let y = g.map.heights.height(x, z)
+            if y > 4.0 { let _ = g.fx.play(g.answer, vfx.Place { pos: v3(x, y + 2.0, z), seed: 50 + i.to_u32() }) }
+        }
+    }
+    g.dusk = std.f32.min(g.dusk + TICK * 0.03, std.f32.max(g.dusk, g.lit().to_f32() / 5.0))
+    g.keeper.tick(go, touch, g.map)
+    g.coast.tick(g.map)
+    g.fx.move_to(g.flame, vfx.Place { pos: g.keeper.flame() })
+    let _ = g.fx.tick()
+    g.sea.tick(g.clock)
+    g.sound.steps(g.keeper.walker, inland(at.x, at.z))
+    g.steer()
+}
+/// The camera's own mind: it swings gently behind a walker, shows the sea, and looks back over the coast at the end.
+fn Game.steer(mut g: Game) {
+    g.looked += TICK
+    // At the end the view climbs away from the keeper, until a hand or a step calls it back.
+    let w = g.keeper.walker
+    let last = g.over() > 2.0 && g.looked > 2.5 && w.go.forward < 0.3 && w.at.distance(g.towers[4].at) < 30.0
+    g.away = (g.away + TICK * (if last { 0.11 } else { -0.8 })).clamp(0.0, 1.0)
+    if g.looked < 2.5 { return }
+    let ease = soft(2.5, 5.0, g.looked)
+    g.far += (5.0 - g.far) * 0.01 * ease
+    if w.go.forward > 0.5 {
+        let goal = w.yaw + if g.driven { 0.0 } else { 0.30 + 0.16 * (g.clock.to_f32() * 0.11).sin() }
+        g.yaw += wrap(goal - g.yaw).clamp(-0.8, 0.8) * (if g.driven { 0.010 } else { 0.016 }) * ease
+        g.pitch += (0.12 - g.pitch) * 0.01 * ease
+    }
+}
+/// Can a walker at height `from` step here?
+fn Game.open(g: Game, x: f32, z: f32, from: f32) -> bool {
+    let y = g.map.heights.height(x, z)
+    if y < 3.0 || (y - from).abs() > 0.95 || x > 60.0 || z > 160.0 || inland(x, z) < 2.0 { return false }
+    for t in g.towers { if std.f32.hypot(t.at.x - x, t.at.z - z) < 3.0 { return false } }
+    true
+}
+
+/// Reads every kind of input and lets time pass.
+fn Shell.play(mut s: Shell, mut g: Game) needs { rhi.Plat, std.tasks.Tasks } {
+    let i = s.app.input
+    let stick = math.Vec2 { x: i.axis(app.KEY_A, app.KEY_D) + i.axis(app.KEY_LEFT, app.KEY_RIGHT) + s.pad.lx, y: i.axis(app.KEY_S, app.KEY_W) + i.axis(app.KEY_DOWN, app.KEY_UP) - s.pad.ly }
+    if stick.x * stick.x + stick.y * stick.y < 0.03 { stick = math.Vec2 { x: 0.0, y: 0.0 } }
+    let run = i.held(app.KEY_LSHIFT) || s.pad.rt > 0.4 || s.pad.lt > 0.4
+    let (dx, dy): (f32, f32) = (s.pad.rx * 9.0, s.pad.ry * 6.0)
+    if s.pad.rx.abs() + s.pad.ry.abs() < 0.2 {
+        dx = 0.0
+        dy = 0.0
+    }
+    let (w, h) = (s.app.w.to_f32(), s.app.h.to_f32())
+    if i.touches.len() > 0 {
+        // The first finger on the left walks from where it landed; any other one looks.
+        let found = false
+        for t in i.touches {
+            if g.thumb is .Some(home) && home.id == t.id {
+                found = true
+                let k = 1.0 / (0.13 * std.f32.min(w, h))
+                stick = math.Vec2 { x: ((t.x - home.x) * k).clamp(-1.0, 1.0), y: ((home.y - t.y) * k).clamp(-1.0, 1.0) }
+                run = std.f32.hypot(t.x - home.x, t.y - home.y) * k > 1.6
+            } else if t.x < w * 0.45 && g.thumb.is_none() {
+                g.thumb = .Some(t)
+                found = true
+            } else {
+                dx += i.mouse_dx
+                dy += i.mouse_dy
+            }
+        }
+        if !found { g.thumb = .None }
+    } else {
+        g.thumb = .None
+        if i.button[1] || i.button[3] {
+            dx += i.mouse_dx
+            dy += i.mouse_dy
+        }
+    }
+    if dx != 0.0 || dy != 0.0 {
+        g.yaw -= dx * 0.0035
+        g.pitch = (g.pitch + dy * 0.0025).clamp(-0.30, 1.0)
+        g.looked = 0.0
+    }
+    g.carry = std.f32.min(g.carry + s.app.dt, 0.1)
+    while g.carry > TICK * 0.99 {
+        g.tick(stick, run)
+        g.carry -= TICK
+    }
+    s.report(g.keeper.walker.at, g.keeper.walker.yaw, g.towers)
+}
+/// Tells the tools what there is to do; from the first frame on, before the world stands.
+fn Shell.report(mut s: Shell, at: math.Vec3, yaw: f32, towers: [Tower]) {
+    s.agent.player(at, yaw)
+    for (name, key) in [("left", app.KEY_A), ("right", app.KEY_D), ("forward", app.KEY_W), ("back", app.KEY_S), ("run", app.KEY_LSHIFT)] { s.agent.control(name, key) }
+    for n in 0..TOWERS.len() {
+        let (at, lit) = if n < towers.len() { (towers[n].at, towers[n].since >= 2.0) } else { (v3(TOWERS[n].0, 0.0, TOWERS[n].1), false) }
+        s.agent.marker("beacon ${n + 1}", at)
+        s.agent.goal("beacon ${n + 1}", lit)
+    }
+}
+
+fn Shell.draw(mut s: Shell, mut g: Game, mut c: rhi.Cmd) needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
+    let (w, h) = (s.app.w, s.app.h)
+    let at = g.keeper.walker.at
+    let (sn, cs) = (g.yaw.sin(), g.yaw.cos())
+    let back = v3(sn * g.pitch.cos(), g.pitch.sin(), cs * g.pitch.cos())
+    let head = at.add(v3(0.0, 1.5, 0.0)).add(v3(cs, 0.0, -sn).scale(0.55))
+    // Tall screens step back, so that there is land on both sides.
+    let far = g.far * std.f32.max(1.0, 1.15 * h.to_f32() / w.to_f32())
+    let eye = head.add(back.scale(far))
+    for t in g.towers {
+        // The camera slides round a tower rather than into it.
+        let (ex, ez) = (eye.x - t.at.x, eye.z - t.at.z)
+        let d = std.f32.max(std.f32.hypot(ex, ez), 0.01)
+        if d < 3.3 && eye.y < t.at.y + 10.0 { eye = v3(t.at.x + ex / d * 3.3, eye.y, t.at.z + ez / d * 3.3) }
+    }
+    eye.y = std.f32.max(eye.y, g.map.surface(eye.x, eye.z) + 0.45)
+    let target = head.sub(back.scale(3.0)).add(v3(0.0, 0.25, 0.0))
+    let k = soft(0.0, 1.0, g.away)
+    let drift = g.over().clamp(0.0, 600.0) * 0.05
+    let top = g.towers[4].at
+    eye = eye.lerp(top.add(v3(12.0 + 2.5 * drift.sin(), 8.0, -15.0)), k)
+    target = target.lerp(top.add(v3(-7.0 + 2.5 * drift.sin(), 3.5, 45.0)), k)
+    let cam = s.agent.view(gfx.Camera { eye, target, fov: 0.85 })
+    let night = g.dusk
+    let weather = sky.Weather {
+        low: sky.CloudLayer { cover: mix(0.34, 0.22, night), form: 0.5, base: 1300.0, height: 700.0 }, high: sky.Cirrus { cover: mix(0.5, 0.2, night) }
+        haze: 1.5, fog: mix(0.0011, 0.0016, night), fog_falloff: 0.035, wind: v3(6.0, 0.0, -2.5), gust: 0.6
+    }
+    let env = g.sky.prepare(w, h, sky.View { time: s.app.time, eye: cam.eye, heavens: sky.Heavens.angles(mix(1.5, -10.0, night), 318.0), weather })
+    let lights: Vec<gfx.Light> = []
+    g.fx.lights(mut lights)
+    let time = g.clock.to_f32()
+    // The light stands a little ahead of the flame, or it would bleach the keeper's own sleeve.
+    let ahead = v3(-g.keeper.walker.yaw.sin(), 0.0, -g.keeper.walker.yaw.cos())
+    lights.push(firelight(g.keeper.flame().add(ahead.scale(0.45)).add(v3(0.0, 0.45, 0.0)), mix(3.4, 2.4, night), 17.0, time, 1.0))
+    for t in g.towers { if t.since >= 0.0 {
+        lights.push(firelight(t.at.add(v3(0.0, 9.9, 0.0)), 210.0, 62.0, time + t.at.x, soft(2.0, 2.8, t.since)))
+        // The letters light the foot of the tower.
+        lights.push(gfx.Light { pos: t.at.add(v3(0.0, 1.0 + 5.0 * soft(0.2, 2.0, t.since), 3.0)), range: 9.0, color: v3(4.0, 1.7, 0.5).scale(soft(0.2, 0.8, t.since)), shadow: false })
+    } }
+    g.batch.clear()
+    g.coast.show(mut g.batch, g.sea, g.clock, mut lights)
+    g.coast.show_ponies(mut g.batch, g.map)
+    s.frame.begin(w, h, s.app.time, cam, env, lights)
+    g.view.update(mut g.map, s.frame)
+    g.sea.upload(cam, w, h)
+    g.turf.upload(s.frame)
+    g.grass.upload(s.frame, g.near, [math.Vec4.new(at.x, at.y + 0.2, at.z, 0.45)])
+    for t in g.towers {
+        let m = math.Mat4.from_rotation_translation(math.Quat.from_rotation_y(t.turn), t.at)
+        g.batch.push(g.m_tower, m)
+        for k in 0..5u64 { if t.since > 0.3 + k.to_f32() * 0.32 { g.batch.push(g.m_runes[k], m) } }
+    }
+    g.keeper.show(mut g.batch, cam.eye)
+    g.batch.upload()
+    g.fx.upload()
+
+    g.view.compute(mut c, 4)
+    g.grass.compute(s.frame, g.turf, mut c)
+    g.sea.compute(mut c)
+    g.fx.compute(s.frame, mut c, true)
+    for v in s.frame.shadows() {
+        s.frame.begin_shadow(mut c, v)
+        if v < gfx.CASCADES { g.view.cast(mut c, v) }
+        g.batch.cast(mut c)
+        g.keeper.drape.cast(mut c)
+        c.end()
+    }
+    g.sky.compute(s.frame, mut c)
+    s.frame.begin_opaque(mut c)
+    g.batch.draw(mut c)
+    g.keeper.drape.draw(mut c)
+    g.grass.draw(g.turf, mut c)
+    g.view.draw(mut c)
+    g.fx.draw(mut c)
+    g.sky.draw(mut c)
+    c.end()
+    s.frame.begin_late(mut c)
+    g.sea.draw_late(mut c)
+    g.fx.draw_late(mut c)
+    c.end()
+    s.frame.finish(mut c)
+    g.sound.pump(s.app.dt, cam, g.keeper.flame())
+    s.words(mut g)
+}
+
+pub fn frame(mut s: Shell) needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
+    if !s.app.begin() { return }
+    if !s.agent.begin(mut s.app) { return }
+    s.pad.read()
+    s.ui.begin(s.app.input, s.pad, s.app.w, s.app.h, s.app.dt)
+    match std.mem.replace(mut s.stage, Stage.Gone) {
+        .Play(g) => {
+            s.play(mut g)
+            if s.agent.drawing() {
+                let c = rhi.Cmd.new()
+                s.draw(mut g, mut c)
+                s.ui.finish()
+                s.paint.draw(mut s.ui.canvas, mut c, .None)
+                s.agent.count(c)
+                let _ = c.submit()
+            } else { s.ui.finish() }
+            s.stage = .Play(move g)
+        }
+        other => {
+            s.stage = move other
+            let c = rhi.Cmd.new()
+            s.ui.finish()
+            loading(mut s.ui.canvas, s.app.w.to_f32(), s.app.h.to_f32(), s.step.to_f32() / STEPS.to_f32())
+            s.paint.draw(mut s.ui.canvas, mut c, .Some(ui.rgb(0x0c1424)))
+            let _ = c.submit()
+            s.report(v3(START.0, 0.0, START.1), 0.35, [])
+            s.build()
+        }
+    }
+    s.app.end()
+}
+
+pub fn main() -> u8 {
+    provide { rhi.Host, rhi.Plat, std.tasks.PoolTasks } {
+        let s = init()
+        while !s.app.quit { frame(mut s) }
+        app.log("gpu ms: opaque ${rhi.timing(1)} late ${rhi.timing(2)} post ${rhi.timing(3)} clouds ${rhi.timing(21)} air ${rhi.timing(23)} sea ${rhi.timing(10)} grass ${rhi.timing(11)}")
+        0
+    }
+}
+@export("bones_start") pub fn web_start() -> u64 { provide { rhi.Host, rhi.Plat, par.Web } { std.hot.box_new(init()) } }
+@export("bones_frame") pub fn web_frame(h: u64) {
+    provide { rhi.Host, rhi.Plat, par.Web } {
+        let s: Shell = std.hot.box_take(h)
+        frame(mut s)
+        std.hot.box_put(h, move s)
+    }
+}
