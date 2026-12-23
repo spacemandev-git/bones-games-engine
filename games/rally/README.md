@@ -95,6 +95,10 @@ changes). The budget keeps the frame rate by drawing smaller. Which level Auto s
 **Browser.** Chromium on the same Mac, 960x540, Auto, while other programs used the graphics card: 54 to 60 frames a second,
 ready 3 s after the page. Download 4.4 MB, 1.7 with gzip.
 
+**Dust** of three cars, NVIDIA GB10 shared with other programs, 1920x1080 at full resolution, median and 95th percentile of the same 180
+frames: from the driver's camera the late pass takes 0.41 / 0.87 ms with it and 0.16 / 0.21 without, from a camera low in the dust
+0.52 / 1.60 and 0.22 / 0.32. Moving and lighting it takes 0.17 ms more. Not yet measured on an M4.
+
 ## Limits
 
 - High needs a faster GPU than a plain M4 to draw the wood sharply; see above.
