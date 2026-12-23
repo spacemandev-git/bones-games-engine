@@ -21,19 +21,92 @@ f.finish(mut c); let _ = c.submit()
 - **Shadows**: loop over `f.shadows()`. It adds lamp shadows and redraws far cascades every 2nd and 4th frame. At most 4 lamp views are drawn a frame: lamps that are new or moved first, the rest in turn, those out of sight rarely. Evenly glowing parts (`emissive` of 0.5 or more, no emissive map) throw no lamp shadow, so a bulb does not darken its own lamp. The older `0..gfx.CASCADES` still works, without lamp shadows. A renderer whose `cast(c, cascade)` takes a cascade number must skip `k >= gfx.CASCADES`, or read its matrices from `view_of(c)`.
 - **Indoors**: `Environment.roofs` (0 off, 0.9 suits houses) looks down on 120 m around the eye and takes sky light away under a roof, softly near its edge. One small depth view every 8th frame. A GI volume does it better and replaces it.
 - **Lights**: up to 4096 point and spot lights in 32 x 18 x 24 cells; the 2 points and 12 spots that matter most cast shadows (`Light.shadow` opts out).
+- **Lights with a shape**: `form: .Rect`, `.Disc` or `.Tube` with a `size` makes a window, a softbox, a neon tube, up to 512 in the same cells. See below.
 - **Materials** (`geo.Material`): colour, normal, ORM and emissive maps, cut-outs, blending, clearcoat with flakes over metal, sheen, translucency, glass, hair (`strands`: two bands of light across the hairs, whose direction `gfx.combed` puts into the vertex colour). `paint` shades a solid surface as if by hand, in shaders of its own (warm light and cool shade with a soft step, brush marks that stay on the model, highlights with a clear border, light along the edge), and `contour` draws a thin dark outline, its width in pixels but never over 3 mm. Glass and blended parts are sorted. Transmitting material is solid and bends what is behind it; with `alpha: .Blend` too it is a thin wall, for bottles and domes with something inside. `b.add_maps(mesh, baked.material(), baked.maps())` takes textures that are on the GPU already, such as `mat`'s. `env.wetness` wets everything.
+- **Compressed textures**: `f.pack_textures()` right after `Frame.new` keeps the textures of batches, plants, towns and ground as BC7, or as ASTC 4x4 on phones and Apple devices: a quarter of the memory. A card with neither stays as it is. Off by default, and then every bit is as before. Models may bring KTX2 files (`geo.Image.ktx`); `b.trouble` says why one could not be shown. See [press](../press/README.md).
 - **Animation**: `b.push_posed(id, m, nodes, weights)` takes the node matrices of `model.pose` and morph weights per mesh, and moves rigid parts, any number of skeletons and morph targets (`geo.Mesh.morphs`) at once; glass too. `push_skinned` takes skinning matrices for one skeleton. Only morphs with a weight cost anything.
-  Meshes marked `firm` are skinned with dual quaternions (Kavan et al. 2007), the others by mixed matrices.
+  Meshes marked `firm` are skinned with dual quaternions (Kavan et al. 2007), the others by mixed matrices; `Mesh.loose` goes between the two for each vertex, in eighths.
 - **Skin and eyes**: `geo.Material.skin` 1 is living skin, 2 the skin of a face, -1 an eyeball. Pores, stubble and freckles are worked out in the shader and fade with distance; light spreads inside after d'Eon and Luebke, "Advanced Techniques for Realistic Real-Time Skin Rendering" (2007), with wrapped light for their blurs.
+  Paint, skin and hair are lit by lights with a shape, in groups and under decals like all else. Skin and hair take a panel or a tube as one point as strong as the whole, whose width softens the glint.
 - **Levels of detail**: `b.add_levels([Level { model: fine }, Level { model: coarse, error: 0.02 }], Far {})` gives a handle like any other. Every instance in every pass, sun and lamp shadows included, takes the coarsest level whose `error` in metres stays under `b.detail` pixels. `Far` adds pictures from 64 directions for the far end (11 MB per model at 128 pixels a picture, `Far.NONE` for none); they are lit, fogged, tinted and shadowed like the model. Take `error` from `vgeo.lods`. Without one it is guessed from the triangle count, which suits levels made on purpose (`foliage.Plant.model(0..2)`). Things built from many separate slabs, such as `town` houses, do not survive edge merging: give one level and let the pictures follow. `games/detail_demo` shows both.
 - **Sky**: `f.set_sky(gfx.Sky { wgsl: "fn sky(d: vec3f) -> vec3f {...}", layout, group, every })` replaces it. It is captured for reflections and ambient light when it changes, easing from one capture to the next when `every` is set; `f.refresh_sky()` forces that at once. `gfx.SKY_PAINTED` is a ready one with soft clouds, for games without a sky system. `f.set_gi(view)` binds a volume at `bones_gi`.
-- **Picture**: `f.post` has exposure, local exposure, bloom, grade, vignette, grain, AO, `aperture`/`focus`, `motion_blur`, FXAA, sharpen, `scale`, and `target_ms` with `least_scale` for dynamic resolution. The defaults are meant to look good.
+- **Picture**: `f.post` has exposure, local exposure, bloom, grade, vignette, grain, AO, `aperture`/`focus`, `motion_blur`, FXAA, sharpen, `scale`, and `target_ms` with `least_scale` for dynamic resolution: it falls as soon as frames are late, climbs after three calm seconds, and leaves a scale that was too slow alone, longer after every try. The defaults are meant to look good.
+- **Edges in motion**: `f.post.taa = true`, see below. FXAA is for games without it.
 - **Film focus**: `f.post.lens` (focal length over f-number, in metres) with `focus` blurs what lies before and behind the focus apart, so sharp things keep clean edges. At 1080p it makes a frame 1.1 to 2.2 ms longer on an M4 Max; on a busy M4 its passes add up to 2.2 ms (close-up) and 3.6 ms (large blurred foreground) at best. Blur stops at 6 % of the picture's height; nothing is built while it is 0. `f.blur_from` sets the camera that `motion_blur` starts at. Glass and particles blur with what is behind them.
 - **Your own effect**: `f.add_effect("fn effect(uv: vec2f, color: vec3f) -> vec3f {...}", hdr)`, then `f.set_effect(id, on, params)`.
 - **Culling for your own draws**: `gfx.view_of(c)` in any pass gives a `View`; ask `view.sees(centre, radius)`.
 - **Timers**: 4..12 are yours (`terrain` takes the one you pass; the `kit` and the demos pass 4). No two systems share a slot: `gfx` has 1..3, 24..46 (`gfx.TIMER_...`: all sun cascades, the first 12 lamp views of a frame), 59 for copies, 60 for the roof view, and 16 and 18 once a late pass is split; `vfx` 13..15, `fluid` coats 17, `sky` 19..23, `gi` 47..51, `vgeo` 52..55, `water` 56, `foliage` 57 and 58, `ui` 61 and 62, `sprite` 63 and 64. Read them by name (`water.TIMER`). Two passes with one slot in a frame show the time of the later one only, so give a second `Vfx` or `Water` a slot of its own. `rhi.TIMER_FRAME` is the whole frame with overlapping passes counted once; `post.target_ms` steers by it. `BONES_TIMES=1` makes a native game print the least and middle time of every pass when it ends, and of "any pass", which is what the frame costs, since passes overlap. It waits for the GPU after each frame, so frames do not overlap; numbers taken without that are up to several times too high.
 - **Behind glass**: inside the late pass and before `b.draw_late`, `if f.begin_behind(mut c, b) { …; f.end_behind(mut c) }` draws things that glass then tints, bends and blurs. Their shader keeps fragments with `p.z < bones_scene_depth.y`, the nearest glass; whatever you draw after the glass drops those. `begin_under(mut c, level)` is the same for water. `engine/vfx` does this for you.
 - **Call `bones_light` once in a shader.** Branches should fill in the surface and meet at one call. A large shader with a second call ran ten times slower on Apple GPUs, for every pixel, even where the second was never reached.
+
+## Lights with a shape, a pattern, a group
+
+```blood
+let u = gfx.Units {}
+lights.push(gfx.Light { pos, dir, range: 14.0, color: gfx.kelvin(6800.0).scale(u.nit(1800.0, 1.6 * 1.5)), form: .Rect, size: math.Vec2.new(1.6, 1.5) })   // a window
+lights.push(gfx.Light { pos, dir: along, range: 6.0, color: pink.scale(8.0), form: .Tube, size: math.Vec2.new(2.4, 0.03), shadow: false })                // a neon tube
+lights.push(gfx.Light { pos, dir, range: 16.0, color: warm.scale(70.0), spot: true, angle: 0.3, picture: f.picture("leaves") })                          // light through a tree
+lights.push(gfx.Light { pos, range: 7.0, color: gfx.kelvin(2900.0).scale(u.lumen(400.0)), profile: f.profile("shade"), contact: 0.3, groups: 2 })
+env.contact = 0.4    env.mirror = 1.0
+```
+
+- **Shape**: a rectangle and a disc face `dir` and shine from that side, or from both with `two_sided`; `up` turns them. A tube lies along `dir`. `color` is the strength straight before the light, so a point light becomes a window and far walls stay as bright. The lamp itself is not drawn: put a glowing mesh there, for a flat light just behind it.
+- **Shadows** of these are soft by the size of the lamp and the distance of what is in the way. One-sided flat lights take one of the 12 spot views, two-sided ones and tubes one of the 2 round ones. The rest shine through things: give them `contact`. What stands within the last 15 % of the way to the lamp throws no soft shadow, so place a window's light before its bars.
+- **Pattern**: `f.profile(name)` (`gfx.PROFILES`) or `f.add_profile(gfx.Profile.from_ies(text)?)` spreads the light like a real lamp; `f.picture(name)` (`gfx.PICTURES`) or `f.add_picture(image)` makes a spot a slide projector. `inner` is the half angle that is fully lit.
+- **Units** are helpers, nothing more: `Units.lumen`, `lumen_spot`, `lumen_flat`, `lumen_tube`, `candela`, `nit` and `sun` (lux) turn real numbers into the ones `gfx` always used, 100 lux to 1; `gfx.kelvin` gives a colour of luminance 1.
+- **Contact shadows** (`Light.contact`, `Environment.contact` for the sun, in metres) walk through the depth of the last picture, 12 steps. **`Environment.mirror`** lets surfaces below a roughness of 0.45 mirror the last picture; where it holds nothing they show the sky or the GI volume as before.
+- **Groups**: `Light.groups` lights only things whose `geo.Material.groups` share a bit. Things have group 1 unless told otherwise.
+
+Off by default, and then every picture is the same to the bit and the shaders are the old ones: the parts for all this are left out until a frame first uses it (`rhi.more`). In one program that drew `render_demo` with both in turn, the opaque pass took 4.4 to 4.7 ms with the old shader, 4.3 with this one, and 5.1 with the parts in it but unused (1280x720, the best tenth of 370 frames each on a busy NVIDIA GPU). So the first such light builds every pipeline again: have one in the first frame, or call `rhi.more()` while loading. In scene files all of this is in the `light`, `sun`, `sky` and `mesh` blocks; `games/scene_view/assets/lamps.scene` has one of each, and `games/light_demo` shows them beside a reference.
+
+How far the light is from the truth, against 16384 small lamps in its place, mean difference in % by roughness (`games/light_demo/gpu_tests.blood`):
+
+| | 0.1 | 0.2 | 0.3 | 0.5 | 0.7 | 1.0 |
+|---|---|---|---|---|---|---|
+| rectangle, matt | 0.8 | 3.0 | 6.2 | 5.3 | 4.0 | 1.8 |
+| rectangle, metal | 0.5 | 3.2 | 5.3 | 10.9 | 8.1 | 5.5 |
+| half under the floor, matt | 3.1 | 0.8 | 1.8 | 5.7 | 4.7 | 2.3 |
+| half under the floor, metal | 3.1 | 0.8 | 3.1 | 7.6 | 8.4 | 2.1 |
+| disc, matt | 1.0 | 2.8 | 6.0 | 5.3 | 3.9 | 1.8 |
+| disc, metal | 0.8 | 2.9 | 5.7 | 11.2 | 8.6 | 5.4 |
+| tube, matt | 2.3 | 3.9 | 6.6 | 5.3 | 3.6 | 2.1 |
+| tube, metal | 3.0 | 3.5 | 5.9 | 12.1 | 7.1 | 5.2 |
+
+A clear coat, against 16384 rays: rectangle 1.0, half under the floor 0.6, disc 2.4, tube 4.9.
+
+What they cost, opaque pass at 1920x1080 with three lights that each reach the whole picture (`light_demo`, a busy NVIDIA GPU, the best tenth of 70 to 180 frames, all in turn in one program): no light 1.3 ms, three points 1.5, three shapes 2.1, with contact shadows 3.3, with mirrors 2.9. Their soft shadows are the dear part: 3.1 ms more for all three.
+
+Limits of these: one colour for the whole shape, no pictures on it. Tubes are dark at their ends. `Light.room` keeps only plain point lights in. Fog, water, fluids, grass and hair see plain lights only; bounce light (`gi`) takes them, but leaves out lights whose groups lack 1 and follows no patterns finer than its volume. Pictures and profiles have one level of detail, so a picture seen from far away can shimmer. Contact shadows and mirrors know what was on screen a frame ago and nothing else. A point light's highlight on a mirror is capped, a shape's is not.
+
+## Decals: pictures laid onto what is there
+
+```blood
+let moss = f.decals.picture([image], 0)                     // colour with coverage in alpha, then, if wanted, normal and ORM; or mat's `baker.decal(mut f, recipe, 512)`
+let id = f.decals.add(gfx.Decal { picture: moss, at: hit.at, facing: hit.normal, size: math.Vec2.new(1.2, 1.2) })
+f.decals.carry(id, m)      f.decals.set(id, d)      f.decals.remove(id)      // with an object that moves; changed; gone
+let holes = f.decals.ring(200)                               // the last 200 marks of a kind; the oldest quarter fades
+let _ = f.decals.mark(holes, gfx.Decal { at, facing, life: 30.0, ..hole })
+```
+
+A decal is a box, `size` wide and tall and `deep` to both sides of `at`, whose picture falls along `-facing`. What is drawn in the opaque pass inside it takes its colour, bumps, roughness, metal and glow **before** it is lit, so it has the light, shadow, rain and fog of the surface. It works on everything that calls `bones_light`: `Batch`, `mat`, `terrain`, `town`, `vgeo`, the trunks and stones of `foliage`, `cloth`.
+
+- **How it lies**: `turn`, `order` (higher on top, then the later), `steep` (gone at that angle, so nothing stretches down a side), `strength`, `tint`, `stain` (1 only darkens, as oil does), `level` (1 is flat over the bumps below, as a puddle is), `relief`, `rough`, `metal`, `glow`. `life` and `fade` in seconds. A negative width mirrors it. `part` with `size.y` lets a track grow without stretching.
+- **What it touches**: `on`, the first 8 groups of `geo.Material.groups`. Models with a skeleton count as `ON_ACTORS` in place of `ON_WORLD`, so marks on the ground do not climb up legs; `on: gfx.ON_ALL` is for a splash that hits everybody. A shader of your own sets `bones_decal_groups`, 0 for none.
+- **Pictures** share one texture that grows as needed. Each has mips of its own, so no neighbour shows at an edge or far away. Its size on the ground is worked out from the camera, so outlines of things show no lines.
+- **Load the first picture before the first frame.** Until then all shaders are the old ones (`rhi.more`); after it, each pipeline that exists is made again.
+
+Without decals `render_demo` (6 views) and `mat_demo` are the same as before to the bit, natively; one view of each in Chromium too. What decals add, with and without in turn in one program (`TURNS=1` in `games/decal_demo`), 1280x720 on a busy NVIDIA GPU, the quickest fiftieth of 1000 frames, two runs:
+
+| GPU ms of the opaque pass | without | with |
+|---|---|---|
+| street, 48 in view | 0.67, 0.68 | 0.83, 0.86 |
+| field on `terrain`, 226 in view | 0.78, 0.84 | 0.95, 0.96 |
+| 500 laid, 114 in view | 0.65, 0.71 | 0.88, 0.89 |
+| 4100 laid, 787 in view, heaped on one road | 0.66, 0.69 | 2.4, 4.2 |
+
+Sorting them into cells takes 0.02 ms, 0.15 with 787. The CPU spends about 0.01 ms a frame, 0.04 with 4100 laid. A picture of side 512 takes 2.8 MB, 256 a quarter of that; the texture doubles when it is full, so 23 pictures hold 85 MB.
+
+Limits of these: 4096 in view and 64 in a cell of the view (32 x 18 x 24), the ones on top are kept, and in such a heap the straight edge of a cell can show. Not on water, glass and other things of the late pass, grass, hair or `fluid`; not in reflections of what is off the screen, nor in bounced light. A decal has no thickness: moss does not stand out against the sky. Boxes can be turned and evenly scaled, not sheared. With `Environment.mirror` their pictures are read without filtering between mips, a little coarser far away. All pictures together fill at most 8192 x 8192: 128 of side 512, or 512 of 256. More than that show the first one.
 
 ## Numbers
 
@@ -56,6 +129,61 @@ On a plain M4 with yardstick passes in the same program, lighting a full screen 
 
 These older figures are from a loaded M4. Extra load: 300,000 placed instances cost 0.3 + 1.7 ms in the shadow passes. 100,000 instances pushed every frame cost 5.4 ms of CPU in all and 3.4 + 3.7 ms in the shadow passes. 4000 lights in one courtyard take 1.3 ms to sort and 32 ms (loaded) to shade. CPU without extras: about 1 ms a frame.
 
+## Labels and motion
+
+For any frame the renderer can tell what every pixel shows: distance, thing, class, normal, and where that spot was in the frame before.
+
+```blood
+g.frame.labels(gfx.Layers.ALL, 256, 256, g.tick)   // before begin
+// begin … finish, submit as always
+while g.frame.take_labels(false) is .Some(shot) { save(shot) }
+```
+
+- Shots come back some frames later, in order, none lost. `Frame.label_things` names the numbers. `Batch.name(model, "wolf", "animal")` gives a model name and class, `Batch.thing(key)` before a push says which thing it is: do so for things made of parts, else every part is a thing.
+- Numbers: 0 sky, 1 nobody said, 2 ground, 3 water, 4 plants, 256 and up single things. Labels are exact or say that they are not: `marks` has bit 1 where something see-through lies in front of the labelled surface, bit 2 where a surface has no labels.
+- With labels: everything in a `Batch` (so `cast`, `vehicle`, most of `kit`), `terrain`, `foliage`, `water`, `town`, `cloth`, `kit`'s pools, the far country of `stage`. Without, so far: `city`, `globe`, `vgeo`, `fluid`, painted meshes of `mat`, solid meshes of `vfx`, and pipelines of a game's own.
+- Bit 1 is set too often rather than too seldom: outlines against a sky drawn late have it as well.
+- `flow` leads to the same spot in the last labelled frame. Its third number is 1 if the spot was visible there. Water and cloth count as never seen: where a spot of them was is not known.
+- While labels are asked for, render scale is 1 and `taa`, motion blur, depth of field, lens faults and grain are off.
+- `Frame.motion = true` gives motion alone at the size of the scene, see `Frame.was_map` and `Frame.before`.
+- A pipeline of your own joins in with `gfx.twin(mut c, pipeline) { … }` right after `c.pipeline(pipeline)`; `terrain/stones.blood` is a short example. Without it its surface is "nobody said".
+
+## Antialiasing over time
+
+`f.post.taa = true` moves the camera by part of a pixel every frame and adds each picture to the ones before it, moved to where every surface is now. Railings, cables, leaves, hair, highlights, dither and soft shadows stop flickering in motion.
+
+- **How**: 4x MSAA stays (WebGPU knows 1 and 4 samples only) with half a pixel of shift. The past is moved by the camera and depth, and by `Frame.was_map` where pushed models, joints, morphs, grass and trees moved by themselves; kept within the colours around the pixel; and dropped where a surface was hidden. Smoke, rain, sparks and glass have no depth: where they come or go, only the present frame counts. Motion blur, depth of field, bloom and your effects work on the result. `taa` takes the place of FXAA, reads the textures of a `Batch` finer, and the last pass sharpens what moving has softened.
+- **Smaller scenes**: the past has the size of the screen, so `post.scale` below 1, or `target_ms`, gets filled up instead of blurred, and a change of scale does not show as a jump. **That is the setting for weak machines**: 0.7 with `taa` costs less than full size without. Drawing without MSAA at full size was tried and costs more than that (0.98 against 0.89 ms in `show_neon`, 1.84 against 1.50 in `show_ruins`, 0.72 against 0.58 in `foliage_demo`), and every package would need its pipelines twice.
+- **What to do**: `f.cut()` where the picture jumps to another place (jumps over 12 m or 37 degrees are noticed). `f.rebase` as always. A pipeline of your own whose surface moves by itself needs a `gfx.twin`; without one it is followed as if it stood still. A twin with `still: true` is left out.
+- **Films** that average subframes set `blur_from`; `taa` is then off by itself, as it is for labels. Switched off it costs nothing: no pass, no memory, the same bits.
+
+GPU milliseconds of a whole frame at 1920x1080 on an RTX 5090 under Linux, one frame at a time, the least of 2 x 110 frames in turn; two rounds differed by at most 0.04. Eleven other programs ran beside it (load 76 to 118 on 24 cores). Not measured on Apple GPUs nor in browsers, where only pictures and errors were checked.
+
+| | today | `taa` | today, scale 0.7 | `taa`, scale 0.7 |
+|---|---|---|---|---|
+| `show_ruins` | 1.90 | 2.13 | 1.30 | 1.45 |
+| `start_third` | 1.27 | 1.45 | 0.94 | 1.06 |
+| `show_neon` | 1.09 | 1.17 | 0.82 | 0.88 |
+| `show_cast` | 1.00 | 1.11 | 0.77 | 0.88 |
+| `town_demo` | 0.88 | 0.97 | 0.70 | 0.78 |
+| `foliage_demo` | 0.70 | 0.91 | 0.44 | 0.59 |
+
+The pass itself takes 0.06; the rest is drawing what moves once more, most of all grass and trees. At 1080p it holds 60 bytes a pixel, 124 MB.
+
+The picture in a pan of about a pixel a frame, `start_third` walking; 0 to 255. *Shimmer* is the mean change from frame to frame after moving each frame along the motion, *jumps* the share of pixels that change by more than 12. *Sharpness* is how much of the fine detail of a picture drawn at twice the size is there. Rain and fire change by themselves and are in the numbers.
+
+| | shimmer | jumps, % | sharpness | the same at 0.7: shimmer | sharpness |
+|---|---|---|---|---|---|
+| `start_third` | 4.50 → 3.12 | 9.3 → 3.2 | 0.73 → 0.83 | 3.31 → 2.55 | 0.18 → 0.42 |
+| `foliage_demo` | 5.59 → 4.01 | 13.2 → 9.2 | 0.64 → 0.51 | 3.70 → 3.31 | 0.15 → 0.19 |
+| `show_neon` | 4.54 → 3.82 | 9.1 → 6.8 | 0.83 → 0.73 | 3.68 → 3.31 | 0.37 → 0.47 |
+| `show_jungle` | 4.15 → 2.45 | 8.3 → 2.6 | | 2.80 → 2.00 | |
+| `show_ruins` | 2.30 → 1.52 | 3.0 → 1.7 | 0.73 → 0.63 | 1.86 → 1.39 | 0.30 → 0.38 |
+| `town_demo` | 1.25 → 0.92 | 1.3 → 0.3 | 0.82 → 0.70 | 0.99 → 0.87 | 0.24 → 0.37 |
+| `show_cast` | 2.48 → 2.21 | 2.9 → 2.3 | 0.87 → 0.82 | 2.23 → 2.10 | 0.52 → 0.58 |
+
+What is left: a slow pan is a little softer than without it, and standing still a little sharper. Cloth, water and scrolling signs are followed as if they stood still, so their finest detail is softer in motion; ripples in puddles, too. The same holds for the blades of `foliage`'s film grass (`GrassDesc.fine`), which also have no labels. What comes out from behind something else has MSAA alone in its first frame, and at a small scale a thin ragged rim for a few. Leaves cut from a coarse picture keep their steps, and single bright holes in moving trees get fewer but do not vanish. Only the textures of a `Batch` are read finer. A thin bar that covers one sample of a pixel still changes by up to a thirtieth of its contrast when nothing moves.
+
 ## Limits
 
 - A cell holds 128 lights. With more, all shadowed lamps and an even choice of the others are kept and brightened; neighbours keep the same ones, so no tiles show, but single lamps lose exactness.
@@ -71,4 +199,4 @@ These older figures are from a loaded M4. Extra load: 300,000 placed instances c
 
 ## Papers
 
-Karis 2013 (split-sum), Ramamoorthi and Hanrahan 2001 (SH irradiance), Krivanek and Colbert 2008 (filtered sampling), Walter 2007 and Heitz 2014 (GGX), Olsson 2012 (clustered shading), Fernando 2005 (PCSS), Jimenez 2016 (GTAO), Bjorge 2015 (dual filter), Chen, Paris and Durand 2007 (bilateral grid), Tokuyoshi and Kaplanyan 2019 (specular antialiasing), Lottes 2009 (FXAA), Estevez and Kulla 2017 (sheen), Kajiya and Kay 1989 and Marschner et al. 2003 (hair), Brucks 2018 (octahedral impostors).
+Karis 2013 (split-sum), Ramamoorthi and Hanrahan 2001 (SH irradiance), Krivanek and Colbert 2008 (filtered sampling), Walter 2007 and Heitz 2014 (GGX), Olsson 2012 (clustered shading), Fernando 2005 (PCSS), Jimenez 2016 (GTAO), Bjorge 2015 (dual filter), Chen, Paris and Durand 2007 (bilateral grid), Tokuyoshi and Kaplanyan 2019 (specular antialiasing), Lottes 2009 (FXAA), Estevez and Kulla 2017 (sheen), Kajiya and Kay 1989 and Marschner et al. 2003 (hair), Kavan et al. 2007 (dual quaternion skinning), Brucks 2018 (octahedral impostors), Heitz, Dupuy, Hill and Neubelt 2016 (linearly transformed cosines; the table is our own fit, made by `games/light_tables` with Nelder and Mead 1965), Lambert 1760 (light of a polygon), Vogel 1979 (even points on a disc), Wyman, Sloan and Shirley 2013 (colour of a temperature). IES files: LM-63. For `taa`: Yang, Liu and Salvi 2020 (a survey of temporal antialiasing), Karis 2014 (high-quality temporal supersampling), Salvi 2016 (variance clipping), Halton 1960 (the shifts), Catmull and Rom 1974 with Jimenez 2016 (reading the past with five samples).

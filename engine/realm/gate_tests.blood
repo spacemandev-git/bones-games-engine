@@ -4,10 +4,13 @@ const ENTERED: u16 = 1
 const HOME: u64 = 0x7f0000010000
 
 /// A world that writes down what happens to it. A hello is the visitor's id and a letter.
-struct Diary { log: Vec<str> = [], heard: Vec<u64> = [], loud: u64 = 0, opened: u64 = 0 }
+struct Diary { log: Vec<str> = [], heard: Vec<u64> = [], loud: u64 = 0, opened: u64 = 0, places: Vec<u64> = [] }
 impl World for Diary {
     fn open(mut w: Diary, mut store: Store) { w.opened += 1 }
-    fn admit(mut w: Diary, mut store: Store, who: Login) -> Result<u32, str> { if who.extra.len() < 4 { .Err("Who are you?") } else { .Ok(std.bytes.load_u32_le(who.extra, 0)) } }
+    fn admit(mut w: Diary, mut store: Store, who: Login) -> Result<u32, str> {
+        w.places.push(who.place)
+        if who.extra.len() < 4 { .Err("Who are you?") } else { .Ok(std.bytes.load_u32_le(who.extra, 0)) }
+    }
     fn enter(mut w: Diary, mut s: net.Server, mut store: Store, uid: u32) {
         w.log.push("+$uid")
         s.put(uid, 1, uid, (uid % 32).to_f32(), (uid / 32).to_f32(), [uid.to_i32(), 0])
@@ -142,12 +145,27 @@ test "a full world says so, and one address gets its share" {
         for t in 0..8u64 { turn(mut g, mut w, mut bots, 1000 + t * 50) }
         assert g.inside == 20 && g.refused.crowded > 0 && g.refused.full == 10
         assert [b.from for b in bots if b.how() == .Some(GATE_LATER)].len() == 10
+        // Who is one too many from this address hears that, and nothing is kept of them.
+        let sent_off: Vec<str> = []
+        for b in bots { if b.s.state is .Closed(why) { if why.contains("your address") { sent_off.push(why.clone()) } } }
+        assert sent_off.len() == 10 && g.where.len() == g.guests.len()
         // Another address still gets an answer.
         let far: Vec<Bot> = [Bot.new(g, HOME + (1 << 16), 99, 1)]
         for t in 0..8u64 { turn(mut g, mut w, mut far, 2000 + t * 50) }
         assert far[0].how() == .Some(GATE_LATER)
         for t in 0..30u64 { turn(mut g, mut w, mut far, 3000 + t * 50) }
         assert g.guests.len() == 20
+    }
+}
+test "the world can tell who shares an address, and not which one it is" {
+    provide { std.tasks.PoolTasks } {
+        let (g, w) = (town(100, 32), Diary {})
+        let bots: Vec<Bot> = [Bot.new(g, HOME | 1, 1, 1), Bot.new(g, HOME | 2, 2, 1), Bot.new(g, HOME + 65536 | 3, 3, 1)]
+        for t in 0..8u64 { turn(mut g, mut w, mut bots, t * 50) }
+        w.places.sort()
+        w.places.dedup()
+        assert g.inside == 3 && w.places.len() == 2
+        for p in w.places { assert p != 0 && p != g.share_of(HOME | 1) && p != g.share_of(HOME + 65536 | 3) }
     }
 }
 test "who asks for nothing sensible, or speaks another version, does not get in" {
@@ -260,6 +278,32 @@ test "who comes through another address stays who they are" {
             turn(mut g, mut w, mut bots, 1700 + t * 50)
         }
         assert bots[0].got > had && w.log.len() == 2 && g.guests[k].from == SOCKET | 6
+    }
+}
+test "who moves twice in a moment is not kept waiting for the address they have left" {
+    provide { std.tasks.PoolTasks } {
+        let (g, w) = (town(20, 30), Diary {})
+        let bots = crowd(g, 1)
+        for t in 0..20u64 { turn(mut g, mut w, mut bots, 1000 + t * 50) }
+        // One packet from an address where nothing is heard any more.
+        let gone = HOME + (7 << 16)
+        for p in move bots[0].say(2000) { g.heard(2000, gone, move p) }
+        g.whole(mut w, 2000)
+        assert g.guests[0].claim.to == gone && g.guests[0].from == HOME
+        g.guests[0].aside.clear()
+        bots[0].from = HOME + (8 << 16)
+        let came: u64 = 0
+        for t in 1..30u64 {
+            let _ = bots[0].s.tell(3, [1], true)
+            turn(mut g, mut w, mut bots, 2000 + t * 50)
+            if came == 0 && g.guests[0].from == bots[0].from { came = t * 50 }
+        }
+        assert came > 0 && came <= 500
+        // On a line so slow that the first has not had time to answer, it keeps its turn.
+        g.guests[0].session.rtt = 500.0
+        assert g.guests[0].turn_of() == 1200
+        g.guests[0].session.rtt = 4000.0
+        assert g.guests[0].turn_of() == CLAIM_MS
     }
 }
 test "a WebSocket that belongs to nobody is hung up on" {

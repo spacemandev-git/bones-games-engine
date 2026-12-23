@@ -1,0 +1,173 @@
+namespace gfx
+
+/// Seconds of GPU times that are judged together, and the seconds after a change that count for nothing: they still tell of the old size.
+const LOOK: f32 = 0.25
+/// Seconds with time to spare before the picture gets finer.
+const CALM: f32 = 3.0
+
+/// Finds the render scale that holds a number of GPU milliseconds, and then stays there: every change builds all render targets
+/// anew, and the eye sees it. Down at once when frames are late, up only after calm seconds, and a scale that was too slow is
+/// not tried again soon: after 8 seconds first, and three times later with each try that failed.
+struct Steady {
+    scale: f32 = 1.0
+    seen: Vec<f32> = []
+    /// How many of them were new: a reading stands until the next one comes, several frames later when the card is busy.
+    fresh: u32 = 0
+    last: f32 = 0.0
+    took: f32 = 0.0
+    /// Late looks in a row; a good one takes back half of one.
+    late: f32 = 0.0
+    calm: f32 = 0.0
+    /// The finest scale that every calm moment had time for.
+    room: f32 = 9.0
+    /// Seconds since the last change.
+    stood: f32 = 0.0
+    /// The scale that was too slow, what a frame took there, how long ago, and how long it is left alone.
+    slow: f32 = 9.0
+    cost: f32 = 0.0
+    since: f32 = 0.0
+    wait: f32 = 8.0
+    /// Frames for which the game's clock has stood still.
+    still: u32 = 0
+}
+/// Seconds that a frame counts for, from the game's clock. That may tick only at every second picture, or stand still in a pause.
+fn Steady.step(mut s: Steady, dt: f32) -> f32 {
+    s.still = if dt == 0.0 { s.still + 1 } else { 0 }
+    if dt > 0.0 && dt < 0.25 { dt } else if dt == 0.0 && s.still < 10 { 0.0 } else { 1.0 / 60.0 }
+}
+/// One frame: seconds since the last, GPU milliseconds of a recent one (0: unknown) and what they may be. Returns the scale to draw at.
+fn Steady.tick(mut s: Steady, dt: f32, ms: f32, target: f32, low: f32, top: f32) -> f32 {
+    if ms <= 0.0 { s.scale = top }
+    s.scale = s.scale.clamp(low, top)
+    s.took += dt
+    s.stood += dt
+    s.since += dt
+    if ms <= 0.0 || s.took < 0.0 { return s.scale }
+    s.seen.push(ms)
+    if ms != s.last { s.fresh += 1 }
+    s.last = ms
+    if s.took < LOOK || s.fresh < 8 && s.took < 1.0 { return s.scale }
+    // Three of four frames have to be on time. One that something else held up says nothing.
+    s.seen.sort()
+    let now = s.seen[s.seen.len() * 3 / 4]
+    let took = s.took
+    s.seen.clear()
+    s.fresh = 0
+    s.took = 0.0
+    if s.stood > 60.0 && s.scale > s.slow - 0.01 {
+        s.slow = 9.0
+        s.wait = 8.0
+    }
+    // Shadows and geometry cost the same at every size, so a frame's time grows about like the scale, not like its square.
+    let fits = s.scale * target / now
+    if now > target * 1.03 {
+        s.calm = 0.0
+        s.late += 1.0
+        if s.scale < low + 0.01 || s.late < 2.0 && now < target * 1.4 { return s.scale }
+        if s.scale > s.slow - 0.01 { s.wait = std.f32.min(s.wait * 3.0, 600.0) }
+        s.slow = s.scale
+        s.cost = now
+        s.since = 0.0
+        // Straight to where it should fit, but no more than two steps on one look.
+        s.change(step_under(std.f32.min(fits, s.scale - 0.06).max(s.scale - 0.2), low, top))
+        return s.scale
+    }
+    s.late = std.f32.max(s.late - 0.5, 0.0)
+    let up = step_under(std.f32.min(fits * 0.9, s.scale + 0.2), low, top)
+    if up < s.scale + 0.01 {
+        s.calm = std.f32.max(s.calm - took, 0.0)
+        return s.scale
+    }
+    s.room = if s.calm == 0.0 { up } else { std.f32.min(s.room, up) }
+    s.calm += took
+    if s.calm < CALM { return s.scale }
+    // Much less to draw for a good while: another place, which needs no long wait.
+    let other = s.calm > 15.0 && now * (s.slow / s.scale) < s.cost * 0.7
+    let wait = if other { std.f32.min(s.wait, 40.0) } else { s.wait }
+    let goal = if s.since < wait { std.f32.min(s.room, step_under(s.slow - 0.06, low, top)) } else { s.room }
+    if goal > s.scale + 0.01 { s.change(goal) }
+    s.scale
+}
+fn Steady.change(mut s: Steady, to: f32) {
+    s.scale = to
+    s.took = -LOOK
+    s.late = 0.0
+    s.calm = 0.0
+    s.stood = 0.0
+}
+/// The finest step up to `most`: tenths below `top`, then `low`.
+fn step_under(most: f32, low: f32, top: f32) -> f32 {
+    let u = top
+    while u > low + 0.05 {
+        if u < most + 0.005 { return u }
+        u -= 0.1
+    }
+    low
+}
+
+/// A made-up scene: `load` is what a frame takes at the full size, of which three tenths do not depend on the size.
+struct Trial { s: Steady = Steady {}, changes: u32 = 0, late: u32 = 0, n: u32 = 0 }
+fn Trial.play(mut t: Trial, seconds: f32, load: fn(u32) -> f32) {
+    for _ in 0..(seconds * 60.0).to_u32() {
+        let was = t.s.scale
+        let ms = load(t.n) * (0.3 + 0.7 * was * was)
+        if ms > 12.4 { t.late += 1 }
+        let now = t.s.tick(1.0 / 60.0, ms, 12.0, 0.4, 1.0)
+        if now != was { t.changes += 1 }
+        t.n += 1
+    }
+}
+/// The same row of numbers -1..1 every time.
+fn rough(n: u32) -> f32 { ((n.to_f32() * 12.9898).sin() * 43758.547).fract() }
+
+test "a load that swings just above and below the limit comes to rest" {
+    // From frame to frame, every quarter of a second, every second, and every ten.
+    let swings: Vec<fn(u32) -> f32> = [|n: u32| 12.0 + 2.5 * rough(n), |n: u32| if n / 15 % 2 == 0 { 13.5 } else { 9.0 }, |n: u32| if n / 60 % 2 == 0 { 12.8 } else { 9.0 }, |n: u32| if n / 600 % 2 == 0 { 13.0 } else { 7.5 }]
+    for load in swings {
+        let t = Trial {}
+        t.play(120.0, load)
+        assert t.changes <= 6
+        t.changes = 0
+        t.late = 0
+        t.play(120.0, load)
+        assert t.changes <= 2 && t.late < 720
+    }
+}
+test "one late frame now and then changes nothing" {
+    let t = Trial {}
+    t.play(60.0, |n: u32| if n % 15 == 0 { 40.0 } else { 9.0 })
+    assert t.changes == 0
+}
+test "a picture that had to get small comes back although the card is uneasy" {
+    let t = Trial { s: Steady { scale: 0.4 } }
+    // Six times the pixels cost little more than twice the time, and one look in eight finds no room.
+    for n in 0..1800u32 {
+        let was = t.s.scale
+        let _ = t.s.tick(1.0 / 60.0, (2.3 + 4.6 * was * was) * (if n / 15 % 8 == 0 { 1.5 } else { 1.1 }) + rough(n), 11.0, 0.4, 1.0)
+        if t.s.scale != was { t.changes += 1 }
+    }
+    assert t.s.scale == 1.0 && t.changes <= 4
+}
+test "a load that is far too much is gone in a second, and the picture is fine again when it is light" {
+    let t = Trial {}
+    t.play(1.6, |n: u32| 30.0 + rough(n))
+    assert t.s.scale < 0.5 && t.changes <= 3
+    t.play(16.0, |n: u32| 6.0 + rough(n))
+    assert t.s.scale == 1.0 && t.changes <= 7
+    // Without a clock on the graphics card there is nothing to go by.
+    assert t.s.tick(0.02, 0.0, 12.0, 0.4, 0.8) == 0.8
+}
+test "a clock that ticks at every second picture counts no time twice" {
+    let (s, sum) = (Steady {}, 0.0f32)
+    for i in 0..120u32 { sum += s.step(if i % 2 == 0 { 1.0 / 60.0 } else { 0.0 }) }
+    assert (sum - 1.0).abs() < 0.001
+    // In a pause frames are counted instead.
+    for _ in 0..68 { sum += s.step(0.0) }
+    assert (sum - 2.0).abs() < 0.001
+}
+test "the steps are few and end at the floor" {
+    assert step_under(2.0, 0.4, 1.0) == 1.0
+    assert (step_under(0.85, 0.4, 1.0) - 0.8).abs() < 0.001
+    assert step_under(0.1, 0.65, 1.0) == 0.65
+    assert step_under(0.9, 0.8, 0.8) == 0.8
+}

@@ -1,0 +1,110 @@
+namespace press_test
+
+fn file_of(px: [u8], n: u64, way: u64, kind: blocks.Kind, effort: blocks.Effort) -> blocks.Blocks needs { std.tasks.Tasks } fails { blocks.Bad } {
+    match way {
+        0 => blocks.encode_bc(px, n, n, kind, effort)?, 1 => blocks.encode_etc2(px, n, n, kind, effort)?, 2 => blocks.encode_bc1(px, n, n, kind, effort)?, 3 => blocks.encode_bc3(px, n, n, kind, effort)?
+        _ => blocks.encode_astc(px, n, n, way, kind, effort)?
+    }
+}
+/// The same picture in every format there is, through a KTX2 file: what the card shows against what the decoder says, and against the original.
+test "every format looks on the card as the decoder says" {
+    provide { rhi.Host, rhi.Plat, std.tasks.PoolTasks } {
+        assert rhi.Plat.open("test", 64, 64, 1) == 0
+        let caps = rhi.caps()
+        dbg("BC ${caps.bc}, ASTC ${caps.astc}, ETC2 ${caps.etc2}")
+        let n: u32 = 240
+        let px = drawn(n) { x, y => {
+            let g = noise(x * 16.0, y * 16.0) * 0.5 + noise(x * 60.0, y * 60.0) * 0.3
+            [g * 0.8 + x * 0.2, g * 0.5 + y * 0.3, 0.3 + x * 0.4, std.f32.clamp(noise(x * 9.0 + 5.0, y * 9.0) * 3.0 - 1.0, 0.0, 1.0)]
+        } }
+        for (way, name) in [(0u64, "BC"), (2, "BC1"), (3, "BC3"), (1, "ETC2"), (4, "ASTC 4x4"), (6, "ASTC 6x6"), (8, "ASTC 8x8")] { for (kind, what) in [(blocks.Kind.Color, "colour"), (.ColorAlpha, "with opacity"), (.Data, "data"), (.Normal, "normal"), (.Mask, "mask")] {
+            if (way == 2 || way == 3) && kind != (if way == 2 { blocks.Kind.Color } else { .ColorAlpha }) { continue }
+            for effort in [blocks.Effort.Quick, .Fine] {
+                let b = file_of(px, n.to_u64(), way, kind, effort) catch { blocks.Bad { message } => {
+                    dbg(message)
+                    assert false
+                    return
+                } }
+                let ours = b.decode() catch { blocks.Bad { .. } => [] }
+                let f = b.format
+                let used: Vec<(u64, u64)> = match kind { .Normal => [(0, 0), (1, if f.normal_y_in_alpha() { 3 } else { 1 })], .Mask => [(0, 0)], .ColorAlpha => [(0, 0), (1, 1), (2, 2), (3, 3)], _ => [(0, 0), (1, 1), (2, 2)] }
+                let sum: f64 = 0.0
+                for i in 0..px.len() / 4 { for (p, q) in used {
+                    let d = px[i * 4 + p].to_f64() - ours[i * 4 + q].to_f64()
+                    sum += d * d
+                } }
+                let db = (10.0 * (65025.0 / std.f64.max(sum / (px.len() / 4 * used.len()).to_f64(), 0.001)).log10()).to_f32()
+                let file = try { blocks.Ktx.new([b])?.write()? } catch { blocks.Bad { .. } => [] }
+                let (t, k) = press.open_ktx2(file) catch { press.Bad { message } => {
+                    // Only a card without the format may refuse.
+                    assert message.contains("has no")
+                    dbg("$name, $what: $db dB; $message")
+                    continue
+                } }
+                assert k.w == n && k.mips == 1
+                let card = press.texels(t, n, n, 0, 0)
+                let worst: f32 = 0.0
+                for i in 0..px.len() / 4 { for (p, q) in used {
+                    let c = card[i * 4 + q]
+                    if kind.srgb() && q < 3 { c = if c < 0.0031308 { c * 12.92 } else { 1.055 * c.pow(1.0 / 2.4) - 0.055 } }
+                    worst = std.f32.max(worst, (c * 255.0 - ours[i * 4 + q].to_f32()).abs())
+                } }
+                dbg("$name, $what, ${if effort is .Fine { "fine" } else { "quick" }}: $db dB, the card is at most $worst of 255 away")
+                assert worst < 7.5
+                assert db > 24.0
+                rhi.destroy_texture(t)
+            }
+        } }
+        assert rhi.take_error() == ""
+    }
+}
+test "light keeps its steps" {
+    provide { rhi.Host, rhi.Plat, std.tasks.PoolTasks } {
+        assert rhi.Plat.open("test", 64, 64, 1) == 0
+        if !rhi.caps().bc { return }
+        let n: u64 = 64
+        let sky: Vec<f32> = Vec.filled(n * n * 4, 1.0f32)
+        for i in 0..n * n {
+            let (x, y) = ((i % n).to_f32() / 63.0, (i / n).to_f32() / 63.0)
+            let sun = 400.0 * std.f32.max(1.0 - ((x - 0.7) * (x - 0.7) + (y - 0.3) * (y - 0.3)) * 60.0, 0.0)
+            for c in 0..3u64 { sky[i * 4 + c] = 0.05 + y * [0.4f32, 0.7, 1.3][c] + sun * [1.0f32, 0.8, 0.5][c] }
+        }
+        let from = rhi.texture(rhi.TextureDesc { w: 64, h: 64, format: rhi.Format.RGBA32F, usage: rhi.TEX_BIND | rhi.TEX_COPY_DST })
+        rhi.write_texture_f32(from, rhi.Region { w: 64, h: 64 }, 64 * 16, sky)
+        let to = rhi.texture(rhi.TextureDesc { w: 64, h: 64, format: rhi.Format.BC6H, usage: rhi.TEX_BIND | rhi.TEX_COPY_DST })
+        let p = press.Press.new([rhi.Format.BC6H])
+        p.pack(press.Load { from, srgb: false, w: 64, h: 64 }, .Light, rhi.Format.BC6H, to, 0)
+        let on_card = press.texels(to, 64, 64, 0, 0)
+        for fine in [false, true] {
+            let ours = try { blocks.encode_bc6h(sky, n, n, if fine { .Fine } else { .Quick })?.decode_light()? } catch { blocks.Bad { .. } => [] }
+            for (what, got) in [("card", on_card.view_of()), ("processor", ours.view_of())] {
+                let (sum, worst): (f32, f32) = (0.0, 0.0)
+                for i in 0..n * n { for c in 0..3u64 {
+                    let d = (got[i * 4 + c] / sky[i * 4 + c]).ln().abs()
+                    sum += d
+                    worst = std.f32.max(worst, d)
+                } }
+                dbg("light, $what: ${sum / (n * n * 3).to_f32() * 100.0} % off on average, at most ${worst * 100.0} %")
+                assert sum / (n * n * 3).to_f32() < 0.02
+            }
+        }
+        assert rhi.take_error() == ""
+    }
+}
+fn refused(b: [u8]) -> str {
+    let k = press.peek_ktx2(b) catch { press.Bad { message } => return message }
+    "read: ${k.w}"
+}
+test "files that cannot be used say why" {
+    provide { std.tasks.PoolTasks } {
+        let good = try { blocks.Ktx.new([blocks.encode_bc7(drawn(16) { x, y => [x, y, 0.0, 1.0] }, 16, 16, .Color, .Quick)?])?.write()? } catch { blocks.Bad { .. } => [] }
+        assert refused(good) == "read: 16"
+        assert refused([1, 2, 3]).contains("not a KTX2")
+        assert refused(good[0..good.len() - 9]).contains("cut off")
+        for (at, v, word) in [(44u64, 1u8, "ETC1S"), (44, 2, "Zstandard"), (12, 0, "UASTC"), (12, 9, "Vulkan format 9"), (28, 4, "deep"), (36, 5, "sides"), (40, 9, "9 mips")] {
+            let bad = good.clone()
+            bad[at] = v
+            assert refused(bad).contains(word)
+        }
+    }
+}

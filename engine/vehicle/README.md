@@ -22,6 +22,9 @@ let w = car.tick(body, gas, vehicle.TICK) { from, dir, max => world.cast(from, d
 
 - **For sound, particles, drawing:** `car.rpm .gear .throttle .impact .abs_on`; each `Wheel` has `slip side scrub load ground contact spin` and `matrix`. If
   a wheel stands on something that moves, push it with `-w.drive`, `-w.lateral`, `-w.load` at `w.contact`. `Marks` and `MarksView` keep and draw skid marks.
+- **Marks that lie on the ground**: `Tread.new(mut frame.decals, ink, 400, 4)` and `tread.add(mut frame.decals, slot, wheel, width, body, surfaces)` after
+  every tick leave tyre marks as decals (`library/decals/tyre_track.mat`): dark skids on a road, ruts on soft ground. They follow bumps, take rain and
+  shadow, and the oldest fade. `Marks` stays the cheaper one, a strip of its own drawn over the ground.
 - **Bots:** `Path.smooth(corners, half_width, spacing, closed)`, `.racing_line(margin, rounds)`, `.plan(top, lateral, accel, brake)`, then `Driver.drive`.
 - **Looks:** `car_model(desc, paint)`, `wheel_model` and friends build a `geo.Model` from the numbers that drive it; `Kit` helps to build others.
 - **Tuning:** `desc.measure(geo.ASPHALT).text()`, or `REPORT=1 build/vehicle_demo`. Units are SI; read the `///` on each field.

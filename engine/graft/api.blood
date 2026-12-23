@@ -1,0 +1,82 @@
+namespace graft
+
+/// `@derive(graft.Api)` on a service makes it something grafts may call. For `service World` it writes
+/// `World.Graft`, the layer that a graft provides, and `World.Ask`, one variant for each function, which the game matches on:
+/// `grafts.next<World.Ask>()` gives them. Each variant carries `to`: `to.give(answer)`, with the type the service says.
+@deriver(graft.derive_api, outputs: ["layer {T}.Graft", "enum {T}.Ask", "impl graft.Asks for {T}.Ask"], uses: [graft.Asks, nerve.Reply, Option, nerve.Host, nerve.Out, nerve.Done])
+pub trait Api {}
+/// What a game offers. `@derive(graft.Api)` writes it.
+pub trait Asks {
+    /// The names, a space between them.
+    fn names() -> str
+    fn read(name: str, mut i: nerve.In) -> Option<Self>
+}
+
+/// `give_item` as a variant: `GiveItem`.
+fn camel(s: str) -> str {
+    let out = ""
+    for w in s.split("_") { if !w.is_empty() { out.push("${std.text.upper(w[0..1])}${w[1..w.len()]}") } }
+    out
+}
+@budget(max_steps: 4000000)
+pub fn derive_api(s: std.meta.Schema) -> std.meta.DerivePlan {
+    try { api_plan(s)? } catch { std.meta.Refused { field, reason } => std.meta.DerivePlan.Refuse { field, reason } }
+}
+fn api_plan(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.Refused } {
+    let info = std.meta.def_info(s, s.target)
+    let std.meta.DefShape.Service { ops, .. } = info.shape else { fail std.meta.Refused { field: "", reason: "graft.Api needs a service: `pub service World { fn spawn(kind: str, at: math.Vec3) -> u32 }`" } }
+    let b = std.meta.builder(s)
+    let (reply, option, host, out, done) = (std.meta.declared_use(s, "nerve.Reply")?, std.meta.declared_use(s, "std.Option")?, std.meta.declared_use(s, "nerve.Host")?, std.meta.declared_use(s, "nerve.Out")?, std.meta.declared_use(s, "nerve.Done")?)
+    let kinds = std.meta.declared_use(s, "graft.Asks")?
+    let mode = std.meta.OverflowMode.Default
+    let out_ty = std.meta.named_ty(mut b, out)
+    let done_ty = std.meta.named_ty(mut b, done)
+    let bodies: Vec<std.meta.ImplFn> = []
+    let variants: Vec<std.meta.Variant> = []
+    let asks = std.meta.emitted_def(0)
+    let asks_ty = std.meta.push_ty(mut b, std.meta.TyNode.Emitted { item: 0 })
+    let found = std.meta.push_expr(mut b, std.meta.ExprNode.EnumInit { ty: option, variant: "None", type_args: [asks_ty], fields: [] })
+    let names = std.text.join([op.sig.name.clone() for op in ops], " ")
+    for op in ops {
+        let f = op.sig
+        if !f.fails.is_empty() { fail std.meta.Refused { field: f.name.clone(), reason: "a graft cannot catch a failure of the game: answer with an Option instead" } }
+        let name = std.meta.str_lit(mut b, f.name)
+        let unit = std.meta.ty_node(s, f.return_type) is std.meta.TyNode.Unit
+        let back = if unit { done_ty } else { f.return_type }
+        let o = std.meta.local(mut b, "o_")
+        let steps: Vec<std.meta.Step> = [std.meta.Step.Let { name: "o_", ty: out_ty, value: quote { nerve.Out.new() } }]
+        let fields: Vec<std.meta.Field> = []
+        let inits: Vec<std.meta.FieldInit> = []
+        for p in f.params {
+            if !(p.convention is .Read) { fail std.meta.Refused { field: f.name.clone(), reason: "arguments are copies: leave out `mut` and `move`" } }
+            let v = std.meta.local(mut b, p.name)
+            let id = std.meta.u64_lit(mut b, nerve.name_id(p.name))
+            let text = std.meta.str_lit(mut b, p.name)
+            let i = std.meta.param(mut b, 1)
+            steps.push(std.meta.Step.Do { expr: quote { nerve.send(mut $o, $id, $v) } })
+            fields.push(std.meta.Field { name: p.name.clone(), ty: p.ty, born: p.name.clone(), attrs: [], refined: .None })
+            inits.push(std.meta.FieldInit { name: p.name.clone(), value: quote { nerve.field(mut $i, $id, $text) } })
+        }
+        let to = std.meta.push_ty(mut b, std.meta.TyNode.Named { def: reply, args: [back] })
+        fields.push(std.meta.Field { name: "to", ty: to, born: "to", attrs: [], refined: .None })
+        inits.push(std.meta.FieldInit { name: "to", value: quote { nerve.Reply {} } })
+        let call = if unit { quote { nerve.tell($name, $o) } } else { quote { nerve.ask($name, $o) } }
+        bodies.push(std.meta.ImplFn { name: f.name.clone(), overflow: mode, body: std.meta.seq(mut b, steps, call) })
+        variants.push(std.meta.Variant { name: camel(f.name), fields, attrs: [] })
+        let made = std.meta.push_expr(mut b, std.meta.ExprNode.EnumInit { ty: asks, variant: camel(f.name), type_args: [], fields: inits })
+        let some = std.meta.push_expr(mut b, std.meta.ExprNode.EnumInit { ty: option, variant: "Some", type_args: [asks_ty], fields: [std.meta.FieldInit { name: "value", value: made }] })
+        let which = std.meta.param(mut b, 0)
+        let is = quote { $which == $name }
+        found = std.meta.if_expr(mut b, is, some, found)
+    }
+    let host_ty = std.meta.named_ty(mut b, host)
+    let listed = std.meta.str_lit(mut b, names)
+    std.meta.DerivePlan.Items { types: b.types, pats: b.pats, exprs: b.exprs, items: [
+        std.meta.Item.Type { name: "${info.name}.Ask", linear: false, variants },
+        std.meta.Item.Layer { name: "${info.name}.Graft", params: [], needs: [host_ty], ops: bodies },
+        std.meta.Item.Impl { trait_def: kinds, self_type: asks_ty, fns: [
+            std.meta.ImplFn { name: "names", overflow: mode, body: listed },
+            std.meta.ImplFn { name: "read", overflow: mode, body: found },
+        ] },
+    ] }
+}

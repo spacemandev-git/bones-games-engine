@@ -1,0 +1,288 @@
+/// A world that hundreds share: a ring of fallen stones on a hill. Take hold of a rope and pull; whoever joins makes it faster.
+/// When all seven stand there is a feast, and then they lie down again. One program is both the server and the player.
+///
+///     tools/bones run start_world                a server on this machine and a player; once more: another player
+///     tools/bones run start_world --crowd 100    a hundred more who walk by themselves
+///
+/// rules.blood    what is true, for server and player alike          server.blood    who may come in, what is kept
+/// link.blood     the way to the server, or the same hill in here    folk.blood      who one meets there, and how they move
+/// this file      what one sees and hears
+///
+/// Settings, from the environment or the page's address: REALM_URL and REALM_KEY (what the server printed). Without them one plays alone.
+namespace start_world
+
+const TICK: f32 = kit.TICK
+/// Metres above the ground at which hands hold a rope.
+const GRIP: f32 = 1.08
+/// Names and words over heads, at most.
+const HEADS: u64 = 16
+
+struct Said { uid: u32, text: str, left: f32 }
+/// What is typed at the door.
+struct Door { open: bool = false, name: str = "", password: str = "", asked: bool = false }
+pub struct Game {
+    k: kit.Kit
+    level: kit.Level
+    link: Link
+    /// How the connection stood in the last frame.
+    stood: realm.VisitState = .Calling
+    /// Where our own next step starts from, where it leads, and how many 60ths of a second ago it was.
+    was: Walker = Walker {}
+    me: Walker = Walker {}
+    since: f32 = 0.0
+    plain: Vec<kit.Actor>
+    bodies: Vec<Body> = []
+    /// A rope a metre long, and the ring where one takes hold of it.
+    rope: u32
+    ring: u32
+    /// How far each stone is, 0 to 1, as it is drawn.
+    up: [f32; 7] = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+    hands: [i32; 7] = [0, 0, 0, 0, 0, 0, 0]
+    names: Vec<(u32, str)> = []
+    said: Vec<Said> = []
+    /// The stones we have raised; whether the ring was ever whole while we were here.
+    raised: i32 = 0
+    whole: bool = false
+    /// Ticks since then.
+    feast: u32 = 0
+    press: u64 = 0
+    door: Door = Door {}
+    /// The line for words, while it is open.
+    talking: bool = false
+    line: str = ""
+}
+
+pub fn init() -> Game needs { rhi.Host, rhi.Plat, rhi.Net } {
+    let k = kit.Kit.open(kit.KitDesc { title: "Standing Stones", tagline: "Many hands raise a ring", assets: "games/start_world/assets", mouse_look: false, song: .Some(mixer.SongDesc { mood: .Calm, key: 2, seed: 12 }) })
+    k.bind("hold", "Take hold", app.KEY_E, kit.PAD_A)
+    k.bind("wave", "Wave", app.KEY_Q, kit.PAD_Y)
+    k.ready()
+    k.effect("dust", "big puff of brown dust, low and slow")
+    k.effect("sparks", "tall burst of golden sparks that fall slowly")
+    let l = kit.Level.open(k, "ring")
+    let plain: Vec<kit.Actor> = []
+    for i in 0..PLAIN { plain.push(kit.Actor.new(mut k.batch, anim.HumanDesc { detail: 0, face: false, ..anim.HumanDesc.random(i * 7 + 3) })) }
+    let rope = k.batch.add_mesh(geo.box(math.Vec3.new(0.05, 0.05, 1.0)), geo.Material { albedo: math.Vec3.new(0.50, 0.36, 0.19), rough: 0.95 })
+    let ring = k.batch.add_mesh(circle(), geo.Material { albedo: math.Vec3.new(1.0, 0.9, 0.6), emissive: math.Vec3.new(0.5, 0.3, 0.08), rough: 0.9 })
+    Game { k, level: l, link: if app.env("REALM_URL") is .Some(_) { Link.online(.Guest { name: "" }) } else { Link.alone() }, plain, rope, ring }
+}
+fn circle() -> geo.Mesh {
+    let m = geo.Mesh { name: "ring" }
+    for i in 0..48u32 {
+        let a = i.to_f32() / 48.0 * std.f32.TAU
+        for r in [0.94f32, 1.0f32] { let _ = m.add(math.Vec3.new(a.cos() * r, 0.0, -a.sin() * r), math.Vec3.Y, 0.0, 0.0) }
+        let (k, n) = (i * 2, (i + 1) % 48 * 2)
+        m.tri(k, k + 1, n + 1)
+        m.tri(k, n + 1, n)
+    }
+    m
+}
+
+/// Comes to the world as somebody, and forgets what the last one saw.
+fn Game.arrive(mut g: Game, move l: Link) needs { rhi.Plat, rhi.Net } {
+    g.link.v.leave(rhi.Plat.now_ms().to_u64())
+    g.link = l
+    g.bodies.clear()
+    g.names.clear()
+    g.said.clear()
+    g.whole = false
+}
+fn Game.busy(g: Game) -> bool { g.talking || g.door.open }
+
+/// A 60th of a second.
+fn Game.step(mut g: Game) needs { std.tasks.Tasks, rhi.Host, rhi.Plat, rhi.Net } {
+    // Alone, a new round is a new hill, the same every time.
+    if g.k.ticks == 1 && g.link.alone { g.arrive(Link.alone()) }
+    let m = if g.busy() { math.Vec2.ZERO } else { g.k.move_stick() }
+    if !g.busy() {
+        if g.k.actions.pressed("hold") {
+            g.press |= HOLD
+            g.k.hear("grab")
+        }
+        if g.k.actions.pressed("wave") { g.press |= WAVE }
+    }
+    if g.link.beat(g.k.ticks) {
+        g.was = g.me
+        g.since = 0.0
+        g.link.drive(mut g.me, input(m.x, -m.y) | g.press)
+        g.press = 0
+    }
+    g.since += RATE.to_f32() / 60.0
+    g.see()
+    g.level.step(mut g.k, g.place(g.me))
+    g.tell()
+}
+fn Game.place(g: Game, w: Walker) -> math.Vec3 { math.Vec3.new(w.x, g.level.height(w.x, w.z), w.z) }
+
+/// Everybody and every stone, as the server last told.
+fn Game.see(mut g: Game) needs { rhi.Host, rhi.Plat } {
+    for b in mut g.bodies { b.here = false }
+    let c = g.link.v.client
+    let (whole, fresh) = (g.up.all({ u => u >= 1.0 }), false)
+    for (id, kind) in c.present() {
+        let (.Some(f), .Some(now)) = (c.sample(id), c.latest(id)) else { continue }
+        if kind == STONE {
+            g.stone((id - STONE_IDS).to_u64(), f[3] / WORK.to_f32(), now[2])
+            continue
+        }
+        let to = Walker { x: f[0] * 0.01, z: f[1] * 0.01 }
+        if id == g.link.v.uid {
+            // Ourselves we see at once, not when the server has answered.
+            let t = g.since.min(1.0)
+            to = Walker { x: g.was.x + (g.me.x - g.was.x) * t, z: g.was.z + (g.me.z - g.was.z) * t }
+            g.raised = now[3]
+        }
+        let at = g.place(to)
+        if g.bodies.find_index({ b => b.uid == id }) is .Some(i) {
+            // Who waves turns to the nearest.
+            let other = at
+            if now[2] == WAVING { for b in g.bodies { if b.uid != id && (other == at || b.at.distance(at) < other.distance(at)) { other = b.at } } }
+            g.bodies[i].step(at, now[2], now[3], if whole { RING } else if id == g.link.v.uid { 0.0 } else { WARM }, other)
+        } else if !fresh {
+            // One in a tick, so that a crowd that comes at once does not stop the picture.
+            g.dress(id, at, now[2], now[3])
+            fresh = true
+        }
+    }
+    g.bodies.retain { b => b.here }
+    for s in mut g.said { s.left -= TICK }
+    g.said.retain { s => s.left > 0.0 }
+}
+fn Game.stone(mut g: Game, i: u64, up: f32, hands: i32) {
+    let at = g.place(foot(i))
+    if up >= 1.0 && g.up[i] < 1.0 && g.k.ticks > 30 {
+        g.k.hear_at("up", at)
+        let _ = g.k.burst("dust", at)
+        let _ = g.k.burst("sparks", at.add(math.Vec3.new(0.0, 3.6, 0.0)))
+    }
+    g.up[i] = up
+    g.hands[i] = hands
+    let all = g.up.all({ u => u >= 1.0 })
+    if all && !g.whole { g.k.hear("feast") }
+    g.whole = g.whole || all
+    // One stone after the other.
+    if i == 0 { g.feast = if all { g.feast + 1 } else { 0 } }
+    if all && g.feast % 98 == (i + 2) % STONES * 14 + 7 { let _ = g.k.burst("sparks", at.add(math.Vec3.new(0.0, 3.6, 0.0))) }
+}
+/// Takes in what the world has said, and asks for the names of those we do not know yet.
+fn Game.listen(mut g: Game) {
+    for m in move std.mem.take(mut g.link.v.mail) {
+        if m.data.len() < 4 { continue }
+        let (uid, text) = (std.bytes.load_u32_le(m.data, 0), std.text.from_utf8_lossy(m.data[4..]))
+        if m.call == NAME && g.name(uid).is_empty() { g.names.push((uid, text.clone())) } else if m.call == SAY {
+            g.said.retain { s => s.uid != uid }
+            g.said.push(Said { uid, left: 4.0 + text.len().to_f32() * 0.06, text })
+            g.k.hear("say")
+        }
+    }
+    if g.k.app.frame % 24 != 0 { return }
+    let ask = std.bytes.Bytes.new()
+    for b in g.bodies { if ask.len() < 64 && g.name(b.uid).is_empty() { ask.push_u32_le(b.uid) } }
+    if ask.len() > 0 { g.link.tell(NAME, ask) }
+    if g.names.len() > 2000 { g.names.clear() }
+}
+fn Game.name(g: Game, uid: u32) -> str {
+    for n in g.names { if n.0 == uid { return n.1.clone() } }
+    ""
+}
+/// What tools and the playtester see.
+fn Game.tell(mut g: Game) {
+    g.k.agent.player(g.place(g.me), if g.bodies.find({ b => b.uid == g.link.v.uid }) is .Some(b) { b.walker.yaw } else { 0.0 })
+    let (work, does) = g.link.stones()
+    let (left, near, best): (u32, f32, u64) = (0, 1.0e9, 0)
+    for i in 0..STONES {
+        left += WORK - work[i]
+        if work[i] < WORK && g.me.far(rope(i)) < near {
+            near = g.me.far(rope(i))
+            best = i
+        }
+    }
+    for name in ["first stone", "whole ring"] { g.k.agent.marker(name, g.place(rope(best))) }
+    g.k.agent.probe("first stone distance", if g.raised > 0 { 0.0 } else { (WORK - work[best]).to_f32() })
+    g.k.agent.probe("whole ring distance", if g.whole { 0.0 } else { left.to_f32() })
+    g.k.agent.goal("first stone", g.raised > 0)
+    g.k.agent.goal("whole ring", g.whole)
+    g.k.agent.probe("does", does.to_f32())
+    g.k.agent.probe("people", g.bodies.len().to_f32())
+}
+
+/// A stone lies with its top outwards and turns about its foot until it stands.
+fn Game.stones(mut g: Game) {
+    let .Some(stone) = g.level.model("stone.txt") else { return }
+    for i in 0..STONES {
+        let f = foot(i)
+        let out = math.Vec3.new(f.x / RING, 0.0, f.z / RING)
+        // Slowly at first, and it comes to stand with a thump.
+        let t = g.up[i] * g.up[i].sqrt()
+        let turn = math.Quat.from_rotation_y(seq.yaw_of(out)).mul(math.Quat.from_rotation_x((t - 1.0) * 1.45))
+        let at = g.place(f).add(math.Vec3.new(0.0, 0.32 - 0.7 * std.f32.smoothstep(0.0, 0.38, t), 0.0))
+        let size = 0.92 + 0.05 * (i % 4).to_f32()
+        g.k.batch.push(stone, math.Mat4.from_scale_rotation_translation(math.Vec3.splat(size), turn, at))
+        if g.up[i] >= 1.0 {
+            g.k.light(gfx.Light { pos: g.place(around(i, RING - 1.3)).add(math.Vec3.new(0.0, 1.4, 0.0)), range: 5.0, color: math.Vec3.new(9.0, 6.0, 2.4), shadow: false })
+            continue
+        }
+        // From the top of the stone down to the first who can hold it, and through the hands of all; if nobody pulls it lies on the ground.
+        let held = if g.hands[i] > 0 { GRIP } else { 0.06 }
+        let way = [at.add(turn.mul_vec3(math.Vec3.new(0.0, 3.1 * size, 0.0))), g.place(around(i, ROPES + REACH)).add(math.Vec3.new(0.0, held, 0.0)), g.place(around(i, ROPES - REACH)).add(math.Vec3.new(0.0, held * 0.8, 0.0))]
+        for j in 0..2u64 {
+            let (a, b) = (way[j], way[j + 1])
+            g.k.batch.push(g.rope, math.Mat4.from_scale_rotation_translation(math.Vec3.new(1.0, 1.0, a.distance(b)), math.Quat.from_rotation_arc(math.Vec3.Z, b.sub(a).normalize_or_zero()), a.lerp(b, 0.5)))
+        }
+        // Eight hold it: there is no more room.
+        if g.hands[i] < 8 { g.k.batch.push(g.ring, math.Mat4.from_scale_rotation_translation(math.Vec3.new(REACH, 1.0, REACH), math.Quat.IDENTITY, g.place(rope(i)).add(math.Vec3.new(0.0, 0.05, 0.0)))) }
+    }
+}
+pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat, rhi.Net, std.tasks.Tasks } {
+    if !g.k.begin() { return }
+    let now = rhi.Plat.now_ms().to_u64()
+    // Nobody is on the hill who is still on the front page.
+    if g.k.menu != .Title { g.link.pump(now) }
+    // Another key, an older game, a full world: the screen says it, and the log.
+    if !g.link.alone && g.link.v.state() != g.stood {
+        g.stood = g.link.v.state()
+        if g.stood == .In { app.log("world: in, as ${g.link.v.name}") } else if g.stood != .Calling { app.log("world: ${g.link.v.words()}") }
+    }
+    let _ = g.level.follow(mut g.k)
+    if g.k.playing() && g.k.app.input.hit(app.KEY_ENTER) && !g.busy() { g.talking = true }
+    while g.k.tick() { g.step() }
+    g.listen()
+    g.link.flush(now)
+    let me = if g.bodies.find({ b => b.uid == g.link.v.uid }) is .Some(b) { b.now(g.k.alpha()) } else { g.place(g.me) }
+    // Narrow windows step back, so that the next stone stays in sight.
+    let back = (1.5 * g.k.app.h.to_f32() / g.k.app.w.to_f32().max(1.0)).max(1.0)
+    g.k.view = seq.View.look(me.add(math.Vec3.new(0.0, 4.3, 8.0).scale(back)), me.add(math.Vec3.new(0.0, 1.25, -2.0)), 0.88)
+    // The front page looks at the ring itself.
+    if g.k.menu == .Title { g.k.view = seq.View.look(math.Vec3.new(-5.5, 4.2, 15.5), math.Vec3.new(-3.0, 1.6, 0.0), 0.85) }
+    if !g.k.drawing() { return }
+    g.level.draw(mut g.k)
+    g.stones()
+    g.people()
+    if g.k.playing() { g.hud() } else {
+        g.talking = false
+        g.door.open = false
+    }
+    g.k.show()
+}
+pub fn main() -> u8 {
+    let a: Vec<str> = []
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks } {
+        a = std.os.args()
+        if !a.is_empty() && a[0] == "serve" { return serve(a[1..]) }
+    }
+    provide { rhi.Host, rhi.Plat, rhi.Net, std.tasks.PoolTasks } {
+        if a.len() == 2 && a[0] == "crowd" { return crowd(std.num.parse_u64(a[1]) ?? 0) }
+        let g = init()
+        while !g.k.app.quit { frame(mut g) }
+        g.link.v.leave(rhi.Plat.now_ms().to_u64())
+        0
+    }
+}
+@export("bones_start") pub fn web_start() -> u64 { provide { rhi.Host, rhi.Plat, rhi.Net } { std.hot.box_new(init()) } }
+@export("bones_frame") pub fn web_frame(h: u64) {
+    provide { rhi.Host, rhi.Plat, rhi.Net, par.Web } {
+        let g: Game = std.hot.box_take(h)
+        frame(mut g)
+        std.hot.box_put(h, move g)
+    }
+}

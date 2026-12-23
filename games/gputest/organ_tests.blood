@@ -1,0 +1,53 @@
+namespace gputest
+
+/// An organ with a shader of its own: a veil over the whole picture, as green as the buffer says.
+@derive(logic.State) struct Veil {
+    @logic.State(skip: true) pipe: rhi.Pipeline = rhi.Pipeline {}
+    @logic.State(skip: true) group: rhi.Group = rhi.Group {}
+    @logic.State(skip: true) green: rhi.Buffer = rhi.Buffer {}
+    passes: Vec<u32> = [0, 0, 0, 0]
+}
+const VEIL_WGSL: str = """
+@group(1) @binding(0) var<uniform> green: vec4f;
+@vertex fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f { return vec4f(f32(i & 1u) * 4.0 - 1.0, f32(i >> 1u) * 4.0 - 1.0, 0.5, 1.0); }
+@fragment fn fs() -> @location(0) vec4f { return green; }
+"""
+fn Veil.open(f: gfx.Frame) -> Veil needs { rhi.Host } {
+    let own = rhi.layout([rhi.Slot.uniform(0, rhi.FRAGMENT)])
+    let s = rhi.shader("${gfx.PRELUDE}${VEIL_WGSL}")
+    let green = rhi.buffer(16, rhi.BUF_UNIFORM | rhi.BUF_COPY_DST)
+    Veil { pipe: rhi.pipeline(rhi.PipelineDesc { vs: s, fs: s, layouts: [f.layout, own], cull: .None, depth_format: gfx.DEPTH, depth_write: false, depth_cmp: .Always, samples: gfx.SAMPLES, targets: [rhi.Target { format: gfx.HDR }] }), group: rhi.group(own, [rhi.Bind.buffer(0, green)]), green }
+}
+impl organ.Organ for Veil {
+    fn draw(mut v: Self, mut p: organ.Paint) {
+        v.passes[match p.pass { .Compute => 0u64, .Shadow => 1u64, .Opaque => 2u64, .Late => 3u64 }] += 1
+        if p.pass != .Late { return }
+        p.write(v.green, 0, [0.0, 1.0, 0.0, 1.0])
+        p.cmd.pipeline(v.pipe)
+        p.cmd.group(1, v.group)
+        p.cmd.draw(3, 1)
+    }
+}
+@derive(organ.Set, logic.State) struct Veiled { veil: Veil }
+
+test "an organ draws with a shader of its own, in the kit's picture" {
+    provide { rhi.Host, rhi.Plat, std.tasks.PoolTasks } {
+        assert rhi.Plat.open("test", 64, 64, 1) == 0
+        let k = kit.Kit.open(kit.KitDesc { title: "Veil" })
+        let set = Veiled { veil: Veil.open(k.frame) }
+        let b = kit.Body.open(mut k, move set)
+        k.ready()
+        k.menu = .Play
+        for _ in 0..3 {
+            assert k.begin()
+            while k.tick() { b.tick(mut k, math.Vec3.ZERO, 0.0) }
+            b.show(mut k)
+        }
+        assert rhi.take_error() == ""
+        let n = b.all.veil.passes
+        assert n[0] == 3 && n[1] >= 3 && n[2] == 3 && n[3] == 3
+        let px = rhi.read_pixels(rhi.SCREEN, 64, 64, true)
+        let at = (32u64 * 64 + 32) * 4
+        assert px[at + 1] > 150 && px[at] < px[at + 1] / 2
+    }
+}

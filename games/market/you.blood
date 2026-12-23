@@ -1,0 +1,129 @@
+namespace market
+
+// One's own figure: it moves at once by the rules the server has too, and the camera looks over its shoulder.
+
+pub struct You {
+    pub me: market_rules.Me
+    /// The figure at the last two ticks; what is shown lies between them.
+    was: market_rules.Body = market_rules.Body {}
+    now: market_rules.Body = market_rules.Body {}
+    since: f32 = 0.0
+    /// How far the shown place is off because the server knew better: fades away unseen.
+    slip: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    here: bool = false
+    /// Where the camera looks: yaw as the figures count it, down is positive tilt.
+    pub look: f32 = 0.0
+    pub tilt: f32 = 0.16
+    pub reach: f32 = 4.4
+    /// Eases in and out of walls.
+    room: f32 = 4.4
+    pub at: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    pub yaw: f32 = 0.0
+    lift: f32 = 0.0
+}
+pub fn You.new() -> You { You { me: market_rules.Me { ground: market_rules.Ground.town() } } }
+/// Forgets where it stood: another town, or the same after a break.
+pub fn You.lose(mut y: You) { y.here = false }
+
+/// Steps of the server that have passed, each with the wish of this frame.
+pub fn You.walk(mut y: You, mut link: Link, wish: market_rules.Stride, dt: f32) {
+    if link.uid() == 0 { return }
+    if !y.here {
+        let .Some(f) = link.latest(link.uid()) else { return }
+        y.me.body = market_rules.body_of(f)
+        y.was = y.me.body
+        y.now = y.me.body
+        y.slip = math.Vec3.ZERO
+        y.since = 0.0
+        y.look = y.me.body.yaw
+        y.lift = 0.0
+        y.here = true
+    }
+    y.since += dt * link.rate()
+    for _ in 0..link.steps() {
+        let hoped = y.now.step(y.me.ground, market_rules.Stride.unpack(wish.pack()), y.me.laden)
+        link.drive(mut y.me, wish.pack())
+        let off = v3(hoped.x - y.me.body.x, 0.0, hoped.z - y.me.body.z)
+        // A little is corrected quietly; carried elsewhere is carried elsewhere.
+        if off.length() < 3.0 {
+            y.slip = y.slip.add(off)
+            y.was = market_rules.Body { x: y.now.x - off.x, z: y.now.z - off.z, ..y.now }
+        } else {
+            y.slip = math.Vec3.ZERO
+            y.was = y.me.body
+        }
+        y.now = y.me.body
+        y.since -= 1.0
+    }
+    y.since = y.since.clamp(0.0, 1.0)
+    y.slip = y.slip.scale((-dt * 9.0).exp())
+}
+/// Where the figure is shown, on the ground of the place.
+pub fn You.place(mut y: You, p: Place, dt: f32) {
+    let k = y.since
+    let (x, z) = (y.was.x + (y.now.x - y.was.x) * k + y.slip.x, y.was.z + (y.now.z - y.was.z) * k + y.slip.z)
+    let h = p.floor(x, z)
+    // Kerbs and slopes are taken softly by the camera, and at once by the feet.
+    if y.lift == 0.0 { y.lift = h }
+    y.lift += (h - y.lift) * (1.0 - (-dt * 8.0).exp())
+    y.at = v3(x, h, z)
+    y.yaw = y.was.yaw + market_rules.wrap(y.now.yaw - y.was.yaw) * k
+}
+pub fn You.speed(y: You) -> f32 { y.now.speed }
+/// Turns the camera by so many radians.
+pub fn You.turn(mut y: You, dx: f32, dy: f32) {
+    y.look = market_rules.wrap(y.look - dx)
+    y.tilt = (y.tilt + dy).clamp(-0.45, 1.1)
+}
+/// The stride for a wish on the screen: right and up.
+pub fn You.stride(y: You, right: f32, up: f32, run: bool) -> market_rules.Stride {
+    let push = std.f32.hypot(right, up).min(1.0)
+    if push < 0.08 { return market_rules.Stride { yaw: y.now.yaw } }
+    market_rules.Stride { yaw: y.look - std.f32.atan2(right, up), push, run }
+}
+pub fn You.camera(mut y: You, p: Place, dt: f32) -> gfx.Camera {
+    let aim = v3(y.at.x, y.lift + 1.5, y.at.z)
+    let back = v3(y.look.sin() * y.tilt.cos(), y.tilt.sin(), y.look.cos() * y.tilt.cos())
+    // Slightly to the side, so that one sees past one's own head.
+    let side = v3(y.look.cos(), 0.0, -(y.look.sin())).scale(0.32)
+    let from = aim.add(side.scale((y.room / 4.4).min(1.0)))
+    let free = p.free(from, back, y.reach)
+    y.room = if free < y.room { free } else { y.room + (free - y.room) * (1.0 - (-dt * 4.0).exp()) }
+    gfx.Camera { eye: from.add(back.scale(y.room)), target: from.add(back.scale(-6.0)), fov: 0.95 }
+}
+/// How far one can go from `at` along `d` before a house or the ground is in the way.
+fn Place.free(p: Place, at: math.Vec3, d: math.Vec3, most: f32) -> f32 {
+    let near: Vec<u64> = []
+    for k in 0..p.town.rooms.len() {
+        let r = p.town.rooms[k]
+        if flat(r.centre.sub(at)).length() < most + r.half.x + r.half.z + 1.0 { near.push(k) }
+    }
+    let t: f32 = 0.3
+    while t < most {
+        let q = at.add(d.scale(t + 0.3))
+        if q.y < p.floor(q.x, q.z) + 0.2 { return t }
+        for k in near {
+            let r = p.town.rooms[k]
+            let l = math.Quat.from_rotation_y(-r.yaw).mul_vec3(q.sub(r.centre))
+            if l.x.abs() < r.half.x + 0.3 && l.z.abs() < r.half.z + 0.3 && l.y.abs() < r.half.y + 0.4 { return t }
+        }
+        t += 0.12
+    }
+    most
+}
+/// What a camera shows where: for names over heads.
+pub struct Lookout { eye: math.Vec3, ahead: math.Vec3, right: math.Vec3, up: math.Vec3, k: f32, wide: f32 }
+pub fn Lookout.new(c: gfx.Camera, w: u32, h: u32) -> Lookout {
+    let ahead = c.target.sub(c.eye).normalize_or_zero()
+    let right = ahead.cross(math.Vec3.Y).normalize_or_zero()
+    Lookout { eye: c.eye, ahead, right, up: right.cross(ahead), k: 0.5 / (c.fov * 0.5).tan(), wide: w.to_f32() / h.to_f32().max(1.0) }
+}
+/// Right and down from the top left corner, both in heights of the picture, and how far away. None behind the camera.
+pub fn Lookout.spot(l: Lookout, p: math.Vec3) -> Option<(f32, f32, f32)> {
+    let d = p.sub(l.eye)
+    let z = d.dot(l.ahead)
+    if z < 0.4 { return .None }
+    let (x, y) = (l.wide * 0.5 + d.dot(l.right) / z * l.k, 0.5 - d.dot(l.up) / z * l.k)
+    if x < -0.1 || x > l.wide + 0.1 || y < -0.1 || y > 1.1 { return .None }
+    .Some((x, y, z))
+}

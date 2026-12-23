@@ -1,0 +1,315 @@
+namespace nerve
+
+// How values cross between a game and its grafts, and how a graft's state is kept. Fields go by name, so a graft built for an
+// older or newer api still finds what it knows, and a graft that was changed finds its old state.
+
+/// Plain data that game and grafts may give each other: `@derive(nerve.Data)`.
+@deriver(nerve.derive_data)
+pub trait Data {
+    fn put(x: Self, mut o: Out)
+    /// Reads the value in place. Whatever the bytes do not mention keeps its current value.
+    fn get(mut x: Self, mut i: In)
+    fn blank() -> Self
+    /// Bytes per value when always the same, else 0.
+    fn fixed() -> u64
+    /// For messages: which variant of an enum this is.
+    fn name(x: Self) -> str { "" }
+}
+
+/// Where `Data.put` writes.
+pub struct Out { pub bytes: Vec<u8> = [], open: Vec<u64> = [] }
+pub fn Out.new() -> Out { Out {} }
+@inline pub fn Out.word(mut o: Out, w: u64, size: u64) { for k in 0..size { o.bytes.push(((w >> (k * 8)) & 255).to_u8()) } }
+fn Out.begin(mut o: Out) {
+    o.word(0, 4)
+    o.open.push(o.bytes.len())
+}
+/// Starts a field. Close it with `end`.
+pub fn Out.key(mut o: Out, id: u64) {
+    o.word(id, 4)
+    o.begin()
+}
+pub fn Out.end(mut o: Out) {
+    let at = o.open.pop() ?? 4
+    let n = o.bytes.len() - at
+    for k in 0..4u64 { o.bytes[at - 4 + k] = ((n >> (k * 8)) & 255).to_u8() }
+}
+
+/// Where `Data.get` reads. It never traps, whatever the bytes are.
+pub struct In {
+    data: Vec<u8>
+    at: u64 = 0
+    end: u64
+    start: u64 = 0
+    /// Enclosing parts, as (start, end) pairs.
+    outer: Vec<(u64, u64)> = []
+    /// Elements that lists may still hold: a lie about a length costs no more memory than the bytes that came.
+    room: u64
+    /// The bytes make no sense.
+    pub odd: bool = false
+    /// Holds a kind of thing this side does not know yet.
+    pub strange: bool = false
+    /// The first field this side needs and the other did not send.
+    pub lost: str = ""
+}
+pub fn In.new(move data: Vec<u8>) -> In {
+    let n = data.len()
+    In { data, end: n, room: n + 64 }
+}
+/// The next number of `size` bytes, or `.None` when this part has fewer left.
+pub fn In.word(mut i: In, size: u64) -> Option<u64> {
+    if i.end - i.at < size {
+        i.odd = true
+        i.at = i.end
+        return .None
+    }
+    let w: u64 = 0
+    for k in 0..size { w = w | (i.data[i.at + k].to_u64() << (k * 8)) }
+    i.at += size
+    .Some(w)
+}
+pub fn In.variant(mut i: In) -> u64 { i.word(4) ?? 0 }
+fn In.push(mut i: In, start: u64, end: u64) {
+    i.outer.push((i.start, i.end))
+    i.start = start
+    i.end = end
+    i.at = start
+}
+/// Enters the field called `id` if this record has it. Leave with `end`.
+pub fn In.key(mut i: In, id: u64) -> bool {
+    let from = i.at
+    let at = from
+    let wrapped = false
+    loop {
+        if at + 8 > i.end {
+            if wrapped { break }
+            wrapped = true
+            at = i.start
+            if at + 8 > i.end { break }
+        }
+        if wrapped && at >= from { break }
+        let k = i.peek(at)
+        let n = i.peek(at + 4)
+        if n > i.end - at - 8 {
+            i.odd = true
+            break
+        }
+        if k == id {
+            i.push(at + 8, at + 8 + n)
+            return true
+        }
+        at = at + 8 + n
+        continue
+    }
+    i.at = from
+    false
+}
+fn In.peek(i: In, at: u64) -> u64 { i.data[at].to_u64() | (i.data[at + 1].to_u64() << 8) | (i.data[at + 2].to_u64() << 16) | (i.data[at + 3].to_u64() << 24) }
+/// Leaves a field or element; whatever of it was not read is skipped.
+pub fn In.end(mut i: In) {
+    let done = i.end
+    let n = i.outer.len()
+    if n == 0 { return }
+    let (s, e) = i.outer[n - 1]
+    i.outer.truncate(n - 1)
+    i.start = s
+    i.end = e
+    i.at = done
+}
+/// Enters the next list element. False when the bytes ran out.
+pub fn In.item(mut i: In, fixed: u64) -> bool {
+    if i.room == 0 { return false }
+    i.room -= 1
+    if fixed != 0 {
+        if i.end - i.at < fixed { return false }
+        i.push(i.at, i.at + fixed)
+        return true
+    }
+    if i.end - i.at < 4 { return false }
+    let n = i.peek(i.at)
+    if n > i.end - i.at - 4 { return false }
+    i.push(i.at + 4, i.at + 4 + n)
+    true
+}
+pub fn In.stranger(mut i: In) { i.strange = true }
+pub fn In.miss(mut i: In, name: str) { if i.lost.is_empty() { i.lost = name.clone() } }
+
+/// What a call that returns nothing answers with.
+@derive(Copy, Eq) pub struct Done {}
+impl Data for Done {
+    fn put(x: Self, mut o: Out) {}
+    fn get(mut x: Self, mut i: In) {}
+    fn blank() -> Self { Done {} }
+    fn fixed() -> u64 { 0 }
+}
+impl Data for bool {
+    fn put(x: Self, mut o: Out) { o.word(if x { 1 } else { 0 }, 1) }
+    fn get(mut x: Self, mut i: In) { if i.word(1) is .Some(w) { x = w != 0 } }
+    fn blank() -> Self { false }
+    fn fixed() -> u64 { 1 }
+}
+impl Data for u8 {
+    fn put(x: Self, mut o: Out) { o.word(x.to_u64(), 1) }
+    fn get(mut x: Self, mut i: In) { if i.word(1) is .Some(w) { x = w.to_u8() } }
+    fn blank() -> Self { 0 }
+    fn fixed() -> u64 { 1 }
+}
+impl Data for u32 {
+    fn put(x: Self, mut o: Out) { o.word(x.to_u64(), 4) }
+    fn get(mut x: Self, mut i: In) { if i.word(4) is .Some(w) { x = w.to_u32() } }
+    fn blank() -> Self { 0 }
+    fn fixed() -> u64 { 4 }
+}
+impl Data for i32 {
+    fn put(x: Self, mut o: Out) { o.word(x.to_i64().to_u64() & 0xffff_ffff, 4) }
+    fn get(mut x: Self, mut i: In) { if i.word(4) is .Some(w) { x = w.to_u32().to_i32() } }
+    fn blank() -> Self { 0 }
+    fn fixed() -> u64 { 4 }
+}
+impl Data for u64 {
+    fn put(x: Self, mut o: Out) { o.word(x, 8) }
+    fn get(mut x: Self, mut i: In) { if i.word(8) is .Some(w) { x = w } }
+    fn blank() -> Self { 0 }
+    fn fixed() -> u64 { 8 }
+}
+impl Data for i64 {
+    fn put(x: Self, mut o: Out) { o.word(x.to_u64(), 8) }
+    fn get(mut x: Self, mut i: In) { if i.word(8) is .Some(w) { x = w.to_i64() } }
+    fn blank() -> Self { 0 }
+    fn fixed() -> u64 { 8 }
+}
+impl Data for f32 {
+    fn put(x: Self, mut o: Out) { o.word(x.to_bits().to_u64(), 4) }
+    fn get(mut x: Self, mut i: In) { if i.word(4) is .Some(w) { x = std.f32.from_bits(w.to_u32()) } }
+    fn blank() -> Self { 0.0 }
+    fn fixed() -> u64 { 4 }
+}
+impl Data for str {
+    fn put(x: Self, mut o: Out) {
+        o.word(x.len(), 4)
+        let b: [u8] = x
+        for c in b { o.bytes.push(c) }
+    }
+    fn get(mut x: Self, mut i: In) {
+        let .Some(n) = i.word(4) else { return }
+        if n > i.end - i.at {
+            i.odd = true
+            return
+        }
+        let s = std.text.from_utf8_slice(i.data[i.at..i.at + n]) catch { std.Malformed { .. } => {
+            i.odd = true
+            return
+        } }
+        i.at += n
+        x = s
+    }
+    fn blank() -> Self { "" }
+    fn fixed() -> u64 { 0 }
+}
+impl Data for math.Vec2 {
+    fn put(x: Self, mut o: Out) { for v in [x.x, x.y] { Data.put(v, mut o) } }
+    fn get(mut x: Self, mut i: In) {
+        Data.get(mut x.x, mut i)
+        Data.get(mut x.y, mut i)
+    }
+    fn blank() -> Self { math.Vec2.ZERO }
+    fn fixed() -> u64 { 8 }
+}
+impl Data for math.Vec3 {
+    fn put(x: Self, mut o: Out) { for v in [x.x, x.y, x.z] { Data.put(v, mut o) } }
+    fn get(mut x: Self, mut i: In) {
+        Data.get(mut x.x, mut i)
+        Data.get(mut x.y, mut i)
+        Data.get(mut x.z, mut i)
+    }
+    fn blank() -> Self { math.Vec3.ZERO }
+    fn fixed() -> u64 { 12 }
+}
+impl<T: Data> Data for Option<T> {
+    fn put(x: Self, mut o: Out) {
+        match x {
+            .None => o.word(0, 1)
+            .Some(v) => {
+                o.word(1, 1)
+                Data.put(v, mut o)
+            }
+        }
+    }
+    fn get(mut x: Self, mut i: In) {
+        let .Some(w) = i.word(1) else { return }
+        if w == 0 {
+            x = .None
+            return
+        }
+        let v: T = Data.blank()
+        Data.get(mut v, mut i)
+        x = .Some(v)
+    }
+    fn blank() -> Self { .None }
+    fn fixed() -> u64 { 0 }
+}
+impl<T: Data> Data for Vec<T> {
+    fn put(x: Self, mut o: Out) {
+        o.word(x.len(), 4)
+        let size = T.fixed()
+        for i in 0..x.len() {
+            if size == 0 { o.begin() }
+            Data.put(x[i], mut o)
+            if size == 0 { o.end() }
+        }
+    }
+    fn get(mut x: Self, mut i: In) {
+        let .Some(n) = i.word(4) else { return }
+        let size = T.fixed()
+        x.clear()
+        for _k in 0..n {
+            if !i.item(size) {
+                i.odd = true
+                return
+            }
+            let v: T = Data.blank()
+            Data.get(mut v, mut i)
+            i.end()
+            x.push(move v)
+        }
+    }
+    fn blank() -> Self { [] }
+    fn fixed() -> u64 { 0 }
+}
+/// Written as a list of pairs, in the order they were put in.
+impl<K: Data + Eq + std.Hash + std.Clone, V: Data + std.Clone> Data for Map<K, V> {
+    fn put(x: Self, mut o: Out) {
+        let keys = x.keys_view()
+        o.word(keys.len(), 4)
+        for k in keys {
+            o.begin()
+            Data.put(k, mut o)
+            if x.get_cloned(k) is .Some(v) { Data.put(v, mut o) }
+            o.end()
+        }
+    }
+    fn get(mut x: Self, mut i: In) {
+        let .Some(n) = i.word(4) else { return }
+        x = Map.new()
+        for _k in 0..n {
+            if !i.item(0) {
+                i.odd = true
+                return
+            }
+            let k: K = Data.blank()
+            let v: V = Data.blank()
+            Data.get(mut k, mut i)
+            Data.get(mut v, mut i)
+            i.end()
+            x.insert(move k, move v)
+        }
+    }
+    fn blank() -> Self { Map.new() }
+    fn fixed() -> u64 { 0 }
+}
+
+pub fn to_bytes<T: Data>(x: T) -> Vec<u8> {
+    let o = Out.new()
+    Data.put(x, mut o)
+    o.bytes
+}
