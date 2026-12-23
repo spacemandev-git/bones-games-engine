@@ -18,7 +18,8 @@ const srv = http((q, r) => {
   } catch { r.statusCode = 404; r.end() }
 }).listen(0, '127.0.0.1')
 await new Promise(r => srv.once('listening', r))
-const browser = await launch()
+// BONES_WEBGL2=1 plays as in a browser without WebGPU: BONES_WEBGL2=1 tools/bones playtest NAME --web
+const old = !!process.env.BONES_WEBGL2, browser = await launch(old)
 let errors = 0; const quit = async () => { await browser.close().catch(() => {}); process.exit(0) }
 // Nobody asked anything for 15 minutes: whoever started this is gone.
 let idle = setTimeout(quit, 900000); const awake = () => { clearTimeout(idle); idle = setTimeout(quit, 900000) }
@@ -30,7 +31,7 @@ page.on('console', m => { if (m.text().includes('404')) return; if (m.type() ===
 let client = null, serial = 0; const queue = [], asked = new Map()
 const answer = (n, body) => { const a = asked.get(n); asked.delete(n); if (a && !a.c.destroyed) a.c.write(`{"id":${a.id},${body}\n`) }, say = (n, o) => answer(n, JSON.stringify(o).slice(1))
 await page.exposeFunction('bonesReply', async line => { const m = /^\{"id":(\d+),/.exec(line); if (!m) return; const file = asked.get(+m[1])?.file; if (file && line.includes('"ok":true')) await shoot(page, file); answer(+m[1], line.slice(m[0].length)) })
-const query = new URLSearchParams(set); query.delete('BONES_SIZE'); if (script) query.set('BONES_SCRIPT', 'bones-script')
+const query = new URLSearchParams(set); query.delete('BONES_SIZE'); if (old) query.set('gpu', 'webgl2'); if (script) query.set('BONES_SCRIPT', 'bones-script')
 await page.goto(`http://127.0.0.1:${srv.address().port}/?${query}`)
 await page.waitForFunction(() => window.bones || document.getElementById('m')?.textContent, null, { timeout: 60000 })
 const failed = await page.evaluate(() => window.bones ? '' : document.getElementById('m').textContent); if (failed) { console.log('page error: ' + failed); await browser.close(); process.exit(1) }
