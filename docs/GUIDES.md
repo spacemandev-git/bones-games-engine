@@ -76,7 +76,7 @@ bones assets show chair                         one entry closely
 bones assets use chair GAME                     copies it into games/GAME/assets, with the line for a scene
 bones assets sheet models                       everything of a kind; also materials, decals, effects, sounds
 ```
-For files from elsewhere: `bones assets check|info|convert FILE.glb`. To add your own: the file under `library/KIND/`, a line in `library/words/KIND.txt`, `bones assets index`.
+For files from elsewhere: `bones assets check|info|convert FILE`, with .fbx, .glb, .gltf, .obj, .stl or .ply. To add your own: the file under `library/KIND/`, a line in `library/words/KIND.txt`, `bones assets index`.
 
 ## models
 packages: model

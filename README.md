@@ -289,7 +289,7 @@ build/model_demo guide recipes      # teaches the language
 - **[blocks](engine/blocks/README.md)**: compresses textures into BC, ASTC, ETC2 and EAC, decodes them, and reads and writes KTX2 files.
 - **[press](engine/press/README.md)**: keeps textures compressed on the graphics card: packs them while a game starts, or takes KTX2 files as they are.
 - **[asset](engine/asset/README.md)**: loads files by name in the background, reloads them when they change, packs them for release.
-- **[gltf](engine/gltf/README.md)**: reads and writes glTF, OBJ, STL and PLY.
+- **[gltf](engine/gltf/README.md)**: reads and writes glTF, FBX, OBJ, STL and PLY.
 
 ### Foundation
 - **[app](engine/app/README.md)**: window, main loop and input. **[geo](engine/geo/README.md)**: meshes, materials, ground. **[par](engine/par/README.md)**: work for all cores, in browsers too. **[rhi](engine/rhi/README.md)**: graphics card and platform.
