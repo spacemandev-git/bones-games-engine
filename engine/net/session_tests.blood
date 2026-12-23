@@ -127,6 +127,16 @@ fn one(mut s: Session, now: u64) -> Vec<u8> {
     s.flush(now, mut out)
     if out.is_empty() { [] } else { out[0].clone() }
 }
+/// What the door answered; the test stops when it said nothing.
+fn said(move a: Answer) -> Vec<u8> {
+    match a {
+        .Reply(b) => b
+        _ => {
+            assert false
+            []
+        }
+    }
+}
 fn flipped(p: [u8], bit: u64) -> Vec<u8> {
     let q = p.to_vec()
     q[bit / 8] = q[bit / 8] ^ (1u32 << (bit % 8).to_u32()).to_u8()
@@ -136,7 +146,7 @@ fn flipped(p: [u8], bit: u64) -> Vec<u8> {
 test "a question with any bit changed, or cut anywhere, opens no door" {
     let (h, c) = (hall(Limits {}), call(1, 0))
     let first = one(mut c, 0)
-    let .Reply(cookie) = h.porter.answer(0, 7, first) else { return }
+    let cookie = said(h.porter.answer(0, 7, first))
     assert first.len() == 256 && cookie.len() == 33 && cookie[0] == COOKIE
     for bit in 0..cookie.len() * 8 {
         // A wrong cookie only leads to another question and another cookie.
@@ -147,7 +157,8 @@ test "a question with any bit changed, or cut anywhere, opens no door" {
     let asked = one(mut c, 1)
     assert asked[0] == ASK && asked != first
     for bit in 0..2048u64 {
-        match h.porter.answer(2, 7, flipped(asked, bit)) {
+        // Those with a good cookie cost keys, and only so many are let in per second.
+        match h.porter.answer(2 + bit, 7, flipped(asked, bit)) {
             .Reply(b) => { assert b.len() < 256 && (b[0] == COOKIE || b[0] == REFUSE) }
             .Welcome { .. } => { assert false }
             .Drop => {}
@@ -155,21 +166,21 @@ test "a question with any bit changed, or cut anywhere, opens no door" {
     }
     for n in 0..256u64 { assert h.porter.answer(2, 7, asked[0..n]) is .Drop }
     // The address is part of the cookie, and so is the time.
-    for w in [(2u64, 8u64), (20000, 7), (40000, 7)] {
-        let .Reply(b) = h.porter.answer(w.0, w.1, asked) else { return }
+    for w in [(3000u64, 8u64), (20000, 7), (40000, 7)] {
+        let b = said(h.porter.answer(w.0, w.1, asked))
         assert b[0] == COOKIE
     }
-    let .Reply(answer) = h.porter.answer(2, 7, asked) else { return }
+    let answer = said(h.porter.answer(3000, 7, asked))
     assert answer[0] == ANSWER && answer.len() <= 256
     for bit in 0..answer.len() * 8 { assert !c.receive(3, flipped(answer, bit)) && c.state is .Greeting && c.id == 0 }
     for n in 0..answer.len() { assert !c.receive(3, answer[0..n]) }
     assert c.receive(3, answer) && !c.receive(3, answer)
     let hello = one(mut c, 4)
-    for bit in 0..hello.len() * 8 { assert h.porter.answer(5, 7, flipped(hello, bit)) is .Drop }
-    for n in 0..hello.len() { assert h.porter.answer(5, 7, hello[0..n]) is .Drop }
-    assert h.porter.answer(5, 7, hello) is .Welcome { .. }
+    for bit in 0..hello.len() * 8 { assert h.porter.answer(3005, 7, flipped(hello, bit)) is .Drop }
+    for n in 0..hello.len() { assert h.porter.answer(3005, 7, hello[0..n]) is .Drop }
+    assert h.porter.answer(3005, 7, hello) is .Welcome { .. }
     // Nobody gets in twice.
-    assert h.porter.answer(6, 7, hello) is .Drop && h.porter.answer(6, 7, asked) is .Drop && h.porter.welcomed == 1
+    assert h.porter.answer(3006, 7, hello) is .Drop && h.porter.answer(3006, 7, asked) is .Drop && h.porter.welcomed == 1
 }
 test "what was never said is not believed: changed, cut and repeated packets" (seed: u64) {
     let (h, c, sea) = inside(seed)
@@ -242,7 +253,7 @@ test "a player learns why the door stays shut" {
     let new = call(1, 0)
     let q = one(mut new, 0)
     q[1] = 2
-    let .Reply(b) = h.porter.answer(0, 7, q) else { return }
+    let b = said(h.porter.answer(0, 7, q))
     assert b.len() == 10
     // One such word could be anyone's: it takes three.
     let c = call(1, 0)
@@ -300,7 +311,7 @@ test "whoever only knocks takes no room, and a player still gets in" {
         q[0] = ASK
         q[1] = SESSION_PROTOCOL
         std.bytes.store_u64_le_slice(mut q, 26, i)
-        let .Reply(b) = h.porter.answer(i / 10, 100 + i, q) else { return }
+        let b = said(h.porter.answer(i / 10, 100 + i, q))
         assert b[0] == COOKIE
     }
     for g in h.porter.guests { assert g is .None }
@@ -308,7 +319,7 @@ test "whoever only knocks takes no room, and a player still gets in" {
     let answers: u64 = 0
     for i in 0..400u64 {
         let c = call(1000 + i, 0)
-        let .Reply(b) = h.porter.answer(1000 + i * 2, 100 + i, one(mut c, 0)) else { return }
+        let b = said(h.porter.answer(1000 + i * 2, 100 + i, one(mut c, 0)))
         assert c.receive(0, b)
         if h.porter.answer(1000 + i * 2, 100 + i, one(mut c, 1)) is .Reply(b2) { if b2[0] == ANSWER { answers += 1 } }
     }
@@ -342,6 +353,22 @@ test "keys are renewed on the way, also when packets get lost" (seed: u64) {
     assert changes > 100 && c.out_key != first.0 && c.in_key != first.1
     for i in 0..told { assert c.mail[i].data == words(200, i) }
     assert h.here[0].old_key is .None || h.here[0].pace.ms <= h.here[0].in_born + 5016
+}
+test "a packet sealed before the keys changed may still come late, for a while" {
+    let (h, c, _) = inside(4)
+    let _ = c.tell(1, b"late", false)
+    let late = one(mut c, 700)
+    let _ = c.tell(1, b"later", false)
+    let later = one(mut c, 700)
+    c.out_born = 0
+    let _ = c.tell(1, b"new", false)
+    let new = one(mut c, 700)
+    assert late[0] == EVEN && later[0] == EVEN && new[0] == ODD
+    // A forged change of keys changes nothing.
+    assert !h.here[0].receive(701, flipped(late, 0)) && !h.here[0].in_odd
+    assert h.here[0].receive(701, new) && h.here[0].in_odd && h.here[0].receive(702, late) && !h.here[0].receive(703, late)
+    for k in 0..8u64 { let _ = one(mut h.here[0], 710 + k * 1000) }
+    assert h.here[0].old_key is .None && !h.here[0].receive(9000, later)
 }
 test "a player who drops out and comes back from another address loses nothing" (seed: u64) {
     let (h, c, sea) = inside(seed)
@@ -482,4 +509,58 @@ test "mail that nobody reads holds the sender up, and nothing is lost" {
         }
     }
     assert got == 40 && c.pending() == 0
+}
+/// A line that carries `rate` bytes a millisecond, 40 ms long each way, with room for `room` waiting bytes; what comes on top is lost.
+struct Pipe { rate: u64, room: u64, free_at: u64 = 0, on_the_way: Vec<(u64, u64, Vec<u8>)> = [], lost: u64 = 0, sent: u64 = 0, longest: u64 = 0 }
+fn Pipe.put(mut l: Pipe, now: u64, who: u64, p: [u8]) {
+    let begins = std.num.max(l.free_at, now * 1000)
+    let waits = (begins - now * 1000) / 1000
+    l.sent += 1
+    if waits * l.rate > l.room {
+        l.lost += 1
+        return
+    }
+    l.longest = std.num.max(l.longest, waits)
+    l.free_at = begins + p.len() * 1000 / l.rate
+    l.on_the_way.push((l.free_at / 1000 + 40, who, p.to_vec()))
+}
+test "a narrow line is filled, shared, and not flooded" {
+    // 200 KB/s and a quarter of a second of queue, for two downloads at once. The way back is wide.
+    let l = Pipe { rate: 200, room: 50000 }
+    let (h, c, _) = inside(1)
+    let (h2, c2, _) = inside(2)
+    let got: [u64; 2] = [0u64, 0]
+    let out: Vec<Vec<u8>> = []
+    for i in 0..1250u64 {
+        let now = 1000 + i * 16
+        while h.here[0].pending() < 400000 { assert h.here[0].tell(1, zeros(50000), true) }
+        while h2.here[0].pending() < 400000 { assert h2.here[0].tell(1, zeros(50000), true) }
+        out.clear()
+        h.here[0].flush(now, mut out)
+        for p in out { l.put(now, 0, p) }
+        out.clear()
+        h2.here[0].flush(now, mut out)
+        for p in out { l.put(now, 1, p) }
+        let due: u64 = 0
+        while due < l.on_the_way.len() && l.on_the_way[due].0 <= now {
+            let a = l.on_the_way[due]
+            let _ = if a.1 == 0 { c.receive(now, a.2) } else { c2.receive(now, a.2) }
+            due += 1
+        }
+        l.on_the_way.drop_front(due)
+        got[0] += c.mail.len() * 50000
+        got[1] += c2.mail.len() * 50000
+        c.mail.clear()
+        c2.mail.clear()
+        out.clear()
+        c.flush(now, mut out)
+        for p in out { let _ = h.here[0].receive(now, p) }
+        out.clear()
+        c2.flush(now, mut out)
+        for p in out { let _ = h2.here[0].receive(now, p) }
+    }
+    // 20 seconds at 200 KB/s are 4 MB.
+    assert got[0] + got[1] > 3000000
+    assert got[0] * 3 > got[1] && got[1] * 3 > got[0]
+    assert l.lost * 20 < l.sent
 }
