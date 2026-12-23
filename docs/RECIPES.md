@@ -1,0 +1,597 @@
+# Recipes
+
+Short answers to things people ask for. Made by `node tools/recipes.mjs` from `games/recipes`: change the code there, not here.
+
+Copy a snippet into a file of your game under its own `namespace` line, and add the packages it names to `package.blood` (each engine's README and
+`games/recipes/package.blood` show how). The game around it has the shape of `games/starter`. "Every tick" means 60 times a second: `logic.Clock`
+counts ticks for you. Look at one with `RECIPE=door tools/shot.sh recipes build/door.png 120`, or play with it: `RECIPE=car build/recipes`.
+
+**Things in the world:** [a door that opens when I come near](#a-door-that-opens-when-i-come-near), [a lamp that flickers and casts a shadow](#a-lamp-that-flickers-and-casts-a-shadow), [coins to collect, with a score](#coins-to-collect-with-a-score), [a flag in the wind](#a-flag-in-the-wind), [smoke from a chimney](#smoke-from-a-chimney), [crates that fall over when I throw something](#crates-that-fall-over-when-i-throw-something), [an explosion that throws things about](#an-explosion-that-throws-things-about).
+
+**Land, sky and weather:** [mountains made from a sentence](#mountains-made-from-a-sentence), [a forest with a clearing](#a-forest-with-a-clearing), [a village I can walk through](#a-village-i-can-walk-through), [day and night](#day-and-night), [rain that wets the ground](#rain-that-wets-the-ground).
+
+**Moving about:** [a character that walks on hills](#a-character-that-walks-on-hills), [a player that jumps and cannot walk through walls](#a-player-that-jumps-and-cannot-walk-through-walls), [a camera that follows me](#a-camera-that-follows-me), [a car that drives](#a-car-that-drives), [a boat on the sea](#a-boat-on-the-sea).
+
+**Others:** [a guard that notices me](#a-guard-that-notices-me), [enemies that find their way round walls](#enemies-that-find-their-way-round-walls), [somebody to talk to](#somebody-to-talk-to), [two players over the net](#two-players-over-the-net).
+
+**Screen, sound and story:** [a health bar](#a-health-bar), [a pause menu](#a-pause-menu), [save the game](#save-the-game), [music that follows the danger](#music-that-follows-the-danger), [footsteps that fit the ground](#footsteps-that-fit-the-ground), [a cutscene](#a-cutscene).
+
+## A door that opens when I come near
+Packages: `geo` `gfx` `math` `rhi`
+```blood
+pub struct Door { pub at: math.Vec3, pub near: f32 = 2.5, pub open: f32 = 0.0, leaf: u32 = 0 }
+/// `at` is the middle of the threshold.
+pub fn Door.new(mut b: gfx.Batch, at: math.Vec3) -> Door needs { rhi.Host } {
+    Door { at, leaf: b.add_mesh(geo.box(math.Vec3.new(1.0, 2.1, 0.06)), geo.Material { albedo: math.Vec3.new(0.35, 0.14, 0.05), rough: 0.5 }) }
+}
+/// Every tick. True while the way is free: until then, treat the doorway as a wall.
+pub fn Door.tick(mut d: Door, player: math.Vec3) -> bool {
+    let want: f32 = if d.at.distance(player) < d.near { 1.0 } else { 0.0 }
+    d.open += (want - d.open).clamp(-0.025, 0.025)
+    d.open > 0.7
+}
+pub fn Door.draw(d: Door, mut b: gfx.Batch) {
+    let hinge = math.Mat4.from_translation(d.at.add(math.Vec3.new(-0.5, 1.05, 0.0)))
+    let swing = math.Mat4.from_rotation_y(std.f32.smoothstep(0.0, 1.0, d.open) * 1.7)
+    b.push(d.leaf, hinge.mul(swing).mul(math.Mat4.from_translation(math.Vec3.new(0.5, 0.0, 0.0))))
+}
+```
+Change `near` for the distance, 0.025 for the speed (1/40 of the way per tick) and 1.7 for the angle in radians; negative opens the other way.
+
+## A lamp that flickers and casts a shadow
+Packages: `gfx` `math`
+```blood
+/// Give it to `Frame.begin` in the list of lights, and draw the shadow passes with `for k in g.frame.shadows()`, as games/starter does.
+pub fn flicker_lamp(at: math.Vec3, time: f64, seed: f32) -> gfx.Light {
+    let t = time.to_f32() + seed * 17.0
+    // Sines whose periods never meet look like chance; now and then both of the last two are high, and the contact fails.
+    let breath = 0.86 + 0.08 * (t * 9.0).sin() + 0.06 * (t * 23.7).sin()
+    let fault: f32 = if (t * 1.3).sin() * (t * 7.1).sin() > 0.6 { 0.15 } else { 1.0 }
+    gfx.Light { pos: at, range: 14.0, color: math.Vec3.new(1.0, 0.55, 0.22).scale(45.0 * breath * fault), shadow: true }
+}
+```
+Change `color` and 45 for hue and strength, 0.6 for how often it fails (1 never does); `spot: true` with `dir` and `angle` makes it a street lamp.
+
+## Coins to collect, with a score
+Packages: `geo` `gfx` `logic` `math` `rhi`
+```blood
+pub struct Coins { pub left: Vec<math.Vec3>, pub score: logic.Score = logic.Score {}, model: u32 = 0 }
+pub fn Coins.new(mut b: gfx.Batch, move at: Vec<math.Vec3>) -> Coins needs { rhi.Host } {
+    Coins { left: at, model: b.add_mesh(geo.sphere(0.3, 24), geo.Material { albedo: math.Vec3.new(1.0, 0.70, 0.20), rough: 0.22, metal: 1.0 }) }
+}
+/// Every tick: how many were picked up just now, for a sound. Quick ones in a row count double, triple and so on.
+pub fn Coins.tick(mut c: Coins, player: math.Vec3) -> u64 {
+    c.score.step()
+    let before = c.left.len()
+    c.left = [p for p in c.left if p.distance(player) > 1.0]
+    for _ in c.left.len()..before { let _ = c.score.add(10) }
+    before - c.left.len()
+}
+pub fn Coins.draw(c: Coins, mut b: gfx.Batch, time: f64) {
+    let spin = math.Mat4.from_rotation_y((time * 3.0).to_f32()).mul(math.Mat4.from_scale(math.Vec3.new(1.0, 1.0, 0.15)))
+    for p in c.left { b.push(c.model, math.Mat4.from_translation(p.add(math.Vec3.new(0.0, 0.6, 0.0))).mul(spin)) }
+}
+```
+Change 1.0 for the reach, 10 for the worth, `logic.Score { window: 5.0 }` for the seconds a row may pause; `score.points` goes on the screen.
+
+## A flag in the wind
+Packages: `cloth` `gfx` `math` `rhi`
+```blood
+pub struct Flag { pub world: cloth.World, pub drape: cloth.Drape }
+/// `top` is the top of the pole. The left edge is tied to it, the rest is free.
+pub fn Flag.new(f: gfx.Frame, top: math.Vec3) -> Flag needs { rhi.Host } {
+    let drape = cloth.Drape.new(f)
+    let flag = cloth.Body.grid(cloth.Sheet { w: 2.4, h: 1.5, at: top }, cloth.FLAG)
+    flag.look = drape.look(cloth.Look { color: math.Vec3.new(0.65, 0.04, 0.04), second: math.Vec3.new(0.85, 0.7, 0.3), pattern: .Hem, w: 2.4, h: 1.5, scale: 0.1 })
+    flag.pin_where { p => p.x < top.x + 0.01 }
+    let world = cloth.World { air: cloth.Air { wind: math.Vec3.new(7.0, 0.0, 1.5), gust: 0.4 } }
+    let _ = world.add(move flag)
+    Flag { world, drape }
+}
+pub fn Flag.tick(mut f: Flag) needs { std.tasks.Tasks } { f.world.tick([]) }
+/// Once a frame, before the passes. Then `drape.cast(mut c)` in each shadow pass and `drape.draw(mut c)` in the opaque pass.
+pub fn Flag.upload(mut f: Flag, eye: math.Vec3) needs { rhi.Host, std.tasks.Tasks } {
+    f.world.pose(1.0, eye)
+    f.drape.clear()
+    f.drape.push(f.world, 1.0)
+    f.drape.upload()
+}
+```
+Change `wind` and `gust` for the weather, `w` and `h` for the size, `pattern` for the design; a `cloth.Collider` in `tick` lets things push it.
+
+## Smoke from a chimney
+Packages: `math` `vfx`
+```blood
+const CHIMNEY: str = """
+effect chimney
+duration 4
+loop yes
+layer smoke sprites
+  rate 9
+  shape disc 0.12
+  look smoke
+  speed 0.8..1.2
+  life 4..6
+  size 0.35..0.5
+  grow 0:0.7 1:4
+  spin -15..15
+  noise 0.4 1
+  wind 0.3
+  color 0:#6a6460 1:#a5a5a8
+  alpha 0:0 0.1:0.4 1:0
+"""
+/// Once per chimney; `at` is its mouth: a town of `engine/town` lists them in `places`, with the kind "chimney". Keep the answer to `stop` it when the fire goes out.
+pub fn smoke_from(mut fx: vfx.Vfx, at: math.Vec3) -> vfx.Playing { fx.play(fx.define(vfx.parse(CHIMNEY).effect), vfx.Place { pos: at }) }
+```
+Change `rate` and `alpha` for thicker smoke, `wind` for how far it leans, `color` (young:old) for what burns.
+
+## Crates that fall over when I throw something
+Packages: `math` `phys`
+```blood
+pub struct Yard { pub world: phys.World, pub crates: Vec<u32> = [], pub balls: Vec<u32> = [], ball: u32 }
+pub fn Yard.new() -> Yard {
+    let w = phys.World.new()
+    let _ = w.add(phys.BodyDesc { shape: w.box(math.Vec3.new(80.0, 1.0, 80.0)), kind: .Static, pos: math.Vec3.new(0.0, -0.5, 0.0) })
+    let (cube, ball) = (w.box(math.Vec3.ONE), w.sphere(0.25))
+    let crates: Vec<u32> = []
+    for y in 0..5u32 { for x in 0..5 - y {
+        let at = math.Vec3.new((x.to_f32() - (4 - y).to_f32() * 0.5) * 1.05, y.to_f32() + 0.5, 0.0)
+        crates.push(w.add(phys.BodyDesc { shape: cube, pos: at, density: 120.0 }))
+    } }
+    Yard { world: w, crates, ball }
+}
+pub fn Yard.throw(mut y: Yard, from: math.Vec3, dir: math.Vec3) {
+    y.balls.push(y.world.add(phys.BodyDesc { shape: y.ball, pos: from, vel: dir.scale(25.0), density: 3000.0 }))
+}
+/// Every tick. Draw each body with `b.push(model, world.transform(id))`.
+pub fn Yard.tick(mut y: Yard) needs { std.tasks.Tasks } { y.world.step() }
+```
+Change 25 for the speed of the throw, `density` for the weight (wood 600, steel 7800), `friction` and `restitution` for slip and bounce.
+
+## An explosion that throws things about
+Packages: `math` `mixer` `phys` `vfx`
+```blood
+pub struct Bang { boom: vfx.Known, sound: mixer.Sound }
+pub fn Bang.new(mut fx: vfx.Vfx, mut m: mixer.Mixer) -> Bang {
+    Bang { boom: fx.define(vfx.preset("explosion") ?? vfx.Effect {}), sound: m.add_recipe(mixer.Sfx.describe("huge deep explosion with long echo")) }
+}
+/// Fire, light and debris, a shove for every body near, the sound, and how much it hurts somebody at `ear`: 0 to 100.
+pub fn Bang.go(b: Bang, at: math.Vec3, ear: math.Vec3, mut fx: vfx.Vfx, mut w: phys.World, mut m: mixer.Mixer) -> f32 {
+    let _ = fx.play(b.boom, vfx.Place { pos: at, scale: 1.5 })
+    w.blast(at, 8.0, 900.0)
+    let _ = m.play_at(b.sound, at)
+    let near = (1.0 - ear.distance(at) / 8.0).clamp(0.0, 1.0)
+    near * near * 100.0
+}
+```
+Change 8 for the reach in metres and 900 for the force. `fx.lights(mut lights)` lights the scene with it, `eye.add(fx.shake(eye))` shakes the camera.
+
+## Mountains made from a sentence
+Packages: `gfx` `math` `rhi` `terrain`
+```blood
+/// Takes a second or more: call it while loading. In the frame: `view.update(mut map, frame)` after `Frame.begin`, `view.compute(mut c, 0)`
+/// before the passes, `view.cast(mut c, k)` in shadow pass `k` and `view.draw(mut c)` in the opaque pass.
+pub fn make_land(f: gfx.Frame, words: str) -> (terrain.Map, terrain.View) needs { rhi.Host, std.tasks.Tasks } fails { terrain.Bad } {
+    let map = terrain.build(terrain.Recipe.describe(words)?)?
+    let view = terrain.View.new(f, map, terrain.ViewDesc {})
+    (map, view)
+}
+/// Where to stand: the ground as drawn, small bumps included.
+pub fn on_ground(m: terrain.Map, x: f32, z: f32) -> math.Vec3 { math.Vec3.new(x, m.surface(x, z), z) }
+```
+Change the words: "desert canyon", "volcanic island with a crater"; lakes and rivers come as data in `map.water`, for `engine/water` to draw; `terrain.Recipe.describe(words)?.print()` is the same land as text to fine-tune.
+
+## A forest with a clearing
+Packages: `foliage` `geo` `gfx` `rhi`
+```blood
+/// Oaks and birches, ferns below them, none within 9 m of the middle. In the frame, after `Frame.begin`: `forest.sync(mut scatter)`,
+/// `forest.compute` before the passes, `forest.cast(mut c, k)` in shadow pass `k`, `forest.draw(mut c)` in the opaque pass.
+pub fn plant_forest(f: gfx.Frame, land: geo.Heights, seed: u32) -> (foliage.Forest, foliage.Scatter) needs { rhi.Host, std.tasks.Tasks } {
+    let kinds = [foliage.oak(), foliage.birch(), foliage.fern()]
+    let plan = foliage.Planting { seed, kinds: [k.kind() for k in kinds], rules: [
+        foliage.Rule { species: [foliage.Share { species: 0, weight: 1.0 }, foliage.Share { species: 1, weight: 0.7 }], spacing: 5.5, scale_min: 0.7, scale_max: 1.3 }
+        foliage.Rule { species: [foliage.Share { species: 2, weight: 1.0 }], spacing: 1.2, density: 0.7, near: 0, near_max: 6.0 }
+    ], clearings: [foliage.Clearing { x: 0.0, z: 0.0, radius: 9.0 }] }
+    let scatter = foliage.Scatter.new(move plan, land)
+    let forest = foliage.Forest.new(f, kinds, foliage.ForestDesc {})
+    forest.place(mut scatter)
+    (forest, scatter)
+}
+```
+Change the species (pine, spruce, palm, willow, cherry, bush, reeds, flowers …) and `spacing`; `scatter.trunks(x, z, 3.0)` gives the trunks to bump into.
+
+## A village I can walk through
+Packages: `geo` `gfx` `math` `rhi` `town`
+```blood
+pub struct Village { pub town: town.Town, ids: Vec<u32>, pub open: Vec<f32> }
+/// Builds from everyday words and shapes `land` to fit: make the ground's mesh afterwards.
+pub fn Village.new(mut b: gfx.Batch, mut land: geo.Heights, words: str) -> Village needs { rhi.Host } {
+    let t = town.Town.describe(words).build(land)
+    t.terrace(mut land)
+    t.pack(48.0)
+    Village { ids: [b.add(m) for m in t.models], open: Vec.filled(t.doors.len(), 0.0f32), town: t }
+}
+/// Every tick: doors open for whoever stands near.
+pub fn Village.tick(mut v: Village, player: math.Vec3) {
+    for k in 0..v.open.len() {
+        let near = v.town.doors[k].hinge.distance(player) < 2.2
+        v.open[k] = (v.open[k] + (if near { 0.04 } else { -0.03 })).clamp(0.0, 1.0)
+    }
+}
+pub fn Village.draw(v: Village, mut b: gfx.Batch) {
+    for p in v.town.placed { b.push_tinted(v.ids[p.model.to_u64()], p.at, p.tint.extend(1.0)) }
+    for k in 0..v.open.len() { b.push(v.ids[v.town.doors[k].model.to_u64()], v.town.doors[k].at(v.open[k])) }
+}
+```
+Change the words: "small walled desert town, 12 houses", "alpine village with an inn and a river". `town.solids` are the walls to collide with.
+
+## Day and night
+Packages: `app` `gfx` `math` `rhi` `sky`
+```blood
+pub struct Day { pub sky: sky.Sky, pub hour: f64 = 8.0, pub minutes: f64 = 10.0 }
+pub fn Day.new(mut f: gfx.Frame) -> Day needs { rhi.Host } { Day { sky: sky.Sky.new(mut f, sky.SkyDesc {}) } }
+/// Once a frame: moves the sun, moon and stars, and returns the light to give to `Frame.begin`.
+pub fn Day.light(mut d: Day, a: app.App, eye: math.Vec3) -> gfx.Environment needs { rhi.Host } {
+    d.hour += a.dt.to_f64() * 24.0 / (d.minutes * 60.0)
+    let h = sky.Heavens.at(sky.When { month: 6, day: 21, hour: d.hour, latitude: 47.0, longitude: 0.0 })
+    d.sky.prepare(a.w, a.h, sky.View { time: a.time, eye, heavens: h, weather: sky.Weather.FAIR })
+}
+/// True when lamps should be lit.
+pub fn Day.dark(d: Day) -> bool { d.hour % 24.0 < 4.5 || d.hour % 24.0 > 19.8 }
+```
+Change `minutes`, the real minutes a day lasts. In the frame: `sky.compute` after the shadows, `sky.draw` last in the opaque pass, `sky.draw_late` first in the late pass.
+
+## Rain that wets the ground
+Packages: `gfx` `math` `vfx`
+```blood
+pub struct Rain { pub wet: f32 = 0.0, falling: Option<vfx.Playing> = Option.None }
+/// Every tick, before `Frame.begin` gets `env`. Rain follows the eye; the ground soaks it up and dries again.
+pub fn Rain.tick(mut r: Rain, mut fx: vfx.Vfx, eye: math.Vec3, on: bool, mut env: gfx.Environment) {
+    let here = vfx.Place { pos: math.Vec3.new(eye.x, 0.0, eye.z) }
+    match r.falling {
+        .Some(p) => if on { fx.move_to(p, here) } else {
+            fx.stop(p)
+            r.falling = .None
+        }
+        .None => if on { r.falling = .Some(fx.play(fx.define(vfx.preset("rain") ?? vfx.Effect {}), here)) }
+    }
+    r.wet = (r.wet + (if on { 1.0 / 900.0 } else { -1.0 / 3600.0 })).clamp(0.0, 1.0)
+    env.wetness = r.wet
+    if on {
+        env.sun_color = env.sun_color.scale(0.15)
+        env.zenith = math.Vec3.new(0.20, 0.23, 0.27)
+        env.horizon = math.Vec3.new(0.30, 0.33, 0.36)
+    }
+}
+```
+Change 900 and 3600, the ticks until soaked and until dry; the preset "snow" falls the same way (then leave `wetness` at 0).
+
+## A character that walks on hills
+Packages: `anim` `app` `geo` `gfx` `math` `rhi`
+```blood
+pub struct Hiker { pub walker: anim.Walker = anim.Walker {}, rig: anim.Rig, model: u32, pose: Vec<anim.Xf>, world: Vec<anim.Xf>, skin: Vec<math.Mat4> }
+pub fn Hiker.new(mut b: gfx.Batch, d: anim.HumanDesc) -> Hiker needs { rhi.Host } {
+    let c = d.make()
+    let n = c.rig.len()
+    Hiker { model: b.add(c.model), pose: Vec.filled(n, anim.Xf {}), world: Vec.filled(n, anim.Xf {}), skin: Vec.filled(c.rig.skin.len(), math.Mat4.IDENTITY), rig: c.rig.clone() }
+}
+/// Every tick. W and S walk, A and D turn, Shift runs. The feet find the slope by themselves.
+pub fn Hiker.tick(mut h: Hiker, i: app.Input, land: geo.Heights) {
+    let pace: f32 = if i.held(app.KEY_LSHIFT) { 4.0 } else { 1.5 }
+    let go = anim.Move { forward: i.axis(app.KEY_S, app.KEY_W) * pace, turn: i.axis(app.KEY_D, app.KEY_A) * 2.0 }
+    h.walker.tick(h.rig, go, 1.0 / 60.0, mut h.pose, mut h.world) { x, z => land.height(x, z) }
+    h.rig.palette(h.world, mut h.skin)
+}
+pub fn Hiker.draw(h: Hiker, mut b: gfx.Batch) { b.push_skinned(h.model, h.walker.place().to_mat4(), h.skin) }
+```
+Change `pace` for the speeds in metres per second and `HumanDesc` for the person; `style: anim.Style.of(.Sad)` in `Move` changes the gait.
+
+## A player that jumps and cannot walk through walls
+Packages: `app` `math` `phys`
+```blood
+pub struct Hero { pub body: phys.Character, pub yaw: f32 = 0.0 }
+pub fn Hero.new(mut w: phys.World, feet: math.Vec3) -> Hero { Hero { body: w.character(phys.CharacterDesc { pos: feet, jump_height: 1.2 }) } }
+/// Every tick, before `World.step`. WASD goes where the camera looks: `view` is its angle about +Y, 0 looks along -Z.
+pub fn Hero.tick(mut h: Hero, i: app.Input, jump: bool, view: f32, mut w: phys.World) {
+    let want = math.Vec3.new(i.axis(app.KEY_A, app.KEY_D), 0.0, i.axis(app.KEY_W, app.KEY_S)).normalize_or_zero()
+    let go = math.Quat.from_rotation_y(view).mul_vec3(want).scale(if i.held(app.KEY_LSHIFT) { 6.5 } else { 4.0 })
+    h.body.step(mut w, phys.Walk { go, jump })
+    if go.length() > 0.1 { h.yaw = (-go.x).atan2(-go.z) }
+}
+/// Under the player's model, which faces -Z and stands on its origin.
+pub fn Hero.place(h: Hero) -> math.Mat4 { math.Mat4.from_rotation_translation(math.Quat.from_rotation_y(h.yaw), h.body.pos) }
+```
+Change `jump_height` in metres and the two speeds; `step` and `max_slope` in `CharacterDesc` say what it can climb. `jump` is true in one tick only.
+
+## A camera that follows me
+Packages: `app` `gfx` `math` `phys` `seq`
+```blood
+pub struct Follow { pub rig: seq.Rig }
+pub fn Follow.new() -> Follow { Follow { rig: seq.Rig.new(seq.RigDesc { distance: 6.0, height: 1.5, ..seq.RigDesc.new(.Orbit) }) } }
+/// Once a frame, after the player moved. The mouse looks around, the wheel zooms, and walls push the camera in, never through.
+pub fn Follow.camera(mut f: Follow, a: app.App, feet: math.Vec3, vel: math.Vec3, w: phys.World) -> gfx.Camera {
+    let look = seq.RigInput { look_x: a.input.mouse_dx * 0.003, look_y: -a.input.mouse_dy * 0.003, zoom: a.input.wheel }
+    let who = [seq.Subject { name: "player", pos: feet, vel }]
+    // Only things that stand still count as walls, or the player's own body would.
+    let _ = f.rig.tick(who, look, a.dt) { from, dir, max => w.ray(from, dir, max, phys.Filter { movers: false }) }
+    f.rig.out().camera()
+}
+```
+Change `.Orbit` to .Shoulder, .Chase, .First, .Top, .Iso or .Side, and any field of `RigDesc`; `f.rig.shake.add(0.5)` shakes it, `f.rig.heading()` turns stick input.
+
+## A car that drives
+Packages: `app` `geo` `gfx` `math` `rhi` `vehicle`
+```blood
+pub struct Ride { pub car: vehicle.Car, pub body: vehicle.Body, shell: u32, wheel: u32 }
+pub fn Ride.new(mut b: gfx.Batch, ground: math.Vec3) -> Ride needs { rhi.Host } {
+    let car = vehicle.Car.new(vehicle.rally_car())
+    let axle = car.desc.axles[0]
+    Ride { body: car.desc.body(ground, 0.0), shell: b.add(vehicle.car_model(car.desc, vehicle.Paint {})), wheel: b.add(vehicle.wheel_model(axle.radius, axle.width, 6)), car }
+}
+/// Every tick. W and S drive and brake, A and D steer, Space is the handbrake.
+pub fn Ride.tick(mut r: Ride, i: app.Input, land: geo.Heights) {
+    let pedals = i.axis(app.KEY_S, app.KEY_W)
+    let drive = vehicle.Drive { throttle: pedals.max(0.0), brake: (-pedals).max(0.0), steer: i.axis(app.KEY_A, app.KEY_D), hand: if i.held(app.KEY_SPACE) { 1.0 } else { 0.0 } }
+    r.car.step(mut r.body, drive, vehicle.TICK) { from, dir, max => land.ray(from, dir, max) }
+}
+pub fn Ride.draw(r: Ride, mut b: gfx.Batch) {
+    b.push(r.shell, r.body.matrix())
+    for k in 0..r.car.wheels.len() { b.push(r.wheel, r.car.wheels[k].matrix(r.car.specs[k], r.body)) }
+}
+```
+Change `rally_car` to `city_car`, `sports_car`, `truck`, `off_road` or `bus`; `r.car.desc` holds mass, gears, springs and tyres as plain numbers.
+
+## A boat on the sea
+Packages: `app` `gfx` `math` `rhi` `vehicle` `water`
+```blood
+pub struct Sail { pub boat: vehicle.Boat, pub body: vehicle.Body, hull: u32, time: f64 = 0.0 }
+pub fn Sail.new(mut b: gfx.Batch) -> Sail needs { rhi.Host } {
+    let boat = vehicle.Boat.new(vehicle.speedboat())
+    let hull = b.add(vehicle.boat_model(boat.desc, boat.middle, vehicle.Paint {}))
+    Sail { body: boat.desc.body(math.Vec3.ZERO, 0.0), boat, hull }
+}
+/// Every tick. `sea` is `water.Water.new(frame, water.WaterDesc { weather: water.Weather.breeze() })`. W and S are the throttle, A and D the wheel.
+pub fn Sail.tick(mut s: Sail, mut sea: water.Water, i: app.Input) {
+    s.time += 1.0 / 60.0
+    let t = s.time
+    sea.tick(t)
+    let helm = vehicle.Helm { throttle: i.axis(app.KEY_S, app.KEY_W), steer: i.axis(app.KEY_A, app.KEY_D) }
+    s.boat.step(mut s.body, helm, 0.0, math.Vec3.ZERO, vehicle.TICK) { x, z, ahead => sea.sea.height(x, z, t + ahead.to_f64()) }
+    let (p, d) = (s.body.pos, s.body.forward())
+    sea.hull(water.Wake { x: p.x, z: p.z, dir_x: d.x, dir_z: d.z, half_length: 2.8, half_beam: 1.0, speed: s.body.speed() })
+}
+pub fn Sail.draw(s: Sail, mut b: gfx.Batch) { b.push(s.hull, s.body.matrix()) }
+```
+Change `breeze` to `calm` or `gale`, `speedboat` to `trawler`. In the frame: `sea.upload`, `sea.compute` before the passes, `sea.draw_late` first in the late pass.
+
+## A guard that notices me
+Packages: `logic` `math` `phys`
+```blood
+pub struct Guard { pub pos: math.Vec3, pub facing: math.Vec3, pub alert: logic.Alert = logic.Alert {}, pub last_seen: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 } }
+/// Every tick. `light` is how well lit the player is, 0..1. Suspicion grows faster the clearer the view, and fades slowly.
+pub fn Guard.tick(mut g: Guard, player: math.Vec3, light: f32, w: phys.World) {
+    let eye = g.pos.add(math.Vec3.new(0.0, 1.6, 0.0))
+    let chest = player.add(math.Vec3.new(0.0, 1.2, 0.0))
+    let seen = logic.Sight { range: 14.0, half_angle: 0.6 }.sees(eye, g.facing, chest, light)
+    // Nothing solid may stand between; the ray ends just before the player's own body.
+    let blocked = w.ray(eye, chest.sub(eye).normalize_or_zero(), eye.distance(chest) - 0.5, phys.Filter {}) is .Some(_)
+    let clear: f32 = if blocked { 0.0 } else { seen }
+    let _ = g.alert.step(clear)
+    if clear > 0.0 { g.last_seen = player }
+    if g.alert.mood != .Calm { g.facing = g.facing.lerp(g.last_seen.sub(g.pos).normalize_or_zero(), 0.08).normalize_or_zero() }
+    if g.alert.mood == .Alarmed { g.pos = g.pos.add(g.facing.scale(3.0 / 60.0)) }
+}
+```
+Change `range` and `half_angle` for the eyes, 3.0 for the speed of the chase; `logic.Alert { rise: 1.5 }` is a sleepy guard.
+
+## Enemies that find their way round walls
+Packages: `geo` `math` `nav`
+```blood
+pub struct Pack { pub crowd: nav.Crowd, mesh: nav.Mesh, pub ids: Vec<u32> = [], goal: math.Vec3 = math.Vec3 { x: 1.0e6, y: 0.0, z: 0.0 } }
+/// `walls` are boxes: middle and full size.
+pub fn Pack.new(land: geo.Heights, walls: [(math.Vec3, math.Vec3)], starts: [math.Vec3]) -> Pack needs { std.tasks.Tasks } {
+    let w = nav.World.new()
+    w.ground(land)
+    for b in walls { let _ = w.place(w.mesh(geo.box(b.1)), math.Mat4.from_translation(b.0), nav.BLOCKED, true) }
+    let mesh = nav.Mesh.bake(w, nav.Bake {})
+    let crowd = nav.Crowd.new()
+    let ids = [crowd.add(mesh, s, nav.Body { speed: 3.0 }) for s in starts]
+    Pack { crowd, mesh, ids }
+}
+/// Every tick. They look for a new way when the prey has moved a metre, and never walk into each other.
+pub fn Pack.tick(mut p: Pack, prey: math.Vec3) needs { std.tasks.Tasks } {
+    if p.goal.distance(prey) > 1.0 {
+        p.goal = prey
+        for id in p.ids { p.crowd.go(id, prey) }
+    }
+    p.crowd.tick(p.mesh)
+}
+```
+Change `speed` in metres per second; draw each at `p.crowd.pos(id)`, turned to `p.crowd.facing(id)`.
+
+## Somebody to talk to
+Packages: `logic` `ui`
+```blood
+const MIRA: str = """
+@start
+[!met] Mira: You there. Keep your voice down. {met}
+[met] Mira: Back again?
+? Where is the key? -> key
+? [gold >= 3] Take these coins. {gold -= 3, trust += 1} -> thanks
+? Goodbye. -> end
+@key
+Mira: Under the third barrel.
+-> start
+@thanks
+Mira: Bless you.
+"""
+pub struct Chat { lines: logic.Dialogue = logic.Dialogue.parse(MIRA), pub talk: logic.Talk = logic.Talk {} }
+pub fn Chat.start(mut c: Chat, mut f: logic.Facts) { c.talk.begin(c.lines, "start", mut f) }
+/// Between `Ui.begin` and `Ui.finish`; load the ready words once, as the pause menu does. `f` holds the story's numbers: gold, met, trust.
+pub fn Chat.show(mut c: Chat, mut u: ui.Ui, mut f: logic.Facts) {
+    if !c.talk.open { return }
+    c.talk.step()
+    let offers = c.talk.offers(c.lines, f)
+    let replies: Vec<str> = [o.text.clone() for o in offers]
+    let pick = u.dialogue(c.talk.who, c.talk.text, replies, c.talk.age.to_f32() * 0.6)
+    if pick is .Some(n) { if offers.is_empty() { c.talk.next(c.lines, mut f) } else { c.talk.choose(c.lines, mut f, n) } }
+}
+```
+Change the text: `[…]` is a condition, `{…}` what it changes, `-> part` where it goes on; `lines.problem` names a mistake and its line.
+
+## Two players over the net
+Packages: `app` `math` `net` `rhi`
+```blood
+/// The whole match. Both machines run it and only keys travel, so `tick` must use nothing but its own fields and the inputs.
+pub struct Duel { pub at: [math.Vec3; 2] = [math.Vec3 { x: -3.0, y: 0.0, z: 0.0 }, math.Vec3 { x: 3.0, y: 0.0, z: 0.0 }] }
+impl net.Game for Duel {
+    fn save(d: Duel, mut to: net.Saver) { for p in d.at { to.f32s([p.x, p.y, p.z]) } }
+    fn load(mut d: Duel, mut from: net.Loader) { for p in mut d.at { p = math.Vec3.new(from.f32(), from.f32(), from.f32()) } }
+    fn tick(mut d: Duel, inputs: [net.Input]) {
+        for s in 0..std.num.min(inputs.len(), 2) {
+            // Bits 0 and 1 are left and right, 2 and 3 are away and near.
+            let b = inputs[s].bits
+            let (x, z) = ((b >> 1 & 1).to_f32() - (b & 1).to_f32(), (b >> 3 & 1).to_f32() - (b >> 2 & 1).to_f32())
+            d.at[s] = d.at[s].add(math.Vec3.new(x, 0.0, z).scale(5.0 / 60.0))
+        }
+    }
+}
+pub fn duel_room() -> net.Online needs { rhi.Net, rhi.Plat } { net.Online.open(net.RoomDesc { game: "duel", rollback: net.RollbackDesc { players: 2 } }) }
+/// Once a frame.
+pub fn Duel.frame(mut d: Duel, mut o: net.Online, i: app.Input) needs { rhi.Net, rhi.Plat } {
+    let keys: u64 = 0
+    for k in [app.KEY_S, app.KEY_W, app.KEY_D, app.KEY_A] { keys = keys * 2 + (if i.held(k) { 1 } else { 0 }) }
+    let dt = o.begin()
+    let _ = o.room.step(mut d, dt, keys)
+    o.end()
+}
+```
+Change what `tick` does, and put every field it touches into `save` and `load`; try it with `tools/net-two.sh GAME`, then `BONES_NET=lan-host`.
+
+## A health bar
+Packages: `logic` `ui`
+```blood
+/// Between `Ui.begin` and `Ui.finish`. `hp` is part of your player: `hp.hurt(20.0)`, `hp.heal(5.0)`, and `hp.step()` every tick.
+pub fn health_bar(mut u: ui.Ui, hp: logic.Health) {
+    let part = hp.now / hp.max
+    u.open("vitals", ui.Area { anchor: .TopLeft, dx: 24.0, dy: 24.0, gap: 6.0 })
+    u.bar("health", part, .Heart, if part < 0.3 { .Danger } else { .Good }, "${hp.now.round().to_u32_sat()}", 260.0)
+    if hp.dead() { u.text("<bad>You died</>") }
+    u.close()
+}
+```
+Change `anchor` for the corner and 260 for the width; `logic.Health { max: 50.0, regen: 2.0, armour: 0.3 }` heals by itself and softens hits.
+
+## A pause menu
+Packages: `app` `rhi` `ui`
+```blood
+@derive(Copy, Eq) pub enum Asked { Nothing, Restart, Quit }
+/// Once, after `Ui.new`: the words on the ready screens. Your own go behind them in the same form.
+pub fn ready_words(mut u: ui.Ui) needs { rhi.Plat } { match ui.Strings.parse(ui.WORDS_EN) {
+    .Ok(w) => { u.strings = w }
+    .Err(why) => app.log(why)
+} }
+pub struct Pause { pub on: bool = false }
+/// Between `Ui.begin` and `Ui.finish`. While `on`, run no ticks. Mouse, touch, arrow keys and gamepad all work.
+pub fn Pause.menu(mut p: Pause, mut u: ui.Ui) -> Asked {
+    if u.back { p.on = !p.on }
+    if !p.on { return .Nothing }
+    match u.pause_screen() {
+        .Resume => { p.on = false }
+        .Restart => {
+            p.on = false
+            return .Restart
+        }
+        .Quit => return .Quit
+        _ => {}
+    }
+    .Nothing
+}
+```
+Change the look with `u.set_look(ui.themes()[1], ui.Access {})`; build a menu of your own from `u.dialog(…)`, `u.button("Resume")` and `u.close()`.
+
+## Save the game
+Packages: `app` `logic` `math` `rhi`
+```blood
+/// Everything worth keeping. The derive writes and reads it; fields you add later start at their default in old saves.
+@derive(logic.State) pub struct Progress {
+    pub level: u32 = 1
+    pub gold: u32 = 0
+    pub pos: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    pub bag: Vec<str> = []
+}
+/// "" when it was written, otherwise what went wrong: show it to the player.
+pub fn Progress.keep(p: Progress) -> str needs { rhi.Plat } { logic.save("slot1", p, 1) }
+/// The saved game, or a new one when there is none.
+pub fn Progress.resume() -> Progress needs { rhi.Plat } {
+    let p = Progress {}
+    let got = logic.load("slot1", mut p)
+    if got.problem != "" { app.log("starting anew: ${got.problem}") }
+    p
+}
+```
+Change the fields to your own; use "slot2" and so on for more slots, and call `keep` at a checkpoint, not every tick.
+
+## Music that follows the danger
+Packages: `math` `mixer`
+```blood
+pub struct Tension { song: mixer.Voice, pub heat: f32 = 0.0 }
+/// Composes the song, which takes up to a second: call it while loading.
+pub fn Tension.new(mut m: mixer.Mixer) -> Tension {
+    Tension { song: m.play_music(mixer.Player.new(mixer.compose(mixer.SongDesc { mood: .Tense, key: 2, seed: 7 }))) }
+}
+/// Every tick; `Mixer.pump` runs once a frame. Heat comes in three seconds and goes in ten, so the music does not twitch.
+pub fn Tension.tick(mut t: Tension, mut m: mixer.Mixer, player: math.Vec3, foes: [math.Vec3]) {
+    let want: f32 = 0.0
+    for f in foes { want = want.max(1.0 - f.distance(player) / 25.0) }
+    t.heat += (want - t.heat).clamp(-1.0 / 600.0, 1.0 / 180.0)
+    m.intensity(t.song, t.heat)
+}
+```
+Change 25 for the metres at which a foe is felt, and `mood` to .Calm, .Mystery, .Action or .Epic; more instruments join at the next bar.
+
+## Footsteps that fit the ground
+Packages: `anim` `geo` `mixer`
+```blood
+pub struct Steps { sounds: Vec<mixer.Sound> = [], was: u8 = 3, count: u64 = 0 }
+/// Three takes for each of the twelve kinds of ground; makes them all, so call it while loading.
+pub fn Steps.new(mut m: mixer.Mixer) -> Steps {
+    Steps { sounds: [m.add_recipe(mixer.Sfx.footstep(k / 3, 0.5, k)) for k in 0..36u32] }
+}
+/// Every tick, after the walker moved: a sound whenever a foot comes down. Set `m.listener` once a frame.
+pub fn Steps.tick(mut s: Steps, mut m: mixer.Mixer, w: anim.Walker, land: geo.Heights) {
+    let landed = w.contacts & (3 - s.was)
+    s.was = w.contacts
+    if landed == 0 || w.go.forward.abs() < 0.2 { return }
+    s.count += 1
+    let _ = m.play_at(s.sounds[land.kind(w.at.x, w.at.z).to_u64() * 3 + s.count % 3], w.at)
+}
+```
+Change 0.5, the weight of the walker from 0 to 1; `geo.Heights.ground` says what lies where, such as `geo.SNOW`, `geo.GRAVEL` or `geo.WOOD`.
+
+## A cutscene
+Packages: `geo` `gfx` `seq`
+```blood
+const MEETING: str = """
+sequence meeting 9
+shot
+  0   "wide shot of the hero from the left, slow crane down"
+  3   "medium two shot of the hero and the friend, slow dolly in" blend 0.5
+  6   "close-up of the friend, slightly low angle, f2"
+"""
+pub struct Cutscene { film: seq.Script = seq.Script {}, player: seq.Player = seq.Player {} }
+/// `cast` are the people and things the shots name, here "hero" and "friend". A mistake in the film is answered in a sentence.
+pub fn Cutscene.new(cast: [seq.Subject]) -> Result<Cutscene, str> {
+    match seq.Script.parse(MEETING, cast) {
+        .Ok(film) => .Ok(Cutscene { film })
+        .Err(why) => .Err(why)
+    }
+}
+/// The camera for this frame, or nothing once it is over and the player has the controls again.
+pub fn Cutscene.camera(mut c: Cutscene, dt: f32, cast: [seq.Subject], land: geo.Heights) -> Option<gfx.Camera> {
+    let _ = c.player.tick(c.film, dt)
+    if !c.player.playing { return .None }
+    .Some(c.film.at(0, c.player.time, cast) { x, z => land.height(x, z) }.view.camera())
+}
+```
+Change the shots: a time, then plain film words; wrong words are answered with the nearest right one. `say`, `move` and `sound` blocks go below.
