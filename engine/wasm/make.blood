@@ -44,12 +44,15 @@ struct Maker {
     fresh_op: u8
     live: bool
     at: u32
+    /// Values looked at in blocks and calls so far. Real code stays far below `patience`; a file made to waste time does not.
+    work: u64
+    patience: u64
 }
 /// The budget is paid at jumps, calls and at least this often. Costs must fit 16 bits with a sign.
 const PAY: u32 = 16000
 
 fn make_code(mut r: Reader, mut m: Code, n: u64, has_table: bool, has_memory: bool, datas: Option<u64>) fails { Fault } {
-    let k = Maker { func: 0, locals: [], uses: [], vals: [], blocks: [], firm: 0, high: 0, due: 0, fence: 0, fresh: 0, fresh_op: 0, live: true, at: 0 }
+    let k = Maker { func: 0, locals: [], uses: [], vals: [], blocks: [], firm: 0, high: 0, due: 0, fence: 0, fresh: 0, fresh_op: 0, live: true, at: 0, work: 0, patience: r.b.len() * 8 + 1000000 }
     m.code.reserve(r.left() / 2)
     m.notes.reserve(r.left() / 2)
     let (first, end, all) = (m.imports.len(), r.end, 0u64)
@@ -82,7 +85,10 @@ fn make_code(mut r: Reader, mut m: Code, n: u64, has_table: bool, has_memory: bo
         k.fence = m.code.len()
         k.live = true
         let entry = m.code.len().to_u32()
-        while k.blocks.len() > 0 { k.step(mut m, mut r, has_table, has_memory, datas)? }
+        while k.blocks.len() > 0 {
+            k.step(mut m, mut r, has_table, has_memory, datas)?
+            if k.work > k.patience { fail k.bad(m, r, "hands too many values to its blocks and calls") }
+        }
         if r.at != r.end { fail k.bad(m, r, "has bytes after its end") }
         let clear = (k.locals.len() - sig.pn).to_u32()
         m.heads[first + i] = Head { entry, clear: clear.to_u16(), cost: clear / 16, places: (k.locals.len() + k.high).to_u32(), ..head }
@@ -133,7 +139,10 @@ fn Maker.drop_to(mut k: Maker, height: u64) {
 }
 /// Pops the values `from..from + n` of the pool.
 fn Maker.pop_all(mut k: Maker, m: Code, r: Reader, from: u64, n: u64) fails { Fault } { for i in 0..n { let _ = k.pop(m, r, m.pool[from + n - 1 - i])? } }
-fn Maker.push_all(mut k: Maker, m: Code, r: Reader, from: u64, n: u64) fails { Fault } { for i in 0..n { k.push(m, r, Val { kind: .Some(m.pool[from + i]) })? } }
+fn Maker.push_all(mut k: Maker, m: Code, r: Reader, from: u64, n: u64) fails { Fault } {
+    k.work += n
+    for i in 0..n { k.push(m, r, Val { kind: .Some(m.pool[from + i]) })? }
+}
 
 /// Puts the values from `from` on into their own places.
 fn Maker.settle(mut k: Maker, mut m: Code, from: u64) {
@@ -262,6 +271,7 @@ fn Maker.give_back(mut k: Maker, mut m: Code) {
 /// Takes what a jump to block `to` carries and puts it back, to check it.
 fn Maker.check_carried(mut k: Maker, m: Code, r: Reader, to: u64) -> u64 fails { Fault } {
     let (from, n) = k.carries(to)
+    k.work += n
     // Values that are there keep how they lie; what an unreachable place lacks is made up.
     let there = k.vals.len() - k.blocks[k.blocks.len() - 1].height
     for i in 0..n {
@@ -511,7 +521,7 @@ fn Maker.step(mut k: Maker, mut m: Code, mut r: Reader, has_table: bool, has_mem
         }
         _ if op >= 0x28 && op <= 0x3e => k.memory(mut m, mut r, op, has_memory)?
         0x3f | 0x40 => {
-            if r.byte()? != 0 || !has_memory { fail k.bad(m, r, "uses a memory that is not there") }
+            if r.u32()? != 0 || !has_memory { fail k.bad(m, r, "uses a memory that is not there") }
             if op == 0x3f { return k.give(mut m, r, .I32, 0, Ins { op: .MemorySize })? }
             let v = k.pop(m, r, .I32)?
             let b = k.read(mut m, v, k.vals.len())
@@ -533,6 +543,7 @@ fn Maker.step(mut k: Maker, mut m: Code, mut r: Reader, has_table: bool, has_mem
 }
 /// Checks that the parameters of a block are there, and leaves them.
 fn Maker.pop_params(mut k: Maker, m: Code, r: Reader, s: Sig) fails { Fault } {
+    k.work += s.pn
     let b = k.blocks[k.blocks.len() - 1]
     for i in 0..s.pn {
         let want = m.pool[s.p + s.pn - 1 - i]
@@ -563,6 +574,7 @@ fn Maker.end(mut k: Maker, mut m: Code, r: Reader) fails { Fault } {
     let i = k.blocks.len() - 1
     let b = k.blocks[i]
     k.check_end(m, r)?
+    k.work += b.sig.rn
     if b.form == .If {
         let (p, q) = (b.sig.p, b.sig.r)
         if b.sig.pn != b.sig.rn || m.pool.view_of()[p..p + b.sig.pn] != m.pool.view_of()[q..q + b.sig.rn] { fail k.bad(m, r, "an if without an else that gives other values than it takes") }
@@ -678,7 +690,9 @@ fn Maker.memory(mut k: Maker, mut m: Code, mut r: Reader, op: u8, has_memory: bo
         0x3a => (.I32, .Store8, 0), 0x3b => (.I32, .Store16, 1), 0x3c => (.I64, .Store8, 0), 0x3d => (.I64, .Store16, 1), _ => (.I64, .Store32, 2)
     }
     if !has_memory { fail k.bad(m, r, "uses a memory that is not there") }
-    if r.u32()? > power { fail k.bad(m, r, "says it is aligned to more bytes than it takes") }
+    let align = r.u32()?
+    if align & 64 != 0 { fail k.bad(m, r, "uses several memories; this machine knows one") }
+    if align > power { fail k.bad(m, r, "says it is aligned to more bytes than it takes") }
     let x = r.u32()?.to_u64()
     if op < 0x36 {
         let v = k.pop(m, r, .I32)?
@@ -704,7 +718,7 @@ fn Maker.extra(mut k: Maker, mut m: Code, mut r: Reader, has_table: bool, has_me
     if n > 14 { fail k.bad(m, r, if n < 18 { "uses references as values, which this machine does not know" } else { "an unknown instruction, number 252 $n" }) }
     let first = if n == 10 || n == 11 { 0u32 } else { r.u32()? }
     if n >= 8 && n <= 11 {
-        if n == 10 && (r.byte()? != 0 || r.byte()? != 0) || (n == 8 || n == 11) && r.byte()? != 0 || (n != 9 && !has_memory) { fail k.bad(m, r, "uses a memory that is not there") }
+        if n == 10 && (r.u32()? != 0 || r.u32()? != 0) || (n == 8 || n == 11) && r.u32()? != 0 || (n != 9 && !has_memory) { fail k.bad(m, r, "uses a memory that is not there") }
         if n < 10 {
             let .Some(all) = datas else { fail k.bad(m, r, "uses pieces of data without saying how many there are") }
             if first >= all { fail k.bad(m, r, "names a piece of data that is not there") }
