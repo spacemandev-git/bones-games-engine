@@ -1,0 +1,344 @@
+/// Creatures: a recipe gives a body of flat planes with its own skeleton, and a living `Being` that walks, looks and acts.
+///
+///     let c = cast.creature("thornback", cast.Options { extra: "shell spikes=3" })?
+///     let b = cast.Being.new(mut batch, move c)
+///     b.play("attack")?                                 // `b.creature.move_names()` lists them
+///     b.strike(there, 0.6)                              // touches that point of the world in exactly 0.6 s
+///     b.tick(cast.Act { go: anim.Move { forward: 1.0 }, look: .Some(hero) }, 1.0 / 60.0) { x, z => ground(x, z) }
+///     b.draw(mut batch, eye)
+namespace cast
+
+@derive(Copy, Eq) pub enum Kind { Crawler, Fledgling, Spirit, Plant, Brute }
+/// Ready recipes. The first line says what kind of body it is.
+const CREATURES: [(str, str); 3] = [("thornback", THORNBACK), ("gustling", GUSTLING), ("grumm", GRUMM)]
+pub fn creature_names() -> Vec<str> { [c.0.clone() for c in CREATURES] }
+
+/// Knobs every body has: `up`, `fore`, `side` move the trunk, in heights of the creature; `pitch` (nose up), `yaw` (to the left)
+/// and `roll` (to the right) turn it, degrees; `turn` and `go` turn and move the whole creature over the ground, degrees and
+/// heights. Where those two have brought it, it stays when the move ends, so give them no way back: end such a move without `rest`.
+pub const COMMON: [str; 8] = ["up", "fore", "side", "pitch", "yaw", "roll", "turn", "go"]
+pub const UP: u64 = 0
+pub const FORE: u64 = 1
+pub const ASIDE: u64 = 2
+pub const PITCH: u64 = 3
+pub const YAW: u64 = 4
+pub const ROLL: u64 = 5
+pub const TURN: u64 = 6
+pub const GO: u64 = 7
+
+/// A recipe read, with its colours: what the builders of the kinds ask.
+pub struct Sheet { pub name: str, lines: Vec<Line>, paints: Vec<(str, math.Vec3)>, pub seed: u32 }
+fn Sheet.read(name: str, text: str, o: Options) -> Sheet fails { Bad } {
+    let s = Sheet { name: name.clone(), lines: [], paints: [], seed: o.seed }
+    let all = parse(text)?
+    for l in parse(o.extra)? {
+        // A line that is there already takes the new values over its own.
+        let known = false
+        for i in 0..all.len() { if all[i].part == l.part {
+            let keys = [(k.0.clone(), k.1.clone()) for k in l.keys]
+            for k in all[i].keys { keys.push((k.0.clone(), k.1.clone())) }
+            all[i] = Line { part: l.part.clone(), keys }
+            known = true
+        } }
+        if !known { all.push(l.clone()) }
+    }
+    for l in all {
+        let skip = false
+        for w in o.without { if w == l.part { skip = true } }
+        if skip { continue }
+        if l.part == "colours" { for k in l.keys { if !has_paint(s.paints, k.0) { s.paints.push((k.0.clone(), paint(k.1)?)) } } } else { s.lines.push(l.clone()) }
+    }
+    for c in o.colours {
+        let found = false
+        for i in 0..s.paints.len() { if s.paints[i].0 == c.0 {
+            s.paints[i] = (c.0.clone(), c.1)
+            found = true
+        } }
+        if !found { fail Bad { why: "${name} has no colour called \"${c.0}\"; it has ${std.text.join([p.0.clone() for p in s.paints], ", ")}" } }
+    }
+    if o.height > 0.0 && s.lines.len() > 0 {
+        let keys: Vec<(str, str)> = [("height", "${o.height}")]
+        for k in s.lines[0].keys { keys.push((k.0.clone(), k.1.clone())) }
+        s.lines[0].keys = keys
+    }
+    s
+}
+fn has_paint(p: [(str, math.Vec3)], name: str) -> bool {
+    for q in p { if q.0 == name { return true } }
+    false
+}
+/// The line of a part, or an empty one.
+fn Sheet.line(s: Sheet, part: str) -> Line {
+    for l in s.lines { if l.part == part { return l.clone() } }
+    Line { part: part.clone() }
+}
+pub fn Sheet.has(s: Sheet, part: str) -> bool {
+    for l in s.lines { if l.part == part { return true } }
+    false
+}
+pub fn Sheet.num(s: Sheet, part: str, key: str, d: f32) -> f32 fails { Bad } { s.line(part).num(key, d)? }
+pub fn Sheet.col(s: Sheet, part: str, key: str, d: str) -> math.Vec3 fails { Bad } { paint_of(s.paints, s.line(part), key, d)? }
+/// Says so when the recipe has a part this kind of body does not know.
+pub fn Sheet.only(s: Sheet, parts: [str]) fails { Bad } {
+    for l in s.lines {
+        let known = false
+        for p in parts { if p == l.part { known = true } }
+        if !known { fail Bad { why: "${s.name}: no part called \"${l.part}\"; parts are ${std.text.join([p.clone() for p in parts], ", ")}" } }
+    }
+}
+
+/// A creature made: models near to far, the skeleton they share, its moves. Plain data.
+pub struct Creature {
+    pub name: str
+    pub kind: Kind
+    pub rig: anim.Rig
+    pub models: Vec<geo.Model>
+    /// From the ground to the top of the trunk or head as it stands, metres.
+    pub height: f32
+    /// Knobs of its moves: `COMMON`, then its own.
+    pub knobs: Vec<str>
+    pub moves: Vec<anim.Knobwork>
+    /// How it stands and steps.
+    pub walk: anim.Treads
+    /// First joints of its parts and the numbers its kind needs, in the order that kind chose.
+    j: Vec<u32> = []
+    n: Vec<f32> = []
+    pub springs: Vec<anim.Spring> = []
+    pub seed: u32
+}
+/// A ready creature by name; `Options` as for characters: colours, height, parts to leave out, lines to add.
+pub fn creature(name: str, o: Options) -> Creature fails { Bad } { creature_from(name, creature_recipe(name)?, o)? }
+pub fn creature_recipe(name: str) -> str fails { Bad } {
+    for c in CREATURES { if c.0 == name { return c.1.clone() } }
+    fail Bad { why: "no creature called \"${name}\"; there are ${std.text.join(creature_names(), ", ")}" }
+}
+/// The same from a recipe of your own. Its first line names the kind: `crawler` or `fledgling`.
+pub fn creature_from(name: str, text: str, o: Options) -> Creature fails { Bad } {
+    let s = Sheet.read(name, text, o)?
+    if s.lines.len() == 0 { fail Bad { why: "the recipe of ${name} is empty" } }
+    let kind = s.lines[0].part.clone()
+    if kind == "crawler" { return crawler(s)? }
+    if kind == "fledgling" { return fledgling(s)? }
+    if kind == "brute" { return brute(s)? }
+    fail Bad { why: "${name}: no kind of body called \"${kind}\"; kinds are crawler, fledgling, brute" }
+}
+pub fn Creature.move_names(c: Creature) -> Vec<str> { [m.name.clone() for m in c.moves] }
+pub fn Creature.triangles(c: Creature, level: u64) -> u64 {
+    let n: u64 = 0
+    for m in c.models[level].meshes { n += m.triangle_count() }
+    n
+}
+fn drawn_as(name: str, rig: anim.Rig, move meshes: Vec<geo.Mesh>, mats: [geo.Material]) -> geo.Model {
+    let c = anim.Character.new(name, rig, move meshes, mats.to_vec())
+    c.model.clone()
+}
+/// Puts a creature together from its joints and the bodies of its levels; everything is in metres at size 1 and scaled here.
+fn assemble(s: Sheet, kind: Kind, scale: f32, height: f32, move joints: Vec<anim.Joint>, bodies: [Facets], knobs: [str], moves: [(str, str)], lit: [math.Vec3], move walk: anim.Treads) -> Creature fails { Bad } {
+    for q in mut joints { q.at = q.at.scale(scale) }
+    let rig = anim.Rig.build(joints) catch { anim.Bad { why } => { fail Bad { why } } }
+    let w = grey(1.0)
+    let mats: Vec<geo.Material> = [
+        geo.Material { albedo: w, rough: 0.78 }
+        geo.Material { albedo: w, rough: 0.42 }
+        geo.Material { albedo: w, rough: 0.08 }
+        geo.Material { albedo: w, rough: 0.4, emissive: if lit.len() > 0 { lit[0] } else { math.Vec3.ZERO } }
+        geo.Material { albedo: w, rough: 0.4, emissive: if lit.len() > 1 { lit[1] } else { math.Vec3.ZERO } }
+    ]
+    let models: Vec<geo.Model> = [drawn_as(s.name, rig, f.finish(scale), mats) for f in bodies]
+    let names: Vec<str> = [k.clone() for k in COMMON]
+    for k in knobs { names.push(k.clone()) }
+    let list: Vec<anim.Knobwork> = []
+    for m in moves { list.push(anim.Knobwork.parse(m.0, names, m.1) catch { anim.Bad { why } => { fail Bad { why } } }) }
+    for l in mut walk.legs { l.home = l.home.scale(scale) }
+    walk.stride *= scale
+    walk.lift *= scale
+    // Big bodies move slower: time goes with the root of the size.
+    let slow = scale.sqrt()
+    walk.quick *= slow
+    walk.slow *= slow
+    Creature { name: s.name.clone(), kind, rig, models, height: height * scale, knobs: names, moves: list, walk, seed: s.seed }
+}
+
+struct Acting { m: anim.Knobwork, t: f32 = 0.0, w: f32 = 0.0, ending: bool = false, pace: f32 = 1.0, until: f32 = 0.0 }
+/// One living creature. `walk.at` and `walk.yaw` place it; set them, and call `walk.reset()`, to put it somewhere else.
+pub struct Being {
+    pub creature: Creature
+    pub walk: anim.Treads
+    /// Seconds since it was made.
+    pub time: f32 = 0.0
+    pub pose: Vec<anim.Xf>
+    /// Joints in the creature's own space.
+    pub world: Vec<anim.Xf>
+    pub skin: Vec<math.Mat4>
+    /// Handles in the batch, near to far; and where levels change, in heights of the creature.
+    pub models: Vec<u32> = []
+    pub levels: [f32; 2] = [10.0, 26.0]
+    /// Marks of moves passed in the last tick: `contact`, `roar`. For sounds, dust, damage.
+    pub marks: Vec<str> = []
+    /// What `strike` aims at, in the world.
+    pub target: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    /// Knobs now, in the order of `creature.knobs`; a game may add to them after `tick` has begun them: see `push`.
+    pub knob: Vec<f32>
+    acting: Vec<Acting> = []
+    /// Where it looks: angles to the left and up, radians, following; and how much there is to look at.
+    gaze: math.Vec2 = math.Vec2 { x: 0.0, y: 0.0 }
+    keen: f32 = 0.0
+    /// A push that dies away, in its own space: metres and speed.
+    shove: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    shove_v: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    /// Memory of the kind: springs of tails and the like.
+    memo: Vec<math.Vec3> = []
+    memo_v: Vec<math.Vec3> = []
+    /// Its speed forwards as the weight of the body remembers it.
+    heave: f32 = 0.0
+}
+/// Uploads a creature once; `share` makes more of them.
+pub fn Being.new(mut batch: gfx.Batch, move c: Creature) -> Being needs { rhi.Host } {
+    let ids = [batch.add(m) for m in c.models]
+    Being.on(c, ids)
+}
+pub fn Being.share(b: Being) -> Being { Being.on(b.creature, b.models) }
+/// A being without a batch, for tests and other renderers.
+pub fn Being.on(c: Creature, models: [u32]) -> Being {
+    let r = c.rig
+    Being { creature: c.clone(), walk: c.walk.clone(), pose: r.rest.clone(), world: r.world.clone(), skin: Vec.filled(r.skin.len(), math.Mat4.IDENTITY), models: models.to_vec(), knob: Vec.filled(c.knobs.len(), 0.0f32), time: anim.chance(c.seed, 40) * 5.0 }
+}
+pub fn Being.at(b: Being) -> anim.Xf { b.walk.place() }
+/// A joint in the world, for things held, dust, or cameras.
+pub fn Being.joint(b: Being, name: str) -> anim.Xf {
+    let j = b.creature.rig.find(name)
+    if j < 0 { b.at() } else { b.at().mul(b.world[j.to_u64()]) }
+}
+/// Plays a move of the creature. Moves with `loop` last until `stop`.
+pub fn Being.play(mut b: Being, name: str) fails { Bad } {
+    for m in b.creature.moves { if m.name == name {
+        b.act(m.clone())
+        return
+    } }
+    fail Bad { why: "${b.creature.name} has no move called \"${name}\"; it has ${std.text.join(b.creature.move_names(), ", ")}" }
+}
+/// Plays a move of your own, written as in `anim/knobs.blood` with the knobs of `creature.knobs`.
+pub fn Being.play_text(mut b: Being, name: str, text: str) fails { Bad } {
+    let m = anim.Knobwork.parse(name, b.creature.knobs, text) catch { anim.Bad { why } => { fail Bad { why } } }
+    b.act(move m)
+}
+fn Being.act(mut b: Being, move m: anim.Knobwork) {
+    for a in mut b.acting { a.ending = true }
+    b.acting.push(Acting { m })
+}
+pub fn Being.stop(mut b: Being) { for a in mut b.acting { a.ending = true } }
+/// The move being played, or "".
+pub fn Being.doing(b: Being) -> str {
+    for a in b.acting { if !a.ending { return a.m.name.clone() } }
+    ""
+}
+/// Strikes a point of the world: the `strike` move, paced so that its `contact` comes `after` seconds from now, to the tick.
+pub fn Being.strike(mut b: Being, at: math.Vec3, after: f32) {
+    b.target = at
+    for m in b.creature.moves { if m.name == "strike" {
+        let when = m.when("contact")
+        b.act(m.clone())
+        let last = b.acting.len() - 1
+        if when > 0.0 && after > 0.0 {
+            b.acting[last].pace = when / after
+            b.acting[last].until = when
+        }
+        return
+    } }
+}
+/// Knocks it: `push` is a speed in the world, metres per second. The `hit` move, if it has one, plays unless `quiet`.
+pub fn Being.hurt(mut b: Being, push: math.Vec3, quiet: bool) {
+    b.shove_v = b.shove_v.add(anim.rot(b.at().q.conjugate(), push))
+    if !quiet { b.play("hit") catch { Bad { .. } => {} } }
+}
+/// A knob by name; 0 for one it does not have.
+pub fn Being.value(b: Being, name: str) -> f32 {
+    for i in 0..b.creature.knobs.len() { if b.creature.knobs[i] == name { return b.knob[i] } }
+    0.0
+}
+const QUICK: f32 = 0.12
+/// One step of `dt` seconds, best 1/60. `ground` is the height at a world x, z.
+pub fn Being.tick(mut b: Being, act: Act, dt: f32, ground: |f32, f32| -> f32 from {}) {
+    b.time += dt
+    b.marks = []
+    let (turn, go) = (0.0f32, 0.0f32)
+    for k in mut b.knob { k = 0.0 }
+    for a in mut b.acting {
+        let t0 = a.t
+        a.t += dt * if a.t < a.until - 0.0001 { a.pace } else { 1.0 }
+        // To the tick: the mark is not stepped over.
+        if t0 < a.until - 0.0001 && a.t > a.until - 0.0001 { a.t = a.until }
+        if a.m.back < 0.0 && a.t >= a.m.long { a.ending = true }
+        if a.m.time(a.t) >= a.m.time(t0) && !a.ending {
+            turn += a.m.value(TURN, a.t) - a.m.value(TURN, t0)
+            go += a.m.value(GO, a.t) - a.m.value(GO, t0)
+        }
+        a.w = (a.w + (if a.ending { -dt } else { dt }) / QUICK).clamp(0.0, 1.0)
+        // A move starts from rest by itself; only one that is cut short has to fade.
+        a.m.turn(a.t, if a.ending { anim.smooth(0.0, 1.0, a.w) } else { 1.0 }, mut b.knob)
+        if !a.ending || a.t < a.m.long + dt { for n in a.m.passed(t0, a.t) { b.marks.push(n.clone()) } }
+    }
+    let i: u64 = 0
+    while i < b.acting.len() { if b.acting[i].ending && b.acting[i].w <= 0.0 { let _ = b.acting.remove(i) ?? break } else { i += 1 } }
+    // The whole creature moved by the move itself.
+    b.walk.yaw += anim.deg(turn)
+    b.walk.at = b.walk.at.add(anim.rot(math.Quat.from_rotation_y(b.walk.yaw), v3(0.0, 0.0, -go * b.creature.height)))
+    b.walk.tick(act.go, dt, ground)
+    b.heave += (b.walk.go.forward - b.heave) * (1.0 - (-dt * 6.0).exp())
+    b.look(act, dt)
+    // The push swings back.
+    b.shove_v = b.shove_v.add(b.shove.scale(-140.0 * dt)).scale(1.0 - 11.0 * dt)
+    b.shove = b.shove.add(b.shove_v.scale(dt))
+    let r = b.creature.rig
+    for i in 0..r.len() { b.pose[i] = r.rest[i] }
+    match b.creature.kind {
+        .Crawler => b.crawl(dt, ground)
+        .Fledgling => b.flutter(dt, ground)
+        .Brute => b.knuckle(dt)
+        _ => anim.to_world(r, b.pose, mut b.world)
+    }
+    let at = b.at()
+    for s in mut b.creature.springs { s.tick(r, mut b.pose, mut b.world, at, dt, []) }
+    r.palette(b.world, mut b.skin)
+}
+/// Follows what there is to look at, or lets the eyes wander.
+fn Being.look(mut b: Being, act: Act, dt: f32) {
+    let c = b.creature
+    let (yaw, pitch, keen) = if act.look is .Some(p) {
+        let q = b.at().inverse().point(p).sub(v3(0.0, c.height * 0.8, 0.0))
+        (std.f32.atan2(-q.x, -q.z), std.f32.atan2(q.y, std.f32.hypot(q.x, q.z)), 1.0f32)
+    } else {
+        let n = ((b.time / 2.3).floor() + 7.0).to_u32()
+        let rest = anim.chance(c.seed, n * 2 + 77) < 0.4
+        (if rest { 0.0 } else { (anim.chance(c.seed, n * 2) - 0.5) * 1.3 }, if rest { 0.0 } else { (anim.chance(c.seed, n * 2 + 1) - 0.6) * 0.5 }, 0.35f32)
+    }
+    let k = 1.0 - (-dt * (if act.look.is_some() { 7.0 } else { 4.0 })).exp()
+    // Behind its back is out of reach.
+    let far = if yaw.abs() > 2.5 { 0.0 } else { 1.0 }
+    b.gaze.x += (yaw * far - b.gaze.x) * k
+    b.gaze.y += (pitch - b.gaze.y) * k
+    b.keen += (keen - b.keen) * k
+}
+/// The trunk as knobs, push, ground and steps have it: for joint 0, with its bind height `rest`. `share` of the slope is followed.
+fn Being.trunk(b: Being, share: f32) -> anim.Xf {
+    let k = b.knob
+    let h = b.creature.height
+    let rest = b.creature.rig.rest[0].p
+    let q = b.walk.tilt(share).mul(anim.ry(k[YAW])).mul(anim.rx(k[PITCH])).mul(anim.rz(-k[ROLL]))
+    let push = b.shove
+    // Setting off it rises in front, braking it dips and carries on over its feet.
+    let surge = ((b.walk.go.forward - b.heave) / h).clamp(-1.0, 1.0)
+    q = q.mul(anim.rx(9.0 * surge))
+    let p = v3(k[ASIDE] * h + push.x, b.walk.base + rest.y + (k[UP] - 0.03 * surge.abs()) * h + push.y * 0.5, rest.z - (k[FORE] - 0.10 * surge) * h + push.z)
+    let tip = anim.quat_exp(v3(push.z, 0.0, -push.x).scale(0.9 / std.f32.max(h, 0.1)))
+    anim.Xf { p, q: anim.unit(tip.mul(q)) }
+}
+/// Queues it for this frame at the detail its distance from `eye` asks for.
+pub fn Being.draw(b: Being, mut batch: gfx.Batch, eye: math.Vec3) {
+    let far = eye.distance(b.walk.at.add(v3(0.0, b.creature.height * 0.6, 0.0))) / b.creature.height
+    b.draw_level(mut batch, if far < b.levels[0] { 0 } else if far < b.levels[1] { 1 } else { 2 })
+}
+pub fn Being.draw_level(b: Being, mut batch: gfx.Batch, level: u64) {
+    if b.models.len() == 0 { return }
+    batch.push_skinned(b.models[std.num.min(level, b.models.len() - 1)], b.at().to_mat4(), b.skin)
+}

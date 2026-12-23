@@ -1,0 +1,78 @@
+namespace cast
+
+fn rolling(x: f32, z: f32) -> f32 { 0.16 * (x * 0.8).sin() * (z * 0.6).cos() + 0.05 * (x * 2.3 + z).sin() }
+/// Walks, turns and stops on rolling ground: how far a standing fist or foot slid, and how far one hung off its foothold, metres.
+fn knuckles(c: Creature) -> (f32, f32) {
+    let b = Being.on(c, [])
+    let (slid, missed) = (0.0f32, 0.0f32)
+    let was: [Option<math.Vec3>; 4] = [.None; 4]
+    for i in 0..720u32 {
+        let go = anim.Move { forward: if i < 60 || i > 620 { 0.0 } else { 1.0 }, turn: if i > 260 && i < 420 { 0.6 } else { 0.0 } }
+        b.tick(Act { go }, 1.0 / 60.0) { x, z => rolling(x, z) }
+        for l in 0..4u64 {
+            // The sole under the wrist or the ankle: that point must rest while the limb stands.
+            let j = if l < 2 { arm_joint(l, FIST) } else { leg_joint(l - 2, HEEL) }.to_u64()
+            let own = if l < 2 { v3(0.0, -WRIST.y, -0.50 - WRIST.z) } else { v3(0.0, -ANKLE_AT.y, 0.24 - ANKLE_AT.z) }
+            let sole = b.at().mul(b.world[j]).point(own.scale(c.height / 2.05))
+            if b.walk.air(l) > 0.0 {
+                was[l] = .None
+                continue
+            }
+            missed = std.f32.max(missed, sole.distance(b.at().point(b.walk.spot(l))))
+            if was[l] is .Some(p) { slid = std.f32.max(slid, sole.distance(p)) } else { was[l] = .Some(sole) }
+        }
+    }
+    (slid, missed)
+}
+test "the brute's fists and feet stay where they land" {
+    for size in [1.4f32, 2.05, 3.2] {
+        let c = creature("grumm", Options { height: size })?
+        let (slid, missed) = knuckles(c)
+        if slid > 0.02 * size || missed > 0.02 * size { fail Bad { why: "at ${size} m a foot slid ${slid} m and hung ${missed} m off its foothold" } }
+    }
+}
+test "nothing of the brute goes through the ground, not even dead" {
+    let c = creature("grumm", Options {})?
+    for n in c.move_names() {
+        let b = Being.on(c, [])
+        b.play(n)?
+        let low: f32 = 1.0
+        for _i in 0..240u32 {
+            b.tick(Act {}, 1.0 / 60.0) { _x, _z => 0.0 }
+            for j in 0..B_CHAIN.to_u64() { low = std.f32.min(low, b.world[j].p.y) }
+        }
+        if low < -0.03 { fail Bad { why: "${n}: a joint at ${low} m" } }
+    }
+}
+test "the slam lands both fists beside its target in the very tick it was asked to" {
+    let c = creature("grumm", Options {})?
+    for q in [(0.0f32, -1.2f32, 0.8f32), (0.4, -1.0, 1.4)] {
+        let b = Being.on(c, [])
+        b.walk.at = v3(4.0, 0.0, 1.0)
+        b.walk.yaw = -0.8
+        b.walk.reset()
+        for _i in 0..60u32 { b.tick(Act {}, 1.0 / 60.0) { _x, _z => 0.0 } }
+        let to = b.at().point(v3(q.0, 0.0, q.1))
+        b.strike(to, q.2)
+        let ticks = (q.2 * 60.0).round().to_u32()
+        for i in 1..=ticks {
+            b.tick(Act {}, 1.0 / 60.0) { _x, _z => 0.0 }
+            assert (b.marks.len() > 0 && b.marks[0] == "contact") == (i == ticks)
+        }
+        let mid = b.joint("hand_l").p.lerp(b.joint("hand_r").p, 0.5)
+        let off = std.f32.hypot(mid.x - to.x, mid.z - to.z)
+        if off > 0.12 || mid.y > 0.34 { fail Bad { why: "the fists are ${off} m beside it and ${mid.y} m up" } }
+    }
+}
+test "arms bent or stretched keep the length of their bones" {
+    let c = creature("grumm", Options {})?
+    let b = Being.on(c, [])
+    b.play("attack")?
+    for _i in 0..150u32 {
+        b.tick(Act {}, 1.0 / 60.0) { _x, _z => 0.0 }
+        for i in 0..2u64 {
+            let (a, e, w) = (b.world[arm_at(i, UPARM)].p, b.world[arm_at(i, FOREARM)].p, b.world[arm_at(i, FIST)].p)
+            assert (a.distance(e) - SHOULDER.distance(ELBOW_AT)).abs() < 0.002 && (e.distance(w) - ELBOW_AT.distance(WRIST)).abs() < 0.002
+        }
+    }
+}

@@ -107,6 +107,37 @@ To make gear or a haircut in this look, write a function on `Sculpt` with these 
 
 `ease` is the distance from the skin in metres: shirt 0.010, belt 0.022, armour 0.030 and more. All surfaces are shaded flat at the end.
 
+**Creatures.** Bodies that are not human have recipes too. The first line names the kind of body; every part takes its colours and measures.
+
+```blood
+let c = cast.creature("thornback", cast.Options { height: 1.2, extra: "shell spikes=1", colours: [("shell", moss)] })?
+let beast = cast.Being.new(mut batch, move c)          // `share` makes more of them
+beast.walk.at = here                                   // `walk.yaw` turns it; then `walk.reset()`
+beast.strike(there, 0.6)                               // the tail touches this point of the world 0.6 s from now, to the tick
+beast.tick(cast.Act { go: anim.Move { forward: 1.0 }, look: .Some(hero) }, 1.0 / 60.0) { x, z => ground(x, z) }
+if beast.marks.contains("contact") { … }               // sounds, dust, damage
+beast.draw(mut batch, eye)
+```
+
+| creature | what its recipe reads | moves |
+| --- | --- | --- |
+| `thornback`, kind `crawler` | `crawler height= legs=4..12`, `shell plates= spikes=0..3 wide=`, `head horns=`, `claws size= big=`, `legs long=`, `tail joints= long= spikes=`; colours shell rim horn belly joint eye | notice attack strike hit threat die feast |
+| `gustling`, kind `fledgling` | `fledgling height=`, `body ruff=`, `head size= ears= muzzle= eyes=`, `crest plumes= long=`, `wings long= wide=`, `legs long=`, `tail long= feathers=`; colours coat breast tip dark eye | notice attack hit threat open flutter fly groom call die |
+
+`play("open")` plays a move, `play_text("bow", "0; 0.4 nod -20; 0.9 rest")` one of your own out of the knobs in `creature.knobs`; `hurt(push, quiet)` knocks it
+back; `joint("sting")` is a joint in the world. Moves with `loop` (`fly`, `die`, `feast`) last until `stop`.
+
+A new kind is one file: joints and `Facets` (`planes.blood`: `loft` through sections, `limb`, `horn`, `blade` for feathers, scales and leaves, `gem`, `eye`, `shade` for
+dark creases), a list of knobs, moves as text, and a function that turns knobs into a pose. `crawler.blood` is the one to copy.
+
+| | triangles near, middle, far | joints | one tick |
+| --- | --- | --- | --- |
+| thornback | 5106, 3042, 1158 | 58 | 13 µs |
+| gustling | 5376, 3260, 848 | 69 | 5 to 8 µs |
+
+Native, one thread of an arm64 desktop, walking on uneven ground; making one takes 10 to 20 ms. They meet neither walls nor each other, and their legs do not
+avoid their own claws and wings.
+
 **Cloth.** Cloaks and the skirts of tunics, robes, vests and coats are grids of joints (`cloak_{column}_{row}`,
 `skirt_{column}_{row}`) that hang, trail in the wind of walking, and then open until they are clear of legs, trunk, arms, sword
 and pack. `drape_tests.blood` skins cloth and body through every way of walking and every move, and measures the deepest crossing:
