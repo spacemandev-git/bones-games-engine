@@ -29,8 +29,20 @@ struct Conn {
     /// The last sign of life; since when, for those that are greeting or closing. Milliseconds.
     heard: u64 = 0
     pinged: u64 = 0
+    /// Greeting: how much of `rest` holds no end of the request.
+    searched: u64 = 0
     /// Since when `tx` has not been empty after a write, or 0.
     behind: u64 = 0
+    /// Since when a message has been unfinished, or 0.
+    since: u64 = 0
+    /// Bytes in `Server.held`.
+    weight: u64 = 0
+    /// Read but not yet paid for; when it all will be, in microseconds; not read until then.
+    toll: u64 = 0
+    owed: u64 = 0
+    paused: bool = false
+    /// The last messages were large.
+    wide: bool = false
     /// Whose place this is, once `counted`.
     address: u64 = 0
     counted: bool = false
@@ -38,9 +50,12 @@ struct Conn {
     deaf: bool = false
     done: bool = false
     shut: bool = false
-    /// In `Server.due`; the poller tells when the socket takes more.
+    /// The socket failed or is at its end.
+    broken: bool = false
+    /// In `Server.due`; the socket is full; what the poller looks for.
     due: bool = false
     blocked: bool = false
+    watched: u32 = 0
 }
 fn Conn.new(max: u64) -> Conn { Conn { rest: std.bytes.Bytes.new(), read: Reader { masked: true, max }, tx: std.bytes.Bytes.new() } }
 
@@ -55,14 +70,16 @@ fn Conn.end(mut c: Conn, code: u16, why: str, said: str, mut out: Vec<Event>, no
 }
 /// Handles everything complete in `data`, which begins with what was in `rest`. `texts`: text messages are welcome;
 /// `most`: bytes that may wait to be sent.
-fn Conn.feed(mut c: Conn, mut data: std.bytes.Bytes, mut out: Vec<Event>, now: u64, texts: bool, most: u64) {
+fn Conn.feed(mut c: Conn, data: std.bytes.Bytes, mut out: Vec<Event>, now: u64, texts: bool, most: u64) {
     let used: u64 = 0
     let n = data.len()
     while !c.deaf {
-        let found = c.read.next(mut data.slice_mut(0, n), mut used)
+        let found = c.read.next(data, mut used)
+        c.toll += TOLL
         match move found {
             .More => break,
             .Message { text, data: body } => {
+                c.since = 0
                 if c.stage != .Open { continue }
                 if !text { out.push(.Message { id: c.id, data: body }) } else if texts { out.push(.Text { id: c.id, text: std.text.from_utf8(body) ?? "" }) } else { c.end(1003, "this takes binary messages", "this takes binary messages", mut out, now) }
             }
@@ -80,6 +97,7 @@ fn Conn.feed(mut c: Conn, mut data: std.bytes.Bytes, mut out: Vec<Event>, now: u
             }
         }
     }
+    if !c.read.begun { c.since = 0 } else if c.since == 0 { c.since = now }
     if c.deaf || used == n { if c.rest.cap() > 0 { c.rest = std.bytes.Bytes.new() } } else { c.keep(data, used) }
 }
 fn Conn.keep(mut c: Conn, data: std.bytes.Bytes, from: u64) {

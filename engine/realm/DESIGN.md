@@ -117,7 +117,6 @@ pub fn Server.udp_send(to: u64, data) -> bool      // the UDP socket of the same
 pub fn Client.dial(url) -> Client;  .poll(now, mut messages: Vec<Vec<u8>>);  .send(data) -> bool;  .state() -> State;  .close(code, why);  .stop()
 pub enum State { Connecting, Open, Closing, Closed { code, why } }
 // needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Dns, std.tasks.Tasks, std.os.Libc }; Dep { name: "ws", caps: [.Net, .Clock, .Random, .Scheduler], allow_ffi: true }
-// `gate`: please add `.Scheduler` to the ws line of engine/realm/package.blood. It does no harm before ws uses threads; ws is pushed with them once `mmo` has it.
 ```
 
 ```blood
@@ -151,6 +150,9 @@ world is taken over: `leave(uid)`, the old session is closed with "logged in els
 - The server decides everything: clients send inputs and wishes, never results.
 - Saving never holds up a tick.
 - Each owner works on a branch `mmo-PART` and changes only the part's files. `gate` joins them in `mmo`; take `mmo` in often.
+- Load runs share the kernel's table of connections (`cat /proc/sys/net/netfilter/nf_conntrack_count`, 262,144 at most, TCP and UDP together, kept up to
+  two minutes after the end). Full, it drops packets of every program here, and connections fail that have nothing wrong. Look before and after a run,
+  use few sockets for many players where that will do, and close them.
 - Until a neighbour's part exists, work against a small stand-in in your tests with the agreed names.
 
 ## Zones: several processes share one world
