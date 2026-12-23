@@ -3,7 +3,12 @@ namespace market_rules
 fn small_town(folk: u32) -> (Town, net.Server) {
     (Town.new(folk, 11), net.Server.new(net.ServerDesc { fields: FIELDS, shape: shape(), radius: 90.0, budget: 60000 }))
 }
-fn greeting(key: u64, name: str) -> Vec<u8> { Hello { key: [key, 5], name: name.clone(), look: Look { figure: (key % 14).to_u8() } }.bytes() }
+/// Somebody with an account comes in; what they left here before is in `t.changed`.
+fn come(mut t: Town, mut s: net.Server, key: u64, name: str) -> u32 {
+    let uid = FIRST_PLAYER + key.to_u32()
+    t.enter(mut s, uid, name, Look { figure: (key % 14).to_u8() }, true, [])
+    uid
+}
 /// Everything that must hold at any moment.
 fn sound(m: Market, coins: u64) -> bool {
     if m.coins() != coins { return false }
@@ -12,6 +17,11 @@ fn sound(m: Market, coins: u64) -> bool {
         if i > 0 && m.people[i - 1].id >= p.id { return false }
         if p.goods > 4 || p.lamp.to_u32() > LAMPS || m.ground.room(p.body.x, p.body.z) < GIRTH - 0.12 { return false }
         if p.deal != 0 { match m.deal_of(p.deal) { .Some(d) => if d.ids[0] != p.id && d.ids[1] != p.id { return false }, .None => return false } }
+    }
+    // Every question has two ends.
+    for p in m.people {
+        if p.asks != 0 { match m.find(p.asks) { .Some(j) => if m.people[j].asked != p.id || p.deal != 0 { return false }, .None => return false } }
+        if p.asked != 0 { match m.find(p.asked) { .Some(j) => if m.people[j].asks != p.id || p.deal != 0 { return false }, .None => return false } }
     }
     for d in m.deals { if d.ids[0] == d.ids[1] || m.find(d.ids[0]).is_none() || m.find(d.ids[1]).is_none() { return false } }
     true
@@ -23,16 +33,17 @@ test "coins are never made or lost, whatever the messages and their order" {
     let coins = t.market.coins()
     let ids: Vec<u32> = []
     for k in 0..9u64 {
-        let .Ok(uid) = t.admit(greeting(k + 1, "Ann")) else { assert false; return }
-        t.enter(mut s, uid)
-        ids.push(uid)
+        // Two of them are guests, who take nothing home.
+        t.enter(mut s, FIRST_PLAYER + k.to_u32(), "Ann", Look {}, k < 7, [])
+        ids.push(FIRST_PLAYER + k.to_u32())
+        assert t.market.pay(.None, .Some(t.market.people.len() - 1), 6)
     }
     for round in 0..12000u32 {
         let uid = ids[d.below(9)]
         let other = if d.below(4) == 0 { d.below(12).to_u32() + 1 } else { ids[d.below(9)] }
         match d.below(16) {
             0 => t.leave(mut s, uid)
-            1 | 2 => { if t.market.find(uid).is_none() { t.enter(mut s, uid) } }
+            1 | 2 => { t.enter(mut s, uid, "Ann", Look {}, uid < FIRST_PLAYER + 7, []) }
             3 | 4 => t.mail(mut s, uid, net.Mail { from: uid, call: ASK_DO, reliable: true, data: [] })
             5 | 6 => t.mail(mut s, uid, net.Mail { from: uid, call: ASK_TRADE, reliable: true, data: trade_mail(0, other, false, false) })
             7 | 8 => t.mail(mut s, uid, net.Mail { from: uid, call: ASK_TRADE, reliable: true, data: trade_mail(1, d.below(30).to_u32(), d.below(2) == 0, d.below(2) == 0) })
@@ -72,6 +83,7 @@ fn pair() -> (Market, u32, u32) {
         m.people[i].body = Body { x: i.to_f32(), z: 48.0 }
         m.people[i].goods = (i + 1).to_u8()
         m.people[i].lamp = (i + 3).to_u8()
+        assert m.pay(.None, .Some(i), 6)
     }
     (m, 200001, 200002)
 }
@@ -80,7 +92,7 @@ test "a trade happens whole or not at all" {
     m.ask(a, b)
     // Nothing moves before the other has said yes to trading.
     m.offer(a, Offer { coins: 2 })
-    assert m.deals[0].gives[0].coins == 0
+    assert m.deals.is_empty() && m.people[1].asked == a
     m.ask(b, a)
     m.offer(a, Offer { coins: 2, goods: true })
     m.offer(b, Offer { coins: 0, lamp: true, goods: true })
@@ -93,7 +105,7 @@ test "a trade happens whole or not at all" {
     m.agree(a, round + 1)
     m.agree(b, round + 1)
     assert m.deals.is_empty() && m.people[0].goods == 2 && m.people[1].goods == 1
-    assert m.people[0].coins == FIRST_COINS - 1 && m.people[1].coins == FIRST_COINS + 1 && m.people[0].lamp == 3 && m.people[1].lamp == 4
+    assert m.people[0].coins == 5 && m.people[1].coins == 7 && m.people[0].lamp == 3 && m.people[1].lamp == 4
     // Hands that are full take nothing: the trade stays open and nothing has moved.
     m.ask(a, b)
     m.ask(b, a)
@@ -111,6 +123,9 @@ test "limits hold: words, names, wishes, people" {
     let (m, a, _) = pair()
     let heard: u32 = 0
     m.near.sort(m.people)
+    // Nobody can shout and be gone: whoever has just come has no breath yet.
+    assert !m.talk(a, "hello there")
+    for _ in 0..400u32 { m.step() }
     for _ in 0..40u32 { if m.talk(a, "hello there") { heard += 1 } }
     assert heard == 5
     let long = ""
@@ -120,8 +135,15 @@ test "limits hold: words, names, wishes, people" {
     let wishes: u32 = 0
     for _ in 0..200u32 { if m.heed(a) { wishes += 1 } }
     assert wishes == 50
-    // Same name twice gets a number.
-    assert m.enter(300000, "Ann", Look { figure: 255 }, false) && m.people[2].name == "Ann 2" && m.people[2].look.figure < FIGURES
+    // Without a realm the town itself looks after names: the same one twice gets a number.
+    assert m.only("Ann") == "Ann 2" && m.enter(300000, "Cy", Look { figure: 255 }, false) && m.people[2].look.figure < FIGURES
+    // The books wait for their store only so long.
+    let t = small_town(0).0
+    for k in 0..MOST_CHANGED.to_u32() {
+        assert t.full().is_none()
+        t.changed.push((k, []))
+    }
+    assert t.full().is_some()
     assert !m.enter(300000, "Ann", Look {}, false)
 }
 
@@ -131,8 +153,7 @@ test "two players see the same market as the server, over a bad line" {
     let wire = net.SimNet.new(net.Weather { latency: 45, jitter: 30, loss: 5.0, repeat: 1.0 }, 9)
     let lines: Vec<Line> = []
     for k in 0..2u64 {
-        let .Ok(uid) = t.admit(greeting(k + 40, "Cy")) else { assert false; return }
-        t.enter(mut s, uid)
+        let uid = come(mut t, mut s, k + 40, "Cy")
         lines.push(Line { id: k + 1, uid, client: net.Client.new(net.ClientDesc { delay: DELAY, jump: JUMP }), me: Me { ground: Ground.town() } })
     }
     let d = net.Rng { state: 5 }
@@ -214,8 +235,8 @@ test "players come back to their coins and place after a restart, and no coin is
     let coins = t.market.coins()
     let book: Vec<(u32, Vec<u8>)> = []
     for k in 0..6u64 {
-        let .Ok(uid) = t.admit(greeting(k + 1, "Ann")) else { assert false; return }
-        t.enter(mut s, uid)
+        let uid = come(mut t, mut s, k + 1, "Ann")
+        if t.market.find(uid) is .Some(i) { assert t.market.pay(.None, .Some(i), 6 + k.to_u32()) }
     }
     // Two trade, and one goes home before the lights go out.
     let (a, b) = (FIRST_PLAYER + 1, FIRST_PLAYER + 2)
@@ -244,20 +265,26 @@ test "players come back to their coins and place after a restart, and no coin is
     }
     assert book.len() == 6
     let (u, r) = small_town(5)
-    for c in book { assert u.recall(c.0, c.1) }
-    assert u.market.coins() == coins
-    // A record twice, cut short, or richer than the world is refused.
-    assert !u.recall(book[0].0, book[0].1) && !u.recall(FIRST_PLAYER + 90, book[0].1[0..9])
+    for c in book { assert u.owed(c.1) }
+    assert u.market.coins() == coins && u.market.away == 6 * 6 + 15
+    // A record cut short, or richer than the world, is refused.
+    assert !u.owed(book[0].1[0..5]) && !u.owed(Kept { coins: 2000000, goods: 0, lamp: 0, x: 0.0, z: 0.0 }.bytes()) && !u.owed([])
+    // Whose record cannot be read owns nothing for now, and the record is not written over.
+    u.enter(mut r, FIRST_PLAYER + 90, "Cy", Look {}, true, [9, 9, 9])
+    u.tick(mut r, 1)
+    u.leave(mut r, FIRST_PLAYER + 90)
+    assert !u.changed.any({ c => c.0 == FIRST_PLAYER + 90 })
     for k in 0..6u64 {
-        let .Ok(uid) = u.admit(greeting(k + 1, "Ann")) else { assert false; return }
-        assert uid == FIRST_PLAYER + k.to_u32() + 1
-        u.enter(mut r, uid)
+        let uid = FIRST_PLAYER + k.to_u32() + 1
+        let had: Vec<u8> = []
+        for c in book { if c.0 == uid { had = c.1.clone() } }
+        u.enter(mut r, uid, "Ann", Look {}, true, had)
         let (.Some(x), true) = (u.market.find(uid), true) else { assert false; return }
         let (q, was) = (u.market.people[x].clone(), match t.market.find(uid) { .Some(y) => t.market.people[y].clone(), .None => continue })
         assert q.coins == was.coins && q.goods == was.goods && q.name == was.name
         assert (q.body.x - was.body.x).abs() + (q.body.z - was.body.z).abs() < 0.05
     }
     let .Some(x) = u.market.find(b) else { assert false; return }
-    assert u.market.people[x].goods == 3 && u.market.people[x].coins == FIRST_COINS - 5
-    assert u.market.coins() == coins
+    assert u.market.people[x].goods == 3 && u.market.people[x].coins == 2
+    assert u.market.coins() == coins && u.market.away == 0
 }

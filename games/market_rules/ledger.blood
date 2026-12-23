@@ -1,32 +1,19 @@
 namespace market_rules
 
-// What outlives the evening: one short record for every player. Only players have one. There is a fixed number of coins in the world, so
-// the chest needs no record: it holds whatever the players do not. Whoever runs the town puts `Town.changed` into a store after each
-// tick, all of it at once, and then no crash can cut a trade in half.
+// What outlives the evening: one short record for everybody with an account. There is a fixed number of coins in the world, so the chest
+// needs no record: it holds whatever the players do not. Whoever runs the town counts what all records hold before the doors open
+// (`Town.owed`), gives everybody theirs when they come in, and puts `Town.changed` into a store after each tick, all of it at once: then
+// no crash can cut a trade in half. No record is ever deleted, so nobody can make the market forget somebody else.
 
-const RECORD: u64 = 1
+const RECORD: u64 = 2
 /// Ticks after which a player's place is written down again. Coins and goods are written in the tick in which they change hands.
 const PLACE_EVERY: u32 = 200
 /// Added to places, which may lie west or north of the middle.
 const ZERO: f32 = 4000000.0
 
-fn Town.record(t: Town, g: Guest) -> Vec<u8> {
+pub fn Kept.bytes(k: Kept) -> Vec<u8> {
     let w = net.Writer.new()
-    let k = match t.market.find(g.uid) {
-        .Some(i) => {
-            let p = t.market.people[i]
-            Kept { id: g.uid, name: p.name.clone(), look: p.look, coins: p.coins, goods: p.goods, lamp: p.lamp, x: p.body.x, z: p.body.z }
-        }
-        .None => match t.market.kept.find_index({ k => k.id == g.uid }) {
-            .Some(i) => t.market.kept[i].clone()
-            .None => return []
-        }
-    }
     w.put(RECORD, 8)
-    w.put(g.key[0], 64)
-    w.put(g.key[1], 64)
-    w.text(k.name)
-    put_look(mut w, k.look)
     w.varint(k.coins.to_u64())
     w.put(k.goods.to_u64(), 3)
     w.put(k.lamp.to_u64(), 3)
@@ -34,26 +21,23 @@ fn Town.record(t: Town, g: Guest) -> Vec<u8> {
     w.put((k.z / PLACE + ZERO).round().to_u64(), 24)
     w.finish()
 }
-/// Takes a player's record in before the doors open. False when it makes no sense, or would need more coins than there are.
-pub fn Town.recall(mut t: Town, uid: u32, record: [u8]) -> bool {
+/// None when it makes no sense.
+pub fn read_record(record: [u8]) -> Option<Kept> {
     let r = net.Reader.new(record)
-    if r.get(8) != RECORD || uid <= FIRST_PLAYER || t.guest(uid).is_some() || t.guests.len() >= MOST_KEPT { return false }
-    let key = [r.get(64), r.get(64)]
-    let name = r.text(NAME_LETTERS * 4 + 32)
-    let look = get_look(mut r)
+    if r.get(8) != RECORD { return .None }
     let coins = r.varint()
     let (goods, lamp) = (r.get(3).to_u8(), r.get(3).to_u8())
     let (x, z) = ((r.get(24).to_f32() - ZERO) * PLACE, (r.get(24).to_f32() - ZERO) * PLACE)
-    if r.bad || coins > t.market.chest || goods.to_u64() >= GOODS.len() || lamp.to_u32() > LAMPS { return false }
-    t.market.chest -= coins
-    t.market.kept.push(Kept { id: uid, name: name.clone(), look, coins: coins.to_u32(), goods, lamp, x, z })
-    t.guests.push(Guest { uid, key, name, look })
-    t.last = std.num.max(t.last, uid)
-    true
+    if r.bad || coins > 0xffffffff || goods.to_u64() >= GOODS.len() || lamp.to_u32() > LAMPS { return .None }
+    .Some(Kept { coins: coins.to_u32(), goods, lamp, x, z })
 }
-fn Town.note_down(mut t: Town, i: u64) {
-    let g = t.guests[i].clone()
-    t.write_down(g.uid, t.record(g))
+/// Counts one record in before the doors open. False when it makes no sense, or holds more coins than there are.
+pub fn Town.owed(mut t: Town, record: [u8]) -> bool {
+    let .Some(k) = read_record(record) else { return false }
+    if k.coins.to_u64() > t.market.chest { return false }
+    t.market.chest -= k.coins.to_u64()
+    t.market.away += k.coins.to_u64()
+    true
 }
 /// One entry for each player, the newest, however long the list has to wait.
 fn Town.write_down(mut t: Town, uid: u32, move record: Vec<u8>) {
@@ -65,19 +49,12 @@ fn Town.write_down(mut t: Town, uid: u32, move record: Vec<u8>) {
 /// Writes down who gained or gave anything in this tick, so that both sides of a trade are in it.
 fn Town.keep_books(mut t: Town) {
     for i in 0..t.guests.len() {
-        if t.guests[i].doors == 0 { continue }
+        if !t.guests[i].keeps { continue }
         let .Some(k) = t.market.find(t.guests[i].uid) else { continue }
         let p = t.market.people[k]
         let now = 1 + p.goods.to_u64() + p.lamp.to_u64() * 8 + p.coins.to_u64() * 64
         if now == t.guests[i].written && (t.market.tick + p.id) % PLACE_EVERY != 0 { continue }
         t.guests[i].written = now
-        t.note_down(i)
+        t.write_down(p.id, Kept { coins: p.coins, goods: p.goods, lamp: p.lamp, x: p.body.x, z: p.body.z }.bytes())
     }
-}
-/// Makes room: a player who is not here is forgotten.
-fn Town.forget(mut t: Town, i: u64) {
-    let uid = t.guests[i].uid
-    t.market.forget(uid)
-    t.write_down(uid, [])
-    let _ = t.guests.remove(i) catch { std.NotFound { .. } => return }
 }

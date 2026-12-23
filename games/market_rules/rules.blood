@@ -19,7 +19,13 @@ const LASTS: [u32; 6] = [0, 44, 50, 1200, 60, 40]
 
 /// Limits. Each has a test that reaches it.
 pub const MOST_PEOPLE: u64 = 4000
-pub const MOST_KEPT: u64 = 20000
+/// How often one may ask the same person who said no: after so many ticks, and four times as long after each further no.
+const PAUSE: u32 = 300
+const LONGEST_PAUSE: u32 = 19200
+/// Nobody is asked by the next one sooner than so many ticks after the last.
+const BREAK: u32 = 80
+/// Refusals the market remembers; the oldest goes first.
+const MOST_REFUSALS: u64 = 2000
 pub const MOST_LETTERS: u64 = 120
 pub const NAME_LETTERS: u64 = 16
 /// Words are heard this far, metres.
@@ -30,7 +36,6 @@ pub const HANDSHAKE: f32 = 4.0
 pub const PILE_MOST: u32 = 30
 pub const LAMP_PRICE: u32 = 8
 pub const LAMPS: u32 = 6
-pub const FIRST_COINS: u32 = 6
 
 /// How somebody looks: which figure, and three colours for its clothes, five bits a channel.
 @derive(Copy) pub struct Look { pub figure: u8 = 0, pub colours: [u16; 3] = [0, 0, 0] }
@@ -53,16 +58,22 @@ pub struct Person {
     pub lit: bool = false
     pub act: Act = Act.None
     pub act_ends: u32 = 0
-    /// Words and wishes left, in ticks: each costs some, every tick gives one back.
-    breath: u32 = 200
-    haste: u32 = 100
+    /// Words and wishes left, in ticks: each costs some, every tick gives one back. Whoever comes in has none yet, so that nobody gains by
+    /// going out and in.
+    breath: u32 = 0
+    haste: u32 = 20
+    /// Whom they asked to trade and until when that stands, who has asked them, and from when on another may. 0 is nobody.
+    pub asks: u32 = 0
+    asks_end: u32 = 0
+    pub asked: u32 = 0
+    calm: u32 = 0
     /// The trade they are in, by number; 0 is none.
     pub deal: u32 = 0
 }
 /// What a person gives in a trade.
 @derive(Copy, Eq) pub struct Offer { pub coins: u32 = 0, pub goods: bool = false, pub lamp: bool = false }
 /// Two people trading. `round` grows with every change; a yes counts only for the round it was given to.
-@derive(Copy) pub struct Deal { pub number: u32, pub ids: [u32; 2], pub gives: [Offer; 2], pub round: u32 = 1, pub yes: [u32; 2] = [0, 0], pub ends: u32 = 0, pub opened: bool = false }
+@derive(Copy) pub struct Deal { pub number: u32, pub ids: [u32; 2], pub gives: [Offer; 2], pub round: u32 = 1, pub yes: [u32; 2] = [0, 0], pub ends: u32 = 0 }
 
 /// The lantern hour. The bell rings, whoever stands in the square lights a lantern, then all rise together.
 @derive(Copy, Eq) pub enum Hour { Quiet, Gather, Rise }
@@ -77,18 +88,21 @@ pub fn ticks_from(seconds: str) -> u32 { (std.num.min(std.num.parse_u64(seconds)
 
 /// Things the market has to say: to one person, about something. `world.blood` puts them into bytes.
 pub enum Word { Card(u32), Heard(u32, str), Purse, Hour, Deal, Note(Note, u32), Prices }
-@derive(Copy, Eq) pub enum Note { Took, Sold, Bought, Lit, Empty, Poor, Full, Traded, Parted, Asked, Gift, Slow, Refused }
+@derive(Copy, Eq) pub enum Note { Took, Sold, Bought, Lit, Empty, Poor, Full, Traded, Parted, Asked, Gift, Slow, Refused, Enough }
 pub struct Say { pub to: u32, pub word: Word }
 
-/// What was left behind by somebody who went home.
-pub struct Kept { pub id: u32, pub name: str, pub look: Look, pub coins: u32, pub goods: u8, pub lamp: u8, pub x: f32, pub z: f32 }
+/// Somebody said no to somebody, so many times.
+@derive(Copy) struct Refusal { from: u32, to: u32, times: u32, until: u32 }
+/// What is somebody's while they are away.
+@derive(Copy) pub struct Kept { pub coins: u32, pub goods: u8, pub lamp: u8, pub x: f32, pub z: f32 }
 
 pub struct Market {
     pub ground: Ground
     pub tick: u32 = 0
     /// In order of `id`.
     pub people: Vec<Person> = []
-    pub kept: Vec<Kept> = []
+    /// Coins of the players who are not here. They are theirs: nobody else can have them, however long they are gone.
+    pub away: u64 = 0
     pub chest: u64
     /// Crates on the quay, one pile for each of the goods.
     pub piles: [u32; 4] = [20, 20, 20, 20]
@@ -96,6 +110,7 @@ pub struct Market {
     pub stock: Vec<u32>
     pub deals: Vec<Deal> = []
     last_deal: u32 = 0
+    refusals: Vec<Refusal> = []
     pub hour: Hour = Hour.Quiet
     pub hour_ends: u32 = FIRST_HOUR
     pub lit: u32 = 0
@@ -106,9 +121,8 @@ pub struct Market {
 pub fn Market.new(move ground: Ground, coins: u64, seed: u64) -> Market { Market { ground: move ground, chest: coins, stock: Vec.filled(STALLS.len(), 0u32), dice: net.Rng { state: seed | 1 } } }
 /// All the coins there are.
 pub fn Market.coins(m: Market) -> u64 {
-    let n = m.chest
+    let n = m.chest + m.away
     for p in m.people { n += p.coins.to_u64() }
-    for k in m.kept { n += k.coins.to_u64() }
     n
 }
 pub fn Market.find(m: Market, id: u32) -> Option<u64> {
@@ -123,27 +137,20 @@ fn Market.say(mut m: Market, to: u32, move word: Word) { m.out.push(Say { to, wo
 fn Market.note(mut m: Market, i: u64, n: Note, k: u32) { if !m.people[i].folk { m.say(m.people[i].id, .Note(n, k)) } }
 fn Market.purse(mut m: Market, i: u64) { if !m.people[i].folk { m.say(m.people[i].id, .Purse) } }
 
-/// Somebody comes to the market, new or home again. False when it is full or they are here already.
-pub fn Market.enter(mut m: Market, id: u32, name: str, look: Look, folk: bool) -> bool {
+/// Somebody comes to the market, new or home again with what they `had`. A newcomer owns nothing: the first coins are earned. False when
+/// it is full or they are here already.
+pub fn Market.enter(mut m: Market, id: u32, name: str, look: Look, folk: bool, had: Option<Kept> = .None) -> bool {
     if m.people.len() >= MOST_PEOPLE || m.find(id).is_some() { return false }
-    let p = Person { id, name: m.only(name), look: Look { figure: look.figure % FIGURES, colours: look.colours }, folk }
-    let home: u64 = m.kept.len()
-    for i in 0..m.kept.len() { if m.kept[i].id == id { home = i } }
-    if home < m.kept.len() {
-        let k = m.kept.remove(home) catch { std.NotFound { .. } => return false }
+    let p = Person { id, name: name.clone(), look: Look { figure: look.figure % FIGURES, colours: look.colours }, folk }
+    let q = ARRIVE[m.dice.below(ARRIVE.len())]
+    p.body = Body { x: ((q.0 + m.dice.unit() * 3.0 - 1.5) / PLACE).round() * PLACE, z: ((q.1 + m.dice.unit() * 3.0 - 1.5) / PLACE).round() * PLACE }
+    if had is .Some(k) { if k.coins.to_u64() <= m.away {
+        m.away -= k.coins.to_u64()
         p.coins = k.coins
         p.goods = k.goods
         p.lamp = k.lamp
         p.body = Body { x: k.x, z: k.z }
-    } else {
-        let gift = std.num.min(FIRST_COINS.to_u64(), m.chest)
-        m.chest -= gift
-        p.coins = gift.to_u32()
-        let q = ARRIVE[m.dice.below(ARRIVE.len())]
-        p.body = Body { x: q.0 + m.dice.unit() * 3.0 - 1.5, z: q.1 + m.dice.unit() * 3.0 - 1.5, yaw: 0.0 }
-        p.body.x = (p.body.x / PLACE).round() * PLACE
-        p.body.z = (p.body.z / PLACE).round() * PLACE
-    }
+    } }
     if m.ground.room(p.body.x, p.body.z) < GIRTH { p.body = Body { x: ARRIVE[0].0, z: ARRIVE[0].1 } }
     let at: u64 = m.people.len()
     while at > 0 && m.people[at - 1].id > id { at -= 1 }
@@ -152,40 +159,21 @@ pub fn Market.enter(mut m: Market, id: u32, name: str, look: Look, folk: bool) -
     if !folk { for w in [Word.Card(id), Word.Purse, Word.Hour, Word.Prices] { m.say(id, w.clone()) } }
     true
 }
-/// Somebody goes. What is theirs is kept for when they come back; the crate in their arms too.
-pub fn Market.leave(mut m: Market, id: u32) {
-    let .Some(i) = m.find(id) else { return }
+/// Somebody goes, and takes home what is theirs, the crate in their arms too. What a townsperson or a guest had goes back to the market.
+pub fn Market.leave(mut m: Market, id: u32, keeps: bool) -> Option<Kept> {
+    let .Some(i) = m.find(id) else { return .None }
     m.part(m.people[i].deal, 0)
-    let p = m.people.remove(i) catch { std.NotFound { .. } => return }
+    m.unask(i, true)
+    if m.find(m.people[i].asked) is .Some(k) { m.unask(k, false) }
+    let p = m.people.remove(i) catch { std.NotFound { .. } => return .None }
     m.near.sort(m.people)
     if p.lit { m.lit -= 1 }
-    if p.folk {
+    if p.folk || !keeps {
         m.chest += p.coins.to_u64()
-        return
+        return .None
     }
-    m.kept.push(Kept { id, name: p.name.clone(), look: p.look, coins: p.coins, goods: p.goods, lamp: p.lamp, x: p.body.x, z: p.body.z })
-    // The longest gone make room: their coins go back to the chest.
-    if m.kept.len() > MOST_KEPT {
-        let k = m.kept.remove(0) catch { std.NotFound { .. } => return }
-        m.chest += k.coins.to_u64()
-    }
-}
-/// Somebody who will not come back, or has been away the longest: what they had goes to the chest.
-pub fn Market.forget(mut m: Market, id: u32) {
-    let .Some(i) = m.kept.find_index({ k => k.id == id }) else { return }
-    m.chest += m.kept[i].coins.to_u64()
-    let _ = m.kept.remove(i) catch { std.NotFound { .. } => return }
-}
-/// A name nobody here has: letters, digits, spaces, hyphens and apostrophes, and a number behind it when it is taken.
-fn Market.only(m: Market, name: str) -> str {
-    let clean = tidy_name(name)
-    let n: u32 = 1
-    let q = clean.clone()
-    while n < 1000 && m.people.any({ p => p.name == q }) {
-        n += 1
-        q = "${clean} ${n}"
-    }
-    q
+    m.away += p.coins.to_u64()
+    .Some(Kept { coins: p.coins, goods: p.goods, lamp: p.lamp, x: p.body.x, z: p.body.z })
 }
 /// Letters and digits the picture has shapes for: Latin, Greek, Cyrillic.
 fn letter(c: u32) -> bool { c >= 48 && c < 58 || c >= 65 && c < 91 || c >= 97 && c < 123 || c >= 0xc0 && c < 0x180 && c != 0xd7 && c != 0xf7 || c >= 0x391 && c < 0x3ca || c >= 0x410 && c < 0x450 }
@@ -205,19 +193,34 @@ pub fn tidy_name(name: str) -> str {
     let t = out.trim().clone()
     if t.is_empty() { "Visitor" } else { t }
 }
-/// Words as others may see them: one line, no control or direction signs, at most `MOST_LETTERS` letters.
+/// Signs that nobody sees, or that turn the line around: they can hide words, or make two different lines look the same.
+const UNSEEN: [(u32, u32); 21] = [
+    (0xad, 0xad), (0x34f, 0x34f), (0x600, 0x605), (0x61c, 0x61c), (0x6dd, 0x6dd), (0x70f, 0x70f), (0x115f, 0x1160), (0x17b4, 0x17b5), (0x180b, 0x180f), (0x200b, 0x200f), (0x202a, 0x202e), (0x2060, 0x206f), (0x2800, 0x2800)
+    (0x3164, 0x3164), (0xd800, 0xf8ff), (0xfe00, 0xfe0f), (0xfeff, 0xfeff), (0xffa0, 0xffa0), (0xfff0, 0xfffb), (0x1bca0, 0x1bca3), (0x1d173, 0x1d17a)
+]
+/// Gaps of any width, and what would end the line.
+const GAPS: [(u32, u32); 8] = [(0, 0x20), (0x7f, 0xa0), (0x1680, 0x1680), (0x2000, 0x200a), (0x2028, 0x2029), (0x202f, 0x202f), (0x205f, 0x205f), (0x3000, 0x3000)]
+/// Signs that sit on the letter before them.
+const MARKS: [(u32, u32); 16] = [
+    (0x300, 0x36f), (0x483, 0x489), (0x591, 0x5c7), (0x610, 0x61a), (0x64b, 0x65f), (0x6d6, 0x6ed), (0x900, 0x903), (0x93a, 0x94f), (0xe31, 0xe3a), (0xe47, 0xe4e), (0xeb1, 0xebc), (0x1ab0, 0x1aff), (0x1dc0, 0x1dff), (0x20d0, 0x20ff), (0x302a, 0x302f), (0xfe20, 0xfe2f)
+]
+fn among(c: u32, some: [(u32, u32)]) -> bool { some.any({ r => c >= r.0 && c <= r.1 }) }
+/// Words as others may see them: one line of at most `MOST_LETTERS` letters, nothing that nobody sees, two accents on a letter.
 pub fn tidy_words(text: str) -> str {
     let out = ""
-    let n: u64 = 0
+    let (n, marks): (u64, u32) = (0, 0)
     let gap = true
     for c in text.chars() {
         if n >= MOST_LETTERS { break }
-        let hidden = c < 32 || c >= 127 && c < 160 || c >= 0x200b && c <= 0x200f || c >= 0x2028 && c <= 0x202e || c >= 0x2060 && c <= 0x206f || c == 0xfeff || c >= 0xe000 && c < 0xf900 || c > 0xe0000
-        if hidden || c == 32 {
+        if among(c, GAPS) {
             if gap { continue }
             gap = true
             out.push(" ")
-        } else {
+        } else if c >= 0xe0000 || among(c, UNSEEN) { continue } else {
+            // An accent needs a letter to sit on.
+            let mark = among(c, MARKS)
+            if mark && (gap || marks >= 2) { continue }
+            marks = if mark { marks + 1 } else { 0 }
             gap = false
             out.push(std.text.from_scalar(c))
         }
@@ -334,32 +337,63 @@ fn Market.deal_at(m: Market, number: u32) -> Option<u64> {
     if number == 0 { return .None }
     m.deals.find_index { d => d.number == number }
 }
-/// Asks somebody near to trade; asking someone who has asked you says yes to that.
+/// Asks somebody near to trade; asking someone who has asked you says yes to that. A question binds nobody: whoever is asked goes on with
+/// what they do, and may ask others or begin a trade with them.
 pub fn Market.ask(mut m: Market, id: u32, other: u32) {
     let (.Some(i), .Some(j)) = (m.find(id), m.find(other)) else { return }
-    if i == j || !within(m.people[i].body, m.people[j].body.x, m.people[j].body.z, HANDSHAKE) { return }
-    if m.people[i].deal != 0 {
-        let .Some(k) = m.deal_at(m.people[i].deal) else { return }
-        if m.deals[k].ids[1] == id && m.deals[k].ids[0] == other && !m.deals[k].opened {
-            m.deals[k].opened = true
-            m.deals[k].ends = m.tick + 90 * TICKS
-            m.tell_deal(k)
-        }
-        return
+    if i == j || m.people[i].deal != 0 || m.people[i].asks == other || !within(m.people[i].body, m.people[j].body.x, m.people[j].body.z, HANDSHAKE) { return }
+    if m.people[i].asked == other { return m.open(j, i) }
+    if m.people[j].deal != 0 || m.people[j].asked != 0 || m.tick < m.people[j].calm { return m.note(i, .Full, other) }
+    if m.refusals.any({ r => r.from == id && r.to == other && r.until > m.tick }) { return m.note(i, .Enough, other) }
+    m.unask(i, true)
+    m.people[i].asks = other
+    m.people[i].asks_end = m.tick + 20 * TICKS
+    m.people[j].asked = id
+    m.tell_table(i)
+    m.tell_table(j)
+}
+/// Both want to: the table is laid. Whatever else the two were asking or asked is off.
+fn Market.open(mut m: Market, i: u64, j: u64) {
+    let ids = [m.people[i].id, m.people[j].id]
+    m.people[i].asks = 0
+    m.people[j].asked = 0
+    for k in [i, j] {
+        m.unask(k, false)
+        if m.find(m.people[k].asked) is .Some(q) { m.unask(q, false) }
     }
-    if m.people[j].deal != 0 { return m.note(i, .Full, other) }
+    m.refusals.retain { r => !(r.from == ids[0] && r.to == ids[1] || r.from == ids[1] && r.to == ids[0]) }
     m.last_deal += 1
-    m.deals.push(Deal { number: m.last_deal, ids: [id, other], gives: [Offer {}, Offer {}], ends: m.tick + 20 * TICKS })
-    m.people[i].deal = m.last_deal
-    m.people[j].deal = m.last_deal
+    m.deals.push(Deal { number: m.last_deal, ids, gives: [Offer {}, Offer {}], ends: m.tick + 90 * TICKS })
+    for k in [i, j] { m.people[k].deal = m.last_deal }
     m.tell_deal(m.deals.len() - 1)
 }
+/// The question of `i` is off. After a no, and that is also no answer, or walking away, the same person cannot be asked again for a while.
+fn Market.unask(mut m: Market, i: u64, no: bool) {
+    let (id, other) = (m.people[i].id, m.people[i].asks)
+    if other == 0 { return }
+    m.people[i].asks = 0
+    m.tell_table(i)
+    if m.find(other) is .Some(j) {
+        m.people[j].asked = 0
+        m.people[j].calm = m.tick + BREAK
+        m.tell_table(j)
+    }
+    if !no { return }
+    m.note(i, .Parted, other)
+    let times: u32 = 0
+    if m.refusals.find_index({ r => r.from == id && r.to == other }) is .Some(k) {
+        times = m.refusals[k].times
+        let _ = m.refusals.remove(k) catch { std.NotFound { .. } => return }
+    }
+    if m.refusals.len() >= MOST_REFUSALS { m.refusals.drop_front(1) }
+    m.refusals.push(Refusal { from: id, to: other, times: times + 1, until: m.tick + std.num.min(PAUSE << (2 * std.num.min(times, 6u32)), LONGEST_PAUSE) })
+}
+fn Market.tell_table(mut m: Market, i: u64) { if !m.people[i].folk { m.say(m.people[i].id, .Deal) } }
 fn Market.tell_deal(mut m: Market, k: u64) { for id in m.deals[k].ids { if m.find(id) is .Some(i) { if !m.people[i].folk { m.say(id, .Deal) } } } }
 /// Changes one's own side of the trade. Every yes given so far is void.
 pub fn Market.offer(mut m: Market, id: u32, o: Offer) {
     let .Some(i) = m.find(id) else { return }
     let .Some(k) = m.deal_at(m.people[i].deal) else { return }
-    if !m.deals[k].opened { return }
     let side: u64 = if m.deals[k].ids[0] == id { 0 } else { 1 }
     m.deals[k].gives[side] = Offer { coins: std.num.min(o.coins, m.people[i].coins), goods: o.goods && m.people[i].goods > 0, lamp: o.lamp && m.people[i].lamp > 0 }
     m.deals[k].round += 1
@@ -370,7 +404,7 @@ pub fn Market.offer(mut m: Market, id: u32, o: Offer) {
 pub fn Market.agree(mut m: Market, id: u32, round: u32) {
     let .Some(i) = m.find(id) else { return }
     let .Some(k) = m.deal_at(m.people[i].deal) else { return }
-    if !m.deals[k].opened || m.deals[k].round != round { return }
+    if m.deals[k].round != round { return }
     let side: u64 = if m.deals[k].ids[0] == id { 0 } else { 1 }
     m.deals[k].yes[side] = round
     if m.deals[k].yes[1 - side] != round { return m.tell_deal(k) }
@@ -430,7 +464,13 @@ fn Market.part(mut m: Market, number: u32, done: u32) {
         if done == 0 { m.note(i, .Parted, 0) }
     } }
 }
-pub fn Market.walk_off(mut m: Market, id: u32) { if m.find(id) is .Some(i) { m.part(m.people[i].deal, 0) } }
+/// No: to the trade one is in, else to whoever asks, else to one's own question.
+pub fn Market.walk_off(mut m: Market, id: u32) {
+    let .Some(i) = m.find(id) else { return }
+    if m.people[i].deal != 0 { return m.part(m.people[i].deal, 0) }
+    if m.find(m.people[i].asked) is .Some(k) { return m.unask(k, true) }
+    m.unask(i, true)
+}
 
 // ---- time
 
@@ -450,6 +490,11 @@ pub fn Market.step(mut m: Market) {
     if m.tick % 50 == 0 { for k in 0..4u64 { m.piles[k] = std.num.min(m.piles[k] + 1, PILE_MOST) } }
     if m.tick % 160 == 0 { for s in mut m.stock { if s > 0 { s -= 1 } } }
     if m.tick % 40 == 0 { m.tell_all(1) }
+    for i in 0..m.people.len() {
+        if m.people[i].asks == 0 { continue }
+        let near = if m.find(m.people[i].asks) is .Some(j) { within(m.people[i].body, m.people[j].body.x, m.people[j].body.z, HANDSHAKE + 2.0) } else { false }
+        if !near || m.tick > m.people[i].asks_end { m.unask(i, true) }
+    }
     let k: u64 = 0
     while k < m.deals.len() {
         let d = m.deals[k]

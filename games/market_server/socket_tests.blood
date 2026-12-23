@@ -3,9 +3,9 @@ namespace market_server
 // Two players and the server in one program, over real sockets of this machine: one comes by UDP, the other by WebSocket.
 
 struct Hand { visit: realm.Visit, table: market_rules.Table = market_rules.Table {}, coins: u32 = 999, traded: u32 = 0 }
-fn hand(r: realm.Realm, way: str, key: u64) -> Hand needs { rhi.Net } {
-    let hello = market_rules.Hello { key: [key, 3], name: if key == 1 { "Ann" } else { "Bob" }, look: market_rules.Look {} }.bytes()
-    Hand { visit: realm.Visit.open("$way://127.0.0.1:${r.port()}", r.key(), market_rules.GAME, market_rules.VERSION, hello) }
+fn hand(r: realm.Realm, way: str, key: u8, name: str) -> Hand needs { rhi.Net } {
+    let pass: realm.Pass = if key == 0 { .Guest { name: name.clone() } } else { .Key { seed: [key; 32], name: name.clone() } }
+    Hand { visit: realm.Visit.open_as("$way://127.0.0.1:${r.port()}", r.key(), market_rules.GAME, market_rules.VERSION, move pass, market_rules.Look {}.bytes()) }
 }
 /// Everybody does what is due, and the players read their mail as the game does.
 fn turn(mut r: realm.Realm, mut h: Hall, mut store: realm.Store, mut hands: Vec<Hand>) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.os.Libc, std.tasks.Tasks, rhi.Net } fails { std.sys.IoError } {
@@ -30,73 +30,101 @@ fn turn(mut r: realm.Realm, mut h: Hall, mut store: realm.Store, mut hands: Vec<
     let _ = r.turn(mut h, mut store)?
 }
 fn say(mut p: Hand, what: u64, n: u32, goods: bool) { let _ = p.visit.tell(market_rules.ASK_TRADE, market_rules.trade_mail(what, n, goods, false), true) }
-fn desk(folder: str) -> realm.RealmDesc { realm.RealmDesc { game: market_rules.GAME, version: market_rules.VERSION, port: 0, data: folder.clone(), server: net.ServerDesc { fields: market_rules.FIELDS, shape: market_rules.shape() } } }
+fn desk(folder: str) -> realm.RealmDesc { realm.RealmDesc { game: market_rules.GAME, version: market_rules.VERSION, port: 0, data: folder.clone(), accounts: .Some(realm.AccountsDesc {}), server: net.ServerDesc { fields: market_rules.FIELDS, shape: market_rules.shape() } } }
+
+/// What is played: a trade in steps, or only coming in.
+struct Play { trade: bool = false, step: u32 = 0, a: u32 = 0, b: u32 = 0 }
+/// Opens the market for whoever calls, until the play is over or twenty seconds have gone by: every step waits for what it needs to see,
+/// however busy the machine is. True when it was played to the end.
+fn evening(folder: str, mut h: Hall, mut store: realm.Store, mut hands: Vec<Hand>, calls: [(str, u8, str)], mut p: Play) -> bool needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Random, std.sys.Fs, std.os.Libc, std.tasks.Tasks, rhi.Net } fails { std.sys.IoError, std.os.Errno } {
+    let r = realm.Realm.open(desk(folder))?
+    let door = realm.LoginLine.new()
+    defer realm.LoginLine.close(move door)
+    let bell = door.desk()
+    let secret: [u8; 32] = [0u8; 32]
+    let _ = std.slice.copy_bytes(mut secret, std.sys.Fs.read("$folder/server.key")?)
+    let accounts = realm.Accounts.new(realm.AccountsDesc {}, secret, 32)
+    let done = false
+    scope {
+        let keys = fork { realm.check_keys(bell) }
+        defer std.tasks.Task.join_ok(move keys)
+        defer bell.shut()
+        for c in calls { hands.push(hand(r, c.0, c.1, c.2)) }
+        let by = std.sys.Clock.now() + 20000000000
+        while std.sys.Clock.now() < by && !done {
+            turn(mut r, mut h, mut store, mut hands)?
+            r.logins(mut h, mut store, mut accounts, bell)
+            // Nobody who trades is ever sent away.
+            if p.trade { for q in hands { if q.visit.state() == .Over {
+                std.sys.Stdio.eprintln("${q.visit.name}: ${q.visit.words()}")
+                by = 0
+            } } }
+            done = if p.trade { p.trading(mut h, mut hands) } else { !hands.any({ q => q.coins == 999 && q.visit.state() != .Over }) }
+        }
+        r.close(mut h, mut store)
+        while r.turn(mut h, mut store)? {}
+    }
+    done
+}
+fn Play.trading(mut p: Play, mut h: Hall, mut hands: Vec<Hand>) -> bool {
+    let (x, y) = (hands[0].table, hands[1].table)
+    match p.step {
+        0 => if hands[0].coins == 0 && hands[1].coins == 0 {
+            p.a = hands[0].visit.uid
+            p.b = hands[1].visit.uid
+            let (.Some(i), .Some(j)) = (h.town.market.find(p.a), h.town.market.find(p.b)) else { return false }
+            h.town.market.people[j].body = h.town.market.people[i].body
+            h.town.market.people[i].goods = 4
+            h.town.market.people[j].coins = 6
+            h.town.market.chest -= 6
+            say(mut hands[0], 0, p.b, false)
+            p.step = 1
+        }
+        // Bob is asked, and says yes by asking back.
+        1 => if y.open && !y.opened && !y.mine && y.other == p.a {
+            say(mut hands[1], 0, p.a, false)
+            p.step = 2
+        }
+        2 => if x.opened && y.opened {
+            say(mut hands[0], 1, 0, true)
+            say(mut hands[1], 1, 5, false)
+            p.step = 3
+        }
+        // Both see the same table; Bob agrees, and then thinks again: his yes is void.
+        3 => if x.them.coins == 5 && y.them.goods && x.round == y.round && y.them.holds == 4 {
+            say(mut hands[1], 2, y.round, false)
+            say(mut hands[1], 1, 4, false)
+            p.step = 4
+        }
+        4 => if x.them.coins == 4 && y.you.coins == 4 && x.round == y.round {
+            assert !x.them.yes && !y.them.yes && hands[0].coins == 0
+            // A yes to what lay there before counts for nothing.
+            say(mut hands[0], 2, x.round - 1, false)
+            say(mut hands[0], 2, x.round, false)
+            say(mut hands[1], 2, y.round, false)
+            p.step = 5
+        }
+        5 => if hands[0].traded == 1 && hands[1].traded == 1 && !x.open && !y.open { p.step = 6 }
+        _ => return hands[0].coins == 4 && hands[1].coins == 2
+    }
+    false
+}
 
 test "two players trade over sockets, and both sides hold after the server has gone" {
     provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks, rhi.Net } {
         let dir = std.r#test.TempDir.with_prefix("market")?
         defer std.r#test.TempDir.close(move dir)?
-        let (r, h, store) = (realm.Realm.open(desk(dir.path()))?, Hall { town: market_rules.Town.new(5, 7) }, realm.Store.in_memory()?)
+        let (h, store) = (Hall { town: market_rules.Town.new(5, 7) }, realm.Store.in_memory()?)
         let coins = h.town.market.coins()
-        let hands: Vec<Hand> = [hand(r, "udp", 1), hand(r, "ws", 2)]
-        // However busy the machine is: every step waits for what it needs to see, twenty seconds in all.
-        let (by, step) = (std.sys.Clock.now() + 20000000000, 0u32)
-        let (a, b) = (0u32, 0u32)
-        while std.sys.Clock.now() < by && step < 7 {
-            turn(mut r, mut h, mut store, mut hands)?
-            let (x, y) = (hands[0].table, hands[1].table)
-            match step {
-                0 => if hands[0].coins == market_rules.FIRST_COINS && hands[1].coins == market_rules.FIRST_COINS {
-                    a = hands[0].visit.uid
-                    b = hands[1].visit.uid
-                    let (.Some(i), .Some(j)) = (h.town.market.find(a), h.town.market.find(b)) else { assert false; return }
-                    h.town.market.people[j].body = h.town.market.people[i].body
-                    h.town.market.people[i].goods = 4
-                    say(mut hands[0], 0, b, false)
-                    step = 1
-                }
-                // Bob is asked, and says yes by asking back.
-                1 => if y.open && !y.mine && y.other == a {
-                    say(mut hands[1], 0, a, false)
-                    step = 2
-                }
-                2 => if x.opened && y.opened {
-                    say(mut hands[0], 1, 0, true)
-                    say(mut hands[1], 1, 5, false)
-                    step = 3
-                }
-                // Both see the same table; Bob agrees, and then thinks again: his yes is void.
-                3 => if x.them.coins == 5 && y.them.goods && x.round == y.round {
-                    assert y.them.holds == 4
-                    say(mut hands[1], 2, y.round, false)
-                    say(mut hands[1], 1, 4, false)
-                    step = 4
-                }
-                4 => if x.them.coins == 4 && y.you.coins == 4 && x.round == y.round {
-                    assert !x.them.yes && !y.them.yes && hands[0].coins == market_rules.FIRST_COINS
-                    // A yes to what lay there before counts for nothing.
-                    say(mut hands[0], 2, x.round - 1, false)
-                    say(mut hands[0], 2, x.round, false)
-                    say(mut hands[1], 2, y.round, false)
-                    step = 5
-                }
-                5 => if hands[0].traded == 1 && hands[1].traded == 1 && !x.open && !y.open { step = 6 }
-                _ => if hands[0].coins == market_rules.FIRST_COINS + 4 && hands[1].coins == market_rules.FIRST_COINS - 4 { step = 7 }
-            }
-        }
-        assert step == 7
-        assert hands[0].visit.direct() && !hands[1].visit.direct()
-        assert purse(h, a) == (market_rules.FIRST_COINS + 4, 0u8) && purse(h, b) == (market_rules.FIRST_COINS - 4, 4u8) && h.town.market.coins() == coins
-        // The server goes, another takes over its records, and the same two come back.
-        r.close(mut h, mut store)
-        while r.turn(mut h, mut store)? {}
-        let (again, n) = (realm.Realm.open(desk(dir.path()))?, Hall { town: market_rules.Town.new(5, 7) })
-        let late: Vec<Hand> = [hand(again, "ws", 1), hand(again, "udp", 2)]
-        let until = std.sys.Clock.now() + 15000000000
-        while std.sys.Clock.now() < until && (late[0].coins == 999 || late[1].coins == 999) { turn(mut again, mut n, mut store, mut late)? }
-        assert late[0].visit.uid == a && late[1].visit.uid == b && late[0].coins == market_rules.FIRST_COINS + 4 && late[1].coins == market_rules.FIRST_COINS - 4
-        assert n.town.market.coins() == coins
-        again.close(mut n, mut store)
-        while again.turn(mut n, mut store)? {}
+        let (hands, p): (Vec<Hand>, Play) = ([], Play { trade: true })
+        assert evening(dir.path(), mut h, mut store, mut hands, [("udp", 1u8, "Ann"), ("ws", 2u8, "Bob")], mut p)?
+        assert hands[0].visit.direct() && !hands[1].visit.direct() && hands[0].visit.name == "Ann" && h.town.market.coins() == coins
+        // The server goes, another takes over its records, and the same two come back. Nobody can come as one of them, not even nearly;
+        // and a guest is called one, and owns nothing.
+        let (n, late, q): (Hall, Vec<Hand>, Play) = (Hall { town: market_rules.Town.new(5, 7) }, [], Play {})
+        assert evening(dir.path(), mut n, mut store, mut late, [("ws", 1u8, ""), ("udp", 2u8, ""), ("ws", 3u8, "\u{410}nn"), ("ws", 4u8, "\u{c0}nn"), ("ws", 0u8, "Ann")], mut q)?
+        assert late[0].coins == 4 && late[1].coins == 2 && late[0].visit.name == "Ann" && late[1].visit.name == "Bob" && n.town.market.coins() == coins
+        assert late[2].coins == 999 && late[3].coins == 999 && late[2].visit.words() == "A name has letters of one alphabet only."
+        assert late[4].coins == 0 && late[4].visit.name.starts_with("Ann (guest")
     }
 }
