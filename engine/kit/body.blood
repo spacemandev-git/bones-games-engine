@@ -1,0 +1,222 @@
+namespace kit
+
+/// A sound an organ keeps going.
+struct Hum { name: str, voice: mixer.Voice, gain: f32, asked: bool }
+/// The organs of a game, at home in the kit: their controls stand in the menus, their blocks in scenes, their goals before the playtester.
+///
+///     let organs = kit.Body.open(mut k, Organs {})              // after your own `bind`, before `k.ready()` and `Level.open`
+///     g.organs.follow(g.level)                                   // each frame, after `level.follow`
+///     g.organs.tick(mut g.k, feet, yaw)                          // at the end of your tick
+///     g.organs.show(mut g.k)                                     // instead of `g.k.show()`
+///
+/// `all` is your struct: read what an organ tells (`g.organs.all.weather.now.value`), or send it an event.
+/// Without organs every call falls through to what the kit does anyway.
+pub struct Body<S> {
+    pub all: S
+    pub world: organ.World = organ.World {}
+    /// The organs in the order they are called, and what they brought.
+    pub brought: organ.Bring
+    view: organ.Show = organ.Show {}
+    paint: organ.Paint = organ.Paint {}
+    /// The full names of `world.controls`, as the kit's actions know them.
+    keys: Vec<str> = []
+    models: Vec<(u32, str, u32)> = []
+    hums: Vec<Hum> = []
+    /// Where the organs' lines begin in the settings.
+    first: u64 = 0
+    words: Vec<str> = []
+    builds: u64 = 0
+    made: bool = false
+    running: bool = false
+    /// The tick whose `before` has been called.
+    begun: u64 = 0
+}
+fn Body.full<S>(m: Body<S>, organ: u32, name: str) -> str { "${m.brought.organs[organ.to_u64()]}.$name" }
+fn titled(name: str) -> str {
+    let first = "${name[0..1]}"
+    let rest = "${name[1..name.len()]}"
+    "${std.text.upper(first)}${rest.replace("_", " ")}"
+}
+
+/// Takes in what the organs bring. Problems, such as two organs with the same block, are printed and stand in `brought.wrong`.
+pub fn Body.open<S: organ.Set>(mut k: Kit, move all: S) -> Body<S> needs { rhi.Plat } {
+    let b = organ.Bring.new()
+    organ.Set.bring(all, mut b)
+    let m = Body { all, brought: b.clone() }
+    m.world.watched = k.agent.on
+    if b.organs.is_empty() { return m }
+    for c in b.controls {
+        let name = m.full(c.organ, c.name)
+        for x in k.settings.bindings.list { if x.key == c.key && c.key != 0 { m.brought.wrong.push("`${x.label}` and `${c.label}` of ${b.organs[c.organ.to_u64()]} are both on the key ${ui.key_name(c.key)}: bind one of them to another key with `k.rebind`.") } }
+        k.bind(name, c.label, c.key, c.pad)
+        m.keys.push(name)
+        m.world.controls.push(organ.Press { organ: c.organ, name: c.name.clone() })
+    }
+    for s in b.sounds { k.sound(m.full(s.organ, s.name), s.text) }
+    for e in b.effects {
+        let name = m.full(e.organ, e.name)
+        if e.text.contains("\n") {
+            let p = vfx.parse(e.text)
+            if !p.errors.is_empty() { m.brought.wrong.push("the effect $name: ${p.errors}") }
+            k.add_effect(name, p.effect)
+        } else { k.effect(name, e.text) }
+    }
+    m.first = k.settings.extras.len()
+    for s in b.settings {
+        k.settings.extras.push(ui.Extra { group: titled(b.organs[s.organ.to_u64()]), name: m.full(s.organ, s.name), label: s.label.clone(), value: s.value, lo: s.lo, hi: s.hi, step: s.step, choices: s.choices.clone() })
+        m.world.settings.push(organ.Choice { organ: s.organ, name: s.name.clone(), value: s.value })
+    }
+    let words = k.words.clone() ?? schemas()
+    let before = words.words()
+    for w in b.add_blocks(mut words) { m.brought.wrong.push(w.clone()) }
+    m.words = [w.clone() for w in words.words() if !before.contains(w)]
+    k.words = .Some(words)
+    for w in m.brought.wrong { app.log("organs: $w") }
+    m
+}
+/// Tells the organs which of their blocks the scene holds, whenever it was built anew.
+pub fn Body.follow<S: organ.Set>(mut m: Body<S>, l: Level) {
+    if m.words.is_empty() || m.builds == l.builds { return }
+    m.builds = l.builds
+    if l.built is .Some(b) { m.world.read_scene(m.words, b.flat, l.schemas) }
+}
+fn Body.prepare<S: organ.Set>(mut m: Body<S>, mut k: Kit, feet: math.Vec3, yaw: f32) {
+    m.world.who = [organ.Who { feet, yaw }]
+    m.world.tick = k.ticks
+    for i in 0..m.keys.len() {
+        let a = m.keys[i]
+        m.world.controls[i].value = k.actions.value(a)
+        m.world.controls[i].pressed = k.actions.pressed(a)
+        m.world.controls[i].released = k.actions.released(a)
+    }
+    for i in 0..m.world.settings.len() { m.world.settings[i].value = k.settings.extras[m.first + i].value }
+    if k.ticks != 1 { return }
+    // A round begins.
+    m.finish(mut k)
+    organ.Set.start(mut m.all, mut m.world)
+    m.carry(mut k)
+    m.running = true
+}
+fn Body.finish<S: organ.Set>(mut m: Body<S>, mut k: Kit) {
+    if !m.running { return }
+    m.running = false
+    organ.Set.end(mut m.all, mut m.world)
+    m.carry(mut k)
+}
+/// Does what the organs asked for.
+fn Body.carry<S: organ.Set>(mut m: Body<S>, mut k: Kit) {
+    if m.world.deeds.is_empty() { return }
+    for d in std.mem.take(mut m.world.deeds) { match d {
+        .Sound { organ, name, at, gain } => k.play(m.full(organ, name), mixer.Play { gain, place: if at is .Some(p) { .Some(mixer.Place { pos: p }) } else { .None } })
+        .Burst { organ, name, at } => { let _ = k.burst(m.full(organ, name), at) }
+        .Goal { name, done } => k.agent.goal(name, done)
+        .Marker { name, at } => k.agent.marker(name, at)
+        .Probe { name, value } => k.agent.probe(name, value)
+        .Note { name, text } => k.agent.note(name, text)
+    } }
+}
+/// The organs' moment before your own tick. Leave it out when you do not care: `tick` then calls it.
+pub fn Body.before<S: organ.Set>(mut m: Body<S>, mut k: Kit, feet: math.Vec3, yaw: f32) {
+    if m.brought.organs.is_empty() { return }
+    m.prepare(mut k, feet, yaw)
+    organ.Set.before(mut m.all, mut m.world)
+    m.carry(mut k)
+    m.begun = k.ticks
+}
+/// The organs' tick, at the end of yours: where the player stands now, and looks.
+pub fn Body.tick<S: organ.Set>(mut m: Body<S>, mut k: Kit, feet: math.Vec3, yaw: f32) {
+    if m.brought.organs.is_empty() { return }
+    if m.begun != k.ticks || k.ticks == 0 { m.before(mut k, feet, yaw) }
+    m.begun = 0
+    m.world.who[0] = organ.Who { feet, yaw }
+    organ.Set.tick(mut m.all, mut m.world)
+    m.carry(mut k)
+    organ.Set.after(mut m.all, mut m.world)
+    m.carry(mut k)
+}
+/// Builds the models the organs brought.
+fn Body.make<S: organ.Set>(mut m: Body<S>, mut k: Kit) needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
+    m.made = true
+    for r in m.brought.models {
+        let made = try { model.build_text(r.text, "")? } catch { model.Bad { .. } => {
+            app.log("organs: the model ${m.full(r.organ, r.name)} cannot be built: put its recipe in a file and try tools/bones model check")
+            continue
+        } }
+        m.models.push((r.organ, r.name.clone(), k.batch.add(still(made.finish(BAKE)))))
+    }
+    for r in m.brought.made { m.models.push((r.organ, r.name.clone(), k.batch.add(still(r.model)))) }
+}
+/// Draws the picture with everything the organs add to it, and ends the frame: use it instead of `Kit.show`.
+pub fn Body.show<S: organ.Set>(mut m: Body<S>, mut k: Kit) needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
+    if m.brought.organs.is_empty() { return k.show() }
+    if !m.made { m.make(mut k) }
+    if k.menu == .Over { m.finish(mut k) }
+    m.gather(mut k)
+    if k.playing() {
+        for i in 0..m.keys.len() { m.world.controls[i].key = k.keys(m.keys[i]) }
+        organ.Set.interface(mut m.all, mut k.ui, mut m.world)
+    }
+    let c = k.open_scene()
+    m.paint.camera = k.frame.camera
+    m.paint.time = k.app.time
+    m.record(mut c, .Compute)
+    for v in k.frame.shadows() {
+        k.frame.begin_shadow(mut c, v)
+        k.cast(mut c)
+        m.record(mut c, .Shadow)
+        c.end()
+    }
+    k.solids(mut c)
+    m.record(mut c, .Opaque)
+    k.clear_things(mut c)
+    m.record(mut c, .Late)
+    m.paint.flush()
+    k.close_scene(mut c)
+}
+fn Body.record<S: organ.Set>(mut m: Body<S>, mut c: rhi.Cmd, pass: organ.Pass) {
+    m.paint.pass = pass
+    m.paint.cmd = std.mem.replace(mut c, std.mem.replace(mut m.paint.cmd, rhi.Cmd {}))
+    organ.Set.draw(mut m.all, mut m.paint)
+    c = std.mem.replace(mut m.paint.cmd, rhi.Cmd {})
+}
+fn Body.gather<S: organ.Set>(mut m: Body<S>, mut k: Kit) {
+    m.view = organ.Show { camera: k.view.camera(), dt: k.app.dt, time: k.app.time, alpha: k.alpha(), weather: k.desc.weather.clone() }
+    organ.Set.show(mut m.all, mut m.view)
+    let v = m.view
+    for t in v.things { for x in m.models { if x.0 == t.organ && x.1 == t.name { k.batch.push_tinted(x.2, t.at, t.tint) } } }
+    for l in v.lights { k.light(l) }
+    k.air_now = if v.changed { .Some(Air { weather: v.weather.clone(), wet: v.wet }) } else { .None }
+    for h in mut m.hums { h.asked = false }
+    for g in v.going {
+        let name = m.full(g.organ, g.name)
+        let place: Option<mixer.Place> = if g.at is .Some(p) { .Some(mixer.Place { pos: p }) } else { .None }
+        let known = false
+        for h in mut m.hums { if h.name == name {
+            known = true
+            h.asked = true
+            if (h.gain - g.gain).abs() > 0.01 {
+                h.gain = g.gain
+                k.mix.set_gain(h.voice, g.gain, 0.3)
+            }
+            if place is .Some(p) { k.mix.set_place(h.voice, p) }
+        } }
+        if known || g.gain <= 0.0 { continue }
+        if k.find_sound(name) is .Some(s) { m.hums.push(Hum { name, voice: k.mix.play(s, mixer.Play { bus: mixer.AMBIENCE, looped: true, gain: g.gain, fade_in: 0.5, place }), gain: g.gain, asked: true }) }
+    }
+    for h in m.hums { if !h.asked { k.mix.stop(h.voice, 0.6) } }
+    m.hums = [Hum { name: h.name.clone(), voice: h.voice, gain: h.gain, asked: h.asked } for h in m.hums if h.asked]
+}
+/// Keeps the state of every organ in the slot NAME. Answers "" or what went wrong. A game with saves of its own puts `organs.all` into them instead.
+pub fn Body.save<S: logic.State>(m: Body<S>, slot: str) -> str needs { rhi.Plat } { logic.save("${slot}-organs", m.all, 1) }
+/// Takes it back. Organs that are new keep their first state, and those that are gone are skipped.
+pub fn Body.load<S: logic.State>(mut m: Body<S>, slot: str) -> logic.Loaded needs { rhi.Plat } { logic.load("${slot}-organs", mut m.all) }
+/// Gives an action, also one of an organ such as `fishing.cast`, another key and button.
+pub fn Kit.rebind(mut k: Kit, name: str, key: u32, pad: u32) {
+    for b in mut k.settings.bindings.list { if b.action == name {
+        b.key = key
+        b.key0 = key
+        b.pad = pad
+        b.pad0 = pad
+    } }
+    k.wire()
+}
