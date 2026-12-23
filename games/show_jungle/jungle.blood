@@ -110,6 +110,7 @@ pub struct Game {
     cpu: u64 = 0
     /// Measuring: 1 leaves the plants out.
     off: u32 = 0
+    film: film.Film
 }
 const LAND_N: u32 = 567
 const LAND_CELL: f32 = 0.3
@@ -148,12 +149,13 @@ pub fn init() -> Game needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
         let f = [(std.num.parse_f64(p.trim()) ?? 0.0).to_f32() for p in part.split(",")]
         if f.len() == 6 { views.push((v3(f[0], f[1], f[2]), v3(f[3], f[4], f[5]))) }
     } }
+    let crew = film.Film.open(mut a, mut f)
     let moments: Vec<f32> = if app.env("MOMENTS") is .Some(t) { [(std.num.parse_f64(p.trim()) ?? 0.0).to_f32() for p in t.split(",")] } else { [] }
     let size: f32 = if app.env("BONES_LIGHT") is .Some(_) { 0.65 } else { 1.0 }
     if moments.len() + views.len() > 0 && app.env("DYNAMIC") is .None { f.post.target_ms = 0.0 }
     Game {
         pace: app.Pace { level: size, least: 0.5, most: size, step: 0.1 }
-        app: a, moments, stone: Stone.new(f), wet: Wet.new(f), batch: gfx.Batch.new(f), baker: mat.Baker.new(), frame: f, land, wall: Wall.new(), views, started: rhi.Plat.now_ms()
+        app: a, film: crew, moments, stone: Stone.new(f), wet: Wet.new(f), batch: gfx.Batch.new(f), baker: mat.Baker.new(), frame: f, land, wall: Wall.new(), views, started: rhi.Plat.now_ms()
         garden: Garden { scatter: foliage.Scatter.new(foliage.Planting { kinds, rules: [] }, tiny) }
         loading: rhi.pipeline(rhi.PipelineDesc { vs: sh, fs: sh, layouts: [layout], targets: [rhi.Target { format: rhi.Format.BGRA8 }] }), load_uni, load_group: rhi.group(layout, [rhi.Bind.buffer(0, load_uni)])
         env: gfx.Environment { sun_dir: v3(0.42, 0.70, 0.60), sun_color: v3(17.0, 13.6, 9.2), zenith: v3(0.17, 0.33, 0.62), horizon: v3(0.72, 0.84, 0.82), ground: v3(0.06, 0.075, 0.035), fog_density: 0.0030, fog_falloff: 0.030, fog_base: 0.0, wind: v3(1.6, 0.0, 0.9), gust: 0.5, exposure: 1.0, shadow_distance: 130.0, wetness: 0.0, sun_width: 1.0 }
@@ -637,11 +639,15 @@ fn Game.listen(mut g: Game, dt: f32) needs { rhi.Plat } {
     g.mix.pump(dt)
 }
 
-fn Game.advance(mut g: Game, dt: f32) needs { rhi.Plat } {
+/// One step of all that lives.
+fn Game.live(mut g: Game, dt: f32) needs { rhi.Plat } {
     g.play(dt)
     g.awake(dt)
     g.time += dt
     g.fauna[0].tick(g.land, g.hero[0].actor.walker.at, dt)
+}
+fn Game.advance(mut g: Game, dt: f32) needs { rhi.Plat } {
+    g.live(dt)
     g.wet.tick(dt, g.app.time.to_f32())
 }
 pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat } {
@@ -669,14 +675,29 @@ pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat } {
     }
     // Asked for pictures of later moments, it plays there without drawing.
     while g.moment_at < g.moments.len() && g.time < g.moments[g.moment_at] - 1.2 { g.advance(1.0 / 60.0) }
-    g.advance(g.app.dt)
+    g.film.begin(mut g.app)
+    if g.film.on {
+        // Films step the living in whole ticks, all in the first subframe.
+        g.yaw = g.film.aim(g.hero[0].actor.walker.at, g.yaw)
+        for _ in 0..g.film.ticks() { g.live(1.0 / 60.0) }
+        g.wet.tick(g.app.dt, g.app.time.to_f32())
+    } else { g.advance(g.app.dt) }
     let (eye, look) = if g.views.len() > 0 { g.views[g.view_at] } else { (g.eye, g.look) }
     // A machine that cannot keep up draws fewer pixels, step by step, unless the visitor chose.
-    if g.time > 2.0 { let _ = g.pace.tick(g.app.dt) }
+    if g.time > 2.0 && !g.film.on { let _ = g.pace.tick(g.app.dt) }
     g.frame.post.scale = if g.chosen { [0.55f32, 0.75, 1.0][g.quality.to_u64()] } else { g.pace.level }
     let env = g.env
     env.exposure = step_to(-0.2, 1.4, g.time)
     let cam = gfx.Camera { eye, target: look, fov: 0.86, near: 0.08 }
+    if g.film.on {
+        g.film.ride(g.hero[0].actor.walker.at)
+        let shot = g.film.view(mut g.frame, g.app, cam, env)
+        cam = shot.0
+        env = shot.1
+        eye = cam.eye
+        let (t, fresh) = g.film.between()
+        g.batch.between(t, fresh)
+    }
     g.frame.begin(g.app.w, g.app.h, g.app.time, cam, env, g.lights())
     // Whoever walks presses the leaves aside, and they come back behind; the camera keeps its own view free.
     let at = g.hero[0].actor.walker.at
@@ -730,6 +751,7 @@ pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat } {
     c.end()
     g.frame.finish(mut c)
     let _ = c.submit()
+    g.film.end(mut g.app)
     g.cpu = std.perf.now_ns() - t0
     g.listen(g.app.dt)
     g.shoot()

@@ -1,6 +1,8 @@
 /// SCENE = ocean, gale, beach, river, boat, under. START = seconds to skip. EYE = "x y z tx ty tz" overrides the camera.
 /// RAIN = 0..1, MIRROR = 0, BITS = 1 logs a hash of the waves, CALM = 1 shelters a part of the beach,
-/// STYLE = muddy, STONES = 1 throws stones in, SPRAY = 1 plays an effect of engine/vfx where water flies.
+/// STYLE = muddy, STONES = 1 throws stones in, SPRAY = 1 plays an effect of engine/vfx where water flies,
+/// RIDE = 0..1 lets the camera of a film rise and fall with the waves,
+/// SHADE = 0..1 takes a share of the sun, for clouds in the sky of a film.
 namespace water_demo
 
 /// A floating thing moved by nothing but gravity, water and its propeller.
@@ -58,6 +60,7 @@ layer mist sprites
 
 pub struct Game {
     app: app.App
+    film: film.Film
     frame: gfx.Frame
     batch: gfx.Batch
     water: water.Water
@@ -72,6 +75,9 @@ pub struct Game {
     /// The camera was given with EYE.
     fixed: bool = false
     stones: bool = false
+    /// How much of the waves under it the filmed camera follows.
+    ride: f32 = 0.0
+    shade: f32 = 0.0
     /// Models that never move.
     props: Vec<u32>
     still: Vec<(u32, math.Mat4)>
@@ -310,6 +316,7 @@ pub fn init() -> Game needs { rhi.Host, rhi.Plat } {
     let a = app.App.open("Bones water", 1280, 720)
     let f = gfx.Frame.new()
     if app.env("STILL") is .Some(_) { f.post = gfx.Post.STILL }
+    let crew = film.Film.open(mut a, mut f)
     let b = gfx.Batch.new(f)
     let scene = app.env("SCENE") ?? "beach"
     let e = gfx.Environment { sun_dir: v3(-0.55, 0.42, -0.75), fog_density: 0.00006, fog_falloff: 0.002 }
@@ -427,11 +434,12 @@ pub fn init() -> Game needs { rhi.Host, rhi.Plat } {
         let n = [(std.num.parse_f64(p) ?? 0.0).to_f32() for p in s.replace(",", " ").split(" ")]
         if n.len() >= 6 { cam = gfx.Camera { eye: v3(n[0], n[1], n[2]), target: v3(n[3], n[4], n[5]) } }
     }
-    Game { app: a, frame: f, batch: b, water: w, fx, surf, scene, env: e, cam, clock: start, props, still, floats, aft, fixed, stones: app.env("STONES") is .Some(_) }
+    Game { app: a, film: crew, frame: f, batch: b, water: w, fx, surf, scene, env: e, cam, clock: start, props, still, floats, aft, fixed, stones: app.env("STONES") is .Some(_), ride: (std.num.parse_f64(app.env("RIDE") ?? "") ?? 0.0).to_f32(), shade: (std.num.parse_f64(app.env("SHADE") ?? "") ?? 0.0).to_f32() }
 }
 
 pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat } {
     if !g.app.begin() { return }
+    g.film.begin(mut g.app)
     // Fixed 60 Hz steps, whatever the screen does.
     g.owed += g.app.dt.to_f64() * 60.0 + 0.0001
     let steps = std.num.min(g.owed.floor().to_u64(), 4)
@@ -481,8 +489,18 @@ pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat } {
         v.upload()
     }
     g.batch.upload()
-    g.water.upload(cam, g.app.w, g.app.h)
-    g.frame.begin(g.app.w, g.app.h, g.clock, cam, g.env, [])
+    let (lens, air) = g.film.view(mut g.frame, g.app, cam, g.env)
+    if g.ride > 0.0 {
+        // A float some metres wide under the camera: the middle of nine heights.
+        let h: f32 = 0.0
+        for i in 0..9i32 { h += g.water.sea.height(lens.eye.x + (i % 3 - 1).to_f32() * 2.5, lens.eye.z + (i / 3 - 1).to_f32() * 2.5, g.clock) * g.ride / 9.0 }
+        lens.eye.y += h
+        lens.target.y += h * 0.8
+    }
+    // Clouds over a film's sky take a share of the sun.
+    air.sun_color = air.sun_color.scale(1.0 - g.shade)
+    g.water.upload(lens, g.app.w, g.app.h)
+    g.frame.begin(g.app.w, g.app.h, g.clock, lens, air, [])
     let c = rhi.Cmd.new()
     g.water.compute(mut c)
     for v in mut g.fx { v.compute(g.frame, mut c, true) }
@@ -491,16 +509,20 @@ pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat } {
         g.batch.cast(mut c)
         c.end()
     }
+    g.film.compute(g.frame, mut c)
     g.frame.begin_opaque(mut c)
     g.batch.draw(mut c)
+    g.film.sky_draw(mut c)
     c.end()
     g.frame.begin_late(mut c)
+    g.film.sky_late(mut c)
     g.water.draw_late(mut c)
     g.batch.draw_late(mut c)
     for v in g.fx { v.draw_late(mut c) }
     c.end()
     g.frame.finish(mut c)
     let _ = c.submit()
+    g.film.end(mut g.app)
     g.app.end()
     let slots: [u32; 3] = [10, 2, 1]
     for i in 0..3u64 {

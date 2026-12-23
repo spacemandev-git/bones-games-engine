@@ -42,6 +42,7 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - `logic`: `Actions.tap`, so buttons on the screen leave the keys working. `nav`: `Crowd.place` for cuts and loaded games. `anim`: `Walker.follow` climbs stairs smoothly.
 - For films: movement between ticks (`Batch.between`, `Drape.between`, `Vfx.look_back`), sharper shadow maps (`set_shadow_size`, `set_lamp_size`), pictures drawn up to twice as large (`Post.scale`), and `Stage.steady`, which keeps the quality.
 - `stage`: `exposure`, `shadows` and your own `lights`.
+- Films of a running game with real motion blur, camera keys and colour: `games/film` for any demo, `tools/film.sh` to run it, and [the trailer](docs/trailer.md) as an example.
 - Two larger games to play and read: Lantern Eve (`games/village`), an evening in a village, and The Last Lamps (`games/voyage`), a ship between islands in a storm.
 - `BONES_TIMES=1` prints what every GPU pass of a native game cost.
 

@@ -44,4 +44,4 @@ Measured on a shared Linux arm64 machine with an NVIDIA GPU, 1920x1080 at full r
 - Lamps without shadows shine a little through walls.
 - Characters are missing from the mirror when they are outside the picture.
 
-`AT=20` starts 20 seconds into the tour, `EYE=x,y,z,tx,ty,tz` fixes the camera, `HUD=0` leaves out the words, `TIMES=1` prints the cost, `WAIT=1` shows the loading picture without a window.
+`AT=20` starts 20 seconds into the tour, `EYE=x,y,z,tx,ty,tz` fixes the camera, `HUD=0` leaves out the words, `TIMES=1` prints the cost, `ROOFS=1` builds the roofs and blocks behind the street for pictures from above, `WAIT=1` shows the loading picture without a window.
