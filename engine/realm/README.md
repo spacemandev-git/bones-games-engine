@@ -113,18 +113,20 @@ rewritten all the time, and 100 copies made while the server traded: no trade ha
 `realm-data flood`: a server process with 300 players walking in view of each other, 20 ticks a second, over real sockets; then 800 addresses that call as fast as they
 are answered. The machine had 35 to 85 runnable threads for its 20 cores from other work, which is most of the 99 % column.
 
-| Five runs, lowest to highest | nobody else | 1,070 strangers a second who say nothing sensible | 980 strangers a second who log in |
+| Seven runs, lowest to highest | nobody else | 1,040 to 1,075 strangers a second who say nothing sensible | 980 strangers a second who log in |
 |---|---|---|---|
 | half of the ticks take up to | 1.3 to 3.3 ms | 1.8 to 7.2 ms | 2.0 to 8.5 ms |
 | 99 % of them | 6 to 15 ms | 14 to 47 ms | 11 to 57 ms |
-| began more than 5 ms late, of some 215 | 0 to 8 | 3 to 27 | 1 to 44 |
-| worst | 12 to 69 ms | 19 to 103 ms | 13 to 88 ms |
-| of one core | 12 to 16 % | 26 to 34 % | 145 to 233 %, mostly the two threads for passwords |
-| a player comes in with a ticket (half of them) | 95 to 98 ms | 100 to 133 ms | 95 to 113 ms |
+| began more than 5 ms late, of some 215 | 0 to 8 | 3 to 27 | 0 to 44 |
+| worst | 8 to 69 ms | 19 to 103 ms | 13 to 88 ms |
+| of one core | 12 to 17 % | 26 to 34 % | 145 to 233 %, mostly the two threads for passwords |
+| a player comes in with a ticket (half of them) | 95 to 98 ms | 97 to 133 ms, once 2.6 s | 92 to 113 ms |
 | with a password, from an address their account knows | 146 to 289 ms | 146 to 356 ms | 0.3 to 0.6 s |
 
 So no password is ever worked out in a tick. Logins take the world's thread 0.2 to 0.4 ms a tick, which is part of the times above; the rest of what a flood
-costs is its handshakes and packets, whether it logs in or not. The longest ticks were at its beginning: up to 1,000 handshakes are answered in one go, 50 to 100 ms.
+costs is its handshakes and packets, whether it logs in or not. Some of the longest ticks were at its
+beginning, 50 to 100 ms: up to 1,000 handshakes are answered in one go. Above 1,000 a second everybody's handshakes are left out alike, so a player
+who comes in may have to ask again; `Visit` does.
 At 15 ms each the two threads manage about 130 passwords a second; whoever finds them busy is told to come later. The server needed 63 MB.
 
 ## What it does not do
