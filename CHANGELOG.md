@@ -9,6 +9,7 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 ## [Unreleased]
 
 ### Added
+- `kit`: items of your own in the title (`KitDesc.more`, `Kit.picked`, `Kit.aside`). The `coop` starter has "Play together" there: open a room, or type a friend's code.
 - `ui.Pause`: a pause menu for games without `kit` in one call. Escape, Start, another window or a button on touch screens opens it. The starter and First Game (and its guide) use it.
 - Hints name what the player holds: `Kit.keys` answers the key, the gamepad's button or the label on the touch button, whichever was used last; `Kit.controls` is the line of the title; `Ui.control` and `Ui.pad` do the same without the kit. `Kit.rumble` shakes the gamepad, and voices follow their own volume.
 - `tools/bones playtest GAME --paths` also writes where the player went in every run, with goals and findings, as a text file to draw or measure.
