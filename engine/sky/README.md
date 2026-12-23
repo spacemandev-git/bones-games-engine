@@ -48,7 +48,7 @@ Apple GPU, 1920x1080, native. Other programs shared the GPU, so: lower quartile 
 - A complete change of weather in under about 5 seconds shows blocky cloud edges while it runs.
 - Shafts use the gfx shadow cascades: beyond `shadow_distance` terrain does not shade the air, only clouds do.
 - Air on geometry stops growing at `air_far` (50 km) and dims all colours alike.
-- See-through objects of the late pass draw over clouds that stand in front of them.
+- See-through objects drawn after `draw_late` lie over clouds that stand in front of them. Draw water, which writes depth, before it.
 - Above 20 km cloud cover goes over to large-scale fields, so single clouds change on the way up. Cloud shadows stop leaning at a sun 4 degrees high.
 - Moonlight and stars are brighter than in nature. 62 stars are real, the rest and the Milky Way are made up in the right place.
 
