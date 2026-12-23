@@ -1,0 +1,67 @@
+namespace realm
+
+// Holes that are known and still open, each shown by a test that passes as long as it is there. Whoever closes one turns its last
+// assertion round and moves the test to the others.
+
+const PAIR: str = "desk 1\nzone 1 west -200 -200 0 200\nzone 2 east 0 -200 200 200\n"
+fn zone_of(id: u8) -> Zones fails { BadChart } { Zones.new(ZonesDesc {}, Chart.parse(PAIR)?, id, RealmKey.new([7u8; 32])) }
+
+test "open: a stranger who calls two zones lets each prove itself to the other for them" {
+    let (a, b) = (zone_of(1)?, zone_of(2)?)
+    // The stranger has no key. They call A in B's name and B in A's name, and carry the letters across.
+    a.connected(0, 2, [1u8; 32])
+    b.connected(0, 1, [2u8; 32])
+    for _ in 0..3u64 {
+        for o in move std.mem.take(mut a.out) { let _ = b.hear(0, 1, o.1) }
+        for o in move std.mem.take(mut b.out) { let _ = a.hear(0, 2, o.1) }
+    }
+    // Both take the stranger's two sessions for the road, and what the stranger says next counts.
+    let word: Vec<u8> = [SAY_WORD]
+    for x in (Word { say: .Give, uid: 5, epoch: 9, record: packed(1.0, 1.0, 0, b"all the gold") }).write() { word.push(x) }
+    assert b.hear(1, 1, word)
+    assert b.keeper.here(5)
+}
+test "open: a stranger who only says a zone's name closes its road" {
+    let (a, b) = (zone_of(1)?, zone_of(2)?)
+    a.connected(0, 2, [1u8; 32])
+    b.connected(0, 1, [2u8; 32])
+    for _ in 0..3u64 {
+        for o in move std.mem.take(mut a.out) { let _ = b.hear(0, 1, o.1) }
+        for o in move std.mem.take(mut b.out) { let _ = a.hear(0, 2, o.1) }
+    }
+    assert a.is_open(2)
+    a.connected(5, 2, [3u8; 32])
+    assert !a.is_open(2)
+}
+/// A zone that starts again on what its store held after so many of its writes.
+fn from_copy(id: u8, writes: [BookWrite], upto: u64) -> Keeper {
+    let k = Keeper.new(id)
+    let rows: Map<u32, Vec<u8>> = Map.new<u32, Vec<u8>>()
+    for w in writes { if w.n <= upto { for r in w.rows { rows.insert(r.0, r.1.clone()) } } }
+    rows.for_each { uid, row => assert k.load(uid, row) }
+    k
+}
+test "open: copies of two zones made at different moments double a player, or lose them" {
+    let (a, b) = (Keeper.new(1), Keeper.new(2))
+    assert a.born(5, b"1000 gold")
+    a.on_disk(1)
+    assert a.post(5, 2, b"1000 gold")
+    a.on_disk(2)
+    for w in move std.mem.take(mut a.out) { b.hear(1, w.1) }
+    b.on_disk(1)
+    for w in move std.mem.take(mut b.out) { a.hear(2, w.1) }
+    a.on_disk(3)
+    assert !a.here(5) && b.here(5)
+    // A's copy from before the crossing, B's from after it.
+    let (a1, b1) = (from_copy(1, a.writes, 1), from_copy(2, b.writes, 1))
+    assert a1.here(5) && b1.here(5) && a1.record(5) == b1.record(5)
+    // The other way round.
+    let (a2, b2) = (from_copy(1, a.writes, 3), from_copy(2, b.writes, 0))
+    assert !a2.here(5) && !b2.here(5) && a2.leaving() == 0
+}
+test "open: a record may be longer than a road carries" {
+    let s = net.Session.dial(net.ServerKey.of([1u8; 32]), "zones", 1, [], [3u8; 32], 0)
+    // What a server takes from the end that dialled, unless its `Limits` say more.
+    assert net.Limits {}.message < MAX_RECORD
+    assert !s.tell(1, Vec.filled(MAX_RECORD + 10, 0u8), true)
+}
