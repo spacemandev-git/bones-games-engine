@@ -16,9 +16,10 @@ pub struct Wire {
     hello: Vec<u8> = []
     greeted: bool = false
     retry_at: u64 = 0
+    called_at: u64 = 0
     port: u32 = 0
     nearby: Vec<u32> = []
-    /// Accept UDP from outside this machine and private networks. Off unless you decide otherwise.
+    /// Exchange UDP with machines outside this one and private networks. Off unless you decide otherwise.
     pub anywhere: bool = false
     /// Acts out a worse connection: everything we send goes through it.
     pub sea: SimNet
@@ -93,6 +94,14 @@ pub fn Wire.pump(mut w: Wire, mut room: Room, now: u64) needs { rhi.Net } {
 }
 fn Wire.keep_open(mut w: Wire, now: u64) needs { rhi.Net } {
     let s = if w.handle > 0 { rhi.Net.state(w.handle) } else { 2 }
+    if w.called_at == 0 { w.called_at = std.num.max(now, 1) }
+    // Something that takes the call and never answers must not keep us waiting for ever.
+    if s == 0 && now >= w.called_at + 10000 {
+        rhi.Net.close(w.handle)
+        w.handle = 0
+        w.retry_at = now
+        s = 2
+    }
     if s == 1 && !w.greeted {
         w.greeted = rhi.Net.send(w.handle, 0, 0, w.hello) == 0
     } else if s == 2 && now >= w.retry_at {
@@ -100,6 +109,7 @@ fn Wire.keep_open(mut w: Wire, now: u64) needs { rhi.Net } {
             if w.handle > 0 { rhi.Net.close(w.handle) }
             w.handle = rhi.Net.ws(w.url)
             w.greeted = false
+            w.called_at = now
         }
         w.retry_at = now + 2000
     }
@@ -118,7 +128,7 @@ fn Wire.send(mut w: Wire, to: u64, data: [u8]) needs { rhi.Net } {
             for ip in w.nearby.clone() { w.raw(ip, LAN_PORT + i, data) }
         }
     } else if w.url.is_empty() {
-        w.raw((to >> 16).to_u32(), (to & 0xffff).to_u32(), data)
+        if udp_place(to, w.anywhere) is .Some(at) { w.raw(at.0, at.1, data) }
     } else if w.greeted {
         let b = std.bytes.Bytes.with_capacity(data.len() + 4)
         b.push_u32_le((to & 0xffffffff).to_u32())
@@ -133,3 +143,11 @@ fn Wire.raw(mut w: Wire, ip: u32, port: u32, data: [u8]) needs { rhi.Net } {
     }
 }
 pub fn Wire.close(move w: Wire) needs { rhi.Net } { rhi.Net.close(w.handle) }
+/// Where a packet for the transport address `to` goes: address and port, or nowhere.
+///
+/// Addresses come from other members too, so they are held to the same rule as senders: nobody can point us at the internet.
+fn udp_place(to: u64, anywhere: bool) -> Option<(u32, u32)> {
+    if to >> 48 != 0 || to & 0xffff == 0 { return .None }
+    let ip = (to >> 16).to_u32()
+    if anywhere || private(ip) { .Some((ip, (to & 0xffff).to_u32())) } else { .None }
+}

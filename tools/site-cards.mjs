@@ -1,0 +1,52 @@
+// tools/site-cards.mjs OUT: makes the gallery of the page in OUT/index.html from site/demos.txt, and copies what each demo needs.
+// Called by tools/build-site.sh. A demo without a build is not copied; one without a still gets no card.
+import { cpSync, existsSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs'
+import { basename, join } from 'node:path'
+const out = process.argv[2], repo = 'https://github.com/spacemandev-git/bones-games-engine', page = join(out, 'index.html')
+const esc = s => s.replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c])
+const bytes = d => readdirSync(d, { recursive: true }).map(f => join(d, f)).filter(f => statSync(f).isFile()).reduce((n, f) => n + statSync(f).size, 0)
+const size = n => n < 995e3 ? `${Math.ceil(n / 1e3)} KB` : `${(n / 1e6).toFixed(1)} MB`
+const demos = [], left = []
+for (const line of readFileSync('site/demos.txt', 'utf8').split('\n')) {
+  if (!line.trim() || line.startsWith('#')) continue
+  const [folder, name, what, keys = '', touch = ''] = line.split('|').map(s => s.trim()), id = basename(folder), build = join('site/demo', id), still = join(folder, 'still.webp')
+  if (!what) throw Error(`site/demos.txt: "${line}" needs a folder, a name and what one does there`)
+  if (!existsSync(join(build, 'game.wasm.gzip'))) { left.push(`${id}: no build`); continue }
+  const n = bytes(build) - (existsSync(join(build, 'small.webp')) ? statSync(join(build, 'small.webp')).size : 0), to = join(out, 'demo', id)
+  cpSync('site/player.html', join(to, 'index.html'))
+  const d = { id, folder, name, what, keys, touch, n, still: existsSync(still) }
+  console.log(`${id.padEnd(16)} ${size(n).padStart(8)}${d.still ? '' : '   no still: not in the gallery'}`); demos.push(d)
+  if (!d.still) continue
+  if (statSync(still).size > 400 * 1024) throw Error(`${still} is over 400 KB`)
+  cpSync(still, join(to, 'still.webp'))
+  // The README of a demo may show the prompt or the recipes that made it.
+  const readme = join(folder, 'README.md'), head = existsSync(readme) && readFileSync(readme, 'utf8').split('\n').find(l => /^#+ .*(prompt|recipe)/i.test(l))
+  if (head) d.made = [/prompt/i.test(head) ? 'The prompt' : 'The recipes', `${repo}/blob/main/${readme}#${head.replace(/^#+ /, '').trim().toLowerCase().replace(/[^\p{L}\p{N}\s_-]/gu, '').replace(/\s/g, '-')}`]
+}
+if (left.length) console.log(`left out: ${left.join(', ')}`)
+// One wide card, then rows of two; a last row of three takes up an odd one. So every row is full, whatever the number.
+const cards = demos.filter(d => d.still), rest = cards.length - 1, span = i => cards.length === 2 ? 2 : i === 0 ? 1 : rest % 2 && i > rest - 3 ? 3 : 2
+const card = (d, i) => {
+  const small = existsSync(join('site/demo', d.id, 'small.webp')), src = `demo/${d.id}/still.webp`, wide = { 1: '(min-width: 87rem) 84rem, 100vw', 2: '(min-width: 47.5rem) 48vw, 100vw', 3: '(min-width: 62rem) 32vw, (min-width: 47.5rem) 48vw, 100vw' }[span(i)]
+  const pic = s => `<img ${s}src="${src}"${small ? ` ${s}srcset="demo/${d.id}/small.webp 960w, ${src} 1920w" sizes="${wide}"` : ''} width="1920" height="1080" alt="${esc(d.name)}: a frame of the demo">`
+  return `<li class="demo of${span(i)}"><div class="still">${pic('data-')}<noscript>${pic('')}</noscript></div>
+      <h3>${esc(d.name)}</h3><p>${esc(d.what)}.</p>
+      <div class="go"><button type="button" class="main" data-live="${d.id}" data-into="stage" aria-label="Play ${esc(d.name)}">Play</button><span class="size">${size(d.n)}</span><a href="${repo}/tree/main/${d.folder}" aria-label="Source of ${esc(d.name)}">Source</a>${d.made ? `<a href="${d.made[1]}" aria-label="${d.made[0]} that made ${esc(d.name)}">${d.made[0]}</a>` : ''}</div></li>`
+}
+let html = readFileSync(page, 'utf8')
+const fill = (mark, text) => { if (!html.includes(mark)) throw Error(`site/index.html has no ${mark}`); html = html.replace(mark, () => text) }
+fill('<!-- @PLAY-LINK@ -->', cards.length ? '<a href="#play">Play</a>' : '')
+fill('<!-- @PLAY@ -->', cards.length ? `<section class="play cut" id="play">
+  <div class="wrap">
+    <h2>Play</h2>
+    <p class="lead">These run here, in the page. Nothing is loaded until you press Play.</p>
+    <ul class="demos">
+    ${cards.map(card).join('\n    ')}
+    </ul>
+  </div>
+</section>` : '')
+html = html.replace(/(<button[^>]* data-live="([^"]+)")/g, (all, tag, id) => {
+  const d = demos.find(d => d.id === id); if (!d) throw Error(`the page has a button for ${id}, which has no build`)
+  return `${tag} data-name="${esc(d.name)}" data-bytes="${d.n}" data-size="${size(d.n)}" data-keys="${esc(d.keys)}" data-touch="${esc(d.touch)}"`
+})
+writeFileSync(page, html)

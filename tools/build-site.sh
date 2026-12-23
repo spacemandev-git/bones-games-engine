@@ -1,0 +1,37 @@
+#!/bin/sh
+# tools/build-site.sh [--demos[=NAME,NAME]] OUT: puts the web site, ready to publish, into the new or empty folder OUT.
+# site/ is the source. The public address stands in site/address.txt and nowhere else. SITE_ADDRESS=https://… tries another one.
+# site/demos.txt lists the demos. --demos first builds them all again, or only those named, and stores them compressed in
+# site/demo/NAME, to be committed. Without it the stored ones are used, so that publishing needs no Blood toolchain.
+# The trailer appears on the page when site/video/trailer.mp4 exists. To see the page: python3 -m http.server -d OUT
+set -eu
+cd "$(dirname "$0")/.."; here=$PWD
+want=; case "${1:-}" in --demos) want=all; shift ;; --demos=*) want=${1#--demos=}; shift ;; esac
+out=${1:?usage: tools/build-site.sh [--demos[=NAME,NAME]] OUT}
+if [ -n "$want" ]; then
+  # The meadow is no game of the engine's own, so demos are built in a copy of the workspace that holds only them.
+  w=build/site-demos; rm -rf "$w"; mkdir -p "$w/games"; tar cf - --exclude engine/rhi/third_party engine tools workspace.blood package.lock | tar xf - -C "$w"
+  for d in $(sed -e '/^#/d' -e 's/|.*//' site/demos.txt); do
+    g=${d##*/}; [ "$want" = all ] || case ",$want," in *",$g,"*) ;; *) continue ;; esac
+    if [ ! -f "$d/package.blood" ]; then echo "$g: there is no $d yet"; continue; fi
+    cp -R "$d" "$w/games/"; (cd "$w" && tools/build-web.sh "$g" "$here/build/site-demos/out/$g"); o=site/demo/$g; rm -rf "$o"; mkdir -p "$o"
+    cp -R "$w/out/$g/." "$o/"; gzip -9nc "$o/game.wasm" > "$o/game.wasm.gzip"; rm -f "$o/game.wasm" "$o/index.html"; chmod 644 "$o/game.wasm.gzip"
+    if [ ! -f "$d/still.webp" ]; then echo "$g: no $d/still.webp"
+    elif command -v cwebp >/dev/null; then cwebp -quiet -q 74 -resize 960 0 "$d/still.webp" -o "$o/small.webp"
+    else ffmpeg -v error -y -i "$d/still.webp" -vf scale=960:-2 -quality 74 "$o/small.webp"; fi
+    rm -rf "$w/games/$g"
+  done
+  rm -rf "$w"
+fi
+if [ -e "$out" ] && [ -n "$(ls -A "$out")" ]; then echo "$out is not empty" >&2; exit 1; fi
+mkdir -p "$out"; cp -R site/. "$out/"; rm -rf "$out/address.txt" "$out/scene" "$out/demos.txt" "$out/player.html"; find "$out" -name .DS_Store -delete
+a=${SITE_ADDRESS:-$(cat site/address.txt)}; a=${a%/}
+case $a in http://*|https://*) ;; *) echo "not an address: $a" >&2; exit 1;; esac
+for f in index.html sitemap.xml; do sed -e "s|@ADDRESS@|$a|g" "site/$f" > "$out/$f"; done
+node tools/site-cards.mjs "$out"
+sed "s|href=\"index.html\"|href=\"$a/\"|" site/404.html > "$out/404.html"
+if [ -f site/video/trailer.mp4 ]; then sed '/id="trailer"/s/ hidden>/>/' "$out/index.html" > "$out/index.tmp" && mv "$out/index.tmp" "$out/index.html"; fi
+echo "Sitemap: $a/sitemap.xml" > "$out/robots.txt"
+big=$(find "$out/img" -size +400k); [ -z "$big" ] || { echo "over 400 KB: $big" >&2; exit 1; }
+kb=$(du -sk "$out" | cut -f1); [ "$kb" -lt 61440 ] || { echo "the site is over 60 MB: $kb KB" >&2; exit 1; }
+echo "$out ($kb KB) for $a"

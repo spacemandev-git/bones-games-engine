@@ -84,6 +84,9 @@ fn Tags.number(t: Tags, key: str, other: f32) -> f32 {
     while i < v.len() && ((v.byte(i) >= 48 && v.byte(i) <= 57) || v.byte(i) == 46 || (i == 0 && v.byte(i) == 45)) { i += 1 }
     num(v[0..i]) ?? other
 }
+/// The same, held between two limits, so a slip in the map cannot make a building without end.
+fn Tags.within(t: Tags, key: str, other: f32, lo: f32, hi: f32) -> f32 { least(most(t.number(key, other), lo), hi)
+}
 
 /// Metres per radian of latitude and longitude on the WGS 84 ellipsoid at a latitude: a flat map that is true to a few
 /// centimetres over a city.
@@ -100,20 +103,21 @@ const RADIAN: f64 = 0.017453292519943295
 pub fn parse_osm(text: str) -> Plan fails { Bad } {
     let p = Plan { name: "map" }
     let s = Scan { text: text.clone() }
-    let ids: Map<u64, u32> = Map.new()
+    let ids: Map<i64, u32> = Map.new()
     let (lat, lon): (Vec<f64>, Vec<f64>) = ([], [])
     let (signals, trees): (Vec<u32>, Vec<u32>) = ([], [])
-    let ways: Map<u64, u32> = Map.new()
+    let ways: Map<i64, u32> = Map.new()
     let refs: Vec<Vec<u32>> = []
     let tags: Vec<Tags> = []
     // Relations: tags and outer ways.
     let groups: Vec<Tags> = []
-    let outers: Vec<Vec<u64>> = []
+    let outers: Vec<Vec<i64>> = []
     let inside = ""
     let sort = Tags {}
     let list: Vec<u32> = []
-    let outer: Vec<u64> = []
-    let id: u64 = 0
+    let outer: Vec<i64> = []
+    // Editors give negative ids to what they have not uploaded yet.
+    let id: i64 = 0
     while true {
         let .Some(m) = s.next()? else { break }
         if m.opens && (m.name == "node" || m.name == "way" || m.name == "relation") {
@@ -121,10 +125,10 @@ pub fn parse_osm(text: str) -> Plan fails { Bad } {
             sort = Tags {}
             list = []
             outer = []
-            id = std.num.parse_u64(m.get("id")) ?? 0
+            id = std.num.parse_i64(m.get("id")) ?? 0
             if m.name == "node" {
                 let (a, b) = (std.num.parse_f64(m.get("lat")) ?? 1000.0, std.num.parse_f64(m.get("lon")) ?? 1000.0)
-                if a.abs() > 90.0 || b.abs() > 360.0 { fail Bad { line: s.line(), why: "node ${id} needs lat and lon in degrees" } }
+                if !(a.abs() <= 90.0 && b.abs() <= 360.0) { fail Bad { line: s.line(), why: "node ${id} needs lat and lon in degrees" } }
                 ids.insert(id, lat.len().to_u32())
                 lat.push(a)
                 lon.push(b)
@@ -133,9 +137,9 @@ pub fn parse_osm(text: str) -> Plan fails { Bad } {
             sort.keys.push(m.get("k"))
             sort.values.push(m.get("v"))
         } else if m.opens && m.name == "nd" {
-            if ids.lookup(std.num.parse_u64(m.get("ref")) ?? 0) is .Some(k) { list.push(k) }
+            if ids.lookup(std.num.parse_i64(m.get("ref")) ?? 0) is .Some(k) { list.push(k) }
         } else if m.opens && m.name == "member" && m.get("type") == "way" && m.get("role") != "inner" {
-            outer.push(std.num.parse_u64(m.get("ref")) ?? 0)
+            outer.push(std.num.parse_i64(m.get("ref")) ?? 0)
         }
         if m.closes && m.name == inside {
             if inside == "node" {
@@ -163,6 +167,9 @@ pub fn parse_osm(text: str) -> Plan fails { Bad } {
     }
     p.lat = (a0 + a1) * 0.5
     p.lon = (b0 + b1) * 0.5
+    let (north, east) = radii(p.lat * RADIAN)
+    let (tall, wide) = ((a1 - a0) * RADIAN * north, (b1 - b0) * RADIAN * east)
+    if tall > 190000.0 || wide > 190000.0 { fail Bad { line: 1, why: "the extract is ${(wide / 1000.0).round()} by ${(tall / 1000.0).round()} km; cut out one city, at most 190 km across" } }
     let at = [p.project(lat[i], lon[i]) for i in 0..lat.len()]
     for i in signals { p.signals.push(at[i.to_u64()]) }
     for i in trees { p.trees.push(at[i.to_u64()]) }
@@ -173,25 +180,35 @@ pub fn parse_osm(text: str) -> Plan fails { Bad } {
     for g in 0..groups.len() {
         // Outer ways follow one another end to end until the ring closes.
         let parts: Vec<Vec<u32>> = [refs[(ways.lookup(w) ?? 0).to_u64()].clone() for w in outers[g] if ways.contains(w)]
-        let ring: Vec<u32> = []
-        let used: Vec<bool> = Vec.filled(parts.len(), false)
-        for _round in 0..parts.len() {
-            for k in 0..parts.len() {
-                if used[k] || parts[k].len() < 2 { continue }
-                let (head, tail) = (parts[k][0], parts[k][parts[k].len() - 1])
-                if ring.len() == 0 || ring[ring.len() - 1] == head {
-                    for q in parts[k] { ring.push(q) }
-                } else if ring[ring.len() - 1] == tail {
-                    for j in 0..parts[k].len() { ring.push(parts[k][parts[k].len() - 1 - j]) }
-                } else {
-                    continue
+        let used: Vec<bool> = [q.len() < 2 for q in parts]
+        // The ways that begin or end at each node.
+        let ends: Map<u32, Vec<u32>> = Map.new()
+        for k in 0..parts.len() { if !used[k] { for q in [parts[k][0], parts[k][parts[k].len() - 1]] {
+            let l = ends.remove(q) ?? []
+            l.push(k.to_u32())
+            ends.insert(q, l)
+        } } }
+        for first in 0..parts.len() {
+            if used[first] { continue }
+            used[first] = true
+            let ring = parts[first].clone()
+            while ring[0] != ring[ring.len() - 1] {
+                let tail = ring[ring.len() - 1]
+                let next: Option<u64> = .None
+                let l = ends.remove(tail) ?? []
+                while next is .None && l.len() > 0 {
+                    let k = (l.pop() ?? 0).to_u64()
+                    if !used[k] { next = .Some(k) }
                 }
+                ends.insert(tail, l)
+                let .Some(k) = next else { break }
                 used[k] = true
-                if ring[0] == ring[ring.len() - 1] {
-                    let line: Vec<math.Vec2> = [at[q.to_u64()] for q in ring]
-                    p.take_ring(groups[g], line, (refs.len() + g + 1).to_u32())
-                    ring = []
-                }
+                let n = parts[k].len()
+                for j in 1..n { ring.push(if parts[k][0] == tail { parts[k][j] } else { parts[k][n - 1 - j] }) }
+            }
+            if ring.len() > 3 && ring[0] == ring[ring.len() - 1] {
+                let line: Vec<math.Vec2> = [at[q.to_u64()] for q in ring]
+                p.take_ring(groups[g], line, (refs.len() + g + 1).to_u32())
             }
         }
     }
@@ -217,11 +234,11 @@ fn Plan.take_way(mut p: Plan, t: Tags, pts: [math.Vec2], seed: u32) {
 fn Plan.take_ring(mut p: Plan, t: Tags, closed: [math.Vec2], seed: u32) {
     let ring = [closed[i] for i in 0..closed.len() - 1]
     if t.has("building") || t.has("building:part") {
-        let levels = t.number("building:levels", 0.0)
-        let base = t.number("min_height", t.number("building:min_level", 0.0) * 3.2)
-        let height = t.number("height", if levels > 0.0 { levels * 3.2 + 1.0 } else { 0.0 })
+        let levels = t.within("building:levels", 0.0, 0.0, 300.0)
+        let base = t.within("min_height", t.within("building:min_level", 0.0, 0.0, 300.0) * 3.2, 0.0, 1000.0)
+        let height = t.within("height", if levels > 0.0 { levels * 3.2 + 1.0 } else { 0.0 }, 0.0, 1000.0)
         let role = use_of(t, height)
-        if height <= 0.0 { height = if role is .House { 5.5 } else if role is .Industry { 8.0 } else { span(seed, 1, 8.0, 15.0) } }
+        if height < 1.0 { height = if role is .House { 5.5 } else if role is .Industry { 8.0 } else { span(seed, 1, 8.0, 15.0) } }
         p.buildings.push(Building { ring, height, levels: levels.to_u32(), base, role, roof: roof_kind(t.get("roof:shape")), seed })
         return
     }
@@ -266,15 +283,15 @@ fn road_of(t: Tags) -> Option<Way> {
     let one = t.get("oneway")
     let single = one == "yes" || one == "1" || one == "-1" || t.get("junction") == "roundabout" || (kind is .Highway && one != "no")
     let usual: f32 = if link { 1.0 } else if single { if kind is .Highway { 3.0 } else if kind is .Avenue { 2.0 } else { 1.0 } } else if kind is .Alley | .Street | .Track { 2.0 } else { 4.0 }
-    let lanes = least(most(t.number("lanes", usual), 1.0), 10.0).to_u32()
+    let lanes = least(most(t.number("lanes", usual), 1.0), if single { 6.0 } else { 12.0 }).to_u32()
     if single {
         w.fwd = lanes
         w.back = 0
         w.median = 0.0
         if kind is .Highway { w.edge = if link { 1.0 } else { 1.6 } }
     } else {
-        w.back = t.number("lanes:backward", (lanes / 2).to_f32()).to_u32()
-        w.fwd = std.num.max(t.number("lanes:forward", (std.num.max(lanes, 1) - w.back).to_f32()).to_u32(), 1)
+        w.back = t.within("lanes:backward", (lanes / 2).to_f32(), 0.0, 6.0).to_u32()
+        w.fwd = t.within("lanes:forward", lanes.to_f32() - w.back.to_f32(), 1.0, 6.0).to_u32()
         // One lane for both ways is a narrow two-way street.
         if w.back == 0 {
             w.back = 1
@@ -283,10 +300,10 @@ fn road_of(t: Tags) -> Option<Way> {
         }
     }
     let fast = t.number("maxspeed", 0.0)
-    if fast > 0.0 { w.speed = fast * (if t.get("maxspeed").ends_with("mph") { 0.44704 } else { 0.27778 }) }
+    if fast > 0.0 { w.speed = least(most(fast * (if t.get("maxspeed").ends_with("mph") { 0.44704 } else { 0.27778 }), 1.0), 60.0) }
     if t.get("sidewalk") == "no" || t.get("sidewalk") == "none" { w.walk = 0.0 }
     if t.has("lit") { w.lit = true } else if t.get("lit") == "no" { w.lit = false }
-    w.level = t.number("layer", 0.0).to_i32()
+    w.level = t.within("layer", 0.0, -5.0, 5.0).to_i32()
     if t.has("bridge") {
         w.form = .Bridge
         w.level = std.num.max(w.level, 1)

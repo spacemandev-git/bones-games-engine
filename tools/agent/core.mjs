@@ -1,6 +1,6 @@
 // Shared ground: the workspace, refusals, sessions, locks, child processes.
 import { spawn, execFileSync } from 'node:child_process'
-import { mkdirSync, readdirSync, readFileSync, existsSync, realpathSync, writeFileSync, openSync, closeSync, rmSync, statSync, renameSync, linkSync } from 'node:fs'
+import { mkdirSync, lstatSync, readdirSync, readFileSync, existsSync, realpathSync, writeFileSync, openSync, closeSync, rmSync, statSync, renameSync, linkSync } from 'node:fs'
 import { join, resolve, dirname, relative, isAbsolute, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { loadavg, availableParallelism } from 'node:os'
@@ -25,8 +25,10 @@ export const rel = p => relative(ROOT, p)
 /// Resolves a path from an argument and refuses anything outside `base`, also through symbolic links.
 export function inside(p, base = ROOT, what = 'path') {
   if (typeof p !== 'string' || !p || p.includes('\0')) throw new Refusal(`${what} is empty or malformed`, 'give a path inside the workspace')
-  const full = resolve(ROOT, p); let top = full; const tail = []
-  while (!existsSync(top)) { tail.unshift(top.slice(dirname(top).length).replace(/^[/\\]/, '')); top = dirname(top) }
+  const full = resolve(ROOT, p), there = f => { try { lstatSync(f); return true } catch { return false } }; let top = full; const tail = []
+  while (!there(top)) { tail.unshift(top.slice(dirname(top).length).replace(/^[/\\]/, '')); top = dirname(top) }
+  // A link to something that does not exist yet would be followed by whoever writes it.
+  if (!existsSync(top)) throw new Refusal(`${what} "${p}" goes through a link that leads nowhere`, `remove ${rel(top)}`)
   const real = join(realpathSync(top), ...tail), r = relative(existsSync(base) ? realpathSync(base) : base, real)
   if (r === '..' || r.startsWith('..' + sep) || isAbsolute(r)) throw new Refusal(`${what} "${p}" is outside ${rel(base) || 'the workspace'}`, `use a path under ${rel(base) || ROOT}`)
   return real

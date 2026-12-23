@@ -337,6 +337,9 @@ fn Frame.draw_slot(mut f: Frame, i: u64, now: u32) {
         f.due.push(k)
     }
 }
+/// What shaders read as `bones.eye.w`. It starts over every 2.3 hours: an f32 that only grows makes wind and water stutter
+/// after a few hours. Everything it moves is a wave, so the seam is one small twitch.
+fn shader_seconds(time: f64) -> f32 { std.f64.rem_euclid(time, 8192.0).to_f32() }
 /// Uploads camera, sun, cascades and lights, updates the sky capture and light clusters. Call before recording passes.
 pub fn Frame.begin(mut f: Frame, w: u32, h: u32, time: f64, camera: Camera, env: Environment, lights: [Light]) needs { rhi.Host } {
     f.pick_scale()
@@ -372,7 +375,7 @@ pub fn Frame.begin(mut f: Frame, w: u32, h: u32, time: f64, camera: Camera, env:
     for m in [vp, inv, view, proj, prev] { push_mat(mut u, m) }
     for c in f.cascades { push_mat(mut u, c.vp) }
     for v in far { u.push(v) }
-    push4(mut u, camera.eye, time.to_f32())
+    push4(mut u, camera.eye, shader_seconds(time))
     push4(mut u, sun, std.f32.smoothstep(-0.07, 0.0, sun.y))
     push4(mut u, env.sun_color, 0.0)
     push4(mut u, env.zenith, 0.0)
@@ -391,7 +394,7 @@ pub fn Frame.begin(mut f: Frame, w: u32, h: u32, time: f64, camera: Camera, env:
         let m: Vec<f32> = Vec.with_capacity(24)
         push_mat(mut m, f.casts[i].vp)
         push4(mut m, env.wind, env.gust)
-        push4(mut m, camera.eye, time.to_f32())
+        push4(mut m, camera.eye, shader_seconds(time))
         for j in 0..m.len() { casts[i * 64 + j] = m[j] }
     }
     rhi.write_f32(f.cast, 0, casts)
@@ -463,6 +466,8 @@ pub fn Frame.begin_shadow(f: Frame, mut c: rhi.Cmd, view: u32) {
 }
 /// Starts the opaque pass with the sky already drawn and group 0 bound.
 pub fn Frame.begin_opaque(f: Frame, mut c: rhi.Cmd) {
+    // `begin` captured a lent sky before the first `compute` had filled it: without this the first picture has no ambient light.
+    if f.lent is .Some(_) && f.index == 1 { f.sky.record(mut c, f.build, f.uni, SH_AT) }
     c.render([rhi.Color { view: f.ms_color.view(), resolve: f.chain.haze[0], clear: .Some((0.0f32, 0.0f32, 0.0f32, 1.0f32)) }], .Some(rhi.Depth { view: f.ms_depth.view(), clear: .Some(0.0f32) }), TIMER_OPAQUE)
     c.group(0, f.early)
     if f.lent is .None {
@@ -485,3 +490,9 @@ pub fn Frame.begin_late(f: Frame, mut c: rhi.Cmd) {
 pub fn Frame.finish(f: Frame, mut c: rhi.Cmd) { f.chain.finish(mut c, f.post) }
 /// Group 0 for compute work that wants the frame data. Set it yourself inside a compute pass.
 pub fn Frame.group(f: Frame, late: bool) -> rhi.Group { if late { f.late } else { f.early } }
+
+test "shader time stays exact for days" {
+    let day: f64 = 86400.0 * 9.0
+    let step = shader_seconds(day + 1.0 / 60.0) - shader_seconds(day)
+    assert (step - 1.0 / 60.0).abs() < 0.001 && shader_seconds(12.5) == 12.5
+}
