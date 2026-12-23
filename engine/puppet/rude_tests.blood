@@ -1,0 +1,85 @@
+namespace puppet
+
+fn rep(n: u64, s: str) -> str {
+    let o = ""
+    for _ in 0..n { o.push(s) }
+    o
+}
+/// A figure file from its parts; `more` stands beside the lists.
+fn file_of(bones: str, slots: str, skins: str, more: str) -> str { "{\"armature\":[{\"name\":\"f\",\"bone\":[$bones],\"slot\":[$slots],\"skin\":[{\"slot\":[$skins]}]$more}]}" }
+fn read(t: str) -> Result<Puppet, str> {
+    let p = read_dragonbones(std.bytes.of_str(t), "", [Region { name: "p", x: 0, y: 0, w: 4, h: 4 }], [sprite.Art.new(4, 4)], 1.0) catch { e => return .Err(e.why) }
+    .Ok(p)
+}
+fn chain(n: u64, more: str) -> str {
+    let o = "{\"name\":\"b0\"$more}"
+    for i in 1..n { o.push(",{\"name\":\"b$i\",\"parent\":\"b${i - 1}\"$more}") }
+    o
+}
+const FLAT: str = "{\"name\":\"s\",\"display\":[{\"name\":\"p\"}]}"
+fn mesh(n: u64) -> str {
+    let (z, w) = (rep(n * 2 - 1, "1,"), rep(n - 1, "1,0,1,"))
+    "{\"type\":\"mesh\",\"name\":\"p\",\"vertices\":[${z}1],\"uvs\":[${z}1],\"triangles\":[0,1,2],\"weights\":[${w}1,0,1],\"slotPose\":[1,0,0,1,0,0],\"bonePose\":[0,1,0,0,1,0,0]}"
+}
+/// Why it is refused, or what was noted.
+fn said(t: str) -> str { match read(t) { .Ok(p) => std.text.join(p.warnings, "; "), .Err(e) => e } }
+fn real(m: Mat) -> bool { (m.a + m.b + m.c + m.d + m.x + m.y).is_finite() }
+test "rude: sizes upon sizes stay numbers" {
+    for n in [2u64, 8u64, 300u64] {
+        let p = read(file_of(chain(n, ",\"transform\":{\"scX\":1000000,\"scY\":-1000000,\"x\":1000000}"), "{\"name\":\"s\",\"parent\":\"b${n - 1}\"}", FLAT, "")).ok() ?? Puppet {}
+        assert p.bones.len() == n && p.box.w > 0.0 && p.box.w.is_finite()
+        for m in Player.new(p).bones { assert real(m) }
+    }
+    // The same by a clip, bone upon bone, and many times over on one bone.
+    let keys = ""
+    for i in 0..40u64 { for _ in 0..10u32 { keys.push("{\"name\":\"b$i\",\"scaleFrame\":[{\"x\":1000000,\"y\":1000000},{\"x\":0.5}]},") } }
+    let p = read(file_of(chain(40, ""), "{\"name\":\"s\",\"parent\":\"b39\"}", FLAT, ",\"animation\":[{\"name\":\"a\",\"duration\":10,\"bone\":[$keys{}]}]")).ok() ?? Puppet {}
+    assert p.clips[0].tracks.len() == 80
+    let q = Player.new(p)
+    let _ = q.play(p, "a", 0.0)
+    q.tick(p, 0.01)
+    for m in q.bones { assert real(m) }
+    assert q.bounds(p).w.is_finite()
+}
+test "rude: a small file cannot ask for much work" {
+    let one = "{\"name\":\"s\",\"parent\":\"b0\"}"
+    // Every name is compared with every other.
+    assert said(file_of("{\"name\":\"${rep(201, "x")}\"}", "", "", "")).contains("201 bytes long")
+    assert said(file_of(chain(1, ""), "{\"name\":\"${rep(201, "x")}\",\"parent\":\"b0\"}", "", "")).contains("201 bytes long")
+    // Reaches work in every tick, and clips look for them by name.
+    let ik = rep(999, "{\"name\":\"i\",\"bone\":\"b1\",\"target\":\"b0\"},")
+    let p = read(file_of(chain(2, ""), "", "", ",\"ik\":[$ik{}],\"animation\":[{\"ik\":[${rep(20000, "{\"name\":\"i\"},")}{}]}]")).ok() ?? Puppet {}
+    assert p.reaches.len() == 128 && p.warnings.len() == 1
+    // Bends without a frame do not work through all corners of their mesh.
+    let start = std.perf.now_ns()
+    let p = read(file_of(chain(1, ""), one, "{\"name\":\"s\",\"display\":[${mesh(20000)}]}", ",\"animation\":[{\"ffd\":[${rep(20000, "{\"name\":\"p\",\"slot\":\"s\"},")}{}]}]")).ok() ?? Puppet {}
+    assert p.clips.len() == 1 && std.perf.now_ns() - start < 10000000000
+    // More values than there is room for are refused before they are read.
+    assert said("{\"x\":[${rep(8000001, "0,")}0]}").contains("values")
+}
+test "rude: pictures that lie over each other" {
+    let (regions, shows): (Vec<Region>, str) = ([], "")
+    for i in 0..70u64 {
+        regions.push(Region { name: "p$i", x: 0, y: 0, w: 2048, h: 2048 })
+        shows.push("{\"name\":\"p$i\"},")
+    }
+    let t = file_of(chain(1, ""), "{\"name\":\"s\",\"parent\":\"b0\"}", "{\"name\":\"s\",\"display\":[$shows{}]}", "")
+    let why = try {
+        let _ = read_dragonbones(std.bytes.of_str(t), "", regions, [sprite.Art.new(2048, 2048)], 0.02)?
+        ""
+    } catch { e => e.why }
+    assert why.contains("268 million")
+}
+test "rude: a clip that says too much is cut short, with a sentence" {
+    let say = "{\"name\":\"e\"}"
+    let many = "{\"duration\":0,\"events\":[${rep(99, "$say,")}$say]}"
+    let p = read(file_of(chain(1, ""), "", "", ",\"animation\":[{\"name\":\"a\",\"duration\":10,\"frame\":[${rep(3000, "$many,")}$many]}]")).ok() ?? Puppet {}
+    assert p.clips[0].events.len() == 4096 && p.warnings.len() == 2
+    let q = Player.new(p)
+    let _ = q.play(p, "a", 0.0)
+    q.tick(p, 1.0 / 60.0)
+    assert q.fired.len() == 64
+    // What a clip says in its own time is all told.
+    let p = read(file_of(chain(1, ""), "", "", ",\"animation\":[{\"name\":\"a\",\"duration\":24,\"frame\":[{\"duration\":12,\"events\":[${rep(63, "$say,")}$say]},{\"duration\":12,\"events\":[$say]}]}]")).ok() ?? Puppet {}
+    assert p.warnings.len() == 0 && p.clips[0].events.len() == 65
+}
