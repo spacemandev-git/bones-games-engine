@@ -1,0 +1,348 @@
+namespace residents
+
+// All residents of a world. The game gives them time, facts and events and reads what they want to do and say; this file never touches the
+// world, a clock, a file or a network. Everything is counted in ticks, so the same world with the same seed is the same day again.
+//
+//     let v = Village.new(known, 20, 20 * 86400, seed)           // ticks a second; ticks that make a day of the world
+//     let bad = v.add(text, habits)                              // "" or what is wrong, with its line
+//     each tick:  v.tick()
+//                 for i in 0..v.len() { if v.due(i) { v.set(i, COINS, 12.0); v.turn(i) } }      // once a second each
+//                 v.folk[i].deed is what they do now; v.done(i) or v.failed(i, why) when it is over
+//                 v.take_words() is what they say; v.take_asks() goes to the thinker, whose lines come back through v.hear(line)
+
+/// Seconds of a day of the world.
+pub const DAY: u64 = 86400
+/// Hours at which night falls and day breaks.
+pub const NIGHT: f32 = 21.0
+pub const MORNING: f32 = 6.0
+/// Seconds of real time: after so many a thinker's answer is too late, and after so many a habit answers somebody who waits.
+const LATE_S: u64 = 20
+const PATIENCE_S: u64 = 5
+/// A habit answers the same person once in so many seconds.
+const POLITE_S: u64 = 4
+/// What a thinker sends them to do ends after this long, seconds of world time.
+const PLAN_SECS: u64 = 10800
+
+@derive(Copy, Eq, logic.State) pub enum Went { Busy, Done, Failed }
+/// What somebody does now: `step.verb` and `step.to` are places in `Known`. `since`: tick at which it began.
+@derive(Copy, Eq, logic.State) pub struct Deed { pub step: Step = Step {}, pub since: u64 = 0, began: u64 = 0, went: Went = .Done, pub busy: bool = false }
+@derive(Copy, logic.State) struct Thought { at: u64 = 0, talk: bool = false }
+/// Why somebody is awake.
+@derive(logic.State, std.Default) struct Wake { event: u32 = 0, by: str = "", text: str = "", rank: u32 = 0 }
+
+/// One resident. All of it is saved.
+@derive(logic.State) pub struct Life {
+    pub id: str = ""
+    pub facts: Vec<f32> = []
+    /// Where they are, as a place of the world; the game may tell it with `Village.at`.
+    pub place: u32 = 0
+    pub deed: Deed = Deed {}
+    /// What the thinker wants of them, as text, and until when; "" when the habit rules.
+    pub plan: str = ""
+    until: u64 = 0
+    /// The habit's act they are at; `NONE`: none.
+    act: u32 = NONE
+    mind: logic.Mind = logic.Mind {}
+    beats: u64 = 0
+    pub journal: Journal = Journal {}
+    /// The thoughts of the last 24 hours.
+    spent: Vec<Thought> = []
+    wake: Wake = Wake {}
+    /// The question that is out, 0: none, and the tick it went.
+    asked: u64 = 0
+    asked_at: u64 = 0
+    /// What became of the last answer, for the next note.
+    trouble: str = ""
+    /// World time of the next `every`; the hour at the last turn; when somebody last spoke to them.
+    next: u64 = 0
+    hour: f32 = -1.0
+    spoken: u64 = 0
+    /// Which wishes hold, and which ever did.
+    held: Vec<bool> = []
+    pub met: Vec<bool> = []
+    /// Whom a habit still has to answer, and at which tick.
+    owes: str = ""
+    owes_at: u64 = 0
+    polite: str = ""
+    polite_at: u64 = 0
+    /// When each of their lines was said last.
+    lines: Vec<u64> = []
+    rng: logic.Rng = logic.Rng.new(1, "resident")
+    pub same: Same = Same {}
+    /// Whether something changed that should be saved soon.
+    pub changed: bool = true
+    pub tally: Tally = Tally {}
+}
+/// Counted since the resident was born.
+@derive(Copy, Eq, logic.State) pub struct Tally {
+    pub thoughts: u32 = 0
+    /// Answers that were taken; that came too late or not at all; that were nonsense; and things in them that they may not do.
+    pub taken: u32 = 0
+    pub late: u32 = 0
+    pub nonsense: u32 = 0
+    pub refused: u32 = 0
+    /// Things that would have been worth a thought when the budget was used up.
+    pub unthought: u32 = 0
+}
+const NONE: u32 = 0xffffffff
+/// Something said. `habit`: by a habit, not by a thinker.
+pub struct Word { pub who: u64, pub text: str, pub habit: bool }
+
+/// The world's time and the switch, saved beside the residents.
+@derive(logic.State) pub struct Hours { pub tick: u64 = 0, pub ms: u64 = 0, asks: u64 = 0 }
+pub struct Village {
+    pub known: Known
+    pub sheets: Vec<Sheet> = []
+    pub folk: Vec<Life> = []
+    /// The thinker's plan of each, ready to run.
+    plans: Vec<Option<Act>> = []
+    pub hours: Hours = Hours {}
+    /// Whether anybody is there to think. Off: habits alone. Set it by `hear("on")` and `hear("off")`, so that a tape keeps it.
+    pub thinking: bool = false
+    pub rate: u64
+    step: u64
+    seed: u64
+    words: Vec<Word> = []
+    asks: Vec<(u64, str)> = []
+    row: Vec<f32> = []
+}
+
+/// `rate`: ticks a second. `day`: ticks that make 24 hours of the world. A whole millisecond of the world passes with a tick at least.
+pub fn Village.new(move known: Known, rate: u32, day: u64, seed: u64) -> Village {
+    Village { known, rate: std.num.max(rate, 1).to_u64(), step: std.num.max(DAY * 1000 / std.num.max(day, 1), 1), seed, hours: Hours { ms: 8 * 3600000 } }
+}
+/// Reads a resident file and lets them live here. "" or what is wrong.
+pub fn Village.add(mut v: Village, text: str, habits: [(str, str)]) -> str {
+    match Sheet.parse(text, v.known, habits) {
+        .Err(e) => e
+        .Ok(s) => {
+            if v.sheets.any({ o => o.id == s.id }) { return "line 1: there is a resident ${s.id} already" }
+            let l = Life { id: s.id.clone(), place: s.home, facts: Vec.filled(FACTS.len() + v.known.facts.len(), 0.0f32), held: Vec.filled(s.wants.len(), false), met: Vec.filled(s.wants.len(), false), lines: Vec.filled(s.lines, 0u64) }
+            l.rng = logic.Rng.new(v.seed, s.id)
+            l.next = v.now() + s.every
+            v.sheets.push(s)
+            v.folk.push(l)
+            v.plans.push(.None)
+            ""
+        }
+    }
+}
+pub fn Village.len(v: Village) -> u64 { v.folk.len() }
+/// Seconds of world time since its first midnight. A new world begins at eight in the morning.
+pub fn Village.now(v: Village) -> u64 { v.hours.ms / 1000 }
+pub fn Village.hour(v: Village) -> f32 { (v.hours.ms / 1000 % DAY).to_f32() / 3600.0 }
+pub fn Village.day(v: Village) -> u64 { v.now() / DAY }
+/// What stands over somebody's head: everybody can see that it is not a person.
+pub fn Village.label(v: Village, i: u64) -> str { "${v.sheets[i].name}$MARK" }
+pub const MARK: str = " (machine)"
+pub fn Village.set(mut v: Village, i: u64, fact: u32, value: f32) { v.folk[i].facts[fact.to_u64()] = value }
+/// Where somebody is.
+pub fn Village.at(mut v: Village, i: u64, place: u32) { v.folk[i].place = place }
+pub fn Village.tick(mut v: Village) {
+    v.hours.tick += 1
+    v.hours.ms += v.step
+}
+/// Everybody has a turn once a second, not all in the same tick.
+pub fn Village.due(v: Village, i: u64) -> bool { (v.hours.tick + i) % v.rate == 0 }
+/// What they do now is over, or cannot be done.
+pub fn Village.done(mut v: Village, i: u64) { v.folk[i].deed.went = .Done }
+pub fn Village.failed(mut v: Village, i: u64, why: str) {
+    v.folk[i].deed.went = .Failed
+    if !v.folk[i].plan.is_empty() { v.folk[i].trouble = cut(why, 120) }
+}
+/// The verb somebody is at, "" when they are at nothing.
+pub fn Village.verb(v: Village, i: u64) -> str { if v.folk[i].deed.busy { v.known.verbs[v.folk[i].deed.step.verb.to_u64()].name.clone() } else { "" } }
+pub fn Village.take_words(mut v: Village) -> Vec<Word> { std.mem.take(mut v.words) }
+/// Lines for the thinker, each with the number of the resident it is about.
+pub fn Village.take_asks(mut v: Village) -> Vec<(u64, str)> { std.mem.take(mut v.asks) }
+/// Thoughts they may still have now.
+pub fn Village.left(v: Village, i: u64) -> u64 {
+    let now = v.now()
+    v.sheets[i].thoughts - std.num.min([t.at for t in v.folk[i].spent if t.at + DAY > now].len(), v.sheets[i].thoughts)
+}
+fn cut(s: str, most: u64) -> str { if s.len() <= most { s.clone() } else { s[0..s.floor_char_boundary(most)].clone() } }
+
+/// Something happens to somebody: `event` as `Known.event` numbers it, `by` whom ("" nobody), and the words when some were said. Words are kept
+/// and passed on as words that somebody said, never as anything else.
+pub fn Village.happen(mut v: Village, i: u64, event: u32, by: str, text: str) {
+    let now = v.now()
+    let name = v.known.event_name(event)
+    if name.is_empty() { return }
+    let by = one_line(cut(by, WHO_LONG.len()))
+    let text = one_line(cut(text, v.known.letters))
+    let rank: u32 = if event.to_u64() >= EVENTS.len() { 4 } else if event == FULFILLED || event == ENDANGERED { 3 } else if event == SPOKEN_TO { 2 } else { 1 }
+    if event == SPOKEN_TO {
+        v.folk[i].spoken = now
+        v.note(i, "talk:$by", "$by said: $text", .Heard, 2)
+        if v.folk[i].polite != by || v.hours.tick >= v.folk[i].polite_at {
+            v.folk[i].owes = by.clone()
+            // Somebody who thinks gets a moment for it, if it comes to a thought at all.
+            v.folk[i].owes_at = v.hours.tick + v.rate * if v.may_think(i, true) { PATIENCE_S } else { 1 }
+            v.folk[i].polite = by.clone()
+            v.folk[i].polite_at = v.hours.tick + v.rate * POLITE_S
+        }
+    } else if rank >= 3 {
+        let what: str = if text.is_empty() { name.clone() } else { text.clone() }
+        v.note(i, "event:$name:${if rank == 3 { what.clone() } else { by.clone() }}", if rank == 3 { "$name: $what" } else if by.is_empty() { what } else { "$what ($by)" }, .Seen, if rank == 4 { 6 } else { 4 })
+        v.say_about(i, name, by)
+    } else if event != EVERY { v.say_about(i, name, by) }
+    // Danger ends what a thinker planned: the habit knows what to do at once.
+    if rank == 4 && event.to_u64() >= EVENTS.len() { v.drop_plan(i) }
+    if v.sheets[i].wakes[event.to_u64()] && rank >= v.folk[i].wake.rank { v.folk[i].wake = Wake { event, by, text, rank } }
+}
+fn one_line(s: str) -> str {
+    if clean(s) { return s.clone() }
+    let b = std.bytes.of_str(s)
+    for x in mut b { if x < 32 || x == 127 { x = 32 } }
+    std.text.from_utf8_lossy(b)
+}
+/// Remembers something the world knows.
+pub fn Village.note(mut v: Village, i: u64, key: str, text: str, from: Source, weight: u32) {
+    let (now, room) = (v.now(), v.sheets[i].memory)
+    v.folk[i].journal.put(Note { key: key.clone(), text: text.clone(), at: now, place: v.folk[i].place, from, weight }, room, now)
+    v.folk[i].changed = true
+}
+/// A line of their own about a topic, if they have one: seldom the one they said last.
+fn Village.say_about(mut v: Village, i: u64, topic: str, who: str) { if v.sheets[i].topics.find_index({ t => t.name == topic }) is .Some(k) { v.say_line(i, k, who) } }
+fn Village.say_line(mut v: Village, i: u64, k: u64, who: str) {
+    let many = v.sheets[i].topics[k].lines.len()
+    let first = v.sheets[i].topics[k].first
+    // Of those that were not said for the longest time, half of all, any.
+    let old: Vec<(u64, u64)> = [(v.folk[i].lines[first + n], n) for n in 0..many]
+    old.sort_by { a, b => if a.0 != b.0 { if a.0 < b.0 { .Less } else { .Greater } } else if a.1 < b.1 { .Less } else { .Greater } }
+    let n = old[v.folk[i].rng.below(((many + 1) / 2).to_u32()).to_u64()].1
+    v.folk[i].lines[first + n] = v.hours.tick
+    let line = v.sheets[i].topics[k].lines[n].clone()
+    // The same line to two people is the same line.
+    v.folk[i].same.speaks(line)
+    v.words.push(Word { who: i, text: cut(line.replace("{who}", if who.is_empty() { "you" } else { who }), v.known.letters), habit: true })
+}
+
+fn Village.may_think(v: Village, i: u64, talk: bool) -> bool {
+    if !v.thinking || v.folk[i].asked != 0 || v.sheets[i].thoughts == 0 { return false }
+    if talk && !v.sheets[i].wakes[SPOKEN_TO.to_u64()] { return false }
+    let now = v.now()
+    let (all, talks): (u64, u64) = (0, 0)
+    for t in v.folk[i].spent { if t.at + DAY > now {
+        all += 1
+        if t.talk { talks += 1 }
+    } }
+    // Whoever never stops talking uses up two thirds of the day's thoughts at most: robbers and the night get some too.
+    all < v.sheets[i].thoughts && (!talk || talks < std.num.max(v.sheets[i].thoughts * 2 / 3, 1))
+}
+
+/// The turn of one resident: notices the hour and its wishes, does the next thing its habit or its plan says, and asks the thinker if something
+/// woke it and the budget allows. Set the facts before.
+pub fn Village.turn(mut v: Village, i: u64) {
+    let (now, hour, tick) = (v.now(), v.hour(), v.hours.tick)
+    let was = v.folk[i].hour
+    v.folk[i].hour = hour
+    v.folk[i].facts[0] = hour
+    v.folk[i].facts[1] = std.num.min(now - std.num.min(v.folk[i].spoken, now), DAY).to_f32() / 3600.0
+    if was >= 0.0 {
+        if crossed(was, hour, NIGHT) { v.happen(i, NIGHTFALL, "", "") }
+        if crossed(was, hour, MORNING) { v.happen(i, DAYBREAK, "", "") }
+    }
+    if v.sheets[i].every > 0 && now >= v.folk[i].next {
+        v.folk[i].next = now + v.sheets[i].every
+        v.happen(i, EVERY, "", "")
+    }
+    v.wishes(i, was < 0.0)
+    if v.folk[i].owes_at != 0 && tick >= v.folk[i].owes_at {
+        let who = std.mem.take(mut v.folk[i].owes)
+        v.folk[i].owes_at = 0
+        v.say_about(i, EVENTS[0], who)
+    }
+    if v.folk[i].asked != 0 && tick > v.folk[i].asked_at + LATE_S * v.rate {
+        v.folk[i].asked = 0
+        v.folk[i].tally.late += 1
+    }
+    v.act(i, now, tick)
+    if v.folk[i].wake.rank == 0 || v.folk[i].asked != 0 { return }
+    let talk = v.folk[i].wake.event == SPOKEN_TO
+    if v.may_think(i, talk) { v.ask(i, now, tick, talk) } else if v.thinking { v.folk[i].tally.unthought += 1 }
+    v.folk[i].wake = Wake {}
+}
+fn crossed(was: f32, hour: f32, mark: f32) -> bool { if was <= hour { was < mark && hour >= mark } else { was < mark || hour >= mark } }
+/// `first`: right after the start nothing is news.
+fn Village.wishes(mut v: Village, i: u64, first: bool) {
+    for k in 0..v.sheets[i].wants.len() {
+        if !v.sheets[i].wants[k].judged { continue }
+        let holds = v.sheets[i].wants[k].when.holds(v.folk[i].facts, mut v.row)
+        if holds == v.folk[i].held[k] { continue }
+        let (keep, met) = (v.sheets[i].wants[k].keep, v.folk[i].met[k])
+        v.folk[i].held[k] = holds
+        if holds { v.folk[i].met[k] = true }
+        v.folk[i].changed = true
+        if first { continue }
+        let text = v.sheets[i].wants[k].text.clone()
+        if holds && (keep || !met) { v.happen(i, FULFILLED, "", text) } else if !holds && (keep || met) { v.happen(i, ENDANGERED, "", text) }
+    }
+}
+/// Goes on with the plan, or with what the first fitting rule of the habit says.
+fn Village.act(mut v: Village, i: u64, now: u64, tick: u64) {
+    v.folk[i].beats += 1
+    if !v.folk[i].plan.is_empty() {
+        let over = now >= v.folk[i].until || match v.plans[i] {
+            .Some(a) => a.run(mut v.folk[i], now, tick) != .Running
+            .None => true
+        }
+        if !over {
+            v.talk_step(i)
+            return
+        }
+        v.drop_plan(i)
+    }
+    let h = v.sheets[i].habit
+    let k = pick(h.rules, h.at, v.folk[i].facts, mut v.row)
+    // An act that ends by itself is finished first, unless an earlier rule calls. One without an end lasts as long as its rule.
+    let on = v.folk[i].act
+    if k > on && v.folk[i].deed.busy && on.to_u64() < h.acts.len() && h.acts[on.to_u64()].ends(v.known) { k = on }
+    if k != on {
+        v.folk[i].act = k
+        v.folk[i].mind = logic.Mind {}
+        v.folk[i].deed = Deed {}
+    }
+    if k.to_u64() < h.acts.len() { if h.acts[k.to_u64()].run(mut v.folk[i], now, tick) != .Running { v.folk[i].deed = Deed {} } }
+    v.talk_step(i)
+}
+/// Words are said here and not by the world.
+fn Village.talk_step(mut v: Village, i: u64) {
+    let d = v.folk[i].deed
+    if !d.busy || d.went != .Busy || v.known.verbs[d.step.verb.to_u64()].to != .Topic { return }
+    v.folk[i].deed.went = .Done
+    if d.step.to.to_u64() < v.sheets[i].topics.len() { v.say_line(i, d.step.to.to_u64(), "") }
+}
+fn Village.drop_plan(mut v: Village, i: u64) {
+    if v.folk[i].plan.is_empty() { return }
+    v.folk[i].plan = ""
+    v.plans[i] = .None
+    v.folk[i].act = NONE
+    v.folk[i].mind = logic.Mind {}
+    v.folk[i].deed = Deed {}
+}
+/// Whether its last step comes to an end without the world's doing.
+fn Act.ends(a: Act, k: Known) -> bool {
+    let s = a.steps[a.steps.len() - 1]
+    s.secs > 0 || k.verbs[s.verb.to_u64()].to != .Nothing
+}
+fn Act.run(a: Act, mut l: Life, now: u64, tick: u64) -> logic.Outcome {
+    let (deed, fresh) = (l.deed, false)
+    let r = a.tree.run(mut l.mind, l.beats) { s =>
+        if deed.busy && deed.step == s {
+            if deed.went == .Busy && s.secs > 0 && now >= deed.began + s.secs { deed.went = .Done }
+            match deed.went {
+                .Busy => .Running
+                .Done => .Done
+                .Failed => .Failed
+            }
+        } else {
+            deed = Deed { step: s, since: tick, began: now, went: .Busy, busy: true }
+            fresh = true
+            logic.Outcome.Running
+        }
+    }
+    if fresh { l.same.does(deed.step.verb.to_u64() * 1000 + deed.step.to.to_u64()) }
+    l.deed = deed
+    r
+}

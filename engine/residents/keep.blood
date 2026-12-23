@@ -1,0 +1,186 @@
+namespace residents
+
+// Saving, the time while nobody ran the world, decisions as a recording, and how often somebody repeats themselves.
+
+/// Bytes for the world's store, under a key such as `resident/mara`; `keep_hours` belongs in the same save.
+pub fn Village.keep(mut v: Village, i: u64) -> Vec<u8> {
+    v.folk[i].changed = false
+    logic.pack(v.folk[i], 1)
+}
+pub fn Village.keep_hours(v: Village) -> Vec<u8> { logic.pack(v.hours, 1) }
+/// Takes back what `keep_hours` gave. Before the residents.
+pub fn Village.restore_hours(mut v: Village, b: [u8]) -> str {
+    let h = Hours {}
+    let l = logic.unpack(mut h, b)
+    // A time that would overflow one day belongs to a damaged save.
+    if l.problem.is_empty() && h.ms < 1u64 << 50 && h.tick < 1u64 << 50 && h.asks < 1u64 << 50 { v.hours = h }
+    for i in 0..v.len() { v.folk[i].next = v.now() + v.sheets[i].every }
+    l.problem
+}
+/// Takes back what `keep` gave. "" or what is wrong, and then they begin anew. The file may have changed since: what no longer fits is dropped.
+pub fn Village.restore(mut v: Village, i: u64, b: [u8]) -> str {
+    let l = Life {}
+    let r = logic.unpack(mut l, b)
+    if !r.problem.is_empty() { return r.problem }
+    if l.id != v.sheets[i].id { return "this is the save of somebody else" }
+    let now = v.now()
+    fill(mut l.facts, FACTS.len() + v.known.facts.len(), 0.0)
+    fill(mut l.held, v.sheets[i].wants.len(), false)
+    fill(mut l.met, v.sheets[i].wants.len(), false)
+    fill(mut l.lines, v.sheets[i].lines, 0)
+    for f in mut l.facts { if !f.is_finite() { f = 0.0 } }
+    if l.place.to_u64() >= v.known.places.len() { l.place = v.sheets[i].home }
+    l.spent.retain { t => t.at <= now && t.at + DAY > now }
+    while l.journal.notes.len() > v.sheets[i].memory { l.journal.drop(now, false) }
+    l.next = std.num.min(l.next, now + v.sheets[i].every)
+    l.spoken = std.num.min(l.spoken, now)
+    l.same.mend()
+    // An answer that was on its way when the world stopped never comes; what it was about is remembered.
+    l.asked = 0
+    l.owes_at = 0
+    l.wake = Wake {}
+    l.act = NONE
+    l.mind = logic.Mind {}
+    l.beats = 0
+    l.deed = Deed {}
+    let plan = std.mem.take(mut l.plan)
+    let until = l.until
+    l.changed = false
+    v.folk[i] = l
+    v.plans[i] = .None
+    if !plan.is_empty() && until > now && until <= now + PLAN_SECS && v.set_plan(i, plan).is_empty() { v.folk[i].until = until }
+    ""
+}
+fn fill<T: Clone>(mut v: Vec<T>, n: u64, with: T) {
+    if v.len() > n { v = v.slice(0, n) }
+    while v.len() < n { v.push(with.clone()) }
+}
+
+/// What somebody did while the world stood still: a verb, where, and how many hours.
+@derive(Copy, Eq) pub struct Spell { pub verb: u32, pub to: u32, pub hours: f32 }
+/// The world was off for so many seconds of its time. Habits decide in one step what each did meanwhile, hour by hour of one day and then as many
+/// days as it was, and each remembers it as one note. Gives the spells of each; what they earned by it is up to the game.
+pub fn Village.away(mut v: Village, secs: u64) -> Vec<Vec<Spell>> {
+    let out: Vec<Vec<Spell>> = [[] for _ in 0..v.len()]
+    let secs = std.num.min(secs, 400 * DAY)
+    if secs < 600 { return out }
+    let from = v.hour()
+    let hours = secs.to_f32() / 3600.0
+    let n = std.num.clamp(secs / 3600, 1, 24)
+    v.hours.ms += secs * 1000
+    for i in 0..v.len() {
+        let l: Vec<Spell> = []
+        for h in 0..n {
+            v.folk[i].facts[0] = (from + h.to_f32()) % 24.0
+            v.folk[i].facts[1] = 24.0
+            let k = pick(v.sheets[i].habit.rules, v.sheets[i].habit.at, v.folk[i].facts, mut v.row).to_u64()
+            if k >= v.sheets[i].habit.acts.len() { continue }
+            // The step that takes the time: the last one that is not only the way there, or a word.
+            let s = v.sheets[i].habit.acts[k].chief(v.known)
+            if v.known.verbs[s.verb.to_u64()].to == .Place { v.folk[i].place = s.to }
+            let at = l.find_index({ x => x.verb == s.verb && x.to == s.to }) ?? l.len()
+            if at == l.len() { l.push(Spell { verb: s.verb, to: s.to, hours: 0.0 }) }
+            l[at].hours += hours / n.to_f32()
+        }
+        l.sort_by { a, b => if a.hours > b.hours { .Less } else if a.hours < b.hours { .Greater } else { .Equal } }
+        let told = [v.spell_text(s) for s in l[0..std.num.min(l.len(), 3)]]
+        v.note(i, "event:away", "${short(hours)} hours passed as usual: ${std.text.join(told, ", ")}", .Seen, 3)
+        v.folk[i].hour = -1.0
+        v.folk[i].next = v.now() + v.sheets[i].every
+        out[i] = l
+    }
+    out
+}
+fn Village.spell_text(v: Village, s: Spell) -> str {
+    let w = v.known.verbs[s.verb.to_u64()]
+    "${w.name}${if w.to == .Place { " ${v.known.places[s.to.to_u64()]}" } else { "" }} ${short(s.hours)} h"
+}
+fn Act.chief(a: Act, k: Known) -> Step {
+    let i = a.steps.len()
+    while i > 0 {
+        i -= 1
+        if k.verbs[a.steps[i].verb.to_u64()].to == .Nothing { return a.steps[i] }
+    }
+    a.steps[a.steps.len() - 1]
+}
+
+/// Decisions of a thinker as a recording: what came in at which tick. A game that gives everything through it can be played again without a thinker.
+@derive(Copy, Eq) pub enum TapeMode { Live, Record, Play }
+pub struct Tape { pub mode: TapeMode = .Live, lines: Vec<(u64, str)> = [], at: u64 = 0 }
+/// Once per tick, right after `Village.tick`: hands on what the thinker said since, or what the recording has for this tick. Gives what was not taken.
+pub fn Tape.hear(mut t: Tape, mut v: Village, said: [str]) -> Vec<str> {
+    let bad: Vec<str> = []
+    if t.mode == .Play {
+        while t.at < t.lines.len() && t.lines[t.at].0 <= v.hours.tick {
+            let _ = v.hear(t.lines[t.at].1)
+            t.at += 1
+        }
+        return bad
+    }
+    for s in said {
+        if t.mode == .Record && s.len() <= ANSWER_MOST && clean(s) { t.lines.push((v.hours.tick, s.clone())) }
+        let why = v.hear(s)
+        if !why.is_empty() { bad.push(why) }
+    }
+    bad
+}
+/// As text: `TICK LINE` for each.
+pub fn Tape.text(t: Tape) -> str {
+    let o = ""
+    for l in t.lines { o.push("${l.0} ${l.1}\n") }
+    o
+}
+/// A recording to play. "" or the line that cannot be read, and then nothing is played.
+pub fn Tape.play(mut t: Tape, text: str) -> str {
+    let (n, last, lines): (u64, u64, Vec<(u64, str)>) = (0, 0, [])
+    for l in text.lines() {
+        n += 1
+        if l.trim().is_empty() { continue }
+        let c = l.find(" ") catch { std.NotFound => return "line $n: a decision is `TICK LINE`" }
+        let number = l[0..c].clone()
+        let tick = whole(number, last, 1u64 << 50) ?? return "line $n: '${brief(number)}' is no tick, or an earlier one than before"
+        last = tick
+        lines.push((tick, l[c + 1..].clone()))
+    }
+    t = Tape { mode: .Play, lines }
+    ""
+}
+
+/// How often somebody repeats themselves: words that are among the last `WORDS` things they said, and deeds that follow each other as they did before,
+/// three in a row, among the last `DEEDS`.
+@derive(logic.State, std.Default) pub struct Same {
+    pub said: u32 = 0
+    pub said_again: u32 = 0
+    pub did: u32 = 0
+    pub did_again: u32 = 0
+    words: Vec<u64> = []
+    deeds: Vec<u64> = []
+}
+const WORDS: u64 = 20
+const DEEDS: u64 = 60
+fn Same.speaks(mut s: Same, text: str) {
+    // Only the letters count: the same with another comma is the same.
+    let b = [x for x in std.bytes.of_str(std.text.ascii_lower_str(text)) if x >= 'a' && x <= 'z' || x >= 128]
+    let h = std.hash.fnv1a(b)
+    s.said += 1
+    if s.words.contains(h) { s.said_again += 1 }
+    if s.words.len() >= WORDS { let _ = s.words.remove(0) ?? 0 }
+    s.words.push(h)
+}
+fn Same.does(mut s: Same, what: u64) {
+    s.did += 1
+    if s.deeds.len() >= DEEDS { let _ = s.deeds.remove(0) ?? 0 }
+    s.deeds.push(what)
+    let n = s.deeds.len()
+    if n < 4 { return }
+    for k in 0..n - 3 { if s.deeds[k] == s.deeds[n - 3] && s.deeds[k + 1] == s.deeds[n - 2] && s.deeds[k + 2] == what {
+        s.did_again += 1
+        return
+    } }
+}
+fn Same.mend(mut s: Same) {
+    while s.words.len() > WORDS { let _ = s.words.pop() ?? 0 }
+    while s.deeds.len() > DEEDS { let _ = s.deeds.pop() ?? 0 }
+}
+/// 0: never twice the same; 1: nothing new. Of words, and of deeds.
+pub fn Same.share(s: Same) -> (f32, f32) { (s.said_again.to_f32() / std.num.max(s.said, 1).to_f32(), s.did_again.to_f32() / std.num.max(s.did, 1).to_f32()) }
