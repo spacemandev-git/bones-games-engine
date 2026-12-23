@@ -23,6 +23,10 @@ const needs = (adapter, mode) => {
 export async function boot(wasmUrl, canvas, stopped = m => console.error(m)) {
   const params = new URLSearchParams(location.search), mode = params.get('BONES_GPU') // low: only what every browser has. none: no GPU
   if (!navigator.gpu || mode === 'none') throw Error('This browser has no WebGPU')
+  // Chrome starts its sound service only when a page needs it, and `new AudioContext` then stands still for it, half a second in
+  // the middle of a frame. Asking which devices there are starts the service without waiting; the answer is not used, and
+  // nobody waits for it longer than two seconds.
+  const speakers = Promise.race([navigator.mediaDevices?.enumerateDevices?.().catch(() => {}), new Promise(r => setTimeout(r, 2000))])
   // Chrome on Linux with an NVIDIA card finds no adapter the first time it is asked, and may start its GPU process anew
   // between the adapter and the device. Asking again helps.
   let adapter, D, why; for (let i = 0; i < 10 && !D; i++) { if (i) await new Promise(r => setTimeout(r, 50 * i)); adapter = await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' }); if (adapter) D = await adapter.requestDevice(needs(adapter, mode)).catch(e => { why = e }) }
@@ -124,7 +128,7 @@ export async function boot(wasmUrl, canvas, stopped = m => console.error(m)) {
     read_poll: (t, _wait, p, n) => { const r = reads[t]; if (!r) return -1; if (!r.s) return 0; if (r.s === 1) u8(p, n).set(r.b.subarray(0, n >>> 0)); r.m.destroy(); reads[t] = null; return r.s }
   }
   // Audio: a worklet ring fed by audio_push.
-  let AC, node, queued = 0
+  let AC, node, queued = 0, sounding = false
   const wake = () => AC?.resume()
   const plat = {
     open: (p, n) => { document.title = str(p, n); return 0 },
@@ -134,8 +138,8 @@ export async function boot(wasmUrl, canvas, stopped = m => console.error(m)) {
     capture_mouse: on => { if (on) canvas.requestPointerLock?.(); else document.exitPointerLock?.() },
     gamepad: (i, p, n) => { const g = navigator.getGamepads?.()[i]; if (!g || n < 21) return 0; const b = k => g.buttons[k]?.value || 0; f32(p, 21).set([...[0, 1, 2, 3].map(k => g.axes[k] || 0), b(6), b(7), ...[0, 1, 2, 3, 8, 16, 9, 10, 11, 4, 5, 12, 13, 14, 15].map(b)]); return 1 },
     rumble: (i, lo, hi, ms) => navigator.getGamepads?.()[i]?.vibrationActuator?.playEffect?.('dual-rumble', { duration: ms, strongMagnitude: lo, weakMagnitude: hi })?.catch(() => {}),
-    audio_open: () => { if (AC) return 48000; AC = new AudioContext({ sampleRate: 48000 }); const src = `registerProcessor('bones',class extends AudioWorkletProcessor{constructor(){super();this.q=[];this.o=0;this.port.onmessage=e=>this.q.push(e.data)}process(_,[c]){let n=0;for(;n<c[0].length&&this.q.length;n++){const b=this.q[0];c[0][n]=b[this.o++];(c[1]||c[0])[n]=b[this.o++];if(this.o>=b.length){this.q.shift();this.o=0}}if(n)this.port.postMessage(n);return true}})`
-      AC.audioWorklet.addModule(URL.createObjectURL(new Blob([src], { type: 'text/javascript' }))).then(() => { node = new AudioWorkletNode(AC, 'bones', { outputChannelCount: [2] }); node.port.onmessage = e => { queued = Math.max(0, queued - e.data) }; node.connect(AC.destination) }); return 48000 },
+    audio_open: () => { if (sounding) return 48000; sounding = true; const src = `registerProcessor('bones',class extends AudioWorkletProcessor{constructor(){super();this.q=[];this.o=0;this.port.onmessage=e=>this.q.push(e.data)}process(_,[c]){let n=0;for(;n<c[0].length&&this.q.length;n++){const b=this.q[0];c[0][n]=b[this.o++];(c[1]||c[0])[n]=b[this.o++];if(this.o>=b.length){this.q.shift();this.o=0}}if(n)this.port.postMessage(n);return true}})`
+      speakers.then(() => { AC = new AudioContext({ sampleRate: 48000 }); return AC.audioWorklet.addModule(URL.createObjectURL(new Blob([src], { type: 'text/javascript' }))) }).then(() => { node = new AudioWorkletNode(AC, 'bones', { outputChannelCount: [2] }); node.port.onmessage = e => { queued = Math.max(0, queued - e.data) }; node.connect(AC.destination) }); return 48000 },
     // Until the page has had a gesture the queue reports full, so games do not build up a backlog.
     audio_queued: () => node && AC.state === 'running' ? queued : 48000, audio_push: (p, n) => { if (!node || AC.state !== 'running') return; const b = f32(p, n).slice(); queued += b.length / 2; node.port.postMessage(b, [b.buffer]) },
     log: (p, n) => console.log(str(p, n)),
