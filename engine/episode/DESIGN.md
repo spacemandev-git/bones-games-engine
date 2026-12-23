@@ -32,7 +32,7 @@ tools/bones record --check data/my_game
 `dataset.json` (what, how, by which version, action space, layers with units, splits, counts, seeds), `episodes.jsonl` (one line each, with the recipe), and shards
 `train-00000.tar`…: plain tar, files of one frame share a name, as WebDataset readers expect:
 `E000123-000456.rgb.png  .labels.npz (depth float16, metres, inf for sky; ids uint32; classes uint16; normals; flow float16, 3: x, y, seen; marks)  .json (action, camera, state, reward)`.
-`--video` stores rgb per episode as lossless FFV1 instead. Everything opens without our tools.
+Everything opens without our tools. *Not made yet*: `--video`, which would store rgb per episode as lossless FFV1; PNG is lossless too, and takes about 135 kB at 256x256.
 
 ## What the data must keep to (added by `proof`: what spoils a data set, and the rule that prevents it)
 Two published interfaces are followed where they apply: **WebDataset** (files of one sample share the name up to the first dot and stand next to each other in the tar) and
@@ -83,7 +83,7 @@ means nothing happens.
 - `ids`: 0 is nothing (sky). An id belongs to one object for the whole episode and is never used again in it. `E000123.objects.json` lists `{"id", "name", "class"}`, and `episodes.jsonl` says
   which one is the player (`"player_id"`, 0 in first person). `"count": n` stands for the `n` numbers from `id` on, `kind` is the number in `classes`. Without that list the numbers mean nothing. *needed*
 - `classes`: `uint16`, 0 nothing, 1 not said, from 64 on a game's own: 64 + hash of the name % 65472. The table is `classes` in `dataset.json`, name to number (a list would have 65 thousand places), and is the same for all episodes, whatever the seed. `normals`: `int8` x 3, divided by 127, world axes, all 0 for sky.
-- `rgb`: 8 bits, sRGB, no alpha. `--video` must keep RGB: turned to YUV 4:2:0 it is no longer lossless.
+- `rgb`: 8 bits, sRGB, no alpha.
 - `sound`: `E000123.wav`, 48 kHz; its first sample is the tick of frame 0.
 
 **Files.**
