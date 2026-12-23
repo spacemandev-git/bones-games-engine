@@ -104,10 +104,16 @@ static void path_of(char *o, size_t cap, const char *root, const uint8_t *p, siz
 // A fence for names that stand in files of strangers: see file_fence in host.blood. The web host has the same rules.
 static struct { int on; size_t n; uint8_t *root; } fence;
 void bones_plat_file_fence(const uint8_t *p, size_t n, uint32_t on) { free(fence.root); fence.root = malloc(n + 1); fence.on = on != 0; fence.n = n; if (fence.root) memcpy(fence.root, p, n); }
+// Names of devices on Windows, in any folder and with any ending: `aux`, `Con.txt`. Refused everywhere, so that no game works on one system only.
+static int device(const uint8_t *p, size_t n) {
+  static const char *w[] = { "con", "prn", "aux", "nul", "conin$", "conout$" }; char s[8]; size_t k = 0; while (k < n && p[k] != '.') k++; while (k && p[k - 1] == ' ') k--; if (k > 7) return 0;
+  for (size_t i = 0; i < k; i++) s[i] = (char)(p[i] >= 'A' && p[i] <= 'Z' ? p[i] + 32 : p[i]); s[k] = 0; for (size_t i = 0; i < sizeof w / sizeof *w; i++) if (!strcmp(s, w[i])) return 1;
+  if (strncmp(s, "com", 3) && strncmp(s, "lpt", 3)) return 0; const char *d = s + 3; return (d[0] >= '0' && d[0] <= '9' && !d[1]) || !strcmp(d, "\xc2\xb9") || !strcmp(d, "\xc2\xb2") || !strcmp(d, "\xc2\xb3"); }
 static int outside(const uint8_t *p, size_t n) {
   if (!fence.on) return 0;
-  int bad = !fence.root || n <= fence.n || memcmp(p, fence.root, fence.n) || p[fence.n] == '/';
+  int bad = !fence.root || n <= fence.n || memcmp(p, fence.root, fence.n) || p[fence.n] == '/' || p[fence.n] == ' ';
   for (size_t i = fence.n; i < n && !bad; i++) { int c = p[i], d = i + 1 < n ? p[i + 1] : 0; bad = c < 32 || c == 127 || strchr("\\:%?#", c) || (c == '.' && d == '.') || (c == '/' && d == '/'); }
+  for (size_t i = fence.n, k; i < n && !bad; i = k + 1) { k = i; while (k < n && p[k] != '/') k++; bad = device(p + i, k - i); }
   return bad; }
 // Where a file really is, with every link followed; 0 when it is not there.
 static int really(const char *f, char *o, size_t cap) {
@@ -145,7 +151,7 @@ void bones_plat_file_put(const uint8_t *p, size_t n, const uint8_t *v, size_t vn
 static int over_fill(uint32_t i, const uint8_t *p, size_t n) { struct over *o = over_of(p, n); if (!o || !(files[i].p = malloc(o->vn))) return 0; memcpy(files[i].p, o->v, o->vn); PUT(files[i].n, (int64_t)o->vn); return 1; }
 static SDL_EnumerationResult SDLCALL dir_name(void *to, const char *dir, const char *name) { SDL_IOStream *o = to; char f[2300]; SDL_PathInfo q; snprintf(f, sizeof f, "%s%s", dir, name);
   if (*name != '.' && !strchr(name, '\n') && SDL_GetPathInfo(f, &q)) SDL_IOprintf(o, "%s%s\n", name, q.type == SDL_PATHTYPE_DIRECTORY ? "/" : ""); return SDL_ENUM_CONTINUE; }
-int32_t bones_plat_dir_list(const uint8_t *p, size_t n, uint8_t *o, size_t cap) { char f[2048]; asset_path(f, sizeof f, p, n); SDL_IOStream *t = SDL_IOFromDynamicMem(); if (!t) return -1; int32_t m = -1;
+int32_t bones_plat_dir_list(const uint8_t *p, size_t n, uint8_t *o, size_t cap) { char f[2048]; asset_path(f, sizeof f, p, n); if (fence.on && !(n == fence.n && !memcmp(p, fence.root, n)) && (outside(p, n) || strays(f, n - fence.n))) return -1; SDL_IOStream *t = SDL_IOFromDynamicMem(); if (!t) return -1; int32_t m = -1;
   if (SDL_EnumerateDirectory(f, dir_name, t)) { int64_t k = SDL_TellIO(t); void *d = SDL_GetPointerProperty(SDL_GetIOProperties(t), SDL_PROP_IOSTREAM_DYNAMIC_MEMORY_POINTER, NULL); m = k > INT32_MAX ? -1 : (int32_t)k; if (m > 0 && d && cap >= (size_t)m) memcpy(o, d, (size_t)m); }
   SDL_CloseIO(t); return m; }
 int32_t bones_plat_dropped(uint8_t *o, size_t cap) { if (!dropped) return -1; size_t m = strlen(drops[0]); if (m > cap) m = 0; memcpy(o, drops[0], m); free(drops[0]); memmove(drops, drops + 1, (size_t)--dropped * sizeof *drops); return (int32_t)m; }
