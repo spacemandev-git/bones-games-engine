@@ -27,35 +27,48 @@ fn shown(c: f32) -> f32 { if c < 0.0031308 { c * 12.92 } else { 1.055 * c.pow(1.
 /// Packs `from` and says how good it became.
 fn trial(p: press.Press, from: rhi.Texture, srgb: bool, n: u32, kind: press.Kind, f: rhi.Format, k: u64) -> (f32, f32) needs { rhi.Host } {
     let to = rhi.texture(rhi.TextureDesc { w: n, h: n, format: f, usage: rhi.TEX_BIND | rhi.TEX_COPY_DST })
-    p.pack(press.Load { from, srgb, w: n, h: n }, kind, f, to, 0)
+    // But for BC5 all three numbers of a normal are kept.
+    p.pack(press.Load { from, srgb, w: n, h: n }, if kind == press.Kind.Normal && f != rhi.Format.BC5 { .Colour } else { kind }, f, to, 0)
     let r = apart(press.texels(from, n, n, 0, 0), press.texels(to, n, n, 0, 0), kind, srgb, k)
     rhi.destroy_texture(to)
     r
 }
-/// Prints a table for every material of the library.
+/// Prints a table for every material of the library, in the formats that the card has.
 pub fn bench(n: u32) needs { rhi.Host, rhi.Plat } {
     let baker = mat.Baker.new()
-    let p = press.Press.new([rhi.Format.BC7, rhi.Format.BC5, rhi.Format.BC1])
+    let ways: Vec<(str, u64, press.Kind, rhi.Format)> = []
+    for (head, what, kind, f) in [
+        ("colour BC7", 0u64, press.Kind.Colour, rhi.Format.BC7_SRGB), ("BC1", 0, .Colour, rhi.Format.BC1_SRGB), ("ASTC", 0, .Colour, rhi.Format.ASTC4_SRGB)
+        ("normal BC5", 1, .Normal, rhi.Format.BC5), ("BC7", 1, .Normal, rhi.Format.BC7), ("ASTC", 1, .Normal, rhi.Format.ASTC4)
+        ("numbers BC7", 2, .Data, rhi.Format.BC7), ("BC1", 2, .Colour, rhi.Format.BC1), ("ASTC", 2, .Data, rhi.Format.ASTC4)
+    ] { if rhi.caps().holds(f) { ways.push((head.clone(), what, kind, f)) } }
+    let formats: Vec<rhi.Format> = []
+    for w in ways { formats.push(w.3) }
+    let p = press.Press.new(formats)
     tune(mut p)
-    let sums: [f64; 6] = [0.0; 6]
+    let sums: Vec<f64> = Vec.filled(ways.len(), 0.0)
     let count: f64 = 0.0
-    app.log("material | colour BC7 | BC1 | normal BC5 | degrees | BC7 | degrees | numbers BC7 | BC1")
+    let head = "material"
+    for w in ways { head = "$head | ${w.0}" }
+    app.log("$head; decibels, and degrees for normals")
     for name in mat.names() {
         let prog = mat.library(name, [], 1) catch { mat.Bad { .. } => { continue } }
         let m = baker.bake(prog, n, .Raw, 0)
-        let a = trial(p, m.albedo, true, n, if prog.holes { .Cutout } else { .Colour }, rhi.Format.BC7_SRGB, if prog.holes { 4 } else { 3 })
-        let b = trial(p, m.albedo, true, n, .Colour, rhi.Format.BC1_SRGB, 3)
-        let c = trial(p, m.normal, false, n, .Normal, rhi.Format.BC5, 3)
-        let d = trial(p, m.normal, false, n, .Normal, rhi.Format.BC7, 3)
-        let e = trial(p, m.orm, false, n, .Data, rhi.Format.BC7, 4)
-        let f = trial(p, m.orm, false, n, .Colour, rhi.Format.BC1, 3)
-        app.log("$name | ${a.0} | ${b.0} | ${c.0} | ${c.1} | ${d.0} | ${d.1} | ${e.0} | ${f.0}")
-        let all = [a.0, b.0, c.0, d.0, e.0, f.0]
-        for i in 0..6u64 { sums[i] += all[i].to_f64() }
+        let line = name.clone()
+        for i in 0..ways.len() {
+            let (_, what, kind, f) = ways[i]
+            let holes = prog.holes && what == 0 && f != rhi.Format.BC1_SRGB
+            let r = trial(p, [m.albedo, m.normal, m.orm][what], what == 0, n, if holes { .Cutout } else { kind }, f, if holes || kind == press.Kind.Data { 4 } else { 3 })
+            line = if what == 1 { "$line | ${r.0} ${r.1}" } else { "$line | ${r.0}" }
+            sums[i] += r.0.to_f64()
+        }
+        app.log(line)
         count += 1.0
         m.destroy()
     }
-    app.log("mean | ${sums[0] / count} | ${sums[1] / count} | ${sums[2] / count} | | ${sums[3] / count} | | ${sums[4] / count} | ${sums[5] / count}")
+    let mean = "mean"
+    for x in sums { mean = "$mean | ${x / count}" }
+    app.log(mean)
 }
 fn tune(mut p: press.Press) needs { rhi.Plat } { p.effort = match app.env("EFFORT") ?? "" { "best" => .Best, "good" => .Good, _ => .Quick } }
 /// Prints how long the card takes to pack a square of `n` texels, `layers` of them with all mips.
@@ -66,7 +79,8 @@ pub fn speed(n: u32, layers: u32) needs { rhi.Host, rhi.Plat } {
     let mips: u32 = 1
     while n >> mips > 0 { mips += 1 }
     let _ = press.texels(m.albedo, n, n, 0, 0)
-    for (kind, f, from, srgb, name) in [(press.Kind.Colour, rhi.Format.BC7_SRGB, m.albedo, true, "colour, BC7"), (press.Kind.Data, rhi.Format.BC7, m.orm, false, "numbers, BC7"), (press.Kind.Normal, rhi.Format.BC5, m.normal, false, "normals, BC5"), (press.Kind.Colour, rhi.Format.BC1_SRGB, m.albedo, true, "colour, BC1")] {
+    for (kind, f, from, srgb, name) in [(press.Kind.Colour, rhi.Format.BC7_SRGB, m.albedo, true, "colour, BC7"), (press.Kind.Data, rhi.Format.BC7, m.orm, false, "numbers, BC7"), (press.Kind.Normal, rhi.Format.BC5, m.normal, false, "normals, BC5"), (press.Kind.Colour, rhi.Format.BC1_SRGB, m.albedo, true, "colour, BC1"), (press.Kind.Colour, rhi.Format.ASTC4_SRGB, m.albedo, true, "colour, ASTC"), (press.Kind.Data, rhi.Format.ASTC4, m.orm, false, "numbers, ASTC")] {
+        if !rhi.caps().holds(f) { continue }
         let t0 = rhi.Plat.now_ms()
         let p = press.Press.new([f])
         tune(mut p)
