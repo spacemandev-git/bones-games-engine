@@ -13,6 +13,7 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - Five Beacons: the five dots that count the beacons can be seen, and the touch hint fits on a phone.
 - The ruins: the two switches say what they show, candles wake ahead of the ranger, and the end names what still sleeps.
 - The cast: faces keep a little light away from the fire, and the words say how to light the lanterns.
+- The isles: the help stands on a dark plate and is larger; the camera goes round houses and under trees instead of into them.
 
 ### Fixed
 - Five Beacons: the keeper's thighs no longer come through the tunic; the cloak makes room for the swinging hem.

@@ -44,6 +44,11 @@ struct Game {
     yaw: f32 = 0.0
     pitch: f32 = 0.30
     near: f32 = 6.4
+    /// How much of its distance the camera keeps, because a house or a tree stands behind the hero.
+    room: f32 = 1.0
+    /// How far it has gone round and down for the same reason, in radians.
+    round: f32 = 0.0
+    duck: f32 = 0.0
     eye: math.Vec3 = math.Vec3 { x: 0.0, y: 4.0, z: 40.0 }
     look: math.Vec3 = math.Vec3 { x: 0.0, y: 1.0, z: 0.0 }
     /// Seconds since the visitor took over; negative while the camera tours alone.
@@ -206,7 +211,9 @@ fn Game.move_hero(mut g: Game, w: Wish) needs { rhi.Plat } {
     let h = g.hero.pos
     let len = (w.x * w.x + w.z * w.z).sqrt()
     let k = if len > 1.0 { 1.0 / len } else { 1.0 }
-    let (sy, cy) = (g.yaw.sin(), g.yaw.cos())
+    // As the camera looks, once it has gone far round a house.
+    let yaw = g.yaw + g.round.signum() * std.f32.max(g.round.abs() - 0.6, 0.0)
+    let (sy, cy) = (yaw.sin(), yaw.cos())
     let go = v3((w.x * cy + w.z * sy) * k, 0.0, (w.z * cy - w.x * sy) * k)
     let push = std.f32.min(len, 1.0)
     let floor = g.world.floor(h.x, h.z, h.y + 0.55)
@@ -366,6 +373,12 @@ fn Game.fly_scarf(mut g: Game, body: math.Mat4) {
     }
 }
 
+/// Where the camera stands `far` behind the hero, and what it looks at.
+fn Game.stand(g: Game, head: math.Vec3, far: f32, yaw: f32, pitch: f32) -> (math.Vec3, math.Vec3) {
+    let back = v3(yaw.sin() * pitch.cos(), pitch.sin(), yaw.cos() * pitch.cos())
+    let side = v3(yaw.cos(), 0.0, -yaw.sin()).scale(0.35)
+    (head.add(back.scale(far)).add(side), head.add(v3(0.0, 0.15, 0.0)).add(side).sub(back.scale(2.0)))
+}
 /// The camera: a slow tour until the first key, then behind the hero.
 fn Game.film(mut g: Game, w: Wish) {
     let dt = g.app.dt
@@ -386,12 +399,33 @@ fn Game.film(mut g: Game, w: Wish) {
         g.pitch = g.pitch.clamp(-0.35, 1.25)
         g.blend = std.f32.min(g.blend + dt / 1.4, 1.0)
         let far = if g.hero.state == .Glide { g.near * 1.45 } else { g.near }
-        let back = v3(g.yaw.sin() * g.pitch.cos(), g.pitch.sin(), g.yaw.cos() * g.pitch.cos())
-        let side = v3(g.yaw.cos(), 0.0, -g.yaw.sin())
-        let want = head.add(back.scale(far)).add(side.scale(0.35))
+        // Where a house or a tree stands behind the hero: lower, or round by the least way; nearer only if nothing helps.
+        let (round, duck, best) = (0.0f32, 0.0f32, g.world.clear(head, g.stand(head, far, g.yaw, g.pitch).0))
+        if best < 0.8 {
+            let hand = if g.round < 0.0 { -1.0f32 } else { 1.0 }
+            let low = std.f32.min(-0.09 - g.pitch, 0.0)
+            for k in 1..14u32 {
+                let a = hand * if k % 4 < 2 { 0.3f32 } else { -0.3 } * ((k + 2) / 4).to_f32()
+                let q = if k == 1 { (0.0f32, low) } else { (a, if k % 2 == 0 { 0.0f32 } else { low }) }
+                let free = g.world.clear(head, g.stand(head, far, g.yaw + q.0, g.pitch + q.1).0)
+                if free > best + 0.05 {
+                    round = q.0
+                    duck = q.1
+                    best = free
+                }
+                if best >= 0.8 { break }
+            }
+        }
+        let soon = 1.0 - (-dt * 5.0).exp()
+        g.round += (round - g.round) * soon
+        g.duck += (duck - g.duck) * soon
+        let (want, look) = g.stand(head, far, g.yaw + g.round, g.pitch + g.duck)
+        // Quickly nearer, slowly back.
+        let free = std.f32.max(g.world.clear(head, want), 0.3)
+        g.room += (free - g.room) * (1.0 - (-dt * if free < g.room { 9.0 } else { 1.6 }).exp())
+        want = head.lerp(want, g.room)
         // Never under the grass or inside a hill.
         if g.world.floor(want.x, want.z, want.y + 4.0) is .Some(y) { if want.y < y + 0.5 { want.y = y + 0.5 } }
-        let look = head.add(v3(0.0, 0.15, 0.0)).add(side.scale(0.35)).sub(back.scale(2.0))
         let f = (1.0 - (-dt * 14.0).exp()) * smooth(0.0, 1.0, g.blend) + if g.blend >= 1.0 { 0.0 } else { 0.0 }
         g.eye = g.eye.lerp(want, f)
         g.look = g.look.lerp(look, f)
@@ -840,6 +874,16 @@ fn Game.stage(mut g: Game, m: Mood) {
     } }
 }
 
+/// A line of help on a dark plate at the lower edge: the grass and the clouds behind it are too bright for bare words.
+fn Game.hint(mut g: Game, text: str, k: f32, u: f32) {
+    let (w, h) = (g.app.w.to_f32(), g.app.h.to_f32())
+    let style = ui.TextStyle { size: 19.0 * u, color: ui.rgb(0xfff4e0).alpha(k), align: .Center }
+    let wide = std.f32.min(w * 0.88, 760.0 * u)
+    let (tw, th) = g.canvas.measure(text, style, wide)
+    let y = h - 34.0 * u - th
+    g.canvas.rect(ui.Rect { x: (w - tw) * 0.5 - 18.0 * u, y: y - 10.0 * u, w: tw + 36.0 * u, h: th + 20.0 * u }, ui.Paint { fill: ui.rgba(0x3a2348, 0.72 * k), radius: 14.0 * u })
+    g.canvas.text(text, (w - wide) * 0.5, y, style, wide)
+}
 /// The few words and signs on top of the picture.
 fn Game.signs(mut g: Game, m: Mood, building: bool) {
     let (w, h) = (g.app.w.to_f32(), g.app.h.to_f32())
@@ -866,7 +910,7 @@ fn Game.signs(mut g: Game, m: Mood, building: bool) {
     if g.played < 0.0 {
         let k = smooth(0.8, 2.2, g.born)
         let text = if g.touch { "Touch to play" } else { "W A S D to run     Space to jump, hold to glide     T for the next hour" }
-        g.canvas.text(text, w * 0.05, h - 54.0 * u, ui.TextStyle { size: 18.0 * u, color: cream.alpha(k), align: .Center, glow: 0.9, glow_color: ink.alpha(k) }, w * 0.9)
+        g.hint(text, k, u)
         return
     }
     // Bells and seeds.
@@ -885,8 +929,8 @@ fn Game.signs(mut g: Game, m: Mood, building: bool) {
         g.canvas.text(g.say, w * 0.05, h * 0.80, ui.TextStyle { size: 23.0 * u, color: cream.alpha(k), align: .Center, glow: 0.6, glow_color: ink.alpha(0.75 * k) }, w * 0.9)
     } else if g.played < 9.0 {
         let k = smooth(9.0, 8.0, g.played)
-        let text = if g.touch { "Left thumb runs. Right thumb looks; tap to jump, hold to glide." } else { "Find the four bells. Hold Space in the air to glide. Drag to look around." }
-        g.canvas.text(text, w * 0.05, h - 54.0 * u, ui.TextStyle { size: 18.0 * u, color: cream.alpha(k), align: .Center, glow: 0.9, glow_color: ink.alpha(k) }, w * 0.9)
+        let text = if g.touch { "Find the four bells. Left thumb runs, right thumb looks. Tap to jump, hold to glide." } else { "Find the four bells. Hold Space in the air to glide. Drag to look around." }
+        g.hint(text, k, u)
     }
 }
 
