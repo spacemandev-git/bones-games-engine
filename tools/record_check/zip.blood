@@ -1,0 +1,98 @@
+/// NumPy's `.npz`: a zip file with one `.npy` for every array.
+namespace record_check
+
+/// No array of a frame is larger; what claims to be is not unpacked.
+const MOST: u64 = 268435456
+
+/// Every array by its name, without `.npy`. The list at the end of the file counts, as it does for every reader of zip files.
+pub fn unzip(b: [u8]) -> Vec<(str, Vec<u8>)> fails { Unreadable } {
+    if b.len() < 22 { return bad("is too short for a zip file")? }
+    let end = b.len() - 22
+    while std.bytes.load_u32_le(b, end) != 0x06054b50 {
+        if end == 0 || b.len() - end > 65557 { return bad("is no zip file, or was cut off: its list of contents is missing")? }
+        end -= 1
+    }
+    let count = std.bytes.load_u16_le(b, end + 10).to_u64()
+    let at = std.bytes.load_u32_le(b, end + 16).to_u64()
+    let out: Vec<(str, Vec<u8>)> = []
+    for _ in 0..count {
+        if at + 46 > end || std.bytes.load_u32_le(b, at) != 0x02014b50 { return bad("has a broken list of contents")? }
+        let how = std.bytes.load_u16_le(b, at + 10)
+        let sum = std.bytes.load_u32_le(b, at + 16)
+        let (packed, size) = (std.bytes.load_u32_le(b, at + 20).to_u64(), std.bytes.load_u32_le(b, at + 24).to_u64())
+        let (name_n, more, note) = (std.bytes.load_u16_le(b, at + 28).to_u64(), std.bytes.load_u16_le(b, at + 30).to_u64(), std.bytes.load_u16_le(b, at + 32).to_u64())
+        let start = std.bytes.load_u32_le(b, at + 42).to_u64()
+        if at + 46 + name_n > end { return bad("has a broken list of contents")? }
+        let name = std.text.from_utf8_slice(b[at + 46..at + 46 + name_n]) ?? "?"
+        at += 46 + name_n + more + note
+        if start + 30 > b.len() || std.bytes.load_u32_le(b, start) != 0x04034b50 { return bad("does not hold $name where its list says")? }
+        let from = start + 30 + std.bytes.load_u16_le(b, start + 26).to_u64() + std.bytes.load_u16_le(b, start + 28).to_u64()
+        if from + packed > b.len() || size > MOST { return bad("holds $name with an impossible size")? }
+        let raw = b[from..from + packed]
+        let data: Vec<u8> = []
+        if how == 0 { data = raw.to_vec() } else if how == 8 {
+            data = std.compress.deflate.inflate(raw, std.compress.deflate.Options { max_out: size, size_hint: size }) catch { _ => return bad("holds $name damaged: it cannot be unpacked")? }
+        } else { return bad("holds $name packed by method $how, which NumPy cannot read")? }
+        if data.len() != size || std.hash.crc32(data) != sum { return bad("holds $name damaged: its checksum is wrong")? }
+        out.push((if name.ends_with(".npy") { name[0..name.len() - 4].clone() } else { name }, move data))
+    }
+    out
+}
+
+/// The same file, written: for the sample. `packed` false stores the arrays as they are.
+fn zip(files: [(str, Vec<u8>)], packed: bool) -> Vec<u8> {
+    let (b, list) = (std.bytes.Bytes.new(), std.bytes.Bytes.new())
+    for f in files {
+        let at = b.len()
+        let body = if packed { std.compress.deflate.deflate(f.1) } else { f.1.clone() }
+        // What both the head before the data and the entry in the list say.
+        let same = std.bytes.Bytes.new()
+        same.push_u16_le(20)
+        same.push_u16_le(0)
+        same.push_u16_le(if packed { 8 } else { 0 })
+        same.push_u32_le(0x00210000)
+        same.push_u32_le(std.hash.crc32(f.1))
+        same.push_u32_le(body.len().to_u32())
+        same.push_u32_le(f.1.len().to_u32())
+        same.push_u16_le(f.0.len().to_u16())
+        same.push_u16_le(0)
+        b.push_u32_le(0x04034b50)
+        b.push_bytes(same)
+        b.push_str(f.0)
+        b.push_bytes(body)
+        list.push_u32_le(0x02014b50)
+        list.push_u16_le(20)
+        list.push_bytes(same)
+        for _ in 0..10u64 { list.push_byte(0) }
+        list.push_u32_le(at.to_u32())
+        list.push_str(f.0)
+    }
+    let at = b.len()
+    b.push_bytes(list)
+    b.push_u32_le(0x06054b50)
+    b.push_u32_le(0)
+    for _ in 0..2u64 { b.push_u16_le(files.len().to_u16()) }
+    b.push_u32_le(list.len().to_u32())
+    b.push_u32_le(at.to_u32())
+    b.push_u16_le(0)
+    std.bytes.Bytes.into_vec(move b)
+}
+
+test "a zip file is read, stored or packed, and any damage is told" {
+    let files: Vec<(str, Vec<u8>)> = [("a.npy", [(i / 7).to_u8() for i in 0..900u64]), ("b.npy", [1u8, 2, 3])]
+    for packed in [true, false] {
+        let b = zip(files, packed)
+        try {
+            let got = unzip(b)?
+            assert got.len() == 2 && got[0].0 == "a" && got[0].1 == files[0].1 && got[1].1 == files[1].1
+        } catch { Unreadable { why } => assert why.is_empty() }
+        // One bit anywhere in the packed bytes, and any cut.
+        let first: u64 = 35
+        for i in [first + 0u64, first + 1, first + 4] {
+            let z = b.clone()
+            z[i] = z[i] ^ 4
+            assert (try unzip(z)).is_err()
+        }
+        for n in [0u64, 21, 60, b.len() - 23, b.len() - 1] { assert (try unzip(b[0..n])).is_err() }
+    }
+}

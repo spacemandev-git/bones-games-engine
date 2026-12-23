@@ -46,12 +46,17 @@ pub struct Npc {
     was: Option<math.Mat4> = Option.None
     agent: u32 = NONE
     body: u32
+    /// Where the scene puts it, which way it looks there, and the seed it began with: what `Level.reset` goes back to.
     home: math.Vec3
+    faces: f32
+    born: u32
     wander: bool
     reach: f32
     rest: u32 = 0
     seed: u32
 }
+/// Ticks a person stands about before the first walk.
+fn first_rest(seed: u32) -> u32 { 60 + seed % 90 }
 /// A box that something entered.
 struct Zone { event: str, back: math.Mat4, half: math.Vec3, inside: bool }
 pub struct Goal { pub name: str, pub pos: math.Vec3 }
@@ -112,12 +117,20 @@ pub struct Level {
     waiting: bool = false
     /// It has said that the scene file is not there.
     told: bool = false
+    /// Edits made to the scene before it is first built.
+    first: str = ""
 }
 /// Opens `assets/NAME.scene` of the game.
 pub fn Level.open(k: Kit, name: str) -> Level needs { rhi.Plat } {
     let path = k.path("$name.scene")
     let w = phys.World.new()
     Level { world: w, schemas: k.words.clone() ?? schemas(), file: scene.Watch.new(path), path, places: nav.World.new(), crowd: nav.Crowd.new(), search: nav.Search.new() }
+}
+/// The same with edits that are made before anything is built, as lines like those of `Level.edit`: another village from the same file.
+pub fn Level.open_with(k: Kit, name: str, ops: str) -> Level needs { rhi.Plat } {
+    let l = Level.open(k, name)
+    l.first = ops.clone()
+    l
 }
 
 /// Files are on their way: until the level stands, tools do not count these frames.
@@ -166,7 +179,14 @@ pub fn Level.follow(mut l: Level, mut k: Kit) -> bool needs { rhi.Host, rhi.Plat
         let o = e.apply("file", e.rev, scene.diff(e.doc, d))
         if !o.ok { app.log(o.text) }
         l.editor = .Some(e)
-    } else { l.editor = .Some(scene.Editor.new(d, l.schemas.clone())) }
+    } else {
+        let e = scene.Editor.new(d, l.schemas.clone())
+        if !l.first.is_empty() {
+            let o = e.apply_text("first", e.rev, l.first)
+            if !o.ok { app.log("level: ${o.text}") }
+        }
+        l.editor = .Some(e)
+    }
     let first = !l.ready
     l.rebuild(mut k)
     l.ready = true
@@ -332,6 +352,7 @@ fn Level.shape_ground(mut l: Level, mut k: Kit, f: scene.Flat) -> bool needs { r
         }
         k.batch.add(grain.on(land, math.Vec3.splat(lift)))
     } else { k.batch.add_mesh(land, geo.Material { albedo: math.Vec3.ONE, rough: 0.95 }) }
+    k.batch.name(l.ground_model, "ground", "ground")
     l.ground_body = l.world.add(phys.BodyDesc { shape: l.world.heights(g), kind: .Static, ground: geo.GRASS, friction: 0.8 })
     k.fx.set_ground(g)
     l.ground = .Some(g)
@@ -351,7 +372,9 @@ fn Level.load_prop(mut l: Level, mut k: Kit, b: scene.Block) needs { rhi.Host, r
             return
         } }
         let m = made.finish(BAKE)
-        l.props.push(Prop { key, model: k.batch.add(still(m)), hulls: made.hulls(24), box: made.bounds() })
+        let id = k.batch.add(still(m))
+        k.batch.name(id, stem(file), class_of(file))
+        l.props.push(Prop { key, model: id, hulls: made.hulls(24), box: made.bounds() })
         return
     }
     let m = (gltf.read_any(file, bytes, gltf.Options {}) catch { gltf.Error { .. } => {
@@ -375,7 +398,10 @@ fn Level.load_prop(mut l: Level, mut k: Kit, b: scene.Block) needs { rhi.Host, r
         let from = coarse_from(hi.sub(lo).length(), triangles(q).to_f32() / std.num.max(triangles(m), 1).to_f32())
         coarse.push(Coarse { model: k.batch.add(still(q)), from })
     }
-    l.props.push(Prop { key, model: k.batch.add(still(m)), hulls: parts, box: math.Aabb { min: lo, max: hi }, coarse })
+    let id = k.batch.add(still(m))
+    k.batch.name(id, stem(file), class_of(file))
+    for c in coarse { k.batch.name(c.model, stem(file), class_of(file)) }
+    l.props.push(Prop { key, model: id, hulls: parts, box: math.Aabb { min: lo, max: hi }, coarse })
 }
 /// A rigged model as it stands at rest: without bones to move it, a skin would not be drawn.
 fn still(m: geo.Model) -> geo.Model {
@@ -395,6 +421,17 @@ fn triangles(m: geo.Model) -> u64 {
     let n: u64 = 0
     for g in m.meshes { n += g.idx.len() / 3 }
     n
+}
+/// "tree" of "models/tree.txt".
+fn stem(file: str) -> str {
+    let last = file.split("/")
+    last[last.len() - 1].split(".")[0].clone()
+}
+/// What labels call a model from a file: a name that begins with a plant's is a plant.
+fn class_of(file: str) -> str {
+    let name = stem(file)
+    for w in ["tree", "grass", "flower", "bush", "fern", "pine", "oak", "birch", "palm", "reed", "shrub", "plant", "hedge", "ivy"] { if name.starts_with(w) { return "plant" } }
+    "thing"
 }
 fn prop_key(b: scene.Block) -> str { if b.has("with") { "${b.raw("file")} ${b.raw("with")}" } else { b.raw("file").to_owned() } }
 
@@ -417,6 +454,12 @@ fn scaled(m: geo.Mesh, s: math.Vec3) -> geo.Mesh {
         o.pos[i * 3 + 2] = o.pos[i * 3 + 2] * s.z
     }
     o
+}
+/// The body of a solid whose unit shape `unit` places by its foot: shapes have their origin in the middle, so it goes up by half its height.
+fn Level.solid_body(mut l: Level, kind: scene.Shape, unit: math.Mat4) -> (u32, math.Vec3, math.Quat) {
+    let (pos, rot, size) = split(unit)
+    let (shape, up) = l.solid_shape(kind, size)
+    (shape, pos.add(rot.mul_vec3(math.Vec3.new(0.0, up, 0.0))), rot)
 }
 /// A physics shape for a unit solid at a scale, and how far its middle is above its base.
 fn Level.solid_shape(mut l: Level, kind: scene.Shape, s: math.Vec3) -> (u32, f32) {
@@ -457,6 +500,7 @@ fn Level.solid_model(mut l: Level, mut k: Kit, kind: scene.Shape, b: scene.Block
         metre_uv(mut q, size)
         k.batch.add(l.skins[n].on(q, if b.has("color") { c } else { math.Vec3.ONE }))
     } else { k.batch.add_mesh(mesh, m) }
+    k.batch.name(made, shape_word(kind), "thing")
     l.models.insert(key, made)
     made
 }
@@ -526,10 +570,8 @@ fn Level.spawn(mut l: Level, mut k: Kit, b: scene.Built, n: u32, carried: bool) 
         let (v, warm) = (0.9 + 0.2 * scene.chance(n, o.block, 9), 0.97 + 0.06 * scene.chance(n, o.block, 10))
         t.draws.push(Draw { model: l.solid_model(mut k, o.kind, g, worn), at: o.unit, tint: math.Vec4.new(v * warm, v, v / warm, 1.0) })
         if ghost { continue }
-        let (pos, rot, size) = split(o.unit)
-        let (shape, up) = l.solid_shape(o.kind, size)
-        parts.push((shape, pos.add(rot.mul_vec3(math.Vec3.new(0.0, up, 0.0))), rot))
-        if !carried && !b.flat.tagged(n, "soft") { t.nav.push(l.places.add(o.kind.mesh(size, 10), o.unit)) }
+        parts.push(l.solid_body(o.kind, o.unit))
+        if !carried && !b.flat.tagged(n, "soft") { t.nav.push(l.places.add(o.kind.mesh(split(o.unit).2, 10), o.unit)) }
     }
     l.give_body(mut t, i, parts, carried)
     for g in i.blocks { match g.word {
@@ -619,7 +661,10 @@ fn Level.build_house(mut l: Level, mut k: Kit, mut t: Thing, i: scene.Item, g: s
     let q = h.build()
     q.pack(48.0)
     let ids: Vec<u32> = []
-    for m in q.models { ids.push(k.batch.add(m)) }
+    for m in q.models {
+        ids.push(k.batch.add(m))
+        k.batch.name(ids[ids.len() - 1], h.kind, "building")
+    }
     for p in q.placed { t.draws.push(Draw { model: ids[p.model.to_u64()], at: i.world.mul(p.at), tint: p.tint.extend(1.0) }) }
     let (pos, rot, _) = split(i.world)
     for x in q.solids {
@@ -628,6 +673,11 @@ fn Level.build_house(mut l: Level, mut k: Kit, mut t: Thing, i: scene.Item, g: s
         t.fixed.push((id, at, turn))
         t.nav.push(l.places.add(geo.box(x.half.scale(2.0)), math.Mat4.from_rotation_translation(turn, at)))
     }
+    // Roofs: balls roll off them, and cameras stay outside.
+    for x in q.hulls { if l.world.hull(x) is .Some(shape) {
+        let id = l.world.add(phys.BodyDesc { shape, kind: .Static, pos, rot, ground: geo.WOOD })
+        t.fixed.push((id, pos, rot))
+    } }
     let worn = s.num(g, "worn")
     if worn > 0.0 { for x in q.wear(worn, h.seed) {
         let .Some(ink) = k.ink(x.kind, l.text_of("${x.kind}.mat"), "", 512) else { continue }
@@ -654,7 +704,7 @@ fn Level.person(mut l: Level, mut k: Kit, i: scene.Item, g: scene.Block) -> Npc 
     let look = k.actor(who, cast.Options { colours: main, seed })
     let (pos, yaw, tall) = (i.pos(), seq.yaw_of(i.forward()), look.height())
     let body = l.world.add(phys.BodyDesc { shape: l.world.capsule(0.3, tall), kind: .Kinematic, pos: pos.add(math.Vec3.new(0.0, tall * 0.5, 0.0)) })
-    Npc { name: i.name.clone(), say: g.raw("say").to_owned(), pos, look, walker: anim.Walker { at: pos, yaw }, body, home: pos, wander: s.value(g, "does") == "wander", reach: s.num(g, "reach"), rest: 60 + seed % 90, seed }
+    Npc { name: i.name.clone(), say: g.raw("say").to_owned(), pos, look, walker: anim.Walker { at: pos, yaw }, body, home: pos, faces: yaw, born: seed, wander: s.value(g, "does") == "wander", reach: s.num(g, "reach"), rest: first_rest(seed), seed }
 }
 fn Level.remove(mut l: Level, mut k: Kit, t: Thing) {
     for b in t.fixed { l.world.remove(b.0) }
@@ -842,6 +892,7 @@ fn Npc.pace(mut n: Npc, want: anim.Move) {
     n.walker.at = n.pos
     n.walker.tick(n.look.rig, want, TICK, mut n.look.pose, mut n.look.world, { _x, _z => y })
     n.walker.at = n.pos
+    for c in mut n.look.dressed { c.at_ease(want.forward > 0.2) }
     n.look.settle(n.pos, n.walker.yaw)
 }
 
@@ -853,8 +904,13 @@ pub fn Level.draw(mut l: Level, mut k: Kit) {
     let t = l.ticks.to_f32() * TICK - k.back()
     let eased = if ease < 1.0 && l.moved.len() == l.movers.len() { l.carried(t) } else { l.moved.clone() }
     let .Some(b) = l.built else { return }
+    // Numbers for labels, the same in every frame: a house with its doors is one thing, and so is a car; of a row, every piece.
+    let key: u32 = 1000
     for n in 0..l.things.len() {
+        let first = key
+        key += (l.things[n].draws.len() + l.things[n].folk.len()).to_u32() + 1
         if l.things[n].gone { continue }
+        let house = b.flat.items[n].block("building").is_some()
         let home = b.flat.items[n].world
         let carry = math.Mat4.IDENTITY
         if l.things[n].mover >= 0 && l.things[n].mover.to_u64() < eased.len() { carry = eased[l.things[n].mover.to_u64()] }
@@ -862,7 +918,10 @@ pub fn Level.draw(mut l: Level, mut k: Kit) {
             let now = l.world.transform(l.things[n].loose)
             ease_matrix(l.things[n].loose_was ?? now, now, ease).mul(l.things[n].loose_back)
         } else { carry.mul(home) }
+        let piece = first
         for d in l.things[n].draws {
+            k.batch.thing(piece)
+            if !house { piece += 1 }
             let (m, here) = (d.model, at.mul(d.at))
             if d.prop != NONE { for c in l.props[d.prop.to_u64()].coarse { if axis(here.w_axis).distance(k.view.eye) > c.from * axis(here.x_axis).length() { m = c.model } } }
             k.batch.push_tinted(m, here, d.tint)
@@ -876,6 +935,7 @@ pub fn Level.draw(mut l: Level, mut k: Kit) {
             }
             k.light(q)
         }
+        k.batch.thing(first)
         for d in l.things[n].leaves { k.batch.push(d.door.model, d.place.mul(d.door.at(std.f32.smoothstep(0.0, 1.0, d.was + (d.open - d.was) * ease)))) }
         for r in l.things[n].ride { r.draw(mut k) }
         if l.things[n].mover >= 0 || l.things[n].loose != NONE {
@@ -886,9 +946,11 @@ pub fn Level.draw(mut l: Level, mut k: Kit) {
         }
         for i in 0..l.things[n].folk.len() {
             let q = ease_matrix(l.things[n].folk[i].was ?? l.things[n].folk[i].walker.place().to_mat4(), l.things[n].folk[i].walker.place().to_mat4(), ease)
+            k.batch.thing(first + l.things[n].draws.len().to_u32() + 1 + i.to_u32())
             l.things[n].folk[i].look.show(mut k, q)
         }
     }
+    k.batch.thing(0)
 }
 /// Goals and what is left to collect, for the playtester.
 fn Level.tell(mut l: Level, mut k: Kit, who: math.Vec3) {
@@ -983,7 +1045,7 @@ pub fn Level.nearest(l: Level, to: math.Vec3) -> Option<math.Vec3> {
     } } }
     best
 }
-/// Puts pickups, loose things and cars back for a new round.
+/// Puts pickups, loose things, cars, doors and people back for a new round.
 pub fn Level.reset(mut l: Level) {
     l.ticks = 0
     let .Some(b) = l.built else { return }
@@ -996,10 +1058,27 @@ pub fn Level.reset(mut l: Level) {
             l.world.set_spin(l.things[n].loose, math.Vec3.ZERO)
         }
         for i in 0..l.things[n].ride.len() { l.things[n].ride[i].reset() }
+        for d in mut l.things[n].leaves { d.open = 0.0 }
     }
+    l.send_home()
     for z in mut l.zones { z.inside = false }
     l.slid = Map.new()
     for m in mut l.movers { if m.how == .Slide { m.amount = 0.0 } }
+}
+/// Everybody stands where the scene puts them and will do the same as the first time.
+fn Level.send_home(mut l: Level) {
+    // A new crowd has forgotten whose way was planned when, or the same round would go differently the second time.
+    l.crowd = nav.Crowd.new()
+    l.search = nav.Search.new()
+    for t in mut l.things { for p in mut t.folk {
+        p.pos = p.home
+        p.walker = anim.Walker { at: p.home, yaw: p.faces }
+        p.rest = first_rest(p.born)
+        p.seed = p.born
+        p.agent = NONE
+        l.world.teleport(p.body, p.home.add(math.Vec3.new(0.0, 0.88, 0.0)), math.Quat.IDENTITY)
+        if p.wander && l.mesh is .Some(m) { p.agent = l.crowd.add(m, p.home, nav.Body { radius: 0.3 }) }
+    } }
 }
 /// The person nearest to `who` within `reach` metres, as (name, what they say, where).
 pub fn Level.talker(l: Level, who: math.Vec3, reach: f32) -> Option<(str, str, math.Vec3)> {

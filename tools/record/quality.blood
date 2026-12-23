@@ -1,0 +1,167 @@
+namespace record
+
+/// How good the data are, from the notes of all episodes.
+pub struct Quality {
+    seconds: f64 = 0.0
+    /// Shares of the time: without movement, and with nothing pressed.
+    still: f64 = 0.0
+    idle: f64 = 0.0
+    metres: f64 = 0.0
+    /// Each key and the share of the time it was held.
+    keys: Vec<(str, f64)> = []
+    /// Each goal and in how many episodes it was met.
+    goals: Vec<(str, u64)> = []
+    /// Squares seen, how wide they are, and the half that is seen least: which share of all visits it got.
+    squares: u64 = 0
+    cell: f64 = 1.0
+    lower_half: f64 = 0.0
+    /// New squares per episode in the first and the last tenth: when the last is near 0, the world is known.
+    new_first: f64 = 0.0
+    new_last: f64 = 0.0
+    dropped: Vec<(str, u64)> = []
+    /// What is thin, in words.
+    thin: Vec<str> = []
+}
+fn percent(x: f64) -> str { "${std.f64.round(x * 1000.0) / 10.0} %" }
+
+pub fn quality(notes: [Note], plan: Plan, m: Model, cell: f64) -> Quality {
+    let q = Quality { cell }
+    let all = Atlas.new(cell)
+    let kept: Vec<Note> = [n.clone() for n in notes if n.dropped.is_empty()]
+    let (near, broke) = (0u64, 0u64)
+    for n in notes { if n.dropped == "broke" { broke += 1 } else if !n.dropped.is_empty() { near += 1 } }
+    q.dropped = [("nearly equal or too short", near), ("broke", broke)]
+    if kept.is_empty() { return q }
+    let ticks: f64 = 0.0
+    let fresh: Vec<u64> = []
+    for n in kept {
+        let t = n.ticks.to_f64()
+        ticks += t
+        q.still += n.still * t
+        q.idle += n.idle * t
+        q.metres += n.metres
+        let new: u64 = 0
+        for k in n.squares { if !all.seen.contains(k) { new += 1 } }
+        fresh.push(new)
+        all.add(n.atlas(cell))
+        for g in n.offered { if !q.goals.any({ x => x.0 == g }) { q.goals.push((g.clone(), 0)) } }
+        for g in n.goals { for i in 0..q.goals.len() { if q.goals[i].0 == g { q.goals[i].1 += 1 } } }
+    }
+    ticks = std.num.max(ticks, 1.0)
+    q.seconds = ticks / 60.0
+    q.still /= ticks
+    q.idle /= ticks
+    for c in m.controls { if usable(c) { q.keys.push((c.name.clone(), (all.keys.lookup(c.key) ?? 0).to_f64() / ticks)) } }
+    q.squares = all.seen.len()
+    let visits: Vec<u32> = []
+    for k in all.seen.keys_view() { visits.push(all.seen.lookup(k) ?? 0) }
+    visits.sort()
+    let (low, sum) = (0u64, 0u64)
+    for i in 0..visits.len() {
+        sum += visits[i].to_u64()
+        if i < visits.len() / 2 { low += visits[i].to_u64() }
+    }
+    q.lower_half = low.to_f64() / std.num.max(sum, 1).to_f64()
+    let tenth = std.num.max(kept.len() / 10, 1)
+    for i in 0..tenth {
+        q.new_first += fresh[i].to_f64() / tenth.to_f64()
+        q.new_last += fresh[fresh.len() - 1 - i].to_f64() / tenth.to_f64()
+    }
+    // What the next episodes should do more of; players prefer it by themselves.
+    for k in q.keys { if k.1 < 0.005 { q.thin.push("the key \"${k.0}\" is held ${percent(k.1)} of the time") } }
+    for g in q.goals { if g.1 * 50 < kept.len() { q.thin.push("the goal \"${g.0}\" was met in ${g.1} of ${kept.len()} episodes") } }
+    if q.still > 0.4 { q.thin.push("${percent(q.still)} of the time nothing moves") }
+    let once: u64 = 0
+    for v in visits { if v < 2 { once += 1 } }
+    if q.squares > 20 && once * 3 > q.squares { q.thin.push("${once} of ${q.squares} squares were seen only once") }
+    if q.squares > 20 && q.new_last > 2.0 { q.thin.push("the last episodes still found ${std.f64.round(q.new_last)} new squares each: there is more of the world to see") }
+    let one = [k for k in plan.kinds if k == .Explore || k == .Goals || k == .Mix].len()
+    if one == 0 { q.thin.push("only random players: explore and goals see more") }
+    q
+}
+pub fn Quality.text(q: Quality) -> str {
+    let o = "stood still ${percent(q.still)}, nothing pressed ${percent(q.idle)}, ${std.f64.round(q.metres / 100.0) / 10.0} km travelled\n"
+    let l: Vec<str> = ["${k.0} ${percent(k.1)}" for k in q.keys]
+    if !l.is_empty() { o.push("keys: ${std.text.join(l, ", ")}\n") }
+    if q.squares > 0 { o.push("world: ${q.squares} squares of ${q.cell} m seen; ${round2(q.new_first)} new ones per episode at first, ${round2(q.new_last)} at the end; the less seen half got ${percent(q.lower_half)} of the visits\n") }
+    let g: Vec<str> = ["${k.0} ${k.1}×" for k in q.goals]
+    if !g.is_empty() { o.push("goals met: ${std.text.join(g, ", ")}\n") }
+    for t in q.thin { o.push("thin: $t\n") }
+    o
+}
+fn pairs(l: [(str, f64)]) -> str {
+    let o = "{"
+    for i in 0..l.len() { o.push("${if i > 0 { "," } else { "" }}${std.json.encode(l[i].0)}:${std.f64.round(l[i].1 * 10000.0) / 10000.0}") }
+    "$o}"
+}
+fn Quality.json(q: Quality) -> str {
+    let goals: Vec<(str, f64)> = [(g.0.clone(), g.1.to_f64()) for g in q.goals]
+    let gone: Vec<(str, f64)> = [(g.0.clone(), g.1.to_f64()) for g in q.dropped]
+    "{\"still\":${round2(q.still)},\"idle\":${round2(q.idle)},\"metres\":${round2(q.metres)},\"keys\":${pairs(q.keys)},\"goals\":${pairs(goals)},\"squares\":${q.squares},\"square_metres\":${q.cell},\"new_squares_first\":${round2(q.new_first)},\"new_squares_last\":${round2(q.new_last)},\"visits_of_less_seen_half\":${round2(q.lower_half)},\"dropped\":${pairs(gone)},\"thin\":${quoted(q.thin)}}"
+}
+
+fn sum_of(path: str, len: u64) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(path, .Read)?
+    defer std.sys.Fs.close_quiet(move fd)
+    let h = std.crypto.Sha256.new()
+    let at: u64 = 0
+    while at < len {
+        let n = std.num.min(len - at, 1048576)
+        h.update(std.sys.Fs.read_exact_at(fd, at, n)?)
+        at += n
+    }
+    std.enc.hex_str(h.finish())
+}
+/// The sums of whole archives, kept so that a long data set is not read again and again.
+@derive(std.Json) struct Sum { name: str, bytes: u64, sha: str }
+
+/// Closes the archives and writes `dataset.json`: afterwards the folder is whole, and more can still be added.
+pub fn Board.finish(mut b: Board, q: Quality) needs { std.sys.Fs } fails { std.sys.IoError } {
+    for s in ["train", "val", "test"] { b.close_shard(s)? }
+    let known: Vec<Sum> = []
+    let cache = "${b.out}/.record/sums.jsonl"
+    for l in std.text.from_utf8_lossy(std.sys.Fs.read(cache) ?? []).lines() { if (try std.json.decode<Sum>(l)).ok() is .Some(s) { known.push(s) } }
+    let p = b.plan
+    let splits = ""
+    for split in ["train", "val", "test"] {
+        let list: Vec<Shard> = []
+        for n in b.notes {
+            if n.split != split || !n.dropped.is_empty() { continue }
+            if !list.any({ s => s.name == n.shard }) { list.push(Shard { name: n.shard.clone() }) }
+            let i = list.len() - 1
+            list[i].episodes += 1
+            list[i].frames += n.frames
+        }
+        let (e, f, o) = (0u64, 0u64, "")
+        for s in list {
+            let path = "${b.out}/${s.name}"
+            let len = std.sys.Fs.stat(path)?.len
+            let sha = ""
+            for k in known { if k.name == s.name && k.bytes == len { sha = k.sha.clone() } }
+            if sha.is_empty() {
+                sha = sum_of(path, len)?
+                put(cache, std.bytes.of_str("${std.json.encode(Sum { name: s.name.clone(), bytes: len, sha: sha.clone() })}\n"))?
+            }
+            e += s.episodes
+            f += s.frames
+            o.push("${if o.is_empty() { "" } else { "," }}{\"file\":\"${s.name}\",\"bytes\":$len,\"episodes\":${s.episodes},\"frames\":${s.frames},\"sha256\":\"$sha\"}")
+        }
+        if e == 0 { continue }
+        splits.push("${if splits.is_empty() { "" } else { ",\n    " }}\"$split\":{\"episodes\":$e,\"frames\":$f,\"shards\":[$o]}")
+    }
+    let layers = ""
+    for l in LAYER_FILES { if p.layers.split(",").any({ x => x == l.0 }) { layers.push("${if layers.is_empty() { "" } else { "," }}\"${l.0}\":{${if l.0 == "rgb" { "\"file\":\"rgb.png\"" } else { "\"file\":\"labels.npz\",\"array\":\"${l.0}\"" }},\"unit\":\"${l.1}\"}") } }
+    let players: Vec<(str, f64)> = [(p.kinds[i].name(), p.shares[i]) for i in 0..p.kinds.len()]
+    let o = "{\"format\":\"bones-episodes\",\"version\":1,\"game\":${std.json.encode(p.game)},\"build\":\"${p.build}\",\"engine\":\"${p.engine}\",\"license\":\"\",\"assets\":[],\n"
+    o.push("\"size\":[${p.w},${p.h}],\"fps\":${60 / p.every},\"every\":${p.every},\"warm\":$WARM,\"cut_metres\":${p.cut},\"max_still\":$MAX_STILL,\n")
+    o.push("\"axes\":\"right-handed, metres, y up; the camera looks along its -z\",\n\"layers\":{$layers},\n\"actions\":${if b.actions.is_empty() { "[]" } else { b.actions.clone() }},\n\"classes\":{${std.text.join([ "${std.json.encode(c.0)}:${c.1}" for c in b.classes], ",")}},\n")
+    o.push("\"seed\":${p.seed},\"variants\":{\"count\":${p.variants},\"test\":${numbers_of(p.hold_out)},\"val\":${numbers_of(p.val)}},\"shared\":${if p.own { "[\"assets\",\"whatever varied does not name\"]" } else { "[\"level\"]" }},\n\"players\":${pairs(players)},\n")
+    o.push("\"near_equal\":\"dropped: the same final hash, or in more than 95 of 100 seconds the same keys within half a square of the same place\",\n\"quality\":${q.json()},\n")
+    o.push("\"splits\":{\n    $splits}}\n")
+    std.sys.Fs.write_atomic("${b.out}/dataset.json", std.bytes.of_str(o))?
+}
+const LAYER_FILES: [(str, str); 7] = [("rgb", "8 bits, sRGB"), ("depth", "metres along the camera's axis, inf for sky"), ("ids", "object number, 0 for none"), ("classes", "number of a class, by name in classes"), ("normals", "x, y, z times 127, world axes"), ("flow", "x and y in pixels to the same spot in the frame before, and whether it was seen there"), ("marks", "sum of 1 something see-through in front, 2 nobody described the surface, 4 the edge of a thing")]
+fn numbers_of(l: [u64]) -> str {
+    let o: Vec<str> = ["$x" for x in l]
+    "[${std.text.join(o, ",")}]"
+}

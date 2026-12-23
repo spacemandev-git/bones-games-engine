@@ -15,6 +15,8 @@ if [ "${BONES_THREADS:-1}" != 0 ]; then
     *) echo "$g runs on one thread in browsers: $(echo "$why" | grep -o -m1 'threads: .*' || echo "$why" | grep -m1 error || echo "$why" | tail -1)" >&2 ;; esac
   rm -f "$t.names"
 fi
+# For browsers without WebGPU, fetched by them alone: WebGL2 behind the same commands, and what turns the shaders into its language.
+cp "$(tools/wgsl-wasm.sh)" engine/rhi/web/webgl.js "$o/"
 cp engine/rhi/web/host.js engine/rhi/web/isolate.js engine/rhi/web/index.html "$o/"
 [ -f "$t" ] || { sed 's/^const THREADS = true/const THREADS = false/' engine/rhi/web/host.js > "$o/host.js"; rm "$o/isolate.js"; }
 [ -d "games/$g/assets" ] && cp -R "games/$g/assets/." "$o/" || true

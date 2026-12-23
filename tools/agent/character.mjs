@@ -28,6 +28,7 @@ function who(ctx, what) {
   if (/\.(glb|gltf)$/i.test(what.trim())) return foreign(what.trim())
   const list = [], from = []
   for (const w of what.split(',').map(s => s.trim()).filter(Boolean)) {
+    if (/^person:/.test(w)) { list.push({ name: w, ready: true }); from.push(w); continue }
     if (/^[a-z][a-z0-9_]*$/.test(w)) {
       if (!games().includes(w)) { list.push({ name: w, ready: true }); from.push(w); continue }
       const f = ofGame(w); list.push(...recipes(readFileSync(f, 'utf8'), w)); from.push(rel(f)); continue
@@ -130,7 +131,7 @@ async function list(ctx, a) {
   const kind = SORTS[a.what.trim()]; if (!kind) throw new Refusal(`there is no list of "${a.what}"`, `pick one of ${Object.keys(SORTS).join(', ')}`)
   const t = await words(ctx), look = a.look ?? 'real'; if (kind === 'socket') return { text: t.socket.map(s => s.join(': ')).join('\n') }
   // A look's own entry stands before a common one.
-  const own = new Set(t.ready.filter(r => r[1] === look).map(r => r[0] + r[2])), names = kind === 'move' ? t.move.map(m => [m[0], '']) : kind === 'face' ? SHAPES.map(s => [s, '']) : kind === 'mood' ? MOODS.map(s => [s, '']) : kind === 'character' ? t.character.map(m => [m[0], '']) : t.ready.filter(r => r[0] === kind && (r[1] === look || !r[1] && !own.has(r[0] + r[3]))).map(r => [r[2], r[3]])
+  const own = new Set(t.ready.filter(r => r[1] === look).map(r => r[0] + r[2])), names = kind === 'move' ? t.move.map(m => [m[0], '']) : kind === 'face' ? SHAPES.map(s => [s, '']) : kind === 'mood' ? MOODS.map(s => [s, '']) : kind === 'character' ? t.character.map(m => [m[0], '']) : t.ready.filter(r => r[0] === kind && (r[1] === look || !r[1] && !own.has(r[0] + r[2]))).map(r => [r[2], r[3]])
   const wear = 'wear tshirt color=main\nwear jeans\nwear trainers\n', text = n => BASE(look) + ({ cut: `${wear}hair ${n}`, beard: `${wear}hair crop\nbeard ${n}`, garment: `hair crop\n${['jeans', 'trousers', 'shorts', 'chinos'].includes(n) ? 'wear tshirt color=main\n' : ''}wear ${n}`, gear: `${wear}hair crop\ngear ${n}`, pose: `${wear}hair crop\npose ${n}`, face: `${wear}hair crop\nface shape=${n}`, mood: `${wear}hair crop\nmood ${n} amount=1`, move: `${wear}hair crop` }[kind] ?? '')
   const view = { cut: 'portrait', beard: 'portrait', face: 'face', mood: 'three' }[kind] ?? 'three', chars = kind === 'character' ? names.map(([n]) => ({ name: n, ready: true })) : kind === 'move' ? [{ name: 'it', text: text() }] : names.map(([n]) => ({ name: n, text: text(n) }))
   const out = shot(ctx, a.what.trim(), a.out), square = view !== 'three', cellsOf = names.map(([n], i) => kind === 'move' ? { cell: `0/three:0:${n}:0.7`, label: n } : { cell: `${i}/${view}`, label: n })
@@ -246,7 +247,7 @@ export const CHARACTER = {
       look: { type: 'string', choices: LOOKS, about: 'facet (flat planes), painted (smooth and brushed) or real, for new, list and random' },
       say: { type: 'string', about: 'for new: the recipe to begin with, lines separated by ; or line ends' },
       view: { type: 'string', about: `for sheet: only these, with commas, larger: ${VIEWS.join(', ')}, each also with level, move and seconds as in three:0:run:1.2; for film: one` },
-      move: { type: 'string', about: 'for film: walk, run, sprint or a move from the list; for check: the moves to go through, with commas, or all; for export: the clips to write, with commas' },
+      move: { type: 'string', about: 'for film: walk, run, sprint, a move from the list, or a .glb whose moves this character shall do, dance.glb or dance.glb:NAME; for check: the moves to go through, with commas, or all; for export: the clips to write, with commas' },
       seconds: { type: 'number', about: 'for film: how long, default 1.6' }, frames: { type: 'number', about: 'for film: how many pictures, default 12' },
       seed: { type: 'number', about: 'for random: the first number' }, style: { type: 'string', choices: ['folk', 'city', 'sport', 'work', 'fantasy'], about: 'for random: how they dress' },
       height: { type: 'number', about: 'for adopt: metres from the soles to the crown, when the file has another size' },
@@ -271,9 +272,10 @@ export const CHARACTER = {
           return { text: `${from}: ${l.map(p => p.name).join(', ')}\n${rel(out)}`, images: [out] }
         }
         case 'film': {
-          const { list: l } = who(ctx, a.what), m = a.move ?? 'walk', n = Math.round(a.frames ?? 12), s = a.seconds ?? 1.6; if (!(n >= 1 && n <= 40)) throw new Refusal('frames must be 1 to 40'); if (!(s > 0 && s <= 20)) throw new Refusal('seconds must be more than 0 and at most 20')
-          const v = a.view ?? 'three'; if (!VIEWS.includes(v)) throw new Refusal(`there is no view "${v}"`, `views: ${VIEWS.join(', ')}`); const out = shot(ctx, m.replace(/\W/g, '_'), a.out)
-          const time = i => (s * (i + 0.5) / n).toFixed(2); await draw(ctx, l.slice(0, 1), Array.from({ length: n }, (_, i) => ({ cell: `0/${v}:0:${m}:${time(i)}`, label: `${m} ${time(i)} s` })), out, 280, 360, Math.min(n, 6)); return { text: `${l[0].name}: ${m}, ${n} pictures over ${s} s\n${rel(out)}`, images: [out] }
+          const { list: l } = who(ctx, a.what), file = /^(.*\.(?:glb|gltf))(?::(.+))?$/i.exec(a.move?.trim() ?? ''), from = file && foreign(file[1]).list[0], m = file ? 'learned' : a.move ?? 'walk', n = Math.round(a.frames ?? 12), s = a.seconds ?? 1.6; if (!(n >= 1 && n <= 40)) throw new Refusal('frames must be 1 to 40'); if (!(s > 0 && s <= 20)) throw new Refusal('seconds must be more than 0 and at most 20')
+          const v = a.view ?? 'three'; if (!VIEWS.includes(v)) throw new Refusal(`there is no view "${v}"`, `views: ${VIEWS.join(', ')}`); const out = shot(ctx, m.replace(/\W/g, '_'), a.out), env = from ? { LEARN: from.file, ...(from.map ? { LEARN_MAP: from.map } : {}), ...(file[2] ? { LEARN_CLIP: file[2] } : {}) } : {}
+          const time = i => (s * (i + 0.5) / n).toFixed(2), name = file ? file[2] ?? from.name : m, r = await draw(ctx, l.slice(0, 1), Array.from({ length: n }, (_, i) => ({ cell: `0/${v}:0:${m}:${time(i)}`, label: `${name} ${time(i)} s` })), out, 280, 360, Math.min(n, 6), env), of = k => r.text.split('\n').filter(x => x.startsWith(k + '\t')).map(x => x.slice(k.length + 1))
+          return { text: [`${l[0].name}: ${name}, ${n} pictures over ${s} s`, ...(file ? [`moves of the file: ${of('clip').map(c => c.split('\t')).map(([n, t]) => `${n} ${(+t).toFixed(1)} s`).join(', ')}`, ...of('note').map(n => `note: ${n}`)] : []), rel(out)].join('\n'), images: [out] }
         }
         case 'check': {
           const { list: l } = who(ctx, a.what), r = await studio(ctx, l, { ASK: 'check', ...(a.move ? { MOVES: a.move } : {}) }, false), lines = r.text.split('\n').map(x => x.split('\t')).filter(x => ['ok', 'look', 'fault'].includes(x[0]))

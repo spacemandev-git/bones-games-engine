@@ -1,5 +1,5 @@
 /// Characters made elsewhere. `adopt` puts the skin of a rigged model on our skeleton, standing the way ours stand, so that every
-/// move, gait, face, socket and spring works on it. `Cast.export` writes one of ours as a model with a skeleton and moves.
+/// move, gait, face, socket and spring works on it. `Cast.learn` takes only the moves of a file, for anybody. `Cast.export` writes one of ours as a model with a skeleton and moves.
 namespace cast
 
 /// How to take in a model.
@@ -44,16 +44,16 @@ struct Taking {
     size: f32 = 1.0
     /// Which joints of the file have skin of their own.
     holds: Vec<bool>
+    /// What sets a file upright whose head is not above its hips.
+    up: math.Quat = math.Quat.IDENTITY
     /// How large the hands are against ours, and how far their skin reaches from the wrist.
     hand: [f32; 2] = [1.0; 2]
     reach: [f32; 2] = [0.0; 2]
 }
 const LR: [str; 2] = ["l", "r"]
 
-/// Takes in a rigged model, such as `gltf.read` gives, as a character of ours. Joints are found by the table, then by their
-/// names, then by where they are. Proportions, rest pose, joint axes and units are the file's own business.
-pub fn adopt(m: geo.Model, name: str, o: Adopt) -> Adopted fails { Bad } {
-    if m.skeletons.len() == 0 { fail Bad { why: "\"${name}\" has no skeleton: bind its skin to joints and export it with them" } }
+/// Where all nodes stand, the joints of the file with all nodes above them, and which of these each node is, or -1.
+fn joints_in(m: geo.Model) -> (Vec<math.Mat4>, Vec<i32>, Vec<Alien>) {
     let world: Vec<math.Mat4> = []
     for n in m.nodes { world.push(if n.parent >= 0 { world[n.parent.to_u64()].mul(n.local.to_mat4()) } else { n.local.to_mat4() }) }
     // The joints and all nodes above them.
@@ -74,6 +74,13 @@ pub fn adopt(m: geo.Model, name: str, o: Adopt) -> Adopted fails { Bad } {
         let w = world[i].w_axis
         bones.push(Alien { name: m.nodes[i].name.clone(), parent: if m.nodes[i].parent < 0 { -1 } else { slot[m.nodes[i].parent.to_u64()] }, at: v3(w.x, w.y, w.z), skinned: used[i] == 2 })
     }
+    (world, slot, bones)
+}
+/// Takes in a rigged model, such as `gltf.read` gives, as a character of ours. Joints are found by the table, then by their
+/// names, then by where they are. Proportions, rest pose, joint axes and units are the file's own business.
+pub fn adopt(m: geo.Model, name: str, o: Adopt) -> Adopted fails { Bad } {
+    if m.skeletons.len() == 0 { fail Bad { why: "\"${name}\" has no skeleton: bind its skin to joints and export it with them" } }
+    let (world, slot, bones) = joints_in(m)
     let shapes: Vec<str> = []
     for g in m.meshes { for s in anim.mesh_shapes(g) { if !shapes.contains(s) { shapes.push(s.clone()) } } }
     let map = map_joints(bones, o.map, shapes)?
@@ -132,6 +139,7 @@ fn Taking.stand(mut t: Taking) -> math.Quat {
         let a = v3(d.x.abs(), d.y.abs(), d.z.abs())
         let axis = if a.x >= a.y && a.x >= a.z { v3(std.f32.copysign(1.0, d.x), 0.0, 0.0) } else if a.z >= a.y { v3(0.0, 0.0, std.f32.copysign(1.0, d.z)) } else { v3(0.0, std.f32.copysign(1.0, d.y), 0.0) }
         up = arc(axis, math.Vec3.Y)
+        t.up = up
         t.notes.push("the file does not stand upright: turned so that the head is above the hips")
     }
     let x = anim.rot(up, t.sure("thigh_r").sub(t.sure("thigh_l")))
@@ -563,6 +571,7 @@ fn Taking.finish(mut t: Taking, m: geo.Model, name: str, o: Adopt, slot: [i32]) 
     if driven == 0 && rig.find("jaw") < 0 && rig.find("lid_l") < 0 { t.notes.push("no jaw, lids or known shapes: the face stays still. A table can name shapes, `shape blink_l = NAME`${t.unnamed(m)}") }
     if rig.find("eye_l") < 0 { t.notes.push("no joints for the eyes: only the head follows what it looks at") }
     let c = Cast { name: name.clone(), rig, models: [model], springs: t.springs(rig), limbs: hide.limbs(rig), sockets: hide.places(rig), height: t.tall, eyes: hide.eyes(), seed: o.seed, fists: hide.fists(), fits }
+    c.measure()
     let moves = t.moves(m, slot, c.rig)
     Adopted { cast: c, map: t.map.table(t.bones), notes: t.notes.clone(), moves }
 }
@@ -595,6 +604,50 @@ fn Taking.springs(mut t: Taking, rig: anim.Rig) -> Vec<anim.Spring> {
     if names.len() > 0 { t.notes.push("${on.len()} joints swing by themselves: ${std.text.join(names, ", ")}") }
     out
 }
+/// What `Cast.learn` brings.
+pub struct Learned {
+    /// For `Actor.play_clip` and `Actor.hold_clip`, named as in the file.
+    pub moves: Vec<anim.Anim>
+    /// Which joint was taken for which, as a table to correct and give back.
+    pub map: str
+    /// What was guessed or left out, a sentence each.
+    pub notes: Vec<str> = []
+}
+/// Puts the moves of a file on this character, whoever they were made for: another figure, or a skeleton without any skin. Joints are
+/// found as `adopt` finds them, `map` is the same table or "". Proportions, rest pose, joint axes, units and front are the file's own business.
+pub fn Cast.learn(c: Cast, m: geo.Model, map: str) -> Learned fails { Bad } {
+    if m.clips.len() == 0 { fail Bad { why: "\"${m.name}\" holds no moves: export it with its animation" } }
+    let k = m.clone()
+    if k.skeletons.len() == 0 { k.skeletons.push(bare_bones(m)) }
+    let (_, slot, bones) = joints_in(k)
+    let found = map_joints(bones, map, [])?
+    let notes = found.notes.clone()
+    let t = Taking { bones, map: found, notes, holds: [] }
+    let _ = t.stand()
+    let moves = t.moves(k, slot, c.rig)
+    if moves.len() == 0 { fail Bad { why: std.text.join(t.notes, "; ") } }
+    Learned { moves, map: t.map.table(t.bones), notes: t.notes.clone() }
+}
+/// The nodes that move with all above and below them, for files that hold moves and no skin.
+fn bare_bones(m: geo.Model) -> geo.Skeleton {
+    let on: Vec<bool> = Vec.filled(m.nodes.len(), false)
+    for c in m.clips { for t in c.tracks { if t.node.to_u64() < on.len() { on[t.node.to_u64()] = true } } }
+    for k in 0..m.nodes.len() {
+        let i = m.nodes.len() - 1 - k
+        if on[i] && m.nodes[i].parent >= 0 { on[m.nodes[i].parent.to_u64()] = true }
+    }
+    let (out, world) = (geo.Skeleton {}, Vec<anim.Xf>.new())
+    for i in 0..m.nodes.len() {
+        let n = m.nodes[i]
+        let l = anim.Xf.from_transform(n.local)
+        world.push(if n.parent >= 0 { world[n.parent.to_u64()].mul(l) } else { l })
+        if n.parent >= 0 && on[n.parent.to_u64()] { on[i] = true }
+        if !on[i] || n.mesh >= 0 { continue }
+        out.joints.push(i.to_u32())
+        out.inverse_bind.push(world[i].inverse().to_mat4())
+    }
+    out
+}
 /// The clips of the file on our skeleton.
 fn Taking.moves(mut t: Taking, m: geo.Model, slot: [i32], rig: anim.Rig) -> Vec<anim.Anim> {
     let out: Vec<anim.Anim> = []
@@ -603,7 +656,12 @@ fn Taking.moves(mut t: Taking, m: geo.Model, slot: [i32], rig: anim.Rig) -> Vec<
     for i in 0..k.nodes.len() {
         let ours = if slot[i] >= 0 { t.map.of[slot[i].to_u64()].clone() } else { "" }
         k.nodes[i].name = if ours.is_empty() { "x${i}" } else { ours }
+        if k.nodes[i].parent < 0 {
+            let l = anim.Xf.from_transform(k.nodes[i].local)
+            k.nodes[i].local = anim.Xf { p: anim.rot(t.up, l.p), q: anim.unit(t.up.mul(l.q)), s: l.s }.to_transform()
+        }
     }
+    if t.up.w < 0.9999 { for c in mut k.clips { for r in mut c.tracks { if k.nodes[r.node.to_u64()].parent < 0 { t.set_up(mut r) } } } }
     let which: u64 = 0
     for i in 0..m.skeletons.len() { if m.skeletons[i].joints.len() > m.skeletons[which].joints.len() { which = i } }
     for i in 0..m.clips.len() {
@@ -615,6 +673,18 @@ fn Taking.moves(mut t: Taking, m: geo.Model, slot: [i32], rig: anim.Rig) -> Vec<
         if !why.is_empty() { t.notes.push("clip \"${m.clips[i].name}\" is left out: ${why}") }
     }
     out
+}
+/// Turns the keys of a node that has none above it.
+fn Taking.set_up(t: Taking, mut r: geo.Track) {
+    for i in 0..r.times.len() {
+        if r.path is .Rotation {
+            let q = t.up.mul(math.Quat { x: r.values[i * 4], y: r.values[i * 4 + 1], z: r.values[i * 4 + 2], w: r.values[i * 4 + 3] })
+            for (k, x) in [(0u64, q.x), (1, q.y), (2, q.z), (3, q.w)] { r.values[i * 4 + k] = x }
+        } else if r.path is .Translation {
+            let p = anim.rot(t.up, v3(r.values[i * 3], r.values[i * 3 + 1], r.values[i * 3 + 2]))
+            for (k, x) in [(0u64, p.x), (1, p.y), (2, p.z)] { r.values[i * 3 + k] = x }
+        }
+    }
 }
 /// True when a clip ends as it begins.
 fn comes_round(c: geo.Clip) -> bool {

@@ -45,6 +45,7 @@ test "label: labels give the distance, number, class and normal of what the midd
         let (door, back) = (f.label_things()[0].id, f.label_things()[1].id)
         assert f.label_things()[0].name == "door" && f.label_things()[0].kind == 8 && door != back
         let (wrong, doors, skies): (u32, u32, u32) = (0, 0, 0)
+        let edges: u32 = 0
         for y in 0..SIDE { for x in 0..SIDE {
             let i = (y * SIDE + x).to_u64()
             let r = ray_of(s.camera, x, y)
@@ -61,9 +62,20 @@ test "label: labels give the distance, number, class and normal of what the midd
                 skies += 1
                 if s.depth[i] != std.f32.INFINITY || s.classes[i] != 0 { wrong += 1 }
             }
-            if s.flow[i * 3 + 2] != 0.0 || s.marks[i] != 0 { wrong += 1 }
+            // An edge is a pixel with an outline of the door or of the wall in it, and nothing else is one.
+            let px = s.camera.k[0]
+            let of_door = std.f32.max(std.f32.max(-0.87 - d.x, d.x - 0.13), d.y.abs() - 1.0) * px / 2.75
+            let of_wall = std.f32.max(w.x.abs() - 1.5, w.y.abs() - 1.5) * px / 3.75
+            let off = if of_door < 0.0 { of_door.abs() } else { std.f32.min(of_door, of_wall.abs()) }
+            if off < 0.1 && s.marks[i] != 4 { wrong += 1 }
+            // The right side of the door is in view and takes some pixels more.
+            if off > 0.75 && !(d.x > 0.13 && d.x < 0.3) && s.marks[i] != 0 { wrong += 1 }
+            if s.marks[i] == 4 { edges += 1 }
+            if s.flow[i * 3 + 2] != 0.0 { wrong += 1 }
         } }
         dbg((wrong, doors, skies))
+        dbg(edges)
+        assert edges > 200 && edges < 900
         assert wrong == 0 && doors > 500 && skies > 1000
     }
 }
@@ -120,6 +132,28 @@ fn column() -> geo.Mesh {
         for v in [1.0f32, 0.0, 0.0, 0.0] { m.weights.push(v) }
     }
     m
+}
+test "label: a spot that was almost at the lens has a flow that fits into two bytes" {
+    provide { rhi.Host, rhi.Plat } {
+        assert rhi.Plat.open("test", SIDE, SIDE, 1) == 0
+        let f = plain()
+        let b = gfx.Batch.new(f)
+        let wall = b.add_mesh(geo.box(math.Vec3.new(8.0, 8.0, 0.5)), geo.Material {})
+        let s = gfx.Shot { w: 0, h: 0, tick: 0, camera: gfx.CameraPose { pos: math.Vec3.ZERO, rot: math.Quat.IDENTITY, k: [0.0, 0.0, 0.0, 0.0], near: 0.0 } }
+        for z in [0.00001f32, 2.0f32] {
+            b.clear()
+            b.push(wall, placed_at(0.0, 0.0, -0.25))
+            s = labelled(mut f, mut b, gfx.Camera { eye: math.Vec3.new(0.0, 0.0, z) }, SIDE, SIDE, 0.0)
+        }
+        let (wrong, most): (u32, u32) = (0, 0)
+        for i in 0..s.ids.len() {
+            let (x, y) = (s.flow[i * 3], s.flow[i * 3 + 1])
+            if !x.to_f16().to_f32().is_finite() || !y.to_f16().to_f32().is_finite() || s.flow[i * 3 + 2] != 0.0 { wrong += 1 }
+            if x.abs() == 65504.0 { most += 1 }
+        }
+        dbg((wrong, most))
+        assert wrong == 0 && most > 100
+    }
 }
 test "label: motion alone gives the former place of joints, moved and placed things" {
     provide { rhi.Host, rhi.Plat } {
@@ -243,5 +277,301 @@ test "label: a meadow has the plane's distance between the blades, and is the sa
         assert wrong == 0 && unsaid == 0 && ground > 2000 && blades > 2000 && far == 0 && worst < 0.005
         let again = meadow()
         for k in 0..3u64 { assert again[k].ids == all[k].ids && again[k].depth == all[k].depth && again[k].normals == all[k].normals && again[k].flow == all[k].flow && again[k].rgb == all[k].rgb }
+    }
+}
+
+/// Labels are drawn by shaders of their own, made of parts of those that draw the picture: this finds a part that is missing.
+test "label: a sea, a lake, the fine shore of films and ground to the horizon compile and are told" {
+    provide { rhi.Host, rhi.Plat } {
+        assert rhi.Plat.open("test", SIDE, SIDE, 1) == 0
+        for (ocean, shore_detail) in [(true, 0.0f32), (true, 1.0), (false, 0.0)] {
+            let f = plain()
+            let land = geo.Heights.from_fn(129, 1.0) { x, _z => x * 0.1 - 1.0 }
+            let turf = foliage.Turf.new(f, land, foliage.TurfDesc {}) { _x, _z => (0.5, 0.0, 0.0, 0.0) }
+            let w = water.Water.new(f, water.WaterDesc { ocean, shore_detail, surf: 0.5 })
+            if ocean { w.set_ground(land, .None) } else { w.set_inland([], [water.Lake { outline: [math.Vec2.new(-60.0, -60.0), math.Vec2.new(60.0, -60.0), math.Vec2.new(60.0, 60.0), math.Vec2.new(-60.0, 60.0)], level: 0.0 }], .Some(land)) }
+            let shot: Vec<gfx.Shot> = []
+            for i in 0..2u32 {
+                let cam = gfx.Camera { eye: math.Vec3.new(0.0, 5.0, 30.0) }
+                f.labels(gfx.Layers.ALL, SIDE, SIDE, i.to_u64())
+                f.begin(SIDE, SIDE, i.to_f64() / 20.0, cam, dim(), [])
+                turf.upload(f)
+                w.upload(cam, SIDE, SIDE)
+                let c = rhi.Cmd.new()
+                w.compute(mut c)
+                f.begin_opaque(mut c)
+                turf.draw(mut c)
+                c.end()
+                f.begin_late(mut c)
+                w.draw_late(mut c)
+                c.end()
+                f.finish(mut c)
+                assert c.submit()
+                if f.take_labels(true) is .Some(s) { shot.push(s) }
+                assert rhi.take_error() == ""
+            }
+            let s = shot[shot.len() - 1].clone()
+            let (wet, dry, unsaid) = (s.classes.count { x => x == 3 }, s.classes.count { x => x == 2 }, s.classes.count { x => x == 1 })
+            dbg((wet, dry, unsaid))
+            assert wet > 100 && dry > 100 && unsaid == 0
+        }
+    }
+}
+
+/// A flat square at a depth, from `x0` to `x1` of the picture's width: `lay` is a solid floor, `veil` and `tint` are to be seen through.
+const SHEET_WGSL: str = """
+@group(1) @binding(0) var<uniform> sheet: vec4f;  // x0, x1, depth
+struct SheetOut { @builtin(position) p: vec4f };
+@vertex fn sheet_vs(@builtin(vertex_index) i: u32) -> SheetOut { return SheetOut(vec4f(mix(sheet.x, sheet.y, f32(i & 1u)), f32(i >> 1u) * 1.8 - 0.9, sheet.z, 1)); }
+@fragment fn lay(v: SheetOut) -> @location(0) vec4f { return vec4f(textureLoad(bones_scene_color, vec2i(v.p.xy), 0).rgb * 0.3 + vec3f(0.2, 0.1, 0), 1); }
+@fragment fn veil(v: SheetOut) -> @location(0) vec4f { return vec4f(0.5, 0.5, 0.5, 0.4); }
+@fragment fn tint(v: SheetOut) -> @location(0) vec4f { return vec4f(1, 0.5, 0.5, 1); }
+"""
+const SHEET_LABEL: str = """
+@fragment fn known_sheet(v: SheetOut) -> BonesLabel { return bones_label(v.p, vec3f(0, 0, 1), BONES_GROUND, BONES_GROUND, vec4f(0)); }
+"""
+test "label: only what one can see through gets its mark, not a solid thing drawn late, and edges have their own" {
+    provide { rhi.Host, rhi.Plat } {
+        assert rhi.Plat.open("test", SIDE, SIDE, 1) == 0
+        let f = plain()
+        let own = rhi.layout([rhi.Slot.uniform(0, rhi.VERTEX | rhi.FRAGMENT)])
+        let code = rhi.shader("${gfx.PRELUDE}${SHEET_WGSL}")
+        let pipes: Vec<rhi.Pipeline> = []
+        for i in 0..3u64 { pipes.push(rhi.pipeline(rhi.PipelineDesc { vs: code, fs: code, vs_entry: "sheet_vs", fs_entry: ["lay", "veil", "tint"][i].clone(), layouts: [f.layout, own], topology: .TriangleStrip, cull: .None, depth_format: gfx.DEPTH, depth_write: i == 0, samples: gfx.SAMPLES, targets: [rhi.Target { format: gfx.HDR, blend: [rhi.Blend.None, rhi.Blend.Alpha, rhi.Blend.Multiply][i] }] })) }
+        // The floor from -0.8 to 0.8, smoke before it from -0.5 to -0.2, smoke behind it from 0 to 0.3, coloured glass from 0.5 to 0.95, half of it over the sky.
+        let sheets: Vec<(u64, f32, f32, f32)> = [(0, -0.803, 0.803, 0.05), (1, -0.503, -0.203, 0.08), (1, 0.003, 0.303, 0.02), (2, 0.503, 0.953, 0.08)]
+        let groups = [rhi.group(own, [rhi.Bind.buffer(0, rhi.buffer_u32([s.1.to_bits(), s.2.to_bits(), s.3.to_bits(), 0], rhi.BUF_UNIFORM))]) for s in sheets]
+        f.labels(gfx.Layers.ALL, SIDE, SIDE, 0)
+        f.begin(SIDE, SIDE, 0.0, gfx.Camera { eye: math.Vec3.new(0.0, 0.0, 4.0) }, dim(), [])
+        let c = rhi.Cmd.new()
+        f.begin_opaque(mut c)
+        c.end()
+        f.begin_late(mut c)
+        for i in 0..sheets.len() {
+            c.pipeline(pipes[sheets[i].0])
+            if sheets[i].0 == 0 { gfx.twin(mut c, pipes[0]) { rhi.Twin { wgsl: "${SHEET_WGSL}${SHEET_LABEL}", desc: rhi.PipelineDesc { vs: rhi.Shader {}, vs_entry: "sheet_vs", fs_entry: "known_sheet", layouts: [own], topology: .TriangleStrip, cull: .None } } } }
+            c.group(1, groups[i])
+            c.draw(4, 1)
+        }
+        c.end()
+        f.finish(mut c)
+        assert c.submit()
+        let e = rhi.take_error()
+        if e != "" { dbg(e.clone()) }
+        assert e == ""
+        let .Some(s) = f.take_labels(true) else {
+            assert false
+            return
+        }
+        let (wrong, through, edges): (u32, u32, u32) = (0, 0, 0)
+        for y in 0..SIDE { for x in 0..SIDE {
+            let i = (y * SIDE + x).to_u64()
+            let (u, v) = ((x.to_f32() + 0.5) / SIDE.to_f32() * 2.0 - 1.0, 1.0 - (y.to_f32() + 0.5) / SIDE.to_f32() * 2.0)
+            let half = 1.5 / SIDE.to_f32()
+            // Leave out the pixels that an outline of a sheet may cross.
+            if (v.abs() - 0.9).abs() < half { continue }
+            let near = false
+            for k in sheets { if (u - k.1).abs() < half || (u - k.2).abs() < half { near = true } }
+            let high = v.abs() < 0.9
+            let floor = high && u.abs() < 0.803
+            if (s.ids[i] == 2) != floor { wrong += 1 }
+            if near {
+                if high && ((u.abs() - 0.803).abs() * SIDE.to_f32() * 0.5) < 0.1 && s.marks[i] & 4 == 0 { wrong += 1 }
+                continue
+            }
+            let smoke = high && ((u > -0.503 && u < -0.203) || (u > 0.503 && u < 0.953))
+            if smoke { through += 1 }
+            if s.marks[i] != (if smoke { 1 } else { 0 }) { wrong += 1 }
+        } }
+        for m in s.marks { if m & 4 != 0 { edges += 1 } }
+        dbg((wrong, through, edges))
+        assert wrong == 0 && through > 1000 && edges > 50 && edges < 1500
+    }
+}
+test "label: two classes with one number are refused by name" {
+    provide { rhi.Host, rhi.Plat } {
+        assert rhi.Plat.open("test", SIDE, SIDE, 1) == 0
+        let f = plain()
+        let b = gfx.Batch.new(f)
+        let a = b.add_mesh(geo.box(math.Vec3.ONE), geo.Material {})
+        let o = b.add_mesh(geo.box(math.Vec3.ONE), geo.Material {})
+        b.name(a, "old oak", "c209")
+        b.name(o, "washing line", "c818")
+        b.push(a, math.Mat4.IDENTITY)
+        assert labelled(mut f, mut b, gfx.Camera { eye: math.Vec3.new(0.0, 0.0, 4.0) }, SIDE, SIDE, 0.0).w == SIDE && f.label_error() == ""
+        b.push(o, placed_at(1.0, 0.0, 0.0))
+        assert labelled(mut f, mut b, gfx.Camera { eye: math.Vec3.new(0.0, 0.0, 4.0) }, SIDE, SIDE, 0.1).w == 0 && f.labels_waiting() == 0
+        assert f.label_error().contains("\"c209\"") && f.label_error().contains("\"c818\"")
+        // Another name mends it.
+        b.name(o, "washing line", "rope")
+        f.forget_labels()
+        assert labelled(mut f, mut b, gfx.Camera { eye: math.Vec3.new(0.0, 0.0, 4.0) }, SIDE, SIDE, 0.2).w == SIDE && f.label_error() == ""
+    }
+}
+test "label: classes of a game's own have two bytes, in the picture as in the list" {
+    provide { rhi.Host, rhi.Plat } {
+        assert rhi.Plat.open("test", SIDE, SIDE, 1) == 0
+        let f = plain()
+        let b = gfx.Batch.new(f)
+        let names = ["tree", "rope", "boat", "floor", "vehicle"]
+        for i in 0..5u64 {
+            let m = b.add_mesh(geo.box(math.Vec3.new(0.4, 1.0, 0.4)), geo.Material {})
+            b.name(m, names[i], names[i])
+            b.push(m, placed_at(i.to_f32() * 0.6 - 1.2, 0.0, 0.0))
+        }
+        let s = labelled(mut f, mut b, gfx.Camera { eye: math.Vec3.new(0.0, 0.0, 4.0) }, SIDE, SIDE, 0.0)
+        assert f.label_error() == "" && s.classes.len() == (SIDE * SIDE).to_u64()
+        let kinds = [t.kind for t in f.label_things()]
+        // The same in every game and run.
+        assert kinds == [5521u16, 20689, 61741, 51565, 7]
+        let (wrong, right): (u32, u32) = (0, 0)
+        for i in 0..s.ids.len() {
+            let want = 0u16
+            for t in f.label_things() { if t.id == s.ids[i] { want = t.kind } }
+            if s.classes[i] != want { wrong += 1 } else if want != 0 { right += 1 }
+        }
+        dbg((wrong, right))
+        assert wrong == 0 && right > 1000
+    }
+}
+test "label: frames nobody asks labels of give none, and the flow leads back over them" {
+    provide { rhi.Host, rhi.Plat } {
+        assert rhi.Plat.open("test", SIDE, SIDE, 1) == 0
+        for smooth in [false, true] {
+            let f = plain()
+            f.post.taa = smooth
+            let b = gfx.Batch.new(f)
+            let wall = b.add_mesh(geo.box(math.Vec3.new(8.0, 8.0, 0.5)), geo.Material {})
+            let shots: Vec<gfx.Shot> = []
+            for i in 0..9u32 {
+                b.clear()
+                b.push(wall, math.Mat4.IDENTITY)
+                b.upload()
+                if i % 4 == 0 { f.labels(gfx.Layers.ALL, SIDE, SIDE, i.to_u64()) }
+                f.begin(SIDE, SIDE, i.to_f64() / 60.0, gfx.Camera { eye: math.Vec3.new(0.02 * i.to_f32(), 0.0, 4.0), target: math.Vec3.new(0.02 * i.to_f32(), 0.0, 0.0) }, dim(), [])
+                let c = rhi.Cmd.new()
+                f.begin_opaque(mut c)
+                b.draw(mut c)
+                c.end()
+                f.begin_late(mut c)
+                c.end()
+                f.finish(mut c)
+                assert c.submit()
+                while f.take_labels(true) is .Some(s) { shots.push(s) }
+            }
+            assert rhi.take_error() == "" && [s.tick for s in shots] == [0u64, 4, 8]
+            // The wall's front is 3.75 m away, and the camera went 8 cm since the last shot.
+            let s = shots[2].clone()
+            let i = ((SIDE / 2) * SIDE + SIDE / 2).to_u64()
+            // `taa` follows the frames between, so that nobody knows any more: said, not guessed.
+            assert (s.depth[i] - 3.75).abs() < 0.001
+            if smooth { assert s.flow[i * 3 + 2] == 0.0 } else { assert (s.flow[i * 3] - 0.08 * s.camera.k[0] / 3.75).abs() < 0.005 && s.flow[i * 3 + 2] == 1.0 }
+        }
+    }
+}
+
+/// Every corner of a figure in the world, worked out here and not by the graphics card.
+fn corners(m: geo.Model, at: math.Mat4, skin: [math.Mat4]) -> Vec<Vec<math.Vec3>> {
+    [[at.transform_point3(p) for p in cast.corners(h, skin)] for h in m.meshes]
+}
+/// What the middle of a pixel shows: how far it is, and where that spot of the figure was before.
+@derive(Copy) struct Spot { z: f32 = 1000.0, was: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 } }
+fn onto(k: gfx.CameraPose, p: math.Vec3) -> math.Vec3 {
+    let v = k.rot.conjugate().mul_vec3(p.sub(k.pos))
+    math.Vec3.new(k.k[2] - v.x / v.z * k.k[0], k.k[3] + v.y / v.z * k.k[1], -v.z)
+}
+fn traced(m: geo.Model, now: [Vec<math.Vec3>], was: [Vec<math.Vec3>], k: gfx.CameraPose, side: u32) -> Vec<Spot> {
+    let out = Vec.filled((side * side).to_u64(), Spot {})
+    for h in 0..m.meshes.len() { for t in 0..m.meshes[h].triangle_count() {
+        let i = [m.meshes[h].idx[t * 3 + c].to_u64() for c in 0..3u64]
+        let q = [onto(k, now[h][x]) for x in i]
+        let area = (q[1].x - q[0].x) * (q[2].y - q[0].y) - (q[2].x - q[0].x) * (q[1].y - q[0].y)
+        if area.abs() < 1.0e-7 { continue }
+        let far = side.to_f32() - 1.0
+        let x0 = (std.f32.min(q[0].x, std.f32.min(q[1].x, q[2].x)) - 0.5).ceil().clamp(0.0, far).to_u32()
+        let x1 = (std.f32.max(q[0].x, std.f32.max(q[1].x, q[2].x)) - 0.5).floor().clamp(0.0, far).to_u32()
+        let y0 = (std.f32.min(q[0].y, std.f32.min(q[1].y, q[2].y)) - 0.5).ceil().clamp(0.0, far).to_u32()
+        let y1 = (std.f32.max(q[0].y, std.f32.max(q[1].y, q[2].y)) - 0.5).floor().clamp(0.0, far).to_u32()
+        for y in y0..y1 + 1 { for x in x0..x1 + 1 {
+            let (px, py) = (x.to_f32() + 0.5, y.to_f32() + 0.5)
+            let b = ((px - q[0].x) * (q[2].y - q[0].y) - (q[2].x - q[0].x) * (py - q[0].y)) / area
+            let c = ((q[1].x - q[0].x) * (py - q[0].y) - (px - q[0].x) * (q[1].y - q[0].y)) / area
+            let a = 1.0 - b - c
+            if a < 0.0 || b < 0.0 || c < 0.0 { continue }
+            let near = a / q[0].z + b / q[1].z + c / q[2].z
+            let j = (y * side + x).to_u64()
+            if 1.0 / near >= out[j].z { continue }
+            let z = 1.0 / near
+            out[j] = Spot { z, was: was[h][i[0]].scale(a / q[0].z * z).add(was[h][i[1]].scale(b / q[1].z * z)).add(was[h][i[2]].scale(c / q[2].z * z)) }
+        } }
+    } }
+    out
+}
+/// How much depth changes from pixel `j` to the nearer of its neighbours, across and down: so much two spots of one pixel may differ.
+fn steep(at: [Spot], j: u64) -> f32 {
+    let (row, z) = (SIDE.to_u64(), at[j].z)
+    std.f32.min((at[j - 1].z - z).abs(), (at[j + 1].z - z).abs()) + std.f32.min((at[j - row].z - z).abs(), (at[j + row].z - z).abs())
+}
+test "label: a walking figure is where its joints put it, and each spot leads back to where it was" {
+    provide { rhi.Host, rhi.Plat } {
+        assert rhi.Plat.open("test", SIDE, SIDE, 1) == 0
+        let f = plain()
+        let b = gfx.Batch.new(f)
+        // Hair has gaps between its strands, which this reckoning takes for solid.
+        let made = (try cast.make(cast.names()[0], cast.Options { without: ["hair"] })).ok()
+        let .Some(look) = made else {
+            assert false
+            return
+        }
+        let who = cast.Actor.new(mut b, move look)
+        let wall = b.add_mesh(geo.box(math.Vec3.new(9.0, 9.0, 0.5)), geo.Material {})
+        let m = who.cast.models[1].clone()
+        let shots: Vec<gfx.Shot> = []
+        let bodies: Vec<Vec<Vec<math.Vec3>>> = []
+        for i in 0..46u32 {
+            who.tick(cast.Act { go: anim.Move { forward: 1.4 } }, 1.0 / 60.0) { _x, _z => 0.0 }
+            // Two pictures, three steps apart.
+            if i != 42 && i != 45 { continue }
+            b.clear()
+            b.push(wall, placed_at(0.0, 0.0, -4.0))
+            who.draw_level(mut b, 1)
+            let eye = math.Vec3.new(1.9 + 0.01 * i.to_f32(), 1.3, 0.9)
+            shots.push(labelled(mut f, mut b, gfx.Camera { eye, target: math.Vec3.new(0.0, 0.9, -1.0) }, SIDE, SIDE, i.to_f64() / 60.0))
+            bodies.push(corners(m, who.at().to_mat4(), who.skin))
+        }
+        let (s, o) = (shots[1].clone(), shots[0].clone())
+        let id = 0u32
+        for t in f.label_things() { if t.class == "figure" { id = t.id } }
+        let now = traced(m, bodies[1], bodies[0], s.camera, SIDE)
+        let then = traced(m, bodies[0], bodies[0], o.camera, SIDE)
+        let (body, other, deep, flows, seen, false_seen, missed): (u32, u32, u32, u32, u32, u32, u32) = (0, 0, 0, 0, 0, 0, 0)
+        let (worst_z, worst): (f32, f32) = (0.0, 0.0)
+        for i in 0..now.len() {
+            let (x, y) = ((i % SIDE.to_u64()).to_f32() + 0.5, (i / SIDE.to_u64()).to_f32() + 0.5)
+            if (s.ids[i] == id) != (now[i].z < 900.0) { other += 1 }
+            if s.ids[i] != id || now[i].z > 900.0 { continue }
+            body += 1
+            if (s.depth[i] - now[i].z).abs() > 0.004 {
+                deep += 1
+                continue
+            }
+            worst_z = std.f32.max(worst_z, (s.depth[i] - now[i].z).abs())
+            let q = onto(o.camera, now[i].was)
+            let e = std.f32.max((x + s.flow[i * 3] - q.x).abs(), (y + s.flow[i * 3 + 1] - q.y).abs())
+            if e > 0.05 { flows += 1 } else { worst = std.f32.max(worst, e) }
+            // Whether that spot was in view then, by the same reckoning.
+            let j = (q.y.to_u32() * SIDE + q.x.to_u32()).to_u64()
+            let hidden = then[j].z < q.z - 0.05 - steep(then, j)
+            if s.flow[i * 3 + 2] == 1.0 {
+                seen += 1
+                if hidden { false_seen += 1 }
+            } else if !hidden && (then[j].z - q.z).abs() < 0.002 { missed += 1 }
+        }
+        dbg((body, other, deep))
+        dbg((flows, worst_z, worst))
+        dbg((seen, false_seen, missed))
+        // A pixel or two on a fold may fall to the other side of it.
+        assert body > 600 && other <= 2 && deep <= 3 && flows == 0 && worst_z < 0.002 && worst < 0.005
+        assert seen > 500 && seen < body && false_seen == 0 && missed <= 2
     }
 }
