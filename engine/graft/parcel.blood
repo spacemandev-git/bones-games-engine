@@ -1,0 +1,82 @@
+namespace graft
+
+/// One graft, read and checked: what it says about itself, its code if it has any, and its files.
+pub struct Parcel {
+    pub about: Manifest
+    /// A WebAssembly module, or nothing for a graft that only brings content.
+    pub code: Vec<u8> = []
+    /// What lies in `assets/`, by the names the game uses.
+    pub files: Vec<File> = []
+    /// 64 letters that stand for exactly this content. Players of one round need the same ones.
+    pub print: str = ""
+}
+pub struct File { pub name: str, pub data: Vec<u8> }
+
+const MOST_FILES: u64 = 4000
+const MOST_BYTES: u64 = 256_000_000
+const MOST_CODE: u64 = 8_000_000
+
+/// From the files of a folder, named from there on. Files it does not know, such as a README and the source, are passed over.
+pub fn Parcel.of(files: [File], from: str) -> Parcel fails { asset.Error } {
+    let p = Parcel { about: Manifest { name: "", game: "" } }
+    let found = false
+    for f in files {
+        if f.name == "graft.toml" {
+            p.about = Manifest.parse(std.text.from_utf8_lossy(f.data), "$from/graft.toml")?
+            found = true
+        } else if f.name == "code.wasm" {
+            if f.data.len() > MOST_CODE { fail asset.Error { message: "$from: its code is larger than ${MOST_CODE / 1_000_000} MB" } }
+            p.code = f.data.clone()
+        } else if f.name.starts_with("assets/") {
+            let name = f.name[7..f.name.len()].clone()
+            if name.is_empty() || name.contains("..") || name.contains("\\") || name.contains(":") || name.contains("//") || name.starts_with("/") { fail asset.Error { message: "$from: the file name \"${f.name}\" leads out of its folder" } }
+            p.files.push(File { name, data: f.data.clone() })
+        }
+    }
+    if !found { fail asset.Error { message: "$from has no graft.toml, so it is not a graft; `bones graft new` makes one" } }
+    if p.code.is_empty() && p.files.is_empty() { fail asset.Error { message: "$from has neither code nor assets yet; run bones graft build ${p.about.name}" } }
+    p.files.sort_by({ a, b => a.name.cmp(b.name) })
+    p.print = p.mark()
+    p
+}
+/// A packed graft, a file that ends in `.graft`.
+pub fn Parcel.open(move bytes: Vec<u8>, from: str) -> Parcel fails { asset.Error } {
+    let k = asset.Pack.open(move bytes) catch { _ => fail asset.Error { message: "$from is not a packed graft, or it is damaged; get it again, or pack it with bones graft pack" } }
+    if k.entries.len() > MOST_FILES { fail asset.Error { message: "$from has more than $MOST_FILES files" } }
+    let files: Vec<File> = []
+    let sum: u64 = 0
+    for e in k.entries {
+        // One by one: the sizes are what somebody wrote there.
+        if e.size > MOST_BYTES || sum + e.size > MOST_BYTES { fail asset.Error { message: "$from unpacks to more than ${MOST_BYTES / 1_000_000} MB" } }
+        sum += e.size
+        files.push(File { name: e.name.clone(), data: k.read(e.name) catch { _ => fail asset.Error { message: "$from is damaged at ${e.name}; get it again" } } })
+    }
+    Parcel.of(files, from)?
+}
+/// The bytes of a `.graft` file. The same graft gives the same bytes.
+pub fn Parcel.pack(p: Parcel) -> Vec<u8> {
+    let k = asset.Packer {}
+    k.add("graft.toml", .Text, p.about.text(), [])
+    if !p.code.is_empty() { k.add("code.wasm", .Bytes, p.code, []) }
+    for f in p.files { k.add("assets/${f.name}", asset.Kind.of(f.name), f.data, []) }
+    k.finish()
+}
+/// As `graft.toml`, without the comments of its author.
+pub fn Manifest.text(m: Manifest) -> str {
+    let out = ""
+    let n = m.clone()
+    for (k, v) in [("name", n.name), ("game", n.game), ("about", n.about), ("version", n.version), ("author", n.author)] { if !v.is_empty() { out.push("$k = ${toml.format_toml_string(v)}\n") } }
+    for (k, v) in [("asks", n.asks), ("after", n.after)] { if !v.is_empty() { out.push("$k = [${std.text.join([toml.format_toml_string(x) for x in v], ", ")}]\n") } }
+    out
+}
+fn Parcel.mark(p: Parcel) -> str {
+    let h = std.hash.Blake3.new()
+    add(mut h, "graft.toml", p.about.text())
+    add(mut h, "code.wasm", p.code)
+    for f in p.files { add(mut h, f.name, f.data) }
+    std.enc.hex_32(h.finish())
+}
+fn add(mut h: std.hash.Blake3, name: str, b: [u8]) {
+    h.update("${name.len()} $name ${b.len()}\n")
+    h.update(b)
+}
