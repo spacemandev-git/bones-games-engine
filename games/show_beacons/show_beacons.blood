@@ -28,10 +28,9 @@ pub struct Game {
     fire: vfx.Known
     torch: vfx.Known
     flame: vfx.Playing
-    yaw: f32 = 0.12
+    yaw: f32 = 0.42
     pitch: f32 = 0.05
-    /// Seconds without input; the keeper sets off alone until somebody takes over.
-    idle: f32 = 0.0
+    /// Somebody has taken over; until then the keeper walks alone.
     driven: bool = false
     carry: f32 = 0.0
     clock: f64 = 0.0
@@ -46,20 +45,22 @@ pub fn init() -> Game needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
     let view = terrain.View.new(f, map, terrain.ViewDesc { reach: 6000.0, mirror: false })
     let near = map.patch(-20.0, -20.0, 385, 1.0)
     let path = trail()
+    let away = path_map(path)
     let turf = foliage.Turf.new(f, near, foliage.TurfDesc { grass: v3(0.075, 0.082, 0.026), dry: v3(0.12, 0.10, 0.035), dirt: v3(0.115, 0.082, 0.052) }) { x, z =>
         let steep = 1.0 - near.normal(x, z).y
         let clear = 1.0
         for t in TOWERS { clear = std.f32.min(clear, soft(2.6, 5.0, std.f32.hypot(x - t.0, z - t.1))) }
         let bare = if clear < 1.0 { 1.0 } else { 0.0 }
-        let g = soft(0.24, 0.12, steep) * clear * soft(3.0, 7.0, near.height(x, z)) * soft(0.7, 1.7, beside(path, x, z).0 + noise(x, z, 77) * 0.35)
+        let g = soft(0.24, 0.12, steep) * clear * soft(3.0, 7.0, near.height(x, z)) * soft(0.7, 1.7, away.height(x, z) + noise(x, z, 77) * 0.35)
         (g, 0.0, bare * 0.5, g)
     }
     let t2 = rhi.Plat.now_ms()
-    let grass = foliage.Grass.new(f, turf, foliage.GrassDesc {})
+    let grass = foliage.Grass.new(f, turf, moor())
     let s = sky.Sky.new(mut f, sky.SkyDesc { steps: 72 })
     let sea = water.Water.new(f, water.WaterDesc { weather: water.Weather { wind: 8.0, wind_dir: 0.3, swell: 1.0 }, mirror: false, detail: 80.0 })
     sea.set_ground(map.heights, .None)
     let b = gfx.Batch.new(f)
+    let t3 = rhi.Plat.now_ms()
     let bake = model.Bake { ao_rays: 16, texture: 256 }
     let fx = vfx.Vfx.new(f, vfx.VfxDesc { particles: 65536 })
     fx.set_ground(near)
@@ -69,7 +70,7 @@ pub fn init() -> Game needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
     let flame = fx.play(torch, vfx.Place { pos: keeper.flame(), scale: 0.16 })
     let m_tower = made(mut b, TOWER, "", bake)
     let m_runes = [made(mut b, RUNES, "n=${i}", model.Bake { ao_rays: 0, texture: 0 }) for i in 0..5u32]
-    app.log("land ${t1 - t0} ms, turf ${t2 - t1} ms, rest ${rhi.Plat.now_ms() - t2} ms")
+    app.log("land ${t1 - t0} ms, turf ${t2 - t1} ms, sky and sea ${t3 - t2} ms, things ${rhi.Plat.now_ms() - t3} ms")
     let g = Game {
         app: a, agent: agent.Agent.open(), frame: f, batch: b, sky: s, sea, map, view, turf, grass, near, fx, ui: ui.Ui.new(), paint: ui.Painter.new(), pad: ui.Pad.new(), keeper, trail: path
         towers: [Tower { at: v3(t.0, map.heights.height(t.0, t.1), t.1), turn: t.1 * 0.7 } for t in TOWERS]
@@ -78,6 +79,18 @@ pub fn init() -> Game needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
     // WARP=seconds plays that long before the first picture, for tools.
     if app.env("WARP") is .Some(w) { for _i in 0..((std.num.parse_f64(w) ?? 0.0) * 60.0).to_u32() { g.tick(math.Vec2 { x: 0.0, y: 0.0 }, false) } }
     g
+}
+/// Pale bents, short turf and heather.
+fn moor() -> foliage.GrassDesc {
+    foliage.GrassDesc {
+        blades: [
+            foliage.Blade { height: 0.24, base: v3(0.030, 0.040, 0.010), tip: v3(0.115, 0.120, 0.036), lean: 0.6 }
+            foliage.Blade { height: 0.52, width: 0.0015, lean: 0.5, base: v3(0.060, 0.050, 0.020), tip: v3(0.300, 0.215, 0.100), weight: 0.7, patch: 11.0, seeds: 2.6 }
+            foliage.Blade { height: 0.30, vary: 0.3, width: 0.0024, lean: 0.2, base: v3(0.030, 0.028, 0.012), tip: v3(0.235, 0.070, 0.180), weight: 0.8, patch: 9.0, seeds: 4.5 }
+        ]
+        flowers: [foliage.Flower { color: v3(0.40, 0.11, 0.33), petals: 5, size: 0.011, height: 0.30, cup: 0.8, density: 60.0, patch: 9.0, eye: v3(0.30, 0.08, 0.22) }]
+        density: 420.0
+    }
 }
 fn wrap(a: f32) -> f32 { a - (a / 6.2831853 + 0.5).floor() * 6.2831853 }
 
@@ -174,7 +187,7 @@ pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
     eye.y = std.f32.max(eye.y, g.map.surface(eye.x, eye.z) + 0.5)
     let cam = g.agent.view(gfx.Camera { eye, target: head.sub(back.scale(3.0)), fov: 0.85 })
     let weather = sky.Weather { low: sky.CloudLayer { cover: 0.36, form: 0.5, base: 1300.0, height: 700.0 }, high: sky.Cirrus { cover: 0.5 }, haze: 1.6, fog: 0.0012, fog_falloff: 0.03, wind: v3(6.0, 0.0, -2.5), gust: 0.6 }
-    let env = g.sky.prepare(g.app.w, g.app.h, sky.View { time: g.app.time, eye: cam.eye, heavens: sky.Heavens.angles(24.0, 200.0), weather })
+    let env = g.sky.prepare(g.app.w, g.app.h, sky.View { time: g.app.time, eye: cam.eye, heavens: sky.Heavens.angles(1.6, 318.0), weather })
     let lights: Vec<gfx.Light> = []
     g.fx.lights(mut lights)
     g.frame.begin(g.app.w, g.app.h, g.app.time, cam, env, lights)

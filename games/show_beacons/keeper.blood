@@ -35,18 +35,44 @@ pub fn Keeper.new(f: gfx.Frame, mut b: gfx.Batch, at: math.Vec3, yaw: f32) -> Ke
         walker: anim.Walker { at, yaw }, cloak: cloth.World { air: cloth.Air { wind: v3(5.5, 0.0, -2.0), gust: 0.6 } }, drape: cloth.Drape.new(f), gaze: at
     }
     anim.to_world(k.rig, k.pose, mut k.world)
-    // The cloak is made round the resting body where it stands, and pinned to the chest.
+    // Hood and cloak are one cloth, made round the resting body: the hood goes with the head, the collar with the chest.
     let place = k.walker.place()
-    let chest = k.world[k.rig.find("chest").to_u64()]
+    let head = k.world[k.rig.find("head").to_u64()].p
     let neck = k.world[k.rig.find("neck").to_u64()].p
-    let left = place.point(v3(-0.25, neck.y + 0.005, 0.10))
-    let right = rotate(place.q, v3(1.0, 0.0, 0.0))
-    let down = rotate(place.q, v3(0.0, -0.97, 0.24))
-    let sheet = cloth.Body.grid(cloth.Sheet { w: 0.5, h: 1.28, spacing: 0.052, at: left, across: right, down, flare: 2.5, folds: 4.0, fold: 0.014 }, cloth.Fabric { self_collide: false, damping: 0.5, ..cloth.CAPE })
-    sheet.look = k.drape.look(cloth.Look { color: v3(0.23, 0.035, 0.022), lining: v3(0.10, 0.05, 0.025), pattern: .Hem, second: v3(0.55, 0.33, 0.10), scale: 0.03, w: 0.5, h: 1.28, sheen: 0.6, translucency: 0.25 })
-    sheet.pin_bone_where(0, place.mul(chest).to_mat4()) { p => p.y > left.y - 0.02 }
+    let sheet = cloth.Body.from_mesh(cloak(head, neck, place), cloth.Fabric { self_collide: false, damping: 0.6, density: 0.5, ..cloth.CAPE })
+    sheet.look = k.drape.look(cloth.Look { color: v3(0.105, 0.022, 0.016), lining: v3(0.05, 0.028, 0.018), rough: 0.95, sheen: 0.35, threads: 420.0, translucency: 0.12 })
+    let (rim, collar) = (place.p.y + neck.y + 0.03, place.p.y + neck.y - 0.075)
+    sheet.pin_bone_where(1, place.mul(k.world[k.rig.find("head").to_u64()]).to_mat4()) { p => p.y > rim }
+    sheet.pin_bone_where(0, place.mul(k.world[k.rig.find("chest").to_u64()]).to_mat4()) { p => p.y <= rim && p.y > collar }
     let _ = k.cloak.add(move sheet)
     k
+}
+/// A hooded cloak as a mesh in the world: rows from the crown to the hem, open at the front.
+fn cloak(head: math.Vec3, neck: math.Vec3, place: anim.Xf) -> geo.Mesh {
+    let m = geo.Mesh { name: "cloak" }
+    // Height, half width, half depth, middle in z, half opening in degrees.
+    let rows: Vec<(f32, f32, f32, f32, f32)> = [
+        (head.y + 0.235, 0.030, 0.050, 0.055, 62.0), (head.y + 0.205, 0.085, 0.115, 0.030, 58.0), (head.y + 0.14, 0.122, 0.148, 0.018, 54.0), (head.y + 0.06, 0.132, 0.152, 0.020, 50.0), (head.y - 0.02, 0.122, 0.135, 0.025, 44.0)
+        (neck.y + 0.045, 0.112, 0.112, 0.030, 34.0), (neck.y + 0.005, 0.155, 0.125, 0.030, 26.0), (neck.y - 0.045, 0.225, 0.145, 0.030, 24.0)
+    ]
+    for i in 0..18u32 {
+        let t = (i + 1).to_f32() / 18.0
+        rows.push((neck.y - 0.045 - 1.12 * t, 0.262 + 0.17 * t, 0.175 + 0.20 * t, 0.030 + 0.05 * t, 26.0 + 16.0 * t))
+    }
+    let across: u32 = 26
+    for r in rows { for i in 0..=across {
+        let half = (180.0 - r.4) / 57.29578
+        let a = (i.to_f32() / across.to_f32() * 2.0 - 1.0) * half
+        // Folds grow towards the hem.
+        let fold = 1.0 + 0.10 * (neck.y - r.0).max(0.0) * (a * 9.0).cos()
+        let _ = m.add(place.point(v3(a.sin() * r.1 * fold, r.0, a.cos() * r.2 * fold + r.3)), rotate(place.q, v3(a.sin(), 0.0, a.cos())), a * 0.3, neck.y - r.0)
+    } }
+    for j in 0..(rows.len() - 1).to_u32() { for i in 0..across {
+        let v = j * (across + 1) + i
+        m.tri(v, v + across + 1, v + 1)
+        m.tri(v + 1, v + across + 1, v + across + 2)
+    } }
+    m
 }
 fn rotate(q: math.Quat, v: math.Vec3) -> math.Vec3 { q.mul_vec3(v) }
 
@@ -68,7 +94,7 @@ pub fn Keeper.tick(mut k: Keeper, go: anim.Move, touch: bool, land: terrain.Map)
     for (a, b, r) in [("hips", "chest", 0.15f32), ("chest", "neck", 0.15), ("neck", "head", 0.09), ("arm_l", "fore_l", 0.06), ("arm_r", "fore_r", 0.06), ("thigh_l", "shin_l", 0.095), ("thigh_r", "shin_r", 0.095), ("shin_l", "foot_l", 0.07), ("shin_r", "foot_r", 0.07)] {
         hits.push(cloth.Collider.limb(k.joint(a), k.joint(b), r, math.Vec3.ZERO, math.Vec3.ZERO))
     }
-    let m = [place.mul(k.world[k.rig.find("chest").to_u64()]).to_mat4()]
+    let m = [place.mul(k.world[k.rig.find("chest").to_u64()]).to_mat4(), place.mul(k.world[k.rig.find("head").to_u64()]).to_mat4()]
     for b in mut k.cloak.bodies { b.pose_bones(m) }
     k.cloak.tick(hits)
 }
