@@ -60,12 +60,23 @@ pub trait World {
     fn tick(mut w: Self, mut s: net.Server, tick: u32);
 }
 pub struct RealmDesc { game, version, port, tick_rate = 20, players = 2000, server: net.ServerDesc, per_address, data = "realm-data", .. }
-pub fn serve<W: World>(d: RealmDesc, mut w: W)     // until told to stop (SIGTERM: closes the door, saves, says goodbye)
+pub fn serve<W: World>(d: RealmDesc, mut w: W) -> u8     // until told to stop (SIGTERM: closes the door, saves, says goodbye); the exit status
 
 // realm/visit.blood: the player's side; native and browser
 let v = realm.Visit.open("ws://127.0.0.1:47900", key, "market", 1, hello)   // udp://… natively; wss:// in browsers
 v.pump(now); v.client.drive(mut me, id, input); v.client.sample(id); v.tell(call, data, reliable); v.mail; v.flush(now); v.state()
 ```
+How it stands in `mmo` now (`games/realm_demo` is the smallest world, `games/realm_visitor` walks in it):
+- Blood's traits are pure, so a `World` reaches no files, clocks or threads: it hands out data, and `serve` or the program after `serve` does the rest.
+- Only the `entry` of a package may `provide { std.sys.Host }`, and whoever uses `rhi` links the graphics library: a server is a package of its own, `provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks } { realm.serve(desc, mut world) }`.
+- `serve` reads `--port --lan --players --per-address --data --stats --json`, or `REALM_PORT` and so on. `--players` and `--per-address` go up to 60,000.
+- `--stats FILE` appends every second `tick players late sent received | µs of each tick | µs summed: receive and open, World.tick, snapshots, seal and send`. Late: begun more than 5 ms after its time.
+- The same id admitted twice: the new one wins; the world sees `leave`, then `enter`; the old one is told so.
+- One session packet is one UDP packet, or one binary WebSocket message. Calls from 65000 are ours: 65530 snapshot, 65531 inputs (`Client.report`), and
+  65529, the gate's word to a visitor, reliable: byte 0 how (0 in, 1 no, 2 not now, 3 the server stops, 4 came in elsewhere), then for 0 the id (u32) and ticks a second (u8), else words. The hello goes with the handshake.
+- A visitor's program: `v.pump(now)`, then `for _ in 0..v.steps() { v.client.drive(mut me, v.uid, input) }`, `v.flush(now)`. `v.uid` is who we are, `v.words()` the state for the player.
+- Sessions and sockets are stand-ins (`standin.blood`, `sockets.blood`: not encrypted, this machine only) until `net/session.blood` and `ws` are in `mmo`.
+
 `net.Server` gets `tell` and an outbox that `serve` empties; `Server.pull` and `push` for `Room` remain.
 Exact Blood syntax (linear values, `needs`, `fails`) is the owners' to settle; keep names and meaning.
 
