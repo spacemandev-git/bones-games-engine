@@ -16,7 +16,7 @@ const drive = async id => {
   if (!id) return; await wait(500); document.querySelector(`[data-live="${id}"]`).click()
   for (let last; Date.now() - t0 < 50000; await wait(250)) {
     const l = live(), v = l?.querySelector('video'), w = l?.querySelector('iframe')?.contentWindow, now = !l ? 'closed' : v ? (v.currentTime > .3 ? 'film plays' : 'film waits') : l.classList.contains('ready') ? 'live' : 'loading'
-    if (now !== last) await tell({ after: ((Date.now() - t0) / 1000).toFixed(1), now, says: l?.querySelector('[role=status]').textContent, problem: w?.player?.problem, errors: w?.bones?.text?.().slice(0, 300) }); last = now
+    if (now + l?.querySelector("[role=status]").textContent !== last) await tell({ after: ((Date.now() - t0) / 1000).toFixed(1), now, says: l?.querySelector('[role=status]').textContent, problem: w?.player?.problem, errors: w?.bones?.text?.().slice(0, 300) }); last = now + l?.querySelector("[role=status]").textContent
     if (now === 'film plays') break
     if (now === 'live') {
       const k = w.document.getElementById('c'), box = w.document.getElementById('thumbs'), keys = [], n0 = w.bones.frames, t1 = Date.now(); for (const n of ['keydown', 'keyup']) w.addEventListener(n, e => keys.push(n[3] + e.code))
@@ -59,6 +59,14 @@ async function layout(engine, name, how, b) {
   const f = [r.wide > 0 && `scrolls sideways by ${r.wide}`, r.cut.length && `cut off: ${r.cut}`, how.hasTouch && r.boxes.length && `scrolls inside: ${r.boxes}`, r.small.length && `small targets: ${r.small}`, r.tiny.length && `tiny text: ${r.tiny}`, r.jumps > .02 && `layout jumps ${r.jumps}`, ...wrong].filter(Boolean)
   say(!f.length, `${engine} ${name}`, [...f, `${Math.round(first / 1000)} KB at first, ${Math.round(sum / 1000)} KB after reading it all, ${r.tall} high`].join('; ')); await c.close()
 }
+/** Browsers do not time a picture that fills the window, so this takes the end of its loading.
+ *  A middling phone on 4G: 1.6 Mbit/s, 150 ms, a processor four times slower. The opening picture within 2.5 s, under 1 MB. */
+async function speed(b) {
+  const c = await b.newContext(phone(390, 664)), p = await c.newPage(), cdp = await c.newCDPSession(p); let sum = 0
+  await cdp.send('Network.enable'); cdp.on('Network.loadingFinished', e => { sum += e.encodedDataLength }); await cdp.send('Network.emulateNetworkConditions', { offline: false, latency: 150, downloadThroughput: 2e5, uploadThroughput: 9e4 }); await cdp.send('Emulation.setCPUThrottlingRate', { rate: 4 })
+  await p.addInitScript(() => { new PerformanceObserver(l => { const e = l.getEntries().at(-1); window.text = Math.round(e.startTime) }).observe({ type: 'largest-contentful-paint', buffered: true }); window.jumps = 0; new PerformanceObserver(l => l.getEntries().forEach(e => { window.jumps += e.value })).observe({ type: 'layout-shift', buffered: true }) })
+  await p.goto(home); await p.waitForTimeout(2500); const r = await p.evaluate(async () => { const i = document.querySelector('.hero img'); await i.decode(); const e = performance.getEntriesByName(i.currentSrc)[0]; return { text, jumps, picture: Math.round(e.responseEnd), name: i.currentSrc.split('/').pop() } }); say(r.picture < 2300 && sum < 1e6 && r.jumps < .02, 'speed on slow 4G', `text after ${r.text} ms, ${r.name} all there after ${r.picture} ms, ${Math.round(sum / 1000)} KB before the first tap, layout jumps ${r.jumps.toFixed(3)}`); await c.close()
+}
 // How a demo ends up: [name, browser, size, address, what to break before the page starts, what must come].
 const strip = () => { delete Navigator.prototype.gpu }
 const noAdapter = () => { navigator.gpu.requestAdapter = async () => null }
@@ -96,6 +104,7 @@ async function demo([name, engine, how, id, query, broken, want], b) {
 }
 const open = {}, of = e => open[e] ??= e === 'webkit' ? webkit.launch() : launch(), jobs = []
 for (const e of ['chromium', 'webkit']) for (const [n, how] of sizes) if (`${e} ${n}`.includes(only)) jobs.push(async () => layout(e, n, how, await of(e)))
+if ('speed'.includes(only)) jobs.push(async () => speed(await of('chromium')))
 for (const c of cases) if (`demo ${c[0]}`.includes(only)) jobs.push(async () => demo(c, await of(c[1])))
 await Promise.all(Array.from({ length: 4 }, async () => { for (let j; (j = jobs.shift());) { let late; await Promise.race([j().catch(e => say(false, 'a check', e.message.split('\n')[0])), new Promise(r => { late = setTimeout(() => r(say(false, 'a check', 'took over 70 s')), 70000) })]); clearTimeout(late) } }))
 for (const b of Object.values(open)) await (await b).close(); srv.close(); console.log(bad ? `${bad} failed` : 'all good'); process.exit(bad ? 1 : 0)

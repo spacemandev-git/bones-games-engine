@@ -128,10 +128,12 @@ all('.copy').forEach(c => { const b = $('button', c), t = $('code', c).textConte
       if (button) q.set('button', button); if (light) { q.set('BONES_LIGHT', '1'); q.set('pixels', phone ? '700000' : '1100000') }
       f = document.createElement('iframe'); f.title = name; f.allow = 'autoplay; fullscreen; gamepad'; f.src = `demo/${id}/index.html?${q}`; screen.append(f); hush(); tell(`Loading ${name}`)
       const inset = () => { const s = getComputedStyle(box), n = k => s.getPropertyValue(k).trim() || '0px'; player()?.safe?.(n('--sl'), n('--sr'), n('--sb')) }
-      const t0 = performance.now(); let got = 0, gotAt = t0, loaded, first, seen = 0, seenAt, slow = 0, checked = false
+      let t0 = performance.now(), got = 0, gotAt = t0, loaded, last = t0, first, seen = 0, seenAt, slow = 0, checked = false
       const here = f
       t = setInterval(() => {
         const p = player(), now = performance.now(); if (f !== here) return
+        // A page that nobody sees draws nothing: that time does not count.
+        const gap = now - last; last = now; if (document.hidden) { t0 += gap; gotAt += gap; if (loaded) loaded += gap; if (first) first += gap }
         if (!p) { if (now - t0 > 20000) roll('The demo did not arrive, so here is a film of it.', true); return }
         if (p.problem) { console.warn(`${id}: ${p.problem}`); return roll(first ? 'The live demo stopped, so here is a film of it.' : NO, !!first) }
         const n = p.frames()
