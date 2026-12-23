@@ -42,6 +42,9 @@ Everything that shaping makes of them comes along: joined forms, ligatures, reor
 characters of the texts the font lacks, and what the font says about its licence. Fonts under the SIL Open Font License may have a Reserved Font Name, which a changed
 font must not use: `--name` gives another. In code: `letters.cut(name, bytes, letters.Keep { chars })`.
 
+**The licence goes beside the font**, as `OFL.txt` or `LICENSE.txt` in the same folder of `assets`. `tools/pack.sh` copies it into `licences/` of the release, where players can
+read it, and names every font that has none.
+
 - Give `--range 20-7e` besides the texts: words put together in code and capitals made by `TextStyle.upper` stand in no text file. The space, digits, hyphens, full stop,
   ellipsis and H are always kept, because lines are measured and cut off by them.
 - For Japanese, Chinese and Korean use `--text`. `--script Jpan` (also `Hans`, `Hant`, `Kore`) works, but keeps thousands of letters and saves little.
