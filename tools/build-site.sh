@@ -2,7 +2,8 @@
 # tools/build-site.sh [--demos] OUT: puts the web site, ready to publish, into the new or empty folder OUT.
 # site/ is the source. The public address stands in site/address.txt and nowhere else. SITE_ADDRESS=https://… tries another one.
 # --demos first builds the live demos again (tools/build-web.sh) and stores them in site/demo, to be committed.
-# Without it the stored ones are used, so that publishing needs no Blood toolchain.
+# The trailer appears on the page when site/video/trailer.mp4 exists.
+# Without --demos the stored ones are used, so that publishing needs no Blood toolchain.
 set -eu
 cd "$(dirname "$0")/.."; here=$PWD
 demos=; [ "${1:-}" = --demos ] && { demos=1; shift; }
@@ -21,6 +22,7 @@ a=${SITE_ADDRESS:-$(cat site/address.txt)}; a=${a%/}
 case $a in http://*|https://*) ;; *) echo "not an address: $a" >&2; exit 1;; esac
 for f in index.html sitemap.xml; do sed -e "s|@ADDRESS@|$a|g" "site/$f" > "$out/$f"; done
 sed "s|href=\"index.html\"|href=\"$a/\"|" site/404.html > "$out/404.html"
+if [ -f site/video/trailer.mp4 ]; then sed '/id="trailer"/s/ hidden>/>/' "$out/index.html" > "$out/index.tmp" && mv "$out/index.tmp" "$out/index.html"; fi
 echo "Sitemap: $a/sitemap.xml" > "$out/robots.txt"
 big=$(find "$out/img" -size +400k); [ -z "$big" ] || { echo "over 400 KB: $big" >&2; exit 1; }
 echo "$out ($(du -sk "$out" | cut -f1) KB) for $a"

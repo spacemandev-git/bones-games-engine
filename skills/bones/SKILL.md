@@ -135,7 +135,7 @@ do heavy generation once at start, or bake it. Details and hosting: [references/
 ## 8. What the engine cannot do
 
 Say this to the user early instead of working around it in silence:
-- Games have run so far only on macOS on Apple silicon and in Chromium. Linux builds and passes the tests that need no graphics card, no more. Windows is unrun. No consoles, no phone apps; phone browsers are untested.
+- Games have run so far only on macOS on Apple silicon and in Chromium. Linux builds and passes the tests that need no graphics card, no more. Windows has no build yet. No consoles, no phone apps; phone browsers are untested.
 - No speech synthesis and no lip-sync from recordings. No hardware ray tracing. No visual editor.
 - `net` needs a relay you run yourself for play across the internet. There are no accounts, matchmaking or stores.
 - Generated people are stylised, not realistic. `describe` functions follow fixed rules and skip words they do not know: read what they say they understood.

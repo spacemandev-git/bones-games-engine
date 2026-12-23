@@ -60,7 +60,7 @@ For a reference, `VFX_DO=fit VFX_REF=…` searches for settings first (2 to 2.5 
 ## Sounds
 
 ```sh
-MIXER_OFFLINE=build/snd MIXER_ONLY=words build/mixer_demo       # every described sound as .wav, one picture of them, and report.txt
+mkdir -p build/snd; MIXER_OFFLINE=build/snd MIXER_ONLY=words build/mixer_demo       # every described sound as .wav, one picture of them, and report.txt
 MIXER_FILE=some.wav build/mixer_demo                            # describes a file in words and numbers
 ```
 You cannot hear it: read the description (length, loudness, brightness, attack) and look at the spectrogram. Ask the user to listen before you call a sound finished.

@@ -203,7 +203,7 @@ From start to finish: [docs/AGENTS_GUIDE.md](docs/AGENTS_GUIDE.md). Rules of thi
 | macOS, Apple silicon | Works. Everything here was made and measured on it. |
 | Browser: Chromium | Works, through WebGPU. One thread. |
 | Linux, x86-64 and arm64 | Builds, and passes every test that needs no graphics card. Games have not been confirmed to run. |
-| Windows | The code exists and has never been run. The agent link and `net` have no Windows support yet. |
+| Windows | No build yet. |
 | Other browsers, phones | Never tried. |
 | Consoles | No. |
 
