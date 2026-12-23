@@ -19,6 +19,25 @@ o.end()                                         // send
 Replication (`RoomDesc { authoritative: true }`): server `pull`, `input(uid)`, `put(id, kind, owner, x, z, fields)`, `look`, `push`; client `pull`, `drive` (own entity: predict and reconcile through `Mover`), `sample` (others: interpolated), `push`.
 `Rollback`, `Link`, `Server` and `Client` know no sockets; `SimNet` acts out latency, jitter, loss, reordering and repeats for tests.
 
+**Thousands in one world.** One `Server` without a room; `realm.serve` does all this for you, with sockets and logins.
+```blood
+let s = net.Server.new(net.ServerDesc { radius: 80.0, budget: 1000, shape: net.Shape.of([net.Field {}, net.Field {}, net.Field { least: 0, most: 359 }, net.Field { rare: true }]) })
+let _ = s.hear(uid, report)                     // each tick: what each client's `report` said
+s.tick += 1                                     // then simulate with `input(uid)`, `put` what changed, `look` for everybody
+for uid in here { s.ask(uid) }                  // who gets a snapshot in this tick
+s.prepare()
+let stage = s.stage
+par.chunks(mut s.viewers, 8) { _, mut some => net.write_all(stage, mut some) }   // the same bytes on any number of threads
+for uid in here { for p in s.take(uid) { .. } } // send each packet by itself, unreliably
+for w in std.mem.take(mut s.outbox) { .. }      // what `tell` has for them
+```
+`publish` does the middle part on one thread. `forget(uid)` when somebody leaves; `remove(id)` takes their things away.
+- **What goes first:** what is near, in view (`look_from`) and has waited longest; everything gets its turn. Far things come every `far_every` ticks. `kind(k, Kind { weight, reach })` makes a kind matter more or be seen from less far; `most` caps how many one player sees.
+- **Always seen:** their own things, and with `Place.group` those of their group. `Place.layer` keeps floors or instances apart; `ServerDesc.height` limits what is seen above and below.
+- **Lost packets** need no waiting: each thing is the difference from a state the client surely has. A `budget` above `packet` (1150 bytes) makes several packets, and each can be read when the others are lost.
+- **`Shape`** says how many bits a number needs and which are `rare` (name, clothes): those travel only when they change.
+- **Clients** call `Client.show(mut seen)` once a frame for everything in view; it allocates nothing once `seen` has grown.
+
 **Viewers.** Any number can watch a match through a relay; the host sends each packet once. They are not in the room and cannot slow it down.
 ```blood
 let _ = o.present(round << 32 | tick, state)            // host: up to 1080 bytes; `Rollback.state_at` gives states that will not change any more
@@ -53,8 +72,18 @@ M4, while other builds kept the load near 36, so times are upper bounds. `BONES_
 |---|---|---|---|---|
 | CPU ms | 0.003 | 0.06 | 0.42 | 4.7 |
 
-Replication: 2000 things, half moving, 220 in view: 660 bytes and 0.17 ms per snapshot per viewer.
-1024 viewers in one crowd (4096 things, half of them moving, about 185 near each, on a busy Linux machine, one thread): 16 ms a tick for all snapshots, 850 bytes each. One `Server` holds that many; a room holds 16 players, and the relay adds 1,024 viewers to each (below).
+Replication, `net_bench`: 50,000 things on 1,700 x 1,700 m, everybody walking, radius 80 m, 1,000 bytes at most, all snapshots of one tick. Simulated without sockets on a 20-core ARM Linux machine whose load was 57 to 68, so times are upper bounds; medians of 25 ticks.
+
+| players | 8 threads, best tenth | bytes each | server memory each |
+|---|---|---|---|
+| 1,000 spread out | 6.1, 4.2 ms | 244 | 28 KB |
+| 1,000, half of them in one 40 m square | 8.2, 6.0 ms | 561 | 52 KB |
+| 1,000 in the square | 10, 8.8 ms | 888 | 78 KB |
+| 2,000 spread out; in the square | 15, 9.1; 29, 22 ms | 245; 898 | 28; 89 KB |
+| 4,000 spread out; in the square | 18, 13; 47, 38 ms | 250; 910 | 28; 106 KB |
+
+On one thread the first two take 21 to 24 and 27 to 31 ms; the version before took 84 to 92 and 96 to 100 ms, with 827 bytes. A client reads a snapshot in 14 to 25 us with 220 in view and in 42 to 103 us with 420.
+500 in one square with 1,000 bytes, 80 ms and 1 % loss: what a client has of its neighbours is 0.6 ticks old on average, 10 at most. Somebody who comes into a crowd sees the nearest first and the last a few snapshots later.
 `net_demo` at 1920x1080: 1.1 ms GPU for the whole frame, shadows included, on an M4 Max at full clock (measured as in `engine/gfx/README.md`).
 
 | relay, 60 s, 16 players (each 900 packets/s) | no viewers | 1,024 viewers and 16 who never read |
