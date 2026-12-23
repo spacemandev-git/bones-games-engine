@@ -1,0 +1,294 @@
+/// What strangers may try, on real sockets: each limit of `ServerDesc` is reached here once.
+namespace ws
+
+/// Someone who speaks TCP and otherwise does as they like.
+struct Stranger { fd: i32, got: std.bytes.Bytes, gone: bool = false }
+fn stranger(s: Server) -> Stranger needs { std.sys.Net } fails { std.sys.IoError } {
+    let f = match move std.sys.Net.connect_start(std.sys.SocketAddr.localhost(s.port()))? {
+        .Connected { fd } => fd,
+        .InProgress { fd } => fd,
+    }
+    Stranger { fd: std.os.into_raw(move f), got: std.bytes.Bytes.new() }
+}
+/// How many of the bytes went out.
+fn Stranger.tell(mut t: Stranger, data: [u8]) -> u64 needs { std.sys.Net } {
+    let b = std.bytes.Bytes.new()
+    b.push_bytes(data)
+    transmit(t.fd, b) ?? 0
+}
+fn Stranger.listen(mut t: Stranger) needs { std.sys.Net } {
+    while !t.gone {
+        let n = receive(t.fd, mut t.got, 65536) catch { std.sys.IoError { kind, .. } => {
+            t.gone = kind != .WouldBlock
+            return
+        } }
+        t.gone = n == 0
+    }
+}
+/// A stranger who has been let in.
+fn member(mut s: Server, mut all: Vec<Event>) -> Stranger needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.tasks.Tasks, std.os.Libc } fails { std.sys.IoError } {
+    let t = stranger(s)?
+    let _ = t.tell(std.bytes.of_str("${ASK}\r\n"))
+    let n = all.len()
+    pass(mut s, 1000, mut all) { all => all.len() > n }
+    t
+}
+/// Lets the server work until something is so, or for `ms`.
+fn pass(mut s: Server, ms: u64, mut all: Vec<Event>, until: |Vec<Event>| -> bool) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.tasks.Tasks, std.os.Libc } {
+    let end = now_ms() + ms
+    let some: Vec<Event> = []
+    while now_ms() < end && !until(all) {
+        s.wait(5, mut some) ?? ()
+        all.append_move(std.mem.take(mut some))
+    }
+}
+/// The code each connection was closed with, in order.
+fn codes(all: Vec<Event>) -> Vec<u16> {
+    let v: Vec<u16> = []
+    for e in all { if e is .Closed { code, .. } { v.push(code) } }
+    v
+}
+fn messages(all: Vec<Event>) -> u64 { all.count { e => e is .Message { .. } } }
+
+test "whoever greets too slowly has to go, also byte by byte" {
+    provide { std.sys.Host, std.tasks.PoolTasks, std.os.Libc } {
+        let s = Server.open(ServerDesc { greet_ms: 300 })?
+        let all: Vec<Event> = []
+        let t = stranger(s)?
+        let began = now_ms()
+        let k: u64 = 0
+        while !t.gone && now_ms() < began + 3000 {
+            let _ = t.tell(std.bytes.of_str(ASK)[k % ASK.len()..][..1])
+            k += 1
+            pass(mut s, 10, mut all) { _ => false }
+            t.listen()
+        }
+        assert t.gone && now_ms() < began + 1500 && s.count() == 0 && all.is_empty()
+        shut(t.fd)
+        s.stop()
+    }
+}
+test "half-open connections make room for those who mean it" {
+    provide { std.sys.Host, std.tasks.PoolTasks, std.os.Libc } {
+        let s = Server.open(ServerDesc { greeting: 20, connections: 40, per_address: 1000 })?
+        let all: Vec<Event> = []
+        let half: Vec<Stranger> = []
+        for k in 0..200u32 {
+            half.push(stranger(s)?)
+            if k % 20 == 19 { pass(mut s, 5, mut all) { _ => false } }
+        }
+        let t = member(mut s, mut all)?
+        assert all.len() == 1 && s.count() <= 20 && s.full >= 180
+        // Also when every place is taken by them.
+        for h in half { shut(h.fd) }
+        shut(t.fd)
+        s.stop()
+    }
+}
+test "a request without end, and one that is refused" {
+    provide { std.sys.Host, std.tasks.PoolTasks, std.os.Libc } {
+        let s = Server.open(ServerDesc { origins: ["https://game.example"], page: "all is well\n" })?
+        let all: Vec<Event> = []
+        for (ask, start) in [("GET / HTTP/1.1\r\nX: ${"x".repeat(9000)}", "HTTP/1.1 431 "), ("${ASK}\r\n", "HTTP/1.1 403 "), ("GET / HTTP/1.1\r\nHost: a\r\n\r\n", "HTTP/1.1 200 "), ("\r\n\r\n", "HTTP/1.1 400 ")] {
+            let t = stranger(s)?
+            let _ = t.tell(std.bytes.of_str(ask))
+            let end = now_ms() + 2000
+            while !t.gone && now_ms() < end {
+                pass(mut s, 5, mut all) { _ => false }
+                t.listen()
+            }
+            assert t.gone && std.bytes.starts_with(t.got, std.bytes.of_str(start))
+            shut(t.fd)
+        }
+        pass(mut s, 500, mut all) { _ => false }
+        assert all.is_empty() && s.count() == 0
+        s.stop()
+    }
+}
+test "whoever does not take what is sent is refused more, and then closed" {
+    provide { std.sys.Host, std.tasks.PoolTasks, std.os.Libc } {
+        let s = Server.open(ServerDesc { max_waiting: 100000, behind_ms: 400, send_buffer: 8192 })?
+        let all: Vec<Event> = []
+        let t = member(mut s, mut all)?
+        let .Opened(id) = all[0] else { assert false; return }
+        let body = letters(10000)
+        let refused: u64 = 0
+        let end = now_ms() + 5000
+        while codes(all).is_empty() && now_ms() < end {
+            if !s.send(id, body) { refused += 1 }
+            assert s.waiting(id) <= 100000
+            pass(mut s, 5, mut all) { _ => false }
+        }
+        assert refused > 0
+        assert codes(all) == [1008u16] && s.count() == 0 && s.held == 0
+        shut(t.fd)
+        s.stop()
+    }
+}
+test "a message that never ends, and a goodbye that nobody answers" {
+    provide { std.sys.Host, std.tasks.PoolTasks, std.os.Libc } {
+        let s = Server.open(ServerDesc { behind_ms: 300, bye_ms: 300 })?
+        let all: Vec<Event> = []
+        let t = member(mut s, mut all)?
+        let end = now_ms() + 3000
+        let _ = t.tell(raw(0x02, b"a"))
+        while codes(all).is_empty() && now_ms() < end {
+            let _ = t.tell(raw(0x00, b"a"))
+            pass(mut s, 20, mut all) { _ => false }
+        }
+        assert codes(all) == [1008u16] && s.count() == 0
+        let u = member(mut s, mut all)?
+        if all[all.len() - 1] is .Opened(id) { s.close(id, 4000, "bye") }
+        pass(mut s, 200, mut all) { _ => false }
+        assert s.count() == 1 && codes(all) == [1008u16, 4000]
+        pass(mut s, 700, mut all) { _ => false }
+        assert s.count() == 0
+        shut(t.fd)
+        shut(u.fd)
+        s.stop()
+    }
+}
+test "silence is asked for a sign of life, and then ends the connection" {
+    provide { std.sys.Host, std.tasks.PoolTasks, std.os.Libc } {
+        let s = Server.open(ServerDesc { ping_ms: 200, silent_ms: 700 })?
+        let all: Vec<Event> = []
+        let t = member(mut s, mut all)?
+        let c = Client.dial("ws://127.0.0.1:${s.port()}")
+        let none: Vec<Vec<u8>> = []
+        let end = now_ms() + 1800
+        while now_ms() < end {
+            pass(mut s, 5, mut all) { _ => false }
+            c.poll(now_ms(), mut none)
+        }
+        t.listen()
+        assert codes(all) == [1006u16] && s.count() == 1 && c.state() == .Open
+        assert std.bytes.ends_with(t.got, [0x89u8, 0])
+        shut(t.fd)
+        c.stop()
+        s.stop()
+    }
+}
+test "a flood of tiny frames is slowed down, loses nothing and holds up nobody" {
+    provide { std.sys.Host, std.tasks.PoolTasks, std.os.Libc } {
+        let s = Server.open(ServerDesc { rate: 70000 })?
+        let all: Vec<Event> = []
+        let t = member(mut s, mut all)?
+        let c = Client.dial("ws://127.0.0.1:${s.port()}")
+        let tiny = raw(0x82, [])
+        let many: Vec<u8> = []
+        for _ in 0..100000u32 { many.append_copy(tiny) }
+        let sent: u64 = 0
+        let got: Vec<Vec<u8>> = []
+        let began = now_ms()
+        let some: Vec<Event> = []
+        let (flood, echoes): (u64, u64) = (0, 0)
+        while now_ms() < began + 1500 {
+            sent += t.tell(many[sent % 6..])
+            c.poll(now_ms(), mut got)
+            echoes += got.len()
+            let _ = c.send(b"still there?")
+            s.wait(1, mut some)?
+            for e in some { if e is .Message { id, data } { if data.is_empty() { flood += 1 } else { let _ = s.send(id, data) } } }
+        }
+        // 1000 a second and as many at once, and what one read brings in.
+        assert flood >= 1000 && flood < 7000 && echoes > 100 && s.count() == 2
+        shut(t.fd)
+        c.stop()
+        s.stop()
+    }
+}
+test "all connections together hold only so much" {
+    provide { std.sys.Host, std.tasks.PoolTasks, std.os.Libc } {
+        let s = Server.open(ServerDesc { memory: 300000 })?
+        let all: Vec<Event> = []
+        let some: Vec<Stranger> = []
+        // Claims alone cost nothing.
+        for _ in 0..12u32 {
+            let t = member(mut s, mut all)?
+            let _ = t.tell([0x02u8, 0xff, 0, 0, 0, 0, 0, 1, 0, 0, 1, 2, 3, 4])
+            some.push(t)
+        }
+        pass(mut s, 50, mut all) { _ => false }
+        assert s.count() == 12 && s.held < 10000
+        for t in mut some { let _ = t.tell(letters(50000)) }
+        pass(mut s, 300, mut all) { _ => false }
+        assert s.held <= 300000 && s.count() < 12 && s.count() >= 3 && codes(all).all { c => c == 1008 }
+        for t in some { shut(t.fd) }
+        s.stop()
+        assert s.held == 0
+    }
+}
+test "a connection may break off at any byte" {
+    provide { std.sys.Host, std.tasks.PoolTasks, std.os.Libc } {
+        let s = Server.open(ServerDesc { per_address: 1000 })?
+        let all: Vec<Event> = []
+        let talk = std.bytes.of_str("${ASK}\r\n").clone()
+        let head = talk.len()
+        talk.append_copy(raw(0x02, b"one"))
+        talk.append_copy(raw(0x89, b"?"))
+        talk.append_copy(raw(0x80, letters(130)))
+        talk.append_copy(raw(0x88, [0x03u8, 0xe8]))
+        for k in 0..=talk.len() {
+            let t = stranger(s)?
+            let _ = t.tell(talk[..k])
+            shut(t.fd)
+            if k % 16 == 15 { pass(mut s, 2, mut all) { _ => false } }
+        }
+        pass(mut s, 2000, mut all) { all => codes(all).len() == talk.len() - head + 1 }
+        pass(mut s, 50, mut all) { _ => false }
+        assert s.count() == 0 && s.held == 0 && s.greeting == 0
+        // Opened and closed once each, in this order; the whole message only came when it was whole.
+        let open: Set<u64> = Set.new()
+        for e in all {
+            match e {
+                .Opened(id) => { assert open.insert(id) }
+                .Closed { id, .. } => { assert open.remove(id) }
+                .Message { id, .. } => { assert open.contains(id) }
+                _ => {}
+            }
+        }
+        assert open.is_empty() && codes(all).len() == talk.len() - head + 1 && messages(all) == 9
+        s.stop()
+    }
+}
+test "behind a proxy, whoever calls is who the proxy says" {
+    provide { std.sys.Host, std.tasks.PoolTasks, std.os.Libc } {
+        let s = Server.open(ServerDesc { proxy: "x-forwarded-for", per_address: 1 })?
+        let all: Vec<Event> = []
+        let some: Vec<Stranger> = []
+        for (header, start) in [("X-Forwarded-For: 9.9.9.9, 10.0.0.1\r\n", "HTTP/1.1 101"), ("X-Forwarded-For: 10.0.0.2\r\n", "HTTP/1.1 101"), ("X-Forwarded-For: 10.0.0.1\r\n", "HTTP/1.1 429"), ("", "HTTP/1.1 400")] {
+            let t = stranger(s)?
+            let _ = t.tell(std.bytes.of_str("${ASK}${header}\r\n"))
+            let end = now_ms() + 2000
+            while t.got.is_empty() && now_ms() < end {
+                pass(mut s, 5, mut all) { _ => false }
+                t.listen()
+            }
+            assert std.bytes.starts_with(t.got, std.bytes.of_str(start))
+            some.push(t)
+        }
+        if all[0] is .Opened(id) { assert s.address_of(id) == (address("10.0.0.1") ?? 1) } else { assert false }
+        for t in some { shut(t.fd) }
+        s.stop()
+    }
+}
+test "datagrams that are too long do not come in, and only so many wait to go out" {
+    provide { std.sys.Host, std.tasks.PoolTasks, std.os.Libc } {
+        let s = Server.open(ServerDesc { max_datagram: 100 })?
+        let all: Vec<Event> = []
+        let u = std.sys.bind_udp(std.sys.SocketAddr.localhost(0))?
+        defer std.sys.Net.close_quiet(move u)
+        let to = place(0x7f000001, std.sys.Net.local_port(u)?)
+        for n in [101u64, 100, 2000, 0, 1] { let _ = std.sys.Net.send_to(u, std.sys.SocketAddr.localhost(s.port()), letters(n))? }
+        pass(mut s, 300, mut all) { _ => false }
+        assert all.len() == 3
+        for (k, n) in [(0u64, 100u64), (1, 0), (2, 1)] { if all[k] is .Datagram { from, data } { assert from == to && data == letters(n) } else { assert false } }
+        let body = letters(1000)
+        let took: u64 = 0
+        while took < 10000 && s.udp_send(to, body) { took += 1 }
+        assert took == MAIL / 1000
+        s.flush()
+        assert s.udp_send(to, body) && s.mail.cap() < 65536
+        s.stop()
+    }
+}
