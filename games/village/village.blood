@@ -5,7 +5,7 @@ namespace village
 /// Settings, from the environment or the page's address: QUALITY=low|medium|high, LANG_=de, BOT=1 plays by itself, FAST=n
 /// runs n ticks a frame, SKIP=n starts n seconds into the bot's evening (-1: at the film), TYPE=file lets the bot play
 /// with keys and mouse and writes them down for `BONES_SCRIPT` and the playtester, REEL=n films a play-through with a picture
-/// every n seconds, VIEWS="name x,y,z x,y,z dusk; …" films places, BONES_RECORD and BONES_REPLAY keep and show a run.
+/// every n seconds, SCREENS=1 checks and films every screen, VIEWS="name x,y,z x,y,z dusk; …" films places, BONES_RECORD and BONES_REPLAY keep and show a run.
 pub struct Game {
     app: app.App
     agent: agent.Agent
@@ -19,6 +19,8 @@ pub struct Game {
     actions: logic.Actions
     tape: logic.Recorder
     began: bool = false
+    /// Physics and paths have run already, before the first tick.
+    used: bool = false
     clock: logic.Clock = logic.Clock {}
     pilot: Pilot = Pilot {}
     bot: bool = false
@@ -111,7 +113,10 @@ pub fn init() -> Game needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
     }
     if g.bot || g.views.len() > 0 || g.tape.mode != .Off || g.agent.on || app.env("PLAY").is_some() || !g.script.is_empty() { g.hud.page = .Play }
     let skip = number("SKIP", 0.0)
-    if skip != 0.0 { g.skip(if skip < 0.0 { 60000 } else { (skip * 60.0).to_u32() }) }
+    if skip != 0.0 {
+        g.used = true
+        g.skip(if skip < 0.0 { 60000 } else { (skip * 60.0).to_u32() })
+    }
     for q in bad { app.log("village: ${q}") }
     app.log("ready in ${(rhi.Plat.now_ms() - t0).round()} ms")
     g
@@ -205,8 +210,10 @@ pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
     if g.reel > 0 { return g.film_play() }
     if g.tape.mode == .Off { if g.watch.poll() is .Some(t) { if g.app.frame > 5 { g.edited(t) } } }
     if !g.began && g.tape.ready() {
+        let was = logic.hash(g.sim)
         g.tape.begin(mut g.sim, mut g.actions)
-        g.live = Live.new(g.place, g.book, g.sim)
+        // A tape may begin with another evening, and a skipped one has moved the crowd: physics and paths start afresh.
+        if g.used || logic.hash(g.sim) != was { g.live = Live.new(g.place, g.book, g.sim) }
         g.began = true
     }
     let t0 = std.perf.now_ns()
@@ -395,6 +402,11 @@ pub fn main() -> u8 {
             return 0
         }
         let g = init()
+        if app.env("SCREENS").is_some() {
+            let n = g.screens()
+            app.log("${n} mistakes on screens")
+            return if n > 0 { 1 } else { 0 }
+        }
         let least: Vec<f32> = Vec.filled(33, 1000.0f32)
         while !g.app.quit {
             frame(mut g)
@@ -402,6 +414,8 @@ pub fn main() -> u8 {
                 if t > 0.0 { least[k.to_u64()] = least[k.to_u64()].min(t) } } }
         }
         g.tape.close()
+        // The film has no keys: one last still mouse keeps a player of the script there until the end.
+        if !g.script.is_empty() { g.typed.push("${g.app.frame + 30} ${app.EV_MOUSE_DELTA} 0 0 0\n") }
         if !g.script.is_empty() { if rhi.Plat.file_write(g.script, g.typed) != 0 { app.log("cannot write ${g.script}") } }
         let s = "gpu ms, least:"
         for k in 1..33u64 { if least[k] < 999.0 { s.push("  $k: ${(least[k] * 100.0).round() / 100.0}") } }
