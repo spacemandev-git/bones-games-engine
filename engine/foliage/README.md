@@ -19,39 +19,48 @@ let grass = foliage.Grass.new(frame, turf, foliage.GrassDesc {})
 // Each frame, after Frame.begin:
 forest.sync(mut scatter); turf.upload(frame); grass.upload(frame, land, [ball])   // ball: xyz, radius
 forest.compute(frame, mut c); grass.compute(frame, turf, mut c)
-forest.cast(mut c, k)                                           // in shadow pass k
+forest.cast(mut c, k); grass.cast(turf, mut c, k)                // in shadow pass k
 forest.draw(mut c); grass.draw(turf, mut c); turf.draw(mut c)   // in the opaque pass, ground last
 
 scatter.trunks(x, z, 3.0)    // capsules for physics, each with its plant's id
 scatter.remove(id); scatter.erase(x, z, 5.0); scatter.paint(land, 0, x, z, 5.0, 0.8); scatter.add(0, pos, yaw, 1.0)
+turf.repaint(x, z, 14.0) { x, z => (1.0, scatter.cover_at(x, z), 0.0, 1.0) }   // ground and grass follow such a change
 ```
 
 Presets: oak, birch, pine, spruce, palm, willow, cherry, dead_tree, bush, fern, reeds, flowers. `WIND` (`fw_*`) and
 `TURF` (`turf_*`) are WGSL other packages may use, so cloth or water can feel the same gusts.
-Pictures: `games/foliage_demo`, `SCENE=meadow|forest|aerial|nursery`.
+Pictures: `games/foliage_demo`, `SCENE=meadow|forest|edge|aerial|nursery`.
 
 ## Numbers
 
-M4, 1920x1080, release. The GPU and CPU were shared with many other builds (load 20-40), so these are the least seen
-over the last few builds and may still be too high. **The 16 ms goal is not shown to be met.**
+M4 Max, 1920x1080, release: GPU ms, the fastest tenth of about 120 frames, before and after the work on speed. Other
+programs still used the GPU now and then, which moves single numbers by up to a third.
 
-| | meadow, 162k plants | forest, 161k | aerial, 1.14M |
-|---|---|---|---|
-| scatter / upload, CPU ms | 72 / 8 | 80 / 8 | 435 / 265 |
-| cull, GPU ms (timer 10) | 0.03 | 0.03 | 0.34 |
-| grass growth, GPU ms (timer 11) | 0.48 | 0.44 | - |
-| whole opaque pass, GPU ms (timer 1) | 16 | 18 | 28 |
-| whole demo frame, CPU ms | 2.9 | 2.8 | 2.3 |
+| | edge, on terrain | meadow, 162k plants | forest, 161k | aerial, 1.14M | nursery |
+|---|---|---|---|---|---|
+| whole opaque pass (timer 1) | 5.8 -> 3.2 | 6.9 -> 2.0 | 8.7 -> 3.5 | 10.7 -> 3.6 | 3.1 -> 2.0 |
+| four shadow passes, as an average frame pays them | 2.5 -> 0.3 | 2.8 -> 0.4 | 4.7 -> 3.5 | 3.0 -> 0.4 | 0.1 |
+| cull (timer 10) / grass growth (timer 11) | 0.15 / 0.19 | 0.19 / 0.17 | 0.12 / 0.15 | 0.16 / - | 0.08 / 0.16 |
 
-Of the meadow's opaque time about 3 ms is ground. Shadow passes have no timer of their own and overlap the opaque one;
-without tree shadows it fell to 11-13 ms. Quartering the pixels hardly helps: the cost is in the vertices. Growing and
-baking 7 species takes 0.2 s at best, the ground mask 0.3 s. Blades use 20 MB of GPU memory.
+Shadow passes overlap on Apple chips, so their sum overstates: drawn one at a time, those of the forest take about 1.9 ms.
+Earlier in the work, on a busy plain M4, the opaque pass of the edge went from about 24 ms to 8.3.
+
+How it gets there: leaves and impostors are drawn twice, first only their outline, then light where they are in front.
+Impostors go from near to far, and whatever last frame's depth hides is not drawn (off while `Post.ao` is 0, so also in
+`Post.STILL`). Grass is lit at its vertices and thins out with distance while blades widen. Beyond 30 m a leaf reads the
+sun's shadow map once or twice instead of 16 times or more. Trees whose shadow cannot reach the picture cast none.
+
+Scattering takes 72 ms of CPU for 162k plants and 435 ms for 1.14M; growing and baking 7 species 0.2 s; the ground mask
+0.3 s. Blades use 20 MB of GPU memory.
 
 ## Limits
 
 - 32 species; 15 rules (the sixteenth id range is for `add`); 8 grasses, 8 flowers, 32 movers.
-- Grass casts no shadow and springs back at once when a mover leaves. Bushes and flowers under 3 m cast only nearby.
-- The `Turf` mask is made once: ground does not change colour where plants are later erased or painted.
+- Grass shadows come from every fourth blade, in the first shadow cascade only. Bushes under 3 m cast only nearby.
+- Trodden grass rises again over `GrassDesc.recover` seconds, remembered for 32 m around the camera.
+- The `Turf` mask changes only where `repaint` is called.
+- Past the edge of the land its mirror image goes on to the horizon, flattening out, without plants.
+- What stands behind something that vanished from one frame to the next shows up one frame late.
 - `sync` appends; a scene that keeps adding more than `ForestDesc.spare` plants pays for a full upload now and then.
 - Impostors are 128 px a view: up close (`ForestDesc.detail` under 0.5) they look soft.
 - Trunks are capsules without branches. No seasons, growth over time, or breaking.
@@ -60,4 +69,4 @@ baking 7 species takes 0.2 s at best, the ground mask 0.3 s. Blades use 20 MB of
 
 Weber and Penn 1995 (branching); Vogel 1979 (golden angle); Worley 1996 (clumps, bark); Wei 2008 (parallel blue
 noise); Morton 1966 (chunk order); Cook et al. 2007 (stochastic thinning); Engelhardt and Dachsbacher 2008 (octahedral
-impostors); Mikkelsen 2010 (normal maps without tangents).
+impostors); Mikkelsen 2010 (normal maps without tangents); Greene et al. 1993 (hiding by a depth pyramid).
