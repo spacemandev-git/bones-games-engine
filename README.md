@@ -213,7 +213,7 @@ tools/bones assets use chair my_game     # copies it into the game and prints th
 Each name links to a README with the API by example, and with measured costs and limits where there are any. Most packages have a demo in `games/NAME_demo`.
 
 ### Rendering and light
-- **[gfx](engine/gfx/README.md)**: forward renderer in linear HDR with 4x MSAA. Up to 4096 lamps, sun and lamp shadows, clearcoat, sheen, glass and wet surfaces, bloom, depth of field, motion blur, automatic exposure, dynamic resolution.
+- **[gfx](engine/gfx/README.md)**: forward renderer in linear HDR with 4x MSAA. Up to 4096 lamps, sun and lamp shadows, clearcoat, sheen, glass and wet surfaces, bloom, depth of field, motion blur, automatic exposure, dynamic resolution. Textures can stay compressed on the graphics card, made ahead as KTX2 files or packed at the start: a quarter of the memory each, and 404 instead of 756 MB for the jungle demo at 1080p.
 - **[sky](engine/sky/README.md)**: sun, moon and stars by date and place, volumetric clouds and their shadows, fog, light shafts, eight weathers that blend.
 - **[gi](engine/gi/README.md)**: bounce light and reflections in changing scenes, without ray tracing hardware.
 - **[mat](engine/mat/README.md)**: 66 surfaces computed from recipes, more from a description (“old mossy brick, wet”), surface shaders and screen effects.
@@ -349,7 +349,8 @@ One Apple M4 with 10 cores, 1920 × 1080 unless a line says otherwise, **while m
 ## Limits
 
 - Browser builds run on one thread, or on up to four where the page may share memory ([how](docs/WEB_THREADS.md)): what takes 5 ms on many cores can take 40 ms there.
-- Ray tracing by the graphics card is an experiment for native games. Browsers have none. No block-compressed textures from files.
+- Ray tracing by the graphics card is an experiment for native games. Browsers have none.
+- Compressed textures are off by default, and not tried on a real phone yet.
 - Audio has been checked by analysis, never by ear.
 - Play across the internet needs a relay that you run ([tools/relay](tools/relay)), whose packets are signed, not encrypted, or a world server ([realm](engine/realm/README.md)), whose packets are. Two physical machines have not been tried.
 - Generated people are stylised, not realistic. Their voices are babble with the melody of the sentence, not words.
