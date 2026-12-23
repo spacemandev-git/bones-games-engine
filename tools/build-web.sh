@@ -12,7 +12,7 @@ build wasm-ld.sh "$o/game.wasm"
 if [ "${BONES_THREADS:-1}" != 0 ]; then
   why=$(build wasm-ld-threads.sh "$t.names" 2>&1 && node tools/wasm/threads.mjs after "$t.names" "$t" 2>&1) || case $why in
     *"no parallel work"*) ;;
-    *) echo "$g runs on one thread in browsers: $(echo "$why" | grep -m1 -E '^threads: |error' || echo "$why" | tail -1)" >&2 ;; esac
+    *) echo "$g runs on one thread in browsers: $(echo "$why" | grep -o -m1 'threads: .*' || echo "$why" | grep -m1 error || echo "$why" | tail -1)" >&2 ;; esac
   rm -f "$t.names"
 fi
 cp engine/rhi/web/host.js engine/rhi/web/isolate.js engine/rhi/web/index.html "$o/"

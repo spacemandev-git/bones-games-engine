@@ -23,8 +23,8 @@ const needs = (adapter, mode) => {
 const THREADS = true
 // How many helper threads to use: none when the page may not share memory. BONES_THREADS=n in the address asks for n threads in all.
 export const helpers = () => { if (!THREADS || !globalThis.crossOriginIsolated || typeof Worker === 'undefined') return 0; const n = +(new URLSearchParams(location.search).get('BONES_THREADS') || NaN)
-  // One core is left for the browser's own work, or a helper that waits for a core would hold up the frame.
-  return Number.isInteger(n) ? Math.min(15, Math.max(0, n - 1)) : Math.max(0, Math.min(matchMedia('(pointer: coarse)').matches ? 3 : 7, (navigator.hardwareConcurrency || 1) - 2)) }
+  // One core is left for the browser's own work, or a helper that waits for a core would hold up the frame. Seven gained little over three.
+  return Number.isInteger(n) ? Math.min(15, Math.max(0, n - 1)) : Math.max(0, Math.min(3, (navigator.hardwareConcurrency || 1) - 2)) }
 // A helper runs the page's own module on the page's own memory, with a stack and thread-local data of its own. Its life is one call.
 const HELPER = `onmessage=async({data:{mod,memory,stack,tls}})=>{const env={memory,bones_now:()=>performance.now()};for(const i of WebAssembly.Module.imports(mod))env[i.name]??=()=>{throw Error(i.name+' in a helper')}
 const X=(await WebAssembly.instantiate(mod,{env})).exports;X.__stack_pointer.value=stack;X.__wasm_init_tls(tls);try{X.bones_help()}catch(e){X.bones_broken();throw e}};postMessage(0)`
