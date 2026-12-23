@@ -1,0 +1,203 @@
+namespace letters
+
+/// One glyph on its way through the tables, in the order of the text.
+@derive(Copy) struct G {
+    id: u32 = 0
+    /// Byte of the text.
+    cluster: u32 = 0
+    /// Features that apply here, one bit each; bit 0 is on everywhere.
+    mask: u32 = 1
+    /// The character, and what `class_of` says of it.
+    c: u32 = 0
+    kind: u32 = 0
+    /// GDEF: 1 base, 2 ligature, 3 mark, 4 part of one.
+    class: u32 = 0
+    state: u32 = 0
+    /// Ligatures get a number each; marks remember it and the part of the ligature they belong to, from 1.
+    lig: u32 = 0
+    part: u32 = 0
+    /// How many parts a ligature has, 0 for anything else.
+    parts: u32 = 0
+    syl: u32 = 0
+    cat: u32 = 0
+    pos: u32 = 0
+    /// Where it stood before a sort.
+    was: u32 = 0
+}
+const HIDDEN: u32 = 1
+const CHANGED: u32 = 2
+const LIGATED: u32 = 4
+const SPLIT: u32 = 8
+const DEAD: u32 = 16
+const JOINER: u32 = 32
+const NON_JOINER: u32 = 64
+/// Continues the letter before it.
+const INNER: u32 = 128
+/// Shows a space of its own width, see `space_width`.
+const BLANK: u32 = 256
+
+/// Changed since this was last wiped.
+const FRESH: u32 = 512
+
+/// Where a glyph goes, in font units. `to` is how far away the glyph is that it hangs on, `how` 1 for a mark and 2 for joined writing.
+@derive(Copy) struct P { x: i32 = 0, y: i32 = 0, ax: i32 = 0, ay: i32 = 0, to: i32 = 0, how: u32 = 0 }
+
+/// The working memory of one call; keep one to spare the allocations.
+struct Run {
+    g: Vec<G> = []
+    p: Vec<P> = []
+    /// Places that the rules being applied right now have matched, innermost last.
+    at: Vec<u64> = []
+    /// Steps left. Broken or hostile fonts run out of them and are left as they are.
+    work: i64 = 0
+    /// The font has used up its steps once in this text.
+    tired: bool = false
+    most: u64 = 0
+    /// Characters of the text, however many glyphs the font makes of them.
+    letters: u64 = 0
+    ligs: u32 = 0
+    dead: u64 = 0
+    column: bool = false
+    rtl: bool = false
+    /// Letters of the Indic scripts and where the font wants them, see `indic_first`.
+    sorts: Vec<(u32, u32)> = []
+}
+/// One lookup of a plan.
+@derive(Copy) struct Look {
+    index: u32 = 0
+    mask: u32 = 1
+    flags: u32 = 0
+    /// Coverage of the mark filtering set inside GDEF, 0 when unused.
+    set: u64 = 0
+    /// Whether joiners are looked through.
+    zwnj: bool = true
+    zwj: bool = true
+    syllable: bool = false
+    gpos: bool = false
+    stage: u32 = 0
+}
+
+/// Whether lookup flags tell to look past glyph `i`.
+fn Run.skips(r: Run, f: Face, l: Look, i: u64) -> bool {
+    let g = r.g[i]
+    if g.state & DEAD != 0 { return true }
+    if l.flags & 0xff1e == 0 { return false }
+    if g.class == 3 {
+        if l.flags & 8 != 0 { return true }
+        if l.flags & 16 != 0 { return l.set == 0 || covered(f.gdef, l.set, g.id).is_none() }
+        if l.flags & 0xff00 != 0 { return f.attach == 0 || class_in(f.gdef, f.attach, g.id) != l.flags >> 8 }
+        return false
+    }
+    g.class == 1 && l.flags & 2 != 0 || g.class == 2 && l.flags & 4 != 0
+}
+/// What a rule asks of a glyph: itself (0), its class (1, table at `base`) or being in a coverage table (2, offset from `base`).
+fn fits(d: [u8], how: u32, base: u64, value: u32, g: u32) -> bool {
+    if how == 0 { value == g } else if how == 1 { class_in(d, base, g) == value } else { covered(d, base + value.to_u64(), g).is_some() }
+}
+/// The next glyph after `i` (or before it) that a lookup sees, if it is the one the rule wants.
+fn Run.step(mut r: Run, f: Face, l: Look, i: u64, back: bool, context: bool, d: [u8], how: u32, base: u64, value: u32) -> Option<u64> {
+    let k = i
+    let n = r.g.len()
+    let syl = r.g[i].syl
+    loop {
+        if back {
+            if k == 0 { break }
+            k -= 1
+        } else {
+            k += 1
+            if k >= n { break }
+        }
+        r.work -= 1
+        if r.work < 0 { break }
+        if r.skips(f, l, k) { continue }
+        let g = r.g[k]
+        let good = (!l.syllable || g.syl == syl) && (context || g.mask & l.mask != 0) && fits(d, how, base, value, g.id)
+        if good { return .Some(k) }
+        if g.state & HIDDEN != 0 && (l.gpos || (g.state & NON_JOINER == 0 || context && l.zwnj) && (g.state & JOINER == 0 || context || l.zwj)) { continue }
+        break
+    }
+    .None
+}
+/// Gives glyphs `a..b` one cluster, with the neighbours that share theirs.
+fn Run.merge(mut r: Run, a: u64, b: u64) {
+    if b < a + 2 { return }
+    let c = r.g[a].cluster
+    for i in a..b { c = std.num.min(c, r.g[i].cluster) }
+    let (from, to) = (a, b)
+    // Neighbours that have this cluster already need no visit: a long text may be all one cluster.
+    if r.g[b - 1].cluster != c { while to < r.g.len() && r.g[to].cluster == r.g[to - 1].cluster { to += 1 } }
+    if r.g[a].cluster != c { while from > 0 && r.g[from - 1].cluster == r.g[from].cluster { from -= 1 } }
+    for i in from..to { r.g[i].cluster = c }
+    r.work -= ((to - from) / 8).to_i64()
+}
+fn Run.set_glyph(mut r: Run, f: Face, i: u64, id: u32, class: u32) {
+    r.g[i].id = id
+    r.g[i].state = r.g[i].state & ~HIDDEN | CHANGED | FRESH
+    if f.classes != 0 { r.g[i].class = f.gdef_class(id) } else if class != 0 { r.g[i].class = class }
+}
+/// Opens `n` places after glyph `i`, copies of it.
+fn Run.open(mut r: Run, i: u64, n: u64) {
+    let old = r.g.len()
+    let g = r.g[i]
+    for _ in 0..n { r.g.push(g) }
+    let k = old
+    while k > i + 1 {
+        k -= 1
+        r.g[k + n] = r.g[k]
+    }
+    for k in 0..n { r.g[i + 1 + k] = g }
+    for k in 0..r.at.len() { if r.at[k] > i { r.at[k] += n } }
+    r.work -= ((old - i) / 2).to_i64()
+}
+/// Takes out the glyphs that ligatures swallowed.
+fn Run.sweep(mut r: Run) {
+    if r.dead == 0 { return }
+    let n = 0u64
+    for i in 0..r.g.len() {
+        if r.g[i].state & DEAD != 0 { continue }
+        if n != i { r.g[n] = r.g[i] }
+        n += 1
+    }
+    r.g.truncate(n)
+    r.dead = 0
+}
+fn Run.kill(mut r: Run, i: u64) {
+    if r.g[i].state & DEAD == 0 {
+        r.g[i].state |= DEAD
+        r.dead += 1
+    }
+}
+/// Sorts glyphs `a..b` by `pos`, equal ones staying in their order.
+fn Run.sort(mut r: Run, a: u64, b: u64) {
+    for i in a + 1..b {
+        let g = r.g[i]
+        let k = i
+        while k > a && r.g[k - 1].pos > g.pos {
+            r.g[k] = r.g[k - 1]
+            k -= 1
+        }
+        r.g[k] = g
+    }
+}
+/// Moves glyph `from` to `to`; those between make room.
+fn Run.carry(mut r: Run, from: u64, to: u64) {
+    let g = r.g[from]
+    let k = from
+    while k < to {
+        r.g[k] = r.g[k + 1]
+        k += 1
+    }
+    while k > to {
+        r.g[k] = r.g[k - 1]
+        k -= 1
+    }
+    r.g[to] = g
+}
+fn Run.turn(mut r: Run) {
+    let n = r.g.len()
+    for i in 0..n / 2 {
+        let (a, b) = (r.g[i], r.g[n - 1 - i])
+        r.g[i] = b
+        r.g[n - 1 - i] = a
+    }
+}

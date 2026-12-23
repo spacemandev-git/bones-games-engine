@@ -1,0 +1,594 @@
+/// Reads figures in the open DragonBones JSON format, version 5 and the frames of 4: bones, slots, pictures, meshes with weights, skins, IK, clips.
+///
+///     let sheet = puppet.read_dragonbones_atlas(atlas_json)?
+///     let hero = puppet.read_dragonbones(figure_json, "", sheet, [page], 1.0)?      // "" takes the first figure of the file
+///     for w in hero.warnings { app.log(w) }                                         // what the file uses and this package does not draw
+namespace puppet
+
+/// A picture inside a page, whatever file said so. Lengths in pixels of the page.
+pub struct Region {
+    pub name: str
+    /// Which page it is on.
+    pub page: u64 = 0
+    pub x: i32
+    pub y: i32
+    /// As it lies on the page before it was turned.
+    pub w: i32
+    pub h: i32
+    /// Lies on its side on the page: its top points to the right, and there it takes `h` across and `w` down.
+    pub turned: bool = false
+    /// Clear edge that was cut off at the left and top, and the size with that edge; 0 means nothing was cut.
+    pub off_x: i32 = 0
+    pub off_y: i32 = 0
+    pub full_w: i32 = 0
+    pub full_h: i32 = 0
+    /// Pixels per unit of the figure.
+    pub scale: f32 = 1.0
+}
+
+const MOST_BYTES: u64 = 67108864
+const MOST_NUMBERS: u64 = 8000000
+/// Bytes in the name of a bone or slot: every name is compared with all others.
+const MOST_NAME: u64 = 200
+/// Each one works out all bones behind it again, in every tick.
+const MOST_REACHES: u64 = 128
+/// In one clip; each is looked at in every tick.
+const MOST_EVENTS: u64 = 4096
+/// What is counted while a file is read, so that a small file cannot ask for much memory.
+struct Reader { warnings: Vec<str> = [], left: u64 = MOST_NUMBERS, rate: f32 = 24.0 }
+fn Reader.note(mut r: Reader, s: str) { if r.warnings.len() < 100 && !named(r.warnings, s) { r.warnings.push(s.clone()) } }
+fn Reader.take(mut r: Reader, n: u64) fails { Bad } {
+    if n > r.left { fail Bad { why: "the file holds more than $MOST_NUMBERS numbers; take keys or corners out of it, or split it" } }
+    r.left -= n
+}
+fn json_of(text: [u8], what: str) -> std.json.Value fails { Bad } {
+    if text.len() > MOST_BYTES { fail Bad { why: "the $what is ${text.len() / 1048576} MB large; 64 MB are the most" } }
+    if text.len() >= 4 && text[0] == 68 && text[1] == 66 && text[2] == 68 && text[3] == 84 { fail Bad { why: "the $what is the binary form (.dbbin); export it as JSON" } }
+    // A value takes 56 bytes in memory and as few as two in the file.
+    let marks: u64 = 0
+    for x in text { if x == 44 || x == 91 || x == 123 { marks += 1 } }
+    if marks > MOST_NUMBERS { fail Bad { why: "the $what holds more than $MOST_NUMBERS values; take keys or corners out of it, or split it" } }
+    std.json.Value.parse_bytes(text) catch { e => fail Bad { why: "the $what is no JSON: ${e.format_in(text)}" } }
+}
+fn num_at(v: std.json.Value, key: str, or: f32) -> f32 {
+    let .Some(x) = v.get_view(key) else { return or }
+    let f = (x.as_f64() ?? or.to_f64()).to_f32()
+    if f.is_finite() { f.clamp(-1.0e6, 1.0e6) } else { or }
+}
+fn text_at(v: std.json.Value, key: str) -> str { if v.get_view(key) is .Some(x) { x.as_str() ?? "" } else { "" } }
+fn has_at(v: std.json.Value, key: str) -> bool { v.get_view(key) is .Some(_) }
+fn true_at(v: std.json.Value, key: str, or: bool) -> bool {
+    let .Some(x) = v.get_view(key) else { return or }
+    if x.as_bool() is .Some(b) { b } else if x.as_f64() is .Some(f) { f != 0.0 } else { or }
+}
+/// How many items the list at `key` has.
+fn many_at(v: std.json.Value, key: str) -> u64 { if v.get_view(key) is .Some(x) && x.is_array() { x.len() } else { 0 } }
+fn item_at(v: std.json.Value, key: str, i: u64) -> Option<view std.json.Value> { v.get_view(key)?.at_view(i) }
+fn Reader.numbers(mut r: Reader, v: std.json.Value, key: str) -> Vec<f32> fails { Bad } {
+    let n = many_at(v, key)
+    r.take(n)?
+    let out: Vec<f32> = Vec.filled(n, 0.0f32)
+    if v.get_view(key) is .Some(l) { for i in 0..n { if l.at_view(i) is .Some(x) { let f = (x.as_f64() ?? 0.0).to_f32(); if f.is_finite() { out[i] = f.clamp(-1.0e6, 1.0e6) } } } }
+    out
+}
+fn place_of(v: std.json.Value, key: str) -> Local {
+    let .Some(t) = v.get_view(key) else { return Local {} }
+    turned_by(t, 1.0)
+}
+/// Its two angles are those of the two axes: `skY` of the x axis, `skX` of the y axis. Old files say `rotation` or nothing.
+fn turned_by(t: std.json.Value, size: f32) -> Local {
+    let a = num_at(t, "skY", num_at(t, "rotate", 0.0))
+    let b = num_at(t, "skX", a)
+    Local { x: num_at(t, "x", 0.0), y: num_at(t, "y", 0.0), angle: rad(a), lean: wrap(rad(b - a)), sx: num_at(t, "scX", size), sy: num_at(t, "scY", size) }
+}
+fn whole_at(v: std.json.Value, key: str) -> i32 { num_at(v, key, 0.0).round().to_i32() }
+/// Number `i` of the list at `key`, or 0.
+fn nth(v: std.json.Value, key: str, i: u64) -> f32 {
+    let .Some(x) = item_at(v, key, i) else { return 0.0 }
+    let f = (x.as_f64() ?? 0.0).to_f32()
+    if f.is_finite() { f.clamp(-1.0e6, 1.0e6) } else { 0.0 }
+}
+/// The atlas that DragonBones writes beside a figure (`…_tex.json`).
+pub fn read_dragonbones_atlas(text: [u8]) -> Vec<Region> fails { Bad } {
+    let v = json_of(text, "atlas")?
+    let n = many_at(v, "SubTexture")
+    if n == 0 { fail Bad { why: "the atlas has no list called SubTexture; is it the file that ends in _tex.json?" } }
+    if n > 20000 { fail Bad { why: "the atlas names $n pictures; 20000 are the most" } }
+    let scale = num_at(v, "scale", 1.0)
+    let out: Vec<Region> = []
+    for i in 0..n {
+        let .Some(s) = item_at(v, "SubTexture", i) else { continue }
+        let name = text_at(s, "name")
+        let turned = true_at(s, "rotated", false)
+        let (w, h) = (whole_at(s, "width"), whole_at(s, "height"))
+        if w <= 0 || h <= 0 || w > 16384 || h > 16384 { fail Bad { why: "the picture \"${short(name)}\" in the atlas is $w x $h large; sizes lie between 1 and 16384" } }
+        out.push(Region { name, x: whole_at(s, "x"), y: whole_at(s, "y"), w: if turned { h } else { w }, h: if turned { w } else { h }, turned, off_x: -whole_at(s, "frameX"), off_y: -whole_at(s, "frameY"), full_w: whole_at(s, "frameWidth"), full_h: whole_at(s, "frameHeight"), scale: if scale > 0.001 { scale } else { 1.0 } })
+    }
+    out
+}
+/// The name of the picture file that belongs to an atlas, as the atlas says it.
+pub fn dragonbones_page(atlas: [u8]) -> str fails { Bad } {
+    let v = json_of(atlas, "atlas")?
+    text_at(v, "imagePath")
+}
+/// The names of the figures in a file, which may hold several.
+pub fn dragonbones_names(text: [u8]) -> Vec<str> fails { Bad } {
+    let v = json_of(text, "figure")?
+    let out: Vec<str> = []
+    for i in 0..std.num.min(many_at(v, "armature"), 1000) { if item_at(v, "armature", i) is .Some(a) { out.push(text_at(a, "name")) } }
+    out
+}
+/// Pictures of the file that are in use, cut out of their pages.
+struct Cuts { regions: Vec<Region>, by: Map<str, u64>, at: Vec<i32>, detail: f32, room: u64 = 0, looked: u64 = 0 }
+/// Cuts a region out, upright and at the wanted detail, and gives its picture.
+fn Cuts.cut(mut c: Cuts, mut p: Puppet, pages: [sprite.Art], i: u64) -> Option<u64> fails { Bad } {
+    if c.at[i] >= 0 { return .Some(c.at[i].to_u64()) }
+    let r = c.regions[i]
+    if r.page >= pages.len() { return .None }
+    let page = pages[r.page]
+    let (aw, ah) = if r.turned { (r.h, r.w) } else { (r.w, r.h) }
+    if r.x < 0 || r.y < 0 || r.x > page.w - aw || r.y > page.h - ah { fail Bad { why: "the picture \"${short(r.name)}\" lies outside its page of ${page.w} x ${page.h}; atlas and page do not belong together" } }
+    let (w, h) = ((r.w.to_f32() * c.detail).round().clamp(1.0, 2046.0).to_i32(), (r.h.to_f32() * c.detail).round().clamp(1.0, 2046.0).to_i32())
+    c.room += (w * h).to_u64()
+    if c.room > 33554432 { fail Bad { why: "the pictures take more than 32 million pixels together; read the file with a smaller detail" } }
+    // Pictures may lie over each other, and a small detail makes a large one cheap to keep, but not to look at.
+    c.looked += r.w.to_u64() * r.h.to_u64()
+    if c.looked > 268435456 { fail Bad { why: "the pictures cover more than 268 million pixels of their pages together; do they lie over each other?" } }
+    let a = sprite.Art.new(w, h)
+    let (kx, ky) = (r.w.to_f32() / w.to_f32(), r.h.to_f32() / h.to_f32())
+    for y in 0..h { for x in 0..w {
+        // The mean of all pixels under this one, weighted by how much of them is there.
+        let (x0, y0) = ((x.to_f32() * kx).to_i32(), (y.to_f32() * ky).to_i32())
+        let (x1, y1) = (std.num.clamp(((x + 1).to_f32() * kx).ceil().to_i32(), x0 + 1, r.w), std.num.clamp(((y + 1).to_f32() * ky).ceil().to_i32(), y0 + 1, r.h))
+        let (sr, sg, sb, sa, n) = (0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32)
+        for v in y0..y1 { for u in x0..x1 {
+            let k = if r.turned { page.get(r.x + r.h - 1 - v, r.y + u) } else { page.get(r.x + u, r.y + v) }
+            sr += k.r * k.a
+            sg += k.g * k.a
+            sb += k.b * k.a
+            sa += k.a
+            n += 1.0
+        } }
+        if sa > 0.0 { a.set(x, y, ui.Color { r: sr / sa, g: sg / sa, b: sb / sa, a: sa / n }) }
+    } }
+    p.pictures.push(Picture { name: r.name.clone(), art: a })
+    c.at[i] = (p.pictures.len() - 1).to_i32()
+    .Some(p.pictures.len() - 1)
+}
+
+/// Reads one figure. `name` picks it from a file with several; "" takes the first. `pages` are the pictures of the atlas, `detail` below 1 makes them
+/// smaller, for all figures of a game share one sheet of 2048 x 2048. The format's y axis points down like ours, so places stay as they are.
+pub fn read_dragonbones(text: [u8], name: str, regions: [Region], pages: [sprite.Art], detail: f32) -> Puppet fails { Bad } {
+    let v = json_of(text, "figure")?
+    let n = many_at(v, "armature")
+    if n == 0 { fail Bad { why: "the file has no list called armature; export the figure as DragonBones JSON 5.x (the file that ends in _ske.json)" } }
+    let r = Reader {}
+    let all: Vec<str> = []
+    for i in 0..std.num.min(n, 1000) {
+        let .Some(a) = item_at(v, "armature", i) else { continue }
+        if name.is_empty() || text_at(a, "name") == name {
+            r.rate = num_at(a, "frameRate", num_at(v, "frameRate", 24.0)).clamp(0.1, 1000.0)
+            return r.figure(a, regions, pages, if detail > 0.0 && detail <= 8.0 { detail } else { 1.0 })?
+        }
+        all.push(short(text_at(a, "name")))
+    }
+    fail Bad { why: "there is no figure \"${short(name)}\" in the file; there are ${short(std.text.join(all, ", "))}" }
+}
+fn Reader.figure(mut r: Reader, a: std.json.Value, regions: [Region], pages: [sprite.Art], detail: f32) -> Puppet fails { Bad } {
+    let p = Puppet { name: text_at(a, "name"), skins: [] }
+    let map = r.bones_in(a, mut p)?
+    let by: Map<str, u64> = Map.new()
+    for i in 0..regions.len() { if !by.contains(regions[i].name) { by.insert(regions[i].name.clone(), i) } }
+    let c = Cuts { by, regions: [Region { name: k.name.clone(), ..k } for k in regions], at: Vec.filled(regions.len(), -1i32), detail }
+    r.slots_in(a, mut p)?
+    r.skins_in(a, mut p, map, mut c, pages)?
+    r.reaches_in(a, mut p)
+    let n = many_at(a, "animation")
+    if n > 2000 { fail Bad { why: "the figure has $n clips; 2000 are the most" } }
+    for i in 0..n { if item_at(a, "animation", i) is .Some(m) { r.clip_in(m, mut p, map)? } }
+    p.settle()
+    p.warnings = r.warnings.clone()
+    p
+}
+/// Bones, parents first whatever the file does. Gives the number here for each number there.
+fn Reader.bones_in(mut r: Reader, a: std.json.Value, mut p: Puppet) -> Vec<u64> fails { Bad } {
+    let n = many_at(a, "bone")
+    if n == 0 { fail Bad { why: "the figure \"${short(p.name)}\" has no bones" } }
+    if n > MOST_BONES { fail Bad { why: "the figure \"${short(p.name)}\" has $n bones; $MOST_BONES are the most" } }
+    let map: Vec<u64> = Vec.filled(n, 0xffffffffu64)
+    let left = n
+    while left > 0 {
+        let before = left
+        for i in 0..n {
+            if map[i] != 0xffffffff { continue }
+            let .Some(b) = item_at(a, "bone", i) else { continue }
+            let up = text_at(b, "parent")
+            let parent: i32 = -1
+            if !up.is_empty() { match p.bone(up) { .Some(k) => { parent = k.to_i32() }, .None => continue } }
+            let name = text_at(b, "name")
+            if name.is_empty() { fail Bad { why: "bone number $i has no name" } }
+            if name.len() > MOST_NAME { fail Bad { why: "bone \"${short(name)}\": its name is ${name.len()} bytes long; $MOST_NAME are the most" } }
+            if p.bone(name) is .Some(_) { fail Bad { why: "two bones are called \"${short(name)}\"; give one another name" } }
+            if !true_at(b, "inheritTranslation", true) { r.note("bone ${short(name)}: it does not go along with its parent in the file; here it does") }
+            if !true_at(b, "inheritReflection", true) { r.note("bone ${short(name)}: it is not mirrored with its parent in the file; here it is") }
+            map[i] = p.bones.len()
+            p.bones.push(Bone { name, parent, rest: place_of(b, "transform"), len: num_at(b, "length", 0.0).abs(), turns: true_at(b, "inheritRotation", true), scales: true_at(b, "inheritScale", true) })
+            left -= 1
+        }
+        if left == before {
+            for i in 0..n { if map[i] == 0xffffffff { if item_at(a, "bone", i) is .Some(b) { fail Bad { why: "bone \"${short(text_at(b, "name"))}\" hangs on \"${short(text_at(b, "parent"))}\", which is not there or hangs on it in turn" } } } }
+            fail Bad { why: "the list of bones is broken" }
+        }
+    }
+    map
+}
+fn colour_of(v: std.json.Value) -> ui.Color {
+    ui.Color { r: (num_at(v, "rM", 100.0) / 100.0).clamp(0.0, 1.0), g: (num_at(v, "gM", 100.0) / 100.0).clamp(0.0, 1.0), b: (num_at(v, "bM", 100.0) / 100.0).clamp(0.0, 1.0), a: (num_at(v, "aM", 100.0) / 100.0).clamp(0.0, 1.0) }
+}
+fn Reader.shift_noted(mut r: Reader, v: std.json.Value, slot: str) { for k in ["aO", "rO", "gO", "bO"] { if num_at(v, k, 0.0) != 0.0 { r.note("slot ${short(slot)}: a colour that is added to the picture is left out; only colours that multiply are drawn") } } }
+fn Reader.slots_in(mut r: Reader, a: std.json.Value, mut p: Puppet) fails { Bad } {
+    let n = many_at(a, "slot")
+    if n > 2000 { fail Bad { why: "the figure has $n slots; 2000 are the most" } }
+    for i in 0..n {
+        let .Some(s) = item_at(a, "slot", i) else { continue }
+        let name = text_at(s, "name")
+        if name.len() > MOST_NAME { fail Bad { why: "slot \"${short(name)}\": its name is ${name.len()} bytes long; $MOST_NAME are the most" } }
+        let up = text_at(s, "parent")
+        let .Some(bone) = p.bone(up) else { fail Bad { why: "slot \"${short(name)}\" hangs on the bone \"${short(up)}\", which is not there" } }
+        let mode = text_at(s, "blendMode")
+        if !mode.is_empty() && mode != "normal" { r.note("slot ${short(name)}: blends as \"${short(mode)}\" in the file; drawn as normal") }
+        let tint = if s.get_view("color") is .Some(c) { r.shift_noted(c, name); colour_of(c) } else { ui.WHITE }
+        p.slots.push(Slot { name, bone, show: num_at(s, "displayIndex", 0.0).to_i32(), tint })
+    }
+}
+fn Reader.skins_in(mut r: Reader, a: std.json.Value, mut p: Puppet, map: [u64], mut c: Cuts, pages: [sprite.Art]) fails { Bad } {
+    let n = many_at(a, "skin")
+    if n > 1000 { fail Bad { why: "the figure has $n skins; 1000 are the most" } }
+    // The skin that lies under all others is always there.
+    p.skins.push(Skin { name: "default" })
+    for i in 0..n {
+        let .Some(k) = item_at(a, "skin", i) else { continue }
+        let name = text_at(k, "name")
+        let at: u64 = 0
+        if !(name.is_empty() || name == "default" || n == 1) { p.skins.push(Skin { name: name.clone() }); at = p.skins.len() - 1 }
+        for j in 0..many_at(k, "slot") {
+            let .Some(s) = item_at(k, "slot", j) else { continue }
+            r.take(p.slots.len() / 8 + 1)?
+            let .Some(slot) = p.slot(text_at(s, "name")) else { r.note("skin ${short(name)}: it dresses the slot ${short(text_at(s, "name"))}, which is not there"); continue }
+            let m = many_at(s, "display")
+            r.take(m * 8)?
+            if m > 4000 { fail Bad { why: "slot \"${short(p.slots[slot].name)}\" has $m pictures; 4000 are the most" } }
+            for d in 0..m {
+                let .Some(o) = item_at(s, "display", d) else { continue }
+                while p.slots[slot].shows.len() <= d { p.slots[slot].shows.push("${p.slots[slot].shows.len()}") }
+                if !text_at(o, "name").is_empty() && p.slots[slot].shows[d] == "$d" { p.slots[slot].shows[d] = text_at(o, "name") }
+                if r.display(o, a, slot, mut p, map, mut c, pages)? is .Some(piece) { p.skins[at].pieces.push(Worn { slot: slot.to_u32(), show: d.to_u32(), piece: piece.to_u32() }) }
+            }
+        }
+    }
+    for i in 0..p.slots.len() { if p.slots[i].show >= p.slots[i].shows.len().to_i32() { p.slots[i].show = -1 } }
+}
+/// One thing that a slot can show. Shapes for hits and what is not drawn give none.
+fn Reader.display(mut r: Reader, o: std.json.Value, a: std.json.Value, slot: u64, mut p: Puppet, map: [u64], mut c: Cuts, pages: [sprite.Art]) -> Option<u64> fails { Bad } {
+    let name = text_at(o, "name")
+    let kind = text_at(o, "type")
+    let at = place_of(o, "transform")
+    match kind {
+        "" | "image" | "mesh" => {}
+        "boundingBox" => { r.hit(o, name, at, slot, mut p)?; return .None }
+        "armature" => { r.note("slot ${short(p.slots[slot].name)}: shows the figure ${short(name)} inside this one; read it by its own name and draw it at that bone"); return .None }
+        _ => { r.note("slot ${short(p.slots[slot].name)}: \"${short(name)}\" is a ${short(kind)}, which is not drawn"); return .None }
+    }
+    let path = text_at(o, "path")
+    let key = if path.is_empty() { name.clone() } else { path }
+    let i = c.by.get(key) catch { _ => { r.note("the picture ${short(key)} is not in the atlas; the slot ${short(p.slots[slot].name)} stays empty there"); return .None } }
+    let .Some(picture) = c.cut(mut p, pages, i)? else { r.note("the page of the picture ${short(key)} is missing"); return .None }
+    let g = c.regions[i]
+    let (w, h) = (p.pictures[picture].art.w.to_f32(), p.pictures[picture].art.h.to_f32())
+    let (fw, fh) = (if g.full_w > 0 { g.full_w } else { g.w }.to_f32(), if g.full_h > 0 { g.full_h } else { g.h }.to_f32())
+    let (ox, oy, gw, gh, k) = (g.off_x.to_f32(), g.off_y.to_f32(), g.w.to_f32(), g.h.to_f32(), 1.0 / g.scale)
+    let z = Piece { name, picture, w, h }
+    if kind == "mesh" { r.mesh(o, a, at, slot, mut z, p, map, (fw, fh, ox, oy, w / gw, h / gh))? } else {
+        let (px, py) = if o.get_view("pivot") is .Some(q) { (num_at(q, "x", 0.5), num_at(q, "y", 0.5)) } else { (0.5f32, 0.5f32) }
+        z.place = at.mat().mul(Mat { a: gw * k, d: gh * k, x: (ox + gw * 0.5 - px * fw) * k, y: (oy + gh * 0.5 - py * fh) * k })
+    }
+    p.pieces.push(z)
+    if p.pieces.len() > 20000 { fail Bad { why: "the figure has more than 20000 pieces" } }
+    .Some(p.pieces.len() - 1)
+}
+/// Six numbers a, b, c, d, x, y from a list.
+fn six(l: [f32], i: u64) -> Mat { if i + 6 <= l.len() { Mat { a: l[i], b: l[i + 1], c: l[i + 2], d: l[i + 3], x: l[i + 4], y: l[i + 5] } } else { Mat {} } }
+fn Reader.mesh(mut r: Reader, o: std.json.Value, a: std.json.Value, at: Local, slot: u64, mut z: Piece, p: Puppet, map: [u64], size: (f32, f32, f32, f32, f32, f32)) fails { Bad } {
+    let label = short(z.name)
+    let share = text_at(o, "share")
+    if !share.is_empty() { r.note("mesh $label: shares the corners of ${short(share)}; it is left flat, export it with corners of its own"); z.place = at.mat().mul(Mat { a: size.0, d: size.1 }); return }
+    let (xy, uv, net) = (r.numbers(o, "vertices")?, r.numbers(o, "uvs")?, r.numbers(o, "triangles")?)
+    let n = uv.len() / 2
+    if n < 3 || xy.len() < n * 2 { fail Bad { why: "mesh \"$label\" has ${xy.len() / 2} corners and $n places in its picture; both must be the same and at least 3" } }
+    if n > 60000 { fail Bad { why: "mesh \"$label\" has $n corners; 60000 are the most" } }
+    if net.len() < 3 || net.len() % 3 != 0 { fail Bad { why: "mesh \"$label\" has ${net.len()} numbers in triangles; it needs three for each triangle" } }
+    for t in net {
+        if t < 0.0 || t >= n.to_f32() { fail Bad { why: "mesh \"$label\" names corner $t, but has only $n" } }
+        z.net.push(t.to_u32())
+    }
+    for i in 0..n { z.uv.push((uv[i * 2] * size.0 - size.2) * size.4); z.uv.push((uv[i * 2 + 1] * size.1 - size.3) * size.5) }
+    let weights = r.numbers(o, "weights")?
+    z.from.push(0)
+    if weights.len() == 0 {
+        let m = at.mat()
+        for i in 0..n { let q = m.at(xy[i * 2], xy[i * 2 + 1]); z.holds.push(Hold { bone: p.slots[slot].bone.to_u32(), x: q.0, y: q.1, weight: 1.0 }); z.from.push(z.holds.len().to_u32()) }
+        return
+    }
+    let home = six(r.numbers(o, "slotPose")?, 0)
+    let poses = r.numbers(o, "bonePose")?
+    let back: Vec<(u64, Mat)> = []
+    for i in 0..poses.len() / 7 { let b = poses[i * 7]; if b >= 0.0 && b < map.len().to_f32() { back.push((b.to_u64(), six(poses, i * 7 + 1).back())) } }
+    if back.len() > MOST_BONES { fail Bad { why: "mesh \"$label\" hangs on ${back.len()} bones; $MOST_BONES are the most" } }
+    let k: u64 = 0
+    for i in 0..n {
+        let q = home.at(xy[i * 2], xy[i * 2 + 1])
+        if k >= weights.len() { fail Bad { why: "mesh \"$label\": the weights end at corner $i of $n" } }
+        let m = weights[k].clamp(0.0, 64.0).to_u64()
+        k += 1
+        if k + m * 2 > weights.len() { fail Bad { why: "mesh \"$label\": the weights end at corner $i of $n" } }
+        let sum: f32 = 0.0
+        let from = z.holds.len()
+        for j in 0..m {
+            let (b, w) = (weights[k + j * 2], weights[k + j * 2 + 1])
+            if b < 0.0 || b >= map.len().to_f32() { fail Bad { why: "mesh \"$label\": corner $i hangs on bone number $b, but the figure has ${map.len()} bones" } }
+            let there = false
+            for e in back { if e.0 == b.to_u64() { let l = e.1.at(q.0, q.1); z.holds.push(Hold { bone: map[e.0].to_u32(), x: l.0, y: l.1, weight: w.max(0.0) }); sum += w.max(0.0); there = true; break } }
+            if !there { fail Bad { why: "mesh \"$label\": corner $i hangs on bone number $b, which has no place in bonePose" } }
+        }
+        k += m * 2
+        if !(sum > 1.0e-5) { fail Bad { why: "mesh \"$label\": corner $i hangs on no bone" } }
+        for j in from..z.holds.len() { z.holds[j].weight = z.holds[j].weight / sum }
+        z.from.push(z.holds.len().to_u32())
+    }
+    r.take(z.holds.len())?
+}
+fn Reader.hit(mut r: Reader, o: std.json.Value, name: str, at: Local, slot: u64, mut p: Puppet) fails { Bad } {
+    let m = at.mat()
+    let (w, h) = (num_at(o, "width", 0.0) * 0.5, num_at(o, "height", 0.0) * 0.5)
+    let pts: Vec<(f32, f32)> = []
+    match text_at(o, "subType") {
+        "ellipse" => for i in 0..12u32 { let (s, c) = (i.to_f32() / 12.0 * TAU).sin_cos(); pts.push(m.at(c * w, s * h)) }
+        "polygon" => { let l = r.numbers(o, "vertices")?; if l.len() > 2000 { fail Bad { why: "the shape \"${short(name)}\" has ${l.len() / 2} corners; 1000 are the most" } }; for i in 0..l.len() / 2 { pts.push(m.at(l[i * 2], l[i * 2 + 1])) } }
+        _ => for e in [(-1.0f32, -1.0f32), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)] { pts.push(m.at(e.0 * w, e.1 * h)) }
+    }
+    if pts.len() > 0 { p.hits.push(Hit { name: name.clone(), bone: p.slots[slot].bone, at: pts }) }
+}
+fn Reader.reaches_in(mut r: Reader, a: std.json.Value, mut p: Puppet) {
+    if many_at(a, "ik") > MOST_REACHES { r.note("the figure has ${many_at(a, "ik")} ik constraints; only the first $MOST_REACHES work") }
+    for i in 0..std.num.min(many_at(a, "ik"), MOST_REACHES) {
+        let .Some(k) = item_at(a, "ik", i) else { continue }
+        let name = text_at(k, "name")
+        let (b, t) = (p.bone(text_at(k, "bone")), p.bone(text_at(k, "target")))
+        let (.Some(end), .Some(to)) = (b, t) else { r.note("ik ${short(name)}: its bone or its target is not there; left out"); continue }
+        let chain = num_at(k, "chain", 0.0)
+        if chain > 1.0 { r.note("ik ${short(name)}: bends ${chain.to_i32() + 1} bones in the file; here the last two") }
+        let up = p.bones[end].parent
+        let two = chain >= 1.0 && up >= 0
+        let first = if two { up.to_u64() } else { end }
+        let way: f32 = if true_at(k, "bendPositive", true) { 1.0 } else { -1.0 }
+        // The pose at rest shows to which side the joint goes, if it is bent at all.
+        let rest = p.bones[end].rest.angle
+        if two && rest.abs() > 0.03 { way = if rest < 0.0 { -1.0 } else { 1.0 } }
+        p.reaches.push(Reach { name, first, second: if two { end.to_i32() } else { -1 }, to, mix: num_at(k, "weight", 1.0).clamp(0.0, 1.0), bend: way, stretch: true_at(k, "scale", false) })
+    }
+    if many_at(a, "path") > 0 { r.note("paths that lead bones are left out; those bones keep to their keys") }
+}
+
+/// How a frame goes over into the next: a curve, a number for slow starts and ends, or nothing, which holds.
+fn ease_of(f: std.json.Value) -> Ease {
+    if many_at(f, "curve") >= 4 && item_at(f, "curve", 0) is .Some(_) {
+        let n = many_at(f, "curve")
+        return .Curve(nth(f, "curve", 0).clamp(0.0, 1.0), nth(f, "curve", 1).clamp(-20.0, 20.0), nth(f, "curve", n - 2).clamp(0.0, 1.0), nth(f, "curve", n - 1).clamp(-20.0, 20.0))
+    }
+    let .Some(x) = f.get_view("tweenEasing") else { return .Hold }
+    let .Some(d) = x.as_f64() else { return .Hold }
+    let e = d.to_f32()
+    if !e.is_finite() || e == 0.0 { return .Line }
+    // Between a straight line and a parabola (or half a wave above 1), by the size of the number.
+    let (k, x1, y1, x2, y2) = if e < 0.0 { (-e, 0.3333f32, 0.0f32, 0.6667f32, 0.3333f32) } else if e <= 1.0 { (e, 0.3333f32, 0.6667f32, 0.6667f32, 1.0f32) } else { (e - 1.0, 0.3642f32, 0.0f32, 0.6358f32, 1.0f32) }
+    let k = k.min(1.0)
+    .Curve(mix(0.3333, x1, k), mix(0.3333, y1, k), mix(0.6667, x2, k), mix(0.6667, y2, k))
+}
+/// Goes through the frames of a timeline with the second at which each begins.
+fn Reader.frames(mut r: Reader, v: std.json.Value, key: str, each: |std.json.Value, f32, Ease| -> () from {}) fails { Bad } {
+    let n = many_at(v, key)
+    r.take(n * 6)?
+    let t: f32 = 0.0
+    for i in 0..n {
+        let .Some(f) = item_at(v, key, i) else { continue }
+        if many_at(f, "curve") > 4 { r.note("curves with several bends between two keys are drawn with one") }
+        each(f, t / r.rate, ease_of(f))
+        t += num_at(f, "duration", 1.0).clamp(0.0, 1.0e6)
+    }
+}
+fn put_track(mut c: Clip, what: Channel, keys: Vec<Key>, still: f32) {
+    let busy = false
+    for k in keys { if (k.v - still).abs() > 1.0e-6 { busy = true } }
+    if busy { c.tracks.push(Track { what, keys: keys.clone() }) }
+}
+/// Angles that go the short way from key to key, and full turns where the file asks for them.
+fn unwound(mut keys: Vec<Key>, turns: [f32]) {
+    for i in 1..keys.len() {
+        let was = keys[i - 1].v
+        keys[i].v = was + wrap(keys[i].v - was) + (if i - 1 < turns.len() { turns[i - 1] * TAU } else { 0.0 })
+    }
+}
+fn Reader.clip_in(mut r: Reader, a: std.json.Value, mut p: Puppet, map: [u64]) fails { Bad } {
+    let name = text_at(a, "name")
+    let c = Clip { name, seconds: std.f32.max(num_at(a, "duration", 1.0), 0.0) / r.rate, loops: num_at(a, "playTimes", 1.0) == 0.0 }
+    if c.seconds <= 0.0 { c.seconds = 1.0 / r.rate }
+    let moved: Vec<bool> = Vec.filled(p.bones.len(), false)
+    for i in 0..many_at(a, "bone") {
+        let .Some(b) = item_at(a, "bone", i) else { continue }
+        r.take(p.bones.len() / 8 + 1)?
+        let .Some(k) = p.bone(text_at(b, "name")) else { r.note("clip ${short(c.name)}: it moves the bone ${short(text_at(b, "name"))}, which is not there"); continue }
+        if moved[k] { r.note("clip ${short(c.name)}: it moves the bone ${short(text_at(b, "name"))} twice; only the first counts"); continue }
+        moved[k] = true
+        r.bone_keys(b, k.to_u32(), mut c)?
+    }
+    for i in 0..many_at(a, "slot") {
+        let .Some(s) = item_at(a, "slot", i) else { continue }
+        r.take(p.slots.len() / 8 + 1)?
+        let .Some(k) = p.slot(text_at(s, "name")) else { r.note("clip ${short(c.name)}: it changes the slot ${short(text_at(s, "name"))}, which is not there"); continue }
+        r.slot_keys(s, k.to_u32(), p.slots[k].name, mut c)?
+    }
+    for i in 0..many_at(a, "ffd") { if item_at(a, "ffd", i) is .Some(f) { r.bend_keys(f, p, mut c)? } }
+    for i in 0..many_at(a, "ik") {
+        let .Some(f) = item_at(a, "ik", i) else { continue }
+        let goal = text_at(f, "name")
+        r.take(p.reaches.len() / 8 + 1)?
+        for j in 0..p.reaches.len() { if p.reaches[j].name == goal {
+            let keys: Vec<Key> = []
+            r.frames(f, "frame") { v, t, e => keys.push(Key { t, v: num_at(v, "weight", 1.0).clamp(0.0, 1.0), ease: e }) }?
+            if keys.len() > 0 { c.tracks.push(Track { what: .ReachMix(j.to_u32()), keys }) }
+        } }
+    }
+    if a.get_view("zOrder") is .Some(z) { r.order_keys(z, p.slots.len(), mut c)? }
+    let events: Vec<Event> = []
+    r.frames(a, "frame") { v, t, _e => {
+        for k in ["event", "sound"] { if !text_at(v, k).is_empty() { events.push(Event { t, name: text_at(v, k) }) } }
+        for i in 0..std.num.min(many_at(v, "events"), 100) { if item_at(v, "events", i) is .Some(o) {
+            let int = if item_at(o, "ints", 0) is .Some(x) { (x.as_f64() ?? 0.0).clamp(-2.0e9, 2.0e9).to_i32() } else { 0 }
+            let number = if item_at(o, "floats", 0) is .Some(x) { (x.as_f64() ?? 0.0).to_f32() } else { 0.0 }
+            events.push(Event { t, name: text_at(o, "name"), int, number: if number.is_finite() { number } else { 0.0 }, text: if item_at(o, "strings", 0) is .Some(x) { x.as_str() ?? "" } else { "" } })
+        } }
+    } }?
+    if events.len() > MOST_EVENTS { r.note("clip ${short(c.name)}: it has ${events.len()} events; only the first $MOST_EVENTS are kept"); events.truncate(MOST_EVENTS) }
+    // Events stand in the order of their time.
+    for i in MOST_FIRED..std.num.max(events.len(), MOST_FIRED) {
+        if events[i].t - events[i - MOST_FIRED].t < 1.0 / 60.0 { r.note("clip ${short(c.name)}: more than $MOST_FIRED events within one tick, at ${events[i].t} s; a figure tells only the first $MOST_FIRED"); break }
+    }
+    c.events = events
+    p.clips.push(c)
+}
+fn Reader.bone_keys(mut r: Reader, b: std.json.Value, k: u32, mut c: Clip) fails { Bad } {
+    let (x, y, angle, lean, sx, sy, turns): (Vec<Key>, Vec<Key>, Vec<Key>, Vec<Key>, Vec<Key>, Vec<Key>, Vec<f32>) = ([], [], [], [], [], [], [])
+    r.frames(b, "translateFrame") { v, t, e => { x.push(Key { t, v: num_at(v, "x", 0.0), ease: e }); y.push(Key { t, v: num_at(v, "y", 0.0), ease: e }) } }?
+    r.frames(b, "rotateFrame") { v, t, e => { angle.push(Key { t, v: rad(num_at(v, "rotate", 0.0)), ease: e }); lean.push(Key { t, v: rad(num_at(v, "skew", 0.0)), ease: e }); turns.push(num_at(v, "clockwise", 0.0).clamp(-100.0, 100.0).round()) } }?
+    r.frames(b, "scaleFrame") { v, t, e => { sx.push(Key { t, v: num_at(v, "x", 1.0), ease: e }); sy.push(Key { t, v: num_at(v, "y", 1.0), ease: e }) } }?
+    // Older files say all of it in one frame.
+    if x.len() + angle.len() + sx.len() == 0 {
+        r.frames(b, "frame") { v, t, e => {
+            let l = place_of(v, "transform")
+            x.push(Key { t, v: l.x, ease: e })
+            y.push(Key { t, v: l.y, ease: e })
+            angle.push(Key { t, v: l.angle, ease: e })
+            lean.push(Key { t, v: l.lean, ease: e })
+            sx.push(Key { t, v: l.sx, ease: e })
+            sy.push(Key { t, v: l.sy, ease: e })
+            turns.push(num_at(v, "tweenRotate", 0.0).clamp(-100.0, 100.0).round())
+        } }?
+    }
+    unwound(mut angle, turns)
+    unwound(mut lean, [])
+    put_track(mut c, .X(k), x, 0.0)
+    put_track(mut c, .Y(k), y, 0.0)
+    put_track(mut c, .Angle(k), angle, 0.0)
+    put_track(mut c, .Lean(k), lean, 0.0)
+    put_track(mut c, .SizeX(k), sx, 1.0)
+    put_track(mut c, .SizeY(k), sy, 1.0)
+}
+/// Keys for red, green, blue and what covers.
+struct Shades { keys: Vec<Vec<Key>> = [[], [], [], []], shifted: bool = false }
+fn Shades.put(mut s: Shades, v: std.json.Value, t: f32, e: Ease) {
+    let c = colour_of(v)
+    s.keys[0].push(Key { t, v: c.r, ease: e })
+    s.keys[1].push(Key { t, v: c.g, ease: e })
+    s.keys[2].push(Key { t, v: c.b, ease: e })
+    s.keys[3].push(Key { t, v: c.a, ease: e })
+    for o in ["aO", "rO", "gO", "bO"] { if num_at(v, o, 0.0) != 0.0 { s.shifted = true } }
+}
+fn Reader.slot_keys(mut r: Reader, s: std.json.Value, k: u32, name: str, mut c: Clip) fails { Bad } {
+    let shows: Vec<(f32, i32)> = []
+    let q = Shades {}
+    r.frames(s, "displayFrame") { v, t, _e => shows.push((t, num_at(v, "value", 0.0).clamp(-1.0, 100000.0).to_i32())) }?
+    r.frames(s, "colorFrame") { v, t, e => match v.get_view("value") { .Some(z) => q.put(z, t, e), .None => match v.get_view("color") { .Some(z) => q.put(z, t, e), .None => q.put(v, t, e) } } }?
+    if shows.len() + q.keys[0].len() == 0 {
+        let coloured = false
+        r.frames(s, "frame") { v, t, e => {
+            shows.push((t, num_at(v, "displayIndex", 0.0).clamp(-1.0, 100000.0).to_i32()))
+            if v.get_view("color") is .Some(z) { coloured = true; q.put(z, t, e) } else { q.put(v, t, e) }
+        } }?
+        if !coloured { q.keys[0].clear() }
+    }
+    if q.shifted { r.note("slot ${short(name)}: a colour that is added to the picture is left out; only colours that multiply are drawn") }
+    if shows.len() > 0 { c.shows.push(ShowTrack { slot: k, keys: shows }) }
+    if q.keys[0].len() == 0 { return }
+    let what = [Channel.Red(k), Channel.Green(k), Channel.Blue(k), Channel.Alpha(k)]
+    for i in 0..4u64 { c.tracks.push(Track { what: what[i], keys: q.keys[i].clone() }) }
+}
+fn Reader.bend_keys(mut r: Reader, f: std.json.Value, p: Puppet, mut c: Clip) fails { Bad } {
+    r.take(p.pieces.len() / 8 + p.slots.len() / 8 + 1)?
+    let (mesh, on) = (text_at(f, "name"), text_at(f, "slot"))
+    let .Some(slot) = p.slot(on) else { r.note("clip ${short(c.name)}: bends a mesh in the slot ${short(on)}, which is not there"); return }
+    let skin = text_at(f, "skin")
+    // The mesh in the skin that is named, or in any.
+    let found: Option<u64> = .None
+    for s in p.skins { for w in s.pieces { if w.slot.to_u64() == slot && p.pieces[w.piece.to_u64()].name == mesh && p.pieces[w.piece.to_u64()].bends() && (found.is_none() || s.name == skin) { found = .Some(w.piece.to_u64()) } } }
+    let .Some(k) = found else { r.note("clip ${short(c.name)}: bends the mesh ${short(mesh)}, which is not there"); return }
+    let z = p.pieces[k]
+    let n = many_at(f, "frame")
+    if n == 0 { return }
+    r.take(n * z.holds.len() * 2)?
+    // Corners move in the space of the slot; each hold wants it in the space of its bone.
+    let rest = p.rest()
+    let home = rest[p.slots[slot].bone]
+    let turn = [rest[h.bone.to_u64()].back().mul(home) for h in z.holds]
+    let b = BendTrack { slot: slot.to_u32(), piece: k.to_u32(), times: [], rows: [] }
+    let t: f32 = 0.0
+    for i in 0..n {
+        let .Some(v) = item_at(f, "frame", i) else { continue }
+        let l = r.numbers(v, "vertices")?
+        let from = num_at(v, "offset", 0.0).clamp(0.0, 1.0e6).to_u64()
+        let row: Vec<f32> = []
+        if l.len() > 0 {
+            row = Vec.filled(z.holds.len() * 2, 0.0f32)
+            for j in 0..z.from.len() - 1 {
+                let q = j * 2
+                let x = if q >= from && q - from < l.len() { l[q - from] } else { 0.0 }
+                let y = if q + 1 >= from && q + 1 - from < l.len() { l[q + 1 - from] } else { 0.0 }
+                if x == 0.0 && y == 0.0 { continue }
+                for h in z.from[j].to_u64()..z.from[j + 1].to_u64() { let m = turn[h]; row[h * 2] = m.a * x + m.c * y; row[h * 2 + 1] = m.b * x + m.d * y }
+            }
+        }
+        b.times.push((t / r.rate, ease_of(v)))
+        b.rows.push(move row)
+        t += num_at(v, "duration", 1.0).clamp(0.0, 1.0e6)
+    }
+    if b.rows.len() > 0 { c.bends.push(b) }
+}
+/// Frames that move some slots by so many places; the others keep their order around them.
+fn Reader.order_keys(mut r: Reader, z: std.json.Value, n: u64, mut c: Clip) fails { Bad } {
+    let count = many_at(z, "frame")
+    r.take(count * (n + 1))?
+    let t: f32 = 0.0
+    for i in 0..count {
+        let .Some(f) = item_at(z, "frame", i) else { continue }
+        let l = r.numbers(f, "zOrder")?
+        let order: Vec<u16> = []
+        if l.len() > 1 {
+            let to: Vec<i32> = Vec.filled(n, -1i32)
+            let moved: Vec<bool> = Vec.filled(n, false)
+            for j in 0..l.len() / 2 {
+                let (s, at) = (l[j * 2], l[j * 2] + l[j * 2 + 1])
+                if s < 0.0 || s >= n.to_f32() || at < 0.0 || at >= n.to_f32() || moved[s.to_u64()] || to[at.to_u64()] >= 0 { continue }
+                to[at.to_u64()] = s.to_i32()
+                moved[s.to_u64()] = true
+            }
+            let next: u64 = 0
+            for j in 0..n {
+                if to[j] >= 0 { order.push(to[j].to_u16()); continue }
+                while next < n && moved[next] { next += 1 }
+                order.push(next.to_u16())
+                next += 1
+            }
+        }
+        c.order.push(OrderKey { t: t / r.rate, slots: order })
+        t += num_at(f, "duration", 1.0).clamp(0.0, 1.0e6)
+    }
+}

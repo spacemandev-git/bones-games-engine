@@ -49,18 +49,32 @@ fn wall(t: vec2f) -> f32 { return (textureSampleLevel(field, smooth_, t * view.f
 }
 """
 const SPRITES: str = """
-struct Item { box: vec4f, turn: vec2f, tint: u32, more: u32, uv0: u32, uv1: u32, foot: vec2f };
+struct Item { box: vec4u, turn: vec2u, tint: u32, more: u32, uv0: u32, uv1: u32, foot: vec2u };
 @group(0) @binding(2) var sheet: texture_2d<f32>;
 @group(0) @binding(3) var<storage, read> items: array<Item>;
 @group(0) @binding(4) var lit: texture_2d<f32>;
 @group(0) @binding(5) var pick: sampler;
 struct O { @builtin(position) p: vec4f, @location(0) uv: vec2f, @location(1) light: vec2f, @location(2) @interpolate(flat) tint: vec4f, @location(3) @interpolate(flat) more: vec2f, @location(4) @interpolate(flat) soft: u32 };
 @vertex fn vs(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> O {
-  let t = items[i]; let c = vec2f(f32((0x32u >> v) & 1u), f32((0x2cu >> v) & 1u)); let q = (c * 2.0 - 1.0) * t.box.zw;
-  let w = t.box.xy + vec2f(q.x * t.turn.x - q.y * t.turn.y, q.x * t.turn.y + q.y * t.turn.x);
+  let t = items[i]; let c = vec2f(f32((0x32u >> v) & 1u), f32((0x2cu >> v) & 1u)); let box = bitcast<vec4f>(t.box); let turn = bitcast<vec2f>(t.turn); let q = (c * 2.0 - 1.0) * box.zw;
+  var w = box.xy + vec2f(q.x * turn.x - q.y * turn.y, q.x * turn.y + q.y * turn.x);
   let a = vec2f(f32(t.uv0 & 0xffffu), f32(t.uv0 >> 16u)); let b = vec2f(f32(t.uv1 & 0xffffu), f32(t.uv1 >> 16u));
-  let at = select(w, t.foot, (t.more & 0x10000u) != 0u); let k = unpack4x8unorm(t.tint);
-  return O(clip(w), mix(a, b, c) / 2048.0, (at - view.at.xy) * view.at.zw, vec4f(linear(k.rgb), k.a), vec2f(f32(t.more & 255u) / 63.75, f32((t.more >> 8u) & 255u) / 255.0), t.more & 0x20000u);
+  var uv = mix(a, b, c); var foot = vec2f(bitcast<f32>(t.foot.x), bitcast<f32>(t.foot.y));
+  if ((t.more & 0xc0000u) != 0u) {
+    // Bent pictures: four corners, three seen from the first in 256ths; three corners of a triangle; or a middle and two half sides that need not be square to each other. Places in the sheet are sixteenths of a texel.
+    foot = (vec2f(f32(t.foot.y & 0xffffu), f32(t.foot.y >> 16u)) / 32768.0 - 0.5) / view.at.zw + view.at.xy;
+    if ((t.more & 0xc0000u) == 0xc0000u) {
+      let k = u32(c.x + 2.0 * c.y); var far = 0u; var at = t.uv0;
+      if (k == 0u) { far = t.box.z; at = t.uv1; } if (k == 2u) { far = t.box.w; at = t.foot.x; } if (k == 3u) { far = t.turn.x; at = t.turn.y; }
+      w = box.xy + (vec2f(f32(far & 0xffffu), f32(far >> 16u)) - 32768.0 * f32(k != 1u)) / 256.0; uv = vec2f(f32(at & 0xffffu), f32(at >> 16u));
+    } else if ((t.more & 0x40000u) != 0u) {
+      let third = vec2f(f32(t.foot.x & 0xffffu), f32(t.foot.x >> 16u));
+      w = turn; uv = third; if (v == 0u) { w = box.xy; uv = a; } if (v == 1u) { w = box.zw; uv = b; }
+    } else { let e = c * 2.0 - 1.0; w = box.xy + box.zw * e.x + turn * e.y; }
+    uv = uv / 16.0;
+  }
+  let at = select(w, foot, (t.more & 0x10000u) != 0u); let k = unpack4x8unorm(t.tint);
+  return O(clip(w), uv / 2048.0, (at - view.at.xy) * view.at.zw, vec4f(linear(k.rgb), k.a), vec2f(f32(t.more & 255u) / 63.75, f32((t.more >> 8u) & 255u) / 255.0), t.more & 0x20000u);
 }
 @fragment fn fs(o: O) -> @location(0) vec4f {
   // A glow that is enlarged while things glide would show its few pixels as steps.
@@ -246,7 +260,9 @@ pub fn Painter.draw(mut p: Painter, mut b: Batch, sky: Sky, mut cmd: rhi.Cmd) ne
     }
     b.sort()
     if n > 0 { rhi.write_u32(p.items, 0, b.out) }
-    let g = p.grid.clone()
+    let walls = p.grid[0] * p.grid[3] - p.grid[1] * p.grid[2] != 0.0
+    // Without a map a cell is one unit, or every lamp would be a square of even light.
+    let g: Vec<f32> = if walls { p.grid.clone() } else { [SUB.to_f32(), 0.0, 0.0, SUB.to_f32(), 0.0, 0.0] }
     let (o, d) = (into_linear(sky.open), into_linear(sky.deep))
     rhi.write_f32(p.uni, 0, [
         v.left, v.top, 1.0 / v.w, 1.0 / v.h,
@@ -259,7 +275,6 @@ pub fn Painter.draw(mut p: Painter, mut b: Batch, sky: Sky, mut cmd: rhi.Cmd) ne
     ])
     // The world box around a circle of cells: columns of the inverse of the grid.
     let det = g[0] * g[3] - g[1] * g[2]
-    let walls = det != 0.0
     let s = SUB.to_f32()
     let kx = if walls { std.f32.hypot(g[3], g[1]) / det.abs() * s } else { 1.0 }
     let ky = if walls { std.f32.hypot(g[2], g[0]) / det.abs() * s } else { 1.0 }
