@@ -34,6 +34,7 @@ voy.title = Title
 voy.kn = kn
 voy.saved = Voyage saved
 voy.no_save = There is no saved voyage
+voy.unsaved = The voyage could not be saved. Continue works until you close the game
 voy.left = Steer to port
 voy.right = Steer to starboard
 voy.more = More sail or power
@@ -126,6 +127,8 @@ pub struct Screens {
     pub paused: bool = false
     pub in_settings: bool = false
     pub chart_open: bool = false
+    /// A finger is on the chart's button: it opens or closes once, not every frame.
+    on_chart: bool = false
     pub progress: f32 = 0.0
     /// Empty, or the first mistake in the words above.
     pub problem: str = ""
@@ -179,7 +182,7 @@ pub fn Screens.draw_chart(mut s: Screens, mut u: ui.Ui, i: Isles) {
 }
 const CHART: u64 = 512
 fn Screens.key(s: Screens, u: ui.Ui, action: str, pad: str) -> str {
-    if u.nav && !pad.is_empty() { return pad.clone() }
+    if u.pad && !pad.is_empty() { return pad.clone() }
     for b in s.settings.bindings.list { if b.action == action { return ui.key_name(b.key) } }
     ""
 }
@@ -282,7 +285,7 @@ fn Screens.sail(mut s: Screens, mut u: ui.Ui, g: Glance, modal: bool) -> Wish {
         u.close()
     }
     u.open("sea chart", ui.Area { anchor: .TopRight, dx: m, dy: m, gap: 6.0, align: .Some(.Center) })
-    u.minimap(s.chart, 0.0, true, if narrow { 110.0 } else { 150.0 })
+    u.minimap(s.chart, 0.0, true, if narrow { 110.0 } else if u.touch { 128.0 } else { 150.0 })
     if g.storm_in > 0.0 { u.scene_text(u.strings.fill("voy.storm", [("t", minutes(g.storm_in))]), 15.0) } else { u.scene_text("@voy.here", 15.0) }
     u.close()
 
@@ -295,11 +298,13 @@ fn Screens.sail(mut s: Screens, mut u: ui.Ui, g: Glance, modal: bool) -> Wish {
         u.close()
         let act = s.key(u, "act", "A")
         u.open("now", ui.Area { anchor: .Bottom, dy: if narrow && u.touch { 330.0 } else { m + 6.0 }, dir: .Row, gap: 14.0 })
-        if g.ready { u.prompt(act, "@voy.leave") } else if g.near && g.slow { u.prompt(act, "@voy.line") } else if g.near { u.scene_text("@voy.fast", 18.0) } else if g.hook { u.prompt(act, "@voy.hook") }
+        let ask = if g.ready { "@voy.leave" } else if g.near && g.slow { "@voy.line" } else if g.hook && !g.near { "@voy.hook" } else { "" }
+        // Under fingers the button itself says what it does.
+        if !ask.is_empty() { if !u.touch { u.prompt(act, ask) } } else if g.near { u.scene_text("@voy.fast", 18.0) }
         u.close()
         // The keys, until the player has used them for a while.
         if !u.touch && !narrow && g.clock < 45.0 && !g.mate {
-            let (steer, sail_) = (if u.nav { "L" } else { "${s.key(u, "left", "")} ${s.key(u, "right", "")}" }, if u.nav { "RT LT" } else { "${s.key(u, "more", "")} ${s.key(u, "less", "")}" })
+            let (steer, sail_) = (if u.pad { "L" } else { "${s.key(u, "left", "")} ${s.key(u, "right", "")}" }, if u.pad { "RT LT" } else { "${s.key(u, "more", "")} ${s.key(u, "less", "")}" })
             u.open("keys", ui.Area { anchor: .BottomLeft, dx: m, dy: m, gap: 7.0 })
             u.prompt(steer, "@voy.rudder")
             u.prompt(sail_, if g.launch { "@voy.engine" } else { "@voy.sheets" })
@@ -309,12 +314,16 @@ fn Screens.sail(mut s: Screens, mut u: ui.Ui, g: Glance, modal: bool) -> Wish {
         }
         let push = u.stick("helm stick", .BottomLeft, 24.0, 28.0, 150.0)
         s.thumb = math.Vec2.new(push.0, push.1)
-        s.tap = u.touch_button("act", .Check, .BottomRight, 24.0, 90.0, 84.0)
+        s.tap = if ask.is_empty() { u.touch_button("act", .Check, .BottomRight, 24.0, 90.0, 84.0) } else { u.touch_word(ask, .BottomRight, 24.0, 90.0, 84.0) }
         if u.touch_button("pause", .Pause, if narrow { .TopRight } else { .TopLeft }, m, if narrow { 162.0 } else { 84.0 }, 46.0) && !modal { s.paused = true }
+        let finger = u.touch_button("chart", .Map, if narrow { .TopRight } else { .TopLeft }, m + 60.0, if narrow { 162.0 } else { 84.0 }, 46.0) && !modal
+        if finger && !s.on_chart { s.chart_open = !s.chart_open }
+        s.on_chart = finger
         if u.touch_button("mate", .User, .BottomRight, 122.0, 28.0, 64.0) && !modal { wish = .Act }
     }
     if s.chart_open && !talk && !modal {
-        let side = std.f32.min(u.h * 0.80, u.w * 0.92)
+        // The task above it stays readable.
+        let side = std.f32.min(std.f32.min(u.h * 0.80, u.h - 124.0), u.w * 0.92)
         u.panel("chart", ui.Area { anchor: .Center, pad: 14.0 })
         u.reserve("chart sheet", .Px(side), .Px(side))
         u.close()
@@ -359,11 +368,11 @@ fn Screens.instruments(s: Screens, mut u: ui.Ui, g: Glance) {
     if s.chart_open { if u.rect_of("chart sheet") is .Some(r) { if r.w > 1.0 {
         let pic = s.chart
         u.canvas.image(pic, r, ui.WHITE, 4.0)
+        s.blips(mut u, g, r, 7.0)
         for k in 0..5u64 {
             let q = on_chart(v3(ISLES[k].x, 0.0, ISLES[k].z))
-            u.canvas.text(ISLES[k].name, r.x + q.x * r.w - 90.0, r.y + q.y * r.h + ISLES[k].radius / (HALF * 2.0) * r.h * 0.45, ui.TextStyle { font: ui.BOLD, size: 16.0, color: ui.rgb(0x2a1a0c), align: .Center, outline: 1.6, outline_color: ui.rgba(0xe8dcb8, 0.9) }, 180.0)
+            u.canvas.text(ISLES[k].name, r.x + q.x * r.w - 90.0, r.y + name_row(k, r.h, [g.at, g.berth]), ui.TextStyle { font: ui.BOLD, size: 16.0, color: ui.rgb(0x2a1a0c), align: .Center, outline: 1.6, outline_color: ui.rgba(0xe8dcb8, 0.9) }, 180.0)
         }
-        s.blips(mut u, g, r, 7.0)
     } } }
     if g.mark is .Some(p) { if g.sailing && g.range > 45.0 && !s.chart_open {
         let (x, y) = (p.x * w, std.f32.max(p.y * h, 90.0))
@@ -406,6 +415,12 @@ fn dial(mut c: ui.Canvas, g: Glance, x: f32, y: f32, k: f32) {
 fn tenth(x: f32) -> str {
     let n = (x * 10.0).round().to_u32()
     "${n / 10}.${n % 10}"
+}
+/// Where the name of an isle begins on a chart of `size` units: under the isle, or above it when the ship or the berth is there.
+fn name_row(k: u64, size: f32, marks: [math.Vec2]) -> f32 {
+    let (q, far) = (on_chart(v3(ISLES[k].x, 0.0, ISLES[k].z)), ISLES[k].radius / (HALF * 2.0) * size * 0.45)
+    let under = q.y * size + far
+    if (marks.any { m => ((m.x - q.x) * size).abs() < 62.0 && (m.y * size - under - 10.0).abs() < 22.0 }) { q.y * size - far - 20.0 } else { under }
 }
 /// Ship, wake and berth on a chart in `r`.
 fn Screens.blips(s: Screens, mut u: ui.Ui, g: Glance, r: ui.Rect, k: f32) {

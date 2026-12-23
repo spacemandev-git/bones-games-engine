@@ -1,0 +1,853 @@
+namespace wasm
+
+/// Why the loop came to rest.
+@derive(Copy, Eq) enum Out {
+    Done, Ask, Tired
+    /// The instruction before `pc` is one for `Machine.aside`.
+    Aside
+    /// The frame to come does not fit; the call before `pc` is made again when there is more room.
+    Room
+    Stop, Zero, Big, NotNumber, Outside, Deep, NoEntry, WrongType, Busy
+}
+/// Where the machine is between two stretches of running.
+@derive(Copy) struct Rest {
+    pc: u64 = 0
+    /// Where the frame begins.
+    fp: u64 = 0
+    /// What is left of the budget. A straight run of instructions is paid at its end, so this can go below 0.
+    left: i64 = 0
+    /// Open calls.
+    depth: u64 = 0
+}
+/// Where a call goes back to.
+@derive(Copy) struct Back { pc: u32, fp: u32 }
+
+@inline(always) fn low(r: [u64], at: u64) -> u32 { r[at].to_u32() }
+@inline(always) fn one(b: bool) -> u64 { if b { 1 } else { 0 } }
+@inline(always) fn f32_at(r: [u64], at: u64) -> f32 { std.f32.from_bits(r[at].to_u32()) }
+@inline(always) fn f64_at(r: [u64], at: u64) -> f64 { std.f64.from_bits(r[at]) }
+/// Where a load or store goes: the value at `at` plus the upper half of `x`, as an i32, and then the offset in the lower half.
+@overflow(wrap) @inline(always) fn reach(r: [u64], at: u64, x: u64) -> u64 { (low(r, at) + (x >> 32).to_u32()).to_u64() + (x & 0xffffffff) }
+/// Machines differ in the bits of a NaN that comes out of arithmetic; here there is only one.
+@inline(always) fn n32(x: f32) -> u64 { if x != x { odd(0x7fc00000) } else { x.to_bits().to_u64() } }
+@inline(always) fn n64(x: f64) -> u64 { if x != x { odd(0x7ff8000000000000) } else { x.to_bits() } }
+/// Not inlined, so that numbers do not wait for the question whether they are any.
+@inline(never) fn odd(nan: u64) -> u64 { std.u64.black_box(nan) }
+
+/// Copies `n` bytes within memory; the two stretches may overlap.
+@overflow(wrap) @inline(never) fn shift(mut mem: [u8], to: u64, from: u64, n: u64) {
+    if to <= from {
+        let i: u64 = 0
+        while i + 8 <= n {
+            std.bytes.store_u64_le_slice(mut mem, to + i, std.bytes.load_u64_le(mem, from + i))
+            i += 8
+        }
+        while i < n {
+            mem[to + i] = mem[from + i]
+            i += 1
+        }
+    } else {
+        let i = n
+        while i >= 8 {
+            i -= 8
+            std.bytes.store_u64_le_slice(mut mem, to + i, std.bytes.load_u64_le(mem, from + i))
+        }
+        while i > 0 {
+            i -= 1
+            mem[to + i] = mem[from + i]
+        }
+    }
+}
+/// Fills `n` bytes of memory with `x`.
+@overflow(wrap) @inline(never) fn flood(mut mem: [u8], to: u64, n: u64, x: u8) {
+    let (i, w): (u64, u64) = (0, x.to_u64() * 0x0101010101010101)
+    while i + 8 <= n {
+        std.bytes.store_u64_le_slice(mut mem, to + i, w)
+        i += 8
+    }
+    while i < n {
+        mem[to + i] = x
+        i += 1
+    }
+}
+
+/// Runs until something happens that the loop cannot do alone. All that is read here was checked before it was translated: places lie within the frame,
+/// jumps within the function. Blood checks every index again all the same, so a mistake there would stop the program and not open a door.
+@overflow(wrap) @inline(never)
+fn run(code: [Ins], heads: [Head], table: [u32], mut r: [u64], mut calls: [Back], mut mem: [u8], mut globals: [u64], mut past: Past, mut rest: Rest) -> Out {
+    let (pc, fp, left, depth) = (rest.pc, rest.fp, rest.left, rest.depth)
+    let out: Out = loop {
+        let here = pc
+        let i = code[pc]
+        pc += 1
+        let (a, b, c) = (fp + i.a.to_u64(), fp + i.b.to_u64(), fp + i.c.to_u64())
+        match i.op {
+            .Stop => break .Stop
+            .Charge => { left -= i.x.to_i64() }
+            .Copy => { r[a] = r[b] }
+            .Move => { for j in 0..i.c.to_u64() { r[a + j] = r[b + j] } }
+            .Const => { r[a] = i.x }
+            .Select => { r[a] = if low(r, fp + i.x) != 0 { r[b] } else { r[c] } }
+            .Jump => {
+                left -= i.c.to_i16().to_i64()
+                pc = i.x & 0xffffffff
+                if left <= 0 && pc <= here { break .Tired }
+            }
+            .If => {
+                if low(r, a) != 0 {
+                    left -= i.c.to_i16().to_i64()
+                    pc = i.x & 0xffffffff
+                    if left <= 0 && pc <= here { break .Tired }
+                }
+            }
+            .Unless => {
+                if low(r, a) == 0 {
+                    left -= i.c.to_i16().to_i64()
+                    pc = i.x & 0xffffffff
+                    if left <= 0 && pc <= here { break .Tired }
+                }
+            }
+            .Switch => {
+                left -= i.c.to_i64()
+                pc += std.num.min(low(r, a).to_u64(), i.x)
+            }
+            .Call | .CallIndirect => {
+                let f = i.x
+                if i.op == .CallIndirect {
+                    let n = low(r, b)
+                    if n >= table.len() { break .NoEntry }
+                    if table[n] == NOBODY { break .NoEntry }
+                    f = table[n].to_u64()
+                    if heads[f].sig != i.x { break .WrongType }
+                }
+                let h = heads[f]
+                if h.entry == HOST {
+                    left -= i.c.to_i64()
+                    break .Ask
+                }
+                if a + h.places.to_u64() > r.len() { break .Room }
+                if depth >= calls.len() { break .Deep }
+                left -= i.c.to_i64() + h.cost.to_i64()
+                calls[depth] = Back { pc: pc.to_u32(), fp: fp.to_u32() }
+                depth += 1
+                pc = h.entry.to_u64()
+                fp = a
+                let from = a + h.params.to_u64()
+                for j in from..from + h.clear.to_u64() { r[j] = 0 }
+                if left <= 0 { break .Tired }
+            }
+            .Ask => {
+                left -= i.c.to_i64()
+                break .Ask
+            }
+            .Return => {
+                left -= i.c.to_i64()
+                for j in 0..i.b.to_u64() { r[fp + j] = r[a + j] }
+                depth -= 1
+                let to = calls[depth]
+                pc = to.pc.to_u64()
+                fp = to.fp.to_u64()
+                if depth == 0 { break .Done }
+            }
+            .Return1 => {
+                left -= i.c.to_i64()
+                r[fp] = r[a]
+                depth -= 1
+                let to = calls[depth]
+                pc = to.pc.to_u64()
+                fp = to.fp.to_u64()
+                if depth == 0 { break .Done }
+            }
+            .GlobalGet => { r[a] = globals[i.x] }
+            .GlobalSet => { globals[i.x] = r[a] }
+            .MemorySize => { r[a] = mem.len() / PAGE }
+            .MemoryCopy => {
+                let (to, from, n) = (low(r, a).to_u64(), low(r, a + 1).to_u64(), low(r, a + 2).to_u64())
+                if to + n > mem.len() || from + n > mem.len() { break .Outside }
+                left -= (n / 16).to_i64()
+                if n > 0 {
+                    let paid = past.touch(mem, to, n)
+                    if paid < 0 { break .Busy }
+                    left -= paid
+                    shift(mut mem, to, from, n)
+                }
+            }
+            .MemoryFill => {
+                let (to, x, n) = (low(r, a).to_u64(), low(r, a + 1).to_u8(), low(r, a + 2).to_u64())
+                if to + n > mem.len() { break .Outside }
+                left -= (n / 16).to_i64()
+                if n > 0 {
+                    let paid = past.touch(mem, to, n)
+                    if paid < 0 { break .Busy }
+                    left -= paid
+                    flood(mut mem, to, n, x)
+                }
+            }
+            .MemoryGrow | .MemoryInit | .DataDrop | .TableInit | .TableCopy | .ElemDrop => break .Aside
+            .I32Eqz => { r[a] = one(low(r, b) == 0) }
+            .I32Eq => { r[a] = one(low(r, b) == low(r, c)) }
+            .I32EqK => { r[a] = one(low(r, b) == i.x.to_u32()) }
+            .IfI32Eq => {
+                if low(r, a) == low(r, b) {
+                    left -= i.c.to_i16().to_i64()
+                    pc = i.x & 0xffffffff
+                    if left <= 0 && pc <= here { break .Tired }
+                }
+            }
+            .IfI32EqK => {
+                if low(r, a) == (i.x >> 32).to_u32() {
+                    left -= i.c.to_i16().to_i64()
+                    pc = i.x & 0xffffffff
+                    if left <= 0 && pc <= here { break .Tired }
+                }
+            }
+            .I32Ne => { r[a] = one(low(r, b) != low(r, c)) }
+            .I32NeK => { r[a] = one(low(r, b) != i.x.to_u32()) }
+            .IfI32Ne => {
+                if low(r, a) != low(r, b) {
+                    left -= i.c.to_i16().to_i64()
+                    pc = i.x & 0xffffffff
+                    if left <= 0 && pc <= here { break .Tired }
+                }
+            }
+            .IfI32NeK => {
+                if low(r, a) != (i.x >> 32).to_u32() {
+                    left -= i.c.to_i16().to_i64()
+                    pc = i.x & 0xffffffff
+                    if left <= 0 && pc <= here { break .Tired }
+                }
+            }
+            .I32LtS => { r[a] = one(low(r, b).to_i32() < low(r, c).to_i32()) }
+            .I32LtSK => { r[a] = one(low(r, b).to_i32() < i.x.to_u32().to_i32()) }
+            .IfI32LtS => {
+                if low(r, a).to_i32() < low(r, b).to_i32() {
+                    left -= i.c.to_i16().to_i64()
+                    pc = i.x & 0xffffffff
+                    if left <= 0 && pc <= here { break .Tired }
+                }
+            }
+            .IfI32LtSK => {
+                if low(r, a).to_i32() < (i.x >> 32).to_u32().to_i32() {
+                    left -= i.c.to_i16().to_i64()
+                    pc = i.x & 0xffffffff
+                    if left <= 0 && pc <= here { break .Tired }
+                }
+            }
+            .I32LtU => { r[a] = one(low(r, b) < low(r, c)) }
+            .I32LtUK => { r[a] = one(low(r, b) < i.x.to_u32()) }
+            .IfI32LtU => {
+                if low(r, a) < low(r, b) {
+                    left -= i.c.to_i16().to_i64()
+                    pc = i.x & 0xffffffff
+                    if left <= 0 && pc <= here { break .Tired }
+                }
+            }
+            .IfI32LtUK => {
+                if low(r, a) < (i.x >> 32).to_u32() {
+                    left -= i.c.to_i16().to_i64()
+                    pc = i.x & 0xffffffff
+                    if left <= 0 && pc <= here { break .Tired }
+                }
+            }
+            .I32GtS => { r[a] = one(low(r, b).to_i32() > low(r, c).to_i32()) }
+            .I32GtSK => { r[a] = one(low(r, b).to_i32() > i.x.to_u32().to_i32()) }
+            .IfI32GtS => {
+                if low(r, a).to_i32() > low(r, b).to_i32() {
+                    left -= i.c.to_i16().to_i64()
+                    pc = i.x & 0xffffffff
+                    if left <= 0 && pc <= here { break .Tired }
+                }
+            }
+            .IfI32GtSK => {
+                if low(r, a).to_i32() > (i.x >> 32).to_u32().to_i32() {
+                    left -= i.c.to_i16().to_i64()
+                    pc = i.x & 0xffffffff
+                    if left <= 0 && pc <= here { break .Tired }
+                }
+            }
+            .I32GtU => { r[a] = one(low(r, b) > low(r, c)) }
+            .I32GtUK => { r[a] = one(low(r, b) > i.x.to_u32()) }
+            .IfI32GtU => {
+                if low(r, a) > low(r, b) {
+                    left -= i.c.to_i16().to_i64()
+                    pc = i.x & 0xffffffff
+                    if left <= 0 && pc <= here { break .Tired }
+                }
+            }
+            .IfI32GtUK => {
+                if low(r, a) > (i.x >> 32).to_u32() {
+                    left -= i.c.to_i16().to_i64()
+                    pc = i.x & 0xffffffff
+                    if left <= 0 && pc <= here { break .Tired }
+                }
+            }
+            .I32LeS => { r[a] = one(low(r, b).to_i32() <= low(r, c).to_i32()) }
+            .I32LeSK => { r[a] = one(low(r, b).to_i32() <= i.x.to_u32().to_i32()) }
+            .IfI32LeS => {
+                if low(r, a).to_i32() <= low(r, b).to_i32() {
+                    left -= i.c.to_i16().to_i64()
+                    pc = i.x & 0xffffffff
+                    if left <= 0 && pc <= here { break .Tired }
+                }
+            }
+            .IfI32LeSK => {
+                if low(r, a).to_i32() <= (i.x >> 32).to_u32().to_i32() {
+                    left -= i.c.to_i16().to_i64()
+                    pc = i.x & 0xffffffff
+                    if left <= 0 && pc <= here { break .Tired }
+                }
+            }
+            .I32LeU => { r[a] = one(low(r, b) <= low(r, c)) }
+            .I32LeUK => { r[a] = one(low(r, b) <= i.x.to_u32()) }
+            .IfI32LeU => {
+                if low(r, a) <= low(r, b) {
+                    left -= i.c.to_i16().to_i64()
+                    pc = i.x & 0xffffffff
+                    if left <= 0 && pc <= here { break .Tired }
+                }
+            }
+            .IfI32LeUK => {
+                if low(r, a) <= (i.x >> 32).to_u32() {
+                    left -= i.c.to_i16().to_i64()
+                    pc = i.x & 0xffffffff
+                    if left <= 0 && pc <= here { break .Tired }
+                }
+            }
+            .I32GeS => { r[a] = one(low(r, b).to_i32() >= low(r, c).to_i32()) }
+            .I32GeSK => { r[a] = one(low(r, b).to_i32() >= i.x.to_u32().to_i32()) }
+            .IfI32GeS => {
+                if low(r, a).to_i32() >= low(r, b).to_i32() {
+                    left -= i.c.to_i16().to_i64()
+                    pc = i.x & 0xffffffff
+                    if left <= 0 && pc <= here { break .Tired }
+                }
+            }
+            .IfI32GeSK => {
+                if low(r, a).to_i32() >= (i.x >> 32).to_u32().to_i32() {
+                    left -= i.c.to_i16().to_i64()
+                    pc = i.x & 0xffffffff
+                    if left <= 0 && pc <= here { break .Tired }
+                }
+            }
+            .I32GeU => { r[a] = one(low(r, b) >= low(r, c)) }
+            .I32GeUK => { r[a] = one(low(r, b) >= i.x.to_u32()) }
+            .IfI32GeU => {
+                if low(r, a) >= low(r, b) {
+                    left -= i.c.to_i16().to_i64()
+                    pc = i.x & 0xffffffff
+                    if left <= 0 && pc <= here { break .Tired }
+                }
+            }
+            .IfI32GeUK => {
+                if low(r, a) >= (i.x >> 32).to_u32() {
+                    left -= i.c.to_i16().to_i64()
+                    pc = i.x & 0xffffffff
+                    if left <= 0 && pc <= here { break .Tired }
+                }
+            }
+            .I32Add => { r[a] = (low(r, b) + low(r, c)).to_u64() }
+            .I32AddK => { r[a] = (low(r, b) + i.x.to_u32()).to_u64() }
+            .I32Sub => { r[a] = (low(r, b) - low(r, c)).to_u64() }
+            .I32Mul => { r[a] = (low(r, b) * low(r, c)).to_u64() }
+            .I32MulK => { r[a] = (low(r, b) * i.x.to_u32()).to_u64() }
+            .I32DivS => {
+                let d = low(r, c).to_i32()
+                if d == 0 { break .Zero }
+                if d == -1 && low(r, b).to_i32() == std.i32.MIN { break .Big }
+                r[a] = (low(r, b).to_i32() / d).to_u32().to_u64()
+            }
+            .I32DivSK => {
+                let d = i.x.to_u32().to_i32()
+                if d == 0 { break .Zero }
+                if d == -1 && low(r, b).to_i32() == std.i32.MIN { break .Big }
+                r[a] = (low(r, b).to_i32() / d).to_u32().to_u64()
+            }
+            .I32DivU => {
+                let d = low(r, c)
+                if d == 0 { break .Zero }
+                r[a] = (low(r, b) / d).to_u64()
+            }
+            .I32DivUK => {
+                let d = i.x.to_u32()
+                if d == 0 { break .Zero }
+                r[a] = (low(r, b) / d).to_u64()
+            }
+            .I32RemS => {
+                let d = low(r, c).to_i32()
+                if d == 0 { break .Zero }
+                r[a] = if d == -1 { 0 } else { (low(r, b).to_i32() % d).to_u32().to_u64() }
+            }
+            .I32RemSK => {
+                let d = i.x.to_u32().to_i32()
+                if d == 0 { break .Zero }
+                r[a] = if d == -1 { 0 } else { (low(r, b).to_i32() % d).to_u32().to_u64() }
+            }
+            .I32RemU => {
+                let d = low(r, c)
+                if d == 0 { break .Zero }
+                r[a] = (low(r, b) % d).to_u64()
+            }
+            .I32RemUK => {
+                let d = i.x.to_u32()
+                if d == 0 { break .Zero }
+                r[a] = (low(r, b) % d).to_u64()
+            }
+            .I32And => { r[a] = (low(r, b) & low(r, c)).to_u64() }
+            .I32AndK => { r[a] = (low(r, b) & i.x.to_u32()).to_u64() }
+            .I32Or => { r[a] = (low(r, b) | low(r, c)).to_u64() }
+            .I32OrK => { r[a] = (low(r, b) | i.x.to_u32()).to_u64() }
+            .I32Xor => { r[a] = (low(r, b) ^ low(r, c)).to_u64() }
+            .I32XorK => { r[a] = (low(r, b) ^ i.x.to_u32()).to_u64() }
+            .I32Shl => { r[a] = (low(r, b) << low(r, c)).to_u64() }
+            .I32ShlK => { r[a] = (low(r, b) << i.x.to_u32()).to_u64() }
+            .I32ShrS => { r[a] = (low(r, b).to_i32() >> low(r, c).to_i32()).to_u32().to_u64() }
+            .I32ShrSK => { r[a] = (low(r, b).to_i32() >> i.x.to_u32().to_i32()).to_u32().to_u64() }
+            .I32ShrU => { r[a] = (low(r, b) >> low(r, c)).to_u64() }
+            .I32ShrUK => { r[a] = (low(r, b) >> i.x.to_u32()).to_u64() }
+            .I32Rotl => { r[a] = low(r, b).rotate_left(low(r, c)).to_u64() }
+            .I32RotlK => { r[a] = low(r, b).rotate_left(i.x.to_u32()).to_u64() }
+            .I32Rotr => { r[a] = low(r, b).rotate_right(low(r, c)).to_u64() }
+            .I32RotrK => { r[a] = low(r, b).rotate_right(i.x.to_u32()).to_u64() }
+            .F32Eq => { r[a] = one(f32_at(r, b) == f32_at(r, c)) }
+            .F32Ne => { r[a] = one(f32_at(r, b) != f32_at(r, c)) }
+            .F32Lt => { r[a] = one(f32_at(r, b) < f32_at(r, c)) }
+            .F32Gt => { r[a] = one(f32_at(r, b) > f32_at(r, c)) }
+            .F32Le => { r[a] = one(f32_at(r, b) <= f32_at(r, c)) }
+            .F32Ge => { r[a] = one(f32_at(r, b) >= f32_at(r, c)) }
+            .I32Clz => { r[a] = low(r, b).leading_zeros().to_u64() }
+            .I32Ctz => { r[a] = low(r, b).trailing_zeros().to_u64() }
+            .I32Popcnt => { r[a] = r[b].popcount() }
+            .F32Abs => { r[a] = r[b] & 0x7fffffff }
+            .F32Neg => { r[a] = r[b] ^ 0x80000000 }
+            .F32Copysign => { r[a] = (r[b] & 0x7fffffff) | (r[c] & 0x80000000) }
+            .F32Ceil => { r[a] = n32(f32_at(r, b).ceil()) }
+            .F32Floor => { r[a] = n32(f32_at(r, b).floor()) }
+            .F32Trunc => { r[a] = n32(f32_at(r, b).trunc()) }
+            .F32Nearest => { r[a] = n32(f32_at(r, b).round_ties_even()) }
+            .F32Sqrt => { r[a] = n32(f32_at(r, b).sqrt()) }
+            .F32Add => { r[a] = n32(f32_at(r, b) + f32_at(r, c)) }
+            .F32Sub => { r[a] = n32(f32_at(r, b) - f32_at(r, c)) }
+            .F32Mul => { r[a] = n32(f32_at(r, b) * f32_at(r, c)) }
+            .F32Div => { r[a] = n32(f32_at(r, b) / f32_at(r, c)) }
+            .F32Min => { r[a] = n32(f32_at(r, b).minimum(f32_at(r, c))) }
+            .F32Max => { r[a] = n32(f32_at(r, b).maximum(f32_at(r, c))) }
+            .I32TruncF32S => {
+                let v = f32_at(r, b).to_f64()
+                if !(v > -2147483649.0 && v < 2147483648.0) { break if v != v { .NotNumber } else { .Big } }
+                r[a] = v.to_i32().to_u32().to_u64()
+            }
+            .I32SatF32S => { r[a] = f32_at(r, b).to_i32().to_u32().to_u64() }
+            .I32TruncF32U => {
+                let v = f32_at(r, b).to_f64()
+                if !(v > -1.0 && v < 4294967296.0) { break if v != v { .NotNumber } else { .Big } }
+                r[a] = v.to_u32().to_u64()
+            }
+            .I32SatF32U => { r[a] = f32_at(r, b).to_u32().to_u64() }
+            .I32TruncF64S => {
+                let v = f64_at(r, b)
+                if !(v > -2147483649.0 && v < 2147483648.0) { break if v != v { .NotNumber } else { .Big } }
+                r[a] = v.to_i32().to_u32().to_u64()
+            }
+            .I32SatF64S => { r[a] = f64_at(r, b).to_i32().to_u32().to_u64() }
+            .I32TruncF64U => {
+                let v = f64_at(r, b)
+                if !(v > -1.0 && v < 4294967296.0) { break if v != v { .NotNumber } else { .Big } }
+                r[a] = v.to_u32().to_u64()
+            }
+            .I32SatF64U => { r[a] = f64_at(r, b).to_u32().to_u64() }
+            .F32FromI32S => { r[a] = low(r, b).to_i32().to_f32().to_bits().to_u64() }
+            .F32FromI32U => { r[a] = low(r, b).to_f32().to_bits().to_u64() }
+            .F32FromI64S => { r[a] = r[b].to_i64().to_f32().to_bits().to_u64() }
+            .F32FromI64U => { r[a] = r[b].to_f32().to_bits().to_u64() }
+            .I64Eqz => { r[a] = one(r[b] == 0) }
+            .I64Eq => { r[a] = one(r[b] == r[c]) }
+            .I64EqK => { r[a] = one(r[b] == i.x) }
+            .IfI64Eq => {
+                if r[a] == r[b] {
+                    left -= i.c.to_i16().to_i64()
+                    pc = i.x & 0xffffffff
+                    if left <= 0 && pc <= here { break .Tired }
+                }
+            }
+            .IfI64EqK => {
+                if r[a] == (i.x.to_i64() >> 32).to_u64() {
+                    left -= i.c.to_i16().to_i64()
+                    pc = i.x & 0xffffffff
+                    if left <= 0 && pc <= here { break .Tired }
+                }
+            }
+            .I64Ne => { r[a] = one(r[b] != r[c]) }
+            .I64NeK => { r[a] = one(r[b] != i.x) }
+            .IfI64Ne => {
+                if r[a] != r[b] {
+                    left -= i.c.to_i16().to_i64()
+                    pc = i.x & 0xffffffff
+                    if left <= 0 && pc <= here { break .Tired }
+                }
+            }
+            .IfI64NeK => {
+                if r[a] != (i.x.to_i64() >> 32).to_u64() {
+                    left -= i.c.to_i16().to_i64()
+                    pc = i.x & 0xffffffff
+                    if left <= 0 && pc <= here { break .Tired }
+                }
+            }
+            .I64LtS => { r[a] = one(r[b].to_i64() < r[c].to_i64()) }
+            .I64LtSK => { r[a] = one(r[b].to_i64() < i.x.to_i64()) }
+            .IfI64LtS => {
+                if r[a].to_i64() < r[b].to_i64() {
+                    left -= i.c.to_i16().to_i64()
+                    pc = i.x & 0xffffffff
+                    if left <= 0 && pc <= here { break .Tired }
+                }
+            }
+            .IfI64LtSK => {
+                if r[a].to_i64() < (i.x.to_i64() >> 32) {
+                    left -= i.c.to_i16().to_i64()
+                    pc = i.x & 0xffffffff
+                    if left <= 0 && pc <= here { break .Tired }
+                }
+            }
+            .I64LtU => { r[a] = one(r[b] < r[c]) }
+            .I64LtUK => { r[a] = one(r[b] < i.x) }
+            .IfI64LtU => {
+                if r[a] < r[b] {
+                    left -= i.c.to_i16().to_i64()
+                    pc = i.x & 0xffffffff
+                    if left <= 0 && pc <= here { break .Tired }
+                }
+            }
+            .IfI64LtUK => {
+                if r[a] < (i.x.to_i64() >> 32).to_u64() {
+                    left -= i.c.to_i16().to_i64()
+                    pc = i.x & 0xffffffff
+                    if left <= 0 && pc <= here { break .Tired }
+                }
+            }
+            .I64GtS => { r[a] = one(r[b].to_i64() > r[c].to_i64()) }
+            .I64GtSK => { r[a] = one(r[b].to_i64() > i.x.to_i64()) }
+            .IfI64GtS => {
+                if r[a].to_i64() > r[b].to_i64() {
+                    left -= i.c.to_i16().to_i64()
+                    pc = i.x & 0xffffffff
+                    if left <= 0 && pc <= here { break .Tired }
+                }
+            }
+            .IfI64GtSK => {
+                if r[a].to_i64() > (i.x.to_i64() >> 32) {
+                    left -= i.c.to_i16().to_i64()
+                    pc = i.x & 0xffffffff
+                    if left <= 0 && pc <= here { break .Tired }
+                }
+            }
+            .I64GtU => { r[a] = one(r[b] > r[c]) }
+            .I64GtUK => { r[a] = one(r[b] > i.x) }
+            .IfI64GtU => {
+                if r[a] > r[b] {
+                    left -= i.c.to_i16().to_i64()
+                    pc = i.x & 0xffffffff
+                    if left <= 0 && pc <= here { break .Tired }
+                }
+            }
+            .IfI64GtUK => {
+                if r[a] > (i.x.to_i64() >> 32).to_u64() {
+                    left -= i.c.to_i16().to_i64()
+                    pc = i.x & 0xffffffff
+                    if left <= 0 && pc <= here { break .Tired }
+                }
+            }
+            .I64LeS => { r[a] = one(r[b].to_i64() <= r[c].to_i64()) }
+            .I64LeSK => { r[a] = one(r[b].to_i64() <= i.x.to_i64()) }
+            .IfI64LeS => {
+                if r[a].to_i64() <= r[b].to_i64() {
+                    left -= i.c.to_i16().to_i64()
+                    pc = i.x & 0xffffffff
+                    if left <= 0 && pc <= here { break .Tired }
+                }
+            }
+            .IfI64LeSK => {
+                if r[a].to_i64() <= (i.x.to_i64() >> 32) {
+                    left -= i.c.to_i16().to_i64()
+                    pc = i.x & 0xffffffff
+                    if left <= 0 && pc <= here { break .Tired }
+                }
+            }
+            .I64LeU => { r[a] = one(r[b] <= r[c]) }
+            .I64LeUK => { r[a] = one(r[b] <= i.x) }
+            .IfI64LeU => {
+                if r[a] <= r[b] {
+                    left -= i.c.to_i16().to_i64()
+                    pc = i.x & 0xffffffff
+                    if left <= 0 && pc <= here { break .Tired }
+                }
+            }
+            .IfI64LeUK => {
+                if r[a] <= (i.x.to_i64() >> 32).to_u64() {
+                    left -= i.c.to_i16().to_i64()
+                    pc = i.x & 0xffffffff
+                    if left <= 0 && pc <= here { break .Tired }
+                }
+            }
+            .I64GeS => { r[a] = one(r[b].to_i64() >= r[c].to_i64()) }
+            .I64GeSK => { r[a] = one(r[b].to_i64() >= i.x.to_i64()) }
+            .IfI64GeS => {
+                if r[a].to_i64() >= r[b].to_i64() {
+                    left -= i.c.to_i16().to_i64()
+                    pc = i.x & 0xffffffff
+                    if left <= 0 && pc <= here { break .Tired }
+                }
+            }
+            .IfI64GeSK => {
+                if r[a].to_i64() >= (i.x.to_i64() >> 32) {
+                    left -= i.c.to_i16().to_i64()
+                    pc = i.x & 0xffffffff
+                    if left <= 0 && pc <= here { break .Tired }
+                }
+            }
+            .I64GeU => { r[a] = one(r[b] >= r[c]) }
+            .I64GeUK => { r[a] = one(r[b] >= i.x) }
+            .IfI64GeU => {
+                if r[a] >= r[b] {
+                    left -= i.c.to_i16().to_i64()
+                    pc = i.x & 0xffffffff
+                    if left <= 0 && pc <= here { break .Tired }
+                }
+            }
+            .IfI64GeUK => {
+                if r[a] >= (i.x.to_i64() >> 32).to_u64() {
+                    left -= i.c.to_i16().to_i64()
+                    pc = i.x & 0xffffffff
+                    if left <= 0 && pc <= here { break .Tired }
+                }
+            }
+            .I64Add => { r[a] = r[b] + r[c] }
+            .I64AddK => { r[a] = r[b] + i.x }
+            .I64Sub => { r[a] = r[b] - r[c] }
+            .I64Mul => { r[a] = r[b] * r[c] }
+            .I64MulK => { r[a] = r[b] * i.x }
+            .I64DivS => {
+                let d = r[c].to_i64()
+                if d == 0 { break .Zero }
+                if d == -1 && r[b].to_i64() == std.i64.MIN { break .Big }
+                r[a] = (r[b].to_i64() / d).to_u64()
+            }
+            .I64DivSK => {
+                let d = i.x.to_i64()
+                if d == 0 { break .Zero }
+                if d == -1 && r[b].to_i64() == std.i64.MIN { break .Big }
+                r[a] = (r[b].to_i64() / d).to_u64()
+            }
+            .I64DivU => {
+                let d = r[c]
+                if d == 0 { break .Zero }
+                r[a] = r[b] / d
+            }
+            .I64DivUK => {
+                let d = i.x
+                if d == 0 { break .Zero }
+                r[a] = r[b] / d
+            }
+            .I64RemS => {
+                let d = r[c].to_i64()
+                if d == 0 { break .Zero }
+                r[a] = if d == -1 { 0 } else { (r[b].to_i64() % d).to_u64() }
+            }
+            .I64RemSK => {
+                let d = i.x.to_i64()
+                if d == 0 { break .Zero }
+                r[a] = if d == -1 { 0 } else { (r[b].to_i64() % d).to_u64() }
+            }
+            .I64RemU => {
+                let d = r[c]
+                if d == 0 { break .Zero }
+                r[a] = r[b] % d
+            }
+            .I64RemUK => {
+                let d = i.x
+                if d == 0 { break .Zero }
+                r[a] = r[b] % d
+            }
+            .I64And => { r[a] = r[b] & r[c] }
+            .I64AndK => { r[a] = r[b] & i.x }
+            .I64Or => { r[a] = r[b] | r[c] }
+            .I64OrK => { r[a] = r[b] | i.x }
+            .I64Xor => { r[a] = r[b] ^ r[c] }
+            .I64XorK => { r[a] = r[b] ^ i.x }
+            .I64Shl => { r[a] = r[b] << r[c] }
+            .I64ShlK => { r[a] = r[b] << i.x }
+            .I64ShrS => { r[a] = (r[b].to_i64() >> r[c].to_i64()).to_u64() }
+            .I64ShrSK => { r[a] = (r[b].to_i64() >> i.x.to_i64()).to_u64() }
+            .I64ShrU => { r[a] = r[b] >> r[c] }
+            .I64ShrUK => { r[a] = r[b] >> i.x }
+            .I64Rotl => { r[a] = r[b].rotate_left(r[c]) }
+            .I64RotlK => { r[a] = r[b].rotate_left(i.x) }
+            .I64Rotr => { r[a] = r[b].rotate_right(r[c]) }
+            .I64RotrK => { r[a] = r[b].rotate_right(i.x) }
+            .F64Eq => { r[a] = one(f64_at(r, b) == f64_at(r, c)) }
+            .F64Ne => { r[a] = one(f64_at(r, b) != f64_at(r, c)) }
+            .F64Lt => { r[a] = one(f64_at(r, b) < f64_at(r, c)) }
+            .F64Gt => { r[a] = one(f64_at(r, b) > f64_at(r, c)) }
+            .F64Le => { r[a] = one(f64_at(r, b) <= f64_at(r, c)) }
+            .F64Ge => { r[a] = one(f64_at(r, b) >= f64_at(r, c)) }
+            .I64Clz => { r[a] = r[b].leading_zeros() }
+            .I64Ctz => { r[a] = r[b].trailing_zeros() }
+            .I64Popcnt => { r[a] = r[b].popcount() }
+            .F64Abs => { r[a] = r[b] & 0x7fffffffffffffff }
+            .F64Neg => { r[a] = r[b] ^ 0x8000000000000000 }
+            .F64Copysign => { r[a] = (r[b] & 0x7fffffffffffffff) | (r[c] & 0x8000000000000000) }
+            .F64Ceil => { r[a] = n64(f64_at(r, b).ceil()) }
+            .F64Floor => { r[a] = n64(f64_at(r, b).floor()) }
+            .F64Trunc => { r[a] = n64(f64_at(r, b).trunc()) }
+            .F64Nearest => { r[a] = n64(f64_at(r, b).round_ties_even()) }
+            .F64Sqrt => { r[a] = n64(f64_at(r, b).sqrt()) }
+            .F64Add => { r[a] = n64(f64_at(r, b) + f64_at(r, c)) }
+            .F64Sub => { r[a] = n64(f64_at(r, b) - f64_at(r, c)) }
+            .F64Mul => { r[a] = n64(f64_at(r, b) * f64_at(r, c)) }
+            .F64Div => { r[a] = n64(f64_at(r, b) / f64_at(r, c)) }
+            .F64Min => { r[a] = n64(f64_at(r, b).minimum(f64_at(r, c))) }
+            .F64Max => { r[a] = n64(f64_at(r, b).maximum(f64_at(r, c))) }
+            .I64TruncF32S => {
+                let v = f32_at(r, b).to_f64()
+                if !(v >= -9223372036854775808.0 && v < 9223372036854775808.0) { break if v != v { .NotNumber } else { .Big } }
+                r[a] = v.to_i64().to_u64()
+            }
+            .I64SatF32S => { r[a] = f32_at(r, b).to_i64().to_u64() }
+            .I64TruncF32U => {
+                let v = f32_at(r, b).to_f64()
+                if !(v > -1.0 && v < 18446744073709551616.0) { break if v != v { .NotNumber } else { .Big } }
+                r[a] = v.to_u64()
+            }
+            .I64SatF32U => { r[a] = f32_at(r, b).to_u64() }
+            .I64TruncF64S => {
+                let v = f64_at(r, b)
+                if !(v >= -9223372036854775808.0 && v < 9223372036854775808.0) { break if v != v { .NotNumber } else { .Big } }
+                r[a] = v.to_i64().to_u64()
+            }
+            .I64SatF64S => { r[a] = f64_at(r, b).to_i64().to_u64() }
+            .I64TruncF64U => {
+                let v = f64_at(r, b)
+                if !(v > -1.0 && v < 18446744073709551616.0) { break if v != v { .NotNumber } else { .Big } }
+                r[a] = v.to_u64()
+            }
+            .I64SatF64U => { r[a] = f64_at(r, b).to_u64() }
+            .F64FromI32S => { r[a] = low(r, b).to_i32().to_f64().to_bits() }
+            .F64FromI32U => { r[a] = low(r, b).to_f64().to_bits() }
+            .F64FromI64S => { r[a] = r[b].to_i64().to_f64().to_bits() }
+            .F64FromI64U => { r[a] = r[b].to_f64().to_bits() }
+            .I32Wrap => { r[a] = low(r, b).to_u64() }
+            .I64ExtendS => { r[a] = low(r, b).to_i32().to_i64().to_u64() }
+            .F32Demote => { r[a] = n32(f64_at(r, b).to_f32()) }
+            .F64Promote => { r[a] = n64(f32_at(r, b).to_f64()) }
+            .I32Extend8 => { r[a] = r[b].to_i8().to_i32().to_u32().to_u64() }
+            .I32Extend16 => { r[a] = r[b].to_i16().to_i32().to_u32().to_u64() }
+            .I64Extend8 => { r[a] = r[b].to_i8().to_i64().to_u64() }
+            .I64Extend16 => { r[a] = r[b].to_i16().to_i64().to_u64() }
+            .F32AddK => { r[a] = n32(f32_at(r, b) + std.f32.from_bits(i.x.to_u32())) }
+            .F32MulK => { r[a] = n32(f32_at(r, b) * std.f32.from_bits(i.x.to_u32())) }
+            .F32DivK => { r[a] = n32(f32_at(r, b) / std.f32.from_bits(i.x.to_u32())) }
+            .F32EqK => { r[a] = one(f32_at(r, b) == std.f32.from_bits(i.x.to_u32())) }
+            .F32NeK => { r[a] = one(f32_at(r, b) != std.f32.from_bits(i.x.to_u32())) }
+            .F32LtK => { r[a] = one(f32_at(r, b) < std.f32.from_bits(i.x.to_u32())) }
+            .F32GtK => { r[a] = one(f32_at(r, b) > std.f32.from_bits(i.x.to_u32())) }
+            .F32LeK => { r[a] = one(f32_at(r, b) <= std.f32.from_bits(i.x.to_u32())) }
+            .F32GeK => { r[a] = one(f32_at(r, b) >= std.f32.from_bits(i.x.to_u32())) }
+            .F64AddK => { r[a] = n64(f64_at(r, b) + std.f64.from_bits(i.x)) }
+            .F64MulK => { r[a] = n64(f64_at(r, b) * std.f64.from_bits(i.x)) }
+            .F64DivK => { r[a] = n64(f64_at(r, b) / std.f64.from_bits(i.x)) }
+            .F64EqK => { r[a] = one(f64_at(r, b) == std.f64.from_bits(i.x)) }
+            .F64NeK => { r[a] = one(f64_at(r, b) != std.f64.from_bits(i.x)) }
+            .F64LtK => { r[a] = one(f64_at(r, b) < std.f64.from_bits(i.x)) }
+            .F64GtK => { r[a] = one(f64_at(r, b) > std.f64.from_bits(i.x)) }
+            .F64LeK => { r[a] = one(f64_at(r, b) <= std.f64.from_bits(i.x)) }
+            .F64GeK => { r[a] = one(f64_at(r, b) >= std.f64.from_bits(i.x)) }
+            .Load8 => {
+                let at = reach(r, b, i.x)
+                if at + 1 > mem.len() { break .Outside }
+                r[a] = mem[at].to_u64()
+            }
+            .Load16 => {
+                let at = reach(r, b, i.x)
+                if at + 2 > mem.len() { break .Outside }
+                r[a] = std.bytes.load_u16_le(mem, at).to_u64()
+            }
+            .Load32 => {
+                let at = reach(r, b, i.x)
+                if at + 4 > mem.len() { break .Outside }
+                r[a] = std.bytes.load_u32_le(mem, at).to_u64()
+            }
+            .Load64 => {
+                let at = reach(r, b, i.x)
+                if at + 8 > mem.len() { break .Outside }
+                r[a] = std.bytes.load_u64_le(mem, at)
+            }
+            .Load8S32 => {
+                let at = reach(r, b, i.x)
+                if at + 1 > mem.len() { break .Outside }
+                r[a] = mem[at].to_i8().to_i32().to_u32().to_u64()
+            }
+            .Load16S32 => {
+                let at = reach(r, b, i.x)
+                if at + 2 > mem.len() { break .Outside }
+                r[a] = std.bytes.load_u16_le(mem, at).to_i16().to_i32().to_u32().to_u64()
+            }
+            .Load8S64 => {
+                let at = reach(r, b, i.x)
+                if at + 1 > mem.len() { break .Outside }
+                r[a] = mem[at].to_i8().to_i64().to_u64()
+            }
+            .Load16S64 => {
+                let at = reach(r, b, i.x)
+                if at + 2 > mem.len() { break .Outside }
+                r[a] = std.bytes.load_u16_le(mem, at).to_i16().to_i64().to_u64()
+            }
+            .Load32S64 => {
+                let at = reach(r, b, i.x)
+                if at + 4 > mem.len() { break .Outside }
+                r[a] = std.bytes.load_u32_le(mem, at).to_i32().to_i64().to_u64()
+            }
+            .Store8 => {
+                let at = reach(r, a, i.x)
+                if at + 1 > mem.len() { break .Outside }
+                if past.epochs[at >> BLOCK] != past.now || (at & INSIDE) > 4095 {
+                    let paid = past.touch(mem, at, 1)
+                    if paid < 0 { break .Busy }
+                    left -= paid
+                }
+                mem[at] = r[b].to_u8()
+            }
+            .Store16 => {
+                let at = reach(r, a, i.x)
+                if at + 2 > mem.len() { break .Outside }
+                if past.epochs[at >> BLOCK] != past.now || (at & INSIDE) > 4094 {
+                    let paid = past.touch(mem, at, 2)
+                    if paid < 0 { break .Busy }
+                    left -= paid
+                }
+                mem[at] = r[b].to_u8()
+                mem[at + 1] = (r[b] >> 8).to_u8()
+            }
+            .Store32 => {
+                let at = reach(r, a, i.x)
+                if at + 4 > mem.len() { break .Outside }
+                if past.epochs[at >> BLOCK] != past.now || (at & INSIDE) > 4092 {
+                    let paid = past.touch(mem, at, 4)
+                    if paid < 0 { break .Busy }
+                    left -= paid
+                }
+                std.bytes.store_u32_le_slice(mut mem, at, low(r, b))
+            }
+            .Store64 => {
+                let at = reach(r, a, i.x)
+                if at + 8 > mem.len() { break .Outside }
+                if past.epochs[at >> BLOCK] != past.now || (at & INSIDE) > 4088 {
+                    let paid = past.touch(mem, at, 8)
+                    if paid < 0 { break .Busy }
+                    left -= paid
+                }
+                std.bytes.store_u64_le_slice(mut mem, at, r[b])
+            }
+        }
+    }
+    rest = Rest { pc, fp, left, depth }
+    out
+}

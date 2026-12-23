@@ -4,7 +4,7 @@
 import { readFileSync, writeFileSync } from 'node:fs'; import { join } from 'node:path'
 const root = join(import.meta.dirname, '..'), out = join(root, 'docs/RECIPES.md'), MOST = 25
 const GROUPS = {
-  'Things in the world': ['door', 'lamp', 'coins', 'flag', 'chimney', 'crates', 'explosion'],
+  'Things in the world': ['door', 'lamp', 'coins', 'flag', 'chimney', 'crates', 'explosion', 'marks'],
   'Land, sky and weather': ['mountains', 'forest', 'village', 'daynight', 'rain'],
   'Moving about': ['hills', 'jump', 'camera', 'car', 'boat'],
   'Others': ['guard', 'chase', 'talk', 'net', 'realm'],
@@ -13,7 +13,7 @@ const GROUPS = {
 const read = name => {
   const [, title, code, change] = readFileSync(join(root, `games/recipes/${name}.blood`), 'utf8').match(/^\/\/\/ (.+)\nnamespace recipes\n\n([^]+?)\n\/\/ (Change .+)\n$/) ?? (() => { throw new Error(`games/recipes/${name}.blood does not have the form of a recipe`) })()
   const n = code.split('\n').length; if (n > MOST) throw new Error(`games/recipes/${name}.blood has ${n} lines of code; ${MOST} are the most`)
-  const uses = [...new Set([...code.replace(/"""[^]*?"""/g, '').replace(/\/\/.*/g, '').matchAll(/\b(anim|app|cloth|foliage|geo|gfx|logic|math|mixer|nav|net|phys|realm|rhi|seq|sky|terrain|town|ui|vehicle|vfx|water)\.[A-Za-z]/g)].map(m => m[1]))].sort()
+  const uses = [...new Set([...code.replace(/"""[^]*?"""/g, '').replace(/\/\/.*/g, '').matchAll(/\b(anim|app|cloth|foliage|geo|gfx|logic|mat|math|mixer|nav|net|phys|realm|rhi|seq|sky|terrain|town|ui|vehicle|vfx|water)\.[A-Za-z]/g)].map(m => m[1]))].sort()
   return { name, title, code, change, uses, anchor: title.toLowerCase().replace(/[^a-z0-9 -]/g, '').replace(/ /g, '-') }
 }
 const groups = Object.entries(GROUPS).map(([g, names]) => [g, names.map(read)])

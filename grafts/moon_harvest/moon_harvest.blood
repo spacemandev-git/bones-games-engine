@@ -1,0 +1,79 @@
+/// Another way to play. No waves: moon drops fall into the garden, and each one you gather wakes a wisp that wants it back.
+/// Twelve drops before the moon goes down win the night.
+namespace moon_harvest
+
+const WANTED: u32 = 12
+/// Seconds of moonlight, and drops that lie in the garden at once.
+const NIGHT: u64 = 90
+const LYING: u64 = 4
+const PALE: math.Vec3 = math.Vec3 { x: 1.4, y: 1.9, z: 3.2 }
+
+/// All of it is saved with the game, and found again when the graft is built anew while it runs.
+@derive(nerve.Data) pub struct Mine {
+    /// Drops that lie in the garden, by their number.
+    drops: Map<u32, math.Vec3> = Map.new()
+    gathered: u32 = 0
+    left: u64 = 0
+    over: bool = false
+}
+
+fn on(mut m: Mine, e: garden.Event) needs { garden.World, nerve.Me } {
+    match e {
+        .Start => {
+            m.left = NIGHT * 60
+            garden.World.waves(false)
+            garden.World.kind("wisp", garden.Look { tint: PALE, size: 0.7, speed: 3.4, hearts: 1 })
+            for _ in 0..LYING { m.drop() }
+            m.count()
+        }
+        .Tick { n } => if !m.over {
+            m.left -= 1
+            m.gather()
+            if n % 60 == 0 { m.count() }
+            if m.left == 0 { m.end("The moon went down", 0) }
+        }
+        // A wisp that falls gives a little time back.
+        .Killed { kind, .. } => if kind == "wisp" && !m.over {
+            m.left += 120
+            garden.World.say("+2 seconds of moon")
+        }
+        _ => {}
+    }
+}
+/// One more drop, not too near the player.
+fn Mine.drop(mut m: Mine) needs { garden.World, nerve.Me } {
+    let me = garden.World.player().at
+    let at = math.Vec3.ZERO
+    for _ in 0..8 {
+        let (turn, far) = (nerve.Me.random() * 6.2832, 3.5 + nerve.Me.random() * 6.0)
+        at = math.Vec3.new(turn.cos() * far, 0.12, turn.sin() * far)
+        if at.distance(me) > 4.0 { break }
+    }
+    let who = garden.World.put(garden.Thing { model: "moon_drop.txt", at, floats: true, glow: PALE.scale(9.0) })
+    if who != 0 { m.drops.insert(who, at) }
+}
+fn Mine.gather(mut m: Mine) needs { garden.World, nerve.Me } {
+    let me = garden.World.player().at
+    let near = [d for d in m.drops.keys_view() if (m.drops.lookup(d) ?? math.Vec3.ZERO).distance(me) < 1.1]
+    for who in near {
+        let at = m.drops.remove(who) ?? me
+        garden.World.remove(who)
+        garden.World.burst("slime_burst", at, PALE)
+        garden.World.sound("pop", at)
+        m.gathered += 1
+        m.drop()
+        // The more you have, the more of them come from another corner.
+        for _ in 0..1 + m.gathered / 5 { let _ = garden.World.spawn("wisp", at.scale(-1.0)) }
+        if m.gathered % 4 == 0 { garden.World.heal(1) }
+        m.count()
+        if m.gathered == WANTED { m.end("A full harvest", if m.left > 1800 { 3 } else if m.left > 600 { 2 } else { 1 }) }
+    }
+}
+fn Mine.count(m: Mine) needs { garden.World } { garden.World.banner("${m.gathered} of $WANTED drops, ${m.left / 60} s of moon") }
+fn Mine.end(mut m: Mine, title: str, stars: u32) needs { garden.World } {
+    m.over = true
+    garden.World.finish(title, stars)
+}
+@export("graft_call") pub fn graft_call(what: u32, h: u64, n: u32) -> u64 {
+    provide { nerve.Live, garden.World.Graft } { nerve.run<Mine, garden.Event>(what, h, n) { m, e => on(mut m, e) } }
+}

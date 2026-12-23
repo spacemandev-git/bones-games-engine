@@ -1,0 +1,260 @@
+/// What makes copies cheap: memory is watched in blocks of 4 KB, and only blocks that changed are kept, hashed or written out.
+namespace wasm
+
+/// A block as it was, and the epoch in which it had become so.
+@derive(Copy) struct Old { block: u64, epoch: u64 }
+/// A moment to go back to.
+struct Moment {
+    id: u64
+    /// Changes of this epoch and earlier ones belong to the moment.
+    epoch: u64
+    size: u64
+    globals: Vec<u64>
+    /// Blocks that changed since, as they were; their bytes stand one after the other in `bytes`.
+    old: Vec<Old>
+    bytes: Vec<u8>
+    /// The table and the dropped pieces, once one of them has changed.
+    table: Option<(Vec<u32>, Vec<bool>)>
+}
+struct Past {
+    /// The epoch in which each block last changed; 0 is as the file made it. An epoch never comes twice, so block and epoch name a content.
+    epochs: Vec<u64>
+    now: u64
+    /// Blocks the open call may still change.
+    room: u64 = 0
+    /// A ring: `count` moments from `first` on, the oldest first. The others wait to be used again with what they allocated.
+    ring: Vec<Moment> = []
+    first: u64 = 0
+    count: u64 = 0
+    next: u64
+    /// Hashes of blocks, and the epochs they were made of.
+    hashes: Vec<(u64, u64)>
+    /// The hash of the table and the dropped pieces, while they stay.
+    table: Option<u64>
+}
+const NEVER: u64 = 0xffffffffffffffff
+/// What the first change to a block costs in each call. After a mark the block is copied then, and later hashed; whether there is a mark must not show in the budget.
+const FRESH: i64 = 500
+fn Past.new(size: u64) -> Past { Past { epochs: Vec.filled(size >> BLOCK, 0), now: 1, next: 1, hashes: Vec.filled(size >> BLOCK, (0, NEVER)), table: .None } }
+fn Past.resize(mut p: Past, size: u64) {
+    let n = size >> BLOCK
+    fit(mut p.epochs, n, 0)
+    fit(mut p.hashes, n, (0, NEVER))
+}
+/// Where moment `i` lies, the oldest being 0.
+fn Past.slot(p: Past, i: u64) -> u64 {
+    let at = p.first + i
+    if at >= p.ring.len() { at - p.ring.len() } else { at }
+}
+/// Must be told before `n > 0` bytes at `at` change. Gives what that costs, or -1 when the call may not change so many blocks.
+@inline(never) fn Past.touch(mut p: Past, mem: [u8], at: u64, n: u64) -> i64 {
+    let paid: i64 = 0
+    for b in at >> BLOCK..((at + n - 1) >> BLOCK) + 1 {
+        if p.epochs[b] == p.now { continue }
+        if p.room == 0 { return -1 }
+        p.room -= 1
+        paid += FRESH
+        if p.count > 0 {
+            let i = p.slot(p.count - 1)
+            if p.epochs[b] <= p.ring[i].epoch && b << BLOCK < p.ring[i].size {
+                p.ring[i].old.push(Old { block: b, epoch: p.epochs[b] })
+                p.ring[i].bytes.push_bytes(mem[b << BLOCK..(b + 1) << BLOCK])
+            }
+        }
+        p.epochs[b] = p.now
+    }
+    paid
+}
+fn Past.touch_table(mut p: Past, table: [u32], dropped: [bool]) {
+    p.table = .None
+    if p.count == 0 { return }
+    let i = p.slot(p.count - 1)
+    if p.ring[i].table is .None { p.ring[i].table = .Some((table.to_vec(), dropped.to_vec())) }
+}
+
+/// Remembers this moment and names it. Costs next to nothing by itself; after it, the first change to a block of 4 KB keeps a copy of that block.
+/// Only between calls: 0 while one is open.
+pub fn Machine.mark(mut m: Machine) -> u64 {
+    if m.wait != .Free { return 0 }
+    let id = m.past.next
+    m.past.next += 1
+    if m.past.count == m.past.ring.len() {
+        // The oldest comes first again, so that there is room after the last.
+        let (n, f) = (m.past.ring.len(), m.past.first)
+        for i in 0..f / 2 { m.past.ring.swap(i, f - 1 - i) }
+        for i in 0..(n - f) / 2 { m.past.ring.swap(f + i, n - 1 - i) }
+        m.past.ring.reverse()
+        m.past.first = 0
+        m.past.ring.push(Moment { id, epoch: 0, size: 0, globals: [], old: [], bytes: [], table: .None })
+    }
+    let i = m.past.slot(m.past.count)
+    m.past.count += 1
+    m.past.ring[i].id = id
+    m.past.ring[i].epoch = m.past.now
+    m.past.ring[i].size = m.mem.len()
+    m.past.ring[i].globals.clear()
+    for g in m.globals { m.past.ring[i].globals.push(g) }
+    m.past.empty(i)
+    m.past.now += 1
+    id
+}
+/// Nothing has changed since the moment in slot `i`. Small buffers stay for the next use.
+fn Past.empty(mut p: Past, i: u64) {
+    p.ring[i].old.clear()
+    if p.ring[i].bytes.len() > 16 * BLOCK_SIZE { p.ring[i].bytes = [] } else { p.ring[i].bytes.clear() }
+    if p.ring[i].table is .Some(_) { p.ring[i].table = .None }
+}
+/// Takes everything back to `mark`, also out of an open call. Later marks are gone, this one stays. `false`, and nothing changes, when it is not known.
+pub fn Machine.back(mut m: Machine, mark: u64) -> bool {
+    let k = 0u64
+    while k < m.past.count && m.past.ring[m.past.slot(k)].id != mark { k += 1 }
+    if k == m.past.count { return false }
+    let i = m.past.count
+    while i > k {
+        i -= 1
+        let at = m.past.slot(i)
+        let o = m.past.ring[at]
+        for j in 0..o.old.len() {
+            let b = o.old[j].block
+            m.mem.copy_from_slice(b << BLOCK, o.bytes, j << BLOCK, BLOCK_SIZE)
+            m.past.epochs[b] = o.old[j].epoch
+        }
+        if o.table is .Some(t) {
+            m.table = t.0.clone()
+            m.dropped = t.1.clone()
+            m.past.table = .None
+        }
+        m.past.empty(at)
+    }
+    let at = m.past.slot(k)
+    m.past.count = k + 1
+    m.globals = m.past.ring[at].globals.clone()
+    if m.mem.len() > m.past.ring[at].size {
+        m.mem.truncate(m.past.ring[at].size)
+        m.past.resize(m.mem.len())
+    }
+    m.past.now += 1
+    m.wait = .Free
+    true
+}
+/// Forgets all marks before `mark`, and what was kept for them. A game that can go back 8 ticks forgets the ninth every tick.
+pub fn Machine.forget(mut m: Machine, mark: u64) {
+    while m.past.count > 0 && m.past.ring[m.past.first].id < mark {
+        m.past.empty(m.past.first)
+        m.past.first = m.past.slot(1)
+        m.past.count -= 1
+    }
+}
+/// Bytes kept for marks.
+pub fn Machine.kept(m: Machine) -> u64 {
+    let n: u64 = 0
+    for i in 0..m.past.count { n += m.past.ring[m.past.slot(i)].bytes.len() }
+    n
+}
+
+/// A hash of all the machine keeps between calls: memory, globals, table. Equal states have equal hashes, however they came about, on every machine.
+/// Only blocks that changed since the last time are read. 0 while a call is open.
+pub fn Machine.hash(mut m: Machine) -> u64 {
+    if m.wait != .Free { return 0 }
+    let h = mix(m.code.hash, m.mem.len())
+    for g in m.globals { h = mix(h, g) }
+    if m.past.table is .None {
+        let t: u64 = m.table.len()
+        for f in m.table { t = mix(t, f.to_u64()) }
+        for d in m.dropped { t = mix(t, one(d)) }
+        m.past.table = .Some(t)
+    }
+    h = mix(h, m.past.table ?? 0)
+    for b in 0..m.past.epochs.len() {
+        let (x, e) = m.past.hashes[b]
+        if e != m.past.epochs[b] {
+            x = hash_bytes(m.mem.view_of()[b << BLOCK..(b + 1) << BLOCK], 1)
+            m.past.hashes[b] = (x, m.past.epochs[b])
+        }
+        h = mix(h, x)
+    }
+    m.past.now += 1
+    h
+}
+/// Whether block `b` holds what the file put there.
+fn Machine.untouched(m: Machine, b: u64) -> bool {
+    if m.past.epochs[b] == 0 { return true }
+    let from = b << BLOCK
+    let till = std.num.clamp(m.code.image.len(), from, from + BLOCK_SIZE)
+    if from < till && m.mem.view_of()[from..till] != m.code.image.view_of()[from..till] { return false }
+    let at = till
+    while at < from + BLOCK_SIZE {
+        if m.mem[at] != 0 { return false }
+        at += 1
+    }
+    true
+}
+const MAGIC: [u8; 4] = b"BWS1"
+/// Everything the machine keeps between calls, as bytes: what `load` takes. Only blocks of 4 KB that differ from the file are in it. Empty while a call is open.
+pub fn Machine.save(m: Machine) -> Vec<u8> {
+    if m.wait != .Free { return [] }
+    let o = std.bytes.Bytes.new()
+    o.push_bytes(MAGIC)
+    o.push_u64_le(m.code.hash)
+    o.push_u32_le((m.mem.len() / PAGE).to_u32())
+    for g in m.globals { o.push_u64_le(g) }
+    let moved = m.table.view_of() != m.code.table.view_of()
+    o.push_byte(one(moved).to_u8())
+    if moved { for f in m.table { o.push_u32_le(f) } }
+    for d in m.dropped { o.push_byte(one(d).to_u8()) }
+    for b in 0..m.past.epochs.len() {
+        if m.untouched(b) { continue }
+        o.push_u32_le(b.to_u32())
+        o.push_bytes(m.mem.view_of()[b << BLOCK..(b + 1) << BLOCK])
+    }
+    o.into_vec()
+}
+/// Puts back what `save` gave, on this machine or another one with the same file. An open call and all marks are gone then.
+/// Any bytes may come in: when they do not fit, the machine stays as it was.
+pub fn Machine.load(mut m: Machine, bytes: [u8]) fails { Fault } {
+    let r = Reader { b: bytes, at: 0, end: bytes.len() }
+    r.skip(4)?
+    if bytes[0..4] != MAGIC[..] { fail Fault { text: "this is not a saved state" } }
+    if r.fixed(8)? != m.code.hash { fail Fault { text: "the state was saved by another version of this code" } }
+    let pages = r.fixed(4)?
+    if pages > m.code.most || pages < m.code.pages { fail r.bad("the state has $pages pages of memory, which this code cannot have") }
+    let globals: Vec<u64> = []
+    for g in m.code.globals {
+        let x = r.fixed(8)?
+        if !g.changes && x != g.bits || (g.kind == .I32 || g.kind == .F32) && x >> 32 != 0 { fail r.bad("the state has an impossible global") }
+        globals.push(x)
+    }
+    let table = m.code.table.clone()
+    if r.byte()? == 1 { for i in 0..table.len() {
+        let f = r.fixed(4)?.to_u32()
+        if f != NOBODY && f >= m.code.heads.len() { fail r.bad("the state has an unknown function in its table") }
+        table[i] = f
+    } }
+    let dropped = m.code.dropped.clone()
+    for i in 0..dropped.len() { dropped[i] = r.byte()? == 1 }
+    let first = r.at
+    let last: u64 = 0
+    while r.at < r.end {
+        let b = r.fixed(4)?
+        if b >= pages * PAGE >> BLOCK || b + 1 <= last { fail r.bad("the state has its memory in the wrong order") }
+        last = b + 1
+        r.skip(BLOCK_SIZE)?
+    }
+    m.mem.truncate(0)
+    m.mem.resize_u8(pages * PAGE, 0)
+    let _ = std.slice.copy_from(mut m.mem, m.code.image)
+    // What the file made has epoch 0 again; the rest gets a new one.
+    let now = m.past.now + 1
+    m.past = Past { now: now + 1, next: m.past.next, ..Past.new(m.mem.len()) }
+    r.at = first
+    while r.at < r.end {
+        let b = r.fixed(4)?
+        m.mem.copy_from_slice(b << BLOCK, bytes, r.at, BLOCK_SIZE)
+        m.past.epochs[b] = now
+        r.skip(BLOCK_SIZE)?
+    }
+    m.globals = move globals
+    m.table = move table
+    m.dropped = move dropped
+    m.wait = .Free
+}

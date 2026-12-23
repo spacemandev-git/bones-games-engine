@@ -1,0 +1,138 @@
+/// A WebAssembly machine for code of strangers: it reads and checks a file once, then runs it instruction by instruction under a budget.
+/// The same file with the same calls gives the same bits, the same budget used and the same faults on every machine, natively and in browsers.
+namespace wasm
+
+/// What a module may use. Everything is refused or stopped at these limits, on every machine at the same place.
+@derive(Copy) pub struct Limits {
+    /// Most memory, in pages of 64 KB. A module that asks for more at its start is refused; later `memory.grow` answers -1.
+    pub pages: u32 = 256
+    /// Most calls inside each other.
+    pub depth: u32 = 1024
+    /// Most places for local variables and values in all open calls together, 8 bytes each.
+    pub places: u32 = 131072
+    /// Most entries of the table of functions.
+    pub table: u32 = 65536
+    /// Largest file, in bytes. While it is read it needs up to 20 times its size of memory, besides what `pages` and `table` allow.
+    pub size: u32 = 1048576
+    /// Most blocks of 4 KB of memory that one call may change: a `mark` keeps as much for it.
+    pub blocks: u32 = 1024
+}
+
+/// Why a file was refused or a call ended badly.
+pub struct Fault {
+    /// One sentence for people.
+    pub text: str
+    /// The function it happened in: its name in the file, else the name it is exported by, else `function 12`. Empty outside of functions.
+    pub place: str = ""
+    /// The byte of the file.
+    pub at: u32 = 0
+}
+/// The whole message: `divides by zero, in on_event (byte 1234)`.
+pub fn Fault.show(f: Fault) -> str { if f.place.is_empty() { "${f.text} (byte ${f.at})" } else { "${f.text}, in ${f.place} (byte ${f.at})" } }
+
+@derive(Copy, Eq, Show) pub enum Kind { I32, I64, F32, F64 }
+
+/// A value that goes in or comes out. Whole numbers have no sign of their own in WebAssembly: `i32()` and `i64()` read them with one.
+@derive(Copy, Eq, Show) pub enum Value {
+    I32(u32)
+    I64(u64)
+    F32(f32)
+    F64(f64)
+}
+pub fn Value.kind(v: Value) -> Kind { match v { .I32(_) => .I32, .I64(_) => .I64, .F32(_) => .F32, .F64(_) => .F64 } }
+/// The bits, in the low half for 32-bit values.
+pub fn Value.bits(v: Value) -> u64 { match v { .I32(x) => x.to_u64(), .I64(x) => x, .F32(x) => x.to_bits().to_u64(), .F64(x) => x.to_bits() } }
+pub fn Value.of(k: Kind, bits: u64) -> Value { match k { .I32 => .I32(bits.to_u32()), .I64 => .I64(bits), .F32 => .F32(std.f32.from_bits(bits.to_u32())), .F64 => .F64(std.f64.from_bits(bits)) } }
+/// The value as a number of that type; 0 when it has another type.
+pub fn Value.u32(v: Value) -> u32 { if v is .I32(x) { x } else { 0 } }
+pub fn Value.i32(v: Value) -> i32 { v.u32().to_i32() }
+pub fn Value.u64(v: Value) -> u64 { if v is .I64(x) { x } else { 0 } }
+pub fn Value.i64(v: Value) -> i64 { v.u64().to_i64() }
+pub fn Value.f32(v: Value) -> f32 { if v is .F32(x) { x } else { 0.0 } }
+pub fn Value.f64(v: Value) -> f64 { if v is .F64(x) { x } else { 0.0 } }
+
+/// What a function takes and gives.
+@derive(Eq) pub struct Shape { pub params: Vec<Kind>, pub results: Vec<Kind> }
+/// A function the module wants from its host: `module` is `env` for Blood, `name` the symbol of the `extern service`.
+pub struct Import { pub module: str, pub name: str, pub shape: Shape }
+/// A function the host may call. `func` is what `Machine.call` takes.
+pub struct Export { pub name: str, pub func: u32, pub shape: Shape }
+
+/// A call into the host: import number `import` of `code.imports`, with its values. The machine rests until `answer`.
+pub struct Ask { pub import: u32, pub values: Vec<Value> }
+
+/// How a stretch of running ended.
+pub enum Step {
+    /// The function returned these values. The machine is free again.
+    Done(Vec<Value>)
+    /// It calls the host. Go on with `answer`.
+    Ask(Ask)
+    /// The budget is used up. Go on with `go_on`, or give up with `stop`.
+    Tired
+    /// It did what it must not. The call is over; memory stays as it was at that moment.
+    Broken(Fault)
+}
+
+/// A module that was read, checked and translated. Nothing in it changes any more; `clone` it for a second machine.
+pub struct Code {
+    pub imports: Vec<Import>
+    pub exports: Vec<Export>
+    pub limits: Limits
+    /// A hash of the file.
+    pub hash: u64
+    code: Vec<Ins>
+    notes: Vec<Note>
+    heads: Vec<Head>
+    names: Vec<str>
+    /// Kinds of all types, one after the other; first the kinds themselves, then i32 three times.
+    pool: Vec<Kind>
+    types: Vec<Sig>
+    globals: Vec<Global>
+    pages: u32
+    most: u32
+    image: Vec<u8>
+    table: Vec<u32>
+    datas: Vec<Vec<u8>>
+    elems: Vec<Vec<u32>>
+    dropped: Vec<bool>
+    start: u32
+}
+/// Reads, checks and translates a module. Any bytes may come in: what is not a sound module, or needs more than `limits`, is refused with a reason.
+pub fn Code.load(bytes: [u8], limits: Limits) -> Code fails { Fault } { read_module(bytes, limits)? }
+/// The exported function of that name.
+pub fn Code.find(c: Code, name: str) -> Option<u32> {
+    for e in c.exports { if e.name == name { return .Some(e.func) } }
+    .None
+}
+/// What function `func` is called in messages.
+pub fn Code.name(c: Code, func: u32) -> str {
+    if func < c.names.len() && !c.names[func].is_empty() { return c.names[func].clone() }
+    for e in c.exports { if e.func == func { return e.name.clone() } }
+    if func < c.imports.len() { c.imports[func].name.clone() } else { "function $func" }
+}
+/// How many inner instructions the code became, 16 bytes each.
+pub fn Code.len(c: Code) -> u64 { c.code.len() }
+fn Code.shape(c: Code, s: Sig) -> Shape { Shape { params: c.pool.slice(s.p, s.p + s.pn), results: c.pool.slice(s.r, s.r + s.rn) } }
+
+/// One inner instruction.
+@derive(Copy) struct Ins { op: Op, a: u16 = 0, b: u16 = 0, c: u16 = 0, x: u64 = 0 }
+/// Where an inner instruction came from, and how much of the budget is not yet paid when it runs.
+@derive(Copy) struct Note { at: u32, due: u32 }
+/// What a call needs to know of a function. `entry` is `HOST` for an import. `clear` counts the variables that start at 0, `cost` what that adds to the budget.
+@derive(Copy) struct Head { entry: u32, sig: u32, params: u16, clear: u16, cost: u32, places: u32 }
+/// A function type: two stretches of `Code.pool`. Equal types have equal numbers in `Head.sig`.
+@derive(Copy) struct Sig { p: u64, pn: u64, r: u64, rn: u64, same: u32 = 0 }
+@derive(Copy) struct Global { kind: Kind, changes: bool, bits: u64 }
+/// Makes `v` have `n` items, new ones being `x`.
+fn fit<T: std.Copy>(mut v: Vec<T>, n: u64, x: T) {
+    v.truncate(std.num.min(v.len(), n))
+    if n > v.len() { v.reserve(n - v.len()) }
+    while v.len() < n { v.push(x.clone()) }
+}
+const HOST: u32 = 0xffffffff
+const NOBODY: u32 = 0xffffffff
+/// Memory is watched in blocks of 4 KB.
+const BLOCK: u64 = 12
+const BLOCK_SIZE: u64 = 4096
+const INSIDE: u64 = 4095
+const PAGE: u64 = 65536

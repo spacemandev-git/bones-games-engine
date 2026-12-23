@@ -1,0 +1,73 @@
+namespace gputest
+
+const KINDS: [blocks.Kind; 3] = [.Color, .Normal, .Data]
+/// Colour, normals, or occlusion with roughness and metal of a card.
+fn painted(which: u64, turn: u32) -> Vec<u8> {
+    let px: Vec<u8> = []
+    for y in 0..128u32 { for x in 0..128u32 {
+        let (u, v) = (((x + turn * 31) % 128).to_f32() / 128.0 * std.f32.TAU, y.to_f32() / 128.0 * std.f32.TAU)
+        let c: [f32; 4] = [[0.5 + 0.4 * u.sin(), 0.5 + 0.3 * v.cos(), 0.4, 1.0], [0.5 + 0.25 * (u * 2.0).cos(), 0.5 + 0.25 * v.sin(), 0.9, 1.0], [1.0, 0.65 + 0.2 * (u + v).sin(), 0.5 + 0.4 * v.cos(), 1.0]][which]
+        for k in c { px.push((k * 255.0 + 0.5).to_u8()) }
+    } }
+    px
+}
+/// A card facing the eye. Without files the pixels count; with them they are a grey stand-in that must not be seen.
+fn card(files: [Vec<u8>], turn: u32) -> geo.Model {
+    let m = geo.Mesh {}
+    for q in [(-1.5f32, -1.5f32), (1.5f32, -1.5f32), (1.5f32, 1.5f32), (-1.5f32, 1.5f32)] { let _ = m.add(math.Vec3.new(q.0, q.1, 0.0), math.Vec3.Z, q.0 / 3.0 + 0.5, 0.5 - q.1 / 3.0) }
+    m.tri(0, 1, 2)
+    m.tri(0, 2, 3)
+    let maps: Vec<geo.Image> = []
+    for i in 0..3u64 { maps.push(if files.is_empty() { geo.Image { w: 128, h: 128, srgb: i == 0, pixels: painted(i, turn) } } else { geo.Image { w: 1, h: 1, srgb: i == 0, pixels: [128, 128, 128, 255], ktx: files[turn.to_u64() * 3 + i].clone() } }) }
+    geo.Model { name: "card", meshes: [m], materials: [geo.Material { albedo: math.Vec3.ONE, rough: 1.0, metal: 1.0, albedo_tex: 0, normal_tex: 1, orm_tex: 2 }], textures: maps }
+}
+fn cards(pack: Option<rhi.Format>, files: [Vec<u8>]) -> (Vec<u8>, str) needs { rhi.Host } {
+    let f = plain()
+    if pack is .Some(k) { f.press = .Some(press.Press.new([k])) }
+    let b = gfx.Batch.new(f)
+    // Three of them, so that the arrays have to grow with something in them.
+    let ids = [b.add(card(files, i)) for i in 0..3u32]
+    for i in 0..3u64 { b.push(ids[i], math.Mat4.from_translation(math.Vec3.new(i.to_f32() * 1.1 - 1.1, 0.0, i.to_f32() * -0.2))) }
+    let env = gfx.Environment { fog_density: 0.0 }
+    (shoot(mut f, mut b, env, []), b.trouble.clone())
+}
+test "ready blocks show like the plain picture, kept as they are or not" {
+    provide { rhi.Host, rhi.Plat, std.tasks.PoolTasks } {
+        assert rhi.Plat.open("test", SIDE, SIDE, 1) == 0
+        let (want, _) = cards(.None, [])
+        let caps = rhi.caps()
+        for (family, there, mean, most) in [(blocks.Family.Bc, caps.bc, 1u64, 24u64), (.Astc, caps.astc, 1, 24), (.Etc2, caps.etc2, 3, 60)] {
+            let files: Vec<Vec<u8>> = []
+            for turn in 0..3u32 { for i in 0..3u64 {
+                // As `tools/assets.sh texture` does: normals with all three numbers, but for ETC2.
+                let k = if i == 1 && !(family is .Etc2) { blocks.Kind.Data } else { KINDS[i] }
+                files.push(try { blocks.cook(painted(i, turn), 128, 128, family.format(k), k, .Fine)?.texture.write()? } catch { blocks.Bad { .. } => [] })
+            } }
+            let ways: [Option<rhi.Format>; 3] = [.None, .Some(rhi.Format.BC7), .Some(rhi.Format.ASTC4)]
+            for pack in ways {
+                if pack is .Some(k) { if !caps.holds(k) { continue } }
+                let (got, why) = cards(pack, files)
+                let into: u32 = if pack is .Some(k) { k.code } else { 0 }
+                if !there {
+                    assert why.contains("has no")
+                    continue
+                }
+                assert why == ""
+                let (sum, worst): (u64, u64) = (0, 0)
+                for i in 0..want.len() {
+                    let d = (want[i].to_i32() - got[i].to_i32()).abs().to_u64()
+                    sum += d
+                    worst = std.num.max(worst, d)
+                }
+                dbg("${family.name()}, kept in format $into: ${sum.to_f64() / want.len().to_f64()} of 255 apart on average, at most $worst")
+                // Quick packing on top of the file's own loss.
+                let again: u64 = if into == 49 && !(family is .Astc) { 2 } else { 1 }
+                assert sum < want.len() * mean * again && worst < most * again
+            }
+        }
+        // What a card cannot hold shows its stand-in and says why.
+        let odd: Vec<u8> = [1, 2, 3]
+        let (_, why) = cards(.None, Vec.filled(9, odd))
+        assert why.contains("not a KTX2")
+    }
+}

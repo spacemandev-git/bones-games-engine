@@ -1,0 +1,183 @@
+namespace press
+
+/// How long the encoder looks for a better block. It counts for BC7 only; the numbers are the mean over the library of `mat`, colour.
+@derive(Copy, Eq) pub enum Effort {
+    /// For packing while a game starts: blocks that are 45 dB good at the first try stay so. 50.2 dB.
+    Quick
+    /// 50.5 dB, up to ten times as long.
+    Good
+    /// 50.7 dB, for tools.
+    Best
+}
+/// Packs textures that are on the graphics card into blocks, on the card. A handle: copies are the same press, and `destroy` ends them all.
+@derive(Copy) pub struct Press {
+    layout: rhi.Layout
+    cuts: rhi.Buffer
+    pipes: [rhi.Pipeline; 7]
+    /// The format of colour and numbers it was made for: what frames keep their textures in.
+    home: rhi.Format
+    out: rhi.Buffer
+    pub effort: Effort = .Quick
+}
+const ENTRIES: [str; 7] = ["bc7", "normal", "mask", "small", "small_alpha", "light", "astc"]
+fn source_of(which: u64) -> str { match which { 0 => "${COMMON}${LINES}${CUTTING}${SEVEN}", 1 | 2 => "${COMMON}${ONES}", 3 => "${COMMON}${LINES}${SMALL}", 4 => "${COMMON}${LINES}${ONES}${SMALL}${SMALL_ALPHA}", 5 => "${COMMON}${LINES}${LIGHT}", _ => "${COMMON}${LINES}${CUTTING}${ASTC}" } }
+/// Bytes of blocks that are packed at once; a mip that has more gets a buffer of its own.
+const PORTION: u64 = 4194304
+
+/// Which files made ahead a card takes as they are: "bc" (desktops), "astc" (phones and Apple devices), "etc2" (older phones), or "" for none. Where a
+/// card has several, the best comes first. `tools/assets.sh texture` makes the files, with the same words.
+pub fn family(c: rhi.Caps) -> str { if c.bc { "bc" } else if c.astc { "astc" } else if c.etc2 { "etc2" } else { "" } }
+/// The format a kind of texture is packed into while a game runs: BC, or ASTC 4x4 on phones and Apple devices. `Format.NONE` where the card has none for it that
+/// can be made here: ETC2 comes from files alone, light has no format on phones, and a mask of one byte is as small as ASTC.
+pub fn format_of(c: rhi.Caps, kind: Kind) -> rhi.Format {
+    if !c.bc && !c.astc { return rhi.Format.NONE }
+    if !c.bc { return phone_format(kind) }
+    match kind { .Colour | .Cutout => rhi.Format.BC7_SRGB, .Normal => rhi.Format.BC5, .Data => rhi.Format.BC7, .Mask => rhi.Format.BC4, .Light => rhi.Format.BC6H }
+}
+fn phone_format(kind: Kind) -> rhi.Format { match kind { .Colour | .Cutout => rhi.Format.ASTC4_SRGB, .Normal | .Data => rhi.Format.ASTC4, _ => rhi.Format.NONE } }
+/// The entry point that writes a format.
+fn entry_of(f: rhi.Format) -> u64 { match f.code { 40 | 41 => 3, 42 | 43 => 4, 44 => 2, 45 => 1, 48 => 5, 49 | 50 => 6, _ => 0 } }
+
+fn compiled(which: u64, l: rhi.Layout) -> rhi.Pipeline needs { rhi.Host } {
+    let s = rhi.shader(source_of(which))
+    let p = rhi.compute(s, ENTRIES[which], [l])
+    rhi.destroy_shader(s)
+    p
+}
+/// Compiles what writes `formats`. Others can be packed too, but are then compiled anew each time: 20 to 100 ms, on a busy computer three times that.
+pub fn Press.new(formats: [rhi.Format]) -> Press needs { rhi.Host } {
+    let cuts: Vec<u32> = Vec.filled(512, 0u32)
+    for i in 0..64u64 {
+        cuts[i * 2] = HALVES[i]
+        cuts[i * 2 + 1] = HALF_ANCHOR[i]
+    }
+    for i in 0..256u64 { cuts[128 + i] = STORED[i] }
+    for i in 0..128u64 { cuts[384 + i] = PHONE_CUTS[i] }
+    let c = rhi.COMPUTE
+    let none = rhi.Pipeline {}
+    let p = Press {
+        layout: rhi.layout([rhi.Slot.uniform_dynamic(0, c), rhi.Slot.texture(1, c, .D2Array), rhi.Slot.storage(2, c), rhi.Slot.uniform(3, c)])
+        cuts: rhi.buffer_u32(cuts, rhi.BUF_UNIFORM)
+        pipes: [none, none, none, none, none, none, none]
+        home: if formats.len() > 0 && entry_of(formats[0]) == 6 { rhi.Format.ASTC4 } else { rhi.Format.BC7 }
+        out: rhi.buffer(PORTION, rhi.BUF_STORAGE | rhi.BUF_COPY_SRC)
+    }
+    for f in formats {
+        let k = entry_of(f)
+        if p.pipes[k].id == 0 { p.pipes[k] = compiled(k, p.layout) }
+    }
+    p
+}
+/// The format a frame that packs with this press keeps its textures in: BC7 or ASTC 4x4, whichever `Press.new` was given first.
+pub fn Press.format(p: Press, srgb: bool) -> rhi.Format {
+    if p.home == rhi.Format.ASTC4 { if srgb { rhi.Format.ASTC4_SRGB } else { rhi.Format.ASTC4 } } else if srgb { rhi.Format.BC7_SRGB } else { rhi.Format.BC7 }
+}
+pub fn Press.destroy(p: Press) needs { rhi.Host } {
+    for x in p.pipes { if x.id != 0 { rhi.destroy_pipeline(x) } }
+    rhi.destroy_buffer(p.out)
+    rhi.destroy_buffer(p.cuts)
+    rhi.destroy_layout(p.layout)
+}
+
+/// What a list of commands names and nobody needs once it is submitted.
+pub struct Scraps {
+    pub buffers: Vec<rhi.Buffer> = []
+    pub groups: Vec<rhi.Group> = []
+    pub views: Vec<rhi.View> = []
+    pub pipes: Vec<rhi.Pipeline> = []
+}
+pub fn Scraps.destroy(s: Scraps) needs { rhi.Host } {
+    for x in s.groups { rhi.destroy_group(x) }
+    for x in s.views { rhi.destroy_view(x) }
+    for x in s.pipes { rhi.destroy_pipeline(x) }
+    for x in s.buffers { rhi.destroy_buffer(x) }
+}
+/// What to pack: `mips` levels of `layers` layers of a square or oblong texture, from layer `layer` on, into `to` from layer `to_layer` on.
+@derive(Copy) pub struct Load {
+    pub from: rhi.Texture
+    /// Whether `from` has an sRGB format.
+    pub srgb: bool
+    pub w: u32
+    pub h: u32
+    pub mips: u32 = 1
+    pub layer: u32 = 0
+    pub layers: u32 = 1
+}
+/// Fills `to`, a texture of `format` made with TEX_COPY_DST, from a texture made with TEX_BIND. `kind` says what counts: `Colour` leaves
+/// opacity out, `Cutout` and `Data` keep it, and `Normal` takes directions stored as `n * 0.5 + 0.5`. BC5 and ASTC keep x and y of
+/// those, and shaders rebuild z; where the length counts too, as in mips of rough surfaces, pack them as `Data` or `Colour`.
+pub fn Press.pack(p: Press, l: Load, kind: Kind, format: rhi.Format, to: rhi.Texture, to_layer: u32) needs { rhi.Host } {
+    let c = rhi.Cmd.new()
+    let after = Scraps {}
+    p.record(mut c, mut after, l, kind, format, to, to_layer)
+    let _ = c.submit()
+    after.destroy()
+}
+/// The same as a part of a longer list of commands, for a submission costs more than a small texture. Call `after.destroy()` once `c` is submitted.
+pub fn Press.record(p: Press, mut c: rhi.Cmd, mut after: Scraps, l: Load, kind: Kind, format: rhi.Format, to: rhi.Texture, to_layer: u32) needs { rhi.Host } {
+    let which = entry_of(format)
+    let pipe = if p.pipes[which].id == 0 { compiled(which, p.layout) } else { p.pipes[which] }
+    // For directions in ASTC the third number need not be right.
+    let used: u32 = match kind { .Colour => 0, .Normal => if which == 6 { 6 } else { 0 }, .Cutout => 1, _ => if p.effort == Effort.Quick { 1 } else { 3 } }
+    let (enough, reach): (f32, u32) = match p.effort { .Quick => (100.0, 0), .Good => (24.0, 1), .Best => (4.0, 16) }
+    let view = rhi.view(l.from, rhi.ViewDesc { dim: .D2Array })
+    let batch = Portion {}
+    for k in 0..l.layers * l.mips {
+        let (layer, mip) = (k / l.mips, k % l.mips)
+        let (w, h) = (std.num.max(l.w >> mip, 1), std.num.max(l.h >> mip, 1))
+        let row = ((w + 3) / 4 * format.block_bytes() + 255) / 256 * 256
+        let size = row.to_u64() * ((h + 3) / 4).to_u64()
+        if batch.end > 0 && batch.end + size > PORTION {
+            p.run(mut c, mut after, pipe, view, batch, to)
+            batch = Portion {}
+        }
+        for v in [l.layer + layer, mip, w, h, (batch.end / 4).to_u32(), row / 4, if l.srgb { 1 } else { 0 }, used, 16, enough.to_bits(), reach] { batch.words.push(v) }
+        for _i in 11..64u32 { batch.words.push(0) }
+        batch.jobs.push(Job { w, h, mip, layer: to_layer + layer, at: batch.end, row })
+        batch.end += size
+    }
+    p.run(mut c, mut after, pipe, view, batch, to)
+    after.views.push(view)
+    if p.pipes[which].id == 0 { after.pipes.push(pipe) }
+}
+/// One mip of one layer, and where its blocks lie in the buffer.
+@derive(Copy) struct Job { w: u32, h: u32, mip: u32, layer: u32, at: u64, row: u32 }
+struct Portion { jobs: Vec<Job> = [], words: Vec<u32> = [], end: u64 = 0 }
+fn Press.run(p: Press, mut c: rhi.Cmd, mut after: Scraps, pipe: rhi.Pipeline, view: rhi.View, b: Portion, to: rhi.Texture) needs { rhi.Host } {
+    let out = if b.end > PORTION { rhi.buffer(b.end, rhi.BUF_STORAGE | rhi.BUF_COPY_SRC) } else { p.out }
+    let uni = rhi.buffer_u32(b.words, rhi.BUF_UNIFORM)
+    let group = rhi.group(p.layout, [rhi.Bind.range(0, uni, 0, 48), rhi.Bind.view(1, view), rhi.Bind.buffer(2, out), rhi.Bind.buffer(3, p.cuts)])
+    // Blocks are written whole except the unused tail of a row, which nobody reads.
+    c.compute(0)
+    c.pipeline(pipe)
+    for i in 0..b.jobs.len() {
+        c.group_at(0, group, i.to_u32() * 256)
+        c.dispatch((b.jobs[i].w + 15) / 16, (b.jobs[i].h + 15) / 16, 1)
+    }
+    c.end()
+    for j in b.jobs {
+        let (w, h) = ((j.w + 3) / 4, (j.h + 3) / 4)
+        c.copy_to_texture(out, j.at, j.row, h, to, rhi.Region { mip: j.mip, z: j.layer, w: w * 4, h: h * 4 })
+    }
+    after.groups.push(group)
+    after.buffers.push(uni)
+    if b.end > PORTION { after.buffers.push(out) }
+}
+/// A packed twin of a texture with all its layers and mips, or `None` where the card has no format for the kind. The original stays.
+/// Colours kept in a format without sRGB, as some systems do and undo in their shaders, stay in one.
+pub fn Press.twin(p: Press, l: Load, kind: Kind) -> Option<rhi.Texture> needs { rhi.Host } {
+    let f = if p.home == rhi.Format.ASTC4 { phone_format(kind) } else { format_of(rhi.caps(), kind) }
+    if f.code == 0 { return .None }
+    if entry_of(f) == entry_of(p.home) { f = p.format(l.srgb) }
+    let t = rhi.texture(rhi.TextureDesc { w: l.w, h: l.h, layers: l.layers, mips: l.mips, format: f, usage: rhi.TEX_BIND | rhi.TEX_COPY_DST | rhi.TEX_COPY_SRC })
+    p.pack(Load { ..l }, kind, f, t, 0)
+    .Some(t)
+}
+/// The packed twin of a texture that is then destroyed, or the texture itself where the card has no format for the kind.
+pub fn Press.swap(p: Press, l: Load, kind: Kind) -> rhi.Texture needs { rhi.Host } {
+    if p.twin(l, kind) is .Some(t) {
+        rhi.destroy_texture(l.from)
+        return t
+    }
+    l.from
+}
