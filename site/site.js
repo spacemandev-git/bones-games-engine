@@ -140,7 +140,7 @@ all('.copy').forEach(c => { const b = $('button', c), t = $('code', c).textConte
           if (p.got > got) { got = p.got; gotAt = now }
           if (!p.whole) { bar.value = got; told = say.textContent = `Loading ${name}: ${mb(got)} of ${mb(bytes)} MB`; if (now - gotAt > 10000) offer.hidden = false; if (now - gotAt > 30000) roll('The demo did not arrive, so here is a film of it.', true); return }
           loaded ??= now; bar.removeAttribute('value'); tell(`Starting ${name}. The first start takes a few seconds.`)
-          if (now - loaded > 8000) { offer.hidden = false; tell('This is taking long.') } if (now - loaded > 30000) roll('The demo did not start here, so here is a film of it.', true)
+          if (now - loaded > 8000) { offer.hidden = false; tell('This is taking long.') } if (now - loaded > 45000) roll('The demo did not start here, so here is a film of it.', true)
           return
         }
         // Frames come. A first look: no complaint of the GPU, and not one flat colour. Until then the picture stays in front.
