@@ -1,0 +1,147 @@
+namespace gputest
+
+const WIDE: u32 = 192
+fn spot(px: [u8], x: u32, y: u32) -> Rgb {
+    let o = ((y * WIDE + x) * 4).to_u64()
+    Rgb { r: px[o].to_i32(), g: px[o + 1].to_i32(), b: px[o + 2].to_i32() }
+}
+fn is_red(c: Rgb) -> bool { c.r > c.b + 80 }
+fn is_blue(c: Rgb) -> bool { c.b > c.r + 80 }
+/// A kit in a window of 192 x 96 for up to `n` players, with a lit box or two.
+fn party(n: u32, sky: bool) -> (kit.Kit, u32, u32) needs { rhi.Host, rhi.Plat } {
+    assert rhi.Plat.open("test", WIDE, SIDE, 1) == 0
+    let k = kit.Kit.open(kit.KitDesc { title: "views", sky, players: n })
+    k.menu = .Play
+    k.split.slide = 0.0
+    k.frame.post = gfx.Post.STILL
+    let red = k.batch.add_mesh(geo.box(math.Vec3.ONE), glowing(math.Vec3.new(1.0, 0.0, 0.0)))
+    let blue = k.batch.add_mesh(geo.box(math.Vec3.ONE), glowing(math.Vec3.new(0.0, 0.0, 1.0)))
+    k.view = seq.View { eye: math.Vec3.new(0.0, 0.0, 4.0) }
+    (k, red, blue)
+}
+/// Some frames of a red box at the origin and a blue one far to its right, each where a player looks.
+fn boxes(mut k: kit.Kit, red: u32, blue: u32, frames: u32) -> Vec<u8> needs { rhi.Host, rhi.Plat } {
+    for _ in 0..frames {
+        for p in k.players() {
+            k.turn_to(p)
+            let x = p.to_f32() * 40.0
+            k.view = seq.View { eye: math.Vec3.new(x, 0.0, 4.0) }
+        }
+        k.batch.clear()
+        k.ui.begin(k.app.input, ui.Pad.new(), k.app.w, k.app.h, 0.0)
+        k.batch.push(red, at(0.0, 0.0, 0.0))
+        k.batch.push(blue, at(40.0, 0.0, 0.0))
+        k.show()
+    }
+    rhi.read_pixels(rhi.SCREEN, WIDE, SIDE, true)
+}
+test "views: one player in a game for four sees to the bit what a game for one shows" {
+    provide { rhi.Host, rhi.Plat } {
+        let seen: Vec<Vec<u8>> = []
+        for n in [1u32, 4] {
+            let (k, red, blue) = party(n, true)
+            seen.push(boxes(mut k, red, blue, 4))
+            assert rhi.take_error() == ""
+        }
+        assert seen[0] == seen[1]
+    }
+}
+test "views: players come and go while the game runs, and the window is turned" {
+    provide { rhi.Host, rhi.Plat } {
+        let (k, red, blue) = party(4, true)
+        let alone = boxes(mut k, red, blue, 3)
+        assert is_red(spot(alone, WIDE / 2, SIDE / 2))
+        assert k.join(.RightKeys) == .Some(1) && k.players() == [0u64, 1]
+        // Side by side: the red box on the left, the blue one on the right, and a line between.
+        let two = boxes(mut k, red, blue, 3)
+        assert is_red(spot(two, WIDE / 4, SIDE / 2)) && is_blue(spot(two, WIDE * 3 / 4, SIDE / 2))
+        assert spot(two, WIDE / 2, SIDE / 2).r < 60
+        assert k.area(1).0 > 90.0
+        // Quarters. The third and fourth look at nothing.
+        assert k.join(.Pad(0)) == .Some(2) && k.join(.Pad(1)) == .Some(3) && k.join(.Pad(2)).is_none()
+        let four = boxes(mut k, red, blue, 3)
+        assert is_red(spot(four, WIDE / 4, SIDE / 4)) && is_blue(spot(four, WIDE * 3 / 4, SIDE / 4))
+        assert !is_red(spot(four, WIDE / 4, SIDE * 3 / 4)) && !is_blue(spot(four, WIDE * 3 / 4, SIDE * 3 / 4))
+        k.leave(2)
+        k.leave(3)
+        // Held upright, one stands above the other.
+        k.app.w = 60
+        let stacked = boxes(mut k, red, blue, 3)
+        assert is_red(spot(stacked, WIDE / 2, SIDE / 4)) && is_blue(spot(stacked, WIDE / 2, SIDE * 3 / 4))
+        assert k.area(1).0 == 0.0 && k.area(1).1 > 40.0
+        k.app.w = WIDE
+        // The first may leave as well; whoever stays has the whole window.
+        k.leave(0)
+        assert k.players() == [1u64]
+        assert is_blue(spot(boxes(mut k, red, blue, 3), WIDE / 2, SIDE / 2))
+        // The last one stays.
+        k.leave(1)
+        assert k.players() == [1u64]
+        assert rhi.take_error() == ""
+    }
+}
+test "views: a mirror shows what stands behind the eye, on its own side, and a monitor what its camera sees" {
+    provide { rhi.Host, rhi.Plat } {
+        let (k, red, blue) = party(1, false)
+        let glass = k.add_camera(kit.CameraDesc { w: 128, h: 128, every: 1 })
+        let face = k.camera_mesh(glass, kit.mirror_face(2.0, 2.0), 1.0)
+        let film = k.add_camera(kit.CameraDesc { w: 64, h: 64, every: 1 })
+        let screen = k.camera_mesh(film, kit.monitor(2.0, 2.0), 1.0)
+        assert k.camera_image(film).is_none()
+        for _ in 0..4 {
+            k.batch.clear()
+            k.ui.begin(k.app.input, ui.Pad.new(), WIDE, SIDE, 0.0)
+            k.batch.push(face, at(-1.2, 0.0, 0.0))
+            k.mirror(glass, math.Vec3.new(-1.2, 0.0, 0.0), math.Vec3.X, math.Vec3.Y)
+            k.batch.push(screen, at(1.2, 0.0, 0.0))
+            k.aim(film, gfx.Camera { eye: math.Vec3.new(40.0, 0.0, 3.0), target: math.Vec3.new(40.0, 0.0, 0.0) })
+            // Behind the eye at z = 4, and to the left: seen by a ray that meets the glass at x = -1.6.
+            k.batch.push(red, math.Mat4.from_scale_rotation_translation(math.Vec3.splat(1.4), math.Quat.IDENTITY, math.Vec3.new(-4.8, 0.0, 8.0)))
+            k.batch.push(blue, at(40.0, 0.0, 0.0))
+            k.show()
+        }
+        let px = rhi.read_pixels(rhi.SCREEN, WIDE, SIDE, true)
+        // Pixels for a place on the plane z = 0.
+        let half = SIDE.to_f32() * 0.5 / (4.0 * (k.view.camera().fov * 0.5).tan())
+        assert spot(px, col(half, -1.6), SIDE / 2).r > spot(px, col(half, -1.6), SIDE / 2).b + 80
+        assert spot(px, col(half, -0.8), SIDE / 2).r < spot(px, col(half, -0.8), SIDE / 2).b + 20
+        assert spot(px, col(half, 1.2), SIDE / 2).b > 120
+        assert k.camera_image(film).is_some()
+        assert rhi.take_error() == ""
+    }
+}
+fn col(half: f32, x: f32) -> u32 { (WIDE.to_f32() * 0.5 + x * half).to_u32() }
+/// Mean difference of the two halves of the window, but for the line between them, and how bright the left one is.
+fn two_sides(px: [u8]) -> (f32, f32) {
+    let (d, s, n): (f32, f32, f32) = (0.0, 0.0, 0.0)
+    for y in 0..SIDE { for x in 0..WIDE / 2 - 3 {
+        let (a, b) = (spot(px, x, y), spot(px, x + WIDE / 2 + 1, y))
+        d += ((a.r - b.r).abs() + (a.g - b.g).abs() + (a.b - b.b).abs()).to_f32() / 3.0
+        s += (a.r + a.g + a.b).to_f32() / 3.0
+        n += 1.0
+    } }
+    (d / n, s / n)
+}
+test "views: two players at one place see the same land, woods, grass, sea and sky" {
+    provide { rhi.Host, rhi.Plat, std.tasks.PoolTasks } {
+        let (k, _, _) = party(2, true)
+        let m = kit.land_from("terrain size=512 samples=128 seed=4\nnoise height=16 scale=160\n")
+        let land = kit.Country.new(mut k, m, kit.CountryDesc { grass: 80.0, sea: .Some(water.WaterDesc {}) })
+        let eye = math.Vec3.new(0.0, land.height(0.0, 0.0).max(0.0) + 6.0, 0.0)
+        let _ = k.join(.RightKeys)
+        for i in 0..6u32 {
+            for p in k.players() {
+                k.turn_to(p)
+                k.view = seq.View { eye, rot: math.Quat.from_rotation_y(-0.8).mul(math.Quat.from_rotation_x(-0.15)) }
+            }
+            k.batch.clear()
+            k.ui.begin(k.app.input, ui.Pad.new(), WIDE, SIDE, 0.0)
+            land.tick(i.to_f64() / 60.0)
+            land.show(mut k, [])
+        }
+        let (off, bright) = two_sides(rhi.read_pixels(rhi.SCREEN, WIDE, SIDE, true))
+        app.log("views: halves differ by $off of $bright")
+        assert bright > 20.0 && off < 4.0
+        assert rhi.take_error() == ""
+    }
+}
