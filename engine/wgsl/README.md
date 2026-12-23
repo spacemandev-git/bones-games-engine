@@ -16,5 +16,8 @@ t.binds                                    // what to bind: "uniform 0 2 B_scree
 - **Not translated**: compute shaders, storage that is written, atomics, pointers, `continuing`, `break if`, `<<=`, bit counting, texture gathers and offsets, storage and
   multisampled cube textures, textures handed to a function, structs with `@align` or `@size`. A multisampled texture is read as if it had one sample.
 
+- **Refused for their size**: more than 300 values, calls and types in each other, arrays above 65,536 elements read in one piece, structs above 1 GB, and what
+  becomes longer than 64 million letters on the way. So a shader ends in an answer, not in a trap or a page that stands still. Even so, never make shaders from text that came from a player, a graft or a room.
+
 `tools/blood test engine/wgsl` has the rules one by one; `games/fuzz` breaks the shaders of `sprite` and `ui` and feeds them back (60,000 times without a trap).
 A shader of `ui` takes about 2 ms.
