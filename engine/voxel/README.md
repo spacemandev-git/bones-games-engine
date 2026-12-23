@@ -26,7 +26,7 @@ and noise. `tools/bones new my_game --kind blocks` copies a game made with it. `
 **Blocks**: 54 with patterns drawn from numbers, so they stay sharp from close by. More as text, `palette.add_text("block jade color=#3f8f6a is=stone hard=4 light=#3f8f6a:0.3")`,
 or `palette.paint(color)`. `hard` says what digs it, -1 nothing; `density` its weight; `falls` that it runs like sand.
 
-**Sketches**: `box tube ball roof stairs beam`, each with `n=` and `step=` for copies; `part NAME … end` and `use NAME turn=90`. Errors name the line.
+**Sketches**: `box tube ball roof stairs beam`, each with `n=` and `step=` for copies; `hollow=1` keeps what is inside, so write `box air` first where land or trees may be; `part NAME … end` and `use NAME turn=90`. Errors name the line.
 `voxel.read_vox(bytes, palette)?` reads MagicaVoxel files, `voxel.from_model(model, 0.125, palette, [])` turns any mesh into cells, `piece.turned(1)` and `map.stamp(piece, at)` place both.
 
 **Balance**: with `MapDesc.balance` a tower whose foot is shot away tips, though a corner still holds it. The number is the largest thing it looks at, in cells.
