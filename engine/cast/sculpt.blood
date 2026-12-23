@@ -1,0 +1,400 @@
+/// Closed skinned surfaces from functions of (u, v): tubes, sheets with thickness and strands.
+namespace cast
+
+pub fn v3(x: f32, y: f32, z: f32) -> math.Vec3 { math.Vec3 { x, y, z } }
+fn grey(x: f32) -> math.Vec3 { math.Vec3.splat(x) }
+@inline fn bell(x: f32, s: f32) -> f32 { (-(x * x) / (s * s)).exp() }
+/// Moves rows of a grid towards both ends, where the hems are.
+@inline fn ends(v: f32) -> f32 { v - 0.125 * (v * 6.2831853).sin() }
+/// A pleat seen from the side: 1 on its round top, 0 in the sharp valley. One pleat per unit of `x`.
+@inline fn pleat(x: f32) -> f32 { (x * 3.1415927).sin().abs() }
+@overflow(wrap) fn hash(x: i32, y: i32, z: i32) -> f32 {
+    let h = rhi.i32_bits(x) * 0x8da6b343u32 + rhi.i32_bits(y) * 0xd8163841u32 + rhi.i32_bits(z) * 0xcb1ab31fu32
+    h = (h ^ (h >> 15)) * 0x2c1b3c6du32
+    h = (h ^ (h >> 12)) * 0x297a2d39u32
+    ((h ^ (h >> 15)) >> 8).to_f32() / 16777216.0
+}
+/// Smooth noise in 0..1, about one hill per unit.
+fn noise(p: math.Vec3) -> f32 {
+    let (fx, fy, fz) = (p.x.floor(), p.y.floor(), p.z.floor())
+    let (x, y, z) = (fx.to_i32(), fy.to_i32(), fz.to_i32())
+    let (a, b, c) = (p.x - fx, p.y - fy, p.z - fz)
+    let (u, v, w) = (a * a * (3.0 - 2.0 * a), b * b * (3.0 - 2.0 * b), c * c * (3.0 - 2.0 * c))
+    let lo = anim.lerp(anim.lerp(hash(x, y, z), hash(x + 1, y, z), u), anim.lerp(hash(x, y + 1, z), hash(x + 1, y + 1, z), u), v)
+    let hi = anim.lerp(anim.lerp(hash(x, y, z + 1), hash(x + 1, y, z + 1), u), anim.lerp(hash(x, y + 1, z + 1), hash(x + 1, y + 1, z + 1), u), v)
+    anim.lerp(lo, hi, w)
+}
+
+/// Up to four joints and their shares.
+@derive(Copy) pub struct Bones { pub j: [u32; 4] = [0; 4], pub w: [f32; 4] = [1.0, 0.0, 0.0, 0.0] }
+pub fn Bones.one(j: u32) -> Bones { Bones { j: [j, 0, 0, 0] } }
+pub fn Bones.two(a: u32, b: u32, k: f32) -> Bones { Bones { j: [a, b, 0, 0], w: [1.0 - k, k, 0.0, 0.0] } }
+/// `b` mixed into `a`, keeping the four largest shares.
+pub fn Bones.mix(a: Bones, b: Bones, k: f32) -> Bones {
+    if k <= 0.0 { return a }
+    if k >= 1.0 { return b }
+    let j: [u32; 8] = [0; 8]
+    let w: [f32; 8] = [0.0; 8]
+    let n: u64 = 0
+    for s in 0..2u64 { for i in 0..4u64 {
+        let (q, x) = if s == 0 { (a.j[i], a.w[i] * (1.0 - k)) } else { (b.j[i], b.w[i] * k) }
+        if x <= 0.0 { continue }
+        let at = n
+        for m in 0..n { if j[m] == q { at = m } }
+        if at == n {
+            j[n] = q
+            n += 1
+        }
+        w[at] = w[at] + x
+    } }
+    let r = Bones { w: [0.0; 4] }
+    let sum: f32 = 0.0
+    for i in 0..4u64 {
+        let best: u64 = 0
+        for m in 1..8u64 { if w[m] > w[best] { best = m } }
+        if w[best] <= 0.0 { break }
+        r.j[i] = j[best]
+        r.w[i] = w[best]
+        sum += w[best]
+        w[best] = 0.0
+    }
+    for i in 0..4u64 { r.w[i] = r.w[i] / sum }
+    r
+}
+/// One point of a surface: place, colour, joints.
+@derive(Copy) pub struct Pt { pub p: math.Vec3, pub c: math.Vec3, pub b: Bones }
+
+// Materials.
+pub const SKIN: u32 = 0
+pub const LINEN: u32 = 1
+pub const WOOL: u32 = 2
+pub const LEATHER: u32 = 3
+pub const STEEL: u32 = 4
+pub const HAIR: u32 = 5
+pub const EYE: u32 = 6
+pub const GLOW: u32 = 7
+/// Horn, wood, bone and lacquer.
+pub const HORN: u32 = 8
+pub const MATERIALS: u64 = 9
+/// Metres covered by one repeat of each material's texture.
+const TILE: [f32; 9] = [0.035, 0.018, 0.030, 0.055, 0.12, 0.030, 1.0, 1.0, 0.1]
+/// How much edges lighten and hollows darken, for each material: use shows on edges.
+const WORN: [(f32, f32); 9] = [(0.0, 0.35), (0.25, 0.6), (0.25, 0.65), (0.9, 0.7), (0.8, 0.75), (0.35, 0.8), (0.0, 0.0), (0.0, 0.0), (0.6, 0.7)]
+
+/// A range of triangles that forms one closed surface.
+@derive(Copy) pub struct Piece { pub mat: u32, pub first: u32, pub count: u32 }
+/// Collects surfaces, one mesh per material.
+pub struct Sculpt {
+    pub meshes: Vec<geo.Mesh> = []
+    /// For each vertex the first vertex at the same place; seams share their normals through it.
+    pub same: Vec<Vec<u32>> = []
+    pub pieces: Vec<Piece> = []
+    /// Segments are multiplied by this: 1 near, less for farther levels.
+    pub fine: f32 = 1.0
+}
+pub fn Sculpt.new(fine: f32) -> Sculpt {
+    let s = Sculpt { fine }
+    for i in 0..MATERIALS {
+        s.meshes.push(geo.Mesh { name: "part", material: i.to_u32() })
+        s.same.push([])
+    }
+    s
+}
+fn Sculpt.count(s: Sculpt, n: u32, least: u32) -> u32 { std.num.max((n.to_f32() * s.fine).round().to_u32(), least) }
+fn Sculpt.vertex(mut s: Sculpt, mat: u32, q: Pt, u: f32, v: f32) -> u32 {
+    let g = mat.to_u64()
+    let i = s.meshes[g].add(q.p, math.Vec3.Y, u, v)
+    for f in [q.c.x, q.c.y, q.c.z, 1.0] { s.meshes[g].color.push(f) }
+    for k in 0..4u64 {
+        s.meshes[g].joints.push(q.b.j[k])
+        s.meshes[g].weights.push(q.b.w[k])
+    }
+    s.same[g].push(i)
+    i
+}
+fn Sculpt.start(s: Sculpt, mat: u32) -> u64 { s.meshes[mat.to_u64()].idx.len() }
+/// Ends a surface: turns it the right way out and notes it down.
+fn Sculpt.close(mut s: Sculpt, mat: u32, first: u64) {
+    let g = mat.to_u64()
+    let end = s.meshes[g].idx.len()
+    if end == first { return }
+    let o = s.meshes[g].at(s.meshes[g].idx[first].to_u64())
+    let vol: f32 = 0.0
+    let i = first
+    while i < end {
+        let (a, b, c) = (s.meshes[g].at(s.meshes[g].idx[i].to_u64()).sub(o), s.meshes[g].at(s.meshes[g].idx[i + 1].to_u64()).sub(o), s.meshes[g].at(s.meshes[g].idx[i + 2].to_u64()).sub(o))
+        vol += a.dot(b.cross(c))
+        i += 3
+    }
+    if vol < 0.0 {
+        i = first
+        while i < end {
+            let k = s.meshes[g].idx[i + 1]
+            s.meshes[g].idx[i + 1] = s.meshes[g].idx[i + 2]
+            s.meshes[g].idx[i + 2] = k
+            i += 3
+        }
+    }
+    s.pieces.push(Piece { mat, first: first.to_u32(), count: (end - first).to_u32() })
+}
+fn Sculpt.quad(mut s: Sculpt, mat: u32, a: u32, b: u32, c: u32, d: u32) {
+    let g = mat.to_u64()
+    // Triangles whose corners share a place would leave open edges.
+    let (sa, sb, sc, sd) = (s.same[g][a.to_u64()], s.same[g][b.to_u64()], s.same[g][c.to_u64()], s.same[g][d.to_u64()])
+    if sa != sb && sb != sc && sa != sc { s.meshes[g].tri(a, b, c) }
+    if sa != sc && sc != sd && sa != sd { s.meshes[g].tri(a, c, d) }
+}
+/// A solid tube: `u` runs once round, `v` from end to end. Ends that do not shrink to a point get flat caps.
+pub fn Sculpt.tube(mut s: Sculpt, mat: u32, nu0: u32, nv0: u32, f: |f32, f32| -> Pt from {}) {
+    let (nu, nv) = (s.count(nu0, 5), s.count(nv0, 2))
+    let g = mat.to_u64()
+    let first = s.start(mat)
+    let rows: Vec<Pt> = []
+    for j in 0..=nv { for i in 0..nu { rows.push(f(i.to_f32() / nu.to_f32(), j.to_f32() / nv.to_f32())) } }
+    let n = nu.to_u64()
+    let (around, long) = (0.0f32, 0.0f32)
+    for j in 0..=nv.to_u64() { for i in 0..n {
+        around += rows[j * n + i].p.distance(rows[j * n + (i + 1) % n].p) / (nv + 1).to_f32()
+        if j > 0 { long += rows[j * n + i].p.distance(rows[(j - 1) * n + i].p) / nu.to_f32() }
+    } }
+    let tile = TILE[g]
+    let reps = std.f32.max((around / tile).round(), 1.0)
+    let base = s.same[g].len().to_u32()
+    for j in 0..=nv { for i in 0..=nu {
+        let q = rows[j.to_u64() * n + (i % nu).to_u64()]
+        let k = s.vertex(mat, q, i.to_f32() / nu.to_f32() * reps, j.to_f32() / nv.to_f32() * long / tile)
+        if i == nu { s.same[g][k.to_u64()] = k - nu }
+    } }
+    for e in 0..2u32 {
+        let row = base + (if e == 0 { 0 } else { nv }) * (nu + 1)
+        let a = s.meshes[g].at(row.to_u64())
+        let mid = math.Vec3.ZERO
+        let wide: f32 = 0.0
+        for i in 0..nu {
+            let p = s.meshes[g].at((row + i).to_u64())
+            mid = mid.add(p.scale(1.0 / nu.to_f32()))
+            wide = std.f32.max(wide, p.distance(a))
+        }
+        if wide < 0.0001 {
+            for i in 0..=nu { s.same[g][(row + i).to_u64()] = row }
+        } else {
+            // The cap has its own corners, so the rim stays crisp; `same` still joins it for the closed-surface test.
+            let q = rows[(if e == 0 { 0 } else { nv }).to_u64() * n]
+            let c = s.vertex(mat, Pt { p: mid, ..q }, 0.0, 0.0)
+            for i in 0..nu { if e == 0 { s.meshes[g].tri(c, row + i, row + i + 1) } else { s.meshes[g].tri(c, row + i + 1, row + i) } }
+        }
+    }
+    for j in 0..nv { for i in 0..nu {
+        let a = base + j * (nu + 1) + i
+        s.quad(mat, a, a + nu + 1, a + nu + 2, a + 1)
+    } }
+    s.close(mat, first)
+}
+/// A ring: both `u` and `v` run round and meet themselves.
+pub fn Sculpt.torus(mut s: Sculpt, mat: u32, nu0: u32, nv0: u32, f: |f32, f32| -> Pt from {}) {
+    let (nu, nv) = (s.count(nu0, 6), s.count(nv0, 4))
+    let g = mat.to_u64()
+    let first = s.start(mat)
+    let base = s.same[g].len().to_u32()
+    for j in 0..=nv { for i in 0..=nu {
+        let (a, b) = (i % nu, j % nv)
+        let k = s.vertex(mat, f(a.to_f32() / nu.to_f32(), b.to_f32() / nv.to_f32()), i.to_f32() / nu.to_f32() * (nu0 / 8 + 1).to_f32(), j.to_f32() / nv.to_f32() * (nv0 / 8 + 1).to_f32())
+        s.same[g][k.to_u64()] = base + b * (nu + 1) + a
+    } }
+    for j in 0..nv { for i in 0..nu {
+        let a = base + j * (nu + 1) + i
+        s.quad(mat, a, a + nu + 1, a + nu + 2, a + 1)
+    } }
+    s.close(mat, first)
+}
+/// Cloth, plate or leather with thickness: `f` gives the outer face. `ring` joins u = 1 to u = 0 (skirts, belts); otherwise
+/// all four edges are hems.
+pub fn Sculpt.sheet(mut s: Sculpt, mat: u32, nu0: u32, nv0: u32, ring: bool, thick: f32, f: |f32, f32| -> Pt from {}) {
+    let (nu, nv) = (s.count(nu0, if ring { 6 } else { 2 }), s.count(nv0, 1))
+    let g = mat.to_u64()
+    let first = s.start(mat)
+    let w = (nu + 1).to_u64()
+    let pts: Vec<Pt> = []
+    for j in 0..=nv { for i in 0..=nu { pts.push(f(if ring && i == nu { 0.0 } else { i.to_f32() / nu.to_f32() }, j.to_f32() / nv.to_f32())) } }
+    let mid = math.Vec3.ZERO
+    for q in pts { mid = mid.add(q.p.scale(1.0 / pts.len().to_f32())) }
+    let nrm: Vec<math.Vec3> = []
+    let out: f32 = 0.0
+    let (nu8, nv8) = (nu.to_u64(), nv.to_u64())
+    for j in 0..=nv8 { for i in 0..=nu8 {
+        let il = if i > 0 { i - 1 } else if ring { nu8 - 1 } else { 0 }
+        let ir = if i < nu8 { i + 1 } else if ring { 1 } else { nu8 }
+        let du = pts[j * w + ir].p.sub(pts[j * w + il].p)
+        let dv = pts[std.num.min(j + 1, nv8) * w + i].p.sub(pts[(if j > 0 { j - 1 } else { 0 }) * w + i].p)
+        let n = dv.cross(du).normalize_or_zero()
+        nrm.push(n)
+        out += n.dot(pts[j * w + i].p.sub(mid))
+    } }
+    let turn: f32 = if out < 0.0 { -1.0 } else { 1.0 }
+    let around: f32 = 0.0
+    let long: f32 = 0.0
+    for i in 1..w { around += pts[nv8 / 2 * w + i].p.distance(pts[nv8 / 2 * w + i - 1].p) }
+    for j in 1..=nv8 { long += pts[j * w + nu8 / 2].p.distance(pts[(j - 1) * w + nu8 / 2].p) }
+    let tile = TILE[g]
+    let reps = if ring { std.f32.max((around / tile).round(), 1.0) } else { around / tile }
+    let base = s.same[g].len().to_u32()
+    for side in 0..2u32 { for j in 0..=nv { for i in 0..=nu {
+        let k = (j * (nu + 1) + i).to_u64()
+        let q = pts[k]
+        if side == 1 {
+            q.p = q.p.sub(nrm[k].scale(turn * thick))
+            q.c = q.c.scale(0.6)
+        }
+        let x = s.vertex(mat, q, i.to_f32() / nu.to_f32() * reps, j.to_f32() / nv.to_f32() * long / tile)
+        if ring && i == nu { s.same[g][x.to_u64()] = x - nu }
+    } } }
+    let inner = (nu + 1) * (nv + 1)
+    for j in 0..nv { for i in 0..nu {
+        let a = base + j * (nu + 1) + i
+        let b = a + inner
+        s.quad(mat, a, a + nu + 1, a + nu + 2, a + 1)
+        s.quad(mat, b, b + 1, b + nu + 2, b + nu + 1)
+    } }
+    for i in 0..nu {
+        let a = base + i
+        let b = base + nv * (nu + 1) + i
+        s.quad(mat, a, a + 1, a + inner + 1, a + inner)
+        s.quad(mat, b, b + inner, b + inner + 1, b + 1)
+    }
+    if !ring { for j in 0..nv {
+        let a = base + j * (nu + 1)
+        let b = a + nu
+        s.quad(mat, a, a + inner, a + inner + nu + 1, a + nu + 1)
+        s.quad(mat, b, b + nu + 1, b + inner + nu + 1, b + inner)
+    } }
+    s.close(mat, first)
+}
+fn hermite(a: f32, b: f32, c: f32, d: f32, t: f32) -> f32 {
+    let (m, n) = ((c - a) * 0.5, (d - b) * 0.5)
+    let (t2, t3) = (t * t, t * t * t)
+    b * (2.0 * t3 - 3.0 * t2 + 1.0) + m * (t3 - 2.0 * t2 + t) + c * (3.0 * t2 - 2.0 * t3) + n * (t3 - t2)
+}
+/// A smooth curve through points; `t` in 0..1.
+fn along(p: [math.Vec3], t: f32) -> math.Vec3 {
+    let last = p.len() - 1
+    let x = t.clamp(0.0, 1.0) * last.to_f32()
+    let i = std.num.min(x.to_u32().to_u64(), last - 1)
+    let k = x - i.to_f32()
+    let (a, b, c, d) = (p[if i > 0 { i - 1 } else { 0 }], p[i], p[i + 1], p[std.num.min(i + 2, last)])
+    v3(hermite(a.x, b.x, c.x, d.x, k), hermite(a.y, b.y, c.y, d.y, k), hermite(a.z, b.z, c.z, d.z, k))
+}
+/// A value from a table of (position, value), smooth in between. Positions rise.
+fn table(t: [(f32, f32)], x: f32) -> f32 {
+    let last = t.len() - 1
+    if x <= t[0].0 { return t[0].1 }
+    if x >= t[last].0 { return t[last].1 }
+    let i: u64 = 0
+    while x > t[i + 1].0 { i += 1 }
+    let k = (x - t[i].0) / (t[i + 1].0 - t[i].0)
+    let (a, d) = (t[if i > 0 { i - 1 } else { 0 }].1, t[std.num.min(i + 2, last)].1)
+    hermite(a, t[i].1, t[i + 1].1, d, k)
+}
+/// What a strand looks like: half width and half depth, how it thins towards the tip, colours at root and tip.
+@derive(Copy) pub struct Strand {
+    pub w: f32
+    pub d: f32
+    pub root: math.Vec3
+    pub tip: math.Vec3
+    /// Width at the root and tip against the middle.
+    pub start: f32 = 0.6
+    pub end: f32 = 0.0
+    pub sides: u32 = 7
+    pub steps: u32 = 9
+    /// Turns the section about the path, radians at the tip.
+    pub twist: f32 = 0.0
+    /// Grooves along the strand, share of the width.
+    pub groove: f32 = 0.0
+}
+/// A lock of hair, a strap end, a horn: a tapering tube along a curve, flat side towards `out`.
+pub fn Sculpt.strand(mut s: Sculpt, mat: u32, path: [math.Vec3], out: math.Vec3, k: Strand, bones: |f32| -> Bones from {}) {
+    s.tube(mat, k.sides, k.steps) { u, v =>
+        let p = along(path, v)
+        let dir = along(path, v + 0.02).sub(along(path, v - 0.02)).normalize_or_zero()
+        let x = dir.cross(out).normalize_or_zero()
+        let z = x.cross(dir)
+        let (sn, cs) = std.f32.sin_cos(u * std.f32.TAU + k.twist * v)
+        let full = if v < 0.35 { anim.lerp(k.start, 1.0, anim.smooth(0.0, 0.35, v)) } else { anim.lerp(1.0, k.end, ((v - 0.35) / 0.65).pow(1.6)) }
+        let g = 1.0 - k.groove * (0.5 + 0.5 * (u * std.f32.TAU * 3.0).cos())
+        let e = if v <= 0.0 || v >= 1.0 { 0.0 } else { full * g }
+        Pt { p: p.add(x.scale(cs * k.w * e)).add(z.scale(sn * k.d * e)), c: k.root.lerp(k.tip, v).scale(0.75 + 0.25 * g), b: bones(v) }
+    }
+}
+/// A rounded lump: `square` 2 is an egg, 5 almost a box. `q` turns it.
+pub fn Sculpt.lump(mut s: Sculpt, mat: u32, at: math.Vec3, size: math.Vec3, q: math.Quat, square: f32, c: math.Vec3, b: Bones, n: u32) {
+    let e = 2.0 / square
+    s.tube(mat, n, n * 2 / 3) { u, v =>
+        let (sa, ca) = std.f32.sin_cos(u * std.f32.TAU)
+        // More rows near the ends keep the corners of square lumps round.
+        let (sn, cs) = std.f32.sin_cos(v * std.f32.PI)
+        let r = if v <= 0.0 || v >= 1.0 { 0.0 } else { sn.pow(e) }
+        let p = v3(std.f32.copysign(ca.abs().pow(e), ca) * r, -std.f32.copysign(cs.abs().pow(e), cs), std.f32.copysign(sa.abs().pow(e), sa) * r)
+        Pt { p: at.add(anim.rot(q, p.mul(size))), c, b }
+    }
+}
+/// A flat band along a path, for straps: `out` gives the direction away from the body at each point.
+pub fn Sculpt.band(mut s: Sculpt, mat: u32, path: [math.Vec3], wide: f32, thick: f32, steps: u32, c: math.Vec3, out: |math.Vec3| -> math.Vec3 from {}, bones: |math.Vec3| -> Bones from {}) {
+    s.sheet(mat, 4, steps, false, thick) { u, v =>
+        let p = along(path, v)
+        let dir = along(path, v + 0.02).sub(along(path, v - 0.02)).normalize_or_zero()
+        let n = out(p)
+        let x = dir.cross(n).normalize_or_zero()
+        let edge = 1.0 - (u * 2.0 - 1.0).abs()
+        Pt { p: p.add(x.scale((u - 0.5) * wide)).add(n.scale(thick * (0.6 + 0.4 * anim.smooth(0.0, 0.3, edge)))), c: c.scale(0.8 + 0.2 * anim.smooth(0.0, 0.3, edge)), b: bones(p) }
+    }
+}
+/// Normals, and wear by curvature: edges catch light, hollows hold dirt. Drops empty meshes.
+pub fn Sculpt.finish(move s: Sculpt, scale: f32) -> Vec<geo.Mesh> {
+    let out: Vec<geo.Mesh> = []
+    for g in 0..s.meshes.len() {
+        let m = std.mem.replace(mut s.meshes[g], geo.Mesh {})
+        let n = m.vertex_count()
+        if n == 0 { continue }
+        let same = s.same[g].clone()
+        let sum: Vec<math.Vec3> = Vec.filled(n, math.Vec3.ZERO)
+        for t in 0..m.triangle_count() {
+            let (i, j, k) = (m.idx[t * 3].to_u64(), m.idx[t * 3 + 1].to_u64(), m.idx[t * 3 + 2].to_u64())
+            let (a, b, c) = (m.at(i), m.at(j), m.at(k))
+            let f = b.sub(a).cross(c.sub(a))
+            for v in [i, j, k] {
+                let q = same[v].to_u64()
+                sum[q] = sum[q].add(f)
+            }
+        }
+        for i in 0..n { sum[i] = sum[i].normalize_or_zero() }
+        let bend: Vec<f32> = Vec.filled(n, 0.0f32)
+        let links: Vec<f32> = Vec.filled(n, 0.0f32)
+        for t in 0..m.triangle_count() { for e in 0..3u64 {
+            let (i, j) = (m.idx[t * 3 + e].to_u64(), m.idx[t * 3 + (e + 1) % 3].to_u64())
+            let (a, b) = (same[i].to_u64(), same[j].to_u64())
+            let d = m.at(j).sub(m.at(i))
+            let l = std.f32.max(d.length(), 0.0005)
+            bend[a] = bend[a] - sum[a].dot(d) / l
+            bend[b] = bend[b] + sum[b].dot(d) / l
+            links[a] = links[a] + 1.0
+            links[b] = links[b] + 1.0
+        } }
+        let (edge, dirt) = WORN[m.material.to_u64()]
+        for i in 0..n {
+            let q = same[i].to_u64()
+            let u = if sum[q].length_sq() < 0.5 { math.Vec3.Y } else { sum[q] }
+            m.nrm[i * 3] = u.x
+            m.nrm[i * 3 + 1] = u.y
+            m.nrm[i * 3 + 2] = u.z
+            let b = bend[q] / std.f32.max(links[q], 1.0)
+            // Noise breaks the wear up, so edges look used and not drawn.
+            let rub = if edge > 0.5 { 0.5 + noise(m.at(i).scale(60.0)) } else { 1.0 }
+            let k = if b > 0.0 { 1.0 + edge * std.f32.min(b * 1.6, 0.8) * rub } else { std.f32.max(1.0 + dirt * b * 1.8, 0.35) }
+            for c in 0..3u64 {
+                m.color[i * 4 + c] = m.color[i * 4 + c] * k
+                m.pos[i * 3 + c] = m.pos[i * 3 + c] * scale
+            }
+        }
+        out.push(move m)
+    }
+    out
+}
