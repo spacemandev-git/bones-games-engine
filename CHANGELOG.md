@@ -114,6 +114,7 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - The cast: neighbours who stand between the camera and the chosen character step out of the picture.
 - The jungle: the edge of the ledge holds; nobody walks up, down or along a cliff any more, and whoever gets onto one slides down to where feet hold.
 - The isle: the camera stays out of tree crowns, house corners, market awnings and the washing on the line.
+- The ruins: when only the guardian behind the start still sleeps, the hint says where that one stands.
 - `rays`: things that cast no shadow, such as a lamp's shade with `casts: false`, no longer block the traced sun.
 
 ### Faster
