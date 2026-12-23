@@ -149,7 +149,7 @@ The picture in a pan of about a pixel a frame, `start_third` walking; 0 to 255. 
 | `town_demo` | 1.25 → 0.92 | 1.3 → 0.3 | 0.82 → 0.70 | 0.99 → 0.87 | 0.24 → 0.37 |
 | `show_cast` | 2.48 → 2.21 | 2.9 → 2.3 | 0.87 → 0.82 | 2.23 → 2.10 | 0.52 → 0.58 |
 
-What is left: a slow pan is a little softer than without it, and standing still a little sharper. Cloth, water and scrolling signs are followed as if they stood still, so their finest detail is softer in motion; ripples in puddles, too. What comes out from behind something else has MSAA alone in its first frame, and at a small scale a thin ragged rim for a few. Leaves cut from a coarse picture keep their steps, and single bright holes in moving trees get fewer but do not vanish. Only the textures of a `Batch` are read finer. A thin bar that covers one sample of a pixel still changes by up to a thirtieth of its contrast when nothing moves.
+What is left: a slow pan is a little softer than without it, and standing still a little sharper. Cloth, water and scrolling signs are followed as if they stood still, so their finest detail is softer in motion; ripples in puddles, too. The same holds for the blades of `foliage`'s film grass (`GrassDesc.fine`), which also have no labels. What comes out from behind something else has MSAA alone in its first frame, and at a small scale a thin ragged rim for a few. Leaves cut from a coarse picture keep their steps, and single bright holes in moving trees get fewer but do not vanish. Only the textures of a `Batch` are read finer. A thin bar that covers one sample of a pixel still changes by up to a thirtieth of its contrast when nothing moves.
 
 ## Limits
 
