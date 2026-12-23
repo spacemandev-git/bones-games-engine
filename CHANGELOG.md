@@ -8,6 +8,22 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 
 ## [Unreleased]
 
+**In short**, for anyone who makes games and has two minutes:
+
+- **Characters** in three styles (flat planes, painted, lifelike) from a few words of text, with clothes, hair, moves and faces; also creatures, and rigged models made elsewhere.
+- **Many players**: a world on one server for a thousand and more, measured with simulated players on one machine, not yet over the internet. Worlds of several zones are experimental.
+- **One screen, several players**: split screen for two to four, and further cameras for monitors, mirrors and maps.
+- **Gamepads** reach everything in a game made with `kit`, and show the signs of the pad in the hand. Not tried with real pads yet.
+- **2D**: `.aseprite` files, packed sheets and Tiled maps load straight from the file, also while the game runs, and puppets move on 2D skeletons. **3D**: FBX files load wherever models do.
+- **Text** in every script, with right-to-left screens, plural forms and input methods.
+- **Picture**: area lights, decals, antialiasing over time (TAA) and compressed textures. In `gfx` all of them are off until you ask for them.
+- **For AI and testing**: `tools/bones record` makes training data for world models, `bench` measures how well somebody plays, `players` lets programs play and report faults. Residents, characters who live in a world for days, are experimental.
+- **Extensions**: grafts are mods that players drop on a game, organs are modules that you add to your own.
+- **Where it runs**: browsers use up to four threads; browsers without WebGPU are experimental, and not every game runs there. Windows is new and tried on one PC only.
+- **Starting**: twelve small complete games to begin from, with `tools/bones new NAME --kind first`, and a library of models, materials, effects and sounds.
+
+**What you have to do when you come from 0.1**: read **Changed** below; most of its lines that ask something of you say what to do. If you play over the network, build the relay again and give all players the new game.
+
 ### Added
 - `tools/bones character` takes `.fbx`: `adopt hero.fbx` puts a rigged person on our skeleton, `film ranger --move dance.fbx` lets a character of ours do its moves. In code `cast.learn(gltf.read_any("dance.fbx", bytes, gltf.Options {})?.model, "")`.
 - `ui`: `Area.yields`: a box that gives way to what others put on the screen; the plate of `Kit.invite` does, so it no longer covers a line of your game at the lower edge.
@@ -144,7 +160,6 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - `tools/bones playtest` drives: it holds the throttle and steers after a marker that keeps ahead of a vehicle.
 - `anim.Walker.steady()`: where a walker is, without the bumps of the ground. Let a camera follow this instead of `at`, or it shakes on rough ground and stairs.
 - Threads in the browser: `par.chunks` runs on up to four threads there, with no change to your game and with the same bits. Build again with `tools/build-web.sh` or `tools/pack.sh` and publish the whole folder: it holds a second game file and `isolate.js`. A static host needs no settings, and threads start with a player's second visit; on itch.io switch on "SharedArrayBuffer support". Without them the game runs on one thread as before. [How it works](docs/WEB_THREADS.md).
-- A check for flicker: faces of one model with different colours in the same plane are found by `model check`, by `bones preflight` and, with `BONES_MODELS=1`, in any running game.
 
   What it gives, in Chromium on an M4 Mac at 960x540:
 
@@ -157,6 +172,7 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
   | A cloth curtain; 4,000 dancers | 56 to 60 | 54 to 56 | 3 to 4 ms | no gain |
 
   Big crowds, much physics and the making of large worlds gain. Light scenes do not, nor do those that wait for the graphics card.
+- A check for flicker: faces of one model with different colours in the same plane are found by `model check`, by `bones preflight` and, with `BONES_MODELS=1`, in any running game.
 - `foliage.grow_in` grows a plant in a bark that you made yourself, and `geo.Steps` is an exact, quick table for a rising function from 0..1 to a byte, such as a colour curve.
 - `swift tools/test/safari.swift build/web/GAME` runs a web build, or every scene of a built site, in Safari's engine on a Mac: first picture, frame rate, GPU errors, a screenshot.
 - When a browser game needs more than ten seconds to start, one line on the console says when each step was done: graphics card, helpers, game file, shaders, pictures.
