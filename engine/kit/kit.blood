@@ -79,6 +79,8 @@ pub struct Kit {
     pub desc: KitDesc
     pub app: app.App
     pub agent: agent.Agent
+    /// Rounds that ended while a tool played.
+    rounds: u32 = 0
     pub frame: gfx.Frame
     pub batch: gfx.Batch
     /// The sky, or nothing when `KitDesc.sky` is off.
@@ -143,6 +145,8 @@ pub struct Kit {
     /// Recording time of the last frame, nanoseconds.
     pub cpu_ns: u64 = 0
     began: u64 = 0
+    /// Heroes drawn in this frame: each is one thing in labels.
+    heroes: u32 = 0
 }
 
 pub fn Kit.open(move d: KitDesc) -> Kit needs { rhi.Host, rhi.Plat } {
@@ -238,7 +242,7 @@ pub fn Kit.move_world(k: Kit) -> math.Vec3 {
 pub fn Kit.begin(mut k: Kit) -> bool needs { rhi.Host, rhi.Plat } {
     if !k.app.begin() {
         // The window was closed in the settings: what was changed counts all the same.
-        if k.menu == .Settings { k.keep() }
+        if k.menu == .Settings { k.save_settings() }
         return false
     }
     if k.reel is .Some(r) {
@@ -251,6 +255,7 @@ pub fn Kit.begin(mut k: Kit) -> bool needs { rhi.Host, rhi.Plat } {
     let dt = k.app.dt
     k.drawn = k.agent.drawing()
     k.batch.clear()
+    k.heroes = 0
     k.lights.clear()
     let pad = logic.read_pad(0)
     k.pad.set(pad.v)
@@ -287,6 +292,8 @@ pub fn Kit.begin(mut k: Kit) -> bool needs { rhi.Host, rhi.Plat } {
     }
     k.clock.paused = !open
     k.left = if !open { 0 } else if k.reel is .Some(r) { r.ticks } else if k.app.live { k.pace.due(k.app) } else { k.clock.advance(dt) }
+    // Recorded pictures show the tick that was just played, not the one before.
+    k.clock.alpha = k.agent.alpha(k.clock.alpha)
     if k.desc.mouse_look && open != k.caught && !k.app.headless {
         k.caught = open
         rhi.Plat.capture_mouse(if open { 1 } else { 0 })
@@ -342,8 +349,14 @@ pub fn Kit.over(mut k: Kit, title: str, stars: u32, rows: [ui.Score]) {
     if k.menu != .Play { return }
     k.ending = Ending { title: title.clone(), stars, rows: [ui.Score { label: r.label.clone(), value: r.value.clone(), best: r.best } for r in rows] }
     k.left = 0
-    // A tool plays on: a menu would only be in its way.
-    if k.agent.on { k.start() } else { k.go(.Over) }
+    // A tool plays on: a menu would only be in its way. It is told, so that the playtester knows when it has lost.
+    if k.agent.on {
+        k.rounds += 1
+        k.agent.note("last round", "${k.rounds}: $title, $stars stars")
+        k.agent.done(title)
+        // An episode is over with the round, and its last picture shows how it ended.
+        if !k.agent.recording() { k.start() }
+    } else { k.go(.Over) }
 }
 
 /// Moves the camera with its subjects. `cast` finds the first wall from a point, along a unit direction, up to a distance.
@@ -432,9 +445,18 @@ pub fn Kit.drawing(mut k: Kit) -> bool needs { rhi.Host, rhi.Plat } {
         k.ui.finish()
         k.app.keyboard(k.ui.wants_keyboard())
     }
+    let _ = k.lens()
     k.listen()
     k.app.end()
     false
+}
+/// The camera of this frame, with its shaking and what a recording varies.
+fn Kit.lens(mut k: Kit) -> gfx.Camera {
+    let v = k.view
+    v.eye = v.eye.add(k.fx.shake(v.eye))
+    v.fov = k.agent.vary("fov", v.fov)
+    v.eye.y += k.agent.vary("eye", 0.0)
+    k.agent.view(v.camera())
 }
 /// Draws everything and ends the frame. Games with passes of their own call `open_scene` to `close_scene` instead.
 pub fn Kit.show(mut k: Kit) needs { rhi.Host, rhi.Plat } {
@@ -444,28 +466,50 @@ pub fn Kit.show(mut k: Kit) needs { rhi.Host, rhi.Plat } {
     k.clear_things(mut c)
     k.close_scene(mut c)
 }
+/// After `agent.rewind` went back to a copy: the state of the game is the copy's, and all that belongs to the picture stays what it is `now`, in the state just left,
+/// whose buffers and textures are the ones that still exist.
+pub fn Kit.keep(mut k: Kit, move now: Kit) {
+    k.fx.keep(now.fx)
+    k.frame = now.frame
+    k.batch = now.batch
+    k.air = now.air
+    k.pools = now.pools
+    k.paint = now.paint
+    // Models made since are still in the batch.
+    k.casts = now.casts
+    k.frame.renew()
+    if k.air.len() > 0 { k.air[0].renew() }
+}
 /// Sets the camera, sky and lights. Afterwards shadows: `cast_shadows`, or your own loop over `k.frame.shadows()`.
 pub fn Kit.open_scene(mut k: Kit) -> rhi.Cmd needs { rhi.Host, rhi.Plat } {
     k.agent.zone_end()
     k.agent.zone_start("record")
     k.frame.post.scale = match k.settings.quality { 0 => 0.6, 1 => 0.8, _ => 1.0 }
     k.frame.post.taa = k.desc.taa || k.frame.post.scale < 1.0
-    let v = k.view
-    v.eye = v.eye.add(k.fx.shake(v.eye))
-    let cam = k.agent.view(v.camera())
+    // What a recording may vary, in every game on the kit: the lens, the light and the weather.
+    let cam = k.lens()
     if k.reel is .Some(r) { cam = r.camera }
+    if k.agent.begins() { k.fx.renew() }
     k.fx.lights(mut k.lights)
     let e = k.env
     if k.air.len() > 0 {
-        let weather = if k.air_now is .Some(a) { a.weather.clone() } else { k.desc.weather.clone() }
-        e = k.air[0].prepare(k.app.w, k.app.h, sky.View { time: k.sky_time + k.app.time, eye: cam.eye, heavens: sky.Heavens.angles(k.desc.sun, k.desc.bearing), weather })
+        if k.agent.begins() { k.air[0].renew() }
+        let air = if k.air_now is .Some(a) { a.weather.clone() } else { k.desc.weather.clone() }
+        air.low.cover = k.agent.vary("clouds", air.low.cover)
+        air.haze = k.agent.vary("haze", air.haze)
+        air.fog = k.agent.vary("fog", air.fog)
+        air.wind = air.wind.scale(k.agent.vary("wind", 1.0))
+        let heavens = sky.Heavens.angles(k.agent.vary("sun", k.desc.sun), k.agent.vary("bearing", k.desc.bearing))
+        e = k.air[0].prepare(k.app.w, k.app.h, sky.View { time: k.sky_time + k.app.time, eye: cam.eye, heavens, weather: air })
     }
     if k.air_now is .Some(a) { e.wetness = std.f32.max(e.wetness, a.wet) }
+    e.exposure *= k.agent.vary("exposure", 1.0)
     e.shadow_distance = k.shadows
     e.exposure *= 0.6 + 0.8 * k.settings.brightness
     k.batch.upload()
     k.fx.look_back(k.back())
     k.fx.upload()
+    k.agent.label(mut k.frame)
     k.frame.begin(k.app.w, k.app.h, k.app.time, cam, e, k.lights)
     let c = rhi.Cmd.new()
     // Before the shadows: smoke casts one.
@@ -537,11 +581,12 @@ pub fn Kit.show_flat(mut k: Kit, mut c: rhi.Cmd) needs { rhi.Host, rhi.Plat } {
         let wrong = std.text.join([p.text.clone() for p in k.ui.check()], "; ")
         if !wrong.is_empty() { k.agent.note("interface", wrong) }
     }
-    k.paint.draw(mut k.ui.canvas, mut c, .None)
+    if !k.agent.bare() { k.paint.draw(mut k.ui.canvas, mut c, .None) }
     k.agent.count(c)
     k.agent.zone_end()
     k.agent.zone_start("submit")
     let _ = c.submit()
+    k.agent.labelled(mut k.frame)
     k.agent.zone_end()
     k.listen()
     k.cpu_ns = std.perf.now_ns() - k.began
@@ -597,7 +642,7 @@ fn Kit.menus(mut k: Kit) needs { rhi.Plat } {
             k.look_again()
             if done {
                 k.wire()
-                k.keep()
+                k.save_settings()
                 k.go(k.back_to)
             }
         }
@@ -608,7 +653,7 @@ fn Kit.menus(mut k: Kit) needs { rhi.Plat } {
         }
     }
 }
-fn Kit.keep(k: Kit) needs { rhi.Plat } { if !k.agent.on && !k.app.headless { let _ = rhi.Plat.store_set("settings", k.settings.text()) } }
+fn Kit.save_settings(k: Kit) needs { rhi.Plat } { if !k.agent.on && !k.app.headless { let _ = rhi.Plat.store_set("settings", k.settings.text()) } }
 fn Kit.open_settings(mut k: Kit, from: Menu) {
     k.back_to = from
     k.go(.Settings)

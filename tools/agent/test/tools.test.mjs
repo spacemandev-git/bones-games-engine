@@ -12,6 +12,7 @@ import { shorten, create, kinds } from '../build.mjs'
 import { digest, report, regressions, saveBaseline, trace } from '../profile.mjs'
 import { checked } from '../ops.mjs'
 import { difference } from '../browser.mjs'
+import { calm, checkpoints, lostText } from '../playtest.mjs'
 
 const no = (f, re) => assert.throws(f, e => { assert.ok(e.refusal, `not a refusal: ${e.stack}`); assert.match(e.message, re); return true })
 
@@ -120,7 +121,7 @@ test('profiles name the worst offender and find regressions', () => {
 })
 
 test('every folder games/start_KIND is a kind of new game', () => {
-  assert.ok(Object.keys(kinds()).includes('third')); for (const [k, t] of Object.entries(kinds())) assert.ok(t.length > 10, k); no(() => create('fine_name', 'cooking'), /no kind/)
+  assert.ok(Object.keys(kinds()).includes('third')); assert.ok(!Object.keys(kinds()).some(k => k.endsWith('_api')), 'what grafts may do is no game'); for (const [k, t] of Object.entries(kinds())) assert.ok(t.length > 10, k); no(() => create('fine_name', 'cooking'), /no kind/)
   const name = 'zz_new_test', at = join(ROOT, 'games', name)
   try {
     create(name, 'Third-Person'); assert.ok(existsSync(join(at, name + '.blood')) && existsSync(join(at, 'assets/village.scene')))
@@ -131,4 +132,12 @@ test('every folder games/start_KIND is a kind of new game', () => {
     create(name, 'world'); for (const f of ['package.blood', name + '.blood', 'server.blood', 'rules.blood', 'link.blood', 'hud.blood', name + '_tests.blood', 'README.md']) { const t = readFileSync(join(at, f), 'utf8'); assert.ok(t.includes(name) && !t.includes('start_world'), f) }
     assert.match(readFileSync(join(at, 'server.blood'), 'utf8'), /REALM: str = "zz_new_test"/)
   } finally { rmSync(at, { recursive: true, force: true }) }
+})
+test('a lost round is told with its time, and the hint names CALM', () => {
+  assert.equal(lostText([]), ''); assert.equal(lostText([{ t: 120, text: 'The jellies win, 0 stars' }]), '; the round ended at 2.0 s ("The jellies win, 0 stars") and began again'); assert.match(lostText([{ t: 60, text: 'a' }, { t: 90, text: 'b' }]), /ended 2 times, first at 1\.0 s \("a"\)/)
+  assert.match(calm('agent_demo'), /ask `app\.env\("CALM"\) is \.Some\(_\)` first, then run bones playtest agent_demo --env CALM=1/); assert.equal(calm('start_top'), 'let the tester play without losing: bones playtest start_top --env CALM=1'); assert.match(calm('start_top', { CALM: '1' }), /even with CALM/)
+})
+test('every checkpoint reached gets as much time as the first', () => {
+  const clock = checkpoints(100), at = (t, x, mark) => clock({ t, state: { player: [x, 0, 0, 0] } }, mark && [mark, 0, 0]); assert.ok(at(0, 0, 50)); assert.ok(at(90, 49, 50)); assert.ok(at(96, 50, 100), 'the marker has jumped on'); assert.ok(at(190, 60, 100)); assert.ok(!at(196, 61, 100))
+  const far = checkpoints(100), jump = (t, mark) => far({ t, state: { player: [0, 0, 0, 0] } }, [mark, 0, 0]); jump(0, 500); jump(50, 560); assert.ok(!jump(100, 500), 'a marker that jumps about far away buys no time')
 })
