@@ -421,3 +421,38 @@ test "who comes while slots are kept for people who left gets one when they are 
     let i = p.rooms[4].mine() ?? 99
     assert p.rooms[4].state == .Lobby && p.rooms[0].members.len() == 2 && p.rooms[4].members[i].slot == 1
 }
+/// One packet's worth of small messages, sent as `who`'s own.
+fn Party.burst(mut p: Party, who: u64, to: u64, data: [u8], count: u64, reliable: bool) -> (u64, u64) {
+    let host = p.rooms[to].me
+    // Their own program, so their own limits.
+    for m in mut p.rooms[who].members { m.link.window = 256 }
+    for _ in 0..count { p.rooms[who].post(host, data, reliable) }
+    p.rooms[who].flush(p.now)
+    let (packets, bytes) = (0u64, 0u64)
+    for k in std.mem.take(mut p.rooms[who].out) {
+        if k.to != to + 1 { continue }
+        packets += 1
+        bytes += k.data.len()
+        p.rooms[to].receive(p.now, who + 1, k.data)
+    }
+    (packets, bytes)
+}
+fn Party.waiting(p: Party, who: u64) -> u64 { p.rooms[who].members.fold(0u64) { n, m => n + m.link.pending() } }
+test "a packet full of small words does not make the host queue a roster for each" {
+    let p = party(8, Weather { latency: 20 }, 3)
+    p.run(80)
+    let before = p.waiting(0)
+    let (packets, bytes) = (0u64, 0u64)
+    for k in 0..140u32 {
+        let w = note(MSG_READY)
+        w.flag(k % 2 == 0)
+        let sent = p.burst(7, 0, w.finish(), 1, true)
+        packets += sent.0
+        bytes += sent.1
+    }
+    p.rooms[0].update(p.now)
+    let after = p.waiting(0)
+    assert packets == 140 && after - before < bytes
+    p.run(60)
+    assert p.rooms[1].members.all { m => m.name != "p7" || !m.ready }
+}
