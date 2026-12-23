@@ -214,6 +214,7 @@ An agent cannot see an editor, so Bones answers in pictures and sentences. `tool
 tools/bones check                                    # type check: file, line, reason, fix
 tools/bones screenshot my_game --play "hold W 1s"    # play, then a picture
 tools/bones sheet my_game --times 0.5,1,2            # moments side by side; --orbit goes round
+tools/bones run my_game                              # keeps it running, for `play`, `look`, `state` and `stop`
 tools/bones state my_game                            # the game's own numbers, as text
 tools/bones playtest my_game                         # plays to the goals; reports bugs with picture and replay
 tools/bones compare A.png B.png                      # did the change do anything?

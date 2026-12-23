@@ -90,6 +90,7 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - `tools/bones playtest` looks for one goal by random moves for a minute at most, and says when a slow start of the game makes the test long.
 
 ### Fixed
+- The Last Lamps (`games/voyage`): the "Next" button of a talk works with a finger and the mouse; before, only the E key went on.
 - `net`: a room or watch code typed with letters outside ASCII is refused; it used to stop the game. A match message of one byte cannot stop a guest any more.
 - `globe`: map lists and building plans refuse numbers such as `nan` or `1e39` and stairs of impossible size, and name the line. `mixer`: a damaged Ogg file cannot put samples into the mix that are not numbers.
 - `anim`: held feet roll over heel and ball instead of sliding (5 mm a step, was 56), feet no longer jump between walk and run, paws no longer drag in fast gaits, and distant people in crowds move evenly.
