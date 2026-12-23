@@ -4,6 +4,7 @@
 // when the whole one did (no pipeline is drawn with for the first time after it), frame rate, threads and GPU errors. Ends with 1 when a
 // scene has errors, no first picture, or a picture of one colour. macOS only; keep the screen on and the window in sight.
 // The system keeps finished shaders, so only the first visit of all is a stranger's. --cold changes every shader by a hair, and no visit is helped.
+// It is for times only: numbers that must agree between shaders no longer do, so land may show holes. Judge pictures without it.
 // --visits=2 loads each scene twice; --plain leaves out the headers for threads, as GitHub Pages does: the second visit then has them from isolate.js.
 import Cocoa
 import Network
