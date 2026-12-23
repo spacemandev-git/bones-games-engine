@@ -14,6 +14,9 @@ const GATE_TWICE: u8 = 4
 /// Bytes and packets one visitor may have waiting for the next tick; what is above is dropped.
 const INBOX_PACKETS: u64 = 64
 const INBOX_BYTES: u64 = 65536
+/// Packets a tick from elsewhere that name their session. They may be the visitor at a new address, or anybody, so they have a share of
+/// their own and take nothing from what the visitor sends.
+const STRANGE_PACKETS: u64 = 8
 /// Mails of one visitor handed to the world in one tick; the rest wait, and at `MAIL_MOST` the visitor is sent away.
 const MAIL_A_TICK: u64 = 16
 const MAIL_MOST: u64 = 512
@@ -61,6 +64,7 @@ struct Guest {
     hello: Vec<u8> = []
     inbox: Vec<Parcel> = []
     inbox_bytes: u64 = 0
+    strange: u64 = 0
     out: Vec<Vec<u8>> = []
     /// When the goodbye was said; 0 while they are welcome.
     parting: u64 = 0
@@ -105,13 +109,18 @@ fn Gate.new(d: RealmDesc, secret: [u8; 32], entropy: [u8; 32], keys: (std.crypto
 fn Gate.opened(mut g: Gate, now: u64, from: u64) { g.lobby.push((from, now)) }
 /// A packet from `from`: a UDP address and port, or a socket's number with the bit `SOCKET`.
 fn Gate.heard(mut g: Gate, now: u64, from: u64, move data: Vec<u8>) {
+    if data.len() > net.MTU {
+        g.refused.nonsense += 1
+        return
+    }
     let id = net.session_id(data)
     if g.where.get_cloned(id.to_u64()) is .Some(i) {
-        if g.guests[i].inbox.len() >= INBOX_PACKETS || g.guests[i].inbox_bytes + data.len() > INBOX_BYTES {
+        let strange = from != g.guests[i].from
+        if if strange { g.guests[i].strange >= STRANGE_PACKETS } else { g.guests[i].inbox.len() - g.guests[i].strange >= INBOX_PACKETS || g.guests[i].inbox_bytes + data.len() > INBOX_BYTES } {
             g.refused.flooded += 1
             return
         }
-        g.guests[i].inbox_bytes += data.len()
+        if strange { g.guests[i].strange += 1 } else { g.guests[i].inbox_bytes += data.len() }
         g.guests[i].inbox.push(Parcel { at: now, from, data })
         return
     }
@@ -244,6 +253,7 @@ fn Guest.hear(mut v: Guest) {
         v.session.moved()
     }
     v.inbox_bytes = 0
+    v.strange = 0
 }
 fn Guest.seal(mut v: Guest, now: u64) { v.session.flush(now, mut v.out) }
 
