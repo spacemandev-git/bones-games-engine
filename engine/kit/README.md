@@ -46,7 +46,7 @@ for p in g.k.players() { g.k.turn_to(p)  g.k.follow([g.runners[p].subject()]) { 
 for p in g.k.players() { g.k.hud(p)  hearts(…)  g.k.hud_end() }        // widgets lie in that player's part, clear of its edges
 g.k.invite()    g.k.show()                             // "Press A or Enter to join" while there is a free seat
 ```
-**Who plays**: the first holds what chose Play. A or Start on another gamepad joins; Enter shares the keyboard, left half and arrows (`bind_right` names their keys). Back or Backspace, held for 0.8 s, leaves. A gamepad that goes away pauses for all until it is back or another one presses A. `just_joined`, `just_left`, `join`, `leave`, `seats[p].hands` are there for rules of your own. Menus and pause belong to everybody.
+**Who plays**: the first holds what chose Play. A or Start on another gamepad joins; Enter shares the keyboard, left half and arrows (`bind_right` names their keys). Who holds Back for 0.8 s leaves; at the keyboard it is Tab on the left half, Backspace on the right half or with all of it, unless the game binds that key. `ui.join…` and `ui.seat_gone` of `ui.WORDS_EN` are the texts, to translate or to leave empty. A gamepad that goes away pauses for all until it is back or another one presses A. `just_joined`, `just_left`, `join`, `leave`, `seats[p].hands` are there for rules of your own. Menus and pause belong to everybody.
 **The window**: `k.split` has the kind (`.Auto`, `.Columns`, `.Rows`), where the lines stand (`across`, `down`), their width and colour, and the seconds they slide. `k.area(p)` is a player's part in pixels, `k.hide_from(p, model)` leaves a model out of one player's view.
 **Sound**: each is heard by the player nearest to it, once; rooms and corners follow the first.
 
