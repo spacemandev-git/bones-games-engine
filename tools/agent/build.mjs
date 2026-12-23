@@ -97,7 +97,7 @@ export async function build(ctx, g, web) {
 }
 
 /// The complete small games to begin from: every folder games/start_KIND, with the line its package.blood begins with.
-export const kinds = () => Object.fromEntries(readdirSync(join(ROOT, 'games')).filter(g => /^start_[a-z0-9_]+$/.test(g) && existsSync(join(ROOT, 'games', g, 'package.blood'))).sort()
+export const kinds = () => Object.fromEntries(readdirSync(join(ROOT, 'games')).filter(g => /^start_[a-z0-9_]+$/.test(g) && existsSync(join(ROOT, 'games', g, 'package.blood')) && /^\s*entry:/m.test(readFileSync(join(ROOT, 'games', g, 'package.blood'), 'utf8'))).sort()
   .map(g => [g.slice(6), readFileSync(join(ROOT, 'games', g, 'package.blood'), 'utf8').split('\n')[0].replace(/^\/\/\/\s*(`\w+`:\s*)?/, '')]))
 /// The kind somebody means by `first`, `first-person` or `First Person`.
 function kindOf(words) {

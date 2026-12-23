@@ -121,7 +121,7 @@ test('profiles name the worst offender and find regressions', () => {
 })
 
 test('every folder games/start_KIND is a kind of new game', () => {
-  assert.ok(Object.keys(kinds()).includes('third')); for (const [k, t] of Object.entries(kinds())) assert.ok(t.length > 10, k); no(() => create('fine_name', 'cooking'), /no kind/)
+  assert.ok(Object.keys(kinds()).includes('third')); assert.ok(!Object.keys(kinds()).some(k => k.endsWith('_api')), 'what grafts may do is no game'); for (const [k, t] of Object.entries(kinds())) assert.ok(t.length > 10, k); no(() => create('fine_name', 'cooking'), /no kind/)
   const name = 'zz_new_test', at = join(ROOT, 'games', name)
   try {
     create(name, 'Third-Person'); assert.ok(existsSync(join(at, name + '.blood')) && existsSync(join(at, 'assets/village.scene')))
