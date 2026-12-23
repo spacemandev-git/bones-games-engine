@@ -270,6 +270,7 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - `kit`: a further camera may change its size with `camera_desc` in any frame, also while its picture is on a model or in the interface. Before, such a frame was thrown away and the window stood still.
 - `kit`: `camera_on(c, false)` lasts: `aim` and `mirror` no longer switch the camera on again.
 - `kit`: a camera of size 0, or larger than the graphics card can draw, gets the nearest size that works, and one sentence in the log says so.
+- Crown Hill: when the time is up, nobody wins a crown that nobody wore, and a player who has left does not win; the rival is named only where there is one.
 - `kit`: on a narrow touch screen hearts and captions stand under the pause button, not behind it; so do the words of `start_world`. `Kit.corner` tells a game where the upper corners begin.
 - `kit`: Start on a gamepad closes the pause menu that it opened, whichever player presses it.
 - `kit`: who writes into a text field while the game runs no longer walks and acts with the letters; other players with gamepads play on. `Kit.writing` says so to games that read keys themselves.
