@@ -1,0 +1,328 @@
+namespace letters
+
+/// Rules within rules may go this deep.
+const DEEP: u32 = 24
+/// The longest sequence a rule may name.
+const LONG: u64 = 64
+
+/// Offset of lookup `index`, 0 when the table has none.
+fn lookup_at(d: [u8], index: u32) -> u64 {
+    let t = at16(d, 8)
+    if t == 0 || index >= b16(d, t) { return 0 }
+    t + at16(d, t + 2 + index.to_u64() * 2)
+}
+fn Look.read(mut l: Look, d: [u8], f: Face, at: u64) {
+    l.flags = b16(d, at + 2)
+    l.set = 0
+    if l.flags & 16 != 0 && f.sets != 0 {
+        let k = at16(d, at + 6 + at16(d, at + 4) * 2)
+        if k < at16(f.gdef, f.sets + 2) {
+            let o = at32(f.gdef, f.sets + 4 + k * 4)
+            if o != 0 { l.set = f.sets + o }
+        }
+    }
+}
+/// Subtable `s` of the lookup at `at`, through its extension if it has one: kind and offset.
+fn subtable(d: [u8], at: u64, s: u64, extension: u32) -> (u32, u64) {
+    let kind = b16(d, at)
+    let t = at + at16(d, at + 6 + s * 2)
+    if kind == extension { (b16(d, t + 2), t + at32(d, t + 4)) } else { (kind, t) }
+}
+/// Applies one lookup everywhere.
+fn Run.pass(mut r: Run, d: [u8], f: Face, l: Look, bits: [u64]) {
+    let at = lookup_at(d, l.index)
+    if at == 0 { return }
+    let i = 0u64
+    let kind = if b16(d, at) == 7 && !l.gpos { subtable(d, at, 0, 7).0 } else { b16(d, at) }
+    if kind == 8 && !l.gpos {
+        i = r.g.len()
+        while i > 0 {
+            i -= 1
+            if hit(bits, r.g[i].id) && r.g[i].mask & l.mask != 0 && !r.skips(f, l, i) { let _ = r.apply(d, f, l, at, i, 0) }
+        }
+        return
+    }
+    while i < r.g.len() {
+        if hit(bits, r.g[i].id) && r.g[i].mask & l.mask != 0 && !r.skips(f, l, i) {
+            if r.apply(d, f, l, at, i, 0) is .Some(next) {
+                i = std.num.max(next, i + 1)
+                continue
+            }
+        }
+        i += 1
+    }
+    r.sweep()
+}
+fn hit(bits: [u64], g: u32) -> bool { bits[(g >> 6 & 15).to_u64()] >> (g & 63).to_u64() & 1 != 0 }
+
+/// Applies the lookup at `at` to glyph `i`: the place to go on from, or `.None` when nothing matched.
+fn Run.apply(mut r: Run, d: [u8], f: Face, l: Look, at: u64, i: u64, deep: u32) -> Option<u64> {
+    for s in 0..at16(d, at + 4) {
+        r.work -= 1
+        if r.work < 0 { return .None }
+        let done = if l.gpos {
+            let (kind, t) = subtable(d, at, s, 9)
+            if kind == 7 || kind == 8 { r.context(d, f, l, kind == 8, t, i, deep) } else { r.place(d, f, l, kind, t, i) }
+        } else {
+            let (kind, t) = subtable(d, at, s, 7)
+            if kind == 5 || kind == 6 { r.context(d, f, l, kind == 6, t, i, deep) } else { r.replace(d, f, l, kind, t, i, deep) }
+        }
+        if done.is_some() { return done }
+    }
+    .None
+}
+fn Run.replace(mut r: Run, d: [u8], f: Face, l: Look, kind: u32, t: u64, i: u64, deep: u32) -> Option<u64> {
+    let g = r.g[i].id
+    let form = b16(d, t)
+    let c = covered(d, t + at16(d, t + 2), g)?
+    if kind == 1 {
+        if form == 1 { r.set_glyph(f, i, g + b16(d, t + 4) & 0xffff, 0) } else if form == 2 && c < at16(d, t + 4) { r.set_glyph(f, i, b16(d, t + 6 + c * 2), 0) } else { return .None }
+        return .Some(i + 1)
+    }
+    if kind == 8 { return r.reverse(d, f, l, t, i, c) }
+    if form != 1 || c >= at16(d, t + 4) { return .None }
+    let q = t + at16(d, t + 6 + c * 2)
+    let n = at16(d, q)
+    if kind == 2 { return r.split(d, f, q, n, i) }
+    if kind == 3 {
+        if n == 0 { return .None }
+        r.set_glyph(f, i, b16(d, q + 2), 0)
+        return .Some(i + 1)
+    }
+    if kind != 4 { return .None }
+    for k in 0..n {
+        r.work -= 1
+        if r.work < 0 { return .None }
+        if r.ligate(d, f, l, q + at16(d, q + 2 + k * 2), i) is .Some(next) { return .Some(next) }
+    }
+    .None
+}
+fn Run.split(mut r: Run, d: [u8], f: Face, q: u64, n: u64, i: u64) -> Option<u64> {
+    if n == 0 {
+        // Gone. Its text goes to the glyph before it, or after it at the start.
+        if i == 0 && r.g.len() > 1 { r.merge(0, 2) }
+        r.kill(i)
+        return .Some(i + 1)
+    }
+    if n == 1 {
+        r.set_glyph(f, i, b16(d, q + 2), 0)
+        return .Some(i + 1)
+    }
+    if r.g.len() + n > r.most { return .None }
+    r.open(i, n - 1)
+    let class: u32 = if r.g[i].parts != 0 { 1 } else { 0 }
+    let lig = r.g[i].lig
+    for k in 0..n {
+        r.set_glyph(f, i + k, b16(d, q + 2 + k * 2), class)
+        r.g[i + k].state |= SPLIT
+        // A mark on a part of a ligature stays there; anything else is counted, so that marks find the first piece.
+        if lig == 0 {
+            r.g[i + k].part = k.to_u32()
+            r.g[i + k].parts = 0
+        }
+    }
+    .Some(i + n)
+}
+fn Run.ligate(mut r: Run, d: [u8], f: Face, l: Look, t: u64, i: u64) -> Option<u64> {
+    let n = at16(d, t + 2)
+    if n == 0 || n > LONG { return .None }
+    if n == 1 {
+        r.set_glyph(f, i, b16(d, t), 0)
+        return .Some(i + 1)
+    }
+    let base = r.at.len()
+    r.at.push(i)
+    let first = r.g[i]
+    let (k, total, marks) = (i, std.num.max(first.parts, 1), first.class == 3)
+    for m in 1..n {
+        let found = r.step(f, l, k, false, false, d, 0, 0, b16(d, t + 2 + m * 2))
+        let good = if found is .Some(x) {
+            let g = r.g[x]
+            // Marks of one ligature join only within one of its parts; a mark that hangs on a ligature joins nothing outside it.
+            if first.lig != 0 && first.part != 0 { g.lig == first.lig && g.part == first.part } else { g.lig == 0 || g.part == 0 || g.lig == first.lig || r.bridged(f, l, x) }
+        } else { false }
+        if !good {
+            r.at.truncate(base)
+            return .None
+        }
+        k = found ?? i
+        r.at.push(k)
+        total += std.num.max(r.g[k].parts, 1)
+        marks = marks && r.g[k].class == 3
+    }
+    r.merge(i, k + 1)
+    let id = if marks { first.lig } else {
+        r.ligs += 1
+        r.ligs
+    }
+    if !marks {
+        // Marks between the parts, and behind the last one, now belong to a part of the new ligature.
+        let (lig, parts, seen) = (first.lig, std.num.max(first.parts, 1), std.num.max(first.parts, 1))
+        for m in 1..=n {
+            let from = r.at[base + m - 1] + 1
+            let to = if m < n { r.at[base + m] } else { r.g.len() }
+            for x in from..to {
+                let g = r.g[x]
+                if m == n && !(lig != 0 && g.lig == lig && g.part != 0) { break }
+                if g.state & DEAD != 0 { continue }
+                let own = if g.lig == lig && g.part != 0 && lig != 0 { std.num.min(g.part, parts) } else { parts }
+                r.g[x].lig = id
+                r.g[x].part = seen - parts + own
+            }
+            if m < n {
+                let g = r.g[r.at[base + m]]
+                lig = g.lig
+                parts = std.num.max(g.parts, 1)
+                seen += parts
+            }
+        }
+    }
+    for m in 1..n { r.kill(r.at[base + m]) }
+    r.at.truncate(base)
+    r.set_glyph(f, i, b16(d, t), if marks { 3 } else { 2 })
+    r.g[i].state = r.g[i].state & ~SPLIT | LIGATED
+    if !marks {
+        r.g[i].lig = id
+        r.g[i].part = 0
+        r.g[i].parts = total
+    }
+    .Some(k + 1)
+}
+/// Whether the base that mark `x` hangs on is one this lookup looks past.
+fn Run.bridged(r: Run, f: Face, l: Look, x: u64) -> bool {
+    let k = x
+    while k > 0 {
+        k -= 1
+        let g = r.g[k]
+        if g.lig != r.g[x].lig { return false }
+        if g.part == 0 { return r.skips(f, l, k) }
+    }
+    false
+}
+fn Run.reverse(mut r: Run, d: [u8], f: Face, l: Look, t: u64, i: u64, c: u64) -> Option<u64> {
+    if b16(d, t) != 1 { return .None }
+    let (nb, q) = (at16(d, t + 4), t + 6)
+    let na = at16(d, q + nb * 2)
+    let list = q + nb * 2 + 2 + na * 2
+    if nb > LONG || na > LONG || c >= at16(d, list) { return .None }
+    let k = i
+    for m in 0..nb { k = r.step(f, l, k, true, true, d, 2, t, b16(d, q + m * 2))? }
+    k = i
+    for m in 0..na { k = r.step(f, l, k, false, true, d, 2, t, b16(d, q + nb * 2 + 2 + m * 2))? }
+    r.set_glyph(f, i, b16(d, list + 2 + c * 2), 0)
+    .Some(i)
+}
+
+/// Contextual rules, plain and chained, in their three forms.
+fn Run.context(mut r: Run, d: [u8], f: Face, l: Look, chained: bool, t: u64, i: u64, deep: u32) -> Option<u64> {
+    let g = r.g[i].id
+    let form = b16(d, t)
+    if form == 3 {
+        if !chained {
+            let n = at16(d, t + 2)
+            if n == 0 || covered(d, t + at16(d, t + 6), g).is_none() { return .None }
+            return r.rule(d, f, l, 2, (t, t, t), (0, 0), (n, t + 8), (0, 0), (at16(d, t + 4), t + 6 + n * 2), i, deep)
+        }
+        let nb = at16(d, t + 2)
+        let q = t + 4 + nb * 2
+        let n = at16(d, q)
+        if n == 0 || covered(d, t + at16(d, q + 2), g).is_none() { return .None }
+        let a = q + 2 + n * 2
+        let na = at16(d, a)
+        let s = a + 2 + na * 2
+        return r.rule(d, f, l, 2, (t, t, t), (nb, t + 4), (n, q + 4), (na, a + 2), (at16(d, s), s + 2), i, deep)
+    }
+    if form != 1 && form != 2 { return .None }
+    let c = covered(d, t + at16(d, t + 2), g)?
+    let how: u32 = form - 1
+    let bases = if form == 1 { (0u64, 0u64, 0u64) } else if chained { (t + at16(d, t + 4), t + at16(d, t + 6), t + at16(d, t + 8)) } else { (0u64, t + at16(d, t + 4), 0u64) }
+    let head: u64 = if form == 1 { 4 } else if chained { 10 } else { 6 }
+    let row = if form == 1 { c } else { class_in(d, bases.1, g).to_u64() }
+    if row >= at16(d, t + head) { return .None }
+    let o = at16(d, t + head + 2 + row * 2)
+    if o == 0 { return .None }
+    let set = t + o
+    for k in 0..at16(d, set) {
+        r.work -= 1
+        if r.work < 0 { return .None }
+        let q = set + at16(d, set + 2 + k * 2)
+        let done = if chained {
+            let nb = at16(d, q)
+            let m = q + 2 + nb * 2
+            let n = at16(d, m)
+            if n == 0 { continue }
+            let a = m + n * 2
+            let na = at16(d, a)
+            let s = a + 2 + na * 2
+            r.rule(d, f, l, how, bases, (nb, q + 2), (n, m + 2), (na, a + 2), (at16(d, s), s + 2), i, deep)
+        } else {
+            let n = at16(d, q)
+            if n == 0 { continue }
+            r.rule(d, f, l, how, bases, (0, 0), (n, q + 4), (0, 0), (at16(d, q + 2), q + 2 + n * 2), i, deep)
+        }
+        if done.is_some() { return done }
+    }
+    .None
+}
+/// One rule: glyphs before, the input from its second glyph on, glyphs after, then which lookup to apply to which input glyph. Each is a count and an offset.
+fn Run.rule(mut r: Run, d: [u8], f: Face, l: Look, how: u32, bases: (u64, u64, u64), before: (u64, u64), input: (u64, u64), after: (u64, u64), jobs: (u64, u64), i: u64, deep: u32) -> Option<u64> {
+    if input.0 > LONG || before.0 > LONG || after.0 > LONG { return .None }
+    let base = r.at.len()
+    r.at.push(i)
+    let k = i
+    let good = true
+    for m in 1..input.0 {
+        if r.step(f, l, k, false, false, d, how, bases.1, b16(d, input.1 + (m - 1) * 2)) is .Some(x) { k = x } else {
+            good = false
+            break
+        }
+        r.at.push(k)
+    }
+    let end = k + 1
+    r.work -= (input.0 / 4).to_i64()
+    if good { for m in 0..after.0 { if r.step(f, l, k, false, true, d, how, bases.2, b16(d, after.1 + m * 2)) is .Some(x) { k = x } else {
+        good = false
+        break
+    } } }
+    k = i
+    if good { for m in 0..before.0 { if r.step(f, l, k, true, true, d, how, bases.0, b16(d, before.1 + m * 2)) is .Some(x) { k = x } else {
+        good = false
+        break
+    } } }
+    if !good {
+        r.at.truncate(base)
+        return .None
+    }
+    if deep < DEEP {
+        for j in 0..std.num.min(jobs.0, LONG) {
+            let which = at16(d, jobs.1 + j * 4)
+            if which >= r.at.len() - base { continue }
+            let p = r.at[base + which]
+            let index = b16(d, jobs.1 + j * 4 + 2)
+            let at = lookup_at(d, index)
+            if at == 0 || r.g[p].state & DEAD != 0 { continue }
+            let inner = l
+            inner.index = index
+            inner.read(d, f, at)
+            let old = r.g.len()
+            let _ = r.apply(d, f, inner, at, p, deep + 1)
+            let grown = r.g.len() - old
+            if grown > 0 {
+                end += grown
+                for m in 0..std.num.min(grown, LONG) { let _ = try r.at.insert(base + which + 1 + m, p + 1 + m) }
+            }
+            if r.dead > 0 {
+                let w = base
+                for m in base..r.at.len() {
+                    if r.g[r.at[m]].state & DEAD != 0 { continue }
+                    r.at[w] = r.at[m]
+                    w += 1
+                }
+                r.at.truncate(w)
+            }
+            if r.work < 0 { break }
+        }
+    }
+    r.at.truncate(base)
+    .Some(end)
+}

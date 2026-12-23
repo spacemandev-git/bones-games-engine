@@ -1,0 +1,189 @@
+namespace letters
+
+/// A placed glyph, in the order it is drawn. All in ems, y up: draw `glyph` at the pen plus `x`,`y`, then move the pen by `advance`.
+/// `cluster` is the byte of the text where the glyph's letter starts: glyphs of one cluster are never apart, and no caret goes between them.
+@derive(Copy) pub struct Shaped { pub glyph: u32, pub cluster: u32, pub x: f32, pub y: f32, pub advance: f32 }
+
+/// Shapes `text[from..to]`, one run of one script in one direction, and adds its glyphs to `out`. The text around the run is looked at, for joined writing.
+/// It prepares the font's rules on every call; a `Shaper` keeps them, and what it has shaped before.
+pub fn shape(face: Face, text: str, from: u64, to: u64, script: Script, rtl: bool, lang: str, mut out: Vec<Shaped>) {
+    shape_with(face, text, from, to, Options { script, rtl, lang: lang.clone() }, mut out)
+}
+/// `shape` with everything a caller may ask for.
+pub fn shape_with(face: Face, text: str, from: u64, to: u64, o: Options, mut out: Vec<Shaped>) {
+    let r = Run {}
+    Plan.new(face, o, o.rtl).run(face, text, from, to, o.rtl, mut r, mut out)
+}
+fn letters_near(text: str, from: u64, to: u64) -> (Vec<u32>, Vec<u32>) {
+    let (before, after): (Vec<u32>, Vec<u32>) = ([], [])
+    let i = from
+    while i > 0 && before.len() < 5 {
+        i = text.floor_char_boundary(i - 1)
+        let c: u32 = std.text.decode_char(text, i).c
+        before.push(c)
+    }
+    i = to
+    while i < text.len() && after.len() < 5 {
+        let d = std.text.decode_char(text, i)
+        let c: u32 = d.c
+        after.push(c)
+        i += d.len
+    }
+    (before, after)
+}
+/// Whether `g` belongs to the letter before it, as far as a caret is concerned.
+fn goes_on(before: G, g: G, flags: u32) -> bool {
+    if is_mark(g.kind) || g.c == 0x200d || g.c == 0xff9e || g.c == 0xff9f || g.c >= 0x1f3fb && g.c <= 0x1f3ff || g.c >= 0xe0020 && g.c <= 0xe007f { return true }
+    if before.c == 0x200d && is_picture(g.kind) { return true }
+    g.c >= 0x1f1e6 && g.c <= 0x1f1ff && before.c >= 0x1f1e6 && before.c <= 0x1f1ff && flags % 2 == 1
+}
+fn Plan.run(p: Plan, f: Face, text: str, from: u64, to: u64, rtl: bool, mut r: Run, mut out: Vec<Shaped>) {
+    let end = text.floor_char_boundary(std.num.min(to, text.len()))
+    let i = text.floor_char_boundary(std.num.min(from, end))
+    let start = i
+    r.g.clear()
+    r.p.clear()
+    r.at.clear()
+    r.dead = 0
+    r.ligs = 0
+    r.column = p.column
+    let (letters, numbers) = (false, false)
+    let flags = 0u32
+    while i < end {
+        let d = std.text.decode_char(text, i)
+        let kind = class_of(d.c)
+        let c: u32 = d.c
+        let g = G { c, kind, cluster: i.to_u32() }
+        if is_hidden(kind) { g.state = HIDDEN | (if d.c == 0x200d { JOINER } else if d.c == 0x200c { NON_JOINER } else { 0 }) }
+        letters = letters || kind_of(kind) == LETTER
+        numbers = numbers || kind_of(kind) == NUMBER
+        if r.g.len() > 0 {
+            let b = r.g[r.g.len() - 1]
+            if goes_on(b, g, flags) {
+                g.cluster = b.cluster
+                g.state |= INNER
+            }
+        }
+        flags = if d.c >= 0x1f1e6 && d.c <= 0x1f1ff { flags + 1 } else { 0 }
+        r.g.push(g)
+        i += d.len
+    }
+    let n = r.g.len()
+    if n == 0 { return }
+    r.work = 20000 + n.to_i64() * 1024
+    r.most = 4096 + n * 32
+    // Text set against its script's own direction is turned round letter by letter first, so that the font's rules still fit.
+    let own = if p.column { false } else { leftward(p.script) && !(numbers && !letters && !rtl) }
+    let against = !p.column && own != rtl
+    if against { r.turn_letters() }
+    r.rtl = own
+    if own { for i in 0..n { r.mirror(f, i) } }
+    p.prepare(f, mut r)
+    r.normalize(p, f)
+    for i in 0..r.g.len() { r.g[i].class = if f.classes != 0 { f.gdef_class(r.g[i].id) } else if kind_of(r.g[i].kind) == MARK_FLAT && !is_hidden(r.g[i].kind) { 3 } else { 1 } }
+    r.fractions()
+    let (before, after) = letters_near(text, start, end)
+    p.mark_up(f, mut r, before, after)
+    let k = 0u64
+    for s in 0..p.stages {
+        while k < p.subs.len() && p.subs[k].stage == s {
+            r.pass(f.gsub, f, p.subs[k], p.sub_bits.view_of()[k * 16..k * 16 + 16])
+            k += 1
+        }
+        p.pause(f, mut r, s)
+    }
+    p.position(f, mut r)
+    let em = 1.0 / f.units.to_f32()
+    let m = r.g.len()
+    // Drawn from left to right whatever the direction.
+    for i in 0..m {
+        let k = if own { m - 1 - i } else { i }
+        let (g, q) = (r.g[k], r.p[k])
+        out.push(Shaped { glyph: g.id, cluster: g.cluster, x: q.x.to_f32() * em, y: q.y.to_f32() * em, advance: (if p.column { q.ay } else { q.ax }).to_f32() * em })
+    }
+}
+fn Run.mirror(mut r: Run, f: Face, i: u64) {
+    let c = mirrored(r.g[i].c)
+    if c == r.g[i].c { return }
+    if f.glyph(c) != 0 {
+        r.g[i].c = c
+        r.g[i].kind = class_of(c)
+    } else { r.g[i].mask |= M_RTLM }
+}
+/// Turns the order of letters round, each with its marks in their own order.
+fn Run.turn_letters(mut r: Run) {
+    r.turn()
+    let n = r.g.len()
+    let a = 0u64
+    while a < n {
+        let b = a
+        while b < n && r.g[b].state & INNER != 0 { b += 1 }
+        b = std.num.min(b + 1, n)
+        for k in 0..(b - a) / 2 {
+            let (x, y) = (r.g[a + k], r.g[b - 1 - k])
+            r.g[a + k] = y
+            r.g[b - 1 - k] = x
+        }
+        a = b
+    }
+}
+/// Digits around U+2044 become a fraction, where the font has the features for it.
+fn Run.fractions(mut r: Run) {
+    let n = r.g.len()
+    for i in 0..n {
+        if r.g[i].c != 0x2044 { continue }
+        let (a, b) = (i, i + 1)
+        while a > 0 && kind_of(r.g[a - 1].kind) == NUMBER { a -= 1 }
+        while b < n && kind_of(r.g[b].kind) == NUMBER { b += 1 }
+        if a == i || b == i + 1 { continue }
+        for k in a..b { r.g[k].mask |= M_FRAC | (if k < i { M_NUMR } else if k > i { M_DNOM } else { 0 }) }
+    }
+}
+fn Plan.prepare(p: Plan, f: Face, mut r: Run) { }
+fn Plan.mark_up(p: Plan, f: Face, mut r: Run, before: [u32], after: [u32]) {
+    if p.way == Way.Arabic { r.join(before, after) }
+}
+fn Plan.pause(p: Plan, f: Face, mut r: Run, s: u32) { }
+
+fn Plan.position(p: Plan, f: Face, mut r: Run) {
+    let n = r.g.len()
+    for i in 0..n {
+        let g = r.g[i]
+        let q = P { ax: if p.column { 0 } else { f.width(g.id) }, ay: if p.column { f.height(g.id) } else { 0 } }
+        if g.state & BLANK != 0 && !p.column { q.ax = blank_width(f, g.c, q.ax) }
+        r.p.push(q)
+    }
+    let early = p.way == Way.Myanmar || p.way == Way.Use
+    let late = !early && p.way != Way.Indic && p.way != Way.Khmer && p.way != Way.Hangul
+    if early { r.flatten_marks() }
+    r.work = 20000 + n.to_i64() * 1024
+    for k in 0..p.places.len() { r.pass(f.gpos, f, p.places[k], p.place_bits.view_of()[k * 16..k * 16 + 16]) }
+    if late { r.flatten_marks() }
+    // Nothing to see, nothing to move.
+    for i in 0..n {
+        if r.g[i].state & HIDDEN != 0 {
+            r.p[i] = P {}
+            r.g[i].id = f.space
+        }
+    }
+    r.settle()
+    if p.column {
+        for i in 0..n {
+            r.p[i].x -= f.width(r.g[i].id) / 2
+            r.p[i].y -= f.top(r.g[i].id)
+        }
+    }
+}
+fn Run.flatten_marks(mut r: Run) {
+    for i in 0..r.g.len() {
+        if r.g[i].class == 3 {
+            r.p[i].ax = 0
+            r.p[i].ay = 0
+        }
+    }
+}
+fn blank_width(f: Face, c: u32, w: i32) -> i32 {
+    let k = space_width(c)
+    let em = f.units.to_i32()
+    if k == 0 { w } else if k <= 16 { (em + (k / 2).to_i32()) / k.to_i32() } else if k == 118 { em * 4 / 18 } else if k == 100 { f.width(f.glyph(48)) } else if k == 101 { f.width(f.glyph(46)) } else { w / 2 }
+}
