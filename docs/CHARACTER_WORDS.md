@@ -258,6 +258,7 @@ Lengths are metres on a person of 1.86.
 | `top` | 0 to 2 | height of the neckline |
 | `sleeves` | 0 to 1 | length, share of the arm; 0 for none |
 | `wide` | 0 to 0.3 | sleeves that widen, metres |
+| `lining` | colour | the inside of wide sleeves |
 | `flare` | 0 to 1.5 |  |
 | `pleats` | 0 to 60 |  |
 | `depth` | 0 to 0.15 | of the pleats |
@@ -288,6 +289,7 @@ Lengths are metres on a person of 1.86.
 | `top` | 0 to 2 | height of the neckline |
 | `sleeves` | 0 to 1 | length, share of the arm; 0 for none |
 | `wide` | 0 to 0.3 | sleeves that widen, metres |
+| `lining` | colour | the inside of wide sleeves |
 | `flare` | 0 to 1.5 |  |
 | `pleats` | 0 to 60 |  |
 | `depth` | 0 to 0.15 | of the pleats |
@@ -318,6 +320,7 @@ Lengths are metres on a person of 1.86.
 | `top` | 0 to 2 | height of the neckline |
 | `sleeves` | 0 to 1 | length, share of the arm; 0 for none |
 | `wide` | 0 to 0.3 | sleeves that widen, metres |
+| `lining` | colour | the inside of wide sleeves |
 | `flare` | 0 to 1.5 |  |
 | `pleats` | 0 to 60 |  |
 | `depth` | 0 to 0.15 | of the pleats |
@@ -348,6 +351,7 @@ Lengths are metres on a person of 1.86.
 | `top` | 0 to 2 | height of the neckline |
 | `sleeves` | 0 to 1 | length, share of the arm; 0 for none |
 | `wide` | 0 to 0.3 | sleeves that widen, metres |
+| `lining` | colour | the inside of wide sleeves |
 | `flare` | 0 to 1.5 |  |
 | `pleats` | 0 to 60 |  |
 | `depth` | 0 to 0.15 | of the pleats |
@@ -378,6 +382,7 @@ Lengths are metres on a person of 1.86.
 | `top` | 0 to 2 | height of the neckline |
 | `sleeves` | 0 to 1 | length, share of the arm; 0 for none |
 | `wide` | 0 to 0.3 | sleeves that widen, metres |
+| `lining` | colour | the inside of wide sleeves |
 | `flare` | 0 to 1.5 |  |
 | `pleats` | 0 to 60 |  |
 | `depth` | 0 to 0.15 | of the pleats |
@@ -465,6 +470,7 @@ Lengths are metres on a person of 1.86.
 | `color` | colour |  |
 | `of` | stuff |  |
 | `size` | 0.2 to 4 |  |
+| `turns` | 1 to 4 | how often it goes round the neck |
 | `back` | 0 to 2 |  |
 | `drop` | 0 to 0.3 | how low it hangs, painted only |
 | `seed` | 0 to 4000000000 |  |

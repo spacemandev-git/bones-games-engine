@@ -30,6 +30,10 @@ struct Hang {
     light: f32
     /// The largest swing sideways, radians.
     swing: f32 = 0.35
+    /// Whether the first joints turn with their own cloth only, so that a lap that falls over the knees leaves the belt alone.
+    dips: bool = false
+    /// How thick what rides on the top of the skirt below is, such as the plates of a breastplate.
+    over: f32 = 0.0
     /// How far a skirt opens at most, radians from hanging: 1.6 is level.
     most: f32 = 2.6
 }
@@ -57,6 +61,7 @@ fn Drape.new(r: anim.Rig, h: Hang, scale: f32) -> Drape {
     d.was = Vec.filled(h.cols.to_u64(), math.Vec3.ZERO)
     d.wind = Vec.filled(h.cols.to_u64(), math.Vec3.ZERO)
     d.h.pad = h.pad * scale
+    d.h.over = h.over * scale
     for p in mut d.h.top { p = p.scale(scale) }
     d.h.under = fasten(r, h.under, scale)
     for c in 0..h.cols { for k in 0..h.rows {
@@ -75,9 +80,11 @@ fn hung(first: u32, cols: u32, rows: u32, ring: bool, x: f32, t: f32, top: Bones
     let r = std.num.min(t.clamp(0.0, 1000.0).to_u32(), rows - 1)
     let low = Bones.two(first + c * rows + r, first + next * rows + r, k)
     if r == 0 {
-        // A skirt goes with its first joints from right below the belt. Half way between belt and joint it would sag into a raised thigh.
+        // A skirt stays with the hips under the belt and goes with its first joints from right below it. Half way between belt and joint it
+        // would sag into a raised thigh.
+        if ring { return top.mix(low, 1.0 - (1.0 - ((t - 0.04) / 0.96).clamp(0.0, 1.0)).pow(6.0)) }
         let k = 1.0 - t.clamp(0.0, 1.0)
-        return top.mix(low, if ring { 1.0 - k.pow(8.0) } else { 1.0 - k })
+        return top.mix(low, 1.0 - k)
     }
     Bones.two(first + c * rows + r - 1, first + next * rows + r - 1, k).mix(low, (t - r.to_f32()).clamp(0.0, 1.0))
 }
@@ -90,8 +97,8 @@ fn hung(first: u32, cols: u32, rows: u32, ring: bool, x: f32, t: f32, top: Bones
     (r0 + (r1 - r0) * t - l, d.scale(1.0 / std.f32.max(l, 0.0001)))
 }
 @derive(Copy) struct Solid { a: math.Vec3, ab: math.Vec3, k: f32, r0: f32, r1: f32, give: Way }
-/// How deep `p` is inside a skirt that has been hung, seen from its middle.
-fn within(at: [math.Vec3], n: u64, rows: u64, p: math.Vec3) -> f32 {
+/// How deep `p` is inside a skirt that has been hung, seen from its middle; at its first joints it is `over` thicker.
+fn within(at: [math.Vec3], n: u64, rows: u64, p: math.Vec3, over: f32 = 0.0) -> f32 {
     let mid = at[0].add(at[n / 2 * (rows + 1)]).scale(0.5)
     let (x, z) = (p.x - mid.x, p.z - mid.z)
     let far = std.f32.hypot(x, z)
@@ -111,7 +118,7 @@ fn within(at: [math.Vec3], n: u64, rows: u64, p: math.Vec3) -> f32 {
             if den.abs() < 0.000001 { continue }
             let t = (ux * (vz - uz) - uz * (vx - ux)) / den
             let s = (ux * z - uz * x) / den
-            if t > 0.0 && s >= 0.0 && s <= 1.0 { best = std.f32.max(best, (t - 1.0) * far) }
+            if t > 0.0 && s >= 0.0 && s <= 1.0 { best = std.f32.max(best, (t - 1.0) * far + if r == 0 { over } else { 0.0 }) }
         }
     }
     best
@@ -122,6 +129,16 @@ fn upright(q: math.Quat) -> math.Quat {
     if l < 0.0001 { return math.Quat.IDENTITY }
     math.Quat { x: 0.0, y: q.y / l, z: 0.0, w: q.w / l }
 }
+/// Where a piece of cloth from `from` along `dir` ends. What would go through the ground, `floor` above 0, lies on it, as long as it is; `out` is
+/// its way if it hung straight down.
+fn above_floor(from: math.Vec3, dir: math.Vec3, long: f32, floor: f32, out: math.Vec3) -> math.Vec3 {
+    let to = from.add(dir.scale(long))
+    if to.y >= floor { return to }
+    let flat = if std.f32.hypot(dir.x, dir.z) < 0.05 { out } else { dir }
+    let down = (from.y - floor).clamp(-long, long)
+    let run = (long * long - down * down).sqrt() / std.f32.max(std.f32.hypot(flat.x, flat.z), 0.001)
+    v3(from.x + flat.x * run, from.y - down, from.z + flat.z * run)
+}
 /// Places joint `k` of column `c` at the angle `a` outwards.
 fn Drape.put(mut d: Drape, c: u64, k: u64, a: f32, hang: math.Quat) {
     let (rows, width) = (d.h.rows.to_u64(), d.h.rows.to_u64() + 1)
@@ -129,7 +146,8 @@ fn Drape.put(mut d: Drape, c: u64, k: u64, a: f32, hang: math.Quat) {
     let way = anim.rot(hang, d.way[i])
     let side = way.cross(anim.rot(hang, d.h.out[c])).normalize_or_zero()
     let dir = way.scale(a.cos()).add(side.cross(way).scale(a.sin())).add(side.scale(d.sway[i])).normalize_or_zero()
-    d.at[c * width + k + 1] = d.at[c * width + k].add(dir.scale(d.long[i]))
+    let from = d.at[c * width + k]
+    d.at[c * width + k + 1] = above_floor(from, dir, d.long[i], d.h.pad * 0.5 + 0.006, d.h.out[c])
 }
 /// Hangs the cloth on the pose in `world` and writes its joints there. `at` places the character; `skirt` lies below it: its joints, columns and rows.
 pub fn Drape.tick(mut d: Drape, r: anim.Rig, mut world: [anim.Xf], at: anim.Xf, time: f32, dt: f32, skirt: [math.Vec3], skirt_cols: u64, skirt_rows: u64) {
@@ -139,6 +157,8 @@ pub fn Drape.tick(mut d: Drape, r: anim.Rig, mut world: [anim.Xf], at: anim.Xf, 
     // Cloth hangs straight down from a body that leans, and goes along with one that lies.
     let up = anim.rot(turn, math.Vec3.Y).y
     let hang = anim.mix_q(turn, upright(turn), 0.75 * anim.smooth(0.0, 0.7, up))
+    // On somebody who lies every piece of it falls to the ground, or on what is below it.
+    let lies = anim.smooth(0.80, 0.35, up)
     let solid: [Solid; 24] = [Solid { a: math.Vec3.ZERO, ab: math.Vec3.ZERO, k: 0.0, r0: 0.0, r1: 0.0, give: .Over }; 24]
     let n: u64 = 0
     let high = world[base].point(r.world[base].inverse().point(d.h.top[cols / 2])).y
@@ -172,9 +192,15 @@ pub fn Drape.tick(mut d: Drape, r: anim.Rig, mut world: [anim.Xf], at: anim.Xf, 
         d.wind[c] = d.wind[c].add(anim.rot(back, v).sub(d.wind[c]).scale(slow))
     }
     let open: [f32; 16] = [0.0; 16]
+    // Next to the belt a lap rises as far as the thighs are thick; the cloth there is squeezed between them and the belly.
+    let thick: f32 = 0.0
+    for i in 0..n { if solid[i].give is .Over { thick = std.f32.max(thick, solid[i].r0) } }
+    let lap = (1.95 + 1.3 * (thick / d.long[0] - 0.75)).clamp(1.95, 2.6)
+    // Knees drawn up to somebody who lies come close to the chest.
+    lap = anim.lerp(3.0, lap, anim.smooth(0.45, 0.85, up))
     for k in 0..rows {
         // How far it may open: the first rows of a cloak stay on the shoulders, unless the body bows or falls.
-        let reach: f32 = if d.h.ring { d.h.most } else { anim.lerp(2.6, 1.0 + 0.35 * k.to_f32(), anim.smooth(0.65, 0.90, up)) }
+        let reach: f32 = if d.h.ring && k == 0 && d.h.dips { lap } else if d.h.ring { d.h.most } else { anim.lerp(2.6, 1.0 + 0.35 * k.to_f32(), anim.smooth(0.65, 0.90, up)) }
         for c in 0..cols {
             let i = c * rows + k
             let out = anim.rot(hang, d.h.out[c])
@@ -187,8 +213,13 @@ pub fn Drape.tick(mut d: Drape, r: anim.Rig, mut world: [anim.Xf], at: anim.Xf, 
             let gale = 1.0 - (-(blow.abs() / 5.5).pow(1.3)).exp()
             let flap = gale * 0.07 * (time * 8.0 + c.to_f32() * 1.1 - k.to_f32() * 1.4).sin()
             let bow = anim.lerp(1.15, 0.65, k.to_f32() / std.f32.max(rows.to_f32() - 1.0, 1.0))
-            let lift = bow * d.h.light * (if blow > 0.0 { gale + flap } else { -0.15 * gale })
-            let sway = d.h.light * (across * 0.10).clamp(-d.h.swing, d.h.swing)
+            let lift = (1.0 - lies) * bow * d.h.light * (if blow > 0.0 { gale + flap } else { -0.15 * gale })
+            let sway = (1.0 - lies) * d.h.light * (across * 0.10).clamp(-d.h.swing, d.h.swing)
+            if lies > 0.0 {
+                // Down, but not so far into the limbs that it would come out below them.
+                lift += lies * std.f32.atan2(-off.y, std.f32.max(-way.y, 0.0) + 0.25).clamp(-0.45, 1.4)
+                sway -= lies * side.y
+            }
             if d.fresh {
                 d.lift[i] = lift
                 d.sway[i] = sway
@@ -220,7 +251,7 @@ pub fn Drape.tick(mut d: Drape, r: anim.Rig, mut world: [anim.Xf], at: anim.Xf, 
                         } else { more = std.f32.max(more, deep / (l * std.f32.max(n.dot(go), 0.4))) }
                     }
                     if skirt_cols > 0 {
-                        let deep = within(skirt, skirt_cols, skirt_rows, p) + d.h.pad
+                        let deep = within(skirt, skirt_cols, skirt_rows, p, d.h.over) + d.h.pad
                         if deep > 0.0001 { more = std.f32.max(more, deep / l) }
                     }
                 }
@@ -232,10 +263,12 @@ pub fn Drape.tick(mut d: Drape, r: anim.Rig, mut world: [anim.Xf], at: anim.Xf, 
             d.lift[i] = a
             if a > free { d.lift_v[i] = std.f32.max(d.lift_v[i], 0.0) }
         }
-        // A joint pushed out takes its neighbours along, so that cloth spans and does not spike.
+        // A joint pushed out takes its neighbours along, so that cloth spans and does not spike. Over the lap of somebody who sits it
+        // falls down on both sides instead.
         for c in 0..cols {
             let (l, m) = (if c > 0 { c - 1 } else if d.h.ring { cols - 1 } else { c }, if c + 1 < cols { c + 1 } else if d.h.ring { 0 } else { c })
-            open[c] = std.f32.max(d.lift[c * rows + k], (d.lift[l * rows + k] + d.lift[m * rows + k]) * 0.5 - 0.10)
+            let span = (d.lift[l * rows + k] + d.lift[m * rows + k]) * 0.5
+            open[c] = std.f32.max(d.lift[c * rows + k], span - 0.11 - 0.68 * anim.smooth(0.46, 1.16, span))
         }
         for c in 0..cols { d.put(c, k, open[c], hang) }
         // Between two joints the cloth must be clear as well.
@@ -278,8 +311,11 @@ pub fn Drape.tick(mut d: Drape, r: anim.Rig, mut world: [anim.Xf], at: anim.Xf, 
         let here = d.at[c * width + k + 1]
         let i = c * rows + k
         let last = if k + 1 < rows { k + 1 } else { k }
-        let now = here.sub(d.at[c * width + k]).normalize_or_zero().add(d.at[c * width + last + 1].sub(d.at[c * width + last]).normalize_or_zero())
-        let rest = anim.rot(hang, d.way[i].add(d.way[c * rows + last]))
+        // The first joints of a skirt turn mostly with their own cloth: turned half way to a lap that falls over the knees, what lies next to the
+        // belt would rise into it.
+        let own: f32 = if k == 0 && d.h.dips { 2.5 } else { 1.0 }
+        let now = here.sub(d.at[c * width + k]).normalize_or_zero().scale(own).add(d.at[c * width + last + 1].sub(d.at[c * width + last]).normalize_or_zero())
+        let rest = anim.rot(hang, d.way[i].scale(own).add(d.way[c * rows + last]))
         let j = d.h.first.to_u64() + i
         world[j] = anim.Xf { p: here, q: anim.unit(math.Quat.from_rotation_arc(rest.normalize_or_zero(), now.normalize_or_zero()).mul(hang).mul(r.world[j].q)), s: world[j].s }
     } }

@@ -12,7 +12,7 @@ namespace cast
     /// The face; blinks, glances and the strain of moves are added. For speech: `mood.over(speech.at(t))`.
     pub face: anim.Face = anim.Face {}
 }
-struct Playing { clip: anim.Anim, t: f32 = 0.0, w: f32 = 0.0, fade: f32 = 0.24, ending: bool = false, upper: bool = false, under: bool = false, face: Option<anim.Face> = .None }
+struct Playing { clip: anim.Anim, t: f32 = 0.0, w: f32 = 0.0, fade: f32 = 0.24, out: f32 = 0.24, ending: bool = false, upper: bool = false, under: bool = false, face: Option<anim.Face> = .None }
 /// What a held pose covers. The legs go on by themselves under all but `All`.
 @derive(Copy, Eq) pub enum Zone { All, Upper, Arms, ArmL, ArmR }
 struct Held { clip: anim.Anim, zone: Zone, mask: Vec<f32>, most: f32, t: f32 = 0.0, w: f32 = 0.0, ending: bool = false }
@@ -55,6 +55,8 @@ pub struct Actor {
     /// Joints of an arm that carries a lantern, how it is held at rest and at a run, and which of the two it is now.
     carried: Vec<(u64, math.Quat, math.Quat)> = []
     haste: f32 = 0.0
+    /// The joints of the skirt as it hangs, while arms and springs move.
+    hung: Vec<anim.Xf> = []
     /// The first of the five joints of a beast's tail, or -1.
     tail: i32 = -1
     /// How far each arm is held off the clothes, as a turn at the shoulder.
@@ -191,8 +193,10 @@ pub fn Actor.play_clip(mut a: Actor, move c: anim.Anim, upper: bool) {
     let face = if c.shapes.names.len() > 0 { Option<anim.Face>.None } else { anim.Face.of_move(c.name) }
     // Short moves come in quickly, long ones ease in.
     // Loops keep time for the body to begin and the hand to follow.
-    let fade = if c.looped { 0.46 } else { (c.duration * 0.25).clamp(0.12, 0.30) }
-    a.playing.push(Playing { clip: c, fade, upper, face })
+    let fade = if c.looped { 0.46 } else { (c.duration * 0.25).clamp(0.15, 0.30) }
+    // A blow comes quickly, but the arm takes its time to sink again.
+    let out = if c.looped { fade } else { (c.duration * 0.45).clamp(fade, 0.30) }
+    a.playing.push(Playing { clip: c, fade, out, upper, face })
 }
 /// Keeps a pose or a looping move over part of the body until `release`, under whatever `play` brings: a weapon in hand, a drawn bow, a tray.
 /// `weight` below 1 leaves some of the walk's swing in it; 0.9 looks alive. Holding something else over the same part fades across.
@@ -231,8 +235,8 @@ fn swing_beside(s: anim.Shell, r: anim.Rig, drapes: [Drape], mut pose: [anim.Xf]
 fn over(r: anim.Rig, mut p: Playing, mut pose: [anim.Xf], mut world: [anim.Xf], mut who: anim.Walker, mask: [f32], late: [f32], mut spare: [anim.Xf], shown: f32, dt: f32) {
     let t0 = p.t
     p.t += dt
-    if !p.clip.looped && !p.clip.stays && p.t > p.clip.duration - p.fade { p.ending = true }
-    p.w = (p.w + (if p.ending { -dt } else { dt }) / p.fade).clamp(0.0, 1.0)
+    if !p.clip.looped && !p.clip.stays && p.t > p.clip.duration - p.out { p.ending = true }
+    p.w = (p.w + (if p.ending { -dt / p.out } else { dt / p.fade })).clamp(0.0, 1.0)
     p.clip.sample(p.t, mut spare)
     let w = anim.smooth(0.0, 1.0, p.w)
     // The body begins a gesture, the arm follows and the hand comes last; and the hand is the first to leave it.
@@ -375,8 +379,19 @@ pub fn Actor.finish(mut a: Actor, act: Act, dt: f32) {
     a.wag()
     anim.to_world(r, a.pose, mut a.world)
     // What hangs on the trunk swings first, so that the arms keep clear of where it really is.
-    for l in mut a.loads { if l.sort != .Lamp { l.tick(r, mut a.pose, mut a.world, at, dt) } }
-    clear_arms(r, mut a.pose, mut a.world, a.cast.limbs, mut a.aside, a.new)
+    let lamp = -1
+    for l in mut a.loads { if l.sort == .Lamp { lamp = l.joint.to_i32() } else { l.tick(r, mut a.pose, mut a.world, at, dt) } }
+    clear_legs(r, mut a.pose, mut a.world, a.cast.limbs)
+    let ring = a.ring()
+    if ring >= 0 { a.hang(ring.to_u64(), at, dt, [], 0, 0) }
+    if ring < 0 { clear_arms(r, mut a.pose, mut a.world, a.cast.limbs, mut a.aside, a.new, [], 0, 0, 0.0, lamp) } else {
+        let d = a.cast.drapes[ring.to_u64()]
+        let (first, n) = (d.h.first.to_u64(), (d.h.cols * d.h.rows).to_u64())
+        // Turning an arm puts all later joints where the pose has them.
+        let hung = a.world[first..first + n].to_vec()
+        clear_arms(r, mut a.pose, mut a.world, a.cast.limbs, mut a.aside, a.new, d.at, d.h.cols.to_u64(), d.h.rows.to_u64(), d.h.pad, lamp)
+        a.hung = hung
+    }
     a.new = false
     a.loose(at, dt, true)
     a.carry(at)
@@ -511,17 +526,24 @@ fn Actor.swing(mut a: Actor, at: anim.Xf, dt: f32) {
         let (p, e) = (at.point(a.world[i.to_u64()].p), at.point(a.world[j.to_u64()].p))
         for t in [0.12f32, 0.45, 0.80] { dressed.push(anim.Ball { at: p.lerp(e, t), radius: 0.074 * k }) }
     }
+    let braided = [b for b in dressed]
+    for q in a.cast.rests { braided.push(q.ball(a.world, at)) }
     for s in mut a.cast.springs {
         let name = r.names[s.chain[0].to_u64()]
         let hair = name.starts_with("braid") || name.starts_with("pony") || name.starts_with("hair")
-        s.tick(r, mut a.pose, mut a.world, at, dt, if hair { dressed } else { near })
+        s.tick(r, mut a.pose, mut a.world, at, dt, if name.starts_with("braid") { braided } else if hair { dressed } else { near })
     }
-    // From the body outwards: the skirt, then what hangs at the belt, then the cloak over both.
-    let none: Vec<math.Vec3> = []
-    for i in 0..a.cast.drapes.len() { if a.cast.drapes[i].h.ring { a.hang(i, at, dt, none, 0, 0) } }
+    // From the body outwards: the skirt hangs already, then what hangs at the belt, then the cloak over both.
+    let under = a.ring()
+    if under >= 0 { for i in 0..a.hung.len() { a.world[a.cast.drapes[under.to_u64()].h.first.to_u64() + i] = a.hung[i] } }
     let (skirt, cols, rows) = a.skirt()
     a.loose(at, dt, false)
     for i in 0..a.cast.drapes.len() { if !a.cast.drapes[i].h.ring { a.hang(i, at, dt, skirt, cols, rows) } }
+}
+/// The skirt among the drapes, or -1.
+fn Actor.ring(a: Actor) -> i32 {
+    for i in 0..a.cast.drapes.len() { if a.cast.drapes[i].h.ring { return i.to_i32() } }
+    -1
 }
 /// The joints of the skirt as they were hung last, with its columns and rows.
 fn Actor.skirt(a: Actor) -> (Vec<math.Vec3>, u64, u64) {
@@ -534,11 +556,12 @@ fn Actor.loose(mut a: Actor, at: anim.Xf, dt: f32, held: bool) {
     let r = a.cast.rig
     let (skirt, cols, rows) = a.skirt()
     let limbs = posed(a.cast.limbs, a.world, 0.0)
+    let pleat = if a.ring() >= 0 { a.cast.drapes[a.ring().to_u64()].h.pad * 0.6 } else { 0.0 }
     // Chains that are held have one link; what hangs on it goes along.
     let first = a.pose.len()
     for d in mut a.cast.dangles {
         if d.swing.held != held { continue }
-        d.tick(r, mut a.world, at, dt, limbs, skirt, cols, rows)
+        d.tick(r, mut a.world, at, dt, limbs, skirt, cols, rows, pleat)
         if held {
             let j = d.first.to_u64()
             a.pose[j] = a.world[r.parent[j].to_u64()].inverse().mul(a.world[j])

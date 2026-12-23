@@ -9,6 +9,7 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 ## [Unreleased]
 
 ### Added
+- `cast`: words for clothes in a recipe: `ends=` for a scarf (0 for none), `turns=` for how often it goes round, `lining=` for the inside of wide sleeves; `Options.whole` keeps the skin that clothes cover, for measuring.
 - `cast`: townspeople from one number. `cast.folk(7)`, `cast.folk_of("baker", 7)` or the name `baker-7` anywhere a character is asked for (`npc who=baker-7`): 18 trades, four ages, five builds, clothes, hats and tools, light enough for crowds (9,000, 1,500 and 400 triangles, 32 to 35 joints). `cast.Throng` lets them walk through streets, talk in small circles and lean against the walls `Town.nooks` finds; `Actor.stance` and `Actor.gesture` are nine ways to stand and six to talk with the hands. The village, `town_demo`, `start_third` and the crowd of `anim_demo` are peopled with them, and `games/crowd_view` shows them.
 - `geo.Material.skin`: skin with pores, blotches, stubble or freckles and soft edges of shadow, and eyeballs with an iris behind the cornea.
 - `geo.Mesh.loose`: how far single vertices of a `firm` mesh follow mixed matrices after all, so that an armpit draws in and does not swing out.
@@ -220,6 +221,12 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - Windmill Village: the child you play is low-poly, `rambler` of `cast`: a face you can read from afar, and a scarf that flies.
 
 ### Fixed
+- `cast`: clothes fit closer and keep apart in motion. Belts sit at the crest of the hips, pouches, swords and plates ride on the skirt below them, a lap rises over a lifted thigh without lifting the belt, sleeves close at the shoulder, and arms and calves give way instead of passing through. In the lap of who sits, crouches or gets up a skirt lies on the thighs and falls between them. Leather is dull, no longer as if wet. A hood thrown back starts at the nape, and the cloth round the neck is whole on all sides.
+- `cast`: skirts, kilts and cloaks of somebody who lies, sits on the ground or gets up fall to the ground or lie on the thighs, instead of standing off like a barrel, and stay above the ground.
+- `cast`: the neckline of shirts, tunics and coats lies on the neck. Trousers no longer show through a shirt worn over them or end above the boots, and belts stay whole far away.
+- `cast`: `Probe` no longer reports cloth in the hollow of the back of somebody who lies down, and its rules can leave out parts that hang on given joints (`Rule.but`, `only`).
+- `kit`: a move of the whole body (`Hero.learn_whole`) takes the hero along where it travels: a `hit` throws a hero one step back, about a third of a metre, and walls still stop it. Until now the feet slid on the spot.
+- `anim`, `cast`: heavy builds no longer fold their knees flat or put their feet into the belly when they fall or get up, nobody bends a wrist past what a hand can do, the right hand leans on the raised knee in `get_up_back`, `throw` follows through across the body, and moves blend out before they end, so a jab no longer jerks.
 - `anim`: `punch` and `jab` land in front of the chest. They went 42 and 34 cm past it, across the body.
 - `tools/bones playtest` drives on winding roads, brakes before a bend when the game shows it the road with `agent.way`, sails to crates that lie still, and flies: up, down, with more power for climbing, and slow enough to land. It answers people who talk to the player.
 - `games/show_neon`: in a small window the rain was dark dashes; now it is light at every size.
