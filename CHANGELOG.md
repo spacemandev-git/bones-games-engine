@@ -8,6 +8,9 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 
 ## [Unreleased]
 
+### Changed
+- Five Beacons: the mountains behind the coast have gullies, ledges and scree, where one smooth orange wall stood.
+
 ## [0.1.0] - 2026-12-22
 
 The first complete version, kept private: 0.2.0 is the first public one. Needs the Blood compiler 0.0.19.
