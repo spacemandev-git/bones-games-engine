@@ -34,7 +34,8 @@ tools/blood test games/rally --release    the rules (building the stage is too s
 - **Ghost.** Your best run with that car, weather and help. Without one, a pace car driven by the game goes ahead of you.
 - **Medals.** From what the car manages by itself: bronze is 15 % slower, silver 1 % slower, gold 7 % faster.
 - **Settings** has a quality choice (Low, Medium, High). Each holds a GPU budget by lowering the resolution when needed.
-  The browser starts on Medium.
+  The browser starts on Medium, and on Low with `BONES_LIGHT=1`, which the web site gives to phones and weak cards.
+  `TOUCH=1` shows the buttons for fingers before the first touch.
 
 ## How it is put together
 
