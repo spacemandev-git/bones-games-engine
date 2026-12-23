@@ -26,7 +26,7 @@ me.draw(fox, mut batch)                               // every picture, between 
 - **By hand**: `look_at` turns a bone to a place, `reach` brings a hand or foot there. Between `pose` and `solve`, the two halves of `tick`, `change` moves any bone.
 - **Swing**: tails, hair and cloaks swing on their own. `wind` blows on them; after a jump to another place call `calm`.
 
-**DragonBones** (5.x, JSON): `read_dragonbones(skeleton, "", regions, [picture], 1.0)?` with `regions = read_dragonbones_atlas(atlas)?`. It reads bones, slots, skins, meshes with weights, IK, clips with their curves, colours, bent meshes, draw order and events. `warnings` names, in sentences, what a file uses that is not drawn. `bones puppet sample DIR` writes a small file to look at.
+**DragonBones** (5.x, JSON): `read_dragonbones(skeleton, "", regions, [picture], 1.0)?` with `regions = read_dragonbones_atlas(atlas)?`. It reads bones, slots, skins, meshes with weights, IK, clips with their curves, colours, bent meshes, draw order and events. `warnings` names, in sentences, what a file uses that is not drawn. A file may hold several figures: `dragonbones_names` lists them, and the tool takes `figure=NAME`. When a clip asks for another to follow, the event `play` carries its name. `bones puppet sample DIR` writes a small file to look at.
 
 ## Numbers (x86-64 with 24 cores, very busy; least of 240 pictures; knights with armour, helmet and sword, all walking by `go`)
 
@@ -43,7 +43,8 @@ In the browser, a game grows by 526 KB for recipes or 284 KB for the DragonBones
 
 - All figures of a game share one 2,048 × 2,048 sheet with its sprites: `pack` gives false when it is full, and what found no place is not drawn. `finish detail=1` or `finish pixel` makes smaller pictures.
 - One side view: no figures seen from the front or from above.
-- From DragonBones not drawn: figures inside figures, paths, colours that are added, blend modes but the normal one. IK bends two bones at most, meshes that share another's corners stay flat, and a curve with several bends between two keys gets one. Each comes as a warning. JSON only, no binary files. The reader was tried with the small file of `bones puppet sample` and with broken ones, not yet with a figure made in the DragonBones editor.
+- From DragonBones not drawn: figures inside figures, paths, colours that are added, blend modes but the normal one. IK bends two bones at most, meshes that share another's corners stay flat, and a curve with several bends between two keys gets one. Each comes as a warning. JSON only, no binary files. Slots that add light are drawn as normal ones that glow. Nor can a figure wear a skin from another file.
+- The reader was tried with 38 published files of the editor, in its formats 5.0 and 5.5: 78 figures, some of them in both formats. All are read, stand and move as in the published previews, but for what stands above: 10 of the files hold a figure inside a figure (mostly weapons and flames), 4 add light. Older formats were not tried.
 - A DragonBones file may have 64 MB, 8 million values, 512 bones, 2,000 slots, 2,000 clips, 1,000 skins, 60,000 corners in a mesh, names of 200 bytes and 32 million pixels of pictures; beyond that it is refused with a sentence. Of its IK constraints the first 128 work, of the events of a clip the first 4,096; a warning says so.
 - A figure tells at most 64 events in one tick.
 - Tails and cloaks swing a little differently in steps of another length; in steps of 1/60 s they repeat to the bit.
