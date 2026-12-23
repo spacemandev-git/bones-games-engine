@@ -9,6 +9,8 @@ pub struct Translated {
     /// `data GROUP BINDING NAME`, a read-only storage buffer as a texture of 2048 texels a row, rgba32ui;
     /// `texture GROUP BINDING GROUP BINDING NAME`, a texture with the sampler it is read with, or `- -` when read by texel;
     /// `input LOCATION f|i`, a vertex attribute called `a_LOCATION`; `first`, the uniform `u_first` with the number of the first instance.
+    /// `levels GROUP BINDING NAME`, a uniform with the number of mips of a texture; `length GROUP BINDING BEFORE STRIDE NAME`, one with how many whole
+    /// strides a storage buffer holds after the first BEFORE bytes.
     /// Of a compute shader: `paint GROUP BINDING N`, a storage texture that is the target N, `size GROUP BINDING NAME`, a uniform with its size,
     /// and `work X Y Z`, the size of a workgroup. `u_z` is the layer that is painted.
     pub binds: Vec<str>
@@ -18,8 +20,8 @@ pub struct Translated {
 struct Val { code: str, ty: str, num: Option<f64> = Option.None, at: Option<Place> = Option.None }
 /// Word `base + add` of the data texture `buf`.
 struct Place { buf: str, base: str, add: u32 }
-/// `at`: a pointer to a place in a storage buffer. `loose`: it may change, so no pointer may be made with it.
-struct Known { name: str, ty: str, code: str, num: Option<f64> = Option.None, at: Option<Place> = Option.None, loose: bool = false }
+/// `own`: it is `global_invocation_id` itself (`id`) or this part of it. `at`: a pointer to a place in a storage buffer. `loose`: it may change, so no pointer may be made with it.
+struct Known { name: str, ty: str, code: str, num: Option<f64> = Option.None, at: Option<Place> = Option.None, loose: bool = false, own: str = "" }
 struct Gen {
     p: Program
     scopes: Vec<Vec<Known>> = []
@@ -37,6 +39,8 @@ struct Gen {
     /// Storage textures that a compute shader paints, and the runs of `textureStore` that stand together.
     paints: Vec<str> = []
     runs: Vec<str> = []
+    /// The block that is being written has surely returned: what follows is left out.
+    ended: bool = false
     /// How deep types, values and calls are inside each other: a type that holds itself has no end.
     deep: u32 = 0
     /// Structs already laid out, with alignment and size: 40 of them that hold the one before twice are 2^40 otherwise.
@@ -172,6 +176,8 @@ fn Gen.constant(mut g: Gen, name: str, line: u32) -> Option<Known> fails { Refus
     let v = g.val(init)?
     g.deep -= 1
     let k = Known { name: name.clone(), ty: v.ty.clone(), code: "c_$name", num: v.num }
+    // The one constant with a meaning of its own: a shader says `const WEBGL2 = false;` and learns here that it is true.
+    if name == "WEBGL2" && v.ty == "bool" { v = Val { code: "true", ty: "bool" } }
     if v.code == "true" || v.code == "false" {
         g.consts.push(Known { name: name.clone(), ty: "bool", code: v.code.clone() })
         return .Some(Known { name: name.clone(), ty: "bool", code: v.code.clone() })
@@ -267,7 +273,7 @@ fn Gen.look_up(g: Gen, name: str) -> Option<Known> {
         while j > 0 {
             j -= 1
             let k = g.scopes[i][j]
-            if k.name == name { return .Some(Known { name: k.name.clone(), ty: k.ty.clone(), code: k.code.clone(), num: k.num, at: copy_place(k.at), loose: k.loose }) }
+            if k.name == name { return .Some(Known { name: k.name.clone(), ty: k.ty.clone(), code: k.code.clone(), num: k.num, at: copy_place(k.at), loose: k.loose, own: k.own.clone() }) }
         }
     }
     .None
@@ -391,7 +397,11 @@ fn read_number(text: str, line: u32) -> Val fails { Refused } {
     Val { code: number(x, ty), ty: ty.clone() }
 }
 fn Gen.binary(mut g: Gen, op: str, i: u32, line: u32) -> Val fails { Refused } {
-    let (a, b) = (g.val(g.kid(i, 0))?, g.val(g.kid(i, 1))?)
+    let a = g.val(g.kid(i, 0))?
+    // What a constant has decided is not looked at: it may read what does not exist here.
+    if (op == "&&" && a.code == "false") || (op == "||" && a.code == "true") { return Val { code: a.code.clone(), ty: "bool" } }
+    let b = g.val(g.kid(i, 1))?
+    if (op == "&&" && a.code == "true") || (op == "||" && a.code == "false") { return b }
     let compares = op == "<" || op == ">" || op == "<=" || op == ">=" || op == "==" || op == "!="
     if a.num is .Some(x) { if b.num is .Some(y) {
         if compares { return Val { code: if match op { "<" => x < y, ">" => x > y, "<=" => x <= y, ">=" => x >= y, "==" => x == y, _ => x != y } { "true" } else { "false" }, ty: "bool" } }

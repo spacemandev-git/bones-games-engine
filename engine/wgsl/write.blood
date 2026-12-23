@@ -18,7 +18,7 @@ fn Gen.function(mut g: Gen, i: u64) fails { Refused } {
         let ty = g.real(t, line)?
         let own = if g.p.funcs[i].stage == "compute" && g.p.funcs[i].params[k].builtin == "global_invocation_id" { "p_id" } else { "w_$n" }
         params.push("${g.named(ty, line)?} $own")
-        known.push(Known { name: n.clone(), ty, code: own })
+        known.push(Known { name: n.clone(), ty, own: if own == "p_id" { "id" } else { "" }, code: own })
     }
     g.scopes = [known]
     let body = g.block(g.p.funcs[i].body)?
@@ -39,7 +39,9 @@ fn Gen.block(mut g: Gen, i: u32) -> str fails { Refused } {
         }
         if !run.is_empty() { g.runs.push(std.mem.take(mut run)) }
         o.push(" ${g.statement(k)?}")
+        if g.ended { break }
     }
+    g.ended = false
     if !run.is_empty() { g.runs.push(run) }
     g.leave()
     o.push(" }")
@@ -72,8 +74,12 @@ fn Gen.own_number(g: Gen, i: u32, part: str) -> bool {
     let n = g.p.nodes[i.to_u64()]
     if n.kind == .Call && n.kids.len() == 1 && (n.text == "vec2i" || n.text == "vec2u" || n.text == "vec3i" || n.text == "vec3u" || n.text == "i32" || n.text == "u32") { return g.own_number(n.kids[0], part) }
     if n.kind == .Member && n.text == part { return g.own_number(n.kids[0], "") }
-    if n.kind != .Name || part != "" { return false }
-    if g.look_up(n.text) is .Some(k) { k.code == "p_id" } else { false }
+    if n.kind != .Name { return false }
+    if g.look_up(n.text) is .Some(k) { k.own == if part.is_empty() { "id" } else { part } } else { false }
+}
+fn Gen.own_part(g: Gen, i: u32) -> str {
+    for p in ["xy", "z"] { if g.own_number(i, p) { return p.clone() } }
+    if g.own_number(i, "") { "id" } else { "" }
 }
 fn Gen.leave(mut g: Gen) { g.scopes.truncate(g.scopes.len() - 1) }
 fn Gen.keep(mut g: Gen, move k: Known) { g.scopes[g.scopes.len() - 1].push(k) }
@@ -96,7 +102,12 @@ fn Gen.statement_of(mut g: Gen, i: u32, line: u32) -> str fails { Refused } {
             let when = g.test(kids[0])?
             // What can never run needs no textures.
             if when == "false" { return if kids.len() > 2 { g.statement(kids[2])? } else { "" } }
-            if when == "true" { return g.block(kids[1])? }
+            if when == "true" {
+                let inner = g.p.nodes[kids[1].to_u64()].kids.clone()
+                let text = g.block(kids[1])?
+                if inner.len() > 0 && g.kind(inner[inner.len() - 1]) == .Return { g.ended = true }
+                return text
+            }
             let o = "if ($when) ${g.block(kids[1])?}"
             if kids.len() > 2 { o.push(" else ${g.statement(kids[2])?}") }
             o
@@ -175,7 +186,7 @@ fn Gen.declare(mut g: Gen, i: u32) -> str fails { Refused } {
     if want.is_empty() { fail refuse(line, "`$name` is made from a function that gives nothing") }
     let code = g.firm(v, want, line)?
     let t = g.named(want, line)?
-    g.keep(Known { name: name.clone(), ty: want, code: "w_$name", loose: g.kind(i) == .Var })
+    g.keep(Known { name: name.clone(), ty: want, code: "w_$name", loose: g.kind(i) == .Var, own: if g.kind(i) == .Var { "" } else { g.own_part(kids[0]) } })
     "$t w_$name = $code${if fixed { ";" } else { "" }}"
 }
 /// Whether this place in a uniform or a storage buffer stays the same: its numbers are fixed.
