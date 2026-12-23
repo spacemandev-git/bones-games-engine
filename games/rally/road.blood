@@ -3,63 +3,76 @@ namespace rally
 
 const ROAD: str = """
 struct O { @builtin(position) p: vec4f, @location(0) w: vec3f, @location(1) at: vec3f, @location(2) k: vec4f };
-@vertex fn vs(@location(0) p: vec3f, @location(1) at: vec3f, @location(2) k: vec4f) -> O {
-  // Lifted towards the eye, so that coarser land in the distance does not cut it.
-  let d = bones.eye.xyz - p; let len = max(length(d), 0.1); return O(bones.vp * vec4f(p + d / len * min(0.012 * len, 0.10 + 0.004 * len), 1), p, at, k);
-}
+// Lifted towards the eye, so that coarser land does not cut it. The middle hides what is behind it: near by it is lifted
+// less than skid marks are.
+fn rd_out(p: vec3f, at: vec3f, k: vec4f, middle: bool) -> O { let d = bones.eye.xyz - p; let len = max(length(d), 0.1); let up = select(min(0.012 * len, 0.10 + 0.004 * len), 0.001 * min(len, 60.0) + 0.005 * max(len - 60.0, 0.0), middle); return O(bones.vp * vec4f(p + d / len * up, 1), p, at, k); }
+@vertex fn vs(@location(0) p: vec3f, @location(1) at: vec3f, @location(2) k: vec4f) -> O { return rd_out(p, at, k, true); }
+@vertex fn rim_vs(@location(0) p: vec3f, @location(1) at: vec3f, @location(2) k: vec4f) -> O { return rd_out(p, at, k, false); }
 fn rd_hash(p: vec2f) -> f32 { let q = fract(p * vec2f(0.1031, 0.1030)); let r = q + dot(q, q.yx + 33.33); return fract((r.x + r.y) * r.x); }
 fn rd_noise(p: vec2f) -> f32 { let i = floor(p); let f = p - i; let u = f * f * (3.0 - 2.0 * f); return mix(mix(rd_hash(i), rd_hash(i + vec2f(1, 0)), u.x), mix(rd_hash(i + vec2f(0, 1)), rd_hash(i + vec2f(1, 1)), u.x), u.y); }
-fn rd_stones(p: vec2f) -> vec2f {
-  let i = floor(p); let f = p - i; var near = 9.0; var id = 0.0;
-  for (var y = -1; y < 2; y++) { for (var x = -1; x < 2; x++) { let c = vec2f(f32(x), f32(y)); let h = rd_hash(i + c); let o = c + vec2f(h, fract(h * 17.31)) * 0.9 - f + 0.05; let d = dot(o, o) * (0.7 + fract(h * 7.7)); if (d < near) { near = d; id = h; } } }
-  return vec2f(1.0 - saturate(sqrt(near) * 1.25), id);
+// The same noise at `s` cells a metre with its slope in y and z. `e` metres is what a pixel covers: finer slopes fade.
+fn rd_slope(w: vec2f, s: f32, e: f32) -> vec3f {
+  let p = w * s; let i = floor(p); let f = p - i; let u = f * f * (3.0 - 2.0 * f); let du = 6.0 * f * (1.0 - f); let a = rd_hash(i); let b = rd_hash(i + vec2f(1, 0)) - a; let c = rd_hash(i + vec2f(0, 1)) - a; let k = rd_hash(i + vec2f(1, 1)) - a - b - c;
+  return vec3f(a + b * u.x + c * u.y + k * u.x * u.y, du * (vec2f(b, c) + k * u.yx) * s / (1.0 + e * s));
+}
+// Stones at `s` a metre: height 0..1, its slope, and a number of its own for each.
+fn rd_stones(w: vec2f, s: f32, e: f32) -> vec4f {
+  let p = w * s; let i = floor(p); let f = p - i; var near = 9.0; var id = 0.0; var to = vec2f(0); var g = 1.0;
+  for (var y = -1; y < 2; y++) { for (var x = -1; x < 2; x++) { let c = vec2f(f32(x), f32(y)); let h = rd_hash(i + c); let o = c + vec2f(h, fract(h * 17.31)) * 0.9 - f + 0.05; let m = 0.7 + fract(h * 7.7); let d = dot(o, o) * m; if (d < near) { near = d; id = h; to = o; g = m; } } }
+  let r = sqrt(near); let up = 1.0 - saturate(r * 1.25); return vec4f(up, select(vec2f(0), to * g * 1.25 / max(r, 0.02), up > 0.0) * s / (1.0 + e * s), id);
 }
 /// Wheel tracks: depth 0..1 at `a` metres from the middle.
 fn rd_ruts(a: f32, run: f32) -> f32 { let sway = (rd_noise(vec2f(run * 0.035, 3.0)) - 0.5) * 1.5; let q = abs(a - sway); let one = exp(-pow((q - 0.82) / 0.34, 2.0)); let r = abs(a + sway * 0.7 + 0.35); return max(one, 0.55 * exp(-pow((r - 0.95) / 0.3, 2.0))); }
-/// Height of the small shapes in metres.
-fn rd_height(w: vec2f, a: f32, run: f32, k: vec4f, fine: f32) -> f32 {
-  let ruts = rd_ruts(a, run); let big = rd_noise(w * 1.3); let mid = rd_noise(w * 5.0); var h = 0.0;
-  if (k.x > 0.01) { h += k.x * (mid * 0.004 + rd_noise(w * 95.0) * 0.0022 * fine); }
-  if (k.y > 0.01) { let s = rd_stones(w * 24.0).x; let t = rd_stones(w * 52.0 + 7.0).x; h += k.y * (-ruts * 0.035 + big * 0.02 + mid * 0.006 + (s * s * 0.010 * (1.0 - ruts * 0.75) + t * 0.004) * fine); }
-  if (k.z > 0.01) { h += k.z * (-ruts * 0.055 + big * 0.03 + mid * 0.016 + (rd_noise(w * 23.0) * 0.008 + pow(rd_stones(w * 9.0).x, 4.0) * 0.03) * fine); }
-  if (k.w > 0.01) { h += k.w * (-ruts * 0.09 + big * 0.045 + mid * 0.022 + rd_noise(vec2f(run * 3.0, a * 14.0)) * 0.012 * fine); }
-  return h;
-}
-@fragment fn fs(i: O) -> @location(0) vec4f {
+// Colour, and how much of the land beneath it hides: ragged where loose, a clean broken edge where tarred.
+fn rd_rim(w: vec2f, out: f32, loose: f32) -> f32 { let rag = (rd_noise(w * 1.1) - 0.5) * 1.5 + (rd_noise(w * 6.0) - 0.5) * 0.6; return 1.0 - smoothstep(mix(0.05, -0.35, loose), mix(0.14, 0.95, loose), out + rag * mix(0.10, 0.8, loose)); }
+fn rd_lit(i: O) -> vec3f {
   let away = distance(i.w, bones.eye.xyz); let a = i.at.x; let run = i.at.y; let half_w = i.at.z; let k = i.k; let w = i.w.xz; let fine = saturate(1.6 - away * 0.035); let out = abs(a) - half_w;
-  let e = max(0.006, away * 0.0012); let h = rd_height(w, a, run, k, fine); let up = normalize(cross(dpdy(i.w), dpdx(i.w))); let flat_n = select(-up, up, up.y > 0.0);
-  // The offset in x and z changes the place across the road; close enough to leave the ruts to their own slope.
-  let hx = rd_height(w + vec2f(e, 0), a, run, k, fine); let hz = rd_height(w + vec2f(0, e), a, run, k, fine); let ha = rd_height(w, a + 0.03, run, k, 0.0) - rd_height(w, a - 0.03, run, k, 0.0);
-  let side = normalize(dpdx(i.w) * dpdy(a) - dpdy(i.w) * dpdx(a) + vec3f(1e-6, 0, 0)); let calm = saturate(1.4 - away * 0.012);
-  var n = normalize(flat_n - (vec3f(hx - h, 0, hz - h) / e) * calm * 0.8);
-  let ruts = rd_ruts(a, run); let big = rd_noise(w * 0.45); let mid = rd_noise(w * 3.1); let tone = 0.75 + 0.5 * rd_noise(w * vec2f(0.11, 0.13)); let grit = mix(0.5, rd_noise(w * 40.0), fine);
-  let st = rd_stones(w * 24.0); let stone = mix(0.5, 0.2 + 0.6 * st.y, fine);
+  let up = normalize(cross(dpdy(i.w), dpdx(i.w))); let flat_n = select(-up, up, up.y > 0.0); let ruts = rd_ruts(a, run); let near = fine > 0.0; let e = max(0.006, away * 0.0012);
+  // Small shapes: height in metres and its slope along x and z.
+  let m13 = rd_slope(w, 1.3, e); let m5 = rd_slope(w, 5.0, e); var st = vec4f(0.35, 0, 0, 0.5); var h = m5 * (k.x * 0.004 + k.y * 0.006 + k.z * 0.016 + k.w * 0.022) + m13 * (k.y * 0.02 + k.z * 0.03 + k.w * 0.045); h.x -= ruts * (k.y * 0.035 + k.z * 0.055 + k.w * 0.09);
+  if (near) {
+    if (k.x > 0.01) { h += rd_slope(w, 95.0, e) * k.x * 0.0022 * fine; }
+    if (k.y > 0.01) { st = rd_stones(w, 24.0, e); let t = rd_stones(w + 0.13, 52.0, e).xyz; h += k.y * fine * (vec3f(st.x * st.x, 2.0 * st.x * st.yz) * 0.010 * (1.0 - ruts * 0.75) + t * 0.004); }
+    if (k.z > 0.01) { let q = rd_stones(w, 9.0, e).xyz; let c = q.x * q.x * q.x; h += k.z * fine * (rd_slope(w, 23.0, e) * 0.008 + vec3f(q.x, 4.0 * q.yz) * c * 0.03); }
+    if (k.w > 0.01) { h.x += k.w * fine * rd_noise(vec2f(run * 3.0, a * 14.0)) * 0.012; }
+  }
+  let calm = saturate(1.4 - away * 0.012); var n = normalize(flat_n - vec3f(h.y, 0, h.z) * calm * 0.8);
+  let big = rd_noise(w * 0.45); let mid = rd_noise(w * 3.1); let tone = 0.75 + 0.5 * rd_noise(w * vec2f(0.11, 0.13)); var grit = 0.5; if (near) { grit = mix(0.5, rd_noise(w * 40.0), fine); } let stone = mix(0.5, 0.2 + 0.6 * st.w, fine);
   let tar = mix(vec3f(0.040, 0.041, 0.044), vec3f(0.085, 0.083, 0.080), big * 0.55 + grit * 0.35 - ruts * 0.12) * (0.8 + 0.3 * mid);
   let gravel = mix(vec3f(0.235, 0.205, 0.170), vec3f(0.34, 0.31, 0.27), stone * 0.7 + mid * 0.3) * tone * mix(1.0, 0.76, ruts) * (0.78 + 0.33 * mix(0.6, st.x, fine));
   let dirt = mix(vec3f(0.135, 0.088, 0.054), vec3f(0.225, 0.158, 0.103), big * 0.6 + mid * 0.4) * tone * mix(1.05, 0.70, ruts) * (0.8 + 0.4 * grit);
   let mud = mix(vec3f(0.050, 0.034, 0.022), vec3f(0.110, 0.076, 0.048), mid * 0.6 + grit * 0.4) * mix(1.0, 0.75, ruts);
   var c = tar * k.x + gravel * k.y + dirt * k.z + mud * k.w; var rough = 0.82 * k.x + 0.93 * k.y + 0.92 * k.z + 0.55 * k.w;
   // Paint: edge lines and a broken middle line, worn by wheels and time.
-  let worn = smoothstep(0.30, 0.62, rd_noise(w * 9.0) * 0.6 + rd_noise(w * 1.7) * 0.5); let soft = 0.012 + away * 0.0012;
-  let line = max(smoothstep(0.055 + soft, 0.055, abs(out + 0.34)), smoothstep(0.055 + soft, 0.055, abs(a)) * step(fract(run / 9.0), 0.36)) * k.x * step(run, 1260.0); let paint = line * (0.35 + 0.65 * worn); c = mix(c, vec3f(0.60, 0.59, 0.55), paint); rough = mix(rough, 0.55, paint);
+  if (k.x > 0.01 && run < 1260.0) { let worn = smoothstep(0.30, 0.62, rd_noise(w * 9.0) * 0.6 + rd_noise(w * 1.7) * 0.5); let soft = 0.012 + away * 0.0012;
+  let line = max(smoothstep(0.055 + soft, 0.055, abs(out + 0.34)), smoothstep(0.055 + soft, 0.055, abs(a)) * step(fract(run / 9.0), 0.36)) * k.x; let paint = line * (0.35 + 0.65 * worn); c = mix(c, vec3f(0.60, 0.59, 0.55), paint); rough = mix(rough, 0.55, paint); }
   // Water stands in the ruts: always in the mud, everywhere once it has rained.
-  let wet = bones.look.x; let low = rd_noise(vec2f(run * 0.22, sign(a) * 5.0)) * 0.65 + rd_noise(w * 0.8) * 0.35; let fill = k.w * 0.34 + wet * (0.42 * k.w + 0.40 * k.z + 0.30 * k.y + 0.17 * k.x);
-  let pool = smoothstep(0.0, 0.05, (ruts * 0.35 + 0.65) * (fill + 0.30) - 0.36 - (1.0 - low) * 0.42 - h * 1.5) * smoothstep(0.02, 0.10, fill) * smoothstep(0.9, -0.2, out);
+  let wet = bones.look.x; let fill = k.w * 0.34 + wet * (0.42 * k.w + 0.40 * k.z + 0.30 * k.y + 0.17 * k.x);
+  if (fill > 0.02) { let low = rd_noise(vec2f(run * 0.22, sign(a) * 5.0)) * 0.65 + rd_noise(w * 0.8) * 0.35;
+  let pool = smoothstep(0.0, 0.05, (ruts * 0.35 + 0.65) * (fill + 0.30) - 0.36 - (1.0 - low) * 0.42 - h.x * 1.5) * smoothstep(0.02, 0.10, fill) * smoothstep(0.9, -0.2, out);
   let damp = smoothstep(-0.10, 0.03, (ruts * 0.35 + 0.65) * (fill + 0.30) - 0.36 - (1.0 - low) * 0.42) * (1.0 - k.x * 0.5) * smoothstep(0.02, 0.10, fill);
   let film = wet * (1.0 - damp * 0.5); c = c * mix(1.0, 0.55, damp) * mix(1.0, 0.62, film); rough = mix(mix(rough, rough * 0.6, damp), mix(0.55, 0.30, k.x), film * 0.8);
   if (pool > 0.0) { var r = vec2f(0); if (wet > 0.55) { let cell = floor(w * 5.0); let t = fract(bones.eye.w * 1.6 + rd_hash(cell)); let d = fract(w * 5.0) - 0.5; let l = length(d); r = d / max(l, 0.01) * sin((l - t * 0.7) * 40.0) * smoothstep(0.12, 0.0, abs(l - t * 0.7)) * (1.0 - t) * fine * 0.16; }
-    n = normalize(mix(n, vec3f(r.x, 1, r.y), pool)); c = mix(c, c * 0.5 + vec3f(0.006, 0.005, 0.003), pool); rough = mix(rough, 0.05, pool); }
-  // Ragged where loose, a clean broken edge where tarred.
-  let rag = (rd_noise(w * 1.1) - 0.5) * 1.5 + (rd_noise(w * 6.0) - 0.5) * 0.6; let loose = 1.0 - k.x; let alpha = 1.0 - smoothstep(mix(0.05, -0.35, loose), mix(0.14, 0.95, loose), out + rag * mix(0.10, 0.8, loose));
-  if (alpha < 0.004) { discard; }
-  var s = bones_surface(c, n, rough, 0.0); s.ao = saturate(0.75 + h * 6.0); bones_flat_normal = flat_n; bones_own_rain = true; return vec4f(bones_fog(bones_light(s, i.w, i.p.xy), i.w), alpha);
+    n = normalize(mix(n, vec3f(r.x, 1, r.y), pool)); c = mix(c, c * 0.5 + vec3f(0.006, 0.005, 0.003), pool); rough = mix(rough, 0.05, pool); } }
+  var s = bones_surface(c, n, rough, 0.0); s.ao = saturate(0.75 + h.x * 6.0); bones_flat_normal = flat_n; bones_own_rain = true; return bones_fog(bones_light(s, i.w, i.p.xy), i.w);
 }
+@fragment fn fs(i: O) -> @location(0) vec4f { return vec4f(rd_lit(i), 1); }
+@fragment fn rim(i: O) -> @location(0) vec4f { let alpha = rd_rim(i.w.xz, abs(i.at.x) - i.at.z, 1.0 - i.k.x); if (alpha < 0.004) { discard; } return vec4f(rd_lit(i), alpha); }
 """
-pub struct RoadView { pipe: rhi.Pipeline, vb: rhi.Buffer, ib: rhi.Buffer, parts: Vec<(math.Vec3, f32, u32, u32)> = [] }
+pub struct RoadView {
+    middle: rhi.Pipeline
+    rims: rhi.Pipeline
+    vb: rhi.Buffer
+    ib: rhi.Buffer
+    /// Centre and radius of a stretch, its first index, and how many indices its middle and its rims have.
+    parts: Vec<(math.Vec3, f32, u32, u32, u32)> = []
+}
 
-/// Metres between rows, and where the vertices lie across the road as shares of its half width.
+/// Metres between rows. Across, 7 vertices span the middle, which hides the land, and one more on either side ends the
+/// rim, `RIM` metres wide, that fades into it.
 const ROW: f32 = 1.25
-const LANES: [f32; 9] = [-1.0, -0.72, -0.42, -0.2, 0.0, 0.2, 0.42, 0.72, 1.0]
+const ACROSS: u32 = 9
+const RIM: f32 = 2.65
 
 fn kind_weight(kind: u32) -> math.Vec4 {
     match kind { geo.ASPHALT => math.Vec4.new(1.0, 0.0, 0.0, 0.0), geo.GRAVEL => math.Vec4.new(0.0, 1.0, 0.0, 0.0), geo.MUD => math.Vec4.new(0.0, 0.0, 0.0, 1.0), _ => math.Vec4.new(0.0, 0.0, 1.0, 0.0) }
@@ -74,39 +87,48 @@ pub fn RoadView.new(f: gfx.Frame, s: Stage) -> RoadView needs { rhi.Host } {
     let v: Vec<f32> = []
     let ix: Vec<u32> = []
     let rows = ((s.road.points.len() - 1).to_f32() * GAP / ROW).to_u32()
-    let n = LANES.len().to_u32()
-    let r = RoadView { pipe: rhi.Pipeline {}, vb: rhi.Buffer {}, ib: rhi.Buffer {} }
+    let n = ACROSS
+    let r = RoadView { middle: rhi.Pipeline {}, rims: rhi.Pipeline {}, vb: rhi.Buffer {}, ib: rhi.Buffer {} }
+    let rims: Vec<u32> = []
     for j in 0..=rows {
         let run = j.to_f32() * ROW
         let w = weights(run)
         let half = mix(surface_at(run - 6.0).half, surface_at(run + 6.0).half, 0.5)
-        for a in LANES {
-            let across = a * (half + 1.4)
+        for i in 0..n {
+            let across = if i == 0 { -half - 1.4 } else if i == n - 1 { half + 1.4 } else { (half + 1.4 - RIM) * ((i - 1).to_f32() / (n - 3).to_f32() * 2.0 - 1.0) }
             let p = s.place(run, across)
             for x in [p.x, p.y + 0.02, p.z, across, run, half, w.x, w.y, w.z, w.w] { v.push(x) }
         }
-        if j % 64 == 0 && j < rows {
-            let mid = s.place(run + ROW * 32.0, 0.0)
-            r.parts.push((mid, 52.0, ix.len().to_u32(), 0))
-        }
-        if j < rows {
-            for i in 0..n - 1 { for k in [j * n + i, j * n + i + 1, j * n + n + i, j * n + i + 1, j * n + n + i + 1, j * n + n + i] { ix.push(k) } }
+        if j == rows { continue }
+        if j % 64 == 0 { r.parts.push((s.place(run + ROW * 32.0, 0.0), 52.0, ix.len().to_u32(), 0, 0)) }
+        for i in 0..n - 1 { for k in [j * n + i, j * n + i + 1, j * n + n + i, j * n + i + 1, j * n + n + i + 1, j * n + n + i] { if i == 0 || i == n - 2 { rims.push(k) } else { ix.push(k) } } }
+        if j % 64 == 63 || j + 1 == rows {
             let at = r.parts.len() - 1
             r.parts[at].3 = ix.len().to_u32() - r.parts[at].2
+            r.parts[at].4 = rims.len().to_u32()
+            for k in rims { ix.push(k) }
+            rims.clear()
         }
     }
     let sh = rhi.shader("${gfx.PRELUDE}${ROAD}")
     let buffers: Vec<rhi.VertexBuffer> = [rhi.VertexBuffer { stride: 40, attrs: [rhi.Attr { format: rhi.VF_F32X3, offset: 0, location: 0 }, rhi.Attr { format: rhi.VF_F32X3, offset: 12, location: 1 }, rhi.Attr { format: rhi.VF_F32X4, offset: 24, location: 2 }] }]
-    r.pipe = rhi.pipeline(rhi.PipelineDesc { vs: sh, fs: sh, layouts: [f.layout], cull: .None, depth_format: gfx.DEPTH, depth_write: false, samples: gfx.SAMPLES, targets: [rhi.Target { format: gfx.HDR, blend: .Alpha }], buffers })
+    r.middle = rhi.pipeline(rhi.PipelineDesc { vs: sh, fs: sh, layouts: [f.layout], cull: .None, depth_format: gfx.DEPTH, samples: gfx.SAMPLES, targets: [rhi.Target { format: gfx.HDR }], buffers: buffers.clone() })
+    r.rims = rhi.pipeline(rhi.PipelineDesc { vs: sh, fs: sh, vs_entry: "rim_vs", fs_entry: "rim", layouts: [f.layout], cull: .None, depth_format: gfx.DEPTH, depth_write: false, samples: gfx.SAMPLES, targets: [rhi.Target { format: gfx.HDR, blend: .Alpha }], buffers })
     r.vb = rhi.buffer_f32(v, rhi.BUF_VERTEX)
     r.ib = rhi.buffer_u32(ix, rhi.BUF_INDEX)
     r
 }
-/// In the opaque pass, after the land and before everything that stands on it.
-pub fn RoadView.draw(r: RoadView, mut c: rhi.Cmd) {
+/// In the opaque pass, before the land: what the road hides is not worked out.
+pub fn RoadView.draw(r: RoadView, mut c: rhi.Cmd) { r.stretches(mut c, false) }
+/// After the land, which shows through the rims.
+pub fn RoadView.draw_rims(r: RoadView, mut c: rhi.Cmd) { r.stretches(mut c, true) }
+fn RoadView.stretches(r: RoadView, mut c: rhi.Cmd, rims: bool) {
     let v = gfx.view_of(c)
-    c.pipeline(r.pipe)
+    c.pipeline(if rims { r.rims } else { r.middle })
     c.vertices(0, r.vb, 0)
     c.indices(r.ib)
-    for p in r.parts { if (if v is .Some(e) { e.sees(p.0, p.1) } else { true }) { c.draw_indexed(p.3, 1, p.2, 0, 0) } }
+    for p in r.parts {
+        if v is .Some(e) { if !e.sees(p.0, p.1) { continue } }
+        c.draw_indexed(if rims { p.4 } else { p.3 }, 1, if rims { p.2 + p.3 } else { p.2 }, 0, 0)
+    }
 }
