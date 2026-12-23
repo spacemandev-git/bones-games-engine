@@ -1,0 +1,99 @@
+/// Grass and flowers for close, slow pictures: more blades, petals with a shape, and shadows between them.
+/// `GrassDesc.fine` turns it on.
+namespace foliage
+
+/// Corners of every flower: stem, leaves, petals, middle, stamens. Kept in step with `flower_shape`.
+const FLOWER_CORNERS: u32 = 3384
+
+const GRASS_FINE: str = """
+@group(2) @binding(1) var<storage, read> blades: array<GBlade>;
+// part: 0 blade, 1 seed head, 2 stem, 3 leaf, 4 petal, 5 middle, 6 stamen, 9 nothing
+struct Shape { w: vec3f, n: vec3f, uv: vec2f, part: u32, t: f32 };
+const CORNER = array<vec2f, 6>(vec2f(0, 0), vec2f(1, 0), vec2f(1, 1), vec2f(0, 0), vec2f(1, 1), vec2f(0, 1));
+fn blade_shape(v: u32, i: u32, last: u32, eye: vec3f, time: f32, px: f32) -> Shape {
+  let b = blades[i]; let k = G.kinds[b.k & 255u]; let fh = unpack2x16float(b.a); let wl = unpack2x16float(b.b); let d = unpack4x8unorm(b.d); let r = fract(fh.x * 97.0); let row = v / 2u; let t = f32(row) / f32(last); let s = f32(v & 1u) * 2.0 - 1.0;
+  let f = vec2f(cos(fh.x), sin(fh.x)); let q = time * (5.0 + 3.0 * r) + r * 40.0; let shake = (0.03 + 0.07 * d.z) * vec2f(sin(q), cos(q * 0.83)); let c = curve(b.p, fh.y, f * wl.y + unpack2x16float(b.c) + shake, t);
+  let away = normalize(b.p - eye); let across = normalize(cross(away, vec3f(0, 1, 0))); var side = vec3f(-f.y, 0, f.x); side *= sign(dot(side, across) + 1e-4); side = normalize(mix(side, across, 0.25)); side = normalize(side - c.d * dot(side, c.d)); let front = cross(side, c.d); let turn = (r - 0.5) * 2.4 * t; side = side * cos(turn) + front * sin(turn);
+  let ear = k.b.y > 0.0 && t > 0.66; var shape = (1.0 - 0.96 * pow(t, 2.6)) * (0.7 + 0.3 * smoothstep(0.0, 0.25, t));
+  if (k.b.y > 0.0) { shape = 0.55 * (1.0 - 0.6 * t); if (ear && last > 8u) { let e = (t - 0.66) / 0.34; shape = max(k.b.y * sin(pow(1.0 - e, 0.7) * 3.1) * select(1.0, 0.30, (row & 1u) == 0u), 0.05); } else if (ear) { shape = k.b.y * 0.55 * (1.0 - abs(t - 0.84) * 5.0); } }
+  let wide = max(wl.x * max(shape, 0.03), px * distance(b.p, eye) * 0.42 * (1.0 - t * 0.6)); var n = normalize(cross(side, c.d)); if (dot(n, away) > 0.0) { n = -n; } n = normalize(n + side * s * 0.5);
+  let tuft = select(vec3f(0), front * (fw_hash(vec2f(f32(row), r * 900.0)) - 0.5) * wide * 1.5, ear); return Shape(c.p + side * s * wide + tuft, n, vec2f(s, t), select(0u, 1u, ear), t);
+}
+// The outline of a petal at `a` across (-1..1) and `o` out (0..1): how far round, how far out, how high.
+fn petal(form: u32, a: f32, o: f32, half: f32, r: f32, cup: f32) -> vec3f {
+  if (form == 0u) { let rim = o * (1.0 - 0.16 * a * a) * (1.0 + 0.035 * sin(a * 9.0 + r * 40.0) * o); return vec3f(a * half * 1.35 * sqrt(sin(min(o * 1.9 + 0.12, 1.5708))), rim * (1.0 - 0.30 * cup * o), cup * (1.15 * o - 0.42 * o * o) + 0.05 * o * o * sin(a * 17.0 + r * 60.0) + 0.02 * o * sin(a * 41.0 + r * 11.0)); }
+  if (form == 1u) { return vec3f(a * half * 1.1 * sqrt(sin(min(o * 1.7 + 0.1, 1.5708))) * (1.0 - 0.25 * smoothstep(0.7, 1.0, o)), o * (1.0 - 0.10 * a * a - 0.08 * smoothstep(0.35, 0.0, abs(a))), cup * (1.0 * o - 0.45 * o * o) - 0.04 * a * a); }
+  if (form == 2u) { let flare = 0.10 + 0.9 * smoothstep(0.35, 1.0, o); return vec3f(a * half * 0.95 * flare, 0.2 + 0.8 * o * (1.0 - 0.22 * abs(fract(a * 2.5 + 0.5) * 2.0 - 1.0) * smoothstep(0.7, 1.0, o)), cup * 0.7 * o + 0.25 * o - 0.10 * a * a * flare + (r - 0.5) * 0.25 * o); }
+  return vec3f(a * half * 0.86 * sqrt(sin(min(o * 2.6 + 0.35, 1.5708))) * (1.0 - 0.35 * smoothstep(0.86, 1.0, o)) * (0.35 / max(o, 0.35)) * 1.25, 0.16 + 0.84 * o * (1.0 - 0.05 * abs(a)), cup * 0.4 * o - 0.16 * o * o - 0.012 * cos(a * 9.0) + (r - 0.5) * 0.10 * o);
+}
+fn flower_shape(v: u32, i: u32, eye: vec3f, time: f32, px: f32) -> Shape {
+  let b = blades[i]; let k = G.flowers[b.k & 255u]; let fh = unpack2x16float(b.a); let wl = unpack2x16float(b.b); let d = unpack4x8unorm(b.d); let r = fract(fh.x * 97.0); let f = vec2f(cos(fh.x), sin(fh.x)); let q = time * (3.0 + 2.0 * r) + r * 40.0; let over = f * wl.y + unpack2x16float(b.c) + (0.03 + 0.05 * d.z) * vec2f(sin(q), cos(q * 0.8));
+  let far = distance(b.p, eye) * px; let count = u32(k.a.z); let form = select(select(select(3u, 2u, count <= 10u), 1u, count <= 6u), 0u, count <= 4u); let kink = vec3f(f.y, 0, -f.x) * 0.02 * sin(r * 30.0);
+  if (v < 360u) { // stem
+    let ring = v / 36u; let e = CORNER[v % 6u]; let t = (f32(ring) + e.y) / 10.0; let a = (f32((v / 6u) % 6u) + e.x) * 1.0471976; let c = curve(b.p, fh.y, over, t); let u = normalize(cross(c.d, vec3f(f.x, 0.1, f.y))); let z = cross(c.d, u); let n = u * cos(a) + z * sin(a); return Shape(c.p + kink * sin(t * 6.28) + n * max(mix(0.0017, 0.0010, t), far * 0.4), n, vec2f(a, t), 2u, t);
+  }
+  if (v < 432u) { // two leaves
+    let j = v - 360u; let e = CORNER[j % 6u]; let which = f32(j / 36u); let t = (f32((j / 6u) % 6u) + e.y) / 6.0; let s = e.x * 2.0 - 1.0; let at = 0.12 + 0.24 * which + 0.1 * r; let c = curve(b.p, fh.y, over, at); let a = r * 40.0 + which * 2.6; let out = vec3f(cos(a), 0, sin(a)); let long = 0.075 + 0.05 * fract(r * 7.0); let side = vec3f(-out.z, 0, out.x);
+    return Shape(c.p + out * long * t + vec3f(0, long * (0.75 * t - 0.8 * t * t), 0) + side * s * long * 0.11 * sin(pow(t, 0.7) * 3.1) * (1.0 + 0.35 * sin(t * 40.0)), normalize(vec3f(0, 1, 0) - out * (0.75 - 1.6 * t) + side * s * 0.35), vec2f(s, t), 3u, at);
+  }
+  let c = curve(b.p, fh.y, over, 1.0); let up = normalize(c.d + vec3f(0, 0.6, 0) + bones_sun_way() * 0.45 + vec3f(f.y, 0, f.x) * 0.35 * (r - 0.5)); let u = normalize(cross(up, vec3f(f.x, 0.01, f.y))); let z = cross(up, u); let size = max(wl.x, far * 0.7);
+  if (v < 2832u) { // petals
+    let quads = 400u / count; let nu = select(select(2u, 5u, count <= 10u), 10u, count <= 6u); let nv = quads / nu; let j = v - 432u; let cell = j / 6u; let which = cell / (nu * nv); if (which >= count) { return Shape(vec3f(0), up, vec2f(0), 9u, 1.0); } let own = cell % (nu * nv); let e = CORNER[j % 6u]; let g = vec2f((f32(own % nu) + e.x) / f32(nu) * 2.0 - 1.0, (f32(own / nu) + e.y) / f32(nv));
+    let half = 3.1416 / k.a.z; let rr = fw_hash(vec2f(f32(which), r * 700.0)); let turn = (f32(which) + r + (rr - 0.5) * 0.25) * 2.0 * half; let grow = size * (0.88 + 0.2 * rr) * select(1.0, 0.86 + 0.14 * f32(which & 1u), form == 0u); let lift = select(0.0, 0.07 * f32(which & 1u), form == 0u); var cup = k.a.w * (0.8 + 0.4 * rr);
+    var p: array<vec3f, 3>; for (var m = 0; m < 3; m++) { let h = g + select(vec2f(0), select(vec2f(0.05, 0), vec2f(0, 0.05), m == 2), m > 0); let y = petal(form, h.x, h.y, half, rr, cup); let a = turn + y.x; p[m] = (u * cos(a) + z * sin(a)) * y.y + up * (y.z + lift); }
+    var n = normalize(cross(p[2] - p[0], p[1] - p[0]) + up * 1e-5); if (dot(n, up) < 0.0) { n = -n; } return Shape(c.p + p[0] * grow, n, g, 4u, rr);
+  }
+  let pod = select(0.17, select(0.10, 0.22, form == 3u), form != 0u) * size;
+  if (v < 3024u) { // the middle: a pod, a button, or the scaly cup under a cornflower
+    let j = v - 2832u; let cell = j / 6u; let e = CORNER[j % 6u]; let a = (f32(cell % 8u) + e.x) * 0.7853982; let h = (f32(cell / 8u) + e.y) / 4.0 * 1.5708; let dir = u * cos(a) + z * sin(a); let tall = select(select(0.55, 1.5, form == 0u), -1.9, form == 2u); let n = normalize(dir * cos(h) + up * sin(h) * sign(tall)); return Shape(c.p + (dir * cos(h) * select(1.0, 1.4, form == 2u) + up * (sin(h) * tall + select(0.1, 0.25, form == 2u))) * pod, n, vec2f(a, h), 5u, r);
+  }
+  // stamens: a thread and what it carries
+  let j = v - 3024u; let which = j / 12u; let e = CORNER[j % 6u]; let head = (j / 6u) % 2u == 1u; let rr = fw_hash(vec2f(f32(which) + 50.0, r * 700.0)); let a = f32(which) * 2.39996 + r * 9.0; let dir = u * cos(a) + z * sin(a); let across = u * -sin(a) + z * cos(a);
+  if (form == 3u) { return Shape(vec3f(0), up, vec2f(0), 9u, 1.0); }
+  let long = select(select(0.24, 0.34, form == 2u), 0.36, form == 0u) * (0.7 + 0.5 * rr) * size; let way = normalize(dir * (0.45 + 0.75 * rr) + up); let from_ = c.p + dir * pod * 0.7 + up * size * 0.05; let thin = max(size * 0.009, far * 0.3); var w = from_ + way * long * e.y + across * (e.x - 0.5) * thin * 2.0; if (head) { w = from_ + way * (long + (e.y - 0.5) * size * 0.075) + across * (e.x - 0.5) * size * 0.05; }
+  return Shape(w, normalize(up + dir * 0.4), vec2f(rr, select(0.0, 1.0, head)), 6u, r);
+}
+"""
+const GRASS_FINE_DRAW: str = """
+struct O { @builtin(position) p: vec4f, @location(0) @interpolate(perspective, centroid) w: vec3f, @location(1) @interpolate(perspective, centroid) n: vec3f, @location(2) @interpolate(perspective, centroid) uv: vec3f, @location(3) @interpolate(flat) id: vec2u };
+fn bones_sun_way() -> vec3f { return bones.sun_dir.xyz; }
+fn pixel_size() -> f32 { return 2.0 / (bones.proj[1][1] * bones.screen.y); }
+fn shown(s: Shape, i: u32) -> O { if (s.part == 9u) { return O(vec4f(0, 0, 2, 1), s.w, s.n, vec3f(0), vec2u(0)); } return O(bones.vp * vec4f(s.w, 1), s.w, s.n, vec3f(s.uv, s.t), vec2u(i, s.part)); }
+@vertex fn vs0(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> O { return shown(blade_shape(v, i, 24u, bones.eye.xyz, bones.eye.w, pixel_size()), i); }
+@vertex fn vs1(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> O { return shown(blade_shape(v, i, 7u, bones.eye.xyz, bones.eye.w, pixel_size()), i); }
+@vertex fn vs2(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> O { return shown(blade_shape(v, i, 3u, bones.eye.xyz, bones.eye.w, pixel_size()), i); }
+@vertex fn flower(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> O { return shown(flower_shape(v, i, bones.eye.xyz, bones.eye.w, pixel_size()), i); }
+@fragment fn fs(i: O, @builtin(front_facing) front: bool) -> @location(0) vec4f {
+  let b = blades[i.id.x]; let d = unpack4x8unorm(b.d); let r = fract(unpack2x16float(b.a).x * 97.0); let x = i.uv.x; let y = i.uv.y; let far = distance(i.w, bones.eye.xyz) * pixel_size(); let near = saturate(1.6 - far / 0.0012); var n = normalize(i.n); let v = normalize(bones.eye.xyz - i.w);
+  var c: vec3f; var through = 0.65; var rough = 0.62; var open = 1.0;
+  if (i.id.y < 2u) {
+    let k = G.kinds[b.k & 255u]; let hue = mix(vec3f(0.80, 0.90, 0.85), vec3f(1.34, 1.12, 0.88), d.w); c = mix(k.base.rgb, k.tip.rgb, y * (0.55 + 0.45 * y)) * hue * (0.80 + 0.4 * r); let e = abs(x);
+    // Midrib, long veins, dry tips and spots.
+    let straw = vec3f(0.30, 0.225, 0.105); let grain = fw_noise(vec2f(x * 3.0 + r * 300.0, y * 60.0)); c *= mix(1.0, 0.86 + 0.28 * grain, near); c *= 1.0 + near * (0.30 * (1.0 - smoothstep(0.05, 0.22, e)) + 0.10 * sin(x * 19.0)); c = mix(c, straw * (0.7 + 0.5 * grain), smoothstep(0.80, 1.0, y + 0.18 * (r - 0.5) + 0.10 * grain) * step(0.45, fract(r * 13.0)) * 0.85); c = mix(c, straw * 0.8, step(0.93, fract(r * 29.0)) * 0.85);
+    if (i.id.y == 1u) { c = mix(k.tip.rgb, vec3f(0.33, 0.25, 0.14), 0.55) * (0.65 + 0.7 * grain); through = 0.5; rough = 0.85; }
+    let gn = unpack4x8snorm(b.k).yz; let ground = vec3f(gn.x, sqrt(max(1.0 - dot(gn, gn), 0.0)), gn.y); n = normalize(mix(n, ground, 0.22 + 0.6 * d.y)); c = mix(c, mix(turf.grass.rgb, turf.dry.rgb, f32(b.k >> 24u) / 255.0) * mix(0.75, 1.25, y), d.y * 0.8); through *= 0.35 + 0.65 * y; rough = mix(rough, 0.95, d.y); open = mix(0.30 + 0.2 * d.y, 1.0, y) * mix(1.0, 0.5, d.x);
+  } else {
+    let k = G.flowers[b.k & 255u]; let count = u32(k.a.z); if (!front && i.id.y == 4u) { n = -n; } let vein = fw_noise(vec2f(x * 13.0 + i.uv.z * 90.0, y * 2.0)) * 0.6 + fw_noise(vec2f(x * 31.0 + i.uv.z * 50.0, y * 3.0)) * 0.4;
+    if (i.id.y == 2u) { c = mix(vec3f(0.05, 0.085, 0.020), vec3f(0.10, 0.155, 0.040), y); rough = 0.7; open = mix(0.35, 1.0, y); }
+    else if (i.id.y == 3u) { c = vec3f(0.065, 0.115, 0.028) * (0.8 + 0.5 * vein) * (1.0 + 0.5 * (1.0 - smoothstep(0.05, 0.15, abs(x)))); open = 0.55; }
+    else if (i.id.y == 4u) {
+      c = k.color.rgb * (0.70 + 0.42 * vein) * (0.72 + 0.38 * y); through = 0.9; rough = 0.55; open = 0.55 + 0.45 * y;
+      if (count <= 4u) { c = mix(c, vec3f(0.018, 0.008, 0.014), (1.0 - smoothstep(0.20, 0.34, y + 0.10 * vein)) * (1.0 - smoothstep(0.35, 0.75, abs(x)))); n = normalize(n + (vein - 0.5) * 0.7 * near * normalize(cross(n, v) + 1e-4)); }
+      else if (count > 10u) { c *= 0.86 + 0.14 * cos(x * 12.0); c = mix(c, vec3f(0.35, 0.36, 0.12), 1.0 - smoothstep(0.0, 0.2, y)); } else if (count > 6u) { c = mix(c, c * vec3f(1.5, 0.8, 1.2), 1.0 - y); } else { rough = 0.28; }
+    } else if (i.id.y == 5u) {
+      c = k.eye.rgb; through = 0.2; rough = 0.8; if (count <= 4u) { c = mix(vec3f(0.10, 0.145, 0.05), vec3f(0.03, 0.03, 0.02), smoothstep(1.0, 1.35, y) * (0.5 + 0.5 * cos(x * 10.0))); } else if (count > 10u) { let seed = fw_noise(vec2f(x * 9.0, y * 14.0)); c *= 0.45 + 0.9 * seed; } else if (count > 6u) { let scale = fract(x * 1.9 + floor(y * 7.0) * 0.5); c = mix(vec3f(0.075, 0.11, 0.035), vec3f(0.03, 0.018, 0.010), smoothstep(0.75, 0.95, scale)); }
+    } else { c = mix(k.eye.rgb * 0.8, k.eye.rgb * 1.2, y); if (count <= 4u) { c = mix(vec3f(0.035, 0.015, 0.03), vec3f(0.045, 0.038, 0.030), y); } through = 0.3; rough = 0.8; }
+    open *= mix(1.0, 0.6, d.x);
+  }
+  let back = saturate(-dot(n, bones.sun_dir.xyz)); var s = bones_surface(c * mix(vec3f(1), vec3f(1.2, 1.1, 0.6), back * select(0.0, 1.0, i.id.y < 4u)), n, rough, 0.0); s.translucency = through * 1.4; s.ao = open; s.ior = 1.27;
+  return vec4f(bones_fog(bones_light(s, i.w, i.p.xy), i.w), 1);
+}
+"""
+const GRASS_FINE_CAST: str = """
+fn bones_sun_way() -> vec3f { let m = bones_cast.vp; return -normalize(vec3f(m[0].z, m[1].z, m[2].z)); }
+fn cast(s: Shape) -> vec4f { if (s.part == 9u) { return vec4f(0, 0, 2, 1); } return bones_cast.vp * vec4f(s.w, 1); }
+@vertex fn vs0(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> @builtin(position) vec4f { return cast(blade_shape(v, i, 24u, bones_cast.eye_time.xyz, bones_cast.eye_time.w, 0.0)); }
+@vertex fn vs1(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> @builtin(position) vec4f { return cast(blade_shape(v, i, 7u, bones_cast.eye_time.xyz, bones_cast.eye_time.w, 0.0)); }
+@vertex fn vs2(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> @builtin(position) vec4f { return cast(blade_shape(v, i, 3u, bones_cast.eye_time.xyz, bones_cast.eye_time.w, 0.0)); }
+@vertex fn flower(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> @builtin(position) vec4f { return cast(flower_shape(v, i, bones_cast.eye_time.xyz, bones_cast.eye_time.w, 0.0)); }
+"""

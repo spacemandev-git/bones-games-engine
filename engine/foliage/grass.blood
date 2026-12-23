@@ -23,7 +23,7 @@ namespace foliage
     pub height: f32 = 0.42
     /// Radius of the open flower, metres.
     pub size: f32 = 0.022
-    /// 3..8.
+    /// 3..8. When fine, also the form: up to 4 a poppy, 6 a buttercup, 10 a cornflower, above that a daisy.
     pub petals: u32 = 5
     pub color: math.Vec3
     pub eye: math.Vec3 = math.Vec3 { x: 0.55, y: 0.34, z: 0.02 }
@@ -52,6 +52,10 @@ pub struct GrassDesc {
     pub distance: f32 = 130.0
     /// Seconds until pressed grass stands again, 0..120. Kept for 32 m around the camera.
     pub recover: f32 = 7.0
+    /// For films: up to 2000 blades per square metre, none left out farther off, blades and petals with a shape of their
+    /// own, light worked out in every pixel, and shadows of all of them. Flowers may then have up to 24 petals. Takes 70 MB
+    /// more GPU memory and many millions of triangles.
+    pub fine: bool = false
 }
 pub const MAX_MOVERS: u64 = 32
 
@@ -86,7 +90,6 @@ fn pressed(p: vec3f) -> vec3f {
   let d = now.xy / max(max(now.z, length(now.xy)), 1e-4); trod[trod_slot(c)] = (min(u32(now.z * 1023.0 + fw_hash(xz + bones.eye.w)), 1023u) << 22u) | (min(u32(d.x * 31.5 + 32.0), 63u) << 16u) | (min(u32(d.y * 31.5 + 32.0), 63u) << 10u) | trod_lap(c);
 }
 @compute @workgroup_size(1) fn tick() { trod[0] = bitcast<u32>(bones.eye.w); }
-const CAPS = array<u32, 6>(32768u, 196608u, 196608u, 131072u, 8192u, 24576u); const BASES = array<u32, 6>(0u, 32768u, 229376u, 425984u, 557056u, 565248u);
 fn rnd(h: ptr<function, u32>) -> f32 { *h = *h * 747796405u + 2891336453u; var x = ((*h >> ((*h >> 28u) + 4u)) ^ *h) * 277803737u; x = (x >> 22u) ^ x; return f32(x >> 8u) / 16777216.0; }
 fn seen(c: vec3f, r: f32) -> bool { for (var i = 0; i < 5; i++) { if (dot(G.planes[i], vec4f(c, 1)) < -r) { return false; } } return true; }
 @compute @workgroup_size(16, 16) fn cs(@builtin(workgroup_id) w: vec3u, @builtin(local_invocation_id) l: vec3u) {
@@ -95,7 +98,7 @@ fn seen(c: vec3f, r: f32) -> bool { for (var i = 0; i < 5; i++) { if (dot(G.plan
   let m = turf_mask(xz); let dice = rnd(&h); let melt = smoothstep(0.35, 1.0, flat_ / G.rings[2].z); var inside = smoothstep(R.y * 0.75, R.y, flat_) * (1.0 - smoothstep(R.z * 0.75, R.z, flat_)); if (R.y == 0.0) { inside = 1.0 - smoothstep(R.z * 0.6, R.z, flat_); }
   let r1 = rnd(&h); let r2 = rnd(&h); let r3 = rnd(&h); let r4 = rnd(&h); let p = vec3f(xz.x, turf_height(xz), xz.y); if (!seen(p + vec3f(0, 0.4, 0), 0.8)) { return; } let wind = fw_wind(xz, bones.eye.w, bones.wind.xz, bones.wind.y);
   // Beyond a few metres blades hide each other many deep: fewer and wider ones cover the ground as well.
-  let keep = min(1.0, pow(max(R.y * 1.1, 5.0) / max(flat_, 0.1), 1.3)) * bitcast<f32>(G.counts.w); var foot = pressed(p); let left = trod_near(xz); if (left.z > foot.z) { foot = left; } let press = foot.z; var push = foot.xy / sqrt(max(press, 1e-3)) * 1.4;
+  let keep = select(min(1.0, pow(max(R.y * 1.1, 5.0) / max(flat_, 0.1), 1.3)), 1.0, FINE) * bitcast<f32>(G.counts.w); var foot = pressed(p); let left = trod_near(xz); if (left.z > foot.z) { foot = left; } let press = foot.z; var push = foot.xy / sqrt(max(press, 1e-3)) * 1.4;
   var b: GBlade; b.p = p; var bucket = select(select(select(3u, 2u, flat_ < 30.0), 1u, flat_ < 13.0), 0u, flat_ < 5.0);
   if (ring == 3u) {
     bucket = select(5u, 4u, flat_ < 9.0 * clamp(bones.screen.y / 1080.0, 1.0, 2.2)); var pick = 99u; var rest = dice;
@@ -193,6 +196,7 @@ pub struct Grass {
     tread: rhi.Pipeline
     tick: rhi.Pipeline
     shade: rhi.Pipeline
+    casts: Vec<rhi.Pipeline>
     grow_group: rhi.Group
     draws: Vec<rhi.Pipeline>
     groups: Vec<rhi.Group>
@@ -207,7 +211,7 @@ const MAX_TILES: u64 = 16384
 pub fn GrassDesc.problem(d: GrassDesc) -> str {
     if d.blades.len() == 0 || d.blades.len() > 8 { return "blades must list 1..8 species" }
     if d.flowers.len() > 8 { return "at most 8 flowers" }
-    if !(d.density >= 50.0 && d.density <= 600.0) { return "density must be 50..600 blades per square metre" }
+    if !(d.density >= 50.0 && d.density <= if d.fine { 2000.0 } else { 600.0 }) { return "density must be 50..600 blades per square metre, or up to 2000 when fine" }
     if !(d.distance >= 40.0 && d.distance <= 200.0) { return "distance must be 40..200 metres" }
     if !(d.recover >= 0.0 && d.recover <= 120.0) { return "recover must be 0..120 seconds" }
     ""
@@ -215,34 +219,52 @@ pub fn GrassDesc.problem(d: GrassDesc) -> str {
 pub fn Grass.new(f: gfx.Frame, t: Turf, d: GrassDesc) -> Grass needs { rhi.Host } {
     let vis = rhi.VERTEX | rhi.FRAGMENT
     let grow_layout = rhi.layout([rhi.Slot.uniform(0, rhi.COMPUTE), rhi.Slot.read(1, rhi.COMPUTE), rhi.Slot.storage(2, rhi.COMPUTE), rhi.Slot.storage(3, rhi.COMPUTE), rhi.Slot.storage(4, rhi.COMPUTE)])
-    let draw_layout = rhi.layout([rhi.Slot.uniform(0, vis), rhi.Slot.read(1, rhi.VERTEX)])
-    let grow = rhi.shader("${gfx.PRELUDE}${WIND}${TURF}${GRASS_DATA}${GRASS_GROW}")
-    let draw = rhi.shader("${gfx.PRELUDE}${WIND}${far_light(false)}${TURF}${GRASS_DATA}${GRASS_DRAW}")
+    let draw_layout = rhi.layout([rhi.Slot.uniform(0, vis), rhi.Slot.read(1, if d.fine { vis } else { rhi.VERTEX })])
+    // Room for the blades of each bucket, near to far, then for flowers near and far.
+    let room: [u32; 6] = if d.fine { [131072, 524288, 1048576, 1048576, 8192, 24576] } else { [32768, 196608, 196608, 131072, 8192, 24576] }
+    let first: Vec<u32> = [0u32]
+    for n in room { first.push(first[first.len() - 1] + n) }
+    let caps = "const CAPS = array<u32, 6>(${listed(room)}); const BASES = array<u32, 6>(${listed(first[0..6])}); const FINE = ${d.fine};\n"
+    let grow = rhi.shader("${gfx.PRELUDE}${WIND}${TURF}${GRASS_DATA}${caps}${GRASS_GROW}")
+    let draw = rhi.shader(if d.fine { "${gfx.PRELUDE}${WIND}${TURF}${GRASS_DATA}${CURVE}${GRASS_FINE}${GRASS_FINE_DRAW}" } else { "${gfx.PRELUDE}${WIND}${far_light(false)}${TURF}${GRASS_DATA}${GRASS_DRAW}" })
     let cast = rhi.shader("${gfx.SHADOW_PRELUDE}${WIND}${TURF}${GRASS_DATA}${GRASS_CAST}")
     let params = rhi.buffer(80 + 64 + 16 + 512 + 512 + 384 + 16, rhi.BUF_UNIFORM | rhi.BUF_COPY_DST)
     let tiles = rhi.buffer(MAX_TILES * 16, rhi.BUF_STORAGE | rhi.BUF_COPY_DST)
-    let blades = rhi.buffer(589824 * 32, rhi.BUF_STORAGE)
+    let blades = rhi.buffer(first[6].to_u64() * 32, rhi.BUF_STORAGE)
     let args = rhi.buffer(128, rhi.BUF_STORAGE | rhi.BUF_INDIRECT | rhi.BUF_COPY_DST)
-    let caps: [(u64, u64); 6] = [(0u64, 32768u64), (32768u64, 196608u64), (229376u64, 196608u64), (425984u64, 131072u64), (557056u64, 8192u64), (565248u64, 24576u64)]
     let cell = 1.0 / d.density.sqrt()
     let draws: Vec<rhi.Pipeline> = []
-    let entries = ["vs0", "vs1", "vs2", "vs3", "flower", "flower_far"]
+    let entries = if d.fine { ["vs0", "vs0", "vs1", "vs2", "flower", "flower"] } else { ["vs0", "vs1", "vs2", "vs3", "flower", "flower_far"] }
     for k in 0..6u64 {
         draws.push(rhi.pipeline(rhi.PipelineDesc { vs: draw, fs: draw, vs_entry: entries[k].clone(), layouts: [f.layout, t.layout, draw_layout], topology: if k >= 4 { .Triangles } else { .TriangleStrip }, cull: .None, depth_format: gfx.DEPTH, samples: gfx.SAMPLES, targets: [rhi.Target { format: gfx.HDR }] }))
     }
+    let casts: Vec<rhi.Pipeline> = []
+    if d.fine {
+        let dark = rhi.shader("${gfx.SHADOW_PRELUDE}${WIND}${GRASS_DATA}${CURVE}${GRASS_FINE}${GRASS_FINE_CAST}")
+        for k in 0..6u64 { casts.push(rhi.pipeline(rhi.PipelineDesc { vs: dark, vs_entry: entries[k].clone(), layouts: [f.cast_layout, t.layout, draw_layout], topology: if k >= 4 { .Triangles } else { .TriangleStrip }, cull: .None, depth_format: gfx.DEPTH, depth_cmp: .Less, depth_bias: 2, depth_slope: 2.0 })) }
+    }
+    let corners: [u32; 8] = if d.fine { [50, 50, 16, 8, FLOWER_CORNERS, FLOWER_CORNERS, 5, 5] } else { [13, 7, 5, 3, 66, 12, 5, 5] }
+    let zero: Vec<u32> = []
+    for n in corners { for v in [n, 0u32, 0u32, 0u32] { zero.push(v) } }
+    // Each ring is sparser than the last and its blades wider, so cover stays the same.
+    let thin: [f32; 4] = if d.fine { [1.5, 1.4, 4.2, 3.4] } else { [2.2, 2.1, 5.6, 5.2] }
     Grass {
-        params, tiles, args, draws
-        args_zero: rhi.buffer_u32([13, 0, 0, 0, 7, 0, 0, 0, 5, 0, 0, 0, 3, 0, 0, 0, 66, 0, 0, 0, 12, 0, 0, 0, 5, 0, 0, 0, 5, 0, 0, 0], rhi.BUF_COPY_SRC)
+        params, tiles, args, draws, casts
+        args_zero: rhi.buffer_u32(zero, rhi.BUF_COPY_SRC)
         grow: rhi.compute(grow, "cs", [f.layout, t.layout, grow_layout])
         tread: rhi.compute(grow, "tread", [f.layout, t.layout, grow_layout])
         tick: rhi.compute(grow, "tick", [f.layout, t.layout, grow_layout])
         shade: rhi.pipeline(rhi.PipelineDesc { vs: cast, layouts: [f.cast_layout, t.layout, draw_layout], topology: .TriangleStrip, cull: .None, depth_format: gfx.DEPTH, depth_cmp: .Less, depth_bias: 2, depth_slope: 2.0 })
         grow_group: rhi.group(grow_layout, [rhi.Bind.buffer(0, params), rhi.Bind.buffer(1, tiles), rhi.Bind.buffer(2, blades), rhi.Bind.buffer(3, args), rhi.Bind.buffer(4, rhi.buffer(4 * (512 * 512 + 1), rhi.BUF_STORAGE))])
-        groups: [rhi.group(draw_layout, [rhi.Bind.buffer(0, params), rhi.Bind.range(1, blades, c.0 * 32, c.1 * 32)]) for c in caps]
-        // Each ring is sparser than the last and its blades wider, so cover stays the same.
-        rings: [(cell, 0.0f32, d.distance * 0.10, 1.0f32), (cell * 2.2, d.distance * 0.08, d.distance * 0.34, 2.1f32), (cell * 5.6, d.distance * 0.28, d.distance, 5.2f32), (0.30f32, 0.0f32, d.distance * 0.55, 1.0f32)]
-        desc: GrassDesc { blades: d.blades.clone(), flowers: d.flowers.clone(), density: d.density, distance: d.distance, recover: d.recover }
+        groups: [rhi.group(draw_layout, [rhi.Bind.buffer(0, params), rhi.Bind.range(1, blades, first[k].to_u64() * 32, room[k].to_u64() * 32)]) for k in 0..6u64]
+        rings: [(cell, 0.0f32, d.distance * 0.10, 1.0f32), (cell * thin[0], d.distance * 0.08, d.distance * 0.34, thin[1]), (cell * thin[2], d.distance * 0.28, d.distance, thin[3]), (0.30f32, 0.0f32, d.distance * 0.55, 1.0f32)]
+        desc: GrassDesc { blades: d.blades.clone(), flowers: d.flowers.clone(), density: d.density, distance: d.distance, recover: d.recover, fine: d.fine }
     }
+}
+fn listed(v: [u32]) -> str {
+    let s = ""
+    for x in v { s = if s == "" { "${x}u" } else { "$s, ${x}u" } }
+    s
 }
 /// Chooses the tiles to grow and sends the movers: spheres (xyz, radius) that press the grass aside, at most
 /// `MAX_MOVERS`. Call after `Frame.begin`.
@@ -303,8 +325,18 @@ pub fn Grass.compute(g: Grass, f: gfx.Frame, t: Turf, mut c: rhi.Cmd) {
     c.end()
 }
 /// Inside `Frame.begin_shadow(view)`, after `compute`: blades near the camera shade the ground and what stands in them.
-/// Only the first cascade is fine enough to show it; other views cost nothing.
+/// Only the first cascade is fine enough to show it; other views cost nothing. `GrassDesc.fine` uses two, and every blade within 30 m.
 pub fn Grass.cast(g: Grass, t: Turf, mut c: rhi.Cmd, view: u32) {
+    if g.desc.fine {
+        if view > 1 { return }
+        c.group(1, t.group)
+        for i in [0u64, 1, 2, 4, 5] {
+            c.pipeline(g.casts[i])
+            c.group(2, g.groups[i])
+            c.draw_indirect(g.args, i * 16)
+        }
+        return
+    }
     if view != 0 { return }
     c.pipeline(g.shade)
     c.group(1, t.group)
