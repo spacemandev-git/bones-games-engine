@@ -14,7 +14,7 @@ Every game builds natively and for the browser (WebGPU) from the same source. It
 | ![Generated people](site/img/crowd.webp) | ![A race car](site/img/race.webp) | ![A 2D platform game](site/img/plat.webp) |
 | `anim`: people made from numbers | `vehicle`: cars, boats, aircraft, tanks | `sprite`: whole 2D games |
 
-Every picture is a frame from the engine. More pictures, sounds and two games to play in the browser: [bloodandbones.dev](https://bloodandbones.dev/).
+Every picture is a frame from the engine. More pictures, sounds and eight scenes to play in the browser: [bloodandbones.dev](https://bloodandbones.dev/).
 
 **Contents:** [Quick start](#quick-start) · [Use it with your agent](#use-it-with-your-agent) · [The starter game](#the-starter-game) · [Features](#features) · [How agents work with it](#how-agents-work-with-it) · [Where it runs](#where-it-runs) · [Numbers](#numbers) · [Limits](#limits) · [Packages](#packages) · [Contributing](#contributing) · [Licence](#licence)
 
@@ -114,7 +114,7 @@ replays, playtests and rollback need. [A complete small game](skills/bones/refer
 
 ## Features
 
-Each name links to a one-screen README with the API by example, measured costs and limits. Each package has a demo in `games/NAME_demo`.
+Each name links to a README with the API by example, and with measured costs and limits where there are any. Most packages have a demo in `games/NAME_demo`.
 
 ### Rendering and light
 - **[gfx](engine/gfx/README.md)**: forward renderer in linear HDR with 4x MSAA. Up to 4096 lamps, sun and lamp shadows, clearcoat, sheen, glass and wet surfaces, bloom, depth of field, motion blur, automatic exposure, dynamic resolution.
@@ -139,6 +139,7 @@ Each name links to a one-screen README with the API by example, measured costs a
 
 ### Animation
 - **[anim](engine/anim/README.md)**: people and animals generated from numbers, walking on real ground without sliding, 30 ready moves, clips from text or glTF, blending, state machines, inverse kinematics.
+- **[cast](engine/cast/README.md)**: finished characters from text recipes: faces that blink, hands with fingers, hair, clothes and gear. They use every move of `anim`.
 
 ### Gameplay
 - **[logic](engine/logic/README.md)**: game state that can be saved, compared and replayed; input actions with rebinding; guards that see and hear; quests, dialogue, timers.
@@ -210,11 +211,12 @@ From start to finish: [docs/AGENTS_GUIDE.md](docs/AGENTS_GUIDE.md). Rules of thi
 
 | Platform | State |
 | --- | --- |
-| macOS, Apple silicon | Works. Everything here was made and measured on it. |
+| macOS, Apple silicon | Works. Most of the engine was made on it, and the numbers below are from it. |
 | Browser: Chromium | Works, through WebGPU. One thread. |
-| Linux, x86-64 and arm64 | Native: all 30 demos run on two NVIDIA cards (Vulkan), tried without a window so far. In Chromium, the ten heaviest demos ran three minutes each there without a GPU error. |
+| Linux, x86-64 and arm64 | Native: every demo runs on an NVIDIA GB10 (arm64) through Vulkan, most were also run on an RTX 5090 (x86-64). Tried without a window so far. Most run in Chromium there too: [docs/LINUX.md](docs/LINUX.md). |
 | Windows | No build yet. |
-| Other browsers, phones | Never tried. |
+| Browser: Safari's engine | The eight demos of the web site ran in WebKit on macOS 27 (M4 Max) without a GPU error; Safari itself has not been tried. It compiles shaders one at a time, so the first start of a demo can take a minute. |
+| Firefox, phones | No demo has run live there yet. |
 | Consoles | No. |
 
 ## Numbers
@@ -232,7 +234,7 @@ One Apple M4 with 10 cores, 1920 × 1080, **while many other programs were using
 | 10,000 walkers in a crowd | 1.3 to 2.2 ms a tick | all threads; 12 to 18 ms on one, as in a browser |
 | City with 4,125 buildings and 50,500 trees | 260 to 400 ms, once | to generate |
 | Rollback for two players | 4.9 KB/s each | simulated 120 ms round trip, 20 ms jitter, 5 % loss |
-| Starter game for the browser | 0.6 MB of wasm | not compressed |
+| Starter game for the browser | 2.8 MB of wasm | 1.1 MB with gzip |
 
 ## Limits
 
@@ -245,18 +247,18 @@ One Apple M4 with 10 cores, 1920 × 1080, **while many other programs were using
 - The first start of a game on a busy Mac can wait a minute or more while the system compiles shaders. The tools say what they wait for; later starts take seconds.
 - The language and the engine are young, and names still change.
 
-Each package README ends with its own limits.
+The package READMEs name further limits.
 
 ## Packages
 
-33 packages under `engine/`. Each depends only on the foundation ones and takes plain data from the others.
+35 packages under `engine/`. Most depend only on the foundation ones and take plain data from the others. `stage` and `cast` are built from several.
 
 | Group | Packages |
 | --- | --- |
 | Foundation | `rhi` graphics card and platform · `app` window, loop, input · `geo` meshes, ground, rays · `par` threads · `gfx` renderer |
 | Look | `sky` `gi` `mat` `vgeo` `vfx` |
-| World | `terrain` `foliage` `town` `city` `water` `scene` |
-| Motion | `phys` `vehicle` `cloth` `fluid` `anim` |
+| World | `terrain` `foliage` `town` `city` `water` `scene` `stage` |
+| Motion | `phys` `vehicle` `cloth` `fluid` `anim` `cast` |
 | Play | `logic` `nav` `net` |
 | Senses | `mixer` `ui` `sprite` `seq` |
 | Making | `model` `asset` `gltf` `agent` `hotload` |
