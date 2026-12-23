@@ -21,9 +21,9 @@ wgpu-native 29.0.1.1 never names `CopyDst` in what a surface can do, though it w
 | | |
 | --- | --- |
 | Works, and looks the same: at most 1 step of 255 apart in the pictures compared | `sprite`, `ui`, `puppet`, and what a `kit` game draws without a 3D scene: `sprite_demo`, `puppet_demo`, `start_tiles`, every widget of `ui_demo` |
-| Works, and looks nearly the same: 0.4 to 2 steps of 255 apart on average, from the list below | `gfx`, `sky`, `cast`, and still or gently moving `water`: `start_third`, `start_click`, `start_top`, `start_first`, `start_side`, `start_coop`; `start_world` too, which leaves out its meadow there |
+| Works, and looks nearly the same: 0.4 to 2 steps of 255 apart on average, from the list below | `gfx`, `sky`, `cast`, and still or gently moving `water`: `start_third`, `start_click`, `start_top`, `start_first`, `start_side`, `start_coop`, `start_split`; `start_world` too, which leaves out its meadow there |
 | Says that it needs WebGPU, while it loads | forests and grass (`foliage`), clusters of triangles (`vgeo`), `fluid`: `start_race`, `start_boat`, `start_flight` |
-| Tried in | Chromium 1248 on Linux, x86-64, NVIDIA, with keys, fingers and sound; Chromium 148 and the WebKit of Safari 27.3 on macOS, Apple GPU, the latter with keys, made-up fingers and sound; Safari in the simulator of iOS 27.2, without sound. In 3D: all seven starters above in Chromium, all but `start_coop` in both Safaris, `start_world` there before it had its meadow. **Not yet in Firefox or on a real phone** |
+| Tried in | Chromium 1248 on Linux, x86-64, NVIDIA, with keys, fingers and sound; Chromium 148 and the WebKit of Safari 27.3 on macOS, Apple GPU, the latter with keys, made-up fingers and sound; Safari in the simulator of iOS 27.2, without sound. In 3D: all eight starters above in Chromium, all but `start_coop` and `start_split` in both Safaris, `start_world` there before it had its meadow. **Not yet in Firefox or on a real phone** |
 
 - **Left out in 3D**: grass, particles from the GPU (fire, smoke, dust, sparks; their lights stay), light that bounces (`Gi`), soft edges of the four samples in very bright places, some
   steps of fog and clouds. Lamps, shadows, clouds, fog, exposure and bloom are there.
