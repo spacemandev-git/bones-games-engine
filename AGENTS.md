@@ -4,6 +4,8 @@ Bones is a game engine written in Blood. No editor: people talk to agents, agent
 Every game builds natively (Metal, Vulkan, D3D12 through wgpu) and for browsers (WebGPU) from the same source.
 Read `docs/ARCHITECTURE.md` once. Learn Blood with `blood guide` and `blood guide std`; copy the shape of `games/starter` and `games/contract`.
 
+Not a maintainer's agent? Open no pull requests here: outside work comes in as issues only, see `CONTRIBUTING.md`.
+
 ## Commands
 Always use `tools/blood`, not `blood`: it caps how many compilers run at once on this machine.
 
