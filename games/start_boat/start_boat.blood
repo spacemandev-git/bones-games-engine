@@ -163,9 +163,9 @@ fn Game.step(mut g: Game) {
     g.most = std.num.max(g.most, CARGO.len().to_u32() - left)
     for n in 1..=CARGO.len().to_u32() {
         g.k.agent.goal("crate $n", g.most >= n)
-        if CARGO.len().to_u32() - left + 1 == n { g.k.agent.marker("crate $n", g.target()) }
+        if g.most < n { g.k.agent.marker("crate $n", g.ahead()) }
     }
-    if left == 0 { g.k.agent.marker("harbour", g.dock.berth) }
+    g.k.agent.marker("harbour", g.ahead())
     g.k.agent.goal("harbour", g.result == "won")
     if g.k.actions.pressed("reset") { g.k.start() }
     if home { g.finish(true, "Safe in harbour") } else if s >= 1.0 { g.finish(false, "The storm is here") } else if g.hull <= 0.0 { g.finish(false, "Wrecked on the rocks") } else if g.over > 120 { g.finish(false, "Capsized") }
@@ -182,22 +182,30 @@ fn Game.hands(mut g: Game) -> vehicle.Helm {
     let push = (m.y + g.k.actions.value("levers")).clamp(-1.0, 1.0)
     if g.pilot < 0.5 || m.x != 0.0 || push != 0.0 { return vehicle.Helm { throttle: push, steer: m.x } }
     let to = g.target().sub(g.body.pos)
+    let off = vehicle.turn_to(g.body.heading(), g.course())
+    let speed = if off.abs() > 0.7 { 5.0 } else { (to.length() * 0.35).clamp(5.0, 15.0) }
+    vehicle.Helm { steer: (off * 1.6 + g.body.spin.y * 0.6).clamp(-1.0, 1.0), throttle: ((speed - g.body.speed()) * 0.35 + 0.25).clamp(-0.3, 1.0) }
+}
+/// The heading to the target, or the first one near it that stays in deep water.
+fn Game.course(g: Game) -> f32 {
+    let to = g.target().sub(g.body.pos)
     let want = to.x.atan2(-to.z)
-    // The first heading near the wanted one that stays in deep water.
     for turn in [0.0f32, 0.3, -0.3, 0.6, -0.6, 0.9, -0.9, 1.3, -1.3, 1.8, -1.8] {
         let clear = true
         for step in 1..6u32 {
             let d = step.to_f32() * 11.0
             if d < to.length() - 4.0 && g.land.height(g.body.pos.x + (want + turn).sin() * d, g.body.pos.z - (want + turn).cos() * d) > -2.5 { clear = false }
         }
-        if clear {
-            want += turn
-            break
-        }
+        if clear { return want + turn }
     }
-    let off = vehicle.turn_to(g.body.heading(), want)
-    let speed = if off.abs() > 0.7 { 5.0 } else { (to.length() * 0.35).clamp(5.0, 15.0) }
-    vehicle.Helm { steer: (off * 1.6 + g.body.spin.y * 0.6).clamp(-1.0, 1.0), throttle: ((speed - g.body.speed()) * 0.35 + 0.25).clamp(-0.3, 1.0) }
+    want
+}
+/// Where the playtester steers: on the course, a little ahead of the boat, as it follows markers that a vehicle never reaches. Close by, the target itself.
+fn Game.ahead(g: Game) -> math.Vec3 {
+    let (to, far) = (g.target(), 60.0f32)
+    if to.distance(g.body.pos) < far { return to }
+    let c = g.course()
+    g.body.pos.add(v3(c.sin() * far, 0.0, -c.cos() * far))
 }
 fn Game.finish(mut g: Game, won: bool, why: str) {
     g.result = if won { "won" } else { "lost: $why" }
@@ -278,7 +286,11 @@ pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
 pub fn main() -> u8 {
     provide { rhi.Host, rhi.Plat, std.tasks.PoolTasks } {
         let g = init()
-        while !g.k.app.quit { frame(mut g) }
+        let saves: Vec<Game> = []
+        while !g.k.app.quit {
+            frame(mut g)
+            agent.rewind(g.k.agent.wish(), mut g, mut saves)
+        }
         0
     }
 }
