@@ -89,7 +89,9 @@ a.screen(words, choices)          what stands on the screen, and what can be cli
 a.cue_at("bell", pos)             a sound with a place          a.says("bert", "Hello.", pos)     words with a place
 a.secret("chest")                 the handbook leaves it out    a.sight(30.0)                     how far one sees
 ```
-In browsers there are no senses and no promises, and the build holds none of their code.
+**Held by the game.** `a.busy("scene")` each tick while the game itself holds or carries the figure: a scene, a parachute, a long lift. The state then says `"busy":"scene"`, players are told, and nobody reports a figure that is stuck, falls or rises.
+
+In browsers there are no senses, no promises and no `busy`, and the build holds none of their code.
 
 **Promises.** `a.promise("coins are never lost", coins >= most)` each tick: something that must always be so. Those that did not hold stand in the state as `broken`, and players report them with the inputs that led there.
 

@@ -40,17 +40,17 @@ Averages of 8 seeds, each another world, paused clock; `still` gets 0 everywhere
 
 | Task | newcomer (near) | goals | random | explore | |
 | --- | --- | --- | --- | --- | --- |
-| `start_third` mill, third person | 1.00 finished, 32.0 s | 0.75, 61.4 s | 0 | 0 | |
-| `start_tiles` beacon, from above | 0.75 finished, 102.6 s | 0, 1.6 stars | 0, 1.5 stars | 0, 1.3 stars | solver 1.00, 12.5 s |
-| `start_click` hearth, mouse | 1.00 finished, 89.0 s | 0, 1.6 of 3 embers | 0, 0.63 embers | 0, 0.63 embers | |
+| `start_third` mill, third person | 1.00 finished, 31.6 s | 0.38, 120.1 s | 0 | 0 | the program of the guide 1.00, 26.5 s |
+| `start_tiles` beacon, from above | 0.75 finished, 110.2 s | 0, 2.5 stars | 0, 1.5 stars | 0, 1.3 stars | solver 1.00, 12.5 s |
+| `start_click` hearth, mouse | 1.00 finished, 89.9 s | 0.25, 2.5 of 3 embers | 0, 0.50 embers | 0, 0.63 embers | |
 
 | | |
 | --- | --- |
-| 104 runs of three games counted twice here, and once each on macOS (Apple chip), Linux (x86-64, no graphics card) and Linux (ARM) | the same bytes everywhere; 80 s to 6 min |
+| 104 runs of three games (bench 1, before these tables) counted twice here, and once each on macOS (Apple chip), Linux (x86-64, no graphics card) and Linux (ARM) | the same bytes everywhere; 80 s to 6 min |
 | 32 runs of `start_tiles`, played and counted | 15 s with 12 games at once |
 | one run with 1.9 million inputs and three other hostile files | counted or refused in 14 s, with the build |
-| a program that thinks 2 s for each answer, `start_third`, 5 seeds | fastest run 23.3 s on the live clock; the same program without the wait, paused: 12.4 s |
-| the solver, `start_tiles`, 5 seeds | live 13.5 s, paused 13.8 s |
+| a program that thinks 2 s for each answer, `start_third`, 5 seeds | fastest run 26.0 s on the live clock; the same program without the wait, paused: 12.9 s |
+| the solver, `start_tiles`, 5 seeds | live 13.9 s, paused 13.8 s |
 | `start_tiles` changed to be won after 1 s with 99 hearts | claimed finished 1, hearts 99; counted finished 0, hearts 0 |
 | 40 000 broken task files, 40 000 broken runs | refused with a sentence or read back the same; none stops the program |
 

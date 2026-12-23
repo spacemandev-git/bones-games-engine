@@ -9,14 +9,19 @@ You need a clone that is [set up](../README.md#quick-start), so that `tools/bloo
 That plays the task `mill` in 8 villages with five players that come with Bones, 4 games at once, and ends with this:
 ```
 start_third, task mill: Collect every coin in the village, then go to the windmill.
-180 s, clock paused, build 8b5de123fe0bb2d4, bench 1, Bones 0.1.0
+180 s, clock paused, build 791fbfa243d072e3, bench 2, Bones 0.1.0
 
    player    sees  runs  finished           time                         reward
-1  newcomer  near  8     1.00 ±0.00 (1, 1)  31.95 ±17.66 (14.35, 73.02)  11.00 ±0.00 (11, 11)
-1  goals     all   8     0.75 ±0.46 (1, 0)  61.39 ±73.60 (11.73, 180)    10.75 ±0.46 (11, 10)  tie with newcomer
-3  random    all   8     0.00 ±0.00 (0, 0)  180.00 ±0.00 (180, 180)      0.50 ±0.93 (2, 0)     behind by finished
-3  explore   all   8     0.00 ±0.00 (0, 0)  180.00 ±0.00 (180, 180)      0.00 ±0.00 (0, 0)     tie with random
-3  still     all   8     0.00 ±0.00 (0, 0)  180.00 ±0.00 (180, 180)      0.00 ±0.00 (0, 0)     tie with random
+1  newcomer  near  8     1.00 ±0.00 (1, 1)  31.64 ±17.90 (14.35, 73.47)  11.00 ±0.00 (11, 11)
+1  goals     all   8     0.38 ±0.52 (1, 0)  120.08 ±82.81 (13.95, 180)   10.38 ±0.52 (11, 10)  tie with newcomer
+3  explore   all   8     0.00 ±0.00 (0, 0)  180.00 ±0.00 (180, 180)      1.00 ±1.07 (2, 0)     behind newcomer by finished, in 8 of 8 seeds
+3  random    all   8     0.00 ±0.00 (0, 0)  180.00 ±0.00 (180, 180)      0.50 ±0.93 (2, 0)     tie with explore (all)
+3  still     all   8     0.00 ±0.00 (0, 0)  180.00 ±0.00 (180, 180)      0.00 ±0.00 (0, 0)     tie with explore (all)
+
+Average ±spread of single runs (best, worst). A lead that may be chance is a tie; more seeds decide it.
+random, seed 2: the game ended the round early: "fell out of the world"
+explore, seeds 6..8: the game ended the round early: "fell out of the world"
+goals, seeds 1, 3, 7: the game ended the round early: "fell out of the world"
 ```
 Every cell is the average, the spread of single runs, and the best and the worst run. `still` does nothing: what it gets, nobody has earned. `random` presses keys without looking: a player that does not beat it has learned nothing.
 **`newcomer` is the one to beat.** It plays with words such as `take` and `go`, and knows only what its figure notices. `goals` is told where everything is and finds every coin, but knows nothing of an order, and the mill counts only after the last coin. Where it does not finish, it wanders on until the time is up or it falls off the edge of the world.
@@ -44,7 +49,7 @@ for line in sys.stdin:
 ```
 tools/bones bench run start_third --yours "python3 me.py" --name me
 ```
-It finishes all 8 villages of the task, in @ME@ s on average, and 14 of 16 others (`--seeds 11..26`). The bench plays yours first, then ours: `--player newcomer` leaves the others out, and `--player still` nearly all.
+It finishes all 8 villages of the task, in 26.5 s on average, and 14 of 16 others (`--seeds 11..26`). The bench plays yours first, then ours: `--player newcomer` leaves the others out, and `--player still` nearly all.
 
 The first line it gets, shortened:
 ```
@@ -96,7 +101,7 @@ Goals, probes and rewards are what the game tells tools anyway: `agent.goal("bea
 ## Two clocks
 `paused`: the world stands still while the player thinks. It asks how well somebody decides. `--patience 60` limits one answer in seconds (120).
 `live`: the world goes on at 60 ticks a second, and an answer begins at the tick at which it comes. It asks how well somebody plays. Where a slow player stands still, glooms and rivals do not.
-A program that needed 2 s for each answer took 23.3 s for its fastest run of `start_third` on the live clock; without the wait and on the paused one it took 12.4 s.
+The program above, made to wait 2 s before each answer, took 26.0 s for its fastest run of `start_third` on the live clock; without the wait and on the paused one it took 12.9 s.
 Thinking time stands in the table for both and is never part of `time`.
 A `live` round lasts as long as its play: 8 rounds of 180 s, 4 at once, up to 6 minutes. `--clock live` is for your program; ours are always played on the task's clock, and since they need no time to think that costs them nothing.
 
@@ -211,5 +216,5 @@ The baseline `random` is played beside them. What counts is how much of the way 
 - **That your program is locked in.** `--yours` starts it with your rights. On a Mac, what it leaves running in the background goes on. Run programs of strangers in a container of your own.
 - **That a run was played by a machine or a person, or at human speed.** Any keys at any ticks are allowed, as fast as the game reads them.
 - **That a task measures what you care about.** Bench counts what the game declares. If a goal can be reached by a trick, the trick counts.
-- **The same score on every kind of computer.** 104 runs of the three starters gave the same scores to the last byte on macOS with an Apple chip, on Linux with x86-64 and on Linux with ARM, one of them without a graphics card. Windows has not been tried, and a game of yours may do what these do not; the table says when a run goes another way.
+- **The same score on every kind of computer.** 104 runs of the three starters, in the state before their last repairs, gave the same scores to the last byte on macOS with an Apple chip, on Linux with x86-64 and on Linux with ARM, one of them without a graphics card. Windows has not been tried, and a game of yours may do what these do not; the table says when a run goes another way.
 - **A fair live clock on a busy machine.** When the machine cannot keep up, the world waits, and the table says how long. Play `live` with few `--jobs`.
