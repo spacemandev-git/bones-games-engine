@@ -44,16 +44,16 @@ fn Squad.place(s: Squad, slot: math.Vec3) -> math.Vec3 {
 }
 /// Marches agents to a goal in formation, `gap` metres apart. The head waits for stragglers; places that would be in a
 /// wall are pulled in. Returns the squad's number, or `NOWHERE` when no agent is on the mesh; the same agents marching on
-/// keep their number.
+/// keep their number, and a squad all of whose agents left or do something else gives its number to a later one.
 pub fn Crowd.march(mut c: Crowd, m: Mesh, ids: [u32], goal: math.Vec3, shape: Formation, gap: f32) -> u32 {
     if ids.len() == 0 { return NOWHERE }
     let mid = math.Vec3.ZERO
     let speed = std.f32.INFINITY
     for i in ids {
         mid = mid.add(c.pos(i))
-        speed = speed.min(c.agents[i.to_u64()].body.speed)
+        speed = speed.min(c.agents[place_of(i)].body.speed)
     }
-    let filter = c.agents[ids[0].to_u64()].body.filter
+    let filter = c.agents[place_of(ids[0])].body.filter
     let f = c.filters[filter.to_u64()]
     let at = m.nearest(mid.scale(1.0 / ids.len().to_f32()), 6.0)
     if !at.found() { return NOWHERE }
@@ -62,10 +62,10 @@ pub fn Crowd.march(mut c: Crowd, m: Mesh, ids: [u32], goal: math.Vec3, shape: Fo
     let l = (to.x * to.x + to.z * to.z).sqrt().max(0.0001)
     let s = Squad { members: [], path, at, goal, face_x: to.x / l, face_z: to.z / l, speed: speed * 0.9, filter, changes: m.changes }
     // The same agents marching on keep their number.
-    let last = c.agents[ids[0].to_u64()]
+    let last = c.agents[place_of(ids[0])]
     let same = last.aim == .Slot && c.squads[last.of.to_u64()].members.len() == ids.len()
-    for i in ids { if c.agents[i.to_u64()].aim != .Slot || c.agents[i.to_u64()].of != last.of { same = false } }
-    let number = if same { last.of } else { c.squads.len().to_u32() }
+    for i in ids { if c.agents[place_of(i)].aim != .Slot || c.agents[place_of(i)].of != last.of { same = false } }
+    let number = if same { last.of } else { c.unled() }
     // Everybody takes the free place nearest to where they stand.
     let left: Vec<u32> = [i for i in ids]
     for k in 0..ids.len().to_u32() {
@@ -83,11 +83,24 @@ pub fn Crowd.march(mut c: Crowd, m: Mesh, ids: [u32], goal: math.Vec3, shape: Fo
         let _ = try left.swap_remove(best)
         s.members.push(id)
         c.set(id, .Slot, number, want)
-        c.agents[id.to_u64()].slot = slot
-        c.agents[id.to_u64()].plan = false
+        c.agents[place_of(id)].slot = slot
+        c.agents[place_of(id)].plan = false
     }
-    if same { c.squads[number.to_u64()] = s } else { c.squads.push(s) }
+    if number.to_u64() < c.squads.len() { c.squads[number.to_u64()] = s } else { c.squads.push(s) }
     number
+}
+/// A squad nobody marches in any more, or the next new one.
+fn Crowd.unled(c: Crowd) -> u32 {
+    for k in 0..c.squads.len() {
+        let led = false
+        for i in c.squads[k].members { led = led || c.marches(i, k) }
+        if !led { return k.to_u32() }
+    }
+    c.squads.len().to_u32()
+}
+fn Crowd.marches(c: Crowd, id: u32, squad: u64) -> bool {
+    let a = c.agents[place_of(id)]
+    a.id == id && a.doing != .Gone && a.aim == .Slot && a.of.to_u64() == squad
 }
 /// Has the head of a squad arrived?
 pub fn Crowd.marched(c: Crowd, squad: u32) -> bool {
@@ -110,8 +123,8 @@ fn Crowd.lead(mut c: Crowd, m: Mesh) {
         if c.squads[k].turn >= c.squads[k].path.turns.len() { continue }
         let (lag, n) = (0.0f32, 0.0f32)
         for i in c.squads[k].members {
-            let a = c.agents[i.to_u64()]
-            if a.aim != .Slot || a.of.to_u64() != k { continue }
+            if !c.marches(i, k) { continue }
+            let a = c.agents[place_of(i)]
             lag += a.on.pos.distance(c.squads[k].place(a.slot))
             n += 1.0
         }
