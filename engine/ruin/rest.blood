@@ -1,0 +1,73 @@
+namespace ruin
+
+// What lies on what stands presses on it. Rubble counts from the moment it lies still, also through other rubble below it.
+
+/// Seconds without moving after which something weighs on what is below, and ticks between two sums of it for one structure.
+const LIES: f32 = 0.2
+const SUMS: u32 = 8
+
+/// The standing piece under a place, whatever loose things lie between.
+fn Ruins.under(r: Ruins, w: phys.World, body: u32, p: math.Vec3) -> (u32, u32) {
+    let h = w.ray_if(p, UP.neg(), 4.0, phys.Filter { skip: body }) { id =>
+        let o = r.owner(id).role
+        o is .Standing || (o is .Other && w.mass(id) <= 0.0)
+    }
+    let .Some(hit) = h else { return (NOBODY, 0) }
+    let o = r.owner(hit.id)
+    if !(o.role is .Standing) || r.hollow(o) { return (NOBODY, 0) }
+    (o.site, r.at(w, hit.id, o, hit.pos).to_u32())
+}
+/// Marks the structure whose load is another one now.
+fn Ruins.laden(mut r: Ruins, site: u32) { if site != NOBODY && site.to_u64() < r.sites.len() { r.sites[site.to_u64()].laden = true } }
+/// Finds what came to lie on something or left it.
+fn Ruins.lie(mut r: Ruins, w: phys.World) {
+    for j in 0..r.loose.len() {
+        let q = r.loose[j]
+        if q.frozen { continue }
+        let quiet = !w.is_awake(q.body) || (w.velocity(q.body).length() < 0.05 && w.spin_of(q.body).length() < 0.2)
+        let still = if quiet { q.still + TICK } else { 0.0 }
+        r.loose[j].still = still
+        if still == 0.0 && q.on != NOBODY {
+            r.laden(q.on)
+            r.loose[j].on = NOBODY
+        } else if q.still < LIES && still >= LIES {
+            let on = r.under(w, q.body, w.position(q.body))
+            r.loose[j].on = on.0
+            r.loose[j].piece_on = on.1
+            r.laden(on.0)
+        }
+    }
+    for j in 0..r.slots.len() {
+        let body = r.slots[j].body
+        if body == NOBODY { continue }
+        let quiet = !w.is_awake(body) || (w.velocity(body).length() < 0.05 && w.spin_of(body).length() < 0.2)
+        let before = r.slots[j].still
+        r.slots[j].still = if quiet { before + TICK } else { 0.0 }
+        if !quiet && r.slots[j].on != NOBODY {
+            r.laden(r.slots[j].on)
+            r.slots[j].on = NOBODY
+        } else if before < LIES && r.slots[j].still >= LIES {
+            let on = r.under(w, body, w.center(body))
+            r.slots[j].on = on.0
+            r.slots[j].piece_on = on.1
+            r.laden(on.0)
+        }
+    }
+}
+/// Adds up what lies on the pieces of a structure.
+fn Ruins.sum_up(mut r: Ruins, w: phys.World, k: u64) {
+    for i in 0..r.sites[k].count { r.sites[k].truss.load[i] = 0.0 }
+    for q in r.loose { if q.on.to_u64() == k { r.sites[k].truss.load[q.piece_on.to_u64()] += r.sites[q.site.to_u64()].bits[q.piece.to_u64()].mass * EARTH } }
+    for s in r.slots { if s.body != NOBODY && s.on.to_u64() == k { r.sites[k].truss.load[s.piece_on.to_u64()] += w.mass(s.body) * EARTH } }
+}
+/// Lets new loads look for their way to the ground.
+fn Ruins.press(mut r: Ruins, w: phys.World) {
+    for k in 0..r.sites.len() {
+        if !r.sites[k].laden || (w.tick.to_u32() + k.to_u32()) % SUMS != 0 { continue }
+        r.sites[k].laden = false
+        r.sum_up(w, k)
+        r.sites[k].truss.burden()
+        r.sites[k].touched = true
+        r.wake_load(k)
+    }
+}

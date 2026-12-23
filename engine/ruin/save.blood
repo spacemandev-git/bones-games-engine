@@ -43,7 +43,7 @@ pub fn Ruins.snapshot(mut r: Ruins, mut w: phys.World) -> Vec<u8> {
     t.put(r.sites.len().to_u32())
     for s in r.sites {
         t.put(s.count.to_u32())
-        t.put((if s.touched { 1u32 } else { 0 }) | (if s.busy { 2 } else { 0 }) | (if s.torn { 4 } else { 0 }))
+        t.put((if s.touched { 1u32 } else { 0 }) | (if s.busy { 2 } else { 0 }) | (if s.torn { 4 } else { 0 }) | (if s.laden { 8 } else { 0 }))
         t.put(s.ticks)
         // A cell that was just hit still has its old shape in the world.
         for c in s.cells {
@@ -88,11 +88,18 @@ pub fn Ruins.snapshot(mut r: Ruins, mut w: phys.World) -> Vec<u8> {
         t.put(s.site)
         t.put(s.pieces.len().to_u32())
         for i in s.pieces { t.put(i) }
+        if s.body != NOBODY {
+            t.real(s.still)
+            t.id(s.on)
+            t.put(s.piece_on)
+        }
     }
     t.put(r.loose.len().to_u32())
     for l in r.loose {
         for x in [l.site, l.piece, l.body, if l.frozen { 1u32 } else { 0 }] { t.put(x) }
         t.real(l.still)
+        t.id(l.on)
+        t.put(l.piece_on)
     }
     // What a hit changed since the last step still has to wake the rubble beside it.
     t.put(if r.old { 0u32 } else { r.changed.len().to_u32() })
@@ -133,7 +140,8 @@ pub fn Ruins.restore(mut r: Ruins, mut w: phys.World, bytes: [u8]) -> str {
     for k in 0..r.sites.len() {
         let m = r.sites[k].count
         if t.next(most).to_u64() != m { return no }
-        let flags = t.next(8)
+        let flags = t.next(16)
+        r.sites[k].laden = flags & 8 != 0
         r.sites[k].touched = flags & 1 != 0
         r.sites[k].busy = flags & 2 != 0
         r.sites[k].torn = flags & 4 != 0
@@ -232,7 +240,11 @@ pub fn Ruins.restore(mut r: Ruins, mut w: phys.World, bytes: [u8]) -> str {
         if t.bad || (body != NOBODY) != (l.len() > 0) { return no }
         if body == NOBODY { continue }
         let _ = w.recompound(r.slots[i].shape, r.sites[site.to_u64()].parts(l))
-        r.slots[i] = Slot { shape: r.slots[i].shape, body, site, pieces: move l }
+        let still = t.next_real()
+        let on = t.next_id()
+        let piece_on = t.next(MOST_PIECES.to_u32())
+        if on != NOBODY && (on >= sites || piece_on.to_u64() >= r.sites[on.to_u64()].count) { return no }
+        r.slots[i] = Slot { shape: r.slots[i].shape, body, site, pieces: move l, still, on, piece_on }
         r.own(body, Owner { role: .Falling, site, k: i.to_u32() })
     }
     let count = t.next(1000000)
@@ -244,7 +256,11 @@ pub fn Ruins.restore(mut r: Ruins, mut w: phys.World, bytes: [u8]) -> str {
         let piece = t.next(r.sites[site.to_u64()].bits.len().to_u32())
         let body = t.next(0x1000000)
         let frozen = t.next(2) == 1
-        r.loose.push(Loose { site, piece, body, frozen, still: t.next_real() })
+        let still = t.next_real()
+        let on = t.next_id()
+        let piece_on = t.next(MOST_PIECES.to_u32())
+        if on != NOBODY && (on >= sites || piece_on.to_u64() >= r.sites[on.to_u64()].count) { return no }
+        r.loose.push(Loose { site, piece, body, frozen, still, on, piece_on })
         r.own(body, Owner { role: .Single, site, k: piece })
     }
     let boxes = t.next(1000000)
@@ -256,6 +272,7 @@ pub fn Ruins.restore(mut r: Ruins, mut w: phys.World, bytes: [u8]) -> str {
     if t.bad || t.at != t.w.len() { return no }
     let rest = w.restore(bytes[n * 4 + 4..bytes.len()])
     if !rest.is_empty() { return rest }
+    for k in 0..r.sites.len() { r.sum_up(w, k) }
     // Every body named must be there.
     for s in r.sites {
         for c in s.cells {

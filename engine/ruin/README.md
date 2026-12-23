@@ -45,6 +45,10 @@ from `cloth.fracture` in ten lines. `ruin` itself needs only `geo`, `phys` and `
 and brick in lumps, concrete round its iron. What hangs on to a sound neighbour stays in the wall as a ragged edge. How a piece breaks
 is one byte, so snapshots and `damage` hold it, and `view` cuts what it draws in the same places. `Make.split` is the strength.
 
+**Rubble weighs**: what has lain still for a fifth of a second presses on the piece below it, also through other rubble. Floors are made for
+1,500 N on a square metre and roofs for 500 (`Piece.bears` for your own), with a quarter to spare. An upper storey that comes down breaks
+the one below, and what goes through a floor leaves a hole.
+
 ## Measured
 
 `games/ruin_demo`: seven structures, 2,983 pieces. M4, native, release, other work on the machine; the best of three runs; whole step with `phys`.
@@ -64,6 +68,6 @@ An untouched snapshot of all of it has 9.6 KB. `Options.work` bounds the search 
 - Chips do not break again, and each structure has at most `Options.chips` of them. When more breaks than `live` allows, the pieces nearest to a blast go to dust.
 - A part of more than 90 pieces falls in several. Once all `slots` fall, the next pieces fall singly.
 - Structures are fixed to the ground of the world. For what moves, take `phys` bodies.
-- Loads are weight only: no wind, and debris on a floor does not press on it, though its impact does.
+- Loads are the weight of the structure and of its rubble: no wind, and bodies of the game that lie on a floor press only by their impact.
 - A round wall pushed inwards locks, as it does in life. Blasts shatter what is close; blows need more.
 - `hit` and `blast` belong before `step`, in the same order on every machine.
