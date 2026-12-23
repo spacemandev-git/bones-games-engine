@@ -15,8 +15,8 @@ const run = async bug => { const r = await playtest(own(bug), 'agent_demo', { ex
 /// Replays the input file of a finding on a fresh game.
 async function replay(f, bug) { const p = start(own(bug).session, 'agent_demo', { exe, size: '64x64', env: { BUG: bug }, paused: true }); try { const l = await Link.open(p.r), h = fromFile(readFileSync(f.script, 'utf8')); return await l.play(h.events, Math.max(1, f.history.t), { draw: 'none' }) } finally { forget(p.r) } }
 
-// Five at once: each starts up to eight games together, and a graphics driver opens them one after the other.
-describe('playtest', { concurrency: 5 }, () => {
+// Three at once, more are no faster: each starts up to eight games together, and a graphics driver opens them one after the other.
+describe('playtest', { concurrency: 3 }, () => {
   test('the healthy game passes and is won', async () => { const r = await run(''); assert.ok(r.ok, r.text); assert.equal(r.done.length, 2); assert.deepEqual(r.missed, []) })
   const want = { dead: ['dead control', /"dash" \(Shift\)/], softlock: ['soft lock', /no input changes anything/], fall: ['fell out of the world', /left the world/], stuck: ['stuck', /cannot leave \(\S+ \S+ -3[45]/], spike: ['frame spike', /slow frame/], gpu: ['GPU error', /bad handle/], silent: ['silent sound', /nothing was audible/], unreachable: ['goal not reached', /"finish"/], nan: ['broken number', /"player" became NaN/], random: ['not deterministic', /sweeper/], crash: ['crash', /bounds_check.*course\.blood/] }
   for (const [bug, [kind, text]] of Object.entries(want)) test(`BUG=${bug} is found as "${kind}", with a picture and a replay`, async () => {
