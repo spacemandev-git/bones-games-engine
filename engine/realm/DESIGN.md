@@ -117,7 +117,9 @@ pub fn Server.udp_send(to: u64, data) -> bool      // the UDP socket of the same
 pub fn Client.dial(url) -> Client;  .poll(now, mut messages: Vec<Vec<u8>>);  .send(data) -> bool;  .state() -> State;  .close(code, why);  .stop()
 pub enum State { Connecting, Open, Closing, Closed { code, why } }
 // needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Dns, std.tasks.Tasks, std.os.Libc }; Dep { name: "ws", caps: [.Net, .Clock, .Random, .Scheduler], allow_ffi: true }
-// `gate`: please add `.Scheduler` to the ws line of engine/realm/package.blood. It does no harm before ws uses threads; ws is pushed with them once `mmo` has it.
+// `gate`, please, now and in one go, for `ws` with threads waits for it (all of it is harmless with the present ws):
+//   engine/realm/package.blood: Dep { name: "ws", caps: [.Net, .Clock, .Random, .Scheduler] }
+//   engine/realm/serve.blood:   std.tasks.Tasks in the `needs` of Realm.listen and Realm.settle, and of whoever calls them
 ```
 
 ```blood
