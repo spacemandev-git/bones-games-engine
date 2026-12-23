@@ -1,27 +1,40 @@
 namespace sprite
 
 const SHEET: u32 = 2048
+/// Bytes of one page.
+const PAGE: u64 = 16_777_216
 /// A picture inside the shared sheet, in texels.
-@derive(Copy) pub struct Cell { pub x: f32 = 0.0, pub y: f32 = 0.0, pub w: f32 = 1.0, pub h: f32 = 1.0 }
+@derive(Copy) pub struct Cell { pub x: f32 = 0.0, pub y: f32 = 0.0, pub w: f32 = 1.0, pub h: f32 = 1.0, pub page: u32 = 0 }
 /// One white pixel, for bars, particles and rectangles of any colour.
 pub const DOT: u32 = 0
 /// A soft round blob 32 units wide, for glows and smoke.
 pub const SOFT: u32 = 1
 
-/// Every picture of the game in one 2048 x 2048 texture, so that all sprites draw at once. Cells are numbers.
+/// The place of a picture with its border, in pixels of a page.
+@derive(Copy) struct Room { x: u32 = 0, y: u32 = 0, w: u32 = 0, h: u32 = 0, page: u32 = 0 }
+/// Every picture of the game in pages of 2048 x 2048 pixels, layers of one texture, so that all sprites draw at once. Cells are numbers.
+/// A page is added when the last one is full; each takes 16 MB on the card and as much beside it.
 pub struct Sheet {
     pub cells: Vec<Cell> = []
+    /// The pages one behind the other.
     pixels: Vec<u8>
+    /// Where each cell keeps its pixels, for `drop`; parts of a cell have none of their own.
+    rooms: Vec<Room> = []
+    /// Rooms and numbers that were given back.
+    spare: Vec<Room> = []
+    unused: Vec<u32> = []
     x: u32 = 1
     y: u32 = 1
     row: u32 = 0
-    dirty0: u32 = 0
-    dirty1: u32 = 0
-    /// Set when a picture did not fit; the cell drawn instead is `DOT`.
+    /// First and last changed row of each page.
+    dirty: Vec<(u32, u32)>
+    /// The most pages there may be, up to 256.
+    pub most: u32 = 8
+    /// Set when a picture did not fit: it is larger than 2046 x 2046, or all pages are full. The cell drawn instead is `DOT`.
     pub full: bool = false
 }
 pub fn Sheet.new() -> Sheet {
-    let s = Sheet { pixels: Vec.filled((SHEET * SHEET * 4).to_u64(), 0u8) }
+    let s = Sheet { pixels: Vec.filled(PAGE, 0u8), dirty: [(0, 0)] }
     let dot = Art.new(3, 3)
     dot.rect(0, 0, 3, 3, ui.WHITE)
     let d = s.add(dot)
@@ -35,48 +48,133 @@ pub fn Sheet.new() -> Sheet {
     let _ = s.add(soft)
     s
 }
+/// How many pages there are.
+pub fn Sheet.pages(s: Sheet) -> u32 { s.dirty.len().to_u32() }
 /// Adds one picture and returns its cell.
-pub fn Sheet.add(mut s: Sheet, a: Art) -> u32 { s.pack(a, a.w, a.h)[0] }
+pub fn Sheet.add(mut s: Sheet, a: Art) -> u32 { s.pack(a, 0, 0, a.w, a.h) }
 /// Cuts a picture into frames of `w` x `h`, left to right, then down. Returns their cells in order.
-pub fn Sheet.add_grid(mut s: Sheet, a: Art, w: i32, h: i32) -> Vec<u32> { s.pack(a, w, h) }
-fn Sheet.pack(mut s: Sheet, a: Art, w: i32, h: i32) -> Vec<u32> {
+pub fn Sheet.add_grid(mut s: Sheet, a: Art, w: i32, h: i32) -> Vec<u32> {
     let out: Vec<u32> = []
-    for j in 0..a.h / h { for i in 0..a.w / w {
-        let (cw, ch) = (w.to_u32() + 2, h.to_u32() + 2)
-        if s.x + cw > SHEET {
-            s.x = 1
-            s.y += s.row
-            s.row = 0
-        }
-        if cw > SHEET || s.y + ch > SHEET {
-            s.full = true
-            out.push(DOT)
-            continue
-        }
-        // One pixel of border all round repeats the edge, so filtered and turned sprites do not bleed.
-        for y in 0..ch.to_i32() { for x in 0..cw.to_i32() {
-            let (u, v) = (i * w + std.num.clamp(x - 1, 0, w - 1), j * h + std.num.clamp(y - 1, 0, h - 1))
-            let c = a.get(u, v)
-            if c.a <= 0.0 {
-                // Clear pixels take a neighbour's colour, or smooth edges would look dirty.
-                for d in [(1i32, 0i32), (-1, 0), (0, 1), (0, -1)] {
-                    let o = a.get(u + d.0, v + d.1)
-                    if o.a > 0.0 { c = o.alpha(0.0) }
-                }
-            }
-            let at = (((s.y + y.to_u32()) * SHEET + s.x + x.to_u32()) * 4).to_u64()
-            let p = c.pack()
-            for k in 0..4u64 { s.pixels[at + k] = (p >> (k * 8).to_u32() & 255).to_u8() }
-        } }
-        if s.dirty1 == 0 { s.dirty0 = s.y }
-        s.dirty0 = std.num.min(s.dirty0, s.y)
-        s.dirty1 = std.num.max(s.dirty1, s.y + ch)
-        out.push(s.cells.len().to_u32())
-        s.cells.push(Cell { x: (s.x + 1).to_f32(), y: (s.y + 1).to_f32(), w: w.to_f32(), h: h.to_f32() })
-        s.x += cw
-        s.row = std.num.max(s.row, ch)
-    } }
+    for j in 0..a.h / h { for i in 0..a.w / w { out.push(s.pack(a, i * w, j * h, w, h)) } }
     out
+}
+/// A rectangle inside a cell as a cell of its own, in pixels from the cell's top left. It costs no room and goes when its cell is dropped.
+pub fn Sheet.part(mut s: Sheet, cell: u32, r: ui.Rect) -> u32 {
+    let c = s.cells[cell.to_u64()]
+    let (x, y) = (r.x.clamp(0.0, c.w), r.y.clamp(0.0, c.h))
+    s.keep(Cell { x: c.x + x, y: c.y + y, w: r.w.clamp(0.0, c.w - x), h: r.h.clamp(0.0, c.h - y), page: c.page }, Room {})
+}
+/// Gives cells back: their numbers and their room go to pictures added later. For art that changes while the game runs.
+pub fn Sheet.drop(mut s: Sheet, cells: [u32]) {
+    for c in cells {
+        let i = c.to_u64()
+        // The two that are always there stay, and nothing is given back twice.
+        if c <= SOFT || i >= s.cells.len() || s.unused.contains(c) { continue }
+        if s.rooms[i].w > 0 { s.spare.push(s.rooms[i]) }
+        s.rooms[i] = Room {}
+        s.cells[i] = s.cells[0]
+        s.unused.push(c)
+    }
+}
+fn Sheet.keep(mut s: Sheet, c: Cell, r: Room) -> u32 {
+    if s.unused.len() > 0 {
+        let n = s.unused[s.unused.len() - 1]
+        s.unused.truncate(s.unused.len() - 1)
+        s.cells[n.to_u64()] = c
+        s.rooms[n.to_u64()] = r
+        return n
+    }
+    s.cells.push(c)
+    s.rooms.push(r)
+    (s.cells.len() - 1).to_u32()
+}
+/// A place for `w` x `h` pixels: the smallest one given back that is large enough, else the next free one.
+fn Sheet.find_room(mut s: Sheet, w: u32, h: u32) -> Option<Room> {
+    if w > SHEET - 1 || h > SHEET - 1 { return .None }
+    let best: Option<u64> = .None
+    for i in 0..s.spare.len() {
+        let q = s.spare[i]
+        if q.w < w || q.h < h { continue }
+        if best is .Some(b) && s.spare[b].w * s.spare[b].h <= q.w * q.h { continue }
+        best = .Some(i)
+    }
+    if best is .Some(b) {
+        let q = s.spare[b]
+        s.spare.swap(b, s.spare.len() - 1)
+        s.spare.truncate(s.spare.len() - 1)
+        return .Some(q)
+    }
+    if s.x + w > SHEET {
+        s.x = 1
+        s.y += s.row
+        s.row = 0
+    }
+    if s.y + h > SHEET {
+        if s.pages() >= std.num.min(s.most, 256) { return .None }
+        s.pixels.append_move(Vec.filled(PAGE, 0u8))
+        s.dirty.push((0, 0))
+        s.x = 1
+        s.y = 1
+        s.row = 0
+    }
+    let r = Room { x: s.x, y: s.y, w, h, page: s.pages() - 1 }
+    s.x += w
+    s.row = std.num.max(s.row, h)
+    .Some(r)
+}
+/// Copies `w` x `h` pixels at `left`, `top` of a picture into the sheet.
+fn Sheet.pack(mut s: Sheet, a: Art, left: i32, top: i32, w: i32, h: i32) -> u32 {
+    let (cw, ch) = (w.to_u32() + 2, h.to_u32() + 2)
+    if w < 1 || h < 1 { return DOT }
+    let .Some(room) = s.find_room(cw, ch) else {
+        s.full = true
+        return DOT
+    }
+    let base = room.page.to_u64() * PAGE
+    let line = a.w.to_u64()
+    let last = (a.h.to_u64() - 1) * line
+    // One pixel of border all round repeats the edge, so filtered and turned sprites do not bleed.
+    for y in 0..ch.to_i32() {
+        let v = (top + std.num.clamp(y - 1, 0, h - 1)).to_u64() * line
+        for x in 0..cw.to_i32() {
+            let u = (left + std.num.clamp(x - 1, 0, w - 1)).to_u64()
+            let from = (v + u) * 4
+            if a.px[from + 3] == 0 {
+                // Clear pixels take a neighbour's colour, or smooth edges would look dirty.
+                if u + 1 < line && a.px[from + 7] > 0 { from += 4 }
+                let own = (v + u) * 4
+                if u > 0 && a.px[own - 1] > 0 { from = own - 4 }
+                if v < last && a.px[own + line * 4 + 3] > 0 { from = own + line * 4 }
+                if v > 0 && a.px[own - line * 4 + 3] > 0 { from = own - line * 4 }
+                let at = base + (((room.y + y.to_u32()) * SHEET + room.x + x.to_u32()) * 4).to_u64()
+                for k in 0..3u64 { s.pixels[at + k] = a.px[from + k] }
+                s.pixels[at + 3] = 0
+                continue
+            }
+            let at = base + (((room.y + y.to_u32()) * SHEET + room.x + x.to_u32()) * 4).to_u64()
+            for k in 0..4u64 { s.pixels[at + k] = a.px[from + k] }
+        }
+    }
+    let d = s.dirty[room.page.to_u64()]
+    s.dirty[room.page.to_u64()] = if d.1 == 0 { (room.y, room.y + ch) } else { (std.num.min(d.0, room.y), std.num.max(d.1, room.y + ch)) }
+    s.keep(Cell { x: (room.x + 1).to_f32(), y: (room.y + 1).to_f32(), w: w.to_f32(), h: h.to_f32(), page: room.page }, room)
+}
+
+/// A picture that is stretched while its corners keep their size: panels, bars, speech bubbles, platforms.
+@derive(Copy) pub struct Nine { first: u32, cols: [f32; 3], rows: [f32; 3] }
+/// Cuts a cell for `Batch.nine`: how many pixels stay as they are at the left, top, right and bottom.
+pub fn Sheet.nine(mut s: Sheet, cell: u32, l: f32, t: f32, r: f32, b: f32) -> Nine {
+    let c = s.cells[cell.to_u64()]
+    let (x0, y0) = (l.clamp(0.0, c.w), t.clamp(0.0, c.h))
+    let (x1, y1) = ((c.w - r).clamp(x0, c.w), (c.h - b).clamp(y0, c.h))
+    let (xs, ys): ([f32; 4], [f32; 4]) = ([0.0, x0, x1, c.w], [0.0, y0, y1, c.h])
+    // Numbers in a row, so none that were given back.
+    let first = s.cells.len().to_u32()
+    for j in 0..3u64 { for i in 0..3u64 {
+        s.cells.push(Cell { x: c.x + xs[i], y: c.y + ys[j], w: xs[i + 1] - xs[i], h: ys[j + 1] - ys[j], page: c.page })
+        s.rooms.push(Room {})
+    } }
+    Nine { first, cols: [x0, x1 - x0, c.w - x1], rows: [y0, y1 - y0, c.h - y1] }
 }
 
 /// Frames shown one after another.

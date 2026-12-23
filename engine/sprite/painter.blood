@@ -50,21 +50,21 @@ fn wall(t: vec2f) -> f32 { return (textureSampleLevel(field, smooth_, t * view.f
 """
 const SPRITES: str = """
 struct Item { box: vec4f, turn: vec2f, tint: u32, more: u32, uv0: u32, uv1: u32, foot: vec2f };
-@group(0) @binding(2) var sheet: texture_2d<f32>;
+@group(0) @binding(2) var sheet: texture_2d_array<f32>;
 @group(0) @binding(3) var<storage, read> items: array<Item>;
 @group(0) @binding(4) var lit: texture_2d<f32>;
 @group(0) @binding(5) var pick: sampler;
-struct O { @builtin(position) p: vec4f, @location(0) uv: vec2f, @location(1) light: vec2f, @location(2) @interpolate(flat) tint: vec4f, @location(3) @interpolate(flat) more: vec2f, @location(4) @interpolate(flat) soft: u32 };
+struct O { @builtin(position) p: vec4f, @location(0) uv: vec2f, @location(1) light: vec2f, @location(2) @interpolate(flat) tint: vec4f, @location(3) @interpolate(flat) more: vec2f, @location(4) @interpolate(flat) soft: u32, @location(5) @interpolate(flat) page: u32 };
 @vertex fn vs(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> O {
   let t = items[i]; let c = vec2f(f32((0x32u >> v) & 1u), f32((0x2cu >> v) & 1u)); let q = (c * 2.0 - 1.0) * t.box.zw;
   let w = t.box.xy + vec2f(q.x * t.turn.x - q.y * t.turn.y, q.x * t.turn.y + q.y * t.turn.x);
   let a = vec2f(f32(t.uv0 & 0xffffu), f32(t.uv0 >> 16u)); let b = vec2f(f32(t.uv1 & 0xffffu), f32(t.uv1 >> 16u));
   let at = select(w, t.foot, (t.more & 0x10000u) != 0u); let k = unpack4x8unorm(t.tint);
-  return O(clip(w), mix(a, b, c) / 2048.0, (at - view.at.xy) * view.at.zw, vec4f(linear(k.rgb), k.a), vec2f(f32(t.more & 255u) / 63.75, f32((t.more >> 8u) & 255u) / 255.0), t.more & 0x20000u);
+  return O(clip(w), mix(a, b, c) / 2048.0, (at - view.at.xy) * view.at.zw, vec4f(linear(k.rgb), k.a), vec2f(f32(t.more & 255u) / 63.75, f32((t.more >> 8u) & 255u) / 255.0), t.more & 0x20000u, t.more >> 24u);
 }
 @fragment fn fs(o: O) -> @location(0) vec4f {
   // A glow that is enlarged while things glide would show its few pixels as steps.
-  var t = textureSampleLevel(sheet, pick, o.uv, 0.0); if (o.soft != 0u) { t = textureSampleLevel(sheet, smooth_, o.uv, 0.0); } t *= o.tint; if (t.a < 0.004) { discard; }
+  var t = textureSampleLevel(sheet, pick, o.uv, o.page, 0.0); if (o.soft != 0u) { t = textureSampleLevel(sheet, smooth_, o.uv, o.page, 0.0); } t *= o.tint; if (t.a < 0.004) { discard; }
   let light = textureSampleLevel(lit, smooth_, o.light, 0.0).rgb * (1.0 - min(o.more.x, 1.0)) + o.more.x;
   return vec4f(mix(t.rgb, vec3f(1.0), o.more.y) * light * t.a, t.a);
 }
@@ -105,6 +105,8 @@ pub struct Painter {
     item_cap: u64 = 4096
     lamps: rhi.Buffer
     sheet: rhi.Texture
+    pages: rhi.View
+    page_count: u32 = 1
     field: rhi.Texture
     field_w: u32 = 1
     field_h: u32 = 1
@@ -139,25 +141,28 @@ pub struct Painter {
 const LAMPS: u64 = 256
 const BLOOMS: u64 = 4
 fn target(w: u32, h: u32, f: rhi.Format) -> rhi.TextureDesc { rhi.TextureDesc { w, h, format: f, usage: rhi.TEX_BIND | rhi.TEX_RENDER } }
+fn paged(n: u32) -> rhi.Texture needs { rhi.Host } { rhi.texture(rhi.TextureDesc { w: SHEET, h: SHEET, layers: n, format: rhi.Format.RGBA8_SRGB, usage: rhi.TEX_BIND | rhi.TEX_COPY_DST }) }
 pub fn Painter.new() -> Painter needs { rhi.Host } {
     let f = rhi.FRAGMENT
     let both = rhi.VERTEX | f
     let hdr = rhi.Format.RGBA16F
     let light_layout = rhi.layout([rhi.Slot.uniform(0, both), rhi.Slot.sampler(1, f), rhi.Slot.texture(2, f, .D2), rhi.Slot.read(3, both)])
-    let sprite_layout = rhi.layout([rhi.Slot.uniform(0, both), rhi.Slot.sampler(1, f), rhi.Slot.texture(2, f, .D2), rhi.Slot.read(3, rhi.VERTEX), rhi.Slot.texture(4, f, .D2), rhi.Slot.sampler(5, f)])
+    let sprite_layout = rhi.layout([rhi.Slot.uniform(0, both), rhi.Slot.sampler(1, f), rhi.Slot.texture(2, f, .D2Array), rhi.Slot.read(3, rhi.VERTEX), rhi.Slot.texture(4, f, .D2), rhi.Slot.sampler(5, f)])
     let finish_layout = rhi.layout([rhi.Slot.uniform(0, both), rhi.Slot.sampler(1, f), rhi.Slot.texture(2, f, .D2), rhi.Slot.texture(3, f, .D2), rhi.Slot.texture(4, f, .D2)])
     let l = rhi.shader("$COMMON$LIGHTS")
     let s = rhi.shader("$COMMON$SPRITES")
     let e = rhi.shader("$COMMON$FINISH")
     let field = rhi.texture(rhi.TextureDesc { w: 1, h: 1, format: rhi.Format.RG8, usage: rhi.TEX_BIND | rhi.TEX_COPY_DST })
     rhi.write_texture(field, rhi.Region { w: 1, h: 1 }, 2, [255u8, 255])
+    let sheet = paged(1)
     Painter {
         smooth: rhi.sampler(rhi.SamplerDesc {})
         nearest: rhi.sampler(rhi.SamplerDesc { linear: false })
         uni: rhi.buffer(112, rhi.BUF_UNIFORM | rhi.BUF_COPY_DST)
         items: rhi.buffer(4096 * INST * 4, rhi.BUF_STORAGE | rhi.BUF_COPY_DST)
         lamps: rhi.buffer(LAMPS * 48, rhi.BUF_STORAGE | rhi.BUF_COPY_DST)
-        sheet: rhi.texture(rhi.TextureDesc { w: SHEET, h: SHEET, format: rhi.Format.RGBA8_SRGB, usage: rhi.TEX_BIND | rhi.TEX_COPY_DST })
+        sheet
+        pages: rhi.view(sheet, rhi.ViewDesc { dim: .D2Array })
         field
         light_layout
         sprite_layout
@@ -208,7 +213,7 @@ fn Painter.bind(mut p: Painter) needs { rhi.Host } {
         for g in p.reads { rhi.destroy_group(g) }
     }
     p.light_group = rhi.group(p.light_layout, [rhi.Bind.buffer(0, p.uni), rhi.Bind.sampler(1, p.smooth), rhi.Bind.texture(2, p.field), rhi.Bind.buffer(3, p.lamps)])
-    p.sprite_group = rhi.group(p.sprite_layout, [rhi.Bind.buffer(0, p.uni), rhi.Bind.sampler(1, p.smooth), rhi.Bind.texture(2, p.sheet), rhi.Bind.buffer(3, p.items), rhi.Bind.texture(4, p.lit), rhi.Bind.sampler(5, if p.pixel { p.nearest } else { p.smooth })])
+    p.sprite_group = rhi.group(p.sprite_layout, [rhi.Bind.buffer(0, p.uni), rhi.Bind.sampler(1, p.smooth), rhi.Bind.view(2, p.pages), rhi.Bind.buffer(3, p.items), rhi.Bind.texture(4, p.lit), rhi.Bind.sampler(5, if p.pixel { p.nearest } else { p.smooth })])
     p.reads = []
     for i in 0..BLOOMS + 2 {
         let src = if i == 0 || i == BLOOMS + 1 { p.scene } else { p.levels[i - 1] }
@@ -233,11 +238,23 @@ pub fn Painter.draw(mut p: Painter, mut b: Batch, sky: Sky, mut cmd: rhi.Cmd) ne
         p.items = rhi.buffer(p.item_cap * INST * 4, rhi.BUF_STORAGE | rhi.BUF_COPY_DST)
         p.stale = true
     }
+    if b.sheet.pages() != p.page_count {
+        // One more page means another texture, and every page goes there again.
+        rhi.destroy_view(p.pages)
+        rhi.destroy_texture(p.sheet)
+        p.page_count = b.sheet.pages()
+        p.sheet = paged(p.page_count)
+        p.pages = rhi.view(p.sheet, rhi.ViewDesc { dim: .D2Array })
+        for d in mut b.sheet.dirty { d = (0, SHEET) }
+        p.stale = true
+    }
     if p.stale { p.bind() }
-    let (y0, y1) = (b.sheet.dirty0, b.sheet.dirty1)
-    if y1 > 0 {
-        rhi.write_texture(p.sheet, rhi.Region { y: y0, w: SHEET, h: y1 - y0 }, SHEET * 4, b.sheet.pixels[(y0 * SHEET * 4).to_u64()..(y1 * SHEET * 4).to_u64()])
-        b.sheet.dirty1 = 0
+    for z in 0..p.page_count {
+        let (y0, y1) = b.sheet.dirty[z.to_u64()]
+        if y1 == 0 { continue }
+        let at = z.to_u64() * PAGE
+        rhi.write_texture(p.sheet, rhi.Region { y: y0, z, w: SHEET, h: y1 - y0 }, SHEET * 4, b.sheet.pixels[at + (y0 * SHEET * 4).to_u64()..at + (y1 * SHEET * 4).to_u64()])
+        b.sheet.dirty[z.to_u64()] = (0, 0)
     }
     b.sort()
     if n > 0 { rhi.write_u32(p.items, 0, b.out) }
