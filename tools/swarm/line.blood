@@ -15,6 +15,8 @@ struct Line {
     mask: net.Rng
     down: u64 = 0
     up: u64 = 0
+    /// Packets that came out of the socket.
+    came: u64 = 0
     /// The other side's reason for hanging up.
     why: str = ""
 }
@@ -52,6 +54,8 @@ fn call_from(web: bool, port: u16, from: u32, mut why: str) -> Option<std.os.Fd>
 }
 /// A connection that is on its way: EINPROGRESS is 115 on Linux and 36 on macOS.
 fn begun(kind: std.sys.IoKind) -> bool { kind is .WouldBlock || kind is .Other(115) || kind is .Other(36) }
+/// macOS may say that a connection stands a moment before anything can be written to it: ENOTCONN is 57 there.
+fn Line.early(l: Line, kind: std.sys.IoKind) -> bool { l.stage is .Asking && kind is .Other(57) }
 fn Line.begin(mut l: Line) {
     l.rx.clear()
     l.tx.clear()
@@ -87,7 +91,7 @@ fn Line.put(mut l: Line, fd: std.os.Fd, data: [u8]) -> bool needs { std.sys.Net 
 fn Line.drain(mut l: Line, fd: std.os.Fd) -> bool needs { std.sys.Net } {
     if l.tx.is_empty() || l.stage is .Calling { return true }
     let n = std.sys.Net.send_from(fd, l.tx, 0) catch { std.sys.IoError { kind, .. } => {
-        if kind is .WouldBlock { return true }
+        if kind is .WouldBlock || l.early(kind) { return true }
         l.gone(kind.message())
         return false
     } }
@@ -129,8 +133,8 @@ fn Line.receive(mut l: Line, fd: std.os.Fd, now: u64, mut got: Vec<Vec<u8>>) -> 
         }
         for _ in 0..8u32 {
             let n = std.sys.Net.recv_upto(fd, mut l.rx, 65536) catch { std.sys.IoError { kind, .. } => {
-                if !(kind is .WouldBlock) { l.gone(kind.message()) }
-                alive = kind is .WouldBlock
+                alive = kind is .WouldBlock || l.early(kind)
+                if !alive { l.gone(kind.message()) }
                 break
             } }
             if n == 0 {
@@ -151,6 +155,7 @@ fn Line.receive(mut l: Line, fd: std.os.Fd, now: u64, mut got: Vec<Vec<u8>>) -> 
                 break
             } }
             l.down += n + 28
+            l.came += 1
             if l.calm { got.push(l.rx.view_of().to_vec()) } else { l.sea.send(now, 0, 1, l.rx) }
         }
     }

@@ -19,6 +19,8 @@ pub struct Online {
     pub now: u64 = 0
     /// For viewers: `show.key.code()` is what they need, `Online.present` sends.
     pub show: Show
+    /// The hand-over of grafts, if there is one: see `lend` and `answer`.
+    pub files: Vec<Files> = []
     told: str = ""
     last: f64 = 0.0
     frame_due: f64 = 0.0
@@ -70,7 +72,16 @@ pub fn Online.begin(mut o: Online) -> f32 needs { rhi.Net, rhi.Plat } {
             }
         }
         o.now = ms.to_u64()
-        x.pump(mut o.room, o.now)
+        let now = o.now
+        x.drain(now) { from, data =>
+            o.room.receive(now, from, data)
+            for f in mut o.files { f.room.receive(now, from, data) }
+        }
+        o.room.update(now)
+        for f in mut o.files {
+            f.room.update(now)
+            f.step()
+        }
         if x.refused != o.told {
             o.told = x.refused.clone()
             if !o.told.is_empty() { rhi.Plat.log("net: the relay says: ${o.told}") }
@@ -98,15 +109,37 @@ pub fn Online.end(mut o: Online) needs { rhi.Net } {
     let w = std.mem.replace(mut o.wire, Option<Wire>.None)
     if w is .Some(x) {
         x.flush(mut o.room, o.now)
+        for f in mut o.files { x.flush(mut f.room, o.now) }
         o.wire = .Some(x)
     } else {
         o.room.flush(o.now)
         o.room.out.clear()
     }
 }
+/// Host: hands its grafts to guests who agree. `goods` holds the packed file for each of the room's `extras`. False when one is larger than
+/// `MAX_FILE`: those must find their own way.
+pub fn Online.lend(mut o: Online, move goods: Vec<Vec<u8>>) -> bool needs { rhi.Net } {
+    for g in goods { if g.len() > MAX_FILE { return false } }
+    o.files = [Files.lend(o.room.desc, o.room.code, move goods, entropy(), o.now)]
+    true
+}
+/// Guest: what the player said to the question of `room.offer`. After a yes the host's grafts come, and this gives true: look at
+/// `files[0].done()` and `files[0].failed` in the frames that follow. There is no other way to get them, and a yes that comes before
+/// anybody can have read the question does not count, nor one in a browser whose address plays by itself: anybody can write a link.
+pub fn Online.answer(mut o: Online, yes: bool) -> bool needs { rhi.Net, rhi.Plat } {
+    if !yes { o.room.wanted = [] }
+    if rhi.Plat.is_web() != 0 { for key in ["BONES_SCRIPT", "BONES_REPLAY"] { if !setting(key).is_empty() { return false } } }
+    if !yes || !o.room.was_asked() { return false }
+    o.files = [Files.fetch(o.room.desc, o.room.code, o.room.wanted, entropy(), o.now)]
+    true
+}
 /// Says goodbye, so nobody has to wait for a timeout.
 pub fn Online.leave(mut o: Online) needs { rhi.Net } {
     o.room.leave()
+    for f in mut o.files {
+        f.room.leave()
+        o.room.out.append_move(std.mem.take(mut f.room.out))
+    }
     // Goodbyes are not repeated once we are gone, so send a few.
     let w = std.mem.replace(mut o.wire, Option<Wire>.None)
     if w is .Some(x) {

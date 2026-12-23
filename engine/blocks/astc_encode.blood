@@ -1,0 +1,579 @@
+namespace blocks
+
+/// Compresses RGBA pixels as ASTC with blocks of `side` x `side` pixels: 4 (8 bits a pixel), 6 (3.6) or 8 (2).
+/// Normals come back as x in red and y in alpha, a mask in red, green and blue.
+pub fn encode_astc(pixels: [u8], w: u64, h: u64, side: u64, kind: Kind, effort: Effort) -> Blocks needs { std.tasks.Tasks } fails { Bad } {
+    check(pixels, w, h)?
+    let format: Format = match side { 4 => .Astc4x4, 6 => .Astc6x6, 8 => .Astc8x8, _ => fail Bad { message: "ASTC blocks of $side x $side pixels are not made here: use 4, 6 or 8" } }
+    let channels: u64 = match kind { .Mask => 1, .Normal => 2, .Color | .Data => 3, .ColorAlpha => 4 }
+    let fine = effort == .Fine
+    let a = Astc.new(side, channels, kind.srgb(), fine)
+    let data: Vec<u8> = Vec.filled(format.size(w, h), 0u8)
+    par.chunks(mut data, format.across(w) * 16) { y, mut row =>
+        let k = Work.new()
+        for x in 0..row.len() / 16 {
+            let b = if k.load(a, pixels, w, h, x * side, y * side) { k.plain(a) } else { k.squeeze(a, fine) }
+            put_little(mut row, x * 16, b.lo)
+            put_little(mut row, x * 16 + 8, b.hi)
+        }
+    }
+    Blocks { format, srgb: kind.srgb(), w, h, data }
+}
+@inline fn put_little(mut b: [u8], at: u64, v: u64) { for i in 0..8u64 { b[at + i] = ((v >> (i * 8)) & 255).to_u8() } }
+
+/// The best block so far, as numbers yet to be packed.
+struct Best {
+    err: f32
+    plan: Plan
+    seed: u64
+    /// The channel of the second plane.
+    apart: u64
+    /// The two colours of each part, four channels each, and the ranks of the weights.
+    ends: [f32; 16]
+    ranks: [u8; 64]
+}
+const NO_PLAN: Plan = Plan { head: 0, grid: 0, planes: 1, parts: 1, range: 0, ends: 20, values: 0, blur: 0.0 }
+/// No channel is on a plane of its own.
+const TOGETHER: u64 = 9
+
+/// Room for one block, used again for the next.
+struct Work {
+    /// Four channels, 64 texels each.
+    px: [f32; 256]
+    /// For each part, which texels belong to it, as 0 or 1.
+    on: [f32; 128]
+    /// For each plane, where every texel wants to lie between its endpoints, and how much a miss costs.
+    want: [f32; 128]
+    cost: [f32; 128]
+    /// Where the texels lie with the weights as stored.
+    got: [f32; 128]
+    /// The grid's weights before rounding, and what they were rounded to.
+    grid: [f32; 128]
+    fixed: [f32; 128]
+    ranks: [u8; 64]
+    /// For each part the two ends of its line, four channels each.
+    line: [f32; 16]
+    best: Best
+}
+fn Work.new() -> Work {
+    Work { px: [0.0; 256], on: [0.0; 128], want: [0.0; 128], cost: [0.0; 128], got: [0.0; 128], grid: [0.0; 128], fixed: [0.0; 128], ranks: [0; 64], line: [0.0; 16]
+        best: Best { err: 1.0e30, plan: NO_PLAN, seed: 0, apart: TOGETHER, ends: [0.0; 16], ranks: [0; 64] } }
+}
+/// Reads a block; pixels past the border repeat the last ones. True when all are the same.
+fn Work.load(mut k: Work, a: Astc, pixels: [u8], w: u64, h: u64, x0: u64, y0: u64) -> bool {
+    let n = a.n
+    let same = true
+    let inside = x0 + n <= w && y0 + n <= h
+    let first: u64 = (y0 * w + x0) * 4
+    for y in 0..n {
+        let line = (if inside { y0 + y } else { std.num.min(y0 + y, h - 1) }) * w
+        for x in 0..n {
+            let at = (line + (if inside { x0 + x } else { std.num.min(x0 + x, w - 1) })) * 4
+            let i = y * n + x
+            for c in 0..a.channels {
+                same = same && pixels[at + c] == pixels[first + c]
+                k.px[c * 64 + i] = pixels[at + c].to_f32()
+            }
+        }
+    }
+    same
+}
+/// A block of one colour, exactly.
+fn Work.plain(k: Work, a: Astc) -> Wide {
+    let c: [u64; 4] = [0; 4]
+    for i in 0..4u64 { c[i] = (if i < a.channels { k.px[i * 64].to_u64() } else if a.channels == 1 { k.px[0].to_u64() } else { 255 }) * 257 }
+    if a.channels == 2 { c = [c[0], c[0], c[0], c[1]] }
+    Wide { lo: 0xfffffffffffffdfc, hi: c[0] | (c[1] << 16) | (c[2] << 32) | (c[3] << 48) }
+}
+
+fn Work.squeeze(mut k: Work, a: Astc, fine: bool) -> Wide {
+    k.best.err = 1.0e30
+    for i in 0..64u64 { k.on[i] = a.on[i] }
+    let off = k.lines(a, 1, TOGETHER)
+    k.search(a, 0, 0, TOGETHER, off, if fine { 6 } else { 1 }, fine)
+    let limit = (a.n * a.n).to_f32() * (if fine { 0.1 } else { 2.0 })
+    if a.channels > 1 && k.best.err > limit {
+        // One channel by itself: for normals and alpha always worth a look, for colours the one that follows the others least.
+        for c in 0..a.channels {
+            if a.channels == 4 && c != 3 && !fine || a.channels == 2 && c == 0 { continue }
+            if a.channels == 3 && !fine { continue }
+            let rest = k.lines(a, 1, c)
+            if rest < k.best.err { k.search(a, 1, 0, c, rest, if fine { 4 } else { 1 }, fine) }
+        }
+    }
+    if k.best.err > limit {
+        let group = k.groups(a)
+        let few: [(u64, u64); 24] = [(1000, 0); 24]
+        let many: u64 = if fine { 24 } else { 2 }
+        for i in 0..PARTS[a.parts].count {
+            let d = std.u64.popcount(PARTS[a.parts].masks[i] ^ group)
+            d = std.num.min(d, a.n * a.n - d)
+            if d >= few[many - 1].0 { continue }
+            let at = many - 1
+            while at > 0 && few[at - 1].0 > d {
+                few[at] = few[at - 1]
+                at -= 1
+            }
+            few[at] = (d, i)
+        }
+        let tries: [(f32, u64); 3] = [(1.0e30, 0); 3]
+        for i in 0..many {
+            k.part(a, few[i].1)
+            let e = k.lines(a, 2, TOGETHER)
+            let at: u64 = 3
+            while at > 0 && tries[at - 1].0 > e {
+                at -= 1
+                if at < 2 { tries[at + 1] = tries[at] }
+            }
+            if at < 3 { tries[at] = (e, few[i].1) }
+        }
+        for t in 0..(if fine { 3u64 } else { 1 }) {
+            if tries[t].0 >= k.best.err { break }
+            k.part(a, tries[t].1)
+            let e = k.lines(a, 2, TOGETHER)
+            k.search(a, 2, PARTS[a.parts].seeds[tries[t].1].to_u64(), TOGETHER, e, if fine { 4 } else { 1 }, fine)
+        }
+    }
+    k.best.pack(a)
+}
+/// Sets which texels belong to the first and to the second part of pattern `i`.
+fn Work.part(mut k: Work, a: Astc, i: u64) {
+    let m = PARTS[a.parts].masks[i]
+    for t in 0..a.n * a.n {
+        let s = (m >> t) & 1 == 1
+        k.on[t] = if s { 0.0 } else { 1.0 }
+        k.on[64 + t] = if s { 1.0 } else { 0.0 }
+    }
+}
+/// The line through the colours of each part: sets its ends and what the texels want. `apart` is a channel with a plane of its own, or `TOGETHER`.
+/// Returns the error that remains when every texel gets the best point of its line.
+fn Work.lines(mut k: Work, a: Astc, parts: u64, apart: u64) -> f32 {
+    let rest: f32 = 0.0
+    for i in 0..a.v * 8 {
+        k.want[i] = 0.0
+        k.cost[i] = 0.0
+        k.want[64 + i] = 0.0
+        k.cost[64 + i] = 0.0
+    }
+    for p in 0..parts {
+        let (n, mean): (f32, [f32; 4]) = (0.0, [0.0; 4])
+        for v in 0..a.v { n += sum8(l8(k.on, p * 64 + v * 8)) }
+        for c in 0..a.channels {
+            let s = s8(0.0)
+            for v in 0..a.v { s = s + l8(k.on, p * 64 + v * 8) * l8(k.px, c * 64 + v * 8) }
+            mean[c] = sum8(s) / n
+        }
+        // How the channels change together.
+        let m: [f32; 16] = [0.0; 16]
+        let total: f32 = 0.0
+        for c in 0..a.channels {
+            if c == apart { continue }
+            for d in c..a.channels {
+                if d == apart { continue }
+                let s = s8(0.0)
+                for v in 0..a.v { s = s + l8(k.on, p * 64 + v * 8) * (l8(k.px, c * 64 + v * 8) - s8(mean[c])) * (l8(k.px, d * 64 + v * 8) - s8(mean[d])) }
+                m[c * 4 + d] = sum8(s)
+                m[d * 4 + c] = m[c * 4 + d]
+            }
+            total += m[c * 5]
+        }
+        let x = axis(m)
+        rest += total - k.along(a, p, 0, x, mean)
+        if apart < a.channels {
+            let y: [f32; 4] = [0.0; 4]
+            y[apart] = 1.0
+            let _ = k.along(a, p, 1, y, mean)
+        }
+    }
+    rest
+}
+/// The direction in which a covariance is largest, of length 1, pointing to brighter colours.
+fn axis(m: [f32; 16]) -> [f32; 4] {
+    let top: u64 = 0
+    for i in 1..4u64 { if m[i * 5] > m[top * 5] { top = i } }
+    if m[top * 5] <= 0.0 { return [0.5; 4] }
+    let x = [m[top * 4], m[top * 4 + 1], m[top * 4 + 2], m[top * 4 + 3]]
+    let k = 1.0 / m[top * 5]
+    for i in 0..4u64 { x[i] = x[i] * k }
+    for _turn in 0..6u32 {
+        let (y, most): ([f32; 4], f32) = ([0.0; 4], 0.0)
+        for i in 0..4u64 {
+            y[i] = m[i * 4] * x[0] + m[i * 4 + 1] * x[1] + m[i * 4 + 2] * x[2] + m[i * 4 + 3] * x[3]
+            most = std.f32.max(most, y[i].abs())
+        }
+        if most <= 0.0 { break }
+        let d = 1.0 / most
+        x = [y[0] * d, y[1] * d, y[2] * d, y[3] * d]
+    }
+    let s = 1.0 / (x[0] * x[0] + x[1] * x[1] + x[2] * x[2] + x[3] * x[3]).sqrt()
+    if x[0] + x[1] + x[2] < 0.0 { s = -s }
+    [x[0] * s, x[1] * s, x[2] * s, x[3] * s]
+}
+/// Lays the texels of a part along `x` from `mean`, on plane `q`. Returns the variance the line explains.
+fn Work.along(mut k: Work, a: Astc, p: u64, q: u64, x: [f32; 4], mean: [f32; 4]) -> f32 {
+    let (lo, hi, sum) = (s8(1.0e9), s8(-1.0e9), s8(0.0))
+    let t: [simd<f32, 8>; 8] = [s8(0.0); 8]
+    for v in 0..a.v {
+        let on = l8(k.on, p * 64 + v * 8)
+        let s = s8(0.0)
+        for c in 0..a.channels { if x[c] != 0.0 { s = s + (l8(k.px, c * 64 + v * 8) - s8(mean[c])) * s8(x[c]) } }
+        t[v] = s
+        lo = std.simd.f32x8.select(on > s8(0.0), min8(lo, s), lo)
+        hi = std.simd.f32x8.select(on > s8(0.0), max8(hi, s), hi)
+        sum = sum + on * s * s
+    }
+    let (low, high) = (least(lo).0, -least(s8(0.0) - hi).0)
+    let len = high - low
+    for c in 0..a.channels { if x[c] != 0.0 {
+        k.line[p * 8 + c] = mean[c] + x[c] * low
+        k.line[p * 8 + 4 + c] = mean[c] + x[c] * high
+    } }
+    if len > 0.01 {
+        let (d, cost) = (s8(1.0 / len), s8(len * len))
+        for v in 0..a.v {
+            let (on, at) = (l8(k.on, p * 64 + v * 8), q * 64 + v * 8)
+            (l8(k.want, at) + on * (t[v] - s8(low)) * d).store_slice(mut k.want, at)
+            (l8(k.cost, at) + on * cost).store_slice(mut k.cost, at)
+        }
+    }
+    sum8(sum)
+}
+/// Two groups of colours, as a bit for each texel of the second.
+fn Work.groups(k: Work, a: Astc) -> u64 {
+    let o: [f32; 8] = [0.0; 8]
+    // They start at the texel farthest from the first, and at the one farthest from that.
+    for c in 0..a.channels { o[c] = k.px[c * 64] }
+    let mask: u64 = 0
+    for step in 0..2u64 {
+        let (e, at): (f32, u64) = (-1.0, 0)
+        for i in 0..a.n * a.n {
+            let d: f32 = 0.0
+            for c in 0..a.channels {
+                let x = k.px[c * 64 + i] - o[step * 4 + c]
+                d += x * x
+            }
+            if d > e {
+                e = d
+                at = i
+            }
+        }
+        for c in 0..a.channels { o[(1 - step) * 4 + c] = k.px[c * 64 + at] }
+    }
+    for _turn in 0..3u32 {
+        let (sum, count): ([f32; 8], [f32; 2]) = ([0.0; 8], [0.0; 2])
+        mask = 0
+        for v in 0..a.v {
+            let (d0, d1) = (s8(0.0), s8(0.0))
+            for c in 0..a.channels {
+                let x = l8(k.px, c * 64 + v * 8)
+                let (y, z) = (x - s8(o[c]), x - s8(o[4 + c]))
+                d0 = d0 + y * y
+                d1 = d1 + z * z
+            }
+            let on = l8(a.on, v * 8)
+            let second = std.simd.f32x8.select(d1 < d0, on, s8(0.0))
+            mask = mask | (std.simd.boolx8.bitmask(second > s8(0.0)).to_u64() << (v * 8))
+            count[1] += sum8(second)
+            count[0] += sum8(on - second)
+            for c in 0..a.channels {
+                let x = l8(k.px, c * 64 + v * 8)
+                sum[4 + c] += sum8(x * second)
+                sum[c] += sum8(x * (on - second))
+            }
+        }
+        for i in 0..8u64 { if count[i / 4] > 0.0 { o[i] = sum[i] / count[i / 4] } }
+    }
+    mask
+}
+
+/// Rounds the grid's weights to a range: `fixed` and `ranks`, for both planes one after the other in `fixed`, mixed in `ranks` as they are stored.
+fn Work.round(mut k: Work, a: Astc, p: Plan) {
+    let count = a.grids[p.grid].count
+    let top = (LEVELS[p.range] - 1).to_f32()
+    for q in 0..p.planes {
+        let i: u64 = 0
+        while i < count {
+            let r = std.simd.f32x8.to_array(min8(max8(whole8(l8(k.grid, q * 64 + i) * s8(top)), s8(0.0)), s8(top)))
+            for j in 0..std.num.min(8u64, count - i) {
+                let rank = r[j].to_u64()
+                k.fixed[q * 64 + i + j] = LEVEL[p.range][rank]
+                k.ranks[(i + j) * p.planes + q] = rank.to_u8()
+            }
+            i += 8
+        }
+    }
+}
+/// The grid's weights that suit `want` best.
+fn Work.gather(mut k: Work, a: Astc, grid: u64, planes: u64) {
+    let g = a.grids[grid].count
+    for q in 0..planes {
+        if a.grids[grid].full {
+            for v in 0..a.v { l8(k.want, q * 64 + v * 8).store_slice(mut k.grid, q * 64 + v * 8) }
+            continue
+        }
+        for i in 0..g {
+            let s = s8(0.0)
+            for v in 0..a.v { s = s + l8(a.grids[grid].down, i * 64 + v * 8) * l8(k.want, q * 64 + v * 8) }
+            k.grid[q * 64 + i] = sum8(s)
+        }
+    }
+}
+/// Where the texels lie with `fixed`.
+fn Work.spread(mut k: Work, a: Astc, grid: u64, planes: u64) {
+    for q in 0..planes {
+        if a.grids[grid].full {
+            for v in 0..a.v { l8(k.fixed, q * 64 + v * 8).store_slice(mut k.got, q * 64 + v * 8) }
+            continue
+        }
+        let t: [simd<f32, 8>; 8] = [s8(0.0); 8]
+        for i in 0..a.grids[grid].count {
+            let x = s8(k.fixed[q * 64 + i])
+            for v in 0..a.v { t[v] = t[v] + x * l8(a.grids[grid].up, i * 64 + v * 8) }
+        }
+        // To whole 64ths, halves up.
+        for v in 0..a.v { (whole8(t[v] * s8(64.0) + s8(0.03125)) * s8(0.015625)).store_slice(mut k.got, q * 64 + v * 8) }
+    }
+}
+fn Work.missed(k: Work, a: Astc, planes: u64) -> f32 {
+    let s = s8(0.0)
+    for q in 0..planes {
+        for v in 0..a.v {
+            let d = l8(k.got, q * 64 + v * 8) - l8(k.want, q * 64 + v * 8)
+            s = s + d * d * l8(k.cost, q * 64 + v * 8)
+        }
+    }
+    sum8(s)
+}
+/// Guesses the error of every plan of a group, then works out the most promising `many`.
+fn Work.search(mut k: Work, a: Astc, group: u64, seed: u64, apart: u64, rest: f32, many: u64, fine: bool) {
+    let few: [(f32, u64); 8] = [(1.0e30, 0); 8]
+    let grid: u64 = 1000
+    let list = a.plans[group].view_of()
+    for i in 0..list.len() {
+        let p = list[i]
+        let base = rest + p.blur * (a.n * a.n).to_f32()
+        if base >= few[many - 1].0 { continue }
+        if p.grid != grid {
+            grid = p.grid
+            k.gather(a, grid, p.planes)
+        }
+        k.round(a, p)
+        k.spread(a, grid, p.planes)
+        let e = base + k.missed(a, p.planes)
+        let at = many
+        while at > 0 && few[at - 1].0 > e {
+            at -= 1
+            if at + 1 < many { few[at + 1] = few[at] }
+        }
+        if at < many { few[at] = (e, i) }
+    }
+    let (want, cost) = (k.want, k.cost)
+    for i in 0..many {
+        // The guess is not exact, so one a little worse than the best may still win.
+        if few[i].0 > k.best.err * 1.3 { break }
+        if i > 0 {
+            k.want = want
+            k.cost = cost
+        }
+        k.settle(a, list[few[i].1], seed, apart, fine)
+    }
+}
+
+/// Works out one plan: weights, then endpoints that suit them, and with `fine` again from there.
+fn Work.settle(mut k: Work, a: Astc, p: Plan, seed: u64, apart: u64, fine: bool) {
+    let turns: u32 = if fine { 3 } else { 1 }
+    for turn in 0..turns {
+        k.gather(a, p.grid, p.planes)
+        k.round(a, p)
+        k.spread(a, p.grid, p.planes)
+        if fine && !a.grids[p.grid].full { k.polish(a, p) }
+        let (err, ends) = k.ends_for(a, p, apart)
+        if err < k.best.err { k.keep(a, Best { err, plan: p, seed, apart, ends, ranks: k.ranks }) }
+        if turn + 1 < turns { k.aim(a, p, apart, ends) }
+    }
+}
+/// Moves single weights of the grid up or down while that helps.
+fn Work.polish(mut k: Work, a: Astc, p: Plan) {
+    let top = LEVELS[p.range].to_u64() - 1
+    for _turn in 0..2u32 {
+        let moved = false
+        for q in 0..p.planes {
+            for i in 0..a.grids[p.grid].count {
+                let up = a.grids[p.grid].up.view_of()[i * 64..i * 64 + 64]
+                // The change of the error with a step d of this weight is d * (2 * slope + d * bend).
+                let (slope, bend) = (s8(0.0), s8(0.0))
+                for v in 0..a.v {
+                    let (u, at) = (l8(up, v * 8), q * 64 + v * 8)
+                    let c = u * l8(k.cost, at)
+                    slope = slope + c * (l8(k.got, at) - l8(k.want, at))
+                    bend = bend + c * u
+                }
+                let (s, b) = (sum8(slope), sum8(bend))
+                let rank = k.ranks[i * p.planes + q].to_u64()
+                let (now, best, to) = (k.fixed[q * 64 + i], -0.001f32, rank)
+                for r in [if rank > 0 { rank - 1 } else { rank }, if rank < top { rank + 1 } else { rank }] {
+                    let d = LEVEL[p.range][r] - now
+                    let e = d * (2.0 * s + d * b)
+                    if e < best {
+                        best = e
+                        to = r
+                    }
+                }
+                if to == rank { continue }
+                moved = true
+                let d = s8(LEVEL[p.range][to] - now)
+                k.fixed[q * 64 + i] = LEVEL[p.range][to]
+                k.ranks[i * p.planes + q] = to.to_u8()
+                for v in 0..a.v { (l8(k.got, q * 64 + v * 8) + d * l8(up, v * 8)).store_slice(mut k.got, q * 64 + v * 8) }
+            }
+        }
+        if !moved { break }
+    }
+    k.spread(a, p.grid, p.planes)
+}
+/// The endpoints that suit the weights as they are, among those that can be stored, and the error with them.
+fn Work.ends_for(k: Work, a: Astc, p: Plan, apart: u64) -> (f32, [f32; 16]) {
+    let (err, wide): (f32, [f32; 16]) = (0.0, [0.0; 16])
+    let half = if p.ends == 20 { 0.5f32 } else { 127.5 / (LEVELS[p.ends] - 1).to_f32() }
+    for part in 0..p.parts {
+        for q in 0..p.planes {
+            let (aa, ab, bb) = (s8(0.0), s8(0.0), s8(0.0))
+            for v in 0..a.v {
+                let (on, t) = (l8(k.on, part * 64 + v * 8), l8(k.got, q * 64 + v * 8))
+                let (x, y) = (on * (s8(1.0) - t), on * t)
+                aa = aa + x * (s8(1.0) - t)
+                ab = ab + x * t
+                bb = bb + y * t
+            }
+            let (s, m, l) = (sum8(aa), sum8(ab), sum8(bb))
+            let det = s * l - m * m
+            for c in 0..a.channels {
+                if (c == apart) != (q == 1) { continue }
+                let (ra, rb, rr) = (s8(0.0), s8(0.0), s8(0.0))
+                for v in 0..a.v {
+                    let (x, t) = (l8(k.on, part * 64 + v * 8) * l8(k.px, c * 64 + v * 8), l8(k.got, q * 64 + v * 8))
+                    ra = ra + x * (s8(1.0) - t)
+                    rb = rb + x * t
+                    rr = rr + x * l8(k.px, c * 64 + v * 8)
+                }
+                let (u, w, z) = (sum8(ra), sum8(rb), sum8(rr))
+                let (e0, e1) = if det > 0.01 * (s + l) { ((u * l - w * m) / det, (w * s - u * m) / det) } else { let e = (u + w) / (s + 2.0 * m + l); (e, e) }
+                // Of the stored values around each end, the pair with the least error.
+                let (best, v0, v1): (f32, f32, f32) = (1.0e30, 0.0, 0.0)
+                for i in 0..4u64 {
+                    let x = WORTH[p.ends][clip(e0 + 0.5 + (if i & 1 == 0 { -half } else { half })).to_u64()].to_f32()
+                    let y = WORTH[p.ends][clip(e1 + 0.5 + (if i & 2 == 0 { -half } else { half })).to_u64()].to_f32()
+                    let e = z - 2.0 * (x * u + y * w) + x * x * s + 2.0 * x * y * m + y * y * l
+                    if e < best {
+                        best = e
+                        v0 = x
+                        v1 = y
+                    }
+                }
+                wide[part * 8 + c] = v0
+                wide[part * 8 + 4 + c] = v1
+                err += std.f32.max(best, 0.0)
+            }
+        }
+    }
+    (err, wide)
+}
+/// Takes a block for the best one, once its endpoints are in the order the decoder looks for:
+/// red, green and blue of the second colour of each part must not add up to less than those of the first.
+fn Work.keep(mut k: Work, a: Astc, move b: Best) {
+    if a.channels > 2 {
+        let (wrong, step) = (0u64, WORTH[b.plan.ends][255].to_f32() / (LEVELS[b.plan.ends] - 1).to_f32())
+        for p in 0..b.plan.parts { if b.rise(p) < 0.0 { wrong += 1 } }
+        if wrong == b.plan.parts {
+            // All the other way round is the same block.
+            let top = LEVELS[b.plan.range].to_u8() - 1
+            for i in 0..a.grids[b.plan.grid].count * b.plan.planes { b.ranks[i] = top - b.ranks[i] }
+            for p in 0..b.plan.parts { for c in 0..4u64 {
+                let x = b.ends[p * 8 + c]
+                b.ends[p * 8 + c] = b.ends[p * 8 + 4 + c]
+                b.ends[p * 8 + 4 + c] = x
+            } }
+        } else if wrong > 0 {
+            for p in 0..b.plan.parts {
+                // Colours of nearly the same brightness: the second becomes a little brighter.
+                for i in 0..300u64 {
+                    if b.rise(p) >= 0.0 { break }
+                    let at = p * 8 + 4 + i % 3
+                    b.ends[at] = WORTH[b.plan.ends][clip(b.ends[at] + step + 0.5).to_u64()].to_f32()
+                }
+            }
+            b.err = k.cost_of(a, b)
+            if b.err >= k.best.err { return }
+        }
+    }
+    k.best = b
+}
+/// How much brighter the second colour of a part is.
+fn Best.rise(b: Best, p: u64) -> f32 { b.ends[p * 8 + 4] + b.ends[p * 8 + 5] + b.ends[p * 8 + 6] - b.ends[p * 8] - b.ends[p * 8 + 1] - b.ends[p * 8 + 2] }
+/// The error of a block whose weights are those in `got`.
+fn Work.cost_of(k: Work, a: Astc, b: Best) -> f32 {
+    let sum: f32 = 0.0
+    for p in 0..b.plan.parts {
+        for c in 0..a.channels {
+            let (q, x, s) = (if c == b.apart { 64u64 } else { 0 }, b.ends[p * 8 + c], s8(0.0))
+            for v in 0..a.v {
+                let d = l8(k.px, c * 64 + v * 8) - s8(x) - l8(k.got, q + v * 8) * s8(b.ends[p * 8 + 4 + c] - x)
+                s = s + l8(k.on, p * 64 + v * 8) * d * d
+            }
+            sum += sum8(s)
+        }
+    }
+    sum
+}
+/// The bits of a block.
+fn Best.pack(b: Best, a: Astc) -> Wide {
+    let p = b.plan
+    let o = Wide { lo: p.head | ((p.parts - 1) << 11), hi: 0 }
+    let mode = MODES[a.channels]
+    let start: u64 = if p.parts == 1 {
+        o.put(13, 4, mode)
+        17
+    } else {
+        o.put(13, 10, b.seed)
+        o.put(25, 4, mode)
+        29
+    }
+    let v: [u8; 16] = [0; 16]
+    let at: u64 = 0
+    for part in 0..p.parts { for c in 0..a.channels { for e in 0..2u64 {
+        v[at] = NEAREST[p.ends][b.ends[part * 8 + e * 4 + c].to_u64()]
+        at += 1
+    } } }
+    ise_write(mut o, start, v, p.values, p.ends)
+    let count = a.grids[p.grid].count * p.planes
+    if p.planes == 2 { o.put(126 - ise_size(count, p.range), 2, if a.channels == 2 { 3 } else { b.apart }) }
+    let (r, w): ([u8; 64], Wide) = ([0; 64], Wide { lo: 0, hi: 0 })
+    for i in 0..count { r[i] = RANKED[p.range][b.ranks[i].to_u64()] }
+    ise_write(mut w, 0, r, count, p.range)
+    w = w.flip()
+    Wide { lo: o.lo | w.lo, hi: o.hi | w.hi }
+}
+/// What the texels want, now that the endpoints are what they are.
+fn Work.aim(mut k: Work, a: Astc, p: Plan, apart: u64, wide: [f32; 16]) {
+    for q in 0..p.planes {
+        let (want, cost): ([simd<f32, 8>; 8], [simd<f32, 8>; 8]) = ([s8(0.0); 8], [s8(0.0); 8])
+        for part in 0..p.parts {
+            let len: f32 = 0.0
+            for c in 0..a.channels { if (c == apart) == (q == 1) {
+                let d = wide[part * 8 + 4 + c] - wide[part * 8 + c]
+                len += d * d
+            } }
+            if len == 0.0 { continue }
+            for v in 0..a.v {
+                let (on, s) = (l8(k.on, part * 64 + v * 8), s8(0.0))
+                for c in 0..a.channels { if (c == apart) == (q == 1) { s = s + (l8(k.px, c * 64 + v * 8) - s8(wide[part * 8 + c])) * s8(wide[part * 8 + 4 + c] - wide[part * 8 + c]) } }
+                want[v] = want[v] + on * min8(max8(s * s8(1.0 / len), s8(0.0)), s8(1.0))
+                cost[v] = cost[v] + on * s8(len)
+            }
+        }
+        for v in 0..a.v {
+            want[v].store_slice(mut k.want, q * 64 + v * 8)
+            cost[v].store_slice(mut k.cost, q * 64 + v * 8)
+        }
+    }
+}

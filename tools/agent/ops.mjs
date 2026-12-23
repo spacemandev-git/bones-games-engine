@@ -11,6 +11,8 @@ import { load, save, shrink, compare, sheet, suspicious } from './png.mjs'
 import { playtest } from './playtest.mjs'
 import { MAKE } from './make.mjs'
 import { LIBRARY } from './library.mjs'
+import { ORGAN } from './organ.mjs'
+import { GRAFT } from './graft.mjs'
 import { preflight } from './preflight.mjs'
 import { isWorld, serverOf, crowd } from './world.mjs'
 import { guide } from './guide.mjs'
@@ -86,7 +88,7 @@ const live = (ctx, a) => Runs.need(ctx.session, a.game)
 const liveShot = async (ctx, l, g, out) => { const f = shotFile(ctx, g, out); await l.ask('shot ' + f); return f }
 
 export const OPS = {
-  list: { about: 'Games and engine packages with one line each.', args: {}, run: () => ({ text: 'games\n' + games().map(g => `  ${g}: ${summary('games/' + g)}${hasAgent(g) ? ' [observable]' : ''}`).join('\n') + '\npackages\n' + packages().filter(p => p.startsWith('engine/')).map(p => `  ${p}: ${summary(p)}`).join('\n') }) },
+  list: { about: 'Games and engine packages with one line each.', args: {}, run: () => ({ text: 'games\n' + games().map(g => `  ${g}: ${summary('games/' + g)}${hasAgent(g) ? ' [observable]' : ''}`).join('\n') + '\npackages\n' + packages().filter(p => p.startsWith('engine/')).map(p => `  ${p}: ${summary(p)}`).join('\n') + '\norgans, modules that extend the engine\n' + packages().filter(p => p.startsWith('organs/')).map(p => `  ${p}: ${summary(p)}`).join('\n') }) },
   docs: { about: 'Offline documentation. A symbol (gfx.Batch.push, Camera, agent) answers with exact signatures, fields and methods; other words search guides and doc comments.', args: { query: { type: 'string', pos: 0, rest: true, required: true, about: 'symbol, package or words' } }, run: (ctx, a) => { const t = a.query.trim() && search(a.query.slice(0, 200)); if (!t) throw new Refusal(`nothing found for "${a.query}"`, 'try one word, a type name, or a package name from: bones list; for the standard library: blood guide std'); return { text: t } } },
   new: {
     about: 'Creates games/NAME: with a kind a small complete game on engine/kit (world in a scene file, menus, sound, goals), without one the starter: a landscape, a walking hero, something to do. Both are wired for tools.',
@@ -128,16 +130,21 @@ export const OPS = {
     args: { game: GAME, window: { type: 'boolean', about: 'open a real window that runs in real time, for a person to watch' }, crowd: { type: 'number', about: 'for a shared world (bones new NAME --kind world): so many simulated players instead of one of your own' }, web: WEB, size: SIZE, env: ENV },
     run: async (ctx, a) => {
       game(a.game); if (a.window && a.web) throw new Refusal('window and web cannot be combined'); if (!hasAgent(a.game) && !a.window) throw new Refusal(`${a.game} has no link, so it cannot be driven while it runs`, `use screenshot, sheet or profile, open it with --window, or add engine/agent to it: docs/AGENTS_GUIDE.md`)
-      const env = settings(a.game, a.env), t = await target(ctx, a.game, a.web), world = isWorld(a.game) && !env.REALM_URL
+      const env = settings(a.game, a.env), t = await target(ctx, a.game, a.web), shared = isWorld(a.game), world = shared && !env.REALM_URL
       if (a.crowd !== undefined && !world) throw new Refusal(`${a.game} has no server of its own to send a crowd to`, 'make a shared world with: bones new NAME --kind world'); if (a.crowd !== undefined) range(a.crowd, 1, 500, 'crowd')
-      const old = world ? [] : Runs.list(ctx.session).filter(r => r.game === a.game); for (const r of old) Runs.stop(ctx.session, r); let served = ''
+      const old = shared ? [] : Runs.list(ctx.session).filter(r => r.game === a.game); for (const r of old) Runs.stop(ctx.session, r); let served = '', fresh
       if (world) {
-        const exe = await blood.build(ctx, a.game, false), s = await serverOf(ctx, a.game, exe); Object.assign(env, s.env); served = `the server ${s.fresh ? 'has started' : 'is running'}: REALM_URL=${s.env.REALM_URL} REALM_KEY=${s.env.REALM_KEY}\n`
+        const exe = await blood.build(ctx, a.game, false), s = await serverOf(ctx, a.game, exe); Object.assign(env, s.env); fresh = s.fresh; served = `the server ${s.fresh ? 'has started' : 'is running'}: REALM_URL=${s.env.REALM_URL} REALM_KEY=${s.env.REALM_KEY}\n`
         if (a.crowd !== undefined) { crowd(ctx, a.game, exe, s.env, Math.round(a.crowd)); return { text: `${served}${Math.round(a.crowd)} simulated players are on their way\nnext: bones run ${a.game} --window, bones stop ${a.game}` } }
       }
-      const p = start(ctx.session, a.game, { ...t, size: sized(a.size), env, headless: !a.window, paused: !a.window && !world, lazy: !a.window }); Runs.keep(ctx.session, p.r)
-      try { if (p.r.linked) { const l = await Link.open(p.r, { dead: () => p.code !== undefined, say: teller(ctx) }); await l.ask('state'); l.close() } else await Promise.race([p.exited, new Promise(r => setTimeout(r, 700))]); if (p.code !== undefined) throw new Refusal(`${a.game} stopped at once`, `read what it said:\n${reason(p.r)}`) } catch (e) { Runs.stop(ctx.session, p.r); throw e }
-      return { text: `${served}${p.r.id} is running (process ${p.r.pid})${a.window ? ' in a window' : `${a.web ? ', web' : ', headless'}${world ? '' : ', paused at tick 0'}`}${old.length ? '; the older one was stopped' : ''}\nnext: bones play ${a.game} "hold W 2s", bones look, bones state, bones stop` }
+      const p = start(ctx.session, a.game, { ...t, size: sized(a.size), env, headless: !a.window, paused: !a.window && !shared, lazy: !a.window }); Runs.keep(ctx.session, p.r)
+      try { if (p.r.linked) { const l = await Link.open(p.r, { dead: () => p.code !== undefined, say: teller(ctx) }); await l.ask('state'); l.close() } else await Promise.race([p.exited, new Promise(r => setTimeout(r, 700))]); if (p.code !== undefined) throw new Refusal(`${a.game} stopped at once`, `read what it said:\n${reason(p.r)}`) } catch (e) {
+        Runs.stop(ctx.session, p.r)
+        // The server that was started for this player goes with them; one that ran before stays.
+        if (fresh) { const parts = Runs.parts(ctx.session, a.game, 'server'); for (const r of parts) Runs.stop(ctx.session, r); e.message += '\nthe server that was started for it has been stopped too' }
+        throw e
+      }
+      return { text: `${served}${p.r.id} is running (process ${p.r.pid})${a.window ? ' in a window' : `${a.web ? ', web' : ', headless'}${shared ? '' : ', paused at tick 0'}`}${old.length ? '; the older one was stopped' : ''}\nnext: bones play ${a.game} "hold W 2s", bones look, bones state, bones stop` }
     }
   },
   status: { about: 'Games running in this session.', args: {}, run: ctx => { const l = Runs.list(ctx.session); return { text: l.length ? l.map(r => `${r.id}: process ${r.pid}, ${r.part ?? (r.web ? 'web' : r.window ? 'window' : 'headless')}, ${Math.round((Date.now() - r.started) / 1000)} s${Object.keys(r.env).length ? ', ' + Object.entries(r.env).map(([k, v]) => `${k}=${v}`).join(' ') : ''}, log ${rel(r.log)}`).join('\n') : `nothing is running in session "${ctx.session.name}"` } } },
@@ -181,7 +188,7 @@ export const OPS = {
       const { exe } = await target(ctx, a.game, false), { web } = a.web ? await target(ctx, a.game, true) : {}, r = await playtest(ctx, a.game, { exe, web, draw: a.draw, paths: a.paths, env, strategy: a.strategy, seconds: range(a.seconds ?? 60, 5, 600, 'seconds'), spike: a.spike, script: a.script !== undefined ? readText(a.script) : a.play }); return { ok: r.ok, text: r.text, images: r.images.slice(0, 6) }
     }
   },
-  ...MAKE, ...LIBRARY,
+  ...MAKE, ...LIBRARY, ...ORGAN, ...GRAFT,
   ...preflight({ session, target, complaints, shotFile }),
   guide
 }

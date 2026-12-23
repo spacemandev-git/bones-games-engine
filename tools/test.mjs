@@ -1,6 +1,6 @@
 // tools/test.sh [NAME…] [--changed[=REF]] [--no-gpu] [--jobs=N] [--list] [-v]: every test to run before a commit, side by side in one checkout.
-//   NAME       a package (geo, engine/geo, games/fuzz) or a suite (check, lint, host, net, relay, workgroup, web-host, docs, tools, mcp, world, library, make, playtest, …); all of
-//              them without one. Only by name: same (one simulation natively and in wasm), threads (several in a browser), native and web (tools/check-all.sh), and `all` for really everything
+//   NAME       a package (geo, engine/geo, games/fuzz) or a suite (check, lint, host, net, relay, workgroup, web-host, graft, docs, tools, mcp, world, library, make, playtest, …); all of
+//              them without one. Only by name: same (one simulation natively and in wasm), threads (several in a browser), graft-room (a guest gets the host's graft), native and web (tools/check-all.sh), and `all` for really everything
 //   --changed  only what differs from main (or REF), committed or not, and the packages that depend on it
 //   --no-gpu   leaves out what opens a graphics card or a browser          --jobs=N  compilers at once; without it as many as cores and memory allow
 //   --list     says what would run                                         -v        one line for every job, and the slowest tests
@@ -21,13 +21,14 @@ for (const a of process.argv.slice(2)) { const m = /^--?([a-z-]+)(?:=(.+))?$/.ex
 for (const f of Object.keys(flags)) if (!['changed', 'no-gpu', 'jobs', 'list', 'v'].includes(f)) stop(readFileSync(import.meta.filename, 'utf8').split('\n').filter((l, i) => i < 10).map(l => l.slice(3)).join('\n'), f === 'help' || f === 'h' ? 0 : 2)
 
 // The packages: their tests, what they need, and which of those open a GPU.
+// A test inside a text, as in the template of a new organ, is none: long strings are left out.
 const pkgs = new Map(), drawing = new Set(), files = (d, out = []) => { for (const e of readdirSync(d, { withFileTypes: true })) if (e.isDirectory()) { if (!/^(third_party|assets|node_modules)$/.test(e.name)) files(join(d, e.name), out) } else if (e.name.endsWith('.blood')) out.push(join(d, e.name)); return out }
-for (const top of ['engine', 'games', 'tools']) for (const d of readdirSync(top)) {
+for (const top of ['engine', 'organs', 'games', 'tools']) for (const d of existsSync(top) ? readdirSync(top) : []) {
   const dir = `${top}/${d}`; if (!existsSync(`${dir}/package.blood`)) continue
   const text = readFileSync(`${dir}/package.blood`, 'utf8'), name = /name:\s*"([^"]+)"/.exec(text)[1], tests = []
-  for (const f of files(dir)) { const s = readFileSync(f, 'utf8'), ns = /^namespace\s+([\w.]+)/m.exec(s)?.[1] ?? name; for (const m of s.matchAll(/^\s*test\s+"((?:[^"\\]|\\.)*)"/gm)) { const t = `${ns}.${m[1]}`; tests.push(t); if (/provide \{[^}]*rhi\.Host/.test(s.slice(m.index, s.indexOf('\n}', m.index)))) drawing.add(t) } }
+  for (const f of files(dir)) { const s = readFileSync(f, 'utf8').replace(/"""[^]*?"""/g, '""'), ns = /^namespace\s+([\w.]+)/m.exec(s)?.[1] ?? name; for (const m of s.matchAll(/^\s*test\s+"((?:[^"\\]|\\.)*)"/gm)) { const t = `${ns}.${m[1]}`; tests.push(t); if (/provide \{[^}]*rhi\.Host/.test(s.slice(m.index, s.indexOf('\n}', m.index)))) drawing.add(t) } }
   if (flags['no-gpu']) tests.splice(0, tests.length, ...tests.filter(t => !drawing.has(t)))
-  pkgs.set(name, { name, dir, tests, deps: [...text.matchAll(/Dep \{[^}]*?name:\s*"([^"]+)"(?![^}]*source:)/g)].map(m => m[1]), gpu: tests.some(t => drawing.has(t)) })
+  pkgs.set(name, { name, dir, tests, deps: [...text.matchAll(/Dep \{[^}]*?name:\s*"([^"]+)"(?![^}]*source:\s*\.(?!Path))/g)].map(m => m[1]), gpu: tests.some(t => drawing.has(t)) })
 }
 const closure = (from, next) => { const all = new Set(from); for (const n of all) for (const m of next(n)) all.add(m); return all }
 const users = n => [...pkgs.values()].filter(p => p.deps.includes(n)).map(p => p.name)
@@ -43,6 +44,7 @@ const suites = {
   host: { run: ['tools/test-host.sh'], of: ['engine/rhi', 'tools/test-host.sh'], guess: 13, card: true,
     bare: ['sh', '-c', 'tools/test-host.sh files && for c in link_lines odd_numbers no_gpu no_adapter not_drawn; do build/host_test $c || exit 1; done'] },
   net: { run: ['tools/test/net.sh'], of: ['engine/rhi', 'tools/test/net'], guess: 1 },
+  graft: { run: ['node', 'tools/test/graft.mjs'], of: ['graft', 'nerve', 'wasm', 'logic', 'graft_lab', 'graft_bad', 'grafts/', 'tools/graft.sh', 'tools/wasm-ld-graft.sh', 'tools/test/graft.mjs'], guess: 45, card: true, bare: ['node', 'tools/test/graft.mjs', '--no-web'] },
   relay: { run: ['sh', '-c', 'tools/blood build relay.main -o build/relay && exec node tools/test/relay.mjs'], of: ['relay', 'tools/test/relay.mjs'], guess: 11 },
   // Hundreds of players and some villains against a world server, all in Blood.
   realm: { run: ['tools/test/realm.sh'], of: ['swarm', 'realm', 'ws', 'net', 'tools/test/realm.sh'], guess: 18 },
@@ -52,7 +54,7 @@ const suites = {
   'web-host': { run: ['node', 'tools/test-web-host.mjs'], of: ['engine/rhi', 'tools/browser.mjs', 'tools/test-web-host.mjs'], guess: 13, card: true },
   // It makes games and takes them away again, so it works in a copy, out of sight of the other compilers.
   docs: { run: ['sh', '-c', `d=build/test/copy; rm -rf $d; mkdir -p $d; { git ls-files -coz --exclude-standard -- . ':!site' ':!*/assets/*'; printf '.blood/pkgs\\0'; } | tar cf - --null -T - | tar xf - -C $d &&
-    node $d/tools/test/docs.mjs; r=$?; rm -rf $d; exit $r`], of: ['*', 'docs/', 'skills/'], guess: 30 },
+    { cp -cR engine/rhi/third_party $d/engine/rhi/ 2>/dev/null || cp -Rl engine/rhi/third_party $d/engine/rhi/; } && node $d/tools/test/docs.mjs; r=$?; rm -rf $d; exit $r`], of: ['*', 'docs/', 'skills/'], guess: 70 },
   tools: { run: node('tools'), of: ['*'], guess: 1 },
   mcp: { run: node('mcp'), of: [...played, 'games/starter', 'tools/bones', 'tools/browser.mjs', 'tools/build-web.sh'], guess: 45, card: true },
   world: { run: node('world'), of: ['tools/agent', 'start_world'], guess: 40 },
@@ -63,6 +65,9 @@ const suites = {
   same: { run: ['tools/same.sh'], of: ['same', 'tools/same.sh'], guess: 60, extra: true },
   // Games on several threads in browsers: the same bits, and every way back to one thread.
   threads: { run: ['sh', '-c', 'for g in same phys_demo; do tools/build-web.sh $g || exit 1; done; node tools/test-threads.mjs && exec node tools/test-web-threads.mjs'], of: ['par', 'engine/rhi/web', 'tools/wasm'], guess: 60, extra: true, card: true, alone: true },
+  // A guest in Chromium without the host's graft: turned away, gets it through the relay, and plays the same bits.
+  'graft-room': { run: ['sh', '-c', `tools/blood build relay.main -o build/relay && tools/blood build start_coop.main -o build/start_coop && BONES_THREADS=0 tools/build-web.sh start_coop && tools/graft.sh build gusty_night &&
+    BONES_GRAFTS=$PWD/build/grafts/gusty_night.graft BONES_ASSETS=$PWD/games/start_coop/assets exec node tools/net-web.mjs start_coop 600 "80 10 2 1"`], of: ['start_coop', 'graft', 'net'], guess: 90, extra: true, card: true },
   native: { run: ['tools/check-all.sh', 'native'], of: [], guess: 200, extra: true, card: true, alone: true },
   web: { run: ['tools/check-all.sh', 'web'], of: [], guess: 201, extra: true, card: true, alone: true }
 }
@@ -137,7 +142,7 @@ for (const s of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(s, () => { end([...r
 let failed = 0, slots = width + 2
 const run = j => new Promise(done => {
   j.log = join(OUT, `${j.name}.log`); const fd = openSync(j.log, 'w'), at = Date.now()
-  const p = spawn(j.run[0], j.run.slice(1), { env: { ...process.env, BLOOD_DB: join(ROOT, '.blood/test', j.name), BLOOD_NO_VERDICT_CACHE: '1' }, stdio: ['ignore', fd, fd], detached: true }); closeSync(fd); j.pid = p.pid; running.add(j)
+  const p = spawn(j.run[0], j.run.slice(1), { env: { BONES_HEADLESS: '1', ...process.env, BLOOD_DB: join(ROOT, '.blood/test', j.name), BLOOD_NO_VERDICT_CACHE: '1' }, stdio: ['ignore', fd, fd], detached: true }); closeSync(fd); j.pid = p.pid; running.add(j)
   const timer = setTimeout(() => { j.late = true; end([p.pid]) }, (j.extra || j.card ? 40 : 15) * 60000) // others may hold the graphics card
   p.on('error', e => { j.code = 127; writeFileSync(j.log, String(e)) })
   p.on('close', code => {

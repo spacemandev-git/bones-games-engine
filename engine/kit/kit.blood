@@ -21,7 +21,7 @@ pub const PAD_START: u32 = 6
 pub const PAD_L1: u32 = 9
 pub const PAD_R1: u32 = 10
 
-@derive(Copy, Eq) pub enum Menu { Title, Play, Pause, Settings, Over }
+@derive(Copy, Eq) pub enum Menu { Title, Play, Pause, Settings, Over, Page }
 
 /// What a game is called and how it looks. Everything here may be changed later through `Kit`.
 pub struct KitDesc {
@@ -48,11 +48,30 @@ pub struct KitDesc {
     /// Degrees of the sun above the horizon and clockwise from north.
     pub sun: f32 = 38.0
     pub bearing: f32 = 215.0
+    /// Antialiasing over time (`gfx.Post.taa`) on every quality level. Low and Medium draw a smaller picture and always have it, to fill that up.
+    /// Edges then hold still in motion; slow pans get a little softer, and so does the detail of moving cloth and water.
+    pub taa: bool = false
     /// Music, or none.
     pub song: Option<mixer.SongDesc> = Option.None
 }
+/// A frame in other hands: whoever films the game sets it before `begin`, and ends the app's frame after `show`. The interface is drawn only when `interface` is true.
+pub struct Reel {
+    pub dt: f32 = TICK
+    pub time: f64 = 0.0
+    pub input: app.Input
+    /// Ticks due, how far the picture lies between the last two, 0..1, and the same as seconds before the last one.
+    pub ticks: u32 = 1
+    pub between: f32 = 1.0
+    pub back: f32 = 0.0
+    pub camera: gfx.Camera
+    pub interface: bool = false
+    /// Pixels where a finger rests: a soft dot over the interface.
+    pub finger: Option<(f32, f32)> = Option.None
+}
 struct Known { name: str, sound: mixer.Sound }
 struct Burst { name: str, effect: vfx.Known }
+/// Weather that changes while the game runs: used instead of `KitDesc.weather`, and the ground gets wet with it.
+pub struct Air { pub weather: sky.Weather, pub wet: f32 = 0.0 }
 /// How the last round went, for the closing screen.
 struct Ending { title: str = "", stars: u32 = 0, rows: Vec<ui.Score> = [] }
 
@@ -68,6 +87,10 @@ pub struct Kit {
     pub env: gfx.Environment = gfx.Environment {}
     /// Seconds of sky: clouds drift with it.
     pub sky_time: f64 = 40.0
+    /// The weather of this moment. Rain and snow fall when it holds any. `Body` sets it for organs.
+    pub air_now: Option<Air> = Option.None
+    /// The blocks a `Level` understands, when it is to know more than `schemas()`. Set it before `Level.open`.
+    pub words: Option<scene.Schemas> = Option.None
     pub fx: vfx.Vfx
     pub mix: mixer.Mixer
     pub ui: ui.Ui
@@ -79,6 +102,11 @@ pub struct Kit {
     /// The moment of a film being shown, or nothing: its words, bars and fades are drawn over the picture. `Film.show` sets it for a frame.
     pub moment: Vec<seq.Moment> = []
     pub menu: Menu = Menu.Title
+    /// A page of switches behind a button of the title screen, or none.
+    pub page: Page = Page {}
+    flipped: Option<(str, bool)> = Option.None
+    /// Who films the game, if anybody does.
+    pub reel: Option<Reel> = Option.None
     /// Which of `KitDesc.more` was chosen in the last frame.
     pub picked: Option<u64> = Option.None
     /// A page of the game stands in front, drawn between `begin` and `drawing`: the kit leaves out its own menu meanwhile.
@@ -92,6 +120,8 @@ pub struct Kit {
     overlay: Vec<seq.Overlay> = []
     paint: ui.Painter
     pad: ui.Pad
+    /// Ticks for a screen, and for runs without one.
+    pace: app.Ticks = app.Ticks {}
     clock: logic.Clock = logic.Clock {}
     left: u32 = 0
     lights: Vec<gfx.Light> = []
@@ -103,6 +133,7 @@ pub struct Kit {
     caught: bool = false
     sounds: Vec<Known> = []
     bursts: Vec<Burst> = []
+    inks: Inks = Inks {}
     song: Option<mixer.Voice> = Option.None
     /// Characters made so far: what was asked for, and the models.
     casts: Vec<(str, cast.Cast, Vec<u32>)> = []
@@ -143,7 +174,7 @@ pub fn Kit.open(move d: KitDesc) -> Kit needs { rhi.Host, rhi.Plat } {
     k.bind("right", "Right", app.KEY_D, 14)
     // Tools and tests want the game, not its front page.
     let plain = k.agent.on || k.app.headless
-    k.menu = match app.env("KIT_MENU") ?? "" { "title" => .Title, "pause" => .Pause, "settings" => .Settings, "over" => .Over, "play" => .Play, _ => if plain { Menu.Play } else { Menu.Title } }
+    k.menu = match app.env("KIT_MENU") ?? "" { "title" => .Title, "pause" => .Pause, "settings" => .Settings, "over" => .Over, "play" => .Play, "page" => .Page, _ => if plain { Menu.Play } else { Menu.Title } }
     if k.menu == .Over { k.ending = sample_ending() }
     k
 }
@@ -210,6 +241,11 @@ pub fn Kit.begin(mut k: Kit) -> bool needs { rhi.Host, rhi.Plat } {
         if k.menu == .Settings { k.keep() }
         return false
     }
+    if k.reel is .Some(r) {
+        k.app.dt = r.dt
+        k.app.time = r.time
+        k.app.input = r.input.clone()
+    }
     if !k.agent.begin(mut k.app) { return false }
     k.began = std.perf.now_ns()
     let dt = k.app.dt
@@ -228,9 +264,9 @@ pub fn Kit.begin(mut k: Kit) -> bool needs { rhi.Host, rhi.Plat } {
         for b in k.settings.bindings.list { if b.pad < 15 { k.agent.pad(b.action, b.pad) } }
         k.agent.heading(k.rig.heading())
         if k.desc.mouse_look { k.agent.mouse_look(LOOK) }
-        k.agent.note("menu", match k.menu { .Title => "title", .Play => "play", .Pause => "pause", .Settings => "settings", .Over => "over" })
+        k.agent.note("menu", match k.menu { .Title => "title", .Play => "play", .Pause => "pause", .Settings => "settings", .Over => "over", .Page => "page" })
         if k.agent.command("restart") { k.start() }
-        for m in [("title", Menu.Title), ("pause", Menu.Pause), ("settings", Menu.Settings), ("over", Menu.Over), ("play", Menu.Play)] { if k.agent.command("menu ${m.0}") {
+        for m in [("title", Menu.Title), ("pause", Menu.Pause), ("settings", Menu.Settings), ("over", Menu.Over), ("page", Menu.Page), ("play", Menu.Play)] { if k.agent.command("menu ${m.0}") {
             if m.1 == .Over { k.ending = sample_ending() }
             k.go(m.1)
         } }
@@ -250,7 +286,7 @@ pub fn Kit.begin(mut k: Kit) -> bool needs { rhi.Host, rhi.Plat } {
         open = k.menu == .Play
     }
     k.clock.paused = !open
-    k.left = if open { k.clock.advance(dt) } else { 0 }
+    k.left = if !open { 0 } else if k.reel is .Some(r) { r.ticks } else if k.app.live { k.pace.due(k.app) } else { k.clock.advance(dt) }
     if k.desc.mouse_look && open != k.caught && !k.app.headless {
         k.caught = open
         rhi.Plat.capture_mouse(if open { 1 } else { 0 })
@@ -278,13 +314,19 @@ pub fn Kit.tick(mut k: Kit) -> bool {
     let _ = k.fx.tick()
     true
 }
-/// How far the picture lies between the last two ticks, 0..1.
-pub fn Kit.alpha(k: Kit) -> f32 { k.clock.alpha }
+/// How far the picture lies between the last two ticks, 0..1. Draw what moves, and film it, at `was.lerp(now, k.alpha())`: on a
+/// screen of 60 pictures a second it is 1, on others motion stays even.
+pub fn Kit.alpha(k: Kit) -> f32 { if k.reel is .Some(r) { r.between } else if k.app.live { k.pace.alpha } else { k.clock.alpha } }
+/// The same for things that runs without a screen show at the newest tick: 1 there.
+pub fn Kit.ease(k: Kit) -> f32 { if k.reel is .Some(r) { r.between } else if k.app.live { k.pace.alpha } else { 1.0 } }
+/// Seconds from this picture to the newest tick, 0 in runs without a screen: take it off the time of what moves by the clock of ticks.
+pub fn Kit.back(k: Kit) -> f32 { if k.reel is .Some(r) { r.back } else if k.app.live { k.pace.back() } else { 0.0 } }
 pub fn Kit.playing(k: Kit) -> bool { k.menu == .Play }
 /// True until the first tick of a round: put everything back to the start then.
 pub fn Kit.starting(k: Kit) -> bool { k.fresh }
 /// Begins a new round. The game sees `starting()`.
 pub fn Kit.start(mut k: Kit) {
+    k.frame.cut()
     k.fresh = true
     k.ticks = 0
     k.go(.Play)
@@ -388,6 +430,7 @@ pub fn Kit.drawing(mut k: Kit) -> bool needs { rhi.Host, rhi.Plat } {
     if k.menu != .Play {
         k.menus()
         k.ui.finish()
+        k.app.keyboard(k.ui.wants_keyboard())
     }
     k.listen()
     k.app.end()
@@ -405,18 +448,23 @@ pub fn Kit.show(mut k: Kit) needs { rhi.Host, rhi.Plat } {
 pub fn Kit.open_scene(mut k: Kit) -> rhi.Cmd needs { rhi.Host, rhi.Plat } {
     k.agent.zone_end()
     k.agent.zone_start("record")
-    k.frame.scale = match k.settings.quality { 0 => 0.6, 1 => 0.8, _ => 1.0 }
+    k.frame.post.scale = match k.settings.quality { 0 => 0.6, 1 => 0.8, _ => 1.0 }
+    k.frame.post.taa = k.desc.taa || k.frame.post.scale < 1.0
     let v = k.view
     v.eye = v.eye.add(k.fx.shake(v.eye))
     let cam = k.agent.view(v.camera())
+    if k.reel is .Some(r) { cam = r.camera }
     k.fx.lights(mut k.lights)
     let e = k.env
     if k.air.len() > 0 {
-        e = k.air[0].prepare(k.app.w, k.app.h, sky.View { time: k.sky_time + k.app.time, eye: cam.eye, heavens: sky.Heavens.angles(k.desc.sun, k.desc.bearing), weather: k.desc.weather.clone() })
+        let weather = if k.air_now is .Some(a) { a.weather.clone() } else { k.desc.weather.clone() }
+        e = k.air[0].prepare(k.app.w, k.app.h, sky.View { time: k.sky_time + k.app.time, eye: cam.eye, heavens: sky.Heavens.angles(k.desc.sun, k.desc.bearing), weather })
     }
+    if k.air_now is .Some(a) { e.wetness = std.f32.max(e.wetness, a.wet) }
     e.shadow_distance = k.shadows
     e.exposure *= 0.6 + 0.8 * k.settings.brightness
     k.batch.upload()
+    k.fx.look_back(k.back())
     k.fx.upload()
     k.frame.begin(k.app.w, k.app.h, k.app.time, cam, e, k.lights)
     let c = rhi.Cmd.new()
@@ -455,6 +503,7 @@ pub fn Kit.close_scene(mut k: Kit, mut c: rhi.Cmd) needs { rhi.Host, rhi.Plat } 
     k.pools.draw_late(mut c)
     k.batch.draw_late(mut c)
     k.fx.draw_late(mut c)
+    if k.air_now.is_some() { for s in k.air { s.draw_rain(mut c) } }
     c.end()
     k.frame.finish(mut c)
     if k.moment.len() > 0 {
@@ -469,9 +518,20 @@ pub fn Kit.close_scene(mut k: Kit, mut c: rhi.Cmd) needs { rhi.Host, rhi.Plat } 
 /// Menus and the interface over the picture in `c`; then the frame ends. For games that draw without the 3D frame, such as with
 /// `sprite.Painter`: call it instead of `show`.
 pub fn Kit.show_flat(mut k: Kit, mut c: rhi.Cmd) needs { rhi.Host, rhi.Plat } {
+    if k.reel is .Some(r) {
+        k.ui.finish()
+        if r.finger is .Some(at) {
+            let q = 19.0 * k.ui.scale
+            k.ui.canvas.circle(at.0, at.1, q, ui.Paint { fill: ui.rgba(0xffffff, 0.38), border: 2.0 * k.ui.scale, border_color: ui.rgba(0xffffff, 0.85) })
+        }
+        if r.interface { k.paint.draw(mut k.ui.canvas, mut c, .None) }
+        let _ = c.submit()
+        return k.listen()
+    }
     k.agent.zone_start("interface")
     k.menus()
     k.ui.finish()
+    k.app.keyboard(k.ui.wants_keyboard())
     // Only when something is wrong: a run replayed with pictures must report the same as one without.
     if k.agent.on {
         let wrong = std.text.join([p.text.clone() for p in k.ui.check()], "; ")
@@ -512,12 +572,15 @@ fn Kit.menus(mut k: Kit) needs { rhi.Plat } {
         .Play => {}
         .Title => {
             let hint = k.controls()
+            let more = k.desc.more.len()
             let items: Vec<str> = ["@ui.play"]
             for m in k.desc.more { items.push(m.clone()) }
+            if !k.page.title.is_empty() { items.push(k.page.title.clone()) }
             items.push("@ui.settings")
             let pick = k.ui.title_screen(k.desc.title, k.desc.tagline, items, hint)
-            if pick is .Some(n) { if n == 0 { k.start() } else if n > k.desc.more.len() { k.open_settings(.Title) } else { k.picked = .Some(n - 1) } }
+            if pick is .Some(n) { if n == 0 { k.start() } else if n <= more { k.picked = .Some(n - 1) } else if n + 1 < items.len() { k.go(.Page) } else { k.open_settings(.Title) } }
         }
+        .Page => if k.page_screen() { k.go(.Title) }
         .Pause => match k.ui.pause_screen() {
             .None => {}
             .Resume => k.go(.Play)

@@ -20,6 +20,9 @@ through an open door. Collide with `d.solid(open)`. To draw with `gfx.Batch` ins
 `Town` also has `solids` (boxes), `hulls` (convex), `meshes` (islands), `walks`, `rooms`, `slots` (furniture), `lamps`,
 `places` (named), `roads` (polylines), `waters`. All share the 12 materials of `materials()`; colour is in the vertices.
 
+`t.wear(0.7, seed)` says where dirt, moss, cracks, water stains and posters would sit on the outer walls, clear of doors and windows: places for decals of
+`library/decals`, which `building worn=0.7` of `kit` lays. An inn has 70 of them at 1.
+
 A recipe, one field a line; mistakes are answered with the line and the closest word:
 
 ```
@@ -31,6 +34,9 @@ wall yes
 building inn "The Gilded Goose" storeys 3 with balcony flowers
 building chapel style stone
 ```
+
+`Recipe.keep` holds rectangles of ground for the game's own use, such as a quay: no house or street stands there and streets end at the
+edge. `Pen.paving` lays worn setts there.
 
 Styles: timber, stone, alpine, mediterranean, temple, adobe, sky. `islands 6` puts it on floating islands. Kinds: `KINDS_OF_HOUSE`; one alone: `House { kind: "inn", seed: 4 }.build()`.
 

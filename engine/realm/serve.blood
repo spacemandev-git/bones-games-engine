@@ -162,7 +162,7 @@ fn run<W: World>(move d: RealmDesc, mut w: W) needs { std.sys.Net, std.sys.Poll,
     let door = LoginLine.new()
     defer LoginLine.close(move door)
     let bell = door.desk()
-    let accounts = Accounts.new(logins, secret_of(r.desc.data)?, r.desc.per_address)
+    let accounts = r.accounts()?
     scope {
         let saver = fork { save(kept, desk) }
         defer desk.close(move saver)
@@ -190,6 +190,8 @@ fn run<W: World>(move d: RealmDesc, mut w: W) needs { std.sys.Net, std.sys.Poll,
     }
     say("realm: saved, goodbye")
 }
+/// The accounts that belong to this realm, by its settings and its key, for a loop of your own: `logins` wants them after every tick.
+pub fn Realm.accounts(r: Realm) -> Accounts needs { std.sys.Fs, std.sys.Random } fails { std.sys.IoError, std.os.Errno } { Accounts.new(r.desc.accounts.clone() ?? AccountsDesc { workers: 0 }, secret_of(r.desc.data)?, r.desc.per_address) }
 /// After every tick of a realm with accounts: asks newcomers who they are, takes the answers that are there, and does what the world wishes.
 /// Never waits. `serve` does this by itself; a loop of your own needs the threads `check_passwords` and `check_keys` beside it.
 pub fn Realm.logins<W: World>(mut r: Realm, mut w: W, mut store: Store, mut a: Accounts, bell: LoginDesk) needs { std.sys.Clock, std.sys.Stdio } {
@@ -223,6 +225,8 @@ pub struct Realm {
     begun: bool = false
     traffic: Traffic = Traffic {}
     events: Vec<ws.Event> = []
+    /// Whose packets go out first.
+    first: u64 = 0
     /// Nanoseconds.
     due: u64
     told: u64
@@ -350,9 +354,14 @@ fn Realm.listen(mut r: Realm, ms: u64) needs { std.sys.Net, std.sys.Poll, std.sy
 /// Gives the sockets what the gate wants sent and hung up.
 fn Realm.settle(mut r: Realm) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.tasks.Tasks } {
     for p in std.mem.take(mut r.gate.out) { post(mut r.sockets, p.0, p.1, mut r.traffic) }
-    for v in mut r.gate.guests {
-        for p in std.mem.take(mut v.out) { post(mut r.sockets, v.from, p, mut r.traffic) }
-        for p in std.mem.take(mut v.aside) { post(mut r.sockets, p.0, p.1, mut r.traffic) }
+    // Each time somebody else comes first: where a system loses the end of a burst, it must not always be the same players'.
+    let n = r.gate.guests.len()
+    r.first = r.first + n / 7 + 1
+    for k in 0..n {
+        let i = (r.first + k) % n
+        let from = r.gate.guests[i].from
+        for p in std.mem.take(mut r.gate.guests[i].out) { post(mut r.sockets, from, p, mut r.traffic) }
+        for p in std.mem.take(mut r.gate.guests[i].aside) { post(mut r.sockets, p.0, p.1, mut r.traffic) }
     }
     for h in std.mem.take(mut r.gate.hang_up) { r.sockets.close(h.0 & ~SOCKET, 1000, h.1) }
     r.sockets.flush()
@@ -372,12 +381,18 @@ fn Tally.add(mut t: Tally, p: Phases, total: u64, late: bool) {
     t.sum = Phases { hear: t.sum.hear + p.hear, world: t.sum.world + p.world, look: t.sum.look + p.look, seal: t.sum.seal + p.seal, logins: t.sum.logins + p.logins }
     if late { t.late += 1 }
 }
-/// `tick players late sent received | µs of each tick | µs of hear, world, look, seal, logins`.
+/// `tick players late sent received | µs of each tick | µs of hear, world, look, seal, logins | since the start: packets lost, of these not lost after all, silences
+/// waited out, messages left out, by UDP and then by WebSocket; UDP packets the system did not take; packets
+/// beyond what one may send; UDP packets the system took only when asked again | its reasons, `error number:times`.
 fn Realm.note(r: Realm) needs { std.sys.Fs, std.sys.Stdio } {
     let t = r.second
     let line = "${r.gate.server.tick} ${r.gate.inside} ${t.late} ${r.traffic.sent - t.sent} ${r.traffic.got - t.got} |"
     for x in t.times { line.push(" $x") }
-    line.push(" | ${t.sum.hear} ${t.sum.world} ${t.sum.look} ${t.sum.seal} ${t.sum.logins}\n")
+    line.push(" | ${t.sum.hear} ${t.sum.world} ${t.sum.look} ${t.sum.seal} ${t.sum.logins} |")
+    for x in r.gate.ways().n { line.push(" $x") }
+    line.push(" ${r.sockets.unsent} ${r.gate.refused.flooded} ${r.sockets.resent} |")
+    for x in r.sockets.refusals { line.push(" ${x.0}:${x.1}") }
+    line.push("\n")
     try {
         let fd = std.sys.Fs.open(r.desc.stats, .Append)?
         defer std.sys.Fs.close_quiet(move fd)
@@ -397,7 +412,7 @@ pub fn Realm.report(r: Realm, json: bool) needs { std.sys.Stdio, std.sys.Clock }
     let door = r.sockets.full + r.sockets.crowded
     let (inside, things, late) = (r.gate.inside, r.gate.server.count(), r.span.late)
     if json || r.desc.json {
-        let line = "{\"tick\":${r.gate.server.tick},\"players\":$inside,\"visitors\":${r.gate.guests.len()},\"things\":$things,\"tick_us\":{\"median\":$half,\"p99\":$most,\"worst\":$worst},\"late\":$late,\"sent_kb_s\":$sent,\"received_kb_s\":$got,\"refused\":{\"full\":${no.full + door},\"crowded\":${no.crowded},\"by_world\":${no.by_world},\"by_login\":${no.by_login},\"nonsense\":${no.nonsense},\"flooded\":${no.flooded},\"slow\":${no.slow},\"silent\":${no.silent}}}\n"
+        let line = "{\"tick\":${r.gate.server.tick},\"players\":$inside,\"visitors\":${r.gate.guests.len()},\"things\":$things,\"tick_us\":{\"median\":$half,\"p99\":$most,\"worst\":$worst},\"late\":$late,\"sent_kb_s\":$sent,\"received_kb_s\":$got,\"refused\":{\"full\":${no.full + door},\"crowded\":${no.crowded},\"by_world\":${no.by_world},\"by_login\":${no.by_login},\"nonsense\":${no.nonsense},\"flooded\":${no.flooded},\"slow\":${no.slow},\"silent\":${no.silent}},\"unsent\":${r.sockets.unsent}}\n"
         std.sys.Stdio.write_out(std.bytes.of_str(line)) catch { std.sys.IoError { .. } => return }
-    } else { say("$inside players, $things things; tick ${half / 1000}.${half / 100 % 10} ms, 99 % ${most / 1000}.${most / 100 % 10}, worst ${worst / 1000}.${worst / 100 % 10}, late $late; out $sent KB/s, in $got; turned away ${no.full + door + no.crowded + no.by_world + no.by_login}, dropped ${no.nonsense + no.flooded + no.slow + no.silent}") }
+    } else { say("$inside players, $things things; tick ${half / 1000}.${half / 100 % 10} ms, 99 % ${most / 1000}.${most / 100 % 10}, worst ${worst / 1000}.${worst / 100 % 10}, late $late; out $sent KB/s, in $got; turned away ${no.full + door + no.crowded + no.by_world + no.by_login}, dropped ${no.nonsense + no.flooded + no.slow + no.silent}${if r.sockets.unsent > 0 { ", UDP packets the system did not take: ${r.sockets.unsent}" } else { "" }}") }
 }

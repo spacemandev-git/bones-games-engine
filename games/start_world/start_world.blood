@@ -5,19 +5,18 @@
 ///     tools/bones run start_world --crowd 100    a hundred more who walk by themselves
 ///
 /// rules.blood    what is true, for server and player alike          server.blood    who may come in, what is kept
-/// link.blood     the way to the server, or the same hill in here    this file       what one sees and hears
+/// link.blood     the way to the server, or the same hill in here    folk.blood      who one meets there, and how they move
+/// this file      what one sees and hears
 ///
 /// Settings, from the environment or the page's address: REALM_URL and REALM_KEY (what the server printed). Without them one plays alone.
 namespace start_world
 
 const TICK: f32 = kit.TICK
-/// People are drawn from so many patterns.
-const LOOKS: u32 = 14
+/// Metres above the ground at which hands hold a rope.
+const GRIP: f32 = 1.08
 /// Names and words over heads, at most.
 const HEADS: u64 = 16
 
-/// Somebody as we see them.
-struct Body { uid: u32, look: kit.Actor, walker: anim.Walker = anim.Walker {}, at: math.Vec3, does: i32 = 0, lean: f32 = 0.0, age: f32 = 0.0, here: bool = true }
 struct Said { uid: u32, text: str, left: f32 }
 /// What is typed at the door.
 struct Door { open: bool = false, name: str = "", password: str = "", asked: bool = false }
@@ -25,11 +24,13 @@ pub struct Game {
     k: kit.Kit
     level: kit.Level
     link: Link
+    /// How the connection stood in the last frame.
+    stood: realm.VisitState = .Calling
     /// Where our own next step starts from, where it leads, and how many 60ths of a second ago it was.
     was: Walker = Walker {}
     me: Walker = Walker {}
     since: f32 = 0.0
-    looks: Vec<kit.Actor>
+    plain: Vec<kit.Actor>
     bodies: Vec<Body> = []
     /// A rope a metre long, and the ring where one takes hold of it.
     rope: u32
@@ -42,6 +43,8 @@ pub struct Game {
     /// The stones we have raised; whether the ring was ever whole while we were here.
     raised: i32 = 0
     whole: bool = false
+    /// Ticks since then.
+    feast: u32 = 0
     press: u64 = 0
     door: Door = Door {}
     /// The line for words, while it is open.
@@ -57,11 +60,11 @@ pub fn init() -> Game needs { rhi.Host, rhi.Plat, rhi.Net } {
     k.effect("dust", "big puff of brown dust, low and slow")
     k.effect("sparks", "tall burst of golden sparks that fall slowly")
     let l = kit.Level.open(k, "ring")
-    let looks: Vec<kit.Actor> = []
-    for i in 0..LOOKS { looks.push(kit.Actor.new(mut k.batch, anim.HumanDesc { detail: 0, face: false, ..anim.HumanDesc.random(i * 7 + 3) })) }
+    let plain: Vec<kit.Actor> = []
+    for i in 0..PLAIN { plain.push(kit.Actor.new(mut k.batch, anim.HumanDesc { detail: 0, face: false, ..anim.HumanDesc.random(i * 7 + 3) })) }
     let rope = k.batch.add_mesh(geo.box(math.Vec3.new(0.05, 0.05, 1.0)), geo.Material { albedo: math.Vec3.new(0.50, 0.36, 0.19), rough: 0.95 })
-    let ring = k.batch.add_mesh(circle(), geo.Material { albedo: math.Vec3.new(1.0, 0.9, 0.6), emissive: math.Vec3.new(1.1, 0.75, 0.25), rough: 0.9 })
-    Game { k, level: l, link: if app.env("REALM_URL") is .Some(_) { Link.online(.Guest { name: "" }) } else { Link.alone() }, looks, rope, ring }
+    let ring = k.batch.add_mesh(circle(), geo.Material { albedo: math.Vec3.new(1.0, 0.9, 0.6), emissive: math.Vec3.new(0.5, 0.3, 0.08), rough: 0.9 })
+    Game { k, level: l, link: if app.env("REALM_URL") is .Some(_) { Link.online(.Guest { name: "" }) } else { Link.alone() }, plain, rope, ring }
 }
 fn circle() -> geo.Mesh {
     let m = geo.Mesh { name: "ring" }
@@ -87,7 +90,7 @@ fn Game.arrive(mut g: Game, move l: Link) needs { rhi.Plat, rhi.Net } {
 fn Game.busy(g: Game) -> bool { g.talking || g.door.open }
 
 /// A 60th of a second.
-fn Game.step(mut g: Game) needs { std.tasks.Tasks, rhi.Plat, rhi.Net } {
+fn Game.step(mut g: Game) needs { std.tasks.Tasks, rhi.Host, rhi.Plat, rhi.Net } {
     // Alone, a new round is a new hill, the same every time.
     if g.k.ticks == 1 && g.link.alone { g.arrive(Link.alone()) }
     let m = if g.busy() { math.Vec2.ZERO } else { g.k.move_stick() }
@@ -112,9 +115,10 @@ fn Game.step(mut g: Game) needs { std.tasks.Tasks, rhi.Plat, rhi.Net } {
 fn Game.place(g: Game, w: Walker) -> math.Vec3 { math.Vec3.new(w.x, g.level.height(w.x, w.z), w.z) }
 
 /// Everybody and every stone, as the server last told.
-fn Game.see(mut g: Game) {
+fn Game.see(mut g: Game) needs { rhi.Host, rhi.Plat } {
     for b in mut g.bodies { b.here = false }
     let c = g.link.v.client
+    let (whole, fresh) = (g.up.all({ u => u >= 1.0 }), false)
     for (id, kind) in c.present() {
         let (.Some(f), .Some(now)) = (c.sample(id), c.latest(id)) else { continue }
         if kind == STONE {
@@ -129,10 +133,16 @@ fn Game.see(mut g: Game) {
             g.raised = now[3]
         }
         let at = g.place(to)
-        let i = g.bodies.find_index({ b => b.uid == id }) ?? g.bodies.len()
-        if i == g.bodies.len() { g.bodies.push(Body { uid: id, look: g.looks[(id % LOOKS).to_u64()].clone(), at }) }
-        g.bodies[i].does = now[2]
-        g.bodies[i].step(at)
+        if g.bodies.find_index({ b => b.uid == id }) is .Some(i) {
+            // Who waves turns to the nearest.
+            let other = at
+            if now[2] == WAVING { for b in g.bodies { if b.uid != id && (other == at || b.at.distance(at) < other.distance(at)) { other = b.at } } }
+            g.bodies[i].step(at, now[2], now[3], if whole { RING } else if id == g.link.v.uid { 0.0 } else { WARM }, other)
+        } else if !fresh {
+            // One in a tick, so that a crowd that comes at once does not stop the picture.
+            g.dress(id, at, now[2], now[3])
+            fresh = true
+        }
     }
     g.bodies.retain { b => b.here }
     for s in mut g.said { s.left -= TICK }
@@ -143,32 +153,16 @@ fn Game.stone(mut g: Game, i: u64, up: f32, hands: i32) {
     if up >= 1.0 && g.up[i] < 1.0 && g.k.ticks > 30 {
         g.k.hear_at("up", at)
         let _ = g.k.burst("dust", at)
+        let _ = g.k.burst("sparks", at.add(math.Vec3.new(0.0, 3.6, 0.0)))
     }
     g.up[i] = up
     g.hands[i] = hands
     let all = g.up.all({ u => u >= 1.0 })
     if all && !g.whole { g.k.hear("feast") }
     g.whole = g.whole || all
-    if all && g.k.ticks % 100 == i * 14 { let _ = g.k.burst("sparks", at.add(math.Vec3.new(0.0, 3.6, 0.0))) }
-}
-/// One 60th of a second of a body: it walks to where its player is, leans into the rope, or waves.
-fn Body.step(mut b: Body, to: math.Vec3) {
-    b.here = true
-    b.age += TICK
-    let v = if to.distance(b.at) > 2.0 { math.Vec3.ZERO } else { to.sub(b.at).scale(1.0 / TICK) }
-    b.at = to
-    let pulls = b.does > 0 && b.does < WAVING
-    let stone = if pulls { foot(b.does.to_u64() - 1) } else { Walker {} }
-    let want = if pulls { seq.yaw_of(math.Vec3.new(stone.x - to.x, 0.0, stone.z - to.z)) } else if v.length() > 0.6 { seq.yaw_of(v) } else { b.walker.yaw }
-    let yaw = b.walker.yaw + (seq.wrap(want - b.walker.yaw) * 0.2).clamp(-0.2, 0.2)
-    let go = anim.Move { forward: v.dot(seq.heading(yaw, 0.0)).clamp(-4.0, 9.0), right: v.dot(math.Vec3.new(yaw.cos(), 0.0, -(yaw.sin()))).clamp(-4.0, 4.0), turn: seq.wrap(yaw - b.walker.yaw) / TICK }
-    b.walker.tick(b.look.rig, go, TICK, mut b.look.pose, mut b.look.world, { _x, _z => 0.0 })
-    b.walker.at = to
-    b.walker.yaw = yaw
-    let beat = (b.age * 5.0 + b.uid.to_f32() % 7.0).sin()
-    b.lean += ((if pulls { 0.30 + 0.07 * beat } else { 0.0 }) - b.lean) * 0.15
-    if pulls { for side in 0..2u32 { anim.hand_to(b.look.rig, mut b.look.pose, mut b.look.world, side, math.Vec3.new(if side == 0 { -0.05 } else { 0.05 }, 1.12, -0.36 - 0.12 * side.to_f32() + 0.04 * beat), .None, 1.0) } }
-    if b.does == WAVING { anim.hand_to(b.look.rig, mut b.look.pose, mut b.look.world, 1, math.Vec3.new(0.42 + 0.14 * (b.age * 11.0).sin(), 1.92, -0.12), .None, 1.0) }
+    // One stone after the other.
+    if i == 0 { g.feast = if all { g.feast + 1 } else { 0 } }
+    if all && g.feast % 98 == (i + 2) % STONES * 14 + 7 { let _ = g.k.burst("sparks", at.add(math.Vec3.new(0.0, 3.6, 0.0))) }
 }
 /// Takes in what the world has said, and asks for the names of those we do not know yet.
 fn Game.listen(mut g: Game) {
@@ -218,40 +212,43 @@ fn Game.stones(mut g: Game) {
     for i in 0..STONES {
         let f = foot(i)
         let out = math.Vec3.new(f.x / RING, 0.0, f.z / RING)
-        // Slowly at first, and it comes to rest without a jolt.
-        let t = std.f32.smoothstep(0.0, 1.0, g.up[i])
+        // Slowly at first, and it comes to stand with a thump.
+        let t = g.up[i] * g.up[i].sqrt()
         let turn = math.Quat.from_rotation_y(seq.yaw_of(out)).mul(math.Quat.from_rotation_x((t - 1.0) * 1.45))
-        let at = g.place(f).add(math.Vec3.new(0.0, 0.32 - 0.7 * t, 0.0))
+        let at = g.place(f).add(math.Vec3.new(0.0, 0.32 - 0.7 * std.f32.smoothstep(0.0, 0.38, t), 0.0))
         let size = 0.92 + 0.05 * (i % 4).to_f32()
         g.k.batch.push(stone, math.Mat4.from_scale_rotation_translation(math.Vec3.splat(size), turn, at))
         if g.up[i] >= 1.0 {
             g.k.light(gfx.Light { pos: g.place(around(i, RING - 1.3)).add(math.Vec3.new(0.0, 1.4, 0.0)), range: 5.0, color: math.Vec3.new(9.0, 6.0, 2.4), shadow: false })
             continue
         }
-        // From the top of the stone through the hands of all who pull.
-        let (a, b) = (at.add(turn.mul_vec3(math.Vec3.new(0.0, 3.1 * size, 0.0))), g.place(around(i, ROPES - REACH)).add(math.Vec3.new(0.0, if g.hands[i] > 0 { 0.95 } else { 0.06 }, 0.0)))
-        g.k.batch.push(g.rope, math.Mat4.from_scale_rotation_translation(math.Vec3.new(1.0, 1.0, a.distance(b)), math.Quat.from_rotation_arc(math.Vec3.Z, b.sub(a).normalize_or_zero()), a.lerp(b, 0.5)))
-        g.k.batch.push(g.ring, math.Mat4.from_scale_rotation_translation(math.Vec3.new(REACH, 1.0, REACH), math.Quat.IDENTITY, g.place(rope(i)).add(math.Vec3.new(0.0, 0.05, 0.0))))
+        // From the top of the stone down to the first who can hold it, and through the hands of all; if nobody pulls it lies on the ground.
+        let held = if g.hands[i] > 0 { GRIP } else { 0.06 }
+        let way = [at.add(turn.mul_vec3(math.Vec3.new(0.0, 3.1 * size, 0.0))), g.place(around(i, ROPES + REACH)).add(math.Vec3.new(0.0, held, 0.0)), g.place(around(i, ROPES - REACH)).add(math.Vec3.new(0.0, held * 0.8, 0.0))]
+        for j in 0..2u64 {
+            let (a, b) = (way[j], way[j + 1])
+            g.k.batch.push(g.rope, math.Mat4.from_scale_rotation_translation(math.Vec3.new(1.0, 1.0, a.distance(b)), math.Quat.from_rotation_arc(math.Vec3.Z, b.sub(a).normalize_or_zero()), a.lerp(b, 0.5)))
+        }
+        // Eight hold it: there is no more room.
+        if g.hands[i] < 8 { g.k.batch.push(g.ring, math.Mat4.from_scale_rotation_translation(math.Vec3.new(REACH, 1.0, REACH), math.Quat.IDENTITY, g.place(rope(i)).add(math.Vec3.new(0.0, 0.05, 0.0)))) }
     }
 }
-fn Game.people(mut g: Game) {
-    for b in mut g.bodies {
-        let turn = math.Quat.from_rotation_y(b.walker.yaw).mul(math.Quat.from_rotation_x(b.lean))
-        b.look.draw(mut g.k.batch, math.Mat4.from_rotation_translation(turn, b.at))
-    }
-}
-
 pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat, rhi.Net, std.tasks.Tasks } {
     if !g.k.begin() { return }
     let now = rhi.Plat.now_ms().to_u64()
     // Nobody is on the hill who is still on the front page.
     if g.k.menu != .Title { g.link.pump(now) }
+    // Another key, an older game, a full world: the screen says it, and the log.
+    if !g.link.alone && g.link.v.state() != g.stood {
+        g.stood = g.link.v.state()
+        if g.stood == .In { app.log("world: in, as ${g.link.v.name}") } else if g.stood != .Calling { app.log("world: ${g.link.v.words()}") }
+    }
     let _ = g.level.follow(mut g.k)
     if g.k.playing() && g.k.app.input.hit(app.KEY_ENTER) && !g.busy() { g.talking = true }
     while g.k.tick() { g.step() }
     g.listen()
     g.link.flush(now)
-    let me = g.place(if g.bodies.find({ b => b.uid == g.link.v.uid }) is .Some(b) { Walker { x: b.at.x, z: b.at.z } } else { g.me })
+    let me = if g.bodies.find({ b => b.uid == g.link.v.uid }) is .Some(b) { b.now(g.k.alpha()) } else { g.place(g.me) }
     // Narrow windows step back, so that the next stone stays in sight.
     let back = (1.5 * g.k.app.h.to_f32() / g.k.app.w.to_f32().max(1.0)).max(1.0)
     g.k.view = seq.View.look(me.add(math.Vec3.new(0.0, 4.3, 8.0).scale(back)), me.add(math.Vec3.new(0.0, 1.25, -2.0)), 0.88)
