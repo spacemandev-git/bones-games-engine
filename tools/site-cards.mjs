@@ -51,6 +51,22 @@ fill('<!-- @PLAY@ -->', cards.length ? `<section class="play cut" id="play">
     </ul>
   </div>
 </section>` : '')
+// The trailer: site/trailer.txt holds the address of a YouTube video, or nothing. Nothing is asked of YouTube before the press (site.js).
+{
+  const line = readFileSync('site/trailer.txt', 'utf8').split('\n').map(l => l.trim()).find(l => l && !l.startsWith('#')) ?? '', id = /^(?:https:\/\/(?:(?:www\.|m\.)?youtube(?:-nocookie)?\.com\/(?:watch\?(?:[^#]*&)?v=|embed\/|shorts\/)|youtu\.be\/))?([\w-]{11})(?:[?&#].*)?$/.exec(line)?.[1]
+  if (line && !id) throw Error(`site/trailer.txt: "${line}" is no address of a YouTube video`)
+  const poster = existsSync('site/img/trailer.webp') ? 'trailer' : 'flight'
+  fill('<!-- @TRAILER@ -->', id ? `<section class="trailer cut" id="trailer">
+  <div class="wrap">
+    <h2>The trailer</h2>
+    <p class="lead">Two minutes, all of it filmed in the engine, the music too.</p>
+    <div class="reel"><img src="img/${poster}.webp" width="1600" height="900" loading="lazy" alt="A frame of the trailer"><a class="main" href="https://www.youtube.com/watch?v=${id}" data-video="${id}">Play the trailer</a></div>
+    <p class="after">It plays from YouTube, which hears of you only when you press Play.</p>
+  </div>
+</section>` : '')
+  if (id) fill('This page loads nothing from other sites and', 'This page loads nothing from other sites, but for the trailer when you press Play, and')
+}
+fill('@VERSION@', JSON.parse(readFileSync('package.json', 'utf8')).version)
 html = html.replace(/(<button[^>]* data-live="([^"]+)")/g, (all, tag, id) => {
   const d = demos.find(d => d.id === id); if (!d) throw Error(`the page has a button for ${id}, which has no build`)
   return `${tag} data-name="${esc(d.name)}" data-bytes="${d.n}" data-size="${size(d.n)}" data-keys="${esc(d.keys)}" data-touch="${esc(d.touch)}"${d.button ? ` data-button="${esc(d.button)}"` : ''}${d.film ? ` data-film="demo/${id}/film.mp4" data-film-size="${size(d.film)}" data-poster="demo/${id}/film.webp"` : d.still ? ` data-poster="demo/${id}/still.webp"` : ''}`

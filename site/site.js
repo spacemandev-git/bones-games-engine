@@ -19,6 +19,14 @@ document.documentElement.classList.add('js')
   pick(Math.max(0, tabs.findIndex(t => t.hash === location.hash)))
 }
 
+// The trailer: YouTube is asked for nothing before the press. Without this script the link opens the video there. So it does where
+// the page may share memory (isolate.js) and the browser knows no frames without credentials, the only foreign ones allowed then.
+all('[data-video]').forEach(a => a.addEventListener('click', e => {
+  if (e.metaKey || e.ctrlKey || e.shiftKey || globalThis.crossOriginIsolated && !('credentialless' in HTMLIFrameElement.prototype)) return
+  e.preventDefault(); const f = document.createElement('iframe'); f.credentialless = !!globalThis.crossOriginIsolated; f.title = 'The trailer'; f.allow = 'autoplay; fullscreen; encrypted-media; picture-in-picture'; f.allowFullscreen = true; f.referrerPolicy = 'strict-origin-when-cross-origin'
+  f.src = `https://www.youtube-nocookie.com/embed/${a.dataset.video}?autoplay=1&rel=0&playsinline=1`; a.parentElement.replaceChildren(f); f.focus({ preventScroll: true })
+}))
+
 // Sounds.
 {
   let playing, at

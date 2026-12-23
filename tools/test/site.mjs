@@ -51,7 +51,7 @@ async function layout(engine, name, how, b) {
     return {
       wide: document.documentElement.scrollWidth - w, cut: [...document.querySelectorAll('body *')].filter(e => vis(e) && !inside(e) && (e.getBoundingClientRect().right > w + 1 || e.getBoundingClientRect().left < -1)).slice(0, 5).map(nm),
       boxes: [...document.querySelectorAll('pre, .scroll, code')].filter(e => vis(e) && e.scrollWidth > e.clientWidth + 1 && getComputedStyle(e).display !== 'inline').map(nm),
-      small: coarse ? [...document.querySelectorAll('a, button')].filter(e => vis(e) && !e.closest('p:not(.do):not(footer p:last-child)') && !e.closest('.skip')).filter(e => { const r = e.getBoundingClientRect(); return r.height < 43.5 || (e.tagName === 'BUTTON' && r.width < 43.5) }).map(e => nm(e) + ' ' + Math.round(e.getBoundingClientRect().height)).slice(0, 9) : [],
+      small: coarse ? [...document.querySelectorAll('a, button')].filter(e => vis(e) && !e.closest('p:not(.do):not(.links)') && !e.closest('.skip')).filter(e => { const r = e.getBoundingClientRect(); return r.height < 43.5 || (e.tagName === 'BUTTON' && r.width < 43.5) }).map(e => nm(e) + ' ' + Math.round(e.getBoundingClientRect().height)).slice(0, 9) : [],
       tiny: [...new Set([...document.querySelectorAll('body *')].filter(e => vis(e) && [...e.childNodes].some(n => n.nodeType === 3 && n.data.trim()) && parseFloat(getComputedStyle(e).fontSize) < 12.5).map(nm))].slice(0, 5), jumps: +window.jumps.toFixed(3), tall: document.body.scrollHeight }
   }, !!how.hasTouch)
   // Window by window: a picture of the whole page at once loses the rules for fingers and what sticks.
