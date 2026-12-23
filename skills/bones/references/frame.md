@@ -9,7 +9,7 @@ replayable, testable by the playtester, and the same natively and in a browser.
 app.begin                         input and time; returns false when there is nothing to do
 agent.begin                       lets tools pause, step, film
 tick × n                          60 a second, n from ticks.due(app): characters, world.step, rules, fx.tick
-report                            agent.player, goal, marker, control…; ease the camera; then: if !agent.drawing() { return app.end() }
+report                            agent.player, goal, marker, control…; ease the camera, agent.view(cam); then: if !agent.drawing() { return app.end() }
 sky.prepare                       gives the Environment
 fx.lights(mut lights)             lights of the effects join yours
 Frame.begin(w, h, time, camera, environment, lights)
@@ -202,12 +202,12 @@ pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
         g.agent.goal("beacon ${n + 1}", g.beacons[n].lit)
     }
     g.agent.bounds(v3(-64.0, -20.0, -64.0), v3(64.0, 40.0, 64.0))
-    if !g.agent.drawing() { return g.app.end() }
-
     // The moment of this picture, which may lie between two ticks: camera and models show the same one, or the hero shivers.
     let at = g.ticks.mix(g.was, g.hero.pos)
-    // Set anew each frame. A camera that eases with app.dt must move before `drawing`, or it lags when a tool runs ahead.
+    // Before `drawing`: tools hear of the camera on frames that are not drawn too, and one that eases with app.dt would lag.
     let cam = g.agent.view(gfx.Camera { eye: at.add(v3(0.0, 2.6, 5.5)), target: at.add(v3(0.0, 1.3, -3.0)) })
+    if !g.agent.drawing() { return g.app.end() }
+
     let env = g.sky.prepare(g.app.w, g.app.h, sky.View { time: g.app.time, eye: cam.eye, heavens: sky.Heavens.angles(7.0, 300.0), weather: sky.Weather.FAIR })
     let lights: Vec<gfx.Light> = []
     g.fx.lights(mut lights)

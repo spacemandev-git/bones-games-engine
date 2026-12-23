@@ -1,0 +1,90 @@
+/// NumPy's array files, version 1.0: a line of text about the array, then its numbers.
+namespace record_check
+
+pub struct Npy {
+    /// 'f', 'u' or 'i', and the bytes of one number.
+    pub kind: u8
+    pub size: u64
+    pub shape: Vec<u64>
+    pub data: Vec<u8>
+}
+pub struct Unreadable { pub why: str }
+
+fn bad<T>(why: str) -> T fails { Unreadable } { fail Unreadable { why: why.clone() } }
+pub fn Npy.parse(b: [u8]) -> Npy fails { Unreadable } {
+    if b.len() < 10 || b[0] != 0x93 || !std.bytes.starts_with(b[1..], b"NUMPY") { return bad("does not begin as an NPY file")? }
+    if b[6] != 1 { return bad("is NPY version ${b[6]}, not 1")? }
+    let head = 10 + std.bytes.load_u16_le(b, 8).to_u64()
+    if head > b.len() { return bad("ends inside its head")? }
+    let text = std.text.from_utf8_slice(b[10..head]) ?? ""
+    let descr = quoted(text, "'descr'")
+    let d = std.bytes.of_str(descr)
+    if d.len() < 3 || !(d[0] == 60 || d[0] == 124) { return bad("has numbers of the type '$descr'")? }
+    if after(text, "'fortran_order'").starts_with("True") { return bad("lists columns first")? }
+    let shape: Vec<u64> = []
+    let list = after(text, "'shape'").clone()
+    let from = list.find("(") catch { NotFound => return bad("has no shape")? }
+    let to = list.find(")") catch { NotFound => return bad("has no shape")? }
+    let inner = list[from + 1..to].clone()
+    for p in inner.split(",") { if !p.trim().is_empty() { shape.push(std.num.parse_u64(p.trim()) ?? 0) } }
+    let size = std.num.parse_u64(descr[2..descr.len()]) ?? 0
+    let n = size
+    for s in shape { n *= s }
+    if b.len() - head != n { return bad("holds ${b.len() - head} bytes where its head promises $n")? }
+    Npy { kind: d[1], size, shape, data: b[head..].to_vec() }
+}
+/// What follows a key and its colon.
+fn after(text: str, key: str) -> str {
+    let i = text.find(key) catch { NotFound => return "" }
+    let j = text.find_from(":", i) catch { NotFound => return "" }
+    text[j + 1..text.len()].trim()
+}
+fn quoted(text: str, key: str) -> str {
+    let p = after(text, key).split("'")
+    if p.len() > 1 { p[1].clone() } else { "" }
+}
+pub fn Npy.type_name(a: Npy) -> str { "${if a.kind == 102 { "float" } else if a.kind == 117 { "uint" } else { "int" }}${a.size * 8}" }
+pub fn Npy.len(a: Npy) -> u64 { if a.size == 0 { 0 } else { a.data.len() / a.size } }
+pub fn Npy.floats(a: Npy) -> Vec<f32> {
+    let n = a.len()
+    let v = Vec.filled(n, 0.0f32)
+    if a.kind == 102 && a.size == 2 {
+        for i in 0..n { v[i] = std.f16.from_bits(std.bytes.load_u16_le(a.data, i * 2)).to_f32() }
+    } else if a.kind == 102 && a.size == 4 {
+        for i in 0..n { v[i] = std.f32.from_bits(std.bytes.load_u32_le(a.data, i * 4)) }
+    } else if a.kind == 105 && a.size == 1 {
+        for i in 0..n { v[i] = (a.data[i] ^ 128).to_f32() - 128.0 }
+    }
+    v
+}
+pub fn Npy.whole(a: Npy) -> Vec<u32> {
+    let n = a.len()
+    let v = Vec.filled(n, 0u32)
+    if a.size == 4 { for i in 0..n { v[i] = std.bytes.load_u32_le(a.data, i * 4) } } else if a.size == 2 {
+        for i in 0..n { v[i] = std.bytes.load_u16_le(a.data, i * 2).to_u32() }
+    } else if a.size == 1 { for i in 0..n { v[i] = a.data[i].to_u32() } }
+    v
+}
+
+test "an array file is read, and a short one refused" {
+    let head = "{'descr': '<f2', 'fortran_order': False, 'shape': (2, 3), }"
+    let b = std.bytes.Bytes.new()
+    b.push_byte(0x93)
+    b.push_str("NUMPY")
+    b.push_byte(1)
+    b.push_byte(0)
+    b.push_u16_le(118)
+    b.push_str(head)
+    for _ in head.len()..117 { b.push_byte(32) }
+    b.push_byte(10)
+    for x in [1.0f32, -2.5, 0.0, 1024.0, 1.0f32 / 0.0, 0.5] { b.push_u16_le(x.to_f16().to_bits()) }
+    let v = std.bytes.Bytes.into_vec(move b)
+    try {
+        let a = Npy.parse(v)?
+        assert a.shape == [2, 3] && a.type_name() == "float16"
+        let f = a.floats()
+        assert f[1] == -2.5 && f[3] == 1024.0 && f[4] > 1.0e30
+    } catch { Unreadable { why } => assert why.is_empty() }
+    assert (try Npy.parse(v[0..v.len() - 2])).is_err()
+    assert (try Npy.parse(v[1..])).is_err()
+}

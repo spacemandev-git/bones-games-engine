@@ -15,7 +15,7 @@ const BONES_UNSAID = 1u; const BONES_GROUND = 2u; const BONES_WATER = 3u; const 
 const TWIN_LABEL: str = """
 struct BonesLabel { @location(0) what: vec4u, @location(1) was: vec4f };
 struct BonesDeepLabel { @location(0) what: vec4u, @location(1) was: vec4f, @builtin(frag_depth) depth: f32 };
-fn bones_what(z: f32, n: vec3f, id: u32, kind: u32) -> vec4u { let q = vec3u(vec3i(round(clamp(normalize(n), vec3f(-1), vec3f(1)) * 127.0)) & vec3i(255)); return vec4u(bitcast<u32>(z), id, q.x | (q.y << 8u) | (q.z << 16u) | (kind << 24u), 0u); }
+fn bones_what(z: f32, n: vec3f, id: u32, kind: u32) -> vec4u { let q = vec3u(vec3i(round(clamp(normalize(n), vec3f(-1), vec3f(1)) * 127.0)) & vec3i(255)); return vec4u(bitcast<u32>(z), id, q.x | (q.y << 8u) | (q.z << 16u), kind); }
 fn bones_label(p: vec4f, normal: vec3f, id: u32, kind: u32, was: vec4f) -> BonesLabel { return BonesLabel(bones_what(p.z, normal, id, kind), was); }
 fn bones_label_deep(z: f32, normal: vec3f, id: u32, kind: u32, was: vec4f) -> BonesDeepLabel { return BonesDeepLabel(bones_what(z, normal, id, kind), was, z); }
 """
@@ -36,12 +36,20 @@ struct Track {
     lean: bool = false
     w: u32 = 0
     h: u32 = 0
-    /// What is there, now and in the picture before: depth, number, normal and class.
+    /// What is there, now and in the picture before: depth, number, normal, class.
     what: [rhi.Texture; 2] = [rhi.Texture {}, rhi.Texture {}]
     /// Which of them is now.
     turn: u64 = 0
     was: rhi.Texture = rhi.Texture {}
     depth: rhi.Texture = rhi.Texture {}
+    /// The picture without anything one can see through: a copy from before the late pass, on which `draw_solid` repeats what has a twin.
+    plain: rhi.Texture = rhi.Texture {}
+    plain_depth: rhi.Texture = rhi.Texture {}
+    keep: rhi.Pipeline = rhi.Pipeline {}
+    keep_layout: rhi.Layout = rhi.Layout {}
+    keep_group: rhi.Group = rhi.Group {}
+    /// The scene picture that `plain` was made for.
+    plain_of: u32 = 0
     layout: rhi.Layout = rhi.Layout {}
     /// The same with the things of a batch.
     things: rhi.Layout = rhi.Layout {}
@@ -62,7 +70,8 @@ struct Track {
     shift: Option<math.Mat4> = Option.None
     herds: Vec<Known> = []
 }
-@derive(Copy) struct Pair { pipe: u32, still: bool = false, label: rhi.Pipeline = rhi.Pipeline {}, motion: rhi.Pipeline = rhi.Pipeline {} }
+@derive(Copy) struct Pair { pipe: u32, still: bool = false, label: rhi.Pipeline = rhi.Pipeline {}, motion: rhi.Pipeline = rhi.Pipeline {}, plain: rhi.Pipeline = rhi.Pipeline {} }
+fn Pair.made(p: Pair, labels: bool, lean: bool) -> bool { p.plain.id != 0 || (if labels { p.label.id != 0 } else { p.still && lean || p.motion.id != 0 }) }
 
 /// Tells how to draw the same surface again with labels for colours. Call it right after `c.pipeline(p)`; it costs one comparison while nobody asks.
 /// `make` gives the WGSL that follows `PRELUDE`, and a pipeline description with entry points, the layouts from group 1 on, buffers, topology, cull and depth test.
@@ -95,7 +104,7 @@ fn Frame.ask_notes(f: Frame, mut c: rhi.Cmd) {
     if !f.track.on { return }
     c.noting = true
     c.naming = !f.track.lean
-    c.known = [p.pipe for p in f.track.twins if (if f.track.labels { p.label.id != 0 } else { p.still && f.track.lean || p.motion.id != 0 })]
+    c.known = [p.pipe for p in f.track.twins if p.made(f.track.labels, f.track.lean)]
 }
 /// Farther than this in one frame, or turned by more than a right angle, is another place and not a movement.
 const CUT_METRES: f32 = 20.0
@@ -103,12 +112,15 @@ const CUT_METRES: f32 = 20.0
 fn Frame.start_track(mut f: Frame, vp: math.Mat4, time: f64) needs { rhi.Host } {
     let labels = f.book.asked
     f.track.on = f.motion || labels || f.chain.taa.on
-    f.track.labels = labels
     f.track.lean = !labels && !f.motion
     if !f.track.on {
-        f.track.has = false
+        // Frames drawn between two with labels leave no gap: the second leads back to the first.
+        if !f.track.labels { f.track.has = false }
         return
     }
+    // A frame that only told motion has taken the place of the last labelled one: where things were then is not known any more.
+    if labels && !f.track.labels { f.track.has = false }
+    f.track.labels = labels
     if f.track.uni.id == 0 {
         let vf = rhi.VERTEX | rhi.FRAGMENT
         f.track.layout = rhi.layout([rhi.Slot.uniform(0, vf)])
@@ -129,6 +141,7 @@ fn Frame.start_track(mut f: Frame, vp: math.Mat4, time: f64) needs { rhi.Host } 
         f.book.stale = true
         if labels { f.track.has = false }
     }
+    if labels && f.track.plain_of != f.ms_color.id { f.fit_plain() }
     f.track.turn = 1 - f.track.turn
     let fwd = f.camera.target.sub(f.camera.eye).normalize_or_zero()
     let past = math.Vec3.new(f.track.now.x_axis.w, f.track.now.y_axis.w, f.track.now.z_axis.w)
@@ -152,25 +165,96 @@ fn Frame.start_track(mut f: Frame, vp: math.Mat4, time: f64) needs { rhi.Host } 
     f.track.wind = wind
     f.track.time = time
 }
+/// Copies every sample, colour and depth.
+const KEEP_WGSL: str = """
+@group(0) @binding(0) var color: texture_multisampled_2d<f32>;
+@group(0) @binding(1) var deep: texture_depth_multisampled_2d;
+struct Kept { @location(0) color: vec4f, @builtin(frag_depth) depth: f32 };
+@vertex fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f { return vec4f(vec2f(f32((i << 1u) & 2u), f32(i & 2u)) * 2.0 - 1.0, 0.0, 1.0); }
+@fragment fn keep(@builtin(position) p: vec4f, @builtin(sample_index) i: u32) -> Kept { return Kept(textureLoad(color, vec2i(p.xy), i), textureLoad(deep, vec2i(p.xy), i)); }
+"""
+fn Frame.fit_plain(mut f: Frame) needs { rhi.Host } {
+    if f.track.keep.id == 0 {
+        f.track.keep_layout = rhi.layout([rhi.Slot.texture_raw(0, rhi.FRAGMENT, .D2).multisampled(), rhi.Slot.depth(1, rhi.FRAGMENT, .D2).multisampled()])
+        let s = rhi.shader(KEEP_WGSL)
+        f.track.keep = rhi.pipeline(rhi.PipelineDesc { vs: s, fs: s, fs_entry: "keep", layouts: [f.track.keep_layout], cull: .None, depth_format: DEPTH, depth_cmp: .Always, samples: SAMPLES, targets: [rhi.Target { format: HDR }] })
+    } else {
+        rhi.destroy_group(f.track.keep_group)
+        for t in [f.track.plain, f.track.plain_depth] { rhi.destroy_texture(t) }
+    }
+    let to = rhi.TextureDesc { w: f.w, h: f.h, samples: SAMPLES, format: HDR, usage: rhi.TEX_RENDER | rhi.TEX_BIND }
+    f.track.plain = rhi.texture(to)
+    f.track.plain_depth = rhi.texture(rhi.TextureDesc { format: DEPTH, usage: rhi.TEX_RENDER, ..to })
+    f.track.keep_group = rhi.group(f.track.keep_layout, [rhi.Bind.texture(0, f.ms_color), rhi.Bind.texture(1, f.ms_depth)])
+    f.track.plain_of = f.ms_color.id
+    f.book.stale = true
+}
+/// Keeps the picture as it is before the first late pass, with its depth.
+fn Frame.keep_plain(f: Frame, mut c: rhi.Cmd) {
+    if !f.track.on || !f.track.labels { return }
+    for n in c.notes { if n.pipe == f.track.keep.id { return } }
+    c.notes.push(rhi.Note { at: c.words.len(), pipe: f.track.keep.id, twin: .None })
+    c.render([rhi.Color { view: f.track.plain.view(), clear: .Some((0.0f32, 0.0f32, 0.0f32, 0.0f32)) }], .Some(rhi.Depth { view: f.track.plain_depth.view(), clear: .Some(0.0f32) }), 0)
+    c.group(0, f.track.keep_group)
+    c.pipeline(f.track.keep)
+    c.draw(3, 1)
+    c.end()
+}
+/// Repeats the late draws that have a twin, as they are, on the kept picture. What still differs from the finished scene was changed by something see-through.
+fn Frame.draw_solid(f: Frame, mut c: rhi.Cmd, notes: [rhi.Note], all: u64) {
+    c.render([rhi.Color { view: f.track.plain.view() }], .Some(rhi.Depth { view: f.track.plain_depth.view(), store: false }), 0)
+    let scene = f.ms_color.view().id
+    let (inside, drawn): (bool, bool) = (false, false)
+    let part = rhi.Pipeline {}
+    let at: u64 = 0
+    let next: u64 = 0
+    while at < all {
+        let end = command_end(c.words, at)
+        let op = c.words[at]
+        while next < notes.len() && notes[next].at < at { next += 1 }
+        // Only the late passes go on with what is already in the picture.
+        if op == 1 {
+            inside = c.words[at + 1] == 1 && c.words[at + 2] == scene && c.words[at + 4] == 0
+            drawn = false
+        } else if op == 12 { inside = false } else if inside {
+            if op == 2 {
+                drawn = false
+                part = rhi.Pipeline {}
+                if next < notes.len() && notes[next].at == at { for p in f.track.twins { if p.pipe == c.words[at + 1] {
+                    drawn = p.label.id != 0
+                    part = p.plain
+                } } }
+                if part.id != 0 { c.pipeline(part) }
+            }
+            if (op >= 3 && op <= 7) || (op == 2 && drawn) || (op >= 8 && op <= 11 && (drawn || part.id != 0)) { for i in at..end {
+                let w = c.words[i]
+                c.words.push(w)
+            } }
+        }
+        at = end
+    }
+    c.end()
+}
 fn Frame.build_twin(mut f: Frame, pipe: u32, t: rhi.Twin, things: bool) needs { rhi.Host } {
     let labels = f.track.labels
     let i: u64 = 0
     while i < f.track.twins.len() && f.track.twins[i].pipe != pipe { i += 1 }
     if i == f.track.twins.len() { f.track.twins.push(Pair { pipe }) }
-    f.track.twins[i].still = t.still
-    if t.still && f.track.lean { return }
-    let s = rhi.shader(if labels { "${PRELUDE}${TWIN_WGSL}${TWIN_LABEL}${t.wgsl}" } else { "${PRELUDE}${TWIN_WGSL}${TWIN_MOTION}${t.wgsl}" })
+    // What only repeats colours has no motion to tell either.
+    f.track.twins[i].still = t.still || t.plain
+    if f.track.twins[i].still && f.track.lean { return }
+    let s = rhi.shader(if t.plain { "${PRELUDE}${t.wgsl}" } else if labels { "${PRELUDE}${TWIN_WGSL}${TWIN_LABEL}${t.wgsl}" } else { "${PRELUDE}${TWIN_WGSL}${TWIN_MOTION}${t.wgsl}" })
     let d = t.desc
     let layouts: Vec<rhi.Layout> = [f.layout]
     for l in d.layouts { layouts.push(l) }
-    if layouts.len() < 4 {
+    if layouts.len() < 4 && !t.plain {
         while layouts.len() < 3 { layouts.push(f.track.empty) }
         layouts.push(if things { f.track.things } else { f.track.layout })
     }
-    let targets: Vec<rhi.Target> = if labels { [rhi.Target { format: WHAT }, rhi.Target { format: WAS }] } else { [rhi.Target { format: WAS }] }
-    let made = rhi.pipeline(rhi.PipelineDesc { vs: s, fs: s, vs_entry: d.vs_entry.clone(), fs_entry: d.fs_entry.clone(), layouts, topology: d.topology, cull: d.cull, depth_format: DEPTH, depth_cmp: d.depth_cmp, targets, buffers: [rhi.VertexBuffer { stride: b.stride, instance: b.instance, attrs: b.attrs.clone() } for b in d.buffers] })
+    let targets: Vec<rhi.Target> = if t.plain { [rhi.Target { format: x.format, blend: x.blend, mask: x.mask } for x in d.targets] } else if labels { [rhi.Target { format: WHAT }, rhi.Target { format: WAS }] } else { [rhi.Target { format: WAS }] }
+    let made = rhi.pipeline(rhi.PipelineDesc { vs: s, fs: s, vs_entry: d.vs_entry.clone(), fs_entry: d.fs_entry.clone(), layouts, topology: d.topology, cull: d.cull, depth_format: DEPTH, depth_cmp: d.depth_cmp, depth_write: !t.plain || d.depth_write, samples: if t.plain { SAMPLES } else { 1 }, targets, buffers: [rhi.VertexBuffer { stride: b.stride, instance: b.instance, attrs: b.attrs.clone() } for b in d.buffers] })
     rhi.destroy_shader(s)
-    if labels { f.track.twins[i].label = made } else { f.track.twins[i].motion = made }
+    if t.plain { f.track.twins[i].plain = made } else if labels { f.track.twins[i].label = made } else { f.track.twins[i].motion = made }
 }
 /// How many words follow the first of a command, for those that always have as many. See `rhi.Cmd`.
 const LENGTHS: [u8; 21] = [0, 0, 1, 0, 4, 3, 6, 4, 4, 5, 2, 2, 0, 1, 3, 2, 5, 12, 12, 13, 3]
@@ -188,7 +272,7 @@ fn command_end(w: [u32], at: u64) -> u64 {
 fn Frame.draw_again(mut f: Frame, mut c: rhi.Cmd) needs { rhi.Host } {
     for n in c.notes { if n.twin is .Some(t) {
         let known = false
-        for p in f.track.twins { if p.pipe == n.pipe && (if f.track.labels { p.label.id != 0 } else { p.still && f.track.lean || p.motion.id != 0 }) { known = true } }
+        for p in f.track.twins { if p.pipe == n.pipe && p.made(f.track.labels, f.track.lean) { known = true } }
         if !known { f.build_twin(n.pipe, t, n.things != 0) }
     } }
     let casts = std.mem.take(mut c.casts)
@@ -251,6 +335,9 @@ fn Frame.draw_again(mut f: Frame, mut c: rhi.Cmd) needs { rhi.Host } {
         at = end
     }
     c.end()
+    f.book.late = false
+    if f.track.labels { for n in notes { if n.pipe == f.track.keep.id { f.book.late = true } } }
+    if f.book.late { f.draw_solid(mut c, notes, all) }
     f.track.has = true
     f.track.shift = .None
 }
