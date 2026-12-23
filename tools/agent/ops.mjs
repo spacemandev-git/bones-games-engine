@@ -39,8 +39,9 @@ const range = (v, lo, hi, what) => { if (v < lo || v > hi) throw new Refusal(`${
 function input(a, look) { if (a.play !== undefined && a.script !== undefined) throw new Refusal('give play or script, not both'); const t = a.script !== undefined ? readText(a.script) : a.play; return t === undefined ? null : isFile(t) ? fromFile(t) : compile(t, { look: look || LOOK }) }
 const readText = f => { try { return readFileSync(inside(f, ROOT, 'script'), 'utf8') } catch (e) { if (e.refusal) throw e; throw new Refusal(`cannot read ${f}`, 'check the path') } }
 const target = async (ctx, g, web) => web ? { web: await blood.build(ctx, g, true) } : { exe: await blood.build(ctx, g, false) }
-/// GPU errors, traps and page errors in a log, without repeats.
-const complaints = r => [...new Set(readLog(r, 400).split('\n').filter(l => /\[bones gpu\]|^blood (trap|failure)|page error|^bones: cannot|^film: |^level: .*(cannot be|is missing)/.test(l)))].slice(0, 6)
+/// What a log says that must not be overlooked: GPU errors, traps, page errors, and models that are missing or white.
+export const TROUBLE = /\[bones gpu\]|^blood (trap|failure)|page error|^bones: cannot|^film: |^level: .*(cannot be|is missing)|^asset: .*\.(fbx|glb|gltf|obj|stl|ply): (?!warning: )|^asset: .*: warning: texture .*(was not found|save it as)/i
+const complaints = r => [...new Set(readLog(r, 400).split('\n').filter(l => TROUBLE.test(l)))].slice(0, 6)
 
 /// Starts a game paused, plays `events` for `frames`, hands the link to `f`, and cleans up. Needs engine/agent.
 async function session(ctx, g, o, f) {
