@@ -2,12 +2,14 @@
 // each finding by replaying the same input from the start: games are deterministic, so two replays that differ in one key
 // differ only because of that key.
 import { writeFileSync } from 'node:fs'
-import { Refusal, rel, busy } from './core.mjs'
+import { Refusal, rel, busy, gpuBusy } from './core.mjs'
 import { start, Link, forget, readLog } from './link.mjs'
 import { compile, fromFile, isFile, toFile, keyName, EV, chunks } from './script.mjs'
 import { suspicious, load } from './png.mjs'
 
 const EVERY = 6, SIZE = '320x180'
+/// The random search for one goal ends after this many ms: every try of it starts the game again.
+const SEARCH = 60000
 const DEFAULT = { forward: 26, back: 22, left: 4, right: 7, jump: 44, enter: 40, use: 8 }
 const secs = t => (t / 60).toFixed(1) + ' s', at = p => p ? `(${p.slice(0, 3).map(x => x.toFixed(1)).join(', ')})` : 'nowhere'
 const flat = (a, b) => Math.hypot(a[0] - b[0], a[2] - b[2])
@@ -21,10 +23,10 @@ async function pool(list, n, f) { const out = []; let i = 0; await Promise.all(A
 class Run {
   static async open(w, base = { events: [], t: 0 }) {
     if (w.signal?.aborted) throw new Refusal('cancelled')
-    const p = start(w.session, w.game, { exe: w.exe, size: SIZE, env: w.env, paused: true, idle: 120 }), r = new Run(); w.runs.add(p.r)
+    const p = start(w.session, w.game, { exe: w.exe, size: SIZE, env: w.env, paused: true, idle: 120 }), r = new Run(), t0 = Date.now(); w.runs.add(p.r)
     Object.assign(r, { w, p, events: base.events.filter(e => e.t < base.t), t: base.t, held: new Set() })
     try {
-      r.link = await Link.open(p.r, { dead: () => p.code !== undefined })
+      r.link = await Link.open(p.r, { dead: () => p.code !== undefined, say: t => { if (!w.told) { w.told = true; w.say(t) } } }); w.starts.push(Date.now() - t0)
       if (base.t) { r.state = await r.link.play(r.events, base.t, { draw: 'none' }); for (const e of r.events) if (e.kind === EV.down) r.held.add(e.code); else if (e.kind === EV.up) r.held.delete(e.code) } else r.state = await r.link.ask('state')
       return r
     } catch (e) { await r.close(); throw e }
@@ -190,7 +192,7 @@ const crash = (w, e, h) => w.report('crash', `the game stopped${e.crash.code !==
 /// Random short moves, always continuing from the one that came nearest.
 async function climb(w, goal, distance, m, seed) {
   const rand = rng(seed); let best = w.closest.history ? { d: w.closest.d, h: w.closest.history } : null, dry = 0; if (!best) return null
-  for (let round = 0; round < 24 && dry < 6; round++) {
+  for (let round = 0, stop = Date.now() + SEARCH; round < 24 && dry < 6 && Date.now() < stop; round++) {
     const plans = Array.from({ length: 8 }, () => Array.from({ length: 4 }, () => [6 + 6 * Math.floor(rand() * 7), m.controls.filter(() => rand() < 0.28).map(c => c.key)]))
     const got = await pool(plans, 4, async plan => { const r = await Run.open(w, best.h); try { let d = Infinity, h = null; for (const [n, keys] of plan) { await r.step(n, keys); if (hazard(w, r.state)) break; const x = r.state.goals[goal] ? -1 : distance(r.state); if (x < d) { d = x; h = r.history } } return { d, h } } catch (e) { if (!e.crash) throw e; crash(w, e, r.history); return { d: Infinity } } finally { r.close() } })
     const top = got.toSorted((a, b) => a.d - b.d)[0]; if (top.d < best.d - 0.05) { best = top; dry = 0; if (top.d < 0) return { done: true, h: top.h } } else dry++
@@ -198,14 +200,14 @@ async function climb(w, goal, distance, m, seed) {
   w.closest = { d: best.d, history: best.h }; return { h: best.h }
 }
 
-/// GPU errors of a replay that draws every sixth tick: [{ t, n }] and the log.
+/// GPU errors of a replay that draws every sixth tick, for at most 25 seconds: [{ t, n }] and the log.
 async function scan(w, h, ticks) {
-  const r = await Run.open(w), errors = []; let last = 0
-  try { for (const [n, e] of chunks(h.events, ticks)) for (let left = n, ev = e; left > 0; left -= 6, ev = '') { const s = await r.link.ask(`step ${Math.min(left, 6)} last ${ev}`); if (s.gpuErrors > last) { errors.push({ t: s.tick, n: s.gpuErrors - last }); last = s.gpuErrors } } return { errors, log: readLog(r.p.r, 400) } } finally { r.close() }
+  const r = await Run.open(w), errors = [], stop = Date.now() + 25000; let last = 0
+  try { for (const [n, e] of chunks(h.events, ticks)) for (let left = n, ev = e; left > 0 && Date.now() < stop; left -= 6, ev = '') { const s = await r.link.ask(`step ${Math.min(left, 6)} last ${ev}`); if (s.gpuErrors > last) { errors.push({ t: s.tick, n: s.gpuErrors - last }); last = s.gpuErrors } } return { errors, log: readLog(r.p.r, 400) } } finally { r.close() }
 }
-/// The time of every frame of a replay that draws them all, or as many as fit in 25 seconds: [[tick, ms]].
+/// The time of every frame of a replay that draws them all, or as many as fit in 15 seconds: [[tick, ms]].
 async function film(w, h, ticks) {
-  const r = await Run.open(w), stop = Date.now() + 25000
+  const r = await Run.open(w), stop = Date.now() + 15000
   try {
     await r.link.ask('profile start'); for (const [n, e] of chunks(h.events, ticks)) for (let left = n, ev = e; left > 0 && Date.now() < stop; left -= 12, ev = '') await r.link.ask(`step ${Math.min(left, 12)} all ${ev}`)
     return (await r.link.ask('profile stop')).frames.map(f => [f[0], f[2]])
@@ -213,7 +215,7 @@ async function film(w, h, ticks) {
 }
 
 export async function playtest(ctx, g, o = {}) {
-  const w = { session: ctx.session, signal: ctx.signal, game: g, exe: o.exe, env: o.env || {}, runs: new Set(), ticks: 0, cues: {}, findings: [], falls: 0, jams: 0, closest: { d: Infinity }, look: 0 }, t0 = Date.now(), limit = (o.seconds || 60) * 60, say = t => ctx.progress?.(t)
+  const w = { session: ctx.session, signal: ctx.signal, game: g, exe: o.exe, env: o.env || {}, runs: new Set(), ticks: 0, cues: {}, findings: [], falls: 0, jams: 0, closest: { d: Infinity }, look: 0, starts: [], say: t => ctx.progress?.(t) }, t0 = Date.now(), limit = (o.seconds || 60) * 60, { say } = w, crowded = o.crowded ?? gpuBusy()
   w.report = (kind, text, h, hint) => { const same = w.findings.find(f => f.kind === kind && (kind !== 'goal not reached' || f.text === text)); if (same) { same.more = (same.more || 0) + 1; return } w.findings.push({ kind, text, hint, history: { events: [...h.events].filter(e => e.t < h.t), t: h.t } }) }
   const strategies = new Set(o.strategy && o.strategy !== 'all' ? [o.strategy] : ['seek', 'climb', 'monkey']), facts = []
   try {
@@ -225,7 +227,7 @@ export async function playtest(ctx, g, o = {}) {
     say('learning the controls'); let model = await learn(w, base, controls)
     // A title screen: some key starts the game.
     if (!model.movers.length) for (const c of model.controls.filter(c => c.alive)) { const h = { events: [{ t: 30, kind: EV.down, code: c.key, x: 0, y: 0 }, { t: 36, kind: EV.up, code: c.key, x: 0, y: 0 }], t: 90 }, m = await learn(w, h, controls); if (m.movers.length) { base = h; m.controls.find(x => x.key === c.key).alive = true; model = m; break } }
-    let run = await Run.open(w, base); const done = [], missed = []; w.closest = { d: Infinity }
+    let run = await Run.open(w, base); const done = [], missed = []; w.far = () => `goals reached so far ${done.length}/${names.length}${done.length ? ': ' + done.map(([n, t]) => `${n} at ${secs(t)}`).join(', ') : ''}`; w.closest = { d: Infinity }
     if (o.script) { say('playing the script'); const s = isFile(o.script) ? fromFile(o.script) : compile(o.script, { look: w.look || undefined }); run.close(); run = await Run.open(w); try { await run.follow(s.events, s.frames, 30, x => { const bad = hazard(w, x); if (bad) w.report(bad.kind, bad.text, run.history, bad.hint); return bad }) } catch (e) { if (!e.crash) throw e; crash(w, e, run.history); run.close(); run = null } }
     const pilot = new Pilot(w, model, run)
     for (const goal of run ? names : []) {
@@ -258,8 +260,10 @@ export async function playtest(ctx, g, o = {}) {
     // Draw the best run again and again: a slow frame counts only when it is slow every time.
     let frames = []
     if (!broken) {
-      say('drawing the run'); const ticks = Math.min(Math.max(best.t, 300), 3600), gpu = await scan(w, best, best.t), one = await film(w, best, ticks), slow = new Map(await film(w, best, ticks)), t = one.slice(30).map(f => f[1]).sort((x, y) => x - y), mid = t[t.length >> 1] || 0, line = Math.max(o.spike ?? 25, mid * 5); frames = t
+      say('drawing the run'); const ticks = Math.min(Math.max(best.t, 300), 3600), gpu = await scan(w, best, best.t), one = await film(w, best, ticks), slow = new Map(crowded ? one : await film(w, best, ticks)), t = one.slice(30).map(f => f[1]).sort((x, y) => x - y), mid = t[t.length >> 1] || 0, line = Math.max(o.spike ?? 25, mid * 5); frames = t
       let spikes = one.filter(([k, ms]) => k > 30 && ms > line && slow.get(k) > line).map(([k, ms]) => [k, Math.min(ms, slow.get(k))])
+      // While others use the GPU every frame may wait for them, however often it is drawn.
+      if (crowded && spikes.length) { facts.push(`${spikes.length} slow frame${spikes.length > 1 ? 's' : ''} not judged, because ${crowded.split(':')[0]}: test again when it is idle`); spikes = [] }
       // On a busy machine two hiccups can meet by chance; four do not.
       for (let i = 0; i < 2 && spikes.length; i++) { const again = new Map(await film(w, best, ticks)); spikes = spikes.filter(([k]) => again.get(k) > line).map(([k, ms]) => [k, Math.min(ms, again.get(k))]) }
       if (spikes.length) { const [k, ms] = spikes.toSorted((x, y) => y[1] - x[1])[0]; w.report('frame spike', `${spikes.length} slow frame${spikes.length > 1 ? 's' : ''}, every time the run was drawn; worst ${ms.toFixed(0)} ms at ${secs(k)}, usual ${mid.toFixed(1)} ms`, { events: best.events, t: k }, `profile it: bones profile ${g}`) }
@@ -272,11 +276,16 @@ export async function playtest(ctx, g, o = {}) {
     })
     const replay = ctx.session.path('playtest', `${g}-best.txt`); writeFileSync(replay, toFile(best.events, `best run of ${g}, ${best.t} frames`))
     facts.push(`goals ${done.length}/${names.length}${done.length ? ': ' + done.map(([n, t]) => `${n} at ${secs(t)}`).join(', ') : ''}`, `controls ${model.controls.filter(c => c.alive).length}/${model.controls.length} work`, ...(frames.length ? [`frame ${frames[frames.length >> 1].toFixed(1)} ms median, ${frames.at(-1).toFixed(1)} ms worst at ${SIZE}${frames.length + 90 < Math.min(best.t, 3600) ? `, only the first ${secs(frames.length + 30)} drawn (busy machine)` : ''}`] : []), `${Math.round(w.ticks / 60)} s played in ${((Date.now() - t0) / 1000).toFixed(1)} s`)
+    const wait = w.starts.toSorted((x, y) => x - y)[w.starts.length >> 1] / 1000; if (wait > 2) facts.push(`the game started ${w.starts.length} times and took ${wait.toFixed(1)} s each time: a setting that does less in init, given with --env, makes the test faster`)
     if (busy()) facts.push(busy())
     if (!names.length) facts.push('no goals declared: add agent.goal and agent.marker for a real test')
     const found = w.findings, env = Object.entries(w.env).map(([k, v]) => ` --env ${k}=${v}`).join('')
     const text = `${found.length ? `FAIL ${g}: ${found.length} finding${found.length > 1 ? 's' : ''}` : `PASS ${g}`}\n${facts.join('; ')}\n` + found.map((f, i) => `${i + 1}. ${f.kind.toUpperCase()} at ${secs(f.history.t)}: ${f.text}${f.more ? ` (${f.more} more)` : ''}\n   hint: ${f.hint}\n   replay: bones play ${g} --script ${rel(f.script)} --frame ${f.history.t}${env}${f.picture ? `\n   picture: ${rel(f.picture)}` : ''}`).join('\n') + (found.length ? '\n' : '') + `best run: ${rel(replay)}`
     return { ok: !found.length, text, images: images.filter(Boolean), findings: found, done, missed }
+  } catch (e) {
+    // Stopped by a time limit or by hand: what is known by now is worth having.
+    if (e.refusal && w.signal?.aborted && w.far) throw new Refusal(`cancelled after ${Math.round((Date.now() - t0) / 1000)} s; ${w.far()}${w.findings.map(f => `\n${f.kind.toUpperCase()} at ${secs(f.history.t)}: ${f.text}`).join('')}`, 'give it more time; --seconds 20 tries each goal for less')
+    throw e
   } finally { for (const r of w.runs) forget(r) }
 }
 const mashAll = l => t => [l[Math.floor(t / 18) % l.length].key]
